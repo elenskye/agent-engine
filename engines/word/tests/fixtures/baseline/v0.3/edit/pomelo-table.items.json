@@ -1,0 +1,14 @@
+[
+  {
+    "fixed": null,
+    "item": 0,
+    "table": false,
+    "text": "技能表"
+  },
+  {
+    "fixed": null,
+    "item": 1,
+    "table": true,
+    "text": "| 技能 | 程度 |\n| SQL | **熟练** |\n| Figma |  |\n| Go （在学） |  |"
+  }
+]

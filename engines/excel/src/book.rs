@@ -1,0 +1,745 @@
+//! 一份表格：打开、每张表的信息、一行一行读（.xlsx 流式）、整张表、表头的猜法、概况（`outline`）。
+
+use crate::addr::{Area, col_name};
+use crate::cancel::Cancel;
+use crate::csv::{Csv, CsvInfo};
+use crate::error::{Error, Result};
+use crate::scan::{Flow, Scanned};
+use crate::sniff::{Format, sniff};
+use crate::value::Cell;
+use crate::xlsx::Xlsx;
+use serde::Serialize;
+use std::sync::OnceLock;
+
+/// 打开的选项。
+#[derive(Debug, Clone, Copy)]
+pub struct Open<'a> {
+    /// 文件名（认 CSV、给 CSV 的表起名用；不读这个路径）。
+    pub name: &'a str,
+    /// CSV 的编码（`gbk`、`big5`…），不给就猜。
+    pub encoding: Option<&'a str>,
+    pub limits: Limits,
+    pub cancel: Option<&'a Cancel>,
+}
+
+impl<'a> Open<'a> {
+    pub fn new(name: &'a str) -> Open<'a> {
+        Open {
+            name,
+            encoding: None,
+            limits: Limits::default(),
+            cancel: None,
+        }
+    }
+}
+
+/// 上限：文件大小，和每个部件解压后的大小（防压缩炸弹）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    pub max_file: u64,
+    pub max_part: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_file: 50 * 1024 * 1024,
+            max_part: 500 * 1024 * 1024,
+        }
+    }
+}
+
+/// 表的种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SheetKind {
+    Worksheet,
+    /// 图表页：没有格子。
+    Chart,
+    /// 宏表（Excel 4 的 XLM）。
+    Macro,
+    /// 对话框表（Excel 5）。
+    Dialog,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    Visible,
+    Hidden,
+    /// 只能在 VBA 里取消隐藏的。
+    VeryHidden,
+}
+
+/// 表里有它，就只能改格子、不能增删行（设计稿 §3、§7）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fixed {
+    Drawing,
+    Comments,
+    Table,
+    Pivot,
+    Extension,
+}
+
+impl Fixed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Fixed::Drawing => "图表或图片",
+            Fixed::Comments => "批注",
+            Fixed::Table => "表格对象",
+            Fixed::Pivot => "数据透视表",
+            Fixed::Extension => "扩展的条件格式等扩展内容",
+        }
+    }
+}
+
+/// 一行：物理行号（从 1 起）、是不是隐藏的、有内容的格子（按列排好）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Row {
+    pub row: u32,
+    pub hidden: bool,
+    pub cells: Vec<Cell>,
+}
+
+impl Row {
+    pub fn cell(&self, col: u32) -> Option<&Cell> {
+        self.cells
+            .binary_search_by_key(&col, |c| c.col)
+            .ok()
+            .map(|i| &self.cells[i])
+    }
+}
+
+/// 一张表的名字、种类、隐藏（打开时就知道的，不用读格子）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SheetInfo {
+    pub name: String,
+    pub kind: SheetKind,
+    pub visibility: Visibility,
+}
+
+/// 表头表尾的信息（不在格子里的）：保护、合并的格子、隐藏的列、不能增删行的原因。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Frame {
+    pub protected: bool,
+    pub merged: Vec<Area>,
+    /// (第一列, 最后一列)。
+    pub hidden_cols: Vec<(u32, u32)>,
+    pub fixed: Vec<Fixed>,
+}
+
+impl Row {
+    /// `cells` 视图的一行：`3：A=房租 | B=3000`，空格子不写、格子里的换行换成空格，隐藏的行标出来。
+    pub fn line(&self) -> String {
+        let cells: Vec<String> = self
+            .cells
+            .iter()
+            .filter(|c| !c.is_blank())
+            .map(|c| format!("{}={}", col_name(c.col), flat(&c.text())))
+            .collect();
+        format!(
+            "{}{}：{}",
+            self.row,
+            if self.hidden {
+                "（隐藏的行）"
+            } else {
+                ""
+            },
+            cells.join(" | ")
+        )
+    }
+
+    /// 这一行的行名：最左边的文字格。
+    pub fn label(&self) -> Option<String> {
+        self.cells
+            .iter()
+            .find(|c| c.formula.is_none() && c.value.is_text())
+            .map(|c| name(&c.display()))
+    }
+
+    /// 当表头行时每列的字：(列号, 列名)。
+    pub fn header(&self) -> Vec<(u32, String)> {
+        self.cells
+            .iter()
+            .map(|c| (c.col, name(&c.display())))
+            .filter(|(_, t)| !t.is_empty())
+            .collect()
+    }
+
+    fn has_content(&self) -> bool {
+        self.cells.iter().any(|c| !c.is_blank())
+    }
+}
+
+/// 表头猜的时候看前几行有内容的。
+pub(crate) const HEADER_LOOK: usize = 10;
+
+/// 猜表头行：前 10 行有内容的里，跳过只有一格的标题行，取第一行大半是文字的。这几行都只有 A 列时，第一行是文字
+/// 就是它。
+pub(crate) fn guess_header<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Option<u32> {
+    let head: Vec<&Row> = rows
+        .into_iter()
+        .filter(|r| r.has_content())
+        .take(HEADER_LOOK)
+        .collect();
+    let one_col = head
+        .iter()
+        .all(|r| r.cells.iter().filter(|c| !c.is_blank()).all(|c| c.col <= 1));
+    for r in head {
+        let filled: Vec<&Cell> = r.cells.iter().filter(|c| !c.is_blank()).collect();
+        let text = filled
+            .iter()
+            .filter(|c| c.formula.is_none() && c.value.is_text())
+            .count();
+        if one_col {
+            return (text == 1).then_some(r.row);
+        }
+        if filled.len() < 2 {
+            continue;
+        }
+        if text * 2 > filled.len() {
+            return Some(r.row);
+        }
+    }
+    None
+}
+
+/// 一张表整张读进来的样子（`Book::sheet`）：核对、整表的文字用。只按行号要几行时用 `Book::read`，不用读整张。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Sheet {
+    pub name: String,
+    pub kind: SheetKind,
+    pub visibility: Visibility,
+    pub protected: bool,
+    /// 有内容的行，照文件里的顺序（Excel 写的是从上到下）。
+    pub rows: Vec<Row>,
+    pub merged: Vec<Area>,
+    /// 数组公式占的范围。
+    pub arrays: Vec<Area>,
+    /// 隐藏的列：(第一列, 最后一列)。
+    pub hidden_cols: Vec<(u32, u32)>,
+    pub fixed: Vec<Fixed>,
+}
+
+impl Sheet {
+    pub fn row(&self, row: u32) -> Option<&Row> {
+        self.rows.iter().find(|r| r.row == row)
+    }
+
+    pub fn cell(&self, col: u32, row: u32) -> Option<&Cell> {
+        self.row(row)?.cell(col)
+    }
+
+    /// 最后一行有内容的行号（空表是 0）。
+    pub fn last_row(&self) -> u32 {
+        self.rows.iter().map(|r| r.row).max().unwrap_or(0)
+    }
+
+    /// 最右一列有内容的列号（空表是 0）。
+    pub fn last_col(&self) -> u32 {
+        self.rows
+            .iter()
+            .filter_map(|r| r.cells.last().map(|c| c.col))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn col_hidden(&self, col: u32) -> bool {
+        self.hidden_cols
+            .iter()
+            .any(|(a, b)| (*a..=*b).contains(&col))
+    }
+
+    /// 合并在别的格子里（不是左上角那格）时，交回它所在的合并范围。
+    pub fn merged_into(&self, col: u32, row: u32) -> Option<Area> {
+        self.merged
+            .iter()
+            .copied()
+            .find(|m| m.contains(col, row) && (m.first_col, m.first_row) != (col, row))
+    }
+
+    /// 猜的表头行（见 [`guess_header`] 的规矩）。
+    pub fn header_row(&self) -> Option<u32> {
+        guess_header(&self.rows)
+    }
+
+    /// 表头行里每列的字：(列号, 列名)。
+    pub fn header(&self, header_row: u32) -> Vec<(u32, String)> {
+        self.row(header_row).map_or(vec![], Row::header)
+    }
+
+    /// 有内容的行数。
+    pub fn rows_with_content(&self) -> usize {
+        self.rows.iter().filter(|r| r.has_content()).count()
+    }
+}
+
+/// 列名、行名：去掉前后空白，中间连着的空白（含换行）并成一个空格。
+pub(crate) fn name(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 换行、制表符换成空格。
+pub(crate) fn flat(s: &str) -> String {
+    s.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ")
+}
+
+/// 格子从哪来。
+enum Source {
+    /// .xlsx、.xlsm、Numbers 导出的 .xlsx：要用时流式读。
+    Xlsx(Xlsx),
+    /// CSV：解好的文字留着，要用时一条一条解析。
+    Csv(Csv),
+    /// 读好放在内存里的：.xls、.xlsb、.ods（calamine）、Excel 2003 XML。
+    Loaded(Vec<Sheet>),
+}
+
+/// 一份表格。打开时只读工作簿和每张表的名字；格子要用时再读：按行号、按条件查用 [`Book::read`]（读到要的那行就
+/// 停），整张表用 [`Book::sheet`]，概况用 [`Book::outline`]。
+pub struct Book {
+    pub format: Format,
+    /// 每张表的名字、种类、隐藏，照工作簿里的顺序。
+    pub sheets: Vec<SheetInfo>,
+    /// 日期从 1904 年算（值已经换算成 1900 年起算的序号）。
+    pub date1904: bool,
+    /// 整份要 Excel 打开时全量重算：公式的结果都待重算。
+    pub recalc: bool,
+    /// CSV 的编码、分隔符（别的格式是 `None`）。
+    pub csv: Option<CsvInfo>,
+    source: Source,
+    /// 每张表的表头表尾信息，读到过一次就记着。
+    frames: Vec<OnceLock<Frame>>,
+    cancel: Option<Cancel>,
+}
+
+impl std::fmt::Debug for Book {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Book")
+            .field("format", &self.format)
+            .field("sheets", &self.sheets)
+            .field("date1904", &self.date1904)
+            .field("recalc", &self.recalc)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Book {
+    /// 按内容认格式，读工作簿和每张表的名字（不读格子）。`open.cancel` 之后这份表格的读、查都认它。
+    pub fn open(bytes: &[u8], open: &Open) -> Result<Book> {
+        if bytes.len() as u64 > open.limits.max_file {
+            return Err(Error::TooLarge {
+                limit_mb: open.limits.max_file / (1024 * 1024),
+            });
+        }
+        let xlsx = |f: Format, bytes: &[u8]| {
+            let x = Xlsx::open(bytes, open.limits.max_part, open.cancel)?;
+            let sheets = x.sheets.iter().map(|s| s.info.clone()).collect();
+            Ok(Book::new(
+                f,
+                sheets,
+                x.date1904,
+                x.recalc,
+                Source::Xlsx(x),
+                open,
+            ))
+        };
+        match sniff(bytes, open.name)? {
+            f @ (Format::Xlsx | Format::Xlsm) => xlsx(f, bytes),
+            f @ (Format::Xls | Format::Xlsb | Format::Ods) => {
+                let sheets = crate::old::read(bytes, open.cancel)?;
+                let infos = crate::old::infos(&sheets);
+                Ok(Book::new(
+                    f,
+                    infos,
+                    false,
+                    false,
+                    Source::Loaded(sheets),
+                    open,
+                ))
+            }
+            Format::Xml2003 => {
+                let (sheets, date1904) = crate::xml2003::read(bytes, open.cancel)?;
+                let infos = crate::old::infos(&sheets);
+                Ok(Book::new(
+                    Format::Xml2003,
+                    infos,
+                    date1904,
+                    false,
+                    Source::Loaded(sheets),
+                    open,
+                ))
+            }
+            Format::Csv => {
+                let c = Csv::open(bytes, open.name, open.encoding)?;
+                let info = SheetInfo {
+                    name: crate::csv::sheet_name(open.name),
+                    kind: SheetKind::Worksheet,
+                    visibility: Visibility::Visible,
+                };
+                let csv = c.info.clone();
+                let mut book =
+                    Book::new(Format::Csv, vec![info], false, false, Source::Csv(c), open);
+                book.csv = Some(csv);
+                Ok(book)
+            }
+            Format::Numbers => {
+                let exported = crate::numbers::to_xlsx(bytes, open.cancel)?;
+                xlsx(Format::Numbers, &exported)
+            }
+        }
+    }
+
+    fn new(
+        format: Format,
+        sheets: Vec<SheetInfo>,
+        date1904: bool,
+        recalc: bool,
+        source: Source,
+        open: &Open,
+    ) -> Book {
+        let frames = sheets.iter().map(|_| OnceLock::new()).collect();
+        Book {
+            format,
+            sheets,
+            date1904,
+            recalc,
+            csv: None,
+            source,
+            frames,
+            cancel: open.cancel.cloned(),
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        match &self.cancel {
+            Some(c) => Ok(c.check()?),
+            None => Ok(()),
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.sheets.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// 按表名找第几张：先精确、再不分大小写；只有一张表时可以不写。
+    pub fn index(&self, name: &str) -> Result<usize> {
+        let want = name.trim();
+        let found = if want.is_empty() {
+            (self.sheets.len() == 1).then_some(0)
+        } else {
+            self.sheets.iter().position(|s| s.name == want).or_else(|| {
+                self.sheets
+                    .iter()
+                    .position(|s| s.name.to_lowercase() == want.to_lowercase())
+            })
+        };
+        found.ok_or_else(|| Error::NoSheet {
+            name: want.to_string(),
+            have: self.names(),
+        })
+    }
+
+    /// 从头一行一行读第 `idx` 张表（有内容的行才交给 `visit`；`from` 前面的行略过）。读到的表头表尾信息记下来。
+    pub(crate) fn scan(
+        &self,
+        idx: usize,
+        want_frame: bool,
+        from: u32,
+        visit: &mut dyn FnMut(Row) -> Flow,
+    ) -> Result<Scanned> {
+        let want_frame = want_frame && self.frames[idx].get().is_none();
+        let mut out = match &self.source {
+            Source::Xlsx(x) => x.scan(idx, self.cancel.as_ref(), want_frame, from, visit)?,
+            Source::Csv(c) => c.scan(from, self.cancel.as_ref(), visit)?,
+            Source::Loaded(sheets) => {
+                let s = &sheets[idx];
+                let mut complete = true;
+                let mut last_row = s
+                    .rows
+                    .iter()
+                    .filter(|r| r.row < from)
+                    .map(|r| r.row)
+                    .max()
+                    .unwrap_or(0);
+                for r in s.rows.iter().filter(|r| r.row >= from) {
+                    last_row = last_row.max(r.row);
+                    self.check()?;
+                    if visit(r.clone()) == Flow::Stop {
+                        complete = false;
+                        break;
+                    }
+                }
+                Scanned {
+                    frame: Some(Frame {
+                        protected: s.protected,
+                        merged: s.merged.clone(),
+                        hidden_cols: s.hidden_cols.clone(),
+                        fixed: s.fixed.clone(),
+                    }),
+                    arrays: s.arrays.clone(),
+                    complete,
+                    last_row,
+                }
+            }
+        };
+        match out.frame.take() {
+            Some(f) => {
+                let _ = self.frames[idx].set(f.clone());
+                out.frame = Some(f);
+            }
+            None => out.frame = self.frames[idx].get().cloned(),
+        }
+        Ok(out)
+    }
+
+    /// 整张表读进来（按表名，规矩同 [`Book::index`]）。
+    pub fn sheet(&self, name: &str) -> Result<Sheet> {
+        self.sheet_at(self.index(name)?)
+    }
+
+    /// 第 `idx` 张表整张读进来。
+    pub fn sheet_at(&self, idx: usize) -> Result<Sheet> {
+        let mut rows = vec![];
+        let out = self.scan(idx, true, 1, &mut |r| {
+            rows.push(r);
+            Flow::Go
+        })?;
+        let info = &self.sheets[idx];
+        let frame = out.frame.unwrap_or_default();
+        Ok(Sheet {
+            name: info.name.clone(),
+            kind: info.kind,
+            visibility: info.visibility,
+            protected: frame.protected,
+            rows,
+            merged: frame.merged,
+            arrays: out.arrays,
+            hidden_cols: frame.hidden_cols,
+            fixed: frame.fixed,
+        })
+    }
+
+    /// 概况：每张表的大小、表头、合并、不能改的地方。每张表从头读到尾，但不留格子。
+    pub fn outline(&self) -> Result<Outline> {
+        let mut sheets = vec![];
+        for (idx, info) in self.sheets.iter().enumerate() {
+            let (mut rows, mut last_row, mut last_col, mut hidden_rows) = (0usize, 0u32, 0u32, 0);
+            let mut head: Vec<Row> = vec![];
+            let out = self.scan(idx, true, 1, &mut |r| {
+                if r.has_content() {
+                    rows += 1;
+                }
+                last_row = last_row.max(r.row);
+                last_col = last_col.max(r.cells.last().map_or(0, |c| c.col));
+                if r.hidden {
+                    hidden_rows += 1;
+                }
+                if head.len() < HEADER_LOOK && r.has_content() {
+                    head.push(r);
+                }
+                Flow::Go
+            })?;
+            let frame = out.frame.unwrap_or_default();
+            let header_row = guess_header(&head);
+            let header = header_row
+                .and_then(|h| head.iter().find(|r| r.row == h))
+                .map_or(vec![], Row::header);
+            sheets.push(SheetOutline {
+                name: info.name.clone(),
+                kind: info.kind,
+                visibility: info.visibility,
+                protected: frame.protected,
+                rows,
+                last_row,
+                last_col,
+                hidden_rows,
+                hidden_cols: frame.hidden_cols,
+                merged: frame.merged,
+                arrays: out.arrays,
+                header_row,
+                header,
+                fixed: frame.fixed,
+            });
+        }
+        Ok(Outline {
+            format: self.format,
+            recalc: self.recalc,
+            csv: self.csv.clone(),
+            sheets,
+        })
+    }
+}
+
+/// `excel_outline` 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Outline {
+    pub format: Format,
+    pub recalc: bool,
+    /// CSV 的编码、分隔符。
+    pub csv: Option<CsvInfo>,
+    pub sheets: Vec<SheetOutline>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SheetOutline {
+    pub name: String,
+    pub kind: SheetKind,
+    pub visibility: Visibility,
+    pub protected: bool,
+    /// 有内容的行数。
+    pub rows: usize,
+    /// 用到第几行、第几列（有内容的；空表是 0）。
+    pub last_row: u32,
+    pub last_col: u32,
+    pub hidden_rows: usize,
+    pub hidden_cols: Vec<(u32, u32)>,
+    pub merged: Vec<Area>,
+    pub arrays: Vec<Area>,
+    /// 猜的表头行，和这一行每列的字。
+    pub header_row: Option<u32>,
+    pub header: Vec<(u32, String)>,
+    pub fixed: Vec<Fixed>,
+}
+
+impl Outline {
+    /// 写给模型的样子，一张表一段。
+    pub fn text(&self) -> String {
+        let mut out = match &self.csv {
+            Some(c) => format!("CSV（{}），值都是文字。", c.label()),
+            None => format!("{}，{} 张表。", self.format.label(), self.sheets.len()),
+        };
+        if matches!(self.format, Format::Xls | Format::Xlsb) {
+            out.push_str("只读得到公式的结果，读不到公式本身；");
+        }
+        if matches!(
+            self.format,
+            Format::Xls | Format::Xlsb | Format::Ods | Format::Numbers | Format::Xml2003
+        ) {
+            out.push_str("只能读，要改请先另存成 .xlsx。");
+        }
+        if self.recalc {
+            out.push_str("整份要 Excel 打开时重算，公式的结果都待 Excel 重算。");
+        }
+        for s in &self.sheets {
+            out.push('\n');
+            out.push_str(&s.text());
+        }
+        out
+    }
+}
+
+/// 概况里最多列几块合并格、数组公式；多的只写一共几处（全部在 `merged`、`arrays` 里）。
+const AREAS_SHOWN: usize = 20;
+
+fn areas_text(areas: &[Area]) -> String {
+    let mut sorted = areas.to_vec();
+    sorted.sort_by_key(|a| (a.first_row, a.first_col));
+    let shown: Vec<String> = sorted
+        .iter()
+        .take(AREAS_SHOWN)
+        .map(Area::to_string)
+        .collect();
+    if areas.len() > AREAS_SHOWN {
+        format!("{} 等 {} 处", shown.join("、"), areas.len())
+    } else {
+        shown.join("、")
+    }
+}
+
+impl SheetOutline {
+    pub fn text(&self) -> String {
+        let mut notes = vec![];
+        match self.visibility {
+            Visibility::Visible => {}
+            Visibility::Hidden => notes.push("隐藏的表".to_string()),
+            Visibility::VeryHidden => notes.push("很隐藏的表，只能在 VBA 里取消隐藏".to_string()),
+        }
+        if self.protected {
+            notes.push("设了保护，不能改".into());
+        }
+        if !self.fixed.is_empty() {
+            notes.push(format!(
+                "有{}，只能改格子、不能加行删行",
+                self.fixed
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+        let mut notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("（{}）", notes.join("，"))
+        };
+        match self.kind {
+            SheetKind::Chart => return format!("- 「{}」图表页，没有格子{notes}", self.name),
+            SheetKind::Macro => notes.insert_str(0, "（宏表）"),
+            SheetKind::Dialog => notes.insert_str(0, "（对话框表）"),
+            SheetKind::Worksheet => {}
+        }
+        if self.last_row == 0 {
+            let mut line = format!("- 「{}」空的{notes}", self.name);
+            if !self.merged.is_empty() {
+                line.push_str(&format!("；合并的格子 {}", areas_text(&self.merged)));
+            }
+            return line;
+        }
+        let mut line = format!(
+            "- 「{}」{} 行，到第 {} 行、{} 列{notes}",
+            self.name,
+            self.rows,
+            self.last_row,
+            col_name(self.last_col)
+        );
+        match self.header_row {
+            Some(r) => line.push_str(&format!(
+                "；表头第 {r} 行：{}",
+                self.header
+                    .iter()
+                    .map(|(c, t)| format!("{} {t}", col_name(*c)))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            )),
+            None => line.push_str("；猜不出表头"),
+        }
+        if !self.merged.is_empty() {
+            line.push_str(&format!(
+                "；合并的格子 {}（只改左上角那格）",
+                areas_text(&self.merged)
+            ));
+        }
+        if !self.arrays.is_empty() {
+            line.push_str(&format!(
+                "；数组公式 {}（不能改）",
+                areas_text(&self.arrays)
+            ));
+        }
+        if self.hidden_rows > 0 {
+            line.push_str(&format!("；隐藏的行 {} 行", self.hidden_rows));
+        }
+        if !self.hidden_cols.is_empty() {
+            let cols: Vec<String> = self
+                .hidden_cols
+                .iter()
+                .filter(|(a, _)| *a <= self.last_col.max(1))
+                .map(|(a, b)| {
+                    if a == b {
+                        col_name(*a)
+                    } else {
+                        format!(
+                            "{}:{}",
+                            col_name(*a),
+                            col_name((*b).min(self.last_col.max(*a)))
+                        )
+                    }
+                })
+                .collect();
+            if !cols.is_empty() {
+                line.push_str(&format!("；隐藏的列 {}", cols.join("、")));
+            }
+        }
+        line
+    }
+}

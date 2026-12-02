@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/elenskye/engine-word/tools/schemas/format-spec.json",
+  "title": "engine-word 排版规范",
+  "description": "一所学校（或一家期刊）对论文样子的要求：页面、各类段落的字体字号行距、结构类要求（页眉、页码、三线表……）。和 src/spec.rs 的 Spec 一一对应（tests/schemas.rs 核对）；字段和 Pith docx-engine 的一样，Pith 存下的规范照样能读。每一项都可以不写：不写就保留原文档的样子。null 和不写一样。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name"],
+  "properties": {
+    "name": { "type": "string", "description": "规范的名字（报告里写）" },
+    "page": { "$ref": "#/$defs/page" },
+    "body": { "$ref": "#/$defs/text_style", "description": "正文（Normal 样式）；字体字号也写进文档默认值" },
+    "headings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/heading_style" },
+      "description": "各级标题（heading 1–9）"
+    },
+    "caption": { "$ref": "#/$defs/text_style_or_null", "description": "题注（caption）" },
+    "table_text": { "$ref": "#/$defs/text_style_or_null", "description": "表格里的文字（新建样式 RL Table Text，表格里用正文样式的段落改用它）" },
+    "figure": { "$ref": "#/$defs/text_style_or_null", "description": "图片、公式所在的段落（新建样式 RL Figure）" },
+    "footnote": { "$ref": "#/$defs/text_style_or_null", "description": "脚注、尾注文字" },
+    "bibliography": { "$ref": "#/$defs/text_style_or_null", "description": "参考文献（内置样式 Bibliography，Zotero 刷新书目时也用它）" },
+    "header_footer": { "$ref": "#/$defs/text_style_or_null", "description": "页眉、页脚" },
+    "toc": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/text_style" }, { "type": "array", "items": { "$ref": "#/$defs/heading_style" } }],
+      "description": "目录各级（toc 1–9）的样子。写一个对象是旧写法：toc 1–3 一个样子；写成数组能分级（v0.4 新加）：[{ \"level\": 1, ... }, { \"level\": 2, ... }]，只改写到的那几级。生成、更新目录看 structure.toc"
+    },
+    "table_note": {
+      "$ref": "#/$defs/text_style_or_null",
+      "description": "表注（v0.4 新加）：紧跟表格（只隔着空段也算）、以「注：」「注:」「Note:」开头的段，新建样式 RL Table Note 照这个样子；不挪位置，不紧跟的列进报告"
+    },
+    "code": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/code_style" }],
+      "description": "代码段落：名字含 code、代码的样式，或 style_names 里列的"
+    },
+    "direct_formatting": { "$ref": "#/$defs/direct_formatting" },
+    "update_fields_on_open": { "type": "boolean", "default": false, "description": "Word 打开时更新目录、页码引用这些域" },
+    "structure": { "$ref": "#/$defs/structure" }
+  },
+  "$defs": {
+    "text_style_base": {
+      "type": "object",
+      "description": "一类段落的样子；每一项都可以不写",
+      "properties": {
+      "font_latin": { "type": ["string", "null"], "description": "西文字体，如 Times New Roman" },
+      "font_east_asia": { "type": ["string", "null"], "description": "中文字体，如 宋体、黑体（中英文名都认）" },
+      "size_pt": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "字号（磅）：小四 12、五号 10.5、三号 16" },
+      "bold": { "type": ["boolean", "null"] },
+      "italic": { "type": ["boolean", "null"], "description": "斜体（v0.4 新加）" },
+      "color": { "type": ["string", "null"], "pattern": "^[0-9A-Fa-f]{6}$", "description": "颜色，六位十六进制，如 000000" },
+      "align": { "enum": ["both", "center", "left", "right", null], "description": "对齐：both 两端对齐" },
+      "line_spacing": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "行距倍数（1 单倍、1.5 倍）；和 line_spacing_exact_pt 只写一个" },
+      "line_spacing_exact_pt": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "固定行距（磅）" },
+      "space_before_pt": { "type": ["number", "null"], "minimum": 0, "description": "段前（磅）" },
+      "space_after_pt": { "type": ["number", "null"], "minimum": 0, "description": "段后（磅）" },
+      "first_line_indent_chars": { "type": ["number", "null"], "minimum": 0, "description": "首行缩进（字符）" },
+      "page_break_before": { "type": ["boolean", "null"], "description": "段前分页（如每章另起一页）" }
+      }
+    },
+    "text_style": { "$ref": "#/$defs/text_style_base", "unevaluatedProperties": false },
+    "text_style_or_null": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/text_style" }] },
+    "heading_style": {
+      "$ref": "#/$defs/text_style_base",
+      "unevaluatedProperties": false,
+      "required": ["level"],
+      "properties": { "level": { "type": "integer", "minimum": 1, "maximum": 9 } }
+    },
+    "code_style": {
+      "$ref": "#/$defs/text_style_base",
+      "unevaluatedProperties": false,
+      "properties": { "style_names": { "type": "array", "items": { "type": "string" }, "description": "代码段落的样式名（不区分大小写）" } }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "页面设置；每一项都可以不写，不写就保留原值",
+      "properties": {
+        "paper": { "enum": ["A4", null], "description": "纸张；目前只支持 A4（横向的节保持横向）" },
+        "margins_cm": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "top": { "type": ["number", "null"], "minimum": 0 },
+            "bottom": { "type": ["number", "null"], "minimum": 0 },
+            "left": { "type": ["number", "null"], "minimum": 0 },
+            "right": { "type": ["number", "null"], "minimum": 0 }
+          }
+        },
+        "header_cm": { "type": ["number", "null"], "minimum": 0, "description": "页眉距边界" },
+        "footer_cm": { "type": ["number", "null"], "minimum": 0, "description": "页脚距边界" },
+        "gutter_cm": { "type": ["number", "null"], "minimum": 0, "description": "装订线" }
+      }
+    },
+    "direct_formatting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strip_fonts", "strip_sizes", "strip_colors", "strip_paragraph_spacing"],
+      "description": "清掉和样式冲突的直接格式（让样式生效）；不写就全清。加粗、斜体、上下标、下划线这些有含义的不清",
+      "properties": {
+        "strip_fonts": { "type": "boolean" },
+        "strip_sizes": { "type": "boolean" },
+        "strip_colors": { "type": "boolean" },
+        "strip_paragraph_spacing": { "type": "boolean", "description": "段落上的行距、缩进、对齐（列表、参考文献保留缩进）" },
+        "keep_fonts": { "type": "array", "items": { "type": "string" }, "description": "这些字体的直接设置当作有意为之、不清（默认黑体、楷体、仿宋、等宽字体、公式字体等）" }
+      }
+    },
+    "header_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "页眉一行的左、中、右；章名写 {章名}（排成 STYLEREF 域）",
+      "properties": {
+        "left": { "type": ["string", "null"] },
+        "center": { "type": ["string", "null"] },
+        "right": { "type": ["string", "null"] }
+      }
+    },
+    "structure": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "结构类要求：要改文档结构才能满足的。分区的几样（页眉、页码、奇数页起）要计划里给出各部分从哪段开始",
+      "properties": {
+        "header": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "single": { "$ref": "#/$defs/header_line", "description": "单面印制" },
+                "odd": { "$ref": "#/$defs/header_line", "description": "双面印制的奇数页" },
+                "even": { "$ref": "#/$defs/header_line", "description": "双面印制的偶数页" },
+                "rule": { "type": ["boolean", "null"], "description": "页眉下的横线：true 加、false 去掉、不写随页眉样式" }
+              }
+            }
+          ]
+        },
+        "page_numbers": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "align": { "enum": ["left", "center", "right", null], "description": "不写按居中" },
+                "front_format": { "enum": ["upper_roman", "lower_roman", "decimal", null], "description": "前置部分（摘要、目录）" },
+                "body_format": { "enum": ["upper_roman", "lower_roman", "decimal", null], "description": "正文" }
+              }
+            }
+          ]
+        },
+        "body_on_odd_page": { "type": ["boolean", "null"], "description": "正文从奇数页（右页）开始" },
+        "three_line_tables": { "type": ["boolean", "null"], "description": "有边框的数据表格排成三线表" },
+        "footnote_numbering": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "format": { "enum": ["circled", "decimal", null], "description": "circled ①②③，decimal 1 2 3" },
+                "restart": { "enum": ["each_page", "each_section", "continuous", null] }
+              }
+            }
+          ]
+        },
+        "tight_headings": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 2, "maximum": 9 },
+          "description": "紧跟上一级标题时段前不空的标题级别，如 [2]"
+        },
+        "duplex_from_pages": { "type": ["integer", "null"], "minimum": 1, "description": "多少页及以上双面印制（只给计划一个默认值，排版不看它）" },
+        "toc": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "depth": { "type": ["integer", "null"], "minimum": 1, "maximum": 9, "description": "目录收到几级标题；不写：已有的目录照原来的，新生成的收 3 级" },
+                "title": { "type": ["string", "null"], "description": "新生成目录时前面加的标题，不写是「目  录」，写空字符串不加（「TOC Heading」样式：跟一级标题一个样子、自己不进目录）" }
+              }
+            }
+          ],
+          "description": "目录（v0.4 新加）：有目录的按现在的标题更新条目，没有的在计划的 layout.toc_at 那一段前面生成、另起一页。条目带跳到标题的链接；页码交给 Word：打开「打开时更新域」"
+        },
+        "four_line_tables": { "type": ["boolean", "null"], "description": "四线表（v0.4 新加）：排成三线表的表格里，最后一行是合计行（第一格「合计」「总计」这类，计划的 layout.total_labels 能改）的，合计行上面加一条 0.75 磅的线；要和 three_line_tables 一起开" },
+        "footnote_separator": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "length_cm": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "线长（厘米）；和 length_ratio 只写一个，都不写是 Word 默认的 5.08 cm" },
+                "length_ratio": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1, "description": "线长是版心宽度的几分之几，如 0.25" },
+                "width_pt": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 6, "description": "粗细（磅），不写 0.5" }
+              }
+            }
+          ],
+          "description": "脚注分隔线（v0.4 新加）：只改脚注部件里的分隔符（接续分隔线不动）"
+        },
+        "equation_numbers": { "type": ["boolean", "null"], "description": "编号公式（v0.4 新加）：单独一行的公式后面带「（3.5）」这类编号的段，公式居中、编号靠右（加居中、靠右两个制表位，公式前后、编号前后的空白换成制表符，别的字不动）；计划的 layout.skip_equations 能排除个别段" }
+      }
+    }
+  }
+}

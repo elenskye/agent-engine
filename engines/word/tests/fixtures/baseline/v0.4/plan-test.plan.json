@@ -1,0 +1,5 @@
+{
+  "style_map": { "Normal (Web)": "Normal", "p1": "Normal" },
+  "paragraph_rules": [ { "pattern": "^(图|表)\\s*\\d+(\\s|：)", "max_chars": 40, "style": "caption" } ],
+  "protect_sections": [1]
+}

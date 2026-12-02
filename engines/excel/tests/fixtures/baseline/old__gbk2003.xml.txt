@@ -1,0 +1,5 @@
+# old/gbk2003.xml
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pith content.rs · sheet_text
+错误：表格文件读不了：Cannot detect file format

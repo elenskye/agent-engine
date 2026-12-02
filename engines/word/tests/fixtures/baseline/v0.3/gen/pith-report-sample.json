@@ -1,0 +1,88 @@
+{
+  "byline": "第 1 次调查",
+  "lead": [
+    {
+      "numbered": [
+        [
+          {
+            "text": "失业率为 "
+          },
+          {
+            "ref": {
+              "target": "F1",
+              "text": "12.3%"
+            }
+          },
+          {
+            "text": "，"
+          },
+          {
+            "flag": {
+              "text": "17.6%",
+              "why": "对不上"
+            }
+          },
+          {
+            "tag": "互相矛盾"
+          }
+        ]
+      ]
+    },
+    {
+      "sub": "没有查到的"
+    },
+    {
+      "bullets": [
+        [
+          {
+            "text": "灵活就业"
+          }
+        ]
+      ]
+    }
+  ],
+  "lead_heading": "短答",
+  "rest_heading": "全过程",
+  "sections": [
+    {
+      "blocks": [
+        {
+          "table": {
+            "head": [
+              "编号",
+              "来源",
+              "摘录"
+            ],
+            "rows": [
+              {
+                "anchor": "F1",
+                "cells": [
+                  [
+                    {
+                      "text": "F1"
+                    }
+                  ],
+                  [
+                    {
+                      "link": {
+                        "text": "公报",
+                        "url": "https://stats.example.invalid/a?x=1&y=2"
+                      }
+                    }
+                  ],
+                  [
+                    {
+                      "text": "2024\t12.3"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "title": "事实表"
+    }
+  ],
+  "title": "示例市 <青年> 就业 & 工资"
+}

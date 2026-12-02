@@ -1,0 +1,22 @@
+{
+  "about": "v0.4 排版的对照（样本）：tools/pith-baseline format 用 Pith docx-engine 原样跑出 format/ 下的结果。spec、plan、file 相对 root（本文件所在目录起算）；doc 是 samples 生成的样本。规范和计划从 Pith 的 tests/format.rs、plan.rs、structure.rs、w5_layout.rs 抄来。checks 是学校规范里「只检查」的四项（W4 模型提炼的范围）。",
+  "root": "../../../..",
+  "checks": [
+    { "kind": "abstract_zh_chars", "min": 300, "max": 500 },
+    { "kind": "keywords_count", "min": 3, "max": 5 },
+    { "kind": "caption_by_chapter" },
+    { "kind": "references_count", "min": 10 }
+  ],
+  "cases": [
+    { "name": "sample-thesis-spec", "doc": "sample", "spec": "samples/spec/thesis-sample.json" },
+    { "name": "real-like-thesis-spec", "doc": "real-like", "spec": "samples/spec/thesis-sample.json" },
+    { "name": "thesis-like-thesis-spec", "doc": "thesis-like", "spec": "samples/spec/thesis-sample.json" },
+    { "name": "real-like-plan", "doc": "real-like", "spec": "tests/fixtures/baseline/v0.4/plan-test.spec.json", "plan": "tests/fixtures/baseline/v0.4/plan-test.plan.json" },
+    { "name": "real-like-no-plan", "doc": "real-like", "spec": "tests/fixtures/baseline/v0.4/plan-test.spec.json" },
+    { "name": "thesis-like-w5", "doc": "thesis-like", "spec": "tests/fixtures/baseline/v0.4/w5.spec.json" },
+    { "name": "sample-w5", "doc": "sample", "spec": "tests/fixtures/baseline/v0.4/w5.spec.json" },
+    { "name": "thesis-like-structure-single", "doc": "thesis-like", "spec": "tests/fixtures/baseline/v0.4/structure.spec.json", "plan": "tests/fixtures/baseline/v0.4/structure-single.plan.json" },
+    { "name": "thesis-like-structure-double", "doc": "thesis-like", "spec": "tests/fixtures/baseline/v0.4/structure.spec.json", "plan": "tests/fixtures/baseline/v0.4/structure-double.plan.json" },
+    { "name": "thesis-like-structure-no-layout", "doc": "thesis-like", "spec": "tests/fixtures/baseline/v0.4/structure.spec.json" }
+  ]
+}

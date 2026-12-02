@@ -1,0 +1,315 @@
+{
+  "name": "word_format",
+  "title": "按规范排版 Word 论文",
+  "description": "按一份排版规范（学校、期刊对论文样子的要求）排一份 Word 文档（.docx），只改格式不改字，交回排好的新文件和中文报告（不改原文件，存到哪由用户定）。能做：页面（A4、页边距、页眉页脚距离、装订线）；正文、各级标题、题注、表格文字、图片段落、脚注、参考文献、页眉页脚、目录、代码各自的字体字号行距对齐缩进段前段后（改样式，再清掉和样式冲突的直接格式，加粗斜体上下标这类有含义的不动）；结构类：分区（封面、前置部分、正文、正文之后）后各自的页眉（文字、{章名}、横线，单面或分奇偶页）、页码（前置部分罗马数字、正文阿拉伯数字，各自从 1 起）、正文从奇数页起、三线表、脚注编号（①②③、每页重新编号）、紧跟上一级标题时段前不空、目录（有的按现在的标题更新条目，没有的在计划指定的位置生成，带跳到标题的链接）、编号公式（公式居中、编号靠右；公式和编号在同一段的、编号在下一段的、表格排的都认）、四线表（合计行上面加线）、表注（紧跟表格的「注：」段）、脚注分隔线。plan 是这一份文档的计划（可选）：粘贴来的样式归到哪个样式（style_map）、按文字认的段落（paragraph_rules，如手动排的图题）、封面这类不能动的分节（protect_sections）、各部分从哪段开始（layout，段落编号照 word_read）、目录放在哪（layout.toc_at）、不排的编号公式（layout.skip_equations）、认合计行的字（layout.total_labels）。不做：改字（目录条目和编号公式前后的空白除外）、挪段落、算页码（目录和页码引用交给 Word 更新域）、修订、批注、文本框里的版式。排完用另一个解析器核对：字、域、图片、公式、脚注一个不差，只有该变的变了；核对不过不交文件。规范逐项是否生效也列在报告里（✗ 的写了期望和实际）。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要排的 .docx 的路径"
+      },
+      "spec": {
+        "type": "object",
+        "description": "排版规范。字段：name（名字，必填）；page（paper 只能是 \"A4\"、margins_cm 的 top/bottom/left/right、header_cm、footer_cm、gutter_cm）；body、caption、table_text、figure、footnote、bibliography、header_footer、table_note（表注）、toc（各是一类段落的样子：font_latin、font_east_asia、size_pt、bold、italic、color（六位十六进制）、align（both/center/left/right）、line_spacing（倍数）或 line_spacing_exact_pt（固定值，磅，二选一）、space_before_pt、space_after_pt、first_line_indent_chars、page_break_before）；headings（数组，每项 level 1–9 加上面那些）；toc 也能分级写成同样的数组（toc 1–9）；code（style_names 加上面那些）；direct_formatting（strip_fonts、strip_sizes、strip_colors、strip_paragraph_spacing，四个都写；keep_fonts；不写就全清）；update_fields_on_open；structure（header：single/odd/even 各有 left/center/right，章名写 {章名}，rule 横线；page_numbers：align、front_format、body_format（upper_roman/lower_roman/decimal）；body_on_odd_page；three_line_tables；footnote_numbering：format（circled/decimal）、restart（each_page/each_section/continuous）；tight_headings：如 [2]；toc：depth 收几级、title 新生成时的标题（不写是「目  录」）；equation_numbers：true；four_line_tables：true（要和 three_line_tables 一起）；footnote_separator：length_cm 或 length_ratio（版心宽度的几分之几）、width_pt）。不写的项保留原文档的样子。完整的 JSON Schema 在引擎的 tools/schemas/format-spec.json"
+      },
+      "plan": {
+        "type": "object",
+        "description": "这一份文档的排版计划（可选）：style_map（{\"Normal (Web)\": \"Normal\"}）、paragraph_rules（[{pattern, max_chars, style}]）、protect_sections（[1]）、layout（front_start、body_start、back_start 各是 {paragraph, text}，段落编号和那一段开头的字照 word_read；duplex 双面；skip_tables 不排三线表的第几个表格；toc_at 没有目录时新目录放在哪一段前面，{paragraph, text}；skip_equations 不排的编号公式的段落编号；total_labels 认合计行的字）。页眉、页码、奇数页起要给 layout.body_start，没给就不做这几样、报告里说明。完整的 JSON Schema 在 tools/schemas/format-plan.json"
+      },
+      "name": {
+        "type": "string",
+        "description": "交回的文件名（默认和原文件同名）"
+      }
+    },
+    "required": [
+      "file",
+      "spec"
+    ]
+  },
+  "result": "排好的新文件（附件）和中文报告（Markdown）：结论、改了什么（样式、清掉的直接格式、样式映射、受保护的区域、分区、页眉页码、三线表、四线表、目录、编号公式、表注、脚注分隔线……）、没处理原样留着的、提示、规范核对（每项 ✓ ✗ 和说明）。data 里是 name、bytes、report（排版做了什么）、checks（item、ok、detail）、failed（不符合的项数）。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "report": {
+        "type": "object",
+        "description": "排版做了什么：styles_changed、styles_created、parts_changed、runs_cleaned、paragraphs_cleaned、remapped、structure……"
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "规范逐项是否生效：item、ok、detail"
+      },
+      "failed": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "规范核对里不符合的项数"
+      }
+    },
+    "required": [
+      "report",
+      "checks",
+      "failed"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能排 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再排。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_spec",
+      "message": "规范或计划写得不对（字段、取值、正则；计划里的段落编号和开头对不上；计划要的样式文档里没有也建不了）。",
+      "hint": "照说明改规范或计划；段落编号对不上就重新 word_read 那一段。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "排出的文件核对不过（有不该变的变了），没有交出文件。",
+      "hint": "告诉用户这次没能排，message 里写了哪里不对；可以去掉相关的要求再试。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 2000
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust，只交回新文件的字节（附件），不改原文件。和 Pith docx-engine 的排版逐字节一样（规范、计划的 JSON 字段也一样）。从要求文档提炼规范、给论文拟计划是 App 的事。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/real-like.docx",
+        "spec": {
+          "name": "测试规范",
+          "page": {
+            "paper": "A4",
+            "margins_cm": {
+              "top": 3.0,
+              "bottom": 2.5,
+              "left": 2.5,
+              "right": 2.5
+            }
+          },
+          "body": {
+            "font_latin": "Times New Roman",
+            "font_east_asia": "宋体",
+            "size_pt": 12,
+            "align": "both",
+            "line_spacing_exact_pt": 20,
+            "first_line_indent_chars": 2
+          },
+          "headings": [
+            {
+              "level": 1,
+              "font_east_asia": "黑体",
+              "size_pt": 16,
+              "align": "center",
+              "page_break_before": true
+            }
+          ],
+          "caption": {
+            "size_pt": 10.5,
+            "align": "center"
+          }
+        },
+        "plan": {
+          "style_map": {
+            "Normal (Web)": "Normal",
+            "p1": "Normal"
+          },
+          "paragraph_rules": [
+            {
+              "pattern": "^(图|表)\\s*\\d+(\\s|：)",
+              "max_chars": 40,
+              "style": "caption"
+            }
+          ],
+          "protect_sections": [
+            1
+          ]
+        }
+      },
+      "expect": {
+        "contains": "**结论：通过**",
+        "data": {
+          "name": "real-like.docx",
+          "failed": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/thesis-like.docx",
+        "spec": {
+          "name": "结构",
+          "structure": {
+            "header": {
+              "single": {
+                "left": "某某大学本科毕业论文",
+                "right": "{章名}"
+              },
+              "rule": true
+            },
+            "page_numbers": {
+              "front_format": "upper_roman",
+              "body_format": "decimal"
+            },
+            "three_line_tables": true
+          }
+        },
+        "plan": {
+          "layout": {
+            "front_start": {
+              "paragraph": 3,
+              "text": "摘  要"
+            },
+            "body_start": {
+              "paragraph": 8,
+              "text": "1 引言"
+            }
+          }
+        },
+        "name": "排好的.docx"
+      },
+      "expect": {
+        "contains": "排成三线表",
+        "data": {
+          "name": "排好的.docx",
+          "failed": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/thesis-like.docx",
+        "spec": {
+          "name": "x",
+          "structure": {
+            "page_numbers": {
+              "body_format": "decimal"
+            }
+          }
+        },
+        "plan": {
+          "layout": {
+            "body_start": {
+              "paragraph": 8,
+              "text": "第一章"
+            }
+          }
+        }
+      },
+      "expect": {
+        "error": "bad_spec"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "spec": {
+          "name": "x",
+          "page": {
+            "paper": "Letter"
+          }
+        }
+      },
+      "expect": {
+        "error": "bad_spec"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/extras.docx",
+        "spec": {
+          "name": "目录和编号公式",
+          "toc": [
+            {
+              "level": 1,
+              "font_east_asia": "黑体",
+              "size_pt": 14
+            },
+            {
+              "level": 2,
+              "size_pt": 12
+            }
+          ],
+          "structure": {
+            "toc": {
+              "depth": 2
+            },
+            "equation_numbers": true
+          }
+        },
+        "plan": {
+          "layout": {
+            "toc_at": {
+              "paragraph": 5,
+              "text": "1 引言"
+            }
+          }
+        }
+      },
+      "expect": {
+        "contains": "编号公式",
+        "data": {
+          "failed": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/extras.docx",
+        "spec": {
+          "name": "四线表和表注",
+          "table_note": {
+            "size_pt": 9,
+            "align": "left"
+          },
+          "structure": {
+            "three_line_tables": true,
+            "four_line_tables": true,
+            "footnote_separator": {
+              "length_ratio": 0.25
+            }
+          }
+        }
+      },
+      "expect": {
+        "contains": "四线表",
+        "data": {
+          "failed": 0
+        }
+      }
+    }
+  ]
+}

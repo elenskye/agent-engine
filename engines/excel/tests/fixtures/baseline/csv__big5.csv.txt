@@ -1,0 +1,18 @@
+# csv/big5.csv
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo office.rs · read_table
+错误：认不出 CSV 的文字编码，请另存为 UTF-8 的 CSV 再添加
+
+## pith content.rs · decode + csv_rows
+["柒ボㄒカ参璸"]
+["カ","﹗","弧","肂"]
+["籓カ","2024Q4","盿硆腹, ㎝\"ま腹\"","48200"]
+["蔼动カ","2024Q4","ㄢ︽\r\nず甧","61500"]
+
+## pith content.rs · table_text
+柒ボㄒカ参璸
+カ	﹗	弧	肂
+籓カ	2024Q4	盿硆腹, ㎝"ま腹"	48200
+蔼动カ	2024Q4	ㄢ︽ ず甧	61500
+

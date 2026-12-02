@@ -1,0 +1,36 @@
+[package]
+name = "engine-core"
+description = "agent-engine 各引擎共用的小库：工具清单、调用、命令行骨架、find、取消、花钱的规矩、清理、段落的稳定编号"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# 文字编码的识别和解码（src/encoding.rs）：engine-txt、engine-excel 的 CSV 用
+encoding = ["dep:chardetng", "dep:encoding_rs"]
+# 清理开发目录（src/clean.rs）和命令行 engine-clean：各引擎的 scripts/clean.sh 用，App 不用开
+clean = []
+
+[dependencies]
+chardetng = { version = "^1.0.0", optional = true }
+encoding_rs = { version = "^0.8.35", optional = true }
+serde = { version = "^1.0.229", features = ["derive"] }
+serde_json = "^1.0.154"
+tempfile = "^3.27.0"
+unicode-general-category = "^1.1.0"
+unicode-normalization = "^0.1.26"
+unicode-script = "^0.5.9"
+zeroize = "^1.9.1"
+
+[[bin]]
+name = "engine-clean"
+path = "src/bin/engine-clean.rs"
+required-features = ["clean"]
+
+[[example]]
+name = "demo"
+path = "examples/demo/main.rs"
+test = true

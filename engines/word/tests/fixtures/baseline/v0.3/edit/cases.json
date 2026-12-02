@@ -1,0 +1,2215 @@
+[
+  {
+    "edits": [
+      [
+        1,
+        "我对贵公司的 高级**产品负责人** 岗位非常感兴趣。"
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-bold-kept",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 求职信"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "我对贵公司的 高级**产品负责人** 岗位非常感兴趣。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": true,
+            "text": "| 技能 | Rust & SQL |"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "电话\t123"
+          },
+          {
+            "fixed": "域（页码、目录这类）",
+            "item": 4,
+            "table": false,
+            "text": "1"
+          },
+          {
+            "fixed": "空段",
+            "item": 5,
+            "table": false,
+            "text": ""
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "b8110211a851067c47cc5a30c3488d587a354fbd982550e91b06b46bff878341"
+          ],
+          [
+            "word/extra.bin",
+            "8dfef3faa531cad70736cb40ad8932ffb50887f5a8fffd209193b545c4e354ae"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        3,
+        "手机\t+86 123"
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-tab-kept",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 求职信"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "我对贵公司的 **产品经理** 岗位很感兴趣。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": true,
+            "text": "| 技能 | Rust & SQL |"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "手机\t+86 123"
+          },
+          {
+            "fixed": "域（页码、目录这类）",
+            "item": 4,
+            "table": false,
+            "text": "1"
+          },
+          {
+            "fixed": "空段",
+            "item": 5,
+            "table": false,
+            "text": ""
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "c29d52fa5b25667e1006d468abd16501491932776e6c880370db23251edb1468"
+          ],
+          [
+            "word/extra.bin",
+            "8dfef3faa531cad70736cb40ad8932ffb50887f5a8fffd209193b545c4e354ae"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        3,
+        "手机 123"
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-tab-removed",
+    "result": {
+      "err": "这段的改动碰到了制表符或换行，没法保留格式"
+    }
+  },
+  {
+    "edits": [
+      [
+        2,
+        "x"
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-table-as-text",
+    "result": {
+      "err": "第 3 段是表格：只能改格子里的字，行数、每行的格数不变（原来 1 行，一行一行写，格子用 | 隔开）"
+    }
+  },
+  {
+    "edits": [
+      [
+        2,
+        ""
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-table-deleted",
+    "result": {
+      "err": "第 3 段是表格，不能整个删掉"
+    }
+  },
+  {
+    "edits": [
+      [
+        4,
+        "2"
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-field",
+    "result": {
+      "err": "第 5 段是域（页码、目录这类），不能改"
+    }
+  },
+  {
+    "edits": [
+      [
+        0,
+        "#  求职信 <草稿> & 2\\*3"
+      ]
+    ],
+    "input": "pomelo-sample",
+    "name": "sample-escaped",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 求职信 <草稿> & 2\\*3"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "我对贵公司的 **产品经理** 岗位很感兴趣。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": true,
+            "text": "| 技能 | Rust & SQL |"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "电话\t123"
+          },
+          {
+            "fixed": "域（页码、目录这类）",
+            "item": 4,
+            "table": false,
+            "text": "1"
+          },
+          {
+            "fixed": "空段",
+            "item": 5,
+            "table": false,
+            "text": ""
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "a03b3d6e7ce01a443db8d26a96697826cedb8aad85cce5c825561f9de30f745a"
+          ],
+          [
+            "word/extra.bin",
+            "8dfef3faa531cad70736cb40ad8932ffb50887f5a8fffd209193b545c4e354ae"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "| 技能 | 程度 |\n| SQL | **精通** |\n| Figma | 一般 |\n| Go （在学） |  |"
+      ]
+    ],
+    "input": "pomelo-table",
+    "name": "table-cells",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "技能表"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": true,
+            "text": "| 技能 | 程度 |\n| SQL | **精通** |\n| Figma | 一般 |\n| Go （在学） |  |"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "3739c1d6bf224ed5b8e176a24817b6acc92fa562f63055e4d449a6eb74568a48"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "| 技能 | 程度 |\n|---|---|\n| SQL | 熟练 |\n| Figma | **一般** |\n| Go （在学） |  |"
+      ]
+    ],
+    "input": "pomelo-table",
+    "name": "table-marks",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "技能表"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": true,
+            "text": "| 技能 | 程度 |\n| SQL | 熟练 |\n| Figma | **一般** |\n| Go （在学） |  |"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "dd2554d097700266eb991c220f3d3b4651972d96d2574c308270038669f65ba9"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "| 技能 | 程度 |\n| SQL | **精通** |\n| Figma | 一般 |\n| Go （在学） |  |\n| Rust | 一般 |"
+      ]
+    ],
+    "input": "pomelo-table",
+    "name": "table-row-added",
+    "result": {
+      "err": "第 2 段是表格：只能改格子里的字，行数、每行的格数不变（原来 4 行，一行一行写，格子用 | 隔开）"
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "| 技能 | 程度 |\n| SQL | **精通** |\n| Figma | 一般 |\n| Go |  |"
+      ]
+    ],
+    "input": "pomelo-table",
+    "name": "table-two-paras",
+    "result": {
+      "err": "第 2 段表格第 4 行第 1 格里有好几段，不能改"
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "| 技能 | 程度 |\n| SQL | **精通** |\n| Figma | 一般 |\n| Go （在学） | 入门 |"
+      ]
+    ],
+    "input": "pomelo-table",
+    "name": "table-merged",
+    "result": {
+      "err": "第 2 段表格第 4 行第 2 格和上面的格子合并了，不能改"
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "这周做完了**知识库**。"
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-bold-split",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 周报"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "这周做完了**知识库**。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "- 测试通过"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "1. 第一步"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "有书签的一段"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "下周计划"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "de13a937b484e10532d74c75a52cf85116e07bc6874fb89fbebb1c3a03053a4b"
+          ],
+          [
+            "word/styles.xml",
+            "b3a8410c7b3aad18a9407a54d96389744f12a94ca538acd1fbf1770bf71c0754"
+          ],
+          [
+            "word/numbering.xml",
+            "58b1592c5d02421843b1841b554921a8fb887d8b6250496c3912a261cd971f55"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "这周*做完*了<u>知识库</u>。"
+      ]
+    ],
+    "input": "case:styled-bold-split",
+    "name": "styled-marks-again",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 周报"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "这周*做完*了<u>知识库</u>。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "- 测试通过"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "1. 第一步"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "有书签的一段"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "下周计划"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "92d736441d560dadcf2c629836dcbc8114488629dadffeeb29a9497b75f2421c"
+          ],
+          [
+            "word/styles.xml",
+            "b3a8410c7b3aad18a9407a54d96389744f12a94ca538acd1fbf1770bf71c0754"
+          ],
+          [
+            "word/numbering.xml",
+            "58b1592c5d02421843b1841b554921a8fb887d8b6250496c3912a261cd971f55"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        5,
+        "## 下周计划"
+      ],
+      [
+        0,
+        "周报"
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-headings",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "周报"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "这周做完了知识库。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "- 测试通过"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "1. 第一步"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "有书签的一段"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "## 下周计划"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "aa48035e48381bd13278383c2ed0c16842848c1a7247c9d012aa28d865edd0ba"
+          ],
+          [
+            "word/styles.xml",
+            "b3a8410c7b3aad18a9407a54d96389744f12a94ca538acd1fbf1770bf71c0754"
+          ],
+          [
+            "word/numbering.xml",
+            "58b1592c5d02421843b1841b554921a8fb887d8b6250496c3912a261cd971f55"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        5,
+        "### 下周计划"
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-no-heading-3",
+    "result": {
+      "err": "文档里没有「标题 3」样式，没法改成标题"
+    }
+  },
+  {
+    "edits": [
+      [
+        5,
+        "- 下周计划"
+      ],
+      [
+        3,
+        "第一步"
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-lists",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 周报"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "这周做完了知识库。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "- 测试通过"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "第一步"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "有书签的一段"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "- 下周计划"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "799ae4a710bd9f0c3936ae653978e117b8b370a77952f4e8bc79eb319544f158"
+          ],
+          [
+            "word/styles.xml",
+            "b3a8410c7b3aad18a9407a54d96389744f12a94ca538acd1fbf1770bf71c0754"
+          ],
+          [
+            "word/numbering.xml",
+            "58b1592c5d02421843b1841b554921a8fb887d8b6250496c3912a261cd971f55"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "这周做完了知识库。\n\n还修了两个 bug。\n\n## 小结"
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-new-paras",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 周报"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "这周做完了知识库。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "还修了两个 bug。"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "## 小结"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "- 测试通过"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "1. 第一步"
+          },
+          {
+            "fixed": null,
+            "item": 6,
+            "table": false,
+            "text": "有书签的一段"
+          },
+          {
+            "fixed": null,
+            "item": 7,
+            "table": false,
+            "text": "下周计划"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "a6955bbcec4496634a30ed8c34c1b2dfd2a5e740cecef5bea3d625e553cc9615"
+          ],
+          [
+            "word/styles.xml",
+            "b3a8410c7b3aad18a9407a54d96389744f12a94ca538acd1fbf1770bf71c0754"
+          ],
+          [
+            "word/numbering.xml",
+            "58b1592c5d02421843b1841b554921a8fb887d8b6250496c3912a261cd971f55"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        5,
+        ""
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-deleted",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 周报"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "这周做完了知识库。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "- 测试通过"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "1. 第一步"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "有书签的一段"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/document.xml",
+            "121d1723f9daebcffd34c8dff40fd48a3b9982b29c6a4a84b844e7336a6d0d3b"
+          ],
+          [
+            "word/styles.xml",
+            "b3a8410c7b3aad18a9407a54d96389744f12a94ca538acd1fbf1770bf71c0754"
+          ],
+          [
+            "word/numbering.xml",
+            "58b1592c5d02421843b1841b554921a8fb887d8b6250496c3912a261cd971f55"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        4,
+        ""
+      ]
+    ],
+    "input": "pomelo-styled",
+    "name": "styled-bookmark-kept",
+    "result": {
+      "err": "第 5 段有书签或批注，不能整段删"
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "**三年产品经验，负责过两个 App 从零到上线。**我擅长和工程师一起把模糊的需求拆成能做的小步。"
+      ],
+      [
+        10,
+        "## 兴趣爱好"
+      ],
+      [
+        7,
+        "熟悉数据分析，会用一点 SQL。\n\n英语：CET-6，能读英文文档"
+      ],
+      [
+        12,
+        ""
+      ]
+    ],
+    "input": "reply-resume",
+    "name": "resume-format",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 张小柚"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "**三年产品经验，负责过两个 App 从零到上线。**我擅长和工程师一起把模糊的需求拆成能做的小步。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "## 工作经历"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "**柚子科技** · 产品经理 · 2023–2026"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "- 负责记账 App 的会员体系，付费转化提升 30%。"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "- 带三个人的小组做用户访谈。"
+          },
+          {
+            "fixed": null,
+            "item": 6,
+            "table": false,
+            "text": "## 技能"
+          },
+          {
+            "fixed": null,
+            "item": 7,
+            "table": false,
+            "text": "熟悉数据分析，会用一点 SQL。"
+          },
+          {
+            "fixed": null,
+            "item": 8,
+            "table": false,
+            "text": "英语：CET-6，能读英文文档"
+          },
+          {
+            "fixed": null,
+            "item": 9,
+            "table": true,
+            "text": "| **技能** | **程度** |\n| SQL | 熟练 |\n| Figma | 一般 |"
+          },
+          {
+            "fixed": "空段",
+            "item": 10,
+            "table": false,
+            "text": ""
+          },
+          {
+            "fixed": null,
+            "item": 11,
+            "table": false,
+            "text": "## 兴趣爱好"
+          },
+          {
+            "fixed": null,
+            "item": 12,
+            "table": false,
+            "text": "爱好：跑步、做饭。"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/_rels/document.xml.rels",
+            "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+          ],
+          [
+            "word/document.xml",
+            "8e2e00751186b89c71aee88f26d98bae7aba72b507c700c07fc5d4780ad49466"
+          ],
+          [
+            "word/styles.xml",
+            "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+          ],
+          [
+            "word/numbering.xml",
+            "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        8,
+        "| **技能** | **程度** |\n| SQL | 熟练 |\n| Figma | 熟练 |"
+      ]
+    ],
+    "input": "reply-resume",
+    "name": "resume-table",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 张小柚"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "三年产品经验，负责过两个 App 从零到上线。我擅长和工程师一起把模糊的需求拆成能做的小步。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "## 工作经历"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "**柚子科技** · 产品经理 · 2023–2026"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "- 负责记账 App 的会员体系，付费转化提升 30%。"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "- 带三个人的小组做用户访谈。"
+          },
+          {
+            "fixed": null,
+            "item": 6,
+            "table": false,
+            "text": "## 技能"
+          },
+          {
+            "fixed": null,
+            "item": 7,
+            "table": false,
+            "text": "熟悉数据分析，会用一点 SQL。"
+          },
+          {
+            "fixed": null,
+            "item": 8,
+            "table": true,
+            "text": "| **技能** | **程度** |\n| SQL | 熟练 |\n| Figma | 熟练 |"
+          },
+          {
+            "fixed": "空段",
+            "item": 9,
+            "table": false,
+            "text": ""
+          },
+          {
+            "fixed": null,
+            "item": 10,
+            "table": false,
+            "text": "## 其他"
+          },
+          {
+            "fixed": null,
+            "item": 11,
+            "table": false,
+            "text": "爱好：跑步、做饭。"
+          },
+          {
+            "fixed": null,
+            "item": 12,
+            "table": false,
+            "text": "以上信息真实有效。"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/_rels/document.xml.rels",
+            "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+          ],
+          [
+            "word/document.xml",
+            "bf719e9df684a1cb218815f7a9c3a856cc709998988874930ad48046c3a184ee"
+          ],
+          [
+            "word/styles.xml",
+            "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+          ],
+          [
+            "word/numbering.xml",
+            "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "| **项目** | **负责人** | **截止** |\n| 官网改版 | 张小柚 | 10 月 31 日 |\n| 年度总结 | 小王 | 10 月 25 日 |\n| 招聘 | 张小柚 | 10 月 31 日 |"
+      ]
+    ],
+    "input": "reply-plan",
+    "name": "plan-fill",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 十月计划"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": true,
+            "text": "| **项目** | **负责人** | **截止** |\n| 官网改版 | 张小柚 | 10 月 31 日 |\n| 年度总结 | 小王 | 10 月 25 日 |\n| 招聘 | 张小柚 | 10 月 31 日 |"
+          },
+          {
+            "fixed": "空段",
+            "item": 2,
+            "table": false,
+            "text": ""
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "有问题找小王。"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/_rels/document.xml.rels",
+            "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+          ],
+          [
+            "word/document.xml",
+            "2cb3522897e900fb6c8539a7311318e44bad2199e0219ff04afa7ada80c215fe"
+          ],
+          [
+            "word/styles.xml",
+            "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+          ],
+          [
+            "word/numbering.xml",
+            "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        1,
+        "尊敬的招聘经理："
+      ]
+    ],
+    "input": "reply-letter",
+    "name": "letter-greeting",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 求职信"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "尊敬的招聘经理："
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "我在招聘网站上看到贵公司招聘产品经理，很感兴趣。我有三年产品经验，做过记账和健身两个 App。"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "我希望能加入贵公司，和团队一起把产品做好。期待您的回复。"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "张小柚"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "2026 年 10 月 19 日"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/_rels/document.xml.rels",
+            "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+          ],
+          [
+            "word/document.xml",
+            "72bd633c297dd7ee44f8241023ffe30b0835c053a1801121d9ef6b51485e4b03"
+          ],
+          [
+            "word/styles.xml",
+            "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+          ],
+          [
+            "word/numbering.xml",
+            "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "edits": [
+      [
+        0,
+        "# 用户服务手册"
+      ],
+      [
+        1,
+        "第 1 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        2,
+        "第 2 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        3,
+        "第 3 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        4,
+        "第 4 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        5,
+        "第 5 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        6,
+        "第 6 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        7,
+        "第 7 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        8,
+        "第 8 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        9,
+        "第 9 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        10,
+        "第 10 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        11,
+        "第 11 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        12,
+        "第 12 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        13,
+        "第 13 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        14,
+        "第 14 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        15,
+        "第 15 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        16,
+        "第 16 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        17,
+        "第 17 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        18,
+        "第 18 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        19,
+        "第 19 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        20,
+        "第 20 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        21,
+        "第 21 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        22,
+        "第 22 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        23,
+        "第 23 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        24,
+        "第 24 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        25,
+        "第 25 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        26,
+        "第 26 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        27,
+        "第 27 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        28,
+        "第 28 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        29,
+        "第 29 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        30,
+        "第 30 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        31,
+        "第 31 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        32,
+        "第 32 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        33,
+        "第 33 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        34,
+        "第 34 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        35,
+        "第 35 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        36,
+        "第 36 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        37,
+        "第 37 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        38,
+        "第 38 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        39,
+        "第 39 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        40,
+        "第 40 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        41,
+        "第 41 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        42,
+        "第 42 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        43,
+        "第 43 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        44,
+        "第 44 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        45,
+        "第 45 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        46,
+        "第 46 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        47,
+        "第 47 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        48,
+        "第 48 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        49,
+        "第 49 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        50,
+        "第 50 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        51,
+        "第 51 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        52,
+        "第 52 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        53,
+        "第 53 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        54,
+        "第 54 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        55,
+        "第 55 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        56,
+        "第 56 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        57,
+        "第 57 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        58,
+        "第 58 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        59,
+        "第 59 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        60,
+        "第 60 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        61,
+        "第 61 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        62,
+        "第 62 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        63,
+        "第 63 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        64,
+        "第 64 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        65,
+        "第 65 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        66,
+        "第 66 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        67,
+        "第 67 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        68,
+        "第 68 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        69,
+        "第 69 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        70,
+        "第 70 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        71,
+        "第 71 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        72,
+        "第 72 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        73,
+        "第 73 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        74,
+        "第 74 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        75,
+        "第 75 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        76,
+        "第 76 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        77,
+        "第 77 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        78,
+        "第 78 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        79,
+        "第 79 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        80,
+        "第 80 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        81,
+        "第 81 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        82,
+        "第 82 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        83,
+        "第 83 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        84,
+        "第 84 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        85,
+        "第 85 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        86,
+        "第 86 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ],
+      [
+        87,
+        "第 87 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+      ],
+      [
+        88,
+        "第 88 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+      ],
+      [
+        89,
+        "第 89 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+      ],
+      [
+        90,
+        "第 90 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+      ]
+    ],
+    "input": "reply-manual",
+    "name": "manual-every-item",
+    "result": {
+      "ok": {
+        "items": [
+          {
+            "fixed": null,
+            "item": 0,
+            "table": false,
+            "text": "# 用户服务手册"
+          },
+          {
+            "fixed": null,
+            "item": 1,
+            "table": false,
+            "text": "第 1 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 2,
+            "table": false,
+            "text": "第 2 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 3,
+            "table": false,
+            "text": "第 3 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 4,
+            "table": false,
+            "text": "第 4 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 5,
+            "table": false,
+            "text": "第 5 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 6,
+            "table": false,
+            "text": "第 6 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 7,
+            "table": false,
+            "text": "第 7 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 8,
+            "table": false,
+            "text": "第 8 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 9,
+            "table": false,
+            "text": "第 9 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 10,
+            "table": false,
+            "text": "第 10 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 11,
+            "table": false,
+            "text": "第 11 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 12,
+            "table": false,
+            "text": "第 12 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 13,
+            "table": false,
+            "text": "第 13 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 14,
+            "table": false,
+            "text": "第 14 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 15,
+            "table": false,
+            "text": "第 15 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 16,
+            "table": false,
+            "text": "第 16 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 17,
+            "table": false,
+            "text": "第 17 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 18,
+            "table": false,
+            "text": "第 18 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 19,
+            "table": false,
+            "text": "第 19 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 20,
+            "table": false,
+            "text": "第 20 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 21,
+            "table": false,
+            "text": "第 21 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 22,
+            "table": false,
+            "text": "第 22 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 23,
+            "table": false,
+            "text": "第 23 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 24,
+            "table": false,
+            "text": "第 24 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 25,
+            "table": false,
+            "text": "第 25 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 26,
+            "table": false,
+            "text": "第 26 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 27,
+            "table": false,
+            "text": "第 27 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 28,
+            "table": false,
+            "text": "第 28 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 29,
+            "table": false,
+            "text": "第 29 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 30,
+            "table": false,
+            "text": "第 30 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 31,
+            "table": false,
+            "text": "第 31 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 32,
+            "table": false,
+            "text": "第 32 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 33,
+            "table": false,
+            "text": "第 33 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 34,
+            "table": false,
+            "text": "第 34 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 35,
+            "table": false,
+            "text": "第 35 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 36,
+            "table": false,
+            "text": "第 36 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 37,
+            "table": false,
+            "text": "第 37 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 38,
+            "table": false,
+            "text": "第 38 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 39,
+            "table": false,
+            "text": "第 39 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 40,
+            "table": false,
+            "text": "第 40 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 41,
+            "table": false,
+            "text": "第 41 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 42,
+            "table": false,
+            "text": "第 42 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 43,
+            "table": false,
+            "text": "第 43 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 44,
+            "table": false,
+            "text": "第 44 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 45,
+            "table": false,
+            "text": "第 45 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 46,
+            "table": false,
+            "text": "第 46 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 47,
+            "table": false,
+            "text": "第 47 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 48,
+            "table": false,
+            "text": "第 48 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 49,
+            "table": false,
+            "text": "第 49 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 50,
+            "table": false,
+            "text": "第 50 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 51,
+            "table": false,
+            "text": "第 51 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 52,
+            "table": false,
+            "text": "第 52 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 53,
+            "table": false,
+            "text": "第 53 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 54,
+            "table": false,
+            "text": "第 54 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 55,
+            "table": false,
+            "text": "第 55 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 56,
+            "table": false,
+            "text": "第 56 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 57,
+            "table": false,
+            "text": "第 57 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 58,
+            "table": false,
+            "text": "第 58 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 59,
+            "table": false,
+            "text": "第 59 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 60,
+            "table": false,
+            "text": "第 60 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 61,
+            "table": false,
+            "text": "第 61 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 62,
+            "table": false,
+            "text": "第 62 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 63,
+            "table": false,
+            "text": "第 63 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 64,
+            "table": false,
+            "text": "第 64 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 65,
+            "table": false,
+            "text": "第 65 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 66,
+            "table": false,
+            "text": "第 66 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 67,
+            "table": false,
+            "text": "第 67 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 68,
+            "table": false,
+            "text": "第 68 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 69,
+            "table": false,
+            "text": "第 69 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 70,
+            "table": false,
+            "text": "第 70 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 71,
+            "table": false,
+            "text": "第 71 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 72,
+            "table": false,
+            "text": "第 72 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 73,
+            "table": false,
+            "text": "第 73 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 74,
+            "table": false,
+            "text": "第 74 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 75,
+            "table": false,
+            "text": "第 75 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 76,
+            "table": false,
+            "text": "第 76 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 77,
+            "table": false,
+            "text": "第 77 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 78,
+            "table": false,
+            "text": "第 78 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 79,
+            "table": false,
+            "text": "第 79 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 80,
+            "table": false,
+            "text": "第 80 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 81,
+            "table": false,
+            "text": "第 81 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 82,
+            "table": false,
+            "text": "第 82 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 83,
+            "table": false,
+            "text": "第 83 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 84,
+            "table": false,
+            "text": "第 84 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 85,
+            "table": false,
+            "text": "第 85 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 86,
+            "table": false,
+            "text": "第 86 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          },
+          {
+            "fixed": null,
+            "item": 87,
+            "table": false,
+            "text": "第 87 条：用户来电时，先确认用户的姓名和订单号；用户询问发票时转财务。"
+          },
+          {
+            "fixed": null,
+            "item": 88,
+            "table": false,
+            "text": "第 88 条：用户来电时，先确认用户的姓名和订单号；用户情绪激动时先道歉。"
+          },
+          {
+            "fixed": null,
+            "item": 89,
+            "table": false,
+            "text": "第 89 条：用户来电时，先确认用户的姓名和订单号；用户要求退款时按流程登记。"
+          },
+          {
+            "fixed": null,
+            "item": 90,
+            "table": false,
+            "text": "第 90 条：用户来电时，先确认用户的姓名和订单号；用户投诉物流时联系仓库。"
+          }
+        ],
+        "parts": [
+          [
+            "[Content_Types].xml",
+            "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+          ],
+          [
+            "_rels/.rels",
+            "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+          ],
+          [
+            "word/_rels/document.xml.rels",
+            "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+          ],
+          [
+            "word/document.xml",
+            "4e394bc7d6b6991a8bd6eb266104b29e7b7002d6721bf9a2c76f330ec3e1e9b1"
+          ],
+          [
+            "word/styles.xml",
+            "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+          ],
+          [
+            "word/numbering.xml",
+            "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+          ]
+        ]
+      }
+    }
+  }
+]

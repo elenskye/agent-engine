@@ -1,0 +1,42 @@
+[package]
+name = "engine-web"
+description = "网页引擎：搜索、抓取、取正文"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+chardetng = "^1.0.0"
+# 跟 Peck 同一版（和 Tauri 共用 html5ever 0.39），见 THIRD_PARTY.md
+dom_smoothie = "^0.18.2"
+dom_query = { version = "^0.28.0", features = ["markdown"] }
+encoding_rs = "^0.8.44"
+engine-core = { path = "../../core" }
+# ureq-proto 的 TRACE 会记录原始 HTTP 报文，包括 Tavily 的鉴权头：编译时就去掉（和 engine-pdf 一样）
+log = { version = "^0.4.35", features = ["max_level_debug", "release_max_level_debug"] }
+# 公共后缀表（同一可注册域名、cookie 的 Domain，v0.5），编进库里、不用运行时下载
+psl = "^2.1.267"
+regex = "^1.13.2"
+serde = { version = "^1.0.229", features = ["derive"] }
+serde_json = "^1.0.154"
+url = "^2.5.9"
+
+# HTTP：Mac 上用系统 TLS（和 engine-pdf、Pith 一样），别的平台用 rustls（Linux 上不用装 OpenSSL）
+[target.'cfg(target_os = "macos")'.dependencies]
+ureq = { version = "^3.5.2", default-features = false, features = ["native-tls-no-default", "gzip", "brotli"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ureq = { version = "^3.5.2", default-features = false, features = ["rustls", "gzip", "brotli"] }
+
+[features]
+# 模拟服务：测试和 App 的模拟模式用（Fake：模拟的网站、Tavily、渲染器）
+fake = []
+# 离屏 WebKit 渲染（v0.5，只在 Mac 上真能用；别的平台编得过，渲染报 Unsupported）
+render = []
+
+[[bin]]
+name = "engine-web"
+path = "src/bin/engine-web.rs"

@@ -1,0 +1,343 @@
+{
+  "doc_text": "示例市 <青年> 就业 & 工资\n第 1 次调查\n概要\n失业率为 12.3%，17.6%（对不上）〔互相矛盾〕\n没有查到的\n灵活就业\n事实表\n编号 | 来源 | 摘录\nF1 | 公报 | 2024\t12.3\n\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Title",
+        "text": "示例市 <青年> 就业 & 工资"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Subtitle",
+        "text": "第 1 次调查"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "概要"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "失业率为 12.3%，17.6%（对不上）〔互相矛盾〕"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 3,
+        "section": 1,
+        "style": "heading 3",
+        "text": "没有查到的"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "灵活就业"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "事实表"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "编号"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "来源"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "摘录"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "F1"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "公报"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "2024\t12.3"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      }
+    ],
+    "sections": [
+      {
+        "chars": 75,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "示例市 <青年> 就业 & 工资",
+          "第 1 次调查",
+          "概要",
+          "失业率为 12.3%，17.6%（对不上）〔互相矛盾〕",
+          "没有查到的",
+          "灵活就业"
+        ],
+        "paragraphs": 14,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": "Normal",
+        "chars": 18,
+        "count": 6,
+        "id": "TableText",
+        "inTable": 6,
+        "name": "Table Text",
+        "outlineLevel": null,
+        "samples": [
+          "编号",
+          "来源",
+          "摘录",
+          "F1"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 30,
+        "count": 2,
+        "id": "ListParagraph",
+        "inTable": 0,
+        "name": "List Paragraph",
+        "outlineLevel": null,
+        "samples": [
+          "失业率为 12.3%，17.6%（对不上）〔互相…",
+          "灵活就业"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 5,
+        "count": 2,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "概要",
+          "事实表"
+        ]
+      },
+      {
+        "basedOn": null,
+        "chars": 0,
+        "count": 1,
+        "id": "Normal",
+        "inTable": 0,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": []
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 5,
+        "count": 1,
+        "id": "Subtitle",
+        "inTable": 0,
+        "name": "Subtitle",
+        "outlineLevel": null,
+        "samples": [
+          "第 1 次调查"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 12,
+        "count": 1,
+        "id": "Title",
+        "inTable": 0,
+        "name": "Title",
+        "outlineLevel": null,
+        "samples": [
+          "示例市 <青年> 就业 & 工资"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 5,
+        "count": 1,
+        "id": "Heading3",
+        "inTable": 0,
+        "name": "heading 3",
+        "outlineLevel": 3,
+        "samples": [
+          "没有查到的"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 3,
+        "firstRow": "编号 | 来源 | 摘录",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 8,
+        "rows": 2,
+        "section": 1
+      }
+    ],
+    "tables": 1
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ed0baac55992dcd4db6a024a3e064ee29960f9341ce52c4dbe6fe50ab24496c2"
+    ],
+    [
+      "_rels/.rels",
+      "b7ae6e1849778a0fa08ce4ad648050804c83b7a055e97ad92c7c234156896480"
+    ],
+    [
+      "docProps/core.xml",
+      "8b81e5db41a6bd7b56be5e01d6f7ce76e3edc0d9389216b178d92e35ef2907c6"
+    ],
+    [
+      "word/document.xml",
+      "a0d113b1bccc15df7c1519bdc734e70482d79af9cf28456a3a70ae407533c0c2"
+    ],
+    [
+      "word/styles.xml",
+      "ceeb403c4bc3305e02030ad96aae342e49b2a7cf1c440e4f4872701c9218e8f3"
+    ],
+    [
+      "word/numbering.xml",
+      "de78d60e34f71ca0e58ad4d1891491a4aebcb4b8fbb760326ecab491997ca769"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "1d4f42f30dad04a829640e0814a686118b06ec68e8c4e840c17d20bb7d3ba6eb"
+    ]
+  ]
+}

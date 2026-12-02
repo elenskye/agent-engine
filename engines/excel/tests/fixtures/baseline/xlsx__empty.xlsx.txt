@@ -1,0 +1,17 @@
+# xlsx/empty.xlsx
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo excel.rs · outline
+- 「Sheet1」0 行，到第 0 行、A 列
+
+## pomelo excel.rs · read_rows「Sheet1」
+
+
+## pomelo excel.rs · merged_text「Sheet1」
+
+
+## pomelo office.rs · read_table
+错误：表格是空的，没有可以读取的内容
+
+## pith content.rs · sheet_text
+错误：表格里没有内容

@@ -1,0 +1,83 @@
+# 真实网页核对用的网址（v0.2：上半是云端从海外抓的，下半是本机补的）。只存网址，网页快照放 local/pages/，不进 Git。
+# 用法：cp docs/real-pages.txt local/pages/urls.txt && ./scripts/snapshot.sh && cargo run --release --example pages
+# GitHub（本会话能读的只有 engine-web 自己）
+https://github.com/elenskye/engine-web
+https://github.com/elenskye/engine-web/blob/main/README.md
+https://github.com/elenskye/engine-web/blob/cloud/v0.2/docs/design.md
+https://github.com/elenskye/engine-web/blob/cloud/v0.2/docs/decisions/0005-encoding-detection.md
+https://github.com/elenskye/engine-web/tree/cloud/v0.2/docs
+https://github.com/elenskye/engine-web/commits/cloud/v0.2
+https://github.com/elenskye/engine-web/blob/cloud/v0.2/src/html.rs
+https://raw.githubusercontent.com/elenskye/engine-web/cloud/v0.2/README.md
+# X
+https://x.com/rustlang
+https://x.com/jack/status/20
+# 知网和同类网站
+https://oversea.cnki.net/
+https://oversea.cnki.net/index/
+https://scjg.cnki.net/kcms/detail/detail.aspx?dbcode=CFJD&dbname=CFJD2021&filename=RMLT202115024&v=
+https://kns.cnki.net/kns8s/defaultresult/index?kw=%E9%9D%92%E5%B9%B4%E5%A4%B1%E4%B8%9A
+https://www.wanfangdata.com.cn/
+https://sns.wanfangdata.com.cn/perio/shxyj
+https://edu.wanfangdata.com.cn/Magazine/Detail/snetyj
+https://www.cqvip.com/
+# 大数据、统计
+https://www.europeansocialsurvey.org/
+https://www.europeansocialsurvey.org/news/article/final-release-round-11-data
+https://www.europeansocialsurvey.org/data-portal?round=all&page=2
+https://ess.sikt.no/en/study/412db4fe-c77a-4e98-8ea4-6c19007f551b/
+https://www.stats.gov.cn/sj/zxfb/
+https://www.stats.gov.cn/sj/zxfb/202611/t20261127_1965949.html
+https://data.worldbank.org/indicator/NY.GDP.MKTP.CD
+https://ec.europa.eu/eurostat/statistics-explained/index.php?title=Population_and_population_change_statistics
+# 百科、论文
+https://en.wikipedia.org/wiki/European_Social_Survey
+https://zh.wikipedia.org/wiki/%E4%B8%AD%E5%9B%BD%E7%9F%A5%E7%BD%91
+https://arxiv.org/abs/1706.03762
+# 新闻、政府文件
+https://www.bbc.com/news/articles/c820q9wgrpyyo
+https://www.news.cn/world/20261124/d0aacb0a80a14e2a99dfd02a2fe94c66/c.html
+https://finance.people.com.cn/n1/2026/1127/c1004-40841227.html
+https://www.gov.cn/zhengce/content/202611/content_7085661.htm
+# 文档、博客
+https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html
+https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/
+https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table
+https://docs.python.org/3/library/json.html
+https://www.ruanyifeng.com/blog/
+# 知网文献页（海外访问会跳到验证码页）
+https://oversea.cnki.net/kcms/detail/detail.aspx?dbcode=CJFD&filename=RMLT202115024
+# —— 本机补的（2026-11-27，国内网络下抓）：门户和老编码页、学术长页、不是网页的 ——
+https://baike.baidu.com/item/%E4%B8%AD%E5%9B%BD%E7%9F%A5%E7%BD%91
+https://news.sina.com.cn/
+https://www.163.com/
+https://www.chinanews.com.cn/
+https://www.thepaper.cn/
+https://www.ithome.com/
+https://www.douban.com/
+https://www.cnblogs.com/
+https://www.moe.gov.cn/
+https://www.nsfc.gov.cn/
+https://www.pku.edu.cn/
+https://blog.sciencenet.cn/
+https://www.cssn.cn/
+https://www.jjwxc.net/
+https://www.aozora.gr.jp/cards/000148/files/773_14560.html
+https://www.nature.com/articles/s41586-021-03819-2
+https://pubmed.ncbi.nlm.nih.gov/34265844/
+https://arxiv.org/html/1706.03762v7
+https://plato.stanford.edu/entries/consciousness/
+https://en.wikipedia.org/wiki/List_of_countries_by_GDP_(nominal)
+https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array
+https://news.ycombinator.com/
+https://www.theguardian.com/international
+https://paulgraham.com/greatwork.html
+https://peps.python.org/pep-0008/
+https://docs.rs/serde/latest/serde/
+https://react.dev/learn
+https://www.gutenberg.org/files/1342/1342-h/1342-h.htm
+https://www.w3.org/TR/WCAG21/
+https://arxiv.org/pdf/1706.03762
+https://api.github.com/repos/rust-lang/rust
+https://blog.rust-lang.org/feed.xml
+https://raw.githubusercontent.com/rust-lang/rust/master/README.md

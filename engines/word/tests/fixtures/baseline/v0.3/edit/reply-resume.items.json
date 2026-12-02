@@ -1,0 +1,80 @@
+[
+  {
+    "fixed": null,
+    "item": 0,
+    "table": false,
+    "text": "# 张小柚"
+  },
+  {
+    "fixed": null,
+    "item": 1,
+    "table": false,
+    "text": "三年产品经验，负责过两个 App 从零到上线。我擅长和工程师一起把模糊的需求拆成能做的小步。"
+  },
+  {
+    "fixed": null,
+    "item": 2,
+    "table": false,
+    "text": "## 工作经历"
+  },
+  {
+    "fixed": null,
+    "item": 3,
+    "table": false,
+    "text": "**柚子科技** · 产品经理 · 2023–2026"
+  },
+  {
+    "fixed": null,
+    "item": 4,
+    "table": false,
+    "text": "- 负责记账 App 的会员体系，付费转化提升 30%。"
+  },
+  {
+    "fixed": null,
+    "item": 5,
+    "table": false,
+    "text": "- 带三个人的小组做用户访谈。"
+  },
+  {
+    "fixed": null,
+    "item": 6,
+    "table": false,
+    "text": "## 技能"
+  },
+  {
+    "fixed": null,
+    "item": 7,
+    "table": false,
+    "text": "熟悉数据分析，会用一点 SQL。"
+  },
+  {
+    "fixed": null,
+    "item": 8,
+    "table": true,
+    "text": "| **技能** | **程度** |\n| SQL | 熟练 |\n| Figma | 一般 |"
+  },
+  {
+    "fixed": "空段",
+    "item": 9,
+    "table": false,
+    "text": ""
+  },
+  {
+    "fixed": null,
+    "item": 10,
+    "table": false,
+    "text": "## 其他"
+  },
+  {
+    "fixed": null,
+    "item": 11,
+    "table": false,
+    "text": "爱好：跑步、做饭。"
+  },
+  {
+    "fixed": null,
+    "item": 12,
+    "table": false,
+    "text": "以上信息真实有效。"
+  }
+]

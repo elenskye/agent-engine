@@ -1,0 +1,38 @@
+[
+  {
+    "fixed": null,
+    "item": 0,
+    "table": false,
+    "text": "# 求职信"
+  },
+  {
+    "fixed": null,
+    "item": 1,
+    "table": false,
+    "text": "我对贵公司的 **产品经理** 岗位很感兴趣。"
+  },
+  {
+    "fixed": null,
+    "item": 2,
+    "table": true,
+    "text": "| 技能 | Rust & SQL |"
+  },
+  {
+    "fixed": null,
+    "item": 3,
+    "table": false,
+    "text": "电话\t123"
+  },
+  {
+    "fixed": "域（页码、目录这类）",
+    "item": 4,
+    "table": false,
+    "text": "1"
+  },
+  {
+    "fixed": "空段",
+    "item": 5,
+    "table": false,
+    "text": ""
+  }
+]

@@ -1,0 +1,32 @@
+# csv/utf16le-tab.csv
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo office.rs · read_table
+### utf16le-tab（4 行数据）
+["二〇二四年示例市统计"]
+["城市 季度 说明 金额"]
+["示例市 2024Q4 \"带制表符 和\"\"引号\"\"\" 48200"]
+["样本市 2024Q4 \"两行"]
+["内容\" 61500"]
+
+## pomelo office.rs · table_query rows
+表「utf16le-tab」（共 4 行）里找到 4 行（行号在前）：
+| 二〇二四年示例市统计 |
+| --- |
+1. | 城市 季度 说明 金额 |
+2. | 示例市 2024Q4 "带制表符 和""引号""" 48200 |
+3. | 样本市 2024Q4 "两行 |
+4. | 内容" 61500 |
+
+## pith content.rs · decode + csv_rows
+["二〇二四年示例市统计"]
+["城市","季度","说明","金额"]
+["示例市","2024Q4","带制表符\t 和\"引号\"","48200"]
+["样本市","2024Q4","两行\r\n内容","61500"]
+
+## pith content.rs · table_text
+二〇二四年示例市统计
+城市	季度	说明	金额
+示例市	2024Q4	带制表符 和"引号"	48200
+样本市	2024Q4	两行 内容	61500
+

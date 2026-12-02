@@ -1,0 +1,165 @@
+{
+  "name": "word_check",
+  "title": "检查 Word 论文的字数、个数",
+  "description": "只检查、不改一份 Word 文档（.docx）：由程序数，不靠你数。能查五项：中文摘要字数（abstract_zh_chars：「摘要」标题后到关键词前的正文）、关键词个数（keywords_count：以「关键词」开头那一段，顺带报分隔符和末尾标点）、参考文献条数和外文占比（references_count：参考文献样式的段落，表格里的格子不算；没有就数「参考文献」标题后的段落）、图表是否按章编号（caption_by_chapter：「图 2.1」算按章，「图 3」不算）、全文字数（word_count：正文和表格连自动编号、公式，不含文本框、脚注、页眉页脚；和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差）。字数都按 Word「字数」的算法：每个汉字、全角标点算一个，连续的西文字母数字算一个词，破折号当空白；摘要字数照旧按纯文字估，和 Word 可能差几个（中西文共用的标点 Word 看字体算）。每项可以给 min、max（要求的范围），给了就判断符不符合。找不到要统计的地方（比如没有「摘要」标题）就说「没找到」，不猜：请用户自己看，或用 word_find 找到位置后告诉用户。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要检查的 .docx 的路径"
+      },
+      "items": {
+        "type": "array",
+        "description": "查哪几项（默认五项全查、不判断范围）",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "abstract_zh_chars",
+                "keywords_count",
+                "references_count",
+                "caption_by_chapter",
+                "word_count"
+              ]
+            },
+            "min": {
+              "type": "number",
+              "minimum": 0,
+              "description": "至少多少（字、个、条）"
+            },
+            "max": {
+              "type": "number",
+              "minimum": 0,
+              "description": "至多多少；参考文献条数不看 max"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "maxItems": 20
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "每项一行：名字、数出来的（「481 字」「5 个」「63 条」）、✓ 符合 / ✗ 不符合 / ？没找到、说明（要求的范围、怎么数的）。data.items 每项是 kind、label、ok（true / false / null 没找到）、value、detail。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "value",
+            "detail"
+          ]
+        },
+        "description": "每项：kind、label、ok（true 符合、false 不符合、null 没找到）、value、detail"
+      }
+    },
+    "required": [
+      "items"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能检查 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再查。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "纯 Rust，只读。前四项是 Pith docx-engine 的 checks（Pith 的排版 Agent 用它核对要求清单里「只检查」的项）；参考文献条数在 v0.4 修过：表格里用参考文献样式的格子不再算进去。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/thesis-like.docx",
+        "items": [
+          {
+            "kind": "abstract_zh_chars",
+            "min": 300,
+            "max": 500
+          },
+          {
+            "kind": "keywords_count",
+            "min": 3,
+            "max": 5
+          },
+          {
+            "kind": "caption_by_chapter"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "关键词个数：3 个 ✓"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/real-like.docx"
+      },
+      "expect": {
+        "contains": "中文摘要字数：没找到"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "items": [
+          {
+            "kind": "word_count",
+            "min": 100000
+          }
+        ]
+      },
+      "expect": {
+        "contains": "✗"
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+# fixed/date1904.xls
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo office.rs · read_table
+### 日期（3 行数据）
+["事件","日期"]
+["开学","44835"]
+["开会","44835.5"]
+["序号 0","0"]
+
+## pomelo office.rs · table_query rows
+表「日期」（共 3 行）里找到 3 行（行号在前）：
+| 事件 | 日期 |
+| --- | --- |
+1. | 开学 | 44835 |
+2. | 开会 | 44835.5 |
+3. | 序号 0 | 0 |
+
+## pith content.rs · sheet_text
+日期
+事件	日期
+开学	44835
+开会	44835.5
+序号 0	0
+

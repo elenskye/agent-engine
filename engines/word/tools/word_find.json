@@ -1,0 +1,281 @@
+{
+  "name": "word_find",
+  "title": "在 Word 文档里找字",
+  "description": "在一份 Word 文档（.docx，也收 .doc、.rtf、.odt 和 Pages 文稿）里找一个词或一句话，交回每处的位置（段落编号，在正文、表格格子、脚注、页眉页脚还是批注里）、命中处原样的文字和前后文。比的是段落里的字：域代码、删掉的修订不算，插入的算。简繁、全角半角、大小写、弯直引号、破折号、被换行拆开的词都能找到；整句找不到时按词找（几个词在同一段），并标出来。parts 挑在哪几样里找，paras 只在某几段正文里找（脚注、批注跟着引用它们的段落）。没找到就换个说法、少几个词，或去掉范围。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "query": {
+        "type": "string",
+        "description": "要找的词或句子"
+      },
+      "max_hits": {
+        "type": "integer",
+        "default": 20,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "最多交回几处；0 只计数"
+      },
+      "context": {
+        "type": "integer",
+        "default": 40,
+        "minimum": 0,
+        "maximum": 200,
+        "description": "前后各留多少字"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "body",
+            "notes",
+            "headers",
+            "comments"
+          ]
+        },
+        "maxItems": 4,
+        "default": [
+          "body",
+          "notes",
+          "headers",
+          "comments"
+        ],
+        "description": "在哪几样里找：body 正文（含表格、文本框），notes 脚注和尾注，headers 页眉页脚，comments 批注"
+      },
+      "paras": {
+        "type": "string",
+        "description": "只在这些正文段落里找，如 \"35\"、\"10-200\"、\"100-\"（到最后），几段用逗号隔开"
+      }
+    },
+    "required": [
+      "file",
+      "query"
+    ]
+  },
+  "result": "每处命中：位置（段落编号和所在：正文、表格第几行第几格、脚注、页眉页脚、批注；段内第几个字）、命中处的文字、前后各若干字、整句还是按词；另给一共几处、是不是只列了前几处。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "每处：location（in、para、key、label、chars）、before、matched、after、how、source"
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hits",
+      "total",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "这不是 Word 文件。",
+      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片用 ppt_read，网页用 web_extract，别的文字文件用 txt_read。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "app_missing",
+      "message": "读 Pages 文稿要借 Pages，这台 Mac 没装。",
+      "hint": "请用户在 Pages 里把文稿导出成 Word（.docx）再给你。",
+      "retry": false
+    },
+    {
+      "kind": "automation_denied",
+      "message": "没有控制 Pages 的权限。",
+      "hint": "请用户在「系统设置 → 隐私与安全性 → 自动化」里允许，再试一次。",
+      "retry": true
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这一段（段落编号超出，或范围写法不对）。",
+      "hint": "先用 word_outline 看一共几段，再改 from 或 paras。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 200
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "读 Pages 文稿时借装着的 Pages 导出成 Word（约 2 秒，会短暂开一个 Pages 窗口；第一次用时系统会问要不要允许，由用户点）；.doc、.rtf、.odt 借系统的 textutil。这两样只在 macOS 上能用。.docx 是纯 Rust。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "政治效能感"
+      },
+      "expect": {
+        "contains": "表格 1 第 2 行第 1 格（第 23 段）：**政治效能感**",
+        "data": {
+          "total": 3,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "標準差"
+      },
+      "expect": {
+        "contains": "表格 1 第 1 行第 3 格（第 22 段）：**标准差**",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "本文所有数据均为虚构"
+      },
+      "expect": {
+        "contains": "- 脚注 1：",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "Ｎ＝１０００"
+      },
+      "expect": {
+        "contains": "第 14 段：样本量 **N=1000**",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "测量 合成数据"
+      },
+      "expect": {
+        "contains": "按词找到",
+        "data": {
+          "total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "合成学位论文"
+      },
+      "expect": {
+        "contains": "第 1–2 节页眉",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "请确认"
+      },
+      "expect": {
+        "contains": "批注 1",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "政治效能感",
+        "paras": "20-30"
+      },
+      "expect": {
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "合成",
+        "parts": [
+          "headers"
+        ]
+      },
+      "expect": {
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "且样本较小"
+      },
+      "expect": {
+        "contains": "没有找到",
+        "data": {
+          "total": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "SEQ"
+      },
+      "expect": {
+        "data": {
+          "total": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "query": "x",
+        "paras": "900-"
+      },
+      "expect": {
+        "error": "bad_range"
+      }
+    }
+  ]
+}

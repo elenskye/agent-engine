@@ -1,0 +1,832 @@
+{
+  "compare_roundtrip": [],
+  "doc_text": "某某大学本科毕业论文\n题目：合成论文\n摘  要\n本文是用来测试排版的合成论文，没有真实内容。\n关键词：合成；排版；测试\n目  录\n（目录略）\n1 引言\n1.1 研究背景\n正文第一段，带一条脚注。\n1.2 研究问题\n表 1.1 变量的描述统计\n变量 | 均值 | 标准差\n年龄 | 21.3 | 1.8\n成绩 | 84.2 | 6.5\n下面是一个用来排版的表格，没有边框：\n作者 | 张三 | \n日期 | 2026 年 5 月 | \n2 方法\n2.1 数据\n正文第二段。\n致  谢\n感谢所有人。\n原创性声明\n本人声明所呈交的论文是本人独立完成的。\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 2,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "某某大学本科毕业论文"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "题目：合成论文"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "摘  要"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "本文是用来测试排版的合成论文，没有真实内容。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "关键词：合成；排版；测试"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "目  录"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "（目录略）"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "1 引言"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "1.1 研究背景"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "正文第一段，带一条脚注。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "1.2 研究问题"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "表 1.1 变量的描述统计"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "变量"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "均值"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "标准差"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 16,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "年龄"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 17,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "21.3"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 18,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "1.8"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 19,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "成绩"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 20,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "84.2"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 21,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "6.5"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 22,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "下面是一个用来排版的表格，没有边框："
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 23,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "作者"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 24,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "张三"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 25,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 26,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "日期"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 27,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "2026 年 5 月"
+      },
+      {
+        "align": "center",
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 28,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 29,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "2 方法"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 30,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "2.1 数据"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 31,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "正文第二段。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 32,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "致  谢"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 33,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "感谢所有人。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 34,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "原创性声明"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 35,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "本人声明所呈交的论文是本人独立完成的。"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 202,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "某某大学本科毕业论文",
+          "题目：合成论文",
+          "摘 要",
+          "本文是用来测试排版的合成论文，没有真实内容。",
+          "关键词：合成；排版；测试",
+          "目 录"
+        ],
+        "paragraphs": 35,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 166,
+        "count": 26,
+        "id": "a",
+        "inTable": 15,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "某某大学本科毕业论文",
+          "题目：合成论文",
+          "本文是用来测试排版的合成论文，没有真实内容。",
+          "关键词：合成；排版；测试"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 17,
+        "count": 6,
+        "id": "1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "摘 要",
+          "目 录",
+          "1 引言",
+          "2 方法"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 19,
+        "count": 3,
+        "id": "2",
+        "inTable": 0,
+        "name": "heading 2",
+        "outlineLevel": 2,
+        "samples": [
+          "1.1 研究背景",
+          "1.2 研究问题",
+          "2.1 数据"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 3,
+        "firstRow": "变量 | 均值 | 标准差",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 13,
+        "rows": 3,
+        "section": 1
+      },
+      {
+        "bordered": false,
+        "cols": 3,
+        "firstRow": "作者 | 张三 |",
+        "index": 2,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 23,
+        "rows": 2,
+        "section": 1
+      }
+    ],
+    "tables": 2
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "4a2a0df702980e98574dca9bafe8b8dc53ca67ddf16cce2e716fef9fe27848b9"
+    ],
+    [
+      "_rels/.rels",
+      "f2ee5d069d316d080de4513502475fc76cbd64a7c536cf2420faad30a053aaae"
+    ],
+    [
+      "docProps/core.xml",
+      "34f963a237fa597d5bae598a0e6a42e7aaa67c12215c9348301151d6cc724e4d"
+    ],
+    [
+      "docProps/app.xml",
+      "74e312bafe3585bdf2f3b2bbcfc22ade9374792756d2041c3d2074298b466e7a"
+    ],
+    [
+      "word/document.xml",
+      "70f0056fed4fa9055bb1984a808341fce4ce7d45c6201f98217bd96c2cfa98aa"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "963190ef567ce82e49c5295048590be942608caa5dc219819875e426ca668a15"
+    ],
+    [
+      "word/styles.xml",
+      "5d4e733b149b82dddf994a972e8d19537b92d04c795754103d85e1700c6ddc06"
+    ],
+    [
+      "word/settings.xml",
+      "174b9cd64ed87b2873026c3189609893f91dc15065ee3ebd51a638ea11efbc01"
+    ],
+    [
+      "word/numbering.xml",
+      "a3f0b74a59fd43f243630dfd778874e72b9e4d1a77c9ac1a55c78f58477dc054"
+    ],
+    [
+      "word/footnotes.xml",
+      "cab0719975f8d72eef39e9119ee14c8a8c4d127e595ee9ad530930cce2cb9540"
+    ],
+    [
+      "word/endnotes.xml",
+      "87a1528717461bd16f98f70eeb34ea3be9bdf4d87b6769528ed46d7d792e91f4"
+    ],
+    [
+      "word/comments.xml",
+      "b4c146c91524832e1666af7fae634efad9060a56103fc53330fb4d0b214d0b11"
+    ],
+    [
+      "word/header1.xml",
+      "56d43731b6f44441305d756631cbc1d608f07ed0a1d725794b7c54b2704fbc50"
+    ],
+    [
+      "word/footer1.xml",
+      "aaefcd9a309ec227a79d0e6ae4f74831287c305ae87d01533670f5edfe7312e8"
+    ],
+    [
+      "word/media/image1.png",
+      "e02d35d9583e4a29e944f4dfdbdc829630898f3c0f763d6a612c2cbae4933231"
+    ],
+    [
+      "customXml/item1.xml",
+      "755ea86252cbaeb0439da15f7987bbab08097837efe3dea8242681d166c9c29a"
+    ],
+    [
+      "customXml/itemProps1.xml",
+      "07d869302e0aa7be531aa624a4a588b20466ad3f198147365cdcc6fb0e17a594"
+    ],
+    [
+      "customXml/_rels/item1.xml.rels",
+      "04dbfa168cb2c88d843912a75a583f09c0baba1e714cf143717439d88f8ce7fc"
+    ]
+  ],
+  "preview": [],
+  "roundtrip": {
+    "same_parts": true,
+    "sha256": "939bd1ac2e3189e272eab3ea4aad8e063d098dfd5dff73c60e0701bad9961d94"
+  },
+  "sha256": "939bd1ac2e3189e272eab3ea4aad8e063d098dfd5dff73c60e0701bad9961d94",
+  "snapshot": {
+    "parts": {
+      "[Content_Types].xml": "4a2a0df702980e98574dca9bafe8b8dc53ca67ddf16cce2e716fef9fe27848b9",
+      "_rels/.rels": "f2ee5d069d316d080de4513502475fc76cbd64a7c536cf2420faad30a053aaae",
+      "customXml/_rels/item1.xml.rels": "04dbfa168cb2c88d843912a75a583f09c0baba1e714cf143717439d88f8ce7fc",
+      "customXml/item1.xml": "755ea86252cbaeb0439da15f7987bbab08097837efe3dea8242681d166c9c29a",
+      "customXml/itemProps1.xml": "07d869302e0aa7be531aa624a4a588b20466ad3f198147365cdcc6fb0e17a594",
+      "docProps/app.xml": "74e312bafe3585bdf2f3b2bbcfc22ade9374792756d2041c3d2074298b466e7a",
+      "docProps/core.xml": "34f963a237fa597d5bae598a0e6a42e7aaa67c12215c9348301151d6cc724e4d",
+      "word/_rels/document.xml.rels": "963190ef567ce82e49c5295048590be942608caa5dc219819875e426ca668a15",
+      "word/comments.xml": "b4c146c91524832e1666af7fae634efad9060a56103fc53330fb4d0b214d0b11",
+      "word/document.xml": "70f0056fed4fa9055bb1984a808341fce4ce7d45c6201f98217bd96c2cfa98aa",
+      "word/endnotes.xml": "87a1528717461bd16f98f70eeb34ea3be9bdf4d87b6769528ed46d7d792e91f4",
+      "word/footer1.xml": "aaefcd9a309ec227a79d0e6ae4f74831287c305ae87d01533670f5edfe7312e8",
+      "word/footnotes.xml": "cab0719975f8d72eef39e9119ee14c8a8c4d127e595ee9ad530930cce2cb9540",
+      "word/header1.xml": "56d43731b6f44441305d756631cbc1d608f07ed0a1d725794b7c54b2704fbc50",
+      "word/media/image1.png": "e02d35d9583e4a29e944f4dfdbdc829630898f3c0f763d6a612c2cbae4933231",
+      "word/numbering.xml": "a3f0b74a59fd43f243630dfd778874e72b9e4d1a77c9ac1a55c78f58477dc054",
+      "word/settings.xml": "174b9cd64ed87b2873026c3189609893f91dc15065ee3ebd51a638ea11efbc01",
+      "word/styles.xml": "5d4e733b149b82dddf994a972e8d19537b92d04c795754103d85e1700c6ddc06"
+    },
+    "rels": {
+      "_rels/.rels": [
+        [
+          "rId1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+          "word/document.xml",
+          ""
+        ],
+        [
+          "rId2",
+          "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+          "docProps/core.xml",
+          ""
+        ],
+        [
+          "rId3",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
+          "docProps/app.xml",
+          ""
+        ]
+      ],
+      "customXml/_rels/item1.xml.rels": [
+        [
+          "rId1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps",
+          "itemProps1.xml",
+          ""
+        ]
+      ],
+      "word/_rels/document.xml.rels": [
+        [
+          "rIdStyles",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+          "styles.xml",
+          ""
+        ],
+        [
+          "rIdSettings",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings",
+          "settings.xml",
+          ""
+        ],
+        [
+          "rIdNumbering",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
+          "numbering.xml",
+          ""
+        ],
+        [
+          "rIdFootnotes",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes",
+          "footnotes.xml",
+          ""
+        ],
+        [
+          "rIdEndnotes",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes",
+          "endnotes.xml",
+          ""
+        ],
+        [
+          "rIdComments",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+          "comments.xml",
+          ""
+        ],
+        [
+          "rIdHeader1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header",
+          "header1.xml",
+          ""
+        ],
+        [
+          "rIdFooter1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer",
+          "footer1.xml",
+          ""
+        ],
+        [
+          "rIdImg1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+          "media/image1.png",
+          ""
+        ],
+        [
+          "rIdLink1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+          "https://example.org/synthetic-data",
+          "External"
+        ],
+        [
+          "rIdRL1",
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+          "../customXml/item1.xml",
+          ""
+        ]
+      ]
+    },
+    "stories": {
+      "word/comments.xml": {
+        "counts": {
+          "批注": 1,
+          "段落": 1
+        },
+        "deleted": "",
+        "field_codes": [],
+        "ids": {},
+        "math": "",
+        "text": "请确认这三种方法的名称。\n"
+      },
+      "word/document.xml": {
+        "counts": {
+          "分节": 1,
+          "单元格": 15,
+          "段落": 35,
+          "脚注引用": 1,
+          "表格": 2,
+          "表格行": 5
+        },
+        "deleted": "",
+        "field_codes": [],
+        "ids": {
+          "footnoteReference": [
+            "1"
+          ]
+        },
+        "math": "",
+        "text": "某某大学本科毕业论文\n题目：合成论文\n摘  要\n本文是用来测试排版的合成论文，没有真实内容。\n关键词：合成；排版；测试\n目  录\n（目录略）\n1 引言\n1.1 研究背景\n正文第一段，带一条脚注。\n1.2 研究问题\n表 1.1 变量的描述统计\n变量\n均值\n标准差\n年龄\n21.3\n1.8\n成绩\n84.2\n6.5\n下面是一个用来排版的表格，没有边框：\n作者\n张三\n\n日期\n2026 年 5 月\n\n2 方法\n2.1 数据\n正文第二段。\n致  谢\n感谢所有人。\n原创性声明\n本人声明所呈交的论文是本人独立完成的。\n"
+      },
+      "word/endnotes.xml": {
+        "counts": {
+          "尾注": 3,
+          "段落": 3
+        },
+        "deleted": "",
+        "field_codes": [],
+        "ids": {},
+        "math": "",
+        "text": "\n\n 合成尾注：横向页面中的说明。\n"
+      },
+      "word/footer1.xml": {
+        "counts": {
+          "复杂域": 1,
+          "段落": 1
+        },
+        "deleted": "",
+        "field_codes": [
+          "PAGE"
+        ],
+        "ids": {},
+        "math": "",
+        "text": "第 1 页\n"
+      },
+      "word/footnotes.xml": {
+        "counts": {
+          "段落": 4,
+          "脚注": 4
+        },
+        "deleted": "",
+        "field_codes": [],
+        "ids": {},
+        "math": "",
+        "text": "\n\n 合成脚注：本文所有数据均为虚构。\n 第二条脚注，含 English text。\n"
+      },
+      "word/header1.xml": {
+        "counts": {
+          "段落": 1
+        },
+        "deleted": "",
+        "field_codes": [],
+        "ids": {},
+        "math": "",
+        "text": "合成学位论文（排版测试）\n"
+      }
+    }
+  }
+}

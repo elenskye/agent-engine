@@ -1,0 +1,396 @@
+{
+  "doc_text": "租房调研\n结论：选朝阳那套 [1]。\n第二行。\n比较\n房子 | 月租\n朝阳 | 6500\n海淀 | 5200\n\n采光好\n朝南\n通勤 35 分钟\n先签合同\n再搬家\n中介说可以再谈。\nrent = 6500\n出处\n[1] 看房记录.md · 结论\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "租房调研"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "结论：选朝阳那套 [1]。\n第二行。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "比较"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "房子"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "月租"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "朝阳"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "6500"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "海淀"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "5200"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "采光好"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "朝南"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "通勤 35 分钟"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "先签合同"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "再搬家"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 16,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Quote",
+        "text": "中介说可以再谈。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 17,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "rent = 6500"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 18,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "出处"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 19,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "[1] 看房记录.md · 结论"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 88,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "租房调研",
+          "结论：选朝阳那套 [1]。 第二行。",
+          "比较",
+          "房子",
+          "月租",
+          "朝阳"
+        ],
+        "paragraphs": 19,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 45,
+        "count": 9,
+        "id": "Normal",
+        "inTable": 6,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "结论：选朝阳那套 [1]。 第二行。",
+          "房子",
+          "月租",
+          "朝阳"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 18,
+        "count": 5,
+        "id": "ListParagraph",
+        "inTable": 0,
+        "name": "List Paragraph",
+        "outlineLevel": null,
+        "samples": [
+          "采光好",
+          "朝南",
+          "通勤 35 分钟",
+          "先签合同"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 6,
+        "count": 2,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "租房调研",
+          "出处"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 9,
+        "count": 1,
+        "id": "Code",
+        "inTable": 0,
+        "name": "Code",
+        "outlineLevel": null,
+        "samples": [
+          "rent = 6500"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 8,
+        "count": 1,
+        "id": "Quote",
+        "inTable": 0,
+        "name": "Quote",
+        "outlineLevel": null,
+        "samples": [
+          "中介说可以再谈。"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 2,
+        "count": 1,
+        "id": "Heading2",
+        "inTable": 0,
+        "name": "heading 2",
+        "outlineLevel": 2,
+        "samples": [
+          "比较"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 2,
+        "firstRow": "房子 | 月租",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 4,
+        "rows": 3,
+        "section": 1
+      }
+    ],
+    "tables": 1
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+    ],
+    [
+      "_rels/.rels",
+      "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+    ],
+    [
+      "word/document.xml",
+      "3eedb10485141e564139c40e9f53c832efcbed0e81e9566f48d7c63dab5732c2"
+    ],
+    [
+      "word/styles.xml",
+      "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+    ],
+    [
+      "word/numbering.xml",
+      "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+    ]
+  ]
+}

@@ -1,0 +1,78 @@
+#!/bin/sh
+# 一条命令跑完所有引擎的检查（CLAUDE.md「检查」）：排版、各 feature 配置的测试和 clippy。
+#   ./scripts/check.sh            全部
+#   ./scripts/check.sh pdf word   只跑这几个（core 和 engines/ 下的目录名）
+set -eu
+cd "$(dirname "$0")/.."
+# 测试不碰所有 App 共用的花钱账本（engine-core spend）
+ENGINE_LEDGER_DIR=$(mktemp -d "${TMPDIR:-/tmp}/engine-ledger-check.XXXXXX")
+export ENGINE_LEDGER_DIR
+trap 'rm -rf "$ENGINE_LEDGER_DIR"' EXIT
+mac=false
+[ "$(uname -s)" = "Darwin" ] && mac=true
+
+# 一个包的一种配置：cargo test + clippy -D warnings
+run() {
+  pkg=$1
+  feats=$2
+  echo "== $pkg ${feats:-（默认）}"
+  if [ -n "$feats" ]; then
+    cargo test -q -p "$pkg" --features "$feats"
+    cargo clippy -q -p "$pkg" --all-targets --features "$feats" -- -D warnings
+  else
+    cargo test -q -p "$pkg"
+    cargo clippy -q -p "$pkg" --all-targets -- -D warnings
+  fi
+}
+
+check() {
+  case $1 in
+    core)
+      run engine-core ""
+      run engine-core encoding
+      run engine-core clean
+      ;;
+    pdf)
+      run engine-pdf ""
+      run engine-pdf samples,fake
+      if $mac; then
+        : "${PDFIUM_STATIC_LIB_PATH:=$PWD/local/pdf/pdfium/pdfium-mac-arm64/lib}"
+        export PDFIUM_STATIC_LIB_PATH
+        run engine-pdf samples,fake,pdfium
+      fi
+      ;;
+    web)
+      run engine-web ""
+      run engine-web fake
+      run engine-web fake,render
+      ;;
+    word)
+      run engine-word ""
+      run engine-word samples
+      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
+        cargo clippy -q -p engine-word --target aarch64-unknown-linux-gnu --all-targets --features samples -- -D warnings
+      fi
+      ;;
+    txt)
+      run engine-txt ""
+      run engine-txt samples
+      ;;
+    excel)
+      run engine-excel ""
+      run engine-excel samples
+      ;;
+    *)
+      echo "没有这个引擎：$1" >&2
+      exit 2
+      ;;
+  esac
+}
+
+cargo fmt --all --check
+if [ $# -eq 0 ]; then
+  set -- core pdf web word txt excel
+fi
+for e in "$@"; do
+  check "$e"
+done
+echo "全部通过"

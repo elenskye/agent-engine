@@ -1,0 +1,290 @@
+{
+  "checks": [
+    {
+      "detail": "期望 宋体，实际 宋体",
+      "item": "正文：中文字体",
+      "ok": true
+    },
+    {
+      "detail": "期望 12 磅，实际 12 磅",
+      "item": "正文：字号",
+      "ok": true
+    },
+    {
+      "detail": "期望固定值 20 磅（400 exact），实际 400 exact",
+      "item": "正文：行距",
+      "ok": true
+    },
+    {
+      "detail": "期望 2 字符，实际 2 字符",
+      "item": "正文：首行缩进",
+      "ok": true
+    },
+    {
+      "detail": "期望 16 磅，实际 16 磅",
+      "item": "1 级标题：字号",
+      "ok": true
+    },
+    {
+      "detail": "期望 center，实际 center",
+      "item": "1 级标题：对齐",
+      "ok": true
+    },
+    {
+      "detail": "期望 true，实际 true",
+      "item": "1 级标题：段前分页",
+      "ok": true
+    },
+    {
+      "detail": "期望 0 字符，实际 0 字符",
+      "item": "1 级标题：首行缩进",
+      "ok": true
+    },
+    {
+      "detail": "期望 15 磅，实际 15 磅",
+      "item": "2 级标题：字号",
+      "ok": true
+    },
+    {
+      "detail": "期望 left，实际 left",
+      "item": "2 级标题：对齐",
+      "ok": true
+    },
+    {
+      "detail": "期望 0 字符，实际 0 字符",
+      "item": "2 级标题：首行缩进",
+      "ok": true
+    },
+    {
+      "detail": "期望 10.5 磅，实际 10.5 磅",
+      "item": "表格文字：字号",
+      "ok": true
+    },
+    {
+      "detail": "期望 center，实际 center",
+      "item": "表格文字：对齐",
+      "ok": true
+    },
+    {
+      "detail": "期望 0 字符，实际 0 字符",
+      "item": "表格文字：首行缩进",
+      "ok": true
+    },
+    {
+      "detail": "符合",
+      "item": "第 1 节：页边距",
+      "ok": true
+    },
+    {
+      "detail": "11906×16838（纵向）",
+      "item": "第 1 节：纸张",
+      "ok": true
+    },
+    {
+      "detail": "残留 0 处",
+      "item": "正文：冲突的直接字体 / 字号已清除",
+      "ok": true
+    },
+    {
+      "detail": "计划里没有指出正文从哪一段开始，页眉、页码、奇数页起没有处理",
+      "item": "分区",
+      "ok": false
+    },
+    {
+      "detail": "顶线、栏目线、底线，没有竖线",
+      "item": "第 1 个表格：三线表",
+      "ok": true
+    },
+    {
+      "detail": "①②③，每页重新编号",
+      "item": "脚注编号",
+      "ok": true
+    },
+    {
+      "detail": "2 个",
+      "item": "紧跟上一级标题的标题：段前不空",
+      "ok": true
+    },
+    {
+      "detail": "没有多出的空白页",
+      "item": "段前分页：不多出空白页、不拆开标题",
+      "ok": true
+    },
+    {
+      "detail": "参考文献、编号列表等自己的悬挂 / 首行缩进照样生效",
+      "item": "自带缩进：没有被继承来的字符缩进盖掉",
+      "ok": true
+    }
+  ],
+  "delivered": true,
+  "input_sha256": "939bd1ac2e3189e272eab3ea4aad8e063d098dfd5dff73c60e0701bad9961d94",
+  "name": "thesis-like-structure-no-layout",
+  "only_checks": [
+    {
+      "detail": "要求 300–500 字；摘要正文 1 段，按 Word「字数」的算法统计",
+      "kind": "abstract_zh_chars",
+      "ok": false,
+      "value": "22 字"
+    },
+    {
+      "detail": "要求 3–5 个；用「；」分隔；末尾没有标点",
+      "kind": "keywords_count",
+      "ok": true,
+      "value": "3 个"
+    },
+    {
+      "detail": "题注都按章编号",
+      "kind": "caption_by_chapter",
+      "ok": true,
+      "value": "按章 1 个，不按章 0 个"
+    },
+    {
+      "detail": "文档里没有参考文献样式的段落，也没有「参考文献」标题",
+      "kind": "references_count",
+      "ok": null,
+      "value": "没找到"
+    }
+  ],
+  "output": {
+    "parts": [
+      [
+        "[Content_Types].xml",
+        "4a2a0df702980e98574dca9bafe8b8dc53ca67ddf16cce2e716fef9fe27848b9"
+      ],
+      [
+        "_rels/.rels",
+        "f2ee5d069d316d080de4513502475fc76cbd64a7c536cf2420faad30a053aaae"
+      ],
+      [
+        "docProps/core.xml",
+        "34f963a237fa597d5bae598a0e6a42e7aaa67c12215c9348301151d6cc724e4d"
+      ],
+      [
+        "docProps/app.xml",
+        "74e312bafe3585bdf2f3b2bbcfc22ade9374792756d2041c3d2074298b466e7a"
+      ],
+      [
+        "word/document.xml",
+        "55d365478101aee39e92bb783e1c7d32b512746e4a51c4862bcf0a1de8b479cb"
+      ],
+      [
+        "word/_rels/document.xml.rels",
+        "963190ef567ce82e49c5295048590be942608caa5dc219819875e426ca668a15"
+      ],
+      [
+        "word/styles.xml",
+        "5b0077de8ee50a9026b8c6f188de5a775dcd8ff3707cf3c85110241570874889"
+      ],
+      [
+        "word/settings.xml",
+        "51420c913133c31b94c7100d864bb8fd058f61f610101c0ca1b7c3b57689092b"
+      ],
+      [
+        "word/numbering.xml",
+        "a3f0b74a59fd43f243630dfd778874e72b9e4d1a77c9ac1a55c78f58477dc054"
+      ],
+      [
+        "word/footnotes.xml",
+        "f9549a1cb759ddebea044573864651367cdb62f5b65f1909166dc15a5770a435"
+      ],
+      [
+        "word/endnotes.xml",
+        "a86844ee46dd39297d271945eae0fb740ca5f9575612b62172d034ea849a0e65"
+      ],
+      [
+        "word/comments.xml",
+        "b4c146c91524832e1666af7fae634efad9060a56103fc53330fb4d0b214d0b11"
+      ],
+      [
+        "word/header1.xml",
+        "176d14ecd272036efb93da721c96b9bb3da161b4ef6a452387f6d0a3649b6d89"
+      ],
+      [
+        "word/footer1.xml",
+        "aaefcd9a309ec227a79d0e6ae4f74831287c305ae87d01533670f5edfe7312e8"
+      ],
+      [
+        "word/media/image1.png",
+        "e02d35d9583e4a29e944f4dfdbdc829630898f3c0f763d6a612c2cbae4933231"
+      ],
+      [
+        "customXml/item1.xml",
+        "755ea86252cbaeb0439da15f7987bbab08097837efe3dea8242681d166c9c29a"
+      ],
+      [
+        "customXml/itemProps1.xml",
+        "07d869302e0aa7be531aa624a4a588b20466ad3f198147365cdcc6fb0e17a594"
+      ],
+      [
+        "customXml/_rels/item1.xml.rels",
+        "04dbfa168cb2c88d843912a75a583f09c0baba1e714cf143717439d88f8ce7fc"
+      ]
+    ],
+    "sha256": "82ae75c713bff0efefd2f34cf12309d3cc3870ada9ab013d19964de38e7ab5c8"
+  },
+  "plan": null,
+  "problems": [],
+  "report": {
+    "bibliography_align_kept": null,
+    "code_paragraphs_kept": 0,
+    "figure_paragraphs": 0,
+    "frozen_properties": 0,
+    "list_paragraphs_kept_indent": 0,
+    "notes": [],
+    "own_indent_paragraphs": 0,
+    "own_indent_styles": [],
+    "page_breaks_not_doubled": 0,
+    "paragraphs_cleaned": 22,
+    "parts_changed": [
+      "word/document.xml",
+      "word/styles.xml",
+      "word/settings.xml",
+      "word/footnotes.xml",
+      "word/endnotes.xml",
+      "word/header1.xml"
+    ],
+    "protected_paragraphs": 0,
+    "remapped": {},
+    "runs_cleaned": 19,
+    "sections": 1,
+    "spec": "结构测试",
+    "structure": {
+      "bodyOnOddPage": false,
+      "breaksInserted": [],
+      "duplex": false,
+      "footnoteNumbering": true,
+      "headerSections": 0,
+      "notes": [
+        "计划里没有指出正文从哪一段开始，页眉、页码、奇数页起这几项没有处理"
+      ],
+      "pageNumberSections": 0,
+      "tablesSkipped": [
+        [
+          2,
+          "没有边框，多半是用来排版的表格"
+        ]
+      ],
+      "threeLine": [
+        1
+      ],
+      "tightHeadings": 2,
+      "zones": []
+    },
+    "styles_changed": [
+      "文档默认值",
+      "正文 Normal",
+      "标题 1",
+      "标题 2",
+      "页眉 / 页脚（header）",
+      "页眉 / 页脚（footer）",
+      "表格文字（rl table text）"
+    ],
+    "styles_created": [
+      "RL Table Text"
+    ],
+    "table_bib_paragraphs": 0,
+    "table_paragraphs": 15,
+    "untouched": {}
+  },
+  "spec": "tests/fixtures/baseline/v0.4/structure.spec.json"
+}

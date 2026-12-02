@@ -1,0 +1,358 @@
+{
+  "doc_text": "张小柚\n三年产品经验，负责过两个 App 从零到上线。我擅长和工程师一起把模糊的需求拆成能做的小步。\n工作经历\n柚子科技 · 产品经理 · 2023–2026\n负责记账 App 的会员体系，付费转化提升 30%。\n带三个人的小组做用户访谈。\n技能\n熟悉数据分析，会用一点 SQL。\n技能 | 程度\nSQL | 熟练\nFigma | 一般\n\n其他\n爱好：跑步、做饭。\n以上信息真实有效。\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "张小柚"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "三年产品经验，负责过两个 App 从零到上线。我擅长和工程师一起把模糊的需求拆成能做的小步。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "工作经历"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "柚子科技 · 产品经理 · 2023–2026"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "负责记账 App 的会员体系，付费转化提升 30%。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "带三个人的小组做用户访谈。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "技能"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "熟悉数据分析，会用一点 SQL。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "技能"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "程度"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "SQL"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "熟练"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "Figma"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "一般"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 16,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "其他"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 17,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "爱好：跑步、做饭。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 18,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "以上信息真实有效。"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 159,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "张小柚",
+          "三年产品经验，负责过两个 App 从零到上线。我擅长和工程师…",
+          "工作经历",
+          "柚子科技 · 产品经理 · 2023–2026",
+          "负责记账 App 的会员体系，付费转化提升 30%。",
+          "带三个人的小组做用户访谈。"
+        ],
+        "paragraphs": 18,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 112,
+        "count": 12,
+        "id": "Normal",
+        "inTable": 6,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "三年产品经验，负责过两个 App 从零到上线。我…",
+          "柚子科技 · 产品经理 · 2023–2026",
+          "熟悉数据分析，会用一点 SQL。",
+          "技能"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 8,
+        "count": 3,
+        "id": "Heading2",
+        "inTable": 0,
+        "name": "heading 2",
+        "outlineLevel": 2,
+        "samples": [
+          "工作经历",
+          "技能",
+          "其他"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 36,
+        "count": 2,
+        "id": "ListParagraph",
+        "inTable": 0,
+        "name": "List Paragraph",
+        "outlineLevel": null,
+        "samples": [
+          "负责记账 App 的会员体系，付费转化提升 30…",
+          "带三个人的小组做用户访谈。"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 3,
+        "count": 1,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "张小柚"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 2,
+        "firstRow": "技能 | 程度",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 9,
+        "rows": 3,
+        "section": 1
+      }
+    ],
+    "tables": 1
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+    ],
+    [
+      "_rels/.rels",
+      "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+    ],
+    [
+      "word/document.xml",
+      "e9dc4f9f81ac73691cb91788d62a576628c615d68f1da5fcd46cc80111ecbec2"
+    ],
+    [
+      "word/styles.xml",
+      "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+    ],
+    [
+      "word/numbering.xml",
+      "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+    ]
+  ]
+}

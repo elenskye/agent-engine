@@ -1,0 +1,292 @@
+{
+  "doc_text": "十月计划\n项目 | 负责人 | 截止\n官网改版 |  | \n年度总结 | 小王 | 10 月 25 日\n招聘 |  | \n\n有问题找小王。\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "十月计划"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "项目"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "负责人"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "截止"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "官网改版"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "年度总结"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "小王"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "10 月 25 日"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "招聘"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "有问题找小王。"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 36,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "十月计划",
+          "项目",
+          "负责人",
+          "截止",
+          "官网改版",
+          "年度总结"
+        ],
+        "paragraphs": 15,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 32,
+        "count": 14,
+        "id": "Normal",
+        "inTable": 12,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "项目",
+          "负责人",
+          "截止",
+          "官网改版"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 4,
+        "count": 1,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "十月计划"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 3,
+        "firstRow": "项目 | 负责人 | 截止",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 2,
+        "rows": 4,
+        "section": 1
+      }
+    ],
+    "tables": 1
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+    ],
+    [
+      "_rels/.rels",
+      "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+    ],
+    [
+      "word/document.xml",
+      "0d8072cbb63ecae8b5a4d276db648ae5f4deb665dbcb2ce10e3ca6ff7428307a"
+    ],
+    [
+      "word/styles.xml",
+      "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+    ],
+    [
+      "word/numbering.xml",
+      "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+    ]
+  ]
+}

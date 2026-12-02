@@ -1,0 +1,270 @@
+{
+  "name": "excel_find",
+  "title": "在表格里找字",
+  "description": "在一份表格里找一个词或一句话，交回每处的格子：表名、单元格地址（如 B3）、这一列的表头和这一行的行名，以及同一行里前后的格子（用 | 隔开）。按格子显示的样子找：日期写 2026-10-01，百分比写 12.5%，公式格找它的结果；within=formulas 找公式的文字（如 SUM、B3），both 两样都找。简繁、全角半角、大小写、弯直引号都能找到。整句只在一格里找；整句找不到时按词找，几个词在同一行就算（如「房租 3000」），并标出来。隐藏的表、行、列也找，标出来。可以用 sheets、range 只在一部分里找。没找到就换个说法、少几个词，或去掉范围；要按条件筛行用 excel_read 的 where。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "表格文件的路径（.xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers）"
+      },
+      "query": {
+        "type": "string",
+        "description": "要找的词或句子"
+      },
+      "max_hits": {
+        "type": "integer",
+        "default": 20,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "最多交回几处；0 只计数"
+      },
+      "context": {
+        "type": "integer",
+        "default": 40,
+        "minimum": 0,
+        "maximum": 200,
+        "description": "前后各留多少字（同一行里的）"
+      },
+      "sheets": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "string"
+        },
+        "description": "只在这几张表里找；不写就找所有表"
+      },
+      "range": {
+        "type": "string",
+        "description": "只在这个区域里找，如 \"A1:F200\""
+      },
+      "within": {
+        "type": "string",
+        "enum": [
+          "values",
+          "formulas",
+          "both"
+        ],
+        "default": "values",
+        "description": "values：格子显示的值；formulas：公式的文字；both：两样都找"
+      },
+      "header_row": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1048576,
+        "description": "表头是第几行；不写就猜（excel_outline 里写着猜的是第几行）"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "只对 CSV：强制按这个编码读，如 gbk、big5、utf-16le；不填就自己认。乱码时再用"
+      }
+    },
+    "required": [
+      "file",
+      "query"
+    ]
+  },
+  "result": "每处命中：表名、单元格地址、表头和行名、命中处的文字、同一行里前后各若干字、整句还是按词（按词时每个词各算一处）、在值里还是公式里、是不是隐藏的；另给一共几处、是不是只列了前几处。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hits",
+      "total",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "no_sheet",
+      "message": "没有这个名字的表。",
+      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "retry": true
+    },
+    {
+      "kind": "unknown_encoding",
+      "message": "认不出 CSV 的文字编码。",
+      "hint": "用 encoding 参数指定编码，如 gbk、big5、utf-16le。",
+      "retry": true
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "用读网页的工具（如 web_extract）读它，或请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "numbers_missing",
+      "message": "这台 Mac 没装 Numbers，读不了 .numbers 文件。",
+      "hint": "请用户在 Numbers 里把它导出成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "numbers_failed",
+      "message": "借 Numbers 导出 .xlsx 没成功。",
+      "hint": "照错误里的原因处理（第一次要允许控制 Numbers），或请用户在 Numbers 里导出成 .xlsx。",
+      "retry": true
+    },
+    {
+      "kind": "bad_address",
+      "message": "格子、行号或区域写得不对。",
+      "hint": "写 B3、\"3-200\"、\"A1:F200\" 这样的；行号不超过 1048576，列不超过 XFD。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "query": "房租"
+      },
+      "expect": {
+        "contains": "表「数据」A4（项目）",
+        "data": {
+          "total": 1,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "query": "網費"
+      },
+      "expect": {
+        "contains": "表「数据」A7（项目）",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "query": "房租 3000"
+      },
+      "expect": {
+        "contains": "按词找到 2 处",
+        "data": {
+          "total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "query": "2026-10-05"
+      },
+      "expect": {
+        "contains": "C5（日期 · 水电）",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "query": "B3",
+        "within": "formulas"
+      },
+      "expect": {
+        "contains": "D3（两倍 · 房租，在公式里）",
+        "data": {
+          "total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "query": "隐藏的一行"
+      },
+      "expect": {
+        "contains": "隐藏的行",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/big5.csv",
+        "query": "台北市"
+      },
+      "expect": {
+        "contains": "第 3 行 A 列",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "query": "房租",
+        "range": "B1:E9"
+      },
+      "expect": {
+        "contains": "没有找到",
+        "data": {
+          "total": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "query": "房租",
+        "range": "第三行"
+      },
+      "expect": {
+        "error": "bad_address"
+      }
+    }
+  ]
+}

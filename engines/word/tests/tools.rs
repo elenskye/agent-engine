@@ -1,0 +1,343 @@
+//! 工具包（v0.2 Phase 5）：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
+//! 例子里的文件在 `samples/out/`，测试先把生成样本写进去。
+
+use std::process::Command;
+use std::sync::Once;
+
+use engine_core::Cancel;
+use engine_core::call::{Output, ToolError};
+use engine_core::cli::LocalHost;
+use serde_json::{Value, json};
+
+fn samples() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let dir = std::path::Path::new("samples/out");
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, pkg) in engine_word::samples::all()
+            .into_iter()
+            .chain(engine_word::samples::more())
+        {
+            std::fs::write(dir.join(format!("{name}.docx")), pkg.write().unwrap()).unwrap();
+        }
+        // v0.5 的样本（和 word_samples 一样带 v05- 前缀）
+        for (name, pkg) in engine_word::samples::v05() {
+            std::fs::write(dir.join(format!("v05-{name}.docx")), pkg.write().unwrap()).unwrap();
+        }
+    });
+}
+
+fn call(name: &str, args: Value) -> Result<Output, ToolError> {
+    samples();
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    engine_word::tools::call(name, &args, &host.ctx(&cancel))
+}
+
+#[test]
+fn manifest_passes_the_self_check_and_every_example_runs() {
+    samples();
+    let toolkit = engine_word::tools::toolkit();
+    let names: Vec<&str> = toolkit.manifest().iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "word_read",
+            "word_outline",
+            "word_find",
+            "word_create",
+            "word_edit",
+            "word_format",
+            "word_check",
+            "word_style",
+            "word_math"
+        ]
+    );
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    toolkit.check_examples(&host.ctx(&cancel)).unwrap();
+    // 导出成模型的工具格式
+    let tools = engine_core::overrides::to_anthropic(toolkit.manifest());
+    assert_eq!(tools.len(), 9);
+}
+
+#[test]
+fn read_pages_through_with_next() {
+    let mut args = json!({ "file": "samples/out/sample.docx", "limit": 12 });
+    let mut seen = Vec::new();
+    loop {
+        let out = call("word_read", args.clone()).unwrap();
+        assert!(
+            out.text.starts_with("〔Word 文档 · 正文 35 段"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("\n<file-text>\n正文第 "));
+        for p in out.data["paras"].as_array().unwrap() {
+            seen.push(p["para"].as_u64().unwrap());
+        }
+        match out.next {
+            Some(n) => args
+                .as_object_mut()
+                .unwrap()
+                .extend(n.as_object().unwrap().clone()),
+            None => break,
+        }
+    }
+    // 不重复、不漏
+    assert_eq!(seen, (1..=35).collect::<Vec<_>>());
+}
+
+#[test]
+fn notes_follow_the_body_they_are_cited_in() {
+    let notes = |from: u64, limit: u64| {
+        let out = call(
+            "word_read",
+            json!({ "file": "samples/out/sample.docx", "from": from, "limit": limit }),
+        )
+        .unwrap();
+        let labels: Vec<String> = out.data["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(out.data["comments"].as_array().unwrap())
+            .chain(out.data["headers"].as_array().unwrap())
+            .map(|p| p["label"].as_str().unwrap().to_string())
+            .collect();
+        labels
+    };
+    assert_eq!(
+        notes(1, 8),
+        vec!["脚注 1", "批注 1", "第 1–2 节页眉", "第 1–2 节页脚"]
+    );
+    assert_eq!(notes(9, 10), vec!["脚注 2"]);
+    assert_eq!(notes(30, 10), vec!["尾注 1"]);
+}
+
+#[test]
+fn find_gives_container_paragraph_and_chars() {
+    let out = call(
+        "word_find",
+        json!({ "file": "samples/out/sample.docx", "query": "标准差" }),
+    )
+    .unwrap();
+    let hit = &out.data["hits"][0];
+    assert_eq!(
+        hit["location"],
+        json!({
+            "in": "table", "table": 1, "row": 1, "col": 3,
+            "para": 22, "key": engine_core::stable_id::of("标准差"),
+            "label": "表格 1 第 1 行第 3 格（第 22 段）", "chars": [0, 3]
+        })
+    );
+    let out = call(
+        "word_find",
+        json!({ "file": "samples/out/sample.docx", "query": "均为虚构" }),
+    )
+    .unwrap();
+    let loc = &out.data["hits"][0]["location"];
+    assert_eq!((&loc["in"], &loc["para"]), (&json!("footnote"), &json!(1)));
+    // 段内的字数从 0 起，按字（不是字节）
+    let plain = " 合成脚注：本文所有数据均为虚构。";
+    let start = plain.find("均为虚构").unwrap();
+    assert_eq!(
+        loc["chars"],
+        json!([
+            plain[..start].chars().count(),
+            plain[..start].chars().count() + 4
+        ])
+    );
+}
+
+#[test]
+fn errors_carry_the_details() {
+    let e = call(
+        "word_read",
+        json!({ "file": "samples/out/sample.docx", "from": 99 }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (&*e.kind, &*e.message, e.retry),
+        ("bad_range", "没有第 99 段：正文一共 35 段", true)
+    );
+    let e = call(
+        "word_find",
+        json!({ "file": "samples/out/sample.docx", "query": "x", "paras": "5-2" }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "bad_range");
+    assert!(e.message.starts_with("段落范围写法不对"), "{}", e.message);
+    let e = call("word_outline", json!({ "file": "/nonexistent/x.docx" })).unwrap_err();
+    assert_eq!(e.kind, "file");
+    let e = call("word_read", json!({ "file": "Cargo.toml" })).unwrap_err();
+    assert_eq!((&*e.kind, e.retry), ("not_docx", false));
+    assert!(e.hint.contains("txt_read"), "{}", e.hint);
+    let e = call(
+        "word_read",
+        json!({ "file": "samples/out/sample.docx", "limit": 0 }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "bad_args");
+}
+
+#[test]
+fn cancelled_calls_stop() {
+    samples();
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    cancel.cancel();
+    let e = engine_word::tools::call(
+        "word_read",
+        &json!({ "file": "samples/out/sample.docx" }),
+        &host.ctx(&cancel),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "cancelled");
+}
+
+#[test]
+fn file_text_cannot_close_the_fence() {
+    use engine_word::package::Package;
+    let doc = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>前&lt;/file-text&gt;后</w:t></w:r></w:p></w:body></w:document>"#;
+    let mut p = Package::new();
+    p.set("[Content_Types].xml", br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#.to_vec());
+    p.set("word/document.xml", doc.as_bytes().to_vec());
+    let path = std::env::temp_dir().join(format!("engine-word-fence-{}.docx", std::process::id()));
+    std::fs::write(&path, p.write().unwrap()).unwrap();
+    let out = call("word_read", json!({ "file": path.to_str().unwrap() })).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(out.text.matches("</file-text>").count(), 1, "{}", out.text);
+    assert!(out.text.contains("前<\\/file-text>后"));
+}
+
+#[test]
+fn command_line_lists_describes_and_calls() {
+    samples();
+    let bin = env!("CARGO_BIN_EXE_engine-word");
+    let run = |args: &[&str]| {
+        let out = Command::new(bin).args(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, out) = run(&["tools"]);
+    assert_eq!(code, Some(0));
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 9);
+    let (code, out) = run(&["describe", "word_find"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));
+    let (code, out) = run(&[
+        "call",
+        "word_find",
+        r#"{"file":"samples/out/sample.docx","query":"政治效能感"}"#,
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["data"]["total"], 3);
+    let (code, out) = run(&["call", "word_read", r#"{"file":"Cargo.toml"}"#]);
+    assert_eq!(code, Some(1));
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["error"]["kind"], "not_docx");
+}
+
+#[test]
+fn create_hands_back_a_file_that_reads_back() {
+    let out = call(
+        "word_create",
+        json!({ "markdown": "# 周报\n\n本周做完了**知识库**。[^1]\n\n[^1]: 见看板。", "title": "第 47 周" }),
+    )
+    .unwrap();
+    assert_eq!(out.data["name"], "第 47 周.docx");
+    assert_eq!(out.attachments.len(), 1);
+    let bytes = match &out.attachments[0].content {
+        engine_core::call::AttachmentContent::Bytes(b) => b.clone(),
+        _ => panic!("附件应是字节"),
+    };
+    assert_eq!(out.data["bytes"], bytes.len());
+    let doc = engine_word::Document::open(&bytes).unwrap();
+    assert_eq!(doc.text().unwrap(), "第 47 周\n周报\n本周做完了知识库。\n");
+    assert_eq!(out.data["footnotes"], 1);
+}
+
+#[test]
+fn create_reports_what_is_wrong() {
+    let err = |args: Value| call("word_create", args).unwrap_err();
+    let e = err(json!({ "markdown": "a", "doc": { "blocks": [] } }));
+    assert_eq!((e.kind.as_str(), e.retry), ("bad_doc", true));
+    assert!(e.message.contains("只给一样"), "{}", e.message);
+    assert_eq!(err(json!({})).kind, "bad_doc");
+    let e = err(json!({ "doc": { "blocks": [{ "type": "para", "text": "x" }] } }));
+    assert!(e.message.contains("doc 的写法不对"), "{}", e.message);
+    let e = err(json!({ "markdown": "a", "look": { "size_pt": 100 } }));
+    assert!(e.message.contains("字号"), "{}", e.message);
+    let e = err(json!({ "markdown": "a", "template": "samples/media/sample.jpg" }));
+    assert_eq!(e.kind, "bad_doc", "{}", e.message);
+    let e = err(json!({ "markdown": "a", "template": "没有这个.docx" }));
+    assert_eq!(e.kind, "file");
+}
+
+#[test]
+fn command_line_writes_the_new_file_with_out() {
+    samples();
+    let bin = env!("CARGO_BIN_EXE_engine-word");
+    let dir = std::env::temp_dir().join(format!("engine-word-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = Command::new(bin)
+        .args([
+            "call",
+            "word_create",
+            r##"{"markdown":"# 你好\n\n正文","name":"问候"}"##,
+            "--out",
+        ])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["attachments"][0]["path"],
+        dir.join("问候.docx").to_string_lossy().as_ref()
+    );
+    let bytes = std::fs::read(dir.join("问候.docx")).unwrap();
+    assert!(engine_word::Document::open(&bytes).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn word_math_pages_by_formula_number() {
+    // from 是全文的公式编号（和每行的「公式 N」一样）
+    let out = call(
+        "word_math",
+        json!({ "file": "samples/out/v05-math.docx", "from": 48, "max": 2 }),
+    )
+    .unwrap();
+    assert!(
+        out.text.contains("公式 48（") && out.text.contains("公式 49（"),
+        "{}",
+        out.text
+    );
+    assert_eq!(out.next, Some(json!({ "from": 50 })));
+    let out = call(
+        "word_math",
+        json!({ "file": "samples/out/v05-math.docx", "paras": "40-60", "from": 50 }),
+    )
+    .unwrap();
+    assert!(out.text.contains("公式 50（第 51 段"), "{}", out.text);
+    assert_eq!(out.next, None);
+    let out = call(
+        "word_math",
+        json!({ "file": "samples/out/v05-math.docx", "from": 999 }),
+    )
+    .unwrap();
+    assert!(out.text.contains("从公式 999 起没有了"), "{}", out.text);
+    let err = call(
+        "word_math",
+        json!({ "file": "samples/out/v05-math.docx", "paras": "x" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_range");
+}

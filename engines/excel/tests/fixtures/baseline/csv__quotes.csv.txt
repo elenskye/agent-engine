@@ -1,0 +1,30 @@
+# csv/quotes.csv
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo office.rs · read_table
+### quotes（3 行数据）
+["a","b","c","d"]
+["","x\"","前后空格",""]
+["多 行 格子","2","",""]
+["1","\"开头的引号","3","4"]
+
+## pomelo office.rs · table_query rows
+表「quotes」（共 3 行）里找到 3 行（行号在前）：
+| a | b | c | d |
+| --- | --- | --- | --- |
+1. |  | x" | 前后空格 |  |
+2. | 多 行 格子 | 2 |  |  |
+3. | 1 | "开头的引号 | 3 | 4 |
+
+## pith content.rs · decode + csv_rows
+["a","b","c","d"]
+["","x\""," 前后空格 ",""]
+["多\n行\n格子","2","",""]
+["1","\"开头的引号","3","4"]
+
+## pith content.rs · table_text
+a	b	c	d
+	x"	前后空格
+多 行 格子	2
+1	"开头的引号	3	4
+

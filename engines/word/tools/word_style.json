@@ -1,0 +1,321 @@
+{
+  "name": "word_style",
+  "title": "改 Word 的样式和页面",
+  "description": "改一份 Word 文档（.docx）的样式和页面，交回改好的新文件（不改原文件，存到哪由用户定）。用户说「正文改成宋体小四、1.5 倍行距」「标题 1 居中加粗」「页边距上下 2.5 厘米」「改成 A4 横向」这类时用。样式按名字找：内置名（Normal、heading 1、caption、toc 1、footnote text、header）或 Word 里显示的名字（正文、标题 1、题注、目录 1、脚注文本、页眉）都行，样式 ID 也认；文档里没有的内置样式（标题 1–9、题注、目录 1–9、页眉、页脚、脚注文本、尾注文本、参考文献）会新建，别的找不到就报错并列出文档里有的样式。每个样式能改：字体（font_latin 西文、font_east_asia 中文）、字号 size_pt（小四 12、五号 10.5、三号 16）、bold、italic、color、align（both 两端 / center / left / right）、行距（line_spacing 倍数或 line_spacing_exact_pt 固定值，二选一）、space_before_pt、space_after_pt、首行缩进 first_line_indent_chars、page_break_before。用这些样式的段落里和这次改的项冲突的直接格式会清掉（不然样式改了也看不出来）；加粗斜体上下标下划线这类有含义的不动，黑体、楷体这类有意为之的字体不动，编号列表、参考文献的缩进不动。页面每一节都改：paper（A4、A3、A5、B5、Letter、Legal）、orientation（portrait / landscape；换方向时没写的页边距跟着纸转，和 Word 一样）、margins_cm、header_cm、footer_cm、gutter_cm。只改样式，不给点名的某一段直接加格式。按整套学校规范排版用 word_format。改完用另一个解析器核对：文字一字不差，每一项都生效；核对不过不交文件。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "styles": {
+        "type": "array",
+        "maxItems": 50,
+        "description": "改哪几个样式（每个样式写一次）",
+        "items": {
+          "type": "object",
+          "properties": {
+            "style": {
+              "type": "string",
+              "description": "样式名：Normal / 正文、heading 1 / 标题 1、caption / 题注……"
+            },
+            "font_latin": {
+              "type": "string",
+              "description": "西文字体，如 Times New Roman"
+            },
+            "font_east_asia": {
+              "type": "string",
+              "description": "中文字体，如 宋体、黑体"
+            },
+            "size_pt": {
+              "type": "number",
+              "description": "字号（磅）",
+              "minimum": 0
+            },
+            "bold": {
+              "type": "boolean"
+            },
+            "italic": {
+              "type": "boolean"
+            },
+            "color": {
+              "type": "string",
+              "description": "六位十六进制，如 000000"
+            },
+            "align": {
+              "type": "string",
+              "enum": [
+                "both",
+                "center",
+                "left",
+                "right"
+              ]
+            },
+            "line_spacing": {
+              "type": "number",
+              "description": "行距倍数（1.5 是 1.5 倍）",
+              "minimum": 0
+            },
+            "line_spacing_exact_pt": {
+              "type": "number",
+              "description": "固定行距（磅）",
+              "minimum": 0
+            },
+            "space_before_pt": {
+              "type": "number",
+              "minimum": 0
+            },
+            "space_after_pt": {
+              "type": "number",
+              "minimum": 0
+            },
+            "first_line_indent_chars": {
+              "type": "number",
+              "minimum": 0,
+              "description": "首行缩进几个字"
+            },
+            "page_break_before": {
+              "type": "boolean",
+              "description": "段前分页"
+            }
+          },
+          "required": [
+            "style"
+          ]
+        }
+      },
+      "page": {
+        "type": "object",
+        "description": "页面（每一节都改）；不写的项不动",
+        "properties": {
+          "paper": {
+            "type": "string",
+            "enum": [
+              "A4",
+              "A3",
+              "A5",
+              "B5",
+              "Letter",
+              "Legal"
+            ],
+            "description": "B5 是 JIS B5（182×257 mm，Word 里的 B5）"
+          },
+          "orientation": {
+            "type": "string",
+            "enum": [
+              "portrait",
+              "landscape"
+            ],
+            "description": "不写就保持每一节原来的方向"
+          },
+          "margins_cm": {
+            "type": "object",
+            "properties": {
+              "top": {
+                "type": "number",
+                "minimum": 0
+              },
+              "bottom": {
+                "type": "number",
+                "minimum": 0
+              },
+              "left": {
+                "type": "number",
+                "minimum": 0
+              },
+              "right": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          },
+          "header_cm": {
+            "type": "number",
+            "minimum": 0,
+            "description": "页眉距边界"
+          },
+          "footer_cm": {
+            "type": "number",
+            "minimum": 0,
+            "description": "页脚距边界"
+          },
+          "gutter_cm": {
+            "type": "number",
+            "minimum": 0,
+            "description": "装订线"
+          }
+        }
+      },
+      "name": {
+        "type": "string",
+        "description": "交回的文件名（默认和原文件同名）"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "改好的新文件（附件）和说明：改了哪几个样式（文档里叫什么、用它的段落有几段、新建的标出来）、清掉几处冲突的直接格式、页面改了几节，核对结果。data 里是 name、bytes、styles（asked、name、id、created、paragraphs）、sections、runs_cleaned、paragraphs_cleaned、checks、parts。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "styles": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "sections": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "runs_cleaned": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "paragraphs_cleaned": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "styles",
+      "sections",
+      "checks",
+      "parts"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_spec",
+      "message": "要改的写得不对：找不到样式（会列出文档里有的）、不是段落样式、取值不对、什么都没写。",
+      "hint": "照说明改；样式名用 word_outline 列出的样式用量里的名字。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改出的文件核对不过，没有交出文件。",
+      "hint": "告诉用户这次没能改；可以少改几项再试。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 500
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust，只交回新文件的字节（附件），不改原文件。改样式的写法和 word_format 一样（样式按内置名找、去掉主题字体、首行缩进按字符写）。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "styles": [
+          {
+            "style": "正文",
+            "font_latin": "Times New Roman",
+            "font_east_asia": "宋体",
+            "size_pt": 12,
+            "line_spacing": 1.5
+          },
+          {
+            "style": "标题 1",
+            "font_east_asia": "黑体",
+            "align": "center",
+            "bold": true
+          }
+        ],
+        "page": {
+          "paper": "A4",
+          "margins_cm": {
+            "top": 2.5,
+            "bottom": 2.5
+          }
+        }
+      },
+      "expect": {
+        "contains": "改好了「sample.docx」",
+        "data": {
+          "name": "sample.docx",
+          "sections": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "styles": [
+          {
+            "style": "参考文献",
+            "font_latin": "Times New Roman",
+            "size_pt": 10.5
+          }
+        ],
+        "name": "改了样式.docx"
+      },
+      "expect": {
+        "contains": "新建",
+        "data": {
+          "name": "改了样式.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "styles": [
+          {
+            "style": "我的样式",
+            "bold": true
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_spec"
+      }
+    }
+  ]
+}

@@ -1,0 +1,185 @@
+{
+  "name": "word_outline",
+  "title": "看 Word 文档的结构",
+  "description": "看一份 Word 文档的结构：标题树（每个标题带段落编号）、分节（每节第几段到第几段、纸张和方向）、表格（第几段起、几行几列、第一行写的什么）、图片、公式、脚注、批注、页眉页脚各有多少、用得最多的样式。长文档先用它看全貌，再用 word_read 的 from 读要的那一部分。标题按样式名「heading N」和大纲级别认，认不出时会说。也收 .doc、.rtf、.odt（只有段数和字数）和 Pages 文稿（借 Pages 导出成 Word 再看）。只读，不改文件。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "depth": {
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 9,
+        "description": "标题列到第几级"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "标题树（「- [段落编号] 标题」，按级缩进）、分节、表格、各种东西的个数、样式用量。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "format": {
+        "type": "string"
+      },
+      "paragraphs": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "chars": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "headings": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "列到 depth 级的标题：para、level、text、style"
+      },
+      "headings_total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "sections": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "tables": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "styles": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "figures": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "math": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "footnotes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "endnotes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "comments": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "headers": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "format",
+      "paragraphs",
+      "headings",
+      "sections",
+      "tables"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "这不是 Word 文件。",
+      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片用 ppt_read，网页用 web_extract，别的文字文件用 txt_read。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "app_missing",
+      "message": "读 Pages 文稿要借 Pages，这台 Mac 没装。",
+      "hint": "请用户在 Pages 里把文稿导出成 Word（.docx）再给你。",
+      "retry": false
+    },
+    {
+      "kind": "automation_denied",
+      "message": "没有控制 Pages 的权限。",
+      "hint": "请用户在「系统设置 → 隐私与安全性 → 自动化」里允许，再试一次。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 200
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "读 Pages 文稿时借装着的 Pages 导出成 Word（约 2 秒，会短暂开一个 Pages 窗口；第一次用时系统会问要不要允许，由用户点）；.doc、.rtf、.odt 借系统的 textutil。这两样只在 macOS 上能用。.docx 是纯 Rust。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/sample.docx"
+      },
+      "expect": {
+        "contains": "- [6] 第一章 绪论\n  - [9] 1.1 研究背景",
+        "data": {
+          "paragraphs": 35,
+          "headings_total": 6,
+          "footnotes": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "depth": 1
+      },
+      "expect": {
+        "contains": "标题（6 个，这里列到 1 级的 4 个）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx"
+      },
+      "expect": {
+        "contains": "- 第 2 节：第 32–35 段，A4 横向"
+      }
+    },
+    {
+      "args": {
+        "file": "Cargo.toml"
+      },
+      "expect": {
+        "error": "not_docx"
+      }
+    }
+  ]
+}

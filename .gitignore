@@ -1,0 +1,6 @@
+.DS_Store
+/target/
+/local/
+**/samples/out/
+.claude/settings.local.json
+.claude/worktrees/

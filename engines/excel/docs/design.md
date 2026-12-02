@@ -1,0 +1,224 @@
+# engine-excel 设计稿
+
+> v0.1.0 计划。依据站主 2026-11-26、11-27 定的事（`docs/decisions/0001`）和引擎开发准则（`CLAUDE.md`「一」到「五」）。工具清单的格式、调用上下文、命中类型照 engine-core 的设计稿（`engine-core/docs/design.md`）。下面的接口是草案，各版本的 Phase 里定稿，公共接口的变化由本机 Claude 审。
+
+## 0. 现状
+
+两家各写了一套，Peck 现在不碰表格。
+
+| | 读 | 查 | 改和建 | CSV | 旧格式 |
+| --- | --- | --- | --- | --- | --- |
+| **Pomelo** `youzi/excel.rs`（2,295 行，只用 `zip` + `quick-xml`，calamine 只在测试里当另一个读法） | `Book::open`、`outline`、`read_rows`、`merged_text`：按单元格地址读，`行号：列=值 \| …`；公式写成 `=B3*2（结果 6000）`；日期、百分比按格式写成人看得懂的样子；先列出不能改的地方 | `read_rows` 的 `from`、`to`、`keyword` | `plan_cell`、`plan_add`、`plan_delete`（每处先核对，给前后对照进卡片）→ `apply`（只重写动过的表；增删行时移公式、合并格、条件格式、数据验证、超链接、筛选、定义的名称）；`new_xlsx`、`clean_sheets`、`preview` | — | — |
+| **Pomelo** `youzi/office.rs` 表格部分（约 180 行） | `read_table`：calamine 读 .xlsx、.xlsm、.xls、.ods，第一行当表头；去掉空行空列；格子压成一行、`\|` 换成 `/`、截到 200 字 | `table_query`（`pomelo_table`：按行号、含某字、某列等于某值；行号按数据行从 1 数，不算表头）；`table_segments`：200 行以内整表交给模型，再大只交表头和前 50 行 | — | `parse_csv`：看第一行，逗号或制表符；编码只认 UTF-8、UTF-16 | 经 calamine |
+| **Pith** `research/content.rs` 表格部分（约 90 行） | `sheet_text`：calamine（0.38）读每张表，表名一行，下面每行用制表符隔开 | — | — | `csv_rows`：看前 6 行猜逗号、制表符、分号；`decode`：BOM → 声明的编码 → UTF-8 → 退到 GB18030 | `.xls` 经 calamine |
+
+结论：
+- .xlsx 的读、改、建取 **Pomelo `excel.rs`**：柚子正式版在用，写回保原样，增删行的移动做得全。
+- 只读的格式（.xls、.xlsb、.ods）用 calamine，它同时是写出后独立核对的另一个读法。
+- CSV 取 **Pith** 的分隔符猜法；编码照 engine-txt 的五步，Pith、Pomelo 的都不够（Pith 把 Big5 当 GB18030，Pomelo 不认 GBK）。
+- 给模型读的写法有两种：Pomelo `excel.rs` 的带地址写法（要改的时候用），`office.rs` 的 Markdown 表格（读大表、进知识库用）。
+
+留在 App、不进引擎的：
+- Pomelo `skills/toolbox.rs` 的 `pomelo_excel` 外壳：能改哪些文件、确认卡片、勾选后写入；
+- Pomelo `work.rs` 的提议和写入记录；
+- 知识库分段（`table_segments` 的 6000 字一段、200 行的门槛）；
+- Pith 下载时按内容类型分派（`sniff`）。
+
+## 1. 工具清单草案
+
+照 engine-core §1 的字段，一个工具一份 `tools/<名字>.json`。下表是草案，每个工具的说明、参数和例子在它那一版的 Phase 里写定。所有工具都在本机跑：`cost` 是 `local`，`confirm` 是 `never`。改文件的工具只交回新文件的字节（`writes: new_bytes`），写回原处还是另存由 App 定，所以不用确认。Pomelo 要先给用户看卡片，就把 `excel_edit` 的 `check_only` 默认值覆盖成 `true`。
+
+| 工具 | 版本 | 做什么 | 主要参数 | 结果 | 影响 |
+| --- | --- | --- | --- | --- | --- |
+| `excel_outline` | v0.2 | 一份表格的概况 | `file`、`encoding`（只对 CSV，三个读的工具都有） | 每张表：名字、用到第几行第几列、有内容的行数、隐藏的、设了保护的、合并的格子、猜的表头行和列名、不能改的地方（图表、表格对象、批注、透视表、扩展的条件格式）、图表页；整份是不是「结果待 Excel 重算」 | 只读 |
+| `excel_read` | v0.2 | 按行读一张表，或按条件查大表 | `file`、`sheet`、`rows`（`"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件，见 §5）、`view`（`cells` 带地址 / `table` Markdown 表格）、`limit`（默认 200 行，上限 1000）、`max_chars`（默认 20000，上限 100000）、`header_row` | §3 的写法；太长就截在行边上，`next` 给接着读的参数 | 只读 |
+| `excel_find` | v0.2 | 找一个词或一句话 | `file`、`query`、`sheets`、`range`（`"A1:F200"`）、`within`（`values` 默认 / `formulas` / `both`）、`max_hits`、`context`、`header_row` | engine-core 的 `Found<ExcelLoc>`；每处写成「表「预算」B3（金额 · 房租）」 | 只读 |
+| `excel_edit` | v0.3 | 改格子、在某行后加行、删行 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的和原因、提醒（比如合计的范围会扩进新行）、原文件的 SHA-256；不是 `check_only` 时附新文件的字节 | 新字节 |
+| `excel_create` | v0.3 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
+| `excel_sheet` | v0.4 | 增删、改名、挪动工作表 | `file`、`add`、`delete`、`rename`、`move` | 新文件的字节 + 改了什么 | 新字节 |
+| `excel_format` | v0.4 | 数字格式、加粗、颜色、底色、列宽 | `file`、`ranges`（`sheet`、`range` + 要改的样子） | 新文件的字节 + 改了什么 | 新字节 |
+| `excel_chart` | v0.5 | 列出图表和它用的数据；新建简单的图（柱、折线、饼） | `file`、`sheet`、`add`（类型、数据范围、标题、放哪） | 图表列表，或新文件的字节 | 只读 / 新字节 |
+
+- 增删列在 v0.4 并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法。
+- 表格对象、透视表里的数据在 v0.5 由 `excel_outline` 列出、`excel_read` 的 `table` 参数读。
+
+错误种类（除 engine-core 的通用种类外）：
+
+| 种类 | 什么时候 | 给模型的下一步 |
+| --- | --- | --- |
+| `not_spreadsheet` | 不是表格文件 | 换文件 |
+| `damaged` | 包或 XML 坏了 | 请用户在 Excel 里打开另存 |
+| `locked` | 加了打开密码（加密的 .xlsx 是一个带 `EncryptedPackage` 的 OLE 文件） | 请用户去掉密码 |
+| `no_sheet` | 没有这个名字的表 | 照提示里列出的表名重写 |
+| `bad_address` | 地址、行号范围、区域写错，或超出 Excel 的 1,048,576 行、16,384 列 | 写 `B3`、`"3-200"`、`"A1:F200"` 这样的 |
+| `no_column` | 条件里的列名、列字母找不到 | 照提示里的表头重写，或改 `header_row` |
+| `unknown_encoding` | 认不出 CSV 的编码 | 用 `encoding` 参数指定，如 `gbk`、`big5` |
+| `web_page` | 其实是网页（HTML、存成网页的 .mht），常被网站存成 .xls | 用读网页的工具，或请用户在 Excel 里另存成 .xlsx |
+| `read_only_format` | 要改 .xls、.xlsb、.ods、Numbers、Excel 2003 XML（CSV 在 v0.3 能改，`docs/decisions/0005`） | 请用户另存成 .xlsx |
+| `protected` | 表设了保护 | 请用户在 Excel 里取消保护 |
+| `merged` | 格子合并在别的格子里，或行在合并的格子中间 | 改左上角那格 / 换个位置加行 |
+| `array_formula` | 格子是数组公式，或在数组公式的范围里 | 请用户在 Excel 里改 |
+| `cant_move_rows` | 表里有图表或图片、表格对象、批注、透视表、扩展的条件格式，或公式跨了好几张表（`Sheet1:Sheet3!A1`）；要删的行有条件格式、数据验证或超链接 | 只改格子，或请用户在 Excel 里增删行 |
+| `bad_condition` | `where` 的条件写错：`>` 这类没写哪一列，或没写和什么比 | 照提示改条件 |
+| `bad_formula` | 括号、引号对不上，公式没写完，或用了会占好几格的函数（`FILTER`、`SORT`、`UNIQUE`…） | 改成普通公式 |
+| `circular` | 公式用到了自己 | 照现在读到的行号写；合计的范围会自己扩进新行 |
+| `verify_failed` | 写出后独立核对不过 | 不交文件；报告里写哪里不对 |
+| `numbers_missing` | 要读 Numbers 文件，但这台 Mac 没装 Numbers | 请用户在 Numbers 里导出成 .xlsx |
+| `numbers_failed` | 借 Numbers 导出没成功（没允许控制 Numbers、打不开、超时） | 照提示处理，或请用户在 Numbers 里导出成 .xlsx |
+
+## 2. Rust 接口
+
+全部同步，纯 Rust 部分可以跨线程。v0.2 Phase 2、3 定下的部分（读 .xlsx，流式，`docs/decisions/0003`）：
+
+```rust
+let book = Book::open(&bytes, &Open::new("预算.xlsx"))?;
+    // Open { name, encoding, limits: Limits { max_file, max_part }, cancel: Option<&Cancel> }
+    // 按内容认格式；只读工作簿、样式、共享字符串，格子要用时流式读。NotSpreadsheet / Damaged / Locked / TooLarge 分开报
+book.sheets;                          // Vec<SheetInfo { name, kind, visibility }>
+book.outline()?;                      // Outline：每张表读到尾、不留格子；.text() 给模型
+book.read(&Read { sheet, rows, columns, filter, view, limit, max_chars, header_row })?;
+    // Rows { rows, header_row, header, columns, matched, next, last_row, text }：读到要的最后一行就停
+book.grid("预算")?;                   // Grid { first_col, last_col, header_row, rows: Vec<GridRow { row, hidden, cells }> }
+                                      // .markdown_header()、.markdown_row(i)：和 table 视图同一套写法
+book.text()?;                         // 纯文字：表名一行，每行制表符隔开（Pith 原来的样子；CSV 不写表名）
+book.csv;                             // Option<CsvInfo { encoding, delimiter, newline }>（Phase 4）
+numbers::installed();                 // 这台 Mac 装没装 Numbers（Phase 4；.numbers 由 Book::open 借它导出）
+book.find(&Query::new("房租"), &FindScope { sheets, range, within, header_row })?;
+                                      // Found<ExcelLoc>（Phase 5，§4、docs/decisions/0005）
+tools::toolkit() / toolkit_with(limits);   // engine-core 的 Toolkit<Limits>：excel_outline、excel_read、excel_find（Phase 5）
+book.sheet("预算 表")?;               // 整张读进来：Sheet { rows: Vec<Row { row, hidden, cells }>, merged, arrays, … }
+row.line();                           // cells 视图的一行：3：A=房租 | B=3000 | D==B3*2（结果 6000）
+verify::against_calamine(&bytes, &book)?;   // Vec<Problem>：另一个读法逐格比值和公式
+```
+
+后面的 Phase 要加的（草案）：
+
+```rust
+edit::plan(&book, &[Op]) -> Vec<Result<Planned, Refused>>;            // 每处的前后对照（v0.3）
+edit::apply(&bytes, &[Op])?;                        // (Vec<u8>, Report)，写出前用 calamine 核对（v0.3）
+create::xlsx(&[NewSheet])?;                         // Vec<u8>（v0.3）
+verify::compare(&before, &after, &[Op])?;           // Vec<Problem>（v0.3）
+```
+
+- `Value = Empty | Text | Number | Date { serial, time_only } | Percent | Bool | Error`：日期一律是 1900 年起算的序号（1904 年起算的已换算）。`Cell::display()` 是值的样子，`Cell::text()` 是带公式的写法（§3）。
+- 读的结构只为读，不留原 XML；v0.3 改文件另走一套保原样的读法（`docs/decisions/0002`）。
+- `Op` 照 Pomelo：`Cell { sheet, cell, value }`、`AddRows { sheet, after, rows }`、`DeleteRow { sheet, row }`，能序列化（App 存在卡片里，用户勾选后原样交回 `apply`）。
+- `Toolkit` 的构造参数（App 交一次）：文件大小上限（默认 50 MB，照 Pomelo）、每个部件解压后的上限（默认 500 MB，防压缩炸弹），就是 `Limits`。
+- `Error` 枚举，中文 `Display`，`kind()` 是种类名；工具包里映射成 engine-core 的 `ToolError`（说明用 `Display`，建议照清单）。`Cancel` 是 engine-core 的。
+
+## 3. 读法
+
+一格写给模型的样子（照 Pomelo `value_text`、`cell_text`）：
+
+| 格子里存的 | 写成 |
+| --- | --- |
+| 共享字符串（`t="s"`）、行内字符串、富文本 | 文字；拼起各段，注音（`rPh`）不算 |
+| 数字 | 最短能读回原数的写法（`31001.0` 写 `31001`）；超过 16 位的浮点误差（`0.30000000000000004`）收到 10 位小数；很小的用科学记数 |
+| 日期格式的数字 | `2026-10-01`、`2026-10-01 12:00`、`06:00`。是不是日期看格式：内置的 14–22、27–36、45–47、50–58 号，或自定义格式里引号、方括号外有 y/d/e（年号）、或只有 m 没有 h/s（`E+` 是科学记数）；只有 h/m/s（含 `[h]`）的只写时间。只认 `<numFmts>` 里的自定义格式。`workbookPr date1904` 的从 1904 年算，读进来就换成 1900 年起算的序号 |
+| 百分比格式的数字 | `12.5%`（内置 9、10 号，或自定义格式带 `%`） |
+| 布尔、错误 | `TRUE` / `FALSE`；`#REF!` 这类照原样 |
+| 公式 | `=B3*2（结果 6000）`；共享公式的子格由主格平移出自己的写法；`_xlfn.` 前缀去掉；结果是空字符串的写 `（结果为空）` |
+| 没存结果的公式，或整份带「打开时全量重算」（引擎写过、Excel 还没存过） | `=SUM(B3:B5)（结果待 Excel 重算）` |
+
+- `cells` 视图：`行号：列=值 | 列=值`，空格子不写，格子里的换行换成空格；隐藏的行标「（隐藏的行）」。最上面几行写这张表：范围、列了几行、表头行和列名、和列出的行有交集的合并格（「只改左上角那格」）、数组公式、隐藏的列、保护和不能增删行的原因（写法见 `docs/decisions/0003`）。
+- `table` 视图：Markdown 表格，第一列是物理行号，表头写成 `B 金额`；格子只写值，压成一行、`|` 换成 `/`、超过 200 字截断（照 Pomelo `office.rs`）。
+- 不能改的地方读的时候先说：设了保护的表、合并的格子、数组公式；有图表、表格对象、批注、透视表、扩展条件格式的表只能改格子、不能增删行。
+
+要留意的（从两家的代码里看到的）：
+- 图表页没有工作表部件，Pomelo 直接跳过；引擎在 `outline` 里列出来，标「图表页，没有格子」。
+- Excel 把 1900 年当闰年：序号 60 是不存在的 1900-02-29，1900-03-01 之前的序号差一天。读到这段的日期照 Excel 显示的写，并在测试里各放一个例子。
+- 看起来像数字的文字（`007`、18 位的证件号）是文字格，读、改都保持文字。
+- 表名带空格、引号时，公式里写成 `'预算 表'!B6`；按表名找时先精确、再不分大小写。
+- calamine 的 `rows()` 从第一格非空的格子算起，核对时要加上 `range.start()` 才是物理行号。
+
+## 4. 位置和 find
+
+v0.2 Phase 5 定的，细节和原因见 `docs/decisions/0005`。
+
+- `ExcelLoc { sheet, cell, row, col, header, row_label, within, hidden, label }`：
+  - `cell` 是 `B3` 这样的地址，`row`、`col` 是数字（从 1 起）；
+  - `header` 是表头行里同一列的字（表头照 `excel_read` 的猜法，`header_row` 能改），`row_label` 是这一行最左边的文字格，都可能没有；
+  - `within` 是 `value` 或 `formula`（在公式文字里找到的）；`hidden` 是 `sheet` / `row` / `column`。
+- 给模型的写法（`label`）：「表「预算 表」B3（金额 · 房租）」，按需加「表头」「在公式里」「隐藏的行」；只有一张表时省掉表名；CSV 写「第 3 行 B 列（金额）」。
+- **单元是一行**（站主 2026-11-28 定）：一行的格子用一个私用区的字隔开交给 engine-core 的 `Finder`。整句只在一格里（跨不了格）；整句找不到时按词找，几个词在同一行就算（「房租 3000」），每个词落回自己那一格。前后文取同一行里的，格子之间写成 ` | `。
+- 找什么：按格取显示的文字（§3 的样子，日期、百分比都按显示的找，公式格找结果）；`within = formulas` 时取公式文字（`=SUM(B4:B8)`），`both` 两样都找。
+- 范围参数：`sheets`（不填就找所有表，隐藏的表也找、标出来）、`range`（只在这个区域里找）。按表、按行、按列的顺序交命中，`Cancel` 逐行检查。
+
+## 5. 大表按需查
+
+- `excel_read` 的 `rows` 给行号范围（物理行号），`columns` 只取这几列。行号永远是文件里的行号，和 `excel_find`、`excel_edit` 一套。
+- `where` 是几个条件，都要满足：`{ column, op, value }`。
+  - `column` 写列名（表头里的字）或列字母；不写就是这一行的任何一格（只能配 `contains`、`=`）。
+  - `op` 是 `=`、`!=`、`>`、`>=`、`<`、`<=`、`contains`、`empty`、`not_empty`。
+  - 比较时数字按数字比，日期按日期比（`value` 写 `2026-10-01`，不带时间的只比到天），百分比写 `12.5%`（不带 `%` 的按显示的数比）。文字的 `=`、`!=`、`contains` 和文字对文字的大小比较用 engine-core 的归一化（大小写、全角半角、简繁、弯直引号；Phase 5 起），列名精确找不到时也比归一化后的。条件写错报 `bad_condition`。
+  - 要「或」就分两次查。
+- 结果最多 `limit` 行、`max_chars` 字，截在行边上，`next` 给 `rows` 接着从哪行起；按条件查时另报一共有几行符合（没给条件、读满就停的不数）。
+- 流式读（`docs/decisions/0003`）：按行号读到范围的最后一行就停，前面的行只略读；按条件查读到范围的尽头、只留符合的行。
+
+## 6. CSV 和旧格式
+
+v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
+
+- **CSV 的编码**：engine-core v0.3.0 的 `encoding::decode`（和 engine-txt 共用；给了 `encoding` 就照它 → BOM → 没有 BOM 的 UTF-16 → 合法的 UTF-8 → chardetng 猜 GBK、Big5 等 → 替换符太多报 `unknown_encoding`）。编码名写错报 `bad_args`，二进制报 `not_spreadsheet`。
+- **CSV 的分隔符**：照 Pith `csv_rows`，看前 6 行，在逗号、制表符、分号里选出现最多的；`.tsv` 直接用制表符。引号里可以有分隔符、换行，两个引号是一个引号；换行由解码统一成 `\n`。
+- **CSV 的值**：都是文字，不按样子转成数字或日期；查询时 `>`、`<` 这类按看起来的样子比。行号是第几条记录，表名是文件名。`Book.csv` 给编码、分隔符、换行。
+- **.xls、.xlsb、.ods**：calamine 读值、日期、表的种类和隐藏、.xls 的合并格；公式只给 .ods 的（换成 Excel 的写法），.xls、.xlsb 的 calamine 解不对、只给结果。百分比、隐藏的行列、保护读不到。只读，改的话报 `read_only_format`（v0.3）。
+- **Excel 2003 的 XML**（`Format::Xml2003`，常被存成 .xls）：自己读，值、日期和百分比格式、R1C1 公式换成 A1、合并、隐藏、保护。**网页**冒充的 .xls（HTML、.mht）报 `web_page`，交给 engine-web。
+- **Numbers**（.numbers）：数据在 Apple 自己的压缩格式里，不自己解析。macOS 上装了 Numbers 就借它导出成临时的 .xlsx 再读（AppleScript，按 bundle id 找，走临时目录）；没装报 `numbers_missing`，导不出报 `numbers_failed`，非 Mac 交 `Unsupported`。
+
+## 7. 改与建（v0.3）
+
+照 Pomelo `apply` 的做法，搬过来行为不变：
+
+- **值**：`=…` 是公式（核对括号引号；比文件格式新的函数加上 Excel 要的 `_xlfn.`；会占好几格的函数拒绝）；`'…` 是照原样的文字；数字、百分比、日期按样子认；空字符串是清空。
+- **样式**：格子原来的样式不动；日期、百分比写进普通格子时，复制一份它的样式、换上日期或百分比格式。原来是文字格的、看起来像数字的值（`001`）仍然写成文字。
+- **文字**：写成行内字符串，`sharedStrings.xml` 不动。
+- **加行**：新行照抄上面那行的行高和每格的样式；公式不自动填，要模型写出来。合计这类范围刚好停在加行的位置时，范围扩进新行，并在结果里提醒（照 Pomelo `ranges_ending_at`）。
+- **增删行时跟着移的**：下面的行号；所有表里的公式（带 `$` 的、范围、整行、`表!地址`；删掉的格子变 `#REF!`，范围缩小）；共享公式先展开；数组公式的范围；合并的格子；条件格式；数据验证；超链接；筛选；定义的名称。
+- **拒绝的**：设了保护的表；合并在别处的格子；数组公式；公式用到自己；有图表、表格对象、批注、透视表、扩展条件格式的表增删行；跨好几张表的公式；要删的行有合并格、条件格式、数据验证、超链接。
+- **顺序**：先改格子，再从下往上增删行；行号都按改之前读到的写。
+- **写出**：只重写动过的表（没改的格子留原 XML）、`workbook.xml`（定义的名称、全量重算）、`styles.xml`（加了样式时）；去掉 `calcChain.xml` 和指向它的关系、内容类型；别的部件按原压缩字节复制。
+- **核对**（`verify::compare`）：用 calamine 重新读新旧两份：没点名的格子值和公式一样（增删行按移动换算）；点名的格子是新值；别的表一格不差。核对不过报 `verify_failed`、不交文件。
+- **新建**（`excel_create`）：照 Pomelo `new_xlsx`：第一行加粗，列宽按字数，值的认法同上；表名去掉 Excel 不许的字符、重名的加序号（`clean_sheets`）。
+
+## 8. 从两家搬什么、怎么核对旧行为
+
+| 什么时候 | 搬什么 | 怎么核对 |
+| --- | --- | --- |
+| v0.2 | Pomelo `excel.rs` 的读（`Book::open`、`parse_sheet`、`Styles`、日期、公式文字、`outline`、`read_rows`、`merged_text`）；`office.rs` 的 `read_table`、`parse_csv`、`table_query`；Pith `content.rs` 的 `csv_rows`、`decode`、`sheet_text` | Phase 1 先把这几段旧代码原样复制进测试的对照工具（`tests/baseline/`，只补最少的垫片，不进库），在样本和真实副本上跑一遍，结果存成对照：样本的进 `tests/fixtures/baseline/`，真实副本的只放 `local/baseline/`。搬完逐字段比；有意的差别（物理行号、日期写法、编码）写进 `tests/fixtures/baseline/DIFF.md` |
+| v0.3 | Pomelo `plan_cell`、`plan_add`、`plan_delete`、`ranges_ending_at`、`apply`、`new_xlsx`、`clean_sheets`、`preview` 和它们的 14 个测试 | 测试搬过来照样过；同样的改动，新文件和旧 `apply` 逐字节一样；借本机 Excel 打开重算、读回，公式的结果对（Mac，`#[ignore]`） |
+| v0.6 接 Pomelo | 换 `excel.rs`、`office.rs` 表格部分；`pomelo_excel`、`pomelo_table` 换成引擎的工具，Pomelo 照名字覆盖说明，`excel_edit` 的 `check_only` 默认 `true` | 柚子的工具箱测试（`excel_reads_proposes_and_writes`）、`chat.rs` 里读改 Excel 的测试照样过；`pomelo_table` 原来的行号不算表头，换成物理行号，提示词和测试跟着改 |
+| v0.7 接 Pith | 换 `content.rs` 的表格和 CSV | `csv_handles_quotes_and_delimiters`、`spreadsheets_pdfs_and_documents`、`encodings` 照样过；`fixtures::platform_xlsx` 读出的正文和原来一样（日期从序号变成日期是改进，写进 DIFF） |
+
+**回退**：引擎有问题，App 把 tag 改回上一版。接入本身有问题，装回 App 的上一版，或 `git revert` 接入那几笔。不在 App 里留新旧两套。
+
+## 9. 样本和真实文件
+
+- **生成的样本**（`samples` feature，能提交）：
+  - 搬 Pomelo `tests::sample_xlsx`：共享字符串（含富文本）、日期、百分比、自定义日期格式、共享公式、合并的标题、合计、第二张表引用带空格的表名、定义的名称、`calcChain`；
+  - 搬 Pith `research/fixtures.rs` 的 `platform_xlsx`；
+  - 新拼的：1904 年起算；隐藏的表和行；设了保护的表；数组公式；行内字符串；布尔和错误；带注音的字符串；图表页；带图表、表格对象、批注、透视表、扩展条件格式的表（只放标记）；数据验证、超链接、筛选；整份要全量重算的；没存结果的公式；`007` 和 18 位证件号；很长的格子；
+  - CSV：UTF-8、带 BOM、UTF-16 LE / BE、GBK、Big5；逗号、制表符、分号；引号里有分隔符、换行、两个引号；第一行是没有分隔符的表题；`\r\n`；
+  - 10 万行 × 10 列的大表：测试时现拼，不提交。
+- **借 Excel 转的固定样本**（提交进 `samples/fixed/`）：.xls、.xlsb 纯 Rust 写不出来。Phase 1 用本机 Excel（`scripts/fixed-samples.sh`）把生成的 .xlsx 各另存成 Excel 存的 .xlsx、.xls、.xlsb、.ods，再加一份加了打开密码的。都是自己生成的，没有许可证问题；来源写进 `samples/README.md`。
+- **真实文件**（只在本机 `local/`，不进 Git）：站主给的副本，见 `HANDOFF.md`「等你」；另有站主同意下载的公开测试文件约 40 份（来源、许可在 `local/SOURCES.md`，`docs/decisions/0002`）。批量核对标 `#[ignore]`，用环境变量 `ENGINE_EXCEL_REAL=<目录>` 指过去，手动跑：每份读一遍 `outline`、每张表读完、和 calamine 逐格对值；v0.3 起每份做几处改动再核对。
+
+## 10. Mac 专属
+
+| 什么 | 怎么做 | 没有时 |
+| --- | --- | --- |
+| Numbers 的文字和值 | 借装着的 Numbers 导出 .xlsx 再读（`docs/decisions/0004`） | `numbers_missing`；非 Mac 交 `Unsupported` |
+| 借 Excel 的验收 | 打开引擎写的文件、重算、另存到临时目录、读回比公式结果；不开窗口 | 只是手动跑的测试，不进工具 |
+| 借 Excel 转固定样本 | 一次性，Phase 1 | — |
+
+别的全是纯 Rust，Linux 上能编译、能测。本引擎由 Codex 在本机做；真实副本也只在本机。
+
+## 11. 还没定的
+
+- ~~CSV 要不要能改~~：站主 2026-11-28 定，v0.3 顺带：改格子、增删行，原来的编码、分隔符、换行、引号写法照旧（`docs/decisions/0005`）。
+- **.xlsm 能不能改**（v0.3 定）：宏的部件原字节保留、从不执行；倾向能改。
+- ~~Numbers 怎么读~~：Phase 4 定了，借本机 Numbers 导出（`docs/decisions/0004`）。
+- ~~按词找的单元~~：站主 2026-11-28 定，一行（`docs/decisions/0005`）。
+- ~~表头的猜法~~：Phase 2 定了（`docs/decisions/0002`），真实文件上看过。
+- ~~大表要不要流式读~~：Phase 3 定了，流式读（`docs/decisions/0003`）。
+- ~~CSV 的编码识别和 engine-txt 共用一份~~：Phase 4 定了，收进 engine-core v0.3.0（feature `encoding`）。

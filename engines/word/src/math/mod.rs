@@ -1,0 +1,268 @@
+//! 公式（设计稿 §12.2，v0.5）：读成 LaTeX（Phase 2），LaTeX 写成公式（Phase 3）。
+//!
+//! 读写共用一棵树（`ast`）和一份符号表（`symbols`）：OMML → 树（`omml_read`）→ LaTeX（`latex_write`）。
+//! MathType、老公式编辑器这类嵌入对象（OLE）读不出，列出来（`Kind::Ole`），建议看页图。
+
+pub mod ast;
+pub mod latex_write;
+pub mod omml_read;
+pub mod symbols;
+
+use roxmltree::Node as X;
+use serde::Serialize;
+
+use crate::document::Document;
+use crate::equations;
+use crate::outline;
+use crate::read::{Container, Parts, ReadOptions, View};
+use crate::{NS_M, NS_W, Result};
+
+/// 公式是哪一种
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Word 自己的公式（OMML）
+    Omml,
+    /// 嵌入对象（MathType、公式编辑器 3.0……）：读不出
+    Ole,
+}
+
+/// 列出来的一个公式
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Formula {
+    /// 全文第几个（从 1 起，按正文的段落顺序，表格、文本框里的也算；兼容副本不算）
+    pub index: usize,
+    /// 所在的正文段落编号（和「读」一样）
+    pub para: usize,
+    pub container: Container,
+    /// 给人看的位置：「第 52 段」「表格 2 第 3 行第 1 格（第 52 段）」
+    pub label: String,
+    /// 独立公式（单独成段、`m:oMathPara`）；不然是行内的
+    pub display: bool,
+    /// LaTeX；嵌入对象是空的
+    pub latex: String,
+    /// 编号（「（2.1）」），同一段、下一段（段落标记隐藏）、同一行的另一格里的
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// 读不准的几处（认不出的元素、符号）：LaTeX 里写成 `\text{?}` 或 `\text{符号}`
+    pub unsure: Vec<String>,
+    pub kind: Kind,
+    /// 嵌入对象是什么（「MathType」「公式编辑器 3.0」）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+}
+
+/// 一个 `m:oMath` 读成 LaTeX：LaTeX 和读不准的几处
+pub fn latex_of(omath: X) -> (String, Vec<String>) {
+    let (row, mut unsure) = omml_read::read(omath);
+    let (latex, more) = latex_write::latex(&row);
+    unsure.extend(more);
+    (latex, unsure)
+}
+
+/// 嵌入对象的 ProgID 是公式的：交回给人看的名字
+pub fn ole_program(prog_id: &str) -> Option<&'static str> {
+    let p = prog_id.trim();
+    if p.starts_with("Equation.DSMT") || p.starts_with("MathType") {
+        Some("MathType")
+    } else if p == "Equation.3" || p == "Equation.2" {
+        Some("公式编辑器 3.0")
+    } else if p.starts_with("Equation.AxMath") {
+        Some("AxMath")
+    } else if p.starts_with("Equation.") {
+        Some("公式对象")
+    } else {
+        None
+    }
+}
+
+/// 段落自己的一个公式（不算文本框里的段落的）
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Own<'a, 'i> {
+    Omml { node: X<'a, 'i>, display: bool },
+    Ole { prog_id: &'a str },
+}
+
+fn is(n: &X, ns: &str, name: &str) -> bool {
+    n.is_element() && n.tag_name().namespace() == Some(ns) && n.tag_name().name() == name
+}
+
+/// 段落 `p` 自己的公式，按先后：`m:oMath`（在 `m:oMathPara` 里的是独立公式）和公式的嵌入对象
+pub(crate) fn own<'a, 'i>(p: X<'a, 'i>) -> Vec<Own<'a, 'i>> {
+    let mut out = Vec::new();
+    for d in p.descendants().skip(1).filter(|d| d.is_element()) {
+        let mine = d
+            .ancestors()
+            .skip(1)
+            .find(|a| is(a, NS_W, "p"))
+            .map(|a| a.id())
+            == Some(p.id());
+        if !mine {
+            continue;
+        }
+        if is(&d, NS_M, "oMath") {
+            if d.ancestors().skip(1).any(|a| is(&a, NS_M, "oMath")) {
+                continue;
+            }
+            let display = d.parent().is_some_and(|x| is(&x, NS_M, "oMathPara"));
+            out.push(Own::Omml { node: d, display });
+        } else if d.tag_name().name() == "OLEObject"
+            && let Some(prog) = d.attribute("ProgID")
+            && ole_program(prog).is_some()
+        {
+            out.push(Own::Ole { prog_id: prog });
+        }
+    }
+    out
+}
+
+/// 公式所在段的编号：同一段「公式 编号」、段落标记隐藏的下一段、表格同一行的另一格
+fn number_of(p: X, next: Option<X>) -> Option<String> {
+    let toks = equations::tokens(p);
+    if let Some(n) = equations::number_of(&toks) {
+        return Some(n);
+    }
+    if equations::formula_only(&toks, true) {
+        if equations::hidden_mark(p)
+            && let Some(n) = next.and_then(|q| equations::number_only(&equations::tokens(q)))
+        {
+            return Some(n);
+        }
+        if let Some(tr) = p.ancestors().find(|a| is(a, NS_W, "tr"))
+            && let Some((f, _, n)) = equations::table_row(tr)
+            && f.id() == p.id()
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// 正文（含表格、文本框）里的全部公式，按段落顺序。兼容副本里的不算
+pub fn list(doc: &Document) -> Result<Vec<Formula>> {
+    let reading = doc.read(&ReadOptions {
+        from: 1,
+        limit: usize::MAX,
+        max_chars: usize::MAX,
+        parts: Parts {
+            body: true,
+            notes: false,
+            headers: false,
+            comments: false,
+        },
+        view: View::Plain,
+    })?;
+    let main = doc.main_part();
+    let xml = doc.package().get_str(main)?;
+    let tree = outline::parse(&xml).map_err(|e| e.in_part(main))?;
+    let ps = crate::patch::body_paras(&tree);
+    let mut out = Vec::new();
+    for (i, p) in ps.iter().enumerate() {
+        let Some(info) = reading.paras.get(i) else {
+            break;
+        };
+        if info.copy {
+            continue;
+        }
+        let found = own(*p);
+        if found.is_empty() {
+            continue;
+        }
+        let toks = equations::tokens(*p);
+        let alone = equations::formula_only(&toks, true) || equations::number_of(&toks).is_some();
+        let number = number_of(*p, ps.get(i + 1).copied());
+        let single = found.len() == 1;
+        for f in found {
+            let base = Formula {
+                index: out.len() + 1,
+                para: info.para,
+                container: info.container.clone(),
+                label: info.label.clone(),
+                display: false,
+                latex: String::new(),
+                number: None,
+                unsure: Vec::new(),
+                kind: Kind::Omml,
+                program: None,
+            };
+            out.push(match f {
+                Own::Omml { node, display } => {
+                    let (latex, unsure) = latex_of(node);
+                    // Word 自己的编号（`#(1.3)`）读成了 `\tag{1.3}`
+                    let tagged = tag_of(&latex);
+                    let display = display || alone || tagged.is_some();
+                    Formula {
+                        display,
+                        number: number.clone().filter(|_| display && single).or(tagged),
+                        latex,
+                        unsure,
+                        ..base
+                    }
+                }
+                Own::Ole { prog_id } => Formula {
+                    display: alone,
+                    number: number.clone().filter(|_| alone && single),
+                    kind: Kind::Ole,
+                    program: ole_program(prog_id).map(str::to_string),
+                    ..base
+                },
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// LaTeX 里第一个 `\tag{X}`：交回「(X)」；`\tag*{X}`（编号是别的写法）交回 X
+fn tag_of(latex: &str) -> Option<String> {
+    let (at, star) = match (latex.find(r"\tag{"), latex.find(r"\tag*{")) {
+        (Some(i), _) => (i + r"\tag{".len(), false),
+        (None, Some(i)) => (i + r"\tag*{".len(), true),
+        (None, None) => return None,
+    };
+    let mut depth = 1;
+    for (i, c) in latex[at..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner = &latex[at..at + i];
+                    return Some(if star {
+                        inner.to_string()
+                    } else {
+                        format!("({inner})")
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 规范化以后比 LaTeX（测试和 Phase 3 的读回比对用）：拆成记号（命令、单个字），去掉空白
+pub fn tokens(latex: &str) -> Vec<String> {
+    let cs: Vec<char> = latex.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '\\' {
+            let mut j = i + 1;
+            while j < cs.len() && cs[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j == i + 1 && j < cs.len() {
+                j += 1; // `\{`、`\,`、`\\`
+            }
+            out.push(cs[i..j].iter().collect());
+            i = j;
+        } else {
+            out.push(c.to_string());
+            i += 1;
+        }
+    }
+    out
+}

@@ -1,0 +1,603 @@
+//! Markdown → 中性文档（v0.3 Phase 3，设计稿 §3）。用 pulldown-cmark 解析（和 engine-txt 同一个），
+//! 不搬 Pomelo 手写的解析；和 Pomelo `markdown_to_docx` 的差别见 `tests/fixtures/baseline/v0.3/DIFF.md`。
+//!
+//! - 认：标题 1–6、段落、列表（多层，有序无序，任务框）、表格（第一行作表头）、引用、代码块、分隔线、
+//!   行内的粗、斜、删除线、代码、链接、脚注（`[^1]`）。
+//! - 段内的换行（软换行、硬换行）都写成段内换行：聊天里的回复一行就是一行（和 Pomelo 一样）。
+//! - 引用、列表项里的几段合成一段，中间换行；引用里的列表、代码也一样。
+//! - 链接只收 http、https、mailto，别的（相对路径、`#锚点`）只留字；图片写成「[图：说明]」（中性文档的图要
+//!   App 交字节和尺寸，用 `doc` 写）；HTML 原样当字，`<br>` 当换行。
+//! - `sources` 不空时文末加一节「出处」（标题 1），一条一段（和 Pomelo 一样）。
+
+use std::collections::HashMap;
+
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+
+use super::{Block, Doc, Inline, ListItem, Row};
+
+/// Markdown（模型的回复）→ 中性文档；`sources` 是文末「出处」里的几条（空的就不加这一节）。
+pub fn from_markdown(md: &str, sources: &[String]) -> Doc {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let events: Vec<Event> = Parser::new_ext(md, opts).collect();
+    let mut p = P {
+        ev: events,
+        i: 0,
+        defs: HashMap::new(),
+        in_note: false,
+    };
+    // 先收脚注的注文（定义可以写在引用后面）
+    let mut i = 0;
+    while i < p.ev.len() {
+        if let Event::Start(Tag::FootnoteDefinition(label)) = &p.ev[i] {
+            let label = label.to_string();
+            p.i = i + 1;
+            p.in_note = true;
+            let mut tmp = Vec::new();
+            p.blocks(&mut tmp);
+            p.in_note = false;
+            p.defs.entry(label).or_insert_with(|| flatten(tmp));
+            i = p.i;
+        } else {
+            i += 1;
+        }
+    }
+    p.i = 0;
+    let mut blocks = Vec::new();
+    p.blocks(&mut blocks);
+    if !sources.is_empty() {
+        blocks.push(Block::Heading {
+            level: 1,
+            inlines: vec![Inline::text("出处")],
+            bookmark: None,
+        });
+        for s in sources {
+            blocks.push(para(vec![Inline::text(s.replace(['\r', '\n'], " "))]));
+        }
+    }
+    Doc {
+        blocks,
+        ..Doc::default()
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Marks {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+}
+
+struct P<'a> {
+    ev: Vec<Event<'a>>,
+    i: usize,
+    /// 脚注的注文（按标签）
+    defs: HashMap<String, Vec<Inline>>,
+    /// 正在读注文：注文里的脚注写成字（Word 的脚注里不能再有脚注）
+    in_note: bool,
+}
+
+fn para(inlines: Vec<Inline>) -> Block {
+    Block::Para {
+        inlines,
+        align: None,
+        bookmark: None,
+    }
+}
+
+/// 加一段字；和前一段字的格式一样就接上
+fn push_text(out: &mut Vec<Inline>, s: &str, m: Marks) {
+    if s.is_empty() {
+        return;
+    }
+    if let Some(Inline::Text {
+        text,
+        bold,
+        italic,
+        strike,
+        code,
+        underline: false,
+        sup: false,
+        sub: false,
+        highlight: None,
+        color: None,
+    }) = out.last_mut()
+        && (*bold, *italic, *strike, *code) == (m.bold, m.italic, m.strike, m.code)
+    {
+        text.push_str(s);
+        return;
+    }
+    let mut t = Inline::text(s);
+    if let Inline::Text {
+        bold,
+        italic,
+        strike,
+        code,
+        ..
+    } = &mut t
+    {
+        (*bold, *italic, *strike, *code) = (m.bold, m.italic, m.strike, m.code);
+    }
+    out.push(t);
+}
+
+/// 一串行内接到另一串后面，中间换行
+fn push_line(out: &mut Vec<Inline>, line: Vec<Inline>) {
+    if line.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        push_text(out, "\n", Marks::default());
+    }
+    out.extend(line);
+}
+
+/// 几个块压成一串行内（引用、列表项、脚注里的几段）：一块一行
+fn flatten(blocks: Vec<Block>) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for b in blocks {
+        match b {
+            Block::Para { inlines, .. }
+            | Block::Heading { inlines, .. }
+            | Block::Quote { inlines, .. }
+            | Block::Note { inlines } => push_line(&mut out, inlines),
+            Block::Code { lines, .. } => push_line(&mut out, vec![Inline::text(lines.join("\n"))]),
+            Block::List { items, .. } => {
+                for it in items {
+                    push_line(&mut out, it.inlines);
+                }
+            }
+            Block::Table { head, rows } => {
+                for cells in head.into_iter().chain(rows.into_iter().map(|r| r.cells)) {
+                    let mut line = Vec::new();
+                    for (k, c) in cells.into_iter().enumerate() {
+                        if k > 0 {
+                            push_text(&mut line, " | ", Marks::default());
+                        }
+                        line.extend(c);
+                    }
+                    push_line(&mut out, line);
+                }
+            }
+            Block::Picture { .. } | Block::Rule | Block::Toc { .. } | Block::PageBreak => {}
+        }
+    }
+    out
+}
+
+/// 只收 http、https、mailto 的链接
+fn link_ok(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}
+
+fn is_br(html: &str) -> bool {
+    let t: String = html
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(t.as_str(), "<br>" | "<br/>" | "</br>")
+}
+
+fn is_block_tag(t: &Tag) -> bool {
+    !matches!(
+        t,
+        Tag::Emphasis
+            | Tag::Strong
+            | Tag::Strikethrough
+            | Tag::Link { .. }
+            | Tag::Image { .. }
+            | Tag::Superscript
+            | Tag::Subscript
+    )
+}
+
+impl<'a> P<'a> {
+    fn next(&mut self) -> Option<Event<'a>> {
+        let e = self.ev.get(self.i).cloned();
+        self.i += 1;
+        e
+    }
+
+    /// 跳过一个已经读了开头的容器
+    fn skip(&mut self) {
+        let mut depth = 1;
+        while let Some(e) = self.next() {
+            match e {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 读块，到这一层的结尾（或者读完）为止
+    fn blocks(&mut self, out: &mut Vec<Block>) {
+        while let Some(e) = self.next() {
+            match e {
+                Event::Start(tag) if is_block_tag(&tag) => self.block(tag, out),
+                Event::End(_) => return,
+                Event::Rule => out.push(Block::Rule),
+                // 块的位置上出现的行内（不该有，照样收成一段）
+                e => {
+                    let mut inl = Vec::new();
+                    self.inline_event(e, &mut inl, Marks::default());
+                    if !inl.is_empty() {
+                        out.push(para(inl));
+                    }
+                }
+            }
+        }
+    }
+
+    fn block(&mut self, tag: Tag<'a>, out: &mut Vec<Block>) {
+        match tag {
+            Tag::Paragraph => {
+                let inl = self.inlines();
+                if !inl.is_empty() {
+                    out.push(para(inl));
+                }
+            }
+            Tag::Heading { level, .. } => {
+                let inl = self.inlines();
+                out.push(Block::Heading {
+                    level: level as u8,
+                    inlines: inl,
+                    bookmark: None,
+                });
+            }
+            Tag::BlockQuote(_) => {
+                let mut tmp = Vec::new();
+                self.blocks(&mut tmp);
+                let inl = flatten(tmp);
+                if !inl.is_empty() {
+                    out.push(Block::Quote {
+                        inlines: inl,
+                        label: None,
+                        tint: None,
+                    });
+                }
+            }
+            Tag::CodeBlock(kind) => {
+                let text = self.raw_text();
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .map(str::to_string)
+                        .filter(|s| !s.is_empty()),
+                    CodeBlockKind::Indented => None,
+                };
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                out.push(Block::Code {
+                    lines: text.split('\n').map(str::to_string).collect(),
+                    lang,
+                });
+            }
+            Tag::HtmlBlock => {
+                let text = self.raw_text();
+                let text = text.trim_end_matches('\n');
+                if !text.trim().is_empty() {
+                    out.push(para(vec![Inline::text(text)]));
+                }
+            }
+            Tag::List(start) => {
+                let ordered = start.is_some();
+                let mut items = Vec::new();
+                self.list(ordered, 0, &mut items);
+                if !items.is_empty() {
+                    out.push(Block::List {
+                        ordered,
+                        start: start
+                            .filter(|s| *s != 1)
+                            .map(|s| s.clamp(1, u32::MAX as u64) as u32),
+                        items,
+                    });
+                }
+            }
+            Tag::Table(_) => out.push(self.table()),
+            Tag::FootnoteDefinition(_) => self.skip(),
+            // 别的容器（定义列表、元数据……）：里面的块照收
+            _ => {
+                let mut tmp = Vec::new();
+                self.blocks(&mut tmp);
+                out.extend(tmp);
+            }
+        }
+    }
+
+    /// 代码块、HTML 块的原文
+    fn raw_text(&mut self) -> String {
+        let mut s = String::new();
+        while let Some(e) = self.next() {
+            match e {
+                Event::End(_) => break,
+                Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) | Event::Code(t) => {
+                    s.push_str(&t)
+                }
+                Event::Start(_) => self.skip(),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// 读完一个已经读了开头的列表（`level` 是它的层数）；嵌套的列表接在后面
+    fn list(&mut self, ordered: bool, level: u8, items: &mut Vec<ListItem>) {
+        while let Some(e) = self.next() {
+            match e {
+                Event::Start(Tag::Item) => self.item(ordered, level, items),
+                Event::End(_) => return,
+                Event::Start(_) => self.skip(),
+                _ => {}
+            }
+        }
+    }
+
+    fn item(&mut self, ordered: bool, level: u8, items: &mut Vec<ListItem>) {
+        let at = items.len();
+        items.push(ListItem {
+            level: level.min(8),
+            inlines: Vec::new(),
+            ordered: (level > 0).then_some(ordered),
+            done: None,
+        });
+        // 紧凑的列表项里直接是行内，松散的是一段段
+        let mut tight: Vec<Inline> = Vec::new();
+        let flush = |items: &mut Vec<ListItem>, tight: &mut Vec<Inline>| {
+            if !tight.is_empty() {
+                push_line(&mut items[at].inlines, std::mem::take(tight));
+            }
+        };
+        while let Some(e) = self.next() {
+            match e {
+                Event::End(_) => break,
+                Event::TaskListMarker(done) => items[at].done = Some(done),
+                Event::Start(Tag::List(start)) => {
+                    flush(items, &mut tight);
+                    self.list(start.is_some(), level.saturating_add(1), items);
+                }
+                Event::Start(tag) if is_block_tag(&tag) => {
+                    flush(items, &mut tight);
+                    let mut tmp = Vec::new();
+                    self.block(tag, &mut tmp);
+                    push_line(&mut items[at].inlines, flatten(tmp));
+                }
+                e => self.inline_event(e, &mut tight, Marks::default()),
+            }
+        }
+        flush(items, &mut tight);
+    }
+
+    fn table(&mut self) -> Block {
+        let mut head = None;
+        let mut rows = Vec::new();
+        while let Some(e) = self.next() {
+            match e {
+                Event::Start(Tag::TableHead) => head = Some(self.cells()),
+                Event::Start(Tag::TableRow) => rows.push(Row {
+                    cells: self.cells(),
+                    bookmark: None,
+                }),
+                Event::End(_) => break,
+                Event::Start(_) => self.skip(),
+                _ => {}
+            }
+        }
+        Block::Table { head, rows }
+    }
+
+    fn cells(&mut self) -> Vec<Vec<Inline>> {
+        let mut cells = Vec::new();
+        while let Some(e) = self.next() {
+            match e {
+                Event::Start(Tag::TableCell) => cells.push(self.inlines()),
+                Event::End(_) => break,
+                Event::Start(_) => self.skip(),
+                _ => {}
+            }
+        }
+        cells
+    }
+
+    /// 读一个已经读了开头的容器里的行内，到它的结尾为止
+    fn inlines(&mut self) -> Vec<Inline> {
+        let mut out = Vec::new();
+        self.inline_into(&mut out, Marks::default());
+        out
+    }
+
+    fn inline_into(&mut self, out: &mut Vec<Inline>, m: Marks) {
+        while let Some(e) = self.next() {
+            if matches!(e, Event::End(_)) {
+                return;
+            }
+            self.inline_event(e, out, m);
+        }
+    }
+
+    fn inline_event(&mut self, e: Event<'a>, out: &mut Vec<Inline>, m: Marks) {
+        match e {
+            Event::Text(t) => push_text(out, &t, m),
+            Event::Code(t) => push_text(out, &t, Marks { code: true, ..m }),
+            Event::SoftBreak | Event::HardBreak => push_text(out, "\n", m),
+            Event::InlineHtml(h) | Event::Html(h) => {
+                if is_br(&h) {
+                    push_text(out, "\n", m)
+                } else {
+                    push_text(out, &h, m)
+                }
+            }
+            Event::InlineMath(t) | Event::DisplayMath(t) => push_text(out, &t, m),
+            Event::FootnoteReference(label) => match self.defs.get(label.as_ref()) {
+                Some(note) if !self.in_note && !note.is_empty() => out.push(Inline::Footnote {
+                    inlines: note.clone(),
+                }),
+                _ => push_text(out, &format!("[^{label}]"), m),
+            },
+            Event::Start(Tag::Emphasis) => self.inline_into(out, Marks { italic: true, ..m }),
+            Event::Start(Tag::Strong) => self.inline_into(out, Marks { bold: true, ..m }),
+            Event::Start(Tag::Strikethrough) => self.inline_into(out, Marks { strike: true, ..m }),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                let mut inner = Vec::new();
+                self.inline_into(&mut inner, m);
+                if link_ok(&dest_url) && !inner.is_empty() {
+                    out.push(Inline::Link {
+                        url: dest_url.trim().to_string(),
+                        inlines: inner,
+                    });
+                } else {
+                    for i in inner {
+                        match i {
+                            Inline::Text { text, .. } => push_text(out, &text, m),
+                            other => out.push(other),
+                        }
+                    }
+                }
+            }
+            Event::Start(Tag::Image { .. }) => {
+                let mut inner = Vec::new();
+                self.inline_into(&mut inner, Marks::default());
+                let alt = super::plain(&inner);
+                let alt = alt.trim();
+                let shown = if alt.is_empty() {
+                    "[图]".to_string()
+                } else {
+                    format!("[图：{alt}]")
+                };
+                push_text(out, &shown, m);
+            }
+            Event::Start(Tag::Superscript | Tag::Subscript) => self.inline_into(out, m),
+            // 行内的位置上出现的块（不该有）：读完、压成字
+            Event::Start(tag) => {
+                let mut tmp = Vec::new();
+                self.block(tag, &mut tmp);
+                out.extend(flatten(tmp));
+            }
+            Event::End(_) | Event::TaskListMarker(_) | Event::Rule => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::neutral::plain;
+
+    fn texts(d: &Doc) -> Vec<String> {
+        d.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Heading { level, inlines, .. } => format!("h{level} {}", plain(inlines)),
+                Block::Para { inlines, .. } => format!("p {}", plain(inlines)),
+                Block::List { ordered, items, .. } => format!(
+                    "{} {}",
+                    if *ordered { "ol" } else { "ul" },
+                    items
+                        .iter()
+                        .map(|i| format!("{}:{}", i.level, plain(&i.inlines)))
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                ),
+                Block::Quote { inlines, .. } => format!("q {}", plain(inlines)),
+                Block::Code { lines, .. } => format!("code {}", lines.join("⏎")),
+                Block::Table { head, rows } => format!(
+                    "table {} + {}",
+                    head.as_ref().map_or(0, Vec::len),
+                    rows.len()
+                ),
+                Block::Rule => "rule".into(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blocks_and_inlines() {
+        let md = "# 标题\n\n第一行\n第二行\n\n- a\n  - b\n- [x] c\n\n3. 三\n4. 四\n\n> 引用一\n> 引用二\n\n```rust\nlet a = 1;\n\nlet b = 2;\n```\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n---\n\n**粗** *斜* ~~删~~ `码` [链](https://a.example) [相对](./b.md) ![图](c.png)<br>换行";
+        let d = from_markdown(md, &["[1] 出处".into()]);
+        assert_eq!(
+            texts(&d),
+            [
+                "h1 标题",
+                "p 第一行\n第二行",
+                "ul 0:a / 1:b / 0:c",
+                "ol 0:三 / 0:四",
+                "q 引用一\n引用二",
+                "code let a = 1;⏎⏎let b = 2;",
+                "table 2 + 1",
+                "rule",
+                "p 粗 斜 删 码 链 相对 [图：图]\n换行",
+                "h1 出处",
+                "p [1] 出处",
+            ]
+        );
+        let Block::List { items, .. } = &d.blocks[2] else {
+            panic!()
+        };
+        assert_eq!(items[2].done, Some(true));
+        assert_eq!(items[1].ordered, Some(false));
+        let Block::List { start, .. } = &d.blocks[3] else {
+            panic!()
+        };
+        assert_eq!(*start, Some(3));
+        let Block::Code { lang, .. } = &d.blocks[5] else {
+            panic!()
+        };
+        assert_eq!(lang.as_deref(), Some("rust"));
+        let Block::Para { inlines, .. } = &d.blocks[8] else {
+            panic!()
+        };
+        assert!(matches!(&inlines[0], Inline::Text { bold: true, .. }));
+        assert!(
+            inlines
+                .iter()
+                .any(|i| matches!(i, Inline::Link { url, .. } if url == "https://a.example"))
+        );
+        assert_eq!(
+            inlines
+                .iter()
+                .filter(|i| matches!(i, Inline::Link { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn footnotes_become_real_footnotes() {
+        let d = from_markdown(
+            "正文[^a]，再一处[^b][^none]。\n\n[^a]: 注一，见[^b]。\n[^b]: 注二",
+            &[],
+        );
+        let Block::Para { inlines, .. } = &d.blocks[0] else {
+            panic!()
+        };
+        let notes: Vec<String> = inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Footnote { inlines } => Some(plain(inlines)),
+                _ => None,
+            })
+            .collect();
+        // 注文里的脚注写成字（Word 的脚注里不能再有脚注）；没有注文的照写
+        assert_eq!(notes, ["注一，见[^b]。", "注二"]);
+        assert!(plain(inlines).ends_with("[^none]。"));
+        assert_eq!(d.blocks.len(), 1);
+    }
+
+    #[test]
+    fn empty_and_odd_input() {
+        assert!(from_markdown("", &[]).blocks.is_empty());
+        let d = from_markdown("<div>\n原样\n</div>\n\n- \n", &[]);
+        assert_eq!(texts(&d)[0], "p <div>\n原样\n</div>");
+    }
+}

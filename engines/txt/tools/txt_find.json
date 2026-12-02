@@ -1,0 +1,262 @@
+{
+  "name": "txt_find",
+  "title": "在文字文件里找字",
+  "description": "在一份文字文件（txt、Markdown、EPUB、字幕、RTF 等）里找一个词或一句话，交回每处的位置（纯文本是行号，认出章回的是章回名、第几段和行号；Markdown 是标题路径、第几段和行号；EPUB 是章、第几段和命中处的纸书页码；字幕是第几条和时间）和前后文。简繁、全角半角、大小写、弯直引号、破折号、行尾断词、被换行拆开的中文词都能找到；整句找不到时按词找（几个词在同一段），并标出来。Markdown 比的是去掉 **、`、链接写法后的文字，Pomelo 见字如面的记号（==高亮== 和色块、~下划线~、> [!NOTE] 提示框、:pm-图标:）也去掉，柚子链接 [[目标|字]] 按显示的字找，公式按原文找。可以用 lines、section、cues、time、pages 只在一部分里找。没找到就换个说法、少几个词，或去掉范围。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "query": {
+        "type": "string",
+        "description": "要找的词或句子"
+      },
+      "max_hits": {
+        "type": "integer",
+        "default": 20,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "最多交回几处；0 只计数"
+      },
+      "context": {
+        "type": "integer",
+        "default": 40,
+        "minimum": 0,
+        "maximum": 200,
+        "description": "前后各留多少字"
+      },
+      "lines": {
+        "type": "string",
+        "description": "行号范围，如 \"10-200\"、\"35\"、\"100-\"（读到最后）。纯文本、Markdown、RTF"
+      },
+      "section": {
+        "type": "string",
+        "description": "Markdown 的一节、EPUB 目录里的一项，或纯文本认出来的一回、一章（含下面的小节）：标题路径，如 \"第一章 › 一、背景\"（可以只写最后几级）；目录序号，如 \"2.1\"（见 txt_outline）；纯文本也可以写章回号，如 \"第3回\"、\"chapter 3\""
+      },
+      "cues": {
+        "type": "string",
+        "description": "字幕第几条到第几条，如 \"1-50\""
+      },
+      "time": {
+        "type": "string",
+        "description": "字幕时间段，如 \"00:10:00-00:20:00\"；和它有重叠的字幕都算"
+      },
+      "pages": {
+        "type": "string",
+        "description": "EPUB 的纸书页码范围，如 \"110-115\"、\"110\"；只在这几页里找"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "强制按这个编码读，如 gbk、big5、shift_jis、utf-16le；不填就自己认。乱码时再用"
+      }
+    },
+    "required": [
+      "file",
+      "query"
+    ]
+  },
+  "result": "每处命中：位置（行号、标题路径和段、EPUB 的章段页、字幕条和时间）、命中处的文字、前后各若干字、整句还是按词（按词时每个词各算一处）；另给一共几处、是不是只列了前几处。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hits",
+      "total",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_text",
+      "message": "这不是文字文件。",
+      "hint": "换一个文件，或用对应格式的工具。",
+      "retry": false
+    },
+    {
+      "kind": "unknown_encoding",
+      "message": "认不出这份文件的编码。",
+      "hint": "用 encoding 参数指定编码，如 gbk、big5、shift_jis。",
+      "retry": true
+    },
+    {
+      "kind": "other_engine",
+      "message": "这种文件不归 engine-txt 读。",
+      "hint": "照错误说明换用对应的工具（网页用 web_extract，PDF 用 pdf_read，Word 用 word_read，表格用 excel_read）。",
+      "retry": false
+    },
+    {
+      "kind": "drm",
+      "message": "这本 EPUB 有版权保护，读不了。",
+      "hint": "告诉用户换没加密的版本。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，打不开。",
+      "hint": "告诉用户文件坏了。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这一段（行号、标题、字幕序号或时间超出）。",
+      "hint": "先用 txt_info 或 txt_outline 看范围。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/gbk.txt",
+        "query": "石桥"
+      },
+      "expect": {
+        "contains": "第 5 行",
+        "data": {
+          "total": 1,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/big5.txt",
+        "query": "山城的雨总是下个不停"
+      },
+      "expect": {
+        "contains": "第 3 行",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/chapters.txt",
+        "query": "船往南边去了"
+      },
+      "expect": {
+        "contains": "卷二 夏 › 第三回 北边来的风 南边去的船，第 1 段"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/notes.md",
+        "query": "有粗体和代码"
+      },
+      "expect": {
+        "contains": "第一章 读书 › 一、背景，第 2 段（第 17 行）",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/pomelo-note.md",
+        "query": "读完夜航西飞，想起那天晚上记下的话"
+      },
+      "expect": {
+        "contains": "夜航西飞读后，第 2 段（第 5 行）",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/movie.srt",
+        "query": "柳树刚冒出新芽"
+      },
+      "expect": {
+        "contains": "#2 00:00:04,500",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/novel.txt",
+        "query": "卖菜",
+        "lines": "10-12"
+      },
+      "expect": {
+        "data": {
+          "total": 3
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "query": "桥头 洗衣服"
+      },
+      "expect": {
+        "contains": "按词找到",
+        "data": {
+          "total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "query": "不存在的句子"
+      },
+      "expect": {
+        "contains": "没有找到",
+        "data": {
+          "total": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/page.html",
+        "query": "hi"
+      },
+      "expect": {
+        "error": "other_engine"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/wealth-en-epub3.epub",
+        "query": "pin-maker",
+        "pages": "102"
+      },
+      "expect": {
+        "contains": "Book One › CHAPTER I，第 3 段，第 102 页",
+        "data": {
+          "total": 1
+        }
+      }
+    }
+  ]
+}

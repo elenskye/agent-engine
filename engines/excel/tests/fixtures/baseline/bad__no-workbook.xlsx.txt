@@ -1,0 +1,11 @@
+# bad/no-workbook.xlsx
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo excel.rs · Book::open
+错误：读不了这个 Excel 文件，可能已损坏或加了密码
+
+## pomelo office.rs · read_table
+错误：读不了这个表格文件，可能已损坏或加了密码
+
+## pith content.rs · sheet_text
+错误：表格文件读不了：Cannot detect file format

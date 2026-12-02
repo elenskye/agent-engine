@@ -1,0 +1,73 @@
+[package]
+name = "engine-txt"
+description = "纯文本引擎：txt、Markdown、EPUB、RTF、字幕"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# 现拼全部生成样本（`samples::generate()`），测试和 `examples/samples` 用。
+samples = []
+
+[dependencies]
+encoding_rs = "^0.8.35"
+engine-core = { path = "../../core", features = ["encoding"] }
+pulldown-cmark = { version = "^0.13.6", default-features = false }
+serde = { version = "^1.0.229", features = ["derive"] }
+serde_json = "^1.0.154"
+zip = { version = "^9.4.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[[example]]
+name = "samples"
+required-features = ["samples"]
+
+[[test]]
+name = "samples"
+required-features = ["samples"]
+
+[[test]]
+name = "txt"
+required-features = ["samples"]
+
+[[test]]
+name = "legacy"
+required-features = ["samples"]
+
+[[test]]
+name = "markdown"
+required-features = ["samples"]
+
+[[test]]
+name = "subtitles"
+required-features = ["samples"]
+
+[[test]]
+name = "read"
+required-features = ["samples"]
+
+[[test]]
+name = "tools"
+required-features = ["samples"]
+
+[[test]]
+name = "epub"
+required-features = ["samples"]
+
+[[test]]
+name = "compare"
+required-features = ["samples"]
+
+[[test]]
+name = "baseline"
+required-features = ["samples"]
+
+[[test]]
+name = "pomelo"
+required-features = ["samples"]
+
+[[test]]
+name = "chunks"
+required-features = ["samples"]

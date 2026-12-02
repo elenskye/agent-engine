@@ -1,0 +1,899 @@
+//! 真实副本的本机批量核对（不进 Git、默认不跑）：
+//!
+//!   ENGINE_WORD_REAL=local cargo test --test real -- --ignored --nocapture
+//!
+//! `ENGINE_WORD_REAL` 指向放真实副本的目录（递归找 .docx，旧格式只认格式）；对照默认在它下面的 `baseline/`
+//! （`tools/pith-baseline real` 写的，按相对路径 + `.json`），可用 `ENGINE_WORD_BASELINE` 另指。
+//!
+//! 每份 .docx 核对：认得出、打得开；读进来不改直接写回，每个部件的原压缩字节和解压后的字节都和原文件一样，
+//! 写出的文件和 Pith 的对照逐字节一样；每个 XML 部件解析后原样写回（Phase 2）。
+//! `outline`、`doc_text`、`verify::snapshot`、计划预览和 Pith 的对照逐字段一样；「读」的编号和纯文字和
+//! `outline` 一样，脚注、页眉页脚、批注都读得出（Phase 3）。.doc 认得出，macOS 上用 textutil 读得出字（Phase 4）。
+//! 工具包（Phase 5）：`word_read` 照 `next` 一页页读完，段落不重不漏，脚注、批注合起来一条不少；
+//! 从每份文件里挑段落截一句去 `word_find`，要在原处找到；`word_outline` 出得来。
+//! 段落的稳定编号（v0.3 Phase 1）：分页读的和整份读的一样、一份文件里不重。
+//!
+//! 排版（v0.4，`real_format`）：`<ENGINE_WORD_REAL>/real-thesis/format-cases.json` 的每个用例（论文、规范、计划）
+//! 用本引擎排一遍，和 `<对照>/v0.4/format/`（`tools/pith-baseline format` 写的）比：排出的文件逐字节一样，报告、
+//! 保真问题、规范核对、只检查的项都一样（带结构类要求的 Phase 3 起）。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --test real real_format -- --ignored --nocapture
+//!
+//! 三个工具（v0.4 Phase 4，`real_tools`）：`word_format` 照 `format-cases.json` 排十次，交回的文件和对照逐字节一样；
+//! `word_check` 五项都数得出；`word_style` 每份论文跑三组（`format_cases::style_runs`），读回来文字一字不差、
+//! 段落数不变。改好的文件存到 `local/tmp/word/word-style/`，给 `tests/word_app.rs` 拿去让 Word 打开。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --test real real_tools -- --ignored --nocapture
+//!
+//! 新补的几样（v0.4 Phase 5 起，`real_extras`）：`<ENGINE_WORD_REAL>/real-thesis/extras-cases.json` 的每个用例
+//! （两份论文按带新补几样的规范排；公开样本只排目录和编号公式）排一遍：保真全过、规范核对全符合，
+//! 排出的文件存到 `local/tmp/word/extras/`，给 `tests/word_app.rs` 拿去让 Word 打开、更新域。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --test real real_extras -- --ignored --nocapture
+//!
+//! 全文字数（v0.4 Phase 7，`real_word_count`）：`<ENGINE_WORD_REAL>/checks/word-counts.json` 里每份文件 Word 自己数的
+//! 字数（`local/word/checks/word_counts.py` 借本机 Word 数的），引擎数的要一字不差。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --test real real_word_count -- --ignored --nocapture
+//!
+//! 公式读成 LaTeX（v0.5 Phase 2，`real_math`）：每份 .docx 的每个公式都读得出、不崩，正文里的 `m:oMath` 一个不漏，
+//! LaTeX 的花括号、`\left`/`\right`、`\begin`/`\end` 配得上；读不准的列出来。全部公式写进
+//! `local/word/math-real.md` 给人看（同名覆盖）。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release --features samples --test real real_math -- --ignored --nocapture
+
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+
+use engine_word::Cancel;
+use engine_word::package::Package;
+use engine_word::plan::Plan;
+use engine_word::read::{Parts, ReadOptions};
+use engine_word::{Document, Error, Format, legacy, outline, sniff, verify, xml};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use zip::ZipArchive;
+
+mod format_cases;
+
+/// Pith `tests/outline.rs` 里的计划，对照的 preview 是用它生成的
+const PLAN: &str = r#"{
+  "style_map": { "Normal (Web)": "Normal", "p1": "Normal" },
+  "paragraph_rules": [ { "pattern": "^(图|表)\\s*\\d+(\\s|：)", "max_chars": 40, "style": "caption" } ],
+  "protect_sections": [1]
+}"#;
+
+fn hex(b: &[u8]) -> String {
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+fn files(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        // 引擎自己生成的（Word 核对、各版本的中间产物、临时的）不是真实副本
+        let generated = p.is_dir() && matches!(name.as_str(), "word-check" | "runs" | "tmp");
+        if p == skip || generated || name.starts_with('.') || name.starts_with("~$") {
+            continue;
+        }
+        // 文件夹式的 Pages 包算一份文件
+        if p.is_dir() && p.extension().is_none_or(|x| x != "pages") {
+            files(&p, skip, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// 每个部件：(名字, CRC, 原压缩字节)
+fn raw_entries(bytes: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
+    let mut z = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..z.len())
+        .filter_map(|i| {
+            let mut f = z.by_index_raw(i).unwrap();
+            if f.is_dir() {
+                return None;
+            }
+            let mut raw = Vec::new();
+            f.read_to_end(&mut raw).unwrap();
+            Some((f.name().unwrap().into_owned(), f.crc32(), raw))
+        })
+        .collect()
+}
+
+fn check_docx(bytes: &[u8], base: Option<&Value>, problems: &mut Vec<String>) -> String {
+    if sniff(bytes) != Format::Docx {
+        problems.push(format!("认成了 {:?}", sniff(bytes)));
+    }
+    if let Err(e) = Document::open(bytes) {
+        problems.push(format!("打不开：{e}（{:?}）", e.detail()));
+    }
+    let pkg = match Package::read(bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            problems.push(format!("读不了包：{e}"));
+            return String::new();
+        }
+    };
+    let written = pkg.write().unwrap();
+    let back = Package::read(&written).unwrap();
+    let same_data = back.entries.len() == pkg.entries.len()
+        && back
+            .entries
+            .iter()
+            .zip(&pkg.entries)
+            .all(|(a, b)| a.name == b.name && a.data == b.data);
+    if !same_data {
+        problems.push("写回后部件内容变了".into());
+    }
+    if raw_entries(&written) != raw_entries(bytes) {
+        problems.push("写回后部件的原压缩字节变了".into());
+    }
+    let mut xml_parts = 0;
+    for e in pkg
+        .entries
+        .iter()
+        .filter(|e| e.name.ends_with(".xml") || e.name.ends_with(".rels"))
+    {
+        let Ok(s) = std::str::from_utf8(&e.data) else {
+            problems.push(format!("{} 不是 UTF-8", e.name));
+            continue;
+        };
+        match xml::parse(s) {
+            Ok(d) if d.to_xml() == s => xml_parts += 1,
+            Ok(_) => problems.push(format!("{} 解析后写回不一样", e.name)),
+            Err(err) => problems.push(format!("{} 解析失败：{:?}", e.name, err.detail())),
+        }
+    }
+    let mut note = format!("{} 个部件，{xml_parts} 个 XML 原样写回", pkg.entries.len());
+    match base {
+        None => note.push_str("；没有对照"),
+        Some(b) => {
+            let want: Vec<(String, String)> = b["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()))
+                .collect();
+            let got: Vec<(String, String)> = pkg
+                .entries
+                .iter()
+                .map(|e| (e.name.clone(), hex(&e.data)))
+                .collect();
+            if got != want {
+                problems.push("部件和 Pith 的对照不一样".into());
+            }
+            if hex(&written) != b["roundtrip"]["sha256"] {
+                problems.push("写回的文件和 Pith 的对照不一样".into());
+            }
+            note.push_str(if hex(&written) == hex(bytes) {
+                "；写回和原文件逐字节一样"
+            } else {
+                "；写回和原文件的压缩包外壳不同、部件一样"
+            });
+            // Phase 3：结构摘要、纯文字、快照、预览逐字段一样
+            let o = outline::read(&pkg).unwrap();
+            let plan = Plan::from_json(PLAN).unwrap();
+            for (what, got) in [
+                ("outline", serde_json::to_value(&o).unwrap()),
+                ("doc_text", Value::String(outline::doc_text(&pkg).unwrap())),
+                (
+                    "snapshot",
+                    serde_json::to_value(verify::snapshot(&pkg).unwrap()).unwrap(),
+                ),
+                (
+                    "preview",
+                    serde_json::to_value(outline::preview(&o, &plan)).unwrap(),
+                ),
+            ] {
+                if got != b[what] {
+                    problems.push(format!("{what} 和 Pith 的对照不一样"));
+                }
+            }
+        }
+    }
+    // Phase 3：读
+    if let Ok(doc) = Document::open(bytes) {
+        let o = doc.outline().unwrap();
+        let r = doc
+            .read(&ReadOptions {
+                parts: Parts::ALL,
+                view: engine_word::View::Marked,
+                ..ReadOptions::ALL
+            })
+            .unwrap();
+        let same = r.paras.len() == o.paragraphs.len()
+            && r.paras
+                .iter()
+                .zip(&o.paragraphs)
+                .all(|(p, q)| p.para == q.index && p.plain == q.text && p.style == q.style);
+        if !same {
+            problems.push("读的编号或文字和 outline 不一样".into());
+        }
+        let fixed = r
+            .paras
+            .iter()
+            .filter(|p| p.fixed.is_some_and(|f| f != "空段"))
+            .count();
+        let _ = std::fmt::Write::write_fmt(
+            &mut note,
+            format_args!(
+                "；读 {} 段（不能改 {fixed}）、表格 {}、脚注 {}、页眉页脚 {}、批注 {}，{} 字",
+                r.total,
+                o.tables,
+                r.counts.footnotes + r.counts.endnotes,
+                r.counts.headers,
+                r.counts.comments,
+                r.to_text().chars().count()
+            ),
+        );
+    }
+    note
+}
+
+/// Phase 5：工具包在真实文件上跑一遍
+fn check_tools(f: &Path, problems: &mut Vec<String>) -> String {
+    use engine_core::cli::LocalHost;
+    use serde_json::json;
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let ctx = host.ctx(&cancel);
+    let file = f.to_str().unwrap();
+    let call = |name: &str, args: Value| engine_word::tools::call(name, &args, &ctx);
+    // 一页页读完
+    let mut args = json!({ "file": file });
+    let (mut seen, mut notes, mut pages) = (Vec::new(), Vec::new(), 0);
+    let mut keys: Vec<String> = Vec::new();
+    let mut total;
+    let mut paras: Vec<(u64, String, Value)> = Vec::new();
+    loop {
+        let out = match call("word_read", args.clone()) {
+            Ok(o) => o,
+            Err(e) => {
+                problems.push(format!("word_read：{}（{}）", e.message, e.kind));
+                return String::new();
+            }
+        };
+        pages += 1;
+        total = out.data["total"].as_u64().unwrap();
+        for p in out.data["paras"].as_array().unwrap() {
+            let n = p["para"].as_u64().unwrap();
+            seen.push(n);
+            keys.push(p["key"].as_str().unwrap_or("").to_string());
+            let mut container = p["container"].clone();
+            container["copy"] = p["copy"].clone();
+            paras.push((n, p["plain"].as_str().unwrap().to_string(), container));
+        }
+        for k in ["notes", "comments"] {
+            for p in out.data[k].as_array().unwrap() {
+                notes.push(p["label"].as_str().unwrap().to_string());
+            }
+        }
+        match out.next {
+            Some(n) => args
+                .as_object_mut()
+                .unwrap()
+                .extend(n.as_object().unwrap().clone()),
+            None => break,
+        }
+        if pages > 10_000 {
+            problems.push("word_read 读不完".into());
+            break;
+        }
+    }
+    if seen != (1..=total).collect::<Vec<_>>() {
+        problems.push("word_read 一页页读下来段落有重有漏".into());
+    }
+    if let Ok(doc) = Document::open(&std::fs::read(f).unwrap_or_default()) {
+        let all = doc
+            .read(&ReadOptions {
+                parts: Parts::ALL,
+                ..ReadOptions::ALL
+            })
+            .unwrap();
+        // 段落的稳定编号（v0.3）：分页读的和整份读的一样，一份文件里不重，就是按纯文字算的那份
+        let whole: Vec<String> = all.paras.iter().map(|p| p.key.clone()).collect();
+        let plains = all.paras.iter().map(|p| p.plain.as_str());
+        if keys != whole || whole != engine_core::stable_id::assign(plains) {
+            problems.push("分页读的段落编号 key 和整份读的不一样".into());
+        }
+        let mut uniq = whole.clone();
+        uniq.sort();
+        uniq.dedup();
+        if uniq.len() != whole.len() {
+            problems.push("段落编号 key 有重复".into());
+        }
+        let mut want: Vec<String> = all
+            .notes
+            .iter()
+            .chain(&all.comments)
+            .map(|p| p.label.clone())
+            .collect();
+        let mut got = notes.clone();
+        want.sort();
+        got.sort();
+        if got != want {
+            problems.push(format!(
+                "分页读的脚注、批注 {} 条，整份读 {} 条",
+                got.len(),
+                want.len()
+            ));
+        }
+    }
+    // 挑段落截一句去找：要在原处找到
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D ^ total;
+    let mut pick = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // 兼容副本（`copy`，文本框在 `mc:Fallback` 里的那一份）find 跳过、命中落在原来那份上，不拿来截句
+    let candidates: Vec<&(u64, String, Value)> = paras
+        .iter()
+        .filter(|(_, t, c)| t.trim().chars().count() >= 16 && c["copy"] != json!(true))
+        .collect();
+    let (mut tried, mut found) = (0, 0);
+    for _ in 0..candidates.len().min(20) {
+        let (n, text, container) = candidates[pick() as usize % candidates.len()];
+        let chars: Vec<char> = text.chars().collect();
+        let len = 12.min(chars.len());
+        let start = pick() as usize % (chars.len() - len + 1);
+        let q: String = chars[start..start + len].iter().collect();
+        if q.trim().chars().count() < 6 {
+            continue;
+        }
+        tried += 1;
+        match call(
+            "word_find",
+            json!({ "file": file, "query": q, "max_hits": 100 }),
+        ) {
+            Ok(out) => {
+                let hits = out.data["hits"].as_array().unwrap();
+                if hits.iter().any(|h| {
+                    h["location"]["para"] == json!(n)
+                        && h["location"]["in"] == container["in"]
+                        && h["how"] == "phrase"
+                }) {
+                    found += 1;
+                } else {
+                    problems.push(format!("第 {n} 段的「{q}」没在原处找到"));
+                }
+            }
+            Err(e) => problems.push(format!("word_find：{}", e.message)),
+        }
+    }
+    let outline = match call("word_outline", json!({ "file": file })) {
+        Ok(o) => format!("标题 {}", o.data["headings_total"]),
+        Err(e) => {
+            problems.push(format!("word_outline：{}", e.message));
+            String::new()
+        }
+    };
+    format!("；工具：读 {pages} 页、{total} 段，找 {found}/{tried}，{outline}")
+}
+
+/// Phase 4：旧格式和 Pages 读得出字（macOS）。同名的 .txt（Pith 以前用 textutil 转的）在的话，读出来要逐字一样；
+/// Pages 导出的 .docx 要打得开、读得了。
+fn check_legacy(f: &Path, list: &[PathBuf], problems: &mut Vec<String>) -> String {
+    if !cfg!(target_os = "macos") {
+        return "不是 macOS，跳过".into();
+    }
+    let t = match legacy::text_at(f, &Cancel::new()) {
+        Ok(t) => t,
+        Err(e) => {
+            problems.push(format!("读不出字：{e}（{:?}）", e.detail()));
+            return String::new();
+        }
+    };
+    if t.text.trim().is_empty() {
+        problems.push("读出来是空的".into());
+    }
+    let mut note = format!("{:?}，读出 {} 字", t.format, t.text.chars().count());
+    let stem = f.file_stem().unwrap().to_string_lossy().to_string();
+    if let Some(txt) = list.iter().find(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy() == format!("{stem}.txt"))
+    }) {
+        if std::fs::read_to_string(txt).unwrap() == t.text {
+            note.push_str("，和同名 .txt 逐字一样");
+        } else {
+            problems.push("和同名 .txt 不一样".into());
+        }
+    }
+    if t.format == Format::Pages {
+        match legacy::pages_to_docx_at(f, &Cancel::new()).and_then(|d| Document::open(&d)) {
+            Ok(doc) => {
+                let r = doc.read(&ReadOptions::default()).unwrap();
+                note.push_str(&format!("，导出的 .docx 读出 {} 段", r.total));
+            }
+            Err(e) => problems.push(format!("导出的 .docx 打不开：{e}")),
+        }
+    }
+    note
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_files() {
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let baseline = std::env::var_os("ENGINE_WORD_BASELINE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("baseline"));
+    let mut list = Vec::new();
+    files(&root, &baseline, &mut list);
+    let mut failed = 0;
+    let mut docx = 0;
+    for f in &list {
+        let rel = f.strip_prefix(&root).unwrap();
+        let ext = f
+            .extension()
+            .map(|x| x.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let mut problems = Vec::new();
+        let mut note = match ext.as_str() {
+            "docx" | "docm" | "dotx" | "dotm" => {
+                let bytes = std::fs::read(f).unwrap();
+                docx += 1;
+                let base: Option<Value> =
+                    std::fs::read_to_string(baseline.join(format!("{}.json", rel.display())))
+                        .ok()
+                        .map(|s| serde_json::from_str(&s).unwrap());
+                check_docx(&bytes, base.as_ref(), &mut problems)
+            }
+            "doc" => {
+                let bytes = std::fs::read(f).unwrap();
+                if sniff(&bytes) != Format::Doc {
+                    problems.push(format!("认成了 {:?}", sniff(&bytes)));
+                }
+                if !matches!(
+                    Document::open(&bytes),
+                    Err(Error::NotDocx { found: Format::Doc })
+                ) {
+                    problems.push("应报旧版 .doc".into());
+                }
+                check_legacy(f, &list, &mut problems)
+            }
+            "pages" => check_legacy(f, &list, &mut problems),
+            _ => continue,
+        };
+        if cfg!(target_os = "macos") || !matches!(ext.as_str(), "doc" | "pages") {
+            note.push_str(&check_tools(f, &mut problems));
+        }
+        if problems.is_empty() {
+            println!("✓ {}：{note}", rel.display());
+        } else {
+            failed += 1;
+            println!("✗ {}：{}", rel.display(), problems.join("；"));
+        }
+    }
+    println!("共 {} 份（.docx {docx} 份），不过 {failed} 份", list.len());
+    assert!(docx > 0, "{} 下没找到 .docx", root.display());
+    assert_eq!(failed, 0);
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_format() {
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let baseline = std::env::var_os("ENGINE_WORD_BASELINE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("baseline"));
+    let t = format_cases::check_all(
+        &root.join("real-thesis/format-cases.json"),
+        &baseline.join("v0.4/format"),
+        &|d: &str| panic!("真实副本的用例不该用样本 {d}"),
+    );
+    for n in &t.same {
+        println!("✓ {n}：和 Pith 逐字节一样");
+    }
+    for p in &t.problems {
+        println!("✗ {p}");
+    }
+    assert!(t.problems.is_empty());
+    assert_eq!(t.same.len(), 10, "{:?}", t.same);
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_tools() {
+    use engine_core::call::AttachmentContent;
+    use engine_core::cli::LocalHost;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let baseline = std::env::var_os("ENGINE_WORD_BASELINE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("baseline"));
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let call = |name: &str, args: &Value| engine_word::tools::call(name, args, &host.ctx(&cancel));
+    let bytes_of = |out: &engine_core::call::Output| match &out.attachments[0].content {
+        AttachmentContent::Bytes(b) => b.clone(),
+        _ => panic!("附件应是字节"),
+    };
+    let thesis = root.join("real-thesis");
+    let cases: Value =
+        serde_json::from_slice(&std::fs::read(thesis.join("format-cases.json")).unwrap()).unwrap();
+    let mut failed = Vec::new();
+    // word_format：和 Pith 的对照逐字节一样
+    for c in cases["cases"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let text = |k: &str| -> Value {
+            c[k].as_str().map_or(Value::Null, |f| {
+                serde_json::from_slice(&std::fs::read(thesis.join(f)).unwrap()).unwrap()
+            })
+        };
+        let file = thesis.join(c["file"].as_str().unwrap());
+        let args = serde_json::json!({ "file": file.to_string_lossy(), "spec": text("spec"), "plan": text("plan") });
+        match call("word_format", &args) {
+            Ok(out) => {
+                let want =
+                    std::fs::read(baseline.join(format!("v0.4/format/{name}.docx"))).unwrap();
+                if bytes_of(&out) == want && out.data["failed"] == 0 {
+                    println!("✓ word_format {name}：和 Pith 逐字节一样，规范核对全符合");
+                } else {
+                    failed.push(format!(
+                        "word_format {name}：和对照不一样或有不符合的项（{}）",
+                        out.data["failed"]
+                    ));
+                }
+            }
+            Err(e) => failed.push(format!("word_format {name}：{e:?}")),
+        }
+    }
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-style");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    for (stem, short) in [("毕业论文_终稿", "final"), ("毕业论文_完整稿_1.0", "draft")]
+    {
+        let file = thesis.join(format!("src/{stem}.docx"));
+        let path = file.to_string_lossy().to_string();
+        // word_check：五项
+        match call("word_check", &serde_json::json!({ "file": path })) {
+            Ok(out) => {
+                let items = out.data["items"].as_array().unwrap();
+                let shown: Vec<String> = items
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{} {}",
+                            i["label"].as_str().unwrap(),
+                            i["value"].as_str().unwrap()
+                        )
+                    })
+                    .collect();
+                if items.iter().any(|i| i["ok"].is_null()) {
+                    failed.push(format!(
+                        "word_check {short}：有没数出来的：{}",
+                        shown.join("、")
+                    ));
+                } else {
+                    println!("✓ word_check {short}：{}", shown.join("、"));
+                }
+            }
+            Err(e) => failed.push(format!("word_check {short}：{e:?}")),
+        }
+        // word_style：几组，读回来文字一字不差
+        let before = Document::open(&std::fs::read(&file).unwrap()).unwrap();
+        let (text0, paras0) = (
+            before.text().unwrap(),
+            before.outline().unwrap().paragraphs.len(),
+        );
+        for (run, args) in format_cases::style_runs() {
+            let mut args = args.clone();
+            args["file"] = Value::String(path.clone());
+            match call("word_style", &args) {
+                Ok(out) => {
+                    let bytes = bytes_of(&out);
+                    let after = Document::open(&bytes).unwrap();
+                    let same = after.text().unwrap() == text0
+                        && after.outline().unwrap().paragraphs.len() == paras0;
+                    if same {
+                        std::fs::write(out_dir.join(format!("{short}-{run}.docx")), &bytes)
+                            .unwrap();
+                        println!(
+                            "✓ word_style {short} {run}：{} 项核对都生效，清掉 run {} 处、段落 {} 处，页面 {} 节",
+                            out.data["checks"].as_array().unwrap().len(),
+                            out.data["runs_cleaned"],
+                            out.data["paragraphs_cleaned"],
+                            out.data["sections"]
+                        );
+                    } else {
+                        failed.push(format!(
+                            "word_style {short} {run}：读回来的文字或段落数变了"
+                        ));
+                    }
+                }
+                Err(e) => failed.push(format!("word_style {short} {run}：{e:?}")),
+            }
+        }
+    }
+    for f in &failed {
+        println!("✗ {f}");
+    }
+    assert!(failed.is_empty());
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_extras() {
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let cases: Value =
+        serde_json::from_slice(&std::fs::read(root.join("real-thesis/extras-cases.json")).unwrap())
+            .unwrap();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/extras");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut failed = Vec::new();
+    for c in cases["cases"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let read = |k: &str| {
+            c[k].as_str()
+                .map(|f| std::fs::read_to_string(root.join(f)).unwrap())
+        };
+        let spec = engine_word::spec::Spec::from_json(&read("spec").unwrap()).unwrap();
+        let plan = read("plan").map_or_else(Plan::default, |p| Plan::from_json(&p).unwrap());
+        let doc = Document::open(&std::fs::read(root.join(c["file"].as_str().unwrap())).unwrap())
+            .unwrap();
+        let done = match engine_word::format::run(&doc, &spec, &plan) {
+            Ok(d) => d,
+            Err(e) => {
+                println!("✗ {name}：{e}");
+                failed.push(name.to_string());
+                continue;
+            }
+        };
+        let st = done.report.structure.as_ref();
+        let toc = st
+            .and_then(|s| s.toc.as_ref())
+            .map_or("目录没动".to_string(), |t| {
+                format!(
+                    "目录{}（{} 条，加书签 {}）",
+                    if t.action == "generated" {
+                        "新生成"
+                    } else {
+                        "更新"
+                    },
+                    t.entries,
+                    t.bookmarks_added
+                )
+            });
+        let eq = st.map_or(String::from("0"), |s| {
+            format!(
+                "{}（下一段 {}、表格 {}）",
+                s.equations.len(),
+                s.equations_hidden.len(),
+                s.equations_table.len()
+            )
+        });
+        let more = st.map_or(String::new(), |s| {
+            format!(
+                "，三线表 {} 个（四线表 {:?}），表注 {:?}（不紧跟 {:?}），分隔线 {}",
+                s.three_line.len(),
+                s.four_line,
+                s.table_notes,
+                s.table_notes_loose,
+                s.footnote_separator.as_deref().unwrap_or("没改")
+            )
+        });
+        let notes: Vec<&String> = st.map(|s| s.notes.iter().collect()).unwrap_or_default();
+        let bad: Vec<String> = done
+            .checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| format!("{}：{}", c.item, c.detail))
+            .collect();
+        if let Some(b) = &done.bytes {
+            std::fs::write(out.join(format!("{name}.docx")), b).unwrap();
+        }
+        if done.problems.is_empty() && bad.is_empty() {
+            println!(
+                "✓ {name}：{toc}，编号公式 {eq} 段{more}{}",
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("；提示 {notes:?}")
+                }
+            );
+        } else {
+            println!(
+                "✗ {name}：{toc}，编号公式 {eq} 段{more}；保真 {:?}；不符合 {bad:?}；提示 {notes:?}",
+                done.problems
+                    .iter()
+                    .map(|p| format!("{} {} {}", p.part, p.kind, p.detail))
+                    .collect::<Vec<_>>()
+            );
+            failed.push(name.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_word_count() {
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let want: std::collections::BTreeMap<String, usize> = serde_json::from_slice(
+        &std::fs::read(root.join("checks/word-counts.json"))
+            .expect("先用 local/checks/word_counts.py 借 Word 数一遍"),
+    )
+    .unwrap();
+    let mut bad = Vec::new();
+    for (rel, w) in &want {
+        let Ok(bytes) = std::fs::read(root.join(rel)) else {
+            println!("- {rel}：文件不在了，跳过");
+            continue;
+        };
+        let pkg = Package::read(&bytes).unwrap();
+        let (n, _) = engine_word::wordcount::document(&pkg).unwrap();
+        if n == *w {
+            println!("✓ {rel}：{n}");
+        } else {
+            println!("✗ {rel}：Word {w}，引擎 {n}");
+            bad.push(rel.clone());
+        }
+    }
+    println!("共 {} 份，不对 {} 份", want.len(), bad.len());
+    assert!(!want.is_empty() && bad.is_empty(), "{bad:?}");
+}
+
+/// LaTeX 配不配得上：花括号（不算 `\{`）、`\left`/`\right`、`\begin`/`\end`
+fn latex_balanced(s: &str) -> Result<(), String> {
+    let toks = engine_word::math::tokens(s);
+    let mut depth = 0i64;
+    for t in &toks {
+        match t.as_str() {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("花括号多了右边的".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    let n = |x: &str| toks.iter().filter(|t| *t == x).count();
+    if depth != 0 {
+        return Err("花括号没配上".into());
+    }
+    if n("\\left") != n("\\right") {
+        return Err("\\left、\\right 没配上".into());
+    }
+    if n("\\begin") != n("\\end") {
+        return Err("\\begin、\\end 没配上".into());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_math() {
+    use engine_word::math::{self, Kind};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut omml, mut ole, mut unsure_n) = (0, 0, 0);
+    let mut bad = Vec::new();
+    let mut report = String::from("# v0.5.0 真实副本的公式（`real_math` 写的）\n");
+    let mut unsure_examples: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let found = match math::list(&doc) {
+            Ok(x) => x,
+            Err(e) => {
+                bad.push(format!("{rel}：列不出公式：{e}"));
+                continue;
+            }
+        };
+        // 正文里的 m:oMath（不算兼容副本、公式里套的）一个不漏
+        let xml = doc.package().get_str(doc.main_part()).unwrap();
+        let tree = roxmltree::Document::parse_with_options(
+            &xml,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let in_body = tree
+            .descendants()
+            .filter(|n| {
+                n.tag_name().name() == "oMath"
+                    && n.tag_name().namespace() == Some(engine_word::NS_M)
+            })
+            .filter(|n| {
+                !n.ancestors()
+                    .skip(1)
+                    .any(|a| a.tag_name().name() == "oMath" || a.tag_name().name() == "Fallback")
+            })
+            .count();
+        let n_omml = found.iter().filter(|x| x.kind == Kind::Omml).count();
+        if n_omml != in_body {
+            bad.push(format!("{rel}：正文 {in_body} 个公式，列出 {n_omml} 个"));
+        }
+        if found.is_empty() {
+            continue;
+        }
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!("\n## {rel}\n\n"));
+        for x in &found {
+            match x.kind {
+                Kind::Omml => {
+                    omml += 1;
+                    if let Err(e) = latex_balanced(&x.latex) {
+                        bad.push(format!("{rel} 公式 {}：{e}：{}", x.index, x.latex));
+                    }
+                    if !x.unsure.is_empty() {
+                        unsure_n += 1;
+                        if unsure_examples.len() < 10 {
+                            unsure_examples.push(format!("{rel} 公式 {}：{:?}", x.index, x.unsure));
+                        }
+                    }
+                }
+                Kind::Ole => ole += 1,
+            }
+            let _ = std::fmt::Write::write_fmt(
+                &mut report,
+                format_args!(
+                    "- 公式 {}（{}{}{}）：{}{}\n",
+                    x.index,
+                    x.label,
+                    if x.display { "，独立" } else { "" },
+                    x.number
+                        .as_deref()
+                        .map(|n| format!("，编号{n}"))
+                        .unwrap_or_default(),
+                    match x.kind {
+                        Kind::Omml => format!("`${}$`", x.latex),
+                        Kind::Ole => format!("{} 对象", x.program.as_deref().unwrap_or("?")),
+                    },
+                    if x.unsure.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" 读不准：{:?}", x.unsure)
+                    }
+                ),
+            );
+        }
+        println!(
+            "✓ {rel}：公式 {}（嵌入对象 {}）",
+            found.len(),
+            found.iter().filter(|x| x.kind == Kind::Ole).count()
+        );
+    }
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../local/word");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("math-real.md"), &report).unwrap();
+    println!("Word 公式 {omml} 个，嵌入对象 {ole} 个，读不准的 {unsure_n} 个");
+    for u in &unsure_examples {
+        println!("  读不准：{u}");
+    }
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(omml > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}

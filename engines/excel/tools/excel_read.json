@@ -1,0 +1,345 @@
+{
+  "name": "excel_read",
+  "title": "读表格",
+  "description": "按行读一张表，或按条件查大表。行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。rows 给行号范围（\"3-200\"、\"5\"、\"300-\"），columns 只取几列（\"A-E\"、\"A,C\"、\"金额,日期\"），where 是几个条件、都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信。只有一张表时 sheet 可以不写；表名、表头先用 excel_outline 看。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "表格文件的路径（.xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers）"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "表名（不分大小写）；只有一张表时可以不写"
+      },
+      "rows": {
+        "type": "string",
+        "description": "物理行号的范围，如 \"3-200\"、\"5\"、\"300-\"（读到最后）；不写就从第 1 行起"
+      },
+      "columns": {
+        "type": "string",
+        "description": "只取这几列：列字母 \"A-E\"、\"A,C,F\"，或表头里的列名 \"金额,日期\"，可以混着写"
+      },
+      "where": {
+        "type": "array",
+        "maxItems": 10,
+        "description": "几个条件，都要满足",
+        "items": {
+          "type": "object",
+          "properties": {
+            "column": {
+              "type": "string",
+              "description": "列名（表头里的字）或列字母；不写就是这一行的任何一格（只能配 contains、=）"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "=",
+                "!=",
+                ">",
+                ">=",
+                "<",
+                "<=",
+                "contains",
+                "empty",
+                "not_empty"
+              ],
+              "description": "怎么比"
+            },
+            "value": {
+              "type": "string",
+              "description": "和什么比；empty、not_empty 不用写"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      },
+      "view": {
+        "type": "string",
+        "enum": [
+          "cells",
+          "table"
+        ],
+        "default": "cells",
+        "description": "cells：带地址、写出公式；table：Markdown 表格，只写值"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 200,
+        "minimum": 1,
+        "maximum": 1000,
+        "description": "最多列几行"
+      },
+      "max_chars": {
+        "type": "integer",
+        "default": 20000,
+        "minimum": 200,
+        "maximum": 100000,
+        "description": "最多几个字，截在行边上"
+      },
+      "header_row": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1048576,
+        "description": "表头是第几行；不写就猜（excel_outline 里写着猜的是第几行）"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "只对 CSV：强制按这个编码读，如 gbk、big5、utf-16le；不填就自己认。乱码时再用"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "这张表的范围、表头、合并的格子、隐藏的列这些说明，接着是列出的行；按条件查时另写一共几行符合；没读完时给接着读的 rows。data 里有每行每格的值、公式和结果是否待重算。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "sheet": {
+        "type": "string"
+      },
+      "view": {
+        "type": "string"
+      },
+      "from": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "header": {
+        "type": "array"
+      },
+      "columns": {
+        "type": "array"
+      },
+      "rows": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "next": {
+        "type": "string",
+        "description": "还有没列出的时候才有：接着读时 rows 写这个，别的参数照旧"
+      },
+      "matched": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "范围里符合条件的一共几行；读满就停了、不知道时没有"
+      }
+    },
+    "required": [
+      "sheet",
+      "view",
+      "from",
+      "rows"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "no_sheet",
+      "message": "没有这个名字的表。",
+      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "retry": true
+    },
+    {
+      "kind": "unknown_encoding",
+      "message": "认不出 CSV 的文字编码。",
+      "hint": "用 encoding 参数指定编码，如 gbk、big5、utf-16le。",
+      "retry": true
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "用读网页的工具（如 web_extract）读它，或请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "numbers_missing",
+      "message": "这台 Mac 没装 Numbers，读不了 .numbers 文件。",
+      "hint": "请用户在 Numbers 里把它导出成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "numbers_failed",
+      "message": "借 Numbers 导出 .xlsx 没成功。",
+      "hint": "照错误里的原因处理（第一次要允许控制 Numbers），或请用户在 Numbers 里导出成 .xlsx。",
+      "retry": true
+    },
+    {
+      "kind": "bad_address",
+      "message": "格子、行号或区域写得不对。",
+      "hint": "写 B3、\"3-200\"、\"A1:F200\" 这样的；行号不超过 1048576，列不超过 XFD。",
+      "retry": true
+    },
+    {
+      "kind": "no_column",
+      "message": "没有这一列。",
+      "hint": "照错误里列出的表头重写列名，或写列字母；表头猜错了就用 header_row 指定表头行。",
+      "retry": true
+    },
+    {
+      "kind": "bad_condition",
+      "message": "where 的条件写得不对。",
+      "hint": "每个条件写 {column, op, value}：>、<、!= 这类要写 column；除 empty、not_empty 外都要写 value。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "预算 表"
+      },
+      "expect": {
+        "contains": "3：A=房租 | B=3000 | C=2026-10-01 | D==B3*2（结果 6000） | E=12.5%",
+        "data": {
+          "sheet": "预算 表",
+          "from": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "sheet": "数据",
+        "where": [
+          {
+            "column": "金额",
+            "op": ">",
+            "value": "100"
+          }
+        ],
+        "view": "table"
+      },
+      "expect": {
+        "contains": "| 4 | 房租 | 3000 | 2026-10-01 |",
+        "data": {
+          "matched": 3
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "sheet": "数据",
+        "where": [
+          {
+            "op": "contains",
+            "value": "網費"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "7：A=网费",
+        "data": {
+          "matched": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "sheet": "数据",
+        "rows": "3-9",
+        "limit": 2
+      },
+      "expect": {
+        "contains": "接着读：rows=\"5-9\"",
+        "data": {
+          "next": "5-9"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/big5.csv"
+      },
+      "expect": {
+        "contains": "3：A=臺北市"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "不存在"
+      },
+      "expect": {
+        "error": "no_sheet"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "预算 表",
+        "where": [
+          {
+            "column": "价格",
+            "op": ">",
+            "value": "1"
+          }
+        ]
+      },
+      "expect": {
+        "error": "no_column"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "预算 表",
+        "where": [
+          {
+            "op": ">",
+            "value": "1"
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_condition"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "预算 表",
+        "rows": "二十行"
+      },
+      "expect": {
+        "error": "bad_address"
+      }
+    }
+  ]
+}

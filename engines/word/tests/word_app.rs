@@ -1,0 +1,599 @@
+//! 「Word 认不认」（v0.3 Phase 2，本机、默认不跑）：生成的文件放进一个固定的文件夹，借本机装的 Word
+//! 逐个打开、导出成 PDF、不存就关。Word 要「修复」的文件会弹对话框，导不出来，算不过。
+//!
+//!   cargo test --features samples --test word_app -- --ignored --nocapture
+//!
+//! 文件夹默认仓库根的 `local/word/word-check/`（`ENGINE_WORD_CHECK_DIR` 可另指）。Word 有沙盒：每个新路径第一次打开都弹
+//! 「Grant File Access」，只能站主一份一份点。所以文件名固定（`SLOTS`，已经授权过的五个路径），要核对更多的文件时
+//! 轮流放进这五个路径（`word_opens_the_converted_files`），导出的 PDF 另存一份到 `local/tmp/word/word-check/`。
+
+#![cfg(all(feature = "samples", target_os = "macos"))]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use engine_word::Document;
+use engine_word::create::{self, Options};
+use engine_word::edit::{self, Edit, In};
+use engine_word::read::{HeaderKind, Parts, ReadOptions, View};
+use engine_word::samples;
+
+mod convert;
+mod format_cases;
+
+/// 站主在 Word 里授权过的文件名（同一个路径以后不用再点）
+const SLOTS: [&str; 5] = [
+    "created-plain",
+    "created-look",
+    "created-template",
+    "created-template-polish",
+    "polish",
+];
+
+fn dir() -> PathBuf {
+    std::env::var_os("ENGINE_WORD_CHECK_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/word/word-check")
+        })
+}
+
+/// 借 Word 打开、导出 PDF、关掉；`limit` 秒内没做完算不过
+fn through_word(docx: &Path, pdf: &Path, limit: u64) -> Result<(), String> {
+    through_word_with(docx, pdf, limit, "")
+}
+
+/// 同上，打开以后先跑 `extra`（如更新目录）
+fn through_word_with(docx: &Path, pdf: &Path, limit: u64, extra: &str) -> Result<(), String> {
+    let _ = std::fs::remove_file(pdf);
+    // 有额外的步骤（更新目录）时先关掉提示：文件开着「打开时更新域」，Word 打开时会问，挡住脚本
+    let (quiet, loud) = if extra.is_empty() {
+        ("", "")
+    } else {
+        (
+            "  set display alerts to alerts none\n",
+            "  set display alerts to alerts all\n",
+        )
+    };
+    let script = format!(
+        r#"set out to (POSIX file "{}") as text
+with timeout of 600 seconds
+tell application "Microsoft Word"
+{quiet}  open file name "{}"
+{extra}
+  save as active document file name out file format format PDF
+  close active document saving no
+{loud}end tell
+end timeout"#,
+        pdf.display(),
+        docx.display()
+    );
+    let mut child = Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(&script)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // 出错、超时以后关掉还开着的文档：下一份文件可能用同一个路径，Word 会因为同名文档开着而卡住
+    let close_all = || {
+        let _ = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(
+                r#"tell application "Microsoft Word"
+  set display alerts to alerts none
+  repeat while (count of documents) > 0
+    close document 1 saving no
+  end repeat
+  set display alerts to alerts all
+end tell"#,
+            )
+            .output();
+    };
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if !status.success() {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = e.read_to_string(&mut err);
+                }
+                close_all();
+                return Err(format!("osascript 退出 {status}：{}", err.trim()));
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(limit) {
+            let _ = child.kill();
+            close_all();
+            return Err(format!(
+                "Word {limit} 秒内没做完：看 Word 是不是在等「Grant File Access」，或者弹了要修复的对话框"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    match std::fs::metadata(pdf) {
+        Ok(m) if m.len() > 1000 => Ok(()),
+        _ => Err("没导出 PDF".into()),
+    }
+}
+
+#[test]
+#[ignore = "要本机装的 Word；第一次要站主在 Word 里授权这个文件夹"]
+fn word_opens_what_we_make() {
+    let dir = dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = samples::neutral_doc();
+    let media = samples::neutral_media();
+    let make = |look: Option<engine_word::neutral::Look>, template: Option<Vec<u8>>| {
+        let mut d = doc.clone();
+        if let Some(l) = look {
+            d.look = l;
+        }
+        create::docx(
+            &d,
+            &Options {
+                media: media.clone(),
+                template,
+            },
+        )
+        .unwrap()
+        .bytes
+    };
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("created-plain", make(None, None)),
+        ("created-look", make(Some(samples::neutral_look()), None)),
+        (
+            "created-template",
+            make(None, Some(samples::build().write().unwrap())),
+        ),
+        (
+            "created-template-polish",
+            make(None, Some(samples::build_polish().write().unwrap())),
+        ),
+        ("polish", samples::build_polish().write().unwrap()),
+    ];
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let docx = dir.join(format!("{name}.docx"));
+        let pdf = dir.join(format!("{name}.pdf"));
+        std::fs::write(&docx, bytes).unwrap();
+        match through_word(&docx, &pdf, 90) {
+            Ok(()) => println!("✓ {name}：{}", pdf.display()),
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 一批文件轮流放进授权过的路径，借 Word 打开、导出 PDF；PDF 另存到 `keep` 下，名字用文件自己的
+fn through_slots(files: &[(String, Vec<u8>)], keep: &Path) -> usize {
+    through_slots_with(files, keep, "")
+}
+
+fn through_slots_with(files: &[(String, Vec<u8>)], keep: &Path, extra: &str) -> usize {
+    let dir = dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(keep).unwrap();
+    let mut failed = 0;
+    for (k, (name, bytes)) in files.iter().enumerate() {
+        let slot = SLOTS[k % SLOTS.len()];
+        let docx = dir.join(format!("{slot}.docx"));
+        let pdf = dir.join(format!("{slot}.pdf"));
+        std::fs::write(&docx, bytes).unwrap();
+        match through_word_with(&docx, &pdf, 300, extra) {
+            Ok(()) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::copy(&pdf, &kept).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    failed
+}
+
+#[test]
+#[ignore = "要本机装的 Word；用已经授权过的五个路径"]
+fn word_opens_the_converted_files() {
+    // Phase 3：三处旧生成的输入换成中性文档、由引擎写出的 12 份
+    let files: Vec<(String, Vec<u8>)> = convert::pairs()
+        .into_iter()
+        .map(|p| (p.name, p.new.bytes))
+        .collect();
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check");
+    assert_eq!(through_slots(&files, &keep), 0);
+}
+
+/// 改过的文件：润色样本（引文前后、脚注、尾注、页眉、加段、删段、改成标题）；有 `ENGINE_WORD_REAL` 时再加两份
+/// 真实论文副本，每份随便挑二十段在中间加两个字
+fn edited_files() -> Vec<(String, Vec<u8>)> {
+    let polish = samples::build_polish().write().unwrap();
+    let doc = Document::open(&polish).unwrap();
+    let edits = vec![
+        Edit::body(
+            2,
+            "政治效能感",
+            "政治效能感是公民参与政治的重要前提（Campbell 等，1954）。后来的研究进一步区分了内在效能感与外在效能感（Niemi 等，1991）。",
+        ),
+        Edit::body(
+            3,
+            "国内研究",
+            "国内已有研究（张三，2020）大多以问卷为主，**缺少追踪数据**。",
+        ),
+        Edit::body(7, "本文", "## 本文的研究问题有三个。\n\n这一段是新加的。"),
+        Edit::body(23, "（本章完）", ""),
+        Edit {
+            place: In::Footnote,
+            note: Some(1),
+            ..Edit::body(2, "这一", "这一脚注的第二段，含英文。")
+        },
+        Edit {
+            place: In::Header,
+            section: Some(1),
+            kind: Some(HeaderKind::Even),
+            ..Edit::body(1, "示例", "示例大学硕士论文")
+        },
+    ];
+    let out = edit::apply(&doc, &edits).unwrap();
+    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    let mut files = vec![("edited-polish".to_string(), out.bytes)];
+    if let Some(dir) = std::env::var_os("ENGINE_WORD_REAL") {
+        let dir = PathBuf::from(dir);
+        for name in [
+            "real-thesis/src/毕业论文_终稿.docx",
+            "real-thesis/out/毕业论文_终稿-pith-apa.docx",
+        ] {
+            let Ok(bytes) = std::fs::read(dir.join(name)) else {
+                continue;
+            };
+            let doc = Document::open(&bytes).unwrap();
+            let r = doc
+                .read(&ReadOptions {
+                    parts: Parts::ALL,
+                    view: View::Marked,
+                    ..ReadOptions::ALL
+                })
+                .unwrap();
+            let edits: Vec<Edit> = r
+                .paras
+                .iter()
+                .filter(|p| p.fixed.is_none() && !p.copy && p.text.chars().count() > 20)
+                .step_by(7)
+                .take(20)
+                .map(|p| {
+                    let cs: Vec<char> = p.text.chars().collect();
+                    let k = cs.len() / 2;
+                    let new: String = cs[..k]
+                        .iter()
+                        .chain(['改', '过'].iter())
+                        .chain(&cs[k..])
+                        .collect();
+                    Edit::for_para(p, new)
+                })
+                .collect();
+            let out = edit::apply(&doc, &edits).unwrap();
+            println!(
+                "{name}：改了 {} 段，没改 {} 处",
+                out.changed.len(),
+                out.rejected.len()
+            );
+            let stem = Path::new(name)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            files.push((format!("edited-{stem}"), out.bytes));
+        }
+        // 引文旁加了字的那份（`tests/edit_citations.rs` 的 `zotero_check_copy` 写的）
+        let z = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../local/word/zotero-check/毕业论文_终稿-引文旁加了（改）.docx");
+        if let Ok(bytes) = std::fs::read(&z) {
+            files.push(("edited-zotero-check".into(), bytes));
+        }
+    }
+    files
+}
+
+#[test]
+#[ignore = "要本机装的 Word；用已经授权过的五个路径"]
+fn word_opens_edited_files() {
+    let files = edited_files();
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check");
+    assert_eq!(through_slots(&files, &keep), 0);
+}
+
+/// 「读」读出来的正文（模型看到的写法）拼成 Markdown：段与段之间空一行，表格写成 GFM 表格（第一行作表头，
+/// 一格里几段用 `<br>` 连），兼容副本、脚注页眉不要
+fn markdown_of(r: &engine_word::Reading) -> String {
+    use engine_word::read::Container;
+    let mut md = String::new();
+    let mut table: Option<(usize, Vec<Vec<String>>)> = None;
+    let flush = |md: &mut String, t: &mut Option<(usize, Vec<Vec<String>>)>| {
+        if let Some((_, rows)) = t.take() {
+            let cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+            for (i, row) in rows.iter().enumerate() {
+                let cells: Vec<String> = (0..cols)
+                    .map(|c| row.get(c).cloned().unwrap_or_default())
+                    .collect();
+                md.push_str(&format!("| {} |\n", cells.join(" | ")));
+                if i == 0 {
+                    md.push_str(&format!("|{}\n", " --- |".repeat(cols)));
+                }
+            }
+            md.push('\n');
+        }
+    };
+    for p in r.paras.iter().filter(|p| !p.copy) {
+        match p.container {
+            Container::Table { table: t, row, col } => {
+                if table.as_ref().is_some_and(|(id, _)| *id != t) {
+                    flush(&mut md, &mut table);
+                }
+                let rows = &mut table.get_or_insert_with(|| (t, Vec::new())).1;
+                while rows.len() <= row {
+                    rows.push(Vec::new());
+                }
+                while rows[row].len() <= col {
+                    rows[row].push(String::new());
+                }
+                let cell = &mut rows[row][col];
+                let text = p.text.replace('|', "\\|").replace('\n', "<br>");
+                if !text.trim().is_empty() {
+                    if !cell.is_empty() {
+                        cell.push_str("<br>");
+                    }
+                    cell.push_str(text.trim());
+                }
+            }
+            Container::Body => {
+                flush(&mut md, &mut table);
+                if !p.text.trim().is_empty() {
+                    md.push_str(&p.text);
+                    md.push_str("\n\n");
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut md, &mut table);
+    md
+}
+
+/// 真实副本（Phase 6）：几份论文和学校规范读出来的正文（Markdown）交给 `word_create` 生成新的 .docx，
+/// 引擎读回来标题一个不少、表格个数一样，Word 打得开、导得出 PDF
+///
+///   ENGINE_WORD_REAL=local cargo test --features samples --test word_app word_creates_from_real -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word 和真实副本：ENGINE_WORD_REAL=<目录>；用已经授权过的五个路径"]
+fn word_creates_from_real_files() {
+    use engine_core::Cancel;
+    use engine_core::call::AttachmentContent;
+    use engine_core::cli::LocalHost;
+    use engine_word::read::Container;
+
+    let dir = PathBuf::from(std::env::var_os("ENGINE_WORD_REAL").expect("设 ENGINE_WORD_REAL"));
+    let picks = [
+        "real-thesis/src/毕业论文_终稿.docx",
+        "real-thesis/src/毕业论文_完整稿_1.0.docx",
+        "real-thesis/req/Requirement_1.docx",
+        "real-thesis/req/Requirement_2.docx",
+    ];
+    let heads = |r: &engine_word::Reading| -> Vec<String> {
+        r.paras
+            .iter()
+            .filter(|p| !p.copy && p.container == Container::Body && p.text.starts_with('#'))
+            .map(|p| p.plain.trim().to_string())
+            .collect()
+    };
+    let tables = |r: &engine_word::Reading| -> usize {
+        let mut ids: Vec<usize> = r
+            .paras
+            .iter()
+            .filter_map(|p| match p.container {
+                Container::Table { table, .. } => Some(table),
+                _ => None,
+            })
+            .collect();
+        ids.dedup();
+        ids.len()
+    };
+    let read = |bytes: &[u8]| {
+        Document::open(bytes)
+            .unwrap()
+            .read(&ReadOptions {
+                parts: Parts::ALL,
+                view: View::Marked,
+                ..ReadOptions::ALL
+            })
+            .unwrap()
+    };
+    let mut files = Vec::new();
+    for rel in picks {
+        let src = read(&std::fs::read(dir.join(rel)).unwrap());
+        let md = markdown_of(&src);
+        let stem = Path::new(rel)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let out = engine_word::tools::call(
+            "word_create",
+            &serde_json::json!({ "markdown": md, "name": stem }),
+            &host.ctx(&cancel),
+        )
+        .unwrap_or_else(|e| panic!("{rel}：{e:?}"));
+        let bytes = match &out.attachments[0].content {
+            AttachmentContent::Bytes(b) => b.clone(),
+            _ => panic!("附件应是字节"),
+        };
+        let made = read(&bytes);
+        assert_eq!(heads(&made), heads(&src), "{rel}：标题");
+        assert_eq!(tables(&made), tables(&src), "{rel}：表格个数");
+        println!(
+            "{rel}：Markdown {} 字，标题 {} 个、表格 {} 个，新文件 {} 段",
+            md.chars().count(),
+            heads(&src).len(),
+            tables(&src),
+            made.paras.len()
+        );
+        files.push((format!("created-from-{stem}"), bytes));
+    }
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check");
+    assert_eq!(through_slots(&files, &keep), 0);
+}
+
+/// 排好的文件（v0.4.0 Phase 3）：样本里带结构类要求的三份；有 `ENGINE_WORD_REAL` 时再加真实论文按十个用例排好的，
+/// Word 打得开、导得出 PDF（PDF 在 `local/tmp/word/word-check/`）
+///
+///   ENGINE_WORD_REAL=local cargo test --features samples --test word_app word_opens_formatted -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；用已经授权过的五个路径"]
+fn word_opens_formatted_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let doc = |name: &str| {
+        match name {
+            "sample" => samples::build(),
+            "real-like" => samples::build_real_like(),
+            "thesis-like" => samples::build_thesis_like(),
+            _ => panic!("没有样本 {name}"),
+        }
+        .write()
+        .unwrap()
+    };
+    let mut files: Vec<(String, Vec<u8>)> =
+        format_cases::outputs(&root.join("tests/fixtures/baseline/v0.4/cases.json"), &doc)
+            .into_iter()
+            .filter(|(n, _)| n.contains("structure"))
+            .collect();
+    if let Some(real) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) {
+        files.extend(format_cases::outputs(
+            &real.join("real-thesis/format-cases.json"),
+            &|d: &str| panic!("真实副本的用例不该用样本 {d}"),
+        ));
+    }
+    let keep = root.join("../../local/tmp/word/word-check");
+    assert_eq!(through_slots(&files, &keep), 0);
+}
+
+/// `word_style` 改好的文件（v0.4.0 Phase 4）：样本按 `format_cases::style_runs` 改三份；`tests/real.rs` 的
+/// `real_tools` 跑过的话再加 `local/tmp/word/word-style/` 里真实论文改好的六份。Word 打得开、导得出 PDF
+/// （PDF 在 `local/tmp/word/word-check/style/`）
+///
+///   cargo test --features samples --test word_app word_opens_styled -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；用已经授权过的五个路径"]
+fn word_opens_styled_files() {
+    use engine_word::style::{self, PageSet, StyleSet};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let thesis = Document::open(&samples::build_thesis_like().write().unwrap()).unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = format_cases::style_runs()
+        .into_iter()
+        .map(|(name, args)| {
+            let styles: Vec<StyleSet> =
+                serde_json::from_value(args["styles"].clone()).unwrap_or_default();
+            let page: Option<PageSet> = serde_json::from_value(args["page"].clone()).ok();
+            let out = style::apply(&thesis, &styles, page.as_ref()).unwrap();
+            (format!("thesis-like-{name}"), out.bytes)
+        })
+        .collect();
+    let real = root.join("../../local/tmp/word/word-style");
+    if let Ok(list) = std::fs::read_dir(&real) {
+        let mut paths: Vec<PathBuf> = list
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let name = p.file_stem().unwrap().to_string_lossy().to_string();
+            files.push((name, std::fs::read(&p).unwrap()));
+        }
+    }
+    let keep = root.join("../../local/tmp/word/word-check/style");
+    assert_eq!(through_slots(&files, &keep), 0);
+}
+
+/// v0.4 新补的几样（Phase 5 起）：合成样本三份（新生成目录 + 编号公式、更新已有目录、四线表 + 表注 + 分隔线），
+/// 加 `tests/real.rs` 的 `real_extras` 存在 `local/tmp/word/extras/` 的真实论文、公开样本。
+/// Word 打开（不弹「更新域」：`display alerts` 关掉）、更新每个目录、导出 PDF 到
+/// `local/tmp/word/word-check/extras/`；目录的字、页码和标题对不对用 `local/word/checks/toc_pages.py` 看 PDF。
+///
+///   cargo test --features samples --test word_app word_updates_tocs -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；用已经授权过的五个路径"]
+fn word_updates_tocs() {
+    use engine_word::plan::Plan;
+    use engine_word::spec::Spec;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run = |doc: engine_word::package::Package, spec: &str, plan: &str| {
+        let d = Document::open(&doc.write().unwrap()).unwrap();
+        let out = engine_word::format::run(
+            &d,
+            &Spec::from_json(spec).unwrap(),
+            &Plan::from_json(plan).unwrap(),
+        )
+        .unwrap();
+        assert!(out.problems.is_empty(), "{:?}", out.problems);
+        out.bytes.unwrap()
+    };
+    let o = engine_word::outline::read(&samples::build_extras()).unwrap();
+    let at = |t: &str| o.paragraphs.iter().find(|p| p.text == t).unwrap().index;
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "sample-extras".into(),
+            run(
+                samples::build_extras(),
+                r#"{ "name": "x", "headings": [ { "level": 1, "page_break_before": true } ], "structure": { "toc": {}, "equation_numbers": true } }"#,
+                &format!(
+                    r#"{{ "layout": {{ "toc_at": {{ "paragraph": {}, "text": "1 引言" }} }} }}"#,
+                    at("1 引言")
+                ),
+            ),
+        ),
+        (
+            "sample-toc-update".into(),
+            run(
+                samples::build(),
+                r#"{ "name": "x", "structure": { "toc": {} } }"#,
+                "{}",
+            ),
+        ),
+        (
+            "sample-four-line".into(),
+            run(
+                samples::build_extras(),
+                r#"{ "name": "x", "table_note": { "size_pt": 9, "align": "left", "first_line_indent_chars": 0 }, "structure": { "three_line_tables": true, "four_line_tables": true, "footnote_separator": { "length_ratio": 0.25, "width_pt": 0.75 } } }"#,
+                "{}",
+            ),
+        ),
+    ];
+    if let Ok(list) = std::fs::read_dir(root.join("../../local/tmp/word/extras")) {
+        let mut paths: Vec<PathBuf> = list
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let name = p.file_stem().unwrap().to_string_lossy().to_string();
+            files.push((name, std::fs::read(&p).unwrap()));
+        }
+    }
+    let update = r#"  repeat with i from 1 to (count of tables of contents of active document)
+    update (table of contents i of active document)
+  end repeat"#;
+    let keep = root.join("../../local/tmp/word/word-check/extras");
+    assert_eq!(through_slots_with(&files, &keep, update), 0);
+}

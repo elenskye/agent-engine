@@ -1,0 +1,1567 @@
+//! 润色写回（设计稿 §5，v0.3 Phase 4、5）：给几段新的文字，只改不同的字，别的原样。
+//!
+//! 照 Pomelo `edit_docx` 的做法（`tools/old-baseline/src/pomelo_word.rs`），在 Pomelo 的测试用例上逐字节一样：
+//!
+//! - 新旧文字按字求差（前后相同的部分去掉，中间按最长公共子序列），差异映射到 run 上：没改的字留在原来的 run
+//!   里；插入的字跟旁边的字同一个格式；粗、斜、下划线变了的地方才拆 run，别的属性照抄。
+//! - 新文字的写法和「读」的一样（`# ` 标题、`- ` / `1. ` 列表、`**粗**`、`*斜*`、`<u>下划线</u>`）。标题级别、
+//!   列表从文档自己的样式和附近的列表段取；空行在这一段后面加段（照抄段落属性，不带分节符）；空文字删段。
+//! - 段内的制表符、换行（它们不在 run 的字里）变了的那一处不改。
+//!
+//! 和 Pomelo 不同的（`docs/decisions/0008`）：
+//!
+//! - 编号是「读」的段落编号（表格格子里的段也编），每处改动带 `starts_with`，开头对不上就不改（`para_mismatch`）。
+//! - 一批改动里不行的那几处不改、列出原因，别的照改（站主 2026-11-30 定）；全都不行才不交文件（由调用方定）。
+//!   一段里的一处改到引文、制表符或换行，只这一处不改，这一段别的改动照做。
+//! - 表格格子、脚注尾注、页眉页脚里的段只改字和粗斜下划线：不加段、不删段、不改标题列表，空文字是把字删光
+//!   （站主 2026-11-30 定）。
+//! - 引文、交叉引用这类段内的域，Pith 的引文内容控件，里面的字按原字节不动，碰到就不改那一处（Phase 5）。
+//! - 改标题、列表时段落自己的分节符留着（Pomelo 会把它丢掉）。
+//!
+//! 写法：用 roxmltree（和「读」同一个解析器）找每个字在部件原文里的字节位置，按位置替换，没改的字节原样；
+//! 写出前用「读」把新文件读回来，逐段比对，再用 `verify::story_of` 比域代码、修订、公式、书签、结构数量。
+//! 核对不过不交文件（`verify_failed`）。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use roxmltree::{Document as Tree, Node};
+use serde::{Deserialize, Serialize};
+
+use crate::document::Document;
+use crate::outline;
+use crate::patch::{
+    Analyzed, Flags, PPR_ORDER, Patch, Rels, Run, Slot, child, esc, is, props, runs_for, splice,
+    starts_ok, wval,
+};
+use crate::read::{Container, HeaderKind, ListKind, Para, Reading};
+use crate::verify;
+use crate::{Error, NS_R, NS_W, Result};
+
+/// 改哪里
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum In {
+    /// 正文（含表格格子；段落编号是全文的）
+    #[default]
+    Body,
+    Footnote,
+    Endnote,
+    Header,
+    Footer,
+}
+
+/// 一处改动：哪一段（段落编号 + 开头几个字）改成什么。
+///
+/// - 正文：`para` 是「读」的段落编号（表格里的也编）。
+/// - 脚注、尾注：`note` 是第几条（和读出的「脚注 N」一样），或者 `id`（「读」的 `container` 里的 `w:id`），
+///   `para` 是这一条里的第几段（从 1 起）。
+/// - 页眉、页脚：`section` 是第几节（读出的「第 1–2 节页眉」里任一节都行，默认 1），`kind` 是 `default`（默认）、
+///   `first`（首页）、`even`（偶数页），`para` 是这个页眉页脚里的第几段。
+/// - `text`：新的文字，写法和「读」的一样；空的是删段（格子、脚注、页眉里是把字删光）；空行是在后面加段。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    #[serde(rename = "in", default)]
+    pub place: In,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<HeaderKind>,
+    pub para: usize,
+    /// 这一段开头的几个字（照「读」给的，带不带格式标记都行）；空的不核对
+    #[serde(default)]
+    pub starts_with: String,
+    pub text: String,
+}
+
+impl Edit {
+    /// 正文第 `para` 段改成 `text`
+    pub fn body(para: usize, starts_with: impl Into<String>, text: impl Into<String>) -> Edit {
+        Edit {
+            place: In::Body,
+            note: None,
+            id: None,
+            section: None,
+            kind: None,
+            para,
+            starts_with: starts_with.into(),
+            text: text.into(),
+        }
+    }
+
+    /// 「读」给的一段改成 `text`：位置照它的 `container` 和 `para`，开头照它的前 8 个字（App 接线用）。
+    /// 批注里的段不能改（v0.5），交回的改动会被拒绝。
+    pub fn for_para(p: &Para, text: impl Into<String>) -> Edit {
+        let mut e = Edit::body(p.para, p.text.chars().take(8).collect::<String>(), text);
+        match p.container {
+            Container::Body | Container::Table { .. } | Container::TextBox => {}
+            Container::Footnote { id } | Container::Endnote { id } => {
+                e.place = if matches!(p.container, Container::Footnote { .. }) {
+                    In::Footnote
+                } else {
+                    In::Endnote
+                };
+                e.id = Some(id);
+            }
+            Container::Header { section, kind } | Container::Footer { section, kind } => {
+                e.place = if matches!(p.container, Container::Header { .. }) {
+                    In::Header
+                } else {
+                    In::Footer
+                };
+                e.section = Some(section);
+                e.kind = Some(kind);
+            }
+            Container::Comment { .. } => e.para = 0,
+        }
+        e
+    }
+}
+
+/// 改了的一段
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Changed {
+    /// 第几处改动（`edits` 里的下标，从 0 起）
+    pub edit: usize,
+    /// 给人看的位置，和「读」一样
+    pub label: String,
+    #[serde(rename = "in")]
+    pub place: In,
+    pub para: usize,
+    /// 在后面加了几段
+    pub added: usize,
+    /// 整段删了
+    pub deleted: bool,
+    /// 有几处没改（原因在 `rejected` 里）
+    pub partial: bool,
+}
+
+/// 没改的一处
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Rejected {
+    /// 第几处改动（`edits` 里的下标，从 0 起）
+    pub edit: usize,
+    pub label: String,
+    #[serde(rename = "in")]
+    pub place: In,
+    pub para: usize,
+    /// `para_mismatch`、`not_editable`、`bad_range`
+    pub kind: &'static str,
+    pub why: String,
+}
+
+/// 改的结果
+#[derive(Clone, Debug, Serialize)]
+pub struct Edited {
+    /// 新文件；一处都没改时是原来的包原样写出
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+    pub changed: Vec<Changed>,
+    pub rejected: Vec<Rejected>,
+    /// 改了的部件
+    pub parts: Vec<String>,
+}
+
+/// 照 `edits` 改，交回新文件的字节和报告。编号都按改之前的文档算。
+///
+/// 不行的那几处不改、写进 `rejected`；一处都没改成时 `changed` 是空的（工具包这时报错、不交文件）。
+/// 写出前独立核对，不过就报 `VerifyFailed`。
+pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
+    let reading = crate::patch::read_all(doc)?;
+    let pkg = doc.package();
+    let main = doc.main_part().to_string();
+    let main_src = pkg.get_str(&main)?;
+    let main_tree = outline::parse(&main_src).map_err(|e| e.in_part(&main))?;
+    let rels = Rels::of(doc, &main);
+    let styles = DocStyles::load(doc, &rels)?;
+    let w = main_tree
+        .root_element()
+        .lookup_prefix(NS_W)
+        .unwrap_or("w")
+        .to_string();
+
+    // 每处改动落到哪个部件的哪一段
+    let mut rejected: Vec<Rejected> = Vec::new();
+    let mut targets: Vec<Target> = Vec::new();
+    let mut seen: HashSet<(String, Locator)> = HashSet::new();
+    for (i, e) in edits.iter().enumerate() {
+        let t = match resolve(e, &reading, &main_tree, &main, &rels) {
+            Ok(t) => t,
+            Err(r) => {
+                rejected.push(Rejected { edit: i, ..r });
+                continue;
+            }
+        };
+        let reject = |kind, why: String| Rejected {
+            edit: i,
+            label: t.info.label.clone(),
+            place: e.place,
+            para: e.para,
+            kind,
+            why,
+        };
+        // 和读出来的一样：不用改（空白段原样写回不算删段，标题开头的空格也不丢；同一个页眉部件「读」列两次也不算重复）
+        if e.text == t.info.text {
+            continue;
+        }
+        if !seen.insert((t.part.clone(), t.loc.clone())) {
+            rejected.push(reject(
+                "not_editable",
+                format!("{}给了两处改动，只按第一处改", t.info.label),
+            ));
+            continue;
+        }
+        if !starts_ok(&t.info, &e.starts_with) {
+            rejected.push(reject(
+                "para_mismatch",
+                format!(
+                    "{}的开头对不上：现在是「{}」，重新读一下再改",
+                    t.info.label,
+                    outline::snippet(&t.info.text, 20)
+                ),
+            ));
+            continue;
+        }
+        if t.info.copy {
+            rejected.push(reject(
+                "not_editable",
+                format!(
+                    "{}是兼容副本（Word 给旧版本留的同一份内容），改它的正本",
+                    t.info.label
+                ),
+            ));
+            continue;
+        }
+        if let Some(why) = t.info.fixed.filter(|f| *f != "空段") {
+            rejected.push(reject(
+                "not_editable",
+                format!("{}不能改：{why}", t.info.label),
+            ));
+            continue;
+        }
+        targets.push(Target { edit: i, ..t });
+    }
+
+    // 一个部件一个部件地改
+    let mut by_part: BTreeMap<String, Vec<Target>> = BTreeMap::new();
+    for t in targets {
+        by_part.entry(t.part.clone()).or_default().push(t);
+    }
+    let mut changed: Vec<Changed> = Vec::new();
+    let mut new_parts: Vec<(String, String)> = Vec::new();
+    // 核对用：每个改了的部件，每一段读回来应该是什么
+    let mut expect: Vec<Expect> = Vec::new();
+    for (part, list) in by_part {
+        let owned;
+        let src: &str = if part == main {
+            &main_src
+        } else {
+            owned = pkg.get_str(&part)?;
+            &owned
+        };
+        let tree = if part == main {
+            None
+        } else {
+            Some(outline::parse(src).map_err(|e| e.in_part(&part))?)
+        };
+        let tree_ref = tree.as_ref().unwrap_or(&main_tree);
+        let mut patches: Vec<Patch> = Vec::new();
+        let mut deletions: Vec<Patch> = Vec::new();
+        let mut part_expect: HashMap<Locator, Outcome> = HashMap::new();
+        for t in &list {
+            let e = &edits[t.edit];
+            let Some(p) = t.loc.node(tree_ref) else {
+                rejected.push(Rejected {
+                    edit: t.edit,
+                    label: t.info.label.clone(),
+                    place: e.place,
+                    para: e.para,
+                    kind: "bad_range",
+                    why: format!("{}找不到", t.info.label),
+                });
+                continue;
+            };
+            let ctx = Ctx {
+                src,
+                w: &w,
+                styles: &styles,
+                reading: &reading,
+                main_tree: &main_tree,
+                main_src: &main_src,
+                text_only: t.text_only,
+            };
+            match plan(&ctx, p, &t.info, &e.text) {
+                Err(why) => rejected.push(Rejected {
+                    edit: t.edit,
+                    label: t.info.label.clone(),
+                    place: e.place,
+                    para: e.para,
+                    kind: "not_editable",
+                    why,
+                }),
+                Ok(pl) => {
+                    for why in &pl.skipped {
+                        rejected.push(Rejected {
+                            edit: t.edit,
+                            label: t.info.label.clone(),
+                            place: e.place,
+                            para: e.para,
+                            kind: "not_editable",
+                            why: format!("{}{why}，这一处没改", t.info.label),
+                        });
+                    }
+                    if pl.patches.is_empty() {
+                        continue;
+                    }
+                    if pl.outcome.deleted {
+                        deletions.extend(pl.patches.iter().cloned());
+                    }
+                    patches.extend(pl.patches);
+                    changed.push(Changed {
+                        edit: t.edit,
+                        label: t.info.label.clone(),
+                        place: e.place,
+                        para: e.para,
+                        added: pl.outcome.added.len(),
+                        deleted: pl.outcome.deleted,
+                        partial: !pl.skipped.is_empty(),
+                    });
+                    part_expect.insert(t.loc.clone(), pl.outcome);
+                }
+            }
+        }
+        if patches.is_empty() {
+            continue;
+        }
+        let new_src = splice(src, patches);
+        expect.push(Expect {
+            part: part.clone(),
+            old: src.to_string(),
+            old_without_deleted: splice(src, deletions),
+            outcomes: part_expect,
+            list,
+        });
+        new_parts.push((part, new_src));
+    }
+    changed.sort_by_key(|c| c.edit);
+    rejected.sort_by_key(|r| r.edit);
+
+    let mut out = pkg.clone();
+    for (name, xml) in &new_parts {
+        out.set(name, xml.clone().into_bytes());
+    }
+    let bytes = out.write()?;
+    if !new_parts.is_empty() {
+        check(doc, &bytes, &reading, &expect, &new_parts).map_err(Error::VerifyFailed)?;
+    }
+    Ok(Edited {
+        bytes,
+        changed,
+        rejected,
+        parts: new_parts.into_iter().map(|(n, _)| n).collect(),
+    })
+}
+
+// ---------- 改到哪 ----------
+
+/// 一段在部件里的位置
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Locator {
+    /// 正文：第几段（从 0 起，和「读」的编号差 1）
+    Body(usize),
+    /// 脚注、尾注：`w:id` 和这一条里的第几段（从 0 起）
+    Note { endnote: bool, id: String, k: usize },
+    /// 页眉页脚部件里的第几段（从 0 起）
+    Part(usize),
+}
+
+impl Locator {
+    fn node<'a, 'i>(&self, tree: &'a Tree<'i>) -> Option<Node<'a, 'i>> {
+        match self {
+            Locator::Body(i) => {
+                let body = tree.descendants().find(|n| is(n, "body"))?;
+                body.descendants().filter(|n| is(n, "p")).nth(*i)
+            }
+            Locator::Note { endnote, id, k } => {
+                let tag = if *endnote { "endnote" } else { "footnote" };
+                let note = tree
+                    .descendants()
+                    .find(|n| is(n, tag) && n.attribute((NS_W, "id")) == Some(id.as_str()))?;
+                note.descendants().filter(|n| is(n, "p")).nth(*k)
+            }
+            Locator::Part(k) => tree.descendants().filter(|n| is(n, "p")).nth(*k),
+        }
+    }
+}
+
+struct Target {
+    edit: usize,
+    part: String,
+    loc: Locator,
+    info: Para,
+    /// 表格格子、脚注、页眉页脚：只改字和粗斜下划线
+    text_only: bool,
+}
+
+fn bad_range(e: &Edit, label: String, why: String) -> Rejected {
+    Rejected {
+        edit: 0,
+        label,
+        place: e.place,
+        para: e.para,
+        kind: "bad_range",
+        why,
+    }
+}
+
+/// 一处改动 → 部件、段、「读」给的这一段
+fn resolve(
+    e: &Edit,
+    reading: &Reading,
+    main_tree: &Tree,
+    main: &str,
+    rels: &Rels,
+) -> std::result::Result<Target, Rejected> {
+    match e.place {
+        In::Body => {
+            let label = format!("第 {} 段", e.para);
+            if e.para == 0 || e.para > reading.total {
+                return Err(bad_range(
+                    e,
+                    label,
+                    format!("没有第 {} 段：正文一共 {} 段", e.para, reading.total),
+                ));
+            }
+            let info = reading.paras[e.para - 1].clone();
+            let text_only = !matches!(info.container, Container::Body);
+            Ok(Target {
+                edit: 0,
+                part: main.to_string(),
+                loc: Locator::Body(e.para - 1),
+                info,
+                text_only,
+            })
+        }
+        In::Footnote | In::Endnote => {
+            let endnote = e.place == In::Endnote;
+            let name = if endnote { "尾注" } else { "脚注" };
+            // 正文里第几次引用的是哪一条（和「读」的编号一样）
+            let tag = if endnote {
+                "endnoteReference"
+            } else {
+                "footnoteReference"
+            };
+            let mut order: Vec<&str> = Vec::new();
+            for r in main_tree.descendants().filter(|d| is(d, tag)) {
+                let id = r.attribute((NS_W, "id")).unwrap_or("");
+                if !order.contains(&id) {
+                    order.push(id);
+                }
+            }
+            let (id, label) = match (e.note.filter(|n| *n > 0), e.id) {
+                (Some(n), _) => match order.get(n - 1) {
+                    Some(id) => (id.to_string(), format!("{name} {n}")),
+                    None => {
+                        return Err(bad_range(
+                            e,
+                            format!("{name} {n}"),
+                            format!("没有{name} {n}：正文里一共引用了 {} 条", order.len()),
+                        ));
+                    }
+                },
+                (None, Some(id)) => {
+                    let id = id.to_string();
+                    let label = match order.iter().position(|x| *x == id) {
+                        Some(k) => format!("{name} {}", k + 1),
+                        None => format!("{name}（id {id}）"),
+                    };
+                    (id, label)
+                }
+                (None, None) => {
+                    return Err(bad_range(
+                        e,
+                        name.into(),
+                        format!("改{name}要写 note：第几条（和读出的「{name} N」一样）"),
+                    ));
+                }
+            };
+            let id_num: i64 = id.parse().unwrap_or(0);
+            let paras: Vec<&Para> = reading
+                .notes
+                .iter()
+                .filter(|p| match p.container {
+                    Container::Footnote { id } => !endnote && id == id_num,
+                    Container::Endnote { id } => endnote && id == id_num,
+                    _ => false,
+                })
+                .collect();
+            let Some(info) = paras.get(e.para.wrapping_sub(1)) else {
+                let why = format!("{label}没有第 {} 段：一共 {} 段", e.para, paras.len());
+                return Err(bad_range(e, label, why));
+            };
+            let part = rels
+                .by_type(if endnote { "endnotes" } else { "footnotes" })
+                .unwrap_or(if endnote {
+                    "word/endnotes.xml"
+                } else {
+                    "word/footnotes.xml"
+                })
+                .to_string();
+            Ok(Target {
+                edit: 0,
+                part,
+                loc: Locator::Note {
+                    endnote,
+                    id,
+                    k: e.para - 1,
+                },
+                info: (*info).clone(),
+                text_only: true,
+            })
+        }
+        In::Header | In::Footer => {
+            let footer = e.place == In::Footer;
+            let kind = e.kind.unwrap_or_default();
+            let s = e.section.unwrap_or(1);
+            let what = match (footer, kind) {
+                (false, HeaderKind::Default) => "页眉",
+                (false, HeaderKind::First) => "首页页眉",
+                (false, HeaderKind::Even) => "偶数页页眉",
+                (true, HeaderKind::Default) => "页脚",
+                (true, HeaderKind::First) => "首页页脚",
+                (true, HeaderKind::Even) => "偶数页页脚",
+            };
+            let label = format!("第 {s} 节{what}");
+            let Some(body) = main_tree.descendants().find(|n| is(n, "body")) else {
+                return Err(bad_range(e, label, "正文找不到".into()));
+            };
+            let mut sects: Vec<Node> = body
+                .children()
+                .filter(|c| is(c, "p"))
+                .filter_map(|p| child(p, "pPr").and_then(|pp| child(pp, "sectPr")))
+                .collect();
+            sects.extend(child(body, "sectPr"));
+            let refname = if footer {
+                "footerReference"
+            } else {
+                "headerReference"
+            };
+            let part_of = |sect: Node| -> Option<String> {
+                sect.children()
+                    .filter(|c| is(c, refname))
+                    .find(|r| {
+                        let k = match r.attribute((NS_W, "type")) {
+                            Some("first") => HeaderKind::First,
+                            Some("even") => HeaderKind::Even,
+                            _ => HeaderKind::Default,
+                        };
+                        k == kind
+                    })
+                    .and_then(|r| r.attribute((NS_R, "id")))
+                    .and_then(|id| rels.by_id(id))
+                    .map(str::to_string)
+            };
+            let Some(sect) = s.checked_sub(1).and_then(|i| sects.get(i)) else {
+                return Err(bad_range(
+                    e,
+                    label,
+                    format!("没有第 {s} 节：一共 {} 节", sects.len()),
+                ));
+            };
+            let Some(part) = part_of(*sect) else {
+                return Err(bad_range(
+                    e,
+                    label,
+                    format!("第 {s} 节没有自己的{what}（用的是前面一节的，或者没有）"),
+                ));
+            };
+            // 「读」把一个部件记在用它的第一节下面
+            let first = sects
+                .iter()
+                .position(|x| part_of(*x).as_deref() == Some(part.as_str()))
+                .map(|i| i + 1)
+                .unwrap_or(s);
+            let want = if footer {
+                Container::Footer {
+                    section: first,
+                    kind,
+                }
+            } else {
+                Container::Header {
+                    section: first,
+                    kind,
+                }
+            };
+            let paras: Vec<&Para> = reading
+                .headers
+                .iter()
+                .filter(|p| p.container == want)
+                .collect();
+            let Some(info) = paras.get(e.para.wrapping_sub(1)) else {
+                return Err(bad_range(
+                    e,
+                    label,
+                    format!(
+                        "第 {s} 节{what}没有第 {} 段：一共 {} 段",
+                        e.para,
+                        paras.len()
+                    ),
+                ));
+            };
+            Ok(Target {
+                edit: 0,
+                part,
+                loc: Locator::Part(e.para - 1),
+                info: (*info).clone(),
+                text_only: true,
+            })
+        }
+    }
+}
+
+// ---------- 新文字的写法 ----------
+
+/// 新文字里的一段：标题级别、列表，和每个字的格式
+#[derive(Clone, Debug, PartialEq)]
+struct NewPara {
+    heading: u8,
+    list: Option<ListKind>,
+    chars: Vec<(char, Flags)>,
+}
+
+fn is_numbered(s: &str) -> bool {
+    let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
+    digits > 0 && (s[digits..].starts_with(". ") || s[digits..].starts_with(") "))
+}
+
+/// 去掉格式标记以后的纯文字（`starts_with` 带标记也能对上）
+pub(crate) fn plain_of_marked(s: &str) -> String {
+    parse_para(s).chars.iter().map(|c| c.0).collect()
+}
+
+/// 一段新文字：`# ` 标题、`- ` / `1. ` 列表、`**粗**`、`*斜*`、`<u>下划线</u>`、`\*`（照 Pomelo）
+fn parse_para(s: &str) -> NewPara {
+    let (mut heading, mut list) = (0u8, None);
+    let mut rest = s;
+    if let Some(r) = s
+        .strip_prefix('\\')
+        .filter(|r| r.starts_with('#') || r.starts_with("- ") || is_numbered(r))
+    {
+        rest = r;
+    } else if s.starts_with('#') {
+        let n = s.chars().take_while(|c| *c == '#').count();
+        if (1..=9).contains(&n) && s[n..].starts_with(' ') {
+            heading = n as u8;
+            // 只去掉标记后的空格：标题开头的分页符、换行（读出来是「# \n标题」）要留着
+            rest = s[n..].trim_start_matches(' ');
+        }
+    } else if let Some(r) = s.strip_prefix("- ") {
+        list = Some(ListKind::Bullet);
+        rest = r;
+    } else if is_numbered(s) {
+        list = Some(ListKind::Number);
+        rest = s.split_once(' ').map_or("", |x| x.1);
+    }
+    let mut chars = Vec::new();
+    let mut f = Flags::default();
+    let cs: Vec<char> = rest.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        let at = |t: &str| cs[i..].iter().take(t.chars().count()).collect::<String>() == t;
+        if cs[i] == '\\' && cs.get(i + 1) == Some(&'*') {
+            chars.push(('*', f));
+            i += 2;
+        } else if at("**") {
+            f.b = !f.b;
+            i += 2;
+        } else if cs[i] == '*' {
+            f.i = !f.i;
+            i += 1;
+        } else if at("<u>") {
+            f.u = true;
+            i += 3;
+        } else if at("</u>") {
+            f.u = false;
+            i += 4;
+        } else {
+            chars.push((cs[i], f));
+            i += 1;
+        }
+    }
+    NewPara {
+        heading,
+        list,
+        chars,
+    }
+}
+
+/// 一段的新文字拆成几段（空行另起一段；原来的字里本来就有空行时不拆）。没有空行时原样一段：
+/// 段末本来的换行（`<w:br/>`）不去掉（Pomelo 会去掉，改段末带换行的段就碰到换行）
+fn parse_new(old_plain: &[char], new: &str, split: bool) -> Vec<NewPara> {
+    let has_blank = old_plain.windows(2).any(|w| w == ['\n', '\n']);
+    let pieces: Vec<&str> = if has_blank || !split || !new.contains("\n\n") {
+        vec![new]
+    } else {
+        new.split("\n\n")
+            .map(|p| p.trim_matches('\n'))
+            .filter(|p| !p.trim().is_empty())
+            .collect()
+    };
+    pieces.into_iter().map(parse_para).collect()
+}
+
+// ---------- 求差 ----------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Keep(usize),
+    Del(usize),
+    /// 插在旧的第几个字前面（等于长度是插在最后）
+    Ins(usize, char),
+}
+
+/// 按字求差：前后相同的部分去掉，中间按最长公共子序列（太大就整段换掉）。照 Pomelo。
+fn diff(old: &[char], new: &[char]) -> Vec<Op> {
+    let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suf = old[pre..]
+        .iter()
+        .rev()
+        .zip(new[pre..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (o, n) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
+    let mut ops: Vec<Op> = (0..pre).map(Op::Keep).collect();
+    if o.len() * n.len() > 4_000_000 {
+        ops.extend((0..o.len()).map(|i| Op::Del(pre + i)));
+        ops.extend(n.iter().map(|c| Op::Ins(pre + o.len(), *c)));
+    } else {
+        let w = n.len() + 1;
+        let mut t = vec![0u16; (o.len() + 1) * w];
+        for i in (0..o.len()).rev() {
+            for j in (0..n.len()).rev() {
+                t[i * w + j] = if o[i] == n[j] {
+                    t[(i + 1) * w + j + 1] + 1
+                } else {
+                    t[(i + 1) * w + j].max(t[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < o.len() || j < n.len() {
+            if i < o.len() && j < n.len() && o[i] == n[j] {
+                ops.push(Op::Keep(pre + i));
+                i += 1;
+                j += 1;
+            } else if j < n.len() && (i == o.len() || t[i * w + j + 1] >= t[(i + 1) * w + j]) {
+                ops.push(Op::Ins(pre + i, n[j]));
+                j += 1;
+            } else {
+                ops.push(Op::Del(pre + i));
+                i += 1;
+            }
+        }
+    }
+    ops.extend((old.len() - suf..old.len()).map(Op::Keep));
+    ops
+}
+
+/// 字差落到节点上的结果
+struct Retext {
+    /// 每个 `w:t` 节点新的字和格式
+    nodes: Vec<Vec<(char, Flags)>>,
+    /// 放不进已有 `w:t` 的字：在哪个字节位置新写 run（位置，字）
+    loose: Vec<(usize, Vec<(char, Flags)>)>,
+    /// 没改的几处（原因）
+    skipped: Vec<String>,
+    /// 改完以后这一段的纯文字
+    plain: String,
+}
+
+/// 字差映射到节点。改到制表符、换行、不能动的几处的那一处（连着的一串改动）不改，别的照改。
+fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
+    let old = &a.plain;
+    let plain: Vec<char> = new.iter().map(|x| x.0).collect();
+    let ops = diff(old, &plain);
+    let old_flags = a.char_flags();
+
+    // 一串连着的改动是一处；看每一处能不能改
+    let mut bad: Vec<Option<String>> = vec![None; ops.len()];
+    let mut skipped: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < ops.len() {
+        if matches!(ops[i], Op::Keep(_)) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < ops.len() && !matches!(ops[i], Op::Keep(_)) {
+            i += 1;
+        }
+        let mut why: Option<String> = None;
+        for op in &ops[start..i] {
+            let w = match *op {
+                Op::Del(k) => match (a.slots[k], a.guard[k]) {
+                    (_, Some(g)) => Some(guard_why(a, g)),
+                    (Slot::Fixed { .. }, None) => {
+                        Some("碰到了制表符或换行（它们不在字里，没法保留格式；原样留着，旁边的字照常改）".to_string())
+                    }
+                    _ => None,
+                },
+                Op::Ins(at, c) => {
+                    if c == '\t' || c == '\n' {
+                        Some("加了制表符或换行（没法保留格式；要分段就在 text 里空一行）".to_string())
+                    } else {
+                        match (
+                            at.checked_sub(1).and_then(|k| a.guard[k]),
+                            a.guard.get(at).copied().flatten(),
+                        ) {
+                            (Some(x), Some(y)) if x == y => Some(guard_why(a, x)),
+                            _ => None,
+                        }
+                    }
+                }
+                Op::Keep(_) => None,
+            };
+            if w.is_some() {
+                why = w;
+                break;
+            }
+        }
+        if let Some(w) = why {
+            if !skipped.contains(&w) {
+                skipped.push(w.clone());
+            }
+            for b in &mut bad[start..i] {
+                *b = Some(w.clone());
+            }
+        }
+    }
+
+    let nodes: Vec<Vec<char>> = a.nodes.iter().map(|n| n.text.chars().collect()).collect();
+    let mut kept: Vec<Vec<Option<Flags>>> = nodes.iter().map(|n| vec![None; n.len()]).collect();
+    let mut inserts: Vec<Vec<(usize, char, Flags)>> = vec![Vec::new(); nodes.len()];
+    let mut loose: Vec<(usize, Vec<(char, Flags)>)> = Vec::new();
+    let mut result = String::new();
+    let mut j = 0;
+    let text_at = |k: usize| match a.slots.get(k) {
+        Some(Slot::Text(n, off)) if a.guard[k].is_none() => Some((*n, *off)),
+        _ => None,
+    };
+    for (op, bad) in ops.iter().zip(&bad) {
+        match *op {
+            Op::Keep(k) => {
+                let f = if a.guard[k].is_some() {
+                    old_flags[k]
+                } else {
+                    new[j].1
+                };
+                if let Slot::Text(n, off) = a.slots[k] {
+                    kept[n][off] = Some(f);
+                }
+                result.push(old[k]);
+                j += 1;
+            }
+            Op::Del(k) => {
+                if bad.is_some() {
+                    // 这一处不改：留着原来的字和格式
+                    if let Slot::Text(n, off) = a.slots[k] {
+                        kept[n][off] = Some(old_flags[k]);
+                    }
+                    result.push(old[k]);
+                }
+            }
+            Op::Ins(at, c) => {
+                let f = new[j].1;
+                j += 1;
+                if bad.is_some() {
+                    continue;
+                }
+                result.push(c);
+                let prev = at.checked_sub(1).and_then(text_at).map(|(n, k)| (n, k + 1));
+                let next = text_at(at);
+                // 接在前一个字后面（它的格式）；正好在两个 run 交界、后一个的格式才是要的，就放在后一个前面
+                let spot = match (prev, next) {
+                    (Some(p), Some(nx))
+                        if p.1 == nodes[p.0].len()
+                            && nx.1 == 0
+                            && a.node_flags(p.0) != f
+                            && a.node_flags(nx.0) == f =>
+                    {
+                        Some(nx)
+                    }
+                    (Some(p), _) => Some(p),
+                    (None, Some(nx)) => Some(nx),
+                    (None, None) => None,
+                };
+                match spot {
+                    Some((n, k)) => inserts[n].push((k, c, f)),
+                    None => {
+                        // 前后都不是能改的字：在前一个元素（制表符、引文……）后面，或后一个前面，新写一个 run
+                        let pos = loose_spot(a, at);
+                        match loose.last_mut() {
+                            Some((p, list)) if *p == pos => list.push((c, f)),
+                            _ => loose.push((pos, vec![(c, f)])),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let nodes = nodes
+        .iter()
+        .enumerate()
+        .map(|(n, chars)| {
+            let mut out = Vec::new();
+            for (k, ch) in chars.iter().enumerate() {
+                out.extend(inserts[n].iter().filter(|x| x.0 == k).map(|x| (x.1, x.2)));
+                if let Some(f) = kept[n][k] {
+                    out.push((*ch, f));
+                }
+            }
+            out.extend(
+                inserts[n]
+                    .iter()
+                    .filter(|x| x.0 == chars.len())
+                    .map(|x| (x.1, x.2)),
+            );
+            out
+        })
+        .collect();
+    Retext {
+        nodes,
+        loose,
+        skipped,
+        plain: result,
+    }
+}
+
+fn guard_why(a: &Analyzed, g: usize) -> String {
+    let r = &a.regions[g];
+    let shown = outline::snippet(&r.shown, 30);
+    if shown.is_empty() {
+        format!("改到了{}（里面的字不能动）", r.kind)
+    } else {
+        format!("改到了{}「{shown}」（里面的字要原样留着）", r.kind)
+    }
+}
+
+/// 第 `at` 个字前面新写 run 的字节位置：前一个字所在的元素后面，没有就后一个字的元素前面，都没有就段落末尾
+fn loose_spot(a: &Analyzed, at: usize) -> usize {
+    let owner_end = |k: usize| match (a.guard[k], a.slots[k]) {
+        (Some(g), _) => a.regions[g].end,
+        (None, Slot::Fixed { run, at }) => a.runs.get(run).map_or(at.1, |r| r.range.1),
+        (None, Slot::Text(n, _)) => a
+            .runs
+            .get(a.nodes[n].run)
+            .map_or(a.nodes[n].tag.0, |r| r.range.1),
+    };
+    let owner_start = |k: usize| match (a.guard[k], a.slots[k]) {
+        (Some(g), _) => a.regions[g].start,
+        (None, Slot::Fixed { run, at }) => a.runs.get(run).map_or(at.0, |r| r.range.0),
+        (None, Slot::Text(n, _)) => a
+            .runs
+            .get(a.nodes[n].run)
+            .map_or(a.nodes[n].tag.0, |r| r.range.0),
+    };
+    if let Some(k) = at.checked_sub(1) {
+        owner_end(k)
+    } else if at < a.slots.len() {
+        owner_start(at)
+    } else {
+        para_end(a)
+    }
+}
+
+/// 没有字的段落里新写的字放在哪（照 Pomelo）：段落属性后面，没有就紧跟开始标签（自闭合的 `<w:p/>` 另说，见 `plan`）
+fn para_end(a: &Analyzed) -> usize {
+    a.ppr.map_or(a.open.1, |r| r.1)
+}
+
+// ---------- 文档的样式 ----------
+
+/// 文档自己的样式：标题 N 的样式 ID、「List Paragraph」
+struct DocStyles {
+    headings: Vec<(u8, String)>,
+    list_style: Option<String>,
+}
+
+impl DocStyles {
+    fn load(doc: &Document, rels: &Rels) -> Result<DocStyles> {
+        let mut out = DocStyles {
+            headings: Vec::new(),
+            list_style: None,
+        };
+        let part = rels.by_type("styles").unwrap_or("word/styles.xml");
+        let Ok(xml) = doc.package().get_str(part) else {
+            return Ok(out);
+        };
+        let tree = outline::parse(&xml).map_err(|e| e.in_part(part))?;
+        for st in tree.descendants().filter(|n| is(n, "style")) {
+            let (Some(id), Some(name)) = (
+                st.attribute((NS_W, "styleId")),
+                child(st, "name").and_then(wval),
+            ) else {
+                continue;
+            };
+            let name = name.to_lowercase();
+            if let Some(n) = name
+                .strip_prefix("heading ")
+                .and_then(|n| n.parse::<u8>().ok())
+            {
+                out.headings.push((n, id.to_string()));
+            } else if name == "list paragraph" {
+                out.list_style = Some(id.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    fn heading_id(&self, level: u8) -> Option<String> {
+        self.headings
+            .iter()
+            .find(|(n, _)| *n == level)
+            .map(|(_, id)| id.clone())
+    }
+}
+
+// ---------- 一段怎么改 ----------
+
+struct Ctx<'a, 'i> {
+    src: &'a str,
+    w: &'a str,
+    styles: &'a DocStyles,
+    reading: &'a Reading,
+    main_tree: &'a Tree<'i>,
+    main_src: &'a str,
+    text_only: bool,
+}
+
+/// 一段改完以后读回来应该是什么
+#[derive(Clone, Debug, Default)]
+struct Outcome {
+    deleted: bool,
+    /// 这一段的纯文字、标题级别、列表
+    plain: String,
+    heading: Option<u8>,
+    list: Option<Option<ListKind>>,
+    /// 后面加的几段：（纯文字、标题级别、列表）
+    added: Vec<(String, u8, Option<ListKind>)>,
+}
+
+struct Planned {
+    patches: Vec<Patch>,
+    skipped: Vec<String>,
+    outcome: Outcome,
+}
+
+/// 一段的段落属性照 `para` 改（标题级别、列表），用文档自己的样式；`numpr` 是要照着的列表编号。
+/// `keep_sect`：留着分节符（这一段自己）；后面新加的段不带
+fn para_props(
+    ctx: &Ctx,
+    a: &Analyzed,
+    was: (u8, Option<ListKind>),
+    para: &NewPara,
+    numpr: &dyn Fn(ListKind) -> Option<String>,
+    keep_sect: bool,
+) -> std::result::Result<String, String> {
+    let w = ctx.w;
+    let mut kids: Vec<(String, String)> = a
+        .ppr_kids
+        .iter()
+        .filter(|(n, _)| keep_sect || n != "sectPr")
+        .cloned()
+        .collect();
+    let set = |kids: &mut Vec<(String, String)>, name: &str, xml: Option<String>| {
+        kids.retain(|(n, _)| n != name);
+        if let Some(x) = xml {
+            kids.push((name.to_string(), x));
+        }
+    };
+    let style_xml = |id: &str| format!(r#"<{w}:pStyle {w}:val="{}"/>"#, esc(id));
+    if para.heading != was.0 {
+        if para.heading > 0 {
+            let id = ctx.styles.heading_id(para.heading).or_else(|| {
+                (ctx.styles.headings.is_empty()
+                    && a.pstyle
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().starts_with("heading")))
+                .then(|| format!("Heading{}", para.heading))
+            });
+            let id =
+                id.ok_or_else(|| format!("文档里没有「标题 {}」样式，没法改成标题", para.heading))?;
+            set(&mut kids, "pStyle", Some(style_xml(&id)));
+        } else {
+            set(&mut kids, "pStyle", None);
+        }
+    }
+    if para.list != was.1 {
+        match para.list {
+            Some(kind) => {
+                let n = numpr(kind).ok_or_else(|| {
+                    format!(
+                        "文档里没有{}可以照着，没法改成列表",
+                        if kind == ListKind::Bullet {
+                            "项目符号列表"
+                        } else {
+                            "编号列表"
+                        }
+                    )
+                })?;
+                set(&mut kids, "numPr", Some(n));
+                if para.heading == 0
+                    && !kids.iter().any(|(n, _)| n == "pStyle")
+                    && let Some(ls) = &ctx.styles.list_style
+                {
+                    set(&mut kids, "pStyle", Some(style_xml(ls)));
+                }
+            }
+            None => {
+                set(&mut kids, "numPr", None);
+                if ctx.styles.list_style.is_some()
+                    && a.pstyle.as_deref() == ctx.styles.list_style.as_deref()
+                    && para.heading == 0
+                {
+                    set(&mut kids, "pStyle", None);
+                }
+            }
+        }
+    }
+    Ok(props(w, "pPr", kids, PPR_ORDER))
+}
+
+/// 一段改成 `new`：要做的替换，和改完以后应该读出什么。整段不行交 `Err(原因)`。
+fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Planned, String> {
+    let w = ctx.w;
+    let src = ctx.src;
+    let a = Analyzed::of(src, p);
+    let label = &info.label;
+    if a.broken {
+        return Err(format!("{label}在一个跨段的域里，不能改"));
+    }
+    let plain_old: String = a.plain.iter().collect();
+    if plain_old != info.plain {
+        // 和「读」认出的字不一样（不该发生）：不动它
+        return Err(format!("{label}的结构认不出，没改"));
+    }
+    let mut out = Planned {
+        patches: Vec::new(),
+        skipped: Vec::new(),
+        outcome: Outcome::default(),
+    };
+    let mut seq = 0;
+    let mut push = |patches: &mut Vec<Patch>, range: (usize, usize), text: String| {
+        seq += 1;
+        patches.push(Patch { range, text, seq });
+    };
+
+    // 删段（正文）
+    if new.trim().is_empty() && !ctx.text_only {
+        if let Some(why) = info.keep {
+            return Err(format!("{label}有{why}，不能整段删"));
+        }
+        if let Some(r) = a.regions.first() {
+            return Err(format!("{label}里有{}，不能整段删", r.kind));
+        }
+        push(&mut out.patches, a.range, String::new());
+        out.outcome.deleted = true;
+        return Ok(out);
+    }
+
+    if ctx.text_only && new.trim_matches('\n').contains("\n\n") {
+        return Err(format!(
+            "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
+        ));
+    }
+    let paras = parse_new(&a.plain, new, !ctx.text_only);
+    let paras = if paras.is_empty() {
+        vec![NewPara {
+            heading: info.heading,
+            list: info.list,
+            chars: Vec::new(),
+        }]
+    } else {
+        paras
+    };
+    let mut first = paras[0].clone();
+    // 带编号的标题：只写了 `# ` 时列表照旧
+    if first.heading > 0 && first.heading == info.heading && first.list.is_none() {
+        first.list = info.list;
+    }
+    if ctx.text_only {
+        if (first.heading, first.list) != (info.heading, info.list) {
+            return Err(format!(
+                "{label}只能改字和加粗、斜体、下划线（表格格子、脚注、页眉页脚里不改标题、列表）"
+            ));
+        }
+        if paras.len() > 1 {
+            return Err(format!(
+                "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
+            ));
+        }
+    }
+
+    // 这一段自己的字
+    let rt = retext(&a, &first.chars);
+    out.skipped = rt.skipped.clone();
+    let which = label.as_str();
+    for (node, chars) in a.nodes.iter().zip(&rt.nodes) {
+        let run = a.runs.get(node.run);
+        let run_flags = run.map_or(Flags::default(), |r| r.flags);
+        if chars.iter().all(|c| c.1 == run_flags) {
+            let text: String = chars.iter().map(|c| c.0).collect();
+            if text == node.text {
+                continue;
+            }
+            let tag = &src[node.tag.0..node.tag.1];
+            if !tag.contains("xml:space")
+                && (text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace))
+            {
+                push(
+                    &mut out.patches,
+                    node.tag,
+                    tag.replacen(
+                        &format!("<{w}:t"),
+                        &format!(r#"<{w}:t xml:space="preserve""#),
+                        1,
+                    ),
+                );
+            }
+            push(&mut out.patches, node.content, esc(&text));
+        } else {
+            let Some(run) = run.filter(|r| r.simple) else {
+                return Err(format!(
+                    "{which}有一处格式改不了（那里不只有文字），只能改文字"
+                ));
+            };
+            push(
+                &mut out.patches,
+                run.range,
+                runs_for(w, &run.rpr, run.flags, chars),
+            );
+        }
+    }
+    // 自闭合的 <w:p/>：要加段落属性或字时整个换掉
+    let tag = &src[a.open.0..a.open.1];
+    let self_closing = a.open.1 == a.range.1 && tag.ends_with("/>");
+    let mut whole = (String::new(), String::new());
+    // 放不进已有 run 的字：新写 run，格式照最近的一个能改的 run（不照引文这类的），没有就照段落标记
+    let free: Vec<&Run> = a
+        .nodes
+        .iter()
+        .filter_map(|n| a.runs.get(n.run))
+        .filter(|r| {
+            !a.regions
+                .iter()
+                .any(|g| r.range.0 >= g.start && r.range.1 <= g.end)
+        })
+        .collect();
+    for (pos, chars) in &rt.loose {
+        let base = free
+            .iter()
+            .rev()
+            .find(|r| r.range.1 <= *pos)
+            .or_else(|| free.iter().find(|r| r.range.0 >= *pos));
+        let (rpr, was) = match base {
+            Some(r) => (r.rpr.clone(), r.flags),
+            None => (a.mark.clone(), a.mark_flags),
+        };
+        let runs = runs_for(w, &rpr, was, chars);
+        if self_closing {
+            whole.1.push_str(&runs);
+        } else {
+            push(&mut out.patches, (*pos, *pos), runs);
+        }
+    }
+    out.outcome.plain = rt.plain.clone();
+
+    // 标题级别、列表
+    let numpr = |kind: ListKind| -> Option<String> { near_numpr(ctx, info, kind, &a) };
+    let was = (info.heading, info.list);
+    if (first.heading, first.list) != was {
+        let ppr = para_props(ctx, &a, was, &first, &numpr, true)?;
+        match a.ppr {
+            _ if self_closing => whole.0 = ppr,
+            Some(r) => push(&mut out.patches, r, ppr),
+            None => push(&mut out.patches, (a.open.1, a.open.1), ppr),
+        }
+        out.outcome.heading = Some(first.heading);
+        out.outcome.list = Some(first.list);
+    }
+    if self_closing && !(whole.0.is_empty() && whole.1.is_empty()) {
+        push(
+            &mut out.patches,
+            a.range,
+            format!(
+                "{}>{}{}</{w}:p>",
+                tag[..tag.len() - 2].trim_end(),
+                whole.0,
+                whole.1
+            ),
+        );
+    }
+    // 后面加的段：照抄段落属性（不带分节符），字的格式照第一个 run
+    if paras.len() > 1 {
+        let base = a.nodes.first().and_then(|n| a.runs.get(n.run));
+        let (rpr, flags) =
+            base.map_or((Vec::new(), Flags::default()), |r| (r.rpr.clone(), r.flags));
+        let mut added = String::new();
+        for para in &paras[1..] {
+            let ppr = para_props(ctx, &a, was, para, &numpr, false)?;
+            added.push_str(&format!(
+                "<{w}:p>{ppr}{}</{w}:p>",
+                runs_for(w, &rpr, flags, &para.chars)
+            ));
+            let heading = if para.heading != was.0 {
+                para.heading
+            } else {
+                info.heading
+            };
+            let list = if para.list != was.1 {
+                para.list
+            } else {
+                info.list
+            };
+            out.outcome
+                .added
+                .push((para.chars.iter().map(|c| c.0).collect(), heading, list));
+        }
+        push(&mut out.patches, (a.range.1, a.range.1), added);
+    }
+    Ok(out)
+}
+
+/// 改成列表时照着的编号：往前找同一种列表的段，再往后找，再看自己（照 Pomelo，只看正文里不在表格里的段）
+fn near_numpr(ctx: &Ctx, info: &Para, kind: ListKind, a: &Analyzed) -> Option<String> {
+    let body = ctx.main_tree.descendants().find(|n| is(n, "body"))?;
+    let ps: Vec<Node> = body.descendants().filter(|n| is(n, "p")).collect();
+    let me = info.para;
+    let numpr_of = |i: usize| -> Option<String> {
+        let p = ps.get(i)?;
+        let n = child(*p, "pPr").and_then(|pp| child(pp, "numPr"))?;
+        Some(ctx.main_src[n.range()].to_string())
+    };
+    let ok = |q: &Para| matches!(q.container, Container::Body) && !q.copy && q.list == Some(kind);
+    if info.container == Container::Body && me > 0 {
+        let before = ctx.reading.paras[..me - 1].iter().rev();
+        let after = ctx.reading.paras[me..].iter();
+        if let Some(q) = before.chain(after).find(|q| ok(q))
+            && let Some(n) = numpr_of(q.para - 1)
+        {
+            return Some(n);
+        }
+    }
+    (info.list == Some(kind))
+        .then(|| {
+            a.ppr_kids
+                .iter()
+                .find(|(n, _)| n == "numPr")
+                .map(|(_, x)| x.clone())
+        })
+        .flatten()
+}
+
+// ---------- 核对 ----------
+
+struct Expect {
+    part: String,
+    old: String,
+    /// 只做了删段的原文（和新的比域代码、书签这些）
+    old_without_deleted: String,
+    outcomes: HashMap<Locator, Outcome>,
+    list: Vec<Target>,
+}
+
+/// 写出的文件读回来：改了的段是要的字，别的段一字不差，别的部件逐字节一样；改了的部件里域代码、修订、公式、
+/// 书签、超链接、图这些一个不少
+fn check(
+    doc: &Document,
+    bytes: &[u8],
+    before: &Reading,
+    expect: &[Expect],
+    new_parts: &[(String, String)],
+) -> std::result::Result<(), String> {
+    let after_doc = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let after = crate::patch::read_all(&after_doc).map_err(|e| format!("新文件读不了：{e}"))?;
+    // 别的部件逐字节一样
+    let old_pkg = doc.package();
+    let new_pkg = after_doc.package();
+    for e in &old_pkg.entries {
+        let changed = new_parts.iter().any(|(n, _)| *n == e.name);
+        match new_pkg.get(&e.name) {
+            None => return Err(format!("部件 {} 不见了", e.name)),
+            Some(b) if !changed && b != e.data.as_slice() => {
+                return Err(format!("部件 {} 不该变", e.name));
+            }
+            _ => {}
+        }
+    }
+    if new_pkg.entries.len() != old_pkg.entries.len() {
+        return Err("部件多了".into());
+    }
+
+    // 逐段：一组段（正文、某条脚注、某个页眉页脚）改之前的每一段 → 改之后应该读出的
+    let group = |r: &Reading, key: &GroupKey| -> Vec<Para> {
+        match key {
+            GroupKey::Body => r.paras.clone(),
+            GroupKey::Note(c) => r
+                .notes
+                .iter()
+                .filter(|p| p.container == *c)
+                .cloned()
+                .collect(),
+            GroupKey::Header(c) => r
+                .headers
+                .iter()
+                .filter(|p| p.container == *c)
+                .cloned()
+                .collect(),
+        }
+    };
+    for ex in expect {
+        let mut keys: Vec<GroupKey> = Vec::new();
+        for t in &ex.list {
+            let k = match &t.loc {
+                Locator::Body(_) => GroupKey::Body,
+                Locator::Note { .. } => GroupKey::Note(t.info.container.clone()),
+                Locator::Part(_) => GroupKey::Header(t.info.container.clone()),
+            };
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        for key in keys {
+            let old = group(before, &key);
+            let new = group(&after, &key);
+            let mut want: Vec<(String, Option<u8>, Option<Option<ListKind>>)> = Vec::new();
+            for (i, p) in old.iter().enumerate() {
+                let loc = ex
+                    .list
+                    .iter()
+                    .find(|t| match (&t.loc, &key) {
+                        (Locator::Body(k), GroupKey::Body) => *k == i,
+                        (Locator::Note { k, .. }, GroupKey::Note(c)) => {
+                            *k == i && t.info.container == *c
+                        }
+                        (Locator::Part(k), GroupKey::Header(c)) => {
+                            *k == i && t.info.container == *c
+                        }
+                        _ => false,
+                    })
+                    .map(|t| &t.loc);
+                match loc.and_then(|l| ex.outcomes.get(l)) {
+                    Some(o) if o.deleted => {}
+                    Some(o) => {
+                        want.push((o.plain.clone(), o.heading, o.list));
+                        for (t, h, l) in &o.added {
+                            want.push((t.clone(), Some(*h), Some(*l)));
+                        }
+                    }
+                    None => want.push((p.plain.clone(), Some(p.heading), Some(p.list))),
+                }
+            }
+            if want.len() != new.len() {
+                return Err(format!(
+                    "{}：应该 {} 段，读回来 {} 段",
+                    ex.part,
+                    want.len(),
+                    new.len()
+                ));
+            }
+            for (k, ((text, heading, list), got)) in want.iter().zip(&new).enumerate() {
+                if *text != got.plain {
+                    return Err(format!(
+                        "{} 第 {} 段：应该是「{}」，读回来是「{}」",
+                        ex.part,
+                        k + 1,
+                        outline::snippet(text, 40),
+                        outline::snippet(&got.plain, 40)
+                    ));
+                }
+                if heading.is_some_and(|h| h != got.heading) {
+                    return Err(format!("{} 第 {} 段：标题级别不对", ex.part, k + 1));
+                }
+                if list.is_some_and(|l| l != got.list) {
+                    return Err(format!("{} 第 {} 段：列表不对", ex.part, k + 1));
+                }
+            }
+        }
+        // 域代码、修订、公式、书签、超链接、图……（只做了删段的原文 vs 新的）
+        let new_src = new_parts
+            .iter()
+            .find(|(n, _)| *n == ex.part)
+            .map(|(_, s)| s.as_str())
+            .unwrap_or(&ex.old);
+        let a = verify::story_of(&ex.old_without_deleted).map_err(|e| e.to_string())?;
+        let b = verify::story_of(new_src).map_err(|e| e.to_string())?;
+        if a.field_codes != b.field_codes {
+            return Err(format!("{}：域代码变了", ex.part));
+        }
+        if a.deleted != b.deleted || a.math != b.math {
+            return Err(format!("{}：修订或公式变了", ex.part));
+        }
+        for (k, v) in &a.ids {
+            if k != "列表" && b.ids.get(k) != Some(v) {
+                return Err(format!("{}：{k}变了", ex.part));
+            }
+        }
+        let skip = ["段落", "列表编号"];
+        for (k, v) in a.counts.iter().filter(|(k, _)| !skip.contains(&k.as_str())) {
+            if b.counts.get(k) != Some(v) {
+                return Err(format!("{}：{k}的个数变了", ex.part));
+            }
+        }
+        for k in b.counts.keys() {
+            if !skip.contains(&k.as_str()) && !a.counts.contains_key(k) {
+                return Err(format!("{}：多了{k}", ex.part));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum GroupKey {
+    Body,
+    Note(Container),
+    Header(Container),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_keeps_common_parts() {
+        let a: Vec<char> = "我对贵公司的产品经理岗位很感兴趣".chars().collect();
+        let b: Vec<char> = "我对贵公司的高级产品负责人岗位非常感兴趣".chars().collect();
+        let ops = diff(&a, &b);
+        let kept: String = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Keep(i) => Some(a[*i]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, "我对贵公司的产品岗位感兴趣");
+    }
+
+    #[test]
+    fn new_text_marks() {
+        let p = parse_para("## 标题 **粗**\\*");
+        assert_eq!(p.heading, 2);
+        assert_eq!(p.chars.iter().map(|c| c.0).collect::<String>(), "标题 粗*");
+        assert!(p.chars[3].1.b && !p.chars[4].1.b);
+        assert_eq!(parse_para("\\# 不是标题").heading, 0);
+        // 标题开头的分页符留着（v0.4 Phase 7，公开模板里找到的）
+        let p = parse_para("# \nAbstract");
+        assert_eq!(p.heading, 1);
+        assert_eq!(p.chars.first().map(|c| c.0), Some('\n'));
+        assert_eq!(parse_para("1. 一").list, Some(ListKind::Number));
+        assert_eq!(parse_new(&[], "a\n\n\n\nb", true).len(), 2);
+        assert_eq!(parse_new(&['x', '\n', '\n'], "a\n\nb", true).len(), 1);
+    }
+}

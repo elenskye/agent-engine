@@ -1,0 +1,331 @@
+{
+  "byline": "2026 年 11 月 30 日 · 第 2 次调查 · 合成数据",
+  "lead": [
+    {
+      "para": [
+        {
+          "text": "16–24 岁青年的调查失业率 2024 年是 "
+        },
+        {
+          "ref": {
+            "target": "F1",
+            "text": "12.3%"
+          }
+        },
+        {
+          "text": "，比 2023 年的 "
+        },
+        {
+          "ref": {
+            "target": "F2",
+            "text": "13.4%"
+          }
+        },
+        {
+          "text": " 低 "
+        },
+        {
+          "ref": {
+            "target": "C1",
+            "text": "1.1 个百分点"
+          }
+        },
+        {
+          "text": "。"
+        },
+        {
+          "strong": "样本市更低"
+        },
+        {
+          "text": "。"
+        }
+      ]
+    },
+    {
+      "numbered": [
+        [
+          {
+            "text": "就业人数增加 "
+          },
+          {
+            "ref": {
+              "target": "F3",
+              "text": "2.1 万"
+            }
+          },
+          {
+            "text": "。"
+          }
+        ],
+        [
+          {
+            "text": "灵活就业占比 "
+          },
+          {
+            "flag": {
+              "text": "31%",
+              "why": "两处来源不一致"
+            }
+          },
+          {
+            "tag": "待核实"
+          }
+        ],
+        [
+          {
+            "text": "最低工资上调到 "
+          },
+          {
+            "ref": {
+              "target": "F4",
+              "text": "2,450 元"
+            }
+          },
+          {
+            "text": "（"
+          },
+          {
+            "link": {
+              "text": "通知",
+              "url": "https://gov.example.invalid/notice?id=7&lang=zh"
+            }
+          },
+          {
+            "text": "）。"
+          }
+        ]
+      ]
+    },
+    {
+      "sub": "没有查到的"
+    },
+    {
+      "bullets": [
+        [
+          {
+            "text": "分行业的青年失业率"
+          }
+        ],
+        [
+          {
+            "text": "2024 年第四季度的数"
+          }
+        ]
+      ]
+    }
+  ],
+  "lead_heading": "短答",
+  "rest_heading": "全过程",
+  "sections": [
+    {
+      "blocks": [
+        {
+          "para": [
+            {
+              "text": "总的来看就业在好转，但"
+            },
+            {
+              "strong": "灵活就业"
+            },
+            {
+              "text": "的口径不一样，"
+            },
+            {
+              "tag": "可信度：中"
+            },
+            {
+              "text": "。"
+            }
+          ]
+        },
+        {
+          "quote": "“青年就业形势总体稳定。”\n——示例市统计公报"
+        }
+      ],
+      "title": "结论"
+    },
+    {
+      "blocks": [
+        {
+          "table": {
+            "head": [
+              "编号",
+              "来源",
+              "摘录"
+            ],
+            "rows": [
+              {
+                "anchor": "F1",
+                "cells": [
+                  [
+                    {
+                      "text": "F1"
+                    }
+                  ],
+                  [
+                    {
+                      "link": {
+                        "text": "2024 年公报",
+                        "url": "https://stats.example.invalid/2024"
+                      }
+                    }
+                  ],
+                  [
+                    {
+                      "text": "16–24 岁\t12.3%"
+                    }
+                  ]
+                ]
+              },
+              {
+                "anchor": "F2",
+                "cells": [
+                  [
+                    {
+                      "text": "F2"
+                    }
+                  ],
+                  [
+                    {
+                      "link": {
+                        "text": "2023 年公报",
+                        "url": "https://stats.example.invalid/2023"
+                      }
+                    }
+                  ],
+                  [
+                    {
+                      "text": "16–24 岁 13.4%"
+                    }
+                  ]
+                ]
+              },
+              {
+                "anchor": "F3",
+                "cells": [
+                  [
+                    {
+                      "text": "F3"
+                    }
+                  ],
+                  [
+                    {
+                      "text": "统计年鉴（扫描件）"
+                    }
+                  ],
+                  [
+                    {
+                      "text": "新增就业 2.1 万人"
+                    }
+                  ]
+                ]
+              },
+              {
+                "anchor": "F4",
+                "cells": [
+                  [
+                    {
+                      "text": "F4"
+                    }
+                  ],
+                  [
+                    {
+                      "link": {
+                        "text": "通知",
+                        "url": "https://gov.example.invalid/notice?id=7&lang=zh"
+                      }
+                    }
+                  ],
+                  [
+                    {
+                      "text": "最低工资 2,450 元"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "title": "事实表"
+    },
+    {
+      "blocks": [
+        {
+          "table": {
+            "head": [
+              "编号",
+              "算式",
+              "结果"
+            ],
+            "rows": [
+              {
+                "anchor": "C1",
+                "cells": [
+                  [
+                    {
+                      "text": "C1"
+                    }
+                  ],
+                  [
+                    {
+                      "text": "13.4 − 12.3"
+                    }
+                  ],
+                  [
+                    {
+                      "strong": "1.1"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "para": [
+            {
+              "text": "差值见 "
+            },
+            {
+              "ref": {
+                "target": "C1",
+                "text": "C1"
+              }
+            },
+            {
+              "text": "。"
+            }
+          ]
+        }
+      ],
+      "title": "计算"
+    },
+    {
+      "blocks": [
+        {
+          "bullets": [
+            [
+              {
+                "link": {
+                  "text": "示例市统计局",
+                  "url": "https://stats.example.invalid/"
+                }
+              }
+            ],
+            [
+              {
+                "link": {
+                  "text": "示例市人社局",
+                  "url": "https://hr.example.invalid/"
+                }
+              }
+            ]
+          ]
+        }
+      ],
+      "title": "来源"
+    }
+  ],
+  "title": "2022–2024 年示例市青年就业"
+}

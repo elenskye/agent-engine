@@ -1,0 +1,791 @@
+//! `web_fetch`：网址（或 `urls` 几个网址）→ 正文。默认本机抓（免费），要开 JavaScript 的页在本机渲染（v0.5）；
+//! `via: tavily` 改用 Tavily 取页（计费）；`via: auto` 先本机（含渲染），取不到正文、被网站挡了（含挡程序的验证页）、
+//! 连不上时，App 给了 Tavily 密钥就改用 Tavily，还不行再交 App 的后备（`Web::fallback`，v0.5）。
+//! PDF、图片这类原件作附件交回。
+
+use super::extract::{
+    Shape, article_json, article_of, fetched_article, follow_pages, mode_of, page_lines, render_as,
+    render_line, stopped_json, wanted,
+};
+use super::{
+    DATA_NOTE, Web, cache_line, fetch_opts, seen_check, tavily_check, tavily_key, tool_error, usage,
+};
+use crate::tavily::{self, Client, Depth};
+use crate::{Article, Error, Fallback, FetchOptions, Mode, check_url, fetch, sniff};
+use engine_core::Cancel;
+use engine_core::call::{Attachment, AttachmentContent, Ctx, Files, Output, Quote, ToolError};
+use serde_json::{Value, json};
+
+/// 一次最多读几个网址（`urls`）。
+const MAX_URLS: usize = 10;
+/// 几个网址分 `max_chars` 时，每页至少给这么多字（页多、`max_chars` 小时总数会略超）。
+const MIN_SECTION: usize = 300;
+
+/// 报价：本机抓不花钱；`tavily`、`auto` 按取这几页的最坏情况报（每 5 个网址 basic 1 点、advanced 2 点）。
+pub(super) fn quote(_: &Web, args: &Value, _: &dyn Files, _: &Cancel) -> Result<f64, ToolError> {
+    let n = args["urls"]
+        .as_array()
+        .map_or(1, |u| u.len().clamp(1, MAX_URLS));
+    Ok(match args["via"].as_str() {
+        Some("tavily") | Some("auto") => tavily::quote::extract(n, depth(args)),
+        _ => 0.0,
+    })
+}
+
+fn depth(args: &Value) -> Depth {
+    Depth::parse(args["depth"].as_str().unwrap_or("basic"))
+}
+
+pub(super) fn web_fetch(
+    web: &Web,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    quote: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    match targets(args)? {
+        Targets::One(raw) => one(web, raw, args, ctx, quote),
+        Targets::Many(list) => many(web, list, args, ctx, quote),
+    }
+}
+
+enum Targets<'a> {
+    One(&'a str),
+    Many(Vec<String>),
+}
+
+/// `url` 和 `urls` 二选一；`urls` 去掉重复的，最多 10 个，不能和 `offset` 一起用。
+fn targets(args: &Value) -> Result<Targets<'_>, ToolError> {
+    let url = args["url"].as_str().filter(|u| !u.trim().is_empty());
+    let urls = args["urls"].as_array().filter(|u| !u.is_empty());
+    match (url, urls) {
+        (Some(u), None) => Ok(Targets::One(u)),
+        (Some(_), Some(_)) => Err(bad_args(
+            "url 和 urls 只能给一个。",
+            "读一个网址给 url；一次读几个给 urls。",
+        )),
+        (None, Some(list)) => {
+            if args["offset"].as_u64().is_some_and(|o| o > 0) {
+                return Err(bad_args(
+                    "urls 不能和 offset 一起用。",
+                    "要接着读某一页，就照那一节末尾写的，用 url 和 offset 单独取。",
+                ));
+            }
+            let mut seen = Vec::new();
+            for u in list {
+                let Some(u) = u.as_str().map(str::trim).filter(|u| !u.is_empty()) else {
+                    return Err(bad_args(
+                        "urls 里每一项都要是网址。",
+                        "给完整的 http(s) 网址，去掉空的。",
+                    ));
+                };
+                if !seen.iter().any(|s: &String| s == u) {
+                    seen.push(u.to_string());
+                }
+            }
+            if seen.len() > MAX_URLS {
+                return Err(bad_args(
+                    "urls 最多 10 个。",
+                    "分几次读，每次最多 10 个网址。",
+                ));
+            }
+            Ok(Targets::Many(seen))
+        }
+        (None, None) => Err(bad_args(
+            "要给 url 或 urls。",
+            "给要读的网址（完整的 http(s) 网址）。",
+        )),
+    }
+}
+
+fn bad_args(message: &str, hint: &str) -> ToolError {
+    ToolError::new("bad_args", message, hint, false)
+}
+
+/// 读一个网址。
+fn one(
+    web: &Web,
+    raw: &str,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    quote: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let url = check_url(raw).map_err(tool_error)?.to_string();
+    seen_check(web, &url)?;
+    let mode = mode_of(args);
+    let shape = Shape::of(args)?;
+    let via = args["via"].as_str().unwrap_or("local");
+    if via == "tavily" {
+        tavily_check(web, &url, ctx)?;
+        return tavily_one(web, &url, args, ctx, quote, None, &shape);
+    }
+    let miss = match local(web, &fetch_opts(web, args), &url, mode, args, ctx) {
+        Ok(got) => return got.output(web.app_article, mode, &shape, args),
+        Err(miss) if via == "auto" && miss.fallback => miss,
+        Err(miss) => return Err(miss.error),
+    };
+    // via: auto 本机没成：Tavily（App 给了密钥），再 App 的后备
+    let mut why = miss.why.clone();
+    let mut used = None;
+    if ctx.keys.get("tavily").is_some() {
+        match tavily_one(web, &url, args, ctx, quote, Some(miss.why.clone()), &shape) {
+            Ok(out) => return Ok(out),
+            Err(e) if e.kind == "cancelled" || web.fallback.is_none() => return Err(e),
+            Err(e) => {
+                why = format!("{why}；Tavily 也没取到：{}", e.message);
+                used = e.usage.map(|u| *u);
+            }
+        }
+    }
+    let Some(fallback) = &web.fallback else {
+        return Err(miss.error);
+    };
+    let got = by_app(fallback.as_ref(), &url, &why, mode, ctx).map_err(|e| {
+        let e = if e.kind == "cancelled" {
+            e
+        } else {
+            with_fallback(miss.error.clone(), &e.message)
+        };
+        e.with_usage(used.clone())
+    })?;
+    let mut out = got
+        .output(web.app_article, mode, &shape, args)
+        .map_err(|e| e.with_usage(used.clone()))?;
+    out.usage = used;
+    Ok(out)
+}
+
+/// 后备也没成：本机抓的错，说明后面接上后备为什么没成。
+fn with_fallback(local: ToolError, fallback_why: &str) -> ToolError {
+    ToolError::new(
+        local.kind,
+        format!("{}{fallback_why}", local.message),
+        local.hint,
+        local.retry,
+    )
+}
+
+/// 交给 App 的后备取一页（`via: auto` 最后一步）：交回的照同一条路取正文；`from` 是前面为什么没成。
+fn by_app(
+    fallback: &dyn Fallback,
+    url: &str,
+    from: &str,
+    mode: Mode,
+    ctx: &Ctx<'_>,
+) -> Result<Got, ToolError> {
+    let name = fallback.name().to_string();
+    let fallen = fallback.fetch(url, ctx.cancel).map_err(|e| match e {
+        Error::Cancelled => ToolError::of("cancelled"),
+        Error::FallbackFailed { .. } => tool_error(e),
+        other => tool_error(Error::FallbackFailed {
+            name: name.clone(),
+            why: other.to_string(),
+        }),
+    })?;
+    ctx.cancel.check()?;
+    let page_url = if fallen.url.trim().is_empty() {
+        url.to_string()
+    } else {
+        fallen.url.clone()
+    };
+    let article = article_of(
+        &fallen.body,
+        fallen.content_type.as_deref(),
+        &page_url,
+        mode,
+    )
+    .map_err(|e| {
+        tool_error(Error::FallbackFailed {
+            name: name.clone(),
+            why: e.message,
+        })
+    })?;
+    let head = vec![
+        format!("网址：{page_url}"),
+        format!("来自：App 的后备（{name}；本机没有直接抓到）"),
+        format!("本机抓没成：{from}"),
+    ];
+    let more = json!({"via": "app", "fallback": name, "fallback_from": from});
+    Ok(Got::Page {
+        article: Box::new(article),
+        url: page_url,
+        head,
+        more,
+        original: (fallen.body, fallen.content_type),
+    })
+}
+
+/// 读到的一页：正文（还没分段交回），或不是网页的原件（已经写好的结果）。
+enum Got {
+    Page {
+        article: Box<Article>,
+        /// 最后的网址。
+        url: String,
+        /// 标题下面的几行（跳转、缓存、合了几页、来自 Tavily……）。
+        head: Vec<String>,
+        /// `data` 里另加的字段（`via`、`status`……）。
+        more: Value,
+        /// 原件和类型（`Web::app_article` 时作附件交回）。
+        original: (Vec<u8>, Option<String>),
+    },
+    File(Output),
+}
+
+impl Got {
+    /// 写成工具的结果；`app`：App 要整篇正文和原件（`Web::app_article`）。
+    fn output(
+        self,
+        app: bool,
+        mode: Mode,
+        shape: &Shape<'_>,
+        args: &Value,
+    ) -> Result<Output, ToolError> {
+        match self {
+            Got::File(out) => Ok(out),
+            Got::Page {
+                article,
+                url,
+                head,
+                more,
+                original,
+            } => {
+                let mut out = render_as(&article, Some(&url), head, mode, shape, args, more)?;
+                if app {
+                    out.data["article"] = article_json(&article);
+                    let (bytes, content_type) = original;
+                    let mime = content_type.unwrap_or_else(|| "text/html".into());
+                    let kind = if mime.contains("markdown") {
+                        "markdown"
+                    } else {
+                        "html"
+                    };
+                    out.attachments.push(Attachment {
+                        filename: file_name(&url, kind),
+                        mime_type: mime,
+                        content: AttachmentContent::Bytes(bytes),
+                    });
+                }
+                Ok(out)
+            }
+        }
+    }
+}
+
+/// 本机抓没成：错误、能不能改用 Tavily、给人看的原因。
+struct Miss {
+    error: ToolError,
+    fallback: bool,
+    why: String,
+}
+
+impl Miss {
+    /// 能改用 Tavily 的：取不到正文、被网站挡了（401、403、429）、连不上、超时、robots.txt 暂时取不到。
+    /// 内网、网址不对、跳到别的网站、名单、robots.txt 不让的不换（不换办法绕过）。
+    fn of(e: Error) -> Self {
+        let fallback = matches!(
+            e,
+            Error::Network
+                | Error::Timeout
+                | Error::NoArticle
+                | Error::RobotsUnreachable { .. }
+                | Error::HttpStatus {
+                    status: 401 | 403 | 429
+                }
+        );
+        Self {
+            why: e.to_string(),
+            error: tool_error(e),
+            fallback,
+        }
+    }
+
+    fn tool(error: ToolError) -> Self {
+        let why = if matches!(error.kind.as_str(), "bot_check" | "render_failed") {
+            error.message.clone()
+        } else {
+            "这个网页里没读到正文。".into()
+        };
+        Self {
+            fallback: matches!(
+                error.kind.as_str(),
+                "no_article" | "bot_check" | "render_failed"
+            ),
+            why,
+            error,
+        }
+    }
+}
+
+/// 本机抓（`opts` 是这次调用的抓取设置，几个网址共用一份：robots.txt 只取一次）。
+fn local(
+    web: &Web,
+    opts: &FetchOptions,
+    url: &str,
+    mode: Mode,
+    args: &Value,
+    ctx: &Ctx<'_>,
+) -> Result<Got, Miss> {
+    let got = fetch(url, opts, web.transport.as_ref(), ctx.cancel).map_err(Miss::of)?;
+    ctx.cancel.check().map_err(|e| Miss::tool(e.into()))?;
+    // PDF、图片这类：不读，原件作附件交回，说明交给哪个工具
+    if let Err(what) = sniff(&got.bytes, got.content_type.as_deref(), &got.url) {
+        let e = tool_error(Error::NotWeb(what));
+        let name = file_name(&got.url, what.key());
+        let text = format!(
+            "{}原件（{}）附在结果里：{}\n网址：{}",
+            e.message,
+            size(got.bytes.len()),
+            e.hint,
+            got.url
+        );
+        let mut data = json!({
+            "url": got.url, "via": "local", "status": got.status, "not_web": what.key(),
+            "bytes": got.bytes.len(), "body_truncated": got.truncated, "redirects": got.redirects,
+            "attachment": name,
+        });
+        if let Some(at) = got.cached_at {
+            data["cached_at"] = json!(crate::cache::rfc3339(at));
+        }
+        return Ok(Got::File(Output {
+            text,
+            data,
+            attachments: vec![Attachment {
+                filename: name,
+                mime_type: got
+                    .content_type
+                    .clone()
+                    .unwrap_or_else(|| "application/octet-stream".into()),
+                content: AttachmentContent::Bytes(got.bytes),
+            }],
+            ..Output::default()
+        }));
+    }
+    let (article, rendering) =
+        fetched_article(web, opts, &got, mode, ctx).map_err(|e| Miss::tool(fill_no_article(e)))?;
+    // 有下一页就接着抓、合成一篇（只有取消算错）
+    let pages = follow_pages(web, opts, article, &got.url, mode, args, ctx).map_err(Miss::tool)?;
+    let article = pages.article;
+    let mut head = vec![format!("网址：{}", got.url)];
+    if let Some(at) = got.cached_at {
+        head.push(cache_line(at));
+    }
+    if !got.redirects.is_empty() {
+        head.push(format!("跳转：{} → {}", got.redirects.join(" → "), got.url));
+    }
+    if got.truncated {
+        head.push(format!(
+            "网页超过 {}，只读了前面一部分。",
+            size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes) as usize)
+        ));
+    }
+    let rendered = rendering.as_ref().map(render_line);
+    if let Some((line, _)) = &rendered {
+        head.push(line.clone());
+    }
+    head.extend(page_lines(&article, pages.stopped.as_ref()));
+    let mut more = json!({
+        "via": "local", "status": got.status, "redirects": got.redirects, "body_truncated": got.truncated,
+    });
+    if let Some((_, fields)) = rendered {
+        for (k, v) in fields.as_object().into_iter().flatten() {
+            more[k] = v.clone();
+        }
+    }
+    if let Some(at) = got.cached_at {
+        more["cached_at"] = json!(crate::cache::rfc3339(at));
+    }
+    let stopped = stopped_json(pages.stopped.as_ref());
+    if !stopped.is_null() {
+        more["stopped"] = stopped;
+    }
+    Ok(Got::Page {
+        article: Box::new(article),
+        url: got.url,
+        head,
+        more,
+        original: (got.bytes, got.content_type),
+    })
+}
+
+/// 本机抓到了但正文是空的：说明里提一句可以换 Tavily。
+fn fill_no_article(e: ToolError) -> ToolError {
+    if e.kind != "no_article" {
+        return e;
+    }
+    ToolError::new(
+        "no_article",
+        "这个网页里没读到正文。",
+        "多半要开 JavaScript 才有正文：可以加 render: true 在本机渲染，或换 via: tavily（花 Tavily 点数）再试，不行就告诉用户。",
+        false,
+    )
+}
+
+/// 用 Tavily 取一页。`from` 是本机抓为什么没成（`auto` 时）。
+fn tavily_one(
+    web: &Web,
+    url: &str,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    quote: Option<&Quote>,
+    from: Option<String>,
+    shape: &Shape<'_>,
+) -> Result<Output, ToolError> {
+    let (mut got, used) = by_tavily(web, &[(url.to_string(), from)], args, ctx, quote)?;
+    let with_usage = |e: ToolError| e.with_usage(Some(used.clone()));
+    let got = got.pop().expect("一个网址一项").map_err(with_usage)?;
+    let mut out = got
+        .output(web.app_article, mode_of(args), shape, args)
+        .map_err(with_usage)?;
+    out.usage = Some(used);
+    Ok(out)
+}
+
+/// 用 Tavily 一次取几页（每项是网址和本机抓为什么没成）。交回每个网址一项，和这次的用量。
+fn by_tavily(
+    web: &Web,
+    asks: &[(String, Option<String>)],
+    args: &Value,
+    ctx: &Ctx<'_>,
+    quote: Option<&Quote>,
+) -> Result<(Vec<Result<Got, ToolError>>, engine_core::call::Usage), ToolError> {
+    let key = tavily_key(ctx)?;
+    let client = Client {
+        key: key.as_str(),
+        base: &web.tavily_base,
+        transport: web.transport.as_ref(),
+    };
+    let urls: Vec<String> = asks.iter().map(|(u, _)| u.clone()).collect();
+    let reply = client
+        .extract(&urls, depth(args), ctx.cancel)
+        .map_err(tool_error)?;
+    let used = usage(web, reply.credits, quote, ctx);
+    let mode = mode_of(args);
+    let mut pages: Vec<Option<tavily::Page>> = reply
+        .value
+        .pages
+        .into_iter()
+        .filter(|p| !p.content.trim().is_empty())
+        .map(Some)
+        .collect();
+    let same = |a: &str, b: &str| {
+        a == b
+            || match (check_url(a), check_url(b)) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => false,
+            }
+    };
+    let results = asks
+        .iter()
+        .map(|(url, from)| {
+            // 一个网址时 Tavily 交回的那页就是它；几个时按网址对
+            let slot = if asks.len() == 1 {
+                pages.iter_mut().find(|p| p.is_some())
+            } else {
+                pages
+                    .iter_mut()
+                    .find(|p| p.as_ref().is_some_and(|p| same(&p.url, url)))
+            };
+            let Some(page) = slot.and_then(Option::take) else {
+                return Err(ToolError::new(
+                    "no_article",
+                    "Tavily 也没取到这个网页的正文。",
+                    "网页可能要登录、有验证码，或正文是图片：告诉用户这一页读不到。",
+                    false,
+                ));
+            };
+            let article = article_of(
+                page.content.as_bytes(),
+                Some("text/markdown"),
+                &page.url,
+                mode,
+            )?;
+            let mut head = vec![
+                format!("网址：{}", page.url),
+                "来自：Tavily 取页（本机没有直接抓）".to_string(),
+            ];
+            if let Some(why) = from {
+                head.push(format!("本机抓没成：{why}"));
+            }
+            let mut more = json!({"via": "tavily"});
+            if let Some(why) = from {
+                more["fallback_from"] = json!(why);
+            }
+            Ok(Got::Page {
+                article: Box::new(article),
+                url: page.url,
+                head,
+                more,
+                original: (page.content.into_bytes(), Some("text/markdown".into())),
+            })
+        })
+        .collect();
+    Ok((results, used))
+}
+
+/// 一次读几个网址（`urls`，`decisions/0010`）：照顺序一页一节；`max_chars` 按页分，用不完的匀给别的页；
+/// 取不到的写在那一节，别的照样交回，全都没取到才报错（报第一个的错）。
+fn many(
+    web: &Web,
+    list: Vec<String>,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    quote: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let mode = mode_of(args);
+    let base = Shape::of(args)?;
+    let via = args["via"].as_str().unwrap_or("local");
+    let has_key = ctx.keys.get("tavily").is_some();
+    let opts = fetch_opts(web, args);
+    let mut slots: Vec<Option<Result<Got, ToolError>>> = Vec::with_capacity(list.len());
+    // 要交给 Tavily 的：第几个、网址、本机抓为什么没成
+    let mut to_tavily: Vec<(usize, String, Option<String>)> = Vec::new();
+    // 要交给 App 的后备的（没有 Tavily 密钥，或 Tavily 也没成）；本机抓的错留着，后备也没成时报它
+    let mut to_app: Vec<(usize, String, String)> = Vec::new();
+    let mut misses: Vec<(usize, ToolError)> = Vec::new();
+    for (i, raw) in list.iter().enumerate() {
+        ctx.cancel.check()?;
+        let url = match check_url(raw) {
+            Ok(u) => u.to_string(),
+            Err(e) => {
+                slots.push(Some(Err(tool_error(e))));
+                continue;
+            }
+        };
+        if let Err(e) = seen_check(web, &url) {
+            slots.push(Some(Err(e)));
+            continue;
+        }
+        if via == "tavily" {
+            match tavily_check(web, &url, ctx) {
+                Ok(()) => {
+                    to_tavily.push((i, url, None));
+                    slots.push(None);
+                }
+                Err(e) if e.kind == "cancelled" => return Err(e),
+                Err(e) => slots.push(Some(Err(e))),
+            }
+            continue;
+        }
+        match local(web, &opts, &url, mode, args, ctx) {
+            Ok(got) => slots.push(Some(Ok(got))),
+            Err(miss) if miss.error.kind == "cancelled" => return Err(miss.error),
+            Err(miss) if via == "auto" && miss.fallback && has_key => {
+                misses.push((i, miss.error.clone()));
+                to_tavily.push((i, url, Some(miss.why)));
+                slots.push(None);
+            }
+            Err(miss) if via == "auto" && miss.fallback && web.fallback.is_some() => {
+                misses.push((i, miss.error.clone()));
+                to_app.push((i, url, miss.why));
+                slots.push(None);
+            }
+            Err(miss) => slots.push(Some(Err(miss.error))),
+        }
+    }
+    let mut used = None;
+    if !to_tavily.is_empty() {
+        let asks: Vec<(String, Option<String>)> = to_tavily
+            .iter()
+            .map(|(_, u, why)| (u.clone(), why.clone()))
+            .collect();
+        let results = match by_tavily(web, &asks, args, ctx, quote) {
+            Ok((results, u)) => {
+                used = Some(u);
+                results
+            }
+            Err(e) if e.kind == "cancelled" => return Err(e),
+            Err(e) => to_tavily.iter().map(|_| Err(e.clone())).collect(),
+        };
+        for ((i, url, why), r) in to_tavily.into_iter().zip(results) {
+            match r {
+                Err(e) if web.fallback.is_some() => {
+                    let why = format!(
+                        "{}；Tavily 也没取到：{}",
+                        why.unwrap_or_default(),
+                        e.message
+                    );
+                    to_app.push((i, url, why));
+                }
+                r => slots[i] = Some(r),
+            }
+        }
+    }
+    // 本机、Tavily 都没成的交 App 的后备（一个一个来）
+    if let Some(fallback) = &web.fallback {
+        to_app.sort_by_key(|(i, _, _)| *i);
+        for (i, url, why) in to_app {
+            ctx.cancel.check()?;
+            let local_error = misses
+                .iter()
+                .find(|(j, _)| *j == i)
+                .map(|(_, e)| e.clone())
+                .unwrap_or_else(|| ToolError::of("no_article"));
+            slots[i] = Some(match by_app(fallback.as_ref(), &url, &why, mode, ctx) {
+                Ok(got) => Ok(got),
+                Err(e) if e.kind == "cancelled" => return Err(e),
+                Err(e) => Err(with_fallback(local_error, &e.message)),
+            });
+        }
+    }
+    let slots: Vec<Result<Got, ToolError>> = slots
+        .into_iter()
+        .map(|s| s.expect("每个网址都有结果"))
+        .collect();
+    let ok = slots.iter().filter(|s| s.is_ok()).count();
+    if ok == 0 {
+        let first = slots
+            .into_iter()
+            .find_map(Result::err)
+            .expect("至少一个网址");
+        return Err(first.with_usage(used));
+    }
+    ctx.cancel.check()?;
+
+    // 分字数：每页要多少（挑段时是挑出的几段），平分，用不完的匀给别的页
+    let wants: Vec<usize> = slots
+        .iter()
+        .map(|s| match s {
+            Ok(Got::Page { article, .. }) => wanted(article, base.focus),
+            _ => 0,
+        })
+        .collect();
+    let budgets = share(base.max_chars, &wants);
+    let failed = slots.len() - ok;
+    let mut text = format!(
+        "一次读了 {} 个网址：{ok} 个读到{}。max_chars {} 字按页分（用不完的匀给别的页）；每节末尾写了怎么单独接着读。\n{DATA_NOTE}",
+        slots.len(),
+        if failed > 0 {
+            format!("，{failed} 个没取到（写在那一节）")
+        } else {
+            String::new()
+        },
+        base.max_chars,
+    );
+    let mut results = Vec::with_capacity(slots.len());
+    let mut attachments = Vec::new();
+    let mut via_first: Option<Value> = None;
+    for (i, (slot, budget)) in slots.into_iter().zip(budgets).enumerate() {
+        let requested = &list[i];
+        text += &format!("\n\n## 第 {} 个网址：{requested}\n", i + 1);
+        let shape = Shape {
+            offset: 0,
+            max_chars: budget.max(MIN_SECTION),
+            focus: base.focus,
+            section: true,
+        };
+        let out = slot.and_then(|got| got.output(false, mode, &shape, args));
+        match out {
+            Ok(out) => {
+                text += &out.text;
+                let mut r = out.data;
+                if r["url"].as_str().is_some_and(|u| u != requested) {
+                    r["final_url"] = r["url"].clone();
+                }
+                r["url"] = json!(requested);
+                r["ok"] = json!(true);
+                via_first.get_or_insert_with(|| r["via"].clone());
+                results.push(r);
+                attachments.extend(out.attachments);
+            }
+            Err(e) => {
+                text += &format!("没取到（{}）：{}{}", e.kind, e.message, e.hint);
+                results.push(
+                    json!({"url": requested, "ok": false, "error": e.kind, "message": e.message}),
+                );
+            }
+        }
+    }
+    Ok(Output {
+        text,
+        data: json!({
+            "via": via_first.unwrap_or(json!("local")),
+            "urls": results.len(),
+            "ok": ok,
+            "results": results,
+        }),
+        attachments,
+        usage: used,
+        ..Output::default()
+    })
+}
+
+/// 把 `total` 个字分给几页（`wants` 是每页要多少）：先平分，要得少的照它要的给，省下的再平分给别的页。
+fn share(total: usize, wants: &[usize]) -> Vec<usize> {
+    let mut out = vec![0; wants.len()];
+    let mut left = total;
+    let mut open: Vec<usize> = (0..wants.len()).filter(|&i| wants[i] > 0).collect();
+    while !open.is_empty() {
+        let each = left / open.len();
+        let (small, big): (Vec<usize>, Vec<usize>) = open.iter().partition(|&&i| wants[i] <= each);
+        if small.is_empty() {
+            for i in big {
+                out[i] = each;
+            }
+            break;
+        }
+        for i in small {
+            out[i] = wants[i];
+            left -= wants[i];
+        }
+        open = big;
+    }
+    out
+}
+
+/// 附件的文件名：网址最后一段，没有就用类型。
+fn file_name(url: &str, kind: &str) -> String {
+    let last = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let safe: String = last
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '\0'))
+        .take(120)
+        .collect();
+    if safe.is_empty() || safe.starts_with('.') {
+        format!("download.{kind}")
+    } else {
+        safe
+    }
+}
+
+fn size(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_names_come_from_the_url() {
+        assert_eq!(
+            file_name("https://x.example/papers/a.pdf?dl=1", "pdf"),
+            "a.pdf"
+        );
+        assert_eq!(file_name("https://x.example/", "pdf"), "download.pdf");
+        assert_eq!(file_name("https://x.example/..", "image"), "download.image");
+        assert_eq!(size(2_202_009), "2.1 MB");
+        assert_eq!(size(10), "1 KB");
+    }
+
+    #[test]
+    fn chars_are_shared_and_leftovers_go_to_the_others() {
+        assert_eq!(share(9000, &[1000, 9000, 9000]), [1000, 4000, 4000]);
+        assert_eq!(share(9000, &[1000, 2000, 3000]), [1000, 2000, 3000]);
+        assert_eq!(
+            share(9000, &[0, 9000, 9000]),
+            [0, 4500, 4500],
+            "没取到的不分"
+        );
+        assert_eq!(share(100, &[5000, 5000, 5000]), [33, 33, 33]);
+    }
+}

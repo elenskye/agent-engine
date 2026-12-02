@@ -1,0 +1,764 @@
+{
+  "doc_text": "2022–2024 年示例市青年就业\n2026 年 11 月 30 日 · 第 2 次调查 · 合成数据\n短答\n16–24 岁青年的调查失业率 2024 年是 12.3%，比 2023 年的 13.4% 低 1.1 个百分点。样本市更低。\n就业人数增加 2.1 万。\n灵活就业占比 31%（两处来源不一致）〔待核实〕\n最低工资上调到 2,450 元（通知）。\n没有查到的\n分行业的青年失业率\n2024 年第四季度的数\n全过程\n结论\n总的来看就业在好转，但灵活就业的口径不一样，〔可信度：中〕。\n“青年就业形势总体稳定。”\n——示例市统计公报\n事实表\n编号 | 来源 | 摘录\nF1 | 2024 年公报 | 16–24 岁\t12.3%\nF2 | 2023 年公报 | 16–24 岁 13.4%\nF3 | 统计年鉴（扫描件） | 新增就业 2.1 万人\nF4 | 通知 | 最低工资 2,450 元\n\n计算\n编号 | 算式 | 结果\nC1 | 13.4 − 12.3 | 1.1\n\n差值见 C1。\n来源\n示例市统计局\n示例市人社局\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Title",
+        "text": "2022–2024 年示例市青年就业"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Subtitle",
+        "text": "2026 年 11 月 30 日 · 第 2 次调查 · 合成数据"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "短答"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "16–24 岁青年的调查失业率 2024 年是 12.3%，比 2023 年的 13.4% 低 1.1 个百分点。样本市更低。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "就业人数增加 2.1 万。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "灵活就业占比 31%（两处来源不一致）〔待核实〕"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "最低工资上调到 2,450 元（通知）。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 3,
+        "section": 1,
+        "style": "heading 3",
+        "text": "没有查到的"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "分行业的青年失业率"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "2024 年第四季度的数"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "全过程"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "结论"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "总的来看就业在好转，但灵活就业的口径不一样，〔可信度：中〕。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Quote",
+        "text": "“青年就业形势总体稳定。”\n——示例市统计公报"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "事实表"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 16,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "编号"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 17,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "来源"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 18,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "摘录"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 19,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "F1"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 20,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "2024 年公报"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 21,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "16–24 岁\t12.3%"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 22,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "F2"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 23,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "2023 年公报"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 24,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "16–24 岁 13.4%"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 25,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "F3"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 26,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "统计年鉴（扫描件）"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 27,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "新增就业 2.1 万人"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 28,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "F4"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 29,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "通知"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 30,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "最低工资 2,450 元"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 31,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 32,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "计算"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 33,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "编号"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 34,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "算式"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 35,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "结果"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 36,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "C1"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 37,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "13.4 − 12.3"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 38,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Table Text",
+        "text": "1.1"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 39,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 40,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "差值见 C1。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 41,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "来源"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 42,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "示例市统计局"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 43,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "示例市人社局"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 353,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "2022–2024 年示例市青年就业",
+          "2026 年 11 月 30 日 · 第 2 次调查 · 合…",
+          "短答",
+          "16–24 岁青年的调查失业率 2024 年是 12.3%，…",
+          "就业人数增加 2.1 万。",
+          "灵活就业占比 31%（两处来源不一致）〔待核实〕"
+        ],
+        "paragraphs": 43,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": "Normal",
+        "chars": 100,
+        "count": 21,
+        "id": "TableText",
+        "inTable": 21,
+        "name": "Table Text",
+        "outlineLevel": null,
+        "samples": [
+          "编号",
+          "来源",
+          "摘录",
+          "F1"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 84,
+        "count": 7,
+        "id": "ListParagraph",
+        "inTable": 0,
+        "name": "List Paragraph",
+        "outlineLevel": null,
+        "samples": [
+          "就业人数增加 2.1 万。",
+          "灵活就业占比 31%（两处来源不一致）〔待核实〕",
+          "最低工资上调到 2,450 元（通知）。",
+          "分行业的青年失业率"
+        ]
+      },
+      {
+        "basedOn": null,
+        "chars": 89,
+        "count": 5,
+        "id": "Normal",
+        "inTable": 0,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "16–24 岁青年的调查失业率 2024 年是 …",
+          "总的来看就业在好转，但灵活就业的口径不一样，〔可…",
+          "差值见 C1。"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 9,
+        "count": 4,
+        "id": "Heading2",
+        "inTable": 0,
+        "name": "heading 2",
+        "outlineLevel": 2,
+        "samples": [
+          "结论",
+          "事实表",
+          "计算",
+          "来源"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 5,
+        "count": 2,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "短答",
+          "全过程"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 22,
+        "count": 1,
+        "id": "Quote",
+        "inTable": 0,
+        "name": "Quote",
+        "outlineLevel": null,
+        "samples": [
+          "“青年就业形势总体稳定。” ——示例市统计公报"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 22,
+        "count": 1,
+        "id": "Subtitle",
+        "inTable": 0,
+        "name": "Subtitle",
+        "outlineLevel": null,
+        "samples": [
+          "2026 年 11 月 30 日 · 第 2 次…"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 17,
+        "count": 1,
+        "id": "Title",
+        "inTable": 0,
+        "name": "Title",
+        "outlineLevel": null,
+        "samples": [
+          "2022–2024 年示例市青年就业"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 5,
+        "count": 1,
+        "id": "Heading3",
+        "inTable": 0,
+        "name": "heading 3",
+        "outlineLevel": 3,
+        "samples": [
+          "没有查到的"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 3,
+        "firstRow": "编号 | 来源 | 摘录",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 16,
+        "rows": 5,
+        "section": 1
+      },
+      {
+        "bordered": true,
+        "cols": 3,
+        "firstRow": "编号 | 算式 | 结果",
+        "index": 2,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 33,
+        "rows": 2,
+        "section": 1
+      }
+    ],
+    "tables": 2
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ed0baac55992dcd4db6a024a3e064ee29960f9341ce52c4dbe6fe50ab24496c2"
+    ],
+    [
+      "_rels/.rels",
+      "b7ae6e1849778a0fa08ce4ad648050804c83b7a055e97ad92c7c234156896480"
+    ],
+    [
+      "docProps/core.xml",
+      "7d85dc592c3a95a9bfb1c0f34567861a638d4e20234079b4fc0933b71a3be709"
+    ],
+    [
+      "word/document.xml",
+      "96fe800b1ecac1b7bc9b6ed5592d6445a68053389b644953a57699599dca7039"
+    ],
+    [
+      "word/styles.xml",
+      "ceeb403c4bc3305e02030ad96aae342e49b2a7cf1c440e4f4872701c9218e8f3"
+    ],
+    [
+      "word/numbering.xml",
+      "de78d60e34f71ca0e58ad4d1891491a4aebcb4b8fbb760326ecab491997ca769"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "1fce25647895f1d7aa2a68d14710135609f9452ba32f766fbaf5f65c9c216b3c"
+    ]
+  ]
+}

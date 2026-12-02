@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/elenskye/engine-word/tools/schemas/neutral-doc.json",
+  "title": "engine-word 中性文档",
+  "description": "App 交内容和样子，引擎写成 Word 认的 .docx（设计稿 §3，v0.3）。块和行内都是带 type 的对象；图片只写 src，字节由 App 另交。和 src/neutral.rs 一一对应，tests/create.rs 核对这份和代码对得上。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "title": { "type": "string", "description": "标题（「标题」样式；空的不写）" },
+    "meta": { "$ref": "#/$defs/meta" },
+    "blocks": { "type": "array", "items": { "$ref": "#/$defs/block" } },
+    "look": { "$ref": "#/$defs/look" }
+  },
+  "$defs": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subtitle": { "type": "string", "description": "副标题" },
+        "byline": { "type": "string", "description": "署名、来源，和日期、标签写在副标题下面一行" },
+        "date": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" }, "description": "写成 #标签" },
+        "author": { "type": "string", "description": "写进文件属性，不显示" }
+      }
+    },
+    "inlines": { "type": "array", "items": { "$ref": "#/$defs/inline" } },
+    "align": { "enum": ["left", "center", "right", "justify"] },
+    "block": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "标题 1–6（带大纲级别，进导航和目录）",
+          "additionalProperties": false,
+          "required": ["type", "level", "inlines"],
+          "properties": {
+            "type": { "const": "heading" },
+            "level": { "type": "integer", "minimum": 1, "maximum": 6 },
+            "inlines": { "$ref": "#/$defs/inlines" },
+            "bookmark": { "type": "string", "description": "书签名：ref 可以指过来" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "段落；行内的 \\n 是段内换行",
+          "additionalProperties": false,
+          "required": ["type", "inlines"],
+          "properties": {
+            "type": { "const": "para" },
+            "inlines": { "$ref": "#/$defs/inlines" },
+            "align": { "$ref": "#/$defs/align" },
+            "bookmark": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "列表：Word 真的编号，每个列表从头编；任务项（done）写成 ☐ / ☑",
+          "additionalProperties": false,
+          "required": ["type", "items"],
+          "properties": {
+            "type": { "const": "list" },
+            "ordered": { "type": "boolean", "default": false },
+            "start": { "type": "integer", "minimum": 1, "description": "有序列表从几开始" },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["inlines"],
+                "properties": {
+                  "level": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
+                  "inlines": { "$ref": "#/$defs/inlines" },
+                  "ordered": { "type": "boolean", "description": "这一层有序还是项目符号（不写跟着列表）" },
+                  "done": { "type": "boolean", "description": "任务项：做完了 ☑、没做完 ☐" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "引用、提示框：label 是开头加粗的小标题，tint 是底色（look.colors.tints 里的名字或 #RRGGBB）",
+          "additionalProperties": false,
+          "required": ["type", "inlines"],
+          "properties": {
+            "type": { "const": "quote" },
+            "inlines": { "$ref": "#/$defs/inlines" },
+            "label": { "type": "string" },
+            "tint": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "代码块：一行一段，等宽字、浅底",
+          "additionalProperties": false,
+          "required": ["type", "lines"],
+          "properties": {
+            "type": { "const": "code" },
+            "lines": { "type": "array", "items": { "type": "string" } },
+            "lang": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "表格：细线，表头行加粗、跨页重复；行的格数不齐时补空格子",
+          "additionalProperties": false,
+          "required": ["type", "rows"],
+          "properties": {
+            "type": { "const": "table" },
+            "head": { "type": "array", "items": { "$ref": "#/$defs/inlines" } },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cells"],
+                "properties": {
+                  "cells": { "type": "array", "items": { "$ref": "#/$defs/inlines" } },
+                  "bookmark": { "type": "string", "description": "书签名（放在第一格）" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "独占一段的图：居中，太宽的缩到版心宽，caption 写在下面",
+          "additionalProperties": false,
+          "required": ["type", "src", "width_pt", "height_pt"],
+          "properties": {
+            "type": { "const": "picture" },
+            "src": { "type": "string", "description": "图片的名字，字节由 App 另交（PNG、JPEG、GIF）" },
+            "width_pt": { "type": "number", "exclusiveMinimum": 0 },
+            "height_pt": { "type": "number", "exclusiveMinimum": 0 },
+            "caption": { "type": "string" },
+            "alt": { "type": "string", "description": "替代文字" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "小字注（浅色小字）",
+          "additionalProperties": false,
+          "required": ["type", "inlines"],
+          "properties": {
+            "type": { "const": "note" },
+            "inlines": { "$ref": "#/$defs/inlines" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "分隔线",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "rule" } }
+        },
+        {
+          "type": "object",
+          "description": "目录（Word 的目录域，先写好 1–3 级标题，页码等 Word 更新域时填）",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "toc" },
+            "title": { "type": "string", "default": "目录" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "分页",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "page_break" } }
+        }
+      ]
+    },
+    "inline": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "一段字；\\n 换行、\\t 制表符",
+          "additionalProperties": false,
+          "required": ["type", "text"],
+          "properties": {
+            "type": { "const": "text" },
+            "text": { "type": "string" },
+            "bold": { "type": "boolean" },
+            "italic": { "type": "boolean" },
+            "underline": { "type": "boolean" },
+            "strike": { "type": "boolean" },
+            "code": { "type": "boolean", "description": "行内代码" },
+            "sup": { "type": "boolean" },
+            "sub": { "type": "boolean" },
+            "highlight": { "type": "string", "description": "Word 的颜色名（yellow、green……）、look.colors.highlights 里的名字或 #RRGGBB；认不出的名字当黄色" },
+            "color": { "type": "string", "description": "#RRGGBB" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "外部链接（http、https、mailto）",
+          "additionalProperties": false,
+          "required": ["type", "url", "inlines"],
+          "properties": {
+            "type": { "const": "link" },
+            "url": { "type": "string" },
+            "inlines": { "$ref": "#/$defs/inlines" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "文档内的跳转：指向一个书签（不存在就报错）",
+          "additionalProperties": false,
+          "required": ["type", "to", "inlines"],
+          "properties": {
+            "type": { "const": "ref" },
+            "to": { "type": "string" },
+            "inlines": { "$ref": "#/$defs/inlines" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "一处书签（不占字）",
+          "additionalProperties": false,
+          "required": ["type", "name"],
+          "properties": {
+            "type": { "const": "bookmark" },
+            "name": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "脚注：正文里一个上标的号，注文写在页脚（脚注里不能再有脚注）",
+          "additionalProperties": false,
+          "required": ["type", "inlines"],
+          "properties": {
+            "type": { "const": "footnote" },
+            "inlines": { "$ref": "#/$defs/inlines" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "行内的小图",
+          "additionalProperties": false,
+          "required": ["type", "src", "width_pt", "height_pt"],
+          "properties": {
+            "type": { "const": "picture" },
+            "src": { "type": "string" },
+            "width_pt": { "type": "number", "exclusiveMinimum": 0 },
+            "height_pt": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      ]
+    },
+    "font": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["latin", "east_asia"],
+      "properties": { "latin": { "type": "string" }, "east_asia": { "type": "string" } }
+    },
+    "look": {
+      "type": "object",
+      "description": "样子。都有默认（素净：正文宋体 / Times New Roman，标题黑体 / Arial）；App 交模板时，字体、颜色、页面、页眉页码用模板的",
+      "additionalProperties": false,
+      "properties": {
+        "fonts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "body": { "$ref": "#/$defs/font" },
+            "heading": { "$ref": "#/$defs/font" },
+            "title": { "$ref": "#/$defs/font" },
+            "code": { "type": "string" }
+          }
+        },
+        "colors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ink": { "type": "string" },
+            "soft": { "type": "string" },
+            "link": { "type": "string" },
+            "accent": { "type": "string" },
+            "line": { "type": "string" },
+            "code": { "type": "string" },
+            "paper": { "type": "string" },
+            "highlights": { "type": "object", "additionalProperties": { "type": "string" } },
+            "tints": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        },
+        "size_pt": { "type": "number", "minimum": 5, "maximum": 72, "default": 10.5 },
+        "line": { "type": "number", "minimum": 0.8, "maximum": 4, "default": 1.25 },
+        "title_align": { "$ref": "#/$defs/align" },
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paper": { "enum": ["a4", "a5", "b5", "letter"], "default": "a4" },
+            "landscape": { "type": "boolean", "default": false },
+            "margins_cm": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["top", "right", "bottom", "left"],
+              "properties": {
+                "top": { "type": "number", "minimum": 0, "maximum": 10 },
+                "right": { "type": "number", "minimum": 0, "maximum": 10 },
+                "bottom": { "type": "number", "minimum": 0, "maximum": 10 },
+                "left": { "type": "number", "minimum": 0, "maximum": 10 }
+              }
+            }
+          }
+        },
+        "header": { "type": "string", "description": "页眉的字" },
+        "header_on_first_page": { "type": "boolean", "default": false },
+        "page_numbers": { "type": "boolean", "default": false },
+        "toc": { "type": "boolean", "default": false, "description": "标题下面放一份目录" }
+      }
+    }
+  }
+}

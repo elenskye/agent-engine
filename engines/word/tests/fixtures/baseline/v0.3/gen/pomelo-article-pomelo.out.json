@@ -1,0 +1,460 @@
+{
+  "doc_text": "东京的第三天\n2026 年 11 月 6 日 · 周四　#旅行/2026东京\n目录\n上午 · 谷中银座\n早上 谷中高亮链接1\n上午 · 谷中银座\n☑\t明信片 × 3\n1.\t第二层\n提示　周四一半的店休息\nfn main() {\n\tprintln!(\"<hi>\");\n}\n什么 | 日元\n地铁 | ¥600\n\n\n\n公式\n1. 后来查了\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 2,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Title",
+        "text": "东京的第三天"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Meta",
+        "text": "2026 年 11 月 6 日 · 周四　#旅行/2026东京"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "TOC Heading",
+        "text": "目录"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "toc 1",
+        "text": "上午 · 谷中银座"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "早上 谷中高亮链接1"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "上午 · 谷中银座"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "☑\t明信片 × 3"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "1.\t第二层"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "提示　周四一半的店休息"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "fn main() {"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "\tprintln!(\"<hi>\");"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "}"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "什么"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "日元"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "地铁"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 16,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "¥600"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 17,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 18,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": "center",
+        "figure": true,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 19,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": true,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 20,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "公式 "
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 21,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Note",
+        "text": "1. 后来查了"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 120,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "东京的第三天",
+          "2026 年 11 月 6 日 · 周四 #旅行/2026东…",
+          "目录",
+          "上午 · 谷中银座",
+          "早上 谷中高亮链接1",
+          "上午 · 谷中银座"
+        ],
+        "paragraphs": 21,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 42,
+        "count": 12,
+        "id": "Normal",
+        "inTable": 4,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "早上 谷中高亮链接1",
+          "☑ 明信片 × 3",
+          "1. 第二层",
+          "提示 周四一半的店休息"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 27,
+        "count": 3,
+        "id": "Code",
+        "inTable": 0,
+        "name": "Code",
+        "outlineLevel": null,
+        "samples": [
+          "fn main() {",
+          "println!(\"<hi>\");",
+          "}"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 23,
+        "count": 1,
+        "id": "Meta",
+        "inTable": 0,
+        "name": "Meta",
+        "outlineLevel": null,
+        "samples": [
+          "2026 年 11 月 6 日 · 周四 #旅行…"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 6,
+        "count": 1,
+        "id": "Note",
+        "inTable": 0,
+        "name": "Note",
+        "outlineLevel": null,
+        "samples": [
+          "1. 后来查了"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 2,
+        "count": 1,
+        "id": "TOCHeading",
+        "inTable": 0,
+        "name": "TOC Heading",
+        "outlineLevel": null,
+        "samples": [
+          "目录"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 6,
+        "count": 1,
+        "id": "Title",
+        "inTable": 0,
+        "name": "Title",
+        "outlineLevel": null,
+        "samples": [
+          "东京的第三天"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 7,
+        "count": 1,
+        "id": "Heading2",
+        "inTable": 0,
+        "name": "heading 2",
+        "outlineLevel": 2,
+        "samples": [
+          "上午 · 谷中银座"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 7,
+        "count": 1,
+        "id": "TOC1",
+        "inTable": 0,
+        "name": "toc 1",
+        "outlineLevel": null,
+        "samples": [
+          "上午 · 谷中银座"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 2,
+        "firstRow": "什么 | 日元",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 13,
+        "rows": 2,
+        "section": 1
+      }
+    ],
+    "tables": 1
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "28cda78f688fe175b477ecb264e03f63f0b27b65d7f9201b1faa2acc9dbb938a"
+    ],
+    [
+      "_rels/.rels",
+      "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "683af90d33e1264b4a08771c3e02ccec5d52a685da4838c721239454e988d64a"
+    ],
+    [
+      "word/document.xml",
+      "9ec4fc802db683b71fdbd5e0e0570c05f47d0c0f6b6992102b69461f2c56eba6"
+    ],
+    [
+      "word/styles.xml",
+      "71328207b9e2932a026e2e9d1213892bfb95951447c2c9fce86b53ac61154ebb"
+    ],
+    [
+      "word/settings.xml",
+      "6dae1a21043a101f400c19a6e914cff45693ec5be88e729137bd50a71b6943f6"
+    ],
+    [
+      "word/header1.xml",
+      "857ad618582b2c817ec2124860f9ad4e0b1913d627f9accbe945e899cf422b49"
+    ],
+    [
+      "word/footer1.xml",
+      "4c308b0a7a3a8f9f290d49d8d22a4efc1136305c5bb3a961f0b09ce774af311f"
+    ],
+    [
+      "word/media/image1.png",
+      "2b1da20a14b97d8f01f0a809d9f7d53eeefc59df6312eaa5a0c8b5c1228d1d7f"
+    ],
+    [
+      "word/media/image2.png",
+      "2b1da20a14b97d8f01f0a809d9f7d53eeefc59df6312eaa5a0c8b5c1228d1d7f"
+    ]
+  ]
+}

@@ -1,0 +1,476 @@
+{
+  "doc_text": "周报 <第 47 周>\n本周 主要 做了三件事，见 看板（https://board.example.invalid/w47?a=1&b=2）。\n进度\n知识库\n导入 EPUB\n段落编号\n排版\n细节\n模块 | 状态\n读 | 完成\n写 | 进行中\n\n第一行引用\n第二行引用\nif a < b && c > d {\n    run();\n}\n最后一段 & 结尾。\n出处\n[1] 看板 · 第 47 周\n[2] 会议记录.md\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "周报 <第 47 周>"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "本周 主要 做了三件事，见 看板（https://board.example.invalid/w47?a=1&b=2）。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 2,
+        "section": 1,
+        "style": "heading 2",
+        "text": "进度"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "知识库"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "导入 EPUB"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "段落编号"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 7,
+        "math": false,
+        "numbered": true,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "List Paragraph",
+        "text": "排版"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 8,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 3,
+        "section": 1,
+        "style": "heading 3",
+        "text": "细节"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 9,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "模块"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 10,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "状态"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 11,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "读"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 12,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "完成"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 13,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "写"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": true,
+        "inTextbox": false,
+        "index": 14,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "进行中"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 15,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": ""
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 16,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Quote",
+        "text": "第一行引用"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 17,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Quote",
+        "text": "第二行引用"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 18,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "if a < b && c > d {"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 19,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "    run();"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 20,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Code",
+        "text": "}"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 21,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "最后一段 & 结尾。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 22,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "出处"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 23,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "[1] 看板 · 第 47 周"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 24,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "[2] 会议记录.md"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 153,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "周报 <第 47 周>",
+          "本周 主要 做了三件事，见 看板（https://board…",
+          "进度",
+          "知识库",
+          "导入 EPUB",
+          "段落编号"
+        ],
+        "paragraphs": 24,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 96,
+        "count": 11,
+        "id": "Normal",
+        "inTable": 6,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "本周 主要 做了三件事，见 看板（https:/…",
+          "模块",
+          "状态",
+          "读"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 15,
+        "count": 4,
+        "id": "ListParagraph",
+        "inTable": 0,
+        "name": "List Paragraph",
+        "outlineLevel": null,
+        "samples": [
+          "知识库",
+          "导入 EPUB",
+          "段落编号",
+          "排版"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 18,
+        "count": 3,
+        "id": "Code",
+        "inTable": 0,
+        "name": "Code",
+        "outlineLevel": null,
+        "samples": [
+          "if a < b && c > d {",
+          "run();",
+          "}"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 10,
+        "count": 2,
+        "id": "Quote",
+        "inTable": 0,
+        "name": "Quote",
+        "outlineLevel": null,
+        "samples": [
+          "第一行引用",
+          "第二行引用"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 10,
+        "count": 2,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "周报 <第 47 周>",
+          "出处"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 2,
+        "count": 1,
+        "id": "Heading2",
+        "inTable": 0,
+        "name": "heading 2",
+        "outlineLevel": 2,
+        "samples": [
+          "进度"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 2,
+        "count": 1,
+        "id": "Heading3",
+        "inTable": 0,
+        "name": "heading 3",
+        "outlineLevel": 3,
+        "samples": [
+          "细节"
+        ]
+      }
+    ],
+    "tableList": [
+      {
+        "bordered": true,
+        "cols": 2,
+        "firstRow": "模块 | 状态",
+        "index": 1,
+        "irregular": false,
+        "nested": false,
+        "paragraph": 9,
+        "rows": 3,
+        "section": 1
+      }
+    ],
+    "tables": 1
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+    ],
+    [
+      "_rels/.rels",
+      "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+    ],
+    [
+      "word/document.xml",
+      "4934481effc5fc5d17b2e83e27d4afc34413fc61da56099db6cef78dcf0b5654"
+    ],
+    [
+      "word/styles.xml",
+      "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+    ],
+    [
+      "word/numbering.xml",
+      "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+    ]
+  ]
+}

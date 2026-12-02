@@ -1,0 +1,163 @@
+{
+  "name": "excel_outline",
+  "title": "表格概况",
+  "description": "看一份表格（.xlsx、.xlsm、CSV、.xls、.xlsb、.ods、Excel 2003 XML、Numbers）里有什么：每张表的名字、用到第几行哪一列、有内容的行数、猜的表头行和列名、隐藏的表行列、设了保护的、合并的格子、数组公式、有图表或批注这类只能改格子的地方、图表页。读表、找字之前先用它看表名和表头。行号、列字母都是文件里的物理位置，excel_read、excel_find 用同一套。.xls、.xlsb 只读得到公式的结果；CSV 的值都是文字。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "表格文件的路径（.xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers）"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "只对 CSV：强制按这个编码读，如 gbk、big5、utf-16le；不填就自己认。乱码时再用"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "每张表一段概况（名字、大小、表头、不能改的地方）；data 里是同一份的结构化数据。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "format": {
+        "type": "string"
+      },
+      "recalc": {
+        "type": "boolean",
+        "description": "整份要 Excel 打开时重算，公式的结果都待重算"
+      },
+      "sheets": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "format",
+      "recalc",
+      "sheets"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "no_sheet",
+      "message": "没有这个名字的表。",
+      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "retry": true
+    },
+    {
+      "kind": "unknown_encoding",
+      "message": "认不出 CSV 的文字编码。",
+      "hint": "用 encoding 参数指定编码，如 gbk、big5、utf-16le。",
+      "retry": true
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "用读网页的工具（如 web_extract）读它，或请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "numbers_missing",
+      "message": "这台 Mac 没装 Numbers，读不了 .numbers 文件。",
+      "hint": "请用户在 Numbers 里把它导出成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "numbers_failed",
+      "message": "借 Numbers 导出 .xlsx 没成功。",
+      "hint": "照错误里的原因处理（第一次要允许控制 Numbers），或请用户在 Numbers 里导出成 .xlsx。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx"
+      },
+      "expect": {
+        "contains": "「预算 表」6 行，到第 6 行、E 列；表头第 2 行",
+        "data": {
+          "format": "xlsx",
+          "recalc": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx"
+      },
+      "expect": {
+        "contains": "表头第 3 行：A 项目 · B 金额 · C 日期 · D 备注"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/gbk.csv"
+      },
+      "expect": {
+        "contains": "GBK",
+        "data": {
+          "format": "csv"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/fixed/locked.xlsx"
+      },
+      "expect": {
+        "error": "locked"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/web/table.xls"
+      },
+      "expect": {
+        "error": "web_page"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/bad/not-a-sheet.docx"
+      },
+      "expect": {
+        "error": "not_spreadsheet"
+      }
+    }
+  ]
+}

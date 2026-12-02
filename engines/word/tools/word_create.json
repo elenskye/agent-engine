@@ -1,0 +1,286 @@
+{
+  "name": "word_create",
+  "title": "生成 Word 文档",
+  "description": "把内容写成一份新的 Word 文档（.docx），交回文件。内容二选一：markdown（Markdown 写的正文：标题、列表、任务框、表格、引用、代码、粗斜删除线、链接、脚注 [^1]；sources 不空时文末加一节「出处」），或 doc（中性文档 JSON：块和行内都是带 type 的对象，能写图、书签和文档内跳转、目录、分页、小字注，写法见下）。Word 认得出的真样式、真编号、真目录；样子默认素净（宋体 / Times New Roman 正文，黑体 / Arial 标题，A4），可以用 look 改字体、颜色、字号、行距、页面、页眉、页码、目录，或用 template 交一份 .docx 当模板（用它的样式和页面）。写出前会读回来核对，核对不过不交文件。不改任何已有的文件；存到哪由用户定。doc 的写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）。图片的 src 写图片文件的路径（PNG、JPEG、GIF）。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "markdown": {
+        "type": "string",
+        "description": "Markdown 写的正文（和 doc 二选一）"
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 200,
+        "default": [],
+        "description": "文末「出处」一节的几条，一条一段（只和 markdown 一起用）"
+      },
+      "doc": {
+        "type": "object",
+        "description": "中性文档（和 markdown 二选一），写法见工具说明；完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json"
+      },
+      "title": {
+        "type": "string",
+        "description": "文档标题，写在最前面（「标题」样式）；用 doc 时写在 doc.title 里"
+      },
+      "look": {
+        "type": "object",
+        "description": "样子，都可以不写（素净）：fonts（body、heading、title 各有 latin、east_asia；code）、colors（ink、soft、link、accent、line、code、paper，都写 #RRGGBB）、size_pt（正文字号，默认 10.5）、line（行距倍数，默认 1.25）、title_align（left、center、right、justify）、page（paper：a4、a5、b5、letter；landscape；margins_cm：top、right、bottom、left）、header（页眉的字）、page_numbers（页码）、toc（标题下面放目录）。用 doc 时也可以写在 doc.look 里"
+      },
+      "template": {
+        "type": "string",
+        "description": "模板 .docx 的路径：用它的样式、编号、主题、页面和页眉页脚（look 的字体、颜色、页面就不用了）；模板里的正文不要"
+      },
+      "name": {
+        "type": "string",
+        "description": "交回的文件名（默认用标题；没有标题叫「文档.docx」）"
+      }
+    }
+  },
+  "result": "新文件（附件，.docx）和一句话：段数、标题、列表、表格、图、脚注各几个，页面（纸张、方向、页边距）；data 里是同样的数和文件名。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "交回的文件名"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "paragraphs": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "正文段数（含表格里的，和 word_read 的编号一样）"
+      },
+      "headings": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "lists": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "tables": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "pictures": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "footnotes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "page": {
+        "type": "object",
+        "description": "width_cm、height_cm、landscape、margins_cm（上右下左）、from_template、header、page_numbers、toc"
+      }
+    },
+    "required": [
+      "name",
+      "bytes",
+      "paragraphs",
+      "page"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "bad_doc",
+      "message": "内容写得不对（图片没给、标题级别不对、跳转找不到书签、链接不是 http/https/mailto……）。",
+      "hint": "照说明改 markdown 或 doc 再试。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的文件核对不过，没有交出文件。",
+      "hint": "告诉用户这次没能生成文件；可以换个写法再试。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "模板文件坏了。",
+      "hint": "请用户在 Word 里打开模板、另存一份再给你，或者不用模板。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 100
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust，只交回新文件的字节（附件），不写任何文件；写到哪由 App 定。",
+  "examples": [
+    {
+      "args": {
+        "markdown": "# 租房调研\n\n结论：选朝阳那套。\n\n| 房子 | 月租 |\n|---|---|\n| 朝阳 | 6500 |\n\n- 采光好\n- 通勤 35 分钟",
+        "sources": [
+          "[1] 看房记录.md"
+        ]
+      },
+      "expect": {
+        "contains": "写好了「租房调研.docx」",
+        "data": {
+          "name": "租房调研.docx",
+          "paragraphs": 10,
+          "headings": 2,
+          "lists": 1,
+          "tables": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "doc": {
+          "title": "示例报告",
+          "blocks": [
+            {
+              "type": "heading",
+              "level": 1,
+              "inlines": [
+                {
+                  "type": "text",
+                  "text": "结论"
+                }
+              ]
+            },
+            {
+              "type": "para",
+              "inlines": [
+                {
+                  "type": "text",
+                  "text": "失业率是 "
+                },
+                {
+                  "type": "ref",
+                  "to": "F1",
+                  "inlines": [
+                    {
+                      "type": "text",
+                      "text": "12.3%",
+                      "bold": true
+                    }
+                  ]
+                },
+                {
+                  "type": "footnote",
+                  "inlines": [
+                    {
+                      "type": "text",
+                      "text": "合成数据。"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "picture",
+              "src": "samples/media/sample.jpg",
+              "width_pt": 120,
+              "height_pt": 80,
+              "caption": "图 1 示例"
+            },
+            {
+              "type": "table",
+              "head": [
+                [
+                  {
+                    "type": "text",
+                    "text": "编号"
+                  }
+                ]
+              ],
+              "rows": [
+                {
+                  "cells": [
+                    [
+                      {
+                        "type": "text",
+                        "text": "F1"
+                      }
+                    ]
+                  ],
+                  "bookmark": "F1"
+                }
+              ]
+            }
+          ]
+        },
+        "look": {
+          "page": {
+            "paper": "a4",
+            "landscape": true
+          },
+          "page_numbers": true
+        },
+        "name": "报告.docx"
+      },
+      "expect": {
+        "contains": "A4 横向",
+        "data": {
+          "name": "报告.docx",
+          "headings": 1,
+          "pictures": 1,
+          "footnotes": 1,
+          "tables": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "markdown": "# 第一章\n\n正文。",
+        "template": "samples/out/thesis-like.docx"
+      },
+      "expect": {
+        "contains": "用的是模板的样式和页面",
+        "data": {
+          "headings": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "doc": {
+          "blocks": [
+            {
+              "type": "heading",
+              "level": 9,
+              "inlines": []
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "bad_doc"
+      }
+    },
+    {
+      "args": {
+        "doc": {
+          "blocks": [
+            {
+              "type": "picture",
+              "src": "samples/media/没有这张.png",
+              "width_pt": 10,
+              "height_pt": 10
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "file"
+      }
+    }
+  ]
+}

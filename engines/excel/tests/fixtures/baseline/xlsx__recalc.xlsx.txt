@@ -1,0 +1,37 @@
+# xlsx/recalc.xlsx
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo excel.rs · outline
+- 「预算」4 行，到第 4 行、B 列
+
+## pomelo excel.rs · read_rows「预算」
+1：A=项目 | B=金额
+2：A=房租 | B=3200
+3：A=水电 | B=120.5
+4：A=合计 | B==SUM(B2:B3)（结果 3120.5）
+
+## pomelo excel.rs · merged_text「预算」
+
+
+## pomelo office.rs · read_table
+### 预算（3 行数据）
+["项目","金额"]
+["房租","3200"]
+["水电","120.5"]
+["合计","3120.5"]
+
+## pomelo office.rs · table_query rows
+表「预算」（共 3 行）里找到 3 行（行号在前）：
+| 项目 | 金额 |
+| --- | --- |
+1. | 房租 | 3200 |
+2. | 水电 | 120.5 |
+3. | 合计 | 3120.5 |
+
+## pith content.rs · sheet_text
+预算
+项目	金额
+房租	3200
+水电	120.5
+合计	3120.5
+

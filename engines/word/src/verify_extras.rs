@@ -1,0 +1,987 @@
+//! v0.4 新补几样的独立核对（`docs/decisions/0011`）：用 roxmltree 重新读排版前后的文档，不看排版器的报告。
+//!
+//! - 保真：目录那几段（含新加的标题）整段不比，标题上新加的 `_Toc` 书签不算，编号公式段比文字时不看空白；
+//!   别的照 `verify_structure::compare` 一样，一个字、一个结构都不许变。目录插进、删掉了段落时，
+//!   分区、受保护段落、段前分页这几项按挪过的编号对。
+//! - 生效：目录的位置、域代码、条目（和排版后文档里的标题一条一条对：级别、字、先后）、链接和页码域、
+//!   打开时更新域；分级写的目录样式；编号公式每段只剩「制表符、公式、制表符、编号」，居中、靠右两个制表位按版心宽度、
+//!   左对齐、缩进 0。
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use roxmltree::{Document, Node};
+
+use crate::equations::{self, Kind, Target};
+use crate::outline;
+use crate::package::Package;
+use crate::plan::Plan;
+use crate::spec::{Spec, TocStyle};
+use crate::toc::{self, Shift};
+use crate::verify::{Check, Mask};
+use crate::{NS_M, NS_W, Result};
+
+const DOC: &str = "word/document.xml";
+
+fn is(n: &Node, name: &str) -> bool {
+    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
+}
+
+fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+    n.children().find(|c| is(c, name))
+}
+
+fn wattr<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
+    n.attribute((NS_W, name))
+}
+
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// ---------- 目录在哪 ----------
+
+/// 一个正文目录域占的段落（段落编号）；紧挨在前面、用「TOC Heading」样式的段算它的标题
+#[derive(Clone, Debug)]
+pub(crate) struct Region {
+    /// 域开始那一段
+    pub first: usize,
+    pub last: usize,
+    pub code: String,
+    /// 标题段（编号、字）
+    pub title: Option<(usize, String)>,
+    /// 域开始那一段里、域前面的字（目录域从「目录」那一段末尾开始的写法）
+    pub lead: String,
+}
+
+impl Region {
+    pub fn start(&self) -> usize {
+        self.title.as_ref().map_or(self.first, |t| t.0)
+    }
+
+    pub fn len(&self) -> usize {
+        self.last + 1 - self.start()
+    }
+
+    pub fn contains(&self, n: usize) -> bool {
+        (self.start()..=self.last).contains(&n)
+    }
+}
+
+fn para_text(p: Node) -> String {
+    p.descendants()
+        .filter(|n| is(n, "t"))
+        .filter_map(|n| n.text())
+        .collect()
+}
+
+/// 段落的样式名（小写）
+fn style_names(pkg: &Package) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let (styles, default) = outline::read_styles(pkg)?;
+    Ok((
+        styles
+            .into_iter()
+            .map(|(id, s)| (id, s.name.to_lowercase()))
+            .collect(),
+        default,
+    ))
+}
+
+fn style_of(p: Node, names: &BTreeMap<String, String>, default: Option<&str>) -> String {
+    let id = child(p, "pPr")
+        .and_then(|pp| child(pp, "pStyle"))
+        .and_then(|s| wattr(s, "val"))
+        .or(default)
+        .unwrap_or("");
+    names.get(id).cloned().unwrap_or_default()
+}
+
+/// 文档里的正文目录（不含 `\c`、`\a` 的图表目录）
+pub(crate) fn toc_regions(pkg: &Package) -> Result<Vec<Region>> {
+    let xml = pkg.get_str(DOC)?;
+    let doc = crate::verify::parse(&xml)?;
+    let Some(body) = doc.descendants().find(|n| is(n, "body")) else {
+        return Ok(Vec::new());
+    };
+    let paras: Vec<Node> = body.descendants().filter(|n| is(n, "p")).collect();
+    let ord: HashMap<_, usize> = paras
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.id(), i + 1))
+        .collect();
+    let para_of = |n: Node| {
+        n.ancestors()
+            .find(|a| is(a, "p"))
+            .and_then(|p| ord.get(&p.id()).copied())
+            .unwrap_or(0)
+    };
+    let mut stack: Vec<(usize, String, roxmltree::NodeId)> = Vec::new();
+    let mut out = Vec::new();
+    for n in body.descendants() {
+        if is(&n, "fldChar") {
+            match wattr(n, "fldCharType") {
+                Some("begin") => stack.push((para_of(n), String::new(), n.id())),
+                Some("end") => {
+                    if let Some((first, code, begin)) = stack.pop()
+                        && toc::is_main_toc(&code)
+                    {
+                        out.push((first, para_of(n), code, Some(begin)));
+                    }
+                }
+                _ => {}
+            }
+        } else if is(&n, "instrText") {
+            if let Some(top) = stack.last_mut() {
+                top.1.push_str(n.text().unwrap_or(""));
+            }
+        } else if is(&n, "fldSimple")
+            && let Some(code) = wattr(n, "instr")
+            && toc::is_main_toc(code)
+        {
+            let p = para_of(n);
+            out.push((p, p, code.to_string(), None));
+        }
+    }
+    let (names, default) = style_names(pkg)?;
+    Ok(out
+        .into_iter()
+        .map(|(first, last, code, begin)| {
+            let title = (first > 1)
+                .then(|| paras[first - 2])
+                .filter(|p| style_of(*p, &names, default.as_deref()) == toc::TOC_HEADING)
+                .map(|p| (first - 1, para_text(p)));
+            let lead = begin
+                .map(|b| {
+                    paras[first - 1]
+                        .descendants()
+                        .take_while(|d| d.id() != b)
+                        .filter(|d| is(d, "t"))
+                        .filter_map(|d| d.text())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Region {
+                first,
+                last,
+                code,
+                title,
+                lead,
+            }
+        })
+        .collect())
+}
+
+fn bookmark_names(pkg: &Package) -> Result<BTreeSet<String>> {
+    let xml = pkg.get_str(DOC)?;
+    let doc = crate::verify::parse(&xml)?;
+    Ok(doc
+        .descendants()
+        .filter(|n| is(n, "bookmarkStart"))
+        .filter_map(|n| wattr(n, "name").map(String::from))
+        .collect())
+}
+
+// ---------- 按规范和计划，排版前后该怎么对 ----------
+
+/// 新补几样的预期：目录挪了几段、保真核对略过哪些段、要排的编号公式
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Expect {
+    pub shift: Option<Shift>,
+    pub before: Mask,
+    pub after: Mask,
+    pub toc_before: Option<Region>,
+    pub toc_after: Option<Region>,
+    pub equations: Vec<Target>,
+    /// 要排的表注（排版前的段落编号）
+    pub notes: Vec<usize>,
+}
+
+impl Expect {
+    pub fn masked(&self) -> bool {
+        !(self.before.skip.is_empty()
+            && self.after.skip.is_empty()
+            && self.before.squash.is_empty()
+            && self.after.marks.is_empty())
+    }
+
+    /// 排版前的段落编号 → 排版后的
+    pub fn map(&self, n: usize) -> usize {
+        self.shift.map_or(n, |s| s.map(n))
+    }
+
+    /// 排版后的段落编号 → 排版前的；目录自己的那几段是 None
+    pub fn back(&self, n: usize) -> Option<usize> {
+        match (&self.shift, &self.toc_after) {
+            (Some(s), Some(a)) => {
+                if a.contains(n) {
+                    None
+                } else if n > a.last {
+                    Some(n.saturating_add_signed(-s.delta))
+                } else {
+                    Some(n)
+                }
+            }
+            _ => Some(n),
+        }
+    }
+}
+
+pub(crate) fn expect(
+    before: &Package,
+    after: &Package,
+    spec: &Spec,
+    plan: &Plan,
+) -> Result<Expect> {
+    let st = &spec.structure;
+    let mut ex = Expect::default();
+    if st.toc.is_some() {
+        let rb = toc_regions(before)?.into_iter().next();
+        let ra = toc_regions(after)?.into_iter().next();
+        ex.shift = match (&rb, &ra) {
+            (Some(b), Some(a)) => Some(Shift {
+                from: b.last + 1,
+                delta: a.len() as isize - b.len() as isize,
+            }),
+            (None, Some(a)) => Some(Shift {
+                from: a.start(),
+                delta: a.len() as isize,
+            }),
+            _ => None,
+        };
+        if let Some(b) = &rb {
+            ex.before.skip.extend(b.start()..=b.last);
+        }
+        if let Some(a) = &ra {
+            ex.after.skip.extend(a.start()..=a.last);
+            let had = bookmark_names(before)?;
+            ex.after.marks = bookmark_names(after)?
+                .into_iter()
+                .filter(|n| n.starts_with("_Toc") && !had.contains(n))
+                .collect();
+        }
+        ex.toc_before = rb;
+        ex.toc_after = ra;
+    }
+    if st.equation_numbers == Some(true) {
+        let (list, _) = equations::targets(before, plan, &outline::read(before)?)?;
+        for t in &list {
+            for n in [t.paragraph, t.number_para] {
+                ex.before.squash.insert(n);
+                ex.after.squash.insert(ex.map(n));
+            }
+        }
+        ex.equations = list;
+    }
+    if spec.table_note.is_some() {
+        ex.notes = crate::table_notes::targets(before, plan, &outline::read(before)?)?.notes;
+    }
+    Ok(ex)
+}
+
+// ---------- 生效 ----------
+
+/// 目录里的一条：级别（toc N）、字、链接指的书签、页码域指的书签
+#[derive(Debug)]
+struct Got {
+    level: Option<u8>,
+    text: String,
+    anchor: Option<String>,
+    pageref: Option<String>,
+}
+
+fn entry_of(p: Node, names: &BTreeMap<String, String>, default: Option<&str>) -> Option<Got> {
+    let link = p
+        .descendants()
+        .find(|n| is(n, "hyperlink") && wattr(*n, "anchor").is_some())?;
+    let level = style_of(p, names, default)
+        .strip_prefix("toc ")
+        .and_then(|n| n.parse().ok());
+    let mut text = String::new();
+    for n in link.descendants() {
+        if is(&n, "fldChar") && wattr(n, "fldCharType") == Some("begin") {
+            break;
+        }
+        if is(&n, "t") {
+            text.push_str(n.text().unwrap_or(""));
+        } else if is(&n, "tab") && n.parent().is_some_and(|r| is(&r, "r")) {
+            text.push('\t');
+        }
+    }
+    let code: String = link
+        .descendants()
+        .filter(|n| is(n, "instrText"))
+        .filter_map(|n| n.text())
+        .collect();
+    let mut words = code.split_whitespace();
+    let pageref = (words.next() == Some("PAGEREF")).then(|| words.next().unwrap_or("").to_string());
+    Some(Got {
+        level,
+        text: text.trim_end_matches('\t').to_string(),
+        anchor: wattr(link, "anchor").map(String::from),
+        pageref,
+    })
+}
+
+fn push(out: &mut Vec<Check>, item: &str, problem: Option<String>, good: String) {
+    out.push(Check {
+        item: item.to_string(),
+        ok: problem.is_none(),
+        detail: problem.unwrap_or(good),
+    });
+}
+
+fn toc_checks(
+    before: &Package,
+    after: &Package,
+    spec: &Spec,
+    plan: &Plan,
+    ex: &Expect,
+    out: &mut Vec<Check>,
+) -> Result<()> {
+    let Some(tb) = &spec.structure.toc else {
+        return Ok(());
+    };
+    let Some(a) = &ex.toc_after else {
+        push(
+            out,
+            "目录",
+            Some(if plan.layout.toc_at.is_none() {
+                "文档里没有目录，计划里也没有指出目录放在哪（layout.toc_at）".into()
+            } else {
+                "排版后找不到目录".into()
+            }),
+            String::new(),
+        );
+        return Ok(());
+    };
+    let o = outline::read(after)?;
+    let xml = after.get_str(DOC)?;
+    let doc = crate::verify::parse(&xml)?;
+    let paras: Vec<Node> = doc.descendants().filter(|n| is(n, "p")).collect();
+    let (names, default) = style_names(after)?;
+
+    // 位置和标题
+    let generated = ex.toc_before.is_none();
+    let problem = if generated {
+        let next = o.paragraphs.get(a.last).map(|p| squash(&p.text));
+        match (&plan.layout.toc_at, tb.title()) {
+            (None, _) => Some("排版前没有目录，计划里也没有目录的位置，却多了一个目录".into()),
+            (Some(at), _) if !next.is_some_and(|t| t.starts_with(&squash(&at.text))) => Some(
+                format!("目录后面不是「{}」", outline::snippet(&at.text, 12)),
+            ),
+            (_, Some(t)) if a.title.as_ref().map(|x| squash(&x.1)) != Some(squash(t)) => {
+                Some(format!("目录的标题不是「{t}」"))
+            }
+            (_, None) if a.title.is_some() => Some("规范说不加标题，目录前面却有标题".into()),
+            _ => None,
+        }
+    } else {
+        let b = ex.toc_before.as_ref().expect("排版前的目录");
+        if a.start() != b.start() {
+            Some(format!(
+                "目录从第 {} 段挪到了第 {} 段",
+                b.start(),
+                a.start()
+            ))
+        } else if b.title.as_ref().map(|t| &t.1) != a.title.as_ref().map(|t| &t.1)
+            || squash(&b.lead) != squash(&a.lead)
+        {
+            Some("目录的标题变了".into())
+        } else {
+            None
+        }
+    };
+    push(
+        out,
+        "目录：位置",
+        problem,
+        if generated {
+            format!(
+                "新生成，从第 {} 段起{}",
+                a.start(),
+                a.title
+                    .as_ref()
+                    .map(|t| format!("，标题「{}」", t.1))
+                    .unwrap_or_default()
+            )
+        } else {
+            format!("原来的位置（第 {} 段起）", a.start())
+        },
+    );
+
+    // 域代码：新生成的收 1–N 级、带链接；更新的照原来的（规范改了级数就只改 \o）
+    let (code_ok, want_code) = match &ex.toc_before {
+        None => {
+            let d = tb.depth.unwrap_or(toc::DEFAULT_DEPTH);
+            (
+                toc::depth_of(&a.code) == Some(d) && a.code.split_whitespace().any(|s| s == "\\h"),
+                format!("收 1–{d} 级标题，带跳到标题的链接"),
+            )
+        }
+        Some(b) => {
+            let want = match tb.depth {
+                Some(d) if toc::depth_of(&b.code) != Some(d) => toc::with_depth(&b.code, d),
+                _ => b.code.clone(),
+            };
+            (norm(&a.code) == norm(&want), format!("「{}」", norm(&want)))
+        }
+    };
+    push(
+        out,
+        "目录：域代码",
+        (!code_ok).then(|| format!("域代码是「{}」，应是 {want_code}", norm(&a.code))),
+        want_code.clone(),
+    );
+
+    // 条目：和排版后文档里的标题一条一条对
+    let rule = toc::rule_of(&a.code);
+    let want = toc::entries(&o, &rule, &|n| a.contains(n));
+    let got: Vec<Got> = (a.first..=a.last)
+        .filter_map(|n| paras.get(n - 1))
+        .filter_map(|p| entry_of(*p, &names, default.as_deref()))
+        .collect();
+    let mut problem = None;
+    if got.len() != want.len() {
+        problem = Some(format!("目录有 {} 条，标题有 {} 个", got.len(), want.len()));
+    }
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        if problem.is_some() {
+            break;
+        }
+        if g.level != Some(w.level) || norm(&g.text) != norm(&w.text) {
+            problem = Some(format!(
+                "第 {} 条是「{}」（{} 级），标题是「{}」（{} 级）",
+                i + 1,
+                outline::snippet(&g.text, 16),
+                g.level.map_or("?".into(), |l| l.to_string()),
+                outline::snippet(&w.text, 16),
+                w.level
+            ));
+        }
+    }
+    push(
+        out,
+        "目录：条目和标题对得上",
+        problem,
+        format!("{} 条（字、级别、先后和标题一样）", want.len()),
+    );
+
+    // 链接、页码域
+    let marks: HashMap<&str, usize> = doc
+        .descendants()
+        .filter(|n| is(n, "bookmarkStart"))
+        .filter_map(|n| {
+            let p = n.ancestors().find(|x| is(x, "p"))?;
+            let i = paras.iter().position(|x| x.id() == p.id())?;
+            Some((wattr(n, "name")?, i + 1))
+        })
+        .collect();
+    let mut problem = None;
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        let anchor = g.anchor.as_deref().unwrap_or("");
+        let p = if marks.get(anchor) != Some(&w.paragraph) {
+            Some("链接没有指到标题上的书签")
+        } else if g.pageref.as_deref() != Some(anchor) {
+            Some("页码域没有指到同一个书签")
+        } else {
+            None
+        };
+        if let Some(p) = p {
+            problem = Some(format!(
+                "第 {} 条「{}」：{p}",
+                i + 1,
+                outline::snippet(&g.text, 16)
+            ));
+            break;
+        }
+    }
+    push(
+        out,
+        "目录：链接和页码域",
+        problem,
+        "每条都跳到标题，页码域等 Word 更新".into(),
+    );
+
+    // 打开时更新域
+    let settings = after.get_str("word/settings.xml").unwrap_or_default();
+    let on = crate::verify::parse(&settings).ok().is_some_and(|d| {
+        d.root_element()
+            .children()
+            .find(|c| is(c, "updateFields"))
+            .is_some_and(|u| !matches!(wattr(u, "val"), Some("false" | "0" | "off")))
+    });
+    push(
+        out,
+        "目录：打开时更新域",
+        (!on).then(|| "没有打开「打开时更新域」，目录的页码不会自己填".into()),
+        "Word 打开时更新目录和页码".into(),
+    );
+    let _ = before;
+    Ok(())
+}
+
+/// 版心宽度：管着这一段的分节
+fn width_of(p: Node) -> i64 {
+    let body = p.ancestors().find(|a| is(a, "body"));
+    let top = p
+        .ancestors()
+        .find(|a| a.parent().is_some_and(|x| is(&x, "body")))
+        .unwrap_or(p);
+    let sect = body.and_then(|b| {
+        b.children()
+            .filter(|c| c.is_element())
+            .skip_while(|c| c.id() != top.id())
+            .find_map(|c| child(c, "pPr").and_then(|pp| child(pp, "sectPr")))
+            .or_else(|| child(b, "sectPr"))
+    });
+    let num = |e: Option<Node>, k: &str, d: i64| {
+        e.and_then(|e| wattr(e, k))
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(d)
+    };
+    let (sz, mar) = (
+        sect.and_then(|s| child(s, "pgSz")),
+        sect.and_then(|s| child(s, "pgMar")),
+    );
+    (num(sz, "w", 11906) - num(mar, "left", 1800) - num(mar, "right", 1800) - num(mar, "gutter", 0))
+        .max(2000)
+}
+
+/// 编号公式段排版后看得见的东西：制表符 `\t`、公式 `￼`、字
+fn visible(p: Node) -> String {
+    let mut out = String::new();
+    let mut code: Vec<bool> = Vec::new();
+    let mut stack = vec![p];
+    let mut order = Vec::new();
+    while let Some(n) = stack.pop() {
+        order.push(n);
+        let kids: Vec<Node> = n.children().filter(|c| c.is_element()).collect();
+        for k in kids.into_iter().rev() {
+            stack.push(k);
+        }
+    }
+    let mut skip_under: Option<Node> = None;
+    for n in order.into_iter().skip(1) {
+        if let Some(s) = skip_under {
+            if n.ancestors().any(|a| a.id() == s.id()) {
+                continue;
+            }
+            skip_under = None;
+        }
+        let ns = n.tag_name().namespace();
+        let name = n.tag_name().name();
+        if ns == Some(NS_M) && name == "oMath" {
+            out.push('\u{FFFC}');
+            skip_under = Some(n);
+            continue;
+        }
+        if ns != Some(NS_W) {
+            continue;
+        }
+        match name {
+            "pPr" | "rPr" | "instrText" => skip_under = Some(n),
+            "object" | "drawing" | "pict" => {
+                out.push('\u{FFFC}');
+                skip_under = Some(n);
+            }
+            "fldChar" => match wattr(n, "fldCharType") {
+                Some("begin") => code.push(true),
+                Some("separate") => {
+                    if let Some(x) = code.last_mut() {
+                        *x = false;
+                    }
+                }
+                Some("end") => {
+                    code.pop();
+                }
+                _ => {}
+            },
+            "t" if !code.last().copied().unwrap_or(false) => out.push_str(n.text().unwrap_or("")),
+            "tab" if n.parent().is_some_and(|r| is(&r, "r")) => out.push('\t'),
+            "noBreakHyphen" => out.push_str(equations::NB_HYPHEN),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 公式段的字：`tail` 是最后一个公式后面应有的（同一段的是「⇥编号」，编号在下一段的是「⇥」，表格里的是空的）；
+/// `tab_before`：第一个公式前面是不是一个制表符
+fn formula_text(p: Node, tab_before: bool, tail: &str) -> Option<String> {
+    let seen = visible(p);
+    let head = if tab_before { "\t\u{FFFC}" } else { "\u{FFFC}" };
+    let ok = seen.starts_with(head)
+        && seen
+            .rfind('\u{FFFC}')
+            .is_some_and(|i| seen[i + '\u{FFFC}'.len_utf8()..] == *tail);
+    (!ok).then(|| {
+        format!(
+            "排出来是「{}」，应是「{}公式{}」",
+            seen.replace('\t', "⇥").replace('\u{FFFC}', "公式"),
+            if tab_before { "⇥" } else { "" },
+            tail.replace('\t', "⇥")
+        )
+    })
+}
+
+fn zero_indent(ppr: Option<Node>) -> bool {
+    let ind = ppr.and_then(|pp| child(pp, "ind"));
+    let zero = |k: &str| ind.and_then(|i| wattr(i, k)).is_some_and(|v| v == "0");
+    let none = |k: &str| ind.is_some_and(|i| wattr(i, k).is_none_or(|v| v == "0"));
+    zero("left")
+        && zero("firstLine")
+        && none("hanging")
+        && none("hangingChars")
+        && none("firstLineChars")
+        && none("leftChars")
+}
+
+/// 表格里的一格：字对、对齐对、缩进 0
+fn cell_problem(p: Node, number: Option<&str>) -> Option<String> {
+    let (text, want) = match number {
+        Some(n) => {
+            let seen = visible(p);
+            (
+                (seen != n)
+                    .then(|| format!("编号那格是「{}」，应是「{n}」", seen.replace('\t', "⇥"))),
+                "right",
+            )
+        }
+        None => (formula_text(p, false, ""), "center"),
+    };
+    if text.is_some() {
+        return text;
+    }
+    let ppr = child(p, "pPr");
+    let jc = ppr
+        .and_then(|pp| child(pp, "jc"))
+        .and_then(|j| wattr(j, "val"));
+    let ok = match want {
+        "right" => matches!(jc, Some("right" | "end")),
+        _ => jc == Some("center"),
+    };
+    if !ok {
+        return Some(format!(
+            "{}那格对齐是 {}，应是{}",
+            if number.is_some() { "编号" } else { "公式" },
+            jc.unwrap_or("（随样式）"),
+            if want == "right" { "靠右" } else { "居中" }
+        ));
+    }
+    (!zero_indent(ppr)).then(|| "缩进没有清成 0".into())
+}
+
+fn equation_problem(
+    p: Node,
+    tail: &str,
+    styles: Option<&Document>,
+    default: Option<&str>,
+) -> Option<String> {
+    if let Some(bad) = formula_text(p, true, tail) {
+        return Some(bad);
+    }
+    layout_problem(p, width_of(p), styles, default)
+}
+
+/// 居中、靠右两个制表位（版心宽度）、样式的制表位清掉、左对齐、缩进 0
+fn layout_problem(
+    p: Node,
+    width: i64,
+    styles: Option<&Document>,
+    default: Option<&str>,
+) -> Option<String> {
+    let ppr = child(p, "pPr");
+    let tabs: Vec<(String, i64)> = ppr
+        .and_then(|pp| child(pp, "tabs"))
+        .map(|t| {
+            t.children()
+                .filter(|c| is(c, "tab"))
+                .map(|c| {
+                    (
+                        wattr(c, "val").unwrap_or("").to_string(),
+                        wattr(c, "pos").and_then(|v| v.parse().ok()).unwrap_or(-1),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has = |val: &str, pos: i64| tabs.iter().any(|(v, p)| v == val && (p - pos).abs() <= 2);
+    if !has("center", width / 2) || !has("right", width) {
+        return Some(format!(
+            "制表位不对：应有居中 {} 和靠右 {}（版心宽 {width}）",
+            width / 2,
+            width
+        ));
+    }
+    let sid = ppr
+        .and_then(|pp| child(pp, "pStyle"))
+        .and_then(|s| wattr(s, "val"))
+        .or(default);
+    if let Some(sd) = styles {
+        for pos in equations::style_tabs(sd, sid) {
+            if (pos - width / 2).abs() > 2 && (pos - width).abs() > 2 && !has("clear", pos) {
+                return Some(format!("样式自带的制表位 {pos} 没清掉"));
+            }
+        }
+    }
+    let jc = ppr
+        .and_then(|pp| child(pp, "jc"))
+        .and_then(|j| wattr(j, "val"));
+    if !matches!(jc, Some("left" | "start")) {
+        return Some(format!("对齐是 {}，应是左对齐", jc.unwrap_or("（随样式）")));
+    }
+    (!zero_indent(ppr)).then(|| "缩进没有清成 0".into())
+}
+
+fn equation_checks(after: &Package, ex: &Expect, out: &mut Vec<Check>) -> Result<()> {
+    if ex.equations.is_empty() {
+        return Ok(());
+    }
+    let xml = after.get_str(DOC)?;
+    let doc = crate::verify::parse(&xml)?;
+    let paras: Vec<Node> = doc.descendants().filter(|n| is(n, "p")).collect();
+    let sx = after.get_str("word/styles.xml").unwrap_or_default();
+    let sdoc = crate::verify::parse(&sx).ok();
+    let default = sdoc.as_ref().and_then(equations::default_style);
+    let mut bad = Vec::new();
+    for t in &ex.equations {
+        let (n, k) = (ex.map(t.paragraph), ex.map(t.number_para));
+        let (Some(p), Some(np)) = (paras.get(n - 1), paras.get(k - 1)) else {
+            bad.push(format!(
+                "第 {} 段{}：排版后找不到这一段",
+                t.paragraph, t.number
+            ));
+            continue;
+        };
+        let (sd, df) = (sdoc.as_ref(), default.as_deref());
+        let p = match t.kind {
+            Kind::Inline => equation_problem(*p, &format!("\t{}", t.number), sd, df),
+            Kind::Hidden => equation_problem(*p, "\t", sd, df)
+                .or_else(|| {
+                    (!equations::hidden_mark(*p)).then(|| "公式段的段落标记不再隐藏".into())
+                })
+                .or_else(|| {
+                    let seen = visible(*np);
+                    (seen != t.number).then(|| {
+                        format!(
+                            "编号段是「{}」，应是「{}」",
+                            seen.replace('\t', "⇥"),
+                            t.number
+                        )
+                    })
+                })
+                .or_else(|| {
+                    // 只有 vanish 时 Word 用编号段的排法：编号段也要同样的制表位
+                    layout_problem(*np, width_of(*p), sd, df).map(|x| format!("编号段：{x}"))
+                }),
+            Kind::Table => cell_problem(*p, None).or_else(|| cell_problem(*np, Some(&t.number))),
+        };
+        if let Some(p) = p {
+            bad.push(format!("第 {} 段{}：{p}", t.paragraph, t.number));
+        }
+    }
+    push(
+        out,
+        "编号公式：公式居中、编号靠右",
+        (!bad.is_empty()).then(|| {
+            format!(
+                "{} 段不对：{}",
+                bad.len(),
+                bad.iter().take(3).cloned().collect::<Vec<_>>().join("；")
+            )
+        }),
+        {
+            let of = |k: Kind| ex.equations.iter().filter(|t| t.kind == k).count();
+            let mut parts = vec![format!(
+                "{} 处（居中、靠右两个制表位，编号前后的空白换成了制表符",
+                ex.equations.len()
+            )];
+            if of(Kind::Hidden) > 0 {
+                parts.push(format!("编号在下一段的 {} 处", of(Kind::Hidden)));
+            }
+            if of(Kind::Table) > 0 {
+                parts.push(format!(
+                    "表格排的 {} 处：公式那格居中、编号那格靠右",
+                    of(Kind::Table)
+                ));
+            }
+            parts.join("；") + "）"
+        },
+    );
+    Ok(())
+}
+
+fn note_checks(after: &Package, ex: &Expect, out: &mut Vec<Check>) -> Result<()> {
+    if ex.notes.is_empty() {
+        return Ok(());
+    }
+    let xml = after.get_str(DOC)?;
+    let doc = crate::verify::parse(&xml)?;
+    let paras: Vec<Node> = doc.descendants().filter(|n| is(n, "p")).collect();
+    let (names, default) = style_names(after)?;
+    let want = crate::format::TABLE_NOTE_STYLE.1.to_lowercase();
+    let bad: Vec<String> = ex
+        .notes
+        .iter()
+        .filter(|n| {
+            paras
+                .get(ex.map(**n) - 1)
+                .is_none_or(|p| style_of(*p, &names, default.as_deref()) != want)
+        })
+        .map(|n| format!("第 {n} 段"))
+        .collect();
+    push(
+        out,
+        "表注：紧跟表格的「注：」段",
+        (!bad.is_empty()).then(|| format!("{} 没有用表注样式", bad.join("、"))),
+        format!("{} 段用了表注样式（RL Table Note）", ex.notes.len()),
+    );
+    Ok(())
+}
+
+/// 正文最后的分节（body 下的 sectPr）的版心宽度
+fn body_width(doc: &Document) -> i64 {
+    let sect = doc
+        .descendants()
+        .find(|n| is(n, "body"))
+        .and_then(|b| child(b, "sectPr"));
+    let num = |e: Option<Node>, k: &str, d: i64| {
+        e.and_then(|e| wattr(e, k))
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(d)
+    };
+    let (sz, mar) = (
+        sect.and_then(|s| child(s, "pgSz")),
+        sect.and_then(|s| child(s, "pgMar")),
+    );
+    (num(sz, "w", 11906) - num(mar, "left", 1800) - num(mar, "right", 1800) - num(mar, "gutter", 0))
+        .max(2000)
+}
+
+fn separator_checks(
+    before: &Package,
+    after: &Package,
+    spec: &Spec,
+    out: &mut Vec<Check>,
+) -> Result<()> {
+    let Some(fs) = &spec.structure.footnote_separator else {
+        return Ok(());
+    };
+    let had = before
+        .get_str("word/footnotes.xml")
+        .is_ok_and(|x| x.contains("separator"));
+    if !had {
+        return Ok(());
+    }
+    let xml = after.get_str("word/footnotes.xml")?;
+    let doc = crate::verify::parse(&xml)?;
+    let dx = after.get_str(DOC)?;
+    let width = body_width(&crate::verify::parse(&dx)?);
+    let (length, size) = (fs.length_twips(width), fs.size_eighths());
+    let sep: Vec<Node> = doc
+        .descendants()
+        .filter(|n| is(n, "footnote") && wattr(*n, "type") == Some("separator"))
+        .collect();
+    let problem = if sep.is_empty() {
+        Some("脚注部件里没有分隔符".to_string())
+    } else if sep
+        .iter()
+        .any(|f| f.descendants().any(|n| is(&n, "separator")))
+    {
+        Some("Word 自己画的分隔线还在".into())
+    } else {
+        let line = sep
+            .iter()
+            .flat_map(|f| f.children())
+            .filter(|p| is(p, "p"))
+            .find_map(|p| {
+                let ppr = child(p, "pPr")?;
+                let b = child(ppr, "pBdr").and_then(|b| child(b, "bottom"))?;
+                let ind = child(ppr, "ind");
+                Some((
+                    wattr(b, "val").unwrap_or("").to_string(),
+                    wattr(b, "sz")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(0),
+                    ind.and_then(|i| wattr(i, "right"))
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(0),
+                    ind.and_then(|i| wattr(i, "left"))
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(0),
+                ))
+            });
+        match line {
+            None => Some("分隔符段落没有下边框".into()),
+            Some((val, _, _, _)) if val != "single" => Some(format!("分隔线是 {val}，应是实线")),
+            Some((_, sz, _, _)) if sz != size => Some(format!(
+                "分隔线粗 {} 磅，应是 {} 磅",
+                sz as f64 / 8.0,
+                size as f64 / 8.0
+            )),
+            Some((_, _, right, left)) if left != 0 || (width - right - length).abs() > 2 => {
+                Some(format!(
+                    "分隔线长 {:.2} cm，应是 {:.2} cm",
+                    (width - right - left) as f64 / 1440.0 * 2.54,
+                    length as f64 / 1440.0 * 2.54
+                ))
+            }
+            _ => None,
+        }
+    };
+    push(
+        out,
+        "脚注分隔线",
+        problem,
+        format!(
+            "长 {:.2} cm、粗 {} 磅",
+            length as f64 / 1440.0 * 2.54,
+            size as f64 / 8.0
+        ),
+    );
+    Ok(())
+}
+
+/// 新补几样逐项核对（结构类的；`verify_structure::check` 末尾调）
+pub(crate) fn check(
+    before: &Package,
+    after: &Package,
+    spec: &Spec,
+    plan: &Plan,
+    ex: &Expect,
+) -> Result<Vec<Check>> {
+    let mut out = Vec::new();
+    toc_checks(before, after, spec, plan, ex, &mut out)?;
+    equation_checks(after, ex, &mut out)?;
+    note_checks(after, ex, &mut out)?;
+    separator_checks(before, after, spec, &mut out)?;
+    Ok(out)
+}
+
+/// 新补几样里只是样式的（分级写的目录样式）
+pub(crate) fn style_checks(after: &Package, spec: &Spec) -> Result<Vec<Check>> {
+    let mut list = Vec::new();
+    if let Some(TocStyle::Levels(v)) = &spec.toc {
+        for h in v {
+            list.push((
+                format!("目录 {} 级", h.level),
+                format!("toc {}", h.level),
+                &h.style,
+            ));
+        }
+    }
+    if let Some(ts) = &spec.table_note {
+        list.push((
+            "表注".to_string(),
+            crate::format::TABLE_NOTE_STYLE.1.to_string(),
+            ts,
+        ));
+    }
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::verify::check_named(after, &list)
+}

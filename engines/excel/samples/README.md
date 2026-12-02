@@ -1,0 +1,44 @@
+# 样本
+
+三套，用法见 `docs/design.md` §9。
+
+## 代码生成的（`src/samples.rs`，feature `samples`）
+
+`cargo run --features samples --example excel_samples` 写到 `samples/out/`（不提交）；加 `--big` 再写一份 10 万行 × 10 列的大表，`examples/measure.rs` 拿它量时间和内存（`docs/decisions/0003`）。
+
+| 样本 | 内容 |
+| --- | --- |
+| `xlsx/budget.xlsx` | Pomelo `youzi/excel.rs` 的 `tests::sample_xlsx` 原样：共享字符串（含富文本）、日期、百分比、自定义日期格式、共享公式、合并的标题、合计、第二张表引用带空格的表名、定义的名称、`calcChain` |
+| `xlsx/platform.xlsx` | Pith `research/fixtures.rs` 的 `platform_xlsx`：行内字符串、没有样式表 |
+| `xlsx/kinds.xlsx` | 每种格子各一个：富文本、注音、行内字符串、浮点误差、很大的数、各种日期和时间格式、引号里有字母的数字格式、三种百分比、布尔、错误、公式（没存结果、新函数、文字/错误/布尔结果）、共享公式、数组公式、`007`、18 位证件号、很长的格子、带换行、1900 年的闰年错（序号 1、59、60、61）、只有样式的空格子；样式表里带一个把 14 号重定义成百分比的差异格式（`<dxfs>`，读格子时不该算） |
+| `xlsx/structure.xlsx` | 合并的标题、空行、第 3 行才是表头、隐藏的行和列、竖着合并的格子、筛选、数据验证、超链接；隐藏的表、很隐藏的表、设了保护的表、表名带引号和空格、只有数字的表、只有一列的表 |
+| `xlsx/date1904.xlsx` | 从 1904 年起算的日期（含序号 0） |
+| `xlsx/recalc.xlsx` | 整份要 Excel 打开时全量重算（引擎写过、Excel 还没存过的样子） |
+| `xlsx/markers.xlsx` | 只放标记的表：有图、有批注、有表格对象、有透视表、扩展格式，外加一张图表页 |
+| `xlsx/odd.xlsx` | 别的程序写的怪样子：`x:` 前缀、没有 `r` 的行和格子、绝对路径的关系、共享字符串不在默认位置、`t="d"` 的 ISO 日期、`<v>` 前后的空白 |
+| `xlsx/empty.xlsx` | 只有一张空表 |
+| `bad/` | 不是表格（.docx）、坏了（只剩一半字节）、没有 workbook.xml |
+| `old/report2003.xls` | Excel 2003 的 XML 表格，照 Excel 另存的写法：日期、百分比、时间的样式，合并的标题，隐藏的行、列、表，设了保护的表，R1C1 的公式（相对、绝对、范围、别的表），布尔、错误、富文本、`ss:Index` 跳格 |
+| `old/gbk2003.xml` | 网站导出的那种 Excel 2003 XML：开头声明 gb2312、整份 GBK |
+| `web/` | 冒充 .xls 的网页：gb2312 的 HTML 表格、存成「单个文件网页」的 .mht |
+| `csv/` | UTF-8、带 BOM + CRLF、UTF-16 LE（制表符）/ BE / 没有 BOM 的 LE、GBK、Big5（繁体）、分号（小数逗号）、`.tsv`、只用 `\r` 换行、各种引号的写法；前几份第一行是没有分隔符的表题 |
+
+改了样本：`ENGINE_EXCEL_BLESS=1 cargo test --features samples --test baseline` 重存旧代码的对照，标了 `to_excel` 的再跑一遍 `scripts/fixed-samples.sh`。
+
+## 借 Excel 转的固定样本（`fixed/`，提交）
+
+纯 Rust 写不出 .xls、.xlsb，Excel 存的 .xlsx、.ods 也和代码拼的不一样，所以借本机的 Excel 另存一份提交进来。都是从上面生成的样本转的，没有许可证问题。
+
+- 怎么转：`scripts/fixed-samples.sh`（AppleScript 控制 Excel：打开 → 另存成 .xlsx、.xls（Excel 97–2004）、.xlsb、.ods → 关掉不存）。.ods 不在 Excel 的脚本词典里，用它的格式号 60。
+- 哪几份：`platform`、`kinds`、`structure`、`date1904`、`empty`，各 4 种格式；另有 `locked.xlsx`：`platform` 加了打开密码（测试用的密码 `engine-excel-test`），只用来测「打不开」。
+- Pomelo 的 `budget` 不转：它的 `calcChain.xml` 用了占位的命名空间，Excel 要修复才打得开。`markers`、`odd`、`recalc` 也不转（壳部件、怪写法 Excel 会修掉）。
+- 转的时候：Microsoft Excel 16.115.2（macOS），2026-11-27。第一次控制 Excel 要在系统里允许；Excel 的沙盒对每份文件弹一次「Grant Access」，要站主点。读的路径用 POSIX 路径，另存的路径要在 `tell` 外面换成冒号路径，否则报参数错误或超时。
+- 文件里带着 Excel 写的作者名（`lastModifiedBy`、`dc:creator`、Last Saved By），站主 2026-11-27 定：原样提交。
+
+读：`.xlsx` 在 v0.2 Phase 2 起读，和 calamine 逐格核对（`tests/read.rs`）；`.xls`、`.xlsb`、`.ods` 在 Phase 4 读，读出的值和 Excel 存的 .xlsx 逐格比（`tests/formats.rs`，差别见 `docs/decisions/0004`）。
+
+**Numbers**（`platform`、`structure`、`date1904` 的 `.numbers`）：`scripts/numbers-samples.sh` 借本机 Numbers 16（「Numbers Creator Studio」，按 bundle id 找）把 Excel 存的 .xlsx 另存成 .numbers，2026-11-28。第一次控制 Numbers 时有一个窗口要站主点。每份约 600 KB（Numbers 存了预览图）；`Metadata/Properties.plist` 里只有文档的 UUID，没有用户名。读回来和 .xlsx 原件比：`tests/formats.rs` 的 `numbers_files_through_numbers`（要 `ENGINE_EXCEL_NUMBERS=1`）。
+
+## 真实文件（`local/`，不提交）
+
+站主的副本，或公开下载的测试文件（来源记在 `local/SOURCES.md`）。核对见 `tests/real.rs`、`tests/baseline.rs` 开头。

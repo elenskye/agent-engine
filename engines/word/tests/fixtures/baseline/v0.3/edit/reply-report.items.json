@@ -1,0 +1,86 @@
+[
+  {
+    "fixed": null,
+    "item": 0,
+    "table": false,
+    "text": "# 租房调研"
+  },
+  {
+    "fixed": null,
+    "item": 1,
+    "table": false,
+    "text": "结论：选朝阳那套 [1]。\n第二行。"
+  },
+  {
+    "fixed": null,
+    "item": 2,
+    "table": false,
+    "text": "## 比较"
+  },
+  {
+    "fixed": null,
+    "item": 3,
+    "table": true,
+    "text": "| **房子** | **月租** |\n| 朝阳 | 6500 |\n| 海淀 | 5200 |"
+  },
+  {
+    "fixed": "空段",
+    "item": 4,
+    "table": false,
+    "text": ""
+  },
+  {
+    "fixed": null,
+    "item": 5,
+    "table": false,
+    "text": "- 采光好"
+  },
+  {
+    "fixed": null,
+    "item": 6,
+    "table": false,
+    "text": "- 朝南"
+  },
+  {
+    "fixed": null,
+    "item": 7,
+    "table": false,
+    "text": "- 通勤 35 分钟"
+  },
+  {
+    "fixed": null,
+    "item": 8,
+    "table": false,
+    "text": "1. 先签合同"
+  },
+  {
+    "fixed": null,
+    "item": 9,
+    "table": false,
+    "text": "1. 再搬家"
+  },
+  {
+    "fixed": null,
+    "item": 10,
+    "table": false,
+    "text": "中介说可以再谈。"
+  },
+  {
+    "fixed": null,
+    "item": 11,
+    "table": false,
+    "text": "rent = 6500"
+  },
+  {
+    "fixed": null,
+    "item": 12,
+    "table": false,
+    "text": "# 出处"
+  },
+  {
+    "fixed": null,
+    "item": 13,
+    "table": false,
+    "text": "[1] 看房记录.md · 结论"
+  }
+]

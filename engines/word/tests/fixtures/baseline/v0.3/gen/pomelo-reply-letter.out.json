@@ -1,0 +1,163 @@
+{
+  "doc_text": "求职信\n您好：\n我在招聘网站上看到贵公司招聘产品经理，很感兴趣。我有三年产品经验，做过记账和健身两个 App。\n我希望能加入贵公司，和团队一起把产品做好。期待您的回复。\n张小柚\n2026 年 10 月 19 日\n",
+  "outline": {
+    "defaultStyle": "Normal",
+    "figures": 0,
+    "footnotes": 0,
+    "pagesHint": null,
+    "paragraphs": [
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 1,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": 1,
+        "section": 1,
+        "style": "heading 1",
+        "text": "求职信"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 2,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "您好："
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 3,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "我在招聘网站上看到贵公司招聘产品经理，很感兴趣。我有三年产品经验，做过记账和健身两个 App。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 4,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "我希望能加入贵公司，和团队一起把产品做好。期待您的回复。"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 5,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "张小柚"
+      },
+      {
+        "align": null,
+        "figure": false,
+        "inTable": false,
+        "inTextbox": false,
+        "index": 6,
+        "math": false,
+        "numbered": false,
+        "outlineLevel": null,
+        "section": 1,
+        "style": "Normal",
+        "text": "2026 年 10 月 19 日"
+      }
+    ],
+    "sections": [
+      {
+        "chars": 94,
+        "heightTwips": 16838,
+        "index": 1,
+        "opening": [
+          "求职信",
+          "您好：",
+          "我在招聘网站上看到贵公司招聘产品经理，很感兴趣。我有三年产品…",
+          "我希望能加入贵公司，和团队一起把产品做好。期待您的回复。",
+          "张小柚",
+          "2026 年 10 月 19 日"
+        ],
+        "paragraphs": 6,
+        "widthTwips": 11906
+      }
+    ],
+    "styles": [
+      {
+        "basedOn": null,
+        "chars": 91,
+        "count": 5,
+        "id": "Normal",
+        "inTable": 0,
+        "name": "Normal",
+        "outlineLevel": null,
+        "samples": [
+          "您好：",
+          "我在招聘网站上看到贵公司招聘产品经理，很感兴趣。…",
+          "我希望能加入贵公司，和团队一起把产品做好。期待您…",
+          "张小柚"
+        ]
+      },
+      {
+        "basedOn": "Normal",
+        "chars": 3,
+        "count": 1,
+        "id": "Heading1",
+        "inTable": 0,
+        "name": "heading 1",
+        "outlineLevel": 1,
+        "samples": [
+          "求职信"
+        ]
+      }
+    ],
+    "tableList": [],
+    "tables": 0
+  },
+  "parts": [
+    [
+      "[Content_Types].xml",
+      "ec0fd88a9c74fb1d2abc5f3b8befff37fb637cce73be290436fcf5cc66c8e7ef"
+    ],
+    [
+      "_rels/.rels",
+      "6b1f432240d639e697da68ee65a70d6252b5eb7204e58daeae6514a0f85f2285"
+    ],
+    [
+      "word/_rels/document.xml.rels",
+      "b8ef2ab43ae0e80a09a79b4b3443ab8af2c8a4993cdc6d07504ed3d4eac53388"
+    ],
+    [
+      "word/document.xml",
+      "bfb910f4d2a01ac0d534b1c241878ec87da7c981e3428f5c42ff33079c05cff1"
+    ],
+    [
+      "word/styles.xml",
+      "efee906dfb9298d5b60e361d59289fd5bb166014f3880b336204824cfa99e6e7"
+    ],
+    [
+      "word/numbering.xml",
+      "6f3e9b49b296ed5a29c9686d86946f91631163c6e25e98da37efc3b3ee4d6c29"
+    ]
+  ]
+}

@@ -1,0 +1,18 @@
+# xlsx/odd.xlsx
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo excel.rs · outline
+- 「别的程序」2 行，到第 5 行、C 列
+
+## pomelo excel.rs · read_rows「别的程序」
+2：B= 42 
+5：B=2026-10-01T12:00:00 | C=跟在 B5 后面
+
+## pomelo excel.rs · merged_text「别的程序」
+
+
+## pomelo office.rs · read_table
+错误：表格是空的，没有可以读取的内容
+
+## pith content.rs · sheet_text
+错误：表格里没有内容

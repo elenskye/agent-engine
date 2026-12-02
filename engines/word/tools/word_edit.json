@@ -1,0 +1,296 @@
+{
+  "name": "word_edit",
+  "title": "润色 Word 文档",
+  "description": "把一份 Word 文档（.docx）里的几段改成新的文字，只改不同的字，格式、图片、表格结构、引文、批注这些原样，交回改好的新文件（不改原文件，存到哪由用户定）。先用 word_read 读，照它给的段落编号和写法改：每处给 para（段落编号）、starts_with（这一段开头的几个字，照读出来的抄，防止改错段）、text（这一段新的完整文字，写法和 word_read 的一样：`# ` 标题、`- ` / `1. ` 列表、**粗**、*斜*、<u>下划线</u>）。正文的段能改成标题或列表；text 里的空行在后面加段；text 为空是删段。表格格子、脚注尾注、页眉页脚只改字和粗斜下划线（不加段、不删段，空文字是把字删光）；脚注写 in: footnote 和 note（第几条，和读出的「脚注 N」一样），页眉写 in: header、section（第几节）、kind（default、first、even）。读出来标着「引文不能改：……」的那几个字（Zotero 引文、交叉引用、题注编号这类）要原样留着，引文前后的字能改；标着「不能改」的整段（参考文献表、目录、页码、公式、文本框……）不能改。制表符、段内换行也要原样留着（紧挨着它们的字照样能改，只要制表符、换行本身不动）。改到不能动的那一处不改、别的照改，报告里列出没改的和原因；一处都改不了才报错。直接改，不写成 Word 的修订。编号都按改之前的文档算，一次可以改很多段。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "edits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "in": {
+              "type": "string",
+              "enum": [
+                "body",
+                "footnote",
+                "endnote",
+                "header",
+                "footer"
+              ],
+              "default": "body",
+              "description": "改哪里：body 正文（含表格格子），footnote 脚注，endnote 尾注，header 页眉，footer 页脚"
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "段落编号：正文用 word_read 给的编号（表格格子里的段也有编号）；脚注、页眉页脚里是第几段（从 1 起）"
+            },
+            "starts_with": {
+              "type": "string",
+              "description": "这一段开头的几个字（照 word_read 抄，带不带格式标记都行），对不上就不改"
+            },
+            "text": {
+              "type": "string",
+              "description": "这一段新的完整文字；空的是删段（格子、脚注、页眉里是把字删光）；空行是在后面加段"
+            },
+            "note": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "脚注、尾注：第几条（和读出的「脚注 N」一样）"
+            },
+            "id": {
+              "type": "integer",
+              "description": "脚注、尾注：word_read 的 data 里 container 的 id（和 note 二选一）"
+            },
+            "section": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "description": "页眉页脚：第几节（读出的「第 1–2 节页眉」里任一节）"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "default",
+                "first",
+                "even"
+              ],
+              "default": "default",
+              "description": "页眉页脚：default（默认）、first（首页）、even（偶数页）"
+            }
+          },
+          "required": [
+            "para",
+            "starts_with",
+            "text"
+          ]
+        },
+        "maxItems": 500,
+        "description": "几处改动；编号都按改之前的文档算"
+      },
+      "name": {
+        "type": "string",
+        "description": "交回的文件名（默认和原文件同名）"
+      }
+    },
+    "required": [
+      "file",
+      "edits"
+    ]
+  },
+  "result": "改好的新文件（附件）和报告：改了哪几段（加了几段、删了几段），没改的几处和原因（开头对不上、整段不能改、改到了引文或制表符这一处……），核对结果（只有这几段的字变了，别的原样）。data 里是 changed、rejected（每项：edit 第几处改动、label、in、para、kind、why）、parts。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "改了的段：edit、label、in、para、added、deleted、partial"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没改的几处：edit、label、in、para、kind（para_mismatch、not_editable、bad_range）、why"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了的部件"
+      }
+    },
+    "required": [
+      "changed",
+      "rejected",
+      "parts"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类只能读文字：请用户在 Word 里另存为 .docx 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "para_mismatch",
+      "message": "段落编号处的开头对不上，一处都没改。",
+      "hint": "文件变了或编号记错了：重新 word_read 那几段，照新的编号和开头再改。",
+      "retry": true
+    },
+    {
+      "kind": "not_editable",
+      "message": "要改的地方都不能改，一处都没改。",
+      "hint": "换一段改，或者把不能动的那几个字（引文、域、制表符、换行）原样留着再改；实在要改请用户在 Word 里改。",
+      "retry": true
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这一段（段落编号超出，或脚注、页眉找不到）。",
+      "hint": "先用 word_read 看一共几段、脚注几条、页眉在哪一节。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改出的文件核对不过，没有交出文件。",
+      "hint": "告诉用户这次没能改；可以换个写法、少改几处再试。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust，只交回新文件的字节（附件），不改原文件；写回原处还是另存由 App 定。直接改字，不写成 Word 的修订，也不给前后对比。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "para": 2,
+            "starts_with": "政治效能感",
+            "text": "政治效能感是公民参与政治的重要前提（Campbell 等，1954）。后来的研究进一步区分了内在效能感与外在效能感（Niemi 等，1991）。"
+          },
+          {
+            "para": 7,
+            "starts_with": "本文的研究问题",
+            "text": "本文的研究问题有三个：\n\n第一，效能感在城市之间有没有差别。"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "改好了「polish.docx」：改了 2 段",
+        "data": {
+          "name": "polish.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "in": "footnote",
+            "note": 1,
+            "para": 2,
+            "starts_with": "这一脚注",
+            "text": "这一脚注的第二段，含英文。"
+          },
+          {
+            "in": "header",
+            "section": 1,
+            "kind": "even",
+            "para": 1,
+            "starts_with": "示例大学",
+            "text": "示例大学硕士论文"
+          }
+        ],
+        "name": "润色后.docx"
+      },
+      "expect": {
+        "contains": "脚注 1 第 2 段",
+        "data": {
+          "name": "润色后.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "para": 3,
+            "starts_with": "国内研究",
+            "text": "国内已有研究（Zhang, 2020）大多以问卷为主，**缺少追踪数据**。"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "改到了引文「（张三，2020）」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "para": 20,
+            "starts_with": "[1]",
+            "text": "[1] 改了"
+          }
+        ]
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "para": 2,
+            "starts_with": "国内研究",
+            "text": "x"
+          }
+        ]
+      },
+      "expect": {
+        "error": "para_mismatch"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "para": 99,
+            "starts_with": "x",
+            "text": "x"
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_range"
+      }
+    }
+  ]
+}

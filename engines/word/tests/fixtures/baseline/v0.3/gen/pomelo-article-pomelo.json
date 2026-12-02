@@ -1,0 +1,169 @@
+{
+  "doc": {
+    "blocks": [
+      {
+        "k": "p",
+        "runs": [
+          {
+            "t": "早上 "
+          },
+          {
+            "b": true,
+            "t": "谷中"
+          },
+          {
+            "hl": "mint",
+            "t": "高亮"
+          },
+          {
+            "href": "https://example.com",
+            "t": "链接"
+          },
+          {
+            "sup": true,
+            "t": "1"
+          }
+        ]
+      },
+      {
+        "k": "h",
+        "level": 2,
+        "runs": [
+          {
+            "t": "上午 · 谷中银座"
+          }
+        ]
+      },
+      {
+        "done": true,
+        "k": "li",
+        "level": 0,
+        "mark": "☑",
+        "runs": [
+          {
+            "t": "明信片 × 3"
+          }
+        ]
+      },
+      {
+        "k": "li",
+        "level": 1,
+        "mark": "1.",
+        "runs": [
+          {
+            "t": "第二层"
+          }
+        ]
+      },
+      {
+        "k": "quote",
+        "label": "提示",
+        "runs": [
+          {
+            "t": "周四一半的店休息"
+          }
+        ],
+        "tint": "mint"
+      },
+      {
+        "k": "code",
+        "lines": [
+          "fn main() {",
+          "\tprintln!(\"<hi>\");",
+          "}"
+        ]
+      },
+      {
+        "k": "table",
+        "rows": [
+          [
+            [
+              {
+                "t": "什么"
+              }
+            ],
+            [
+              {
+                "t": "日元"
+              }
+            ]
+          ],
+          [
+            [
+              {
+                "t": "地铁"
+              }
+            ],
+            [
+              {
+                "t": "¥600"
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "k": "hr"
+      },
+      {
+        "h": 300,
+        "k": "pic",
+        "pic": 0,
+        "w": 900
+      },
+      {
+        "k": "p",
+        "runs": [
+          {
+            "t": "公式 "
+          },
+          {
+            "h": 12,
+            "pic": 0,
+            "w": 30
+          }
+        ]
+      },
+      {
+        "k": "note",
+        "runs": [
+          {
+            "t": "1. 后来查了"
+          }
+        ]
+      }
+    ],
+    "date": "2026 年 11 月 6 日 · 周四",
+    "tags": [
+      "旅行/2026东京"
+    ],
+    "theme": {
+      "code": "#eeeeea",
+      "hl": {
+        "def": "#f3e7a3",
+        "mint": "#d8f0e4"
+      },
+      "ink": "#2b2a26",
+      "line": "#c9c9c2",
+      "link": "#3a4a8a",
+      "paper": "#fbf7ee",
+      "pen": "#555555",
+      "soft": "#6d6a60",
+      "tint": {
+        "mint": "#e6f5ee"
+      }
+    },
+    "title": "东京的第三天"
+  },
+  "options": {
+    "dest": "/tmp",
+    "format": "docx",
+    "header": true,
+    "meta": true,
+    "style": "pomelo",
+    "toc": true
+  },
+  "pictures": [
+    "pic.png"
+  ]
+}
