@@ -18,7 +18,7 @@
 ## 验证
 
 - `./scripts/check.sh`：全部通过（「已知问题」里那个测试偶尔不过，重跑就过）。
-- **新旧对照**（`local/tmp/compare/compare.py`：旧仓库和新仓库的命令行对同一批真实文件调同样的工具，比交回的 JSON）：
+- **新旧对照**（`local/runs/v1.0.0/compare-old-new.py`：旧仓库和新仓库的命令行对同一批真实文件调同样的工具，比交回的 JSON）：
   - PDF：20 份（论文、扫描件、OCR 样本），`pdf_info`、`pdf_read`（前 3 页）、`pdf_find` 60 次调用全一样。
   - 网页：191 份快照的 `web_extract`，188 份一样；另 3 份新旧都崩（上面那个 Bug），修了以后能读。
 - **真实文件的批量核对**（标 `#[ignore]` 的，在各自的 `engines/<引擎>/` 下跑，都过）：
