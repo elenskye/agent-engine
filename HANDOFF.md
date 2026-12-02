@@ -16,6 +16,8 @@
 - `./scripts/check.sh`：全部通过。
 - Pith、Pomelo 的测试里真经装好的 `engine` 调（没装就跳过）：读页、找字（繁简、跨行、扫描页）、页图、限读、报价后再调。
 
+- **旧的总仓库删了**（站主点头）：`personal-engine-studio/` 挪进废纸篓；它的决策记录 0001–0018、问卷、`GUIDE.md`、`ROADMAP.md` 和 engine-word 里没提交的 git-plan 插件抄在 `local/history/`（不进 Git，只供查）。GitHub 上的旧仓库站主验收完自己删。
+
 ## 已知问题
 
 - engine-web 的 `render::socks::tests::local_targets_are_refused_and_the_allowed_one_goes_through` 偶尔不过（端口重用），重跑就过。
