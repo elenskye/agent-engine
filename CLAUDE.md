@@ -66,7 +66,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 - **本机 Claude Code** 设计、实施、测试、提交、打 tag；push 由站主做。只在本机开发，不用云端。
 - **改用到本仓库的 App**（Pith、Pomelo，和本仓库放在同一个文件夹：`../pith`、`../pomelo`）：本仓库的会话能直接改钉、跟着改调用的代码、优化接口，不用另开会话。动之前**必须**读 App 的 `CLAUDE.md` 和它说的交接、计划；照 App 的规矩（检查、Git、版本、数据目录、正式版）。要给 App 加功能、改它的界面和站主看得见的行为，先问站主。`git status` 里有别人没提交的改动，不动、先问。
 - **改已有接口**（改名、删掉、改已有行为）：同一轮把两个 App 都改好、检查都过才算做完。App 的会话来改本仓库也照本文件的规矩。
-- **先后**：本仓库先提交、打 tag，App 再钉新 tag。tag 推上 GitHub 之前，App 可以在 `Cargo.toml` 加 `[patch."https://github.com/elenskye/agent-engine"]` 指本机路径接着开发；App 发版前改回钉已推的 tag。汇报按仓库列 commit 和 tag，写清先推哪个（本仓库先推）。
+- **先后**：本仓库先提交、打 tag，App 再钉新 tag。tag 推上 GitHub 之前，App 可以在 `Cargo.toml` 加 `[patch."https://github.com/elenskye/agent-engine"]` 指本机路径接着开发（GitHub 上还没有这个仓库时 `[patch]` 也会去连，那时直接写 `path = "../../agent-engine/…"`）；App 发版前改回钉已推的 tag。汇报按仓库列 commit 和 tag，写清先推哪个（本仓库先推）。
 
 ## 三、版本
 

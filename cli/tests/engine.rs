@@ -411,3 +411,130 @@ fn skills_match_the_tools() {
     }
     assert_eq!(seen, 5);
 }
+
+/// App 这一头（`engine_core::runtime`）：读清单、调用、附件在临时文件夹、要先问、限读、取消。
+#[test]
+fn apps_call_through_the_runtime_client() {
+    use engine_core::runtime::{Called, Context, Engine, Options};
+    use serde_json::json;
+    let dir = temp();
+    let file = notes(dir.path());
+    let engine = Engine::at(env!("CARGO_BIN_EXE_engine"));
+    let (version, _) = engine.version().unwrap();
+    assert_eq!(version, engine_core_version());
+
+    let mut context = Context {
+        app: Some("测试".into()),
+        read: Some(vec![file.clone()]),
+        ledger: Some("off".into()),
+        ..Default::default()
+    };
+    let manifest = engine.manifest(&context).unwrap();
+    assert_eq!(manifest.version, version);
+    assert_eq!(manifest.get("txt_find").unwrap().engine, "txt");
+
+    let found = engine
+        .call(
+            "txt_find",
+            &json!({"file": file, "query": "后会有期"}),
+            &context,
+            &Options::default(),
+        )
+        .unwrap();
+    let Called::Done(done) = found else {
+        panic!("{found:?}")
+    };
+    assert!(done.text.contains("第二章"), "{}", done.text);
+
+    // 不在 read 里的读不了
+    let other = dir.path().join("other.md");
+    fs::write(&other, "别的").unwrap();
+    let denied = engine
+        .call(
+            "txt_info",
+            &json!({"file": other}),
+            &context,
+            &Options::default(),
+        )
+        .unwrap();
+    assert!(
+        matches!(denied, Called::Failed(ref e) if e.kind == "file"),
+        "{denied:?}"
+    );
+
+    // 覆盖要求先问：交回报价，yes 了再跑
+    context.overrides.insert(
+        "txt_info".into(),
+        serde_json::from_value(json!({"confirm": {"kind": "always"}})).unwrap(),
+    );
+    let ask = engine
+        .call(
+            "txt_info",
+            &json!({"file": file}),
+            &context,
+            &Options::default(),
+        )
+        .unwrap();
+    assert!(matches!(ask, Called::Quote { .. }), "{ask:?}");
+    let yes = engine
+        .call(
+            "txt_info",
+            &json!({"file": file}),
+            &context,
+            &Options {
+                yes: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(yes, Called::Done(_)), "{yes:?}");
+
+    // 先取消了：交回 cancelled 或者没结果，不会挂住
+    let cancel = engine_core::Cancel::new();
+    cancel.cancel();
+    let started = std::time::Instant::now();
+    let _ = engine.call(
+        "txt_read",
+        &json!({"file": file}),
+        &context,
+        &Options {
+            cancelled: Some(&|| cancel.is_cancelled()),
+            ..Default::default()
+        },
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn runtime_attachments_live_until_the_result_is_dropped() {
+    use engine_core::runtime::{Called, Context, Engine, Options};
+    use engine_pdf::samples::Sample;
+    use serde_json::json;
+    let dir = temp();
+    let mixed = dir.path().join("mixed.pdf");
+    fs::write(&mixed, Sample::Mixed.generate().unwrap()).unwrap();
+    let engine = Engine::at(env!("CARGO_BIN_EXE_engine"));
+    let context = Context {
+        read: Some(vec![dir.path().to_path_buf()]),
+        ledger: Some("off".into()),
+        ..Default::default()
+    };
+    let called = engine
+        .call(
+            "pdf_render",
+            &json!({"file": mixed, "page": 1}),
+            &context,
+            &Options::default(),
+        )
+        .unwrap();
+    let Called::Done(done) = called else {
+        panic!("{called:?}")
+    };
+    let page = done.attachments[0].clone();
+    assert_eq!(page.filename(), "page-1.jpg");
+    assert_eq!(page.mime_type, "image/jpeg");
+    assert!(fs::metadata(&page.path).unwrap().len() > 1000);
+    drop(done);
+    assert!(!page.path.exists());
+}

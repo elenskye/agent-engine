@@ -108,7 +108,15 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 
 **密钥只从 context 来，不读环境变量**：外面的 Agent（Claude Code 这类）不交 context，就只能用不花钱的工具；App 从标准输入交，密钥不进命令行参数、不落文件，读完清零。
 
-### 4.2 单个工具包的骨架（`cli`）
+### 4.2 App 怎么调（`runtime`，1.0.0）
+
+App 不把引擎编进去给模型用，而是起装好的 `engine`（`engine_core::runtime`，两个 App 共用这一份）：
+
+- `Engine::find()`：`ENGINE_BIN`，再 `~/.local/bin/engine`，再 `PATH`。`version()` 看版本和能力，`at_least(版本, 最低)` 比版本。
+- `manifest(&Context)`：`engine tools --context -`，清单里每个工具带它属于哪个引擎（`RemoteSpec.engine`）。App 用 `overrides::apply` 在自己这边套上覆盖，调用时把同一份覆盖放进 context。
+- `call(工具, 参数, &Context, &Options)`：参数写进临时文件交 `@文件`，context 从标准输入交（密钥不进命令行）；每次调用一个自己的附件文件夹，结果 `Done` 丢掉时一起删。退出码 3 → `Called::Quote`（问过用户再 `Options.yes`），工具报错 → `Called::Failed`，起不来、输出读不懂 → `Err`。`Options.cancelled` 返回 true 时先 SIGTERM，5 秒还没退就杀掉。
+
+### 4.3 单个工具包的骨架（`cli`）
 
 `cli::run(&toolkit)`、`run_with(toolkit, 参数, 标准输出, 标准错误)`：示范引擎和各引擎的测试用，输出是 JSON（`tools` 只列名字、短名、费用、确认方式；`--json-only` 只打 `data`）。文件按本机路径只读，密钥从环境变量 `ENGINE_KEY_<名字大写>` 取（`LocalHost`；测试里 `LocalHost { yes: true }.ctx(&cancel)`）。`cli::write_attachments` 两边共用。
 
