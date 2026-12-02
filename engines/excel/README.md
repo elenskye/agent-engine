@@ -27,10 +27,10 @@ engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0
 ## 命令行
 
 ```bash
-cargo run --bin engine-excel -- tools
-cargo run --bin engine-excel -- describe excel_read
-cargo run --bin engine-excel -- call excel_read '{"file":"预算.xlsx","sheet":"预算 表","rows":"1-50"}'
-cargo run --bin engine-excel -- call excel_find '{"file":"预算.xlsx","query":"房租 3000"}'
+engine tools
+engine describe excel_read
+engine call excel_read '{"file":"预算.xlsx","sheet":"预算 表","rows":"1-50"}'
+engine call excel_find '{"file":"预算.xlsx","query":"房租 3000"}'
 ```
 
 ## 开发

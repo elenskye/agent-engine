@@ -48,7 +48,7 @@ format::run(&doc, &Spec, &Plan)?;           // 排版：排、写出、读回、
 style::apply(&doc, &[StyleSet], Some(&PageSet))?;     // 改样式和页面
 checks::run_in(doc.package(), &outline, kind, min, max)?;   // 只检查的项；全文字数用 wordcount（§7）
 
-tools::toolkit()                            // engine_core::call::Toolkit<()>，命令行 src/bin/engine-word.rs
+tools::toolkit()                            // engine_core::call::Toolkit<()>，命令行是仓库根的 engine（cli/）
 ```
 
 - `Error` 枚举，`kind()` 和错误种类同名，`Display` 一句中文（只带部件名，不带路径），解析器原话在 `detail()`，另有 `hint()`、`retry()`。

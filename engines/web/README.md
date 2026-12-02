@@ -51,18 +51,18 @@ let opts = FetchOptions { renderer: engine_web::webkit(), cache: Some(Arc::new(P
 `engine_web::tools::toolkit()`（默认设置）或 `toolkit_with(Web { … })`（App 的 UA、上限、`Transport`）是 engine-core 格式的工具包，六个工具。清单在 `tools/*.json`，App 怎么接、能覆盖什么见 `docs/toolkit.md`。命令行：
 
 ```bash
-cargo run --bin engine-web -- tools
+engine tools
 ```
 
 ```bash
-cargo run --bin engine-web -- call web_fetch '{"url":"https://www.rust-lang.org/"}'
+engine call web_fetch '{"url":"https://www.rust-lang.org/"}'
 ```
 
 ```bash
-cargo run --bin engine-web -- call web_find '{"file":"tests/fixtures/html/zh-news.html","query":"起步 2 元"}'
+engine call web_find '{"file":"tests/fixtures/html/zh-news.html","query":"起步 2 元"}'
 ```
 
-要 Tavily 的工具从环境变量 `ENGINE_KEY_TAVILY` 取密钥。花钱的照 `CLAUDE.md`「五」「花钱的规矩」：一次超过 $0.5、算不出、或 Tavily 最近 24 小时合计超过 $5 时只交回报价，加 `--yes` 才执行；别的直接执行，记进共用账本。
+要 Tavily 的工具，调用方把密钥写进 context 的 `keys.tavily`、从标准输入交（`--context -`，根 `core/docs/design.md` §4.1）；不交就报 `auth`。花钱的照 `CLAUDE.md`「五」「花钱的规矩」：一次超过 $0.5、算不出、或 Tavily 最近 24 小时合计超过 $5 时只交回报价，加 `--yes` 才执行；别的直接执行，记进共用账本。
 
 ## 开发
 

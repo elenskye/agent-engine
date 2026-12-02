@@ -2,7 +2,7 @@
 //!
 //! - [`toolkit`]：App 拿去应用覆盖（`with_overrides`）、接进自己的 Agent 循环。
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
-//! - 命令行 `engine-word tools | describe | call` 用的也是它（`src/bin/engine-word.rs`）。
+//! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
 //! 读的三个工具都收 .docx，也收 .doc、.rtf、.odt（只有文字）和 Pages 文稿（借 Pages 导出成 Word 再读），
 //! 走 `legacy::open`（`docs/decisions/0004`）。`word_create`（v0.3）把 Markdown 或中性文档写成新的 .docx，

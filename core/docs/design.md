@@ -74,18 +74,43 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 
 ## 4. 命令行
 
-引擎的 `src/bin/<引擎>.rs`：`fn main() -> ExitCode { engine_core::cli::run(&toolkit()) }`。`run_with(toolkit, 参数, 标准输出, 标准错误)` 同样的流程，测试用。
+### 4.1 `engine` 命令（`command`，1.0.0）
+
+仓库根的 `cli/`（包 `engine-cli`，程序名 `engine`）把各引擎的工具包放在一起；骨架在 `command::run(程序, 参数, 标准输入, 标准输出, 标准错误, 取消)`，`cli/` 只管照 context 造工具包（`Program::kits`）、收到 Ctrl-C / SIGTERM 时取消、`engine skills`。几个工具包各有各的状态类型，经 `call::Kit`（对象安全的 `manifest`、`prepare`、`run`）放在一起，按工具名找。装法：仓库根 `./scripts/install.sh`，装到 `~/.local/bin/engine`。
 
 | 命令 | 做什么 |
 | --- | --- |
-| `<引擎> tools` | 列出工具：名字、中文短名、费用、确认方式 |
-| `<引擎> describe <工具>` | 打印整份清单 |
-| `<引擎> call <工具> '<JSON>'` | 打印 `{text, data, usage, next}`，有附件另加 `attachments`（路径、类型） |
-| `--yes` | 同意执行。要确认的（花钱的规矩要问，或清单 / 覆盖要问）不加就只打 `{tool, quote, why, hint}`、退出码 3，不执行；不用问的直接执行（v0.4.0 起；之前一切正金额都要 `--yes`） |
-| `--out <目录>` | 附件存到这里，不覆盖同名文件；省略时存进新建的系统临时目录（`engine-cli-` 开头，留给调用者，`engine-clean` 过一天清掉） |
-| `--json-only` | 标准输出只打 `data`，附件路径和用量打到标准错误 |
+| `engine version` | `engine 1.0.0`；加 `--json` 带编进去的能力（`pdf`、`pdfium`、`render`） |
+| `engine list` | 一行一个工具：名字、短名，花钱的注明「要调用方给密钥」（给 Agent 看） |
+| `engine tools` | 全部清单（JSON）：`{name, version, features, tools}`，每个工具是整份清单另加 `engine`（短名）；覆盖过的照覆盖后的（App 启动时读一次） |
+| `engine describe <工具>` | 一个工具的整份清单 |
+| `engine call <工具> '<JSON>'` | 调用；参数也可以写 `@文件`。默认打印给人和 Agent 看的文字（见下），`--json` 打印 `{text, data, usage, next}`，有附件加 `attachments`（路径、类型），全文落了文件加 `text_file` |
+| `engine skills <文件夹>` | 把给 Agent 的说明写进 `<文件夹>/.claude/skills/engine-<引擎>/SKILL.md`（`.claude/skills` 是链接就写进链到的地方），只动这几个文件夹 |
 
-文件按本机路径只读，密钥从环境变量 `ENGINE_KEY_<名字大写>` 取（`LocalHost`；各引擎测试也可以用它：`LocalHost { yes: true }.ctx(&cancel)`）。退出码：0 成功；1 工具出错；2 参数或命令不对；3 要确认没给 `--yes`。错误以 `{error}` JSON 打出。不起常驻进程。
+`call` 的选项：`--yes`（同意执行：要问的不加就只报价、退出码 3）；`--out <文件夹>`（附件放哪，不覆盖同名文件；不给就是新建的 `engine-cli-` 临时文件夹，`engine-clean` 过一天清）；`--json`；`--context <文件>` 或 `--context -`（从标准输入读）；`--progress`（进度一行一个 JSON 写到标准错误：`{"progress":{completed,total,message}}`）；`--max-inline <字数>`（文字模式默认 25000：Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件 `<工具>-全文.md`，只印开头）。
+
+文字模式：先印 `text`；没读完时一行「接着取（<工具> 的 next）：{…}」；每个附件一行「附件：路径（类型）」；花了钱一行用量。报价印「<工具> 要先问用户：<为什么>报价 $…。用户同意了再加 --yes 调一次。」；出错印「出错（种类）：说明」和「建议：…」。
+
+退出码：0 成功；1 工具出错；2 参数、命令或 context 不对；3 要先问用户。第一下 Ctrl-C / SIGTERM 取消（工具在下一个检查点停、交回 `cancelled`），第二下直接退出（130）。不起常驻进程。
+
+**context**（`command::Context`，都可以不写；多出的字段报错）：
+
+| 字段 | 是什么 | 不写时 |
+| --- | --- | --- |
+| `app` | 记进账本的名字（Pith、Pomelo） | 「命令行」 |
+| `keys` | 密钥：`tavily`、`mathpix_app_id`、`mathpix_app_key`、`pdf_password:<文件>` 等（各引擎 `docs/toolkit.md`） | 没有密钥：花钱的工具报 `auth` |
+| `read` | 允许读的文件和文件夹（绝对路径）；按真实路径比，`..`、链接绕不出去 | 任何本机路径 |
+| `out` | 附件放哪（`--out` 优先） | 临时文件夹 |
+| `ledger` | 花钱的账本：`"off"`，或账本的底（文件夹） | 所有 App 共用的那份（`ENGINE_LEDGER_DIR` 照旧能换） |
+| `prices` | App 改过的单价：`{"Mathpix":{"page":0.005}}` | 清单里的 |
+| `overrides` | 清单的覆盖（§3），按工具名；名字不认得报错 | 不覆盖 |
+| `web` | 网页引擎的设置：`seen_urls`（对话里出现过的网址，只取这些）、`article`（`web_fetch` 另带整篇正文和原件） | 不查网址、不带 |
+
+**密钥只从 context 来，不读环境变量**：外面的 Agent（Claude Code 这类）不交 context，就只能用不花钱的工具；App 从标准输入交，密钥不进命令行参数、不落文件，读完清零。
+
+### 4.2 单个工具包的骨架（`cli`）
+
+`cli::run(&toolkit)`、`run_with(toolkit, 参数, 标准输出, 标准错误)`：示范引擎和各引擎的测试用，输出是 JSON（`tools` 只列名字、短名、费用、确认方式；`--json-only` 只打 `data`）。文件按本机路径只读，密钥从环境变量 `ENGINE_KEY_<名字大写>` 取（`LocalHost`；测试里 `LocalHost { yes: true }.ctx(&cancel)`）。`cli::write_attachments` 两边共用。
 
 ## 5. find
 

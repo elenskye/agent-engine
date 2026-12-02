@@ -37,6 +37,3 @@ fake = []
 # 离屏 WebKit 渲染（v0.5，只在 Mac 上真能用；别的平台编得过，渲染报 Unsupported）
 render = []
 
-[[bin]]
-name = "engine-web"
-path = "src/bin/engine-web.rs"

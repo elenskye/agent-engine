@@ -2,7 +2,7 @@
 //!
 //! - [`toolkit`]、[`toolkit_with`]：App 拿去应用覆盖（`with_overrides`）、接进自己的 Agent 循环。
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
-//! - 命令行 `engine-excel tools | describe | call` 用的也是它（`src/bin/engine-excel.rs`）。
+//! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
 //! 工具都在本机跑、不花钱、不改文件；`Ctx` 里用到的只有 `files`（读 `file` 参数指的文件）和 `cancel`。
 

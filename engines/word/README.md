@@ -35,11 +35,11 @@ cargo run --example word_samples --features samples
 命令行（交回 JSON；改文件的工具加 `--out <目录>` 写出；更多例子见 `docs/toolkit.md`）：
 
 ```bash
-cargo run --bin engine-word -- tools
+engine tools
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_read '{"file":"论文.docx"}'
+engine call word_read '{"file":"论文.docx"}'
 ```
 
 只看给模型的文字：

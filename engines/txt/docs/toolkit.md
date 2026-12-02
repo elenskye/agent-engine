@@ -83,14 +83,14 @@ let out = toolkit.call("txt_read", &args, &ctx)?;                          // �
 ## 命令行
 
 ```bash
-cargo run --bin engine-txt -- tools
+engine tools
 ```
 
 ```bash
-cargo run --bin engine-txt -- call txt_find '{"file":"笔记.md","query":"认知模型"}'
+engine call txt_find '{"file":"笔记.md","query":"认知模型"}'
 ```
 
-退出码：0 成功；1 工具出错（错误也以 JSON 打出）；2 参数不对。
+默认打印给人和 Agent 看的文字，`--json` 打印整个结果；选项、context（调用方交的密钥、允许读的文件等）和退出码见 `core/docs/design.md` §4.1。
 
 ## 三家各自怎么接（接入那一版细化）
 

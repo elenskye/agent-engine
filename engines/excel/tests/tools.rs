@@ -2,7 +2,6 @@
 //! 例子里的文件在 `samples/out/`（测试先把生成样本写进去）和 `samples/fixed/`。
 #![cfg(feature = "samples")]
 
-use std::process::Command;
 use std::sync::Once;
 
 use engine_core::Cancel;
@@ -242,16 +241,17 @@ fn apps_override_by_name_and_export() {
     );
 }
 
+/// engine-core 的命令行骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
 fn cli(args: &[&str]) -> (i32, String) {
     samples();
-    let out = Command::new(env!("CARGO_BIN_EXE_engine-excel"))
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    )
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = engine_core::cli::run_with(
+        &engine_excel::tools::toolkit(),
+        args.iter().copied(),
+        &mut out,
+        &mut err,
+    );
+    (i32::from(code), String::from_utf8_lossy(&out).into_owned())
 }
 
 #[test]

@@ -1,0 +1,413 @@
+//! `engine` 命令：子命令、调用方的 context（允许读的文件、密钥、覆盖、附件放哪）、文字和 JSON 两种输出、长结果落文件、
+//! `engine skills`。每个测试一个临时文件夹，账本也放在里面。
+
+use serde_json::Value;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+struct Run {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+fn engine(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(args)
+        .current_dir(dir)
+        .env("ENGINE_LEDGER_DIR", dir.join("ledger"))
+        // 环境变量里的密钥不算：外面的 Agent 只能用不花钱的工具
+        .env("ENGINE_KEY_TAVILY", "tvly-not-a-key")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut input = child.stdin.take().unwrap();
+        if let Some(text) = stdin {
+            input.write_all(text.as_bytes()).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    Run {
+        code: out.status.code().unwrap_or(-1),
+        out: String::from_utf8_lossy(&out.stdout).into_owned(),
+        err: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+fn temp() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn notes(dir: &Path) -> PathBuf {
+    let file = dir.join("notes.md");
+    fs::write(
+        &file,
+        "# 第一章\n\n青山不改，绿水长流。\n\n# 第二章\n\n后会有期，江湖再见。\n",
+    )
+    .unwrap();
+    file
+}
+
+fn args(file: &Path, rest: &str) -> String {
+    format!(
+        r#"{{"file":{}{rest}}}"#,
+        Value::from(file.to_str().unwrap())
+    )
+}
+
+#[test]
+fn version_list_and_tools() {
+    let dir = temp();
+    let run = engine(dir.path(), &["--version"], None);
+    assert_eq!(run.code, 0);
+    assert_eq!(run.out.trim(), format!("engine {}", engine_core_version()));
+
+    let run = engine(dir.path(), &["version", "--json"], None);
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(v["name"], "agent-engine");
+    assert!(v["features"]["render"].is_boolean());
+
+    let run = engine(dir.path(), &["list"], None);
+    assert_eq!(run.code, 0);
+    for tool in ["web_extract", "word_read", "txt_find", "excel_read"] {
+        assert!(run.out.contains(tool), "list 里没有 {tool}");
+    }
+    assert!(run.out.contains("web_search  搜网页  （用 tavily 时花钱"));
+    #[cfg(target_os = "macos")]
+    assert!(run.out.contains("pdf_find"));
+
+    let run = engine(dir.path(), &["tools"], None);
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(v["version"], engine_core_version());
+    let tools = v["tools"].as_array().unwrap();
+    let find = tools.iter().find(|t| t["name"] == "txt_find").unwrap();
+    assert_eq!(find["engine"], "txt");
+    assert!(find["params"]["properties"]["query"].is_object());
+
+    let run = engine(dir.path(), &["describe", "txt_read"], None);
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(v["name"], "txt_read");
+
+    let run = engine(dir.path(), &["describe", "nope"], None);
+    assert_eq!(run.code, 2);
+    let run = engine(dir.path(), &["frobnicate"], None);
+    assert_eq!(run.code, 2);
+    assert!(run.err.contains("engine call"));
+}
+
+fn engine_core_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[test]
+fn call_prints_text_or_json() {
+    let dir = temp();
+    let file = notes(dir.path());
+    let run = engine(
+        dir.path(),
+        &["call", "txt_find", &args(&file, r#","query":"江湖""#)],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert!(run.out.contains("江湖"), "{}", run.out);
+    assert!(!run.out.trim_start().starts_with('{'), "默认是文字");
+
+    let run = engine(
+        dir.path(),
+        &[
+            "call",
+            "txt_find",
+            &args(&file, r#","query":"江湖""#),
+            "--json",
+        ],
+        None,
+    );
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    assert!(v["data"]["hits"].as_array().is_some_and(|h| !h.is_empty()));
+
+    // 参数从文件读
+    let params = dir.path().join("args.json");
+    fs::write(&params, args(&file, r#","query":"绿水""#)).unwrap();
+    let at = format!("@{}", params.display());
+    let run = engine(dir.path(), &["call", "txt_find", &at], None);
+    assert_eq!(run.code, 0);
+    assert!(run.out.contains("绿水"));
+
+    // 错的参数：文字说明、退出码 2
+    let run = engine(dir.path(), &["call", "txt_find", "{not json"], None);
+    assert_eq!(run.code, 2);
+    assert!(run.out.starts_with("出错（bad_args）"), "{}", run.out);
+    let run = engine(
+        dir.path(),
+        &["call", "txt_find", r#"{"file":3}"#, "--json"],
+        None,
+    );
+    assert_eq!(run.code, 2);
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(v["error"]["kind"], "bad_args");
+}
+
+#[test]
+fn context_limits_what_can_be_read() {
+    let dir = temp();
+    let allowed = dir.path().join("allowed");
+    fs::create_dir(&allowed).unwrap();
+    let inside = notes(&allowed);
+    let outside = notes(dir.path());
+    let context = format!(
+        r#"{{"app":"测试","read":[{}]}}"#,
+        Value::from(allowed.to_str().unwrap())
+    );
+    let ok = engine(
+        dir.path(),
+        &["call", "txt_info", &args(&inside, ""), "--context", "-"],
+        Some(&context),
+    );
+    assert_eq!(ok.code, 0, "{}", ok.out);
+    let refused = engine(
+        dir.path(),
+        &["call", "txt_info", &args(&outside, ""), "--context", "-"],
+        Some(&context),
+    );
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.out.contains("不在调用方允许读的范围里"),
+        "{}",
+        refused.out
+    );
+    // 用 .. 绕出去也不行
+    let sneaky = allowed.join("..").join("notes.md");
+    let refused = engine(
+        dir.path(),
+        &["call", "txt_info", &args(&sneaky, ""), "--context", "-"],
+        Some(&context),
+    );
+    assert_eq!(refused.code, 1);
+
+    // context 写错了：退出码 2
+    let run = engine(
+        dir.path(),
+        &["list", "--context", "-"],
+        Some(r#"{"bogus":1}"#),
+    );
+    assert_eq!(run.code, 2);
+    assert!(run.out.contains("context 不合规"));
+    let run = engine(
+        dir.path(),
+        &["list", "--context", "-"],
+        Some(r#"{"overrides":{"nope":{"disabled":true}}}"#),
+    );
+    assert_eq!(run.code, 2);
+    assert!(run.out.contains("nope"));
+}
+
+#[test]
+fn keys_only_come_from_the_context() {
+    let dir = temp();
+    // 环境变量里有 ENGINE_KEY_TAVILY，也不用：没有密钥，花钱的工具报 auth，一个请求都不发
+    let run = engine(
+        dir.path(),
+        &["call", "web_search", r#"{"query":"rust"}"#, "--json"],
+        None,
+    );
+    assert_eq!(run.code, 1, "{}", run.out);
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(v["error"]["kind"], "auth");
+}
+
+#[test]
+fn overrides_can_ask_first_or_turn_tools_off() {
+    let dir = temp();
+    let file = notes(dir.path());
+    let context = dir.path().join("context.json");
+    fs::write(
+        &context,
+        r#"{"overrides":{"txt_info":{"confirm":{"kind":"always"}},"txt_outline":{"disabled":true}}}"#,
+    )
+    .unwrap();
+    let ctx = context.to_str().unwrap();
+    let ask = engine(
+        dir.path(),
+        &["call", "txt_info", &args(&file, ""), "--context", ctx],
+        None,
+    );
+    assert_eq!(ask.code, 3, "{}", ask.out);
+    assert!(ask.out.contains("要先问用户"));
+    let yes = engine(
+        dir.path(),
+        &[
+            "call",
+            "txt_info",
+            &args(&file, ""),
+            "--context",
+            ctx,
+            "--yes",
+        ],
+        None,
+    );
+    assert_eq!(yes.code, 0, "{}", yes.out);
+    let off = engine(
+        dir.path(),
+        &["call", "txt_outline", &args(&file, ""), "--context", ctx],
+        None,
+    );
+    assert_eq!(off.code, 2);
+    let list = engine(dir.path(), &["list", "--context", ctx], None);
+    assert!(!list.out.contains("txt_outline"));
+}
+
+#[test]
+fn long_text_goes_to_a_file() {
+    let dir = temp();
+    let file = dir.path().join("long.txt");
+    fs::write(&file, "一二三四五六七八九十\n".repeat(500)).unwrap();
+    let out = dir.path().join("out");
+    let run = engine(
+        dir.path(),
+        &[
+            "call",
+            "txt_read",
+            &args(&file, ""),
+            "--max-inline",
+            "100",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert!(run.out.contains("太长，只印了开头"), "{}", run.out);
+    let full = out.join("txt_read-全文.md");
+    let text = fs::read_to_string(&full).unwrap();
+    assert!(text.chars().count() > 1000);
+    assert!(run.out.chars().count() < 400, "{}", run.out);
+}
+
+#[test]
+fn skills_are_copied_into_a_project() {
+    let dir = temp();
+    // Pith 初始化的项目：.claude/skills 链到 skills/
+    fs::create_dir_all(dir.path().join("skills/mine")).unwrap();
+    fs::create_dir(dir.path().join(".claude")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../skills", dir.path().join(".claude/skills")).unwrap();
+    let run = engine(dir.path(), &["skills", dir.path().to_str().unwrap()], None);
+    assert_eq!(run.code, 0, "{}", run.err);
+    let skill = fs::read_to_string(dir.path().join("skills/engine-txt/SKILL.md")).unwrap();
+    assert!(skill.starts_with("---\nname: engine-txt\n"));
+    assert!(dir.path().join("skills/mine").is_dir(), "别的 Skill 不动");
+    // 再抄一次（更新）照样过
+    let again = engine(dir.path(), &["skills", dir.path().to_str().unwrap()], None);
+    assert_eq!(again.code, 0);
+    let missing = engine(dir.path(), &["skills", "/no/such/folder"], None);
+    assert_eq!(missing.code, 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pdf_tools_with_attachments_and_passwords() {
+    use engine_pdf::samples::{LOCKED_PASSWORD, Sample};
+    let dir = temp();
+    let mixed = dir.path().join("mixed.pdf");
+    fs::write(&mixed, Sample::Mixed.generate().unwrap()).unwrap();
+    let run = engine(
+        dir.path(),
+        &[
+            "call",
+            "pdf_find",
+            &args(&mixed, r#","query":"quiet valley""#),
+        ],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert!(run.out.contains("第 2 页"), "{}", run.out);
+
+    let out = dir.path().join("pages");
+    let context = format!(r#"{{"out":{}}}"#, Value::from(out.to_str().unwrap()));
+    let run = engine(
+        dir.path(),
+        &[
+            "call",
+            "pdf_render",
+            &args(&mixed, r#","page":1"#),
+            "--context",
+            "-",
+        ],
+        Some(&context),
+    );
+    assert_eq!(run.code, 0, "{}", run.out);
+    let page = out.join("page-1.jpg");
+    assert!(
+        run.out.contains(&format!("附件：{}", page.display())),
+        "{}",
+        run.out
+    );
+    assert!(fs::metadata(&page).unwrap().len() > 1000);
+
+    let locked = dir.path().join("locked.pdf");
+    fs::write(&locked, Sample::Locked.generate().unwrap()).unwrap();
+    let without = engine(
+        dir.path(),
+        &["call", "pdf_info", &args(&locked, ""), "--json"],
+        None,
+    );
+    assert_ne!(without.code, 0, "{}", without.out);
+    let key = format!("pdf_password:{}", locked.display());
+    let context = format!(
+        r#"{{"keys":{{{}:{}}}}}"#,
+        Value::from(key.as_str()),
+        Value::from(LOCKED_PASSWORD)
+    );
+    let with = engine(
+        dir.path(),
+        &["call", "pdf_info", &args(&locked, ""), "--context", "-"],
+        Some(&context),
+    );
+    assert_eq!(with.code, 0, "{}", with.out);
+    assert!(!with.out.contains(LOCKED_PASSWORD));
+}
+
+/// 给 Agent 的说明：名字和文件夹一样，提到的工具都真有（改了工具名要同一轮改说明）。
+#[test]
+fn skills_match_the_tools() {
+    let dir = temp();
+    let run = engine(dir.path(), &["tools"], None);
+    let v: Value = serde_json::from_str(&run.out).unwrap();
+    let names: Vec<&str> = v["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
+    let mut seen = 0;
+    for entry in fs::read_dir(&root).unwrap() {
+        let folder = entry.unwrap().path();
+        let name = folder.file_name().unwrap().to_str().unwrap().to_owned();
+        let text = fs::read_to_string(folder.join("SKILL.md")).unwrap();
+        assert!(
+            text.starts_with(&format!("---\nname: {name}\ndescription: ")),
+            "{name} 的开头不对"
+        );
+        let engine = name.strip_prefix("engine-").unwrap();
+        // 正文里 `pdf_xxx` 这样的词都得是真的工具
+        for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if let Some(rest) = word.strip_prefix(&format!("{engine}_"))
+                && !rest.is_empty()
+                && !word.contains("password")
+                && cfg!(target_os = "macos") | (engine != "pdf")
+            {
+                assert!(names.contains(&word), "{name} 提到的 {word} 不是工具");
+            }
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 5);
+}

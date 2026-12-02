@@ -1,0 +1,647 @@
+//! `engine` 命令的骨架：几个引擎的工具包放在一起，调用方用 [`Context`] 交东西。
+//!
+//! - `engine version`、`engine tools`（全部清单，JSON，App 用）、`engine list`（一行一个，Agent 看）、
+//!   `engine describe <工具>`、`engine call <工具> '<JSON>'`。
+//! - 调用方（App）用 `--context <文件>` 或 `--context -`（从标准输入读）交：名字、密钥、允许读的文件、附件放哪、
+//!   账本、单价、清单的覆盖、引擎各自的设置。不交就是外面的 Agent：任何本机路径都能读，没有密钥（花钱的工具报 `auth`）。
+//! - 默认打印给人和 Agent 看的文字；`--json` 打印整个结果（App 用）。文字太长时全文写进文件、只印开头。
+//!
+//! 密钥只从 context 来，不读环境变量：外面的 Agent 只能用不花钱的工具。
+
+use crate::{
+    call::{
+        Approve, Attachment, AttachmentContent, Ctx, Files, Keys, Kit, Output, Prices, Progress,
+        Quote, ToolError, Zeroizing,
+    },
+    cancel::Cancel,
+    cli,
+    overrides::Overrides,
+    spend::Ledger,
+    tool::{Cost, ToolSpec},
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+/// 文字模式下一次最多印多少字，超过的全文写进文件。Claude Code 的命令输出超过 3 万字会被截掉。
+pub const MAX_INLINE: usize = 25_000;
+
+/// 调用方交的东西。都可以不写。
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Context {
+    /// 记进账本的名字（Pith、Pomelo）。不写是「命令行」。
+    #[serde(default)]
+    pub app: Option<String>,
+    /// 密钥：`tavily`、`mathpix_app_id`、`mathpix_app_key`、`pdf_password:<文件>` 等，见各引擎的 `docs/toolkit.md`。
+    #[serde(default)]
+    pub keys: BTreeMap<String, Zeroizing<String>>,
+    /// 允许读的文件和文件夹（绝对路径）。不写就不限。
+    #[serde(default)]
+    pub read: Option<Vec<PathBuf>>,
+    /// 附件（页图、新文件、太长的全文）放在哪个文件夹。不写就放一个临时文件夹（`engine-cli-*`，一天后可清）。
+    #[serde(default)]
+    pub out: Option<PathBuf>,
+    /// 花钱的账本：不写是所有 App 共用的；`"off"` 不记不读；别的是账本的底（文件夹）。
+    #[serde(default)]
+    pub ledger: Option<String>,
+    /// App 改过的单价：`{"Mathpix": {"page": 0.005}}`。
+    #[serde(default)]
+    pub prices: BTreeMap<String, BTreeMap<String, f64>>,
+    /// 清单的覆盖（说明、默认值、上限、确认方式、关掉），按工具名。
+    #[serde(default)]
+    pub overrides: Overrides,
+    /// 网页引擎的设置（`engine-web` 的 `docs/toolkit.md`「命令行」）。
+    #[serde(default)]
+    pub web: Map<String, Value>,
+}
+
+impl Context {
+    /// 账本这一项换成 [`Ledger`]。
+    pub fn ledger(&self) -> Ledger {
+        match self.ledger.as_deref() {
+            None => Ledger::Shared,
+            Some("off") => Ledger::Off,
+            Some(dir) => Ledger::At(PathBuf::from(dir)),
+        }
+    }
+
+    pub fn app(&self) -> &str {
+        self.app.as_deref().unwrap_or("命令行")
+    }
+
+    /// 清单的覆盖里属于这几个工具的那些。
+    pub fn overrides_for(&self, manifest: &[ToolSpec]) -> Overrides {
+        self.overrides
+            .iter()
+            .filter(|(name, _)| manifest.iter().any(|spec| &spec.name == *name))
+            .map(|(name, change)| (name.clone(), change.clone()))
+            .collect()
+    }
+}
+
+/// 几个引擎的工具包。
+pub type Kits = Vec<Box<dyn Kit>>;
+
+/// `engine` 这个程序：名字、版本、编进去的 feature，和照 context 造工具包的办法。
+pub struct Program<'a> {
+    pub version: &'a str,
+    /// 编进去的可选能力（如 `{"pdfium": true, "render": true}`），`version`、`tools` 里交出去。
+    pub features: Value,
+    /// 照 context 造各引擎的工具包。覆盖里有未知工具名、或覆盖不合规时交 `Err`（一句中文）。
+    pub kits: &'a dyn Fn(&Context) -> Result<Kits, String>,
+}
+
+/// 跑一次命令。`args` 不含程序名；`stdin` 只在 `--context -` 时读。交回退出码：0 成功，1 工具出错，
+/// 2 命令行用错，3 要先问用户（报价）。
+pub fn run(
+    program: &Program<'_>,
+    args: &[OsString],
+    stdin: &mut dyn Read,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    cancel: &Cancel,
+) -> u8 {
+    let args: Vec<String> = match args.iter().map(|a| a.clone().into_string()).collect() {
+        Ok(args) => args,
+        Err(_) => return usage(stderr, "参数不是有效的 UTF-8。"),
+    };
+    let mut parsed = match Parsed::from(&args) {
+        Ok(parsed) => parsed,
+        Err(message) => return usage(stderr, &message),
+    };
+    let context = match parsed.context.take() {
+        None => Context::default(),
+        Some(source) => match read_context(&source, stdin) {
+            Ok(context) => context,
+            Err(message) => {
+                return finish(
+                    stdout,
+                    parsed.json,
+                    2,
+                    &Reply::Error(ToolError::new(
+                        "bad_args",
+                        message,
+                        "context 是一个 JSON 对象，字段见 engine-core 的 docs/design.md「命令行」。",
+                        false,
+                    )),
+                );
+            }
+        },
+    };
+    match parsed.command.as_slice() {
+        [cmd] if cmd == "help" => help(stderr),
+        [cmd] if cmd == "version" => {
+            let value = json!({"name": "agent-engine", "version": program.version, "features": program.features});
+            if parsed.json {
+                write_line(stdout, &value.to_string())
+            } else {
+                write_line(stdout, &format!("engine {}", program.version))
+            }
+        }
+        [cmd] if cmd == "tools" || cmd == "list" => {
+            let kits = match (program.kits)(&context) {
+                Ok(kits) => kits,
+                Err(message) => return bad_context(stdout, parsed.json, message),
+            };
+            if cmd == "tools" {
+                let tools = kits
+                    .iter()
+                    .flat_map(|kit| kit.manifest())
+                    .map(|spec| {
+                        let mut value = json!(spec);
+                        value["engine"] = json!(engine_of(&spec.name));
+                        value
+                    })
+                    .collect::<Vec<_>>();
+                let value = json!({
+                    "name": "agent-engine", "version": program.version,
+                    "features": program.features, "tools": tools,
+                });
+                write_line(stdout, &value.to_string())
+            } else {
+                let lines = kits
+                    .iter()
+                    .flat_map(|kit| kit.manifest())
+                    .map(|spec| {
+                        let mut line = format!("{}  {}", spec.name, spec.title);
+                        if let Cost::Metered { service, .. } = &spec.cost {
+                            line += &format!("  （用 {service} 时花钱，要调用方给密钥）");
+                        }
+                        line
+                    })
+                    .collect::<Vec<_>>();
+                write_line(stdout, &lines.join("\n"))
+            }
+        }
+        [cmd, name] if cmd == "describe" => {
+            let kits = match (program.kits)(&context) {
+                Ok(kits) => kits,
+                Err(message) => return bad_context(stdout, parsed.json, message),
+            };
+            match kits
+                .iter()
+                .flat_map(|kit| kit.manifest())
+                .find(|spec| &spec.name == name)
+            {
+                Some(spec) => write_line(stdout, &json!(spec).to_string()),
+                None => finish(stdout, parsed.json, 2, &Reply::Error(unknown_tool())),
+            }
+        }
+        [cmd, name, raw] if cmd == "call" => {
+            let params = match read_args(raw) {
+                Ok(params) => params,
+                Err(error) => return finish(stdout, parsed.json, 2, &Reply::Error(error)),
+            };
+            let kits = match (program.kits)(&context) {
+                Ok(kits) => kits,
+                Err(message) => return bad_context(stdout, parsed.json, message),
+            };
+            let Some(kit) = kits
+                .iter()
+                .find(|kit| kit.manifest().iter().any(|spec| &spec.name == name))
+            else {
+                return finish(stdout, parsed.json, 2, &Reply::Error(unknown_tool()));
+            };
+            let out = parsed.out.clone().or_else(|| context.out.clone());
+            let max_inline = parsed.max_inline.or((!parsed.json).then_some(MAX_INLINE));
+            let (code, reply) = call(
+                kit.as_ref(),
+                name,
+                &params,
+                &context,
+                &Options {
+                    yes: parsed.yes,
+                    out: out.as_deref(),
+                    max_inline,
+                    progress: parsed.progress,
+                },
+                cancel,
+            );
+            finish(stdout, parsed.json, code, &reply)
+        }
+        _ => usage(stderr, "命令不对。"),
+    }
+}
+
+struct Options<'a> {
+    yes: bool,
+    out: Option<&'a Path>,
+    max_inline: Option<usize>,
+    progress: bool,
+}
+
+enum Reply {
+    Done {
+        tool: String,
+        output: Output,
+        attachments: Vec<Value>,
+        full_text: Option<String>,
+    },
+    Quote {
+        tool: String,
+        quote: Option<Quote>,
+        why: Option<String>,
+    },
+    Error(ToolError),
+}
+
+fn call(
+    kit: &dyn Kit,
+    name: &str,
+    params: &Value,
+    context: &Context,
+    options: &Options<'_>,
+    cancel: &Cancel,
+) -> (u8, Reply) {
+    let host = Host::new(context, options.yes);
+    let mut prices = Prices::new();
+    for (service, units) in &context.prices {
+        for (unit, usd) in units {
+            prices.set(service, unit, *usd);
+        }
+    }
+    let report = |p: Progress| {
+        if options.progress {
+            // 进度写在标准错误上，一行一个 JSON
+            let line = json!({"progress": {"completed": p.completed, "total": p.total, "message": p.message}});
+            eprintln!("{line}");
+        }
+    };
+    let ctx = Ctx {
+        cancel,
+        keys: &host,
+        files: &host,
+        approve: &host,
+        prices: &prices,
+        progress: &report,
+    };
+    let prepared = match kit.prepare(name, params, &ctx) {
+        Ok(prepared) => prepared,
+        Err(error) => return (code_of(&error), Reply::Error(error)),
+    };
+    if prepared.needs_confirm() && !options.yes {
+        return (
+            3,
+            Reply::Quote {
+                tool: name.to_owned(),
+                quote: prepared.quote().cloned(),
+                why: prepared.why().map(ToString::to_string),
+            },
+        );
+    }
+    let mut output = match kit.run(prepared.approve(), &ctx) {
+        Ok(output) => output,
+        Err(error) => return (code_of(&error), Reply::Error(error)),
+    };
+    // 太长的全文当成一个附件写出去，只留开头
+    let mut full_text = None;
+    if let Some(max) = options.max_inline
+        && output.text.chars().count() > max
+    {
+        let cut = output
+            .text
+            .char_indices()
+            .nth(max)
+            .map_or(output.text.len(), |(i, _)| i);
+        let filename = format!("{name}-全文.md");
+        output.attachments.push(Attachment {
+            filename: filename.clone(),
+            mime_type: "text/markdown".into(),
+            content: AttachmentContent::Bytes(output.text.clone().into_bytes()),
+        });
+        output.text.truncate(cut);
+        full_text = Some(filename);
+    }
+    let attachments = if output.attachments.is_empty() {
+        Vec::new()
+    } else {
+        match cli::write_attachments(&output.attachments, options.out) {
+            Ok(saved) => saved,
+            Err(_) => {
+                let error = ToolError::new(
+                    "file",
+                    "附件写不出去。",
+                    "检查附件文件夹（--out 或 context 的 out）能不能写、有没有同名文件。",
+                    false,
+                )
+                .with_usage(output.usage.clone());
+                return (1, Reply::Error(error));
+            }
+        }
+    };
+    let full_text = full_text.and_then(|filename| {
+        attachments
+            .iter()
+            .find(|a| a["path"].as_str().is_some_and(|p| p.ends_with(&filename)))
+            .and_then(|a| a["path"].as_str().map(ToOwned::to_owned))
+    });
+    output.attachments.clear();
+    (
+        0,
+        Reply::Done {
+            tool: name.to_owned(),
+            output,
+            attachments,
+            full_text,
+        },
+    )
+}
+
+fn finish(stdout: &mut dyn Write, json: bool, code: u8, reply: &Reply) -> u8 {
+    let text = if json {
+        reply_json(reply).to_string()
+    } else {
+        reply_text(reply)
+    };
+    match write_line(stdout, &text) {
+        0 => code,
+        failed => failed,
+    }
+}
+
+fn reply_json(reply: &Reply) -> Value {
+    match reply {
+        Reply::Done {
+            output,
+            attachments,
+            full_text,
+            ..
+        } => {
+            let mut value = json!({
+                "text": output.text, "data": output.data, "usage": output.usage, "next": output.next,
+            });
+            if !attachments.is_empty() {
+                value["attachments"] = json!(attachments);
+            }
+            if let Some(path) = full_text {
+                value["text_file"] = json!(path);
+            }
+            value
+        }
+        Reply::Quote { tool, quote, why } => json!({
+            "tool": tool, "quote": quote, "why": why,
+            "hint": "要先问用户：用户同意了再加 --yes 调一次。",
+        }),
+        Reply::Error(error) => json!({"error": error}),
+    }
+}
+
+fn reply_text(reply: &Reply) -> String {
+    match reply {
+        Reply::Done {
+            tool,
+            output,
+            attachments,
+            full_text,
+        } => {
+            let mut text = output.text.trim_end().to_owned();
+            if let Some(path) = full_text {
+                text += &format!("\n\n……（太长，只印了开头。全文在 {path}）");
+            }
+            let mut tail = Vec::new();
+            if let Some(next) = &output.next {
+                tail.push(format!("接着取（{tool} 的 next）：{next}"));
+            }
+            for attachment in attachments {
+                let path = attachment["path"].as_str().unwrap_or_default();
+                if Some(path) != full_text.as_deref() {
+                    tail.push(format!(
+                        "附件：{path}（{}）",
+                        attachment["mime_type"].as_str().unwrap_or_default()
+                    ));
+                }
+            }
+            if let Some(usage) = &output.usage
+                && usage.usd > 0.0
+            {
+                tail.push(format!(
+                    "花了 ${:.4}（{} {} {}）",
+                    usage.usd, usage.service, usage.units, usage.unit
+                ));
+            }
+            if !tail.is_empty() {
+                text += "\n\n";
+                text += &tail.join("\n");
+            }
+            text
+        }
+        Reply::Quote { tool, quote, why } => {
+            let price = quote.as_ref().map_or(String::new(), |q| {
+                format!(
+                    "报价 ${:.4}（{} {} {}）。",
+                    q.usd, q.service, q.units, q.unit
+                )
+            });
+            format!(
+                "{tool} 要先问用户：{}{price}用户同意了再加 --yes 调一次。",
+                why.as_deref().unwrap_or("")
+            )
+        }
+        Reply::Error(error) => {
+            let mut text = format!("出错（{}）：{}", error.kind, error.message);
+            if !error.hint.is_empty() {
+                text += &format!("\n建议：{}", error.hint);
+            }
+            text
+        }
+    }
+}
+
+/// 调用方给的东西：密钥、允许读的文件、同不同意。
+struct Host {
+    yes: bool,
+    keys: BTreeMap<String, Zeroizing<String>>,
+    read: Option<Vec<PathBuf>>,
+}
+
+impl Host {
+    fn new(context: &Context, yes: bool) -> Self {
+        let read = context.read.as_ref().map(|paths| {
+            paths
+                .iter()
+                .filter_map(|path| fs::canonicalize(path).ok())
+                .collect()
+        });
+        Self {
+            yes,
+            keys: context.keys.clone(),
+            read,
+        }
+    }
+
+    fn allowed(&self, path: &str) -> Result<PathBuf, ToolError> {
+        let Some(read) = &self.read else {
+            return Ok(PathBuf::from(path));
+        };
+        let real = fs::canonicalize(path).map_err(|_| ToolError::of("file"))?;
+        if read.iter().any(|allowed| real.starts_with(allowed)) {
+            Ok(real)
+        } else {
+            Err(ToolError::new(
+                "file",
+                "这份文件不在调用方允许读的范围里。",
+                "只用调用方给的文件。",
+                false,
+            ))
+        }
+    }
+}
+
+impl Files for Host {
+    fn read(&self, path: &str) -> Result<Vec<u8>, ToolError> {
+        let path = self.allowed(path)?;
+        fs::read(path).map_err(|_| ToolError::of("file"))
+    }
+
+    fn local_path(&self, path: &str) -> Option<PathBuf> {
+        self.allowed(path).ok()
+    }
+}
+
+impl Keys for Host {
+    fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+        self.keys.get(name).cloned()
+    }
+}
+
+impl Approve for Host {
+    fn ask(&self, _: &ToolSpec, _: Option<&Quote>) -> bool {
+        self.yes
+    }
+}
+
+/// 命令行拆开的样子。
+#[derive(Default)]
+struct Parsed {
+    command: Vec<String>,
+    context: Option<String>,
+    out: Option<PathBuf>,
+    yes: bool,
+    json: bool,
+    progress: bool,
+    max_inline: Option<usize>,
+}
+
+impl Parsed {
+    fn from(args: &[String]) -> Result<Self, String> {
+        let mut parsed = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = |flag: &str| {
+                args.next()
+                    .filter(|v| !v.is_empty())
+                    .cloned()
+                    .ok_or_else(|| format!("{flag} 后面要跟一个值。"))
+            };
+            match arg.as_str() {
+                "--version" | "-V" => parsed.command = vec!["version".into()],
+                "--yes" => parsed.yes = true,
+                "--json" => parsed.json = true,
+                "--progress" => parsed.progress = true,
+                "--context" => parsed.context = Some(value("--context")?),
+                "--out" => parsed.out = Some(PathBuf::from(value("--out")?)),
+                "--max-inline" => {
+                    parsed.max_inline = Some(
+                        value("--max-inline")?
+                            .parse()
+                            .map_err(|_| "--max-inline 后面要跟一个字数。".to_owned())?,
+                    );
+                }
+                "--help" | "-h" => parsed.command = vec!["help".into()],
+                flag if flag.starts_with("--") => return Err(format!("不认得 {flag}。")),
+                _ => parsed.command.push(arg.clone()),
+            }
+        }
+        Ok(parsed)
+    }
+}
+
+fn read_context(source: &str, stdin: &mut dyn Read) -> Result<Context, String> {
+    // 里面有密钥：用完清零
+    let mut raw = Zeroizing::new(String::new());
+    if source == "-" {
+        stdin
+            .read_to_string(&mut raw)
+            .map_err(|_| "标准输入里的 context 读不了。".to_owned())?;
+    } else {
+        *raw = fs::read_to_string(source).map_err(|_| format!("context 文件读不了：{source}"))?;
+    }
+    serde_json::from_str(&raw).map_err(|e| format!("context 不合规：{e}"))
+}
+
+/// 参数：一段 JSON，或 `@文件`（从文件读 JSON，长参数用）。
+fn read_args(raw: &str) -> Result<Value, ToolError> {
+    let bad = |message: String| {
+        ToolError::new(
+            "bad_args",
+            message,
+            "参数是一个 JSON 对象，或者 @文件。",
+            false,
+        )
+    };
+    let text = match raw.strip_prefix('@') {
+        Some(path) => {
+            fs::read_to_string(path).map_err(|_| bad(format!("参数文件读不了：{path}")))?
+        }
+        None => raw.to_owned(),
+    };
+    serde_json::from_str(&text).map_err(|_| bad("参数不是有效的 JSON。".into()))
+}
+
+fn engine_of(tool: &str) -> &str {
+    tool.split_once('_').map_or(tool, |(engine, _)| engine)
+}
+
+fn code_of(error: &ToolError) -> u8 {
+    if error.kind == "bad_args" { 2 } else { 1 }
+}
+
+fn unknown_tool() -> ToolError {
+    ToolError::new(
+        "bad_args",
+        "没有这个工具。",
+        "用 engine list 看有哪些工具。",
+        false,
+    )
+}
+
+fn bad_context(stdout: &mut dyn Write, json: bool, message: String) -> u8 {
+    finish(
+        stdout,
+        json,
+        2,
+        &Reply::Error(ToolError::new(
+            "bad_args",
+            message,
+            "改 context 里的 overrides。",
+            false,
+        )),
+    )
+}
+
+fn usage(stderr: &mut dyn Write, problem: &str) -> u8 {
+    let text = format!(
+        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools                      全部清单（JSON，App 用）\n  engine skills <文件夹>            把给 Agent 的说明抄进那个文件夹的 .claude/skills/\n  engine version"
+    );
+    let _ = writeln!(stderr, "{text}");
+    if problem.is_empty() { 0 } else { 2 }
+}
+
+fn write_line(stdout: &mut dyn Write, text: &str) -> u8 {
+    match writeln!(stdout, "{text}") {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// `engine help` 的说明（没有问题时退出码 0）。
+pub fn help(stderr: &mut dyn Write) -> u8 {
+    usage(stderr, "")
+}

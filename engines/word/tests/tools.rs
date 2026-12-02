@@ -1,7 +1,6 @@
 //! 工具包（v0.2 Phase 5）：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
 //! 例子里的文件在 `samples/out/`，测试先把生成样本写进去。
 
-use std::process::Command;
 use std::sync::Once;
 
 use engine_core::Cancel;
@@ -210,13 +209,24 @@ fn file_text_cannot_close_the_fence() {
     assert!(out.text.contains("前<\\/file-text>后"));
 }
 
+/// engine-core 的命令行骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
+fn cli<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> (Option<i32>, Vec<u8>) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = engine_core::cli::run_with(
+        &engine_word::tools::toolkit(),
+        args.iter().map(|a| a.as_ref().to_os_string()),
+        &mut out,
+        &mut err,
+    );
+    (Some(i32::from(code)), out)
+}
+
 #[test]
 fn command_line_lists_describes_and_calls() {
     samples();
-    let bin = env!("CARGO_BIN_EXE_engine-word");
     let run = |args: &[&str]| {
-        let out = Command::new(bin).args(args).output().unwrap();
-        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+        let (code, out) = cli(args);
+        (code, String::from_utf8(out).unwrap())
     };
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
@@ -278,26 +288,17 @@ fn create_reports_what_is_wrong() {
 #[test]
 fn command_line_writes_the_new_file_with_out() {
     samples();
-    let bin = env!("CARGO_BIN_EXE_engine-word");
     let dir = std::env::temp_dir().join(format!("engine-word-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let out = Command::new(bin)
-        .args([
-            "call",
-            "word_create",
-            r##"{"markdown":"# 你好\n\n正文","name":"问候"}"##,
-            "--out",
-        ])
-        .arg(&dir)
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let (code, stdout) = cli(&[
+        std::ffi::OsStr::new("call"),
+        "word_create".as_ref(),
+        r##"{"markdown":"# 你好\n\n正文","name":"问候"}"##.as_ref(),
+        "--out".as_ref(),
+        dir.as_os_str(),
+    ]);
+    assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&stdout));
+    let v: Value = serde_json::from_slice(&stdout).unwrap();
     assert_eq!(
         v["attachments"][0]["path"],
         dir.join("问候.docx").to_string_lossy().as_ref()

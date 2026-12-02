@@ -3,7 +3,7 @@
 //! - [`toolkit`]：默认设置（ureq、引擎的抓取默认值）；[`toolkit_with`]：App 交自己的 [`Web`]（抓取设置、`Transport`）。
 //!   App 再用 `with_overrides` 改说明、默认值、上限、确认方式。
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
-//! - 命令行 `engine-web tools | describe | call` 用的也是它（`src/bin/engine-web.rs`）。
+//! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
 //! 分工：`extract`（`web_extract`、`web_find`、正文分段交回）、`fetch`（`web_fetch`）、`search`（`web_search`、`web_crawl`、`web_map`）。
 

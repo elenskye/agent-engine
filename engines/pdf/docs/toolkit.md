@@ -32,13 +32,13 @@ App 在自己的界面里把 `pdf_find` 的框画到页图上：`Document::page_
 
 ## 密码和密钥
 
-| 键名 | 用途 | 命令行环境变量 |
+| 键名 | 用途 | 也认的键名（不带文件标识） |
 | --- | --- | --- |
-| `pdf_password:<文件标识>` | 打开密码或权限密码 | `ENGINE_KEY_PDF_PASSWORD`（主文件）、`ENGINE_KEY_PDF_SOURCE_<n>_PASSWORD`（`pdf_edit` 第 n 个附加来源） |
-| `pdf_new_owner_password:<文件标识>`、`pdf_new_user_password:<文件标识>` | `pdf_edit` 设新密码 | `ENGINE_KEY_PDF_NEW_OWNER_PASSWORD`、`ENGINE_KEY_PDF_NEW_USER_PASSWORD` |
-| `mathpix_app_id`、`mathpix_app_key` | Mathpix | `ENGINE_KEY_MATHPIX_APP_ID`、`ENGINE_KEY_MATHPIX_APP_KEY` |
+| `pdf_password:<文件标识>` | 打开密码或权限密码 | `pdf_password`（主文件）、`pdf_source_<n>_password`（`pdf_edit` 第 n 个附加来源） |
+| `pdf_new_owner_password:<文件标识>`、`pdf_new_user_password:<文件标识>` | `pdf_edit` 设新密码 | `pdf_new_owner_password`、`pdf_new_user_password` |
+| `mathpix_app_id`、`mathpix_app_key` | Mathpix | — |
 
-后缀是这次调用参数里原样的文件标识。参数里只写密码操作（`password_action`）和权限，不写密码。
+后缀是这次调用参数里原样的文件标识。命令行里写进 context 的 `keys`、从标准输入交（`engine call … --context -`，`core/docs/design.md` §4.1），不读环境变量。参数里只写密码操作（`password_action`）和权限，不写密码。
 
 ## 费用和确认
 
@@ -62,14 +62,15 @@ App 在自己的界面里把 `pdf_find` 的框画到页图上：`Document::page_
 
 ```sh
 cargo run --features samples --example pdf_samples          # 先生成样本
-cargo run --bin engine-pdf -- tools
-cargo run --bin engine-pdf -- describe pdf_find
-cargo run --bin engine-pdf -- call pdf_read '{"file":"samples/out/mixed.pdf","pages":[1]}' --out output/read
-cargo run --bin engine-pdf -- call pdf_find '{"file":"samples/out/mixed.pdf","query":"quiet valley"}'
-cargo run --bin engine-pdf -- call pdf_mathpix '{"file":"samples/out/mixed.pdf","pages":[8]}'   # $0.005：照规矩直接执行（要 ENGINE_KEY_MATHPIX_APP_ID / _KEY）
+engine tools
+engine describe pdf_find
+engine call pdf_read '{"file":"samples/out/mixed.pdf","pages":[1]}' --out output/read
+engine call pdf_find '{"file":"samples/out/mixed.pdf","query":"quiet valley"}'
+printf '{"keys":{"mathpix_app_id":"%s","mathpix_app_key":"%s"}}' "$ID" "$KEY" |
+  engine call pdf_mathpix '{"file":"samples/out/mixed.pdf","pages":[8]}' --context -   # $0.005：照规矩直接执行
 ```
 
-照花钱的规矩要问的（一次超过 $0.5、算不出、或 Mathpix 最近 24 小时合计超过 $5）不加 `--yes` 只交回报价和原因（退出码 3）；Agent 先在对话里问站主，同意了再加 `--yes`。命令行记账的 App 名是「命令行」。`--out` 指定附件目录（默认新建临时目录），`--json-only` 标准输出只交 `data`。带 PDFium 的构建照 `scripts/check.sh` 设 `PDFIUM_STATIC_LIB_PATH`。
+照花钱的规矩要问的（一次超过 $0.5、算不出、或 Mathpix 最近 24 小时合计超过 $5）不加 `--yes` 只交回报价和原因（退出码 3）；Agent 先在对话里问站主，同意了再加 `--yes`。命令行记账的 App 名是「命令行」。`--out` 指定附件目录（默认新建临时目录），`--json` 交整个结果。带 PDFium 的构建照 `scripts/check.sh` 设 `PDFIUM_STATIC_LIB_PATH`。
 
 ## 三个 App 接哪些
 

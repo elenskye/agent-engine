@@ -4,6 +4,8 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 
 本文件是所有开发会话必读的规矩。各引擎自己的（框架、位置约定、边界、真实文件放哪）写在 `core/CLAUDE.md`、`engines/<名>/CLAUDE.md`，进那个目录干活时一起守。**只用 Claude Code 开发**；`AGENTS.md` 是本文件的软链接，给打开本仓库的别家 Agent 看。
 
+> **只是想用引擎**（读 PDF、找一句话、读网页、读表格），不改引擎：用本机命令 `engine`，怎么用在 `skills/engine-<引擎>/SKILL.md`（Claude Code 在本仓库里自动加载）。没装就 `./scripts/install.sh`。下面的规矩是给开发引擎的。
+
 ---
 
 ## 一、开发理念
@@ -35,7 +37,8 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
   | 例子 | 几组参数和期望的结果，同时也是测试 |
 
 - **调用入口**：Rust 里 `tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调。上下文是调用方交进来的东西：取消、密钥、允许读的文件、确认的结果、价格、调用方的名字（记账用）。
-- **命令行**：现在各引擎各有一个（`engine-pdf tools`、`engine-pdf call <工具> '<JSON>'`）；1.0.0 第 2 期合成一个 `engine`。花钱的照「五」：不用问的直接执行，要问的只交回报价和为什么问，加 `--yes` 才执行。不起常驻进程。
+- **命令行**：一个 `engine` 管全部工具（`cli/`，`./scripts/install.sh` 装到 `~/.local/bin/engine`）：`engine list`、`describe`、`call <工具> '<JSON>'`、`tools`（全部清单，App 启动时读）。调用方的东西（名字、密钥、允许读的文件、附件放哪、账本、覆盖）用 `--context` 交；密钥只从这里来，外面的 Agent 只能用不花钱的工具。花钱的照「五」：不用问的直接执行，要问的只交回报价和为什么问，加 `--yes` 才执行。不起常驻进程。细则见 `core/docs/design.md` §4.1。
+- **给 Agent 的说明**：每个引擎一份 `skills/engine-<引擎>/SKILL.md`（什么时候用、有哪些工具、位置怎么写、注意什么），编进 `engine`，`engine skills <文件夹>` 抄进别的项目。加工具、改了工具的用法，同一轮改它。
 - **接线说明** `docs/toolkit.md`：调用方要交什么、能覆盖什么，每个工具的费用和确认方式，账本在哪、怎么取，要克隆的大文件。
 
 ### 4. 默认清单，调用方只管接线
@@ -123,7 +126,9 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 | --- | --- |
 | `core/` | 共用小库 engine-core |
 | `engines/{pdf,web,word,txt,excel}/` | 各引擎：`src/`、`tools/`（工具清单）、`tests/`、`samples/`、`docs/`（`design.md`、`toolkit.md`、`decisions/`）、`README.md`、`CLAUDE.md` |
-| `scripts/` | `check.sh`、`clean.sh` |
+| `cli/` | `engine` 命令（包 engine-cli） |
+| `skills/` | 给 Agent 的说明，每个引擎一份；`.claude/skills`、`.agents/skills` 链到这里 |
+| `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`） |
 | `docs/plans/` | 还没做的引擎和功能的计划 |
 | `local/` | 不进 Git：`<引擎>/` 真实文件和大文件，`tmp/`、`runs/` 中间产物 |
 | `README.md` | 是什么、怎么引用、怎么跑 |

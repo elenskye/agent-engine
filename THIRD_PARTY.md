@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `serde` | `^1.0.229` | MIT OR Apache-2.0 | 全部 | 工具清单、调用结果、位置和结构化数据的序列化 | [crate](https://crates.io/crates/serde) |
 | `serde_json` | `^1.0.154` | MIT OR Apache-2.0 | 全部 | 清单、参数、结果和命令行的 JSON | [crate](https://crates.io/crates/serde_json) |
-| `tempfile` | `^3.27.0` | MIT OR Apache-2.0 | core | 自动清理临时文件附件和命令行输出暂存 | [crate](https://crates.io/crates/tempfile) |
+| `tempfile` | `^3.27.0` | MIT OR Apache-2.0 | core（cli 的测试也用） | 自动清理临时文件附件和命令行输出暂存 | [crate](https://crates.io/crates/tempfile) |
 | `unicode-general-category` | `^1.1.0` | Apache-2.0 | core | find 归一化：Unicode 标点分类 | [crate](https://crates.io/crates/unicode-general-category) |
 | `unicode-normalization` | `^0.1.26` | (MIT OR Apache-2.0) AND Unicode-3.0 | core | find 归一化：带原文位置映射的兼容分解和重组 | [crate](https://crates.io/crates/unicode-normalization) |
 | `unicode-script` | `^0.5.9` | MIT OR Apache-2.0 | core | find 归一化：汉字和拉丁字母的脚本识别 | [crate](https://crates.io/crates/unicode-script) |
@@ -38,6 +38,7 @@
 | `sha2` | `^0.11.1` | MIT OR Apache-2.0 | word | 核对时比部件的摘要 | [crate](https://crates.io/crates/sha2) |
 | `pulldown-cmark` | `^0.13.6`（不开默认 feature） | MIT | word、txt | Markdown 解析（带原文偏移）；Markdown → 中性文档 | [crate](https://crates.io/crates/pulldown-cmark) |
 | `calamine` | `^0.38.0` | MIT | excel | 读 .xls、.xlsb、.ods；写出后独立核对 | [crate](https://crates.io/crates/calamine) |
+| `ctrlc` | `^3.5.3` | MIT OR Apache-2.0 | cli | `engine` 收到 Ctrl-C、SIGTERM 时取消正在跑的工具 | [crate](https://crates.io/crates/ctrlc) |
 | `memchr` | `^2.8.3` | Unlicense OR MIT | excel | 流式读一张表时跳过余下的行 | [crate](https://crates.io/crates/memchr) |
 
 ## 数据和预编译库

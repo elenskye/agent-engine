@@ -34,9 +34,9 @@ engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0" 
 上面每项能力都是一个给模型用的工具（`tools/*.json`，共 17 个）。`engine_pdf::tools::manifest()` 给清单，`tools::call` 按名字调用；App 怎么交文件、密码、确认和价格见 [工具包接线说明](docs/toolkit.md)。
 
 ```bash
-cargo run --bin engine-pdf -- tools
-cargo run --bin engine-pdf -- describe pdf_find
-cargo run --bin engine-pdf -- call pdf_find '{"file":"samples/out/mixed.pdf","pages":"2","query":"quiet valley"}'
+engine tools
+engine describe pdf_find
+engine call pdf_find '{"file":"samples/out/mixed.pdf","pages":"2","query":"quiet valley"}'
 ```
 
 先用下文命令生成样本。Mathpix 在 CLI 中默认只报价，带 `--yes` 才上传选中的页。

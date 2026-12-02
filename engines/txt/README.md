@@ -29,7 +29,7 @@ note.units[2].links;          // 柚子链接、嵌入、链接、图片
 - **工具包**：`txt_info`、`txt_outline`、`txt_read`、`txt_find`（清单在 `tools/`，`engine_txt::tools::toolkit()`），接线见 `docs/toolkit.md`；命令行 `engine-txt tools | describe | call`。
 
 ```bash
-cargo run --bin engine-txt -- call txt_find '{"file":"国富论.epub","query":"pin-maker","pages":"102"}'
+engine call txt_find '{"file":"国富论.epub","query":"pin-maker","pages":"102"}'
 ```
 
 ## App 怎么引用

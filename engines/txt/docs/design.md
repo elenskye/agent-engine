@@ -93,7 +93,7 @@ pub enum Loc {                   // 序列化带 "kind"；label() 是给模型�
 - **长文件**：单元一次全读进来；读取、切单元时逐单元查 `Cancel`。文件上限默认 200 MB，超了报 `too_large`。
 - **错误**：`Error::{NotText, UnknownEncoding, BadEncodingName, OtherEngine(OtherFormat), Drm, Damaged, BadRange, TooLarge, Unsupported, Cancelled, Io}`，`Display` 一句中文、不带路径；`kind()`、`hint()`、`retry()` 就是工具清单出错表的三列。`OtherFormat::{Html, Pdf, Word, Sheet, Slides, Image}` 带 `engine()`、`tool()`（`web_extract`、`pdf_read`……）。
 - **find**（`src/find.rs`）：`engine_txt::find(&doc, &query, span, &cancel) -> Found<Loc>`，`Query`、`Found`、`Hit`、`Match` 是 engine-core 的；范围用 `Document::select` 挑单元，按行的两头只看范围里的行。
-- **工具包**（`src/tools.rs`）：`engine_txt::tools::{toolkit, manifest, call}`，命令行 `src/bin/engine-txt.rs`。
+- **工具包**（`src/tools.rs`）：`engine_txt::tools::{toolkit, manifest, call}`，命令行是仓库根的 `engine`（`cli/`）。
 
 ## 3. 各格式的细节
 

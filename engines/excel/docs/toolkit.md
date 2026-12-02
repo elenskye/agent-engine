@@ -76,9 +76,9 @@ App 自己的界面、知识库直接调库：`Book::open` → `outline()`、`re
 ## 命令行
 
 ```bash
-cargo run --bin engine-excel -- tools
-cargo run --bin engine-excel -- describe excel_find
-cargo run --bin engine-excel -- call excel_find '{"file":"预算.xlsx","query":"房租 3000"}'
+engine tools
+engine describe excel_find
+engine call excel_find '{"file":"预算.xlsx","query":"房租 3000"}'
 ```
 
-交回 `{text, data, usage, next}`；`--json-only` 只打 `data`。退出码：0 成功，1 工具出错，2 参数或命令不对。工具都不用确认，不用 `--yes`。
+默认打印给人和 Agent 看的文字，`--json` 打印整个结果；选项、context（调用方交的密钥、允许读的文件等）和退出码见 `core/docs/design.md` §4.1。工具都不用确认，不用 `--yes`。

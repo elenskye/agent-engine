@@ -1,0 +1,38 @@
+[package]
+name = "engine-cli"
+description = "engine 命令：agent-engine 全部引擎的工具，给 App 和 Agent 在本机调"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "engine"
+path = "src/main.rs"
+
+[features]
+default = ["render"]
+# 网页：Mac 上用 WebKit 渲染要脚本才出内容的页
+render = ["engine-web/render"]
+# PDF：PDFium 只读后端（补连字、页面对象、涂黑）；要静态库，见 engines/pdf/README.md
+pdfium = ["engine-pdf/pdfium"]
+
+[dependencies]
+ctrlc = { version = "^3.5.3", features = ["termination"] }
+engine-core = { path = "../core" }
+engine-excel = { path = "../engines/excel" }
+engine-txt = { path = "../engines/txt" }
+engine-web = { path = "../engines/web" }
+engine-word = { path = "../engines/word" }
+serde_json = "^1.0.154"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+engine-pdf = { path = "../engines/pdf" }
+
+[dev-dependencies]
+tempfile = "^3.27.0"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+engine-pdf = { path = "../engines/pdf", features = ["samples"] }

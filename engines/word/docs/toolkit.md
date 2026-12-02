@@ -68,36 +68,36 @@ let out = toolkit.call("word_read", &args, &ctx)?;                           // 
 ## 命令行
 
 ```bash
-cargo run --bin engine-word -- tools
+engine tools
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_read '{"file":"论文.docx","from":201}'
+engine call word_read '{"file":"论文.docx","from":201}'
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_find '{"file":"论文.docx","query":"政治效能感","paras":"1-200"}'
+engine call word_find '{"file":"论文.docx","query":"政治效能感","paras":"1-200"}'
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_edit '{"file":"论文.docx","edits":[{"para":12,"starts_with":"政治效能感","text":"……"}]}' --out local/tmp
+engine call word_edit '{"file":"论文.docx","edits":[{"para":12,"starts_with":"政治效能感","text":"……"}]}' --out local/tmp
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_create '{"markdown":"# 周报\n\n本周做完了知识库。"}' --out local/tmp
+engine call word_create '{"markdown":"# 周报\n\n本周做完了知识库。"}' --out local/tmp
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_style '{"file":"论文.docx","styles":[{"style":"正文","font_east_asia":"宋体","size_pt":12}],"page":{"paper":"A4"}}' --out local/tmp
+engine call word_style '{"file":"论文.docx","styles":[{"style":"正文","font_east_asia":"宋体","size_pt":12}],"page":{"paper":"A4"}}' --out local/tmp
 ```
 
 ```bash
-cargo run --bin engine-word -- call word_check '{"file":"论文.docx","items":[{"kind":"abstract_zh_chars","min":300,"max":500},{"kind":"word_count","min":15000}]}'
+engine call word_check '{"file":"论文.docx","items":[{"kind":"abstract_zh_chars","min":300,"max":500},{"kind":"word_count","min":15000}]}'
 ```
 
 规范、计划长，写成文件再拼进参数（`jq -n --slurpfile spec 规范.json --slurpfile plan 计划.json '{file:"论文.docx",spec:$spec[0],plan:$plan[0]}'`），交给 `call word_format`。
 
-`describe <工具>` 打印整份清单。改文件的工具把新文件作附件交回：加 `--out <目录>` 写进那个目录（重名不覆盖、报错），不加写进系统临时目录里 `engine-cli-` 开头的文件夹；结果的 `attachments` 列出路径。退出码：0 成功；1 工具出错（错误也以 JSON 打出）；2 参数或命令不对。
+`describe <工具>` 打印整份清单。改文件的工具把新文件作附件交回：加 `--out <目录>` 写进那个目录（重名不覆盖、报错），不加写进系统临时目录里 `engine-cli-` 开头的文件夹；打印「附件：路径」。默认打印给人和 Agent 看的文字，`--json` 打印整个结果；选项、context（调用方交的密钥、允许读的文件等）和退出码见 `core/docs/design.md` §4.1。
 
 ## 三家怎么接（接入那一版细化）
 

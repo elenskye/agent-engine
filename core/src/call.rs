@@ -244,6 +244,27 @@ impl<S> Toolkit<S> {
     }
 }
 
+/// 不管状态类型的一套工具：`engine` 命令把几个引擎的工具包放在一起，按工具名找到它所在的那一套。
+pub trait Kit {
+    fn manifest(&self) -> &[ToolSpec];
+    fn prepare(&self, name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Prepared, ToolError>;
+    fn run(&self, prepared: Prepared, ctx: &Ctx<'_>) -> Result<Output, ToolError>;
+}
+
+impl<S> Kit for Toolkit<S> {
+    fn manifest(&self) -> &[ToolSpec] {
+        Toolkit::manifest(self)
+    }
+
+    fn prepare(&self, name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Prepared, ToolError> {
+        Toolkit::prepare(self, name, args, ctx)
+    }
+
+    fn run(&self, prepared: Prepared, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
+        Toolkit::run(self, prepared, ctx)
+    }
+}
+
 /// 准备好的一次调用：参数已校验并补了默认值，报价已算好。执行时用的就是这份。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prepared {

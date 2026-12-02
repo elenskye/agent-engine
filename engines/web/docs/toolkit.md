@@ -141,18 +141,18 @@ let output = toolkit.run(prepared, &ctx)?;
 ## 命令行
 
 ```bash
-cargo run --bin engine-web -- tools
+engine tools
 ```
 
 ```bash
-cargo run --bin engine-web -- call web_fetch '{"url":"https://www.rust-lang.org/"}'
+engine call web_fetch '{"url":"https://www.rust-lang.org/"}'
 ```
 
 ```bash
-ENGINE_KEY_TAVILY="$(cat <密钥文件>)" cargo run --bin engine-web -- call web_search '{"query":"Rust 1.100"}' --yes
+printf '{"keys":{"tavily":"%s"}}' "$(cat <密钥文件>)" | engine call web_search '{"query":"Rust 1.100"}' --context - --yes
 ```
 
-Tavily 密钥从环境变量 `ENGINE_KEY_TAVILY` 取（engine-core 的 `LocalHost`）。照花钱的规矩要问的不加 `--yes` 只交回报价和原因、退出码 3（Agent 先在对话里问站主）；不用问的直接执行，记账名「命令行」。退出码：0 成功；1 工具出错；2 参数或命令不对；3 要确认。`web_fetch` 交回的原件用 `--out <目录>` 存下来。
+Tavily 密钥只从 context 的 `keys.tavily` 来（engine-core `command`，不读环境变量）。context 的 `web` 另可交 `seen_urls`（只取对话里出现过的网址）和 `article`（`web_fetch` 带整篇正文和原件）；App 的后备（Claude 的 `web_fetch`）经命令行接不上，`via: auto` 本机、Tavily 都没取到时 App 自己接着做。缓存只在一次调用里有效。照花钱的规矩要问的不加 `--yes` 只交回报价和原因、退出码 3（Agent 先在对话里问站主）；不用问的直接执行，记账名「命令行」。退出码：0 成功；1 工具出错；2 参数或命令不对；3 要确认。`web_fetch` 交回的原件用 `--out <目录>` 存下来。
 
 ## 三家大概怎么接
 

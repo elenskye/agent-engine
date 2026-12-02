@@ -2,7 +2,7 @@
 //!
 //! - [`toolkit`]：App 拿去应用覆盖（`with_overrides`）、接进自己的 Agent 循环。
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
-//! - 命令行 `engine-txt tools | describe | call` 用的也是它（`src/bin/engine-txt.rs`）。
+//! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 
 use std::sync::OnceLock;
 

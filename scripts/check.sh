@@ -1,7 +1,7 @@
 #!/bin/sh
 # 一条命令跑完所有引擎的检查（CLAUDE.md「检查」）：排版、各 feature 配置的测试和 clippy。
 #   ./scripts/check.sh            全部
-#   ./scripts/check.sh pdf word   只跑这几个（core 和 engines/ 下的目录名）
+#   ./scripts/check.sh pdf word   只跑这几个（core、cli 和 engines/ 下的目录名）
 set -eu
 cd "$(dirname "$0")/.."
 # 测试不碰所有 App 共用的花钱账本（engine-core spend）
@@ -61,6 +61,14 @@ check() {
       run engine-excel ""
       run engine-excel samples
       ;;
+    cli)
+      run engine-cli ""
+      if $mac; then
+        : "${PDFIUM_STATIC_LIB_PATH:=$PWD/local/pdf/pdfium/pdfium-mac-arm64/lib}"
+        export PDFIUM_STATIC_LIB_PATH
+        cargo clippy -q -p engine-cli --all-targets --features pdfium -- -D warnings
+      fi
+      ;;
     *)
       echo "没有这个引擎：$1" >&2
       exit 2
@@ -70,7 +78,7 @@ check() {
 
 cargo fmt --all --check
 if [ $# -eq 0 ]; then
-  set -- core pdf web word txt excel
+  set -- core pdf web word txt excel cli
 fi
 for e in "$@"; do
   check "$e"

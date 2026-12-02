@@ -35,7 +35,7 @@ pub fn toolkit() -> &'static Toolkit<mathpix::Options> {
     &DEFAULT
 }
 
-/// 命令行用的（`src/bin/engine-pdf.rs`）：和 App 一样照花钱的规矩（根 `CLAUDE.md`「五」），要问时不加 `--yes`
+/// 和 `toolkit_with_mathpix` 一样（`engine` 命令用后者）：和 App 一样照花钱的规矩（根 `CLAUDE.md`「五」），要问时不加 `--yes`
 /// 只报价、说明为什么。
 pub fn terminal_toolkit(options: mathpix::Options) -> Toolkit<mathpix::Options> {
     toolkit_with_mathpix(options)
