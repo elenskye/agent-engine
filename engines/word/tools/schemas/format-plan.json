@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/elenskye/engine-word/tools/schemas/format-plan.json",
+  "$id": "https://github.com/elenskye/agent-engine/engines/word/tools/schemas/format-plan.json",
   "title": "engine-word 排版计划",
   "description": "针对某一份文档的排版计划：哪些段落是什么角色、哪些地方不能动、各部分从哪段开始。和学校的规范（format-spec.json）分开：规范说「应该长什么样」，计划说「这份文档里谁是谁」。段落编号是 word_read / word_outline 给的编号。和 src/plan.rs 的 Plan 一一对应（tests/schemas.rs 核对）；字段和 Pith docx-engine 的一样。",
   "type": "object",

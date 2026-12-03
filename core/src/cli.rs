@@ -264,12 +264,25 @@ pub fn write_attachments(attachments: &[Attachment], out: Option<&Path>) -> io::
         ));
     }
     let mut saved = Vec::new();
-    for (file, path, mime_type) in staged {
-        if let Err(error) = file.persist_noclobber(&path) {
-            for (path, _) in saved {
-                let _ = fs::remove_file(path);
+    for (mut file, wanted, mime_type) in staged {
+        // 文件夹里已经有同名的（同一个 `--out` 调了两次）：名字后面加 -2、-3……，不盖掉旧的，也不让这一次白跑
+        let mut path = wanted.clone();
+        let mut n = 1;
+        loop {
+            match file.persist_noclobber(&path) {
+                Ok(_) => break,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists && n < 1000 => {
+                    file = error.file;
+                    n += 1;
+                    path = numbered(&wanted, n);
+                }
+                Err(error) => {
+                    for (path, _) in saved {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error.error);
+                }
             }
-            return Err(error.error);
         }
         saved.push((path, mime_type));
     }
@@ -284,4 +297,14 @@ pub fn write_attachments(attachments: &[Attachment], out: Option<&Path>) -> io::
             })
         })
         .collect())
+}
+
+/// `页图.png` → `页图-2.png`。
+fn numbered(path: &Path, n: u32) -> std::path::PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("附件");
+    let name = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{n}.{ext}"),
+        None => format!("{stem}-{n}"),
+    };
+    path.with_file_name(name)
 }

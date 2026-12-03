@@ -11,7 +11,7 @@ use engine_core::{
     tool::{Confirm, ToolSpec},
 };
 use serde_json::{Value, json};
-use std::{fs, io::Write};
+use std::{fs, io::Write, path::Path};
 
 /// App 一侧的宿主：同意确认，交一个模拟密钥。
 struct Host;
@@ -228,14 +228,25 @@ fn cli_saves_attachments_without_overwriting() {
         serde_json::from_slice::<Value>(&stdout).unwrap(),
         json!({"bytes": 119})
     );
-    // 同名文件已在：不覆盖，报 file。
+    // 同名文件已在：不覆盖，这一次的换个名字（-2）写在旁边。
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     assert_eq!(
         run_with(&demo(), args("bytes"), &mut stdout, &mut stderr),
-        1
+        0
     );
-    let reply: Value = serde_json::from_slice(&stdout).unwrap();
-    assert_eq!(reply["error"]["kind"], "file");
+    let meta: Value = serde_json::from_slice(&stderr).unwrap();
+    let second = meta["attachments"][0]["path"].as_str().unwrap();
+    assert_ne!(second, saved);
+    assert!(
+        Path::new(second)
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("-2")
+    );
+    assert_eq!(fs::read(saved).unwrap(), include_bytes!("sample.txt"));
+    assert!(Path::new(second).is_file());
 }
 
 #[test]

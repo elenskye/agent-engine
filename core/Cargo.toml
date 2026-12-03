@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 # 文字编码的识别和解码（src/encoding.rs）：engine-txt、engine-excel 的 CSV 用
 encoding = ["dep:chardetng", "dep:encoding_rs"]
-# 清理开发目录（src/clean.rs）和命令行 engine-clean：各引擎的 scripts/clean.sh 用，App 不用开
+# 清理开发目录（src/clean.rs）和命令行 engine-clean：仓库根的 scripts/clean.sh 用，App 不用开
 clean = []
 
 [dependencies]

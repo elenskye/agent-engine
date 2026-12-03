@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// 交给 `engine` 的东西（和命令那一头的 [`crate::command::Context`] 同一个格式）。都可以不写。
+/// 交给 `engine` 的东西（和命令那一头的 [`crate::command::Context`] 同一个格式，`tests` 里对过）。除了 `read` 都可以不写。
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Context {
     /// 记进账本的名字。
@@ -34,9 +34,8 @@ pub struct Context {
     /// 密钥：`tavily`、`mathpix_app_id`、`mathpix_app_key`、`pdf_password:<文件>` 等。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, Zeroizing<String>>,
-    /// 允许读的文件和文件夹（绝对路径）。`None` 是不限，App 一般给 `Some`。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read: Option<Vec<PathBuf>>,
+    /// 允许读的文件和文件夹（绝对路径）。总是交过去：空着就是一份都不让读（App 忘了填不会变成整块盘都能读）。
+    pub read: Vec<PathBuf>,
     /// 账本：`None` 是所有 App 共用的；`"off"` 不记；别的是账本的底（文件夹）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
@@ -58,12 +57,42 @@ pub struct RemoteSpec {
 }
 
 /// `engine tools` 交回的。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Manifest {
     pub version: String,
-    #[serde(default)]
     pub features: Map<String, Value>,
     pub tools: Vec<RemoteSpec>,
+    /// 读不懂的工具的名字（装着的 `engine` 比 App 编进来的 `core` 新、清单多了这边不认识的项）：只跳过它们。
+    pub skipped: Vec<String>,
+}
+
+impl Manifest {
+    /// 读 `engine tools` 的输出。整份不是清单才算错；单个工具读不懂记进 `skipped`。
+    pub fn parse(text: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Raw {
+            version: String,
+            #[serde(default)]
+            features: Map<String, Value>,
+            tools: Vec<Value>,
+        }
+        let raw: Raw = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut tools = Vec::new();
+        let mut skipped = Vec::new();
+        for tool in raw.tools {
+            let name = tool["name"].as_str().unwrap_or("?").to_owned();
+            match serde_json::from_value::<RemoteSpec>(tool) {
+                Ok(spec) => tools.push(spec),
+                Err(_) => skipped.push(name),
+            }
+        }
+        Ok(Self {
+            version: raw.version,
+            features: raw.features,
+            tools,
+            skipped,
+        })
+    }
 }
 
 impl Manifest {
@@ -135,6 +164,9 @@ pub struct Engine {
 /// 收到取消以后等多久再强行结束。
 const GRACE: Duration = Duration::from_secs(5);
 
+/// 问版本、读清单最多等多久。
+const PLAIN_TIMEOUT: Duration = Duration::from_secs(15);
+
 impl Engine {
     pub fn at(program: impl Into<PathBuf>) -> Self {
         Self {
@@ -154,7 +186,7 @@ impl Engine {
         if let Some(path) = std::env::var_os("PATH") {
             candidates.extend(std::env::split_paths(&path).map(|d| d.join("engine")));
         }
-        candidates.into_iter().find(|p| p.is_file()).map(Self::at)
+        candidates.into_iter().find(|p| runnable(p)).map(Self::at)
     }
 
     /// `engine tools`：全部清单（`context` 里的覆盖、web 设置照样生效）。
@@ -167,7 +199,7 @@ impl Engine {
                 first_line(&stderr, &stdout)
             ));
         }
-        serde_json::from_str(&stdout).map_err(|e| format!("engine tools 交回的清单读不懂：{e}"))
+        Manifest::parse(&stdout).map_err(|e| format!("engine tools 交回的清单读不懂：{e}"))
     }
 
     /// 调一个工具。`args` 是工具的参数（JSON 对象）。
@@ -229,15 +261,17 @@ impl Engine {
                 }
                 rest
             });
-            let code = wait(&mut child, options.cancelled, options.timeout);
+            let waited = wait(&mut child, options.cancelled, options.timeout);
             let stdout = reading.join().unwrap_or_default();
             let stderr = errors.join().unwrap_or_default();
-            (code, stdout, stderr)
+            (waited, stdout, stderr)
         });
         drop(args_file);
-        let code = code?;
+        let (code, stopped) = code?;
         let reply: Value = match serde_json::from_str(stdout.trim()) {
             Ok(v) => v,
+            // 叫停以后没走到检查点、被强行结束的：和工具自己交回 `cancelled` 一样
+            Err(_) if stopped => return Ok(Called::Failed(ToolError::of("cancelled"))),
             Err(_) => {
                 return Err(format!(
                     "engine 没有交回结果（退出码 {}）：{}",
@@ -307,15 +341,31 @@ impl Engine {
             .map_err(|e| format!("起不了 {}：{e}", self.program.display()))
     }
 
+    /// 问版本、读清单这类马上就该回的：[`PLAIN_TIMEOUT`] 没回就结束它（卡住的 `engine` 不能拖住 App）。
     fn run_plain(&self, args: &[&str], input: &str) -> Result<(i32, String, String), String> {
         let mut child = self.spawn(args)?;
         write_stdin(&mut child, input);
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        Ok((
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ))
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (waited, stdout, stderr) = thread::scope(|s| {
+            let out = s.spawn(move || read_all(stdout));
+            let err = s.spawn(move || read_all(stderr));
+            let waited = wait(&mut child, None, Some(PLAIN_TIMEOUT));
+            (
+                waited,
+                out.join().unwrap_or_default(),
+                err.join().unwrap_or_default(),
+            )
+        });
+        let (code, stopped) = waited?;
+        if stopped {
+            return Err(format!(
+                "engine {} 过了 {} 秒没回应",
+                args.first().copied().unwrap_or(""),
+                PLAIN_TIMEOUT.as_secs()
+            ));
+        }
+        Ok((code.unwrap_or(-1), stdout, stderr))
     }
 }
 
@@ -351,17 +401,18 @@ fn read_all(pipe: Option<impl Read>) -> String {
     s
 }
 
-/// 等它跑完；取消或到时间：先 SIGTERM，过 [`GRACE`] 还在就强行结束。交回退出码（被信号结束的是 `None`）。
+/// 等它跑完；取消或到时间：先 SIGTERM，过 [`GRACE`] 还在就强行结束。
+/// 交回（退出码，被信号结束的是 `None`；是不是叫停过）。
 fn wait(
     child: &mut Child,
     cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     timeout: Option<Duration>,
-) -> Result<Option<i32>, String> {
+) -> Result<(Option<i32>, bool), String> {
     let started = Instant::now();
     let mut asked: Option<Instant> = None;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return Ok(status.code());
+            return Ok((status.code(), asked.is_some()));
         }
         let stop = cancelled.is_some_and(|c| c()) || timeout.is_some_and(|t| started.elapsed() > t);
         match asked {
@@ -391,6 +442,20 @@ fn terminate(child: &mut Child) {
 #[cfg(not(unix))]
 fn terminate(child: &mut Child) {
     let _ = child.kill();
+}
+
+/// 是个能执行的文件（不是随手放在那里的同名文件）。
+fn runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 fn first_line(stderr: &str, stdout: &str) -> String {
@@ -423,7 +488,7 @@ mod tests {
     fn context_leaves_out_what_is_empty() {
         let mut c = Context {
             app: Some("Pith".into()),
-            read: Some(vec!["/tmp/a.pdf".into()]),
+            read: vec!["/tmp/a.pdf".into()],
             ..Default::default()
         };
         c.keys.insert("tavily".into(), Zeroizing::new("k".into()));
@@ -432,5 +497,55 @@ mod tests {
             v,
             serde_json::json!({"app": "Pith", "keys": {"tavily": "k"}, "read": ["/tmp/a.pdf"]})
         );
+    }
+
+    #[test]
+    fn an_empty_read_list_is_still_sent() {
+        // 命令那一头：不写 `read` 是不限，空数组是一份都不让读。App 这一头总是写
+        let v = serde_json::to_value(Context::default()).unwrap();
+        assert_eq!(v, serde_json::json!({"read": []}));
+    }
+
+    #[test]
+    fn the_command_side_reads_everything_this_side_writes() {
+        let mut c = Context {
+            app: Some("Pith".into()),
+            read: vec!["/tmp/a.pdf".into()],
+            ledger: Some("off".into()),
+            ..Default::default()
+        };
+        c.keys.insert("tavily".into(), Zeroizing::new("k".into()));
+        c.prices
+            .insert("Mathpix".into(), BTreeMap::from([("page".into(), 0.005)]));
+        c.web.insert("article".into(), Value::Bool(true));
+        let mut v = serde_json::to_value(&c).unwrap();
+        v["out"] = Value::String("/tmp/out".into());
+        let there: crate::command::Context = serde_json::from_value(v).unwrap();
+        assert_eq!(there.app.as_deref(), Some("Pith"));
+        assert_eq!(there.read, Some(vec![PathBuf::from("/tmp/a.pdf")]));
+        assert_eq!(there.out, Some(PathBuf::from("/tmp/out")));
+        assert_eq!(there.ledger.as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn one_unreadable_tool_does_not_spoil_the_manifest() {
+        let good = serde_json::json!({
+            "name": "pdf_read", "title": "读", "description": "读一页", "engine": "pdf",
+            "params": {"type": "object", "properties": {}}, "result": "文字", "result_schema": {},
+            "errors": [], "cost": {"kind": "free"}, "confirm": {"kind": "never"},
+            "effects": {"network": false, "writes": "none"}, "examples": []
+        });
+        let good = good.as_object().unwrap().clone();
+        let mut bad = good.clone();
+        bad.insert("name".into(), "pdf_future".into());
+        bad.insert(
+            "effects".into(),
+            serde_json::json!({"writes": "something_new"}),
+        );
+        let text = serde_json::json!({"version": "9.9.9", "tools": [good, bad]}).to_string();
+        let m = Manifest::parse(&text).unwrap();
+        assert_eq!(m.tools.len(), 1);
+        assert_eq!(m.skipped, vec!["pdf_future".to_owned()]);
+        assert!(Manifest::parse("not json").is_err());
     }
 }

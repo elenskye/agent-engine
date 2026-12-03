@@ -15,7 +15,7 @@ engine_core
 └── stable_id  段落的稳定编号：normalized、of、assign（v0.5.0，§11）
 ```
 
-引用：`engine-core = { git = "https://github.com/elenskye/engine-core", tag = "v0.2.0" }`。示范引擎 `examples/demo`（四个工具：免费、本机、查找、计费）把全流程走一遍，接新引擎照它抄。
+引用：`engine-core = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本>" }`（Cargo 在仓库里按包名找）。示范引擎 `examples/demo`（四个工具：免费、本机、查找、计费）把全流程走一遍，接新引擎照它抄。
 
 ## 1. 工具清单
 
@@ -87,7 +87,7 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 | `engine call <工具> '<JSON>'` | 调用；参数也可以写 `@文件`。默认打印给人和 Agent 看的文字（见下），`--json` 打印 `{text, data, usage, next}`，有附件加 `attachments`（路径、类型），全文落了文件加 `text_file` |
 | `engine skills <文件夹>` | 把给 Agent 的说明写进 `<文件夹>/.claude/skills/engine-<引擎>/SKILL.md`（`.claude/skills` 是链接就写进链到的地方），只动这几个文件夹 |
 
-`call` 的选项：`--yes`（同意执行：要问的不加就只报价、退出码 3）；`--out <文件夹>`（附件放哪，不覆盖同名文件；不给就是新建的 `engine-cli-` 临时文件夹，`engine-clean` 过一天清）；`--json`；`--context <文件>` 或 `--context -`（从标准输入读）；`--progress`（进度一行一个 JSON 写到标准错误：`{"progress":{completed,total,message}}`）；`--max-inline <字数>`（文字模式默认 25000：Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件 `<工具>-全文.md`，只印开头）。
+`call` 的选项：`--yes`（同意执行：要问的不加就只报价、退出码 3）；`--out <文件夹>`（附件放哪；文件夹里已有同名的不覆盖，这一次的名字后面加 `-2`、`-3`；不给就是新建的 `engine-cli-` 临时文件夹，`engine-clean` 过一天清）；`--json`；`--context <文件>` 或 `--context -`（从标准输入读）；`--progress`（进度一行一个 JSON 写到标准错误：`{"progress":{completed,total,message}}`）；`--max-inline <字数>`（文字模式默认 25000：Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件 `<工具>-全文.md`，只印开头）。
 
 文字模式：先印 `text`；没读完时一行「接着取（<工具> 的 next）：{…}」；每个附件一行「附件：路径（类型）」；花了钱一行用量。报价印「<工具> 要先问用户：<为什么>报价 $…。用户同意了再加 --yes 调一次。」；出错印「出错（种类）：说明」和「建议：…」。
 
@@ -108,13 +108,14 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 
 **密钥只从 context 来，不读环境变量**：外面的 Agent（Claude Code 这类）不交 context，就只能用不花钱的工具；App 从标准输入交，密钥不进命令行参数、不落文件，读完清零。
 
-### 4.2 App 怎么调（`runtime`，1.0.0）
+### 4.2 App 怎么调（`runtime`）
 
 App 不把引擎编进去给模型用，而是起装好的 `engine`（`engine_core::runtime`，两个 App 共用这一份）：
 
 - `Engine::find()`：`ENGINE_BIN`，再 `~/.local/bin/engine`，再 `PATH`。`version()` 看版本和能力，`at_least(版本, 最低)` 比版本。
-- `manifest(&Context)`：`engine tools --context -`，清单里每个工具带它属于哪个引擎（`RemoteSpec.engine`）。App 用 `overrides::apply` 在自己这边套上覆盖，调用时把同一份覆盖放进 context。
-- `call(工具, 参数, &Context, &Options)`：参数写进临时文件交 `@文件`，context 从标准输入交（密钥不进命令行）；每次调用一个自己的附件文件夹，结果 `Done` 丢掉时一起删。退出码 3 → `Called::Quote`（问过用户再 `Options.yes`），工具报错 → `Called::Failed`，起不来、输出读不懂 → `Err`。`Options.cancelled` 返回 true 时先 SIGTERM，5 秒还没退就杀掉。
+- `Context.read` 总是交过去：空着就是一份文件都不让读（命令那一头不写 `read` 才是不限，那是给终端里的 Agent 的）。
+- `manifest(&Context)`：`engine tools --context -`，清单里每个工具带它属于哪个引擎（`RemoteSpec.engine`）。装着的 `engine` 比 App 编进来的 `core` 新、某个工具多了这边不认识的项：只跳过那个工具，名字记在 `Manifest.skipped`。问版本、读清单 15 秒没回应就结束它、交回 `Err`。App 用 `overrides::apply` 在自己这边套上覆盖，调用时把同一份覆盖放进 context。
+- `call(工具, 参数, &Context, &Options)`：参数写进临时文件交 `@文件`，context 从标准输入交（密钥不进命令行）；每次调用一个自己的附件文件夹，结果 `Done` 丢掉时一起删。退出码 3 → `Called::Quote`（问过用户再 `Options.yes`），工具报错 → `Called::Failed`，起不来、输出读不懂 → `Err`。`Options.cancelled` 返回 true（或过了 `Options.timeout`）时先 SIGTERM，5 秒还没退就杀掉；叫停以后没交回结果的算 `Called::Failed`（`cancelled`）。
 
 ### 4.3 单个工具包的骨架（`cli`）
 

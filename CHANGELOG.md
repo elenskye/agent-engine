@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 1.0.1（2026-12-03）
+
+审核 1.0.0 以后修的，都在 App 调 `engine` 的那一层（engine-core `runtime`）和文档；工具清单没变。
+
+- **App 升级要改什么**：`runtime::Context.read` 从 `Option<Vec<PathBuf>>` 改成 `Vec<PathBuf>`，总是交过去，空着就是一份文件都不让读（以前忘了填等于整块盘都能读）。`Manifest` 多一项 `skipped`，不再能直接 `Deserialize`，用 `Manifest::parse`。
+- 清单里某个工具读不懂（装着的 `engine` 比 App 编进来的新）：只跳过它，不再让整份清单作废。
+- 问版本、读清单 15 秒没回应就结束它；以前卡住的 `engine` 会一直拖住 App。
+- 叫停以后被强行结束的调用交回 `cancelled`，不再是「没有交回结果」。
+- `Engine::find` 只认能执行的文件。
+- `engine call --out <文件夹>`：文件夹里已有同名的附件时，新的名字后面加 `-2`、`-3`；以前工具跑完了才报错、白跑一次。
+- 文档：旧的各引擎仓库地址换成本仓库的（`core/docs/design.md`、Word 的三份 schema、网页核对用的网址）；各引擎 `0001`、PDF `0002` 开头写明分工和引用方式以根 `CLAUDE.md` 为准；`engine-word` 的说明里 `word_format` 的 `spec` 写成对象。
+- 测试：engine-web 的 SOCKS 代理测试不再因为端口被同时在跑的测试拿去用而偶尔不过。
+- Claude Code 的开工钩子（清 `target/`）从 `.claude/settings.json` 挪到不进 Git 的 `.claude/settings.local.json`：公开仓库的访客打开不会自动跑。
+
 ## 1.0.0（2026-12-02）
 
 八个引擎仓库合成一个 Cargo 工作区，一个版本号。各包从这些版本合过来，公共接口和工具清单都没变（Word 多了 `word_math`）：

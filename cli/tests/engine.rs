@@ -425,7 +425,7 @@ fn apps_call_through_the_runtime_client() {
 
     let mut context = Context {
         app: Some("测试".into()),
-        read: Some(vec![file.clone()]),
+        read: vec![file.clone()],
         ledger: Some("off".into()),
         ..Default::default()
     };
@@ -516,7 +516,7 @@ fn runtime_attachments_live_until_the_result_is_dropped() {
     fs::write(&mixed, Sample::Mixed.generate().unwrap()).unwrap();
     let engine = Engine::at(env!("CARGO_BIN_EXE_engine"));
     let context = Context {
-        read: Some(vec![dir.path().to_path_buf()]),
+        read: vec![dir.path().to_path_buf()],
         ledger: Some("off".into()),
         ..Default::default()
     };

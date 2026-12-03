@@ -337,10 +337,37 @@ mod tests {
         );
         let v6 = [&[4u8][..], &Ipv6Addr::LOCALHOST.octets()[..]].concat();
         assert_eq!(connect(proxy.port, &v6, 80), NOT_ALLOWED);
-        // 关掉以后连不上
+        // 关掉以后不再放行。这个端口可能马上被同时在跑的别的测试拿去用，所以不看连不连得上，
+        // 看还有没有谁照这个代理的规矩放行夹具（只有它放行）
         let port = proxy.port;
         drop(proxy);
-        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        assert!(!still_lets_through(
+            port,
+            &ip([127, 0, 0, 1]),
+            fixture.port()
+        ));
+    }
+
+    /// 这个端口上还有没有代理放行这个地址（连不上、不是代理、不放行都算没有）。
+    fn still_lets_through(proxy: u16, target: &[u8], port: u16) -> bool {
+        let ask = || -> std::io::Result<bool> {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy))?;
+            s.set_read_timeout(Some(Duration::from_secs(2)))?;
+            s.write_all(&[5, 1, 0])?;
+            let mut hello = [0u8; 2];
+            s.read_exact(&mut hello)?;
+            if hello != [5, 0] {
+                return Ok(false);
+            }
+            let mut req = vec![5, 1, 0];
+            req.extend_from_slice(target);
+            req.extend_from_slice(&port.to_be_bytes());
+            s.write_all(&req)?;
+            let mut answer = [0u8; 10];
+            s.read_exact(&mut answer)?;
+            Ok(answer[1] == 0)
+        };
+        ask().unwrap_or(false)
     }
 
     #[test]

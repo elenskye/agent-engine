@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/elenskye/engine-word/tools/schemas/neutral-doc.json",
+  "$id": "https://github.com/elenskye/agent-engine/engines/word/tools/schemas/neutral-doc.json",
   "title": "engine-word 中性文档",
   "description": "App 交内容和样子，引擎写成 Word 认的 .docx（设计稿 §3，v0.3）。块和行内都是带 type 的对象；图片只写 src，字节由 App 另交。和 src/neutral.rs 一一对应，tests/create.rs 核对这份和代码对得上。",
   "type": "object",

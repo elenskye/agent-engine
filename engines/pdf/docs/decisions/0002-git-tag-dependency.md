@@ -1,5 +1,7 @@
 # 0002 App 用 GitHub 仓库 + tag 引用固定版本
 
+> 2026-12-02：引擎合并进 agent-engine 以后，谁开发、版本号、怎么引用、接哪些 App 一律以仓库根的 `CLAUDE.md` 为准；下面这几项里和它不一样的（各引擎各自的仓库和版本、Codex 的分工、Peck、接入 App 的先后）只是当时的记录。
+
 2026-11-24 站主定（ASK）。
 
 - 仓库：`github.com/elenskye/engine-pdf`（私有可以）。站主建远端、push。

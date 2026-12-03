@@ -112,7 +112,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 - **依赖**：先看 `core` 有没有；第三方依赖登记根上的 `THIRD_PARTY.md`（名称、版本、许可证、用途、链接），写成 `^x.y.z`。
 - **检查**：`./scripts/check.sh`（各包各 feature 配置的 `cargo test` + `cargo clippy -D warnings`，加 `cargo fmt --check`；在 Mac 上跑）；`./scripts/check.sh pdf word` 只跑这几个。每轮结束前必须全过。花钱的测试和真实文件的批量核对标 `#[ignore]`，手动跑。测试按主题放：单元测试跟着模块，集成测试在各包 `tests/<主题>.rs`，工具清单的例子各跑一遍。
 - **清理**：`./scripts/clean.sh`（`core` 的 `engine-clean`；不加 `--yes` 只列清单）。
-  - **三档**：开工时 `--start`（`target/` 超过 3 GB 整份清；Claude Code 的开工钩子会跑）；每轮 commit 之后 `--round`（`local/tmp/`、`local/` 下的缓存、系统临时目录里 `engine-` 开头一天没动的）；发版打 tag 之后 `--release`（已发版本的 `local/runs/v<版本>/`、`target/` 里 `debug` 以外的、各包可重装的输出）。
+  - **三档**：开工时 `--start`（`target/` 超过 3 GB 整份清；本机 `.claude/settings.local.json` 里的开工钩子会跑；这个文件不进 Git，公开仓库的访客打开不会自动清）；每轮 commit 之后 `--round`（`local/tmp/`、`local/` 下的缓存、系统临时目录里 `engine-` 开头一天没动的）；发版打 tag 之后 `--release`（已发版本的 `local/runs/v<版本>/`、`target/` 里 `debug` 以外的、各包可重装的输出）。
   - **中间产物放哪**：每一版的审核、验收存的副本放 `local/runs/v<版本>/`；只这一轮用的放 `local/tmp/`；以后还要用的核对程序放 `local/<引擎>/checks/`。引擎在运行时建的临时目录用 `engine-<短名>-` 开头。
   - **从不清**：真实样本副本、大文件、账本、Git 收着的。
 - **绝不读写** `~/Zotero/`、`~/Pith/`、各 App 的正式数据目录。不部署、不发布到 crates.io、不购买服务、不改系统全局设置。

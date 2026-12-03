@@ -16,7 +16,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 | 从 Markdown 写一份新的 .docx | `word_create` | `markdown`、`title`、`name`（文件名） |
 | 改几段的字（只改不同的字，格式、图片、引文、批注原样） | `word_edit` | `file`、`edits`：每处 `para`（段落编号）、`starts_with`（这段开头几个字，照读出来的写）、`text`（新文字） |
 | 改样式和页面（正文宋体小四、1.5 倍行距、A4 横向…） | `word_style` | `file`、`styles`、`page` |
-| 按排版规范排论文 | `word_format` | `file`、`spec`（规范的文字） |
+| 按排版规范排论文 | `word_format` | `file`、`spec`（规范，一个对象：`name`、`page`、`body`、各级标题……，字段见 `engine describe word_format`） |
 | 数字数：摘要字数、关键词个数、参考文献条数… | `word_check` | `file`、`items` |
 
 ## 注意

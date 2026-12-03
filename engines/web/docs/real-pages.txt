@@ -1,14 +1,14 @@
 # 真实网页核对用的网址（v0.2：上半是云端从海外抓的，下半是本机补的）。只存网址，网页快照放 local/pages/，不进 Git。
 # 用法：cp docs/real-pages.txt local/pages/urls.txt && ./scripts/snapshot.sh && cargo run --release --example pages
-# GitHub（本会话能读的只有 engine-web 自己）
-https://github.com/elenskye/engine-web
-https://github.com/elenskye/engine-web/blob/main/README.md
-https://github.com/elenskye/engine-web/blob/cloud/v0.2/docs/design.md
-https://github.com/elenskye/engine-web/blob/cloud/v0.2/docs/decisions/0005-encoding-detection.md
-https://github.com/elenskye/engine-web/tree/cloud/v0.2/docs
-https://github.com/elenskye/engine-web/commits/cloud/v0.2
-https://github.com/elenskye/engine-web/blob/cloud/v0.2/src/html.rs
-https://raw.githubusercontent.com/elenskye/engine-web/cloud/v0.2/README.md
+# GitHub（合并前是 engine-web 自己的仓库和它的 cloud/v0.2 分支，那个仓库不再维护；换成本仓库的）
+https://github.com/elenskye/agent-engine
+https://github.com/elenskye/agent-engine/blob/main/README.md
+https://github.com/elenskye/agent-engine/blob/main/engines/web/docs/design.md
+https://github.com/elenskye/agent-engine/blob/main/engines/web/docs/decisions/0005-encoding-detection.md
+https://github.com/elenskye/agent-engine/tree/main/engines/web/docs
+https://github.com/elenskye/agent-engine/commits/main
+https://github.com/elenskye/agent-engine/blob/main/engines/web/src/html/mod.rs
+https://raw.githubusercontent.com/elenskye/agent-engine/main/README.md
 # X
 https://x.com/rustlang
 https://x.com/jack/status/20

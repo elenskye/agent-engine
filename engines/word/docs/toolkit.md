@@ -97,7 +97,7 @@ engine call word_check '{"file":"论文.docx","items":[{"kind":"abstract_zh_char
 
 规范、计划长，写成文件再拼进参数（`jq -n --slurpfile spec 规范.json --slurpfile plan 计划.json '{file:"论文.docx",spec:$spec[0],plan:$plan[0]}'`），交给 `call word_format`。
 
-`describe <工具>` 打印整份清单。改文件的工具把新文件作附件交回：加 `--out <目录>` 写进那个目录（重名不覆盖、报错），不加写进系统临时目录里 `engine-cli-` 开头的文件夹；打印「附件：路径」。默认打印给人和 Agent 看的文字，`--json` 打印整个结果；选项、context（调用方交的密钥、允许读的文件等）和退出码见 `core/docs/design.md` §4.1。
+`describe <工具>` 打印整份清单。改文件的工具把新文件作附件交回：加 `--out <目录>` 写进那个目录（重名不覆盖，新的名字后面加 `-2`），不加写进系统临时目录里 `engine-cli-` 开头的文件夹；打印「附件：路径」。默认打印给人和 Agent 看的文字，`--json` 打印整个结果；选项、context（调用方交的密钥、允许读的文件等）和退出码见 `core/docs/design.md` §4.1。
 
 ## 三家怎么接（接入那一版细化）
 

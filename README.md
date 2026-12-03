@@ -21,9 +21,9 @@
 
 ```toml
 [dependencies]
-engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0", features = ["pdfium"] }
-engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0", features = ["render"] }
-engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0" }
+engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1", features = ["pdfium"] }
+engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1", features = ["render"] }
+engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1" }
 ```
 
 Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调；调用方要交什么见各引擎的 `docs/toolkit.md`。

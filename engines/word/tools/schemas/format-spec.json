@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/elenskye/engine-word/tools/schemas/format-spec.json",
+  "$id": "https://github.com/elenskye/agent-engine/engines/word/tools/schemas/format-spec.json",
   "title": "engine-word 排版规范",
   "description": "一所学校（或一家期刊）对论文样子的要求：页面、各类段落的字体字号行距、结构类要求（页眉、页码、三线表……）。和 src/spec.rs 的 Spec 一一对应（tests/schemas.rs 核对）；字段和 Pith docx-engine 的一样，Pith 存下的规范照样能读。每一项都可以不写：不写就保留原文档的样子。null 和不写一样。",
   "type": "object",
