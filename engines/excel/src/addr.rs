@@ -73,6 +73,11 @@ impl Area {
             && (self.first_row..=self.last_row).contains(&row)
     }
 
+    /// (首列, 首行, 末列, 末行)。
+    pub(crate) fn bounds(&self) -> (u32, u32, u32, u32) {
+        (self.first_col, self.first_row, self.last_col, self.last_row)
+    }
+
     /// 左上角那格。
     pub fn top_left(&self) -> String {
         cell_name(self.first_col, self.first_row)

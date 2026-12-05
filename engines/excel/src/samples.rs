@@ -3,6 +3,7 @@
 //! 改了这里的样本，要重存对照（`ENGINE_EXCEL_BLESS=1 cargo test --features samples --test baseline`），
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
+use crate::xlsx::esc_attr;
 use std::io::Write;
 
 /// 一份样本。
@@ -68,13 +69,6 @@ pub fn zipped(parts: &[(&str, &[u8])]) -> Vec<u8> {
         w.write_all(data).expect("zip");
     }
     w.finish().expect("zip").into_inner()
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -158,7 +152,7 @@ impl Spec {
                 .map_or(String::new(), |st| format!(" state=\"{st}\""));
             sheets.push_str(&format!(
                 "<sheet name=\"{}\" sheetId=\"{id}\"{state} r:id=\"rId{id}\"/>",
-                esc(&s.name)
+                esc_attr(&s.name)
             ));
             if !s.rels.is_empty() {
                 let (dir, file) = path.rsplit_once('/').unwrap();
@@ -268,7 +262,7 @@ fn cn(at: &str, v: &str, s: u32) -> String {
 fn ci(at: &str, text: &str) -> String {
     format!(
         "<c r=\"{at}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-        esc(text)
+        esc_attr(text)
     )
 }
 
@@ -282,13 +276,13 @@ fn cf(at: &str, f: &str, v: &str, t: &str) -> String {
     let v = if v.is_empty() {
         String::new()
     } else {
-        format!("<v>{}</v>", esc(v))
+        format!("<v>{}</v>", esc_attr(v))
     };
-    format!("<c r=\"{at}\"{t}><f>{}</f>{v}</c>", esc(f))
+    format!("<c r=\"{at}\"{t}><f>{}</f>{v}</c>", esc_attr(f))
 }
 
 fn si(text: &str) -> String {
-    format!("<si><t xml:space=\"preserve\">{}</t></si>", esc(text))
+    format!("<si><t xml:space=\"preserve\">{}</t></si>", esc_attr(text))
 }
 
 /// 一列文字的共享字符串，交回各自的编号。
@@ -320,7 +314,7 @@ fn styles(num_fmts: &[(u32, &str)], xfs: &[(u32, &str)]) -> String {
                 .iter()
                 .map(|(id, code)| format!(
                     "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>",
-                    esc(code)
+                    esc_attr(code)
                 ))
                 .collect::<String>()
         )
@@ -391,7 +385,7 @@ pub fn platform_xlsx() -> Vec<u8> {
             } else {
                 body.push_str(&format!(
                     "<c r=\"{at}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                    esc(cell)
+                    esc_attr(cell)
                 ));
             }
         }

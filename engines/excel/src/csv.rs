@@ -175,6 +175,8 @@ fn records(text: &str, delim: char, f: &mut dyn FnMut(u32, Vec<String>) -> Flow)
     }
 }
 
+/// 按字符切记录。引号规则和 `csv_edit.rs` 的 `Layout::record`（按字节）是两份：改这里要同时改那边，
+/// 对不上时写后核对会兜住（`verify_failed`）。
 struct Records<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
     delim: char,

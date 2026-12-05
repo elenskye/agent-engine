@@ -299,6 +299,18 @@ pub(crate) fn attr(e: &BytesStart, key: &str) -> Option<String> {
         })
 }
 
+/// 写进 XML 元素的字：转义 `&`、`<`、`>`（写入、新建、样本共用）。
+pub(crate) fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// 写进 XML 属性的字：再转义 `"`。
+pub(crate) fn esc_attr(s: &str) -> String {
+    esc(s).replace('"', "&quot;")
+}
+
 /// 元素里的字：先照 XML 的规矩把原样的换行（`\r\n`、`\r`）统一成 `\n`，再反转义（`&#13;` 这样写的回车留着）。
 /// Excel 会把格子里的换行原样写成 `\r\n`。
 fn unesc(s: &str) -> String {
@@ -347,7 +359,7 @@ fn ooxml_unescape(s: &str) -> String {
 }
 
 /// 一段字符串 XML 里 `<t>` 的字（富文本各段拼起来，注音 `rPh` 不算）。
-fn t_text(xml: &str) -> String {
+pub(crate) fn t_text(xml: &str) -> String {
     let mut r = Reader::from_str(xml);
     let mut out = String::new();
     loop {
