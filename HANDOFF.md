@@ -1,15 +1,17 @@
 # HANDOFF
 
-更新于 2026-12-03。**1.0.1 已发版、已推**（`main` 和 `v1.0.1` 在 GitHub 上）；装着的 `engine` 是 1.0.1。Pith、Pomelo 都钉 `v1.0.1`（Pith `32d34d3`、Pomelo `371e4bb`），Pomelo 1.3.0 正式版已装。
+更新于 2026-12-05。**1.0.1 已发版、已推**（`main` 和 `v1.0.1` 在 GitHub 上）；装着的 `engine` 是 1.0.1。Pith、Pomelo 都钉 `v1.0.1`（Pith `32d34d3`、Pomelo `371e4bb`），Pomelo 1.3.0 正式版已装。
 
 ## 这一版做了什么
 
 审核 1.0.0 以后修的（记录在 Pith `docs/decisions/0054`），都在 App 调 `engine` 的那一层（`core/src/runtime.rs`、`core/src/cli.rs`）和文档，工具清单没变。逐条见 `CHANGELOG.md`「1.0.1」，App 要跟着改的两处（`Context.read` 必填、`Manifest::parse`）也在那里；Pith、Pomelo 已经跟着改了。
 
+12-05 校正三处文档：`ROADMAP.md` 的发版状态，根路线图、`CHANGELOG.md` 和 PDF 文档里的阅读器网页套件去向，以及 Word 决定 `0002` 的基线说明。
+
 ## 验证
 
-- `./scripts/check.sh`：全过（2026-12-03。core、pdf 三种配置一遍；改稳 engine-web 的 SOCKS 测试后 web、word、txt、excel、cli 和排版检查又一遍）。
-- 花钱的测试、真实文件的批量核对（`#[ignore]`）：这一版没跑，没动到它们管的代码。
+- `./scripts/check.sh`：2026-12-05 全过。文档差异经 `git diff --check` 核对。
+- 花钱的测试、真实文件的批量核对（`#[ignore]`）：本轮未跑。
 
 ## 已知问题
 
@@ -21,7 +23,7 @@
 
 ## 等站主
 
-- 推 Pith、Pomelo 的 `main`（钉 tag 的提交在那两边；本仓库这轮只改了这份交接）。
+- 推 Pith、Pomelo 的 `main`（钉 tag 的提交在那两边）。
 - 验收：`ROADMAP.md`「用户验收清单」。
 
 ## 下一步

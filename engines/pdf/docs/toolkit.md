@@ -96,7 +96,7 @@ printf '{"keys":{"mathpix_app_id":"%s","mathpix_app_key":"%s"}}' "$ID" "$KEY" |
 
 ## Web 阅读器查找
 
-阅读器网页套件 1.0.0 起由 Pith、Pomelo 各存一份，不在本仓库；这一节写 `pdf_find` 的结果在套件里怎么用。
+阅读器网页套件自 agent-engine 1.0.0 起由 Pith 保存。Pomelo 无需接这套网页。`pdf_find` 的结果可以在 Pith 阅读器里定位到原页。
 
 - 给 `EditorViewer` 传 `search(query, signal)`，交回 `pdf_find` 的 `Output.data`（`Found<Location>`）。`signal` 取消时停掉本机查找（接到 `Cancel`）。没传 `search` 时 App 把查找控件设为不可用。
 - `await reader.find(query)` 找并跳到第一处；`find(query, "next" | "previous")` 在已返回的结果里循环；`find("")` 清空。换查询、重开文档时清掉旧高亮、忽略过期结果；失败经 Promise 交给 App。

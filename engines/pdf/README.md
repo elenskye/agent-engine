@@ -1,6 +1,6 @@
 # engine-pdf
 
-Mac PDF 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）：读取、查找、识别和保存编辑结果。界面、文件权限、业务数据、费用确认由调用方管；PDF.js 的阅读器网页套件 Pith、Pomelo 各存一份，不在这里。
+Mac PDF 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）：读取、查找、识别和保存编辑结果。界面、文件权限、业务数据、费用确认由调用方管。Pith 的 PDF.js 阅读器网页套件接线见 [工具包说明](docs/toolkit.md)。
 
 ## 能做什么
 

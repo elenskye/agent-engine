@@ -21,7 +21,7 @@
 | 包 | 原来的版本 | 变了什么 |
 | --- | --- | --- |
 | engine-core | v0.5.1 | `clean::plan` 也找工作区各包（`core/`、`engines/*/`）里可重装的输出 |
-| engine-pdf | v1.0.3 | 不再带阅读器网页套件 `web/`（Pith、Pomelo 各存一份）和试用页 `examples/studio`；PDFium 静态库挪到 `local/pdf/pdfium/` |
+| engine-pdf | v1.0.3 | 移出阅读器网页套件 `web/` 和试用页 `examples/studio`；PDFium 静态库挪到 `local/pdf/pdfium/` |
 | engine-web | v0.6.1 | 修：网页前 4 KB 的末尾落在多字节字符中间时 `web_extract` 读文件崩溃（找存网页时写的原网址那一步） |
 | engine-word | v0.5.0 第 2 期 | 新工具 `word_math`（只读：正文、表格、文本框里的公式读成 LaTeX，带编号、独立 / 行内）；`word_read` 段说明带 LaTeX，MathType 这类嵌入对象不再算图片；新模块 `engine_word::math`、`patch` |
 | engine-txt | v0.4.1 | — |
@@ -38,5 +38,5 @@
 
 - `Cargo.toml` 里每个引擎换成 `{ git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0", … }`，包名、feature、代码里的 `engine_pdf::` 都不变。只引用一个 tag。
 - PDFium 的克隆脚本改指 `local/pdf/pdfium/`。
-- PDF 阅读器网页套件不再从引擎同步，存一份在 App 里。
+- PDF 阅读器网页套件由 Pith 保存。Pomelo 只接引擎工具和 Rust 接口，无需保存这套网页。
 - 模型用的工具改走 `engine`：启动时 `engine tools --context -` 读清单（覆盖照样交），调用时 `engine call <工具> '<JSON>' --json --context -`，context 里交 `app`、`keys`、`read`、`out`、`ledger`、`overrides`、`web.seen_urls`；要问的（退出码 3）问过用户再加 `--yes`。`engine version --json` 看版本和能力，没装或太旧时不给模型这些工具。

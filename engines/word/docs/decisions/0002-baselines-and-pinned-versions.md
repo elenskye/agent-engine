@@ -4,16 +4,10 @@
 
 ## 对照
 
-- 搬代码之前，用 Pith（c723c11）现在的 docx-engine 跑一遍，存成对照。工具是 `tools/pith-baseline`：一个单独的 Cargo 项目，路径依赖本机的 Pith 仓库（只读），不进本引擎的构建和 `check.sh`。
+- 搬代码之前，用 Pith（`c723c11`）的 docx-engine 跑一遍，存成对照。旧仓库的 `tools/pith-baseline` 是单独的 Cargo 项目，通过路径依赖读取本机的 Pith 仓库。
 - 每份对照：整份文件和各部件（解压后）的 SHA-256、读进来直接写回的 SHA-256、`outline` 的 JSON、`doc_text`、`verify::snapshot`、写回前后 `compare` 的结果。后三样给 Phase 3 用。
-- 样本的对照进 Git（`tests/fixtures/baseline/`，约 65 KB）；真实副本的只放 `local/baseline/`（有正文，不进 Git）。
-- 要重做对照：
-
-  ```bash
-  cd tools/pith-baseline && cargo build --release && cd ../..
-  ./tools/pith-baseline/target/release/pith-baseline samples tests/fixtures/baseline
-  ./tools/pith-baseline/target/release/pith-baseline real local/real-thesis local/baseline/real-thesis
-  ```
+- 样本的对照仍随仓库保存，见本引擎的 `tests/fixtures/baseline/`。真实副本的对照只放本机的 `local/baseline/`，因为有正文。
+- 合并时只保留了已生成的对照，`tools/pith-baseline`、`tools/old-baseline` 均未迁入。现有测试直接使用留存的对照。需要重做时，先从旧仓库取回对应的生成程序，确认它使用当时的 App 源码版本，再生成并核对结果。
 
 ## 依赖版本
 

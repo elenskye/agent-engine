@@ -1,6 +1,6 @@
 # engines/pdf（engine-pdf）
 
-Mac PDF 引擎：打开、取字、页图、本机 Vision OCR、Mathpix 识别、页面与结构、标注、表单、密码、可搜索扫描件、移动删除文字图片、涂黑。界面、文件权限、业务数据、费用确认归 App；PDF.js 上的阅读器网页套件 Pith、Pomelo 各存一份，不在这里。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
+Mac PDF 引擎：打开、取字、页图、本机 Vision OCR、Mathpix 识别、页面与结构、标注、表单、密码、可搜索扫描件、移动删除文字图片、涂黑。界面、文件权限、业务数据、费用确认归 App。Pith 的 PDF.js 阅读器网页套件由 Pith 保存，接线见 `docs/toolkit.md`。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
 - **框架和库**：PDFKit、Vision、AppKit 经 `objc2` 在进程里调（`docs/decisions/0003`），全是 Mac 专属。写入由 lopdf 在原文件的对象上做（`0017`，经 `src/sys/objects.rs`）；PDFKit 负责读和画新标注的外观。PDFium 只读（列页面对象、取字形框、解图，当补连字的参照），在默认关闭的 `pdfium` feature 后面，只用预编译静态库；移动、删除、涂黑由 lopdf 只改原内容流里的那几条指令，交文件前核对别处不变（`0010`、`0019`、`0022`）。
 - **位置约定**（find、读写共用）：页码一律是原文件的**物理页码，从 1 起**；页标签另给；框用 PDF 坐标（左下原点，pt，含 CropBox 偏移）。
