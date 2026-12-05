@@ -1,7 +1,7 @@
 {
   "name": "excel_edit",
   "title": "修改表格",
-  "description": "修改 .xlsx、.xlsm、CSV 或 TSV：改格子、在指定行后加行、按行号删行。先用 excel_outline 或 excel_read 核对表名和地址。每处都用修改前的物理行号，表头、隐藏行也算。check_only=true 只预览；整批通过且 check_only=false 时才交回文件附件，交由调用方保存。发现拒绝时，在 rejected 查看原因，修正后把整批重新提交。工作簿中以等号开头的值是公式，以单引号开头强制按文字写；CSV 和 TSV 的值都是文字。空字符串清空格子。",
+  "description": "修改 .xlsx、.xlsm、CSV 或 TSV：改格子、在某行后加行、按行号删行。先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows）一律用改之前读到的物理行号，表头、隐藏行也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。做不到：增删列、改格式和样式；合并格只能改左上角那格；数组公式、设了保护的表不能改；有图表、表格对象、批注、透视表、扩展条件格式的表（或被别的表的图表、透视表引用的表）只能改格子、不能增删行；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -104,7 +104,7 @@
       "check_only": {
         "type": "boolean",
         "default": false,
-        "description": "只检查并预览，成功也不回文件。"
+        "description": "只预览：照样生成新文件并核对，但不交文件。"
       },
       "encoding": {
         "type": "string",
@@ -125,7 +125,7 @@
     },
     {
       "kind": "damaged",
-      "message": "表格文件坏了，打不开。",
+      "message": "表格文件坏了，打不开；或 CSV 的引号没闭合，分不清格子的边界。",
       "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
       "retry": false
     },
@@ -156,7 +156,7 @@
     {
       "kind": "verify_failed",
       "message": "写出的表格没有通过核对。",
-      "hint": "告诉用户核对失败；请在 Excel 里完成操作。",
+      "hint": "告诉用户引擎核对新文件没通过、没交文件；可以拆成小一点的几批再试，或请用户在 Excel 里改。",
       "retry": false
     }
   ],
@@ -221,6 +221,56 @@
       "expect": {
         "contains": "只预览",
         "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx",
+        "add_rows": [
+          {
+            "sheet": "预算",
+            "after": 3,
+            "rows": [
+              [
+                "网费",
+                "100"
+              ]
+            ]
+          }
+        ],
+        "delete_rows": [
+          {
+            "sheet": "预算",
+            "rows": [
+              2
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "recalc.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsm/macro.xlsm",
+        "changes": [
+          {
+            "cell": "B2",
+            "value": "3300"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "macro.xlsm",
           "rejected": []
         }
       }

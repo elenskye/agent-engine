@@ -85,13 +85,12 @@ fn tool_error(e: Error) -> ToolError {
     if kind == "cancelled" {
         return ToolError::of(kind);
     }
-    if matches!(e, Error::InvalidEdit(_)) {
-        return ToolError::new(
-            kind,
-            format!("{e}。"),
-            "照工具参数说明填写至少一项有效改动。",
-            true,
-        );
+    if let Error::InvalidEdit(reason) = e {
+        let hint = match reason {
+            "没有指定改动" => "在 changes、add_rows、delete_rows 里至少给一项。",
+            _ => "照工具参数说明改参数后重试。",
+        };
+        return ToolError::new(kind, format!("{e}。"), hint, true);
     }
     let declared = specs()
         .iter()
@@ -274,33 +273,38 @@ fn excel_edit(
     let request: Edit =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(limits, args, ctx)?;
-    let result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
-    let (name, mime) =
-        if result.bytes.is_some() && !request.check_only && result.rejected.is_empty() {
-            let format = sniff(&bytes, open.name).map_err(tool_error)?;
-            let (ext, mime) = match format {
-                Format::Xlsx => ("xlsx", XLSX_MIME),
-                Format::Xlsm => ("xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
-                Format::Csv if open.name.to_ascii_lowercase().ends_with(".tsv") => {
-                    ("tsv", "text/tab-separated-values")
-                }
-                Format::Csv => ("csv", "text/csv"),
-                _ => return Err(ToolError::of("internal")),
-            };
-            let name = match open.name.rsplit_once('.') {
-                Some((_, suffix)) if suffix.eq_ignore_ascii_case(ext) => open.name.to_owned(),
-                Some((stem, _)) if !stem.is_empty() => format!("{stem}.{ext}"),
-                _ => format!("{}.{ext}", open.name),
-            };
-            (name, mime)
-        } else {
-            (String::new(), "")
-        };
-    Ok(edit_output(result, name, mime, request.check_only))
+    let mut result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
+    let file = match result.bytes.take() {
+        Some(out) => {
+            let (name, mime) = attachment_name(&out, open.name)?;
+            Some((name, mime, out))
+        }
+        None => None,
+    };
+    Ok(edit_output(result, file, request.check_only))
+}
+
+/// 附件名和类型：照新文件认格式（.xlsx 里有宏的交 .xlsm），文件名换成对应的扩展名。
+fn attachment_name(out: &[u8], name: &str) -> Result<(String, &'static str), ToolError> {
+    let (ext, mime) = match sniff(out, name).map_err(tool_error)? {
+        Format::Xlsx => ("xlsx", XLSX_MIME),
+        Format::Xlsm => ("xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
+        Format::Csv if name.to_ascii_lowercase().ends_with(".tsv") => {
+            ("tsv", "text/tab-separated-values")
+        }
+        Format::Csv => ("csv", "text/csv"),
+        _ => return Err(ToolError::of("internal")),
+    };
+    let name = match name.rsplit_once('.') {
+        Some((_, suffix)) if suffix.eq_ignore_ascii_case(ext) => name.to_owned(),
+        Some((stem, _)) if !stem.is_empty() => format!("{stem}.{ext}"),
+        _ => format!("{name}.{ext}"),
+    };
+    Ok((name, mime))
 }
 
 fn excel_create(
-    _: &Limits,
+    limits: &Limits,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
@@ -333,24 +337,28 @@ fn excel_create(
             true,
         ));
     }
-    let result = edit::create(&sheets, Some(ctx.cancel)).map_err(tool_error)?;
-    Ok(edit_output(result, name, XLSX_MIME, false))
+    let mut result = edit::create_limited(&sheets, limits, Some(ctx.cancel)).map_err(tool_error)?;
+    let file = result.bytes.take().map(|out| (name, XLSX_MIME, out));
+    Ok(edit_output(result, file, false))
 }
 
-fn edit_output(result: EditResult, name: String, mime: &str, check_only: bool) -> Output {
+/// 改与建的结果。`file` 是核对过的新文件（名字、类型、字节）；预览或有拒绝时没有。
+fn edit_output(
+    result: EditResult,
+    file: Option<(String, &str, Vec<u8>)>,
+    check_only: bool,
+) -> Output {
     let EditResult {
         preview,
         rejected,
         warnings,
-        bytes,
+        ..
     } = result;
     let mut data = json!({ "preview": preview, "rejected": rejected, "warnings": warnings });
     let mut output = Output::default();
     let summary = if !rejected.is_empty() {
         "有操作被拒绝，整批未生成文件。"
-    } else if check_only {
-        "只预览，未生成文件。"
-    } else if let Some(bytes) = bytes {
+    } else if let Some((name, mime, bytes)) = file {
         data["name"] = json!(name);
         output.attachments.push(Attachment {
             filename: name,
@@ -358,6 +366,8 @@ fn edit_output(result: EditResult, name: String, mime: &str, check_only: bool) -
             content: AttachmentContent::Bytes(bytes),
         });
         "文件在附件里。"
+    } else if check_only {
+        "只预览，核对通过，未生成文件。"
     } else {
         "没有生成文件。"
     };

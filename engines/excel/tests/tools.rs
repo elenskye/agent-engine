@@ -412,3 +412,76 @@ fn create_outputs_a_readable_workbook_attachment() {
         .unwrap();
     assert!(rows.text.contains("2：A=房租 | B=3000"));
 }
+
+#[test]
+fn preview_and_write_of_a_workbook_agree() {
+    // 别的表上的公式点到加行的那张表：预览和真写都生成、核对，结论一样。
+    let args = |check_only: bool| {
+        json!({
+            "file": "samples/out/xlsx/budget.xlsx",
+            "add_rows": [{ "sheet": "预算 表", "after": 5, "rows": [["物业费", "150"]] }],
+            "changes": [{ "sheet": "引用", "cell": "C1", "value": "=SUM('预算 表'!B3:B5)" }],
+            "check_only": check_only,
+        })
+    };
+    let preview = call("excel_edit", args(true)).unwrap();
+    let written = call("excel_edit", args(false)).unwrap();
+    assert_eq!(preview.data["rejected"], json!([]));
+    assert_eq!(preview.data["preview"], written.data["preview"]);
+    assert!(preview.attachments.is_empty());
+    assert_eq!(written.attachments.len(), 1);
+}
+
+#[test]
+fn edit_and_create_errors_name_the_real_problem() {
+    let dir = std::env::temp_dir().join(format!("engine-excel-tools-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let broken = dir.join("broken.csv");
+    std::fs::write(&broken, "a,b\n\"x,y\n").unwrap();
+    let e = call(
+        "excel_edit",
+        json!({ "file": broken, "changes": [{ "cell": "A1", "value": "z" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "damaged");
+    assert!(e.message.contains("引号"));
+
+    let utf8 = dir.join("utf8.csv");
+    std::fs::write(&utf8, "名字,值\n甲乙,1\n").unwrap();
+    let out = call(
+        "excel_edit",
+        json!({ "file": utf8, "encoding": "windows-1252",
+        "changes": [{ "cell": "B2", "value": "é" }] }),
+    )
+    .unwrap();
+    assert!(out.attachments.is_empty());
+    assert!(
+        out.data["rejected"][0]
+            .as_str()
+            .unwrap()
+            .contains("去掉 encoding")
+    );
+
+    let e = call("excel_edit", json!({ "file": utf8 })).unwrap_err();
+    assert_eq!(e.kind, "bad_args");
+    assert!(e.hint.contains("changes"));
+
+    let toolkit = engine_excel::tools::toolkit_with(engine_excel::Limits {
+        max_file: 2_000,
+        ..Default::default()
+    });
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let rows: Vec<Vec<String>> = (0..500)
+        .map(|i| vec![format!("第 {i} 行的一段字")])
+        .collect();
+    let e = toolkit
+        .call(
+            "excel_create",
+            &json!({ "name": "大", "sheets": [{ "name": "表", "rows": rows }] }),
+            &host.ctx(&cancel),
+        )
+        .unwrap_err();
+    assert_eq!(e.kind, "too_large");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -13,7 +13,7 @@
 | engine-txt | `engines/txt/` | txt（猜编码）、Markdown、EPUB、RTF、字幕 | `txt_*` |
 | engine-excel | `engines/excel/` | 读、查、找表格；编辑 .xlsx、.xlsm 和 CSV/TSV，新建 .xlsx（写入工具在开发版） | `excel_*` |
 
-各引擎能做什么、位置怎么写见它的 `README.md`；还没做的（Word 的批注表格图片、Excel 的列、格式与图表、PPT、图片）在 `docs/plans/`。
+各引擎能做什么、位置怎么写见它的 `README.md`；正在做的版本（Excel 的列、格式与图表）在 `ROADMAP.md`，排在后面的（Word 的批注表格图片、PPT、图片）在 `docs/plans/`。
 
 ## 怎么引用
 

@@ -57,6 +57,19 @@ impl Csv {
         })
     }
 
+    /// 按已经认出的编码和分隔符再读一份（写后核对用，不重猜）。
+    pub(crate) fn reopen(bytes: &[u8], info: &CsvInfo) -> Result<Csv> {
+        let d = decode(bytes, Some(&info.encoding.name)).map_err(|_| Error::VerifyFailed)?;
+        Ok(Csv {
+            text: d.text,
+            info: CsvInfo {
+                encoding: d.encoding,
+                delimiter: info.delimiter,
+                newline: d.newline,
+            },
+        })
+    }
+
     pub(crate) fn rows(&self) -> impl Iterator<Item = Vec<String>> + '_ {
         Records::new(&self.text, self.info.delimiter)
     }

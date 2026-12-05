@@ -56,9 +56,9 @@ impl std::fmt::Display for PartTooLarge {
 impl std::error::Error for PartTooLarge {}
 
 /// 解压时数着字节，超过上限就报错（防压缩炸弹：声明的大小可能是假的）。
-struct Limited<R> {
-    inner: R,
-    left: u64,
+pub(crate) struct Limited<R> {
+    pub(crate) inner: R,
+    pub(crate) left: u64,
 }
 
 impl<R: Read> Read for Limited<R> {
@@ -72,7 +72,7 @@ impl<R: Read> Read for Limited<R> {
     }
 }
 
-fn is_too_large(e: &std::io::Error) -> bool {
+pub(crate) fn is_too_large(e: &std::io::Error) -> bool {
     e.get_ref().is_some_and(|x| x.is::<PartTooLarge>())
 }
 

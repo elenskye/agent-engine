@@ -1,6 +1,6 @@
 //! Excel 与 CSV 的改动使用原文件的物理行号。一次请求全部通过才交付新文件。
 
-use crate::{Cancel, Error, Format, Open, Result, csv_edit, ooxml_edit, sniff, verify};
+use crate::{Cancel, Error, Format, Limits, Open, Result, csv_edit, ooxml_edit, sniff, verify};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,7 +51,7 @@ pub struct EditResult {
     pub bytes: Option<Vec<u8>>,
 }
 
-/// 预览或执行整批改动。只读输入，核对通过后返回新字节。
+/// 预览或执行整批改动。只读输入；预览和真写走同样的生成和核对，预览只是不交字节。
 pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult> {
     if let Some(cancel) = open.cancel {
         cancel.check()?;
@@ -67,6 +67,7 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
     match sniff(bytes, open.name)? {
         Format::Csv => csv_edit::edit(bytes, open, request),
         Format::Xlsx | Format::Xlsm => {
+            // ZIP 头里写的大小先挡一道；真解压时再按实际字节数卡（ooxml_edit::read_part）。
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
                 .map_err(|_| Error::Damaged { part: "工作簿" })?;
             for index in 0..archive.len() {
@@ -82,7 +83,7 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
                     });
                 }
             }
-            let result = ooxml_edit::edit(bytes, request, open.cancel)?;
+            let mut result = ooxml_edit::edit(bytes, request, open)?;
             if let Some(output) = result.bytes.as_deref() {
                 if output.len() as u64 > open.limits.max_file {
                     return Err(Error::TooLarge {
@@ -91,16 +92,28 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
                 }
                 verify::compare(bytes, output, request, open)?;
             }
+            if request.check_only {
+                result.bytes = None;
+            }
             Ok(result)
         }
         _ => Err(Error::ReadOnlyFormat),
     }
 }
 
-/// 新建有样式的 .xlsx 工作簿，包含规范化后的表名和内容预览。
+/// 新建有样式的 .xlsx 工作簿，包含规范化后的表名和内容预览。上限用默认的 `Limits`。
 pub fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<EditResult> {
+    create_limited(sheets, &Limits::default(), cancel)
+}
+
+/// 同 [`create`]，按调用方的上限：某张表的 XML 超过 `max_part`、整份文件超过 `max_file` 时报 `TooLarge`。
+pub fn create_limited(
+    sheets: &[NewSheet],
+    limits: &Limits,
+    cancel: Option<&Cancel>,
+) -> Result<EditResult> {
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
-    ooxml_edit::create(sheets, cancel)
+    ooxml_edit::create(sheets, limits, cancel)
 }

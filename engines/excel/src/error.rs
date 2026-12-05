@@ -36,8 +36,10 @@ pub enum Error {
     Unsupported { what: &'static str },
     /// 格式能读，不能写。
     ReadOnlyFormat,
-    /// 改动参数的错误；只携带固定的提示。
+    /// 改动参数的错误（如一项改动都没给）；里面是一句原因。
     InvalidEdit(&'static str),
+    /// CSV 的引号没闭合或末尾的字符不完整，分不清格子的边界，保留原字节改不了。
+    CsvBroken,
     /// 新文件与请求或原文件不一致。
     VerifyFailed,
     /// 被 `Cancel` 取消了。
@@ -64,6 +66,7 @@ impl Error {
             Error::Unsupported { .. } => "unsupported",
             Error::ReadOnlyFormat => "read_only_format",
             Error::InvalidEdit(_) => "bad_args",
+            Error::CsvBroken => "damaged",
             Error::VerifyFailed => "verify_failed",
             Error::Cancelled => "cancelled",
         }
@@ -123,6 +126,10 @@ impl fmt::Display for Error {
             Error::Unsupported { what } => write!(f, "还不支持{what}"),
             Error::ReadOnlyFormat => write!(f, "这种表格只能读，请另存为 .xlsx 再改"),
             Error::InvalidEdit(reason) => write!(f, "改动参数有误（{reason}）"),
+            Error::CsvBroken => write!(
+                f,
+                "CSV 有没闭合的引号或不完整的字符，分不清格子的边界，改不了；请在 Excel 里打开后另存一份"
+            ),
             Error::VerifyFailed => write!(f, "新文件与预期改动不一致，未交付文件"),
             Error::Cancelled => write!(f, "已取消"),
         }

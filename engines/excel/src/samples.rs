@@ -32,6 +32,7 @@ pub fn all() -> Vec<Sample> {
         x("xlsx/markers.xlsx", markers_xlsx(), false),
         x("xlsx/odd.xlsx", odd_xlsx(), false),
         x("xlsx/empty.xlsx", empty_xlsx(), true),
+        x("xlsm/macro.xlsm", macro_xlsm(), false),
         x("bad/not-a-sheet.docx", not_a_sheet(), false),
         x("bad/damaged.xlsx", damaged_xlsx(), false),
         x("bad/no-workbook.xlsx", no_workbook_xlsx(), false),
@@ -750,6 +751,36 @@ pub fn recalc_xlsx() -> Vec<u8> {
         sheets: vec![sheet("预算", ws(&data(&rows)))],
         strings: st.0,
         calc_pr: "<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>".into(),
+        ..Spec::default()
+    }
+    .build()
+}
+
+/// 带宏的工作簿：一张小表加一个假的 `vbaProject.bin`（只用来测改了以后宏部件原样保留；不是真的 VBA 工程，
+/// Excel 打不开它，所以不转固定样本）。
+pub fn macro_xlsm() -> Vec<u8> {
+    let mut st = Strings(vec![]);
+    let rows = vec![
+        row(1, "", &[cs("A1", st.add("项目")), cs("B1", st.add("金额"))]),
+        row(2, "", &[cs("A2", st.add("房租")), cn("B2", "3200", 0)]),
+        row(3, "", &[cs("A3", st.add("水电")), cn("B3", "120.5", 0)]),
+        row(
+            4,
+            "",
+            &[
+                cs("A4", st.add("合计")),
+                cf("B4", "SUM(B2:B3)", "3320.5", ""),
+            ],
+        ),
+    ];
+    Spec {
+        sheets: vec![sheet("账目", ws(&data(&rows)))],
+        strings: st.0,
+        extra: vec![(
+            "xl/vbaProject.bin".into(),
+            "fake vbaProject.bin for tests".into(),
+            "application/vnd.ms-office.vbaProject".into(),
+        )],
         ..Spec::default()
     }
     .build()

@@ -39,7 +39,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 - 调读的默认行数：`excel_read` 的 `limit`（默认 200，上限 1000）、`max_chars`（默认 20000，上限 100000）。大表交给模型的门槛归 App。
 - 调找的条数：`excel_find` 的 `max_hits`（默认 20，上限 100）、`context`（默认 40，上限 200）。
-- 先预览再写入：把 `excel_edit` 的 `check_only` 默认值改为 `true`。用户确认后，交回同一批参数并改成 `check_only: false`。
+- 先预览再写入：把 `excel_edit` 的 `check_only` 默认值改为 `true`。预览照样生成新文件、独立核对，只是不交字节，所以预览过了真写也过。用户确认后，交回同一批参数并改成 `check_only: false`。
 - 说明的口吻：Pomelo 的柚子、Pith 的研究 Agent 各写各的说明。
 - 只要读、不要找：关掉 `excel_find`。
 
@@ -50,7 +50,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 - 行号是文件里的物理行号（表头也占号）。同批编辑中的位置一律按修改前的文件填写。`add_rows.after: 0` 表示在首行前插入。
 - 读不完时文字最后写「接着读：rows="201-"」，`Output.next` 是 `{"rows": "201-"}`：别的参数照旧、`rows` 换成这个再调一次。
 - `excel_find` 每处一行：「- 表「预算 表」B3（金额 · 房租）：前文**命中**后文」，前后文是同一行里的格子（` | ` 隔开）。整句找不到时写「按词找到 N 处（几个词在同一行）」。
-- `excel_edit` 交回预览、拒绝原因和提醒。任何操作被拒绝时整批不出附件，调用方可据此修订请求。
+- `excel_edit` 交回预览（`B3：旧 → 新`、`第 2 行：删除 A=甲 | B=乙`、`第 3 行后：增加 …`）、拒绝的原因和提醒（合计的范围扩进了新行、CSV 改完后别的程序可能认错分隔符）。有一处被拒绝整批不出附件，调用方改了再整批提交。
 - `excel_create` 的 `name` 是附件名，缺少 `.xlsx` 后缀时自动补上。成功生成的编辑或新建文件都在 `Output.attachments` 中，调用方决定保存位置。
 
 ## `data` 的样子
@@ -68,20 +68,20 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 说明是一句中文，带上有哪些表、表头有哪些列这些细节，不带路径；建议和能否重试照清单的 `errors`。本引擎的种类：`not_spreadsheet`、`damaged`、`locked`、`no_sheet`、`unknown_encoding`、`web_page`、`numbers_missing`、`numbers_failed`，`excel_read` 另有 `bad_address`、`no_column`、`bad_condition`，`excel_find` 另有 `bad_address`。通用的：编码名写错是 `bad_args`，太大是 `too_large`，非 macOS 读 .numbers 是 `unsupported`，还有 `file`、`cancelled`。
 
-编辑只读格式报 `read_only_format`，生成后独立核对失败报 `verify_failed`。批次中的无效操作在结果的 `rejected` 里列出。
+改与建另有：只读的格式报 `read_only_format`；写出后独立核对不过报 `verify_failed`（不交文件）；CSV 的引号没闭合、分不清格子的边界报 `damaged`；一项改动都没给是 `bad_args`；新建的规模超过 `Limits` 是 `too_large`。一批里某一处做不了（地址写错、表名不对、设了保护、合并格、数组公式、这张表不能增删行、公式写错、`encoding` 和内容对不上、原编码写不出的字）不是错误，进结果的 `rejected`，一处一句原因（`docs/decisions/0007`）。
 
 ## Rust 接口（不经工具包）
 
 App 自己的界面、知识库直接调库：`Book::open` → `outline()`、`read(&Read)`、`find(&Query, &FindScope)`、`grid()`（知识库分段）、`text()`（Pith 取正文）。工具包也是建在这几个上面的，结果一样。
 
-编辑和新建可直接用 `edit::edit(bytes, &open, &request)`、`edit::create(&sheets, cancel)`，返回 `EditResult`。
+改与建直接用 `edit::edit(bytes, &open, &request)`、`edit::create_limited(&sheets, &limits, cancel)`，交回 `EditResult`（`preview`、`rejected`、`warnings`、`bytes`）；核对已经在里面做了。
 
-## 两家后续接入对照
+## 两家怎么接
 
 | App | 接哪些 | 替换掉的 |
 | --- | --- | --- |
-| Pomelo（规划） | 柚子：`excel_outline`、`excel_read`、`excel_find`、`excel_edit`、`excel_create`；卡片先预览，确认后调用 `edit::edit` 生成文件；知识库读表：`Book::grid` | `youzi/excel.rs`、`youzi/office.rs` 的表格部分；`pomelo_excel`、`pomelo_table` 两个工具（「能改哪些文件」留在 Pomelo） |
-| Pith（规划） | 下载到的表格取正文：`Book::text` | `research/content.rs` 的 `sheet_text`、`csv_rows` 和 CSV 的解码 |
+| Pomelo（1.1.0 发版以后） | 柚子：`excel_outline`、`excel_read`、`excel_find`、`excel_edit`、`excel_create`；卡片先预览，确认后调用 `edit::edit` 生成文件；知识库读表：`Book::grid` | `youzi/excel.rs`、`youzi/office.rs` 的表格部分；`pomelo_excel`、`pomelo_table` 两个工具（「能改哪些文件」留在 Pomelo） |
+| Pith（同上） | 下载到的表格取正文：`Book::text` | `research/content.rs` 的 `sheet_text`、`csv_rows` 和 CSV 的解码 |
 
 ## 命令行
 

@@ -22,10 +22,10 @@
 | 网页太薄、网站又不给 Markdown 版时，多花一次请求（再要一次 Markdown） | 先要网页拿元数据，太薄才问 Markdown（站主 2026-11-29 定） | 给了缓存时这一格也存，接着读不再要 |
 | 缓存不按 Cookie、User-Agent 分开存 | 一份缓存对一套请求头（`engines/web/docs/decisions/0010`） | App 换了请求头另建一份或 `clear()` |
 | robots.txt 不认 `Crawl-delay` | RFC 9309 没有它 | 间隔由 App 的 `HostPacer` 管 |
+| 模型可能把资料写进搜索词 | 已出现的网址限制只管网页抓取 | 站主接受此局限 |
 
 ## 以后（没排版本）
 
-- 只取出现过的网址防不了模型把资料写进搜索词（Claude API 也一样）；以后要防再说。
 - 知网、万方、维普的文献页，PubMed：程序拿不到真实页（`engines/web/docs/decisions/0008`）。可以试：站主从浏览器存网页交给 `web_extract`。
 - 渲染接上 App 的上游代理（App 真要给代理时再做）。
 - 经 `engine` 命令调时，页面缓存（`PageCache`）、站点间隔（`HostPacer`）只在一次调用里有效，接着读、先抓再找会重抓一次；App 的后备（Claude 的 `web_fetch`）接不上，由 App 在 `via: auto` 没取到时自己接着做。要跨调用就给 context 加缓存文件夹（1.0.0 第 3 期接 App 时看要不要）。

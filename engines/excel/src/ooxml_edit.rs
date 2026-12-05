@@ -1,13 +1,14 @@
 //! OOXML 保真编辑。由 Pomelo Excel 工具箱移植，读取模型在 xlsx.rs。
-use crate::addr::{MAX_COL, MAX_ROW, col_name, parse_cell as parse_addr};
+use crate::addr::{Area, MAX_COL, MAX_ROW, col_name, parse_cell as parse_addr};
 use crate::edit::{Edit, EditResult, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
-use crate::value::{civil_from_days, days_from_civil};
+use crate::value::{OFFSET_1904, civil_from_days};
 use crate::xlsx::attr;
-use crate::{Cancel, Error};
+use crate::{Cancel, Error, Limits, Open};
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
@@ -20,11 +21,126 @@ const CALC_CHAIN: &str = "xl/calcChain.xml";
 /// 普通日期和两位小数百分比的 numFmtId。
 const FMT_DATE: u32 = 14;
 const FMT_PERCENT: u32 = 10;
-/// 新函数要加 Excel 识别的前缀。
+/// Excel 2010 以后加的函数：文件里要写成 `_xlfn.` 开头，否则 Excel 打开时显示 #NAME?。
 const NEWER: &[&str] = &[
-    "TEXTJOIN", "CONCAT", "IFS", "SWITCH", "MAXIFS", "MINIFS", "XLOOKUP", "XMATCH", "LET",
+    "ACOT",
+    "ACOTH",
+    "AGGREGATE",
+    "ARABIC",
+    "BASE",
+    "BETA.DIST",
+    "BETA.INV",
+    "BINOM.DIST",
+    "BINOM.DIST.RANGE",
+    "BINOM.INV",
+    "BITAND",
+    "BITLSHIFT",
+    "BITOR",
+    "BITRSHIFT",
+    "BITXOR",
+    "CEILING.MATH",
+    "CEILING.PRECISE",
+    "CHISQ.DIST",
+    "CHISQ.DIST.RT",
+    "CHISQ.INV",
+    "CHISQ.INV.RT",
+    "CHISQ.TEST",
+    "COMBINA",
+    "CONCAT",
+    "CONFIDENCE.NORM",
+    "CONFIDENCE.T",
+    "COT",
+    "COTH",
+    "COVARIANCE.P",
+    "COVARIANCE.S",
+    "CSC",
+    "CSCH",
+    "DAYS",
+    "DECIMAL",
+    "ERF.PRECISE",
+    "ERFC.PRECISE",
+    "EXPON.DIST",
+    "F.DIST",
+    "F.DIST.RT",
+    "F.INV",
+    "F.INV.RT",
+    "F.TEST",
+    "FLOOR.MATH",
+    "FLOOR.PRECISE",
+    "FORECAST.LINEAR",
+    "FORMULATEXT",
+    "GAMMA",
+    "GAMMA.DIST",
+    "GAMMA.INV",
+    "GAMMALN.PRECISE",
+    "GAUSS",
+    "HYPGEOM.DIST",
+    "IFNA",
+    "IFS",
+    "IMCOSH",
+    "IMCOT",
+    "IMCSC",
+    "IMCSCH",
+    "IMSEC",
+    "IMSECH",
+    "IMSINH",
+    "IMTAN",
+    "ISFORMULA",
+    "ISOWEEKNUM",
+    "LOGNORM.DIST",
+    "LOGNORM.INV",
+    "MAXIFS",
+    "MINIFS",
+    "MODE.MULT",
+    "MODE.SNGL",
+    "MUNIT",
+    "NEGBINOM.DIST",
+    "NETWORKDAYS.INTL",
+    "NORM.DIST",
+    "NORM.INV",
+    "NORM.S.DIST",
+    "NORM.S.INV",
+    "NUMBERVALUE",
+    "PDURATION",
+    "PERCENTILE.EXC",
+    "PERCENTILE.INC",
+    "PERCENTRANK.EXC",
+    "PERCENTRANK.INC",
+    "PERMUTATIONA",
+    "PHI",
+    "POISSON.DIST",
+    "QUARTILE.EXC",
+    "QUARTILE.INC",
+    "RANK.AVG",
+    "RANK.EQ",
+    "RRI",
+    "SEC",
+    "SECH",
+    "SHEET",
+    "SHEETS",
+    "SKEW.P",
+    "STDEV.P",
+    "STDEV.S",
+    "SWITCH",
+    "T.DIST",
+    "T.DIST.2T",
+    "T.DIST.RT",
+    "T.INV",
+    "T.INV.2T",
+    "T.TEST",
+    "TEXTJOIN",
+    "UNICHAR",
+    "UNICODE",
+    "VAR.P",
+    "VAR.S",
+    "WEIBULL.DIST",
+    "WORKDAY.INTL",
+    "XLOOKUP",
+    "XMATCH",
+    "XOR",
+    "Z.TEST",
 ];
-/// 溢出到多个格子的函数需要额外元数据。
+/// 会溢出到好几格、或要给参数名另加前缀的函数：写不了，拒绝。
 const SPILLING: &[&str] = &[
     "FILTER",
     "SORT",
@@ -33,19 +149,58 @@ const SPILLING: &[&str] = &[
     "SEQUENCE",
     "RANDARRAY",
     "LAMBDA",
+    "LET",
+    "TEXTSPLIT",
+    "VSTACK",
+    "HSTACK",
+    "TOCOL",
+    "TOROW",
+    "WRAPROWS",
+    "WRAPCOLS",
+    "TAKE",
+    "DROP",
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "EXPAND",
+    "MAP",
+    "REDUCE",
+    "SCAN",
+    "MAKEARRAY",
+    "BYROW",
+    "BYCOL",
 ];
 
-pub(crate) fn edit(
-    bytes: &[u8],
-    request: &Edit,
-    cancel: Option<&Cancel>,
-) -> crate::Result<EditResult> {
+/// 内部的失败：拒绝原因（给模型看的一句话），或引擎错误（取消、太大、坏了）。
+#[derive(Debug)]
+enum Fail {
+    Reject(String),
+    Engine(Error),
+}
+
+impl From<String> for Fail {
+    fn from(reason: String) -> Fail {
+        Fail::Reject(reason)
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(reason: &str) -> Fail {
+        Fail::Reject(reason.into())
+    }
+}
+
+impl From<Error> for Fail {
+    fn from(e: Error) -> Fail {
+        Fail::Engine(e)
+    }
+}
+
+pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Result<EditResult> {
+    let cancel = open.cancel;
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
-    let workbook = Workbook::open(bytes, cancel).map_err(|_| Error::Damaged {
-        part: "工作簿编辑结构",
-    });
+    let workbook = Workbook::read(bytes, open.limits.max_part, cancel);
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
@@ -103,9 +258,7 @@ pub(crate) fn edit(
                 continue;
             }
             for formula in workbook.ranges_ending_at(sheet, *after) {
-                report
-                    .warnings
-                    .push(format!("表「{sheet}」{formula} 的范围会扩进新行"));
+                report.warnings.push(format!("{formula} 的范围会扩进新行"));
             }
         }
         report.preview.push(format!("{label}：{before} → {after}"));
@@ -131,23 +284,28 @@ pub(crate) fn edit(
     if !report.rejected.is_empty() || ops.is_empty() {
         return Ok(report);
     }
-    let output = apply_edits(bytes, workbook, &ops, cancel, request.check_only);
+    let output = apply_edits(bytes, workbook, &ops, open.limits.max_part, cancel);
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
     match output {
-        Ok(bytes) => report.bytes = bytes,
-        Err(reason) => report.rejected.push(reason),
+        Ok(bytes) => report.bytes = Some(bytes),
+        Err(Fail::Reject(reason)) => report.rejected.push(reason),
+        Err(Fail::Engine(e)) => return Err(e),
     }
     Ok(report)
 }
 
-pub(crate) fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> crate::Result<EditResult> {
+pub(crate) fn create(
+    sheets: &[NewSheet],
+    limits: &Limits,
+    cancel: Option<&Cancel>,
+) -> crate::Result<EditResult> {
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
     let sheets = clean_sheets(sheets.to_vec());
-    let output = new_xlsx(&sheets, cancel);
+    let output = new_xlsx(&sheets, limits, cancel);
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
@@ -161,12 +319,13 @@ pub(crate) fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> crate::Res
                 bytes: Some(bytes),
             })
         }
-        Err(reason) => Ok(EditResult {
+        Err(Fail::Reject(reason)) => Ok(EditResult {
             preview: Vec::new(),
             rejected: vec![reason],
             warnings: Vec::new(),
             bytes: None,
         }),
+        Err(Fail::Engine(e)) => Err(e),
     }
 }
 
@@ -178,22 +337,50 @@ fn check_cancel(cancel: Option<&Cancel>) -> Result<(), String> {
 }
 
 fn bad() -> String {
-    "读不了这个 Excel 文件，可能已损坏或加了密码".into()
+    "工作簿里有读不懂的 XML，不能这样改".into()
 }
 
-fn part(data: &[u8], name: &str) -> Result<Option<String>, String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| bad())?;
-    let mut f = match zip.by_name(name) {
+fn tail_bad(sheet: &str) -> String {
+    format!("表「{sheet}」的条件格式、数据验证或超链接的范围认不出，不能增删行")
+}
+
+fn too_large(max: u64) -> Error {
+    Error::TooLarge {
+        limit_mb: max / (1024 * 1024),
+    }
+}
+
+/// 解压一个部件，按真解压出来的字节数卡上限（ZIP 头里写的大小可能是假的）。
+fn read_part(data: &[u8], name: &str, max: u64) -> crate::Result<Option<String>> {
+    let damaged = Error::Damaged { part: "工作簿" };
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| damaged.clone())?;
+    let f = match zip.by_name(name) {
         Ok(file) => file,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-        Err(_) => return Err(bad()),
+        Err(_) => return Err(damaged),
     };
-    let mut xml = String::new();
-    if f.size() > 500 * 1024 * 1024 {
-        return Err("Excel 文件的 XML 部件过大".into());
+    if f.size() > max {
+        return Err(too_large(max));
     }
-    f.read_to_string(&mut xml).map_err(|_| bad())?;
-    Ok(Some(xml))
+    let mut bytes = Vec::new();
+    crate::xlsx::Limited {
+        inner: f,
+        left: max,
+    }
+    .read_to_end(&mut bytes)
+    .map_err(|e| {
+        if crate::xlsx::is_too_large(&e) {
+            too_large(max)
+        } else {
+            damaged.clone()
+        }
+    })?;
+    String::from_utf8(bytes).map(Some).map_err(|_| damaged)
+}
+
+#[cfg(test)]
+fn part(data: &[u8], name: &str) -> crate::Result<Option<String>> {
+    read_part(data, name, Limits::default().max_part)
 }
 
 fn esc_attr(s: &str) -> String {
@@ -204,6 +391,23 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// 文字里本来就有的 `_xHHHH_` 前面加 `_x005F`，免得 Excel 读成转义的字。
+fn ooxml_escape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for (i, _) in s.match_indices("_x") {
+        if b.len() >= i + 7 && b[i + 6] == b'_' && b[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit)
+        {
+            out.push_str(&s[last..i]);
+            out.push_str("_x005F");
+            last = i;
+        }
+    }
+    out.push_str(&s[last..]);
+    out
 }
 
 fn unesc(s: &str) -> String {
@@ -243,127 +447,146 @@ fn raw_attrs(e: &BytesStart, skip: &[&str]) -> String {
     out
 }
 
+/// 去掉 `raw_attrs` 写出的属性串里的几个属性（按本地名）。
+fn without_keys(attrs: &str, keys: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = attrs;
+    while let Some(eq) = rest.find("=\"") {
+        let Some(close) = rest[eq + 2..].find('"').map(|i| eq + 2 + i + 1) else {
+            break;
+        };
+        let key = rest[..eq].trim();
+        let local = key.rsplit(':').next().unwrap_or(key);
+        if !keys.contains(&local) {
+            out.push_str(&rest[..close]);
+        }
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
 // 地址和公式引用
 
 fn parse_range(s: &str) -> Option<(u32, u32, u32, u32)> {
-    let (a, b) = s.split_once(':').unwrap_or((s, s));
-    let (c1, r1) = parse_addr(a)?;
-    let (c2, r2) = parse_addr(b)?;
-    Some((c1.min(c2), r1.min(r2), c1.max(c2), r1.max(r2)))
+    Area::parse(s).map(|a| (a.first_col, a.first_row, a.last_col, a.last_row))
 }
 
+/// 写入时的一步：在 `after` 后插 `count` 行，或一次删掉几行（行号从小到大、不重复）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Move {
+enum Shift<'a> {
     Insert { after: u32, count: u32 },
-    Delete { row: u32 },
+    Delete(&'a [u32]),
 }
 
-impl Move {
-    pub(super) fn one(self, row: u32) -> Option<u32> {
+impl Shift<'_> {
+    fn one(self, row: u32) -> Option<u32> {
         match self {
-            Move::Insert { after, count } => Some(if row > after { row + count } else { row }),
-            Move::Delete { row: gone } => match row.cmp(&gone) {
-                std::cmp::Ordering::Less => Some(row),
-                std::cmp::Ordering::Equal => None,
-                std::cmp::Ordering::Greater => Some(row - 1),
+            Shift::Insert { after, count } => Some(if row > after { row + count } else { row }),
+            Shift::Delete(gone) => match gone.binary_search(&row) {
+                Ok(_) => None,
+                Err(below) => Some(row - below as u32),
             },
         }
     }
-    /// 平移范围的两端。范围全删时返回空。
+
+    /// 平移范围的两端，整段删光时返回空。停在最后一行（1048576）的范围照 Excel：末端留在最后一行。
     fn span(self, a: u32, b: u32) -> Option<(u32, u32)> {
         match self {
-            Move::Insert { .. } => Some((self.one(a)?, self.one(b)?)),
-            Move::Delete { row } => {
-                if a == row && b == row {
-                    return None;
-                }
-                let a = if a == row { row } else { self.one(a)? };
-                let b = if b == row { row - 1 } else { self.one(b)? };
-                Some((a, b))
+            Shift::Insert { .. } => Some((
+                self.one(a)?,
+                if b == MAX_ROW { MAX_ROW } else { self.one(b)? },
+            )),
+            Shift::Delete(gone) => {
+                let x = a - gone.partition_point(|&d| d < a) as u32;
+                let y = if b == MAX_ROW {
+                    MAX_ROW
+                } else {
+                    b - gone.partition_point(|&d| d <= b) as u32
+                };
+                (y >= x).then_some((x, y))
             }
         }
     }
 }
 
 /// 平移公式对 `sheet` 行号的引用。`here` 是公式所在表。
-pub(super) fn moved_formula(
-    formula: &str,
-    here: &str,
-    sheet: &str,
-    m: Move,
-) -> Result<String, String> {
+fn shift_formula(formula: &str, here: &str, sheet: &str, m: Shift) -> Result<String, String> {
     let mut outside = false;
     rewrite(formula, &mut |named, r| {
         if !named.unwrap_or(here).eq_ignore_ascii_case(sheet) {
             return Ok(r.text());
         }
-        let high = match r {
-            Ref::One(end) => end.row,
-            Ref::Two(a, b) => a.row.max(b.row),
-            Ref::Rows(a, b) => a.0.max(b.0),
-            Ref::Cols(..) => 0,
-        };
-        if m.one(high).is_some_and(|row| row > MAX_ROW) {
-            outside = true;
-            return Err(());
-        }
-        Ok(match r {
+        let text = match r {
             Ref::One(e) => match m.one(e.row) {
-                Some(row) => Ref::One(End { row, ..e }).text(),
-                None => "#REF!".into(),
+                Some(row) if row > MAX_ROW => None,
+                Some(row) => Some(Ref::One(End { row, ..e }).text()),
+                None => Some("#REF!".into()),
             },
             Ref::Two(a, b) => match m.span(a.row.min(b.row), a.row.max(b.row)) {
+                Some((x, y)) if x > MAX_ROW || y > MAX_ROW => None,
                 Some((x, y)) => {
                     let (x, y) = if a.row <= b.row { (x, y) } else { (y, x) };
-                    Ref::Two(End { row: x, ..a }, End { row: y, ..b }).text()
+                    Some(Ref::Two(End { row: x, ..a }, End { row: y, ..b }).text())
                 }
-                None => "#REF!".into(),
+                None => Some("#REF!".into()),
             },
             Ref::Rows(a, b) => match m.span(a.0.min(b.0), a.0.max(b.0)) {
+                Some((x, y)) if x > MAX_ROW || y > MAX_ROW => None,
                 Some((x, y)) => {
                     let (x, y) = if a.0 <= b.0 { (x, y) } else { (y, x) };
-                    Ref::Rows((x, a.1), (y, b.1)).text()
+                    Some(Ref::Rows((x, a.1), (y, b.1)).text())
                 }
-                None => "#REF!".into(),
+                None => Some("#REF!".into()),
             },
-            Ref::Cols(..) => r.text(),
-        })
+            Ref::Cols(..) => Some(r.text()),
+        };
+        text.ok_or_else(|| outside = true)
     })
     .map_err(|()| {
         if outside {
             "新增行会把引用移出 Excel 的行数上限".into()
         } else {
-            "里有跨几张表的引用".into()
+            "公式里有跨几张表的引用".into()
         }
     })
 }
 
-/// 找出在范围最后插行时应纳入新行的合计类公式。
-pub(super) fn grows(formula: &str, here: &str, row: u32, after: u32) -> bool {
+/// `target` 表上停在 `after` 行的范围要扩进新行吗。`here`、`row` 是公式所在的表和行；
+/// 同一张表上，公式在范围里面（逐行累计）的不扩。
+fn grows_into(formula: &str, here: &str, target: &str, row: u32, after: u32) -> bool {
     let mut hit = false;
     let _ = rewrite(formula, &mut |named, r| {
         if let Ref::Two(a, b) = r {
-            let (lo, hi) = (a.row.min(b.row), a.row.max(b.row));
-            hit |= named.is_none_or(|n| n.eq_ignore_ascii_case(here))
-                && hi == after
-                && lo < after
-                && (row > after || row < lo);
+            hit |= ends_at(named, here, target, row, after, a.row, b.row);
         }
         Ok(r.text())
     });
     hit
 }
 
-/// 把合计类公式的范围扩进新增行。
-pub(super) fn grown_formula(formula: &str, here: &str, row: u32, after: u32, count: u32) -> String {
+fn ends_at(
+    named: Option<&str>,
+    here: &str,
+    target: &str,
+    row: u32,
+    after: u32,
+    a: u32,
+    b: u32,
+) -> bool {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let same = here.eq_ignore_ascii_case(target);
+    named.unwrap_or(here).eq_ignore_ascii_case(target)
+        && hi == after
+        && lo < after
+        && (!same || row > after || row < lo)
+}
+
+/// 把合计类公式的范围扩进新增行（条件同 `grows_into`）。
+fn grown_into(formula: &str, here: &str, target: &str, row: u32, after: u32, count: u32) -> String {
     rewrite(formula, &mut |named, r| {
         Ok(match r {
-            Ref::Two(a, b)
-                if named.is_none_or(|n| n.eq_ignore_ascii_case(here))
-                    && a.row.max(b.row) == after
-                    && a.row.min(b.row) < after
-                    && (row > after || row < a.row.min(b.row)) =>
-            {
+            Ref::Two(a, b) if ends_at(named, here, target, row, after, a.row, b.row) => {
                 if a.row > b.row {
                     Ref::Two(
                         End {
@@ -389,6 +612,16 @@ pub(super) fn grown_formula(formula: &str, here: &str, row: u32, after: u32, cou
     .unwrap_or_else(|_| formula.to_string())
 }
 
+/// 公式点到 `sheet` 了吗（认不出时按字面找表名，宁可多算）。
+fn refers_to(formula: &str, sheet: &str) -> bool {
+    let mut hit = false;
+    let parsed = rewrite(formula, &mut |named, r| {
+        hit |= named.is_some_and(|n| n.eq_ignore_ascii_case(sheet));
+        Ok(r.text())
+    });
+    hit || (parsed.is_err() && formula.contains(sheet))
+}
+
 /// 检查公式是否直接引用自己。
 fn names_itself(formula: &str, here: &str, col: u32, row: u32) -> bool {
     let mut hit = false;
@@ -411,21 +644,20 @@ fn names_itself(formula: &str, here: &str, col: u32, row: u32) -> bool {
     hit
 }
 
-fn check_range_bounds(sqref: &str, movement: Move) -> Result<(), String> {
+fn check_range_bounds(sqref: &str, m: Shift, sheet: &str) -> Result<(), String> {
     for piece in sqref.split_whitespace() {
-        let (_, start, _, end) = parse_range(piece).ok_or_else(bad)?;
-        if movement
-            .span(start, end)
-            .is_some_and(|(_, row)| row > MAX_ROW)
+        let (_, start, _, end) = parse_range(piece).ok_or_else(|| tail_bad(sheet))?;
+        if m.span(start, end)
+            .is_some_and(|(x, y)| x > MAX_ROW || y > MAX_ROW)
         {
-            return Err("新增行会把引用移出 Excel 的行数上限".into());
+            return Err("新增行会把范围移出 Excel 的行数上限".into());
         }
     }
     Ok(())
 }
 
 /// 平移以空白分隔的一组范围。任一范围全删时返回空。
-fn moved_sqref(sqref: &str, m: Move) -> Option<String> {
+fn moved_sqref(sqref: &str, m: Shift) -> Option<String> {
     let mut out = vec![];
     for piece in sqref.split_whitespace() {
         let (a, b) = piece
@@ -503,6 +735,8 @@ struct Sheet {
     fixed: Vec<&'static str>,
     /// 列样式的起止列和编号。
     cols: Vec<(u32, u32, u32)>,
+    /// `extLst` 里的公式（新版的条件格式、数据验证），增删别的表时看它们点没点到。
+    ext_formulas: Vec<String>,
     changed: bool,
 }
 
@@ -645,42 +879,15 @@ fn serial_text(x: f64, date1904: bool) -> String {
     }
 }
 
-/// 将日期及可选时间换成 Excel 序号。
+/// 将日期及可选时间换成 Excel 序号。Excel 显示不了的（1900-03-01 之前、1904 制的 1904 年之前）交 `None`。
 fn parse_date(s: &str, date1904: bool) -> Option<f64> {
-    let s = s.trim();
-    let (date, time) = s.split_once(' ').map_or((s, None), |(a, b)| (a, Some(b)));
-    let parts: Vec<&str> = date.split(['-', '/']).collect();
-    if parts.len() != 3 || parts[0].len() != 4 {
-        return None;
+    let x = crate::value::parse_date(s)?;
+    if date1904 {
+        let x = x - OFFSET_1904;
+        (x >= 0.0).then_some(x)
+    } else {
+        Some(x)
     }
-    let (y, m, d) = (
-        parts[0].parse::<i64>().ok()?,
-        parts[1].parse::<u32>().ok()?,
-        parts[2].parse::<u32>().ok()?,
-    );
-    if !(1..=12).contains(&m)
-        || !(1..=31).contains(&d)
-        || civil_from_days(days_from_civil(y, m, d)) != (y, m, d)
-    {
-        return None;
-    }
-    let mut x = (days_from_civil(y, m, d) - if date1904 { EPOCH_1904 } else { EPOCH_1900 }) as f64;
-    if let Some(t) = time {
-        let bits: Vec<u32> = t
-            .trim()
-            .split(':')
-            .map(|p| p.parse().ok())
-            .collect::<Option<_>>()?;
-        if !(2..=3).contains(&bits.len())
-            || bits[0] > 23
-            || bits[1] > 59
-            || bits.get(2).is_some_and(|s| *s > 59)
-        {
-            return None;
-        }
-        x += (bits[0] * 3600 + bits[1] * 60 + bits.get(2).copied().unwrap_or(0)) as f64 / 86_400.0;
-    }
-    Some(x)
 }
 
 fn number_text(raw: &str) -> String {
@@ -705,6 +912,37 @@ fn plain_number(s: &str) -> Option<f64> {
         return None;
     }
     s.parse::<f64>().ok().filter(|x| x.is_finite())
+}
+
+/// 公式里的引用、函数名写成大写（字符串、带引号的表名、方括号里的不动），移动和查自引用都认得。
+fn in_capitals(text: &str) -> String {
+    let (mut in_str, mut in_sheet, mut depth) = (false, false, 0u32);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '"' if !in_sheet && depth == 0 => in_str = !in_str,
+            '\'' if !in_str && depth == 0 => in_sheet = !in_sheet,
+            '[' if !in_str && !in_sheet => depth += 1,
+            ']' if !in_str && !in_sheet && depth > 0 => depth -= 1,
+            _ => {}
+        }
+        if in_str || in_sheet || depth > 0 {
+            out.push(c);
+        } else {
+            out.push(c.to_ascii_uppercase());
+        }
+    }
+    for (upper, lower) in [
+        ("_XLFN.", "_xlfn."),
+        ("_XLWS.", "_xlws."),
+        ("_XLUDF.", "_xludf."),
+        ("_XLPM.", "_xlpm."),
+    ] {
+        if out.contains(upper) {
+            out = out.replace(upper, lower);
+        }
+    }
+    out
 }
 
 fn formula_for_file(text: &str) -> Result<String, String> {
@@ -734,25 +972,32 @@ fn formula_for_file(text: &str) -> Result<String, String> {
         return Err("公式没写完".into());
     }
     let mut out = String::new();
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = in_capitals(text).chars().collect();
     let mut i = 0;
-    let mut in_str = false;
+    let (mut in_str, mut in_sheet) = (false, false);
     while i < chars.len() {
-        if chars[i] == '"' {
-            in_str = !in_str;
+        match chars[i] {
+            '"' if !in_sheet => in_str = !in_str,
+            '\'' if !in_str => in_sheet = !in_sheet,
+            _ => {}
         }
-        if !in_str && chars[i].is_ascii_alphabetic() && (i == 0 || !word_char(chars[i - 1])) {
+        if !in_str
+            && !in_sheet
+            && chars[i].is_ascii_alphabetic()
+            && (i == 0 || !word_char(chars[i - 1]))
+        {
             let s = i;
             while i < chars.len() && word_char(chars[i]) {
                 i += 1;
             }
             let word: String = chars[s..i].iter().collect();
             if chars.get(i) == Some(&'(') {
-                let upper = word.to_uppercase();
-                if SPILLING.contains(&upper.as_str()) {
-                    return Err(format!("{upper} 这种会占好几格的函数写不了，换成普通公式"));
+                if SPILLING.contains(&word.as_str()) {
+                    return Err(format!(
+                        "{word} 这种函数写不了（会占好几格或要另写参数名），换成普通公式"
+                    ));
                 }
-                if NEWER.contains(&upper.as_str()) {
+                if NEWER.contains(&word.as_str()) {
                     out.push_str("_xlfn.");
                 }
             }
@@ -840,8 +1085,15 @@ fn parse_sheet(
     let mut fixed = vec![];
     let mut t = tail_reader(&tail);
     let mut closed = false;
+    let (mut in_ext, mut ext_formulas) = (false, vec![]);
     loop {
         match t.read_event() {
+            Ok(Event::Start(e)) if in_ext && e.local_name().as_ref() == "f" => {
+                let end = e.to_end().into_owned();
+                let span = t.read_to_end(end.name()).map_err(|_| bad())?;
+                ext_formulas.push(unesc(&tail[span.start as usize..span.end as usize]));
+            }
+            Ok(Event::End(e)) if e.local_name().as_ref() == "extLst" => in_ext = false,
             Ok(Event::Empty(e) | Event::Start(e)) => match e.local_name().as_ref() {
                 "mergeCell" => merged.extend(attr(&e, "ref").and_then(|v| parse_range(&v))),
                 "sheetProtection" => {
@@ -850,7 +1102,10 @@ fn parse_sheet(
                 "drawing" => fixed.push("图表或图片"),
                 "legacyDrawing" => fixed.push("批注"),
                 "tableParts" => fixed.push("表格对象"),
-                "extLst" => fixed.push("扩展的条件格式"),
+                "extLst" => {
+                    in_ext = true;
+                    fixed.push("扩展的条件格式")
+                }
                 _ => {}
             },
             Ok(Event::End(end)) if end.local_name().as_ref() == "worksheet" => closed = true,
@@ -879,6 +1134,7 @@ fn parse_sheet(
         merged,
         fixed,
         cols,
+        ext_formulas,
         changed: false,
     })
 }
@@ -1022,10 +1278,10 @@ enum Op {
 /// 预览中的改动和待执行操作。
 #[derive(Debug, Clone, PartialEq)]
 struct Planned {
-    pub label: String,
-    pub before: String,
-    pub after: String,
-    pub op: Op,
+    label: String,
+    before: String,
+    after: String,
+    op: Op,
 }
 
 #[derive(Debug, Clone)]
@@ -1035,12 +1291,52 @@ struct Workbook {
     styles: Styles,
     has_styles: bool,
     date1904: bool,
+    /// 图表部件里的 `c:f`：引用到哪张表，那张表就不能增删行。
+    chart_formulas: Vec<String>,
+    /// 透视缓存的来源表。
+    pivot_sources: Vec<String>,
+    cancel: Option<Cancel>,
+    /// 删行的检查和行号无关，每张表算一次。
+    delete_checked: RefCell<HashMap<usize, Result<(), String>>>,
+}
+
+/// 一段 XML 里所有叫 `local` 的元素的文字。
+fn texts_of(xml: &str, local: &str) -> Result<Vec<String>, String> {
+    let mut r = Reader::from_str(xml);
+    let mut out = vec![];
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == local => {
+                let end = e.to_end().into_owned();
+                let span = r.read_to_end(end.name()).map_err(|_| bad())?;
+                out.push(unesc(&xml[span.start as usize..span.end as usize]));
+            }
+            Ok(Event::Eof) => return Ok(out),
+            Err(_) => return Err(bad()),
+            _ => {}
+        }
+    }
 }
 
 impl Workbook {
-    fn open(data: &[u8], cancel: Option<&Cancel>) -> Result<Workbook, String> {
-        let workbook = part(data, WORKBOOK)?.ok_or_else(bad)?;
-        let rels = part(data, WORKBOOK_RELS)?.ok_or_else(bad)?;
+    /// 打开要改的工作簿。每个部件按真解压的字节卡 `max_part`。
+    fn read(data: &[u8], max_part: u64, cancel: Option<&Cancel>) -> crate::Result<Workbook> {
+        Workbook::load(data, max_part, cancel).map_err(|fail| match fail {
+            Fail::Engine(e) => e,
+            Fail::Reject(_) if cancel.is_some_and(Cancel::is_cancelled) => Error::Cancelled,
+            Fail::Reject(_) => Error::Damaged { part: "工作簿" },
+        })
+    }
+
+    #[cfg(test)]
+    fn open(data: &[u8], cancel: Option<&Cancel>) -> crate::Result<Workbook> {
+        Workbook::read(data, Limits::default().max_part, cancel)
+    }
+
+    fn load(data: &[u8], max: u64, cancel: Option<&Cancel>) -> Result<Workbook, Fail> {
+        let part = |name: &str| read_part(data, name, max);
+        let workbook = part(WORKBOOK)?.ok_or_else(bad)?;
+        let rels = part(WORKBOOK_RELS)?.ok_or_else(bad)?;
         let mut targets: HashMap<String, String> = HashMap::new();
         let mut r = Reader::from_str(rels.as_str());
         loop {
@@ -1061,7 +1357,7 @@ impl Workbook {
                     }
                 }
                 Ok(Event::Eof) => break,
-                Err(_) => return Err(bad()),
+                Err(_) => return Err(bad().into()),
                 _ => {}
             }
         }
@@ -1087,22 +1383,22 @@ impl Workbook {
                 },
                 Ok(Event::End(end)) if end.local_name().as_ref() == "workbook" => closed = true,
                 Ok(Event::Eof) => break,
-                Err(_) => return Err(bad()),
+                Err(_) => return Err(bad().into()),
                 _ => {}
             }
         }
         if !closed || refs.is_empty() {
-            return Err(bad());
+            return Err(bad().into());
         }
         let mut sheets = vec![];
         for (name, target) in refs {
             check_cancel(cancel)?;
-            let xml = part(data, &target)?.ok_or_else(bad)?;
+            let xml = part(&target)?.ok_or_else(bad)?;
             let (dir, file) = target.rsplit_once('/').unwrap_or(("", &target));
-            let rels = part(data, &format!("{dir}/_rels/{file}.rels"))?;
+            let rels = part(&format!("{dir}/_rels/{file}.rels"))?;
             sheets.push(parse_sheet(name, target, &xml, rels.as_deref(), cancel)?);
         }
-        let strings = match part(data, STRINGS)? {
+        let strings = match part(STRINGS)? {
             Some(xml) => {
                 let mut out = vec![];
                 let mut r = Reader::from_str(xml.as_str());
@@ -1117,7 +1413,7 @@ impl Workbook {
                             out.push(String::new())
                         }
                         Ok(Event::Eof) => break,
-                        Err(_) => return Err(bad()),
+                        Err(_) => return Err(bad().into()),
                         _ => {}
                     }
                 }
@@ -1125,18 +1421,52 @@ impl Workbook {
             }
             None => vec![],
         };
-        let styles_xml = part(data, STYLES)?;
+        let styles_xml = part(STYLES)?;
         let styles = styles_xml
             .as_deref()
             .map(Styles::parse)
             .transpose()?
             .unwrap_or_default();
+        let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(data))
+            .map_err(|_| bad())?
+            .file_names()
+            .filter_map(|n| n.ok().map(|n| n.into_owned()))
+            .collect();
+        let (mut chart_formulas, mut pivot_sources) = (vec![], vec![]);
+        for name in names {
+            check_cancel(cancel)?;
+            if name.starts_with("xl/charts/") && name.ends_with(".xml") && !name.contains("/_rels/")
+            {
+                chart_formulas.extend(texts_of(&part(&name)?.unwrap_or_default(), "f")?);
+            } else if name.starts_with("xl/pivotCache/pivotCacheDefinition")
+                && name.ends_with(".xml")
+            {
+                let xml = part(&name)?.unwrap_or_default();
+                let mut r = Reader::from_str(xml.as_str());
+                loop {
+                    match r.read_event() {
+                        Ok(Event::Empty(e) | Event::Start(e))
+                            if e.local_name().as_ref() == "worksheetSource" =>
+                        {
+                            pivot_sources.extend(attr(&e, "sheet"));
+                        }
+                        Ok(Event::Eof) => break,
+                        Err(_) => return Err(bad().into()),
+                        _ => {}
+                    }
+                }
+            }
+        }
         Ok(Workbook {
             sheets,
             strings,
             styles,
             has_styles: styles_xml.is_some(),
             date1904,
+            chart_formulas,
+            pivot_sources,
+            cancel: cancel.cloned(),
+            delete_checked: RefCell::default(),
         })
     }
 
@@ -1269,7 +1599,7 @@ impl Workbook {
             .collect()
     }
 
-    pub fn plan_cell(&self, sheet: &str, cell: &str, value: &str) -> Result<Planned, String> {
+    fn plan_cell(&self, sheet: &str, cell: &str, value: &str) -> Result<Planned, String> {
         let i = self.sheet_index(sheet)?;
         let s = &self.sheets[i];
         if s.protected {
@@ -1298,6 +1628,7 @@ impl Workbook {
         }
         // 该格是否落在别的格子的数组公式范围内。
         for r in &s.rows {
+            check_cancel(self.cancel.as_ref())?;
             for c in &r.cells {
                 if let Some((a, b, e, d)) =
                     c.f.as_ref()
@@ -1318,8 +1649,8 @@ impl Workbook {
             }
         }
         if let Some(f) = value.trim().strip_prefix('=') {
-            formula_for_file(f)?;
-            if names_itself(f, &s.name, col, row) {
+            let f = formula_for_file(f)?;
+            if names_itself(&f, &s.name, col, row) {
                 return Err(format!(
                     "公式用到了 {addr} 自己（循环引用）：行号照现在读到的写；加在合计这类范围最后一行后面的行，写入时范围会自己扩进来，不用改公式"
                 ));
@@ -1340,7 +1671,7 @@ impl Workbook {
         })
     }
 
-    fn check_row_ops(&self, i: usize, m: Move) -> Result<(), String> {
+    fn check_row_ops(&self, i: usize, m: Shift) -> Result<(), String> {
         let s = &self.sheets[i];
         if s.protected {
             return Err(format!("表「{}」设了保护，不能改", s.name));
@@ -1352,18 +1683,45 @@ impl Workbook {
                 s.fixed.join("、")
             ));
         }
+        if self.chart_formulas.iter().any(|f| refers_to(f, &s.name)) {
+            return Err(format!(
+                "有图表引用表「{}」，加行删行图表会错位：只能改格子",
+                s.name
+            ));
+        }
+        if self
+            .pivot_sources
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&s.name))
+        {
+            return Err(format!(
+                "有数据透视表以表「{}」为数据源，加行删行会错位：只能改格子",
+                s.name
+            ));
+        }
+        if let Some(other) = self
+            .sheets
+            .iter()
+            .find(|o| o.name != s.name && o.ext_formulas.iter().any(|f| refers_to(f, &s.name)))
+        {
+            return Err(format!(
+                "表「{}」的扩展条件格式或数据验证引用了表「{}」，加行删行会错位：只能改格子",
+                other.name, s.name
+            ));
+        }
         // 检查引用该表的公式能否平移。
         for other in &self.sheets {
             for r in &other.rows {
+                check_cancel(self.cancel.as_ref())?;
                 for c in &r.cells {
                     if let Some(text) =
                         c.f.as_ref()
                             .map(|f| f.text.as_str())
                             .filter(|t| !t.is_empty())
                     {
-                        moved_formula(text, &other.name, &s.name, m).map_err(|e| {
+                        shift_formula(text, &other.name, &s.name, m).map_err(|e| {
                             format!(
-                                "表「{}」{}{}{e}，加行删行算不对",
+                                "表「{}」{}{}：{e}，加行删行算不对",
                                 other.name,
                                 col_name(c.col),
                                 r.r
@@ -1376,12 +1734,7 @@ impl Workbook {
         Ok(())
     }
 
-    pub fn plan_add(
-        &self,
-        sheet: &str,
-        after: u32,
-        rows: &[Vec<String>],
-    ) -> Result<Planned, String> {
+    fn plan_add(&self, sheet: &str, after: u32, rows: &[Vec<String>]) -> Result<Planned, String> {
         let i = self.sheet_index(sheet)?;
         let s = &self.sheets[i];
         if rows.is_empty() || rows.iter().all(|r| r.iter().all(|v| v.trim().is_empty())) {
@@ -1395,7 +1748,7 @@ impl Workbook {
         }
         self.check_row_ops(
             i,
-            Move::Insert {
+            Shift::Insert {
                 after,
                 count: rows.len() as u32,
             },
@@ -1434,35 +1787,50 @@ impl Workbook {
         })
     }
 
-    /// 列出指定插入位置会扩大的公式范围。
-    pub fn ranges_ending_at(&self, sheet: &str, row: u32) -> Vec<String> {
+    /// 在 `sheet` 的第 `row` 行后加行时会扩进新行的范围（所有表上的），写成「表「…」B6（=…）」。
+    fn ranges_ending_at(&self, sheet: &str, row: u32) -> Vec<String> {
         let Ok(i) = self.sheet_index(sheet) else {
             return vec![];
         };
-        let s = &self.sheets[i];
+        let target = &self.sheets[i].name;
         let mut out = vec![];
-        for r in &s.rows {
-            for c in &r.cells {
-                let Some(f) = self.formula_text(s, r.r, c) else {
-                    continue;
-                };
-                if grows(&f, &s.name, r.r, row) {
-                    out.push(format!("{}{}（={}）", col_name(c.col), r.r, no_prefix(&f)));
+        for s in &self.sheets {
+            for r in &s.rows {
+                if check_cancel(self.cancel.as_ref()).is_err() {
+                    return out;
+                }
+                for c in &r.cells {
+                    let Some(f) = self.formula_text(s, r.r, c) else {
+                        continue;
+                    };
+                    if grows_into(&f, &s.name, target, r.r, row) {
+                        out.push(format!(
+                            "表「{}」{}{}（={}）",
+                            s.name,
+                            col_name(c.col),
+                            r.r,
+                            no_prefix(&f)
+                        ));
+                    }
                 }
             }
         }
         out
     }
 
-    pub fn plan_delete(&self, sheet: &str, row: u32) -> Result<Planned, String> {
+    fn plan_delete(&self, sheet: &str, row: u32) -> Result<Planned, String> {
         let i = self.sheet_index(sheet)?;
         let s = &self.sheets[i];
-        let found = s
-            .rows
-            .iter()
-            .find(|r| r.r == row)
-            .ok_or_else(|| format!("表「{}」第 {row} 行是空的", s.name))?;
-        self.check_row_ops(i, Move::Delete { row })?;
+        if !(1..=MAX_ROW).contains(&row) {
+            return Err(format!("表「{}」没有第 {row} 行", s.name));
+        }
+        let checked = self.delete_checked.borrow().get(&i).cloned();
+        let checked = checked.unwrap_or_else(|| {
+            let result = self.check_row_ops(i, Shift::Delete(&[row]));
+            self.delete_checked.borrow_mut().insert(i, result.clone());
+            result
+        });
+        checked?;
         if let Some((a, b, c, d)) = s.merged.iter().find(|(_, b, _, d)| row >= *b && row <= *d) {
             return Err(format!(
                 "第 {row} 行有合并的格子（{}{b}:{}{d}），不能删",
@@ -1470,15 +1838,21 @@ impl Workbook {
                 col_name(*c)
             ));
         }
-        if vanishes(&s.tail, Move::Delete { row }) {
+        if vanishes(&s.tail, Shift::Delete(&[row])) {
             return Err(format!("第 {row} 行有条件格式、数据验证或超链接，不能删"));
         }
-        let before = self
-            .row_text(s, found)
-            .into_iter()
-            .map(|(c, t)| format!("{}={t}", col_name(c)))
-            .collect::<Vec<_>>()
-            .join(" | ");
+        let before = s
+            .rows
+            .iter()
+            .find(|r| r.r == row)
+            .map(|found| {
+                self.row_text(s, found)
+                    .into_iter()
+                    .map(|(c, t)| format!("{}={t}", col_name(c)))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .unwrap_or_default();
         Ok(Planned {
             label: format!("表「{}」删第 {row} 行", s.name),
             before,
@@ -1495,7 +1869,7 @@ impl Workbook {
 
 /// 按 Excel 类型识别的新值。
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Typed {
+enum Typed {
     Empty,
     Num(f64),
     Text(String),
@@ -1506,7 +1880,7 @@ pub(super) enum Typed {
 }
 
 /// 用原格子类型保留数字形的文字和日期格式。
-pub(super) fn typed(
+fn typed(
     value: &str,
     old: Option<&str>,
     had_text: bool,
@@ -1565,10 +1939,6 @@ pub(super) fn typed(
     Ok(Typed::Text(v.to_string()))
 }
 
-fn num_text(x: f64) -> String {
-    x.to_string()
-}
-
 /// 写入新值并保留样式，必要时补日期或百分比格式。
 fn fill(cell: &mut Cell, styles: &mut Styles, has_styles: bool, value: Typed, pfx: &str) {
     cell.raw = None;
@@ -1580,7 +1950,7 @@ fn fill(cell: &mut Cell, styles: &mut Styles, has_styles: bool, value: Typed, pf
     cell.t = None;
     match value {
         Typed::Empty => {}
-        Typed::Num(x) => cell.v = Some(num_text(x)),
+        Typed::Num(x) => cell.v = Some(x.to_string()),
         Typed::Bool(b) => {
             cell.t = Some("b".into());
             cell.v = Some(if b { "1".into() } else { "0".into() });
@@ -1592,7 +1962,10 @@ fn fill(cell: &mut Cell, styles: &mut Styles, has_styles: bool, value: Typed, pf
             } else {
                 ""
             };
-            cell.is_raw = Some(format!("<{pfx}t{space}>{}</{pfx}t>", esc(&t)));
+            cell.is_raw = Some(format!(
+                "<{pfx}t{space}>{}</{pfx}t>",
+                esc(&ooxml_escape(&t))
+            ));
         }
         Typed::Formula(f) => {
             cell.f = Some(Formula {
@@ -1607,13 +1980,13 @@ fn fill(cell: &mut Cell, styles: &mut Styles, has_styles: bool, value: Typed, pf
             if has_styles && !styles.is_date(cell.s) {
                 cell.s = styles.with_fmt(cell.s, FMT_DATE).or(cell.s);
             }
-            cell.v = Some(num_text(x));
+            cell.v = Some(x.to_string());
         }
         Typed::Percent(x) => {
             if has_styles && !styles.is_percent(cell.s) {
                 cell.s = styles.with_fmt(cell.s, FMT_PERCENT).or(cell.s);
             }
-            cell.v = Some(num_text(x));
+            cell.v = Some(x.to_string());
         }
     }
 }
@@ -1749,7 +2122,9 @@ impl Sheet {
         Ok(())
     }
 
-    /// 在指定位置后插行并继承上一行样式。
+    /// 在指定位置后插行，照抄上一行的行高和每格样式（不抄隐藏、分级）。
+    /// `adjust` 把新行里写的公式（第几行新行）换到这一刻的行号，见 `new_row_formula`。
+    #[allow(clippy::too_many_arguments)]
     fn insert_rows(
         &mut self,
         styles: &mut Styles,
@@ -1757,6 +2132,7 @@ impl Sheet {
         date1904: bool,
         after: u32,
         rows: &[Vec<String>],
+        adjust: &dyn Fn(String, u32) -> Result<String, String>,
         cancel: Option<&Cancel>,
     ) -> Result<(), String> {
         let count = rows.len() as u32;
@@ -1768,14 +2144,18 @@ impl Sheet {
             return Err("新增行会把现有数据移出 Excel 的行数上限".into());
         }
         let model = self.rows.iter().find(|r| r.r == after).cloned();
-        self.move_rows(Move::Insert { after, count }, cancel)?;
+        self.move_rows(Shift::Insert { after, count }, cancel)?;
         let at = self.rows.partition_point(|r| r.r <= after);
+        let attrs = model
+            .as_ref()
+            .map(|m| without_keys(&m.attrs, &["hidden", "outlineLevel", "collapsed"]))
+            .unwrap_or_default();
         for (k, values) in rows.iter().enumerate() {
             check_cancel(cancel)?;
             let number = after + k as u32 + 1;
             let mut row = Row {
                 r: number,
-                attrs: model.as_ref().map(|m| m.attrs.clone()).unwrap_or_default(),
+                attrs: attrs.clone(),
                 cells: vec![],
             };
             let width = values.len() as u32;
@@ -1804,7 +2184,10 @@ impl Sheet {
                     rest: String::new(),
                     raw: None,
                 };
-                let v = typed(value, None, false, styles.is_date(s), date1904)?;
+                let v = match typed(value, None, false, styles.is_date(s), date1904)? {
+                    Typed::Formula(f) => Typed::Formula(adjust(f, number)?),
+                    v => v,
+                };
                 fill(&mut c, styles, has_styles, v, &self.pfx.clone());
                 row.cells.push(c);
             }
@@ -1815,11 +2198,12 @@ impl Sheet {
     }
 
     /// 平移行号以及工作表内与行绑定的范围。
-    fn move_rows(&mut self, m: Move, cancel: Option<&Cancel>) -> Result<(), String> {
+    fn move_rows(&mut self, m: Shift, cancel: Option<&Cancel>) -> Result<(), String> {
         self.expand_shared(None);
-        if let Move::Delete { row } = m {
-            self.rows.retain(|r| r.r != row);
+        if let Shift::Delete(gone) = m {
+            self.rows.retain(|r| gone.binary_search(&r.r).is_err());
         }
+        let name = self.name.clone();
         for r in &mut self.rows {
             check_cancel(cancel)?;
             if let Some(n) = m.one(r.r)
@@ -1836,7 +2220,7 @@ impl Sheet {
                         .filter(|f| f.kind == FKind::Array || f.kind == FKind::Table)
                     && let Some(reference) = &f.reference
                 {
-                    check_range_bounds(reference, m)?;
+                    check_range_bounds(reference, m, &name)?;
                     if let Some(moved) = moved_sqref(reference, m) {
                         f.reference = Some(moved);
                         c.raw = None;
@@ -1844,11 +2228,10 @@ impl Sheet {
                 }
             }
         }
-        if self
-            .merged
-            .iter()
-            .any(|(_, first, _, last)| m.span(*first, *last).is_some_and(|(_, row)| row > MAX_ROW))
-        {
+        if self.merged.iter().any(|(_, first, _, last)| {
+            m.span(*first, *last)
+                .is_some_and(|(x, y)| x > MAX_ROW || y > MAX_ROW)
+        }) {
             return Err("新增行会把合并范围移出 Excel 的行数上限".into());
         }
         self.merged = self
@@ -1864,14 +2247,16 @@ impl Sheet {
     fn formulas_moved(
         &mut self,
         sheet: &str,
-        m: Move,
+        m: Shift,
         cancel: Option<&Cancel>,
     ) -> Result<(), String> {
         let needs_expanding = self.name == sheet
             || self.rows.iter().any(|r| {
                 r.cells.iter().any(|c| {
-                    c.f.as_ref()
-                        .is_some_and(|f| f.kind == FKind::Shared && f.text.contains(sheet))
+                    c.f.as_ref().is_some_and(|f| {
+                        f.kind == FKind::Shared
+                            && (f.text.contains(sheet) || refers_to(&f.text, sheet))
+                    })
                 })
             });
         if needs_expanding {
@@ -1879,8 +2264,8 @@ impl Sheet {
         }
         let here = self.name.clone();
         let insert = match m {
-            Move::Insert { after, count } if here == sheet => Some((after, count)),
-            _ => None,
+            Shift::Insert { after, count } => Some((after, count)),
+            Shift::Delete(_) => None,
         };
         for r in &mut self.rows {
             check_cancel(cancel)?;
@@ -1889,11 +2274,11 @@ impl Sheet {
                 if f.text.is_empty() {
                     continue;
                 }
-                let mut new = moved_formula(&f.text, &here, sheet, m)?;
+                let mut new = shift_formula(&f.text, &here, sheet, m)?;
                 if let Some((after, count)) =
-                    insert.filter(|(after, _)| grows(&f.text, &here, r.r, *after))
+                    insert.filter(|(after, _)| grows_into(&f.text, &here, sheet, r.r, *after))
                 {
-                    new = grown_formula(&new, &here, r.r, after, count);
+                    new = grown_into(&new, &here, sheet, r.r, after, count);
                 }
                 if new != f.text {
                     f.text = new;
@@ -1901,6 +2286,13 @@ impl Sheet {
                     self.changed = true;
                 }
             }
+        }
+        // 别的表上的条件格式、数据验证公式点到这张表的，也跟着移。
+        if self.name != sheet
+            && let Some(tail) = moved_rule_formulas(&self.tail, &here, sheet, m)?
+        {
+            self.tail = tail;
+            self.changed = true;
         }
         Ok(())
     }
@@ -2030,7 +2422,7 @@ const POINTING: &[(&str, &str)] = &[
 ];
 
 /// 移动后是否会留下无范围的元素。
-fn vanishes(tail: &str, m: Move) -> bool {
+fn vanishes(tail: &str, m: Shift) -> bool {
     let mut r = tail_reader(tail);
     loop {
         match r.read_event() {
@@ -2047,8 +2439,8 @@ fn vanishes(tail: &str, m: Move) -> bool {
     }
 }
 
-/// 平移尾部元素的引用属性及规则公式。
-fn moved_tail(tail: &str, sheet: &str, m: Move) -> Result<String, String> {
+/// 平移尾部元素的引用属性及规则公式。一批删行删光了某条规则的范围时拒绝。
+fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, String> {
     let mut patches: Vec<(usize, usize, String)> = vec![];
     let mut r = tail_reader(tail);
     loop {
@@ -2059,13 +2451,14 @@ fn moved_tail(tail: &str, sheet: &str, m: Move) -> Result<String, String> {
                 if let Some((_, key)) = POINTING.iter().find(|(n, _)| *n == name.as_str())
                     && let Some(old) = attr(&e, key)
                 {
-                    check_range_bounds(&old, m)?;
-                    if let Some(new) = moved_sqref(&old, m) {
-                        let end = r.buffer_position() as usize;
-                        let raw = &tail[at..end];
-                        if let Some((a, b)) = attribute_value(raw, key) {
-                            patches.push((at + a, at + b, esc_attr(&new)));
-                        }
+                    check_range_bounds(&old, m, sheet)?;
+                    let new = moved_sqref(&old, m).ok_or_else(|| {
+                        format!("表「{sheet}」要删的行盖住了整段条件格式、数据验证或超链接，不能删")
+                    })?;
+                    let end = r.buffer_position() as usize;
+                    let raw = &tail[at..end];
+                    if let Some((a, b)) = attribute_value(raw, key) {
+                        patches.push((at + a, at + b, esc_attr(&new)));
                     }
                 }
                 if matches!(name.as_str(), "formula" | "formula1" | "formula2") {
@@ -2074,14 +2467,15 @@ fn moved_tail(tail: &str, sheet: &str, m: Move) -> Result<String, String> {
                         continue;
                     }
                     let end = e.to_end().into_owned();
-                    let span = r.read_to_end(end.name()).map_err(|_| bad())?;
+                    let span = r.read_to_end(end.name()).map_err(|_| tail_bad(sheet))?;
                     let (a, b) = (span.start as usize, span.end as usize);
-                    let new = moved_formula(&unesc(&tail[a..b]), sheet, sheet, m)?;
+                    let new = shift_formula(&unesc(&tail[a..b]), sheet, sheet, m)
+                        .map_err(|e| format!("表「{sheet}」的条件格式或数据验证：{e}"))?;
                     patches.push((a, b, esc(&new)));
                 }
             }
             Ok(Event::Eof) => break,
-            Err(_) => return Err(bad()),
+            Err(_) => return Err(tail_bad(sheet)),
             _ => {}
         }
     }
@@ -2093,8 +2487,47 @@ fn moved_tail(tail: &str, sheet: &str, m: Move) -> Result<String, String> {
     Ok(out)
 }
 
+/// 别的表（`here`）上的条件格式、数据验证公式里点到 `sheet` 的引用跟着移；没变时交 `None`，原字节不动。
+fn moved_rule_formulas(
+    tail: &str,
+    here: &str,
+    sheet: &str,
+    m: Shift,
+) -> Result<Option<String>, String> {
+    let mut patches: Vec<(usize, usize, String)> = vec![];
+    let mut r = tail_reader(tail);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e))
+                if matches!(e.local_name().as_ref(), "formula" | "formula1" | "formula2") =>
+            {
+                let end = e.to_end().into_owned();
+                let span = r.read_to_end(end.name()).map_err(|_| tail_bad(here))?;
+                let (a, b) = (span.start as usize, span.end as usize);
+                let old = unesc(&tail[a..b]);
+                let new = shift_formula(&old, here, sheet, m)
+                    .map_err(|e| format!("表「{here}」的条件格式或数据验证：{e}"))?;
+                if new != old {
+                    patches.push((a, b, esc(&new)));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return Err(tail_bad(here)),
+            _ => {}
+        }
+    }
+    if patches.is_empty() {
+        return Ok(None);
+    }
+    let mut out = tail.to_string();
+    for (a, b, t) in patches.into_iter().rev() {
+        out.replace_range(a..b, &t);
+    }
+    Ok(Some(out))
+}
+
 /// 平移定义名称对工作表的引用。
-fn moved_names(workbook: &str, sheet: &str, m: Move) -> Result<String, String> {
+fn moved_names(workbook: &str, sheet: &str, m: Shift) -> Result<String, String> {
     let mut patches = vec![];
     let mut r = Reader::from_str(workbook);
     loop {
@@ -2103,7 +2536,8 @@ fn moved_names(workbook: &str, sheet: &str, m: Move) -> Result<String, String> {
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
                 let (a, b) = (span.start as usize, span.end as usize);
-                let new = moved_formula(&unesc(&workbook[a..b]), "", sheet, m)?;
+                let new = shift_formula(&unesc(&workbook[a..b]), "", sheet, m)
+                    .map_err(|e| format!("工作簿里定义的名称：{e}，加行删行算不对"))?;
                 patches.push((a, b, esc(&new)));
             }
             Ok(Event::Eof) => break,
@@ -2182,6 +2616,19 @@ fn with_recalc(workbook: &str) -> String {
                     .rsplit_once(':')
                     .map_or(String::new(), |(p, _)| format!("{p}:"));
             }
+            Ok(Event::Empty(e))
+                if matches!(
+                    e.local_name().as_ref(),
+                    "externalReferences" | "definedNames" | "functionGroups"
+                ) =>
+            {
+                after = Some(r.buffer_position() as usize);
+                pfx = e
+                    .name()
+                    .as_ref()
+                    .rsplit_once(':')
+                    .map_or(String::new(), |(p, _)| format!("{p}:"));
+            }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
@@ -2232,18 +2679,107 @@ fn without_calc_chain(xml: &str) -> Result<Option<String>, String> {
 
 /// 按选定操作输出工作簿。
 #[cfg(test)]
-fn apply(data: &[u8], ops: &[Op]) -> Result<Vec<u8>, String> {
-    apply_edits(data, Workbook::open(data, None)?, ops, None, false).map(Option::unwrap)
+fn apply(data: &[u8], ops: &[Op]) -> Result<Vec<u8>, Fail> {
+    apply_edits(
+        data,
+        Workbook::open(data, None)?,
+        ops,
+        Limits::default().max_part,
+        None,
+    )
+}
+
+/// 一张表上的一步移动：插行（带新行的值），或一次删掉几行。
+enum Step<'a> {
+    Add {
+        sheet: &'a str,
+        after: u32,
+        rows: &'a [Vec<String>],
+    },
+    Delete {
+        sheet: &'a str,
+        rows: Vec<u32>,
+    },
+}
+
+/// 增删行的做法和处理顺序无关：先做完所有插入（从下往上），再每张表一次删掉要删的行。
+/// 删的行号按插入换算（原行号加上它上面插进来的行数），所以插在被删范围里的新行留在范围里。
+fn steps(ops: &[Op]) -> Vec<Step<'_>> {
+    let mut adds: Vec<(&str, u32, &[Vec<String>])> = ops
+        .iter()
+        .filter_map(|o| match o {
+            Op::AddRows { sheet, after, rows } => Some((sheet.as_str(), *after, rows.as_slice())),
+            _ => None,
+        })
+        .collect();
+    adds.sort_by_key(|(_, after, _)| std::cmp::Reverse(*after));
+    let mut deletes: Vec<(&str, Vec<u32>)> = vec![];
+    for op in ops {
+        if let Op::DeleteRow { sheet, row } = op {
+            let above: usize = adds
+                .iter()
+                .filter(|(s, after, _)| s == sheet && after < row)
+                .map(|(_, _, rows)| rows.len())
+                .sum();
+            let row = row + above as u32;
+            match deletes.iter_mut().find(|(s, _)| s == sheet) {
+                Some((_, rows)) => rows.push(row),
+                None => deletes.push((sheet, vec![row])),
+            }
+        }
+    }
+    let mut out: Vec<Step> = adds
+        .into_iter()
+        .map(|(sheet, after, rows)| Step::Add { sheet, after, rows })
+        .collect();
+    for (sheet, mut rows) in deletes {
+        rows.sort_unstable();
+        rows.dedup();
+        out.push(Step::Delete { sheet, rows });
+    }
+    out
+}
+
+/// 新行里的公式按「原表只做完这一组插入」的行号写：新行占 `after+1 … after+count`，原来在
+/// `after` 下面的行下移 `count`，所以新行能引用自己。已经做过的插入（`done`：表、after、行数，
+/// 都在它下面）换到这套行号里照常挪（合计照常扩）；之后的插入和最后的删除像对别的公式一样作用在它上面。
+fn new_row_formula(
+    formula: String,
+    here: &str,
+    row: u32,
+    after: u32,
+    count: u32,
+    done: &[(String, u32, u32)],
+) -> Result<String, String> {
+    let mut f = formula;
+    for (sheet, a, c) in done {
+        let a = if sheet.eq_ignore_ascii_case(here) && *a > after {
+            a + count
+        } else {
+            *a
+        };
+        let m = Shift::Insert {
+            after: a,
+            count: *c,
+        };
+        let moved = shift_formula(&f, here, sheet, m)?;
+        f = if grows_into(&f, here, sheet, row, a) {
+            grown_into(&moved, here, sheet, row, a, *c)
+        } else {
+            moved
+        };
+    }
+    Ok(f)
 }
 
 fn apply_edits(
     data: &[u8],
     mut book: Workbook,
     ops: &[Op],
+    max_part: u64,
     cancel: Option<&Cancel>,
-    check_only: bool,
-) -> Result<Option<Vec<u8>>, String> {
-    let mut workbook = part(data, WORKBOOK)?.ok_or_else(bad)?;
+) -> Result<Vec<u8>, Fail> {
+    let mut workbook = read_part(data, WORKBOOK, max_part)?.ok_or_else(bad)?;
     let (date1904, has_styles) = (book.date1904, book.has_styles);
     let strings = std::mem::take(&mut book.strings);
     // 先按原行号修改格子。
@@ -2257,28 +2793,20 @@ fn apply_edits(
         }
     }
     // 再从下向上增删行，避免上方位置改变。
-    let mut moves: Vec<&Op> = ops
-        .iter()
-        .filter(|o| !matches!(o, Op::Cell { .. }))
-        .collect();
-    let place = |o: &Op| match o {
-        Op::AddRows { after, .. } => (*after, 1),
-        Op::DeleteRow { row, .. } => (*row, 0),
-        Op::Cell { .. } => (0, 0),
-    };
-    moves.sort_by_key(|o| std::cmp::Reverse(place(o)));
-    for op in moves {
+    let mut done: Vec<(String, u32, u32)> = vec![];
+    for step in steps(ops) {
         check_cancel(cancel)?;
-        let (sheet, m) = match op {
-            Op::AddRows { sheet, after, rows } => (
-                sheet,
-                Move::Insert {
+        let (sheet, m) = match &step {
+            Step::Add {
+                sheet, after, rows, ..
+            } => (
+                *sheet,
+                Shift::Insert {
                     after: *after,
                     count: rows.len() as u32,
                 },
             ),
-            Op::DeleteRow { sheet, row } => (sheet, Move::Delete { row: *row }),
-            Op::Cell { .. } => continue,
+            Step::Delete { sheet, rows } => (*sheet, Shift::Delete(rows)),
         };
         let i = book.sheet_index(sheet)?;
         let name = book.sheets[i].name.clone();
@@ -2286,22 +2814,27 @@ fn apply_edits(
             return Err(format!(
                 "表「{name}」有{}，加行删行会错位",
                 book.sheets[i].fixed.join("、")
-            ));
+            )
+            .into());
         }
         for other in book.sheets.iter_mut() {
             other.formulas_moved(&name, m, cancel)?;
         }
-        match op {
-            Op::AddRows { after, rows, .. } => {
+        match &step {
+            Step::Add { after, rows, .. } => {
+                let (after, count) = (*after, rows.len() as u32);
+                let adjust =
+                    |f: String, row: u32| new_row_formula(f, &name, row, after, count, &done);
                 let styles = &mut book.styles;
-                book.sheets[i].insert_rows(styles, has_styles, date1904, *after, rows, cancel)?;
+                book.sheets[i]
+                    .insert_rows(styles, has_styles, date1904, after, rows, &adjust, cancel)?;
             }
-            _ => book.sheets[i].move_rows(m, cancel)?,
+            Step::Delete { .. } => book.sheets[i].move_rows(m, cancel)?,
         }
         workbook = moved_names(&workbook, &name, m)?;
-    }
-    if check_only {
-        return Ok(None);
+        if let Step::Add { after, rows, .. } = step {
+            done.push((name, after, rows.len() as u32));
+        }
     }
     workbook = with_recalc(&workbook);
     let changed: HashMap<String, String> = book
@@ -2311,7 +2844,7 @@ fn apply_edits(
         .map(|s| (s.part.clone(), s.xml()))
         .collect();
     let styles_xml = if book.styles.xfs.len() > book.styles.read {
-        part(data, STYLES)?.map(|x| with_new_xfs(&x, &book.styles))
+        read_part(data, STYLES, max_part)?.map(|x| with_new_xfs(&x, &book.styles))
     } else {
         None
     };
@@ -2329,25 +2862,27 @@ fn apply_edits(
         let new: Option<String> = match name.as_str() {
             CALC_CHAIN => continue,
             WORKBOOK => Some(workbook.clone()),
-            WORKBOOK_RELS | CONTENT_TYPES => match part(data, &name)? {
+            WORKBOOK_RELS | CONTENT_TYPES => match read_part(data, &name, max_part)? {
                 Some(xml) => without_calc_chain(&xml)?,
                 None => None,
             },
             STYLES => styles_xml.clone(),
             n => changed.get(n).cloned(),
         };
-        match new {
-            Some(text) => {
-                w.start_file(name, opts).map_err(|e| e.to_string())?;
-                w.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            }
+        let written = match new {
+            Some(text) => w
+                .start_file(name, opts)
+                .and_then(|()| Ok(w.write_all(text.as_bytes())?)),
             None => {
                 let f = zip.by_index_raw(i).map_err(|_| bad())?;
-                w.raw_copy_file(f).map_err(|e| e.to_string())?;
+                w.raw_copy_file(f)
             }
-        }
+        };
+        written.map_err(|_| "写新文件时出错，没有生成文件".to_string())?;
     }
-    Ok(Some(w.finish().map_err(|e| e.to_string())?.into_inner()))
+    Ok(w.finish()
+        .map_err(|_| "写新文件时出错，没有生成文件".to_string())?
+        .into_inner())
 }
 
 fn with_new_xfs(xml: &str, styles: &Styles) -> String {
@@ -2372,7 +2907,7 @@ fn with_new_xfs(xml: &str, styles: &Styles) -> String {
 }
 
 /// 去掉 Excel 禁用的表名字符并处理重名。
-pub(super) fn clean_sheets(sheets: Vec<NewSheet>) -> Vec<NewSheet> {
+fn clean_sheets(sheets: Vec<NewSheet>) -> Vec<NewSheet> {
     let mut seen = std::collections::HashSet::new();
     sheets
         .into_iter()
@@ -2417,6 +2952,9 @@ pub(super) fn clean_sheets(sheets: Vec<NewSheet>) -> Vec<NewSheet> {
 const NEW_STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="12"/><name val="PingFang SC"/></font><font><b/><sz val="12"/><name val="PingFang SC"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
 
+/// 加粗的日期、百分比（样式 4、5），接在 `</cellXfs>` 前面。
+const HEADER_XFS: &str = r#"<xf numFmtId="14" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/><xf numFmtId="10" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs>"#;
+
 fn text_width(s: &str) -> f64 {
     s.chars()
         .map(|c| if c.is_ascii() { 1.0 } else { 2.0 })
@@ -2426,7 +2964,11 @@ fn text_width(s: &str) -> f64 {
 }
 
 /// 按格子类型生成工作簿，第一行加粗。
-fn new_xlsx(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<Vec<u8>, String> {
+fn new_xlsx(
+    sheets: &[NewSheet],
+    limits: &Limits,
+    cancel: Option<&Cancel>,
+) -> Result<Vec<u8>, Fail> {
     if sheets.is_empty() || sheets.iter().all(|s| s.rows.is_empty()) {
         return Err("没有内容".into());
     }
@@ -2474,7 +3016,27 @@ fn new_xlsx(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<Vec<u8>, Str
             sheets.len() + 1
         ),
     )?;
-    put(STYLES, NEW_STYLES)?;
+    // 表头里有日期、百分比时多加两种样式：加粗 + 日期、加粗 + 百分比。
+    let header_formats = sheets
+        .iter()
+        .filter_map(|s| s.rows.first())
+        .flatten()
+        .any(|v| {
+            matches!(
+                typed(v, None, false, false, false),
+                Ok(Typed::Date(_) | Typed::Percent(_))
+            )
+        });
+    if header_formats {
+        put(
+            STYLES,
+            &NEW_STYLES
+                .replace(r#"<cellXfs count="4">"#, r#"<cellXfs count="6">"#)
+                .replace("</cellXfs>", HEADER_XFS),
+        )?;
+    } else {
+        put(STYLES, NEW_STYLES)?;
+    }
     for (i, s) in sheets.iter().enumerate() {
         let mut body = String::new();
         let mut widths: Vec<f64> = vec![];
@@ -2499,6 +3061,8 @@ fn new_xlsx(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<Vec<u8>, Str
                     continue;
                 }
                 let s = match (&v, ri) {
+                    (Typed::Date(_), 0) => Some(4),
+                    (Typed::Percent(_), 0) => Some(5),
                     (_, 0) => Some(1),
                     (Typed::Date(_), _) => Some(2),
                     (Typed::Percent(_), _) => Some(3),
@@ -2520,6 +3084,9 @@ fn new_xlsx(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<Vec<u8>, Str
                 body.push_str(&cell_xml("", n, &c));
             }
             body.push_str("</row>");
+            if body.len() as u64 > limits.max_part {
+                return Err(too_large(limits.max_part).into());
+            }
         }
         let cols = if widths.is_empty() {
             String::new()
@@ -2544,7 +3111,11 @@ fn new_xlsx(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<Vec<u8>, Str
             ),
         )?;
     }
-    Ok(w.finish().map_err(|e| e.to_string())?.into_inner())
+    let made = w.finish().map_err(|e| e.to_string())?.into_inner();
+    if made.len() as u64 > limits.max_file {
+        return Err(too_large(limits.max_file).into());
+    }
+    Ok(made)
 }
 
 /// 用 Markdown 预览每张表的前几行。
@@ -2584,9 +3155,23 @@ fn preview(sheets: &[NewSheet]) -> String {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
     use calamine::{Data, Reader as _};
+
+    fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> crate::Result<EditResult> {
+        super::create(sheets, &Limits::default(), cancel)
+    }
+
+    fn edit(data: &[u8], request: &Edit, cancel: Option<&Cancel>) -> crate::Result<EditResult> {
+        let mut open = Open::new("预算.xlsx");
+        open.cancel = cancel;
+        crate::edit::edit(data, &open, request)
+    }
+
+    fn new_xlsx(sheets: &[NewSheet], cancel: Option<&Cancel>) -> Result<Vec<u8>, Fail> {
+        super::new_xlsx(sheets, &Limits::default(), cancel)
+    }
 
     fn zipped(parts: &[(&str, &str)]) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -2781,11 +3366,11 @@ pub mod tests {
         .unwrap();
         assert!(result.bytes.is_none() && result.rejected[0].contains("移出 Excel 的行数上限"));
         assert!(
-            moved_formula(
+            shift_formula(
                 "SUM(A1048576)",
                 "边界",
                 "边界",
-                Move::Insert { after: 0, count: 1 }
+                Shift::Insert { after: 0, count: 1 }
             )
             .unwrap_err()
             .contains("行数上限")
@@ -3030,7 +3615,12 @@ pub mod tests {
         );
         assert!(b.plan_cell("预算 表", "B6", "=SUM(B3:B5)+引用!B6").is_ok());
         assert!(b.plan_delete("预算 表", 1).unwrap_err().contains("合并"));
-        assert!(b.plan_delete("预算 表", 99).unwrap_err().contains("空的"));
+        assert!(b.plan_delete("预算 表", 99).is_ok()); // 空行也能删
+        assert!(
+            b.plan_delete("预算 表", 0)
+                .unwrap_err()
+                .contains("没有第 0 行")
+        );
     }
 
     #[test]
@@ -3051,7 +3641,7 @@ pub mod tests {
         .unwrap();
         let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap().unwrap();
         assert!(
-            xml.contains("<f>_xlfn.xlookup(A3,A3:A5,B3:B5)</f>")
+            xml.contains("<f>_xlfn.XLOOKUP(A3,A3:A5,B3:B5)</f>")
                 && xml.contains(r#"IF(A3="XLOOKUP(",1,2)"#),
             "{xml}"
         );
@@ -3059,7 +3649,7 @@ pub mod tests {
             .unwrap()
             .read_rows("预算 表", 3, 3)
             .unwrap();
-        assert!(text.contains("F==xlookup(A3,A3:A5,B3:B5)"), "{text}");
+        assert!(text.contains("F==XLOOKUP(A3,A3:A5,B3:B5)"), "{text}");
     }
 
     #[test]
@@ -3117,7 +3707,10 @@ pub mod tests {
             "{xml}"
         );
         // added right after the last item: the 合计 below takes it in (Excel would not); another sheet's range stays
-        assert_eq!(b.ranges_ending_at("预算 表", 5), ["B6（=SUM(B3:B5)）"]);
+        assert_eq!(
+            b.ranges_ending_at("预算 表", 5),
+            ["表「预算 表」B6（=SUM(B3:B5)）"]
+        );
         assert!(b.ranges_ending_at("预算 表", 4).is_empty());
         let out = apply(
             &data,
@@ -3135,15 +3728,15 @@ pub mod tests {
 
     #[test]
     fn a_range_grows_only_from_outside_its_rows() {
-        assert_eq!(grown_formula("SUM(B3:B5)", "S", 9, 5, 2), "SUM(B3:B7)"); // a total below
-        assert_eq!(grown_formula("SUM(B5:B3)", "S", 1, 5, 1), "SUM(B6:B3)"); // above, written backwards
-        assert!(!grows("SUM(B3:B5)", "S", 5, 5)); // a running total inside the rows
+        assert_eq!(grown_into("SUM(B3:B5)", "S", "S", 9, 5, 2), "SUM(B3:B7)"); // a total below
+        assert_eq!(grown_into("SUM(B5:B3)", "S", "S", 1, 5, 1), "SUM(B6:B3)"); // above, written backwards
+        assert!(!grows_into("SUM(B3:B5)", "S", "S", 5, 5)); // a running total inside the rows
         assert!(
-            !grows("SUM(B3:D3)", "S", 9, 3)
-                && !grows("B5*2", "S", 9, 5)
-                && !grows("其他!B3:B5", "S", 9, 5)
+            !grows_into("SUM(B3:D3)", "S", "S", 9, 3)
+                && !grows_into("B5*2", "S", "S", 9, 5)
+                && !grows_into("其他!B3:B5", "S", "S", 9, 5)
         );
-        assert!(grows("'S'!B3:B5", "S", 9, 5));
+        assert!(grows_into("'S'!B3:B5", "S", "S", 9, 5));
     }
 
     #[test]
@@ -3237,9 +3830,9 @@ pub mod tests {
 
     #[test]
     fn references_move_the_way_excel_moves_them() {
-        let ins = Move::Insert { after: 5, count: 2 };
-        let del = Move::Delete { row: 5 };
-        let f = |s: &str, m| moved_formula(s, "S", "S", m).unwrap();
+        let ins = Shift::Insert { after: 5, count: 2 };
+        let del = Shift::Delete(&[5]);
+        let f = |s: &str, m| shift_formula(s, "S", "S", m).unwrap();
         assert_eq!(f("A5+A6+$B$7", ins), "A5+A8+$B$9");
         assert_eq!(f("SUM(A1:A10)", ins), "SUM(A1:A12)");
         assert_eq!(f("A5+A6", del), "#REF!+A5");
@@ -3252,23 +3845,26 @@ pub mod tests {
             r#"IF(A8="A9",LOG10(A8),TAXES2024)"#
         );
         assert_eq!(
-            moved_formula("别的!A9+A9", "S", "S", del).unwrap(),
+            shift_formula("别的!A9+A9", "S", "S", del).unwrap(),
             "别的!A9+A8"
         );
         assert_eq!(
-            moved_formula("'S'!A9+A9", "别的", "S", del).unwrap(),
+            shift_formula("'S'!A9+A9", "别的", "S", del).unwrap(),
             "'S'!A8+A9"
         );
         assert_eq!(
-            moved_formula("[1]S!A9+A9", "S", "S", del).unwrap(),
+            shift_formula("[1]S!A9+A9", "S", "S", del).unwrap(),
             "[1]S!A9+A8"
         );
         assert_eq!(
             translate("$A$1+A1+B$2+$C3+SUM(A1:A2)", 1, 2),
             "$A$1+B3+C$2+$C5+SUM(B3:B4)"
         );
-        assert_eq!(moved_sqref("A1:B3 D9", del).unwrap(), "A1:B3 D8");
-        assert_eq!(moved_sqref("A5", del), None);
+        assert_eq!(
+            moved_sqref("A1:B3 D9", Shift::Delete(&[5])).unwrap(),
+            "A1:B3 D8"
+        );
+        assert_eq!(moved_sqref("A5", Shift::Delete(&[5])), None);
     }
 
     #[test]
@@ -3342,5 +3938,580 @@ pub mod tests {
         );
         assert!(preview(&sheets).contains("| 房租 | 3000 | 2026-10-01 | 12.5% | =B2*2 |"));
         assert!(new_xlsx(&[], None).is_err());
+    }
+
+    // ---------- 审核后补的 ----------
+
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+    /// 带内容类型、样式的小工作簿：`sheets` 是 (表名, worksheet 里面的 XML)。
+    fn book_of(sheets: &[(&str, &str)], extra: &[(&str, &str)], workbook_tail: &str) -> Vec<u8> {
+        let list: String = sheets
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| {
+                format!(
+                    r#"<sheet name="{}" sheetId="{}" r:id="rId{}"/>"#,
+                    esc_attr(n),
+                    i + 1,
+                    i + 1
+                )
+            })
+            .collect();
+        let rels: String = (1..=sheets.len()).map(|i| format!(r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>"#)).collect();
+        let types: String = (1..=sheets.len()).map(|i| format!(r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#)).collect();
+        let mut parts: Vec<(String, String)> = vec![
+            (CONTENT_TYPES.into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{types}</Types>"#)),
+            ("_rels/.rels".into(), r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.into()),
+            (WORKBOOK.into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="{MAIN}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{list}</sheets>{workbook_tail}</workbook>"#)),
+            (WORKBOOK_RELS.into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}<Relationship Id="rId100" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#)),
+            (STYLES.into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>"#)),
+        ];
+        for (i, (_, body)) in sheets.iter().enumerate() {
+            parts.push((
+                format!("xl/worksheets/sheet{}.xml", i + 1),
+                format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{MAIN}">{body}</worksheet>"#),
+            ));
+        }
+        for (n, t) in extra {
+            parts.push((n.to_string(), t.to_string()));
+        }
+        let refs: Vec<(&str, &str)> = parts
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        zipped(&refs)
+    }
+
+    /// 第 1..=n 行，A 列是行号。
+    fn numbered(n: u32) -> String {
+        let rows: String = (1..=n)
+            .map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#))
+            .collect();
+        format!("<sheetData>{rows}</sheetData>")
+    }
+
+    fn one_change(cell: &str, value: &str) -> Edit {
+        Edit {
+            changes: vec![crate::edit::Change {
+                sheet: String::new(),
+                cell: cell.into(),
+                value: value.into(),
+            }],
+            ..Edit::default()
+        }
+    }
+
+    /// 把 ZIP 头里这个部件解压后的大小改成假的 `size`（本地头和中央目录都改）。
+    fn lie_about_size(mut data: Vec<u8>, name: &str, size: u32) -> Vec<u8> {
+        let le = |d: &[u8], at: usize| u16::from_le_bytes([d[at], d[at + 1]]) as usize;
+        let mut i = 0;
+        while i + 4 <= data.len() {
+            let (name_len_at, name_at, size_at) = match &data[i..i + 4] {
+                b"PK\x03\x04" => (26, 30, 22),
+                b"PK\x01\x02" => (28, 46, 24),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let n = le(&data, i + name_len_at);
+            if data.get(i + name_at..i + name_at + n) == Some(name.as_bytes()) {
+                data[i + size_at..i + size_at + 4].copy_from_slice(&size.to_le_bytes());
+            }
+            i += 4;
+        }
+        data
+    }
+
+    #[test]
+    fn a_part_is_limited_by_what_it_unpacks_to() {
+        let data = book_of(&[("S", &numbered(300))], &[], "");
+        let data = lie_about_size(data, "xl/worksheets/sheet1.xml", 1500);
+        let mut open = crate::Open::new("x.xlsx");
+        open.limits.max_part = 2000;
+        // ZIP 头说得比真的小：zip 包自己就按声明的大小停下，算坏了，不会一直解压下去
+        let result = crate::edit::edit(&data, &open, &one_change("A1", "9"));
+        assert!(matches!(result, Err(Error::Damaged { .. })), "{result:?}");
+        // 调用方的上限比部件小：报太大，不说坏了
+        let honest = book_of(&[("S", &numbered(300))], &[], "");
+        let result = Workbook::read(&honest, 2000, None);
+        assert!(
+            matches!(result, Err(Error::TooLarge { .. })),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn other_sheets_rules_follow_a_move() {
+        let rules = r#"<dataValidations count="1"><dataValidation type="list" sqref="D2:D10"><formula1>Lists!$A$1:$A$3</formula1></dataValidation></dataValidations>"#;
+        let data = book_of(
+            &[
+                ("Data", &format!("{}{rules}", numbered(2))),
+                ("Lists", &numbered(3)),
+            ],
+            &[],
+            "",
+        );
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(
+            &data,
+            &[b.plan_add("Lists", 1, &[vec!["新".into()]]).unwrap().op],
+        )
+        .unwrap();
+        let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap().unwrap();
+        assert!(
+            xml.contains("<formula1>Lists!$A$1:$A$4</formula1>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn charts_pivots_and_extended_rules_elsewhere_keep_rows() {
+        let chart = r#"<c:chartSpace xmlns:c="c"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>Lists!$A$1:$A$3</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        let pivot = r#"<pivotCacheDefinition xmlns="m"><cacheSource type="worksheet"><worksheetSource ref="A1:A3" sheet="Lists"/></cacheSource></pivotCacheDefinition>"#;
+        let ext = r#"<extLst><ext uri="x"><x14:dataValidations xmlns:x14="x14" xmlns:xm="xm"><x14:dataValidation><x14:formula1><xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>D2</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#;
+        let add = |data: &[u8], sheet: &str| {
+            Workbook::open(data, None)
+                .unwrap()
+                .plan_add(sheet, 1, &[vec!["新".into()]])
+                .map(|_| ())
+        };
+        let data = book_of(
+            &[("Data", &numbered(2)), ("Lists", &numbered(3))],
+            &[("xl/charts/chart1.xml", chart)],
+            "",
+        );
+        assert!(add(&data, "Lists").unwrap_err().contains("图表"));
+        assert!(add(&data, "Data").is_ok());
+        let data = book_of(
+            &[("Data", &numbered(2)), ("Lists", &numbered(3))],
+            &[("xl/pivotCache/pivotCacheDefinition1.xml", pivot)],
+            "",
+        );
+        assert!(add(&data, "Lists").unwrap_err().contains("透视表"));
+        let data = book_of(
+            &[
+                ("Data", &format!("{}{ext}", numbered(2))),
+                ("Lists", &numbered(3)),
+            ],
+            &[],
+            "",
+        );
+        assert!(add(&data, "Lists").unwrap_err().contains("表「Data」"));
+    }
+
+    #[test]
+    fn lowercase_references_are_written_in_capitals() {
+        let data = book_of(&[("S", &numbered(5))], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(
+            &data,
+            &[
+                b.plan_cell("S", "B1", "=sum(a2:a4)").unwrap().op,
+                b.plan_add("S", 1, &[vec!["9".into()]]).unwrap().op,
+            ],
+        )
+        .unwrap();
+        assert_eq!(formula_of_cell(&out, "S", "B1"), "SUM(A3:A5)");
+        assert!(
+            b.plan_cell("S", "A1", "=a1+1")
+                .unwrap_err()
+                .contains("循环引用")
+        );
+        assert_eq!(
+            formula_for_file(
+                r#"if(a1="abc",'my sheet'!a1,Tbl[[#this row],[col]],_xlfn.ifna(b2,0))"#
+            )
+            .unwrap(),
+            r#"IF(A1="abc",'my sheet'!A1,TBL[[#this row],[col]],_xlfn.IFNA(B2,0))"#
+        );
+    }
+
+    #[test]
+    fn new_rows_take_height_and_looks_but_stay_visible() {
+        let sheet = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2" ht="30" customHeight="1" hidden="1" outlineLevel="1" collapsed="1"><c r="A2"><v>2</v></c></row></sheetData>"#;
+        let data = book_of(&[("S", sheet)], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(
+            &data,
+            &[b.plan_add("S", 2, &[vec!["3".into()]]).unwrap().op],
+        )
+        .unwrap();
+        let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap().unwrap();
+        assert!(
+            xml.contains(r#"<row r="3" ht="30" customHeight="1">"#),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn whole_column_ranges_stop_at_the_last_row() {
+        let ins = Shift::Insert { after: 5, count: 2 };
+        let del = Shift::Delete(&[5]);
+        let f = |s: &str, m| shift_formula(s, "S", "S", m);
+        assert_eq!(f("SUM(A2:A1048576)", ins).unwrap(), "SUM(A2:A1048576)");
+        assert_eq!(f("SUM(A9:A1048576)", ins).unwrap(), "SUM(A11:A1048576)");
+        assert_eq!(f("SUM(9:1048576)", ins).unwrap(), "SUM(11:1048576)");
+        assert_eq!(f("SUM(A2:A1048576)", del).unwrap(), "SUM(A2:A1048576)");
+        assert!(f("SUM(A2:A1048575)", ins).is_err());
+        let rules = r#"<dataValidations count="1"><dataValidation type="whole" sqref="B2:B1048576"><formula1>0</formula1></dataValidation></dataValidations>"#;
+        let data = book_of(&[("S", &format!("{}{rules}", numbered(5)))], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(
+            &data,
+            &[b.plan_add("S", 1, &[vec!["9".into()]]).unwrap().op],
+        )
+        .unwrap();
+        let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap().unwrap();
+        assert!(xml.contains(r#"sqref="B3:B1048576""#), "{xml}");
+    }
+
+    #[test]
+    fn dates_excel_cannot_show_stay_text() {
+        let t = |v: &str, d1904| typed(v, None, false, false, d1904).unwrap();
+        assert_eq!(t("1900-01-01", false), Typed::Text("1900-01-01".into()));
+        assert_eq!(t("1899-12-31", false), Typed::Text("1899-12-31".into()));
+        assert_eq!(t("1900-03-01", false), Typed::Date(61.0));
+        assert_eq!(t("1904-01-02", true), Typed::Date(1.0));
+        assert_eq!(t("1903-12-31", true), Typed::Text("1903-12-31".into()));
+    }
+
+    #[test]
+    fn text_that_looks_like_an_ooxml_escape_survives() {
+        let text = "_x0041_ 和 _x005f_";
+        let data = book_of(&[("S", &numbered(2))], &[], "");
+        let out = crate::edit::edit(&data, &crate::Open::new("x.xlsx"), &one_change("A1", text))
+            .unwrap()
+            .bytes
+            .unwrap();
+        assert_eq!(value(&sheet_of(&out, "S"), 1, 1), Data::String(text.into()));
+        let made = create(
+            &[NewSheet {
+                name: "S".into(),
+                rows: vec![vec!["h".into()], vec![text.into()]],
+            }],
+            None,
+        )
+        .unwrap()
+        .bytes
+        .unwrap();
+        assert_eq!(
+            value(&sheet_of(&made, "S"), 2, 1),
+            Data::String(text.into())
+        );
+    }
+
+    #[test]
+    fn functions_newer_than_the_file_format() {
+        assert_eq!(
+            formula_for_file("IFNA(A1,0)+STDEV.S(A1:A2)+CEILING.MATH(1)+DAYS(A1,A2)").unwrap(),
+            "_xlfn.IFNA(A1,0)+_xlfn.STDEV.S(A1:A2)+_xlfn.CEILING.MATH(1)+_xlfn.DAYS(A1,A2)"
+        );
+        assert!(formula_for_file("TEXTSPLIT(A1,\",\")").is_err());
+        assert!(formula_for_file("VSTACK(A1:A2,B1:B2)").is_err());
+        assert!(formula_for_file("LET(x,1,x+1)").is_err());
+    }
+
+    #[test]
+    fn a_new_header_keeps_dates_and_percents() {
+        let made = create(
+            &[NewSheet {
+                name: "S".into(),
+                rows: vec![
+                    vec!["2026-10-01".into(), "12.5%".into(), "名".into()],
+                    vec!["a".into(), "b".into(), "c".into()],
+                ],
+            }],
+            None,
+        )
+        .unwrap()
+        .bytes
+        .unwrap();
+        let (_, text, _) = Workbook::open(&made, None)
+            .unwrap()
+            .read_rows("S", 1, 1)
+            .unwrap();
+        assert!(
+            text.contains("A=2026-10-01") && text.contains("B=12.5%"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_empty_row_can_go() {
+        let sheet = r#"<sheetData><row r="1"><c r="A1"><f>A5</f></c></row><row r="2"><c r="A2"><v>2</v></c></row><row r="5"><c r="A5"><v>5</v></c></row></sheetData>"#;
+        let data = book_of(&[("S", sheet)], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(&data, &[b.plan_delete("S", 3).unwrap().op]).unwrap();
+        assert_eq!(value(&sheet_of(&out, "S"), 4, 1), Data::Float(5.0));
+        assert_eq!(formula_of_cell(&out, "S", "A1"), "A4");
+    }
+
+    #[test]
+    fn shared_formulas_elsewhere_expand_for_quoted_names() {
+        let used = r#"<sheetData><row r="1"><c r="B1"><f t="shared" ref="B1:B10" si="0">'Bob''s'!A1</f></c></row><row r="10"><c r="B10"><f t="shared" si="0"/></c></row></sheetData>"#;
+        let data = book_of(&[("Bob's", &numbered(12)), ("Use", used)], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(
+            &data,
+            &[b.plan_add("Bob's", 5, &[vec!["9".into()]]).unwrap().op],
+        )
+        .unwrap();
+        assert_eq!(formula_of_cell(&out, "Use", "B10"), "'Bob''s'!A11");
+        assert_eq!(formula_of_cell(&out, "Use", "B1"), "'Bob''s'!A1");
+    }
+
+    #[test]
+    fn full_recalc_goes_after_empty_function_groups() {
+        let data = book_of(&[("S", &numbered(2))], &[], "<functionGroups/>");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(&data, &[b.plan_cell("S", "A1", "9").unwrap().op]).unwrap();
+        let wb = part(&out, WORKBOOK).unwrap().unwrap();
+        assert!(
+            wb.contains(r#"<functionGroups/><calcPr fullCalcOnLoad="1"/>"#),
+            "{wb}"
+        );
+    }
+
+    #[test]
+    fn a_total_on_another_sheet_grows_too() {
+        let sum = r#"<sheetData><row r="1"><c r="A1"><f>SUM(Data!A2:A5)</f></c></row></sheetData>"#;
+        let data = book_of(&[("Data", &numbered(5)), ("Sum", sum)], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let out = apply(
+            &data,
+            &[b.plan_add("Data", 5, &[vec!["9".into()]]).unwrap().op],
+        )
+        .unwrap();
+        assert_eq!(formula_of_cell(&out, "Sum", "A1"), "SUM(Data!A2:A6)");
+        let warned = b.ranges_ending_at("Data", 5);
+        assert!(
+            warned.iter().any(|w| w.contains("表「Sum」A1")),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_preview_runs_every_check() {
+        let mut open = crate::Open::new("预算.xlsx");
+        open.limits.max_file = BASELINE_INPUT.len() as u64;
+        let request = Edit {
+            add_rows: vec![crate::edit::AddRows {
+                sheet: "预算 表".into(),
+                after: 5,
+                rows: vec![vec!["很长很长的一行字".repeat(20); 8]; 50],
+            }],
+            check_only: true,
+            ..Edit::default()
+        };
+        let result = crate::edit::edit(BASELINE_INPUT, &open, &request);
+        assert!(matches!(result, Err(Error::TooLarge { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn plain_messages() {
+        let spanning =
+            r#"<sheetData><row r="1"><c r="A1"><f>SUM(a:b!A1)</f></c></row></sheetData>"#;
+        let odd = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><conditionalFormatting sqref="A:A"><cfRule type="expression" priority="1"><formula>A1&gt;0</formula></cfRule></conditionalFormatting>"#;
+        let data = book_of(&[("跨", spanning), ("怪", odd)], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        let why = b.plan_add("跨", 1, &[vec!["x".into()]]).unwrap_err();
+        assert!(why.contains("A1：公式里有跨几张表的引用"), "{why}");
+        let request = Edit {
+            add_rows: vec![crate::edit::AddRows {
+                sheet: "怪".into(),
+                after: 1,
+                rows: vec![vec!["x".into()]],
+            }],
+            ..Edit::default()
+        };
+        let result = crate::edit::edit(&data, &crate::Open::new("x.xlsx"), &request).unwrap();
+        assert!(
+            !result.rejected.is_empty() && !result.rejected[0].contains("密码"),
+            "{:?}",
+            result.rejected
+        );
+    }
+
+    /// 新行里的公式按「只做完这一组插入」的行号；同一批别的增删照常挪它。
+    fn added_with(rows: u32, ops: impl Fn(&Workbook) -> Vec<Op>) -> Vec<u8> {
+        let data = book_of(&[("S", &numbered(rows))], &[], "");
+        let b = Workbook::open(&data, None).unwrap();
+        apply(&data, &ops(&b)).unwrap()
+    }
+
+    #[test]
+    fn a_new_row_formula_counts_rows_after_its_own_insert() {
+        // 第 1 行后加 `=A5`：只做完这次插入时的第 5 行 = 原第 4 行；第 3 行后又加了一行，它最后在第 6 行
+        let out = added_with(6, |b| {
+            vec![
+                b.plan_add("S", 3, &[vec!["x".into()]]).unwrap().op,
+                b.plan_add("S", 1, &[vec!["=A5".into()]]).unwrap().op,
+            ]
+        });
+        assert_eq!(formula_of_cell(&out, "S", "A2"), "A6");
+        assert_eq!(value(&sheet_of(&out, "S"), 6, 1), Data::Float(4.0));
+    }
+
+    #[test]
+    fn a_new_row_can_point_at_itself_among_other_moves() {
+        // 第 4 行后加一行：B 指它自己的 A（第 5 行），再加原第 8 行（这时是第 9 行）；
+        // 同一批：删第 2 行（在它上面）、第 6 行后加一行、删第 7 行（都在它下面）
+        let out = added_with(8, |b| {
+            vec![
+                b.plan_delete("S", 2).unwrap().op,
+                b.plan_add("S", 4, &[vec!["7".into(), "=A5*2+A9".into()]])
+                    .unwrap()
+                    .op,
+                b.plan_add("S", 6, &[vec!["x".into()]]).unwrap().op,
+                b.plan_delete("S", 7).unwrap().op,
+            ]
+        });
+        let r = sheet_of(&out, "S");
+        assert_eq!(value(&r, 4, 1), Data::Float(7.0));
+        assert_eq!(value(&r, 8, 1), Data::Float(8.0));
+        assert_eq!(formula_of_cell(&out, "S", "B4"), "A4*2+A8");
+    }
+
+    #[test]
+    fn new_rows_of_one_insert_point_at_each_other() {
+        let out = added_with(4, |b| {
+            vec![
+                b.plan_delete("S", 1).unwrap().op,
+                b.plan_add("S", 2, &[vec!["1".into()], vec!["=A3+1".into()]])
+                    .unwrap()
+                    .op,
+            ]
+        });
+        assert_eq!(value(&sheet_of(&out, "S"), 2, 1), Data::Float(1.0));
+        assert_eq!(formula_of_cell(&out, "S", "A3"), "A2+1");
+    }
+
+    #[test]
+    fn a_new_row_pointing_at_a_deleted_row_gets_ref() {
+        // 第 2 行后加 `=A5`（原第 4 行），同一批删了第 4 行
+        let out = added_with(6, |b| {
+            vec![
+                b.plan_add("S", 2, &[vec!["=A5+A6".into()]]).unwrap().op,
+                b.plan_delete("S", 4).unwrap().op,
+            ]
+        });
+        assert_eq!(formula_of_cell(&out, "S", "A3"), "#REF!+A5");
+    }
+
+    /// A 列 1–12、B1 一条合计；走公开入口（独立核对），交回 B1 写出的公式。
+    fn total_after(total: &str, adds: &[u32], deletes: &[u32]) -> String {
+        let rows: String = (1..=12)
+            .map(|r| {
+                let b = if r == 1 {
+                    format!("<c r=\"B1\"><f>{total}</f></c>")
+                } else {
+                    String::new()
+                };
+                format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c>{b}</row>"#)
+            })
+            .collect();
+        let data = book_of(&[("S", &format!("<sheetData>{rows}</sheetData>"))], &[], "");
+        let request = Edit {
+            add_rows: adds
+                .iter()
+                .map(|&after| crate::edit::AddRows {
+                    sheet: String::new(),
+                    after,
+                    rows: vec![vec!["100".into()]],
+                })
+                .collect(),
+            delete_rows: vec![crate::edit::DeleteRows {
+                sheet: String::new(),
+                rows: deletes.to_vec(),
+            }],
+            ..Edit::default()
+        };
+        let result = crate::edit::edit(&data, &crate::Open::new("x.xlsx"), &request).unwrap();
+        assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+        formula_of_cell(&result.bytes.unwrap(), "S", "B1")
+    }
+
+    #[test]
+    fn inserts_and_deletes_do_not_depend_on_order() {
+        // 插在被删的两行中间：新行留在范围里，原来两行删掉后剩它
+        assert_eq!(total_after("SUM(A2:A3)", &[2], &[2, 3]), "SUM(A2:A2)");
+        // 插在被删行正后面
+        assert_eq!(total_after("SUM(A2:A12)", &[3], &[3]), "SUM(A2:A12)");
+        // 插在被删的一段前一行之后、删的行挨着
+        assert_eq!(total_after("SUM(A2:A12)", &[4], &[4, 5]), "SUM(A2:A11)");
+        // 插在两条被删行中间、一次两处插入
+        assert_eq!(
+            total_after("SUM(A2:A12)", &[6, 9], &[6, 7, 10]),
+            "SUM(A2:A11)"
+        );
+        // 加在范围最后一行后面（合计扩进来），同时删掉最后一行
+        assert_eq!(total_after("SUM(A2:A12)", &[12], &[12]), "SUM(A2:A12)");
+        // 插在范围上面、删范围里第一行
+        assert_eq!(total_after("SUM(A3:A5)", &[1], &[3]), "SUM(A4:A5)");
+    }
+
+    #[test]
+    fn many_deleted_rows_move_once() {
+        let rows: String = (1..=60)
+            .map(|r| {
+                format!(
+                    r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><f>A{r}*2</f></c></row>"#
+                )
+            })
+            .collect();
+        let sheet = format!(
+            r#"<sheetData>{rows}<row r="61"><c r="A61"><f>SUM(A1:A60)</f></c></row></sheetData><conditionalFormatting sqref="C20:C30"><cfRule type="expression" priority="1"><formula>A20&gt;0</formula></cfRule></conditionalFormatting>"#
+        );
+        let data = book_of(
+            &[
+                ("S", &sheet),
+                (
+                    "T",
+                    r#"<sheetData><row r="1"><c r="A1"><f>S!A40+SUM(S!A2:A9)</f></c></row></sheetData>"#,
+                ),
+            ],
+            &[],
+            "",
+        );
+        let gone: Vec<u32> = (2..=40).step_by(2).collect();
+        let b = Workbook::open(&data, None).unwrap();
+        let ops: Vec<Op> = gone
+            .iter()
+            .map(|&r| b.plan_delete("S", r).unwrap().op)
+            .collect();
+        let at_once = apply(&data, &ops).unwrap();
+        let mut one_by_one = data.clone();
+        for &r in gone.iter().rev() {
+            let b = Workbook::open(&one_by_one, None).unwrap();
+            one_by_one = apply(&one_by_one, &[b.plan_delete("S", r).unwrap().op]).unwrap();
+        }
+        for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+            assert_eq!(
+                part(&at_once, sheet).unwrap(),
+                part(&one_by_one, sheet).unwrap()
+            );
+        }
+        // 一批删光一段条件格式：拒绝，不留下错的范围
+        let small = book_of(
+            &[(
+                "S",
+                &format!(
+                    "{}{}",
+                    numbered(6),
+                    r#"<conditionalFormatting sqref="C3:C4"><cfRule type="expression" priority="1"><formula>A3&gt;0</formula></cfRule></conditionalFormatting>"#
+                ),
+            )],
+            &[],
+            "",
+        );
+        let b = Workbook::open(&small, None).unwrap();
+        let ops: Vec<Op> = [3, 4]
+            .iter()
+            .map(|&r| b.plan_delete("S", r).unwrap().op)
+            .collect();
+        assert!(apply(&small, &ops).is_err());
     }
 }

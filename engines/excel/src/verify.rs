@@ -1,7 +1,8 @@
 //! 独立核对：用另一个读法（calamine）把同一份文件再读一遍，逐格比值和公式。
-//! 读入用 against_calamine 检查。写出用 compare 重放坐标与值的变化，核对通过才交文件。
+//! 读入用 against_calamine 检查。写出用 compare：自己算出整批改动后每格应该是什么（不借写入器的代码），
+//! 核对通过才交文件。
 
-use crate::addr::cell_name;
+use crate::addr::{MAX_COL, MAX_ROW, cell_name, col_name};
 use crate::book::{Book, SheetKind};
 use crate::error::{Error, Result};
 use crate::formula::no_prefix;
@@ -157,10 +158,17 @@ fn same(ours: &Value, theirs: &Data, date1904: bool) -> bool {
     }
 }
 
-/// 从另一个解析器逐格读取，只存有值或公式的格子。最远一格在 XFD 也不展开矩形。
+// ---------- 写出后的独立核对 ----------
+//
+// 不借写入器（`ooxml_edit`）的任何函数：值的认法、行的去向、公式里引用的换算都在这里另写一份，
+// 用 calamine 读新旧两份文件来比。比的是格子的值、公式（规范化后）、合并格、定义的名称和表的清单；
+// 样式（数字格式、字体、行高列宽）、条件格式、数据验证、超链接、筛选 calamine 读不出来，比不了。
+
+/// 只存有值或公式的格子：`(行, 列)` → (值, 公式)，都从 1 起。
 type Contents = HashMap<(u32, u32), (Data, Option<String>)>;
 type Workbook<'a> = calamine::Xlsx<Cursor<&'a [u8]>>;
 
+/// 从另一个解析器逐格读取，只存有值或公式的格子。最远一格在 XFD 也不展开矩形。
 fn worksheet(
     book: &mut Workbook<'_>,
     sheet: &str,
@@ -190,26 +198,98 @@ fn worksheet(
     Ok(cells)
 }
 
-fn expect_value(cells: &mut Contents, pos: (u32, u32), value: &str, date1904: bool) -> Result<()> {
-    use crate::ooxml_edit::{Typed, typed};
-    let old = cells.remove(&pos);
-    let old_text = match &old {
-        Some((Data::String(s), _)) => Some(s.as_str()),
-        _ => None,
+/// 普通的数：可带一个正负号，只有数字和一个小数点，不以 0 打头（`0.5` 除外），最多 15 位数字。
+fn plain_number(s: &str) -> Option<f64> {
+    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let digits = body.chars().filter(char::is_ascii_digit).count();
+    let ok = digits > 0
+        && digits <= 15
+        && body.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && body.matches('.').count() <= 1
+        && !(body.len() > 1 && body.starts_with('0') && !body.starts_with("0."));
+    ok.then(|| s.parse::<f64>().ok())
+        .flatten()
+        .filter(|x| x.is_finite())
+}
+
+/// 一格新值写下去以后，另一个读法应该读到什么。`old` 是这一格原来读到的。
+/// 规则：`'` 开头是文字，`=` 开头是公式（还没算，没有结果），TRUE/FALSE、数、百分比、日期按样子认；
+/// 原来是文字格的，像编号的数（原来就是数字样的文字）、TRUE/FALSE、日期（原来不是日期）照文字写。
+fn expect_cell(
+    value: &str,
+    old: Option<&(Data, Option<String>)>,
+    date1904: bool,
+) -> Option<(Data, Option<String>)> {
+    let v = value.trim_end();
+    if v.trim().is_empty() {
+        return None;
+    }
+    let text = |s: &str| (!s.is_empty()).then(|| (Data::String(s.to_string()), None));
+    if let Some(rest) = v.strip_prefix('\'') {
+        return text(rest);
+    }
+    if let Some(f) = v.strip_prefix('=') {
+        return Some((Data::Empty, Some(f.trim().to_string())));
+    }
+    let (had_text, old_text) = match old {
+        Some((Data::String(s), None)) => (true, Some(s.as_str())),
+        Some((Data::String(_), Some(_))) => (true, None),
+        _ => (false, None),
     };
-    let was_date = matches!(old, Some((Data::DateTime(_), _)));
-    let typed = typed(value, old_text, old_text.is_some(), was_date, date1904)
-        .map_err(|_| Error::VerifyFailed)?;
-    let cell = match typed {
-        Typed::Empty => return Ok(()),
-        Typed::Text(s) if s.is_empty() => return Ok(()),
-        Typed::Text(s) => (Data::String(s), None),
-        Typed::Num(n) | Typed::Date(n) | Typed::Percent(n) => (Data::Float(n), None),
-        Typed::Bool(b) => (Data::Bool(b), None),
-        Typed::Formula(f) => (Data::Empty, Some(f)),
-    };
-    cells.insert(pos, cell);
-    Ok(())
+    let had_date = matches!(old, Some((Data::DateTime(_) | Data::DateTimeIso(_), _)));
+    let code_like = old_text.is_some_and(|o| {
+        o.parse::<f64>().is_ok() || o.chars().all(|c| c.is_ascii_digit() || c == '-')
+    });
+    let number = |x: f64| Some((Data::Float(x), None));
+    if v == "TRUE" || v == "FALSE" {
+        return if had_text {
+            text(v)
+        } else {
+            Some((Data::Bool(v == "TRUE"), None))
+        };
+    }
+    if let Some(x) = v.strip_suffix('%').and_then(plain_number) {
+        return if code_like {
+            text(v)
+        } else {
+            number(x / 100.0)
+        };
+    }
+    if let Some(x) = plain_number(v) {
+        return if code_like { text(v) } else { number(x) };
+    }
+    let serial = parse_date(v)
+        .map(|x| if date1904 { x - OFFSET_1904 } else { x })
+        .filter(|x| *x >= 0.0);
+    if let Some(x) = serial {
+        return if had_text && !had_date {
+            text(v)
+        } else {
+            number(x)
+        };
+    }
+    text(v)
+}
+
+/// 比公式用的写法：去掉开头的 `=`、字符串外的空白，字符串外一律大写，去掉 `_xlfn.` 这类前缀。
+fn normalized(formula: &str) -> String {
+    let formula = formula.trim_start().strip_prefix('=').unwrap_or(formula);
+    let mut out = String::with_capacity(formula.len());
+    let mut quoted = false;
+    for c in formula.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if quoted || c == '"' {
+            out.push(c);
+        } else if !c.is_whitespace() {
+            out.extend(c.to_uppercase());
+        }
+    }
+    for prefix in ["_XLFN.", "_XLWS.", "_XLUDF.", "_XLPM."] {
+        out = out.replace(prefix, "");
+    }
+    out
 }
 
 fn check_contents(expected: Contents, mut actual: Contents) -> Result<()> {
@@ -220,18 +300,24 @@ fn check_contents(expected: Contents, mut actual: Contents) -> Result<()> {
         let Some((got, got_formula)) = actual.remove(&pos) else {
             return Err(Error::VerifyFailed);
         };
-        // 日期在文件中存为数字，格式可以从插入位置的上一行继承。
+        // 日期在文件里存成数，格式可能从上一行继承。
         let same_value = match (&value, &got) {
             (Data::Float(n), Data::DateTime(d)) => close(*n, d.as_f64()),
             _ => value == got,
         };
-        if !same_value || formula != got_formula {
+        let same_formula = match (&formula, &got_formula) {
+            (Some(a), Some(b)) => normalized(a) == normalized(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_value || !same_formula {
             return Err(Error::VerifyFailed);
         }
     }
     Ok(())
 }
 
+/// 新建的工作簿：表名照清理后的顺序，每格照 [`expect_cell`]。
 pub(crate) fn created(
     bytes: &[u8],
     sheets: &[crate::edit::NewSheet],
@@ -248,7 +334,9 @@ pub(crate) fn created(
                 cancel.check()?;
             }
             for (c, value) in row.iter().enumerate() {
-                expect_value(&mut expected, (r as u32 + 1, c as u32 + 1), value, false)?;
+                if let Some(cell) = expect_cell(value, None, false) {
+                    expected.insert((r as u32 + 1, c as u32 + 1), cell);
+                }
             }
         }
         check_contents(expected, worksheet(&mut out, &sheet.name, cancel)?)?;
@@ -256,14 +344,451 @@ pub(crate) fn created(
     Ok(())
 }
 
-/// 用 calamine 独立读取新旧工作簿，按原行号重放请求，再逐格核对值、缓存结果和公式。
+/// 改之前的一行：原来的第几行，或第 `after` 行后新加的第几行（从 0 起）。按表里从上到下的次序比大小。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    Old(u32),
+    New(u32, u32),
+}
+
+impl At {
+    fn key(self) -> (u32, u8, u32) {
+        match self {
+            At::Old(r) => (r, 0, 0),
+            At::New(after, i) => (after, 1, i),
+        }
+    }
+}
+
+/// 一张表上整批的增删，一次算出「改之前的行 → 改之后的行号」。
+#[derive(Debug, Default)]
+struct Rows {
+    deleted: Vec<u32>,
+    /// (在第几行后, 加几行)，按行号排好。
+    inserts: Vec<(u32, u32)>,
+    /// `added[i]` 是 `inserts[..i]` 一共加了几行。
+    added: Vec<u32>,
+}
+
+impl Rows {
+    fn new(mut deleted: Vec<u32>, mut inserts: Vec<(u32, u32)>) -> Rows {
+        deleted.sort_unstable();
+        deleted.dedup();
+        inserts.sort_unstable();
+        let mut added = vec![0];
+        for (_, n) in &inserts {
+            added.push(added.last().unwrap() + n);
+        }
+        Rows {
+            deleted,
+            inserts,
+            added,
+        }
+    }
+
+    fn is_deleted(&self, row: u32) -> bool {
+        self.deleted.binary_search(&row).is_ok()
+    }
+
+    /// 在第 `after` 行后加了几行。
+    fn inserted_at(&self, after: u32) -> Option<u32> {
+        self.inserts
+            .binary_search_by_key(&after, |(a, _)| *a)
+            .ok()
+            .map(|i| self.inserts[i].1)
+    }
+
+    /// 改之后的行号；被删的交 `None`。
+    fn place(&self, at: At) -> Option<u32> {
+        let added_above = |row: u32| self.added[self.inserts.partition_point(|(a, _)| *a < row)];
+        match at {
+            At::Old(row) => (!self.is_deleted(row)).then(|| {
+                row - self.deleted.partition_point(|&d| d < row) as u32 + added_above(row)
+            }),
+            At::New(after, i) => Some(
+                after - self.deleted.partition_point(|&d| d <= after) as u32
+                    + added_above(after)
+                    + i
+                    + 1,
+            ),
+        }
+    }
+
+    /// 从 `at` 往下第一行还在的（包括它自己）。
+    fn alive_from(&self, mut at: At) -> Option<At> {
+        loop {
+            match at {
+                At::New(..) => return Some(at),
+                At::Old(row) if row > MAX_ROW => return None,
+                At::Old(row) if !self.is_deleted(row) => return Some(at),
+                At::Old(row) => {
+                    at = match self.inserted_at(row) {
+                        Some(_) => At::New(row, 0),
+                        None => At::Old(row + 1),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 从 `at` 往上第一行还在的（包括它自己）。
+    fn alive_until(&self, mut at: At) -> Option<At> {
+        loop {
+            match at {
+                At::New(..) => return Some(at),
+                At::Old(0) => return None,
+                At::Old(row) if !self.is_deleted(row) => return Some(at),
+                At::Old(row) => {
+                    at = match self.inserted_at(row - 1) {
+                        Some(n) => At::New(row - 1, n - 1),
+                        None => At::Old(row - 1),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 范围的末端在加行的位置上（`after` 之后到末端只隔着被删的原行）吗。
+    fn ends_right_at(&self, after: u32, end: At) -> bool {
+        match end {
+            At::New(..) => false,
+            At::Old(row) => {
+                row == after
+                    || (row > after
+                        && self.deleted.partition_point(|&d| d <= row)
+                            - self.deleted.partition_point(|&d| d <= after)
+                            == (row - after) as usize
+                        && self.inserts.iter().all(|(a, _)| *a <= after || *a >= row))
+            }
+        }
+    }
+}
+
+/// 每张表（小写的表名）的加行：(在第几行后, 新行)。
+type Added<'a> = HashMap<String, Vec<(u32, &'a [Vec<String>])>>;
+
+/// 整批请求的行去向，按表（小写的表名）分开。
+struct Plan<'a> {
+    sheets: HashMap<String, Rows>,
+    /// 每张表的加行：(在第几行后, 新行)。
+    added: Added<'a>,
+}
+
+impl Plan<'_> {
+    fn rows(&self, sheet: &str) -> Option<&Rows> {
+        self.sheets.get(&sheet.to_lowercase())
+    }
+}
+
+/// 换算一条公式时的上下文。
+struct Where<'a> {
+    /// 公式所在的表；定义的名称没有。
+    here: Option<&'a str>,
+    /// 公式所在的行。
+    at: Option<At>,
+    /// 新行里的公式：这一组加行（在第几行后、加几行）。它的行号按「只做完这一组」算。
+    own: Option<(u32, u32)>,
+    /// 合计类的范围扩不扩进新行（格子里的公式扩，定义的名称不扩）。
+    grow: bool,
+}
+
+/// 公式里的一个引用端点。
+#[derive(Debug, Clone, Copy)]
+struct End {
+    col: u32,
+    col_abs: bool,
+    row: u32,
+    row_abs: bool,
+}
+
+enum Piece {
+    Cell(End),
+    Row(u32, bool),
+    Col,
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\\')
+}
+
+/// `$A$1`、`B3`、`$3`、`C` 各是什么。
+fn piece(word: &str) -> Option<Piece> {
+    let (col_abs, rest) = match word.strip_prefix('$') {
+        Some(r) => (true, r),
+        None => (false, word),
+    };
+    let letters = rest.chars().take_while(char::is_ascii_alphabetic).count();
+    let (col, rest) = rest.split_at(letters);
+    let (row_abs, digits) = match rest.strip_prefix('$') {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let col_number = || {
+        (1..=3).contains(&col.len()).then(|| {
+            col.chars().fold(0u32, |n, c| {
+                n * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
+            })
+        })
+    };
+    let row_number = || {
+        (!digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+            && !digits.starts_with('0'))
+        .then(|| digits.parse::<u32>().ok())
+        .flatten()
+        .filter(|r| (1..=MAX_ROW).contains(r))
+    };
+    match (col.is_empty(), digits.is_empty() && !row_abs) {
+        (false, true) => col_number().filter(|c| *c <= MAX_COL).map(|_| Piece::Col),
+        (true, false) if !col_abs => row_number().map(|r| Piece::Row(r, row_abs)),
+        (false, false) => {
+            let col = col_number().filter(|c| *c <= MAX_COL)?;
+            Some(Piece::Cell(End {
+                col,
+                col_abs,
+                row: row_number()?,
+                row_abs,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn end_text(e: End, row: u32) -> String {
+    format!(
+        "{}{}{}{row}",
+        if e.col_abs { "$" } else { "" },
+        col_name(e.col),
+        if e.row_abs { "$" } else { "" }
+    )
+}
+
+/// 按整批的行去向换算一条公式。自己扫一遍：跳过字符串、方括号，认 `A1`、`$A$1`、`A1:B9`、`3:5`、`表!A1`、
+/// `'表 名'!A1`；整列 `A:C` 不动。被删的单格、整段被删的范围写成 `#REF!`。
+fn moved(formula: &str, plan: &Plan<'_>, at: &Where<'_>) -> String {
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::with_capacity(formula.len() + 8);
+    let mut sheet: Option<String> = None;
+    let mut external = false;
+    let mut i = 0;
+    let word_at = |i: usize| {
+        let n = chars[i..].iter().take_while(|c| word_char(**c)).count();
+        (n > 0).then(|| (chars[i..i + n].iter().collect::<String>(), n))
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                    if chars[i - 1] == '"' {
+                        if chars.get(i) == Some(&'"') {
+                            out.push('"');
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                sheet = None;
+            }
+            '\'' => {
+                let mut name = String::new();
+                let mut j = i + 1;
+                while j < chars.len() {
+                    if chars[j] == '\'' {
+                        if chars.get(j + 1) == Some(&'\'') {
+                            name.push('\'');
+                            j += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    name.push(chars[j]);
+                    j += 1;
+                }
+                out.extend(&chars[i..(j + 1).min(chars.len())]);
+                i = j + 1;
+                if chars.get(i) == Some(&'!') {
+                    out.push('!');
+                    i += 1;
+                    external = name.starts_with('[');
+                    sheet = Some(name);
+                }
+            }
+            '[' => {
+                let mut depth = 0;
+                while i < chars.len() {
+                    depth += (chars[i] == '[') as i32 - (chars[i] == ']') as i32;
+                    out.push(chars[i]);
+                    i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                external = true;
+            }
+            c if word_char(c) => {
+                let (word, n) = word_at(i).unwrap_or_default();
+                let next = chars.get(i + n).copied();
+                if next == Some('!') {
+                    out.push_str(&word);
+                    out.push('!');
+                    i += n + 1;
+                    sheet = Some(word);
+                    continue;
+                }
+                let first = (next != Some('(')).then(|| piece(&word)).flatten();
+                // 第二段：`:` 后面同一种写法。
+                let second = (next == Some(':'))
+                    .then(|| word_at(i + n + 1))
+                    .flatten()
+                    .filter(|(_, m)| chars.get(i + n + 1 + m) != Some(&'('))
+                    .and_then(|(w, m)| piece(&w).map(|p| (p, m)));
+                let target = sheet.take().or_else(|| at.here.map(str::to_string));
+                let rows = (!external)
+                    .then(|| target.as_deref().and_then(|t| plan.rows(t)))
+                    .flatten();
+                let same_sheet = |t: &Option<String>| {
+                    at.here
+                        .zip(t.as_deref())
+                        .is_some_and(|(h, t)| h.eq_ignore_ascii_case(t))
+                };
+                let own = at.own.filter(|_| same_sheet(&target));
+                external = false;
+                match (first, second) {
+                    (Some(Piece::Cell(a)), Some((Piece::Cell(b), m))) => {
+                        let text = rows.map_or_else(
+                            || chars[i..i + n + 1 + m].iter().collect(),
+                            |rows| {
+                                span(rows, own, at, same_sheet(&target), a.row, b.row, true)
+                                    .map_or("#REF!".into(), |(x, y)| {
+                                        format!("{}:{}", end_text(a, x), end_text(b, y))
+                                    })
+                            },
+                        );
+                        out.push_str(&text);
+                        i += n + 1 + m;
+                    }
+                    (Some(Piece::Row(a, a_abs)), Some((Piece::Row(b, b_abs), m))) => {
+                        let text = rows.map_or_else(
+                            || chars[i..i + n + 1 + m].iter().collect(),
+                            |rows| {
+                                span(rows, own, at, same_sheet(&target), a, b, false).map_or(
+                                    "#REF!".into(),
+                                    |(x, y)| {
+                                        let d = |abs: bool| if abs { "$" } else { "" };
+                                        format!("{}{x}:{}{y}", d(a_abs), d(b_abs))
+                                    },
+                                )
+                            },
+                        );
+                        out.push_str(&text);
+                        i += n + 1 + m;
+                    }
+                    (Some(Piece::Col), Some((Piece::Col, m))) => {
+                        out.extend(&chars[i..i + n + 1 + m]);
+                        i += n + 1 + m;
+                    }
+                    (Some(Piece::Cell(a)), _) => {
+                        let text = match rows {
+                            None => word,
+                            Some(rows) => rows
+                                .place(old_row(own, a.row))
+                                .map_or("#REF!".into(), |row| end_text(a, row)),
+                        };
+                        out.push_str(&text);
+                        i += n;
+                    }
+                    _ => {
+                        out.push_str(&word);
+                        i += n;
+                    }
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+                sheet = None;
+                external = false;
+            }
+        }
+    }
+    out
+}
+
+/// 新行公式里的行号（「只做完这一组加行」的行号）换回改之前的行。
+fn old_row(own: Option<(u32, u32)>, row: u32) -> At {
+    match own {
+        Some((after, n)) if row > after && row <= after + n => At::New(after, row - after - 1),
+        Some((after, n)) if row > after + n => At::Old(row - n),
+        _ => At::Old(row),
+    }
+}
+
+/// 一个范围（`a`、`b` 两端的行号，可以倒着写）换算后的两端，顺序和原来一样；整段删光交 `None`。
+/// 停在最后一行（1048576）的末端不动。`grow` 时，末端刚好在加行位置上的合计范围扩进新行：
+/// 范围不止一行，公式不在范围里（在别的表上，或在范围下面、上面）。
+fn span(
+    rows: &Rows,
+    own: Option<(u32, u32)>,
+    at: &Where<'_>,
+    same_sheet: bool,
+    a: u32,
+    b: u32,
+    grow: bool,
+) -> Option<(u32, u32)> {
+    let (lo_row, hi_row) = (a.min(b), a.max(b));
+    let lo = old_row(own, lo_row);
+    let hi = old_row(own, hi_row);
+    let (lo, hi) = if lo.key() <= hi.key() {
+        (lo, hi)
+    } else {
+        (hi, lo)
+    };
+    let first = rows.place(rows.alive_from(lo)?)?;
+    let last = if hi_row == MAX_ROW && own.is_none() {
+        MAX_ROW
+    } else {
+        let mut end = hi;
+        if grow && at.grow {
+            for &(after, count) in rows.inserts.iter().rev() {
+                let mine = same_sheet && matches!(at.at, Some(At::New(a, _)) if a == after);
+                let outside = !same_sheet
+                    || at
+                        .at
+                        .is_some_and(|l| l.key() > At::Old(after).key() || l.key() < lo.key());
+                if !mine
+                    && outside
+                    && lo.key() < At::Old(after).key()
+                    && end.key() >= At::Old(after).key()
+                    && rows.ends_right_at(after, end)
+                {
+                    end = At::New(after, count - 1);
+                }
+            }
+        }
+        rows.place(rows.alive_until(end)?)?
+    };
+    (first <= last).then_some(if a <= b { (first, last) } else { (last, first) })
+}
+
+/// 用 calamine 独立读取新旧工作簿，按整批请求算出每格、合并格、定义的名称应该变成什么，逐项比。
 pub fn compare(
     before: &[u8],
     after: &[u8],
     request: &crate::edit::Edit,
     open: &crate::Open<'_>,
 ) -> Result<()> {
-    use crate::ooxml_edit::{Move, grown_formula, grows, moved_formula};
+    let check = || -> Result<()> {
+        if let Some(cancel) = open.cancel {
+            cancel.check()?;
+        }
+        Ok(())
+    };
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     if original.sheets_metadata() != output.sheets_metadata()
@@ -271,92 +796,425 @@ pub fn compare(
     {
         return Err(Error::VerifyFailed);
     }
+    let date1904 = original.has_1904_epoch();
     let sheets = original.sheets_metadata().to_vec();
     let resolve = |name: &str| {
         let wanted = name.trim().to_lowercase();
         sheets
             .iter()
             .find(|s| (wanted.is_empty() && sheets.len() == 1) || s.name.to_lowercase() == wanted)
-            .map(|s| s.name.as_str())
+            .map(|s| s.name.to_lowercase())
             .ok_or(Error::VerifyFailed)
     };
-    let mut moves = Vec::new();
+
+    // 整批的行去向
+    let mut deleted: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut inserts: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
+    let mut added: Added<'_> = HashMap::new();
     for add in &request.add_rows {
-        moves.push((
-            resolve(&add.sheet)?,
-            add.after,
-            Move::Insert {
-                after: add.after,
-                count: add.rows.len() as u32,
-            },
-            Some(&add.rows),
-        ));
+        let sheet = resolve(&add.sheet)?;
+        inserts
+            .entry(sheet.clone())
+            .or_default()
+            .push((add.after, add.rows.len() as u32));
+        added
+            .entry(sheet)
+            .or_default()
+            .push((add.after, add.rows.as_slice()));
     }
     for delete in &request.delete_rows {
-        for &row in &delete.rows {
-            moves.push((resolve(&delete.sheet)?, row, Move::Delete { row }, None));
-        }
+        deleted
+            .entry(resolve(&delete.sheet)?)
+            .or_default()
+            .extend(&delete.rows);
     }
-    moves.sort_by_key(|(_, row, _, rows)| std::cmp::Reverse((*row, rows.is_some())));
+    let mut moved_sheets: Vec<String> = deleted.keys().chain(inserts.keys()).cloned().collect();
+    moved_sheets.sort();
+    moved_sheets.dedup();
+    let plan = Plan {
+        sheets: moved_sheets
+            .into_iter()
+            .map(|s| {
+                let rows = Rows::new(
+                    deleted.remove(&s).unwrap_or_default(),
+                    inserts.remove(&s).unwrap_or_default(),
+                );
+                (s, rows)
+            })
+            .collect(),
+        added,
+    };
+
+    // 定义的名称：只换算带表名的引用，范围不扩。
+    let names = |book: &Workbook<'_>| {
+        book.defined_names()
+            .iter()
+            .map(|(n, f)| (n.clone(), f.clone()))
+            .collect::<Vec<_>>()
+    };
+    let expected_names: Vec<(String, String)> = names(&original)
+        .into_iter()
+        .map(|(n, f)| {
+            let f = moved(
+                &f,
+                &plan,
+                &Where {
+                    here: None,
+                    at: None,
+                    own: None,
+                    grow: false,
+                },
+            );
+            (n, normalized(&f))
+        })
+        .collect();
+    let actual_names: Vec<(String, String)> = names(&output)
+        .into_iter()
+        .map(|(n, f)| (n, normalized(&f)))
+        .collect();
+    if expected_names != actual_names {
+        return Err(Error::VerifyFailed);
+    }
+
     for sheet in &sheets {
         if sheet.typ != calamine::SheetType::WorkSheet {
             continue;
         }
-        let mut expected = worksheet(&mut original, &sheet.name, open.cancel)?;
-        for c in &request.changes {
-            if resolve(&c.sheet)? == sheet.name {
-                let (col, row) = crate::addr::parse_cell(&c.cell).ok_or(Error::VerifyFailed)?;
-                expect_value(
-                    &mut expected,
-                    (row, col),
-                    &c.value,
-                    original.has_1904_epoch(),
-                )?;
+        let name = sheet.name.as_str();
+        let key = name.to_lowercase();
+        let mut cells = worksheet(&mut original, name, open.cancel)?;
+        for change in &request.changes {
+            if resolve(&change.sheet)? != key {
+                continue;
+            }
+            let (col, row) = crate::addr::parse_cell(&change.cell).ok_or(Error::VerifyFailed)?;
+            let old = cells.remove(&(row, col));
+            if let Some(cell) = expect_cell(&change.value, old.as_ref(), date1904) {
+                cells.insert((row, col), cell);
             }
         }
-        for &(target, anchor, movement, inserted) in &moves {
-            let mut moved = Contents::with_capacity(expected.len());
-            for ((row, col), (value, mut formula)) in expected {
-                if let Some(cancel) = open.cancel {
-                    cancel.check()?;
-                }
-                let on_target = sheet.name == target;
-                let new_row = if on_target {
-                    movement.one(row)
-                } else {
-                    Some(row)
-                };
-                let Some(new_row) = new_row else { continue };
-                if let Some(old) = formula {
-                    let mut f = moved_formula(&old, &sheet.name, target, movement)
-                        .map_err(|_| Error::VerifyFailed)?;
-                    if let Move::Insert { after, count } = movement
-                        && on_target
-                        && grows(&old, target, row, after)
-                    {
-                        f = grown_formula(&f, target, row, after, count);
-                    }
-                    formula = Some(f);
-                }
-                moved.insert((new_row, col), (value, formula));
-            }
-            expected = moved;
-            if let Some(rows) = inserted
-                && target == sheet.name
-            {
-                for (r, row) in rows.iter().enumerate() {
-                    for (c, value) in row.iter().enumerate() {
-                        expect_value(
-                            &mut expected,
-                            (anchor + r as u32 + 1, c as u32 + 1),
-                            value,
-                            original.has_1904_epoch(),
-                        )?;
+        let here_rows = plan.rows(name);
+        let mut expected = Contents::with_capacity(cells.len());
+        for ((row, col), (value, formula)) in cells {
+            check()?;
+            let Some(new_row) = here_rows.map_or(Some(row), |r| r.place(At::Old(row))) else {
+                continue;
+            };
+            let formula = formula.map(|f| {
+                moved(
+                    &f,
+                    &plan,
+                    &Where {
+                        here: Some(name),
+                        at: Some(At::Old(row)),
+                        own: None,
+                        grow: true,
+                    },
+                )
+            });
+            expected.insert((new_row, col), (value, formula));
+        }
+        if let (Some(rows), Some(groups)) = (here_rows, plan.added.get(&key)) {
+            for &(after, new_rows) in groups {
+                let count = new_rows.len() as u32;
+                for (i, values) in new_rows.iter().enumerate() {
+                    check()?;
+                    let at = At::New(after, i as u32);
+                    let row = rows.place(at).ok_or(Error::VerifyFailed)?;
+                    for (c, value) in values.iter().enumerate() {
+                        let Some((value, formula)) = expect_cell(value, None, date1904) else {
+                            continue;
+                        };
+                        let formula = formula.map(|f| {
+                            moved(
+                                &f,
+                                &plan,
+                                &Where {
+                                    here: Some(name),
+                                    at: Some(at),
+                                    own: Some((after, count)),
+                                    grow: true,
+                                },
+                            )
+                        });
+                        expected.insert((row, c as u32 + 1), (value, formula));
                     }
                 }
             }
         }
-        check_contents(expected, worksheet(&mut output, &sheet.name, open.cancel)?)?;
+        check_contents(expected, worksheet(&mut output, name, open.cancel)?)?;
+
+        // 合并格：按行去向挪，整块删光的不再有。
+        let merged = |book: &mut Workbook<'_>| -> Result<Vec<(u32, u32, u32, u32)>> {
+            let mut all: Vec<_> = book
+                .merge_cells_by_sheet_name(name)
+                .map_err(|_| Error::VerifyFailed)?
+                .into_iter()
+                .map(|d| (d.start.0 + 1, d.start.1 + 1, d.end.0 + 1, d.end.1 + 1))
+                .collect();
+            all.sort_unstable();
+            Ok(all)
+        };
+        let mut expected_merged: Vec<_> = merged(&mut original)?
+            .into_iter()
+            .filter_map(|(r1, c1, r2, c2)| match here_rows {
+                None => Some((r1, c1, r2, c2)),
+                Some(rows) => {
+                    let first = rows.place(rows.alive_from(At::Old(r1))?)?;
+                    let last = rows.place(rows.alive_until(At::Old(r2))?)?;
+                    (first <= last).then_some((first, c1, last, c2))
+                }
+            })
+            .collect();
+        expected_merged.sort_unstable();
+        if expected_merged != merged(&mut output)? {
+            return Err(Error::VerifyFailed);
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Open;
+    use crate::edit::{AddRows, Change, DeleteRows, Edit, NewSheet, create, edit};
+    use std::io::{Read, Write};
+
+    fn book(sheets: &[(&str, Vec<Vec<&str>>)]) -> Vec<u8> {
+        let sheets: Vec<NewSheet> = sheets
+            .iter()
+            .map(|(name, rows)| NewSheet {
+                name: name.to_string(),
+                rows: rows
+                    .iter()
+                    .map(|r| r.iter().map(|s| s.to_string()).collect())
+                    .collect(),
+            })
+            .collect();
+        create(&sheets, None).unwrap().bytes.unwrap()
+    }
+
+    fn column(n: u32) -> Vec<Vec<&'static str>> {
+        (1..=n)
+            .map(|i| vec![&*Box::leak(i.to_string().into_boxed_str())])
+            .collect()
+    }
+
+    fn add(sheet: &str, after: u32, rows: &[&[&str]]) -> AddRows {
+        AddRows {
+            sheet: sheet.into(),
+            after,
+            rows: rows
+                .iter()
+                .map(|r| r.iter().map(|s| s.to_string()).collect())
+                .collect(),
+        }
+    }
+
+    fn delete(sheet: &str, rows: &[u32]) -> DeleteRows {
+        DeleteRows {
+            sheet: sheet.into(),
+            rows: rows.to_vec(),
+        }
+    }
+
+    /// 走公开入口（写入 + 独立核对），交回新文件。
+    fn edited(data: &[u8], request: &Edit) -> Vec<u8> {
+        let result = edit(data, &Open::new("t.xlsx"), request).unwrap();
+        assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+        result.bytes.unwrap()
+    }
+
+    fn formula(data: &[u8], sheet: &str, row: u32, col: u32) -> Option<String> {
+        let mut wb = Workbook::new(Cursor::new(data)).unwrap();
+        worksheet(&mut wb, sheet, None)
+            .unwrap()
+            .remove(&(row, col))
+            .and_then(|(_, f)| f)
+            .map(|f| normalized(&f))
+    }
+
+    /// 把新文件某张表 XML 里的一段字换掉、重新打包（造写坏的输出）。
+    fn tampered(data: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut hit = false;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            let mut text = vec![];
+            f.read_to_end(&mut text).unwrap();
+            if name == part {
+                let xml = String::from_utf8(text).unwrap();
+                hit = xml.contains(from);
+                text = xml.replacen(from, to, 1).into_bytes();
+            }
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(&text).unwrap();
+        }
+        assert!(hit, "{part} 里没有 {from}");
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn wrong_moves_in_the_output_are_caught() {
+        let source = book(&[(
+            "表",
+            vec![
+                vec!["项目", "金额"],
+                vec!["甲", "3"],
+                vec!["乙", "4"],
+                vec!["丙", "5"],
+                vec!["合计", "=SUM(B2:B4)"],
+                vec!["两倍", "=B5*2"],
+            ],
+        )]);
+        let request = Edit {
+            add_rows: vec![add("表", 4, &[&["丁", "6"]])],
+            ..Edit::default()
+        };
+        let good = edited(&source, &request);
+        assert_eq!(formula(&good, "表", 6, 2).as_deref(), Some("SUM(B2:B5)"));
+        assert_eq!(formula(&good, "表", 7, 2).as_deref(), Some("B6*2"));
+        let open = Open::new("t.xlsx");
+        assert_eq!(compare(&source, &good, &request, &open), Ok(()));
+        let sheet = "xl/worksheets/sheet1.xml";
+        for (from, to) in [
+            ("SUM(B2:B5)", "SUM(B2:B4)"), // 没扩
+            ("SUM(B2:B5)", "SUM(B2:B6)"), // 多扩了
+            ("B6*2", "B5*2"),             // 没移
+            ("B6*2", "B7*2"),             // 移错一行
+        ] {
+            let bad = tampered(&good, sheet, from, to);
+            assert_eq!(
+                compare(&source, &bad, &request, &open),
+                Err(Error::VerifyFailed),
+                "{from} → {to}"
+            );
+        }
+        // 什么都没改的输出也不放行
+        assert_eq!(
+            compare(&source, &source, &request, &open),
+            Err(Error::VerifyFailed)
+        );
+    }
+
+    #[test]
+    fn a_total_on_another_sheet_grows_through_the_public_entry() {
+        let source = book(&[
+            (
+                "数据",
+                vec![
+                    vec!["项", "数"],
+                    vec!["a", "1"],
+                    vec!["b", "2"],
+                    vec!["c", "3"],
+                ],
+            ),
+            ("汇总", vec![vec!["=SUM(数据!B2:B4)", "=数据!B3"]]),
+        ]);
+        let out = edited(
+            &source,
+            &Edit {
+                add_rows: vec![add("数据", 4, &[&["d", "4"]])],
+                delete_rows: vec![delete("数据", &[2])],
+                ..Edit::default()
+            },
+        );
+        assert_eq!(
+            formula(&out, "汇总", 1, 1).as_deref(),
+            Some("SUM(数据!B2:B4)")
+        );
+        assert_eq!(formula(&out, "汇总", 1, 2).as_deref(), Some("数据!B2"));
+    }
+
+    #[test]
+    fn lowercase_formulas_whole_columns_and_row_ranges() {
+        let source = book(&[(
+            "表",
+            vec![
+                vec!["1", "=SUM(A:A)"],
+                vec!["2", "=SUM(3:5)"],
+                vec!["3"],
+                vec!["4"],
+                vec!["5"],
+                vec!["6"],
+            ],
+        )]);
+        let out = edited(
+            &source,
+            &Edit {
+                changes: vec![Change {
+                    sheet: String::new(),
+                    cell: "C1".into(),
+                    value: "=sum(a3:a5)+a6".into(),
+                }],
+                delete_rows: vec![delete("", &[4])],
+                ..Edit::default()
+            },
+        );
+        assert_eq!(formula(&out, "表", 1, 2).as_deref(), Some("SUM(A:A)"));
+        assert_eq!(formula(&out, "表", 2, 2).as_deref(), Some("SUM(3:4)"));
+        assert_eq!(formula(&out, "表", 1, 3).as_deref(), Some("SUM(A3:A4)+A5"));
+    }
+
+    #[test]
+    fn formulas_in_new_rows_count_rows_after_their_own_insert() {
+        let source = book(&[("表", column(10))]);
+        let cases: Vec<(Edit, (u32, &str))> = vec![
+            (
+                Edit {
+                    add_rows: vec![add("", 3, &[&["x"]]), add("", 1, &[&["=A5"]])],
+                    ..Edit::default()
+                },
+                (2, "A6"),
+            ),
+            (
+                Edit {
+                    add_rows: vec![add("", 4, &[&["=A5*2+A9"]]), add("", 6, &[&["y"]])],
+                    delete_rows: vec![delete("", &[2, 7])],
+                    ..Edit::default()
+                },
+                (4, "A4*2+A8"),
+            ),
+            (
+                Edit {
+                    add_rows: vec![add("", 2, &[&["=A5+A6"]])],
+                    delete_rows: vec![delete("", &[4])],
+                    ..Edit::default()
+                },
+                (3, "#REF!+A5"),
+            ),
+            (
+                Edit {
+                    add_rows: vec![add("", 2, &[&["1"], &["=A3+1"]])],
+                    ..Edit::default()
+                },
+                (4, "A3+1"),
+            ),
+        ];
+        for (request, (row, want)) in cases {
+            let out = edited(&source, &request);
+            assert_eq!(formula(&out, "表", row, 1).as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn a_thousand_deleted_rows_check_in_one_pass() {
+        let mut rows = column(1200);
+        rows.push(vec!["=SUM(A1:A1200)"]);
+        let source = book(&[("表", rows)]);
+        let started = std::time::Instant::now();
+        let out = edited(
+            &source,
+            &Edit {
+                delete_rows: vec![delete("", &(100..1100).collect::<Vec<_>>())],
+                ..Edit::default()
+            },
+        );
+        assert_eq!(formula(&out, "表", 201, 1).as_deref(), Some("SUM(A1:A200)"));
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    }
 }
