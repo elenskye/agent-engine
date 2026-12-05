@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// 引擎的错误。种类见设计稿 §1；改文件的那几种（v0.3）到时候再加。
+/// 引擎的错误。种类见设计稿 §1。
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
@@ -34,6 +34,12 @@ pub enum Error {
     NumbersFailed(&'static str),
     /// 这一版还不支持，或这个平台上做不了。
     Unsupported { what: &'static str },
+    /// 格式能读，不能写。
+    ReadOnlyFormat,
+    /// 改动参数的错误；只携带固定的提示。
+    InvalidEdit(&'static str),
+    /// 新文件与请求或原文件不一致。
+    VerifyFailed,
     /// 被 `Cancel` 取消了。
     Cancelled,
 }
@@ -56,6 +62,9 @@ impl Error {
             Error::NumbersMissing => "numbers_missing",
             Error::NumbersFailed(_) => "numbers_failed",
             Error::Unsupported { .. } => "unsupported",
+            Error::ReadOnlyFormat => "read_only_format",
+            Error::InvalidEdit(_) => "bad_args",
+            Error::VerifyFailed => "verify_failed",
             Error::Cancelled => "cancelled",
         }
     }
@@ -112,6 +121,9 @@ impl fmt::Display for Error {
                 "借 Numbers 把它导出成 .xlsx 没成功（{why}），请在 Numbers 里导出成 .xlsx"
             ),
             Error::Unsupported { what } => write!(f, "还不支持{what}"),
+            Error::ReadOnlyFormat => write!(f, "这种表格只能读，请另存为 .xlsx 再改"),
+            Error::InvalidEdit(reason) => write!(f, "改动参数有误（{reason}）"),
+            Error::VerifyFailed => write!(f, "新文件与预期改动不一致，未交付文件"),
             Error::Cancelled => write!(f, "已取消"),
         }
     }

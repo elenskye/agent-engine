@@ -76,7 +76,14 @@ fn version_list_and_tools() {
 
     let run = engine(dir.path(), &["list"], None);
     assert_eq!(run.code, 0);
-    for tool in ["web_extract", "word_read", "txt_find", "excel_read"] {
+    for tool in [
+        "web_extract",
+        "word_read",
+        "txt_find",
+        "excel_read",
+        "excel_edit",
+        "excel_create",
+    ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }
     assert!(run.out.contains("web_search  搜网页  （用 tavily 时花钱"));
@@ -104,6 +111,46 @@ fn version_list_and_tools() {
 
 fn engine_core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+#[test]
+fn excel_create_and_edit_through_attachments() {
+    let dir = temp();
+    let run = engine(
+        dir.path(),
+        &[
+            "call",
+            "excel_create",
+            r#"{"name":"预算","sheets":[{"name":"支出","rows":[["项目","金额"],["房租","3000"]]}]}"#,
+            "--json",
+            "--out",
+            ".",
+        ],
+        None,
+    );
+    assert_eq!(run.code, 0, "{} {}", run.out, run.err);
+    let created: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(created["data"]["name"], "预算.xlsx");
+    let original = dir.path().join("预算.xlsx");
+    let before = fs::read(&original).unwrap();
+    let edit = args(&original, r#","changes":[{"cell":"B2","value":"3200"}]"#);
+    let run = engine(
+        dir.path(),
+        &["call", "excel_edit", &edit, "--json", "--out", "."],
+        None,
+    );
+    assert_eq!(run.code, 0, "{} {}", run.out, run.err);
+    let edited: Value = serde_json::from_str(&run.out).unwrap();
+    let attachment = Path::new(edited["attachments"][0]["path"].as_str().unwrap());
+    assert_eq!(attachment.file_name().unwrap(), "预算-2.xlsx");
+    assert_eq!(fs::read(&original).unwrap(), before);
+    let run = engine(
+        dir.path(),
+        &["call", "excel_read", &args(attachment, r#","rows":"2""#)],
+        None,
+    );
+    assert_eq!(run.code, 0, "{} {}", run.out, run.err);
+    assert!(run.out.contains("2：A=房租 | B=3200"));
 }
 
 #[test]

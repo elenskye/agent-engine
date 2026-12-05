@@ -1,10 +1,10 @@
 //! engine-excel：Pith、Pomelo 共用的表格引擎。
 //!
-//! v0.2 读与查：`Book::open` 只读工作簿，格子要用时流式读；`Book::outline` 概况，`Book::read` 按行号、按条件查，
+//! 读与查：`Book::open` 只读工作簿，格子要用时流式读；`Book::outline` 概况，`Book::read` 按行号、按条件查，
 //! `Book::grid`、`Book::text` 整张表的文字，`Book::sheet` 整张表读进来。认的格式：.xlsx / .xlsm、CSV（编码用
 //! engine-core 的）、.xls / .xlsb / .ods（calamine）、Excel 2003 的 XML、Numbers（macOS 上借 Numbers 导出）；
 //! 冒充 .xls 的网页报 `web_page`。`Book::find` 找字（engine-core 的 find，一行一个单元）；给 Agent 的工具包在
-//! [`tools`]（`excel_outline`、`excel_read`、`excel_find`，命令行 `engine-excel`）。设计见 `docs/design.md`，版本见
+//! [`tools`]（命令行 `engine`）。[`edit`] 提供编辑与新建，只交回核对后的新文件。设计见 `docs/design.md`，版本见
 //! `ROADMAP.md`，接线见 `docs/toolkit.md`。
 //!
 //! ```no_run
@@ -28,11 +28,14 @@ pub mod addr;
 mod book;
 mod cancel;
 mod csv;
+mod csv_edit;
+pub mod edit;
 mod error;
 mod find;
 mod formula;
 pub mod numbers;
 mod old;
+mod ooxml_edit;
 mod read;
 #[cfg(feature = "samples")]
 pub mod samples;

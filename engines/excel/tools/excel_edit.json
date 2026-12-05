@@ -1,0 +1,294 @@
+{
+  "name": "excel_edit",
+  "title": "修改表格",
+  "description": "修改 .xlsx、.xlsm、CSV 或 TSV：改格子、在指定行后加行、按行号删行。先用 excel_outline 或 excel_read 核对表名和地址。每处都用修改前的物理行号，表头、隐藏行也算。check_only=true 只预览；整批通过且 check_only=false 时才交回文件附件，交由调用方保存。发现拒绝时，在 rejected 查看原因，修正后把整批重新提交。工作簿中以等号开头的值是公式，以单引号开头强制按文字写；CSV 和 TSV 的值都是文字。空字符串清空格子。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .xlsx、.xlsm、.csv 或 .tsv 文件路径。"
+      },
+      "changes": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。CSV 和 TSV 只有一张表。",
+              "default": ""
+            },
+            "cell": {
+              "type": "string",
+              "description": "修改前的格子地址，如 B3。"
+            },
+            "value": {
+              "type": "string",
+              "description": "新值，以字符串给。"
+            }
+          },
+          "required": [
+            "cell",
+            "value"
+          ]
+        },
+        "default": [],
+        "description": "要改的格子。"
+      },
+      "add_rows": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。CSV 和 TSV 只有一张表。",
+              "default": ""
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1048576,
+              "description": "修改前的行号，在这一行后插入；0 表示在第一行前插入。"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 16384
+              },
+              "maxItems": 1048576,
+              "description": "每行是按 A、B、C 顺序排列的字符串；空格子写空字符串。"
+            }
+          },
+          "required": [
+            "after",
+            "rows"
+          ]
+        },
+        "default": [],
+        "description": "要插入的行。"
+      },
+      "delete_rows": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。CSV 和 TSV 只有一张表。",
+              "default": ""
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1048576,
+                "description": "修改前的行号。"
+              },
+              "maxItems": 1048576
+            }
+          },
+          "required": [
+            "rows"
+          ]
+        },
+        "default": [],
+        "description": "要删除的行。"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只检查并预览，成功也不回文件。"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "只对 CSV 和 TSV：指定编码，如 gbk、big5、utf-16le；省略则自动识别。"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "文字给出改动预览、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。",
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "unknown_encoding",
+      "message": "认不出 CSV 的文字编码。",
+      "hint": "用 encoding 参数指定编码，如 gbk、big5、utf-16le。",
+      "retry": true
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "用读网页的工具（如 web_extract）读它，或请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种表格格式只支持读取。",
+      "hint": "请用户先另存成 .xlsx，再提交改动。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户核对失败；请在 Excel 里完成操作。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "每处改动的前后对照，或新建工作簿的预览。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改动提醒，如合计范围扩进了新行。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      }
+    },
+    "required": [
+      "preview",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "changes": [
+          {
+            "sheet": "预算 表",
+            "cell": "B3",
+            "value": "3200"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "changes": [
+          {
+            "cell": "B2",
+            "value": "4"
+          }
+        ],
+        "add_rows": [
+          {
+            "after": 0,
+            "rows": [
+              [
+                "水果清单"
+              ]
+            ]
+          }
+        ],
+        "delete_rows": [
+          {
+            "rows": [
+              3
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "tab.tsv",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "changes": [
+          {
+            "sheet": "预算 表",
+            "cell": "不是地址",
+            "value": "3200"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/old/report2003.xls",
+        "changes": [
+          {
+            "sheet": "",
+            "cell": "A1",
+            "value": "项目"
+          }
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    }
+  ]
+}

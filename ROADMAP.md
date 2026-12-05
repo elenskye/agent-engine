@@ -13,7 +13,7 @@
 ## 1.0.0 之后（先后到时问站主）
 
 - Word：LaTeX 写成公式、批注、表格、图片、页图、排版的遗留问题（`docs/plans/word.md`）
-- Excel：改与建、列和表、格式、图表（`docs/plans/excel.md`）
+- Excel（1.1.0 开发中）：Phase 1 改与建已实现，待 Claude Code 审核；Phase 2 列、表与格式，Phase 3 图表和表格对象（`docs/plans/excel.md`）。
 - PPT 引擎（`docs/plans/ppt.md`）、图片引擎（`docs/plans/image.md`）
 - 网页的已知局限和以后（`docs/plans/web.md`）
 

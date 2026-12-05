@@ -400,3 +400,68 @@ fn find_and_query(
         report.push_str(&format!("……查和找还有 {} 处\n", notes.len() - 10));
     }
 }
+
+/// 实际副本只在内存中改。每份选第一张可编辑的工作表，独立验证其余表也完整。
+#[test]
+#[ignore]
+fn real_edits() {
+    use engine_excel::{
+        Error,
+        edit::{Change, Edit, edit},
+    };
+    let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
+    let mut written = 0;
+    let mut refused = 0;
+    for path in real_files(&root) {
+        let ext = path
+            .extension()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "xlsx" | "xlsm" | "csv" | "tsv") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        let open = Open::new(&name);
+        let book = match Book::open(&bytes, &open) {
+            Ok(b) => b,
+            Err(Error::Locked) => {
+                refused += 1;
+                continue;
+            }
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let mut edited = false;
+        for info in &book.sheets {
+            if info.kind != SheetKind::Worksheet {
+                continue;
+            }
+            let request = Edit {
+                changes: vec![Change {
+                    sheet: info.name.clone(),
+                    cell: "A1".into(),
+                    value: "phase-one".into(),
+                }],
+                ..Edit::default()
+            };
+            let report = edit(&bytes, &open, &request).unwrap_or_else(|e| panic!("{name}: {e}"));
+            if !report.rejected.is_empty() {
+                continue;
+            }
+            let output = report.bytes.expect("已通过的改动应交回新文件");
+            let reopened = Book::open(&output, &open).unwrap();
+            let sheet = reopened.sheet(&info.name).unwrap();
+            assert_eq!(sheet.cell(1, 1).unwrap().display(), "phase-one", "{name}");
+            edited = true;
+            break;
+        }
+        if edited {
+            written += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    println!("核对并读回 {written} 份，因加密或所选位置不可改等原因跳过 {refused} 份");
+    assert!(written > 0, "没有验收到任何可写样本");
+}

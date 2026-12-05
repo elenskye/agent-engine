@@ -161,17 +161,15 @@ fn csv_names_values_and_queries() {
         (bad.kind(), bad),
         ("bad_args", Error::BadEncodingName("klingon".into()))
     );
-    // 二进制冒充 CSV；空文件
+    // 二进制冒充 CSV；删到零行的 CSV 仍可读
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend([0u8; 64]);
     assert_eq!(
         Book::open(&png, &Open::new("a.csv")).unwrap_err(),
         Error::NotSpreadsheet
     );
-    assert_eq!(
-        Book::open(b"", &Open::new("a.csv")).unwrap_err(),
-        Error::NotSpreadsheet
-    );
+    let empty = Book::open(b"", &Open::new("a.csv")).unwrap();
+    assert!(empty.sheet("").unwrap().rows.is_empty());
 }
 
 /// Pith `research/content.rs` 和 Pomelo `youzi/office.rs` 里 CSV 的测试，照样过（格子用 `grid` 比，Pith 取正文用

@@ -57,6 +57,10 @@ impl Csv {
         })
     }
 
+    pub(crate) fn rows(&self) -> impl Iterator<Item = Vec<String>> + '_ {
+        Records::new(&self.text, self.info.delimiter)
+    }
+
     pub(crate) fn scan(
         &self,
         from: u32,
@@ -111,52 +115,96 @@ impl Csv {
     }
 }
 
-/// 分隔符：看前 6 行（第一行可能是没有分隔符的表题），逗号、制表符、分号里出现最多的；一样多取后面的；都没有就是逗号
-/// （照 Pith `csv_rows`）。
+/// 看前 6 行，在引号外出现最多的分隔符；同样多时取后面的，全无时用逗号。
 fn delimiter(text: &str) -> char {
-    let head: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
-    let count = |d: char| head.matches(d).count();
-    [',', '\t', ';']
+    let separators = [',', '\t', ';'];
+    let mut counts = [0; 3];
+    let mut quoted = false;
+    let mut at_start = true;
+    let mut lines = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\n' {
+            lines += 1;
+            if lines == 6 {
+                break;
+            }
+        }
+        if quoted {
+            if c == '"' && chars.next_if_eq(&'"').is_none() {
+                quoted = false;
+            }
+        } else if let Some(index) = separators.iter().position(|&separator| c == separator) {
+            counts[index] += 1;
+            at_start = true;
+        } else if c == '"' && at_start {
+            quoted = true;
+            at_start = false;
+        } else if c == '\n' || !c.is_whitespace() {
+            at_start = c == '\n';
+        }
+    }
+    separators
         .into_iter()
-        .max_by_key(|d| count(*d))
-        .filter(|d| count(*d) > 0)
-        .unwrap_or(',')
+        .zip(counts)
+        .max_by_key(|&(_, count)| count)
+        .filter(|&(_, count)| count > 0)
+        .map_or(',', |(separator, _)| separator)
 }
 
 /// 一条一条交出记录：(第几条, 各格的字)。引号里可以有分隔符、换行，两个引号是一个引号；格子开头（前面只有空白）的
 /// 引号才算引号（照 Pith `csv_rows`）。文字已经统一成 `\n`。
 fn records(text: &str, delim: char, f: &mut dyn FnMut(u32, Vec<String>) -> Flow) {
-    let (mut row, mut cell, mut quoted) = (Vec::new(), String::new(), false);
-    let mut n = 0u32;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if quoted {
-            match c {
-                '"' if chars.peek() == Some(&'"') => {
-                    cell.push('"');
-                    chars.next();
-                }
-                '"' => quoted = false,
-                _ => cell.push(c),
-            }
-        } else if c == '"' && cell.trim().is_empty() {
-            cell.clear();
-            quoted = true;
-        } else if c == delim {
-            row.push(std::mem::take(&mut cell));
-        } else if c == '\n' {
-            row.push(std::mem::take(&mut cell));
-            n += 1;
-            if f(n, std::mem::take(&mut row)) == Flow::Stop {
-                return;
-            }
-        } else if c != '\r' {
-            cell.push(c);
+    for (n, row) in Records::new(text, delim).enumerate() {
+        if f(n as u32 + 1, row) == Flow::Stop {
+            return;
         }
     }
-    if !cell.is_empty() || !row.is_empty() {
+}
+
+struct Records<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    delim: char,
+}
+
+impl<'a> Records<'a> {
+    fn new(text: &'a str, delim: char) -> Self {
+        Self {
+            chars: text.chars().peekable(),
+            delim,
+        }
+    }
+}
+
+impl Iterator for Records<'_> {
+    type Item = Vec<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.chars.peek()?;
+        let (mut row, mut cell, mut quoted) = (Vec::new(), String::new(), false);
+        while let Some(c) = self.chars.next() {
+            if quoted {
+                match c {
+                    '"' if self.chars.peek() == Some(&'"') => {
+                        cell.push('"');
+                        self.chars.next();
+                    }
+                    '"' => quoted = false,
+                    _ => cell.push(c),
+                }
+            } else if c == '"' && cell.trim().is_empty() {
+                cell.clear();
+                quoted = true;
+            } else if c == self.delim {
+                row.push(std::mem::take(&mut cell));
+            } else if c == '\n' {
+                break;
+            } else if c != '\r' {
+                cell.push(c);
+            }
+        }
         row.push(cell);
-        f(n + 1, row);
+        Some(row)
     }
 }
 

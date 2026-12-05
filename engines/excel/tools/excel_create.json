@@ -1,0 +1,148 @@
+{
+  "name": "excel_create",
+  "title": "新建工作簿",
+  "description": "用给出的表名和各行数据新建 .xlsx 文件，第一行作为表头加粗。值用字符串给：以等号开头写成公式，以单引号开头强制写成文字，数字、日期和百分比按样子识别，空字符串留空。表名会调整成 Excel 允许且互不重复的名字。文件作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "附件文件名，不带目录；省略 .xlsx 扩展名时自动补上。"
+      },
+      "sheets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "工作表名。"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 16384
+              },
+              "maxItems": 1048576,
+              "description": "每行是按 A、B、C 顺序排列的字符串；空格子写空字符串。"
+            }
+          },
+          "required": [
+            "name",
+            "rows"
+          ]
+        },
+        "description": "按顺序列出工作表，至少一张。第一行是表头。"
+      }
+    },
+    "required": [
+      "name",
+      "sheets"
+    ]
+  },
+  "result": "文字和 data 给工作簿预览；文件作为附件交回。",
+  "errors": [
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户核对失败；请在 Excel 里完成操作。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "每处改动的前后对照，或新建工作簿的预览。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改动提醒，如合计范围扩进了新行。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      }
+    },
+    "required": [
+      "preview",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "name": "预算",
+        "sheets": [
+          {
+            "name": "支出",
+            "rows": [
+              [
+                "项目",
+                "金额"
+              ],
+              [
+                "房租",
+                "3000"
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "预算.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "name": "../预算.xlsx",
+        "sheets": [
+          {
+            "name": "支出",
+            "rows": [
+              [
+                "项目"
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

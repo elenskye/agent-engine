@@ -33,7 +33,7 @@
 | `excel_outline` | v0.2 | 一份表格的概况 | `file`、`encoding`（只对 CSV，三个读的工具都有） | 每张表：名字、用到第几行第几列、有内容的行数、隐藏的、设了保护的、合并的格子、猜的表头行和列名、不能改的地方（图表、表格对象、批注、透视表、扩展的条件格式）、图表页；整份是不是「结果待 Excel 重算」 | 只读 |
 | `excel_read` | v0.2 | 按行读一张表，或按条件查大表 | `file`、`sheet`、`rows`（`"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件，见 §5）、`view`（`cells` 带地址 / `table` Markdown 表格）、`limit`（默认 200 行，上限 1000）、`max_chars`（默认 20000，上限 100000）、`header_row` | §3 的写法；太长就截在行边上，`next` 给接着读的参数 | 只读 |
 | `excel_find` | v0.2 | 找一个词或一句话 | `file`、`query`、`sheets`、`range`（`"A1:F200"`）、`within`（`values` 默认 / `formulas` / `both`）、`max_hits`、`context`、`header_row` | engine-core 的 `Found<ExcelLoc>`；每处写成「表「预算」B3（金额 · 房租）」 | 只读 |
-| `excel_edit` | v0.3 | 改格子、在某行后加行、删行 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的和原因、提醒（比如合计的范围会扩进新行）、原文件的 SHA-256；不是 `check_only` 时附新文件的字节 | 新字节 |
+| `excel_edit` | v0.3 | 改格子、在某行后加行、删行 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的原因、提醒（如合计范围扩进新行）；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
 | `excel_create` | v0.3 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
 | `excel_sheet` | v0.4 | 增删、改名、挪动工作表 | `file`、`add`、`delete`、`rename`、`move` | 新文件的字节 + 改了什么 | 新字节 |
 | `excel_format` | v0.4 | 数字格式、加粗、颜色、底色、列宽 | `file`、`ranges`（`sheet`、`range` + 要改的样子） | 新文件的字节 + 改了什么 | 新字节 |
@@ -91,18 +91,17 @@ row.line();                           // cells 视图的一行：3：A=房租 | 
 verify::against_calamine(&bytes, &book)?;   // Vec<Problem>：另一个读法逐格比值和公式
 ```
 
-后面的 Phase 要加的（草案）：
+Phase 1 的写入接口（同步）：
 
 ```rust
-edit::plan(&book, &[Op]) -> Vec<Result<Planned, Refused>>;            // 每处的前后对照（v0.3）
-edit::apply(&bytes, &[Op])?;                        // (Vec<u8>, Report)，写出前用 calamine 核对（v0.3）
-create::xlsx(&[NewSheet])?;                         // Vec<u8>（v0.3）
-verify::compare(&before, &after, &[Op])?;           // Vec<Problem>（v0.3）
+edit::edit(&bytes, &open, &request)?;         // EditResult；check_only 只预览
+edit::create(&sheets, cancel)?;               // 新建 .xlsx，返回同一结果类型
+verify::compare(&before, &after, &request, &open)?; // 独立核对 OOXML 编辑结果
 ```
 
 - `Value = Empty | Text | Number | Date { serial, time_only } | Percent | Bool | Error`：日期一律是 1900 年起算的序号（1904 年起算的已换算）。`Cell::display()` 是值的样子，`Cell::text()` 是带公式的写法（§3）。
 - 读的结构只为读，不留原 XML；v0.3 改文件另走一套保原样的读法（`docs/decisions/0002`）。
-- `Op` 照 Pomelo：`Cell { sheet, cell, value }`、`AddRows { sheet, after, rows }`、`DeleteRow { sheet, row }`，能序列化（App 存在卡片里，用户勾选后原样交回 `apply`）。
+- `Edit` 收三组原坐标操作：`changes`、`add_rows`、`delete_rows`。调用方可以先预览，再把选择的操作作为新请求提交。
 - `Toolkit` 的构造参数（App 交一次）：文件大小上限（默认 50 MB，照 Pomelo）、每个部件解压后的上限（默认 500 MB，防压缩炸弹），就是 `Limits`。
 - `Error` 枚举，中文 `Display`，`kind()` 是种类名；工具包里映射成 engine-core 的 `ToolError`（说明用 `Display`，建议照清单）。`Cancel` 是 engine-core 的。
 
@@ -160,7 +159,7 @@ v0.2 Phase 5 定的，细节和原因见 `docs/decisions/0005`。
 v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 
 - **CSV 的编码**：engine-core v0.3.0 的 `encoding::decode`（和 engine-txt 共用；给了 `encoding` 就照它 → BOM → 没有 BOM 的 UTF-16 → 合法的 UTF-8 → chardetng 猜 GBK、Big5 等 → 替换符太多报 `unknown_encoding`）。编码名写错报 `bad_args`，二进制报 `not_spreadsheet`。
-- **CSV 的分隔符**：照 Pith `csv_rows`，看前 6 行，在逗号、制表符、分号里选出现最多的；`.tsv` 直接用制表符。引号里可以有分隔符、换行，两个引号是一个引号；换行由解码统一成 `\n`。
+- **CSV 的分隔符**：看前 6 行，在引号外的逗号、制表符、分号中选出现最多的；`.tsv` 直接用制表符。引号里可以有分隔符、换行，两个引号是一个引号；换行由解码统一成 `\n`。
 - **CSV 的值**：都是文字，不按样子转成数字或日期；查询时 `>`、`<` 这类按看起来的样子比。行号是第几条记录，表名是文件名。`Book.csv` 给编码、分隔符、换行。
 - **.xls、.xlsb、.ods**：calamine 读值、日期、表的种类和隐藏、.xls 的合并格；公式只给 .ods 的（换成 Excel 的写法），.xls、.xlsb 的 calamine 解不对、只给结果。百分比、隐藏的行列、保护读不到。只读，改的话报 `read_only_format`（v0.3）。
 - **Excel 2003 的 XML**（`Format::Xml2003`，常被存成 .xls）：自己读，值、日期和百分比格式、R1C1 公式换成 A1、合并、隐藏、保护。**网页**冒充的 .xls（HTML、.mht）报 `web_page`，交给 engine-web。
@@ -216,7 +215,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 ## 11. 还没定的
 
 - ~~CSV 要不要能改~~：站主 2026-11-28 定，v0.3 顺带：改格子、增删行，原来的编码、分隔符、换行、引号写法照旧（`docs/decisions/0005`）。
-- **.xlsm 能不能改**（v0.3 定）：宏的部件原字节保留、从不执行；倾向能改。
+- **.xlsm 写入**：与 .xlsx 共用改格和增删行，宏部件原样保留。新建仅输出 .xlsx。见 `docs/decisions/0007-phase1-edit.md`。
 - ~~Numbers 怎么读~~：Phase 4 定了，借本机 Numbers 导出（`docs/decisions/0004`）。
 - ~~按词找的单元~~：站主 2026-11-28 定，一行（`docs/decisions/0005`）。
 - ~~表头的猜法~~：Phase 2 定了（`docs/decisions/0002`），真实文件上看过。

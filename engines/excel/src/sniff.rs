@@ -68,7 +68,7 @@ pub fn sniff(bytes: &[u8], name: &str) -> Result<Format> {
     if is_web_page(&head) {
         return Err(Error::WebPage);
     }
-    if matches!(ext.as_str(), "csv" | "tsv") && !bytes.is_empty() {
+    if matches!(ext.as_str(), "csv" | "tsv") {
         return Ok(Format::Csv);
     }
     Err(Error::NotSpreadsheet)

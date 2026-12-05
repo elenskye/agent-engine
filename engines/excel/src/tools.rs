@@ -4,21 +4,28 @@
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
 //! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
-//! 工具都在本机跑、不花钱、不改文件；`Ctx` 里用到的只有 `files`（读 `file` 参数指的文件）和 `cancel`。
+//! 工具都在本机跑、不花钱；改与建交附件，原文件由调用方管理。只用 `Ctx` 的 `files` 和 `cancel`。
 
 use std::sync::OnceLock;
 
-use engine_core::call::{Ctx, Handler, Output, Quote, ToolError, Toolkit};
+use engine_core::call::{
+    Attachment, AttachmentContent, Ctx, Handler, Output, Quote, ToolError, Toolkit,
+};
 use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
 
-use crate::{Book, Error, FindScope, Limits, Open, Read};
+use crate::edit::{self, Edit, EditResult, NewSheet};
+use crate::{Book, Error, FindScope, Format, Limits, Open, Read, sniff};
+
+const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_outline.json"),
     include_str!("../tools/excel_read.json"),
     include_str!("../tools/excel_find.json"),
+    include_str!("../tools/excel_edit.json"),
+    include_str!("../tools/excel_create.json"),
 ];
 
 /// 默认设置的工具包（文件上限 50 MB、每个部件解压后 500 MB）。App 要改说明、默认值、上限、确认方式或关掉某个
@@ -36,6 +43,8 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("excel_outline", Handler::new(excel_outline)),
             ("excel_read", Handler::new(excel_read)),
             ("excel_find", Handler::new(excel_find)),
+            ("excel_edit", Handler::new(excel_edit)),
+            ("excel_create", Handler::new(excel_create)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -76,6 +85,14 @@ fn tool_error(e: Error) -> ToolError {
     if kind == "cancelled" {
         return ToolError::of(kind);
     }
+    if matches!(e, Error::InvalidEdit(_)) {
+        return ToolError::new(
+            kind,
+            format!("{e}。"),
+            "照工具参数说明填写至少一项有效改动。",
+            true,
+        );
+    }
     let declared = specs()
         .iter()
         .flat_map(|s| s.errors.iter())
@@ -99,8 +116,12 @@ fn tool_error(e: Error) -> ToolError {
     ToolError::new(kind, message, hint, retry)
 }
 
-/// 读文件、认格式、打开。参数已照清单校验、补过默认值。
-fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Book, ToolError> {
+/// 读文件并准备打开选项。参数已照清单校验、补过默认值。
+fn source<'a>(
+    limits: &Limits,
+    args: &'a Value,
+    ctx: &Ctx<'a>,
+) -> Result<(Vec<u8>, Open<'a>), ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
     let bytes = ctx.files.read(file)?;
     ctx.cancel.check()?;
@@ -115,6 +136,11 @@ fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Book, ToolError>
         limits: *limits,
         cancel: Some(ctx.cancel),
     };
+    Ok((bytes, open))
+}
+
+fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Book, ToolError> {
+    let (bytes, open) = source(limits, args, ctx)?;
     Book::open(&bytes, &open).map_err(tool_error)
 }
 
@@ -237,4 +263,114 @@ fn excel_find(
         data,
         ..Output::default()
     })
+}
+
+fn excel_edit(
+    limits: &Limits,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let request: Edit =
+        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let (bytes, open) = source(limits, args, ctx)?;
+    let result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
+    let (name, mime) =
+        if result.bytes.is_some() && !request.check_only && result.rejected.is_empty() {
+            let format = sniff(&bytes, open.name).map_err(tool_error)?;
+            let (ext, mime) = match format {
+                Format::Xlsx => ("xlsx", XLSX_MIME),
+                Format::Xlsm => ("xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
+                Format::Csv if open.name.to_ascii_lowercase().ends_with(".tsv") => {
+                    ("tsv", "text/tab-separated-values")
+                }
+                Format::Csv => ("csv", "text/csv"),
+                _ => return Err(ToolError::of("internal")),
+            };
+            let name = match open.name.rsplit_once('.') {
+                Some((_, suffix)) if suffix.eq_ignore_ascii_case(ext) => open.name.to_owned(),
+                Some((stem, _)) if !stem.is_empty() => format!("{stem}.{ext}"),
+                _ => format!("{}.{ext}", open.name),
+            };
+            (name, mime)
+        } else {
+            (String::new(), "")
+        };
+    Ok(edit_output(result, name, mime, request.check_only))
+}
+
+fn excel_create(
+    _: &Limits,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let name = args["name"].as_str().unwrap_or_default().trim();
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', ':'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(ToolError::new(
+            "bad_args",
+            "工作簿文件名无效。",
+            "name 只写文件名，如 预算.xlsx。",
+            true,
+        ));
+    }
+    let name = if name.to_ascii_lowercase().ends_with(".xlsx") {
+        name.to_owned()
+    } else {
+        format!("{name}.xlsx")
+    };
+    let sheets: Vec<NewSheet> =
+        serde_json::from_value(args["sheets"].clone()).map_err(|_| ToolError::of("bad_args"))?;
+    if sheets.is_empty() {
+        return Err(ToolError::new(
+            "bad_args",
+            "至少需要一张工作表。",
+            "在 sheets 里给出表名和各行数据。",
+            true,
+        ));
+    }
+    let result = edit::create(&sheets, Some(ctx.cancel)).map_err(tool_error)?;
+    Ok(edit_output(result, name, XLSX_MIME, false))
+}
+
+fn edit_output(result: EditResult, name: String, mime: &str, check_only: bool) -> Output {
+    let EditResult {
+        preview,
+        rejected,
+        warnings,
+        bytes,
+    } = result;
+    let mut data = json!({ "preview": preview, "rejected": rejected, "warnings": warnings });
+    let mut output = Output::default();
+    let summary = if !rejected.is_empty() {
+        "有操作被拒绝，整批未生成文件。"
+    } else if check_only {
+        "只预览，未生成文件。"
+    } else if let Some(bytes) = bytes {
+        data["name"] = json!(name);
+        output.attachments.push(Attachment {
+            filename: name,
+            mime_type: mime.into(),
+            content: AttachmentContent::Bytes(bytes),
+        });
+        "文件在附件里。"
+    } else {
+        "没有生成文件。"
+    };
+    output.text = format!("{summary}\n{DATA_NOTE}\n<file-text>");
+    for (heading, lines) in [("预览", &preview), ("拒绝", &rejected), ("提醒", &warnings)] {
+        if !lines.is_empty() {
+            output.text.push_str(&format!("\n\n**{heading}**"));
+            for line in lines {
+                output.text.push_str(&format!("\n- {}", fence(line)));
+            }
+        }
+    }
+    output.text.push_str("\n</file-text>");
+    output.data = data;
+    output
 }

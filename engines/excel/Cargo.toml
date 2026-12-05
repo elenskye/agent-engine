@@ -1,6 +1,6 @@
 [package]
 name = "engine-excel"
-description = "表格引擎：读、查、找 Excel、CSV、Numbers、ODS"
+description = "表格引擎：读取、查询、查找，以及 Excel 和 CSV 的编辑与新建工作簿"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

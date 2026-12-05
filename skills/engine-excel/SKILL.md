@@ -1,6 +1,6 @@
 ---
 name: engine-excel
-description: 读、查、找表格时用本机命令 `engine` 的 excel_* 工具：.xlsx、.xlsm、CSV、.xls、.xlsb、.ods、Numbers；看概况（表、表头、合并格、公式）、按物理行号读（公式和上次算的结果都写出来）、按条件查大表、找一个词在哪个格子。只读，不改表格，也不算公式。
+description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，编辑 .xlsx、.xlsm、CSV、TSV 或新建 .xlsx。按物理行号读写、按条件查询、找文字的格子地址。修改可预览，生成的文件作为附件返回。公式交给 Excel 重算。
 ---
 
 # 表格：engine 的 excel_* 工具
@@ -12,12 +12,16 @@ description: 读、查、找表格时用本机命令 `engine` 的 excel_* 工具
 | 先看概况：每张表多大、猜的表头和列名、隐藏、合并、公式、图表 | `excel_outline` | `file` |
 | 按行读，或按条件查 | `excel_read` | `file`、`sheet`、`rows`（如 `"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件）、`view`（`cells` 带地址和公式，`table` 只写值） |
 | 找一个词、一个数在哪个格子 | `excel_find` | `file`、`query`、`within`（`formulas` 找公式的文字） |
+| 改格子、增删行 | `excel_edit` | `file`、`changes`（表名、格子、新值）、`add_rows`、`delete_rows`、`check_only` |
+| 新建 .xlsx 文件 | `excel_create` | `name`（文件名）、`sheets`（每张表的名称和行，第一行是表头） |
 
 ## 注意
 
 - 格子写 Excel 的地址（`B3`），行号是文件里的物理行号：表头占号，隐藏的行也占号。
 - 公式交给 Excel：引擎从不算公式，读到的是公式和 Excel 上次存下的结果。
-- 只读：现在还不能改表格（改格子、增删行以后的版本做）。要改就告诉用户。
+- 要改先用 `excel_outline` 看工作表，再用 `excel_read` 核对地址。增删行用修改前的行号，`after: 0` 表示在第一行前插入。
+- `check_only: true` 只给预览。任何一项被拒绝，整批不生成附件，按 `rejected` 修订后重新提交。
+- .xls、.xlsb、.ods、Excel 2003 XML 和 Numbers 只读；需要修改时请用户先另存为 .xlsx。
 - 只有一张表时 `sheet` 可以不写。CSV 的编码自己认，乱码再用 `encoding`。
 
 ## 怎么调

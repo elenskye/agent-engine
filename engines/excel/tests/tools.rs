@@ -1,10 +1,11 @@
-//! 工具包（v0.2 Phase 5）：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
+//! 工具包：清单自检、每份清单的例子、附件与命令行 tools / describe / call。
 //! 例子里的文件在 `samples/out/`（测试先把生成样本写进去）和 `samples/fixed/`。
 #![cfg(feature = "samples")]
 
 use std::sync::Once;
 
 use engine_core::Cancel;
+use engine_core::call::AttachmentContent;
 use engine_core::cli::LocalHost;
 use serde_json::{Value, json};
 
@@ -35,7 +36,16 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     samples();
     let toolkit = engine_excel::tools::toolkit();
     let names: Vec<&str> = toolkit.manifest().iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, vec!["excel_outline", "excel_read", "excel_find"]);
+    assert_eq!(
+        names,
+        [
+            "excel_outline",
+            "excel_read",
+            "excel_find",
+            "excel_edit",
+            "excel_create"
+        ]
+    );
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
@@ -218,16 +228,38 @@ fn apps_override_by_name_and_export() {
         "excel_find".into(),
         serde_json::from_value(json!({ "disabled": true })).unwrap(),
     );
+    overrides.insert(
+        "excel_edit".into(),
+        serde_json::from_value(json!({ "defaults": { "check_only": true } })).unwrap(),
+    );
     let toolkit = engine_excel::tools::toolkit()
         .with_overrides(&overrides)
         .unwrap();
     let names: Vec<&str> = toolkit.manifest().iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["excel_outline", "excel_read"]);
+    assert_eq!(
+        names,
+        ["excel_outline", "excel_read", "excel_edit", "excel_create"]
+    );
     let exported = engine_core::overrides::to_anthropic(toolkit.manifest());
     assert_eq!(
         exported[1]["input_schema"]["properties"]["limit"]["maximum"],
         json!(100)
     );
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let out = toolkit
+        .call(
+            "excel_edit",
+            &json!({
+                "file": "samples/out/csv/tab.tsv",
+                "changes": [{ "cell": "B2", "value": "4" }],
+            }),
+            &host.ctx(&cancel),
+        )
+        .unwrap();
+    assert!(out.text.contains("只预览"));
+    assert!(out.attachments.is_empty());
+    assert_eq!(out.data["rejected"], json!([]));
     // 放宽上限整份拒绝
     let mut wider = engine_core::overrides::Overrides::new();
     wider.insert(
@@ -259,7 +291,7 @@ fn command_line() {
     let (code, out) = cli(&["tools"]);
     assert_eq!(code, 0);
     let tools: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 3);
+    assert_eq!(tools.as_array().unwrap().len(), 5);
     let (code, out) = cli(&["describe", "excel_find"]);
     assert_eq!(code, 0);
     assert!(
@@ -298,4 +330,85 @@ fn command_line() {
     assert!(out.contains("\"kind\":\"locked\""));
     let (code, _) = cli(&["call", "excel_outline", "不是 JSON"]);
     assert_eq!(code, 2);
+}
+
+#[test]
+fn edit_outputs_an_attachment_only_when_the_whole_batch_passes() {
+    samples();
+    let file = "samples/out/csv/tab.tsv";
+    let before = std::fs::read(file).unwrap();
+    let changes = json!([{ "cell": "B2", "value": "4" }]);
+    let preview = call(
+        "excel_edit",
+        json!({ "file": file, "changes": changes, "check_only": true }),
+    )
+    .unwrap();
+    assert_eq!(preview.data["rejected"], json!([]));
+    assert!(!preview.data["preview"].as_array().unwrap().is_empty());
+    assert!(preview.data.get("name").is_none());
+    assert!(preview.attachments.is_empty());
+
+    let mut edited = call("excel_edit", json!({ "file": file, "changes": changes })).unwrap();
+    assert_eq!(edited.data["preview"], preview.data["preview"]);
+    assert_eq!(edited.data["name"], "tab.tsv");
+    assert_eq!(edited.attachments.len(), 1);
+    let attachment = edited.attachments.pop().unwrap();
+    assert_eq!(attachment.filename, "tab.tsv");
+    assert_eq!(attachment.mime_type, "text/tab-separated-values");
+    let AttachmentContent::Bytes(bytes) = attachment.content else {
+        panic!("应交回附件字节");
+    };
+    let before_text = String::from_utf8(before.clone()).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&bytes).unwrap(),
+        before_text.replace("苹果\t3\t", "苹果\t4\t")
+    );
+
+    let rejected = call(
+        "excel_edit",
+        json!({
+            "file": file,
+            "changes": [{ "cell": "B2", "value": "4" }, { "cell": "A0", "value": "无效" }],
+        }),
+    )
+    .unwrap();
+    assert!(!rejected.data["rejected"].as_array().unwrap().is_empty());
+    assert!(rejected.attachments.is_empty());
+    assert_eq!(std::fs::read(file).unwrap(), before);
+}
+
+#[test]
+fn create_outputs_a_readable_workbook_attachment() {
+    let mut out = call(
+        "excel_create",
+        json!({
+            "name": "预算",
+            "sheets": [
+                { "name": "支出", "rows": [["项目", "金额"], ["房租", "3000"]] },
+                { "name": "收入", "rows": [["项目", "金额"], ["工资", "6000"]] },
+            ],
+        }),
+    )
+    .unwrap();
+    assert_eq!(out.data["rejected"], json!([]));
+    assert_eq!(out.data["name"], "预算.xlsx");
+    assert_eq!(out.attachments.len(), 1);
+    let attachment = out.attachments.pop().unwrap();
+    assert_eq!(attachment.filename, "预算.xlsx");
+    assert_eq!(
+        attachment.mime_type,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    let AttachmentContent::Bytes(bytes) = attachment.content else {
+        panic!("应交回附件字节");
+    };
+    let book = engine_excel::Book::open(&bytes, &engine_excel::Open::new("预算.xlsx")).unwrap();
+    assert_eq!(book.outline().unwrap().sheets.len(), 2);
+    let rows = book
+        .read(&engine_excel::Read {
+            sheet: "支出".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(rows.text.contains("2：A=房租 | B=3000"));
 }
