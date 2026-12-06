@@ -250,3 +250,151 @@ fn a_new_workbook_has_size_limits() {
     ));
     assert!(create_limited(&sheets, &Limits::default(), None).is_ok());
 }
+
+/// 增删列的 Excel 验收：加一个月（每行合计扩进新列，新列写合计）、删一列（合计缩回），
+/// Excel 打开不弹修复（弹了脚本就等不到工作簿）、重算、另存，读回的结果对。
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "借本机 Microsoft Excel 打开合成样本、重算并保存临时副本"]
+fn excel_recalculates_after_column_edits() {
+    use engine_excel::{
+        Book, Value,
+        edit::{AddCols, DeleteCols},
+    };
+    use std::fs;
+
+    let rows = [
+        vec!["项目", "一月", "二月", "合计"],
+        vec!["房租", "3", "4", "=SUM(B2:C2)"],
+        vec!["水电", "1", "2", "=SUM(B3:C3)"],
+        vec!["合计", "=SUM(B2:B3)", "=SUM(C2:C3)", "=SUM(D2:D3)"],
+    ];
+    let source = create(
+        &[NewSheet {
+            name: "预算".into(),
+            rows: rows
+                .iter()
+                .map(|r| r.iter().map(|s| s.to_string()).collect())
+                .collect(),
+        }],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let open = Open::new("budget.xlsx");
+    let added = edit(
+        &source,
+        &open,
+        &Edit {
+            add_cols: vec![AddCols {
+                sheet: "预算".into(),
+                after: "C".into(),
+                cols: vec![["三月", "5", "6", "=SUM(D2:D3)"].map(String::from).to_vec()],
+                from_row: 1,
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let deleted = edit(
+        &source,
+        &open,
+        &Edit {
+            delete_cols: vec![DeleteCols {
+                sheet: "预算".into(),
+                cols: vec!["B".into()],
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+
+    let dir = std::env::temp_dir().join(format!("engine-excel-cols-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    // 每格：(列, 行, 公式, 重算后的值)
+    type Expected = Vec<(u32, u32, &'static str, f64)>;
+    let cases: [(&str, Vec<u8>, Expected); 2] = [
+        (
+            "added",
+            added,
+            vec![
+                (5, 2, "SUM(B2:D2)", 12.0),
+                (5, 3, "SUM(B3:D3)", 9.0),
+                (4, 4, "SUM(D2:D3)", 11.0),
+                (5, 4, "SUM(E2:E3)", 21.0),
+            ],
+        ),
+        (
+            "deleted",
+            deleted,
+            vec![
+                (3, 2, "SUM(B2:B2)", 4.0),
+                (2, 4, "SUM(B2:B3)", 6.0),
+                (3, 4, "SUM(C2:C3)", 6.0),
+            ],
+        ),
+    ];
+    for (name, bytes, expected) in cases {
+        let path = dir.join(format!("{name}-{}.xlsx", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        recalc_in_excel(&path);
+        let bytes = fs::read(&path).unwrap();
+        let sheet = Book::open(&bytes, &open).unwrap().sheet("预算").unwrap();
+        for (col, row, formula, value) in expected {
+            let cell = sheet.cell(col, row).unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(formula), "{name} {col},{row}");
+            assert_eq!(cell.value, Value::Number(value), "{name} {col},{row}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 用系统的打开文件事件把临时副本交给 Excel，按文件名找到工作簿，重算、保存、关掉。
+#[cfg(target_os = "macos")]
+fn recalc_in_excel(path: &std::path::Path) {
+    use std::process::Command;
+    assert!(
+        Command::new("/usr/bin/open")
+            .args(["-g", "-b", "com.microsoft.Excel"])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let script = r#"on run argv
+set testName to item 1 of argv
+tell application "Microsoft Excel"
+    with timeout of 45 seconds
+        repeat 100 times
+            if exists workbook testName then exit repeat
+            delay 0.2
+        end repeat
+        set testBook to workbook testName
+        try
+            calculate (worksheet 1 of testBook)
+            save testBook
+        on error msg number num
+            close testBook saving no
+            error msg number num
+        end try
+        close testBook saving no
+    end timeout
+end tell
+end run"#;
+    let run = Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .arg(path.file_name().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "Excel 未完成打开、重算和保存：{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

@@ -465,3 +465,91 @@ fn real_edits() {
     println!("核对并读回 {written} 份，因加密或所选位置不可改等原因跳过 {refused} 份");
     assert!(written > 0, "没有验收到任何可写样本");
 }
+
+/// 增删列：每份选第一张能改的工作表，在 A 列后加一列、删掉原来的 C 列（只有不到三列时只加），
+/// 公开入口独立核对过才交文件；读回新列。拒绝的按原因归类打出来。原件只读，只在内存中改。
+#[test]
+#[ignore]
+fn real_column_edits() {
+    use engine_excel::{
+        Error,
+        edit::{AddCols, DeleteCols, Edit, edit},
+    };
+    let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
+    let (mut written, mut skipped) = (0, 0);
+    let mut reasons: BTreeMap<String, u32> = BTreeMap::new();
+    for path in real_files(&root) {
+        let ext = path
+            .extension()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "xlsx" | "xlsm" | "csv" | "tsv") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        let open = Open::new(&name);
+        let book = match Book::open(&bytes, &open) {
+            Ok(b) => b,
+            Err(Error::Locked) => {
+                skipped += 1;
+                continue;
+            }
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let mut edited = false;
+        for info in &book.sheets {
+            if info.kind != SheetKind::Worksheet {
+                continue;
+            }
+            let wide = book
+                .sheet(&info.name)
+                .is_ok_and(|s| s.rows.iter().any(|r| r.cells.iter().any(|c| c.col >= 3)));
+            let request = Edit {
+                add_cols: vec![AddCols {
+                    sheet: info.name.clone(),
+                    after: "A".into(),
+                    cols: vec![vec!["phase-two".into(), "x".into()]],
+                    from_row: 1,
+                }],
+                delete_cols: if wide {
+                    vec![DeleteCols {
+                        sheet: info.name.clone(),
+                        cols: vec!["C".into()],
+                    }]
+                } else {
+                    vec![]
+                },
+                ..Edit::default()
+            };
+            let report = edit(&bytes, &open, &request).unwrap_or_else(|e| panic!("{name}: {e}"));
+            if !report.rejected.is_empty() {
+                for r in &report.rejected {
+                    // 归类：去掉表名、格子这些因文件而异的部分
+                    let kind = r.split('：').next().unwrap_or(r);
+                    let kind = kind.split('」').next_back().unwrap_or(kind);
+                    *reasons.entry(kind.to_string()).or_default() += 1;
+                }
+                continue;
+            }
+            let output = report.bytes.expect("已通过的改动应交回新文件");
+            let reopened = Book::open(&output, &open).unwrap();
+            let sheet = reopened.sheet(&info.name).unwrap();
+            assert_eq!(sheet.cell(2, 1).unwrap().display(), "phase-two", "{name}");
+            assert_eq!(sheet.cell(2, 2).unwrap().display(), "x", "{name}");
+            edited = true;
+            break;
+        }
+        if edited {
+            written += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    println!("增删列核对并读回 {written} 份，跳过 {skipped} 份（加密，或每张表都不能增删列）");
+    for (reason, n) in &reasons {
+        println!("  拒绝 {n} 次：{reason}");
+    }
+    assert!(written > 0, "没有验收到任何可写样本");
+}

@@ -1,4 +1,4 @@
-//! Excel 与 CSV 的改动使用原文件的物理行号。一次请求全部通过才交付新文件。
+//! Excel 与 CSV 的改动使用原文件的物理行号和列字母。一次请求全部通过才交付新文件。
 
 use crate::{Cancel, Error, Format, Limits, Open, Result, csv_edit, ooxml_edit, sniff, verify};
 use serde::Deserialize;
@@ -27,12 +27,38 @@ pub struct DeleteRows {
     pub rows: Vec<u32>,
 }
 
+/// 在某列后插入几列。`cols` 的每一项是一列，从 `from_row` 行往下的值。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddCols {
+    #[serde(default)]
+    pub sheet: String,
+    /// 改之前的列字母，在这一列后插入；空字符串表示在 A 列前。
+    pub after: String,
+    pub cols: Vec<Vec<String>>,
+    #[serde(default = "first_row")]
+    pub from_row: u32,
+}
+
+fn first_row() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeleteCols {
+    #[serde(default)]
+    pub sheet: String,
+    /// 改之前的列字母。
+    pub cols: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Edit {
     pub changes: Vec<Change>,
     pub add_rows: Vec<AddRows>,
     pub delete_rows: Vec<DeleteRows>,
+    pub add_cols: Vec<AddCols>,
+    pub delete_cols: Vec<DeleteCols>,
     pub check_only: bool,
 }
 
@@ -56,7 +82,12 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
     if let Some(cancel) = open.cancel {
         cancel.check()?;
     }
-    if request.changes.is_empty() && request.add_rows.is_empty() && request.delete_rows.is_empty() {
+    if request.changes.is_empty()
+        && request.add_rows.is_empty()
+        && request.delete_rows.is_empty()
+        && request.add_cols.is_empty()
+        && request.delete_cols.is_empty()
+    {
         return Err(Error::InvalidEdit("没有指定改动"));
     }
     if bytes.len() as u64 > open.limits.max_file {

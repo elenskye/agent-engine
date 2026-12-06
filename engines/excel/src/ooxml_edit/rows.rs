@@ -1,4 +1,4 @@
-//! 一张表上的写入：改格子、插行删行、平移表内的范围和公式，写回工作表 XML。
+//! 一张表上的写入：改格子、插行删行、插列删列、平移表内的范围和公式，写回工作表 XML。
 use super::*;
 
 impl Sheet {
@@ -254,6 +254,147 @@ impl Sheet {
         Ok(())
     }
 
+    /// 在第 `after` 列后插列（0 是 A 列前）：照抄左边那列（A 列前插时抄右边那列）的列宽和每格样式。
+    /// `cols[k]` 是第 k 个新列从 `from_row` 行往下的值；`adjust` 把新列里写的公式（第几列新列）换到
+    /// 这一刻的列号，见 `new_line_formula`。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn insert_cols(
+        &mut self,
+        styles: &mut Styles,
+        has_styles: bool,
+        date1904: bool,
+        (after, from_row): (u32, u32),
+        cols: &[Vec<String>],
+        adjust: &dyn Fn(String, u32) -> Result<String, String>,
+        cancel: Option<&Cancel>,
+    ) -> Result<(), String> {
+        let count = cols.len() as u32;
+        let model = after.max(1);
+        // 每行照着抄的那格的样式（改列号之前取）。
+        let mut looks: HashMap<u32, u32> = HashMap::new();
+        for r in &self.rows {
+            if let Some(s) = r.cells.iter().find(|c| c.col == model).and_then(|c| c.s) {
+                looks.insert(r.r, s);
+            }
+        }
+        self.move_cols(Shift::InsertCols { after, count }, cancel)?;
+        let mut wanted: Vec<u32> = looks.keys().copied().collect();
+        for column in cols {
+            for (k, value) in column.iter().enumerate() {
+                if !value.trim().is_empty() {
+                    wanted.push(from_row + k as u32);
+                }
+            }
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        let pfx = self.pfx.clone();
+        for number in wanted {
+            check_cancel(cancel)?;
+            let at = match self.rows.binary_search_by_key(&number, |r| r.r) {
+                Ok(i) => i,
+                Err(i) => {
+                    self.rows.insert(
+                        i,
+                        Row {
+                            r: number,
+                            ..Row::default()
+                        },
+                    );
+                    i
+                }
+            };
+            let s = looks.get(&number).copied();
+            let mut new_cells = vec![];
+            for (k, column) in cols.iter().enumerate() {
+                let col = after + k as u32 + 1;
+                let value = number
+                    .checked_sub(from_row)
+                    .and_then(|i| column.get(i as usize))
+                    .map_or("", |v| v.as_str());
+                if s.is_none() && value.trim().is_empty() {
+                    continue;
+                }
+                let s = s.or_else(|| self.new_cell_style(&self.rows[at], col));
+                let mut c = Cell {
+                    col,
+                    s,
+                    t: None,
+                    other: String::new(),
+                    f: None,
+                    v: None,
+                    is_raw: None,
+                    rest: String::new(),
+                    raw: None,
+                };
+                let v = match typed(value, None, false, styles.is_date(s), date1904)? {
+                    Typed::Formula(f) => Typed::Formula(adjust(f, col)?),
+                    v => v,
+                };
+                fill(&mut c, styles, has_styles, v, &pfx);
+                new_cells.push(c);
+            }
+            let row = &mut self.rows[at];
+            let i = row.cells.partition_point(|c| c.col <= after);
+            row.cells.splice(i..i, new_cells);
+        }
+        self.changed = true;
+        Ok(())
+    }
+
+    /// 平移列号以及工作表内与列绑定的东西：格子、数组公式的范围、合并格、尾部的范围、`<cols>` 的列宽和样式。
+    pub(super) fn move_cols(&mut self, m: Shift, cancel: Option<&Cancel>) -> Result<(), String> {
+        self.expand_shared(None);
+        let name = self.name.clone();
+        for r in &mut self.rows {
+            check_cancel(cancel)?;
+            if let Shift::DeleteCols(gone) = m {
+                r.cells.retain(|c| gone.binary_search(&c.col).is_err());
+            }
+            for c in &mut r.cells {
+                let n = m.one(c.col).ok_or_else(bad)?;
+                if n > MAX_COL {
+                    return Err("新增列会把现有数据移出 Excel 的列数上限".into());
+                }
+                if n != c.col {
+                    c.col = n;
+                    c.raw = None;
+                }
+                if let Some(f) =
+                    c.f.as_mut()
+                        .filter(|f| f.kind == FKind::Array || f.kind == FKind::Table)
+                    && let Some(reference) = &f.reference
+                {
+                    check_range_bounds(reference, m, &name)?;
+                    if let Some(moved) = moved_sqref(reference, m) {
+                        f.reference = Some(moved);
+                        c.raw = None;
+                    }
+                }
+            }
+        }
+        if self.merged.iter().any(|(first, _, last, _)| {
+            m.span(*first, *last)
+                .is_some_and(|(x, y)| x > MAX_COL || y > MAX_COL)
+        }) {
+            return Err("新增列会把合并范围移出 Excel 的列数上限".into());
+        }
+        self.merged = self
+            .merged
+            .iter()
+            .filter_map(|(a, b, c, d)| m.span(*a, *c).map(|(x, y)| (x, *b, y, *d)))
+            .collect();
+        self.tail = moved_tail(&self.tail, &self.name, m)?;
+        self.head = moved_col_widths(&self.head, m)?;
+        self.cols = self
+            .cols
+            .iter()
+            .filter_map(|&(a, b, style)| col_range(a, b, m).map(|(x, y)| (x, y, style)))
+            .collect();
+        self.changed = true;
+        Ok(())
+    }
+
     pub(super) fn formulas_moved(
         &mut self,
         sheet: &str,
@@ -273,10 +414,7 @@ impl Sheet {
             self.expand_shared(None);
         }
         let here = self.name.clone();
-        let insert = match m {
-            Shift::Insert { after, count } => Some((after, count)),
-            Shift::Delete(_) => None,
-        };
+        let axis = m.axis();
         for r in &mut self.rows {
             check_cancel(cancel)?;
             for c in &mut r.cells {
@@ -284,11 +422,16 @@ impl Sheet {
                 if f.text.is_empty() {
                     continue;
                 }
+                let pos = match axis {
+                    Axis::Row => r.r,
+                    Axis::Col => c.col,
+                };
                 let mut new = shift_formula(&f.text, &here, sheet, m)?;
-                if let Some((after, count)) =
-                    insert.filter(|(after, _)| grows_into(&f.text, &here, sheet, r.r, *after))
+                if let Some((after, count)) = m
+                    .inserted()
+                    .filter(|(after, _)| grows_into(axis, &f.text, &here, sheet, pos, *after))
                 {
-                    new = grown_into(&new, &here, sheet, r.r, after, count);
+                    new = grown_into(axis, &new, &here, sheet, pos, after, count);
                 }
                 if new != f.text {
                     f.text = new;
@@ -398,6 +541,86 @@ pub(super) fn cell_xml(p: &str, row: u32, c: &Cell) -> String {
         out.push_str(&format!(">{inner}</{p}c>"));
     }
     out
+}
+
+/// `<col min max>` 这一段列增删以后的样子；整段删光交 `None`。插入时，盖住左边那列（在 A 列前插时是
+/// 第一列）的那段扩进新列，右边的整段右移；超出 XFD 的截掉，停在 XFD 的末端不动。
+pub(super) fn col_range(min: u32, max: u32, m: Shift) -> Option<(u32, u32)> {
+    match m.inserted() {
+        None => m.span(min, max),
+        Some((after, count)) => {
+            let end = |n: u32| {
+                if max == MAX_COL {
+                    MAX_COL
+                } else {
+                    n.min(MAX_COL)
+                }
+            };
+            let anchor = after.max(1);
+            if min <= anchor && anchor <= max {
+                Some((min, end(max + count)))
+            } else if min > after {
+                (min + count <= MAX_COL).then(|| (min + count, end(max + count)))
+            } else {
+                Some((min, max))
+            }
+        }
+    }
+}
+
+/// 改写表头里 `<cols>` 的每一段：列宽、样式跟着列走；一段都不剩时整个 `<cols>` 去掉（Excel 不认空的）。
+pub(super) fn moved_col_widths(head: &str, m: Shift) -> Result<String, String> {
+    let mut r = Reader::from_str(head);
+    let mut patches: Vec<(usize, usize, String)> = vec![];
+    let (mut start, mut close, mut kept, mut seen) = (None, None, 0, false);
+    loop {
+        let at = r.buffer_position() as usize;
+        match r.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "cols" => start = Some(at),
+            Ok(Event::End(e)) if e.local_name().as_ref() == "cols" => {
+                close = Some(r.buffer_position() as usize)
+            }
+            Ok(Event::Empty(e)) if e.local_name().as_ref() == "col" => {
+                seen = true;
+                let end = r.buffer_position() as usize;
+                let num = |k: &str| attr(&e, k).and_then(|v| v.parse::<u32>().ok());
+                let (Some(min), Some(max)) = (num("min"), num("max")) else {
+                    return Err(bad());
+                };
+                match col_range(min, max, m) {
+                    None => patches.push((at, end, String::new())),
+                    Some((x, y)) => {
+                        kept += 1;
+                        let raw = &head[at..end];
+                        for (key, old, new) in [("min", min, x), ("max", max, y)] {
+                            if old != new
+                                && let Some((a, b)) = attribute_value(raw, key)
+                            {
+                                patches.push((at + a, at + b, new.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "sheetData" => break,
+            Ok(Event::Eof) => break,
+            Err(_) => return Err(bad()),
+            _ => {}
+        }
+    }
+    let mut out = head.to_string();
+    if seen
+        && kept == 0
+        && let (Some(a), Some(b)) = (start, close)
+    {
+        out.replace_range(a..b, "");
+        return Ok(out);
+    }
+    patches.sort_by_key(|p| std::cmp::Reverse(p.0));
+    for (a, b, t) in patches {
+        out.replace_range(a..b, &t);
+    }
+    Ok(out)
 }
 
 pub(super) fn with_dimension(head: &str, range: &str) -> String {

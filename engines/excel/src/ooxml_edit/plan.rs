@@ -1,4 +1,4 @@
-//! 规划：打开要改的工作簿，把每处改动换成预览和待执行的操作，写不了的在这里拒绝。
+//! 规划：打开要改的工作簿，把每处改动换成预览和待执行的操作（改格子、增删行、增删列），写不了的在这里拒绝。
 use super::*;
 
 /// 用改前的物理位置表示一次操作。
@@ -17,6 +17,16 @@ pub(super) enum Op {
     DeleteRow {
         sheet: String,
         row: u32,
+    },
+    AddCols {
+        sheet: String,
+        after: u32,
+        from_row: u32,
+        cols: Vec<Vec<String>>,
+    },
+    DeleteCol {
+        sheet: String,
+        col: u32,
     },
 }
 
@@ -41,8 +51,8 @@ pub(super) struct Workbook {
     /// 透视缓存的来源表。
     pub(super) pivot_sources: Vec<String>,
     pub(super) cancel: Option<Cancel>,
-    /// 删行的检查和行号无关，每张表算一次。
-    pub(super) delete_checked: RefCell<HashMap<usize, Result<(), String>>>,
+    /// 删行（列）的检查和行号（列号）无关，每张表每个方向算一次。
+    pub(super) delete_checked: RefCell<HashMap<(usize, Axis), Result<(), String>>>,
 }
 
 /// 一段 XML 里所有叫 `local` 的元素的文字。
@@ -428,21 +438,24 @@ impl Workbook {
         })
     }
 
+    /// 这张表能不能增删行（列，看 `m`）：保护、图表、表格对象、批注、透视表、扩展条件格式，别处的图表、
+    /// 透视表、扩展规则点到它，或者有公式挪不了。
     pub(super) fn check_row_ops(&self, i: usize, m: Shift) -> Result<(), String> {
         let s = &self.sheets[i];
+        let verb = m.axis().verb();
         if s.protected {
             return Err(format!("表「{}」设了保护，不能改", s.name));
         }
         if !s.fixed.is_empty() {
             return Err(format!(
-                "表「{}」有{}，加行删行会错位：只能改格子",
+                "表「{}」有{}，{verb}会错位：只能改格子",
                 s.name,
                 s.fixed.join("、")
             ));
         }
         if self.chart_formulas.iter().any(|f| refers_to(f, &s.name)) {
             return Err(format!(
-                "有图表引用表「{}」，加行删行图表会错位：只能改格子",
+                "有图表引用表「{}」，{verb}图表会错位：只能改格子",
                 s.name
             ));
         }
@@ -452,7 +465,7 @@ impl Workbook {
             .any(|p| p.eq_ignore_ascii_case(&s.name))
         {
             return Err(format!(
-                "有数据透视表以表「{}」为数据源，加行删行会错位：只能改格子",
+                "有数据透视表以表「{}」为数据源，{verb}会错位：只能改格子",
                 s.name
             ));
         }
@@ -462,7 +475,7 @@ impl Workbook {
             .find(|o| o.name != s.name && o.ext_formulas.iter().any(|f| refers_to(f, &s.name)))
         {
             return Err(format!(
-                "表「{}」的扩展条件格式或数据验证引用了表「{}」，加行删行会错位：只能改格子",
+                "表「{}」的扩展条件格式或数据验证引用了表「{}」，{verb}会错位：只能改格子",
                 other.name, s.name
             ));
         }
@@ -478,7 +491,7 @@ impl Workbook {
                     {
                         shift_formula(text, &other.name, &s.name, m).map_err(|e| {
                             format!(
-                                "表「{}」{}{}：{e}，加行删行算不对",
+                                "表「{}」{}{}：{e}，{verb}算不对",
                                 other.name,
                                 col_name(c.col),
                                 r.r
@@ -549,8 +562,8 @@ impl Workbook {
         })
     }
 
-    /// 在 `sheet` 的第 `row` 行后加行时会扩进新行的范围（所有表上的），写成「表「…」B6（=…）」。
-    pub(super) fn ranges_ending_at(&self, sheet: &str, row: u32) -> Vec<String> {
+    /// 在 `sheet` 的第 `n` 行（列）后加行（列）时会扩进新行（列）的范围（所有表上的），写成「表「…」B6（=…）」。
+    pub(super) fn ranges_ending_at(&self, axis: Axis, sheet: &str, n: u32) -> Vec<String> {
         let Ok(i) = self.sheet_index(sheet) else {
             return vec![];
         };
@@ -565,7 +578,11 @@ impl Workbook {
                     let Some(f) = self.formula_text(s, r.r, c) else {
                         continue;
                     };
-                    if grows_into(&f, &s.name, target, r.r, row) {
+                    let pos = match axis {
+                        Axis::Row => r.r,
+                        Axis::Col => c.col,
+                    };
+                    if grows_into(axis, &f, &s.name, target, pos, n) {
                         out.push(format!(
                             "表「{}」{}{}（={}）",
                             s.name,
@@ -586,13 +603,7 @@ impl Workbook {
         if !(1..=MAX_ROW).contains(&row) {
             return Err(format!("表「{}」没有第 {row} 行", s.name));
         }
-        let checked = self.delete_checked.borrow().get(&i).cloned();
-        let checked = checked.unwrap_or_else(|| {
-            let result = self.check_row_ops(i, Shift::Delete(&[row]));
-            self.delete_checked.borrow_mut().insert(i, result.clone());
-            result
-        });
-        checked?;
+        self.check_once(i, Shift::Delete(&[row]))?;
         if let Some((a, b, c, d)) = s.merged.iter().find(|(_, b, _, d)| row >= *b && row <= *d) {
             return Err(format!(
                 "第 {row} 行有合并的格子（{}{b}:{}{d}），不能删",
@@ -622,6 +633,167 @@ impl Workbook {
             op: Op::DeleteRow {
                 sheet: s.name.clone(),
                 row,
+            },
+        })
+    }
+    /// 删行（列）的检查和号无关：每张表每个方向只做一次。
+    fn check_once(&self, i: usize, m: Shift) -> Result<(), String> {
+        let key = (i, m.axis());
+        let checked = self.delete_checked.borrow().get(&key).cloned();
+        checked.unwrap_or_else(|| {
+            let result = self.check_row_ops(i, m);
+            self.delete_checked.borrow_mut().insert(key, result.clone());
+            result
+        })
+    }
+
+    /// 一列从上到下的字，写成「2=甲 | 3=乙」。
+    fn col_text(&self, s: &Sheet, col: u32) -> String {
+        s.rows
+            .iter()
+            .filter_map(|r| {
+                let c = r.cells.iter().find(|c| c.col == col)?;
+                let text = self.cell_text(s, r.r, c);
+                (!text.is_empty()).then(|| format!("{}={text}", r.r))
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    /// 数组公式的范围（首列、首行、末列、末行）和它所在的格子。
+    fn array_ranges(&self, s: &Sheet) -> Vec<((u32, u32, u32, u32), String)> {
+        let mut out = vec![];
+        for r in &s.rows {
+            for c in &r.cells {
+                if let Some(area) =
+                    c.f.as_ref()
+                        .filter(|f| f.kind == FKind::Array || f.kind == FKind::Table)
+                        .and_then(|f| f.reference.as_deref())
+                        .and_then(Area::parse)
+                {
+                    out.push((area.bounds(), cell_name(c.col, r.r)));
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn plan_add_cols(
+        &self,
+        sheet: &str,
+        after: &str,
+        from_row: u32,
+        cols: &[Vec<String>],
+    ) -> Result<Planned, String> {
+        let i = self.sheet_index(sheet)?;
+        let s = &self.sheets[i];
+        let after_text = after.trim();
+        let after = if after_text.is_empty() {
+            0
+        } else {
+            col_number(&after_text.to_ascii_uppercase()).ok_or_else(|| {
+                format!("「{after_text}」不是列字母（写 C 这样的；在 A 列前插入写空字符串）")
+            })?
+        };
+        if cols.is_empty() {
+            return Err("要加的列是空的".into());
+        }
+        if cols.len() > MAX_COL as usize || after > MAX_COL - cols.len() as u32 {
+            return Err("超出了 Excel 的列数".into());
+        }
+        let tallest = cols.iter().map(Vec::len).max().unwrap_or(0);
+        if !(1..=MAX_ROW).contains(&from_row) || tallest > (MAX_ROW - from_row + 1) as usize {
+            return Err("超出了 Excel 的行数".into());
+        }
+        let count = cols.len() as u32;
+        self.check_row_ops(i, Shift::InsertCols { after, count })?;
+        if let Some((a, b, c, d)) = s
+            .merged
+            .iter()
+            .find(|(a, _, c, _)| after >= *a && after < *c)
+        {
+            return Err(format!(
+                "{} 列在合并的 {}{b}:{}{d} 中间，不能在这里加列",
+                col_name(after),
+                col_name(*a),
+                col_name(*c)
+            ));
+        }
+        if let Some((_, at)) = self
+            .array_ranges(s)
+            .into_iter()
+            .find(|((a, _, c, _), _)| after >= *a && after < *c)
+        {
+            return Err(format!(
+                "{} 列在数组公式 {at} 的范围中间，不能在这里加列",
+                col_name(after)
+            ));
+        }
+        for v in cols.iter().flatten() {
+            if let Some(f) = v.trim().strip_prefix('=') {
+                formula_for_file(f)?;
+            }
+        }
+        let text = cols
+            .iter()
+            .map(|c| c.iter().map(|v| v.trim()).collect::<Vec<_>>().join(" | "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let place = if after == 0 {
+            "A 列前".to_string()
+        } else {
+            format!("{} 列后", col_name(after))
+        };
+        let from = if from_row == 1 {
+            String::new()
+        } else {
+            format!("（从第 {from_row} 行起）")
+        };
+        Ok(Planned {
+            label: format!("表「{}」{place}加 {count} 列{from}", s.name),
+            before: String::new(),
+            after: text,
+            op: Op::AddCols {
+                sheet: s.name.clone(),
+                after,
+                from_row,
+                cols: cols.to_vec(),
+            },
+        })
+    }
+
+    pub(super) fn plan_delete_col(&self, sheet: &str, col: &str) -> Result<Planned, String> {
+        let i = self.sheet_index(sheet)?;
+        let s = &self.sheets[i];
+        let letters = col.trim();
+        let col = col_number(&letters.to_ascii_uppercase())
+            .ok_or_else(|| format!("「{letters}」不是列字母（写 D 这样的）"))?;
+        let name = col_name(col);
+        self.check_once(i, Shift::DeleteCols(&[col]))?;
+        if let Some((a, b, c, d)) = s.merged.iter().find(|(a, _, c, _)| col >= *a && col <= *c) {
+            return Err(format!(
+                "第 {name} 列有合并的格子（{}{b}:{}{d}），不能删",
+                col_name(*a),
+                col_name(*c)
+            ));
+        }
+        if let Some((_, at)) = self
+            .array_ranges(s)
+            .into_iter()
+            .find(|((a, _, c, _), _)| col >= *a && col <= *c && a != c)
+        {
+            return Err(format!("第 {name} 列有数组公式 {at} 的一部分，不能删"));
+        }
+        if vanishes(&s.tail, Shift::DeleteCols(&[col])) {
+            return Err(format!("第 {name} 列有条件格式、数据验证或超链接，不能删"));
+        }
+        Ok(Planned {
+            label: format!("表「{}」删第 {name} 列", s.name),
+            before: self.col_text(s, col),
+            after: String::new(),
+            op: Op::DeleteCol {
+                sheet: s.name.clone(),
+                col,
             },
         })
     }

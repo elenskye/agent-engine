@@ -1,35 +1,112 @@
-//! 增删行时引用怎么移：行号的平移（`Shift`）、公式和范围的改写、合计扩进新行、自引用和点名某张表的判断。
+//! 增删行列时引用怎么移：行号、列号的平移（`Shift`）、公式和范围的改写、合计扩进新行新列、自引用和点名某张表的判断。
 use super::*;
 
-/// 写入时的一步：在 `after` 后插 `count` 行，或一次删掉几行（行号从小到大、不重复）。
+/// 增删的是行还是列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Axis {
+    Row,
+    Col,
+}
+
+impl Axis {
+    /// 这个方向的上限：1048576 行、16384 列。
+    pub(super) fn max(self) -> u32 {
+        match self {
+            Axis::Row => MAX_ROW,
+            Axis::Col => MAX_COL,
+        }
+    }
+
+    /// 拒绝原因里的说法。
+    pub(super) fn verb(self) -> &'static str {
+        match self {
+            Axis::Row => "加行删行",
+            Axis::Col => "增删列",
+        }
+    }
+
+    pub(super) fn unit(self) -> &'static str {
+        match self {
+            Axis::Row => "行",
+            Axis::Col => "列",
+        }
+    }
+
+    /// 一端在这个方向上的号。
+    pub(super) fn of(self, e: End) -> u32 {
+        match self {
+            Axis::Row => e.row,
+            Axis::Col => e.col,
+        }
+    }
+
+    pub(super) fn with(self, e: End, n: u32) -> End {
+        match self {
+            Axis::Row => End { row: n, ..e },
+            Axis::Col => End { col: n, ..e },
+        }
+    }
+
+    /// 插入的一步。
+    pub(super) fn insert<'a>(self, after: u32, count: u32) -> Shift<'a> {
+        match self {
+            Axis::Row => Shift::Insert { after, count },
+            Axis::Col => Shift::InsertCols { after, count },
+        }
+    }
+}
+
+/// 写入时的一步：在 `after` 后插 `count` 行（列），或一次删掉几行（列）（号从小到大、不重复）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Shift<'a> {
     Insert { after: u32, count: u32 },
     Delete(&'a [u32]),
+    InsertCols { after: u32, count: u32 },
+    DeleteCols(&'a [u32]),
 }
 
 impl Shift<'_> {
-    pub(super) fn one(self, row: u32) -> Option<u32> {
+    pub(super) fn axis(self) -> Axis {
         match self {
-            Shift::Insert { after, count } => Some(if row > after { row + count } else { row }),
-            Shift::Delete(gone) => match gone.binary_search(&row) {
+            Shift::Insert { .. } | Shift::Delete(_) => Axis::Row,
+            Shift::InsertCols { .. } | Shift::DeleteCols(_) => Axis::Col,
+        }
+    }
+
+    /// 插入时的 (after, count)。
+    pub(super) fn inserted(self) -> Option<(u32, u32)> {
+        match self {
+            Shift::Insert { after, count } | Shift::InsertCols { after, count } => {
+                Some((after, count))
+            }
+            Shift::Delete(_) | Shift::DeleteCols(_) => None,
+        }
+    }
+
+    /// 一个号（行号或列号，看 `axis`）的去向；被删的交 `None`。
+    pub(super) fn one(self, n: u32) -> Option<u32> {
+        match self {
+            Shift::Insert { after, count } | Shift::InsertCols { after, count } => {
+                Some(if n > after { n + count } else { n })
+            }
+            Shift::Delete(gone) | Shift::DeleteCols(gone) => match gone.binary_search(&n) {
                 Ok(_) => None,
-                Err(below) => Some(row - below as u32),
+                Err(below) => Some(n - below as u32),
             },
         }
     }
 
-    /// 平移范围的两端，整段删光时返回空。停在最后一行（1048576）的范围照 Excel：末端留在最后一行。
+    /// 平移范围的两端，整段删光时返回空。停在最后一行（列）的范围照 Excel：末端留在最后一行（列）。
     pub(super) fn span(self, a: u32, b: u32) -> Option<(u32, u32)> {
+        let max = self.axis().max();
         match self {
-            Shift::Insert { .. } => Some((
-                self.one(a)?,
-                if b == MAX_ROW { MAX_ROW } else { self.one(b)? },
-            )),
-            Shift::Delete(gone) => {
+            Shift::Insert { .. } | Shift::InsertCols { .. } => {
+                Some((self.one(a)?, if b == max { max } else { self.one(b)? }))
+            }
+            Shift::Delete(gone) | Shift::DeleteCols(gone) => {
                 let x = a - gone.partition_point(|&d| d < a) as u32;
-                let y = if b == MAX_ROW {
-                    MAX_ROW
+                let y = if b == max {
+                    max
                 } else {
                     b - gone.partition_point(|&d| d <= b) as u32
                 };
@@ -39,60 +116,73 @@ impl Shift<'_> {
     }
 }
 
-/// 平移公式对 `sheet` 行号的引用。`here` 是公式所在表。
+/// 平移公式对 `sheet` 的行号（或列号，看 `m`）的引用。`here` 是公式所在表。
 pub(super) fn shift_formula(
     formula: &str,
     here: &str,
     sheet: &str,
     m: Shift,
 ) -> Result<String, String> {
+    let axis = m.axis();
+    let max = axis.max();
     let mut outside = false;
     rewrite(formula, &mut |named, r| {
         if !named.unwrap_or(here).eq_ignore_ascii_case(sheet) {
             return Ok(r.text());
         }
+        // 一段的两端，照原来的先后：挪出上限交 None，整段删光交 Some(None)。
+        let ends = |p: u32, q: u32| match m.span(p.min(q), p.max(q)) {
+            Some((x, y)) if x > max || y > max => None,
+            Some((x, y)) => Some(Some(if p <= q { (x, y) } else { (y, x) })),
+            None => Some(None),
+        };
+        let gone = || "#REF!".to_string();
         let text = match r {
-            Ref::One(e) => match m.one(e.row) {
-                Some(row) if row > MAX_ROW => None,
-                Some(row) => Some(Ref::One(End { row, ..e }).text()),
-                None => Some("#REF!".into()),
+            Ref::One(e) => match m.one(axis.of(e)) {
+                Some(n) if n > max => None,
+                Some(n) => Some(Ref::One(axis.with(e, n)).text()),
+                None => Some(gone()),
             },
-            Ref::Two(a, b) => match m.span(a.row.min(b.row), a.row.max(b.row)) {
-                Some((x, y)) if x > MAX_ROW || y > MAX_ROW => None,
-                Some((x, y)) => {
-                    let (x, y) = if a.row <= b.row { (x, y) } else { (y, x) };
-                    Some(Ref::Two(End { row: x, ..a }, End { row: y, ..b }).text())
-                }
-                None => Some("#REF!".into()),
-            },
-            Ref::Rows(a, b) => match m.span(a.0.min(b.0), a.0.max(b.0)) {
-                Some((x, y)) if x > MAX_ROW || y > MAX_ROW => None,
-                Some((x, y)) => {
-                    let (x, y) = if a.0 <= b.0 { (x, y) } else { (y, x) };
-                    Some(Ref::Rows((x, a.1), (y, b.1)).text())
-                }
-                None => Some("#REF!".into()),
-            },
-            Ref::Cols(..) => Some(r.text()),
+            Ref::Two(a, b) => ends(axis.of(a), axis.of(b)).map(|e| {
+                e.map_or_else(gone, |(x, y)| {
+                    Ref::Two(axis.with(a, x), axis.with(b, y)).text()
+                })
+            }),
+            Ref::Rows(a, b) if axis == Axis::Row => ends(a.0, b.0)
+                .map(|e| e.map_or_else(gone, |(x, y)| Ref::Rows((x, a.1), (y, b.1)).text())),
+            Ref::Cols(a, b) if axis == Axis::Col => ends(a.0, b.0)
+                .map(|e| e.map_or_else(gone, |(x, y)| Ref::Cols((x, a.1), (y, b.1)).text())),
+            Ref::Rows(..) | Ref::Cols(..) => Some(r.text()),
         };
         text.ok_or_else(|| outside = true)
     })
     .map_err(|()| {
         if outside {
-            "新增行会把引用移出 Excel 的行数上限".into()
+            format!(
+                "新增{}会把引用移出 Excel 的{}数上限",
+                axis.unit(),
+                axis.unit()
+            )
         } else {
             "公式里有跨几张表的引用".into()
         }
     })
 }
 
-/// `target` 表上停在 `after` 行的范围要扩进新行吗。`here`、`row` 是公式所在的表和行；
-/// 同一张表上，公式在范围里面（逐行累计）的不扩。
-pub(super) fn grows_into(formula: &str, here: &str, target: &str, row: u32, after: u32) -> bool {
+/// `target` 表上停在第 `after` 行（列，看 `axis`）的范围要扩进新行（列）吗。`here`、`pos` 是公式所在的表和
+/// 这个方向上的号；同一张表上，公式在范围里面（逐行累计）的不扩。
+pub(super) fn grows_into(
+    axis: Axis,
+    formula: &str,
+    here: &str,
+    target: &str,
+    pos: u32,
+    after: u32,
+) -> bool {
     let mut hit = false;
     let _ = rewrite(formula, &mut |named, r| {
         if let Ref::Two(a, b) = r {
-            hit |= ends_at(named, here, target, row, after, a.row, b.row);
+            hit |= ends_at(named, here, target, pos, after, axis.of(a), axis.of(b));
         }
         Ok(r.text())
     });
@@ -103,7 +193,7 @@ pub(super) fn ends_at(
     named: Option<&str>,
     here: &str,
     target: &str,
-    row: u32,
+    pos: u32,
     after: u32,
     a: u32,
     b: u32,
@@ -113,37 +203,26 @@ pub(super) fn ends_at(
     named.unwrap_or(here).eq_ignore_ascii_case(target)
         && hi == after
         && lo < after
-        && (!same || row > after || row < lo)
+        && (!same || pos > after || pos < lo)
 }
 
-/// 把合计类公式的范围扩进新增行（条件同 `grows_into`）。
+/// 把合计类公式的范围扩进新增的行（列）（条件同 `grows_into`）。
 pub(super) fn grown_into(
+    axis: Axis,
     formula: &str,
     here: &str,
     target: &str,
-    row: u32,
+    pos: u32,
     after: u32,
     count: u32,
 ) -> String {
     rewrite(formula, &mut |named, r| {
         Ok(match r {
-            Ref::Two(a, b) if ends_at(named, here, target, row, after, a.row, b.row) => {
-                if a.row > b.row {
-                    Ref::Two(
-                        End {
-                            row: after + count,
-                            ..a
-                        },
-                        b,
-                    )
+            Ref::Two(a, b) if ends_at(named, here, target, pos, after, axis.of(a), axis.of(b)) => {
+                if axis.of(a) > axis.of(b) {
+                    Ref::Two(axis.with(a, after + count), b)
                 } else {
-                    Ref::Two(
-                        a,
-                        End {
-                            row: after + count,
-                            ..b
-                        },
-                    )
+                    Ref::Two(a, axis.with(b, after + count))
                 }
                 .text()
             }
@@ -186,14 +265,23 @@ pub(super) fn names_itself(formula: &str, here: &str, col: u32, row: u32) -> boo
 }
 
 pub(super) fn check_range_bounds(sqref: &str, m: Shift, sheet: &str) -> Result<(), String> {
+    let axis = m.axis();
     for piece in sqref.split_whitespace() {
-        let (_, start, _, end) = Area::parse(piece)
+        let (first_col, first_row, last_col, last_row) = Area::parse(piece)
             .map(|a| a.bounds())
             .ok_or_else(|| tail_bad(sheet))?;
+        let (start, end) = match axis {
+            Axis::Row => (first_row, last_row),
+            Axis::Col => (first_col, last_col),
+        };
         if m.span(start, end)
-            .is_some_and(|(x, y)| x > MAX_ROW || y > MAX_ROW)
+            .is_some_and(|(x, y)| x > axis.max() || y > axis.max())
         {
-            return Err("新增行会把范围移出 Excel 的行数上限".into());
+            return Err(format!(
+                "新增{}会把范围移出 Excel 的{}数上限",
+                axis.unit(),
+                axis.unit()
+            ));
         }
     }
     Ok(())
@@ -207,12 +295,22 @@ pub(super) fn moved_sqref(sqref: &str, m: Shift) -> Option<String> {
             .split_once(':')
             .map_or((piece, None), |(a, b)| (a, Some(b)));
         let (ca, ra) = parse_addr(a)?;
-        match b {
-            None => out.push(format!("{}{}", col_name(ca), m.one(ra)?)),
-            Some(b) => {
+        match (b, m.axis()) {
+            (None, Axis::Row) => out.push(format!("{}{}", col_name(ca), m.one(ra)?)),
+            (None, Axis::Col) => out.push(format!("{}{ra}", col_name(m.one(ca)?))),
+            (Some(b), axis) => {
                 let (cb, rb) = parse_addr(b)?;
-                let (x, y) = m.span(ra, rb)?;
-                out.push(format!("{}{x}:{}{y}", col_name(ca), col_name(cb)));
+                let ((ca, ra), (cb, rb)) = match axis {
+                    Axis::Row => {
+                        let (x, y) = m.span(ra, rb)?;
+                        ((ca, x), (cb, y))
+                    }
+                    Axis::Col => {
+                        let (x, y) = m.span(ca, cb)?;
+                        ((x, ra), (y, rb))
+                    }
+                };
+                out.push(format!("{}{ra}:{}{rb}", col_name(ca), col_name(cb)));
             }
         }
     }

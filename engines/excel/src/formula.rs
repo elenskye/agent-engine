@@ -49,10 +49,10 @@ fn cell_at(chars: &[char], at: usize) -> Option<(End, usize)> {
     let col_abs = chars.get(i) == Some(&'$');
     i += col_abs as usize;
     let c0 = i;
-    while chars.get(i).is_some_and(char::is_ascii_uppercase) {
+    while chars.get(i).is_some_and(char::is_ascii_alphabetic) {
         i += 1;
     }
-    let col = col_number(&chars[c0..i].iter().collect::<String>())?;
+    let col = col_number(&chars[c0..i].iter().collect::<String>().to_ascii_uppercase())?;
     let row_abs = chars.get(i) == Some(&'$');
     i += row_abs as usize;
     let r0 = i;
@@ -103,12 +103,12 @@ fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
             if digits {
                 c.is_ascii_digit()
             } else {
-                c.is_ascii_uppercase()
+                c.is_ascii_alphabetic()
             }
         }) {
             i += 1;
         }
-        let text: String = chars[s..i].iter().collect();
+        let text: String = chars[s..i].iter().collect::<String>().to_ascii_uppercase();
         let n = if digits {
             text.parse::<u32>()
                 .ok()
@@ -141,6 +141,7 @@ fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
 pub(crate) type RefFn<'a> = dyn FnMut(Option<&str>, Ref) -> Result<String, ()> + 'a;
 
 /// 公式里的每个引用都交给 `f` 改写（`f` 收到它点名的表，`None` 是本表；指向别的工作簿的不交）。
+/// 引用的列字母大小写都认（Excel 不分）；`f` 交回的写法和原来一样时留原来的字。
 /// 字符串、名称、函数、结构化引用原样留着。跨好几张表的引用（`Sheet1:Sheet3!A1`）报错。
 pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
     let chars: Vec<char> = formula.chars().collect();
@@ -210,10 +211,16 @@ pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
             }
             _ => {
                 if let Some((r, n)) = ref_at(&chars, i) {
-                    if external {
-                        out.push_str(&r.text());
+                    // 没变的引用照原来的写法（小写的 `a1` 不改成 `A1`）。
+                    let new = if external {
+                        r.text()
                     } else {
-                        out.push_str(&f(sheet.as_deref(), r)?);
+                        f(sheet.as_deref(), r)?
+                    };
+                    if new == r.text() {
+                        out.extend(&chars[i..i + n]);
+                    } else {
+                        out.push_str(&new);
                     }
                     i += n;
                     sheet = None;
@@ -310,6 +317,11 @@ mod tests {
         );
         assert_eq!(translate("[1]S!A1+A1", 0, 1), "[1]S!A1+A2");
         assert_eq!(translate("SUM(3:5)+SUM(A:B)", 1, 1), "SUM(4:6)+SUM(B:C)");
+        // 小写的引用也认；没挪的照原样，挪了的写成大写
+        assert_eq!(
+            translate("sum(a1:b2)+$a$1+c:d+log10(x1)", 1, 0),
+            "sum(B1:C2)+$a$1+D:E+log10(Y1)"
+        );
         assert_eq!(
             no_prefix("_xlfn.XLOOKUP(A1,B:B,C:C)+_xlfn._xlws.SORT(A1:A3)"),
             "XLOOKUP(A1,B:B,C:C)+SORT(A1:A3)"

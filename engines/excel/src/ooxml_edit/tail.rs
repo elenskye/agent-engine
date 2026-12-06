@@ -8,7 +8,7 @@ pub(super) fn tail_reader(tail: &str) -> Reader<&[u8]> {
     r
 }
 
-/// sheetData 后带行引用的元素和属性。
+/// sheetData 后带行列引用的元素和属性。
 pub(super) const POINTING: &[(&str, &str)] = &[
     ("mergeCell", "ref"),
     ("conditionalFormatting", "sqref"),
@@ -37,10 +37,14 @@ pub(super) fn vanishes(tail: &str, m: Shift) -> bool {
     }
 }
 
-/// 平移尾部元素的引用属性及规则公式。一批删行删光了某条规则的范围时拒绝。
+/// 平移尾部元素的引用属性及规则公式。一批删行（列）删光了某条规则的范围时拒绝。
+/// 增删列时，筛选条件的 `colId`（从筛选范围第一列数起）跟着换；条件所在的列被删时拒绝。
 pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, String> {
     let mut patches: Vec<(usize, usize, String)> = vec![];
     let mut r = tail_reader(tail);
+    let unit = m.axis().unit();
+    // 增删列时：当前筛选范围原来、现在的第一列。
+    let mut filter: Option<(u32, u32)> = None;
     loop {
         let at = r.buffer_position() as usize;
         match r.read_event() {
@@ -51,12 +55,37 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
                 {
                     check_range_bounds(&old, m, sheet)?;
                     let new = moved_sqref(&old, m).ok_or_else(|| {
-                        format!("表「{sheet}」要删的行盖住了整段条件格式、数据验证或超链接，不能删")
+                        format!(
+                            "表「{sheet}」要删的{unit}盖住了整段条件格式、数据验证或超链接，不能删"
+                        )
                     })?;
+                    if name == "autoFilter" && m.axis() == Axis::Col {
+                        filter = Area::parse(&old)
+                            .zip(Area::parse(&new))
+                            .map(|(o, n)| (o.first_col, n.first_col));
+                    }
                     let end = r.buffer_position() as usize;
                     let raw = &tail[at..end];
                     if let Some((a, b)) = attribute_value(raw, key) {
                         patches.push((at + a, at + b, esc_attr(&new)));
+                    }
+                }
+                if name == "filterColumn"
+                    && let Some((old_first, new_first)) = filter
+                    && let Some(id) = attr(&e, "colId").and_then(|v| v.parse::<u32>().ok())
+                {
+                    let col = m.one(old_first + id).ok_or_else(|| {
+                        format!(
+                            "表「{sheet}」第 {} 列有筛选条件，不能删：请先在 Excel 里清除这一列的筛选",
+                            col_name(old_first + id)
+                        )
+                    })?;
+                    let end = r.buffer_position() as usize;
+                    let raw = &tail[at..end];
+                    if col - new_first != id
+                        && let Some((a, b)) = attribute_value(raw, "colId")
+                    {
+                        patches.push((at + a, at + b, (col - new_first).to_string()));
                     }
                 }
                 if matches!(name.as_str(), "formula" | "formula1" | "formula2") {
@@ -135,7 +164,7 @@ pub(super) fn moved_names(workbook: &str, sheet: &str, m: Shift) -> Result<Strin
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
                 let (a, b) = (span.start as usize, span.end as usize);
                 let new = shift_formula(&unesc(&workbook[a..b]), "", sheet, m)
-                    .map_err(|e| format!("工作簿里定义的名称：{e}，加行删行算不对"))?;
+                    .map_err(|e| format!("工作簿里定义的名称：{e}，{}算不对", m.axis().verb()))?;
                 patches.push((a, b, esc(&new)));
             }
             Ok(Event::Eof) => break,

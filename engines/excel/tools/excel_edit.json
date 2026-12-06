@@ -1,7 +1,7 @@
 {
   "name": "excel_edit",
   "title": "修改表格",
-  "description": "修改 .xlsx、.xlsm、CSV 或 TSV：改格子、在某行后加行、按行号删行。先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows）一律用改之前读到的物理行号，表头、隐藏行也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。做不到：增删列、改格式和样式；合并格只能改左上角那格；数组公式、设了保护的表不能改；有图表、表格对象、批注、透视表、扩展条件格式的表（或被别的表的图表、透视表引用的表）只能改格子、不能增删行；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "description": "修改 .xlsx、.xlsm、CSV 或 TSV：改格子、在某行后加行、按行号删行、在某列后加列、按列字母删列。先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows、cols）一律用改之前读到的物理行号和列字母，表头、隐藏行列也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。新列里的公式同理，按「只做完这一条加列」时的列字母写：新列占 after 右边的几列，原来在右边的列往右挪。同一张表一批里不能既增删行又增删列，要分两批。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。做不到：改格式和样式；合并格只能改左上角那格；数组公式、设了保护的表不能改；有图表、表格对象、批注、透视表、扩展条件格式的表（或被别的表的图表、透视表引用的表）只能改格子、不能增删行列；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -101,6 +101,74 @@
         "default": [],
         "description": "要删除的行。"
       },
+      "add_cols": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。CSV 和 TSV 只有一张表。",
+              "default": ""
+            },
+            "after": {
+              "type": "string",
+              "description": "修改前的列字母，在这一列右边插入；空字符串表示在 A 列前插入。"
+            },
+            "cols": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1048576
+              },
+              "maxItems": 16384,
+              "description": "要插入的几列，按从左到右的顺序；每列是从 from_row 行往下的值，规则同 changes 的 value；空格子写空字符串，整列空着就是插入空列。"
+            },
+            "from_row": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576,
+              "default": 1,
+              "description": "每列的第一个值写在第几行（修改前的行号）。"
+            }
+          },
+          "required": [
+            "after",
+            "cols"
+          ]
+        },
+        "default": [],
+        "description": "要插入的列。新列照抄左边那列（在 A 列前插入时抄右边那列）的列宽和每格样式。"
+      },
+      "delete_cols": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。CSV 和 TSV 只有一张表。",
+              "default": ""
+            },
+            "cols": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                  "description": "修改前的列字母，如 D。"
+              },
+              "maxItems": 16384
+            }
+          },
+          "required": [
+            "cols"
+          ]
+        },
+        "default": [],
+        "description": "要删除的列。"
+      },
       "check_only": {
         "type": "boolean",
         "default": false,
@@ -182,7 +250,7 @@
         "items": {
           "type": "string"
         },
-        "description": "改动提醒，如合计范围扩进了新行。"
+        "description": "改动提醒，如合计范围扩进了新行或新列。"
       },
       "name": {
         "type": "string",
@@ -308,6 +376,103 @@
           "name": "tab.tsv",
           "rejected": []
         }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add_cols": [
+          {
+            "sheet": "预算 表",
+            "after": "B",
+            "from_row": 2,
+            "cols": [
+              [
+                "预算",
+                "3000",
+                "100",
+                "100"
+              ]
+            ]
+          }
+        ],
+        "delete_cols": [
+          {
+            "sheet": "预算 表",
+            "cols": [
+              "E"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "add_cols": [
+          {
+            "after": "A",
+            "cols": [
+              [
+                "产地",
+                "烟台",
+                "海南"
+              ]
+            ]
+          }
+        ],
+        "delete_cols": [
+          {
+            "cols": [
+              "C"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "tab.tsv",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx",
+        "add_rows": [
+          {
+            "sheet": "预算",
+            "after": 3,
+            "rows": [
+              [
+                "网费",
+                "100"
+              ]
+            ]
+          }
+        ],
+        "add_cols": [
+          {
+            "sheet": "预算",
+            "after": "B",
+            "cols": [
+              [
+                "备注"
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "分两批"
       }
     },
     {

@@ -1,4 +1,4 @@
-//! CSV 写入。没改的记录按原始字节复制，只把新内容按原编码写出；写完按原来认出的编码和分隔符读回，逐条核对。
+//! CSV 写入（改格子、增删行、增删列）。没改的记录、字段按原始字节复制，只把新内容按原编码写出；写完按原来认出的编码和分隔符读回，逐条核对。
 
 use crate::addr::{MAX_COL, MAX_ROW, cell_name, col_name, parse_cell};
 use crate::csv::{Csv, sheet_name};
@@ -203,6 +203,78 @@ fn encoding_mismatch(bytes: &[u8], given: &'static Encoding) -> Option<&'static 
     }
 }
 
+/// 一批增删列：每处插入（在第几列后，0 是 A 列前；从第几行起；新列），要删的列（从 1 数）。
+struct Cols<'a> {
+    adds: Vec<(u32, u32, &'a [Vec<String>])>,
+    gone: BTreeSet<u32>,
+}
+
+/// 增删列以后一条记录的一格：原来（改过格子以后）的第几格、空出来补齐的、第几处插入的第几列。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot {
+    Old(usize),
+    Pad,
+    New(usize, usize),
+}
+
+impl Cols<'_> {
+    fn is_empty(&self) -> bool {
+        self.adds.is_empty() && self.gone.is_empty()
+    }
+
+    /// 第 `row` 行第 `group` 处插入的第 `k` 列的值。
+    fn value(&self, row: u32, group: usize, k: usize) -> &str {
+        let (_, from_row, cols) = self.adds[group];
+        row.checked_sub(from_row)
+            .and_then(|i| cols[k].get(i as usize))
+            .map_or("", String::as_str)
+    }
+
+    /// 一条有 `len` 格的记录增删列以后的样子：原来的格子去掉要删的列，插入的列放在它的 after 列右边。
+    /// 插在记录末尾以外、这一行又没有值的不补；末尾补出来的空格子去掉，所以没改到的短行原样。
+    fn slots(&self, row: u32, len: usize) -> Vec<Slot> {
+        let filled =
+            |g: usize| (0..self.adds[g].2.len()).any(|k| !self.value(row, g, k).is_empty());
+        let reach = (0..self.adds.len())
+            .filter(|&g| filled(g))
+            .map(|g| self.adds[g].0)
+            .fold(len as u32, u32::max);
+        let mut keyed: Vec<((u32, u8, usize), Slot)> = (1..=reach)
+            .filter(|c| !self.gone.contains(c))
+            .map(|c| {
+                let slot = if c as usize <= len {
+                    Slot::Old(c as usize - 1)
+                } else {
+                    Slot::Pad
+                };
+                ((c, 0, 0), slot)
+            })
+            .collect();
+        for (g, &(after, _, cols)) in self.adds.iter().enumerate() {
+            if after <= reach {
+                keyed.extend((0..cols.len()).map(|k| ((after, 1, k), Slot::New(g, k))));
+            }
+        }
+        keyed.sort_by_key(|(key, _)| *key);
+        let mut slots: Vec<Slot> = keyed.into_iter().map(|(_, slot)| slot).collect();
+        while let Some(&last) = slots.last() {
+            match last {
+                Slot::Pad => {}
+                Slot::New(g, k) if self.value(row, g, k).is_empty() => {}
+                _ => break,
+            }
+            slots.pop();
+        }
+        slots
+    }
+}
+
+/// 改过格子以后的一格：原字节，或新写的值（要不要照原来加引号）。
+enum Field<'a> {
+    Raw(Range<usize>),
+    Text(&'a str, bool),
+}
+
 pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult> {
     if let Some(cancel) = open.cancel {
         cancel.check()?;
@@ -358,11 +430,93 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
             added_count += add.rows.len();
         }
     }
+    let mut cols = Cols {
+        adds: vec![],
+        gone: BTreeSet::new(),
+    };
+    let letters = |text: &str| -> std::result::Result<u32, String> {
+        let text = text.trim();
+        crate::addr::col_number(&text.to_ascii_uppercase())
+            .ok_or_else(|| format!("「{text}」不是列字母（写 D 这样的）"))
+    };
+    for delete in &request.delete_cols {
+        if delete.cols.is_empty() {
+            result.rejected.push("没有指定要删除的 CSV 列".into());
+        }
+        if !matches_sheet(&delete.sheet) {
+            result.rejected.push(no_sheet(&delete.sheet));
+            continue;
+        }
+        for col in &delete.cols {
+            match letters(col) {
+                Err(reason) => result.rejected.push(reason),
+                Ok(n) if !cols.gone.insert(n) => result
+                    .rejected
+                    .push(format!("第 {} 列重复删除", col_name(n))),
+                Ok(_) => {}
+            }
+        }
+    }
+    for add in &request.add_cols {
+        if let Some(cancel) = open.cancel {
+            cancel.check()?;
+        }
+        let after = if add.after.trim().is_empty() {
+            Ok(0)
+        } else {
+            letters(&add.after)
+        };
+        let place = match &after {
+            Ok(0) => "A 列前".to_string(),
+            Ok(n) => format!("{} 列后", col_name(*n)),
+            Err(_) => String::new(),
+        };
+        let tallest = add.cols.iter().map(Vec::len).max().unwrap_or(0);
+        if !matches_sheet(&add.sheet) {
+            result.rejected.push(no_sheet(&add.sheet));
+        } else if let Err(reason) = after {
+            result.rejected.push(reason);
+        } else if add.cols.is_empty() {
+            result.rejected.push(format!("{place}没有要加的列"));
+        } else if !(1..=MAX_ROW).contains(&add.from_row)
+            || tallest > (MAX_ROW - add.from_row.min(MAX_ROW) + 1) as usize
+        {
+            result
+                .rejected
+                .push(format!("{place}的新列超过 Excel 的 {MAX_ROW} 行上限"));
+        } else if !add.cols.iter().flatten().all(|value| writable(value)) {
+            result.rejected.push(unwritable(format!("{place}的新列里")));
+        } else if let Ok(after) = after {
+            if cols.adds.iter().any(|(a, _, _)| *a == after) {
+                result.rejected.push(format!("{place}重复加列"));
+            } else {
+                cols.adds.push((after, add.from_row, add.cols.as_slice()));
+            }
+        }
+    }
+    cols.adds.sort_by_key(|(after, _, _)| *after);
+    if !cols.is_empty() {
+        if !request.add_rows.is_empty() || !request.delete_rows.is_empty() {
+            result.rejected.push(format!(
+                "表「{name}」一批里不能同时增删行和增删列，请分两批提交"
+            ));
+        }
+        for change in &request.changes {
+            if let Some((col, _)) = parse_cell(&change.cell)
+                && cols.gone.contains(&col)
+            {
+                result
+                    .rejected
+                    .push(format!("{} 所在列同时被删除", change.cell));
+            }
+        }
+    }
     if !result.rejected.is_empty() {
         return Ok(result);
     }
 
     let mut row_count = 0;
+    let mut widest = 0;
     let mut first_ending = None;
     // 原文件最后一条记录带不带换行；改完照原样。
     let mut terminated = true;
@@ -389,15 +543,25 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                 .push(format!("CSV 超过 Excel 的 {MAX_ROW} 行上限，改不了"));
             return Ok(result);
         }
+        widest = widest.max(row.fields.len());
         if first_ending.is_none() && row.end != row.next {
             first_ending = Some(row.end..row.next);
         }
         terminated = row.end != row.next;
     }
-    for &row in changes
+    let col_rows = cols.adds.iter().filter_map(|(_, from_row, new)| {
+        let last = new
+            .iter()
+            .filter_map(|c| c.iter().rposition(|v| !v.is_empty()))
+            .max()?;
+        Some(from_row + last as u32)
+    });
+    for row in changes
         .keys()
         .chain(deletions.iter())
         .chain(additions.keys())
+        .copied()
+        .chain(col_rows)
     {
         if row > row_count {
             result
@@ -406,6 +570,21 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         }
     }
     if !result.rejected.is_empty() {
+        return Ok(result);
+    }
+    let new_cols: usize = cols.adds.iter().map(|(_, _, c)| c.len()).sum();
+    if widest.max(
+        changes
+            .values()
+            .filter_map(|c| c.keys().max())
+            .max()
+            .map_or(0, |i| i + 1),
+    ) + new_cols
+        > MAX_COL as usize
+    {
+        result
+            .rejected
+            .push(format!("改完后的 CSV 超过 Excel 的 {MAX_COL} 列上限"));
         return Ok(result);
     }
     if row_count as usize - deletions.len() + added_count > MAX_ROW as usize {
@@ -431,6 +610,9 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     let mut last: Option<(usize, usize)> = None;
     let mut open_end = false;
     let mut old_rows = original.rows();
+    // 要删的列原来的字，写进预览。
+    let mut gone_text: BTreeMap<u32, Vec<String>> =
+        cols.gone.iter().map(|&c| (c, vec![])).collect();
     layout.at = bom;
     for row_num in 0..=row_count {
         if let Some(cancel) = open.cancel {
@@ -456,7 +638,66 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                     .push(format!("第 {row_num} 行：删除 {}", row_text(&old)));
             } else {
                 let start = output.len();
-                if let Some(row_changes) = changes.get(&row_num) {
+                if !cols.is_empty() {
+                    let newline = encoding.decode_without_bom_handling(ending).0;
+                    let mut fields: Vec<Field> =
+                        record.fields.iter().cloned().map(Field::Raw).collect();
+                    for (&idx, &value) in changes.get(&row_num).into_iter().flatten() {
+                        let previous = old.get(idx).map_or("", String::as_str);
+                        result.preview.push(format!(
+                            "{}：{} → {}",
+                            cell_name(idx as u32 + 1, row_num),
+                            shown(previous),
+                            shown(value)
+                        ));
+                        while fields.len() <= idx {
+                            fields.push(Field::Text("", false));
+                        }
+                        if previous != normalize_lines(value) {
+                            let quoted = record.fields.get(idx).is_some_and(|f| layout.quoted(f));
+                            fields[idx] = Field::Text(value, quoted);
+                        }
+                    }
+                    for (&col, text) in gone_text.iter_mut() {
+                        if let Some(v) = old.get(col as usize - 1).filter(|v| !v.is_empty()) {
+                            text.push(format!("{row_num}={}", shown(v)));
+                        }
+                    }
+                    let slots = cols.slots(row_num, fields.len());
+                    let untouched = slots.len() == record.fields.len()
+                        && slots.iter().enumerate().all(|(i, s)| *s == Slot::Old(i))
+                        && fields.iter().all(|f| matches!(f, Field::Raw(_)));
+                    if untouched {
+                        output.extend_from_slice(&bytes[record.start..record.end]);
+                    } else {
+                        for (n, slot) in slots.iter().enumerate() {
+                            if n > 0 {
+                                output.extend_from_slice(&separator);
+                            }
+                            let (value, quoted) = match *slot {
+                                Slot::Old(i) => match &fields[i] {
+                                    Field::Raw(range) => {
+                                        output.extend_from_slice(&bytes[range.clone()]);
+                                        continue;
+                                    }
+                                    Field::Text(value, quoted) => (*value, *quoted),
+                                },
+                                Slot::Pad => continue,
+                                Slot::New(g, k) => {
+                                    let model = cols.adds[g].0.max(1) as usize - 1;
+                                    let quoted =
+                                        record.fields.get(model).is_some_and(|f| layout.quoted(f));
+                                    (cols.value(row_num, g, k), quoted)
+                                }
+                            };
+                            output.extend(
+                                layout
+                                    .field(value, quoted, &newline)
+                                    .ok_or(Error::VerifyFailed)?,
+                            );
+                        }
+                    }
+                } else if let Some(row_changes) = changes.get(&row_num) {
                     let newline = encoding.decode_without_bom_handling(ending).0;
                     let mut copied = record.start;
                     let mut width = old.len();
@@ -554,6 +795,44 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     if old_rows.next().is_some() {
         return Err(Error::VerifyFailed);
     }
+    for (after, from_row, new) in &cols.adds {
+        let place = if *after == 0 {
+            "A 列前".to_string()
+        } else {
+            format!("{} 列后", col_name(*after))
+        };
+        let text: Vec<String> = new
+            .iter()
+            .map(|col| {
+                let cells: Vec<String> = col
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| !v.is_empty())
+                    .map(|(i, v)| format!("{}={}", from_row + i as u32, shown(v)))
+                    .collect();
+                if cells.is_empty() {
+                    "（空列）".into()
+                } else {
+                    cells.join(" | ")
+                }
+            })
+            .collect();
+        result.preview.push(format!(
+            "{place}：增加 {} 列：{}",
+            new.len(),
+            text.join("；")
+        ));
+    }
+    for (col, text) in gone_text {
+        let text = if text.is_empty() {
+            "（空列）".into()
+        } else {
+            text.join(" | ")
+        };
+        result
+            .preview
+            .push(format!("第 {} 列：删除 {text}", col_name(col)));
+    }
     if let Some((start, end)) = last {
         // 原文件末尾没有换行，新文件也不带。
         if row_count > 0 && !terminated && !open_end {
@@ -596,6 +875,22 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                     expected[idx] = normalize_lines(value);
                 }
             }
+            if !cols.is_empty() {
+                let moved: Vec<String> = cols
+                    .slots(row, expected.len())
+                    .into_iter()
+                    .map(|slot| match slot {
+                        Slot::Old(i) => expected[i].clone(),
+                        Slot::Pad => String::new(),
+                        Slot::New(g, k) => normalize_lines(cols.value(row, g, k)),
+                    })
+                    .collect();
+                expected = if moved.is_empty() {
+                    vec![String::new()]
+                } else {
+                    moved
+                };
+            }
             if actual.next() != Some(expected) {
                 return Err(Error::VerifyFailed);
             }
@@ -637,7 +932,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
 
 #[cfg(test)]
 mod tests {
-    use crate::edit::{AddRows, Change, DeleteRows, Edit, edit};
+    use crate::edit::{AddCols, AddRows, Change, DeleteCols, DeleteRows, Edit, edit};
     use crate::{Book, Cancel, Error, Open, Value};
     use encoding_rs::GBK;
 
@@ -661,6 +956,7 @@ mod tests {
                 rows: vec![2],
             }],
             check_only: true,
+            ..Edit::default()
         };
         let checked = edit(bytes, &open, &request).unwrap();
         assert!(checked.bytes.is_none());
@@ -979,5 +1275,123 @@ mod tests {
             edit(b"small", &open, &request),
             Err(Error::Cancelled)
         ));
+    }
+    fn columns(after: &str, from_row: u32, values: &[&[&str]], gone: &[&str]) -> Edit {
+        Edit {
+            add_cols: if values.is_empty() {
+                vec![]
+            } else {
+                vec![AddCols {
+                    sheet: String::new(),
+                    after: after.into(),
+                    from_row,
+                    cols: values
+                        .iter()
+                        .map(|c| c.iter().map(|v| v.to_string()).collect())
+                        .collect(),
+                }]
+            },
+            delete_cols: if gone.is_empty() {
+                vec![]
+            } else {
+                vec![DeleteCols {
+                    sheet: String::new(),
+                    cols: gone.iter().map(|c| c.to_string()).collect(),
+                }]
+            },
+            ..Edit::default()
+        }
+    }
+
+    #[test]
+    fn csv_columns_keep_untouched_fields_and_short_rows() {
+        let open = Open::new("data.csv");
+        let input = b"a,b,c\r\n1,\"x,y\", 3 \r\nshort\r\n";
+        let mut request = columns("A", 1, &[&["n1", "n2"]], &["B"]);
+        request.changes.push(Change {
+            sheet: String::new(),
+            cell: "C1".into(),
+            value: "c2".into(),
+        });
+        let result = edit(input, &open, &request).unwrap();
+        assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+        assert_eq!(
+            result.preview,
+            [
+                "C1：c → c2",
+                "A 列后：增加 1 列：1=n1 | 2=n2",
+                "第 B 列：删除 1=b | 2=x,y",
+            ]
+        );
+        // 没改的字段（带空格的 ` 3 `）原样；短行没有值的不补
+        assert_eq!(result.bytes.unwrap(), b"a,n1,c2\r\n1,n2, 3 \r\nshort\r\n");
+        // 插在末尾以外、这一行有值的才补空格子
+        let result = edit(b"a,b\nc\n", &open, &columns("C", 2, &[&["x"]], &[])).unwrap();
+        assert_eq!(result.bytes.unwrap(), b"a,b\nc,,,x\n");
+        // 一行删光了是空行
+        let result = edit(b"a,b\nc\n", &open, &columns("", 1, &[], &["A"])).unwrap();
+        assert_eq!(result.bytes.unwrap(), b"b\n\n");
+    }
+
+    #[test]
+    fn csv_column_before_a_follows_the_quotes_of_its_neighbour() {
+        let open = Open::new("data.csv");
+        let input = b"\"h1\";h2\nv1;v2\n";
+        let result = edit(input, &open, &columns("", 2, &[&["new"]], &[])).unwrap();
+        assert_eq!(result.preview, ["A 列前：增加 1 列：2=new"]);
+        assert_eq!(result.bytes.unwrap(), b"\"\";\"h1\";h2\nnew;v1;v2\n");
+    }
+
+    #[test]
+    fn tsv_columns_in_utf16() {
+        let encode =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let open = Open::new("data.tsv");
+        let input = encode("\u{feff}甲\t乙\r丙\t丁");
+        let result = edit(&input, &open, &columns("B", 1, &[&["x", "y\tz"]], &["A"])).unwrap();
+        assert_eq!(result.bytes.unwrap(), encode("\u{feff}乙\tx\r丁\t\"y\tz\""));
+    }
+
+    #[test]
+    fn csv_columns_are_refused_with_rows_or_outside_the_table() {
+        let open = Open::new("data.csv");
+        let input = b"a,b\n1,2\n";
+        let refused = |request: &Edit| {
+            let result = edit(input, &open, request).unwrap();
+            assert!(result.bytes.is_none());
+            result.rejected.join("\n")
+        };
+        let mut request = columns("A", 1, &[&["x"]], &[]);
+        request.delete_rows.push(DeleteRows {
+            sheet: String::new(),
+            rows: vec![2],
+        });
+        assert_eq!(
+            refused(&request),
+            "表「data」一批里不能同时增删行和增删列，请分两批提交"
+        );
+        let mut request = columns("", 1, &[], &["B"]);
+        request.changes.push(Change {
+            sheet: String::new(),
+            cell: "B2".into(),
+            value: "9".into(),
+        });
+        assert!(refused(&request).contains("所在列同时被删除"));
+        assert!(refused(&columns("A", 2, &[&["x", "y"]], &[])).contains("超出原表范围"));
+        assert!(refused(&columns("1", 1, &[&["x"]], &[])).contains("不是列字母"));
+        assert!(refused(&columns("", 1, &[], &["B", "b"])).contains("重复删除"));
+        let mut gbk = Open::new("data.csv");
+        gbk.encoding = Some("gbk");
+        let result = edit(
+            &GBK.encode("城市,说明\r\n北京,旧").0,
+            &gbk,
+            &columns("A", 1, &[&["😀"]], &[]),
+        )
+        .unwrap();
+        assert!(
+            result.rejected[0].contains("写不出的字"),
+            "{:?}",
+            result.rejected
+        );
     }
 }

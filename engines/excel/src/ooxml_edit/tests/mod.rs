@@ -1,8 +1,9 @@
-//! 写入的测试：共用的样本和小工具、逐字节对照 Pomelo、预览、取消、上限、宏。按主题另见 `cells`、`rows`。
+//! 写入的测试：共用的样本和小工具、逐字节对照 Pomelo、预览、取消、上限、宏。按主题另见 `cells`、`rows`、`cols`。
 use super::*;
 use calamine::{Data, Reader as _};
 
 mod cells;
+mod cols;
 mod rows;
 
 fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> crate::Result<EditResult> {
@@ -114,6 +115,7 @@ fn public_edit_matches_pomelo_bytes() {
             rows: vec![4],
         }],
         check_only: false,
+        ..Edit::default()
     };
     let report =
         crate::edit::edit(BASELINE_INPUT, &crate::Open::new("预算.xlsx"), &request).unwrap();

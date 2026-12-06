@@ -57,10 +57,10 @@ fn adding_rows_moves_whats_below() {
     );
     // added right after the last item: the 合计 below takes it in (Excel would not); another sheet's range stays
     assert_eq!(
-        b.ranges_ending_at("预算 表", 5),
+        b.ranges_ending_at(Axis::Row, "预算 表", 5),
         ["表「预算 表」B6（=SUM(B3:B5)）"]
     );
-    assert!(b.ranges_ending_at("预算 表", 4).is_empty());
+    assert!(b.ranges_ending_at(Axis::Row, "预算 表", 4).is_empty());
     let out = apply(
         &data,
         &[
@@ -77,15 +77,21 @@ fn adding_rows_moves_whats_below() {
 
 #[test]
 fn a_range_grows_only_from_outside_its_rows() {
-    assert_eq!(grown_into("SUM(B3:B5)", "S", "S", 9, 5, 2), "SUM(B3:B7)"); // a total below
-    assert_eq!(grown_into("SUM(B5:B3)", "S", "S", 1, 5, 1), "SUM(B6:B3)"); // above, written backwards
-    assert!(!grows_into("SUM(B3:B5)", "S", "S", 5, 5)); // a running total inside the rows
+    assert_eq!(
+        grown_into(Axis::Row, "SUM(B3:B5)", "S", "S", 9, 5, 2),
+        "SUM(B3:B7)"
+    ); // a total below
+    assert_eq!(
+        grown_into(Axis::Row, "SUM(B5:B3)", "S", "S", 1, 5, 1),
+        "SUM(B6:B3)"
+    ); // above, written backwards
+    assert!(!grows_into(Axis::Row, "SUM(B3:B5)", "S", "S", 5, 5)); // a running total inside the rows
     assert!(
-        !grows_into("SUM(B3:D3)", "S", "S", 9, 3)
-            && !grows_into("B5*2", "S", "S", 9, 5)
-            && !grows_into("其他!B3:B5", "S", "S", 9, 5)
+        !grows_into(Axis::Row, "SUM(B3:D3)", "S", "S", 9, 3)
+            && !grows_into(Axis::Row, "B5*2", "S", "S", 9, 5)
+            && !grows_into(Axis::Row, "其他!B3:B5", "S", "S", 9, 5)
     );
-    assert!(grows_into("'S'!B3:B5", "S", "S", 9, 5));
+    assert!(grows_into(Axis::Row, "'S'!B3:B5", "S", "S", 9, 5));
 }
 
 #[test]
@@ -361,7 +367,7 @@ fn a_total_on_another_sheet_grows_too() {
     )
     .unwrap();
     assert_eq!(formula_of_cell(&out, "Sum", "A1"), "SUM(Data!A2:A6)");
-    let warned = b.ranges_ending_at("Data", 5);
+    let warned = b.ranges_ending_at(Axis::Row, "Data", 5);
     assert!(
         warned.iter().any(|w| w.contains("表「Sum」A1")),
         "{warned:?}"

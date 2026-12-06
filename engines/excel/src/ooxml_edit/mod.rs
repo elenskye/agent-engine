@@ -1,5 +1,5 @@
-//! OOXML 保真编辑：改格子、增删行（`edit`）和新建工作簿（`create`）。由 Pomelo Excel 工具箱移植，
-//! 读取模型在 xlsx.rs。各部分：`refs` 引用的移动，`model` 工作表模型和解析，`styles` 样式，
+//! OOXML 保真编辑：改格子、增删行列（`edit`）和新建工作簿（`create`）。由 Pomelo Excel 工具箱移植，
+//! 读取模型在 xlsx.rs。各部分：`refs` 引用的移动（行、列两个方向），`model` 工作表模型和解析，`styles` 样式，
 //! `values` 值的认法和公式写法，`plan` 规划和拒绝，`rows` 表内写入，`tail` 尾部、名称、重算，
 //! `write` 写出，`create` 新建，`util` 小工具。
 
@@ -27,7 +27,9 @@ use util::*;
 use values::*;
 use write::*;
 
-use crate::addr::{Area, MAX_COL, MAX_ROW, col_name, parse_cell as parse_addr};
+use crate::addr::{
+    Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number, parse_cell as parse_addr,
+};
 use crate::edit::{Edit, EditResult, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
 use crate::value::OFFSET_1904;
@@ -88,6 +90,11 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
             report.rejected.push("没有指定要删除的工作表行".into());
         }
     }
+    for delete in &request.delete_cols {
+        if delete.cols.is_empty() {
+            report.rejected.push("没有指定要删除的工作表列".into());
+        }
+    }
     let mut ops = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut insertions = std::collections::HashSet::new();
@@ -106,6 +113,18 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
                 .rows
                 .iter()
                 .map(|&row| workbook.plan_delete(&delete.sheet, row))
+        }))
+        .chain(
+            request
+                .add_cols
+                .iter()
+                .map(|add| workbook.plan_add_cols(&add.sheet, &add.after, add.from_row, &add.cols)),
+        )
+        .chain(request.delete_cols.iter().flat_map(|delete| {
+            delete
+                .cols
+                .iter()
+                .map(|col| workbook.plan_delete_col(&delete.sheet, col))
         }));
     for planned in plans {
         if let Some(cancel) = cancel {
@@ -127,15 +146,22 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
             report.rejected.push(format!("{label} 重复操作"));
             continue;
         }
-        if let Op::AddRows { sheet, after, .. } = &op {
-            if !insertions.insert((sheet.clone(), *after)) {
+        let inserted = match &op {
+            Op::AddRows { sheet, after, .. } => Some((Axis::Row, sheet, *after)),
+            Op::AddCols { sheet, after, .. } => Some((Axis::Col, sheet, *after)),
+            _ => None,
+        };
+        if let Some((axis, sheet, after)) = inserted {
+            if !insertions.insert((axis, sheet.clone(), after)) {
                 report
                     .rejected
                     .push(format!("{label} 与另一处插入使用同一位置"));
                 continue;
             }
-            for formula in workbook.ranges_ending_at(sheet, *after) {
-                report.warnings.push(format!("{formula} 的范围会扩进新行"));
+            for formula in workbook.ranges_ending_at(axis, sheet, after) {
+                report
+                    .warnings
+                    .push(format!("{formula} 的范围会扩进新{}", axis.unit()));
             }
         }
         report.preview.push(format!("{label}：{before} → {after}"));
@@ -148,14 +174,43 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
             _ => None,
         })
         .collect();
+    let deleted_cols: std::collections::HashSet<_> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::DeleteCol { sheet, col } => Some((sheet.as_str(), *col)),
+            _ => None,
+        })
+        .collect();
     for op in &ops {
         if let Op::Cell { sheet, cell, .. } = op
-            && let Some((_, row)) = parse_addr(cell)
-            && deleted_rows.contains(&(sheet.as_str(), row))
+            && let Some((col, row)) = parse_addr(cell)
         {
-            report
-                .rejected
-                .push(format!("表「{sheet}」{cell} 所在行也在删除清单中"));
+            if deleted_rows.contains(&(sheet.as_str(), row)) {
+                report
+                    .rejected
+                    .push(format!("表「{sheet}」{cell} 所在行也在删除清单中"));
+            } else if deleted_cols.contains(&(sheet.as_str(), col)) {
+                report
+                    .rejected
+                    .push(format!("表「{sheet}」{cell} 所在列也在删除清单中"));
+            }
+        }
+    }
+    // 同一张表一批里只能朝一个方向增删：行列一起动时，新行新列里的公式、合计扩进哪里说不清。
+    let mut both: Vec<&str> = vec![];
+    for op in &ops {
+        let sheet = match op {
+            Op::AddRows { sheet, .. } | Op::DeleteRow { sheet, .. } => sheet,
+            _ => continue,
+        };
+        let crosses = ops.iter().any(|o| {
+            matches!(o, Op::AddCols { sheet: s, .. } | Op::DeleteCol { sheet: s, .. } if s == sheet)
+        });
+        if crosses && !both.contains(&sheet.as_str()) {
+            both.push(sheet);
+            report.rejected.push(format!(
+                "表「{sheet}」一批里不能同时增删行和增删列，请分两批提交"
+            ));
         }
     }
     if !report.rejected.is_empty() || ops.is_empty() {

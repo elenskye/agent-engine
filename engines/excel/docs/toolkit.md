@@ -9,7 +9,7 @@
 | `excel_outline` | 一份表格的概况：每张表的名字、大小、猜的表头、隐藏、保护、合并、不能改的地方 | 本机 | 不问 | 只读 |
 | `excel_read` | 按行号读一张表，或按条件查大表（`cells` 带地址 / `table` Markdown） | 本机 | 不问 | 只读 |
 | `excel_find` | 找一个词或一句话，交回表名、单元格、表头和行名 | 本机 | 不问 | 只读 |
-| `excel_edit` | 改 .xlsx、.xlsm、CSV、TSV 的格子或增删行，可先预览 | 本机 | 不问 | 交回新字节 |
+| `excel_edit` | 改 .xlsx、.xlsm、CSV、TSV 的格子或增删行、增删列，可先预览 | 本机 | 不问 | 交回新字节 |
 | `excel_create` | 按所给的工作表和行新建 .xlsx | 本机 | 不问 | 交回新字节 |
 
 都不联网、不花钱，没有账本（engine-core `spend` 用不到）；花钱的规矩对它们不起作用。`.numbers` 要借本机的 Numbers 导出（macOS、装了 Numbers，一份约 2 秒，会打开再关掉 Numbers；第一次要用户允许控制 Numbers），所以费用写「本机」。
@@ -50,7 +50,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 - 行号是文件里的物理行号（表头也占号）。同批编辑中的位置一律按修改前的文件填写。`add_rows.after: 0` 表示在首行前插入。
 - 读不完时文字最后写「接着读：rows="201-"」，`Output.next` 是 `{"rows": "201-"}`：别的参数照旧、`rows` 换成这个再调一次。
 - `excel_find` 每处一行：「- 表「预算 表」B3（金额 · 房租）：前文**命中**后文」，前后文是同一行里的格子（` | ` 隔开）。整句找不到时写「按词找到 N 处（几个词在同一行）」。
-- `excel_edit` 交回预览（`B3：旧 → 新`、`第 2 行：删除 A=甲 | B=乙`、`第 3 行后：增加 …`）、拒绝的原因和提醒（合计的范围扩进了新行、CSV 改完后别的程序可能认错分隔符）。有一处被拒绝整批不出附件，调用方改了再整批提交。
+- `excel_edit` 交回预览（`B3：旧 → 新`、`第 2 行：删除 A=甲 | B=乙`、`第 3 行后：增加 …`、`第 C 列：删除 1=备注 | …`）、拒绝的原因和提醒（合计的范围扩进了新行或新列、CSV 改完后别的程序可能认错分隔符）。有一处被拒绝整批不出附件，调用方改了再整批提交。
 - `excel_create` 的 `name` 是附件名，缺少 `.xlsx` 后缀时自动补上。成功生成的编辑或新建文件都在 `Output.attachments` 中，调用方决定保存位置。
 
 ## `data` 的样子
@@ -68,7 +68,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 说明是一句中文，带上有哪些表、表头有哪些列这些细节，不带路径；建议和能否重试照清单的 `errors`。本引擎的种类：`not_spreadsheet`、`damaged`、`locked`、`no_sheet`、`unknown_encoding`、`web_page`、`numbers_missing`、`numbers_failed`，`excel_read` 另有 `bad_address`、`no_column`、`bad_condition`，`excel_find` 另有 `bad_address`。通用的：编码名写错是 `bad_args`，太大是 `too_large`，非 macOS 读 .numbers 是 `unsupported`，还有 `file`、`cancelled`。
 
-改与建另有：只读的格式报 `read_only_format`；写出后独立核对不过报 `verify_failed`（不交文件）；CSV 的引号没闭合、分不清格子的边界报 `damaged`；一项改动都没给是 `bad_args`；新建的规模超过 `Limits` 是 `too_large`。一批里某一处做不了（地址写错、表名不对、设了保护、合并格、数组公式、这张表不能增删行、公式写错、`encoding` 和内容对不上、原编码写不出的字）不是错误，进结果的 `rejected`，一处一句原因（`docs/decisions/0007`）。
+改与建另有：只读的格式报 `read_only_format`；写出后独立核对不过报 `verify_failed`（不交文件）；CSV 的引号没闭合、分不清格子的边界报 `damaged`；一项改动都没给是 `bad_args`；新建的规模超过 `Limits` 是 `too_large`。一批里某一处做不了（地址写错、表名不对、设了保护、合并格、数组公式、这张表不能增删行列、同一张表一批里又增删行又增删列、公式写错、`encoding` 和内容对不上、原编码写不出的字）不是错误，进结果的 `rejected`，一处一句原因（`docs/decisions/0007`）。
 
 ## Rust 接口（不经工具包）
 
