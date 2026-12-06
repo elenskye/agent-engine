@@ -8,9 +8,9 @@ use super::refs;
 use super::scan::{self, Kind, Site, set_attr};
 use crate::edit::EditResult;
 use crate::edit::ooxml::{NewCells, recalc};
-use crate::pkg::{NewPart, Package, Rel, Repack, dir_of, relative, rels_of, repack};
+use crate::pkg::{Graph, NewPart, Package, Rel, Repack, dir_of, relative, rels_of, repack};
 use crate::xml::{attr, esc, esc_attr};
-use crate::{Error, Open, Result};
+use crate::{Cancel, Error, Open, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -327,14 +327,18 @@ impl Collector<'_> {
     }
 }
 
-/// 照这批请求生成新文件；拒绝的原因进结果的 `rejected`。
+fn check(cancel: Option<&Cancel>) -> Result<()> {
+    if let Some(c) = cancel {
+        c.check()?;
+    }
+    Ok(())
+}
+
+/// 照这批请求生成新文件；拒绝的原因进结果的 `rejected`。各步见下面的函数，按先后：删表的限制 → 复制的限制 →
+/// 各处的表名 → 新表的格子 → 活动的表 → 新部件 → 原来的表选中哪张 → workbook.xml → 关系和内容类型 →
+/// app.xml → 写包 → 预览和提醒。
 pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<EditResult> {
-    let cancel = || -> Result<()> {
-        if let Some(c) = open.cancel {
-            c.check()?;
-        }
-        Ok(())
-    };
+    let cancel = open.cancel;
     let pkg = Package::open(bytes, open.limits.max_part)?;
     let root = pkg.rels("")?;
     let wb_path = root
@@ -351,7 +355,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         return Ok(report);
     }
     let graph = pkg.graph()?;
-    cancel()?;
+    check(cancel)?;
     let wb_rels: Vec<Rel> = graph.rels.get(&wb_path).cloned().unwrap_or_default();
     for e in &mut wb.entries {
         if let Some(rel) = wb_rels.iter().find(|r| r.id == e.rid) {
@@ -379,17 +383,217 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         .map(|(i, e)| (key(&e.name), i))
         .collect();
 
-    // ---- 删：表上的东西、它独有的部件 ----
+    let gone = removals(
+        &pkg,
+        &graph,
+        entries,
+        &layout,
+        &wb_path,
+        &wb_rels,
+        &mut report,
+    )?;
+    copy_problems(req, entries, &layout, &graph, &mut report);
+    if !report.rejected.is_empty() {
+        return Ok(report);
+    }
+
+    // 各处的表名：查删表被谁用到、跨几张表的引用，改名时换掉
+    let mut patched: HashMap<String, String> = HashMap::new();
+    let mut name_formulas: Vec<Option<String>> = vec![None; wb.names.len()];
+    let mut col = Collector {
+        old: &old_index,
+        deleted: &layout.deleted,
+        renamed: &layout.renamed,
+        tables: &gone.tables,
+        used: vec![],
+        three_d: vec![],
+        indirect: 0,
+        in_strings: vec![],
+        changed: 0,
+    };
+    let reorders = !req.rename.is_empty()
+        || !req.delete.is_empty()
+        || !req.moves.is_empty()
+        || !req.add.is_empty()
+        || !req.copy.is_empty();
+    if reorders {
+        let sites = Sites {
+            pkg: &pkg,
+            graph: &graph,
+            entries,
+            removed: &gone.parts,
+            cancel,
+        };
+        sites.rename(&mut col, &mut patched)?;
+        for (k, n) in wb.names.iter().enumerate() {
+            if n.local.is_some_and(|i| layout.deleted.contains(&i)) {
+                continue;
+            }
+            let Some((a, b)) = n.text else { continue };
+            let text = quick_xml::escape::unescape(&wb_xml[a..b]).map_err(|_| damaged())?;
+            name_formulas[k] = col.formula(&format!("定义的名称「{}」", n.name), &text);
+        }
+    }
+    let Collector {
+        used,
+        three_d,
+        indirect,
+        in_strings,
+        changed,
+        ..
+    } = col;
+    refuse_used(&gone.list, &used, entries, &mut report);
+    refuse_spans(&three_d, &layout, entries, &mut report);
+
+    // 新表的格子
+    let styles_rel = wb_rels.iter().find(|r| r.kind == "styles" && !r.external);
+    let styles_xml = match styles_rel {
+        Some(r) => pkg.read(&r.target)?,
+        None => None,
+    };
+    let mut cells = match NewCells::new(styles_xml.as_deref(), wb.date1904) {
+        Ok(c) => c,
+        Err(why) => {
+            report
+                .rejected
+                .push(format!("样式表读不懂（{why}），加不了新表"));
+            return Ok(report);
+        }
+    };
+    let new_rows = new_sheet_rows(req, &old_index, &layout, &mut cells, cancel, &mut report)?;
+    check(cancel)?;
+    if !report.rejected.is_empty() {
+        report.rejected.dedup();
+        return Ok(report);
+    }
+
+    let view_tags: Vec<&str> = wb.views.iter().map(|&(a, b)| &wb_xml[a..b]).collect();
+    let tabs = Tabs::new(&layout, entries.len());
+    let active = tabs.active(&view_tags, entries, &mut report);
+    let added = Added::build(
+        &pkg, &graph, &wb, &wb_path, &wb_rels, &layout, &new_rows, &patched, active, cancel,
+    )?;
+    select_active(&pkg, entries, &layout, active, &mut patched, cancel)?;
+    let workbook = workbook_xml(
+        &wb,
+        &wb_xml,
+        &view_tags,
+        &tabs,
+        &layout,
+        &added.fresh,
+        &name_formulas,
+        req,
+        &old_index,
+    )?;
+
+    // 工作簿的关系、内容类型
+    let mut gone_ids: HashSet<String> = layout
+        .deleted
+        .iter()
+        .map(|&i| entries[i].rid.clone())
+        .collect();
+    gone_ids.extend(gone.calc_chain.iter().map(|r| r.id.clone()));
+    let wb_rels_path = pkg.actual(&rels_of(&wb_path)).ok_or_else(damaged)?;
+    let wb_rels_xml = pkg.read(&wb_rels_path)?.ok_or_else(damaged)?;
+    let wb_rels_xml = edit_list(
+        &wb_rels_xml,
+        "Relationship",
+        "Id",
+        &|id| gone_ids.contains(id),
+        &added.rels.concat(),
+    );
+    let mut removed_names: HashSet<String> = HashSet::new();
+    for p in &gone.parts {
+        removed_names.insert(key(p));
+        removed_names.insert(key(&rels_of(p)));
+    }
+    let types_add: String = added
+        .types
+        .iter()
+        .map(|(p, ct)| {
+            format!(
+                "<Override PartName=\"/{}\" ContentType=\"{}\"/>",
+                esc_attr(p),
+                esc_attr(ct)
+            )
+        })
+        .collect();
+    let types_xml = edit_list(
+        &added.types_xml,
+        "Override",
+        "PartName",
+        &|p| removed_names.contains(&key(p.trim_start_matches('/'))),
+        &types_add,
+    );
+
+    // docProps/app.xml
+    let app_path = root
+        .iter()
+        .find(|r| r.kind == "extended-properties" && !r.external)
+        .map(|r| r.target.clone())
+        .filter(|p| pkg.has(p));
+    let mut replaced: HashMap<String, String> = patched;
+    if let Some(app) = &app_path
+        && let Some(xml) = pkg.read(app)?
+        && let Some(new) = app_xml(&xml, entries, &layout)
+    {
+        replaced.insert(app.clone(), new);
+    }
+    if let (Some(r), Some(xml)) = (styles_rel, &styles_xml)
+        && let Some(new) = cells.styles(xml)
+    {
+        replaced.insert(r.target.clone(), new);
+    }
+    replaced.insert(wb_path.clone(), workbook);
+    replaced.insert(wb_rels_path, wb_rels_xml);
+    replaced.insert(
+        pkg.actual("[Content_Types].xml").unwrap_or_default(),
+        types_xml,
+    );
+
+    let out = repack(
+        bytes,
+        Repack {
+            replaced,
+            removed: removed_names,
+            created: added.parts,
+        },
+        cancel,
+    )?;
+
+    report.preview = preview(req, entries, &layout, changed);
+    warn_strings(req, entries, &layout, indirect, &in_strings, &mut report);
+    report.bytes = Some(out);
+    Ok(report)
+}
+
+/// 删表要去掉的：要删的表上的表格对象（小写名字 → 哪张表）、要删的表（照号排）、计算链的关系、只有它们用到的部件。
+struct Removals {
+    tables: HashMap<String, usize>,
+    list: Vec<usize>,
+    calc_chain: Vec<Rel>,
+    parts: HashSet<String>,
+}
+
+/// 删：表上的东西删得了吗，它独有的部件（别的表、工作簿都走不到的）跟着删；计算链也去掉。
+fn removals(
+    pkg: &Package,
+    graph: &Graph,
+    entries: &[Entry],
+    layout: &Layout,
+    wb_path: &str,
+    wb_rels: &[Rel],
+    report: &mut EditResult,
+) -> Result<Removals> {
     let deleted_parts: HashSet<String> = layout
         .deleted
         .iter()
         .filter_map(|&i| entries[i].part.clone())
         .collect();
-    let kinds = graph.kinds();
-    let mut deleted_tables: HashMap<String, usize> = HashMap::new();
-    let mut deleted_list: Vec<usize> = layout.deleted.iter().copied().collect();
-    deleted_list.sort_unstable();
-    for &i in &deleted_list {
+    let mut tables: HashMap<String, usize> = HashMap::new();
+    let mut list: Vec<usize> = layout.deleted.iter().copied().collect();
+    list.sort_unstable();
+    for &i in &list {
         let Some(part) = &entries[i].part else {
             continue;
         };
@@ -412,12 +616,16 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
                 && let Some(xml) = pkg.read(&rel.target)?
                 && let Some(name) = table_name(&xml)
             {
-                deleted_tables.insert(key(&name), i);
+                tables.insert(key(&name), i);
             }
         }
     }
-    let calc_chain: Vec<&Rel> = wb_rels.iter().filter(|r| r.kind == "calcChain").collect();
-    let mut removed: HashSet<String> = HashSet::new();
+    let calc_chain: Vec<Rel> = wb_rels
+        .iter()
+        .filter(|r| r.kind == "calcChain")
+        .cloned()
+        .collect();
+    let mut parts: HashSet<String> = HashSet::new();
     if !deleted_parts.is_empty() {
         let after = graph.reach(&[""], &|from, rel| {
             from == wb_path && deleted_parts.contains(&rel.target)
@@ -425,13 +633,27 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         let from: Vec<&str> = deleted_parts.iter().map(String::as_str).collect();
         let mut gone = graph.reach(&from, &|_, _| false);
         gone.extend(deleted_parts.iter().cloned());
-        removed.extend(gone.into_iter().filter(|p| !after.contains(p)));
+        parts.extend(gone.into_iter().filter(|p| !after.contains(p)));
     }
     for rel in &calc_chain {
-        removed.insert(rel.target.clone());
+        parts.insert(rel.target.clone());
     }
+    Ok(Removals {
+        tables,
+        list,
+        calc_chain,
+        parts,
+    })
+}
 
-    // ---- 复制：只复制普通工作表，表上不能有图表、批注、表格对象这些 ----
+/// 复制：只复制普通工作表，表上不能有图表、批注、表格对象这些。
+fn copy_problems(
+    req: &SheetEdit,
+    entries: &[Entry],
+    layout: &Layout,
+    graph: &Graph,
+    report: &mut EditResult,
+) {
     for (k, c) in req.copy.iter().enumerate() {
         let e = &entries[layout.copy_source[k]];
         if !e.has_cells() || e.part.is_none() {
@@ -474,48 +696,40 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             ));
         }
     }
-    if !report.rejected.is_empty() {
-        return Ok(report);
-    }
+}
 
-    // ---- 各处的表名：查删表被谁用到、跨几张表的引用，改名时换掉 ----
-    let mut patched: HashMap<String, String> = HashMap::new();
-    let mut name_formulas: Vec<Option<String>> = vec![None; wb.names.len()];
-    let mut col = Collector {
-        old: &old_index,
-        deleted: &layout.deleted,
-        renamed: &layout.renamed,
-        tables: &deleted_tables,
-        used: vec![],
-        three_d: vec![],
-        indirect: 0,
-        in_strings: vec![],
-        changed: 0,
-    };
-    let reorders = !req.rename.is_empty()
-        || !req.delete.is_empty()
-        || !req.moves.is_empty()
-        || !req.add.is_empty()
-        || !req.copy.is_empty();
-    if reorders {
+/// 包里写着公式的部件：工作表、图表、透视缓存、表格对象、图形……
+struct Sites<'a> {
+    pkg: &'a Package<'a>,
+    graph: &'a Graph,
+    entries: &'a [Entry],
+    /// 跟着删掉的部件，不用看。
+    removed: &'a HashSet<String>,
+    cancel: Option<&'a Cancel>,
+}
+
+impl Sites<'_> {
+    /// 逐个部件扫表名：交给 `col` 记下、换掉；换过的部件进 `patched`。
+    fn rename(&self, col: &mut Collector<'_>, patched: &mut HashMap<String, String>) -> Result<()> {
         // 部件 → 哪类、在谁上面
         let mut targets: Vec<(String, Kind, String)> = vec![];
         let mut owner: HashMap<String, String> = HashMap::new();
-        for e in entries.iter() {
+        for e in self.entries.iter() {
             let Some(part) = &e.part else { continue };
-            if removed.contains(part) {
+            if self.removed.contains(part) {
                 continue;
             }
             if e.has_cells() {
                 targets.push((part.clone(), Kind::Worksheet, e.label()));
             }
-            for p in graph.reach(&[part], &|_, _| false) {
+            for p in self.graph.reach(&[part], &|_, _| false) {
                 owner.entry(p).or_insert_with(|| e.label());
             }
         }
+        let kinds = self.graph.kinds();
         let mut others: Vec<(&String, Kind)> = kinds
             .iter()
-            .filter(|(p, _)| !removed.contains(*p) && pkg.has(p))
+            .filter(|(p, _)| !self.removed.contains(*p) && self.pkg.has(p))
             .filter_map(|(p, k)| Kind::of_rel(k).map(|k| (p, k)))
             .collect();
         others.sort_by(|a, b| a.0.cmp(b.0));
@@ -534,32 +748,28 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             targets.push((part.clone(), kind, host));
         }
         for (part, kind, host) in &targets {
-            cancel()?;
-            let Some(xml) = pkg.read(part)? else { continue };
+            check(self.cancel)?;
+            let Some(xml) = self.pkg.read(part)? else {
+                continue;
+            };
             let out = scan::visit(*kind, &xml, &mut |site, text| col.site(host, site, text))
                 .map_err(|()| Error::Damaged { part: "工作表" })?;
             if let Some(out) = out {
                 patched.insert(part.clone(), out);
             }
         }
-        for (k, n) in wb.names.iter().enumerate() {
-            if n.local.is_some_and(|i| layout.deleted.contains(&i)) {
-                continue;
-            }
-            let Some((a, b)) = n.text else { continue };
-            let text = quick_xml::escape::unescape(&wb_xml[a..b]).map_err(|_| damaged())?;
-            name_formulas[k] = col.formula(&format!("定义的名称「{}」", n.name), &text);
-        }
+        Ok(())
     }
-    let Collector {
-        used,
-        three_d,
-        indirect,
-        in_strings,
-        changed,
-        ..
-    } = col;
-    for &i in &deleted_list {
+}
+
+/// 要删的表被别处用到：每张列前几处，拒绝。
+fn refuse_used(
+    deleted: &[usize],
+    used: &[(usize, String)],
+    entries: &[Entry],
+    report: &mut EditResult,
+) {
+    for &i in deleted {
         let mut places: Vec<&str> = used
             .iter()
             .filter(|(j, _)| *j == i)
@@ -587,8 +797,17 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             entries[i].label()
         ));
     }
+}
+
+/// 跨几张表的引用（`一月:三月!A1`）：这批改动让它包含的表变了，拒绝。
+fn refuse_spans(
+    three_d: &[(usize, usize, String)],
+    layout: &Layout,
+    entries: &[Entry],
+    report: &mut EditResult,
+) {
     let mut seen_3d = HashSet::new();
-    for (a, b, label) in &three_d {
+    for (a, b, label) in three_d {
         let (lo, hi) = ((*a).min(*b), (*a).max(*b));
         let span: Vec<Origin> = (lo..=hi).map(Origin::Old).collect();
         let (pa, pb) = (
@@ -610,26 +829,21 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             ));
         }
     }
+}
 
-    // ---- 新表的格子 ----
+/// 新表的格子：公式里的表名查一遍（要删的、没有的拒绝）、照改名换掉，再写成 `<row>`。
+fn new_sheet_rows(
+    req: &SheetEdit,
+    old_index: &HashMap<String, usize>,
+    layout: &Layout,
+    cells: &mut NewCells,
+    cancel: Option<&Cancel>,
+    report: &mut EditResult,
+) -> Result<Vec<String>> {
     let final_names: HashSet<String> = layout.sheets.iter().map(|s| key(&s.name)).collect();
-    let styles_rel = wb_rels.iter().find(|r| r.kind == "styles" && !r.external);
-    let styles_xml = match styles_rel {
-        Some(r) => pkg.read(&r.target)?,
-        None => None,
-    };
-    let mut cells = match NewCells::new(styles_xml.as_deref(), wb.date1904) {
-        Ok(c) => c,
-        Err(why) => {
-            report
-                .rejected
-                .push(format!("样式表读不懂（{why}），加不了新表"));
-            return Ok(report);
-        }
-    };
     let mut new_rows: Vec<String> = vec![];
     for a in &req.add {
-        cancel()?;
+        check(cancel)?;
         let mut rows = a.rows.clone();
         let mut ok = true;
         for value in rows.iter_mut().flatten() {
@@ -668,180 +882,239 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         if !ok {
             continue;
         }
-        match cells.rows(&a.name, &rows, open.cancel) {
+        match cells.rows(&a.name, &rows, cancel) {
             Ok(xml) => new_rows.push(xml),
             Err(why) => report.rejected.push(format!("新表「{}」{why}", a.name)),
         }
     }
-    cancel()?;
-    if !report.rejected.is_empty() {
-        report.rejected.dedup();
-        return Ok(report);
+    Ok(new_rows)
+}
+
+/// 视图标签里某个号（`activeTab`、`firstSheet`），没写是 0。
+fn tab_of(tag: &str, k: &str) -> usize {
+    scan::value_span(tag, k)
+        .and_then(|(a, b)| tag[a..b].parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
+/// 打开时显示哪张表：原来那张还在、还看得见就跟着它走，不然显示第一张看得见的。
+struct Tabs<'a> {
+    layout: &'a Layout,
+    last: usize,
+    first_visible: usize,
+}
+
+impl<'a> Tabs<'a> {
+    fn new(layout: &'a Layout, count: usize) -> Tabs<'a> {
+        let first_visible = layout
+            .sheets
+            .iter()
+            .position(|s| s.state == State::Visible)
+            .unwrap_or(0);
+        Tabs {
+            layout,
+            last: count - 1,
+            first_visible,
+        }
     }
 
-    // ---- 活动的表 ----
-    let view_tags: Vec<&str> = wb.views.iter().map(|&(a, b)| &wb_xml[a..b]).collect();
-    let tab_of = |tag: &str, k: &str| {
-        scan::value_span(tag, k)
-            .and_then(|(a, b)| tag[a..b].parse::<usize>().ok())
-            .unwrap_or(0)
-    };
-    let first_visible = layout
-        .sheets
-        .iter()
-        .position(|s| s.state == State::Visible)
-        .unwrap_or(0);
-    let new_tab = |old_tab: usize| -> usize {
-        match layout.position(Origin::Old(old_tab.min(entries.len() - 1))) {
-            Some(p) if layout.sheets[p].state == State::Visible => p,
-            _ => first_visible,
+    fn new_tab(&self, old_tab: usize) -> usize {
+        match self.layout.position(Origin::Old(old_tab.min(self.last))) {
+            Some(p) if self.layout.sheets[p].state == State::Visible => p,
+            _ => self.first_visible,
         }
-    };
-    let old_active = view_tags
-        .first()
-        .map_or(0, |t| tab_of(t, "activeTab"))
-        .min(entries.len() - 1);
-    let active = new_tab(old_active);
-    if layout.position(Origin::Old(old_active)) != Some(active) {
-        let why = if layout.deleted.contains(&old_active) {
-            "要删"
-        } else if layout.position(Origin::Old(old_active)).is_some() {
-            "被隐藏"
-        } else {
-            "变了"
+    }
+
+    /// 改完以后活动的表；原来那张要删、被隐藏时提醒。
+    fn active(&self, view_tags: &[&str], entries: &[Entry], report: &mut EditResult) -> usize {
+        let layout = self.layout;
+        let old_active = view_tags
+            .first()
+            .map_or(0, |t| tab_of(t, "activeTab"))
+            .min(self.last);
+        let active = self.new_tab(old_active);
+        if layout.position(Origin::Old(old_active)) != Some(active) {
+            let why = if layout.deleted.contains(&old_active) {
+                "要删"
+            } else if layout.position(Origin::Old(old_active)).is_some() {
+                "被隐藏"
+            } else {
+                "变了"
+            };
+            if why != "变了" {
+                report.warnings.push(format!(
+                    "打开时显示的表「{}」{why}，改成显示「{}」",
+                    entries[old_active].name, layout.sheets[active].name
+                ));
+            }
+        }
+        active
+    }
+}
+
+/// 新表、复制的表要加的：部件、内容类型、工作簿的关系；每张的 (部件, 关系号, sheetId)；原来的内容类型。
+struct Added {
+    parts: Vec<(String, NewPart)>,
+    types: Vec<(String, String)>,
+    rels: Vec<String>,
+    fresh: HashMap<Origin, (String, String, u32)>,
+    types_xml: String,
+}
+
+impl Added {
+    /// 部件的名字、关系号、sheetId：都取没用过的。复制的表带上它自己的关系（外部的照抄，打印设置另存一份）。
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        pkg: &Package,
+        graph: &Graph,
+        wb: &Wb,
+        wb_path: &str,
+        wb_rels: &[Rel],
+        layout: &Layout,
+        new_rows: &[String],
+        patched: &HashMap<String, String>,
+        active: usize,
+        cancel: Option<&Cancel>,
+    ) -> Result<Added> {
+        let entries = &wb.entries;
+        let mut taken: HashSet<String> = pkg.names.iter().map(|n| key(n)).collect();
+        let ws_dir = entries
+            .iter()
+            .find(|e| e.kind == "worksheet")
+            .and_then(|e| e.part.as_deref())
+            .map_or_else(
+                || format!("{}worksheets/", dir_of(wb_path)),
+                |p| dir_of(p).to_string(),
+            );
+        let mut new_name = |dir: &str, stem: &str, ext: &str| -> String {
+            let mut k = 1;
+            loop {
+                let name = format!("{dir}{stem}{k}.{ext}");
+                if taken.insert(key(&name)) {
+                    return name;
+                }
+                k += 1;
+            }
         };
-        if why != "变了" {
-            report.warnings.push(format!(
-                "打开时显示的表「{}」{why}，改成显示「{}」",
-                entries[old_active].name, layout.sheets[active].name
-            ));
-        }
-    }
-
-    // ---- 部件的名字、关系号、sheetId ----
-    let mut taken: HashSet<String> = pkg.names.iter().map(|n| key(n)).collect();
-    let ws_dir = entries
-        .iter()
-        .find(|e| e.kind == "worksheet")
-        .and_then(|e| e.part.as_deref())
-        .map_or_else(
-            || format!("{}worksheets/", dir_of(&wb_path)),
-            |p| dir_of(p).to_string(),
-        );
-    let mut new_name = |dir: &str, stem: &str, ext: &str| -> String {
-        let mut k = 1;
-        loop {
-            let name = format!("{dir}{stem}{k}.{ext}");
-            if taken.insert(key(&name)) {
-                return name;
+        let mut rid_n = wb_rels
+            .iter()
+            .filter_map(|r| r.id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
+            .max()
+            .unwrap_or(0);
+        let rids: HashSet<String> = wb_rels.iter().map(|r| r.id.clone()).collect();
+        let mut next_rid = || loop {
+            rid_n += 1;
+            let id = format!("rId{rid_n}");
+            if !rids.contains(&id) {
+                return id;
             }
-            k += 1;
-        }
-    };
-    let mut rid_n = wb_rels
-        .iter()
-        .filter_map(|r| r.id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
-        .max()
-        .unwrap_or(0);
-    let rids: HashSet<String> = wb_rels.iter().map(|r| r.id.clone()).collect();
-    let mut next_rid = || loop {
-        rid_n += 1;
-        let id = format!("rId{rid_n}");
-        if !rids.contains(&id) {
-            return id;
-        }
-    };
-    let mut sheet_id = entries.iter().map(|e| e.sheet_id).max().unwrap_or(0);
-    let ws_type = wb_rels
-        .iter()
-        .find(|r| r.kind == "worksheet")
-        .map_or(WS_TYPE.to_string(), |r| r.ty.clone());
-    let types_xml = pkg.read("[Content_Types].xml")?.ok_or_else(damaged)?;
-    let overrides = parse_overrides(&types_xml);
+        };
+        let mut sheet_id = entries.iter().map(|e| e.sheet_id).max().unwrap_or(0);
+        let ws_type = wb_rels
+            .iter()
+            .find(|r| r.kind == "worksheet")
+            .map_or(WS_TYPE.to_string(), |r| r.ty.clone());
+        let types_xml = pkg.read("[Content_Types].xml")?.ok_or_else(damaged)?;
+        let overrides = parse_overrides(&types_xml);
 
-    let mut new_parts: Vec<(String, NewPart)> = vec![];
-    let mut new_types: Vec<(String, String)> = vec![];
-    let mut new_rels: Vec<String> = vec![];
-    // 每张新表、复制的表：(Origin, 新部件, 关系号, sheetId)
-    let mut fresh: HashMap<Origin, (String, String, u32)> = HashMap::new();
-    for (pos, s) in layout.sheets.iter().enumerate() {
-        let (part, xml) = match s.origin {
-            Origin::Old(_) => continue,
-            Origin::Add(k) => {
-                let part = new_name(&ws_dir, "sheet", "xml");
-                let tab = if pos == active {
-                    " tabSelected=\"1\""
-                } else {
-                    ""
-                };
-                let rows = &new_rows[k];
-                let xml = format!(
-                    "{DECL}<worksheet xmlns=\"{}\" xmlns:r=\"{}\"><sheetViews><sheetView{tab} workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><sheetData>{rows}</sheetData><pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>",
-                    esc_attr(&wb.main_ns),
-                    esc_attr(&wb.rel_ns)
-                );
-                (part, xml)
-            }
-            Origin::Copy(k) => {
-                cancel()?;
-                let src = &entries[layout.copy_source[k]];
-                let src_part = src.part.as_deref().unwrap_or_default();
-                let xml = match patched.get(src_part) {
-                    Some(x) => x.clone(),
-                    None => pkg.read(src_part)?.ok_or_else(damaged)?,
-                };
-                let xml = without_code_name(&xml);
-                let xml = scan::with_tab(&xml, pos == active).unwrap_or(xml);
-                let part = new_name(&ws_dir, "sheet", "xml");
-                // 复制表自己的关系：外部的照抄，打印设置另存一份
-                let mut rels = String::new();
-                for rel in graph.rels.get(src_part).into_iter().flatten() {
-                    if rel.external {
-                        rels.push_str(&format!(
-                            "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\" TargetMode=\"External\"/>",
-                            esc_attr(&rel.id),
-                            esc_attr(&rel.ty),
-                            esc_attr(&rel.target)
-                        ));
+        let mut new_parts: Vec<(String, NewPart)> = vec![];
+        let mut new_types: Vec<(String, String)> = vec![];
+        let mut new_rels: Vec<String> = vec![];
+        let mut fresh: HashMap<Origin, (String, String, u32)> = HashMap::new();
+        for (pos, s) in layout.sheets.iter().enumerate() {
+            let (part, xml) = match s.origin {
+                Origin::Old(_) => continue,
+                Origin::Add(k) => {
+                    let part = new_name(&ws_dir, "sheet", "xml");
+                    let tab = if pos == active {
+                        " tabSelected=\"1\""
                     } else {
-                        let (stem, ext) = file_stem(&rel.target);
-                        let copy = new_name(dir_of(&rel.target), &stem, &ext);
-                        if let Some(ct) = overrides.get(&key(&rel.target)) {
-                            new_types.push((copy.clone(), ct.clone()));
+                        ""
+                    };
+                    let rows = &new_rows[k];
+                    let xml = format!(
+                        "{DECL}<worksheet xmlns=\"{}\" xmlns:r=\"{}\"><sheetViews><sheetView{tab} workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><sheetData>{rows}</sheetData><pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>",
+                        esc_attr(&wb.main_ns),
+                        esc_attr(&wb.rel_ns)
+                    );
+                    (part, xml)
+                }
+                Origin::Copy(k) => {
+                    check(cancel)?;
+                    let src = &entries[layout.copy_source[k]];
+                    let src_part = src.part.as_deref().unwrap_or_default();
+                    let xml = match patched.get(src_part) {
+                        Some(x) => x.clone(),
+                        None => pkg.read(src_part)?.ok_or_else(damaged)?,
+                    };
+                    let xml = without_code_name(&xml);
+                    let xml = scan::with_tab(&xml, pos == active).unwrap_or(xml);
+                    let part = new_name(&ws_dir, "sheet", "xml");
+                    let mut rels = String::new();
+                    for rel in graph.rels.get(src_part).into_iter().flatten() {
+                        if rel.external {
+                            rels.push_str(&format!(
+                                "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\" TargetMode=\"External\"/>",
+                                esc_attr(&rel.id),
+                                esc_attr(&rel.ty),
+                                esc_attr(&rel.target)
+                            ));
+                        } else {
+                            let (stem, ext) = file_stem(&rel.target);
+                            let copy = new_name(dir_of(&rel.target), &stem, &ext);
+                            if let Some(ct) = overrides.get(&key(&rel.target)) {
+                                new_types.push((copy.clone(), ct.clone()));
+                            }
+                            rels.push_str(&format!(
+                                "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"/>",
+                                esc_attr(&rel.id),
+                                esc_attr(&rel.ty),
+                                esc_attr(&relative(&part, &copy))
+                            ));
+                            new_parts.push((copy, NewPart::Raw(rel.target.clone())));
                         }
-                        rels.push_str(&format!(
-                            "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"/>",
-                            esc_attr(&rel.id),
-                            esc_attr(&rel.ty),
-                            esc_attr(&relative(&part, &copy))
-                        ));
-                        new_parts.push((copy, NewPart::Raw(rel.target.clone())));
                     }
+                    if !rels.is_empty() {
+                        new_parts.push((
+                            rels_of(&part),
+                            NewPart::Text(format!(
+                                "{DECL}<Relationships xmlns=\"{PKG_REL}\">{rels}</Relationships>"
+                            )),
+                        ));
+                    }
+                    (part, xml)
                 }
-                if !rels.is_empty() {
-                    new_parts.push((
-                        rels_of(&part),
-                        NewPart::Text(format!(
-                            "{DECL}<Relationships xmlns=\"{PKG_REL}\">{rels}</Relationships>"
-                        )),
-                    ));
-                }
-                (part, xml)
-            }
-        };
-        let rid = next_rid();
-        sheet_id += 1;
-        new_rels.push(format!(
-            "<Relationship Id=\"{rid}\" Type=\"{}\" Target=\"{}\"/>",
-            esc_attr(&ws_type),
-            esc_attr(&relative(&wb_path, &part))
-        ));
-        new_types.push((part.clone(), WS_CT.to_string()));
-        fresh.insert(s.origin, (part.clone(), rid, sheet_id));
-        new_parts.push((part, NewPart::Text(xml)));
+            };
+            let rid = next_rid();
+            sheet_id += 1;
+            new_rels.push(format!(
+                "<Relationship Id=\"{rid}\" Type=\"{}\" Target=\"{}\"/>",
+                esc_attr(&ws_type),
+                esc_attr(&relative(wb_path, &part))
+            ));
+            new_types.push((part.clone(), WS_CT.to_string()));
+            fresh.insert(s.origin, (part.clone(), rid, sheet_id));
+            new_parts.push((part, NewPart::Text(xml)));
+        }
+        Ok(Added {
+            parts: new_parts,
+            types: new_types,
+            rels: new_rels,
+            fresh,
+            types_xml,
+        })
     }
+}
 
-    // ---- 原来的表：选中的那张 ----
+/// 原来的表：只有活动的那张标「选中」。
+fn select_active(
+    pkg: &Package,
+    entries: &[Entry],
+    layout: &Layout,
+    active: usize,
+    patched: &mut HashMap<String, String>,
+    cancel: Option<&Cancel>,
+) -> Result<()> {
     for (pos, s) in layout.sheets.iter().enumerate() {
         let Origin::Old(i) = s.origin else { continue };
         let Some(part) = &entries[i].part else {
@@ -855,7 +1128,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         if now == want {
             continue;
         }
-        cancel()?;
+        check(cancel)?;
         let xml = match patched.get(part) {
             Some(x) => x.clone(),
             None => pkg.read(part)?.ok_or_else(damaged)?,
@@ -864,8 +1137,24 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             patched.insert(part.clone(), x);
         }
     }
+    Ok(())
+}
 
-    // ---- workbook.xml ----
+/// 新的 workbook.xml：`<sheets>` 照新的先后重写，视图的活动表、第一张跟着改，定义的名称换公式、换局部的号、
+/// 删表的去掉、复制的表带上原表的；最后要求全量重算。
+#[allow(clippy::too_many_arguments)]
+fn workbook_xml(
+    wb: &Wb,
+    wb_xml: &str,
+    view_tags: &[&str],
+    tabs: &Tabs<'_>,
+    layout: &Layout,
+    fresh: &HashMap<Origin, (String, String, u32)>,
+    name_formulas: &[Option<String>],
+    req: &SheetEdit,
+    old_index: &HashMap<String, usize>,
+) -> Result<String> {
+    let entries = &wb.entries;
     let mut sheets_xml = String::new();
     for s in &layout.sheets {
         let tag = match s.origin {
@@ -903,7 +1192,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         let tag = view_tags[k];
         let mut new = tag.to_string();
         let old_tab = tab_of(tag, "activeTab").min(entries.len() - 1);
-        let tab = new_tab(old_tab);
+        let tab = tabs.new_tab(old_tab);
         if tab != old_tab || scan::value_span(tag, "activeTab").is_some() {
             new = set_attr(
                 &new,
@@ -1004,85 +1293,18 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         last = *b;
     }
     workbook.push_str(&wb_xml[last..]);
-    let workbook = recalc(&workbook);
+    Ok(recalc(&workbook))
+}
 
-    // ---- 工作簿的关系、内容类型 ----
-    let mut gone_ids: HashSet<String> = layout
-        .deleted
-        .iter()
-        .map(|&i| entries[i].rid.clone())
-        .collect();
-    gone_ids.extend(calc_chain.iter().map(|r| r.id.clone()));
-    let wb_rels_path = pkg.actual(&rels_of(&wb_path)).ok_or_else(damaged)?;
-    let wb_rels_xml = pkg.read(&wb_rels_path)?.ok_or_else(damaged)?;
-    let wb_rels_xml = edit_list(
-        &wb_rels_xml,
-        "Relationship",
-        "Id",
-        &|id| gone_ids.contains(id),
-        &new_rels.concat(),
-    );
-    let mut removed_names: HashSet<String> = HashSet::new();
-    for p in &removed {
-        removed_names.insert(key(p));
-        removed_names.insert(key(&rels_of(p)));
-    }
-    let types_add: String = new_types
-        .iter()
-        .map(|(p, ct)| {
-            format!(
-                "<Override PartName=\"/{}\" ContentType=\"{}\"/>",
-                esc_attr(p),
-                esc_attr(ct)
-            )
-        })
-        .collect();
-    let types_xml = edit_list(
-        &types_xml,
-        "Override",
-        "PartName",
-        &|p| removed_names.contains(&key(p.trim_start_matches('/'))),
-        &types_add,
-    );
-
-    // ---- docProps/app.xml ----
-    let app_path = root
-        .iter()
-        .find(|r| r.kind == "extended-properties" && !r.external)
-        .map(|r| r.target.clone())
-        .filter(|p| pkg.has(p));
-    let mut replaced: HashMap<String, String> = patched;
-    if let Some(app) = &app_path
-        && let Some(xml) = pkg.read(app)?
-        && let Some(new) = app_xml(&xml, entries, &layout)
-    {
-        replaced.insert(app.clone(), new);
-    }
-    if let (Some(r), Some(xml)) = (styles_rel, &styles_xml)
-        && let Some(new) = cells.styles(xml)
-    {
-        replaced.insert(r.target.clone(), new);
-    }
-    replaced.insert(wb_path.clone(), workbook);
-    replaced.insert(wb_rels_path, wb_rels_xml);
-    replaced.insert(
-        pkg.actual("[Content_Types].xml").unwrap_or_default(),
-        types_xml,
-    );
-
-    // ---- 写包 ----
-    let out = repack(
-        bytes,
-        Repack {
-            replaced,
-            removed: removed_names,
-            created: new_parts,
-        },
-        open.cancel,
-    )?;
-
-    // ---- 预览 ----
-    report.preview = preview(req, entries, &layout, changed);
+/// 预览后面的提醒：INDIRECT、字符串里写着的表名、排表时的提醒。
+fn warn_strings(
+    req: &SheetEdit,
+    entries: &[Entry],
+    layout: &Layout,
+    indirect: usize,
+    in_strings: &[(usize, String)],
+    report: &mut EditResult,
+) {
     if indirect > 0 && !req.rename.is_empty() {
         report.warnings.push(format!(
             "有 {indirect} 处公式用了 INDIRECT：写在字符串里的表名没跟着改，请用户核对"
@@ -1114,8 +1336,6 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         ));
     }
     report.warnings.extend(layout.warnings.iter().cloned());
-    report.bytes = Some(out);
-    Ok(report)
 }
 
 fn preview(req: &SheetEdit, entries: &[Entry], layout: &Layout, changed: usize) -> Vec<String> {
