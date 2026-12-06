@@ -39,9 +39,9 @@ use crate::addr::{
 };
 pub(crate) use fresh::{NewCells, recalc};
 
-use crate::edit::{Edit, EditResult, NewSheet};
+use crate::edit::{Edit, EditResult, Fail, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
-use crate::pkg::{Package, Repack, dir_of, rels_of, repack};
+use crate::pkg::{CONTENT_TYPES, Package, Repack, dir_of, rels_of, repack};
 use crate::value::OFFSET_1904;
 use crate::xlsx::t_text;
 use crate::xml::{attr, esc, esc_attr, ooxml_escape, unescape_raw};
@@ -59,34 +59,8 @@ const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 const STYLES: &str = "xl/styles.xml";
 #[cfg(test)]
 const STRINGS: &str = "xl/sharedStrings.xml";
-use crate::pkg::CONTENT_TYPES;
 #[cfg(test)]
 const CALC_CHAIN: &str = "xl/calcChain.xml";
-
-/// 内部的失败：拒绝原因（给模型看的一句话），或引擎错误（取消、太大、坏了）。
-#[derive(Debug)]
-enum Fail {
-    Reject(String),
-    Engine(Error),
-}
-
-impl From<String> for Fail {
-    fn from(reason: String) -> Fail {
-        Fail::Reject(reason)
-    }
-}
-
-impl From<&str> for Fail {
-    fn from(reason: &str) -> Fail {
-        Fail::Reject(reason.into())
-    }
-}
-
-impl From<Error> for Fail {
-    fn from(e: Error) -> Fail {
-        Fail::Engine(e)
-    }
-}
 
 pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Result<EditResult> {
     let cancel = open.cancel;

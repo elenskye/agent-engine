@@ -7,7 +7,7 @@ mod scan;
 mod write;
 
 use crate::edit::EditResult;
-use crate::{Error, Format, Open, Result, sniff, verify};
+use crate::{Error, Open, Result, verify};
 use serde::Deserialize;
 
 /// 新建一张表。
@@ -80,33 +80,19 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &SheetEdit) -> Result<EditRe
     if request.is_empty() {
         return Err(Error::InvalidEdit("没有指定工作表的改动"));
     }
-    if bytes.len() as u64 > open.limits.max_file {
-        return Err(Error::TooLarge {
-            limit_mb: open.limits.max_file / (1024 * 1024),
-        });
-    }
-    match sniff(bytes, open.name)? {
-        Format::Csv => Ok(EditResult {
+    crate::edit::guarded(
+        bytes,
+        open,
+        request.check_only,
+        || {
+            Ok(EditResult {
             rejected: vec![
                 "CSV、TSV 只有一张表，没有工作表可以增删、改名、挪动；改内容用 excel_edit，要好几张表请用户另存成 .xlsx".into(),
             ],
             ..EditResult::default()
-        }),
-        Format::Xlsx | Format::Xlsm => {
-            let mut result = write::apply(bytes, request, open)?;
-            if let Some(output) = result.bytes.as_deref() {
-                if output.len() as u64 > open.limits.max_file {
-                    return Err(Error::TooLarge {
-                        limit_mb: open.limits.max_file / (1024 * 1024),
-                    });
-                }
-                verify::compare_sheets(bytes, output, request, open)?;
-            }
-            if request.check_only {
-                result.bytes = None;
-            }
-            Ok(result)
-        }
-        _ => Err(Error::ReadOnlyFormat),
-    }
+            })
+        },
+        || write::apply(bytes, request, open),
+        |output| verify::compare_sheets(bytes, output, request, open),
+    )
 }

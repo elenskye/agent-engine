@@ -6,7 +6,7 @@ mod sheet;
 mod styles;
 
 use crate::addr::{Area, cell_name, col_name, parse_cell};
-use crate::edit::EditResult;
+use crate::edit::{EditResult, Fail};
 use crate::format::{
     CellFormat, FormatRequest, MAX_CELLS, Target, argb, code_of, code_problem, parse_cols,
     parse_rows, span,
@@ -30,19 +30,6 @@ pub(super) const SIDE_BOTTOM: u8 = 8;
 const STYLES_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
 const STYLES_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
-
-/// 内部的失败：拒绝原因（一句给模型看的话），或引擎错误（取消、太大、坏了）。
-#[derive(Debug)]
-pub(super) enum Fail {
-    Reject(String),
-    Engine(Error),
-}
-
-impl From<Error> for Fail {
-    fn from(e: Error) -> Fail {
-        Fail::Engine(e)
-    }
-}
 
 pub(super) fn check(cancel: Option<&Cancel>) -> Result<(), Fail> {
     match cancel {

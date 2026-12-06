@@ -93,46 +93,14 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
     {
         return Err(Error::InvalidEdit("没有指定改动"));
     }
-    if bytes.len() as u64 > open.limits.max_file {
-        return Err(Error::TooLarge {
-            limit_mb: open.limits.max_file / (1024 * 1024),
-        });
-    }
-    match sniff(bytes, open.name)? {
-        Format::Csv => csv::edit(bytes, open, request),
-        Format::Xlsx | Format::Xlsm => {
-            // ZIP 头里写的大小先挡一道；真解压时再按实际字节数卡（ooxml::read_part）。
-            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-                .map_err(|_| Error::Damaged { part: "工作簿" })?;
-            for index in 0..archive.len() {
-                if let Some(cancel) = open.cancel {
-                    cancel.check()?;
-                }
-                let entry = archive
-                    .by_index_raw(index)
-                    .map_err(|_| Error::Damaged { part: "ZIP 部件" })?;
-                if entry.size() > open.limits.max_part {
-                    return Err(Error::TooLarge {
-                        limit_mb: open.limits.max_part / (1024 * 1024),
-                    });
-                }
-            }
-            let mut result = ooxml::edit(bytes, request, open)?;
-            if let Some(output) = result.bytes.as_deref() {
-                if output.len() as u64 > open.limits.max_file {
-                    return Err(Error::TooLarge {
-                        limit_mb: open.limits.max_file / (1024 * 1024),
-                    });
-                }
-                verify::compare(bytes, output, request, open)?;
-            }
-            if request.check_only {
-                result.bytes = None;
-            }
-            Ok(result)
-        }
-        _ => Err(Error::ReadOnlyFormat),
-    }
+    guarded(
+        bytes,
+        open,
+        request.check_only,
+        || csv::edit(bytes, open, request),
+        || ooxml::edit(bytes, request, open),
+        |output| verify::compare(bytes, output, request, open),
+    )
 }
 
 /// 新建有样式的 .xlsx 工作簿，包含规范化后的表名和内容预览。上限用默认的 `Limits`。
@@ -150,4 +118,81 @@ pub fn create_limited(
         cancel.check()?;
     }
     ooxml::create(sheets, limits, cancel)
+}
+
+/// 写入器内部的失败：拒绝原因（给模型看的一句话），或引擎错误（取消、太大、坏了）。
+#[derive(Debug)]
+pub(crate) enum Fail {
+    Reject(String),
+    Engine(Error),
+}
+
+impl From<String> for Fail {
+    fn from(reason: String) -> Fail {
+        Fail::Reject(reason)
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(reason: &str) -> Fail {
+        Fail::Reject(reason.into())
+    }
+}
+
+impl From<Error> for Fail {
+    fn from(e: Error) -> Fail {
+        Fail::Engine(e)
+    }
+}
+
+fn too_large(limit: u64) -> Error {
+    Error::TooLarge {
+        limit_mb: limit / (1024 * 1024),
+    }
+}
+
+/// 改文件的工具共用的外壳（取消、空请求由各入口先查）：原文件大小 → 认格式 → CSV 交给 `csv` →
+/// .xlsx、.xlsm 先按 ZIP 头里写的大小挡一道部件（真解压时还按实际字节数卡）→ `write` → 新文件大小 →
+/// `verify` 独立核对 → 只预览时去掉字节。别的格式只读。
+pub(crate) fn guarded(
+    bytes: &[u8],
+    open: &Open<'_>,
+    check_only: bool,
+    csv: impl FnOnce() -> Result<EditResult>,
+    write: impl FnOnce() -> Result<EditResult>,
+    verify: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<EditResult> {
+    if bytes.len() as u64 > open.limits.max_file {
+        return Err(too_large(open.limits.max_file));
+    }
+    match sniff(bytes, open.name)? {
+        Format::Csv => csv(),
+        Format::Xlsx | Format::Xlsm => {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+                .map_err(|_| Error::Damaged { part: "工作簿" })?;
+            for index in 0..archive.len() {
+                if let Some(cancel) = open.cancel {
+                    cancel.check()?;
+                }
+                let entry = archive
+                    .by_index_raw(index)
+                    .map_err(|_| Error::Damaged { part: "ZIP 部件" })?;
+                if entry.size() > open.limits.max_part {
+                    return Err(too_large(open.limits.max_part));
+                }
+            }
+            let mut result = write()?;
+            if let Some(output) = result.bytes.as_deref() {
+                if output.len() as u64 > open.limits.max_file {
+                    return Err(too_large(open.limits.max_file));
+                }
+                verify(output)?;
+            }
+            if check_only {
+                result.bytes = None;
+            }
+            Ok(result)
+        }
+        _ => Err(Error::ReadOnlyFormat),
+    }
 }

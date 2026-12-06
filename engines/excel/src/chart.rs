@@ -285,29 +285,20 @@ pub fn chart(bytes: &[u8], open: &Open<'_>, request: &ChartRequest) -> Result<Ed
     if request.is_listing() {
         return Err(Error::InvalidEdit("没有指定图表改动"));
     }
-    match sniff(bytes, open.name)? {
-        Format::Csv => Ok(EditResult {
-            rejected: vec![
+    crate::edit::guarded(
+        bytes,
+        open,
+        request.check_only,
+        || {
+            Ok(EditResult {
+                rejected: vec![
                 "CSV、TSV 是纯文字，存不了图表：先用 excel_create 把内容建成 .xlsx，再对新文件加图"
                     .into(),
             ],
-            ..EditResult::default()
-        }),
-        Format::Xlsx | Format::Xlsm => {
-            let mut result = apply::run(bytes, open, request)?;
-            if let Some(out) = result.bytes.as_deref() {
-                if out.len() as u64 > open.limits.max_file {
-                    return Err(Error::TooLarge {
-                        limit_mb: open.limits.max_file / (1024 * 1024),
-                    });
-                }
-                verify::charts(bytes, out, request, open)?;
-            }
-            if request.check_only {
-                result.bytes = None;
-            }
-            Ok(result)
-        }
-        _ => Err(Error::ReadOnlyFormat),
-    }
+                ..EditResult::default()
+            })
+        },
+        || apply::run(bytes, open, request),
+        |out| verify::charts(bytes, out, request, open),
+    )
 }

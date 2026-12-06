@@ -6,7 +6,7 @@ pub(crate) mod write;
 
 use crate::addr::{Area, MAX_COL, MAX_ROW, col_number, parse_cell};
 use crate::edit::EditResult;
-use crate::{Error, Format, Open, Result, sniff, verify};
+use crate::{Error, Open, Result, verify};
 use serde::Deserialize;
 
 /// 有界范围（B2:D20）里一批最多建、改这么多格；整行最多这么多行。
@@ -89,30 +89,14 @@ pub fn format(bytes: &[u8], open: &Open<'_>, request: &FormatRequest) -> Result<
     {
         return Err(Error::InvalidEdit("没有指定格式改动"));
     }
-    if bytes.len() as u64 > open.limits.max_file {
-        return Err(Error::TooLarge {
-            limit_mb: open.limits.max_file / (1024 * 1024),
-        });
-    }
-    match sniff(bytes, open.name)? {
-        Format::Csv => Err(Error::CsvNoFormat),
-        Format::Xlsx | Format::Xlsm => {
-            let mut result = write::format(bytes, request, open)?;
-            if let Some(output) = result.bytes.as_deref() {
-                if output.len() as u64 > open.limits.max_file {
-                    return Err(Error::TooLarge {
-                        limit_mb: open.limits.max_file / (1024 * 1024),
-                    });
-                }
-                verify::format::compare(bytes, output, request, open)?;
-            }
-            if request.check_only {
-                result.bytes = None;
-            }
-            Ok(result)
-        }
-        _ => Err(Error::ReadOnlyFormat),
-    }
+    crate::edit::guarded(
+        bytes,
+        open,
+        request.check_only,
+        || Err(Error::CsvNoFormat),
+        || write::format(bytes, request, open),
+        |output| verify::format::compare(bytes, output, request, open),
+    )
 }
 
 /// 一格看起来的样子（核对那一侧的读法；测试和验收读回用）。
