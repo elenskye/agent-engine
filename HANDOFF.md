@@ -1,45 +1,39 @@
 # HANDOFF
 
-更新于 2026-12-06。**1.1.1 发版了**（tag `v1.1.1`，Excel 三期的审核修复，`CHANGELOG.md`）；装着的 `engine` 是 1.1.1。`main` 上 1.1.1 的提交和 tag `v1.1.1` 还没推。Pith 2.0.1、Pomelo 2.0.2 都钉已推的 `v1.1.0`，正式版都装了。**下一个是 1.2.0**（Excel、Word 完全体，16 期），计划在 `ROADMAP.md`，等站主看过再开第 1 期。
+更新于 2026-12-07。**1.2.0 第 1 期做完了**（地基和小项，没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。装着的 `engine` 是 1.1.1，没重装：新清单要等 1.2.0 发版、两家 App 换钉以后一起上。站主已推 `v1.1.1`；Pith、Pomelo 已改钉 `v1.1.1`（各自 `main` 上，没推）。下一步是第 2 期（Excel 值），等站主说开。
 
 ## 这一轮做了什么
 
-- **审核 1.1.0 的 Excel 三期**（功能、结构、文档各一遍，子代理做）：
-  - 功能 15 条都修了：公式用到自己的拦下；删行列冒出 `#REF!`、范围末尾加行时图表 / 名称 / 数据验证 / 条件格式没扩的进提醒；拒绝的原因都带位置；没人用的超链接关系去掉；几处说明和报错改清楚（`CHANGELOG.md`「1.1.1」）。
-  - 结构：模块重排成 `edit/`、`format/`、`sheets/`、`chart/`、`verify/`；包的读法和打包并成 `src/pkg.rs`，XML 小工具并成 `src/xml.rs`，四个写工具共用 `edit::guarded`；`excel_edit` 按关系找工作簿；大函数拆开；核对用自己的 `verify/pkg.rs`，`tests/rules.rs` 守着核对不调用写入器和 `crate::pkg`。公开接口只多了 `Error::TableScope`。
-  - 文档：Excel 的设计稿、`toolkit.md`、Skill、清单对齐实现；txt、网页文档里过时的 App 计划标明；`cli/src/main.rs` 五段接线并成一个函数。
-- **两家 App 改钉 `v1.1.0`**：
-  - Pith 2.0.1：下载到的表格取正文换成 `engine_excel::Book::text`（删了自家的表格和 CSV 代码）；引擎写工具的状态行、插件说明、Excel 写回能撤销的测试。
-  - Pomelo 2.0.2：只换钉。柚子写表仍走自己的 `youzi/excel.rs`，有图表、表格对象的表仍拒绝增删行，等 1.2.0 第 7 期换成引擎。
-- **1.2.0 的范围和计划**：对照了别家的 Excel、Word 插件和两家 App 的需要，站主定的范围在 `docs/decisions/0001-v1.2.0-scope.md`，16 期的计划在 `ROADMAP.md`「1.2.0」，1.1.0 留下的已知问题分进了各期或「已知局限」。调研和需求分析的原稿在 `local/runs/v1.2.0/`（不进 Git）。
+细目见 `CHANGELOG.md`「1.2.0」第 1 期；设计见 `core/docs/design.md` §1.1、§1.2、§4.3、§4.4、§12、§13。
 
-提交（本仓库，都没推）：`b137f8e`、`13ac017` 文档和接线；`21096ca`、`920f012`、`8009cc1` 模块重排；`830187d`、`938bdc8` 审核修复；`931d30b` 计划和范围决定；`531637e`…`c56aadc`（13 笔）包的读法合并、拆大函数；`051a4fc` 发版，再加这一笔交接。Pith：`b717de8`、`d1951fc`、`871a773`。Pomelo：`e673df0`。
+- **清单短、长两版**：清单多一项 `details`（工具和参数都能写），`engine tools` 默认交短版、`--full` 和 `describe` 交长版，交出去的格式和 1.1 一样。全部 5 个引擎的清单都拆了：短版约是长版的 32%。PDF、Word 的出错补上原因和要哪些字段。决定 `core/docs/decisions/0010`。
+- **只看、改分开**：`excel_chart` 的列出并进 `excel_outline`（新参数 `sheet`），`web_fetch` 改标只读，`engine list` 每行注明。
+- **core**：`process`（帮手进程：进程组、取消、时限、宽限期，五处并成一份）；`office`（借本机 Excel、Word 的槽位：固定目录 `~/Library/Application Support/engine-office/`、锁、时限、取消、宏设置临时关掉再还原、报 `Busy`/`Stuck`/`Cancelled`），第 2 期起用；find 认正则（feature `regex`）；两份 `Context` 理成一份格式；旧命令行骨架 `cli` 删了，测试走 `command::run_kit`。
+- **网页**：`engine` 命令的页面缓存、robots、站点间隔落在磁盘（`~/Library/Caches/engine-web/`，15 分钟），几个进程共用；时钟往回调、文件写坏都不卡。超上限的原件报 `file_too_large`。决定 `engines/web/docs/decisions/0012`、`0013`。
+- **txt**：`txt_find` 的 `regex`；新工具 `txt_edit`（按原编码、BOM、换行写回，独立核对，一批全过才交）；死代码和公开接口收窄。决定 `engines/txt/docs/decisions/0011`、`0012`。
+- **审核**：core、txt、网页各审一遍（子代理），提到的都修了：进程正常退出后清掉留下的子孙进程；槽位打开超时也会关文档、宏设置认不出时还原成「按界面问」；txt 的行范围、替换字、正则按单元找；网页间隔的坏值和溢出。
 
 ## 测试
 
-都在 2026-12-06、最后一笔代码提交之后跑的：
+2026-12-07、最后一笔代码改动之后跑：
 
-- `./scripts/check.sh`：全部通过。
-- 借 Excel 的验收（`#[ignore]`，要串行）：7 项全过。`cargo test -p engine-excel --features samples --test write --test format --test chart -- --ignored --test-threads=1`
-- 真实文件：7 项全过。`ENGINE_EXCEL_REAL="$PWD/local/excel" cargo test -q --release -p engine-excel --features samples --test real -- --ignored`
-- Pith `pnpm check`、Pomelo `pnpm check`：全过（各自的 `HANDOFF.md`）。
+- `./scripts/check.sh`：全部通过（17 组，含 `cargo fmt --check`、各配置的 test 和 clippy）。
+- 借 Excel 的槽位验收（`#[ignore]`）：过了，Excel 的宏安全设置跑完还原。`cargo test -p engine-excel --test office_slot -- --ignored --test-threads=1`
+- 没跑：Linux 上交叉检查网页（本机没有 aarch64 的 gcc）；真实文件的批量核对（这期没动读写 Excel 的代码）；两家 App 的 `pnpm check`（这期没改 App）。
 
 ## 已知问题
 
-排了期的见 `ROADMAP.md`「1.2.0」，不修的见「已知局限」。这一轮新记下、排进第 6 期的：
-
-- 工作表的元素带命名空间前缀（`x:sheetData` 这类，少见）时，`excel_edit` 写出的表是空的，被核对拦下报 `verify_failed`，不会交出坏文件。
-- 新图的数据引用里表名总加引号（`'数据'!$B$1`），别处只在需要时加；两种 Excel 都认。
-- 写入器读部件的 `read_part` 每次重开一遍包，只剩一两处在用。
+- 槽位还没验的（第 2 期用到时验）：`.xlsm` 经 `open -g` 打开时宏的提示框；Word 导出 PDF 落在哪。槽位起的 `osascript` 若自己再开进程组，取消时管不到。
+- 1.2.0 发版、两家换钉时要跟着改的（`CHANGELOG.md`「App 升级要改什么」）：Pith `engines.rs` 的 `built_in_manifest` 改用 `manifest_for(Detail::…)`；Pith 状态行里 `excel_chart` 只给 `file` 的那一支和 `docs/architecture.md` 里的说法。
+- Word 第 8 期给 `word_math` 加插入时别把只看和改混进一个工具（`0010`「以后」）。
+- 排了期的见 `ROADMAP.md`「1.2.0」，不修的见「已知局限」。
 
 ## 等站主
 
-- **推**：先推本仓库的 `main` 和 tag `v1.1.1`；再推 Pith、Pomelo 的 `main`（它们钉的 `v1.1.0` 已经在 GitHub 上，先后不影响编译）。
-- **看 1.2.0 的计划**（`ROADMAP.md`），说「开第 1 期」再开工。
-- 验收：`ROADMAP.md`「用户验收清单」。
-- Pith 那边记下、要站主定的（都不挡开发）：下载到的 CSV、表格要不要种进知识库（算加功能）；Word 排版换成 engine-word 跟哪个 Pith 版本（计划里是 1.2.0 第 16 期）。
+- **推**：本仓库 `main`（这期没有新 tag）；Pith、Pomelo 的 `main`（换钉 `v1.1.1` 的两笔，各带一笔交接）。先后不影响编译。
+- 装 Pith 正式版时 Pomelo 被安装脚本关过，用的话重新打开。
+- 说「开第 2 期」再开。验收：`ROADMAP.md`「用户验收清单」。
 
 ## 下一步
 
-- 站主推了 `v1.1.1` 以后，两家 App 把钉换成 `v1.1.1`（接口没变，只换 tag；可以并进 1.2.0 第 1 期那一轮）。
-- 1.2.0 第 1 期（地基和小项）：先写清单的短说明、读写分开标、借本机 Office 的槽位这三样的设计（`core/docs/design.md`），审过再写实现。
+- 第 2 期（Excel 值）：先写那一期的工具清单和例子、审过再写实现；用到 Excel 重算时走 `core::office::Slot`。

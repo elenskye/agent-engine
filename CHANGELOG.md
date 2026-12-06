@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 1.2.0（开发中，没发版）
+
+Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理成正式的一节；下面按期记。
+
+### 第 1 期：地基和小项
+
+- **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。
+- **一个工具只看或只改**（§1.2）：`excel_chart` 只管建、改、删，只给 `file` 报 `bad_args`；列出图表并进 `excel_outline`（文字里每张图一行，`data.charts`；新参数 `sheet` 看一张表上的全部图）。`web_fetch` 改标 `writes: none`。`engine list` 每行注明「只看」「改」。
+- **txt**：`txt_find` 新参数 `regex`（在原文上按正则找，命中 `how: "regex"`）；新工具 `txt_edit`（改纯文本、Markdown、字幕里的几处字，照原编码、BOM、换行写回，没改的字节不变，另一套办法核对）。
+- **网页**：`engine` 命令的页面缓存、robots.txt、站点间隔跨调用有效（磁盘上，`~/Library/Caches/engine-web/`，15 分钟；带 Cookie、认证头的不落盘；context 的 `web.cache: false` 关掉）。`web_fetch` 取到超过上限的原件（PDF、Office 这类）报新错误 `file_too_large`，不交半截。
+- **core**：新模块 `process`（起帮手进程，五处并成一份）、`office`（借本机 Excel、Word 的槽位，只在 Mac，第 2 期起用）、find 的正则（feature `regex`）。`command::Context` 是 context 唯一的格式，`runtime::Context` 交给 `engine` 前换成它。旧的单引擎命令行骨架 `cli` 去掉（`LocalHost` 挪到 `call`，测试改走 `command::run_kit`）。`runtime::Engine::manifest_full`；`Manifest::parse` 遇到不认识的顶层项去掉再读。`rust-version` 1.89。
+- **engine-txt 的公开接口**：删掉 `OtherFormat::engine`、`Document::note_target`、`Unit::page_span`，根上的 `find`、`timestamp`、`Span`、`Excerpt`、`READ_CHARS`、`READ_CHARS_MAX`、`ENTRY_MAX`；`Document::read`、`select` 收进包内。新增 `edit`、`EDIT_MAX`、`EditRequest` 等和几个错误变体。两个 App 都没用到删掉的。
+
+### App 升级要改什么（到时）
+
+- 读 `engine tools` 的不用改代码：重装 `engine` 后拿到的就是短版。
+- 把引擎编进去、自己拿清单给模型的（Pith `engines.rs` 的 `built_in_manifest`）：`Toolkit::manifest()` 现在带 `details`，要改用 `manifest_for(Detail::Brief)` 或 `Detail::Full`，别把 `details` 原样发给模型接口。
+- Pith 状态行里 `excel_chart` 只给 `file` 写「看了 x 里的图表」那一支用不上了，删掉；文档里「excel_chart 只给 file 是列出」改成 `excel_outline`。
+- 测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
+
 ## 1.1.1（2026-12-06）
 
 审核 1.1.0 的 Excel 三期以后修的。工具的参数和结果的结构没变；别的引擎只动了文档。下一个版本的计划见 `ROADMAP.md`「1.2.0」。
