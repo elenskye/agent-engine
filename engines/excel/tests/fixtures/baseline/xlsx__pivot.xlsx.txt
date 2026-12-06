@@ -1,0 +1,70 @@
+# xlsx/pivot.xlsx
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo excel.rs · outline
+- 「数据」4 行，到第 4 行、C 列（有表格对象，不能加行删行）
+- 「透视」4 行，到第 6 行、B 列（有数据透视表，不能加行删行）
+- 「其他」1 行，到第 1 行、B 列
+
+## pomelo excel.rs · read_rows「数据」
+1：A=地区 | B=产品 | C=金额
+2：A=华东 | B=苹果 | C=100
+3：A=华北 | B=梨 | C=200
+4：A=华东 | B=桃 | C=200
+
+## pomelo excel.rs · merged_text「数据」
+
+
+## pomelo excel.rs · read_rows「透视」
+3：A=行标签 | B=求和项:金额
+4：A=华东 | B=300
+5：A=华北 | B=200
+6：A=总计 | B=500
+
+## pomelo excel.rs · merged_text「透视」
+
+
+## pomelo excel.rs · read_rows「其他」
+1：A=备忘 | B=1
+
+## pomelo excel.rs · merged_text「其他」
+
+
+## pomelo office.rs · read_table
+### 数据（3 行数据）
+["地区","产品","金额"]
+["华东","苹果","100"]
+["华北","梨","200"]
+["华东","桃","200"]
+### 透视（3 行数据）
+["行标签","求和项:金额"]
+["华东","300"]
+["华北","200"]
+["总计","500"]
+### 其他（0 行数据）
+["备忘","1"]
+
+## pomelo office.rs · table_query rows
+表「数据」（共 3 行）里找到 3 行（行号在前）：
+| 地区 | 产品 | 金额 |
+| --- | --- | --- |
+1. | 华东 | 苹果 | 100 |
+2. | 华北 | 梨 | 200 |
+3. | 华东 | 桃 | 200 |
+
+## pith content.rs · sheet_text
+数据
+地区	产品	金额
+华东	苹果	100
+华北	梨	200
+华东	桃	200
+
+透视
+行标签	求和项:金额
+华东	300
+华北	200
+总计	500
+
+其他
+备忘	1
+

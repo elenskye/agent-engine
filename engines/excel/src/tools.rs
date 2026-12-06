@@ -28,6 +28,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_create.json"),
     include_str!("../tools/excel_format.json"),
     include_str!("../tools/excel_sheet.json"),
+    include_str!("../tools/excel_chart.json"),
 ];
 
 /// 默认设置的工具包（文件上限 50 MB、每个部件解压后 500 MB）。App 要改说明、默认值、上限、确认方式或关掉某个
@@ -49,6 +50,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("excel_create", Handler::new(excel_create)),
             ("excel_format", Handler::new(excel_format)),
             ("excel_sheet", Handler::new(excel_sheet)),
+            ("excel_chart", Handler::new(excel_chart)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -387,6 +389,38 @@ fn excel_sheet(
         ),
         e => tool_error(e),
     })?;
+    let file = match result.bytes.take() {
+        Some(out) => {
+            let (name, mime) = attachment_name(&out, open.name)?;
+            Some((name, mime, out))
+        }
+        None => None,
+    };
+    Ok(edit_output(result, file, request.check_only))
+}
+
+fn excel_chart(
+    limits: &Limits,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let request: crate::chart::ChartRequest =
+        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let (bytes, open) = source(limits, args, ctx)?;
+    if request.is_listing() {
+        let charts = crate::chart::list(&bytes, &open, &request.sheet).map_err(tool_error)?;
+        let text = format!(
+            "{DATA_NOTE}\n<file-text>\n{}\n</file-text>",
+            fence(&crate::chart::list_text(&charts, &request.sheet))
+        );
+        return Ok(Output {
+            text,
+            data: json!({ "charts": charts }),
+            ..Output::default()
+        });
+    }
+    let mut result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
     let file = match result.bytes.take() {
         Some(out) => {
             let (name, mime) = attachment_name(&out, open.name)?;

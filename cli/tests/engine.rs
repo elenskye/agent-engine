@@ -85,6 +85,7 @@ fn version_list_and_tools() {
         "excel_create",
         "excel_sheet",
         "excel_format",
+        "excel_chart",
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }

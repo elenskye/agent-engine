@@ -46,6 +46,12 @@ pub enum Error {
     Cancelled,
     /// CSV、TSV 是纯文字，存不了格式。
     CsvNoFormat,
+    /// 没有这个名字的表格对象或透视表；`have` 是有的（带所在的表），`many` 是几张表上有同名的透视表。
+    NoTable {
+        name: String,
+        have: Vec<String>,
+        many: bool,
+    },
 }
 
 impl Error {
@@ -72,6 +78,7 @@ impl Error {
             Error::VerifyFailed => "verify_failed",
             Error::Cancelled => "cancelled",
             Error::CsvNoFormat => "csv_no_format",
+            Error::NoTable { .. } => "no_table",
         }
     }
 }
@@ -139,6 +146,26 @@ impl fmt::Display for Error {
                 f,
                 "CSV、TSV 是纯文字，存不了格式（数字格式、字体、颜色、列宽、冻结）；请先另存成 .xlsx，或用 excel_create 建一份 .xlsx 再设格式"
             ),
+            Error::NoTable { name, have, many } => {
+                if *many {
+                    write!(
+                        f,
+                        "几张表上都有叫「{name}」的透视表（{}），用 sheet 指定哪张表",
+                        have.join("、")
+                    )
+                } else if have.is_empty() {
+                    write!(
+                        f,
+                        "没有叫「{name}」的表格对象或透视表（这份表格里一个都没有）"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "没有叫「{name}」的表格对象或透视表（有：{}）",
+                        have.join("、")
+                    )
+                }
+            }
         }
     }
 }

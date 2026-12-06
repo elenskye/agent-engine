@@ -614,3 +614,87 @@ end run"#;
     assert_eq!(at("新表", 2, 1).value, Value::Number(3121.0));
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 有表格对象的表在中间加行、删行：Excel 打开不弹修复，读回的表格范围对，计算列填进新行、汇总行重算对。
+#[cfg(all(target_os = "macos", feature = "samples"))]
+#[test]
+#[ignore = "借本机 Microsoft Excel 打开合成样本、重算并保存临时副本"]
+fn excel_opens_table_row_edits() {
+    use engine_excel::edit::AddRows;
+    use engine_excel::{Book, Value, samples};
+    use std::fs;
+
+    let open = Open::new("tables.xlsx");
+    let source = samples::tables_xlsx();
+    let added = edit(
+        &source,
+        &open,
+        &Edit {
+            add_rows: vec![AddRows {
+                sheet: "明细".into(),
+                after: 3,
+                rows: vec![["李", "5", "2"].map(String::from).to_vec()],
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let deleted = edit(
+        &source,
+        &open,
+        &Edit {
+            delete_rows: vec![DeleteRows {
+                sheet: "明细".into(),
+                rows: vec![2],
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+
+    let dir = std::env::temp_dir().join(format!("engine-excel-tables-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    // (名字, 字节, 表格的末行, 要核对的格子：(列, 行, 重算后的值))
+    type Case = (&'static str, Vec<u8>, u32, Vec<(u32, u32, f64)>);
+    let cases: [Case; 2] = [
+        (
+            "added",
+            added,
+            6,
+            vec![(4, 4, 10.0), (4, 6, 36.0), (7, 1, 36.0)],
+        ),
+        (
+            "deleted",
+            deleted,
+            4,
+            vec![(4, 2, 10.0), (4, 4, 14.0), (7, 1, 14.0)],
+        ),
+    ];
+    for (name, bytes, last_row, expected) in cases {
+        let path = dir.join(format!("{name}-{}.xlsx", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        recalc_in_excel(&path);
+        let bytes = fs::read(&path).unwrap();
+        let book = Book::open(&bytes, &open).unwrap();
+        let table = book
+            .tables()
+            .into_iter()
+            .find(|t| t.name == "明细")
+            .unwrap();
+        assert_eq!(
+            (table.area.first_row, table.area.last_row, table.totals_row),
+            (1, last_row, true),
+            "{name}"
+        );
+        let sheet = book.sheet("明细").unwrap();
+        for (col, row, value) in expected {
+            let cell = sheet.cell(col, row).unwrap();
+            assert_eq!(cell.value, Value::Number(value), "{name} {col},{row}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

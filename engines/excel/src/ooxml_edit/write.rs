@@ -170,6 +170,7 @@ pub(super) fn apply_edits(
     }
     // 再按和顺序无关的步骤增删行、列。
     let mut done: Vec<(String, Axis, u32, u32)> = vec![];
+    let mut follow = Follow::read(data, &book, max_part, cancel)?;
     for step in steps(ops) {
         check_cancel(cancel)?;
         let (sheet, m) = match &step {
@@ -205,10 +206,17 @@ pub(super) fn apply_edits(
         for other in book.sheets.iter_mut() {
             other.formulas_moved(&name, m, cancel)?;
         }
+        // 落在表格对象里的新行：没给值的计算列照计算列的公式填上。
+        let filled = match &step {
+            Step::Add { after, rows, .. } => book.filled_rows(i, *after, rows),
+            _ => vec![],
+        };
+        follow.moved(&name, m)?;
         let styles = &mut book.styles;
         match &step {
-            Step::Add { after, rows, .. } => {
-                let (after, count) = (*after, rows.len() as u32);
+            Step::Add { after, .. } => {
+                let (after, rows) = (*after, filled.as_slice());
+                let count = rows.len() as u32;
                 let adjust = |f: String, row: u32| {
                     new_line_formula(f, &name, (Axis::Row, row), after, count, &done)
                 };
@@ -238,18 +246,25 @@ pub(super) fn apply_edits(
             Step::Delete { .. } => book.sheets[i].move_rows(m, cancel)?,
             Step::DeleteCols { .. } => book.sheets[i].move_cols(m, cancel)?,
         }
+        book.move_tables(i, m)?;
         workbook = moved_names(&workbook, &name, m)?;
         if let Some((after, count)) = m.inserted() {
             done.push((name, m.axis(), after, count));
         }
     }
     workbook = with_recalc(&workbook);
-    let changed: HashMap<String, String> = book
+    let mut changed: HashMap<String, String> = book
         .sheets
         .iter()
         .filter(|s| s.changed)
         .map(|s| (s.part.clone(), s.xml()))
         .collect();
+    changed.extend(
+        book.tables
+            .iter()
+            .filter(|t| t.changed)
+            .map(|t| (t.part.clone(), t.xml.clone())),
+    );
     let styles_xml = if book.styles.xfs.len() > book.styles.read {
         read_part(data, STYLES, max_part)?.map(|x| with_new_xfs(&x, &book.styles))
     } else {
@@ -274,7 +289,7 @@ pub(super) fn apply_edits(
                 None => None,
             },
             STYLES => styles_xml.clone(),
-            n => changed.get(n).cloned(),
+            n => changed.get(n).cloned().or_else(|| follow.part(n)),
         };
         let written = match new {
             Some(text) => w

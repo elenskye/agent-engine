@@ -48,8 +48,10 @@ pub(super) struct Workbook {
     pub(super) date1904: bool,
     /// 图表部件里的 `c:f`：引用到哪张表，那张表就不能增删行。
     pub(super) chart_formulas: Vec<String>,
-    /// 透视缓存的来源表。
+    /// 透视缓存的来源表（数据源写成表格对象名、定义的名称的，换成它所在的表）。
     pub(super) pivot_sources: Vec<String>,
+    /// 表格对象（`tables.rs`）。
+    pub(super) tables: Vec<Table>,
     pub(super) cancel: Option<Cancel>,
     /// 删行（列）的检查和行号（列号）无关，每张表每个方向算一次。
     pub(super) delete_checked: RefCell<HashMap<(usize, Axis), Result<(), String>>>,
@@ -149,13 +151,19 @@ impl Workbook {
         if !closed || refs.is_empty() {
             return Err(bad().into());
         }
-        let mut sheets = vec![];
+        let (mut sheets, mut tables) = (vec![], vec![]);
         for (name, target) in refs {
             check_cancel(cancel)?;
             let xml = part(&target)?.ok_or_else(bad)?;
             let (dir, file) = target.rsplit_once('/').unwrap_or(("", &target));
             let rels = part(&format!("{dir}/_rels/{file}.rels"))?;
-            sheets.push(parse_sheet(name, target, &xml, rels.as_deref(), cancel)?);
+            let mut sheet = parse_sheet(name, target.clone(), &xml, rels.as_deref(), cancel)?;
+            match read_tables(&part, sheets.len(), &target, rels.as_deref()) {
+                Ok(found) => tables.extend(found),
+                Err(Fail::Engine(e)) => return Err(e.into()),
+                Err(Fail::Reject(_)) => sheet.fixed.push("表格对象"),
+            }
+            sheets.push(sheet);
         }
         let strings = match part(STRINGS)? {
             Some(xml) => {
@@ -191,7 +199,7 @@ impl Workbook {
             .file_names()
             .filter_map(|n| n.ok().map(|n| n.into_owned()))
             .collect();
-        let (mut chart_formulas, mut pivot_sources) = (vec![], vec![]);
+        let (mut chart_formulas, mut pivot_sources, mut pivot_names) = (vec![], vec![], vec![]);
         for name in names {
             check_cancel(cancel)?;
             if name.starts_with("xl/charts/") && name.ends_with(".xml") && !name.contains("/_rels/")
@@ -208,6 +216,7 @@ impl Workbook {
                             if e.local_name().as_ref() == "worksheetSource" =>
                         {
                             pivot_sources.extend(attr(&e, "sheet"));
+                            pivot_names.extend(attr(&e, "name"));
                         }
                         Ok(Event::Eof) => break,
                         Err(_) => return Err(bad().into()),
@@ -216,7 +225,9 @@ impl Workbook {
                 }
             }
         }
+        pivot_sources.extend(named_sources(&workbook, &pivot_names, &tables, &sheets));
         Ok(Workbook {
+            tables,
             sheets,
             strings,
             styles,
@@ -415,6 +426,7 @@ impl Workbook {
                 }
             }
         }
+        self.check_table_cell(i, (col, row), value)?;
         if let Some(f) = value.trim().strip_prefix('=') {
             let f = formula_for_file(f)?;
             if names_itself(&f, &s.name, col, row) {
@@ -453,11 +465,17 @@ impl Workbook {
                 s.fixed.join("、")
             ));
         }
-        if self.chart_formulas.iter().any(|f| refers_to(f, &s.name)) {
-            return Err(format!(
-                "有图表引用表「{}」，{verb}图表会错位：只能改格子",
-                s.name
-            ));
+        for f in self.chart_formulas.iter().filter(|f| refers_to(f, &s.name)) {
+            match shift_formula(f, "", &s.name, m) {
+                Ok(new) if new.contains("#REF!") && !f.contains("#REF!") => {
+                    let unit = m.axis().unit();
+                    return Err(format!(
+                        "要删的{unit}盖住了图表用到的整段数据（{f}）：先用 excel_chart 改这张图的数据范围或删图，再删{unit}"
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => return Err(format!("图表的数据范围 {f}：{e}")),
+            }
         }
         if self
             .pivot_sources
@@ -521,13 +539,12 @@ impl Workbook {
         if rows.iter().any(|row| row.len() > MAX_COL as usize) {
             return Err("超出了 Excel 的列数".into());
         }
-        self.check_row_ops(
-            i,
-            Shift::Insert {
-                after,
-                count: rows.len() as u32,
-            },
-        )?;
+        let shift = Shift::Insert {
+            after,
+            count: rows.len() as u32,
+        };
+        self.check_row_ops(i, shift)?;
+        self.check_tables(i, shift)?;
         if let Some((a, b, c, d)) = s
             .merged
             .iter()
@@ -604,6 +621,7 @@ impl Workbook {
             return Err(format!("表「{}」没有第 {row} 行", s.name));
         }
         self.check_once(i, Shift::Delete(&[row]))?;
+        self.check_tables(i, Shift::Delete(&[row]))?;
         if let Some((a, b, c, d)) = s.merged.iter().find(|(_, b, _, d)| row >= *b && row <= *d) {
             return Err(format!(
                 "第 {row} 行有合并的格子（{}{b}:{}{d}），不能删",
@@ -707,6 +725,7 @@ impl Workbook {
         }
         let count = cols.len() as u32;
         self.check_row_ops(i, Shift::InsertCols { after, count })?;
+        self.check_tables(i, Shift::InsertCols { after, count })?;
         if let Some((a, b, c, d)) = s
             .merged
             .iter()
@@ -770,6 +789,7 @@ impl Workbook {
             .ok_or_else(|| format!("「{letters}」不是列字母（写 D 这样的）"))?;
         let name = col_name(col);
         self.check_once(i, Shift::DeleteCols(&[col]))?;
+        self.check_tables(i, Shift::DeleteCols(&[col]))?;
         if let Some((a, b, c, d)) = s.merged.iter().find(|(a, _, c, _)| col >= *a && col <= *c) {
             return Err(format!(
                 "第 {name} 列有合并的格子（{}{b}:{}{d}），不能删",

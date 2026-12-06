@@ -41,6 +41,9 @@ pub(crate) struct XSheet {
     path: Option<String>,
     /// 从这张表的关系里看出来的：透视表、批注。
     rel_fixed: Vec<Fixed>,
+    /// 这张表上的表格对象、透视表（`tables.rs`）。
+    pub(crate) tables: Vec<crate::tables::TableInfo>,
+    pub(crate) pivots: Vec<crate::tables::PivotInfo>,
 }
 
 /// 解压出来的部件超过上限（放在 io 错误里带出来）。
@@ -579,6 +582,7 @@ impl Xlsx {
                 .filter(|r| kind != SheetKind::Chart && !r.external)
                 .map(|r| r.target.clone());
             let mut rel_fixed = vec![];
+            let (mut tables, mut pivots) = (vec![], vec![]);
             if let Some(p) = &path {
                 if actual(&zip, &lower, p).is_none() {
                     return Err(Error::Damaged { part: "工作表" });
@@ -593,11 +597,28 @@ impl Xlsx {
                 if srels.iter().any(|r| r.kind == "comments") {
                     rel_fixed.push(Fixed::Comments);
                 }
+                let pairs = |rels: Vec<Rel>| -> Vec<(String, String)> {
+                    rels.into_iter()
+                        .filter(|r| !r.external)
+                        .map(|r| (r.kind, r.target))
+                        .collect()
+                };
+                (tables, pivots) = crate::tables::of_sheet(
+                    &info.name,
+                    &pairs(srels),
+                    &|part| text(part, "表格对象").ok().flatten(),
+                    &|part| {
+                        let xml = text(&rels_of(part), "关系").ok().flatten();
+                        pairs(parse_rels(&xml.unwrap_or_default(), dir_of(part)))
+                    },
+                );
             }
             sheets.push(XSheet {
                 info,
                 path,
                 rel_fixed,
+                tables,
+                pivots,
             });
         }
         Ok(Xlsx {
@@ -929,12 +950,10 @@ fn protects(e: &BytesStart) -> bool {
     matches!(attr(e, "sheet").as_deref(), Some("1" | "true"))
 }
 
-/// 工作表直属的元素里，让表只能改格子的那几种。
+/// 工作表直属的元素里，让表只能改格子的那几种。图表和图片（`drawing`）跟着增删行列移，不算。
 fn top_level(frame: &mut Frame, name: &str) {
     let fixed = match name {
-        "drawing" => Fixed::Drawing,
         "legacyDrawing" => Fixed::Comments,
-        "tableParts" => Fixed::Table,
         "extLst" => Fixed::Extension,
         _ => return,
     };

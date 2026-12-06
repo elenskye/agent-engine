@@ -3,6 +3,7 @@
 //! 改了这里的样本，要重存对照（`ENGINE_EXCEL_BLESS=1 cargo test --features samples --test baseline`），
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
+pub use crate::chart::samples::{charts_xlsx, chartsheet_xlsx};
 use crate::xlsx::esc_attr;
 use std::io::Write;
 
@@ -33,6 +34,10 @@ pub fn all() -> Vec<Sample> {
         x("xlsx/markers.xlsx", markers_xlsx(), false),
         x("xlsx/odd.xlsx", odd_xlsx(), false),
         x("xlsx/empty.xlsx", empty_xlsx(), true),
+        x("xlsx/tables.xlsx", tables_xlsx(), false),
+        x("xlsx/pivot.xlsx", pivot_xlsx(), false),
+        x("xlsx/charts.xlsx", charts_xlsx(), false),
+        x("xlsx/chartsheet.xlsx", chartsheet_xlsx(), false),
         x("xlsm/macro.xlsm", macro_xlsm(), false),
         x("bad/not-a-sheet.docx", not_a_sheet(), false),
         x("bad/damaged.xlsx", damaged_xlsx(), false),
@@ -110,6 +115,8 @@ struct Spec {
     calc_pr: String,
     /// 别的部件：(路径, 内容, 内容类型)。
     extra: Vec<(String, String, String)>,
+    /// 工作簿关系里另加的（`<Relationship …/>`，如透视缓存）。
+    workbook_rels: String,
 }
 
 impl Spec {
@@ -197,6 +204,7 @@ impl Spec {
             ));
         }
         types.push_str("</Types>");
+        rels.push_str(&self.workbook_rels);
         rels.push_str("</Relationships>");
         let defined = if self.defined_names.is_empty() {
             String::new()
@@ -1359,6 +1367,303 @@ pub fn sheets_plain_xlsx() -> Vec<u8> {
         styles: styles(&[], &[]),
         defined_names: "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'预算 表'!$A$1:$B$4</definedName><definedName name=\"合计格\">'预算 表'!$B$4</definedName>".into(),
         calc_pr: "<calcPr calcId=\"191029\"/>".into(),
+        ..Spec::default()
+    }
+    .build()
+}
+
+// ---------- 表格对象和透视表（1.1.0 第 3 期） ----------
+
+/// 一个表格对象部件。`columns` 是 (列名, 别的属性, 计算列的公式)。
+fn table_part(
+    id: u32,
+    name: &str,
+    range: &str,
+    totals: bool,
+    filter: &str,
+    columns: &[(&str, &str, &str)],
+) -> String {
+    let totals = if totals { " totalsRowCount=\"1\"" } else { "" };
+    let cols: String = columns
+        .iter()
+        .enumerate()
+        .map(|(i, (n, rest, f))| {
+            let n = esc_attr(n);
+            if f.is_empty() {
+                format!("<tableColumn id=\"{}\" name=\"{n}\"{rest}/>", i + 1)
+            } else {
+                format!(
+                    "<tableColumn id=\"{}\" name=\"{n}\"{rest}><calculatedColumnFormula>{}</calculatedColumnFormula></tableColumn>",
+                    i + 1,
+                    esc_attr(f)
+                )
+            }
+        })
+        .collect();
+    format!(
+        "{DECL}<table xmlns=\"{MAIN}\" id=\"{id}\" name=\"{name}\" displayName=\"{name}\" ref=\"{range}\"{totals}><autoFilter ref=\"{filter}\"/><tableColumns count=\"{}\">{cols}</tableColumns><tableStyleInfo name=\"TableStyleMedium2\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/></table>",
+        columns.len()
+    )
+}
+
+/// 带表格对象的工作簿：「明细」上的表格对象「明细」A1:D5（表头、汇总行、计算列 小计 = 单价 × 数量），表格外
+/// G1 是普通的合计；「清单」上的表格对象「清单表」A1:B4（有表头，没有汇总行）；「汇总」用结构化引用和普通引用
+/// 点到两张表。
+pub fn tables_xlsx() -> Vec<u8> {
+    let mut st = Strings(vec![]);
+    let s = |st: &mut Strings, at: &str, t: &str| cs(at, st.add(t));
+    let calc = "明细[[#This Row],[单价]]*明细[[#This Row],[数量]]";
+    let mut detail_rows = vec![row(
+        1,
+        "",
+        &[
+            s(&mut st, "A1", "品名"),
+            s(&mut st, "B1", "单价"),
+            s(&mut st, "C1", "数量"),
+            s(&mut st, "D1", "小计"),
+            s(&mut st, "F1", "总价"),
+            cf("G1", "SUM(D2:D4)", "26", ""),
+        ],
+    )];
+    for (r, (name, price, qty)) in [("苹果", 3, 4), ("梨", 2, 5), ("桃", 4, 1)]
+        .iter()
+        .enumerate()
+    {
+        let r = r as u32 + 2;
+        let cells = vec![
+            s(&mut st, &format!("A{r}"), name),
+            cn(&format!("B{r}"), &price.to_string(), 0),
+            cn(&format!("C{r}"), &qty.to_string(), 0),
+            cf(&format!("D{r}"), calc, &(price * qty).to_string(), ""),
+        ];
+        detail_rows.push(row(r, "", &cells));
+    }
+    detail_rows.push(row(
+        5,
+        "",
+        &[
+            s(&mut st, "A5", "合计"),
+            cf("D5", "SUBTOTAL(109,明细[小计])", "26", ""),
+        ],
+    ));
+    let mut detail = sheet(
+        "明细",
+        ws(&format!(
+            "<dimension ref=\"A1:G5\"/><sheetViews><sheetView tabSelected=\"1\" workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/>{}<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts>",
+            data(&detail_rows)
+        )),
+    );
+    detail.rels =
+        format!("<Relationship Id=\"rId1\" Type=\"{REL}/table\" Target=\"../tables/table1.xml\"/>");
+    let mut list_rows = vec![row(
+        1,
+        "",
+        &[s(&mut st, "A1", "事项"), s(&mut st, "B1", "天数")],
+    )];
+    for (r, (item, days)) in [("搬家", 2), ("装修", 30), ("采购", 5)].iter().enumerate() {
+        let r = r as u32 + 2;
+        list_rows.push(row(
+            r,
+            "",
+            &[
+                s(&mut st, &format!("A{r}"), item),
+                cn(&format!("B{r}"), &days.to_string(), 0),
+            ],
+        ));
+    }
+    let mut list = sheet(
+        "清单",
+        ws(&format!(
+            "<sheetFormatPr defaultRowHeight=\"15\"/>{}<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts>",
+            data(&list_rows)
+        )),
+    );
+    list.rels =
+        format!("<Relationship Id=\"rId1\" Type=\"{REL}/table\" Target=\"../tables/table2.xml\"/>");
+    let summary = sheet(
+        "汇总",
+        ws(&data(&[
+            row(
+                1,
+                "",
+                &[
+                    s(&mut st, "A1", "小计合计"),
+                    cf("B1", "SUM(明细[小计])", "26", ""),
+                ],
+            ),
+            row(
+                2,
+                "",
+                &[s(&mut st, "A2", "汇总行"), cf("B2", "明细!D5", "26", "")],
+            ),
+            row(
+                3,
+                "",
+                &[
+                    s(&mut st, "A3", "总天数"),
+                    cf("B3", "SUM(清单表[天数])", "37", ""),
+                ],
+            ),
+        ])),
+    );
+    let ct = format!("{CT}.table+xml");
+    Spec {
+        sheets: vec![detail, list, summary],
+        strings: st.0,
+        styles: styles(&[], &[]),
+        calc_pr: "<calcPr calcId=\"191029\"/>".into(),
+        extra: vec![
+            (
+                "xl/tables/table1.xml".into(),
+                table_part(
+                    1,
+                    "明细",
+                    "A1:D5",
+                    true,
+                    "A1:D4",
+                    &[
+                        ("品名", " totalsRowLabel=\"合计\"", ""),
+                        ("单价", "", ""),
+                        ("数量", "", ""),
+                        ("小计", " totalsRowFunction=\"sum\"", calc),
+                    ],
+                ),
+                ct.clone(),
+            ),
+            (
+                "xl/tables/table2.xml".into(),
+                table_part(
+                    2,
+                    "清单表",
+                    "A1:B4",
+                    false,
+                    "A1:B4",
+                    &[("事项", "", ""), ("天数", "", "")],
+                ),
+                ct,
+            ),
+        ],
+        ..Spec::default()
+    }
+    .build()
+}
+
+/// 带透视表的工作簿：「数据」上的表格对象「销售」A1:C4 是透视缓存的数据源（写成表格对象名），「透视」A3:B6
+/// 是透视表「数据透视表1」（按地区求和，格子里存着上次刷新的值），「其他」不相干。
+pub fn pivot_xlsx() -> Vec<u8> {
+    let mut st = Strings(vec![]);
+    let s = |st: &mut Strings, at: &str, t: &str| cs(at, st.add(t));
+    let records = [
+        ("华东", "苹果", 100),
+        ("华北", "梨", 200),
+        ("华东", "桃", 200),
+    ];
+    let mut data_rows = vec![row(
+        1,
+        "",
+        &[
+            s(&mut st, "A1", "地区"),
+            s(&mut st, "B1", "产品"),
+            s(&mut st, "C1", "金额"),
+        ],
+    )];
+    for (i, (area, product, amount)) in records.iter().enumerate() {
+        let r = i as u32 + 2;
+        data_rows.push(row(
+            r,
+            "",
+            &[
+                s(&mut st, &format!("A{r}"), area),
+                s(&mut st, &format!("B{r}"), product),
+                cn(&format!("C{r}"), &amount.to_string(), 0),
+            ],
+        ));
+    }
+    let mut source = sheet(
+        "数据",
+        ws(&format!(
+            "<sheetFormatPr defaultRowHeight=\"15\"/>{}<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts>",
+            data(&data_rows)
+        )),
+    );
+    source.rels =
+        format!("<Relationship Id=\"rId1\" Type=\"{REL}/table\" Target=\"../tables/table1.xml\"/>");
+    let mut pivot = sheet(
+        "透视",
+        ws(&format!(
+            "<sheetFormatPr defaultRowHeight=\"15\"/>{}<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>",
+            data(&[
+                row(
+                    3,
+                    "",
+                    &[s(&mut st, "A3", "行标签"), s(&mut st, "B3", "求和项:金额")]
+                ),
+                row(4, "", &[s(&mut st, "A4", "华东"), cn("B4", "300", 0)]),
+                row(5, "", &[s(&mut st, "A5", "华北"), cn("B5", "200", 0)]),
+                row(6, "", &[s(&mut st, "A6", "总计"), cn("B6", "500", 0)]),
+            ])
+        )),
+    );
+    pivot.rels = format!(
+        "<Relationship Id=\"rId1\" Type=\"{REL}/pivotTable\" Target=\"../pivotTables/pivotTable1.xml\"/>"
+    );
+    let other = sheet(
+        "其他",
+        ws(&data(&[row(
+            1,
+            "",
+            &[s(&mut st, "A1", "备忘"), cn("B1", "1", 0)],
+        )])),
+    );
+    let rels_ct = "application/vnd.openxmlformats-package.relationships+xml".to_string();
+    let definition = format!(
+        "{DECL}<pivotTableDefinition xmlns=\"{MAIN}\" name=\"数据透视表1\" cacheId=\"1\" applyNumberFormats=\"0\" applyBorderFormats=\"0\" applyFontFormats=\"0\" applyPatternFormats=\"0\" applyAlignmentFormats=\"0\" applyWidthHeightFormats=\"1\" dataCaption=\"值\" updatedVersion=\"6\" minRefreshableVersion=\"3\" useAutoFormatting=\"1\" itemPrintTitles=\"1\" createdVersion=\"6\" indent=\"0\" outline=\"1\" outlineData=\"1\" multipleFieldFilters=\"0\" rowHeaderCaption=\"行标签\"><location ref=\"A3:B6\" firstHeaderRow=\"1\" firstDataRow=\"1\" firstDataCol=\"1\"/><pivotFields count=\"3\"><pivotField axis=\"axisRow\" showAll=\"0\"><items count=\"3\"><item x=\"0\"/><item x=\"1\"/><item t=\"default\"/></items></pivotField><pivotField showAll=\"0\"/><pivotField dataField=\"1\" showAll=\"0\"/></pivotFields><rowFields count=\"1\"><field x=\"0\"/></rowFields><rowItems count=\"3\"><i><x/></i><i><x v=\"1\"/></i><i t=\"grand\"><x/></i></rowItems><colItems count=\"1\"><i/></colItems><dataFields count=\"1\"><dataField name=\"求和项:金额\" fld=\"2\" baseField=\"0\" baseItem=\"0\"/></dataFields></pivotTableDefinition>"
+    );
+    let cache = format!(
+        "{DECL}<pivotCacheDefinition xmlns=\"{MAIN}\" xmlns:r=\"{REL}\" r:id=\"rId1\" refreshedBy=\"引擎样本\" refreshedDate=\"46296.5\" createdVersion=\"6\" refreshedVersion=\"6\" minRefreshableVersion=\"3\" recordCount=\"3\"><cacheSource type=\"worksheet\"><worksheetSource name=\"销售\"/></cacheSource><cacheFields count=\"3\"><cacheField name=\"地区\" numFmtId=\"0\"><sharedItems count=\"2\"><s v=\"华东\"/><s v=\"华北\"/></sharedItems></cacheField><cacheField name=\"产品\" numFmtId=\"0\"><sharedItems/></cacheField><cacheField name=\"金额\" numFmtId=\"0\"><sharedItems containsSemiMixedTypes=\"0\" containsString=\"0\" containsNumber=\"1\" containsInteger=\"1\" minValue=\"100\" maxValue=\"200\"/></cacheField></cacheFields></pivotCacheDefinition>"
+    );
+    let cached: String = records
+        .iter()
+        .map(|(area, product, amount)| {
+            let x = if *area == "华东" { 0 } else { 1 };
+            format!("<r><x v=\"{x}\"/><s v=\"{product}\"/><n v=\"{amount}\"/></r>")
+        })
+        .collect();
+    let cache_records = format!(
+        "{DECL}<pivotCacheRecords xmlns=\"{MAIN}\" xmlns:r=\"{REL}\" count=\"3\">{cached}</pivotCacheRecords>"
+    );
+    Spec {
+        sheets: vec![source, pivot, other],
+        strings: st.0,
+        styles: styles(&[], &[]),
+        calc_pr: "<calcPr calcId=\"191029\"/><pivotCaches><pivotCache cacheId=\"1\" r:id=\"rId99\"/></pivotCaches>".into(),
+        workbook_rels: format!(
+            "<Relationship Id=\"rId99\" Type=\"{REL}/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/>"
+        ),
+        extra: vec![
+            (
+                "xl/tables/table1.xml".into(),
+                table_part(1, "销售", "A1:C4", false, "A1:C4", &[("地区", "", ""), ("产品", "", ""), ("金额", "", "")]),
+                format!("{CT}.table+xml"),
+            ),
+            ("xl/pivotTables/pivotTable1.xml".into(), definition, format!("{CT}.pivotTable+xml")),
+            (
+                "xl/pivotTables/_rels/pivotTable1.xml.rels".into(),
+                format!(
+                    "{DECL}<Relationships xmlns=\"{PKG_REL}\"><Relationship Id=\"rId1\" Type=\"{REL}/pivotCacheDefinition\" Target=\"../pivotCache/pivotCacheDefinition1.xml\"/></Relationships>"
+                ),
+                rels_ct.clone(),
+            ),
+            ("xl/pivotCache/pivotCacheDefinition1.xml".into(), cache, format!("{CT}.pivotCacheDefinition+xml")),
+            (
+                "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels".into(),
+                format!(
+                    "{DECL}<Relationships xmlns=\"{PKG_REL}\"><Relationship Id=\"rId1\" Type=\"{REL}/pivotCacheRecords\" Target=\"pivotCacheRecords1.xml\"/></Relationships>"
+                ),
+                rels_ct,
+            ),
+            ("xl/pivotCache/pivotCacheRecords1.xml".into(), cache_records, format!("{CT}.pivotCacheRecords+xml")),
+        ],
         ..Spec::default()
     }
     .build()

@@ -1,7 +1,7 @@
 {
   "name": "excel_read",
   "title": "读表格",
-  "description": "按行读一张表，或按条件查大表。行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。rows 给行号范围（\"3-200\"、\"5\"、\"300-\"），columns 只取几列（\"A-E\"、\"A,C\"、\"金额,日期\"），where 是几个条件、都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信。只有一张表时 sheet 可以不写；表名、表头先用 excel_outline 看。",
+  "description": "按行读一张表，或按条件查大表。行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。rows 给行号范围（\"3-200\"、\"5\"、\"300-\"），columns 只取几列（\"A-E\"、\"A,C\"、\"金额,日期\"），where 是几个条件、都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信。只有一张表时 sheet 可以不写；表名、表头先用 excel_outline 看。给了 table（表格对象或透视表的名字，excel_outline 里列着）就只读它占的那块，sheet 可以不写，rows、columns、where 在它的范围里起作用，columns、where 可以用表格对象的列名；透视表读到的是它上次刷新时存在格子里的值，引擎不重算。",
   "params": {
     "type": "object",
     "properties": {
@@ -12,6 +12,10 @@
       "sheet": {
         "type": "string",
         "description": "表名（不分大小写）；只有一张表时可以不写"
+      },
+      "table": {
+        "type": "string",
+        "description": "表格对象或透视表的名字（不分大小写）：只读它占的那块；给了它就不用写 sheet（几张表上有同名的透视表时用 sheet 分）"
       },
       "rows": {
         "type": "string",
@@ -129,6 +133,10 @@
         "type": "integer",
         "minimum": 0,
         "description": "范围里符合条件的一共几行；读满就停了、不知道时没有"
+      },
+      "table": {
+        "type": "string",
+        "description": "按 table 读时，表格对象或透视表的名字"
       }
     },
     "required": [
@@ -161,6 +169,12 @@
       "kind": "no_sheet",
       "message": "没有这个名字的表。",
       "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "retry": true
+    },
+    {
+      "kind": "no_table",
+      "message": "没有这个名字的表格对象或透视表。",
+      "hint": "照错误里列出的名字重写 table；几张表上有同名的透视表时加 sheet；不确定就先用 excel_outline。",
       "retry": true
     },
     {
@@ -228,6 +242,41 @@
         "data": {
           "sheet": "预算 表",
           "from": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "table": "明细",
+        "columns": "品名,小计",
+        "where": [
+          {
+            "column": "数量",
+            "op": ">",
+            "value": "3"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "2：A=苹果 | D==明细[[#This Row],[单价]]*明细[[#This Row],[数量]]（结果 12）",
+        "data": {
+          "sheet": "明细",
+          "table": "明细",
+          "matched": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/pivot.xlsx",
+        "table": "数据透视表1"
+      },
+      "expect": {
+        "contains": "上次刷新时存在格子里的值",
+        "data": {
+          "sheet": "透视",
+          "from": 3
         }
       }
     },
@@ -339,6 +388,15 @@
       },
       "expect": {
         "error": "bad_address"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "table": "表9"
+      },
+      "expect": {
+        "error": "no_table"
       }
     }
   ]

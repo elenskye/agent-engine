@@ -1,0 +1,446 @@
+{
+  "name": "excel_chart",
+  "title": "列出、新建、修改表格里的图表",
+  "description": "列出、新建、修改、删除 .xlsx、.xlsm 里的图表。只给 file（和可选的 sheet）时列出：每张表（含图表页）上的图，编号（这张表上从 1 数）、类型、标题、每个系列的名字和它用的数据范围（如 '销售'!$B$2:$B$13）、放在哪块格子；只读，不交文件。add 新建一张嵌在表上的图：type 是 column（竖柱）、bar（横条）、line（折线）、pie（饼）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。edit 改已有的图，chart 写列出时的编号，只改给了的几样：title（空字符串去掉标题）、data 和 series_in（按新区域重排系列，原来系列的颜色等格式按先后留着）、type（只在 column、bar、line、pie 之间换）。delete 删一张嵌在表上的图。一批里的编号都按改之前列出的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移，不用另外改。做不到：组合图、三维图、散点图、面积图、新式图表（瀑布图、树状图等）只能列出、改标题，不能改数据和类型；图表页上的图能改不能删（删图表页用 excel_sheet）；设了保护的表不能改；数据透视图只能列出；不设颜色、坐标轴、数据标签、图例位置这些样子。CSV、TSV 存不了图表（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": ".xlsx 或 .xlsm 文件路径。"
+      },
+      "sheet": {
+        "type": "string",
+        "default": "",
+        "description": "列出时只列这张表（或图表页）上的图；不写列出全部。只在列出时用。"
+      },
+      "add": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "图放在哪张表上；只有一张表时可以省略。"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "column",
+                "bar",
+                "line",
+                "pie"
+              ],
+              "description": "column 竖柱、bar 横条、line 折线、pie 饼。"
+            },
+            "data": {
+              "type": "string",
+              "description": "数据区域，如 A1:C13；数据在别的表上写 '表名'!A1:C13。"
+            },
+            "series_in": {
+              "type": "string",
+              "enum": [
+                "columns",
+                "rows"
+              ],
+              "default": "columns",
+              "description": "columns：第一行是系列名、第一列是分类、每列一个系列；rows：第一列是系列名、第一行是分类、每行一个系列。"
+            },
+            "title": {
+              "type": "string",
+              "description": "图的标题；不写就不加标题（只有一个系列时 Excel 显示系列名）。"
+            },
+            "at": {
+              "type": "string",
+              "description": "图左上角的格子，如 E2；不写放在数据右边。"
+            },
+            "size": {
+              "type": "object",
+              "properties": {
+                "cols": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100,
+                  "default": 8,
+                  "description": "图宽几列。"
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500,
+                  "default": 15,
+                  "description": "图高几行。"
+                }
+              },
+              "description": "图占几列几行，默认 8 列 × 15 行。"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要新建的图。"
+      },
+      "edit": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "图所在的表或图表页；只有一张表上有图时可以省略。"
+            },
+            "chart": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "列出时这张表上的图的编号。"
+            },
+            "title": {
+              "type": "string",
+              "description": "新标题；空字符串去掉标题。"
+            },
+            "data": {
+              "type": "string",
+              "description": "新的数据区域，写法同 add 的 data。"
+            },
+            "series_in": {
+              "type": "string",
+              "enum": [
+                "columns",
+                "rows"
+              ],
+              "description": "新数据按列还是按行分系列；只给 data 时默认 columns。"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "column",
+                "bar",
+                "line",
+                "pie"
+              ],
+              "description": "换成哪种图。"
+            }
+          },
+          "required": [
+            "chart"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要改的图，只改给了的几样。"
+      },
+      "delete": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "图所在的表；只有一张表上有图时可以省略。"
+            },
+            "chart": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "列出时这张表上的图的编号。"
+            }
+          },
+          "required": [
+            "chart"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要删的图（嵌在表上的）。"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成新文件并核对，但不交文件。"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "列出时：文字按表列出每张图的编号、类型、标题、系列和数据范围、位置；data.charts 是结构化的同样内容。新建、修改、删除时：文字给出每处做了什么、拒绝的操作和提醒，data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。",
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "no_sheet",
+      "message": "没有这个名字的表。",
+      "hint": "照说明里列出的表名重写 sheet，或先用 excel_outline 看表名。",
+      "retry": true
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种表格格式只支持读取格子，读不了也改不了图表。",
+      "hint": "请用户先另存成 .xlsx，再列出或改图表。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户引擎核对新文件没通过、没交文件；可以拆成小一点的几批再试，或请用户在 Excel 里做。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "charts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "图所在的表或图表页。"
+            },
+            "chart": {
+              "type": "integer",
+              "description": "这张表上的编号，从 1 数。"
+            },
+            "chartsheet": {
+              "type": "boolean",
+              "description": "是图表页上的图。"
+            },
+            "type": {
+              "type": "string",
+              "description": "column、bar、line、pie、area、scatter、doughnut、radar、bubble、stock、surface、带 _3d 的三维图、of_pie、combo（组合图，见 kinds）、other（新式图表等）。"
+            },
+            "kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "组合图里的每一种。"
+            },
+            "title": {
+              "type": "string",
+              "description": "标题的字；标题来自格子时是那一格当前的字。没有标题时不给。"
+            },
+            "title_ref": {
+              "type": "string",
+              "description": "标题来自哪一格（有才给）。"
+            },
+            "series": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "系列名（图里存的当前值）。"
+                  },
+                  "name_ref": {
+                    "type": "string",
+                    "description": "系列名来自哪一格。"
+                  },
+                  "categories": {
+                    "type": "string",
+                    "description": "分类（散点图是 x 值）的范围；直接写在图里的写「图里的值」。"
+                  },
+                  "values": {
+                    "type": "string",
+                    "description": "值的范围。"
+                  }
+                }
+              }
+            },
+            "at": {
+              "type": "string",
+              "description": "图盖住的格子范围，如 E2:L16；图表页上的图没有。"
+            },
+            "editable": {
+              "type": "boolean",
+              "description": "能不能改数据和类型（标题都能改）。"
+            }
+          }
+        },
+        "description": "列出时：每张图。"
+      },
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "新建、修改、删除时：每处做了什么。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒，如饼图只画了第一个系列、换类型时丢掉的数据标签。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      }
+    }
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx"
+      },
+      "expect": {
+        "contains": "'销售'!$B$2:$B$13"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "add": [
+          {
+            "sheet": "销售",
+            "type": "pie",
+            "data": "A1:B13",
+            "title": "收入占比"
+          }
+        ],
+        "edit": [
+          {
+            "sheet": "销售",
+            "chart": 1,
+            "title": "收支"
+          }
+        ],
+        "delete": [
+          {
+            "sheet": "销售",
+            "chart": 2
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add": [
+          {
+            "sheet": "预算 表",
+            "type": "column",
+            "data": "A2:B5",
+            "title": "十月开销"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/chartsheet.xlsx",
+        "edit": [
+          {
+            "sheet": "图表1",
+            "chart": 1,
+            "title": "开销"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/chartsheet.xlsx",
+        "delete": [
+          {
+            "sheet": "图表1",
+            "chart": 1
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "add": [
+          {
+            "type": "line",
+            "data": "A1:B3"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/old/report2003.xls"
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    }
+  ]
+}

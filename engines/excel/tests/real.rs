@@ -758,3 +758,180 @@ fn real_sheets() {
         "没有改名成功的样本"
     );
 }
+
+/// 表格对象：每个表格对象在第一行数据后面加一行、（数据不止一行时）删掉最后一行数据，各一批；公开入口独立
+/// 核对过才交文件，读回表格的范围（加的扩进来、删的缩回去）。拒绝的按原因归类打出来。原件只读，只在内存中改。
+#[test]
+#[ignore]
+fn real_table_edits() {
+    use engine_excel::{
+        Error,
+        edit::{AddRows, DeleteRows, Edit, edit},
+    };
+    let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
+    let (mut files, mut tables, mut written) = (0, 0, 0);
+    let mut reasons: BTreeMap<String, u32> = BTreeMap::new();
+    for path in real_files(&root) {
+        let ext = path
+            .extension()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "xlsx" | "xlsm") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        let open = Open::new(&name);
+        let book = match Book::open(&bytes, &open) {
+            Ok(b) => b,
+            Err(Error::Locked) => continue,
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let found = book.tables();
+        if found.is_empty() {
+            continue;
+        }
+        files += 1;
+        for t in found {
+            tables += 1;
+            let first_data = t.area.first_row + t.header_row as u32;
+            let last_data = t.area.last_row - t.totals_row as u32;
+            let mut cases = vec![(
+                Edit {
+                    add_rows: vec![AddRows {
+                        sheet: t.sheet.clone(),
+                        after: first_data,
+                        rows: vec![vec!["phase-three".into()]],
+                    }],
+                    ..Edit::default()
+                },
+                t.area.last_row + 1,
+            )];
+            if last_data > first_data {
+                cases.push((
+                    Edit {
+                        delete_rows: vec![DeleteRows {
+                            sheet: t.sheet.clone(),
+                            rows: vec![last_data],
+                        }],
+                        ..Edit::default()
+                    },
+                    t.area.last_row - 1,
+                ));
+            }
+            for (request, last) in cases {
+                let report =
+                    edit(&bytes, &open, &request).unwrap_or_else(|e| panic!("{name}: {e}"));
+                if !report.rejected.is_empty() {
+                    for r in &report.rejected {
+                        let kind = r.split('：').next().unwrap_or(r);
+                        let kind = kind.split('」').next_back().unwrap_or(kind);
+                        *reasons.entry(kind.to_string()).or_default() += 1;
+                    }
+                    continue;
+                }
+                let output = report.bytes.expect("已通过的改动应交回新文件");
+                let now = Book::open(&output, &open).unwrap().tables();
+                let moved = now.iter().find(|x| x.name == t.name).unwrap();
+                assert_eq!(
+                    (moved.area.first_row, moved.area.last_row),
+                    (t.area.first_row, last),
+                    "{name} {}",
+                    t.name
+                );
+                written += 1;
+            }
+        }
+    }
+    println!("{files} 份里有 {tables} 个表格对象，增删行核对并读回 {written} 批");
+    for (reason, n) in &reasons {
+        println!("  拒绝 {n} 次：{reason}");
+    }
+    assert!(written > 0, "没有验收到任何有表格对象的样本");
+}
+
+/// `excel_chart` 在真实副本上：每份列出图表（不能崩），有图的再改第一张图的标题、在图点到的表第 1 行后
+/// 插一行（图跟着移），每份再试着新建一张柱形图。只在内存中改，独立核对在各自的函数里跑；拒绝的按原因列出。
+#[test]
+#[ignore]
+fn real_charts() {
+    use engine_excel::Error;
+    use engine_excel::chart::{ChartRequest, chart, list};
+    use engine_excel::edit::{AddRows, Edit, edit};
+    let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
+    let (mut files, mut with_charts, mut listed) = (0, 0, 0);
+    let mut done = BTreeMap::<&str, usize>::new();
+    let mut refused = BTreeMap::<&str, usize>::new();
+    let mut slowest = (0u128, String::new());
+    for path in real_files(&root) {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let bytes = std::fs::read(&path).unwrap();
+        let open = Open::new(&name);
+        let start = Instant::now();
+        let charts = match list(&bytes, &open, "") {
+            Ok(c) => c,
+            Err(Error::Locked | Error::ReadOnlyFormat) => continue,
+            Err(e) => panic!("{name}: {e}"),
+        };
+        files += 1;
+        let ms = start.elapsed().as_millis();
+        if ms > slowest.0 {
+            slowest = (ms, format!("{name} 列出"));
+        }
+        let book = match Book::open(&bytes, &open) {
+            Ok(b) => b,
+            Err(e) => panic!("{name}: {e}"),
+        };
+        if !matches!(book.format, Format::Xlsx | Format::Xlsm) {
+            continue;
+        }
+        let mut tries: Vec<(&str, Result<engine_excel::edit::EditResult, Error>)> = vec![];
+        if let Some(c) = charts.first() {
+            with_charts += 1;
+            listed += charts.len();
+            let req: ChartRequest = serde_json::from_value(serde_json::json!({
+                "edit": [{ "sheet": c.sheet, "chart": c.chart, "title": "改过的标题" }]
+            }))
+            .unwrap();
+            tries.push(("改标题", chart(&bytes, &open, &req)));
+            let data = c.series.iter().find_map(|s| s.values.clone());
+            if let Some(sheet) = data
+                .as_deref()
+                .and_then(|v| v.rsplit_once('!'))
+                .map(|(s, _)| s.trim_matches('\'').replace("''", "'"))
+            {
+                let req = Edit {
+                    add_rows: vec![AddRows {
+                        sheet,
+                        after: 1,
+                        rows: vec![vec!["插".into()]],
+                    }],
+                    ..Edit::default()
+                };
+                tries.push(("插行", edit(&bytes, &open, &req)));
+            }
+        }
+        if let Some(ws) = book.sheets.iter().find(|s| s.kind == SheetKind::Worksheet) {
+            let req: ChartRequest = serde_json::from_value(serde_json::json!({
+                "add": [{ "sheet": ws.name, "type": "column", "data": "A1:B6" }]
+            }))
+            .unwrap();
+            tries.push(("新建", chart(&bytes, &open, &req)));
+        }
+        for (what, result) in tries {
+            let result = result.unwrap_or_else(|e| panic!("{name} {what}: {e}"));
+            if result.bytes.is_some() {
+                *done.entry(what).or_default() += 1;
+            } else {
+                println!("{name} {what}：{}", result.rejected.join("；"));
+                *refused.entry(what).or_default() += 1;
+            }
+        }
+    }
+    println!(
+        "列出 {files} 份，{with_charts} 份有图共 {listed} 张；写出并核对：{done:?}；拒绝：{refused:?}；最慢 {} ms（{}）",
+        slowest.0, slowest.1
+    );
+    assert!(files > 0, "没有样本");
+}

@@ -93,10 +93,8 @@ fn cells_view_with_addresses_and_notes() {
             ..Read::default()
         })
         .unwrap();
-    assert!(
-        pic.text
-            .contains("（有图表或图片，只能改格子、不能加行删行）")
-    );
+    // 图表和图片跟着增删行列移，不再算「只能改格子」。
+    assert!(!pic.text.contains("图表或图片"), "{}", pic.text);
     // 整份要重算的、数组公式
     let recalc = open(&samples::recalc_xlsx())
         .read(&Read::default())

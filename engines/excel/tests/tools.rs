@@ -45,7 +45,8 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "excel_edit",
             "excel_create",
             "excel_format",
-            "excel_sheet"
+            "excel_sheet",
+            "excel_chart"
         ]
     );
     let host = LocalHost { yes: false };
@@ -218,6 +219,7 @@ fn errors_say_what_to_do() {
 
 #[test]
 fn apps_override_by_name_and_export() {
+    samples();
     let mut overrides = engine_core::overrides::Overrides::new();
     overrides.insert(
         "excel_read".into(),
@@ -246,7 +248,8 @@ fn apps_override_by_name_and_export() {
             "excel_edit",
             "excel_create",
             "excel_format",
-            "excel_sheet"
+            "excel_sheet",
+            "excel_chart"
         ]
     );
     let exported = engine_core::overrides::to_anthropic(toolkit.manifest());
@@ -300,7 +303,7 @@ fn command_line() {
     let (code, out) = cli(&["tools"]);
     assert_eq!(code, 0);
     let tools: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 7);
+    assert_eq!(tools.as_array().unwrap().len(), 8);
     let (code, out) = cli(&["describe", "excel_find"]);
     assert_eq!(code, 0);
     assert!(

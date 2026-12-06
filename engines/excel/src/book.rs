@@ -75,8 +75,10 @@ pub enum Visibility {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fixed {
+    /// 1.1.0 起图表和图片跟着增删行列移，读的时候不再给出；留着这一项只为旧调用方能编译。
     Drawing,
     Comments,
+    /// 1.1.0 起表格对象不挡增删行，不再列在这里（见 `Outline` 的 `tables`）。
     Table,
     Pivot,
     Extension,
@@ -440,6 +442,17 @@ impl Book {
         })
     }
 
+    /// 第 `idx` 张表上的表格对象、透视表（只有 .xlsx、.xlsm、Numbers 导出的才认得出）。
+    pub(crate) fn objects(
+        &self,
+        idx: usize,
+    ) -> (&[crate::tables::TableInfo], &[crate::tables::PivotInfo]) {
+        match &self.source {
+            Source::Xlsx(x) => (&x.sheets[idx].tables, &x.sheets[idx].pivots),
+            _ => (&[], &[]),
+        }
+    }
+
     /// 从头一行一行读第 `idx` 张表（有内容的行才交给 `visit`；`from` 前面的行略过）。读到的表头表尾信息记下来。
     pub(crate) fn scan(
         &self,
@@ -541,6 +554,7 @@ impl Book {
                 Flow::Go
             })?;
             let frame = out.frame.unwrap_or_default();
+            let (tables, pivots) = self.objects(idx);
             let header_row = guess_header(&head);
             let header = header_row
                 .and_then(|h| head.iter().find(|r| r.row == h))
@@ -560,6 +574,8 @@ impl Book {
                 header_row,
                 header,
                 fixed: frame.fixed,
+                tables: tables.to_vec(),
+                pivots: pivots.to_vec(),
             });
         }
         Ok(Outline {
@@ -600,6 +616,9 @@ pub struct SheetOutline {
     pub header_row: Option<u32>,
     pub header: Vec<(u32, String)>,
     pub fixed: Vec<Fixed>,
+    /// 表格对象、透视表（`tables.rs`）。
+    pub tables: Vec<crate::tables::TableInfo>,
+    pub pivots: Vec<crate::tables::PivotInfo>,
 }
 
 impl Outline {
@@ -716,6 +735,7 @@ impl SheetOutline {
                 areas_text(&self.arrays)
             ));
         }
+        line.push_str(&crate::tables::outline_text(&self.tables, &self.pivots));
         if self.hidden_rows > 0 {
             line.push_str(&format!("；隐藏的行 {} 行", self.hidden_rows));
         }

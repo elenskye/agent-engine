@@ -27,6 +27,7 @@
 pub mod addr;
 mod book;
 mod cancel;
+pub mod chart;
 mod csv;
 mod csv_edit;
 pub mod edit;
@@ -44,6 +45,7 @@ pub mod samples;
 mod scan;
 pub mod sheets;
 mod sniff;
+mod tables;
 pub mod tools;
 mod value;
 pub mod verify;
@@ -65,6 +67,7 @@ pub use error::{Error, Result};
 pub use find::{ExcelLoc, FindScope, Hidden, Part, Within};
 pub use read::{Cond, Grid, GridRow, Op, Read, Rows, View};
 pub use sniff::{Format, sniff};
+pub use tables::{PivotInfo, PivotSource, TableInfo};
 pub use value::{Cell, OFFSET_1904, Value, date_text, number_text, parse_date};
 
 /// 引擎版本，和 `Cargo.toml` 一致。

@@ -141,9 +141,11 @@ fn what_keeps_rows_fixed() {
     assert_eq!(
         fixed,
         [
-            vec![Fixed::Drawing],
+            // 有图的表：图表和图片跟着增删行列移，不算
+            vec![],
             vec![Fixed::Comments],
-            vec![Fixed::Table],
+            // 表格对象不挡增删行（1.1.0），列在概况的表格对象里。
+            vec![],
             vec![Fixed::Pivot],
             vec![Fixed::Extension],
             vec![]
@@ -382,7 +384,11 @@ fn same_as_pomelo_field_by_field() {
         let book = Book::open(&s.bytes, &Open::new(s.path)).unwrap();
         let Some(outline) = section(&saved, "pomelo excel.rs · outline") else {
             // Pomelo 打不开的（有图表页的那份）
-            assert_eq!(s.path, "xlsx/markers.xlsx", "Pomelo 打不开 {}", s.path);
+            assert!(
+                matches!(s.path, "xlsx/markers.xlsx" | "xlsx/chartsheet.xlsx"),
+                "Pomelo 打不开 {}",
+                s.path
+            );
             assert!(
                 section(&saved, "pomelo excel.rs · Book::open")
                     .unwrap()
@@ -520,6 +526,8 @@ fn outline_lists_at_most_twenty_areas() {
         header_row: None,
         header: vec![],
         fixed: vec![],
+        tables: vec![],
+        pivots: vec![],
     };
     assert_eq!(
         o.text(),

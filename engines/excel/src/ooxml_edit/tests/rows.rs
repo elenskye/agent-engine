@@ -150,7 +150,7 @@ fn several_changes_use_the_numbers_as_read() {
 }
 
 #[test]
-fn a_sheet_with_a_chart_keeps_its_rows() {
+fn a_sheet_with_a_drawing_still_takes_row_edits() {
     let chart = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="r"><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#;
     let locked = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>"#;
     let spanning = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><f>SUM(a:b!A1)</f></c></row></sheetData></worksheet>"#;
@@ -165,14 +165,15 @@ fn a_sheet_with_a_chart_keeps_its_rows() {
     ]);
     let b = Workbook::open(&data, None).unwrap();
     assert!(b.plan_cell("图", "A1", "9").is_ok());
-    assert!(b.plan_delete("图", 1).unwrap_err().contains("图表或图片"));
+    // 图不再挡增删行；这里挡住的是「跨」表的三维引用。
+    assert!(b.plan_delete("图", 1).unwrap_err().contains("跨几张表"));
     assert!(b.plan_cell("锁", "A1", "9").unwrap_err().contains("保护"));
     assert!(
         b.plan_add("跨", 1, &[vec!["x".into()]])
             .unwrap_err()
             .contains("跨几张表")
     );
-    assert!(b.sheets[1].protected && !b.sheets[0].fixed.is_empty());
+    assert!(b.sheets[1].protected && b.sheets[0].fixed.is_empty());
     // no calcPr yet: one is added after the sheets
     let out = apply(&data, &[b.plan_cell("图", "A1", "9").unwrap().op]).unwrap();
     assert!(
@@ -247,7 +248,7 @@ fn other_sheets_rules_follow_a_move() {
 }
 
 #[test]
-fn charts_pivots_and_extended_rules_elsewhere_keep_rows() {
+fn charts_follow_rows_but_pivots_and_extended_rules_elsewhere_keep_them() {
     let chart = r#"<c:chartSpace xmlns:c="c"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>Lists!$A$1:$A$3</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
     let pivot = r#"<pivotCacheDefinition xmlns="m"><cacheSource type="worksheet"><worksheetSource ref="A1:A3" sheet="Lists"/></cacheSource></pivotCacheDefinition>"#;
     let ext = r#"<extLst><ext uri="x"><x14:dataValidations xmlns:x14="x14" xmlns:xm="xm"><x14:dataValidation><x14:formula1><xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>D2</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#;
@@ -262,8 +263,23 @@ fn charts_pivots_and_extended_rules_elsewhere_keep_rows() {
         &[("xl/charts/chart1.xml", chart)],
         "",
     );
-    assert!(add(&data, "Lists").unwrap_err().contains("图表"));
+    assert!(add(&data, "Lists").is_ok());
     assert!(add(&data, "Data").is_ok());
+    let b = Workbook::open(&data, None).unwrap();
+    let out = apply(
+        &data,
+        &[b.plan_add("Lists", 1, &[vec!["新".into()]]).unwrap().op],
+    )
+    .unwrap();
+    let xml = part(&out, "xl/charts/chart1.xml").unwrap().unwrap();
+    assert!(xml.contains("<c:f>Lists!$A$1:$A$4</c:f>"), "{xml}");
+    let ops: Vec<Op> = (1..=3)
+        .map(|r| b.plan_delete("Lists", r).unwrap().op)
+        .collect();
+    match apply(&data, &ops) {
+        Err(Fail::Reject(r)) => assert!(r.contains("整段数据"), "{r}"),
+        other => panic!("{other:?}"),
+    }
     let data = book_of(
         &[("Data", &numbered(2)), ("Lists", &numbered(3))],
         &[("xl/pivotCache/pivotCacheDefinition1.xml", pivot)],

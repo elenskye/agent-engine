@@ -156,9 +156,8 @@ pub(super) fn parse_sheet(
                 "sheetProtection" => {
                     protected = matches!(attr(&e, "sheet").as_deref(), Some("1" | "true"))
                 }
-                "drawing" => fixed.push("图表或图片"),
                 "legacyDrawing" => fixed.push("批注"),
-                "tableParts" => fixed.push("表格对象"),
+                // 表格对象跟着增删行列走（`tables.rs`），不挡。
                 "extLst" => {
                     in_ext = true;
                     fixed.push("扩展的条件格式")

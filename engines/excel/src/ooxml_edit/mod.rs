@@ -3,6 +3,7 @@
 //! `values` 值的认法和公式写法，`plan` 规划和拒绝，`rows` 表内写入，`tail` 尾部、名称、重算，
 //! `write` 写出，`create` 新建，`util` 小工具。
 
+mod charts;
 mod create;
 mod fresh;
 mod model;
@@ -10,6 +11,7 @@ mod plan;
 mod refs;
 mod rows;
 mod styles;
+mod tables;
 mod tail;
 #[cfg(test)]
 mod tests;
@@ -17,12 +19,14 @@ mod util;
 mod values;
 mod write;
 
+use charts::*;
 use create::*;
 use model::*;
 use plan::*;
 use refs::*;
 use rows::*;
 use styles::*;
+use tables::*;
 use tail::*;
 use util::*;
 use values::*;
@@ -168,6 +172,11 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
             }
         }
         report.preview.push(format!("{label}：{before} → {after}"));
+        if let Op::AddRows { sheet, after, rows } = &op {
+            report
+                .warnings
+                .extend(workbook.table_warnings(sheet, *after, rows));
+        }
         ops.push(op);
     }
     let deleted_rows: std::collections::HashSet<_> = ops

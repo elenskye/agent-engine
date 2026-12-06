@@ -99,6 +99,8 @@ pub struct Read {
     pub max_chars: Option<usize>,
     /// 表头是第几行；不写就猜。
     pub header_row: Option<u32>,
+    /// 表格对象或透视表的名字：给了就读它占的那块（`sheet` 可以不写），`rows`、`columns`、`where` 在它的范围里起作用。
+    pub table: Option<String>,
 }
 
 /// `excel_read` 的结果。
@@ -121,6 +123,8 @@ pub struct Rows {
     pub next: Option<String>,
     /// 读到了表的最后时，有内容的最后一行（范围里没内容时用来提示）。
     pub last_row: Option<u32>,
+    /// 按 `table` 读的时候，表格对象或透视表的名字。
+    pub table: Option<String>,
     /// 写给模型的样子。
     pub text: String,
 }
@@ -615,16 +619,40 @@ impl Book {
 
     /// 按行读一张表，或按条件查（`excel_read`）。行号永远是文件里的行号。
     pub fn read(&self, q: &Read) -> Result<Rows> {
-        let idx = self.index(&q.sheet)?;
+        let scope = match q.table.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => Some(self.scope(t, &q.sheet)?),
+            None => None,
+        };
+        let idx = match &scope {
+            Some(s) => s.idx,
+            None => self.index(&q.sheet)?,
+        };
         let info = self.sheets[idx].clone();
         let (from, to) = parse_rows(q.rows.as_deref())?;
+        let (from, to) = match &scope {
+            Some(s) => s.rows(from, to)?,
+            None => (from, to),
+        };
         let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let max_chars = q
             .max_chars
             .unwrap_or(DEFAULT_MAX_CHARS)
             .clamp(1, MAX_MAX_CHARS);
-        let (header_row, header) = self.header_of(idx, q.header_row)?;
+        let (header_row, header) = match &scope {
+            Some(s) if q.header_row.is_none() => match &s.header {
+                Some(h) => h.clone(),
+                None => {
+                    let (h, top) = self.header_of(idx, Some(s.area.first_row))?;
+                    (h, s.within(top))
+                }
+            },
+            _ => self.header_of(idx, q.header_row)?,
+        };
         let columns = parse_columns(q.columns.as_deref(), &header)?;
+        let columns = match &scope {
+            Some(s) => s.columns(columns, &header)?,
+            None => columns,
+        };
         let tests: Vec<Test> = q
             .filter
             .iter()
@@ -684,6 +712,7 @@ impl Book {
             matched: (!tests.is_empty() || left.is_none()).then_some(matched),
             next: None,
             last_row: out.complete.then_some(out.last_row),
+            table: scope.as_ref().map(|s| s.name.clone()),
             text: String::new(),
         };
         // 写出来超过字数的，从后面去掉几行
@@ -693,6 +722,9 @@ impl Book {
                 None => format!("{r}-"),
             });
             rows.text = render(&rows, &info, &frame, &out.arrays, self.recalc, &tests);
+            if let Some(s) = &scope {
+                rows.text.insert_str(0, &format!("{}\n", s.note));
+            }
             if rows.text.chars().count() <= max_chars || rows.rows.len() <= 1 {
                 break;
             }
@@ -883,6 +915,14 @@ fn render(
                 .join(" · ")
         )),
         Some(h) => out.push_str(&format!("表头第 {h} 行是空的")),
+        None if !rows.header.is_empty() => out.push_str(&format!(
+            "没有表头行，列名：{}",
+            rows.header
+                .iter()
+                .map(|(c, t)| format!("{} {t}", col_name(*c)))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        )),
         None => out.push_str("猜不出表头（可以用 header_row 指定）"),
     }
     let merged = overlapping(&frame.merged, first, last, &rows.columns);

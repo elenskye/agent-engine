@@ -12,9 +12,12 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Cursor;
 
+mod charts;
 mod sheets;
 mod tail;
+pub use charts::charts;
 pub use sheets::compare_sheets;
+mod tables;
 
 /// 一处对不上。
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -511,6 +514,20 @@ struct Where<'a> {
     grow: bool,
 }
 
+impl Where<'_> {
+    /// 不在哪一格上的公式（定义的名称、图表）：只换算带表名的引用，范围不扩。
+    fn nowhere() -> Self {
+        Where {
+            here: None,
+            at: None,
+            at_col: None,
+            own: None,
+            own_col: None,
+            grow: false,
+        }
+    }
+}
+
 /// 公式点到的表在一个方向上的换算：这个方向的去向、新行（列）公式自己那组、公式所在的号。
 #[derive(Clone, Copy)]
 struct Line<'p> {
@@ -869,6 +886,7 @@ pub fn compare(
         Ok(())
     };
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
+    let tables = tables::Tables::read(before)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     if original.sheets_metadata() != output.sheets_metadata()
         || original.has_1904_epoch() != output.has_1904_epoch()
@@ -1038,6 +1056,8 @@ pub fn compare(
         if let (Some(rows), Some(groups)) = (here_rows, plan.added.get(&key)) {
             for &(after, new_rows) in groups {
                 let count = new_rows.len() as u32;
+                // 落在表格对象里的新行，没给值的计算列该有计算列的公式。
+                let new_rows = tables.filled(&key, after, new_rows);
                 for (i, values) in new_rows.iter().enumerate() {
                     check()?;
                     let at = At::New(after, i as u32);
@@ -1137,7 +1157,23 @@ pub fn compare(
     }
     // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
     tail::compare_tails(before, after, &plan, open.limits.max_part, open.cancel)?;
-    Ok(())
+    // 增删行列时：图表的引用、drawing 里的锚点跟着挪（verify/charts.rs）。
+    if !plan.sheets.is_empty() || !plan.cols.is_empty() {
+        let shift = |f: &str| normalized(&moved(f, &plan, &Where::nowhere()));
+        let place = |sheet: &str, row: bool, n: u32| {
+            let lines = if row {
+                plan.rows(sheet)
+            } else {
+                plan.cols(sheet)
+            };
+            match lines {
+                None => Some((n, false)),
+                Some(l) => Some((l.place(l.alive_from(At::Old(n))?)?, l.is_deleted(n))),
+            }
+        };
+        charts::follows(before, after, &shift, &normalized, &place, open)?;
+    }
+    tables.check(after, &plan)
 }
 
 #[cfg(test)]

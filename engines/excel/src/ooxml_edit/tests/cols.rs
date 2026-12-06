@@ -423,18 +423,38 @@ fn columns_are_refused_where_they_would_go_wrong() {
 }
 
 #[test]
-fn a_sheet_with_a_chart_keeps_its_columns() {
-    let chart =
+fn a_sheet_with_a_drawing_moves_its_anchors_with_columns() {
+    let sheet =
         r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><drawing r:id="rId1"/>"#;
-    let data = book_of(&[("图", chart)], &[], "");
-    let b = Workbook::open(&data, None).unwrap();
-    let reason = b.plan_add_cols("图", "A", 1, &cols(&[&["x"]])).unwrap_err();
-    assert_eq!(reason, "表「图」有图表或图片，增删列会错位：只能改格子");
-    assert!(
-        b.plan_delete_col("图", "A")
-            .unwrap_err()
-            .contains("增删列会错位")
+    let drawing = r#"<xdr:wsDr xmlns:xdr="x"><xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>5</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp/></xdr:twoCellAnchor></xdr:wsDr>"#;
+    let rels = r#"<Relationships xmlns="p"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let data = book_of(
+        &[("图", sheet)],
+        &[
+            ("xl/worksheets/_rels/sheet1.xml.rels", rels),
+            ("xl/drawings/drawing1.xml", drawing),
+        ],
+        "",
     );
+    let b = Workbook::open(&data, None).unwrap();
+    let op = b.plan_add_cols("图", "A", 1, &cols(&[&["x"]])).unwrap().op;
+    let out = apply(&data, &[op]).unwrap();
+    let xml = part(&out, "xl/drawings/drawing1.xml").unwrap().unwrap();
+    assert!(
+        xml.contains("<xdr:col>3</xdr:col><xdr:colOff>5</xdr:colOff>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<xdr:col>5</xdr:col>"), "{xml}");
+    // 删掉图所在的 C、D 两列：整个图没地方放，拒绝。
+    let b = Workbook::open(&data, None).unwrap();
+    let ops = vec![
+        b.plan_delete_col("图", "C").unwrap().op,
+        b.plan_delete_col("图", "D").unwrap().op,
+    ];
+    match apply(&data, &ops) {
+        Err(Fail::Reject(r)) => assert!(r.contains("一整个图表"), "{r}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
