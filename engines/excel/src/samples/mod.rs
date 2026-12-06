@@ -3,8 +3,10 @@
 //! 改了这里的样本，要重存对照（`ENGINE_EXCEL_BLESS=1 cargo test --features samples --test baseline`），
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
-pub use crate::chart::samples::{charts_xlsx, chartsheet_xlsx};
+mod charts;
+
 use crate::xml::esc_attr;
+pub use charts::{charts_xlsx, chartsheet_xlsx};
 use std::io::Write;
 
 /// 一份样本。

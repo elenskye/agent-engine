@@ -176,7 +176,7 @@ fn real_copies() {
                     std::fs::read_to_string(root.join("baseline").join(format!("{rel}.txt")))
                 {
                     let mut wrong = vec![];
-                    common::compare_with_old(&rel, &book, &saved, &mut kinds, &mut wrong);
+                    common::compare::compare_with_old(&rel, &book, &saved, &mut kinds, &mut wrong);
                     odd += wrong.len();
                     for w in wrong.iter().take(5) {
                         report.push_str(&format!("和旧代码不同、归不了类：{w}\n"));

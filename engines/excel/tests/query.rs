@@ -606,10 +606,10 @@ fn same_as_pomelo_read_rows() {
 
 /// 和旧代码不同的格子，每一类都写在 DIFF.md（`tests/fixtures/baseline/DIFF.md`）里。
 const KINDS: &[&str] = &[
-    common::CSV_ENCODING,
-    common::CSV_CR,
-    common::CSV_POMELO_SEP,
-    common::ODS_DATES,
+    common::compare::CSV_ENCODING,
+    common::compare::CSV_CR,
+    common::compare::CSV_POMELO_SEP,
+    common::compare::ODS_DATES,
     "格子里的换行统一成 \\n（Pith 留着 CSV 原样的 \\r\\n）",
     "没存结果的公式写「待 Excel 重算」",
     "日期写成日期（旧代码经 calamine 写序号）",
@@ -635,7 +635,7 @@ fn same_as_old_tables() {
         let Ok(book) = Book::open(&bytes, &Open::new(&path)) else {
             continue;
         };
-        seen += common::compare_with_old(&path, &book, &saved, &mut kinds, &mut odd);
+        seen += common::compare::compare_with_old(&path, &book, &saved, &mut kinds, &mut odd);
     }
     assert!(seen > 20, "{seen}");
     assert!(odd.is_empty(), "归不了类的差别：\n{}", odd.join("\n"));

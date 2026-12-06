@@ -7,8 +7,6 @@ mod apply;
 mod build;
 mod model;
 mod pkg;
-#[cfg(feature = "samples")]
-pub(crate) mod samples;
 
 use crate::edit::EditResult;
 use crate::{Error, Format, Open, Result, sniff, verify};

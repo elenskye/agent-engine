@@ -1,6 +1,6 @@
 //! 带图的样本（feature `samples`）：照 Excel 存的样子手写，不经过本引擎的写入器。
 
-use crate::samples::zipped;
+use super::zipped;
 
 const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
