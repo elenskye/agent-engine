@@ -1,29 +1,34 @@
 {
   "name": "excel_read",
   "title": "读表格",
-  "description": "按行读一张表，或按条件查大表。行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。rows 给行号范围（\"3-200\"、\"5\"、\"300-\"），columns 只取几列（\"A-E\"、\"A,C\"、\"金额,日期\"），where 是几个条件、都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信。只有一张表时 sheet 可以不写；表名、表头先用 excel_outline 看。给了 table（表格对象或透视表的名字，excel_outline 里列着）就只读它占的那块，sheet 可以不写，rows、columns、where 在它的范围里起作用，columns、where 可以用表格对象的列名；带 where 时只在数据行里找（表头行、汇总行不算命中、不计数），不带 where 时表头行、汇总行照常列出（开头写着它们在第几行）；透视表读到的是它上次刷新时存在格子里的值，引擎不重算。",
+  "description": "按物理行号读一张表，或按条件（where）查大表；table 只读一个表格对象或透视表。表名、表头先用 excel_outline 看，找字用 excel_find。",
+  "details": "行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。where 的几个条件都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信。只有一张表时 sheet 可以不写。给了 table（表格对象或透视表的名字，excel_outline 里列着）就只读它占的那块，sheet 可以不写，rows、columns、where 在它的范围里起作用，columns、where 可以用表格对象的列名；带 where 时只在数据行里找（表头行、汇总行不算命中、不计数），不带 where 时表头行、汇总行照常列出（开头写着它们在第几行）；透视表读到的是它上次刷新时存在格子里的值，引擎不重算。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": "表格文件的路径（.xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers）"
+        "description": "表格文件的路径",
+        "details": "认 .xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers。"
       },
       "sheet": {
         "type": "string",
-        "description": "表名（不分大小写）；只有一张表时可以不写"
+        "description": "表名（不分大小写）；只有一张表时可不写"
       },
       "table": {
         "type": "string",
-        "description": "表格对象或透视表的名字（不分大小写）：只读它占的那块；给了它就不用写 sheet（几张表上有同名的透视表时用 sheet 分）"
+        "description": "表格对象或透视表的名字：只读它占的那块",
+        "details": "不分大小写；给了它就不用写 sheet（几张表上有同名的透视表时用 sheet 分）。"
       },
       "rows": {
         "type": "string",
-        "description": "物理行号的范围，如 \"3-200\"、\"5\"、\"300-\"（读到最后）；不写就从第 1 行起"
+        "description": "物理行号的范围，如 \"3-200\"、\"5\"、\"300-\"",
+        "details": "\"300-\" 读到最后；不写就从第 1 行起。"
       },
       "columns": {
         "type": "string",
-        "description": "只取这几列：列字母 \"A-E\"、\"A,C,F\"，或表头里的列名 \"金额,日期\"，可以混着写"
+        "description": "只取这几列：\"A-E\"、\"A,C\" 或列名 \"金额,日期\"",
+        "details": "列字母和表头里的列名可以混着写。"
       },
       "where": {
         "type": "array",
@@ -34,7 +39,8 @@
           "properties": {
             "column": {
               "type": "string",
-              "description": "列名（表头里的字）或列字母；不写就是这一行的任何一格（只能配 contains、=）"
+              "description": "列名或列字母；不写是这一行的任何一格",
+              "details": "列名是表头里的字；不写时只能配 contains、=。"
             },
             "op": {
               "type": "string",
@@ -68,7 +74,7 @@
           "table"
         ],
         "default": "cells",
-        "description": "cells：带地址、写出公式；table：Markdown 表格，只写值"
+        "description": "cells 带地址、写出公式；table 是只写值的 Markdown 表格"
       },
       "limit": {
         "type": "integer",
@@ -88,11 +94,13 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 1048576,
-        "description": "表头是第几行；不写就猜（excel_outline 里写着猜的是第几行）"
+        "description": "表头是第几行；不写就猜",
+        "details": "excel_outline 里写着猜的是第几行。"
       },
       "encoding": {
         "type": "string",
-        "description": "只对 CSV：强制按这个编码读，如 gbk、big5、utf-16le；不填就自己认。乱码时再用"
+        "description": "只对 CSV：强制的编码，如 gbk；不填自己认",
+        "details": "也可写 big5、utf-16le 这类；乱码时再用。"
       }
     },
     "required": [

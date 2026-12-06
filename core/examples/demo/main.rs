@@ -3,14 +3,23 @@ use engine_core::{
         Attachment, AttachmentContent, Ctx, Handler, NamedTempFile, Output, Progress, Quote,
         ToolError, Toolkit,
     },
-    cli,
+    command,
     find::{Finder, Found, Match, Query, Source},
 };
 use serde_json::{Value, json};
-use std::{io::Write, process::ExitCode};
+use std::{io, io::Write, process::ExitCode};
 
+/// 只装 demo 这一个工具包，走 `engine` 命令的骨架（`docs/design.md` §4.4）。
 fn main() -> ExitCode {
-    cli::run(&demo())
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let code = command::run_kit(
+        &demo(),
+        &args,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    );
+    ExitCode::from(code)
 }
 
 #[cfg(test)]

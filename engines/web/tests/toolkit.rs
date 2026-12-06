@@ -1,10 +1,6 @@
-//! 工具包：清单自检、本机文件的两个工具、命令行（`run_with` 比对 JSON）。联网工具的例子在 `tests/tools_net.rs`（模拟服务）。
+//! 工具包：清单自检、本机文件的两个工具、命令行（`run_kit` 加 `--json` 比对 JSON）。联网工具的例子在 `tests/tools_net.rs`（模拟服务）。
 
-use engine_web::engine_core::{
-    Cancel,
-    cli::{LocalHost, run_with},
-    tool::check_all,
-};
+use engine_web::engine_core::{Cancel, call::LocalHost, command::run_kit, tool::check_all};
 use engine_web::tools;
 use serde_json::{Value, json};
 
@@ -161,22 +157,31 @@ fn find_locations_match_extract_blocks() {
     assert!(article.blocks[n - 1].text.starts_with("minify\t"));
 }
 
-/// 跑一次命令行，交回退出码、标准输出和标准错误（各一行 JSON，没有就是 Null）。
-fn cli(args: &[&str]) -> (u8, Value, Value) {
+/// 只装网页引擎跑一次 `engine` 命令（`call` 加 `--json`），交回退出码和标准输出的 JSON（不是 JSON 时 Null）。
+fn cli(args: &[&str]) -> (u8, Value) {
+    let mut args = args.to_vec();
+    if args.first() == Some(&"call") {
+        args.push("--json");
+    }
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run_with(&tools::toolkit(), args, &mut out, &mut err);
-    let parse = |bytes: &[u8]| serde_json::from_slice(bytes).unwrap_or(Value::Null);
-    (code, parse(&out), parse(&err))
+    let code = run_kit(&tools::toolkit(), &args, &mut out, &mut err);
+    (code, serde_json::from_slice(&out).unwrap_or(Value::Null))
 }
 
 #[test]
 fn cli_lists_describes_and_calls() {
-    let (code, list, _) = cli(&["tools"]);
+    let (code, all) = cli(&["tools"]);
     assert_eq!(code, 0);
+    let list: Vec<Value> = all["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| json!({"name": t["name"], "title": t["title"], "cost": t["cost"], "confirm": t["confirm"]}))
+        .collect();
     let tavily =
         json!({"kind": "metered", "service": "tavily", "unit": "credit", "usd_per_unit": 0.008});
     assert_eq!(
-        list,
+        json!(list),
         json!([
             {"name": "web_extract", "title": "取网页正文", "cost": {"kind": "local", "typical_ms": 50}, "confirm": {"kind": "never"}},
             {"name": "web_find", "title": "在网页里找字", "cost": {"kind": "local", "typical_ms": 50}, "confirm": {"kind": "never"}},
@@ -186,7 +191,7 @@ fn cli_lists_describes_and_calls() {
             {"name": "web_map", "title": "列出网站里的网址", "cost": tavily, "confirm": {"kind": "never"}}
         ])
     );
-    let (code, spec, _) = cli(&["describe", "web_find"]);
+    let (code, spec) = cli(&["describe", "web_find"]);
     assert_eq!(
         (
             code,
@@ -196,7 +201,7 @@ fn cli_lists_describes_and_calls() {
         (0, &json!("web_find"), &json!(20))
     );
 
-    let (code, out, _) = cli(&[
+    let (code, out) = cli(&[
         "call",
         "web_extract",
         r#"{"file":"tests/fixtures/html/gbk-meta.html"}"#,
@@ -221,18 +226,18 @@ fn cli_lists_describes_and_calls() {
             .contains("| 材料学院 | 王镕 | 高熵合金的低温韧性研究 |")
     );
 
-    let (code, data, _) = cli(&[
+    let (code, out) = cli(&[
         "call",
         "web_find",
         r#"{"file":"tests/fixtures/html/big5-meta.html","query":"长者免费"}"#,
-        "--json-only",
     ]);
+    let data = &out["data"];
     assert_eq!(
         (code, &data["total"], &data["hits"][0]["matched"]),
         (0, &json!(1), &json!("長者免費"))
     );
 
-    let (code, reply, _) = cli(&[
+    let (code, reply) = cli(&[
         "call",
         "web_extract",
         r#"{"file":"tests/fixtures/html/clip.mp4"}"#,
@@ -241,7 +246,7 @@ fn cli_lists_describes_and_calls() {
         (code, &reply["error"]["kind"], &reply["error"]["message"]),
         (1, &json!("not_web"), &json!("这是视频，不是网页。"))
     );
-    let (code, reply, _) = cli(&[
+    let (code, reply) = cli(&[
         "call",
         "web_find",
         r#"{"file":"tests/fixtures/html/zh-news.html"}"#,

@@ -72,6 +72,36 @@ struct Cue<'a> {
     start: u64,
     end: u64,
     lines: Vec<&'a str>,
+    /// 这一条在原文里占的行（从 0 起，含首不含尾）：从序号或 cue id（没有就是时间行）到下一条之前。
+    rows: std::ops::Range<usize>,
+}
+
+/// 一条字幕在原文里占的行（`txt_edit` 的 `cues`、`time` 范围用）。
+pub(crate) struct CueRows {
+    /// 第几条（从 1 起，和 `Loc::Cue::index` 一样，没字的也算）。
+    pub index: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// 起止行（从 1 起，含）。
+    pub first: u32,
+    pub last: u32,
+}
+
+/// 解出来的字幕文字里每一条占的行。
+pub(crate) fn cue_rows(text: &str) -> Vec<CueRows> {
+    let vtt = text.trim_start().starts_with("WEBVTT");
+    let lines: Vec<&str> = text.split('\n').collect();
+    cues(&lines, vtt)
+        .iter()
+        .enumerate()
+        .map(|(k, c)| CueRows {
+            index: k as u32 + 1,
+            start_ms: c.start,
+            end_ms: c.end,
+            first: c.rows.start as u32 + 1,
+            last: (c.rows.end.max(c.rows.start + 1)) as u32,
+        })
+        .collect()
 }
 
 /// 按行找字幕条：每个时间行开一条。
@@ -102,7 +132,8 @@ fn cues<'a>(lines: &[&'a str], vtt: bool) -> Vec<Cue<'a>> {
     let mut out = vec![];
     for (k, &(i, (start, end))) in timing.iter().enumerate() {
         let prev = k.checked_sub(1).map(|p| timing[p].0);
-        let id = id_line(i, prev).map(|l| lines[l].trim());
+        let id_at = id_line(i, prev);
+        let id = id_at.map(|l| lines[l].trim());
         let next = timing
             .get(k + 1)
             .map(|&(j, _)| id_line(j, Some(i)).unwrap_or(j))
@@ -125,6 +156,7 @@ fn cues<'a>(lines: &[&'a str], vtt: bool) -> Vec<Cue<'a>> {
             start,
             end,
             lines: body,
+            rows: id_at.unwrap_or(i)..next,
         });
     }
     out

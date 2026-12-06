@@ -1,6 +1,6 @@
 # engine-excel 设计稿
 
-> 依据站主 2026-11-26、11-27 定的事（`docs/decisions/0001`）和根 `CLAUDE.md`。工具清单的格式、调用上下文、命中类型照 engine-core 的设计稿（`core/docs/design.md`）。读、查、找（§2–§6）在 1.0.0 做完，改与建、格式、工作表、图表（§7）在 1.1.0 做完。文中的「v0.2 Phase N」是并进 agent-engine 之前这个引擎自己的期号。
+> 依据站主 2026-11-26、11-27 定的事（`docs/decisions/0001`）和根 `CLAUDE.md`。工具清单的格式、调用上下文、命中类型照 engine-core 的设计稿（`core/docs/design.md`）。读、查、找（§2–§6）在 1.0.0 做完，改与建、格式、工作表、图表（§7）在 1.1.0 做完；1.2.0 起列出图表并进 `excel_outline`（§7.4）。文中的「v0.2 Phase N」是并进 agent-engine 之前这个引擎自己的期号。
 
 ## 0. 从哪来、什么留在 App
 
@@ -30,14 +30,14 @@
 
 | 工具 | 哪版 | 做什么 | 主要参数 | 结果 | 影响 |
 | --- | --- | --- | --- | --- | --- |
-| `excel_outline` | 1.0.0 | 一份表格的概况 | `file`、`encoding`（只对 CSV，三个读的工具都有） | 每张表：名字、用到第几行第几列、有内容的行数、隐藏的、设了保护的、合并的格子、猜的表头行和列名、不能增删行的原因（批注、透视表、扩展的条件格式）、图表页；表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、范围、数据源），1.1.0 起；整份是不是「结果待 Excel 重算」 | 只读 |
+| `excel_outline` | 1.0.0 | 一份表格的概况 | `file`、`encoding`（只对 CSV，三个读的工具都有）、`sheet`（只看一张表，1.2.0） | 每张表：名字、用到第几行第几列、有内容的行数、隐藏的、设了保护的、合并的格子、猜的表头行和列名、不能增删行的原因（批注、透视表、扩展的条件格式）、图表页；表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、范围、数据源），1.1.0 起；每张图（编号、类型、标题、位置、数据范围），1.2.0 起（§7.4）；整份是不是「结果待 Excel 重算」 | 只读 |
 | `excel_read` | 1.0.0 | 按行读一张表，或按条件查大表 | `file`、`sheet`、`rows`（`"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件，见 §5）、`view`（`cells` 带地址 / `table` Markdown 表格）、`limit`（默认 200 行，上限 1000）、`max_chars`（默认 20000，上限 100000）、`header_row`、`table`（表格对象或透视表的名字，1.1.0 起） | §3 的写法；太长就截在行边上，`next` 给接着读的参数 | 只读 |
 | `excel_find` | 1.0.0 | 找一个词或一句话 | `file`、`query`、`sheets`、`range`（`"A1:F200"`）、`within`（`values` 默认 / `formulas` / `both`）、`max_hits`、`context`、`header_row` | engine-core 的 `Found<ExcelLoc>`；每处写成「表「预算」B3（金额 · 房租）」 | 只读 |
 | `excel_edit` | 1.1.0 | 改格子、在某行后加行、删行、在某列后加列、删列 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`add_cols`（`sheet`、`after` 列字母、`cols`、`from_row`）、`delete_cols`（`sheet`、`cols`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的原因、提醒（如合计范围扩进新行、新列）；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
 | `excel_create` | 1.1.0 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
 | `excel_format` | 1.1.0 | 数字格式、字体（加粗、斜体、下划线、字号、颜色）、底色、对齐、换行、边框、列宽、行高、冻结 | `file`、`cells`（`sheet`、`range`（`B3`、`B2:D20`、`B:D`、`3:5`）+ 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`，空串取消）、`check_only` | 每处改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节（§7.1） | 新字节 |
 | `excel_sheet` | 1.1.0 | 新建、删除、改名、挪动、隐藏、取消隐藏、复制工作表 | `file`、`add`（`name`、`after`、`rows`）、`delete`、`rename`（`sheet`、`to`）、`move`（`sheet`、`to`）、`hide`、`show`、`copy`（`sheet`、`name`、`after`）、`check_only` | 改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
-| `excel_chart` | 1.1.0 | 列出图表和它用的数据；新建、改、删柱形图、条形图、折线图、饼图 | `file`、`sheet`、`add`（`type`、`data`、`series_in`、`title`、`at`、`size`）、`edit`（`chart` 编号 + `title`、`data`、`series_in`、`type`）、`delete`（`chart`）、`check_only` | 只列出时：每张图的编号、类型、标题、系列的数据范围、位置；改时同 `excel_edit` | 只读 / 新字节 |
+| `excel_chart` | 1.1.0 | 新建、改、删柱形图、条形图、折线图、饼图（1.2.0 起列出归 `excel_outline`，§7.4） | `file`、`add`（`type`、`data`、`series_in`、`title`、`at`、`size`）、`edit`（`chart` 编号 + `title`、`data`、`series_in`、`type`）、`delete`（`chart`）、`check_only` | 同 `excel_edit` | 新字节 |
 
 - 增删列并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法（`docs/decisions/0008`）。
 - 表格对象、透视表里的数据由 `excel_outline` 列出、`excel_read` 的 `table` 参数读；有表格对象的表能增删行（`docs/decisions/0011`）。
@@ -96,7 +96,7 @@ edit::edit(&bytes, &open, &request)?;             // EditResult { preview, rejec
 edit::create_limited(&sheets, &limits, cancel)?;  // 新建 .xlsx，同一种结果；edit::create 用默认上限
 format::format(&bytes, &open, &request)?;         // 设格式（§7.1）；format::look、format::layout 读现在的样子
 sheets::edit(&bytes, &open, &request)?;           // 工作表（§7.2）
-chart::list(&bytes, &open, sheet)?;               // 列出图表（§7.3）
+chart::list(&bytes, &open, sheet)?;               // 列出图表（§7.3）；book.outline() 里也有（§7.4）
 chart::chart(&bytes, &open, &request)?;           // 新建、改、删图表
 book.tables()?; book.pivots()?;                   // 表格对象、透视表（TableInfo、PivotInfo）
 verify::compare(&before, &after, &request, &open)?; // 独立核对改过的工作簿，edit 里已经调过
@@ -217,13 +217,36 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 
 范围和定下的事见 `docs/decisions/0012`。代码在 `src/chart/`（`pkg` 表名的引号、`model` 读出每张表上的图、`build` 拼新图的 XML、`apply` 排一批改动并写出；包和关系用 `src/pkg.rs`，带位置的小元素树在 `src/xml/patch.rs`，样本在 `src/samples/charts.rs`），增删行列时跟着移在 `edit/ooxml/charts.rs`，核对在 `verify/charts.rs`。
 
-- **列出**：从每张表的关系找到它的 drawing，按 drawing 里的先后给图编号（每张表从 1 数，图表页也算一张表）；`mc:AlternateContent` 里的图、`cx:` 新式图表、组合（`grpSp`）里的每张图也列。系列的引用照 `c:f` 原样给，位置写成盖住的格子（`E2:L16`，绝对位置的不写）。
+- **列出**（1.2.0 起由 `excel_outline` 交出，§7.4）：从每张表的关系找到它的 drawing，按 drawing 里的先后给图编号（每张表从 1 数，图表页也算一张表）；`mc:AlternateContent` 里的图、`cx:` 新式图表、组合（`grpSp`）里的每张图也列。系列的引用照 `c:f` 原样给，位置写成盖住的格子（`E2:L16`，绝对位置的不写）。
 - **新建**：`data` 按表格的写法读，至少两行两列，默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；值里没有数（比如公式还没算过）不拒，进提醒（图要等 Excel 重算后才有）。写 `xl/charts/chartN.xml`（带 `strCache`、`numCache`，Excel 打开时刷新）；表没有 drawing 时建一份、在表的关系里登记、在 `<sheetData>` 后照架构的先后插 `<drawing>`；有 drawing 时把锚点接在最后、`cNvPr id` 取没用过的；部件号、关系号都取没用过的；登记内容类型。不写 `at` 时放在有内容的范围（和同表的数据）右边空两列，从第 1 行起往下找第一个不和已有的图重叠的位置；右下角超出 XFD 列或第 1048576 行就拒绝。
 - **改**：只重写这一张图的部件，认不出的元素照旧。改标题只换 `c:title` 里的 `c:tx`（原来的段落、字体格式套到新字上，`c:layout`、`c:overlay`、`c:spPr`、`c:txPr` 照旧；空串去掉整个标题，加 `autoTitleDeleted`）；改数据时新系列的 `idx`、`order` 避开整张图用过的（含 `c:extLst` 里藏起来的系列）；改数据按新区域重排系列，原来系列的格式（颜色这类）按先后留着；改类型在柱、条、折线、饼之间换：同一种绘图元素只改 `barDir` 和坐标轴位置，换元素时换掉整个绘图元素、只留 `idx`、`order`、`tx`、`spPr`、`cat`、`val`，丢掉的（数据标签这类）进提醒；从饼换出去时补一对坐标轴。组合图、三维图、散点图这类只能改标题，新式图表、数据透视图只能列出；组合里的图只改 chart 部件。
 - **删**：去掉锚点；锚点里用到的关系没有留下的东西再用时去掉，指着的部件（图和它独有的部件）没有别的关系指着时连同内容类型一起去掉。一张表上的东西删光了又没新建，整个 drawing、它的关系、表上的 `<drawing>` 和表的那条关系一起去掉。组合里的图、图表页上的图不能删（取消组合、删图表页请在 Excel 里或用 `excel_sheet`）。
 - **增删行列时跟着移**（`excel_edit`）：所有 chart 部件里点到这张表的 `c:f` 照公式的规则挪（`edit/ooxml/refs.rs` 的 `shift_formula`），删到整段（挪完冒出新的 `#REF!`）就拒绝；这张表 drawing 里每个锚点的 `from`、`to`（从 0 数）跟着挪：插在前面的往后挪；删掉的行列上的端点落到下一行、偏移归零；`to` 偏移为 0 时是最后盖住那一行（列）的下边（右边），跟着那一行走，紧贴图下边（右边）加的行列不进图；`oneCell` 的图整个挪、大小不变，`absolute` 的不动；一个两格锚点盖住的行列全被删就拒绝。缓存不改，Excel 打开时刷新。透视表照旧挡增删行列。
-- **拒绝的**：设了保护的表；编号不对；类型、区域、`series_in`、`at` 写错（`series_in` 要和 `data` 一起给；改、删、新建的 `sheet` 写在每一项里，顶层的只给列出用）；区域太大（255 个系列、3.2 万个点）；改不了的图改数据或类型；删图表页上的图、组合里的图；新图超出表的边界。CSV、TSV 进 `rejected`；只读的格式报 `read_only_format`。
+- **拒绝的**：设了保护的表；编号不对；类型、区域、`series_in`、`at` 写错（`series_in` 要和 `data` 一起给；改、删、新建的 `sheet` 写在每一项里）；区域太大（255 个系列、3.2 万个点）；改不了的图改数据或类型；删图表页上的图、组合里的图；新图超出表的边界。CSV、TSV 进 `rejected`；只读的格式报 `read_only_format`；`add`、`edit`、`delete` 都没给报 `bad_args`（§7.4）。
 - **核对**（`verify::charts`，不调用写入器）：自己解析新旧两份的关系、drawing 和 chart，按请求自己排出每张表上该有的图（删的去掉、改的换上、新的按同一条规则放好），比数量、类型、标题、每个系列的引用（统一写法后比）和位置；calamine 读两份，格子一格不差；没动的部件逐字节一样，新部件只在 `xl/charts/`、`xl/drawings/` 和关系里；新加的、改过的部件要完整：每个 drawing、chart 有内容类型，删掉的部件没留 Override，drawing 里 `cNvPr id` 不重复、每条关系都有东西用，关系的目标都在，没有没人指着的 chart 部件，新加的 `<drawing>` 在 CT_Worksheet 规定的位置。增删行列时 `verify::compare` 另比图表引用和锚点：用自己的行列映射挪旧的，和新文件比。
+
+### 7.4 列出图表并进概况（1.2.0）
+
+一个工具要么只看、要么改（engine-core §1.2）。1.1 的 `excel_chart` 只给 `file` 时列出，整个工具却标 `new_bytes`，App 因此连列出一起关掉。站主 2026-12-06 定：列出并进 `excel_outline`，`excel_chart` 只管建、改、删。
+
+- **列哪些**：.xlsx、.xlsm 的图，读法照 §7.3「列出」（编号、类型、标题、系列的 `c:f`、盖住的格子、能不能改）。.xls、.xlsb、.ods、Excel 2003 XML、Numbers 不列（`excel_chart` 本来也改不了），CSV 没有图。
+- **文字**：有图的表，表那一行末尾加「；图 N 张」，下面每张图一行（缩进两格）：
+
+  ```text
+  - 「销售」14 行，到第 15 行、C 列；表头第 1 行：A 月份 · B 收入 · C 支出；图 2 张
+    1. 柱形图「月度收支」，在 E2:L16：分类 '销售'!$A$2:$A$13；系列「收入」'销售'!$B$2:$B$13、「支出」'销售'!$C$2:$C$13
+    2. 折线图（没有标题），在 E18:L32：…
+  ```
+
+  - 类型照 `kind_label`，组合图写「组合图（柱形图 + 折线图）」；标题来自格子的只写字（哪一格在 `data`）。
+  - 改不了的写在位置后面：「（只能改标题）」「（新式图表，只能看）」「（数据透视图，只能看）」「（在组合里，不能删）」。
+  - 数据：所有系列的分类一样时先写一次「分类 …」，不一样时写在每个系列后面的括号里；系列写「名字」加值的范围（照文件里存的写法，直接写在图里的写「图里的值」），没有名字的只写范围。
+- **图多时怎么收**：不写 `sheet` 时整份最多写 30 张图、每张最多 3 个系列（多的写「等 N 个系列」）。写满 30 张后，后面的表只在那一行写「；图 N 张」；一张表只写了一部分时在它下面加一行「还有 N 张没列出」；有没写出的图时最后加一行「图多，只列了前 30 张：写 sheet 看某张表上的全部图。」写了 `sheet` 就不收：这张表上的图和每张图的系列全写。
+- **`sheet` 参数**（新，可选）：只给这张表（或图表页）的概况，`data.sheets` 只有它一张；表名照 `pick_sheet`，写错报 `no_sheet`。开头一句照旧写整份几张表；透视表数据源这类跨表的判断仍按整份算。
+- **`data.charts`**：平铺的全部图，每张和 1.1 `excel_chart` 列出时的 `charts` 一样（`ChartInfo`），不受文字里的收省影响；写了 `sheet` 只有这张表的；不列图的格式是空数组。App 从 1.1 换过来只要把读 `excel_chart` 的 `data.charts` 换成读 `excel_outline` 的。
+- **读不出图**：drawing、chart 部件坏了时概况照给，开头加一句「图表读不出（部件坏了）」，`charts` 为空；取消照常报 `cancelled`。
+- **`excel_chart`**：只管建、改、删，`writes: new_bytes`。顶层的 `sheet` 参数从清单去掉（老调用方多给了照 engine-core 原样留着，配上改动时拒绝原因里提醒写进每一项）。`add`、`edit`、`delete` 都空时，读文件前就报 `bad_args`：说明「只给了 file：excel_chart 只管新建、改、删图。」，建议「要看有哪些图、图的编号用 excel_outline（写 sheet 只看一张表）；要改就在 add、edit、delete 里至少给一项。」，能重试。错误种类去掉 `no_sheet`（每一项里的表名写错进 `rejected`）。
+- **代码**：`Outline` 加 `charts: Vec<ChartInfo>`（另有不序列化的 `all_charts`、`charts_broken` 给文字用）；`Book::outline()` 对 .xlsx、.xlsm 用 `Xlsx` 留着的字节调 `chart::in_package`（包再开一次，只读目录、关系、drawing 和 chart 部件，不读表的 XML），只看一张表用 `Book::outline_sheet(name)`。每张图的一行是 `ChartInfo::line`，收法在 `Outline::text`（`CHARTS_SHOWN`、`SERIES_SHOWN`）；1.1 的 `chart::list_text` 去掉，`chart::list` 留着（增删行列也用）。`ChartRequest.sheet` 清单里没有了，留着只为多给了顶层 `sheet` 时在拒绝原因里说「sheet 要写在每一项里」。
 
 ## 8. 从两家搬什么、怎么核对旧行为
 

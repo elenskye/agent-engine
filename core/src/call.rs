@@ -5,11 +5,11 @@ use crate::{
     overrides::{self, Overrides},
     schema,
     spend::{Ledger, Why},
-    tool::{Confirm, Cost, Expect, SpecError, ToolSpec, check_all},
+    tool::{Confirm, Cost, Detail, Expect, SpecError, ToolSpec, check_all},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, fmt, path::PathBuf};
+use std::{collections::BTreeMap, env, fmt, fs, path::PathBuf};
 pub use tempfile::NamedTempFile;
 pub use zeroize::Zeroizing;
 
@@ -112,8 +112,17 @@ impl<S> Toolkit<S> {
         Ok(self)
     }
 
+    /// 清单原样（带 `details`）。交给模型的用 [`Toolkit::manifest_for`]。
     pub fn manifest(&self) -> &[ToolSpec] {
         &self.manifest
+    }
+
+    /// 拼好的一版（短版或长版，`docs/design.md` §1.1）。
+    pub fn manifest_for(&self, detail: Detail) -> Vec<ToolSpec> {
+        self.manifest
+            .iter()
+            .map(|spec| spec.render(detail))
+            .collect()
     }
 
     /// 一次调完：准备 → 要确认就问 `ctx.approve` → 执行。
@@ -554,3 +563,50 @@ impl fmt::Display for ToolError {
 }
 
 impl std::error::Error for ToolError {}
+
+/// 本机宿主：**只给测试和示范用**（`engine` 命令用自己的宿主，照 context 管文件和密钥）。文件按本机路径只读；密钥从环境变量
+/// `ENGINE_KEY_<名字大写>` 取；`yes` 为真时一律同意确认。花钱的规矩照 `Toolkit` 的账本
+/// （默认所有 App 共用的那份，测试可以用 `ENGINE_LEDGER_DIR` 换底）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalHost {
+    pub yes: bool,
+}
+
+impl LocalHost {
+    /// 用清单单价、不报进度的调用上下文。
+    pub fn ctx<'a>(&'a self, cancel: &'a Cancel) -> Ctx<'a> {
+        static PRICES: Prices = Prices::new();
+        Ctx {
+            cancel,
+            keys: self,
+            files: self,
+            approve: self,
+            prices: &PRICES,
+            progress: &|_| {},
+        }
+    }
+}
+
+impl Approve for LocalHost {
+    fn ask(&self, _: &ToolSpec, _: Option<&Quote>) -> bool {
+        self.yes
+    }
+}
+
+impl Files for LocalHost {
+    fn read(&self, path: &str) -> Result<Vec<u8>, ToolError> {
+        fs::read(path).map_err(|_| ToolError::of("file"))
+    }
+
+    fn local_path(&self, path: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(path))
+    }
+}
+
+impl Keys for LocalHost {
+    fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+        env::var(format!("ENGINE_KEY_{}", name.to_ascii_uppercase()))
+            .ok()
+            .map(Zeroizing::new)
+    }
+}

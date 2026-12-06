@@ -2,7 +2,7 @@
 
 use crate::{
     schema,
-    tool::{Confirm, SpecError, ToolSpec},
+    tool::{Confirm, Detail, SpecError, ToolSpec},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -65,6 +65,8 @@ fn apply_one(spec: &mut ToolSpec, change: &Override) -> Result<(), String> {
             return Err("覆盖的工具说明不能为空".into());
         }
         spec.description.clone_from(description);
+        // App 写的就是全部，不再拼引擎的细节（`docs/design.md` §1.1）。
+        spec.details = None;
     }
     if let Some(confirm) = change.confirm {
         if !confirm.is_valid() {
@@ -110,9 +112,11 @@ fn apply_one(spec: &mut ToolSpec, change: &Override) -> Result<(), String> {
     schema::check(&spec.params, "params")
 }
 
+/// 导出成 Anthropic 的工具格式。交进来的是 [`ToolSpec::render`] 拼好的就照它；还带 `details` 的当短版导。
 pub fn to_anthropic(tools: &[ToolSpec]) -> Vec<Value> {
     tools
         .iter()
+        .map(|spec| spec.render(Detail::Brief))
         .map(|spec| {
             json!({
                 "name": spec.name,
@@ -123,9 +127,11 @@ pub fn to_anthropic(tools: &[ToolSpec]) -> Vec<Value> {
         .collect()
 }
 
+/// 导出成 OpenAI Chat Completions 的工具格式，同 [`to_anthropic`]。
 pub fn to_openai(tools: &[ToolSpec]) -> Vec<Value> {
     tools
         .iter()
+        .map(|spec| spec.render(Detail::Brief))
         .map(|spec| {
             json!({
                 "type": "function",

@@ -40,11 +40,39 @@ pub struct HeadingStyle {
 
 /// 目录各级的样子。旧写法 `{ ... }` 是 toc 1–3 一个样子（和 Pith 存下的规范一样）；
 /// v0.4 起能分级写 `[{ "level": 1, ... }, ...]`，只改写到的那几级。
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum TocStyle {
     Same(TextStyle),
     Levels(Vec<HeadingStyle>),
+}
+
+/// 按写法分：数组是分级的，对象是 toc 1–3 一个样子。不用 `untagged` 读，出错时才能说清哪个字段不对
+impl<'de> Deserialize<'de> for TocStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(d)?;
+        let parsed = if value.is_array() {
+            serde_json::from_value(value).map(TocStyle::Levels)
+        } else {
+            serde_json::from_value(value).map(TocStyle::Same)
+        };
+        parsed.map_err(|e| D::Error::custom(format!("toc：{}", explain(&e))))
+    }
+}
+
+/// 一类段落的样子能写的字段（`TextStyle`），平铺进标题、代码、改样式里时 serde 报错不列它们，由 `explain` 补上
+const STYLE_FIELDS: &str = "font_latin、font_east_asia、size_pt、bold、italic、color、align、line_spacing、line_spacing_exact_pt、space_before_pt、space_after_pt、first_line_indent_chars、page_break_before";
+
+/// 规范、改样式的 JSON 读不进来时交给模型的原文：去掉行列号；平铺的样子写错字段时补上能写哪些
+pub fn explain(e: &serde_json::Error) -> String {
+    let mut why = crate::error::json_why(e);
+    if why.contains("unknown field") && !why.contains("expected") {
+        why.push_str(&format!(
+            "；样子能写 {STYLE_FIELDS}（标题、分级目录另写 level，代码另写 style_names，改样式另写 style）"
+        ));
+    }
+    why
 }
 
 impl TocStyle {
@@ -419,7 +447,7 @@ pub struct Spec {
 
 impl Spec {
     pub fn from_json(s: &str) -> Result<Spec> {
-        let spec: Spec = serde_json::from_str(s).map_err(|e| Error::BadSpec(e.to_string()))?;
+        let spec: Spec = serde_json::from_str(s).map_err(|e| Error::BadSpec(explain(&e)))?;
         spec.validate()?;
         Ok(spec)
     }
@@ -569,3 +597,43 @@ pub fn cm_to_twips(cm: f64) -> i64 {
 }
 
 pub const A4_TWIPS: (i64, i64) = (11906, 16838);
+
+#[cfg(test)]
+mod tests {
+    use super::Spec;
+    use crate::Error;
+
+    fn why(json: &str) -> String {
+        match Spec::from_json(json) {
+            Err(Error::BadSpec(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_fields_name_what_can_be_written() {
+        let heading = why(r#"{"name":"x","headings":[{"level":1,"size":12}]}"#);
+        assert!(
+            heading.contains("`size`") && heading.contains("size_pt"),
+            "{heading}"
+        );
+        assert!(!heading.contains(" at line "), "{heading}");
+        let toc = why(r#"{"name":"x","toc":{"size":1}}"#);
+        assert!(toc.starts_with("toc：") && toc.contains("size_pt"), "{toc}");
+        let levels = why(r#"{"name":"x","toc":[{"level":1,"size":1}]}"#);
+        assert!(
+            levels.contains("`size`") && levels.contains("level"),
+            "{levels}"
+        );
+        let top = why(r#"{"name":"x","bdy":{}}"#);
+        assert!(top.contains("`bdy`") && top.contains("`body`"), "{top}");
+    }
+
+    #[test]
+    fn toc_reads_both_forms() {
+        let same = Spec::from_json(r#"{"name":"x","toc":{"size_pt":12}}"#).unwrap();
+        assert_eq!(same.toc.unwrap().levels().len(), 3);
+        let levels = Spec::from_json(r#"{"name":"x","toc":[{"level":2,"bold":true}]}"#).unwrap();
+        assert_eq!(levels.toc.unwrap().levels()[0].0, 2);
+    }
+}

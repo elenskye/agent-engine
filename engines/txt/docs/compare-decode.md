@@ -1,5 +1,7 @@
 # 和 Pith、Pomelo 旧 `decode` 的对照（v0.2 Phase 2）
 
+> 1.2.0 注：对照程序 `tests/legacy.rs` 已删（只为当时对照，代码在 1.1.1 及以前的 tag 里），下面是当时的结果。
+
 2026-11-27，本机 Claude。`tests/legacy.rs` 照抄两个 App 的函数（只读，不改一个字），和 `engine_txt::decode` 比统一换行、去掉 BOM 后的文字：
 
 - **Pith** `src-tauri/src/research/content.rs::decode`：BOM → 文件里 `charset=` 声明的 → UTF-8 → 其余一律当 GB18030。

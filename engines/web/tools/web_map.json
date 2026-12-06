@@ -1,7 +1,8 @@
 {
   "name": "web_map",
   "title": "列出网站里的网址",
-  "description": "用 Tavily 从一个网址起列出同一个网站里的网址（不读正文），用来先看一个网站有哪些页、再挑几页用 web_fetch 读。花 Tavily 点数：每 10 个网址 1 点（写了 instructions 2 点），默认最多 50 个、约 5 点；先报价；照花钱的规矩，一次超过 $0.5 或 Tavily 最近 24 小时合计超过 $5 才要用户确认。max_depth 管从起点往下几层，instructions 用一句话说要哪些页。不出这个网站。起点网址要在对话里出现过（用户给的、搜索结果或读过的网页里的），App 的禁止名单、网站的 robots.txt 不让读的不爬。",
+  "description": "用 Tavily 列出一个网站里的网址（不读正文），先看有哪些页、再挑几页用 web_fetch 读。花 Tavily 点数。",
+  "details": "从起点网址往下找同一个网站。每 10 个网址 1 点（写了 instructions 2 点），默认最多 50 个、约 5 点；先报价；照花钱的规矩，一次超过 $0.5 或 Tavily 最近 24 小时合计超过 $5 才要用户确认。max_depth 管从起点往下几层，instructions 用一句话说要哪些页。不出这个网站。起点网址要在对话里出现过（用户给的、搜索结果或读过的网页里的），App 的禁止名单、网站的 robots.txt 不让读的不爬。",
   "params": {
     "type": "object",
     "properties": {

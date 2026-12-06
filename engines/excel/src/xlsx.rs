@@ -26,6 +26,8 @@ type Zip = zip::ZipArchive<Cursor<Arc<[u8]>>>;
 
 /// 读进来的 .xlsx：包的目录、共享字符串、样式和各表在包里的位置。格子不在这里，要用时 `scan`。
 pub(crate) struct Xlsx {
+    /// 整份文件（和 `zip` 里的是同一份）。
+    data: Arc<[u8]>,
     zip: Zip,
     /// 小写的名字 → 包里的名字（有的程序写的关系和包里的名字大小写不一样）。
     lower: HashMap<String, String>,
@@ -315,9 +317,20 @@ struct Entry {
 }
 
 impl Xlsx {
+    /// 整份文件的字节（概况列图表时再按包读一次）。
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// 每个部件解压后的上限。
+    pub(crate) fn max_part(&self) -> u64 {
+        self.max_part
+    }
+
     pub(crate) fn open(bytes: &[u8], max_part: u64, cancel: Option<&Cancel>) -> Result<Xlsx> {
         let data: Arc<[u8]> = Arc::from(bytes);
-        let zip = Zip::new(Cursor::new(data)).map_err(|_| Error::Damaged { part: "压缩包" })?;
+        let zip = Zip::new(Cursor::new(data.clone()))
+            .map_err(|_| Error::Damaged { part: "压缩包" })?;
         let lower = index(&zip);
         let text = |name: &str, part| part_text(&zip, &lower, max_part, name, part);
         let root = text("_rels/.rels", "包的关系")?.unwrap_or_default();
@@ -446,6 +459,7 @@ impl Xlsx {
             });
         }
         Ok(Xlsx {
+            data,
             zip,
             lower,
             max_part,

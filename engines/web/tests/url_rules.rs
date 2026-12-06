@@ -3,8 +3,7 @@
 #![cfg(feature = "fake")]
 
 use engine_web::engine_core::Cancel;
-use engine_web::engine_core::call::{Ctx, Keys, Output, ToolError, Zeroizing};
-use engine_web::engine_core::cli::LocalHost;
+use engine_web::engine_core::call::{Ctx, Keys, LocalHost, Output, ToolError, Zeroizing};
 use engine_web::tools::{self, Web};
 use engine_web::transport::{Method, Response};
 use engine_web::{

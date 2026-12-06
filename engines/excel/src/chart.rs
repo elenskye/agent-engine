@@ -1,5 +1,5 @@
-//! 图表（`excel_chart`）：列出每张表上的图和它用的数据；新建嵌在表上的柱、条、折线、饼；改标题、数据、
-//! 类型；删图。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 表名的引号（包和关系在 `crate::pkg`），`model`
+//! 图表（`excel_chart`）：新建嵌在表上的柱、条、折线、饼；改标题、数据、类型；删图。列出每张表上的图和它用的
+//! 数据（`list`）给概况（`excel_outline`，1.2.0）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 表名的引号（包和关系在 `crate::pkg`），`model`
 //! 读图和锚点，`build` 写新图的 XML，`apply` 规划和写出；小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用这里的函数）。
 //! 增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §7「图表」、`docs/decisions/0012-charts.md`。
 
@@ -9,7 +9,7 @@ mod model;
 mod pkg;
 
 use crate::edit::EditResult;
-use crate::{Error, Format, Open, Result, sniff, verify};
+use crate::{Cancel, Error, Format, Open, Result, sniff, verify};
 use serde::{Deserialize, Serialize};
 
 /// 新建图的默认大小：8 列宽、15 行高。
@@ -84,11 +84,11 @@ pub struct DeleteChart {
     pub chart: u32,
 }
 
-/// 一批图表改动。编号都按改之前列出的。
+/// 一批图表改动。编号都按改之前列出的（`excel_outline` 里的）。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ChartRequest {
-    /// 列出时只列这张表。
+    /// 清单里没有：多给了顶层的 `sheet`（1.1 列出时用的）只为在拒绝原因里提醒写到每一项里。
     pub sheet: String,
     pub add: Vec<AddChart>,
     pub edit: Vec<EditChart>,
@@ -97,6 +97,7 @@ pub struct ChartRequest {
 }
 
 impl ChartRequest {
+    /// 一项改动都没给（1.1 里这是列出，1.2.0 起列出归 `excel_outline`）。
     pub fn is_listing(&self) -> bool {
         self.add.is_empty() && self.edit.is_empty() && self.delete.is_empty()
     }
@@ -150,8 +151,8 @@ pub struct ChartInfo {
 }
 
 impl ChartInfo {
-    /// 写给模型的一段。
-    pub fn text(&self) -> String {
+    /// 概况里的一行：编号、类型、标题、位置、改不了的标记、分类和系列的范围。`max_series` 给了就只写前几个系列。
+    pub fn line(&self, max_series: Option<usize>) -> String {
         let mut kind = if self.kind == "other" && !self.chart_ex {
             "图".to_string()
         } else {
@@ -161,71 +162,60 @@ impl ChartInfo {
             let parts: Vec<String> = self.kinds.iter().map(|k| model::kind_label(k)).collect();
             kind = format!("{kind}（{}）", parts.join(" + "));
         }
-        let title = match (&self.title, &self.title_ref) {
-            (Some(t), Some(r)) => format!("「{t}」（标题来自 {r}）"),
-            (Some(t), None) => format!("「{t}」"),
-            (None, _) => "（没有标题）".into(),
+        let title = match &self.title {
+            Some(t) => format!("「{t}」"),
+            None => "（没有标题）".into(),
         };
         let mut line = format!("{}. {kind}{title}", self.chart);
         if let Some(at) = &self.at {
             line.push_str(&format!("，在 {at}"));
         }
         if self.chart_ex {
-            line.push_str("（新式图表，只能列出，不能改）");
+            line.push_str("（新式图表，只能看）");
         } else if self.pivot {
-            line.push_str("（数据透视图，跟着透视表，只能列出：请在 Excel 里改透视表）");
+            line.push_str("（数据透视图，只能看）");
         } else if !self.editable {
             line.push_str("（只能改标题）");
         }
         if self.grouped {
-            line.push_str("（在组合里：能改，不能删，要删请在 Excel 里取消组合）");
+            line.push_str("（在组合里，不能删）");
         }
-        for s in &self.series {
-            let mut parts = vec![];
-            if let Some(r) = &s.name_ref {
-                parts.push(format!("名字 {r}"));
-            }
-            if let Some(c) = &s.categories {
-                parts.push(format!("分类 {c}"));
-            }
-            if let Some(v) = &s.values {
-                parts.push(format!("值 {v}"));
-            }
-            let name = s
-                .name
-                .as_deref()
-                .map_or(String::new(), |n| format!("「{n}」"));
-            line.push_str(&format!("\n   - 系列{name}：{}", parts.join("，")));
+        if self.series.is_empty() {
+            return line;
+        }
+        let first = self.series[0].categories.as_ref();
+        let shared = first.is_some() && self.series.iter().all(|s| s.categories.as_ref() == first);
+        let shown = max_series.unwrap_or(usize::MAX).min(self.series.len());
+        let parts: Vec<String> = self.series[..shown]
+            .iter()
+            .map(|s| {
+                let mut part = s
+                    .name
+                    .as_deref()
+                    .map_or(String::new(), |n| format!("「{n}」"));
+                if let Some(v) = &s.values {
+                    part.push_str(v);
+                }
+                if part.is_empty() {
+                    part.push_str("（没有名字和值）");
+                }
+                if let (false, Some(c)) = (shared, &s.categories) {
+                    part.push_str(&format!("（分类 {c}）"));
+                }
+                part
+            })
+            .collect();
+        line.push('：');
+        if let (true, Some(c)) = (shared, first) {
+            line.push_str(&format!("分类 {c}；"));
+        }
+        line.push_str("系列");
+        line.push_str(&parts.join("、"));
+        if shown < self.series.len() {
+            line.push_str(&format!(" 等 {} 个系列", self.series.len()));
         }
         line
     }
-}
-
-/// 列出的文字：按表分段。
-pub fn list_text(charts: &[ChartInfo], sheet: &str) -> String {
-    if charts.is_empty() {
-        return if sheet.trim().is_empty() {
-            "这份表格里没有图表。".into()
-        } else {
-            format!("表「{}」上没有图表。", sheet.trim())
-        };
-    }
-    let mut out = String::new();
-    let mut last: Option<&str> = None;
-    for c in charts {
-        if last != Some(c.sheet.as_str()) {
-            if last.is_some() {
-                out.push('\n');
-            }
-            let n = charts.iter().filter(|x| x.sheet == c.sheet).count();
-            let place = if c.chartsheet { "图表页" } else { "表" };
-            out.push_str(&format!("{place}「{}」上有 {n} 张图：", c.sheet));
-            last = Some(&c.sheet);
-        }
-        out.push('\n');
-        out.push_str(&c.text());
-    }
-    out
 }
 
 fn check_size(bytes: &[u8], open: &Open<'_>) -> Result<()> {
@@ -266,15 +256,28 @@ pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ChartInfo>
                     })?,
                 )
             };
-            Ok(all
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| only.is_none_or(|o| o == *i))
-                .flat_map(|(_, s)| (0..s.charts.len()).map(move |n| model::info(s, n)))
-                .collect())
+            Ok(infos(&all, only))
         }
         _ => Err(Error::ReadOnlyFormat),
     }
+}
+
+fn infos(all: &[model::OnSheet], only: Option<usize>) -> Vec<ChartInfo> {
+    all.iter()
+        .enumerate()
+        .filter(|(i, _)| only.is_none_or(|o| o == *i))
+        .flat_map(|(_, s)| (0..s.charts.len()).map(move |n| model::info(s, n)))
+        .collect()
+}
+
+/// 概况用：一份已经认出是 .xlsx、.xlsm 的包里的全部图。
+pub(crate) fn in_package(
+    bytes: &[u8],
+    max_part: u64,
+    cancel: Option<&Cancel>,
+) -> Result<Vec<ChartInfo>> {
+    let pkg = crate::pkg::Package::open(bytes, max_part)?.cached();
+    Ok(infos(&model::read_all(&pkg, cancel)?, None))
 }
 
 /// 新建、修改、删除图：一批一起过，预览也生成、也核对。

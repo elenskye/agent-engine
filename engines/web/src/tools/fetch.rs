@@ -270,6 +270,9 @@ impl Got {
     }
 }
 
+/// 原件超过上限时给模型的下一步（和清单里 `file_too_large` 的一样）。
+const FILE_TOO_LARGE_HINT: &str = "说明里写了是什么文件、上限多大：把网址给用户，请用户在浏览器里下载、存到本机后交给对应的工具读（PDF 用 PDF 工具）；不要换办法分段下载。";
+
 /// 本机抓没成：错误、能不能改用 Tavily、给人看的原因。
 struct Miss {
     error: ToolError,
@@ -328,6 +331,19 @@ fn local(
     ctx.cancel.check().map_err(|e| Miss::tool(e.into()))?;
     // PDF、图片这类：不读，原件作附件交回，说明交给哪个工具
     if let Err(what) = sniff(&got.bytes, got.content_type.as_deref(), &got.url) {
+        // 原件截断了就打不开：报错，不交半截（1.2.0，`docs/decisions/0013`）
+        if got.truncated {
+            let message = format!(
+                "这份文件（{}）超过 {} 的上限，没有交回半截。",
+                what.label(),
+                size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes) as usize)
+            );
+            return Err(Miss {
+                why: message.clone(),
+                error: ToolError::new("file_too_large", message, FILE_TOO_LARGE_HINT, false),
+                fallback: false,
+            });
+        }
         let e = tool_error(Error::NotWeb(what));
         let name = file_name(&got.url, what.key());
         let text = format!(
@@ -753,7 +769,7 @@ fn file_name(url: &str, kind: &str) -> String {
     }
 }
 
-fn size(bytes: usize) -> String {
+pub(super) fn size(bytes: usize) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
     } else {

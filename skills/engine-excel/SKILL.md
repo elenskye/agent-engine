@@ -9,14 +9,14 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 
 | 要做什么 | 工具 | 常用参数 |
 | --- | --- | --- |
-| 先看概况：每张表多大、猜的表头和列名、隐藏、合并、公式、图表、表格对象和透视表 | `excel_outline` | `file` |
+| 先看概况：每张表多大、猜的表头和列名、隐藏、合并、公式、表格对象、透视表，每张图的编号、类型和数据范围 | `excel_outline` | `file`、`sheet`（只看这张表，图全列出） |
 | 按行读，或按条件查 | `excel_read` | `file`、`sheet`、`rows`（如 `"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件）、`view`（`cells` 带地址和公式，`table` 只写值）、`table`（表格对象或透视表的名字，读它那块） |
 | 找一个词、一个数在哪个格子 | `excel_find` | `file`、`query`、`within`（`formulas` 找公式的文字） |
 | 改格子、增删行、增删列 | `excel_edit` | `file`、`changes`（表名、格子、新值）、`add_rows`、`delete_rows`、`add_cols`、`delete_cols`、`check_only` |
 | 新建 .xlsx 文件 | `excel_create` | `name`（文件名）、`sheets`（每张表的名称和行，第一行是表头） |
 | 设格式：数字格式、加粗、颜色、底色、对齐、边框、列宽、行高、冻结 | `excel_format` | `file`、`cells`（`sheet`、`range` + 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`）、`check_only` |
 | 增删、改名、挪动、隐藏、复制工作表 | `excel_sheet` | `file`、`add`、`delete`、`rename`、`move`（`to` 从 1 数）、`hide`、`show`、`copy`、`check_only` |
-| 列出图表和它用的数据；新建、改、删柱形图、条形图、折线图、饼图 | `excel_chart` | `file`、`sheet`（只列这张表）、`add`（`type`、`data`、`title`、`at`）、`edit`（`chart` 编号 + 要改的）、`delete`、`check_only` |
+| 新建、改、删柱形图、条形图、折线图、饼图 | `excel_chart` | `file`、`add`（`type`、`data`、`title`、`at`）、`edit`（`chart` 编号 + 要改的）、`delete`、`check_only` |
 
 ## 注意
 
@@ -32,7 +32,7 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 - 有表格对象的表能增删行：在表格里面（表头下面到汇总行上面）加的行扩进表格，计算列没给值的引擎照公式填上；表头行、汇总行不能删，不能删光数据行，不能在表格的列中间增删列，表头里的列名不能改（写回去的字要和列名一字不差，前面多空格也不行，尾部空格会去掉），汇总行里有汇总函数的格子不能改。
 - `excel_read` 的 `table` 写表格对象或透视表的名字（不用写 `sheet`），`rows`、`columns`、`where` 只在它那块里算，`columns` 和 `where` 可以用它的列名；`where` 只在数据行里找，不算表头行和汇总行。透视表读的是上次刷新时存下的值，引擎不重算。
 - 增删行列时图表的数据范围和图的位置引擎跟着挪；删到某张图的整段数据（或图所在的全部行列）会被拒绝，先用 `excel_chart` 改数据范围或删图。
-- `excel_chart`：先只给 `file` 列出，`edit`、`delete` 的 `chart` 写列出时那张表上的编号（一批里都按改之前的）；`data` 默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；不写 `at` 就放在数据右边空两列、和已有的图不重叠；`sheet` 写在 `add`、`edit`、`delete` 的每一项里（顶层的只给列出用），`series_in` 要和 `data` 一起给。组合图、三维图、散点图这类只能列出和改标题，新式图表、数据透视图只能列出；组合里的图能改不能删（请用户在 Excel 里取消组合）；图表页上的图能改不能删（删图表页用 `excel_sheet`）。
+- 图表：先用 `excel_outline` 看有哪些图（图多时它只列前 30 张，写 `sheet` 看一张表上的全部）。`excel_chart` 只管建、改、删，`add`、`edit`、`delete` 至少给一项；`edit`、`delete` 的 `chart` 写概况里那张表上的编号（一批里都按改之前的）；`data` 默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；不写 `at` 就放在数据右边空两列、和已有的图不重叠；`sheet` 写在 `add`、`edit`、`delete` 的每一项里，`series_in` 要和 `data` 一起给。组合图、三维图、散点图这类只能改标题，新式图表、数据透视图改不了；组合里的图能改不能删（请用户在 Excel 里取消组合）；图表页上的图能改不能删（删图表页用 `excel_sheet`）。
 - `excel_sheet` 里的表名都写改之前的（`move` 还认这一批新表的名字）。改名时公式、名称、图表里的表名引擎跟着改；要删的表被别处用到会被拒绝，并列出是哪几处，先用 `excel_edit` 改掉引用再删。有图表、图片、批注、表格对象、透视表、控件的表复制不了。
 - CSV、TSV 的值都是文字，原来的编码、分隔符、换行照旧；`=`、`+`、`-`、`@` 开头的值用 Excel 打开会被当成公式。
 - `excel_format` 只改样子、不动值：每项只改给了的那几样，叠在原来的样式上；`range` 可以是 `B3`、`B2:D20`、整列 `B:D`、整行 `3:5`；颜色写 `#RRGGBB`，`fill: ""` 去掉底色，`"General"` 把数字格式改回常规；冻结写冻结线右下第一格（`B3` 冻住第 1–2 行和 A 列），空串取消。CSV、TSV 存不了格式，先请用户另存成 .xlsx。

@@ -72,22 +72,6 @@ impl Document {
     pub fn chars(&self) -> usize {
         self.units.iter().map(Unit::chars).sum()
     }
-
-    /// 注释引用指的是哪个单元（EPUB，v0.4.0）：`target` 里那份正文、带那个 id 的单元；它没有字（id 记在空块上）就取同一份正文里
-    /// 后面第一个有字的。没有指向、找不到是 `None`。
-    pub fn note_target(&self, r: &NoteRef) -> Option<usize> {
-        let (file, id) = r.target.split_once('#')?;
-        let in_file = |u: &Unit| matches!(&u.loc, Loc::Epub { file: f, .. } if f == file);
-        let at = self
-            .units
-            .iter()
-            .position(|u| in_file(u) && u.ids.iter().any(|a| a.id == id))?;
-        self.units[at..]
-            .iter()
-            .take_while(|u| in_file(u))
-            .position(|u| u.chars() > 0)
-            .map(|p| at + p)
-    }
 }
 
 /// 元数据。没有的项是 `None` 或空。
@@ -239,27 +223,6 @@ impl Unit {
     /// 不算空白的字数。
     pub fn chars(&self) -> usize {
         self.text.chars().filter(|c| !c.is_whitespace()).count()
-    }
-
-    /// 这个单元占了哪几页（EPUB 的页码表，v0.4.0）：开头所在的页到段内最后一个分页点，「110」「110–111」；没有页码是 `None`。
-    pub fn page_span(&self) -> Option<String> {
-        let start = match &self.loc {
-            Loc::Epub { page, .. } => page.clone(),
-            _ => None,
-        }
-        .or_else(|| {
-            self.breaks
-                .first()
-                .filter(|b| b.at == 0)
-                .map(|b| b.page.clone())
-        });
-        let end = self.breaks.last().map(|b| b.page.clone());
-        match (start, end) {
-            (Some(a), Some(b)) if a != b => Some(format!("{a}–{b}")),
-            (Some(a), _) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
     }
 
     /// 单元文字里一个字节区间的位置（txt 精确到行，EPUB 的页码按区间前最近的分页点）。

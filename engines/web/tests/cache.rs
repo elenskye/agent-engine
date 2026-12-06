@@ -2,7 +2,7 @@
 #![cfg(feature = "fake")]
 
 use engine_web::engine_core::Cancel;
-use engine_web::engine_core::cli::LocalHost;
+use engine_web::engine_core::call::LocalHost;
 use engine_web::tools::{self, Web};
 use engine_web::transport::Method;
 use engine_web::{Error, ExtractOptions, Fake, FetchOptions, HostPacer, PageCache, extract, fetch};

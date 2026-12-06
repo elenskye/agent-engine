@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, io::Write, sync::Arc};
 
-use engine_core::{call::NamedTempFile, cli};
+use engine_core::{call::NamedTempFile, command::run_kit};
 use engine_pdf::{
     Cancel, Document, ImageFormat,
     mathpix::{FakeTransport, Method, Options},
@@ -145,9 +145,9 @@ fn mathpix_preparation_cannot_upload_and_zero_price_is_rejected() {
     let terminal = |kit: &tools::Toolkit<Options>| {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let code = cli::run_with(
+        let code = run_kit(
             kit,
-            ["call", "pdf_mathpix", &args.to_string()],
+            &["call", "pdf_mathpix", &args.to_string(), "--json"],
             &mut stdout,
             &mut stderr,
         );

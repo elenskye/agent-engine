@@ -1,13 +1,15 @@
 {
   "name": "excel_find",
   "title": "在表格里找字",
-  "description": "在一份表格里找一个词或一句话，交回每处的格子：表名、单元格地址（如 B3）、这一列的表头和这一行的行名，以及同一行里前后的格子（用 | 隔开）。按格子显示的样子找：日期写 2026-10-01，百分比写 12.5%，公式格找它的结果；within=formulas 找公式的文字（如 SUM、B3），both 两样都找。简繁、全角半角、大小写、弯直引号都能找到。整句只在一格里找；整句找不到时按词找，几个词在同一行就算（如「房租 3000」），并标出来。隐藏的表、行、列也找，标出来。可以用 sheets、range 只在一部分里找。没找到就换个说法、少几个词，或去掉范围；要按条件筛行用 excel_read 的 where。",
+  "description": "在表格里找一个词或一句话，交回每处的表名、格子地址、表头和行名；简繁、全角半角、大小写都认。按条件筛行用 excel_read 的 where。",
+  "details": "每处另给同一行里前后的格子（用 | 隔开）。按格子显示的样子找：日期写 2026-10-01，百分比写 12.5%，公式格找它的结果；within=formulas 找公式的文字（如 SUM、B3），both 两样都找。弯直引号也能找到。整句只在一格里找；整句找不到时按词找，几个词在同一行就算（如「房租 3000」），并标出来。隐藏的表、行、列也找，标出来。可以用 sheets、range 只在一部分里找。没找到就换个说法、少几个词，或去掉范围。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": "表格文件的路径（.xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers）"
+        "description": "表格文件的路径",
+        "details": "认 .xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers。"
       },
       "query": {
         "type": "string",
@@ -33,7 +35,7 @@
         "items": {
           "type": "string"
         },
-        "description": "只在这几张表里找；不写就找所有表"
+        "description": "只在这几张表里找；不写找所有表"
       },
       "range": {
         "type": "string",
@@ -47,17 +49,19 @@
           "both"
         ],
         "default": "values",
-        "description": "values：格子显示的值；formulas：公式的文字；both：两样都找"
+        "description": "values 显示的值；formulas 公式的文字；both 两样都找"
       },
       "header_row": {
         "type": "integer",
         "minimum": 1,
         "maximum": 1048576,
-        "description": "表头是第几行；不写就猜（excel_outline 里写着猜的是第几行）"
+        "description": "表头是第几行；不写就猜",
+        "details": "excel_outline 里写着猜的是第几行。"
       },
       "encoding": {
         "type": "string",
-        "description": "只对 CSV：强制按这个编码读，如 gbk、big5、utf-16le；不填就自己认。乱码时再用"
+        "description": "只对 CSV：强制的编码，如 gbk；不填自己认",
+        "details": "也可写 big5、utf-16le 这类；乱码时再用。"
       }
     },
     "required": [

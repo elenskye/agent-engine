@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::create::{self, Created};
 use crate::edit::{self, Edit, In};
+use crate::error::json_why;
 use crate::find::{self, Scope};
 use crate::legacy::{self, Opened};
 use crate::neutral::{self, Block, Doc, Inline, Look};
@@ -627,7 +628,7 @@ fn word_create(
             neutral::from_markdown(md, &sources)
         }
         (None, Some(v)) => serde_json::from_value::<Doc>(v.clone())
-            .map_err(|e| bad_doc(format!("doc 的写法不对（{e}）")))?,
+            .map_err(|e| bad_doc(format!("doc 的写法不对（{}）", json_why(&e))))?,
     };
     if let Some(t) = args["title"].as_str().filter(|t| !t.trim().is_empty())
         && doc.title.trim().is_empty()
@@ -636,7 +637,7 @@ fn word_create(
     }
     if let Some(l) = given("look") {
         doc.look = serde_json::from_value::<Look>(l.clone())
-            .map_err(|e| bad_doc(format!("look 的写法不对（{e}）")))?;
+            .map_err(|e| bad_doc(format!("look 的写法不对（{}）", json_why(&e))))?;
     }
     let mut media = BTreeMap::new();
     for src in picture_sources(&doc) {
@@ -926,12 +927,12 @@ fn open_docx(
     Ok((doc, file))
 }
 
-/// 规范、计划、样式这些 JSON 参数读不进来：报 `bad_spec`，说清哪个参数
-fn bad_json(which: &str, e: serde_json::Error) -> ToolError {
+/// 规范、计划、样式这些 JSON 参数读不进来：报 `bad_spec`，说清哪个参数、出错原文，建议指向这个工具的长说明
+fn bad_json(which: &str, tool: &str, e: serde_json::Error) -> ToolError {
     ToolError::new(
         "bad_spec",
-        format!("{which}写得不对（{e}）"),
-        "照工具说明里的字段改了再试（完整的 JSON Schema 在引擎的 tools/schemas/）。",
+        format!("{which}写得不对（{}）", crate::spec::explain(&e)),
+        format!("照出错的字段改了再试；字段表见 engine describe {tool}。"),
         true,
     )
 }
@@ -942,12 +943,11 @@ fn word_format(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let spec: crate::spec::Spec =
-        serde_json::from_value(args["spec"].clone()).map_err(|e| bad_json("规范（spec）", e))?;
+    let spec: crate::spec::Spec = serde_json::from_value(args["spec"].clone())
+        .map_err(|e| bad_json("规范（spec）", "word_format", e))?;
     let mut plan: crate::plan::Plan = match args.get("plan") {
-        Some(v) if !v.is_null() => {
-            serde_json::from_value(v.clone()).map_err(|e| bad_json("计划（plan）", e))?
-        }
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+            .map_err(|e| bad_json("计划（plan）", "word_format", e))?,
         _ => crate::plan::Plan::default(),
     };
     plan.compile().map_err(tool_error)?;
@@ -1068,15 +1068,15 @@ fn word_check(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<
 fn word_style(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
     use crate::style::{self, PageSet, StyleSet};
     let styles: Vec<StyleSet> = match args.get("styles") {
-        Some(v) if !v.is_null() => {
-            serde_json::from_value(v.clone()).map_err(|e| bad_json("样式（styles）", e))?
-        }
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+            .map_err(|e| bad_json("样式（styles）", "word_style", e))?,
         _ => Vec::new(),
     };
     let page: Option<PageSet> = match args.get("page") {
-        Some(v) if !v.is_null() => {
-            Some(serde_json::from_value(v.clone()).map_err(|e| bad_json("页面（page）", e))?)
-        }
+        Some(v) if !v.is_null() => Some(
+            serde_json::from_value(v.clone())
+                .map_err(|e| bad_json("页面（page）", "word_style", e))?,
+        ),
         _ => None,
     };
     let (doc, file) = open_docx(args, ctx, "改")?;

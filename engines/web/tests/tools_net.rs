@@ -5,7 +5,7 @@
 use engine_web::Fake;
 use engine_web::engine_core::Cancel;
 use engine_web::engine_core::call::{Ctx, Keys, Prices, Zeroizing};
-use engine_web::engine_core::cli::{LocalHost, run_with};
+use engine_web::engine_core::{call::LocalHost, command::run_kit};
 use engine_web::tools::{self, Web};
 use engine_web::transport::{Method, Response};
 use serde_json::{Value, json};
@@ -22,6 +22,13 @@ fn tavily(endpoint: &str, body: Value) -> (String, Response) {
         format!("https://api.tavily.com/{endpoint}"),
         Response::with(200, "application/json", body.to_string()),
     )
+}
+
+/// 比默认的大小上限（10 MB）多 1 KB 的 PDF（清单例子 `file_too_large` 用；现生成，不进 Git）。
+fn big_pdf() -> Vec<u8> {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    pdf.resize(10 * 1024 * 1024 + 1024, b' ');
+    pdf
 }
 
 /// 分三页的文章第 `n` 页的网址。
@@ -50,6 +57,11 @@ fn fake() -> Fake {
             "https://papers.example.org/line5-study.pdf",
             "application/pdf",
             fixture("paper.pdf"),
+        )
+        .page(
+            "https://papers.example.org/line5-dataset.pdf",
+            "application/pdf",
+            big_pdf(),
         )
         .page(
             "https://app.example.com/dashboard",
@@ -448,13 +460,14 @@ fn cli_asks_for_yes_only_by_the_spend_rule() {
     let tk = tools::toolkit_with(web);
     let run = |args: &[&str]| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = run_with(&tk, args, &mut out, &mut err);
+        let args = [args, &["--json"]].concat();
+        let code = run_kit(&tk, &args, &mut out, &mut err);
         (
             code,
             serde_json::from_slice::<Value>(&out).unwrap_or(Value::Null),
         )
     };
-    // $0.008：不用问，直接执行（命令行没有 Tavily 密钥，到了 auth；模拟的服务也不记账）
+    // $0.008：不用问，直接执行（没交 context，没有 Tavily 密钥，到了 auth；模拟的服务也不记账）
     let (code, reply) = run(&["call", "web_search", r#"{"query":"q"}"#]);
     assert_eq!((code, &reply["error"]["kind"]), (1, &json!("auth")));
     // Tavily 最近 24 小时（所有 App）快到 $5：只报价、说为什么，退出码 3
@@ -486,13 +499,8 @@ fn cli_asks_for_yes_only_by_the_spend_rule() {
         "{reply}"
     );
     // 本机抓报价 0：不用 --yes
-    let (code, reply) = run(&[
-        "call",
-        "web_fetch",
-        &format!(r#"{{"url":"{ARTICLE}"}}"#),
-        "--json-only",
-    ]);
-    assert_eq!((code, &reply["via"]), (0, &json!("local")));
+    let (code, reply) = run(&["call", "web_fetch", &format!(r#"{{"url":"{ARTICLE}"}}"#)]);
+    assert_eq!((code, &reply["data"]["via"]), (0, &json!("local")));
 }
 
 #[test]

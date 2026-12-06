@@ -250,7 +250,8 @@ fn rtf_elsewhere_or_broken() {
 
 #[test]
 fn chapter_outlines_in_samples() {
-    use engine_txt::{OutlineItem, Span, UnitKind};
+    use engine_txt::testing::{DocumentExt, Span};
+    use engine_txt::{OutlineItem, UnitKind};
     fn flat(items: &[OutlineItem], out: &mut Vec<(u8, String)>) {
         for i in items {
             out.push((i.level, i.title.clone()));

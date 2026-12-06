@@ -5,17 +5,32 @@
 //! - 过期的不用；满了先扔过期的，再扔最久没用的；比总上限还大的一页不存。
 //! - 命中也照这次的规矩：当初放开内网抓的、跳到过别的网站的、比这次的大小上限大的，这次不放开就不用（去重抓）。
 //! - 一份缓存对一套请求头：不按 Cookie、User-Agent 分开存，App 换了就另建一份或 `clear`。
+//! - 存法两种（1.2.0）：内存里的（`new`、`with_limits`，App 持有，Pith 用）；磁盘上的（`on_disk`、`shared`，
+//!   几次调用、几个进程共用，`engine` 命令用，见 [`disk`] 和 `docs/decisions/0012`）。
+
+mod disk;
 
 use crate::Fetched;
-use crate::robots::Robots;
+use crate::robots::Source;
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
-/// App 持有的网页缓存。几个抓取、几个线程共用一份（里面有锁）。
+/// 网页缓存。几个抓取、几个线程共用一份（里面有锁）；磁盘上的另外几个进程共用。
 pub struct PageCache {
+    store: Store,
+}
+
+enum Store {
+    Memory(Memory),
+    Disk(disk::Disk),
+}
+
+/// 内存里的（v0.5）。
+struct Memory {
     ttl: Duration,
     max_pages: usize,
     max_bytes: u64,
@@ -34,7 +49,7 @@ struct Inner {
     /// 用的先后（扔最久没用的）。
     clock: u64,
     /// 各网站的 robots.txt（v0.5 Phase 4）：网站（`https://host:port`）→ 规矩、存进来的时候、能存多久。
-    robots: HashMap<String, (Robots, Instant, Duration)>,
+    robots: HashMap<String, (Source, Instant, Duration)>,
 }
 
 struct Slot {
@@ -95,32 +110,166 @@ impl PageCache {
     /// 默认最多存 64 MB。
     pub const BYTES: u64 = 64 * 1024 * 1024;
 
-    /// 默认的时长和上限（15 分钟、200 页、64 MB）。
+    /// 内存里的，默认的时长和上限（15 分钟、200 页、64 MB）。
     pub fn new() -> Self {
         Self::with_limits(Self::TTL, Self::PAGES, Self::BYTES)
     }
 
-    /// App 定时长、最多几页、最多多少字节。
+    /// 内存里的，App 定时长、最多几页、最多多少字节。
     pub fn with_limits(ttl: Duration, max_pages: usize, max_bytes: u64) -> Self {
         Self {
-            ttl,
-            max_pages: max_pages.max(1),
-            max_bytes,
-            pages: true,
-            inner: Mutex::new(Inner::default()),
+            store: Store::Memory(Memory {
+                ttl,
+                max_pages: max_pages.max(1),
+                max_bytes,
+                pages: true,
+                inner: Mutex::new(Inner::default()),
+            }),
+        }
+    }
+
+    /// 存在磁盘目录 `dir` 里的（1.2.0）：几次调用、几个进程共用；默认的时长和上限。
+    pub fn on_disk(dir: impl Into<PathBuf>) -> Self {
+        Self::on_disk_with_limits(dir, Self::TTL, Self::PAGES, Self::BYTES)
+    }
+
+    /// 存在磁盘目录 `dir` 里的，App 定时长、最多几页、最多多少字节。
+    pub fn on_disk_with_limits(
+        dir: impl Into<PathBuf>,
+        ttl: Duration,
+        max_pages: usize,
+        max_bytes: u64,
+    ) -> Self {
+        Self {
+            store: Store::Disk(disk::Disk::new(
+                dir.into(),
+                ttl,
+                max_pages.max(1),
+                max_bytes,
+            )),
+        }
+    }
+
+    /// 存在默认目录（[`crate::cache_dir`]）里的；找不到家目录交 `None`。
+    pub fn shared() -> Option<Self> {
+        crate::cache_dir().map(Self::on_disk)
+    }
+
+    /// 磁盘上的交回它的目录；内存里的交 `None`。
+    pub fn on_disk_dir(&self) -> Option<&Path> {
+        match &self.store {
+            Store::Disk(d) => Some(d.dir()),
+            Store::Memory(_) => None,
         }
     }
 
     /// 只存 robots.txt、不存网页的（工具包一次调用里用）。
     pub(crate) fn robots_only() -> Self {
-        Self {
-            pages: false,
-            ..Self::new()
+        let mut cache = Self::new();
+        if let Store::Memory(m) = &mut cache.store {
+            m.pages = false;
         }
+        cache
     }
 
     /// 存着的这个网站的 robots.txt（没过期的）。
-    pub(crate) fn robots(&self, origin: &str) -> Option<Robots> {
+    pub(crate) fn robots(&self, origin: &str) -> Option<Source> {
+        match &self.store {
+            Store::Memory(m) => m.robots(origin),
+            Store::Disk(d) => d.robots(origin),
+        }
+    }
+
+    /// 存这个网站的 robots.txt，存 `ttl` 久。
+    pub(crate) fn put_robots(&self, origin: &str, robots: &Source, ttl: Duration) {
+        match &self.store {
+            Store::Memory(m) => m.put_robots(origin, robots, ttl),
+            Store::Disk(d) => d.put_robots(origin, robots, ttl),
+        }
+    }
+
+    /// 存着的页数（含还没清掉的过期的）。
+    pub fn len(&self) -> usize {
+        match &self.store {
+            Store::Memory(m) => m.len(),
+            Store::Disk(d) => d.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 全部扔掉（App 换了 Cookie、登录前后）。磁盘上的连 robots.txt 一起清，站点间隔不清。
+    pub fn clear(&self) {
+        match &self.store {
+            Store::Memory(m) => m.clear(),
+            Store::Disk(d) => d.clear(),
+        }
+    }
+
+    /// 扔掉这个网址那一页（连同指它的别的网址，和它的 Markdown 版、渲染过的）。
+    pub fn forget(&self, url: &str) {
+        let Some(key) = key_of_str(url) else {
+            return;
+        };
+        let keys: Vec<String> = [Variant::Markdown, Variant::Rendered, Variant::Page]
+            .into_iter()
+            .map(|v| variant(key.clone(), v))
+            .collect();
+        match &self.store {
+            Store::Memory(m) => m.forget(&keys),
+            Store::Disk(d) => d.forget(&keys),
+        }
+    }
+
+    /// 查这个网址：没过期、合得上这次的规矩才交回（`cached_at` 填上取的时间）。
+    pub(crate) fn get(&self, url: &Url, want: &Want) -> Option<Fetched> {
+        let key = variant(key_of(url), want.variant);
+        let mut hit = match &self.store {
+            Store::Memory(m) => m.get(&key, want)?,
+            Store::Disk(d) => d.get(&key, want)?,
+        };
+        // 直接问的是最后的网址：没有跳转
+        if key_of_str(&hit.url).as_deref() == Some(key.as_str()) {
+            hit.redirects.clear();
+        }
+        Some(hit)
+    }
+
+    /// 存一次抓到的（换掉这几个网址原来的）。`requested` 是一开始要的网址。
+    pub(crate) fn put(&self, requested: &Url, fetched: &Fetched, how: How) {
+        let mut keys = vec![variant(key_of(requested), how.variant)];
+        if let Some(last) = key_of_str(&fetched.url)
+            .map(|k| variant(k, how.variant))
+            .filter(|k| !keys.contains(k))
+        {
+            keys.push(last);
+        }
+        match &self.store {
+            Store::Memory(m) => m.put(keys, fetched, how),
+            Store::Disk(d) => d.put(keys, fetched, how),
+        }
+    }
+}
+
+/// 合不合得上这次的规矩（两种存法共用）。
+fn fits(
+    want: &Want,
+    checked: bool,
+    left_site: bool,
+    len: u64,
+    truncated: bool,
+    limit: u64,
+) -> bool {
+    !((!want.allow_private && !checked)
+        || (!want.follow_other_sites && left_site)
+        || len > want.max_bytes
+        || (truncated && want.max_bytes > limit))
+}
+
+impl Memory {
+    fn robots(&self, origin: &str) -> Option<Source> {
         let mut inner = self.lock();
         match inner.robots.get(origin) {
             Some((r, born, ttl)) if born.elapsed() < *ttl => Some(r.clone()),
@@ -132,8 +281,8 @@ impl PageCache {
         }
     }
 
-    /// 存这个网站的 robots.txt，存 `ttl` 久。最多存 1000 个网站，满了扔最早存的。
-    pub(crate) fn put_robots(&self, origin: &str, robots: Robots, ttl: Duration) {
+    /// 最多存 1000 个网站，满了扔最早存的。
+    fn put_robots(&self, origin: &str, robots: &Source, ttl: Duration) {
         let mut inner = self.lock();
         if inner.robots.len() >= 1000
             && !inner.robots.contains_key(origin)
@@ -147,32 +296,22 @@ impl PageCache {
         }
         inner
             .robots
-            .insert(origin.to_string(), (robots, Instant::now(), ttl));
+            .insert(origin.to_string(), (robots.clone(), Instant::now(), ttl));
     }
 
-    /// 存着的页数（含还没清掉的过期的）。
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.lock().slots.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// 全部扔掉（App 换了 Cookie、登录前后）。
-    pub fn clear(&self) {
+    fn clear(&self) {
         *self.lock() = Inner::default();
     }
 
-    /// 扔掉这个网址那一页（连同指它的别的网址，和它的 Markdown 版、渲染过的）。
-    pub fn forget(&self, url: &str) {
-        if let Some(key) = key_of_str(url) {
-            let mut inner = self.lock();
-            for v in [Variant::Markdown, Variant::Rendered, Variant::Page] {
-                let k = variant(key.clone(), v);
-                if let Some(id) = inner.keys.get(&k).copied() {
-                    inner.remove(id);
-                }
+    fn forget(&self, keys: &[String]) {
+        let mut inner = self.lock();
+        for k in keys {
+            if let Some(id) = inner.keys.get(k).copied() {
+                inner.remove(id);
             }
         }
     }
@@ -181,25 +320,26 @@ impl PageCache {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 查这个网址：没过期、合得上这次的规矩才交回（`cached_at` 填上取的时间）。
-    pub(crate) fn get(&self, url: &Url, want: &Want) -> Option<Fetched> {
+    fn get(&self, key: &str, want: &Want) -> Option<Fetched> {
         if !self.pages {
             return None;
         }
-        let key = variant(key_of(url), want.variant);
         let mut inner = self.lock();
-        let id = *inner.keys.get(&key)?;
+        let id = *inner.keys.get(key)?;
         let slot = inner.slots.get(&id)?;
         if slot.born.elapsed() >= self.ttl {
             inner.remove(id);
             return None;
         }
         let len = slot.fetched.bytes.len() as u64;
-        if (!want.allow_private && !slot.checked)
-            || (!want.follow_other_sites && slot.left_site)
-            || len > want.max_bytes
-            || (slot.fetched.truncated && want.max_bytes > slot.limit)
-        {
+        if !fits(
+            want,
+            slot.checked,
+            slot.left_site,
+            len,
+            slot.fetched.truncated,
+            slot.limit,
+        ) {
             return None;
         }
         inner.clock += 1;
@@ -208,24 +348,12 @@ impl PageCache {
         slot.used = clock;
         let mut hit = slot.fetched.clone();
         hit.cached_at = Some(slot.at);
-        // 直接问的是最后的网址：没有跳转
-        if key_of_str(&hit.url).as_deref() == Some(key.as_str()) {
-            hit.redirects.clear();
-        }
         Some(hit)
     }
 
-    /// 存一次抓到的（换掉这几个网址原来的）。`requested` 是一开始要的网址。
-    pub(crate) fn put(&self, requested: &Url, fetched: &Fetched, how: How) {
+    fn put(&self, keys: Vec<String>, fetched: &Fetched, how: How) {
         if !self.pages {
             return;
-        }
-        let mut keys = vec![variant(key_of(requested), how.variant)];
-        if let Some(last) = key_of_str(&fetched.url)
-            .map(|k| variant(k, how.variant))
-            .filter(|k| !keys.contains(k))
-        {
-            keys.push(last);
         }
         let mut inner = self.lock();
         for k in &keys {
@@ -291,12 +419,15 @@ impl Default for PageCache {
 
 impl fmt::Debug for PageCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PageCache")
-            .field("ttl", &self.ttl)
-            .field("max_pages", &self.max_pages)
-            .field("max_bytes", &self.max_bytes)
-            .field("pages", &self.len())
-            .finish()
+        let mut d = f.debug_struct("PageCache");
+        match &self.store {
+            Store::Memory(m) => d
+                .field("ttl", &m.ttl)
+                .field("max_pages", &m.max_pages)
+                .field("max_bytes", &m.max_bytes),
+            Store::Disk(disk) => d.field("dir", &disk.dir()),
+        };
+        d.field("pages", &self.len()).finish()
     }
 }
 
@@ -446,14 +577,14 @@ mod tests {
         );
         cache.put_robots(
             "https://docs.example.org",
-            Robots::AllowAll,
+            &Source::AllowAll,
             Duration::from_secs(60),
         );
         assert_eq!(
             cache.robots("https://docs.example.org"),
-            Some(Robots::AllowAll)
+            Some(Source::AllowAll)
         );
-        cache.put_robots("https://x.example", Robots::AllowAll, Duration::ZERO);
+        cache.put_robots("https://x.example", &Source::AllowAll, Duration::ZERO);
         assert_eq!(cache.robots("https://x.example"), None, "过期的不用");
         assert_eq!(cache.len(), 0, "robots.txt 不算页数");
         let only = PageCache::robots_only();

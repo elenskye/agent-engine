@@ -1,7 +1,7 @@
 {
   "name": "txt_outline",
   "title": "看文字文件的目录",
-  "description": "列出 Markdown 的标题目录、EPUB 的目录，或纯文本小说认出来的章回（单独一行的「第X回」「第X章」「卷一」「Chapter N」「Book the First」这类，书前目录和正文里的句子不算）：层级、目录序号（如 2.1）、标题所在的行（EPUB 是起始的纸书页码）。之后可以用 txt_read 的 section 读某一节（标题路径、目录序号，纯文本还可以写「第3回」这样的章回号）。认不出章回的纯文本、RTF、字幕没有目录，会交一句说明，读它们用 txt_read 的 lines 或 cues。",
+  "description": "列出 Markdown 的标题、EPUB 的目录或纯文本小说认出来的章回，带目录序号和行号（EPUB 是页码）；之后用 txt_read 的 section 按节读。",
   "params": {
     "type": "object",
     "properties": {
@@ -18,7 +18,8 @@
       },
       "encoding": {
         "type": "string",
-        "description": "强制按这个编码读，如 gbk、big5、shift_jis、utf-16le；不填就自己认。乱码时再用"
+        "description": "强制按这个编码读，如 gbk、big5；不填就自己认",
+        "details": "也认 shift_jis、utf-16le 等。读出来是乱码时再用。"
       }
     },
     "required": [
@@ -155,5 +156,6 @@
         }
       }
     }
-  ]
+  ],
+  "details": "章回是单独一行的「第X回」「第X章」「卷一」「Chapter N」「Book the First」这类，书前目录和正文里的句子不算。txt_read 的 section 可以写标题路径、目录序号，纯文本还可以写「第3回」这样的章回号。认不出章回的纯文本、RTF、字幕没有目录，会交一句说明，读它们用 txt_read 的 lines 或 cues。"
 }

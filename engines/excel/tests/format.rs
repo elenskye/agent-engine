@@ -492,7 +492,7 @@ fn what_is_refused() {
 #[test]
 fn the_tool_describes_each_change() {
     use engine_core::Cancel;
-    use engine_core::cli::LocalHost;
+    use engine_core::call::LocalHost;
     let dir = std::env::temp_dir().join(format!("engine-excel-format-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("budget.xlsx");

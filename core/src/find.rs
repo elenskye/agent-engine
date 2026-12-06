@@ -27,6 +27,10 @@ pub struct Query {
     pub max_hits: usize,
     #[serde(default = "default_context")]
     pub context: usize,
+    /// `text` 是一条正则（`docs/design.md` §5.1）。只有用 [`Finder::regex`] 建的才照正则找；
+    /// [`Finder::new`] 不管它，一律当字找（没开这个能力的引擎收到也不会变样）。
+    #[serde(default)]
+    pub regex: bool,
 }
 
 impl Query {
@@ -35,9 +39,14 @@ impl Query {
             text: text.into(),
             max_hits: DEFAULT_MAX_HITS,
             context: DEFAULT_CONTEXT,
+            regex: false,
         }
     }
 }
+
+/// 正则编译后最多多大。
+#[cfg(feature = "regex")]
+pub const MAX_REGEX_BYTES: usize = 1 << 20;
 
 const fn default_max_hits() -> usize {
     DEFAULT_MAX_HITS
@@ -52,6 +61,8 @@ const fn default_context() -> usize {
 pub enum Match {
     Phrase,
     Words,
+    /// 照正则找到的（原文，不归一化）。
+    Regex,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -91,6 +102,8 @@ pub struct Finder<L> {
     phrase_total: usize,
     word_hits: Vec<Hit<L>>,
     word_total: usize,
+    #[cfg(feature = "regex")]
+    pattern: Option<regex::Regex>,
 }
 
 impl<L> Finder<L> {
@@ -115,11 +128,56 @@ impl<L> Finder<L> {
             phrase_total: 0,
             word_hits: Vec::new(),
             word_total: 0,
+            #[cfg(feature = "regex")]
+            pattern: None,
         }
+    }
+
+    /// 照正则找（feature `regex`）：`query.text` 是一条 Rust `regex` 写法的正则，在原文上找，不归一化、不按词退。
+    /// `^`、`$` 按行算，`.` 不跨行，大小写照写的（要不分就写 `(?i)`）。写错了、太大交回一句中文说哪里不对。
+    #[cfg(feature = "regex")]
+    pub fn regex(query: &Query) -> Result<Self, String> {
+        let pattern = regex::RegexBuilder::new(&query.text)
+            .multi_line(true)
+            .crlf(true)
+            .size_limit(MAX_REGEX_BYTES)
+            .dfa_size_limit(MAX_REGEX_BYTES)
+            .build()
+            .map_err(|e| match e {
+                regex::Error::CompiledTooBig(_) => "正则太大，拆成几条简单的分别找。".to_owned(),
+                e => format!(
+                    "正则写得不对：{}",
+                    e.to_string().lines().last().unwrap_or("")
+                ),
+            })?;
+        let mut finder = Self::new(&Query {
+            text: String::new(),
+            ..query.clone()
+        });
+        finder.pattern = Some(pattern);
+        Ok(finder)
     }
 
     /// locate 收到当前单元原文中的 UTF-8 字节区间，可在引擎中映射到页框、行号等。
     pub fn scan(&mut self, text: &str, source: Source, mut locate: impl FnMut(Range<usize>) -> L) {
+        #[cfg(feature = "regex")]
+        if let Some(pattern) = &self.pattern {
+            for m in pattern.find_iter(text).filter(|m| !m.is_empty()) {
+                self.phrase_total += 1;
+                if self.phrase_hits.len() < self.max_hits {
+                    let location = locate(m.range());
+                    self.phrase_hits.push(hit(
+                        text,
+                        m.range(),
+                        self.context,
+                        location,
+                        Match::Regex,
+                        source,
+                    ));
+                }
+            }
+            return;
+        }
         if self.phrase.is_empty() {
             return;
         }

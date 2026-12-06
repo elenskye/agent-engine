@@ -2,7 +2,7 @@
 //!
 //! - 取正文（`extract`）：网页字节 → 标题、Markdown 正文、分段、链接、元数据；`find` 在里面找字，`focus` 按问题挑段（v0.5）。
 //! - 抓取（`fetch`）：网址 → 字节，跳转、内网、大小、超时的规矩在这里；发请求经 `Transport`（默认 ureq）；
-//!   App 持有的缓存 `PageCache`（v0.5）。
+//!   App 持有的缓存 `PageCache`（v0.5）、站点间隔 `HostPacer`；`engine` 命令用磁盘上的，跨调用有效（1.2.0）。
 //! - Tavily（`tavily`）：搜索、取页、爬站、站内地图，本地报价、按回复记点数。
 //! - 渲染（`render`，v0.5）：要开 JavaScript 才有正文的页在本机离屏渲染（Mac 上 feature `render` 的 `WebKit`）。
 //! - `tools` 是给 Agent 的工具包（`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map`）；
@@ -23,11 +23,13 @@ mod fetch;
 mod find;
 mod focus;
 mod html;
+mod pacer;
 mod pages;
 mod render;
 mod robots;
 mod seen;
 mod sniff;
+mod store;
 pub mod tavily;
 pub mod tools;
 pub mod transport;
@@ -44,11 +46,11 @@ pub use error::{Binary, Error};
 pub use fake::{Fake, Seen};
 pub use fallback::{Fallback, Fallen};
 pub use fetch::{
-    FetchOptions, Fetched, HostPacer, LIMITS, Limits, Origin, UrlRules, check_url, fetch,
-    is_public, same_site,
+    FetchOptions, Fetched, LIMITS, Limits, Origin, UrlRules, check_url, fetch, is_public, same_site,
 };
 pub use find::{Loc, find};
 pub use focus::{Focus, Picked, focus};
+pub use pacer::HostPacer;
 pub use pages::{
     DEFAULT_MAX_PAGES, FetchedArticle, MAX_PAGES, Pages, Rendering, Stopped, fetch_article, follow,
 };
@@ -57,6 +59,7 @@ pub use render::WebKit;
 pub use render::{RENDER_TIMEOUT, RenderJob, RenderMode, RenderedPage, Renderer, render, webkit};
 pub use seen::SeenUrls;
 pub use sniff::sniff;
+pub use store::cache_dir;
 pub use transport::{Transport, Ureq};
 
 use url::Url;

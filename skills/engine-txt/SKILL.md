@@ -1,6 +1,6 @@
 ---
 name: engine-txt
-description: 读、找文字文件时用本机命令 `engine` 的 txt_* 工具：txt（自己认 GBK、Big5、UTF-16 等编码，认出小说的章回）、Markdown（标题目录、Pomelo 的写法）、EPUB 电子书（目录、纸书页码、注释）、字幕 srt / vtt、RTF，也包括 .log、.json、代码。乱码、文件很大、要按章或页码读、要找原话时用。
+description: 读、找、改文字文件时用本机命令 `engine` 的 txt_* 工具：txt（自己认 GBK、Big5、UTF-16 等编码，认出小说的章回）、Markdown（标题目录、Pomelo 的写法）、EPUB 电子书（目录、纸书页码、注释）、字幕 srt / vtt、RTF，也包括 .log、.json、代码。乱码、文件很大、要按章或页码读、要找原话或按正则找、要改 GBK 这类非 UTF-8 的文件时用。
 ---
 
 # 文字文件：engine 的 txt_* 工具
@@ -12,7 +12,8 @@ description: 读、找文字文件时用本机命令 `engine` 的 txt_* 工具�
 | 先看是什么：格式、编码、大小、字数、书名作者 | `txt_info` | `file` |
 | 目录：Markdown 标题、EPUB 目录、小说的章回 | `txt_outline` | `file` |
 | 读一段 | `txt_read` | `file` 加下面一种：`lines`（如 `"10-200"`）、`section`（标题路径或目录序号，如 `"2.1"`）、`pages`（EPUB 纸书页码）、`cues` / `time`（字幕）；`max_chars` |
-| 找一个词、一句话 | `txt_find` | `file`、`query`，可以用 `section`、`pages` 缩小范围 |
+| 找一个词、一句话 | `txt_find` | `file`、`query`，可以用 `section`、`pages` 缩小范围；按正则找加 `regex: true` |
+| 改几处字（照原编码、换行写回） | `txt_edit` | `file`、`edits`（每处 `old`、`new`，可加 `all`、`lines` / `section` / `cues` / `time`）；先预览加 `check_only: true` |
 
 ## 注意
 
@@ -20,6 +21,8 @@ description: 读、找文字文件时用本机命令 `engine` 的 txt_* 工具�
 - 编码自己认；读出来是乱码再用 `encoding`（如 `gbk`、`big5`）强制。
 - 没读完时结果最后写着接着读的参数（`next`），照原样传。
 - 普通的小文本文件直接用你自己读文件的工具就行；大文件、EPUB、编码不是 UTF-8、要按章节或页码、要找原话时用这里。
+- 正则（`regex: true`）在原文上找：不认简繁、全半角，Markdown 带 `**` 这些记号；不分大小写写 `(?i)`。找原话用不带正则的。
+- **改**：UTF-8 的小文件用你自己的编辑工具就行；GBK、Big5、UTF-16、混着用换行的文件用 `txt_edit`，它照原样写回。`old` 照 `txt_read` 读出的原文抄（Markdown 带记号，不要用 `txt_find` 的前后文）；要正好一处，不止一处加范围、多带几个字，或 `all: true`。整批有一处不行就都不改：照结果里的原因改好，整批重交。EPUB、RTF 改不了。
 
 ## 怎么调
 

@@ -14,7 +14,7 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
         _ => return Err(format!("{path} 的 type 不受支持")),
     };
     for key in schema.as_object().unwrap().keys() {
-        if !["type", "description", "default", "enum"].contains(&key.as_str())
+        if !["type", "description", "details", "default", "enum"].contains(&key.as_str())
             && !applicable.contains(&key.as_str())
         {
             return Err(format!("{path} 不支持关键字 {key}"));
@@ -22,6 +22,12 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
     }
     if schema.get("description").is_some_and(|v| !v.is_string()) {
         return Err(format!("{path}.description 必须是字符串"));
+    }
+    if schema
+        .get("details")
+        .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(format!("{path}.details 必须是不空的字符串"));
     }
     if let Some(properties) = schema.get("properties") {
         for (name, child) in properties
@@ -82,6 +88,50 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+/// 参数的说明是短的（§1.1）：每个 `description` 不超过 `max` 字。schema 已由 `check` 校验。
+pub(crate) fn check_descriptions(schema: &Value, path: &str, max: usize) -> Result<(), String> {
+    if let Some(text) = schema["description"].as_str()
+        && text.chars().count() > max
+    {
+        return Err(format!(
+            "{path}.description 超过 {max} 字，细节挪进 details"
+        ));
+    }
+    if let Some(properties) = schema["properties"].as_object() {
+        for (name, child) in properties {
+            check_descriptions(child, &format!("{path}.{name}"), max)?;
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        check_descriptions(items, &format!("{path}.items"), max)?;
+    }
+    Ok(())
+}
+
+/// 拼好一版说明：去掉每层的 `details`，长版时拼在 `description` 后面（没有 `description` 的就用它）。
+pub(crate) fn render(schema: &mut Value, detail: crate::tool::Detail) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::String(details)) = object.remove("details")
+        && detail == crate::tool::Detail::Full
+    {
+        let text = match object.get("description").and_then(Value::as_str) {
+            Some(short) => format!("{short} {details}"),
+            None => details,
+        };
+        object.insert("description".into(), Value::String(text));
+    }
+    if let Some(Value::Object(properties)) = object.get_mut("properties") {
+        for child in properties.values_mut() {
+            render(child, detail);
+        }
+    }
+    if let Some(items) = object.get_mut("items") {
+        render(items, detail);
+    }
 }
 
 // schema 已由 check 校验，validate 只检查传入数据。

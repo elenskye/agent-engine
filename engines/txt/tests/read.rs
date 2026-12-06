@@ -3,8 +3,9 @@
 
 mod common;
 
+use engine_txt::Options;
 use engine_txt::samples;
-use engine_txt::{Excerpt, Options, Span};
+use engine_txt::testing::{DocumentExt, Excerpt, Span};
 
 /// 去掉位置标记行和空白，留下读到的字（EPUB 的见 `common::body`）。
 fn body(e: &Excerpt, epub: bool) -> String {
@@ -66,7 +67,10 @@ fn doc(name: &str) -> engine_txt::Document {
 fn markdown_section_by_path_and_number() {
     let d = doc("notes.md");
     let e = d
-        .read(Some(&Span::section("一、背景")), engine_txt::READ_CHARS)
+        .read(
+            Some(&Span::section("一、背景")),
+            engine_txt::testing::READ_CHARS,
+        )
         .unwrap();
     assert!(
         e.text
@@ -86,7 +90,7 @@ fn subtitles_by_time() {
     let e = d
         .read(
             Some(&Span::time("00:00:03-00:01:03").unwrap()),
-            engine_txt::READ_CHARS,
+            engine_txt::testing::READ_CHARS,
         )
         .unwrap();
     assert_eq!(e.units, 0..3);

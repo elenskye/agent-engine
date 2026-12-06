@@ -241,7 +241,7 @@ fn check_docx(bytes: &[u8], base: Option<&Value>, problems: &mut Vec<String>) ->
 
 /// Phase 5：工具包在真实文件上跑一遍
 fn check_tools(f: &Path, problems: &mut Vec<String>) -> String {
-    use engine_core::cli::LocalHost;
+    use engine_core::call::LocalHost;
     use serde_json::json;
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
@@ -510,7 +510,7 @@ fn real_format() {
 #[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
 fn real_tools() {
     use engine_core::call::AttachmentContent;
-    use engine_core::cli::LocalHost;
+    use engine_core::call::LocalHost;
     let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
         panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
     };

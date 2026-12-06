@@ -1,6 +1,6 @@
 # engine-txt
 
-纯文本引擎（Rust 库）：读 txt（猜编码，GBK、Big5 不乱码）、Markdown（Pomelo 见字如面的写法）、EPUB、RTF、字幕 srt / vtt，交回带位置的文字、目录和元数据，并提供统一的 `txt_find`。只读不写；本机的 HTML 文件交给 engine-web。
+纯文本引擎（Rust 库）：读 txt（猜编码，GBK、Big5 不乱码）、Markdown（Pomelo 见字如面的写法）、EPUB、RTF、字幕 srt / vtt，交回带位置的文字、目录和元数据，并提供统一的 `txt_find`（也认正则）；`txt_edit` 改纯文本、Markdown、字幕里的几处字，照原编码、BOM、换行交回新文件（1.2.0）。本机的 HTML 文件交给 engine-web。
 
 ## 能做什么
 
@@ -26,7 +26,7 @@ note.units[2].links;          // 柚子链接、嵌入、链接、图片
 - **转交**：HTML、PDF、Word、表格、幻灯片、图片报 `other_engine`，指到对应引擎的工具。
 - **段落的稳定编号**：每个单元一个 8 位的 `key`，按它自己的字算（engine-core 的 `stable_id`），文件别处改了、重读以后不变。
 - **find**：engine-core 的统一 find（简繁、全角半角、断词、换行拆开的中文词都能找到，整句找不到按词找）。
-- **工具包**：`txt_info`、`txt_outline`、`txt_read`、`txt_find`（清单在 `tools/`，`engine_txt::tools::toolkit()`），接线见 `docs/toolkit.md`；命令行 `engine-txt tools | describe | call`。
+- **工具包**：`txt_info`、`txt_outline`、`txt_read`、`txt_find`、`txt_edit`（清单在 `tools/`，`engine_txt::tools::toolkit()`），接线见 `docs/toolkit.md`；命令行是仓库根的 `engine`（`engine tools | describe | call`）。
 
 ```bash
 engine call txt_find '{"file":"国富论.epub","query":"pin-maker","pages":"102"}'
@@ -52,9 +52,9 @@ cargo run --example samples --features samples
 ```
 
 ```bash
-ENGINE_TXT_LOCAL=$PWD/../../local/txt cargo test --release --features samples --test real_files --test legacy --test pomelo --test baseline --test compare -- --nocapture
+ENGINE_TXT_LOCAL=$PWD/../../local/txt cargo test --release --features samples --test real_files --test pomelo --test baseline -- --nocapture
 ```
 
-第二条把生成样本写进 `samples/out/`；第三条读仓库根 `local/txt/` 下的真实副本（不进 Git，来源见 `local/txt/SOURCES.md`），没有就跳过。和 Pith 对照要先跑 `cd ../../local/txt/compare && cargo run --release -- "$PWD/.."`（`docs/compare-epub.md`）。
+第二条把生成样本写进 `samples/out/`；第三条读仓库根 `local/txt/` 下的真实副本（不进 Git，来源见 `local/txt/SOURCES.md`），没有就跳过。
 
 规则见根上的 `CLAUDE.md` 和本目录的 `CLAUDE.md`。

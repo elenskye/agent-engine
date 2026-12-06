@@ -10,7 +10,8 @@ use crate::{Document, Error, Loc, Unit, UnitKind, timestamp};
 
 /// 一次默认读多少字。
 pub const READ_CHARS: usize = 20_000;
-/// 一次最多读多少字（工具清单的上限）。
+/// 一次最多读多少字（工具清单的上限；测试对照用）。
+#[cfg_attr(not(feature = "samples"), allow(dead_code))]
 pub const READ_CHARS_MAX: usize = 100_000;
 
 /// 读的范围，对应 `txt_read` 的四种范围参数。
@@ -125,7 +126,7 @@ impl Span {
 
     /// 加 `column`（`txt_read` 的 `column` 参数）：按行读时从第一行的第几个字起，EPUB 接着读时从那一块的第几个字起。
     /// `column` 是 1 或别的范围时原样交回。
-    pub fn from_column(self, column: u32) -> Span {
+    pub fn at_column(self, column: u32) -> Span {
         match self {
             Span::Lines { first, last } if column > 1 => Span::Column {
                 line: first,
@@ -253,7 +254,7 @@ pub struct Excerpt {
 
 impl Document {
     /// 范围里的单元（下标）。范围不存在报 `BadRange`，说明里写清一共多少。
-    pub fn select(&self, span: &Span) -> Result<Range<usize>, Error> {
+    pub(crate) fn select_span(&self, span: &Span) -> Result<Range<usize>, Error> {
         if self.format == crate::Format::Epub {
             return self.epub_bounds(Some(span)).map(|b| b.range);
         }
@@ -287,7 +288,7 @@ impl Document {
                 )
             }
             Span::Column { line, column, last } => {
-                let r = self.select(&Span::Lines {
+                let r = self.select_span(&Span::Lines {
                     first: *line,
                     last: *last,
                 })?;
@@ -358,13 +359,17 @@ impl Document {
     }
 
     /// 读一段：`span` 为空就从头读；最多 `max_chars` 字，截在单元边上（一个单元就超了的，截在行边上）。
-    pub fn read(&self, span: Option<&Span>, max_chars: usize) -> Result<Excerpt, Error> {
+    pub(crate) fn read_span(
+        &self,
+        span: Option<&Span>,
+        max_chars: usize,
+    ) -> Result<Excerpt, Error> {
         let max_chars = max_chars.max(1);
         if self.format == crate::Format::Epub {
             return self.read_epub(span, max_chars);
         }
         let range = match span {
-            Some(s) => self.select(s)?,
+            Some(s) => self.select_span(s)?,
             None => 0..self.units.len(),
         };
         // 按行读时，两头的单元只取范围里的行；从一行中间读起的，第一块从那个字起
@@ -467,7 +472,7 @@ impl Document {
                     Some(Span::Lines { last, .. }) => (*last).min(self.meta.lines),
                     // 一节读到它的最后一个单元
                     Some(Span::Section(_)) => self
-                        .select(span?)
+                        .select_span(span?)
                         .ok()
                         .and_then(|r| line_span(&self.units[r.end - 1].loc))
                         .map_or(self.meta.lines, |(_, b)| b),
@@ -494,7 +499,7 @@ impl Document {
             return self.epub_scoped(span);
         }
         let range = match span {
-            Some(s) => self.select(s)?,
+            Some(s) => self.select_span(s)?,
             None => 0..self.units.len(),
         };
         let clamp = match span {
@@ -808,7 +813,7 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "time": "00:00:01,000-00:00:02,000" })
         );
-        let col = Span::lines("3-9").unwrap().from_column(2001);
+        let col = Span::lines("3-9").unwrap().at_column(2001);
         assert_eq!(
             col,
             Span::Column {
@@ -822,7 +827,7 @@ mod tests {
             serde_json::json!({ "lines": "3-9", "column": 2001 })
         );
         assert_eq!(
-            Span::lines("3-9").unwrap().from_column(1),
+            Span::lines("3-9").unwrap().at_column(1),
             Span::Lines { first: 3, last: 9 }
         );
         let pages = |s: &str| Span::pages(s).unwrap();
@@ -868,22 +873,24 @@ mod tests {
     fn read_text_by_lines() {
         let d = doc("a.txt", "一\n二\n三\n\n四\n五\n");
         let e = d
-            .read(Some(&Span::lines("2-5").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::lines("2-5").unwrap()), READ_CHARS)
             .unwrap();
         assert_eq!(e.text, "〔第 2–3 行〕\n二\n三\n\n〔第 5 行〕\n四");
         assert_eq!((e.units.clone(), e.next.clone()), (0..2, None));
         assert_eq!(
-            d.select(&Span::lines("9").unwrap())
+            d.select_span(&Span::lines("9").unwrap())
                 .unwrap_err()
                 .to_string(),
             "没有这一段：第 9 行，一共 6 行。"
         );
         assert_eq!(
-            d.select(&Span::lines("4").unwrap()).unwrap_err().kind(),
+            d.select_span(&Span::lines("4").unwrap())
+                .unwrap_err()
+                .kind(),
             "bad_range"
         );
         assert_eq!(
-            d.select(&Span::cues("1").unwrap()).unwrap_err().kind(),
+            d.select_span(&Span::cues("1").unwrap()).unwrap_err().kind(),
             "bad_range"
         );
     }
@@ -894,10 +901,10 @@ mod tests {
             .map(|i| format!("第{i}段，十个字左右。\n\n"))
             .collect();
         let d = doc("a.txt", &text);
-        let e = d.read(None, 25).unwrap();
+        let e = d.read_span(None, 25).unwrap();
         assert_eq!(e.units, 0..2);
         assert_eq!(e.next, Some(Span::Lines { first: 5, last: 20 }));
-        let e2 = d.read(e.next.as_ref(), 25).unwrap();
+        let e2 = d.read_span(e.next.as_ref(), 25).unwrap();
         assert_eq!(e2.units, 2..4);
         assert!(e2.text.starts_with("〔第 5 行〕\n第3段"));
         // 一个单元就超过上限：截在行边上
@@ -911,7 +918,7 @@ mod tests {
                     .join("\n")
             ),
         );
-        let e = big.read(None, 7).unwrap();
+        let e = big.read_span(None, 7).unwrap();
         assert_eq!(e.text, "〔第 1–2 行〕\n第1行\n第2行");
         assert_eq!(e.next, Some(Span::Lines { first: 3, last: 6 }));
     }
@@ -927,7 +934,7 @@ mod tests {
         let mut span = None;
         let mut rounds = 0;
         loop {
-            let e = d.read(span.as_ref(), 2500).unwrap();
+            let e = d.read_span(span.as_ref(), 2500).unwrap();
             for piece in e.text.split("\n\n") {
                 got.push_str(piece.split_once('\n').unwrap().1);
             }
@@ -940,7 +947,7 @@ mod tests {
         }
         assert_eq!(got, format!("{line}下一行"));
         let e = d
-            .read(
+            .read_span(
                 Some(&Span::Column {
                     line: 1,
                     column: 5,
@@ -956,32 +963,32 @@ mod tests {
     #[test]
     fn read_markdown_sections() {
         let d = doc("a.md", "# 一\n\n甲\n\n## 子\n\n乙\n\n# 二\n\n丙\n");
-        let s = d.select(&Span::section("一")).unwrap();
+        let s = d.select_span(&Span::section("一")).unwrap();
         assert_eq!(s, 0..4);
-        assert_eq!(d.select(&Span::section("1.1")).unwrap(), 2..4);
-        assert_eq!(d.select(&Span::section("一 › 子")).unwrap(), 2..4);
-        assert_eq!(d.select(&Span::section("子")).unwrap(), 2..4);
-        assert_eq!(d.select(&Span::section("二")).unwrap(), 4..6);
-        assert_eq!(d.select(&Span::section("2")).unwrap(), 4..6);
+        assert_eq!(d.select_span(&Span::section("1.1")).unwrap(), 2..4);
+        assert_eq!(d.select_span(&Span::section("一 › 子")).unwrap(), 2..4);
+        assert_eq!(d.select_span(&Span::section("子")).unwrap(), 2..4);
+        assert_eq!(d.select_span(&Span::section("二")).unwrap(), 4..6);
+        assert_eq!(d.select_span(&Span::section("2")).unwrap(), 4..6);
         assert_eq!(
-            d.select(&Span::section("三")).unwrap_err().to_string(),
+            d.select_span(&Span::section("三")).unwrap_err().to_string(),
             "没有这一段：没有标题「三」。"
         );
-        let e = d.read(Some(&Span::section("一")), READ_CHARS).unwrap();
+        let e = d.read_span(Some(&Span::section("一")), READ_CHARS).unwrap();
         assert_eq!(
             e.text,
             "〔第 1 行〕\n# 一\n\n〔第 3 行〕\n甲\n\n〔第 5 行〕\n## 子\n\n〔第 7 行〕\n乙"
         );
         // 从一节中间开始读，先写标题路径
         let e = d
-            .read(Some(&Span::lines("7-11").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::lines("7-11").unwrap()), READ_CHARS)
             .unwrap();
         assert!(e.text.starts_with("〔一 › 子〕\n\n〔第 7 行〕\n乙"));
-        let e = d.read(Some(&Span::section("一")), 2).unwrap();
+        let e = d.read_span(Some(&Span::section("一")), 2).unwrap();
         assert_eq!(e.next, Some(Span::Lines { first: 3, last: 7 }));
         assert_eq!(
             doc("a.txt", "x")
-                .select(&Span::section("一"))
+                .select_span(&Span::section("一"))
                 .unwrap_err()
                 .kind(),
             "bad_range"
@@ -995,7 +1002,7 @@ mod tests {
             "1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:09:00,000 --> 00:09:01,000\n乱序\n\n3\n00:00:03,000 --> 00:00:04,000\n三\n",
         );
         let e = d
-            .read(Some(&Span::time("00:00:00-00:00:05").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::time("00:00:00-00:00:05").unwrap()), READ_CHARS)
             .unwrap();
         assert_eq!(
             e.text,
@@ -1010,31 +1017,33 @@ mod tests {
             "1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:00:03,000 --> 00:00:04,000\n二\n\n3\n00:00:05,000 --> 00:00:06,000\n三\n",
         );
         let e = d
-            .read(Some(&Span::cues("2-3").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::cues("2-3").unwrap()), READ_CHARS)
             .unwrap();
         assert_eq!(
             e.text,
             "#2 00:00:03,000 → 00:00:04,000\n二\n\n#3 00:00:05,000 → 00:00:06,000\n三"
         );
         assert_eq!(
-            d.select(&Span::time("00:00:03.500-00:00:05.100").unwrap())
+            d.select_span(&Span::time("00:00:03.500-00:00:05.100").unwrap())
                 .unwrap(),
             1..3
         );
         assert_eq!(
-            d.select(&Span::cues("4").unwrap()).unwrap_err().to_string(),
+            d.select_span(&Span::cues("4").unwrap())
+                .unwrap_err()
+                .to_string(),
             "没有这一段：第 4 条，一共 3 条。"
         );
         assert_eq!(
-            d.select(&Span::time("00:10:00-00:11:00").unwrap())
+            d.select_span(&Span::time("00:10:00-00:11:00").unwrap())
                 .unwrap_err()
                 .kind(),
             "bad_range"
         );
-        let e = d.read(None, 1).unwrap();
+        let e = d.read_span(None, 1).unwrap();
         assert_eq!(e.next, Some(Span::Cues { first: 2, last: 3 }));
         assert_eq!(
-            d.select(&Span::lines("1").unwrap())
+            d.select_span(&Span::lines("1").unwrap())
                 .unwrap_err()
                 .to_string(),
             "没有这一段：字幕没有行号，用 cues 或 time。"

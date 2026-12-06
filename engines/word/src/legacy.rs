@@ -189,11 +189,11 @@ mod imp {
 mod imp {
     use super::*;
 
-    use std::fs::File;
+    use engine_core::process::{self, Run, Stopped};
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     const TEXTUTIL: &str = "/usr/bin/textutil";
     const OSASCRIPT: &str = "/usr/bin/osascript";
@@ -259,53 +259,31 @@ end run"#;
         pub stderr: String,
     }
 
-    /// 跑一个系统程序：输出写进临时文件（不会因为管道满了卡住），超过时限就杀掉，报 `Timeout(what)`；
-    /// 取消了也杀掉，报 `Cancelled`
+    /// 跑一个系统程序（`engine_core::process`）：超过时限就结束它，报 `Timeout(what)`；取消了也结束，报 `Cancelled`
     pub(super) fn run(
         cmd: &mut Command,
-        scratch: &Scratch,
         limit: Duration,
         what: &'static str,
         cancel: &Cancel,
     ) -> Result<Ran> {
-        let (out, err) = (scratch.path("stdout"), scratch.path("stderr"));
-        let file =
-            |p: &PathBuf| File::create(p).map_err(|e| Error::Internal(format!("临时文件：{e}")));
-        let mut child = cmd
-            .stdin(Stdio::null())
-            .stdout(file(&out)?)
-            .stderr(file(&err)?)
-            .spawn()
-            .map_err(|e| Error::Internal(format!("启动 {what}：{e}")))?;
-        let start = Instant::now();
-        let status = loop {
-            if let Some(s) = child
-                .try_wait()
-                .map_err(|e| Error::Internal(e.to_string()))?
-            {
-                break s;
-            }
-            if cancel.is_cancelled() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Cancelled);
-            }
-            if start.elapsed() > limit {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Timeout(what));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let read = |p: &PathBuf| {
-            std::fs::read(p)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default()
-        };
+        let done = process::run(
+            cmd,
+            &Run {
+                cancel: Some(cancel),
+                limit: Some(limit),
+                ..Run::default()
+            },
+        )
+        .map_err(|stopped| match stopped {
+            Stopped::Cancelled { .. } => Error::Cancelled,
+            Stopped::TimedOut { .. } => Error::Timeout(what),
+            Stopped::Spawn(e) => Error::Internal(format!("启动 {what}：{e}")),
+            Stopped::Wait(e) => Error::Internal(e.to_string()),
+        })?;
         Ok(Ran {
-            ok: status.success(),
-            stdout: read(&out),
-            stderr: read(&err),
+            ok: done.status.success(),
+            stdout: String::from_utf8_lossy(&done.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&done.stderr).into_owned(),
         })
     }
 
@@ -349,7 +327,6 @@ end run"#;
                 .args(["-convert", "txt", "-encoding", "UTF-8", "-output"])
                 .arg(&out)
                 .arg(input),
-            s,
             TEXTUTIL_LIMIT,
             "系统的 textutil 读文字",
             cancel,
@@ -368,10 +345,9 @@ end run"#;
         }
     }
 
-    fn pages_installed(s: &Scratch, cancel: &Cancel) -> Result<bool> {
+    fn pages_installed(cancel: &Cancel) -> Result<bool> {
         let ran = run(
             Command::new(OSASCRIPT).args(["-l", "JavaScript", "-e", FIND_PAGES]),
-            s,
             Duration::from_secs(20),
             "找 Pages",
             cancel,
@@ -397,7 +373,7 @@ end run"#;
     }
 
     fn export(input: &Path, s: &Scratch, cancel: &Cancel) -> Result<Vec<u8>> {
-        if !pages_installed(s, cancel)? {
+        if !pages_installed(cancel)? {
             return Err(Error::AppMissing("Pages"));
         }
         let out = s.path("out.docx");
@@ -407,7 +383,6 @@ end run"#;
                 .arg(EXPORT)
                 .arg(input)
                 .arg(&out),
-            s,
             PAGES_LIMIT,
             "Pages 导出成 Word",
             cancel,
@@ -464,11 +439,9 @@ mod tests {
 
     #[test]
     fn slow_programs_time_out() {
-        let s = Scratch::new().unwrap();
         let t = std::time::Instant::now();
         let e = match run(
             std::process::Command::new("/bin/sleep").arg("5"),
-            &s,
             std::time::Duration::from_millis(200),
             "测试",
             &Cancel::new(),
@@ -483,7 +456,6 @@ mod tests {
 
     #[test]
     fn cancel_kills_the_program() {
-        let s = Scratch::new().unwrap();
         let cancel = Cancel::new();
         let c = cancel.clone();
         std::thread::spawn(move || {
@@ -493,7 +465,6 @@ mod tests {
         let t = std::time::Instant::now();
         let e = run(
             std::process::Command::new("/bin/sleep").arg("5"),
-            &s,
             std::time::Duration::from_secs(60),
             "测试",
             &cancel,

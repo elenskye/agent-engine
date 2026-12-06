@@ -1,7 +1,7 @@
 {
   "name": "txt_find",
   "title": "在文字文件里找字",
-  "description": "在一份文字文件（txt、Markdown、EPUB、字幕、RTF 等）里找一个词或一句话，交回每处的位置（纯文本是行号，认出章回的是章回名、第几段和行号；Markdown 是标题路径、第几段和行号；EPUB 是章、第几段和命中处的纸书页码；字幕是第几条和时间）和前后文。简繁、全角半角、大小写、弯直引号、破折号、行尾断词、被换行拆开的中文词都能找到；整句找不到时按词找（几个词在同一段），并标出来。Markdown 比的是去掉 **、`、链接写法后的文字，Pomelo 见字如面的记号（==高亮== 和色块、~下划线~、> [!NOTE] 提示框、:pm-图标:）也去掉，柚子链接 [[目标|字]] 按显示的字找，公式按原文找。可以用 lines、section、cues、time、pages 只在一部分里找。没找到就换个说法、少几个词，或去掉范围。",
+  "description": "在文字文件（txt、Markdown、EPUB、字幕、RTF）里找一个词、一句话或正则，交回每处的位置和前后文；简繁、全半角、断行都对得上。",
   "params": {
     "type": "object",
     "properties": {
@@ -11,7 +11,13 @@
       },
       "query": {
         "type": "string",
-        "description": "要找的词或句子"
+        "description": "要找的词或句子；regex 为真时是一条正则"
+      },
+      "regex": {
+        "type": "boolean",
+        "default": false,
+        "description": "query 是不是正则（Rust regex 的写法）",
+        "details": "正则直接在原文上找（txt_read 读出的那份：Markdown 带记号，EPUB 是每段的字，字幕去掉了 <i> 这类标记），不做简繁、全半角这些归一化，也不按词退。大小写照写的算，不分大小写写 (?i)；^ $ 按行算，. 不跨行，匹配到空字的不算。一处命中不跨段（空行分开的段、一条字幕、EPUB 的一块）；太长被切开的一行照整行找。范围从一行中间起（接着读的 column、from）时，那里不算行首，^ 不在那里命中，命中要整个落在范围里。正则写错报 bad_args，说明里写着哪里不对。"
       },
       "max_hits": {
         "type": "integer",
@@ -29,11 +35,13 @@
       },
       "lines": {
         "type": "string",
-        "description": "行号范围，如 \"10-200\"、\"35\"、\"100-\"（读到最后）。纯文本、Markdown、RTF"
+        "description": "行号范围，如 \"10-200\"、\"35\"、\"100-\"",
+        "details": "\"100-\" 是到最后一行。纯文本、Markdown、RTF 用。"
       },
       "section": {
         "type": "string",
-        "description": "Markdown 的一节、EPUB 目录里的一项，或纯文本认出来的一回、一章（含下面的小节）：标题路径，如 \"第一章 › 一、背景\"（可以只写最后几级）；目录序号，如 \"2.1\"（见 txt_outline）；纯文本也可以写章回号，如 \"第3回\"、\"chapter 3\""
+        "description": "一节或一回：标题路径、目录序号或章回号",
+        "details": "Markdown 的一节、EPUB 目录里的一项，或纯文本认出来的一回、一章（含下面的小节）。标题路径如 \"第一章 › 一、背景\"（可以只写最后几级）；目录序号如 \"2.1\"（见 txt_outline）；纯文本也可以写章回号，如 \"第3回\"、\"chapter 3\"。"
       },
       "cues": {
         "type": "string",
@@ -41,15 +49,18 @@
       },
       "time": {
         "type": "string",
-        "description": "字幕时间段，如 \"00:10:00-00:20:00\"；和它有重叠的字幕都算"
+        "description": "字幕时间段，如 \"00:10:00-00:20:00\"",
+        "details": "和这段时间有重叠的字幕都算。"
       },
       "pages": {
         "type": "string",
-        "description": "EPUB 的纸书页码范围，如 \"110-115\"、\"110\"；只在这几页里找"
+        "description": "EPUB 纸书页码范围，如 \"110-115\"、\"110\"",
+        "details": "只在这几页里找。"
       },
       "encoding": {
         "type": "string",
-        "description": "强制按这个编码读，如 gbk、big5、shift_jis、utf-16le；不填就自己认。乱码时再用"
+        "description": "强制按这个编码读，如 gbk、big5；不填就自己认",
+        "details": "也认 shift_jis、utf-16le 等。读出来是乱码时再用。"
       }
     },
     "required": [
@@ -57,7 +68,7 @@
       "query"
     ]
   },
-  "result": "每处命中：位置（行号、标题路径和段、EPUB 的章段页、字幕条和时间）、命中处的文字、前后各若干字、整句还是按词（按词时每个词各算一处）；另给一共几处、是不是只列了前几处。",
+  "result": "每处命中：位置（行号、标题路径和段、EPUB 的章段页、字幕条和时间）、命中处的文字、前后各若干字、怎么找到的（整句、按词、按正则；按词时每个词各算一处）；另给一共几处、是不是只列了前几处。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -257,6 +268,56 @@
           "total": 1
         }
       }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "query": "第.章",
+        "regex": true
+      },
+      "expect": {
+        "contains": "找到 1 处（按正则）",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/novel.txt",
+        "query": "第\\d+段：",
+        "regex": true,
+        "lines": "1-3"
+      },
+      "expect": {
+        "data": {
+          "total": 3
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/notes.md",
+        "query": "\\*\\*.+?\\*\\*",
+        "regex": true
+      },
+      "expect": {
+        "contains": "**粗体**",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "query": "桥(",
+        "regex": true
+      },
+      "expect": {
+        "error": "bad_args"
+      }
     }
-  ]
+  ],
+  "details": "位置：纯文本是行号，认出章回的是章回名、第几段和行号；Markdown 是标题路径、第几段和行号；EPUB 是章、第几段和命中处的纸书页码；字幕是第几条和时间。简繁、全角半角、大小写、弯直引号、破折号、行尾断词、被换行拆开的中文词都能找到；整句找不到时按词找（几个词在同一段），并标出来。Markdown 比的是去掉 **、`、链接写法后的文字，Pomelo 见字如面的记号（==高亮== 和色块、~下划线~、> [!NOTE] 提示框、:pm-图标:）也去掉，柚子链接 [[目标|字]] 按显示的字找，公式按原文找；所以这里交回的前后文不能直接当 txt_edit 的 old，要照 txt_read 读出的原文抄。regex 为真时 query 是一条正则，规矩见 regex 参数。可以用 lines、section、cues、time、pages 只在一部分里找。没找到就换个说法、少几个词，或去掉范围。"
 }

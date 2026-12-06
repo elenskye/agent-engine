@@ -1,13 +1,16 @@
 # engine-core 设计稿
 
-依据引擎开发准则（`CLAUDE.md`「一」）。本库只给格式和骨架，具体工具在各引擎里。v0.2.0 的接口就是本文；各引擎升级要改什么见 `CHANGELOG.md`。
+依据引擎开发准则（`CLAUDE.md`「一」）。本库只给格式和骨架，具体工具在各引擎里。1.2.0 第 1 期改的：§1.1、§1.2、§4.3、§4.4、§5.1 的正则、§12、§13。v0.2.0 的接口就是本文；各引擎升级要改什么见 `CHANGELOG.md`。
 
 ```text
 engine_core
 ├── tool       工具清单 ToolSpec（读 tools/*.json）、自检 check_all、参数校验和默认值
 ├── call       Toolkit（prepare / run / call / check_examples）、Ctx、Output、ToolError、Quote、Usage
 ├── overrides  App 按工具名覆盖；导出成 Anthropic、OpenAI 的工具格式
-├── cli        命令行骨架 run / run_with；LocalHost（本机文件、环境变量密钥）
+├── command    `engine` 命令的骨架、调用方交的 Context（1.2.0 起旧的单引擎骨架 `cli` 去掉）
+├── runtime    App 这一头：找到 `engine`、读清单、调用
+├── process    起帮手进程、喂输入、收输出、轮询取消和时限（1.2.0，§12）
+├── office     借本机 Excel、Word 的槽位（1.2.0，只在 Mac，§13）
 ├── find       normalize、Query、Finder、Hit<L>、Found<L>
 ├── cancel     Cancel、Cancelled（根上也导出）
 ├── encoding   feature `encoding`：decode、Decoded、Encoding、DetectedBy、Newline、DecodeError、declared（v0.3.0）
@@ -25,18 +28,38 @@ engine_core
 | --- | --- |
 | `name` | `<引擎短名>_<动作>`：小写字母开头，小写字母、数字，下划线分隔，最多 64 字符，全家不重名 |
 | `title` | 给人看的中文短名 |
-| `description` | 给模型看：什么时候用、能做什么、做不到什么、找不到时怎么办。默认中文，App 可覆盖 |
-| `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`description` |
+| `description` | 给模型看的**短说明**（1.2.0）：一两句，能做什么、什么时候用、去哪个别的工具。不超过 150 字。默认中文，App 可覆盖 |
+| `details` | 可选，**长说明的其余部分**：做不到什么、找不到时怎么办、容易用错的地方（§1.1） |
+| `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`description`（一句，不超过 60 字）、`details`（可选，这个参数的细节，§1.1） |
 | `result` | 交回什么，一两句 |
 | `result_schema` | 必填，同一个子集，描述 `Output.data` |
 | `errors` | 本工具特有的错误种类：`kind`、`message`（一句中文）、`hint`（给模型的下一步）、`retry`。通用种类（§2）不用列，也不能重名 |
 | `cost` | `free`；`local`（可写 `typical_ms`）；`metered`（`service`、`unit`、`usd_per_unit`） |
 | `confirm` | `never`；`always`；`above_usd`（超过多少美元才问） |
-| `effects` | `network`；`writes`：`none` 或 `new_bytes`（交回新文件的字节，从不改原文件） |
+| `effects` | `network`；`writes`：`none`（只看）或 `new_bytes`（改：交回用户某份文件的新版本、或新建一份文件，从不改原文件）。只是顺带交回的附件（页图、太长的全文、下载到的原件）不算改（§1.2） |
 | `note` | 可选。`cost`、`effects` 按最坏情况写，随参数变的在这里说清 |
 | `examples` | 参数 + 期望：`contains`（`text` 里有）、`data`（顶层字段的值）、`error`（种类）。`check_examples` 逐个跑 |
 
 **自检** `check_all(清单, 实现名)`（`Toolkit::new` 会调）：名字合法、不重名；每个工具都有实现、每个实现都有清单；Schema 在子集内，默认值、枚举值符合自己的约束；错误种类不和通用种类冲突；每个例子有可核对的期望，非 `bad_args` 例子的参数能过校验。`<短名>_find` 另查问法和答法一致：必填 `query`（string）、`max_hits`（integer，默认 20）、`context`（integer，默认 40）；结果必填 `hits`（array）、`total`（integer）、`truncated`（boolean）。
+
+### 1.1 短说明和长说明（1.2.0）
+
+两家 App 每次请求都带上全部工具的说明，占大头的是参数里的说明。所以清单写两层：`description` 是短的，一定发；`details` 是其余的细节，只在要长版时拼上。
+
+- **长版**（`ToolSpec::full()`）：工具的 `description` 后空一行接 `details`；参数的 `description` 后接一个空格和 `details`。**短版**（`ToolSpec::brief()`）：去掉所有 `details`。两种交出去的都没有 `details` 这一项，和 1.1 的清单同一个格式（旧版 App 照样读得懂）。
+- **谁拿哪份**：`engine tools` 默认交短版（App 启动时读的就是它，站主 2026-12-06 定），`engine tools --full` 交长版；`engine describe <工具>` 交长版（给终端里的 Agent 看细节）。Rust 里 `Toolkit::manifest()` 是带 `details` 的原样，`manifest_for(Detail::Brief | Detail::Full)` 交拼好的；`to_anthropic`、`to_openai` 照交进来的导出。`runtime::Engine::manifest` 读短版，`manifest_full` 读长版。
+- **怎么写**：短说明只写「能做什么、什么时候用、和哪个工具分工」，不写例外和细节；出错时的 `hint` 要能把模型带回正路（短版里看不到的规矩，靠出错时说清）。参数的 `description` 一句话说清是什么、怎么写；枚举、默认值、上限由 Schema 本身表达，不在字里重复。
+- **覆盖**：App 覆盖了 `description` 就用它那句、不再拼 `details`（App 写的就是全部）。
+- **自检**：工具的 `description` 不超过 150 字、参数的不超过 60 字（按字符数）；`details` 不能是空字符串。测试里另算一遍全家短版和长版的总字数，短版不超过长版的 45%。
+
+### 1.2 只看和改（1.2.0）
+
+`effects.writes` 按「这个工具会不会交回用户某份文件的新版本或新文件」标，App 按它决定给不给、调之前要不要拿项目的笔：
+
+- 一个工具要么只看，要么改；不在一个工具里按参数混着来。1.1 里混着的 `excel_chart`（只给 `file` 是列出）拆开：列出并进 `excel_outline`，`excel_chart` 只管建、改、删。
+- `check_only` 是改的工具的预览，工具仍标 `new_bytes`。
+- 只是顺带交回的附件不算改：`web_fetch` 带回下载到的原件、`pdf_render` 的页图、太长的全文都标 `none`。
+- `engine list` 每行注明「只看」或「改」，花钱的另注「要调用方给密钥」。
 
 **参数校验**按 `properties` 递归，只给缺的字段补默认值；清单外的字段原样保留；显式的 `null` 照字段类型校验；`2.0` 这样的整数值转成 `2`。
 
@@ -81,9 +104,9 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 | 命令 | 做什么 |
 | --- | --- |
 | `engine version` | `engine 1.0.0`；加 `--json` 带编进去的能力（`pdf`、`pdfium`、`render`） |
-| `engine list` | 一行一个工具：名字、短名，花钱的注明「要调用方给密钥」（给 Agent 看） |
-| `engine tools` | 全部清单（JSON）：`{name, version, features, tools}`，每个工具是整份清单另加 `engine`（短名）；覆盖过的照覆盖后的（App 启动时读一次） |
-| `engine describe <工具>` | 一个工具的整份清单 |
+| `engine list` | 一行一个工具：名字、短名、「只看」或「改」，花钱的注明「要调用方给密钥」（给 Agent 看） |
+| `engine tools` | 全部清单（JSON）：`{name, version, features, tools}`，每个工具是整份清单另加 `engine`（短名）；覆盖过的照覆盖后的（App 启动时读一次）。默认短版，`--full` 长版（§1.1） |
+| `engine describe <工具>` | 一个工具的整份清单（长版） |
 | `engine call <工具> '<JSON>'` | 调用；参数也可以写 `@文件`。默认打印给人和 Agent 看的文字（见下），`--json` 打印 `{text, data, usage, next}`，有附件加 `attachments`（路径、类型），全文落了文件加 `text_file` |
 | `engine skills <文件夹>` | 把给 Agent 的说明写进 `<文件夹>/.claude/skills/engine-<引擎>/SKILL.md`（`.claude/skills` 是链接就写进链到的地方），只动这几个文件夹 |
 
@@ -104,7 +127,7 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 | `ledger` | 花钱的账本：`"off"`，或账本的底（文件夹） | 所有 App 共用的那份（`ENGINE_LEDGER_DIR` 照旧能换） |
 | `prices` | App 改过的单价：`{"Mathpix":{"page":0.005}}` | 清单里的 |
 | `overrides` | 清单的覆盖（§3），按工具名；名字不认得报错 | 不覆盖 |
-| `web` | 网页引擎的设置：`seen_urls`（对话里出现过的网址，只取这些）、`article`（`web_fetch` 另带整篇正文和原件） | 不查网址、不带 |
+| `web` | 网页引擎的设置：`seen_urls`（对话里出现过的网址，只取这些）、`article`（`web_fetch` 另带整篇正文和原件）、`cache`（`false` 关掉跨调用的磁盘缓存，1.2.0，engine-web `docs/design.md` §11） | 不查网址、不带、缓存开着 |
 
 **密钥只从 context 来，不读环境变量**：外面的 Agent（Claude Code 这类）不交 context，就只能用不花钱的工具；App 从标准输入交，密钥不进命令行参数、不落文件，读完清零。
 
@@ -117,15 +140,24 @@ App 不把引擎编进去给模型用，而是起装好的 `engine`（`engine_co
 - `manifest(&Context)`：`engine tools --context -`，清单里每个工具带它属于哪个引擎（`RemoteSpec.engine`）。装着的 `engine` 比 App 编进来的 `core` 新、某个工具多了这边不认识的项：只跳过那个工具，名字记在 `Manifest.skipped`。问版本、读清单 15 秒没回应就结束它、交回 `Err`。App 用 `overrides::apply` 在自己这边套上覆盖，调用时把同一份覆盖放进 context。
 - `call(工具, 参数, &Context, &Options)`：参数写进临时文件交 `@文件`，context 从标准输入交（密钥不进命令行）；每次调用一个自己的附件文件夹，结果 `Done` 丢掉时一起删。退出码 3 → `Called::Quote`（问过用户再 `Options.yes`），工具报错 → `Called::Failed`，起不来、输出读不懂 → `Err`。`Options.cancelled` 返回 true（或过了 `Options.timeout`）时先 SIGTERM，5 秒还没退就杀掉；叫停以后没交回结果的算 `Called::Failed`（`cancelled`）。
 
-### 4.3 单个工具包的骨架（`cli`）
+### 4.3 context 只有一份格式（1.2.0）
 
-`cli::run(&toolkit)`、`run_with(toolkit, 参数, 标准输出, 标准错误)`：示范引擎和各引擎的测试用，输出是 JSON（`tools` 只列名字、短名、费用、确认方式；`--json-only` 只打 `data`）。文件按本机路径只读，密钥从环境变量 `ENGINE_KEY_<名字大写>` 取（`LocalHost`；测试里 `LocalHost { yes: true }.ctx(&cancel)`）。`cli::write_attachments` 两边共用。
+1.1 里有两份 `Context`：命令那一头的（`command::Context`，读）和 App 这一头的（`runtime::Context`，写），字段靠测试对齐。1.2.0 起格式只写一份：
+
+- `command::Context` 是唯一的格式（`Serialize` + `Deserialize`，多出的字段报错），`read` 是 `Option`：不写是不限（终端里的 Agent）。
+- `runtime::Context` 留着给 App 用（名字、字段不变，Pith、Pomelo 不用改），`read` 照旧是 `Vec`、总是交过去；交给 `engine` 前换成 `command::Context`（`From`），不再自己写一份序列化。
+
+### 4.4 单个工具包的旧骨架去掉（1.2.0）
+
+1.0 以前每个引擎有自己的命令行，骨架是 `cli::run` / `run_with`（输出 JSON）。`engine` 命令早就换成了 `command`，1.2.0 起 `cli` 去掉：示范引擎和各引擎的命令行测试改走 `command::run`（造一个只装这一个工具包的 `Program`）；测试用的本机宿主 `LocalHost`（本机文件、环境变量里的密钥、`yes`）挪到 `call::LocalHost`，注明只给测试和示范用；`write_attachments` 并进 `command`。
 
 ## 5. find
 
 ### 5.1 问
 
 `Query { text, max_hits, context }`，默认 20 处、前后各 40 字（`DEFAULT_MAX_HITS`、`DEFAULT_CONTEXT`）。JSON 里 `text` 叫 `query`，和 `<短名>_find` 的参数同名，引擎可以把参数直接反序列化成 `Query`（其他参数忽略）。范围（哪几页、哪张表）由各引擎在自己的参数里加。
+
+**按正则找**（1.2.0，feature `regex`）：`Query.regex = true` 时 `text` 是一条正则（Rust `regex` 的写法），直接在**原文**上找，不归一化、不按词退；大小写照写的算（要不分就写 `(?i)`），`.` 不跨行，空的匹配跳过。命中的 `how` 是 `regex`。正则编译后超过 1 MB、写错了都报 `bad_args`，建议里说哪里不对。先给 txt 用（`txt_find` 的 `regex` 参数），别的引擎要用时开这个 feature。
 
 ### 5.2 归一化
 
@@ -160,7 +192,7 @@ let found: Found<Loc> = finder.finish();   // serde_json::to_value(&found) 就�
 - **先整句**：归一化文字里的子串（不要求词边界，和阅读器的查找一样），不重叠，按单元和原文顺序计数；连字展开后指向同一原文的只算一处。
 - **整句两头的横线**（v0.5.1）：查询开头或结尾是横线、紧挨着拉丁字母时（`-MM`、`self-`），原文里夹在两个字母中间的横线已被去掉，所以整句不带这头的横线去比，比上了再看原文那一侧（隔着空白、软连字符也算）是不是横线：是就连横线一起交回，不是就不算（`-mm` 不中 `comma`）。
 - **所有单元都没有整句命中时按词找**：查询按空白和标点切词（`self-attention` 归一化后是一个词）。英文和数字按整词，汉字可以是子串；重复的词要有对应次数的不重叠出现。一个单元里所有词都在，才算找到：取覆盖它们的最短原文范围（按原文字数，一样长取靠前的），其中每个词各算一处，按原文顺序交回。
-- `Hit<L> { location, before, matched, after, how, source }`：`matched` 是原文原样（`text[range]`），前后文按原文的字截取，不切断字；`how` 是 `phrase` / `words`；`source` 是 `text` / `ocr`。
+- `Hit<L> { location, before, matched, after, how, source }`：`matched` 是原文原样（`text[range]`），前后文按原文的字截取，不切断字；`how` 是 `phrase` / `words` / `regex`；`source` 是 `text` / `ocr`。
 - `Found<L> { hits, total, truncated }`：`total` 是所选方式的全部命中数，`hits` 最多 `max_hits` 处，超过时 `truncated` 为真；`max_hits = 0` 只计数；空查询没有命中。
 - 位置类型 `L` 由引擎定，要能序列化；`text` 里给模型的写法也由引擎定（如「第 4 页（印 iv）」）。按词的命中，同一单元的几处是挨着的，引擎可以按单元合并着写。
 
@@ -222,3 +254,49 @@ engine-txt v0.3.3 提（站主 2026-11-29 定，计划在 engine-txt 的 `ROADMA
 - **`assign(一串字)`**：一份文件依次每段的编号；同一个编号（同样的字，或撞了号）第二次出现起加 `-2`、`-3`，一份文件之内不重。重复的那几段在前面插进一样的字时后缀会挪，别的段不受影响。
 - **测试**：写死了几组字和编号（另用 Python 照同一算法算过）；改了规矩或算法测试就过不了。二十万段不同的字，撞号的不超过 2 对（期望约 0.02 对）。
 
+
+## 12. 起帮手进程（`process`，1.2.0）
+
+引擎借系统的程序做事（`textutil`、`osascript`、`sandbox-exec` 起的渲染器、App 起的 `engine`），1.1 里五处各写了一份「起进程、喂输入、收输出、轮询取消」。1.2.0 起都用这一份：
+
+```rust
+let done = process::run(Command::new("/usr/bin/textutil").args([...]), &Run {
+    input: Some(&bytes),              // 写进标准输入后关上；None 是不给
+    cancel: Some(&cancel),            // 每次轮询看一眼
+    limit: Some(Duration::from_secs(60)),
+    grace: None,                      // Some(5 秒)：先 SIGTERM，过了还没退再杀（App 起 engine 用）
+    ..Run::default()
+})?;
+done.status; done.stdout; done.stderr;  // Vec<u8>
+```
+
+- 标准输出、标准错误各一条线程读完，不会因为管道满了卡住；轮询间隔默认 20 毫秒。
+- 交回 `Err(Stopped)`：`Cancelled`、`TimedOut`、`Spawn(io::Error)`。停下时把进程结束掉、等它退出（不留僵尸），已读到的输出随 `Stopped` 交回（排错用）。
+- `run` 起的进程自成一个进程组：停下时信号发给整组；正常退出后组里还留着的（后台的孙进程）也结束掉，免得它们拿着管道让读输出一直等。`wait` 收的是调用方起好的进程，不动它的组。
+- 嵌套时管不全：App 起的 `engine` 里再经 `run` 起的帮手在另一个组，`engine` 被强行杀掉（宽限期过了）时它们收不到信号，跑到自己结束或自己的时限。现在的帮手（`textutil`、`osascript`、渲染器）都有时限、不留后台进程，所以不另处理。
+- 只用标准库；SIGTERM 借 `/bin/kill`（不引 libc）。非 Unix 上 `grace` 当没有，直接杀。
+- 各引擎把 `Stopped` 映射成自己的错误种类（`cancelled`、`timeout`）。
+
+## 13. 借本机 Office 的槽位（`office`，1.2.0，只在 Mac）
+
+算公式的值、出页图、更新目录页码这些引擎自己做不到的，借本机装着的 Excel、Word（1.2.0 第 2、13 期用）。范围见根上 `docs/decisions/0001`。Office 是沙盒程序：让它打开用户原路径上的文件会弹「授予访问权限」，还会改那份文件的最近打开记录。所以引擎只让它打开**自己固定目录里的副本**。
+
+```rust
+let mut slot = office::Slot::take(office::App::Excel, &cancel)?;   // 排队拿槽位
+let path = slot.put("xlsx", &bytes)?;                               // 放一份副本，名字是唯一的
+slot.open(&path)?;                                                  // 交给 Excel 打开（不抢前台）
+let out = slot.script(SCRIPT, &[slot.name(&path)], Duration::from_secs(60))?;  // 跑一段 AppleScript
+let bytes = slot.read(&path)?;                                      // 读回 Excel 存过的
+drop(slot);                                                         // 关掉打开过的、删副本、放开锁
+```
+
+- **目录**：`~/Library/Application Support/engine-office/<excel|word>/`（`ENGINE_OFFICE_DIR` 能换，测试用）。每次的副本名字是 `engine-<随机>.<扩展名>`，用完就删；`Slot::take` 时顺手删掉一小时前留下的。
+- **一次一个**：每个 App 一把锁（目录里的 `lock` 文件，`File::lock`，所有调用方、所有进程共用）。拿不到就等，边等边看取消；等过 `Slot::take_within` 给的时限（默认 2 分钟）报 `Busy`。
+- **打开**：`/usr/bin/open -g -b <bundle id> <副本>`：经系统的「打开文件」交给 Office，沙盒自然放行这一份，不弹授权；`-g` 不抢前台。之后的 AppleScript 按**唯一的文件名**找这份文档，从不碰用户自己开着的文档，从不退出、不杀 Office。
+- **宏和外部链接**：打开前把 Office 的 `automation security` 设成「强制禁用宏」，用完改回原值（读不出原值时改回 Office 的默认「按界面问」）；不更新外部链接。文件是数据（根 `CLAUDE.md`「五」）。
+- **时限和对话框**：每段脚本带时限（AppleScript 的 `with timeout` 加 `process::run` 的 `limit`）。Office 停在对话框上（修复、密码、只读提示）时脚本会超时：这时只试一次「不保存关掉这份」，再报 `Stuck`：「Excel 停在一个对话框上，请到 Excel 里关掉它再试」。不借辅助功能权限去点对话框。
+- **取消**：每段脚本之间、等锁时都看；脚本跑着时杀掉 `osascript`，再不保存关掉这份。
+- **出错**（`office::Error`，`Display` 是一句中文）：`Unsupported`（不在 Mac）、`NotInstalled`、`Busy`、`Stuck`、`Cancelled`、`Script(一句话)`、`Io`。引擎映射成 `unsupported`、`timeout`、`cancelled`、`service` 等。没装、不在 Mac 上时照实说「算不了」，别的工具照常。
+- **自动化权限**：第一次由某个程序（终端、Pith、Pomelo）去控制 Excel 时，系统会问一次「允许控制 Microsoft Excel」；拒绝过的报 `Script`，建议里写到「系统设置 → 隐私与安全性 → 自动化」打开。
+- **测试**：锁、时限、取消、清旧副本用假的「App」（一段 shell 脚本代替 `open`、`osascript`）自动测；真借 Excel 的打开 → 重算 → 存 → 读回在 engine-excel 的 `tests/office_slot.rs`，标 `#[ignore]`，串行跑（几个测试同时开 Excel 会互相卡住）。
+- **还没验的**（第 2 期验）：`open -g` 打开的文件受不受「强制禁用宏」管（它管的是自动化打开的），带宏的 `.xlsm` 会不会弹宏提示；导出 PDF 能写到哪。

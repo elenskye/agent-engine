@@ -5,12 +5,13 @@ pub mod call;
 pub mod cancel;
 #[cfg(feature = "clean")]
 pub mod clean;
-pub mod cli;
 pub mod command;
 #[cfg(feature = "encoding")]
 pub mod encoding;
 pub mod find;
+pub mod office;
 pub mod overrides;
+pub mod process;
 pub mod runtime;
 mod schema;
 pub mod spend;

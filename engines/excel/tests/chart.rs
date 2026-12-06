@@ -1,7 +1,7 @@
-//! `excel_chart`：列出、新建、改、删图表，增删行列时图跟着移，和写出后的独立核对。
+//! `excel_chart`：新建、改、删图表，列出（`excel_outline` 里的图），增删行列时图跟着移，和写出后的独立核对。
 #![cfg(feature = "samples")]
 
-use engine_excel::chart::{ChartInfo, ChartRequest, chart, list, list_text};
+use engine_excel::chart::{ChartInfo, ChartRequest, chart, list};
 use engine_excel::edit::{AddCols, AddRows, DeleteCols, DeleteRows, Edit, EditResult, edit};
 use engine_excel::{Book, Error, Open, Value, samples, verify};
 use serde_json::json;
@@ -137,9 +137,16 @@ fn lists_every_chart_with_refs_as_stored() {
     );
     assert!(all.iter().all(|c| c.editable && !c.chartsheet));
     assert_eq!(charts(&source, "汇总").len(), 1);
-    let text = list_text(&all, "");
-    assert!(text.contains("表「销售」上有 2 张图"), "{text}");
-    assert!(text.contains("折线图（没有标题），在 E18:L32"), "{text}");
+    let text = Book::open(&source, &open())
+        .unwrap()
+        .outline()
+        .unwrap()
+        .text();
+    assert!(text.contains("；图 2 张\n  1. 柱形图"), "{text}");
+    assert!(
+        text.contains("2. 折线图（没有标题），在 E18:L32："),
+        "{text}"
+    );
 
     let sheet = samples::chartsheet_xlsx();
     let only = charts(&sheet, "");
@@ -556,7 +563,11 @@ fn charts_in_a_group_are_each_listed_edited_but_not_deleted() {
         (sales[0].kind.as_str(), sales[1].kind.as_str()),
         ("column", "line")
     );
-    assert!(list_text(&sales, "销售").contains("在组合里"));
+    assert!(
+        sales
+            .iter()
+            .all(|c| c.line(None).contains("（在组合里，不能删）"))
+    );
     // 改标题、数据只动 chart 部件。
     let r = req(json!({ "edit": [
         { "sheet": "销售", "chart": 2, "title": "支出" },
@@ -906,7 +917,7 @@ end run"#;
     let back = std::fs::read(&input).unwrap();
     assert_ne!(back, out, "Excel 没有另存");
     let all = charts(&back, "");
-    let text = list_text(&all, "");
+    let text = format!("{all:?}");
     let on = |s: &str| all.iter().filter(|c| c.sheet == s).count();
     assert_eq!((on("销售"), on("汇总")), (3, 0), "{text}");
     let titles: Vec<Option<&str>> = all.iter().map(|c| c.title.as_deref()).collect();
@@ -971,13 +982,13 @@ fn rows_after_the_last_month_name_the_charts_that_do_not_grow() {
 #[test]
 fn chart_refusals_say_what_to_write() {
     let source = samples::charts_xlsx();
-    // 顶层 sheet 只给列出用
+    // 顶层的 sheet 不起作用（清单里没有）
     let why = rejected(
         &source,
         &req(json!({ "sheet": "销售", "delete": [{ "chart": 1 }] })),
     );
     assert!(
-        why.starts_with("sheet 要写在每一项里（顶层的 sheet 只在列出时用）"),
+        why.starts_with("sheet 要写在每一项里（顶层的 sheet 不起作用）"),
         "{why}"
     );
     let why = rejected(
@@ -1007,4 +1018,77 @@ fn chart_refusals_say_what_to_write() {
         .filter(|w| w.contains("饼图只画第一个系列"))
         .collect();
     assert_eq!(pie.len(), 1, "{:?}", result.warnings);
+}
+
+#[test]
+fn outline_lists_charts_and_trims_them_when_there_are_many() {
+    let source = samples::charts_xlsx();
+    let book = Book::open(&source, &open()).unwrap();
+    let o = book.outline().unwrap();
+    assert_eq!(o.charts, charts(&source, ""));
+    let text = o.text();
+    assert!(
+        text.contains("1. 柱形图「月度收支」，在 E2:L16：分类 '销售'!$A$2:$A$13；系列「收入」'销售'!$B$2:$B$13、「支出」'销售'!$C$2:$C$13"),
+        "{text}"
+    );
+    assert!(text.contains("「汇总」"), "{text}");
+    // 只看一张表：概况和图都只有它的。
+    let one = book.outline_sheet("汇总").unwrap();
+    assert_eq!(one.sheets.len(), 1);
+    assert!(one.text().starts_with(".xlsx，2 张表。"), "{}", one.text());
+    assert!(one.charts.iter().all(|c| c.sheet == "汇总") && one.charts.len() == 1);
+    assert!(
+        one.text().contains("；图 1 张\n  1. 饼图"),
+        "{}",
+        one.text()
+    );
+    assert!(matches!(
+        book.outline_sheet("没有"),
+        Err(Error::NoSheet { .. })
+    ));
+
+    // 35 张图、每张 4 个系列：整份只写 30 张、3 个系列；只看一张表全写。
+    let many: Vec<_> = (0..35)
+        .map(|i| json!({ "sheet": "销售", "type": "line", "data": "A1:C5", "series_in": "rows", "title": format!("图{i}") }))
+        .collect();
+    let (out, _) = ok(&source, &req(json!({ "add": many })));
+    let book = Book::open(&out, &open()).unwrap();
+    let o = book.outline().unwrap();
+    assert_eq!(o.charts.len(), 38);
+    let text = o.text();
+    let lines = text
+        .lines()
+        .filter(|l| l.starts_with("  ") && l.contains(". "))
+        .count();
+    assert_eq!(lines, 30, "{text}");
+    assert!(text.contains("等 4 个系列"), "{text}");
+    assert!(text.contains("；图 37 张"), "{text}");
+    assert!(text.contains("  还有 7 张没列出"), "{text}");
+    assert!(
+        text.contains("「汇总」") && text.contains("；图 1 张"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("图多，只列了前 30 张：写 sheet 看某张表上的全部图。"),
+        "{text}"
+    );
+    let full = book.outline_sheet("销售").unwrap().text();
+    let lines = full
+        .lines()
+        .filter(|l| l.starts_with("  ") && l.contains(". "))
+        .count();
+    assert_eq!(lines, 37, "{full}");
+    assert!(
+        !full.contains("等 4 个系列") && !full.contains("图多"),
+        "{full}"
+    );
+}
+
+#[test]
+fn outline_still_works_when_a_chart_part_is_broken() {
+    let source = samples::charts_xlsx();
+    let broken = with_part(&source, "xl/charts/chart1.xml", "<c:chartSpace");
+    let o = Book::open(&broken, &open()).unwrap().outline().unwrap();
+    assert!(o.charts.is_empty());
+    assert!(o.text().contains("图表读不出（部件坏了）"), "{}", o.text());
 }

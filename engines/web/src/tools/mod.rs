@@ -12,12 +12,15 @@ mod fetch;
 mod search;
 
 use crate::transport::{Transport, Ureq};
-use crate::{Binary, Error, Fallback, FetchOptions, Origin, PageCache, RenderMode, SeenUrls};
+use crate::{
+    Binary, Error, Fallback, FetchOptions, HostPacer, Origin, PageCache, RenderMode, SeenUrls,
+};
 use engine_core::call::{Ctx, Handler, Output, Quote, ToolError, Toolkit, Usage, Zeroizing};
 use engine_core::spend::{Book, Ledger};
 use engine_core::tool::ToolSpec;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 const MANIFEST: &[&str] = &[
     include_str!("../../tools/web_extract.json"),
@@ -78,11 +81,57 @@ impl Web {
         }
     }
 
+    /// `engine` 命令的设置（1.2.0）：`app`、`ledger` 记账用；`web` 是调用方 context 里的 `web` 一段：
+    ///
+    /// - `seen_urls`（网址的数组）：只取对话里出现过的网址；
+    /// - `article`（布尔）：`web_fetch` 另带整篇正文和原件（[`Web::app_article`]）；
+    /// - `cache`（布尔，默认 `true`）：用磁盘上的页面缓存（[`PageCache::shared`]，几次调用、几个进程共用）。
+    ///
+    /// 站点间隔总是记在磁盘上（[`HostPacer::shared`]，[`COMMAND_HOST_GAP`]）。不认得的字段、值不对交回一句中文。
+    pub fn from_context(
+        app: &str,
+        ledger: Ledger,
+        web: &Map<String, Value>,
+    ) -> Result<Self, String> {
+        let mut out = Self {
+            app: app.into(),
+            ledger,
+            ..Self::default()
+        };
+        let mut cache = true;
+        for (key, value) in web {
+            match (key.as_str(), value) {
+                ("seen_urls", Value::Array(urls)) => {
+                    let seen = SeenUrls::new();
+                    for url in urls.iter().filter_map(Value::as_str) {
+                        seen.add(url);
+                    }
+                    out.seen = Some(Arc::new(seen));
+                }
+                ("article", Value::Bool(on)) => out.app_article = *on,
+                ("cache", Value::Bool(on)) => cache = *on,
+                _ => {
+                    return Err(format!(
+                        "context 的 web 里有不认得的「{key}」，或者它的值不对。"
+                    ));
+                }
+            }
+        }
+        if cache {
+            out.fetch.cache = PageCache::shared().map(Arc::new);
+        }
+        out.fetch.pacer = HostPacer::shared(COMMAND_HOST_GAP).map(Arc::new);
+        Ok(out)
+    }
+
     /// Tavily 这一份账：问不问、记一笔、App 报告花了多少（`entries`）都用它。
     pub fn book(&self) -> Book {
         self.ledger.book("web", "tavily")
     }
 }
+
+/// `engine` 命令里同一网站两次请求至少隔多久（跨调用、跨进程，1.2.0）。
+pub const COMMAND_HOST_GAP: Duration = Duration::from_secs(1);
 
 /// 默认设置的工具包。
 pub fn toolkit() -> Toolkit<Web> {

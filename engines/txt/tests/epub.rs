@@ -558,7 +558,7 @@ fn decompression_is_limited() {
     );
     let d = engine_txt::from_bytes(&bytes, Some("bomb.epub"), &Options::default()).unwrap();
     assert!(d.units[0].text.len() > 3_000_000);
-    assert_eq!(engine_txt::ENTRY_MAX, 64 * 1024 * 1024);
+    assert_eq!(engine_txt::testing::ENTRY_MAX, 64 * 1024 * 1024);
 }
 
 #[test]
@@ -597,25 +597,26 @@ fn apple_books_folder_reads_like_the_zip() {
 #[test]
 fn find_narrows_to_the_page_inside_a_paragraph() {
     let d = read("ncx-pagelist.epub");
-    let f = engine_txt::find(&d, &Query::new("老李在桥头卖茶"), None, &Cancel::new()).unwrap();
+    let f =
+        engine_txt::testing::find(&d, &Query::new("老李在桥头卖茶"), None, &Cancel::new()).unwrap();
     assert_eq!(f.hits.len(), 1);
     assert_eq!(
         f.hits[0].location.label(),
         "第二章 石桥 › 一、桥上，第 1 段，第 4 页"
     );
-    let f = engine_txt::find(&d, &Query::new("桥下有人"), None, &Cancel::new()).unwrap();
+    let f = engine_txt::testing::find(&d, &Query::new("桥下有人"), None, &Cancel::new()).unwrap();
     assert_eq!(
         f.hits[0].location.label(),
         "第二章 石桥 › 一、桥上，第 1 段，第 3 页"
     );
     // 简体找繁体之类的归一化照旧
-    let f = engine_txt::find(&d, &Query::new("鎮上的人"), None, &Cancel::new()).unwrap();
+    let f = engine_txt::testing::find(&d, &Query::new("鎮上的人"), None, &Cancel::new()).unwrap();
     assert_eq!(f.hits[0].location.label(), "第一章 河水，第 2 段，第 3 页");
 }
 
 #[test]
 fn pages_span_needs_an_epub_with_a_page_list() {
-    let span = engine_txt::Span::pages("1-2").unwrap();
+    let span = engine_txt::testing::Span::pages("1-2").unwrap();
     let zh = read("wealth-zh-epub2.epub");
     assert_eq!(
         zh.select(&span).unwrap_err(),
@@ -629,7 +630,7 @@ fn pages_span_needs_an_epub_with_a_page_list() {
 
 mod common;
 use common::{marks, page_text, plain, read_all};
-use engine_txt::Span;
+use engine_txt::testing::{DocumentExt, Span};
 
 #[test]
 fn sections_by_number_and_path() {
@@ -791,7 +792,7 @@ fn resume_points_round_trip() {
         serde_json::json!({ "pages": "102", "from": "4:5" })
     );
     assert_eq!(
-        serde_json::to_value(r.clone().from_column(814)).unwrap(),
+        serde_json::to_value(r.clone().at_column(814)).unwrap(),
         serde_json::json!({ "pages": "102", "from": "4:5", "column": 814 })
     );
     assert_eq!(
@@ -849,7 +850,7 @@ fn find_within_pages_and_sections() {
         .unwrap()
         .2;
     let hit_page = |q: &str, span: Option<&Span>| -> Vec<String> {
-        engine_txt::find(&d, &Query::new(q), span, &Cancel::new())
+        engine_txt::testing::find(&d, &Query::new(q), span, &Cancel::new())
             .unwrap()
             .hits
             .iter()
@@ -870,7 +871,7 @@ fn find_within_pages_and_sections() {
         vec![prev]
     );
     // 按章找
-    let f = engine_txt::find(
+    let f = engine_txt::testing::find(
         &d,
         &Query::new("pin"),
         Some(&Span::section("3.2")),
@@ -884,7 +885,7 @@ fn find_within_pages_and_sections() {
             h.location.label()
         );
     }
-    let all = engine_txt::find(&d, &Query::new("pin"), None, &Cancel::new()).unwrap();
+    let all = engine_txt::testing::find(&d, &Query::new("pin"), None, &Cancel::new()).unwrap();
     assert!(all.total > f.total);
 }
 
@@ -989,21 +990,12 @@ fn pictured() -> Vec<u8> {
 }
 
 #[test]
-fn pictures_identifiers_page_spans_and_note_targets() {
+fn pictures_and_identifiers() {
     let bytes = pictured();
     let d = engine_txt::from_bytes(&bytes, Some("图.epub"), &Options::default()).unwrap();
     // 全部标识：unique-identifier 指的那个，和别的（ISBN）
     assert_eq!(d.meta.identifier.as_deref(), Some("urn:uuid:1234"));
     assert_eq!(d.meta.identifiers, ["urn:uuid:1234", "9787224094282"]);
-    // 段落跨页
-    let first = &d.units[0];
-    assert_eq!(
-        first.page_span().as_deref(),
-        Some("12"),
-        "{:?} {:?}",
-        first.loc,
-        first.breaks
-    );
     // 只有图的块：图记在下一块（图注）的开头；行内的图记在那个位置，很短的 alt 照旧当字
     let caption = d.units.iter().find(|u| u.text.starts_with("图 1")).unwrap();
     assert_eq!(caption.images.len(), 1);
@@ -1035,30 +1027,4 @@ fn pictures_identifiers_page_spans_and_note_targets() {
         b"\x89PNG fake bytes"
     );
     assert!(engine_txt::epub_entry(&bytes, "OEBPS/img/none.png").is_err());
-    // 注释配对：引用指的是注释那一段（id 记在 aside 上、落在空块时往后取有字的）
-    let r = &first.noterefs[0];
-    let to = d.note_target(r).expect("找得到注释");
-    assert_eq!(d.units[to].text, "1. 见第一章。");
-    assert_eq!(
-        d.note_target(&engine_txt::NoteRef {
-            at: 0,
-            marker: "9".into(),
-            target: "OEBPS/text/notes.xhtml#none".into()
-        }),
-        None
-    );
-}
-
-#[test]
-fn page_spans_cover_breaks_inside_a_paragraph() {
-    let s = get("ncx-pagelist.epub");
-    let d = engine_txt::from_bytes(&s.bytes, Some(s.name), &Options::default()).unwrap();
-    let spanning = d
-        .units
-        .iter()
-        .find(|u| u.breaks.iter().any(|b| b.at > 0))
-        .expect("样本里有段中间的分页");
-    let span = spanning.page_span().unwrap();
-    assert!(span.contains('–'), "{span}");
-    assert!(span.ends_with(&spanning.breaks.last().unwrap().page));
 }

@@ -4,8 +4,8 @@
 use std::sync::Once;
 
 use engine_core::Cancel;
+use engine_core::call::LocalHost;
 use engine_core::call::{Output, ToolError};
-use engine_core::cli::LocalHost;
 use serde_json::{Value, json};
 
 fn samples() {
@@ -209,15 +209,11 @@ fn file_text_cannot_close_the_fence() {
     assert!(out.text.contains("前<\\/file-text>后"));
 }
 
-/// engine-core 的命令行骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
-fn cli<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> (Option<i32>, Vec<u8>) {
+/// 只装本引擎跑一次 `engine` 命令的骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
+fn cli(args: &[&str]) -> (Option<i32>, Vec<u8>) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = engine_core::cli::run_with(
-        &engine_word::tools::toolkit(),
-        args.iter().map(|a| a.as_ref().to_os_string()),
-        &mut out,
-        &mut err,
-    );
+    let code =
+        engine_core::command::run_kit(&engine_word::tools::toolkit(), args, &mut out, &mut err);
     (Some(i32::from(code)), out)
 }
 
@@ -230,8 +226,8 @@ fn command_line_lists_describes_and_calls() {
     };
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
-    let list: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 9);
+    let all: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(all["tools"].as_array().unwrap().len(), 9);
     let (code, out) = run(&["describe", "word_find"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));
@@ -239,11 +235,12 @@ fn command_line_lists_describes_and_calls() {
         "call",
         "word_find",
         r#"{"file":"samples/out/sample.docx","query":"政治效能感"}"#,
+        "--json",
     ]);
     assert_eq!(code, Some(0), "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["data"]["total"], 3);
-    let (code, out) = run(&["call", "word_read", r#"{"file":"Cargo.toml"}"#]);
+    let (code, out) = run(&["call", "word_read", r#"{"file":"Cargo.toml"}"#, "--json"]);
     assert_eq!(code, Some(1));
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["error"]["kind"], "not_docx");
@@ -291,11 +288,12 @@ fn command_line_writes_the_new_file_with_out() {
     let dir = std::env::temp_dir().join(format!("engine-word-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (code, stdout) = cli(&[
-        std::ffi::OsStr::new("call"),
-        "word_create".as_ref(),
-        r##"{"markdown":"# 你好\n\n正文","name":"问候"}"##.as_ref(),
-        "--out".as_ref(),
-        dir.as_os_str(),
+        "call",
+        "word_create",
+        r##"{"markdown":"# 你好\n\n正文","name":"问候"}"##,
+        "--out",
+        dir.to_str().unwrap(),
+        "--json",
     ]);
     assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&stdout));
     let v: Value = serde_json::from_slice(&stdout).unwrap();

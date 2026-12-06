@@ -193,7 +193,13 @@ fn excel_outline(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let book = load(limits, args, ctx)?;
-    let outline = book.outline().map_err(tool_error)?;
+    let sheet = args["sheet"].as_str().map(str::trim).unwrap_or_default();
+    let outline = if sheet.is_empty() {
+        book.outline()
+    } else {
+        book.outline_sheet(sheet)
+    }
+    .map_err(tool_error)?;
     let text = wrapped(&outline.text());
     let data = serde_json::to_value(&outline).map_err(|_| ToolError::of("internal"))?;
     Ok(Output {
@@ -397,16 +403,15 @@ fn excel_chart(
 ) -> Result<Output, ToolError> {
     let request: crate::chart::ChartRequest =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
-    let (bytes, open) = source(limits, args, ctx)?;
     if request.is_listing() {
-        let charts = crate::chart::list(&bytes, &open, &request.sheet).map_err(tool_error)?;
-        let text = wrapped(&crate::chart::list_text(&charts, &request.sheet));
-        return Ok(Output {
-            text,
-            data: json!({ "charts": charts }),
-            ..Output::default()
-        });
+        return Err(ToolError::new(
+            "bad_args",
+            "只给了 file：excel_chart 只管新建、改、删图。",
+            "要看有哪些图、图的编号用 excel_outline（写 sheet 只看一张表）；要改就在 add、edit、delete 里至少给一项。",
+            true,
+        ));
     }
+    let (bytes, open) = source(limits, args, ctx)?;
     let result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
     finish(result, open.name, request.check_only)
 }

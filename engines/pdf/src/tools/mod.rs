@@ -148,8 +148,21 @@ fn bad_args(hint: &str) -> ToolError {
     ToolError::new("bad_args", "PDF 工具参数不合规。", hint, false)
 }
 
+/// 按类型读参数；读不进来时说明里带上出错原文（哪个字段、缺了什么），建议照旧。
 fn decode<T: DeserializeOwned>(value: &Value, hint: &str) -> Result<T, ToolError> {
-    serde_json::from_value(value.clone()).map_err(|_| bad_args(hint))
+    serde_json::from_value(value.clone())
+        .map_err(|error| ToolError::new("bad_args", why("参数", &error), hint, false))
+}
+
+/// serde 的出错原文，去掉行列号，前面加上是哪个参数。
+fn why(what: &str, error: &serde_json::Error) -> String {
+    let mut text = error.to_string();
+    if error.line() > 0
+        && let Some(at) = text.rfind(" at line ")
+    {
+        text.truncate(at);
+    }
+    format!("{what}写得不对：{text}。")
 }
 
 fn file(args: &Value) -> &str {

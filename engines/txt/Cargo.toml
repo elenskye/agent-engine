@@ -14,7 +14,7 @@ samples = []
 
 [dependencies]
 encoding_rs = "^0.8.35"
-engine-core = { path = "../../core", features = ["encoding"] }
+engine-core = { path = "../../core", features = ["encoding", "regex"] }
 pulldown-cmark = { version = "^0.13.6", default-features = false }
 serde = { version = "^1.0.229", features = ["derive"] }
 serde_json = "^1.0.154"
@@ -30,10 +30,6 @@ required-features = ["samples"]
 
 [[test]]
 name = "txt"
-required-features = ["samples"]
-
-[[test]]
-name = "legacy"
 required-features = ["samples"]
 
 [[test]]
@@ -57,10 +53,6 @@ name = "epub"
 required-features = ["samples"]
 
 [[test]]
-name = "compare"
-required-features = ["samples"]
-
-[[test]]
 name = "baseline"
 required-features = ["samples"]
 
@@ -71,3 +63,17 @@ required-features = ["samples"]
 [[test]]
 name = "chunks"
 required-features = ["samples"]
+
+[[test]]
+name = "real_files"
+required-features = ["samples"]
+
+[[test]]
+name = "rules"
+
+[[test]]
+name = "regex"
+required-features = ["samples"]
+
+[[test]]
+name = "edit"

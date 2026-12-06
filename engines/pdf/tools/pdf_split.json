@@ -1,11 +1,12 @@
 {
   "name": "pdf_split",
   "title": "提取 PDF 页面",
-  "description": "按给定顺序复制物理页到新 PDF，允许重复。任意一页越界时报告错误并停止。",
+  "description": "按给定顺序复制物理页到新 PDF，允许重复。",
+  "details": "任意一页越界时报告错误并停止。",
   "params": {
     "type": "object",
     "properties": {
-      "file": {"type": "string", "description": "宿主授权的 PDF 文件标识。CLI 传本机路径。"},
+      "file": {"type": "string", "description": "PDF 的标识，命令行里是本机路径。", "details": "由宿主授权。"},
       "pages": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "原文件的物理页码，从 1 起。"}, "maxItems": 500, "description": "依次复制这些物理页。"}
     },
     "required": ["file", "pages"]

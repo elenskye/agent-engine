@@ -1,6 +1,6 @@
 //! `engine` 命令的骨架：几个引擎的工具包放在一起，调用方用 [`Context`] 交东西。
 //!
-//! - `engine version`、`engine tools`（全部清单，JSON，App 用）、`engine list`（一行一个，Agent 看）、
+//! - `engine version`、`engine tools`（全部清单，JSON，App 用；默认短说明，`--full` 长的）、`engine list`（一行一个，Agent 看）、
 //!   `engine describe <工具>`、`engine call <工具> '<JSON>'`。
 //! - 调用方（App）用 `--context <文件>` 或 `--context -`（从标准输入读）交：名字、密钥、允许读的文件、附件放哪、
 //!   账本、单价、清单的覆盖、引擎各自的设置。不交就是外面的 Agent：任何本机路径都能读，没有密钥（花钱的工具报 `auth`）。
@@ -14,51 +14,51 @@ use crate::{
         Quote, ToolError, Zeroizing,
     },
     cancel::Cancel,
-    cli,
     overrides::Overrides,
     spend::Ledger,
-    tool::{Cost, ToolSpec},
+    tool::{Cost, Detail, ToolSpec, Writes},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 /// 文字模式下一次最多印多少字，超过的全文写进文件。Claude Code 的命令输出超过 3 万字会被截掉。
 pub const MAX_INLINE: usize = 25_000;
 
-/// 调用方交的东西。都可以不写。
-#[derive(Debug, Default, Deserialize)]
+/// 调用方交的东西（`docs/design.md` §4.1 的 context），格式只写这一份（§4.3）。都可以不写；多出的字段报错。
+/// App 用 [`crate::runtime::Context`] 填，交给 `engine` 前换成这个。
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
     /// 记进账本的名字（Pith、Pomelo）。不写是「命令行」。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// 密钥：`tavily`、`mathpix_app_id`、`mathpix_app_key`、`pdf_password:<文件>` 等，见各引擎的 `docs/toolkit.md`。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, Zeroizing<String>>,
-    /// 允许读的文件和文件夹（绝对路径）。不写就不限。
-    #[serde(default)]
+    /// 允许读的文件和文件夹（绝对路径）。不写就不限（终端里的 Agent）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<Vec<PathBuf>>,
     /// 附件（页图、新文件、太长的全文）放在哪个文件夹。不写就放一个临时文件夹（`engine-cli-*`，一天后可清）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<PathBuf>,
     /// 花钱的账本：不写是所有 App 共用的；`"off"` 不记不读；别的是账本的底（文件夹）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
     /// App 改过的单价：`{"Mathpix": {"page": 0.005}}`。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prices: BTreeMap<String, BTreeMap<String, f64>>,
     /// 清单的覆盖（说明、默认值、上限、确认方式、关掉），按工具名。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: Overrides,
     /// 网页引擎的设置（`engine-web` 的 `docs/toolkit.md`「命令行」）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub web: Map<String, Value>,
 }
 
@@ -87,7 +87,7 @@ impl Context {
 }
 
 /// 几个引擎的工具包。
-pub type Kits = Vec<Box<dyn Kit>>;
+pub type Kits<'a> = Vec<Box<dyn Kit + 'a>>;
 
 /// `engine` 这个程序：名字、版本、编进去的 feature，和照 context 造工具包的办法。
 pub struct Program<'a> {
@@ -95,7 +95,43 @@ pub struct Program<'a> {
     /// 编进去的可选能力（如 `{"pdfium": true, "render": true}`），`version`、`tools` 里交出去。
     pub features: Value,
     /// 照 context 造各引擎的工具包。覆盖里有未知工具名、或覆盖不合规时交 `Err`（一句中文）。
-    pub kits: &'a dyn Fn(&Context) -> Result<Kits, String>,
+    pub kits: &'a dyn Fn(&Context) -> Result<Kits<'a>, String>,
+}
+
+/// 只装一个工具包跑一次命令（各引擎的命令行测试、示范引擎用）：不交 context、不读标准输入、不能取消。
+pub fn run_kit(kit: &dyn Kit, args: &[&str], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    struct Borrowed<'k>(&'k dyn Kit);
+    impl Kit for Borrowed<'_> {
+        fn manifest(&self) -> &[ToolSpec] {
+            self.0.manifest()
+        }
+        fn prepare(
+            &self,
+            name: &str,
+            args: &Value,
+            ctx: &Ctx<'_>,
+        ) -> Result<crate::call::Prepared, ToolError> {
+            self.0.prepare(name, args, ctx)
+        }
+        fn run(&self, prepared: crate::call::Prepared, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
+            self.0.run(prepared, ctx)
+        }
+    }
+    let kits = |_: &Context| -> Result<Kits<'_>, String> { Ok(vec![Box::new(Borrowed(kit))]) };
+    let program = Program {
+        version: crate::VERSION,
+        features: json!({}),
+        kits: &kits,
+    };
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    run(
+        &program,
+        &args,
+        &mut io::empty(),
+        stdout,
+        stderr,
+        &Cancel::new(),
+    )
 }
 
 /// 跑一次命令。`args` 不含程序名；`stdin` 只在 `--context -` 时读。交回退出码：0 成功，1 工具出错，
@@ -151,11 +187,16 @@ pub fn run(
                 Err(message) => return bad_context(stdout, parsed.json, message),
             };
             if cmd == "tools" {
+                let detail = if parsed.full {
+                    Detail::Full
+                } else {
+                    Detail::Brief
+                };
                 let tools = kits
                     .iter()
                     .flat_map(|kit| kit.manifest())
                     .map(|spec| {
-                        let mut value = json!(spec);
+                        let mut value = json!(spec.render(detail));
                         value["engine"] = json!(engine_of(&spec.name));
                         value
                     })
@@ -170,7 +211,11 @@ pub fn run(
                     .iter()
                     .flat_map(|kit| kit.manifest())
                     .map(|spec| {
-                        let mut line = format!("{}  {}", spec.name, spec.title);
+                        let effect = match spec.effects.writes {
+                            Writes::None => "只看",
+                            Writes::NewBytes => "改",
+                        };
+                        let mut line = format!("{}  {}  {effect}", spec.name, spec.title);
                         if let Cost::Metered { service, .. } = &spec.cost {
                             line += &format!("  （用 {service} 时花钱，要调用方给密钥）");
                         }
@@ -190,7 +235,7 @@ pub fn run(
                 .flat_map(|kit| kit.manifest())
                 .find(|spec| &spec.name == name)
             {
-                Some(spec) => write_line(stdout, &json!(spec).to_string()),
+                Some(spec) => write_line(stdout, &json!(spec.render(Detail::Full)).to_string()),
                 None => finish(stdout, parsed.json, 2, &Reply::Error(unknown_tool())),
             }
         }
@@ -322,7 +367,7 @@ fn call(
     let attachments = if output.attachments.is_empty() {
         Vec::new()
     } else {
-        match cli::write_attachments(&output.attachments, options.out) {
+        match write_attachments(&output.attachments, options.out) {
             Ok(saved) => saved,
             Err(_) => {
                 let error = ToolError::new(
@@ -527,6 +572,8 @@ struct Parsed {
     json: bool,
     progress: bool,
     max_inline: Option<usize>,
+    /// `engine tools --full`：交长版说明（§1.1）。
+    full: bool,
 }
 
 impl Parsed {
@@ -545,6 +592,7 @@ impl Parsed {
                 "--yes" => parsed.yes = true,
                 "--json" => parsed.json = true,
                 "--progress" => parsed.progress = true,
+                "--full" => parsed.full = true,
                 "--context" => parsed.context = Some(value("--context")?),
                 "--out" => parsed.out = Some(PathBuf::from(value("--out")?)),
                 "--max-inline" => {
@@ -628,7 +676,7 @@ fn bad_context(stdout: &mut dyn Write, json: bool, message: String) -> u8 {
 
 fn usage(stderr: &mut dyn Write, problem: &str) -> u8 {
     let text = format!(
-        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools                      全部清单（JSON，App 用）\n  engine skills <文件夹>            把给 Agent 的说明抄进那个文件夹的 .claude/skills/\n  engine version"
+        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine skills <文件夹>            把给 Agent 的说明抄进那个文件夹的 .claude/skills/\n  engine version"
     );
     let _ = writeln!(stderr, "{text}");
     if problem.is_empty() { 0 } else { 2 }
@@ -644,4 +692,95 @@ fn write_line(stdout: &mut dyn Write, text: &str) -> u8 {
 /// `engine help` 的说明（没有问题时退出码 0）。
 pub fn help(stderr: &mut dyn Write) -> u8 {
     usage(stderr, "")
+}
+
+/// 把附件写进 `out`（不给就是一个 `engine-cli-` 开头的临时文件夹，`engine-clean` 一天后清），交回每个的路径和类型。
+pub fn write_attachments(attachments: &[Attachment], out: Option<&Path>) -> io::Result<Vec<Value>> {
+    let mut names = BTreeSet::new();
+    for attachment in attachments {
+        let name = &attachment.filename;
+        if name.contains(['/', '\\'])
+            || Path::new(name).file_name() != Some(OsStr::new(name))
+            || !names.insert(name)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "附件文件名无效或重复",
+            ));
+        }
+    }
+
+    // 留给调用者的临时目录带前缀，`engine-clean` 认得出、过一天清掉。
+    let temporary = out
+        .is_none()
+        .then(|| tempfile::Builder::new().prefix("engine-cli-").tempdir())
+        .transpose()?;
+    let directory = match (&temporary, out) {
+        (Some(temporary), _) => temporary.path().to_owned(),
+        (_, Some(out)) => {
+            let path = std::path::absolute(out)?;
+            fs::create_dir_all(&path)?;
+            path
+        }
+        _ => unreachable!(),
+    };
+    let mut staged = Vec::new();
+    for attachment in attachments {
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        match &attachment.content {
+            AttachmentContent::Bytes(bytes) => file.write_all(bytes)?,
+            AttachmentContent::TempFile(source) => {
+                io::copy(&mut source.reopen()?, &mut file)?;
+            }
+        }
+        staged.push((
+            file,
+            directory.join(&attachment.filename),
+            &attachment.mime_type,
+        ));
+    }
+    let mut saved = Vec::new();
+    for (mut file, wanted, mime_type) in staged {
+        // 文件夹里已经有同名的（同一个 `--out` 调了两次）：名字后面加 -2、-3……，不盖掉旧的，也不让这一次白跑
+        let mut path = wanted.clone();
+        let mut n = 1;
+        loop {
+            match file.persist_noclobber(&path) {
+                Ok(_) => break,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists && n < 1000 => {
+                    file = error.file;
+                    n += 1;
+                    path = numbered(&wanted, n);
+                }
+                Err(error) => {
+                    for (path, _) in saved {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error.error);
+                }
+            }
+        }
+        saved.push((path, mime_type));
+    }
+    if let Some(temporary) = temporary {
+        let _ = temporary.keep();
+    }
+    Ok(saved
+        .into_iter()
+        .map(|(path, mime_type)| {
+            json!({
+                "path": path.to_string_lossy(), "mime_type": mime_type,
+            })
+        })
+        .collect())
+}
+
+/// `页图.png` → `页图-2.png`。
+fn numbered(path: &Path, n: u32) -> std::path::PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("附件");
+    let name = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{n}.{ext}"),
+        None => format!("{stem}-{n}"),
+    };
+    path.with_file_name(name)
 }

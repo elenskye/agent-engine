@@ -1,7 +1,7 @@
 {
   "name": "txt_info",
   "title": "看文字文件的概况",
-  "description": "看一份文字文件是什么：格式（纯文本、Markdown、字幕 srt / vtt、RTF；.log、.json、代码这类纯文字也算纯文本）、编码（GBK、Big5、UTF-16 等自己认）、大小、行数、段数、字数；Markdown 的 front matter、书名作者、标题数、#标签和链接数（Pomelo 见字如面的写法：柚子链接 [[…]]、嵌入 ![[…]]、图片和附件）；EPUB 的书名、作者、出版者、目录项数、纸书页码（第几页到第几页、从哪来）；纯文本小说认出来的章回数；字幕的条数和起止时间。读之前先用它看范围。网页（HTML）、PDF、Word、Excel、PPT、图片不归这里，会报 other_engine 并说该用哪个工具。乱码时用 encoding 指定编码。",
+  "description": "看文字文件的概况：格式、编码、换行、大小、行数、字数，以及书名作者、Markdown 的标签和链接、EPUB 的纸书页码、字幕条数。读之前先用它看范围。",
   "params": {
     "type": "object",
     "properties": {
@@ -11,7 +11,8 @@
       },
       "encoding": {
         "type": "string",
-        "description": "强制按这个编码读，如 gbk、big5、shift_jis、utf-16le；不填就自己认。乱码时再用"
+        "description": "强制按这个编码读，如 gbk、big5；不填就自己认",
+        "details": "也认 shift_jis、utf-16le 等。读出来是乱码时再用。"
       }
     },
     "required": [
@@ -203,5 +204,6 @@
         }
       }
     }
-  ]
+  ],
+  "details": "格式有纯文本、Markdown、EPUB、字幕 srt / vtt、RTF；.log、.json、代码这类纯文字也算纯文本。编码（GBK、Big5、UTF-16 等）自己认，写明是怎么认的。Markdown 另给 front matter、书名作者、标题数、#标签和链接数（Pomelo 见字如面的写法：柚子链接 [[…]]、嵌入 ![[…]]、图片和附件）；EPUB 另给书名、作者、出版者、目录项数、纸书页码（第几页到第几页、从哪来）；纯文本小说给认出来的章回数；字幕给条数和起止时间。网页（HTML）、PDF、Word、Excel、PPT、图片不归这里，会报 other_engine 并说该用哪个工具。乱码时用 encoding 指定编码。"
 }

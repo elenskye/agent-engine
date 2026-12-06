@@ -7,7 +7,11 @@ cd "$(dirname "$0")/.."
 # 测试不碰所有 App 共用的花钱账本（engine-core spend）
 ENGINE_LEDGER_DIR=$(mktemp -d "${TMPDIR:-/tmp}/engine-ledger-check.XXXXXX")
 export ENGINE_LEDGER_DIR
-trap 'rm -rf "$ENGINE_LEDGER_DIR"' EXIT
+# 测试不碰共用的网页缓存和 Office 槽位（engine-web、engine-core office）
+ENGINE_CACHE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/engine-cache-check.XXXXXX")
+ENGINE_OFFICE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/engine-office-check.XXXXXX")
+export ENGINE_CACHE_DIR ENGINE_OFFICE_DIR
+trap 'rm -rf "$ENGINE_LEDGER_DIR" "$ENGINE_CACHE_DIR" "$ENGINE_OFFICE_DIR"' EXIT
 mac=false
 [ "$(uname -s)" = "Darwin" ] && mac=true
 
@@ -31,6 +35,7 @@ check() {
       run engine-core ""
       run engine-core encoding
       run engine-core clean
+      run engine-core regex
       ;;
     pdf)
       run engine-pdf ""

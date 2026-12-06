@@ -5,7 +5,7 @@
   "params": {
     "type": "object",
     "properties": {
-      "file": {"type": "string", "description": "宿主授权的 PDF 文件标识。CLI 传本机路径。"},
+      "file": {"type": "string", "description": "PDF 的标识，命令行里是本机路径。", "details": "由宿主授权。"},
       "page": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "原文件的物理页码，从 1 起。"},
       "offset": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0, "description": "从第几个条目接着取，第一条为 0。"},
       "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}

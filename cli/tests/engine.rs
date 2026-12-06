@@ -20,6 +20,8 @@ fn engine(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
         .args(args)
         .current_dir(dir)
         .env("ENGINE_LEDGER_DIR", dir.join("ledger"))
+        // 网页缓存、站点间隔也不碰共用的目录（engine-web 1.2.0）
+        .env("ENGINE_CACHE_DIR", dir.join("cache"))
         // 环境变量里的密钥不算：外面的 Agent 只能用不花钱的工具
         .env("ENGINE_KEY_TAVILY", "tvly-not-a-key")
         .stdin(Stdio::piped())
@@ -89,7 +91,10 @@ fn version_list_and_tools() {
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }
-    assert!(run.out.contains("web_search  搜网页  （用 tavily 时花钱"));
+    assert!(
+        run.out
+            .contains("web_search  搜网页  只看  （用 tavily 时花钱，要调用方给密钥）")
+    );
     #[cfg(target_os = "macos")]
     assert!(run.out.contains("pdf_find"));
 
@@ -256,6 +261,20 @@ fn context_limits_what_can_be_read() {
     );
     assert_eq!(run.code, 2);
     assert!(run.out.contains("nope"));
+    // 网页的 context：cache 能关，值不对就是写错了
+    let run = engine(
+        dir.path(),
+        &["list", "--context", "-"],
+        Some(r#"{"web":{"cache":false,"seen_urls":["https://example.com/"]}}"#),
+    );
+    assert_eq!(run.code, 0, "{}", run.out);
+    let run = engine(
+        dir.path(),
+        &["list", "--context", "-"],
+        Some(r#"{"web":{"cache":"no"}}"#),
+    );
+    assert_eq!(run.code, 2);
+    assert!(run.out.contains("cache"), "{}", run.out);
 }
 
 #[test]
@@ -587,4 +606,48 @@ fn runtime_attachments_live_until_the_result_is_dropped() {
     assert!(fs::metadata(&page.path).unwrap().len() > 1000);
     drop(done);
     assert!(!page.path.exists());
+}
+
+/// 短说明（core `docs/design.md` §1.1）：`engine tools` 默认短版，`--full` 长版；全家短版不超过长版的 45%。
+#[test]
+fn tools_are_brief_by_default() {
+    fn words(schema: &Value) -> usize {
+        let own = schema["description"]
+            .as_str()
+            .map_or(0, |d| d.chars().count());
+        let props = schema["properties"]
+            .as_object()
+            .map_or(0, |p| p.values().map(words).sum());
+        own + props + schema.get("items").map_or(0, words)
+    }
+    let size = |out: &str| -> usize {
+        let v: Value = serde_json::from_str(out).unwrap();
+        v["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                assert!(t.get("details").is_none(), "交出去的没有 details");
+                t["description"].as_str().unwrap().chars().count() + words(&t["params"])
+            })
+            .sum()
+    };
+    let dir = temp();
+    let brief = engine(dir.path(), &["tools"], None);
+    let full = engine(dir.path(), &["tools", "--full"], None);
+    assert_eq!((brief.code, full.code), (0, 0));
+    let (b, f) = (size(&brief.out), size(&full.out));
+    assert!(b * 100 <= f * 45, "短版 {b} 字，长版 {f} 字");
+    // describe 是长版
+    let run = engine(dir.path(), &["describe", "excel_edit"], None);
+    let spec: Value = serde_json::from_str(&run.out).unwrap();
+    let all: Value = serde_json::from_str(&full.out).unwrap();
+    let long = all["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "excel_edit")
+        .unwrap();
+    assert_eq!(spec["description"], long["description"]);
+    eprintln!("短版 {b} 字，长版 {f} 字");
 }

@@ -72,8 +72,8 @@ fn features() -> Value {
 }
 
 /// 照调用方的 context 造各引擎的工具包。
-fn kits(context: &Context) -> Result<Kits, String> {
-    let mut kits: Kits = Vec::new();
+fn kits(context: &Context) -> Result<Kits<'static>, String> {
+    let mut kits: Kits<'static> = Vec::new();
     // 覆盖照各引擎原来的清单认名字（关掉的工具不在覆盖后的清单里）
     let mut known: Vec<String> = Vec::new();
 
@@ -88,28 +88,8 @@ fn kits(context: &Context) -> Result<Kits, String> {
         push(&mut kits, &mut known, context, kit)?;
     }
 
-    let mut web = engine_web::tools::Web {
-        app: context.app().into(),
-        ledger: context.ledger(),
-        ..Default::default()
-    };
-    for (key, value) in &context.web {
-        match (key.as_str(), value) {
-            ("seen_urls", Value::Array(urls)) => {
-                let seen = engine_web::SeenUrls::new();
-                for url in urls.iter().filter_map(Value::as_str) {
-                    seen.add(url);
-                }
-                web.seen = Some(Arc::new(seen));
-            }
-            ("article", Value::Bool(on)) => web.app_article = *on,
-            _ => {
-                return Err(format!(
-                    "context 的 web 里有不认得的「{key}」，或者它的值不对。"
-                ));
-            }
-        }
-    }
+    // 网页：页面缓存、站点间隔跨调用有效（磁盘上，几个进程共用）；context 的 web 一段由 engine-web 读
+    let web = engine_web::tools::Web::from_context(context.app(), context.ledger(), &context.web)?;
     push(
         &mut kits,
         &mut known,
@@ -139,7 +119,7 @@ fn kits(context: &Context) -> Result<Kits, String> {
 
 /// 一个引擎的工具包：记下它原来清单里的名字，套上调用方给它的覆盖，放进去。
 fn push<S: 'static>(
-    kits: &mut Kits,
+    kits: &mut Kits<'static>,
     known: &mut Vec<String>,
     context: &Context,
     kit: Toolkit<S>,

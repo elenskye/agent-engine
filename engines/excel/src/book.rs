@@ -541,10 +541,23 @@ impl Book {
         })
     }
 
-    /// 概况：每张表的大小、表头、合并、不能改的地方。每张表从头读到尾，但不留格子。
+    /// 概况：每张表的大小、表头、合并、不能改的地方，.xlsx、.xlsm 另有每张图。每张表从头读到尾，但不留格子。
     pub fn outline(&self) -> Result<Outline> {
+        self.outline_of(None)
+    }
+
+    /// 只看一张表（或图表页）的概况：它上面的图全部写出来。表名照 `index` 认。
+    pub fn outline_sheet(&self, name: &str) -> Result<Outline> {
+        self.outline_of(Some(self.index(name)?))
+    }
+
+    fn outline_of(&self, only: Option<usize>) -> Result<Outline> {
         let mut sheets = vec![];
         for (idx, info) in self.sheets.iter().enumerate() {
+            if only.is_some_and(|o| o != idx) {
+                // 跨表的判断（透视表的数据源）仍要它的表格对象，但不读它的格子。
+                continue;
+            }
             let (mut rows, mut last_row, mut last_col, mut hidden_rows) = (0usize, 0u32, 0u32, 0);
             let mut head: Vec<Row> = vec![];
             let out = self.scan(idx, true, 1, &mut |r| {
@@ -587,33 +600,51 @@ impl Book {
                 pivot_sources: vec![],
             });
         }
-        // 透视表的数据源在哪张表：写了表名的照表名，写名字的看是不是某张表上的表格对象。
+        // 透视表的数据源在哪张表：写了表名的照表名，写名字的看是不是某张表上的表格对象（按整份算）。
+        let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
         for p in self.pivots() {
             let on = match (&p.source.sheet, &p.source.name) {
-                (_, Some(name)) => sheets.iter().position(|s| {
-                    s.tables.iter().any(|t| {
+                (_, Some(name)) => (0..self.sheets.len()).find(|&i| {
+                    self.objects(i).0.iter().any(|t| {
                         t.name.eq_ignore_ascii_case(name)
                             || t.display_name.eq_ignore_ascii_case(name)
                     })
                 }),
-                (Some(sheet), None) => sheets.iter().position(|s| s.name == *sheet).or_else(|| {
-                    sheets
-                        .iter()
-                        .position(|s| s.name.eq_ignore_ascii_case(sheet))
-                }),
+                (Some(sheet), None) => names
+                    .iter()
+                    .position(|n| n == sheet)
+                    .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(sheet))),
                 _ => None,
             };
-            if let Some(i) = on
-                && !sheets[i].pivot_sources.contains(&p.name)
+            let Some(on) = on.map(|i| self.sheets[i].name.as_str()) else {
+                continue;
+            };
+            if let Some(s) = sheets.iter_mut().find(|s| s.name == on)
+                && !s.pivot_sources.contains(&p.name)
             {
-                sheets[i].pivot_sources.push(p.name.clone());
+                s.pivot_sources.push(p.name.clone());
             }
+        }
+        let (mut charts, mut charts_broken) = (vec![], false);
+        if let (Source::Xlsx(x), Format::Xlsx | Format::Xlsm) = (&self.source, self.format) {
+            match crate::chart::in_package(x.bytes(), x.max_part(), self.cancel.as_ref()) {
+                Ok(all) => charts = all,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => charts_broken = true,
+            }
+        }
+        if let Some(o) = only {
+            charts.retain(|c| c.sheet == self.sheets[o].name);
         }
         Ok(Outline {
             format: self.format,
             recalc: self.recalc,
             csv: self.csv.clone(),
             sheets,
+            charts,
+            all_charts: only.is_none(),
+            charts_broken,
+            sheet_count: self.sheets.len(),
         })
     }
 }
@@ -626,6 +657,17 @@ pub struct Outline {
     /// CSV 的编码、分隔符。
     pub csv: Option<CsvInfo>,
     pub sheets: Vec<SheetOutline>,
+    /// 每张图（只有 .xlsx、.xlsm；只看一张表时只有它上面的），照表的先后、表上的编号。
+    pub charts: Vec<crate::chart::ChartInfo>,
+    /// 看的是整份（文字里图多时只写前几张）；只看一张表时为假，图全写。
+    #[serde(skip)]
+    pub all_charts: bool,
+    /// 图表部件坏了，列不出图。
+    #[serde(skip)]
+    pub charts_broken: bool,
+    /// 整份有几张表（只看一张表时 `sheets` 只有它）。
+    #[serde(skip)]
+    pub sheet_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -659,7 +701,7 @@ impl Outline {
     pub fn text(&self) -> String {
         let mut out = match &self.csv {
             Some(c) => format!("CSV（{}），值都是文字。", c.label()),
-            None => format!("{}，{} 张表。", self.format.label(), self.sheets.len()),
+            None => format!("{}，{} 张表。", self.format.label(), self.sheet_count),
         };
         if matches!(self.format, Format::Xls | Format::Xlsb) {
             out.push_str("只读得到公式的结果，读不到公式本身；");
@@ -673,13 +715,46 @@ impl Outline {
         if self.recalc {
             out.push_str("整份要 Excel 打开时重算，公式的结果都待 Excel 重算。");
         }
+        if self.charts_broken {
+            out.push_str("图表读不出（部件坏了）。");
+        }
+        let (cap, series) = if self.all_charts {
+            (CHARTS_SHOWN, Some(SERIES_SHOWN))
+        } else {
+            (usize::MAX, None)
+        };
+        let (mut shown, mut left) = (0usize, 0usize);
         for s in &self.sheets {
             out.push('\n');
             out.push_str(&s.text());
+            let mine: Vec<_> = self.charts.iter().filter(|c| c.sheet == s.name).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("；图 {} 张", mine.len()));
+            let here = mine.len().min(cap - shown);
+            for c in &mine[..here] {
+                out.push_str("\n  ");
+                out.push_str(&c.line(series));
+            }
+            shown += here;
+            left += mine.len() - here;
+            if here > 0 && here < mine.len() {
+                out.push_str(&format!("\n  还有 {} 张没列出", mine.len() - here));
+            }
+        }
+        if left > 0 {
+            out.push_str(&format!(
+                "\n图多，只列了前 {CHARTS_SHOWN} 张：写 sheet 看某张表上的全部图。"
+            ));
         }
         out
     }
 }
+
+/// 看整份时文字里最多写几张图、每张图几个系列（全部在 `charts` 里；只看一张表时全写）。
+pub const CHARTS_SHOWN: usize = 30;
+pub const SERIES_SHOWN: usize = 3;
 
 /// 概况里最多列几块合并格、数组公式；多的只写一共几处（全部在 `merged`、`arrays` 里）。
 const AREAS_SHOWN: usize = 20;

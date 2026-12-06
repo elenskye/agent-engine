@@ -1,0 +1,437 @@
+{
+  "name": "txt_edit",
+  "title": "改文字文件里的几处字",
+  "description": "改文字文件（txt、Markdown、字幕、.log、代码）里的几处字：把原文 old 换成 new，照原编码、BOM、换行写回，交回新文件。先用 txt_read 看原文。",
+  "details": "每处给 old（原文里原样的一段字，照 txt_read 读出的抄：标点、空格、全半角、段首缩进都要一样，换行写 \\n）和 new（换成的字，空字符串是删掉）。old 在范围里要正好出现一处，要全换写 all: true。范围可选，每处一种：lines（行号）、section（Markdown 的一节、纯文本认出来的一回）、cues 或 time（字幕），old 要整段落在范围里；lines 包括这几行的行尾，删一整行时 old 写这一行的字加 \\n，全是空行的几行也能指。行号、范围都按改之前的文件算；一批里各处不能重叠，先后不要紧。Markdown 照原文改，**、链接这些记号也是原文；txt_find 的前后文去掉了记号，不能直接当 old。字幕的时间行、<i> 这类标记也是原文。整批一起过：有一处不行（没找到、不止一处、和别处重叠、新字在原编码里写不出、那一行写不回原样、范围不对）就一处都不改、不交文件，rejected 里写着第几处、在哪、为什么，照着改好把整批重新提交。写回：编码和 BOM 照原样；new 里的换行照原文那里用的（CRLF、LF、CR，混着用的文件逐处照旧）；没改的部分逐字节不变。new 里不能有替换符 �（U+FFFD，读不出的字节显示成的记号）。原编码写不出的字（GBK、Big5 里的 emoji 这类）拒绝：换成写得出的字，或请用户先另存成 UTF-8。check_only=true 只预览：照样生成并核对，不交文件。改不了：EPUB、RTF（read_only_format）；HZ 编码的文件（read_only_encoding）；网页、Word、表格、PDF 用各自的工具（other_engine）。文件最大 50 MB，一批最多 200 处，all 换出来的合计不超过 5000 处。新文件经另一种读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的文件的路径"
+      },
+      "edits": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "properties": {
+            "old": {
+              "type": "string",
+              "description": "原文里原样的一段字，照 txt_read 读出的抄",
+              "details": "换行写 \\n；不能是空的。不带 txt_read 加的位置标记（〔第 12 行〕这类）。"
+            },
+            "new": {
+              "type": "string",
+              "description": "换成的字；空字符串是删掉"
+            },
+            "all": {
+              "type": "boolean",
+              "default": false,
+              "description": "old 出现几处就全换",
+              "details": "不写时 old 在范围里要正好出现一处，多了会拒绝并列出在哪几行。"
+            },
+            "lines": {
+              "type": "string",
+              "description": "只在这几行里找 old，如 \"10-20\"、\"35\"",
+              "details": "范围四选一（lines、section、cues、time），old 要整段落在范围里。纯文本、Markdown 用。"
+            },
+            "section": {
+              "type": "string",
+              "description": "只在这一节或一回里找，写法同 txt_read",
+              "details": "标题路径、目录序号，纯文本认出章回的还能写「第3回」。"
+            },
+            "cues": {
+              "type": "string",
+              "description": "只在这几条字幕里找，如 \"12\"、\"10-20\""
+            },
+            "time": {
+              "type": "string",
+              "description": "只在这段时间的字幕里找，如 \"00:10:00-00:11:00\""
+            }
+          },
+          "required": [
+            "old",
+            "new"
+          ]
+        },
+        "description": "要改的几处；位置都按改之前的文件算"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "强制按这个编码读写，如 gbk；不填就自己认",
+        "details": "认错了、读出来是乱码时才用；写回也用它。"
+      }
+    },
+    "required": [
+      "file",
+      "edits"
+    ]
+  },
+  "result": "文字列出每处改动（位置、原文 → 新字）、拒绝的原因和提醒；整批通过、不是预览时交回新文件（附件）。data 里是 changes、rejected、warnings，和写回用的编码、换行。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "附件的文件名；交了文件才有"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "新文件的字节数；交了文件才有"
+      },
+      "encoding": {
+        "type": "object",
+        "description": "写回用的编码：name、by、bom"
+      },
+      "changes": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "每处改动一条：edit、loc、label、lines、new_lines、old、new、before、after"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "不行的几处：edit、kind、label、why；有一条就不交文件"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒，如编码是猜的"
+      }
+    },
+    "required": [
+      "changes",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_text",
+      "message": "这不是文字文件。",
+      "hint": "换一个文件，或用对应格式的工具。",
+      "retry": false
+    },
+    {
+      "kind": "unknown_encoding",
+      "message": "认不出这份文件的编码。",
+      "hint": "用 encoding 参数指定编码，如 gbk、big5、shift_jis。",
+      "retry": true
+    },
+    {
+      "kind": "other_engine",
+      "message": "这种文件不归 engine-txt 改。",
+      "hint": "照错误说明换用对应的工具（Word 用 word_edit，表格含 CSV 用 excel_edit，PDF 用 pdf_edit）；网页文件引擎不改，告诉用户。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种文字文件只能读，不能改。",
+      "hint": "EPUB、RTF 引擎不改：告诉用户在电子书或文字编辑器里改，或另存成 .txt、.md 再改。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_encoding",
+      "message": "这份文件的编码只能读，不能照原样写回。",
+      "hint": "告诉用户先另存成 UTF-8 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，打不开。",
+      "hint": "告诉用户文件坏了。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改出的文件没有通过核对，没有交出文件。",
+      "hint": "告诉用户这次没能改；可以少改几处、分几批再试。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 100
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "只交回新文件的字节（附件），不改原文件；写回原处还是另存由调用方定。check_only 时不交文件。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/gbk.txt",
+        "edits": [
+          {
+            "old": "老李堃在桥头卖茶",
+            "new": "老李堃在桥头卖凉茶"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "改好了「gbk.txt」：1 处",
+        "data": {
+          "name": "gbk.txt",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/gbk.txt",
+        "edits": [
+          {
+            "old": "卖茶",
+            "new": "卖茶😀"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "GBK 写不出",
+        "data": {
+          "changes": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/mixed-newlines.txt",
+        "edits": [
+          {
+            "old": "two\nthree",
+            "new": "2\n3"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "第 2–3 行",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/crlf.txt",
+        "edits": [
+          {
+            "old": "The wind was cold",
+            "new": "The wind was warm"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "edits": [
+          {
+            "old": "桥",
+            "new": "橋"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "3 处",
+        "data": {
+          "changes": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/novel.txt",
+        "edits": [
+          {
+            "old": "卖菜的人",
+            "new": "卖菜的",
+            "all": true,
+            "lines": "10-12"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "改好了「novel.txt」：3 处",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/notes.md",
+        "edits": [
+          {
+            "old": "这一段有两行。",
+            "new": "这一段有两行，改过了。",
+            "section": "一、背景"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "第一章 读书 › 一、背景，第 1 段（第 15 行）",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/notes.md",
+        "edits": [
+          {
+            "old": "有粗体和代码",
+            "new": "有粗体"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "**粗体**",
+        "data": {
+          "changes": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/movie.srt",
+        "edits": [
+          {
+            "old": "刚冒出新芽",
+            "new": "冒出了新芽",
+            "cues": "2"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "#2 00:00:04,500",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf16le.txt",
+        "edits": [
+          {
+            "old": "石桥",
+            "new": "木桥"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "UTF-16LE",
+        "data": {
+          "name": "utf16le.txt",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "edits": [
+          {
+            "old": "老李堃在桥头",
+            "new": "老李"
+          },
+          {
+            "old": "桥头卖茶",
+            "new": "桥边卖茶"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "重叠",
+        "data": {
+          "changes": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/utf8.txt",
+        "edits": [
+          {
+            "old": "石桥",
+            "new": "木桥",
+            "lines": "99"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "一共 7 行",
+        "data": {
+          "changes": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/wealth-en-epub3.epub",
+        "edits": [
+          {
+            "old": "pin-maker",
+            "new": "pin maker"
+          }
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/hello.rtf",
+        "edits": [
+          {
+            "old": "Hello",
+            "new": "Hi"
+          }
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/page.html",
+        "edits": [
+          {
+            "old": "hi",
+            "new": "hello"
+          }
+        ]
+      },
+      "expect": {
+        "error": "other_engine"
+      }
+    }
+  ]
+}

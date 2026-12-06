@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `serde` | `^1.0.229` | MIT OR Apache-2.0 | 全部 | 工具清单、调用结果、位置和结构化数据的序列化 | [crate](https://crates.io/crates/serde) |
 | `serde_json` | `^1.0.154` | MIT OR Apache-2.0 | 全部 | 清单、参数、结果和命令行的 JSON | [crate](https://crates.io/crates/serde_json) |
-| `tempfile` | `^3.27.0` | MIT OR Apache-2.0 | core（cli 的测试也用） | 自动清理临时文件附件和命令行输出暂存 | [crate](https://crates.io/crates/tempfile) |
+| `tempfile` | `^3.27.0` | MIT OR Apache-2.0 | core（cli、web 的测试也用） | 自动清理临时文件附件和命令行输出暂存 | [crate](https://crates.io/crates/tempfile) |
 | `unicode-general-category` | `^1.1.0` | Apache-2.0 | core | find 归一化：Unicode 标点分类 | [crate](https://crates.io/crates/unicode-general-category) |
 | `unicode-normalization` | `^0.1.26` | (MIT OR Apache-2.0) AND Unicode-3.0 | core | find 归一化：带原文位置映射的兼容分解和重组 | [crate](https://crates.io/crates/unicode-normalization) |
 | `unicode-script` | `^0.5.9` | MIT OR Apache-2.0 | core | find 归一化：汉字和拉丁字母的脚本识别 | [crate](https://crates.io/crates/unicode-script) |
@@ -31,7 +31,7 @@
 | `dom_smoothie` | `^0.18.2` | MIT | web | 抽正文（Readability 的移植）、元数据 | [crate](https://crates.io/crates/dom_smoothie) |
 | `dom_query` | `^0.28.0`（`markdown`） | MIT | web | HTML 解析、转 Markdown | [crate](https://crates.io/crates/dom_query) |
 | `psl` | `^2.1.267` | MIT OR Apache-2.0 | web | 公共后缀表（编进库里）：同一可注册域名、cookie 的 `Domain` | [crate](https://crates.io/crates/psl) |
-| `regex` | `^1.13.1` | MIT OR Apache-2.0 | web、word | 整理 Markdown；排版计划里按文字认段落 | [crate](https://crates.io/crates/regex) |
+| `regex` | `^1.13.1` | MIT OR Apache-2.0 | core（feature `regex`，txt 开）、web、word | find 按正则找；整理 Markdown；排版计划里按文字认段落 | [crate](https://crates.io/crates/regex) |
 | `url` | `^2.5.9` | MIT OR Apache-2.0 | web | 网址解析、相对链接补全 | [crate](https://crates.io/crates/url) |
 | `quick-xml` | `^0.42.0` | MIT | word、excel | 可编辑的 XML 树，没改的标签按原字节写回 | [crate](https://crates.io/crates/quick-xml) |
 | `roxmltree` | `^0.21.2` | MIT OR Apache-2.0 | word | 读关系部件、结构摘要；独立核对用的另一个解析器 | [crate](https://crates.io/crates/roxmltree) |

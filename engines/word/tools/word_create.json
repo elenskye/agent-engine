@@ -1,7 +1,8 @@
 {
   "name": "word_create",
   "title": "生成 Word 文档",
-  "description": "把内容写成一份新的 Word 文档（.docx），交回文件。内容二选一：markdown（Markdown 写的正文：标题、列表、任务框、表格、引用、代码、粗斜删除线、链接、脚注 [^1]；sources 不空时文末加一节「出处」），或 doc（中性文档 JSON：块和行内都是带 type 的对象，能写图、书签和文档内跳转、目录、分页、小字注，写法见下）。Word 认得出的真样式、真编号、真目录；样子默认素净（宋体 / Times New Roman 正文，黑体 / Arial 标题，A4），可以用 look 改字体、颜色、字号、行距、页面、页眉、页码、目录，或用 template 交一份 .docx 当模板（用它的样式和页面）。写出前会读回来核对，核对不过不交文件。不改任何已有的文件；存到哪由用户定。doc 的写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）。图片的 src 写图片文件的路径（PNG、JPEG、GIF）。",
+  "description": "把 Markdown 或中性文档 JSON 写成一份新的 Word 文档（.docx），交回文件：真样式、真编号、真目录。改已有的文档用 word_edit、word_style。",
+  "details": "内容二选一：markdown（Markdown 写的正文：标题、列表、任务框、表格、引用、代码、粗斜删除线、链接、脚注 [^1]；sources 不空时文末加一节「出处」），或 doc（中性文档 JSON：块和行内都是带 type 的对象，能写图、书签和文档内跳转、目录、分页、小字注，写法见 doc 参数）。样子默认素净（宋体 / Times New Roman 正文，黑体 / Arial 标题，A4），可以用 look 改字体、颜色、字号、行距、页面、页眉、页码、目录，或用 template 交一份 .docx 当模板（用它的样式和页面）。写出前会读回来核对，核对不过不交文件。不改任何已有的文件；存到哪由用户定。",
   "params": {
     "type": "object",
     "properties": {
@@ -20,7 +21,8 @@
       },
       "doc": {
         "type": "object",
-        "description": "中性文档（和 markdown 二选一），写法见工具说明；完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json"
+        "description": "中性文档 JSON（和 markdown 二选一），能写图、书签、跳转、目录",
+        "details": "写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）。图片的 src 写图片文件的路径（PNG、JPEG、GIF）。完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json。"
       },
       "title": {
         "type": "string",
@@ -28,11 +30,13 @@
       },
       "look": {
         "type": "object",
-        "description": "样子，都可以不写（素净）：fonts（body、heading、title 各有 latin、east_asia；code）、colors（ink、soft、link、accent、line、code、paper，都写 #RRGGBB）、size_pt（正文字号，默认 10.5）、line（行距倍数，默认 1.25）、title_align（left、center、right、justify）、page（paper：a4、a5、b5、letter；landscape；margins_cm：top、right、bottom、left）、header（页眉的字）、page_numbers（页码）、toc（标题下面放目录）。用 doc 时也可以写在 doc.look 里"
+        "description": "样子：字体、颜色、字号、行距、页面、页眉、页码、目录，都可不写",
+        "details": "不写就素净。fonts（body、heading、title 各有 latin、east_asia；code）、colors（ink、soft、link、accent、line、code、paper，都写 #RRGGBB）、size_pt（正文字号，默认 10.5）、line（行距倍数，默认 1.25）、title_align（left、center、right、justify）、page（paper：a4、a5、b5、letter；landscape；margins_cm：top、right、bottom、left）、header（页眉的字）、page_numbers（页码）、toc（标题下面放目录）。用 doc 时也可以写在 doc.look 里"
       },
       "template": {
         "type": "string",
-        "description": "模板 .docx 的路径：用它的样式、编号、主题、页面和页眉页脚（look 的字体、颜色、页面就不用了）；模板里的正文不要"
+        "description": "模板 .docx 的路径：用它的样式、编号、页面和页眉页脚",
+        "details": "也用它的主题；look 的字体、颜色、页面就不用了；模板里的正文不要"
       },
       "name": {
         "type": "string",
@@ -93,7 +97,7 @@
     {
       "kind": "bad_doc",
       "message": "内容写得不对（图片没给、标题级别不对、跳转找不到书签、链接不是 http/https/mailto……）。",
-      "hint": "照说明改 markdown 或 doc 再试。",
+      "hint": "照出错处改 markdown 或 doc；doc 的写法见 engine describe word_create，拿不准就改用 markdown。",
       "retry": true
     },
     {

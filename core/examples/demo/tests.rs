@@ -2,10 +2,10 @@ use super::demo;
 use engine_core::{
     Cancel,
     call::{
-        Approve, AttachmentContent, Ctx, Files, Keys, NamedTempFile, Prices, Quote, ToolError,
-        Zeroizing,
+        Approve, AttachmentContent, Ctx, Files, Keys, Kit, LocalHost, NamedTempFile, Prices, Quote,
+        ToolError, Zeroizing,
     },
-    cli::{LocalHost, run_with},
+    command::run_kit,
     overrides::Override,
     spend::Ledger,
     tool::{Confirm, ToolSpec},
@@ -127,66 +127,91 @@ fn find_returns_original_text_and_locations() {
     assert!(output.text.starts_with("找到 1 处："));
 }
 
-/// 跑一次命令行，交回退出码、标准输出和标准错误（各一行 JSON，没有就是 Null）。
-fn cli(args: &[&str]) -> (u8, Value, Value) {
+/// 只装 demo 跑一次 `engine` 命令，交回退出码、标准输出（JSON；不是 JSON 时是字符串）和标准错误。
+fn cli(args: &[&str]) -> (u8, Value, String) {
+    cli_with(&demo(), args)
+}
+
+fn cli_with(kit: &dyn Kit, args: &[&str]) -> (u8, Value, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run_with(&demo(), args, &mut out, &mut err);
-    let parse = |bytes: &[u8]| serde_json::from_slice(bytes).unwrap_or(Value::Null);
-    (code, parse(&out), parse(&err))
+    let code = run_kit(kit, args, &mut out, &mut err);
+    let text = String::from_utf8(out).unwrap();
+    let stdout = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    (code, stdout, String::from_utf8(err).unwrap())
 }
 
 #[test]
 fn cli_lists_describes_and_calls() {
-    let (code, list, _) = cli(&["tools"]);
+    let (code, all, _) = cli(&["tools"]);
     assert_eq!(code, 0);
-    assert_eq!(list.as_array().unwrap().len(), 4);
+    assert_eq!(all["version"], engine_core::VERSION);
+    let tools = all["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    let meter = &tools[3];
     assert_eq!(
-        list[3],
-        json!({"name": "demo_meter", "title": "模拟按项计费",
-            "cost": {"kind": "metered", "service": "demo", "unit": "项", "usd_per_unit": 0.01},
-            "confirm": {"kind": "always"}})
+        (&meter["name"], &meter["engine"], &meter["title"]),
+        (&json!("demo_meter"), &json!("demo"), &json!("模拟按项计费"))
     );
+    assert_eq!(
+        (&meter["cost"], &meter["confirm"]),
+        (
+            &json!({"kind": "metered", "service": "demo", "unit": "项", "usd_per_unit": 0.01}),
+            &json!({"kind": "always"})
+        )
+    );
+    let (code, list, _) = cli(&["list"]);
+    assert_eq!(code, 0);
+    assert_eq!(list.as_str().unwrap().lines().count(), 4);
     let (code, spec, _) = cli(&["describe", "demo_find"]);
     assert_eq!((code, &spec["name"]), (0, &json!("demo_find")));
+    assert!(spec.get("details").is_none(), "describe 交拼好的长版");
 
-    let (code, result, _) = cli(&["call", "demo_echo", r#"{"text":"你好","style":"upper"}"#]);
+    let echo = r#"{"text":"你好","style":"upper"}"#;
+    let (code, result, _) = cli(&["call", "demo_echo", echo, "--json"]);
     assert_eq!(code, 0);
     assert_eq!(
         result,
         json!({"text": "你好", "data": {"text": "你好"}, "usage": null, "next": null})
     );
-    let (code, data, _) = cli(&[
+    // 不加 --json 印给人和 Agent 看的文字
+    let (code, text, _) = cli(&["call", "demo_echo", echo]);
+    assert_eq!((code, text), (0, json!("你好\n")));
+    let (code, result, _) = cli(&[
         "call",
         "demo_find",
         r#"{"file":"examples/demo/sample.txt","query":"認知"}"#,
-        "--json-only",
+        "--json",
     ]);
-    assert_eq!((code, &data["total"]), (0, &json!(2)));
+    assert_eq!((code, &result["data"]["total"]), (0, &json!(2)));
 }
 
 #[test]
 fn cli_quotes_charges_and_reports_errors_with_exit_codes() {
     // 花钱的不加 --yes：只报价，退出码 3，实现没跑（没有密钥也不报 auth）。
-    let (code, reply, _) = cli(&["call", "demo_meter", r#"{"units":2}"#]);
+    let (code, reply, _) = cli(&["call", "demo_meter", r#"{"units":2}"#, "--json"]);
     assert_eq!(code, 3);
     assert_eq!(reply["tool"], "demo_meter");
     assert_eq!(
         reply["quote"],
         json!({"service": "demo", "unit": "项", "units": 2.0, "usd": 0.02})
     );
-    // 加了 --yes 才执行；这里没设 ENGINE_KEY_DEMO_KEY，所以是 auth 错误，退出码 1。
-    let (code, reply, _) = cli(&["call", "demo_meter", r#"{"units":2}"#, "--yes"]);
+    assert!(reply["hint"].as_str().unwrap().contains("--yes"));
+    let (code, text, _) = cli(&["call", "demo_meter", r#"{"units":2}"#]);
+    assert_eq!(code, 3);
+    assert!(text.as_str().unwrap().contains("--yes"), "{text}");
+    // 加了 --yes 才执行；密钥只从 context 来，这里没交，所以是 auth 错误，退出码 1。
+    let (code, reply, _) = cli(&["call", "demo_meter", r#"{"units":2}"#, "--yes", "--json"]);
     assert_eq!((code, &reply["error"]["kind"]), (1, &json!("auth")));
     // 报价为零不用确认。
-    let (code, reply, _) = cli(&["call", "demo_meter", r#"{"units":0}"#]);
+    let (code, reply, _) = cli(&["call", "demo_meter", r#"{"units":0}"#, "--json"]);
     assert_eq!((code, &reply["data"]), (0, &json!({"units": 0})));
 
+    // 参数不对、工具不认得：JSON 里的 bad_args，退出码 2
     for args in [
-        &["call", "demo_echo", r#"{"text":1}"#][..],
-        &["call", "demo_echo", "not json"],
-        &["call", "missing_tool", "{}"],
-        &["call", "demo_echo", "{}", "--bogus"],
-        &["describe"],
+        &["call", "demo_echo", r#"{"text":1}"#, "--json"][..],
+        &["call", "demo_echo", "not json", "--json"],
+        &["call", "missing_tool", "{}", "--json"],
+        &["describe", "missing_tool", "--json"],
     ] {
         let (code, reply, _) = cli(args);
         assert_eq!(
@@ -195,47 +220,39 @@ fn cli_quotes_charges_and_reports_errors_with_exit_codes() {
             "{args:?}"
         );
     }
-    let (code, reply, _) = cli(&["call", "demo_read", r#"{"file":"nope.txt"}"#]);
+    // 命令本身用错：用法印在标准错误，退出码 2
+    for args in [&["call", "demo_echo", "{}", "--bogus"][..], &["describe"]] {
+        let (code, stdout, stderr) = cli(args);
+        assert_eq!((code, &stdout), (2, &json!("")), "{args:?}");
+        assert!(stderr.contains("用法"), "{args:?}");
+    }
+    let (code, reply, _) = cli(&["call", "demo_read", r#"{"file":"nope.txt"}"#, "--json"]);
     assert_eq!(
         (code, &reply["error"]["message"]),
         (1, &json!("文件读不了。"))
     );
+    let (code, text, _) = cli(&["call", "demo_read", r#"{"file":"nope.txt"}"#]);
+    assert_eq!(code, 1);
+    assert!(text.as_str().unwrap().starts_with("出错（file）"), "{text}");
 }
 
 #[test]
 fn cli_saves_attachments_without_overwriting() {
     let out = tempfile::tempdir().unwrap();
     let dir = out.path().to_str().unwrap();
-    let args = |style: &str| {
-        [
-            "call".to_owned(),
-            "demo_read".into(),
-            format!(r#"{{"file":"examples/demo/sample.txt","attachment":"{style}"}}"#),
-            "--out".into(),
-            dir.into(),
-            "--json-only".into(),
-        ]
+    let call = |style: &str| {
+        let args = format!(r#"{{"file":"examples/demo/sample.txt","attachment":"{style}"}}"#);
+        let (code, reply, _) = cli(&["call", "demo_read", &args, "--out", dir, "--json"]);
+        assert_eq!(code, 0, "{reply}");
+        reply
     };
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    assert_eq!(
-        run_with(&demo(), args("temp_file"), &mut stdout, &mut stderr),
-        0
-    );
-    let meta: Value = serde_json::from_slice(&stderr).unwrap();
-    let saved = meta["attachments"][0]["path"].as_str().unwrap();
-    assert_eq!(fs::read(saved).unwrap(), include_bytes!("sample.txt"));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&stdout).unwrap(),
-        json!({"bytes": 119})
-    );
+    let reply = call("temp_file");
+    let saved = reply["attachments"][0]["path"].as_str().unwrap().to_owned();
+    assert_eq!(fs::read(&saved).unwrap(), include_bytes!("sample.txt"));
+    assert_eq!(reply["data"], json!({"bytes": 119}));
     // 同名文件已在：不覆盖，这一次的换个名字（-2）写在旁边。
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    assert_eq!(
-        run_with(&demo(), args("bytes"), &mut stdout, &mut stderr),
-        0
-    );
-    let meta: Value = serde_json::from_slice(&stderr).unwrap();
-    let second = meta["attachments"][0]["path"].as_str().unwrap();
+    let reply = call("bytes");
+    let second = reply["attachments"][0]["path"].as_str().unwrap();
     assert_ne!(second, saved);
     assert!(
         Path::new(second)
@@ -245,7 +262,7 @@ fn cli_saves_attachments_without_overwriting() {
             .unwrap()
             .ends_with("-2")
     );
-    assert_eq!(fs::read(saved).unwrap(), include_bytes!("sample.txt"));
+    assert_eq!(fs::read(&saved).unwrap(), include_bytes!("sample.txt"));
     assert!(Path::new(second).is_file());
 }
 
@@ -260,21 +277,24 @@ fn cli_runs_cheap_paid_calls_and_asks_only_by_the_rule() {
         .with_overrides(&[("demo_meter".to_string(), never)].into())
         .unwrap()
         .with_ledger(Ledger::At(dir.path().into()));
-    let run = |units: u32| {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let args = [
-            "call".to_string(),
-            "demo_meter".into(),
-            format!(r#"{{"units":{units}}}"#),
-        ];
-        let code = run_with(&toolkit, args, &mut out, &mut err);
-        (code, serde_json::from_slice::<Value>(&out).unwrap())
+    let run = |units: u32, more: &[&str]| {
+        let args = format!(r#"{{"units":{units}}}"#);
+        let mut all = vec!["call", "demo_meter", &args, "--json"];
+        all.extend_from_slice(more);
+        let (code, reply, _) = cli_with(&toolkit, &all);
+        (code, reply)
     };
-    // $0.02：不用问，直接执行（没设 ENGINE_KEY_DEMO_KEY，所以到了 auth）
-    let (code, reply) = run(2);
+    // $0.02：不用问，直接执行（没交 context，没有密钥，所以到了 auth）
+    let (code, reply) = run(2, &[]);
     assert_eq!((code, &reply["error"]["kind"]), (1, &json!("auth")));
+    // context 里交了密钥：照样不用问，执行、记账
+    let context = dir.path().join("context.json");
+    fs::write(&context, r#"{"keys":{"demo_key":"demo"}}"#).unwrap();
+    let context = context.to_str().unwrap();
+    let (code, reply) = run(2, &["--context", context]);
+    assert_eq!((code, &reply["usage"]["usd"]), (0, &json!(0.02)), "{reply}");
     // $0.6：超过单次，只报价、说明为什么，退出码 3
-    let (code, reply) = run(60);
+    let (code, reply) = run(60, &["--context", context]);
     assert_eq!(code, 3);
     assert!(
         reply["why"].as_str().unwrap().contains("超过 $0.5"),

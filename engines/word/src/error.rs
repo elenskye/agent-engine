@@ -117,7 +117,9 @@ impl Error {
             }
             Error::Locked => "请用户在 Word 里去掉打开密码、另存一份再给你。",
             Error::File(_) => "确认路径对、文件还在、App 允许读它。",
-            Error::BadSpec(_) => "照说明改排版计划或规范。",
+            Error::BadSpec(_) => {
+                "照出错处改规范、计划或样式；字段表见 engine describe word_format（或 word_style），段落编号对不上就重新 word_read 那一段。"
+            }
             Error::Unsupported(_) => "请用户在 Word 里另存为普通的 .docx 再给你。",
             Error::AppMissing(_) => "请用户在 Pages 里把文稿导出成 Word（.docx）再给你。",
             Error::AutomationDenied(_) => {
@@ -127,7 +129,9 @@ impl Error {
                 "请用户看一眼那个 App 是不是弹了对话框（比如要密码），关掉后再试。"
             }
             Error::BadRange(_) => "先用 word_outline 看一共几段，再改 from 或 paras。",
-            Error::BadDoc(_) => "照说明改文档内容（Markdown 或中性文档）再试。",
+            Error::BadDoc(_) => {
+                "照出错处改 markdown 或 doc；doc 的写法见 engine describe word_create，拿不准就改用 markdown。"
+            }
             Error::VerifyFailed(_) => {
                 "告诉用户引擎没能写出核对得过的文件，这次没有交出文件；可以换个写法再试。"
             }
@@ -221,6 +225,17 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// serde 读 JSON 参数出错的原文，去掉「at line … column …」（交给模型的只要哪个字段、错在哪）
+pub fn json_why(error: &serde_json::Error) -> String {
+    let mut text = error.to_string();
+    if error.line() > 0
+        && let Some(at) = text.rfind(" at line ")
+    {
+        text.truncate(at);
+    }
+    text
+}
 
 impl From<engine_core::Cancelled> for Error {
     fn from(_: engine_core::Cancelled) -> Error {

@@ -13,10 +13,13 @@ publish.workspace = true
 encoding = ["dep:chardetng", "dep:encoding_rs"]
 # 清理开发目录（src/clean.rs）和命令行 engine-clean：仓库根的 scripts/clean.sh 用，App 不用开
 clean = []
+# find 按正则找（src/find.rs 的 Finder::regex）：engine-txt 用
+regex = ["dep:regex"]
 
 [dependencies]
 chardetng = { version = "^1.0.0", optional = true }
 encoding_rs = { version = "^0.8.35", optional = true }
+regex = { version = "^1.13.2", optional = true }
 serde = { version = "^1.0.229", features = ["derive"] }
 serde_json = "^1.0.154"
 tempfile = "^3.27.0"

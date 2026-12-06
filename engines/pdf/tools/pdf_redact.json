@@ -5,7 +5,7 @@
   "params": {
     "type": "object",
     "properties": {
-      "file": {"type": "string", "description": "宿主授权的 PDF 文件标识。CLI 传本机路径。"},
+      "file": {"type": "string", "description": "PDF 的标识，命令行里是本机路径。", "details": "由宿主授权。"},
       "areas": {
         "type": "array",
         "items": {

@@ -8,14 +8,15 @@ use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 
 /// 导出最多等多久（秒）。
+#[cfg(target_os = "macos")]
 const TIMEOUT_SECS: u64 = 120;
 
 /// 交回 Numbers 导出的 .xlsx 的字节。
 #[cfg(target_os = "macos")]
 pub(crate) fn to_xlsx(bytes: &[u8], cancel: Option<&Cancel>) -> Result<Vec<u8>> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use engine_core::process::{self, Run, Stopped};
+    use std::process::Command;
+    use std::time::Duration;
 
     let Some(id) = bundle_id() else {
         return Err(Error::NumbersMissing);
@@ -24,47 +25,29 @@ pub(crate) fn to_xlsx(bytes: &[u8], cancel: Option<&Cancel>) -> Result<Vec<u8>> 
     let src = dir.0.join("in.numbers");
     let dst = dir.0.join("out.xlsx");
     std::fs::write(&src, bytes).map_err(|_| Error::NumbersFailed("写不了临时文件"))?;
-    let mut child = Command::new("/usr/bin/osascript")
-        .arg("-")
-        .arg(&src)
-        .arg(&dst)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| Error::NumbersFailed("运行不了 osascript"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(SCRIPT.replace("{ID}", id).as_bytes())
-            .map_err(|_| Error::NumbersFailed("运行不了 osascript"))?;
-    }
-    let started = Instant::now();
-    let status = loop {
-        if let Some(s) = child
-            .try_wait()
-            .map_err(|_| Error::NumbersFailed("运行不了 osascript"))?
-        {
-            break s;
-        }
-        if cancel.is_some_and(Cancel::is_cancelled) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::Cancelled);
-        }
-        if started.elapsed() > Duration::from_secs(TIMEOUT_SECS) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::NumbersFailed(
-                "等了两分钟 Numbers 还没导出完；第一次用要先打开 Numbers，点掉欢迎页和提示",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    let script = SCRIPT.replace("{ID}", id);
+    let run = Run {
+        input: Some(script.as_bytes()),
+        cancel,
+        limit: Some(Duration::from_secs(TIMEOUT_SECS)),
+        poll: Duration::from_millis(100),
+        ..Run::default()
     };
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        use std::io::Read;
-        let _ = e.read_to_string(&mut err);
-    }
+    let done = process::run(
+        Command::new("/usr/bin/osascript")
+            .arg("-")
+            .arg(&src)
+            .arg(&dst),
+        &run,
+    )
+    .map_err(|stopped| match stopped {
+        Stopped::Cancelled { .. } => Error::Cancelled,
+        Stopped::TimedOut { .. } => Error::NumbersFailed(
+            "等了两分钟 Numbers 还没导出完；第一次用要先打开 Numbers，点掉欢迎页和提示",
+        ),
+        Stopped::Spawn(_) | Stopped::Wait(_) => Error::NumbersFailed("运行不了 osascript"),
+    })?;
+    let (status, err) = (done.status, String::from_utf8_lossy(&done.stderr));
     if !status.success() {
         return Err(Error::NumbersFailed(if err.contains("-1743") {
             "没有允许控制 Numbers（系统设置 › 隐私与安全性 › 自动化）"

@@ -362,10 +362,10 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
     // 每张表上已经占了的地方（自动摆放时躲开），新建的图也算进去。
     let mut taken: HashMap<usize, Vec<(u32, u32, u32, u32)>> = HashMap::new();
 
-    // 改、删、新建都要在每一项里写 sheet；只写了顶层的（那是列出用的）时把这一点说出来。
+    // 改、删、新建都要在每一项里写 sheet；只写了顶层的（清单里没有）时把这一点说出来。
     let per_item = |item: &str, why: String| {
         if item.trim().is_empty() && !req.sheet.trim().is_empty() && why.starts_with("sheet 写") {
-            format!("sheet 要写在每一项里（顶层的 sheet 只在列出时用）：{why}")
+            format!("sheet 要写在每一项里（顶层的 sheet 不起作用）：{why}")
         } else {
             why
         }

@@ -136,7 +136,7 @@ mod mac {
     /// 工具包也收旧格式：只有文字，一行一段，编号、分段、找照常
     #[test]
     fn tools_read_and_find_old_formats() {
-        use engine_core::cli::LocalHost;
+        use engine_core::call::LocalHost;
         use serde_json::json;
         let (_dir, files) = made("tools");
         let host = LocalHost { yes: false };

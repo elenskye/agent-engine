@@ -118,8 +118,8 @@ fn parse(stdout: &[u8]) -> Result<RenderedPage, Error> {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use std::io::Read;
-    use std::process::{Command, Stdio};
+    use engine_core::process::{self, Finished, Run, Stopped};
+    use std::process::Command;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
@@ -167,66 +167,43 @@ mod mac {
             why: "起不了渲染用的代理。".into(),
         })?;
         let cfg = config(job, &dir.path.to_string_lossy(), proxy.port, test_origin);
-        let mut child = Command::new("/usr/bin/sandbox-exec")
-            .args([
-                "-p",
-                PROFILE,
-                "/usr/bin/osascript",
-                "-l",
-                "JavaScript",
-                "-e",
-                SCRIPT,
-            ])
-            .arg(cfg.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| Error::RenderFailed {
-                why: "起不了 osascript。".into(),
-            })?;
-        // 边跑边读（结果可能有几 MB，不读满了管道子进程就卡住）
-        let mut out = child.stdout.take().expect("stdout 接了管道");
-        let mut err = child.stderr.take().expect("stderr 接了管道");
-        let reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = out.read_to_end(&mut buf);
-            buf
-        });
-        let err_reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = (&mut err).take(64 * 1024).read_to_end(&mut buf);
-            buf
-        });
-        let begun = Instant::now();
-        let status = loop {
-            if cancel.check().is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Cancelled);
-            }
-            if begun.elapsed() >= limit {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::RenderFailed {
-                    why: "WebKit 没在限时内渲染完。".into(),
-                });
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::RenderFailed {
-                        why: "等不到 osascript。".into(),
-                    });
-                }
-            }
-        };
+        // 输出边跑边读（结果可能有几 MB），取消、超时就结束子进程（`engine_core::process`）
+        let ran = process::run(
+            Command::new("/usr/bin/sandbox-exec")
+                .args([
+                    "-p",
+                    PROFILE,
+                    "/usr/bin/osascript",
+                    "-l",
+                    "JavaScript",
+                    "-e",
+                    SCRIPT,
+                ])
+                .arg(cfg.to_string()),
+            &Run {
+                cancel: Some(cancel),
+                limit: Some(limit),
+                poll: Duration::from_millis(50),
+                ..Run::default()
+            },
+        );
         drop(proxy);
-        let stdout = reader.join().unwrap_or_default();
-        let stderr = err_reader.join().unwrap_or_default();
+        let Finished {
+            status,
+            stdout,
+            stderr,
+        } = ran.map_err(|stopped| match stopped {
+            Stopped::Cancelled { .. } => Error::Cancelled,
+            Stopped::TimedOut { .. } => Error::RenderFailed {
+                why: "WebKit 没在限时内渲染完。".into(),
+            },
+            Stopped::Spawn(_) => Error::RenderFailed {
+                why: "起不了 osascript。".into(),
+            },
+            Stopped::Wait(_) => Error::RenderFailed {
+                why: "等不到 osascript。".into(),
+            },
+        })?;
         if !status.success() {
             let line = String::from_utf8_lossy(&stderr);
             let last = line.trim().lines().last().unwrap_or("").trim();

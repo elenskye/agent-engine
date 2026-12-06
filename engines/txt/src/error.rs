@@ -30,6 +30,14 @@ pub enum Error {
     Unsupported(&'static str),
     /// 已取消。
     Cancelled,
+    /// 问法不对：正则写错、太大（core 的 `Finder::regex` 交回的一句话）。
+    BadQuery(String),
+    /// 这种格式只能读，不能改（EPUB、RTF）。
+    ReadOnlyFormat(crate::Format),
+    /// 这种编码只能读，不能照原样写回（HZ）；里面是编码名。
+    ReadOnlyEncoding(String),
+    /// 改出的文件没有通过核对。
+    VerifyFailed,
     /// 读文件出错（只留种类，不留路径）。
     Io(std::io::ErrorKind),
 }
@@ -48,6 +56,10 @@ impl Error {
             Error::TooLarge { .. } => "too_large",
             Error::Unsupported(_) => "unsupported",
             Error::Cancelled => "cancelled",
+            Error::BadQuery(_) => "bad_args",
+            Error::ReadOnlyFormat(_) => "read_only_format",
+            Error::ReadOnlyEncoding(_) => "read_only_encoding",
+            Error::VerifyFailed => "verify_failed",
             Error::Io(_) => "file",
         }
     }
@@ -68,6 +80,13 @@ impl Error {
             Error::TooLarge { .. } => "告诉用户文件太大，或请用户先拆开。".into(),
             Error::Unsupported(_) => "告诉用户这里读不了这种文件。".into(),
             Error::Cancelled => "用户取消了，不用重试。".into(),
+            Error::BadQuery(_) => "照说明改好正则再找；只找字的话去掉 regex。".into(),
+            Error::ReadOnlyFormat(_) => {
+                "EPUB、RTF 引擎不改：告诉用户在电子书或文字编辑器里改，或另存成 .txt、.md 再改。"
+                    .into()
+            }
+            Error::ReadOnlyEncoding(_) => "告诉用户先另存成 UTF-8 再改。".into(),
+            Error::VerifyFailed => "告诉用户这次没能改；可以少改几处、分几批再试。".into(),
             Error::Io(_) => "确认路径对、文件还在、有权限读。".into(),
         }
     }
@@ -76,7 +95,10 @@ impl Error {
     pub fn retry(&self) -> bool {
         matches!(
             self,
-            Error::UnknownEncoding | Error::BadEncodingName(_) | Error::BadRange(_)
+            Error::UnknownEncoding
+                | Error::BadEncodingName(_)
+                | Error::BadRange(_)
+                | Error::BadQuery(_)
         )
     }
 }
@@ -108,6 +130,12 @@ impl fmt::Display for Error {
             }
             Error::Unsupported(why) => write!(f, "{why}。"),
             Error::Cancelled => f.write_str("已取消。"),
+            Error::BadQuery(why) => f.write_str(why),
+            Error::ReadOnlyFormat(of) => write!(f, "{} 只能读，不能改。", of.label()),
+            Error::ReadOnlyEncoding(name) => {
+                write!(f, "{} 编码的文件只能读，不能照原样写回。", clip(name))
+            }
+            Error::VerifyFailed => f.write_str("改出的文件没有通过核对，没有交出文件。"),
             Error::Io(kind) => f.write_str(match kind {
                 std::io::ErrorKind::NotFound => "找不到这个文件。",
                 std::io::ErrorKind::PermissionDenied => "没有权限读这个文件。",
@@ -157,15 +185,13 @@ impl OtherFormat {
         }
     }
 
-    /// 管它的引擎。
-    pub fn engine(self) -> &'static str {
+    /// 改这种文件的工具；引擎不改的交 `None`。
+    pub fn edit_tool(self) -> Option<&'static str> {
         match self {
-            OtherFormat::Html => "engine-web",
-            OtherFormat::Pdf => "engine-pdf",
-            OtherFormat::Word => "engine-word",
-            OtherFormat::Sheet => "engine-excel",
-            OtherFormat::Slides => "engine-ppt",
-            OtherFormat::Image => "engine-image",
+            OtherFormat::Pdf => Some("pdf_edit"),
+            OtherFormat::Word => Some("word_edit"),
+            OtherFormat::Sheet => Some("excel_edit"),
+            OtherFormat::Html | OtherFormat::Slides | OtherFormat::Image => None,
         }
     }
 

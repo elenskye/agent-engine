@@ -31,6 +31,9 @@ ureq = { version = "^3.5.2", default-features = false, features = ["native-tls-n
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 ureq = { version = "^3.5.2", default-features = false, features = ["rustls", "gzip", "brotli"] }
 
+[dev-dependencies]
+tempfile = "^3.27.0"
+
 [features]
 # 模拟服务：测试和 App 的模拟模式用（Fake：模拟的网站、Tavily、渲染器）
 fake = []

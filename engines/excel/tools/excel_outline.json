@@ -1,24 +1,33 @@
 {
   "name": "excel_outline",
   "title": "表格概况",
-  "description": "看一份表格（.xlsx、.xlsm、CSV、.xls、.xlsb、.ods、Excel 2003 XML、Numbers）里有什么：每张表的名字、用到第几行哪一列、有内容的行数、猜的表头行和列名、隐藏的表行列、设了保护的、合并的格子、数组公式、有批注、透视表、扩展条件格式这类只能改格子、不能增删行列的地方（透视表数据源所在的表也算；图表、图片和表格对象不挡增删行）、图表页；表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、放在哪、数据源），要读它们用 excel_read 的 table。读表、找字之前先用它看表名和表头。行号、列字母都是文件里的物理位置，excel_read、excel_find 用同一套。.xls、.xlsb 只读得到公式的结果；CSV 的值都是文字。",
+  "description": "看一份表格里有什么：每张表的名字、大小、表头和列名、不能增删行列的地方、表格对象、透视表和图表。读、找、改之前先用它。",
+  "details": "认 .xlsx、.xlsm、CSV、.xls、.xlsb、.ods、Excel 2003 XML、Numbers。每张表给：名字、用到第几行哪一列、有内容的行数、猜的表头行和列名、隐藏的表行列、设了保护的、合并的格子、数组公式；有批注、透视表、扩展条件格式这类只能改格子、不能增删行列的地方（透视表数据源所在的表也算；图表、图片和表格对象不挡增删行）；图表页。表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、放在哪、数据源）也列出，要读它们用 excel_read 的 table。有图的表下面每张图一行：编号（这张表上从 1 数，excel_chart 的 chart 写它）、类型、标题、盖住哪块格子、分类和每个系列的数据范围（如 '销售'!$B$2:$B$13），只能改标题、只能看、不能删的标出来；没列就是没有。图多时文字只写前 30 张、每张前 3 个系列，别的只写张数：写 sheet 只看一张表，它上面的图全部列出。只有 .xlsx、.xlsm 列图表。行号、列字母都是文件里的物理位置，excel_read、excel_find 用同一套。.xls、.xlsb 只读得到公式的结果；CSV 的值都是文字。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": "表格文件的路径（.xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers）"
+        "description": "表格文件的路径",
+        "details": "认 .xlsx、.xlsm、.csv、.tsv、.xls、.xlsb、.ods、.numbers。"
+      },
+      "sheet": {
+        "type": "string",
+        "default": "",
+        "description": "只看这张表（或图表页）；不写看全部",
+        "details": "表名不分大小写。写了就只给这张表的概况，它上面的图全部列出、系列不省略；图多、没列全时用。"
       },
       "encoding": {
         "type": "string",
-        "description": "只对 CSV：强制按这个编码读，如 gbk、big5、utf-16le；不填就自己认。乱码时再用"
+        "description": "只对 CSV：强制的编码，如 gbk；不填自己认",
+        "details": "也可写 big5、utf-16le 这类；乱码时再用。"
       }
     },
     "required": [
       "file"
     ]
   },
-  "result": "每张表一段概况（名字、大小、表头、不能改的地方）；data 里是同一份的结构化数据。",
+  "result": "每张表一段概况（名字、大小、表头、不能改的地方），有图的表下面每张图一行；data 里是同一份的结构化数据，charts 是全部的图。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -34,12 +43,97 @@
         "items": {
           "type": "object"
         }
+      },
+      "charts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "图所在的表或图表页。"
+            },
+            "chart": {
+              "type": "integer",
+              "description": "这张表上的编号，从 1 数。"
+            },
+            "chartsheet": {
+              "type": "boolean",
+              "description": "是图表页上的图。"
+            },
+            "type": {
+              "type": "string",
+              "description": "column、bar、line、pie、area、scatter、doughnut、radar、bubble、stock、surface、带 _3d 的三维图、of_pie、combo（组合图，见 kinds）、other（新式图表等）。"
+            },
+            "kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "组合图里的每一种。"
+            },
+            "title": {
+              "type": "string",
+              "description": "标题的字；标题来自格子时是那一格当前的字。没有标题时不给。"
+            },
+            "title_ref": {
+              "type": "string",
+              "description": "标题来自哪一格（有才给）。"
+            },
+            "series": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "系列名（图里存的当前值）。"
+                  },
+                  "name_ref": {
+                    "type": "string",
+                    "description": "系列名来自哪一格。"
+                  },
+                  "categories": {
+                    "type": "string",
+                    "description": "分类（散点图是 x 值）的范围；直接写在图里的写「图里的值」。"
+                  },
+                  "values": {
+                    "type": "string",
+                    "description": "值的范围。"
+                  }
+                }
+              }
+            },
+            "at": {
+              "type": "string",
+              "description": "图盖住的格子范围，如 E2:L16；图表页上的图没有。"
+            },
+            "editable": {
+              "type": "boolean",
+              "description": "能不能改数据和类型（新式图表、数据透视图以外的标题都能改）。"
+            },
+            "grouped": {
+              "type": "boolean",
+              "description": "在组合里：能改，不能删（是才给）。"
+            },
+            "pivot": {
+              "type": "boolean",
+              "description": "数据透视图，只能列出（是才给）。"
+            },
+            "chart_ex": {
+              "type": "boolean",
+              "description": "新式图表（瀑布图、树状图等），只能列出（是才给）。"
+            }
+          }
+        },
+        "description": "全部的图（只有 .xlsx、.xlsm 有；写了 sheet 只有这张表的），文字里省略的这里也有。"
       }
     },
     "required": [
       "format",
       "recalc",
-      "sheets"
+      "sheets",
+      "charts"
     ]
   },
   "errors": [
@@ -64,7 +158,7 @@
     {
       "kind": "no_sheet",
       "message": "没有这个名字的表。",
-      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline（不写 sheet 看全部表）。",
       "retry": true
     },
     {
@@ -173,6 +267,32 @@
       },
       "expect": {
         "contains": "透视表「数据透视表1」A3:B6（数据源 「销售」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx"
+      },
+      "expect": {
+        "contains": "'销售'!$B$2:$B$13"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "sheet": "汇总"
+      },
+      "expect": {
+        "contains": "1. 饼图"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "不存在"
+      },
+      "expect": {
+        "error": "no_sheet"
       }
     }
   ]

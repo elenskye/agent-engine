@@ -58,7 +58,7 @@ fn samples_count_like_word() {
 
 #[test]
 fn word_check_reports_the_same_number() {
-    use engine_core::cli::LocalHost;
+    use engine_core::call::LocalHost;
     let dir = std::env::temp_dir().join(format!("engine-word-wc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("thesis-like.docx");

@@ -4,14 +4,15 @@
 
 ## 有哪些工具
 
-都是本机、只读、不联网、不花钱：`cost: local`、`confirm: never`、`effects: { network: false, writes: none }`。
+都是本机、不联网、不花钱：`cost: local`、`confirm: never`。前四个只看（`effects.writes: none`）；`txt_edit` 是改（`writes: new_bytes`：交回新文件的字节，不改原文件，1.2.0）。清单的说明分短版和长版（engine-core §1.1）：`engine tools` 交短版，`engine describe` 交长版。
 
 | 工具 | 做什么 | 主要参数 | 结果 |
 | --- | --- | --- | --- |
 | `txt_info` | 格式、编码和认法、换行、大小、行数、段数、字数；书名、作者、出版者、日期、front matter、标题数；纯文本认出来的章回数；Markdown 的 `#标签` 和各种链接的个数；EPUB 的目录项数、纸书页码（第几页到第几页、从哪来）、提示；字幕条数和起止时间 | `file`、`encoding` | `data`：`format`、`encoding`、`newline`、`bytes`、`lines`、`units`、`chars`、`title`、`creators`、`language`、`publisher`、`date`、`identifier`、`front_matter`、`headings`、`outline_guessed`（纯文本的目录是按章回标题认的）、`cues`、`time`、`page_source`、`pages`（`first`、`last`、`count`）、`warnings`、`tags`、`links`（`wiki`、`embed`、`link`、`image` 的个数） |
 | `txt_outline` | Markdown 的标题目录、EPUB 的目录、纯文本小说认出来的章回（写明「按章回标题认的」，`docs/design.md` §3.1），带目录序号（`1.1`）和行号（EPUB 是起始的纸书页码） | `file`、`depth`（默认 6）、`encoding` | `data`：`items`（`number`、`title`、`level`、`children`；Markdown、纯文本另有 `first`、`last`，EPUB 另有 `spine`、`file`、`page`）、`total` |
 | `txt_read` | 读一段，带位置标记 | `file`；`lines`（可加 `column`）/ `section` / `cues` / `time` / `pages` 五选一；EPUB 接着读的 `from`（和 `section`、`pages`、`column` 一起）；`max_chars`（默认 20000，200–100000）；`encoding` | `text` 里原文包在 `<file-text>` 里；`data`：`format`、`chars`、`units`、`keys`（读到的每个单元的稳定编号，v0.3.3）、`more`、`next`、`text`；`Output.next` 是接着读的参数 |
-| `txt_find` | 找一个词或一句话 | `file`、`query`、`max_hits`（默认 20）、`context`（默认 40）；范围同 `txt_read`；`encoding` | engine-core 的 `Found<Loc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`，另加命中那个单元的稳定编号 `key`，v0.3.3）、`total`、`truncated` |
+| `txt_find` | 找一个词、一句话，或按正则找（`regex`，1.2.0） | `file`、`query`、`regex`（默认 `false`）、`max_hits`（默认 20）、`context`（默认 40）；范围同 `txt_read`；`encoding` | engine-core 的 `Found<Loc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`，另加命中那个单元的稳定编号 `key`，v0.3.3；`how` 多了 `regex`）、`total`、`truncated` |
+| `txt_edit` | 改几处字，照原编码、BOM、换行写回（纯文本、Markdown、字幕；见下「改文件」） | `file`、`edits`（每处 `old`、`new`，可选 `all`、`lines` / `section` / `cues` / `time`；最多 200 处）、`check_only`、`encoding` | 新文件作为附件（整批通过、不是预览时）；`data`：`name`、`bytes`、`encoding`、`newline`、`changes`、`rejected`、`warnings` |
 
 - 位置：`Loc` 序列化带 `kind`：`{"kind":"lines","first":120,"last":120}`、`{"kind":"section","path":[…],"paragraph":3,"first":40,"last":42}`、`{"kind":"epub","spine":4,"file":"OEBPS/c1.xhtml","chapter":"Book One › CHAPTER I","paragraph":3,"page":"102"}`、`{"kind":"cue","index":12,"start_ms":723400,"end_ms":726100}`。给模型的写法在 `text` 里（「第 120 行」「第一章 › 一、背景，第 3 段（第 40 行）」「Book One › CHAPTER I，第 3 段，第 102 页」「#12 00:12:03,400 → 00:12:06,100」）。
 - `next` 的样子：`{"lines": "201-500"}`、`{"lines": "1", "column": 2001}`（一行太长、上次停在它中间）、`{"cues": "51-80"}`、EPUB 的 `{"pages": "110-115", "from": "4:5"}`、`{"from": "4:5", "column": 814}`；原样并进下一次 `txt_read` 的参数就行（上一次的 `from`、`column` 先去掉），不重复、不漏。
@@ -24,6 +25,19 @@
 - **标签**：`meta.tags`（照 Pomelo `tags.rs`，代码和 front matter 里的不算）。**链接**：`Unit.links`，`kind` 是 `wiki`（`[[…]]`）、`embed`（`![[…]]`）、`link`（`[字](地址)`、`<地址>`）、`image`（`![说明](路径)`）；`target` 是目标原样（柚子链接的模块名、附件的相对路径都照写），`text` 是显示的字，`at` 是记号在单元文字里的字节位置。柚子链接指到什么、反向链接归 Pomelo。
 - **提示框**：`UnitKind::Callout`，JSON 是 `{"kind":"callout","callout":"note"}`，`CalloutKind::label()` 是「备注」「提示」「重要」「注意」「小心」。
 - front matter 只认文件开头的那一块；文档中间两条 `---` 之间是正文。
+
+## 按正则找
+
+`txt_find` 加 `regex: true` 时 `query` 是一条 Rust `regex`，在每个单元原样的文字上找（Markdown 带记号，EPUB 是每一块的字，字幕去掉了标记），不归一化、不按词退，`how` 是 `regex`；一处不跨段（太长切开的一行照整行找），`^`、`$` 按行算，`.` 不跨行；范围从一行中间起时那里不算行首，命中要整个在范围里。写错报 `bad_args`。见 `docs/design.md` §4、`decisions/0012`。
+
+## 改文件（`txt_edit`）
+
+- **问法**：每处 `old`（原文里原样的一段字，照 `txt_read` 抄）换成 `new`；在范围里要正好一处，`all: true` 全换。位置都按改之前的文件算，各处不能重叠。
+- **整批一起过**：有一处不行，`rejected` 里写着第几处、种类（`not_found`、`ambiguous`、`overlap`、`unencodable`、`unwritable`、`bad_range`、`bad_text`、`too_many`）、位置和原因，`changes` 是空的、不交文件。App 要让用户只勾一部分，把勾上的几处重新交一次。
+- **结果**：`changes` 每处一条：`edit`（第几处，从 1 起）、`loc`（`Loc`）、`label`、`lines`、`new_lines`（原文件、新文件里的起止行）、`old`、`new`、`before`、`after`（原文前后各 20 字），给确认卡片用。`check_only: true` 只预览：照样生成并核对，不交文件（App 先预览、用户点了再调一次拿文件）。
+- **写回**：编码、BOM 照原样；换行照改的那一处原来用的；没改的部分逐字节不变；写完用另一种读法核对，不过报 `verify_failed`。原编码写不出的字拒绝（GBK 里的 emoji 这类）。细则见 `docs/design.md` §8。
+- **附件**：文件名照原文件名；写回原处还是另存、要不要留备份，由 App 定。
+- **Rust 接口**：`engine_txt::edit(字节, Some(文件名), &EditRequest, &Options) -> Edited`；请求能序列化、反序列化（确认卡片存了重放），结果能序列化。
 
 ## EPUB
 
@@ -46,6 +60,11 @@
 | `other_engine` | HTML、PDF、Word、表格（含 CSV）、幻灯片、图片；`hint` 写该用的工具（`web_extract`、`pdf_read`、`word_read`、`excel_read`、`ppt_read`） | 否 |
 | `drm`、`damaged` | 加密的 EPUB、坏文件（没有时间行的 srt、读不出来的 RTF） | 否 |
 | `bad_range` | 行号、标题、字幕序号、时间、页码超出；`message` 写清一共多少（「第 99 行，一共 7 行」「没有第 999 页；这本书的页码从 101 到 127，一共 27 页」） | 是 |
+| `read_only_format` | `txt_edit` 遇到 EPUB、RTF | 否 |
+| `read_only_encoding` | `txt_edit` 遇到 HZ 编码的文件（建议另存成 UTF-8） | 否 |
+| `verify_failed` | `txt_edit` 写出的文件没通过核对，没交文件 | 否 |
+
+`txt_edit` 的 `other_engine` 建议指到改的工具（`word_edit`、`excel_edit`、`pdf_edit`）；正则写错是通用的 `bad_args`。
 
 `message`、`hint` 用引擎自己的（带细节），不是清单里的通用说法。
 
@@ -54,6 +73,7 @@
 - **`Ctx.files`**：`read(path)` 交文件的字节；App 在这里管哪些路径能读（不许读的报 `file`）。RTF 也只要字节（引擎从标准输入交给 `textutil`），用不到 `local_path`。
 - **`Ctx.cancel`**：长文件读到一半能停（解码前后、每 1024 行、每 256 个单元查一次；RTF 的子进程取消就杀）。
 - 不用密钥、不花钱、不联网：`Ctx.approve`、`Ctx.keys`、`Ctx.prices` 不会被调到。
+- **附件**：`txt_edit` 交回的新文件在 `Output.attachments`（字节）；命令行写进 `--out` 或临时文件夹。App 按 `effects.writes = new_bytes` 决定给不给模型、写回前要不要问用户。
 
 ```rust
 let toolkit = engine_txt::tools::toolkit().with_overrides(&my_overrides)?;  // App 启动时建一次

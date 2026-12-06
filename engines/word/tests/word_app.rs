@@ -378,7 +378,7 @@ fn markdown_of(r: &engine_word::Reading) -> String {
 fn word_creates_from_real_files() {
     use engine_core::Cancel;
     use engine_core::call::AttachmentContent;
-    use engine_core::cli::LocalHost;
+    use engine_core::call::LocalHost;
     use engine_word::read::Container;
 
     let dir = PathBuf::from(std::env::var_os("ENGINE_WORD_REAL").expect("设 ENGINE_WORD_REAL"));

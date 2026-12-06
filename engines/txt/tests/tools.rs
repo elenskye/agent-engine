@@ -4,7 +4,7 @@
 use std::sync::Once;
 
 use engine_core::Cancel;
-use engine_core::cli::LocalHost;
+use engine_core::call::LocalHost;
 use serde_json::{Value, json};
 
 fn samples() {
@@ -21,7 +21,13 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     let names: Vec<&str> = toolkit.manifest().iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["txt_info", "txt_outline", "txt_read", "txt_find"]
+        vec![
+            "txt_info",
+            "txt_outline",
+            "txt_read",
+            "txt_find",
+            "txt_edit"
+        ]
     );
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
@@ -131,16 +137,12 @@ fn outline_numbers_match_section_reads() {
     assert_eq!(by_number.text, by_title.text);
 }
 
-/// engine-core 的命令行骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
+/// 只装本引擎跑一次 `engine` 命令的骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
 fn cli(args: &[&str]) -> (i32, String) {
     samples();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = engine_core::cli::run_with(
-        &engine_txt::tools::toolkit(),
-        args.iter().copied(),
-        &mut out,
-        &mut err,
-    );
+    let code =
+        engine_core::command::run_kit(&engine_txt::tools::toolkit(), args, &mut out, &mut err);
     (i32::from(code), String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -155,7 +157,12 @@ fn command_line() {
     assert_eq!(code, 0);
     let spec: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(spec["name"], "txt_find");
-    let (code, out) = cli(&["call", "txt_info", r#"{"file":"samples/out/big5.txt"}"#]);
+    let (code, out) = cli(&[
+        "call",
+        "txt_info",
+        r#"{"file":"samples/out/big5.txt"}"#,
+        "--json",
+    ]);
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
     assert!(v["text"].as_str().unwrap().contains("Big5（猜的）"));
@@ -163,6 +170,7 @@ fn command_line() {
         "call",
         "txt_read",
         r#"{"file":"samples/out/utf8.txt","lines":"99"}"#,
+        "--json",
     ]);
     assert_eq!(code, 1);
     assert!(out.contains("bad_range"));

@@ -18,7 +18,11 @@ fn is_common_error(kind: &str) -> bool {
 pub struct ToolSpec {
     pub name: String,
     pub title: String,
+    /// 短说明：一两句，一定发给模型（`docs/design.md` §1.1）。
     pub description: String,
+    /// 长说明的其余部分：只在要长版时拼在 `description` 后面。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
     pub params: Value,
     pub result: String,
     pub result_schema: Value,
@@ -31,7 +35,33 @@ pub struct ToolSpec {
     pub examples: Vec<Example>,
 }
 
+/// 交给模型的说明要哪一版（`docs/design.md` §1.1）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Detail {
+    /// 短版：只有 `description`（工具和每个参数的），`details` 都去掉。
+    #[default]
+    Brief,
+    /// 长版：`details` 拼在 `description` 后面。
+    Full,
+}
+
+/// 工具 `description` 最多几个字（按字符数）。
+pub const MAX_DESCRIPTION: usize = 150;
+/// 参数 `description` 最多几个字。
+pub const MAX_PARAM_DESCRIPTION: usize = 60;
+
 impl ToolSpec {
+    /// 拼好的一版：没有 `details` 这一项（和 1.1 的清单同一个格式）。
+    pub fn render(&self, detail: Detail) -> ToolSpec {
+        let mut spec = self.clone();
+        if let (Detail::Full, Some(details)) = (detail, spec.details.take()) {
+            spec.description = format!("{}\n\n{details}", spec.description);
+        }
+        spec.details = None;
+        schema::render(&mut spec.params, detail);
+        spec
+    }
+
     /// 校验参数并给缺失字段补默认值。App 可以在调工具前预览结果。
     pub fn prepare_args(&self, args: &Value) -> Result<Value, SpecError> {
         schema::check(&self.params, "params").map_err(|detail| self.invalid(detail))?;
@@ -191,10 +221,19 @@ fn check_spec(spec: &ToolSpec) -> Result<(), String> {
             return Err(format!("{key} 不能为空"));
         }
     }
+    if spec.description.chars().count() > MAX_DESCRIPTION {
+        return Err(format!(
+            "description 超过 {MAX_DESCRIPTION} 字，细节挪进 details"
+        ));
+    }
+    if spec.details.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        return Err("details 不能是空的（没有就不写）".into());
+    }
     schema::check(&spec.params, "params")?;
     if spec.params["type"] != "object" {
         return Err("params 最外层必须是 object".into());
     }
+    schema::check_descriptions(&spec.params, "params", MAX_PARAM_DESCRIPTION)?;
     schema::check(&spec.result_schema, "result_schema")?;
     if !spec.confirm.is_valid() {
         return Err("确认门槛必须是有限的非负金额".into());

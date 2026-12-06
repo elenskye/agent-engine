@@ -805,6 +805,12 @@ pub(super) fn web_find(
         let (article, rendering) = fetched_article(web, &opts, &got, mode, ctx)?;
         let pages = follow_pages(web, &opts, article, &got.url, mode, args, ctx)?;
         notes = page_lines(&pages.article, pages.stopped.as_ref());
+        if got.truncated {
+            notes.push(format!(
+                "网页超过 {}，只在前面那部分里找。",
+                super::fetch::size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes) as usize)
+            ));
+        }
         if let Some(at) = got.cached_at {
             notes.push(cache_line(at));
         }

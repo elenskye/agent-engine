@@ -1,13 +1,14 @@
 {
   "name": "excel_format",
   "title": "设置表格格式",
-  "description": "给 .xlsx、.xlsm 设格式：数字格式（写 Excel 的格式码）、加粗、斜体、下划线、字号、字色、底色、水平和垂直对齐、自动换行、边框，列宽、行高，冻结窗格。先用 excel_outline 看表名，用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。位置一律用现在读到的物理地址。做不到：条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（先用 excel_create 建成 .xlsx，或请用户另存成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "description": "给 .xlsx、.xlsm 设格式：数字格式、字体、颜色、底色、对齐、换行、边框、列宽、行高、冻结窗格；值和公式不动。改值用 excel_edit。",
+  "details": "先用 excel_outline 看表名，用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。位置一律用现在读到的物理地址。做不到：条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（先用 excel_create 建成 .xlsx，或请用户另存成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": "要设格式的 .xlsx 或 .xlsm 文件路径。"
+        "description": "要设格式的 .xlsx 或 .xlsm 文件路径"
       },
       "cells": {
         "type": "array",
@@ -16,42 +17,43 @@
           "properties": {
             "sheet": {
               "type": "string",
-              "description": "表名；只有一张表时可以省略。",
+              "description": "表名；只有一张表时可省略",
               "default": ""
             },
             "range": {
               "type": "string",
-              "description": "B3、B2:D20、整列 B 或 B:D、整行 3 或 3:5。"
+              "description": "B3、B2:D20、整列 B 或 B:D、整行 3 或 3:5"
             },
             "number_format": {
               "type": "string",
-              "description": "Excel 的数字格式码，如 0.0%、#,##0.00、yyyy-mm-dd、@；General 恢复常规。"
+              "description": "Excel 的数字格式码，如 0.0%、yyyy-mm-dd；General 恢复常规",
+              "details": "也可写 #,##0.00、@（文字）这类。"
             },
             "bold": {
               "type": "boolean",
-              "description": "加粗；false 取消加粗。"
+              "description": "加粗；false 取消加粗"
             },
             "italic": {
               "type": "boolean",
-              "description": "斜体；false 取消。"
+              "description": "斜体；false 取消"
             },
             "underline": {
               "type": "boolean",
-              "description": "下划线；false 取消。"
+              "description": "下划线；false 取消"
             },
             "font_size": {
               "type": "number",
               "minimum": 1,
               "maximum": 409,
-              "description": "字号（磅）。"
+              "description": "字号（磅）"
             },
             "font_color": {
               "type": "string",
-              "description": "字色 #RRGGBB；空字符串恢复自动颜色。"
+              "description": "字色 #RRGGBB；空字符串恢复自动颜色"
             },
             "fill": {
               "type": "string",
-              "description": "底色 #RRGGBB；空字符串去掉底色。"
+              "description": "底色 #RRGGBB；空字符串去掉底色"
             },
             "align": {
               "type": "string",
@@ -60,7 +62,7 @@
                 "center",
                 "right"
               ],
-              "description": "水平对齐。"
+              "description": "水平对齐"
             },
             "valign": {
               "type": "string",
@@ -69,11 +71,11 @@
                 "center",
                 "bottom"
               ],
-              "description": "垂直对齐。"
+              "description": "垂直对齐"
             },
             "wrap": {
               "type": "boolean",
-              "description": "自动换行；false 取消。"
+              "description": "自动换行；false 取消"
             },
             "border": {
               "type": "string",
@@ -83,7 +85,8 @@
                 "bottom",
                 "none"
               ],
-              "description": "all 每格细线框；outline 范围的外框（只用在有界范围）；bottom 每格下边线；none 去掉边框。"
+              "description": "all 每格框；outline 外框；bottom 下边线；none 去掉",
+              "details": "all 是每格细线框；outline 是整个范围的外框，只用在有界范围；bottom 是每格下边线；none 去掉边框。"
             }
           },
           "required": [
@@ -92,7 +95,7 @@
         },
         "maxItems": 1000,
         "default": [],
-        "description": "要设格式的范围和样子，按顺序叠加。"
+        "description": "要设格式的范围和样子，按顺序叠加"
       },
       "columns": {
         "type": "array",
@@ -101,18 +104,18 @@
           "properties": {
             "sheet": {
               "type": "string",
-              "description": "表名；只有一张表时可以省略。",
+              "description": "表名；只有一张表时可省略",
               "default": ""
             },
             "cols": {
               "type": "string",
-              "description": "列字母，B 或 B:D。"
+              "description": "列字母，B 或 B:D"
             },
             "width": {
               "type": "number",
               "minimum": 0,
               "maximum": 255,
-              "description": "列宽（Excel 的字符宽度）。"
+              "description": "列宽（Excel 的字符宽度）"
             }
           },
           "required": [
@@ -122,7 +125,7 @@
         },
         "maxItems": 1000,
         "default": [],
-        "description": "要改的列宽。"
+        "description": "要改的列宽"
       },
       "rows": {
         "type": "array",
@@ -131,18 +134,18 @@
           "properties": {
             "sheet": {
               "type": "string",
-              "description": "表名；只有一张表时可以省略。",
+              "description": "表名；只有一张表时可省略",
               "default": ""
             },
             "rows": {
               "type": "string",
-              "description": "行号，1 或 1:3。"
+              "description": "行号，1 或 1:3"
             },
             "height": {
               "type": "number",
               "minimum": 0,
               "maximum": 409,
-              "description": "行高（磅）。"
+              "description": "行高（磅）"
             }
           },
           "required": [
@@ -152,7 +155,7 @@
         },
         "maxItems": 1000,
         "default": [],
-        "description": "要改的行高。"
+        "description": "要改的行高"
       },
       "freeze": {
         "type": "array",
@@ -161,12 +164,13 @@
           "properties": {
             "sheet": {
               "type": "string",
-              "description": "表名；只有一张表时可以省略。",
+              "description": "表名；只有一张表时可省略",
               "default": ""
             },
             "cell": {
               "type": "string",
-              "description": "冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结。"
+              "description": "冻结线右下的第一格，如 B2；空字符串取消冻结",
+              "details": "A2 冻结第一行，B1 冻结 A 列，B2 两样都冻。"
             }
           },
           "required": [
@@ -175,12 +179,12 @@
         },
         "maxItems": 1000,
         "default": [],
-        "description": "冻结或取消冻结窗格，每张表一项。"
+        "description": "冻结或取消冻结窗格，每张表一项"
       },
       "check_only": {
         "type": "boolean",
         "default": false,
-        "description": "只预览：照样生成新文件并核对，但不交文件。"
+        "description": "只预览：照样生成并核对，不交文件"
       }
     },
     "required": [

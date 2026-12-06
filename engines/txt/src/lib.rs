@@ -1,7 +1,8 @@
-//! engine-txt：Peck、Pith、Pomelo 共用的纯文本引擎。
+//! engine-txt：Pith、Pomelo 共用的纯文本引擎。
 //!
 //! 读 txt（猜编码）、Markdown、EPUB、RTF、字幕 srt / vtt，交回带位置的文字、目录和元数据，
-//! 并提供统一的 `txt_find`。只读不写。接口见 `docs/design.md`。
+//! 并提供统一的 `txt_find`（也认正则）；[`edit`] 改纯文本、Markdown、字幕里的几处字，照原编码、BOM、换行交回新文件的字节。
+//! 接口见 `docs/design.md`。
 //!
 //! ```no_run
 //! let doc = engine_txt::open("小说.txt", &engine_txt::Options::default())?;
@@ -15,6 +16,7 @@
 mod chapters;
 mod chunks;
 mod detect;
+mod edit;
 mod encoding;
 mod epub;
 mod error;
@@ -39,23 +41,53 @@ use std::path::Path;
 
 pub use chunks::Chunk;
 pub use detect::detect;
+pub use edit::{
+    Changed, EDIT_MAX, EditRequest, Edited, LineSpan, RejectKind, Rejected, TextEdit, edit,
+};
 pub use encoding::{Decoded, decode};
 /// 取消和文字来源用 engine-core 的（`decisions/0002`）。
 pub use engine_core::find::Source;
 /// find 的问法和答法（engine-core 的）。
 pub use engine_core::find::{Found, Hit, Match, Query};
 pub use engine_core::{Cancel, Cancelled};
-/// 压缩包里一个文件解压后最多多大。
-pub use epub::{ENTRY_MAX, epub_entry};
+pub use epub::epub_entry;
 pub use error::{Error, OtherFormat};
-pub use find::find;
-pub use loc::{Loc, timestamp};
-pub use read::{Excerpt, READ_CHARS, READ_CHARS_MAX, Span};
+pub use loc::Loc;
+pub(crate) use loc::timestamp;
+pub(crate) use read::{READ_CHARS, Span};
 pub use types::{
     Anchor, CalloutKind, DEFAULT_MAX_BYTES, DetectedBy, Document, Encoding, Field, Format,
     FrontMatter, HtmlHints, ImageRef, Link, LinkKind, Meta, Newline, NoteRef, Options, OutlineItem,
     PageBreak, PageSource, Unit, UnitKind,
 };
+
+/// 只给本仓库的测试用（feature `samples`，不是公共接口）：读一段、挑范围、find 这些 crate 内部的接口。
+#[cfg(feature = "samples")]
+#[doc(hidden)]
+pub mod testing {
+    use std::ops::Range;
+
+    pub use crate::epub::ENTRY_MAX;
+    pub use crate::find::find;
+    pub use crate::loc::timestamp;
+    pub use crate::read::{Excerpt, READ_CHARS, READ_CHARS_MAX, Span};
+    use crate::{Document, Error};
+
+    /// `Document` 的 crate 内部方法。
+    pub trait DocumentExt {
+        fn read(&self, span: Option<&Span>, max_chars: usize) -> Result<Excerpt, Error>;
+        fn select(&self, span: &Span) -> Result<Range<usize>, Error>;
+    }
+
+    impl DocumentExt for Document {
+        fn read(&self, span: Option<&Span>, max_chars: usize) -> Result<Excerpt, Error> {
+            self.read_span(span, max_chars)
+        }
+        fn select(&self, span: &Span) -> Result<Range<usize>, Error> {
+            self.select_span(span)
+        }
+    }
+}
 
 /// 一个 Markdown 单元去掉行内标记后、find 比的字（对照测试用，不是公共接口）。
 #[cfg(feature = "samples")]

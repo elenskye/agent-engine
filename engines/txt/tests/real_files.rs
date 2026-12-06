@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 mod common;
 
-use engine_txt::{DetectedBy, Document, Format, Loc, Newline, Options, OutlineItem, Query, Span};
+use engine_txt::testing::{DocumentExt, Span};
+use engine_txt::{DetectedBy, Document, Format, Loc, Newline, Options, OutlineItem, Query};
 
 fn root() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("ENGINE_TXT_LOCAL")?);
@@ -582,7 +583,8 @@ fn snippets(d: &Document, count: usize, seed: u64, simplify: bool) -> (usize, us
             want_line + 2
         ))
         .unwrap();
-        let found = engine_txt::find(d, &q, Some(&scope), &engine_txt::Cancel::new()).unwrap();
+        let found =
+            engine_txt::testing::find(d, &q, Some(&scope), &engine_txt::Cancel::new()).unwrap();
         let hit = found.hits.iter().any(|h| matches!(h.location, Loc::Lines { first, last } | Loc::Section { first, last, .. } if first <= want_line && want_line <= last.max(first)));
         if hit && found.hits[0].how == engine_txt::Match::Phrase {
             ok += 1;
@@ -616,7 +618,8 @@ fn random_snippets_are_found_where_they_came_from() {
     if let Some(d) = open(&root, "txt/novels/hongloumeng-web.gbk-crlf.txt") {
         let t = std::time::Instant::now();
         let f =
-            engine_txt::find(&d, &Query::new("林黛玉"), None, &engine_txt::Cancel::new()).unwrap();
+            engine_txt::testing::find(&d, &Query::new("林黛玉"), None, &engine_txt::Cancel::new())
+                .unwrap();
         eprintln!(
             "整本找「林黛玉」：{} 处，{:?}（debug）",
             f.total,
@@ -896,7 +899,8 @@ fn random_epub_snippets_are_found_where_they_came_from() {
                 outline: vec![],
                 units: d.units[lo..(i + 3).min(d.units.len())].to_vec(),
             };
-            let found = engine_txt::find(&near, &q, None, &engine_txt::Cancel::new()).unwrap();
+            let found =
+                engine_txt::testing::find(&near, &q, None, &engine_txt::Cancel::new()).unwrap();
             let at = chars[start].0
                 + (u.text[chars[start].0..end].len()
                     - u.text[chars[start].0..end].trim_start().len());
@@ -1019,7 +1023,8 @@ fn real_epub_page_breaks_are_found_on_both_sides() {
                     let mut q = Query::new(snippet.replace(['\n', '\t'], " "));
                     q.max_hits = 1000;
                     let found =
-                        engine_txt::find(&near, &q, None, &engine_txt::Cancel::new()).unwrap();
+                        engine_txt::testing::find(&near, &q, None, &engine_txt::Cancel::new())
+                            .unwrap();
                     let want = u.locate(at..at + 1);
                     if found.hits.iter().any(|h| h.location == want) {
                         ok += 1;
@@ -1089,7 +1094,8 @@ fn random_markdown_snippets_are_found_where_they_came_from() {
                 outline: vec![],
                 units: d.units[i.saturating_sub(2)..(i + 3).min(d.units.len())].to_vec(),
             };
-            let found = engine_txt::find(&near, &q, None, &engine_txt::Cancel::new()).unwrap();
+            let found =
+                engine_txt::testing::find(&near, &q, None, &engine_txt::Cancel::new()).unwrap();
             if found.hits.iter().any(|h| key(&h.location) == key(&u.loc))
                 && found.hits[0].how == engine_txt::Match::Phrase
             {

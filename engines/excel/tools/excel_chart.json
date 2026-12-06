@@ -1,18 +1,14 @@
 {
   "name": "excel_chart",
-  "title": "列出、新建、修改表格里的图表",
-  "description": "列出、新建、修改、删除 .xlsx、.xlsm 里的图表。只给 file（和可选的 sheet）时列出：每张表（含图表页）上的图，编号（这张表上从 1 数）、类型、标题、每个系列的名字和它用的数据范围（如 '销售'!$B$2:$B$13）、放在哪块格子；只读，不交文件。add 新建一张嵌在表上的图：type 是 column（竖柱）、bar（横条）、line（折线）、pie（饼）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。edit 改已有的图，chart 写列出时的编号，只改给了的几样：title（空字符串去掉标题）、data 和 series_in（按新区域重排系列，原来系列的颜色等格式按先后留着）、type（只在 column、bar、line、pie 之间换）。delete 删一张嵌在表上的图。一批里的编号都按改之前列出的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移，不用另外改。做不到：组合图、三维图、散点图、面积图只能列出、改标题，不能改数据和类型；新式图表（瀑布图、树状图等）、数据透视图只能列出，不能改；组合（几张图、形状组在一起）里的图能改标题、数据和类型，不能删（请用户在 Excel 里取消组合再删）；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设颜色、坐标轴、数据标签、图例位置这些样子。CSV、TSV 存不了图表（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "title": "新建、修改、删除表格里的图表",
+  "description": "在 .xlsx、.xlsm 里新建、改、删柱形图、条形图、折线图、饼图，交回新文件。有哪些图、图的编号看 excel_outline。",
+  "details": "add、edit、delete 至少给一项（只给 file 报 bad_args：列出图表在 excel_outline）。add 新建一张嵌在表上的图：type 是 column（竖柱）、bar（横条）、line（折线）、pie（饼）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。edit 改已有的图，chart 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、data 和 series_in（按新区域重排系列，原来系列的颜色等格式按先后留着）、type（只在 column、bar、line、pie 之间换）。delete 删一张嵌在表上的图。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移，不用另外改。做不到：组合图、三维图、散点图、面积图只能改标题，不能改数据和类型；新式图表（瀑布图、树状图等）、数据透视图不能改；组合（几张图、形状组在一起）里的图能改标题、数据和类型，不能删（请用户在 Excel 里取消组合再删）；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设颜色、坐标轴、数据标签、图例位置这些样子。CSV、TSV 存不了图表（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": ".xlsx 或 .xlsm 文件路径。"
-      },
-      "sheet": {
-        "type": "string",
-        "default": "",
-        "description": "列出时只列这张表（或图表页）上的图；不写列出全部。只在列出时用：新建、改、删的表写在 add、edit、delete 的每一项里。"
+        "description": ".xlsx 或 .xlsm 文件路径"
       },
       "add": {
         "type": "array",
@@ -22,7 +18,7 @@
             "sheet": {
               "type": "string",
               "default": "",
-              "description": "图放在哪张表上；只有一张表时可以省略。"
+              "description": "图放在哪张表上；只有一张表时可省略"
             },
             "type": {
               "type": "string",
@@ -32,11 +28,11 @@
                 "line",
                 "pie"
               ],
-              "description": "column 竖柱、bar 横条、line 折线、pie 饼。"
+              "description": "column 竖柱、bar 横条、line 折线、pie 饼"
             },
             "data": {
               "type": "string",
-              "description": "数据区域，如 A1:C13；数据在别的表上写 '表名'!A1:C13。"
+              "description": "数据区域，如 A1:C13；别的表上写 '表名'!A1:C13"
             },
             "series_in": {
               "type": "string",
@@ -45,15 +41,17 @@
                 "rows"
               ],
               "default": "columns",
-              "description": "columns：第一行是系列名、第一列是分类、每列一个系列；rows：第一列是系列名、第一行是分类、每行一个系列。"
+              "description": "columns 每列一个系列；rows 每行一个系列",
+              "details": "columns：第一行是系列名、第一列是分类；rows：第一列是系列名、第一行是分类。"
             },
             "title": {
               "type": "string",
-              "description": "图的标题；不写就不加标题（只有一个系列时 Excel 显示系列名）。"
+              "description": "图的标题；不写就不加标题",
+              "details": "只有一个系列时 Excel 显示系列名。"
             },
             "at": {
               "type": "string",
-              "description": "图左上角的格子，如 E2；不写放在数据右边。"
+              "description": "图左上角的格子，如 E2；不写放在数据右边"
             },
             "size": {
               "type": "object",
@@ -63,17 +61,17 @@
                   "minimum": 1,
                   "maximum": 100,
                   "default": 8,
-                  "description": "图宽几列。"
+                  "description": "图宽几列"
                 },
                 "rows": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 500,
                   "default": 15,
-                  "description": "图高几行。"
+                  "description": "图高几行"
                 }
               },
-              "description": "图占几列几行，默认 8 列 × 15 行。"
+              "description": "图占几列几行"
             }
           },
           "required": [
@@ -83,7 +81,7 @@
         },
         "maxItems": 50,
         "default": [],
-        "description": "要新建的图。"
+        "description": "要新建的图"
       },
       "edit": {
         "type": "array",
@@ -93,20 +91,20 @@
             "sheet": {
               "type": "string",
               "default": "",
-              "description": "图所在的表或图表页；只有一张表上有图时可以省略。"
+              "description": "图所在的表或图表页；只有一张表上有图时可省略"
             },
             "chart": {
               "type": "integer",
               "minimum": 1,
-              "description": "列出时这张表上的图的编号。"
+              "description": "excel_outline 里这张表上图的编号"
             },
             "title": {
               "type": "string",
-              "description": "新标题；空字符串去掉标题。"
+              "description": "新标题；空字符串去掉标题"
             },
             "data": {
               "type": "string",
-              "description": "新的数据区域，写法同 add 的 data。"
+              "description": "新的数据区域，写法同 add 的 data"
             },
             "series_in": {
               "type": "string",
@@ -114,7 +112,8 @@
                 "columns",
                 "rows"
               ],
-              "description": "新数据按列还是按行分系列；只给 data 时默认 columns。要和 data 一起给：只换方向也要把 data 照原样写上。"
+              "description": "按列还是按行分系列；要和 data 一起给",
+              "details": "只给 data 时默认 columns；只换方向也要把 data 照原样写上。"
             },
             "type": {
               "type": "string",
@@ -124,7 +123,7 @@
                 "line",
                 "pie"
               ],
-              "description": "换成哪种图。"
+              "description": "换成哪种图"
             }
           },
           "required": [
@@ -133,7 +132,7 @@
         },
         "maxItems": 50,
         "default": [],
-        "description": "要改的图，只改给了的几样。"
+        "description": "要改的图，只改给了的几样"
       },
       "delete": {
         "type": "array",
@@ -143,12 +142,12 @@
             "sheet": {
               "type": "string",
               "default": "",
-              "description": "图所在的表；只有一张表上有图时可以省略。"
+              "description": "图所在的表；只有一张表上有图时可省略"
             },
             "chart": {
               "type": "integer",
               "minimum": 1,
-              "description": "列出时这张表上的图的编号。"
+              "description": "excel_outline 里这张表上图的编号"
             }
           },
           "required": [
@@ -157,19 +156,19 @@
         },
         "maxItems": 50,
         "default": [],
-        "description": "要删的图（嵌在表上的）。"
+        "description": "要删的图（嵌在表上的）"
       },
       "check_only": {
         "type": "boolean",
         "default": false,
-        "description": "只预览：照样生成新文件并核对，但不交文件。"
+        "description": "只预览：照样生成并核对，不交文件"
       }
     },
     "required": [
       "file"
     ]
   },
-  "result": "列出时：文字按表列出每张图的编号、类型、标题、系列和数据范围、位置；data.charts 是结构化的同样内容。新建、修改、删除时：文字给出每处做了什么、拒绝的操作和提醒，data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。",
+  "result": "文字给出每处做了什么、拒绝的操作和提醒；data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。",
   "errors": [
     {
       "kind": "not_spreadsheet",
@@ -190,12 +189,6 @@
       "retry": false
     },
     {
-      "kind": "no_sheet",
-      "message": "没有这个名字的表。",
-      "hint": "照说明里列出的表名重写 sheet，或先用 excel_outline 看表名。",
-      "retry": true
-    },
-    {
       "kind": "web_page",
       "message": "这其实是网页（HTML），不是表格文件。",
       "hint": "请用户在 Excel 里打开后另存成 .xlsx。",
@@ -203,8 +196,8 @@
     },
     {
       "kind": "read_only_format",
-      "message": "这种表格格式只支持读取格子，读不了也改不了图表。",
-      "hint": "请用户先另存成 .xlsx，再列出或改图表。",
+      "message": "这种表格格式只支持读取格子，改不了图表。",
+      "hint": "请用户先另存成 .xlsx，再改图表。",
       "retry": false
     },
     {
@@ -217,90 +210,6 @@
   "result_schema": {
     "type": "object",
     "properties": {
-      "charts": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "sheet": {
-              "type": "string",
-              "description": "图所在的表或图表页。"
-            },
-            "chart": {
-              "type": "integer",
-              "description": "这张表上的编号，从 1 数。"
-            },
-            "chartsheet": {
-              "type": "boolean",
-              "description": "是图表页上的图。"
-            },
-            "type": {
-              "type": "string",
-              "description": "column、bar、line、pie、area、scatter、doughnut、radar、bubble、stock、surface、带 _3d 的三维图、of_pie、combo（组合图，见 kinds）、other（新式图表等）。"
-            },
-            "kinds": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "组合图里的每一种。"
-            },
-            "title": {
-              "type": "string",
-              "description": "标题的字；标题来自格子时是那一格当前的字。没有标题时不给。"
-            },
-            "title_ref": {
-              "type": "string",
-              "description": "标题来自哪一格（有才给）。"
-            },
-            "series": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "系列名（图里存的当前值）。"
-                  },
-                  "name_ref": {
-                    "type": "string",
-                    "description": "系列名来自哪一格。"
-                  },
-                  "categories": {
-                    "type": "string",
-                    "description": "分类（散点图是 x 值）的范围；直接写在图里的写「图里的值」。"
-                  },
-                  "values": {
-                    "type": "string",
-                    "description": "值的范围。"
-                  }
-                }
-              }
-            },
-            "at": {
-              "type": "string",
-              "description": "图盖住的格子范围，如 E2:L16；图表页上的图没有。"
-            },
-            "editable": {
-              "type": "boolean",
-              "description": "能不能改数据和类型（新式图表、数据透视图以外的标题都能改）。"
-            },
-            "grouped": {
-              "type": "boolean",
-              "description": "在组合里：能改，不能删（是才给）。"
-            },
-            "pivot": {
-              "type": "boolean",
-              "description": "数据透视图，只能列出（是才给）。"
-            },
-            "chart_ex": {
-              "type": "boolean",
-              "description": "新式图表（瀑布图、树状图等），只能列出（是才给）。"
-            }
-          }
-        },
-        "description": "列出时：每张图。"
-      },
       "preview": {
         "type": "array",
         "items": {
@@ -344,7 +253,7 @@
         "file": "samples/out/xlsx/charts.xlsx"
       },
       "expect": {
-        "contains": "'销售'!$B$2:$B$13"
+        "error": "bad_args"
       }
     },
     {
@@ -448,7 +357,13 @@
     },
     {
       "args": {
-        "file": "samples/out/old/report2003.xls"
+        "file": "samples/out/old/report2003.xls",
+        "add": [
+          {
+            "type": "line",
+            "data": "A1:B3"
+          }
+        ]
       },
       "expect": {
         "error": "read_only_format"

@@ -2,13 +2,15 @@
 //!
 //! 范围（`Span`）先挑单元：按行的两头只看范围里的行，从一行中间起的只看那个字以后。
 //! Markdown 比的是去掉行内标记后的文字（`markdown::Plain`），交回的前后文也是去掉标记的，位置照原文。
+//! 按正则找（`Query.regex`）时在每个单元原样的文字上找，Markdown 也带记号（`decisions/0012`）。
 
 use engine_core::find::{Finder, Found, Query};
 
 use crate::markdown::Plain;
 use crate::{Cancel, Document, Error, Format, Loc, Span};
 
-/// 在 `doc` 里找 `query`；`span` 只在一部分里找。位置是 [`Loc`]（`label()` 是给模型的写法）。
+/// 在 `doc` 里找 `query`；`span` 只在一部分里找。位置是 [`Loc`]（`label()` 是给模型的写法）。测试用（`testing`）。
+#[cfg_attr(not(feature = "samples"), allow(dead_code))]
 pub fn find(
     doc: &Document,
     query: &Query,
@@ -26,6 +28,9 @@ pub(crate) fn find_by<L>(
     cancel: &Cancel,
     at: impl Fn(&crate::Unit, Loc) -> L,
 ) -> Result<Found<L>, Error> {
+    if query.regex {
+        return find_regex(doc, query, span, cancel, at);
+    }
     let mut finder = Finder::new(query);
     for (n, (i, text, offset)) in doc.scoped(span)?.into_iter().enumerate() {
         if n % 256 == 0 {
@@ -46,6 +51,110 @@ pub(crate) fn find_by<L>(
     }
     cancel.check()?;
     Ok(finder.finish())
+}
+
+/// 按正则找：在单元原样的文字上找（Markdown 带记号，`decisions/0012`）。
+///
+/// - 一行太长切成的几块连起来找，跨块的也找得到；
+/// - 范围从一行（或 EPUB 一块）中间起时，前面那一个字也交给正则当上文，`^`、`\b` 照原文判断（不会在范围起点算行首）；
+///   从那个字起的一处不算（命中要整个在范围里）。
+fn find_regex<L>(
+    doc: &Document,
+    query: &Query,
+    span: Option<&Span>,
+    cancel: &Cancel,
+    at: impl Fn(&crate::Unit, Loc) -> L,
+) -> Result<Found<L>, Error> {
+    // 多要一处：上文那个字起的一处去掉以后还够数
+    let wide = Query {
+        max_hits: query.max_hits.saturating_add(1),
+        ..query.clone()
+    };
+    let mut finder: Finder<Option<L>> = Finder::regex(&wide).map_err(Error::BadQuery)?;
+    let entries = doc.scoped(span)?;
+    let line = |i: usize| match &doc.units[i].loc {
+        Loc::Lines { first, last } | Loc::Section { first, last, .. } if first == last => {
+            Some(*first)
+        }
+        _ => None,
+    };
+    let mut dropped = 0;
+    let mut k = 0;
+    while k < entries.len() {
+        if k % 256 == 0 {
+            cancel.check()?;
+        }
+        let (i, _, offset) = entries[k];
+        // 同一行切开的几块：下标挨着、同一行、后一块从头起
+        let mut j = k + 1;
+        while j < entries.len()
+            && line(i).is_some()
+            && entries[j].0 == entries[j - 1].0 + 1
+            && line(entries[j].0) == line(i)
+            && entries[j].2 == 0
+        {
+            j += 1;
+        }
+        // 范围起点前面的那一个字（同一行里的）
+        let before = if offset > 0 {
+            doc.units[i].text[..offset].chars().next_back()
+        } else if i > 0 && line(i).is_some() && line(i - 1) == line(i) {
+            doc.units[i - 1].text.chars().next_back()
+        } else {
+            None
+        };
+        let mut joined = String::new();
+        if let Some(c) = before {
+            joined.push(c);
+        }
+        let cut = joined.len();
+        let mut pieces = vec![]; // （在 joined 里从哪起，单元，单元里的偏移，长度）
+        for &(u, t, off) in &entries[k..j] {
+            pieces.push((joined.len(), u, off, t.len()));
+            joined.push_str(t);
+        }
+        let unit = &doc.units[i];
+        finder.scan(&joined, unit.source, |r| {
+            if r.start < cut {
+                dropped += 1;
+                return None;
+            }
+            let &(from, u, off, len) = pieces
+                .iter()
+                .rev()
+                .find(|p| p.0 <= r.start)
+                .unwrap_or(&pieces[0]);
+            let start = r.start - from;
+            let end = (r.end - from).min(len);
+            let unit = &doc.units[u];
+            Some(at(unit, unit.locate(start + off..end + off)))
+        });
+        k = j;
+    }
+    cancel.check()?;
+    let found = finder.finish();
+    // 上文那个字起的一处只可能是第一组的第一处，那时还没列满，`locate` 一定调到了，total 减得准
+    let total = found.total.saturating_sub(dropped);
+    let mut hits: Vec<_> = found
+        .hits
+        .into_iter()
+        .filter_map(|h| {
+            Some(engine_core::find::Hit {
+                location: h.location?,
+                before: h.before,
+                matched: h.matched,
+                after: h.after,
+                how: h.how,
+                source: h.source,
+            })
+        })
+        .collect();
+    hits.truncate(query.max_hits);
+    Ok(Found {
+        truncated: total > hits.len(),
+        hits,
+        total,
+    })
 }
 
 #[cfg(test)]
@@ -136,7 +245,7 @@ mod tests {
         let all = find(&d, &Query::new("第1句"), None, &Cancel::new())
             .unwrap()
             .total;
-        let col = Span::lines("1").unwrap().from_column(5);
+        let col = Span::lines("1").unwrap().at_column(5);
         let after = find(&d, &Query::new("第1句"), Some(&col), &Cancel::new())
             .unwrap()
             .total;

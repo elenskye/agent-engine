@@ -6,7 +6,7 @@ use std::sync::Once;
 
 use engine_core::Cancel;
 use engine_core::call::AttachmentContent;
-use engine_core::cli::LocalHost;
+use engine_core::call::LocalHost;
 use serde_json::{Value, json};
 
 fn samples() {
@@ -285,16 +285,12 @@ fn apps_override_by_name_and_export() {
     );
 }
 
-/// engine-core 的命令行骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
+/// 只装本引擎跑一次 `engine` 命令的骨架（`engine` 命令在仓库根的 `cli/`，那边另有测试）。
 fn cli(args: &[&str]) -> (i32, String) {
     samples();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = engine_core::cli::run_with(
-        &engine_excel::tools::toolkit(),
-        args.iter().copied(),
-        &mut out,
-        &mut err,
-    );
+    let code =
+        engine_core::command::run_kit(&engine_excel::tools::toolkit(), args, &mut out, &mut err);
     (i32::from(code), String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -302,8 +298,8 @@ fn cli(args: &[&str]) -> (i32, String) {
 fn command_line() {
     let (code, out) = cli(&["tools"]);
     assert_eq!(code, 0);
-    let tools: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 8);
+    let all: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(all["tools"].as_array().unwrap().len(), 8);
     let (code, out) = cli(&["describe", "excel_find"]);
     assert_eq!(code, 0);
     assert!(
@@ -313,6 +309,7 @@ fn command_line() {
         "call",
         "excel_find",
         r#"{"file":"samples/out/xlsx/budget.xlsx","query":"房租"}"#,
+        "--json",
     ]);
     assert_eq!(code, 0);
     let v: Value = serde_json::from_str(&out).unwrap();
@@ -327,16 +324,17 @@ fn command_line() {
         "call",
         "excel_read",
         r#"{"file":"samples/out/xlsx/budget.xlsx","sheet":"预算 表","rows":"3"}"#,
-        "--json-only",
+        "--json",
     ]);
     assert_eq!(code, 0);
     let v: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["rows"][0]["row"], json!(3));
+    assert_eq!(v["data"]["rows"][0]["row"], json!(3));
     // 工具出错退出码 1，参数不对 2
     let (code, out) = cli(&[
         "call",
         "excel_outline",
         r#"{"file":"samples/fixed/locked.xlsx"}"#,
+        "--json",
     ]);
     assert_eq!(code, 1);
     assert!(out.contains("\"kind\":\"locked\""));

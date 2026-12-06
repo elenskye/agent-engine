@@ -851,13 +851,13 @@ fn real_table_edits() {
     assert!(written > 0, "没有验收到任何有表格对象的样本");
 }
 
-/// `excel_chart` 在真实副本上：每份列出图表（不能崩），有图的再改第一张图的标题、在图点到的表第 1 行后
+/// `excel_chart` 在真实副本上：每份经概况（`excel_outline`）列出图表（不能崩），有图的再改第一张图的标题、在图点到的表第 1 行后
 /// 插一行（图跟着移），每份再试着新建一张柱形图。只在内存中改，独立核对在各自的函数里跑；拒绝的按原因列出。
 #[test]
 #[ignore]
 fn real_charts() {
     use engine_excel::Error;
-    use engine_excel::chart::{ChartRequest, chart, list};
+    use engine_excel::chart::{ChartRequest, chart};
     use engine_excel::edit::{AddRows, Edit, edit};
     let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
     let (mut files, mut with_charts, mut listed) = (0, 0, 0);
@@ -868,23 +868,23 @@ fn real_charts() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let bytes = std::fs::read(&path).unwrap();
         let open = Open::new(&name);
-        let start = Instant::now();
-        let charts = match list(&bytes, &open, "") {
-            Ok(c) => c,
-            Err(Error::Locked | Error::ReadOnlyFormat) => continue,
+        match engine_excel::sniff(&bytes, &name) {
+            Ok(Format::Xlsx | Format::Xlsm) => {}
+            Ok(_) | Err(Error::Locked) => continue,
             Err(e) => panic!("{name}: {e}"),
-        };
-        files += 1;
-        let ms = start.elapsed().as_millis();
-        if ms > slowest.0 {
-            slowest = (ms, format!("{name} 列出"));
         }
+        let start = Instant::now();
         let book = match Book::open(&bytes, &open) {
             Ok(b) => b,
             Err(e) => panic!("{name}: {e}"),
         };
-        if !matches!(book.format, Format::Xlsx | Format::Xlsm) {
-            continue;
+        let outline = book.outline().unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!outline.charts_broken, "{name}: 图表读不出");
+        let charts = outline.charts;
+        files += 1;
+        let ms = start.elapsed().as_millis();
+        if ms > slowest.0 {
+            slowest = (ms, format!("{name} 概况"));
         }
         let mut tries: Vec<(&str, Result<engine_excel::edit::EditResult, Error>)> = vec![];
         if let Some(c) = charts.first() {

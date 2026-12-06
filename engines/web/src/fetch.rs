@@ -13,16 +13,16 @@
 use crate::Error;
 use crate::cache::{How, PageCache, Variant, Want};
 use crate::cookies::Jar;
+use crate::pacer::HostPacer;
 use crate::render::{RenderMode, Renderer};
-use crate::robots::{Robots, Verdict};
+use crate::robots::{Source, Verdict};
 use crate::transport::{Request, Transport};
 use engine_core::Cancel;
 use engine_core::call::Zeroizing;
-use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use url::Url;
 
 /// App 能改到的上限。
@@ -251,7 +251,8 @@ pub fn fetch(
         robots_check(&start, opts, transport, cancel)?;
     }
     let max_bytes = opts.max_bytes.min(LIMITS.max_bytes);
-    if let Some(cache) = opts.cache.as_ref().filter(|_| !opts.fresh) {
+    let cache = page_cache(opts);
+    if let Some(cache) = cache.filter(|_| !opts.fresh) {
         let want = Want {
             allow_private: opts.allow_private,
             follow_other_sites: opts.follow_other_sites,
@@ -263,7 +264,7 @@ pub fn fetch(
         }
     }
     let (got, left_site) = fetch_live(start.clone(), opts, transport, cancel)?;
-    if let Some(cache) = &opts.cache {
+    if let Some(cache) = cache {
         let how = How {
             checked: !opts.allow_private,
             left_site,
@@ -273,6 +274,16 @@ pub fn fetch(
         cache.put(&start, &got, how);
     }
     Ok(got)
+}
+
+/// 这次抓取用的页面缓存：磁盘上的（几个调用方共用）不给带 App 请求头的抓取用：`Accept`、`Accept-Language`
+/// 以外的任何一个（Cookie、Authorization、自定义头）都算（1.2.0，`docs/decisions/0012`）。
+fn page_cache(opts: &FetchOptions) -> Option<&PageCache> {
+    let cache = opts.cache.as_deref()?;
+    let private = opts.headers.iter().any(|(n, _)| {
+        !n.eq_ignore_ascii_case("accept") && !n.eq_ignore_ascii_case("accept-language")
+    });
+    (cache.on_disk_dir().is_none() || !private).then_some(cache)
 }
 
 /// 真去抓：交回抓到的，和跳转里有没有跳到别的网站。
@@ -544,17 +555,17 @@ pub(crate) fn robots_check(
         return Ok(());
     }
     let origin = url.origin().ascii_serialization();
-    let robots = match opts.cache.as_ref().and_then(|c| c.robots(&origin)) {
+    let source = match opts.cache.as_ref().and_then(|c| c.robots(&origin)) {
         Some(r) => r,
         None => {
             let r = load_robots(&origin, opts, transport, cancel)?;
             if let Some(cache) = &opts.cache {
-                let ttl = if matches!(r, Robots::Unreachable { .. }) {
+                let ttl = if matches!(r, Source::Unreachable { .. }) {
                     ROBOTS_RETRY
                 } else {
                     ROBOTS_TTL
                 };
-                cache.put_robots(&origin, r.clone(), ttl);
+                cache.put_robots(&origin, &r, ttl);
             }
             r
         }
@@ -563,7 +574,7 @@ pub(crate) fn robots_check(
         Some(q) => format!("{}?{q}", url.path()),
         None => url.path().to_string(),
     };
-    match robots.check(&path) {
+    match source.parse(&product(&opts.user_agent)).check(&path) {
         Verdict::Allowed => Ok(()),
         Verdict::Disallowed(rule) => Err(Error::RobotsDisallowed { rule }),
         Verdict::Unreachable(why) => Err(Error::RobotsUnreachable { why }),
@@ -577,7 +588,7 @@ fn load_robots(
     opts: &FetchOptions,
     transport: &dyn Transport,
     cancel: &Cancel,
-) -> Result<Robots, Error> {
+) -> Result<Source, Error> {
     let url = Url::parse(&format!("{origin}/robots.txt")).map_err(|_| Error::BadUrl)?;
     let ro = FetchOptions {
         timeout: opts.timeout.min(Duration::from_secs(10)),
@@ -603,16 +614,16 @@ fn load_robots(
         renderer: None,
     };
     Ok(match fetch_live(url, &ro, transport, cancel) {
-        Ok((got, _)) => Robots::parse(&got.bytes, &product(&opts.user_agent)),
+        Ok((got, _)) => Source::text(&got.bytes),
         Err(Error::HttpStatus { status }) if status == 429 || status >= 500 => {
-            Robots::Unreachable {
+            Source::Unreachable {
                 why: format!("HTTP {status}"),
             }
         }
-        Err(Error::Network) => Robots::Unreachable {
+        Err(Error::Network) => Source::Unreachable {
             why: "连不上".into(),
         },
-        Err(Error::Timeout) => Robots::Unreachable {
+        Err(Error::Timeout) => Source::Unreachable {
             why: "超时".into()
         },
         Err(
@@ -620,7 +631,7 @@ fn load_robots(
             | Error::TooManyRedirects
             | Error::InsecureRedirect { .. }
             | Error::Blocked { .. },
-        ) => Robots::AllowAll,
+        ) => Source::AllowAll,
         Err(e) => return Err(e),
     })
 }
@@ -642,39 +653,6 @@ fn host_of(url: &Url) -> String {
         .to_ascii_lowercase()
         .trim_start_matches("www.")
         .to_string()
-}
-
-/// 同一站点两次请求之间至少隔多久（Pith 隔 1.5 s）。App 持有一份、几次抓取共用；要不要用由 App 定。
-pub struct HostPacer {
-    gap: Duration,
-    next: Mutex<HashMap<String, Instant>>,
-}
-
-impl HostPacer {
-    pub fn new(gap: Duration) -> Self {
-        Self {
-            gap,
-            next: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// 等到可以请求这个站点为止；等的时候每 50 ms 查一次取消。
-    pub fn wait(&self, host: &str, cancel: &Cancel) -> Result<(), Error> {
-        let until = {
-            let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            let at = next.get(host).copied().filter(|t| *t > now).unwrap_or(now);
-            next.insert(host.to_string(), at + self.gap);
-            at
-        };
-        while Instant::now() < until {
-            cancel.check().map_err(|_| Error::Cancelled)?;
-            std::thread::sleep(
-                Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())),
-            );
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -823,22 +801,5 @@ mod tests {
         );
         assert_eq!(product("Pith/1.3.0 (Macintosh)"), "pith");
         assert_eq!(product("engine-web/0.5.0"), "engine-web");
-    }
-
-    #[test]
-    fn pacer_spaces_requests_to_the_same_site() {
-        let pacer = HostPacer::new(Duration::from_millis(120));
-        let cancel = Cancel::new();
-        let start = Instant::now();
-        pacer.wait("example.com", &cancel).unwrap();
-        pacer.wait("other.example", &cancel).unwrap();
-        assert!(start.elapsed() < Duration::from_millis(60), "不同站点不等");
-        pacer.wait("example.com", &cancel).unwrap();
-        assert!(start.elapsed() >= Duration::from_millis(110));
-        cancel.cancel();
-        assert_eq!(
-            pacer.wait("example.com", &cancel).unwrap_err(),
-            Error::Cancelled
-        );
     }
 }

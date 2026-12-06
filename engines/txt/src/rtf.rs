@@ -1,6 +1,6 @@
 //! RTF（只在 macOS）：借系统的 `textutil` 转成纯文字，一行一段，位置是转出来的文字的行号（`docs/design.md` §3.5）。
 //!
-//! 字节从标准输入交给 `/usr/bin/textutil`，不写临时文件；一次性子进程，等的时候查取消，取消就杀掉。
+//! 字节从标准输入交给 `/usr/bin/textutil`，不写临时文件；一次性子进程，经 `engine_core::process` 起，等的时候查取消，取消就杀掉。
 //! 只交文字，不留粗体、颜色。选 textutil 不选 AppKit 的理由见 `decisions/0004`。
 
 use crate::{Document, Error, Options};
@@ -36,9 +36,8 @@ pub(crate) fn read(_bytes: &[u8], _opts: &Options) -> Result<Document, Error> {
 
 #[cfg(target_os = "macos")]
 mod sys {
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use engine_core::process::{self, Run, Stopped};
+    use std::process::Command;
 
     use crate::{Cancel, Error};
 
@@ -46,61 +45,29 @@ mod sys {
 
     /// RTF 字节 → 文字（让 textutil 写 UTF-16）。textutil 读坏文件时退出码也是 0，只在 stderr 写一句，所以「没有输出、stderr 有话」算坏了。
     pub(super) fn textutil(bytes: &[u8], cancel: &Cancel) -> Result<String, Error> {
-        let mut child = Command::new(TEXTUTIL)
-            .args([
-                "-stdin",
-                "-format",
-                "rtf",
-                "-convert",
-                "txt",
-                "-encoding",
-                "UTF-16",
-                "-stdout",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| Error::Unsupported("没找到系统的 textutil"))?;
-        let (mut stdin, mut stdout, mut stderr) = (
-            child.stdin.take().unwrap(),
-            child.stdout.take().unwrap(),
-            child.stderr.take().unwrap(),
-        );
-        // 输入、输出各走一条线程，免得管道写满了互相等。
-        let (status, out, err) = std::thread::scope(|s| {
-            s.spawn(move || {
-                let _ = stdin.write_all(bytes);
-            });
-            let out = s.spawn(move || {
-                let mut v = vec![];
-                let _ = stdout.read_to_end(&mut v);
-                v
-            });
-            let err = s.spawn(move || {
-                let mut v = vec![];
-                let _ = stderr.read_to_end(&mut v);
-                v
-            });
-            let status = loop {
-                if cancel.is_cancelled() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                match child.try_wait() {
-                    Ok(Some(st)) => break Some(Ok(st)),
-                    Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                    Err(e) => break Some(Err(e)),
-                }
-            };
-            (
-                status,
-                out.join().unwrap_or_default(),
-                err.join().unwrap_or_default(),
-            )
-        });
-        let status = status.ok_or(Error::Cancelled)??;
+        cancel.check()?;
+        let mut command = Command::new(TEXTUTIL);
+        command.args([
+            "-stdin",
+            "-format",
+            "rtf",
+            "-convert",
+            "txt",
+            "-encoding",
+            "UTF-16",
+            "-stdout",
+        ]);
+        let run = Run {
+            input: Some(bytes),
+            cancel: Some(cancel),
+            ..Run::default()
+        };
+        let done = process::run(&mut command, &run).map_err(|stopped| match stopped {
+            Stopped::Spawn(_) => Error::Unsupported("没找到系统的 textutil"),
+            Stopped::Cancelled { .. } | Stopped::TimedOut { .. } => Error::Cancelled,
+            Stopped::Wait(e) => e.into(),
+        })?;
+        let (status, out, err) = (done.status, done.stdout, done.stderr);
         if !status.success() || (out.is_empty() && !err.iter().all(u8::is_ascii_whitespace)) {
             return Err(Error::Damaged);
         }

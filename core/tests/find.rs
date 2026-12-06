@@ -255,3 +255,55 @@ fn dashes_at_query_edges_match_words_joined_in_the_text() {
         }
     }
 }
+
+#[cfg(feature = "regex")]
+#[test]
+fn regex_finds_on_the_original_text() {
+    let mut query = Query::new(r"第\d+章");
+    query.regex = true;
+    let mut finder = Finder::<usize>::regex(&query).unwrap();
+    finder.scan("第1章 開始\n第23章 結尾", Source::Text, |r| r.start);
+    let found = finder.finish();
+    assert_eq!(found.total, 2);
+    assert_eq!(found.hits[1].matched, "第23章");
+    assert_eq!(found.hits[1].how, Match::Regex);
+    // 不归一化：简繁不互认；^ 按行算；空的匹配跳过
+    let mut q = Query::new("^开");
+    q.regex = true;
+    let mut f = Finder::<usize>::regex(&q).unwrap();
+    f.scan("開始\n开始", Source::Text, |r| r.start);
+    assert_eq!(
+        f.finish()
+            .hits
+            .iter()
+            .map(|h| h.location)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+    let mut q = Query::new("x*");
+    q.regex = true;
+    let mut f = Finder::<usize>::regex(&q).unwrap();
+    f.scan("abc", Source::Text, |r| r.start);
+    assert_eq!(f.finish().total, 0);
+    // 写错了、太大：一句中文
+    let mut q = Query::new("(abc");
+    q.regex = true;
+    assert!(
+        Finder::<usize>::regex(&q)
+            .err()
+            .unwrap()
+            .starts_with("正则写得不对")
+    );
+    let mut q = Query::new(r"\w{1000}{1000}");
+    q.regex = true;
+    assert!(
+        Finder::<usize>::regex(&q)
+            .err()
+            .unwrap()
+            .starts_with("正则太大")
+    );
+    // Finder::new 不管 regex：一律当字找
+    let mut f = Finder::<usize>::new(&q);
+    f.scan("abc", Source::Text, |r| r.start);
+    assert_eq!(f.finish().total, 0);
+}

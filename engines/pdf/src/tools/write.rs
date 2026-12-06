@@ -8,8 +8,55 @@ use crate::{Document, Error, compose, edit, mathpix};
 
 use super::{
     Ctx, Output, Quote, ToolError, attachment, bad_args, decode, file, languages, open, open_main,
-    report, secret, selected,
+    report, secret, selected, why,
 };
+
+/// 读改动单。读不进来时先逐项找出写错的那项标注，说清它这种要哪些字段；别处的错交出错原文。
+fn plan(value: &Value) -> Result<Plan, ToolError> {
+    serde_json::from_value(value.clone()).map_err(|error| {
+        let marks = value["add"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let wrong = marks.iter().enumerate().find_map(|(index, mark)| {
+            serde_json::from_value::<edit::Mark>(mark.clone())
+                .err()
+                .map(|error| (index, mark, error))
+        });
+        match wrong {
+            Some((index, mark, error)) => ToolError::new(
+                "bad_args",
+                why(&format!("plan.add 第 {} 项", index + 1), &error),
+                mark_needs(mark["kind"].as_str().unwrap_or_default()),
+                false,
+            ),
+            None => ToolError::new(
+                "bad_args",
+                why("plan", &error),
+                "照出错的字段改 plan；完整格式见 engine describe pdf_edit。",
+                false,
+            ),
+        }
+    })
+}
+
+/// 每种标注要的字段，和 pdf_edit 清单里 kind 的 details 一致。
+fn mark_needs(kind: &str) -> &'static str {
+    match kind {
+        "highlight" | "underline" | "strikeout" => {
+            "这种标注要 quads（每行文字一个四边形）和 color。"
+        }
+        "note" => "note 要 color，正文写在 contents。",
+        "textBox" => "textBox 要 text、fontSize、color，可选 border。",
+        "ink" => "ink 要 strokes 和 stroke。",
+        "shape" => "shape 要 shape 和 stroke，可选 fill；直线、箭头的 shape 另给 start、end。",
+        "image" => "image 要 format（png 或 jpeg）和 bytes。",
+        "link" => "link 要 target（page 或 url）。",
+        _ => {
+            "kind 只能是 highlight、underline、strikeout、note、textBox、ink、shape、image、link；每项都要 source、page、rect。"
+        }
+    }
+}
 
 fn pdf_output(bytes: Vec<u8>, save: &Save, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
     ctx.cancel.check()?;
@@ -32,7 +79,7 @@ pub(super) fn edit(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let plan: Plan = decode(&args["plan"], "请按 PDF 改动单格式提供 plan。")?;
+    let plan = plan(&args["plan"])?;
     if !plan.redact.is_empty() {
         return Err(bad_args("永久涂黑请单独使用 pdf_redact，并请用户确认。"));
     }
@@ -198,4 +245,37 @@ pub(super) fn split(
         &Save::default(),
         ctx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::plan;
+
+    #[test]
+    fn wrong_mark_says_what_its_kind_needs() {
+        let rect = json!({"x": 1, "y": 1, "width": 5, "height": 5});
+        let error = plan(&json!({"add": [
+            {"source": 0, "page": 1, "rect": rect, "kind": "note", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}},
+            {"source": 0, "page": 1, "rect": rect, "kind": "highlight", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}
+        ]}))
+        .unwrap_err();
+        assert_eq!(error.kind, "bad_args");
+        assert!(
+            error.message.starts_with("plan.add 第 2 项写得不对"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("quads"), "{}", error.message);
+        assert!(error.hint.contains("quads") && error.hint.contains("color"));
+    }
+
+    #[test]
+    fn other_plan_errors_carry_serde_text() {
+        let error = plan(&json!({"pages": [{"source": 0, "page": 1}], "redcat": []})).unwrap_err();
+        assert!(error.message.contains("redcat"), "{}", error.message);
+        assert!(!error.message.contains(" at line "));
+        assert!(error.hint.contains("engine describe pdf_edit"));
+    }
 }

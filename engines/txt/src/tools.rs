@@ -6,13 +6,16 @@
 
 use std::sync::OnceLock;
 
-use engine_core::call::{Ctx, Handler, Output, Quote, ToolError, Toolkit};
+use engine_core::call::{
+    Attachment, AttachmentContent, Ctx, Handler, Output, Quote, ToolError, Toolkit,
+};
 use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
 use crate::{
-    Document, Error, Format, LinkKind, Loc, Options, OutlineItem, Span, UnitKind, timestamp,
+    Document, EditRequest, Edited, Error, Format, LinkKind, Loc, Newline, Options, OutlineItem,
+    Span, UnitKind, timestamp,
 };
 
 const MANIFEST: &[&str] = &[
@@ -20,6 +23,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/txt_outline.json"),
     include_str!("../tools/txt_read.json"),
     include_str!("../tools/txt_find.json"),
+    include_str!("../tools/txt_edit.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -36,6 +40,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("txt_outline", Handler::new(txt_outline)),
             ("txt_read", Handler::new(txt_read)),
             ("txt_find", Handler::new(txt_find)),
+            ("txt_edit", Handler::new(txt_edit)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -129,7 +134,7 @@ fn span(args: &Value) -> Result<Option<Span>, ToolError> {
         None => None,
         Some((key, value)) => Some(
             match *key {
-                "lines" => Span::lines(value).map(|s| s.from_column(column)),
+                "lines" => Span::lines(value).map(|s| s.at_column(column)),
                 "section" => Ok(Span::section(value)),
                 "cues" => Span::cues(value),
                 "pages" => Span::pages(value),
@@ -140,7 +145,7 @@ fn span(args: &Value) -> Result<Option<Span>, ToolError> {
     };
     match from {
         Some(at) => Span::resume(at, range)
-            .map(|s| Some(s.from_column(column)))
+            .map(|s| Some(s.at_column(column)))
             .map_err(tool_error),
         None => Ok(range),
     }
@@ -167,8 +172,12 @@ fn size(bytes: u64) -> String {
 }
 
 fn newline(doc: &Document) -> Option<&'static str> {
+    newline_label(doc.meta.newline)
+}
+
+fn newline_label(n: Option<Newline>) -> Option<&'static str> {
     use crate::Newline::*;
-    doc.meta.newline.map(|n| match n {
+    n.map(|n| match n {
         Lf => "LF",
         Crlf => "CRLF",
         Cr => "CR",
@@ -493,7 +502,9 @@ fn txt_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
     let max_chars = args["max_chars"]
         .as_u64()
         .unwrap_or(crate::READ_CHARS as u64) as usize;
-    let e = doc.read(span.as_ref(), max_chars).map_err(tool_error)?;
+    let e = doc
+        .read_span(span.as_ref(), max_chars)
+        .map_err(tool_error)?;
     ctx.cancel.check()?;
     let mut head = vec![doc.format.label().to_string()];
     if let Some(enc) = &doc.meta.encoding {
@@ -579,6 +590,7 @@ fn txt_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         (total, Some(Match::Words)) => {
             format!("整句没有找到，按词找到 {total} 处（几个词在同一段）：")
         }
+        (total, Some(Match::Regex)) => format!("找到 {total} 处（按正则）："),
         (total, _) => format!("找到 {total} 处："),
     };
     let flat = |s: &str| s.replace(['\n', '\t'], " ");
@@ -612,4 +624,146 @@ fn txt_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         data,
         ..Output::default()
     })
+}
+
+/// 结果里最多列几处，多的只进 data。
+const LIST_MAX: usize = 50;
+
+fn txt_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
+    let file = args["file"].as_str().unwrap_or_default();
+    let req: EditRequest = serde_json::from_value(args.clone()).map_err(|_| {
+        ToolError::new(
+            "bad_args",
+            "edits 的写法不对。",
+            "每处写 old、new，范围 lines、section、cues、time 最多给一种。",
+            true,
+        )
+    })?;
+    let bytes = ctx.files.read(file)?;
+    ctx.cancel.check()?;
+    let name = file.rsplit(['/', '\\']).next().filter(|n| !n.is_empty());
+    let opts = Options {
+        encoding: args["encoding"]
+            .as_str()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string),
+        cancel: ctx.cancel.clone(),
+        ..Options::default()
+    };
+    let edited = crate::edit(&bytes, name, &req, &opts).map_err(edit_error)?;
+    Ok(edit_output(edited, name.unwrap_or("新文件.txt"), &req))
+}
+
+/// 改的错误：别的引擎的格式指到它们的改文件工具。
+fn edit_error(e: Error) -> ToolError {
+    match e {
+        Error::OtherEngine(f) => {
+            let hint = match f.edit_tool() {
+                Some(tool) => format!("用 {tool} 改。"),
+                None => format!("engine-txt 不改{}文件；告诉用户。", f.label().trim()),
+            };
+            ToolError::new(
+                "other_engine",
+                format!("这是{}文件，engine-txt 不改。", f.label()),
+                hint,
+                false,
+            )
+        }
+        e => tool_error(e),
+    }
+}
+
+/// 太长的只留头尾各 20 字。
+fn short(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= 40 {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(20).collect();
+    let tail: String = s.chars().skip(n - 20).collect();
+    format!("{head}…{tail}")
+}
+
+fn mime(format: Format, name: &str) -> &'static str {
+    match format {
+        Format::Markdown => "text/markdown",
+        Format::Subtitles if name.to_lowercase().ends_with(".vtt") => "text/vtt",
+        Format::Subtitles => "application/x-subrip",
+        _ => "text/plain",
+    }
+}
+
+fn edit_output(e: Edited, name: &str, req: &EditRequest) -> Output {
+    let flat = |s: &str| short(s).replace('\n', "↵");
+    let mut how = e.encoding.label();
+    if let Some(n) = newline_label(e.newline) {
+        how += &format!(" · {n}");
+    }
+    let mut text = if !e.rejected.is_empty() {
+        let mut t = format!("一处都没改，没交文件：{} 处不行。", e.rejected.len());
+        for r in e.rejected.iter().take(LIST_MAX) {
+            let old = req.edits.get(r.edit - 1).map_or("", |e| e.old.as_str());
+            t += &format!("\n- 第 {} 处（「{}」）：{}", r.edit, flat(old), r.why);
+            if let Some(label) = &r.label
+                && !r.why.contains(label.as_str())
+            {
+                t += &format!("（{label}）");
+            }
+        }
+        if e.rejected.len() > LIST_MAX {
+            t += &format!("\n另有 {} 处，见 data。", e.rejected.len() - LIST_MAX);
+        }
+        t + "\n\n照原因改好，把整批重新提交。"
+    } else if e.changes.is_empty() {
+        "没有要改的，没交文件。".to_string()
+    } else {
+        let head = if req.check_only {
+            format!(
+                "只预览「{name}」：{} 处（{how}），没交文件。",
+                e.changes.len()
+            )
+        } else {
+            format!(
+                "改好了「{name}」：{} 处（{how}，照原样写回）",
+                e.changes.len()
+            )
+        };
+        let mut t = head;
+        for c in e.changes.iter().take(LIST_MAX) {
+            t += &format!("\n- {}：「{}」→「{}」", c.label, flat(&c.old), flat(&c.new));
+        }
+        if e.changes.len() > LIST_MAX {
+            t += &format!("\n另有 {} 处，见 data。", e.changes.len() - LIST_MAX);
+        }
+        t
+    };
+    if !e.warnings.is_empty() {
+        text += "\n";
+        for w in &e.warnings {
+            text += &format!("\n提醒：{w}");
+        }
+    }
+    let mut data = json!({
+        "format": format_key(e.format),
+        "encoding": e.encoding,
+        "newline": e.newline,
+        "changes": e.changes,
+        "rejected": e.rejected,
+        "warnings": e.warnings,
+    });
+    let mut output = Output::default();
+    if let Some(bytes) = e.bytes {
+        text += "\n新文件在附件里。";
+        data["name"] = json!(name);
+        data["bytes"] = json!(bytes.len());
+        output.attachments.push(Attachment {
+            filename: name.to_string(),
+            mime_type: mime(e.format, name).into(),
+            content: AttachmentContent::Bytes(bytes),
+        });
+    }
+    output.text = text;
+    output.data = data;
+    output
 }

@@ -37,6 +37,35 @@ pub(crate) enum Verdict {
     Unreachable(String),
 }
 
+/// 取到的 robots.txt（缓存里存的就是它，1.2.0）：每次照调用方 User-Agent 的产品名解析，几个调用方共用一份不串。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Source {
+    /// 原文（最多 [`MAX_BYTES`]）。
+    Text { text: String },
+    /// 取不到（4xx、跳转太多）：全都允许。
+    AllowAll,
+    /// 暂时取不到（5xx、429、连不上）：全都不允许。
+    Unreachable { why: String },
+}
+
+impl Source {
+    pub(crate) fn text(bytes: &[u8]) -> Self {
+        Self::Text {
+            text: String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_BYTES)]).into_owned(),
+        }
+    }
+
+    /// 照 `token`（产品名）解析。
+    pub(crate) fn parse(&self, token: &str) -> Robots {
+        match self {
+            Self::Text { text } => Robots::parse(text.as_bytes(), token),
+            Self::AllowAll => Robots::AllowAll,
+            Self::Unreachable { why } => Robots::Unreachable { why: why.clone() },
+        }
+    }
+}
+
 impl Robots {
     /// 读 robots.txt，取 `token`（产品名，小写）那一组的规则。
     pub(crate) fn parse(bytes: &[u8], token: &str) -> Self {

@@ -246,7 +246,8 @@ fn pomelo_tags_links_and_callouts() {
 fn pomelo_find_reads_through_the_marks() {
     use engine_txt::{Cancel, Query};
     let d = pomelo_note();
-    let find = |q: &str| engine_txt::find(&d, &Query::new(q), None, &Cancel::new()).unwrap();
+    let find =
+        |q: &str| engine_txt::testing::find(&d, &Query::new(q), None, &Cancel::new()).unwrap();
     // 跨高亮、色块、下划线、删除线、柚子链接的整句
     for (q, label) in [
         (

@@ -1,7 +1,8 @@
 //! EPUB 读的测试共用的（`tests/epub.rs`、`tests/real_files.rs`）。
 #![allow(dead_code)]
 
-use engine_txt::{Document, Excerpt, Loc, Span};
+use engine_txt::testing::{DocumentExt, Excerpt, Span};
+use engine_txt::{Document, Loc};
 
 pub fn plain(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()

@@ -115,8 +115,8 @@ pub struct Plan {
 
 impl Plan {
     pub fn from_json(s: &str) -> Result<Plan> {
-        let mut plan: Plan =
-            serde_json::from_str(s).map_err(|e| Error::BadSpec(format!("排版计划：{e}")))?;
+        let mut plan: Plan = serde_json::from_str(s)
+            .map_err(|e| Error::BadSpec(format!("排版计划：{}", crate::error::json_why(&e))))?;
         plan.compile()?;
         Ok(plan)
     }

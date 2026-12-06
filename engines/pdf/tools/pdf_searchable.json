@@ -1,11 +1,12 @@
 {
   "name": "pdf_searchable",
   "title": "生成可搜索 PDF",
-  "description": "用本机 OCR 为选中的扫描页加不可见文字层。已有可用文字的页和空白页会跳过。请保存输出后再索引或查找。",
+  "description": "用本机 OCR 为选中的扫描页加不可见文字层，交回可搜索的副本。",
+  "details": "已有可用文字的页和空白页会跳过。请保存输出后再索引或查找。",
   "params": {
     "type": "object",
     "properties": {
-      "file": {"type": "string", "description": "宿主授权的 PDF 文件标识。CLI 传本机路径。"},
+      "file": {"type": "string", "description": "PDF 的标识，命令行里是本机路径。", "details": "由宿主授权。"},
       "pages": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "原文件的物理页码，从 1 起。"}, "maxItems": 200, "description": ""},
       "languages": {"type": "array", "items": {"type": "string"}, "maxItems": 8, "default": ["zh-Hans", "zh-Hant", "en-US"], "description": "按优先顺序列出 Vision 的 BCP 47 语言标记。"}
     },

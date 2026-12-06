@@ -1,5 +1,7 @@
 # Markdown：和 Pomelo 的对照
 
+> 1.2.0 注：`tests/legacy.rs` 已删（代码在 1.1.1 及以前的 tag 里），`tests/baseline.rs`、`tests/pomelo.rs` 照旧能跑。下面是当时的结果。
+
 本机 Claude。Pomelo 的代码只读，照抄进测试，不改一个字（排版照本仓库的 rustfmt）。
 
 ```bash
