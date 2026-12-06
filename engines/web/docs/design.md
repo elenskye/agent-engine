@@ -214,6 +214,6 @@ pub struct Loc { pub heading_path: Vec<String>, pub paragraph: u32, pub kind: Bl
 
 全在本机（Mac）做，不用云端（引擎家族当时的决定）；v0.2 的取正文有一部分在云端做过）。Mac 专属的只有 v0.5 的 WebKit 渲染（feature `render`）。接进 App 在 App 的仓库里做（v0.6 Pith、v0.7 Pomelo、v0.8 Peck）。
 
-## 10. 还没定的（在对应 Phase 里定，写进决定）
+## 10. 已知的小问题
 
-- `web_fetch` 交回 PDF 原件时，附件太大怎么交（看 engine-core 的附件约定）。
+- `web_fetch` 交回 PDF 这类原件时，附件最大是抓取的上限（`FetchOptions::max_bytes`，默认 10 MB，最多 50 MB）；超过的只取到前面一截，`data.body_truncated` 是 `true`，这样的 PDF 打不开。排在根 `ROADMAP.md` 的计划里修（截断的原件不当附件交、说明里写清）。

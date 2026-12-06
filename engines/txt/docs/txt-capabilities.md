@@ -2,6 +2,8 @@
 
 2026-11-29，engine-txt v0.3.1 写。别家的做法是网上查的（来源在文末），三家 App 是读它们的代码和计划文档（只读）。以后排版本时先看这一份；过时了就重写，不往后追加。网页那一块见 engine-web 的 `docs/web-capabilities.md`。
 
+> 2026-12-06 注：这是当时的调研和排期记录。之后 Peck 退场了；Pith、Pomelo 的模型工具从 agent-engine 1.0.0 起都经命令行 `engine` 用本引擎。文中「三家 App」「接入 App 的先后」是当时的样子，现在的计划见仓库根的 `ROADMAP.md`。
+
 ## 先说结论
 
 - **别家 Harness 读文字文件，位置只有「第几行」**：Claude Code、Codex、Gemini CLI、OpenCode 都是按行读、按正则搜。

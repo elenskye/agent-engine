@@ -242,8 +242,8 @@ pub enum Loc {                   // 序列化带 "kind"；label() 是给模型�
 
 只有 RTF（`textutil`）。其余在 Linux 上能编译能测：`cargo check --target aarch64-unknown-linux-gnu --all-targets`。
 
-## 7. 还没定的
+## 7. 接入之后留下的
 
-- **先接哪家 App**（开 v0.4 前问站主）。建议 **Pith 先**：EPUB 从它搬，能逐块对出不变；Pomelo 接入会带出行为变化（知识库收 EPUB、GBK txt），要站主点头；Peck 最后，换掉 `from_utf8_lossy`。
-- Pomelo 的知识库要不要收 EPUB、Peck 的读文件工具要不要读 EPUB：接入那一版问站主。
-- 搬过来时发现 Pith 读错的地方：引擎不跟着错，记进 `docs/compare-epub.md`，接 Pith 那一版问站主。
+- 两家 App 的模型工具从 agent-engine 1.0.0 起经命令行 `engine` 用 `txt_*`；§0 表里的 Peck 已退场，那一行是搬代码时的记录。
+- App 自己的读法（Pomelo 的附件和知识库、Pith 的研究资料）还没换成引擎的 Rust 接口：Pomelo 的知识库收不收 EPUB、GBK 的 txt 会带出看得见的变化，换的那一版问站主。
+- 搬过来时发现 Pith 读错的地方：引擎不跟着错，记在 `docs/compare-epub.md`。
