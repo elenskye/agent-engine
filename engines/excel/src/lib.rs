@@ -29,27 +29,23 @@ mod book;
 mod cancel;
 pub mod chart;
 mod csv;
-mod csv_edit;
 pub mod edit;
 mod error;
 mod find;
+mod flow;
 pub mod format;
 mod formula;
 pub mod numbers;
 mod old;
-mod ooxml_edit;
-mod ooxml_format;
 mod read;
 #[cfg(feature = "samples")]
 pub mod samples;
-mod scan;
 pub mod sheets;
 mod sniff;
 mod tables;
 pub mod tools;
 mod value;
 pub mod verify;
-mod verify_format;
 mod xlsx;
 mod xml2003;
 

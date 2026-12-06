@@ -5,7 +5,7 @@
 use crate::addr::{Area, MAX_ROW, col_name, col_number};
 use crate::book::{Book, Frame, Row, SheetKind, Visibility, guess_header, name};
 use crate::error::{Error, Result};
-use crate::scan::Flow;
+use crate::flow::Flow;
 use crate::value::{Cell, Value, parse_date};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

@@ -8,7 +8,7 @@ use super::package::{Package, Rel, dir_of, relative, rels_of};
 use super::refs;
 use super::scan::{self, Kind, Site, set_attr};
 use crate::edit::EditResult;
-use crate::ooxml_edit::{NewCells, recalc};
+use crate::edit::ooxml::{NewCells, recalc};
 use crate::xlsx::{attr, esc, esc_attr};
 use crate::{Error, Open, Result};
 use quick_xml::Reader;

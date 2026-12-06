@@ -8,7 +8,7 @@
 use crate::addr::{Area, cell_name, col_name};
 use crate::book::{Book, Row, SheetKind, Visibility};
 use crate::error::{Error, Result};
-use crate::scan::Flow;
+use crate::flow::Flow;
 use crate::sniff::Format;
 use engine_core::find::{Finder, Found, Hit, Query, Source};
 use serde::{Deserialize, Serialize};

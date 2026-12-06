@@ -4,7 +4,7 @@ use crate::addr::{Area, col_name};
 use crate::cancel::Cancel;
 use crate::csv::{Csv, CsvInfo};
 use crate::error::{Error, Result};
-use crate::scan::{Flow, Scanned};
+use crate::flow::{Flow, Scanned};
 use crate::sniff::{Format, sniff};
 use crate::value::Cell;
 use crate::xlsx::Xlsx;

@@ -65,7 +65,7 @@ fn assert_same_as_pomelo(out: &[u8], pomelo: &[u8], known: &[(&str, &str, &str)]
     }
 }
 
-const BASELINE_INPUT: &[u8] = include_bytes!("../../../tests/fixtures/edit/edit-input.xlsx");
+const BASELINE_INPUT: &[u8] = include_bytes!("../../../../tests/fixtures/edit/edit-input.xlsx");
 
 fn sample_xlsx() -> Vec<u8> {
     BASELINE_INPUT.to_vec()
@@ -96,7 +96,7 @@ fn pomelo_byte_baseline() {
     // 删第 3 行删掉了条件格式 B3:B5 的左上角：照 Excel 按新的左上角重写，Pomelo 写成 `#REF!`（见夹具 README）。
     assert_same_as_pomelo(
         &apply(data, &ops).unwrap(),
-        include_bytes!("../../../tests/fixtures/edit/edit-output.xlsx"),
+        include_bytes!("../../../../tests/fixtures/edit/edit-output.xlsx"),
         &[(
             "xl/worksheets/sheet1.xml",
             "<formula>#REF!&gt;100</formula>",
@@ -125,7 +125,7 @@ fn pomelo_byte_baseline() {
         ],
     }];
     let made = create(&sheets, None).unwrap().bytes.unwrap();
-    assert!(made == include_bytes!("../../../tests/fixtures/edit/create-output.xlsx"));
+    assert!(made == include_bytes!("../../../../tests/fixtures/edit/create-output.xlsx"));
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn public_edit_matches_pomelo_bytes() {
     assert!(report.rejected.is_empty());
     assert!(
         report.bytes.unwrap()
-            == include_bytes!("../../../tests/fixtures/edit/public-edit-output.xlsx")
+            == include_bytes!("../../../../tests/fixtures/edit/public-edit-output.xlsx")
     );
 }
 

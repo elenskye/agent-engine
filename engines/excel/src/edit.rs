@@ -1,6 +1,9 @@
 //! Excel 与 CSV 的改动使用原文件的物理行号和列字母。一次请求全部通过才交付新文件。
 
-use crate::{Cancel, Error, Format, Limits, Open, Result, csv_edit, ooxml_edit, sniff, verify};
+mod csv;
+pub(crate) mod ooxml;
+
+use crate::{Cancel, Error, Format, Limits, Open, Result, sniff, verify};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,9 +99,9 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
         });
     }
     match sniff(bytes, open.name)? {
-        Format::Csv => csv_edit::edit(bytes, open, request),
+        Format::Csv => csv::edit(bytes, open, request),
         Format::Xlsx | Format::Xlsm => {
-            // ZIP 头里写的大小先挡一道；真解压时再按实际字节数卡（ooxml_edit::read_part）。
+            // ZIP 头里写的大小先挡一道；真解压时再按实际字节数卡（ooxml::read_part）。
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
                 .map_err(|_| Error::Damaged { part: "工作簿" })?;
             for index in 0..archive.len() {
@@ -114,7 +117,7 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
                     });
                 }
             }
-            let mut result = ooxml_edit::edit(bytes, request, open)?;
+            let mut result = ooxml::edit(bytes, request, open)?;
             if let Some(output) = result.bytes.as_deref() {
                 if output.len() as u64 > open.limits.max_file {
                     return Err(Error::TooLarge {
@@ -146,5 +149,5 @@ pub fn create_limited(
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
-    ooxml_edit::create(sheets, limits, cancel)
+    ooxml::create(sheets, limits, cancel)
 }

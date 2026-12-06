@@ -1,5 +1,5 @@
 //! 表格对象（ListObject）和透视表：从部件里认出名字、范围、列、表头和汇总行、计算列，透视表的位置和数据源。
-//! `excel_outline` 列出它们，`excel_read` 的 `table` 按名字读它们占的那块格子；写入器（`ooxml_edit/tables.rs`）
+//! `excel_outline` 列出它们，`excel_read` 的 `table` 按名字读它们占的那块格子；写入器（`edit/ooxml/tables.rs`）
 //! 也用这里的解析。独立核对（`verify/tables.rs`）自己另解析一遍。
 
 use crate::addr::{Area, col_name};

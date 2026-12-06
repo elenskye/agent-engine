@@ -1,4 +1,4 @@
-//! 写入器的单元测试：直接看写出来的 XML（核对另有 `verify_format`，集成测试在 `tests/format.rs`）。
+//! 写入器的单元测试：直接看写出来的 XML（核对另有 `verify::format`，集成测试在 `tests/format.rs`）。
 use crate::Open;
 use crate::edit::{NewSheet, create};
 use crate::format::{CellFormat, ColumnWidth, FormatRequest, Freeze, RowHeight, format};

@@ -1,10 +1,12 @@
 //! 设格式（`excel_format`）：数字格式、字体、底色、对齐、换行、边框、列宽、行高、冻结窗格。只改 .xlsx、.xlsm；
-//! 值和公式一格不动。写入在 `ooxml_format`，写出后由 `verify_format` 另读一遍核对（不调用写入器的函数）。
+//! 值和公式一格不动。写入在 `format::write`，写出后由 `verify::format` 另读一遍核对（不调用写入器的函数）。
 //! 做法见 `docs/design.md` §7.1、`docs/decisions/0010-format.md`。
+
+pub(crate) mod write;
 
 use crate::addr::{Area, MAX_COL, MAX_ROW, col_number, parse_cell};
 use crate::edit::EditResult;
-use crate::{Error, Format, Open, Result, ooxml_format, sniff, verify_format};
+use crate::{Error, Format, Open, Result, sniff, verify};
 use serde::Deserialize;
 
 /// 有界范围（B2:D20）里一批最多建、改这么多格；整行最多这么多行。
@@ -95,14 +97,14 @@ pub fn format(bytes: &[u8], open: &Open<'_>, request: &FormatRequest) -> Result<
     match sniff(bytes, open.name)? {
         Format::Csv => Err(Error::CsvNoFormat),
         Format::Xlsx | Format::Xlsm => {
-            let mut result = ooxml_format::format(bytes, request, open)?;
+            let mut result = write::format(bytes, request, open)?;
             if let Some(output) = result.bytes.as_deref() {
                 if output.len() as u64 > open.limits.max_file {
                     return Err(Error::TooLarge {
                         limit_mb: open.limits.max_file / (1024 * 1024),
                     });
                 }
-                verify_format::compare(bytes, output, request, open)?;
+                verify::format::compare(bytes, output, request, open)?;
             }
             if request.check_only {
                 result.bytes = None;
@@ -147,12 +149,12 @@ pub struct Layout {
 /// 读一格的样子（有格子用格子的样式，没有就看行、列的样式）。
 pub fn look(bytes: &[u8], open: &Open<'_>, sheet: &str, cell: &str) -> Result<CellLook> {
     let (col, row) = parse_cell(cell).ok_or_else(|| Error::BadAddress { text: cell.into() })?;
-    verify_format::look(bytes, open, sheet, col, row)
+    verify::format::look(bytes, open, sheet, col, row)
 }
 
 /// 读一张表的列宽、行高、冻结。
 pub fn layout(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Layout> {
-    verify_format::layout(bytes, open, sheet)
+    verify::format::layout(bytes, open, sheet)
 }
 
 // ---------- 请求的读法（写入和核对共用：只是参数怎么理解，不是写法） ----------

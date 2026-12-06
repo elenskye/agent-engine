@@ -1,0 +1,120 @@
+//! 守结构上的规矩：核对（`src/verify.rs`、`src/verify/`）不许用写入器的代码，只能用请求的类型和公开入口。
+
+use std::path::{Path, PathBuf};
+
+/// 写入器的模块。核对里出现这些路径就算违反。
+const WRITERS: &[&str] = &[
+    "edit::ooxml",
+    "edit::csv",
+    "format::write",
+    "sheets::write",
+    "sheets::package",
+    "sheets::scan",
+    "sheets::layout",
+    "sheets::refs",
+    "chart::apply",
+    "chart::build",
+    "chart::model",
+    "chart::pkg",
+    "chart::xml",
+];
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// 去掉注释和空白，只留代码。
+fn code(text: &str) -> String {
+    text.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<String>()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// 把 `a::{b,c::{d}}` 展开成 `a::b`、`a::c::d`。
+fn expand(path: &str, prefix: &str, out: &mut Vec<String>) {
+    let Some(open) = path.find('{') else {
+        out.push(format!("{prefix}{path}"));
+        return;
+    };
+    let head = format!("{prefix}{}", &path[..open]);
+    let inner = &path[open + 1..path.rfind('}').unwrap_or(path.len())];
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                expand(&inner[start..i], &head, out);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    expand(&inner[start..], &head, out);
+}
+
+/// 代码里所有 `crate::…` 路径（`use` 的花括号展开）。
+fn crate_paths(code: &str) -> Vec<String> {
+    let mut out = vec![];
+    for (at, _) in code.match_indices("crate::") {
+        let rest = &code[at..];
+        let mut depth = 0;
+        let mut end = rest.len();
+        for (i, c) in rest.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                c if depth == 0 && !(c.is_alphanumeric() || c == '_' || c == ':') => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        expand(&rest[..end], "", &mut out);
+    }
+    out
+}
+
+#[test]
+fn verify_does_not_use_writers() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("verify.rs")];
+    rust_files(&src.join("verify"), &mut files);
+    let mut bad = vec![];
+    for file in &files {
+        let code = code(&std::fs::read_to_string(file).unwrap());
+        let paths = crate_paths(&code);
+        for writer in WRITERS {
+            let hit = paths
+                .iter()
+                .any(|p| p.starts_with(&format!("crate::{writer}")))
+                || code.contains(&format!("{writer}::"));
+            if hit {
+                bad.push(format!("{}：{writer}", file.display()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "核对用了写入器：{bad:#?}");
+}
+
+#[test]
+fn expand_finds_nested_writers() {
+    let paths = crate_paths(&code(
+        "use crate::edit::{Edit, ooxml::{recalc, NewCells}};\nuse crate::chart::xml;",
+    ));
+    assert!(paths.contains(&"crate::edit::ooxml::recalc".to_string()));
+    assert!(paths.contains(&"crate::chart::xml".to_string()));
+    assert!(paths.contains(&"crate::edit::Edit".to_string()));
+}
