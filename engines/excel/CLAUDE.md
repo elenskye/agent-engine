@@ -13,5 +13,5 @@
 - **和 Pomelo 旧写法的对照**（`tests/fixtures/edit/`，两个逐字节的测试）只加不改；有意不一样的行为先记进那里的 `README.md`。
 - **真实文件**：`local/excel/`（`xlsx/`、`csv/`、`old/`，来源见 `local/excel/SOURCES.md`）。批量核对 `tests/real.rs`、借 Excel 的验收标 `#[ignore]`，`ENGINE_EXCEL_REAL` 指过去，手动跑。
 - **检查**：`./scripts/check.sh excel`（默认、`samples`）。
-- **代码摆法**：改文件的工具，入口和写入器在一个目录（`edit/`：`ooxml/`、`csv.rs`；`format/write/`；`sheets/`；`chart/`），核对都在 `verify/`（读入的 `read.rs`、设格式的 `format.rs`……），XML 小工具和两棵小元素树在 `xml.rs`、`xml/`。
+- **代码摆法**：改文件的工具，入口和写入器在一个目录（`edit/`：`ooxml/`、`csv.rs`；`format/write/`；`sheets/`；`chart/`），四个入口共用 `edit::guarded`（大小、认格式、写、核对、预览去掉字节）；写入器的包读法和重新打包在 `pkg.rs`。核对都在 `verify/`（读入的 `read.rs`、设格式的 `format.rs`……），自己的包读法在 `verify/pkg.rs`，不用 `crate::pkg`（`tests/rules.rs` 守着）。XML 小工具和两棵小元素树在 `xml.rs`、`xml/`；样本在 `samples/`。
 - 设计稿 `docs/design.md`，接线说明 `docs/toolkit.md`，选型 `docs/decisions/`，工具清单 `tools/*.json`。

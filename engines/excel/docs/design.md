@@ -202,7 +202,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 
 ### 7.2 工作表（`excel_sheet`）
 
-范围和定下的事见 `docs/decisions/0009`。代码在 `src/sheets/`（`layout` 排先后和查冲突、`refs` 公式里的表名、`scan` 各种部件里的公式、`package` 包和关系、`write` 写出），核对在 `verify/sheets.rs`。
+范围和定下的事见 `docs/decisions/0009`。代码在 `src/sheets/`（`layout` 排先后和查冲突、`refs` 公式里的表名、`scan` 各种部件里的公式、`write` 写出；包和关系用 `src/pkg.rs`），核对在 `verify/sheets.rs`。
 
 - **先后**：表名都按改之前写（`move` 还认这一批新表的名字）；先删，再把复制的、新建的放到 `after` 那张后面，最后照 `move` 把点名的表钉到第几个，别的保持先后。
 - **改名跟着改的**：所有表的公式、条件格式和数据验证、超链接位置、定义的名称、图表的 `c:f`、透视缓存的 `worksheetSource`、表格对象的计算列、图形和控件的链接；要加引号的加（`'预算 表'!A1`，`'` 写成 `''`）；字符串里的不改：有 INDIRECT，或字符串里写着「表名!」（`HYPERLINK("#表!A1")`）就提醒，删表时也提醒。
@@ -215,7 +215,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 
 ### 7.3 图表（`excel_chart`）
 
-范围和定下的事见 `docs/decisions/0012`。代码在 `src/chart/`（`pkg` 包和关系、`model` 读出每张表上的图、`build` 拼新图的 XML、`apply` 排一批改动并写出；带位置的小元素树在 `src/xml/patch.rs`），增删行列时跟着移在 `edit/ooxml/charts.rs`，核对在 `verify/charts.rs`。
+范围和定下的事见 `docs/decisions/0012`。代码在 `src/chart/`（`pkg` 表名的引号、`model` 读出每张表上的图、`build` 拼新图的 XML、`apply` 排一批改动并写出；包和关系用 `src/pkg.rs`，带位置的小元素树在 `src/xml/patch.rs`，样本在 `src/samples/charts.rs`），增删行列时跟着移在 `edit/ooxml/charts.rs`，核对在 `verify/charts.rs`。
 
 - **列出**：从每张表的关系找到它的 drawing，按 drawing 里的先后给图编号（每张表从 1 数，图表页也算一张表）；`mc:AlternateContent` 里的图、`cx:` 新式图表、组合（`grpSp`）里的每张图也列。系列的引用照 `c:f` 原样给，位置写成盖住的格子（`E2:L16`，绝对位置的不写）。
 - **新建**：`data` 按表格的写法读，至少两行两列，默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；值里没有数（比如公式还没算过）不拒，进提醒（图要等 Excel 重算后才有）。写 `xl/charts/chartN.xml`（带 `strCache`、`numCache`，Excel 打开时刷新）；表没有 drawing 时建一份、在表的关系里登记、在 `<sheetData>` 后照架构的先后插 `<drawing>`；有 drawing 时把锚点接在最后、`cNvPr id` 取没用过的；部件号、关系号都取没用过的；登记内容类型。不写 `at` 时放在有内容的范围（和同表的数据）右边空两列，从第 1 行起往下找第一个不和已有的图重叠的位置；右下角超出 XFD 列或第 1048576 行就拒绝。
