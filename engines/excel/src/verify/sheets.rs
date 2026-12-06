@@ -289,7 +289,7 @@ fn defined_names(bytes: &[u8], max: u64) -> Result<(Vec<Named>, usize)> {
             Err(_) => return Ok(None),
         };
         let mut s = String::new();
-        crate::xlsx::Limited {
+        crate::pkg::Limited {
             inner: f,
             left: max,
         }

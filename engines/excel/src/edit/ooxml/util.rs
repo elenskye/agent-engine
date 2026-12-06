@@ -37,13 +37,13 @@ pub(super) fn read_part(data: &[u8], name: &str, max: u64) -> crate::Result<Opti
         return Err(too_large(max));
     }
     let mut bytes = Vec::new();
-    crate::xlsx::Limited {
+    crate::pkg::Limited {
         inner: f,
         left: max,
     }
     .read_to_end(&mut bytes)
     .map_err(|e| {
-        if crate::xlsx::is_too_large(&e) {
+        if crate::pkg::is_too_large(&e) {
             too_large(max)
         } else {
             damaged.clone()

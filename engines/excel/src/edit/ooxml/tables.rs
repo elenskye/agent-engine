@@ -3,6 +3,7 @@
 //! 表格对象，都拒绝。透视表的数据源写成表格对象名、定义的名称时，认出它在哪张表上（那张表照旧不能增删行列）。
 //! 解析部件用 `crate::tables`。
 use super::*;
+use crate::pkg::{dir_of, resolve};
 use crate::tables::{TableXml, parse_table};
 
 /// 一个表格对象部件：在哪、原文，和这一刻的样子（每一步增删以后跟着改）。
@@ -19,25 +20,6 @@ pub(super) struct Table {
 /// 表格里带范围的元素：表格自己、筛选、排序。
 const RANGED: &[&str] = &["table", "autoFilter", "sortState", "sortCondition"];
 
-/// 关系里的 Target 相对 `base`（部件所在目录）换成包里的路径。
-fn resolve(base: &str, target: &str) -> String {
-    let joined = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None => format!("{base}/{target}"),
-    };
-    let mut parts: Vec<&str> = vec![];
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
-}
-
 /// 第 `sheet` 张表（部件 `target`，关系 `rels`）上的表格对象。有指着表格对象的关系、却读不懂那个部件时
 /// 交 `Reject`：这张表照旧只能改格子。
 pub(super) fn read_tables(
@@ -49,7 +31,7 @@ pub(super) fn read_tables(
     let Some(rels) = rels else {
         return Ok(vec![]);
     };
-    let base = target.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let base = dir_of(target);
     let mut out = vec![];
     let mut r = Reader::from_str(rels);
     loop {

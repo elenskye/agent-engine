@@ -1,5 +1,6 @@
 //! 包：按真解压的字节卡上限读部件、读关系、找每张表的 drawing 和上面的图。
-use crate::xlsx::{Limited, is_too_large};
+use crate::pkg::{Limited, is_too_large};
+pub(crate) use crate::pkg::{Rel, dir_of, parse_rels, relative, rels_of};
 use crate::xml::patch::{El, parse};
 use crate::{Cancel, Error, Result};
 use std::cell::RefCell;
@@ -20,91 +21,6 @@ pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 
 pub(crate) fn damaged() -> Error {
     Error::Damaged { part: "工作簿" }
-}
-
-/// 部件所在的目录（带结尾的 `/`）。
-pub(crate) fn dir_of(part: &str) -> &str {
-    part.rfind('/').map_or("", |i| &part[..=i])
-}
-
-/// 部件的关系文件。
-pub(crate) fn rels_of(part: &str) -> String {
-    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-    if dir.is_empty() {
-        format!("_rels/{file}.rels")
-    } else {
-        format!("{dir}/_rels/{file}.rels")
-    }
-}
-
-/// 关系里的目标 → 包里的路径。
-pub(crate) fn resolve(base_dir: &str, target: &str) -> String {
-    let joined = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None => format!("{base_dir}{target}"),
-    };
-    let mut parts: Vec<&str> = vec![];
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
-}
-
-/// 从部件 `from` 指向 `to` 的相对路径。
-pub(crate) fn relative(from: &str, to: &str) -> String {
-    let from: Vec<&str> = dir_of(from).split('/').filter(|s| !s.is_empty()).collect();
-    let to_parts: Vec<&str> = to.split('/').collect();
-    let common = from
-        .iter()
-        .zip(&to_parts)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut out: Vec<&str> = vec![".."; from.len() - common];
-    out.extend(&to_parts[common..]);
-    out.join("/")
-}
-
-/// 一条关系：`target` 是包里的路径（外部的照原样）。
-#[derive(Debug, Clone)]
-pub(crate) struct Rel {
-    pub id: String,
-    pub ty: String,
-    pub target: String,
-    pub external: bool,
-}
-
-impl Rel {
-    pub fn is(&self, kind: &str) -> bool {
-        self.ty.rsplit('/').next() == Some(kind)
-    }
-}
-
-pub(crate) fn parse_rels(xml: &str, base_dir: &str) -> Vec<Rel> {
-    let Some(root) = parse(xml) else {
-        return vec![];
-    };
-    root.kids("Relationship")
-        .filter_map(|e| {
-            let external = e.attr("TargetMode") == Some("External");
-            let target = e.attr("Target")?;
-            Some(Rel {
-                id: e.attr("Id")?.to_string(),
-                ty: e.attr("Type")?.to_string(),
-                target: if external {
-                    target.to_string()
-                } else {
-                    resolve(base_dir, target)
-                },
-                external,
-            })
-        })
-        .collect()
 }
 
 pub(crate) struct Pkg<'a> {
@@ -299,23 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths_and_quotes() {
-        assert_eq!(
-            resolve("xl/worksheets/", "../drawings/drawing1.xml"),
-            "xl/drawings/drawing1.xml"
-        );
-        assert_eq!(
-            resolve("xl/", "/xl/charts/chart1.xml"),
-            "xl/charts/chart1.xml"
-        );
-        assert_eq!(
-            relative("xl/worksheets/sheet1.xml", "xl/drawings/drawing1.xml"),
-            "../drawings/drawing1.xml"
-        );
-        assert_eq!(
-            relative("xl/drawings/drawing1.xml", "xl/charts/chart2.xml"),
-            "../charts/chart2.xml"
-        );
+    fn quotes() {
         assert_eq!(quote_sheet("Sheet1"), "Sheet1");
         assert_eq!(quote_sheet("销售"), "'销售'");
         assert_eq!(quote_sheet("Bob's 表"), "'Bob''s 表'");

@@ -37,6 +37,7 @@ pub mod format;
 mod formula;
 pub mod numbers;
 mod old;
+mod pkg;
 mod read;
 #[cfg(feature = "samples")]
 pub mod samples;

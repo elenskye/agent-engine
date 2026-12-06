@@ -1556,8 +1556,8 @@ fn app_xml(xml: &str, entries: &[Entry], layout: &Layout) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::package::resolve;
     use super::*;
+    use crate::pkg::resolve;
 
     #[test]
     fn list_parts_drop_and_add() {

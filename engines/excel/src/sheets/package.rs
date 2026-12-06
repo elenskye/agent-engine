@@ -1,26 +1,13 @@
 //! 包：按真解压的字节卡上限读部件、读关系、算「从哪儿能走到哪个部件」（删表时找它独有的部件）。
 
-use crate::xlsx::{Limited, is_too_large};
-use crate::xml::attr;
+use crate::pkg::{Limited, is_too_large, owner_of, parse_rels};
+pub(super) use crate::pkg::{Rel, dir_of, relative, rels_of};
 use crate::{Error, Result};
-use quick_xml::Reader;
-use quick_xml::events::Event;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 pub(super) type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
-
-/// 一条关系。`target` 是包里的实际路径（外部的照原样）。
-#[derive(Debug, Clone)]
-pub(super) struct Rel {
-    pub id: String,
-    /// 类型的全文和最后一段（`worksheet`、`drawing`…）。
-    pub ty: String,
-    pub kind: String,
-    pub target: String,
-    pub external: bool,
-}
 
 pub(super) struct Package<'a> {
     zip: RefCell<Zip<'a>>,
@@ -39,66 +26,6 @@ fn too_large(max: u64) -> Error {
     Error::TooLarge {
         limit_mb: max / (1024 * 1024),
     }
-}
-
-/// 部件所在的目录（带结尾的 `/`）。
-pub(super) fn dir_of(part: &str) -> &str {
-    part.rfind('/').map_or("", |i| &part[..=i])
-}
-
-/// 部件的关系文件。根的关系（`""`）是 `_rels/.rels`。
-pub(super) fn rels_of(part: &str) -> String {
-    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-    if dir.is_empty() {
-        format!("_rels/{file}.rels")
-    } else {
-        format!("{dir}/_rels/{file}.rels")
-    }
-}
-
-/// 关系文件 → 它是谁的关系；不是关系文件交 `None`。
-fn owner_of(rels: &str) -> Option<String> {
-    let (dir, file) = rels.rsplit_once('/').unwrap_or(("", rels));
-    let file = file.strip_suffix(".rels")?;
-    if dir == "_rels" {
-        return Some(file.to_string());
-    }
-    let dir = dir.strip_suffix("/_rels")?;
-    Some(format!("{dir}/{file}"))
-}
-
-/// Target → 包里的路径（相对 `base` 目录；`/` 开头从根算）。
-pub(super) fn resolve(base: &str, target: &str) -> String {
-    let joined = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None => format!("{base}{target}"),
-    };
-    let mut parts: Vec<&str> = vec![];
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
-}
-
-/// 从 `from` 所在目录到 `to` 的相对写法（`to` 不在它下面时写成 `/` 开头的绝对路径）。
-pub(super) fn relative(from: &str, to: &str) -> String {
-    let base: Vec<&str> = dir_of(from).split('/').filter(|s| !s.is_empty()).collect();
-    let target: Vec<&str> = to.split('/').collect();
-    let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
-    if common == 0 && !base.is_empty() {
-        return format!("/{to}");
-    }
-    format!(
-        "{}{}",
-        "../".repeat(base.len() - common),
-        target[common..].join("/")
-    )
 }
 
 impl<'a> Package<'a> {
@@ -200,40 +127,15 @@ impl<'a> Package<'a> {
         Ok(self.parse_rels(&xml, dir_of(part)))
     }
 
+    /// 解析关系，包里的目标换成包里的真名字（大小写不同也认）。
     fn parse_rels(&self, xml: &str, base: &str) -> Vec<Rel> {
-        let mut out = vec![];
-        let mut r = Reader::from_str(xml);
-        loop {
-            match r.read_event() {
-                Ok(Event::Empty(e) | Event::Start(e))
-                    if e.local_name().as_ref() == "Relationship" =>
-                {
-                    let (Some(id), Some(ty), Some(target)) =
-                        (attr(&e, "Id"), attr(&e, "Type"), attr(&e, "Target"))
-                    else {
-                        continue;
-                    };
-                    let external = attr(&e, "TargetMode").is_some_and(|m| m == "External");
-                    let kind = ty.rsplit('/').next().unwrap_or("").to_string();
-                    let target = if external {
-                        target
-                    } else {
-                        let path = resolve(base, &target);
-                        self.actual(&path).unwrap_or(path)
-                    };
-                    out.push(Rel {
-                        id,
-                        ty,
-                        kind,
-                        target,
-                        external,
-                    });
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
+        let mut rels = parse_rels(xml, base);
+        for r in rels.iter_mut().filter(|r| !r.external) {
+            if let Some(actual) = self.actual(&r.target) {
+                r.target = actual;
             }
         }
-        out
+        rels
     }
 
     /// 包里所有部件的关系：部件（根是 `""`）→ 它的关系。

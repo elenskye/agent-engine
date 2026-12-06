@@ -188,8 +188,7 @@ impl Workbook {
         for (name, target) in refs {
             check_cancel(cancel)?;
             let xml = part(&target)?.ok_or_else(bad)?;
-            let (dir, file) = target.rsplit_once('/').unwrap_or(("", &target));
-            let rels = part(&format!("{dir}/_rels/{file}.rels"))?;
+            let rels = part(&crate::pkg::rels_of(&target))?;
             let mut sheet = parse_sheet(name, target.clone(), &xml, rels.as_deref(), cancel)?;
             match read_tables(&part, sheets.len(), &target, rels.as_deref()) {
                 Ok(found) => tables.extend(found),

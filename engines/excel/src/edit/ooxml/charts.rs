@@ -1,6 +1,7 @@
 //! 增删行列时图表跟着移：所有 chart 部件里点到这张表的 `f` 照公式的规则挪；这张表 drawing 里的锚点（图、图片、
 //! 形状）跟着挪。删掉的行列盖住了某个图用到的整段数据、或盖住了表上整个东西时拒绝。
 use super::*;
+use crate::pkg::{dir_of, parse_rels, rels_of};
 use crate::xml::esc;
 use crate::xml::patch::{El, Patches, parse};
 
@@ -10,32 +11,6 @@ pub(super) struct Follow {
     charts: Vec<(String, String, bool)>,
     /// 表名 → (drawing 部件, XML, 改过没有)。
     drawings: HashMap<String, (String, String, bool)>,
-}
-
-fn rels_target(rels: &str, base: &str, kind: &str) -> Option<String> {
-    let root = parse(rels)?;
-    root.kids("Relationship")
-        .find(|r| {
-            r.attr("Type").is_some_and(|t| t.ends_with(kind))
-                && r.attr("TargetMode") != Some("External")
-        })
-        .and_then(|r| r.attr("Target"))
-        .map(|t| match t.strip_prefix('/') {
-            Some(abs) => abs.to_string(),
-            None => {
-                let mut parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
-                for p in t.split('/') {
-                    match p {
-                        ".." => {
-                            parts.pop();
-                        }
-                        "." | "" => {}
-                        p => parts.push(p),
-                    }
-                }
-                parts.join("/")
-            }
-        })
 }
 
 impl Follow {
@@ -64,11 +39,14 @@ impl Follow {
         let mut drawings = HashMap::new();
         for s in &book.sheets {
             check_cancel(cancel)?;
-            let (dir, file) = s.part.rsplit_once('/').unwrap_or(("", &s.part));
-            let Some(rels) = read_part(data, &format!("{dir}/_rels/{file}.rels"), max)? else {
+            let Some(rels) = read_part(data, &rels_of(&s.part), max)? else {
                 continue;
             };
-            let Some(part) = rels_target(&rels, dir, "/drawing") else {
+            let Some(part) = parse_rels(&rels, dir_of(&s.part))
+                .into_iter()
+                .find(|r| r.is("drawing") && !r.external)
+                .map(|r| r.target)
+            else {
                 continue;
             };
             if let Some(xml) = read_part(data, &part, max)? {

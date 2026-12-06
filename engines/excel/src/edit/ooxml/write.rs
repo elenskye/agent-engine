@@ -276,8 +276,7 @@ pub(super) fn apply_edits(
         if gone.is_empty() {
             continue;
         }
-        let (dir, file) = s.part.rsplit_once('/').unwrap_or(("", &s.part));
-        let part = format!("{dir}/_rels/{file}.rels");
+        let part = crate::pkg::rels_of(&s.part);
         if let Some(rels) = read_part(data, &part, max_part)?
             && let Some(new) = rels_without_links(&rels, &gone, &changed[&s.part])?
         {

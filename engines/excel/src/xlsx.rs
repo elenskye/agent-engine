@@ -11,6 +11,7 @@ use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 use crate::flow::{Flow, Scanned};
 use crate::formula::{no_prefix, translate};
+use crate::pkg::{Limited, Rel, dir_of, is_too_large, parse_rels, rels_of};
 use crate::value::{Cell, NumKind, OFFSET_1904, Value, builtin_kind, code_kind, parse_date};
 use crate::xml::{attr, ooxml_unescape, unescape_text};
 use quick_xml::Reader;
@@ -45,39 +46,6 @@ pub(crate) struct XSheet {
     /// 这张表上的表格对象、透视表（`tables.rs`）。
     pub(crate) tables: Vec<crate::tables::TableInfo>,
     pub(crate) pivots: Vec<crate::tables::PivotInfo>,
-}
-
-/// 解压出来的部件超过上限（放在 io 错误里带出来）。
-#[derive(Debug)]
-struct PartTooLarge;
-
-impl std::fmt::Display for PartTooLarge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "part too large")
-    }
-}
-
-impl std::error::Error for PartTooLarge {}
-
-/// 解压时数着字节，超过上限就报错（防压缩炸弹：声明的大小可能是假的）。
-pub(crate) struct Limited<R> {
-    pub(crate) inner: R,
-    pub(crate) left: u64,
-}
-
-impl<R: Read> Read for Limited<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if n as u64 > self.left {
-            return Err(std::io::Error::other(PartTooLarge));
-        }
-        self.left -= n as u64;
-        Ok(n)
-    }
-}
-
-pub(crate) fn is_too_large(e: &std::io::Error) -> bool {
-    e.get_ref().is_some_and(|x| x.is::<PartTooLarge>())
 }
 
 /// quick-xml 的错误 → 本引擎的：解压超过上限的是 `TooLarge`，别的都是这一部分坏了。
@@ -215,80 +183,6 @@ fn percent_decoded(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// 部件所在的目录（带结尾的 `/`）。
-fn dir_of(part: &str) -> &str {
-    part.rfind('/').map_or("", |i| &part[..=i])
-}
-
-/// 关系里的 Target → 包里的路径（相对 `base` 目录；`/` 开头的从根算；`..` 往上）。
-fn resolve(base: &str, target: &str) -> String {
-    let joined = if let Some(abs) = target.strip_prefix('/') {
-        abs.to_string()
-    } else {
-        format!("{base}{target}")
-    };
-    let mut parts: Vec<&str> = vec![];
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
-}
-
-fn rels_of(part: &str) -> String {
-    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-    if dir.is_empty() {
-        format!("_rels/{file}.rels")
-    } else {
-        format!("{dir}/_rels/{file}.rels")
-    }
-}
-
-struct Rel {
-    id: String,
-    /// 类型 URL 的最后一段：`worksheet`、`sharedStrings`…
-    kind: String,
-    target: String,
-    external: bool,
-}
-
-fn parse_rels(xml: &str, base: &str) -> Vec<Rel> {
-    let mut out = vec![];
-    let mut r = Reader::from_str(xml);
-    loop {
-        match r.read_event() {
-            Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "Relationship" => {
-                let (Some(id), Some(ty), Some(target)) =
-                    (attr(&e, "Id"), attr(&e, "Type"), attr(&e, "Target"))
-                else {
-                    continue;
-                };
-                let external = attr(&e, "TargetMode").is_some_and(|m| m == "External");
-                let kind = ty.rsplit('/').next().unwrap_or("").to_string();
-                let target = if external {
-                    target
-                } else {
-                    resolve(base, &target)
-                };
-                out.push(Rel {
-                    id,
-                    kind,
-                    target,
-                    external,
-                });
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    out
 }
 
 /// 一段字符串 XML 里 `<t>` 的字（富文本各段拼起来，注音 `rPh` 不算）。
@@ -1210,20 +1104,6 @@ mod tests {
 
     #[test]
     fn escapes_and_paths() {
-        assert_eq!(
-            resolve("xl/", "worksheets/sheet1.xml"),
-            "xl/worksheets/sheet1.xml"
-        );
-        assert_eq!(
-            resolve("xl/worksheets/", "../drawings/d1.xml"),
-            "xl/drawings/d1.xml"
-        );
-        assert_eq!(
-            resolve("xl/", "/xl/strings/shared.xml"),
-            "xl/strings/shared.xml"
-        );
-        assert_eq!(rels_of("xl/workbook.xml"), "xl/_rels/workbook.xml.rels");
-        assert_eq!(rels_of("workbook.xml"), "_rels/workbook.xml.rels");
         assert_eq!(
             percent_decoded("worksheets/sheet%201.xml"),
             "worksheets/sheet 1.xml"

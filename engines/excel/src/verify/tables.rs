@@ -4,7 +4,7 @@
 
 use super::{At, Contents, Plan, Rows, Workbook, normalized, piece, word_char, worksheet};
 use crate::error::{Error, Result};
-use crate::xlsx::{Limited, is_too_large};
+use crate::pkg::{Limited, is_too_large};
 use calamine::{Data, Reader as _};
 use quick_xml::Reader;
 use quick_xml::events::Event;

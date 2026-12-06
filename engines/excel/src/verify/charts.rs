@@ -8,7 +8,7 @@
 use super::{Workbook, check_contents, worksheet};
 use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS};
 use crate::error::{Error, Result};
-use crate::xlsx::{Limited, is_too_large};
+use crate::pkg::{Limited, is_too_large};
 use crate::{Cancel, Open};
 use calamine::{Reader, SheetType};
 use quick_xml::events::Event;

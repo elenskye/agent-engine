@@ -11,6 +11,7 @@ use crate::format::{
     CellFormat, FormatRequest, MAX_CELLS, Target, argb, code_of, code_problem, parse_cols,
     parse_rows, span,
 };
+use crate::pkg::resolve;
 use crate::xml::attr;
 use crate::{Cancel, Error, Open};
 use quick_xml::Reader;
@@ -251,24 +252,6 @@ struct Package {
     workbook_dir: String,
 }
 
-fn resolve(base: &str, target: &str) -> String {
-    let joined = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None => format!("{base}{target}"),
-    };
-    let mut parts: Vec<&str> = vec![];
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
-}
-
 /// 解压一个部件，按真解压出来的字节卡上限。
 fn read_part(data: &[u8], name: &str, max: u64) -> crate::Result<Option<String>> {
     let damaged = Error::Damaged { part: "工作簿" };
@@ -285,13 +268,13 @@ fn read_part(data: &[u8], name: &str, max: u64) -> crate::Result<Option<String>>
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    crate::xlsx::Limited {
+    crate::pkg::Limited {
         inner: f,
         left: max,
     }
     .read_to_end(&mut bytes)
     .map_err(|e| {
-        if crate::xlsx::is_too_large(&e) {
+        if crate::pkg::is_too_large(&e) {
             too_large()
         } else {
             damaged.clone()
