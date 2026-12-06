@@ -884,54 +884,14 @@ pub(crate) fn compare(
     if old.sheets != new.sheets {
         return Err(fail());
     }
-
-    // 值和公式
-    let mut cal_old = calamine::Xlsx::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
-    let mut cal_new = calamine::Xlsx::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
-    if cal_old.sheet_names() != cal_new.sheet_names() {
-        return Err(fail());
-    }
-    for (name, _, work) in &old.sheets {
-        if *work
-            && contents(&mut cal_old, name, open.cancel)?
-                != contents(&mut cal_new, name, open.cancel)?
-        {
-            return Err(fail());
-        }
-    }
-
-    // 样式表：原有的条目和别的段一字不变
+    same_contents(before, after, &old, open.cancel)?;
     let old_styles = old.styles()?;
     let new_styles = new.styles()?.ok_or_else(fail)?;
-    if let Some(o) = &old_styles {
-        for (section, items) in &o.items {
-            let got = new_styles.items.get(section).ok_or_else(fail)?;
-            if got.len() < items.len() || got[..items.len()] != items[..] {
-                return Err(fail());
-            }
-        }
-        if o.others != new_styles.others {
-            return Err(fail());
-        }
-    }
+    let plain = styles_kept(old_styles.as_ref(), &new_styles)?;
     let mut looks = Looks::default();
     let new_look = |s: u32, looks: &mut Looks| -> Result<u32> {
         Ok(looks.id(new_styles.look(s).ok_or_else(fail)?))
     };
-    // 原来没有样式表：原来的格子都是新样式表 0 号的样子，它得是平常的样子
-    let plain = new_styles.look(0).ok_or_else(fail)?;
-    if old_styles.is_none()
-        && (plain.fmt != "General"
-            || plain.fill != "none"
-            || !plain.border.is_empty()
-            || !plain.align.is_empty()
-            || plain
-                .font
-                .keys()
-                .any(|k| ["b", "i", "u", "strike"].contains(&k.as_str())))
-    {
-        return Err(fail());
-    }
 
     // 请求按表分开
     let mut touched: HashSet<usize> = HashSet::new();
@@ -948,37 +908,7 @@ pub(crate) fn compare(
     for c in &request.freeze {
         touched.insert(sheet_of(&c.sheet)?);
     }
-
-    // 别的部件
-    let mut allowed: HashSet<String> = touched
-        .iter()
-        .filter_map(|&i| old.sheets[i].1.clone())
-        .collect();
-    allowed.extend(new.styles.clone());
-    if old_styles.is_none() {
-        allowed.insert("[Content_Types].xml".into());
-        allowed.extend(
-            new.zip
-                .names
-                .iter()
-                .filter(|k| k.ends_with(".rels") && k.contains("_rels/"))
-                .cloned(),
-        );
-    }
-    // 一个一个解压了比，不把整份包留在内存里。
-    for name in &old.zip.names {
-        check()?;
-        if !allowed.contains(name)
-            && (!new.zip.names.contains(name) || old.zip.bytes(name)? != new.zip.bytes(name)?)
-        {
-            return Err(fail());
-        }
-    }
-    for name in &new.zip.names {
-        if !old.zip.names.contains(name) && Some(name) != new.styles.as_ref() {
-            return Err(fail());
-        }
-    }
+    others_kept(&old, &new, &touched, old_styles.is_some(), open.cancel)?;
 
     let mut order: Vec<usize> = touched.into_iter().collect();
     order.sort_unstable();
@@ -1115,143 +1045,259 @@ pub(crate) fn compare(
         if want.cols != got.cols {
             return Err(fail());
         }
-        // 行：样式、行高、别的属性
-        let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
-        for h in request
-            .rows
-            .iter()
-            .filter(|h| sheet_of(&h.sheet).ok() == Some(i))
+        let on_this = |sheet: &str| new.find(sheet) == Some(i);
+        rows_ok(&a, &b, &want, &got, request, &on_this)?;
+        cols_ok(&a, &b, request, &on_this)?;
+        freeze_ok(&a, &b, request, &on_this)?;
+    }
+    Ok(())
+}
+
+/// 值和公式：每张工作表 calamine 读出来的一格不变。
+fn same_contents(
+    before: &[u8],
+    after: &[u8],
+    old: &Book,
+    cancel: Option<&crate::Cancel>,
+) -> Result<()> {
+    let fail = || Error::VerifyFailed;
+    let mut cal_old = calamine::Xlsx::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
+    let mut cal_new = calamine::Xlsx::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
+    if cal_old.sheet_names() != cal_new.sheet_names() {
+        return Err(fail());
+    }
+    for (name, _, work) in &old.sheets {
+        if *work && contents(&mut cal_old, name, cancel)? != contents(&mut cal_new, name, cancel)? {
+            return Err(fail());
+        }
+    }
+    Ok(())
+}
+
+/// 样式表：原有的条目和别的段一字不变。交新样式表 0 号的样子；原来没有样式表时原来的格子都是这个样子，
+/// 它得是平常的样子。
+fn styles_kept(old_styles: Option<&Styles>, new_styles: &Styles) -> Result<Look> {
+    let fail = || Error::VerifyFailed;
+    if let Some(o) = old_styles {
+        for (section, items) in &o.items {
+            let got = new_styles.items.get(section).ok_or_else(fail)?;
+            if got.len() < items.len() || got[..items.len()] != items[..] {
+                return Err(fail());
+            }
+        }
+        if o.others != new_styles.others {
+            return Err(fail());
+        }
+    }
+    let plain = new_styles.look(0).ok_or_else(fail)?;
+    if old_styles.is_none()
+        && (plain.fmt != "General"
+            || plain.fill != "none"
+            || !plain.border.is_empty()
+            || !plain.align.is_empty()
+            || plain
+                .font
+                .keys()
+                .any(|k| ["b", "i", "u", "strike"].contains(&k.as_str())))
+    {
+        return Err(fail());
+    }
+    Ok(plain)
+}
+
+/// 别的部件：改到的表、样式表（原来没有样式表时还有内容类型和关系）以外一字不变，也不多出部件。
+/// 一个一个解压了比，不把整份包留在内存里。
+fn others_kept(
+    old: &Book,
+    new: &Book,
+    touched: &HashSet<usize>,
+    had_styles: bool,
+    cancel: Option<&crate::Cancel>,
+) -> Result<()> {
+    let fail = || Error::VerifyFailed;
+    let mut allowed: HashSet<String> = touched
+        .iter()
+        .filter_map(|&i| old.sheets[i].1.clone())
+        .collect();
+    allowed.extend(new.styles.clone());
+    if !had_styles {
+        allowed.insert("[Content_Types].xml".into());
+        allowed.extend(
+            new.zip
+                .names
+                .iter()
+                .filter(|k| k.ends_with(".rels") && k.contains("_rels/"))
+                .cloned(),
+        );
+    }
+    for name in &old.zip.names {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        if !allowed.contains(name)
+            && (!new.zip.names.contains(name) || old.zip.bytes(name)? != new.zip.bytes(name)?)
         {
-            let (x, y) = parse_rows(&h.rows).ok_or_else(fail)?;
-            for r in x..=y {
-                heights.insert(r, h.height);
-            }
+            return Err(fail());
         }
-        let rows: HashSet<u32> = want
-            .rows
-            .keys()
-            .chain(got.rows.keys())
-            .chain(heights.keys())
-            .copied()
-            .collect();
-        for r in rows {
-            if want.rows.get(&r).copied().flatten() != got.rows.get(&r).copied().flatten() {
-                return Err(fail());
-            }
-            let before = a.rows.get(&r).cloned().unwrap_or_default();
-            let after = b.rows.get(&r).cloned().unwrap_or_default();
-            let (ht, custom) = match heights.get(&r) {
-                Some(&h) => (Some(h), true),
-                None => (before.ht, before.custom_height),
-            };
-            if !same_width(ht, after.ht)
-                || custom != after.custom_height
-                || before.other != after.other
-            {
-                return Err(fail());
-            }
+    }
+    for name in &new.zip.names {
+        if !old.zip.names.contains(name) && Some(name) != new.styles.as_ref() {
+            return Err(fail());
         }
-        // 列：宽度和别的属性
-        let mut widths: HashMap<u32, f64> = HashMap::new();
-        for w in request
-            .columns
-            .iter()
-            .filter(|w| sheet_of(&w.sheet).ok() == Some(i))
+    }
+    Ok(())
+}
+
+/// 一张表的行：样式、行高（请求里的和原来的）、别的属性。`on_this` 认请求里点到这张表的。
+fn rows_ok(
+    a: &SheetXml,
+    b: &SheetXml,
+    want: &State,
+    got: &State,
+    request: &FormatRequest,
+    on_this: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let fail = || Error::VerifyFailed;
+    let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
+    for h in request.rows.iter().filter(|h| on_this(&h.sheet)) {
+        let (x, y) = parse_rows(&h.rows).ok_or_else(fail)?;
+        for r in x..=y {
+            heights.insert(r, h.height);
+        }
+    }
+    let rows: HashSet<u32> = want
+        .rows
+        .keys()
+        .chain(got.rows.keys())
+        .chain(heights.keys())
+        .copied()
+        .collect();
+    for r in rows {
+        if want.rows.get(&r).copied().flatten() != got.rows.get(&r).copied().flatten() {
+            return Err(fail());
+        }
+        let before = a.rows.get(&r).cloned().unwrap_or_default();
+        let after = b.rows.get(&r).cloned().unwrap_or_default();
+        let (ht, custom) = match heights.get(&r) {
+            Some(&h) => (Some(h), true),
+            None => (before.ht, before.custom_height),
+        };
+        if !same_width(ht, after.ht) || custom != after.custom_height || before.other != after.other
         {
-            let (x, y) = parse_cols(&w.cols).ok_or_else(fail)?;
-            for c in x..=y {
-                widths.insert(c, w.width);
+            return Err(fail());
+        }
+    }
+    Ok(())
+}
+
+/// 一张表的列：宽度（请求里的、原来的、默认的）和别的属性。
+fn cols_ok(
+    a: &SheetXml,
+    b: &SheetXml,
+    request: &FormatRequest,
+    on_this: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let fail = || Error::VerifyFailed;
+    let mut widths: HashMap<u32, f64> = HashMap::new();
+    for w in request.columns.iter().filter(|w| on_this(&w.sheet)) {
+        let (x, y) = parse_cols(&w.cols).ok_or_else(fail)?;
+        for c in x..=y {
+            widths.insert(c, w.width);
+        }
+    }
+    let default = a
+        .default_width
+        .unwrap_or_else(|| base_width(a.base_width.unwrap_or(8)));
+    for c in 1..=MAX_COL {
+        let (x, y) = (a.col_at(c), b.col_at(c));
+        let other = |z: Option<&ColInfo>| z.map(|z| z.other.clone()).unwrap_or_default();
+        if other(x) != other(y) {
+            return Err(fail());
+        }
+        let got_w = y.and_then(|z| z.width);
+        let got_custom = y.is_some_and(|z| z.custom_width);
+        let ok = match (widths.get(&c), x) {
+            (Some(&w), _) => same_width(Some(w), got_w) && got_custom,
+            (None, Some(x)) => same_width(x.width, got_w) && x.custom_width == got_custom,
+            (None, None) => !got_custom && (y.is_none() || same_width(Some(default), got_w)),
+        };
+        if !ok {
+            return Err(fail());
+        }
+    }
+    Ok(())
+}
+
+/// 一张表的冻结：没要求的视图一字不变；要求了的照最后一处，窗格、活动窗格、选区都对。
+fn freeze_ok(
+    a: &SheetXml,
+    b: &SheetXml,
+    request: &FormatRequest,
+    on_this: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let fail = || Error::VerifyFailed;
+    let freeze = request.freeze.iter().rfind(|f| on_this(&f.sheet));
+    let Some(cell) = freeze.map(|f| f.cell.trim()) else {
+        return if a.views != b.views {
+            Err(fail())
+        } else {
+            Ok(())
+        };
+    };
+    let pos = if cell.is_empty() {
+        None
+    } else {
+        parse_cell(cell).filter(|p| *p != (1, 1))
+    };
+    if pos.is_some() && a.views.is_empty() {
+        if b.views.len() != 1 {
+            return Err(fail());
+        }
+    } else if a.views.len() != b.views.len() {
+        return Err(fail());
+    }
+    for (k, view) in b.views.iter().enumerate() {
+        let mut was = a.views.get(k).map(|v| v.attrs.clone()).unwrap_or_default();
+        let mut now = view.attrs.clone();
+        if pos.is_some() {
+            was.remove("topLeftCell");
+            now.remove("topLeftCell");
+            if a.views.is_empty() {
+                was = now.clone();
             }
         }
-        let default = a
-            .default_width
-            .unwrap_or_else(|| base_width(a.base_width.unwrap_or(8)));
-        for c in 1..=MAX_COL {
-            let (x, y) = (a.col_at(c), b.col_at(c));
-            let other = |z: Option<&ColInfo>| z.map(|z| z.other.clone()).unwrap_or_default();
-            if other(x) != other(y) {
-                return Err(fail());
-            }
-            let got_w = y.and_then(|z| z.width);
-            let got_custom = y.is_some_and(|z| z.custom_width);
-            let ok = match (widths.get(&c), x) {
-                (Some(&w), _) => same_width(Some(w), got_w) && got_custom,
-                (None, Some(x)) => same_width(x.width, got_w) && x.custom_width == got_custom,
-                (None, None) => !got_custom && (y.is_none() || same_width(Some(default), got_w)),
-            };
-            if !ok {
-                return Err(fail());
-            }
+        if was != now {
+            return Err(fail());
         }
-        // 冻结
-        let freeze = request
-            .freeze
-            .iter()
-            .rfind(|f| sheet_of(&f.sheet).ok() == Some(i));
-        match freeze.map(|f| f.cell.trim()) {
+        match pos {
             None => {
-                if a.views != b.views {
+                if view.pane.is_some() {
                     return Err(fail());
                 }
             }
-            Some(cell) => {
-                let pos = if cell.is_empty() {
-                    None
-                } else {
-                    parse_cell(cell).filter(|p| *p != (1, 1))
+            Some((c, r)) => {
+                let pane = view.pane.as_ref().ok_or_else(fail)?;
+                let split = |k: &str| {
+                    pane.get(k)
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .unwrap_or(0.0)
                 };
-                if pos.is_some() && a.views.is_empty() {
-                    if b.views.len() != 1 {
-                        return Err(fail());
-                    }
-                } else if a.views.len() != b.views.len() {
+                let active = match (c > 1, r > 1) {
+                    (true, true) => "bottomRight",
+                    (false, true) => "bottomLeft",
+                    _ => "topRight",
+                };
+                if split("xSplit") != f64::from(c - 1)
+                    || split("ySplit") != f64::from(r - 1)
+                    || pane.get("state").map(String::as_str) != Some("frozen")
+                    || pane.get("topLeftCell") != Some(&cell_name(c, r))
+                    || pane.get("activePane").map(String::as_str) != Some(active)
+                    || !view
+                        .selections
+                        .iter()
+                        .any(|s| s.get("pane").map(String::as_str) == Some(active))
+                {
                     return Err(fail());
-                }
-                for (k, view) in b.views.iter().enumerate() {
-                    let mut was = a.views.get(k).map(|v| v.attrs.clone()).unwrap_or_default();
-                    let mut now = view.attrs.clone();
-                    if pos.is_some() {
-                        was.remove("topLeftCell");
-                        now.remove("topLeftCell");
-                        if a.views.is_empty() {
-                            was = now.clone();
-                        }
-                    }
-                    if was != now {
-                        return Err(fail());
-                    }
-                    match pos {
-                        None => {
-                            if view.pane.is_some() {
-                                return Err(fail());
-                            }
-                        }
-                        Some((c, r)) => {
-                            let pane = view.pane.as_ref().ok_or_else(fail)?;
-                            let split = |k: &str| {
-                                pane.get(k)
-                                    .and_then(|v| v.parse::<f64>().ok())
-                                    .unwrap_or(0.0)
-                            };
-                            let active = match (c > 1, r > 1) {
-                                (true, true) => "bottomRight",
-                                (false, true) => "bottomLeft",
-                                _ => "topRight",
-                            };
-                            if split("xSplit") != f64::from(c - 1)
-                                || split("ySplit") != f64::from(r - 1)
-                                || pane.get("state").map(String::as_str) != Some("frozen")
-                                || pane.get("topLeftCell") != Some(&cell_name(c, r))
-                                || pane.get("activePane").map(String::as_str) != Some(active)
-                                || !view
-                                    .selections
-                                    .iter()
-                                    .any(|s| s.get("pane").map(String::as_str) == Some(active))
-                            {
-                                return Err(fail());
-                            }
-                        }
-                    }
                 }
             }
         }
