@@ -9,8 +9,9 @@
   - **格子**：Excel 的地址（`B3`），行号、列字母都是文件里的物理位置；CSV 也用这套。隐藏的行照样占号，读的时候标出来。
   - **表头**：每张表猜一个表头行（跳过只有一格的标题行，取前 10 行里第一个大半是文字的行），参数 `header_row` 可以改。find 和查询的结果带这一格的列名和行名。
   - **改动用读到的编号**：一次提交的几处改动，行号、列字母都按改之前读到的写。
-- **改文件**：只交回新文件的字节。一批一起过，有一处被拒绝就不交文件；预览也生成、也核对。工作簿去掉 `calcChain.xml`、要求 Excel 打开时全量重算。**核对用另一种办法**：calamine 重读新旧两份，预期由 `verify.rs` 自己从请求算，不许调用写入器（`ooxml_edit`）的函数；核对不过不交文件。宏、外部链接、数据连接只原样保留，不执行、不跟随。CSV、TSV 按字节区间改，原编码、分隔符、换行和没改的记录照旧。
+- **改文件**：只交回新文件的字节。一批一起过，有一处被拒绝就不交文件；预览也生成、也核对。工作簿去掉 `calcChain.xml`、要求 Excel 打开时全量重算。**核对用另一种办法**：calamine 重读新旧两份，预期由 `verify.rs`、`verify/` 自己从请求算，不许调用写入器（`edit/ooxml`、`format/write`、`sheets` 的写出、`chart` 的写出）的函数，`tests/rules.rs` 守着；核对不过不交文件。宏、外部链接、数据连接只原样保留，不执行、不跟随。CSV、TSV 按字节区间改，原编码、分隔符、换行和没改的记录照旧。
 - **和 Pomelo 旧写法的对照**（`tests/fixtures/edit/`，两个逐字节的测试）只加不改；有意不一样的行为先记进那里的 `README.md`。
 - **真实文件**：`local/excel/`（`xlsx/`、`csv/`、`old/`，来源见 `local/excel/SOURCES.md`）。批量核对 `tests/real.rs`、借 Excel 的验收标 `#[ignore]`，`ENGINE_EXCEL_REAL` 指过去，手动跑。
 - **检查**：`./scripts/check.sh excel`（默认、`samples`）。
+- **代码摆法**：改文件的工具，入口和写入器在一个目录（`edit/`：`ooxml/`、`csv.rs`；`format/write/`；`sheets/`；`chart/`），核对都在 `verify/`（读入的 `read.rs`、设格式的 `format.rs`……），XML 小工具和两棵小元素树在 `xml.rs`、`xml/`。
 - 设计稿 `docs/design.md`，接线说明 `docs/toolkit.md`，选型 `docs/decisions/`，工具清单 `tools/*.json`。
