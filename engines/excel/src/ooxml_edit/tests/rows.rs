@@ -491,7 +491,7 @@ fn many_deleted_rows_move_once() {
             part(&one_by_one, sheet).unwrap()
         );
     }
-    // 一批删光一段条件格式：拒绝，不留下错的范围
+    // 一批删光一段条件格式：照 Excel 去掉这一条
     let small = book_of(
         &[(
             "S",
@@ -509,5 +509,7 @@ fn many_deleted_rows_move_once() {
         .iter()
         .map(|&r| b.plan_delete("S", r).unwrap().op)
         .collect();
-    assert!(apply(&small, &ops).is_err());
+    let out = apply(&small, &ops).unwrap();
+    let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap().unwrap();
+    assert!(!xml.contains("conditionalFormatting"), "{xml}");
 }

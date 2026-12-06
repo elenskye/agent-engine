@@ -167,11 +167,15 @@ impl SheetDoc {
                         }
                         "sheetFormatPr" => {
                             format_pr = Some(at);
-                            if let Some(w) =
-                                attr(&e, "defaultColWidth").and_then(|v| v.parse().ok())
-                            {
-                                doc.default_width = w;
-                            }
+                            doc.default_width =
+                                match attr(&e, "defaultColWidth").and_then(|v| v.parse().ok()) {
+                                    Some(w) => w,
+                                    None => default_width(
+                                        attr(&e, "baseColWidth")
+                                            .and_then(|v| v.parse::<u32>().ok())
+                                            .unwrap_or(8),
+                                    ),
+                                };
                         }
                         "cols" => {
                             doc.cols_span = Some((at, end));
@@ -418,7 +422,9 @@ impl SheetDoc {
         Ok(())
     }
 
-    /// 整行：行样式（叠加在原来的行样式上，没有就叠加在默认样式上）和这一行里已有的格子。
+    /// 整行：行样式（叠加在原来的行样式上，没有就叠加在默认样式上）和这一行里已有的格子。原来没有行样式的行，
+    /// 在设了列样式的列上建格子（以列样式为底叠加）：不然行样式盖住列样式，先整列后整行就不是按先后叠加了（照 Excel）。
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn style_rows(
         &mut self,
         st: &mut StyleSheet,
@@ -426,9 +432,18 @@ impl SheetDoc {
         o: &Overlay,
         a: u32,
         b: u32,
+        created: &mut u64,
         cancel: Option<&Cancel>,
     ) -> Result<(), Fail> {
         let sides = o.sides(None, 0, 0);
+        let styled: Vec<(u32, u32, u32)> = self
+            .cols
+            .iter()
+            .filter_map(|c| {
+                let s = c.get("style").and_then(|v| v.parse().ok()).unwrap_or(0);
+                (s != 0).then_some((c.min, c.max, s))
+            })
+            .collect();
         for r in a..=b {
             check(cancel)?;
             let xml = std::mem::take(&mut self.xml);
@@ -437,15 +452,42 @@ impl SheetDoc {
             self.xml = xml;
             parsed?;
             let row = self.rows.get_mut(&r).expect("刚建");
+            let had_style = row.style().is_some();
             let s = st.restyle(row.style().unwrap_or(0), op, o, sides);
             row.set("s", s.to_string());
             row.set("customFormat", "1".into());
-            for cell in row.cells.as_mut().expect("已读") {
+            let cells = row.cells.as_mut().expect("已读");
+            for cell in cells.iter_mut() {
                 let s = st.restyle(cell.s, op, o, sides);
                 if s != cell.s {
                     cell.s = s;
                     cell.changed = true;
                 }
+            }
+            if had_style {
+                continue;
+            }
+            let mut grew = vec![];
+            for &(min, max, col_style) in &styled {
+                let s = st.restyle(col_style, op, o, sides);
+                for c in min..=max {
+                    if let Err(i) = cells.binary_search_by_key(&c, |x| x.col) {
+                        *created += 1;
+                        if *created > MAX_CELLS {
+                            return Err(Fail::Reject(format!(
+                                "设了列样式的列太多，整行 {a}:{b} 要建超过 {MAX_CELLS} 格；请缩小范围"
+                            )));
+                        }
+                        cells.insert(i, new_cell(c, s));
+                        grew.push(c);
+                    }
+                }
+            }
+            if !grew.is_empty() {
+                row.grew = true;
+            }
+            for c in grew {
+                self.grow(c, r);
             }
         }
         Ok(())
@@ -727,6 +769,14 @@ fn cell_xml(xml: &str, p: &str, row: u32, c: &CellRec, grew: bool) -> String {
     out
 }
 
+/// 没写 `defaultColWidth` 时 Excel 的默认列宽（字符数）：`baseColWidth` 个数字宽（按 Calibri 11，一个数字 7 像素），
+/// 加两边留白 4 像素和格线 1 像素（ECMA-376 §18.3.1.81），向上取到 8 像素的整倍数（Microsoft KB 214123），
+/// 再按 §18.3.1.13 换回字符数、截到 1/256。缺省的 8 得 64 像素、9.140625。
+fn default_width(base: u32) -> f64 {
+    let px = ((base as f64 * 7.0 + 5.0) / 8.0).ceil() * 8.0;
+    (px / 7.0 * 256.0).trunc() / 256.0
+}
+
 /// 写进属性的数：整数不带 `.0`。
 fn number(x: f64) -> String {
     let s = format!("{x}");
@@ -812,5 +862,15 @@ fn rows_of(r: &mut Reader<&[u8]>) -> Result<BTreeMap<u32, RowRec>, Fail> {
                 grew: false,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_widths_from_base_width() {
+        assert_eq!(super::default_width(8), 9.140625);
+        assert_eq!(super::default_width(10), 11.42578125);
+        assert_eq!(super::default_width(1), 2.28515625);
     }
 }

@@ -430,6 +430,7 @@ struct SheetXml {
     cols: Vec<ColInfo>,
     views: Vec<View>,
     default_width: Option<f64>,
+    base_width: Option<u32>,
     merged: Vec<Area>,
     /// 去掉 dimension、sheetViews、cols、sheetData 之后的原文。
     rest: String,
@@ -480,6 +481,7 @@ impl SheetXml {
                     }
                     if n == "sheetFormatPr" {
                         s.default_width = a.get("defaultColWidth").and_then(|v| v.parse().ok());
+                        s.base_width = a.get("baseColWidth").and_then(|v| v.parse().ok());
                     }
                 }
                 ([_, "sheetViews"], "sheetView") => s.views.push(View {
@@ -774,6 +776,13 @@ impl State {
             .or_else(|| self.rows.get(&row).copied().flatten())
             .unwrap_or(self.cols[col as usize])
     }
+}
+
+/// 没写 `defaultColWidth` 时的默认列宽，自己用整数像素算：`baseColWidth` 个 7 像素的数字加 5 像素，向上取到
+/// 8 像素的整倍数，再换成 1/256 字符。
+fn base_width(base: u32) -> f64 {
+    let px = (base * 7 + 5).div_ceil(8) * 8;
+    (px * 256 / 7) as f64 / 256.0
 }
 
 /// 在样子上叠加一处请求（`sides` 是这一格要画的边）。
@@ -1131,6 +1140,22 @@ pub(crate) fn compare(
                 }
                 Target::Rows(x, y) => {
                     let sides = sides_of(c, None, 0, 0);
+                    // 原来没有行样式的行：设了列样式的列上要有格子，以列样式为底（行样式会盖住列样式）。
+                    let styled: Vec<u32> = (1..=MAX_COL)
+                        .filter(|&col| want.cols[col as usize] != base0)
+                        .collect();
+                    let mut new_cells: Vec<((u32, u32), u32)> = vec![];
+                    for r in x..=y {
+                        if want.rows.get(&r).copied().flatten().is_some() {
+                            continue;
+                        }
+                        for &col in &styled {
+                            if !want.cells.contains_key(&(r, col)) {
+                                let id = apply(want.cols[col as usize], op, c, sides, &mut looks);
+                                new_cells.push(((r, col), id));
+                            }
+                        }
+                    }
                     for r in x..=y {
                         let base = want.rows.get(&r).copied().flatten().unwrap_or(base0);
                         let id = apply(base, op, c, sides, &mut looks);
@@ -1141,6 +1166,7 @@ pub(crate) fn compare(
                             *id = apply(*id, op, c, sides, &mut looks);
                         }
                     }
+                    want.cells.extend(new_cells);
                 }
             }
         }
@@ -1215,7 +1241,9 @@ pub(crate) fn compare(
                 widths.insert(c, w.width);
             }
         }
-        let default = a.default_width.unwrap_or(9.140625);
+        let default = a
+            .default_width
+            .unwrap_or_else(|| base_width(a.base_width.unwrap_or(8)));
         for c in 1..=MAX_COL {
             let (x, y) = (a.col_at(c), b.col_at(c));
             let other = |z: Option<&ColInfo>| z.map(|z| z.other.clone()).unwrap_or_default();
@@ -1420,6 +1448,14 @@ mod tests {
     use crate::edit::{NewSheet, create};
     use crate::format::{ColumnWidth, Freeze, format};
     use std::io::Write;
+
+    #[test]
+    fn default_widths_from_base_width() {
+        // Excel 写出的：base 8 → 64 像素、base 10 → 80 像素
+        assert_eq!(base_width(8), 9.140625);
+        assert_eq!(base_width(10), 11.42578125);
+        assert_eq!(base_width(1), 2.28515625);
+    }
 
     fn book() -> Vec<u8> {
         let rows = [["项目", "金额"], ["甲", "3"], ["乙", "=B2*2"]];

@@ -18,6 +18,50 @@ pub(super) struct Scanned {
     pub tables: Vec<String>,
     /// 用了 INDIRECT（字符串里的表名改不了）。
     pub indirect: bool,
+    /// 字符串里像表名的（`"#表!A1"`、`"'表 名'!A1"` 里 `!` 前面的那段）：改不了，只提醒。
+    pub quoted: Vec<String>,
+}
+
+/// 字符串里 `!` 前面像表名的那几段：带引号的 `'表 名'`，或紧挨着的一串字母数字（`#表!A1` 的 `表`）。
+fn names_in_string(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = vec![];
+    for (k, &c) in chars.iter().enumerate() {
+        if c != '!' || k == 0 {
+            continue;
+        }
+        if chars[k - 1] == '\'' {
+            // 往前找配对的引号（'' 是转义）。
+            let mut j = k - 1;
+            let mut name = String::new();
+            let mut closed = false;
+            while j > 0 {
+                j -= 1;
+                if chars[j] == '\'' {
+                    if j > 0 && chars[j - 1] == '\'' {
+                        name.insert(0, '\'');
+                        j -= 1;
+                        continue;
+                    }
+                    closed = true;
+                    break;
+                }
+                name.insert(0, chars[j]);
+            }
+            if closed && !name.is_empty() {
+                out.push(name);
+            }
+            continue;
+        }
+        let start = chars[..k]
+            .iter()
+            .rposition(|c| !word_char(*c))
+            .map_or(0, |p| p + 1);
+        if start < k {
+            out.push(chars[start..k].iter().collect());
+        }
+    }
+    out
 }
 
 fn word_char(c: char) -> bool {
@@ -44,17 +88,21 @@ pub(super) fn scan(formula: &str) -> Scanned {
         match c {
             '"' => {
                 i += 1;
+                let mut text = String::new();
                 while i < n {
                     if b[i].1 == '"' {
                         if at(i + 1) == Some('"') {
+                            text.push('"');
                             i += 2;
                             continue;
                         }
                         i += 1;
                         break;
                     }
+                    text.push(b[i].1);
                     i += 1;
                 }
+                out.quoted.extend(names_in_string(&text));
                 external = false;
                 after_bang = false;
             }
@@ -263,6 +311,9 @@ mod tests {
         let s = scan("SUM(表1[金额])+INDIRECT(\"a!A1\")");
         assert_eq!(s.tables, ["表1"]);
         assert!(s.indirect);
+        assert_eq!(s.quoted, ["a"]);
+        let s = scan(r##"HYPERLINK("#Data!A1","去")&"'Bob''s 表'!B2"&"OldData!x"&"!""##);
+        assert_eq!(s.quoted, ["Data", "Bob's 表", "OldData"]);
     }
 
     #[test]

@@ -633,3 +633,136 @@ fn independent_check_catches_a_wrong_file() {
         Err(Error::VerifyFailed)
     );
 }
+
+/// 两张表：Main（A1:A2 是参数给的公式）、Data（A1 = 1）。
+fn main_and_data(main: &[&str]) -> Vec<u8> {
+    use engine_excel::edit::{NewSheet, create};
+    let sheets = vec![
+        NewSheet {
+            name: "Main".into(),
+            rows: main.iter().map(|f| vec![f.to_string()]).collect(),
+        },
+        NewSheet {
+            name: "Data".into(),
+            rows: vec![vec!["1".into()]],
+        },
+    ];
+    create(&sheets, None).unwrap().bytes.unwrap()
+}
+
+#[test]
+fn table_names_inside_strings_are_flagged_on_delete_and_rename() {
+    let source = main_and_data(&[
+        r#"=INDIRECT("Data!A1")"#,
+        r##"=HYPERLINK("#Data!A1","去")"##,
+    ]);
+    let (_, result) = ok(
+        &source,
+        &SheetEdit {
+            delete: vec!["Data".into()],
+            ..SheetEdit::default()
+        },
+    );
+    assert!(
+        result.warnings.iter().any(|w| w.contains("INDIRECT")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("有 2 处字符串里写着表名「Data」") && w.contains("删掉后会失效")),
+        "{:?}",
+        result.warnings
+    );
+    let (out, result) = ok(
+        &source,
+        &SheetEdit {
+            rename: vec![rename("Data", "Info")],
+            ..SheetEdit::default()
+        },
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("有 2 处字符串里写着表名「Data」")
+                && w.contains("没跟着改成「Info」")),
+        "{:?}",
+        result.warnings
+    );
+    // 字符串照旧
+    let main = part(&out, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(main.contains(r##"HYPERLINK("#Data!A1","去")"##), "{main}");
+}
+
+#[test]
+fn formula_thresholds_count_and_places_are_counted_once() {
+    let source = main_and_data(&["1"]);
+    let mut cells = String::new();
+    for r in 1..=5 {
+        cells.push_str(&format!(
+            r#"<row r="{r}"><c r="A{r}"><f>Data!A1</f></c></row>"#
+        ));
+    }
+    // 条件格式的公式阈值、超链接、扩展的数据验证都点到 Data；扩展的规则排在超链接后面
+    let main = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData>{cells}</sheetData><conditionalFormatting sqref="B1:B5"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="formula" val="Data!$A$1"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting><hyperlinks><hyperlink ref="C1" location="Data!A1" display="x"/></hyperlinks><extLst><ext uri="{{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}}"><x14:dataValidations count="1"><x14:dataValidation type="list"><x14:formula1><xm:f>Data!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>D1</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>"#
+    );
+    let source = with_part(&source, "xl/worksheets/sheet1.xml", &main);
+    let why = rejected(
+        &source,
+        &SheetEdit {
+            delete: vec!["Data".into()],
+            ..SheetEdit::default()
+        },
+    );
+    // 5 格公式 + 条件格式 + 超链接，各算一处
+    assert!(why.contains("……共 7 处"), "{why}");
+    let (out, _) = ok(
+        &source,
+        &SheetEdit {
+            rename: vec![rename("Data", "Info")],
+            ..SheetEdit::default()
+        },
+    );
+    let main = part(&out, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(
+        main.contains(r#"<cfvo type="formula" val="Info!$A$1"/>"#),
+        "{main}"
+    );
+    assert!(main.contains(r#"location="Info!A1""#), "{main}");
+}
+
+#[test]
+fn a_greater_than_sign_in_a_name_attribute_keeps_the_tag_whole() {
+    let source = main_and_data(&["1"]);
+    let wb = part(&source, "xl/workbook.xml").unwrap();
+    let names = r#"<definedNames><definedName name="x" comment="1>0" localSheetId="1">Data!$A$1</definedName></definedNames>"#;
+    let wb = match wb.find("<definedNames>") {
+        Some(a) => {
+            let b = wb.find("</definedNames>").unwrap() + "</definedNames>".len();
+            format!("{}{names}{}", &wb[..a], &wb[b..])
+        }
+        None => wb.replace("</sheets>", &format!("</sheets>{names}")),
+    };
+    let source = with_part(&source, "xl/workbook.xml", &wb);
+    let (out, _) = ok(
+        &source,
+        &SheetEdit {
+            moves: vec![MoveSheet {
+                sheet: "Data".into(),
+                to: 1,
+            }],
+            ..SheetEdit::default()
+        },
+    );
+    let wb = part(&out, "xl/workbook.xml").unwrap();
+    assert!(
+        wb.contains(
+            r#"<definedName name="x" comment="1>0" localSheetId="0">Data!$A$1</definedName>"#
+        ),
+        "{wb}"
+    );
+}

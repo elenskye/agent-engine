@@ -739,7 +739,7 @@ pub(crate) fn format(
                         doc.style_cols(&mut styles, *op, overlay, a, b, &mut created, cancel)?
                     }
                     Target::Rows(a, b) => {
-                        doc.style_rows(&mut styles, *op, overlay, a, b, cancel)?
+                        doc.style_rows(&mut styles, *op, overlay, a, b, &mut created, cancel)?
                     }
                 }
             }

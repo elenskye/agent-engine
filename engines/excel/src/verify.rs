@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 mod sheets;
+mod tail;
 pub use sheets::compare_sheets;
 
 /// 一处对不上。
@@ -571,8 +572,9 @@ fn piece(word: &str) -> Option<Piece> {
         .filter(|r| (1..=MAX_ROW).contains(r))
     };
     match (col.is_empty(), digits.is_empty() && !row_abs) {
+        // 整列只认大写（小写的 `foo:bar` 当名称）。
         (false, true) => col_number()
-            .filter(|c| *c <= MAX_COL)
+            .filter(|c| *c <= MAX_COL && col.chars().all(|c| c.is_ascii_uppercase()))
             .map(|c| Piece::Col(c, col_abs)),
         (true, false) if !col_abs => row_number().map(|r| Piece::Row(r, row_abs)),
         (false, false) => {
@@ -1133,6 +1135,8 @@ pub fn compare(
             return Err(Error::VerifyFailed);
         }
     }
+    // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
+    tail::compare_tails(before, after, &plan, open.limits.max_part, open.cancel)?;
     Ok(())
 }
 
@@ -1447,6 +1451,57 @@ mod tests {
         assert_eq!(formula(&good, "汇总", 1, 2).as_deref(), Some("表!$B$2"));
         assert_eq!(compare(&source, &good, &request, &open), Ok(()));
         let bad = tampered(&good, "xl/worksheets/sheet2.xml", "表!$B$2", "表!$C$2");
+        assert_eq!(
+            compare(&source, &bad, &request, &open),
+            Err(Error::VerifyFailed)
+        );
+    }
+
+    #[test]
+    fn wrong_rule_ranges_and_link_places_are_caught() {
+        let plain = book(&[("表", column(6)), ("汇总", vec![vec!["1"]])]);
+        let source = tampered(
+            &plain,
+            "xl/worksheets/sheet1.xml",
+            "</sheetData>",
+            r#"</sheetData><conditionalFormatting sqref="A2:A5 A6"><cfRule type="expression" priority="1" dxfId="0"><formula>A2&gt;1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="whole" sqref="A3"><formula1>0</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref="A4" location="表!A6" display="x"/></hyperlinks>"#,
+        );
+        let source = tampered(
+            &source,
+            "xl/worksheets/sheet2.xml",
+            "</sheetData>",
+            r#"</sheetData><hyperlinks><hyperlink ref="A1" location="表!A5" display="y"/></hyperlinks>"#,
+        );
+        let request = Edit {
+            delete_rows: vec![delete("表", &[3])],
+            add_rows: vec![add("表", 4, &[&["x"]])],
+            ..Edit::default()
+        };
+        let good = edited(&source, &request);
+        let open = Open::new("t.xlsx");
+        assert_eq!(compare(&source, &good, &request, &open), Ok(()));
+        for (part, from, to) in [
+            ("sheet1", r#"sqref="A2:A5 A6""#, r#"sqref="A2:A4 A6""#), // 范围没扩进新行
+            ("sheet1", r#"sqref="A2:A5 A6""#, r#"sqref="A2:A5""#),    // 少了一段
+            ("sheet1", r#"ref="A3""#, r#"ref="A4""#),                 // 超链接的格子没移
+            ("sheet1", r#"location="表!A6""#, r#"location="表!A7""#), // 位置挪错
+            ("sheet2", r#"location="表!A5""#, r#"location="表!A4""#), // 别的表上的位置挪错
+        ] {
+            let part = format!("xl/worksheets/{part}.xml");
+            let bad = tampered(&good, &part, from, to);
+            assert_eq!(
+                compare(&source, &bad, &request, &open),
+                Err(Error::VerifyFailed),
+                "{from} → {to}"
+            );
+        }
+        // 整条落空的数据验证不该还在
+        let bad = tampered(
+            &good,
+            "xl/worksheets/sheet1.xml",
+            "</sheetData>",
+            r#"</sheetData><dataValidations count="1"><dataValidation type="whole" sqref="A3"><formula1>0</formula1></dataValidation></dataValidations>"#,
+        );
         assert_eq!(
             compare(&source, &bad, &request, &open),
             Err(Error::VerifyFailed)

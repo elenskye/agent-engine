@@ -5,6 +5,7 @@ use calamine::{Data, Reader as _};
 mod cells;
 mod cols;
 mod rows;
+mod tails;
 
 fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> crate::Result<EditResult> {
     super::create(sheets, &Limits::default(), cancel)
@@ -29,6 +30,39 @@ fn zipped(parts: &[(&str, &str)]) -> Vec<u8> {
         w.write_all(text.as_bytes()).unwrap();
     }
     w.finish().unwrap().into_inner()
+}
+
+/// 和 Pomelo 的输出逐字节比。`known` 是夹具 README「有意和 Pomelo 不一样的」里记下的差别（部件、Pomelo 的写法、
+/// 引擎的写法）：有这种差别时逐个部件解压比，别的部件一字不差，记下的部件换掉那一处（只出现一次）后一字不差。
+fn assert_same_as_pomelo(out: &[u8], pomelo: &[u8], known: &[(&str, &str, &str)]) {
+    if known.is_empty() {
+        assert!(out == pomelo);
+        return;
+    }
+    let read = |data: &[u8]| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        (0..zip.len())
+            .map(|i| {
+                let mut f = zip.by_index(i).unwrap();
+                let mut bytes = vec![];
+                f.read_to_end(&mut bytes).unwrap();
+                (f.name().unwrap().to_string(), bytes)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (ours, theirs) = (read(out), read(pomelo));
+    assert_eq!(
+        ours.iter().map(|p| &p.0).collect::<Vec<_>>(),
+        theirs.iter().map(|p| &p.0).collect::<Vec<_>>()
+    );
+    for ((name, got), (_, want)) in ours.iter().zip(&theirs) {
+        let mut want = String::from_utf8(want.clone()).unwrap_or_default();
+        for (part, from, to) in known.iter().filter(|k| k.0 == name) {
+            assert_eq!(want.matches(from).count(), 1, "{part}");
+            want = want.replace(from, to);
+        }
+        assert_eq!(String::from_utf8_lossy(got), want, "{name}");
+    }
 }
 
 const BASELINE_INPUT: &[u8] = include_bytes!("../../../tests/fixtures/edit/edit-input.xlsx");
@@ -59,9 +93,15 @@ fn pomelo_byte_baseline() {
         book.plan_add("预算 表", 4, &op_rows).unwrap().op,
         book.plan_delete("预算 表", 3).unwrap().op,
     ];
-    assert!(
-        apply(data, &ops).unwrap()
-            == include_bytes!("../../../tests/fixtures/edit/edit-output.xlsx")
+    // 删第 3 行删掉了条件格式 B3:B5 的左上角：照 Excel 按新的左上角重写，Pomelo 写成 `#REF!`（见夹具 README）。
+    assert_same_as_pomelo(
+        &apply(data, &ops).unwrap(),
+        include_bytes!("../../../tests/fixtures/edit/edit-output.xlsx"),
+        &[(
+            "xl/worksheets/sheet1.xml",
+            "<formula>#REF!&gt;100</formula>",
+            "<formula>B3&gt;100</formula>",
+        )],
     );
 
     let sheets = vec![NewSheet {

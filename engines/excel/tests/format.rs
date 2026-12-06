@@ -364,6 +364,43 @@ fn whole_rows_and_columns_with_row_styles() {
     assert_eq!(at("B9").fill.as_deref(), Some("#00B050"));
     assert!(at("Z4").italic && !at("Z5").italic);
     assert!(part(&out, "xl/worksheets/sheet1.xml").contains(r#"<row r="4" s="#));
+    // 先整列后整行：B4 两样都要有（建出格子，不然行样式盖住列样式）
+    let b4 = at("B4");
+    assert_eq!((b4.fill.as_deref(), b4.italic), (Some("#00B050"), true));
+    assert!(part(&out, "xl/worksheets/sheet1.xml").contains(r#"<c r="B4" s="#));
+    // 反过来先整行后整列：B4 也是两样都有
+    let out = run(
+        &data,
+        &of(vec![
+            cells("", "4", |c| c.italic = Some(true)),
+            cells("", "B", |c| c.fill = Some("#00B050".into())),
+        ]),
+    );
+    let b4 = look(&out, &open(), "", "B4").unwrap();
+    assert_eq!((b4.fill.as_deref(), b4.italic), (Some("#00B050"), true));
+}
+
+#[test]
+fn new_column_ranges_take_the_default_width_from_base_width() {
+    // 没写 defaultColWidth：按 baseColWidth=10 推出默认宽 11.42578125（80 像素），补出来的列段用它
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr baseColWidth="10" defaultRowHeight="16"/><cols><col min="1" max="1" width="20" customWidth="1"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+    let data = raw_book(sheet, None);
+    let out = run(&data, &of(vec![cells("", "A:C", |c| c.bold = Some(true))]));
+    let xml = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<col min="2" max="3" width="11.42578125" style="#),
+        "{xml}"
+    );
+    // 都不写时是 Excel 平常的 9.140625
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+    let out = run(
+        &raw_book(sheet, None),
+        &of(vec![cells("", "B", |c| c.bold = Some(true))]),
+    );
+    assert!(
+        part(&out, "xl/worksheets/sheet1.xml")
+            .contains(r#"<col min="2" max="2" width="9.140625" style="#)
+    );
 }
 
 #[test]

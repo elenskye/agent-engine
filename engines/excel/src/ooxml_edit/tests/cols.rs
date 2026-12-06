@@ -207,7 +207,8 @@ fn deleting_a_column_moves_whats_right() {
         r#"<autoFilter ref="A1:C3"><filterColumn colId="1">"#,
         r#"<mergeCell ref="D1:E1"/>"#,
         r#"sqref="B2:B3""#,
-        "<formula>B2&gt;#REF!</formula>",
+        // 条件格式按左上角那格写：B 列删掉后新的左上角是原来的 C2，公式先平移一列再随删列左移
+        "<formula>C2&gt;B2</formula>",
     ] {
         assert!(xml.contains(want), "{want}\n{xml}");
     }
@@ -334,12 +335,24 @@ fn columns_are_refused_where_they_would_go_wrong() {
         assert!(result.bytes.is_none());
         result.rejected.join("\n")
     };
-    assert!(
-        refused(Edit {
+    // 整条落在要删的列里的数据验证照 Excel 去掉（只剩一条时外壳也去掉），提醒一声；条件格式只缩范围
+    let rules = r#"<sheetData><row r="2"><c r="B2"><v>1</v></c><c r="C2"><v>2</v></c></row></sheetData><conditionalFormatting sqref="B2:C3"><cfRule type="expression" dxfId="0" priority="1"><formula>C2&gt;B2</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="whole" sqref="C2:C3"><formula1>0</formula1></dataValidation></dataValidations>"#;
+    let result = public(
+        &book_of(&[("表", rules)], &[], ""),
+        &Edit {
             delete_cols: vec![delete_cols("表", &["C"])],
             ..Edit::default()
-        })
-        .contains("第 C 列有条件格式、数据验证或超链接，不能删")
+        },
+    );
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    assert_eq!(result.warnings, ["表「表」C2:C3 的数据验证随列删掉了"]);
+    let xml = part(&result.bytes.unwrap(), "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .unwrap();
+    assert!(!xml.contains("dataValidation"), "{xml}");
+    assert!(
+        xml.contains(r#"<conditionalFormatting sqref="B2:B3">"#),
+        "{xml}"
     );
     let filtered = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row></sheetData><autoFilter ref="A1:C1"><filterColumn colId="1"><filters><filter val="2"/></filters></filterColumn></autoFilter>"#;
     let result = public(

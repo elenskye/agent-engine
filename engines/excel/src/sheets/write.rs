@@ -242,6 +242,8 @@ struct Collector<'a> {
     used: Vec<(usize, String)>,
     three_d: Vec<(usize, usize, String)>,
     indirect: usize,
+    /// 字符串里写着要删、要改名的表名（`HYPERLINK("#表!A1")`）：(哪张表, 哪一处)。
+    in_strings: Vec<(usize, String)>,
     changed: usize,
 }
 
@@ -258,6 +260,14 @@ impl Collector<'_> {
         let s = refs::scan(text);
         if s.indirect {
             self.indirect += 1;
+        }
+        for name in &s.quoted {
+            if let Some(i) = self.find(name)
+                && (self.deleted.contains(&i) || self.renamed.contains_key(&i))
+                && !self.in_strings.iter().any(|(j, l)| *j == i && l == label)
+            {
+                self.in_strings.push((i, label.to_string()));
+            }
         }
         for p in &s.prefixes {
             let ids: Vec<Option<usize>> = p.names.iter().map(|n| self.find(n)).collect();
@@ -487,6 +497,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         used: vec![],
         three_d: vec![],
         indirect: 0,
+        in_strings: vec![],
         changed: 0,
     };
     let reorders = !req.rename.is_empty()
@@ -552,6 +563,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         used,
         three_d,
         indirect,
+        in_strings,
         changed,
         ..
     } = col;
@@ -561,7 +573,8 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             .filter(|(j, _)| *j == i)
             .map(|(_, l)| l.as_str())
             .collect();
-        places.dedup();
+        let mut seen = HashSet::new();
+        places.retain(|l| seen.insert(*l));
         if places.is_empty() {
             continue;
         }
@@ -1111,6 +1124,31 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             "有 {indirect} 处公式用了 INDIRECT：写在字符串里的表名没跟着改，请用户核对"
         ));
     }
+    if indirect > 0 && !req.delete.is_empty() {
+        report.warnings.push(format!(
+            "有 {indirect} 处公式用了 INDIRECT：字符串里拼的表名认不出，要是点到删掉的表会变成 #REF!，请用户核对"
+        ));
+    }
+    let mut hit: Vec<usize> = in_strings.iter().map(|(i, _)| *i).collect();
+    hit.sort_unstable();
+    hit.dedup();
+    for i in hit {
+        let places: Vec<&str> = in_strings
+            .iter()
+            .filter(|(j, _)| *j == i)
+            .map(|(_, l)| l.as_str())
+            .collect();
+        let first = places[0];
+        let count = places.len();
+        let what = match layout.renamed.get(&i) {
+            Some(new) if !layout.deleted.contains(&i) => format!("没跟着改成「{new}」"),
+            _ => "表删掉后会失效".into(),
+        };
+        report.warnings.push(format!(
+            "有 {count} 处字符串里写着表名「{}」（如{first}）：{what}，请用户核对",
+            entries[i].name
+        ));
+    }
     report.warnings.extend(layout.warnings.iter().cloned());
     report.bytes = Some(out);
     Ok(report)
@@ -1189,12 +1227,19 @@ fn table_name(xml: &str) -> Option<String> {
     }
 }
 
-/// 只改元素开头的标签。
+/// 只改元素开头的标签（属性值里的 `>` 不算结尾）。
 fn with_start_tag(el: &str, f: impl Fn(&str) -> String) -> String {
-    match el.find('>') {
-        Some(i) => format!("{}{}", f(&el[..=i]), &el[i + 1..]),
-        None => el.to_string(),
+    let mut quote: Option<char> = None;
+    for (i, c) in el.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '>') => return format!("{}{}", f(&el[..=i]), &el[i + 1..]),
+            _ => {}
+        }
     }
+    el.to_string()
 }
 
 /// 复制的表去掉 VBA 的代码名（`sheetPr codeName`），免得和原表同名。

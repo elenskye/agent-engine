@@ -91,7 +91,9 @@ fn tool_error(e: Error) -> ToolError {
     }
     if let Error::InvalidEdit(reason) = e {
         let hint = match reason {
-            "没有指定改动" => "在 changes、add_rows、delete_rows 里至少给一项。",
+            "没有指定改动" => {
+                "在 changes、add_rows、delete_rows、add_cols、delete_cols 里至少给一项。"
+            }
             "没有指定格式改动" => "在 cells、columns、rows、freeze 里至少给一项。",
             _ => "照工具参数说明改参数后重试。",
         };

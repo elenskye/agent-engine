@@ -219,6 +219,7 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
     if !report.rejected.is_empty() || ops.is_empty() {
         return Ok(report);
     }
+    report.warnings.extend(dropped_warnings(&workbook, &ops));
     let output = apply_edits(bytes, workbook, &ops, open.limits.max_part, cancel);
     if let Some(cancel) = cancel {
         cancel.check()?;

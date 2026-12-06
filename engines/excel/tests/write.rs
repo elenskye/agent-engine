@@ -354,6 +354,115 @@ fn excel_recalculates_after_column_edits() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// 删列删掉了条件格式的左上角、整条数据验证、一个超链接，冻结线左边少了一列：Excel 打开不要修复，存回以后
+/// 条件格式的公式、冻结线、剩下的超链接位置照引擎写的。
+#[cfg(all(target_os = "macos", feature = "samples"))]
+#[test]
+#[ignore = "借本机 Microsoft Excel 打开合成样本、重算并保存临时副本"]
+fn excel_opens_files_after_rules_follow_deleted_columns() {
+    use engine_excel::edit::DeleteCols;
+    use engine_excel::{Book, Value, samples};
+    use std::fs;
+    use std::io::Read;
+
+    let rows: Vec<Vec<String>> = (1..=4)
+        .map(|r| (0..4).map(|c| (r * 10 + c).to_string()).collect())
+        .collect();
+    let source = create(
+        &[NewSheet {
+            name: "表".into(),
+            rows,
+        }],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let part = |bytes: &[u8], name: &str| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut s = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    let sheet = part(&source, "xl/worksheets/sheet1.xml");
+    let views = r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="C1" sqref="C1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="D3" sqref="D3"/></sheetView></sheetViews>"#;
+    let rules = r#"<conditionalFormatting sqref="B2:C4"><cfRule type="expression" dxfId="0" priority="1"><formula>B2&gt;20</formula></cfRule></conditionalFormatting><dataValidations count="2"><dataValidation type="whole" operator="greaterThan" sqref="B2:B4"><formula1>0</formula1></dataValidation><dataValidation type="whole" operator="greaterThan" sqref="D2:D4"><formula1>0</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref="B1" location="'表'!A1" display="x"/><hyperlink ref="D1" location="'表'!C4" display="y"/></hyperlinks>"#;
+    let at = sheet
+        .find("<cols>")
+        .or_else(|| sheet.find("<sheetData"))
+        .unwrap();
+    let mut sheet = format!("{}{views}{}", &sheet[..at], &sheet[at..]);
+    let end = sheet.find("</sheetData>").unwrap() + "</sheetData>".len();
+    sheet.insert_str(end, rules);
+    // 条件格式要一条 dxf（排在 cellStyles 后面）
+    let styles = part(&source, "xl/styles.xml");
+    let styles = match styles.find("<dxfs") {
+        Some(_) => styles,
+        None => styles.replace(
+            "</cellStyles>",
+            r#"</cellStyles><dxfs count="1"><dxf><font><b/></font></dxf></dxfs>"#,
+        ),
+    };
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&source)).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut b = vec![];
+        f.read_to_end(&mut b).unwrap();
+        match name.as_str() {
+            "xl/worksheets/sheet1.xml" => b = sheet.clone().into_bytes(),
+            "xl/styles.xml" => b = styles.clone().into_bytes(),
+            _ => {}
+        }
+        parts.push((name, b));
+    }
+    let refs: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let source = samples::zipped(&refs);
+
+    let open = Open::new("rules.xlsx");
+    let result = edit(
+        &source,
+        &open,
+        &Edit {
+            delete_cols: vec![DeleteCols {
+                sheet: "表".into(),
+                cols: vec!["B".into()],
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    assert_eq!(result.warnings.len(), 2, "{:?}", result.warnings);
+    let dir = std::env::temp_dir().join(format!("engine-excel-rules-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join(format!("rules-{}.xlsx", std::process::id()));
+    fs::write(&path, result.bytes.unwrap()).unwrap();
+    recalc_in_excel(&path);
+    let saved = fs::read(&path).unwrap();
+    let book = Book::open(&saved, &open).unwrap();
+    assert_eq!(
+        book.sheet("表").unwrap().cell(2, 2).unwrap().value,
+        Value::Number(22.0)
+    );
+    let xml = part(&saved, "xl/worksheets/sheet1.xml");
+    for want in [
+        r#"xSplit="1""#,
+        r#"<conditionalFormatting sqref="B2:B4">"#,
+        "<formula>B2&gt;20</formula>",
+        r#"sqref="C2:C4""#,
+        "C4",
+    ] {
+        assert!(xml.contains(want), "{want}\n{xml}");
+    }
+    assert!(!xml.contains(r#"sqref="B2:B4"><formula1>"#), "{xml}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// 用系统的打开文件事件把临时副本交给 Excel，按文件名找到工作簿，重算、保存、关掉。
 #[cfg(target_os = "macos")]
 fn recalc_in_excel(path: &std::path::Path) {

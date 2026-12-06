@@ -99,11 +99,12 @@ fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
         let abs = chars.get(i) == Some(&'$');
         i += abs as usize;
         let s = i;
+        // 整列只认大写（Excel 存的总是大写）：小写的 `foo:bar` 多半是两个定义的名称。
         while chars.get(i).is_some_and(|c| {
             if digits {
                 c.is_ascii_digit()
             } else {
-                c.is_ascii_alphabetic()
+                c.is_ascii_uppercase()
             }
         }) {
             i += 1;
@@ -141,7 +142,7 @@ fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
 pub(crate) type RefFn<'a> = dyn FnMut(Option<&str>, Ref) -> Result<String, ()> + 'a;
 
 /// 公式里的每个引用都交给 `f` 改写（`f` 收到它点名的表，`None` 是本表；指向别的工作簿的不交）。
-/// 引用的列字母大小写都认（Excel 不分）；`f` 交回的写法和原来一样时留原来的字。
+/// 格子的列字母大小写都认（Excel 不分），整列（`A:C`）只认大写；`f` 交回的写法和原来一样时留原来的字。
 /// 字符串、名称、函数、结构化引用原样留着。跨好几张表的引用（`Sheet1:Sheet3!A1`）报错。
 pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
     let chars: Vec<char> = formula.chars().collect();
@@ -317,10 +318,10 @@ mod tests {
         );
         assert_eq!(translate("[1]S!A1+A1", 0, 1), "[1]S!A1+A2");
         assert_eq!(translate("SUM(3:5)+SUM(A:B)", 1, 1), "SUM(4:6)+SUM(B:C)");
-        // 小写的引用也认；没挪的照原样，挪了的写成大写
+        // 小写的格子和范围也认；没挪的照原样，挪了的写成大写。整列只认大写：`foo:bar` 是名称
         assert_eq!(
-            translate("sum(a1:b2)+$a$1+c:d+log10(x1)", 1, 0),
-            "sum(B1:C2)+$a$1+D:E+log10(Y1)"
+            translate("sum(a1:b2)+$a$1+c:d+C:D+log10(x1)+SUM(foo:bar)", 1, 0),
+            "sum(B1:C2)+$a$1+c:d+D:E+log10(Y1)+SUM(foo:bar)"
         );
         assert_eq!(
             no_prefix("_xlfn.XLOOKUP(A1,B:B,C:C)+_xlfn._xlws.SORT(A1:A3)"),

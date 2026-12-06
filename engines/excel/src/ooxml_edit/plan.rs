@@ -612,7 +612,7 @@ impl Workbook {
             ));
         }
         if vanishes(&s.tail, Shift::Delete(&[row])) {
-            return Err(format!("第 {row} 行有条件格式、数据验证或超链接，不能删"));
+            return Err(format!("第 {row} 行盖住了整段筛选或排序的范围，不能删"));
         }
         let before = s
             .rows
@@ -785,7 +785,7 @@ impl Workbook {
             return Err(format!("第 {name} 列有数组公式 {at} 的一部分，不能删"));
         }
         if vanishes(&s.tail, Shift::DeleteCols(&[col])) {
-            return Err(format!("第 {name} 列有条件格式、数据验证或超链接，不能删"));
+            return Err(format!("第 {name} 列盖住了整段筛选或排序的范围，不能删"));
         }
         Ok(Planned {
             label: format!("表「{}」删第 {name} 列", s.name),

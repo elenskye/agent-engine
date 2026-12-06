@@ -289,30 +289,87 @@ pub(super) fn check_range_bounds(sqref: &str, m: Shift, sheet: &str) -> Result<(
 
 /// 平移以空白分隔的一组范围。任一范围全删时返回空。
 pub(super) fn moved_sqref(sqref: &str, m: Shift) -> Option<String> {
-    let mut out = vec![];
-    for piece in sqref.split_whitespace() {
-        let (a, b) = piece
-            .split_once(':')
-            .map_or((piece, None), |(a, b)| (a, Some(b)));
-        let (ca, ra) = parse_addr(a)?;
-        match (b, m.axis()) {
-            (None, Axis::Row) => out.push(format!("{}{}", col_name(ca), m.one(ra)?)),
-            (None, Axis::Col) => out.push(format!("{}{ra}", col_name(m.one(ca)?))),
-            (Some(b), axis) => {
-                let (cb, rb) = parse_addr(b)?;
-                let ((ca, ra), (cb, rb)) = match axis {
-                    Axis::Row => {
-                        let (x, y) = m.span(ra, rb)?;
-                        ((ca, x), (cb, y))
-                    }
-                    Axis::Col => {
-                        let (x, y) = m.span(ca, cb)?;
-                        ((x, ra), (y, rb))
-                    }
-                };
-                out.push(format!("{}{ra}:{}{rb}", col_name(ca), col_name(cb)));
+    let pieces: Option<Vec<String>> = sqref
+        .split_whitespace()
+        .map(|piece| moved_piece(piece, m))
+        .collect();
+    Some(pieces?.join(" "))
+}
+
+/// 平移一组范围，整段删光的那几段去掉（照 Excel 删行列时的条件格式、数据验证、超链接）；一段不剩交 `None`。
+pub(super) fn kept_sqref(sqref: &str, m: Shift) -> Option<String> {
+    let pieces: Vec<String> = sqref
+        .split_whitespace()
+        .filter_map(|piece| moved_piece(piece, m))
+        .collect();
+    (!pieces.is_empty()).then(|| pieces.join(" "))
+}
+
+/// 一段范围（`A1` 或 `A1:C3`）平移后的写法；删光或读不懂交 `None`。
+fn moved_piece(piece: &str, m: Shift) -> Option<String> {
+    let (a, b) = piece
+        .split_once(':')
+        .map_or((piece, None), |(a, b)| (a, Some(b)));
+    let (ca, ra) = parse_addr(a)?;
+    Some(match (b, m.axis()) {
+        (None, Axis::Row) => format!("{}{}", col_name(ca), m.one(ra)?),
+        (None, Axis::Col) => format!("{}{ra}", col_name(m.one(ca)?)),
+        (Some(b), axis) => {
+            let (cb, rb) = parse_addr(b)?;
+            let ((ca, ra), (cb, rb)) = match axis {
+                Axis::Row => {
+                    let (x, y) = m.span(ra, rb)?;
+                    ((ca, x), (cb, y))
+                }
+                Axis::Col => {
+                    let (x, y) = m.span(ca, cb)?;
+                    ((x, ra), (y, rb))
+                }
+            };
+            format!("{}{ra}:{}{rb}", col_name(ca), col_name(cb))
+        }
+    })
+}
+
+/// `lo..=hi` 里第一个没被删的号。
+fn first_alive(m: Shift, lo: u32, hi: u32) -> Option<u32> {
+    let mut n = lo;
+    if let Shift::Delete(gone) | Shift::DeleteCols(gone) = m {
+        for &d in gone.iter().skip_while(|&&d| d < lo) {
+            if d != n {
+                break;
             }
+            n += 1;
         }
     }
-    Some(out.join(" "))
+    (n <= hi).then_some(n)
+}
+
+/// 条件格式、数据验证的公式按范围左上角那格写（相对引用相对于它）。删掉左上角所在的行（列）后，新的左上角
+/// 是原来的另一格：交回那一格离原左上角的 (列, 行)，公式里的相对引用先照它平移，再整体随增删移动（照 Excel）。
+pub(super) fn anchor_shift(sqref: &str, m: Shift) -> (i64, i64) {
+    let areas: Vec<Area> = sqref.split_whitespace().filter_map(Area::parse).collect();
+    let (Some(c0), Some(r0)) = (
+        areas.iter().map(|a| a.first_col).min(),
+        areas.iter().map(|a| a.first_row).min(),
+    ) else {
+        return (0, 0);
+    };
+    let mut top: Option<(u32, u32)> = None;
+    for a in &areas {
+        let (c, r) = match m.axis() {
+            Axis::Row => match first_alive(m, a.first_row, a.last_row) {
+                Some(r) => (a.first_col, r),
+                None => continue,
+            },
+            Axis::Col => match first_alive(m, a.first_col, a.last_col) {
+                Some(c) => (c, a.first_row),
+                None => continue,
+            },
+        };
+        top = Some(top.map_or((c, r), |(x, y)| (x.min(c), y.min(r))));
+    }
+    top.map_or((0, 0), |(c, r)| {
+        (c as i64 - c0 as i64, r as i64 - r0 as i64)
+    })
 }

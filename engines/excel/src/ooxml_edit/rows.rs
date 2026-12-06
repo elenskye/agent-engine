@@ -250,6 +250,7 @@ impl Sheet {
             .filter_map(|(a, b, c, d)| m.span(*b, *d).map(|(x, y)| (*a, x, *c, y)))
             .collect();
         self.tail = moved_tail(&self.tail, &self.name, m)?;
+        self.head = moved_views(&self.head, m);
         self.changed = true;
         Ok(())
     }
@@ -386,6 +387,7 @@ impl Sheet {
             .collect();
         self.tail = moved_tail(&self.tail, &self.name, m)?;
         self.head = moved_col_widths(&self.head, m)?;
+        self.head = moved_views(&self.head, m);
         self.cols = self
             .cols
             .iter()
@@ -634,4 +636,173 @@ pub(super) fn with_dimension(head: &str, range: &str) -> String {
         return head.to_string();
     };
     format!("{}{range}{}", &head[..open], &head[close..])
+}
+
+/// 一格（`D3`）增删行列以后的位置：被删的落到下一行（列）还在的那格（照 Excel 挪选中的格子）。
+fn moved_cell(cell: &str, m: Shift) -> Option<String> {
+    let (col, row) = parse_addr(cell)?;
+    let axis = m.axis();
+    let n = match axis {
+        Axis::Row => row,
+        Axis::Col => col,
+    };
+    let to = m
+        .span(n, axis.max())
+        .map_or(n, |(x, _)| x)
+        .clamp(1, axis.max());
+    Some(match axis {
+        Axis::Row => cell_name(col, to),
+        Axis::Col => cell_name(to, row),
+    })
+}
+
+/// 属性 `key` 连同前面的空白在开始标签里的位置。
+fn attr_with_space(tag: &str, key: &str) -> Option<(usize, usize)> {
+    let (_, b) = attribute_value(tag, key)?;
+    let mut a = tag[..b].rfind(&format!("{key}="))?;
+    while a > 0 && tag.as_bytes()[a - 1].is_ascii_whitespace() {
+        a -= 1;
+    }
+    Some((a, b + 1))
+}
+
+/// 冻结窗格和选中的格子跟着行（列）走：在冻结线上面（左边）增删时冻结线跟着移，冻住的行（列）删光时取消
+/// 这个方向的冻结（照 Excel）；选中的 `activeCell`、`sqref` 照增删换算。滚到哪（`sheetView` 的
+/// `topLeftCell`）和拆分窗格（不冻结，按像素记）不动；冻结窗格的 `topLeftCell` 紧挨冻结线的照旧紧挨。
+pub(super) fn moved_views(head: &str, m: Shift) -> String {
+    let axis = m.axis();
+    let (key, other) = match axis {
+        Axis::Row => ("ySplit", "xSplit"),
+        Axis::Col => ("xSplit", "ySplit"),
+    };
+    let mut r = Reader::from_str(head);
+    let mut patches: Vec<(usize, usize, String)> = vec![];
+    // 当前 sheetView 里还留着的窗格（取消冻结后只剩这几个，别的选中去掉）。
+    let mut panes: Option<Vec<&str>> = None;
+    loop {
+        let at = r.buffer_position() as usize;
+        let (e, empty) = match r.read_event() {
+            Ok(Event::Start(e)) => (e, false),
+            Ok(Event::Empty(e)) => (e, true),
+            Ok(Event::Eof) | Err(_) => break,
+            _ => continue,
+        };
+        let local = e.local_name().as_ref().to_string();
+        if local == "sheetData" {
+            break;
+        }
+        let mut end = r.buffer_position() as usize;
+        let tag = head[at..end].to_string();
+        let set = |patches: &mut Vec<(usize, usize, String)>, k: &str, v: String| {
+            if let Some((a, b)) = attribute_value(&tag, k) {
+                patches.push((at + a, at + b, esc_attr(&v)));
+            }
+        };
+        match local.as_str() {
+            "sheetView" => panes = None,
+            "pane" => {
+                let frozen = matches!(attr(&e, "state").as_deref(), Some("frozen" | "frozenSplit"));
+                let split = attr(&e, key)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|v| v as u32);
+                let (Some(n), true) = (split.filter(|n| *n > 0), frozen) else {
+                    continue;
+                };
+                let new_n = match m {
+                    Shift::Insert { after, count } | Shift::InsertCols { after, count }
+                        if after < n =>
+                    {
+                        n + count
+                    }
+                    Shift::Delete(gone) | Shift::DeleteCols(gone) => {
+                        n - gone.partition_point(|&d| d <= n) as u32
+                    }
+                    _ => n,
+                };
+                let other_split = attr(&e, other)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .is_some_and(|v| v > 0.0);
+                if new_n == 0 && !other_split {
+                    // 冻住的都删光了：取消冻结。
+                    if !empty {
+                        let _ = r.read_to_end(e.name());
+                        end = r.buffer_position() as usize;
+                    }
+                    patches.push((at, end, String::new()));
+                    panes = Some(vec!["topLeft"]);
+                    continue;
+                }
+                if new_n == 0 {
+                    if let Some((a, b)) = attr_with_space(&tag, key) {
+                        patches.push((at + a, at + b, String::new()));
+                    }
+                    let active = match axis {
+                        Axis::Row => "topRight",
+                        Axis::Col => "bottomLeft",
+                    };
+                    set(&mut patches, "activePane", active.into());
+                    panes = Some(vec!["topLeft", active]);
+                } else if new_n != n {
+                    set(&mut patches, key, new_n.to_string());
+                }
+                // 没滚动过（左上角紧挨冻结线）的照旧紧挨冻结线，别的照增删换算。
+                if let Some(old) = attr(&e, "topLeftCell")
+                    && let Some((c, row)) = parse_addr(&old)
+                {
+                    let t = match axis {
+                        Axis::Row => row,
+                        Axis::Col => c,
+                    };
+                    let new = if t == n + 1 {
+                        match axis {
+                            Axis::Row => cell_name(c, new_n + 1),
+                            Axis::Col => cell_name(new_n + 1, row),
+                        }
+                    } else {
+                        moved_cell(&old, m).unwrap_or(old.clone())
+                    };
+                    if new != old {
+                        set(&mut patches, "topLeftCell", new);
+                    }
+                }
+            }
+            "selection" => {
+                if let Some(keep) = &panes
+                    && !keep.contains(&attr(&e, "pane").as_deref().unwrap_or("topLeft"))
+                {
+                    if !empty {
+                        let _ = r.read_to_end(e.name());
+                        end = r.buffer_position() as usize;
+                    }
+                    patches.push((at, end, String::new()));
+                    continue;
+                }
+                let active = attr(&e, "activeCell");
+                let new_active = active.as_deref().and_then(|a| moved_cell(a, m));
+                if let (Some(old), Some(new)) = (&active, &new_active)
+                    && old != new
+                {
+                    set(&mut patches, "activeCell", new.clone());
+                }
+                if let Some(old) = attr(&e, "sqref") {
+                    let new = kept_sqref(&old, m)
+                        .or(new_active)
+                        .unwrap_or_else(|| old.clone());
+                    if new != old {
+                        set(&mut patches, "sqref", new);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if patches.is_empty() {
+        return head.to_string();
+    }
+    patches.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let mut out = head.to_string();
+    for (a, b, t) in patches {
+        out.replace_range(a..b, &t);
+    }
+    out
 }
