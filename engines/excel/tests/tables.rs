@@ -543,3 +543,166 @@ fn the_check_catches_a_wrong_table_range() {
         );
     }
 }
+
+/// 换掉 `name` 部件里的一段（别的照抄）。
+fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let file = f.name().unwrap().to_string();
+        let mut text = vec![];
+        f.read_to_end(&mut text).unwrap();
+        if file == name {
+            let t = String::from_utf8(text).unwrap();
+            assert!(t.contains(from), "{name} 里没有 {from}");
+            text = t.replacen(from, to, 1).into_bytes();
+        }
+        w.start_file(file, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut w, &text).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn change(cell: &str, value: &str) -> Edit {
+    Edit {
+        changes: vec![Change {
+            sheet: "明细".into(),
+            cell: cell.into(),
+            value: value.into(),
+        }],
+        ..Edit::default()
+    }
+}
+
+#[test]
+fn header_cells_must_be_written_exactly_as_the_column_name() {
+    let source = samples::tables_xlsx();
+    // 照写入的规则算：开头的空格留着、= 开头是公式、数是数，都和列名「单价」不一样。
+    for value in [" 单价", "=\"单价\""] {
+        let out = run(&source, change("B1", value));
+        assert!(out.bytes.is_none(), "{value:?}");
+        assert!(
+            out.rejected.join("").contains("列名「单价」"),
+            "{value:?}: {:?}",
+            out.rejected
+        );
+    }
+    // ' 开头写成文字、末尾的空格去掉：写出来就是「单价」，放行。
+    for value in ["'单价", "单价  "] {
+        written(&source, change("B1", value));
+    }
+    // 汇总行里有汇总函数的那一格（D5，sum）由表格对象管；A5 是汇总行的字，能改。
+    let why = run(&source, change("D5", "99")).rejected.join("");
+    assert!(why.contains("汇总由表格对象管理，请在 Excel 里改"), "{why}");
+    written(&source, change("A5", "总计"));
+}
+
+#[test]
+fn the_check_catches_header_and_totals_cells() {
+    let source = samples::tables_xlsx();
+    let open = Open::new("表.xlsx");
+    let b1 = "<c r=\"B1\" t=\"s\"><v>1</v></c>";
+    let inline = |t: &str| {
+        format!("<c r=\"B1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{t}</t></is></c>")
+    };
+    // 表头格子写成和列名一样的字：核对得过；多一个空格：内容对得上请求，表头对不上列名，核对不过。
+    let same = swapped(&source, "xl/worksheets/sheet1.xml", b1, &inline("单价"));
+    verify::compare(&source, &same, &change("B1", "'单价"), &open).unwrap();
+    let spaced = swapped(&source, "xl/worksheets/sheet1.xml", b1, &inline(" 单价"));
+    assert_eq!(
+        verify::compare(&source, &spaced, &change("B1", "' 单价"), &open).unwrap_err(),
+        Error::VerifyFailed
+    );
+    // 汇总行有汇总函数的格子被改了：核对不过。
+    let d5 = "<c r=\"D5\"><f>SUBTOTAL(109,明细[小计])</f><v>26</v></c>";
+    let totals = swapped(
+        &source,
+        "xl/worksheets/sheet1.xml",
+        d5,
+        "<c r=\"D5\"><v>99</v></c>",
+    );
+    assert_eq!(
+        verify::compare(&source, &totals, &change("D5", "99"), &open).unwrap_err(),
+        Error::VerifyFailed
+    );
+}
+
+#[test]
+fn where_on_a_table_only_matches_data_rows() {
+    let book = open(&samples::tables_xlsx());
+    let filled = |table: &str, column: &str| {
+        book.read(&Read {
+            table: Some(table.into()),
+            filter: vec![engine_excel::Cond {
+                column: Some(column.into()),
+                op: engine_excel::Op::NotEmpty,
+                value: String::new(),
+            }],
+            ..Read::default()
+        })
+        .unwrap()
+    };
+    // 小计列：表头「小计」、汇总行 26 都不空，但只算数据行。
+    let r = filled("明细", "小计");
+    assert_eq!(r.rows.iter().map(|r| r.row).collect::<Vec<_>>(), [2, 3, 4]);
+    assert_eq!(r.matched, Some(3));
+    // 不带条件时表头、汇总行照常列出。
+    let all = book
+        .read(&Read {
+            table: Some("明细".into()),
+            ..Read::default()
+        })
+        .unwrap();
+    assert_eq!(
+        all.rows.iter().map(|r| r.row).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+    // 透视表：表头行（第 3 行）不算命中。
+    let pivot = open(&samples::pivot_xlsx());
+    let p = pivot
+        .read(&Read {
+            table: Some("数据透视表1".into()),
+            filter: vec![engine_excel::Cond {
+                column: Some("A".into()),
+                op: engine_excel::Op::NotEmpty,
+                value: String::new(),
+            }],
+            ..Read::default()
+        })
+        .unwrap();
+    assert!(!p.rows.iter().any(|r| r.row == 3), "{}", p.text);
+    assert!(!p.rows.is_empty());
+}
+
+#[test]
+fn outline_says_pivot_sources_cannot_take_rows() {
+    let text = open(&samples::pivot_xlsx()).outline().unwrap().text();
+    let data = text.lines().find(|l| l.starts_with("- 「数据」")).unwrap();
+    assert!(
+        data.contains("是透视表「数据透视表1」的数据源，只能改格子、不能增删行列"),
+        "{data}"
+    );
+    assert!(data.contains("这张表只能改格子、不能增删行列"), "{data}");
+    assert!(!data.contains("能加行删行"), "{data}");
+}
+
+#[test]
+fn tables_with_an_x14_extension_still_pass_the_check() {
+    // Excel 存的表格对象常在 extLst 里带一个 x14:table（替代文字），它的本地名也叫 table。
+    let source = swapped(
+        &samples::tables_xlsx(),
+        "xl/tables/table1.xml",
+        "showColumnStripes=\"0\"/></table>",
+        "showColumnStripes=\"0\"/><extLst><ext uri=\"{504A1905-F514-4f6f-8877-14C23A59335A}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:table altText=\"明细\"/></ext></extLst></table>",
+    );
+    let out = written(&source, change("A2", "换过"));
+    assert!(part(&out, "xl/tables/table1.xml").contains("x14:table"));
+    let request = Edit {
+        add_rows: vec![rows("明细", 2, &[&["新行", "1", "1"]])],
+        ..Edit::default()
+    };
+    let out = written(&source, request);
+    assert!(part(&out, "xl/tables/table1.xml").contains("x14:table"));
+}

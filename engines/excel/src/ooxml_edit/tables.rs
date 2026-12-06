@@ -295,24 +295,38 @@ impl Workbook {
         }
     }
 
-    /// 改的是表格对象表头里的列名吗：改了 Excel 打开要修复（列名记在表格对象里），拒绝；写的和原来一样的不管。
+    /// 改的是表格对象表头里的列名吗：表头格子的字必须和 `tableColumn` 的名字逐字一样，不然 Excel 打开要修复
+    /// （列名记在表格对象里），拒绝；`written` 是这一格照写入规则会写成的值（`None` 是写不了）。写成和原来
+    /// 一样的字放行。汇总行里那一列有汇总函数（`totalsRowFunction`）的格子由表格对象管着，也拒绝。
     pub(super) fn check_table_cell(
         &self,
         i: usize,
         (col, row): (u32, u32),
-        value: &str,
+        written: Option<&Typed>,
     ) -> Result<(), String> {
         for t in self.tables_on(i) {
             let a = t.now.area;
-            if t.now.header > 0 && row == a.first_row && (a.first_col..=a.last_col).contains(&col) {
-                let name = &t.now.columns[(col - a.first_col) as usize].name;
-                if value.trim() != name {
+            if !(a.first_col..=a.last_col).contains(&col) {
+                continue;
+            }
+            let column = &t.now.columns[(col - a.first_col) as usize];
+            if t.now.header > 0 && row == a.first_row {
+                let name = crate::xlsx::ooxml_unescape(&column.name);
+                if !matches!(written, Some(Typed::Text(x)) if *x == name) {
                     return Err(format!(
-                        "{} 是表格对象「{}」的列名「{name}」，改了 Excel 打开要修复：列名请在 Excel 里改",
+                        "{} 是表格对象「{}」的列名「{name}」，表头格子的字要和列名一模一样（多一个空格、写成数或公式都不行），改了 Excel 打开要修复：列名请在 Excel 里改",
                         cell_name(col, row),
                         t.now.name
                     ));
                 }
+            }
+            if t.now.totals > 0 && row == a.last_row && column.totals_function {
+                return Err(format!(
+                    "{} 在表格对象「{}」的汇总行里，这一列（{}）的汇总由表格对象管理，请在 Excel 里改",
+                    cell_name(col, row),
+                    t.now.name,
+                    crate::xlsx::ooxml_unescape(&column.name)
+                ));
             }
         }
         Ok(())

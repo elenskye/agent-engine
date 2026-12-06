@@ -576,7 +576,30 @@ impl Book {
                 fixed: frame.fixed,
                 tables: tables.to_vec(),
                 pivots: pivots.to_vec(),
+                pivot_sources: vec![],
             });
+        }
+        // 透视表的数据源在哪张表：写了表名的照表名，写名字的看是不是某张表上的表格对象。
+        for p in self.pivots() {
+            let on = match (&p.source.sheet, &p.source.name) {
+                (_, Some(name)) => sheets.iter().position(|s| {
+                    s.tables.iter().any(|t| {
+                        t.name.eq_ignore_ascii_case(name)
+                            || t.display_name.eq_ignore_ascii_case(name)
+                    })
+                }),
+                (Some(sheet), None) => sheets.iter().position(|s| s.name == *sheet).or_else(|| {
+                    sheets
+                        .iter()
+                        .position(|s| s.name.eq_ignore_ascii_case(sheet))
+                }),
+                _ => None,
+            };
+            if let Some(i) = on
+                && !sheets[i].pivot_sources.contains(&p.name)
+            {
+                sheets[i].pivot_sources.push(p.name.clone());
+            }
         }
         Ok(Outline {
             format: self.format,
@@ -619,6 +642,8 @@ pub struct SheetOutline {
     /// 表格对象、透视表（`tables.rs`）。
     pub tables: Vec<crate::tables::TableInfo>,
     pub pivots: Vec<crate::tables::PivotInfo>,
+    /// 数据源在这张表上的透视表（数据源写表名、或写这张表上的表格对象名的）：这张表也不能增删行列。
+    pub pivot_sources: Vec<String>,
 }
 
 impl Outline {
@@ -676,6 +701,12 @@ impl SheetOutline {
         }
         if self.protected {
             notes.push("设了保护，不能改".into());
+        }
+        if !self.pivot_sources.is_empty() {
+            notes.push(format!(
+                "是透视表「{}」的数据源，只能改格子、不能增删行列",
+                self.pivot_sources.join("」「")
+            ));
         }
         if !self.fixed.is_empty() {
             notes.push(format!(
@@ -735,7 +766,12 @@ impl SheetOutline {
                 areas_text(&self.arrays)
             ));
         }
-        line.push_str(&crate::tables::outline_text(&self.tables, &self.pivots));
+        let locked = !self.fixed.is_empty() || !self.pivot_sources.is_empty();
+        line.push_str(&crate::tables::outline_text(
+            &self.tables,
+            &self.pivots,
+            locked,
+        ));
         if self.hidden_rows > 0 {
             line.push_str(&format!("；隐藏的行 {} 行", self.hidden_rows));
         }

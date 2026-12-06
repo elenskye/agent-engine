@@ -8,7 +8,7 @@ use super::pkg::{
 };
 use super::xml::{El, Patches, esc_attr, parse};
 use super::{AddChart, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, MAX_POINTS, MAX_SERIES};
-use crate::addr::{Area, MAX_COL, MAX_ROW, parse_cell};
+use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::edit::EditResult;
 use crate::{Book, Cancel, Error, Open, Result, Value};
 use std::collections::{HashMap, HashSet};
@@ -385,6 +385,13 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
             if model::protected(plan.pkg, &on.sheet)? {
                 return Ok(Err(format!("表「{}」设了保护，不能改图", on.sheet.name)));
             }
+            if on.charts[n].grouped {
+                return Ok(Err(format!(
+                    "表「{}」第 {} 张图在组合里，请在 Excel 里取消组合再删",
+                    on.sheet.name,
+                    n + 1
+                )));
+            }
             Ok(Ok((i, n)))
         })()?;
         match r {
@@ -621,9 +628,13 @@ fn plan_add(
             (col0, row0)
         }
     };
-    if col0 + size.cols > MAX_COL || row0 + size.rows > MAX_ROW {
+    // 右下角落在 (col0 + cols, row0 + rows) 那一格的左上角（从 0 数），它也得在 XFD 列、第 1048576 行以内。
+    if col0 + size.cols >= MAX_COL || row0 + size.rows >= MAX_ROW {
         return Ok(Err(format!(
-            "表「{name}」新建图放不下：超出了 Excel 的行数或列数"
+            "表「{name}」新建图放不下：从 {} 起 {} 列 × {} 行会超出 Excel 的最后一列（XFD）或最后一行（1048576）：把 at 往左、往上挪，或把 size 改小",
+            cell_name(col0 + 1, row0 + 1),
+            size.cols,
+            size.rows
         )));
     }
     occupied.push((col0, col0 + size.cols, row0, row0 + size.rows));
@@ -699,10 +710,21 @@ fn edited(
                 (None, None) => p.put(chart.inner, chart.inner, flag),
             }
         } else {
-            let new = build::title_xml(&cp, &ap, declare, t);
             match title {
-                Some(ti) => p.put(ti.start, ti.end, new),
-                None => p.put(chart.inner, chart.inner, new),
+                // 只换字，标题的版式、位置、底色、字体（`c:layout`、`c:overlay`、`c:spPr`、`c:txPr`）照旧。
+                Some(ti) if !ti.empty => {
+                    let tx = build::title_tx(&cp, &ap, declare, t, ti.path(&["tx", "rich"]), xml);
+                    match ti.child("tx") {
+                        Some(old) => p.put(old.start, old.end, tx),
+                        None => p.put(ti.inner, ti.inner, tx),
+                    }
+                }
+                Some(ti) => p.put(ti.start, ti.end, build::title_xml(&cp, &ap, declare, t)),
+                None => p.put(
+                    chart.inner,
+                    chart.inner,
+                    build::title_xml(&cp, &ap, declare, t),
+                ),
             }
             if let Some(d) = deleted.filter(|d| val_of(d) != Some("0")) {
                 p.put(d.start, d.end, format!("<{cp}autoTitleDeleted val=\"0\"/>"));
@@ -728,24 +750,23 @@ fn edited(
         if new_kind == "pie" {
             target = target.min(1);
         }
-        let mut next_idx = olds
-            .iter()
-            .filter_map(|s| {
-                s.child("idx")
-                    .and_then(val_of)
-                    .and_then(|v| v.parse::<u32>().ok())
-            })
-            .max()
-            .map_or(0, |m| m + 1);
-        let mut next_order = olds
-            .iter()
-            .filter_map(|s| {
-                s.child("order")
-                    .and_then(val_of)
-                    .and_then(|v| v.parse::<u32>().ok())
-            })
-            .max()
-            .map_or(0, |m| m + 1);
+        // 新系列的编号避开整张图里用过的：别的绘图元素里的、`c:extLst` 里藏起来的
+        // （`c15:filteredBarSeries` 这类）都算。
+        let mut every = vec![];
+        root.all("ser", &mut every);
+        let next_of = |tag: &str| {
+            every
+                .iter()
+                .filter_map(|s| {
+                    s.child(tag)
+                        .and_then(val_of)
+                        .and_then(|v| v.parse::<u32>().ok())
+                })
+                .max()
+                .map_or(0, |m| m + 1)
+        };
+        let mut next_idx = next_of("idx");
+        let mut next_order = next_of("order");
         let mut sers = String::new();
         let mut dropped: Vec<&'static str> = vec![];
         for k in 0..target {
@@ -995,6 +1016,31 @@ fn with_drawing(xml: &str, rid: &str) -> std::result::Result<String, String> {
     p.apply(xml).ok_or_else(bad)
 }
 
+/// 元素和它里面所有带前缀的属性里，值是 `ids` 里某个关系编号的（`r:id`、`r:embed`、`r:link` 这类）。
+fn rel_ids_in(e: &El, ids: &HashSet<&str>, out: &mut HashSet<String>) {
+    for (k, v) in &e.attrs {
+        if k.contains(':') && !k.starts_with("xmlns") && ids.contains(v.as_str()) {
+            out.insert(v.clone());
+        }
+    }
+    for c in &e.children {
+        rel_ids_in(c, ids, out);
+    }
+}
+
+/// 去掉工作表 XML 里指着 `rids` 的 `<drawing r:id>`。
+fn without_drawing(xml: &str, rids: &[String]) -> std::result::Result<String, String> {
+    let bad = || "工作表的 XML 认不出，不能删图".to_string();
+    let root = super::xml::shallow(xml).ok_or_else(bad)?;
+    let mut p = Patches::default();
+    for c in root.kids("drawing") {
+        if c.attr("id").is_some_and(|id| rids.iter().any(|r| r == id)) {
+            p.put(c.start, c.end, "");
+        }
+    }
+    p.apply(xml).ok_or_else(bad)
+}
+
 /// 内容类型：去掉删了的部件的 Override，加上新部件的。
 fn content_types(
     xml: &str,
@@ -1066,30 +1112,72 @@ fn write(
         }
     }
 
-    // 删图：去掉锚点和关系；chart 部件没有别处用时一起去掉。
+    // 删图：去掉锚点；锚点里用到的关系（图、组合外的图片这类）没有留下的东西再用时一起去掉，指着的部件放进
+    // 待删的队列（没有别的关系再指着时连同它独有的部件去掉）。一张表上的东西删光了、又没在这张表上新建时，
+    // 整个 drawing 去掉：表 XML 里的 `<drawing r:id>`、表的这条关系一起去掉，drawing 部件进待删的队列。
+    let mut by_sheet: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
     for &(i, n) in deletes {
+        by_sheet
+            .entry(i)
+            .or_default()
+            .push(plan.all[i].charts[n].obj);
+    }
+    for (i, mut objs) in by_sheet {
+        check(cancel)?;
+        objs.sort_unstable();
+        objs.dedup();
         let on = &plan.all[i];
         let d = on.drawing.as_ref().ok_or_else(damaged)?;
-        let placed = &on.charts[n];
-        let obj = &d.objs[placed.obj];
-        drawing_patches
-            .entry(d.part.clone())
-            .or_default()
-            .put(obj.start, obj.end, "");
-        let still = d.objs.iter().enumerate().any(|(k, o)| {
-            k != placed.obj
-                && o.chart_rid.as_deref() == Some(placed.rid.as_str())
-                && !deletes
-                    .iter()
-                    .any(|&(si, sn)| si == i && on.charts[sn].obj == k)
-        });
-        if !still {
+        let ids: HashSet<&str> = d.rels.iter().map(|r| r.id.as_str()).collect();
+        let used = |k: usize| {
+            let mut out = HashSet::new();
+            rel_ids_in(&d.root.children[k], &ids, &mut out);
+            out
+        };
+        if objs.len() == d.objs.len() && !adds.iter().any(|a| a.sheet == i) {
+            let sheet_part = on.sheet.part.clone().ok_or_else(damaged)?;
+            let gone: Vec<String> = pkg
+                .rels(&sheet_part)?
+                .into_iter()
+                .filter(|r| {
+                    !r.external && r.is("drawing") && r.target.eq_ignore_ascii_case(&d.part)
+                })
+                .map(|r| r.id)
+                .collect();
+            let xml = pkg.read(&sheet_part)?.ok_or_else(damaged)?;
+            match without_drawing(&xml, &gone) {
+                Ok(x) => {
+                    modified.insert(sheet_part.clone(), x);
+                }
+                Err(why) => return Ok(Err(why)),
+            }
+            rel_edits
+                .entry(rels_of(&sheet_part))
+                .or_default()
+                .remove
+                .extend(gone);
+            dropped_charts.push(d.part.clone());
+            continue;
+        }
+        let keep: HashSet<String> = (0..d.objs.len())
+            .filter(|k| !objs.contains(k))
+            .flat_map(used)
+            .collect();
+        let patches = drawing_patches.entry(d.part.clone()).or_default();
+        let mut dropped: HashSet<String> = HashSet::new();
+        for &k in &objs {
+            patches.put(d.objs[k].start, d.objs[k].end, "");
+            dropped.extend(used(k).into_iter().filter(|r| !keep.contains(r)));
+        }
+        for r in d.rels.iter().filter(|r| dropped.contains(&r.id)) {
             rel_edits
                 .entry(rels_of(&d.part))
                 .or_default()
                 .remove
-                .push(placed.rid.clone());
-            dropped_charts.push(placed.part.clone());
+                .push(r.id.clone());
+            if !r.external {
+                dropped_charts.push(r.target.clone());
+            }
         }
     }
 

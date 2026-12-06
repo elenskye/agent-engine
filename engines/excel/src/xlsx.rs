@@ -326,7 +326,7 @@ fn unesc(s: &str) -> String {
 }
 
 /// OOXML 字符串里的 `_xHHHH_`（一个 UTF-16 单元，如 `_x000D_` 是回车）换回字；`_x005F_` 是字面的下划线。
-fn ooxml_unescape(s: &str) -> String {
+pub(crate) fn ooxml_unescape(s: &str) -> String {
     if !s.contains("_x") {
         return s.to_string();
     }

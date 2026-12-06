@@ -516,8 +516,312 @@ fn deleting_and_column_ops_move_charts_or_refuse() {
     assert!(!result.rejected.is_empty());
 }
 
-/// 借本机 Excel：新建柱形图和饼图、改标题、在数据中间插一行，打开不要修复（要修复时 Excel 会停在对话框上、
-/// 脚本超时），重算保存后读回，图和引用都对。
+/// 把「销售」上的柱形图和折线图放进一个组合（一个锚点里的 `xdr:grpSp`），形状另放。
+fn grouped_xlsx() -> Vec<u8> {
+    const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let frame = |id: u32, rid: &str| {
+        format!(
+            "<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"图表 {id}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"{C}\"><c:chart xmlns:c=\"{C}\" xmlns:r=\"{R}\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame>"
+        )
+    };
+    let pos = |tag: &str, c: u32, r: u32| {
+        format!(
+            "<xdr:{tag}><xdr:col>{c}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{r}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
+        )
+    };
+    let drawing = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><xdr:twoCellAnchor>{}{}<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id=\"5\" name=\"组合 5\"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"100\" cy=\"100\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"100\" cy=\"100\"/></a:xfrm></xdr:grpSpPr>{}{}</xdr:grpSp><xdr:clientData/></xdr:twoCellAnchor><xdr:twoCellAnchor>{}{}<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"4\" name=\"说明\"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>",
+        pos("from", 4, 1),
+        pos("to", 12, 32),
+        frame(2, "rId1"),
+        frame(3, "rId2"),
+        pos("from", 13, 1),
+        pos("to", 15, 4)
+    );
+    with_part(
+        &samples::charts_xlsx(),
+        "xl/drawings/drawing1.xml",
+        &drawing,
+    )
+}
+
+#[test]
+fn charts_in_a_group_are_each_listed_edited_but_not_deleted() {
+    let source = grouped_xlsx();
+    let sales = charts(&source, "销售");
+    assert_eq!(sales.len(), 2, "{sales:?}");
+    assert!(sales.iter().all(|c| c.grouped));
+    assert_eq!(
+        (sales[0].kind.as_str(), sales[1].kind.as_str()),
+        ("column", "line")
+    );
+    assert!(list_text(&sales, "销售").contains("在组合里"));
+    // 改标题、数据只动 chart 部件。
+    let r = req(json!({ "edit": [
+        { "sheet": "销售", "chart": 2, "title": "支出" },
+        { "sheet": "销售", "chart": 1, "data": "A1:B13" },
+    ] }));
+    let (out, _) = ok(&source, &r);
+    assert_eq!(charts(&out, "销售")[1].title.as_deref(), Some("支出"));
+    assert_eq!(charts(&out, "销售")[0].series.len(), 1);
+    assert_eq!(
+        part(&out, "xl/drawings/drawing1.xml"),
+        part(&source, "xl/drawings/drawing1.xml")
+    );
+    // 删组合里的图拒绝，核对那边也不认。
+    let r = req(json!({ "delete": [{ "sheet": "销售", "chart": 2 }] }));
+    let why = rejected(&source, &r);
+    assert!(why.contains("在组合里，请在 Excel 里取消组合再删"), "{why}");
+    assert!(verify::charts(&source, &source, &r, &open()).is_err());
+    // 组合跟着增删行挪。
+    let mut result = edit(&source, &open(), &add_rows("销售", 6)).unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    let out = result.bytes.take().unwrap();
+    assert_eq!(charts(&out, "销售")[1].at.as_deref(), Some("E2:L33"));
+}
+
+#[test]
+fn deleting_the_last_thing_on_a_sheet_drops_its_drawing() {
+    let source = samples::charts_xlsx();
+    let r = req(json!({ "delete": [{ "sheet": "汇总", "chart": 1 }] }));
+    let (out, _) = ok(&source, &r);
+    for gone in [
+        "xl/drawings/drawing2.xml",
+        "xl/drawings/_rels/drawing2.xml.rels",
+        "xl/charts/chart3.xml",
+    ] {
+        assert!(part(&out, gone).is_none(), "{gone}");
+    }
+    let sheet = part(&out, "xl/worksheets/sheet2.xml").unwrap();
+    assert!(!sheet.contains("<drawing"), "{sheet}");
+    let rels = part(&out, "xl/worksheets/_rels/sheet2.xml.rels").unwrap();
+    assert!(!rels.contains("drawing"), "{rels}");
+    let types = part(&out, "[Content_Types].xml").unwrap();
+    assert!(
+        !types.contains("drawing2.xml") && !types.contains("chart3.xml"),
+        "{types}"
+    );
+    assert!(charts(&out, "汇总").is_empty());
+    assert_eq!(cells(&source), cells(&out));
+    // 核对：留着 <drawing> 不行。
+    let bad = with_part(
+        &out,
+        "xl/worksheets/sheet2.xml",
+        &sheet.replace("</worksheet>", "<drawing r:id=\"rId1\"/></worksheet>"),
+    );
+    assert!(verify::charts(&source, &bad, &r, &open()).is_err());
+}
+
+#[test]
+fn verify_checks_the_package_is_whole() {
+    let source = samples::charts_xlsx();
+    let r = req(json!({ "add": [{ "sheet": "销售", "type": "line", "data": "A1:C13" }] }));
+    let (out, _) = ok(&source, &r);
+    verify::charts(&source, &out, &r, &open()).unwrap();
+    let types = part(&out, "[Content_Types].xml").unwrap();
+    let drawing = part(&out, "xl/drawings/drawing1.xml").unwrap();
+    let rels = part(&out, "xl/drawings/_rels/drawing1.xml.rels").unwrap();
+    let chart4 = part(&out, "xl/charts/chart4.xml").unwrap();
+    // 原样重新打包的核对得过。
+    assert!(
+        verify::charts(
+            &source,
+            &with_part(&out, "xl/drawings/drawing1.xml", &drawing),
+            &r,
+            &open()
+        )
+        .is_ok()
+    );
+    for (name, old, bad) in [
+        // 新图没登记内容类型。
+        (
+            "[Content_Types].xml",
+            &types,
+            types.replace(
+                "<Override PartName=\"/xl/charts/chart4.xml\"",
+                "<Default Extension=\"x4\"",
+            ),
+        ),
+        // drawing 里 cNvPr id 重复。
+        (
+            "xl/drawings/drawing1.xml",
+            &drawing,
+            drawing.replace("cNvPr id=\"5\"", "cNvPr id=\"2\""),
+        ),
+        // 关系指着不存在的部件。
+        (
+            "xl/drawings/_rels/drawing1.xml.rels",
+            &rels,
+            rels.replace(
+                "</Relationships>",
+                "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/none.png\"/></Relationships>",
+            ),
+        ),
+    ] {
+        assert_ne!(&bad, old, "{name}");
+        let bad = with_part(&out, name, &bad);
+        assert!(verify::charts(&source, &bad, &r, &open()).is_err(), "{name}");
+    }
+    // 多出一个没人指着的 chart 部件。
+    let mut parts: Vec<(String, Vec<u8>)> = names(&out)
+        .into_iter()
+        .map(|n| {
+            let b = part(&out, &n).unwrap().into_bytes();
+            (n, b)
+        })
+        .collect();
+    parts.push(("xl/charts/chart9.xml".into(), chart4.into_bytes()));
+    let refs: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    assert!(verify::charts(&source, &samples::zipped(&refs), &r, &open()).is_err());
+
+    // 新 drawing 在表 XML 里的位置：tableParts 前面。
+    let tables = samples::tables_xlsx();
+    let r = req(json!({ "add": [{ "sheet": "清单", "type": "column", "data": "A1:B4" }] }));
+    let (out, _) = ok(&tables, &r);
+    let sheet = part(&out, "xl/worksheets/sheet2.xml").unwrap();
+    let (d, t) = (
+        sheet.find("<drawing").unwrap(),
+        sheet.find("<tableParts").unwrap(),
+    );
+    assert!(d < t, "{sheet}");
+    let start = d;
+    let end = start + sheet[start..].find("/>").unwrap() + 2;
+    let el = sheet[start..end].to_string();
+    let moved = sheet
+        .replace(&el, "")
+        .replace("</worksheet>", &format!("{el}</worksheet>"));
+    let bad = with_part(&out, "xl/worksheets/sheet2.xml", &moved);
+    assert!(verify::charts(&tables, &bad, &r, &open()).is_err());
+}
+
+#[test]
+fn rows_and_columns_right_below_or_beside_a_chart_do_not_stretch_it() {
+    let source = samples::charts_xlsx();
+    // 柱形图盖住 E2:L16（to 在第 16 行、L 列的边上，偏移 0）。紧贴下边、右边加的不进图。
+    let mut result = edit(&source, &open(), &add_rows("销售", 16)).unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    let out = result.bytes.take().unwrap();
+    let sales = charts(&out, "销售");
+    assert_eq!(sales[0].at.as_deref(), Some("E2:L16"));
+    // 折线图（oneCell，起点在第 18 行）整个往下挪一行。
+    assert_eq!(sales[1].at.as_deref(), Some("E19:L33"));
+    let mut result = edit(
+        &source,
+        &open(),
+        &Edit {
+            add_cols: vec![AddCols {
+                sheet: "销售".into(),
+                after: "L".into(),
+                cols: vec![vec!["x".into()]],
+                from_row: 1,
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    let out = result.bytes.take().unwrap();
+    assert_eq!(charts(&out, "销售")[0].at.as_deref(), Some("E2:L16"));
+    // 紧贴上边加的：整个往下挪；图里面加的：变长。
+    let mut result = edit(&source, &open(), &add_rows("销售", 1)).unwrap();
+    let out = result.bytes.take().unwrap();
+    assert_eq!(charts(&out, "销售")[0].at.as_deref(), Some("E3:L17"));
+    let mut result = edit(&source, &open(), &add_rows("销售", 15)).unwrap();
+    let out = result.bytes.take().unwrap();
+    assert_eq!(charts(&out, "销售")[0].at.as_deref(), Some("E2:L17"));
+    // 删最后盖住的那一行：图短一行。
+    let mut result = edit(
+        &source,
+        &open(),
+        &Edit {
+            delete_rows: vec![DeleteRows {
+                sheet: "销售".into(),
+                rows: vec![16],
+            }],
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    let out = result.bytes.take().unwrap();
+    assert_eq!(charts(&out, "销售")[0].at.as_deref(), Some("E2:L15"));
+}
+
+#[test]
+fn new_charts_stay_inside_the_sheet() {
+    let source = samples::charts_xlsx();
+    for at in ["XFA1", "XFD1", "A1048562"] {
+        let why = rejected(
+            &source,
+            &req(
+                json!({ "add": [{ "sheet": "销售", "type": "line", "data": "A1:C13", "at": at }] }),
+            ),
+        );
+        assert!(why.contains("超出 Excel 的最后一列"), "{at}: {why}");
+    }
+    let (out, _) = ok(
+        &source,
+        &req(json!({ "add": [
+            { "sheet": "销售", "type": "line", "data": "A1:C13", "at": "XFC1", "size": { "cols": 1, "rows": 2 } },
+            { "sheet": "销售", "type": "line", "data": "A1:C13", "at": "A1048561" },
+        ] })),
+    );
+    let sales = charts(&out, "销售");
+    assert_eq!(sales[2].at.as_deref(), Some("XFC1:XFC2"));
+    assert_eq!(sales[3].at.as_deref(), Some("A1048561:H1048575"));
+}
+
+#[test]
+fn title_edits_keep_its_format_and_new_series_skip_hidden_numbers() {
+    let source = samples::charts_xlsx();
+    let xml = part(&source, "xl/charts/chart1.xml").unwrap();
+    let styled = xml
+        .replace(
+            "<a:rPr lang=\"zh-CN\"/>",
+            "<a:rPr lang=\"zh-CN\" sz=\"1800\" b=\"1\"/>",
+        )
+        .replace(
+            "</c:tx><c:overlay val=\"0\"/></c:title>",
+            "</c:tx><c:layout><c:manualLayout><c:x val=\"0.3\"/></c:manualLayout></c:layout><c:overlay val=\"0\"/><c:spPr><a:solidFill><a:srgbClr val=\"FFFF00\"/></a:solidFill></c:spPr></c:title>",
+        )
+        .replace(
+            "<c:gapWidth val=\"150\"/>",
+            "<c:gapWidth val=\"150\"/><c:extLst><c:ext uri=\"{02D57815-91ED-43cb-92C2-25804820EDAC}\"><c15:filteredBarSeries xmlns:c15=\"http://schemas.microsoft.com/office/drawing/2012/chart\"><c15:ser><c:idx val=\"2\"/><c:order val=\"2\"/><c:val><c:numRef><c:f>'销售'!$C$2:$C$13</c:f></c:numRef></c:val></c15:ser></c15:filteredBarSeries></c:ext></c:extLst>",
+        );
+    assert_ne!(styled, xml);
+    let source = with_part(&source, "xl/charts/chart1.xml", &styled);
+    let (out, _) = ok(
+        &source,
+        &req(
+            json!({ "edit": [{ "sheet": "销售", "chart": 1, "title": "收支", "data": "A1:C4", "series_in": "rows" }] }),
+        ),
+    );
+    let new = part(&out, "xl/charts/chart1.xml").unwrap();
+    for kept in [
+        "sz=\"1800\" b=\"1\"",
+        "<c:manualLayout><c:x val=\"0.3\"/>",
+        "<a:srgbClr val=\"FFFF00\"/>",
+        "<a:t>收支</a:t>",
+    ] {
+        assert!(new.contains(kept), "{kept}: {new}");
+    }
+    assert!(!new.contains("月度收支"));
+    // 三个系列：前两个留原来的编号，新的一个跳过藏起来的系列用的 2。
+    assert_eq!(charts(&out, "销售")[0].series.len(), 3);
+    assert_eq!(new.matches("<c:idx val=\"2\"/>").count(), 1, "{new}");
+    assert!(
+        new.contains("<c:idx val=\"3\"/><c:order val=\"3\"/>"),
+        "{new}"
+    );
+}
+
+/// 借本机 Excel：新建柱形图和饼图、改标题、去掉标题、柱 ↔ 折线换类型、在数据中间插一行，再删掉一张表上的
+/// 全部图（整个 drawing 去掉），打开不要修复（要修复时 Excel 会停在对话框上、脚本超时），重算保存后读回，图和
+/// 引用都对。
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "借本机 Microsoft Excel 打开合成样本、重算并保存临时副本"]
@@ -532,8 +836,8 @@ fn excel_opens_charts_without_repair() {
                 { "sheet": "汇总", "type": "pie", "data": "'销售'!A1:B13", "title": "新饼图" },
             ],
             "edit": [
-                { "sheet": "销售", "chart": 1, "title": "改过的标题" },
-                { "sheet": "销售", "chart": 2, "type": "bar" },
+                { "sheet": "销售", "chart": 1, "title": "改过的标题", "type": "line" },
+                { "sheet": "销售", "chart": 2, "title": "", "type": "column" },
                 { "sheet": "汇总", "chart": 1, "type": "column", "data": "'销售'!A1:C13" },
             ],
         })),
@@ -541,6 +845,19 @@ fn excel_opens_charts_without_repair() {
     let mut result = edit(&out, &open(), &add_rows("销售", 6)).unwrap();
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
     let out = result.bytes.take().unwrap();
+    // 汇总上的两张图都删掉：drawing、它的关系、表上的 <drawing> 一起去掉。
+    let (out, _) = ok(
+        &out,
+        &req(json!({ "delete": [
+            { "sheet": "汇总", "chart": 1 },
+            { "sheet": "汇总", "chart": 2 },
+        ] })),
+    );
+    assert!(
+        !part(&out, "xl/worksheets/sheet2.xml")
+            .unwrap()
+            .contains("<drawing")
+    );
     let dir = std::env::temp_dir().join(format!("engine-excel-chart-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let input = dir.join(format!("charts-{}.xlsx", std::process::id()));
@@ -591,17 +908,15 @@ end run"#;
     let all = charts(&back, "");
     let text = list_text(&all, "");
     let on = |s: &str| all.iter().filter(|c| c.sheet == s).count();
-    assert_eq!((on("销售"), on("汇总")), (3, 2), "{text}");
+    assert_eq!((on("销售"), on("汇总")), (3, 0), "{text}");
     let titles: Vec<Option<&str>> = all.iter().map(|c| c.title.as_deref()).collect();
-    for t in ["改过的标题", "新柱形图", "新饼图"] {
-        assert!(titles.contains(&Some(t)), "{text}");
-    }
-    let kinds: Vec<&str> = all.iter().map(|c| c.kind.as_str()).collect();
     assert_eq!(
-        kinds,
-        ["column", "bar", "column", "column", "pie"],
+        titles,
+        [Some("改过的标题"), None, Some("新柱形图")],
         "{text}"
     );
+    let kinds: Vec<&str> = all.iter().map(|c| c.kind.as_str()).collect();
+    assert_eq!(kinds, ["line", "column", "column"], "{text}");
     for c in &all {
         for s in &c.series {
             let v = s.values.as_deref().unwrap_or_default();

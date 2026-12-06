@@ -141,12 +141,25 @@ pub struct ChartInfo {
     pub at: Option<String>,
     /// 能改数据和类型。
     pub editable: bool,
+    /// 在组合里：能改标题和数据，不能单独删（请用户在 Excel 里取消组合）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grouped: bool,
+    /// 数据透视图：只能列出。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pivot: bool,
+    /// 新式图表（chartEx：瀑布图、树状图等）：只能列出。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chart_ex: bool,
 }
 
 impl ChartInfo {
     /// 写给模型的一段。
     pub fn text(&self) -> String {
-        let mut kind = model::kind_label(&self.kind);
+        let mut kind = if self.kind == "other" && !self.chart_ex {
+            "图".to_string()
+        } else {
+            model::kind_label(&self.kind)
+        };
         if !self.kinds.is_empty() {
             let parts: Vec<String> = self.kinds.iter().map(|k| model::kind_label(k)).collect();
             kind = format!("{kind}（{}）", parts.join(" + "));
@@ -160,8 +173,15 @@ impl ChartInfo {
         if let Some(at) = &self.at {
             line.push_str(&format!("，在 {at}"));
         }
-        if !self.editable {
+        if self.chart_ex {
+            line.push_str("（新式图表，只能列出，不能改）");
+        } else if self.pivot {
+            line.push_str("（数据透视图，跟着透视表，只能列出：请在 Excel 里改透视表）");
+        } else if !self.editable {
             line.push_str("（只能改标题）");
+        }
+        if self.grouped {
+            line.push_str("（在组合里：能改，不能删，要删请在 Excel 里取消组合）");
         }
         for s in &self.series {
             let mut parts = vec![];

@@ -426,7 +426,21 @@ impl Workbook {
                 }
             }
         }
-        self.check_table_cell(i, (col, row), value)?;
+        // 照写入时的规则算出这一格会写成什么（`set_cell` 也这样认），表格对象的表头、汇总行拿它来比。
+        let was_text =
+            old.is_some_and(|c| matches!(c.t.as_deref(), Some("s" | "inlineStr" | "str")));
+        let old_text = old
+            .filter(|c| matches!(c.t.as_deref(), Some("s" | "inlineStr")))
+            .map(|c| self.value_text(c));
+        let written = typed(
+            value,
+            old_text.as_deref(),
+            was_text,
+            old.is_some_and(|c| self.styles.is_date(c.s)),
+            self.date1904,
+        )
+        .ok();
+        self.check_table_cell(i, (col, row), written.as_ref())?;
         if let Some(f) = value.trim().strip_prefix('=') {
             let f = formula_for_file(f)?;
             if names_itself(&f, &s.name, col, row) {

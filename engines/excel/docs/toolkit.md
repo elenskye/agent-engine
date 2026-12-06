@@ -63,12 +63,12 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 | 工具 | `data` |
 | --- | --- |
-| `excel_outline` | `Outline`：`format`、`recalc`、`csv`（编码、分隔符、换行；不是 CSV 时没有）、`sheets`（每张表：`name`、`kind`、`visibility`、`protected`、`rows`、`last_row`、`last_col`、`hidden_rows`、`hidden_cols`、`merged`、`arrays`、`header_row`、`header`、`fixed`、`tables`（每个表格对象：`name`、`display_name`、`sheet`、`area`、`columns`、`header_row`、`totals_row`、`calculated`）、`pivots`（`name`、`sheet`、`area`、`source {sheet, range, name}`）） |
+| `excel_outline` | `Outline`：`format`、`recalc`、`csv`（编码、分隔符、换行；不是 CSV 时没有）、`sheets`（每张表：`name`、`kind`、`visibility`、`protected`、`rows`、`last_row`、`last_col`、`hidden_rows`、`hidden_cols`、`merged`、`arrays`、`header_row`、`header`、`fixed`、`pivot_sources`（数据源在这张表上的透视表名，有它这张表也不能增删行列）、`tables`（每个表格对象：`name`、`display_name`、`sheet`、`area`、`columns`、`header_row`、`totals_row`、`calculated`）、`pivots`（`name`、`sheet`、`area`、`source {sheet, range, name}`）） |
 | `excel_read` | `Rows` 去掉 `text`：`sheet`、`view`、`from`、`to`、`header_row`、`header`、`columns`、`rows`（每行 `row`、`hidden`、`cells`：`col`、`value {type, value}`、`formula`、`stale`）、`matched`、`next`、`last_row`、`table`（给了 `table` 参数时是它的名字） |
 | `excel_find` | engine-core 的 `Found<ExcelLoc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`）、`total`、`truncated`；`location` 是 `sheet`、`cell`、`row`、`col`、`header`、`row_label`、`within`（`value` / `formula`）、`hidden`（`sheet` / `row` / `column`）、`label` |
 | `excel_edit`、`excel_create`、`excel_format` | `preview`、`rejected`、`warnings`（均为字符串数组）；实际生成附件时有 `name` |
 | `excel_sheet` | 同 `excel_edit` |
-| `excel_chart` | 列出时 `charts`（每张：`sheet`、`chart` 编号、`chartsheet`、`type`（`column`、`bar`、`line`、`pie`，别的写 `area`、`scatter`、`column_3d`、`combo`（组合图）、`other`（新式图表）这类）、`kinds`（组合图的每一种）、`title`、`title_ref`、`series`（`name`、`name_ref`、`categories`、`values`）、`at`、`editable`）；改时同 `excel_edit` |
+| `excel_chart` | 列出时 `charts`（每张：`sheet`、`chart` 编号、`chartsheet`、`type`（`column`、`bar`、`line`、`pie`，别的写 `area`、`scatter`、`column_3d`、`combo`（组合图）、`other`（新式图表）这类）、`kinds`（组合图的每一种）、`title`、`title_ref`、`series`（`name`、`name_ref`、`categories`、`values`）、`at`、`editable`，是才给的 `grouped`（在组合里，不能删）、`pivot`（数据透视图）、`chart_ex`（新式图表））；改时同 `excel_edit` |
 
 顶层值为 `null` 的字段不给（`to`、`matched`、`next` 这类「有才给」）。`header` 是 `[[列号, 列名], …]`，`merged`、`arrays` 是 `{first_col, first_row, last_col, last_row}`。
 
@@ -78,7 +78,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 改与建另有：只读的格式报 `read_only_format`；写出后独立核对不过报 `verify_failed`（不交文件）；CSV 的引号没闭合、分不清格子的边界报 `damaged`；一项改动都没给是 `bad_args`；新建的规模超过 `Limits` 是 `too_large`。一批里某一处做不了（地址写错、表名不对、设了保护、合并格、数组公式、这张表不能增删行列、同一张表一批里又增删行又增删列、公式写错、`encoding` 和内容对不上、原编码写不出的字）不是错误，进结果的 `rejected`，一处一句原因（`docs/decisions/0007`）。
 
-`excel_chart` 另有：只列出时表名写错报 `no_sheet`，.xls 这类报 `read_only_format`；CSV、TSV 列出为空，要改进 `rejected`。编号不对、类型或数据区域写错、区域里没有数、设了保护、改组合图这类的数据或类型、删图表页上的图进 `rejected`（`docs/decisions/0012`）。增删行列删到某张图的整段数据时，`excel_edit` 把这一处进 `rejected`。
+`excel_chart` 另有：只列出时表名写错报 `no_sheet`，.xls 这类报 `read_only_format`；CSV、TSV 列出为空，要改进 `rejected`。编号不对、类型或数据区域写错、区域里没有数、设了保护、改组合图这类的数据或类型、改新式图表和数据透视图、删图表页上的图和组合里的图、新图超出表的边界进 `rejected`（`docs/decisions/0012`）。增删行列删到某张图的整段数据时，`excel_edit` 把这一处进 `rejected`。
 
 `excel_format` 另有：给 CSV、TSV 设格式报 `csv_no_format`（纯文字存不了格式）；`cells`、`columns`、`rows`、`freeze` 都没给是 `bad_args`。地址、颜色、格式代码写错、设了保护、超过 10 万格进 `rejected`（`docs/decisions/0010`）。
 

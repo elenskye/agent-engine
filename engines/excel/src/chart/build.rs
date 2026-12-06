@@ -311,6 +311,70 @@ pub(crate) fn title_xml(cp: &str, ap: &str, declare: bool, text: &str) -> String
     )
 }
 
+/// 改已有标题的字：只换 `c:tx`。原来是 `c:rich` 的，留着它的 `bodyPr`、`lstStyle`，第一段的 `pPr` 和第一段字的
+/// `rPr`（字体、字号、颜色）套到每一段；没有的照新标题写。标题的位置、底色这些在 `c:tx` 外面，不动。
+pub(crate) fn title_tx(
+    cp: &str,
+    ap: &str,
+    declare: bool,
+    text: &str,
+    rich: Option<&El>,
+    xml: &str,
+) -> String {
+    let Some(rich) = rich.filter(|r| !r.empty) else {
+        let ns = if declare {
+            format!(" xmlns:{}=\"{A_NS}\"", ap.trim_end_matches(':'))
+        } else {
+            String::new()
+        };
+        let paras: String = text
+            .split('\n')
+            .map(|line| {
+                format!(
+                    "<{ap}p><{ap}pPr><{ap}defRPr/></{ap}pPr><{ap}r><{ap}t>{}</{ap}t></{ap}r></{ap}p>",
+                    esc(line)
+                )
+            })
+            .collect();
+        return format!(
+            "<{cp}tx><{cp}rich{ns}><{ap}bodyPr/><{ap}lstStyle/>{paras}</{cp}rich></{cp}tx>"
+        );
+    };
+    let first_p = rich.child("p");
+    // 用原来那段 rich 里 DrawingML 的前缀（声明在它自己或更外面）。
+    let ap = rich
+        .child("bodyPr")
+        .or(first_p)
+        .map_or(ap.to_string(), |e| e.prefix().to_string());
+    let raw = |e: Option<&El>| e.map_or(String::new(), |e| e.raw(xml).to_string());
+    let body = match rich.child("bodyPr") {
+        Some(b) => b.raw(xml).to_string(),
+        None => format!("<{ap}bodyPr/>"),
+    };
+    let ppr = match first_p.and_then(|p| p.child("pPr")) {
+        Some(x) => x.raw(xml).to_string(),
+        None => format!("<{ap}pPr><{ap}defRPr/></{ap}pPr>"),
+    };
+    let rpr = raw(first_p
+        .and_then(|p| p.child("r"))
+        .and_then(|r| r.child("rPr")));
+    let paras: String = text
+        .split('\n')
+        .map(|line| {
+            format!(
+                "<{ap}p>{ppr}<{ap}r>{rpr}<{ap}t>{}</{ap}t></{ap}r></{ap}p>",
+                esc(line)
+            )
+        })
+        .collect();
+    format!(
+        "<{cp}tx>{}{body}{}{paras}</{}></{cp}tx>",
+        &xml[rich.start..rich.inner],
+        raw(rich.child("lstStyle")),
+        rich.name
+    )
+}
+
 /// 新图的坐标轴编号。
 pub(crate) const AXES: (u32, u32) = (500_000_001, 500_000_002);
 

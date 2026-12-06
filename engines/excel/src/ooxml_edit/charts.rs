@@ -141,6 +141,23 @@ fn slide(m: Shift, n: u32) -> (u32, bool) {
     }
 }
 
+/// 第 `t` 行（列，从 1 数）的下边（右边）在这一步之后上面有几行：插在它下面的不算，删掉的不算。
+/// `to` 端偏移为 0 时它正是图最后盖住那一行的下边，跟着那一行走：紧贴图下边加行，图不变长。
+fn edge(m: Shift, t: u32) -> u32 {
+    match m {
+        Shift::Insert { after, count } | Shift::InsertCols { after, count } => {
+            if after < t {
+                t + count
+            } else {
+                t
+            }
+        }
+        Shift::Delete(gone) | Shift::DeleteCols(gone) => {
+            t - gone.partition_point(|&d| d <= t) as u32
+        }
+    }
+}
+
 /// 锚点一端在这个方向上的 (号, 偏移) 和它们的元素。
 fn end_of<'a>(e: &'a El, xml: &str, axis: Axis) -> Option<(u32, i64, &'a El, &'a El)> {
     let (n, off) = match axis {
@@ -207,11 +224,15 @@ fn anchors_moved(e: &El, xml: &str, m: Shift, sheet: &str, p: &mut Patches) -> R
     }
     put(p, from, nf - 1, gone);
     if let Some(t) = to {
+        // 号都按从 1 数算：`nt - 1` 是新的 `to`。
         let (nt, t_gone) = if e.attr("editAs") == Some("oneCell") {
             (
                 (t.0 as i64 + nf as i64 - 1 - from.0 as i64).max(0) as u32 + 1,
                 false,
             )
+        } else if t.1 == 0 && t.0 > from.0 {
+            // 偏移为 0：`to` 在第 t.0 行（从 1 数）的下边。
+            (edge(m, t.0) + 1, false)
         } else {
             slide(m, t.0 + 1)
         };

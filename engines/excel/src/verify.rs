@@ -886,7 +886,7 @@ pub fn compare(
         Ok(())
     };
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
-    let tables = tables::Tables::read(before)?;
+    let tables = tables::Tables::read(before, open.limits.max_part)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     if original.sheets_metadata() != output.sheets_metadata()
         || original.has_1904_epoch() != output.has_1904_epoch()
@@ -1173,7 +1173,7 @@ pub fn compare(
         };
         charts::follows(before, after, &shift, &normalized, &place, open)?;
     }
-    tables.check(after, &plan)
+    tables.check(after, &plan, &mut original, &mut output, open.cancel)
 }
 
 #[cfg(test)]

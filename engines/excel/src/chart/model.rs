@@ -31,8 +31,8 @@ pub(crate) struct Obj {
     pub end: usize,
     pub from: Option<Pos>,
     pub to: Option<Pos>,
-    /// 图的关系编号（`c:chart` 或 `cx:chart` 的 `r:id`）。
-    pub chart_rid: Option<String>,
+    /// 里面每张图的关系编号（`c:chart` 或 `cx:chart` 的 `r:id`）和它在不在组合（`grpSp`）里，照先后。
+    pub charts: Vec<(String, bool)>,
 }
 
 impl Obj {
@@ -68,6 +68,28 @@ pub(crate) struct Drawing {
     pub rels: Vec<Rel>,
 }
 
+/// 锚点里的每个 `graphicFrame` 指着的图：(关系编号, 在不在组合里)。组合可以套组合；`mc:AlternateContent`
+/// 只看 `Choice`（`Fallback` 是给旧版本看的替身）。
+fn frames(e: &El, grouped: bool, out: &mut Vec<(String, bool)>) {
+    for c in &e.children {
+        match c.local() {
+            "grpSp" => frames(c, true, out),
+            "Fallback" => {}
+            "graphicFrame" => {
+                let mut data = vec![];
+                c.all("graphicData", &mut data);
+                if let Some(rid) = data
+                    .iter()
+                    .find_map(|g| g.child("chart").and_then(|x| x.attr("id")))
+                {
+                    out.push((rid.to_string(), grouped));
+                }
+            }
+            _ => frames(c, grouped, out),
+        }
+    }
+}
+
 fn obj_of(e: &El, xml: &str) -> Obj {
     let anchor_el = if e.local() == "AlternateContent" {
         e.child("Choice")
@@ -80,18 +102,12 @@ fn obj_of(e: &El, xml: &str) -> Obj {
         end: e.end,
         from: None,
         to: None,
-        chart_rid: None,
+        charts: vec![],
     };
     if let Some(a) = anchor_el {
         obj.from = a.child("from").and_then(|f| pos_of(f, xml));
         obj.to = a.child("to").and_then(|f| pos_of(f, xml));
-        let mut frames = vec![];
-        a.all("graphicData", &mut frames);
-        obj.chart_rid = frames.iter().find_map(|g| {
-            g.child("chart")
-                .and_then(|c| c.attr("id"))
-                .map(String::from)
-        });
+        frames(a, false, &mut obj.charts);
     }
     obj
 }
@@ -291,7 +307,8 @@ pub(crate) fn chart_doc(xml: &str, ex: bool) -> Result<ChartDoc> {
 #[derive(Debug, Clone)]
 pub(crate) struct Placed {
     pub obj: usize,
-    pub rid: String,
+    /// 在组合（`grpSp`）里：能改标题和数据，不能单独删。
+    pub grouped: bool,
     pub part: String,
     pub doc: ChartDoc,
 }
@@ -338,25 +355,24 @@ pub(crate) fn read_all(pkg: &Pkg<'_>, cancel: Option<&Cancel>) -> Result<Vec<OnS
             if let Some(rel) = rel {
                 let d = read_drawing(pkg, &rel.target)?;
                 for (i, obj) in d.objs.iter().enumerate() {
-                    let Some(rid) = &obj.chart_rid else {
-                        continue;
-                    };
-                    let Some(crel) = d.rels.iter().find(|r| &r.id == rid && !r.external) else {
-                        continue;
-                    };
-                    let ex = crel.is("chartEx");
-                    if !(crel.is("chart") || ex) {
-                        continue;
+                    for (rid, grouped) in &obj.charts {
+                        let Some(crel) = d.rels.iter().find(|r| &r.id == rid && !r.external) else {
+                            continue;
+                        };
+                        let ex = crel.is("chartEx");
+                        if !(crel.is("chart") || ex) {
+                            continue;
+                        }
+                        let Some(cxml) = pkg.read(&crel.target)? else {
+                            continue;
+                        };
+                        charts.push(Placed {
+                            obj: i,
+                            grouped: *grouped,
+                            part: crel.target.clone(),
+                            doc: chart_doc(&cxml, ex)?,
+                        });
                     }
-                    let Some(cxml) = pkg.read(&crel.target)? else {
-                        continue;
-                    };
-                    charts.push(Placed {
-                        obj: i,
-                        rid: rid.clone(),
-                        part: crel.target.clone(),
-                        doc: chart_doc(&cxml, ex)?,
-                    });
                 }
                 drawing = Some(d);
             }
@@ -390,5 +406,8 @@ pub(crate) fn info(on: &OnSheet, n: usize) -> ChartInfo {
             obj.and_then(Obj::at_text)
         },
         editable: p.doc.editable,
+        grouped: p.grouped,
+        pivot: p.doc.pivot,
+        chart_ex: p.doc.ex,
     }
 }

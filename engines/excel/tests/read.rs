@@ -528,6 +528,7 @@ fn outline_lists_at_most_twenty_areas() {
         fixed: vec![],
         tables: vec![],
         pivots: vec![],
+        pivot_sources: vec![],
     };
     assert_eq!(
         o.text(),

@@ -659,6 +659,11 @@ impl Book {
             .map(|c| Test::new(c, &header))
             .collect::<Result<_>>()?;
         let table = q.view == View::Table;
+        // 按表格对象、透视表读又带了条件时，只在数据行里找：表头行、汇总行不算命中，也不计数。
+        let outside: Vec<u32> = match &scope {
+            Some(s) if !tests.is_empty() => header_row.into_iter().chain(s.totals).collect(),
+            _ => vec![],
+        };
 
         let mut given: Vec<Row> = vec![];
         let mut chars = 0usize;
@@ -672,6 +677,9 @@ impl Book {
                 return Flow::Stop;
             }
             if table && Some(row.row) == header_row {
+                return Flow::Go;
+            }
+            if outside.contains(&row.row) {
                 return Flow::Go;
             }
             if !tests.iter().all(|t| t.row_ok(&row)) {

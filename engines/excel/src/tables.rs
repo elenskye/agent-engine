@@ -121,14 +121,19 @@ impl PivotInfo {
     }
 }
 
-/// 概况里一张表的表格对象、透视表，接在那张表的一行后面。
-pub(crate) fn outline_text(tables: &[TableInfo], pivots: &[PivotInfo]) -> String {
+/// 概况里一张表的表格对象、透视表，接在那张表的一行后面。`locked` 是这张表整个不能增删行列（有透视表、
+/// 是透视表的数据源、有批注这类）。
+pub(crate) fn outline_text(tables: &[TableInfo], pivots: &[PivotInfo], locked: bool) -> String {
     let mut out = String::new();
     for t in tables {
-        out.push_str(&format!(
-            "；{}，能加行删行，不能在它的列中间增删列",
-            t.text()
-        ));
+        if locked {
+            out.push_str(&format!("；{}，这张表只能改格子、不能增删行列", t.text()));
+        } else {
+            out.push_str(&format!(
+                "；{}，能加行删行，不能在它的列中间增删列",
+                t.text()
+            ));
+        }
     }
     for p in pivots {
         out.push_str(&format!("；{}", p.text()));
@@ -146,6 +151,8 @@ pub(crate) struct TableColumn {
     pub formula: Option<String>,
     /// 计算列是数组公式。
     pub array: bool,
+    /// 汇总行这一格有汇总函数（`totalsRowFunction` 不是 `none`），格子由表格对象管。
+    pub totals_function: bool,
 }
 
 /// 一个表格对象部件（`xl/tables/tableN.xml`）里读写要用的东西。
@@ -192,7 +199,10 @@ pub(crate) fn parse_table(xml: &str) -> Option<TableXml> {
     let mut table: Option<TableXml> = None;
     loop {
         match r.read_event().ok()? {
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "table" => {
+            // 只认根上的 table：extLst 里的 x14:table 也叫 table。
+            Event::Start(e) | Event::Empty(e)
+                if table.is_none() && e.local_name().as_ref() == "table" =>
+            {
                 let num = |k: &str, default: u32| {
                     attr(&e, k).map_or(Some(default), |v| v.trim().parse::<u32>().ok())
                 };
@@ -207,18 +217,13 @@ pub(crate) fn parse_table(xml: &str) -> Option<TableXml> {
                     kind: attr(&e, "tableType").unwrap_or_else(|| "worksheet".into()),
                 });
             }
-            Event::Empty(e) if e.local_name().as_ref() == "tableColumn" => {
+            Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "tableColumn" => {
                 table.as_mut()?.columns.push(TableColumn {
                     name: attr(&e, "name").unwrap_or_default(),
                     formula: None,
                     array: false,
-                });
-            }
-            Event::Start(e) if e.local_name().as_ref() == "tableColumn" => {
-                table.as_mut()?.columns.push(TableColumn {
-                    name: attr(&e, "name").unwrap_or_default(),
-                    formula: None,
-                    array: false,
+                    totals_function: attr(&e, "totalsRowFunction")
+                        .is_some_and(|f| f.trim() != "none"),
                 });
             }
             Event::Start(e) if e.local_name().as_ref() == "calculatedColumnFormula" => {
@@ -330,6 +335,8 @@ pub(crate) struct Scope {
     pub area: Area,
     /// 表格对象的表头（表头行、列名）；透视表的由读的那一侧从格子里取。
     pub header: Option<Header>,
+    /// 表格对象的汇总行。
+    pub totals: Option<u32>,
     /// 写在结果最前面的一句。
     pub note: String,
 }
@@ -369,6 +376,7 @@ impl Book {
                 name: t.name.clone(),
                 area: t.area,
                 header: Some((t.header_at(), t.header())),
+                totals: t.totals_at(),
                 note,
             });
         }
@@ -383,6 +391,7 @@ impl Book {
                 name: p.name.clone(),
                 area: p.area,
                 header: None,
+                totals: None,
                 note: format!(
                     "表「{}」上的透视表「{}」{}（数据源 {}）：下面是透视表上次刷新时存在格子里的值，引擎不重算；源数据改过而没刷新的，这里还是旧的。",
                     p.sheet,
