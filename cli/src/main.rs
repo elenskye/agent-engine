@@ -3,7 +3,7 @@
 
 use engine_core::{
     Cancel,
-    call::Kit,
+    call::Toolkit,
     command::{self, Context, Kits, Program},
 };
 use serde_json::{Value, json};
@@ -76,10 +76,6 @@ fn kits(context: &Context) -> Result<Kits, String> {
     let mut kits: Kits = Vec::new();
     // 覆盖照各引擎原来的清单认名字（关掉的工具不在覆盖后的清单里）
     let mut known: Vec<String> = Vec::new();
-    let mut add = |kits: &mut Vec<Box<dyn Kit>>, manifest: Vec<String>, kit: Box<dyn Kit>| {
-        known.extend(manifest);
-        kits.push(kit);
-    };
 
     #[cfg(target_os = "macos")]
     {
@@ -89,14 +85,7 @@ fn kits(context: &Context) -> Result<Kits, String> {
             ..Default::default()
         };
         let kit = engine_pdf::tools::toolkit_with_mathpix(options);
-        let names = kit
-            .manifest()
-            .iter()
-            .map(|spec| spec.name.clone())
-            .collect();
-        let overrides = context.overrides_for(kit.manifest());
-        let kit = kit.with_overrides(&overrides).map_err(|e| e.to_string())?;
-        add(&mut kits, names, Box::new(kit));
+        push(&mut kits, &mut known, context, kit)?;
     }
 
     let mut web = engine_web::tools::Web {
@@ -121,50 +110,46 @@ fn kits(context: &Context) -> Result<Kits, String> {
             }
         }
     }
-    let kit = engine_web::tools::toolkit_with(web);
-    let names = kit
-        .manifest()
-        .iter()
-        .map(|spec| spec.name.clone())
-        .collect();
-    let overrides = context.overrides_for(kit.manifest());
-    let kit = kit.with_overrides(&overrides).map_err(|e| e.to_string())?;
-    add(&mut kits, names, Box::new(kit));
+    push(
+        &mut kits,
+        &mut known,
+        context,
+        engine_web::tools::toolkit_with(web),
+    )?;
 
-    let kit = engine_word::tools::toolkit();
-    let names = kit
-        .manifest()
-        .iter()
-        .map(|spec| spec.name.clone())
-        .collect();
-    let overrides = context.overrides_for(kit.manifest());
-    let kit = kit.with_overrides(&overrides).map_err(|e| e.to_string())?;
-    add(&mut kits, names, Box::new(kit));
-
-    let kit = engine_txt::tools::toolkit();
-    let names = kit
-        .manifest()
-        .iter()
-        .map(|spec| spec.name.clone())
-        .collect();
-    let overrides = context.overrides_for(kit.manifest());
-    let kit = kit.with_overrides(&overrides).map_err(|e| e.to_string())?;
-    add(&mut kits, names, Box::new(kit));
-
-    let kit = engine_excel::tools::toolkit();
-    let names = kit
-        .manifest()
-        .iter()
-        .map(|spec| spec.name.clone())
-        .collect();
-    let overrides = context.overrides_for(kit.manifest());
-    let kit = kit.with_overrides(&overrides).map_err(|e| e.to_string())?;
-    add(&mut kits, names, Box::new(kit));
+    push(
+        &mut kits,
+        &mut known,
+        context,
+        engine_word::tools::toolkit(),
+    )?;
+    push(&mut kits, &mut known, context, engine_txt::tools::toolkit())?;
+    push(
+        &mut kits,
+        &mut known,
+        context,
+        engine_excel::tools::toolkit(),
+    )?;
 
     if let Some(name) = context.overrides.keys().find(|name| !known.contains(name)) {
         return Err(format!("context 的 overrides 里有不认得的工具「{name}」。"));
     }
     Ok(kits)
+}
+
+/// 一个引擎的工具包：记下它原来清单里的名字，套上调用方给它的覆盖，放进去。
+fn push<S: 'static>(
+    kits: &mut Kits,
+    known: &mut Vec<String>,
+    context: &Context,
+    kit: Toolkit<S>,
+) -> Result<(), String> {
+    known.extend(kit.manifest().iter().map(|spec| spec.name.clone()));
+    let overrides = context.overrides_for(kit.manifest());
+    kits.push(Box::new(
+        kit.with_overrides(&overrides).map_err(|e| e.to_string())?,
+    ));
+    Ok(())
 }
 
 /// `engine skills <文件夹>`：把给 Agent 的说明写进 `<文件夹>/.claude/skills/engine-<引擎>/SKILL.md`。

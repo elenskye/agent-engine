@@ -1,6 +1,6 @@
 # engines/excel（engine-excel）
 
-表格引擎：读（值、公式和上次的结果、日期和百分比，按单元格地址给模型）、大表按需查、找、改单元格、增删行列、新建工作簿。后续两期见根 `ROADMAP.md`「1.1.0」。**公式交给 Excel**：引擎从不算公式。.xlsx、.xlsm、CSV、TSV 可改；.xls、.xlsb、.ods、Excel 2003 XML、Numbers 只读。界面、确认卡片、文件权限、业务数据归调用方。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
+表格引擎：读（值、公式和上次的结果、日期和百分比，按单元格地址给模型）、大表按需查、找、改单元格、增删行列、新建工作簿、设格式、管工作表、图表（列出、新建、改、删）。**公式交给 Excel**：引擎从不算公式。.xlsx、.xlsm、CSV、TSV 可改；.xls、.xlsb、.ods、Excel 2003 XML、Numbers 只读。界面、确认卡片、文件权限、业务数据归调用方。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
 - **依赖**：`zip`、`quick-xml` 读写 .xlsx（没改的部件按原压缩字节复制，没改的格子留原 XML）；`calamine` 读 .xls、.xlsb、.ods，也是写出后独立核对用的另一个读法；`encoding_rs` + core 的编码识别读 CSV。不引会整份重写文件的库（`umya-spreadsheet`、`rust_xlsxwriter` 这类）。
 - **Mac 专属的**：只有 Numbers（借本机 Numbers 导出，没装就说明读不了）。另有手动跑的验收：借本机 Excel 打开引擎写的文件、重算后读回。别的全是纯 Rust。

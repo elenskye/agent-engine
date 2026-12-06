@@ -1,10 +1,10 @@
 # engine-excel 设计稿
 
-> 依据站主 2026-11-26、11-27 定的事（`docs/decisions/0001`）和根 `CLAUDE.md`。工具清单的格式、调用上下文、命中类型照 engine-core 的设计稿（`core/docs/design.md`）。读、查、找（§2–§6）和改与建（§7）已做完；列、工作表、格式、图表是草案，在 agent-engine 1.1.0 的第 2、3 期定稿（根 `ROADMAP.md`）。文中的「v0.2 Phase N」是并进 agent-engine 之前这个引擎自己的期号。
+> 依据站主 2026-11-26、11-27 定的事（`docs/decisions/0001`）和根 `CLAUDE.md`。工具清单的格式、调用上下文、命中类型照 engine-core 的设计稿（`core/docs/design.md`）。读、查、找（§2–§6）在 1.0.0 做完，改与建、格式、工作表、图表（§7）在 1.1.0 做完。文中的「v0.2 Phase N」是并进 agent-engine 之前这个引擎自己的期号。
 
-## 0. 现状
+## 0. 从哪来、什么留在 App
 
-两家各写了一套，Peck 现在不碰表格。
+引擎之前两家各写了一套（下表是搬之前的样子；两家换成引擎的先后见 §8）。
 
 | | 读 | 查 | 改和建 | CSV | 旧格式 |
 | --- | --- | --- | --- | --- | --- |
@@ -26,21 +26,21 @@
 
 ## 1. 工具清单
 
-照 engine-core §1 的字段，一个工具一份 `tools/<名字>.json`，参数和例子以清单为准。「哪版」是 agent-engine 的版本；没做的三个是草案，在它那一期写定。所有工具都在本机跑：`cost` 是 `local`，`confirm` 是 `never`。改文件的工具只交回新文件的字节（`writes: new_bytes`），写回原处还是另存由 App 定，所以不用确认。Pomelo 要先给用户看卡片，就把 `excel_edit` 的 `check_only` 默认值覆盖成 `true`。
+照 engine-core §1 的字段，一个工具一份 `tools/<名字>.json`，参数和例子以清单为准。「哪版」是 agent-engine 的版本。所有工具都在本机跑：`cost` 是 `local`，`confirm` 是 `never`。改文件的工具只交回新文件的字节（`writes: new_bytes`），写回原处还是另存由 App 定，所以不用确认。Pomelo 要先给用户看卡片，就把 `excel_edit` 的 `check_only` 默认值覆盖成 `true`。
 
 | 工具 | 哪版 | 做什么 | 主要参数 | 结果 | 影响 |
 | --- | --- | --- | --- | --- | --- |
-| `excel_outline` | 1.0.0 | 一份表格的概况 | `file`、`encoding`（只对 CSV，三个读的工具都有） | 每张表：名字、用到第几行第几列、有内容的行数、隐藏的、设了保护的、合并的格子、猜的表头行和列名、不能增删行的原因（批注、透视表、扩展的条件格式）、图表页；表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、范围、数据源），1.1.0 第 3 期；整份是不是「结果待 Excel 重算」 | 只读 |
-| `excel_read` | 1.0.0 | 按行读一张表，或按条件查大表 | `file`、`sheet`、`rows`（`"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件，见 §5）、`view`（`cells` 带地址 / `table` Markdown 表格）、`limit`（默认 200 行，上限 1000）、`max_chars`（默认 20000，上限 100000）、`header_row`、`table`（表格对象或透视表的名字，1.1.0 第 3 期） | §3 的写法；太长就截在行边上，`next` 给接着读的参数 | 只读 |
+| `excel_outline` | 1.0.0 | 一份表格的概况 | `file`、`encoding`（只对 CSV，三个读的工具都有） | 每张表：名字、用到第几行第几列、有内容的行数、隐藏的、设了保护的、合并的格子、猜的表头行和列名、不能增删行的原因（批注、透视表、扩展的条件格式）、图表页；表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、范围、数据源），1.1.0 起；整份是不是「结果待 Excel 重算」 | 只读 |
+| `excel_read` | 1.0.0 | 按行读一张表，或按条件查大表 | `file`、`sheet`、`rows`（`"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件，见 §5）、`view`（`cells` 带地址 / `table` Markdown 表格）、`limit`（默认 200 行，上限 1000）、`max_chars`（默认 20000，上限 100000）、`header_row`、`table`（表格对象或透视表的名字，1.1.0 起） | §3 的写法；太长就截在行边上，`next` 给接着读的参数 | 只读 |
 | `excel_find` | 1.0.0 | 找一个词或一句话 | `file`、`query`、`sheets`、`range`（`"A1:F200"`）、`within`（`values` 默认 / `formulas` / `both`）、`max_hits`、`context`、`header_row` | engine-core 的 `Found<ExcelLoc>`；每处写成「表「预算」B3（金额 · 房租）」 | 只读 |
-| `excel_edit` | 1.1.0 第 1、2 期 | 改格子、在某行后加行、删行、在某列后加列、删列 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`add_cols`（`sheet`、`after` 列字母、`cols`、`from_row`）、`delete_cols`（`sheet`、`cols`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的原因、提醒（如合计范围扩进新行、新列）；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
-| `excel_create` | 1.1.0 第 1 期 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
-| `excel_format` | 1.1.0 第 2 期 | 数字格式、字体（加粗、斜体、下划线、字号、颜色）、底色、对齐、换行、边框、列宽、行高、冻结 | `file`、`cells`（`sheet`、`range`（`B3`、`B2:D20`、`B:D`、`3:5`）+ 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`，空串取消）、`check_only` | 每处改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节（§7.1） | 新字节 |
-| `excel_sheet` | 1.1.0 第 2 期 | 新建、删除、改名、挪动、隐藏、取消隐藏、复制工作表 | `file`、`add`（`name`、`after`、`rows`）、`delete`、`rename`（`sheet`、`to`）、`move`（`sheet`、`to`）、`hide`、`show`、`copy`（`sheet`、`name`、`after`）、`check_only` | 改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
-| `excel_chart` | 1.1.0 第 3 期 | 列出图表和它用的数据；新建、改、删柱形图、条形图、折线图、饼图 | `file`、`sheet`、`add`（`type`、`data`、`series_in`、`title`、`at`、`size`）、`edit`（`chart` 编号 + `title`、`data`、`series_in`、`type`）、`delete`（`chart`）、`check_only` | 只列出时：每张图的编号、类型、标题、系列的数据范围、位置；改时同 `excel_edit` | 只读 / 新字节 |
+| `excel_edit` | 1.1.0 | 改格子、在某行后加行、删行、在某列后加列、删列 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`add_cols`（`sheet`、`after` 列字母、`cols`、`from_row`）、`delete_cols`（`sheet`、`cols`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的原因、提醒（如合计范围扩进新行、新列）；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
+| `excel_create` | 1.1.0 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
+| `excel_format` | 1.1.0 | 数字格式、字体（加粗、斜体、下划线、字号、颜色）、底色、对齐、换行、边框、列宽、行高、冻结 | `file`、`cells`（`sheet`、`range`（`B3`、`B2:D20`、`B:D`、`3:5`）+ 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`，空串取消）、`check_only` | 每处改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节（§7.1） | 新字节 |
+| `excel_sheet` | 1.1.0 | 新建、删除、改名、挪动、隐藏、取消隐藏、复制工作表 | `file`、`add`（`name`、`after`、`rows`）、`delete`、`rename`（`sheet`、`to`）、`move`（`sheet`、`to`）、`hide`、`show`、`copy`（`sheet`、`name`、`after`）、`check_only` | 改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
+| `excel_chart` | 1.1.0 | 列出图表和它用的数据；新建、改、删柱形图、条形图、折线图、饼图 | `file`、`sheet`、`add`（`type`、`data`、`series_in`、`title`、`at`、`size`）、`edit`（`chart` 编号 + `title`、`data`、`series_in`、`type`）、`delete`（`chart`）、`check_only` | 只列出时：每张图的编号、类型、标题、系列的数据范围、位置；改时同 `excel_edit` | 只读 / 新字节 |
 
 - 增删列并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法（`docs/decisions/0008`）。
-- 表格对象、透视表里的数据在第 3 期由 `excel_outline` 列出、`excel_read` 的 `table` 参数读；有表格对象的表能增删行（`docs/decisions/0011`）。
+- 表格对象、透视表里的数据由 `excel_outline` 列出、`excel_read` 的 `table` 参数读；有表格对象的表能增删行（`docs/decisions/0011`）。
 
 错误种类（除 engine-core 的通用种类外）：
 
@@ -83,23 +83,28 @@ book.csv;                             // Option<CsvInfo { encoding, delimiter, n
 numbers::installed();                 // 这台 Mac 装没装 Numbers（Phase 4；.numbers 由 Book::open 借它导出）
 book.find(&Query::new("房租"), &FindScope { sheets, range, within, header_row })?;
                                       // Found<ExcelLoc>（Phase 5，§4、docs/decisions/0005）
-tools::toolkit() / toolkit_with(limits);   // engine-core 的 Toolkit<Limits>：excel_outline、excel_read、excel_find（Phase 5）
+tools::toolkit() / toolkit_with(limits);   // engine-core 的 Toolkit<Limits>：§1 的八个工具
 book.sheet("预算 表")?;               // 整张读进来：Sheet { rows: Vec<Row { row, hidden, cells }>, merged, arrays, … }
 row.line();                           // cells 视图的一行：3：A=房租 | B=3000 | D==B3*2（结果 6000）
 verify::against_calamine(&bytes, &book)?;   // Vec<Problem>：另一个读法逐格比值和公式
 ```
 
-改与建（1.1.0 第 1 期）：
+改与建（1.1.0）：
 
 ```rust
 edit::edit(&bytes, &open, &request)?;             // EditResult { preview, rejected, warnings, bytes }；check_only 只预览
 edit::create_limited(&sheets, &limits, cancel)?;  // 新建 .xlsx，同一种结果；edit::create 用默认上限
+format::format(&bytes, &open, &request)?;         // 设格式（§7.1）；format::look、format::layout 读现在的样子
+sheets::edit(&bytes, &open, &request)?;           // 工作表（§7.2）
+chart::list(&bytes, &open, sheet)?;               // 列出图表（§7.3）
+chart::chart(&bytes, &open, &request)?;           // 新建、改、删图表
+book.tables()?; book.pivots()?;                   // 表格对象、透视表（TableInfo、PivotInfo）
 verify::compare(&before, &after, &request, &open)?; // 独立核对改过的工作簿，edit 里已经调过
 ```
 
 - `Value = Empty | Text | Number | Date { serial, time_only } | Percent | Bool | Error`：日期一律是 1900 年起算的序号（1904 年起算的已换算）。`Cell::display()` 是值的样子，`Cell::text()` 是带公式的写法（§3）。
 - 读的结构只为读，不留原 XML；改文件另走一套保原样的读法（`docs/decisions/0002`）。
-- `Edit` 收三组原坐标操作：`changes`、`add_rows`、`delete_rows`。调用方可以先预览，再把选择的操作作为新请求提交。
+- `Edit` 收五组原坐标操作：`changes`、`add_rows`、`delete_rows`、`add_cols`、`delete_cols`。调用方可以先预览，再把选择的操作作为新请求提交。
 - `Toolkit` 的构造参数（App 交一次）：文件大小上限（默认 50 MB，照 Pomelo）、每个部件解压后的上限（默认 500 MB，防压缩炸弹），就是 `Limits`。
 - `Error` 枚举，中文 `Display`，`kind()` 是种类名；工具包里映射成 engine-core 的 `ToolError`（说明用 `Display`，建议照清单）。`Cancel` 是 engine-core 的。
 
@@ -119,7 +124,7 @@ verify::compare(&before, &after, &request, &open)?; // 独立核对改过的工�
 
 - `cells` 视图：`行号：列=值 | 列=值`，空格子不写，格子里的换行换成空格；隐藏的行标「（隐藏的行）」。最上面几行写这张表：范围、列了几行、表头行和列名、和列出的行有交集的合并格（「只改左上角那格」）、数组公式、隐藏的列、保护和不能增删行的原因（写法见 `docs/decisions/0003`）。给了 `table` 时，开头先说读的是哪个表格对象或透视表，透视表另说是上次刷新时存下的值。
 - `table` 视图：Markdown 表格，第一列是物理行号，表头写成 `B 金额`；格子只写值，压成一行、`|` 换成 `/`、超过 200 字截断（照 Pomelo `office.rs`）。
-- 不能改的地方读的时候先说：设了保护的表、合并的格子、数组公式；有批注、透视表、扩展条件格式的表只能改格子、不能增删行（表格对象能增删行，见 §7；图表和图片跟着增删行列移，见 §7「图表」）。
+- 不能改的地方读的时候先说：设了保护的表、合并的格子、数组公式；有批注、透视表、扩展条件格式的表只能改格子、不能增删行（表格对象能增删行，见 §7；图表和图片跟着增删行列移，见 §7.3）。
 
 要留意的（从两家的代码里看到的）：
 - 图表页没有工作表部件，Pomelo 直接跳过；引擎在 `outline` 里列出来，标「图表页，没有格子」。
@@ -172,7 +177,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **文字**：写成行内字符串，`sharedStrings.xml` 不动；像 `_x0041_` 的字转义后写。
 - **加行**：新行照抄上面那行的行高和每格的样式，不抄隐藏、分级；公式不自动填，要模型写出来，行号怎么理解见 `0007`。合计这类范围刚好停在加行的位置时，范围扩进新行（别的表上的合计也扩），并在结果里提醒。
 - **加列**：新列照抄左边那列（在 A 列前插时抄右边那列）的列宽和每格样式；值从 `from_row` 往下写，公式的列号按「只做完这一条加列」理解。合计这类范围刚好停在插入位置左边那列时扩进新列，并在结果里提醒。
-- **增删行时跟着移的**：下面的行号；所有表里的公式（带 `$` 的、范围、整行、`表!地址`；删掉的格子变 `#REF!`，范围缩小；停在最后一行的范围末端不动）；共享公式先展开；数组公式的范围；合并的格子；条件格式、数据验证（照 Excel：落空的那几段范围去掉，整条落空的去掉并提醒；公式按范围左上角写，左上角被删时相对引用按新的左上角重写；`cfvo` 的公式阈值一样挪）；超链接的格子和 `location`；筛选；冻结窗格（在冻结线上面增删时冻结线跟着移）和选中的格子；定义的名称；别的表上点到这张表的条件格式、数据验证公式和超链接位置；所有图表里点到这张表的数据范围，和这张表上图表、图片、形状的位置（见 §7「图表」）。
+- **增删行时跟着移的**：下面的行号；所有表里的公式（带 `$` 的、范围、整行、`表!地址`；删掉的格子变 `#REF!`，范围缩小；停在最后一行的范围末端不动）；共享公式先展开；数组公式的范围；合并的格子；条件格式、数据验证（照 Excel：落空的那几段范围去掉，整条落空的去掉并提醒；公式按范围左上角写，左上角被删时相对引用按新的左上角重写；`cfvo` 的公式阈值一样挪）；超链接的格子和 `location`；筛选；冻结窗格（在冻结线上面增删时冻结线跟着移）和选中的格子；定义的名称；别的表上点到这张表的条件格式、数据验证公式和超链接位置；所有图表里点到这张表的数据范围，和这张表上图表、图片、形状的位置（见 §7.3）。
 - **增删列时跟着移的**：同上（列号、整列 `A:C`、停在 XFD 的末端不动），另有 `<cols>` 的列宽和样式、筛选条件的 `colId`。
 - **拒绝的**（进结果的 `rejected`，一句原因）：设了保护的表；合并在别处的格子；数组公式；公式用到自己；增删行时这张表有批注、透视表、扩展条件格式，或别的表的透视表（数据源写成表格对象名、定义的名称的也算）、扩展条件格式点到这张表；表格对象的表头行、汇总行，删光数据行，在表格的列中间增删列，改表头里的列名（照写入规则算出的字要和列名一字不差），改汇总行里有汇总函数的格子，碰到连着外部数据或 XML 映射的表格对象；删到某张图的整段数据，或删掉表上某个图、图片的全部行；跨好几张表的公式；要删的行有合并格，或一批删行把筛选、排序的范围删光。增删列同理（批注、透视表这类的表也挡增删列），另外拒绝：插在合并格或数组公式中间、删掉数组公式的一部分、删掉有筛选条件的列、挪出第 16384 列，同一张表一批里又增删行又增删列。
 - **表格对象**（`docs/decisions/0011`）：`ref`、`autoFilter`、`sortState` 的范围跟着增删行列挪；`after` 在表头行到最后一行数据之间（含两头，所以紧贴在汇总行上面也算）时加的行扩进表格，删行缩回去；`tableColumns`、结构化引用不动；新行的计算列没给值时照 `calculatedColumnFormula` 填上（公式里有普通格子引用或是数组公式的不填，提醒模型自己写）。
@@ -194,7 +199,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **写出**：只重写动过的表和 `styles.xml`（新建时加关系和内容类型）；`workbook.xml`、`calcChain.xml` 不动（没有要重算的），别的部件按原压缩字节复制。
 - **核对**（`verify_format.rs`，不调用写入器 `ooxml_format`）：calamine 读新旧两份，所有表的值和公式一样；自己解析样式表和工作表，按请求自己算出每格、每行、每列该有的样子，比点名的格子是新样子、没点名的照旧；已有的样式条目是新文件的前缀、别的节不变；列宽、行高、冻结和请求一样；别的部件逐字节一样。
 
-### 工作表（`excel_sheet`）
+### 7.2 工作表（`excel_sheet`）
 
 范围和定下的事见 `docs/decisions/0009`。代码在 `src/sheets/`（`layout` 排先后和查冲突、`refs` 公式里的表名、`scan` 各种部件里的公式、`package` 包和关系、`write` 写出），核对在 `verify/sheets.rs`。
 
@@ -207,7 +212,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **拒绝的**：工作簿设了结构保护；同一张表在一批里既删又做别的；重名、名字不合规矩；挪到同一个位置；删光或隐藏光；跨几张表的引用（`一月:三月!A1`）的头尾或中间被删、被挪、或有新表插进去。
 - **核对**（`verify::compare_sheets`）：calamine 重读新旧两份，自己从请求排出表的先后、名字、类型和隐藏；每张表的格子和原表（复制的和源表）一样，公式按改名换算后比；新表是 `rows` 的值；定义的名称跟着改名、复制、删除；打开时显示的表是显示的。
 
-### 图表（`excel_chart`）
+### 7.3 图表（`excel_chart`）
 
 范围和定下的事见 `docs/decisions/0012`。代码在 `src/chart/`（`pkg` 包和关系、`model` 读出每张表上的图、`build` 拼新图的 XML、`apply` 排一批改动并写出、`xml` 带位置的小元素树），增删行列时跟着移在 `ooxml_edit/charts.rs`，核对在 `verify/charts.rs`。
 
@@ -224,7 +229,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 | 什么时候 | 搬什么 | 怎么核对 |
 | --- | --- | --- |
 | 读（1.0.0，做完） | Pomelo `excel.rs` 的读（`Book::open`、`parse_sheet`、`Styles`、日期、公式文字、`outline`、`read_rows`、`merged_text`）；`office.rs` 的 `read_table`、`parse_csv`、`table_query`；Pith `content.rs` 的 `csv_rows`、`decode`、`sheet_text` | Phase 1 先把这几段旧代码原样复制进测试的对照工具（`tests/baseline/`，只补最少的垫片，不进库），在样本和真实副本上跑一遍，结果存成对照：样本的进 `tests/fixtures/baseline/`，真实副本的只放 `local/baseline/`。搬完逐字段比；有意的差别（物理行号、日期写法、编码）写进 `tests/fixtures/baseline/DIFF.md` |
-| 改与建（1.1.0 第 1 期，做完） | Pomelo `plan_cell`、`plan_add`、`plan_delete`、`ranges_ending_at`、`apply`、`new_xlsx`、`clean_sheets`、`preview` 和它们的 14 个测试 | 测试搬过来照样过；同样的改动，新文件和旧 `apply` 逐字节一样；借本机 Excel 打开重算、读回，公式的结果对（Mac，`#[ignore]`） |
+| 改与建（1.1.0，做完） | Pomelo `plan_cell`、`plan_add`、`plan_delete`、`ranges_ending_at`、`apply`、`new_xlsx`、`clean_sheets`、`preview` 和它们的 14 个测试 | 测试搬过来照样过；同样的改动，新文件和旧 `apply` 逐字节一样；借本机 Excel 打开重算、读回，公式的结果对（Mac，`#[ignore]`） |
 | 接 Pomelo（1.1.0 发版以后） | 换 `excel.rs`、`office.rs` 表格部分；`pomelo_excel`、`pomelo_table` 换成引擎的工具，Pomelo 照名字覆盖说明，`excel_edit` 的 `check_only` 默认 `true` | 柚子的工具箱测试（`excel_reads_proposes_and_writes`）、`chat.rs` 里读改 Excel 的测试照样过；`pomelo_table` 原来的行号不算表头，换成物理行号，提示词和测试跟着改 |
 | 接 Pith（同上） | 换 `content.rs` 的表格和 CSV | `csv_handles_quotes_and_delimiters`、`spreadsheets_pdfs_and_documents`、`encodings` 照样过；`fixtures::platform_xlsx` 读出的正文和原来一样（日期从序号变成日期是改进，写进 DIFF） |
 
@@ -249,14 +254,4 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 | 借 Excel 的验收 | 打开引擎写的文件、重算、另存到临时目录、读回比公式结果；不开窗口 | 只是手动跑的测试，不进工具 |
 | 借 Excel 转固定样本 | 一次性，Phase 1 | — |
 
-别的全是纯 Rust，Linux 上能编译、能测。本引擎由 Codex 在本机做；真实副本也只在本机。
-
-## 11. 还没定的
-
-- ~~CSV 要不要能改~~：站主 2026-11-28 定，和改 .xlsx 一起做：改格子、增删行，原来的编码、分隔符、换行、引号写法照旧（`docs/decisions/0005`）。
-- ~~.xlsm 能不能改~~：能，和 .xlsx 一个写法，宏的部件原字节保留、从不执行；新建只出 .xlsx（`docs/decisions/0007`）。
-- ~~Numbers 怎么读~~：Phase 4 定了，借本机 Numbers 导出（`docs/decisions/0004`）。
-- ~~按词找的单元~~：站主 2026-11-28 定，一行（`docs/decisions/0005`）。
-- ~~表头的猜法~~：Phase 2 定了（`docs/decisions/0002`），真实文件上看过。
-- ~~大表要不要流式读~~：Phase 3 定了，流式读（`docs/decisions/0003`）。
-- ~~CSV 的编码识别和 engine-txt 共用一份~~：Phase 4 定了，收进 engine-core v0.3.0（feature `encoding`）。
+别的全是纯 Rust，Linux 上能编译、能测。真实副本只在本机。
