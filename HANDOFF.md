@@ -1,6 +1,6 @@
 # HANDOFF
 
-更新于 2026-12-06。**1.1.0 三期做完、审过**（`ROADMAP.md`「1.1.0」），`CHANGELOG.md` 写好了；**还没打 tag**：借本机 Excel 的验收卡在 Excel 上（见「等站主」）。最近推上去的是 `v1.0.1`，装着的 `engine` 也是 1.0.1。Pith、Pomelo 都钉 `v1.0.1`，这一轮没动它们（站主定：发版后重装 `engine`，App 改钉下一轮做）。
+更新于 2026-12-06。**1.1.0 发版了**（tag `v1.1.0`，Excel 三期：改与建、格式和工作表、图表和表格对象，`ROADMAP.md`「1.1.0」、`CHANGELOG.md`）；装着的 `engine` 已是 1.1.0。tag 和 `main` 都还没推。Pith、Pomelo 都钉 `v1.0.1`，这一轮没动它们（站主定：发版后重装 `engine`，App 改钉下一轮做）。
 
 ## 这一轮做了什么
 
@@ -19,9 +19,7 @@
 
 - `./scripts/check.sh excel`：全过（2026-12-06，最后一笔之后）。`cargo test -q -p engine-cli`：全过。
 - 真实文件：`ENGINE_EXCEL_REAL="$PWD/local/excel" cargo test -q --release -p engine-excel --features samples --test real -- --ignored`：7 个全过（读、改行、改列、格式、工作表、表格对象、图表）。
-- 借 Excel 的验收（`#[ignore]`，要串行跑）：
-  - 卡住之前过了的：`excel_opens_and_recalculates`、`excel_recalculates_after_column_edits`、`excel_opens_formatted_files`、`excel_opens_sheet_changes`、`excel_opens_table_row_edits`、`excel_opens_charts_without_repair`（审核修复前的版本）。
-  - **审核修复以后还没在 Excel 里跑**：`tests/write.rs` 的全部（含新的 `excel_opens_files_after_rules_follow_deleted_columns`）、`tests/format.rs` 的 `excel_opens_formatted_files`、`tests/chart.rs` 的 `excel_opens_charts_without_repair`（加了删图、去标题、换类型）。命令：`cargo test -p engine-excel --features samples --test write --test format --test chart --test tables -- --ignored --test-threads=1`。
+- 借 Excel 的验收（`#[ignore]`）：7 项全过（2026-12-06，审核修复之后）：`excel_opens_and_recalculates`、`excel_recalculates_after_column_edits`、`excel_opens_files_after_rules_follow_deleted_columns`、`excel_opens_sheet_changes`、`excel_opens_table_row_edits`、`excel_opens_formatted_files`、`excel_opens_charts_without_repair`。Excel 打开都不弹修复，重算、另存、读回都对。命令（要串行）：`cargo test -p engine-excel --features samples --test write --test format --test chart -- --ignored --test-threads=1`。
 
 ## 已知问题
 
@@ -36,11 +34,9 @@
 
 ## 等站主
 
-- **关掉本机 Excel 卡住的对话框**（关不掉就退出 Excel，里面没有打开的工作簿）。一个验收用的样本拼错了，Excel 大概停在「修复」的提示上，之后不再打开任何文件。弄好后主会话把上面没跑的 Excel 验收串行跑完，过了再打 `v1.1.0`、`clean.sh --release`、重装 `engine`。
-- 推本仓库的 `main` 和之后的 `v1.1.0`。
+- 推本仓库的 `main` 和 tag `v1.1.0`（本仓库先推，App 再改钉）。
 - 验收：`ROADMAP.md`「用户验收清单」（1.1.0 三期各一条）。
 
 ## 下一步
 
-1. Excel 验收跑完 → 打 tag `v1.1.0` → `./scripts/clean.sh --release --yes` → `./scripts/install.sh`。
-2. 站主推了 tag 以后，下一轮给 Pith、Pomelo 改钉 `v1.1.0`，照 `engines/excel/docs/toolkit.md`「两家怎么接」接 Excel 工具（Pomelo 换掉 `youzi/excel.rs`，`excel_edit` 的 `check_only` 默认 `true`）。
+站主推了 tag 以后，下一轮给 Pith、Pomelo 改钉 `v1.1.0`，照 `engines/excel/docs/toolkit.md`「两家怎么接」接 Excel 工具（Pomelo 换掉 `youzi/excel.rs`，`excel_edit` 的 `check_only` 默认 `true`；两家提示词、测试里「有图表 / 表格对象不能增删行」的说法跟着改）。之后的先后见 `ROADMAP.md`「1.1.0 之后」，到时问站主。
