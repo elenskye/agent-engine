@@ -326,6 +326,18 @@ impl std::fmt::Debug for Book {
     }
 }
 
+/// 按表名找第几张：先精确、再不分大小写。读、改、设格式、图表、工作表都照这一份；表名不写时怎么办、
+/// 找不到怎么说，各处自己定。
+pub(crate) fn pick_sheet<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    want: &str,
+) -> Option<usize> {
+    names.clone().position(|n| n == want).or_else(|| {
+        let low = want.to_lowercase();
+        names.map(str::to_lowercase).position(|n| n == low)
+    })
+}
+
 impl Book {
     /// 按内容认格式，读工作簿和每张表的名字（不读格子）。`open.cancel` 之后这份表格的读、查都认它。
     pub fn open(bytes: &[u8], open: &Open) -> Result<Book> {
@@ -430,11 +442,7 @@ impl Book {
         let found = if want.is_empty() {
             (self.sheets.len() == 1).then_some(0)
         } else {
-            self.sheets.iter().position(|s| s.name == want).or_else(|| {
-                self.sheets
-                    .iter()
-                    .position(|s| s.name.to_lowercase() == want.to_lowercase())
-            })
+            pick_sheet(self.sheets.iter().map(|s| s.name.as_str()), want)
         };
         found.ok_or_else(|| Error::NoSheet {
             name: want.to_string(),

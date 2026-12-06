@@ -182,14 +182,7 @@ impl Plan<'_> {
     }
 
     fn by_name(&self, want: &str) -> Option<usize> {
-        self.all
-            .iter()
-            .position(|s| s.sheet.name == want)
-            .or_else(|| {
-                self.all
-                    .iter()
-                    .position(|s| s.sheet.name.to_lowercase() == want.to_lowercase())
-            })
+        crate::book::pick_sheet(self.all.iter().map(|s| s.sheet.name.as_str()), want)
     }
 
     /// 放图的工作表。

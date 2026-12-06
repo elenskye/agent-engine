@@ -260,14 +260,7 @@ impl Workbook {
                 Err(format!("sheet 写表名（有：{}）", self.sheet_names()))
             };
         }
-        self.sheets
-            .iter()
-            .position(|s| s.name == want)
-            .or_else(|| {
-                self.sheets
-                    .iter()
-                    .position(|s| s.name.to_lowercase() == want.to_lowercase())
-            })
+        crate::book::pick_sheet(self.sheets.iter().map(|s| s.name.as_str()), want)
             .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.sheet_names()))
     }
 

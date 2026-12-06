@@ -257,30 +257,22 @@ pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ChartInfo>
             let pkg = crate::pkg::Package::open(bytes, open.limits.max_part)?.cached();
             let all = model::read_all(&pkg, open.cancel)?;
             let want = sheet.trim();
-            if !want.is_empty() {
-                let found = all.iter().any(|s| s.sheet.name == want)
-                    || all
-                        .iter()
-                        .any(|s| s.sheet.name.to_lowercase() == want.to_lowercase());
-                if !found {
-                    return Err(Error::NoSheet {
+            let only = if want.is_empty() {
+                None
+            } else {
+                let names = all.iter().map(|s| s.sheet.name.as_str());
+                Some(
+                    crate::book::pick_sheet(names, want).ok_or_else(|| Error::NoSheet {
                         name: want.to_string(),
                         have: all.iter().map(|s| s.sheet.name.clone()).collect(),
-                    });
-                }
-            }
-            let exact = all.iter().any(|s| s.sheet.name == want);
+                    })?,
+                )
+            };
             Ok(all
                 .iter()
-                .filter(|s| {
-                    want.is_empty()
-                        || if exact {
-                            s.sheet.name == want
-                        } else {
-                            s.sheet.name.to_lowercase() == want.to_lowercase()
-                        }
-                })
-                .flat_map(|s| (0..s.charts.len()).map(move |n| model::info(s, n)))
+                .enumerate()
+                .filter(|(i, _)| only.is_none_or(|o| o == *i))
+                .flat_map(|(_, s)| (0..s.charts.len()).map(move |n| model::info(s, n)))
                 .collect())
         }
         _ => Err(Error::ReadOnlyFormat),

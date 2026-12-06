@@ -83,10 +83,7 @@ pub(super) fn plan(old: &[(String, State)], req: &SheetEdit) -> Result<Layout, V
             .join("、")
     };
     let find = |name: &str, rejected: &mut Vec<String>| -> Option<usize> {
-        let found = old
-            .iter()
-            .position(|(n, _)| n == name)
-            .or_else(|| old.iter().position(|(n, _)| key(n) == key(name)));
+        let found = crate::book::pick_sheet(old.iter().map(|(n, _)| n.as_str()), name);
         if found.is_none() {
             rejected.push(format!("没有叫「{name}」的表（有：{}）", have()));
         }
