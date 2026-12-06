@@ -740,12 +740,6 @@ pub fn compare(
     request: &crate::edit::Edit,
     open: &crate::Open<'_>,
 ) -> Result<()> {
-    let check = || -> Result<()> {
-        if let Some(cancel) = open.cancel {
-            cancel.check()?;
-        }
-        Ok(())
-    };
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let tables = tables::Tables::read(before, open.limits.max_part)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
@@ -754,23 +748,63 @@ pub fn compare(
     {
         return Err(Error::VerifyFailed);
     }
-    let date1904 = original.has_1904_epoch();
     let sheets = original.sheets_metadata().to_vec();
-    let resolve = |name: &str| {
-        let wanted = name.trim().to_lowercase();
-        sheets
-            .iter()
-            .find(|s| (wanted.is_empty() && sheets.len() == 1) || s.name.to_lowercase() == wanted)
-            .map(|s| s.name.to_lowercase())
-            .ok_or(Error::VerifyFailed)
-    };
+    let plan = batch(request, &sheets)?;
+    names_match(&original, &output, &plan)?;
+    for sheet in &sheets {
+        if sheet.typ != calamine::SheetType::WorkSheet {
+            continue;
+        }
+        let name = sheet.name.as_str();
+        let expect = Sheets {
+            plan: &plan,
+            tables: &tables,
+            sheets: &sheets,
+            date1904: original.has_1904_epoch(),
+            cancel: open.cancel,
+        };
+        let expected = expect.expected_cells(&mut original, name, request)?;
+        check_contents(expected, worksheet(&mut output, name, open.cancel)?)?;
+        merged_match(&mut original, &mut output, name, &plan)?;
+    }
+    // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
+    tail::compare_tails(before, after, &plan, open.limits.max_part, open.cancel)?;
+    // 增删行列时：图表的引用、drawing 里的锚点跟着挪（verify/charts.rs）。
+    if !plan.sheets.is_empty() || !plan.cols.is_empty() {
+        let shift = |f: &str| normalized(&moved(f, &plan, &Where::nowhere()));
+        let place = |sheet: &str, row: bool, n: u32| {
+            let lines = if row {
+                plan.rows(sheet)
+            } else {
+                plan.cols(sheet)
+            };
+            match lines {
+                None => Some((n, false)),
+                Some(l) => Some((l.place(l.alive_from(At::Old(n))?)?, l.is_deleted(n))),
+            }
+        };
+        charts::follows(before, after, &shift, &normalized, &place, open)?;
+    }
+    tables.check(after, &plan, &mut original, &mut output, open.cancel)
+}
 
-    // 整批的行去向
+/// 请求里的表名 → 小写的表名（只有一张表时可以不写）。
+fn resolve(sheets: &[calamine::Sheet], name: &str) -> Result<String> {
+    let wanted = name.trim().to_lowercase();
+    sheets
+        .iter()
+        .find(|s| (wanted.is_empty() && sheets.len() == 1) || s.name.to_lowercase() == wanted)
+        .map(|s| s.name.to_lowercase())
+        .ok_or(Error::VerifyFailed)
+}
+
+/// 整批的行、列去向和新行、新列。
+fn batch<'r>(request: &'r crate::edit::Edit, sheets: &[calamine::Sheet]) -> Result<Plan<'r>> {
     let mut deleted: HashMap<String, Vec<u32>> = HashMap::new();
     let mut inserts: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
     let mut added: Added<'_> = HashMap::new();
     for add in &request.add_rows {
-        let sheet = resolve(&add.sheet)?;
+        let sheet = resolve(sheets, &add.sheet)?;
         inserts
             .entry(sheet.clone())
             .or_default()
@@ -782,16 +816,15 @@ pub fn compare(
     }
     for delete in &request.delete_rows {
         deleted
-            .entry(resolve(&delete.sheet)?)
+            .entry(resolve(sheets, &delete.sheet)?)
             .or_default()
             .extend(&delete.rows);
     }
-    // 整批的列去向
     let mut deleted_cols: HashMap<String, Vec<u32>> = HashMap::new();
     let mut col_inserts: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
     let mut added_cols: AddedCols<'_> = HashMap::new();
     for add in &request.add_cols {
-        let sheet = resolve(&add.sheet)?;
+        let sheet = resolve(sheets, &add.sheet)?;
         let after = column(&add.after).ok_or(Error::VerifyFailed)?;
         col_inserts
             .entry(sheet.clone())
@@ -803,7 +836,7 @@ pub fn compare(
             .push((after, add.from_row, add.cols.as_slice()));
     }
     for delete in &request.delete_cols {
-        let sheet = resolve(&delete.sheet)?;
+        let sheet = resolve(sheets, &delete.sheet)?;
         for letters in &delete.cols {
             let col = column(letters).filter(|c| *c > 0);
             deleted_cols
@@ -830,26 +863,28 @@ pub fn compare(
             })
             .collect::<HashMap<_, _>>()
     };
-    let plan = Plan {
+    Ok(Plan {
         sheets: lines(deleted, inserts, MAX_ROW),
         added,
         cols: lines(deleted_cols, col_inserts, MAX_COL),
         added_cols,
-    };
+    })
+}
 
-    // 定义的名称：只换算带表名的引用，范围不扩。
+/// 定义的名称：只换算带表名的引用，范围不扩。
+fn names_match(original: &Workbook<'_>, output: &Workbook<'_>, plan: &Plan<'_>) -> Result<()> {
     let names = |book: &Workbook<'_>| {
         book.defined_names()
             .iter()
             .map(|(n, f)| (n.clone(), f.clone()))
             .collect::<Vec<_>>()
     };
-    let expected_names: Vec<(String, String)> = names(&original)
+    let expected_names: Vec<(String, String)> = names(original)
         .into_iter()
         .map(|(n, f)| {
             let f = moved(
                 &f,
-                &plan,
+                plan,
                 &Where {
                     here: None,
                     at: None,
@@ -862,23 +897,45 @@ pub fn compare(
             (n, normalized(&f))
         })
         .collect();
-    let actual_names: Vec<(String, String)> = names(&output)
+    let actual_names: Vec<(String, String)> = names(output)
         .into_iter()
         .map(|(n, f)| (n, normalized(&f)))
         .collect();
     if expected_names != actual_names {
         return Err(Error::VerifyFailed);
     }
+    Ok(())
+}
 
-    for sheet in &sheets {
-        if sheet.typ != calamine::SheetType::WorkSheet {
-            continue;
+/// 算一张表预期的格子要用的：整批的去向、表格对象、表的清单。
+struct Sheets<'a> {
+    plan: &'a Plan<'a>,
+    tables: &'a tables::Tables,
+    sheets: &'a [calamine::Sheet],
+    date1904: bool,
+    cancel: Option<&'a crate::Cancel>,
+}
+
+impl Sheets<'_> {
+    fn check(&self) -> Result<()> {
+        if let Some(cancel) = self.cancel {
+            cancel.check()?;
         }
-        let name = sheet.name.as_str();
+        Ok(())
+    }
+
+    /// 一张表改完以后的格子：原来的格子改过值、按行列去向挪，加上新行、新列。
+    fn expected_cells(
+        &self,
+        original: &mut Workbook<'_>,
+        name: &str,
+        request: &crate::edit::Edit,
+    ) -> Result<Contents> {
+        let (plan, date1904) = (self.plan, self.date1904);
         let key = name.to_lowercase();
-        let mut cells = worksheet(&mut original, name, open.cancel)?;
+        let mut cells = worksheet(original, name, self.cancel)?;
         for change in &request.changes {
-            if resolve(&change.sheet)? != key {
+            if resolve(self.sheets, &change.sheet)? != key {
                 continue;
             }
             let (col, row) = crate::addr::parse_cell(&change.cell).ok_or(Error::VerifyFailed)?;
@@ -891,7 +948,7 @@ pub fn compare(
         let here_cols = plan.cols(name);
         let mut expected = Contents::with_capacity(cells.len());
         for ((row, col), (value, formula)) in cells {
-            check()?;
+            self.check()?;
             let Some(new_row) = here_rows.map_or(Some(row), |r| r.place(At::Old(row))) else {
                 continue;
             };
@@ -901,7 +958,7 @@ pub fn compare(
             let formula = formula.map(|f| {
                 moved(
                     &f,
-                    &plan,
+                    plan,
                     &Where {
                         here: Some(name),
                         at: Some(At::Old(row)),
@@ -918,9 +975,9 @@ pub fn compare(
             for &(after, new_rows) in groups {
                 let count = new_rows.len() as u32;
                 // 落在表格对象里的新行，没给值的计算列该有计算列的公式。
-                let new_rows = tables.filled(&key, after, new_rows);
+                let new_rows = self.tables.filled(&key, after, new_rows);
                 for (i, values) in new_rows.iter().enumerate() {
-                    check()?;
+                    self.check()?;
                     let at = At::New(after, i as u32);
                     let row = rows.place(at).ok_or(Error::VerifyFailed)?;
                     for (c, value) in values.iter().enumerate() {
@@ -930,7 +987,7 @@ pub fn compare(
                         let formula = formula.map(|f| {
                             moved(
                                 &f,
-                                &plan,
+                                plan,
                                 &Where {
                                     here: Some(name),
                                     at: Some(at),
@@ -954,7 +1011,7 @@ pub fn compare(
                     let at = At::New(after, k as u32);
                     let col = cols.place(at).ok_or(Error::VerifyFailed)?;
                     for (j, value) in values.iter().enumerate() {
-                        check()?;
+                        self.check()?;
                         let Some((value, formula)) = expect_cell(value, None, date1904) else {
                             continue;
                         };
@@ -966,7 +1023,7 @@ pub fn compare(
                         let formula = formula.map(|f| {
                             moved(
                                 &f,
-                                &plan,
+                                plan,
                                 &Where {
                                     here: Some(name),
                                     at: None,
@@ -982,59 +1039,49 @@ pub fn compare(
                 }
             }
         }
-        check_contents(expected, worksheet(&mut output, name, open.cancel)?)?;
+        Ok(expected)
+    }
+}
 
-        // 合并格：按行去向挪，整块删光的不再有。
-        let merged = |book: &mut Workbook<'_>| -> Result<Vec<(u32, u32, u32, u32)>> {
-            let mut all: Vec<_> = book
-                .merge_cells_by_sheet_name(name)
-                .map_err(|_| Error::VerifyFailed)?
-                .into_iter()
-                .map(|d| (d.start.0 + 1, d.start.1 + 1, d.end.0 + 1, d.end.1 + 1))
-                .collect();
-            all.sort_unstable();
-            Ok(all)
-        };
-        let ends = |lines: Option<&Rows>, a: u32, b: u32| match lines {
-            None => Some((a, b)),
-            Some(lines) => {
-                let first = lines.place(lines.alive_from(At::Old(a))?)?;
-                let last = lines.place(lines.alive_until(At::Old(b))?)?;
-                (first <= last).then_some((first, last))
-            }
-        };
-        let mut expected_merged: Vec<_> = merged(&mut original)?
+/// 合并格：按行列去向挪，整块删光的不再有。
+fn merged_match(
+    original: &mut Workbook<'_>,
+    output: &mut Workbook<'_>,
+    name: &str,
+    plan: &Plan<'_>,
+) -> Result<()> {
+    let (here_rows, here_cols) = (plan.rows(name), plan.cols(name));
+    let merged = |book: &mut Workbook<'_>| -> Result<Vec<(u32, u32, u32, u32)>> {
+        let mut all: Vec<_> = book
+            .merge_cells_by_sheet_name(name)
+            .map_err(|_| Error::VerifyFailed)?
             .into_iter()
-            .filter_map(|(r1, c1, r2, c2)| {
-                let (r1, r2) = ends(here_rows, r1, r2)?;
-                let (c1, c2) = ends(here_cols, c1, c2)?;
-                Some((r1, c1, r2, c2))
-            })
+            .map(|d| (d.start.0 + 1, d.start.1 + 1, d.end.0 + 1, d.end.1 + 1))
             .collect();
-        expected_merged.sort_unstable();
-        if expected_merged != merged(&mut output)? {
-            return Err(Error::VerifyFailed);
+        all.sort_unstable();
+        Ok(all)
+    };
+    let ends = |lines: Option<&Rows>, a: u32, b: u32| match lines {
+        None => Some((a, b)),
+        Some(lines) => {
+            let first = lines.place(lines.alive_from(At::Old(a))?)?;
+            let last = lines.place(lines.alive_until(At::Old(b))?)?;
+            (first <= last).then_some((first, last))
         }
+    };
+    let mut expected_merged: Vec<_> = merged(original)?
+        .into_iter()
+        .filter_map(|(r1, c1, r2, c2)| {
+            let (r1, r2) = ends(here_rows, r1, r2)?;
+            let (c1, c2) = ends(here_cols, c1, c2)?;
+            Some((r1, c1, r2, c2))
+        })
+        .collect();
+    expected_merged.sort_unstable();
+    if expected_merged != merged(output)? {
+        return Err(Error::VerifyFailed);
     }
-    // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
-    tail::compare_tails(before, after, &plan, open.limits.max_part, open.cancel)?;
-    // 增删行列时：图表的引用、drawing 里的锚点跟着挪（verify/charts.rs）。
-    if !plan.sheets.is_empty() || !plan.cols.is_empty() {
-        let shift = |f: &str| normalized(&moved(f, &plan, &Where::nowhere()));
-        let place = |sheet: &str, row: bool, n: u32| {
-            let lines = if row {
-                plan.rows(sheet)
-            } else {
-                plan.cols(sheet)
-            };
-            match lines {
-                None => Some((n, false)),
-                Some(l) => Some((l.place(l.alive_from(At::Old(n))?)?, l.is_deleted(n))),
-            }
-        };
-        charts::follows(before, after, &shift, &normalized, &place, open)?;
-    }
-    tables.check(after, &plan, &mut original, &mut output, open.cancel)
+    Ok(())
 }
 
 #[cfg(test)]
