@@ -1,6 +1,6 @@
 //! 写新图的 XML：整张 chart 部件、一个系列、绘图区里的一种图、坐标轴、标题、drawing 里的锚点。
 //! `cp`、`ap` 是 chart 和 DrawingML 命名空间在那份 XML 里的前缀（带冒号）。
-use super::pkg::{A_NS, C_NS, REL_NS, XDR_NS};
+use crate::pkg::{A_NS, C_NS, REL_NS, XDR_NS};
 use crate::xml::patch::El;
 use crate::xml::{esc, esc_attr};
 

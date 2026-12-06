@@ -1,5 +1,5 @@
 //! 图表（`excel_chart`）：列出每张表上的图和它用的数据；新建嵌在表上的柱、条、折线、饼；改标题、数据、
-//! 类型；删图。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 包和关系，`model`
+//! 类型；删图。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 表名的引号（包和关系在 `crate::pkg`），`model`
 //! 读图和锚点，`build` 写新图的 XML，`apply` 规划和写出；小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用这里的函数）。
 //! 增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §7「图表」、`docs/decisions/0012-charts.md`。
 
@@ -254,7 +254,7 @@ pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ChartInfo>
             Ok(vec![])
         }
         Format::Xlsx | Format::Xlsm => {
-            let pkg = pkg::Pkg::open(bytes, open.limits.max_part)?;
+            let pkg = crate::pkg::Package::open(bytes, open.limits.max_part)?.cached();
             let all = model::read_all(&pkg, open.cancel)?;
             let want = sheet.trim();
             if !want.is_empty() {

@@ -4,22 +4,20 @@
 
 use super::SheetEdit;
 use super::layout::{self, Layout, Origin, State};
-use super::package::{Package, Rel, dir_of, relative, rels_of};
 use super::refs;
 use super::scan::{self, Kind, Site, set_attr};
 use crate::edit::EditResult;
 use crate::edit::ooxml::{NewCells, recalc};
+use crate::pkg::{NewPart, Package, Rel, Repack, dir_of, relative, rels_of, repack};
 use crate::xml::{attr, esc, esc_attr};
 use crate::{Error, Open, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Write};
 
 const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PKG_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+use crate::pkg::{PKG_REL_NS as PKG_REL, REL_NS};
 const WS_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
 const WS_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -327,12 +325,6 @@ impl Collector<'_> {
             _ => self.formula(&label, text),
         }
     }
-}
-
-/// 新部件：写的文字，或照搬原包里某个部件的压缩字节。
-enum NewPart {
-    Text(String),
-    Raw(String),
 }
 
 /// 照这批请求生成新文件；拒绝的原因进结果的 `rejected`。
@@ -1079,43 +1071,15 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     );
 
     // ---- 写包 ----
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| damaged())?;
-    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let fail = |_| Error::Damaged { part: "新文件" };
-    for i in 0..zip.len() {
-        cancel()?;
-        let name = pkg.names[i].clone();
-        if removed_names.contains(&key(&name)) {
-            continue;
-        }
-        match replaced.get(&name) {
-            Some(text) => {
-                w.start_file(name, opts).map_err(fail)?;
-                w.write_all(text.as_bytes()).map_err(|_| damaged())?;
-            }
-            None => {
-                let f = zip.by_index_raw(i).map_err(|_| damaged())?;
-                w.raw_copy_file(f).map_err(fail)?;
-            }
-        }
-    }
-    for (name, part) in new_parts {
-        cancel()?;
-        match part {
-            NewPart::Text(text) => {
-                w.start_file(name, opts).map_err(fail)?;
-                w.write_all(text.as_bytes()).map_err(|_| damaged())?;
-            }
-            NewPart::Raw(src) => {
-                let index = zip.index_for_name(&src).ok_or_else(damaged)?;
-                let f = zip.by_index_raw(index).map_err(|_| damaged())?;
-                w.raw_copy_file_rename(f, name).map_err(fail)?;
-            }
-        }
-    }
-    let out = w.finish().map_err(fail)?.into_inner();
+    let out = repack(
+        bytes,
+        Repack {
+            replaced,
+            removed: removed_names,
+            created: new_parts,
+        },
+        open.cancel,
+    )?;
 
     // ---- 预览 ----
     report.preview = preview(req, entries, &layout, changed);

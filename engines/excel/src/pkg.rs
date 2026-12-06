@@ -1,10 +1,15 @@
-//! OOXML 包（读的 `xlsx.rs` 和各写入器共用）：部件路径和关系的换算、按真解压的字节卡上限。
+//! OOXML 包（读的 `xlsx.rs` 和各写入器共用）：部件路径和关系的换算、按真解压的字节卡上限；写入器用的
+//! `Package`（读部件、关系、关系图、工作簿里的表）和 `repack`（改的重写、没改的按原压缩字节复制）。
 //! 核对（`verify/`）不用这里，自己在 `verify/pkg.rs` 另写一份，两边换算错了不会一起错。
 
 use crate::xml::attr;
+use crate::xml::patch::{El, parse};
+use crate::{Cancel, Error, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use std::io::Read;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Read, Write};
 
 // ---------- 卡上限 ----------
 
@@ -154,6 +159,377 @@ pub(crate) fn parse_rels(xml: &str, base: &str) -> Vec<Rel> {
         }
     }
     out
+}
+
+// ---------- 常量 ----------
+
+pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
+pub(crate) const REL_NS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const PKG_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(crate) const XDR_NS: &str =
+    "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+pub(crate) const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(crate) const C_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+pub(crate) const CHART_CT: &str =
+    "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+pub(crate) const DRAWING_CT: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
+
+pub(crate) fn damaged() -> Error {
+    Error::Damaged { part: "工作簿" }
+}
+
+fn too_large(max: u64) -> Error {
+    Error::TooLarge {
+        limit_mb: max / (1024 * 1024),
+    }
+}
+
+// ---------- 包 ----------
+
+type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+
+/// 打开的包：部件名字（精确和不分大小写都认），按真解压的字节卡上限读部件，读关系（目标换成包里的真名字）。
+pub(crate) struct Package<'a> {
+    zip: RefCell<Zip<'a>>,
+    /// 包里的名字，照原来的先后。
+    pub names: Vec<String>,
+    exact: HashSet<String>,
+    lower: HashMap<String, String>,
+    max: u64,
+    /// `cached()` 打开的：读过的部件留着（图表要反复读 drawing、chart）。
+    cache: Option<RefCell<HashMap<String, Option<String>>>>,
+}
+
+impl<'a> Package<'a> {
+    pub(crate) fn open(data: &'a [u8], max: u64) -> Result<Package<'a>> {
+        let zip = Zip::new(Cursor::new(data)).map_err(|_| damaged())?;
+        let mut names = Vec::with_capacity(zip.len());
+        for i in 0..zip.len() {
+            let name = zip
+                .name_for_index(i)
+                .ok_or_else(damaged)?
+                .map_err(|_| damaged())?;
+            names.push(name.to_string());
+        }
+        let lower = names
+            .iter()
+            .map(|n| (n.to_lowercase(), n.clone()))
+            .collect();
+        let exact = names.iter().cloned().collect();
+        Ok(Package {
+            zip: RefCell::new(zip),
+            names,
+            exact,
+            lower,
+            max,
+            cache: None,
+        })
+    }
+
+    /// 读过的部件留着，再读不再解压。
+    pub(crate) fn cached(mut self) -> Package<'a> {
+        self.cache = Some(RefCell::default());
+        self
+    }
+
+    /// 包里的实际名字：先精确，再不分大小写。
+    pub(crate) fn actual(&self, name: &str) -> Option<String> {
+        let name = name.trim_start_matches('/');
+        if self.exact.contains(name) {
+            return Some(name.to_string());
+        }
+        self.lower.get(&name.to_lowercase()).cloned()
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.actual(name).is_some()
+    }
+
+    /// 解压一个部件的字节，按真解压的字节数卡上限（ZIP 头里写的大小超了也算）；`stop` 给了就读到出现它为止。
+    fn bytes_until(&self, name: &str, stop: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        let Some(name) = self.actual(name) else {
+            return Ok(None);
+        };
+        let mut zip = self.zip.borrow_mut();
+        let f = zip.by_name(&name).map_err(|_| damaged())?;
+        if f.size() > self.max {
+            return Err(too_large(self.max));
+        }
+        let mut r = Limited {
+            inner: f,
+            left: self.max,
+        };
+        let map = |e: std::io::Error| {
+            if is_too_large(&e) {
+                too_large(self.max)
+            } else {
+                damaged()
+            }
+        };
+        let mut out = Vec::new();
+        match stop {
+            None => {
+                r.read_to_end(&mut out).map_err(map)?;
+            }
+            Some(stop) => {
+                let mut buf = [0u8; 16 * 1024];
+                loop {
+                    let n = r.read(&mut buf).map_err(map)?;
+                    if n == 0 {
+                        break;
+                    }
+                    let from = out.len().saturating_sub(stop.len());
+                    out.extend_from_slice(&buf[..n]);
+                    if memchr::memmem::find(&out[from..], stop).is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// 一个部件的文字；没有这个部件交 `None`，不是 UTF-8 算坏了。
+    pub(crate) fn read(&self, name: &str) -> Result<Option<String>> {
+        if let Some(hit) = self
+            .cache
+            .as_ref()
+            .and_then(|c| c.borrow().get(name).cloned())
+        {
+            return Ok(hit);
+        }
+        let text = match self.bytes_until(name, None)? {
+            Some(b) => Some(String::from_utf8(b).map_err(|_| damaged())?),
+            None => None,
+        };
+        if let Some(c) = &self.cache {
+            c.borrow_mut().insert(name.into(), text.clone());
+        }
+        Ok(text)
+    }
+
+    /// 读到 `stop` 出现为止（看工作表开头的 `sheetView`，不解压整张表）。截断处可能在一个字的中间。
+    pub(crate) fn head(&self, name: &str, stop: &str) -> Result<Option<String>> {
+        Ok(self
+            .bytes_until(name, Some(stop.as_bytes()))?
+            .map(|b| String::from_utf8_lossy(&b).into_owned()))
+    }
+
+    /// 一个部件的关系（`""` 是包的根）。
+    pub(crate) fn rels(&self, part: &str) -> Result<Vec<Rel>> {
+        let xml = self.read(&rels_of(part))?.unwrap_or_default();
+        Ok(self.parse_rels(&xml, dir_of(part)))
+    }
+
+    /// 解析关系，包里的目标换成包里的真名字（大小写不同也认）。
+    pub(crate) fn parse_rels(&self, xml: &str, base: &str) -> Vec<Rel> {
+        let mut rels = parse_rels(xml, base);
+        for r in rels.iter_mut().filter(|r| !r.external) {
+            if let Some(actual) = self.actual(&r.target) {
+                r.target = actual;
+            }
+        }
+        rels
+    }
+
+    /// 包里所有部件的关系：部件（根是 `""`）→ 它的关系。
+    pub(crate) fn graph(&self) -> Result<Graph> {
+        let mut rels = HashMap::new();
+        for name in &self.names {
+            if let Some(owner) = owner_of(name) {
+                let owner = if owner.is_empty() {
+                    owner
+                } else {
+                    self.actual(&owner).unwrap_or(owner)
+                };
+                let xml = self.read(name)?.unwrap_or_default();
+                rels.insert(owner.clone(), self.parse_rels(&xml, dir_of(&owner)));
+            }
+        }
+        Ok(Graph { rels })
+    }
+
+    /// 工作簿的路径：包的根关系里的 `officeDocument`，没有就是 `xl/workbook.xml`。
+    pub(crate) fn workbook_path(&self) -> Result<String> {
+        Ok(self
+            .rels("")?
+            .into_iter()
+            .find(|r| r.is("officeDocument") && !r.external)
+            .map_or_else(|| "xl/workbook.xml".into(), |r| r.target))
+    }
+
+    /// 工作簿里的每张表：名字、部件（包里没有的是 `None`）、种类。
+    pub(crate) fn sheets(&self, cancel: Option<&Cancel>) -> Result<Vec<SheetPart>> {
+        let wb = self.workbook_path()?;
+        let xml = self.read(&wb)?.ok_or_else(damaged)?;
+        let root = root_of(&xml)?;
+        let rels = self.rels(&wb)?;
+        let mut out = vec![];
+        let mut all = vec![];
+        root.all("sheet", &mut all);
+        for e in all {
+            if let Some(c) = cancel {
+                c.check()?;
+            }
+            let (Some(name), Some(id)) = (e.attr("name"), e.attr("id")) else {
+                continue;
+            };
+            let rel = rels.iter().find(|r| r.id == id && !r.external);
+            let kind = match rel {
+                Some(r) if r.is("worksheet") => SheetKind::Work,
+                Some(r) if r.is("chartsheet") => SheetKind::Chart,
+                _ => SheetKind::Other,
+            };
+            out.push(SheetPart {
+                name: name.to_string(),
+                part: rel.map(|r| r.target.clone()).filter(|p| self.has(p)),
+                kind,
+            });
+        }
+        if out.is_empty() {
+            return Err(damaged());
+        }
+        Ok(out)
+    }
+
+    /// 内容类型部件的原文。
+    pub(crate) fn content_types(&self) -> Result<String> {
+        self.read(CONTENT_TYPES)?.ok_or_else(damaged)
+    }
+}
+
+/// 包里所有部件的关系。
+pub(crate) struct Graph {
+    pub rels: HashMap<String, Vec<Rel>>,
+}
+
+impl Graph {
+    /// 从 `from` 顺着关系能走到的部件（不含 `from` 自己，除非绕回来）。`skip(源, 关系)` 为真的边不走。
+    pub(crate) fn reach(
+        &self,
+        from: &[&str],
+        skip: &dyn Fn(&str, &Rel) -> bool,
+    ) -> HashSet<String> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut todo: Vec<String> = from.iter().map(|s| s.to_string()).collect();
+        while let Some(part) = todo.pop() {
+            for rel in self.rels.get(&part).into_iter().flatten() {
+                if rel.external || skip(&part, rel) {
+                    continue;
+                }
+                if seen.insert(rel.target.clone()) {
+                    todo.push(rel.target.clone());
+                }
+            }
+        }
+        seen
+    }
+
+    /// 每个部件被哪种关系指着（第一种）：`chart`、`table`、`pivotCacheDefinition`…
+    pub(crate) fn kinds(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for rels in self.rels.values() {
+            for rel in rels.iter().filter(|r| !r.external) {
+                out.entry(rel.target.clone())
+                    .or_insert_with(|| rel.kind.clone());
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SheetKind {
+    Work,
+    Chart,
+    Other,
+}
+
+/// 工作簿里的一张表。
+#[derive(Debug, Clone)]
+pub(crate) struct SheetPart {
+    pub name: String,
+    pub part: Option<String>,
+    pub kind: SheetKind,
+}
+
+/// 根元素（解析不了算坏了）。
+pub(crate) fn root_of(xml: &str) -> Result<El> {
+    parse(xml).ok_or_else(damaged)
+}
+
+// ---------- 重新打包 ----------
+
+/// 新部件：写的文字，或照搬原包里某个部件的压缩字节（改个名字）。
+pub(crate) enum NewPart {
+    Text(String),
+    Raw(String),
+}
+
+/// 一次重新打包要做的：改写哪些（名字不分大小写）、删哪些、在最后加哪些（照给的先后）。
+#[derive(Default)]
+pub(crate) struct Repack {
+    pub replaced: HashMap<String, String>,
+    pub removed: HashSet<String>,
+    pub created: Vec<(String, NewPart)>,
+}
+
+/// 写出新包：删的跳过，改的重写，别的按原压缩字节复制，新部件在最后。
+pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Result<Vec<u8>> {
+    let check = || -> Result<()> {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        Ok(())
+    };
+    let mut zip = Zip::new(Cursor::new(data)).map_err(|_| damaged())?;
+    let replaced: HashMap<String, String> = job
+        .replaced
+        .into_iter()
+        .map(|(k, v)| (k.to_lowercase(), v))
+        .collect();
+    let removed: HashSet<String> = job.removed.iter().map(|k| k.to_lowercase()).collect();
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let failed = |_| Error::Damaged { part: "新文件" };
+    let put = |w: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: String, text: &str| {
+        w.start_file(name, opts).map_err(failed)?;
+        w.write_all(text.as_bytes())
+            .map_err(|_| Error::Damaged { part: "新文件" })
+    };
+    for i in 0..zip.len() {
+        check()?;
+        let name = zip
+            .name_for_index(i)
+            .ok_or_else(damaged)?
+            .map_err(|_| damaged())?
+            .to_string();
+        let low = name.to_lowercase();
+        if removed.contains(&low) {
+            continue;
+        }
+        match replaced.get(&low) {
+            Some(text) => put(&mut w, name, text)?,
+            None => {
+                let f = zip.by_index_raw(i).map_err(|_| damaged())?;
+                w.raw_copy_file(f).map_err(failed)?;
+            }
+        }
+    }
+    for (name, part) in job.created {
+        check()?;
+        match part {
+            NewPart::Text(text) => put(&mut w, name, &text)?,
+            NewPart::Raw(src) => {
+                let index = zip.index_for_name(&src).ok_or_else(damaged)?;
+                let f = zip.by_index_raw(index).map_err(|_| damaged())?;
+                w.raw_copy_file_rename(f, name).map_err(failed)?;
+            }
+        }
+    }
+    Ok(w.finish().map_err(failed)?.into_inner())
 }
 
 #[cfg(test)]

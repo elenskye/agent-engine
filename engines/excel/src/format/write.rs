@@ -11,14 +11,15 @@ use crate::format::{
     CellFormat, FormatRequest, MAX_CELLS, Target, argb, code_of, code_problem, parse_cols,
     parse_rows, span,
 };
-use crate::pkg::resolve;
+use crate::pkg::{
+    CONTENT_TYPES, NewPart, Package, Repack, damaged, dir_of, parse_rels, rels_of, repack,
+};
 use crate::xml::attr;
 use crate::{Cancel, Error, Open};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use sheet::SheetDoc;
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use styles::StyleSheet;
 
 pub(super) const SIDE_LEFT: u8 = 1;
@@ -242,7 +243,9 @@ struct SheetRef {
     worksheet: bool,
 }
 
-struct Package {
+/// 要设格式的工作簿：包、表的清单、工作簿的关系、样式表在哪。
+struct Workbook<'a> {
+    parts: Package<'a>,
     sheets: Vec<SheetRef>,
     /// 工作簿关系部件的路径和内容。
     rels_path: String,
@@ -252,76 +255,17 @@ struct Package {
     workbook_dir: String,
 }
 
-/// 解压一个部件，按真解压出来的字节卡上限。
-fn read_part(data: &[u8], name: &str, max: u64) -> crate::Result<Option<String>> {
-    let damaged = Error::Damaged { part: "工作簿" };
-    let too_large = || Error::TooLarge {
-        limit_mb: max / (1024 * 1024),
-    };
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| damaged.clone())?;
-    let f = match zip.by_name(name) {
-        Ok(file) => file,
-        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-        Err(_) => return Err(damaged),
-    };
-    if f.size() > max {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    crate::pkg::Limited {
-        inner: f,
-        left: max,
-    }
-    .read_to_end(&mut bytes)
-    .map_err(|e| {
-        if crate::pkg::is_too_large(&e) {
-            too_large()
-        } else {
-            damaged.clone()
-        }
-    })?;
-    String::from_utf8(bytes).map(Some).map_err(|_| damaged)
-}
-
-/// 关系：(Id, Type, Target, 外部)。
-fn rels_of(xml: &str) -> Vec<(String, String, String, bool)> {
-    let mut out = vec![];
-    let mut r = Reader::from_str(xml);
-    loop {
-        match r.read_event() {
-            Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "Relationship" => {
-                if let (Some(id), Some(ty), Some(target)) =
-                    (attr(&e, "Id"), attr(&e, "Type"), attr(&e, "Target"))
-                {
-                    let external = attr(&e, "TargetMode").as_deref() == Some("External");
-                    out.push((id, ty, target, external));
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    out
-}
-
-impl Package {
-    fn read(data: &[u8], max: u64) -> crate::Result<Package> {
-        let damaged = || Error::Damaged { part: "工作簿" };
-        let root = read_part(data, "_rels/.rels", max)?.unwrap_or_default();
-        let wb_path = rels_of(&root)
-            .into_iter()
-            .find(|r| r.1.ends_with("/officeDocument") && !r.3)
-            .map_or_else(|| "xl/workbook.xml".to_string(), |r| resolve("", &r.2));
-        let workbook = read_part(data, &wb_path, max)?.ok_or_else(damaged)?;
-        let (dir, file) = wb_path.rsplit_once('/').unwrap_or(("", &wb_path));
-        let workbook_dir = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        let rels_path = format!("{workbook_dir}_rels/{file}.rels");
-        let rels = read_part(data, &rels_path, max)?.unwrap_or_default();
-        let links = rels_of(&rels);
+impl<'a> Workbook<'a> {
+    fn read(data: &'a [u8], max: u64) -> crate::Result<Workbook<'a>> {
+        let parts = Package::open(data, max)?;
+        let wb_path = parts.workbook_path()?;
+        let workbook = parts.read(&wb_path)?.ok_or_else(damaged)?;
+        let workbook_dir = dir_of(&wb_path).to_string();
+        let rels_path = parts
+            .actual(&rels_of(&wb_path))
+            .unwrap_or_else(|| rels_of(&wb_path));
+        let rels = parts.read(&rels_path)?.unwrap_or_default();
+        let links = parts.parse_rels(&rels, &workbook_dir);
         let mut sheets = vec![];
         let mut r = Reader::from_str(&workbook);
         loop {
@@ -330,12 +274,11 @@ impl Package {
                     let (Some(name), Some(id)) = (attr(&e, "name"), attr(&e, "id")) else {
                         continue;
                     };
-                    let link = links.iter().find(|l| l.0 == id && !l.3);
-                    let worksheet = link.is_some_and(|l| l.1.ends_with("/worksheet"));
+                    let link = links.iter().find(|l| l.id == id && !l.external);
                     sheets.push(SheetRef {
                         name,
-                        part: link.map(|l| resolve(&workbook_dir, &l.2)),
-                        worksheet,
+                        part: link.map(|l| l.target.clone()),
+                        worksheet: link.is_some_and(|l| l.is("worksheet")),
                     });
                 }
                 Ok(Event::Eof) => break,
@@ -348,9 +291,10 @@ impl Package {
         }
         let styles = links
             .iter()
-            .find(|l| l.1.ends_with("/styles") && !l.3)
-            .map(|l| resolve(&workbook_dir, &l.2));
-        Ok(Package {
+            .find(|l| l.is("styles") && !l.external)
+            .map(|l| l.target.clone());
+        Ok(Workbook {
+            parts,
             sheets,
             rels_path,
             rels,
@@ -444,7 +388,7 @@ pub(crate) fn format(
 ) -> crate::Result<EditResult> {
     let cancel = open.cancel;
     let max = open.limits.max_part;
-    let pkg = Package::read(bytes, max)?;
+    let pkg = Workbook::read(bytes, max)?;
     let mut report = EditResult::default();
     let mut plans: HashMap<usize, Plan> = HashMap::new();
     let where_ = |i: usize| format!("表「{}」", pkg.sheets[i].name);
@@ -601,7 +545,10 @@ pub(crate) fn format(
             c.check()?;
         }
         let part = pkg.sheets[i].part.clone().expect("已查过是工作表");
-        let xml = read_part(bytes, &part, max)?.ok_or(Error::Damaged { part: "工作表" })?;
+        let xml = pkg
+            .parts
+            .read(&part)?
+            .ok_or(Error::Damaged { part: "工作表" })?;
         let doc = match SheetDoc::parse(xml) {
             Ok(d) => d,
             Err(Fail::Reject(why)) => {
@@ -697,7 +644,7 @@ pub(crate) fn format(
 
     // 4. 写。
     let styles_xml = match &pkg.styles {
-        Some(p) => read_part(bytes, p, max)?,
+        Some(p) => pkg.parts.read(p)?,
         None => None,
     };
     let mut styles = match StyleSheet::parse(styles_xml) {
@@ -775,15 +722,16 @@ pub(crate) fn format(
 /// 写出：改过的部件重写，别的按原压缩字节复制；新建样式表时补上关系和内容类型。
 fn write(
     data: &[u8],
-    pkg: &Package,
+    pkg: &Workbook<'_>,
     mut changed: HashMap<String, String>,
     new_styles: Option<&String>,
     cancel: Option<&Cancel>,
 ) -> crate::Result<Vec<u8>> {
-    let damaged = || Error::Damaged { part: "工作簿" };
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| damaged())?;
     if let Some(path) = new_styles {
-        let ids: Vec<String> = rels_of(&pkg.rels).into_iter().map(|r| r.0).collect();
+        let ids: Vec<String> = parse_rels(&pkg.rels, "")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
         let id = (1..)
             .map(|n| format!("rId{n}"))
             .find(|id| !ids.contains(id))
@@ -802,48 +750,30 @@ fn write(
             ),
         };
         changed.insert(pkg.rels_path.clone(), rels);
-        let types = read_part(data, "[Content_Types].xml", u64::MAX)?.ok_or_else(damaged)?;
+        let types = pkg.parts.content_types()?;
         let over = format!(r#"<Override PartName="/{path}" ContentType="{STYLES_CT}"/>"#);
         let at = types.rfind("</").ok_or_else(damaged)?;
         changed.insert(
-            "[Content_Types].xml".into(),
+            CONTENT_TYPES.into(),
             format!("{}{over}{}", &types[..at], &types[at..]),
         );
     }
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let failed = |_| Error::Damaged { part: "新文件" };
-    for i in 0..zip.len() {
-        if let Some(c) = cancel {
-            c.check()?;
-        }
-        let name = zip
-            .name_for_index(i)
-            .ok_or_else(damaged)?
-            .map_err(|_| damaged())?
-            .to_string();
-        match changed.remove(&name) {
-            Some(text) => {
-                w.start_file(name, opts).map_err(failed)?;
-                w.write_all(text.as_bytes())
-                    .map_err(|_| Error::Damaged { part: "新文件" })?;
-            }
-            None => {
-                let f = zip.by_index_raw(i).map_err(|_| damaged())?;
-                w.raw_copy_file(f).map_err(failed)?;
-            }
+    // 包里没有的是新建的部件（样式表、原来没有的关系部件），按名字排在最后。
+    let mut job = Repack::default();
+    let mut created: Vec<(String, String)> = vec![];
+    for (name, text) in changed {
+        if pkg.parts.has(&name) {
+            job.replaced.insert(name, text);
+        } else {
+            created.push((name, text));
         }
     }
-    // 新建的部件（样式表、原来没有的关系部件）
-    let mut rest: Vec<_> = changed.into_iter().collect();
-    rest.sort();
-    for (name, text) in rest {
-        w.start_file(name, opts).map_err(failed)?;
-        w.write_all(text.as_bytes())
-            .map_err(|_| Error::Damaged { part: "新文件" })?;
-    }
-    Ok(w.finish().map_err(failed)?.into_inner())
+    created.sort();
+    job.created = created
+        .into_iter()
+        .map(|(name, text)| (name, NewPart::Text(text)))
+        .collect();
+    repack(data, job, cancel)
 }
 
 #[cfg(test)]

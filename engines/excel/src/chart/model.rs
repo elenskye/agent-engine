@@ -1,7 +1,7 @@
 //! 读：每张表的 drawing、上面的每个东西（锚点、指向哪个图）、每张图的类型、标题、系列。
-use super::pkg::{Pkg, Rel, SheetKind, SheetPart, damaged, root_of};
 use super::{ChartInfo, SeriesInfo};
 use crate::addr::cell_name;
+use crate::pkg::{Package, Rel, SheetKind, SheetPart, damaged, root_of};
 use crate::xml::patch::El;
 use crate::{Cancel, Result};
 
@@ -112,7 +112,7 @@ fn obj_of(e: &El, xml: &str) -> Obj {
     obj
 }
 
-pub(crate) fn read_drawing(pkg: &Pkg<'_>, part: &str) -> Result<Drawing> {
+pub(crate) fn read_drawing(pkg: &Package<'_>, part: &str) -> Result<Drawing> {
     let xml = pkg.read(part)?.ok_or_else(damaged)?;
     let root = root_of(&xml)?;
     let objs = root.children.iter().map(|e| obj_of(e, &xml)).collect();
@@ -323,7 +323,7 @@ pub(crate) struct OnSheet {
 }
 
 /// 这张表设了保护吗（图表页看 content、objects）。只扫表 XML 的顶层元素。
-pub(crate) fn protected(pkg: &Pkg<'_>, sheet: &SheetPart) -> Result<bool> {
+pub(crate) fn protected(pkg: &Package<'_>, sheet: &SheetPart) -> Result<bool> {
     let Some(part) = &sheet.part else {
         return Ok(false);
     };
@@ -340,7 +340,7 @@ pub(crate) fn protected(pkg: &Pkg<'_>, sheet: &SheetPart) -> Result<bool> {
 }
 
 /// 读出每张表上的图。drawing 从表的关系里找（一张表最多一个），不读表的格子。
-pub(crate) fn read_all(pkg: &Pkg<'_>, cancel: Option<&Cancel>) -> Result<Vec<OnSheet>> {
+pub(crate) fn read_all(pkg: &Package<'_>, cancel: Option<&Cancel>) -> Result<Vec<OnSheet>> {
     let mut out = vec![];
     for sheet in pkg.sheets(cancel)? {
         if let Some(c) = cancel {

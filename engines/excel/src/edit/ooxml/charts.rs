@@ -97,13 +97,13 @@ impl Follow {
         Ok(())
     }
 
-    /// 改过的部件的新内容。
-    pub(super) fn part(&self, name: &str) -> Option<String> {
+    /// 改过的部件和新内容。
+    pub(super) fn changed(&self) -> impl Iterator<Item = (String, String)> + '_ {
         self.charts
             .iter()
             .chain(self.drawings.values())
-            .find(|(n, _, changed)| *changed && n == name)
-            .map(|(_, x, _)| x.clone())
+            .filter(|(_, _, changed)| *changed)
+            .map(|(n, x, _)| (n.clone(), x.clone()))
     }
 }
 

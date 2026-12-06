@@ -288,39 +288,21 @@ pub(super) fn apply_edits(
     } else {
         None
     };
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| bad())?;
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for i in 0..zip.len() {
-        check_cancel(cancel)?;
-        let name = zip
-            .name_for_index(i)
-            .ok_or_else(bad)?
-            .map_err(|_| bad())?
-            .to_string();
-        let new: Option<String> = match name.as_str() {
-            CALC_CHAIN => continue,
-            WORKBOOK => Some(workbook.clone()),
-            WORKBOOK_RELS | CONTENT_TYPES => match read_part(data, &name, max_part)? {
-                Some(xml) => without_calc_chain(&xml)?,
-                None => None,
-            },
-            STYLES => styles_xml.clone(),
-            n => changed.get(n).cloned().or_else(|| follow.part(n)),
-        };
-        let written = match new {
-            Some(text) => w
-                .start_file(name, opts)
-                .and_then(|()| Ok(w.write_all(text.as_bytes())?)),
-            None => {
-                let f = zip.by_index_raw(i).map_err(|_| bad())?;
-                w.raw_copy_file(f)
-            }
-        };
-        written.map_err(|_| "写新文件时出错，没有生成文件".to_string())?;
+    // 只重写动过的部件；去掉 calcChain 和指着它的关系、内容类型。
+    let mut job = Repack::default();
+    job.replaced.extend(changed);
+    job.replaced.extend(follow.changed());
+    for name in [WORKBOOK_RELS, CONTENT_TYPES] {
+        if let Some(xml) = read_part(data, name, max_part)?
+            && let Some(new) = without_calc_chain(&xml)?
+        {
+            job.replaced.insert(name.into(), new);
+        }
     }
-    Ok(w.finish()
-        .map_err(|_| "写新文件时出错，没有生成文件".to_string())?
-        .into_inner())
+    if let Some(xml) = styles_xml {
+        job.replaced.insert(STYLES.into(), xml);
+    }
+    job.replaced.insert(WORKBOOK.into(), workbook);
+    job.removed.insert(CALC_CHAIN.into());
+    Ok(repack(data, job, cancel)?)
 }

@@ -2,18 +2,18 @@
 //! 只重写动过的部件（表、它的关系、drawing、图、内容类型），别的按原压缩字节复制。
 use super::build::{self, Cat, Series};
 use super::model::{self, ChartDoc, OnSheet, kind_label, plot_kind};
-use super::pkg::{
-    CHART_CT, CONTENT_TYPES, DRAWING_CT, PKG_REL_NS, Pkg, REL_NS, SheetKind, damaged, dir_of,
-    parse_rels, quote_sheet, relative, rels_of,
-};
+use super::pkg::quote_sheet;
 use super::{AddChart, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, MAX_POINTS, MAX_SERIES};
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::edit::EditResult;
+use crate::pkg::{
+    CHART_CT, CONTENT_TYPES, DRAWING_CT, NewPart, PKG_REL_NS, Package, REL_NS, Repack, SheetKind,
+    damaged, dir_of, parse_rels, relative, rels_of, repack,
+};
 use crate::xml::esc_attr;
 use crate::xml::patch::{El, Patches, parse};
-use crate::{Book, Cancel, Error, Open, Result, Value};
+use crate::{Book, Cancel, Open, Result, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 
 const KINDS: &[&str] = &["column", "bar", "line", "pie"];
 const DRAWING_TYPE: &str =
@@ -168,7 +168,7 @@ fn series_of(cells: &mut Cells<'_>, d: &Data) -> Result<std::result::Result<Vec<
 /// 规划时的工作簿：每张表和上面的图。
 struct Plan<'a> {
     all: Vec<OnSheet>,
-    pkg: &'a Pkg<'a>,
+    pkg: &'a Package<'a>,
 }
 
 impl Plan<'_> {
@@ -350,7 +350,7 @@ type EditPlanned = (Change, String, Vec<String>);
 
 pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<EditResult> {
     let cancel = open.cancel;
-    let pkg = Pkg::open(bytes, open.limits.max_part)?;
+    let pkg = Package::open(bytes, open.limits.max_part)?.cached();
     let plan = Plan {
         all: model::read_all(&pkg, cancel)?,
         pkg: &pkg,
@@ -699,7 +699,7 @@ fn edited(
     let bad = || format!("{label}的 XML 认不出，不能改");
     let root = parse(xml).ok_or_else(bad)?;
     let cp = root.prefix().to_string();
-    let (ap, declare) = match root.prefix_for(super::pkg::A_NS) {
+    let (ap, declare) = match root.prefix_for(crate::pkg::A_NS) {
         Some(p) if !p.is_empty() => (p, false),
         _ => ("a:".to_string(), true),
     };
@@ -968,7 +968,7 @@ fn free_id(ids: &HashSet<String>) -> String {
 }
 
 /// 新部件的编号：`xl/charts/chart{N}.xml` 里没用过的。
-fn free_part(pkg: &Pkg<'_>, used: &HashSet<String>, stem: &str) -> String {
+fn free_part(pkg: &Package<'_>, used: &HashSet<String>, stem: &str) -> String {
     let max = pkg
         .names
         .iter()
@@ -1348,48 +1348,24 @@ fn write(
     }
 
     // 写 ZIP：删的跳过，改的重写，别的原压缩字节复制，新部件在最后。
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| damaged())?;
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let failed = |_| Error::Damaged { part: "工作簿" };
-    for idx in 0..zip.len() {
-        check(cancel)?;
-        let name = zip
-            .name_for_index(idx)
-            .ok_or_else(damaged)?
-            .map_err(|_| damaged())?
-            .to_string();
-        let actual = |set: &HashMap<String, String>| {
-            set.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(&name))
-                .map(|(_, v)| v.clone())
-        };
-        if removed.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
-            continue;
-        }
-        match actual(&modified) {
-            Some(text) => {
-                w.start_file(name, opts).map_err(failed)?;
-                w.write_all(text.as_bytes()).map_err(|_| damaged())?;
-            }
-            None => {
-                let f = zip.by_index_raw(idx).map_err(|_| damaged())?;
-                w.raw_copy_file(f).map_err(failed)?;
-            }
-        }
-    }
-    for (name, text) in created {
-        w.start_file(name, opts).map_err(failed)?;
-        w.write_all(text.as_bytes()).map_err(|_| damaged())?;
-    }
-    let out = w.finish().map_err(failed)?.into_inner();
+    let out = repack(
+        bytes,
+        Repack {
+            replaced: modified,
+            removed,
+            created: created
+                .into_iter()
+                .map(|(name, text)| (name, NewPart::Text(text)))
+                .collect(),
+        },
+        cancel,
+    )?;
     Ok(Ok((out, warnings)))
 }
 
 /// 还有没有别的关系指着这个部件（改过的关系按改后的算，删掉的不算）。
 fn referenced(
-    pkg: &Pkg<'_>,
+    pkg: &Package<'_>,
     part: &str,
     modified: &HashMap<String, String>,
     removed: &HashSet<String>,

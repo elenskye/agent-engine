@@ -2,7 +2,6 @@
 //! 先后规则见 [`SheetEdit`]；只交回核对过的新文件。写入在 `sheets/`，独立核对在 `verify::compare_sheets`。
 
 mod layout;
-mod package;
 mod refs;
 mod scan;
 mod write;
