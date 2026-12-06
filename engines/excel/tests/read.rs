@@ -1,4 +1,4 @@
-//! 读 .xlsx（v0.2 Phase 2）：每种格子、表的样子、出错、上限、取消；和 Pomelo 的旧读法逐字段对；
+//! 读 .xlsx：每种格子、表的样子、出错、上限、取消；和 Pomelo 的旧读法逐字段对；
 //! 每份样本每一格和 calamine 读出来的一样。
 #![cfg(feature = "samples")]
 

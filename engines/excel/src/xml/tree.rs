@@ -1,26 +1,26 @@
-//! 小元素树：样式表里的一个 `font`、`fill`、`border`、`xf`，或一个 `sheetView`。属性值留原样（转义过的），
+//! 小元素树（设格式用，整棵重写）：样式表里的一个 `font`、`fill`、`border`、`xf`，或一个 `sheetView`。属性值留原样（转义过的），
 //! 没动的子元素写回时照原样。
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Kid {
+pub(crate) enum Kid {
     El(Node),
     /// 字、注释这类，原样。
     Raw(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Node {
+pub(crate) struct Node {
     /// 带前缀的名字（`x:font`）。
-    pub(super) name: String,
+    pub(crate) name: String,
     /// 属性：名字（带前缀）、转义过的值。
-    pub(super) attrs: Vec<(String, String)>,
-    pub(super) kids: Vec<Kid>,
+    pub(crate) attrs: Vec<(String, String)>,
+    pub(crate) kids: Vec<Kid>,
 }
 
 /// 开始标签的属性，值留转义过的写法（单引号里的 `"` 换成 `&quot;`）。
-pub(super) fn raw_attrs(e: &BytesStart) -> Vec<(String, String)> {
+pub(crate) fn raw_attrs(e: &BytesStart) -> Vec<(String, String)> {
     e.attributes()
         .with_checks(false)
         .flatten()
@@ -33,7 +33,7 @@ fn local(name: &str) -> &str {
 }
 
 impl Node {
-    pub(super) fn new(name: &str) -> Node {
+    pub(crate) fn new(name: &str) -> Node {
         Node {
             name: name.into(),
             attrs: vec![],
@@ -42,7 +42,7 @@ impl Node {
     }
 
     /// 解析一段只有一个根元素的 XML。
-    pub(super) fn parse(xml: &str) -> Option<Node> {
+    pub(crate) fn parse(xml: &str) -> Option<Node> {
         let mut r = Reader::from_str(xml);
         let mut stack: Vec<Node> = vec![];
         loop {
@@ -84,16 +84,16 @@ impl Node {
         }
     }
 
-    pub(super) fn local(&self) -> &str {
+    pub(crate) fn local(&self) -> &str {
         local(&self.name)
     }
 
     /// 前缀（带冒号，没有是空串）。
-    pub(super) fn prefix(&self) -> &str {
+    pub(crate) fn prefix(&self) -> &str {
         &self.name[..self.name.len() - self.local().len()]
     }
 
-    pub(super) fn get(&self, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(k, _)| local(k) == key)
@@ -101,31 +101,31 @@ impl Node {
     }
 
     /// 改或加一个属性（`value` 要已转义）。
-    pub(super) fn set(&mut self, key: &str, value: &str) {
+    pub(crate) fn set(&mut self, key: &str, value: &str) {
         match self.attrs.iter_mut().find(|(k, _)| local(k) == key) {
             Some((_, v)) => *v = value.to_string(),
             None => self.attrs.push((key.into(), value.into())),
         }
     }
 
-    pub(super) fn unset(&mut self, key: &str) {
+    pub(crate) fn unset(&mut self, key: &str) {
         self.attrs.retain(|(k, _)| local(k) != key);
     }
 
-    pub(super) fn kid(&self, name: &str) -> Option<&Node> {
+    pub(crate) fn kid(&self, name: &str) -> Option<&Node> {
         self.kids.iter().find_map(|k| match k {
             Kid::El(n) if n.local() == name => Some(n),
             _ => None,
         })
     }
 
-    pub(super) fn remove(&mut self, name: &str) {
+    pub(crate) fn remove(&mut self, name: &str) {
         self.kids
             .retain(|k| !matches!(k, Kid::El(n) if n.local() == name));
     }
 
     /// 放进一个子元素，按 `order` 里的先后排（不在 `order` 里的排在最后，彼此照旧）。
-    pub(super) fn put(&mut self, node: Node, order: &[&str]) {
+    pub(crate) fn put(&mut self, node: Node, order: &[&str]) {
         self.remove(node.local());
         self.kids.push(Kid::El(node));
         let rank = |k: &Kid| match k {
@@ -139,11 +139,11 @@ impl Node {
     }
 
     /// 同一前缀的新元素。
-    pub(super) fn child(&self, local: &str) -> Node {
+    pub(crate) fn child(&self, local: &str) -> Node {
         Node::new(&format!("{}{local}", self.prefix()))
     }
 
-    pub(super) fn xml(&self) -> String {
+    pub(crate) fn xml(&self) -> String {
         let mut out = format!("<{}", self.name);
         for (k, v) in &self.attrs {
             out.push_str(&format!(" {k}=\"{v}\""));
@@ -164,7 +164,7 @@ impl Node {
     }
 
     /// 比较用的写法：本地名、属性按名字排、子元素照顺序。前缀、属性先后不同的算一样。
-    pub(super) fn canon(&self) -> String {
+    pub(crate) fn canon(&self) -> String {
         let mut attrs: Vec<(&str, &str)> = self
             .attrs
             .iter()

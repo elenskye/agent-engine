@@ -128,7 +128,7 @@ pub fn all_samples() -> Vec<(String, Vec<u8>)> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        // .numbers 要借本机 Numbers 导出，只在手动测试里读（tests/formats.rs）
+        // .numbers 要借本机 Numbers 导出，只在手动测试里读（tests/old_formats.rs）
         .filter(|p| p.extension().is_some_and(|e| e != "md" && e != "numbers"))
         .filter(|p| {
             !p.file_name()

@@ -47,6 +47,7 @@ pub mod tools;
 mod value;
 pub mod verify;
 mod xlsx;
+mod xml;
 mod xml2003;
 
 pub use addr::Area;

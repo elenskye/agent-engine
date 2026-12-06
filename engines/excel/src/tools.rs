@@ -157,6 +157,23 @@ fn fence(s: &str) -> String {
     s.replace("</file-text", "<\\/file-text")
 }
 
+/// 原文加上提示、包进 `<file-text>`。
+fn wrapped(text: &str) -> String {
+    format!("{DATA_NOTE}\n<file-text>\n{}\n</file-text>", fence(text))
+}
+
+/// 改的结果：有新文件就按它的格式取附件名，再交 `edit_output`。
+fn finish(mut result: EditResult, name: &str, check_only: bool) -> Result<Output, ToolError> {
+    let file = match result.bytes.take() {
+        Some(out) => {
+            let (name, mime) = attachment_name(&out, name)?;
+            Some((name, mime, out))
+        }
+        None => None,
+    };
+    Ok(edit_output(result, file, check_only))
+}
+
 /// 交给 App 的 `data`：去掉顶层值为 `null` 的字段（清单里这些字段是「有才给」）。
 fn data_of(value: Value) -> Value {
     match value {
@@ -177,10 +194,7 @@ fn excel_outline(
 ) -> Result<Output, ToolError> {
     let book = load(limits, args, ctx)?;
     let outline = book.outline().map_err(tool_error)?;
-    let text = format!(
-        "{DATA_NOTE}\n<file-text>\n{}\n</file-text>",
-        fence(&outline.text())
-    );
+    let text = wrapped(&outline.text());
     let data = serde_json::to_value(&outline).map_err(|_| ToolError::of("internal"))?;
     Ok(Output {
         text,
@@ -206,10 +220,7 @@ fn excel_read(
     let book = load(limits, args, ctx)?;
     let rows = book.read(&q).map_err(tool_error)?;
     ctx.cancel.check()?;
-    let text = format!(
-        "{DATA_NOTE}\n<file-text>\n{}\n</file-text>",
-        fence(&rows.text)
-    );
+    let text = wrapped(&rows.text);
     let next = rows.next.as_ref().map(|r| json!({ "rows": r }));
     let mut data = serde_json::to_value(&rows).map_err(|_| ToolError::of("internal"))?;
     if let Value::Object(m) = &mut data {
@@ -282,15 +293,8 @@ fn excel_edit(
     let request: Edit =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(limits, args, ctx)?;
-    let mut result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
-    let file = match result.bytes.take() {
-        Some(out) => {
-            let (name, mime) = attachment_name(&out, open.name)?;
-            Some((name, mime, out))
-        }
-        None => None,
-    };
-    Ok(edit_output(result, file, request.check_only))
+    let result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
+    finish(result, open.name, request.check_only)
 }
 
 fn excel_format(
@@ -302,15 +306,8 @@ fn excel_format(
     let request: crate::format::FormatRequest =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(limits, args, ctx)?;
-    let mut result = crate::format::format(&bytes, &open, &request).map_err(tool_error)?;
-    let file = match result.bytes.take() {
-        Some(out) => {
-            let (name, mime) = attachment_name(&out, open.name)?;
-            Some((name, mime, out))
-        }
-        None => None,
-    };
-    Ok(edit_output(result, file, request.check_only))
+    let result = crate::format::format(&bytes, &open, &request).map_err(tool_error)?;
+    finish(result, open.name, request.check_only)
 }
 
 /// 附件名和类型：照新文件认格式（.xlsx 里有宏的交 .xlsm），文件名换成对应的扩展名。
@@ -380,7 +377,7 @@ fn excel_sheet(
     let request: crate::sheets::SheetEdit =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(limits, args, ctx)?;
-    let mut result = crate::sheets::edit(&bytes, &open, &request).map_err(|e| match e {
+    let result = crate::sheets::edit(&bytes, &open, &request).map_err(|e| match e {
         Error::InvalidEdit(_) => ToolError::new(
             "bad_args",
             format!("{e}。"),
@@ -389,14 +386,7 @@ fn excel_sheet(
         ),
         e => tool_error(e),
     })?;
-    let file = match result.bytes.take() {
-        Some(out) => {
-            let (name, mime) = attachment_name(&out, open.name)?;
-            Some((name, mime, out))
-        }
-        None => None,
-    };
-    Ok(edit_output(result, file, request.check_only))
+    finish(result, open.name, request.check_only)
 }
 
 fn excel_chart(
@@ -410,25 +400,15 @@ fn excel_chart(
     let (bytes, open) = source(limits, args, ctx)?;
     if request.is_listing() {
         let charts = crate::chart::list(&bytes, &open, &request.sheet).map_err(tool_error)?;
-        let text = format!(
-            "{DATA_NOTE}\n<file-text>\n{}\n</file-text>",
-            fence(&crate::chart::list_text(&charts, &request.sheet))
-        );
+        let text = wrapped(&crate::chart::list_text(&charts, &request.sheet));
         return Ok(Output {
             text,
             data: json!({ "charts": charts }),
             ..Output::default()
         });
     }
-    let mut result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
-    let file = match result.bytes.take() {
-        Some(out) => {
-            let (name, mime) = attachment_name(&out, open.name)?;
-            Some((name, mime, out))
-        }
-        None => None,
-    };
-    Ok(edit_output(result, file, request.check_only))
+    let result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
+    finish(result, open.name, request.check_only)
 }
 
 /// 改与建的结果。`file` 是核对过的新文件（名字、类型、字节）；预览或有拒绝时没有。

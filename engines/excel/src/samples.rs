@@ -4,7 +4,7 @@
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
 pub use crate::chart::samples::{charts_xlsx, chartsheet_xlsx};
-use crate::xlsx::esc_attr;
+use crate::xml::esc_attr;
 use std::io::Write;
 
 /// 一份样本。
@@ -929,7 +929,7 @@ pub fn big_xlsx(rows: u32, cols: u32) -> Vec<u8> {
     for r in 1..=rows {
         body.push_str(&format!("<row r=\"{r}\">"));
         for c in 1..=cols {
-            let at = format!("{}{r}", col_letters(c));
+            let at = format!("{}{r}", crate::addr::col_name(c));
             if r == 1 {
                 strings.push(si(&format!("列{c}")));
                 body.push_str(&format!(
@@ -959,15 +959,6 @@ pub fn big_xlsx(rows: u32, cols: u32) -> Vec<u8> {
         ..Spec::default()
     }
     .build()
-}
-
-fn col_letters(mut col: u32) -> String {
-    let mut out = vec![];
-    while col > 0 {
-        out.push((b'A' + ((col - 1) % 26) as u8) as char);
-        col = (col - 1) / 26;
-    }
-    out.iter().rev().collect()
 }
 
 // ---------- Excel 2003 的 XML、冒充 .xls 的网页 ----------
@@ -1372,7 +1363,7 @@ pub fn sheets_plain_xlsx() -> Vec<u8> {
     .build()
 }
 
-// ---------- 表格对象和透视表（1.1.0 第 3 期） ----------
+// ---------- 表格对象和透视表 ----------
 
 /// 一个表格对象部件。`columns` 是 (列名, 别的属性, 计算列的公式)。
 fn table_part(

@@ -9,7 +9,7 @@ use super::refs;
 use super::scan::{self, Kind, Site, set_attr};
 use crate::edit::EditResult;
 use crate::edit::ooxml::{NewCells, recalc};
-use crate::xlsx::{attr, esc, esc_attr};
+use crate::xml::{attr, esc, esc_attr};
 use crate::{Error, Open, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;

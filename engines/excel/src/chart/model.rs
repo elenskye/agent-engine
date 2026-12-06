@@ -1,8 +1,8 @@
 //! 读：每张表的 drawing、上面的每个东西（锚点、指向哪个图）、每张图的类型、标题、系列。
 use super::pkg::{Pkg, Rel, SheetKind, SheetPart, damaged, root_of};
-use super::xml::El;
 use super::{ChartInfo, SeriesInfo};
 use crate::addr::cell_name;
+use crate::xml::patch::El;
 use crate::{Cancel, Result};
 
 /// 锚点里的一端：列、行（从 0 数）和偏移（EMU）。
@@ -328,7 +328,7 @@ pub(crate) fn protected(pkg: &Pkg<'_>, sheet: &SheetPart) -> Result<bool> {
         return Ok(false);
     };
     let xml = pkg.read(part)?.ok_or_else(damaged)?;
-    let root = super::xml::shallow(&xml).ok_or_else(damaged)?;
+    let root = crate::xml::patch::shallow(&xml).ok_or_else(damaged)?;
     Ok(root.child("sheetProtection").is_some_and(|p| {
         let on = |k: &str| matches!(p.attr(k), Some("1" | "true"));
         if sheet.kind == SheetKind::Chart {

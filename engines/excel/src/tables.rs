@@ -5,7 +5,7 @@
 use crate::addr::{Area, col_name};
 use crate::book::Book;
 use crate::error::{Error, Result};
-use crate::xlsx::attr;
+use crate::xml::attr;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde::Serialize;
@@ -189,10 +189,6 @@ impl TableXml {
     }
 }
 
-fn unescaped(raw: &str) -> String {
-    quick_xml::escape::unescape(raw).map_or_else(|_| raw.to_string(), |c| c.into_owned())
-}
-
 /// 解析表格对象部件；不是表格对象、范围写错的交 `None`。
 pub(crate) fn parse_table(xml: &str) -> Option<TableXml> {
     let mut r = Reader::from_str(xml);
@@ -230,7 +226,7 @@ pub(crate) fn parse_table(xml: &str) -> Option<TableXml> {
                 let array = matches!(attr(&e, "array").as_deref(), Some("1" | "true"));
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).ok()?;
-                let text = unescaped(&xml[span.start as usize..span.end as usize]);
+                let text = crate::xml::unescape_raw(&xml[span.start as usize..span.end as usize]);
                 let column = table.as_mut()?.columns.last_mut()?;
                 column.formula = Some(text);
                 column.array = array;

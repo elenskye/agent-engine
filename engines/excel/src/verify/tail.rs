@@ -5,7 +5,7 @@
 use super::{At, Plan, Rows, Where, moved};
 use crate::addr::{Area, MAX_COL, MAX_ROW};
 use crate::error::{Error, Result};
-use crate::xlsx::attr;
+use crate::xml::attr;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::io::{Cursor, Read};

@@ -55,6 +55,6 @@
 | 分隔符 | Pomelo 只看第一行、只认逗号和制表符（分号的、第一行是表题的制表符 CSV、第一格带逗号的 .tsv 分错） | 照 Pith 看前 6 行（`.tsv` 直接用制表符） | 设计稿 §6 |
 | .ods 的日期、时长 | 经 calamine 写 ISO 原文：`2026-10-01T12:00:00`、`PT6H0M0S` | `2026-10-01 12:00`、`06:00` | 和 Excel 显示的一样 |
 
-上面 Phase 3 那几类（日期、布尔、数字、换行、长格子）在旧格式上照样出现。.xls、.xlsb、.ods 和它们的 .xlsx 原件的差别（百分比、公式、隐藏、保护）不是旧代码的差别，写在 `docs/decisions/0004` 和 `tests/formats.rs` 的 `OLD_EXPECTED`。
+上面 Phase 3 那几类（日期、布尔、数字、换行、长格子）在旧格式上照样出现。.xls、.xlsb、.ods 和它们的 .xlsx 原件的差别（百分比、公式、隐藏、保护）不是旧代码的差别，写在 `docs/decisions/0004` 和 `tests/old_formats.rs` 的 `OLD_EXPECTED`。
 
 样本上（2026-11-28）：.ods 日期 42 格、CSV 编码 2 份、Pomelo 分隔符 2 份、只用 `\r` 1 份、`\r\n` 3 格。真实副本上（39 份：17 份 .xlsx、11 份 CSV、3 份 .xls、2 份 .ods、2 份 .xlsb、2 份 .numbers 读了，3 份加了密码）：归不了类的 0（旧代码读不了 .numbers，不比）。

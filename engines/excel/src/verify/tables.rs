@@ -95,7 +95,7 @@ fn decoded(s: &str) -> String {
 
 /// 属性值（按本地名找）：读的那一侧的小工具，和写入器无关。
 fn value(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
-    crate::xlsx::attr(e, key)
+    crate::xml::attr(e, key)
 }
 
 /// `A1:D6` → (1, 1, 4, 6)。

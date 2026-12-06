@@ -6,7 +6,7 @@
 //!
 //! 每份：认格式、读进来、`outline`、每张表和 calamine 逐格对；流式读（开头、中间、最后几行）和整张读一样；
 //! `grid`、`text` 和 Pomelo `read_table`、`table_query`，Pith `sheet_text`、`csv_rows` 的旧输出逐格比（差别按
-//! DIFF.md 归类）。查和找（v0.2 Phase 6）：每张表抽几格，用它显示的文字回头找（只在这一格里找要落在这一格；整份找要
+//! DIFF.md 归类）。查和找：每张表抽几格，用它显示的文字回头找（只在这一格里找要落在这一格；整份找要
 //! 找得到它；换成全角也找得到），再用 `where` 查回这一行（`contains` 和 `=`）；整份找一个没有的词，记最慢的一份。
 //! 报告写进 `local/real-report.txt`。.numbers 要借本机 Numbers 导出，加 `ENGINE_EXCEL_NUMBERS=1` 才读。
 #![cfg(feature = "samples")]

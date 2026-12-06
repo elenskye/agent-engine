@@ -144,7 +144,7 @@ pub(super) fn parse_sheet(
             Ok(Event::Start(e)) if in_ext && e.local_name().as_ref() == "f" => {
                 let end = e.to_end().into_owned();
                 let span = t.read_to_end(end.name()).map_err(|_| bad())?;
-                ext_formulas.push(unesc(&tail[span.start as usize..span.end as usize]));
+                ext_formulas.push(unescape_raw(&tail[span.start as usize..span.end as usize]));
             }
             Ok(Event::End(e)) if e.local_name().as_ref() == "extLst" => in_ext = false,
             Ok(Event::Empty(e) | Event::Start(e)) => match e.local_name().as_ref() {
@@ -273,7 +273,7 @@ pub(super) fn read_children(r: &mut Reader<&[u8]>, xml: &str, c: &mut Cell) -> R
                 match name.as_str() {
                     "f" => {
                         c.f = f.map(|mut x| {
-                            x.text = unesc(inner);
+                            x.text = unescape_raw(inner);
                             x
                         })
                     }

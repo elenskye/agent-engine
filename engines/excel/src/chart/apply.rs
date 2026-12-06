@@ -6,10 +6,11 @@ use super::pkg::{
     CHART_CT, CONTENT_TYPES, DRAWING_CT, PKG_REL_NS, Pkg, REL_NS, SheetKind, damaged, dir_of,
     parse_rels, quote_sheet, relative, rels_of,
 };
-use super::xml::{El, Patches, esc_attr, parse};
 use super::{AddChart, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, MAX_POINTS, MAX_SERIES};
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::edit::EditResult;
+use crate::xml::esc_attr;
+use crate::xml::patch::{El, Patches, parse};
 use crate::{Book, Cancel, Error, Open, Result, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -999,7 +1000,7 @@ const AFTER_DRAWING: &[&str] = &[
 
 fn with_drawing(xml: &str, rid: &str) -> std::result::Result<String, String> {
     let bad = || "工作表的 XML 认不出，不能加图".to_string();
-    let root = super::xml::shallow(xml).ok_or_else(bad)?;
+    let root = crate::xml::patch::shallow(xml).ok_or_else(bad)?;
     let pfx = root.prefix();
     let (rp, decl) = match root.prefix_for(REL_NS) {
         Some(p) if !p.is_empty() => (p, String::new()),
@@ -1031,7 +1032,7 @@ fn rel_ids_in(e: &El, ids: &HashSet<&str>, out: &mut HashSet<String>) {
 /// 去掉工作表 XML 里指着 `rids` 的 `<drawing r:id>`。
 fn without_drawing(xml: &str, rids: &[String]) -> std::result::Result<String, String> {
     let bad = || "工作表的 XML 认不出，不能删图".to_string();
-    let root = super::xml::shallow(xml).ok_or_else(bad)?;
+    let root = crate::xml::patch::shallow(xml).ok_or_else(bad)?;
     let mut p = Patches::default();
     for c in root.kids("drawing") {
         if c.attr("id").is_some_and(|id| rids.iter().any(|r| r == id)) {

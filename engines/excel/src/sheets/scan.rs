@@ -1,7 +1,7 @@
 //! 部件里哪些地方写着表名：格子的公式、条件格式（含 `cfvo` 的公式阈值）和数据验证（含 `extLst` 里的）、超链接的位置、图表的数据、
 //! 透视表的数据源、表格对象的计算列、图形和控件链到的格子。逐处交给回调，回调给了新写法就换掉，别的字节不动。
 
-use crate::xlsx::{esc, esc_attr};
+use crate::xml::{esc, esc_attr};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -83,7 +83,7 @@ pub(super) fn visit(
         // 元素里的文字是公式的
         let text_site = match (kind, local) {
             (Kind::Worksheet, "c") => {
-                cell = crate::xlsx::attr(e, "r");
+                cell = crate::xml::attr(e, "r");
                 if empty {
                     cell = None;
                 }
@@ -125,7 +125,7 @@ pub(super) fn visit(
             (Kind::Worksheet, "hyperlink") => &[("location", Site::Link)],
             // 色阶、数据条、图标集的阈值写成公式时。
             (Kind::Worksheet, "cfvo")
-                if crate::xlsx::attr(e, "type").as_deref() == Some("formula") =>
+                if crate::xml::attr(e, "type").as_deref() == Some("formula") =>
             {
                 &[("val", Site::Rule)]
             }

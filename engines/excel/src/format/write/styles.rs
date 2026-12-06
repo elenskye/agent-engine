@@ -1,8 +1,8 @@
 //! 样式表：在格子原来的 `xf` 上叠加请求的样子，按需加 `numFmt`、`font`、`fill`、`border`、`xf`，同样的组合用同一个。
 //! 原有的条目一个不改、不删，新的接在各段末尾，改各段的 `count`；`cellStyleXfs`、`dxfs` 这些不动。
-use super::node::Node;
 use super::{Fail, Overlay, SIDE_BOTTOM, SIDE_LEFT, SIDE_RIGHT, SIDE_TOP};
-use crate::xlsx::{attr, esc_attr};
+use crate::xml::tree::Node;
+use crate::xml::{attr, esc_attr};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;
@@ -404,7 +404,7 @@ impl StyleSheet {
                     line.set("style", "thin");
                     let mut color = border.child("color");
                     color.set("indexed", "64");
-                    line.kids.push(super::node::Kid::El(color));
+                    line.kids.push(crate::xml::tree::Kid::El(color));
                     border.put(line, BORDER_ORDER);
                 }
             }
@@ -543,7 +543,7 @@ fn truthy(n: &Node) -> bool {
 fn prefixed(n: &mut Node, p: &str) {
     n.name = format!("{p}{}", n.local());
     for k in &mut n.kids {
-        if let super::node::Kid::El(c) = k {
+        if let crate::xml::tree::Kid::El(c) = k {
             prefixed(c, p);
         }
     }

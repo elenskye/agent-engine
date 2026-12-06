@@ -1,4 +1,4 @@
-//! 旧行为的对照（v0.2 Phase 1，设计稿 §8）。
+//! 旧行为的对照（设计稿 §8）。
 //!
 //! `tests/baseline/` 里是 Pomelo（b35b3f6）`youzi/excel.rs` 的读、`youzi/office.rs` 的表格部分，和 Pith（7405d78）
 //! `research/content.rs` 的表格和 CSV，原样复制，只在测试里用、不进库。下面几个空模块是垫片，让它们原来的

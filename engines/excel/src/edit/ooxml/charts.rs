@@ -1,7 +1,8 @@
 //! 增删行列时图表跟着移：所有 chart 部件里点到这张表的 `f` 照公式的规则挪；这张表 drawing 里的锚点（图、图片、
 //! 形状）跟着挪。删掉的行列盖住了某个图用到的整段数据、或盖住了表上整个东西时拒绝。
 use super::*;
-use crate::chart::xml::{El, Patches, esc, parse};
+use crate::xml::esc;
+use crate::xml::patch::{El, Patches, parse};
 
 /// 读进来的 chart 部件和每张表的 drawing，改过的记着新内容。
 pub(super) struct Follow {

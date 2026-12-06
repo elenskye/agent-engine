@@ -1,5 +1,5 @@
 #!/bin/sh
-# 借本机 Numbers 把 Excel 存的固定样本另存成 .numbers（samples/fixed/，提交进 Git），给 tests/formats.rs 的
+# 借本机 Numbers 把 Excel 存的固定样本另存成 .numbers（samples/fixed/，提交进 Git），给 tests/old_formats.rs 的
 # numbers_files_through_numbers 用（docs/decisions/0004）。只在 macOS、装了 Numbers 时手动跑。
 # 第一次要先自己打开一次 Numbers、点掉欢迎页；会弹「允许控制 Numbers」。新版的 .app 叫「Numbers Creator Studio」，
 # 按 bundle id 找。

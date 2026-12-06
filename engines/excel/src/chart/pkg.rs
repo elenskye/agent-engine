@@ -1,6 +1,6 @@
 //! 包：按真解压的字节卡上限读部件、读关系、找每张表的 drawing 和上面的图。
-use super::xml::{El, parse};
 use crate::xlsx::{Limited, is_too_large};
+use crate::xml::patch::{El, parse};
 use crate::{Cancel, Error, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;

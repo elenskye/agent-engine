@@ -1,4 +1,5 @@
-//! 小元素树：记下每个元素在原文里的位置（开始、内容、结束），改的时候按位置换掉一段，别的字节不动。
+//! 小元素树（图表用，按位置打补丁）：记下每个元素在原文里的位置（开始、内容、结束），改的时候按位置换掉一段，别的字节不动。
+use super::unescape_raw;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -72,16 +73,16 @@ impl El {
         }
         let raw = &xml[self.inner..self.inner_end];
         if self.children.is_empty() {
-            return unesc(raw);
+            return unescape_raw(raw);
         }
         let mut out = String::new();
         let mut at = self.inner;
         for c in &self.children {
-            out.push_str(&unesc(&xml[at..c.start]));
+            out.push_str(&unescape_raw(&xml[at..c.start]));
             out.push_str(&c.text(xml));
             at = c.end;
         }
-        out.push_str(&unesc(&xml[at..self.inner_end]));
+        out.push_str(&unescape_raw(&xml[at..self.inner_end]));
         out
     }
 
@@ -102,26 +103,12 @@ impl El {
     }
 }
 
-pub(crate) fn unesc(s: &str) -> String {
-    quick_xml::escape::unescape(s).map_or_else(|_| s.to_string(), |c| c.to_string())
-}
-
-pub(crate) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-pub(crate) fn esc_attr(s: &str) -> String {
-    esc(s).replace('"', "&quot;")
-}
-
 fn attrs_of(e: &BytesStart) -> Vec<(String, String)> {
     e.attributes()
         .flatten()
         .map(|a| {
             let k = AsRef::<str>::as_ref(&a.key).to_string();
-            let v = unesc(&a.value);
+            let v = unescape_raw(&a.value);
             (k, v)
         })
         .collect()

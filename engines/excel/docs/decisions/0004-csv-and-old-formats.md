@@ -14,7 +14,7 @@
 - 经 calamine 整份读进内存（旧格式，calamine 也只能整张读）。给值、按格式认出的日期（1904 年起算的用 `ExcelDateTime` 比出来、换成 1900 年起算的序号）、表的种类和隐藏、.xls 的合并格。
 - **公式只给 .ods 的**：.ods 里是原样的 OpenFormula 文字，换成 Excel 的写法（`of:=SUM([.B6:.B7];1)` → `SUM(B6:B7,1)`，`['表'.B2]` → `'表'!B2`，去掉 `COM.MICROSOFT.`）。calamine 解 .xls、.xlsb 的公式会解错（样本里 `B6>100` 解成 `B6>=100`，跨表引用解成别的格子，.xlsb 里还有 `$BTRN$6` 这样超出列数的），错的公式比没有更糟，所以只给结果；outline 写明「只读得到公式的结果，读不到公式本身」。
 - 读不到的（calamine 不给）：百分比格式（写成 0.125）、隐藏的行列、保护、.xlsb 和 .ods 的合并格、.xlsb 公式的错误结果；.ods 没有「很隐藏」（读成隐藏）、注音拼在字后面。只读，改要先另存成 .xlsx（v0.3 报 `read_only_format`）。
-- 核对：`samples/fixed/` 里借 Excel 转的 .xls、.xlsb、.ods 和 Excel 存的 .xlsx 逐格比值（百分比按数比），438 格里不一样的只有上面说的 3 格（`tests/formats.rs` 的 `OLD_EXPECTED`）。
+- 核对：`samples/fixed/` 里借 Excel 转的 .xls、.xlsb、.ods 和 Excel 存的 .xlsx 逐格比值（百分比按数比），438 格里不一样的只有上面说的 3 格（`tests/old_formats.rs` 的 `OLD_EXPECTED`）。
 
 ## Excel 2003 的 XML、网页
 

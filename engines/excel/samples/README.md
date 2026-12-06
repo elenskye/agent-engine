@@ -39,9 +39,9 @@
 - 转的时候：Microsoft Excel 16.115.2（macOS），2026-11-27。第一次控制 Excel 要在系统里允许；Excel 的沙盒对每份文件弹一次「Grant Access」，要站主点。读的路径用 POSIX 路径，另存的路径要在 `tell` 外面换成冒号路径，否则报参数错误或超时。
 - 文件里带着 Excel 写的作者名（`lastModifiedBy`、`dc:creator`、Last Saved By），站主 2026-11-27 定：原样提交。
 
-读：`.xlsx` 在 v0.2 Phase 2 起读，和 calamine 逐格核对（`tests/read.rs`）；`.xls`、`.xlsb`、`.ods` 在 Phase 4 读，读出的值和 Excel 存的 .xlsx 逐格比（`tests/formats.rs`，差别见 `docs/decisions/0004`）。
+读：`.xlsx` 在 v0.2 Phase 2 起读，和 calamine 逐格核对（`tests/read.rs`）；`.xls`、`.xlsb`、`.ods` 在 Phase 4 读，读出的值和 Excel 存的 .xlsx 逐格比（`tests/old_formats.rs`，差别见 `docs/decisions/0004`）。
 
-**Numbers**（`platform`、`structure`、`date1904` 的 `.numbers`）：`scripts/numbers-samples.sh` 借本机 Numbers 16（「Numbers Creator Studio」，按 bundle id 找）把 Excel 存的 .xlsx 另存成 .numbers，2026-11-28。第一次控制 Numbers 时有一个窗口要站主点。每份约 600 KB（Numbers 存了预览图）；`Metadata/Properties.plist` 里只有文档的 UUID，没有用户名。读回来和 .xlsx 原件比：`tests/formats.rs` 的 `numbers_files_through_numbers`（要 `ENGINE_EXCEL_NUMBERS=1`）。
+**Numbers**（`platform`、`structure`、`date1904` 的 `.numbers`）：`scripts/numbers-samples.sh` 借本机 Numbers 16（「Numbers Creator Studio」，按 bundle id 找）把 Excel 存的 .xlsx 另存成 .numbers，2026-11-28。第一次控制 Numbers 时有一个窗口要站主点。每份约 600 KB（Numbers 存了预览图）；`Metadata/Properties.plist` 里只有文档的 UUID，没有用户名。读回来和 .xlsx 原件比：`tests/old_formats.rs` 的 `numbers_files_through_numbers`（要 `ENGINE_EXCEL_NUMBERS=1`）。
 
 ## 真实文件（`local/`，不提交）
 

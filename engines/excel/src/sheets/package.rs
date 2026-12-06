@@ -1,6 +1,7 @@
 //! 包：按真解压的字节卡上限读部件、读关系、算「从哪儿能走到哪个部件」（删表时找它独有的部件）。
 
-use crate::xlsx::{Limited, attr, is_too_large};
+use crate::xlsx::{Limited, is_too_large};
+use crate::xml::attr;
 use crate::{Error, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;

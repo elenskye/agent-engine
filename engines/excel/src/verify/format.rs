@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::format::{
     CellFormat, CellLook, FormatRequest, Layout, Target, argb, code_of, parse_cols, parse_rows,
 };
-use crate::xlsx::attr;
+use crate::xml::attr;
 use calamine::{Data, Reader as _};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};

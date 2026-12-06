@@ -1,4 +1,4 @@
-//! 读与查（v0.2 Phase 3）：`read` 的两种视图、行号、列、条件、分页；流式读和整张读一样；`grid`、`text`；
+//! 读与查：`read` 的两种视图、行号、列、条件、分页；流式读和整张读一样；`grid`、`text`；
 //! 和 Pomelo `read_rows`、`read_table`、`table_query`，Pith `sheet_text` 的旧输出逐字段对（差别归类写在 DIFF.md）。
 #![cfg(feature = "samples")]
 

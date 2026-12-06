@@ -66,7 +66,7 @@ pub(super) fn texts_of(xml: &str, local: &str) -> Result<Vec<String>, String> {
             Ok(Event::Start(e)) if e.local_name().as_ref() == local => {
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
-                out.push(unesc(&xml[span.start as usize..span.end as usize]));
+                out.push(unescape_raw(&xml[span.start as usize..span.end as usize]));
             }
             Ok(Event::Eof) => return Ok(out),
             Err(_) => return Err(bad()),
@@ -305,7 +305,7 @@ impl Workbook {
                 .cloned()
                 .unwrap_or_default(),
             Some("inlineStr") => c.is_raw.as_deref().map(t_text).unwrap_or_default(),
-            Some("str") | Some("e") => unesc(v),
+            Some("str") | Some("e") => unescape_raw(v),
             Some("b") => {
                 if v.trim() == "1" {
                     "TRUE".into()

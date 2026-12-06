@@ -1,7 +1,8 @@
 //! 写新图的 XML：整张 chart 部件、一个系列、绘图区里的一种图、坐标轴、标题、drawing 里的锚点。
 //! `cp`、`ap` 是 chart 和 DrawingML 命名空间在那份 XML 里的前缀（带冒号）。
 use super::pkg::{A_NS, C_NS, REL_NS, XDR_NS};
-use super::xml::{El, esc, esc_attr};
+use crate::xml::patch::El;
+use crate::xml::{esc, esc_attr};
 
 /// 分类：数（numRef）或文字（strRef）。
 #[derive(Debug, Clone)]
@@ -448,7 +449,7 @@ mod tests {
     #[test]
     fn a_new_chart_parses_and_escapes() {
         let xml = chart_xml("column", Some("A<B"), &series());
-        let root = super::super::xml::parse(&xml).unwrap();
+        let root = crate::xml::patch::parse(&xml).unwrap();
         let doc = super::super::model::chart_doc(&xml, false).unwrap();
         assert_eq!(doc.kind, "column");
         assert_eq!(doc.title.as_deref(), Some("A<B"));

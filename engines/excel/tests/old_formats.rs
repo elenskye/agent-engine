@@ -1,4 +1,4 @@
-//! CSV 和旧格式（v0.2 Phase 4）：CSV 的编码和分隔符，Pith `csv_rows`、Pomelo `parse_csv` 的测试照样过；
+//! CSV 和旧格式：CSV 的编码和分隔符，Pith `csv_rows`、Pomelo `parse_csv` 的测试照样过；
 //! .xls、.xlsb、.ods 读出的值和它们的 .xlsx 原件一样（有意的差别列在下面）；Excel 2003 的 XML；冒充 .xls 的网页；
 //! Numbers（要本机装着 Numbers，手动跑）。
 #![cfg(feature = "samples")]
@@ -395,7 +395,7 @@ fn web_pages_named_xls() {
 /// Numbers 导入时丢掉的很隐藏的表、保护不比（按表名对）。
 const NUMBERS_EXPECTED: &[(&str, &str, &str)] = &[];
 
-/// 借本机的 Numbers 导出（手动跑：`ENGINE_EXCEL_NUMBERS=1 cargo test --features samples --test formats -- --ignored numbers`）。
+/// 借本机的 Numbers 导出（手动跑：`ENGINE_EXCEL_NUMBERS=1 cargo test --features samples --test old_formats -- --ignored numbers`）。
 /// 读 `samples/fixed/*.numbers`（`scripts/fixed-samples.sh` 借 Numbers 从样本另存的），值和 .xlsx 原件一样；
 /// 再读 `local/old/numbers/` 里的公开样本。
 #[test]

@@ -9,7 +9,7 @@ use crate::book::{Row, Sheet, SheetKind, Visibility};
 use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 use crate::value::{Cell, NumKind, OFFSET_1904, Value, code_kind, iso_serial};
-use crate::xlsx::attr;
+use crate::xml::attr;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;

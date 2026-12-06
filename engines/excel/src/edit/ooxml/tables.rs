@@ -120,7 +120,9 @@ fn defined_name(workbook: &str, name: &str) -> Result<Vec<String>, String> {
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
                 if hit {
-                    out.push(unesc(&workbook[span.start as usize..span.end as usize]));
+                    out.push(unescape_raw(
+                        &workbook[span.start as usize..span.end as usize],
+                    ));
                 }
             }
             Ok(Event::Eof) => return Ok(out),
@@ -311,7 +313,7 @@ impl Workbook {
             }
             let column = &t.now.columns[(col - a.first_col) as usize];
             if t.now.header > 0 && row == a.first_row {
-                let name = crate::xlsx::ooxml_unescape(&column.name);
+                let name = crate::xml::ooxml_unescape(&column.name);
                 if !matches!(written, Some(Typed::Text(x)) if *x == name) {
                     return Err(format!(
                         "{} 是表格对象「{}」的列名「{name}」，表头格子的字要和列名一模一样（多一个空格、写成数或公式都不行），改了 Excel 打开要修复：列名请在 Excel 里改",
@@ -325,7 +327,7 @@ impl Workbook {
                     "{} 在表格对象「{}」的汇总行里，这一列（{}）的汇总由表格对象管理，请在 Excel 里改",
                     cell_name(col, row),
                     t.now.name,
-                    crate::xlsx::ooxml_unescape(&column.name)
+                    crate::xml::ooxml_unescape(&column.name)
                 ));
             }
         }

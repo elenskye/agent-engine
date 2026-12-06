@@ -1,8 +1,7 @@
 //! 设格式的写入（`excel_format`）：在格子原来的样式上叠加、改列宽行高、冻结窗格。和 `edit::ooxml` 分开写：
-//! 只动样式号、`<cols>`、行的属性和 `sheetView`，值和公式的 XML 一个字不碰。各部分：`node` 小元素树，
+//! 只动样式号、`<cols>`、行的属性和 `sheetView`，值和公式的 XML 一个字不碰。各部分（小元素树用 `crate::xml::tree`）：
 //! `styles` 样式表（加条目、去重），`sheet` 一张表（格子、行、列、冻结）。
 
-mod node;
 mod sheet;
 mod styles;
 
@@ -12,7 +11,7 @@ use crate::format::{
     CellFormat, FormatRequest, MAX_CELLS, Target, argb, code_of, code_problem, parse_cols,
     parse_rows, span,
 };
-use crate::xlsx::attr;
+use crate::xml::attr;
 use crate::{Cancel, Error, Open};
 use quick_xml::Reader;
 use quick_xml::events::Event;

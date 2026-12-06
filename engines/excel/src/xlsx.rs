@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::flow::{Flow, Scanned};
 use crate::formula::{no_prefix, translate};
 use crate::value::{Cell, NumKind, OFFSET_1904, Value, builtin_kind, code_kind, parse_date};
+use crate::xml::{attr, ooxml_unescape, unescape_text};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
@@ -290,77 +291,6 @@ fn parse_rels(xml: &str, base: &str) -> Vec<Rel> {
     out
 }
 
-/// 属性值（按本地名找，`r:id` 写 `id`），反转义过。
-pub(crate) fn attr(e: &BytesStart, key: &str) -> Option<String> {
-    e.attributes()
-        .flatten()
-        .find(|a| AsRef::<str>::as_ref(&a.key.local_name()) == key)
-        .and_then(|a| {
-            quick_xml::escape::unescape(&a.value)
-                .ok()
-                .map(|v| v.into_owned())
-        })
-}
-
-/// 写进 XML 元素的字：转义 `&`、`<`、`>`（写入、新建、样本共用）。
-pub(crate) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// 写进 XML 属性的字：再转义 `"`。
-pub(crate) fn esc_attr(s: &str) -> String {
-    esc(s).replace('"', "&quot;")
-}
-
-/// 元素里的字：先照 XML 的规矩把原样的换行（`\r\n`、`\r`）统一成 `\n`，再反转义（`&#13;` 这样写的回车留着）。
-/// Excel 会把格子里的换行原样写成 `\r\n`。
-fn unesc(s: &str) -> String {
-    let s = if s.contains('\r') {
-        std::borrow::Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        std::borrow::Cow::Borrowed(s)
-    };
-    quick_xml::escape::unescape(&s).map_or_else(|_| s.to_string(), |c| c.into_owned())
-}
-
-/// OOXML 字符串里的 `_xHHHH_`（一个 UTF-16 单元，如 `_x000D_` 是回车）换回字；`_x005F_` 是字面的下划线。
-pub(crate) fn ooxml_unescape(s: &str) -> String {
-    if !s.contains("_x") {
-        return s.to_string();
-    }
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut units: Vec<u16> = vec![];
-    let mut i = 0;
-    let flush = |units: &mut Vec<u16>, out: &mut String| {
-        if !units.is_empty() {
-            out.push_str(&String::from_utf16_lossy(units));
-            units.clear();
-        }
-    };
-    while i < b.len() {
-        if b[i] == b'_'
-            && i + 7 <= b.len()
-            && b[i + 1] == b'x'
-            && b[i + 6] == b'_'
-            && b[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit)
-        {
-            let unit = u16::from_str_radix(&s[i + 2..i + 6], 16).unwrap_or(0xFFFD);
-            units.push(unit);
-            i += 7;
-            continue;
-        }
-        flush(&mut units, &mut out);
-        let ch = s[i..].chars().next().unwrap_or('\u{FFFD}');
-        out.push(ch);
-        i += ch.len_utf8().max(1);
-    }
-    flush(&mut units, &mut out);
-    out
-}
-
 /// 一段字符串 XML 里 `<t>` 的字（富文本各段拼起来，注音 `rPh` 不算）。
 pub(crate) fn t_text(xml: &str) -> String {
     let mut r = Reader::from_str(xml);
@@ -370,7 +300,7 @@ pub(crate) fn t_text(xml: &str) -> String {
             Ok(Event::Start(e)) if e.local_name().as_ref() == "t" => {
                 let end = e.to_end().into_owned();
                 if let Ok(span) = r.read_to_end(end.name()) {
-                    out.push_str(&unesc(&xml[span.start as usize..span.end as usize]));
+                    out.push_str(&unescape_text(&xml[span.start as usize..span.end as usize]));
                 }
             }
             Ok(Event::Start(e)) if e.local_name().as_ref() == "rPh" => {
@@ -1036,7 +966,9 @@ fn skim_row<R: BufRead>(
                 content = true;
                 match (f.kind.as_deref(), f.si) {
                     (Some("shared"), Some(si)) if !text.trim().is_empty() => {
-                        masters.entry(si).or_insert((col, row, unesc(&text)));
+                        masters
+                            .entry(si)
+                            .or_insert((col, row, unescape_text(&text)));
                     }
                     (Some("array"), _) => {
                         arrays.extend(f.reference.as_deref().and_then(Area::parse))
@@ -1128,11 +1060,11 @@ fn read_children<R: BufRead>(
                 match child {
                     Child::F => {
                         c.f = f.map(|mut x| {
-                            x.text = unesc(&text);
+                            x.text = unescape_text(&text);
                             x
                         })
                     }
-                    Child::V => c.v = Some(unesc(&text)),
+                    Child::V => c.v = Some(unescape_text(&text)),
                     Child::Is => c.inline = Some(t_text(&text)),
                     Child::Other => {}
                 }
@@ -1278,10 +1210,6 @@ mod tests {
 
     #[test]
     fn escapes_and_paths() {
-        assert_eq!(unesc("a\r\nb\rc&#13;&amp;"), "a\nb\nc\r&");
-        assert_eq!(ooxml_unescape("a_x000D_b_x005F_x000D_"), "a\rb_x000D_");
-        assert_eq!(ooxml_unescape("_xD83D__xDE00_!"), "😀!");
-        assert_eq!(ooxml_unescape("no_x00escape"), "no_x00escape");
         assert_eq!(
             resolve("xl/", "worksheets/sheet1.xml"),
             "xl/worksheets/sheet1.xml"

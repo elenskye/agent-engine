@@ -8,7 +8,7 @@ use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 
 /// 导出最多等多久（秒）。
-pub const TIMEOUT_SECS: u64 = 120;
+const TIMEOUT_SECS: u64 = 120;
 
 /// 交回 Numbers 导出的 .xlsx 的字节。
 #[cfg(target_os = "macos")]

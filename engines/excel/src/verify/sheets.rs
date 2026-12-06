@@ -315,8 +315,8 @@ fn defined_names(bytes: &[u8], max: u64) -> Result<(Vec<Named>, usize)> {
     loop {
         match r.read_event().map_err(|_| Error::VerifyFailed)? {
             quick_xml::events::Event::Start(e) if e.local_name().as_ref() == "definedName" => {
-                let name = crate::xlsx::attr(&e, "name").unwrap_or_default();
-                let local = crate::xlsx::attr(&e, "localSheetId").and_then(|v| v.parse().ok());
+                let name = crate::xml::attr(&e, "name").unwrap_or_default();
+                let local = crate::xml::attr(&e, "localSheetId").and_then(|v| v.parse().ok());
                 let span = r
                     .read_to_end(e.to_end().name())
                     .map_err(|_| Error::VerifyFailed)?;
@@ -329,7 +329,7 @@ fn defined_names(bytes: &[u8], max: u64) -> Result<(Vec<Named>, usize)> {
             quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e)
                 if e.local_name().as_ref() == "workbookView" && first_view =>
             {
-                active = crate::xlsx::attr(&e, "activeTab")
+                active = crate::xml::attr(&e, "activeTab")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0);
                 first_view = false;

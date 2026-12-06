@@ -16,7 +16,9 @@ const WRITERS: &[&str] = &[
     "chart::build",
     "chart::model",
     "chart::pkg",
-    "chart::xml",
+    // 写入器用的两棵小元素树
+    "xml::patch",
+    "xml::tree",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

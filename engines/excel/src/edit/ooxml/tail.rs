@@ -232,7 +232,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             let end = e.to_end().into_owned();
             let span = r.read_to_end(end.name()).map_err(|_| tail_bad(sheet))?;
             let (a, b) = (span.start as usize, span.end as usize);
-            let old = unesc(&tail[a..b]);
+            let old = unescape_raw(&tail[a..b]);
             let new = moved_rule(&old, sheet, sheet, m, anchor)?;
             if new != old {
                 patches.push((a, b, esc(&new)));
@@ -266,7 +266,7 @@ pub(super) fn moved_rule_formulas(
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).map_err(|_| tail_bad(here))?;
                 let (a, b) = (span.start as usize, span.end as usize);
-                let old = unesc(&tail[a..b]);
+                let old = unescape_raw(&tail[a..b]);
                 let new = moved_rule(&old, here, sheet, m, (0, 0))?;
                 if new != old {
                     patches.push((a, b, esc(&new)));
@@ -354,7 +354,7 @@ pub(super) fn moved_names(workbook: &str, sheet: &str, m: Shift) -> Result<Strin
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
                 let (a, b) = (span.start as usize, span.end as usize);
-                let new = shift_formula(&unesc(&workbook[a..b]), "", sheet, m)
+                let new = shift_formula(&unescape_raw(&workbook[a..b]), "", sheet, m)
                     .map_err(|e| format!("工作簿里定义的名称：{e}，{}算不对", m.axis().verb()))?;
                 patches.push((a, b, esc(&new)));
             }

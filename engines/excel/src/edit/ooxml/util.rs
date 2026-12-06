@@ -57,29 +57,6 @@ pub(super) fn part(data: &[u8], name: &str) -> crate::Result<Option<String>> {
     read_part(data, name, Limits::default().max_part)
 }
 
-/// 文字里本来就有的 `_xHHHH_` 前面加 `_x005F`，免得 Excel 读成转义的字。
-pub(super) fn ooxml_escape(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut last = 0;
-    for (i, _) in s.match_indices("_x") {
-        if b.len() >= i + 7 && b[i + 6] == b'_' && b[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit)
-        {
-            out.push_str(&s[last..i]);
-            out.push_str("_x005F");
-            last = i;
-        }
-    }
-    out.push_str(&s[last..]);
-    out
-}
-
-/// 反转义 `<f>`、规则公式、名称里的字。和 `xlsx::unesc` 分开：那份把原样的换行统一成 `\n`，
-/// 用在这里会改掉公式写回文件的字节。
-pub(super) fn unesc(s: &str) -> String {
-    quick_xml::escape::unescape(s).map_or_else(|_| s.to_string(), |c| c.to_string())
-}
-
 pub(super) fn raw_attrs(e: &BytesStart, skip: &[&str]) -> String {
     let mut out = String::new();
     for a in e.attributes().flatten() {

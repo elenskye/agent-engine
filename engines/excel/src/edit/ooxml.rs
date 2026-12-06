@@ -40,7 +40,8 @@ pub(crate) use fresh::{NewCells, recalc};
 use crate::edit::{Edit, EditResult, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
 use crate::value::OFFSET_1904;
-use crate::xlsx::{attr, esc, esc_attr, t_text};
+use crate::xlsx::t_text;
+use crate::xml::{attr, esc, esc_attr, ooxml_escape, unescape_raw};
 use crate::{Cancel, Error, Limits, Open};
 
 use quick_xml::Reader;

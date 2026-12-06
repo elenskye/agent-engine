@@ -1,12 +1,12 @@
 //! 一张表上的格式：格子换样式号、建带样式的空格子、行和列的样式、列宽、行高、冻结窗格。
 //! 只重写动过的行和格子的开始标签（格子里的值、公式照原字节），`<cols>`、`<sheetViews>` 整段重写。
-use super::node::{Kid, Node, raw_attrs};
 use super::styles::StyleSheet;
 use super::{Fail, Overlay, check};
 use crate::Cancel;
 use crate::addr::{Area, MAX_COL, cell_name, col_name, parse_cell};
 use crate::format::MAX_CELLS;
-use crate::xlsx::attr;
+use crate::xml::attr;
+use crate::xml::tree::{Kid, Node, raw_attrs};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::BTreeMap;
