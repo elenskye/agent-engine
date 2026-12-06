@@ -671,3 +671,90 @@ fn real_formats() {
     assert!(failed.is_empty(), "{failed:#?}");
     assert!(written > 0, "没有验收到任何可写样本");
 }
+
+/// `excel_sheet` 在真实副本上：每份把第一张表改名（名字带空格和单引号，公式里要加引号），再单独复制第一张
+/// 普通工作表、挪到最前。只在内存中改，写出后的独立核对在 `sheets::edit` 里跑；被拒绝的按原因计数。
+#[test]
+#[ignore]
+fn real_sheets() {
+    use engine_excel::Error;
+    use engine_excel::sheets::{CopySheet, MoveSheet, RenameSheet, SheetEdit, edit};
+    let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
+    let mut done = BTreeMap::<&str, usize>::new();
+    let mut refused = 0;
+    let mut slowest = (0u128, String::new());
+    for path in real_files(&root) {
+        let ext = path
+            .extension()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "xlsx" | "xlsm") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let open = Open::new(&name);
+        let book = match Book::open(&bytes, &open) {
+            Ok(b) => b,
+            Err(Error::Locked) => continue,
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let mut requests = vec![(
+            "改名",
+            SheetEdit {
+                rename: vec![RenameSheet {
+                    sheet: book.sheets[0].name.clone(),
+                    to: "改 名's 表".into(),
+                }],
+                ..SheetEdit::default()
+            },
+        )];
+        if let Some(ws) = book.sheets.iter().find(|s| s.kind == SheetKind::Worksheet) {
+            requests.push((
+                "复制",
+                SheetEdit {
+                    copy: vec![CopySheet {
+                        sheet: ws.name.clone(),
+                        name: "副本 1".into(),
+                        after: None,
+                    }],
+                    moves: vec![MoveSheet {
+                        sheet: "副本 1".into(),
+                        to: 1,
+                    }],
+                    ..SheetEdit::default()
+                },
+            ));
+        }
+        for (what, req) in requests {
+            let start = Instant::now();
+            let result = edit(&bytes, &open, &req).unwrap_or_else(|e| panic!("{name} {what}: {e}"));
+            let ms = start.elapsed().as_millis();
+            if ms > slowest.0 {
+                slowest = (ms, format!("{name} {what}"));
+            }
+            if let Some(out) = result.bytes {
+                let first = Book::open(&out, &open).unwrap().sheets[0].name.clone();
+                let want = if what == "改名" {
+                    "改 名's 表"
+                } else {
+                    "副本 1"
+                };
+                assert_eq!(first, want, "{name}");
+                *done.entry(what).or_default() += 1;
+            } else {
+                println!("{name} {what}：{}", result.rejected.join("；"));
+                refused += 1;
+            }
+        }
+    }
+    println!(
+        "写出并核对：{done:?}；拒绝 {refused} 次；最慢 {} ms（{}）",
+        slowest.0, slowest.1
+    );
+    assert!(
+        done.get("改名").copied().unwrap_or(0) > 0,
+        "没有改名成功的样本"
+    );
+}

@@ -4,6 +4,7 @@
 //! `write` 写出，`create` 新建，`util` 小工具。
 
 mod create;
+mod fresh;
 mod model;
 mod plan;
 mod refs;
@@ -30,6 +31,8 @@ use write::*;
 use crate::addr::{
     Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number, parse_cell as parse_addr,
 };
+pub(crate) use fresh::{NewCells, recalc};
+
 use crate::edit::{Edit, EditResult, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
 use crate::value::OFFSET_1904;

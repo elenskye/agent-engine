@@ -1130,3 +1130,236 @@ pub fn csv_samples() -> Vec<(&'static str, Vec<u8>)> {
         ("csv/quotes.csv", "a,b,c,d\n\"\",\"x\"\"\",\" 前后空格 \",\n\"多\n行\n格子\",2,,\n1,\"\"\"开头的引号\",3,4\n".as_bytes().to_vec()),
     ]
 }
+
+// ---------- 工作表的增删改（excel_sheet） ----------
+
+/// 给 `excel_sheet` 的测试：五张表（带空格的「预算 表」、跨表公式的「汇总」、隐藏的「参数」、图表页「图1」、
+/// 有透视表的「透视」），全局和局部的定义的名称（打印区域）、数据验证和条件格式里的跨表公式、表内超链接、
+/// 图表的数据、透视缓存的数据源、打印设置、docProps/app.xml 的表名清单、calcChain。图表和透视表只有个壳，
+/// Excel 打开会要修复，不进 [`all`]、不转固定样本。
+pub fn sheets_xlsx() -> Vec<u8> {
+    const DRAW: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+    const CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    let budget = ws(&format!(
+        "<sheetPr codeName=\"Sheet1\"/><dimension ref=\"A1:B4\"/><sheetViews><sheetView tabSelected=\"1\" workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols><col min=\"1\" max=\"1\" width=\"14\" customWidth=\"1\"/></cols>{}<autoFilter ref=\"A1:B3\"/><mergeCells count=\"1\"><mergeCell ref=\"C1:D1\"/></mergeCells><conditionalFormatting sqref=\"B2:B3\"><cfRule type=\"expression\" dxfId=\"0\" priority=\"1\"><formula>B2&gt;汇总!$B$1</formula></cfRule></conditionalFormatting><dataValidations count=\"1\"><dataValidation type=\"list\" allowBlank=\"1\" sqref=\"A2:A3\"><formula1>参数!$A$1:$A$3</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref=\"A4\" location=\"'汇总'!A1\" display=\"汇总\"/></hyperlinks><pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/><pageSetup paperSize=\"9\" orientation=\"portrait\" r:id=\"rId1\"/>",
+        data(&[
+            row(
+                1,
+                "",
+                &[ci("A1", "项目"), ci("B1", "金额"), ci("C1", "说明")]
+            ),
+            row(2, "", &[ci("A2", "房租"), cn("B2", "3000", 0)]),
+            row(3, "", &[ci("A3", "水电"), cn("B3", "120", 0)]),
+            row(
+                4,
+                "",
+                &[ci("A4", "合计"), cf("B4", "SUM(B2:B3)", "3120", "")]
+            ),
+        ])
+    ));
+    let summary = ws(&data(&[
+        row(
+            1,
+            "",
+            &[
+                ci("A1", "合计"),
+                cf("B1", "'预算 表'!B4", "3120", ""),
+                cf("C1", "\"见 '预算 表'!B4\"", "见 '预算 表'!B4", "str"),
+            ],
+        ),
+        row(
+            2,
+            "",
+            &[
+                ci("A2", "两项"),
+                cf("B2", "SUM('预算 表'!B2:B3)*参数!A1", "3120", ""),
+                cf("C2", "INDIRECT(\"'预算 表'!B2\")", "3000", ""),
+            ],
+        ),
+    ]));
+    let params = ws(&data(&[
+        row(1, "", &[cn("A1", "1", 0)]),
+        row(2, "", &[cn("A2", "2", 0)]),
+        row(3, "", &[cn("A3", "3", 0)]),
+    ]));
+    let pivot_sheet = ws(&data(&[row(1, "", &[ci("A1", "透视表在这")])]));
+    let chartsheet = format!(
+        "{DECL}<chartsheet xmlns=\"{MAIN}\" xmlns:r=\"{REL}\"><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><drawing r:id=\"rId1\"/></chartsheet>"
+    );
+    let drawing = format!(
+        "{DECL}<xdr:wsDr xmlns:xdr=\"{DRAW}\" xmlns:c=\"{CHART}\" xmlns:r=\"{REL}\"><xdr:absoluteAnchor><xdr:graphicFrame><c:chart r:id=\"rId1\"/></xdr:graphicFrame></xdr:absoluteAnchor></xdr:wsDr>"
+    );
+    let chart = format!(
+        "{DECL}<c:chartSpace xmlns:c=\"{CHART}\"><c:chart><c:plotArea><c:barChart><c:ser><c:cat><c:strRef><c:f>'预算 表'!$A$2:$A$3</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>'预算 表'!$B$2:$B$3</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"
+    );
+    let cache = format!(
+        "{DECL}<pivotCacheDefinition xmlns=\"{MAIN}\" xmlns:r=\"{REL}\"><cacheSource type=\"worksheet\"><worksheetSource ref=\"A1:B3\" sheet=\"预算 表\"/></cacheSource><cacheFields count=\"0\"/></pivotCacheDefinition>"
+    );
+    let pivot = format!(
+        "{DECL}<pivotTableDefinition xmlns=\"{MAIN}\" name=\"透视1\" cacheId=\"1\"><location ref=\"A3:B5\" firstHeaderRow=\"1\" firstDataRow=\"1\" firstDataCol=\"1\"/></pivotTableDefinition>"
+    );
+    let workbook = format!(
+        "{DECL}<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\"><bookViews><workbookView activeTab=\"0\"/></bookViews><sheets><sheet name=\"预算 表\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"汇总\" sheetId=\"2\" r:id=\"rId2\"/><sheet name=\"参数\" sheetId=\"3\" state=\"hidden\" r:id=\"rId3\"/><sheet name=\"图1\" sheetId=\"4\" r:id=\"rId4\"/><sheet name=\"透视\" sheetId=\"5\" r:id=\"rId5\"/></sheets><definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'预算 表'!$A$1:$B$4</definedName><definedName name=\"合计格\">'预算 表'!$B$4</definedName><definedName name=\"税率\" localSheetId=\"1\">参数!$A$1</definedName></definedNames><calcPr calcId=\"191029\"/><pivotCaches><pivotCache cacheId=\"1\" r:id=\"rId8\"/></pivotCaches></workbook>"
+    );
+    let r = |id: u32, ty: &str, target: &str| {
+        format!("<Relationship Id=\"rId{id}\" Type=\"{REL}/{ty}\" Target=\"{target}\"/>")
+    };
+    let rels =
+        |inner: String| format!("{DECL}<Relationships xmlns=\"{PKG_REL}\">{inner}</Relationships>");
+    let wb_rels = rels(
+        [
+            r(1, "worksheet", "worksheets/sheet1.xml"),
+            r(2, "worksheet", "worksheets/sheet2.xml"),
+            r(3, "worksheet", "worksheets/sheet3.xml"),
+            r(4, "chartsheet", "chartsheets/sheet1.xml"),
+            r(5, "worksheet", "worksheets/sheet4.xml"),
+            r(6, "styles", "styles.xml"),
+            r(7, "calcChain", "calcChain.xml"),
+            r(
+                8,
+                "pivotCacheDefinition",
+                "pivotCache/pivotCacheDefinition1.xml",
+            ),
+        ]
+        .concat(),
+    );
+    let ov =
+        |path: &str, ct: &str| format!("<Override PartName=\"/{path}\" ContentType=\"{ct}\"/>");
+    let types = format!(
+        "{DECL}<Types xmlns=\"{TYPES}\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"bin\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings\"/>{}</Types>",
+        [
+            ov("xl/workbook.xml", &format!("{CT}.sheet.main+xml")),
+            ov("xl/worksheets/sheet1.xml", &format!("{CT}.worksheet+xml")),
+            ov("xl/worksheets/sheet2.xml", &format!("{CT}.worksheet+xml")),
+            ov("xl/worksheets/sheet3.xml", &format!("{CT}.worksheet+xml")),
+            ov("xl/worksheets/sheet4.xml", &format!("{CT}.worksheet+xml")),
+            ov("xl/chartsheets/sheet1.xml", &format!("{CT}.chartsheet+xml")),
+            ov(
+                "xl/drawings/drawing1.xml",
+                "application/vnd.openxmlformats-officedocument.drawing+xml"
+            ),
+            ov(
+                "xl/charts/chart1.xml",
+                "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+            ),
+            ov(
+                "xl/pivotTables/pivotTable1.xml",
+                &format!("{CT}.pivotTable+xml")
+            ),
+            ov(
+                "xl/pivotCache/pivotCacheDefinition1.xml",
+                &format!("{CT}.pivotCacheDefinition+xml")
+            ),
+            ov("xl/styles.xml", &format!("{CT}.styles+xml")),
+            ov("xl/calcChain.xml", &format!("{CT}.calcChain+xml")),
+            ov(
+                "docProps/app.xml",
+                "application/vnd.openxmlformats-officedocument.extended-properties+xml"
+            ),
+        ]
+        .concat()
+    );
+    let root = rels(format!(
+        "<Relationship Id=\"rId1\" Type=\"{REL}/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"rId2\" Type=\"{REL}/extended-properties\" Target=\"docProps/app.xml\"/>"
+    ));
+    let app = format!(
+        "{DECL}<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>Microsoft Excel</Application><HeadingPairs><vt:vector size=\"6\" baseType=\"variant\"><vt:variant><vt:lpstr>工作表</vt:lpstr></vt:variant><vt:variant><vt:i4>4</vt:i4></vt:variant><vt:variant><vt:lpstr>图表</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant><vt:variant><vt:lpstr>命名范围</vt:lpstr></vt:variant><vt:variant><vt:i4>2</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size=\"7\" baseType=\"lpstr\"><vt:lpstr>预算 表</vt:lpstr><vt:lpstr>汇总</vt:lpstr><vt:lpstr>参数</vt:lpstr><vt:lpstr>透视</vt:lpstr><vt:lpstr>图1</vt:lpstr><vt:lpstr>'预算 表'!Print_Area</vt:lpstr><vt:lpstr>汇总!税率</vt:lpstr></vt:vector></TitlesOfParts></Properties>"
+    );
+    let styles = styles(&[], &[]);
+    let calc_chain = format!(
+        "{DECL}<calcChain xmlns=\"{MAIN}\"><c r=\"B4\" i=\"1\"/><c r=\"B1\" i=\"2\"/></calcChain>"
+    );
+    let parts: Vec<(&str, Vec<u8>)> = vec![
+        ("[Content_Types].xml", types.into_bytes()),
+        ("_rels/.rels", root.into_bytes()),
+        ("docProps/app.xml", app.into_bytes()),
+        ("xl/workbook.xml", workbook.into_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.into_bytes()),
+        ("xl/worksheets/sheet1.xml", budget.into_bytes()),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            rels(r(
+                1,
+                "printerSettings",
+                "../printerSettings/printerSettings1.bin",
+            ))
+            .into_bytes(),
+        ),
+        (
+            "xl/printerSettings/printerSettings1.bin",
+            b"fake printer settings".to_vec(),
+        ),
+        ("xl/worksheets/sheet2.xml", summary.into_bytes()),
+        ("xl/worksheets/sheet3.xml", params.into_bytes()),
+        ("xl/worksheets/sheet4.xml", pivot_sheet.into_bytes()),
+        (
+            "xl/worksheets/_rels/sheet4.xml.rels",
+            rels(r(1, "pivotTable", "../pivotTables/pivotTable1.xml")).into_bytes(),
+        ),
+        ("xl/pivotTables/pivotTable1.xml", pivot.into_bytes()),
+        (
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            rels(r(
+                1,
+                "pivotCacheDefinition",
+                "../pivotCache/pivotCacheDefinition1.xml",
+            ))
+            .into_bytes(),
+        ),
+        (
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            cache.into_bytes(),
+        ),
+        ("xl/chartsheets/sheet1.xml", chartsheet.into_bytes()),
+        (
+            "xl/chartsheets/_rels/sheet1.xml.rels",
+            rels(r(1, "drawing", "../drawings/drawing1.xml")).into_bytes(),
+        ),
+        ("xl/drawings/drawing1.xml", drawing.into_bytes()),
+        (
+            "xl/drawings/_rels/drawing1.xml.rels",
+            rels(r(1, "chart", "../charts/chart1.xml")).into_bytes(),
+        ),
+        ("xl/charts/chart1.xml", chart.into_bytes()),
+        ("xl/styles.xml", styles.into_bytes()),
+        ("xl/calcChain.xml", calc_chain.into_bytes()),
+    ];
+    let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+    zipped(&refs)
+}
+
+/// 给 Excel 打开的 `excel_sheet` 验收：三张表（「预算 表」「汇总」、隐藏的「参数」），跨表公式、全局的名称、
+/// 「预算 表」的打印区域。Excel 能干净打开。
+pub fn sheets_plain_xlsx() -> Vec<u8> {
+    let budget = ws(&format!(
+        "<sheetViews><sheetView tabSelected=\"1\" workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/>{}<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>",
+        data(&[
+            row(1, "", &[ci("A1", "项目"), ci("B1", "金额")]),
+            row(2, "", &[ci("A2", "房租"), cn("B2", "3000", 0)]),
+            row(3, "", &[ci("A3", "水电"), cn("B3", "120", 0)]),
+            row(
+                4,
+                "",
+                &[ci("A4", "合计"), cf("B4", "SUM(B2:B3)*参数!A1", "3120", "")]
+            ),
+        ])
+    ));
+    let summary = ws(&data(&[row(
+        1,
+        "",
+        &[
+            ci("A1", "合计"),
+            cf("B1", "'预算 表'!B4+合计格", "6240", ""),
+        ],
+    )]));
+    let mut params = sheet("参数", ws(&data(&[row(1, "", &[cn("A1", "1", 0)])])));
+    params.state = Some("hidden");
+    Spec {
+        sheets: vec![sheet("预算 表", budget), sheet("汇总", summary), params],
+        styles: styles(&[], &[]),
+        defined_names: "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'预算 表'!$A$1:$B$4</definedName><definedName name=\"合计格\">'预算 表'!$B$4</definedName>".into(),
+        calc_pr: "<calcPr calcId=\"191029\"/>".into(),
+        ..Spec::default()
+    }
+    .build()
+}

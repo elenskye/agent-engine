@@ -1,0 +1,355 @@
+{
+  "name": "excel_sheet",
+  "title": "增删、改名、挪动工作表",
+  "description": "改 .xlsx、.xlsm 的工作表：新建（可带初始内容）、删除、改名、挪到第几个、隐藏或取消隐藏、复制一张。先用 excel_outline 看有哪些表、哪些隐藏。一批里写的表名一律是改之前的名字（改名、挪动、复制、after 都是），只有 move 还认这一批复制、新建的表的名字（要放到第一个就这样写）；先删、再在 after 那张表后面放复制的和新建的（同一张后面的按 copy、add 的先后排，copy 不写 after 就放在原表后面，add 不写 after 放在最后），最后照 move 把点名的表放到第 to 个（从 1 数，算上新表），别的表保持原来的先后。改名时所有公式、定义的名称、条件格式和数据验证、图表、透视表数据源、超链接里的表名跟着改；写在字符串里的表名（如 INDIRECT(\"表1!A1\")）不改，会给提醒。新表 rows 的值和 excel_edit 一样认（= 开头是公式，' 开头是文字），第一行不加粗；新表里的公式也用改之前的表名。复制整张表的格子、格式、合并、条件格式、数据验证、列宽、筛选和它的打印区域等局部名称，公式原样。做不到：要删的表被别的表的公式、定义的名称、条件格式、数据验证、图表、透视表、超链接用到时拒绝，并说出前几处，先改掉这些引用再删；表上有透视表时不能删；有图表、图片、批注、表格对象、透视表、控件的表不能复制；工作簿设了结构保护整批拒绝；至少留一张显示的表；同一张表在一批里既删又做别的、两处改成同一个名字、两张挪到同一个位置都拒绝。表名不超过 31 字，不能有 [ ] : * ? / \\，不能以 ' 开头或结尾，不能叫 History，不分大小写不能重名。CSV、TSV 只有一张表，.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .xlsx 或 .xlsm 文件路径。"
+      },
+      "add": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "新表的名字。"
+            },
+            "after": {
+              "type": "string",
+              "description": "放在哪张表后面（改之前的表名）；省略放在最后。"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 16384
+              },
+              "maxItems": 1048576,
+              "default": [],
+              "description": "初始内容：每行按 A、B、C 的顺序，空格子写空字符串；省略是空表。"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要新建的表。"
+      },
+      "delete": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要删的表名。"
+      },
+      "rename": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "改之前的表名。"
+            },
+            "to": {
+              "type": "string",
+              "description": "新名字。"
+            }
+          },
+          "required": [
+            "sheet",
+            "to"
+          ]
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要改名的表。"
+      },
+      "move": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "改之前的表名；也可以写这一批复制、新建的表的名字。"
+            },
+            "to": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096,
+              "description": "改完以后在第几个（从 1 数，隐藏的表、图表页、新表都算）。"
+            }
+          },
+          "required": [
+            "sheet",
+            "to"
+          ]
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要挪的表。"
+      },
+      "hide": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要隐藏的表名。"
+      },
+      "show": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要取消隐藏的表名（很隐藏的也能显示出来）。"
+      },
+      "copy": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "要复制的表（改之前的表名）。"
+            },
+            "name": {
+              "type": "string",
+              "description": "复制出来的表的名字。"
+            },
+            "after": {
+              "type": "string",
+              "description": "放在哪张表后面（改之前的表名）；省略放在原表后面。"
+            }
+          },
+          "required": [
+            "sheet",
+            "name"
+          ]
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "要复制的表。"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成新文件并核对，但不交文件。"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "文字给出每处做了什么、改完以后表的顺序、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。",
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "用读网页的工具（如 web_extract）读它，或请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种表格格式只支持读取。",
+      "hint": "请用户先另存成 .xlsx，再提交改动。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户引擎核对新文件没通过、没交文件；可以拆成小一点的几批再试，或请用户在 Excel 里改。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "每处做了什么，最后一行是改完以后表的顺序。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒，如活动的表换了、字符串里的表名没跟着改。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      }
+    },
+    "required": [
+      "preview",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "rename": [
+          {
+            "sheet": "预算 表",
+            "to": "收支"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "copy": [
+          {
+            "sheet": "预算 表",
+            "name": "预算 副本"
+          }
+        ],
+        "add": [
+          {
+            "name": "汇总",
+            "rows": [
+              [
+                "项目",
+                "金额"
+              ],
+              [
+                "合计",
+                "='预算 表'!B6"
+              ]
+            ]
+          }
+        ],
+        "move": [
+          {
+            "sheet": "引用",
+            "to": 1
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "show": [
+          "隐藏的表"
+        ],
+        "hide": [
+          "单列"
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "delete": [
+          "Bob's 表"
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "add": [
+          {
+            "name": "第二张"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "只有一张表"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/old/report2003.xls",
+        "delete": [
+          "Sheet1"
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    }
+  ]
+}

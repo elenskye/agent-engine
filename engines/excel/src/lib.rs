@@ -42,6 +42,7 @@ mod read;
 #[cfg(feature = "samples")]
 pub mod samples;
 mod scan;
+pub mod sheets;
 mod sniff;
 pub mod tools;
 mod value;

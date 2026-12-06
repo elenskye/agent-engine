@@ -83,6 +83,8 @@ fn version_list_and_tools() {
         "excel_read",
         "excel_edit",
         "excel_create",
+        "excel_sheet",
+        "excel_format",
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }

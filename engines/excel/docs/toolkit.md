@@ -12,6 +12,7 @@
 | `excel_edit` | 改 .xlsx、.xlsm、CSV、TSV 的格子或增删行、增删列，可先预览 | 本机 | 不问 | 交回新字节 |
 | `excel_create` | 按所给的工作表和行新建 .xlsx | 本机 | 不问 | 交回新字节 |
 | `excel_format` | 给 .xlsx、.xlsm 设数字格式、字体、底色、对齐、边框、列宽、行高、冻结，可先预览 | 本机 | 不问 | 交回新字节 |
+| `excel_sheet` | 新建、删除、改名、挪动、隐藏、取消隐藏、复制 .xlsx、.xlsm 的工作表，可先预览 | 本机 | 不问 | 交回新字节 |
 
 都不联网、不花钱，没有账本（engine-core `spend` 用不到）；花钱的规矩对它们不起作用。`.numbers` 要借本机的 Numbers 导出（macOS、装了 Numbers，一份约 2 秒，会打开再关掉 Numbers；第一次要用户允许控制 Numbers），所以费用写「本机」。
 
@@ -40,7 +41,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 - 调读的默认行数：`excel_read` 的 `limit`（默认 200，上限 1000）、`max_chars`（默认 20000，上限 100000）。大表交给模型的门槛归 App。
 - 调找的条数：`excel_find` 的 `max_hits`（默认 20，上限 100）、`context`（默认 40，上限 200）。
-- 先预览再写入：把 `excel_edit` 的 `check_only` 默认值改为 `true`。预览照样生成新文件、独立核对，只是不交字节，所以预览过了真写也过。用户确认后，交回同一批参数并改成 `check_only: false`。
+- 先预览再写入：把 `excel_edit`（`excel_sheet` 同样）的 `check_only` 默认值改为 `true`。预览照样生成新文件、独立核对，只是不交字节，所以预览过了真写也过。用户确认后，交回同一批参数并改成 `check_only: false`。
 - 说明的口吻：Pomelo 的柚子、Pith 的研究 Agent 各写各的说明。
 - 只要读、不要找：关掉 `excel_find`。
 
@@ -52,6 +53,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 - 读不完时文字最后写「接着读：rows="201-"」，`Output.next` 是 `{"rows": "201-"}`：别的参数照旧、`rows` 换成这个再调一次。
 - `excel_find` 每处一行：「- 表「预算 表」B3（金额 · 房租）：前文**命中**后文」，前后文是同一行里的格子（` | ` 隔开）。整句找不到时写「按词找到 N 处（几个词在同一行）」。
 - `excel_edit` 交回预览（`B3：旧 → 新`、`第 2 行：删除 A=甲 | B=乙`、`第 3 行后：增加 …`、`第 C 列：删除 1=备注 | …`）、拒绝的原因和提醒（合计的范围扩进了新行或新列、CSV 改完后别的程序可能认错分隔符）。有一处被拒绝整批不出附件，调用方改了再整批提交。
+- `excel_sheet` 交回预览（`表「预算」改名为「2026 预算」`、`公式、定义的名称、图表等 N 处里的表名跟着改了`、`复制表「X」为「Y」，放在第 N 个`、最后一行是改完以后表的顺序）、拒绝的原因（要删的表被哪几处用到）和提醒（INDIRECT 里的表名没改、打开时显示的表换了）。附件名和原文件一样。
 - `excel_create` 的 `name` 是附件名，缺少 `.xlsx` 后缀时自动补上。成功生成的编辑或新建文件都在 `Output.attachments` 中，调用方决定保存位置。
 - `excel_format` 和 `excel_edit` 一样交回预览（`表「预算」E3:E5：数字格式 0.0%`、`表「预算」B 列：列宽 14`、`表「预算」：冻结第 1–2 行和 A 列（B3）`）、拒绝的原因和提醒（范围扩进了合并格、拆分窗口换成冻结）；有一处被拒绝整批不出附件。先预览再写入同样把 `check_only` 默认值覆盖成 `true`。
 
@@ -63,6 +65,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 | `excel_read` | `Rows` 去掉 `text`：`sheet`、`view`、`from`、`to`、`header_row`、`header`、`columns`、`rows`（每行 `row`、`hidden`、`cells`：`col`、`value {type, value}`、`formula`、`stale`）、`matched`、`next`、`last_row` |
 | `excel_find` | engine-core 的 `Found<ExcelLoc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`）、`total`、`truncated`；`location` 是 `sheet`、`cell`、`row`、`col`、`header`、`row_label`、`within`（`value` / `formula`）、`hidden`（`sheet` / `row` / `column`）、`label` |
 | `excel_edit`、`excel_create`、`excel_format` | `preview`、`rejected`、`warnings`（均为字符串数组）；实际生成附件时有 `name` |
+| `excel_sheet` | 同 `excel_edit` |
 
 顶层值为 `null` 的字段不给（`to`、`matched`、`next` 这类「有才给」）。`header` 是 `[[列号, 列名], …]`，`merged`、`arrays` 是 `{first_col, first_row, last_col, last_row}`。
 

@@ -35,8 +35,8 @@
 | `excel_find` | 1.0.0 | 找一个词或一句话 | `file`、`query`、`sheets`、`range`（`"A1:F200"`）、`within`（`values` 默认 / `formulas` / `both`）、`max_hits`、`context`、`header_row` | engine-core 的 `Found<ExcelLoc>`；每处写成「表「预算」B3（金额 · 房租）」 | 只读 |
 | `excel_edit` | 1.1.0 第 1、2 期 | 改格子、在某行后加行、删行、在某列后加列、删列 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`add_cols`（`sheet`、`after` 列字母、`cols`、`from_row`）、`delete_cols`（`sheet`、`cols`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的原因、提醒（如合计范围扩进新行、新列）；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
 | `excel_create` | 1.1.0 第 1 期 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
-| `excel_sheet` | 1.1.0 第 2 期 | 增删、改名、挪动工作表 | `file`、`add`、`delete`、`rename`、`move` | 新文件的字节 + 改了什么 | 新字节 |
 | `excel_format` | 1.1.0 第 2 期 | 数字格式、字体（加粗、斜体、下划线、字号、颜色）、底色、对齐、换行、边框、列宽、行高、冻结 | `file`、`cells`（`sheet`、`range`（`B3`、`B2:D20`、`B:D`、`3:5`）+ 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`，空串取消）、`check_only` | 每处改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节（§7.1） | 新字节 |
+| `excel_sheet` | 1.1.0 第 2 期 | 新建、删除、改名、挪动、隐藏、取消隐藏、复制工作表 | `file`、`add`（`name`、`after`、`rows`）、`delete`、`rename`（`sheet`、`to`）、`move`（`sheet`、`to`）、`hide`、`show`、`copy`（`sheet`、`name`、`after`）、`check_only` | 改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
 | `excel_chart` | 1.1.0 第 3 期 | 列出图表和它用的数据；新建简单的图（柱、折线、饼） | `file`、`sheet`、`add`（类型、数据范围、标题、放哪） | 图表列表，或新文件的字节 | 只读 / 新字节 |
 
 - 增删列并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法（`docs/decisions/0008`）。
@@ -191,6 +191,19 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **拒绝的**：设了保护的表、图表页、地址写错、颜色或格式代码写错、超过 10 万格、`outline` 用在整行整列上。CSV、TSV 报 `csv_no_format`。
 - **写出**：只重写动过的表和 `styles.xml`（新建时加关系和内容类型）；`workbook.xml`、`calcChain.xml` 不动（没有要重算的），别的部件按原压缩字节复制。
 - **核对**（`verify_format.rs`，不调用写入器 `ooxml_format`）：calamine 读新旧两份，所有表的值和公式一样；自己解析样式表和工作表，按请求自己算出每格、每行、每列该有的样子，比点名的格子是新样子、没点名的照旧；已有的样式条目是新文件的前缀、别的节不变；列宽、行高、冻结和请求一样；别的部件逐字节一样。
+
+### 工作表（`excel_sheet`）
+
+范围和定下的事见 `docs/decisions/0009`。代码在 `src/sheets/`（`layout` 排先后和查冲突、`refs` 公式里的表名、`scan` 各种部件里的公式、`package` 包和关系、`write` 写出），核对在 `verify/sheets.rs`。
+
+- **先后**：表名都按改之前写（`move` 还认这一批新表的名字）；先删，再把复制的、新建的放到 `after` 那张后面，最后照 `move` 把点名的表钉到第几个，别的保持先后。
+- **改名跟着改的**：所有表的公式、条件格式和数据验证、超链接位置、定义的名称、图表的 `c:f`、透视缓存的 `worksheetSource`、表格对象的计算列、图形和控件的链接；要加引号的加（`'预算 表'!A1`，`'` 写成 `''`）；字符串里的不改，有 INDIRECT 就提醒。
+- **跟着顺序走的**：`localSheetId`、`activeTab`、`firstSheet`、`tabSelected`、`docProps/app.xml` 的表名清单（认不出就整段去掉，Excel 存的时候会重写）。打开时显示的表被删、被隐藏时改成第一张显示的，并提醒。
+- **删**：被别的表、定义的名称、图表、透视表、超链接用到就拒绝，列出前几处；只归这张表的部件（图表页的 drawing、chart、打印设置这类，从关系图上算）一起删掉，还被别处用的留着；它的局部名称一起删。
+- **复制**：只复制普通工作表的 XML 和打印设置，去掉 `codeName`、`tabSelected`；有图表、图片、批注、控件、表格对象、透视表的拒绝；局部名称（打印区域）复制一份给新表。
+- **新建**：`rows` 的值和 `excel_edit` 一样认，写进新的 `sheetN.xml`；日期、百分比要的样式加进 `styles.xml`。
+- **拒绝的**：工作簿设了结构保护；同一张表在一批里既删又做别的；重名、名字不合规矩；挪到同一个位置；删光或隐藏光；跨几张表的引用（`一月:三月!A1`）的头尾或中间被删、被挪、或有新表插进去。
+- **核对**（`verify::compare_sheets`）：calamine 重读新旧两份，自己从请求排出表的先后、名字、类型和隐藏；每张表的格子和原表（复制的和源表）一样，公式按改名换算后比；新表是 `rows` 的值；定义的名称跟着改名、复制、删除；打开时显示的表是显示的。
 
 ## 8. 从两家搬什么、怎么核对旧行为
 

@@ -15,6 +15,7 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 | 改格子、增删行、增删列 | `excel_edit` | `file`、`changes`（表名、格子、新值）、`add_rows`、`delete_rows`、`add_cols`、`delete_cols`、`check_only` |
 | 新建 .xlsx 文件 | `excel_create` | `name`（文件名）、`sheets`（每张表的名称和行，第一行是表头） |
 | 设格式：数字格式、加粗、颜色、底色、对齐、边框、列宽、行高、冻结 | `excel_format` | `file`、`cells`（`sheet`、`range` + 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`）、`check_only` |
+| 增删、改名、挪动、隐藏、复制工作表 | `excel_sheet` | `file`、`add`、`delete`、`rename`、`move`（`to` 从 1 数）、`hide`、`show`、`copy`、`check_only` |
 
 ## 注意
 
@@ -25,6 +26,7 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 - 新行里的公式按「只做完这一条加行」时的行号写：在第 4 行后加的行就是第 5 行，引用自己写 `B5`；同一批别的增删由引擎挪好。新列同理：在 C 列后加的列就是 D 列，原来的 D 列变成 E。
 - 同一张表一批里不能既增删行又增删列，分两批提交（第二批用第一批改完的文件和新的编号）。
 - 改不了的：合并格只能改左上角；数组公式、设了保护的表；有图表、表格对象、批注、透视表的表（或被别的表的图表引用的表）只能改格子、不能增删行列；合并格中间不能插列、有合并格的列不能删。
+- `excel_sheet` 里的表名都写改之前的（`move` 还认这一批新表的名字）。改名时公式、名称、图表里的表名引擎跟着改；要删的表被别处用到会被拒绝，并列出是哪几处，先用 `excel_edit` 改掉引用再删。有图表、批注、表格对象、透视表的表复制不了。
 - CSV、TSV 的值都是文字，原来的编码、分隔符、换行照旧；`=`、`+`、`-`、`@` 开头的值用 Excel 打开会被当成公式。
 - `excel_format` 只改样子、不动值：每项只改给了的那几样，叠在原来的样式上；`range` 可以是 `B3`、`B2:D20`、整列 `B:D`、整行 `3:5`；颜色写 `#RRGGBB`，`fill: ""` 去掉底色，`"General"` 把数字格式改回常规；冻结写冻结线右下第一格（`B3` 冻住第 1–2 行和 A 列），空串取消。CSV、TSV 存不了格式，先请用户另存成 .xlsx。
 - .xls、.xlsb、.ods、Excel 2003 XML 和 Numbers 只读；需要修改时请用户先另存为 .xlsx。

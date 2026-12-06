@@ -27,6 +27,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_edit.json"),
     include_str!("../tools/excel_create.json"),
     include_str!("../tools/excel_format.json"),
+    include_str!("../tools/excel_sheet.json"),
 ];
 
 /// 默认设置的工具包（文件上限 50 MB、每个部件解压后 500 MB）。App 要改说明、默认值、上限、确认方式或关掉某个
@@ -47,6 +48,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("excel_edit", Handler::new(excel_edit)),
             ("excel_create", Handler::new(excel_create)),
             ("excel_format", Handler::new(excel_format)),
+            ("excel_sheet", Handler::new(excel_sheet)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -363,6 +365,34 @@ fn excel_create(
     let mut result = edit::create_limited(&sheets, limits, Some(ctx.cancel)).map_err(tool_error)?;
     let file = result.bytes.take().map(|out| (name, XLSX_MIME, out));
     Ok(edit_output(result, file, false))
+}
+
+fn excel_sheet(
+    limits: &Limits,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let request: crate::sheets::SheetEdit =
+        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let (bytes, open) = source(limits, args, ctx)?;
+    let mut result = crate::sheets::edit(&bytes, &open, &request).map_err(|e| match e {
+        Error::InvalidEdit(_) => ToolError::new(
+            "bad_args",
+            format!("{e}。"),
+            "在 add、delete、rename、move、hide、show、copy 里至少给一项。",
+            true,
+        ),
+        e => tool_error(e),
+    })?;
+    let file = match result.bytes.take() {
+        Some(out) => {
+            let (name, mime) = attachment_name(&out, open.name)?;
+            Some((name, mime, out))
+        }
+        None => None,
+    };
+    Ok(edit_output(result, file, request.check_only))
 }
 
 /// 改与建的结果。`file` 是核对过的新文件（名字、类型、字节）；预览或有拒绝时没有。

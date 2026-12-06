@@ -398,3 +398,110 @@ end run"#;
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+/// `excel_sheet` 改名、挪动、复制、新建以后，Excel 打开不要修复，跨表公式、定义的名称都还算得对。
+/// 新表里的公式没有缓存的结果，读回来有值就是 Excel 重算过。
+#[cfg(all(target_os = "macos", feature = "samples"))]
+#[test]
+#[ignore = "借本机 Microsoft Excel 打开合成样本、重算并保存临时副本"]
+fn excel_opens_sheet_changes() {
+    use engine_excel::sheets::{AddSheet, CopySheet, MoveSheet, RenameSheet, SheetEdit};
+    use engine_excel::{Book, Value, samples};
+    use std::{fs, process::Command};
+
+    let open = Open::new("sheets.xlsx");
+    let req = SheetEdit {
+        rename: vec![
+            RenameSheet {
+                sheet: "预算 表".into(),
+                to: "收支's 表".into(),
+            },
+            RenameSheet {
+                sheet: "参数".into(),
+                to: "Params".into(),
+            },
+        ],
+        moves: vec![MoveSheet {
+            sheet: "汇总".into(),
+            to: 1,
+        }],
+        copy: vec![CopySheet {
+            sheet: "汇总".into(),
+            name: "汇总 副本".into(),
+            after: None,
+        }],
+        add: vec![AddSheet {
+            name: "新表".into(),
+            after: None,
+            rows: vec![vec!["='预算 表'!B4*2".into(), "=合计格+参数!A1".into()]],
+        }],
+        ..SheetEdit::default()
+    };
+    let out = engine_excel::sheets::edit(&samples::sheets_plain_xlsx(), &open, &req)
+        .unwrap()
+        .bytes
+        .unwrap();
+
+    let dir = std::env::temp_dir().join(format!("engine-excel-sheets-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let input = dir.join(format!("sheets-{}.xlsx", std::process::id()));
+    fs::write(&input, out).unwrap();
+    assert!(
+        Command::new("/usr/bin/open")
+            .args(["-g", "-b", "com.microsoft.Excel"])
+            .arg(&input)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let script = r#"on run argv
+set testName to item 1 of argv
+tell application "Microsoft Excel"
+    with timeout of 45 seconds
+        repeat 100 times
+            if exists workbook testName then exit repeat
+            delay 0.2
+        end repeat
+        set testBook to workbook testName
+        try
+            repeat with i from 1 to (count of worksheets of testBook)
+                calculate (worksheet i of testBook)
+            end repeat
+            save testBook
+        on error msg number num
+            close testBook saving no
+            error msg number num
+        end try
+        close testBook saving no
+    end timeout
+end tell
+end run"#;
+    let run = Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .arg(input.file_name().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "Excel 未完成打开、重算和保存：{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let bytes = fs::read(&input).unwrap();
+    let book = Book::open(&bytes, &open).unwrap();
+    let names: Vec<&str> = book.sheets.iter().map(|s| s.name.as_str()).collect();
+    // 副本先放在原表后面（第 3 个），再把「汇总」挪到第 1 个，别的保持先后
+    assert_eq!(names, ["汇总", "收支's 表", "汇总 副本", "Params", "新表"]);
+    let at = |sheet: &str, col: u32, row: u32| {
+        book.sheet(sheet).unwrap().cell(col, row).unwrap().clone()
+    };
+    for s in ["汇总", "汇总 副本"] {
+        let b1 = at(s, 2, 1);
+        assert_eq!(b1.value, Value::Number(6240.0), "{s}");
+        assert_eq!(b1.formula.as_deref(), Some("'收支''s 表'!B4+合计格"), "{s}");
+    }
+    assert_eq!(at("收支's 表", 2, 4).value, Value::Number(3120.0));
+    assert_eq!(at("新表", 1, 1).value, Value::Number(6240.0));
+    assert_eq!(at("新表", 2, 1).value, Value::Number(3121.0));
+    fs::remove_dir_all(dir).unwrap();
+}

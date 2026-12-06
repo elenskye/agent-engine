@@ -12,6 +12,9 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Cursor;
 
+mod sheets;
+pub use sheets::compare_sheets;
+
 /// 一处对不上。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Problem {
