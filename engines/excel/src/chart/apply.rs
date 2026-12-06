@@ -369,12 +369,20 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
     // 每张表上已经占了的地方（自动摆放时躲开），新建的图也算进去。
     let mut taken: HashMap<usize, Vec<(u32, u32, u32, u32)>> = HashMap::new();
 
+    // 改、删、新建都要在每一项里写 sheet；只写了顶层的（那是列出用的）时把这一点说出来。
+    let per_item = |item: &str, why: String| {
+        if item.trim().is_empty() && !req.sheet.trim().is_empty() && why.starts_with("sheet 写") {
+            format!("sheet 要写在每一项里（顶层的 sheet 只在列出时用）：{why}")
+        } else {
+            why
+        }
+    };
     for e in &req.delete {
         check(cancel)?;
         let r = (|| -> Result<std::result::Result<(usize, usize), String>> {
             let (i, n) = match plan.chart_sheet(&e.sheet, e.chart) {
                 Ok(x) => x,
-                Err(why) => return Ok(Err(why)),
+                Err(why) => return Ok(Err(per_item(&e.sheet, why))),
             };
             let on = &plan.all[i];
             if on.sheet.kind == SheetKind::Chart {
@@ -423,7 +431,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
         let r = (|| -> Result<std::result::Result<EditPlanned, String>> {
             let (i, n) = match plan.chart_sheet(&e.sheet, e.chart) {
                 Ok(x) => x,
-                Err(why) => return Ok(Err(why)),
+                Err(why) => return Ok(Err(per_item(&e.sheet, why))),
             };
             let on = &plan.all[i];
             let doc = &on.charts[n].doc;
@@ -444,13 +452,15 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
                     "{label}是数据透视图，只能列出：请在 Excel 里改透视表"
                 )));
             }
+            if e.series_in.is_some() && e.data.is_none() {
+                return Ok(Err(format!(
+                    "{label}：series_in 要和 data 一起给（只换系列方向也要把 data 照原样写上）"
+                )));
+            }
             if e.title.is_none() && e.data.is_none() && e.kind.is_none() {
                 return Ok(Err(format!(
                     "{label}：没有给要改的（title、data、type 至少一样）"
                 )));
-            }
-            if e.series_in.is_some() && e.data.is_none() {
-                return Ok(Err(format!("{label}：series_in 要和 data 一起给")));
             }
             if (e.data.is_some() || e.kind.is_some()) && !doc.editable {
                 return Ok(Err(format!(
@@ -533,7 +543,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
                 report.warnings.extend(warnings);
                 adds.push(c);
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => report.rejected.push(per_item(&a.sheet, why)),
         }
     }
     if !report.rejected.is_empty() {
@@ -861,12 +871,6 @@ fn edited(
                 axis_positions(&mut p, area, &cp, new_kind);
             }
             p.put(plot.start, plot.end, text);
-        }
-        if olds.len() > target && new_kind == "pie" {
-            warnings.push(format!(
-                "{label}：饼图只画第一个系列，其余 {} 个去掉了",
-                olds.len() - target
-            ));
         }
         dropped.sort_unstable();
         dropped.dedup();

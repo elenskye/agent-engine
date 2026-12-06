@@ -148,7 +148,36 @@ fn read_by_table_name() {
         rows: Some("8-9".into()),
         ..Read::default()
     });
-    assert_eq!(outside.unwrap_err().kind(), "bad_address");
+    let outside = outside.unwrap_err();
+    assert_eq!(outside.kind(), "bad_address");
+    assert_eq!(
+        outside.to_string(),
+        "「明细」占第 1–5 行，rows 写的第 8–9 行在它外面：rows 写它里面的行，或不写 table 按表读"
+    );
+    let wide = read(Read {
+        table: Some("明细".into()),
+        columns: Some("H-I".into()),
+        ..Read::default()
+    })
+    .unwrap_err();
+    assert_eq!(wide.kind(), "no_column");
+    assert!(
+        wide.to_string()
+            .starts_with("「明细」占 A–D 列，columns 写的列都在它外面（表头有：A 品名、"),
+        "{wide}"
+    );
+    // 名字对、sheet 写成了别的表：说它在哪张表上，不自相矛盾
+    let elsewhere = read(Read {
+        table: Some("明细".into()),
+        sheet: "清单".into(),
+        ..Read::default()
+    })
+    .unwrap_err();
+    assert_eq!(elsewhere.kind(), "no_table");
+    assert_eq!(
+        elsewhere.to_string(),
+        "表「清单」上没有叫「明细」的表格对象或透视表：表格对象「明细」在表「明细」上。sheet 写它所在的表，或不写"
+    );
     let missing = read(Read {
         table: Some("没有".into()),
         ..Read::default()
@@ -583,10 +612,12 @@ fn header_cells_must_be_written_exactly_as_the_column_name() {
     for value in [" 单价", "=\"单价\""] {
         let out = run(&source, change("B1", value));
         assert!(out.bytes.is_none(), "{value:?}");
+        let why = out.rejected.join("");
+        assert!(why.contains("列名「单价」"), "{value:?}: {why}");
+        assert!(why.starts_with("表「明细」B1 是表格对象"), "{why}");
         assert!(
-            out.rejected.join("").contains("列名「单价」"),
-            "{value:?}: {:?}",
-            out.rejected
+            why.contains("前面多空格、写成数或公式都不行；尾部的空格会去掉"),
+            "{why}"
         );
     }
     // ' 开头写成文字、末尾的空格去掉：写出来就是「单价」，放行。

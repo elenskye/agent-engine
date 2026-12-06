@@ -154,8 +154,16 @@ fn a_column_after_the_last_month_grows_the_row_totals() {
     };
     let result = public(&data, &request);
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
-    assert_eq!(result.warnings.len(), 4, "{:?}", result.warnings);
+    assert_eq!(result.warnings.len(), 6, "{:?}", result.warnings);
     assert!(result.warnings[0].ends_with("的范围会扩进新列"));
+    // 名称、条件格式停在 C 列：这一版不扩，只提醒
+    assert_eq!(
+        result.warnings[4..],
+        [
+            "定义的名称「月份」（表!$B$1:$C$1）没扩进新列",
+            "表「表」B2:C3 的条件格式没扩进新列"
+        ]
+    );
     let out = result.bytes.unwrap();
     assert_eq!(formula_of_cell(&out, "表", "E2"), "SUM(B2:D2)");
     assert_eq!(formula_of_cell(&out, "表", "D4"), "SUM(D2:D3)");
@@ -288,13 +296,13 @@ fn formulas_in_new_columns_count_columns_after_their_own_insert() {
         (
             Edit {
                 add_cols: vec![
-                    add_cols("", "D", 1, &[&["=E1*2+I1"]]),
+                    add_cols("", "D", 1, &[&["=D1*2+I1"]]),
                     add_cols("", "F", 1, &[&["y"]]),
                 ],
                 delete_cols: vec![delete_cols("", &["B", "G"])],
                 ..Edit::default()
             },
-            ("D1", "D1*2+H1"),
+            ("D1", "C1*2+H1"),
         ),
         (
             Edit {

@@ -168,6 +168,8 @@ pub(super) fn apply_edits(
             book.sheets[i].set(styles, has_styles, date1904, &strings, (col, row), value)?;
         }
     }
+    // 超链接随行列删掉时，它们的关系也要去掉：先记下原来用到的。
+    let old_links: Vec<_> = book.sheets.iter().map(|s| link_ids(&s.tail)).collect();
     // 再按和顺序无关的步骤增删行、列。
     let mut done: Vec<(String, Axis, u32, u32)> = vec![];
     let mut follow = Follow::read(data, &book, max_part, cancel)?;
@@ -265,6 +267,23 @@ pub(super) fn apply_edits(
             .filter(|t| t.changed)
             .map(|t| (t.part.clone(), t.xml.clone())),
     );
+    for (s, old) in book.sheets.iter().zip(&old_links) {
+        if !s.changed || old.is_empty() {
+            continue;
+        }
+        let now = link_ids(&s.tail);
+        let gone: std::collections::HashSet<String> = old.difference(&now).cloned().collect();
+        if gone.is_empty() {
+            continue;
+        }
+        let (dir, file) = s.part.rsplit_once('/').unwrap_or(("", &s.part));
+        let part = format!("{dir}/_rels/{file}.rels");
+        if let Some(rels) = read_part(data, &part, max_part)?
+            && let Some(new) = rels_without_links(&rels, &gone, &changed[&s.part])?
+        {
+            changed.insert(part, new);
+        }
+    }
     let styles_xml = if book.styles.xfs.len() > book.styles.read {
         read_part(data, STYLES, max_part)?.map(|x| with_new_xfs(&x, &book.styles))
     } else {

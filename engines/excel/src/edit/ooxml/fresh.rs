@@ -24,6 +24,7 @@ impl NewCells {
     /// `rows` 写成 `<row>` 们（不带 `sheetData`）。拒绝的原因带格子地址。
     pub(crate) fn rows(
         &mut self,
+        sheet: &str,
         rows: &[Vec<String>],
         cancel: Option<&Cancel>,
     ) -> Result<String, String> {
@@ -42,6 +43,12 @@ impl NewCells {
                 let col = ci as u32 + 1;
                 let v = typed(value, None, false, false, self.date1904)
                     .map_err(|e| format!("{}{n}：{e}", col_name(col)))?;
+                if let Typed::Formula(f) = &v
+                    && names_itself(f, sheet, col, n)
+                {
+                    let addr = cell_name(col, n);
+                    return Err(format!("{addr}：{}", self_loop(&addr)));
+                }
                 if v == Typed::Empty {
                     continue;
                 }

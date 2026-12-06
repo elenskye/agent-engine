@@ -57,6 +57,39 @@ pub(super) struct Workbook {
     pub(super) delete_checked: RefCell<HashMap<(usize, Axis), Result<(), String>>>,
 }
 
+/// 新行、新列、新表里的一个值：是公式就查写法，再查它是不是用到了自己。`at` 是这个值写进去后的
+/// (列, 行)，按「只做完这一条」的号算；`sheet` 是它所在的表（不带表名的引用指它）。
+pub(crate) fn new_formula_ok(
+    value: &str,
+    sheet: &str,
+    (col, row): (u32, u32),
+) -> Result<(), String> {
+    let Some(f) = value.trim().strip_prefix('=') else {
+        return Ok(());
+    };
+    let f =
+        formula_for_file(f.trim()).map_err(|e| format!("{e}（写进 {}）", cell_name(col, row)))?;
+    if names_itself(&f, sheet, col, row) {
+        let addr = cell_name(col, row);
+        return Err(format!("写进 {addr} 的{}", self_loop(&addr)));
+    }
+    Ok(())
+}
+
+/// 「3」或「3–5」。
+fn span_text(a: u32, b: u32, name: &dyn Fn(u32) -> String) -> String {
+    if a == b {
+        name(a)
+    } else {
+        format!("{}–{}", name(a), name(b))
+    }
+}
+
+/// 公式用到自己时的拒绝原因；`addr` 是这一格写进去后的位置。
+pub(crate) fn self_loop(addr: &str) -> String {
+    format!("公式用到了 {addr} 自己（循环引用）")
+}
+
 /// 一段 XML 里所有叫 `local` 的元素的文字。
 pub(super) fn texts_of(xml: &str, local: &str) -> Result<Vec<String>, String> {
     let mut r = Reader::from_str(xml);
@@ -258,6 +291,22 @@ impl Workbook {
                     .position(|s| s.name.to_lowercase() == want.to_lowercase())
             })
             .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.sheet_names()))
+    }
+
+    /// 拒绝原因前面带上是哪一处：`表「数据」B2：…`、`表「汇总」第 1 行后加的行：…`。原因已经从表名或这一处
+    /// 说起的不重复；表名认不出时只带这一处。
+    pub(super) fn located(&self, sheet: &str, what: &str, reason: String) -> String {
+        if reason.starts_with("表「") {
+            return reason;
+        }
+        let name = self.sheet_index(sheet).ok().map(|i| &self.sheets[i].name);
+        match (name, what.is_empty()) {
+            (Some(n), true) => format!("表「{n}」：{reason}"),
+            (Some(n), false) if reason.starts_with(what) => format!("表「{n}」{reason}"),
+            (Some(n), false) => format!("表「{n}」{what}：{reason}"),
+            (None, true) => reason,
+            (None, false) => format!("{what}：{reason}"),
+        }
     }
 
     pub(super) fn sheet_names(&self) -> String {
@@ -570,9 +619,16 @@ impl Workbook {
                 col_name(*c)
             ));
         }
-        for v in rows.iter().flatten() {
-            if let Some(f) = v.trim().strip_prefix('=') {
-                formula_for_file(f)?;
+        for (k, row) in rows.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                let at = (j as u32 + 1, after + 1 + k as u32);
+                new_formula_ok(v, &s.name, at).map_err(|e| match e.starts_with("写进") {
+                    true => format!(
+                        "{e}：新行按「只做完这一条」占第 {} 行，原来第 {after} 行下面的行往下挪；合计这类范围写入时会自己扩进新行",
+                        span_text(after + 1, after + rows.len() as u32, &|n| n.to_string())
+                    ),
+                    false => e,
+                })?;
             }
         }
         let text = rows
@@ -762,9 +818,17 @@ impl Workbook {
                 col_name(after)
             ));
         }
-        for v in cols.iter().flatten() {
-            if let Some(f) = v.trim().strip_prefix('=') {
-                formula_for_file(f)?;
+        for (j, col) in cols.iter().enumerate() {
+            for (k, v) in col.iter().enumerate() {
+                let at = (after + 1 + j as u32, from_row + k as u32);
+                new_formula_ok(v, &s.name, at).map_err(|e| match e.starts_with("写进") {
+                    true => format!(
+                        "{e}：新列按「只做完这一条」占 {} 列，原来的列从 {} 起往右挪",
+                        span_text(after + 1, after + count, &col_name),
+                        col_name(after + 1)
+                    ),
+                    false => e,
+                })?;
             }
         }
         let text = cols

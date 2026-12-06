@@ -676,7 +676,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         if !ok {
             continue;
         }
-        match cells.rows(&rows, open.cancel) {
+        match cells.rows(&a.name, &rows, open.cancel) {
             Ok(xml) => new_rows.push(xml),
             Err(why) => report.rejected.push(format!("新表「{}」{why}", a.name)),
         }

@@ -52,6 +52,9 @@ pub enum Error {
         have: Vec<String>,
         many: bool,
     },
+    /// 按表格对象、透视表读时（`table`）问的地方和它对不上：行、列在它外面，或它不在 `sheet` 那张表上。
+    /// `kind` 沿用 `bad_address`、`no_column`、`no_table`；`text` 是给模型的一句话。
+    TableScope { kind: &'static str, text: String },
 }
 
 impl Error {
@@ -79,6 +82,7 @@ impl Error {
             Error::Cancelled => "cancelled",
             Error::CsvNoFormat => "csv_no_format",
             Error::NoTable { .. } => "no_table",
+            Error::TableScope { kind, .. } => kind,
         }
     }
 }
@@ -146,6 +150,7 @@ impl fmt::Display for Error {
                 f,
                 "CSV、TSV 是纯文字，存不了格式（数字格式、字体、颜色、列宽、冻结）；请先另存成 .xlsx，或用 excel_create 建一份 .xlsx 再设格式"
             ),
+            Error::TableScope { text, .. } => write!(f, "{text}"),
             Error::NoTable { name, have, many } => {
                 if *many {
                     write!(

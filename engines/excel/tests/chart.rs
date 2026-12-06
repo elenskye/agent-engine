@@ -933,3 +933,78 @@ end run"#;
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn rows_after_the_last_month_name_the_charts_that_do_not_grow() {
+    let source = samples::charts_xlsx();
+    let result = edit(&source, &open(), &add_rows("销售", 13)).unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    let about: Vec<&String> = result
+        .warnings
+        .iter()
+        .filter(|w| w.contains("没扩进新行"))
+        .collect();
+    assert_eq!(about.len(), 3, "{:?}", result.warnings);
+    assert!(about[0].starts_with("表「销售」的图 1"), "{}", about[0]);
+    assert!(
+        about
+            .iter()
+            .all(|w| w.contains("用 excel_chart 的 edit 改这张图的 data")),
+        "{about:?}"
+    );
+    assert!(about[2].starts_with("表「汇总」的图 1"), "{}", about[2]);
+    // 同一个引用只说一次
+    assert_eq!(
+        about[0].matches("'销售'!$A$2:$A$13").count(),
+        1,
+        "{}",
+        about[0]
+    );
+    // 图表的数据确实没动
+    let out = result.bytes.unwrap();
+    assert_eq!(
+        charts(&out, "销售")[0].series[0].values.as_deref(),
+        Some("'销售'!$B$2:$B$13")
+    );
+}
+
+#[test]
+fn chart_refusals_say_what_to_write() {
+    let source = samples::charts_xlsx();
+    // 顶层 sheet 只给列出用
+    let why = rejected(
+        &source,
+        &req(json!({ "sheet": "销售", "delete": [{ "chart": 1 }] })),
+    );
+    assert!(
+        why.starts_with("sheet 要写在每一项里（顶层的 sheet 只在列出时用）"),
+        "{why}"
+    );
+    let why = rejected(
+        &source,
+        &req(json!({ "sheet": "销售", "edit": [{ "chart": 1, "title": "x" }] })),
+    );
+    assert!(why.starts_with("sheet 要写在每一项里"), "{why}");
+    // 只给 series_in
+    let why = rejected(
+        &source,
+        &req(json!({ "edit": [{ "sheet": "销售", "chart": 1, "series_in": "rows" }] })),
+    );
+    assert!(why.contains("series_in 要和 data 一起给"), "{why}");
+    // 换成饼图只提醒一次
+    let result = chart(
+        &source,
+        &open(),
+        &req(
+            json!({ "check_only": true, "edit": [{ "sheet": "销售", "chart": 1, "type": "pie" }] }),
+        ),
+    )
+    .unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    let pie: Vec<&String> = result
+        .warnings
+        .iter()
+        .filter(|w| w.contains("饼图只画第一个系列"))
+        .collect();
+    assert_eq!(pie.len(), 1, "{:?}", result.warnings);
+}

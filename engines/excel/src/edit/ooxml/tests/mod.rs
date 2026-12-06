@@ -4,6 +4,7 @@ use calamine::{Data, Reader as _};
 
 mod cells;
 mod cols;
+mod notes;
 mod rows;
 mod tails;
 

@@ -494,3 +494,43 @@ pub(super) fn without_calc_chain(xml: &str) -> Result<Option<String>, String> {
     }
     Ok(Some(output))
 }
+
+/// 表尾里超链接用到的关系编号（`r:id`）。
+pub(super) fn link_ids(tail: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut r = tail_reader(tail);
+    loop {
+        match r.read_event() {
+            Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "hyperlink" => {
+                out.extend(attr(&e, "id"));
+            }
+            Ok(Event::Eof) | Err(_) => return out,
+            _ => {}
+        }
+    }
+}
+
+/// 超链接随行列删掉后，工作表关系里没人再用的超链接关系去掉（关系一条不剩时留个空的 `Relationships`，同
+/// 图表那边）；`gone` 是删掉的超链接原来的关系编号，`xml` 是新的工作表。没要去的交 `None`。
+pub(super) fn rels_without_links(
+    rels: &str,
+    gone: &std::collections::HashSet<String>,
+    xml: &str,
+) -> Result<Option<String>, String> {
+    use crate::xml::patch::{Patches, parse};
+    let root = parse(rels).ok_or_else(bad)?;
+    let mut p = Patches::default();
+    for r in root.kids("Relationship") {
+        if let Some(id) = r.attr("Id")
+            && gone.contains(id)
+            && r.attr("Type").is_some_and(|t| t.ends_with("/hyperlink"))
+            && !xml.contains(&format!("\"{id}\""))
+        {
+            p.put(r.start, r.end, "");
+        }
+    }
+    if p.is_empty() {
+        return Ok(None);
+    }
+    p.apply(rels).map(Some).ok_or_else(bad)
+}

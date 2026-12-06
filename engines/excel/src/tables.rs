@@ -357,6 +357,7 @@ impl Book {
     pub(crate) fn scope(&self, want: &str, sheet: &str) -> Result<Scope> {
         let want = want.trim();
         let low = want.to_lowercase();
+        let sheet_given = sheet;
         let sheet = sheet.trim().to_lowercase();
         let on_sheet = |s: &str| sheet.is_empty() || s.to_lowercase() == sheet;
         let idx_of = |s: &str| self.sheets.iter().position(|x| x.name == s).unwrap_or(0);
@@ -397,6 +398,30 @@ impl Book {
                 ),
             });
         }
+        // 名字对、sheet 写成了别的表：说清它在哪张表上。
+        if !sheet.is_empty() {
+            let elsewhere: Vec<String> = tables
+                .iter()
+                .filter(|t| t.name.to_lowercase() == low || t.display_name.to_lowercase() == low)
+                .map(|t| format!("表格对象「{}」在表「{}」上", t.name, t.sheet))
+                .chain(
+                    pivots
+                        .iter()
+                        .filter(|p| p.name.to_lowercase() == low)
+                        .map(|p| format!("透视表「{}」在表「{}」上", p.name, p.sheet)),
+                )
+                .collect();
+            if !elsewhere.is_empty() {
+                return Err(Error::TableScope {
+                    kind: "no_table",
+                    text: format!(
+                        "表「{}」上没有叫「{want}」的表格对象或透视表：{}。sheet 写它所在的表，或不写",
+                        sheet_given.trim(),
+                        elsewhere.join("；")
+                    ),
+                });
+            }
+        }
         let have: Vec<String> = if found.len() > 1 {
             found
                 .iter()
@@ -424,12 +449,17 @@ impl Book {
 impl Scope {
     /// 行号范围限在它的范围里；整段在外面的报 `bad_address`。
     pub(crate) fn rows(&self, from: u32, to: Option<u32>) -> Result<(u32, Option<u32>)> {
+        let asked = match to {
+            Some(t) if t != from => format!("第 {from}–{t} 行"),
+            _ => format!("第 {from} 行"),
+        };
         let from = from.max(self.area.first_row);
         let to = to.map_or(self.area.last_row, |t| t.min(self.area.last_row));
         if from > to {
-            return Err(Error::BadAddress {
+            return Err(Error::TableScope {
+                kind: "bad_address",
                 text: format!(
-                    "rows 不在「{}」的第 {}–{} 行里",
+                    "「{}」占第 {}–{} 行，rows 写的{asked}在它外面：rows 写它里面的行，或不写 table 按表读",
                     self.name, self.area.first_row, self.area.last_row
                 ),
             });
@@ -445,12 +475,23 @@ impl Scope {
         }
         let kept: Vec<u32> = cols.into_iter().filter(|c| (a..=b).contains(c)).collect();
         if kept.is_empty() {
-            return Err(Error::NoColumn {
-                name: format!("{}–{} 以外的列", col_name(a), col_name(b)),
-                have: header
-                    .iter()
-                    .map(|(c, h)| format!("{} {h}", col_name(*c)))
-                    .collect(),
+            let have: Vec<String> = header
+                .iter()
+                .map(|(c, h)| format!("{} {h}", col_name(*c)))
+                .collect();
+            let have = if have.is_empty() {
+                String::new()
+            } else {
+                format!("（表头有：{}）", have.join("、"))
+            };
+            return Err(Error::TableScope {
+                kind: "no_column",
+                text: format!(
+                    "「{}」占 {}–{} 列，columns 写的列都在它外面{have}：columns 写它里面的列，或不写 table 按表读",
+                    self.name,
+                    col_name(a),
+                    col_name(b)
+                ),
             });
         }
         Ok(kept)

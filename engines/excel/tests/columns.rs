@@ -142,7 +142,7 @@ fn a_refused_column_keeps_the_whole_batch_back() {
     assert_eq!(
         result.rejected,
         [
-            "「不是列」不是列字母（写 D 这样的）",
+            "表「开销」：「不是列」不是列字母（写 D 这样的）",
             "表「开销」B2 所在列也在删除清单中",
         ]
     );

@@ -171,7 +171,7 @@ fn finish(mut result: EditResult, name: &str, check_only: bool) -> Result<Output
         }
         None => None,
     };
-    Ok(edit_output(result, file, check_only))
+    Ok(edit_output(result, file, check_only, false))
 }
 
 /// 交给 App 的 `data`：去掉顶层值为 `null` 的字段（清单里这些字段是「有才给」）。
@@ -365,7 +365,7 @@ fn excel_create(
     }
     let mut result = edit::create_limited(&sheets, limits, Some(ctx.cancel)).map_err(tool_error)?;
     let file = result.bytes.take().map(|out| (name, XLSX_MIME, out));
-    Ok(edit_output(result, file, false))
+    Ok(edit_output(result, file, false, true))
 }
 
 fn excel_sheet(
@@ -416,6 +416,7 @@ fn edit_output(
     result: EditResult,
     file: Option<(String, &str, Vec<u8>)>,
     check_only: bool,
+    blocks: bool,
 ) -> Output {
     let EditResult {
         preview,
@@ -445,7 +446,12 @@ fn edit_output(
         if !lines.is_empty() {
             output.text.push_str(&format!("\n\n**{heading}**"));
             for line in lines {
-                output.text.push_str(&format!("\n- {}", fence(line)));
+                // 新建的预览一张表一段（表名加表格），不放进列表项里。
+                if blocks && heading == "预览" {
+                    output.text.push_str(&format!("\n\n{}", fence(line)));
+                } else {
+                    output.text.push_str(&format!("\n- {}", fence(line)));
+                }
             }
         }
     }

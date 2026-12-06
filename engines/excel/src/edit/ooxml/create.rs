@@ -135,13 +135,14 @@ pub(super) fn new_xlsx(
     for (i, s) in sheets.iter().enumerate() {
         let mut body = String::new();
         let mut widths: Vec<f64> = vec![];
+        let here = |what: String| format!("表「{}」{what}", s.name);
         if s.rows.len() > MAX_ROW as usize {
-            return Err("超出了 Excel 的行数".into());
+            return Err(here("超出了 Excel 的行数".into()).into());
         }
         for (ri, row) in s.rows.iter().enumerate() {
             check_cancel(cancel)?;
             if row.len() > MAX_COL as usize {
-                return Err("超出了 Excel 的列数".into());
+                return Err(here(format!("第 {} 行超出了 Excel 的列数", ri + 1)).into());
             }
             let n = ri as u32 + 1;
             body.push_str(&format!("<row r=\"{n}\">"));
@@ -151,7 +152,14 @@ pub(super) fn new_xlsx(
                     widths.resize(ci + 1, 6.0);
                 }
                 widths[ci] = widths[ci].max(text_width(value));
-                let v = typed(value, None, false, false, false)?;
+                let addr = cell_name(col, n);
+                let v = typed(value, None, false, false, false)
+                    .map_err(|e| here(format!("{addr}：{e}")))?;
+                if let Typed::Formula(f) = &v
+                    && names_itself(f, &s.name, col, n)
+                {
+                    return Err(here(format!("{addr}：{}", self_loop(&addr))).into());
+                }
                 if v == Typed::Empty {
                     continue;
                 }
@@ -213,8 +221,8 @@ pub(super) fn new_xlsx(
     Ok(made)
 }
 
-/// 用 Markdown 预览每张表的前几行。
-pub(super) fn preview(sheets: &[NewSheet]) -> String {
+/// 用 Markdown 预览每张表的前几行：一张表一段，都是表名加表格。
+pub(super) fn preview(sheets: &[NewSheet]) -> Vec<String> {
     const ROWS: usize = 30;
     sheets
         .iter()
@@ -233,7 +241,7 @@ pub(super) fn preview(sheets: &[NewSheet]) -> String {
                         .join(" | ")
                 )
             };
-            let mut out = vec![format!("**{}**", s.name), String::new()];
+            let mut out = vec![format!("表「{}」：", s.name), String::new()];
             if let Some(h) = s.rows.first() {
                 out.push(line(h));
                 out.push(format!("|{}", " --- |".repeat(width)));
@@ -245,6 +253,5 @@ pub(super) fn preview(sheets: &[NewSheet]) -> String {
             }
             out.join("\n")
         })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .collect()
 }

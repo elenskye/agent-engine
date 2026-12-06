@@ -248,7 +248,7 @@ fn a_new_workbook() {
         value(&sheet_of(&out, "预算 十月"), 3, 1),
         Data::String("水费".into())
     );
-    assert!(preview(&sheets).contains("| 房租 | 3000 | 2026-10-01 | 12.5% | =B2*2 |"));
+    assert!(preview(&sheets)[0].contains("| 房租 | 3000 | 2026-10-01 | 12.5% | =B2*2 |"));
     assert!(new_xlsx(&[], None).is_err());
 }
 

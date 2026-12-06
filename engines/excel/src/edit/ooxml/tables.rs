@@ -316,7 +316,7 @@ impl Workbook {
                 let name = crate::xml::ooxml_unescape(&column.name);
                 if !matches!(written, Some(Typed::Text(x)) if *x == name) {
                     return Err(format!(
-                        "{} 是表格对象「{}」的列名「{name}」，表头格子的字要和列名一模一样（多一个空格、写成数或公式都不行），改了 Excel 打开要修复：列名请在 Excel 里改",
+                        "{} 是表格对象「{}」的列名「{name}」，表头格子的字要和列名一模一样（前面多空格、写成数或公式都不行；尾部的空格会去掉），改了 Excel 打开要修复：列名请在 Excel 里改",
                         cell_name(col, row),
                         t.now.name
                     ));

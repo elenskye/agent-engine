@@ -454,6 +454,31 @@ fn new_sheets_get_values_and_old_names_in_formulas() {
     );
     assert!(why.contains("用到要删的表「汇总」"), "{why}");
     assert!(why.contains("没有叫「没有」的表"), "{why}");
+    // 新表里的公式用到所在的格子自己：带新表名和格子
+    let why = rejected(
+        &source,
+        &SheetEdit {
+            add: vec![AddSheet {
+                name: "新".into(),
+                after: None,
+                rows: vec![vec!["1".into(), "=SUM(A1:B1)".into()]],
+            }],
+            ..SheetEdit::default()
+        },
+    );
+    assert_eq!(why, "新表「新」B1：公式用到了 B1 自己（循环引用）");
+    let (_, result) = ok(
+        &source,
+        &SheetEdit {
+            add: vec![AddSheet {
+                name: "新".into(),
+                after: None,
+                rows: vec![vec!["1".into(), "=A1+新!A1+汇总!B1".into()]],
+            }],
+            ..SheetEdit::default()
+        },
+    );
+    assert!(result.rejected.is_empty());
 }
 
 #[test]

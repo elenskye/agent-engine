@@ -404,6 +404,14 @@ fn create_outputs_a_readable_workbook_attachment() {
     .unwrap();
     assert_eq!(out.data["rejected"], json!([]));
     assert_eq!(out.data["name"], "预算.xlsx");
+    // 预览一张表一段，写法一样，不放进列表项
+    assert_eq!(out.data["preview"].as_array().unwrap().len(), 2);
+    assert!(
+        out.text.contains("**预览**\n\n表「支出」：\n\n| 项目 | 金额 |\n| --- | --- |\n| 房租 | 3000 |\n\n表「收入」：\n\n| 项目 | 金额 |"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("- 表「"), "{}", out.text);
     assert_eq!(out.attachments.len(), 1);
     let attachment = out.attachments.pop().unwrap();
     assert_eq!(attachment.filename, "预算.xlsx");

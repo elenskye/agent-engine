@@ -1,0 +1,279 @@
+//! 不拒、只提醒的两类：删行列让公式、超链接新冒出 `#REF!`；加在范围末尾的行列，格子公式扩进去了，
+//! 图表、定义的名称、数据验证、条件格式没扩。地址都按改之前的号。
+use super::*;
+
+/// 每张表一条提醒最多点名几处。
+const SHOWN: usize = 5;
+
+/// 「B3、C4、D5 等 8 格」。
+fn listed(cells: &[String], unit: &str) -> String {
+    let head = cells
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("、");
+    if cells.len() > SHOWN {
+        format!("{head} 等 {} {unit}", cells.len())
+    } else {
+        head
+    }
+}
+
+/// 这一批每张表删掉的行、列（排好、去重）：(表名, 方向, 号)。
+fn removals(ops: &[Op]) -> Vec<(String, Axis, Vec<u32>)> {
+    let mut out: Vec<(String, Axis, Vec<u32>)> = vec![];
+    for op in ops {
+        let (sheet, axis, n) = match op {
+            Op::DeleteRow { sheet, row } => (sheet, Axis::Row, *row),
+            Op::DeleteCol { sheet, col } => (sheet, Axis::Col, *col),
+            _ => continue,
+        };
+        match out.iter_mut().find(|(s, a, _)| s == sheet && *a == axis) {
+            Some((_, _, all)) => all.push(n),
+            None => out.push((sheet.clone(), axis, vec![n])),
+        }
+    }
+    for (_, _, all) in &mut out {
+        all.sort_unstable();
+        all.dedup();
+    }
+    out
+}
+
+fn shift_of(axis: Axis, gone: &[u32]) -> Shift<'_> {
+    match axis {
+        Axis::Row => Shift::Delete(gone),
+        Axis::Col => Shift::DeleteCols(gone),
+    }
+}
+
+/// 照这一批所有的删除挪一遍；认不出的交 `None`（不提醒）。
+fn after_deletes(text: &str, here: &str, gone: &[(String, Axis, Vec<u32>)]) -> Option<String> {
+    let mut f = text.to_string();
+    for (sheet, axis, rows) in gone {
+        f = shift_formula(&f, here, sheet, shift_of(*axis, rows)).ok()?;
+    }
+    Some(f)
+}
+
+/// 删行列后新冒出 `#REF!` 的格子公式和超链接（所有表上的），每张表一条提醒。照 Excel 不拒。
+pub(super) fn ref_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
+    let gone = removals(ops);
+    if gone.is_empty() {
+        return vec![];
+    }
+    let deleted = |sheet: &str, col: u32, row: u32| {
+        gone.iter().any(|(s, axis, all)| {
+            s == sheet
+                && all
+                    .binary_search(&match axis {
+                        Axis::Row => row,
+                        Axis::Col => col,
+                    })
+                    .is_ok()
+        })
+    };
+    let broken = |text: &str, here: &str| {
+        !text.contains("#REF!")
+            && after_deletes(text, here, &gone).is_some_and(|f| f.contains("#REF!"))
+    };
+    let mut out = vec![];
+    for s in &book.sheets {
+        if check_cancel(book.cancel.as_ref()).is_err() {
+            return out;
+        }
+        // 这一批改成的值：公式照它查，改成别的就不查原来的公式。
+        let mut set: HashMap<(u32, u32), &str> = HashMap::new();
+        for op in ops {
+            if let Op::Cell { sheet, cell, value } = op
+                && *sheet == s.name
+                && let Some(at) = parse_addr(cell)
+            {
+                set.insert(at, value);
+            }
+        }
+        let mut cells: Vec<(u32, u32)> = vec![];
+        for r in &s.rows {
+            for c in &r.cells {
+                if set.contains_key(&(c.col, r.r)) || deleted(&s.name, c.col, r.r) {
+                    continue;
+                }
+                if let Some(f) = book.formula_text(s, r.r, c)
+                    && broken(&f, &s.name)
+                {
+                    cells.push((c.col, r.r));
+                }
+            }
+        }
+        for (&(col, row), value) in &set {
+            if let Some(f) = value.trim().strip_prefix('=')
+                && !deleted(&s.name, col, row)
+                && let Ok(f) = formula_for_file(f.trim())
+                && broken(&f, &s.name)
+            {
+                cells.push((col, row));
+            }
+        }
+        cells.sort_unstable_by_key(|&(c, r)| (r, c));
+        if !cells.is_empty() {
+            let names: Vec<String> = cells.iter().map(|&(c, r)| cell_name(c, r)).collect();
+            out.push(format!(
+                "表「{}」{} 的公式用到的格子被删掉，会变成 #REF!（地址按改之前的号）",
+                s.name,
+                listed(&names, "格")
+            ));
+        }
+        let links: Vec<String> = hyperlinks(&s.tail)
+            .into_iter()
+            .filter(|(at, location)| {
+                let own_gone = gone.iter().any(|(sheet, axis, all)| {
+                    *sheet == s.name && kept_sqref(at, shift_of(*axis, all)).is_none()
+                });
+                !own_gone && broken(location, &s.name)
+            })
+            .map(|(at, location)| format!("{at}（指向 {location}）"))
+            .collect();
+        if !links.is_empty() {
+            out.push(format!(
+                "表「{}」{} 的超链接指向的格子被删掉，会变成 #REF!（地址按改之前的号）",
+                s.name,
+                listed(&links, "个")
+            ));
+        }
+    }
+    out
+}
+
+/// 表尾里点到本工作簿位置的超链接：(格子, location)。
+fn hyperlinks(tail: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut r = tail_reader(tail);
+    loop {
+        match r.read_event() {
+            Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "hyperlink" => {
+                if let (Some(at), Some(location)) = (attr(&e, "ref"), attr(&e, "location")) {
+                    out.push((at, location));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return out,
+            _ => {}
+        }
+    }
+}
+
+/// 表尾里的条件格式、数据验证：(哪一种, 范围)。
+fn rule_ranges(tail: &str) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    let mut r = tail_reader(tail);
+    loop {
+        match r.read_event() {
+            Ok(Event::Empty(e) | Event::Start(e)) => {
+                let kind = match e.local_name().as_ref() {
+                    "conditionalFormatting" => "条件格式",
+                    "dataValidation" => "数据验证",
+                    _ => continue,
+                };
+                if let Some(sqref) = attr(&e, "sqref") {
+                    out.push((kind, sqref));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return out,
+            _ => {}
+        }
+    }
+}
+
+/// 一段范围在 `axis` 方向上停在第 `after` 号、至少两格长（和格子公式扩进新行的条件一样）。
+fn piece_ends_at(piece: &str, axis: Axis, after: u32) -> bool {
+    Area::parse(piece).is_some_and(|a| {
+        let (lo, hi) = match axis {
+            Axis::Row => (a.first_row, a.last_row),
+            Axis::Col => (a.first_col, a.last_col),
+        };
+        hi == after && lo < after
+    })
+}
+
+/// 工作簿里定义的名称：(名字, 引用)。Excel 自己用的（`_xlnm.` 开头）不算。
+fn defined_names(workbook: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut r = Reader::from_str(workbook);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "definedName" => {
+                let name = attr(&e, "name").unwrap_or_default();
+                let end = e.to_end().into_owned();
+                let Ok(span) = r.read_to_end(end.name()) else {
+                    return out;
+                };
+                if !name.starts_with("_xlnm.") {
+                    out.push((
+                        name,
+                        unescape_raw(&workbook[span.start as usize..span.end as usize]),
+                    ));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return out,
+            _ => {}
+        }
+    }
+}
+
+/// 在 `sheet` 第 `after` 行（列）后加行（列）时，范围正好停在那里、不会扩进新行（列）的图表、定义的名称、
+/// 数据验证、条件格式，每样一句提醒（格子公式的扩展另有提醒）。
+pub(super) fn not_grown(
+    book: &Workbook,
+    charts: &[crate::chart::ChartInfo],
+    workbook: Option<&str>,
+    (axis, sheet, after): (Axis, &str, u32),
+) -> Vec<String> {
+    let unit = axis.unit();
+    let ends = |f: &str| grows_into(axis, f, "", sheet, 0, after);
+    let mut out = vec![];
+    for c in charts {
+        let refs = c.series.iter().flat_map(|s| {
+            [&s.name_ref, &s.categories, &s.values]
+                .into_iter()
+                .flatten()
+        });
+        let mut hit: Vec<&String> = vec![];
+        for f in refs.filter(|f| ends(f)) {
+            if !hit.contains(&f) {
+                hit.push(f);
+            }
+        }
+        if hit.is_empty() {
+            continue;
+        }
+        let place = if c.chartsheet { "图表页" } else { "表" };
+        let title = c
+            .title
+            .as_deref()
+            .map_or(" ".to_string(), |t| format!("「{t}」"));
+        let refs: Vec<&str> = hit.iter().map(|f| f.as_str()).collect();
+        out.push(format!(
+            "{place}「{}」的图 {}{title}的数据（{}）没扩进新{unit}：要的话用 excel_chart 的 edit 改这张图的 data",
+            c.sheet,
+            c.chart,
+            refs.join("、")
+        ));
+    }
+    for (name, f) in workbook.map(defined_names).unwrap_or_default() {
+        if ends(&f) {
+            out.push(format!("定义的名称「{name}」（{f}）没扩进新{unit}"));
+        }
+    }
+    if let Ok(i) = book.sheet_index(sheet) {
+        let s = &book.sheets[i];
+        for (kind, sqref) in rule_ranges(&s.tail) {
+            if sqref
+                .split_whitespace()
+                .any(|piece| piece_ends_at(piece, axis, after))
+            {
+                out.push(format!("表「{}」{sqref} 的{kind}没扩进新{unit}", s.name));
+            }
+        }
+    }
+    out
+}

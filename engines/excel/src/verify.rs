@@ -1237,11 +1237,11 @@ mod tests {
             ),
             (
                 Edit {
-                    add_rows: vec![add("", 4, &[&["=A5*2+A9"]]), add("", 6, &[&["y"]])],
+                    add_rows: vec![add("", 4, &[&["=A4*2+A9"]]), add("", 6, &[&["y"]])],
                     delete_rows: vec![delete("", &[2, 7])],
                     ..Edit::default()
                 },
-                (4, "A4*2+A8"),
+                (4, "A3*2+A8"),
             ),
             (
                 Edit {
