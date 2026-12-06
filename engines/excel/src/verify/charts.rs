@@ -558,7 +558,6 @@ fn data_sheet(sheets: &[Sheet], home: usize, data: &str) -> Result<usize> {
 /// `excel_chart` 写出后的核对。
 pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'_>) -> Result<()> {
     let cancel = open.cancel;
-    let check = || cancel.map_or(Ok(()), Cancel::check);
     let max = open.limits.max_part;
     let (old, new) = (Zip::open(before, max)?, Zip::open(after, max)?);
     let (os, ns) = (sheets_of(&old)?, sheets_of(&new)?);
@@ -570,8 +569,23 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
     {
         return fail();
     }
+    let used_cols = same_cells(before, after, cancel)?;
+    let plan = Expected::of(&os, &old, request, &used_cols, cancel)?;
+    plan.objects_match(&os, &ns, &old, &new, cancel)?;
+    let may_change = plan.parts_match(&os, &ns, &old, &new, cancel)?;
+    package_whole(&old, &new, &ns, &may_change, cancel)
+}
 
-    // 格子一格不变（calamine 读新旧两份）。
+fn check(cancel: Option<&Cancel>) -> Result<()> {
+    cancel.map_or(Ok(()), |c| Ok(c.check()?))
+}
+
+/// 格子一格不变（calamine 读新旧两份）。交每张工作表用到的最右一列（新图默认放在它右边）。
+fn same_cells(
+    before: &[u8],
+    after: &[u8],
+    cancel: Option<&Cancel>,
+) -> Result<HashMap<String, u32>> {
     let mut ob = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let mut nb = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     if ob.sheets_metadata() != nb.sheets_metadata() {
@@ -579,7 +593,7 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
     }
     let mut used_cols: HashMap<String, u32> = HashMap::new();
     for s in ob.sheets_metadata().to_vec() {
-        check()?;
+        check(cancel)?;
         if s.typ != SheetType::WorkSheet {
             continue;
         }
@@ -587,284 +601,346 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
         used_cols.insert(s.name.clone(), a.keys().map(|(_, c)| *c).max().unwrap_or(0));
         check_contents(a, worksheet(&mut nb, &s.name, cancel)?)?;
     }
+    Ok(used_cols)
+}
 
-    // 每张表改完以后的东西。
-    let mut wants: Vec<Vec<Want>> = os
-        .iter()
-        .map(|s| {
-            (0..s.objs.len())
-                .map(|i| Want::Old {
-                    obj: i,
-                    docs: HashMap::new(),
-                })
-                .collect()
-        })
-        .collect();
-    let mut deleted: Vec<(usize, usize)> = vec![];
-    let mut edited_parts: HashSet<String> = HashSet::new();
-    for d in &request.delete {
-        let i = sheet_for(&os, &d.sheet, true)?;
-        let (obj, k) = *charts_on(&os[i])
-            .get((d.chart as usize).wrapping_sub(1))
-            .ok_or(Error::VerifyFailed)?;
-        // 组合里的图删不了（整个锚点会带走组合里别的东西），写入器该拒绝。
-        if os[i].objs[obj].charts[k].1 {
-            return fail();
-        }
-        deleted.push((i, obj));
-    }
-    for e in &request.edit {
-        check()?;
-        let i = sheet_for(&os, &e.sheet, true)?;
-        let (obj, k) = *charts_on(&os[i])
-            .get((e.chart as usize).wrapping_sub(1))
-            .ok_or(Error::VerifyFailed)?;
-        let chart = os[i].objs[obj].charts[k].0.clone();
-        let mut doc = doc_at(&old, &chart)?;
-        if let Some(t) = &e.title {
-            let t = t.trim();
-            doc.title = (!t.is_empty()).then(|| t.to_string());
-        }
-        if let Some(k) = &e.kind {
-            doc.kind = k.trim().to_string();
-        }
-        if let Some(data) = &e.data {
-            doc.series = expected_series(&os, i, data, e.series_in.as_deref().map(str::trim))?;
-        }
-        if doc.kind == "pie" {
-            doc.series.truncate(1);
-        }
-        edited_parts.insert(part_of(&chart).to_lowercase());
-        if let Want::Old { docs, .. } = &mut wants[i][obj] {
-            docs.insert(k, doc);
-        }
-    }
-    for (i, obj) in &deleted {
-        wants[*i].retain(|w| !matches!(w, Want::Old { obj: o, .. } if o == obj));
-    }
-    let mut taken: HashMap<usize, Vec<(u32, u32, u32, u32)>> = HashMap::new();
-    let mut added_on: HashSet<usize> = HashSet::new();
-    for a in &request.add {
-        check()?;
-        let i = sheet_for(&os, &a.sheet, false)?;
-        added_on.insert(i);
-        let mut series = expected_series(&os, i, &a.data, a.series_in.as_deref().map(str::trim))?;
-        let kind = a.kind.trim().to_string();
-        if kind == "pie" {
-            series.truncate(1);
-        }
-        let (cols, rows) = a
-            .size
-            .map_or((DEFAULT_COLS, DEFAULT_ROWS), |s| (s.cols, s.rows));
-        let rects = taken.entry(i).or_insert_with(|| {
-            os[i]
-                .objs
-                .iter()
-                .filter_map(|o| o.anchors.first().and_then(rect))
-                .collect()
-        });
-        let (c0, r0) = match a.at.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
-            Some(at) => {
-                let (c, r) = cell(at).ok_or(Error::VerifyFailed)?;
-                (c - 1, r - 1)
-            }
-            None => {
-                let d = data_sheet(&os, i, &a.data)?;
-                let data_end = if d == i {
-                    let (_, range) = a
-                        .data
-                        .trim()
-                        .rsplit_once('!')
-                        .unwrap_or(("", a.data.trim()));
-                    range
-                        .split(':')
-                        .filter_map(cell)
-                        .map(|(c, _)| c)
-                        .max()
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                let used = used_cols.get(&os[i].name).copied().unwrap_or(0);
-                let c0 = used.max(data_end) + 2;
-                let free = |r: u32| {
-                    !rects.iter().any(|&(a1, a2, b1, b2)| {
-                        c0 < a2 && a1 < c0 + cols && r < b2 && b1 < r + rows
+/// 从请求排出的、每张表改完以后的东西。
+struct Expected {
+    wants: Vec<Vec<Want>>,
+    /// 删掉的东西：(第几张表, 第几个)。
+    deleted: Vec<(usize, usize)>,
+    /// 改过的图的部件（小写）。
+    edited_parts: HashSet<String>,
+    /// 加了图的表。
+    added_on: HashSet<usize>,
+}
+
+impl Expected {
+    fn of(
+        os: &[Sheet],
+        old: &Zip<'_>,
+        request: &ChartRequest,
+        used_cols: &HashMap<String, u32>,
+        cancel: Option<&Cancel>,
+    ) -> Result<Expected> {
+        let mut wants: Vec<Vec<Want>> = os
+            .iter()
+            .map(|s| {
+                (0..s.objs.len())
+                    .map(|i| Want::Old {
+                        obj: i,
+                        docs: HashMap::new(),
                     })
-                };
-                let mut tries: Vec<u32> = rects.iter().map(|x| x.3 + 1).collect();
-                tries.push(0);
-                tries.sort_unstable();
-                let r0 = tries.into_iter().find(|&r| free(r)).unwrap_or(0);
-                (c0, r0)
+                    .collect()
+            })
+            .collect();
+        let mut deleted: Vec<(usize, usize)> = vec![];
+        let mut edited_parts: HashSet<String> = HashSet::new();
+        for d in &request.delete {
+            let i = sheet_for(os, &d.sheet, true)?;
+            let (obj, k) = *charts_on(&os[i])
+                .get((d.chart as usize).wrapping_sub(1))
+                .ok_or(Error::VerifyFailed)?;
+            // 组合里的图删不了（整个锚点会带走组合里别的东西），写入器该拒绝。
+            if os[i].objs[obj].charts[k].1 {
+                return fail();
             }
-        };
-        rects.push((c0, c0 + cols, r0, r0 + rows));
-        let p = |col: u32, row: u32| P {
-            col,
-            col_off: 0,
-            row,
-            row_off: 0,
-        };
-        let title = a
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(String::from);
-        wants[i].push(Want::New {
-            from: p(c0, r0),
-            to: p(c0 + cols, r0 + rows),
-            doc: Doc {
-                kind,
-                title,
-                series,
-            },
-        });
+            deleted.push((i, obj));
+        }
+        for e in &request.edit {
+            check(cancel)?;
+            let i = sheet_for(os, &e.sheet, true)?;
+            let (obj, k) = *charts_on(&os[i])
+                .get((e.chart as usize).wrapping_sub(1))
+                .ok_or(Error::VerifyFailed)?;
+            let chart = os[i].objs[obj].charts[k].0.clone();
+            let mut doc = doc_at(old, &chart)?;
+            if let Some(t) = &e.title {
+                let t = t.trim();
+                doc.title = (!t.is_empty()).then(|| t.to_string());
+            }
+            if let Some(k) = &e.kind {
+                doc.kind = k.trim().to_string();
+            }
+            if let Some(data) = &e.data {
+                doc.series = expected_series(os, i, data, e.series_in.as_deref().map(str::trim))?;
+            }
+            if doc.kind == "pie" {
+                doc.series.truncate(1);
+            }
+            edited_parts.insert(part_of(&chart).to_lowercase());
+            if let Want::Old { docs, .. } = &mut wants[i][obj] {
+                docs.insert(k, doc);
+            }
+        }
+        for (i, obj) in &deleted {
+            wants[*i].retain(|w| !matches!(w, Want::Old { obj: o, .. } if o == obj));
+        }
+        let mut taken: HashMap<usize, Vec<(u32, u32, u32, u32)>> = HashMap::new();
+        let mut added_on: HashSet<usize> = HashSet::new();
+        for a in &request.add {
+            check(cancel)?;
+            let i = sheet_for(os, &a.sheet, false)?;
+            added_on.insert(i);
+            let mut series =
+                expected_series(os, i, &a.data, a.series_in.as_deref().map(str::trim))?;
+            let kind = a.kind.trim().to_string();
+            if kind == "pie" {
+                series.truncate(1);
+            }
+            let (cols, rows) = a
+                .size
+                .map_or((DEFAULT_COLS, DEFAULT_ROWS), |s| (s.cols, s.rows));
+            let rects = taken.entry(i).or_insert_with(|| {
+                os[i]
+                    .objs
+                    .iter()
+                    .filter_map(|o| o.anchors.first().and_then(rect))
+                    .collect()
+            });
+            let (c0, r0) = match a.at.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                Some(at) => {
+                    let (c, r) = cell(at).ok_or(Error::VerifyFailed)?;
+                    (c - 1, r - 1)
+                }
+                None => free_spot(os, i, &a.data, used_cols, rects, (cols, rows))?,
+            };
+            rects.push((c0, c0 + cols, r0, r0 + rows));
+            let p = |col: u32, row: u32| P {
+                col,
+                col_off: 0,
+                row,
+                row_off: 0,
+            };
+            let title = a
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(String::from);
+            wants[i].push(Want::New {
+                from: p(c0, r0),
+                to: p(c0 + cols, r0 + rows),
+                doc: Doc {
+                    kind,
+                    title,
+                    series,
+                },
+            });
+        }
+        Ok(Expected {
+            wants,
+            deleted,
+            edited_parts,
+            added_on,
+        })
     }
 
-    // 逐张表比：东西的个数、先后、锚点、图。
-    for (i, list) in wants.iter().enumerate() {
-        check()?;
-        let got = &ns[i].objs;
-        if got.len() != list.len() {
-            return fail();
-        }
-        for (w, g) in list.iter().zip(got) {
-            match w {
-                Want::Old { obj, docs } => {
-                    let o = &os[i].objs[*obj];
-                    if o.anchors != g.anchors || o.charts.len() != g.charts.len() {
-                        return fail();
-                    }
-                    for (k, ((oc, og), (gc, gg))) in o.charts.iter().zip(&g.charts).enumerate() {
-                        if oc != gc || og != gg {
+    /// 逐张表比：东西的个数、先后、锚点、图。
+    fn objects_match(
+        &self,
+        os: &[Sheet],
+        ns: &[Sheet],
+        old: &Zip<'_>,
+        new: &Zip<'_>,
+        cancel: Option<&Cancel>,
+    ) -> Result<()> {
+        for (i, list) in self.wants.iter().enumerate() {
+            check(cancel)?;
+            let got = &ns[i].objs;
+            if got.len() != list.len() {
+                return fail();
+            }
+            for (w, g) in list.iter().zip(got) {
+                match w {
+                    Want::Old { obj, docs } => {
+                        let o = &os[i].objs[*obj];
+                        if o.anchors != g.anchors || o.charts.len() != g.charts.len() {
                             return fail();
                         }
-                        let want = match docs.get(&k) {
-                            Some(d) => d.clone(),
-                            None => doc_at(&old, oc)?,
+                        for (k, ((oc, og), (gc, gg))) in o.charts.iter().zip(&g.charts).enumerate()
+                        {
+                            if oc != gc || og != gg {
+                                return fail();
+                            }
+                            let want = match docs.get(&k) {
+                                Some(d) => d.clone(),
+                                None => doc_at(old, oc)?,
+                            };
+                            if doc_at(new, gc)? != want {
+                                return fail();
+                            }
+                        }
+                    }
+                    Want::New { from, to, doc } => {
+                        let [a] = g.anchors.as_slice() else {
+                            return fail();
                         };
-                        if doc_at(&new, gc)? != want {
+                        if a.tag != "twoCellAnchor" || a.from != Some(*from) || a.to != Some(*to) {
+                            return fail();
+                        }
+                        let [(gc, false)] = g.charts.as_slice() else {
+                            return fail();
+                        };
+                        if old.name(part_of(gc)).is_some() || doc_at(new, gc)? != *doc {
                             return fail();
                         }
                     }
                 }
-                Want::New { from, to, doc } => {
-                    let [a] = g.anchors.as_slice() else {
-                        return fail();
-                    };
-                    if a.tag != "twoCellAnchor" || a.from != Some(*from) || a.to != Some(*to) {
-                        return fail();
-                    }
-                    let [(gc, false)] = g.charts.as_slice() else {
-                        return fail();
-                    };
-                    if old.name(part_of(gc)).is_some() || doc_at(&new, gc)? != *doc {
-                        return fail();
-                    }
-                }
             }
         }
+        Ok(())
     }
 
-    // 部件：没点名的逐字节一样；删掉的只能是删了的图和它独有的部件；新的只能是图、drawing 和关系。
-    let mut may_change: HashSet<String> = HashSet::new();
-    may_change.insert("[content_types].xml".into());
-    may_change.extend(edited_parts);
-    let mut may_go: HashSet<String> = HashSet::new();
-    let mut queue: Vec<String> = vec![];
-    for &(i, obj) in &deleted {
-        let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
-        may_change.insert(d.to_lowercase());
-        may_change.insert(rels_name(&d).to_lowercase());
-        // 删掉的东西里用到的关系（图，`Fallback` 里的替身图片这类）指着的部件可以跟着去掉。
-        let droot = dom(&old.text(&d)?.ok_or(Error::VerifyFailed)?).ok_or(Error::VerifyFailed)?;
-        let mut used = HashSet::new();
-        values(droot.kids.get(obj).ok_or(Error::VerifyFailed)?, &mut used);
-        queue.extend(
-            old.rels(&d)?
-                .into_iter()
-                .filter(|r| used.contains(&r.id))
-                .map(|r| r.target),
-        );
-    }
-    // 东西删光了、又没新建的表：整个 drawing 去掉，表 XML 只少了 `<drawing r:id/>`，表的关系里不再有它。
-    for (i, list) in wants.iter().enumerate() {
-        let gone = list.is_empty()
-            && !added_on.contains(&i)
-            && deleted.iter().any(|(d, _)| *d == i)
-            && os[i].drawing.is_some();
-        if !gone {
-            if os[i].drawing.is_some() && ns[i].drawing != os[i].drawing {
-                return fail();
-            }
-            continue;
-        }
-        let part = os[i].part.clone().ok_or(Error::VerifyFailed)?;
-        let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
-        if ns[i].drawing.is_some()
-            || new.rels(&part)?.iter().any(|r| r.kind == "drawing")
-            || strip_drawing(&old.text(&part)?.ok_or(Error::VerifyFailed)?)
-                != new.text(&part)?.ok_or(Error::VerifyFailed)?
-        {
-            return fail();
-        }
-        may_change.insert(part.to_lowercase());
-        may_change.insert(rels_name(&part).to_lowercase());
-        queue.push(d);
-    }
-    while let Some(p) = queue.pop() {
-        if !may_go.insert(p.to_lowercase()) {
-            continue;
-        }
-        may_go.insert(rels_name(&p).to_lowercase());
-        queue.extend(old.rels(&p)?.into_iter().map(|r| r.target));
-    }
-    for &i in &added_on {
-        let part = os[i].part.clone().ok_or(Error::VerifyFailed)?;
-        may_change.insert(part.to_lowercase());
-        may_change.insert(rels_name(&part).to_lowercase());
-        if let Some(d) = &os[i].drawing {
+    /// 部件：没点名的逐字节一样；删掉的只能是删了的图和它独有的部件；新的只能是图、drawing 和关系。
+    /// 交可以变的部件（小写），给 `package_whole` 接着查。
+    fn parts_match(
+        self,
+        os: &[Sheet],
+        ns: &[Sheet],
+        old: &Zip<'_>,
+        new: &Zip<'_>,
+        cancel: Option<&Cancel>,
+    ) -> Result<HashSet<String>> {
+        let Expected {
+            wants,
+            deleted,
+            edited_parts,
+            added_on,
+        } = self;
+        let mut may_change: HashSet<String> = HashSet::new();
+        may_change.insert("[content_types].xml".into());
+        may_change.extend(edited_parts);
+        let mut may_go: HashSet<String> = HashSet::new();
+        let mut queue: Vec<String> = vec![];
+        for &(i, obj) in &deleted {
+            let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
             may_change.insert(d.to_lowercase());
-            may_change.insert(rels_name(d).to_lowercase());
-        } else {
-            // 新 drawing：表 XML 只多了一个 <drawing r:id/>，放在 CT_Worksheet 规定的位置。
-            let (a, b) = (old.text(&part)?, new.text(&part)?);
-            let b = b.ok_or(Error::VerifyFailed)?;
-            if strip_drawing(&b) != a.ok_or(Error::VerifyFailed)? || !drawing_in_order(&b) {
+            may_change.insert(rels_name(&d).to_lowercase());
+            // 删掉的东西里用到的关系（图，`Fallback` 里的替身图片这类）指着的部件可以跟着去掉。
+            let droot =
+                dom(&old.text(&d)?.ok_or(Error::VerifyFailed)?).ok_or(Error::VerifyFailed)?;
+            let mut used = HashSet::new();
+            values(droot.kids.get(obj).ok_or(Error::VerifyFailed)?, &mut used);
+            queue.extend(
+                old.rels(&d)?
+                    .into_iter()
+                    .filter(|r| used.contains(&r.id))
+                    .map(|r| r.target),
+            );
+        }
+        // 东西删光了、又没新建的表：整个 drawing 去掉，表 XML 只少了 `<drawing r:id/>`，表的关系里不再有它。
+        for (i, list) in wants.iter().enumerate() {
+            let gone = list.is_empty()
+                && !added_on.contains(&i)
+                && deleted.iter().any(|(d, _)| *d == i)
+                && os[i].drawing.is_some();
+            if !gone {
+                if os[i].drawing.is_some() && ns[i].drawing != os[i].drawing {
+                    return fail();
+                }
+                continue;
+            }
+            let part = os[i].part.clone().ok_or(Error::VerifyFailed)?;
+            let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
+            if ns[i].drawing.is_some()
+                || new.rels(&part)?.iter().any(|r| r.kind == "drawing")
+                || strip_drawing(&old.text(&part)?.ok_or(Error::VerifyFailed)?)
+                    != new.text(&part)?.ok_or(Error::VerifyFailed)?
+            {
+                return fail();
+            }
+            may_change.insert(part.to_lowercase());
+            may_change.insert(rels_name(&part).to_lowercase());
+            queue.push(d);
+        }
+        while let Some(p) = queue.pop() {
+            if !may_go.insert(p.to_lowercase()) {
+                continue;
+            }
+            may_go.insert(rels_name(&p).to_lowercase());
+            queue.extend(old.rels(&p)?.into_iter().map(|r| r.target));
+        }
+        for &i in &added_on {
+            let part = os[i].part.clone().ok_or(Error::VerifyFailed)?;
+            may_change.insert(part.to_lowercase());
+            may_change.insert(rels_name(&part).to_lowercase());
+            if let Some(d) = &os[i].drawing {
+                may_change.insert(d.to_lowercase());
+                may_change.insert(rels_name(d).to_lowercase());
+            } else {
+                // 新 drawing：表 XML 只多了一个 <drawing r:id/>，放在 CT_Worksheet 规定的位置。
+                let (a, b) = (old.text(&part)?, new.text(&part)?);
+                let b = b.ok_or(Error::VerifyFailed)?;
+                if strip_drawing(&b) != a.ok_or(Error::VerifyFailed)? || !drawing_in_order(&b) {
+                    return fail();
+                }
+            }
+        }
+        for name in &old.names {
+            check(cancel)?;
+            let low = name.to_lowercase();
+            match new.name(name) {
+                None => {
+                    if !may_go.contains(&low) {
+                        return fail();
+                    }
+                }
+                Some(_) if may_change.contains(&low) => {}
+                Some(_) => {
+                    if old.bytes(name)? != new.bytes(name)? {
+                        return fail();
+                    }
+                }
+            }
+        }
+        for name in &new.names {
+            let low = name.to_lowercase();
+            if old.name(name).is_none()
+                && !(low.ends_with(".rels")
+                    || low.starts_with("xl/charts/")
+                    || low.starts_with("xl/drawings/"))
+            {
                 return fail();
             }
         }
+        Ok(may_change)
     }
-    for name in &old.names {
-        check()?;
-        let low = name.to_lowercase();
-        match new.name(name) {
-            None => {
-                if !may_go.contains(&low) {
-                    return fail();
-                }
-            }
-            Some(_) if may_change.contains(&low) => {}
-            Some(_) => {
-                if old.bytes(name)? != new.bytes(name)? {
-                    return fail();
-                }
-            }
-        }
-    }
-    for name in &new.names {
-        let low = name.to_lowercase();
-        if old.name(name).is_none()
-            && !(low.ends_with(".rels")
-                || low.starts_with("xl/charts/")
-                || low.starts_with("xl/drawings/"))
-        {
-            return fail();
-        }
-    }
-    package_whole(&old, &new, &ns, &may_change, cancel)
+}
+
+/// 新图没给位置时放在哪：数据和已有内容右边空一列，从上往下第一处不和别的东西重叠的地方（从 0 数）。
+fn free_spot(
+    os: &[Sheet],
+    i: usize,
+    data: &str,
+    used_cols: &HashMap<String, u32>,
+    rects: &[(u32, u32, u32, u32)],
+    (cols, rows): (u32, u32),
+) -> Result<(u32, u32)> {
+    let d = data_sheet(os, i, data)?;
+    let data_end = if d == i {
+        let (_, range) = data.trim().rsplit_once('!').unwrap_or(("", data.trim()));
+        range
+            .split(':')
+            .filter_map(cell)
+            .map(|(c, _)| c)
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let used = used_cols.get(&os[i].name).copied().unwrap_or(0);
+    let c0 = used.max(data_end) + 2;
+    let free = |r: u32| {
+        !rects
+            .iter()
+            .any(|&(a1, a2, b1, b2)| c0 < a2 && a1 < c0 + cols && r < b2 && b1 < r + rows)
+    };
+    let mut tries: Vec<u32> = rects.iter().map(|x| x.3 + 1).collect();
+    tries.push(0);
+    tries.sort_unstable();
+    let r0 = tries.into_iter().find(|&r| free(r)).unwrap_or(0);
+    Ok((c0, r0))
 }
 
 const DRAWING_CT: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
