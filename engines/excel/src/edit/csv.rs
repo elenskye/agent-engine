@@ -275,21 +275,94 @@ enum Field<'a> {
     Text(&'a str, bool),
 }
 
+/// 一批改动排好以后：每行改哪几格、删哪几行、在哪行后加哪些行（共加几行）、增删列。
+struct Plan<'r> {
+    changes: BTreeMap<u32, BTreeMap<usize, &'r str>>,
+    deletions: BTreeSet<u32>,
+    additions: BTreeMap<u32, &'r [Vec<String>]>,
+    added_count: usize,
+    cols: Cols<'r>,
+}
+
+/// 原文件的样子：几条记录、最宽几格、第一个换行在哪、最后一条带不带换行。
+struct Shape {
+    row_count: u32,
+    widest: usize,
+    first_ending: Option<Range<usize>>,
+    terminated: bool,
+}
+
+/// 一个格子的值写不出时的拒绝原因。
+fn unwritable(what: String, encoding_name: &str) -> String {
+    format!("{what}有 {encoding_name} 写不出的字，请换掉这些字，或先另存成 UTF-8")
+}
+
 pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult> {
     if let Some(cancel) = open.cancel {
         cancel.check()?;
     }
-    let too_large = || Error::TooLarge {
-        limit_mb: open.limits.max_file / (1024 * 1024),
-    };
     let original = Csv::open(bytes, open.name, open.encoding)?;
     let info = &original.info;
-    let name = sheet_name(open.name);
-    let matches_sheet = |requested: &str| {
-        let requested = requested.trim();
-        requested.is_empty() || requested.to_lowercase() == name.to_lowercase()
-    };
     let mut result = EditResult::default();
+    let Some((mut layout, bom)) = open_layout(bytes, open, info, &mut result) else {
+        return Ok(result);
+    };
+    let name = sheet_name(open.name);
+    let plan = plan(
+        request,
+        &name,
+        &layout,
+        &info.encoding.name,
+        open,
+        &mut result,
+    )?;
+    if !result.rejected.is_empty() {
+        return Ok(result);
+    }
+    let Some(shape) = measure(&mut layout, open, &mut result)? else {
+        return Ok(result);
+    };
+    if !fits(&plan, &shape, &mut result) {
+        return Ok(result);
+    }
+    layout.at = bom;
+    let output = write(
+        bytes,
+        bom,
+        &mut layout,
+        info,
+        &plan,
+        &shape,
+        &original,
+        open,
+        &mut result,
+    )?;
+    check_back(&output, &original, info, &plan, open)?;
+    // 别的程序（和下一次读）会重猜分隔符：猜出来的和原来的不一样时提醒。
+    let delimiter = info.delimiter;
+    if layout.guess_delimiter
+        && Csv::open(&output, open.name, Some(&info.encoding.name))
+            .is_ok_and(|again| again.info.delimiter != delimiter)
+    {
+        result.warnings.push(format!(
+            "改完后前几行里别的分隔符比「{}」多，别的程序或下次读时可能拆错列",
+            delimiter.escape_default()
+        ));
+    }
+    if !request.check_only {
+        result.bytes = Some(output);
+    }
+    Ok(result)
+}
+
+/// 按认出的编码和分隔符准备按字节切记录：(切法, BOM 的长度)。编码改了会动到别的字节、和指定的编码对不上、
+/// 有解不通的字节时拒绝，交 `None`。
+fn open_layout<'b>(
+    bytes: &'b [u8],
+    open: &Open<'_>,
+    info: &crate::csv::CsvInfo,
+    result: &mut EditResult,
+) -> Option<(Layout<'b>, usize)> {
     let Some(encoding) = Encoding::for_label(info.encoding.name.as_bytes()).filter(|encoding| {
         encoding.is_ascii_compatible() || *encoding == UTF_16LE || *encoding == UTF_16BE
     }) else {
@@ -297,7 +370,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
             "这份 CSV 的编码（{}）改了会动到别的字节，请另存成 UTF-8 再改",
             info.encoding.name
         ));
-        return Ok(result);
+        return None;
     };
     let given: Option<String> = open.encoding.map(|label| label.chars().take(40).collect());
     if let Some(given) = &given
@@ -306,7 +379,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         result.rejected.push(format!(
             "内容像是 {actual}，和指定的编码「{given}」对不上；去掉 encoding 让引擎自己认，或改成对的编码"
         ));
-        return Ok(result);
+        return None;
     }
     let bom = if info.encoding.bom {
         Encoding::for_bom(bytes).map_or(0, |(_, len)| len)
@@ -323,13 +396,12 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                 info.encoding.name
             ),
         });
-        return Ok(result);
+        return None;
     }
-    let delimiter = info.delimiter;
-    let mut layout = Layout {
+    let layout = Layout {
         bytes,
         encoding,
-        delimiter: delimiter as u8,
+        delimiter: info.delimiter as u8,
         guess_delimiter: !open.name.to_ascii_lowercase().ends_with(".tsv"),
         width: if encoding == UTF_16LE || encoding == UTF_16BE {
             2
@@ -338,7 +410,22 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         },
         at: bom,
     };
+    Some((layout, bom))
+}
 
+/// 读请求排改动：表名、格子位置、重复、写不出的字、行列一起动，有问题的进 `result.rejected`。
+fn plan<'r>(
+    request: &'r Edit,
+    name: &str,
+    layout: &Layout,
+    encoding_name: &str,
+    open: &Open<'_>,
+    result: &mut EditResult,
+) -> Result<Plan<'r>> {
+    let matches_sheet = |requested: &str| {
+        let requested = requested.trim();
+        requested.is_empty() || requested.to_lowercase() == name.to_lowercase()
+    };
     let mut changes = BTreeMap::<u32, BTreeMap<usize, &str>>::new();
     let mut deletions = BTreeSet::new();
     let mut additions = BTreeMap::new();
@@ -363,12 +450,6 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         }
     }
     let writable = |value: &str| !value.contains('\0') && layout.encode(value).is_some();
-    let unwritable = |what: String| {
-        format!(
-            "{what}有 {} 写不出的字，请换掉这些字，或先另存成 UTF-8",
-            info.encoding.name
-        )
-    };
     for change in &request.changes {
         if let Some(cancel) = open.cancel {
             cancel.check()?;
@@ -388,9 +469,10 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                 .rejected
                 .push(format!("{} 所在行同时被删除", change.cell));
         } else if !writable(&change.value) {
-            result
-                .rejected
-                .push(unwritable(format!("{} 的新值里", change.cell)));
+            result.rejected.push(unwritable(
+                format!("{} 的新值里", change.cell),
+                encoding_name,
+            ));
         } else if changes
             .entry(row)
             .or_default()
@@ -415,9 +497,10 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                 add.after
             ));
         } else if !add.rows.iter().flatten().all(|value| writable(value)) {
-            result
-                .rejected
-                .push(unwritable(format!("第 {} 行后的新行里", add.after)));
+            result.rejected.push(unwritable(
+                format!("第 {} 行后的新行里", add.after),
+                encoding_name,
+            ));
         } else if add.rows.is_empty() {
             result
                 .rejected
@@ -485,7 +568,9 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                 .rejected
                 .push(format!("{place}的新列超过 Excel 的 {MAX_ROW} 行上限"));
         } else if !add.cols.iter().flatten().all(|value| writable(value)) {
-            result.rejected.push(unwritable(format!("{place}的新列里")));
+            result
+                .rejected
+                .push(unwritable(format!("{place}的新列里"), encoding_name));
         } else if let Ok(after) = after {
             if cols.adds.iter().any(|(a, _, _)| *a == after) {
                 result.rejected.push(format!("{place}重复加列"));
@@ -511,10 +596,21 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
             }
         }
     }
-    if !result.rejected.is_empty() {
-        return Ok(result);
-    }
+    Ok(Plan {
+        changes,
+        deletions,
+        additions,
+        added_count,
+        cols,
+    })
+}
 
+/// 先切一遍原文件，量出它的样子；太宽、太长的拒绝，交 `None`。
+fn measure(
+    layout: &mut Layout<'_>,
+    open: &Open<'_>,
+    result: &mut EditResult,
+) -> Result<Option<Shape>> {
     let mut row_count = 0;
     let mut widest = 0;
     let mut first_ending = None;
@@ -533,7 +629,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                     "CSV 第 {} 行超过 Excel 的 {MAX_COL} 列上限，改不了",
                     row_count + 1
                 ));
-                return Ok(result);
+                return Ok(None);
             }
         };
         row_count += 1;
@@ -541,7 +637,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
             result
                 .rejected
                 .push(format!("CSV 超过 Excel 的 {MAX_ROW} 行上限，改不了"));
-            return Ok(result);
+            return Ok(None);
         }
         widest = widest.max(row.fields.len());
         if first_ending.is_none() && row.end != row.next {
@@ -549,6 +645,24 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         }
         terminated = row.end != row.next;
     }
+    Ok(Some(Shape {
+        row_count,
+        widest,
+        first_ending,
+        terminated,
+    }))
+}
+
+/// 改动的行在原表里、改完不超过 Excel 的行列上限；不行的进 `result.rejected`，交 `false`。
+fn fits(plan: &Plan, shape: &Shape, result: &mut EditResult) -> bool {
+    let Plan {
+        changes,
+        deletions,
+        additions,
+        added_count,
+        cols,
+    } = plan;
+    let row_count = shape.row_count;
     let col_rows = cols.adds.iter().filter_map(|(_, from_row, new)| {
         let last = new
             .iter()
@@ -570,10 +684,10 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         }
     }
     if !result.rejected.is_empty() {
-        return Ok(result);
+        return false;
     }
     let new_cols: usize = cols.adds.iter().map(|(_, _, c)| c.len()).sum();
-    if widest.max(
+    if shape.widest.max(
         changes
             .values()
             .filter_map(|c| c.keys().max())
@@ -585,15 +699,41 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         result
             .rejected
             .push(format!("改完后的 CSV 超过 Excel 的 {MAX_COL} 列上限"));
-        return Ok(result);
+        return false;
     }
     if row_count as usize - deletions.len() + added_count > MAX_ROW as usize {
         result
             .rejected
             .push(format!("改完后的 CSV 超过 Excel 的 {MAX_ROW} 行上限"));
-        return Ok(result);
+        return false;
     }
+    true
+}
 
+/// 逐条写字节：没改的记录、字段按原字节复制，改的、新加的按原编码写；预览一起写进 `result`。
+#[allow(clippy::too_many_arguments)]
+fn write(
+    bytes: &[u8],
+    bom: usize,
+    layout: &mut Layout<'_>,
+    info: &crate::csv::CsvInfo,
+    plan: &Plan,
+    shape: &Shape,
+    original: &Csv,
+    open: &Open<'_>,
+    result: &mut EditResult,
+) -> Result<Vec<u8>> {
+    let too_large = || Error::TooLarge {
+        limit_mb: open.limits.max_file / (1024 * 1024),
+    };
+    let Plan {
+        changes,
+        deletions,
+        additions,
+        cols,
+        ..
+    } = plan;
+    let encoding = layout.encoding;
     let default_newline = match info.newline {
         Some(Newline::Crlf) => "\r\n",
         Some(Newline::Cr) => "\r",
@@ -601,10 +741,13 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     };
     let fallback_ending = layout.encode(default_newline).ok_or(Error::VerifyFailed)?;
     let separator = layout
-        .encode(&delimiter.to_string())
+        .encode(&info.delimiter.to_string())
         .ok_or(Error::VerifyFailed)?;
     let empty_field = layout.encode("\"\"").ok_or(Error::VerifyFailed)?;
-    let mut ending = first_ending.map_or(fallback_ending.as_slice(), |span| &bytes[span]);
+    let mut ending = shape
+        .first_ending
+        .clone()
+        .map_or(fallback_ending.as_slice(), |span| &bytes[span]);
     let mut output = bytes[..bom].to_vec();
     // 最后写出的一条：在 output 里的起点、内容的终点（不含换行）；它后面有没有换行。
     let mut last: Option<(usize, usize)> = None;
@@ -613,8 +756,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     // 要删的列原来的字，写进预览。
     let mut gone_text: BTreeMap<u32, Vec<String>> =
         cols.gone.iter().map(|&c| (c, vec![])).collect();
-    layout.at = bom;
-    for row_num in 0..=row_count {
+    for row_num in 0..=shape.row_count {
         if let Some(cancel) = open.cancel {
             cancel.check()?;
         }
@@ -638,104 +780,26 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
                     .push(format!("第 {row_num} 行：删除 {}", row_text(&old)));
             } else {
                 let start = output.len();
+                let newline = encoding.decode_without_bom_handling(ending).0;
+                let row = Row {
+                    bytes,
+                    layout,
+                    record,
+                    old: &old,
+                    num: row_num,
+                    newline: &newline,
+                    separator: &separator,
+                };
                 if !cols.is_empty() {
-                    let newline = encoding.decode_without_bom_handling(ending).0;
-                    let mut fields: Vec<Field> =
-                        record.fields.iter().cloned().map(Field::Raw).collect();
-                    for (&idx, &value) in changes.get(&row_num).into_iter().flatten() {
-                        let previous = old.get(idx).map_or("", String::as_str);
-                        result.preview.push(format!(
-                            "{}：{} → {}",
-                            cell_name(idx as u32 + 1, row_num),
-                            shown(previous),
-                            shown(value)
-                        ));
-                        while fields.len() <= idx {
-                            fields.push(Field::Text("", false));
-                        }
-                        if previous != normalize_lines(value) {
-                            let quoted = record.fields.get(idx).is_some_and(|f| layout.quoted(f));
-                            fields[idx] = Field::Text(value, quoted);
-                        }
-                    }
-                    for (&col, text) in gone_text.iter_mut() {
-                        if let Some(v) = old.get(col as usize - 1).filter(|v| !v.is_empty()) {
-                            text.push(format!("{row_num}={}", shown(v)));
-                        }
-                    }
-                    let slots = cols.slots(row_num, fields.len());
-                    let untouched = slots.len() == record.fields.len()
-                        && slots.iter().enumerate().all(|(i, s)| *s == Slot::Old(i))
-                        && fields.iter().all(|f| matches!(f, Field::Raw(_)));
-                    if untouched {
-                        output.extend_from_slice(&bytes[record.start..record.end]);
-                    } else {
-                        for (n, slot) in slots.iter().enumerate() {
-                            if n > 0 {
-                                output.extend_from_slice(&separator);
-                            }
-                            let (value, quoted) = match *slot {
-                                Slot::Old(i) => match &fields[i] {
-                                    Field::Raw(range) => {
-                                        output.extend_from_slice(&bytes[range.clone()]);
-                                        continue;
-                                    }
-                                    Field::Text(value, quoted) => (*value, *quoted),
-                                },
-                                Slot::Pad => continue,
-                                Slot::New(g, k) => {
-                                    let model = cols.adds[g].0.max(1) as usize - 1;
-                                    let quoted =
-                                        record.fields.get(model).is_some_and(|f| layout.quoted(f));
-                                    (cols.value(row_num, g, k), quoted)
-                                }
-                            };
-                            output.extend(
-                                layout
-                                    .field(value, quoted, &newline)
-                                    .ok_or(Error::VerifyFailed)?,
-                            );
-                        }
-                    }
+                    row.with_cols(
+                        changes.get(&row_num),
+                        cols,
+                        &mut gone_text,
+                        &mut output,
+                        result,
+                    )?;
                 } else if let Some(row_changes) = changes.get(&row_num) {
-                    let newline = encoding.decode_without_bom_handling(ending).0;
-                    let mut copied = record.start;
-                    let mut width = old.len();
-                    for (&idx, &value) in row_changes {
-                        let previous = old.get(idx).map_or("", String::as_str);
-                        result.preview.push(format!(
-                            "{}：{} → {}",
-                            cell_name(idx as u32 + 1, row_num),
-                            shown(previous),
-                            shown(value)
-                        ));
-                        if let Some(field) = record.fields.get(idx) {
-                            output.extend_from_slice(&bytes[copied..field.start]);
-                            if previous == normalize_lines(value) {
-                                output.extend_from_slice(&bytes[field.clone()]);
-                            } else {
-                                output.extend(
-                                    layout
-                                        .field(value, layout.quoted(field), &newline)
-                                        .ok_or(Error::VerifyFailed)?,
-                                );
-                            }
-                            copied = field.end;
-                        } else {
-                            output.extend_from_slice(&bytes[copied..record.end]);
-                            for _ in width..=idx {
-                                output.extend_from_slice(&separator);
-                            }
-                            output.extend(
-                                layout
-                                    .field(value, false, &newline)
-                                    .ok_or(Error::VerifyFailed)?,
-                            );
-                            copied = record.end;
-                            width = idx + 1;
-                        }
-                    }
-                    output.extend_from_slice(&bytes[copied..record.end]);
+                    row.with_changes(row_changes, &mut output, result)?;
                 } else {
                     output.extend_from_slice(&bytes[record.start..record.end]);
                 }
@@ -795,6 +859,156 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     if old_rows.next().is_some() {
         return Err(Error::VerifyFailed);
     }
+    col_previews(cols, gone_text, result);
+    if let Some((start, end)) = last {
+        // 原文件末尾没有换行，新文件也不带。
+        if shape.row_count > 0 && !shape.terminated && !open_end {
+            output.truncate(end);
+            open_end = true;
+        }
+        // 不带换行的最后一条是空的，读不出来：写成一对引号。
+        if open_end && start == end {
+            output.extend_from_slice(&empty_field);
+        }
+    }
+    if output.len() as u64 > open.limits.max_file {
+        return Err(too_large());
+    }
+    Ok(output)
+}
+
+/// 正在写的一条原记录。
+struct Row<'a> {
+    bytes: &'a [u8],
+    layout: &'a Layout<'a>,
+    record: &'a Record,
+    /// 原来读出来的各格。
+    old: &'a [String],
+    num: u32,
+    newline: &'a str,
+    separator: &'a [u8],
+}
+
+impl Row<'_> {
+    /// 预览里的一处改格子。
+    fn preview(&self, idx: usize, value: &str, result: &mut EditResult) -> String {
+        let previous = self.old.get(idx).map_or("", String::as_str);
+        result.preview.push(format!(
+            "{}：{} → {}",
+            cell_name(idx as u32 + 1, self.num),
+            shown(previous),
+            shown(value)
+        ));
+        previous.to_string()
+    }
+
+    /// 这批有增删列：先改格子，再照增删列以后的格子排；一格没动的整条照原字节。
+    fn with_cols(
+        &self,
+        row_changes: Option<&BTreeMap<usize, &str>>,
+        cols: &Cols,
+        gone_text: &mut BTreeMap<u32, Vec<String>>,
+        output: &mut Vec<u8>,
+        result: &mut EditResult,
+    ) -> Result<()> {
+        let (bytes, layout, record, row_num) = (self.bytes, self.layout, self.record, self.num);
+        let mut fields: Vec<Field> = record.fields.iter().cloned().map(Field::Raw).collect();
+        for (&idx, &value) in row_changes.into_iter().flatten() {
+            let previous = self.preview(idx, value, result);
+            while fields.len() <= idx {
+                fields.push(Field::Text("", false));
+            }
+            if previous != normalize_lines(value) {
+                let quoted = record.fields.get(idx).is_some_and(|f| layout.quoted(f));
+                fields[idx] = Field::Text(value, quoted);
+            }
+        }
+        for (&col, text) in gone_text.iter_mut() {
+            if let Some(v) = self.old.get(col as usize - 1).filter(|v| !v.is_empty()) {
+                text.push(format!("{row_num}={}", shown(v)));
+            }
+        }
+        let slots = cols.slots(row_num, fields.len());
+        let untouched = slots.len() == record.fields.len()
+            && slots.iter().enumerate().all(|(i, s)| *s == Slot::Old(i))
+            && fields.iter().all(|f| matches!(f, Field::Raw(_)));
+        if untouched {
+            output.extend_from_slice(&bytes[record.start..record.end]);
+            return Ok(());
+        }
+        for (n, slot) in slots.iter().enumerate() {
+            if n > 0 {
+                output.extend_from_slice(self.separator);
+            }
+            let (value, quoted) = match *slot {
+                Slot::Old(i) => match &fields[i] {
+                    Field::Raw(range) => {
+                        output.extend_from_slice(&bytes[range.clone()]);
+                        continue;
+                    }
+                    Field::Text(value, quoted) => (*value, *quoted),
+                },
+                Slot::Pad => continue,
+                Slot::New(g, k) => {
+                    let model = cols.adds[g].0.max(1) as usize - 1;
+                    let quoted = record.fields.get(model).is_some_and(|f| layout.quoted(f));
+                    (cols.value(row_num, g, k), quoted)
+                }
+            };
+            output.extend(
+                layout
+                    .field(value, quoted, self.newline)
+                    .ok_or(Error::VerifyFailed)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// 只改格子：改的格子换成新写的，别的字节照原样；超出原记录的格子在末尾补齐。
+    fn with_changes(
+        &self,
+        row_changes: &BTreeMap<usize, &str>,
+        output: &mut Vec<u8>,
+        result: &mut EditResult,
+    ) -> Result<()> {
+        let (bytes, layout, record) = (self.bytes, self.layout, self.record);
+        let mut copied = record.start;
+        let mut width = self.old.len();
+        for (&idx, &value) in row_changes {
+            let previous = self.preview(idx, value, result);
+            if let Some(field) = record.fields.get(idx) {
+                output.extend_from_slice(&bytes[copied..field.start]);
+                if previous == normalize_lines(value) {
+                    output.extend_from_slice(&bytes[field.clone()]);
+                } else {
+                    output.extend(
+                        layout
+                            .field(value, layout.quoted(field), self.newline)
+                            .ok_or(Error::VerifyFailed)?,
+                    );
+                }
+                copied = field.end;
+            } else {
+                output.extend_from_slice(&bytes[copied..record.end]);
+                for _ in width..=idx {
+                    output.extend_from_slice(self.separator);
+                }
+                output.extend(
+                    layout
+                        .field(value, false, self.newline)
+                        .ok_or(Error::VerifyFailed)?,
+                );
+                copied = record.end;
+                width = idx + 1;
+            }
+        }
+        output.extend_from_slice(&bytes[copied..record.end]);
+        Ok(())
+    }
+}
+
+/// 增删列的预览：加了哪几列、写了什么，删掉的列原来有什么。
+fn col_previews(cols: &Cols, gone_text: BTreeMap<u32, Vec<String>>, result: &mut EditResult) {
     for (after, from_row, new) in &cols.adds {
         let place = if *after == 0 {
             "A 列前".to_string()
@@ -833,26 +1047,27 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
             .preview
             .push(format!("第 {} 列：删除 {text}", col_name(col)));
     }
-    if let Some((start, end)) = last {
-        // 原文件末尾没有换行，新文件也不带。
-        if row_count > 0 && !terminated && !open_end {
-            output.truncate(end);
-            open_end = true;
-        }
-        // 不带换行的最后一条是空的，读不出来：写成一对引号。
-        if open_end && start == end {
-            output.extend_from_slice(&empty_field);
-        }
-    }
-    if output.len() as u64 > open.limits.max_file {
-        return Err(too_large());
-    }
+}
 
-    // 核对：按原来认出的编码和分隔符读回（不重猜），逐条和「原记录 + 这批改动」比。
-    if sniff(&output, open.name) != Ok(Format::Csv) {
+/// 核对：按原来认出的编码和分隔符读回（不重猜），逐条和「原记录 + 这批改动」比。
+fn check_back(
+    output: &[u8],
+    original: &Csv,
+    info: &crate::csv::CsvInfo,
+    plan: &Plan,
+    open: &Open<'_>,
+) -> Result<()> {
+    let Plan {
+        changes,
+        deletions,
+        additions,
+        cols,
+        ..
+    } = plan;
+    if sniff(output, open.name) != Ok(Format::Csv) {
         return Err(Error::VerifyFailed);
     }
-    let written = Csv::reopen(&output, info).map_err(|_| Error::VerifyFailed)?;
+    let written = Csv::reopen(output, info).map_err(|_| Error::VerifyFailed)?;
     if written.info.encoding.replaced != info.encoding.replaced {
         return Err(Error::VerifyFailed);
     }
@@ -914,20 +1129,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     if actual.next().is_some() {
         return Err(Error::VerifyFailed);
     }
-    // 别的程序（和下一次读）会重猜分隔符：猜出来的和原来的不一样时提醒。
-    if layout.guess_delimiter
-        && Csv::open(&output, open.name, Some(&info.encoding.name))
-            .is_ok_and(|again| again.info.delimiter != delimiter)
-    {
-        result.warnings.push(format!(
-            "改完后前几行里别的分隔符比「{}」多，别的程序或下次读时可能拆错列",
-            delimiter.escape_default()
-        ));
-    }
-    if !request.check_only {
-        result.bytes = Some(output);
-    }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]
