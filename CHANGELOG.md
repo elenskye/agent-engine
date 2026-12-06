@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 1.1.0（2026-12-06）
+
+Excel 引擎能改、能建、能排版、能画图（三期，`ROADMAP.md`「1.1.0」）。别的引擎没变。做法见 `engines/excel/docs/design.md` §7，范围和定下的事见 `engines/excel/docs/decisions/0007`–`0012`。
+
+- **新工具**（都在本机跑、不花钱、不用确认；改文件的只交回新文件的字节，写出后用另一种读法独立核对，不过就不交）：
+  - `excel_edit`：改格子、增删行、增删列（.xlsx、.xlsm、CSV、TSV）。位置都按改之前读到的写；一批有一处被拒绝整批不交文件；同一张表一批里不能既增删行又增删列。
+  - `excel_create`：新建 .xlsx。
+  - `excel_sheet`：工作表的增、删、改名、挪动、隐藏 / 取消隐藏、复制。改名时公式、名称、图表里的表名跟着改；要删的表被别处用到就拒绝并列出是哪几处。
+  - `excel_format`：数字格式、字体、底色、对齐、换行、边框、列宽、行高、冻结窗格。
+  - `excel_chart`：列出图表；新建柱 / 条 / 折线 / 饼；改标题、数据、类型；删图。
+- **读**：`excel_outline` 列出表格对象和透视表；`excel_read` 新参数 `table`（按表格对象或透视表的名字读，`where` 只算数据行）。
+- **行为变了**：有图表、图片、表格对象的表能增删行列了（图表的数据范围和位置、表格对象的范围跟着移）；删行列碰到条件格式、数据验证、超链接时照 Excel 缩小或去掉它们并提醒，不再整条拒绝；公式里的小写引用（`sum(a2:a4)`）也跟着挪；概况里图表、表格对象不再算「只能改格子」。透视表仍挡增删行列。
+- **新的错误种类**：`csv_no_format`（CSV 存不了格式）、`no_table`（没有这个表格对象或透视表）。`Error` 是 `#[non_exhaustive]`。
+- **Rust 接口**：新模块 `engine_excel::{edit, format, sheets, chart}`，`Book::tables()`、`Book::pivots()`，`TableInfo`、`PivotInfo`、`PivotSource`；`Read` 多一项 `table`；`SheetOutline` 多 `tables`、`pivots`。
+- 和 Pomelo 旧写法的对照：删行时条件格式的公式照 Excel 改正（旧的写成 `#REF!`），这一处不再逐字节一样，记在 `engines/excel/tests/fixtures/edit/README.md`。
+
+### App 升级要改什么
+
+- 两个 App 都只经 `engine` 用 Excel 工具：重装 `engine`（`./scripts/install.sh`）就有 `excel_edit`、`excel_create`、`excel_sheet`、`excel_format`、`excel_chart`。Pith 的 Agent 下一段对话就能用；Pomelo 的柚子不给会出新文件的工具，不受影响。要换掉 Pomelo 自己的 `youzi/excel.rs`，照 `engines/excel/docs/toolkit.md`「两家怎么接」。
+- 提示词、测试里写着「有图表 / 表格对象的表不能增删行」的要跟着改。
+- `Cargo.toml` 钉的 tag 换成 `v1.1.0`（engine-core、engine-pdf 的接口没变）。
+
 ## 1.0.1（2026-12-03）
 
 审核 1.0.0 以后修的，都在 App 调 `engine` 的那一层（engine-core `runtime`）和文档；工具清单没变。
