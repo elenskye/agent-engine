@@ -12,7 +12,7 @@
       "sheet": {
         "type": "string",
         "default": "",
-        "description": "列出时只列这张表（或图表页）上的图；不写列出全部。只在列出时用。"
+        "description": "列出时只列这张表（或图表页）上的图；不写列出全部。只在列出时用：新建、改、删的表写在 add、edit、delete 的每一项里。"
       },
       "add": {
         "type": "array",
@@ -114,7 +114,7 @@
                 "columns",
                 "rows"
               ],
-              "description": "新数据按列还是按行分系列；只给 data 时默认 columns。"
+              "description": "新数据按列还是按行分系列；只给 data 时默认 columns。要和 data 一起给：只换方向也要把 data 照原样写上。"
             },
             "type": {
               "type": "string",
