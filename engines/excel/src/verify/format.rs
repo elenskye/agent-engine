@@ -2,6 +2,7 @@
 //! 每格「看起来的样子」从请求自己算（在原来的样子上一处一处叠加），再和新文件逐格、逐行、逐列比。
 //! 值和公式用 calamine 读新旧两份比，一格都不许变；别的部件逐字节比。
 
+use super::pkg::Zip;
 use crate::addr::{Area, MAX_COL, cell_name, parse_cell};
 use crate::error::{Error, Result};
 use crate::format::{
@@ -12,7 +13,7 @@ use calamine::{Data, Reader as _};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 type Map = BTreeMap<String, String>;
 /// 一张表的值和公式：(行, 列)（从 0 起）→ (值, 公式)。
@@ -562,132 +563,48 @@ impl SheetXml {
 
 // ---------- 包 ----------
 
-struct Book {
-    parts: HashMap<String, Vec<u8>>,
+/// 一份工作簿：包（部件用时才解压）、每张表、样式表在哪。
+struct Book<'a> {
+    zip: Zip<'a>,
     /// (表名, 部件, 是不是工作表)。
     sheets: Vec<(String, Option<String>, bool)>,
     styles: Option<String>,
 }
 
-fn join(base: &str, target: &str) -> String {
-    let full = match target.strip_prefix('/') {
-        Some(t) => t.to_string(),
-        None => format!("{base}{target}"),
-    };
-    let mut out: Vec<&str> = vec![];
-    for p in full.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            p => out.push(p),
-        }
-    }
-    out.join("/")
-}
-
-fn links(xml: &str) -> Vec<Map> {
-    let mut r = Reader::from_str(xml);
-    let mut out = vec![];
-    loop {
-        match r.read_event() {
-            Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "Relationship" => {
-                out.push(attrs(&e))
-            }
-            Ok(Event::Eof) | Err(_) => return out,
-            _ => {}
-        }
-    }
-}
-
-impl Book {
-    fn open(bytes: &[u8], max: u64) -> Result<Book> {
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::VerifyFailed)?;
-        let mut parts = HashMap::new();
-        for i in 0..zip.len() {
-            let f = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
-            let name = f.name().map_err(|_| Error::VerifyFailed)?.to_string();
-            let mut data = vec![];
-            f.take(max.saturating_add(1))
-                .read_to_end(&mut data)
-                .map_err(|_| Error::VerifyFailed)?;
-            if data.len() as u64 > max {
-                return Err(Error::TooLarge {
-                    limit_mb: max / (1024 * 1024),
-                });
-            }
-            parts.insert(name, data);
-        }
-        let text = |parts: &HashMap<String, Vec<u8>>, n: &str| {
-            parts
-                .get(n)
-                .map(|b| String::from_utf8_lossy(b).into_owned())
-                .unwrap_or_default()
-        };
-        let wb = links(&text(&parts, "_rels/.rels"))
+impl<'a> Book<'a> {
+    fn open(bytes: &'a [u8], max: u64) -> Result<Book<'a>> {
+        let zip = Zip::open(bytes, max)?;
+        let sheets = zip
+            .sheets()?
             .into_iter()
-            .find(|l| {
-                l.get("Type")
-                    .is_some_and(|t| t.ends_with("/officeDocument"))
+            .map(|(name, rel)| {
+                let work = rel.as_ref().is_some_and(|r| r.kind == "worksheet");
+                (name, rel.map(|r| r.target), work)
             })
-            .and_then(|l| l.get("Target").map(|t| join("", t)))
-            .unwrap_or("xl/workbook.xml".into());
-        let (dir, file) = wb.rsplit_once('/').unwrap_or(("", &wb));
-        let base = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        let rels = links(&text(&parts, &format!("{base}_rels/{file}.rels")));
-        let internal = |l: &&Map| l.get("TargetMode").is_none_or(|m| m != "External");
-        let target = |l: &Map| l.get("Target").map(|t| join(&base, t));
-        let mut sheets = vec![];
-        let wb_xml = text(&parts, &wb);
-        let mut r = Reader::from_str(&wb_xml);
-        loop {
-            match r.read_event() {
-                Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "sheet" => {
-                    let a = attrs(&e);
-                    let link = rels
-                        .iter()
-                        .filter(internal)
-                        .find(|l| l.get("Id") == a.get("id"));
-                    sheets.push((
-                        a.get("name").cloned().unwrap_or_default(),
-                        link.and_then(target),
-                        link.is_some_and(|l| {
-                            l.get("Type").is_some_and(|t| t.ends_with("/worksheet"))
-                        }),
-                    ));
-                }
-                Ok(Event::Eof) => break,
-                Err(_) => return Err(Error::VerifyFailed),
-                _ => {}
-            }
-        }
-        let styles = rels
-            .iter()
-            .filter(internal)
-            .find(|l| l.get("Type").is_some_and(|t| t.ends_with("/styles")))
-            .and_then(target)
-            .filter(|p| parts.contains_key(p));
+            .collect();
+        let styles = zip
+            .rels(&zip.workbook()?)?
+            .into_iter()
+            .find(|r| r.kind == "styles")
+            .and_then(|r| zip.name(&r.target).map(String::from));
         Ok(Book {
-            parts,
+            zip,
             sheets,
             styles,
         })
     }
 
-    fn text(&self, part: &str) -> Option<String> {
-        self.parts
-            .get(part)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
+    /// 部件的文字（不是 UTF-8 的字照替换符读）；没有这个部件交 `None`。
+    fn text(&self, part: &str) -> Result<Option<String>> {
+        Ok(self
+            .zip
+            .bytes(part)?
+            .map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
     fn styles(&self) -> Result<Option<Styles>> {
         match &self.styles {
-            Some(p) => Styles::parse(&self.text(p).ok_or(Error::VerifyFailed)?)
+            Some(p) => Styles::parse(&self.text(p)?.ok_or(Error::VerifyFailed)?)
                 .map(Some)
                 .ok_or(Error::VerifyFailed),
             None => Ok(None),
@@ -716,7 +633,7 @@ impl Book {
 
     fn sheet(&self, i: usize) -> Result<SheetXml> {
         let part = self.sheets[i].1.as_deref().ok_or(Error::VerifyFailed)?;
-        SheetXml::parse(&self.text(part).ok_or(Error::VerifyFailed)?).ok_or(Error::VerifyFailed)
+        SheetXml::parse(&self.text(part)?.ok_or(Error::VerifyFailed)?).ok_or(Error::VerifyFailed)
     }
 }
 
@@ -1041,19 +958,24 @@ pub(crate) fn compare(
     if old_styles.is_none() {
         allowed.insert("[Content_Types].xml".into());
         allowed.extend(
-            new.parts
-                .keys()
+            new.zip
+                .names
+                .iter()
                 .filter(|k| k.ends_with(".rels") && k.contains("_rels/"))
                 .cloned(),
         );
     }
-    for (name, data) in &old.parts {
-        if !allowed.contains(name) && new.parts.get(name) != Some(data) {
+    // 一个一个解压了比，不把整份包留在内存里。
+    for name in &old.zip.names {
+        check()?;
+        if !allowed.contains(name)
+            && (!new.zip.names.contains(name) || old.zip.bytes(name)? != new.zip.bytes(name)?)
+        {
             return Err(fail());
         }
     }
-    for name in new.parts.keys() {
-        if !old.parts.contains_key(name) && Some(name) != new.styles.as_ref() {
+    for name in &new.zip.names {
+        if !old.zip.names.contains(name) && Some(name) != new.styles.as_ref() {
             return Err(fail());
         }
     }
@@ -1339,7 +1261,11 @@ pub(crate) fn compare(
 
 // ---------- 读回（测试和验收用） ----------
 
-fn open_sheet(bytes: &[u8], open: &crate::Open<'_>, sheet: &str) -> Result<(Book, usize)> {
+fn open_sheet<'a>(
+    bytes: &'a [u8],
+    open: &crate::Open<'_>,
+    sheet: &str,
+) -> Result<(Book<'a>, usize)> {
     let book = Book::open(bytes, open.limits.max_part)
         .map_err(|_| Error::Damaged { part: "工作簿" })?;
     let i = book.find(sheet).ok_or_else(|| Error::NoSheet {
@@ -1447,6 +1373,7 @@ mod tests {
     use crate::Open;
     use crate::edit::{NewSheet, create};
     use crate::format::{ColumnWidth, Freeze, format};
+    use std::io::Read as _;
     use std::io::Write;
 
     #[test]

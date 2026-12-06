@@ -698,3 +698,80 @@ fn excel_opens_table_row_edits() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 工作簿不在 `xl/` 下（根关系指过去，工作簿的关系写绝对路径）也照样能改：按关系找工作簿、它的关系和样式。
+#[test]
+fn a_workbook_outside_xl_can_be_edited() {
+    use engine_excel::{Book, Value, edit::AddRows};
+    use std::io::{Read, Write};
+    let sheets = [NewSheet {
+        name: "预算".into(),
+        rows: vec![
+            vec!["项目".into(), "金额".into()],
+            vec!["房租".into(), "3000".into()],
+            vec!["合计".into(), "=SUM(B2:B2)".into()],
+        ],
+    }];
+    let plain = create(&sheets, None).unwrap().bytes.unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(plain)).unwrap();
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        let (name, text) = match f.name().unwrap().as_ref() {
+            "xl/workbook.xml" => ("Book/Main.xml".to_string(), text),
+            "xl/_rels/workbook.xml.rels" => (
+                "Book/_rels/Main.xml.rels".to_string(),
+                text.replace("Target=\"", "Target=\"/xl/"),
+            ),
+            n => (
+                n.to_string(),
+                text.replace("\"/xl/workbook.xml\"", "\"/Book/Main.xml\"")
+                    .replace("\"xl/workbook.xml\"", "\"/Book/Main.xml\""),
+            ),
+        };
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(text.as_bytes()).unwrap();
+    }
+    let source = w.finish().unwrap().into_inner();
+    let open = Open::new("moved.xlsx");
+    let request = Edit {
+        changes: vec![Change {
+            sheet: String::new(),
+            cell: "B2".into(),
+            value: "3100".into(),
+        }],
+        add_rows: vec![AddRows {
+            sheet: String::new(),
+            after: 2,
+            rows: vec![vec!["水电".into(), "120".into()]],
+        }],
+        ..Edit::default()
+    };
+    let edited = edit(&source, &open, &request).unwrap();
+    assert!(edited.rejected.is_empty(), "{:?}", edited.rejected);
+    let bytes = edited.bytes.unwrap();
+    let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone()))
+        .unwrap()
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect();
+    assert!(names.contains(&"Book/Main.xml".to_string()), "{names:?}");
+    assert!(!names.iter().any(|n| n == "xl/workbook.xml"), "{names:?}");
+    let book = Book::open(&bytes, &open).unwrap();
+    let sheet = book.sheet("").unwrap();
+    let at = |col: u32, row: u32| {
+        sheet
+            .rows
+            .iter()
+            .find(|r| r.row == row)
+            .and_then(|r| r.cell(col))
+            .map(|c| (c.value.clone(), c.formula.clone()))
+    };
+    assert_eq!(at(1, 1).unwrap().0, Value::Text("项目".into()));
+    assert_eq!(at(2, 2).unwrap().0, Value::Number(3100.0));
+    assert_eq!(at(1, 3).unwrap().0, Value::Text("水电".into()));
+    assert_eq!(at(2, 4).unwrap().1.as_deref(), Some("SUM(B2:B2)"));
+}

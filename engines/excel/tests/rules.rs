@@ -1,4 +1,5 @@
-//! 守结构上的规矩：核对（`src/verify.rs`、`src/verify/`）不许用写入器的代码，只能用请求的类型和公开入口。
+//! 守结构上的规矩：核对（`src/verify.rs`、`src/verify/`）不许用写入器的代码（包括写入器的包读法 `crate::pkg`），
+//! 只能用请求的类型和公开入口。
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,6 @@ const WRITERS: &[&str] = &[
     "edit::csv",
     "format::write",
     "sheets::write",
-    "sheets::package",
     "sheets::scan",
     "sheets::layout",
     "sheets::refs",
@@ -109,6 +109,25 @@ fn verify_does_not_use_writers() {
         }
     }
     assert!(bad.is_empty(), "核对用了写入器：{bad:#?}");
+}
+
+/// 包那一层：写入器共用 `crate::pkg`，核对用自己的 `verify/pkg.rs`，换算路径各走各的。
+#[test]
+fn verify_reads_packages_its_own_way() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("verify.rs")];
+    rust_files(&src.join("verify"), &mut files);
+    let bad: Vec<String> = files
+        .iter()
+        .filter(|f| {
+            let code = code(&std::fs::read_to_string(f).unwrap());
+            crate_paths(&code)
+                .iter()
+                .any(|p| p.starts_with("crate::pkg"))
+        })
+        .map(|f| f.display().to_string())
+        .collect();
+    assert!(bad.is_empty(), "核对用了写入器的包读法：{bad:#?}");
 }
 
 #[test]

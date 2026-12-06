@@ -13,6 +13,7 @@ use std::io::Cursor;
 
 mod charts;
 pub(crate) mod format;
+mod pkg;
 mod read;
 mod sheets;
 mod tables;

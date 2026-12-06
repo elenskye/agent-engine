@@ -2,14 +2,13 @@
 //! 照请求自己算每个表格对象的范围、筛选和排序的范围该变成什么，再和新文件比；没动的表上的表格对象逐字节一样。
 //! 新行落在表格里时，没给值的计算列该填的公式也在这里自己算（`Tables::filled`），交给 `compare` 一起比格子。
 
+use super::pkg::Zip;
 use super::{At, Contents, Plan, Rows, Workbook, normalized, piece, word_char, worksheet};
 use crate::error::{Error, Result};
-use crate::pkg::{Limited, is_too_large};
 use calamine::{Data, Reader as _};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
 
 /// 一个表格对象部件里要比的东西。
 #[derive(Debug, Clone, PartialEq)]
@@ -32,38 +31,6 @@ struct Part {
 
 /// 一份工作簿里的表格对象：(小写的表名, 部件)，和读部件时每个部件的大小上限。
 pub(super) struct Tables(Vec<(String, Part)>, u64);
-
-/// 读一个部件：部件名照 OPC 不分大小写，解开后超过 `max` 报 `TooLarge`；没有这个部件、读坏了交 `None`。
-fn read_zip(
-    zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-    max: u64,
-) -> Result<Option<String>> {
-    let Some(actual) = zip
-        .file_names()
-        .filter_map(|n| n.ok())
-        .find(|n| n.eq_ignore_ascii_case(name))
-        .map(|n| n.into_owned())
-    else {
-        return Ok(None);
-    };
-    let Ok(f) = zip.by_name(&actual) else {
-        return Ok(None);
-    };
-    let mut out = vec![];
-    match (Limited {
-        inner: f,
-        left: max,
-    })
-    .read_to_end(&mut out)
-    {
-        Ok(_) => Ok(String::from_utf8(out).ok()),
-        Err(e) if is_too_large(&e) => Err(Error::TooLarge {
-            limit_mb: max / (1024 * 1024),
-        }),
-        Err(_) => Ok(None),
-    }
-}
 
 /// OOXML 字符串里的 `_xHHHH_` 换回字（`_x005F_` 是字面的下划线）：列名里的换行这样存。
 fn decoded(s: &str) -> String {
@@ -109,45 +76,6 @@ fn area(s: &str) -> Option<(u32, u32, u32, u32)> {
     };
     let ((c1, r1), (c2, r2)) = (one(a)?, one(b)?);
     Some((c1.min(c2), r1.min(r2), c1.max(c2), r1.max(r2)))
-}
-
-/// 关系部件里 (Id, 类型, 目标)，目标相对 `base` 目录解开。
-fn relations(xml: &str, base: &str) -> Vec<(String, String, String)> {
-    let mut r = Reader::from_str(xml);
-    let mut out = vec![];
-    loop {
-        match r.read_event() {
-            Ok(Event::Empty(e) | Event::Start(e))
-                if e.local_name().as_ref() == "Relationship"
-                    && value(&e, "TargetMode").as_deref() != Some("External") =>
-            {
-                if let (Some(id), Some(kind), Some(target)) =
-                    (value(&e, "Id"), value(&e, "Type"), value(&e, "Target"))
-                {
-                    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
-                    let target = match target.strip_prefix('/') {
-                        Some(abs) => {
-                            parts.clear();
-                            abs.to_string()
-                        }
-                        None => target,
-                    };
-                    for p in target.split('/') {
-                        match p {
-                            ".." => {
-                                parts.pop();
-                            }
-                            "." | "" => {}
-                            p => parts.push(p),
-                        }
-                    }
-                    out.push((id, kind, parts.join("/")));
-                }
-            }
-            Ok(Event::Eof) | Err(_) => return out,
-            _ => {}
-        }
-    }
 }
 
 fn parse(path: String, xml: String) -> Option<Part> {
@@ -212,41 +140,26 @@ fn parse(path: String, xml: String) -> Option<Part> {
 }
 
 impl Tables {
-    /// 解开一份工作簿里的表格对象（`xl/workbook.xml` → 每张表 → 它关系里的 table）。
+    /// 解开一份工作簿里的表格对象（工作簿 → 每张表 → 它关系里的 table）。
     pub(super) fn read(bytes: &[u8], max: u64) -> Result<Tables> {
         let fail = || Error::VerifyFailed;
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| fail())?;
-        let workbook = read_zip(&mut zip, "xl/workbook.xml", max)?.ok_or_else(fail)?;
-        let rels = relations(
-            &read_zip(&mut zip, "xl/_rels/workbook.xml.rels", max)?.unwrap_or_default(),
-            "xl",
-        );
+        let zip = Zip::open(bytes, max)?;
         let mut out = vec![];
-        let mut r = Reader::from_str(&workbook);
-        loop {
-            match r.read_event() {
-                Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "sheet" => {
-                    let (Some(name), Some(id)) = (value(&e, "name"), value(&e, "id")) else {
-                        continue;
-                    };
-                    let Some((_, _, sheet)) = rels.iter().find(|(i, ..)| *i == id) else {
-                        continue;
-                    };
-                    let (dir, file) = sheet.rsplit_once('/').unwrap_or(("", sheet));
-                    let own = read_zip(&mut zip, &format!("{dir}/_rels/{file}.rels"), max)?
-                        .unwrap_or_default();
-                    for (_, kind, path) in relations(&own, dir) {
-                        if kind.ends_with("/table") {
-                            let xml = read_zip(&mut zip, &path, max)?.ok_or_else(fail)?;
-                            out.push((name.to_lowercase(), parse(path, xml).ok_or_else(fail)?));
-                        }
-                    }
+        for (name, sheet) in zip.sheets()? {
+            let Some(sheet) = sheet else {
+                continue;
+            };
+            for rel in zip.rels(&sheet.target)? {
+                if rel.kind == "table" {
+                    let xml = zip.text(&rel.target)?.ok_or_else(fail)?;
+                    out.push((
+                        name.to_lowercase(),
+                        parse(rel.target, xml).ok_or_else(fail)?,
+                    ));
                 }
-                Ok(Event::Eof) => return Ok(Tables(out, max)),
-                Err(_) => return Err(fail()),
-                _ => {}
             }
         }
+        Ok(Tables(out, max))
     }
 
     /// 在 `sheet`（小写）第 `after` 行后加的行：落在表格里面（表头行到最后一行数据下面、汇总行上面）时，
@@ -501,18 +414,14 @@ mod tests {
         .unwrap();
         std::io::Write::write_all(&mut w, b"<table/>").unwrap();
         let bytes = w.finish().unwrap().into_inner();
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+        let zip = Zip::open(&bytes, 100).unwrap();
         assert_eq!(
-            read_zip(&mut zip, "xl/tables/table1.xml", 100).unwrap(),
+            zip.text("xl/tables/table1.xml").unwrap(),
             Some("<table/>".into())
         );
-        assert!(
-            read_zip(&mut zip, "xl/tables/table2.xml", 100)
-                .unwrap()
-                .is_none()
-        );
+        assert!(zip.text("xl/tables/table2.xml").unwrap().is_none());
         assert!(matches!(
-            read_zip(&mut zip, "xl/tables/table1.xml", 3),
+            Zip::open(&bytes, 3).unwrap().text("xl/tables/table1.xml"),
             Err(Error::TooLarge { .. })
         ));
         assert_eq!(decoded("a_x000a_b_x005F_"), "a\nb_");

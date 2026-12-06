@@ -5,16 +5,15 @@
 //!   的个数、先后、锚点，每张图的类型、标题、每个系列的引用照请求算出来对得上；没点名的部件逐字节一样。
 //! - [`follows`]：`excel_edit` 增删行列后，所有图的 `f` 引用按行列去向换算、表上的锚点按行列去向挪。
 
+use super::pkg::{Rel, Zip, rels_name};
 use super::{Workbook, check_contents, worksheet};
 use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS};
 use crate::error::{Error, Result};
-use crate::pkg::{Limited, is_too_large};
 use crate::{Cancel, Open};
 use calamine::{Reader, SheetType};
 use quick_xml::events::Event;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 fn fail<T>() -> Result<T> {
     Err(Error::VerifyFailed)
@@ -133,123 +132,6 @@ impl N {
         }
         s
     }
-}
-
-// ---------- 包 ----------
-
-struct Zip<'a> {
-    zip: RefCell<zip::ZipArchive<Cursor<&'a [u8]>>>,
-    names: Vec<String>,
-    max: u64,
-}
-
-impl<'a> Zip<'a> {
-    fn open(data: &'a [u8], max: u64) -> Result<Zip<'a>> {
-        let zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| Error::VerifyFailed)?;
-        let names = zip
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect();
-        Ok(Zip {
-            zip: RefCell::new(zip),
-            names,
-            max,
-        })
-    }
-
-    fn name(&self, want: &str) -> Option<&str> {
-        self.names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case(want))
-            .map(String::as_str)
-    }
-
-    fn bytes(&self, want: &str) -> Result<Option<Vec<u8>>> {
-        let Some(name) = self.name(want).map(String::from) else {
-            return Ok(None);
-        };
-        let mut zip = self.zip.borrow_mut();
-        let f = zip.by_name(&name).map_err(|_| Error::VerifyFailed)?;
-        let mut out = vec![];
-        Limited {
-            inner: f,
-            left: self.max,
-        }
-        .read_to_end(&mut out)
-        .map_err(|e| {
-            if is_too_large(&e) {
-                Error::TooLarge {
-                    limit_mb: self.max / (1024 * 1024),
-                }
-            } else {
-                Error::VerifyFailed
-            }
-        })?;
-        Ok(Some(out))
-    }
-
-    fn text(&self, name: &str) -> Result<Option<String>> {
-        match self.bytes(name)? {
-            Some(b) => String::from_utf8(b)
-                .map(Some)
-                .map_err(|_| Error::VerifyFailed),
-            None => Ok(None),
-        }
-    }
-
-    /// 部件的关系：(Id, 类型的最后一段, 包里的路径)；外部的不要。
-    fn rels(&self, part: &str) -> Result<Vec<(String, String, String)>> {
-        let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-        let rels = if dir.is_empty() {
-            format!("_rels/{file}.rels")
-        } else {
-            format!("{dir}/_rels/{file}.rels")
-        };
-        let Some(xml) = self.text(&rels)? else {
-            return Ok(vec![]);
-        };
-        let root = dom(&xml).ok_or(Error::VerifyFailed)?;
-        let base = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        Ok(root
-            .kids
-            .iter()
-            .filter(|r| r.tag == "Relationship" && r.attr("TargetMode") != Some("External"))
-            .filter_map(|r| {
-                Some((
-                    r.attr("Id")?.to_string(),
-                    r.attr("Type")?.rsplit('/').next()?.to_string(),
-                    join(&base, r.attr("Target")?),
-                ))
-            })
-            .collect())
-    }
-}
-
-fn join(base: &str, target: &str) -> String {
-    let path = match target.strip_prefix('/') {
-        Some(p) => p.to_string(),
-        None => format!("{base}{target}"),
-    };
-    let mut out: Vec<&str> = vec![];
-    for p in path.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            p => out.push(p),
-        }
-    }
-    out.join("/")
-}
-
-fn rels_name(part: &str) -> String {
-    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-    format!("{dir}/_rels/{file}.rels")
 }
 
 // ---------- 表上的东西和图 ----------
@@ -411,11 +293,7 @@ fn doc_of(xml: &str, ex: bool) -> Result<Doc> {
 }
 
 fn sheets_of(z: &Zip<'_>) -> Result<Vec<Sheet>> {
-    let root_rels = z.rels("")?;
-    let wb = root_rels
-        .iter()
-        .find(|r| r.1 == "officeDocument")
-        .map_or("xl/workbook.xml".to_string(), |r| r.2.clone());
+    let wb = z.workbook()?;
     let xml = z.text(&wb)?.ok_or(Error::VerifyFailed)?;
     let root = dom(&xml).ok_or(Error::VerifyFailed)?;
     let rels = z.rels(&wb)?;
@@ -424,9 +302,9 @@ fn sheets_of(z: &Zip<'_>) -> Result<Vec<Sheet>> {
     let mut out = vec![];
     for s in list {
         let name = s.attr("name").ok_or(Error::VerifyFailed)?.to_string();
-        let rel = s.attr("id").and_then(|id| rels.iter().find(|r| r.0 == id));
+        let rel = s.attr("id").and_then(|id| rels.iter().find(|r| r.id == id));
         let (kind, part) = match rel {
-            Some((_, k, t)) => (k.clone(), Some(t.clone())),
+            Some(r) => (r.kind.clone(), Some(r.target.clone())),
             None => (String::new(), None),
         };
         let mut sheet = Sheet {
@@ -440,8 +318,8 @@ fn sheets_of(z: &Zip<'_>) -> Result<Vec<Sheet>> {
             let drawing = z
                 .rels(&part)?
                 .into_iter()
-                .find(|r| r.1 == "drawing" && z.name(&r.2).is_some());
-            if let Some((_, _, d)) = drawing {
+                .find(|r| r.kind == "drawing" && z.name(&r.target).is_some());
+            if let Some(Rel { target: d, .. }) = drawing {
                 let dx = z.text(&d)?.ok_or(Error::VerifyFailed)?;
                 let droot = dom(&dx).ok_or(Error::VerifyFailed)?;
                 let drels = z.rels(&d)?;
@@ -453,13 +331,13 @@ fn sheets_of(z: &Zip<'_>) -> Result<Vec<Sheet>> {
                     let charts = rids
                         .into_iter()
                         .filter_map(|(id, grouped)| {
-                            let r = drels.iter().find(|r| r.0 == id)?;
-                            let ex = match r.1.as_str() {
+                            let r = drels.iter().find(|r| r.id == id)?;
+                            let ex = match r.kind.as_str() {
                                 "chart" => "",
                                 "chartEx" => "ex:",
                                 _ => return None,
                             };
-                            Some((format!("{ex}{}", r.2), grouped))
+                            Some((format!("{ex}{}", r.target), grouped))
                         })
                         .collect();
                     sheet.objs.push(Obj { anchors, charts });
@@ -907,8 +785,8 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
         queue.extend(
             old.rels(&d)?
                 .into_iter()
-                .filter(|r| used.contains(&r.0))
-                .map(|r| r.2),
+                .filter(|r| used.contains(&r.id))
+                .map(|r| r.target),
         );
     }
     // 东西删光了、又没新建的表：整个 drawing 去掉，表 XML 只少了 `<drawing r:id/>`，表的关系里不再有它。
@@ -926,7 +804,7 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
         let part = os[i].part.clone().ok_or(Error::VerifyFailed)?;
         let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
         if ns[i].drawing.is_some()
-            || new.rels(&part)?.iter().any(|r| r.1 == "drawing")
+            || new.rels(&part)?.iter().any(|r| r.kind == "drawing")
             || strip_drawing(&old.text(&part)?.ok_or(Error::VerifyFailed)?)
                 != new.text(&part)?.ok_or(Error::VerifyFailed)?
         {
@@ -941,7 +819,7 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
             continue;
         }
         may_go.insert(rels_name(&p).to_lowercase());
-        queue.extend(old.rels(&p)?.into_iter().map(|r| r.2));
+        queue.extend(old.rels(&p)?.into_iter().map(|r| r.target));
     }
     for &i in &added_on {
         let part = os[i].part.clone().ok_or(Error::VerifyFailed)?;
@@ -1069,13 +947,13 @@ fn package_whole(
         let idle_before: HashSet<String> = old
             .rels(d)?
             .into_iter()
-            .filter(|r| !used_before.contains(&r.0))
-            .map(|r| r.0)
+            .filter(|r| !used_before.contains(&r.id))
+            .map(|r| r.id)
             .collect();
         if new
             .rels(d)?
             .iter()
-            .any(|r| !used.contains(&r.0) && !idle_before.contains(&r.0))
+            .any(|r| !used.contains(&r.id) && !idle_before.contains(&r.id))
         {
             return fail();
         }
@@ -1100,10 +978,10 @@ fn package_whole(
         let before: HashSet<String> = old
             .rels(&owner)?
             .into_iter()
-            .filter(|r| old.name(&r.2).is_none())
-            .map(|r| r.2.to_lowercase())
+            .filter(|r| old.name(&r.target).is_none())
+            .map(|r| r.target.to_lowercase())
             .collect();
-        for (_, _, target) in new.rels(&owner)? {
+        for Rel { target, .. } in new.rels(&owner)? {
             if new.name(&target).is_none() && !before.contains(&target.to_lowercase()) {
                 return fail();
             }
@@ -1159,7 +1037,7 @@ fn targets(z: &Zip<'_>) -> Result<HashSet<String>> {
         out.extend(
             z.rels(&owner_of(name))?
                 .into_iter()
-                .map(|r| r.2.to_lowercase()),
+                .map(|r| r.target.to_lowercase()),
         );
     }
     Ok(out)

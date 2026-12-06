@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::sheets::SheetEdit;
 use calamine::{Reader, SheetType, SheetVisible};
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 /// 改完以后的一张表：从哪来（原来的第几张 / 复制的第几项 / 新建的第几项）、名字、类型、隐藏。
 #[derive(Debug, Clone, PartialEq)]
@@ -282,32 +282,8 @@ type Named = (String, Option<usize>, String);
 
 /// 定义的名称和打开时显示的第几张表。自己从 workbook.xml 读（calamine 不给局部的是哪张表）。
 fn defined_names(bytes: &[u8], max: u64) -> Result<(Vec<Named>, usize)> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::VerifyFailed)?;
-    let mut read = |name: &str| -> Result<Option<String>> {
-        let f = match zip.by_name(name) {
-            Ok(f) => f,
-            Err(_) => return Ok(None),
-        };
-        let mut s = String::new();
-        crate::pkg::Limited {
-            inner: f,
-            left: max,
-        }
-        .read_to_string(&mut s)
-        .map_err(|_| Error::VerifyFailed)?;
-        Ok(Some(s))
-    };
-    let root = read("_rels/.rels")?.unwrap_or_default();
-    // 工作簿的位置：officeDocument 关系的 Target，没有就默认
-    let path = root
-        .split("<Relationship")
-        .find(|r| r.contains("/officeDocument\""))
-        .and_then(|r| r.split("Target=\"").nth(1))
-        .and_then(|t| t.split('"').next())
-        .map_or("xl/workbook.xml".to_string(), |t| {
-            t.trim_start_matches('/').to_string()
-        });
-    let xml = read(&path)?.ok_or(Error::VerifyFailed)?;
+    let zip = super::pkg::Zip::open(bytes, max)?;
+    let xml = zip.text(&zip.workbook()?)?.ok_or(Error::VerifyFailed)?;
     let mut out = vec![];
     let mut active = 0;
     let mut r = quick_xml::Reader::from_str(&xml);
