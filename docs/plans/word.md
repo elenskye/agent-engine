@@ -1,6 +1,6 @@
-# Word：还没做完的（原 engine-word v0.5.0 第 3–8 期）
+# Word：原 engine-word v0.5.0 第 3–8 期的验收细则
 
-第 1、2 期（共用的局部改动 `src/patch.rs`、v0.5 样本、公式读成 LaTeX、`word_math` 只读）做完，带进了 agent-engine 1.0.0。下面几期排进 agent-engine 1.0.0 之后的版本，开工时照根 `CLAUDE.md`「三」问程度、细化。工具和接口的草案在 `engines/word/docs/design.md` §12，范围的来由见 `engines/word/docs/decisions/0013`。**硬规矩**：已有的读、生成、润色、排版行为不变（`tests/fixtures/baseline/` 只加不改，真实副本核对照过）。
+这几期排进了 agent-engine 1.2.0（根 `ROADMAP.md`「1.2.0」第 8–14 期，范围见 `docs/decisions/0001-v1.2.0-scope.md`）：原第 3 期 → 第 8 期，4 → 9，5、6 → 11，7 → 13，8 和收尾 → 14。1.2.0 新加的（修订、对比、预览、清稿、照模板填、域）开那一期时再写细则。下表留着当「做完的样子」用；工具和接口的草案在 `engines/word/docs/design.md` §12。**硬规矩**：已有的读、生成、润色、排版行为不变（`tests/fixtures/baseline/` 只加不改，真实副本核对照过）。
 
 | Phase | 做什么 | 做完的样子 |
 | --- | --- | --- |
@@ -12,5 +12,4 @@
 | 8 v0.4 留下的排版问题 | §12.7：编号公式的另两种写法；几个正文目录、简单域的目录、夹分节符的目录；目录条目写上自动编号（`numbering.rs` 从 `wordcount.rs` 抽出）；四线表合计线粗细、脚注接续分隔线；摘要字数可选 Word 的算法。取舍记进 `decisions/` | `format_baseline`、`real_format` 照过（逐字节）；`real_word_count` 照过（抽 `numbering.rs` 没改字数）；南开（手打点线）和「两个公式中间有字」的样本认出来、排好；带两个目录、简单域目录的样本更新对；逐项改坏，核对查得出 |
 | 收尾 | Word 里看（`tests/word_app.rs` 加一组：批注和回复成串、已解决、表格、图片、公式、页图和 Word 里看到的一样）；真实副本全量核对；`README.md`、`CHANGELOG.md`、`docs/toolkit.md`、设计稿 §12 并进正文 | 检查全过；真实副本全部通过 |
 
-- **先后**：3 在 2 后面；4–8 互不依赖，次序可以换（站主说了算）。
-- **不做**：写成 Word 修订、给前后对比；页眉页脚、文本框、脚注里的批注和表格；新插浮动图；SVG、TIFF 这类图（调用方先转）；读 MathType 公式；挪段落、算页码（交给 Word）。
+- **不做**：页眉页脚、文本框、脚注里的批注和表格；新插浮动图；SVG、TIFF 这类图（调用方先转）；读 MathType 公式；挪段落、自己算页码（借 Word）。同 `ROADMAP.md`「已知局限」。

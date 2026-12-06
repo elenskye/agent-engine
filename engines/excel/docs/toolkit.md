@@ -92,10 +92,12 @@ App 自己的界面、知识库直接调库：`Book::open` → `outline()`、`re
 
 ## 两家怎么接
 
-| App | 接哪些 | 替换掉的 |
+现状（2026-12-06，两家都钉 `v1.1.0`）；以后的见根 `ROADMAP.md`「1.2.0」第 7 期。
+
+| App | 模型的工具 | 程序自己调的 |
 | --- | --- | --- |
-| Pomelo（1.1.0 发版以后） | 柚子：`excel_outline`、`excel_read`、`excel_find`、`excel_edit`、`excel_create`；卡片先预览，确认后调用 `edit::edit` 生成文件；知识库读表：`Book::grid` | `youzi/excel.rs`、`youzi/office.rs` 的表格部分；`pomelo_excel`、`pomelo_table` 两个工具（「能改哪些文件」留在 Pomelo） |
-| Pith（同上） | 下载到的表格取正文：`Book::text` | `research/content.rs` 的 `sheet_text`、`csv_rows` 和 CSV 的解码 |
+| Pith | 八个工具都经 `engine` 给 Agent；改出的新文件写回项目文件夹、能撤销 | 下载到的表格取正文：`Book::text` |
+| Pomelo | 经 `engine` 只给读的三个（`excel_outline`、`excel_read`、`excel_find`）；会出新文件的引擎工具一律不给，`excel_chart` 的列出因此也没给。柚子写表仍走自己的 `youzi/excel.rs`（确认卡片），有图表、表格对象的表它仍拒绝增删行 | 没有 |
 
 ## 命令行
 
