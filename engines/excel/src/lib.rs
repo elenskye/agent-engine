@@ -32,10 +32,12 @@ mod csv_edit;
 pub mod edit;
 mod error;
 mod find;
+pub mod format;
 mod formula;
 pub mod numbers;
 mod old;
 mod ooxml_edit;
+mod ooxml_format;
 mod read;
 #[cfg(feature = "samples")]
 pub mod samples;
@@ -44,6 +46,7 @@ mod sniff;
 pub mod tools;
 mod value;
 pub mod verify;
+mod verify_format;
 mod xlsx;
 mod xml2003;
 

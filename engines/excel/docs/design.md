@@ -36,7 +36,7 @@
 | `excel_edit` | 1.1.0 第 1、2 期 | 改格子、在某行后加行、删行、在某列后加列、删列 | `file`、`changes`（`sheet`、`cell`、`value`）、`add_rows`（`sheet`、`after`、`rows`）、`delete_rows`（`sheet`、`rows`）、`add_cols`（`sheet`、`after` 列字母、`cols`、`from_row`）、`delete_cols`（`sheet`、`cols`）、`check_only`（默认 `false`） | 每处的前后对照、拒绝的原因、提醒（如合计范围扩进新行、新列）；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
 | `excel_create` | 1.1.0 第 1 期 | 新建一个工作簿 | `name`、`sheets`（`name`、`rows`，第一行是表头） | 新文件的字节 + 预览 | 新字节 |
 | `excel_sheet` | 1.1.0 第 2 期 | 增删、改名、挪动工作表 | `file`、`add`、`delete`、`rename`、`move` | 新文件的字节 + 改了什么 | 新字节 |
-| `excel_format` | 1.1.0 第 2 期 | 数字格式、加粗、颜色、底色、列宽 | `file`、`ranges`（`sheet`、`range` + 要改的样子） | 新文件的字节 + 改了什么 | 新字节 |
+| `excel_format` | 1.1.0 第 2 期 | 数字格式、字体（加粗、斜体、下划线、字号、颜色）、底色、对齐、换行、边框、列宽、行高、冻结 | `file`、`cells`（`sheet`、`range`（`B3`、`B2:D20`、`B:D`、`3:5`）+ 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`，空串取消）、`check_only` | 每处改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节（§7.1） | 新字节 |
 | `excel_chart` | 1.1.0 第 3 期 | 列出图表和它用的数据；新建简单的图（柱、折线、饼） | `file`、`sheet`、`add`（类型、数据范围、标题、放哪） | 图表列表，或新文件的字节 | 只读 / 新字节 |
 
 - 增删列并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法（`docs/decisions/0008`）。
@@ -55,6 +55,7 @@
 | `unknown_encoding` | 认不出 CSV 的编码 | 用 `encoding` 参数指定，如 `gbk`、`big5` |
 | `web_page` | 其实是网页（HTML、存成网页的 .mht），常被网站存成 .xls | 用读网页的工具，或请用户在 Excel 里另存成 .xlsx |
 | `read_only_format` | 要改 .xls、.xlsb、.ods、Numbers、Excel 2003 XML（CSV、TSV 能改，`docs/decisions/0005`） | 请用户另存成 .xlsx |
+| `csv_no_format` | 给 CSV、TSV 设格式（纯文字存不了格式） | 请用户另存成 .xlsx，或用 `excel_create` 建一份再设 |
 | `bad_condition` | `where` 的条件写错：`>` 这类没写哪一列，或没写和什么比 | 照提示改条件 |
 | `verify_failed` | 写出后独立核对不过 | 不交文件；请用户在 Excel 里做 |
 | `numbers_missing` | 要读 Numbers 文件，但这台 Mac 没装 Numbers | 请用户在 Numbers 里导出成 .xlsx |
@@ -178,6 +179,18 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **核对**（`verify::compare`）：用 calamine 重新读新旧两份；预期由 `verify.rs` 自己从请求算（原行号到新行号、原列号到新列号的映射，自己的引用扫描），不调用写入器的函数：没点名的格子值和公式一样（增删行列按映射换算）；点名的格子是新值；别的表除了跟着移的引用一格不差；合并格、定义的名称跟着对。预览也核对。核对不过报 `verify_failed`、不交文件。
 - **新建**（`excel_create`）：照 Pomelo `new_xlsx`：第一行加粗（日期、百分比保留格式），列宽按字数，值的认法同上；表名去掉 Excel 不许的字符、重名的加序号；规模超过 `Limits` 报 `too_large`；写出后同样核对。
 - **CSV、TSV**：按字节区间改，没改的记录、字段原字节复制；增删列时每条记录插入、删去字段，插在记录末尾以外又没有值的不补，新字段照左边那格加不加引号；新值按原编码写，写不出的字拒绝；要加引号的才加；`encoding` 和内容对不上时拒绝；写后按原来的编码和分隔符读回核对。
+
+### 7.1 设格式（`excel_format`）
+
+只改 .xlsx、.xlsm 的样子，值和公式一个字节不动。几处定下的事见 `docs/decisions/0010`。
+
+- **叠加**：每一项只改它给了的那几样，叠在格子原来的样式上（原来的字体、边框、对齐别的部分照旧）；一批里几项按先后叠。`"General"` 把数字格式改回常规；颜色写 `#RRGGBB`；`fill: ""` 去掉底色；`border` 是 `all`（每格四边）、`outline`（整块外框，只给有边界的范围）、`bottom`、`none`。
+- **范围**：`B3`、`B2:D20` 这种有边界的，缺的格子和行补上（最多 10 万格），碰到合并格就扩到整个合并格并提醒。整列（`B`、`B:D`）写进 `<cols style>`，再改这几列里已有的格子和设了行样式的行里的格子；整行（`3`、`3:5`）写成 `<row s customFormat="1">`，再改行里已有的格子。
+- **`styles.xml`**：只在各节末尾加新的 `numFmt`（自定义的从 164 起编；和内置格式一样的代码用内置编号，14–22 这几个随地区变的除外）、`font`、`fill`、`border`、`xf`，一样的不重复加，`count` 跟着改；已有的一条不改，`cellStyleXfs`、`dxfs` 不碰。没有 `styles.xml` 的建一份最小的。
+- **版面**：列宽拆开或并回 `<col>`、写 `customWidth`；行高写 `ht` 加 `customHeight`；冻结写第一个窗口的 `pane state="frozen"` 和对应的 `selection`，原来的拆分窗口换掉并提醒；`cell` 为空串或 `A1` 是取消冻结。
+- **拒绝的**：设了保护的表、图表页、地址写错、颜色或格式代码写错、超过 10 万格、`outline` 用在整行整列上。CSV、TSV 报 `csv_no_format`。
+- **写出**：只重写动过的表和 `styles.xml`（新建时加关系和内容类型）；`workbook.xml`、`calcChain.xml` 不动（没有要重算的），别的部件按原压缩字节复制。
+- **核对**（`verify_format.rs`，不调用写入器 `ooxml_format`）：calamine 读新旧两份，所有表的值和公式一样；自己解析样式表和工作表，按请求自己算出每格、每行、每列该有的样子，比点名的格子是新样子、没点名的照旧；已有的样式条目是新文件的前缀、别的节不变；列宽、行高、冻结和请求一样；别的部件逐字节一样。
 
 ## 8. 从两家搬什么、怎么核对旧行为
 

@@ -26,6 +26,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_find.json"),
     include_str!("../tools/excel_edit.json"),
     include_str!("../tools/excel_create.json"),
+    include_str!("../tools/excel_format.json"),
 ];
 
 /// 默认设置的工具包（文件上限 50 MB、每个部件解压后 500 MB）。App 要改说明、默认值、上限、确认方式或关掉某个
@@ -45,6 +46,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("excel_find", Handler::new(excel_find)),
             ("excel_edit", Handler::new(excel_edit)),
             ("excel_create", Handler::new(excel_create)),
+            ("excel_format", Handler::new(excel_format)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -88,6 +90,7 @@ fn tool_error(e: Error) -> ToolError {
     if let Error::InvalidEdit(reason) = e {
         let hint = match reason {
             "没有指定改动" => "在 changes、add_rows、delete_rows 里至少给一项。",
+            "没有指定格式改动" => "在 cells、columns、rows、freeze 里至少给一项。",
             _ => "照工具参数说明改参数后重试。",
         };
         return ToolError::new(kind, format!("{e}。"), hint, true);
@@ -274,6 +277,26 @@ fn excel_edit(
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(limits, args, ctx)?;
     let mut result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
+    let file = match result.bytes.take() {
+        Some(out) => {
+            let (name, mime) = attachment_name(&out, open.name)?;
+            Some((name, mime, out))
+        }
+        None => None,
+    };
+    Ok(edit_output(result, file, request.check_only))
+}
+
+fn excel_format(
+    limits: &Limits,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let request: crate::format::FormatRequest =
+        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let (bytes, open) = source(limits, args, ctx)?;
+    let mut result = crate::format::format(&bytes, &open, &request).map_err(tool_error)?;
     let file = match result.bytes.take() {
         Some(out) => {
             let (name, mime) = attachment_name(&out, open.name)?;

@@ -1,0 +1,399 @@
+{
+  "name": "excel_format",
+  "title": "设置表格格式",
+  "description": "给 .xlsx、.xlsm 设格式：数字格式（写 Excel 的格式码）、加粗、斜体、下划线、字号、字色、底色、水平和垂直对齐、自动换行、边框，列宽、行高，冻结窗格。先用 excel_outline 看表名，用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。位置一律用现在读到的物理地址。做不到：条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（先用 excel_create 建成 .xlsx，或请用户另存成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要设格式的 .xlsx 或 .xlsm 文件路径。"
+      },
+      "cells": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "B3、B2:D20、整列 B 或 B:D、整行 3 或 3:5。"
+            },
+            "number_format": {
+              "type": "string",
+              "description": "Excel 的数字格式码，如 0.0%、#,##0.00、yyyy-mm-dd、@；General 恢复常规。"
+            },
+            "bold": {
+              "type": "boolean",
+              "description": "加粗；false 取消加粗。"
+            },
+            "italic": {
+              "type": "boolean",
+              "description": "斜体；false 取消。"
+            },
+            "underline": {
+              "type": "boolean",
+              "description": "下划线；false 取消。"
+            },
+            "font_size": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 409,
+              "description": "字号（磅）。"
+            },
+            "font_color": {
+              "type": "string",
+              "description": "字色 #RRGGBB；空字符串恢复自动颜色。"
+            },
+            "fill": {
+              "type": "string",
+              "description": "底色 #RRGGBB；空字符串去掉底色。"
+            },
+            "align": {
+              "type": "string",
+              "enum": [
+                "left",
+                "center",
+                "right"
+              ],
+              "description": "水平对齐。"
+            },
+            "valign": {
+              "type": "string",
+              "enum": [
+                "top",
+                "center",
+                "bottom"
+              ],
+              "description": "垂直对齐。"
+            },
+            "wrap": {
+              "type": "boolean",
+              "description": "自动换行；false 取消。"
+            },
+            "border": {
+              "type": "string",
+              "enum": [
+                "all",
+                "outline",
+                "bottom",
+                "none"
+              ],
+              "description": "all 每格细线框；outline 范围的外框（只用在有界范围）；bottom 每格下边线；none 去掉边框。"
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "要设格式的范围和样子，按顺序叠加。"
+      },
+      "columns": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。",
+              "default": ""
+            },
+            "cols": {
+              "type": "string",
+              "description": "列字母，B 或 B:D。"
+            },
+            "width": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 255,
+              "description": "列宽（Excel 的字符宽度）。"
+            }
+          },
+          "required": [
+            "cols",
+            "width"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "要改的列宽。"
+      },
+      "rows": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。",
+              "default": ""
+            },
+            "rows": {
+              "type": "string",
+              "description": "行号，1 或 1:3。"
+            },
+            "height": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 409,
+              "description": "行高（磅）。"
+            }
+          },
+          "required": [
+            "rows",
+            "height"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "要改的行高。"
+      },
+      "freeze": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可以省略。",
+              "default": ""
+            },
+            "cell": {
+              "type": "string",
+              "description": "冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结。"
+            }
+          },
+          "required": [
+            "cell"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "冻结或取消冻结窗格，每张表一项。"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成新文件并核对，但不交文件。"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "文字给出每处改了什么（表、范围、改成什么样）、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。",
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "请用户在 Excel 里打开后另存成 .xlsx，再设格式。",
+      "retry": false
+    },
+    {
+      "kind": "csv_no_format",
+      "message": "CSV、TSV 是纯文字，存不了格式。",
+      "hint": "告诉用户 CSV 存不了格式；要格式就先用 excel_create 把内容建成 .xlsx（或请用户另存成 .xlsx），再对新文件调用 excel_format。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种表格格式只支持读取。",
+      "hint": "请用户先另存成 .xlsx，再设格式。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户引擎核对新文件没通过、没交文件；可以拆成小一点的几批再试，或请用户在 Excel 里设。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "每处改了什么：表、范围、改成什么样。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒，如范围扩到了整个合并格、拆分窗格换成了冻结。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      }
+    },
+    "required": [
+      "preview",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "cells": [
+          {
+            "sheet": "预算 表",
+            "range": "E3:E5",
+            "number_format": "0.0%"
+          },
+          {
+            "sheet": "预算 表",
+            "range": "2",
+            "bold": true,
+            "fill": "#FFF2CC",
+            "border": "bottom"
+          }
+        ],
+        "columns": [
+          {
+            "sheet": "预算 表",
+            "cols": "B:D",
+            "width": 14
+          }
+        ],
+        "freeze": [
+          {
+            "sheet": "预算 表",
+            "cell": "B3"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/platform.xlsx",
+        "cells": [
+          {
+            "range": "A2:D2",
+            "bold": true,
+            "align": "center",
+            "border": "outline"
+          },
+          {
+            "range": "D",
+            "number_format": "#,##0"
+          }
+        ],
+        "rows": [
+          {
+            "rows": "1",
+            "height": 24
+          }
+        ],
+        "freeze": [
+          {
+            "cell": "A3"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "platform.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "cells": [
+          {
+            "sheet": "锁定",
+            "range": "A1",
+            "bold": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "cells": [
+          {
+            "range": "A1",
+            "bold": true
+          }
+        ]
+      },
+      "expect": {
+        "error": "csv_no_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/old/report2003.xls",
+        "columns": [
+          {
+            "cols": "A",
+            "width": 20
+          }
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    }
+  ]
+}

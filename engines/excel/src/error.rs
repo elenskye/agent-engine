@@ -44,6 +44,8 @@ pub enum Error {
     VerifyFailed,
     /// 被 `Cancel` 取消了。
     Cancelled,
+    /// CSV、TSV 是纯文字，存不了格式。
+    CsvNoFormat,
 }
 
 impl Error {
@@ -69,6 +71,7 @@ impl Error {
             Error::CsvBroken => "damaged",
             Error::VerifyFailed => "verify_failed",
             Error::Cancelled => "cancelled",
+            Error::CsvNoFormat => "csv_no_format",
         }
     }
 }
@@ -132,6 +135,10 @@ impl fmt::Display for Error {
             ),
             Error::VerifyFailed => write!(f, "新文件与预期改动不一致，未交付文件"),
             Error::Cancelled => write!(f, "已取消"),
+            Error::CsvNoFormat => write!(
+                f,
+                "CSV、TSV 是纯文字，存不了格式（数字格式、字体、颜色、列宽、冻结）；请先另存成 .xlsx，或用 excel_create 建一份 .xlsx 再设格式"
+            ),
         }
     }
 }

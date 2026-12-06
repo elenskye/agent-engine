@@ -553,3 +553,121 @@ fn real_column_edits() {
     }
     assert!(written > 0, "没有验收到任何可写样本");
 }
+
+/// 设格式（只在内存里）：每份挑第一张能改的工作表，B 列设百分比加粗、A1:C1 加底色和下边线、
+/// B 列列宽 16、冻结第 1 行。写出后引擎自己独立核对，再读回 B 列已有的格子和版面。
+#[test]
+#[ignore]
+fn real_formats() {
+    use engine_excel::Error;
+    use engine_excel::format::{
+        CellFormat, ColumnWidth, FormatRequest, Freeze, format, layout, look,
+    };
+    let root = PathBuf::from(std::env::var("ENGINE_EXCEL_REAL").expect("ENGINE_EXCEL_REAL=<目录>"));
+    let (mut written, mut refused, mut failed) = (0, 0, vec![]);
+    for path in real_files(&root) {
+        let ext = path
+            .extension()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "xlsx" | "xlsm") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let open = Open::new(&name);
+        let book = match Book::open(&bytes, &open) {
+            Ok(b) => b,
+            Err(Error::Locked) => {
+                refused += 1;
+                continue;
+            }
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let mut done = false;
+        for info in &book.sheets {
+            if info.kind != SheetKind::Worksheet {
+                continue;
+            }
+            let sheet = info.name.clone();
+            let request = FormatRequest {
+                cells: vec![
+                    CellFormat {
+                        sheet: sheet.clone(),
+                        range: "B".into(),
+                        number_format: Some("0.0%".into()),
+                        bold: Some(true),
+                        ..CellFormat::default()
+                    },
+                    CellFormat {
+                        sheet: sheet.clone(),
+                        range: "A1:C1".into(),
+                        fill: Some("#FFF2CC".into()),
+                        border: Some("bottom".into()),
+                        ..CellFormat::default()
+                    },
+                ],
+                columns: vec![ColumnWidth {
+                    sheet: sheet.clone(),
+                    cols: "B".into(),
+                    width: 16.0,
+                }],
+                freeze: vec![Freeze {
+                    sheet: sheet.clone(),
+                    cell: "A2".into(),
+                }],
+                ..FormatRequest::default()
+            };
+            let started = Instant::now();
+            let report = match format(&bytes, &open, &request) {
+                Ok(r) => r,
+                Err(e) => {
+                    failed.push(format!("{name}「{sheet}」：{e}"));
+                    break;
+                }
+            };
+            if !report.rejected.is_empty() {
+                println!("{name}「{sheet}」拒绝：{:?}", report.rejected);
+                continue;
+            }
+            let out = report.bytes.expect("通过的应交回新文件");
+            let s = Book::open(&out, &open).unwrap().sheet(&sheet).unwrap();
+            let mut checked = 0;
+            for r in s.rows.iter().filter(|r| r.cell(2).is_some()).take(20) {
+                let l = look(&out, &open, &sheet, &format!("B{}", r.row)).unwrap();
+                assert!(
+                    l.bold && l.number_format == "0.0%",
+                    "{name}「{sheet}」B{}: {l:?}",
+                    r.row
+                );
+                checked += 1;
+            }
+            let lay = layout(&out, &open, &sheet).unwrap();
+            assert_eq!(lay.frozen.as_deref(), Some("A2"), "{name}「{sheet}」");
+            assert!(
+                lay.widths
+                    .iter()
+                    .any(|&(a, b, w)| a <= 2 && 2 <= b && (w - 16.0).abs() < 1e-9),
+                "{name}「{sheet}」{:?}",
+                lay.widths
+            );
+            println!(
+                "{name}「{sheet}」：{} → {} 字节，读回 B 列 {checked} 格，{:?}",
+                bytes.len(),
+                out.len(),
+                started.elapsed()
+            );
+            done = true;
+            break;
+        }
+        if done {
+            written += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    println!("设格式并读回 {written} 份，跳过 {refused} 份");
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(written > 0, "没有验收到任何可写样本");
+}
