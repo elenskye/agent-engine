@@ -1,6 +1,7 @@
 //! 写入的测试：共用的样本和小工具、逐字节对照 Pomelo、预览、取消、上限、宏。按主题另见 `cells`、`rows`、`cols`。
 use super::*;
 use calamine::{Data, Reader as _};
+use std::io::Read as _;
 
 mod cells;
 mod cols;

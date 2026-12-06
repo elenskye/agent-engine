@@ -41,7 +41,7 @@ pub(crate) use fresh::{NewCells, recalc};
 
 use crate::edit::{Edit, EditResult, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
-use crate::pkg::{Repack, repack};
+use crate::pkg::{Package, Repack, dir_of, rels_of, repack};
 use crate::value::OFFSET_1904;
 use crate::xlsx::t_text;
 use crate::xml::{attr, esc, esc_attr, ooxml_escape, unescape_raw};
@@ -51,13 +51,16 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 
+// 新建工作簿（`create`）的部件名；改已有的文件按关系找（`Paths`）。
 const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 const STYLES: &str = "xl/styles.xml";
+#[cfg(test)]
 const STRINGS: &str = "xl/sharedStrings.xml";
-const CONTENT_TYPES: &str = "[Content_Types].xml";
+use crate::pkg::CONTENT_TYPES;
+#[cfg(test)]
 const CALC_CHAIN: &str = "xl/calcChain.xml";
 
 /// 内部的失败：拒绝原因（给模型看的一句话），或引擎错误（取消、太大、坏了）。
@@ -125,7 +128,7 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
         vec![]
     };
     let workbook_xml = if wants_grow {
-        read_part(bytes, WORKBOOK, open.limits.max_part)?
+        read_part(bytes, &workbook.paths.workbook, open.limits.max_part)?
     } else {
         None
     };

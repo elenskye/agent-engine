@@ -1,7 +1,6 @@
 //! 增删行列时图表跟着移：所有 chart 部件里点到这张表的 `f` 照公式的规则挪；这张表 drawing 里的锚点（图、图片、
 //! 形状）跟着挪。删掉的行列盖住了某个图用到的整段数据、或盖住了表上整个东西时拒绝。
 use super::*;
-use crate::pkg::{dir_of, parse_rels, rels_of};
 use crate::xml::esc;
 use crate::xml::patch::{El, Patches, parse};
 
@@ -15,41 +14,30 @@ pub(super) struct Follow {
 
 impl Follow {
     pub(super) fn read(
-        data: &[u8],
+        pkg: &Package,
         book: &Workbook,
-        max: u64,
         cancel: Option<&Cancel>,
     ) -> Result<Follow, Fail> {
         let mut charts = vec![];
-        let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(data))
-            .map_err(|_| bad())?
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect();
-        for name in names {
+        for (name, _) in chart_and_pivot_parts(pkg)?.into_iter().filter(|(_, p)| !p) {
             check_cancel(cancel)?;
-            if name.starts_with("xl/charts/") && name.ends_with(".xml") && !name.contains("/_rels/")
-            {
-                let xml = read_part(data, &name, max)?.unwrap_or_default();
-                if xml.contains("f>") {
-                    charts.push((name, xml, false));
-                }
+            let xml = pkg.read(&name)?.unwrap_or_default();
+            if xml.contains("f>") {
+                charts.push((name, xml, false));
             }
         }
         let mut drawings = HashMap::new();
         for s in &book.sheets {
             check_cancel(cancel)?;
-            let Some(rels) = read_part(data, &rels_of(&s.part), max)? else {
-                continue;
-            };
-            let Some(part) = parse_rels(&rels, dir_of(&s.part))
+            let Some(part) = pkg
+                .rels(&s.part)?
                 .into_iter()
                 .find(|r| r.is("drawing") && !r.external)
                 .map(|r| r.target)
             else {
                 continue;
             };
-            if let Some(xml) = read_part(data, &part, max)? {
+            if let Some(xml) = pkg.read(&part)? {
                 drawings.insert(s.name.to_lowercase(), (part, xml, false));
             }
         }

@@ -155,7 +155,9 @@ pub(super) fn apply_edits(
     max_part: u64,
     cancel: Option<&Cancel>,
 ) -> Result<Vec<u8>, Fail> {
-    let mut workbook = read_part(data, WORKBOOK, max_part)?.ok_or_else(bad)?;
+    let pkg = Package::open(data, max_part)?;
+    let paths = book.paths.clone();
+    let mut workbook = pkg.read(&paths.workbook)?.ok_or_else(bad)?;
     let (date1904, has_styles) = (book.date1904, book.has_styles);
     let strings = std::mem::take(&mut book.strings);
     // 先按原行号修改格子。
@@ -172,7 +174,7 @@ pub(super) fn apply_edits(
     let old_links: Vec<_> = book.sheets.iter().map(|s| link_ids(&s.tail)).collect();
     // 再按和顺序无关的步骤增删行、列。
     let mut done: Vec<(String, Axis, u32, u32)> = vec![];
-    let mut follow = Follow::read(data, &book, max_part, cancel)?;
+    let mut follow = Follow::read(&pkg, &book, cancel)?;
     for step in steps(ops) {
         check_cancel(cancel)?;
         let (sheet, m) = match &step {
@@ -276,15 +278,18 @@ pub(super) fn apply_edits(
         if gone.is_empty() {
             continue;
         }
-        let part = crate::pkg::rels_of(&s.part);
-        if let Some(rels) = read_part(data, &part, max_part)?
+        let part = rels_of(&s.part);
+        if let Some(rels) = pkg.read(&part)?
             && let Some(new) = rels_without_links(&rels, &gone, &changed[&s.part])?
         {
             changed.insert(part, new);
         }
     }
     let styles_xml = if book.styles.xfs.len() > book.styles.read {
-        read_part(data, STYLES, max_part)?.map(|x| with_new_xfs(&x, &book.styles))
+        match &paths.styles {
+            Some(p) => pkg.read(p)?.map(|x| with_new_xfs(&x, &book.styles)),
+            None => None,
+        }
     } else {
         None
     };
@@ -292,17 +297,18 @@ pub(super) fn apply_edits(
     let mut job = Repack::default();
     job.replaced.extend(changed);
     job.replaced.extend(follow.changed());
-    for name in [WORKBOOK_RELS, CONTENT_TYPES] {
-        if let Some(xml) = read_part(data, name, max_part)?
+    for name in [paths.workbook_rels.as_str(), CONTENT_TYPES] {
+        if let Some(xml) = pkg.read(name)?
             && let Some(new) = without_calc_chain(&xml)?
         {
             job.replaced.insert(name.into(), new);
         }
     }
     if let Some(xml) = styles_xml {
-        job.replaced.insert(STYLES.into(), xml);
+        job.replaced
+            .insert(paths.styles.clone().expect("有样式表才改"), xml);
     }
-    job.replaced.insert(WORKBOOK.into(), workbook);
-    job.removed.insert(CALC_CHAIN.into());
+    job.replaced.insert(paths.workbook, workbook);
+    job.removed.extend(paths.calc_chain);
     Ok(repack(data, job, cancel)?)
 }

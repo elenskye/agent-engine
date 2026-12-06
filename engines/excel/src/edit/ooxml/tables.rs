@@ -3,7 +3,7 @@
 //! 表格对象，都拒绝。透视表的数据源写成表格对象名、定义的名称时，认出它在哪张表上（那张表照旧不能增删行列）。
 //! 解析部件用 `crate::tables`。
 use super::*;
-use crate::pkg::{dir_of, resolve};
+use crate::pkg::resolve;
 use crate::tables::{TableXml, parse_table};
 
 /// 一个表格对象部件：在哪、原文，和这一刻的样子（每一步增删以后跟着改）。

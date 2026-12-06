@@ -55,6 +55,8 @@ pub(super) struct Workbook {
     pub(super) cancel: Option<Cancel>,
     /// 删行（列）的检查和行号（列号）无关，每张表每个方向算一次。
     pub(super) delete_checked: RefCell<HashMap<(usize, Axis), Result<(), String>>>,
+    /// 工作簿、它的关系、样式、共享字符串在包里的位置。
+    pub(super) paths: Paths,
 }
 
 /// 新行、新列、新表里的一个值：是公式就查写法，再查它是不是用到了自己。`at` 是这个值写进去后的
@@ -128,33 +130,17 @@ impl Workbook {
     }
 
     pub(super) fn load(data: &[u8], max: u64, cancel: Option<&Cancel>) -> Result<Workbook, Fail> {
-        let part = |name: &str| read_part(data, name, max);
-        let workbook = part(WORKBOOK)?.ok_or_else(bad)?;
-        let rels = part(WORKBOOK_RELS)?.ok_or_else(bad)?;
-        let mut targets: HashMap<String, String> = HashMap::new();
-        let mut r = Reader::from_str(rels.as_str());
-        loop {
-            match r.read_event() {
-                Ok(Event::Empty(e) | Event::Start(e))
-                    if e.local_name().as_ref() == "Relationship" =>
-                {
-                    if attr(&e, "Type").is_some_and(|kind| kind.ends_with("/worksheet"))
-                        && attr(&e, "TargetMode").as_deref() != Some("External")
-                        && let (Some(id), Some(target)) = (attr(&e, "Id"), attr(&e, "Target"))
-                    {
-                        targets.insert(
-                            id,
-                            target
-                                .strip_prefix('/')
-                                .map_or_else(|| format!("xl/{target}"), String::from),
-                        );
-                    }
-                }
-                Ok(Event::Eof) => break,
-                Err(_) => return Err(bad().into()),
-                _ => {}
-            }
-        }
+        let pkg = Package::open(data, max)?;
+        let paths = Paths::find(&pkg)?;
+        let part = |name: &str| pkg.read(name);
+        let workbook = part(&paths.workbook)?.ok_or_else(bad)?;
+        let rels = part(&paths.workbook_rels)?.ok_or_else(bad)?;
+        let targets: HashMap<String, String> = pkg
+            .parse_rels(&rels, dir_of(&paths.workbook))
+            .into_iter()
+            .filter(|r| r.is("worksheet") && !r.external)
+            .map(|r| (r.id, r.target))
+            .collect();
         let (mut refs, mut date1904) = (vec![], false);
         let mut r = Reader::from_str(workbook.as_str());
         let mut closed = false;
@@ -197,7 +183,7 @@ impl Workbook {
             }
             sheets.push(sheet);
         }
-        let strings = match part(STRINGS)? {
+        let strings = match paths.strings.as_deref().map(part).transpose()?.flatten() {
             Some(xml) => {
                 let mut out = vec![];
                 let mut r = Reader::from_str(xml.as_str());
@@ -220,26 +206,18 @@ impl Workbook {
             }
             None => vec![],
         };
-        let styles_xml = part(STYLES)?;
+        let styles_xml = paths.styles.as_deref().map(part).transpose()?.flatten();
         let styles = styles_xml
             .as_deref()
             .map(Styles::parse)
             .transpose()?
             .unwrap_or_default();
-        let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(data))
-            .map_err(|_| bad())?
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect();
         let (mut chart_formulas, mut pivot_sources, mut pivot_names) = (vec![], vec![], vec![]);
-        for name in names {
+        for (name, pivot) in chart_and_pivot_parts(&pkg)? {
             check_cancel(cancel)?;
-            if name.starts_with("xl/charts/") && name.ends_with(".xml") && !name.contains("/_rels/")
-            {
+            if !pivot {
                 chart_formulas.extend(texts_of(&part(&name)?.unwrap_or_default(), "f")?);
-            } else if name.starts_with("xl/pivotCache/pivotCacheDefinition")
-                && name.ends_with(".xml")
-            {
+            } else {
                 let xml = part(&name)?.unwrap_or_default();
                 let mut r = Reader::from_str(xml.as_str());
                 loop {
@@ -269,6 +247,7 @@ impl Workbook {
             pivot_sources,
             cancel: cancel.cloned(),
             delete_checked: RefCell::default(),
+            paths,
         })
     }
 

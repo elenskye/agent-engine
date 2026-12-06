@@ -24,32 +24,69 @@ pub(super) fn too_large(max: u64) -> Error {
     }
 }
 
-/// 解压一个部件，按真解压出来的字节数卡上限（ZIP 头里写的大小可能是假的）。
+/// 工作簿各部件在包里的位置（按关系找，名字照包里的写法）。没有关系指着的样式、共享字符串、计算链，
+/// 再看工作簿旁边的默认名字。
+#[derive(Debug, Clone)]
+pub(super) struct Paths {
+    pub(super) workbook: String,
+    pub(super) workbook_rels: String,
+    pub(super) styles: Option<String>,
+    pub(super) strings: Option<String>,
+    pub(super) calc_chain: Option<String>,
+}
+
+impl Paths {
+    pub(super) fn find(pkg: &Package) -> crate::Result<Paths> {
+        let workbook = pkg.workbook_path()?;
+        let dir = dir_of(&workbook);
+        let workbook_rels = pkg
+            .actual(&rels_of(&workbook))
+            .unwrap_or_else(|| rels_of(&workbook));
+        let rels = pkg.rels(&workbook)?;
+        let find = |kind: &str, default: &str| {
+            rels.iter()
+                .find(|r| r.is(kind) && !r.external && pkg.has(&r.target))
+                .map(|r| r.target.clone())
+                .or_else(|| pkg.actual(&format!("{dir}{default}")))
+        };
+        Ok(Paths {
+            styles: find("styles", "styles.xml"),
+            strings: find("sharedStrings", "sharedStrings.xml"),
+            calc_chain: find("calcChain", "calcChain.xml"),
+            workbook,
+            workbook_rels,
+        })
+    }
+}
+
+/// 图表部件、透视缓存定义（按包里的先后）：(部件, 是不是透视缓存)。关系指着的，加上照老规矩按路径认的
+/// （`xl/charts/`、`xl/pivotCache/pivotCacheDefinition*`，没有关系指着的也算）。
+pub(super) fn chart_and_pivot_parts(pkg: &Package) -> crate::Result<Vec<(String, bool)>> {
+    let kinds = pkg.graph()?.kinds();
+    Ok(pkg
+        .names
+        .iter()
+        .filter_map(|n| {
+            let kind = kinds.get(n).map(String::as_str);
+            let xml = n.ends_with(".xml") && !n.contains("/_rels/");
+            if matches!(kind, Some("pivotCacheDefinition"))
+                || (xml && n.starts_with("xl/pivotCache/pivotCacheDefinition"))
+            {
+                Some((n.clone(), true))
+            } else if matches!(kind, Some("chart" | "chartEx"))
+                || (xml && n.starts_with("xl/charts/"))
+            {
+                Some((n.clone(), false))
+            } else {
+                None
+            }
+        })
+        .collect())
+}
+
+/// 解压一个部件（名字大小写不同也认），按真解压出来的字节数卡上限（ZIP 头里写的大小可能是假的）。
 pub(super) fn read_part(data: &[u8], name: &str, max: u64) -> crate::Result<Option<String>> {
-    let damaged = Error::Damaged { part: "工作簿" };
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| damaged.clone())?;
-    let f = match zip.by_name(name) {
-        Ok(file) => file,
-        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-        Err(_) => return Err(damaged),
-    };
-    if f.size() > max {
-        return Err(too_large(max));
-    }
-    let mut bytes = Vec::new();
-    crate::pkg::Limited {
-        inner: f,
-        left: max,
-    }
-    .read_to_end(&mut bytes)
-    .map_err(|e| {
-        if crate::pkg::is_too_large(&e) {
-            too_large(max)
-        } else {
-            damaged.clone()
-        }
-    })?;
-    String::from_utf8(bytes).map(Some).map_err(|_| damaged)
+    Package::open(data, max)?.read(name)
 }
 
 #[cfg(test)]
