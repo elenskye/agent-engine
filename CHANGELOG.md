@@ -1,5 +1,29 @@
 # CHANGELOG
 
+## 1.1.1（2026-12-06）
+
+审核 1.1.0 的 Excel 三期以后修的。工具的参数和结果的结构没变；别的引擎只动了文档。下一个版本的计划见 `ROADMAP.md`「1.2.0」。
+
+- **新拒绝的**：新行、新列、新表和新建文件里，公式用到自己所在的格子（循环引用），以前会写进去。
+- **新提醒的**（进 `warnings`，文件照交）：
+  - 删行、删列让别处的公式或内部超链接新冒出 `#REF!`：每张表一条，列前几格。
+  - 在一块数据的末尾加行、加列，图表的数据、定义的名称、数据验证、条件格式的范围没扩进新行新列：说清是哪张图、哪个名称、哪条规则。真的跟着扩排在 1.2.0。
+- **拒绝的原因都带位置**：`表「数据」B2：…`、`表「汇总」第 1 行后加的行：…`。按文字认原因的调用方留意前面多了这一段。
+- **改对的**：
+  - 删掉带外部超链接的行以后，没人用的关系从表的关系文件里去掉。
+  - `excel_edit` 按关系找工作簿、样式、共享字符串，部件名不分大小写；工作簿不在 `xl/` 下的文件也能改。`excel_format`、`excel_sheet`、`excel_chart` 也先按 ZIP 头挡过大的部件。
+  - 核对表格对象时不再写死工作簿的路径。
+  - 换成饼图时同一条提醒不再出两遍；`excel_create` 的预览每张表一个写法。
+- **说得更清楚的**：`excel_chart` 改图只给 `series_in` 时说明要和 `data` 一起给，把 `sheet` 误写在顶层时点明要写在每一项里；`excel_read` 按 `table` 读的三种报错说清表格对象占哪几行、在哪张表上；`excel_create` 的说明指向 `excel_format`；表头列名里空格的规矩照实写。
+- **Rust 接口**：`engine_excel::Error` 多一个变体 `TableScope`（错误种类还是 `bad_address`、`no_column`、`no_table`；枚举是 `#[non_exhaustive]`）。别的公开接口没变。
+- **里面的整理**（不改行为）：engine-excel 的模块按「读、改、格式、工作表、图表、核对」重排；包的读法和打包从四份并成一份（`src/pkg.rs`），XML 小工具并成一份（`src/xml.rs`），四个写工具共用一个外壳；几个几百行的函数拆开；核对用自己的一份包读法，`tests/rules.rs` 守着核对不调用写入器。`engine` 命令里五段一样的接线并成一个函数。
+- **文档**：Excel 的设计稿、接线说明、Skill 和清单对齐实现，去掉过时的；`engines/excel/docs/toolkit.md`「两家怎么接」改成现状；txt、网页文档里过时的 App 计划标明；新增 `docs/decisions/0001-v1.2.0-scope.md`。
+
+### App 升级要改什么
+
+- 不用改代码。重装 `engine`（`./scripts/install.sh`）就是新的。
+- `Cargo.toml` 钉的 tag 换成 `v1.1.1`（engine-core、engine-pdf、engine-web、engine-txt 的接口没变；engine-excel 只多了一个错误变体）。
+
 ## 1.1.0（2026-12-06）
 
 Excel 引擎能改、能建、能排版、能画图（三期，`ROADMAP.md`「1.1.0」）。别的引擎没变。做法见 `engines/excel/docs/design.md` §7，范围和定下的事见 `engines/excel/docs/decisions/0007`–`0012`。
