@@ -575,7 +575,7 @@ fn picture_sources(doc: &Doc) -> Vec<String> {
                 Inline::Link { inlines, .. }
                 | Inline::Ref { inlines, .. }
                 | Inline::Footnote { inlines } => inl(inlines, out),
-                Inline::Text { .. } | Inline::Bookmark { .. } => {}
+                Inline::Text { .. } | Inline::Bookmark { .. } | Inline::Math { .. } => {}
             }
         }
     }
@@ -593,7 +593,11 @@ fn picture_sources(doc: &Doc) -> Vec<String> {
                     cells.iter().for_each(|c| inl(c, &mut out));
                 }
             }
-            Block::Code { .. } | Block::Rule | Block::Toc { .. } | Block::PageBreak => {}
+            Block::Code { .. }
+            | Block::Rule
+            | Block::Toc { .. }
+            | Block::PageBreak
+            | Block::Math { .. } => {}
         }
     }
     let mut seen = Vec::new();
@@ -614,6 +618,7 @@ fn word_create(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let given = |k: &str| args.get(k).filter(|v| !v.is_null());
+    let mut warnings = Vec::new();
     let mut doc = match (args["markdown"].as_str(), given("doc")) {
         (Some(_), Some(_)) => return Err(bad_doc("markdown 和 doc 只给一样")),
         (None, None) => return Err(bad_doc("要给 markdown 或 doc")),
@@ -627,7 +632,9 @@ fn word_create(
                         .collect()
                 })
                 .unwrap_or_default();
-            neutral::from_markdown(md, &sources)
+            let (doc, notes) = neutral::from_markdown_noted(md, &sources);
+            warnings = notes;
+            doc
         }
         (None, Some(v)) => serde_json::from_value::<Doc>(v.clone())
             .map_err(|e| bad_doc(format!("doc 的写法不对（{}）", json_why(&e))))?,
@@ -666,8 +673,9 @@ fn word_create(
         None => None,
     };
     ctx.cancel.check()?;
-    let created: Created =
+    let mut created: Created =
         create::docx(&doc, &create::Options { media, template }).map_err(tool_error)?;
+    created.warnings = warnings;
     ctx.cancel.check()?;
     // 没给文件名用标题，没有标题用第一个标题段
     let first_heading = doc.blocks.iter().find_map(|b| match b {
@@ -721,6 +729,19 @@ fn word_create(
         let _ = write!(text, "，{}", extras.join("，"));
     }
     text.push_str("。文件在附件里，存到哪由用户定；读回来核对过了。");
+    if created.formulas > 0 {
+        let _ = write!(text, "公式 {} 个。", created.formulas);
+    }
+    if !created.warnings.is_empty() {
+        let _ = write!(
+            text,
+            "\n\n有 {} 处公式没写成，留成了字（照提醒改好 LaTeX 再生成一次）：",
+            created.warnings.len()
+        );
+        for w in &created.warnings {
+            let _ = write!(text, "\n- {w}");
+        }
+    }
     let mut data = serde_json::to_value(&created).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     data["bytes"] = json!(created.bytes.len());

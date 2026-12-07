@@ -8,6 +8,10 @@
 //!   列表段落、引用、题注、目录……）对上，模板里没有的用素净补。用模板时 `Look` 里的字体、颜色、页面、页眉页码不用。
 //! - **写出前核对**：每个部件解析一遍，再用引擎自己的「读」读回来，每段的字、标题级别、列表、脚注、表格个数都对得上
 //!   才交出文件，不然报 `VerifyFailed`。
+//! - **公式**（`decisions/0014`）：行内 `math` 写成 `m:oMath`，块 `math` 写成独立公式段（`m:oMathPara`；带编号的照
+//!   v0.4 的排法，和 `word_math_edit` 写的一样，`math::edit::numbered_tabs`）。LaTeX 不认报 `BadLatex`。
+//!   只在有公式时给 `document.xml`、`footnotes.xml` 的根加 `xmlns:m`（没有公式的文档字节不变）。写出后用
+//!   `math::list` 读回，个数、LaTeX（按记号）、独立、编号逐个对。
 //! - 只交回新文件的字节，写到哪由 App 定。
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,11 +20,12 @@ use std::fmt::Write as _;
 use roxmltree::Node;
 use serde::Serialize;
 
+use crate::math::{self, edit as math_edit, omml_write};
 use crate::neutral::{self, Align, Block, Doc, Inline, ListItem, Look};
 use crate::package::{Package, relationships};
 use crate::read::{Container, ListKind, Parts, ReadOptions};
 use crate::xml::{escape_attr, escape_text};
-use crate::{Document, Error, NS_R, NS_W, Result};
+use crate::{Document, Error, NS_M, NS_R, NS_W, Result};
 
 const DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 const NS: &str = concat!(
@@ -73,7 +78,13 @@ pub struct Created {
     pub tables: usize,
     pub pictures: usize,
     pub footnotes: usize,
+    /// 写进去几个公式（正文、表格、脚注里的都算）
+    pub formulas: usize,
     pub page: PageInfo,
+    /// 提醒：Markdown 里没写成公式、留成字的几处（`create::docx` 自己不写，由调 [`neutral::from_markdown_noted`]
+    /// 的一方填）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// 页面设置（给人看、给模型报告用）
@@ -926,12 +937,22 @@ enum Part {
     Notes,
 }
 
+/// 读回来的公式应该是什么样（正文里的；脚注里的 `math::list` 不列）
+#[derive(Clone, Debug)]
+struct WantMath {
+    /// `math::compile` 读回的规范写法
+    latex: String,
+    display: bool,
+    number: Option<String>,
+}
+
 #[derive(Default)]
 struct PPr<'a> {
     keep_next: bool,
     num: Option<(u32, u8)>,
     border_bottom: Option<&'a str>,
     shd: Option<String>,
+    tabs: Option<String>,
     spacing: Option<&'a str>,
     ind: Option<String>,
     jc: Option<&'a str>,
@@ -964,9 +985,85 @@ struct Writer<'a> {
     tables: usize,
     pictures: usize,
     headings: usize,
+    formulas: usize,
+    want_math: Vec<WantMath>,
+    /// 正文样式自带的制表位（带编号的公式段要清掉）
+    normal_tabs: Vec<i64>,
 }
 
+const MATH_NS: omml_write::Ns = omml_write::Ns {
+    m: "m",
+    w: "w",
+    declare_m: false,
+};
+
 impl<'a> Writer<'a> {
+    /// LaTeX → 写成公式的树；记个数，正文里的记下读回来应是什么样
+    fn formula(
+        &mut self,
+        latex: &str,
+        display: bool,
+        number: Option<&str>,
+    ) -> Result<math::Written> {
+        let w = math::compile(latex)?;
+        self.formulas += 1;
+        if self.part == Part::Doc {
+            self.want_math.push(WantMath {
+                latex: w.latex.clone(),
+                display,
+                // 写在公式里的 `\tag` 读回来就是编号
+                number: number
+                    .map(str::to_string)
+                    .or_else(|| display.then(|| math::tag_of(&w.latex)).flatten()),
+            });
+        }
+        Ok(w)
+    }
+
+    /// 独立公式一段：不带编号的是 `m:oMathPara`；带编号的照 v0.4 的排法（`math::edit` 共用）
+    fn math_block(&mut self, latex: &str, number: Option<&str>) -> Result<String> {
+        let number = number.map(str::trim).filter(|n| !n.is_empty());
+        if let Some(n) = number {
+            if !crate::equations::number_re().is_match(n) {
+                return Err(bad(format!(
+                    "公式编号「{n}」写法不对：写成「(3.1)」这样括号里的数字"
+                )));
+            }
+            if latex.contains(r"\tag") {
+                return Err(bad("公式写了 number，LaTeX 里就不要再写 \\tag"));
+            }
+        }
+        let w = self.formula(latex, true, number)?;
+        let ind = Some(math_edit::zero_ind("w"));
+        Ok(match number {
+            None => self.para(
+                K::Normal,
+                PPr {
+                    ind,
+                    ..PPr::default()
+                },
+                &omml_write::omath_para(&w.row, &MATH_NS),
+                Self::wanted(""),
+            ),
+            Some(n) => {
+                let tabs = math_edit::numbered_tabs("w", self.text_width as i64, &self.normal_tabs);
+                let inner =
+                    math_edit::numbered_runs("w", &omml_write::omath(&w.row, &MATH_NS), &clean(n));
+                self.para(
+                    K::Normal,
+                    PPr {
+                        tabs: Some(tabs),
+                        ind,
+                        jc: Some("left"),
+                        ..PPr::default()
+                    },
+                    &inner,
+                    Self::wanted(format!("\t\t{}", clean(n))),
+                )
+            }
+        })
+    }
+
     fn rel(&mut self, kind: &str, target: &str, external: bool) -> String {
         let list = &mut self.rels[self.part as usize];
         if let Some(r) = list
@@ -1158,6 +1255,10 @@ impl<'a> Writer<'a> {
                     width_pt,
                     height_pt,
                 } => xml.push_str(&self.drawing(src, *width_pt, *height_pt, None)?),
+                Inline::Math { latex } => {
+                    let w = self.formula(latex, false, None)?;
+                    xml.push_str(&omml_write::omath(&w.row, &MATH_NS));
+                }
             }
         }
         Ok((xml, plain))
@@ -1244,6 +1345,9 @@ impl<'a> Writer<'a> {
         }
         if let Some(c) = ppr.shd {
             let _ = write!(p, r#"<w:shd w:val="clear" w:color="auto" w:fill="{c}"/>"#);
+        }
+        if let Some(t) = ppr.tabs {
+            p.push_str(&t);
         }
         if let Some(s) = ppr.spacing {
             p.push_str(s);
@@ -1604,6 +1708,7 @@ impl<'a> Writer<'a> {
                 r#"<w:r><w:br w:type="page"/></w:r>"#,
                 Self::wanted("\n"),
             ),
+            Block::Math { latex, number } => self.math_block(latex, number.as_deref())?,
         })
     }
 }
@@ -1676,6 +1781,27 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
         Vec::new()
     };
 
+    // 带编号的公式要清掉正文样式自带的制表位：先看一眼样式（只在有带编号的公式时）
+    let normal_tabs = if doc.blocks.iter().any(|b| {
+        matches!(
+            b,
+            Block::Math {
+                number: Some(_),
+                ..
+            }
+        )
+    }) {
+        let styles = match &tpl {
+            Some(t) => t.styles.clone(),
+            None => plain_styles(look, &pal, text_width),
+        };
+        crate::verify::parse(&styles)
+            .ok()
+            .map(|d| crate::equations::style_tabs(&d, Some(ids.get(K::Normal))))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let mut w = Writer {
         look,
         pal,
@@ -1700,6 +1826,9 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
         tables: 0,
         pictures: 0,
         headings: 0,
+        formulas: 0,
+        want_math: Vec::new(),
+        normal_tabs,
     };
 
     // 标题、副标题、日期标签、目录
@@ -1920,8 +2049,14 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
         (Some(c), None) => format!(r#"<w:background w:color="{c}"/>"#),
         _ => String::new(),
     };
+    // 有公式才声明数学的命名空间：没有公式的文档和以前一字不差
+    let ns = if w.formulas > 0 {
+        format!(r#"{NS} xmlns:m="{NS_M}""#)
+    } else {
+        NS.to_string()
+    };
     let document = format!(
-        r#"{DECL}<w:document {NS}>{background}<w:body>{body}<w:sectPr>{sect_refs}{sect_rest}</w:sectPr></w:body></w:document>"#
+        r#"{DECL}<w:document {ns}>{background}<w:body>{body}<w:sectPr>{sect_refs}{sect_rest}</w:sectPr></w:body></w:document>"#
     );
 
     // 脚注
@@ -1933,7 +2068,7 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
             )
         };
         let xml = format!(
-            r#"{DECL}<w:footnotes {NS}>{}{}{}</w:footnotes>"#,
+            r#"{DECL}<w:footnotes {ns}>{}{}{}</w:footnotes>"#,
             sep("separator", -1, "separator"),
             sep("continuationSeparator", 0, "continuationSeparator"),
             w.notes.concat()
@@ -2095,6 +2230,7 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
     }
     let bytes = pkg.write()?;
     check(&bytes, &w.want, &w.want_notes, w.tables)?;
+    check_math(&bytes, &w.want_math)?;
     Ok(Created {
         bytes,
         paragraphs: w.want.len(),
@@ -2103,7 +2239,9 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
         tables: w.tables,
         pictures: w.pictures,
         footnotes: w.notes.len(),
+        formulas: w.formulas,
         page: page_info,
+        warnings: Vec::new(),
     })
 }
 
@@ -2194,6 +2332,42 @@ fn check(bytes: &[u8], want: &[Want], notes: &[String], tables: usize) -> Result
         .map_err(|e| fail(format!("结构读不出来：{e}")))?;
     if o.tables != tables {
         return Err(fail(format!("表格应有 {tables} 个，读回来 {}", o.tables)));
+    }
+    Ok(())
+}
+
+/// 公式读回来核对：`math::list` 列出的正文公式和写进去的个数、LaTeX（按记号）一样；独立公式要读成独立的、
+/// 编号一样。行内公式独占一段（或一格）时「读」也当独立公式，不比
+fn check_math(bytes: &[u8], want: &[WantMath]) -> Result<()> {
+    if want.is_empty() {
+        return Ok(());
+    }
+    let fail = |why: String| Error::VerifyFailed(why);
+    let doc = Document::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
+    let got = math::list(&doc).map_err(|e| fail(format!("公式读不回来：{e}")))?;
+    if got.len() != want.len() {
+        return Err(fail(format!(
+            "应有 {} 个公式，读回来 {} 个",
+            want.len(),
+            got.len()
+        )));
+    }
+    for (g, w) in got.iter().zip(want) {
+        if math::tokens(&g.latex) != math::tokens(&w.latex) {
+            return Err(fail(format!(
+                "公式 {} 应是 {}，读回来 {}",
+                g.index, w.latex, g.latex
+            )));
+        }
+        if w.display && (!g.display || g.number != w.number) {
+            return Err(fail(format!(
+                "公式 {} 应是独立公式、编号 {:?}，读回来{}、编号 {:?}",
+                g.index,
+                w.number,
+                if g.display { "独立" } else { "行内" },
+                g.number
+            )));
+        }
     }
     Ok(())
 }

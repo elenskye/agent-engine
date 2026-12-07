@@ -4,7 +4,7 @@
 //! （`{"type": "para", "inlines": [{"type": "text", "text": "…", "bold": true}]}`），完整的写法见
 //! `tools/schemas/neutral-doc.json`。图片只写 `src`（一个名字），字节由 App 另交（`create::Options::media`）。
 //!
-//! Markdown 用 [`from_markdown`] 换成中性文档（pulldown-cmark；和 Pomelo 的差别见 `tests/fixtures/baseline/v0.3/DIFF.md`）。
+//! Markdown 用 [`from_markdown`] 换成中性文档（要知道哪几处公式没认出来用 [`from_markdown_noted`]）（pulldown-cmark；和 Pomelo 的差别见 `tests/fixtures/baseline/v0.3/DIFF.md`）。
 //!
 //! 样子（[`Look`]）：引擎自带「素净」（正文宋体 / Times New Roman，标题黑体 / Arial）；App 可以改字体、颜色、
 //! 纸色、页面、页眉页码、目录；也可以交一份 .docx 当模板（`create::Options::template`），用它的样式和页面
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 mod markdown;
 
-pub use markdown::from_markdown;
+pub use markdown::{from_markdown, from_markdown_noted};
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -148,6 +148,13 @@ pub enum Block {
     },
     /// 分页
     PageBreak,
+    /// 独立公式（单独一段，LaTeX 写成 Word 公式）。`number` 是字面编号「(3.2)」：有就照 v0.4 编号公式的排法
+    /// （公式居中、编号靠右）；LaTeX 不认时整个调用报 `bad_latex`
+    Math {
+        latex: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<String>,
+    },
 }
 
 /// 列表的一项
@@ -219,6 +226,8 @@ pub enum Inline {
         width_pt: f64,
         height_pt: f64,
     },
+    /// 行内公式（LaTeX 写成 Word 公式）；不算字
+    Math { latex: String },
 }
 
 impl Inline {
@@ -248,7 +257,7 @@ impl Inline {
     }
 }
 
-/// 一行内的纯文字（链接、跳转取它的字；脚注、书签、图不算）
+/// 一行内的纯文字（链接、跳转取它的字；脚注、书签、图、公式不算，和「读」一样）
 pub fn plain(list: &[Inline]) -> String {
     let mut out = String::new();
     for i in list {
@@ -257,7 +266,10 @@ pub fn plain(list: &[Inline]) -> String {
             Inline::Link { inlines, .. } | Inline::Ref { inlines, .. } => {
                 out.push_str(&plain(inlines))
             }
-            Inline::Bookmark { .. } | Inline::Footnote { .. } | Inline::Picture { .. } => {}
+            Inline::Bookmark { .. }
+            | Inline::Footnote { .. }
+            | Inline::Picture { .. }
+            | Inline::Math { .. } => {}
         }
     }
     out

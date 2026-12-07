@@ -75,6 +75,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 - **样子**：引擎只自带「素净」（正文宋体 / Times New Roman，标题黑体 / Arial，五号字、1.25 倍行距，A4）；App 交 `Look`，或交模板 .docx（用模板的样式、编号、主题、页面、页眉页脚，样式按内置名对上，缺的用素净补，编号接在模板后面）。
 - **图片**由 App 交字节（PNG、JPEG、GIF；别的格式 App 先转）。
+- **公式**（1.2.0，`decisions/0014`）：行内 `math` 写成 `m:oMath`，标题、列表项、表格格子、引用、脚注里都能放；块 `math` 是独立公式一段（正文样式、缩进 0），不带编号的是 `m:oMathPara`，带 `number` 的照 §12.2 编号公式的排法（和 `word_math_edit` 共用 `math::edit::numbered_tabs`，版心宽按这份文档的页面或模板）。`number` 要是「(3.1)」这样 v0.4 认得出的写法，写了 `number` 的 LaTeX 里不能再有 `\tag`（`bad_doc`）；LaTeX 不认报 `bad_latex`。块 `math` 只在块的位置；Markdown 里列表项、引用、脚注里的 `$$…$$` 降成行内公式，编号跟在后面写成字。公式不算字（`plain` 和「读」一样不含公式）。只在真有公式时给 `document.xml`、`footnotes.xml` 的根加 `xmlns:m`，没有公式的文档和以前一字不差。核对多一步：`math::list` 读回正文的公式，个数、LaTeX（按记号）、独立、编号逐个比。
 - **写出前核对**：每个部件解析一遍，用引擎自己的「读」读回来，每段的字、标题级别、列表、脚注、表格个数都对才交文件。
 - 三处怎么换：Pith 报告 `tests/convert/mod.rs` 的 `from_pith_report`，见字如面 `from_article`，Pomelo 回复 `neutral::from_markdown`；和旧代码的差别在 `tests/fixtures/baseline/v0.3/DIFF.md`。
 
@@ -180,7 +181,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **提醒**（`warnings`）：新文件里重了的编号、删掉的带编号公式（后面的不顺延）、`auto` 跨了章。
 - 结果：`text` 每处一行（位置、独立还是行内、编号、读回的 LaTeX），`data`：`changed`（`op`、`what`、`label`、`display`、`latex`、`number`）、`rejected`、`parts`、`shifts`、`warnings`、`name`、`bytes`。
 
-**`word_create` 里的公式**：中性文档多一种块 `math { latex, number? }` 和一种行内 `math { latex }`；Markdown 的 `$…$`、`$$…$$` 默认换成它们（`$$…$$` 里的 `\tag{3.1}` 当编号），引擎不认的 LaTeX 原样留成文字并进 `warnings`；`doc` 里写明的公式不认时报 `bad_latex`。带编号的排法同上。
+**`word_create` 里的公式**：中性文档多一种块 `math { latex, number? }` 和一种行内 `math { latex }`；Markdown 的 `$…$`、`$$…$$` 默认换成它们（`$$…$$` 里的 `\tag{3.1}` 当编号），引擎不认的 LaTeX 原样留成文字（连美元号）并进 `warnings`（`neutral::from_markdown_noted`；`from_markdown` 签名不变、丢掉提醒）；没有字母、反斜杠、`^ _ = + - < >` 的不当公式（「$5 到 $10」）。`doc` 里写明的公式不认时报 `bad_latex`。带编号的排法同上。结果多 `formulas`（几个）、`warnings`。细则见 §3。
 
 ### 12.3 批注：`word_comment`（`src/comments.rs`）
 

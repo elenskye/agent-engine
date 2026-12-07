@@ -77,8 +77,9 @@ pub enum Error {
     ParaMismatch(String),
     /// 润色：这一段（或这一处）不能改（v0.3）；内容是一句中文说明，写清原因
     NotEditable(String),
-    /// LaTeX 写不成 Word 公式：`at` 是出错处在输入里第几个字（Unicode 字符，从 0 起），`what` 是一句中文
-    BadLatex { at: usize, what: String },
+    /// LaTeX 写不成 Word 公式：`at` 是出错处在输入里第几个字（Unicode 字符，从 0 起；自查读回对不上时没有），
+    /// `what` 是一句中文
+    BadLatex { at: Option<usize>, what: String },
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -225,9 +226,10 @@ impl fmt::Display for Error {
             Error::BadDoc(why) => write!(f, "文档内容不对：{why}"),
             Error::VerifyFailed(_) => f.write_str("写出的文件核对不过，没有交出文件"),
             Error::ParaMismatch(why) | Error::NotEditable(why) => f.write_str(why),
-            Error::BadLatex { at, what } => {
+            Error::BadLatex { at: Some(at), what } => {
                 write!(f, "LaTeX 写不成公式：第 {} 个字，{what}", at + 1)
             }
+            Error::BadLatex { at: None, what } => write!(f, "LaTeX 写不成公式：{what}"),
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

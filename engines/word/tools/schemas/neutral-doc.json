@@ -168,6 +168,17 @@
           "additionalProperties": false,
           "required": ["type"],
           "properties": { "type": { "const": "page_break" } }
+        },
+        {
+          "type": "object",
+          "description": "独立公式，单独一段（LaTeX 写成 Word 公式；不认的报 bad_latex）",
+          "additionalProperties": false,
+          "required": ["type", "latex"],
+          "properties": {
+            "type": { "const": "math" },
+            "latex": { "type": "string", "description": "LaTeX，不带 $$" },
+            "number": { "type": "string", "pattern": "^[（(].*[)）]$", "description": "编号「(3.2)」：公式居中、编号靠右" }
+          }
         }
       ]
     },
@@ -244,6 +255,16 @@
             "src": { "type": "string" },
             "width_pt": { "type": "number", "exclusiveMinimum": 0 },
             "height_pt": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "description": "行内公式（LaTeX 写成 Word 公式；不认的报 bad_latex）",
+          "additionalProperties": false,
+          "required": ["type", "latex"],
+          "properties": {
+            "type": { "const": "math" },
+            "latex": { "type": "string", "description": "LaTeX，不带 $" }
           }
         }
       ]

@@ -484,12 +484,7 @@ impl<'a, 'i> Cx<'a, 'i> {
                 format!(r#"<{p}:pStyle {p}:val="{}"/>"#, patch::esc(s)),
             ));
         }
-        kids.push((
-            "ind".into(),
-            format!(
-                r#"<{p}:ind {p}:left="0" {p}:leftChars="0" {p}:right="0" {p}:rightChars="0" {p}:firstLine="0" {p}:firstLineChars="0"/>"#
-            ),
-        ));
+        kids.push(("ind".into(), zero_ind(p)));
         let Some(number) = number else {
             return format!(
                 "<{p}:p>{}{}</{p}:p>",
@@ -498,33 +493,20 @@ impl<'a, 'i> Cx<'a, 'i> {
             );
         };
         let width = self.text_width(anchor);
-        let (center, right) = (width / 2, width);
         let sdoc = self.styles.as_deref().and_then(|s| verify::parse(s).ok());
         let sid = style
             .map(String::from)
             .or_else(|| sdoc.as_ref().and_then(equations::default_style));
-        let mut stops: Vec<(i64, &str)> = sdoc
+        let inherited = sdoc
             .as_ref()
             .map(|d| equations::style_tabs(d, sid.as_deref()))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|x| *x != center && *x != right)
-            .map(|x| (x, "clear"))
-            .collect();
-        stops.push((center, "center"));
-        stops.push((right, "right"));
-        stops.sort();
-        let tabs: String = stops
-            .iter()
-            .map(|(pos, val)| format!(r#"<{p}:tab {p}:val="{val}" {p}:pos="{pos}"/>"#))
-            .collect();
-        kids.push(("tabs".into(), format!("<{p}:tabs>{tabs}</{p}:tabs>")));
+            .unwrap_or_default();
+        kids.push(("tabs".into(), numbered_tabs(p, width, &inherited)));
         kids.push(("jc".into(), format!(r#"<{p}:jc {p}:val="left"/>"#)));
         format!(
-            "<{p}:p>{}<{p}:r><{p}:tab/></{p}:r>{}<{p}:r><{p}:tab/></{p}:r><{p}:r><{p}:t>{}</{p}:t></{p}:r></{p}:p>",
+            "<{p}:p>{}{}</{p}:p>",
             patch::props(p, "pPr", kids, patch::PPR_ORDER),
-            self.omath(anchor, w),
-            patch::esc(number)
+            numbered_runs(p, &self.omath(anchor, w), number)
         )
     }
 
@@ -686,6 +668,41 @@ fn anchor_ok(info: &Para, inline: bool) -> std::result::Result<(), String> {
         Some(why) if inline => Err(format!("{}是{why}，里面不能插公式", info.label)),
         Some(why) => Err(format!("{}是{why}，后面不能加公式段；换一段", info.label)),
     }
+}
+
+/// 独立公式段的缩进：全是 0（`w` 是 WordprocessingML 的前缀）
+pub(crate) fn zero_ind(w: &str) -> String {
+    format!(
+        r#"<{w}:ind {w}:left="0" {w}:leftChars="0" {w}:right="0" {w}:rightChars="0" {w}:firstLine="0" {w}:firstLineChars="0"/>"#
+    )
+}
+
+/// 带编号的独立公式段（v0.4 的排法，`equations.rs` 认得出）的制表位：版心一半处居中、版心右边靠右；
+/// 样式带来的别的制表位（`inherited`）清掉。段落上另写左对齐、缩进 0（[`zero_ind`]）
+pub(crate) fn numbered_tabs(w: &str, width: i64, inherited: &[i64]) -> String {
+    let (center, right) = (width / 2, width);
+    let mut stops: Vec<(i64, &str)> = inherited
+        .iter()
+        .copied()
+        .filter(|x| *x != center && *x != right)
+        .map(|x| (x, "clear"))
+        .collect();
+    stops.push((center, "center"));
+    stops.push((right, "right"));
+    stops.sort();
+    let tabs: String = stops
+        .iter()
+        .map(|(pos, val)| format!(r#"<{w}:tab {w}:val="{val}" {w}:pos="{pos}"/>"#))
+        .collect();
+    format!("<{w}:tabs>{tabs}</{w}:tabs>")
+}
+
+/// 带编号的独立公式段的内容：制表符、公式（`m:oMath`）、制表符、编号（普通文字）
+pub(crate) fn numbered_runs(w: &str, omath: &str, number: &str) -> String {
+    format!(
+        "<{w}:r><{w}:tab/></{w}:r>{omath}<{w}:r><{w}:tab/></{w}:r><{w}:r><{w}:t>{}</{w}:t></{w}:r>",
+        patch::esc(number)
+    )
 }
 
 /// 改公式（`word_math_edit`）：`ops` 都按 `doc`（改之前）定位。一处都没做成时 `bytes` 是空的、`changed` 是空的，

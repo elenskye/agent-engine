@@ -219,7 +219,7 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
 }
 
 /// LaTeX 里第一个 `\tag{X}`：交回「(X)」；`\tag*{X}`（编号是别的写法）交回 X
-fn tag_of(latex: &str) -> Option<String> {
+pub(crate) fn tag_of(latex: &str) -> Option<String> {
     let (at, star) = match (latex.find(r"\tag{"), latex.find(r"\tag*{")) {
         (Some(i), _) => (i + r"\tag{".len(), false),
         (None, Some(i)) => (i + r"\tag*{".len(), true),
@@ -285,10 +285,10 @@ pub struct Written {
 /// 读回有 unsure、或对不上，报 `Error::BadLatex`。`latex` 是读回来的规范写法。
 pub fn compile(latex: &str) -> Result<Written> {
     let row = latex_read::parse(latex).map_err(|e| Error::BadLatex {
-        at: e.at,
+        at: Some(e.at),
         what: e.what,
     })?;
-    let bad = |what: String| Error::BadLatex { at: 0, what };
+    let bad = |what: String| Error::BadLatex { at: None, what };
     if has_unknown(&row) {
         return Err(bad("有认不出的部分".into()));
     }

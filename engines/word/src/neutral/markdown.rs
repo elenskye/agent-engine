@@ -8,25 +8,42 @@
 //! - 链接只收 http、https、mailto，别的（相对路径、`#锚点`）只留字；图片写成「[图：说明]」（中性文档的图要
 //!   App 交字节和尺寸，用 `doc` 写）；HTML 原样当字，`<br>` 当换行。
 //! - `sources` 不空时文末加一节「出处」（标题 1），一条一段（和 Pomelo 一样）。
+//! - 公式（`decisions/0014`）：`$…$` 是行内公式；`$$…$$` 单独成段（一段里只有它们）是独立公式，夹在字中间的照行内；
+//!   `$$…$$` 里的 `\tag{3.1}` 当编号「(3.1)」（`\tag*{X}` 是 X），编号的写法 v0.4 认不出的留在公式里。
+//!   哪是公式先照 pulldown-cmark（GitHub 的规则：`$` 后面紧跟空白、前面紧跟数字的不算），里面没有字母、
+//!   反斜杠、`^ _ = + - < >` 的也不算（「$5 到 $10」）。`math::compile` 写不成的原样留成字（连美元号），
+//!   记一条提醒。列表项、引用、脚注里的独立公式降成行内（编号跟在后面写成字）。
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use super::{Block, Doc, Inline, ListItem, Row};
 
 /// Markdown（模型的回复）→ 中性文档；`sources` 是文末「出处」里的几条（空的就不加这一节）。
+/// 写不成 Word 公式的几处留成字；要知道是哪几处用 [`from_markdown_noted`]。
 pub fn from_markdown(md: &str, sources: &[String]) -> Doc {
+    from_markdown_noted(md, sources).0
+}
+
+/// 同 [`from_markdown`]，另交提醒：哪几处公式没写成 Word 公式、为什么（一条一句）
+pub fn from_markdown_noted(md: &str, sources: &[String]) -> (Doc, Vec<String>) {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES;
-    let events: Vec<Event> = Parser::new_ext(md, opts).collect();
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH;
+    let (events, spans): (Vec<Event>, Vec<Range<usize>>) =
+        Parser::new_ext(md, opts).into_offset_iter().unzip();
     let mut p = P {
         ev: events,
+        spans,
+        md,
         i: 0,
         defs: HashMap::new(),
         in_note: false,
+        warnings: Vec::new(),
     };
     // 先收脚注的注文（定义可以写在引用后面）
     let mut i = 0;
@@ -57,9 +74,77 @@ pub fn from_markdown(md: &str, sources: &[String]) -> Doc {
             blocks.push(para(vec![Inline::text(s.replace(['\r', '\n'], " "))]));
         }
     }
-    Doc {
-        blocks,
-        ..Doc::default()
+    (
+        Doc {
+            blocks,
+            ..Doc::default()
+        },
+        p.warnings,
+    )
+}
+
+/// 像公式：有字母（拉丁、希腊）、反斜杠或常见的数学记号。「$5 到 $10」这类不算
+fn looks_like_math(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_ascii_alphabetic()
+            || ('\u{0391}'..='\u{03C9}').contains(&c)
+            || matches!(c, '\\' | '^' | '_' | '=' | '+' | '-' | '<' | '>')
+    })
+}
+
+/// `$$…$$` 里唯一的 `\tag{X}` / `\tag*{X}` 拿出来当编号：交回去掉它的 LaTeX 和编号「(X)」（`\tag*` 是 X）。
+/// 编号的写法 v0.4 认不出（`equations::number_re`）或有几个 `\tag` 的，原样留在公式里
+fn split_tag(latex: &str) -> (String, Option<String>) {
+    let keep = || (latex.to_string(), None);
+    if latex.matches(r"\tag").count() != 1 {
+        return keep();
+    }
+    let at = latex.find(r"\tag").unwrap_or(0);
+    let rest = &latex[at + r"\tag".len()..];
+    let (star, rest) = match rest.strip_prefix('*') {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let Some(inner) = rest.trim_start().strip_prefix('{') else {
+        return keep();
+    };
+    let mut depth = 1;
+    let mut end = None;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else { return keep() };
+    let arg = inner[..end].trim();
+    let number = if star {
+        arg.to_string()
+    } else {
+        format!("({arg})")
+    };
+    if !crate::equations::number_re().is_match(&number) {
+        return keep();
+    }
+    let tail = &inner[end + 1..];
+    let out = format!("{}{}", latex[..at].trim_end(), tail);
+    (out.trim().to_string(), Some(number))
+}
+
+/// LaTeX 开头一截（提醒里用）
+fn head(latex: &str) -> String {
+    let t = latex.trim();
+    if t.chars().count() > 30 {
+        format!("{}…", t.chars().take(30).collect::<String>())
+    } else {
+        t.to_string()
     }
 }
 
@@ -73,11 +158,16 @@ struct Marks {
 
 struct P<'a> {
     ev: Vec<Event<'a>>,
+    /// 每个事件在原文里的位置
+    spans: Vec<Range<usize>>,
+    md: &'a str,
     i: usize,
     /// 脚注的注文（按标签）
     defs: HashMap<String, Vec<Inline>>,
     /// 正在读注文：注文里的脚注写成字（Word 的脚注里不能再有脚注）
     in_note: bool,
+    /// 没写成公式的几处
+    warnings: Vec<String>,
 }
 
 fn para(inlines: Vec<Inline>) -> Block {
@@ -162,6 +252,14 @@ fn flatten(blocks: Vec<Block>) -> Vec<Inline> {
                     push_line(&mut out, line);
                 }
             }
+            // 放不下块的地方：降成行内公式，编号跟在后面写成字
+            Block::Math { latex, number } => {
+                let mut line = vec![Inline::Math { latex }];
+                if let Some(n) = number {
+                    push_text(&mut line, &format!(" {n}"), Marks::default());
+                }
+                push_line(&mut out, line);
+            }
             Block::Picture { .. } | Block::Rule | Block::Toc { .. } | Block::PageBreak => {}
         }
     }
@@ -203,6 +301,56 @@ impl<'a> P<'a> {
         e
     }
 
+    /// 一处 `$…$` / `$$…$$`：写得成公式交回 LaTeX；不然交回原文（连美元号），写不成的记一条提醒
+    fn formula(&mut self, latex: &str, span: Range<usize>) -> Result<String, String> {
+        let src = self.md.get(span).unwrap_or(latex).to_string();
+        let latex = latex.trim();
+        if !looks_like_math(latex) {
+            return Err(src);
+        }
+        match crate::math::compile(latex) {
+            Ok(_) => Ok(latex.to_string()),
+            Err(e) => {
+                self.warnings
+                    .push(format!("公式「{}」留成了字：{e}", head(latex)));
+                Err(src)
+            }
+        }
+    }
+
+    /// 刚读了段落的开头：这一段里只有 `$$…$$`（和换行、空白）
+    fn display_only(&self) -> bool {
+        let mut any = false;
+        for e in &self.ev[self.i..] {
+            match e {
+                Event::End(_) => return any,
+                Event::DisplayMath(_) => any = true,
+                Event::SoftBreak | Event::HardBreak => {}
+                Event::Text(t) if t.trim().is_empty() => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// 只有 `$$…$$` 的一段：一个一个写成独立公式（写不成的一段字）
+    fn display_blocks(&mut self, out: &mut Vec<Block>) {
+        while let Some(e) = self.next() {
+            match e {
+                Event::End(_) => return,
+                Event::DisplayMath(t) => {
+                    let span = self.spans[self.i - 1].clone();
+                    let (latex, number) = split_tag(t.trim());
+                    match self.formula(&latex, span) {
+                        Ok(latex) => out.push(Block::Math { latex, number }),
+                        Err(src) => out.push(para(vec![Inline::text(src)])),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// 跳过一个已经读了开头的容器
     fn skip(&mut self) {
         let mut depth = 1;
@@ -242,6 +390,10 @@ impl<'a> P<'a> {
     fn block(&mut self, tag: Tag<'a>, out: &mut Vec<Block>) {
         match tag {
             Tag::Paragraph => {
+                if self.display_only() {
+                    self.display_blocks(out);
+                    return;
+                }
                 let inl = self.inlines();
                 if !inl.is_empty() {
                     out.push(para(inl));
@@ -437,7 +589,13 @@ impl<'a> P<'a> {
                     push_text(out, &h, m)
                 }
             }
-            Event::InlineMath(t) | Event::DisplayMath(t) => push_text(out, &t, m),
+            Event::InlineMath(t) | Event::DisplayMath(t) => {
+                let span = self.spans[self.i - 1].clone();
+                match self.formula(&t, span) {
+                    Ok(latex) => out.push(Inline::Math { latex }),
+                    Err(src) => push_text(out, &src, m),
+                }
+            }
             Event::FootnoteReference(label) => match self.defs.get(label.as_ref()) {
                 Some(note) if !self.in_note && !note.is_empty() => out.push(Inline::Footnote {
                     inlines: note.clone(),
