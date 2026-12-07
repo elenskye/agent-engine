@@ -1,8 +1,8 @@
 {
   "name": "excel_edit",
   "title": "修改表格",
-  "description": "改 .xlsx、.xlsm、CSV、TSV：改格子、增删行、增删列，交回新文件；位置用改之前读到的物理地址。设格式用 excel_format，管工作表用 excel_sheet。",
-  "details": "先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows、cols）一律用改之前读到的物理行号和列字母，表头、隐藏行列也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。新列里的公式同理，按「只做完这一条加列」时的列字母写：新列占 after 右边的几列，原来在右边的列往右挪。同一张表一批里不能既增删行又增删列，要分两批。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算；要当场知道合计这类的新值写 recalc=true），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。删行列时条件格式、数据验证、超链接的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，warnings 里会提醒；删掉的格子被公式、超链接用到时会变成 #REF!，不拒，warnings 里点名；加在合计范围最后一行（列）后面时格子公式的范围扩进新行（列），图表数据、定义的名称、数据验证、条件格式不扩，warnings 里点名（图表用 excel_chart 改 data）；冻结窗格和选中的格子跟着移。公式用到它所在的格子自己（循环引用）拒绝，新行、新列里的按「只做完这一条」算出的位置查。做不到：改格式和样式（用 excel_format）、增删改名工作表（用 excel_sheet）；合并格只能改左上角那格、所在的行列不能删；数组公式、设了保护的表不能改；有批注、透视表、扩展条件格式的表（或被别的表的透视表引用的表，数据源写成表格对象名的也算）只能改格子、不能增删行列；图表的数据范围和图的位置会跟着增删行列移，删到某张图的整段数据、或删掉图所在的全部行列时拒绝（先用 excel_chart 改或删图）；有表格对象的表能增删行：在表格里面（表头行下面到最后一行数据下面、汇总行上面）加的行扩进表格，计算列没给值的照计算列的公式填上（公式里有普通格子引用的不填，要自己写），表格上面增删行、表格外面增删列整个跟着挪；表头行、汇总行不能删，不能删光数据行，不能在表格的列中间增删列，表头里的列名不能改（写的字要和列名一字不差，前面多空格也不行，尾部的空格会去掉；请在 Excel 里改），汇总行里有汇总函数的格子不能改；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "description": "改 .xlsx、.xlsm、CSV、TSV：改格子、查找替换、填充、排序、备注、超链接、增删行列，交回新文件；位置用改之前读到的物理地址。设格式用 excel_format，管工作表和名称用 excel_sheet。",
+  "details": "先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows、cols）一律用改之前读到的物理行号和列字母，表头、隐藏行列也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。新列里的公式同理，按「只做完这一条加列」时的列字母写：新列占 after 右边的几列，原来在右边的列往右挪。同一张表一批里不能既增删行又增删列，要分两批。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算；要当场知道合计这类的新值写 recalc=true），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。删行列时条件格式、数据验证、超链接的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，warnings 里会提醒；备注跟着格子挪，删掉的格子上的备注一起删（进提醒）；分页符、忽略错误的范围、允许编辑的区域跟着挪；删掉的格子被公式、超链接用到时会变成 #REF!，不拒，warnings 里点名；加在合计范围最后一行（列）后面时格子公式、条件格式、数据验证、定义的名称的范围扩进新行（列），warnings 里说「扩进了」；图表数据不扩，warnings 里点名（图表用 excel_chart 改 data）；冻结窗格和选中的格子跟着移。公式用到它所在的格子自己（循环引用）拒绝，新行、新列里的按「只做完这一条」算出的位置查。replace 是查找替换：按原样的字比（不做 excel_find 的归一化），within=values 只改常量格（文字、数字），formulas 只改公式的字；数字格换完还像数字就写成数，不像就写成文字（进提醒）；公式换完照公式规则校验，写错的拒绝；一项最多改 1 万格，预览列前 50 格，再写一共几格。fill 像 Excel 的 Ctrl+D、Ctrl+R：把 range 第一行（right 时第一列）的值、公式和样式抄满整块，公式的相对引用按位置挪。sort 把 range 里的行按 by 排（整行一起挪：值、公式、样式；公式的相对引用按挪的距离改，绝对引用不变；别处引用这块的公式不改，和 Excel 一样）；range 写多大都行（如整表 A1:XFD1048576），收到有格子的最后一行、最后一列，收完超过 100 万格拒绝；大的先后照 Excel：数字 < 文字 < 逻辑值 < 错误值，空格子总在最后；文字之间不照 Excel：不分大小写，按编码比，汉字按 GBK（常用简体字近似拼音序），标点、带重音的字母、繁体字的先后可能和 Excel 不同；公式格按存的结果，没存结果的拒绝（请用户在 Excel 里打开存一次；recalc 算出的值不写进文件，帮不上）；range 里有隐藏行（先用 excel_format 取消筛选）、合并格、数组公式、表格对象、透视表的拒绝，同一批里不能再增删这张表的行列。notes 写备注（Excel 的旧式批注）：text 为空字符串删掉这格的备注；新式批注的格子只能删、不能改内容。links 写超链接：url 只认 http://、https://、mailto:（空格、汉字这类按网址的规矩编码成 %XX 再写），to 是文件里的位置（表!A1 或定义的名称），二选一；url 为空字符串删掉这格的超链接；text 顺便改格子显示的字。一批里先做 changes、replace、fill、sort、notes、links（都按改之前的位置，点到同一格的拒绝），再增删行列；一批的 replace、fill、sort 一共最多动 100 万格，超了分几批。写进格子、备注、超链接的字里有控制字符，或超过 32767 个字（公式 8192 个字）的拒绝。replace 也能用在 CSV、TSV（只改值）；fill、sort、notes、links 只对 .xlsx、.xlsm。做不到：改格式和样式（用 excel_format）、增删改名工作表（用 excel_sheet）；合并格只能改左上角那格、所在的行列不能删；数组公式、设了保护的表不能改；有新式批注（Excel 365 的对话式批注）、透视表、扩展条件格式的表（或被别的表的透视表引用的表，数据源写成表格对象名的也算）只能改格子、不能增删行列（备注不挡）；图表的数据范围和图的位置会跟着增删行列移，删到某张图的整段数据、或删掉图所在的全部行列时拒绝（先用 excel_chart 改或删图）；有表格对象的表能增删行：在表格里面（表头行下面到最后一行数据下面、汇总行上面）加的行扩进表格，计算列没给值的照计算列的公式填上（公式里有普通格子引用的不填，要自己写），表格上面增删行、表格外面增删列整个跟着挪；表头行、汇总行不能删，不能删光数据行，不能在表格的列中间增删列，表头里的列名不能改（写的字要和列名一字不差，前面多空格也不行，尾部的空格会去掉；请在 Excel 里改），汇总行里有汇总函数的格子不能改；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -38,6 +38,216 @@
         },
         "default": [],
         "description": "要改的格子"
+      },
+      "replace": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；不写是全部表",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "只在这块里换，如 A2:F200；不写是整张表"
+            },
+            "find": {
+              "type": "string",
+              "description": "要找的字，按原样比"
+            },
+            "with": {
+              "type": "string",
+              "description": "换成的字；空字符串是删掉找到的字"
+            },
+            "within": {
+              "type": "string",
+              "enum": [
+                "values",
+                "formulas"
+              ],
+              "default": "values",
+              "description": "values 只改常量格；formulas 只改公式的字"
+            },
+            "match_case": {
+              "type": "boolean",
+              "default": false,
+              "description": "分大小写"
+            },
+            "whole_cell": {
+              "type": "boolean",
+              "default": false,
+              "description": "整格等于 find 才换"
+            }
+          },
+          "required": [
+            "find",
+            "with"
+          ]
+        },
+        "maxItems": 100,
+        "default": [],
+        "description": "查找替换",
+        "details": "合并格（左上角以外）、数组公式、设了保护的表、表格对象表头里的字照 changes 的规则拒绝；换到的格子和 changes 点到同一格也拒绝；一项超过 1 万格拒绝，缩小 range 分几批。"
+      },
+      "fill": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "要填的一块，含抄的那一行（列），如 D3:D20"
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "down",
+                "right"
+              ],
+              "default": "down",
+              "description": "down 第一行抄到下面；right 第一列抄到右边"
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "填充：把第一行（列）抄满整块",
+        "details": "值照抄；公式的相对引用按位置挪（=B3*2 往下填成 =B4*2），绝对引用不变；样式一起抄。合并格、数组公式、设了保护的表、表格对象表头、和 changes 点到同一格的拒绝。"
+      },
+      "sort": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "要排的一块，如 A1:F200"
+            },
+            "header": {
+              "type": "boolean",
+              "default": true,
+              "description": "第一行是表头，不动"
+            },
+            "by": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string",
+                    "description": "列名（表头里的字）或列字母"
+                  },
+                  "descending": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "从大到小"
+                  }
+                },
+                "required": [
+                  "column"
+                ]
+              },
+              "maxItems": 3,
+              "description": "按哪几列排，先按第一列"
+            }
+          },
+          "required": [
+            "range",
+            "by"
+          ]
+        },
+        "maxItems": 100,
+        "default": [],
+        "description": "排序：range 里的行按 by 排",
+        "details": "排好后这张表筛选里存的排序状态去掉（顺序已经变了）。"
+      },
+      "notes": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "cell": {
+              "type": "string",
+              "description": "修改前的格子地址，如 B3"
+            },
+            "text": {
+              "type": "string",
+              "description": "备注的内容；空字符串删掉这格的备注"
+            },
+            "author": {
+              "type": "string",
+              "description": "作者；不写不记作者"
+            }
+          },
+          "required": [
+            "cell",
+            "text"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "备注（旧式批注）：加、改、删",
+        "details": "已有备注的格子换成新内容。新式批注（对话式）的格子：text 为空字符串连同对话一起删掉；改内容拒绝，请用户在 Excel 里改。"
+      },
+      "links": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "cell": {
+              "type": "string",
+              "description": "修改前的格子地址，如 B3"
+            },
+            "url": {
+              "type": "string",
+              "description": "网址或邮件：http://、https://、mailto:；空字符串删掉超链接"
+            },
+            "to": {
+              "type": "string",
+              "description": "文件里的位置：表!A1 或定义的名称"
+            },
+            "text": {
+              "type": "string",
+              "description": "顺便写进格子的显示字；不写不改格子"
+            },
+            "tip": {
+              "type": "string",
+              "description": "鼠标停上去时的提示"
+            }
+          },
+          "required": [
+            "cell"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "超链接：加、改、删",
+        "details": "url 和 to 二选一；别的协议（file:、javascript: 这类）拒绝。已有超链接的格子换成新的。"
       },
       "add_rows": {
         "type": "array",
@@ -252,7 +462,7 @@
         "items": {
           "type": "string"
         },
-        "description": "每处改动的前后对照，或新建工作簿的预览。"
+        "description": "每处改动的前后对照（查找替换只列前 50 格，另写一共几格），或新建工作簿的预览。"
       },
       "rejected": {
         "type": "array",
@@ -266,7 +476,7 @@
         "items": {
           "type": "string"
         },
-        "description": "改动提醒，如合计范围扩进了新行或新列。"
+        "description": "改动提醒，如合计范围、条件格式扩进了新行或新列，删掉的格子上的备注一起删了。"
       },
       "name": {
         "type": "string",
@@ -668,6 +878,287 @@
         "data": {
           "rejected": []
         }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "replace": [
+          {
+            "sheet": "预算 表",
+            "find": "网费",
+            "with": "宽带"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "一共替换 1 格",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "replace": [
+          {
+            "sheet": "预算 表",
+            "find": "B3:B5",
+            "with": "B3:B4",
+            "within": "formulas"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "replace": [
+          {
+            "sheet": "预算 表",
+            "find": "SUM(",
+            "with": "SUM((",
+            "within": "formulas"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "fill": [
+          {
+            "sheet": "预算 表",
+            "range": "D3:D6"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sort": [
+          {
+            "sheet": "预算 表",
+            "range": "A2:E5",
+            "by": [
+              {
+                "column": "金额"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "sort": [
+          {
+            "sheet": "名单",
+            "range": "A1:D9",
+            "by": [
+              {
+                "column": "分数",
+                "descending": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "先取消筛选"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "notes": [
+          {
+            "sheet": "预算 表",
+            "cell": "B6",
+            "text": "含网费"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "notes": [
+          {
+            "sheet": "名单",
+            "cell": "C2",
+            "text": "满分 100",
+            "author": "编者"
+          },
+          {
+            "sheet": "名单",
+            "cell": "B5",
+            "text": ""
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "objects.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "notes": [
+          {
+            "sheet": "扩展",
+            "cell": "A1",
+            "text": "改一下"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "新式批注"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "links": [
+          {
+            "sheet": "预算 表",
+            "cell": "A3",
+            "url": "https://example.invalid/rent",
+            "tip": "租房合同"
+          },
+          {
+            "sheet": "预算 表",
+            "cell": "A6",
+            "to": "引用!A1",
+            "text": "合计（看引用）"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "links": [
+          {
+            "sheet": "预算 表",
+            "cell": "A3",
+            "url": "file:///tmp/a.txt"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "add_rows": [
+          {
+            "sheet": "名单",
+            "after": 9,
+            "rows": [
+              [
+                "郑十一",
+                "销售",
+                "90",
+                "是"
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "扩进了",
+        "data": {
+          "name": "objects.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "delete_rows": [
+          {
+            "sheet": "名单",
+            "rows": [
+              5
+            ]
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "备注",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "add_rows": [
+          {
+            "sheet": "扩展",
+            "after": 4,
+            "rows": [
+              [
+                "4"
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "只能改格子"
       }
     }
   ],

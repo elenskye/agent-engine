@@ -4,7 +4,8 @@
 
 use super::SheetEdit;
 use super::layout::{self, Layout, Origin, State};
-use super::refs;
+use super::names::{self, NamePlan};
+use super::refs::{self, NameRef, Scope};
 use super::scan::{self, Kind, Site, set_attr};
 use crate::edit::EditResult;
 use crate::edit::ooxml::{NewCells, recalc};
@@ -230,9 +231,40 @@ fn key(name: &str) -> String {
     name.to_lowercase()
 }
 
-/// 扫各处表名时攒下的：删表被谁用到、跨几张表的引用、INDIRECT、改名换了几处。
+/// 公式里的这个词是哪个原有的名称（见 [`Collector::name_of`]）。
+fn name_of(
+    old: &HashMap<String, usize>,
+    name_index: &HashMap<(String, Option<usize>), usize>,
+    r: &NameRef,
+    ctx: Option<usize>,
+) -> Option<usize> {
+    let sheet = match &r.scope {
+        Scope::Book => None,
+        Scope::Sheet(s) => Some(*old.get(&key(s))?),
+        Scope::Bare => ctx,
+    };
+    let k = names::key(&r.name);
+    if let Some(i) = sheet
+        && let Some(&n) = name_index.get(&(k.clone(), Some(i)))
+    {
+        return Some(n);
+    }
+    name_index.get(&(k, None)).copied()
+}
+
+/// 扫各处表名时攒下的：删表被谁用到、跨几张表的引用、INDIRECT、改名换了几处；名称改名、删除时一样。
 struct Collector<'a> {
     old: &'a HashMap<String, usize>,
+    /// 原有的名称：(小写名字, 局部的第几张表) → 第几个（内置的不算）。
+    name_index: &'a HashMap<(String, Option<usize>), usize>,
+    /// 原有名称的名字，照序号。
+    name_list: &'a [String],
+    plan: &'a NamePlan,
+    /// 要删的名称被谁用到：(第几个名称, 哪一处)。
+    used_names: Vec<(usize, String)>,
+    /// 字符串里写着要改名、要删的名称：(第几个名称, 哪一处)。
+    name_strings: Vec<(usize, String)>,
+    names_changed: usize,
     deleted: &'a HashSet<usize>,
     renamed: &'a HashMap<usize, String>,
     /// 要删的表上的表格对象：小写名字 → 哪张表。
@@ -254,7 +286,49 @@ impl Collector<'_> {
         self.find(name).and_then(|i| self.renamed.get(&i).cloned())
     }
 
-    fn formula(&mut self, label: &str, text: &str) -> Option<String> {
+    /// 公式里的这个词是哪个原有的名称：写了表名的先找那张表的局部名称，`[0]!` 的只找整份的，没写的先找
+    /// 所在表（`ctx`）的局部名称，再找整份的。
+    fn name_of(&self, r: &NameRef, ctx: Option<usize>) -> Option<usize> {
+        name_of(self.old, self.name_index, r, ctx)
+    }
+
+    /// 名称改名、删除：记下要删的被谁用到、字符串里写着的，换掉改名的。
+    fn rename_names(&mut self, label: &str, text: &str, ctx: Option<usize>) -> Option<String> {
+        if !self.plan.touches_formulas() {
+            return None;
+        }
+        for r in refs::name_refs(text, self.name_list) {
+            if let Some(n) = self.name_of(&r, ctx)
+                && self.plan.deleted.contains(&n)
+            {
+                self.used_names.push((n, label.to_string()));
+            }
+        }
+        for st in refs::scan(text).strings {
+            let st = st.to_lowercase();
+            for (k, name) in self.name_list.iter().enumerate() {
+                if (self.plan.deleted.contains(&k) || self.plan.renamed.contains_key(&k))
+                    && st.contains(&names::key(name))
+                    && !self.name_strings.iter().any(|(j, l)| *j == k && l == label)
+                {
+                    self.name_strings.push((k, label.to_string()));
+                }
+            }
+        }
+        let this = &*self;
+        let out = refs::names_renamed(text, this.name_list, &mut |r| {
+            this.name_of(r, ctx)
+                .and_then(|n| this.plan.renamed.get(&n).cloned())
+        });
+        if out.is_some() {
+            self.names_changed += 1;
+        }
+        out
+    }
+
+    /// 一处公式：`ctx` 是它在哪张表上（原来的第几张；定义的名称是它局部的那张）。先换名称，再换表名。
+    fn formula(&mut self, label: &str, text: &str, ctx: Option<usize>) -> Option<String> {
+        let named = self.rename_names(label, text, ctx);
         let s = refs::scan(text);
         if s.indirect {
             self.indirect += 1;
@@ -284,16 +358,16 @@ impl Collector<'_> {
             }
         }
         if self.renamed.is_empty() {
-            return None;
+            return named;
         }
-        let out = refs::renamed(text, &|n| self.map(n));
+        let out = refs::renamed(named.as_deref().unwrap_or(text), &|n| self.map(n));
         if out.is_some() {
             self.changed += 1;
         }
-        out
+        out.or(named)
     }
 
-    fn site(&mut self, host: &str, site: &Site, text: &str) -> Option<String> {
+    fn site(&mut self, host: &str, ctx: Option<usize>, site: &Site, text: &str) -> Option<String> {
         let label = match site {
             Site::Cell(at) => format!("{host}{at} 的公式"),
             Site::Rule => format!("{host}的条件格式或数据验证"),
@@ -320,9 +394,24 @@ impl Collector<'_> {
                     self.used
                         .push((i, format!("{label}（表格对象「{text}」）")));
                 }
-                None
+                // 数据源是定义的名称（整份的）时跟着改名、删除
+                let r = NameRef {
+                    start: 0,
+                    end: text.len(),
+                    name: text.to_string(),
+                    scope: Scope::Book,
+                };
+                let n = self.name_of(&r, None)?;
+                if self.plan.deleted.contains(&n) {
+                    self.used_names.push((n, label));
+                }
+                let new = self.plan.renamed.get(&n).cloned();
+                if new.is_some() {
+                    self.names_changed += 1;
+                }
+                new
             }
-            _ => self.formula(&label, text),
+            _ => self.formula(&label, text, ctx),
         }
     }
 }
@@ -383,6 +472,51 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         .map(|(i, e)| (key(&e.name), i))
         .collect();
 
+    // 定义的名称
+    let existing: Vec<names::Existing> = wb
+        .names
+        .iter()
+        .map(|n| names::Existing {
+            name: n.name.clone(),
+            local: n.local,
+        })
+        .collect();
+    let name_plan = if req.names.is_empty() {
+        NamePlan::default()
+    } else {
+        if !req.delete.is_empty() || !req.copy.is_empty() {
+            report.rejected.push(
+                "names 不能和删表（delete）、复制表（copy）同一批：局部名称会跟着表删、跟着表复制，请分两批提交".into(),
+            );
+            return Ok(report);
+        }
+        let sheet_names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+        let plan = names::plan(
+            &existing,
+            &sheet_names,
+            &req.names,
+            &layout,
+            &mut report.rejected,
+        );
+        if !report.rejected.is_empty() {
+            return Ok(report);
+        }
+        plan
+    };
+    let mut name_index: HashMap<(String, Option<usize>), usize> = HashMap::new();
+    for (k, n) in wb.names.iter().enumerate() {
+        if !(n.name.len() > 6
+            && n.name
+                .get(..6)
+                .is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.")))
+        {
+            name_index
+                .entry((names::key(&n.name), n.local))
+                .or_insert(k);
+        }
+    }
+    let name_list: Vec<String> = wb.names.iter().map(|n| n.name.clone()).collect();
+
     let gone = removals(
         &pkg,
         &graph,
@@ -402,6 +536,12 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     let mut name_formulas: Vec<Option<String>> = vec![None; wb.names.len()];
     let mut col = Collector {
         old: &old_index,
+        name_index: &name_index,
+        name_list: &name_list,
+        plan: &name_plan,
+        used_names: vec![],
+        name_strings: vec![],
+        names_changed: 0,
         deleted: &layout.deleted,
         renamed: &layout.renamed,
         tables: &gone.tables,
@@ -415,7 +555,8 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         || !req.delete.is_empty()
         || !req.moves.is_empty()
         || !req.add.is_empty()
-        || !req.copy.is_empty();
+        || !req.copy.is_empty()
+        || name_plan.touches_formulas();
     if reorders {
         let sites = Sites {
             pkg: &pkg,
@@ -426,13 +567,29 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         };
         sites.rename(&mut col, &mut patched)?;
         for (k, n) in wb.names.iter().enumerate() {
-            if n.local.is_some_and(|i| layout.deleted.contains(&i)) {
+            if n.local.is_some_and(|i| layout.deleted.contains(&i))
+                || name_plan.deleted.contains(&k)
+                || name_plan.refers.contains_key(&k)
+            {
                 continue;
             }
             let Some((a, b)) = n.text else { continue };
             let text = quick_xml::escape::unescape(&wb_xml[a..b]).map_err(|_| damaged())?;
-            name_formulas[k] = col.formula(&format!("定义的名称「{}」", n.name), &text);
+            name_formulas[k] = col.formula(&format!("定义的名称「{}」", n.name), &text, n.local);
         }
+    }
+    // 新的指向：里面的表名、名称也写改之前的，一起换
+    let mut refers: HashMap<usize, String> = HashMap::new();
+    for (&k, text) in &name_plan.refers {
+        let label = format!("定义的名称「{}」", wb.names[k].name);
+        let new = col.formula(&label, text, wb.names[k].local);
+        refers.insert(k, new.unwrap_or_else(|| text.clone()));
+    }
+    let mut added_texts: Vec<String> = vec![];
+    for a in &name_plan.added {
+        let label = format!("定义的名称「{}」", a.name);
+        let new = col.formula(&label, &a.text, a.local);
+        added_texts.push(new.unwrap_or_else(|| a.text.clone()));
     }
     let Collector {
         used,
@@ -440,9 +597,13 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         indirect,
         in_strings,
         changed,
+        used_names,
+        name_strings,
+        names_changed,
         ..
     } = col;
     refuse_used(&gone.list, &used, entries, &mut report);
+    refuse_used_names(&name_plan, &used_names, &name_list, &mut report);
     refuse_spans(&three_d, &layout, entries, &mut report);
 
     // 新表的格子
@@ -460,7 +621,20 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             return Ok(report);
         }
     };
-    let new_rows = new_sheet_rows(req, &old_index, &layout, &mut cells, cancel, &mut report)?;
+    let new_names = NewNames {
+        index: &name_index,
+        list: &name_list,
+        plan: &name_plan,
+    };
+    let new_rows = new_sheet_rows(
+        req,
+        &old_index,
+        &layout,
+        &new_names,
+        &mut cells,
+        cancel,
+        &mut report,
+    )?;
     check(cancel)?;
     if !report.rejected.is_empty() {
         report.rejected.dedup();
@@ -484,6 +658,11 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         &name_formulas,
         req,
         &old_index,
+        &NameOut {
+            plan: &name_plan,
+            refers: &refers,
+            added: &added_texts,
+        },
     )?;
 
     // 工作簿的关系、内容类型
@@ -562,7 +741,16 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     )?;
 
     report.preview = preview(req, entries, &layout, changed);
+    let order = report.preview.pop();
+    report.preview.extend(name_plan.preview.iter().cloned());
+    if names_changed > 0 {
+        report.preview.push(format!(
+            "公式、条件格式、图表等 {names_changed} 处里的名称跟着改了"
+        ));
+    }
+    report.preview.extend(order);
     warn_strings(req, entries, &layout, indirect, &in_strings, &mut report);
+    warn_names(&name_plan, &name_list, indirect, &name_strings, &mut report);
     report.bytes = Some(out);
     Ok(report)
 }
@@ -712,18 +900,18 @@ impl Sites<'_> {
     /// 逐个部件扫表名：交给 `col` 记下、换掉；换过的部件进 `patched`。
     fn rename(&self, col: &mut Collector<'_>, patched: &mut HashMap<String, String>) -> Result<()> {
         // 部件 → 哪类、在谁上面
-        let mut targets: Vec<(String, Kind, String)> = vec![];
-        let mut owner: HashMap<String, String> = HashMap::new();
-        for e in self.entries.iter() {
+        let mut targets: Vec<(String, Kind, String, Option<usize>)> = vec![];
+        let mut owner: HashMap<String, usize> = HashMap::new();
+        for (i, e) in self.entries.iter().enumerate() {
             let Some(part) = &e.part else { continue };
             if self.removed.contains(part) {
                 continue;
             }
             if e.has_cells() {
-                targets.push((part.clone(), Kind::Worksheet, e.label()));
+                targets.push((part.clone(), Kind::Worksheet, e.label(), Some(i)));
             }
             for p in self.graph.reach(&[part], &|_, _| false) {
-                owner.entry(p).or_insert_with(|| e.label());
+                owner.entry(p).or_insert(i);
             }
         }
         let kinds = self.graph.kinds();
@@ -734,7 +922,9 @@ impl Sites<'_> {
             .collect();
         others.sort_by(|a, b| a.0.cmp(b.0));
         for (part, kind) in others {
-            let on = owner.get(part);
+            let at = owner.get(part).copied();
+            let label = at.map(|i| self.entries[i].label());
+            let on = label.as_ref();
             let host = match (kind, on) {
                 (Kind::Chart, Some(o)) => format!("{o}上的图表"),
                 (Kind::Chart, None) => "一个图表".into(),
@@ -745,15 +935,17 @@ impl Sites<'_> {
                 (_, Some(o)) => o.clone(),
                 (_, None) => "图形".into(),
             };
-            targets.push((part.clone(), kind, host));
+            targets.push((part.clone(), kind, host, at));
         }
-        for (part, kind, host) in &targets {
+        for (part, kind, host, at) in &targets {
             check(self.cancel)?;
             let Some(xml) = self.pkg.read(part)? else {
                 continue;
             };
-            let out = scan::visit(*kind, &xml, &mut |site, text| col.site(host, site, text))
-                .map_err(|()| Error::Damaged { part: "工作表" })?;
+            let out = scan::visit(*kind, &xml, &mut |site, text| {
+                col.site(host, *at, site, text)
+            })
+            .map_err(|()| Error::Damaged { part: "工作表" })?;
             if let Some(out) = out {
                 patched.insert(part.clone(), out);
             }
@@ -799,6 +991,83 @@ fn refuse_used(
     }
 }
 
+/// 要删的名称被别处用到：每个列前几处，拒绝。
+fn refuse_used_names(
+    plan: &NamePlan,
+    used: &[(usize, String)],
+    name_list: &[String],
+    report: &mut EditResult,
+) {
+    let mut deleted: Vec<usize> = plan.deleted.iter().copied().collect();
+    deleted.sort_unstable();
+    for k in deleted {
+        let mut places: Vec<&str> = used
+            .iter()
+            .filter(|(j, _)| *j == k)
+            .map(|(_, l)| l.as_str())
+            .collect();
+        let mut seen = HashSet::new();
+        places.retain(|l| seen.insert(*l));
+        if places.is_empty() {
+            continue;
+        }
+        let total = places.len();
+        let shown = places
+            .iter()
+            .take(5)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("、");
+        let more = if total > 5 {
+            format!("……共 {total} 处")
+        } else {
+            String::new()
+        };
+        report.rejected.push(format!(
+            "定义的名称「{}」被别处用到，删不了：{shown}{more}；先改掉这些引用再删",
+            name_list[k]
+        ));
+    }
+}
+
+/// 名称改名、删除时的提醒：INDIRECT、字符串里写着的名称。
+fn warn_names(
+    plan: &NamePlan,
+    name_list: &[String],
+    indirect: usize,
+    in_strings: &[(usize, String)],
+    report: &mut EditResult,
+) {
+    if !plan.touches_formulas() {
+        return;
+    }
+    if indirect > 0 {
+        report.warnings.push(format!(
+            "有 {indirect} 处公式用了 INDIRECT：写在字符串里的名称没跟着改，请用户核对"
+        ));
+    }
+    let mut hit: Vec<usize> = in_strings.iter().map(|(k, _)| *k).collect();
+    hit.sort_unstable();
+    hit.dedup();
+    for k in hit {
+        let places: Vec<&str> = in_strings
+            .iter()
+            .filter(|(j, _)| *j == k)
+            .map(|(_, l)| l.as_str())
+            .collect();
+        let what = match plan.renamed.get(&k) {
+            Some(new) => format!("没跟着改成「{new}」"),
+            None => "名称删掉后会失效".into(),
+        };
+        report.warnings.push(format!(
+            "有 {} 处字符串里写着名称「{}」（如{}）：{what}，请用户核对",
+            places.len(),
+            name_list[k],
+            places[0]
+        ));
+    }
+}
+
 /// 跨几张表的引用（`一月:三月!A1`）：这批改动让它包含的表变了，拒绝。
 fn refuse_spans(
     three_d: &[(usize, usize, String)],
@@ -831,11 +1100,20 @@ fn refuse_spans(
     }
 }
 
-/// 新表的格子：公式里的表名查一遍（要删的、没有的拒绝）、照改名换掉，再写成 `<row>`。
+/// 新表公式里的名称：原有的名称和这一批的改动。
+struct NewNames<'a> {
+    index: &'a HashMap<(String, Option<usize>), usize>,
+    list: &'a [String],
+    plan: &'a NamePlan,
+}
+
+/// 新表的格子：公式里的表名查一遍（要删的、没有的拒绝）、照改名换掉，名称也一样（要删的拒绝、改名的换掉），
+/// 再写成 `<row>`。
 fn new_sheet_rows(
     req: &SheetEdit,
     old_index: &HashMap<String, usize>,
     layout: &Layout,
+    names: &NewNames<'_>,
     cells: &mut NewCells,
     cancel: Option<&Cancel>,
     report: &mut EditResult,
@@ -869,6 +1147,25 @@ fn new_sheet_rows(
                             ok = false;
                         }
                     }
+                }
+            }
+            if names.plan.touches_formulas() {
+                for r in refs::name_refs(value, names.list) {
+                    if let Some(k) = name_of(old_index, names.index, &r, None)
+                        && names.plan.deleted.contains(&k)
+                    {
+                        report.rejected.push(format!(
+                            "新表「{}」的公式用到要删的名称「{}」",
+                            a.name, names.list[k]
+                        ));
+                        ok = false;
+                    }
+                }
+                if let Some(new) = refs::names_renamed(value, names.list, &mut |r| {
+                    name_of(old_index, names.index, r, None)
+                        .and_then(|k| names.plan.renamed.get(&k).cloned())
+                }) {
+                    *value = new;
                 }
             }
             if let Some(new) = refs::renamed(value, &|n| {
@@ -1140,6 +1437,13 @@ fn select_active(
     Ok(())
 }
 
+/// 名称的改动写进 workbook.xml 时要的：计划、新指向（换过表名、名称的）、新加的各自的指向。
+struct NameOut<'a> {
+    plan: &'a NamePlan,
+    refers: &'a HashMap<usize, String>,
+    added: &'a [String],
+}
+
 /// 新的 workbook.xml：`<sheets>` 照新的先后重写，视图的活动表、第一张跟着改，定义的名称换公式、换局部的号、
 /// 删表的去掉、复制的表带上原表的；最后要求全量重算。
 #[allow(clippy::too_many_arguments)]
@@ -1153,8 +1457,27 @@ fn workbook_xml(
     name_formulas: &[Option<String>],
     req: &SheetEdit,
     old_index: &HashMap<String, usize>,
+    names_out: &NameOut<'_>,
 ) -> Result<String> {
     let entries = &wb.entries;
+    let np = names_out.plan;
+    let pfx = wb.sheet_tag.strip_suffix("sheet").unwrap_or("");
+    // 新加的名称，接在已有的后面
+    let mut fresh_names = String::new();
+    for (a, text) in np.added.iter().zip(names_out.added) {
+        let mut attrs = format!(" name=\"{}\"", esc_attr(&a.name));
+        if let Some(c) = &a.comment {
+            attrs.push_str(&format!(" comment=\"{}\"", esc_attr(c)));
+        }
+        if let Some(i) = a.local {
+            let p = layout.position(Origin::Old(i)).unwrap_or(i);
+            attrs.push_str(&format!(" localSheetId=\"{p}\""));
+        }
+        fresh_names.push_str(&format!(
+            "<{pfx}definedName{attrs}>{}</{pfx}definedName>",
+            esc(text)
+        ));
+    }
     let mut sheets_xml = String::new();
     for s in &layout.sheets {
         let tag = match s.origin {
@@ -1218,7 +1541,7 @@ fn workbook_xml(
         let mut any = false;
         let mut dirty = false;
         for (k, n) in wb.names.iter().enumerate() {
-            if n.local.is_some_and(|i| layout.deleted.contains(&i)) {
+            if n.local.is_some_and(|i| layout.deleted.contains(&i)) || np.deleted.contains(&k) {
                 dirty = true;
                 continue;
             }
@@ -1229,12 +1552,26 @@ fn workbook_xml(
                 Some((ta, tb)) => {
                     format!("{}{}{}", &wb_xml[n.start..ta], esc(f), &wb_xml[tb..n.end])
                 }
-                None => raw.to_string(),
+                None => {
+                    // `<definedName name="x"/>` 写成有内容的
+                    let tag: String = raw[1..]
+                        .chars()
+                        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
+                        .collect();
+                    let open = raw.trim_end_matches("/>").trim_end();
+                    format!("{open}>{}</{tag}>", esc(f))
+                }
             };
-            let mut el = match &name_formulas[k] {
-                Some(f) => with_text(f),
-                None => raw.to_string(),
+            let mut el = match (names_out.refers.get(&k), &name_formulas[k]) {
+                (Some(f), _) | (None, Some(f)) => with_text(f),
+                (None, None) => raw.to_string(),
             };
+            if let Some(to) = np.renamed.get(&k) {
+                el = with_start_tag(&el, |t| set_attr(t, "name", Some(to)));
+            }
+            if let Some(c) = np.comments.get(&k) {
+                el = with_start_tag(&el, |t| set_attr(t, "comment", c.as_deref()));
+            }
             if let (Some(i), Some(p)) = (n.local, local_pos)
                 && i != p
             {
@@ -1274,15 +1611,35 @@ fn workbook_xml(
                 }
             }
         }
+        if !fresh_names.is_empty() {
+            inner.push_str(&fresh_names);
+            any = true;
+            dirty = true;
+        }
         if dirty {
-            if any {
+            if !any {
+                patches.push((a, b, String::new()));
+            } else if wb_xml[a..b].trim_end().ends_with("/>") {
+                patches.push((
+                    a,
+                    b,
+                    format!("<{pfx}definedNames>{inner}</{pfx}definedNames>"),
+                ));
+            } else {
                 let open_end = wb_xml[a..b].find('>').map_or(a, |i| a + i + 1);
                 let close = wb_xml[a..b].rfind("</").map_or(b, |i| a + i);
                 patches.push((open_end, close, inner));
-            } else {
-                patches.push((a, b, String::new()));
             }
         }
+    } else if !fresh_names.is_empty() {
+        // 原来没有 definedNames：照 CT_Workbook 的先后插进去
+        let root = crate::xml::patch::shallow(wb_xml).ok_or_else(damaged)?;
+        let at = root.place("definedNames", crate::xml::WORKBOOK_ORDER);
+        patches.push((
+            at,
+            at,
+            format!("<{pfx}definedNames>{fresh_names}</{pfx}definedNames>"),
+        ));
     }
     patches.sort_by_key(|p| p.0);
     let mut workbook = String::with_capacity(wb_xml.len() + 256);

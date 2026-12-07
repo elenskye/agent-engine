@@ -11,14 +11,20 @@ use calamine::{Data, Reader};
 use std::collections::HashMap;
 use std::io::Cursor;
 
+mod bulk;
 mod charts;
 pub(crate) mod format;
+mod links;
+mod names;
+mod notes;
 mod pkg;
 mod read;
+mod req;
 mod sheets;
 mod tables;
 mod tail;
 pub use charts::charts;
+pub use format::compare as compare_format;
 pub use read::{Problem, against_calamine};
 pub use sheets::compare_sheets;
 
@@ -348,6 +354,8 @@ struct Plan<'a> {
     /// 列的去向，和行分开记。
     cols: HashMap<String, Rows>,
     added_cols: AddedCols<'a>,
+    /// 工作簿里定义的名称：小写的 `foo:bar` 和它们同名时不当整列。
+    names: Vec<String>,
 }
 
 impl Plan<'_> {
@@ -371,7 +379,7 @@ struct Where<'a> {
     own: Option<(u32, u32)>,
     /// 新列里的公式：这一组加列，列号同理。
     own_col: Option<(u32, u32)>,
-    /// 合计类的范围扩不扩进新行新列（格子里的公式扩，定义的名称不扩）。
+    /// 合计类的范围扩不扩进新行新列（格子里的公式、用户定义的名称扩）。
     grow: bool,
 }
 
@@ -422,8 +430,9 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\\')
 }
 
-/// `$A$1`、`B3`、`$3`、`C` 各是什么。
-fn piece(word: &str) -> Option<Piece> {
+/// `$A$1`、`B3`、`$3`、`C` 各是什么。整列的字母大小写都认，小写的和 `names`（工作簿里定义的名称）同名时
+/// 当名称。
+fn piece(word: &str, names: &[String]) -> Option<Piece> {
     let (col_abs, rest) = match word.strip_prefix('$') {
         Some(r) => (true, r),
         None => (false, word),
@@ -450,9 +459,12 @@ fn piece(word: &str) -> Option<Piece> {
         .filter(|r| (1..=MAX_ROW).contains(r))
     };
     match (col.is_empty(), digits.is_empty() && !row_abs) {
-        // 整列只认大写（小写的 `foo:bar` 当名称）。
         (false, true) => col_number()
-            .filter(|c| *c <= MAX_COL && col.chars().all(|c| c.is_ascii_uppercase()))
+            .filter(|c| {
+                *c <= MAX_COL
+                    && (col.chars().all(|c| c.is_ascii_uppercase())
+                        || !names.iter().any(|n| n.eq_ignore_ascii_case(col)))
+            })
             .map(|c| Piece::Col(c, col_abs)),
         (true, false) if !col_abs => row_number().map(|r| Piece::Row(r, row_abs)),
         (false, false) => {
@@ -570,13 +582,15 @@ fn moved<'p>(formula: &str, plan: &'p Plan<'_>, at: &Where<'_>) -> String {
                     sheet = Some(word);
                     continue;
                 }
-                let first = (next != Some('(')).then(|| piece(&word)).flatten();
+                let first = (next != Some('('))
+                    .then(|| piece(&word, &plan.names))
+                    .flatten();
                 // 第二段：`:` 后面同一种写法。
                 let second = (next == Some(':'))
                     .then(|| word_at(i + n + 1))
                     .flatten()
                     .filter(|(_, m)| chars.get(i + n + 1 + m) != Some(&'('))
-                    .and_then(|(w, m)| piece(&w).map(|p| (p, m)));
+                    .and_then(|(w, m)| piece(&w, &plan.names).map(|p| (p, m)));
                 let target = sheet.take().or_else(|| at.here.map(str::to_string));
                 let same_sheet = at
                     .here
@@ -740,6 +754,7 @@ pub fn compare(
     request: &crate::edit::Edit,
     open: &crate::Open<'_>,
 ) -> Result<()> {
+    pkg::rewritten_parts_sound(before, after, open.limits.max_part)?;
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let tables = tables::Tables::read(before, open.limits.max_part)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
@@ -749,8 +764,19 @@ pub fn compare(
         return Err(Error::VerifyFailed);
     }
     let sheets = original.sheets_metadata().to_vec();
-    let plan = batch(request, &sheets)?;
+    let names: Vec<String> = original
+        .defined_names()
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    let plan = batch(request, &sheets, names)?;
     names_match(&original, &output, &plan)?;
+    // 填充、排序要比样式：自己读表 XML。
+    let xml = if request.fill.is_empty() && request.sort.is_empty() {
+        None
+    } else {
+        Some(bulk::Xml::open(before, after, open.limits.max_part)?)
+    };
     for sheet in &sheets {
         if sheet.typ != calamine::SheetType::WorkSheet {
             continue;
@@ -762,13 +788,21 @@ pub fn compare(
             sheets: &sheets,
             date1904: original.has_1904_epoch(),
             cancel: open.cancel,
+            xml: xml.as_ref(),
         };
         let expected = expect.expected_cells(&mut original, name, request)?;
         check_contents(expected, worksheet(&mut output, name, open.cancel)?)?;
         merged_match(&mut original, &mut output, name, &plan)?;
     }
     // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
-    tail::compare_tails(before, after, &plan, open.limits.max_part, open.cancel)?;
+    tail::compare_tails(
+        before,
+        after,
+        &plan,
+        request,
+        open.limits.max_part,
+        open.cancel,
+    )?;
     // 增删行列时：图表的引用、drawing 里的锚点跟着挪（verify/charts.rs）。
     if !plan.sheets.is_empty() || !plan.cols.is_empty() {
         let shift = |f: &str| normalized(&moved(f, &plan, &Where::nowhere()));
@@ -799,7 +833,11 @@ fn resolve(sheets: &[calamine::Sheet], name: &str) -> Result<String> {
 }
 
 /// 整批的行、列去向和新行、新列。
-fn batch<'r>(request: &'r crate::edit::Edit, sheets: &[calamine::Sheet]) -> Result<Plan<'r>> {
+fn batch<'r>(
+    request: &'r crate::edit::Edit,
+    sheets: &[calamine::Sheet],
+    names: Vec<String>,
+) -> Result<Plan<'r>> {
     let mut deleted: HashMap<String, Vec<u32>> = HashMap::new();
     let mut inserts: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
     let mut added: Added<'_> = HashMap::new();
@@ -868,10 +906,12 @@ fn batch<'r>(request: &'r crate::edit::Edit, sheets: &[calamine::Sheet]) -> Resu
         added,
         cols: lines(deleted_cols, col_inserts, MAX_COL),
         added_cols,
+        names,
     })
 }
 
-/// 定义的名称：只换算带表名的引用，范围不扩。
+/// 定义的名称：只换算带表名的引用。用户的名称里停在加行（列）位置上的范围扩进新行（列），和格子里的合计
+/// 一样；Excel 自己的（`_xlnm.` 开头，打印区域、筛选范围这些）不扩。
 fn names_match(original: &Workbook<'_>, output: &Workbook<'_>, plan: &Plan<'_>) -> Result<()> {
     let names = |book: &Workbook<'_>| {
         book.defined_names()
@@ -891,7 +931,7 @@ fn names_match(original: &Workbook<'_>, output: &Workbook<'_>, plan: &Plan<'_>) 
                     at_col: None,
                     own: None,
                     own_col: None,
-                    grow: false,
+                    grow: !n.to_ascii_lowercase().starts_with("_xlnm."),
                 },
             );
             (n, normalized(&f))
@@ -914,6 +954,7 @@ struct Sheets<'a> {
     sheets: &'a [calamine::Sheet],
     date1904: bool,
     cancel: Option<&'a crate::Cancel>,
+    xml: Option<&'a bulk::Xml<'a>>,
 }
 
 impl Sheets<'_> {
@@ -934,6 +975,11 @@ impl Sheets<'_> {
         let (plan, date1904) = (self.plan, self.date1904);
         let key = name.to_lowercase();
         let mut cells = worksheet(original, name, self.cancel)?;
+        let bulk = !(request.replace.is_empty()
+            && request.fill.is_empty()
+            && request.sort.is_empty()
+            && request.links.is_empty());
+        let was = if bulk { cells.clone() } else { Contents::new() };
         for change in &request.changes {
             if resolve(self.sheets, &change.sheet)? != key {
                 continue;
@@ -944,8 +990,36 @@ impl Sheets<'_> {
                 cells.insert((row, col), cell);
             }
         }
+        // 查找替换、填充、排序、超链接显示的字（verify/bulk.rs），按改之前的位置。
+        let old_styles = match self.xml {
+            Some(x) if !(request.fill.is_empty() && request.sort.is_empty()) => {
+                Some(x.styles(name, false)?)
+            }
+            _ => None,
+        };
+        let styles_want = if bulk {
+            bulk::Apply {
+                request,
+                key: &key,
+                sheets: self.sheets,
+                date1904,
+                names: &plan.names,
+                styles: old_styles.as_ref(),
+            }
+            .run(&was, &mut cells)?
+        } else {
+            vec![]
+        };
         let here_rows = plan.rows(name);
         let here_cols = plan.cols(name);
+        if let (false, Some(x)) = (styles_want.is_empty(), self.xml) {
+            let got = x.styles(name, true)?;
+            bulk::styles_match(&styles_want, &got, |row, col| {
+                let row = here_rows.map_or(Some(row), |r| r.place(At::Old(row)))?;
+                let col = here_cols.map_or(Some(col), |c| c.place(At::Old(col)))?;
+                Some((row, col))
+            })?;
+        }
         let mut expected = Contents::with_capacity(cells.len());
         for ((row, col), (value, formula)) in cells {
             self.check()?;

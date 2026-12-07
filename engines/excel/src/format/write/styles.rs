@@ -1,5 +1,6 @@
 //! 样式表：在格子原来的 `xf` 上叠加请求的样子，按需加 `numFmt`、`font`、`fill`、`border`、`xf`，同样的组合用同一个。
-//! 原有的条目一个不改、不删，新的接在各段末尾，改各段的 `count`；`cellStyleXfs`、`dxfs` 这些不动。
+//! 原有的条目一个不改、不删，新的接在各段末尾，改各段的 `count`；`cellStyleXfs` 这些不动。条件格式的差异格式
+//! （`dxfs`）也只在末尾加，一样的复用。
 use super::{Fail, Overlay, SIDE_BOTTOM, SIDE_LEFT, SIDE_RIGHT, SIDE_TOP};
 use crate::xml::tree::Node;
 use crate::xml::{attr, esc_attr};
@@ -26,7 +27,7 @@ const ORDER: &[&str] = &[
     "extLst",
 ];
 
-const FONT_ORDER: &[&str] = &[
+pub(super) const FONT_ORDER: &[&str] = &[
     "b",
     "i",
     "strike",
@@ -130,6 +131,7 @@ pub(super) struct StyleSheet {
     fills: List,
     borders: List,
     xfs: List,
+    dxfs: List,
     /// 顶层各段的开始位置。
     starts: HashMap<String, usize>,
     root_end: usize,
@@ -152,6 +154,7 @@ impl StyleSheet {
             fills: List::new("fills"),
             borders: List::new("borders"),
             xfs: List::new("cellXfs"),
+            dxfs: List::new("dxfs"),
             starts: HashMap::new(),
             root_end: 0,
             memo: HashMap::new(),
@@ -175,6 +178,7 @@ impl StyleSheet {
                         "fills" => Some(&mut out.fills),
                         "borders" => Some(&mut out.borders),
                         "cellXfs" => Some(&mut out.xfs),
+                        "dxfs" => Some(&mut out.dxfs),
                         _ => None,
                     };
                     let end = e.to_end().into_owned();
@@ -218,6 +222,7 @@ impl StyleSheet {
                         "fills" => out.fills.span = span,
                         "borders" => out.borders.span = span,
                         "cellXfs" => out.xfs.span = span,
+                        "dxfs" => out.dxfs.span = span,
                         _ => {}
                     }
                 }
@@ -268,9 +273,28 @@ impl StyleSheet {
                 }
             }
         }
+        out.dxfs.read = out.dxfs.items.len();
+        for (i, n) in out.dxfs.items.iter().enumerate() {
+            out.dxfs.canon.entry(n.canon()).or_insert(i as u32);
+        }
         out.fmts_read = out.fmts.len();
         out.xml = xml;
         Ok(out)
+    }
+
+    /// 样式表根元素的前缀（新写的条目用同一个）。
+    pub(super) fn prefix(&self) -> &str {
+        &self.pfx
+    }
+
+    /// `dxfs` 里的第 `i` 条。
+    pub(super) fn dxf(&self, i: u32) -> Option<&Node> {
+        self.dxfs.items.get(i as usize)
+    }
+
+    /// 一条差异格式的编号：一样的（原有的或这一批加过的）复用，没有就接在 `dxfs` 末尾。
+    pub(super) fn add_dxf(&mut self, node: Node) -> u32 {
+        self.dxfs.intern(node)
     }
 
     /// 格式码 → numFmtId：已有的自定义格式同码的用它，再认内置的，都没有就新加一个（164 起不撞）。
@@ -443,9 +467,15 @@ impl StyleSheet {
     pub(super) fn changed(&self) -> bool {
         self.created
             || self.fmts.len() > self.fmts_read
-            || [&self.fonts, &self.fills, &self.borders, &self.xfs]
-                .iter()
-                .any(|l| l.added())
+            || [
+                &self.fonts,
+                &self.fills,
+                &self.borders,
+                &self.xfs,
+                &self.dxfs,
+            ]
+            .iter()
+            .any(|l| l.added())
     }
 
     /// 写回：只动加了条目的段（接在末尾、改 `count`），缺的段插在该在的位置。
@@ -497,7 +527,13 @@ impl StyleSheet {
                 .collect();
             section("numFmts", self.fmts_span, added, self.fmts.len());
         }
-        for list in [&self.fonts, &self.fills, &self.borders, &self.xfs] {
+        for list in [
+            &self.fonts,
+            &self.fills,
+            &self.borders,
+            &self.xfs,
+            &self.dxfs,
+        ] {
             if list.added() {
                 let added: String = list.items[list.read..].iter().map(Node::xml).collect();
                 section(list.section, list.span, added, list.items.len());
@@ -549,22 +585,27 @@ fn prefixed(n: &mut Node, p: &str) {
     }
 }
 
-/// 改开始标签里的 `count`（没有就加上）。
+/// 改开始标签里的 `count`（没有就加上）：按元素改属性，单引号、双引号、别的属性里的 `count="` 都不会认错。
 fn with_count(body: &mut String, count: usize) {
-    let tag_end = body.find('>').unwrap_or(body.len());
-    if let Some(at) = body[..tag_end].find(" count=\"") {
-        let v = at + 8;
-        if let Some(e) = body[v..].find('"') {
-            body.replace_range(v..v + e, &count.to_string());
-            return;
+    let mut quote = None;
+    let Some(end) = body.char_indices().find_map(|(i, c)| match (quote, c) {
+        (None, '"' | '\'') => {
+            quote = Some(c);
+            None
         }
-    }
-    let insert = if body[..tag_end].ends_with('/') {
-        tag_end - 1
-    } else {
-        tag_end
+        (Some(q), c) if c == q => {
+            quote = None;
+            None
+        }
+        (None, '>') => Some(i),
+        _ => None,
+    }) else {
+        return;
     };
-    body.insert_str(insert, &format!(" count=\"{count}\""));
+    let tag = &body[..=end];
+    if let Some(now) = super::objects::retag(tag, "count", Some(&count.to_string())) {
+        body.replace_range(..=end, &now);
+    }
 }
 
 #[cfg(test)]
@@ -610,6 +651,25 @@ mod tests {
         assert_eq!((c, d), (3, 4));
         // dxfs 里的 font 不算
         assert!(out.contains(r#"<dxfs count="1"><dxf><font><b/></font></dxf></dxfs>"#));
+    }
+
+    #[test]
+    fn counts_are_set_on_the_element() {
+        let mut body = "<fonts count='2' x14ac:knownFonts=\"1\"><font/></fonts>".to_string();
+        with_count(&mut body, 3);
+        assert_eq!(
+            body,
+            "<fonts count=\"3\" x14ac:knownFonts=\"1\"><font/></fonts>"
+        );
+        let mut body = "<dxfs><dxf/></dxfs>".to_string();
+        with_count(&mut body, 1);
+        assert_eq!(body, "<dxfs count=\"1\"><dxf/></dxfs>");
+        let mut body = "<x:dxfs a=\"x>y count=&quot;9&quot;\"><x:dxf/></x:dxfs>".to_string();
+        with_count(&mut body, 1);
+        assert_eq!(
+            body,
+            "<x:dxfs a=\"x>y count=&quot;9&quot;\" count=\"1\"><x:dxf/></x:dxfs>"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ const WRITERS: &[&str] = &[
     "sheets::scan",
     "sheets::layout",
     "sheets::refs",
+    "sheets::names",
     "chart::apply",
     "chart::build",
     "chart::model",
@@ -19,6 +20,15 @@ const WRITERS: &[&str] = &[
     // 写入器用的两棵小元素树
     "xml::patch",
     "xml::tree",
+];
+
+/// 写入器读请求的小函数（范围、列名、日期的写法）。核对自己读一份（`verify/req.rs`），一处读错不会两边一起错。
+const REQUEST_READERS: &[&str] = &[
+    "format::Target",
+    "format::filter_area",
+    "format::areas_of",
+    "read::one_column",
+    "value::date_text",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -109,6 +119,31 @@ fn verify_does_not_use_writers() {
         }
     }
     assert!(bad.is_empty(), "核对用了写入器：{bad:#?}");
+}
+
+#[test]
+fn verify_reads_requests_its_own_way() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("verify.rs")];
+    rust_files(&src.join("verify"), &mut files);
+    let mut bad = vec![];
+    for file in &files {
+        let code = code(&std::fs::read_to_string(file).unwrap());
+        let paths = crate_paths(&code);
+        for reader in REQUEST_READERS {
+            let name = reader.rsplit("::").next().unwrap();
+            let hit = paths.iter().any(|p| {
+                p == &format!("crate::{reader}")
+                    || p.starts_with(&format!("crate::{reader}::"))
+                    || p.starts_with(&format!("crate::{reader}as"))
+            }) || code.contains(&format!("{reader}::"))
+                || code.contains(&format!("{reader}("));
+            if hit {
+                bad.push(format!("{}：{reader}（{name}）", file.display()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "核对借了写入器读请求的函数：{bad:#?}");
 }
 
 /// 包那一层：写入器共用 `crate::pkg`，核对用自己的 `verify/pkg.rs`，换算路径各走各的。

@@ -60,6 +60,11 @@ pub(super) struct Sheet {
     pub(super) cols: Vec<(u32, u32, u32)>,
     /// `extLst` 里的公式（新版的条件格式、数据验证），增删别的表时看它们点没点到。
     pub(super) ext_formulas: Vec<String>,
+    /// 表上 `legacyDrawing` 的关系编号（备注的 VML，也可能是表单控件的）。
+    pub(super) legacy: Option<String>,
+    /// 备注的部件和它们所在的格子（`legacy.rs`）。
+    pub(super) notes: Vec<(u32, u32)>,
+    pub(super) note_parts: NoteParts,
     pub(super) changed: bool,
 }
 
@@ -139,6 +144,7 @@ pub(super) fn parse_sheet(
     let mut t = tail_reader(&tail);
     let mut closed = false;
     let (mut in_ext, mut ext_formulas) = (false, vec![]);
+    let mut legacy = None;
     loop {
         match t.read_event() {
             Ok(Event::Start(e)) if in_ext && e.local_name().as_ref() == "f" => {
@@ -156,7 +162,8 @@ pub(super) fn parse_sheet(
                 "sheetProtection" => {
                     protected = matches!(attr(&e, "sheet").as_deref(), Some("1" | "true"))
                 }
-                "legacyDrawing" => fixed.push("批注"),
+                // 旧式备注跟着增删行列走（`legacy.rs`）；VML 里有表单控件时在那里挡。
+                "legacyDrawing" => legacy = attr(&e, "id"),
                 // 表格对象跟着增删行列走（`tables.rs`），不挡。
                 "extLst" => {
                     in_ext = true;
@@ -176,8 +183,8 @@ pub(super) fn parse_sheet(
     if rels.is_some_and(|x| x.contains("relationships/pivotTable")) {
         fixed.push("数据透视表");
     }
-    if rels.is_some_and(|x| x.contains("relationships/comments")) && !fixed.contains(&"批注") {
-        fixed.push("批注");
+    if rels.is_some_and(|x| x.contains("relationships/threadedComment")) {
+        fixed.push("新式批注");
     }
     Ok(Sheet {
         name,
@@ -191,6 +198,9 @@ pub(super) fn parse_sheet(
         fixed,
         cols,
         ext_formulas,
+        legacy,
+        notes: vec![],
+        note_parts: NoteParts::default(),
         changed: false,
     })
 }

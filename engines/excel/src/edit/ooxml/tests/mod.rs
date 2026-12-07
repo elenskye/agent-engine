@@ -162,9 +162,15 @@ fn public_edit_matches_pomelo_bytes() {
     let report =
         crate::edit::edit(BASELINE_INPUT, &crate::Open::new("预算.xlsx"), &request).unwrap();
     assert!(report.rejected.is_empty());
-    assert!(
-        report.bytes.unwrap()
-            == include_bytes!("../../../../tests/fixtures/edit/public-edit-output.xlsx")
+    // 条件格式 B3:B5 停在第 5 行：引擎扩进加的那一行（1.2.0），Pomelo 不扩（见夹具 README）。
+    assert_same_as_pomelo(
+        &report.bytes.unwrap(),
+        include_bytes!("../../../../tests/fixtures/edit/public-edit-output.xlsx"),
+        &[(
+            "xl/worksheets/sheet1.xml",
+            r#"<conditionalFormatting sqref="B3:B4">"#,
+            r#"<conditionalFormatting sqref="B3:B5">"#,
+        )],
     );
 }
 
@@ -190,7 +196,7 @@ fn preview_refusal_and_cancellation_return_no_bytes() {
     let result = edit(data, &request, None).unwrap();
     assert!(result.bytes.is_none() && result.rejected.is_empty());
     assert!(result.preview[0].contains("3000 → 3200"));
-    assert!(result.warnings[0].contains("范围会扩进新行"));
+    assert!(result.warnings[0].contains("范围扩进了新行"));
 
     request.check_only = false;
     request.delete_rows.push(DeleteRows {

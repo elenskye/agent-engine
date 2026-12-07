@@ -4,9 +4,11 @@
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
 mod charts;
+mod objects;
 
 use crate::xml::esc_attr;
 pub use charts::{charts_xlsx, chartsheet_xlsx};
+pub use objects::objects_xlsx;
 use std::io::Write;
 
 /// 一份样本。
@@ -41,6 +43,7 @@ pub fn all() -> Vec<Sample> {
         x("xlsx/pivot.xlsx", pivot_xlsx(), false),
         x("xlsx/charts.xlsx", charts_xlsx(), false),
         x("xlsx/chartsheet.xlsx", chartsheet_xlsx(), false),
+        x("xlsx/objects.xlsx", objects_xlsx(), false),
         x("xlsm/macro.xlsm", macro_xlsm(), false),
         x("bad/not-a-sheet.docx", not_a_sheet(), false),
         x("bad/damaged.xlsx", damaged_xlsx(), false),
@@ -116,8 +119,10 @@ struct Spec {
     workbook_pr: String,
     defined_names: String,
     calc_pr: String,
-    /// 别的部件：(路径, 内容, 内容类型)。
+    /// 别的部件：(路径, 内容, 内容类型)；内容类型空的不写 Override（按扩展名的 Default 认）。
     extra: Vec<(String, String, String)>,
+    /// 按扩展名的内容类型：(扩展名, 内容类型)，如 VML。
+    defaults: Vec<(String, String)>,
     /// 工作簿关系里另加的（`<Relationship …/>`，如透视缓存）。
     workbook_rels: String,
 }
@@ -201,7 +206,16 @@ impl Spec {
                 .into_bytes(),
             ));
         }
-        for (path, _, ct) in &self.extra {
+        for (ext, ct) in &self.defaults {
+            types = types.replacen(
+                "<Default Extension=\"xml\"",
+                &format!(
+                    "<Default Extension=\"{ext}\" ContentType=\"{ct}\"/><Default Extension=\"xml\""
+                ),
+                1,
+            );
+        }
+        for (path, _, ct) in self.extra.iter().filter(|(_, _, ct)| !ct.is_empty()) {
             types.push_str(&format!(
                 "<Override PartName=\"/{path}\" ContentType=\"{ct}\"/>"
             ));

@@ -373,7 +373,7 @@ fn has_plain_refs(formula: &str) -> bool {
                 let next = chars.get(i + n).copied();
                 if next != Some('(')
                     && next != Some('[')
-                    && match piece(&word) {
+                    && match piece(&word, &[]) {
                         Some(super::Piece::Cell(_)) => true,
                         Some(_) => next == Some(':'),
                         None => false,

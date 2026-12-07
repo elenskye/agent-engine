@@ -54,10 +54,110 @@ pub struct DeleteCols {
     pub cols: Vec<String>,
 }
 
+/// 查找替换：`within` 是 `values`（常量格的文字、数）或 `formulas`（公式的字）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Replace {
+    /// 表名；不写是全部表。
+    #[serde(default)]
+    pub sheet: String,
+    /// 只在这块里换；不写是整张表。
+    #[serde(default)]
+    pub range: String,
+    pub find: String,
+    pub with: String,
+    #[serde(default)]
+    pub within: ReplaceIn,
+    #[serde(default)]
+    pub match_case: bool,
+    #[serde(default)]
+    pub whole_cell: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplaceIn {
+    #[default]
+    Values,
+    Formulas,
+}
+
+/// 填充：把 `range` 第一行（`right` 时第一列）的值、公式和样式抄满整块。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Fill {
+    #[serde(default)]
+    pub sheet: String,
+    pub range: String,
+    #[serde(default)]
+    pub direction: Direction,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    #[default]
+    Down,
+    Right,
+}
+
+/// 排序：`range` 里的行按 `by` 排（`header` 时第一行不动）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Sort {
+    #[serde(default)]
+    pub sheet: String,
+    pub range: String,
+    #[serde(default = "yes")]
+    pub header: bool,
+    pub by: Vec<SortKey>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SortKey {
+    /// 列名（表头里的字）或列字母。
+    pub column: String,
+    #[serde(default)]
+    pub descending: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// 备注（旧式批注）：`text` 为空删掉这格的备注。
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteEdit {
+    #[serde(default)]
+    pub sheet: String,
+    pub cell: String,
+    pub text: String,
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+/// 超链接：`url`（`""` 删掉）和 `to` 二选一；`text` 顺便写格子显示的字。
+#[derive(Debug, Clone, Deserialize)]
+pub struct LinkEdit {
+    #[serde(default)]
+    pub sheet: String,
+    pub cell: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub tip: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Edit {
     pub changes: Vec<Change>,
+    pub replace: Vec<Replace>,
+    pub fill: Vec<Fill>,
+    pub sort: Vec<Sort>,
+    pub notes: Vec<NoteEdit>,
+    pub links: Vec<LinkEdit>,
     pub add_rows: Vec<AddRows>,
     pub delete_rows: Vec<DeleteRows>,
     pub add_cols: Vec<AddCols>,
@@ -86,6 +186,11 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
         cancel.check()?;
     }
     if request.changes.is_empty()
+        && request.replace.is_empty()
+        && request.fill.is_empty()
+        && request.sort.is_empty()
+        && request.notes.is_empty()
+        && request.links.is_empty()
         && request.add_rows.is_empty()
         && request.delete_rows.is_empty()
         && request.add_cols.is_empty()

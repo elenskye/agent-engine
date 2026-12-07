@@ -86,6 +86,30 @@ impl El {
         out
     }
 
+    /// 新的直属元素 `local` 照 `order` 的先后该插在哪：排在它前面的已有元素里最后一个的后面；一个都没有就插在
+    /// 最前面。认不出的元素（不在 `order` 里）不算。同名的已有元素算在前面（插在它们后面）。
+    pub fn place(&self, local: &str, order: &[&str]) -> usize {
+        let rank = |n: &str| order.iter().position(|o| *o == n);
+        let Some(mine) = rank(local) else {
+            return self.inner_end;
+        };
+        self.children
+            .iter()
+            .filter(|c| rank(c.local()).is_some_and(|r| r <= mine))
+            .map(|c| c.end)
+            .max()
+            .unwrap_or(self.inner)
+    }
+
+    /// 开始标签的原文（空元素是整段）。
+    pub fn tag<'a>(&self, xml: &'a str) -> &'a str {
+        if self.empty {
+            &xml[self.start..self.end]
+        } else {
+            &xml[self.start..self.inner]
+        }
+    }
+
     /// 原文里的整段。
     pub fn raw<'a>(&self, xml: &'a str) -> &'a str {
         &xml[self.start..self.end]

@@ -2,17 +2,20 @@
 //! 每格「看起来的样子」从请求自己算（在原来的样子上一处一处叠加），再和新文件逐格、逐行、逐列比。
 //! 值和公式用 calamine 读新旧两份比，一格都不许变；别的部件逐字节比。
 
+mod objects;
+
 use super::pkg::Zip;
+use super::req::Span;
 use crate::addr::{Area, MAX_COL, cell_name, parse_cell};
 use crate::error::{Error, Result};
 use crate::format::{
-    CellFormat, CellLook, FormatRequest, Layout, Target, argb, code_of, parse_cols, parse_rows,
+    CellFormat, CellLook, FormatRequest, Layout, argb, code_of, parse_cols, parse_rows,
 };
 use crate::xml::attr;
 use calamine::{Data, Reader as _};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
 type Map = BTreeMap<String, String>;
@@ -122,6 +125,8 @@ struct Styles {
     /// 各段原文：条目的（numFmts、fonts、fills、borders、cellXfs），别的段整段。
     items: BTreeMap<String, Vec<String>>,
     others: BTreeMap<String, String>,
+    /// 各段开始标签上的 `count`（没写是 `None`，写坏的当 `usize::MAX`）。
+    counts: BTreeMap<String, Option<usize>>,
 }
 
 impl Styles {
@@ -150,7 +155,14 @@ impl Styles {
                 let a = attrs(&e);
                 let p: Vec<&str> = path.iter().map(String::as_str).collect();
                 match (p.as_slice(), name.as_str()) {
-                    ([_], _) => section_start = at,
+                    ([_], _) => {
+                        section_start = at;
+                        s.counts.insert(
+                            name.clone(),
+                            a.get("count")
+                                .map(|v| v.trim().parse().unwrap_or(usize::MAX)),
+                        );
+                    }
                     ([_, "numFmts"], "numFmt") => {
                         item_start = at;
                         if let (Some(id), Some(code)) = (
@@ -160,6 +172,7 @@ impl Styles {
                             s.fmts.insert(id, code);
                         }
                     }
+                    ([_, "dxfs"], "dxf") => item_start = at,
                     ([_, "fonts"], "font") => {
                         item_start = at;
                         font = BTreeMap::new();
@@ -329,6 +342,7 @@ impl Styles {
                 self.borders.push(std::mem::take(border));
                 true
             }
+            ("dxfs", "dxf") => true,
             ("cellXfs", "xf") => {
                 let mut rest = Map::new();
                 for k in ["xfId", "quotePrefix", "pivotButton"] {
@@ -357,7 +371,10 @@ impl Styles {
     }
 
     fn section(&mut self, name: &str, raw: &str) {
-        if !matches!(name, "numFmts" | "fonts" | "fills" | "borders" | "cellXfs") {
+        if !matches!(
+            name,
+            "numFmts" | "fonts" | "fills" | "borders" | "cellXfs" | "dxfs"
+        ) {
             self.others.insert(name.to_string(), raw.to_string());
         }
     }
@@ -433,8 +450,26 @@ struct SheetXml {
     default_width: Option<f64>,
     base_width: Option<u32>,
     merged: Vec<Area>,
-    /// 去掉 dimension、sheetViews、cols、sheetData 之后的原文。
+    /// 去掉 dimension、sheetViews、cols、sheetData 和表上的对象（`TAIL`）之后的原文。
     rest: String,
+    /// 表上的对象：元素名 → 原文（同名的几个连起来）。
+    tail: BTreeMap<String, String>,
+    /// 根下面一层的元素，照文件里的先后。
+    tops: Vec<String>,
+}
+
+/// 设格式会改的表尾元素（另读另比，见 `format/objects.rs`）。
+const TAIL: &[&str] = &[
+    "sheetPr",
+    "autoFilter",
+    "mergeCells",
+    "conditionalFormatting",
+    "dataValidations",
+    "extLst",
+];
+
+fn cut_out(name: &str) -> bool {
+    matches!(name, "dimension" | "sheetViews" | "cols" | "sheetData") || TAIL.contains(&name)
 }
 
 fn truthy(v: Option<&String>) -> bool {
@@ -461,13 +496,15 @@ impl SheetXml {
             };
             let Some(e) = e else {
                 let name = path.pop()?;
-                if path.len() == 1
-                    && matches!(
-                        name.as_str(),
-                        "dimension" | "sheetViews" | "cols" | "sheetData"
-                    )
-                {
-                    cut.push((top_start, r.buffer_position() as usize));
+                if path.len() == 1 && cut_out(&name) {
+                    let end = r.buffer_position() as usize;
+                    cut.push((top_start, end));
+                    if TAIL.contains(&name.as_str()) {
+                        s.tail
+                            .entry(name)
+                            .or_default()
+                            .push_str(&xml[top_start..end]);
+                    }
                 }
                 continue;
             };
@@ -477,8 +514,16 @@ impl SheetXml {
             match (p.as_slice(), name.as_str()) {
                 ([_], n) => {
                     top_start = at;
-                    if empty && matches!(n, "dimension" | "sheetViews" | "cols" | "sheetData") {
-                        cut.push((at, r.buffer_position() as usize));
+                    s.tops.push(n.to_string());
+                    if empty && cut_out(n) {
+                        let end = r.buffer_position() as usize;
+                        cut.push((at, end));
+                        if TAIL.contains(&n) {
+                            s.tail
+                                .entry(n.to_string())
+                                .or_default()
+                                .push_str(&xml[at..end]);
+                        }
                     }
                     if n == "sheetFormatPr" {
                         s.default_width = a.get("defaultColWidth").and_then(|v| v.parse().ok());
@@ -865,12 +910,13 @@ fn same_width(a: Option<f64>, b: Option<f64>) -> bool {
 
 /// 核对一批格式改动：值和公式一格不变；每格、每行、每列看起来的样子是请求叠加出来的；列宽、行高、冻结对；
 /// 原有的样式条目、别的部件一字不变。
-pub(crate) fn compare(
+pub fn compare(
     before: &[u8],
     after: &[u8],
     request: &FormatRequest,
     open: &crate::Open<'_>,
 ) -> Result<()> {
+    super::pkg::rewritten_parts_sound(before, after, open.limits.max_part)?;
     let fail = || Error::VerifyFailed;
     let check = || -> Result<()> {
         if let Some(c) = open.cancel {
@@ -896,19 +942,22 @@ pub(crate) fn compare(
     // 请求按表分开
     let mut touched: HashSet<usize> = HashSet::new();
     let sheet_of = |name: &str| new.find(name).ok_or_else(fail);
-    for c in &request.cells {
-        touched.insert(sheet_of(&c.sheet)?);
+    for name in request.sheets() {
+        touched.insert(sheet_of(name)?);
     }
-    for c in &request.columns {
-        touched.insert(sheet_of(&c.sheet)?);
-    }
-    for c in &request.rows {
-        touched.insert(sheet_of(&c.sheet)?);
-    }
-    for c in &request.freeze {
-        touched.insert(sheet_of(&c.sheet)?);
-    }
-    others_kept(&old, &new, &touched, old_styles.is_some(), open.cancel)?;
+    let workbook = (!request.filter.is_empty())
+        .then(|| old.zip.workbook())
+        .transpose()?
+        .map(|w| old.zip.name(&w).unwrap_or(&w).to_string());
+    others_kept(
+        &old,
+        &new,
+        &touched,
+        old_styles.is_some(),
+        workbook.as_deref(),
+        open.cancel,
+    )?;
+    let mut objs = objects::Ctx::new(before, open, &old_styles, &new_styles)?;
 
     let mut order: Vec<usize> = touched.into_iter().collect();
     order.sort_unstable();
@@ -916,9 +965,11 @@ pub(crate) fn compare(
         check()?;
         let a = old.sheet(i)?;
         let b = new.sheet(i)?;
-        if a.rest != b.rest {
+        if a.rest != b.rest || !in_order(&b.tops) {
             return Err(fail());
         }
+        let on_this = |sheet: &str| new.find(sheet) == Some(i);
+        let hidden = objs.sheet(&old.sheets[i].0, i, &a, &b, request, &on_this)?;
         let old_look = |s: u32, looks: &mut Looks| -> Result<u32> {
             let l = match &old_styles {
                 Some(st) => st.look(s).ok_or_else(fail)?,
@@ -952,8 +1003,8 @@ pub(crate) fn compare(
                 continue;
             }
             check()?;
-            match Target::parse(&c.range).ok_or_else(fail)? {
-                Target::Area(area) => {
+            match Span::parse(&c.range).ok_or_else(fail)? {
+                Span::Area(area) => {
                     let area = grow(area, &a.merged);
                     for r in area.first_row..=area.last_row {
                         for col in area.first_col..=area.last_col {
@@ -964,7 +1015,7 @@ pub(crate) fn compare(
                         }
                     }
                 }
-                Target::Cols(x, y) => {
+                Span::Cols(x, y) => {
                     let sides = sides_of(c, None, 0, 0);
                     for col in x..=y {
                         want.cols[col as usize] =
@@ -990,7 +1041,7 @@ pub(crate) fn compare(
                         }
                     }
                 }
-                Target::Rows(x, y) => {
+                Span::Rows(x, y) => {
                     let sides = sides_of(c, None, 0, 0);
                     // 原来没有行样式的行：设了列样式的列上要有格子，以列样式为底（行样式会盖住列样式）。
                     let styled: Vec<u32> = (1..=MAX_COL)
@@ -1045,12 +1096,27 @@ pub(crate) fn compare(
         if want.cols != got.cols {
             return Err(fail());
         }
-        let on_this = |sheet: &str| new.find(sheet) == Some(i);
-        rows_ok(&a, &b, &want, &got, request, &on_this)?;
+        rows_ok(&a, &b, &want, &got, request, &on_this, &hidden)?;
         cols_ok(&a, &b, request, &on_this)?;
         freeze_ok(&a, &b, request, &on_this)?;
     }
+    if let Some(wb) = workbook {
+        objs.names(
+            &old.text(&wb)?.ok_or_else(fail)?,
+            &new.text(&wb)?.ok_or_else(fail)?,
+            &old.sheets.iter().map(|s| s.0.clone()).collect::<Vec<_>>(),
+        )?;
+    }
     Ok(())
+}
+
+/// 根下面一层的元素照 CT_Worksheet 的先后（认不出的不管）。
+fn in_order(tops: &[String]) -> bool {
+    let ranks: Vec<usize> = tops
+        .iter()
+        .filter_map(|t| crate::xml::WORKSHEET_ORDER.iter().position(|o| o == t))
+        .collect();
+    ranks.windows(2).all(|w| w[0] <= w[1])
 }
 
 /// 值和公式：每张工作表 calamine 读出来的一格不变。
@@ -1089,6 +1155,16 @@ fn styles_kept(old_styles: Option<&Styles>, new_styles: &Styles) -> Result<Look>
             return Err(fail());
         }
     }
+    // 加了条目的段：`count` 写了就要等于实际的条数（写错 Excel 会修复）。
+    for (section, items) in &new_styles.items {
+        let same = old_styles.is_some_and(|o| o.items.get(section) == Some(items));
+        if !same
+            && let Some(Some(n)) = new_styles.counts.get(section)
+            && *n != items.len()
+        {
+            return Err(fail());
+        }
+    }
     let plain = new_styles.look(0).ok_or_else(fail)?;
     if old_styles.is_none()
         && (plain.fmt != "General"
@@ -1112,6 +1188,7 @@ fn others_kept(
     new: &Book,
     touched: &HashSet<usize>,
     had_styles: bool,
+    workbook: Option<&str>,
     cancel: Option<&crate::Cancel>,
 ) -> Result<()> {
     let fail = || Error::VerifyFailed;
@@ -1120,6 +1197,7 @@ fn others_kept(
         .filter_map(|&i| old.sheets[i].1.clone())
         .collect();
     allowed.extend(new.styles.clone());
+    allowed.extend(workbook.map(String::from));
     if !had_styles {
         allowed.insert("[Content_Types].xml".into());
         allowed.extend(
@@ -1156,6 +1234,7 @@ fn rows_ok(
     got: &State,
     request: &FormatRequest,
     on_this: &dyn Fn(&str) -> bool,
+    hidden: &BTreeSet<u32>,
 ) -> Result<()> {
     let fail = || Error::VerifyFailed;
     let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
@@ -1170,14 +1249,24 @@ fn rows_ok(
         .keys()
         .chain(got.rows.keys())
         .chain(heights.keys())
+        .chain(hidden.iter())
         .copied()
         .collect();
     for r in rows {
         if want.rows.get(&r).copied().flatten() != got.rows.get(&r).copied().flatten() {
             return Err(fail());
         }
-        let before = a.rows.get(&r).cloned().unwrap_or_default();
-        let after = b.rows.get(&r).cloned().unwrap_or_default();
+        let mut before = a.rows.get(&r).cloned().unwrap_or_default();
+        let mut after = b.rows.get(&r).cloned().unwrap_or_default();
+        let shut = |x: &mut RowInfo| {
+            x.other
+                .remove("hidden")
+                .is_some_and(|v| v == "1" || v == "true")
+        };
+        shut(&mut before);
+        if shut(&mut after) != hidden.contains(&r) {
+            return Err(fail());
+        }
         let (ht, custom) = match heights.get(&r) {
             Some(&h) => (Some(h), true),
             None => (before.ht, before.custom_height),

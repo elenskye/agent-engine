@@ -155,13 +155,13 @@ fn a_column_after_the_last_month_grows_the_row_totals() {
     let result = public(&data, &request);
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
     assert_eq!(result.warnings.len(), 6, "{:?}", result.warnings);
-    assert!(result.warnings[0].ends_with("的范围会扩进新列"));
-    // 名称、条件格式停在 C 列：这一版不扩，只提醒
+    assert!(result.warnings[0].ends_with("的范围扩进了新列"));
+    // 名称、条件格式停在 C 列：和合计一样扩进新列
     assert_eq!(
         result.warnings[4..],
         [
-            "定义的名称「月份」（表!$B$1:$C$1）没扩进新列",
-            "表「表」B2:C3 的条件格式没扩进新列"
+            "定义的名称「月份」（表!$B$1:$C$1）的范围扩进了新列",
+            "表「表」B2:C3 的条件格式扩进了新列"
         ]
     );
     let out = result.bytes.unwrap();

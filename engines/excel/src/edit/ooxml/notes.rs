@@ -1,5 +1,5 @@
-//! 不拒、只提醒的两类：删行列让公式、超链接新冒出 `#REF!`；加在范围末尾的行列，格子公式扩进去了，
-//! 图表、定义的名称、数据验证、条件格式没扩。地址都按改之前的号。
+//! 不拒、只提醒的：删行列让公式、超链接新冒出 `#REF!`，删掉的格子上的备注一起删了；加在范围末尾的行列，
+//! 格子公式、定义的名称、数据验证、条件格式扩进去了，图表没扩。地址都按改之前的号。
 use super::*;
 
 /// 每张表一条提醒最多点名几处。
@@ -184,17 +184,6 @@ fn rule_ranges(tail: &str) -> Vec<(&'static str, String)> {
     }
 }
 
-/// 一段范围在 `axis` 方向上停在第 `after` 号、至少两格长（和格子公式扩进新行的条件一样）。
-fn piece_ends_at(piece: &str, axis: Axis, after: u32) -> bool {
-    Area::parse(piece).is_some_and(|a| {
-        let (lo, hi) = match axis {
-            Axis::Row => (a.first_row, a.last_row),
-            Axis::Col => (a.first_col, a.last_col),
-        };
-        hi == after && lo < after
-    })
-}
-
 /// 工作簿里定义的名称：(名字, 引用)。Excel 自己用的（`_xlnm.` 开头）不算。
 fn defined_names(workbook: &str) -> Vec<(String, String)> {
     let mut out = vec![];
@@ -220,9 +209,9 @@ fn defined_names(workbook: &str) -> Vec<(String, String)> {
     }
 }
 
-/// 在 `sheet` 第 `after` 行（列）后加行（列）时，范围正好停在那里、不会扩进新行（列）的图表、定义的名称、
-/// 数据验证、条件格式，每样一句提醒（格子公式的扩展另有提醒）。
-pub(super) fn not_grown(
+/// 在 `sheet` 第 `after` 行（列）后加行（列）时，范围正好停在那里的：定义的名称、数据验证、条件格式扩进了
+/// 新行（列），每样一句提醒；图表不扩，也提醒（格子公式的扩展另有提醒）。
+pub(super) fn growth_warnings(
     book: &Workbook,
     charts: &[crate::chart::ChartInfo],
     workbook: Option<&str>,
@@ -261,7 +250,7 @@ pub(super) fn not_grown(
     }
     for (name, f) in workbook.map(defined_names).unwrap_or_default() {
         if ends(&f) {
-            out.push(format!("定义的名称「{name}」（{f}）没扩进新{unit}"));
+            out.push(format!("定义的名称「{name}」（{f}）的范围扩进了新{unit}"));
         }
     }
     if let Ok(i) = book.sheet_index(sheet) {
@@ -271,8 +260,42 @@ pub(super) fn not_grown(
                 .split_whitespace()
                 .any(|piece| piece_ends_at(piece, axis, after))
             {
-                out.push(format!("表「{}」{sqref} 的{kind}没扩进新{unit}", s.name));
+                let line = format!("表「{}」{sqref} 的{kind}扩进了新{unit}", s.name);
+                if !out.contains(&line) {
+                    out.push(line);
+                }
             }
+        }
+    }
+    out
+}
+
+/// 删行列时一起删掉的备注（格子被删的），每张表一句提醒（地址按改之前的号）。
+pub(super) fn note_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
+    let mut out = vec![];
+    for (sheet, axis, all) in removals(ops) {
+        let Some(s) = book.sheets.iter().find(|s| s.name == sheet) else {
+            continue;
+        };
+        let cells: Vec<String> = s
+            .notes
+            .iter()
+            .filter(|&&(col, row)| {
+                let n = match axis {
+                    Axis::Row => row,
+                    Axis::Col => col,
+                };
+                all.binary_search(&n).is_ok()
+            })
+            .map(|&(col, row)| cell_name(col, row))
+            .collect();
+        if !cells.is_empty() {
+            out.push(format!(
+                "表「{}」{} 的备注随{}删掉了（地址按改之前的号）",
+                s.name,
+                listed(&cells, "条"),
+                axis.unit()
+            ));
         }
     }
     out

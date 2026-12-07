@@ -78,7 +78,26 @@ pub(crate) fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '.' || c == '\\' || !c.is_ascii() && !c.is_whitespace()
 }
 
-/// `at` 处的引用：一格、一块、整行（`3:5`）或整列（`A:C`）。
+thread_local! {
+    /// 正在改的工作簿里定义的名称（小写）。小写的 `foo:bar` 两边有一个是名称时不当整列。
+    static NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 在 `f` 里认引用时，`names`（工作簿里定义的名称）写成小写的 `x:y` 不当整列。做完换回原来的。
+pub(crate) fn with_names<T>(names: &[String], f: impl FnOnce() -> T) -> T {
+    let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let old = NAMES.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), names));
+    let out = f();
+    NAMES.with(|cell| *cell.borrow_mut() = old);
+    out
+}
+
+fn is_name(word: &str) -> bool {
+    let word = word.to_lowercase();
+    NAMES.with(|cell| cell.borrow().contains(&word))
+}
+
+/// `at` 处的引用：一格、一块、整行（`3:5`）或整列（`A:C`，大小写都认）。
 fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
     let ends = |i: usize| {
         !chars
@@ -99,17 +118,21 @@ fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
         let abs = chars.get(i) == Some(&'$');
         i += abs as usize;
         let s = i;
-        // 整列只认大写（Excel 存的总是大写）：小写的 `foo:bar` 多半是两个定义的名称。
         while chars.get(i).is_some_and(|c| {
             if digits {
                 c.is_ascii_digit()
             } else {
-                c.is_ascii_uppercase()
+                c.is_ascii_alphabetic()
             }
         }) {
             i += 1;
         }
-        let text: String = chars[s..i].iter().collect::<String>().to_ascii_uppercase();
+        let raw: String = chars[s..i].iter().collect();
+        // 小写、大小写混写的整列（`a:c`）也认（Excel 不分大小写）；工作簿里有同名的定义的名称时当名称。
+        if !digits && !raw.chars().all(|c| c.is_ascii_uppercase()) && is_name(&raw) {
+            return None;
+        }
+        let text = raw.to_ascii_uppercase();
         let n = if digits {
             text.parse::<u32>()
                 .ok()
@@ -142,7 +165,8 @@ fn ref_at(chars: &[char], at: usize) -> Option<(Ref, usize)> {
 pub(crate) type RefFn<'a> = dyn FnMut(Option<&str>, Ref) -> Result<String, ()> + 'a;
 
 /// 公式里的每个引用都交给 `f` 改写（`f` 收到它点名的表，`None` 是本表；指向别的工作簿的不交）。
-/// 格子的列字母大小写都认（Excel 不分），整列（`A:C`）只认大写；`f` 交回的写法和原来一样时留原来的字。
+/// 格子、整列的列字母大小写都认（Excel 不分；小写的整列两边有一个是 [`with_names`] 给的名称时不算）；
+/// `f` 交回的写法和原来一样时留原来的字。
 /// 字符串、名称、函数、结构化引用原样留着。跨好几张表的引用（`Sheet1:Sheet3!A1`）报错。
 pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
     let chars: Vec<char> = formula.chars().collect();
@@ -293,6 +317,40 @@ pub(crate) fn translate(formula: &str, dcol: i64, drow: i64) -> String {
     .unwrap_or_else(|_| formula.to_string())
 }
 
+/// 像 Excel 复制、填充、排序那样挪公式：相对引用按 `(dcol, drow)` 挪，`$` 的不动；挪出表外的引用写成 `#REF!`
+/// （和 [`translate`] 不同，那个是读共享公式用的，挪不出去）。
+pub(crate) fn copied(formula: &str, dcol: i64, drow: i64) -> String {
+    let col = |n: u32, abs: bool| {
+        let to = if abs { n as i64 } else { n as i64 + dcol };
+        (1..=MAX_COL as i64).contains(&to).then_some(to as u32)
+    };
+    let row = |n: u32, abs: bool| {
+        let to = if abs { n as i64 } else { n as i64 + drow };
+        (1..=MAX_ROW as i64).contains(&to).then_some(to as u32)
+    };
+    let end = |e: End| {
+        Some(End {
+            col: col(e.col, e.col_abs)?,
+            row: row(e.row, e.row_abs)?,
+            ..e
+        })
+    };
+    rewrite(formula, &mut |_, r| {
+        let moved = match r {
+            Ref::One(e) => end(e).map(Ref::One),
+            Ref::Two(a, b) => end(a).zip(end(b)).map(|(a, b)| Ref::Two(a, b)),
+            Ref::Rows(a, b) => row(a.0, a.1)
+                .zip(row(b.0, b.1))
+                .map(|(x, y)| Ref::Rows((x, a.1), (y, b.1))),
+            Ref::Cols(a, b) => col(a.0, a.1)
+                .zip(col(b.0, b.1))
+                .map(|(x, y)| Ref::Cols((x, a.1), (y, b.1))),
+        };
+        Ok(moved.map_or_else(|| "#REF!".to_string(), |r| r.text()))
+    })
+    .unwrap_or_else(|_| formula.to_string())
+}
+
 /// 去掉 Excel 给新函数加的前缀（`_xlfn.`、`_xlfn._xlws.`）。
 pub(crate) fn no_prefix(formula: &str) -> String {
     formula.replace("_xlfn._xlws.", "").replace("_xlfn.", "")
@@ -318,11 +376,18 @@ mod tests {
         );
         assert_eq!(translate("[1]S!A1+A1", 0, 1), "[1]S!A1+A2");
         assert_eq!(translate("SUM(3:5)+SUM(A:B)", 1, 1), "SUM(4:6)+SUM(B:C)");
-        // 小写的格子和范围也认；没挪的照原样，挪了的写成大写。整列只认大写：`foo:bar` 是名称
+        // 小写的格子、范围、整列也认；没挪的照原样，挪了的写成大写。超过 XFD 的 `xyz:zzz` 是名称
         assert_eq!(
-            translate("sum(a1:b2)+$a$1+c:d+C:D+log10(x1)+SUM(foo:bar)", 1, 0),
-            "sum(B1:C2)+$a$1+c:d+D:E+log10(Y1)+SUM(foo:bar)"
+            translate("sum(a1:b2)+$a$1+c:d+$a:$a+C:D+log10(x1)+SUM(xyz:zzz)", 1, 0),
+            "sum(B1:C2)+$a$1+D:E+$a:$a+D:E+log10(Y1)+SUM(xyz:zzz)"
         );
+        // 工作簿里定义了的名称：小写的 `foo:bar` 当名称，大写的照旧是整列
+        let names = ["Foo".to_string()];
+        assert_eq!(
+            with_names(&names, || translate("SUM(foo:bar)+SUM(b:b)+FOO:FOO", 1, 0)),
+            "SUM(foo:bar)+SUM(C:C)+FOP:FOP"
+        );
+        assert_eq!(translate("SUM(foo:bar)", 1, 0), "SUM(FOP:BAS)");
         assert_eq!(
             no_prefix("_xlfn.XLOOKUP(A1,B:B,C:C)+_xlfn._xlws.SORT(A1:A3)"),
             "XLOOKUP(A1,B:B,C:C)+SORT(A1:A3)"

@@ -1,8 +1,8 @@
 {
   "name": "excel_sheet",
-  "title": "增删、改名、挪动工作表",
-  "description": "管 .xlsx、.xlsm 的工作表：新建、删除、改名、挪位置、隐藏或取消隐藏、复制，表名都写改之前的。改格子用 excel_edit。",
-  "details": "新建时可以带初始内容（rows）。先用 excel_outline 看有哪些表、哪些隐藏。一批里写的表名一律是改之前的名字（改名、挪动、复制、after 都是），只有 move 还认这一批复制、新建的表的名字（要放到第一个就这样写）；先删、再在 after 那张表后面放复制的和新建的（同一张后面的按 copy、add 的先后排，copy 不写 after 就放在原表后面，add 不写 after 放在最后），最后照 move 把点名的表放到第 to 个（从 1 数，算上新表），别的表保持原来的先后。改名时所有公式、定义的名称、条件格式和数据验证、图表、透视表数据源、超链接里的表名跟着改；写在字符串里的表名（如 INDIRECT(\"表1!A1\")）不改，会给提醒。新表 rows 的值和 excel_edit 一样认（= 开头是公式，' 开头是文字），第一行不加粗；新表里的公式也用改之前的表名，用到所在的格子自己（循环引用）拒绝。复制整张表的格子、格式、合并、条件格式、数据验证、列宽、筛选和它的打印区域等局部名称，公式原样。做不到：要删的表被别的表的公式、定义的名称、条件格式、数据验证、图表、透视表、超链接用到时拒绝，并说出前几处，先改掉这些引用再删；表上有透视表时不能删；有图表、图片、批注、表格对象、透视表、控件的表不能复制；工作簿设了结构保护整批拒绝；至少留一张显示的表；同一张表在一批里既删又做别的、两处改成同一个名字、两张挪到同一个位置都拒绝。表名不超过 31 字，不能有 [ ] : * ? / \\，不能以 ' 开头或结尾，不能叫 History，不分大小写不能重名。CSV、TSV 只有一张表，.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "title": "管工作表和名称",
+  "description": "管 .xlsx、.xlsm 的工作表和定义的名称：新建、删除、改名、挪位置、隐藏或取消隐藏、复制表，加、改、改名、删名称；表名都写改之前的。改格子用 excel_edit。",
+  "details": "新建时可以带初始内容（rows）。先用 excel_outline 看有哪些表、哪些隐藏。一批里写的表名一律是改之前的名字（改名、挪动、复制、after 都是），只有 move 还认这一批复制、新建的表的名字（要放到第一个就这样写）；先删、再在 after 那张表后面放复制的和新建的（同一张后面的按 copy、add 的先后排，copy 不写 after 就放在原表后面，add 不写 after 放在最后），最后照 move 把点名的表放到第 to 个（从 1 数，算上新表），别的表保持原来的先后。改名时所有公式、定义的名称、条件格式和数据验证、图表、透视表数据源、超链接里的表名跟着改；写在字符串里的表名（如 INDIRECT(\"表1!A1\")）不改，会给提醒。新表 rows 的值和 excel_edit 一样认（= 开头是公式，' 开头是文字），第一行不加粗；新表里的公式也用改之前的表名，用到所在的格子自己（循环引用）拒绝。复制整张表的格子、格式、合并、条件格式、数据验证、列宽、筛选和它的打印区域等局部名称，公式原样。做不到：要删的表被别的表的公式、定义的名称、条件格式、数据验证、图表、透视表、超链接用到时拒绝，并说出前几处，先改掉这些引用再删；表上有透视表时不能删；有图表、图片、批注、表格对象、透视表、控件的表不能复制；工作簿设了结构保护整批拒绝；至少留一张显示的表；同一张表在一批里既删又做别的、两处改成同一个名字、两张挪到同一个位置都拒绝。表名不超过 31 字，不能有 [ ] : * ? / \\，不能以 ' 开头或结尾，不能叫 History，不分大小写不能重名。CSV、TSV 只有一张表，.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。names 管定义的名称（excel_outline 写 sheet 时列出整份的名称）：写 name 和 refers_to 是新加或改指向，写了 sheet 是只在这张表里的局部名称；写 to 是改名，所有表的公式、条件格式、数据验证、别的名称、图表里用到它的跟着改（字符串里的不改，给提醒）；delete=true 删掉，被公式、条件格式、数据验证、图表、别的名称用到时拒绝并说出前几处。名称照 Excel 的规矩：字母、汉字或 _ 开头，不能像格子地址（A1、R1C1），不能有空格，最长 255 字，不分大小写不能重名（局部名称只在同一张表里不重名）；打印区域这类内置名称（_xlnm.）不能改名、删除。names 里的表名也写改之前的。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -150,6 +150,46 @@
         "default": [],
         "description": "要复制的表"
       },
+      "names": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "名称；改、删时写现在的名字"
+            },
+            "refers_to": {
+              "type": "string",
+              "description": "指向：= 开头，如 =预算!$B$2:$B$9、=0.13"
+            },
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "局部名称所在的表；不写是整份都能用的"
+            },
+            "to": {
+              "type": "string",
+              "description": "改成的新名字"
+            },
+            "delete": {
+              "type": "boolean",
+              "default": false,
+              "description": "true：删掉这个名称"
+            },
+            "comment": {
+              "type": "string",
+              "description": "名称的备注"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "定义的名称：新加、改指向、改名、删除"
+      },
       "check_only": {
         "type": "boolean",
         "default": false,
@@ -221,7 +261,7 @@
         "items": {
           "type": "string"
         },
-        "description": "提醒，如活动的表换了、字符串里的表名没跟着改。"
+        "description": "提醒，如活动的表换了、字符串里的表名或名称没跟着改。"
       },
       "name": {
         "type": "string",
@@ -353,6 +393,94 @@
       },
       "expect": {
         "error": "read_only_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "names": [
+          {
+            "name": "税率",
+            "refers_to": "=0.13"
+          },
+          {
+            "name": "合计格",
+            "to": "总计"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "names": [
+          {
+            "name": "税率",
+            "delete": true
+          },
+          {
+            "name": "终点",
+            "sheet": "名单",
+            "refers_to": "=名单!$E$9"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "objects.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "names": [
+          {
+            "name": "分数",
+            "delete": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "「汇总」B1"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "names": [
+          {
+            "name": "Print_Area",
+            "sheet": "名单",
+            "delete": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "内置名称"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "names": [
+          {
+            "name": "A1",
+            "refers_to": "=1"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
       }
     }
   ]

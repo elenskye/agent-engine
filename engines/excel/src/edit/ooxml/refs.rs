@@ -287,6 +287,40 @@ pub(super) fn check_range_bounds(sqref: &str, m: Shift, sheet: &str) -> Result<(
     Ok(())
 }
 
+/// 一段范围在 `axis` 方向上停在第 `after` 号、至少两格长（和格子公式扩进新行的条件一样）。
+pub(super) fn piece_ends_at(piece: &str, axis: Axis, after: u32) -> bool {
+    Area::parse(piece).is_some_and(|a| {
+        let (lo, hi) = match axis {
+            Axis::Row => (a.first_row, a.last_row),
+            Axis::Col => (a.first_col, a.last_col),
+        };
+        hi == after && lo < after
+    })
+}
+
+/// 一组范围（`sqref`）里停在第 `after` 号的几段扩进在那里加的 `count` 行（列）。
+pub(super) fn grown_sqref(sqref: &str, axis: Axis, after: u32, count: u32) -> String {
+    sqref
+        .split_whitespace()
+        .map(|piece| match Area::parse(piece) {
+            Some(a) if piece_ends_at(piece, axis, after) => {
+                let (c2, r2) = match axis {
+                    Axis::Row => (a.last_col, after + count),
+                    Axis::Col => (after + count, a.last_row),
+                };
+                format!(
+                    "{}{}:{}{r2}",
+                    col_name(a.first_col),
+                    a.first_row,
+                    col_name(c2)
+                )
+            }
+            _ => piece.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 平移以空白分隔的一组范围。任一范围全删时返回空。
 pub(super) fn moved_sqref(sqref: &str, m: Shift) -> Option<String> {
     let pieces: Option<Vec<String>> = sqref

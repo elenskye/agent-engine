@@ -177,9 +177,110 @@ impl<'a> Zip<'a> {
     }
 }
 
+/// XML 1.0 的字（§2.2）：Tab、换行、回车，和 U+0020 起除 U+FFFE、U+FFFF 以外的。核对自己的一份。
+fn legal(c: char) -> bool {
+    matches!(c, '\u{9}' | '\u{A}' | '\u{D}')
+        || (c >= '\u{20}' && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+}
+
+/// 转义（`&amp;`、`&#10;`）认得、换出来的字 XML 能存。
+fn entities_ok(text: &str) -> bool {
+    quick_xml::escape::unescape(text).is_ok_and(|t| t.chars().all(legal))
+}
+
+/// 严格读一遍：只有 XML 能存的字（含 `&#1;` 这样转义写的）、一个根元素、开始结束成对、属性不重复、转义都认得。
+fn sound(xml: &str) -> bool {
+    if !xml.chars().all(legal) {
+        return false;
+    }
+    let mut r = Reader::from_str(xml);
+    r.config_mut().check_end_names = true;
+    let (mut depth, mut roots) = (0usize, 0usize);
+    let attrs_ok = |e: &quick_xml::events::BytesStart| {
+        e.attributes()
+            .all(|a| a.is_ok_and(|a| entities_ok(&a.value)))
+    };
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => {
+                if depth == 0 {
+                    roots += 1;
+                }
+                if !attrs_ok(&e) {
+                    return false;
+                }
+                depth += 1;
+            }
+            Ok(Event::Empty(e)) => {
+                if depth == 0 {
+                    roots += 1;
+                }
+                if !attrs_ok(&e) {
+                    return false;
+                }
+            }
+            Ok(Event::End(_)) => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            Ok(Event::Text(t)) => {
+                if depth == 0 && !t.trim().is_empty() {
+                    return false;
+                }
+            }
+            Ok(Event::GeneralRef(g)) => {
+                if depth == 0 || !entities_ok(&format!("&{};", &*g)) {
+                    return false;
+                }
+            }
+            Ok(Event::Eof) => return depth == 0 && roots == 1,
+            Err(_) => return false,
+            _ => {}
+        }
+    }
+}
+
+/// 新文件里新写、改写过的 XML 部件（和原文件比字节不一样的，`.xml`、`.rels`、`.vml`）都要严格读得通、只有
+/// XML 能存的字：写进控制字符、属性重复这类，Excel 打开会弹修复框。
+pub(crate) fn rewritten_parts_sound(before: &[u8], after: &[u8], max: u64) -> Result<()> {
+    let (old, new) = (Zip::open(before, max)?, Zip::open(after, max)?);
+    for name in &new.names {
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".xml") || lower.ends_with(".rels") || lower.ends_with(".vml")) {
+            continue;
+        }
+        let bytes = new.bytes(name)?.ok_or(Error::VerifyFailed)?;
+        let same =
+            old.names.iter().any(|n| n == name) && old.bytes(name)?.as_deref() == Some(&bytes[..]);
+        if same {
+            continue;
+        }
+        let text = String::from_utf8(bytes).map_err(|_| Error::VerifyFailed)?;
+        if !sound(text.trim_start_matches('\u{FEFF}')) {
+            return Err(Error::VerifyFailed);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_reading() {
+        assert!(sound(
+            "<?xml version=\"1.0\"?>\n<a x=\"1&#10;\"><b/>t &amp; u</a>"
+        ));
+        assert!(!sound("<a x=\"1\" x=\"2\"/>"));
+        assert!(!sound("<a>\u{1}</a>"));
+        assert!(!sound("<a><b></a>"));
+        assert!(!sound("<a/><b/>"));
+        assert!(!sound("<a>&bogus;</a>"));
+        assert!(!sound("<a>"));
+        assert!(!sound("<a>&#1;</a>"));
+        assert!(!sound("<a x=\"&#11;\"/>"));
+    }
 
     #[test]
     fn paths() {

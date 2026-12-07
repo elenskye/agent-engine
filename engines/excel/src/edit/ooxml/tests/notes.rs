@@ -1,5 +1,5 @@
 //! 审核（1.1.1）查出的几处：新行、新列、新建里公式用到自己拒绝；拒绝原因带位置；删行列新冒出 `#REF!`、
-//! 加在范围末尾没扩进的名称和规则进提醒；超链接随行删掉后它的关系也去掉。都走公开入口。
+//! 加在范围末尾扩进去的名称和规则进提醒；超链接随行删掉后它的关系也去掉。都走公开入口。
 use super::*;
 use crate::edit::{AddCols, AddRows, Change, DeleteRows};
 
@@ -216,7 +216,7 @@ fn deleting_cells_others_use_warns_about_ref_errors() {
 }
 
 #[test]
-fn ranges_ending_where_rows_are_added_but_not_grown_are_named() {
+fn ranges_ending_where_rows_are_added_grow_into_them() {
     let data = two_sheets(
         r#"<conditionalFormatting sqref="B2:B4"><cfRule type="expression" priority="1" dxfId="0"><formula>B2&gt;15</formula></cfRule></conditionalFormatting><dataValidations count="2"><dataValidation type="whole" sqref="A2:A4"><formula1>0</formula1></dataValidation><dataValidation type="whole" sqref="A2:A5"><formula1>0</formula1></dataValidation></dataValidations>"#,
         "",
@@ -231,12 +231,20 @@ fn ranges_ending_where_rows_are_added_but_not_grown_are_named() {
     assert_eq!(
         result.warnings,
         [
-            "表「数据」B5（=SUM(B2:B4)） 的范围会扩进新行",
-            "定义的名称「钱」（数据!$B$2:$B$4）没扩进新行",
-            "表「数据」B2:B4 的条件格式没扩进新行",
-            "表「数据」A2:A4 的数据验证没扩进新行",
+            "表「数据」B5（=SUM(B2:B4)）的范围扩进了新行",
+            "定义的名称「钱」（数据!$B$2:$B$4）的范围扩进了新行",
+            "表「数据」B2:B4 的条件格式扩进了新行",
+            "表「数据」A2:A4 的数据验证扩进了新行",
         ]
     );
+    // 名称、条件格式、数据验证真的扩进去了；跨过插入位置的照常挪，Excel 自己的打印区域不扩
+    let out = result.bytes.unwrap();
+    let sheet = part(&out, "xl/worksheets/sheet1.xml").unwrap().unwrap();
+    assert!(sheet.contains(r#"sqref="B2:B5""#), "{sheet}");
+    assert!(sheet.contains(r#"sqref="A2:A5""#) && sheet.contains(r#"sqref="A2:A6""#));
+    let book = part(&out, "xl/workbook.xml").unwrap().unwrap();
+    assert!(book.contains("数据!$B$2:$B$5<"), "{book}");
+    assert!(book.contains("数据!$A$1:$B$6<") && book.contains("数据!$A$1:$B$4<"));
     // 中间插的行本来就在范围里，不提醒
     let request = Edit {
         add_rows: vec![add_rows("数据", 3, &[&["4", "40"]])],

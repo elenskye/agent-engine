@@ -1,41 +1,42 @@
 # HANDOFF
 
-更新于 2026-12-07。**1.2.0 第 2 期做完了**（Excel 算好的值、页图，没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。装着的 `engine` 是 1.1.1，没重装：新工具等 1.2.0 发版、两家 App 换钉以后一起上。下一步是第 3 期，等站主说开。
+更新于 2026-12-07。**1.2.0 第 3 期做完了**（Excel 基础对象，没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。装着的 `engine` 是 1.1.1，没重装：新工具等 1.2.0 发版、两家 App 换钉以后一起上。下一步是第 4 期，等站主说开。
 
 ## 这一轮做了什么
 
-细目见 `CHANGELOG.md`「1.2.0」第 2 期；设计见 `engines/excel/docs/design.md` §14、core `docs/design.md` §13，决定 `engines/excel/docs/decisions/0013`。
+细目见 `CHANGELOG.md`「1.2.0」第 3 期；设计见 `engines/excel/docs/design.md` §7（§7.1、§7.2、§7.5、§7.6），决定 `engines/excel/docs/decisions/0014`。站主定的三样：并进现有工具、引擎筛好、新批注写成备注。
 
-- **新工具**：`excel_calc`（借本机 Excel 重算整份，列公式格的值、错误值、和存的不一样的）、`excel_pages`（借 Excel 按表导出 PDF，engine-pdf 画页图）。
-- **`recalc` 参数**：`excel_read`、`excel_find` 在算好的值上读、找；`excel_edit`、`excel_create` 交回的仍是引擎写的字节，结果多一段「重算」（按这批增删行列对上新旧格子）。借不到 Excel 不报错，照常交存的值并写明没重算。
-- **交给 Excel 的副本**（`engines/excel/src/office.rs`）：去掉 VBA、calcChain，全量重算，模板改成普通工作簿，外部链接不更新、数据连接不刷新；有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb 不借。
-- **假 Excel**（`office/fake.rs`，feature `samples`）：清单的例子和 `tests/tools.rs` 用它，不开真 Excel。
-- **core `office`**：`reserve`、`renamed`；宏设置的原值记进槽位目录，没还原成功下次先还原，原值不会被「强制禁用」盖掉；`Script` 的说明只留错误号，不带路径和英文原话。
-- **Rust 接口**：`engine_excel::tools::toolkit*` 交回 `Toolkit<Settings>`（两家都没用到 Excel 的工具包类型，不用改）；engine-excel 在 Mac 上依赖 engine-pdf。
-- **审核**（Opus 子代理）提了 14 条，都修了：列字母小写时行列对不上、大批删行时对应很慢、宏设置原值被盖、.xls/.xlsb 和宏表里的宏会交给 Excel、外部链接和数据连接、导出失败说成空表、Numbers 先开了再拒、模板、页图的 `next` 漏页和多页、非 Mac 的提醒、关系文件的文字手术。
+- **excel_format**：`merge`、`unmerge`、`conditional`（单元格值、包含、公式、重复、唯一、前后几名、色阶、数据条；按编号改、删；Excel 2010+ 的数据条按 id 配对当一条）、`validation`（下拉、整数、小数、日期、长度、自定义；新的盖掉旧的）、`filter`（引擎按存的值算好、把不符合的行藏起来，Excel 打开就是筛好的样子）。
+- **excel_edit**：`replace`、`fill`（向下、向右，公式相对引用跟着挪）、`sort`（数字 < 文字 < 逻辑 < 错误，空的最后；汉字按 GBK；有隐藏行的拒绝）、`notes`（旧式备注：comments + VML；新式批注只能删）、`links`（http / https / mailto 和内部位置）。有旧式备注的表能增删行列（备注跟着挪）。
+- **excel_sheet**：`names`（加、改指向、局部、改名跟着改公式等、删前查用处、内置名称不动）。
+- **excel_outline**：写了 `sheet` 时列出条件格式（带编号）、数据验证、备注、超链接、筛选；整份的定义的名称总列。
+- **增删行列**：停在加行（列）处的条件格式、数据验证、名称扩进新行（列）；分页符、`ignoredErrors`、`protectedRange` 跟着移；小写整列引用也挪。
+- **安全**：所有能给字的地方拒控制字符、超长字（32767）和超长公式（8192）；属性里的换行转义；一批最多动 100 万格；新部件的名字一批里不撞。
+- **审核**（Opus 子代理两份）提了 23 条，都修了，每条带测试。
+- **接口变化**：`Fixed::Comments` 改成只指新式批注，新增 `Fixed::FormControl`（`CHANGELOG.md`「App 升级要改什么」写了）。
 
-改的文件：`core/src/office.rs`、`core/docs/design.md`；`engines/excel/` 下 `src/{office.rs,office/fake.rs,calc.rs,pages.rs,tools.rs,error.rs,lib.rs,samples/mod.rs}`、`tools/*.json`（新 `excel_calc`、`excel_pages`，读找改建加 `recalc`）、`tests/{tools.rs,office.rs}`、`tests/fixtures/baseline/xlsx__calc.xlsx.txt`、`samples/README.md`、`Cargo.toml`、`CLAUDE.md`、`docs/{design.md,toolkit.md,decisions/0013-borrow-excel.md}`；`cli/tests/engine.rs`；`skills/engine-excel/SKILL.md`；`CHANGELOG.md`、`ROADMAP.md`。
+改的文件：`engines/excel/` 下 `src/`（新 `objects.rs`、`xml/el.rs`、`samples/objects.rs`、`format/write/objects.rs`、`edit/ooxml/{legacy,batch,cells,links,parts,remarks}.rs`、`sheets/names.rs`、`verify/{bulk,links,names,notes,req}.rs`、`verify/format/`；改了读、改、设格式、表、核对的多处）、`tools/excel_{format,edit,sheet,outline}.json`、`tests/`（新 `objects`、`format_objects`、`shift`、`edit_objects`、`names`、`safety`、`office_objects`，改了 `columns`、`query`、`read`、`rules`、`common`；baseline 只新增 `xlsx__objects.xlsx.txt`）、`docs/{design.md,toolkit.md,decisions/0008,0010,0014}`、`samples/README.md`、`CLAUDE.md`；`skills/engine-excel/SKILL.md`；`CHANGELOG.md`、`ROADMAP.md`。
 
 ## 测试
 
 - `./scripts/check.sh`：全部通过（审核修完、最后一笔改动之后跑的）。
-- Linux 交叉检查：`cargo check -p engine-excel -p engine-core --all-targets --features engine-excel/samples --target aarch64-unknown-linux-gnu` 过了，没有提醒。
-- 真 Excel（`#[ignore]`，`cargo test -p engine-excel --features samples --test office -- --ignored --test-threads=1`）：审核前跑过一次，重算的四个过了（.xlsx、.xls、.xlsb、.ods、.xlsm 都算对）；`excel_pages` 的导出脚本当时报 -50，之后照 Excel 的字典改了（`visible` 是枚举、按序号取表），**还没拿真 Excel 验**；审核后改的副本处理（外部链接、数据连接、模板、宏表）也没验。跑之前要先问站主（会在后台开 Excel，约 1–2 分钟）。
-- 没跑：真实文件的批量核对（读写 Excel 的代码没动）；两家 App 的 `pnpm check`（没改 App）。
+- 真 Excel（`cargo test -p engine-excel --features samples --test office --test office_objects -- --ignored --test-threads=1`，站主同意后跑的，第 2、3 期一起）：8 个全过。第 2 期 4 个：重算（.xlsx、.xls、.xlsb、.ods、.xlsm）、读找改建带 `recalc`、`excel_pages` 每张表出页图。第 3 期 4 个：新建的和 Excel 存过的表上加合并、条件格式、数据验证、筛选、备注、超链接、名称、排序、填充、替换，Excel 打开不报错、算出的值对；删光备注后的部件能打开；筛好的表打印只出筛下来的行。没有弹框。
+- 没跑：真实文件的批量核对；两家 App 的 `pnpm check`（没改 App）。
 
 ## 已知问题
 
-- 用户自己的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` / `excel_stuck`，要用户自己关。
-- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「App 升级要改什么」；`excel_calc`、`excel_pages` 给不给两家的模型，第 7 期接 Pomelo 时定。
-- Word 第 8 期给 `word_math` 加插入时别把只看和改混进一个工具（core `docs/decisions/0010`「以后」）。
+- 1904 日期系统的工作簿：筛选、查询比日期时，存成普通数字的日期格按 1900 的序号比，可能筛错（`read::Test` 共用的，第 6 期收口时修）。
+- 概况不标「读不懂的备注」（VML 不是合法 XML 的）；`excel_edit` 会拒绝增删行列。
+- 改名、删名称时 `docProps/app.xml` 里的名称列表不跟着改（Excel 打开不报错，只是属性里的列表旧）。
+- 用户自己的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` / `excel_stuck`。
+- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「App 升级要改什么」。
 - 排了期的见 `ROADMAP.md`「1.2.0」，不修的见「已知局限」。
 
 ## 等站主
 
-- **真 Excel 验收**：同意后跑上面那条命令（`excel_pages` 和审核后的副本处理）；过程中 Excel 弹任何框都点「否」。
 - **推**：本仓库 `main`（这期没有新 tag）。
-- 说「开第 3 期」再开。验收：`ROADMAP.md`「用户验收清单」。
+- 说「开第 4 期」再开。验收：`ROADMAP.md`「用户验收清单」。
 
 ## 下一步
 
-- 真 Excel 验收过了再开第 3 期；没过先修。
+- 第 4 期：表格对象、透视表。

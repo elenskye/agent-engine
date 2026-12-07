@@ -37,14 +37,23 @@ pub(crate) struct Xlsx {
     pub(crate) date1904: bool,
     pub(crate) recalc: bool,
     pub(crate) sheets: Vec<XSheet>,
+    /// 定义的名称，照工作簿里的先后。
+    pub(crate) names: Vec<crate::objects::DefinedName>,
+    /// 新式批注的人员表。
+    persons: Option<String>,
 }
 
 pub(crate) struct XSheet {
     pub(crate) info: SheetInfo,
     /// 工作表部件；图表页、找不到关系的是 `None`（没有格子）。
     path: Option<String>,
-    /// 从这张表的关系里看出来的：透视表、批注。
+    /// 从这张表的关系里看出来的：透视表、新式批注。
     rel_fixed: Vec<Fixed>,
+    /// 备注、新式批注的部件（概况要时再读）。
+    comments: Option<String>,
+    threaded: Option<String>,
+    /// 超链接的关系：(编号, 网址)。
+    link_rels: Vec<(String, String)>,
     /// 这张表上的表格对象、透视表（`tables.rs`）。
     pub(crate) tables: Vec<crate::tables::TableInfo>,
     pub(crate) pivots: Vec<crate::tables::PivotInfo>,
@@ -132,6 +141,25 @@ fn with_part<T>(
 }
 
 /// 一个部件的文字（整份读进来；只用在工作簿、关系、样式这些小部件上）。
+/// VML 里有没有不是备注的 `x:ClientData`（复选框、按钮这些表单控件）。VML 不一定是合规的 XML，只看开始标签。
+fn has_form_control(vml: &str) -> bool {
+    let mut r = quick_xml::Reader::from_str(vml);
+    r.config_mut().check_end_names = false;
+    loop {
+        match r.read_event() {
+            Ok(quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e))
+                if e.local_name().as_ref() == "ClientData" =>
+            {
+                if crate::xml::attr(&e, "ObjectType").is_some_and(|t| t != "Note") {
+                    return true;
+                }
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
+}
+
 fn part_text(
     zip: &Zip,
     lower: &HashMap<String, String>,
@@ -251,12 +279,15 @@ fn parse_strings(
 #[derive(Default)]
 struct Styles {
     kinds: Vec<NumKind>,
+    /// 差异格式（条件格式满足时的样子），照 `dxfs` 里的先后。
+    dxfs: Vec<crate::objects::Dxf>,
 }
 
 impl Styles {
     fn parse(xml: &str) -> Styles {
         let mut custom: HashMap<u32, String> = HashMap::new();
         let mut ids = vec![];
+        let mut dxfs = vec![];
         let mut r = Reader::from_str(xml);
         // 只认 <numFmts> 里的：<dxfs>（条件格式、表格样式的差异格式）里也有 numFmt，可能把 14 号重定义成别的
         let (mut in_xfs, mut in_fmts) = (false, false);
@@ -265,6 +296,12 @@ impl Styles {
                 Ok(Event::Start(e)) if e.local_name().as_ref() == "cellXfs" => in_xfs = true,
                 Ok(Event::End(e)) if e.local_name().as_ref() == "cellXfs" => in_xfs = false,
                 Ok(Event::Start(e)) if e.local_name().as_ref() == "numFmts" => in_fmts = true,
+                Ok(Event::Start(e)) if e.local_name().as_ref() == "dxfs" => {
+                    let e = e.into_owned();
+                    if let Ok(el) = crate::xml::el::capture(&mut r, &e) {
+                        dxfs = el.all("dxf").map(crate::objects::Dxf::from_el).collect();
+                    }
+                }
                 Ok(Event::End(e)) if e.local_name().as_ref() == "numFmts" => in_fmts = false,
                 Ok(Event::Empty(e) | Event::Start(e))
                     if in_fmts && e.local_name().as_ref() == "numFmt" =>
@@ -297,7 +334,7 @@ impl Styles {
                     .map_or_else(|| builtin_kind(*id), |code| code_kind(code))
             })
             .collect();
-        Styles { kinds }
+        Styles { kinds, dxfs }
     }
 
     fn kind(&self, s: u32) -> NumKind {
@@ -346,9 +383,20 @@ impl Xlsx {
         );
 
         let (mut entries, mut date1904, mut recalc) = (vec![], false, false);
+        let mut names: Vec<crate::objects::DefinedName> = vec![];
         let mut r = Reader::from_str(&workbook);
         loop {
             match r.read_event() {
+                Ok(Event::Start(e)) if e.local_name().as_ref() == "definedName" => {
+                    let end = e.to_end().into_owned();
+                    let text = r
+                        .read_text(end.name())
+                        .map_err(|_| Error::Damaged { part: "工作簿" })?;
+                    names.extend(crate::objects::defined_name(&e, &text));
+                }
+                Ok(Event::Empty(e)) if e.local_name().as_ref() == "definedName" => {
+                    names.extend(crate::objects::defined_name(&e, ""));
+                }
                 Ok(Event::Empty(e) | Event::Start(e)) => match e.local_name().as_ref() {
                     "workbookPr" => {
                         date1904 = matches!(attr(&e, "date1904").as_deref(), Some("1" | "true"))
@@ -379,6 +427,9 @@ impl Xlsx {
         }
         if entries.is_empty() {
             return Err(Error::Damaged { part: "工作簿" });
+        }
+        for n in &mut names {
+            n.sheet = n.local.and_then(|i| entries.get(i)).map(|e| e.name.clone());
         }
         let find = |kind: &str, default: &str| {
             rels.iter()
@@ -419,6 +470,7 @@ impl Xlsx {
                 .filter(|r| kind != SheetKind::Chart && !r.external)
                 .map(|r| r.target.clone());
             let mut rel_fixed = vec![];
+            let (mut comments, mut threaded, mut link_rels) = (None, None, vec![]);
             let (mut tables, mut pivots) = (vec![], vec![]);
             if let Some(p) = &path {
                 if actual(&zip, &lower, p).is_none() {
@@ -431,9 +483,35 @@ impl Xlsx {
                 if srels.iter().any(|r| r.kind == "pivotTable") {
                     rel_fixed.push(Fixed::Pivot);
                 }
-                if srels.iter().any(|r| r.kind == "comments") {
+                // 备注（旧式）跟着增删行列走（1.2.0），只有新式批注挡。
+                if srels.iter().any(|r| r.kind == "threadedComment") {
                     rel_fixed.push(Fixed::Comments);
                 }
+                // 旧式绘图（VML）里除了备注还有表单控件的，excel_edit 不增删行列。
+                for r in srels
+                    .iter()
+                    .filter(|r| r.kind == "vmlDrawing" && !r.external)
+                {
+                    if let Some(vml) = text(&r.target, "绘图")?
+                        && has_form_control(&vml)
+                    {
+                        rel_fixed.push(Fixed::FormControl);
+                        break;
+                    }
+                }
+                let part = |kind: &str| {
+                    srels
+                        .iter()
+                        .find(|r| r.kind == kind && !r.external)
+                        .map(|r| r.target.clone())
+                };
+                comments = part("comments");
+                threaded = part("threadedComment");
+                link_rels = srels
+                    .iter()
+                    .filter(|r| r.kind == "hyperlink")
+                    .map(|r| (r.id.clone(), r.target.clone()))
+                    .collect();
                 let pairs = |rels: Vec<Rel>| -> Vec<(String, String)> {
                     rels.into_iter()
                         .filter(|r| !r.external)
@@ -454,6 +532,9 @@ impl Xlsx {
                 info,
                 path,
                 rel_fixed,
+                comments,
+                threaded,
+                link_rels,
                 tables,
                 pivots,
             });
@@ -468,7 +549,64 @@ impl Xlsx {
             date1904,
             recalc,
             sheets,
+            names,
+            persons: rels
+                .iter()
+                .find(|r| r.kind == "person" && !r.external)
+                .map(|r| r.target.clone()),
         })
+    }
+
+    /// 样式表里的差异格式（条件格式的样子）。
+    pub(crate) fn dxfs(&self) -> &[crate::objects::Dxf] {
+        &self.styles.dxfs
+    }
+
+    /// 第 `idx` 张表上超链接关系的网址。
+    pub(crate) fn link_url(&self, idx: usize, rid: &str) -> Option<String> {
+        self.sheets[idx]
+            .link_rels
+            .iter()
+            .find(|(id, _)| id == rid)
+            .map(|(_, t)| t.clone())
+    }
+
+    /// 第 `idx` 张表上的备注和新式批注，按格子的先后（行、列）。新式批注的旧式占位（作者写 `tc=…`）不算。
+    /// 部件坏了、读不了的当没有。
+    pub(crate) fn notes(&self, idx: usize) -> Result<Vec<crate::objects::Note>> {
+        let s = &self.sheets[idx];
+        let read = |p: &str| match part_text(&self.zip, &self.lower, self.max_part, p, "批注") {
+            Ok(x) => Ok(x),
+            Err(Error::Cancelled) => Err(Error::Cancelled),
+            Err(_) => Ok(None),
+        };
+        let persons = match &self.persons {
+            Some(p) => read(p)?
+                .map(|x| crate::objects::persons(&x))
+                .unwrap_or_default(),
+            None => vec![],
+        };
+        let threaded = match &s.threaded {
+            Some(p) => read(p)?
+                .map(|x| crate::objects::threaded_notes(&x, &persons))
+                .unwrap_or_default(),
+            None => vec![],
+        };
+        let mut out: Vec<crate::objects::Note> = match &s.comments {
+            Some(p) => read(p)?
+                .map(|x| crate::objects::legacy_notes(&x))
+                .unwrap_or_default(),
+            None => vec![],
+        };
+        out.retain(|n| {
+            !(n.author.as_deref().is_some_and(|a| a.starts_with("tc="))
+                || threaded
+                    .iter()
+                    .any(|t| t.cell.eq_ignore_ascii_case(&n.cell)))
+        });
+        out.extend(threaded);
+        out.sort_by_key(|n| parse_cell(&n.cell).map_or((u32::MAX, u32::MAX), |(c, r)| (r, c)));
+        Ok(out)
     }
 
     /// 从头一行一行读第 `idx` 张表，每行（有内容的）交给 `visit`；`visit` 说停就停。停了以后 `want_frame`
@@ -499,14 +637,18 @@ impl Xlsx {
             cancel,
             max_part: self.max_part,
         };
-        let mut out = with_part(
-            &self.zip,
-            &self.lower,
-            self.max_part,
-            path,
-            "工作表",
-            |r| parse_sheet(r, &ctx, want_frame, from, visit),
-        )?
+        // 展开共享公式时认得工作簿的名称：小写的 `tax:vat` 是两个名称，不是列。
+        let names: Vec<String> = self.names.iter().map(|n| n.name.clone()).collect();
+        let mut out = crate::formula::with_names(&names, || {
+            with_part(
+                &self.zip,
+                &self.lower,
+                self.max_part,
+                path,
+                "工作表",
+                |r| parse_sheet(r, &ctx, want_frame, from, visit),
+            )
+        })?
         .ok_or(Error::Damaged { part: "工作表" })?;
         if let Some(f) = &mut out.frame {
             for x in &s.rel_fixed {
@@ -692,7 +834,6 @@ fn run<R: BufRead>(
 ) -> Result<bool> {
     let bad = |e| xml_error(e, SHEET, ctx.max_part);
     let mut buf = vec![];
-    let mut skip = vec![];
     let mut bufs = Bufs::default();
     loop {
         buf.clear();
@@ -730,10 +871,10 @@ fn run<R: BufRead>(
                 }
                 if st.depth == 1 {
                     top_level(&mut st.frame, name);
-                    if name == "extLst" {
-                        let end = e.to_end().into_owned();
-                        skip.clear();
-                        r.read_to_end_into(end.name(), &mut skip).map_err(bad)?;
+                    if crate::objects::TAKEN.contains(&name) {
+                        let e = e.into_owned();
+                        let el = crate::xml::el::capture(r, &e).map_err(bad)?;
+                        st.frame.objects.take(&el);
                         continue;
                     }
                 }
@@ -753,6 +894,9 @@ fn run<R: BufRead>(
                 let name = name.as_ref();
                 if st.depth == 1 {
                     top_level(&mut st.frame, name);
+                    if crate::objects::TAKEN.contains(&name) {
+                        st.frame.objects.take(&crate::xml::el::El::of(&e));
+                    }
                 }
                 match name {
                     "row" if st.in_data => st.last_row = row_attrs(&e, st.last_row).0,
@@ -788,10 +932,10 @@ fn protects(e: &BytesStart) -> bool {
     matches!(attr(e, "sheet").as_deref(), Some("1" | "true"))
 }
 
-/// 工作表直属的元素里，让表只能改格子的那几种。图表和图片（`drawing`）跟着增删行列移，不算。
+/// 工作表直属的元素里，让表只能改格子的那几种。图表和图片（`drawing`）、备注（`legacyDrawing`）跟着增删行列移，
+/// 不算；新式批注看表的关系（`Xlsx::open`）。
 fn top_level(frame: &mut Frame, name: &str) {
     let fixed = match name {
-        "legacyDrawing" => Fixed::Comments,
         "extLst" => Fixed::Extension,
         _ => return,
     };

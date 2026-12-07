@@ -2,6 +2,7 @@
 //! 只动样式号、`<cols>`、行的属性和 `sheetView`，值和公式的 XML 一个字不碰。各部分（小元素树用 `crate::xml::tree`）：
 //! `styles` 样式表（加条目、去重），`sheet` 一张表（格子、行、列、冻结）。
 
+mod objects;
 mod sheet;
 mod styles;
 
@@ -174,7 +175,7 @@ impl Overlay {
         if let Some(s) = self.size {
             out.push(format!("字号 {s}"));
         }
-        let rgb = |v: &str| format!("#{}", &v[2..]);
+        let rgb = |v: &str| format!("#{}", v.get(2..).unwrap_or(v));
         match self.color.as_deref() {
             Some("") => out.push("字色自动".into()),
             Some(c) => out.push(format!("字色 {}", rgb(c))),
@@ -240,6 +241,8 @@ struct Workbook<'a> {
     /// 样式表的路径；`None` 是没有（要新建）。
     styles: Option<String>,
     workbook_dir: String,
+    workbook_path: String,
+    date1904: bool,
 }
 
 impl<'a> Workbook<'a> {
@@ -254,9 +257,15 @@ impl<'a> Workbook<'a> {
         let rels = parts.read(&rels_path)?.unwrap_or_default();
         let links = parts.parse_rels(&rels, &workbook_dir);
         let mut sheets = vec![];
+        let mut date1904 = false;
         let mut r = Reader::from_str(&workbook);
         loop {
             match r.read_event() {
+                Ok(Event::Empty(e) | Event::Start(e))
+                    if e.local_name().as_ref() == "workbookPr" =>
+                {
+                    date1904 = matches!(attr(&e, "date1904").as_deref(), Some("1" | "true"));
+                }
                 Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "sheet" => {
                     let (Some(name), Some(id)) = (attr(&e, "name"), attr(&e, "id")) else {
                         continue;
@@ -287,6 +296,8 @@ impl<'a> Workbook<'a> {
             rels,
             styles,
             workbook_dir,
+            workbook_path: wb_path,
+            date1904,
         })
     }
 
@@ -332,6 +343,22 @@ struct Plan {
     heights: Vec<(u32, u32, f64)>,
     /// 冻结线右下的第一格；`None` 取消。
     freeze: Option<Option<(u32, u32)>>,
+    /// 表上的对象：请求里第几处。
+    merge: Vec<usize>,
+    unmerge: Vec<usize>,
+    conditional: Vec<usize>,
+    validation: Vec<usize>,
+    filter: Option<usize>,
+}
+
+impl Plan {
+    fn objects(&self) -> bool {
+        !(self.merge.is_empty()
+            && self.unmerge.is_empty()
+            && self.conditional.is_empty()
+            && self.validation.is_empty()
+            && self.filter.is_none())
+    }
 }
 
 fn number(x: f64) -> String {
@@ -511,9 +538,72 @@ pub(crate) fn format(
         }
         plan.freeze = Some(pos);
     }
+    for (k, m) in request.merge.iter().enumerate() {
+        match pkg.sheet(&m.sheet) {
+            Ok(i) => plans.entry(i).or_default().merge.push(k),
+            Err(e) => report.rejected.push(e),
+        }
+    }
+    for (k, m) in request.unmerge.iter().enumerate() {
+        match pkg.sheet(&m.sheet) {
+            Ok(i) => plans.entry(i).or_default().unmerge.push(k),
+            Err(e) => report.rejected.push(e),
+        }
+    }
+    for (k, c) in request.conditional.iter().enumerate() {
+        match pkg.sheet(&c.sheet) {
+            Ok(i) => plans.entry(i).or_default().conditional.push(k),
+            Err(e) => report.rejected.push(e),
+        }
+    }
+    for (k, v) in request.validation.iter().enumerate() {
+        match pkg.sheet(&v.sheet) {
+            Ok(i) => plans.entry(i).or_default().validation.push(k),
+            Err(e) => report.rejected.push(e),
+        }
+    }
+    for (k, f) in request.filter.iter().enumerate() {
+        match pkg.sheet(&f.sheet) {
+            Ok(i) => {
+                let plan = plans.entry(i).or_default();
+                if plan.filter.is_some() {
+                    report
+                        .rejected
+                        .push(format!("{}筛选写了两次（每张表一处），只留一处", where_(i)));
+                } else {
+                    plan.filter = Some(k);
+                }
+            }
+            Err(e) => report.rejected.push(e),
+        }
+    }
     if !report.rejected.is_empty() {
         return Ok(report);
     }
+    let styles_xml = match &pkg.styles {
+        Some(p) => pkg.parts.read(p)?,
+        None => None,
+    };
+    let mut styles = match StyleSheet::parse(styles_xml) {
+        Ok(s) => s,
+        Err(Fail::Reject(why)) => {
+            report.rejected.push(why);
+            return Ok(report);
+        }
+        Err(Fail::Engine(e)) => return Err(e),
+    };
+    // 合并、筛选要看格子里的值（存的值）、数组公式、表格对象、透视表：用读的一侧读原文件。
+    let book = if plans
+        .values()
+        .any(|p| !p.merge.is_empty() || p.filter.is_some())
+    {
+        Some(crate::Book::open(bytes, open)?)
+    } else {
+        None
+    };
+    let mut tails: HashMap<usize, objects::TailPlan> = HashMap::new();
+    let mut filters: HashMap<usize, objects::FilterOut> = HashMap::new();
+    let mut object_preview: Vec<String> = vec![];
 
     // 2. 读要改的表：设了保护的拒绝；有界范围碰到合并格就扩；规模卡上限。
     let mut order: Vec<usize> = plans.keys().copied().collect();
@@ -529,6 +619,18 @@ pub(crate) fn format(
             .parts
             .read(&part)?
             .ok_or(Error::Damaged { part: "工作表" })?;
+        let existing = if plans[&i].objects() {
+            match objects::Existing::read(&xml) {
+                Ok(x) => Some(x),
+                Err(Fail::Reject(why)) => {
+                    report.rejected.push(format!("{}{why}", where_(i)));
+                    continue;
+                }
+                Err(Fail::Engine(e)) => return Err(e),
+            }
+        } else {
+            None
+        };
         let doc = match SheetDoc::parse(xml) {
             Ok(d) => d,
             Err(Fail::Reject(why)) => {
@@ -543,6 +645,32 @@ pub(crate) fn format(
                 where_(i)
             ));
             continue;
+        }
+        if let Some(ex) = &existing {
+            let mut warnings = vec![];
+            match plan_objects(
+                request,
+                &plans[&i],
+                ex,
+                &doc,
+                book.as_ref(),
+                &pkg.sheets[i].name,
+                &mut styles,
+                pkg.date1904,
+                &where_(i),
+                &mut object_preview,
+                &mut warnings,
+                &mut report.rejected,
+            )? {
+                Some((tail, filter)) => {
+                    tails.insert(i, tail);
+                    if let Some(f) = filter {
+                        filters.insert(i, f);
+                    }
+                }
+                None => continue,
+            }
+            report.warnings.extend(warnings);
         }
         let plan = plans.get_mut(&i).expect("有计划");
         for (_, target, _) in plan.cells.iter_mut() {
@@ -622,19 +750,9 @@ pub(crate) fn format(
         report.preview.push(format!("{}：{line}", where_(i)));
     }
 
+    report.preview.extend(object_preview);
+
     // 4. 写。
-    let styles_xml = match &pkg.styles {
-        Some(p) => pkg.parts.read(p)?,
-        None => None,
-    };
-    let mut styles = match StyleSheet::parse(styles_xml) {
-        Ok(s) => s,
-        Err(Fail::Reject(why)) => {
-            report.rejected.push(why);
-            return Ok(report);
-        }
-        Err(Fail::Engine(e)) => return Err(e),
-    };
     let mut changed: HashMap<String, String> = HashMap::new();
     let mut created = 0u64;
     for (i, mut doc) in docs {
@@ -676,7 +794,51 @@ pub(crate) fn format(
             }
             Err(Fail::Engine(e)) => return Err(e),
         }
-        changed.insert(pkg.sheets[i].part.clone().expect("工作表"), doc.xml());
+        if let Some(f) = filters.get(&i) {
+            for &r in &f.hide {
+                doc.set_hidden(r, true);
+            }
+            for &r in &f.show {
+                doc.set_hidden(r, false);
+            }
+        }
+        let mut xml = doc.xml();
+        if let Some(tail) = tails.get(&i) {
+            xml = match objects::apply(&xml, tail) {
+                Ok(x) => x,
+                Err(Fail::Reject(why)) => {
+                    report.rejected.push(format!("{}{why}", where_(i)));
+                    return Ok(report);
+                }
+                Err(Fail::Engine(e)) => return Err(e),
+            };
+        }
+        changed.insert(pkg.sheets[i].part.clone().expect("工作表"), xml);
+    }
+    if !filters.is_empty() {
+        let mut names: Vec<(usize, Option<String>)> = filters
+            .iter()
+            .map(|(&i, f)| {
+                (
+                    i,
+                    f.area
+                        .map(|a| objects::database_ref(&pkg.sheets[i].name, &a)),
+                )
+            })
+            .collect();
+        names.sort_by_key(|n| n.0);
+        let wb = pkg.parts.read(&pkg.workbook_path)?.ok_or_else(damaged)?;
+        match objects::filter_names(&wb, &names) {
+            Ok(x) if x != wb => {
+                changed.insert(pkg.workbook_path.clone(), x);
+            }
+            Ok(_) => {}
+            Err(Fail::Reject(why)) => {
+                report.rejected.push(why);
+                return Ok(report);
+            }
+            Err(Fail::Engine(e)) => return Err(e),
+        }
     }
     if let Some(c) = cancel {
         c.check()?;
@@ -697,6 +859,123 @@ pub(crate) fn format(
         cancel,
     )?);
     Ok(report)
+}
+
+/// 一张表上的对象（合并、条件格式、数据验证、筛选）：校验、预览、算出表尾要换成什么。有拒绝的交 `None`
+/// （原因进 `rejected`）。
+#[allow(clippy::too_many_arguments)]
+fn plan_objects(
+    request: &FormatRequest,
+    plan: &Plan,
+    ex: &objects::Existing,
+    doc: &SheetDoc,
+    book: Option<&crate::Book>,
+    name: &str,
+    styles: &mut StyleSheet,
+    date1904: bool,
+    at: &str,
+    preview: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+    rejected: &mut Vec<String>,
+) -> crate::Result<Option<(objects::TailPlan, Option<objects::FilterOut>)>> {
+    let before = rejected.len();
+    let mut tail = objects::TailPlan::default();
+    let mut out_filter = None;
+    let pfx = doc.prefix().to_string();
+    // 合并、筛选要的格子和表格对象
+    let loaded = match book {
+        Some(b) if !plan.merge.is_empty() || plan.filter.is_some() => {
+            let bi = b.index(name)?;
+            let (tables, pivots) = b.objects(bi);
+            let tables: Vec<(String, Area)> =
+                tables.iter().map(|t| (t.name.clone(), t.area)).collect();
+            let pivots: Vec<(String, Area)> =
+                pivots.iter().map(|t| (t.name.clone(), t.area)).collect();
+            Some((b.sheet_at(bi)?, tables, pivots))
+        }
+        _ => None,
+    };
+    if !plan.merge.is_empty() || !plan.unmerge.is_empty() {
+        let mut merged = doc.merged.clone();
+        for &k in &plan.unmerge {
+            match objects::unmerge(&mut merged, &request.unmerge[k].range) {
+                Ok((area, gone)) if gone.is_empty() => {
+                    warnings.push(format!("{at}{area} 里没有合并格，不用拆"));
+                }
+                Ok((_, gone)) => {
+                    let list: Vec<String> = gone.iter().map(Area::to_string).collect();
+                    preview.push(format!("{at}拆开合并格 {}", list.join("、")));
+                }
+                Err(why) => rejected.push(format!("{at}{why}")),
+            }
+        }
+        if let Some((sheet, tables, pivots)) = &loaded {
+            let cells = objects::Cells {
+                rows: sheet.rows.iter().map(|r| (r.row, r)).collect(),
+                arrays: &sheet.arrays,
+                tables: tables.clone(),
+                pivots: pivots.clone(),
+            };
+            for &k in &plan.merge {
+                match objects::merge(&mut merged, &request.merge[k].range, &cells) {
+                    Ok(a) => preview.push(format!("{at}合并 {a}（只留左上角的值）")),
+                    Err(why) => rejected.push(format!("{at}{why}")),
+                }
+            }
+        }
+        if merged != doc.merged {
+            tail.merges = Some(merged);
+        }
+    }
+    if !plan.conditional.is_empty() {
+        let ops: Vec<&crate::format::Conditional> = plan
+            .conditional
+            .iter()
+            .map(|&k| &request.conditional[k])
+            .collect();
+        if let Some(cf) = objects::conditional(&ops, ex, styles, &pfx, at, preview, rejected) {
+            tail.cf = Some(cf);
+        }
+    }
+    if !plan.validation.is_empty() {
+        let ops: Vec<&crate::format::Validation> = plan
+            .validation
+            .iter()
+            .map(|&k| &request.validation[k])
+            .collect();
+        if let Some(dv) =
+            objects::validation(&ops, ex, &pfx, date1904, at, preview, warnings, rejected)
+        {
+            tail.dv = Some(dv);
+        }
+    }
+    if let (Some(k), Some((sheet, tables, _))) = (plan.filter, &loaded) {
+        let rows: HashMap<u32, &crate::Row> = sheet.rows.iter().map(|r| (r.row, r)).collect();
+        match objects::filter(
+            &request.filter[k],
+            ex,
+            &doc.hidden_rows(),
+            &rows,
+            tables,
+            &pfx,
+            date1904,
+            at,
+            preview,
+            warnings,
+        ) {
+            Ok(Some(f)) => {
+                tail.filter = Some(f.node.clone());
+                tail.filter_mode = Some(f.mode);
+                out_filter = Some(f);
+            }
+            Ok(None) => {}
+            Err(why) => rejected.push(format!("{at}{why}")),
+        }
+    }
+    if rejected.len() > before {
+        return Ok(None);
+    }
+    Ok(Some((tail, out_filter)))
 }
 
 /// 写出：改过的部件重写，别的按原压缩字节复制；新建样式表时补上关系和内容类型。

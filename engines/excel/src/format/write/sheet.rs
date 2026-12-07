@@ -56,6 +56,18 @@ impl RowRec {
         self.changed = true;
     }
 
+    fn unset(&mut self, key: &str) {
+        let before = self.attrs.len();
+        self.attrs.retain(|(k, _)| k != key);
+        if self.attrs.len() != before {
+            self.changed = true;
+        }
+    }
+
+    fn hidden(&self) -> bool {
+        matches!(self.get("hidden"), Some("1" | "true"))
+    }
+
     /// 行样式（`customFormat` 打开时才算）。
     fn style(&self) -> Option<u32> {
         matches!(self.get("customFormat"), Some("1" | "true"))
@@ -567,6 +579,35 @@ impl SheetDoc {
             let row = self.row(r);
             row.set("ht", number(height));
             row.set("customHeight", "1".into());
+        }
+    }
+
+    /// 根元素的前缀（新写的元素用同一个）。
+    pub(super) fn prefix(&self) -> &str {
+        &self.pfx
+    }
+
+    /// 隐藏的行（`hidden="1"`）。
+    pub(super) fn hidden_rows(&self) -> std::collections::BTreeSet<u32> {
+        self.rows
+            .iter()
+            .filter(|(_, r)| r.hidden())
+            .map(|(&n, _)| n)
+            .collect()
+    }
+
+    /// 藏起或显示一行（筛选用）：藏起时没有这一行就建一行空的；显示时去掉 `hidden`。
+    pub(super) fn set_hidden(&mut self, r: u32, hidden: bool) {
+        if hidden {
+            let row = self.row(r);
+            if !row.hidden() {
+                row.unset("hidden");
+                row.set("hidden", "1".into());
+            }
+        } else if let Some(row) = self.rows.get_mut(&r)
+            && row.hidden()
+        {
+            row.unset("hidden");
         }
     }
 

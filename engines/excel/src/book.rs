@@ -77,21 +77,25 @@ pub enum Visibility {
 pub enum Fixed {
     /// 1.1.0 起图表和图片跟着增删行列移，读的时候不再给出；留着这一项只为旧调用方能编译。
     Drawing,
+    /// 新式批注（threadedComments）。1.2.0 起备注（旧式批注）跟着增删行列走，不算。
     Comments,
     /// 1.1.0 起表格对象不挡增删行，不再列在这里（见 `Outline` 的 `tables`）。
     Table,
     Pivot,
     Extension,
+    /// 旧式绘图（VML）里的表单控件（复选框、按钮、下拉框……）：它们钉在格子上，增删行列时不跟着挪。1.2.0 加的。
+    FormControl,
 }
 
 impl Fixed {
     pub fn label(self) -> &'static str {
         match self {
             Fixed::Drawing => "图表或图片",
-            Fixed::Comments => "批注",
+            Fixed::Comments => "新式批注",
             Fixed::Table => "表格对象",
             Fixed::Pivot => "数据透视表",
             Fixed::Extension => "扩展的条件格式等扩展内容",
+            Fixed::FormControl => "表单控件",
         }
     }
 }
@@ -129,6 +133,8 @@ pub(crate) struct Frame {
     /// (第一列, 最后一列)。
     pub hidden_cols: Vec<(u32, u32)>,
     pub fixed: Vec<Fixed>,
+    /// 表尾的条件格式、数据验证、超链接、筛选（只有 .xlsx 这类有）。
+    pub objects: crate::objects::SheetObjects,
 }
 
 impl Row {
@@ -497,6 +503,7 @@ impl Book {
                         merged: s.merged.clone(),
                         hidden_cols: s.hidden_cols.clone(),
                         fixed: s.fixed.clone(),
+                        objects: Default::default(),
                     }),
                     arrays: s.arrays.clone(),
                     complete,
@@ -560,6 +567,7 @@ impl Book {
             }
             let (mut rows, mut last_row, mut last_col, mut hidden_rows) = (0usize, 0u32, 0u32, 0);
             let mut head: Vec<Row> = vec![];
+            let mut hidden_at: Vec<u32> = vec![];
             let out = self.scan(idx, true, 1, &mut |r| {
                 if r.has_content() {
                     rows += 1;
@@ -568,18 +576,20 @@ impl Book {
                 last_col = last_col.max(r.cells.last().map_or(0, |c| c.col));
                 if r.hidden {
                     hidden_rows += 1;
+                    hidden_at.push(r.row);
                 }
                 if head.len() < HEADER_LOOK && r.has_content() {
                     head.push(r);
                 }
                 Flow::Go
             })?;
-            let frame = out.frame.unwrap_or_default();
+            let mut frame = out.frame.unwrap_or_default();
             let (tables, pivots) = self.objects(idx);
             let header_row = guess_header(&head);
             let header = header_row
                 .and_then(|h| head.iter().find(|r| r.row == h))
                 .map_or(vec![], Row::header);
+            let listed = self.listed(idx, &mut frame, &head, &hidden_at, only.is_some())?;
             sheets.push(SheetOutline {
                 name: info.name.clone(),
                 kind: info.kind,
@@ -598,6 +608,12 @@ impl Book {
                 tables: tables.to_vec(),
                 pivots: pivots.to_vec(),
                 pivot_sources: vec![],
+                counts: listed.counts,
+                filter: listed.filter,
+                conditional: listed.conditional,
+                validations: listed.validations,
+                notes: listed.notes,
+                links: listed.links,
             });
         }
         // 透视表的数据源在哪张表：写了表名的照表名，写名字的看是不是某张表上的表格对象（按整份算）。
@@ -636,7 +652,12 @@ impl Book {
         if let Some(o) = only {
             charts.retain(|c| c.sheet == self.sheets[o].name);
         }
+        let names = match (&self.source, self.format) {
+            (Source::Xlsx(x), Format::Xlsx | Format::Xlsm) => x.names.clone(),
+            _ => vec![],
+        };
         Ok(Outline {
+            names,
             format: self.format,
             recalc: self.recalc,
             csv: self.csv.clone(),
@@ -646,6 +667,231 @@ impl Book {
             charts_broken,
             sheet_count: self.sheets.len(),
         })
+    }
+}
+
+/// 概况里一张表的对象：计数和筛选总给（.xlsx、.xlsm），`all` 时再给每条。
+#[derive(Default)]
+struct Listed {
+    counts: Option<Counts>,
+    filter: Option<FilterInfo>,
+    conditional: Option<Vec<CondItem>>,
+    validations: Option<Vec<CheckItem>>,
+    notes: Option<Vec<crate::objects::Note>>,
+    links: Option<Vec<crate::objects::Link>>,
+}
+
+impl Book {
+    /// 第 `idx` 张表上的条件格式、数据验证、备注、超链接、筛选（`objects.rs`），整理成概况的样子。只有 .xlsx、.xlsm 的
+    /// 工作表有。`head` 是前几行有内容的（找筛选范围的表头），`hidden_at` 是隐藏的行号。
+    fn listed(
+        &self,
+        idx: usize,
+        frame: &mut Frame,
+        head: &[Row],
+        hidden_at: &[u32],
+        all: bool,
+    ) -> Result<Listed> {
+        let (Source::Xlsx(x), Format::Xlsx | Format::Xlsm) = (&self.source, self.format) else {
+            return Ok(Listed::default());
+        };
+        if self.sheets[idx].kind == SheetKind::Chart {
+            return Ok(Listed::default());
+        }
+        let objects = std::mem::take(&mut frame.objects);
+        let notes = x.notes(idx)?;
+        let filter = match &objects.filter {
+            Some(f) => Some(self.filter_info(idx, f, head, hidden_at)?),
+            None => None,
+        };
+        let counts = Counts {
+            conditional: objects.conditional.len(),
+            validations: objects.validations.len(),
+            notes: notes.len(),
+            links: objects.links.len(),
+        };
+        if !all {
+            return Ok(Listed {
+                counts: Some(counts),
+                filter,
+                ..Listed::default()
+            });
+        }
+        let dxfs = x.dxfs();
+        let conditional = objects
+            .conditional
+            .iter()
+            .enumerate()
+            .map(|(i, r)| CondItem {
+                rule: i + 1,
+                range: crate::objects::sqref_text(&r.sqref),
+                kind: r.tool_type(),
+                text: r.describe(dxfs),
+                priority: r.priority,
+                readonly: r.ext,
+            })
+            .collect();
+        let validations = objects
+            .validations
+            .iter()
+            .map(|v| CheckItem {
+                range: crate::objects::sqref_text(&v.sqref),
+                kind: v.tool_type(),
+                text: v.describe(self.date1904),
+            })
+            .collect();
+        let links = objects
+            .links
+            .into_iter()
+            .map(|mut l| {
+                l.url = l.rid.as_deref().and_then(|id| x.link_url(idx, id));
+                l
+            })
+            .collect();
+        Ok(Listed {
+            counts: Some(counts),
+            filter,
+            conditional: Some(conditional),
+            validations: Some(validations),
+            notes: Some(notes),
+            links: Some(links),
+        })
+    }
+
+    /// 筛选：每列的条件（列名取范围第一行的字）、范围里藏了几行。
+    fn filter_info(
+        &self,
+        idx: usize,
+        f: &crate::objects::AutoFilter,
+        head: &[Row],
+        hidden_at: &[u32],
+    ) -> Result<FilterInfo> {
+        let area = Area::parse(&f.range);
+        let mut names: Vec<(u32, String)> = vec![];
+        if let Some(a) = area
+            && !f.columns.is_empty()
+        {
+            match head.iter().find(|r| r.row == a.first_row) {
+                Some(r) => names = r.header(),
+                None if !head.iter().any(|r| r.row > a.first_row) => {
+                    let mut got = None;
+                    self.scan(idx, false, a.first_row, &mut |r| {
+                        if r.row == a.first_row {
+                            got = Some(r.header());
+                        }
+                        Flow::Stop
+                    })?;
+                    names = got.unwrap_or_default();
+                }
+                None => {}
+            }
+        }
+        let columns = f
+            .columns
+            .iter()
+            .filter_map(|c| {
+                let condition = c.cond.text()?;
+                let col = area.map_or(c.col_id + 1, |a| a.first_col + c.col_id);
+                Some(FilterItem {
+                    col: col_name(col),
+                    name: names
+                        .iter()
+                        .find(|(n, _)| *n == col)
+                        .map(|(_, t)| t.clone())
+                        .filter(|t| !t.is_empty()),
+                    condition,
+                })
+            })
+            .collect();
+        let hidden = area.map_or(0, |a| {
+            hidden_at
+                .iter()
+                .filter(|&&r| r > a.first_row && r <= a.last_row)
+                .count()
+        });
+        Ok(FilterInfo {
+            range: f.range.clone(),
+            columns,
+            hidden,
+        })
+    }
+}
+
+/// 一张表上的条数（只有 .xlsx、.xlsm 有）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Counts {
+    /// 条件格式规则（含扩展里的）。
+    pub conditional: usize,
+    pub validations: usize,
+    /// 备注和新式批注（一串算一条）。
+    pub notes: usize,
+    pub links: usize,
+}
+
+/// 概况里的一条条件格式。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CondItem {
+    /// 编号：这张表上按文件里的先后从 1 数，excel_format 的 conditional 里 `rule` 写它。
+    pub rule: usize,
+    pub range: String,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    /// 扩展里的规则，只能看。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub readonly: bool,
+}
+
+/// 概况里的一条数据验证。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CheckItem {
+    pub range: String,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub text: String,
+}
+
+/// 概况里的筛选。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FilterInfo {
+    pub range: String,
+    /// 有条件的列。
+    pub columns: Vec<FilterItem>,
+    /// 范围里（表头下面）隐藏的行数。
+    pub hidden: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FilterItem {
+    pub col: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub condition: String,
+}
+
+impl FilterInfo {
+    /// 「筛选 A1:D9：部门 = 销售（藏了 5 行）」。
+    fn line(&self) -> String {
+        let conds: Vec<String> = self
+            .columns
+            .iter()
+            .map(|c| match &c.name {
+                Some(n) => format!("{n} {}", c.condition),
+                None => format!("{} 列 {}", c.col, c.condition),
+            })
+            .collect();
+        let mut out = format!("筛选 {}：", self.range);
+        if conds.is_empty() {
+            out.push_str("只有下拉箭头，没有条件");
+        } else {
+            out.push_str(&conds.join("；"));
+        }
+        if self.hidden > 0 {
+            out.push_str(&format!("（藏了 {} 行）", self.hidden));
+        }
+        out
     }
 }
 
@@ -668,6 +914,8 @@ pub struct Outline {
     /// 整份有几张表（只看一张表时 `sheets` 只有它）。
     #[serde(skip)]
     pub sheet_count: usize,
+    /// 整份的定义的名称（只有 .xlsx、.xlsm；含隐藏的），不受只看一张表影响。
+    pub names: Vec<crate::objects::DefinedName>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -694,6 +942,21 @@ pub struct SheetOutline {
     pub pivots: Vec<crate::tables::PivotInfo>,
     /// 数据源在这张表上的透视表（数据源写表名、或写这张表上的表格对象名的）：这张表也不能增删行列。
     pub pivot_sources: Vec<String>,
+    /// 条件格式、数据验证、备注、超链接的条数（只有 .xlsx、.xlsm 的工作表有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Counts>,
+    /// 这张表的筛选（表格对象的不算）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterInfo>,
+    /// 只看一张表时才有：条件格式（按编号）、数据验证、备注、超链接。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditional: Option<Vec<CondItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validations: Option<Vec<CheckItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<crate::objects::Note>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<crate::objects::Link>>,
 }
 
 impl Outline {
@@ -701,7 +964,18 @@ impl Outline {
     pub fn text(&self) -> String {
         let mut out = match &self.csv {
             Some(c) => format!("CSV（{}），值都是文字。", c.label()),
-            None => format!("{}，{} 张表。", self.format.label(), self.sheet_count),
+            None => {
+                let names = self.names.iter().filter(|n| !n.hidden).count();
+                if names > 0 {
+                    format!(
+                        "{}，{} 张表；定义的名称 {names} 个。",
+                        self.format.label(),
+                        self.sheet_count
+                    )
+                } else {
+                    format!("{}，{} 张表。", self.format.label(), self.sheet_count)
+                }
+            }
         };
         if matches!(self.format, Format::Xls | Format::Xlsb) {
             out.push_str("只读得到公式的结果，读不到公式本身；");
@@ -728,19 +1002,35 @@ impl Outline {
             out.push('\n');
             out.push_str(&s.text());
             let mine: Vec<_> = self.charts.iter().filter(|c| c.sheet == s.name).collect();
-            if mine.is_empty() {
-                continue;
+            if !mine.is_empty() {
+                out.push_str(&format!("；图 {} 张", mine.len()));
+                let here = mine.len().min(cap - shown);
+                for c in &mine[..here] {
+                    out.push_str("\n  ");
+                    out.push_str(&c.line(series));
+                }
+                shown += here;
+                left += mine.len() - here;
+                if here > 0 && here < mine.len() {
+                    out.push_str(&format!("\n  还有 {} 张没列出", mine.len() - here));
+                }
             }
-            out.push_str(&format!("；图 {} 张", mine.len()));
-            let here = mine.len().min(cap - shown);
-            for c in &mine[..here] {
-                out.push_str("\n  ");
-                out.push_str(&c.line(series));
-            }
-            shown += here;
-            left += mine.len() - here;
-            if here > 0 && here < mine.len() {
-                out.push_str(&format!("\n  还有 {} 张没列出", mine.len() - here));
+            out.push_str(&s.objects_text());
+        }
+        if !self.all_charts {
+            let shown: Vec<String> = self
+                .names
+                .iter()
+                .filter(|n| !n.hidden)
+                .filter(|n| !n.builtin)
+                .chain(self.names.iter().filter(|n| !n.hidden && n.builtin))
+                .map(|n| n.line())
+                .collect();
+            if !shown.is_empty() {
+                out.push_str(&format!(
+                    "\n定义的名称：{}",
+                    capped(&shown, LISTED_SHOWN, "个")
+                ));
             }
         }
         if left > 0 {
@@ -755,6 +1045,23 @@ impl Outline {
 /// 看整份时文字里最多写几张图、每张图几个系列（全部在 `charts` 里；只看一张表时全写）。
 pub const CHARTS_SHOWN: usize = 30;
 pub const SERIES_SHOWN: usize = 3;
+
+/// 只看一张表时，条件格式、备注这些每样最多列几条；多的只写一共几条（全部在 data 里）。
+const LISTED_SHOWN: usize = 50;
+
+/// 用「；」连起来，多的写「等 N 个」。
+fn capped(items: &[String], max: usize, unit: &str) -> String {
+    let mut out = items
+        .iter()
+        .take(max)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("；");
+    if items.len() > max {
+        out.push_str(&format!(" 等 {} {unit}", items.len()));
+    }
+    out
+}
 
 /// 概况里最多列几块合并格、数组公式；多的只写一共几处（全部在 `merged`、`arrays` 里）。
 const AREAS_SHOWN: usize = 20;
@@ -879,6 +1186,84 @@ impl SheetOutline {
                 line.push_str(&format!("；隐藏的列 {}", cols.join("、")));
             }
         }
+        if self.conditional.is_none() {
+            line.push_str(&self.counts_text());
+        }
         line
+    }
+
+    /// 整份概况里每张表那一行末尾的计数：「；条件格式 3 条、数据验证 2 处、备注 2 条、超链接 2 个、筛选 A1:D9」。
+    fn counts_text(&self) -> String {
+        let mut parts = vec![];
+        if let Some(c) = &self.counts {
+            for (n, label, unit) in [
+                (c.conditional, "条件格式", "条"),
+                (c.validations, "数据验证", "处"),
+                (c.notes, "备注", "条"),
+                (c.links, "超链接", "个"),
+            ] {
+                if n > 0 {
+                    parts.push(format!("{label} {n} {unit}"));
+                }
+            }
+        }
+        if let Some(f) = &self.filter {
+            parts.push(format!("筛选 {}", f.range));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("；{}", parts.join("、"))
+        }
+    }
+
+    /// 只看一张表时表下面缩进的几块：条件格式（带编号）、数据验证、备注、超链接、筛选。每块一行起头是「\n  」。
+    pub fn objects_text(&self) -> String {
+        let mut out = String::new();
+        if let Some(rules) = self.conditional.as_ref().filter(|r| !r.is_empty()) {
+            out.push_str(&format!("\n  条件格式 {} 条：", rules.len()));
+            for r in rules.iter().take(LISTED_SHOWN) {
+                out.push_str(&format!("\n    {}. {}", r.rule, r.text));
+            }
+            if rules.len() > LISTED_SHOWN {
+                out.push_str(&format!(
+                    "\n    还有 {} 条没列出（在 data 里）",
+                    rules.len() - LISTED_SHOWN
+                ));
+            }
+        }
+        let block = |out: &mut String, label: &str, items: Vec<String>, unit: &str| {
+            if !items.is_empty() {
+                out.push_str(&format!(
+                    "\n  {label}：{}",
+                    capped(&items, LISTED_SHOWN, unit)
+                ));
+            }
+        };
+        if let Some(v) = &self.validations {
+            let items = v
+                .iter()
+                .map(|c| format!("{} {}", c.range, c.text))
+                .collect();
+            block(&mut out, "数据验证", items, "处");
+        }
+        if let Some(n) = &self.notes {
+            block(&mut out, "备注", n.iter().map(|n| n.line()).collect(), "条");
+        }
+        if let Some(l) = &self.links {
+            block(
+                &mut out,
+                "超链接",
+                l.iter().map(|l| l.text()).collect(),
+                "个",
+            );
+        }
+        if self.conditional.is_some()
+            && let Some(f) = &self.filter
+        {
+            out.push_str("\n  ");
+            out.push_str(&f.line());
+        }
+        out
     }
 }

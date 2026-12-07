@@ -450,6 +450,9 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
                     "{label}：series_in 要和 data 一起给（只换系列方向也要把 data 照原样写上）"
                 )));
             }
+            if let Some(Err(why)) = e.title.as_deref().map(crate::xml::text_ok) {
+                return Ok(Err(format!("{label}：标题{why}")));
+            }
             if e.title.is_none() && e.data.is_none() && e.kind.is_none() {
                 return Ok(Err(format!(
                     "{label}：没有给要改的（title、data、type 至少一样）"
@@ -640,6 +643,9 @@ fn plan_add(
             size.cols,
             size.rows
         )));
+    }
+    if let Some(Err(why)) = a.title.as_deref().map(crate::xml::text_ok) {
+        return Ok(Err(format!("表「{name}」新建图：标题{why}")));
     }
     occupied.push((col0, col0 + size.cols, row0, row0 + size.rows));
     let title = a

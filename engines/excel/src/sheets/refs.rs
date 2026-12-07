@@ -20,6 +20,8 @@ pub(super) struct Scanned {
     pub indirect: bool,
     /// 字符串里像表名的（`"#表!A1"`、`"'表 名'!A1"` 里 `!` 前面的那段）：改不了，只提醒。
     pub quoted: Vec<String>,
+    /// 所有字符串的字（查字符串里写着的名称用）。
+    pub strings: Vec<String>,
 }
 
 /// 字符串里 `!` 前面像表名的那几段：带引号的 `'表 名'`，或紧挨着的一串字母数字（`#表!A1` 的 `表`）。
@@ -103,6 +105,7 @@ pub(super) fn scan(formula: &str) -> Scanned {
                     i += 1;
                 }
                 out.quoted.extend(names_in_string(&text));
+                out.strings.push(text);
                 external = false;
                 after_bang = false;
             }
@@ -216,6 +219,244 @@ pub(super) fn scan(formula: &str) -> Scanned {
     out
 }
 
+/// 公式里一处可能是定义的名称的词前面写的范围。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Scope {
+    /// 没写：先找所在表的局部名称，再找整份的。
+    Bare,
+    /// `名单!起点`、`'名 单'!起点`：那张表的局部名称（没有就是整份的）。
+    Sheet(String),
+    /// `[0]!分数`（图表里这样写本工作簿）：整份的。
+    Book,
+}
+
+/// 公式里一处可能是定义的名称的词（不是函数、表名、表格对象名、格子地址）。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NameRef {
+    /// 名字这个词的字节位置（不含前面的表名）。
+    pub start: usize,
+    pub end: usize,
+    pub name: String,
+    pub scope: Scope,
+}
+
+/// 像格子地址（`A1`、`XFD1048576`）的词。
+fn cell_like(word: &str) -> bool {
+    let letters = word.chars().take_while(char::is_ascii_alphabetic).count();
+    let digits = &word[letters..];
+    if !(1..=3).contains(&letters)
+        || digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let col = word[..letters]
+        .to_ascii_uppercase()
+        .bytes()
+        .fold(0u32, |n, b| n * 26 + u32::from(b - b'A' + 1));
+    let row: u64 = digits.parse().unwrap_or(0);
+    col <= 16384 && (1..=1_048_576).contains(&row)
+}
+
+/// 找出公式里可能是定义的名称的词：跳过字符串、错误值、函数名、表名前缀、表格对象名和方括号里的、`$` 连着的、
+/// 像格子地址的、整列整行（`A:C`、`1:3`）的、外部工作簿的。`known` 是工作簿的名称：挨着 `:` 的短词（`fee:B5`）
+/// 在里面就算名称，不当整列。认不认得这个名字由调用方查。
+pub(super) fn name_refs(formula: &str, known: &[String]) -> Vec<NameRef> {
+    #[derive(PartialEq)]
+    enum Qual {
+        None,
+        Of(Scope),
+        /// 外部工作簿或跨几张表的前缀：后面的不是这份工作簿的名称。
+        Skip,
+    }
+    let b: Vec<(usize, char)> = formula.char_indices().collect();
+    let n = b.len();
+    let at = |i: usize| b.get(i).map(|x| x.1);
+    let pos = |i: usize| b.get(i).map_or(formula.len(), |x| x.0);
+    let mut out = vec![];
+    let mut i = 0;
+    let mut qual = Qual::None;
+    let mut after_bracket = false;
+    let mut dollar = false;
+    let mut after_colon = false;
+    while i < n {
+        let c = b[i].1;
+        match c {
+            '"' => {
+                i += 1;
+                while i < n {
+                    if b[i].1 == '"' {
+                        if at(i + 1) == Some('"') {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            '#' => {
+                i += 1;
+                while at(i).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/') {
+                    i += 1;
+                }
+                if matches!(at(i), Some('!' | '?')) {
+                    i += 1;
+                }
+            }
+            '\'' => {
+                let mut name = String::new();
+                let mut j = i + 1;
+                while j < n {
+                    if b[j].1 == '\'' {
+                        if at(j + 1) == Some('\'') {
+                            name.push('\'');
+                            j += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    name.push(b[j].1);
+                    j += 1;
+                }
+                if j < n && at(j + 1) == Some('!') {
+                    qual = if name.contains('[') || name.contains(':') || after_bracket {
+                        Qual::Skip
+                    } else {
+                        Qual::Of(Scope::Sheet(name))
+                    };
+                    i = j + 2;
+                    after_bracket = false;
+                    dollar = false;
+                    after_colon = false;
+                    continue;
+                }
+                i = j + 1;
+            }
+            '[' => {
+                let s = i;
+                let mut depth = 0;
+                while i < n {
+                    depth += (b[i].1 == '[') as i32 - (b[i].1 == ']') as i32;
+                    i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                if &formula[pos(s)..pos(i)] == "[0]" && at(i) == Some('!') {
+                    qual = Qual::Of(Scope::Book);
+                    i += 1;
+                    after_bracket = false;
+                } else {
+                    qual = Qual::None;
+                    after_bracket = true;
+                }
+                dollar = false;
+                after_colon = false;
+                continue;
+            }
+            '$' => {
+                i += 1;
+                dollar = true;
+                continue;
+            }
+            c if word_char(c) => {
+                let s = i;
+                while at(i).is_some_and(word_char) {
+                    i += 1;
+                }
+                let word = &formula[pos(s)..pos(i)];
+                let next = at(i);
+                if next == Some('!') {
+                    qual = if after_bracket {
+                        Qual::Skip
+                    } else {
+                        Qual::Of(Scope::Sheet(word.to_string()))
+                    };
+                    i += 1;
+                    after_bracket = false;
+                    dollar = false;
+                    after_colon = false;
+                    continue;
+                }
+                if next == Some(':') && qual == Qual::None && !after_bracket {
+                    let t = i + 1;
+                    let mut k = t;
+                    while at(k).is_some_and(word_char) {
+                        k += 1;
+                    }
+                    if k > t && at(k) == Some('!') {
+                        qual = Qual::Skip;
+                        i = k + 1;
+                        dollar = false;
+                        after_colon = false;
+                        continue;
+                    }
+                }
+                let line = word.bytes().all(|b| b.is_ascii_digit())
+                    || (word.len() <= 3
+                        && word.bytes().all(|b| b.is_ascii_alphabetic())
+                        && !known.iter().any(|k| k.eq_ignore_ascii_case(word)));
+                let candidate = qual != Qual::Skip
+                    && !after_bracket
+                    && !dollar
+                    && !matches!(next, Some('(' | '[' | '$'))
+                    && !word.starts_with(|c: char| c.is_ascii_digit())
+                    && !cell_like(word)
+                    && !(line && (after_colon || next == Some(':')));
+                if candidate {
+                    let scope = match std::mem::replace(&mut qual, Qual::None) {
+                        Qual::Of(s) => s,
+                        _ => Scope::Bare,
+                    };
+                    out.push(NameRef {
+                        start: pos(s),
+                        end: pos(i),
+                        name: word.to_string(),
+                        scope,
+                    });
+                }
+                qual = Qual::None;
+                after_bracket = false;
+                dollar = false;
+                after_colon = false;
+                continue;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+        qual = Qual::None;
+        after_bracket = false;
+        dollar = false;
+        after_colon = c == ':';
+    }
+    out
+}
+
+/// 照 `map` 换公式里的名称（交 `Some(新名字)` 的换掉）；没换的交 `None`。
+pub(super) fn names_renamed(
+    formula: &str,
+    known: &[String],
+    map: &mut dyn FnMut(&NameRef) -> Option<String>,
+) -> Option<String> {
+    let mut out = String::with_capacity(formula.len() + 8);
+    let mut last = 0;
+    let mut changed = false;
+    for r in name_refs(formula, known) {
+        let Some(new) = map(&r) else { continue };
+        out.push_str(&formula[last..r.start]);
+        out.push_str(&new);
+        last = r.end;
+        changed = true;
+    }
+    changed.then(|| {
+        out.push_str(&formula[last..]);
+        out
+    })
+}
+
 /// 写进公式的表名要不要加引号：只有字母、数字、`_`、`.`，不以数字开头，不像格子地址、R1C1、TRUE/FALSE 的才不加。
 fn needs_quotes(name: &str) -> bool {
     let Some(first) = name.chars().next() else {
@@ -251,7 +492,7 @@ fn needs_quotes(name: &str) -> bool {
 }
 
 /// 一个或两个表名写成公式里的前缀（不含 `!`）。
-pub(super) fn prefix_text(names: &[&str]) -> String {
+pub(crate) fn prefix_text(names: &[&str]) -> String {
     if names.iter().any(|n| needs_quotes(n)) {
         format!("'{}'", names.join(":").replace('\'', "''"))
     } else {
@@ -334,6 +575,35 @@ mod tests {
             "SUM('A1:三月'!B2)"
         );
         assert_eq!(renamed("SUM(B2)", &map), None);
+    }
+
+    #[test]
+    fn finds_name_words_only() {
+        let refs = |f: &str| -> Vec<(String, Scope)> {
+            name_refs(f, &[])
+                .into_iter()
+                .map(|r| (r.name, r.scope))
+                .collect()
+        };
+        assert_eq!(
+            refs(r#"AVERAGE(分数)+SUM(名单!起点,'名 单'!税率)&"分数"+[0]!合计+[1]表!外部"#),
+            vec![
+                ("分数".into(), Scope::Bare),
+                ("起点".into(), Scope::Sheet("名单".into())),
+                ("税率".into(), Scope::Sheet("名 单".into())),
+                ("合计".into(), Scope::Book),
+            ]
+        );
+        assert_eq!(
+            refs("SUM(A1:B2,$C$3,A:C,1:3,表1[金额],一月:三月!D4)+TRUE+Rate*2"),
+            vec![("TRUE".into(), Scope::Bare), ("Rate".into(), Scope::Bare)]
+        );
+        assert_eq!(refs("#REF!+#NAME?"), vec![]);
+        let mut map = |r: &NameRef| (r.name == "分数").then(|| "成绩".to_string());
+        assert_eq!(
+            names_renamed("AVERAGE(分数)+名单!分数+\"分数\"", &[], &mut map).unwrap(),
+            "AVERAGE(成绩)+名单!成绩+\"分数\""
+        );
     }
 
     #[test]

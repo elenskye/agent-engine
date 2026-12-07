@@ -161,6 +161,92 @@ pub(crate) fn parse_rels(xml: &str, base: &str) -> Vec<Rel> {
     out
 }
 
+/// 关系部件：去掉编号在 `removed` 里的关系，在末尾加上 `added`（每条是 (编号, 类型全文, 目标, 是不是外部的)）。
+/// 一条不剩时留个空的 `Relationships`。读不懂交 `None`。
+pub(crate) fn rels_edited(
+    xml: &str,
+    removed: &[String],
+    added: &[(String, String, String, bool)],
+) -> Option<String> {
+    use crate::xml::patch::{Patches, parse};
+    let root = parse(xml)?;
+    let mut p = Patches::default();
+    for r in root.kids("Relationship") {
+        if r.attr("Id")
+            .is_some_and(|id| removed.iter().any(|x| x == id))
+        {
+            p.put(r.start, r.end, "");
+        }
+    }
+    let pfx = root.prefix();
+    let new: String = added
+        .iter()
+        .map(|(id, ty, target, external)| {
+            format!(
+                "<{pfx}Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"{}/>",
+                crate::xml::esc_attr(id),
+                crate::xml::esc_attr(ty),
+                crate::xml::esc_attr(target),
+                if *external {
+                    " TargetMode=\"External\""
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    if !new.is_empty() {
+        if root.empty {
+            let open = root.tag(xml).trim_end_matches("/>").trim_end();
+            p.put(
+                root.start,
+                root.end,
+                format!("{open}>{new}</{}>", root.name),
+            );
+        } else {
+            p.put(root.inner_end, root.inner_end, new);
+        }
+    }
+    p.apply(xml)
+}
+
+/// 内容类型：去掉 `removed` 里的部件（包里的路径，不带 `/`）的 Override，在末尾加上 `added`（部件, 类型）的。
+/// 读不懂交 `None`。
+pub(crate) fn types_edited(
+    xml: &str,
+    removed: &[String],
+    added: &[(String, String)],
+) -> Option<String> {
+    use crate::xml::patch::{Patches, parse};
+    let root = parse(xml)?;
+    let mut p = Patches::default();
+    let gone: Vec<String> = removed
+        .iter()
+        .map(|r| format!("/{}", r.to_lowercase()))
+        .collect();
+    for o in root.kids("Override") {
+        if o.attr("PartName")
+            .is_some_and(|n| gone.contains(&n.to_lowercase()))
+        {
+            p.put(o.start, o.end, "");
+        }
+    }
+    let new: String = added
+        .iter()
+        .map(|(part, ct)| {
+            format!(
+                "<Override PartName=\"/{}\" ContentType=\"{}\"/>",
+                crate::xml::esc_attr(part),
+                crate::xml::esc_attr(ct)
+            )
+        })
+        .collect();
+    if !new.is_empty() {
+        p.put(root.inner_end, root.inner_end, new);
+    }
+    p.apply(xml)
+}
+
 // ---------- 常量 ----------
 
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";

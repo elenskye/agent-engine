@@ -1,8 +1,9 @@
-//! 工作表的增、删、改名、挪动、隐藏 / 取消隐藏、复制（`excel_sheet`）。一批里的表名都是改之前的名字，
+//! 工作表的增、删、改名、挪动、隐藏 / 取消隐藏、复制，和定义的名称（`excel_sheet`）。一批里的表名都是改之前的名字，
 //! 先后规则见 [`SheetEdit`]；只交回核对过的新文件。写入在 `sheets/`，独立核对在 `verify::compare_sheets`。
 
 mod layout;
-mod refs;
+mod names;
+pub(crate) mod refs;
 mod scan;
 mod write;
 
@@ -44,6 +45,23 @@ pub struct CopySheet {
     pub after: Option<String>,
 }
 
+/// 定义的名称的一项改动。写 `refers_to` 是新加或改指向；写 `to` 是改名；`delete` 删掉；只写 `comment` 改备注。
+/// `sheet` 写了是那张表（改之前的名字）的局部名称。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct NameEdit {
+    pub name: String,
+    /// 指向，`=` 开头（`=预算!$B$2:$B$9`、`=0.13`）；表名、名称写改之前的。
+    pub refers_to: Option<String>,
+    /// 局部名称所在的表；`None` 或空串是整份的。
+    pub sheet: Option<String>,
+    /// 改成的新名字。
+    pub to: Option<String>,
+    pub delete: bool,
+    /// 名称的备注；空串去掉。
+    pub comment: Option<String>,
+}
+
 /// 一批工作表的改动。表名都是改之前的名字。先后：先删；再在 `after` 那张后面放复制的和新建的（同一张后面的
 /// 按 `copy`、`add` 的先后）；最后照 `moves` 把点名的表放到第 `to` 个，别的表保持原来的先后。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -57,6 +75,8 @@ pub struct SheetEdit {
     pub hide: Vec<String>,
     pub show: Vec<String>,
     pub copy: Vec<CopySheet>,
+    /// 定义的名称：新加、改指向、改名、删除。不能和 `delete`、`copy` 同一批。
+    pub names: Vec<NameEdit>,
     pub check_only: bool,
 }
 
@@ -69,6 +89,7 @@ impl SheetEdit {
             && self.hide.is_empty()
             && self.show.is_empty()
             && self.copy.is_empty()
+            && self.names.is_empty()
     }
 }
 

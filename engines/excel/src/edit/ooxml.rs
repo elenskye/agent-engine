@@ -1,15 +1,21 @@
 //! OOXML 保真编辑：改格子、增删行列（`edit`）和新建工作簿（`create`）。由 Pomelo Excel 工具箱移植，
-//! 读取模型在 xlsx.rs。各部分：`refs` 引用的移动（行、列两个方向），`model` 工作表模型和解析，`styles` 样式，
+//! 读取模型在 xlsx.rs。各部分：`refs` 引用的移动（行、列两个方向），`model` 工作表模型和解析，`legacy` 备注跟着增删行列，`styles` 样式，
 //! `values` 值的认法和公式写法，`plan` 规划和拒绝，`notes` 不拒只提醒的（新冒出的 `#REF!`、没扩进新行列的），`rows` 表内写入，`tail` 尾部、名称、重算，
 //! `write` 写出，`create` 新建，`util` 小工具。
 
+mod batch;
+mod cells;
 mod charts;
 mod create;
 mod fresh;
+mod legacy;
+mod links;
 mod model;
 mod notes;
+mod parts;
 mod plan;
 mod refs;
+mod remarks;
 mod rows;
 mod styles;
 mod tables;
@@ -22,10 +28,14 @@ mod write;
 
 use charts::*;
 use create::*;
+use legacy::*;
+use links::*;
 use model::*;
 use notes::*;
+use parts::Parts;
 use plan::*;
 use refs::*;
+use remarks::*;
 use rows::*;
 use styles::*;
 use tables::*;
@@ -37,7 +47,9 @@ use write::*;
 use crate::addr::{
     Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number, parse_cell as parse_addr,
 };
+pub(crate) use batch::{MAX_REPLACED, replaced_text};
 pub(crate) use fresh::{NewCells, recalc};
+pub(crate) use values::formula_for_file;
 
 use crate::edit::{Edit, EditResult, Fail, NewSheet};
 use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
@@ -72,6 +84,17 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
         cancel.check()?;
     }
     let workbook = workbook?;
+    let names = workbook.names.clone();
+    crate::formula::with_names(&names, || edit_book(bytes, workbook, request, open))
+}
+
+fn edit_book(
+    bytes: &[u8],
+    workbook: Workbook,
+    request: &Edit,
+    open: &Open<'_>,
+) -> crate::Result<EditResult> {
+    let cancel = open.cancel;
     let mut report = EditResult::default();
     for delete in &request.delete_rows {
         if delete.rows.is_empty() {
@@ -107,22 +130,22 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
         None
     };
     // 每处改动带着拒绝时写在原因前面的位置：(表名, 这一处)。
-    let plans = request
-        .changes
+    let cells = request.changes.iter().map(|change| {
+        let cell = change.cell.trim().to_ascii_uppercase();
+        let what = if parse_addr(&cell).is_some() {
+            cell
+        } else {
+            String::new()
+        };
+        (
+            (change.sheet.clone(), what),
+            workbook.plan_cell(&change.sheet, &change.cell, &change.value),
+        )
+    });
+    let lines = request
+        .add_rows
         .iter()
-        .map(|change| {
-            let cell = change.cell.trim().to_ascii_uppercase();
-            let what = if parse_addr(&cell).is_some() {
-                cell
-            } else {
-                String::new()
-            };
-            (
-                (change.sheet.clone(), what),
-                workbook.plan_cell(&change.sheet, &change.cell, &change.value),
-            )
-        })
-        .chain(request.add_rows.iter().map(|add| {
+        .map(|add| {
             let what = if add.after == 0 {
                 "第 1 行前加的行".to_string()
             } else {
@@ -132,7 +155,7 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
                 (add.sheet.clone(), what),
                 workbook.plan_add(&add.sheet, add.after, &add.rows),
             )
-        }))
+        })
         .chain(request.delete_rows.iter().flat_map(|delete| {
             delete.rows.iter().map(|&row| {
                 (
@@ -169,7 +192,179 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
                 )
             })
         }));
-    for ((sheet, what), planned) in plans {
+    // 先改格子，再查找替换、填充、排序、备注、超链接（都按改之前的位置，点到同一格的拒绝），最后增删行列。
+    // 点到的格子：单格按 (表序号, 列, 行) 记，填充、排序的整块记成一块。
+    let mut singles: HashMap<(usize, u32, u32), &'static str> = HashMap::new();
+    let mut blocks: Vec<(usize, batch::Rect, &'static str)> = vec![];
+    let mut take =
+        |kind: &'static str, cells: &[(usize, batch::Rect)], report: &mut EditResult| -> bool {
+            let inside = |(c1, r1, c2, r2): batch::Rect, col: u32, row: u32| {
+                (c1..=c2).contains(&col) && (r1..=r2).contains(&row)
+            };
+            let mut clash = None;
+            for &(i, rect) in cells {
+                let (c1, r1, c2, r2) = rect;
+                let hit = blocks
+                    .iter()
+                    .find(|(j, (e, f, g, h), _)| {
+                        *j == i && c1 <= *g && *e <= c2 && r1 <= *h && *f <= r2
+                    })
+                    .map(|(_, (e, f, _, _), k)| ((*e).max(c1), (*f).max(r1), *k))
+                    .or_else(|| {
+                        if (c1, r1) == (c2, r2) {
+                            singles.get(&(i, c1, r1)).map(|k| (c1, r1, *k))
+                        } else {
+                            singles
+                                .iter()
+                                .filter(|((j, col, row), _)| *j == i && inside(rect, *col, *row))
+                                .map(|((_, col, row), k)| (*col, *row, *k))
+                                .min_by_key(|(col, row, _)| (*row, *col))
+                        }
+                    });
+                if let Some((col, row, other)) = hit {
+                    clash = Some((i, col, row, other));
+                    break;
+                }
+            }
+            if let Some((i, col, row, other)) = clash {
+                let both = if other == kind {
+                    format!("两处 {kind}")
+                } else {
+                    format!("{other} 和 {kind}")
+                };
+                report.rejected.push(format!(
+                    "表「{}」{}：{both} 点到同一格，一批里一格只能改一次，请分两批提交",
+                    workbook.sheets[i].name,
+                    cell_name(col, row)
+                ));
+                return false;
+            }
+            for &(i, rect) in cells {
+                let (c1, r1, c2, r2) = rect;
+                if (c1, r1) == (c2, r2) {
+                    singles.insert((i, c1, r1), kind);
+                } else {
+                    blocks.push((i, rect, kind));
+                }
+            }
+            true
+        };
+    for ((sheet, what), planned) in cells {
+        if let Some(cancel) = cancel {
+            cancel.check()?;
+        }
+        match planned {
+            Ok(Planned {
+                label,
+                before,
+                after,
+                op,
+            }) => {
+                if !seen.insert(label.clone()) {
+                    report.rejected.push(format!("{label} 重复操作"));
+                    continue;
+                }
+                if let Op::Cell { cell, .. } = &op
+                    && let (Ok(i), Some((col, row))) =
+                        (workbook.sheet_index(&sheet), parse_addr(cell))
+                    && !take("changes", &[(i, (col, row, col, row))], &mut report)
+                {
+                    continue;
+                }
+                report.preview.push(format!("{label}：{before} → {after}"));
+                ops.push(op);
+            }
+            Err(reason) => report
+                .rejected
+                .push(workbook.located(&sheet, &what, reason)),
+        }
+    }
+    let upper = |s: &str| s.trim().to_ascii_uppercase();
+    // 查找替换、填充、排序一批一共最多动 `MAX_BATCH_CELLS` 格：超了就不再规划后面的（免得算到一半内存不够）。
+    type Plan<'w> = Box<dyn Fn() -> Result<batch::Item, String> + 'w>;
+    let wb = &workbook;
+    let mut items: Vec<(&'static str, String, String, Plan<'_>)> = vec![];
+    for r in &request.replace {
+        items.push((
+            "replace",
+            r.sheet.clone(),
+            String::new(),
+            Box::new(move || wb.plan_replace(r)),
+        ));
+    }
+    for f in &request.fill {
+        items.push((
+            "fill",
+            f.sheet.clone(),
+            upper(&f.range),
+            Box::new(move || wb.plan_fill(f)),
+        ));
+    }
+    for x in &request.sort {
+        items.push((
+            "sort",
+            x.sheet.clone(),
+            upper(&x.range),
+            Box::new(move || wb.plan_sort(x)),
+        ));
+    }
+    for n in &request.notes {
+        items.push((
+            "notes",
+            n.sheet.clone(),
+            upper(&n.cell),
+            Box::new(move || wb.plan_note(n)),
+        ));
+    }
+    for l in &request.links {
+        items.push((
+            "links",
+            l.sheet.clone(),
+            upper(&l.cell),
+            Box::new(move || wb.plan_link(l)),
+        ));
+    }
+    let mut moved = 0u64;
+    let mut over = false;
+    for (kind, sheet, what, plan) in items {
+        if let Some(cancel) = cancel {
+            cancel.check()?;
+        }
+        let bulk = matches!(kind, "replace" | "fill" | "sort");
+        if bulk && over {
+            continue;
+        }
+        match plan() {
+            Ok(item) => {
+                if bulk {
+                    moved += item.size;
+                    if moved > batch::MAX_BATCH_CELLS {
+                        over = true;
+                        report.rejected.push(format!(
+                            "这一批的查找替换、填充、排序一共要动超过 {} 格：分几批提交",
+                            batch::MAX_BATCH_CELLS
+                        ));
+                        continue;
+                    }
+                }
+                if !take(kind, &item.cells, &mut report) {
+                    continue;
+                }
+                report.preview.extend(item.preview);
+                report.warnings.extend(item.warnings);
+                ops.extend(item.ops);
+            }
+            Err(reason) => report
+                .rejected
+                .push(workbook.located(&sheet, &what, reason)),
+        }
+    }
+    let mut footprint: Vec<(usize, batch::Rect)> = singles
+        .keys()
+        .map(|&(i, c, r)| (i, (c, r, c, r)))
+        .chain(blocks.iter().map(|(i, rect, _)| (*i, *rect)))
+        .collect();
+    for ((sheet, what), planned) in lines {
         if let Some(cancel) = cancel {
             cancel.check()?;
         }
@@ -206,9 +401,9 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
             for formula in workbook.ranges_ending_at(axis, sheet, after) {
                 report
                     .warnings
-                    .push(format!("{formula} 的范围会扩进新{}", axis.unit()));
+                    .push(format!("{formula}的范围扩进了新{}", axis.unit()));
             }
-            report.warnings.extend(not_grown(
+            report.warnings.extend(growth_warnings(
                 &workbook,
                 &charts,
                 workbook_xml.as_deref(),
@@ -237,19 +432,45 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
             _ => None,
         })
         .collect();
+    footprint.sort_unstable_by_key(|&(i, (c1, r1, _, _))| (i, r1, c1));
+    for (i, (c1, r1, c2, r2)) in footprint {
+        if report.rejected.len() >= 20 {
+            break;
+        }
+        let sheet = workbook.sheets[i].name.as_str();
+        let row = deleted_rows
+            .iter()
+            .filter(|(s, r)| *s == sheet && (r1..=r2).contains(r))
+            .map(|(_, r)| *r)
+            .min();
+        let col = deleted_cols
+            .iter()
+            .filter(|(s, c)| *s == sheet && (c1..=c2).contains(c))
+            .map(|(_, c)| *c)
+            .min();
+        if let Some(row) = row {
+            report.rejected.push(format!(
+                "表「{sheet}」{} 所在行也在删除清单中",
+                cell_name(c1, row)
+            ));
+        } else if let Some(col) = col {
+            report.rejected.push(format!(
+                "表「{sheet}」{} 所在列也在删除清单中",
+                cell_name(col, r1)
+            ));
+        }
+    }
+    // 排序的表一批里不能再增删行列（排好的行号和增删的行号对不上）。
     for op in &ops {
-        if let Op::Cell { sheet, cell, .. } = op
-            && let Some((col, row)) = parse_addr(cell)
+        if let Op::Sort { sheet, .. } = op
+            && ops.iter().any(|o| {
+                matches!(o, Op::AddRows { sheet: s, .. } | Op::DeleteRow { sheet: s, .. }
+                    | Op::AddCols { sheet: s, .. } | Op::DeleteCol { sheet: s, .. } if s == sheet)
+            })
         {
-            if deleted_rows.contains(&(sheet.as_str(), row)) {
-                report
-                    .rejected
-                    .push(format!("表「{sheet}」{cell} 所在行也在删除清单中"));
-            } else if deleted_cols.contains(&(sheet.as_str(), col)) {
-                report
-                    .rejected
-                    .push(format!("表「{sheet}」{cell} 所在列也在删除清单中"));
-            }
+            report.rejected.push(format!(
+                "表「{sheet}」一批里不能既排序又增删行列，请分两批提交"
+            ));
         }
     }
     // 同一张表一批里只能朝一个方向增删：行列一起动时，新行新列里的公式、合计扩进哪里说不清。
@@ -274,6 +495,7 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
     }
     report.warnings.extend(dropped_warnings(&workbook, &ops));
     report.warnings.extend(ref_warnings(&workbook, &ops));
+    report.warnings.extend(note_warnings(&workbook, &ops));
     let output = apply_edits(bytes, workbook, &ops, open.limits.max_part, cancel);
     if let Some(cancel) = cancel {
         cancel.check()?;

@@ -1,7 +1,9 @@
 //! `excel_sheet` 写出后的独立核对：calamine 重读新旧两份，表名、顺序、类型、隐藏、每张表的格子和公式、定义的名称、
 //! 打开时显示的表，预期都在这里自己从请求算（自己排先后、自己认公式里的表名），不调用 `sheets` 的写入代码。
-//! 比不了的（calamine 读不出）：图表、透视表、条件格式、数据验证里的表名，这些由单元测试看。
+//! calamine 读不出的条件格式、数据验证、超链接、图表、表格对象、透视表数据源里的公式，改名时自己读 XML 逐个部件比
+//! （`names::compare_parts`）。名称（`names`）的预期在 `names.rs`。
 
+use super::names::{Named, Wanted, compare_parts};
 use super::{Contents, Workbook, check_contents, expect_cell, worksheet};
 use crate::error::{Error, Result};
 use crate::sheets::SheetEdit;
@@ -277,9 +279,6 @@ fn canon(formula: &str, name: &dyn Fn(&str) -> String) -> String {
     out
 }
 
-/// 一个定义的名称：(名字, 局部的第几张表, 公式)。
-type Named = (String, Option<usize>, String);
-
 /// 定义的名称和打开时显示的第几张表。自己从 workbook.xml 读（calamine 不给局部的是哪张表）。
 fn defined_names(bytes: &[u8], max: u64) -> Result<(Vec<Named>, usize)> {
     let zip = super::pkg::Zip::open(bytes, max)?;
@@ -293,14 +292,22 @@ fn defined_names(bytes: &[u8], max: u64) -> Result<(Vec<Named>, usize)> {
             quick_xml::events::Event::Start(e) if e.local_name().as_ref() == "definedName" => {
                 let name = crate::xml::attr(&e, "name").unwrap_or_default();
                 let local = crate::xml::attr(&e, "localSheetId").and_then(|v| v.parse().ok());
+                let comment = crate::xml::attr(&e, "comment").filter(|c| !c.is_empty());
                 let span = r
                     .read_to_end(e.to_end().name())
                     .map_err(|_| Error::VerifyFailed)?;
                 let text =
                     quick_xml::escape::unescape(&xml[span.start as usize..span.end as usize])
                         .map_err(|_| Error::VerifyFailed)?
+                        .trim()
                         .to_string();
-                out.push((name, local, text));
+                out.push((name, local, text, comment));
+            }
+            quick_xml::events::Event::Empty(e) if e.local_name().as_ref() == "definedName" => {
+                let name = crate::xml::attr(&e, "name").unwrap_or_default();
+                let local = crate::xml::attr(&e, "localSheetId").and_then(|v| v.parse().ok());
+                let comment = crate::xml::attr(&e, "comment").filter(|c| !c.is_empty());
+                out.push((name, local, String::new(), comment));
             }
             quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e)
                 if e.local_name().as_ref() == "workbookView" && first_view =>
@@ -324,6 +331,7 @@ pub fn compare_sheets(
     req: &SheetEdit,
     open: &crate::Open<'_>,
 ) -> Result<()> {
+    super::pkg::rewritten_parts_sound(before, after, open.limits.max_part)?;
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     if original.has_1904_epoch() != output.has_1904_epoch() {
@@ -363,6 +371,17 @@ pub fn compare_sheets(
             .map(|(at, (v, f))| (at, (v, f.map(|f| canon(&f, name)))))
             .collect()
     };
+    // 定义的名称：请求要的改动；原来表上的公式里改了名的名称先换掉
+    let max = open.limits.max_part;
+    let (old_names, _) = defined_names(before, max)?;
+    let old_sheet_names: Vec<String> = old.iter().map(|s| s.name.clone()).collect();
+    let wanted = Wanted::of(&old_names, &old_sheet_names, req)?;
+    let named = |cells: Contents, ctx: usize| -> Contents {
+        cells
+            .into_iter()
+            .map(|(at, (v, f))| (at, (v, f.map(|f| wanted.apply(&f, Some(ctx))))))
+            .collect()
+    };
 
     for w in &want {
         if let Some(c) = open.cancel {
@@ -372,9 +391,10 @@ pub fn compare_sheets(
             continue;
         }
         let expected: Contents = match &w.from {
-            From::Old(i) => {
-                canon_contents(worksheet(&mut original, &old[*i].name, open.cancel)?, &map)
-            }
+            From::Old(i) => canon_contents(
+                named(worksheet(&mut original, &old[*i].name, open.cancel)?, *i),
+                &map,
+            ),
             From::Copy(k) => {
                 let source = &req.copy[*k].sheet;
                 let s = old
@@ -390,7 +410,7 @@ pub fn compare_sheets(
                         if let Some((v, f)) = expect_cell(value, None, date1904) {
                             cells.insert(
                                 (r as u32 + 1, c as u32 + 1),
-                                (v, f.map(|f| canon(&f, &map))),
+                                (v, f.map(|f| canon(&wanted.apply(&f, None), &map))),
                             );
                         }
                     }
@@ -403,12 +423,13 @@ pub fn compare_sheets(
     }
 
     // 定义的名称
-    let max = open.limits.max_part;
-    let (old_names, _) = defined_names(before, max)?;
     let (new_names, active) = defined_names(after, max)?;
     let position = |from: &From| want.iter().position(|w| w.from == *from);
     let mut expect_names = vec![];
-    for (name, local, text) in &old_names {
+    for (k, (name, local, text, comment)) in old_names.iter().enumerate() {
+        if wanted.gone.contains(&k) {
+            continue;
+        }
         let local_new = match local {
             Some(i) => match position(&From::Old(*i)) {
                 Some(p) => Some(p),
@@ -416,7 +437,15 @@ pub fn compare_sheets(
             },
             None => None,
         };
-        expect_names.push((name.clone(), local_new, canon(text, &map)));
+        let name_now = wanted.to.get(&k).unwrap_or(name).clone();
+        let text_now = wanted.refers.get(&k).unwrap_or(text);
+        let comment_now = wanted.comment.get(&k).unwrap_or(comment).clone();
+        expect_names.push((
+            name_now,
+            local_new,
+            canon(&wanted.apply(text_now, *local), &map),
+            comment_now,
+        ));
         if let Some(i) = local {
             for (k, c) in req.copy.iter().enumerate() {
                 if old[*i].name.to_lowercase() != c.sheet.to_lowercase() {
@@ -434,18 +463,42 @@ pub fn compare_sheets(
                     name.clone(),
                     position(&From::Copy(k)),
                     canon(text, &to_copy),
+                    comment.clone(),
                 ));
             }
         }
     }
+    for (name, local, text, comment) in &wanted.added {
+        let local_new = match local {
+            Some(i) => Some(position(&From::Old(*i)).ok_or(Error::VerifyFailed)?),
+            None => None,
+        };
+        expect_names.push((
+            name.clone(),
+            local_new,
+            canon(&wanted.apply(text, *local), &map),
+            comment.clone(),
+        ));
+    }
     let mut got_names: Vec<_> = new_names
         .iter()
-        .map(|(n, l, t)| (n.clone(), *l, canon(t, &same)))
+        .map(|(n, l, t, c)| (n.clone(), *l, canon(t, &same), c.clone()))
         .collect();
     expect_names.sort();
     got_names.sort();
     if expect_names != got_names {
         return Err(Error::VerifyFailed);
+    }
+    // 条件格式、数据验证、超链接、图表、表格对象、透视表数据源里的公式（改名的时候）
+    if !req.rename.is_empty() || !wanted.to.is_empty() {
+        compare_parts(
+            before,
+            after,
+            max,
+            &wanted,
+            &|f| canon(f, &map),
+            open.cancel,
+        )?;
     }
     // 打开时显示的表得是显示着的
     if want

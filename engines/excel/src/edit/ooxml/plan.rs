@@ -1,6 +1,9 @@
 //! 规划：打开要改的工作簿，把每处改动换成预览和待执行的操作（改格子、增删行、增删列），写不了的在这里拒绝。
 use super::*;
 
+/// 数组公式的范围（首列、首行、末列、末行）和它所在的格子。
+pub(super) type ArrayRange = ((u32, u32, u32, u32), String);
+
 /// 用改前的物理位置表示一次操作。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Op {
@@ -28,6 +31,50 @@ pub(super) enum Op {
         sheet: String,
         col: u32,
     },
+    /// 照写好的值写一格（查找替换、超链接顺便写的显示字）：文字照原样，不再按样子认。
+    Put {
+        sheet: String,
+        cell: String,
+        value: Typed,
+    },
+    /// 把 (首列, 首行, 末列, 末行) 的第一行（`right` 时第一列）抄满整块。
+    Fill {
+        sheet: String,
+        area: (u32, u32, u32, u32),
+        right: bool,
+    },
+    /// 排序：`cols` 这几列、从 `first` 行起的几行，第 k 行换成原来的 `order[k]` 行。
+    Sort {
+        sheet: String,
+        cols: (u32, u32),
+        first: u32,
+        order: Vec<u32>,
+    },
+    /// 备注：`text` 为空删掉；`threaded` 是新式批注（连同对话一起删）。
+    Note {
+        sheet: String,
+        col: u32,
+        row: u32,
+        text: String,
+        author: Option<String>,
+        threaded: bool,
+    },
+    /// 超链接：`None` 删掉。
+    Link {
+        sheet: String,
+        col: u32,
+        row: u32,
+        link: Option<NewLink>,
+    },
+}
+
+/// 一个新的超链接：外部网址（`url`）或文件里的位置（`location`），二选一。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NewLink {
+    pub(super) url: Option<String>,
+    pub(super) location: Option<String>,
+    pub(super) tip: Option<String>,
+    pub(super) display: Option<String>,
 }
 
 /// 预览中的改动和待执行操作。
@@ -57,6 +104,8 @@ pub(super) struct Workbook {
     pub(super) delete_checked: RefCell<HashMap<(usize, Axis), Result<(), String>>>,
     /// 工作簿、它的关系、样式、共享字符串在包里的位置。
     pub(super) paths: Paths,
+    /// 定义的名称（名字）：小写的 `foo:bar` 和它们同名时不当整列（`formula::with_names`）。
+    pub(super) names: Vec<String>,
 }
 
 /// 新行、新列、新表里的一个值：是公式就查写法，再查它是不是用到了自己。`at` 是这个值写进去后的
@@ -141,7 +190,7 @@ impl Workbook {
             .filter(|r| r.is("worksheet") && !r.external)
             .map(|r| (r.id, r.target))
             .collect();
-        let (mut refs, mut date1904) = (vec![], false);
+        let (mut refs, mut date1904, mut names) = (vec![], false, vec![]);
         let mut r = Reader::from_str(workbook.as_str());
         let mut closed = false;
         loop {
@@ -150,6 +199,7 @@ impl Workbook {
                     "workbookPr" => {
                         date1904 = matches!(attr(&e, "date1904").as_deref(), Some("1" | "true"))
                     }
+                    "definedName" => names.extend(attr(&e, "name")),
                     "sheet" => {
                         // attr 按局部名读取 r:id。
                         if let (Some(name), Some(target)) = (
@@ -176,6 +226,7 @@ impl Workbook {
             let xml = part(&target)?.ok_or_else(bad)?;
             let rels = part(&crate::pkg::rels_of(&target))?;
             let mut sheet = parse_sheet(name, target.clone(), &xml, rels.as_deref(), cancel)?;
+            inspect_notes(&pkg, rels.as_deref(), &mut sheet)?;
             match read_tables(&part, sheets.len(), &target, rels.as_deref()) {
                 Ok(found) => tables.extend(found),
                 Err(Fail::Engine(e)) => return Err(e.into()),
@@ -248,6 +299,7 @@ impl Workbook {
             cancel: cancel.cloned(),
             delete_checked: RefCell::default(),
             paths,
+            names,
         })
     }
 
@@ -391,6 +443,52 @@ impl Workbook {
             .collect()
     }
 
+    /// 一格能不能照 `changes` 的规则写：保护、合并格（左上角以外）、数组公式、表格对象的表头和汇总行。
+    /// `arrays` 是这张表的数组公式范围（`array_ranges`，一张表算一次）；`written` 是要写成的值。
+    pub(super) fn writable(
+        &self,
+        i: usize,
+        (col, row): (u32, u32),
+        arrays: &[ArrayRange],
+        written: Option<&Typed>,
+    ) -> Result<(), String> {
+        let s = &self.sheets[i];
+        if s.protected {
+            return Err(format!("表「{}」设了保护，不能改", s.name));
+        }
+        let addr = cell_name(col, row);
+        if let Some((a, b, _, _)) = s.merged.iter().find(|(a, b, c, d)| {
+            col >= *a && col <= *c && row >= *b && row <= *d && (col, row) != (*a, *b)
+        }) {
+            return Err(format!(
+                "{addr} 合并在别的格子里：改左上角的 {}{b}",
+                col_name(*a)
+            ));
+        }
+        let own = s
+            .rows
+            .binary_search_by_key(&row, |r| r.r)
+            .ok()
+            .and_then(|k| s.rows[k].cells.iter().find(|c| c.col == col));
+        if own
+            .and_then(|c| c.f.as_ref())
+            .is_some_and(|f| f.kind == FKind::Array || f.kind == FKind::Table)
+        {
+            return Err(format!("{addr} 是数组公式，不能改"));
+        }
+        if let Some((_, at)) = arrays
+            .iter()
+            .find(|((a, b, c, d), _)| col >= *a && col <= *c && row >= *b && row <= *d)
+        {
+            return Err(if *at == addr {
+                format!("{addr} 是数组公式，不能改")
+            } else {
+                format!("{addr} 在数组公式 {at} 的范围里，不能改")
+            });
+        }
+        self.check_table_cell(i, (col, row), written)
+    }
+
     pub(super) fn plan_cell(
         &self,
         sheet: &str,
@@ -415,9 +513,12 @@ impl Workbook {
         }
         let old = s
             .rows
-            .iter()
-            .find(|r| r.r == row)
-            .and_then(|r| r.cells.iter().find(|c| c.col == col));
+            .binary_search_by_key(&row, |r| r.r)
+            .ok()
+            .and_then(|k| {
+                let cells = &s.rows[k].cells;
+                Some(&cells[cells.binary_search_by_key(&col, |c| c.col).ok()?])
+            });
         if let Some(f) = old.and_then(|c| c.f.as_ref())
             && (f.kind == FKind::Array || f.kind == FKind::Table)
         {
@@ -484,7 +585,7 @@ impl Workbook {
         })
     }
 
-    /// 这张表能不能增删行（列，看 `m`）：保护、图表、表格对象、批注、透视表、扩展条件格式，别处的图表、
+    /// 这张表能不能增删行（列，看 `m`）：保护、图表、表格对象、新式批注、表单控件、透视表、扩展条件格式，别处的图表、
     /// 透视表、扩展规则点到它，或者有公式挪不了。
     pub(super) fn check_row_ops(&self, i: usize, m: Shift) -> Result<(), String> {
         let s = &self.sheets[i];
@@ -720,7 +821,7 @@ impl Workbook {
     }
 
     /// 数组公式的范围（首列、首行、末列、末行）和它所在的格子。
-    fn array_ranges(&self, s: &Sheet) -> Vec<((u32, u32, u32, u32), String)> {
+    pub(super) fn array_ranges(&self, s: &Sheet) -> Vec<ArrayRange> {
         let mut out = vec![];
         for r in &s.rows {
             for c in &r.cells {

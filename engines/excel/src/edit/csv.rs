@@ -278,6 +278,8 @@ enum Field<'a> {
 /// 一批改动排好以后：每行改哪几格、删哪几行、在哪行后加哪些行（共加几行）、增删列。
 struct Plan<'r> {
     changes: BTreeMap<u32, BTreeMap<usize, &'r str>>,
+    /// 查找替换换到的格子：预览已经列好了（前 50 格加总数），写的时候不再一格一格列。
+    quiet: BTreeSet<(u32, usize)>,
     deletions: BTreeSet<u32>,
     additions: BTreeMap<u32, &'r [Vec<String>]>,
     added_count: usize,
@@ -308,8 +310,24 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         return Ok(result);
     };
     let name = sheet_name(open.name);
+    if !request.fill.is_empty()
+        || !request.sort.is_empty()
+        || !request.notes.is_empty()
+        || !request.links.is_empty()
+    {
+        result.rejected.push(
+            "CSV、TSV 只能改值：fill、sort、notes、links 只对 .xlsx、.xlsm；请另存成 .xlsx 再做"
+                .into(),
+        );
+        return Ok(result);
+    }
+    let replaced = replacements(request, &original, &name, &mut result);
+    if !result.rejected.is_empty() {
+        return Ok(result);
+    }
     let plan = plan(
         request,
+        &replaced,
         &name,
         &layout,
         &info.encoding.name,
@@ -416,6 +434,7 @@ fn open_layout<'b>(
 /// 读请求排改动：表名、格子位置、重复、写不出的字、行列一起动，有问题的进 `result.rejected`。
 fn plan<'r>(
     request: &'r Edit,
+    replaced: &'r [(u32, usize, String)],
     name: &str,
     layout: &Layout,
     encoding_name: &str,
@@ -596,13 +615,141 @@ fn plan<'r>(
             }
         }
     }
+    for &(row, idx, ref value) in replaced {
+        if deletions.contains(&row) {
+            result.rejected.push(format!(
+                "{} 所在行同时被删除",
+                cell_name(idx as u32 + 1, row)
+            ));
+        } else if cols.gone.contains(&(idx as u32 + 1)) {
+            result.rejected.push(format!(
+                "{} 所在列同时被删除",
+                cell_name(idx as u32 + 1, row)
+            ));
+        } else if !writable(value) {
+            result.rejected.push(unwritable(
+                format!("{} 换完的字里", cell_name(idx as u32 + 1, row)),
+                encoding_name,
+            ));
+        } else if changes
+            .entry(row)
+            .or_default()
+            .insert(idx, value.as_str())
+            .is_some()
+        {
+            result.rejected.push(format!(
+                "{}：changes 和 replace 点到同一格，一批里一格只能改一次，请分两批提交",
+                cell_name(idx as u32 + 1, row)
+            ));
+        }
+    }
+    let quiet = replaced.iter().map(|&(r, i, _)| (r, i)).collect();
     Ok(Plan {
         changes,
+        quiet,
         deletions,
         additions,
         added_count,
         cols,
     })
+}
+
+/// CSV 的查找替换（只改值，都是文字）：交回 (行, 第几格（从 0 数）, 换完的字)，预览列前 50 格和一共几格。
+fn replacements(
+    request: &Edit,
+    original: &Csv,
+    name: &str,
+    result: &mut EditResult,
+) -> Vec<(u32, usize, String)> {
+    use crate::edit::ReplaceIn;
+    let mut out = vec![];
+    for r in &request.replace {
+        let sheet = r.sheet.trim();
+        if !sheet.is_empty() && sheet.to_lowercase() != name.to_lowercase() {
+            result
+                .rejected
+                .push(format!("没有表「{sheet}」，这份 CSV 只有「{name}」一张表"));
+            continue;
+        }
+        if r.find.is_empty() {
+            result.rejected.push("find 不能是空的".into());
+            continue;
+        }
+        if r.within == ReplaceIn::Formulas {
+            result
+                .rejected
+                .push("CSV、TSV 没有公式：within 写 values".into());
+            continue;
+        }
+        let area = match r.range.trim() {
+            "" => None,
+            range => match crate::format::Target::parse(range) {
+                Some(t) => Some(t.area()),
+                None => {
+                    result
+                        .rejected
+                        .push(format!("「{range}」不是范围（写 A2:F200 这样的）"));
+                    continue;
+                }
+            },
+        };
+        let (mut total, mut shown) = (0usize, 0usize);
+        for (k, row) in original.rows().enumerate() {
+            let num = k as u32 + 1;
+            for (idx, text) in row.iter().enumerate() {
+                if area.is_some_and(|a| !a.contains(idx as u32 + 1, num)) {
+                    continue;
+                }
+                let Some(new) = crate::edit::ooxml::replaced_text(
+                    text,
+                    &r.find,
+                    &r.with,
+                    r.match_case,
+                    r.whole_cell,
+                ) else {
+                    continue;
+                };
+                total += 1;
+                if shown < 50 {
+                    shown += 1;
+                    result.preview.push(format!(
+                        "{}：{} → {}",
+                        cell_name(idx as u32 + 1, num),
+                        shown_text(text),
+                        shown_text(&new)
+                    ));
+                }
+                out.push((num, idx, new));
+            }
+        }
+        if total > crate::edit::ooxml::MAX_REPLACED {
+            result.rejected.push(format!(
+                "一处最多替换 {} 格，找到的超过了：缩小 range 分几批",
+                crate::edit::ooxml::MAX_REPLACED
+            ));
+        }
+        if total > shown {
+            result
+                .preview
+                .push(format!("……另有 {} 格没列", total - shown));
+        }
+        result.preview.push(format!(
+            "「{}」换成「{}」：一共替换 {total} 格",
+            r.find, r.with
+        ));
+        if total == 0 {
+            result.warnings.push(format!("没找到「{}」", r.find));
+        }
+    }
+    out
+}
+
+fn shown_text(text: &str) -> String {
+    if text.is_empty() {
+        "（空）".into()
+    } else {
+        shown(text)
+    }
 }
 
 /// 先切一遍原文件，量出它的样子；太宽、太长的拒绝，交 `None`。
@@ -661,6 +808,7 @@ fn fits(plan: &Plan, shape: &Shape, result: &mut EditResult) -> bool {
         additions,
         added_count,
         cols,
+        ..
     } = plan;
     let row_count = shape.row_count;
     let col_rows = cols.adds.iter().filter_map(|(_, from_row, new)| {
@@ -789,6 +937,7 @@ fn write(
                     num: row_num,
                     newline: &newline,
                     separator: &separator,
+                    quiet: &plan.quiet,
                 };
                 if !cols.is_empty() {
                     row.with_cols(
@@ -887,12 +1036,16 @@ struct Row<'a> {
     num: u32,
     newline: &'a str,
     separator: &'a [u8],
+    quiet: &'a BTreeSet<(u32, usize)>,
 }
 
 impl Row<'_> {
     /// 预览里的一处改格子。
     fn preview(&self, idx: usize, value: &str, result: &mut EditResult) -> String {
         let previous = self.old.get(idx).map_or("", String::as_str);
+        if self.quiet.contains(&(self.num, idx)) {
+            return previous.to_string();
+        }
         result.preview.push(format!(
             "{}：{} → {}",
             cell_name(idx as u32 + 1, self.num),

@@ -559,6 +559,7 @@ fn data_sheet(sheets: &[Sheet], home: usize, data: &str) -> Result<usize> {
 pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'_>) -> Result<()> {
     let cancel = open.cancel;
     let max = open.limits.max_part;
+    super::pkg::rewritten_parts_sound(before, after, max)?;
     let (old, new) = (Zip::open(before, max)?, Zip::open(after, max)?);
     let (os, ns) = (sheets_of(&old)?, sheets_of(&new)?);
     if os.len() != ns.len()

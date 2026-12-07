@@ -1,8 +1,8 @@
 {
   "name": "excel_format",
   "title": "设置表格格式",
-  "description": "给 .xlsx、.xlsm 设格式：数字格式、字体、颜色、底色、对齐、换行、边框、列宽、行高、冻结窗格；值和公式不动。改值用 excel_edit。",
-  "details": "先用 excel_outline 看表名，用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。位置一律用现在读到的物理地址。做不到：条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（先用 excel_create 建成 .xlsx，或请用户另存成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "description": "给 .xlsx、.xlsm 设格式：数字格式、字体、颜色、底色、对齐、边框、列宽、行高、冻结窗格，合并格子、条件格式、数据验证、筛选；值和公式不动。改值用 excel_edit。",
+  "details": "先用 excel_outline 看表名（写 sheet 能看到这张表已有的条件格式和编号、数据验证、筛选），用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。merge 合并一块（至少两格，合并后只留左上角的值，别的格子要是空的），unmerge 拆开落在范围里的合并格。conditional 一项一条条件格式规则：新加的写 range 和 type，排在最前（优先级最高）；改、删用 excel_outline 列的编号写 rule（一批里都按改之前的编号），改时给了的字段换掉、别的照旧；扩展的规则（outline 标「只能看」）不能改、删；Excel 2010 起带扩展样式的数据条算一条，能删、改范围、换 type，改颜色要在 Excel 里改。validation 按范围设数据验证（像 Excel 的「数据验证」对话框），设到已有验证的格子上时新的盖掉旧的；delete=true 去掉这块上的验证。filter 每张表一处：引擎按文件里存的值（公式格按上次存的结果）算出不符合 where 的行，把它们隐藏，写好筛选条件，Excel 打开就是筛好的样子；不写 where 只放下拉箭头（已有的筛选取消，因筛选藏起来的行显示出来）；range 写空字符串去掉筛选。表格对象自带筛选，不归这里。位置一律用现在读到的物理地址。做不到：图标集条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（先用 excel_create 建成 .xlsx，或请用户另存成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动（filter 只改行的隐藏）；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -181,6 +181,345 @@
         "default": [],
         "description": "冻结或取消冻结窗格，每张表一项"
       },
+      "merge": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "有界范围，至少两格，如 A1:D1"
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "要合并的范围",
+        "details": "合并后只留左上角的值：左上角以外有不空的格子就拒绝，并说出是哪几格（先用 excel_edit 清空，或只合并空格子）。和已有的合并格交叉或重叠、碰到数组公式、表格对象、透视表的拒绝。"
+      },
+      "unmerge": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "拆开完全落在这块里的合并格，如 A1:D10"
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "要拆开的合并格",
+        "details": "值留在左上角那格。和 range 只交叉一部分的合并格拒绝；range 里没有合并格只提醒。"
+      },
+      "conditional": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "套用的范围：B2:B20、整列 B:B，几块用逗号 B2:B9,D2:D9"
+            },
+            "rule": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000,
+              "description": "改、删时：excel_outline 列的这张表上的规则编号",
+              "details": "按文件里的先后从 1 数；一批里都按改之前的编号。"
+            },
+            "delete": {
+              "type": "boolean",
+              "default": false,
+              "description": "和 rule 一起写 true：删掉这条规则"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "cell",
+                "text",
+                "formula",
+                "duplicate",
+                "unique",
+                "top",
+                "bottom",
+                "color_scale",
+                "data_bar"
+              ],
+              "description": "规则的种类；改时给了 type 就整条换成新的",
+              "details": "cell 按格子的值比（operator、value、value2）；text 格子里包含 text；formula 公式算出 TRUE；duplicate、unique 重复值、唯一值；top、bottom 最大、最小的几个（count、percent）；color_scale 色阶（colors）；data_bar 数据条（color）。前七种满足时套 fill、font_color、bold（至少给一样）。"
+            },
+            "operator": {
+              "type": "string",
+              "enum": [
+                ">",
+                ">=",
+                "<",
+                "<=",
+                "=",
+                "!=",
+                "between",
+                "not_between"
+              ],
+              "description": "type=cell：怎么比"
+            },
+            "value": {
+              "type": "string",
+              "description": "type=cell：比的值，数、文字或 = 开头的公式"
+            },
+            "value2": {
+              "type": "string",
+              "description": "between、not_between 的另一头"
+            },
+            "text": {
+              "type": "string",
+              "description": "type=text：格子里包含的这段字"
+            },
+            "formula": {
+              "type": "string",
+              "description": "type=formula：= 开头，按 range 左上角那格写",
+              "details": "相对引用按 range 左上角那格写，套到别的格子时跟着挪（如 range 是 A2:F20，写 =$C2>100 就是整行看 C 列）；算出 TRUE 就套样式。写法照 excel_edit 的公式校验。"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "description": "top、bottom：前几个（percent 时是前百分之几）；不写是 10"
+            },
+            "percent": {
+              "type": "boolean",
+              "description": "top、bottom：count 按百分比算"
+            },
+            "colors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 3,
+              "description": "color_scale：2 或 3 个 #RRGGBB，最小、[中间]、最大"
+            },
+            "color": {
+              "type": "string",
+              "description": "data_bar：条的颜色 #RRGGBB"
+            },
+            "fill": {
+              "type": "string",
+              "description": "满足时的底色 #RRGGBB"
+            },
+            "font_color": {
+              "type": "string",
+              "description": "满足时的字色 #RRGGBB"
+            },
+            "bold": {
+              "type": "boolean",
+              "description": "满足时加粗"
+            },
+            "stop": {
+              "type": "boolean",
+              "description": "满足后不再看优先级更低的规则"
+            }
+          }
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "条件格式：新加写 range 和 type；改、删写 rule",
+        "details": "新加的规则优先级最高（像 Excel 新建的排最前），原有的依次往后挪；改时原优先级不变。只改颜色、个数不变的色阶照留原来的取值点。拒绝：rule 编号不对；改、删扩展里的规则（outline 标「只能看」，请在 Excel 里改）；改带扩展样式的数据条的颜色；删的时候多给了字段（只写 rule 和 delete）；type 和给的字段对不上（如 cell 没有 operator，between 没有 value2，color_scale 不是 2 或 3 个颜色）；公式、颜色写错；字里有控制字符或超过 32767 个字。"
+      },
+      "validation": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "设在哪块，如 D2:D200、整列 D:D"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "list",
+                "whole",
+                "decimal",
+                "date",
+                "text_length",
+                "custom"
+              ],
+              "description": "允许输入什么",
+              "details": "list 下拉选项（list 或 source）；whole 整数、decimal 小数、date 日期、text_length 字数（operator、value、value2）；custom 公式算出 TRUE 才让输入（formula）。"
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 255,
+              "description": "type=list：下拉的选项，如 [\"是\",\"否\"]",
+              "details": "选项里不能有逗号（Excel 认不出），连起来总长不超过 255 字；选项多或含逗号时放进格子，用 source。"
+            },
+            "source": {
+              "type": "string",
+              "description": "type=list：选项来自哪块，如 =$H$2:$H$9",
+              "details": "也可写别的表（=选项!$A$2:$A$9）或定义的名称（=部门）。"
+            },
+            "operator": {
+              "type": "string",
+              "enum": [
+                ">",
+                ">=",
+                "<",
+                "<=",
+                "=",
+                "!=",
+                "between",
+                "not_between"
+              ],
+              "description": "whole、decimal、date、text_length 怎么比；不写是 between"
+            },
+            "value": {
+              "type": "string",
+              "description": "比的值：数、日期（2026-01-31）或 = 开头的公式"
+            },
+            "value2": {
+              "type": "string",
+              "description": "between、not_between 的另一头"
+            },
+            "formula": {
+              "type": "string",
+              "description": "type=custom：= 开头，按 range 左上角那格写"
+            },
+            "allow_blank": {
+              "type": "boolean",
+              "default": true,
+              "description": "允许留空"
+            },
+            "prompt": {
+              "type": "string",
+              "description": "选中格子时显示的提示",
+              "details": "最长 255 字。"
+            },
+            "error": {
+              "type": "string",
+              "description": "输错时的提示",
+              "details": "最长 225 字。"
+            },
+            "strict": {
+              "type": "boolean",
+              "default": true,
+              "description": "true 拒绝输错的值；false 只警告"
+            },
+            "delete": {
+              "type": "boolean",
+              "default": false,
+              "description": "true：去掉这块上的数据验证"
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 1000,
+        "default": [],
+        "description": "数据验证：按范围设下拉选项或输入限制",
+        "details": "照 Excel：设到已有验证的格子上时新的盖掉旧的（旧规则去掉这几格，整条空了就去掉），warnings 里提醒。已有的值不检查（Excel 也不查）。type 和给的字段对不上、公式写错、选项和提示里有控制字符拒绝；delete=true 时只写 range 和 delete，多给 type、prompt 这类拒绝。"
+      },
+      "filter": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "带表头行的一块，如 A1:F200 或 A1:F；空字符串去掉筛选",
+              "details": "只写 A1:F 时到有内容的最后一行。"
+            },
+            "where": {
+              "type": "array",
+              "maxItems": 10,
+              "description": "筛选条件，都要满足；不写只放下拉箭头",
+              "details": "写法同 excel_read 的 where，但每条都要写 column。同一列最多两个比较条件（>、>=、<、<=、!=、contains、not_empty 这类）。= 的值是数、百分比、日期时按值比（写成自定义筛选的等于），最多两个，不能和文字混写；是文字时可勾任意几个。",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string",
+                    "description": "列名（表头里的字）或列字母"
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "=",
+                      "!=",
+                      ">",
+                      ">=",
+                      "<",
+                      "<=",
+                      "contains",
+                      "empty",
+                      "not_empty"
+                    ],
+                    "description": "怎么比"
+                  },
+                  "value": {
+                    "type": "string",
+                    "description": "和什么比；empty、not_empty 不用写"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1000,
+                    "description": "op 为 = 时可写几个值：等于其中任一个"
+                  }
+                },
+                "required": [
+                  "column",
+                  "op"
+                ]
+              }
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 255,
+        "default": [],
+        "description": "筛选：按条件把不符合的行藏起来，每张表一处",
+        "details": "按文件里存的值比（公式格按上次存的结果），隐藏不符合的行，写 Excel 的筛选条件（下拉箭头里看得到）；结果里写筛出几行、藏了几行。已有筛选时换成新的：原来因筛选藏起来的行（在筛选范围里且隐藏）重新按新条件算，别的原因藏的行不动。拒绝：range 和表格对象重叠（表格对象自带筛选，请在 Excel 里点）、同一列超过两个比较条件、列名找不到。"
+      },
       "check_only": {
         "type": "boolean",
         "default": false,
@@ -258,7 +597,7 @@
         "items": {
           "type": "string"
         },
-        "description": "提醒，如范围扩到了整个合并格、拆分窗格换成了冻结。"
+        "description": "提醒，如范围扩到了整个合并格、拆分窗格换成了冻结、新的数据验证盖掉了旧的。"
       },
       "name": {
         "type": "string",
@@ -397,6 +736,213 @@
       },
       "expect": {
         "error": "read_only_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "merge": [
+          {
+            "sheet": "预算 表",
+            "range": "C6:E6"
+          }
+        ],
+        "unmerge": [
+          {
+            "sheet": "预算 表",
+            "range": "A1:B1"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "merge": [
+          {
+            "sheet": "预算 表",
+            "range": "A3:B3"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "先清空或只合并空格子"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "conditional": [
+          {
+            "sheet": "预算 表",
+            "range": "B3:B5",
+            "type": "cell",
+            "operator": ">",
+            "value": "1000",
+            "fill": "#FFC7CE",
+            "font_color": "#9C0006"
+          },
+          {
+            "sheet": "预算 表",
+            "range": "E3:E5",
+            "type": "data_bar",
+            "color": "#638EC6"
+          },
+          {
+            "sheet": "预算 表",
+            "rule": 1,
+            "delete": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "conditional": [
+          {
+            "sheet": "扩展",
+            "rule": 2,
+            "delete": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "只能看"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "validation": [
+          {
+            "sheet": "名单",
+            "range": "D2:D9",
+            "type": "list",
+            "list": [
+              "在职",
+              "离职"
+            ],
+            "error": "只能选在职或离职"
+          },
+          {
+            "sheet": "名单",
+            "range": "C2:C9",
+            "delete": true
+          },
+          {
+            "sheet": "汇总",
+            "range": "B5:B20",
+            "type": "date",
+            "operator": ">=",
+            "value": "2026-01-01",
+            "strict": false
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "盖掉",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "validation": [
+          {
+            "sheet": "名单",
+            "range": "D2:D9",
+            "type": "list",
+            "list": [
+              "是,对",
+              "否"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "逗号"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "filter": [
+          {
+            "sheet": "名单",
+            "range": "A1:D9",
+            "where": [
+              {
+                "column": "分数",
+                "op": ">=",
+                "value": "80"
+              }
+            ]
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "筛出 4 行，藏了 4 行",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "filter": [
+          {
+            "sheet": "名单",
+            "range": "A1:D9"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "原来筛掉的 5 行显示出来了",
+        "data": {
+          "name": "objects.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "filter": [
+          {
+            "sheet": "明细",
+            "range": "A1:D5",
+            "where": [
+              {
+                "column": "数量",
+                "op": ">",
+                "value": "1"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "表格对象自带筛选"
       }
     }
   ]

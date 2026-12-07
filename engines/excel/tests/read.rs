@@ -143,7 +143,8 @@ fn what_keeps_rows_fixed() {
         [
             // 有图的表：图表和图片跟着增删行列移，不算
             vec![],
-            vec![Fixed::Comments],
+            // 备注跟着增删行列走（1.2.0），不算；新式批注才挡（见 tests/objects.rs）
+            vec![],
             // 表格对象不挡增删行（1.1.0），列在概况的表格对象里。
             vec![],
             vec![Fixed::Pivot],
@@ -529,6 +530,12 @@ fn outline_lists_at_most_twenty_areas() {
         tables: vec![],
         pivots: vec![],
         pivot_sources: vec![],
+        counts: None,
+        filter: None,
+        conditional: None,
+        validations: None,
+        notes: None,
+        links: None,
     };
     assert_eq!(
         o.text(),

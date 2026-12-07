@@ -23,6 +23,23 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **core `office`**：`Slot::reserve`（槽位里的新名字，给 Office 另存、导出用）、`Slot::renamed`（另存后文档改了名）；宏设置的原值记进槽位目录的 `macro-setting`，没还原成功时下一次 `take` 先还原；清旧副本时连 `~$` 开头的锁文件一起删；`Stuck` 的说法改成「没在时限内做完（多半停在一个对话框上）」；`Script` 的说明不再带 `open`、`osascript` 的原话（可能有路径、是英文），只留错误号。
 - **engine-excel 的 Rust 接口**：`tools::toolkit*` 交回 `Toolkit<Settings>`（原来是 `Toolkit<Limits>`），`Settings { limits, office }`，新增 `toolkit_for(Settings)`；`toolkit()`、`toolkit_with(Limits)` 照旧能用。新模块 `calc`、`office`、`pages`，`Office`（`Excel`，feature `samples` 下另有 `Fake`）。`Error` 多了 `Excel`、`NoFormulas`、`NoPages`、`Macros`、`BadPages`、`RenderFailed`。engine-excel 在 Mac 上依赖 engine-pdf。
 
+### 第 3 期：表上的基础对象（Excel）
+
+站主定：并进现有工具、筛选由引擎筛好、新批注写成备注。决定 `engines/excel/docs/decisions/0014`，做法 `engines/excel/docs/design.md` §7、§7.1、§7.2、§7.5、§7.6。
+
+- **`excel_outline`**：写了 `sheet` 时列出这张表的条件格式（带编号，扩展里的标「扩展，只能看」）、数据验证、备注（新式批注标出来）、超链接、筛选，最后一行是整份的定义的名称；不写 `sheet` 时开头加「；定义的名称 N 个」，每张表那一行末尾加条数和筛选范围。`data`：每张表多 `counts`、有筛选才给的 `filter`，写了 `sheet` 再给 `conditional`、`validations`、`notes`、`links`；整份的 `names` 总在（不认的格式是空数组）。
+- **不能增删行列的原因变了**：备注（旧式批注）不再算，`fixed` 的 `comments` 只指新式批注（标签「新式批注」）；新的一种 `form_control`（「表单控件」，表上的 VML 里有复选框、按钮这些）。
+- **`excel_format` 新参数**：`merge`、`unmerge`（合并、拆开）、`conditional`（条件格式：加、按编号改、删，九种类型）、`validation`（数据验证：设、按范围删，新的盖掉旧的）、`filter`（筛选：引擎把不符合的行藏起来、写下拉条件，数和日期的 `=` 写成自定义筛选的等于、最多两个；不写 `where` 只放箭头或取消筛选）。Excel 2010 起带扩展样式的数据条能删、改范围、换 type，扩展里的那一半跟着走；删条件格式、数据验证时多给字段拒绝。
+- **`excel_edit` 新参数**：`replace`（查找替换，CSV、TSV 也能换值）、`fill`（往下、往右填充）、`sort`（排序，最多 3 个键；范围收到有格子的地方；文字按编码比，汉字按 GBK，常用简体字近似拼音序，标点、重音字母、繁体字可能和 Excel 不同）、`notes`（备注：加、改、删；新式批注只能删）、`links`（超链接：网址或文件里的位置，加、换、删；网址里的空格、汉字编码成 `%XX`）。一批的 `replace`、`fill`、`sort` 一共最多动 100 万格；写进格子、备注、超链接、条件格式、数据验证的字有控制字符或超长（32767 字，公式 8192 字）拒绝。
+- **`excel_edit` 增删行列**：有备注的表能增删行列了（几张表加备注各用自己的 VML 编号段，满 1024 个另开一段），备注跟着格子挪，删掉的格子上的备注一起删（提醒）；停在加的位置上的条件格式、数据验证范围和用户定义的名称扩进新行列；分页符、允许编辑的区域、忽略错误的设置跟着挪；公式里小写的整列（`a:c`）也挪。拒绝的原因里「批注」换成「新式批注」「表单控件」「读不懂的备注」三种。
+- **说法改了的提醒**：格子公式的「范围会扩进新行」改成「（=…）的范围扩进了新行」；条件格式、数据验证、名称的末尾扩统一说「…扩进了新行（列）」。三个改的工具「至少给一项」的 `bad_args` 提示加上了新参数。
+- **`excel_sheet` 新参数 `names`**：定义的名称的新加（整份、局部）、改指向、改名（公式、条件格式、数据验证、超链接、别的名称、图表、计算列、透视数据源里用到的跟着改，字符串、INDIRECT 里的只提醒）、删除（被用到就拒绝并列出前几处）、备注。内置名称（打印区域这类）不能动；`names` 不能和删表、复制表同一批。
+- **engine-excel 的 Rust 接口**：
+  - 新的公开类型：`AutoFilter`、`CfRule`、`DataCheck`、`DefinedName`、`Dxf`、`FilterColumn`、`FilterCond`、`Link`、`Note`、`SheetObjects`（读的一侧，`objects`）；`Counts`、`CondItem`、`CheckItem`、`FilterInfo`、`FilterItem`（概况）；`edit::{Replace, ReplaceIn, Fill, Direction, Sort, SortKey, NoteEdit, LinkEdit}`；`format::{MergeRange, Conditional, Validation, Filter, FilterWhere}`；`sheets::NameEdit`。
+  - 结构多了字段：`Outline.names`；`SheetOutline` 的 `counts`、`filter`、`conditional`、`validations`、`notes`、`links`；`edit::Edit` 的 `replace`、`fill`、`sort`、`notes`、`links`；`format::FormatRequest` 的 `merge`、`unmerge`、`conditional`、`validation`、`filter`；`sheets::SheetEdit` 的 `names`。没写 `..Default::default()` 的结构字面量编不过。
+  - `Fixed` 多了 `FormControl`（`Fixed` 没标 `#[non_exhaustive]`，穷举 `match` 的调用方要加一支；两个 App 都没 `match` 它）。`Fixed::Comments` 只指新式批注。
+- **修了**：读定义的名称时，名字以多字节字符开头、长过 6 个字节的会在查 `_xlnm.` 时崩（按字节切到字符中间）。
+
 ### App 升级要改什么（到时）
 
 - 读 `engine tools` 的不用改代码：重装 `engine` 后拿到的就是短版。
@@ -31,6 +48,7 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - 测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
 - 把 engine-excel 编进去、类型里写了 `Toolkit<Limits>` 的：改成 `Toolkit<engine_excel::tools::Settings>`。
 - 工具多了 `excel_calc`、`excel_pages`（会在用户屏幕后台开 Excel、页图是附件）：要不要给模型、Pomelo 给不给柚子，到第 7 期接 Pomelo 时定；测试里不想开真 Excel 的用 `toolkit_for(Settings { office: Office::Fake, .. })`（feature `samples`）。
+- 第 3 期：直接构造 `edit::Edit`、`format::FormatRequest`、`sheets::SheetEdit` 的要补新字段（或写 `..Default::default()`）；`match` 了 `Fixed` 的加 `FormControl`。读 `excel_outline` 的 `fixed` 文字的：备注不再挡增删行列，多了「表单控件」。
 
 ## 1.1.1（2026-12-06）
 

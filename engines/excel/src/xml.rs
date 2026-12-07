@@ -1,21 +1,135 @@
 //! XML 小工具（读、写、核对共用）：取属性、转义和反转义、OOXML 字符串里的 `_xHHHH_`。
-//! 两棵小元素树：`patch` 记原文位置、按位置换掉一段（图表）；`tree` 整棵重写、没动的照原样（样式表、窗格）。
+//! 三棵小元素树：`el` 只读、整棵读进来（概况列表上的对象）；`patch` 记原文位置、按位置换掉一段（图表）；`tree` 整棵重写、没动的照原样（样式表、窗格）。
 
+pub(crate) mod el;
 pub(crate) mod patch;
 pub(crate) mod tree;
 
 use quick_xml::events::BytesStart;
 
-/// 属性值（按本地名找，`r:id` 写 `id`），反转义过。
+/// CT_Worksheet 里直属元素的先后（ECMA-376 §18.3.1.99）。写入器往表里插元素、核对查先后都照它；不照这个先后
+/// Excel 打开时会弹修复框。
+pub(crate) const WORKSHEET_ORDER: &[&str] = &[
+    "sheetPr",
+    "dimension",
+    "sheetViews",
+    "sheetFormatPr",
+    "cols",
+    "sheetData",
+    "sheetCalcPr",
+    "sheetProtection",
+    "protectedRanges",
+    "scenarios",
+    "autoFilter",
+    "sortState",
+    "dataConsolidate",
+    "customSheetViews",
+    "mergeCells",
+    "phoneticPr",
+    "conditionalFormatting",
+    "dataValidations",
+    "hyperlinks",
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+    "customProperties",
+    "cellWatches",
+    "ignoredErrors",
+    "smartTags",
+    "drawing",
+    "legacyDrawing",
+    "legacyDrawingHF",
+    "drawingHF",
+    "picture",
+    "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
+    "extLst",
+];
+
+/// CT_Workbook 里直属元素的先后（ECMA-376 §18.2.27）。
+pub(crate) const WORKBOOK_ORDER: &[&str] = &[
+    "fileVersion",
+    "fileSharing",
+    "workbookPr",
+    "workbookProtection",
+    "bookViews",
+    "sheets",
+    "functionGroups",
+    "externalReferences",
+    "definedNames",
+    "calcPr",
+    "oleSize",
+    "customWorkbookViews",
+    "pivotCaches",
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+/// 一格文字最多多少个 UTF-16 单位（Excel 的上限）。
+pub(crate) const MAX_TEXT: usize = 32_767;
+/// 公式最多多少个字（Excel 的上限）。
+pub(crate) const MAX_FORMULA: usize = 8192;
+
+/// XML 1.0 能存的字：Tab、换行、回车以外的控制字符，和 U+FFFE、U+FFFF 都不行（写进去 Excel 会弹修复框）。
+pub(crate) fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
+
+/// 请求里要写进文件的一段字：只有 XML 能存的字、不超过 32767 个字（一格的上限）。不行交一句原因。
+/// 改文件的工具凡是请求能给字符串的地方都先过它。
+pub(crate) fn text_ok(s: &str) -> Result<(), String> {
+    if let Some(c) = s.chars().find(|c| !xml_char(*c)) {
+        return Err(format!(
+            "含 XML 存不了的字符（U+{:04X}，控制字符这类），去掉再写",
+            c as u32
+        ));
+    }
+    if s.encode_utf16().count() > MAX_TEXT {
+        return Err(format!("超过 {MAX_TEXT} 个字"));
+    }
+    Ok(())
+}
+
+/// 要写进文件的公式：只有 XML 能存的字、不超过 8192 个字。
+pub(crate) fn formula_ok(f: &str) -> Result<(), String> {
+    if let Some(c) = f.chars().find(|c| !xml_char(*c)) {
+        return Err(format!(
+            "公式里含 XML 存不了的字符（U+{:04X}，控制字符这类）",
+            c as u32
+        ));
+    }
+    if f.chars().count() > MAX_FORMULA {
+        return Err(format!("公式超过 {MAX_FORMULA} 个字"));
+    }
+    Ok(())
+}
+
+/// 属性值（按本地名找，`r:id` 写 `id`），照 XML 的规矩规范化、反转义过。
 pub(crate) fn attr(e: &BytesStart, key: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| AsRef::<str>::as_ref(&a.key.local_name()) == key)
-        .and_then(|a| {
-            quick_xml::escape::unescape(&a.value)
-                .ok()
-                .map(|v| v.into_owned())
-        })
+        .and_then(|a| attr_value(&a.value))
+}
+
+/// 属性值的原文 → 读到的值：照 XML 1.0 §3.3.3，原样的换行、回车、Tab 都算一个空格（`\r\n` 算一个），
+/// 再反转义（`&#10;` 这样写的换行留着）。转义写错交 `None`。
+pub(crate) fn attr_value(s: &str) -> Option<String> {
+    let s = if s.contains(['\n', '\r', '\t']) {
+        std::borrow::Cow::Owned(s.replace("\r\n", " ").replace(['\n', '\r', '\t'], " "))
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    };
+    quick_xml::escape::unescape(&s).ok().map(|v| v.into_owned())
 }
 
 /// 写进 XML 元素的字：转义 `&`、`<`、`>`。
@@ -25,9 +139,15 @@ pub(crate) fn esc(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// 写进 XML 属性的字：再转义 `"`。
+/// 写进 XML 属性的字：再转义 `"`，换行、回车、Tab 写成字符引用（原样写会被 XML 的属性值规范化成空格）。
 pub(crate) fn esc_attr(s: &str) -> String {
-    esc(s).replace('"', "&quot;")
+    let out = esc(s).replace('"', "&quot;");
+    if !out.contains(['\n', '\r', '\t']) {
+        return out;
+    }
+    out.replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;")
 }
 
 /// 元素里的字（读 .xlsx 用）：先照 XML 的规矩把原样的换行（`\r\n`、`\r`）统一成 `\n`，再反转义（`&#13;` 这样写的回车留着）。
@@ -105,6 +225,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_xml_can_hold() {
+        assert!(text_ok("两行\n\t好").is_ok());
+        assert!(text_ok("a\u{1}b").unwrap_err().contains("U+0001"));
+        assert!(text_ok("\u{fffe}").is_err());
+        assert!(text_ok(&"字".repeat(MAX_TEXT + 1)).is_err());
+        assert!(formula_ok(&"1+".repeat(4097)).is_err());
+        assert!(formula_ok("SUM(A1:A3)").is_ok());
+        assert!(formula_ok("\u{b}").is_err());
+    }
+
+    #[test]
     fn escapes() {
         assert_eq!(unescape_text("a\r\nb\rc&#13;&amp;"), "a\nb\nc\r&");
         assert_eq!(unescape_raw("a\r\nb&amp;"), "a\r\nb&");
@@ -113,5 +244,11 @@ mod tests {
         assert_eq!(ooxml_unescape("no_x00escape"), "no_x00escape");
         assert_eq!(ooxml_escape("a_x000D_b"), "a_x005F_x000D_b");
         assert_eq!(esc_attr("<\"&>"), "&lt;&quot;&amp;&gt;");
+        // 属性里的换行、回车、Tab 写成字符引用，读回来还是原样。
+        assert_eq!(esc_attr("a\nb\r\tc"), "a&#10;b&#13;&#9;c");
+        assert_eq!(unescape_raw(&esc_attr("两\n行")), "两\n行");
+        assert_eq!(attr_value(&esc_attr("两\n行")).unwrap(), "两\n行");
+        // 原样写的换行读回来是空格（Excel 也这样读）。
+        assert_eq!(attr_value("两\r\n行\t!").unwrap(), "两 行 !");
     }
 }

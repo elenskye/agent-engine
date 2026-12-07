@@ -37,6 +37,7 @@ mod flow;
 pub mod format;
 mod formula;
 pub mod numbers;
+mod objects;
 pub mod office;
 mod old;
 pub mod pages;
@@ -56,7 +57,8 @@ mod xml2003;
 
 pub use addr::Area;
 pub use book::{
-    Book, Fixed, Limits, Open, Outline, Row, Sheet, SheetInfo, SheetKind, SheetOutline, Visibility,
+    Book, CheckItem, CondItem, Counts, FilterInfo, FilterItem, Fixed, Limits, Open, Outline, Row,
+    Sheet, SheetInfo, SheetKind, SheetOutline, Visibility,
 };
 pub use calc::{Calc, CalcAsk, CalcCell};
 pub use cancel::{Cancel, Cancelled};
@@ -67,6 +69,10 @@ pub use engine_core::encoding::{DetectedBy, Encoding, Newline};
 pub use engine_core::find::{Found, Hit, Match, Query, Source};
 pub use error::{Error, Result};
 pub use find::{ExcelLoc, FindScope, Hidden, Part, Within};
+pub use objects::{
+    AutoFilter, CfRule, DataCheck, DefinedName, Dxf, FilterColumn, FilterCond, Link, Note,
+    SheetObjects,
+};
 pub use office::Office;
 pub use pages::{PagesAsk, Printed};
 pub use read::{Cond, Grid, GridRow, Op, Read, Rows, View};

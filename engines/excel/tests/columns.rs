@@ -47,8 +47,8 @@ fn a_month_column_joins_the_totals() {
     assert_eq!(
         result.warnings,
         [
-            "表「开销」D2（=SUM(B2:C2)） 的范围会扩进新列",
-            "表「开销」D3（=SUM(B3:C3)） 的范围会扩进新列",
+            "表「开销」D2（=SUM(B2:C2)）的范围扩进了新列",
+            "表「开销」D3（=SUM(B3:C3)）的范围扩进了新列",
         ]
     );
     let out = result.bytes.unwrap();

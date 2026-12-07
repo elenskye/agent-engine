@@ -51,6 +51,81 @@ impl Sheet {
         }
     }
 
+    /// 照写好的值写一格（不再按样子认）：查找替换、超链接的显示字用。
+    pub(super) fn put(
+        &mut self,
+        styles: &mut Styles,
+        has_styles: bool,
+        (col, row): (u32, u32),
+        value: Typed,
+    ) {
+        let (at, ci) = self.slot((col, row));
+        let pfx = self.pfx.clone();
+        fill(
+            &mut self.rows[at].cells[ci],
+            styles,
+            has_styles,
+            value,
+            &pfx,
+        );
+        self.changed = true;
+    }
+
+    /// 要写的那一格的位置（行、格的下标）：没有就建（新格子照行、列的样式）；共享公式的主格先展开子格。
+    fn slot(&mut self, (col, row): (u32, u32)) -> (usize, usize) {
+        let master_si = self
+            .rows
+            .binary_search_by_key(&row, |r| r.r)
+            .ok()
+            .map(|i| &self.rows[i].cells)
+            .and_then(|cells| {
+                let j = cells.binary_search_by_key(&col, |c| c.col).ok()?;
+                Some(&cells[j])
+            })
+            .and_then(|c| c.f.as_ref())
+            .filter(|f| f.kind == FKind::Shared && !f.text.is_empty())
+            .and_then(|f| f.si);
+        if let Some(si) = master_si {
+            self.expand_shared(Some(si));
+        }
+        let at = match self.rows.binary_search_by_key(&row, |r| r.r) {
+            Ok(i) => i,
+            Err(i) => {
+                self.rows.insert(
+                    i,
+                    Row {
+                        r: row,
+                        ..Row::default()
+                    },
+                );
+                i
+            }
+        };
+        let style = self.new_cell_style(&self.rows[at], col);
+        let r = &mut self.rows[at];
+        let ci = match r.cells.binary_search_by_key(&col, |c| c.col) {
+            Ok(i) => i,
+            Err(i) => {
+                r.cells.insert(
+                    i,
+                    Cell {
+                        col,
+                        s: style,
+                        t: None,
+                        other: String::new(),
+                        f: None,
+                        v: None,
+                        is_raw: None,
+                        rest: String::new(),
+                        raw: None,
+                    },
+                );
+                i
+            }
+        };
+        (at, ci)
+    }
+
     pub(super) fn set(
         &mut self,
         styles: &mut Styles,
@@ -63,9 +138,13 @@ impl Sheet {
         // 改掉共享公式主格之前先展开子格。
         let master_si = self
             .rows
-            .iter()
-            .find(|r| r.r == row)
-            .and_then(|r| r.cells.iter().find(|c| c.col == col))
+            .binary_search_by_key(&row, |r| r.r)
+            .ok()
+            .map(|i| &self.rows[i].cells)
+            .and_then(|cells| {
+                let j = cells.binary_search_by_key(&col, |c| c.col).ok()?;
+                Some(&cells[j])
+            })
             .and_then(|c| c.f.as_ref())
             .filter(|f| f.kind == FKind::Shared && !f.text.is_empty())
             .and_then(|f| f.si);

@@ -1,9 +1,11 @@
-//! 增删行列后表尾跟着行列走的东西：条件格式、数据验证的范围（`sqref`），超链接的格子（`ref`）和位置
-//! （`location`）。calamine 读不出这些，这里自己解压、自己读新旧两份工作表 XML，按整批的行列去向（`Rows`）
-//! 算出每条该变成什么，逐条比。整段落空的那几段去掉，一段不剩的整条去掉（照 Excel）。不调用写入器的函数。
+//! 增删行列后表尾跟着行列走的东西：条件格式、数据验证、允许编辑的区域、忽略错误的设置的范围（`sqref`），
+//! 超链接的格子（`ref`）和位置（`location`），分页符。calamine 读不出这些，这里自己解压、自己读新旧两份工作表
+//! XML，按整批的行列去向（`Rows`）算出每条该变成什么，逐条比。整段落空的那几段去掉，一段不剩的整条去掉
+//! （照 Excel）；条件格式、数据验证停在加行（列）位置上的那几段扩进新行（列），和格子里的合计同一条规则
+//! （`span`）。分页符跟着它下面那一行（右边那一列）走，那一行删了分页符就没了。不调用写入器的函数。
 
 use super::pkg::Zip;
-use super::{At, Plan, Rows, Where, moved};
+use super::{At, Line, Plan, Rows, Where, moved, span};
 use crate::addr::{Area, MAX_COL, MAX_ROW};
 use crate::error::{Error, Result};
 use crate::xml::attr;
@@ -33,7 +35,10 @@ fn rules(xml: &str) -> Result<Vec<Rule>> {
             Ok(Event::Empty(e) | Event::Start(e)) => {
                 let name = e.local_name().as_ref().to_string();
                 let key = match name.as_str() {
-                    "conditionalFormatting" | "dataValidation" => "sqref",
+                    "conditionalFormatting"
+                    | "dataValidation"
+                    | "protectedRange"
+                    | "ignoredError" => "sqref",
                     "hyperlink" => "ref",
                     _ => continue,
                 };
@@ -53,29 +58,113 @@ fn rules(xml: &str) -> Result<Vec<Rule>> {
     }
 }
 
-/// 一个方向上 `a..=b` 这一段的去向；整段删光交 `None`。停在最后一行（列）的末端不动。
-fn ends(lines: Option<&Rows>, a: u32, b: u32) -> Option<(u32, u32)> {
+/// 一个方向上 `a..=b` 这一段的去向；整段删光交 `None`。停在最后一行（列）的末端不动。`grow` 时停在加行
+/// （列）位置上的扩进新行（列）。
+fn ends(lines: Option<&Rows>, a: u32, b: u32, grow: bool) -> Option<(u32, u32)> {
     let Some(lines) = lines else {
         return Some((a, b));
     };
-    let first = lines.place(lines.alive_from(At::Old(a))?)?;
-    let last = if b == lines.max {
-        lines.max
-    } else {
-        lines.place(lines.alive_until(At::Old(b))?)?
+    let line = Line {
+        lines,
+        own: None,
+        at: None,
     };
-    (first <= last).then_some((first, last))
+    span(line, grow, false, a, b)
 }
 
-/// 比每张表的条件格式、数据验证、超链接。`plan` 没有任何增删时不用比。
+/// 分页符：(有没有这个元素, `count`, `manualBreakCount`, 每个的 (`id`, 是不是手动的))。
+type Breaks = (bool, Option<u32>, Option<u32>, Vec<(u32, bool)>);
+
+/// 一张表的行分页符、列分页符。
+fn breaks(xml: &str) -> Result<[Breaks; 2]> {
+    let mut out: [Breaks; 2] = Default::default();
+    let mut current: Option<usize> = None;
+    let mut r = Reader::from_str(xml);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                let which = match e.local_name().as_ref() {
+                    "rowBreaks" => Some(0),
+                    "colBreaks" => Some(1),
+                    "brk" => {
+                        if let Some(k) = current {
+                            let id = attr(&e, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+                            let man = matches!(attr(&e, "man").as_deref(), Some("1" | "true"));
+                            out[k].3.push((id, man));
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(k) = which {
+                    let num = |key: &str| attr(&e, key).and_then(|v| v.parse().ok());
+                    out[k].0 = true;
+                    out[k].1 = num("count");
+                    out[k].2 = num("manualBreakCount");
+                    current = Some(k);
+                }
+            }
+            Ok(Event::End(e)) if matches!(e.local_name().as_ref(), "rowBreaks" | "colBreaks") => {
+                current = None
+            }
+            Ok(Event::Eof) => return Ok(out),
+            Err(_) => return Err(Error::VerifyFailed),
+            _ => {}
+        }
+    }
+}
+
+/// 改完后的分页符该是什么样：`id` 是上面那一行（左边那一列）的号，跟着下面那一行走。
+fn breaks_follow(was: &Breaks, got: &Breaks, lines: Option<&Rows>) -> Result<()> {
+    let Some(lines) = lines else {
+        return if was == got {
+            Ok(())
+        } else {
+            Err(Error::VerifyFailed)
+        };
+    };
+    let want: Vec<(u32, bool)> = was
+        .3
+        .iter()
+        .filter_map(|&(id, man)| {
+            let below = lines.place(At::Old(id + 1))?;
+            (below <= lines.max).then_some((below - 1, man))
+        })
+        .collect();
+    let ok = if want.is_empty() {
+        !got.0
+    } else {
+        let manual = want.iter().filter(|b| b.1).count() as u32;
+        got.0
+            && got.3 == want
+            && was.1.is_none_or(|_| got.1 == Some(want.len() as u32))
+            && was.2.is_none_or(|_| got.2 == Some(manual))
+    };
+    if ok { Ok(()) } else { Err(Error::VerifyFailed) }
+}
+
+/// 请求里的表名是不是这张表（只有一张表时可以不写，大小写不同也认）。
+pub(super) fn named(asked: &str, name: &str, count: usize) -> bool {
+    let asked = asked.trim();
+    (asked.is_empty() && count == 1) || asked.to_lowercase() == name.to_lowercase()
+}
+
+/// 比每张表的条件格式、数据验证、超链接；改了超链接的表另比（`links`），排过序的表不该还有排序状态，
+/// 备注在 `notes`。没有增删、也没改超链接、备注、排序时不用比。
 pub(super) fn compare_tails(
     before: &[u8],
     after: &[u8],
     plan: &Plan<'_>,
+    request: &crate::edit::Edit,
     max: u64,
     cancel: Option<&crate::Cancel>,
 ) -> Result<()> {
-    if plan.sheets.is_empty() && plan.cols.is_empty() {
+    if plan.sheets.is_empty()
+        && plan.cols.is_empty()
+        && request.links.is_empty()
+        && request.notes.is_empty()
+        && request.sort.is_empty()
+    {
         return Ok(());
     }
     let old = Zip::open(before, max)?;
@@ -89,8 +178,27 @@ pub(super) fn compare_tails(
             c.check()?;
         }
         let (Some(a), Some(b)) = (a, b) else { continue };
-        let was = rules(&old.text(a)?.ok_or(Error::VerifyFailed)?)?;
-        let got = rules(&new.text(b)?.ok_or(Error::VerifyFailed)?)?;
+        let (old_xml, new_xml) = (
+            old.text(a)?.ok_or(Error::VerifyFailed)?,
+            new.text(b)?.ok_or(Error::VerifyFailed)?,
+        );
+        let count = old_sheets.len();
+        let links: Vec<&crate::edit::LinkEdit> = request
+            .links
+            .iter()
+            .filter(|l| named(&l.sheet, name, count))
+            .collect();
+        if request.sort.iter().any(|s| named(&s.sheet, name, count)) {
+            super::links::no_sort_state(&new_xml)?;
+        }
+        let (mut was, mut got) = (rules(&old_xml)?, rules(&new_xml)?);
+        if !links.is_empty() {
+            super::links::well_formed(&new_xml)?;
+            super::links::check(&old, &new, (name, a, b), &links, plan)?;
+            was.retain(|r| r.0 != "hyperlink");
+            got.retain(|r| r.0 != "hyperlink");
+        }
+        let (was_breaks, got_breaks) = (breaks(&old_xml)?, breaks(&new_xml)?);
         let (rows, cols) = (plan.rows(name), plan.cols(name));
         let here = Where {
             here: Some(name),
@@ -103,11 +211,12 @@ pub(super) fn compare_tails(
         let want: Vec<Rule> = was
             .into_iter()
             .filter_map(|(kind, pieces, location)| {
+                let grow = matches!(kind.as_str(), "conditionalFormatting" | "dataValidation");
                 let pieces: Vec<_> = pieces
                     .into_iter()
                     .filter_map(|(c1, r1, c2, r2)| {
-                        let (r1, r2) = ends(rows, r1, r2)?;
-                        let (c1, c2) = ends(cols, c1, c2)?;
+                        let (r1, r2) = ends(rows, r1, r2, grow)?;
+                        let (c1, c2) = ends(cols, c1, c2, grow)?;
                         Some((c1, r1, c2, r2))
                     })
                     .collect();
@@ -123,6 +232,13 @@ pub(super) fn compare_tails(
         {
             return Err(Error::VerifyFailed);
         }
+        breaks_follow(&was_breaks[0], &got_breaks[0], rows)?;
+        breaks_follow(&was_breaks[1], &got_breaks[1], cols)?;
     }
-    Ok(())
+    let both: Vec<_> = old_sheets
+        .into_iter()
+        .zip(new_sheets)
+        .map(|((name, a), (_, b))| (name, a, b))
+        .collect();
+    super::notes::compare_notes(&old, &new, &both, plan, request)
 }

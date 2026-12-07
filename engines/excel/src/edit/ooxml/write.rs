@@ -94,7 +94,7 @@ pub(super) fn steps(ops: &[Op]) -> Vec<Step<'_>> {
                 col_values.insert((sheet.as_str(), *after), (*from_row, cols.as_slice()));
             }
             Op::DeleteCol { sheet, col } => col_gone.push((sheet.as_str(), *col)),
-            Op::Cell { .. } => {}
+            _ => {}
         }
     }
     let (row_adds, row_deletes) = line_steps(row_adds, row_gone);
@@ -160,18 +160,71 @@ pub(super) fn apply_edits(
     let mut workbook = pkg.read(&paths.workbook)?.ok_or_else(bad)?;
     let (date1904, has_styles) = (book.date1904, book.has_styles);
     let strings = std::mem::take(&mut book.strings);
-    // 先按原行号修改格子。
+    let mut parts = Parts::new(&pkg);
+    // 先按原行号修改格子（改格子、查找替换、超链接的显示字），再填充、排序。
     for op in ops {
         check_cancel(cancel)?;
-        if let Op::Cell { sheet, cell, value } = op {
-            let i = book.sheet_index(sheet)?;
-            let (col, row) = parse_addr(cell).ok_or_else(|| format!("「{cell}」不是格子的位置"))?;
-            let styles = &mut book.styles;
-            book.sheets[i].set(styles, has_styles, date1904, &strings, (col, row), value)?;
+        match op {
+            Op::Cell { sheet, cell, value } => {
+                let i = book.sheet_index(sheet)?;
+                let (col, row) =
+                    parse_addr(cell).ok_or_else(|| format!("「{cell}」不是格子的位置"))?;
+                let styles = &mut book.styles;
+                book.sheets[i].set(styles, has_styles, date1904, &strings, (col, row), value)?;
+            }
+            Op::Put { sheet, cell, value } => {
+                let i = book.sheet_index(sheet)?;
+                let (col, row) =
+                    parse_addr(cell).ok_or_else(|| format!("「{cell}」不是格子的位置"))?;
+                let styles = &mut book.styles;
+                book.sheets[i].put(styles, has_styles, (col, row), value.clone());
+            }
+            _ => {}
         }
     }
-    // 超链接随行列删掉时，它们的关系也要去掉：先记下原来用到的。
+    for op in ops {
+        check_cancel(cancel)?;
+        match op {
+            Op::Fill { sheet, area, right } => {
+                let i = book.sheet_index(sheet)?;
+                book.sheets[i].fill_area(*area, *right);
+            }
+            Op::Sort {
+                sheet,
+                cols,
+                first,
+                order,
+            } => {
+                let i = book.sheet_index(sheet)?;
+                let s = &mut book.sheets[i];
+                s.sort_rows(*cols, *first, order);
+                s.tail = without_sort_state(&s.tail)?;
+            }
+            _ => {}
+        }
+    }
+    // 超链接：一张表一次改完表尾和关系。
+    for i in 0..book.sheets.len() {
+        let name = book.sheets[i].name.clone();
+        let edits: Vec<(u32, u32, Option<&NewLink>)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Link {
+                    sheet,
+                    col,
+                    row,
+                    link,
+                } if *sheet == name => Some((*col, *row, link.as_ref())),
+                _ => None,
+            })
+            .collect();
+        write_links(&mut book.sheets[i], &edits, &mut parts)?;
+    }
+    // 超链接随行列删掉时，它们的关系也要去掉：先记下这一刻用到的。
     let old_links: Vec<_> = book.sheets.iter().map(|s| link_ids(&s.tail)).collect();
+    // 备注：先改部件，同一批的增删行列再挪改过的。
+    let mut notes = NoteFollow::read(&pkg, &book)?;
+    write_notes(&mut book, ops, &mut notes, &mut parts)?;
     // 再按和顺序无关的步骤增删行、列。
     let mut done: Vec<(String, Axis, u32, u32)> = vec![];
     let mut follow = Follow::read(&pkg, &book, cancel)?;
@@ -216,6 +269,7 @@ pub(super) fn apply_edits(
             _ => vec![],
         };
         follow.moved(&name, m)?;
+        notes.moved(&name, m)?;
         let styles = &mut book.styles;
         match &step {
             Step::Add { after, .. } => {
@@ -257,6 +311,8 @@ pub(super) fn apply_edits(
         }
     }
     workbook = with_recalc(&workbook);
+    // 备注一条不剩时，表上的 legacyDrawing 要在写出表之前去掉。
+    let note_out = notes.finish(&mut book)?;
     let mut changed: HashMap<String, String> = book
         .sheets
         .iter()
@@ -279,11 +335,21 @@ pub(super) fn apply_edits(
             continue;
         }
         let part = rels_of(&s.part);
-        if let Some(rels) = pkg.read(&part)?
+        if let Some(rels) = parts.text(&part)?
             && let Some(new) = rels_without_links(&rels, &gone, &changed[&s.part])?
         {
-            changed.insert(part, new);
+            parts.put(&part, new);
         }
+    }
+    // 去掉的备注部件：表的关系里指着它们的去掉。
+    for (sheet_part, ids) in &note_out.rels {
+        parts.drop_rels(sheet_part, ids)?;
+    }
+    for (path, xml) in note_out.replaced {
+        parts.put(&path, xml);
+    }
+    for path in &note_out.removed {
+        parts.remove(path);
     }
     let styles_xml = if book.styles.xfs.len() > book.styles.read {
         match &paths.styles {
@@ -303,6 +369,13 @@ pub(super) fn apply_edits(
         {
             job.replaced.insert(name.into(), new);
         }
+    }
+    let types = match job.replaced.get(CONTENT_TYPES) {
+        Some(x) => Some(x.clone()),
+        None => pkg.read(CONTENT_TYPES)?,
+    };
+    if let Some(new) = parts.finish(&mut job, types)? {
+        job.replaced.insert(CONTENT_TYPES.into(), new);
     }
     if let Some(xml) = styles_xml {
         job.replaced

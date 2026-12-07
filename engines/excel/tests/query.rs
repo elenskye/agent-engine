@@ -451,6 +451,34 @@ fn shared_formulas_when_starting_below_the_master() {
     }
 }
 
+#[test]
+fn shared_formulas_know_the_defined_names() {
+    // A2 是主格 `SUM(tax:vat)+A1`，B2 是往右一列的子格；tax、vat 是名称，不是列，不能跟着挪。
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let sheet = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"{ns}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><f t=\"shared\" ref=\"A2:B2\" si=\"0\">SUM(tax:vat)+A1</f><v>4</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>5</v></c></row></sheetData></worksheet>"
+    );
+    let workbook = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"{ns}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"表\" sheetId=\"1\" r:id=\"rId1\"/></sheets><definedNames><definedName name=\"tax\">表!$A$1</definedName><definedName name=\"vat\">表!$B$1</definedName></definedNames></workbook>"
+    );
+    let bytes = samples::zipped(&[
+        ("[Content_Types].xml", br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#),
+        ("_rels/.rels", br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let book = open(&bytes);
+    let r = book
+        .read(&Read {
+            rows: Some("2".into()),
+            ..Read::default()
+        })
+        .unwrap();
+    let line = r.rows[0].line();
+    assert!(line.contains("B==SUM(tax:vat)+B1"), "{line}");
+}
+
 /// 流式读（`read`，从中间起读、只读到某一行）和整张读进来（`sheet`）每张表、每一行一样；outline 的数也对得上。
 #[test]
 fn streaming_matches_whole_sheet() {

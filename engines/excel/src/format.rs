@@ -1,5 +1,5 @@
-//! 设格式（`excel_format`）：数字格式、字体、底色、对齐、换行、边框、列宽、行高、冻结窗格。只改 .xlsx、.xlsm；
-//! 值和公式一格不动。写入在 `format::write`，写出后由 `verify::format` 另读一遍核对（不调用写入器的函数）。
+//! 设格式（`excel_format`）：数字格式、字体、底色、对齐、换行、边框、列宽、行高、冻结窗格，合并格、条件格式、
+//! 数据验证、筛选。只改 .xlsx、.xlsm；值和公式一格不动。写入在 `format::write`，写出后由 `verify::format` 另读一遍核对（不调用写入器的函数）。
 //! 做法见 `docs/design.md` §7.1、`docs/decisions/0010-format.md`。
 
 pub(crate) mod write;
@@ -66,6 +66,84 @@ pub struct Freeze {
     pub cell: String,
 }
 
+/// 合并或拆开的一块。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MergeRange {
+    pub sheet: String,
+    pub range: String,
+}
+
+/// 一条条件格式：新加写 `range` 和 `kind`；改、删写 `rule`（excel_outline 列的编号）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Conditional {
+    pub sheet: String,
+    /// `B2:B20`、`B:B`，几块用逗号。
+    pub range: Option<String>,
+    pub rule: Option<u32>,
+    pub delete: bool,
+    /// `cell`、`text`、`formula`、`duplicate`、`unique`、`top`、`bottom`、`color_scale`、`data_bar`。
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub operator: Option<String>,
+    pub value: Option<String>,
+    pub value2: Option<String>,
+    pub text: Option<String>,
+    pub formula: Option<String>,
+    pub count: Option<u32>,
+    pub percent: Option<bool>,
+    pub colors: Option<Vec<String>>,
+    pub color: Option<String>,
+    pub fill: Option<String>,
+    pub font_color: Option<String>,
+    pub bold: Option<bool>,
+    pub stop: Option<bool>,
+}
+
+/// 一处数据验证：按范围设（新的盖掉旧的），或 `delete` 去掉这块上的。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Validation {
+    pub sheet: String,
+    pub range: String,
+    /// `list`、`whole`、`decimal`、`date`、`text_length`、`custom`。
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub list: Option<Vec<String>>,
+    pub source: Option<String>,
+    pub operator: Option<String>,
+    pub value: Option<String>,
+    pub value2: Option<String>,
+    pub formula: Option<String>,
+    pub allow_blank: Option<bool>,
+    pub prompt: Option<String>,
+    pub error: Option<String>,
+    pub strict: Option<bool>,
+    pub delete: bool,
+}
+
+/// 筛选的一个条件（写法同 `excel_read` 的 `where`，`column` 必填；`=` 可写几个值）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct FilterWhere {
+    pub column: String,
+    pub op: crate::Op,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+/// 一张表的筛选：`range` 空字符串去掉；不写 `where`（或空数组）只放下拉箭头。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Filter {
+    pub sheet: String,
+    pub range: String,
+    #[serde(rename = "where")]
+    pub conditions: Option<Vec<FilterWhere>>,
+}
+
 /// 一批格式改动。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -74,7 +152,42 @@ pub struct FormatRequest {
     pub columns: Vec<ColumnWidth>,
     pub rows: Vec<RowHeight>,
     pub freeze: Vec<Freeze>,
+    pub merge: Vec<MergeRange>,
+    pub unmerge: Vec<MergeRange>,
+    pub conditional: Vec<Conditional>,
+    pub validation: Vec<Validation>,
+    pub filter: Vec<Filter>,
     pub check_only: bool,
+}
+
+impl FormatRequest {
+    /// 一处改动都没有。
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+            && self.columns.is_empty()
+            && self.rows.is_empty()
+            && self.freeze.is_empty()
+            && self.merge.is_empty()
+            && self.unmerge.is_empty()
+            && self.conditional.is_empty()
+            && self.validation.is_empty()
+            && self.filter.is_empty()
+    }
+
+    /// 点到的表名（照请求的写法，没去重）：核对按它找改过的表。
+    pub(crate) fn sheets(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = vec![];
+        out.extend(self.cells.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.columns.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.rows.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.freeze.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.merge.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.unmerge.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.conditional.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.validation.iter().map(|x| x.sheet.as_str()));
+        out.extend(self.filter.iter().map(|x| x.sheet.as_str()));
+        out
+    }
 }
 
 /// 预览或执行一批格式改动：只读输入；预览和真写走同样的生成和核对，预览只是不交字节。
@@ -82,11 +195,7 @@ pub fn format(bytes: &[u8], open: &Open<'_>, request: &FormatRequest) -> Result<
     if let Some(cancel) = open.cancel {
         cancel.check()?;
     }
-    if request.cells.is_empty()
-        && request.columns.is_empty()
-        && request.rows.is_empty()
-        && request.freeze.is_empty()
-    {
+    if request.is_empty() {
         return Err(Error::InvalidEdit("没有指定格式改动"));
     }
     crate::edit::guarded(
@@ -209,6 +318,178 @@ impl Target {
             Target::Rows(x, y) => format!("第 {x}–{y} 行"),
         }
     }
+}
+
+impl Target {
+    /// 写满的一块：整列是第 1 到最后一行，整行是 A 到最后一列。
+    pub(crate) fn area(&self) -> Area {
+        match *self {
+            Target::Area(a) => a,
+            Target::Cols(x, y) => Area {
+                first_col: x,
+                first_row: 1,
+                last_col: y,
+                last_row: MAX_ROW,
+            },
+            Target::Rows(x, y) => Area {
+                first_col: 1,
+                first_row: x,
+                last_col: MAX_COL,
+                last_row: y,
+            },
+        }
+    }
+}
+
+/// 条件格式、数据验证的范围：`B2:B9`、`B:B`、`3:5`，几块用逗号（或空格）。认不出交 `None`。
+pub(crate) fn areas_of(s: &str) -> Option<Vec<Area>> {
+    let pieces: Vec<&str> = s
+        .split([',', '，', ' '])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if pieces.is_empty() {
+        return None;
+    }
+    pieces
+        .into_iter()
+        .map(|p| Target::parse(p).map(|t| t.area()))
+        .collect()
+}
+
+/// 几块写成文件里 `sqref` 的样子（空格分开）。
+pub(crate) fn sqref_of(areas: &[Area]) -> String {
+    areas
+        .iter()
+        .map(Area::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 比较符：工具里的写法 → 文件里的（条件格式 `cellIs`、数据验证共用）。
+pub(crate) fn op_name(op: &str) -> Option<&'static str> {
+    Some(match op.trim() {
+        ">" => "greaterThan",
+        ">=" => "greaterThanOrEqual",
+        "<" => "lessThan",
+        "<=" => "lessThanOrEqual",
+        "=" => "equal",
+        "!=" => "notEqual",
+        "between" => "between",
+        "not_between" => "notBetween",
+        _ => return None,
+    })
+}
+
+/// 筛选的范围：`A1:F200`，或只写到列的 `A1:F`（到 `last(首列, 末列)` 那一行，至少是表头行）。
+pub(crate) fn filter_area(range: &str, last: impl Fn(u32, u32) -> u32) -> Option<Area> {
+    let s: String = range
+        .trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| *c != '$')
+        .collect();
+    if let Some((a, b)) = s.split_once(':')
+        && b.chars().all(|c| c.is_ascii_alphabetic())
+        && !b.is_empty()
+    {
+        let (c1, r1) = parse_cell(a)?;
+        let c2 = col_number(b)?;
+        if c2 > MAX_COL {
+            return None;
+        }
+        let (first_col, last_col) = (c1.min(c2), c1.max(c2));
+        return Some(Area {
+            first_col,
+            first_row: r1,
+            last_col,
+            last_row: last(first_col, last_col).max(r1),
+        });
+    }
+    match Target::parse(&s)? {
+        Target::Area(a) => Some(a),
+        _ => None,
+    }
+}
+
+/// 筛选的一个条件解好列：外层的都要满足，`=` 写了几个值时满足一个就行（`alts`）。
+pub(crate) struct FilterTest {
+    pub(crate) col: u32,
+    pub(crate) alts: Vec<crate::read::Test>,
+}
+
+impl FilterTest {
+    pub(crate) fn row_ok(&self, row: &crate::Row) -> bool {
+        self.alts.iter().any(|t| t.row_ok(row))
+    }
+}
+
+/// 筛选条件 → 每条的检查。`header` 是范围第一行的列名（只留范围里的列）。列名先认表头里的字，再认列字母；
+/// 都要落在范围里。写法和 `excel_read` 的 `where` 一样，按格子存的值比（公式格按上次存的结果）。
+pub(crate) fn filter_tests(
+    conds: &[FilterWhere],
+    header: &[(u32, String)],
+    area: Area,
+) -> std::result::Result<Vec<FilterTest>, String> {
+    use crate::Op;
+    let names = || {
+        header
+            .iter()
+            .map(|(c, h)| format!("{} {h}", crate::addr::col_name(*c)))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let mut out = vec![];
+    for c in conds {
+        let item = c.column.trim();
+        if item.is_empty() {
+            return Err("筛选条件要写 column（列名或列字母）".into());
+        }
+        let col = crate::read::one_column(item, header).map_err(|_| {
+            format!(
+                "筛选范围第一行没有叫「{item}」的列（有：{}）",
+                if header.is_empty() {
+                    "没有列名".to_string()
+                } else {
+                    names()
+                }
+            )
+        })?;
+        if col < area.first_col || col > area.last_col {
+            return Err(format!("「{item}」不在筛选范围 {area} 里",));
+        }
+        let values: Vec<String> = if c.values.is_empty() {
+            vec![c.value.clone()]
+        } else {
+            if c.op != Op::Eq {
+                return Err(format!(
+                    "values 只能和 = 一起写（「{item}」写的是 {}）",
+                    c.op.symbol()
+                ));
+            }
+            if !c.value.trim().is_empty() {
+                return Err(format!("「{item}」value 和 values 只写一样"));
+            }
+            c.values.clone()
+        };
+        let mut alts = vec![];
+        for v in values {
+            if !matches!(c.op, Op::Empty | Op::NotEmpty) && v.trim().is_empty() {
+                return Err(format!(
+                    "「{item}」{} 要写 value（和什么比）",
+                    c.op.symbol()
+                ));
+            }
+            let cond = crate::Cond {
+                column: None,
+                op: c.op,
+                value: v,
+            };
+            alts.push(crate::read::Test::at(Some(col), &cond, header).map_err(|e| e.to_string())?);
+        }
+        out.push(FilterTest { col, alts });
+    }
+    Ok(out)
 }
 
 /// 列的范围 `B:D` / `B`（不收行号）。

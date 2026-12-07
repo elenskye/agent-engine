@@ -12,10 +12,10 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 | 先看概况：每张表多大、猜的表头和列名、隐藏、合并、公式、表格对象、透视表，每张图的编号、类型和数据范围 | `excel_outline` | `file`、`sheet`（只看这张表，图全列出） |
 | 按行读，或按条件查 | `excel_read` | `file`、`sheet`、`rows`（如 `"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件）、`view`（`cells` 带地址和公式，`table` 只写值）、`table`（表格对象或透视表的名字，读它那块） |
 | 找一个词、一个数在哪个格子 | `excel_find` | `file`、`query`、`within`（`formulas` 找公式的文字） |
-| 改格子、增删行、增删列 | `excel_edit` | `file`、`changes`（表名、格子、新值）、`add_rows`、`delete_rows`、`add_cols`、`delete_cols`、`check_only` |
+| 改格子、查找替换、填充、排序、加改删备注和超链接、增删行列 | `excel_edit` | `file`、`changes`（表名、格子、新值）、`replace`（`find`、`with`、`within`）、`fill`（`range`、`direction`）、`sort`（`range`、`by`）、`notes`（`cell`、`text`）、`links`（`cell`、`url` 或 `to`）、`add_rows`、`delete_rows`、`add_cols`、`delete_cols`、`check_only` |
 | 新建 .xlsx 文件 | `excel_create` | `name`（文件名）、`sheets`（每张表的名称和行，第一行是表头） |
-| 设格式：数字格式、加粗、颜色、底色、对齐、边框、列宽、行高、冻结 | `excel_format` | `file`、`cells`（`sheet`、`range` + 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`）、`check_only` |
-| 增删、改名、挪动、隐藏、复制工作表 | `excel_sheet` | `file`、`add`、`delete`、`rename`、`move`（`to` 从 1 数）、`hide`、`show`、`copy`、`check_only` |
+| 设格式：数字格式、加粗、颜色、底色、对齐、边框、列宽、行高、冻结；合并格、条件格式、数据验证、筛选 | `excel_format` | `file`、`cells`（`sheet`、`range` + 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`）、`merge`、`unmerge`（`range`）、`conditional`（新加 `range`、`type`；改、删 `rule`）、`validation`（`range`、`type`、`list`……；`delete`）、`filter`（`range`、`where`）、`check_only` |
+| 增删、改名、挪动、隐藏、复制工作表；加、改、改名、删定义的名称 | `excel_sheet` | `file`、`add`、`delete`、`rename`、`move`（`to` 从 1 数）、`hide`、`show`、`copy`、`names`、`check_only` |
 | 新建、改、删柱形图、条形图、折线图、饼图 | `excel_chart` | `file`、`add`（`type`、`data`、`title`、`at`）、`edit`（`chart` 编号 + 要改的）、`delete`、`check_only` |
 | 公式算出来是多少、哪几格是 `#REF!` 这类错误值 | `excel_calc` | `file`、`sheet`、`only_errors` |
 | 打印出来什么样（版式、列宽、图表、分页） | `excel_pages` | `file`、`sheet`、`pages`（`"2-4"`，要和 `sheet` 一起）、`format` |
@@ -29,16 +29,18 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 - `check_only: true` 只给预览（照样核对，预览过了真写也过）。任何一项被拒绝，整批不生成附件，按 `rejected` 修订后重新提交。
 - 新行里的公式按「只做完这一条加行」时的行号写：在第 4 行后加的行就是第 5 行，引用自己写 `B5`；同一批别的增删由引擎挪好。新列同理：在 C 列后加的列就是 D 列，原来的 D 列变成 E。
 - 同一张表一批里不能既增删行又增删列，分两批提交（第二批用第一批改完的文件和新的编号）。
-- 改不了的：合并格只能改左上角；数组公式、设了保护的表；有批注、透视表、扩展条件格式的表（或被别的表的透视表引用的表）只能改格子、不能增删行列；合并格中间不能插列、有合并格的行列不能删。
-- 删行列时条件格式、数据验证、超链接的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，`warnings` 里会说是哪条；删掉的格子被公式、超链接用到会变成 `#REF!`，也只提醒；冻结窗格、选中的格子跟着移。
-- 加在合计范围最后一行（列）后面的行列，格子公式的范围自己扩进去；图表数据、定义的名称、数据验证、条件格式不扩，`warnings` 里会点名，图表要扩就用 `excel_chart` 改 `data`。
+- 改不了的：合并格只能改左上角；数组公式、设了保护的表；有新式批注、表单控件、透视表、扩展条件格式的表（或被别的表的透视表引用的表）只能改格子、不能增删行列（备注不挡）；合并格中间不能插列、有合并格的行列不能删。
+- 删行列时条件格式、数据验证、超链接、允许编辑的区域的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，`warnings` 里会说是哪条；删掉的格子被公式、超链接用到会变成 `#REF!`，也只提醒；备注跟着格子挪，删掉的格子上的备注一起删（进提醒）；分页符、冻结窗格、选中的格子跟着移；公式里小写的整列（`sum(b:b)`）也跟着挪。
+- 加在合计范围最后一行（列）后面的行列，格子公式、定义的名称、数据验证、条件格式的范围自己扩进去，`warnings` 里说「扩进了」；图表数据不扩，`warnings` 里会点名，要扩就用 `excel_chart` 改 `data`。
 - 有表格对象的表能增删行：在表格里面（表头下面到汇总行上面）加的行扩进表格，计算列没给值的引擎照公式填上；表头行、汇总行不能删，不能删光数据行，不能在表格的列中间增删列，表头里的列名不能改（写回去的字要和列名一字不差，前面多空格也不行，尾部空格会去掉），汇总行里有汇总函数的格子不能改。
 - `excel_read` 的 `table` 写表格对象或透视表的名字（不用写 `sheet`），`rows`、`columns`、`where` 只在它那块里算，`columns` 和 `where` 可以用它的列名；`where` 只在数据行里找，不算表头行和汇总行。透视表读的是上次刷新时存下的值，引擎不重算。
 - 增删行列时图表的数据范围和图的位置引擎跟着挪；删到某张图的整段数据（或图所在的全部行列）会被拒绝，先用 `excel_chart` 改数据范围或删图。
 - 图表：先用 `excel_outline` 看有哪些图（图多时它只列前 30 张，写 `sheet` 看一张表上的全部）。`excel_chart` 只管建、改、删，`add`、`edit`、`delete` 至少给一项；`edit`、`delete` 的 `chart` 写概况里那张表上的编号（一批里都按改之前的）；`data` 默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；不写 `at` 就放在数据右边空两列、和已有的图不重叠；`sheet` 写在 `add`、`edit`、`delete` 的每一项里，`series_in` 要和 `data` 一起给。组合图、三维图、散点图这类只能改标题，新式图表、数据透视图改不了；组合里的图能改不能删（请用户在 Excel 里取消组合）；图表页上的图能改不能删（删图表页用 `excel_sheet`）。
-- `excel_sheet` 里的表名都写改之前的（`move` 还认这一批新表的名字）。改名时公式、名称、图表里的表名引擎跟着改；要删的表被别处用到会被拒绝，并列出是哪几处，先用 `excel_edit` 改掉引用再删。有图表、图片、批注、表格对象、透视表、控件的表复制不了。
+- `excel_sheet` 里的表名都写改之前的（`move` 还认这一批新表的名字）。改名时公式、名称、图表里的表名引擎跟着改；要删的表被别处用到会被拒绝，并列出是哪几处，先用 `excel_edit` 改掉引用再删。有图表、图片、批注、表格对象、透视表、控件的表复制不了。定义的名称用 `names`：`name` + `refers_to`（`=` 开头）新加或改指向，写 `sheet` 是那张表的局部名称；`to` 改名，公式、条件格式、数据验证、别的名称、图表里用到的跟着改；`delete: true` 删，被用到会被拒绝并列出是哪几处。名字照 Excel（不能像 `A1`、不能有空格），打印区域这类内置名称改不了；`names` 和删表、复制表分两批。
+- `excel_edit` 的查找替换：不写 `sheet` 是每张表，`within: "formulas"` 只换公式的字；数字格换完不像数会写成文字（`warnings` 里说）。填充照 Ctrl+D（`direction: "right"` 是 Ctrl+R）：第一行抄满整块，公式的相对引用跟着挪。排序只挪 `range` 里那几列，`header` 默认第一行是表头不动，`by` 写列名或列字母；空格子总在最后，文字按编码比（常用简体字近似拼音序，标点、繁体字的先后可能和 Excel 不同），`range` 写整表也行（收到有格子的地方）；有筛掉的行先取消筛选，公式格要文件里存过结果，同一张表排序和增删行列分两批。备注 `text` 空串是删，新式批注只能删；超链接 `url` 只认 http、https、mailto，`to` 写 `表!A1` 或定义的名称，`url: ""` 删掉，`text` 同时改格子里的字。一批里两项不能点到同一格，填充、排序算整块；一批的查找替换、填充、排序一共最多动 100 万格。字里不能有控制字符。CSV、TSV 只能查找替换值。
 - CSV、TSV 的值都是文字，原来的编码、分隔符、换行照旧；`=`、`+`、`-`、`@` 开头的值用 Excel 打开会被当成公式。
 - `excel_format` 只改样子、不动值：每项只改给了的那几样，叠在原来的样式上；`range` 可以是 `B3`、`B2:D20`、整列 `B:D`、整行 `3:5`；颜色写 `#RRGGBB`，`fill: ""` 去掉底色，`"General"` 把数字格式改回常规；冻结写冻结线右下第一格（`B3` 冻住第 1–2 行和 A 列），空串取消。CSV、TSV 存不了格式，先请用户另存成 .xlsx。
+- `excel_format` 的表上对象：合并只合并左上角以外都空的格子（有值的先用 `excel_edit` 清空）。条件格式的 `rule` 写 `excel_outline`（写 `sheet`）列的编号，一批里都按改之前的；新加的排在最前、最先生效；标「扩展，只能看」的改不了（Excel 2010 的数据条算一条，能删、改范围、换 `type`，改颜色请用户在 Excel 里改）；删的时候只写 `rule` 和 `delete`。数据验证照 Excel 新的盖掉旧的（只盖重叠的那块）；列表的选项不能有逗号，选项多就写进格子再用 `source`。筛选每张表一处，`where` 和 `excel_read` 的一样，比的是存的值（公式格用上次算好的值，没算过的先 `excel_calc`）；`=` 写数、日期时最多两个值，不和文字混写；不写 `where` 只放下拉箭头，`range` 写空串去掉筛选；表格对象自带筛选，请用户在 Excel 里点。
 - .xls、.xlsb、.ods、Excel 2003 XML 和 Numbers 只读；需要修改时请用户先另存为 .xlsx。
 - 只有一张表时 `sheet` 可以不写。CSV 的编码自己认，乱码再用 `encoding`。
 

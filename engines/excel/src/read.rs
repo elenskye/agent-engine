@@ -291,7 +291,7 @@ fn no_column(item: &str, header: &[(u32, String)]) -> Error {
 }
 
 /// 一列：列名（先）或列字母。
-fn one_column(item: &str, header: &[(u32, String)]) -> Result<u32> {
+pub(crate) fn one_column(item: &str, header: &[(u32, String)]) -> Result<u32> {
     let item = item.trim();
     header
         .iter()
@@ -410,8 +410,8 @@ fn folded(s: &str) -> String {
     engine_core::find::normalize(s).text
 }
 
-/// 解好列号的条件。
-struct Test {
+/// 解好列号的条件（`excel_read` 的 `where`；`excel_format` 的筛选也用它判断一行）。
+pub(crate) struct Test {
     col: Option<u32>,
     op: Op,
     /// 条件里的值归一化后的样子。
@@ -427,6 +427,11 @@ impl Test {
             Some(item) => Some(one_column(item, header)?),
             None => None,
         };
+        Test::at(col, c, header)
+    }
+
+    /// 列号已经解好（`None` 是这一行的任何一格）。
+    pub(crate) fn at(col: Option<u32>, c: &Cond, header: &[(u32, String)]) -> Result<Test> {
         if col.is_none() && !matches!(c.op, Op::Contains | Op::Eq) {
             return Err(Error::BadCondition {
                 text: format!(
@@ -493,7 +498,7 @@ impl Test {
         }
     }
 
-    fn row_ok(&self, row: &Row) -> bool {
+    pub(crate) fn row_ok(&self, row: &Row) -> bool {
         match self.col {
             Some(c) => self.cell_ok(row.cell(c)),
             None => row.cells.iter().any(|c| self.cell_ok(Some(c))),

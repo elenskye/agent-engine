@@ -17,17 +17,77 @@ pub(super) const POINTING: &[(&str, &str)] = &[
     ("autoFilter", "ref"),
     ("sortState", "ref"),
     ("sortCondition", "ref"),
+    ("protectedRange", "sqref"),
+    ("ignoredError", "sqref"),
 ];
 
 /// 删行列时整段落空就去掉的元素（照 Excel）；别的（合并格、筛选、排序）落空时拒绝。
-const DROPPABLE: &[&str] = &["conditionalFormatting", "dataValidation", "hyperlink"];
+const DROPPABLE: &[&str] = &[
+    "conditionalFormatting",
+    "dataValidation",
+    "hyperlink",
+    "protectedRange",
+    "ignoredError",
+];
+
+/// 装着几条可去掉的元素的外壳：里面一条不剩时整个去掉，有 `count` 的改数目。
+const SHELLS: &[&str] = &[
+    "dataValidations",
+    "hyperlinks",
+    "protectedRanges",
+    "ignoredErrors",
+];
 
 fn kind_of(name: &str) -> &'static str {
     match name {
         "conditionalFormatting" => "条件格式",
         "dataValidation" => "数据验证",
+        "protectedRange" => "允许编辑的区域",
+        "ignoredError" => "忽略错误的设置",
         _ => "超链接",
     }
+}
+
+/// 分页符（`rowBreaks`、`colBreaks`）跟着增删行列走。`brk` 的 `id` 是分页符上面那一行（左边那一列）的号，
+/// 分页符跟着它下面那一行（右边那一列）走（照 Excel：在那里插行，新行在分页符上面；删掉那一行，分页符一起去掉）。
+/// 一个不剩时整个去掉；`count`、`manualBreakCount` 跟着改。没变交 `None`。
+pub(super) fn moved_breaks(xml: &str, m: Shift) -> Option<String> {
+    use crate::xml::patch::{Patches, parse};
+    let root = parse(xml)?;
+    let mut p = Patches::default();
+    let (mut kept, mut manual) = (0u32, 0u32);
+    for b in root.kids("brk") {
+        let id = b
+            .attr("id")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        match m.one(id + 1).filter(|n| *n <= m.axis().max()) {
+            None => p.put(b.start, b.end, ""),
+            Some(n) => {
+                kept += 1;
+                manual += matches!(b.attr("man"), Some("1" | "true")) as u32;
+                if n - 1 != id {
+                    let tag = b.tag(xml);
+                    if let Some((x, y)) = attribute_value(tag, "id") {
+                        p.put(b.start + x, b.start + y, (n - 1).to_string());
+                    }
+                }
+            }
+        }
+    }
+    if p.is_empty() {
+        return None;
+    }
+    if kept == 0 {
+        return Some(String::new());
+    }
+    let tag = root.tag(xml);
+    for (key, n) in [("count", kept), ("manualBreakCount", manual)] {
+        if let Some((x, y)) = attribute_value(tag, key) {
+            p.put(root.start + x, root.start + y, n.to_string());
+        }
+    }
+    p.apply(xml)
 }
 
 /// 移动后是否会留下无范围的合并格、筛选或排序（条件格式、数据验证、超链接落空时去掉，不算）。
@@ -92,8 +152,9 @@ fn moved_rule(
         .map_err(|e| format!("表「{here}」的条件格式或数据验证：{e}"))
 }
 
-/// 平移尾部元素的引用属性及规则公式。条件格式、数据验证、超链接照 Excel：落空的那几段范围去掉，整条落空时
-/// 去掉这一条（外壳 `dataValidations`、`hyperlinks` 一条不剩时也去掉）；规则公式按新的左上角重写，超链接的
+/// 平移尾部元素的引用属性及规则公式。条件格式、数据验证、超链接、允许编辑的区域、忽略错误的设置照 Excel：
+/// 落空的那几段范围去掉，整条落空时去掉这一条（外壳一条不剩时也去掉）；加行（列）时停在那里的条件格式、
+/// 数据验证范围扩进新行（列）；分页符跟着挪（`moved_breaks`）；规则公式按新的左上角重写，超链接的
 /// `location` 当公式挪。合并格、筛选、排序的范围删光时拒绝。增删列时，筛选条件的 `colId`（从筛选范围第一列
 /// 数起）跟着换；条件所在的列被删时拒绝。
 pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, String> {
@@ -115,7 +176,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             Ok(Event::End(e)) => {
                 match e.local_name().as_ref() {
                     "conditionalFormatting" | "dataValidation" => anchor = (0, 0),
-                    "dataValidations" | "hyperlinks" => {
+                    n if SHELLS.contains(&n) => {
                         if let Some((start, tag_end, kids, dropped)) = shell.take() {
                             let end = r.buffer_position() as usize;
                             if kids > 0 && dropped == kids {
@@ -138,8 +199,20 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             _ => continue,
         };
         let name = e.local_name().as_ref().to_string();
-        if !empty && matches!(name.as_str(), "dataValidations" | "hyperlinks") {
+        if !empty && SHELLS.contains(&name.as_str()) {
             shell = Some((at, r.buffer_position() as usize, 0, 0));
+            continue;
+        }
+        let breaks = match m.axis() {
+            Axis::Row => "rowBreaks",
+            Axis::Col => "colBreaks",
+        };
+        if !empty && name == breaks {
+            r.read_to_end(e.name()).map_err(|_| tail_bad(sheet))?;
+            let end = r.buffer_position() as usize;
+            if let Some(new) = moved_breaks(&tail[at..end], m) {
+                patches.push((at, end, new));
+            }
             continue;
         }
         if let Some((_, key)) = POINTING.iter().find(|(n, _)| *n == name.as_str())
@@ -176,6 +249,15 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             if matches!(name.as_str(), "conditionalFormatting" | "dataValidation") {
                 anchor = anchor_shift(&old, m);
             }
+            // 停在加行（列）位置上的条件格式、数据验证范围扩进新行（列），和格子里的合计一样。
+            let new = match m.inserted() {
+                Some((after, count))
+                    if matches!(name.as_str(), "conditionalFormatting" | "dataValidation") =>
+                {
+                    grown_sqref(&new, m.axis(), after, count)
+                }
+                _ => new,
+            };
             if name == "autoFilter" && m.axis() == Axis::Col {
                 filter = Area::parse(&old)
                     .zip(Area::parse(&new))
@@ -309,7 +391,7 @@ pub(super) fn moved_rule_formulas(
     Ok(Some(out))
 }
 
-/// 删行列后整条落空、照 Excel 去掉的条件格式、数据验证、超链接，每条一句提醒。按改之前的号算（同一批的插入
+/// 删行列后整条落空、照 Excel 去掉的条件格式、数据验证、超链接、允许编辑的区域，每条一句提醒。按改之前的号算（同一批的插入
 /// 不会让范围落空）。
 pub(super) fn dropped_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
     let mut out = vec![];
@@ -332,7 +414,11 @@ pub(super) fn dropped_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
                 Axis::Row => Shift::Delete(&gone),
                 Axis::Col => Shift::DeleteCols(&gone),
             };
-            for (kind, range) in dropped_rules(&s.tail, m) {
+            // 忽略错误的设置（绿三角）去掉了不提醒。
+            for (kind, range) in dropped_rules(&s.tail, m)
+                .into_iter()
+                .filter(|(k, _)| *k != "忽略错误的设置")
+            {
                 out.push(format!(
                     "表「{}」{range} 的{kind}随{}删掉了",
                     s.name,
@@ -344,18 +430,27 @@ pub(super) fn dropped_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
     out
 }
 
-/// 平移定义名称对工作表的引用。
+/// 平移定义名称对工作表的引用；加行（列）时停在那里的用户名称扩进新行（列）。
 pub(super) fn moved_names(workbook: &str, sheet: &str, m: Shift) -> Result<String, String> {
     let mut patches = vec![];
     let mut r = Reader::from_str(workbook);
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) if e.local_name().as_ref() == "definedName" => {
+                let builtin = attr(&e, "name").is_some_and(|n| n.starts_with("_xlnm."));
                 let end = e.to_end().into_owned();
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
                 let (a, b) = (span.start as usize, span.end as usize);
-                let new = shift_formula(&unescape_raw(&workbook[a..b]), "", sheet, m)
+                let old = unescape_raw(&workbook[a..b]);
+                let mut new = shift_formula(&old, "", sheet, m)
                     .map_err(|e| format!("工作簿里定义的名称：{e}，{}算不对", m.axis().verb()))?;
+                // 用户的名称停在加行（列）位置上的范围扩进新行（列）；Excel 自己的（打印区域、筛选范围）不扩。
+                if let Some((after, count)) = m.inserted()
+                    && !builtin
+                    && grows_into(m.axis(), &old, "", sheet, 0, after)
+                {
+                    new = grown_into(m.axis(), &new, "", sheet, 0, after, count);
+                }
                 patches.push((a, b, esc(&new)));
             }
             Ok(Event::Eof) => break,

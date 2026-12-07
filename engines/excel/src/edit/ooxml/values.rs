@@ -212,7 +212,7 @@ pub(super) fn in_capitals(text: &str) -> String {
     out
 }
 
-pub(super) fn formula_for_file(text: &str) -> Result<String, String> {
+pub(crate) fn formula_for_file(text: &str) -> Result<String, String> {
     let (mut depth, mut quoted, mut sheet_quoted) = (0i32, false, false);
     for c in text.chars() {
         match c {
@@ -274,6 +274,7 @@ pub(super) fn formula_for_file(text: &str) -> Result<String, String> {
         out.push(chars[i]);
         i += 1;
     }
+    crate::xml::formula_ok(&out)?;
     Ok(out)
 }
 
@@ -301,13 +302,7 @@ pub(super) fn typed(
     if v.trim().is_empty() {
         return Ok(Typed::Empty);
     }
-    if v.encode_utf16().count() > 32_767
-        || v.chars().any(|c| {
-            (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}')
-        })
-    {
-        return Err("格子文字太长或含 XML 无法保存的字符".into());
-    }
+    crate::xml::text_ok(v).map_err(|e| format!("格子文字{e}"))?;
     if let Some(text) = v.strip_prefix('\'') {
         return Ok(Typed::Text(text.to_string()));
     }
