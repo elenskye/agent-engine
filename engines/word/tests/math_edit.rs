@@ -31,7 +31,7 @@ fn same(a: &str, b: &str) -> bool {
 
 /// 第 `para` 段的开头几个字
 fn start(r: &Reading, para: usize) -> String {
-    r.paras[para - 1].plain.chars().take(6).collect()
+    r.paras[para - 1].plain.trim().chars().take(6).collect()
 }
 
 fn main_xml(doc: &Document) -> String {
@@ -444,4 +444,398 @@ fn a_document_without_the_math_prefix_still_gets_valid_xml() {
     let (_, list, _) = after(&out);
     assert_eq!(list.len(), 2);
     assert_eq!(list[1].number.as_deref(), Some("（1）"));
+}
+
+// ---------- 审核提的几条（1.2.0 第 8 期） ----------
+
+/// 数学样本的 document.xml 改一改再打开
+fn patched(f: impl FnOnce(String) -> String) -> Document {
+    let mut pkg = samples::build_math();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    pkg.set("word/document.xml", f(xml).into_bytes());
+    open(&pkg)
+}
+
+fn formula(latex: &str) -> String {
+    format!("<m:oMath><m:r><m:t>{latex}</m:t></m:r></m:oMath>")
+}
+
+const FIRST: &str = r#"<w:p><w:r><w:t xml:space="preserve">italic</w:t></w:r></w:p>"#;
+const SECOND_OPEN: &str = "<w:p><m:oMathPara>";
+
+#[test]
+fn a_text_box_with_its_compat_copy_is_left_alone_and_does_not_break_the_check() {
+    // Word 2010 起的文本框：Choice 和 Fallback 里各一份，都有公式
+    let inner = format!("<w:txbxContent><w:p>{}</w:p></w:txbxContent>", formula("q"));
+    let boxed = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">italic</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:txbx>{inner}</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox>{inner}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"#
+    );
+    let doc = patched(|x| x.replacen(FIRST, &boxed, 1));
+    let (before, r) = (math::list(&doc).unwrap(), read(&doc));
+    let q = before.iter().find(|f| f.latex == "q").unwrap();
+    let frac = r
+        .paras
+        .iter()
+        .find(|p| p.plain.starts_with("fraction"))
+        .unwrap();
+    // 别处照常能改（兼容副本里的公式不列、不比）
+    let out = edit::apply(&doc, &[MathOp::display(frac.para, "fraction", "a+b", None)]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (_, list, _) = after(&out);
+    assert_eq!(list.len(), before.len() + 1);
+    // 文本框里的不换、不删，文本框里的段不插
+    for op in [
+        MathOp::replace(q.index, "q", "z"),
+        MathOp::delete(q.index, "q"),
+        MathOp::inline(q.para, "", "z", None),
+    ] {
+        let out = edit::apply(&doc, &[op]).unwrap();
+        assert!(out.bytes.is_empty());
+        assert_eq!(out.rejected[0].kind, "not_editable", "{:#?}", out.rejected);
+        assert!(
+            out.rejected[0].why.contains("文本框"),
+            "{}",
+            out.rejected[0].why
+        );
+    }
+}
+
+#[test]
+fn content_controls_and_revisions_are_left_alone() {
+    // 独立公式段包在内容控件里
+    let doc = patched(|x| {
+        let at = x.find(SECOND_OPEN).unwrap();
+        let end = at + x[at..].find("</w:p>").unwrap() + 6;
+        format!(
+            "{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>{}",
+            &x[..at],
+            &x[at..end],
+            &x[end..]
+        )
+    });
+    for op in [MathOp::delete(1, "x"), MathOp::replace(1, "x", "y")] {
+        let out = edit::apply(&doc, &[op]).unwrap();
+        assert_eq!(out.rejected[0].kind, "not_editable", "{:#?}", out.rejected);
+        assert!(
+            out.rejected[0].why.contains("内容控件"),
+            "{}",
+            out.rejected[0].why
+        );
+    }
+    // 段里有修订（带公式的段「读」只标「公式」）：不往里插、后面不加段；整段不删
+    let doc = patched(|x| {
+        x.replacen(
+            r#"<w:r><w:t xml:space="preserve">fraction：</w:t></w:r>"#,
+            r#"<w:ins w:id="901" w:author="甲" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">fraction：</w:t></w:r></w:ins>"#,
+            1,
+        )
+    });
+    let r = read(&doc);
+    let para = r
+        .paras
+        .iter()
+        .find(|p| p.plain.starts_with("fraction"))
+        .unwrap()
+        .para;
+    for op in [
+        MathOp::inline(para, "fraction", "z", Some("fraction")),
+        MathOp::inline(para, "fraction", "z", None),
+        MathOp::display(para, "fraction", "z", None),
+    ] {
+        let out = edit::apply(&doc, &[op]).unwrap();
+        assert_eq!(out.rejected[0].kind, "not_editable", "{:#?}", out.rejected);
+        assert!(
+            out.rejected[0].why.contains("修订"),
+            "{}",
+            out.rejected[0].why
+        );
+    }
+    // 公式自己在修订里、公式里面有修订：不换
+    let doc = patched(|x| {
+        x.replacen(
+            SECOND_OPEN,
+            &format!(
+                r#"<w:p><w:ins w:id="902" w:author="甲" w:date="2026-01-01T00:00:00Z">{}</w:ins></w:p><w:p><m:oMath><m:r><w:rPr><w:ins w:id="903" w:author="甲" w:date="2026-01-01T00:00:00Z"/></w:rPr><m:t>h</m:t></m:r></m:oMath></w:p>{SECOND_OPEN}"#,
+                formula("g")
+            ),
+            1,
+        )
+    });
+    let list = math::list(&doc).unwrap();
+    for name in ["g", "h"] {
+        let f = list.iter().find(|f| f.latex == name).unwrap();
+        for op in [
+            MathOp::replace(f.index, name, "y"),
+            MathOp::delete(f.index, name),
+        ] {
+            let out = edit::apply(&doc, &[op]).unwrap();
+            assert_eq!(
+                out.rejected[0].kind, "not_editable",
+                "{name}: {:#?}",
+                out.rejected
+            );
+            assert!(
+                out.rejected[0].why.contains("修订"),
+                "{}",
+                out.rejected[0].why
+            );
+        }
+    }
+}
+
+#[test]
+fn a_number_in_the_next_table_cell_is_not_deleted_with_the_formula() {
+    // 段落标记隐藏的公式段，后面紧跟一张表格，第一格只有「(1)」
+    let doc = patched(|x| {
+        x.replacen(
+            SECOND_OPEN,
+            &format!(
+                "<w:p><w:pPr><w:rPr><w:vanish/><w:specVanish/></w:rPr></w:pPr>{}</w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>(1)</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>甲</w:t></w:r></w:p></w:tc></w:tr></w:tbl>{SECOND_OPEN}",
+                formula("k")
+            ),
+            1,
+        )
+    });
+    let r = read(&doc);
+    let f = math::list(&doc)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.latex == "k")
+        .unwrap();
+    let out = edit::apply(&doc, &[MathOp::delete(f.index, "k")]).unwrap();
+    if out.changed.is_empty() {
+        assert_eq!(out.rejected[0].kind, "not_editable");
+        assert!(
+            out.rejected[0].why.contains("不挨着"),
+            "{}",
+            out.rejected[0].why
+        );
+    } else {
+        // 没把它当编号：只删公式段，格子里的字还在
+        let (_, _, r2) = after(&out);
+        assert_eq!(r2.total, r.total - 1);
+        assert!(r2.paras.iter().any(|p| p.plain == "(1)"));
+    }
+}
+
+#[test]
+fn after_a_section_break_the_new_paragraph_uses_the_next_section_and_says_so() {
+    // 第 1 段带分节符（横向的一节），正文最后的一节是纵向 A4、页边距 1440
+    let doc = patched(|x| {
+        x.replacen(
+            FIRST,
+            r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t xml:space="preserve">italic</w:t></w:r></w:p>"#,
+            1,
+        )
+    });
+    let out = edit::apply(&doc, &[MathOp::display(1, "italic", "a=b", Some("（1）"))]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert!(
+        out.warnings.iter().any(|w| w.contains("分节符")),
+        "{:?}",
+        out.warnings
+    );
+    let (new, _, _) = after(&out);
+    let xml = main_xml(&new);
+    // 版心 11906 - 2880 = 9026：居中 4513、靠右 9026（不是横向那一节的 13958）
+    assert!(
+        xml.contains(r#"<w:tab w:val="right" w:pos="9026"/>"#),
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<w:sectPr>").count(), 2);
+}
+
+#[test]
+fn the_end_of_a_paragraph_is_after_everything_in_it() {
+    let doc = patched(|x| {
+        x.replacen(
+            FIRST,
+            &format!(
+                r#"<w:p><w:r><w:t xml:space="preserve">速度为 </w:t></w:r>{}</w:p>"#,
+                formula("v")
+            ),
+            1,
+        )
+    });
+    // 段末：在段尾原有的公式后面；after 那几个字：贴着字，在原有的公式前面
+    let out = edit::apply(&doc, &[MathOp::inline(1, "速度为", "t", None)]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert_eq!(
+        after(&out).2.paras[0].math,
+        vec!["v".to_string(), "t".into()]
+    );
+    let out = edit::apply(&doc, &[MathOp::inline(1, "速度为", "t", Some("速度为 "))]).unwrap();
+    assert_eq!(
+        after(&out).2.paras[0].math,
+        vec!["t".to_string(), "v".into()]
+    );
+    // 两处一起：字后面的、段末的各归各位
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::inline(1, "速度为", "s", None),
+            MathOp::inline(1, "速度为", "t", Some("速度为 ")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        after(&out).2.paras[0].math,
+        vec!["t".to_string(), "v".into(), "s".into()]
+    );
+}
+
+#[test]
+fn auto_follows_what_this_batch_deletes_and_renumbers() {
+    let doc = open(&samples::build_extras());
+    let (before, r) = (math::list(&doc).unwrap(), read(&doc));
+    let f = |para: usize| before.iter().find(|f| f.para == para).unwrap();
+    // （1.4）删了：接着 (1.3) 编
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::delete(f(12).index, &f(12).latex),
+            MathOp::display(13, &start(&r, 13), "p=q", Some("auto")),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert_eq!(out.changed[1].number.as_deref(), Some("(1.4)"));
+    // （1.4）改成（3.1）：接着编成（3.2）
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::renumber(f(12).index, &f(12).latex, "（3.1）"),
+            MathOp::display(13, &start(&r, 13), "p=q", Some("auto")),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert_eq!(out.changed[1].number.as_deref(), Some("（3.2）"));
+}
+
+#[test]
+fn tags_and_text_numbers_do_not_double_up() {
+    let doc = open(&samples::build_extras());
+    let before = math::list(&doc).unwrap();
+    let f = before.iter().find(|f| f.para == 9).unwrap();
+    // 编号是公式外面的字：新的 LaTeX 里不能再写 \tag
+    let out = edit::apply(
+        &doc,
+        &[MathOp::replace(f.index, &f.latex, r"a=b \tag{1.2}")],
+    )
+    .unwrap();
+    assert_eq!(out.rejected[0].kind, "bad_range", "{:#?}", out.rejected);
+    assert!(out.rejected[0].why.contains(r"\tag"));
+    // 编号写在公式里的：换的时候带着 \[ \] 也照旧留住编号
+    let r = read(&doc);
+    let out = edit::apply(
+        &doc,
+        &[MathOp::display(8, &start(&r, 8), r"a=b \tag{7.1}", None)],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (tagged, list, _) = after(&out);
+    let g = list.iter().find(|f| f.para == 9).unwrap();
+    assert_eq!(g.number.as_deref(), Some("(7.1)"), "{g:?}");
+    let out = edit::apply(&tagged, &[MathOp::replace(g.index, "a=b", r"\[ c=d \]")]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (_, list, _) = after(&out);
+    let g = list.iter().find(|f| f.para == 9).unwrap();
+    assert!(
+        same(&g.latex, r"c=d \tag{7.1}") || g.number.as_deref() == Some("(7.1)"),
+        "{g:?}"
+    );
+    assert!(g.latex.contains("c=d"));
+}
+
+#[test]
+fn display_formula_paragraphs_take_no_inline_formulas() {
+    // 再插一个就不成一条编号公式了：同一段的、编号在下一段的两段、只有公式的段
+    let doc = open(&samples::build_extras());
+    let r = read(&doc);
+    for para in [9, 44, 45] {
+        let out = edit::apply(&doc, &[MathOp::inline(para, &start(&r, para), "t", None)]).unwrap();
+        assert!(out.bytes.is_empty(), "第 {para} 段");
+        assert_eq!(out.rejected[0].kind, "not_editable", "{:#?}", out.rejected);
+        assert!(
+            out.rejected[0].why.contains("独立公式"),
+            "{}",
+            out.rejected[0].why
+        );
+    }
+    let doc = open(&samples::build_math());
+    let out = edit::apply(&doc, &[MathOp::inline(2, "", "t", None)]).unwrap();
+    assert_eq!(out.rejected[0].kind, "not_editable", "{:#?}", out.rejected);
+    // 有字的段不写开头：不放行
+    let out = edit::apply(&doc, &[MathOp::inline(9, "", "t", None)]).unwrap();
+    assert_eq!(out.rejected[0].kind, "para_mismatch", "{:#?}", out.rejected);
+}
+
+#[test]
+fn numbers_that_only_look_alike_are_not_called_duplicates() {
+    let doc = open(&samples::build_math());
+    let r = read(&doc);
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::display(3, &start(&r, 3), "a", Some("（1.12）")),
+            MathOp::display(4, &start(&r, 4), "b", Some("（11.2）")),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("编号重了")),
+        "{:?}",
+        out.warnings
+    );
+    // 全角半角的括号算同一个编号
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::display(3, &start(&r, 3), "a", Some("（1.2）")),
+            MathOp::display(4, &start(&r, 4), "b", Some("(1.2)")),
+        ],
+    )
+    .unwrap();
+    assert!(
+        out.warnings.iter().any(|w| w.contains("编号重了")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn the_last_paragraph_after_a_table_stays_as_an_empty_one() {
+    let doc = patched(|x| {
+        let at = x.rfind("<w:sectPr>").unwrap();
+        format!(
+            "{}<w:tbl><w:tr><w:tc><w:p><w:r><w:t>格</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><m:oMathPara>{}</m:oMathPara></w:p>{}",
+            &x[..at],
+            formula("z"),
+            &x[at..]
+        )
+    });
+    let r = read(&doc);
+    let f = math::list(&doc)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.latex == "z")
+        .unwrap();
+    let out = edit::apply(&doc, &[MathOp::delete(f.index, "z")]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert!(out.shifts.is_empty());
+    let (new, list, r2) = after(&out);
+    assert_eq!(r2.total, r.total);
+    assert!(!list.iter().any(|f| f.latex == "z"));
+    assert!(main_xml(&new).contains("</w:tbl><w:p></w:p><w:sectPr>"));
+}
+
+#[test]
+fn an_empty_shell_is_not_a_formula() {
+    let doc = open(&samples::build_math());
+    for latex in ["$$", "$ $", r"\[ \]"] {
+        let e = edit::apply(&doc, &[MathOp::display(3, "roman", latex, None)]).unwrap_err();
+        assert!(matches!(e, Error::BadRange(_)), "{latex}: {e:?}");
+    }
 }

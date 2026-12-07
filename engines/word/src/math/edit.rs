@@ -20,7 +20,7 @@ use super::{Formula, Kind, Own, Written, compile, latex_of, own, tag_of, tokens}
 use crate::document::Document;
 use crate::equations;
 use crate::outline;
-use crate::patch::{self, Analyzed, Batch, Expect, Refused, Shift, Side, Slot};
+use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Shift, Side, Slot};
 use crate::read::{Container, Para, Reading};
 use crate::verify;
 use crate::{Error, NS_M, NS_W, Result};
@@ -186,6 +186,11 @@ fn blank(s: &Option<String>) -> bool {
     s.as_deref().is_none_or(|x| x.trim().is_empty())
 }
 
+/// 没写 LaTeX（只有 `$$` 这样的空壳也算）
+fn no_latex(s: &Option<String>) -> bool {
+    s.as_deref().is_none_or(|x| bare(x).is_empty())
+}
+
 /// 每处改动该有的字段都有：不行交回一句原因（工具报 `bad_args`）
 pub fn check(ops: &[MathOp]) -> std::result::Result<(), String> {
     if ops.is_empty() {
@@ -198,10 +203,12 @@ pub fn check(ops: &[MathOp]) -> std::result::Result<(), String> {
                 if o.para.is_none() {
                     return miss("没写 para（段落编号，照 word_read）");
                 }
-                if blank(&o.starts_with) {
-                    return miss("没写 starts_with（这一段开头的几个字，照 word_read 抄）");
+                if o.starts_with.is_none() {
+                    return miss(
+                        "没写 starts_with（这一段开头的几个字，照 word_read 抄；只有公式、没有字的段写空字符串）",
+                    );
                 }
-                if blank(&o.latex) {
+                if no_latex(&o.latex) {
                     return miss("没写 latex");
                 }
                 if o.is_display() {
@@ -236,7 +243,7 @@ pub fn check(ops: &[MathOp]) -> std::result::Result<(), String> {
                 if blank(&o.was) {
                     return miss("没写 was（这个公式现在的 LaTeX，照 word_math 抄开头一截）");
                 }
-                if o.op == OpKind::Replace && blank(&o.latex) {
+                if o.op == OpKind::Replace && no_latex(&o.latex) {
                     return miss("没写 latex");
                 }
                 if o.op == OpKind::Number {
@@ -282,10 +289,6 @@ fn is_m(n: &X, name: &str) -> bool {
     n.is_element() && n.tag_name().namespace() == Some(NS_M) && n.tag_name().name() == name
 }
 
-fn prev_el<'a, 'i>(n: X<'a, 'i>) -> Option<X<'a, 'i>> {
-    n.prev_siblings().skip(1).find(|x| x.is_element())
-}
-
 fn next_el<'a, 'i>(n: X<'a, 'i>) -> Option<X<'a, 'i>> {
     n.next_siblings().skip(1).find(|x| x.is_element())
 }
@@ -306,15 +309,54 @@ fn toks(latex: &str) -> String {
     tokens(latex).join(" ")
 }
 
-/// 两头的 `$`、`$$` 去掉
+/// 两头的 `$`、`$$`、`\[ \]`、`\( \)` 去掉
 fn bare(latex: &str) -> &str {
     let s = latex.trim();
-    let s = s
-        .strip_prefix("$$")
-        .and_then(|x| x.strip_suffix("$$"))
-        .or_else(|| s.strip_prefix('$').and_then(|x| x.strip_suffix('$')))
+    let s = [("$$", "$$"), ("$", "$"), (r"\[", r"\]"), (r"\(", r"\)")]
+        .iter()
+        .find_map(|(a, b)| s.strip_prefix(a).and_then(|x| x.strip_suffix(b)))
         .unwrap_or(s);
     s.trim()
+}
+
+/// 修订：插入、删除、移动
+const REVISIONS: [&str; 4] = ["ins", "del", "moveFrom", "moveTo"];
+
+/// 这个元素外面有没有不能碰的：文本框、内容控件、修订。带公式的段「读」只标「公式」（`read.rs` 里公式排在
+/// 修订前面），这几样要自己看
+fn outside(n: X) -> Option<&'static str> {
+    n.ancestors().skip(1).find_map(|a| {
+        if is_w(&a, "txbxContent") {
+            Some("文本框")
+        } else if is_w(&a, "sdt") || is_w(&a, "sdtContent") {
+            Some("内容控件")
+        } else if REVISIONS.iter().any(|r| is_w(&a, r)) {
+            Some("修订")
+        } else {
+            None
+        }
+    })
+}
+
+/// 里面有没有修订（格式的修订也算）
+fn revised(n: X) -> bool {
+    n.descendants().any(|d| {
+        REVISIONS.iter().any(|r| is_w(&d, r)) || is_w(&d, "pPrChange") || is_w(&d, "rPrChange")
+    })
+}
+
+/// 比编号重不重用的写法：括号、点、连字符的全角半角当一样，空白不算
+fn number_key(n: &str) -> String {
+    n.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '（' => '(',
+            '）' => ')',
+            '．' | '。' => '.',
+            '－' | '—' | '–' => '-',
+            c => c,
+        })
+        .collect()
 }
 
 /// LaTeX 里的 `\tag{…}` / `\tag*{…}` 原文
@@ -432,7 +474,7 @@ impl<'a, 'i> Cx<'a, 'i> {
         Ok(())
     }
 
-    /// 这一段所在那一节的版心宽度（twips）
+    /// 这一段后面新加的段所在那一节的版心宽度（twips）：这一段自己带分节符时，新段落在下一节
     fn text_width(&self, p: X<'a, 'i>) -> i64 {
         let body = self.root.children().find(|c| is_w(c, "body"));
         let top = p
@@ -441,6 +483,7 @@ impl<'a, 'i> Cx<'a, 'i> {
             .unwrap_or(p);
         let sect = top
             .next_siblings()
+            .skip(1)
             .filter(|s| is_w(s, "p"))
             .find_map(|s| patch::child(s, "pPr").and_then(|pp| patch::child(pp, "sectPr")))
             .or_else(|| body.and_then(|b| patch::child(b, "sectPr")));
@@ -556,6 +599,21 @@ impl<'a, 'i> Cx<'a, 'i> {
                 ),
             ));
         };
+        if let Some(why) = outside(node) {
+            return Err((
+                "not_editable",
+                match why {
+                    "修订" => format!("公式 {index} 在修订里，请用户先在 Word 里接受或拒绝修订"),
+                    why => format!("公式 {index} 在{why}里，改不了；请用户在 Word 里改"),
+                },
+            ));
+        }
+        if revised(node) {
+            return Err((
+                "not_editable",
+                format!("公式 {index} 里有修订，请用户先在 Word 里接受或拒绝修订"),
+            ));
+        }
         let (now, want) = (tokens(&f.latex), tokens(bare(was)));
         if want.is_empty() || !now.starts_with(&want) {
             return Err((
@@ -578,7 +636,7 @@ fn next_number(prev: &str, crossed: usize) -> Option<String> {
     let (head, mid, last, tail) = (&c[1], &c[2], &c[3], &c[4]);
     let n: u64 = last.parse().ok()?;
     if crossed == 0 || mid.is_empty() {
-        return Some(format!("{head}{mid}{}{tail}", n + 1));
+        return Some(format!("{head}{mid}{}{tail}", n.checked_add(1)?));
     }
     // 章号.序号：章号是数字才会算
     let cre = regex::Regex::new(r"^(\d+)(\D+)$").expect("正则");
@@ -586,7 +644,7 @@ fn next_number(prev: &str, crossed: usize) -> Option<String> {
     let chapter: u64 = m[1].parse().ok()?;
     Some(format!(
         "{head}{}{}1{tail}",
-        chapter + crossed as u64,
+        chapter.checked_add(crossed as u64)?,
         &m[2]
     ))
 }
@@ -621,6 +679,8 @@ enum Planned<'a, 'i> {
         pi: usize,
         at: usize,
         side: Side,
+        /// 没写 after、before：放在段里所有东西的后面
+        end: bool,
         written: Written,
     },
     Replace {
@@ -785,6 +845,20 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     numbering.sort();
     let mut warnings: Vec<String> = Vec::new();
     let mut last: Option<(usize, String)> = None;
+    // 这一批里要删的、要改编号的公式：auto 照改完以后的样子接
+    let mut cut: BTreeSet<usize> = BTreeSet::new();
+    let mut renamed: BTreeMap<usize, String> = BTreeMap::new();
+    for (_, p) in &plans {
+        match p {
+            Planned::Delete { k, .. } => {
+                cut.insert(*k);
+            }
+            Planned::Number { k, number, .. } => {
+                renamed.insert(*k, number.clone());
+            }
+            _ => {}
+        }
+    }
     for (pi, k, given) in numbering {
         let para = pi + 1;
         let number = match given {
@@ -793,8 +867,15 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
                 let before = cx
                     .listed
                     .iter()
-                    .rfind(|f| f.para <= para && f.number.is_some())
-                    .map(|f| (f.para, f.number.clone().unwrap_or_default()));
+                    .enumerate()
+                    .rev()
+                    .filter(|(i, f)| f.para <= para && !cut.contains(i))
+                    .find_map(|(i, f)| {
+                        renamed
+                            .get(&i)
+                            .or(f.number.as_ref())
+                            .map(|n| (f.para, n.clone()))
+                    });
                 let prev = match (before, &last) {
                     (Some(b), Some(l)) if l.0 >= b.0 => Some(l.clone()),
                     (None, Some(l)) => Some(l.clone()),
@@ -859,7 +940,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     let mut emptied: BTreeSet<usize> = BTreeSet::new();
     let mut dropped: BTreeSet<usize> = BTreeSet::new();
     let mut swapped: BTreeMap<usize, String> = BTreeMap::new();
-    let mut inlined: BTreeMap<usize, Vec<(usize, String)>> = BTreeMap::new();
+    let mut inlined: BTreeMap<usize, Vec<Seat>> = BTreeMap::new();
     let mut added: BTreeMap<usize, Vec<(String, Option<String>)>> = BTreeMap::new();
     let mut renumbered: BTreeMap<usize, String> = BTreeMap::new();
 
@@ -873,10 +954,17 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
                             after: pi + 1,
                             by: 1,
                         });
+                        if cx.reading.paras[pi].keep == Some("分节符") {
+                            warnings.push(format!(
+                                "第 {} 处：{}带着分节符，新加的公式段落在分节符后面（下一节的开头）；要放在这一节里，para 写前一段",
+                                k + 1,
+                                cx.reading.paras[pi].label
+                            ));
+                        }
                         added.entry(pi).or_default().push((toks, number));
                     }
-                    Effect::Inline { pi, at, toks } => {
-                        inlined.entry(pi).or_default().push((at, toks));
+                    Effect::Inline { pi, at, rank, toks } => {
+                        inlined.entry(pi).or_default().push((at, rank, k, toks));
                     }
                     Effect::Swapped { k, toks } => {
                         swapped.insert(k, toks);
@@ -938,7 +1026,8 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     let new_src = new.package().get_str(&main)?;
     let new_tree = outline::parse(&new_src).map_err(|e| e.in_part(&main))?;
     let new_ps = patch::body_paras(&new_tree);
-    let mut want: Vec<Vec<(usize, String)>> = Vec::new();
+    // 每段的公式按先后：None 是文本框的兼容副本（不列、不改，不比）
+    let mut want: Vec<Option<Vec<Seat>>> = Vec::new();
     // 改之前第 pi 段到了新文件第几段（下标）
     let mut moved: BTreeMap<usize, usize> = BTreeMap::new();
     let mut want_numbers: Vec<(usize, String)> = Vec::new();
@@ -952,7 +1041,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
             });
     for pi in 0..cx.reading.paras.len() {
         if !gone.contains(&pi) {
-            let mut here: Vec<(usize, String)> = Vec::new();
+            let mut here: Vec<Seat> = Vec::new();
             if !emptied.contains(&pi) && (by_para.contains_key(&pi) || inlined.contains_key(&pi)) {
                 let a = Analyzed::of(&src, cx.ps[pi]);
                 for k in by_para.get(&pi).into_iter().flatten() {
@@ -966,19 +1055,19 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
                         .get(k)
                         .cloned()
                         .unwrap_or_else(|| toks(&latex_of(node).0));
-                    here.push((offset_of(&a, node.range().start), t));
+                    here.push((offset_of(&a, node.range().start), 1, *k, t));
                 }
                 here.extend(inlined.get(&pi).into_iter().flatten().cloned());
             }
             here.sort();
             moved.insert(pi, want.len());
-            want.push(here);
+            want.push((!cx.reading.paras[pi].copy).then_some(here));
         }
         for (t, number) in added.get(&pi).into_iter().flatten() {
             if let Some(n) = number {
                 want_numbers.push((want.len() + 1, n.clone()));
             }
-            want.push(vec![(usize::from(number.is_some()), t.clone())]);
+            want.push(Some(vec![(usize::from(number.is_some()), 1, 0, t.clone())]));
         }
     }
     for (k, n) in &renumbered {
@@ -994,22 +1083,27 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
         )));
     }
     for (i, (w, p)) in want.iter().zip(&new_ps).enumerate() {
+        let Some(w) = w else { continue };
         let found = own(*p);
         if w.is_empty() && !found.iter().any(|f| matches!(f, Own::Omml { .. })) {
             continue;
         }
         let a = Analyzed::of(&new_src, *p);
-        let mut got: Vec<(usize, String)> = found
+        // 读回来的按在文件里的先后排：同一个字后面的几个公式谁先谁后也要对
+        let mut got: Vec<(usize, usize, String)> = found
             .iter()
             .filter_map(|f| match f {
                 Own::Omml { node, .. } => {
-                    Some((offset_of(&a, node.range().start), toks(&latex_of(*node).0)))
+                    let at = node.range().start;
+                    Some((at, offset_of(&a, at), toks(&latex_of(*node).0)))
                 }
                 Own::Ole { .. } => None,
             })
             .collect();
         got.sort();
-        if *w != got {
+        let same =
+            w.len() == got.len() && w.iter().zip(&got).all(|(w, g)| w.0 == g.1 && w.3 == g.2);
+        if !same {
             return Err(Error::VerifyFailed(format!(
                 "第 {} 段的公式读回来和说好的不一样",
                 i + 1
@@ -1032,7 +1126,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     let mut seen: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for f in &after {
         if let Some(n) = &f.number {
-            let key: String = n.chars().filter(|c| c.is_alphanumeric()).collect();
+            let key = number_key(n);
             seen.entry(key).or_default().push(f.index);
         }
     }
@@ -1040,7 +1134,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
         .iter()
         .filter_map(|f| {
             let n = f.number.as_ref()?;
-            let key: String = n.chars().filter(|c| c.is_alphanumeric()).collect();
+            let key = number_key(n);
             let all = &seen[&key];
             (all.len() > 1 && all[0] == f.index).then(|| {
                 format!(
@@ -1099,9 +1193,36 @@ fn plan<'a, 'i>(
             let para = o.para.unwrap_or(0);
             let info = patch::locate(cx.reading, para, o.starts_with.as_deref().unwrap_or(""))
                 .map_err(|(kind, why)| no(kind, why))?;
+            // 有字的段要写开头几个字（空的开头 `locate` 一律放行，防不住编号错位）
+            if blank(&o.starts_with) && !info.plain.trim().is_empty() {
+                return Err(no(
+                    "para_mismatch",
+                    format!(
+                        "{}有字，starts_with 要写它开头的几个字：现在是「{}」",
+                        info.label,
+                        outline::snippet(&info.text, 20)
+                    ),
+                ));
+            }
             let pi = para - 1;
             let p = cx.ps[pi];
             anchor_ok(info, !o.is_display()).map_err(|why| no("not_editable", why))?;
+            match outside(p) {
+                Some("修订") => {}
+                Some(why) => {
+                    return Err(no(
+                        "not_editable",
+                        format!("{}在{why}里，{why}里的不改", info.label),
+                    ));
+                }
+                None => {}
+            }
+            if outside(p) == Some("修订") || revised(p) {
+                return Err(no(
+                    "not_editable",
+                    format!("{}里有修订，请用户先在 Word 里接受或拒绝修订", info.label),
+                ));
+            }
             let written = parse(o.latex.as_deref().unwrap_or(""))?;
             if o.is_display() {
                 if equations::hidden_mark(p) {
@@ -1141,6 +1262,29 @@ fn plan<'a, 'i>(
                     number: None,
                 })
             } else {
+                // 独立公式段、编号所在的段：再插一个公式就不成一条编号公式了
+                let here = equations::tokens(p);
+                let pair = pi > 0
+                    && equations::hidden_mark(cx.ps[pi - 1])
+                    && equations::number_only(&here).is_some();
+                let cell = p
+                    .ancestors()
+                    .find(|a| is_w(a, "tr"))
+                    .and_then(equations::table_row)
+                    .is_some_and(|(f, n, _)| f.id() == p.id() || n.id() == p.id());
+                if equations::formula_only(&here, true)
+                    || equations::number_of(&here).is_some()
+                    || pair
+                    || cell
+                {
+                    return Err(no(
+                        "not_editable",
+                        format!(
+                            "{}是独立公式（或它的编号）那一段，里面不再插行内公式；要换用 replace，要再加一个写 display: true",
+                            info.label
+                        ),
+                    ));
+                }
                 let a = Analyzed::of(cx.src, p);
                 let nth = o.occurrence.unwrap_or(1).max(1);
                 let spot = |text: &str| {
@@ -1158,15 +1302,16 @@ fn plan<'a, 'i>(
                         )
                     })
                 };
-                let (at, side) = match (o.after.as_deref(), o.before.as_deref()) {
-                    (Some(t), _) => (spot(t)? + t.chars().count(), Side::After),
-                    (None, Some(t)) => (spot(t)?, Side::Before),
-                    (None, None) => (a.plain.len(), Side::After),
+                let (at, side, end) = match (o.after.as_deref(), o.before.as_deref()) {
+                    (Some(t), _) => (spot(t)? + t.chars().count(), Side::After, false),
+                    (None, Some(t)) => (spot(t)?, Side::Before, false),
+                    (None, None) => (a.plain.len(), Side::After, true),
                 };
                 Ok(Planned::Inline {
                     pi,
                     at,
                     side,
+                    end,
                     written,
                 })
             }
@@ -1177,6 +1322,15 @@ fn plan<'a, 'i>(
                 .pick(index, o.was.as_deref().unwrap_or(""))
                 .map_err(|(kind, why)| no(kind, why))?;
             let mut written = parse(o.latex.as_deref().unwrap_or(""))?;
+            if let (Some(n), None, Some(_)) = (&f.number, tag_of(&f.latex), tag_of(&written.latex))
+            {
+                return Err(no(
+                    "bad_range",
+                    format!(
+                        "公式 {index} 的编号{n}是公式外面的字，latex 里不要再写 \\tag；改编号用 number"
+                    ),
+                ));
+            }
             // 原来写在公式里的编号（`\tag`）：新的没写就照旧带上
             if tag_of(&written.latex).is_none()
                 && let Some(tag) = tag_src(&f.latex)
@@ -1236,6 +1390,12 @@ fn removal<'a, 'i>(
     if !(alone && single) {
         return Ok(Removal::Node(node));
     }
+    if revised(p) {
+        return Err(format!(
+            "{}里有修订，请用户先在 Word 里接受或拒绝修订",
+            info.label
+        ));
+    }
     if let Some(tr) = p.ancestors().find(|a| is_w(a, "tr"))
         && let Some((f, _, _)) = equations::table_row(tr)
         && f.id() == p.id()
@@ -1252,10 +1412,19 @@ fn removal<'a, 'i>(
         && let Some(q) = cx.ps.get(pi + 1)
         && equations::number_only(&equations::tokens(*q)).is_some()
     {
+        if next_el(p).map(|x| x.id()) != Some(q.id()) {
+            return Err(format!(
+                "{}的编号在下一段，可两段不挨着（中间隔着表格的边之类），删不了；请用户在 Word 里删",
+                info.label
+            ));
+        }
         if let Some(why) = cx.reading.paras.get(pi + 1).and_then(|i| i.keep) {
             return Err(format!(
                 "编号所在的下一段带着{why}，删不了；请用户在 Word 里删"
             ));
+        }
+        if revised(*q) {
+            return Err("编号所在的下一段里有修订，请用户先在 Word 里接受或拒绝修订".into());
         }
         also = Some(pi + 1);
     }
@@ -1275,16 +1444,24 @@ fn removal<'a, 'i>(
         Some(_) => return Ok(Removal::Empty { pi }),
         None => {}
     }
-    // 删了以后格子里没有段、格子不以段结尾、两张表格连到一起：留空段
+    // 删了以后格子里没有段、格子或正文以表格结尾、两张表格连到一起：留空段
     let last = also.map_or(p, |q| cx.ps[q]);
     let in_cell = p.parent().is_some_and(|x| is_w(&x, "tc"));
-    let stays = (in_cell && next_el(last).is_none())
-        || (prev_el(p).is_some_and(|x| is_w(&x, "tbl"))
-            && next_el(last).is_some_and(|x| is_w(&x, "tbl")));
+    if !in_cell && !p.parent().is_some_and(|x| is_w(&x, "body")) {
+        return Err(format!(
+            "{}在少见的容器里，删不了整段；请用户在 Word 里删",
+            info.label
+        ));
+    }
+    let block = |x: &X| ["p", "tbl", "sdt", "customXml"].iter().any(|t| is_w(x, t));
+    let before = p.prev_siblings().skip(1).find(|x| block(x));
+    let after = last.next_siblings().skip(1).find(|x| block(x));
+    let stays = (in_cell && !last.next_siblings().skip(1).any(|x| is_w(&x, "p")))
+        || (before.is_some_and(|x| is_w(&x, "tbl")) && !after.is_some_and(|x| is_w(&x, "p")));
     if stays {
         if also.is_some() {
             return Err(format!(
-                "{}删了以后前后的表格会连到一起，请用户在 Word 里删",
+                "{}删了以后表格后面就没有段落了（或前后的表格连到一起），请用户在 Word 里删",
                 info.label
             ));
         }
@@ -1313,20 +1490,35 @@ fn number_spot(
     }
     let p = cx.ps[pi];
     let toks = equations::tokens(p);
-    let qi = if equations::number_of(&toks).is_some() {
-        pi
+    // 编号在哪：同一段；表格排的在另一格；段落标记隐藏的在紧挨着的下一段
+    let (qi, next) = if equations::number_of(&toks).is_some() {
+        (pi, false)
     } else if let Some(tr) = p.ancestors().find(|a| is_w(a, "tr"))
         && let Some((fp, np, _)) = equations::table_row(tr)
         && fp.id() == p.id()
     {
-        cx.ps
+        let qi = cx
+            .ps
             .iter()
             .position(|x| x.id() == np.id())
-            .ok_or("找不到编号所在的段")?
+            .ok_or("找不到编号所在的段")?;
+        (qi, false)
     } else {
-        pi + 1
+        (pi + 1, true)
     };
     let q = *cx.ps.get(qi).ok_or("找不到编号所在的段")?;
+    if next && next_el(p).map(|x| x.id()) != Some(q.id()) {
+        return Err(format!(
+            "公式 {}的编号不在紧挨着的下一段里，请用户在 Word 里改",
+            f.index
+        ));
+    }
+    if revised(q) {
+        return Err(format!(
+            "公式 {}的编号所在的段里有修订，请用户先在 Word 里接受或拒绝修订",
+            f.index
+        ));
+    }
     let a = Analyzed::of(cx.src, q);
     let want: Vec<char> = number.chars().collect();
     let start = (0..=a.plain.len().saturating_sub(want.len()))
@@ -1370,6 +1562,8 @@ enum Effect {
     Inline {
         pi: usize,
         at: usize,
+        /// 和同一个字后面原有的公式比谁先：0 在它们前面，2 在后面，3 在段里所有东西后面
+        rank: u8,
         toks: String,
     },
     Swapped {
@@ -1391,6 +1585,9 @@ enum Effect {
         number: String,
     },
 }
+
+/// 一个公式在段里的座位：（前面有几个字，同一处的先后，第几处改动或第几个公式，记号）
+type Seat = (usize, u8, usize, String);
 
 /// 原文里第 `k` 个字的字节位置（实体算一个字）
 fn byte_of(raw: &str, k: usize) -> Option<usize> {
@@ -1459,12 +1656,34 @@ fn emit<'a, 'i>(
             pi,
             at,
             side,
+            end,
             written,
         } => {
             let (p, info) = (cx.ps[pi], &cx.reading.paras[pi]);
             let a = Analyzed::of(cx.src, p);
             let xml = cx.omath(p, &written);
-            let pieces = a.put_at(cx.src, cx.w, at, side, &xml).map_err(na)?;
+            let n = a.plain.len();
+            // 放在段末：段里最后一样东西的后面（段尾原有的公式、书签也在它前面）
+            let (pieces, rank) = match p.last_child().filter(|_| end) {
+                Some(_) if a.broken => {
+                    return Err(na("这一段在一个跨段的域里，不能在里面放东西".into()));
+                }
+                Some(c) => {
+                    let pos = c.range().end;
+                    (vec![Piece::plain((pos, pos), xml.clone())], 3)
+                }
+                None => (
+                    a.put_at(cx.src, cx.w, at, side, &xml).map_err(na)?,
+                    // `put_at`：After 贴着前一个字的后面（在这一处原有的公式前面），Before 贴着这个字的前面
+                    // （在它们后面）；到了头尾就反过来
+                    match side {
+                        Side::After if at > 0 || n == 0 => 0,
+                        Side::After => 2,
+                        Side::Before if at < n => 2,
+                        Side::Before => 0,
+                    },
+                ),
+            };
             let mut trial = ex.clone();
             cx.swap(&mut trial, "", &xml).map_err(na)?;
             *ex = trial;
@@ -1481,6 +1700,7 @@ fn emit<'a, 'i>(
                 effect: Effect::Inline {
                     pi,
                     at,
+                    rank,
                     toks: toks(&written.latex),
                 },
             })
@@ -1652,6 +1872,9 @@ mod tests {
         assert_eq!(next_number("(A.3)", 0).as_deref(), Some("(A.4)"));
         assert_eq!(next_number("(A.3)", 1), None);
         assert_eq!(next_number("(3.2a)", 0), None);
+        // 数字大到加不动：照不出来，不绕回 0
+        assert_eq!(next_number("(18446744073709551615)", 0), None);
+        assert_eq!(next_number("(18446744073709551615.3)", 2), None);
     }
 
     #[test]
@@ -1679,6 +1902,11 @@ mod tests {
         assert!(check(&[MathOp::renumber(1, "x", "auto")]).is_err());
         assert_eq!(bare("$$ x^2 $$"), "x^2");
         assert_eq!(bare("$x$"), "x");
+        assert_eq!(bare(r"\[ a=b \]"), "a=b");
+        assert_eq!(bare(r"\(a\)"), "a");
+        assert!(check(&[MathOp::display(3, "设", "$$", None)]).is_err());
+        assert_eq!(number_key("（1.12）"), "(1.12)");
+        assert_ne!(number_key("（1.12）"), number_key("（11.2）"));
         assert_eq!(tag_src(r"a=b \tag{1.3}"), Some(r"\tag{1.3}"));
         assert_eq!(tag_src(r"a=b \tag*{式 {1}}"), Some(r"\tag*{式 {1}}"));
     }
