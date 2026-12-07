@@ -398,4 +398,76 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"\begin{align} x+y&=1 \tag{3.1}\\ x-y&=0 \tag{3.2}\end{align}",
         r"\begin{aligned} x+y&=1 \qquad \left(3.1\right) \\ x-y&=0 \qquad \left(3.2\right) \end{aligned}",
     ),
+    // 返工补的
+    (
+        "newline_bracket_content",
+        r"\begin{aligned} A&=B \\ [0,1]&\subset Y \end{aligned}",
+        "",
+    ),
+    (
+        "newline_length",
+        r"\begin{aligned} a&=b \\[2pt] c&=d \\[-0.5em] e&=f \end{aligned}",
+        r"\begin{aligned} a&=b \\ c&=d \\ e&=f \end{aligned}",
+    ),
+    (
+        "qquad_not_number",
+        r"\begin{aligned} x&=1 \qquad \left(x>0\right) \\ y&=2 \end{aligned}",
+        r"\begin{aligned} x&=1\quad\quad\left(x>0\right) \\ y&=2 \end{aligned}",
+    ),
+    (
+        "qquad_number",
+        r"\begin{aligned} x&=1 \qquad \left(2-1\right) \\ y&=2 \end{aligned}",
+        "",
+    ),
+    ("font_slash", r"\mathbb{Z}/n\mathbb{Z}", ""),
+    (
+        "unit_slash",
+        r"\mathrm{kg}/\mathrm{m}^3",
+        r"\mathrm{kg}/\mathrm{m}^{3}",
+    ),
+    (
+        "array_p_column",
+        r"\begin{array}{p{3cm}c} a & b \end{array}",
+        r"\begin{matrix} a & b \end{matrix}",
+    ),
+    (
+        "array_repeat",
+        r"\begin{array}{*{3}{c}} 1&2&3 \end{array}",
+        r"\begin{matrix} 1 & 2 & 3 \end{matrix}",
+    ),
+    (
+        "array_at",
+        r"\begin{array}{@{}l|r@{\,}} a & b \end{array}",
+        r"\begin{matrix} a & b \end{matrix}",
+    ),
+    ("text_cr", "\\text{a\rb}", r"\text{a b}"),
+    ("escaped_amp_top", r"a\&b", ""),
+    (
+        "escaped_amp_matrix",
+        r"\begin{matrix} a\&b \end{matrix}",
+        "",
+    ),
+    ("pmod", r"a\equiv b\pmod{n}", r"a\equiv b(\mathrm{mod}\,n)"),
+    ("bmod", r"a\bmod b", r"a\mathrm{mod}b"),
+    ("not_subset", r"A\not\subset B", ""),
+    ("not_equiv", r"a\not\equiv b", ""),
+    ("not_mid", r"a\not\mid b", r"a\nmid b"),
+    (
+        "negated",
+        r"a\nmid b\nsubseteq c\nsupseteq d\nparallel e\nless f\ngtr g\nleq h\ngeq i\nsim j\ncong k",
+        "",
+    ),
+    ("mathbbm", r"\mathbbm{1}", r"\mathbb{1}"),
+    (
+        "angle_brackets",
+        r"\left<x\right>",
+        r"\left\langle x\right\rangle",
+    ),
+    ("intercal", r"A^\intercal", r"A^{\intercal}"),
+    ("complement", r"A^\complement", r"A^{\complement}"),
+    (
+        "substack",
+        r"\sum_{\substack{i<n \\ j<m}} a_{ij}",
+        r"\sum_{\begin{aligned} i<n \\ j<m \end{aligned}}{a_{ij}}",
+    ),
 ];

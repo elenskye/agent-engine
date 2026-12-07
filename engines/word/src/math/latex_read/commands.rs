@@ -26,7 +26,7 @@ impl Parser {
             self.style = saved;
             return Ok(Prim::Nodes {
                 nodes: row?,
-                kind: Kind::Group,
+                kind: Kind::Styled,
             });
         }
         if BIGS.contains(&name) {
@@ -59,6 +59,37 @@ impl Parser {
             "lparen" => self.run('('),
             "rparen" => self.run(')'),
             "not" => self.not(at)?,
+            "bmod" | "mod" => {
+                return Ok(Prim::Nodes {
+                    nodes: vec![Node::Run {
+                        text: "mod".into(),
+                        style: PLAIN,
+                    }],
+                    kind: Kind::Sealed,
+                });
+            }
+            "pmod" => {
+                // ` (mod n)`：括号、正体的 mod、细空、n
+                let n = self.required(at, &full)?;
+                let mut nodes = vec![
+                    self.run('('),
+                    Node::Run {
+                        text: "mod".into(),
+                        style: PLAIN,
+                    },
+                    self.run('\u{2009}'),
+                ];
+                nodes.extend(n);
+                nodes.push(self.run(')'));
+                return Ok(Prim::Nodes {
+                    nodes,
+                    kind: Kind::Plain,
+                });
+            }
+            "substack" => {
+                let rows = self.substack(at)?;
+                Node::Lines { rows }
+            }
             "label" => {
                 self.text_arg(at, "\\label")?;
                 return Ok(Prim::Nothing);
@@ -156,7 +187,15 @@ impl Parser {
                 }
             }
             "boxed" => Node::Boxed(self.required(at, &full)?),
-            "phantom" | "hphantom" | "vphantom" => Node::Phantom(self.required(at, &full)?),
+            "phantom" => Node::Phantom(self.required(at, &full)?),
+            "hphantom" | "vphantom" => {
+                return err(
+                    at,
+                    format!(
+                        "不认的命令 {full}：Word 公式只有占整块的 \\phantom，没有只占宽或只占高的"
+                    ),
+                );
+            }
             "text" | "mbox" | "textrm" | "textnormal" => {
                 let text = self.text_arg(at, &full)?;
                 if text.is_empty() {
@@ -172,6 +211,9 @@ impl Parser {
             "\\" | "tag" => return err(at, format!("这里不能用 {full}")),
             _ => {
                 if let Some(c) = symbols::char_of(&full) {
+                    if matches!(c, '&' | '#') {
+                        self.escapes.push(at);
+                    }
                     self.run(c)
                 } else if let Some(chr) = symbols::accent_char(&full) {
                     Node::Accent {
@@ -189,18 +231,16 @@ impl Parser {
     /// `\not` 后面接关系符号
     pub(super) fn not(&mut self, at: usize) -> Res<Node> {
         let (tok, _, next) = self.lex()?;
-        let c = match &tok {
-            Tok::Ch('=') => '≠',
-            Tok::Ch('<') => '≮',
-            Tok::Ch('>') => '≯',
-            Tok::Cmd(n) => match n.as_str() {
-                "in" => '∉',
-                "leq" | "le" => '≰',
-                "geq" | "ge" => '≱',
-                "exists" => '∄',
-                _ => return err(at, format!("不认的写法 \\not\\{n}")),
-            },
-            t => return err(at, format!("不认的写法 \\not{}", tok_text(t))),
+        let base = match &tok {
+            Tok::Ch(c) => Some(*c),
+            Tok::Cmd(n) => symbols::char_of(&format!("\\{n}")),
+            _ => None,
+        };
+        let Some(c) = base.and_then(negated) else {
+            return err(
+                at,
+                format!("不认的写法 \\not{}：这个符号没有划掉的写法", tok_text(&tok)),
+            );
         };
         self.pos = next;
         Ok(self.run(c))
@@ -312,7 +352,11 @@ impl Parser {
                         }
                     } else {
                         match n {
-                            '{' | '}' | '#' | '$' | '%' | '&' | '_' => out.push(n),
+                            '#' | '&' => {
+                                self.escapes.push(i);
+                                out.push(n);
+                            }
+                            '{' | '}' | '$' | '%' | '_' => out.push(n),
                             '^' | '~' => out.push(n),
                             ' ' | ',' | ';' | ':' | '!' => {
                                 if n != '!' {
@@ -329,8 +373,15 @@ impl Parser {
                         };
                     }
                 }
+                c if xml_forbidden(c) => {
+                    return err(i, format!("{cmd} 里有不能用的控制字符 U+{:04X}", c as u32));
+                }
                 c => {
-                    out.push(if c == '\n' || c == '\t' { ' ' } else { c });
+                    out.push(if matches!(c, '\n' | '\t' | '\r') {
+                        ' '
+                    } else {
+                        c
+                    });
                     i += 1;
                 }
             }
@@ -480,6 +531,7 @@ impl Parser {
     pub(super) fn func_body(&mut self) -> Res<Row> {
         let (tok, _, next) = self.lex()?;
         match &tok {
+            Tok::Ch('(') if !self.paren_closes(next)? => Ok(Vec::new()),
             Tok::Ch('(') => {
                 let saved = self.pos;
                 self.pos = next;
@@ -519,6 +571,79 @@ impl Parser {
         }
     }
 
+    /// 从 `from`（`(` 后面）往后只看记号不读：这一层里有配对的 `)`（自变量能取成一对圆括号）
+    fn paren_closes(&mut self, from: usize) -> Res<bool> {
+        let saved = self.pos;
+        self.pos = from;
+        let (mut paren, mut brace) = (1usize, 0usize);
+        let found = loop {
+            let (t, _, n) = self.lex()?;
+            self.pos = n;
+            match &t {
+                Tok::Eof => break false,
+                Tok::Open => brace += 1,
+                Tok::Close if brace == 0 => break false,
+                Tok::Close => brace -= 1,
+                _ if brace > 0 => {}
+                Tok::Amp => break false,
+                Tok::Ch('(') => paren += 1,
+                Tok::Ch(')') => {
+                    paren -= 1;
+                    if paren == 0 {
+                        break true;
+                    }
+                }
+                Tok::Ch(']') if self.stops.bracket => break false,
+                Tok::Cmd(c) if matches!(c.as_str(), "\\" | "end" | "tag") => break false,
+                // `\left(`、`\right)`、`\big(` 后面的括号不算
+                Tok::Cmd(c)
+                    if matches!(c.as_str(), "left" | "right" | "middle")
+                        || BIGS.contains(&c.as_str()) =>
+                {
+                    let (_, _, n) = self.lex()?;
+                    self.pos = n;
+                }
+                _ => {}
+            }
+        };
+        self.pos = saved;
+        Ok(found)
+    }
+
+    /// `\substack{a \\ b}`：几行，写成方程组
+    fn substack(&mut self, at: usize) -> Res<Vec<Row>> {
+        let (tok, open_at, next) = self.lex()?;
+        if tok != Tok::Open {
+            return err(at, "\\substack 后面要跟 {…}");
+        }
+        self.pos = next;
+        self.enter(open_at)?;
+        let mut rows = Vec::new();
+        loop {
+            let (items, term, tat) = self.row(Stops {
+                rows: true,
+                ..Stops::default()
+            })?;
+            rows.push(finish(items));
+            match term {
+                Term::Newline => {}
+                Term::Close => {
+                    self.pos = tat + 1;
+                    break;
+                }
+                _ => return err(open_at, "缺右花括号（这个左花括号没配上）"),
+            }
+        }
+        self.depth -= 1;
+        if rows.len() > 1 && rows.last().is_some_and(Vec::is_empty) {
+            rows.pop();
+        }
+        if rows.iter().any(Vec::is_empty) {
+            return err(at, "\\substack 里有空行");
+        }
+        Ok(rows)
+    }
+
     pub(super) fn ends_paren(&self, t: &Tok) -> bool {
         match t {
             Tok::Eof | Tok::Close | Tok::Amp => true,
@@ -540,8 +665,12 @@ impl Parser {
                 Term::Middle => {
                     self.pos = tat + "\\middle".len();
                     match self.delim(tat, "\\middle")? {
-                        Some(c) => {
-                            sep.get_or_insert(c);
+                        Some(c) if sep.is_none_or(|s| s == c) => sep = Some(c),
+                        Some(_) => {
+                            return err(
+                                tat,
+                                "一对 \\left … \\right 里的几个 \\middle 要用同一个符号（Word 只有一种分隔符）",
+                            );
                         }
                         None => return err(tat, "\\middle 后面要跟括号，不能是 ."),
                     }
@@ -574,4 +703,40 @@ impl Parser {
             None => err(at, format!("{cmd} 后面不认的括号 {}", tok_text(&tok))),
         }
     }
+}
+
+/// 关系符号 → 划掉的那个（有预组合字的才有）
+fn negated(c: char) -> Option<char> {
+    Some(match c {
+        '=' => '≠',
+        '<' => '≮',
+        '>' => '≯',
+        '≤' => '≰',
+        '≥' => '≱',
+        '∈' => '∉',
+        '∋' => '∌',
+        '⊂' => '⊄',
+        '⊃' => '⊅',
+        '⊆' => '⊈',
+        '⊇' => '⊉',
+        '≡' => '≢',
+        '∼' => '≁',
+        '≃' => '≄',
+        '≅' => '≇',
+        '≈' => '≉',
+        '∣' => '∤',
+        '∥' => '∦',
+        '≺' => '⊀',
+        '≻' => '⊁',
+        '⊢' => '⊬',
+        '⊨' => '⊭',
+        '∃' => '∄',
+        '←' => '↚',
+        '→' => '↛',
+        '↔' => '↮',
+        '⇐' => '⇍',
+        '⇒' => '⇏',
+        '⇔' => '⇎',
+        _ => return None,
+    })
 }

@@ -45,13 +45,10 @@ impl Parser {
                 Prim::one(wrap(o, Some(c), Node::Matrix { rows }))
             }
             "array" => {
-                let spec = self.text_arg(at, "\\begin{array}")?;
-                let cols = spec
-                    .chars()
-                    .filter(|c| matches!(c, 'l' | 'c' | 'r'))
-                    .count();
+                let (spec, spec_at) = self.raw_group(at, "\\begin{array}")?;
+                let cols = array_cols(&spec, spec_at)?;
                 if cols == 0 {
-                    return err(at, "array 的列格式里没有 l、c、r");
+                    return err(at, "array 的列格式里没有列");
                 }
                 Prim::one(Node::Matrix {
                     rows: self.cells(&name, at, Some(cols))?,
@@ -84,13 +81,38 @@ impl Parser {
                 }
                 Prim::Nodes {
                     nodes: finish(items),
-                    kind: Kind::Group,
+                    kind: Kind::Plain,
                 }
             }
             _ => return err(at, format!("不认的环境 {name}")),
         };
         self.end_env(&name)?;
         Ok(prim)
+    }
+
+    /// `{…}` 照原样拿出来（不转义）：交回里面的字和第一个字的位置
+    pub(super) fn raw_group(&mut self, at: usize, cmd: &str) -> Res<(String, usize)> {
+        let (tok, open_at, next) = self.lex()?;
+        if tok != Tok::Open {
+            return err(at, format!("{cmd} 后面要跟 {{…}}"));
+        }
+        let (mut j, mut depth) = (next, 1);
+        while j < self.end {
+            match self.cs[j] {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.pos = j + 1;
+                        return Ok((self.cs[next..j].iter().collect(), next));
+                    }
+                }
+                '\\' => j += 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        err(open_at, "缺右花括号（这个左花括号没配上）")
     }
 
     /// 环境没读到 `\end` 就停了
@@ -170,12 +192,16 @@ impl Parser {
         let outer = self.tag.take();
         let mut rows = Vec::new();
         loop {
+            let mark = self.escapes.len();
             let (items, term, tat) = self.row(Stops {
                 rows: true,
                 amp_char: true,
                 ..Stops::default()
             })?;
             let mut items = items;
+            for it in items.iter().filter(|i| i.kind != Kind::Align) {
+                self.no_marks(&it.nodes, mark)?;
+            }
             let tag = match self.tag.take() {
                 Some((tag, _)) => Some(tag),
                 None => qquad_tag(&mut items),
@@ -202,4 +228,69 @@ impl Parser {
         self.tag = outer;
         Ok(rows)
     }
+}
+
+/// array 的列格式数列数：认 `l c r`、`|`、`@{…}` `!{…}`（不算列）、`p{…}` `m{…}` `b{…}`（一列）、`*{n}{…}`（重复）；
+/// `at` 是 `spec` 第一个字在输入里的位置
+fn array_cols(spec: &str, at: usize) -> Res<usize> {
+    let cs: Vec<char> = spec.chars().collect();
+    // 从 i 起读一个 `{…}`：交回里面的字和读完的位置
+    let group = |i: usize| -> Res<(String, usize)> {
+        let mut j = i;
+        while j < cs.len() && cs[j].is_whitespace() {
+            j += 1;
+        }
+        if cs.get(j) != Some(&'{') {
+            return err(
+                at + j.min(cs.len().saturating_sub(1)),
+                "array 的列格式这里缺 {…}",
+            );
+        }
+        let (start, mut depth) = (j + 1, 1);
+        j += 1;
+        while j < cs.len() {
+            match cs[j] {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok((cs[start..j].iter().collect(), j + 1));
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        err(at + i, "array 的列格式缺右花括号")
+    };
+    let (mut i, mut cols) = (0, 0usize);
+    while i < cs.len() {
+        let c = cs[i];
+        match c {
+            c if c.is_whitespace() || c == '|' => i += 1,
+            'l' | 'c' | 'r' => {
+                cols += 1;
+                i += 1;
+            }
+            'p' | 'm' | 'b' => {
+                cols += 1;
+                i = group(i + 1)?.1;
+            }
+            '@' | '!' => i = group(i + 1)?.1,
+            '*' => {
+                let (n, j) = group(i + 1)?;
+                let Ok(n) = n.trim().parse::<usize>() else {
+                    return err(at + i, "array 的列格式 *{n}{…} 里 n 要是数字");
+                };
+                let (inner, k) = group(j)?;
+                cols += n.saturating_mul(array_cols(&inner, at + j)?);
+                if cols > 1000 {
+                    return err(at + i, "array 的列太多");
+                }
+                i = k;
+            }
+            c => return err(at + i, format!("array 的列格式里不认的 {c}")),
+        }
+    }
+    Ok(cols)
 }

@@ -21,7 +21,7 @@ use crate::error::Error;
 use crate::outline;
 use crate::read::{Container, Parts, ReadOptions, View};
 use crate::{NS_M, NS_W, Result};
-use ast::{Node, Row};
+use ast::Row;
 
 /// 公式是哪一种
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -282,16 +282,18 @@ pub struct Written {
 }
 
 /// 解析并自查：树 → OMML → 用 `omml_read` 读回 → `latex_write`，和 `latex_write(树)` 按 [`tokens`] 比；
-/// 读回有 unsure、或对不上，报 `Error::BadLatex`。`latex` 是读回来的规范写法。
+/// 读回有 unsure、或对不上，报 `Error::BadLatex`（`at` 是 None）。`latex` 是读回来的规范写法。
+///
+/// 自查查得出：写出的 XML 不合格、`omml_read` 认不出的元素和符号、写和读两边结构对不上（LaTeX 记号看得出的那些）。
+/// 查不出：只在 OMML 里不同、LaTeX 记号一样的（上下限在旁边还是上下、不画框的组、字的样式里 `latex_write` 不写的）、
+/// 解析本身认错了（两边照同一棵错树写读，照样一样）、Word 显示上的问题（空的作用对象显示虚线框）。
+/// `parse` 不出 `Node::Unknown`（`omml_write` 碰到它写成正文字「?」，读回不报 unsure），所以不另查。
 pub fn compile(latex: &str) -> Result<Written> {
     let row = latex_read::parse(latex).map_err(|e| Error::BadLatex {
         at: Some(e.at),
         what: e.what,
     })?;
     let bad = |what: String| Error::BadLatex { at: None, what };
-    if has_unknown(&row) {
-        return Err(bad("有认不出的部分".into()));
-    }
     let ns = omml_write::Ns {
         m: "m",
         w: "w",
@@ -322,41 +324,5 @@ pub fn compile(latex: &str) -> Result<Written> {
     Ok(Written {
         row,
         latex: back_latex,
-    })
-}
-
-/// 树里有没有认不出的元素
-fn has_unknown(row: &Row) -> bool {
-    row.iter().any(|n| match n {
-        Node::Unknown(_) => true,
-        Node::Run { .. } | Node::Text(_) | Node::Break => false,
-        Node::Frac { num, den, .. } => has_unknown(num) || has_unknown(den),
-        Node::Scripts { base, sub, sup } => {
-            has_unknown(base)
-                || sub.as_ref().is_some_and(has_unknown)
-                || sup.as_ref().is_some_and(has_unknown)
-        }
-        Node::Pre { sub, sup, base } => has_unknown(sub) || has_unknown(sup) || has_unknown(base),
-        Node::Root { degree, body } => {
-            degree.as_ref().is_some_and(has_unknown) || has_unknown(body)
-        }
-        Node::Nary { sub, sup, body, .. } => {
-            sub.as_ref().is_some_and(has_unknown)
-                || sup.as_ref().is_some_and(has_unknown)
-                || has_unknown(body)
-        }
-        Node::Delim { items, .. } => items.iter().any(has_unknown),
-        Node::Matrix { rows } => rows.iter().flatten().any(has_unknown),
-        Node::Lines { rows } => rows.iter().any(has_unknown),
-        Node::Func { name, body } => has_unknown(name) || has_unknown(body),
-        Node::Under { body, lim } | Node::Over { body, lim } => {
-            has_unknown(body) || has_unknown(lim)
-        }
-        Node::Accent { body, .. }
-        | Node::Bar { body, .. }
-        | Node::Group { body, .. }
-        | Node::Boxed(body)
-        | Node::Bundle(body)
-        | Node::Phantom(body) => has_unknown(body),
     })
 }

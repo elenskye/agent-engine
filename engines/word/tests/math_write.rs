@@ -36,7 +36,34 @@ const BAD: &[(&str, usize, &str)] = &[
     (r"\hat{}", 0, r"\hat"),
     ("a & b", 2, "&"),
     (r"\begin{matrix} a", 0, r"\end{matrix}"),
-    (r"\left< x \right>", 0, r"\left"),
+    (r"\left@ x \right)", 0, r"\left"),
+    // 方程组的行里写不了 & / #
+    (r"\begin{aligned} a\&b \end{aligned}", 17, "&"),
+    (r"\begin{cases} \#1 & x \end{cases}", 14, "#"),
+    (r"a\#b \tag{1}", 1, "#"),
+    (r"\begin{aligned} x&=\text{Q\&A} \end{aligned}", 26, "&"),
+    // 几个 \middle 不一样
+    (r"\left(a\middle|b\middle\|c\right)", 16, r"\middle"),
+    // 只占宽、只占高的占位
+    (r"\vphantom{x}", 0, r"\vphantom"),
+    (r"a\hphantom{x}", 1, r"\hphantom"),
+    // array 的列格式
+    (r"\begin{array}{q} a \end{array}", 14, "q"),
+    (r"\begin{array}{*{x}{c}} a \end{array}", 14, "*"),
+    (r"\begin{array}{p{3cm}c} a & b & c \end{array}", 0, "array"),
+    // 嵌套参数里换行
+    (r"\frac{a\\b}{c}", 7, "换行"),
+    (r"\sqrt{a \\ b}", 8, "换行"),
+    (r"\left( a \\ b \right)", 9, "换行"),
+    // 正文字里的控制字符
+    ("\\text{a\u{1}b}", 7, "U+0001"),
+    ("\\tag*{a\u{B}b} x", 7, "U+000B"),
+    // \not 后面没有划掉写法的
+    (r"\not\alpha", 0, r"\not"),
+    // 中文、希腊字母原字：位置按字数
+    (r"α+\foo", 2, r"\foo"),
+    (r"\text{中文}+\frac{a}", 10, r"\frac"),
+    ("中文 x \\bad", 5, r"\bad"),
     (r"\text{$x$}", 6, "$"),
     (r"\tag{1}\tag{2}", 7, r"\tag"),
     ("$x", 0, "$"),
@@ -47,6 +74,7 @@ const BAD: &[(&str, usize, &str)] = &[
     (r"\not\foo", 0, r"\not"),
     (r"\sqrt[3{x}", 0, "]"),
     (r"x\textbf{y}", 1, r"\textbf"),
+    (r"\xrightarrow{f}", 0, r"\xrightarrow"),
     (r"\begin{array}{c} 1 & 2 \end{array}", 0, "array"),
 ];
 
@@ -342,4 +370,268 @@ fn random_trees_round_trip() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 写出的 OMML 的骨架：元素名（`w:` 的带前缀）、`m:val`、子元素；`m:ctrlPr` 写成 ctrl、`w:rPr` 写成 wrPr、`m:t` 带字
+fn shape(n: roxmltree::Node) -> String {
+    let name = n.tag_name().name();
+    let w = n.tag_name().namespace() == Some(NS_W);
+    if w && name == "rPr" {
+        return "wrPr".into();
+    }
+    if name == "ctrlPr" {
+        return "ctrl".into();
+    }
+    if name == "t" {
+        return format!("t'{}'", n.text().unwrap_or(""));
+    }
+    let mut s = format!("{}{name}", if w { "w:" } else { "" });
+    if let Some(v) = n.attribute((NS_M, "val")) {
+        s += &format!("={v}");
+    }
+    let kids: Vec<String> = n.children().filter(|c| c.is_element()).map(shape).collect();
+    if !kids.is_empty() {
+        s += &format!("({})", kids.join(" "));
+    }
+    s
+}
+
+fn omml_shape(latex: &str) -> String {
+    let row = latex_read::parse(latex).unwrap_or_else(|e| panic!("{latex}: {e}"));
+    let ns = Ns {
+        m: "m",
+        w: "w",
+        declare_m: false,
+    };
+    let full = format!(
+        r#"<x xmlns:m="{NS_M}" xmlns:w="{NS_W}">{}</x>"#,
+        omml_write::omath(&row, &ns)
+    );
+    let doc = roxmltree::Document::parse(&full).unwrap();
+    let o = doc.root_element().first_element_child().unwrap();
+    o.children()
+        .filter(|c| c.is_element())
+        .map(shape)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 主要结构写成的 OMML：元素和属性的先后（ECMA-376）、关键属性值
+const SHAPES: &[(&str, &str)] = &[
+    (
+        r"\frac{a}{b}",
+        "f(fPr(ctrl) num(r(wrPr t'a')) den(r(wrPr t'b')))",
+    ),
+    (
+        r"\sfrac{a}{b}",
+        "f(fPr(type=skw ctrl) num(r(wrPr t'a')) den(r(wrPr t'b')))",
+    ),
+    (
+        "{a}/{b}",
+        "f(fPr(type=lin ctrl) num(r(wrPr t'a')) den(r(wrPr t'b')))",
+    ),
+    (
+        r"\binom{n}{k}",
+        "d(dPr(ctrl) e(f(fPr(type=noBar ctrl) num(r(wrPr t'n')) den(r(wrPr t'k')))))",
+    ),
+    (
+        r"\sqrt{x}",
+        "rad(radPr(degHide=1 ctrl) deg e(r(wrPr t'x')))",
+    ),
+    (
+        r"\sqrt[3]{x}",
+        "rad(radPr(ctrl) deg(r(wrPr t'3')) e(r(wrPr t'x')))",
+    ),
+    (
+        r"\sum_{i}^{n} x",
+        "nary(naryPr(chr=∑ limLoc=undOvr ctrl) sub(r(wrPr t'i')) sup(r(wrPr t'n')) e(r(wrPr t'x')))",
+    ),
+    (
+        r"\int_0^1 x",
+        "nary(naryPr(limLoc=subSup ctrl) sub(r(wrPr t'0')) sup(r(wrPr t'1')) e(r(wrPr t'x')))",
+    ),
+    (
+        r"\sum x",
+        "nary(naryPr(chr=∑ limLoc=undOvr subHide=1 supHide=1 ctrl) sub sup e(r(wrPr t'x')))",
+    ),
+    (
+        r"\int^{1} x",
+        "nary(naryPr(limLoc=subSup subHide=1 ctrl) sub sup(r(wrPr t'1')) e(r(wrPr t'x')))",
+    ),
+    (
+        "x^2",
+        "sSup(sSupPr(ctrl) e(r(wrPr t'x')) sup(r(wrPr t'2')))",
+    ),
+    (
+        "x_i",
+        "sSub(sSubPr(ctrl) e(r(wrPr t'x')) sub(r(wrPr t'i')))",
+    ),
+    (
+        "x_i^2",
+        "sSubSup(sSubSupPr(ctrl) e(r(wrPr t'x')) sub(r(wrPr t'i')) sup(r(wrPr t'2')))",
+    ),
+    (
+        r"{}_{a}^{b}x",
+        "sPre(sPrePr(ctrl) sub(r(wrPr t'a')) sup(r(wrPr t'b')) e(r(wrPr t'x')))",
+    ),
+    (r"\left(x\right)", "d(dPr(ctrl) e(r(wrPr t'x')))"),
+    (
+        r"\left[x\middle\|y\right.",
+        "d(dPr(begChr=[ sepChr=‖ endChr= ctrl) e(r(wrPr t'x')) e(r(wrPr t'y')))",
+    ),
+    (
+        r"\left\langle x,y\right\rangle",
+        "d(dPr(begChr=⟨ endChr=⟩ ctrl) e(r(wrPr t'x,y')))",
+    ),
+    (
+        r"\begin{matrix} a & b \\ c & d \end{matrix}",
+        "m(mPr(mcs(mc(mcPr(count=2 mcJc=center))) ctrl) mr(e(r(wrPr t'a')) e(r(wrPr t'b'))) mr(e(r(wrPr t'c')) e(r(wrPr t'd'))))",
+    ),
+    (
+        r"\begin{aligned} a&=b \\ c&=d \end{aligned}",
+        "eqArr(eqArrPr(ctrl) e(r(wrPr t'a&=b')) e(r(wrPr t'c&=d')))",
+    ),
+    (
+        r"\sin{x}",
+        "func(funcPr(ctrl) fName(r(rPr(sty=p) wrPr t'sin')) e(r(wrPr t'x')))",
+    ),
+    (
+        r"\lim_{x\to0}",
+        "limLow(limLowPr(ctrl) e(r(rPr(sty=p) wrPr t'lim')) lim(r(wrPr t'x→0')))",
+    ),
+    (
+        r"\max^{n}",
+        "limUpp(limUppPr(ctrl) e(r(rPr(sty=p) wrPr t'max')) lim(r(wrPr t'n')))",
+    ),
+    (r"\hat{a}", "acc(accPr(chr=\u{302} ctrl) e(r(wrPr t'a')))"),
+    (r"\overline{x}", "bar(barPr(pos=top ctrl) e(r(wrPr t'x')))"),
+    (r"\underline{x}", "bar(barPr(ctrl) e(r(wrPr t'x')))"),
+    (
+        r"\overbrace{x}^{n}",
+        "limUpp(limUppPr(ctrl) e(groupChr(groupChrPr(chr=⏞ pos=top vertJc=bot ctrl) e(r(wrPr t'x')))) lim(r(wrPr t'n')))",
+    ),
+    (
+        r"\underbrace{x}",
+        "groupChr(groupChrPr(chr=⏟ pos=bot vertJc=top ctrl) e(r(wrPr t'x')))",
+    ),
+    (r"\boxed{x}", "borderBox(borderBoxPr(ctrl) e(r(wrPr t'x')))"),
+    (
+        r"\phantom{x}",
+        "phant(phantPr(show=0 ctrl) e(r(wrPr t'x')))",
+    ),
+    // m:rPr 在 w:rPr 前；m:scr 在 m:sty 前
+    (r"\mathbf{x}", "r(rPr(sty=b) wrPr t'x')"),
+    (r"\mathbb{R}", "r(rPr(scr=double-struck sty=p) wrPr t'R')"),
+    (r"\text{说明}", "r(rPr(nor) wrPr t'说明')"),
+    (r"a \\ b", "r(wrPr t'a') r(wrPr w:br) r(wrPr t'b')"),
+    (
+        r"x \tag{1}",
+        "eqArr(eqArrPr(ctrl) e(r(wrPr t'x#') d(dPr(ctrl) e(r(wrPr t'1')))))",
+    ),
+];
+
+#[test]
+fn omml_structure_matches_word() {
+    let mut bad = Vec::new();
+    for (latex, want) in SHAPES {
+        let got = omml_shape(latex);
+        if got != *want {
+            bad.push(format!("{latex}\n  要 {want}\n  是 {got}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // Word 自己写的 run：m:rPr、w:rPr、m:t 的先后，w:rPr 里是 Cambria Math
+    let row = latex_read::parse(r"\mathbf{x}").unwrap();
+    let xml = omml_write::omath(
+        &row,
+        &Ns {
+            m: "m",
+            w: "w",
+            declare_m: false,
+        },
+    );
+    assert!(
+        xml.contains(r#"<m:r><m:rPr><m:sty m:val="b"/></m:rPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t>x</m:t></m:r>"#),
+        "{xml}"
+    );
+}
+
+/// 在 2 MB 栈的线程里跑（App 在这样的线程里调）
+fn small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn nested(open: &str, mid: &str, close: &str, n: usize) -> String {
+    format!("{}{mid}{}", open.repeat(n), close.repeat(n))
+}
+
+#[test]
+fn deep_nesting_is_refused_without_overflow() {
+    small_stack(|| {
+        for input in [
+            nested("{", "x", "}", 5000),
+            nested("x^{", "x", "}", 5000),
+            nested(r"\frac{", "a", "}{b}", 5000),
+            nested(r"\left(", "x", r"\right)", 5000),
+            r"\hat".repeat(5000) + "x",
+            nested("{^{", "x", "}}", 5000),
+        ] {
+            match math::compile(&input) {
+                Err(Error::BadLatex { at: Some(_), what }) => {
+                    // 三层字写一层的（`\frac{…}{b}`）先碰到字数上限
+                    assert!(what.contains("嵌套") || what.contains("太长"), "{what}")
+                }
+                other => panic!("{}…：{other:?}", &input[..20]),
+            }
+        }
+    });
+}
+
+#[test]
+fn deepest_allowed_fits_in_small_stack() {
+    // 每种写法从浅到深，一直写到上限报错：上限以内的都写得成、读得回，不溢出
+    small_stack(|| {
+        let gens: [fn(usize) -> String; 5] = [
+            |n| nested("{", "x", "}", n),
+            |n| nested("x^{", "x", "}", n),
+            |n| nested(r"\frac{", "a", "}{b}", n),
+            |n| nested(r"\sqrt{\left(", "x", r"\right)}", n),
+            |n| nested(r"\sum_{i}{", "x_{i}", "}", n),
+        ];
+        for g in gens {
+            let mut deepest = 0;
+            for n in 1..=200 {
+                match math::compile(&g(n)) {
+                    Ok(_) => deepest = n,
+                    Err(Error::BadLatex { what, .. }) if what.contains("嵌套") => break,
+                    Err(e) => panic!("{}：{e}", g(n)),
+                }
+            }
+            assert!(deepest >= 20, "{deepest}");
+        }
+    });
+}
+
+#[test]
+fn too_long_is_refused() {
+    let input = "x+".repeat(10_001);
+    let e = math::compile(&input).unwrap_err();
+    assert!(e.to_string().contains("太长"), "{e}");
+}
+
+#[test]
+fn unclosed_function_parens_are_linear() {
+    let input = r"\log_2(".repeat(40) + "x";
+    let start = std::time::Instant::now();
+    let _ = math::compile(&input);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
 }

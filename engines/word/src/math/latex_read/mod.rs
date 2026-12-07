@@ -4,12 +4,20 @@
 //!   U+2212，`'` 写成撇号 U+2032，`~` 是不断行的空格。汉字这类写成正文字。
 //! - 函数名 `\sin`：后面跟 `{…}` 的是函数（`m:func`），带上下标没跟花括号的取下一样东西（或一对圆括号）当自变量；
 //!   `\lim`、`\max` 这类带下标没跟花括号的是下限（`\lim_{x \to 0}`）；光秃秃的是正体字。
-//! - 大型运算符的作用对象：`{…}`，不然一直取到等号、加减号、关系符号或这一层的末尾。
-//! - `{}_{a}^{b}x`（上下都有）是左上下标；`{…}/…`、`…/{…}` 是线性分数，别的 `/` 是普通字。
+//! - 大型运算符的作用对象：后面是 `{…}` 就是它；是 `latex_write` 不加花括号的一样东西（一个字、分数、根号、
+//!   `\left…\right`、重音……）就只是它（`\int_0^1 f(x)\,dx` 只装 `f`）；是别的（带上下标的字、函数……）才一直取到
+//!   等号、加减号、逗号、关系符号、大空白、正文字或这一层的末尾（`\sum_i x_i^2 + 1` 装 `x_i^2`）；什么都没有是空的。
+//! - `{}_{a}^{b}x`（上下都有）是左上下标；用户写的 `{…}/…`、`…/{…}` 是线性分数，别的 `/`（包括字体命令后面的）
+//!   是普通字。
 //! - `\tag{X}`：整个公式写成一行方程组，行末接 `#(X)`（Word 自己编号的写法，`latex_write::split_tag` 反过来）；
 //!   `\tag*{X}` 接 `#` 和正文字 X。`aligned` 这类环境里的 `\tag` 跟着那一行。
-//! - `gathered`、`gather` 是整个公式时写成几行（换行），套在别的东西里时写成方程组；`\\` 在环境外是换行。
+//!   几行各带编号时 `latex_write` 写成「行 `\qquad` `\left(X\right)`」：X 是编号的样子（`equations::number_re`）
+//!   才当编号读回来。
+//! - `gathered`、`gather` 是整个公式时写成几行（换行），套在别的东西里时写成方程组；`\\` 只能在最外层（换行）
+//!   和认行的环境里，`\\[2pt]` 这种方括号里是长度的才当行距去掉。
+//! - 会写成方程组（`m:eqArr`）的行里，Word 把 `&` 当对齐点、`#` 后面当编号，`\&`、`\#` 写不成，报错。
 //! - 不认的不猜：不认的命令、环境、字，括号不配对，空的必填参数，都报 [`LatexError`]，`at` 指到那个命令或字。
+//! - 防爆栈：嵌套超过 [`MAX_DEPTH`] 层、输入超过 [`MAX_CHARS`] 个字都报错（App 在 2 MB 栈的线程里调）。
 
 use std::fmt;
 
@@ -38,6 +46,12 @@ impl std::error::Error for LatexError {}
 
 type Res<T> = std::result::Result<T, LatexError>;
 
+/// 嵌套层数的上限（花括号、命令的参数各算一层）：在 2 MB 栈的线程里，debug 构建解析、写 OMML、读回都不溢出
+pub const MAX_DEPTH: usize = 100;
+
+/// 输入的字数上限
+pub const MAX_CHARS: usize = 20_000;
+
 fn err<T>(at: usize, what: impl Into<String>) -> Res<T> {
     Err(LatexError {
         at,
@@ -48,6 +62,12 @@ fn err<T>(at: usize, what: impl Into<String>) -> Res<T> {
 /// 读一个公式；两头的 `$…$`、`$$…$$`、`\(…\)`、`\[…\]` 去掉
 pub fn parse(latex: &str) -> Res<Row> {
     let cs: Vec<char> = latex.chars().collect();
+    if cs.len() > MAX_CHARS {
+        return err(
+            MAX_CHARS,
+            format!("公式太长：超过 {MAX_CHARS} 个字，拆成几个再写"),
+        );
+    }
     let (start, end) = shell(&cs)?;
     let mut p = Parser {
         cs,
@@ -56,6 +76,9 @@ pub fn parse(latex: &str) -> Res<Row> {
         style: None,
         tag: None,
         stops: Stops::default(),
+        depth: 0,
+        rows: 0,
+        escapes: Vec::new(),
     };
     p.top(start)
 }
@@ -146,6 +169,10 @@ enum Kind {
     Gathered,
     /// `\qquad`：对齐的几行里，它后面只跟 `\left( … \right)` 的是编号（`latex_write` 几行各带编号的写法）
     Qquad,
+    /// 对齐的几行里的 `&`（对齐点）
+    Align,
+    /// 字体命令读出的几样：和花括号一样摊开，但后面的 `/` 不算线性分数
+    Styled,
 }
 
 /// 一行里的一样东西（花括号里的是几样）
@@ -205,7 +232,8 @@ const LIMITS: &[&str] = &[
 ];
 
 /// 大型运算符的作用对象到这些字为止：关系、加减、逗号
-const REL: &str = "=<>+-−,;±∓≤≥≠≈≡∼≃≅∝≪≫≺≻⪯⪰⊂⊃⊆⊇⊊⊋∈∉∋∣⊢⊨≐≜≔≮≯≰≱⩽⩾≲≳≍→←↔⇒⇐⇔↦⟶⟵⟷⟹⟸⟺↪⇌";
+const REL: &str =
+    "=<>+-−,;±∓≤≥≠≈≡∼≃≅∝≪≫≺≻⪯⪰⊂⊃⊆⊇⊊⊋∈∉∋∣⊢⊨≐≜≔≮≯≰≱⩽⩾≲≳≍→←↔⇒⇐⇔↦⟶⟵⟷⟹⟸⟺↪⇌∌⊄⊅⊈⊉≢≁≄≇≉∤∦⊀⊁⊬⊭↚↛↮⇍⇏⇎";
 
 /// `\big` 一族：只当普通括号
 const BIGS: &[&str] = &[
@@ -241,7 +269,7 @@ fn font_style(name: &str) -> Option<Style> {
         "mathbf" => (Font::Roman, Weight::Bold),
         "mathit" | "mathnormal" => (Font::Roman, Weight::Italic),
         "boldsymbol" | "bm" => (Font::Roman, Weight::BoldItalic),
-        "mathbb" => (Font::DoubleStruck, Weight::Plain),
+        "mathbb" | "mathbbm" => (Font::DoubleStruck, Weight::Plain),
         "mathcal" | "mathscr" => (Font::Script, Weight::Plain),
         "mathfrak" => (Font::Fraktur, Weight::Plain),
         "mathsf" => (Font::SansSerif, Weight::Plain),
@@ -255,6 +283,8 @@ fn font_style(name: &str) -> Option<Style> {
 fn delim_of(tok: &Tok) -> Option<Option<char>> {
     match tok {
         Tok::Ch('.') => Some(None),
+        Tok::Ch('<') => Some(Some('⟨')),
+        Tok::Ch('>') => Some(Some('⟩')),
         Tok::Ch(c) => symbols::delim_char(&c.to_string()).map(Some),
         Tok::Cmd(n) => match n.as_str() {
             "lvert" | "rvert" => Some(Some('|')),
@@ -350,6 +380,12 @@ struct Parser {
     /// 读到还没放下的 `\tag`：编号那几样和它的位置
     tag: Option<(Vec<Node>, usize)>,
     stops: Stops,
+    /// 现在套了几层（`primary`、花括号各算一层）
+    depth: usize,
+    /// 现在套了几层 `row`：最外层是 1
+    rows: usize,
+    /// 读到的 `\&`、`\#` 的位置（方程组的行里写不成，查出来时指到这里）
+    escapes: Vec<usize>,
 }
 
 impl Parser {
@@ -450,6 +486,10 @@ impl Parser {
             _ => finish(items),
         };
         if let Some((tag, _)) = self.tag.take() {
+            // 带编号的整式写成一行方程组：`\&`、`\#` 写不成
+            if !matches!(row.as_slice(), [Node::Lines { rows }] if rows.len() == 1) {
+                self.no_marks(&row, 0)?;
+            }
             row = match row.as_slice() {
                 [Node::Lines { rows }] if rows.len() == 1 => {
                     let mut r = rows[0].clone();
@@ -472,9 +512,20 @@ impl Parser {
     /// 读一行，到 `stops` 说的记号或这一层的末尾为止：交回几样东西、停在哪、停处的位置
     fn row(&mut self, stops: Stops) -> Res<(Vec<Item>, Term, usize)> {
         let saved = std::mem::replace(&mut self.stops, stops);
+        self.rows += 1;
         let r = self.row_inner();
+        self.rows -= 1;
         self.stops = saved;
         r
+    }
+
+    /// 进一层；太深报错
+    fn enter(&mut self, at: usize) -> Res<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return err(at, format!("嵌套太深：超过 {MAX_DEPTH} 层"));
+        }
+        Ok(())
     }
 
     fn row_inner(&mut self) -> Res<(Vec<Item>, Term, usize)> {
@@ -491,10 +542,13 @@ impl Parser {
                 }
                 Tok::Amp if stops.amp_char => {
                     self.pos = next;
-                    items.push(Item::plain(vec![Node::Run {
-                        text: "&".into(),
-                        style: Style::default(),
-                    }]));
+                    items.push(Item {
+                        nodes: vec![Node::Run {
+                            text: "&".into(),
+                            style: Style::default(),
+                        }],
+                        kind: Kind::Align,
+                    });
                 }
                 Tok::Amp => return err(at, "& 只能用在矩阵、对齐的环境里"),
                 Tok::Ch(']') if stops.bracket => {
@@ -522,6 +576,12 @@ impl Parser {
                         if stops.rows {
                             return Ok((items, Term::Newline, at));
                         }
+                        if self.rows != 1 {
+                            return err(
+                                at,
+                                "这里不能换行：\\ 只能用在公式最外层和 aligned、cases、gathered 这类环境里",
+                            );
+                        }
                         items.push(Item::plain(vec![Node::Break]));
                     }
                     "end" => return Ok((items, Term::End, at)),
@@ -545,7 +605,7 @@ impl Parser {
         }
     }
 
-    /// `/` 是线性分数：前一样是花括号，或后面跟花括号
+    /// `/` 是线性分数：前一样是用户写的花括号，或后面跟花括号
     fn linear(&mut self, items: &[Item], next: usize) -> Res<bool> {
         let Some(last) = items.last() else {
             return Ok(false);
@@ -560,19 +620,18 @@ impl Parser {
         Ok(t == Tok::Open)
     }
 
-    /// `\\` 后面的 `*`、`[2pt]` 读掉
+    /// `\\` 后面的 `*`、`[2pt]` 读掉；方括号里不是长度的是内容，留着
     fn skip_newline_arg(&mut self) -> Res<()> {
         self.eat(&Tok::Ch('*'))?;
-        let (t, at, next) = self.lex()?;
+        let (t, _, next) = self.lex()?;
         if t == Tok::Ch('[') {
             let mut j = next;
             while j < self.end && self.cs[j] != ']' {
                 j += 1;
             }
-            if j >= self.end {
-                return err(at, "\\\\[ 缺 ]");
+            if j < self.end && is_length(&self.cs[next..j].iter().collect::<String>()) {
+                self.pos = j + 1;
             }
-            self.pos = j + 1;
         }
         Ok(())
     }
@@ -786,6 +845,13 @@ impl Parser {
 
     /// `{` 读过了：读到配对的 `}`
     fn group(&mut self, open_at: usize) -> Res<Row> {
+        self.enter(open_at)?;
+        let r = self.group_inner(open_at);
+        self.depth -= 1;
+        r
+    }
+
+    fn group_inner(&mut self, open_at: usize) -> Res<Row> {
         let (items, term, at) = self.row(Stops::default())?;
         match term {
             Term::Close => {
@@ -800,6 +866,14 @@ impl Parser {
 
     /// 读一个记号成东西（不接上下标）
     fn primary(&mut self) -> Res<Prim> {
+        let (_, at, _) = self.lex()?;
+        self.enter(at)?;
+        let r = self.primary_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn primary_inner(&mut self) -> Res<Prim> {
         let (tok, at, next) = self.lex()?;
         self.pos = next;
         match tok {
@@ -811,6 +885,22 @@ impl Parser {
             Tok::Cmd(name) => self.command(&name, at),
             t => err(at, format!("这里不该是 {}", tok_text(&t))),
         }
+    }
+
+    /// 要写成方程组一行的 `row`：最外层的字里不能有 `&`、`#`（Word 当对齐点、编号）；`from`：这一行的 `\&`、`\#`
+    /// 从 `escapes` 的第几个记起
+    fn no_marks(&self, row: &[Node], from: usize) -> Res<()> {
+        let bad = row.iter().any(
+            |n| matches!(n, Node::Run { text, .. } | Node::Text(text) if text.contains(['&', '#'])),
+        );
+        if bad {
+            let at = self.escapes.get(from).copied().unwrap_or(0);
+            return err(
+                at,
+                "多行公式里写不了 & / #：Word 把方程组里的 & 当对齐点、# 当编号，改用文字（如 and、No.）",
+            );
+        }
+        Ok(())
     }
 
     fn char_prim(&mut self, c: char, at: usize) -> Res<Prim> {
@@ -880,12 +970,48 @@ fn qquad_tag(items: &mut Vec<Item>) -> Option<Vec<Node>> {
     else {
         return None;
     };
-    if inner.len() != 1 {
+    let [inner] = inner.as_slice() else {
+        return None;
+    };
+    // 括号里是编号的样子（数字、点、连字符，可带「式」）才是编号；`\qquad \left(x>0\right)` 是内容
+    let mut text = String::new();
+    for n in inner {
+        match n {
+            Node::Run { text: t, .. } | Node::Text(t) => text.push_str(t),
+            _ => return None,
+        }
+    }
+    let text = text.replace('−', "-");
+    if !crate::equations::number_re().is_match(&format!("({text})")) {
         return None;
     }
     let tag = items.pop()?.nodes;
     items.pop();
     Some(tag)
+}
+
+/// `\\[…]` 的方括号里是不是长度（`2pt`、`-0.5em`、`.3ex`……）
+fn is_length(s: &str) -> bool {
+    let s = s.trim();
+    let s = s.strip_prefix(['-', '+']).unwrap_or(s).trim_start();
+    let num_len = s
+        .char_indices()
+        .take_while(|(_, c)| c.is_ascii_digit() || *c == '.')
+        .last()
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let (num, unit) = s.split_at(num_len);
+    num.chars().any(|c| c.is_ascii_digit())
+        && num.chars().filter(|c| *c == '.').count() <= 1
+        && matches!(
+            unit.trim(),
+            "pt" | "em" | "ex" | "mm" | "cm" | "in" | "bp" | "mu" | "pc" | "sp" | "dd" | "cc"
+        )
+}
+
+/// XML 1.0 不许出现的字
+fn xml_forbidden(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
 }
 
 /// 积分一类：上下限默认在旁边
