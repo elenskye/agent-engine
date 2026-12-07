@@ -160,8 +160,10 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **树**（`ast.rs`）：一串元素；普通字（数字、字母、符号，带样式：斜体默认、正体、粗体、黑板体、花体、无衬线、等宽）、分数（含斜分数、线性）、上标、下标、上下标、左上下标、根号（带次数）、大型运算符（求和、积分……带上下限和限的位置）、括号（左右、中间分隔符、自动伸缩）、矩阵、方程组和对齐、函数（`\sin`、`\lim`……）、重音（帽、横、波浪、箭头、点）、上下划线、上下括号（`\overbrace`）、下限上限（`\lim_{x\to0}`）、方框、文字（`\text`）、空白。
 - **符号表**（`symbols.rs`）：Unicode ↔ LaTeX 命令一份，读写共用（希腊字母、关系、运算、箭头、集合、逻辑、点、黑板体和花体字母）。
 - **读**（`omml_read.rs`、`latex_write.rs`）：`m:r`、`m:f`、`m:sSup`、`m:sSub`、`m:sSubSup`、`m:sPre`、`m:rad`、`m:nary`、`m:d`、`m:m`、`m:eqArr`、`m:func`、`m:acc`、`m:bar`、`m:groupChr`、`m:limLow`、`m:limUpp`、`m:box`、`m:borderBox`、`m:phant`，外面是 `m:oMath` / `m:oMathPara`。不认的元素、符号写成 `\text{?}`，记进 `unsure`（第几处、元素名），不丢。MathType、老公式编辑器这类嵌入对象（OLE）读不出，列出来（`kind: ole`），建议看页图。
-- **写**（`latex_read.rs`、`omml_write.rs`）：认树里有的；环境 `matrix`、`pmatrix`、`bmatrix`、`Bmatrix`、`vmatrix`、`Vmatrix`、`cases`、`aligned`、`gathered`、`array`（列对齐），模型常写的外壳 `equation`、`align`、`gather`（带不带星号）；`\left … \right`、`\operatorname`、`\mathrm`、`\mathbf`、`\mathbb`、`\mathcal`、`\mathsf`、`\mathtt`、`\boldsymbol`、`\text`、`\,`、`\;`、`\quad`、`\qquad`。不认的命令、括号不配对报 `bad_latex`（第几个字、哪个命令），不猜。OMML 照 Word 自己写的样子（Cambria Math、`m:ctrlPr`），独立公式段是 `m:oMathPara`。
-- **自查**（`math::compile`）：树写成 OMML 再用读的那条路读回 LaTeX，和树自己写出的按记号比（空白、可省的花括号不算）；对不上、读回有读不准的报 `bad_latex`。结果里给的是读回的 LaTeX。
+- **写**（`latex_read.rs`、`omml_write.rs`）：认树里有的；环境 `matrix`、`pmatrix`、`bmatrix`、`Bmatrix`、`vmatrix`、`Vmatrix`、`cases`、`aligned`、`gathered`、`array`（列对齐），模型常写的外壳 `equation`、`align`、`gather`（带不带星号）；`\left … \right`、`\operatorname`、`\mathrm`、`\mathbf`、`\mathbb`、`\mathcal`、`\mathsf`、`\mathtt`、`\boldsymbol`、`\text`、`\,`、`\;`、`\quad`、`\qquad`；`\pmod`、`\bmod`、`\not` 加关系符号（有预组合字的 29 个）、`\substack`（写成方程组，读回是 `aligned`）。不认的命令、括号不配对报 `bad_latex`（第几个字、哪个命令），不猜。OMML 照 Word 自己写的样子（Cambria Math、`m:ctrlPr`），独立公式段是 `m:oMathPara`。
+  - **限制**（都报 `bad_latex`，不猜）：嵌套最多 100 层、公式最长 2 万字；`\\` 只能用在公式最外层和认行的环境里（`\frac{a\\b}{c}` 不行）；多行公式（`aligned`、`cases`、`gathered`、带 `\tag` 的）里写不了 `\&`、`\#`；一对 `\left … \right` 里的几个 `\middle` 要同一个符号；`\\[…]` 方括号里是长度才当行距；`\text` 里不能有控制字符；不认 `\vphantom`、`\hphantom`、`\xrightarrow`、`\xleftarrow`、`\textbf`、`\textit`。
+  - **和 LaTeX 不一样的地方**：`array` 的列对齐不保留，一律居中；大型运算符的作用对象（Word 的 `m:nary` 要一个）这样取：后面是 `{…}` 就是它；是一个字、分数、根号、`\left…\right` 这类一样东西就只拿它；别的一直取到等号、加减号、逗号、关系符号或这一层末尾。大型运算符后面紧跟关系符号、开头就是 `^2`、`\sin^2` 后面没有自变量这几种，Word 里会显示一个空的占位框。只有写成 `{…}/…`、`…/{…}` 的才是线性分数，`\mathbb{Z}/n\mathbb{Z}` 是普通斜杠。
+- **自查**（`math::compile`）：树写成 OMML 再用读的那条路读回 LaTeX，和树自己写出的按记号比（空白、可省的花括号不算）；对不上、读回有读不准的报 `bad_latex`。结果里给的是读回的 LaTeX。查得出：写出的 XML 不合格、读不出的元素和符号、两边在 LaTeX 记号上看得出的结构不一致。查不出：只在 OMML 里不同的（上下限的位置、`latex_write` 不写的样式）、解析本身认错的（两边用同一棵树）、Word 里显示的样子；后两样靠 `tests/math_write.rs` 的用例表和骨架断言、借本机 Word 打开（`tests/word_app.rs` 的 `word_opens_written_formulas`）。
 - **`word_read`**：段说明里的「公式」写成「公式 `$…$`」（长了截断，提示用 `word_math`）；段的纯文字不变，带公式的段 `word_edit` 不改。
 
 **`word_math`**（只读）：`file`、`paras`（只列这些正文段里的）、`from`、`max`（默认 200，最多 2000；超了给 `next`）。`text` 每个一行「公式 3（第 52 段，独立，编号（2.1））：`$…$`」；`data.items`：`index`、`para`、`container`、`display`、`latex`、`number`、`unsure`、`kind`（`omml` / `ole`）。
@@ -170,15 +172,16 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 | `ops` 每项 | 字段 | 做什么 |
 | --- | --- | --- |
-| `insert`（独立） | `para`、`starts_with`、`latex`、`number`（可选） | 在这一段后面加一个独立公式段（`m:oMathPara`，样式跟着前一段，标题、列表不跟，缩进 0）。带 `number` 的照 v0.4 编号公式的排法：公式是行内的 `m:oMath`，前后各一个制表符，段落上写居中、靠右两个制表位（按这一节的版心宽），编号是普通文字。`number` 写 `auto` 时照前一个编号公式接着编（隔了一级标题章号往上加、序号从 1 起，并提醒）。表格格子里不排编号；段落标记隐藏的公式段后面不加段 |
-| `insert`（行内） | `para`、`starts_with`、`latex`、`display: false`、`after` 或 `before`、`occurrence` | 插在段里这几个字的后面或前面（原样的字，第几处），都不写放在段末；落在 run 中间就切开，两半照抄 run 属性（`patch::put_at`）；引文、域、内容控件里面不插 |
-| `replace` | `index`、`was`、`latex` | 换掉这个公式的 `m:oMath`；独立、行内、编号照原来的；原来写在公式里的 `\tag` 新的没写就照旧带上 |
-| `delete` | `index`、`was` | 行内的只去掉公式；独立公式整段删，编号在下一段的两段一起删；段里有书签、批注、分节符，或删了会让格子空掉、两张表格连起来的，留一个空段；表格排的编号公式拒绝 |
-| `number` | `index`、`was`、`number` | 改已有公式的文字编号（同一段、下一段、表格另一格）；编号是域的、写在公式里的拒绝 |
+| `insert`（独立） | `para`、`starts_with`、`latex`、`number`（可选） | `starts_with` 一定要写：只有公式、没有字的段写空字符串，有字的段不能留空。在这一段后面加一个独立公式段（`m:oMathPara`，样式跟着前一段，标题、列表不跟，缩进 0）。带 `number` 的照 v0.4 编号公式的排法：公式是行内的 `m:oMath`，前后各一个制表符，段落上写居中、靠右两个制表位（按这一节的版心宽），编号是普通文字。`number` 写 `auto` 时照前一个编号公式接着编（隔了一级标题章号往上加、序号从 1 起，并提醒）；「前一个」按这一批改完以后算：这一批删掉的不算，改了编号的按新编号。表格格子里不排编号；段落标记隐藏的公式段后面不加段。这一段带分节符时新段落在下一节，制表位按下一节的版心宽，并提醒（和 `word_edit` 加段一样） |
+| `insert`（行内） | `para`、`starts_with`、`latex`、`display: false`、`after` 或 `before`、`occurrence` | 插在段里这几个字的后面或前面（原样的字，第几处），都不写放在段末（段里所有东西的后面，原有的公式也在它前面）；落在 run 中间就切开，两半照抄 run 属性（`patch::put_at`）；引文、域、内容控件里面不插；独立公式和它的编号那一段里不插（多一个公式，v0.4 的编号排法就认不出了） |
+| `replace` | `index`、`was`、`latex` | 换掉这个公式的 `m:oMath`；独立、行内、编号照原来的；原来写在公式里的 `\tag` 新的没写就照旧带上；原来的编号是公式外面的字时新的不能带 `\tag`（会出两个编号，改编号用 `number`） |
+| `delete` | `index`、`was` | 行内的只去掉公式；独立公式整段删，编号在紧挨着的下一段的两段一起删（隔着表格、在另一个容器里的不算，拒绝）；段里有书签、批注、分节符，或删了会让格子空掉、两张表格连起来、正文以表格结尾的，留一个空段；表格排的编号公式拒绝 |
+| `number` | `index`、`was`、`number` | 改已有公式的文字编号（同一段、紧挨着的下一段、表格另一格）；编号是域的、写在公式里的拒绝 |
 
-- `was` 是这个公式现在的 LaTeX 的开头一截，按记号比，对不上报 `para_mismatch`。嵌入对象、文本框里的、夹着书签、超链接、修订的报 `not_editable`。
-- **核对**：`patch::verify_change`（§12.1）之外，新文件每一段的公式读回 LaTeX，和说好的位置（段里第几个字处）、LaTeX、编号比；不过报 `verify_failed`。
-- **提醒**（`warnings`）：新文件里重了的编号、删掉的带编号公式（后面的不顺延）、`auto` 跨了章。
+- `was` 是这个公式现在的 LaTeX 的开头一截，按记号比，对不上报 `para_mismatch`。`latex` 两头的 `$`、`$$`、`\[ \]`、`\( \)` 去掉再认。
+- **不改的**（`not_editable`）：嵌入对象；文本框（连它的兼容副本，两份要一起改）、内容控件、页眉页脚、脚注里的；带修订的段和公式（`w:ins`、`w:del`、移动、`w:pPrChange`、`w:rPrChange`：「读」的优先级里公式盖过修订，所以这里自己查）；夹着书签、超链接的。`m:oMath` 里是空的壳不算公式。
+- **核对**：`patch::verify_change`（§12.1）之外，新文件每一段的公式读回 LaTeX，和说好的位置（段里第几个字处，同一处的几个连先后）、LaTeX、编号比；不过报 `verify_failed`。
+- **提醒**（`warnings`）：新文件里重了的编号（括号全角半角、点和横线归一以后比）、删掉的带编号公式（后面的不顺延）、`auto` 跨了章、新段落在分节符后面。
 - 结果：`text` 每处一行（位置、独立还是行内、编号、读回的 LaTeX），`data`：`changed`（`op`、`what`、`label`、`display`、`latex`、`number`）、`rejected`、`parts`、`shifts`、`warnings`、`name`、`bytes`。
 
 **`word_create` 里的公式**：中性文档多一种块 `math { latex, number? }` 和一种行内 `math { latex }`；Markdown 的 `$…$`、`$$…$$` 默认换成它们（`$$…$$` 里的 `\tag{3.1}` 当编号），引擎不认的 LaTeX 原样留成文字（连美元号）并进 `warnings`（`neutral::from_markdown_noted`；`from_markdown` 签名不变、丢掉提醒）；没有字母、反斜杠、`^ _ = + - < >` 的不当公式（「$5 到 $10」）。`doc` 里写明的公式不认时报 `bad_latex`。带编号的排法同上。结果多 `formulas`（几个）、`warnings`。细则见 §3。

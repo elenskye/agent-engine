@@ -579,7 +579,7 @@ impl Parser {
                         if self.rows != 1 {
                             return err(
                                 at,
-                                "这里不能换行：\\ 只能用在公式最外层和 aligned、cases、gathered 这类环境里",
+                                "这里不能换行：\\\\ 只能用在公式最外层和 aligned、cases、gathered 这类环境里",
                             );
                         }
                         items.push(Item::plain(vec![Node::Break]));

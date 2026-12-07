@@ -4,6 +4,23 @@
 
 Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理成正式的一节；下面按期记。
 
+### Word（第 8 期起，在 worktree 分支上做，Excel 的几期在下面各记各的）
+
+#### 第 8 期：LaTeX 写成 Word 公式
+
+站主定：写公式是新工具、编号是字面的加 `auto`、Markdown 默认认公式。决定 `engines/word/docs/decisions/0014`，做法 `engines/word/docs/design.md` §3、§12.2。
+
+- **新工具 `word_math_edit`**（改，交回新文件）：`ops` 每项一种。`insert`：在某段后面加独立公式（可带 `number`：「（3.2）」或 `auto` 照前一个接着编，排成公式居中、编号靠右，`word_format` 的编号公式认得出），或 `display: false` 插在段里（`after` / `before` 写段里的原话，都不写放段末）；`replace`、`delete`、`number`（改编号）用「公式 N + 它现在的 LaTeX 开头一截」定位。一处不行别的照做；写进去的公式读回来比过，不过不交文件。错误种类 `bad_latex`、`para_mismatch`、`not_editable`、`bad_range`、`verify_failed`。`word_math` 照旧只读。
+- **LaTeX → OMML**（`math::compile`）：分数、根号、上下标、求和积分、`\left \right`、矩阵、`cases`、`aligned`、`\text`、字体、重音、希腊字母和常见符号、`\pmod`、`\not…`、`\substack`；不认的报 `bad_latex` 并指出第几个字，不猜。限制和与 LaTeX 不一样的地方见设计稿 §12.2。
+- **`word_create`**：Markdown 里的 `$…$`、`$$…$$` 写成真公式（`$$…$$` 里的 `\tag{3.1}` 当编号）；引擎不认的那一条原样留成字，结果的 `warnings` 里列出，文件照交；「$5 到 $10」这种不当公式。中性文档多块 `math { latex, number? }` 和行内 `math { latex }`，`doc` 里写错的报 `bad_latex`。结果多 `formulas`、`warnings`。没有公式的文档和以前逐字节一样。
+- **读公式认得更多符号**：⟨⟩⌊⌋⌈⌉ 和划掉的关系符号（⊄ ≢ ∤ 等 24 个）以前读成 `\text{…}` 加一条「读不准」，现在读成 LaTeX 命令。
+- **App 升级要改什么**（engine-word 的 Rust 接口）：
+  - `neutral::Block` 多 `Math { latex, number }`、`neutral::Inline` 多 `Math { latex }`：穷举 `match` 的要补一支。Markdown 里的 `$…$` 现在会变成它们，要原样的字就转义成 `\$`。
+  - `Error` 多 `BadLatex { at: Option<usize>, what }`（种类 `bad_latex`）。
+  - `create::Created` 多 `formulas`、`warnings`；新函数 `neutral::from_markdown_noted(md, sources) -> (Doc, Vec<String>)`，`from_markdown` 签名不变（丢掉提醒）。
+  - 新模块 `math::edit`（`MathOp`、`apply`、`MathApplied`）、`math::compile`。
+  - 工具数 9 → 10，`skills/engine-word/SKILL.md` 改了。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。

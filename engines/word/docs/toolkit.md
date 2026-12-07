@@ -43,7 +43,7 @@
 | `not_editable`（`word_edit`） | 要改的都不能改（整段不能改、改到了引文、制表符、换行、格子里加段……）；`message` 列出每一处和原因 | 是 |
 | `bad_range`（`word_edit` 也有） | 没有这一段、这条脚注、这一节的页眉 | 是 |
 | `bad_latex`（`word_math_edit`；`word_create` 的 `doc` 里写明的公式） | LaTeX 写得不对或用了不认的命令；`message` 写第几个字、哪个命令。Markdown 里的不报错：原样留成文字，进 `warnings` | 是 |
-| `para_mismatch`、`not_editable`、`bad_range`、`verify_failed`（`word_math_edit`） | 段落开头或公式现在的 LaTeX（`was`）对不上；嵌入对象、文本框里的、夹着书签超链接修订的、表格排的编号公式；没有这一段、这个公式，同一个公式一次两处改动；写出的文件读回来对不上 | 看种类 |
+| `para_mismatch`、`not_editable`、`bad_range`、`verify_failed`（`word_math_edit`） | 段落开头或公式现在的 LaTeX（`was`）对不上；嵌入对象、文本框和内容控件里的、带修订的、夹着书签超链接的、表格排的编号公式、往独立公式段里插行内公式；没有这一段、这个公式，同一个公式一次两处改动；写出的文件读回来对不上 | 看种类 |
 
 `unsupported`：Strict Open XML；非 macOS 上读 .doc、.rtf、.odt、Pages。`timeout`：textutil 60 秒、Pages 导出 120 秒没做完（多半是 Pages 弹了对话框）。`message`、`hint` 用引擎自己的（带细节），不是清单里的通用说法。
 

@@ -96,7 +96,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
   - `HANDOFF.md`、`CHANGELOG.md` 分「Excel」「Word」两节，各写各的；`ROADMAP.md` 只改自己那几行。
   - `core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 只加不改；要改 `core` 的已有接口，先在对话里跟站主说。
   - 借本机 Office 验收：Excel、Word 是两个程序，各自串行（同一时间一个程序只跑一组）。
-  - worktree 里没有 `local/` 的真实文件和大文件：用环境变量指主目录的那份（`ENGINE_WORD_REAL`、`PDFIUM_STATIC_LIB_PATH`），只读；中间产物放 worktree 自己的 `local/tmp/`、`local/runs/`。
+  - worktree 里没有 `local/` 的真实文件和大文件：用环境变量指主目录的那份（`ENGINE_WORD_REAL`、`PDFIUM_STATIC_LIB_PATH`），只读；中间产物放 worktree 自己的 `local/tmp/`、`local/runs/`。借 Word 的验收走 core 的槽位（`engine_core::office`）：`local/word/word-check/` 那几个授权过的路径只在主目录有效，worktree 里的路径 Word 会再弹「授权访问」。
 - `main` 和 tag 只由站主推。不 force push、不改写历史、不改远端设置。
 
 ## 五、通用的工程约定和边界

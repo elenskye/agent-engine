@@ -40,3 +40,45 @@
 ## 下一步
 
 - 第 4 期：表格对象、透视表。
+
+## Word（worktree 分支 `claude/agent-engine-v1-phase-8-4e8796`，第 8–14 期，做完合回 `main`）
+
+更新于 2026-12-08。**第 8 期做完了**（LaTeX 写成 Word 公式；没发版，版本号还是 1.1.1）。约定见根 `CLAUDE.md`「四」暂时的例外。下一步是第 9 期，等站主说开。
+
+### 这一轮做了什么
+
+细目见 `CHANGELOG.md`「1.2.0」的「Word」；设计 `engines/word/docs/design.md` §3、§12.2，决定 `engines/word/docs/decisions/0014`。站主定的三样：新工具 `word_math_edit`、字面编号加 `auto`、Markdown 默认认公式（写错的留字加提醒）。
+
+- **LaTeX → OMML**：`math::compile`（解析成树、写成 OMML、读回自查）；用例表 120 多条写进去读回一样，另有 60 来条写不成的都报 `bad_latex`。
+- **`word_math_edit`**：`insert`（独立、行内、带编号、`auto`）、`replace`、`delete`、`number`；两层核对（只有说好的段变了、公式读回一样）。
+- **`word_create`**：Markdown 的 `$…$`、`$$…$$`（`\tag` 当编号）和中性文档的 `math` 写成真公式；没有公式的文档逐字节不变。
+- **审核**（Opus 子代理两份）：`word_math_edit` 14 条、LaTeX 15 条，除两条只改文档（大型运算符的作用对象怎么取、空的作用对象显示占位框）外都改了代码、带测试。
+- 根 `CLAUDE.md`「四」加了 worktree 的暂时例外。
+
+改的文件：`engines/word/` 下 `src/math/`（新 `latex_read/`、`omml_write.rs`、`edit.rs`；改 `mod.rs`、`symbols.rs`）、`src/{neutral.rs,neutral/markdown.rs,create.rs,tools.rs,error.rs,lib.rs}`、`tools/{word_math_edit,word_create,word_math}.json`、`tools/schemas/neutral-doc.json`、`tests/`（新 `math_write`、`math_edit`、`create_math`、`math_cases/`；改 `tools`、`word_app`）、`docs/`、`CLAUDE.md`、`README.md`；`skills/engine-word/SKILL.md`；根 `CLAUDE.md`、`CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动（没有新依赖）。
+
+### 测试
+
+- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：全部通过（最后一笔代码改动之后跑的）。同时跑别的 `cargo test` 时 `core` 的 `office::tests::one_at_a_time_and_busy_after_the_wait`（计时的，这期没碰）失败过一次，单独重跑通过。
+- 真实副本的公式往返（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test -p engine-word --features samples --test real real_math_roundtrip -- --ignored`，只读）：读得准的 104 个公式写回去读回都一样。
+- **没跑成：借本机 Word 打开**（`cargo test -p engine-word --features samples --test word_app word_opens_written_formulas -- --ignored --nocapture`，走 core 的槽位）。五份文件引擎造出来了（`local/tmp/word/word-check/math/*.docx`），Word 接了「打开」却没开出文档：它还停在更早一次验收弹出的「授权访问」对话框上（那次用的是旧的固定路径，worktree 里是新路径）。对话框要站主自己处理，处理完重跑上面那条。
+- 没跑：`tests/real.rs` 里别的批量核对（这一期没碰读、润色、排版的路）；两家 App 的 `pnpm check`（没改 App）。
+
+### 已知问题
+
+- 带公式的段 `word_edit` 仍然改不了字；文本框、内容控件、页眉页脚、脚注里的公式和带修订的段 `word_math_edit` 不改。
+- 插在中间的编号公式，后面的编号不顺延、正文里引用编号的字不跟着改（结果里提醒；自动的留给第 12 期的域）。
+- LaTeX 的限制见设计稿 §12.2：`array` 列对齐一律居中；不认 `\xrightarrow`、`\textbf`、`\textit`、`\vphantom`；大型运算符的作用对象不写花括号时只取到下一个加减号或关系符号。
+- `word_create`：花括号不配对的 `$$…$$` Markdown 解析器不当公式，留成字、没有提醒；行内公式不跟外面的粗体斜体；脚注里的公式不读回核对。
+- 在 Word 里的样子还没看过（见上面「没跑成」）；`\xrightarrow` 没做就是因为没拿 Word 写的文件核对过它的结构。
+- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「Word」第 8 期「App 升级要改什么」。
+
+### 等站主
+
+- Word 里现在有「授权访问」的对话框（没有打开任何文档）：请关掉或处理；之后说一声，我重跑借 Word 的验收、看导出的 PDF。
+- 推：这条分支推不推由站主定（合回 `main` 在第 14 期以后）。
+- 说「开第 9 期」再开。验收：`ROADMAP.md`「用户验收清单」最后一条。
+
+### 下一步
+
+- 第 9 期：批注、修订（`word_comment`；读、找标出修订；写工具可以写成修订）。开工先定工具怎么拆（`decisions/0014` 里说了后面几期各自确认）。
