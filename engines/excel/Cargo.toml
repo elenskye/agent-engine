@@ -22,6 +22,10 @@ serde = { version = "^1.0.229", features = ["derive"] }
 serde_json = "^1.0.154"
 zip = { version = "^9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# 借 Excel 导出的 PDF 画成页图（excel_pages）：用 engine-pdf 的 CoreGraphics 渲染，不要 PDFium
+[target.'cfg(target_os = "macos")'.dependencies]
+engine-pdf = { path = "../pdf" }
+
 [[example]]
 name = "excel_samples"
 required-features = ["samples"]

@@ -38,7 +38,10 @@
 | `excel_format` | 1.1.0 | 数字格式、字体（加粗、斜体、下划线、字号、颜色）、底色、对齐、换行、边框、列宽、行高、冻结 | `file`、`cells`（`sheet`、`range`（`B3`、`B2:D20`、`B:D`、`3:5`）+ 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`，空串取消）、`check_only` | 每处改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节（§7.1） | 新字节 |
 | `excel_sheet` | 1.1.0 | 新建、删除、改名、挪动、隐藏、取消隐藏、复制工作表 | `file`、`add`（`name`、`after`、`rows`）、`delete`、`rename`（`sheet`、`to`）、`move`（`sheet`、`to`）、`hide`、`show`、`copy`（`sheet`、`name`、`after`）、`check_only` | 改了什么、拒绝的原因、提醒；整批通过且 `check_only=false` 时附新文件字节 | 新字节 |
 | `excel_chart` | 1.1.0 | 新建、改、删柱形图、条形图、折线图、饼图（1.2.0 起列出归 `excel_outline`，§7.4） | `file`、`add`（`type`、`data`、`series_in`、`title`、`at`、`size`）、`edit`（`chart` 编号 + `title`、`data`、`series_in`、`type`）、`delete`（`chart`）、`check_only` | 同 `excel_edit` | 新字节 |
+| `excel_calc` | 1.2.0 | 借本机 Excel 重算整份，列出公式格算好的值（§14） | `file`、`sheet`、`only_errors`、`limit`（默认 100，上限 1000）、`max_chars` | 一共几个公式格、几格出错、几格和文件里存的不一样；每格「「表」格子 =公式 → 值（文件里存的 X）」，出错的排最前 | 只读 |
+| `excel_pages` | 1.2.0 | 借本机 Excel 按打印的样子排页，交回页图（§14） | `file`、`sheet`、`pages`（`"2-4"`，要和 `sheet` 一起）、`limit`（默认 4，上限 20）、`max_side`、`format`（`jpeg` / `png`） | 每张表几页；页图作附件（`预算-1.jpg`）；页上有 `##` 的标出来；没交完时 `next` 给接着要的 `sheet`、`pages` | 只读 |
 
+- `excel_read`、`excel_find`、`excel_edit`、`excel_create` 有参数 `recalc`（默认 `false`，1.2.0）：借 Excel 重算后再读、再找，改完、建完把变了的公式格放进结果（§14）。
 - 增删列并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法（`docs/decisions/0008`）。
 - 表格对象、透视表里的数据由 `excel_outline` 列出、`excel_read` 的 `table` 参数读；有表格对象的表能增删行（`docs/decisions/0011`）。
 
@@ -60,6 +63,14 @@
 | `bad_condition` | `where` 的条件写错：`>` 这类没写哪一列，或没写和什么比 | 照提示改条件 |
 | `verify_failed` | 写出后独立核对不过 | 不交文件；请用户在 Excel 里做 |
 | `numbers_missing` | 要读 Numbers 文件，但这台 Mac 没装 Numbers | 请用户在 Numbers 里导出成 .xlsx |
+| `cannot_recalc_format` | `excel_calc` 给了 CSV、TSV、Numbers、Excel 2003 XML（没有公式，或 Excel 借不了），或带宏的文件（§14） | 用 `excel_read` 读；带宏的请用户另存成不带宏的 .xlsx |
+| `cannot_print_format` | `excel_pages` 给了 CSV、TSV、Numbers、Excel 2003 XML，或带宏的文件（§14） | 请用户另存成不带宏的 .xlsx |
+| `bad_pages` | `pages` 写错、超出这张表的页数，或没写 `sheet` | 照提示里的页数重写 |
+| `no_excel` | 不在 Mac 上，或没装 Excel | 告诉用户算不了；`recalc` 的四个工具照常交文件里存的值，不报错 |
+| `excel_busy` | 别的调用正借着 Excel，等了 2 分钟还没轮到 | 过一会儿再试 |
+| `excel_stuck` | Excel 没在时限内做完（多半停在修复、密码这类对话框上） | 请用户到 Excel 里关掉对话框再试 |
+| `excel_failed` | Excel 打不开这份（要修复、要密码、格式不认）、没允许控制 Excel、导出没成功 | 照提示处理 |
+| `render_failed` | Excel 导出的 PDF 画不出页图 | 请用户在 Excel 里看 |
 | `numbers_failed` | 借 Numbers 导出没成功（没允许控制 Numbers、打不开、超时） | 照提示处理，或请用户在 Numbers 里导出成 .xlsx |
 
 改的时候某一处做不了（设了保护、合并在别处、数组公式、这张表不能增删行列、公式写错、公式用到自己）不是错误：进结果的 `rejected`，一处一句原因，原因前面带上是哪一处（`表「数据」B2：…`、`表「汇总」第 1 行后加的行：…`、`表「数据」C 列后加的列：…`），整批不交文件（`docs/decisions/0007`）。
@@ -275,7 +286,23 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 | 什么 | 怎么做 | 没有时 |
 | --- | --- | --- |
 | Numbers 的文字和值 | 借装着的 Numbers 导出 .xlsx 再读（`docs/decisions/0004`） | `numbers_missing`；非 Mac 交 `Unsupported` |
+| 重算、页图（1.2.0） | 借 Excel 在 core 的槽位里打开副本、重算、另存或导出 PDF，页图由 engine-pdf 画（§14，`docs/decisions/0013`） | `no_excel`；`recalc` 照常交存的值并说明没重算 |
 | 借 Excel 的验收 | 打开引擎写的文件、重算、另存到临时目录、读回比公式结果；不开窗口 | 只是手动跑的测试，不进工具 |
 | 借 Excel 转固定样本 | 一次性，Phase 1 | — |
 
-别的全是纯 Rust，Linux 上能编译、能测。真实副本只在本机。
+engine-pdf 只在 Mac 上依赖（`[target.'cfg(target_os = "macos")'.dependencies]`）。别的全是纯 Rust，Linux 上能编译、能测。真实副本只在本机。
+
+## 14. 算好的值和页图（1.2.0 第 2 期）
+
+借本机 Excel，走 engine-core 的槽位（core `docs/design.md` §13）。选型见 `docs/decisions/0013`。
+
+- **交给 Excel 的副本**（`office.rs`）：.xlsx、.xlsm 去掉 `calcChain.xml` 和宏部件（`vbaProject.bin`、签名，连同关系、内容类型）、要求打开时全量重算，主部件的类型（带宏的、模板的）改成普通工作簿的，存成 .xlsx；有外部链接的加 `updateLinks="never"`，数据连接、查询表、透视缓存的 `refreshOnLoad` 关掉（不联网、不弹提示）。.xls、.xlsb、.ods 原样交。不交的：CSV、TSV、Numbers、Excel 2003 XML，有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb（二进制里去不掉宏），报 `cannot_recalc_format`、`cannot_print_format`；读找改建的 `recalc` 照常交存的值。格式在读整份之前先认（Numbers 读一次要开 Numbers）。
+- **重算**：AppleScript 等这份打开（最多 60 秒），按序号把每张表算两遍，另存成 .xlsx 到槽位里的新名字，读回字节再用 `Book` 读。原文件、交回的字节都不是 Excel 存的那份。
+- **比对**（`calc.rs`）：重算后的每个公式格和原文件里存的结果比（按写出来的样子比，和 `excel_read` 的写法一样）；文件里没存结果的算「变了」，写「（文件里没存）」；出错（`#DIV/0!`、`#REF!` …）的排最前，其次是变了的，再其次照表、行、列。`excel_calc` 列到 `limit` 格、`max_chars` 字为止，`truncated` 标出来。
+- **读、找**（`recalc: true`）：在重算后的那份上读、找，公式的结果是算好的，不再标「待重算」。借不到 Excel（没装、不在 Mac、忙、卡住）不报错：照常读存的值，文字开头写「没重算：原因」，`data.recalc` 是 `{status: "skipped", reason: 种类}`；做了是 `{status: "done"}`。
+- **改、建**（`recalc: true`）：引擎照常写、核对，交回的仍是引擎写的字节；另把写好的（`check_only` 也写）交给 Excel 重算，结果里加一段「重算」：变了的和出错的公式格，改动所在的表排前面，最多 50 格。新旧格子的对应按这一批的增删行列算（加在第 4 行后的行，原来的第 5 行变成第 6 行）。新建的没有旧值，每个公式格都算「变了」，出错的排前面，同样最多 50 格。
+- **页图**（`pages.rs`）：每张要排的表单独导出一份 PDF（只留这张表看得见，`save workbook as … PDF file format`），交给 engine-pdf 画成 JPEG 或 PNG；页码按表各自从 1 数；没交完时 `next` 照原样列这张表剩下的页（`1-3,5`），之后还有的表写在文字里。不写 `sheet` 时排所有没隐藏的工作表和图表页，写了 `sheet` 隐藏的也排。页上的字里有 `##`（列太窄放不下数）标 `overflow`。
+- **对话框**：用户的文件要修复、要密码时，Excel 会在用户屏幕上弹框，脚本等到时限报 `excel_failed` 或 `excel_stuck`，对话框留给用户答。宏的提示不该出（带宏的去掉了或不借）；外部链接、数据连接的提示照上面关掉，还没拿真 Excel 验过。
+- **没导出来的表**：表里有不空的格子（或是图表页）却没导出 PDF，报 `excel_failed`，不说成空表；空表是 0 页。
+- **假 Excel**（`office/fake.rs`，feature `samples`）：清单的例子和 `tests/tools.rs` 用它，不开 Excel：会算数字、引用、四则、括号、`SUM(区域)`，出 `#DIV/0!`、`#REF!`；页图每张表一页。真 Excel 的验收在 `tests/office.rs`（`#[ignore]`，串行跑），只交 Excel 存过的固定样本和引擎新建的表（代码拼的样本有几份 Excel 要修复，会弹在用户屏幕上）。
+

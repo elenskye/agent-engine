@@ -28,13 +28,21 @@ fn call(
     samples();
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
-    engine_excel::tools::call(name, &args, &host.ctx(&cancel))
+    fake().call(name, &args, &host.ctx(&cancel))
+}
+
+/// 借假 Excel 的工具包（`Office::Fake`）：例子和测试不开真的 Excel。
+fn fake() -> engine_core::call::Toolkit<engine_excel::tools::Settings> {
+    engine_excel::tools::toolkit_for(engine_excel::tools::Settings {
+        office: engine_excel::Office::Fake,
+        ..Default::default()
+    })
 }
 
 #[test]
 fn manifest_passes_the_self_check_and_every_example_runs() {
     samples();
-    let toolkit = engine_excel::tools::toolkit();
+    let toolkit = fake();
     let names: Vec<&str> = toolkit.manifest().iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         names,
@@ -46,7 +54,9 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "excel_create",
             "excel_format",
             "excel_sheet",
-            "excel_chart"
+            "excel_chart",
+            "excel_calc",
+            "excel_pages"
         ]
     );
     let host = LocalHost { yes: false };
@@ -249,7 +259,9 @@ fn apps_override_by_name_and_export() {
             "excel_create",
             "excel_format",
             "excel_sheet",
-            "excel_chart"
+            "excel_chart",
+            "excel_calc",
+            "excel_pages"
         ]
     );
     let exported = engine_core::overrides::to_anthropic(toolkit.manifest());
@@ -299,7 +311,7 @@ fn command_line() {
     let (code, out) = cli(&["tools"]);
     assert_eq!(code, 0);
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 10);
     let (code, out) = cli(&["describe", "excel_find"]);
     assert_eq!(code, 0);
     assert!(
@@ -502,4 +514,53 @@ fn edit_and_create_errors_name_the_real_problem() {
         .unwrap_err();
     assert_eq!(e.kind, "too_large");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 改完再算：原文件的格子按这批增删行挪到新位置再比（假 Excel 只会同一张表里的 SUM 和四则）。
+#[test]
+fn edit_recalc_follows_moved_rows() {
+    let book = engine_excel::edit::create(
+        &[engine_excel::edit::NewSheet {
+            name: "预算".into(),
+            rows: [
+                ["项目", "金额"],
+                ["房租", "3000"],
+                ["水电", "120.5"],
+                ["网费", "0"],
+                ["合计", "=SUM(B2:B4)"],
+                ["比", "=B2/B4"],
+            ]
+            .iter()
+            .map(|r| r.iter().map(|s| s.to_string()).collect())
+            .collect(),
+        }],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    std::fs::create_dir_all("samples/out/office").unwrap();
+    std::fs::write("samples/out/office/fake-book.xlsx", book).unwrap();
+    let out = call(
+        "excel_edit",
+        json!({
+            "file": "samples/out/office/fake-book.xlsx",
+            "changes": [{ "sheet": "预算", "cell": "B4", "value": "80" }],
+            "add_rows": [{ "sheet": "预算", "after": 4, "rows": [["杂费", "19.5"]] }],
+            "recalc": true
+        }),
+    )
+    .unwrap();
+    assert!(
+        out.text
+            .contains("「预算」B6 =SUM(B2:B5) → 3220（文件里没存）"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("「预算」B7 =B2/B4 → 37.5"),
+        "{}",
+        out.text
+    );
+    assert_eq!(out.data["recalc"]["errors"], 0);
 }

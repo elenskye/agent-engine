@@ -1,6 +1,6 @@
 ---
 name: engine-excel
-description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，编辑 .xlsx、.xlsm、CSV、TSV 或新建 .xlsx。按物理行号读写、按条件查询、找文字的格子地址。修改可预览，生成的文件作为附件返回。公式交给 Excel 重算。
+description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，编辑 .xlsx、.xlsm、CSV、TSV 或新建 .xlsx。按物理行号读写、按条件查询、找文字的格子地址。修改可预览，生成的文件作为附件返回。借本机 Excel 算公式的值、查错误值、出打印的页图。
 ---
 
 # 表格：engine 的 excel_* 工具
@@ -17,11 +17,14 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 | 设格式：数字格式、加粗、颜色、底色、对齐、边框、列宽、行高、冻结 | `excel_format` | `file`、`cells`（`sheet`、`range` + 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`）、`check_only` |
 | 增删、改名、挪动、隐藏、复制工作表 | `excel_sheet` | `file`、`add`、`delete`、`rename`、`move`（`to` 从 1 数）、`hide`、`show`、`copy`、`check_only` |
 | 新建、改、删柱形图、条形图、折线图、饼图 | `excel_chart` | `file`、`add`（`type`、`data`、`title`、`at`）、`edit`（`chart` 编号 + 要改的）、`delete`、`check_only` |
+| 公式算出来是多少、哪几格是 `#REF!` 这类错误值 | `excel_calc` | `file`、`sheet`、`only_errors` |
+| 打印出来什么样（版式、列宽、图表、分页） | `excel_pages` | `file`、`sheet`、`pages`（`"2-4"`，要和 `sheet` 一起）、`format` |
 
 ## 注意
 
 - 格子写 Excel 的地址（`B3`），行号是文件里的物理行号：表头占号，隐藏的行也占号。
-- 公式交给 Excel：引擎从不算公式，读到的是公式和 Excel 上次存下的结果。
+- 公式交给 Excel：引擎从不算公式，读到的是公式和 Excel 上次存下的结果。要算好的值：`excel_read`、`excel_find` 加 `recalc: true`；整份查错误值用 `excel_calc`；改完、建完想知道合计变成多少，`excel_edit`、`excel_create` 加 `recalc: true`（交回的文件还是引擎写的，新值写在结果里）。这些都借本机 Excel（一次几秒，只在装了 Excel 的 Mac 上）；借不到时结果开头写「没重算」，照常交存的值。
+- 借 Excel 时说「没在时限内做完」或「打不开这份」，多半是 Excel 停在一个对话框上（文件要修复、要密码）：告诉用户去 Excel 里关掉，不要马上重试。
 - 要改先用 `excel_outline` 看工作表，再用 `excel_read` 核对地址。增删行用修改前的行号，`after: 0` 表示在第一行前插入；增删列用修改前的列字母，`add_cols` 的 `after: ""` 表示在 A 列前插入，每列的值从 `from_row`（默认 1）往下写。
 - `check_only: true` 只给预览（照样核对，预览过了真写也过）。任何一项被拒绝，整批不生成附件，按 `rejected` 修订后重新提交。
 - 新行里的公式按「只做完这一条加行」时的行号写：在第 4 行后加的行就是第 5 行，引用自己写 `B5`；同一批别的增删由引擎挪好。新列同理：在 C 列后加的列就是 D 列，原来的 D 列变成 E。

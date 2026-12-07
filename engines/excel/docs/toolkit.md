@@ -14,15 +14,20 @@
 | `excel_format` | 给 .xlsx、.xlsm 设数字格式、字体、底色、对齐、边框、列宽、行高、冻结，可先预览 | 本机 | 不问 | 交回新字节 |
 | `excel_sheet` | 新建、删除、改名、挪动、隐藏、取消隐藏、复制 .xlsx、.xlsm 的工作表，可先预览 | 本机 | 不问 | 交回新字节 |
 | `excel_chart` | 在 .xlsx、.xlsm 里新建、改、删柱形图、条形图、折线图、饼图，可先预览（列出图表在 `excel_outline`） | 本机 | 不问 | 交回新字节 |
+| `excel_calc` | 借本机 Excel 重算整份，列出每个公式格算好的值、出错的格子、和文件里存的不一样的 | 本机（几秒） | 不问 | 只读 |
+| `excel_pages` | 借本机 Excel 按打印的样子排页，交回页图 | 本机（几秒） | 不问 | 只读 |
 
 都不联网、不花钱，没有账本（engine-core `spend` 用不到）；花钱的规矩对它们不起作用。`.numbers` 要借本机的 Numbers 导出（macOS、装了 Numbers，一份约 2 秒，会打开再关掉 Numbers；第一次要用户允许控制 Numbers），所以费用写「本机」。
+
+`excel_calc`、`excel_pages` 和读找改建的 `recalc: true` 借本机 Excel（macOS、装了 Excel，一次约 5 秒）：在后台打开引擎目录里的一份副本、用完关掉，不碰用户开着的文档、不退出 Excel；第一次要用户允许控制 Excel。用户的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` 或 `excel_stuck`（core `docs/design.md` §13）。
 
 ## App 要交什么
 
 ```rust
-let toolkit = engine_excel::tools::toolkit()          // 默认上限：文件 50 MB、每个部件解压后 500 MB
+let toolkit = engine_excel::tools::toolkit()          // 默认上限：文件 50 MB、每个部件解压后 500 MB；借本机 Excel
     .with_overrides(&app_overrides)?;                 // 可选：按工具名覆盖
 // 或 engine_excel::tools::toolkit_with(Limits { max_file, max_part })
+// 或 engine_excel::tools::toolkit_for(Settings { limits, office })   // office：Office::Excel（默认），测试用 Office::Fake（feature samples）
 let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 用 spawn_blocking 包
 ```
 
@@ -31,7 +36,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 | `Ctx` | 用来 |
 | --- | --- |
 | `files` | 读 `file` 参数指的文件（交回字节）；App 在这里管能读哪些路径，不许读就报 `file`。.numbers 也只要字节（引擎自己写进临时目录交给 Numbers），不用 `local_path` |
-| `cancel` | 读、查、找、改、建的取消信号 |
+| `cancel` | 读、查、找、改、建、借 Excel 的取消信号（等槽位、跑脚本时都看） |
 | `keys`、`approve`、`prices`、`progress` | 不用 |
 
 `file` 的文件名用来识别 CSV、给 CSV 的表起名和命名编辑附件。引擎通过 `Ctx.files` 读取原件，保存由 App 负责。
@@ -60,6 +65,10 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 - `excel_chart` 和 `excel_edit` 一样交回预览（`表「销售」新建饼图「收入占比」：数据 '销售'!A1:B13（按列分系列），1 个系列，放在 F34:M48`、`表「销售」第 1 张图（柱形图「月度收支」）：标题改成「收支」`）、拒绝的原因和提醒（饼图只画第一个系列、换类型丢掉的数据标签这类）。先预览再写入同样把 `check_only` 默认值覆盖成 `true`。
 - `excel_format` 和 `excel_edit` 一样交回预览（`表「预算」E3:E5：数字格式 0.0%`、`表「预算」B 列：列宽 14`、`表「预算」：冻结第 1–2 行和 A 列（B3）`）、拒绝的原因和提醒（范围扩进了合并格、拆分窗口换成冻结）；有一处被拒绝整批不出附件。先预览再写入同样把 `check_only` 默认值覆盖成 `true`。
 
+- `excel_calc`：开头一句「公式 N 格，出错 N 格，和文件里存的不一样 N 格」，下面每格一行「「预算」B4 =SUM(B2:B3) → 3320.5（文件里存的 3120.5）」，文件里没存结果的写「（文件里没存）」；出错的排最前，其次是变了的。列不完时最后写还有几格、怎么缩小（`sheet`、`only_errors`）。
+- `recalc: true`：`excel_read` 的公式写「（结果 3320.5）」，不再标「待重算」；`excel_find` 按算好的值找；`excel_edit`、`excel_create` 的结果多一段「重算」，列变了的和出错的公式格（最多 50 格，改动所在的表排前）。没借到 Excel 时开头写「没重算：原因。下面是文件里上次存的值。」，照常交结果。
+- `excel_pages`：先写每张表排出几页，页图在 `Output.attachments`（`预算-1.jpg`，`image/jpeg` 或 `image/png`）；页上有放不下的数（`##`）标出来。没交完时 `Output.next` 是 `{"sheet": …, "pages": …}`，别的参数照旧再调一次。
+
 ## `data` 的样子
 
 | 工具 | `data` |
@@ -69,7 +78,12 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 | `excel_find` | engine-core 的 `Found<ExcelLoc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`）、`total`、`truncated`；`location` 是 `sheet`、`cell`、`row`、`col`、`header`、`row_label`、`within`（`value` / `formula`）、`hidden`（`sheet` / `row` / `column`）、`label` |
 | `excel_edit`、`excel_create`、`excel_format` | `preview`、`rejected`、`warnings`（均为字符串数组）；实际生成附件时有 `name` |
 | `excel_sheet` | 同 `excel_edit` |
+| `excel_calc` | `Calc`：`formulas`、`errors`、`changed`（几格）、`cells`（每格 `sheet`、`cell`、`formula`、`value {type, value}`、`before`（和存的不一样时才给）、`changed`、`error`）、`truncated` |
+| `excel_pages` | `Printed`：`sheets`（每张 `sheet`、`pages`）、`images`（每张 `sheet`、`page`、`format`、`width`、`height`、`attachment`、`overflow`）、`next` |
+
 | `excel_chart` | 同 `excel_edit`（1.1 列出时的 `charts` 挪到 `excel_outline`） |
+
+`recalc: true` 时 `excel_read`、`excel_find` 的 `data` 多一项 `recalc`：`{status: "done"}` 或 `{status: "skipped", reason: 种类}`；`excel_edit`、`excel_create` 的 `recalc` 是 `status` 加上 `Calc` 的各项。
 
 顶层值为 `null` 的字段不给（`to`、`matched`、`next` 这类「有才给」）。`header` 是 `[[列号, 列名], …]`，`merged`、`arrays` 是 `{first_col, first_row, last_col, last_row}`。
 
@@ -81,13 +95,17 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 `excel_chart` 另有：只给 `file`（`add`、`edit`、`delete` 都没给）报 `bad_args`，建议里指向 `excel_outline`；.xls 这类报 `read_only_format`；CSV、TSV 进 `rejected`。`excel_outline` 写了 `sheet` 而表名不对报 `no_sheet`。编号不对、类型或数据区域写错、设了保护、改组合图这类的数据或类型、改新式图表和数据透视图、删图表页上的图和组合里的图、新图超出表的边界进 `rejected`（`docs/decisions/0012`）；区域里没有数（公式还没算过这类）不拒，只进提醒。增删行列删到某张图的整段数据时，`excel_edit` 把这一处进 `rejected`。
 
+`excel_calc`、`excel_pages` 另有：没装 Excel、不在 Mac 上报 `no_excel`；别的调用借着 Excel、等了 2 分钟报 `excel_busy`；Excel 没在时限内做完（多半停在对话框上）报 `excel_stuck`；打不开、没允许控制、导出没成功报 `excel_failed`。CSV、TSV、Numbers、Excel 2003 XML 和带宏的（有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb；.xlsm 的 VBA 引擎自己去掉）报 `cannot_recalc_format`（`excel_calc`）、`cannot_print_format`（`excel_pages`）；有东西的表没导出 PDF 报 `excel_failed`；`pages` 写错或没写 `sheet` 报 `bad_pages`；页图画不出报 `render_failed`。读找改建的 `recalc` 借不到 Excel 不报错（见上）。
+
 `excel_format` 另有：给 CSV、TSV 设格式报 `csv_no_format`（纯文字存不了格式）；`cells`、`columns`、`rows`、`freeze` 都没给是 `bad_args`。地址、颜色、格式代码写错、设了保护、超过 10 万格进 `rejected`（`docs/decisions/0010`）。
 
 ## Rust 接口（不经工具包）
 
 App 自己的界面、知识库直接调库：`Book::open` → `outline()`（1.2.0 起带图表；`outline_sheet(表名)` 只看一张）、`read(&Read)`、`find(&Query, &FindScope)`、`grid()`（知识库分段）、`text()`（Pith 取正文）。工具包也是建在这几个上面的，结果一样。
 
-改与建直接用 `edit::edit(bytes, &open, &request)`、`edit::create_limited(&sheets, &limits, cancel)`，交回 `EditResult`（`preview`、`rejected`、`warnings`、`bytes`）；核对已经在里面做了。表格对象、透视表的列表用 `Book::tables()`、`Book::pivots()`（`TableInfo`、`PivotInfo`）。
+改与建直接用 `edit::edit(bytes, &open, &request)`、`edit::create_limited(&sheets, &limits, cancel)`，交回 `EditResult`（`preview`、`rejected`、`warnings`、`bytes`）；核对已经在里面做了。
+
+借 Excel 的（只在 Mac 上有用）：`calc::calc(bytes, &open, Office::Excel, &CalcAsk)` 交回 `Calc`；`calc::after_edit`、`calc::after_create` 是改、建后的那段「重算」；`pages::pages(bytes, &open, Office::Excel, &PagesAsk)` 交回 `Printed`（页图字节在 `images[i].bytes`）。表格对象、透视表的列表用 `Book::tables()`、`Book::pivots()`（`TableInfo`、`PivotInfo`）。
 
 设格式用 `format::format(bytes, &open, &FormatRequest)`，同样交回 `EditResult`。要显示格子现在的样子用 `format::look(bytes, &open, sheet, "B3")`（数字格式、字体、底色、对齐、四边的边框），列宽、行高、冻结用 `format::layout(bytes, &open, sheet)`。
 

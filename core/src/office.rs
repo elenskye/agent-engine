@@ -76,7 +76,7 @@ pub enum Error {
     NotInstalled(App),
     /// 别的调用一直占着槽位，等过了时限。
     Busy(App),
-    /// 脚本超时：多半停在一个对话框上（修复、密码、只读提示）。
+    /// 脚本超时：多半停在一个对话框上（修复、密码、只读提示），也可能是表太大没算完。
     Stuck(App),
     Cancelled,
     /// 脚本出错（没给自动化权限也在这里）：一句话。
@@ -106,7 +106,7 @@ impl fmt::Display for Error {
             Self::Busy(app) => write!(f, "{} 正被别的调用占着，等了很久没轮到。", app.label()),
             Self::Stuck(app) => write!(
                 f,
-                "{} 停在一个对话框上，请到 {} 里关掉它再试。",
+                "{} 没在时限内做完（多半停在一个对话框上），请到 {} 里看看，有对话框就关掉再试。",
                 app.label(),
                 app.label()
             ),
@@ -160,6 +160,8 @@ pub const WAIT: Duration = Duration::from_secs(120);
 const STALE: Duration = Duration::from_secs(3600);
 /// 打开、关掉这类小步骤最长多久。
 const STEP: Duration = Duration::from_secs(45);
+/// 槽位目录里记着改宏的设置之前的值的文件。
+const SECURITY: &str = "macro-setting";
 
 /// 系统程序（测试里换成假的）。
 #[derive(Clone, Debug)]
@@ -240,7 +242,7 @@ impl Slot {
             std::thread::sleep(Duration::from_millis(100));
         }
         clear_stale(&dir);
-        Ok(Self {
+        let mut slot = Self {
             app,
             dir,
             _lock: lock,
@@ -249,7 +251,13 @@ impl Slot {
             files: Vec::new(),
             opened: Vec::new(),
             security: None,
-        })
+        };
+        // 上一次没改回宏的设置（进程被杀、Office 卡在对话框上）：先改回去
+        if let Ok(was) = std::fs::read_to_string(slot.dir.join(SECURITY)) {
+            slot.security = Some(was.trim().to_owned());
+            slot.restore_macros();
+        }
+        Ok(slot)
     }
 
     pub fn app(&self) -> App {
@@ -258,6 +266,13 @@ impl Slot {
 
     /// 放一份副本进槽位，交回它的路径（名字 `engine-<随机>.<ext>`，唯一）。
     pub fn put(&mut self, ext: &str, bytes: &[u8]) -> Result<PathBuf, Error> {
+        let path = self.reserve(ext);
+        std::fs::write(&path, bytes).map_err(io)?;
+        Ok(path)
+    }
+
+    /// 给 Office 写出来的文件（另存、导出 PDF）留一个槽位里的路径：名字唯一，不先建文件，用完一样删掉。
+    pub fn reserve(&mut self, ext: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -266,9 +281,8 @@ impl Slot {
             std::process::id(),
             self.files.len()
         ));
-        std::fs::write(&path, bytes).map_err(io)?;
         self.files.push(path.clone());
-        Ok(path)
+        path
     }
 
     /// 读回（Office 存过以后）。
@@ -294,13 +308,18 @@ impl Slot {
         self.opened.push(Self::name(path));
         let done = self.run(&mut open, STEP)?;
         if !done.status.success() {
+            // 系统的原话带着副本的路径，不往外交
             return Err(Error::Script(format!(
-                "{} 打不开这份副本：{}",
-                self.app.label(),
-                first_line(&done.stderr)
+                "{} 打不开这份副本。",
+                self.app.label()
             )));
         }
         Ok(())
+    }
+
+    /// Office 里这份文档换了名字（脚本里另存过）：出错、取消、用完时也按这个名字关掉它。
+    pub fn renamed(&mut self, path: &Path) {
+        self.opened.push(Self::name(path));
     }
 
     /// 跑一段 AppleScript（`on run argv` 收 `args`），交回它的标准输出（去掉末尾换行）。脚本自己要带
@@ -360,13 +379,23 @@ impl Slot {
              else\nset was to \"unknown\"\nend if\n\
              set automation security to msoAutomationSecurityForceDisable\nreturn was\nend timeout\nend tell"
         );
-        let was = self.script(&script, &[], STEP)?;
-        // 读不出原来的值：改回「按界面问」（Office 的默认），不留在强制禁用
-        self.security = Some(if MACRO_SETTINGS.iter().any(|(w, _)| *w == was) {
-            was
-        } else {
-            "by_ui".into()
-        });
+        let read = self.script(&script, &[], STEP)?;
+        let known = |w: &str| MACRO_SETTINGS.iter().any(|(k, _)| *k == w);
+        // 槽位目录里还记着上一次的原值（上次没改回去，这次开头也没改成）：那才是用户原来的，
+        // 现在读到的多半是上次留下的「强制禁用」
+        let kept = std::fs::read_to_string(self.dir.join(SECURITY))
+            .ok()
+            .map(|w| w.trim().to_owned())
+            .filter(|w| known(w));
+        // 读不出原来的值：改回「按界面问」，既不留在强制禁用，也不放开宏
+        let was = match kept {
+            Some(w) => w,
+            None if known(&read) => read,
+            None => "by_ui".into(),
+        };
+        // 记进槽位目录：这次没能改回去，下一次拿槽位时改
+        let _ = std::fs::write(self.dir.join(SECURITY), &was);
+        self.security = Some(was);
         Ok(())
     }
 
@@ -393,11 +422,14 @@ impl Slot {
         );
     }
 
+    /// 改回宏的设置；改成了（或 Office 没在跑，设置随它退出就没了）才删掉槽位目录里记着的原值。
     fn restore_macros(&mut self) {
         let Some(was) = self.security.take() else {
             return;
         };
+        let marker = self.dir.join(SECURITY);
         let Some((_, was)) = MACRO_SETTINGS.iter().find(|(w, _)| *w == was) else {
+            let _ = std::fs::remove_file(marker);
             return;
         };
         let name = self.app.script_name();
@@ -407,13 +439,16 @@ impl Slot {
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
         cmd.arg("-e").arg(script);
-        let _ = crate::process::run(
+        let done = crate::process::run(
             &mut cmd,
             &crate::process::Run {
                 limit: Some(Duration::from_secs(15)),
                 ..crate::process::Run::default()
             },
         );
+        if done.is_ok_and(|d| d.status.success()) {
+            let _ = std::fs::remove_file(marker);
+        }
     }
 }
 
@@ -439,7 +474,8 @@ fn clear_stale(dir: &Path) {
             .ok()
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > STALE);
-        if name.starts_with("engine-") && old {
+        // Office 自己留下的锁文件是 `~$engine-…`
+        if (name.starts_with("engine-") || name.starts_with("~$engine-")) && old {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -470,8 +506,20 @@ fn script_error(app: App, stderr: &[u8]) -> Error {
     } else if text.contains("-1712") {
         Error::Stuck(app)
     } else {
-        Error::Script(format!("{} 出错：{}", app.label(), first_line(stderr)))
+        // 原话是英文、可能带路径：只交错误号
+        match error_number(&text) {
+            Some(n) => Error::Script(format!("{} 的脚本出错（错误号 {n}）。", app.label())),
+            None => Error::Script(format!("{} 的脚本出错。", app.label())),
+        }
     }
+}
+
+/// osascript 出错那行末尾的「(-50)」。
+fn error_number(text: &str) -> Option<i32> {
+    let line = first_line(text.as_bytes());
+    let inner = line.trim_end().strip_suffix(')')?;
+    let at = inner.rfind('(')?;
+    inner[at + 1..].parse().ok()
 }
 
 #[cfg(all(test, unix))]
@@ -497,7 +545,7 @@ mod tests {
             "osascript",
             format!(
                 "#!/bin/sh\nshift; shift\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
-                 hang) rm '{mode}'; sleep 30 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
+                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
                  *) echo low ;;\nesac\n",
                 log = log.display(),
                 mode = mode.display()
@@ -619,23 +667,84 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_setting_left_behind_is_restored_on_the_next_take() {
+        let (dir, tools) = setup();
+        let base = dir.path().join("slots");
+        let cancel = Cancel::new();
+        {
+            let mut slot = Slot::take_in(App::Excel, &base, &cancel, WAIT, tools.clone()).unwrap();
+            let path = slot.put("xlsx", b"x").unwrap();
+            slot.open(&path).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(base.join("excel").join(SECURITY)).unwrap(),
+                "low",
+                "改之前记下原值"
+            );
+            let out = slot.reserve("pdf");
+            assert!(out.starts_with(base.join("excel")) && !out.exists());
+        }
+        let marker = base.join("excel").join(SECURITY);
+        assert!(!marker.exists(), "改回去了就删掉");
+        // 上一次没改回去（进程被杀）：下一次拿槽位时改
+        std::fs::write(&marker, "by_ui").unwrap();
+        let before = log(dir.path()).lines().count();
+        let _slot = Slot::take_in(App::Excel, &base, &cancel, WAIT, tools).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(log(dir.path()).lines().count(), before + 1);
+    }
+
+    #[test]
+    fn the_original_macro_setting_survives_a_failed_restore() {
+        let (dir, tools) = setup();
+        let base = dir.path().join("slots");
+        let marker = base.join("excel").join(SECURITY);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "by_ui").unwrap();
+        // 拿槽位时改回没成功：记着的原值留着
+        std::fs::write(dir.path().join("mode"), "fail").unwrap();
+        let cancel = Cancel::new();
+        let mut slot = Slot::take_in(App::Excel, &base, &cancel, WAIT, tools).unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "by_ui");
+        // 这次读到的（假的一律答 low）不盖掉它
+        let path = slot.put("xlsx", b"x").unwrap();
+        slot.open(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "by_ui");
+    }
+
+    #[test]
+    fn script_errors_keep_only_the_number() {
+        let (dir, tools) = setup();
+        let base = dir.path().join("slots");
+        let cancel = Cancel::new();
+        let mut slot = Slot::take_in(App::Excel, &base, &cancel, WAIT, tools).unwrap();
+        std::fs::write(dir.path().join("mode"), "fail").unwrap();
+        let e = slot.script("x", &[], STEP).unwrap_err().to_string();
+        assert!(e.contains("错误号 -50"), "{e}");
+        assert!(!e.contains("/tmp") && !e.contains("Parameter"), "{e}");
+    }
+
+    #[test]
     fn old_copies_are_cleared_on_take() {
         let (dir, tools) = setup();
         let base = dir.path().join("slots");
         let excel = base.join("excel");
         std::fs::create_dir_all(&excel).unwrap();
         let old = excel.join("engine-old.xlsx");
+        let owner = excel.join("~$engine-old.xlsx");
         let fresh = excel.join("engine-fresh.xlsx");
-        std::fs::write(&old, b"").unwrap();
-        std::fs::write(&fresh, b"").unwrap();
         let past = std::time::SystemTime::now() - Duration::from_secs(7200);
-        std::fs::File::options()
-            .write(true)
-            .open(&old)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
+        for f in [&old, &owner, &fresh] {
+            std::fs::write(f, b"").unwrap();
+        }
+        for f in [&old, &owner] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        }
         let _slot = Slot::take_in(App::Excel, &base, &Cancel::new(), WAIT, tools).unwrap();
-        assert!(!old.exists() && fresh.exists());
+        assert!(!old.exists() && !owner.exists() && fresh.exists());
     }
 }

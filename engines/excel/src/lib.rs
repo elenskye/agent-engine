@@ -26,6 +26,7 @@
 
 pub mod addr;
 mod book;
+pub mod calc;
 mod cancel;
 pub mod chart;
 mod csv;
@@ -36,7 +37,9 @@ mod flow;
 pub mod format;
 mod formula;
 pub mod numbers;
+pub mod office;
 mod old;
+pub mod pages;
 mod pkg;
 mod read;
 #[cfg(feature = "samples")]
@@ -55,6 +58,7 @@ pub use addr::Area;
 pub use book::{
     Book, Fixed, Limits, Open, Outline, Row, Sheet, SheetInfo, SheetKind, SheetOutline, Visibility,
 };
+pub use calc::{Calc, CalcAsk, CalcCell};
 pub use cancel::{Cancel, Cancelled};
 pub use csv::CsvInfo;
 /// CSV 的编码（engine-core 的）。
@@ -63,6 +67,8 @@ pub use engine_core::encoding::{DetectedBy, Encoding, Newline};
 pub use engine_core::find::{Found, Hit, Match, Query, Source};
 pub use error::{Error, Result};
 pub use find::{ExcelLoc, FindScope, Hidden, Part, Within};
+pub use office::Office;
+pub use pages::{PagesAsk, Printed};
 pub use read::{Cond, Grid, GridRow, Op, Read, Rows, View};
 pub use sniff::{Format, sniff};
 pub use tables::{PivotInfo, PivotSource, TableInfo};

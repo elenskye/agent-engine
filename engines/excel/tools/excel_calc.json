@@ -1,0 +1,228 @@
+{
+  "name": "excel_calc",
+  "title": "借 Excel 重算",
+  "description": "借本机 Excel 把整份工作簿重算一遍，列出每个公式格算好的值、出错的格子（#REF!、#DIV/0! …）和与文件里存的不一样的值；原文件不改，只在装了 Excel 的 Mac 上能用。只要几行算好的值用 excel_read 加 recalc=true。",
+  "details": "引擎自己不算公式：excel_read 读到的「结果」是文件上次存的值，写着「结果待 Excel 重算」的不可信。原文件不改，宏一律不运行。结果开头一行写「公式 N 格，出错 N 格，和文件里存的不一样 N 格」，这几个数是全部的，不受 only_errors、limit 影响；接着逐格列「「表」格子 =公式 → 值（文件里存的 X）」，文件里没存值时写「（文件里没存）」，一样时不写括号。先列出错的，再列值变了的，再列其余公式格；最多 limit 格、max_chars 字。.xlsx、.xlsm、.xls、.xlsb、.ods 都行；CSV、TSV 没有公式，Numbers 请先导出成 .xlsx。一份要几秒到几十秒（大表更久），Excel 同时只给一个调用用。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "表格文件的路径"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "只列这张表的公式格；不写列全部",
+        "details": "不分大小写。整份照样全量重算（别的表上的公式也会算），只是结果只列这张表、数也只数这张表。"
+      },
+      "only_errors": {
+        "type": "boolean",
+        "default": false,
+        "description": "只列出错的格子"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 100,
+        "minimum": 1,
+        "maximum": 1000,
+        "description": "最多列几格"
+      },
+      "max_chars": {
+        "type": "integer",
+        "default": 20000,
+        "minimum": 200,
+        "maximum": 100000,
+        "description": "最多几个字，截在格子边上"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "开头一行「公式 N 格，出错 N 格，和文件里存的不一样 N 格」，接着逐格列「「表」格子 =公式 → 值（文件里存的 X）」。data 里有这几个数和每格的表名、地址、公式、值、文件里存的值。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "formulas": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "一共几个公式格（不受 only_errors、limit 影响）"
+      },
+      "errors": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "算出错误值的格数"
+      },
+      "changed": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "算好的值和文件里存的不一样（或没存）的格数"
+      },
+      "cells": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string"
+            },
+            "cell": {
+              "type": "string"
+            },
+            "formula": {
+              "type": "string"
+            },
+            "value": {
+              "type": "object",
+              "description": "算好的值，写法同 excel_read 的 value"
+            },
+            "before": {
+              "type": "object",
+              "description": "文件里存的值；没存、或和算好的一样时没有"
+            },
+            "changed": {
+              "type": "boolean",
+              "description": "算好的值和文件里存的不一样，或文件里没存"
+            },
+            "error": {
+              "type": "boolean",
+              "description": "算出的是错误值"
+            }
+          },
+          "required": [
+            "sheet",
+            "cell",
+            "formula",
+            "value",
+            "changed",
+            "error"
+          ]
+        }
+      },
+      "truncated": {
+        "type": "boolean",
+        "description": "没列完"
+      }
+    },
+    "required": [
+      "formulas",
+      "errors",
+      "changed",
+      "cells",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "no_sheet",
+      "message": "没有这个名字的表。",
+      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "retry": true
+    },
+    {
+      "kind": "cannot_recalc_format",
+      "message": "这种文件借不了 Excel 重算。",
+      "hint": "CSV、TSV 没有公式，用 excel_read 直接读；Numbers 请用户先导出成 .xlsx；带宏的（.xls、.xlsb 的 VBA，Excel 4.0 宏表）请用户另存成不带宏的 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "no_excel",
+      "message": "这台电脑上借不到 Excel，算不了公式。",
+      "hint": "告诉用户算不了；公式的结果只能用 excel_read 读文件里上次存的值（写着「待重算」的不可信），或请用户在 Excel 里打开、保存后再读。",
+      "retry": false
+    },
+    {
+      "kind": "excel_busy",
+      "message": "Excel 正被别的调用占着。",
+      "hint": "过一会儿再试。",
+      "retry": true
+    },
+    {
+      "kind": "excel_stuck",
+      "message": "Excel 没在时限内做完（多半停在一个对话框上）。",
+      "hint": "请用户切到 Excel 看看，有对话框就关掉再试；表很大时多等一会儿再试。",
+      "retry": true
+    },
+    {
+      "kind": "excel_failed",
+      "message": "借 Excel 没成功。",
+      "hint": "照错误里的原因处理：第一次要用户在「系统设置 → 隐私与安全性 → 自动化」里允许控制 Excel；Excel 打不开这份文件时请用户在 Excel 里打开看看。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 5000
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "会在后台打开本机的 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本、用完不保存关掉。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx"
+      },
+      "expect": {
+        "contains": "「预算」B4 =SUM(B2:B3) → 3320.5（文件里存的 3120.5）",
+        "data": {
+          "formulas": 1,
+          "errors": 0,
+          "changed": 1,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/calc.xlsx",
+        "only_errors": true
+      },
+      "expect": {
+        "contains": "出错 2 格",
+        "data": {
+          "errors": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/gbk.csv"
+      },
+      "expect": {
+        "error": "cannot_recalc_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "不存在"
+      },
+      "expect": {
+        "error": "no_sheet"
+      }
+    }
+  ]
+}

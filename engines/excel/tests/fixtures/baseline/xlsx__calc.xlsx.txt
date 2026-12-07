@@ -1,0 +1,45 @@
+# xlsx/calc.xlsx
+来源：Pomelo b35b3f6 youzi/excel.rs、youzi/office.rs；Pith 7405d78 research/content.rs（calamine 0.38）
+
+## pomelo excel.rs · outline
+- 「检查」6 行，到第 6 行、B 列
+
+## pomelo excel.rs · read_rows「检查」
+1：A=项目 | B=数
+2：A=甲 | B=10
+3：A=乙 | B=0
+4：A=比 | B==B2/B3（结果 5）
+5：A=断 | B==#REF!+1（结果 1）
+6：A=合计 | B==SUM(B2:B3)（结果 12）
+
+## pomelo excel.rs · merged_text「检查」
+
+
+## pomelo office.rs · read_table
+### 检查（5 行数据）
+["项目","数"]
+["甲","10"]
+["乙","0"]
+["比","5"]
+["断","1"]
+["合计","12"]
+
+## pomelo office.rs · table_query rows
+表「检查」（共 5 行）里找到 5 行（行号在前）：
+| 项目 | 数 |
+| --- | --- |
+1. | 甲 | 10 |
+2. | 乙 | 0 |
+3. | 比 | 5 |
+4. | 断 | 1 |
+5. | 合计 | 12 |
+
+## pith content.rs · sheet_text
+检查
+项目	数
+甲	10
+乙	0
+比	5
+断	1
+合计	12
+

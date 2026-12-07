@@ -293,10 +293,11 @@ drop(slot);                                                         // 关掉打
 - **目录**：`~/Library/Application Support/engine-office/<excel|word>/`（`ENGINE_OFFICE_DIR` 能换，测试用）。每次的副本名字是 `engine-<随机>.<扩展名>`，用完就删；`Slot::take` 时顺手删掉一小时前留下的。
 - **一次一个**：每个 App 一把锁（目录里的 `lock` 文件，`File::lock`，所有调用方、所有进程共用）。拿不到就等，边等边看取消；等过 `Slot::take_within` 给的时限（默认 2 分钟）报 `Busy`。
 - **打开**：`/usr/bin/open -g -b <bundle id> <副本>`：经系统的「打开文件」交给 Office，沙盒自然放行这一份，不弹授权；`-g` 不抢前台。之后的 AppleScript 按**唯一的文件名**找这份文档，从不碰用户自己开着的文档，从不退出、不杀 Office。
-- **宏和外部链接**：打开前把 Office 的 `automation security` 设成「强制禁用宏」，用完改回原值（读不出原值时改回 Office 的默认「按界面问」）；不更新外部链接。文件是数据（根 `CLAUDE.md`「五」）。
-- **时限和对话框**：每段脚本带时限（AppleScript 的 `with timeout` 加 `process::run` 的 `limit`）。Office 停在对话框上（修复、密码、只读提示）时脚本会超时：这时只试一次「不保存关掉这份」，再报 `Stuck`：「Excel 停在一个对话框上，请到 Excel 里关掉它再试」。不借辅助功能权限去点对话框。
+- **宏和外部链接**：打开前把 Office 的 `automation security` 设成「强制禁用宏」，原值记进目录里的 `macro-setting`，用完改回原值再删掉它；改回没成功（脚本出错、进程被杀）时文件留着，下一次 `Slot::take` 先照它改回去。不更新外部链接。文件是数据（根 `CLAUDE.md`「五」）。`open -g` 打开的文件不受这个设置管，所以带宏的副本由引擎先去掉宏部件再交出去（engine-excel 的 `docs/decisions/0013`）。
+- **时限和对话框**：每段脚本带时限（AppleScript 的 `with timeout` 加 `process::run` 的 `limit`）。Office 停在对话框上（修复、密码、只读提示）时脚本会超时：这时只试一次「不保存关掉这份」，再报 `Stuck`：「Excel 没在时限内做完（多半停在一个对话框上），请到 Excel 里看看，有对话框就关掉再试。」对话框留在用户屏幕上，要用户自己答。不借辅助功能权限去点对话框。
 - **取消**：每段脚本之间、等锁时都看；脚本跑着时杀掉 `osascript`，再不保存关掉这份。
-- **出错**（`office::Error`，`Display` 是一句中文）：`Unsupported`（不在 Mac）、`NotInstalled`、`Busy`、`Stuck`、`Cancelled`、`Script(一句话)`、`Io`。引擎映射成 `unsupported`、`timeout`、`cancelled`、`service` 等。没装、不在 Mac 上时照实说「算不了」，别的工具照常。
+- **出错**（`office::Error`，`Display` 是一句中文）：`Unsupported`（不在 Mac）、`NotInstalled`、`Busy`、`Stuck`、`Cancelled`、`Script(一句话)`、`Io`。引擎各自映射成自己的种类（engine-excel：`no_excel`、`excel_busy`、`excel_stuck`、`cancelled`、`excel_failed`）。没装、不在 Mac 上时照实说「算不了」，别的工具照常。
+- **Office 自己写的文件**：`Slot::reserve(扩展名)` 给一个槽位里的新名字（不建文件），让 Office 另存到那里（如导出 PDF、另存成 .xlsx），随槽位一起删；另存会把打开着的文档改名，`Slot::renamed(路径)` 记下新名字，出错时也按它关掉。
 - **自动化权限**：第一次由某个程序（终端、Pith、Pomelo）去控制 Excel 时，系统会问一次「允许控制 Microsoft Excel」；拒绝过的报 `Script`，建议里写到「系统设置 → 隐私与安全性 → 自动化」打开。
 - **测试**：锁、时限、取消、清旧副本用假的「App」（一段 shell 脚本代替 `open`、`osascript`）自动测；真借 Excel 的打开 → 重算 → 存 → 读回在 engine-excel 的 `tests/office_slot.rs`，标 `#[ignore]`，串行跑（几个测试同时开 Excel 会互相卡住）。
-- **还没验的**（第 2 期验）：`open -g` 打开的文件受不受「强制禁用宏」管（它管的是自动化打开的），带宏的 `.xlsm` 会不会弹宏提示；导出 PDF 能写到哪。
+- **验过的**（1.2.0 第 2 期，真 Excel）：沙盒里的 Excel 能往槽位目录写（POSIX 路径直接用）；`open -g` 打开的带宏副本不受「强制禁用宏」管，假的 VBA 部件会让 Excel 卡住，所以带宏的先去掉宏再交；Excel 启动时这个设置的默认值是「低」（允许）。AppleScript 里另存成 .xlsx 的常量是 `workbook normal file format`；表要按序号取（`worksheet i of b`），`repeat with s in …` 拿到的引用在 `calculate`、设 `visible` 时报 -50；`visible` 是枚举（`sheet visible` / `sheet hidden`）。

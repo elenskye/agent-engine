@@ -5,6 +5,7 @@
 //! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
 //! 工具都在本机跑、不花钱；改与建交附件，原文件由调用方管理。只用 `Ctx` 的 `files` 和 `cancel`。
+//! `excel_calc`、`excel_pages` 和读、找、改、建的 `recalc` 借本机 Excel（`office`），借不成照实说。
 
 use std::sync::OnceLock;
 
@@ -15,8 +16,10 @@ use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
 
+use crate::calc::{self, Calc, CalcAsk};
 use crate::edit::{self, Edit, EditResult, NewSheet};
-use crate::{Book, Error, FindScope, Format, Limits, Open, Read, sniff};
+use crate::pages::{self, PagesAsk};
+use crate::{Book, Error, FindScope, Format, Limits, Office, Open, Read, sniff};
 
 const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -29,18 +32,35 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_format.json"),
     include_str!("../tools/excel_sheet.json"),
     include_str!("../tools/excel_chart.json"),
+    include_str!("../tools/excel_calc.json"),
+    include_str!("../tools/excel_pages.json"),
 ];
 
-/// 默认设置的工具包（文件上限 50 MB、每个部件解压后 500 MB）。App 要改说明、默认值、上限、确认方式或关掉某个
-/// 工具，用 `with_overrides`。
-pub fn toolkit() -> Toolkit<Limits> {
-    toolkit_with(Limits::default())
+/// 工具包的设置：文件上限，和借谁重算、出页图（默认本机 Excel；测试用假的）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Settings {
+    pub limits: Limits,
+    pub office: Office,
+}
+
+/// 默认设置的工具包（文件上限 50 MB、每个部件解压后 500 MB，借本机 Excel）。App 要改说明、默认值、上限、
+/// 确认方式或关掉某个工具，用 `with_overrides`。
+pub fn toolkit() -> Toolkit<Settings> {
+    toolkit_for(Settings::default())
 }
 
 /// 指定文件大小上限的工具包（App 交一次）。
-pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
-    Toolkit::new(
+pub fn toolkit_with(limits: Limits) -> Toolkit<Settings> {
+    toolkit_for(Settings {
         limits,
+        ..Settings::default()
+    })
+}
+
+/// 指定全部设置的工具包（测试用假 Excel：`Office::Fake`）。
+pub fn toolkit_for(settings: Settings) -> Toolkit<Settings> {
+    Toolkit::new(
+        settings,
         specs().to_vec(),
         [
             ("excel_outline", Handler::new(excel_outline)),
@@ -51,6 +71,8 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("excel_format", Handler::new(excel_format)),
             ("excel_sheet", Handler::new(excel_sheet)),
             ("excel_chart", Handler::new(excel_chart)),
+            ("excel_calc", Handler::new(excel_calc)),
+            ("excel_pages", Handler::new(excel_pages)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -76,8 +98,8 @@ fn specs() -> &'static [ToolSpec] {
     })
 }
 
-fn shared() -> &'static Toolkit<Limits> {
-    static TOOLKIT: OnceLock<Toolkit<Limits>> = OnceLock::new();
+fn shared() -> &'static Toolkit<Settings> {
+    static TOOLKIT: OnceLock<Toolkit<Settings>> = OnceLock::new();
     TOOLKIT.get_or_init(toolkit)
 }
 
@@ -152,6 +174,63 @@ fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Book, ToolError>
     Book::open(&bytes, &open).map_err(tool_error)
 }
 
+/// 写了 `recalc` 时怎么样了：重算了，或没重算（错误种类、一句原因）。
+enum Recalc<T> {
+    Done(T),
+    Skipped(&'static str, String),
+}
+
+impl<T> Recalc<T> {
+    /// 借 Excel 的结果：取消照样报；别的借不成都算「没重算」。
+    fn of(got: crate::Result<T>) -> Result<Recalc<T>, ToolError> {
+        match got {
+            Ok(v) => Ok(Recalc::Done(v)),
+            Err(Error::Cancelled) => Err(ToolError::of("cancelled")),
+            Err(e @ (Error::Excel(_) | Error::NoFormulas | Error::Macros { .. })) => {
+                Ok(Recalc::Skipped(e.kind(), e.to_string()))
+            }
+            Err(e) => Ok(Recalc::Skipped("excel_failed", e.to_string())),
+        }
+    }
+
+    /// 结果开头的一句（没重算时）。
+    fn notice(&self) -> Option<String> {
+        match self {
+            Recalc::Done(_) => None,
+            Recalc::Skipped(_, why) => Some(format!(
+                "没重算：{}。下面是文件里上次存的值。",
+                why.trim_end_matches('。')
+            )),
+        }
+    }
+
+    fn status(&self) -> Value {
+        match self {
+            Recalc::Done(_) => json!({ "status": "done" }),
+            Recalc::Skipped(kind, _) => json!({ "status": "skipped", "reason": kind }),
+        }
+    }
+}
+
+/// 读、找用的表格：写了 `recalc` 先借 Excel 重算，借不成就用原来的。
+fn book_for(
+    settings: &Settings,
+    args: &Value,
+    ctx: &Ctx<'_>,
+) -> Result<(Book, Option<Recalc<()>>), ToolError> {
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let book = Book::open(&bytes, &open).map_err(tool_error)?;
+    if !args["recalc"].as_bool().unwrap_or(false) {
+        return Ok((book, None));
+    }
+    Ok(
+        match Recalc::of(calc::recalculated(&bytes, &open, settings.office))? {
+            Recalc::Done(fresh) => (fresh, Some(Recalc::Done(()))),
+            Recalc::Skipped(kind, why) => (book, Some(Recalc::Skipped(kind, why))),
+        },
+    )
+}
+
 /// 结果里的原文包在 `<file-text>` 里；原文里的结束标记换掉，免得提前收尾。
 fn fence(s: &str) -> String {
     s.replace("</file-text", "<\\/file-text")
@@ -187,12 +266,12 @@ fn data_of(value: Value) -> Value {
 }
 
 fn excel_outline(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let book = load(limits, args, ctx)?;
+    let book = load(&settings.limits, args, ctx)?;
     let sheet = args["sheet"].as_str().map(str::trim).unwrap_or_default();
     let outline = if sheet.is_empty() {
         book.outline()
@@ -210,7 +289,7 @@ fn excel_outline(
 }
 
 fn excel_read(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
@@ -223,14 +302,20 @@ fn excel_read(
             true,
         )
     })?;
-    let book = load(limits, args, ctx)?;
+    let (book, recalc) = book_for(settings, args, ctx)?;
     let rows = book.read(&q).map_err(tool_error)?;
     ctx.cancel.check()?;
-    let text = wrapped(&rows.text);
+    let mut text = wrapped(&rows.text);
+    if let Some(notice) = recalc.as_ref().and_then(Recalc::notice) {
+        text = format!("{notice}\n{text}");
+    }
     let next = rows.next.as_ref().map(|r| json!({ "rows": r }));
     let mut data = serde_json::to_value(&rows).map_err(|_| ToolError::of("internal"))?;
     if let Value::Object(m) = &mut data {
         m.remove("text");
+        if let Some(r) = &recalc {
+            m.insert("recalc".into(), r.status());
+        }
     }
     Ok(Output {
         text,
@@ -241,7 +326,7 @@ fn excel_read(
 }
 
 fn excel_find(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
@@ -249,7 +334,7 @@ fn excel_find(
     let bad = || ToolError::of("bad_args");
     let query: Query = serde_json::from_value(args.clone()).map_err(|_| bad())?;
     let scope: FindScope = serde_json::from_value(args.clone()).map_err(|_| bad())?;
-    let book = load(limits, args, ctx)?;
+    let (book, recalc) = book_for(settings, args, ctx)?;
     let found = book.find(&query, &scope).map_err(tool_error)?;
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
         (0, _) => {
@@ -282,7 +367,13 @@ fn excel_find(
             found.hits.len()
         );
     }
-    let data = serde_json::to_value(&found).map_err(|_| ToolError::of("internal"))?;
+    let mut data = serde_json::to_value(&found).map_err(|_| ToolError::of("internal"))?;
+    if let Some(r) = &recalc {
+        data["recalc"] = r.status();
+        if let Some(notice) = r.notice() {
+            text = format!("{notice}\n{text}");
+        }
+    }
     Ok(Output {
         text,
         data,
@@ -291,27 +382,86 @@ fn excel_find(
 }
 
 fn excel_edit(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let request: Edit =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
-    let (bytes, open) = source(limits, args, ctx)?;
-    let result = edit::edit(&bytes, &open, &request).map_err(tool_error)?;
-    finish(result, open.name, request.check_only)
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let wants = args["recalc"].as_bool().unwrap_or(false);
+    // 要重算时预览也写出新文件（算完再去掉字节）
+    let mut run = request.clone();
+    run.check_only = request.check_only && !wants;
+    let mut result = edit::edit(&bytes, &open, &run).map_err(tool_error)?;
+    let recalc =
+        match result.bytes.as_deref() {
+            Some(new) if wants && result.rejected.is_empty() => Some(Recalc::of(
+                calc::after_edit(&bytes, new, &request, &open, settings.office),
+            )?),
+            _ => None,
+        };
+    if request.check_only {
+        result.bytes = None;
+    }
+    let mut output = finish(result, open.name, request.check_only)?;
+    add_recalc(&mut output, recalc, false);
+    Ok(output)
+}
+
+/// 改、建的结果里加「重算」一段和 `data.recalc`；没重算时在提醒里说。
+fn add_recalc(output: &mut Output, recalc: Option<Recalc<Calc>>, fresh: bool) {
+    let Some(recalc) = recalc else { return };
+    let mut status = recalc.status();
+    let section = match &recalc {
+        Recalc::Done(c) => {
+            if let (Value::Object(m), Value::Object(more)) =
+                (&mut status, serde_json::to_value(c).unwrap_or(Value::Null))
+            {
+                m.extend(more);
+            }
+            let head = if fresh {
+                format!("公式 {} 格，出错 {} 格", c.formulas, c.errors)
+            } else {
+                c.summary()
+            };
+            let mut lines = vec![head];
+            lines.extend(c.lines(fresh));
+            if c.truncated {
+                lines.push("还有没列的；要全部用 excel_calc 算这份新文件。".into());
+            }
+            ("重算", lines)
+        }
+        Recalc::Skipped(_, why) => (
+            "提醒",
+            vec![format!("没重算：{}", why.trim_end_matches('。'))],
+        ),
+    };
+    output.data["recalc"] = status;
+    if let Value::Array(w) = &mut output.data["warnings"]
+        && section.0 == "提醒"
+    {
+        w.push(json!(section.1[0]));
+    }
+    let mut block = format!("\n\n**{}**", section.0);
+    for line in &section.1 {
+        block.push_str(&format!("\n- {}", fence(line)));
+    }
+    if let Some(at) = output.text.rfind("\n</file-text>") {
+        output.text.insert_str(at, &block);
+    }
 }
 
 fn excel_format(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let request: crate::format::FormatRequest =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
-    let (bytes, open) = source(limits, args, ctx)?;
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::format::format(&bytes, &open, &request).map_err(tool_error)?;
     finish(result, open.name, request.check_only)
 }
@@ -336,7 +486,7 @@ fn attachment_name(out: &[u8], name: &str) -> Result<(String, &'static str), Too
 }
 
 fn excel_create(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
@@ -369,20 +519,142 @@ fn excel_create(
             true,
         ));
     }
-    let mut result = edit::create_limited(&sheets, limits, Some(ctx.cancel)).map_err(tool_error)?;
+    let mut result =
+        edit::create_limited(&sheets, &settings.limits, Some(ctx.cancel)).map_err(tool_error)?;
+    let recalc = match result.bytes.as_deref() {
+        Some(new) if args["recalc"].as_bool().unwrap_or(false) => {
+            let open = Open {
+                name: &name,
+                encoding: None,
+                limits: settings.limits,
+                cancel: Some(ctx.cancel),
+            };
+            Some(Recalc::of(calc::after_create(new, &open, settings.office))?)
+        }
+        _ => None,
+    };
     let file = result.bytes.take().map(|out| (name, XLSX_MIME, out));
-    Ok(edit_output(result, file, false, true))
+    let mut output = edit_output(result, file, false, true);
+    add_recalc(&mut output, recalc, true);
+    Ok(output)
+}
+
+fn excel_calc(
+    settings: &Settings,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let ask = CalcAsk {
+        sheet: args["sheet"].as_str().map(str::to_owned),
+        only_errors: args["only_errors"].as_bool().unwrap_or(false),
+        limit: args["limit"].as_u64().unwrap_or(100) as usize,
+        max_chars: args["max_chars"].as_u64().unwrap_or(20000) as usize,
+    };
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let c = calc::calc(&bytes, &open, settings.office, &ask).map_err(tool_error)?;
+    let mut body = c.lines(false).join("\n");
+    if c.truncated {
+        body.push_str(&format!(
+            "\n……只列了 {} 格；只看出错的写 only_errors=true，或写 sheet 一张表一张表看。",
+            c.cells.len()
+        ));
+    }
+    let text = if c.cells.is_empty() {
+        format!("{}。", c.summary())
+    } else {
+        format!("{}：\n{}", c.summary(), wrapped(&body))
+    };
+    let data = serde_json::to_value(&c).map_err(|_| ToolError::of("internal"))?;
+    Ok(Output {
+        text,
+        data,
+        ..Output::default()
+    })
+}
+
+fn excel_pages(
+    settings: &Settings,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let ask = PagesAsk {
+        sheet: args["sheet"].as_str().map(str::to_owned),
+        pages: args["pages"].as_str().map(str::to_owned),
+        limit: args["limit"].as_u64().unwrap_or(4) as usize,
+        max_side: args["max_side"].as_u64().unwrap_or(1568) as u32,
+        png: args["format"].as_str() == Some("png"),
+    };
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let printed = pages::pages(&bytes, &open, settings.office, &ask).map_err(tool_error)?;
+    let counts: Vec<String> = printed
+        .sheets
+        .iter()
+        .map(|s| format!("「{}」{} 页", s.sheet, s.pages))
+        .collect();
+    let mut body = format!("排出来：{}。", counts.join("，"));
+    if printed.images.is_empty() {
+        body.push_str("\n没有页图（这几张表是空的，没有要打印的）。");
+    }
+    for im in &printed.images {
+        body.push_str(&format!(
+            "\n- 「{}」第 {} 页：{}",
+            im.sheet, im.page, im.attachment
+        ));
+        if im.overflow {
+            body.push_str(
+                "（页上有 ####：多半是列太窄、数字显示不下，可以用 excel_format 加宽列）",
+            );
+        }
+    }
+    if let Some(n) = &printed.next {
+        body.push_str(&format!(
+            "\n还有没交的页，接着看：sheet=\"{}\"，pages=\"{}\"",
+            n.sheet, n.pages
+        ));
+        if !n.later.is_empty() {
+            let later: Vec<String> = n.later.iter().map(|s| format!("「{s}」")).collect();
+            body.push_str(&format!("；之后还有{}，各写 sheet 再要", later.join("")));
+        }
+    }
+    let data = serde_json::to_value(&printed).map_err(|_| ToolError::of("internal"))?;
+    let next = printed
+        .next
+        .as_ref()
+        .map(|n| json!({ "sheet": n.sheet, "pages": n.pages }));
+    let attachments = printed
+        .images
+        .into_iter()
+        .map(|im| Attachment {
+            filename: im.attachment,
+            mime_type: if im.format == "png" {
+                "image/png"
+            } else {
+                "image/jpeg"
+            }
+            .into(),
+            content: AttachmentContent::Bytes(im.bytes),
+        })
+        .collect();
+    Ok(Output {
+        text: wrapped(&body),
+        data: data_of(data),
+        attachments,
+        next,
+        ..Output::default()
+    })
 }
 
 fn excel_sheet(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let request: crate::sheets::SheetEdit =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
-    let (bytes, open) = source(limits, args, ctx)?;
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::sheets::edit(&bytes, &open, &request).map_err(|e| match e {
         Error::InvalidEdit(_) => ToolError::new(
             "bad_args",
@@ -396,7 +668,7 @@ fn excel_sheet(
 }
 
 fn excel_chart(
-    limits: &Limits,
+    settings: &Settings,
     args: &Value,
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
@@ -411,7 +683,7 @@ fn excel_chart(
             true,
         ));
     }
-    let (bytes, open) = source(limits, args, ctx)?;
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
     finish(result, open.name, request.check_only)
 }

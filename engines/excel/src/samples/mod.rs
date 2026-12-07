@@ -33,6 +33,7 @@ pub fn all() -> Vec<Sample> {
         x("xlsx/structure.xlsx", structure_xlsx(), true),
         x("xlsx/date1904.xlsx", date1904_xlsx(), true),
         x("xlsx/recalc.xlsx", recalc_xlsx(), false),
+        x("xlsx/calc.xlsx", calc_xlsx(), false),
         x("xlsx/markers.xlsx", markers_xlsx(), false),
         x("xlsx/odd.xlsx", odd_xlsx(), false),
         x("xlsx/empty.xlsx", empty_xlsx(), true),
@@ -755,6 +756,33 @@ pub fn recalc_xlsx() -> Vec<u8> {
         sheets: vec![sheet("预算", ws(&data(&rows)))],
         strings: st.0,
         calc_pr: "<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>".into(),
+        ..Spec::default()
+    }
+    .build()
+}
+
+/// 借 Excel 重算用：两格算出错误值（除以 0、引用写着 `#REF!`），一格合计；存的结果都是旧的。
+pub fn calc_xlsx() -> Vec<u8> {
+    let mut st = Strings(vec![]);
+    let rows = vec![
+        row(1, "", &[cs("A1", st.add("项目")), cs("B1", st.add("数"))]),
+        row(2, "", &[cs("A2", st.add("甲")), cn("B2", "10", 0)]),
+        row(3, "", &[cs("A3", st.add("乙")), cn("B3", "0", 0)]),
+        row(4, "", &[cs("A4", st.add("比")), cf("B4", "B2/B3", "5", "")]),
+        row(
+            5,
+            "",
+            &[cs("A5", st.add("断")), cf("B5", "#REF!+1", "1", "")],
+        ),
+        row(
+            6,
+            "",
+            &[cs("A6", st.add("合计")), cf("B6", "SUM(B2:B3)", "12", "")],
+        ),
+    ];
+    Spec {
+        sheets: vec![sheet("检查", ws(&data(&rows)))],
+        strings: st.0,
         ..Spec::default()
     }
     .build()

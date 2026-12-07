@@ -1,0 +1,280 @@
+{
+  "name": "excel_pages",
+  "title": "表格打印出来的页图",
+  "description": "借本机 Excel 把表格按打印的样子排成页，交回页图（附件），看版式、列宽、图表、分页对不对；原文件不改，只在装了 Excel 的 Mac 上能用。看格子的值、公式用 excel_read。",
+  "details": "每张表照它自己的打印设置（纸张、方向、缩放、打印区域、分页符）排页，页码按表各自从 1 数；空表排出 0 页，不算错。不写 sheet 就排所有没隐藏的表（工作表和图表页），每张表从第 1 页起交，一共交到 limit 张为止；写了 sheet 只排那张（隐藏的也行），pages 是那张表里的第几页（如 \"2-4\"）。没交完时结果里写着接着看要换上的 sheet 和 pages。页上有「####」的多半是列太窄、数字显示不下（打印出来也这样），可以用 excel_format 加宽列；格子里本来就写着 ## 的也会标出来。公式先重算再排，页上是算好的值。原文件不改，宏一律不运行。附件名是「表名-页码.jpg」（png 时 .png）。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "表格文件的路径",
+        "details": "认 .xlsx、.xlsm、.xls、.xlsb、.ods。"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "只排这张表；不写排所有没隐藏的表",
+        "details": "不分大小写。"
+      },
+      "pages": {
+        "type": "string",
+        "description": "这张表里的第几页：\"1\"、\"2-4\"、\"3-\"；要和 sheet 一起写",
+        "details": "不写就从第 1 页起。"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 4,
+        "minimum": 1,
+        "maximum": 20,
+        "description": "最多交几张页图"
+      },
+      "max_side": {
+        "type": "integer",
+        "default": 1568,
+        "minimum": 200,
+        "maximum": 4096,
+        "description": "页图最长边几像素"
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg",
+        "description": "页图的格式"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "每张表排出几页、交了哪几页、哪一页上有显示不下的「####」；没交完时给接着看的 sheet 和 pages。页图作附件。data 里有每张表的页数和每张图对应的表、页码、宽高、附件名。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "sheets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string"
+            },
+            "pages": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "sheet",
+            "pages"
+          ]
+        }
+      },
+      "images": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string"
+            },
+            "page": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "width": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            },
+            "attachment": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "jpeg",
+                "png"
+              ]
+            },
+            "overflow": {
+              "type": "boolean",
+              "description": "页上有显示不下的 ####"
+            }
+          },
+          "required": [
+            "sheet",
+            "page",
+            "format",
+            "width",
+            "height",
+            "attachment",
+            "overflow"
+          ]
+        }
+      },
+      "next": {
+        "type": "object",
+        "description": "还有没交的页时才有：接着看时把这两个参数换上",
+        "properties": {
+          "sheet": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "pages"
+        ]
+      }
+    },
+    "required": [
+      "sheets",
+      "images"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF 用对应的工具出页图。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "no_sheet",
+      "message": "没有这个名字的表。",
+      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "retry": true
+    },
+    {
+      "kind": "bad_pages",
+      "message": "页码写得不对、超出了这张表的页数，或没写 sheet。",
+      "hint": "pages 要和 sheet 一起写，写 \"1\"、\"2-4\"、\"3-\"；错误里写着这张表一共几页。",
+      "retry": true
+    },
+    {
+      "kind": "cannot_print_format",
+      "message": "这种文件借不了 Excel 排页。",
+      "hint": "CSV、TSV 用 excel_read 读；Numbers 请用户先导出成 .xlsx；带宏的（.xls、.xlsb 的 VBA，Excel 4.0 宏表）请用户另存成不带宏的 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "no_excel",
+      "message": "这台电脑上借不到 Excel，排不了页图。",
+      "hint": "告诉用户看不了打印的样子；表格内容用 excel_outline、excel_read 读。",
+      "retry": false
+    },
+    {
+      "kind": "excel_busy",
+      "message": "Excel 正被别的调用占着。",
+      "hint": "过一会儿再试。",
+      "retry": true
+    },
+    {
+      "kind": "excel_stuck",
+      "message": "Excel 没在时限内做完（多半停在一个对话框上）。",
+      "hint": "请用户切到 Excel 看看，有对话框就关掉再试；表很大时多等一会儿再试。",
+      "retry": true
+    },
+    {
+      "kind": "excel_failed",
+      "message": "借 Excel 没成功。",
+      "hint": "照错误里的原因处理：第一次要用户在「系统设置 → 隐私与安全性 → 自动化」里允许控制 Excel；Excel 打不开这份文件时请用户在 Excel 里打开看看。",
+      "retry": true
+    },
+    {
+      "kind": "render_failed",
+      "message": "这一页画不出来。",
+      "hint": "换一页，或用 excel_read 读内容。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 5000
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "会在后台打开本机的 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本、用完不保存关掉。页图只是给模型看的附件，不是改出来的新文件。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx"
+      },
+      "expect": {
+        "contains": "「预算 表」1 页",
+        "data": {
+          "sheets": [
+            {
+              "sheet": "预算 表",
+              "pages": 1
+            },
+            {
+              "sheet": "引用",
+              "pages": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "引用",
+        "format": "png"
+      },
+      "expect": {
+        "contains": "引用-1.png"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "预算 表",
+        "pages": "5"
+      },
+      "expect": {
+        "error": "bad_pages"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/utf8.csv"
+      },
+      "expect": {
+        "error": "cannot_print_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "pages": "1"
+      },
+      "expect": {
+        "error": "bad_pages"
+      }
+    }
+  ]
+}

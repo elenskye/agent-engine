@@ -39,6 +39,12 @@
         },
         "description": "按顺序列出工作表，至少一张",
         "details": "每张的第一行是表头。"
+      },
+      "recalc": {
+        "type": "boolean",
+        "default": false,
+        "description": "写完借本机 Excel 重算一遍，把公式的新值写进结果",
+        "details": "只在装了 Excel 的 Mac 上有用，多花几秒。结果里多一段「重算」：每个公式格算出的值和出错的格子，最多 50 格。算好的值不写进交回的文件（Excel 打开时会重算）。借不到 Excel 时文件照交，提醒里写着没重算。"
       }
     },
     "required": [
@@ -82,6 +88,94 @@
       "name": {
         "type": "string",
         "description": "附件文件名；生成附件时才给。"
+      },
+      "recalc": {
+        "type": "object",
+        "description": "写了 recalc 时才有。status 是 done 或 skipped（reason 同 excel_read）；done 时其余字段同 excel_calc",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "skipped"
+            ],
+            "description": "done 是重算了；skipped 是没重算"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_excel",
+              "excel_busy",
+              "excel_stuck",
+              "excel_failed",
+              "cannot_recalc_format"
+            ],
+            "description": "没重算时为什么：no_excel 借不到 Excel（别再试），excel_busy、excel_stuck 可以过一会儿再试，cannot_recalc_format 是 CSV 这类或带宏的文件"
+          },
+          "formulas": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "一共几个公式格（不受 only_errors、limit 影响）"
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "算出错误值的格数"
+          },
+          "changed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "算好的值和文件里存的不一样（或没存）的格数"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sheet": {
+                  "type": "string"
+                },
+                "cell": {
+                  "type": "string"
+                },
+                "formula": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "object",
+                  "description": "算好的值，写法同 excel_read 的 value"
+                },
+                "before": {
+                  "type": "object",
+                  "description": "文件里存的值；没存、或和算好的一样时没有"
+                },
+                "changed": {
+                  "type": "boolean",
+                  "description": "算好的值和文件里存的不一样，或文件里没存"
+                },
+                "error": {
+                  "type": "boolean",
+                  "description": "算出的是错误值"
+                }
+              },
+              "required": [
+                "sheet",
+                "cell",
+                "formula",
+                "value",
+                "changed",
+                "error"
+              ]
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "没列完"
+          }
+        },
+        "required": [
+          "status"
+        ]
       }
     },
     "required": [
@@ -145,6 +239,42 @@
       "expect": {
         "error": "bad_args"
       }
+    },
+    {
+      "args": {
+        "name": "小账",
+        "sheets": [
+          {
+            "name": "支出",
+            "rows": [
+              [
+                "项目",
+                "金额"
+              ],
+              [
+                "房租",
+                "3000"
+              ],
+              [
+                "网费",
+                "100"
+              ],
+              [
+                "合计",
+                "=SUM(B2:B3)"
+              ]
+            ]
+          }
+        ],
+        "recalc": true
+      },
+      "expect": {
+        "contains": "「支出」B4 =SUM(B2:B3) → 3100",
+        "data": {
+          "name": "小账.xlsx"
+        }
+      }
     }
-  ]
+  ],
+  "note": "写了 recalc=true 会在后台借本机 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本，多花几秒。"
 }

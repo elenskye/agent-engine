@@ -55,6 +55,19 @@ pub enum Error {
     /// 按表格对象、透视表读时（`table`）问的地方和它对不上：行、列在它外面，或它不在 `sheet` 那张表上。
     /// `kind` 沿用 `bad_address`、`no_column`、`no_table`；`text` 是给模型的一句话。
     TableScope { kind: &'static str, text: String },
+    /// 借本机 Excel（重算、出页图）没成：没装、不在 Mac、被占着、停在对话框上、脚本出错。
+    Excel(engine_core::office::Error),
+    /// 这种文件没有公式（CSV、TSV、Numbers、Excel 2003 XML），不用借 Excel 重算。
+    NoFormulas,
+    /// 这种文件排不了打印页。
+    NoPages,
+    /// 带着交给 Excel 会运行或弹提示的宏（.xls、.xlsb 的 VBA，Excel 4.0 宏表、对话框表），不借 Excel。
+    /// 种类沿用 `cannot_recalc_format`（重算）、`cannot_print_format`（`pages`）。
+    Macros { pages: bool },
+    /// 页码写错，或超出这张表排出的页数；`text` 是一句话。
+    BadPages { text: String },
+    /// Excel 导出的 PDF 画不成页图。
+    RenderFailed,
 }
 
 impl Error {
@@ -83,6 +96,21 @@ impl Error {
             Error::CsvNoFormat => "csv_no_format",
             Error::NoTable { .. } => "no_table",
             Error::TableScope { kind, .. } => kind,
+            Error::Excel(e) => {
+                use engine_core::office::Error as O;
+                match e {
+                    O::Unsupported | O::NotInstalled(_) => "no_excel",
+                    O::Busy(_) => "excel_busy",
+                    O::Stuck(_) => "excel_stuck",
+                    O::Cancelled => "cancelled",
+                    O::Script(_) | O::Io(_) => "excel_failed",
+                }
+            }
+            Error::NoFormulas => "cannot_recalc_format",
+            Error::NoPages | Error::Macros { pages: true } => "cannot_print_format",
+            Error::Macros { pages: false } => "cannot_recalc_format",
+            Error::BadPages { .. } => "bad_pages",
+            Error::RenderFailed => "render_failed",
         }
     }
 }
@@ -151,6 +179,24 @@ impl fmt::Display for Error {
                 "CSV、TSV 是纯文字，存不了格式（数字格式、字体、颜色、列宽、冻结）；请先另存成 .xlsx，或用 excel_create 建一份 .xlsx 再设格式"
             ),
             Error::TableScope { text, .. } => write!(f, "{text}"),
+            Error::Excel(e) => {
+                let e = e.to_string();
+                write!(f, "{}", e.trim_end_matches('。'))
+            }
+            Error::NoFormulas => write!(
+                f,
+                "这种文件里没有公式（CSV、TSV 是纯文字），不用借 Excel 重算；Numbers 请先导出成 .xlsx"
+            ),
+            Error::NoPages => write!(
+                f,
+                "这种文件排不了打印页（认 .xlsx、.xlsm、.xls、.xlsb、.ods）"
+            ),
+            Error::Macros { .. } => write!(
+                f,
+                "这份文件带宏（VBA、Excel 4.0 宏表或对话框表），交给 Excel 会运行宏或弹提示，不借 Excel；请用户另存成不带宏的 .xlsx"
+            ),
+            Error::BadPages { text } => write!(f, "{text}"),
+            Error::RenderFailed => write!(f, "Excel 导出的页画不出页图"),
             Error::NoTable { name, have, many } => {
                 if *many {
                     write!(

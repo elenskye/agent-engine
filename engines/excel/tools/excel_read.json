@@ -2,7 +2,7 @@
   "name": "excel_read",
   "title": "读表格",
   "description": "按物理行号读一张表，或按条件（where）查大表；table 只读一个表格对象或透视表。表名、表头先用 excel_outline 看，找字用 excel_find。",
-  "details": "行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。where 的几个条件都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信。只有一张表时 sheet 可以不写。给了 table（表格对象或透视表的名字，excel_outline 里列着）就只读它占的那块，sheet 可以不写，rows、columns、where 在它的范围里起作用，columns、where 可以用表格对象的列名；带 where 时只在数据行里找（表头行、汇总行不算命中、不计数），不带 where 时表头行、汇总行照常列出（开头写着它们在第几行）；透视表读到的是它上次刷新时存在格子里的值，引擎不重算。",
+  "details": "行号是文件里的物理行号（表头也占号，隐藏的行照样占号），读、找、以后改格子都用这一套。view=cells（默认）每行写成「3：A=房租 | B=3000 | D==B3*2（结果 6000）」，公式和上次算的结果都写出来，要引用、要改格子时用；view=table 是 Markdown 表格、只写值，读大表时用。where 的几个条件都要满足（要「或」就分两次查）：数字按数比，日期写 2026-10-01，百分比写 12.5%，文字不分大小写、简繁、全角半角。结果最多 limit 行、max_chars 字；没读完时结果最后写着接着读的 rows，照它再调一次。写着「结果待 Excel 重算」的公式，结果不可信：要算好的值写 recalc=true（借本机 Excel，原文件不改），整份查错误值用 excel_calc。只有一张表时 sheet 可以不写。给了 table（表格对象或透视表的名字，excel_outline 里列着）就只读它占的那块，sheet 可以不写，rows、columns、where 在它的范围里起作用，columns、where 可以用表格对象的列名；带 where 时只在数据行里找（表头行、汇总行不算命中、不计数），不带 where 时表头行、汇总行照常列出（开头写着它们在第几行）；透视表读到的是它上次刷新时存在格子里的值，引擎不重算。",
   "params": {
     "type": "object",
     "properties": {
@@ -76,6 +76,12 @@
         "default": "cells",
         "description": "cells 带地址、写出公式；table 是只写值的 Markdown 表格"
       },
+      "recalc": {
+        "type": "boolean",
+        "default": false,
+        "description": "先借本机 Excel 重算，读算好的值",
+        "details": "只在装了 Excel 的 Mac 上有用，一次多花几秒，原文件不改。重算了以后公式写的是算好的结果，不再标「待重算」；接着读（next）时 recalc 照旧写，每次都重算一遍。借不到 Excel 时照常读文件里存的值，结果开头写着为什么没重算，data.recalc 写着原因。CSV、TSV 没有公式，写了也不重算；Numbers 导出时已经算好，不用写。"
+      },
       "limit": {
         "type": "integer",
         "default": 200,
@@ -145,6 +151,34 @@
       "table": {
         "type": "string",
         "description": "按 table 读时，表格对象或透视表的名字"
+      },
+      "recalc": {
+        "type": "object",
+        "description": "写了 recalc 时才有",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "skipped"
+            ],
+            "description": "done 是重算了；skipped 是没重算"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_excel",
+              "excel_busy",
+              "excel_stuck",
+              "excel_failed",
+              "cannot_recalc_format"
+            ],
+            "description": "没重算时为什么：no_excel 借不到 Excel（别再试），excel_busy、excel_stuck 可以过一会儿再试，cannot_recalc_format 是 CSV 这类或带宏的文件"
+          }
+        },
+        "required": [
+          "status"
+        ]
       }
     },
     "required": [
@@ -238,7 +272,7 @@
     "network": false,
     "writes": "none"
   },
-  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。",
+  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。写了 recalc=true 会在后台借本机 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本，多花几秒。",
   "examples": [
     {
       "args": {
@@ -250,6 +284,20 @@
         "data": {
           "sheet": "预算 表",
           "from": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx",
+        "recalc": true
+      },
+      "expect": {
+        "contains": "4：A=合计 | B==SUM(B2:B3)（结果 3320.5）",
+        "data": {
+          "recalc": {
+            "status": "done"
+          }
         }
       }
     },

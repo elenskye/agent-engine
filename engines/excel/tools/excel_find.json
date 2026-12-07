@@ -51,6 +51,12 @@
         "default": "values",
         "description": "values 显示的值；formulas 公式的文字；both 两样都找"
       },
+      "recalc": {
+        "type": "boolean",
+        "default": false,
+        "description": "先借本机 Excel 重算，在算好的值里找",
+        "details": "找公式算出来的数、错误值（#REF!）时用；只在装了 Excel 的 Mac 上有用，一次多花几秒，原文件不改。借不到 Excel 时照常在文件里存的值里找，结果开头写着为什么没重算，data.recalc 写着原因。"
+      },
       "header_row": {
         "type": "integer",
         "minimum": 1,
@@ -85,6 +91,34 @@
       },
       "truncated": {
         "type": "boolean"
+      },
+      "recalc": {
+        "type": "object",
+        "description": "写了 recalc 时才有",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "skipped"
+            ],
+            "description": "done 是重算了；skipped 是没重算"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_excel",
+              "excel_busy",
+              "excel_stuck",
+              "excel_failed",
+              "cannot_recalc_format"
+            ],
+            "description": "没重算时为什么：no_excel 借不到 Excel（别再试），excel_busy、excel_stuck 可以过一会儿再试，cannot_recalc_format 是 CSV 这类或带宏的文件"
+          }
+        },
+        "required": [
+          "status"
+        ]
       }
     },
     "required": [
@@ -159,7 +193,7 @@
     "network": false,
     "writes": "none"
   },
-  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。",
+  "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。写了 recalc=true 会在后台借本机 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本，多花几秒。",
   "examples": [
     {
       "args": {
@@ -171,6 +205,22 @@
         "data": {
           "total": 1,
           "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx",
+        "query": "3320.5",
+        "recalc": true
+      },
+      "expect": {
+        "contains": "B4",
+        "data": {
+          "total": 1,
+          "recalc": {
+            "status": "done"
+          }
         }
       }
     },

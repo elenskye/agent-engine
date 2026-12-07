@@ -2,7 +2,7 @@
   "name": "excel_edit",
   "title": "修改表格",
   "description": "改 .xlsx、.xlsm、CSV、TSV：改格子、增删行、增删列，交回新文件；位置用改之前读到的物理地址。设格式用 excel_format，管工作表用 excel_sheet。",
-  "details": "先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows、cols）一律用改之前读到的物理行号和列字母，表头、隐藏行列也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。新列里的公式同理，按「只做完这一条加列」时的列字母写：新列占 after 右边的几列，原来在右边的列往右挪。同一张表一批里不能既增删行又增删列，要分两批。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。删行列时条件格式、数据验证、超链接的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，warnings 里会提醒；删掉的格子被公式、超链接用到时会变成 #REF!，不拒，warnings 里点名；加在合计范围最后一行（列）后面时格子公式的范围扩进新行（列），图表数据、定义的名称、数据验证、条件格式不扩，warnings 里点名（图表用 excel_chart 改 data）；冻结窗格和选中的格子跟着移。公式用到它所在的格子自己（循环引用）拒绝，新行、新列里的按「只做完这一条」算出的位置查。做不到：改格式和样式（用 excel_format）、增删改名工作表（用 excel_sheet）；合并格只能改左上角那格、所在的行列不能删；数组公式、设了保护的表不能改；有批注、透视表、扩展条件格式的表（或被别的表的透视表引用的表，数据源写成表格对象名的也算）只能改格子、不能增删行列；图表的数据范围和图的位置会跟着增删行列移，删到某张图的整段数据、或删掉图所在的全部行列时拒绝（先用 excel_chart 改或删图）；有表格对象的表能增删行：在表格里面（表头行下面到最后一行数据下面、汇总行上面）加的行扩进表格，计算列没给值的照计算列的公式填上（公式里有普通格子引用的不填，要自己写），表格上面增删行、表格外面增删列整个跟着挪；表头行、汇总行不能删，不能删光数据行，不能在表格的列中间增删列，表头里的列名不能改（写的字要和列名一字不差，前面多空格也不行，尾部的空格会去掉；请在 Excel 里改），汇总行里有汇总函数的格子不能改；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "details": "先用 excel_outline 或 excel_read 看表名、地址和不能改的地方。位置（cell、after、rows、cols）一律用改之前读到的物理行号和列字母，表头、隐藏行列也算。新行里的公式按「只做完这一条加行」时的行号写：新行占 after+1 起的几行，原来在 after 下面的行往下挪；同一批别的增删再照常挪它。新列里的公式同理，按「只做完这一条加列」时的列字母写：新列占 after 右边的几列，原来在右边的列往右挪。同一张表一批里不能既增删行又增删列，要分两批。工作簿里 = 开头是公式（引擎不算，Excel 打开时重算；要当场知道合计这类的新值写 recalc=true），' 开头强制写成文字，数字、百分比、日期按样子认；空字符串清空格子。CSV、TSV 的值都是文字，但 =、+、-、@ 开头的用 Excel 打开会被当成公式。删行列时条件格式、数据验证、超链接的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，warnings 里会提醒；删掉的格子被公式、超链接用到时会变成 #REF!，不拒，warnings 里点名；加在合计范围最后一行（列）后面时格子公式的范围扩进新行（列），图表数据、定义的名称、数据验证、条件格式不扩，warnings 里点名（图表用 excel_chart 改 data）；冻结窗格和选中的格子跟着移。公式用到它所在的格子自己（循环引用）拒绝，新行、新列里的按「只做完这一条」算出的位置查。做不到：改格式和样式（用 excel_format）、增删改名工作表（用 excel_sheet）；合并格只能改左上角那格、所在的行列不能删；数组公式、设了保护的表不能改；有批注、透视表、扩展条件格式的表（或被别的表的透视表引用的表，数据源写成表格对象名的也算）只能改格子、不能增删行列；图表的数据范围和图的位置会跟着增删行列移，删到某张图的整段数据、或删掉图所在的全部行列时拒绝（先用 excel_chart 改或删图）；有表格对象的表能增删行：在表格里面（表头行下面到最后一行数据下面、汇总行上面）加的行扩进表格，计算列没给值的照计算列的公式填上（公式里有普通格子引用的不填，要自己写），表格上面增删行、表格外面增删列整个跟着挪；表头行、汇总行不能删，不能删光数据行，不能在表格的列中间增删列，表头里的列名不能改（写的字要和列名一字不差，前面多空格也不行，尾部的空格会去掉；请在 Excel 里改），汇总行里有汇总函数的格子不能改；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交；表名、格子找不到时先用 excel_outline、excel_find 确认。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -183,6 +183,12 @@
         "default": false,
         "description": "只预览：照样生成并核对，不交文件"
       },
+      "recalc": {
+        "type": "boolean",
+        "default": false,
+        "description": "写完借本机 Excel 重算一遍，把公式的新值写进结果",
+        "details": "只在装了 Excel 的 Mac 上有用，多花几秒。check_only=true 时也照样重算（可以先问「改成 X 合计是多少」，不交文件）；整批被拒时不重算。结果里多一段「重算」：整份里值变了的公式格（改到的表排前面，「「表」格子 =公式 → 新值（文件里存的 旧值）」）和出错的格子，最多 50 格，其余只写一共几格，要全部用 excel_calc。算好的值不写进交回的文件（文件是引擎写的那份，Excel 打开时会重算），再用 excel_read 读新文件公式仍标「待重算」。借不到 Excel 时文件照交，提醒里写着没重算。"
+      },
       "encoding": {
         "type": "string",
         "description": "只对 CSV、TSV：指定编码，如 gbk；省略自己认",
@@ -265,6 +271,94 @@
       "name": {
         "type": "string",
         "description": "附件文件名；生成附件时才给。"
+      },
+      "recalc": {
+        "type": "object",
+        "description": "写了 recalc 时才有。status 是 done 或 skipped（reason 同 excel_read）；done 时其余字段同 excel_calc",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "skipped"
+            ],
+            "description": "done 是重算了；skipped 是没重算"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_excel",
+              "excel_busy",
+              "excel_stuck",
+              "excel_failed",
+              "cannot_recalc_format"
+            ],
+            "description": "没重算时为什么：no_excel 借不到 Excel（别再试），excel_busy、excel_stuck 可以过一会儿再试，cannot_recalc_format 是 CSV 这类或带宏的文件"
+          },
+          "formulas": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "一共几个公式格（不受 only_errors、limit 影响）"
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "算出错误值的格数"
+          },
+          "changed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "算好的值和文件里存的不一样（或没存）的格数"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sheet": {
+                  "type": "string"
+                },
+                "cell": {
+                  "type": "string"
+                },
+                "formula": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "object",
+                  "description": "算好的值，写法同 excel_read 的 value"
+                },
+                "before": {
+                  "type": "object",
+                  "description": "文件里存的值；没存、或和算好的一样时没有"
+                },
+                "changed": {
+                  "type": "boolean",
+                  "description": "算好的值和文件里存的不一样，或文件里没存"
+                },
+                "error": {
+                  "type": "boolean",
+                  "description": "算出的是错误值"
+                }
+              },
+              "required": [
+                "sheet",
+                "cell",
+                "formula",
+                "value",
+                "changed",
+                "error"
+              ]
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "没列完"
+          }
+        },
+        "required": [
+          "status"
+        ]
       }
     },
     "required": [
@@ -555,6 +649,27 @@
       "expect": {
         "error": "read_only_format"
       }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "changes": [
+          {
+            "sheet": "预算 表",
+            "cell": "B3",
+            "value": "3100"
+          }
+        ],
+        "check_only": true,
+        "recalc": true
+      },
+      "expect": {
+        "contains": "「预算 表」B6 =SUM(B3:B5) → 3300.5（文件里存的 3200.5）",
+        "data": {
+          "rejected": []
+        }
+      }
     }
-  ]
+  ],
+  "note": "写了 recalc=true 会在后台借本机 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本，多花几秒。"
 }

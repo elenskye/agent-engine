@@ -1,39 +1,41 @@
 # HANDOFF
 
-更新于 2026-12-07。**1.2.0 第 1 期做完了**（地基和小项，没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。装着的 `engine` 是 1.1.1，没重装：新清单要等 1.2.0 发版、两家 App 换钉以后一起上。站主已推 `v1.1.1`；Pith、Pomelo 已改钉 `v1.1.1`（各自 `main` 上，没推）。下一步是第 2 期（Excel 值），等站主说开。
+更新于 2026-12-07。**1.2.0 第 2 期做完了**（Excel 算好的值、页图，没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。装着的 `engine` 是 1.1.1，没重装：新工具等 1.2.0 发版、两家 App 换钉以后一起上。下一步是第 3 期，等站主说开。
 
 ## 这一轮做了什么
 
-细目见 `CHANGELOG.md`「1.2.0」第 1 期；设计见 `core/docs/design.md` §1.1、§1.2、§4.3、§4.4、§12、§13。
+细目见 `CHANGELOG.md`「1.2.0」第 2 期；设计见 `engines/excel/docs/design.md` §14、core `docs/design.md` §13，决定 `engines/excel/docs/decisions/0013`。
 
-- **清单短、长两版**：清单多一项 `details`（工具和参数都能写），`engine tools` 默认交短版、`--full` 和 `describe` 交长版，交出去的格式和 1.1 一样。全部 5 个引擎的清单都拆了：短版约是长版的 32%。PDF、Word 的出错补上原因和要哪些字段。决定 `core/docs/decisions/0010`。
-- **只看、改分开**：`excel_chart` 的列出并进 `excel_outline`（新参数 `sheet`），`web_fetch` 改标只读，`engine list` 每行注明。
-- **core**：`process`（帮手进程：进程组、取消、时限、宽限期，五处并成一份）；`office`（借本机 Excel、Word 的槽位：固定目录 `~/Library/Application Support/engine-office/`、锁、时限、取消、宏设置临时关掉再还原、报 `Busy`/`Stuck`/`Cancelled`），第 2 期起用；find 认正则（feature `regex`）；两份 `Context` 理成一份格式；旧命令行骨架 `cli` 删了，测试走 `command::run_kit`。
-- **网页**：`engine` 命令的页面缓存、robots、站点间隔落在磁盘（`~/Library/Caches/engine-web/`，15 分钟），几个进程共用；时钟往回调、文件写坏都不卡。超上限的原件报 `file_too_large`。决定 `engines/web/docs/decisions/0012`、`0013`。
-- **txt**：`txt_find` 的 `regex`；新工具 `txt_edit`（按原编码、BOM、换行写回，独立核对，一批全过才交）；死代码和公开接口收窄。决定 `engines/txt/docs/decisions/0011`、`0012`。
-- **审核**：core、txt、网页各审一遍（子代理），提到的都修了：进程正常退出后清掉留下的子孙进程；槽位打开超时也会关文档、宏设置认不出时还原成「按界面问」；txt 的行范围、替换字、正则按单元找；网页间隔的坏值和溢出。
+- **新工具**：`excel_calc`（借本机 Excel 重算整份，列公式格的值、错误值、和存的不一样的）、`excel_pages`（借 Excel 按表导出 PDF，engine-pdf 画页图）。
+- **`recalc` 参数**：`excel_read`、`excel_find` 在算好的值上读、找；`excel_edit`、`excel_create` 交回的仍是引擎写的字节，结果多一段「重算」（按这批增删行列对上新旧格子）。借不到 Excel 不报错，照常交存的值并写明没重算。
+- **交给 Excel 的副本**（`engines/excel/src/office.rs`）：去掉 VBA、calcChain，全量重算，模板改成普通工作簿，外部链接不更新、数据连接不刷新；有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb 不借。
+- **假 Excel**（`office/fake.rs`，feature `samples`）：清单的例子和 `tests/tools.rs` 用它，不开真 Excel。
+- **core `office`**：`reserve`、`renamed`；宏设置的原值记进槽位目录，没还原成功下次先还原，原值不会被「强制禁用」盖掉；`Script` 的说明只留错误号，不带路径和英文原话。
+- **Rust 接口**：`engine_excel::tools::toolkit*` 交回 `Toolkit<Settings>`（两家都没用到 Excel 的工具包类型，不用改）；engine-excel 在 Mac 上依赖 engine-pdf。
+- **审核**（Opus 子代理）提了 14 条，都修了：列字母小写时行列对不上、大批删行时对应很慢、宏设置原值被盖、.xls/.xlsb 和宏表里的宏会交给 Excel、外部链接和数据连接、导出失败说成空表、Numbers 先开了再拒、模板、页图的 `next` 漏页和多页、非 Mac 的提醒、关系文件的文字手术。
+
+改的文件：`core/src/office.rs`、`core/docs/design.md`；`engines/excel/` 下 `src/{office.rs,office/fake.rs,calc.rs,pages.rs,tools.rs,error.rs,lib.rs,samples/mod.rs}`、`tools/*.json`（新 `excel_calc`、`excel_pages`，读找改建加 `recalc`）、`tests/{tools.rs,office.rs}`、`tests/fixtures/baseline/xlsx__calc.xlsx.txt`、`samples/README.md`、`Cargo.toml`、`CLAUDE.md`、`docs/{design.md,toolkit.md,decisions/0013-borrow-excel.md}`；`cli/tests/engine.rs`；`skills/engine-excel/SKILL.md`；`CHANGELOG.md`、`ROADMAP.md`。
 
 ## 测试
 
-2026-12-07、最后一笔代码改动之后跑：
-
-- `./scripts/check.sh`：全部通过（17 组，含 `cargo fmt --check`、各配置的 test 和 clippy）。
-- 借 Excel 的槽位验收（`#[ignore]`）：过了，Excel 的宏安全设置跑完还原。`cargo test -p engine-excel --test office_slot -- --ignored --test-threads=1`
-- 没跑：Linux 上交叉检查网页（本机没有 aarch64 的 gcc）；真实文件的批量核对（这期没动读写 Excel 的代码）；两家 App 的 `pnpm check`（这期没改 App）。
+- `./scripts/check.sh`：全部通过（审核修完、最后一笔改动之后跑的）。
+- Linux 交叉检查：`cargo check -p engine-excel -p engine-core --all-targets --features engine-excel/samples --target aarch64-unknown-linux-gnu` 过了，没有提醒。
+- 真 Excel（`#[ignore]`，`cargo test -p engine-excel --features samples --test office -- --ignored --test-threads=1`）：审核前跑过一次，重算的四个过了（.xlsx、.xls、.xlsb、.ods、.xlsm 都算对）；`excel_pages` 的导出脚本当时报 -50，之后照 Excel 的字典改了（`visible` 是枚举、按序号取表），**还没拿真 Excel 验**；审核后改的副本处理（外部链接、数据连接、模板、宏表）也没验。跑之前要先问站主（会在后台开 Excel，约 1–2 分钟）。
+- 没跑：真实文件的批量核对（读写 Excel 的代码没动）；两家 App 的 `pnpm check`（没改 App）。
 
 ## 已知问题
 
-- 槽位还没验的（第 2 期用到时验）：`.xlsm` 经 `open -g` 打开时宏的提示框；Word 导出 PDF 落在哪。槽位起的 `osascript` 若自己再开进程组，取消时管不到。
-- 1.2.0 发版、两家换钉时要跟着改的（`CHANGELOG.md`「App 升级要改什么」）：Pith `engines.rs` 的 `built_in_manifest` 改用 `manifest_for(Detail::…)`；Pith 状态行里 `excel_chart` 只给 `file` 的那一支和 `docs/architecture.md` 里的说法。
-- Word 第 8 期给 `word_math` 加插入时别把只看和改混进一个工具（`0010`「以后」）。
+- 用户自己的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` / `excel_stuck`，要用户自己关。
+- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「App 升级要改什么」；`excel_calc`、`excel_pages` 给不给两家的模型，第 7 期接 Pomelo 时定。
+- Word 第 8 期给 `word_math` 加插入时别把只看和改混进一个工具（core `docs/decisions/0010`「以后」）。
 - 排了期的见 `ROADMAP.md`「1.2.0」，不修的见「已知局限」。
 
 ## 等站主
 
-- **推**：本仓库 `main`（这期没有新 tag）；Pith、Pomelo 的 `main`（换钉 `v1.1.1` 的两笔，各带一笔交接）。先后不影响编译。
-- 装 Pith 正式版时 Pomelo 被安装脚本关过，用的话重新打开。
-- 说「开第 2 期」再开。验收：`ROADMAP.md`「用户验收清单」。
+- **真 Excel 验收**：同意后跑上面那条命令（`excel_pages` 和审核后的副本处理）；过程中 Excel 弹任何框都点「否」。
+- **推**：本仓库 `main`（这期没有新 tag）。
+- 说「开第 3 期」再开。验收：`ROADMAP.md`「用户验收清单」。
 
 ## 下一步
 
-- 第 2 期（Excel 值）：先写那一期的工具清单和例子、审过再写实现；用到 Excel 重算时走 `core::office::Slot`。
+- 真 Excel 验收过了再开第 3 期；没过先修。

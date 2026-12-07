@@ -13,12 +13,24 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **core**：新模块 `process`（起帮手进程，五处并成一份）、`office`（借本机 Excel、Word 的槽位，只在 Mac，第 2 期起用）、find 的正则（feature `regex`）。`command::Context` 是 context 唯一的格式，`runtime::Context` 交给 `engine` 前换成它。旧的单引擎命令行骨架 `cli` 去掉（`LocalHost` 挪到 `call`，测试改走 `command::run_kit`）。`runtime::Engine::manifest_full`；`Manifest::parse` 遇到不认识的顶层项去掉再读。`rust-version` 1.89。
 - **engine-txt 的公开接口**：删掉 `OtherFormat::engine`、`Document::note_target`、`Unit::page_span`，根上的 `find`、`timestamp`、`Span`、`Excerpt`、`READ_CHARS`、`READ_CHARS_MAX`、`ENTRY_MAX`；`Document::read`、`select` 收进包内。新增 `edit`、`EDIT_MAX`、`EditRequest` 等和几个错误变体。两个 App 都没用到删掉的。
 
+### 第 2 期：Excel 算好的值、页图
+
+- **新工具 `excel_calc`**（只看）：借本机 Excel 把整份重算一遍，列出每个公式格算好的值、出错的格子（`#REF!`、`#DIV/0!` …）、和文件里存的不一样的；`sheet`、`only_errors`、`limit`、`max_chars`。新错误种类 `cannot_recalc_format`（CSV、TSV、Numbers、Excel 2003 XML）。
+- **新工具 `excel_pages`**（只看）：借本机 Excel 按表导出 PDF，engine-pdf 画成页图（附件，JPEG 或 PNG），页码按表各自从 1 数；`sheet`、`pages`、`limit`、`max_side`、`format`。新错误种类 `cannot_print_format`、`bad_pages`、`render_failed`。
+- **`recalc` 参数**：`excel_read`、`excel_find` 在重算后的值上读、找；`excel_edit`、`excel_create` 交回的仍是引擎写的字节，结果多一段「重算」，列出变了的和出错的公式格（最多 50 格）。借不到 Excel 不报错：照常交存的值，开头写「没重算」，`data.recalc` 写原因。
+- **借 Excel 的错误种类**：`no_excel`、`excel_busy`、`excel_stuck`、`excel_failed`（四个工具都可能有，`recalc` 除外）。
+- 交给 Excel 的是去掉 VBA、去掉 calcChain、外部链接不更新、数据连接不刷新的副本；有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb 不借（`cannot_recalc_format`、`cannot_print_format`）；用户的文件要修复、要密码时 Excel 的对话框弹在用户屏幕上，引擎等到时限报错。设计 `engines/excel/docs/design.md` §14，决定 `engines/excel/docs/decisions/0013`。
+- **core `office`**：`Slot::reserve`（槽位里的新名字，给 Office 另存、导出用）、`Slot::renamed`（另存后文档改了名）；宏设置的原值记进槽位目录的 `macro-setting`，没还原成功时下一次 `take` 先还原；清旧副本时连 `~$` 开头的锁文件一起删；`Stuck` 的说法改成「没在时限内做完（多半停在一个对话框上）」；`Script` 的说明不再带 `open`、`osascript` 的原话（可能有路径、是英文），只留错误号。
+- **engine-excel 的 Rust 接口**：`tools::toolkit*` 交回 `Toolkit<Settings>`（原来是 `Toolkit<Limits>`），`Settings { limits, office }`，新增 `toolkit_for(Settings)`；`toolkit()`、`toolkit_with(Limits)` 照旧能用。新模块 `calc`、`office`、`pages`，`Office`（`Excel`，feature `samples` 下另有 `Fake`）。`Error` 多了 `Excel`、`NoFormulas`、`NoPages`、`Macros`、`BadPages`、`RenderFailed`。engine-excel 在 Mac 上依赖 engine-pdf。
+
 ### App 升级要改什么（到时）
 
 - 读 `engine tools` 的不用改代码：重装 `engine` 后拿到的就是短版。
 - 把引擎编进去、自己拿清单给模型的（Pith `engines.rs` 的 `built_in_manifest`）：`Toolkit::manifest()` 现在带 `details`，要改用 `manifest_for(Detail::Brief)` 或 `Detail::Full`，别把 `details` 原样发给模型接口。
 - Pith 状态行里 `excel_chart` 只给 `file` 写「看了 x 里的图表」那一支用不上了，删掉；文档里「excel_chart 只给 file 是列出」改成 `excel_outline`。
 - 测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
+- 把 engine-excel 编进去、类型里写了 `Toolkit<Limits>` 的：改成 `Toolkit<engine_excel::tools::Settings>`。
+- 工具多了 `excel_calc`、`excel_pages`（会在用户屏幕后台开 Excel、页图是附件）：要不要给模型、Pomelo 给不给柚子，到第 7 期接 Pomelo 时定；测试里不想开真 Excel 的用 `toolkit_for(Settings { office: Office::Fake, .. })`（feature `samples`）。
 
 ## 1.1.1（2026-12-06）
 
