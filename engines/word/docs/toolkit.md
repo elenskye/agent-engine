@@ -4,7 +4,7 @@
 
 ## 有哪些工具
 
-都是本机、不联网、不花钱：`cost: local`、`confirm: never`。读的三个（`word_read`、`word_outline`、`word_find`）只读（`writes: none`），都收 .docx（.docm、.dotx、.dotm 也行），也收 .doc、.rtf、.odt（只有文字）和 Pages 文稿（借 Pages 导出成 Word 再读）。生成的 `word_create`、润色的 `word_edit`、排版的 `word_format`、改样式的 `word_style` 只交回新文件的字节（`writes: new_bytes`，作附件），不写任何文件（也不改原文件），写回原处还是另存由 App 定，所以也不用确认；`word_edit`、`word_format`、`word_style`、`word_check` 只收 .docx（.docm、.dotx、.dotm 也行，交回的文件同一种）。`word_check` 只读。
+都是本机、不联网、不花钱：`cost: local`、`confirm: never`。读的三个（`word_read`、`word_outline`、`word_find`）只读（`writes: none`），都收 .docx（.docm、.dotx、.dotm 也行），也收 .doc、.rtf、.odt（只有文字）和 Pages 文稿（借 Pages 导出成 Word 再读）。生成的 `word_create`、润色的 `word_edit`、排版的 `word_format`、改样式的 `word_style` 只交回新文件的字节（`writes: new_bytes`，作附件），不写任何文件（也不改原文件），写回原处还是另存由 App 定，所以也不用确认；`word_edit`、`word_format`、`word_style`、`word_check`、`word_math`、`word_math_edit` 只收 .docx（.docm、.dotx、.dotm 也行，交回的文件同一种）。`word_check`、`word_math` 只读；`word_math_edit` 和 `word_edit` 一样只交回新文件的字节。
 
 | 工具 | 做什么 | 参数 | 结果 |
 | --- | --- | --- | --- |
@@ -15,6 +15,8 @@
 | `word_format` | 按规范排版：页面、各类段落的样式（改样式、清冲突的直接格式）、结构类（分区、页眉、页码、正文从奇数页起、三线表、脚注编号、标题紧跟；v0.4 新补：目录生成和更新、编号公式靠右（同一段的、编号在下一段的、表格排的）、四线表、表注、脚注分隔线）；排完用另一个解析器核对，保真不过不交文件；规范没写新补的几样时和 Pith docx-engine 逐字节一样 | `file`；`spec`（规范，`tools/schemas/format-spec.json`）；`plan`（这一份文档的计划，`tools/schemas/format-plan.json`，可选）；`name`（默认和原文件同名） | 附件：排好的新文件；`text`：中文报告（Markdown：结论、改动、结构、没处理的、提示、规范核对表），后面一句「域的页码要在 Word 里更新」；`data`：`name`、`bytes`、`report`（`format::Report` 的 JSON，`structure` 是 `StructReport`）、`checks`（`item`、`ok`、`detail`）、`failed`（不符合的项数）。保真核对不过报 `verify_failed`，`message` 列前十处问题；规范、计划写得不对或计划的段落对不上报 `bad_spec` |
 | `word_check` | 只检查不改：中文摘要字数、关键词个数、参考文献条数和外文占比、图表是否按章编号、全文字数（正文和表格连自动编号、公式，不含文本框、脚注、页眉页脚；和 Word「字数统计」一字不差，`src/wordcount.rs`） | `file`；`items`（每项 `kind`：`abstract_zh_chars`、`keywords_count`、`references_count`、`caption_by_chapter`、`word_count`，可加 `min`、`max`；默认五项全查、不判断范围） | `text`：每项一行（数出来的、✓ / ✗、说明；没给范围的只报数）；`data.items`：`kind`、`label`、`ok`（`true` / `false` / `null` 没找到）、`value`、`detail` |
 | `word_style` | 改样式和页面：样式按内置名、显示名（正文、标题 1、题注……）、别名、ID 找，文档里没有的内置样式新建；用这些样式的段落里冲突的直接格式清掉；页面每一节都改（换方向时没写的页边距跟着纸转）；写出前核对文字一字不差、每一项生效 | `file`；`styles`（每项 `style` 加字体、字号、`bold`、`italic`、`color`、`align`、行距、段前段后、首行缩进、段前分页）；`page`（`paper`：A4、A3、A5、B5、Letter、Legal；`orientation`；`margins_cm`、`header_cm`、`footer_cm`、`gutter_cm`）；`name` | 附件：改好的新文件；`text`：改了哪几个样式（文档里叫什么、几段在用、新建的）、清掉几处、页面几节、核对过了；`data`：`name`、`bytes`、`styles`（`asked`、`name`、`id`、`created`、`paragraphs`）、`sections`、`runs_cleaned`、`paragraphs_cleaned`、`checks`、`parts`。找不到样式报 `bad_spec`（列出文档里有的段落样式） |
+| `word_math` | 公式读成 LaTeX：全文第几个、在第几段、独立还是行内、编号；读不准的标出来，MathType 这类嵌入对象只列出 | `file`；`paras`（只列这几段里的）；`from`（从公式几列起）；`max`（默认 200，最多 2000） | `text`：每个一行「公式 3（第 52 段，独立，编号（2.1））：`$…$`」；`data`：`total`、`items`（`index`、`para`、`container`、`label`、`display`、`latex`、`number`、`unsure`、`kind`、`program`）、`next` |
+| `word_math_edit` | LaTeX 写成 Word 公式（1.2.0）：在某段后面加独立公式（可带编号，`auto` 接着前一个编）、段里插行内公式、换掉、删、改编号；写进去的读回来比过，不过不交文件 | `file`；`ops`（每项 `op`：`insert` 写 `para`、`starts_with`、`latex`，可加 `number`，行内加 `display: false` 和 `after` 或 `before`、`occurrence`；`replace` 写 `index`、`was`、`latex`；`delete` 写 `index`、`was`；`number` 写 `index`、`was`、`number`）；`name` | 附件：改好的新文件；`text`：每处一行（位置、独立还是行内、编号、读回的 LaTeX）、没做的和原因、提醒、段落编号的变化；`data`：`name`、`bytes`、`changed`（`op`、`what`、`label`、`display`、`latex`、`number`）、`rejected`（`op`、`what`、`kind`、`why`）、`parts`、`shifts`、`warnings`。一处都没做成时报错（种类是第一处的），`message` 列出每一处 |
 | `word_find` | 找一个词或一句话 | `file`、`query`、`max_hits`（默认 20，0–100）、`context`（默认 40，0–200）、`parts`（同上）、`paras`（正文段落范围，`"35"`、`"10-200"`、`"100-"`，逗号隔开） | engine-core 的 `Found<WordLoc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`）、`total`、`truncated` |
 
 - **段落**（`data.paras` 等里的每一项）：`container`（`{"in":"body"}`、`{"in":"table","table":2,"row":3,"col":1}`、`{"in":"text_box"}`、`{"in":"footnote","id":3}`、`{"in":"endnote","id":1}`、`{"in":"header","section":1,"kind":"default"}`、`{"in":"footer",…}`、`{"in":"comment","id":0}`）、`para`（正文用全文的编号，脚注、页眉、批注里从 1 编）、`key`（段落的稳定编号：engine-core `stable_id` 按这一段的纯文字算，别处改了不变，这一段的字改了就变；正文在一份文件里不重，脚注、尾注、批注、每个页眉页脚部件各算各的；只在 `data` 里，不进给模型的文字）、`label`（「表格 2 第 3 行第 1 格（第 52 段）」「脚注 4」「第 1–2 节页眉」）、`style`、`heading`、`list`、`text`（给模型看的）、`plain`（纯文字）、`fixed`（整段不能改的原因）、`locked`（段里不能动的几处，每项 `kind`（引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件）和 `text`（显示的字）；别的字能改）、`keep`（不能整段删的原因）、`has`（段里有的东西）、`copy`（兼容副本，列的时候跳过）、`about`（批注：谁批的、批在哪）、`at`（脚注、批注在正文第几段）。
@@ -40,6 +42,8 @@
 | `para_mismatch`（`word_edit`） | 每一处的开头都对不上（文件变了或编号记错了）；`message` 列出每一处现在的开头 | 是 |
 | `not_editable`（`word_edit`） | 要改的都不能改（整段不能改、改到了引文、制表符、换行、格子里加段……）；`message` 列出每一处和原因 | 是 |
 | `bad_range`（`word_edit` 也有） | 没有这一段、这条脚注、这一节的页眉 | 是 |
+| `bad_latex`（`word_math_edit`；`word_create` 的 `doc` 里写明的公式） | LaTeX 写得不对或用了不认的命令；`message` 写第几个字、哪个命令。Markdown 里的不报错：原样留成文字，进 `warnings` | 是 |
+| `para_mismatch`、`not_editable`、`bad_range`、`verify_failed`（`word_math_edit`） | 段落开头或公式现在的 LaTeX（`was`）对不上；嵌入对象、文本框里的、夹着书签超链接修订的、表格排的编号公式；没有这一段、这个公式，同一个公式一次两处改动；写出的文件读回来对不上 | 看种类 |
 
 `unsupported`：Strict Open XML；非 macOS 上读 .doc、.rtf、.odt、Pages。`timeout`：textutil 60 秒、Pages 导出 120 秒没做完（多半是 Pages 弹了对话框）。`message`、`hint` 用引擎自己的（带细节），不是清单里的通用说法。
 

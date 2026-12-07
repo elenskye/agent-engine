@@ -123,7 +123,7 @@
     "network": false,
     "writes": "none"
   },
-  "note": "纯 Rust，只读。v0.5 Phase 2 只有读；把 LaTeX 写成 Word 公式（插入、替换、删）在 Phase 3 加 ops 参数。",
+  "note": "纯 Rust，只读。把 LaTeX 写成 Word 公式（插入、换、删、改编号）用 word_math_edit。",
   "examples": [
     {
       "args": {

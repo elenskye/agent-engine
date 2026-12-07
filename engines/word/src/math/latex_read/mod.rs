@@ -1,0 +1,939 @@
+//! LaTeX → 树（设计稿 §12.2）：`latex_write` 的镜子，它写得出的每种写法都读回同样的记号；另认论文常见的写法。
+//!
+//! - 字母、数字、标点一个字一样东西（上下标只挂前一样），最后同样式的连成一串（和 `omml_read` 一样）；`-` 写成
+//!   U+2212，`'` 写成撇号 U+2032，`~` 是不断行的空格。汉字这类写成正文字。
+//! - 函数名 `\sin`：后面跟 `{…}` 的是函数（`m:func`），带上下标没跟花括号的取下一样东西（或一对圆括号）当自变量；
+//!   `\lim`、`\max` 这类带下标没跟花括号的是下限（`\lim_{x \to 0}`）；光秃秃的是正体字。
+//! - 大型运算符的作用对象：`{…}`，不然一直取到等号、加减号、关系符号或这一层的末尾。
+//! - `{}_{a}^{b}x`（上下都有）是左上下标；`{…}/…`、`…/{…}` 是线性分数，别的 `/` 是普通字。
+//! - `\tag{X}`：整个公式写成一行方程组，行末接 `#(X)`（Word 自己编号的写法，`latex_write::split_tag` 反过来）；
+//!   `\tag*{X}` 接 `#` 和正文字 X。`aligned` 这类环境里的 `\tag` 跟着那一行。
+//! - `gathered`、`gather` 是整个公式时写成几行（换行），套在别的东西里时写成方程组；`\\` 在环境外是换行。
+//! - 不认的不猜：不认的命令、环境、字，括号不配对，空的必填参数，都报 [`LatexError`]，`at` 指到那个命令或字。
+
+use std::fmt;
+
+mod commands;
+mod env;
+
+use super::ast::{FracKind, Node, Row, Style, Weight};
+use super::symbols::{self, Font};
+
+/// LaTeX 读不成树
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatexError {
+    /// 出错处在输入里是第几个字（Unicode 字符，从 0 起）
+    pub at: usize,
+    /// 一句中文
+    pub what: String,
+}
+
+impl fmt::Display for LatexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "第 {} 个字：{}", self.at + 1, self.what)
+    }
+}
+
+impl std::error::Error for LatexError {}
+
+type Res<T> = std::result::Result<T, LatexError>;
+
+fn err<T>(at: usize, what: impl Into<String>) -> Res<T> {
+    Err(LatexError {
+        at,
+        what: what.into(),
+    })
+}
+
+/// 读一个公式；两头的 `$…$`、`$$…$$`、`\(…\)`、`\[…\]` 去掉
+pub fn parse(latex: &str) -> Res<Row> {
+    let cs: Vec<char> = latex.chars().collect();
+    let (start, end) = shell(&cs)?;
+    let mut p = Parser {
+        cs,
+        pos: start,
+        end,
+        style: None,
+        tag: None,
+        stops: Stops::default(),
+    };
+    p.top(start)
+}
+
+/// 去掉两头的空白和数学外壳：交回里面的起止
+fn shell(cs: &[char]) -> Res<(usize, usize)> {
+    let (mut s, mut e) = (0, cs.len());
+    while s < e && cs[s].is_whitespace() {
+        s += 1;
+    }
+    while e > s && cs[e - 1].is_whitespace() {
+        e -= 1;
+    }
+    let t = &cs[s..e];
+    let starts = |p: &str| {
+        let p: Vec<char> = p.chars().collect();
+        t.len() >= p.len() && t[..p.len()] == p[..]
+    };
+    // 结尾是 p，且前面不是转义它的反斜杠（`\$`）
+    let ends = |p: &str| {
+        let p: Vec<char> = p.chars().collect();
+        t.len() >= p.len()
+            && t[t.len() - p.len()..] == p[..]
+            && (p[0] == '\\' || t.len() == p.len() || t[t.len() - p.len() - 1] != '\\')
+    };
+    for (open, close) in [("$$", "$$"), (r"\[", r"\]"), (r"\(", r"\)"), ("$", "$")] {
+        let (a, b) = (open.chars().count(), close.chars().count());
+        if t.len() >= a + b && starts(open) && ends(close) {
+            return Ok((s + a, e - b));
+        }
+    }
+    if starts("$") {
+        return err(s, "开头的 $ 没有配对的 $");
+    }
+    if ends("$") {
+        return err(e - 1, "结尾的 $ 没有配对的 $");
+    }
+    Ok((s, e))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    /// 命令名，不带反斜杠（`frac`、`,`、`\`）
+    Cmd(String),
+    Ch(char),
+    Open,
+    Close,
+    Sup,
+    Sub,
+    Amp,
+    Eof,
+}
+
+/// 一行在哪些记号处停
+#[derive(Clone, Copy, Default)]
+struct Stops {
+    /// `\\` 结束这一行（环境里）
+    rows: bool,
+    /// `&` 结束这一格（矩阵）
+    cells: bool,
+    /// `&` 是对齐点，照字留着（aligned、cases）
+    amp_char: bool,
+    /// `]` 结束（`\sqrt[…]`）
+    bracket: bool,
+}
+
+/// 一行停在哪
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Term {
+    Eof,
+    Close,
+    End,
+    Right,
+    Middle,
+    Amp,
+    Newline,
+    Bracket,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    /// `{…}`：几样东西当一个底
+    Group,
+    /// 光秃秃的函数名：不和旁边同样式的字连成一串
+    Sealed,
+    /// `gathered` 环境（整个公式时写成几行）
+    Gathered,
+    /// `\qquad`：对齐的几行里，它后面只跟 `\left( … \right)` 的是编号（`latex_write` 几行各带编号的写法）
+    Qquad,
+}
+
+/// 一行里的一样东西（花括号里的是几样）
+struct Item {
+    nodes: Vec<Node>,
+    kind: Kind,
+}
+
+impl Item {
+    fn plain(nodes: Vec<Node>) -> Item {
+        Item {
+            nodes,
+            kind: Kind::Plain,
+        }
+    }
+}
+
+/// 一个记号读成的东西，后面的上下标还没接
+enum Prim {
+    Nodes {
+        nodes: Vec<Node>,
+        kind: Kind,
+    },
+    /// 函数名；`limits`：带下标时是下限（`\lim_{…}`）
+    Name {
+        name: String,
+        limits: bool,
+    },
+    /// 大型运算符
+    Nary(char),
+    /// `\overbrace`、`\underbrace`：后面的 `^`、`_` 是上限、下限
+    Brace {
+        node: Node,
+        top: bool,
+    },
+    /// 不出东西的命令（`\displaystyle`、`\label{…}`、`\!`）
+    Nothing,
+}
+
+impl Prim {
+    fn one(node: Node) -> Prim {
+        Prim::Nodes {
+            nodes: vec![node],
+            kind: Kind::Plain,
+        }
+    }
+}
+
+const PLAIN: Style = Style {
+    font: Font::Roman,
+    weight: Weight::Plain,
+};
+
+/// 带下标是下限的函数名（LaTeX 里 `\limits` 的那些）
+const LIMITS: &[&str] = &[
+    "lim", "liminf", "limsup", "max", "min", "sup", "inf", "det", "gcd", "Pr",
+];
+
+/// 大型运算符的作用对象到这些字为止：关系、加减、逗号
+const REL: &str = "=<>+-−,;±∓≤≥≠≈≡∼≃≅∝≪≫≺≻⪯⪰⊂⊃⊆⊇⊊⊋∈∉∋∣⊢⊨≐≜≔≮≯≰≱⩽⩾≲≳≍→←↔⇒⇐⇔↦⟶⟵⟷⟹⟸⟺↪⇌";
+
+/// `\big` 一族：只当普通括号
+const BIGS: &[&str] = &[
+    "big", "Big", "bigg", "Bigg", "bigl", "Bigl", "biggl", "Biggl", "bigr", "Bigr", "biggr",
+    "Biggr", "bigm", "Bigm", "biggm", "Biggm",
+];
+
+/// 不出东西的命令
+const IGNORED: &[&str] = &[
+    "displaystyle",
+    "textstyle",
+    "scriptstyle",
+    "scriptscriptstyle",
+    "nonumber",
+    "notag",
+    "limits",
+    "nolimits",
+    "!",
+    "negthinspace",
+    "negmedspace",
+    "negthickspace",
+    "allowbreak",
+];
+
+fn is_cjk_punct(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' | '\u{2018}'..='\u{201F}')
+}
+
+/// 字体命令的样式
+fn font_style(name: &str) -> Option<Style> {
+    let (font, weight) = match name {
+        "mathrm" | "mathup" => (Font::Roman, Weight::Plain),
+        "mathbf" => (Font::Roman, Weight::Bold),
+        "mathit" | "mathnormal" => (Font::Roman, Weight::Italic),
+        "boldsymbol" | "bm" => (Font::Roman, Weight::BoldItalic),
+        "mathbb" => (Font::DoubleStruck, Weight::Plain),
+        "mathcal" | "mathscr" => (Font::Script, Weight::Plain),
+        "mathfrak" => (Font::Fraktur, Weight::Plain),
+        "mathsf" => (Font::SansSerif, Weight::Plain),
+        "mathtt" => (Font::Monospace, Weight::Plain),
+        _ => return None,
+    };
+    Some(Style { font, weight })
+}
+
+/// `\left` 后面的括号写法 → 字（`.` 是 None）
+fn delim_of(tok: &Tok) -> Option<Option<char>> {
+    match tok {
+        Tok::Ch('.') => Some(None),
+        Tok::Ch(c) => symbols::delim_char(&c.to_string()).map(Some),
+        Tok::Cmd(n) => match n.as_str() {
+            "lvert" | "rvert" => Some(Some('|')),
+            "lVert" | "rVert" => Some(Some('‖')),
+            n => symbols::delim_char(&format!("\\{n}")).map(Some),
+        },
+        _ => None,
+    }
+}
+
+fn tok_text(tok: &Tok) -> String {
+    match tok {
+        Tok::Cmd(n) => format!("\\{n}"),
+        Tok::Ch(c) => c.to_string(),
+        Tok::Open => "{".into(),
+        Tok::Close => "}".into(),
+        Tok::Sup => "^".into(),
+        Tok::Sub => "_".into(),
+        Tok::Amp => "&".into(),
+        Tok::Eof => "结尾".into(),
+    }
+}
+
+/// 加一串普通字：和前一串样式一样就接上（同 `omml_read`）
+fn push_run(out: &mut Row, text: String, style: Style) {
+    if let Some(Node::Run { text: t, style: s }) = out.last_mut()
+        && *s == style
+    {
+        t.push_str(&text);
+        return;
+    }
+    out.push(Node::Run { text, style });
+}
+
+/// 加一样东西：字和前面同样的字接上
+fn push(out: &mut Row, n: Node) {
+    match n {
+        Node::Run { text, style } => push_run(out, text, style),
+        Node::Text(t) => {
+            if let Some(Node::Text(prev)) = out.last_mut() {
+                prev.push_str(&t);
+            } else {
+                out.push(Node::Text(t));
+            }
+        }
+        n => out.push(n),
+    }
+}
+
+/// 一行的几样东西 → 树：花括号摊开，同样式的字连成一串；光秃秃的函数名要是会和旁边的字连上，就放进不画框的组
+fn finish(items: Vec<Item>) -> Row {
+    let mut flat: Vec<(Node, bool)> = Vec::new();
+    for it in items {
+        let sealed = it.kind == Kind::Sealed;
+        for n in it.nodes {
+            flat.push((n, sealed));
+        }
+    }
+    let style_at = |j: usize| match flat.get(j) {
+        Some((Node::Run { style, .. }, _)) => Some(*style),
+        _ => None,
+    };
+    let mut out: Row = Vec::new();
+    for (i, (node, sealed)) in flat.iter().enumerate() {
+        let node = node.clone();
+        if *sealed && let Node::Run { style, .. } = &node {
+            let clash =
+                (i > 0 && style_at(i - 1) == Some(*style)) || style_at(i + 1) == Some(*style);
+            out.push(if clash {
+                Node::Bundle(vec![node])
+            } else {
+                node
+            });
+            continue;
+        }
+        push(&mut out, node);
+    }
+    out
+}
+
+/// 行末接编号：`#` 和编号（`(X)` 或正文字）
+fn push_tag(row: &mut Row, tag: Vec<Node>) {
+    push_run(row, "#".into(), Style::default());
+    row.extend(tag);
+}
+
+struct Parser {
+    cs: Vec<char>,
+    pos: usize,
+    end: usize,
+    /// 字体命令里：普通字的样式
+    style: Option<Style>,
+    /// 读到还没放下的 `\tag`：编号那几样和它的位置
+    tag: Option<(Vec<Node>, usize)>,
+    stops: Stops,
+}
+
+impl Parser {
+    fn skip_space(&self, mut i: usize) -> usize {
+        while i < self.end {
+            let c = self.cs[i];
+            if c.is_ascii_whitespace() {
+                i += 1;
+            } else if c == '%' {
+                while i < self.end && self.cs[i] != '\n' {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        i
+    }
+
+    /// 下一个记号：(记号, 位置, 读完后的位置)；不挪 `pos`
+    fn lex(&self) -> Res<(Tok, usize, usize)> {
+        let i = self.skip_space(self.pos);
+        if i >= self.end {
+            return Ok((Tok::Eof, self.end, self.end));
+        }
+        let c = self.cs[i];
+        Ok(match c {
+            '\\' => {
+                let mut j = i + 1;
+                if j >= self.end {
+                    return err(i, "末尾多了一个反斜杠");
+                }
+                if self.cs[j].is_ascii_alphabetic() {
+                    while j < self.end && self.cs[j].is_ascii_alphabetic() {
+                        j += 1;
+                    }
+                } else {
+                    j += 1;
+                }
+                (Tok::Cmd(self.cs[i + 1..j].iter().collect()), i, j)
+            }
+            '{' => (Tok::Open, i, i + 1),
+            '}' => (Tok::Close, i, i + 1),
+            '^' => (Tok::Sup, i, i + 1),
+            '_' => (Tok::Sub, i, i + 1),
+            '&' => (Tok::Amp, i, i + 1),
+            c => (Tok::Ch(c), i, i + 1),
+        })
+    }
+
+    /// 下一个记号是 `tok` 就读掉
+    fn eat(&mut self, tok: &Tok) -> Res<bool> {
+        let (t, _, next) = self.lex()?;
+        if t == *tok {
+            self.pos = next;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn run(&self, c: char) -> Node {
+        Node::Run {
+            text: c.to_string(),
+            style: self.style.unwrap_or_default(),
+        }
+    }
+
+    fn top(&mut self, start: usize) -> Res<Row> {
+        let (items, term, at) = self.row(Stops::default())?;
+        match term {
+            Term::Eof => {}
+            Term::Close => return err(at, "多了右花括号"),
+            Term::End => return err(at, "多了 \\end（前面没有配对的 \\begin）"),
+            Term::Right => return err(at, "\\right 没有配对的 \\left"),
+            Term::Middle => return err(at, "\\middle 不在 \\left … \\right 里"),
+            _ => return err(at, "这里多了东西"),
+        }
+        let real: Vec<&Item> = items.iter().filter(|i| !i.nodes.is_empty()).collect();
+        let mut row = match real.as_slice() {
+            [
+                Item {
+                    nodes,
+                    kind: Kind::Gathered,
+                },
+            ] => match nodes.as_slice() {
+                [Node::Lines { rows }] => {
+                    let mut out = Vec::new();
+                    for (i, r) in rows.iter().enumerate() {
+                        if i > 0 {
+                            out.push(Node::Break);
+                        }
+                        out.extend(r.iter().cloned());
+                    }
+                    out
+                }
+                _ => finish(items),
+            },
+            _ => finish(items),
+        };
+        if let Some((tag, _)) = self.tag.take() {
+            row = match row.as_slice() {
+                [Node::Lines { rows }] if rows.len() == 1 => {
+                    let mut r = rows[0].clone();
+                    push_tag(&mut r, tag);
+                    vec![Node::Lines { rows: vec![r] }]
+                }
+                _ => {
+                    let mut r = row;
+                    push_tag(&mut r, tag);
+                    vec![Node::Lines { rows: vec![r] }]
+                }
+            };
+        }
+        if row.is_empty() {
+            return err(start, "公式是空的");
+        }
+        Ok(row)
+    }
+
+    /// 读一行，到 `stops` 说的记号或这一层的末尾为止：交回几样东西、停在哪、停处的位置
+    fn row(&mut self, stops: Stops) -> Res<(Vec<Item>, Term, usize)> {
+        let saved = std::mem::replace(&mut self.stops, stops);
+        let r = self.row_inner();
+        self.stops = saved;
+        r
+    }
+
+    fn row_inner(&mut self) -> Res<(Vec<Item>, Term, usize)> {
+        let mut items: Vec<Item> = Vec::new();
+        loop {
+            let (tok, at, next) = self.lex()?;
+            let stops = self.stops;
+            match &tok {
+                Tok::Eof => return Ok((items, Term::Eof, at)),
+                Tok::Close => return Ok((items, Term::Close, at)),
+                Tok::Amp if stops.cells => {
+                    self.pos = next;
+                    return Ok((items, Term::Amp, at));
+                }
+                Tok::Amp if stops.amp_char => {
+                    self.pos = next;
+                    items.push(Item::plain(vec![Node::Run {
+                        text: "&".into(),
+                        style: Style::default(),
+                    }]));
+                }
+                Tok::Amp => return err(at, "& 只能用在矩阵、对齐的环境里"),
+                Tok::Ch(']') if stops.bracket => {
+                    self.pos = next;
+                    return Ok((items, Term::Bracket, at));
+                }
+                Tok::Ch('/') if self.linear(&items, next)? => {
+                    self.pos = next;
+                    let num = items.pop().map(|i| finish(vec![i])).unwrap_or_default();
+                    let (t, _, _) = self.lex()?;
+                    if matches!(t, Tok::Eof | Tok::Close | Tok::Amp) {
+                        return err(at, "/ 后面缺分母");
+                    }
+                    let den = self.item()?;
+                    items.push(Item::plain(vec![Node::Frac {
+                        kind: FracKind::Linear,
+                        num,
+                        den: finish(vec![den]),
+                    }]));
+                }
+                Tok::Cmd(c) => match c.as_str() {
+                    "\\" => {
+                        self.pos = next;
+                        self.skip_newline_arg()?;
+                        if stops.rows {
+                            return Ok((items, Term::Newline, at));
+                        }
+                        items.push(Item::plain(vec![Node::Break]));
+                    }
+                    "end" => return Ok((items, Term::End, at)),
+                    "right" => return Ok((items, Term::Right, at)),
+                    "middle" => return Ok((items, Term::Middle, at)),
+                    "tag" => {
+                        self.pos = next;
+                        self.read_tag(at)?;
+                    }
+                    "hline" if stops.cells => self.pos = next,
+                    _ => {
+                        let it = self.item()?;
+                        items.push(it);
+                    }
+                },
+                _ => {
+                    let it = self.item()?;
+                    items.push(it);
+                }
+            }
+        }
+    }
+
+    /// `/` 是线性分数：前一样是花括号，或后面跟花括号
+    fn linear(&mut self, items: &[Item], next: usize) -> Res<bool> {
+        let Some(last) = items.last() else {
+            return Ok(false);
+        };
+        if last.kind == Kind::Group {
+            return Ok(true);
+        }
+        let saved = self.pos;
+        self.pos = next;
+        let (t, _, _) = self.lex()?;
+        self.pos = saved;
+        Ok(t == Tok::Open)
+    }
+
+    /// `\\` 后面的 `*`、`[2pt]` 读掉
+    fn skip_newline_arg(&mut self) -> Res<()> {
+        self.eat(&Tok::Ch('*'))?;
+        let (t, at, next) = self.lex()?;
+        if t == Tok::Ch('[') {
+            let mut j = next;
+            while j < self.end && self.cs[j] != ']' {
+                j += 1;
+            }
+            if j >= self.end {
+                return err(at, "\\\\[ 缺 ]");
+            }
+            self.pos = j + 1;
+        }
+        Ok(())
+    }
+
+    /// `\tag*{…}` 里有命令（转义正文字的除外）或上下标：照公式读
+    fn tag_is_math(&self) -> Res<bool> {
+        let (tok, _, next) = self.lex()?;
+        if tok != Tok::Open {
+            return Ok(false);
+        }
+        let (mut j, mut depth) = (next, 1);
+        while j < self.end && depth > 0 {
+            match self.cs[j] {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                '^' | '_' => return Ok(true),
+                '\\' => {
+                    let mut k = j + 1;
+                    while k < self.end && self.cs[k].is_ascii_alphabetic() {
+                        k += 1;
+                    }
+                    let word: String = self.cs[j + 1..k].iter().collect();
+                    if !word.is_empty()
+                        && !matches!(
+                            word.as_str(),
+                            "textbackslash" | "textasciitilde" | "textasciicircum"
+                        )
+                    {
+                        return Ok(true);
+                    }
+                    // 命令名读过了；`\_`、`\^` 这类转义跳过后面那个字
+                    j = if word.is_empty() { j + 1 } else { k - 1 };
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        Ok(false)
+    }
+
+    /// `\tag{X}`、`\tag*{X}`：先记下，整行读完再接到行末
+    fn read_tag(&mut self, at: usize) -> Res<()> {
+        if self.tag.is_some() {
+            return err(at, "\\tag 只能有一个");
+        }
+        let nodes = if self.eat(&Tok::Ch('*'))? {
+            // 照字写的编号是正文字；带命令、上下标的（`latex_write` 写编号里的公式）照公式读
+            if self.tag_is_math()? {
+                self.required(at, "\\tag*")?
+            } else {
+                let text = self.text_arg(at, "\\tag*")?;
+                if text.trim().is_empty() {
+                    return err(at, "\\tag* 的参数是空的");
+                }
+                vec![Node::Text(text)]
+            }
+        } else {
+            let row = self.required(at, "\\tag")?;
+            vec![Node::Delim {
+                open: Some('('),
+                close: Some(')'),
+                sep: '|',
+                items: vec![row],
+            }]
+        };
+        self.tag = Some((nodes, at));
+        Ok(())
+    }
+
+    /// 一样东西连同后面的上下标
+    fn item(&mut self) -> Res<Item> {
+        let (tok, _, _) = self.lex()?;
+        let prim = match tok {
+            Tok::Sup | Tok::Sub => Prim::Nodes {
+                nodes: Vec::new(),
+                kind: Kind::Plain,
+            },
+            _ => self.primary()?,
+        };
+        match prim {
+            Prim::Nothing => Ok(Item::plain(Vec::new())),
+            Prim::Nary(op) => self.nary(op),
+            Prim::Name { name, limits } => self.name(name, limits),
+            Prim::Brace { node, top } => {
+                let (sub, sup) = self.scripts()?;
+                Ok(Item::plain(vec![match (sub, sup) {
+                    (None, None) => node,
+                    (None, Some(lim)) if top => Node::Over {
+                        body: vec![node],
+                        lim,
+                    },
+                    (Some(lim), None) if !top => Node::Under {
+                        body: vec![node],
+                        lim,
+                    },
+                    (sub, sup) => Node::Scripts {
+                        base: vec![node],
+                        sub,
+                        sup,
+                    },
+                }]))
+            }
+            Prim::Nodes { nodes, kind } => {
+                let (sub, sup) = self.scripts()?;
+                if sub.is_none() && sup.is_none() {
+                    return Ok(Item { nodes, kind });
+                }
+                if kind == Kind::Group
+                    && nodes.is_empty()
+                    && let (Some(sub), Some(sup)) = (&sub, &sup)
+                    && self.pre_base_next()?
+                    && let Prim::Nodes { nodes: base, .. } = self.primary()?
+                {
+                    return Ok(Item::plain(vec![Node::Pre {
+                        sub: sub.clone(),
+                        sup: sup.clone(),
+                        base,
+                    }]));
+                }
+                Ok(Item::plain(vec![Node::Scripts {
+                    base: nodes,
+                    sub,
+                    sup,
+                }]))
+            }
+        }
+    }
+
+    /// `{}_{a}^{b}` 后面是一样能当底的东西（字母、数字、符号、花括号）
+    fn pre_base_next(&self) -> Res<bool> {
+        let (t, _, _) = self.lex()?;
+        Ok(match t {
+            Tok::Ch(c) => c.is_alphanumeric(),
+            Tok::Open => true,
+            Tok::Cmd(n) => {
+                symbols::char_of(&format!("\\{n}")).is_some()
+                    && symbols::nary_char(&format!("\\{n}")).is_none()
+            }
+            _ => false,
+        })
+    }
+
+    /// 后面的 `^`、`_`（顺序不限，各一个）
+    fn scripts(&mut self) -> Res<(Option<Row>, Option<Row>)> {
+        let (mut sub, mut sup) = (None, None);
+        loop {
+            let (tok, at, next) = self.lex()?;
+            match tok {
+                Tok::Sup => {
+                    self.pos = next;
+                    if sup.is_some() {
+                        return err(at, "重复的上标：一样东西只能有一个 ^");
+                    }
+                    sup = Some(self.required(at, "^")?);
+                }
+                Tok::Sub => {
+                    self.pos = next;
+                    if sub.is_some() {
+                        return err(at, "重复的下标：一样东西只能有一个 _");
+                    }
+                    sub = Some(self.required(at, "_")?);
+                }
+                _ => break,
+            }
+        }
+        Ok((sub, sup))
+    }
+
+    /// 必填的参数，不能是空的
+    fn required(&mut self, at: usize, cmd: &str) -> Res<Row> {
+        let row = self.arg(at, cmd)?;
+        if row.is_empty() {
+            return err(at, format!("{cmd} 的参数是空的"));
+        }
+        Ok(row)
+    }
+
+    /// 一个参数：`{…}` 或一个记号（`x^2`、`\frac12`、`\hat\alpha`）
+    fn arg(&mut self, at: usize, cmd: &str) -> Res<Row> {
+        let (tok, tat, next) = self.lex()?;
+        match &tok {
+            Tok::Open => {
+                self.pos = next;
+                self.group(tat)
+            }
+            Tok::Eof | Tok::Close | Tok::Amp | Tok::Sup | Tok::Sub => {
+                err(at, format!("{cmd} 缺参数"))
+            }
+            Tok::Ch(']') if self.stops.bracket => err(at, format!("{cmd} 缺参数")),
+            Tok::Cmd(c) if matches!(c.as_str(), "\\" | "end" | "right" | "middle" | "tag") => {
+                err(at, format!("{cmd} 缺参数"))
+            }
+            _ => match self.primary()? {
+                Prim::Nodes { nodes, .. } => Ok(nodes),
+                Prim::Brace { node, .. } => Ok(vec![node]),
+                Prim::Name { name, .. } => Ok(vec![Node::Run {
+                    text: name,
+                    style: PLAIN,
+                }]),
+                Prim::Nary(op) => Ok(vec![Node::Nary {
+                    op,
+                    sub: None,
+                    sup: None,
+                    under_over: !is_integral(op),
+                    body: Vec::new(),
+                }]),
+                Prim::Nothing => err(at, format!("{cmd} 缺参数")),
+            },
+        }
+    }
+
+    /// `{` 读过了：读到配对的 `}`
+    fn group(&mut self, open_at: usize) -> Res<Row> {
+        let (items, term, at) = self.row(Stops::default())?;
+        match term {
+            Term::Close => {
+                self.pos = at + 1;
+                Ok(finish(items))
+            }
+            Term::Right => err(at, "\\right 没有配对的 \\left"),
+            Term::Middle => err(at, "\\middle 不在 \\left … \\right 里"),
+            _ => err(open_at, "缺右花括号（这个左花括号没配上）"),
+        }
+    }
+
+    /// 读一个记号成东西（不接上下标）
+    fn primary(&mut self) -> Res<Prim> {
+        let (tok, at, next) = self.lex()?;
+        self.pos = next;
+        match tok {
+            Tok::Open => Ok(Prim::Nodes {
+                nodes: self.group(at)?,
+                kind: Kind::Group,
+            }),
+            Tok::Ch(c) => self.char_prim(c, at),
+            Tok::Cmd(name) => self.command(&name, at),
+            t => err(at, format!("这里不该是 {}", tok_text(&t))),
+        }
+    }
+
+    fn char_prim(&mut self, c: char, at: usize) -> Res<Prim> {
+        let node = match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' => self.run(c),
+            '-' => self.run('−'),
+            '\'' => self.run('′'),
+            '~' => self.run('\u{00A0}'),
+            '#' => return err(at, "不认的字 #（编号写 \\tag{…}）"),
+            '$' => return err(at, "公式中间不能有 $"),
+            c if c.is_ascii_graphic() => self.run(c),
+            c if symbols::latex_of(c).is_some()
+                || symbols::math_alnum(c).is_some()
+                || symbols::space_latex(c).is_some() =>
+            {
+                self.run(c)
+            }
+            c if c.is_alphabetic() || is_cjk_punct(c) => Node::Text(c.to_string()),
+            c => return err(at, format!("不认的字 {c}（U+{:04X}）", c as u32)),
+        };
+        Ok(Prim::one(node))
+    }
+}
+
+/// 一行是不是一样东西（同 `latex_write` 的 `is_atom`：它写的时候不加花括号）
+fn atomic(row: &[Node]) -> bool {
+    match row {
+        [Node::Run { text, .. }] => {
+            text.chars()
+                .filter(|c| !matches!(c, '\u{2061}'..='\u{2064}' | ' '))
+                .count()
+                == 1
+        }
+        [n] => matches!(
+            n,
+            Node::Text(_)
+                | Node::Frac { .. }
+                | Node::Root { .. }
+                | Node::Delim { .. }
+                | Node::Matrix { .. }
+                | Node::Accent { .. }
+                | Node::Bar { .. }
+                | Node::Boxed(_)
+                | Node::Phantom(_)
+        ),
+        _ => false,
+    }
+}
+
+/// 几行各带编号时 `latex_write` 写成「行 `\qquad` `\left(X\right)`」：反过来拆出编号
+fn qquad_tag(items: &mut Vec<Item>) -> Option<Vec<Node>> {
+    while items.last().is_some_and(|i| i.nodes.is_empty()) {
+        items.pop();
+    }
+    let n = items.len();
+    if n < 2 || items[n - 2].kind != Kind::Qquad {
+        return None;
+    }
+    let [
+        Node::Delim {
+            open: Some('('),
+            close: Some(')'),
+            items: inner,
+            ..
+        },
+    ] = items[n - 1].nodes.as_slice()
+    else {
+        return None;
+    };
+    if inner.len() != 1 {
+        return None;
+    }
+    let tag = items.pop()?.nodes;
+    items.pop();
+    Some(tag)
+}
+
+/// 积分一类：上下限默认在旁边
+fn is_integral(op: char) -> bool {
+    matches!(op, '∫'..='∳' | '⨌')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(t: &str) -> Node {
+        Node::Run {
+            text: t.into(),
+            style: Style::default(),
+        }
+    }
+
+    #[test]
+    fn letters_merge_and_scripts_take_one() {
+        let row = parse("xy^2").unwrap();
+        assert_eq!(
+            row,
+            vec![
+                run("x"),
+                Node::Scripts {
+                    base: vec![run("y")],
+                    sub: None,
+                    sup: Some(vec![run("2")]),
+                }
+            ]
+        );
+        assert_eq!(parse("$a-b$").unwrap(), vec![run("a−b")]);
+    }
+
+    #[test]
+    fn shells_and_errors() {
+        assert_eq!(parse(r"\[x\]").unwrap(), vec![run("x")]);
+        assert_eq!(parse("  ").unwrap_err().what, "公式是空的");
+        let e = parse(r"a+\foo").unwrap_err();
+        assert_eq!((e.at, e.what.as_str()), (2, r"不认的命令 \foo"));
+        let e = parse("$x").unwrap_err();
+        assert_eq!(e.at, 0);
+    }
+
+    #[test]
+    fn bare_names_do_not_merge() {
+        let row = parse(r"\sin\cos").unwrap();
+        assert!(matches!(row[0], Node::Bundle(_)), "{row:?}");
+    }
+}

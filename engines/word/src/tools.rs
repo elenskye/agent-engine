@@ -8,7 +8,7 @@
 //! 走 `legacy::open`（`docs/decisions/0004`）。`word_create`（v0.3）把 Markdown 或中性文档写成新的 .docx，
 //! `word_edit`（v0.3）润色写回；`word_format`（v0.4）按规范排版，`word_style`（v0.4）改样式和页面；这几个都把新文件
 //! 作附件交回，不写任何文件。`word_check`（v0.4）只检查字数、个数。
-//! `word_math`（v0.5）把公式读成 LaTeX。
+//! `word_math`（v0.5）把公式读成 LaTeX，`word_math_edit`（1.2.0）把 LaTeX 写成 Word 公式。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -41,6 +41,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_check.json"),
     include_str!("../tools/word_style.json"),
     include_str!("../tools/word_math.json"),
+    include_str!("../tools/word_math_edit.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -62,6 +63,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_check", Handler::new(word_check)),
             ("word_style", Handler::new(word_style)),
             ("word_math", Handler::new(word_math)),
+            ("word_math_edit", Handler::new(word_math_edit)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -1227,6 +1229,113 @@ fn word_math(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         text,
         data,
         next,
+        ..Output::default()
+    })
+}
+
+/// LaTeX 写成 Word 公式：插入、替换、删、改编号（1.2.0 第 8 期）
+fn word_math_edit(
+    _: &(),
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    use crate::math::edit::{self, MathOp};
+    const HINT: &str = "insert 写 para、starts_with、latex（行内加 display: false 和 after 或 before）；replace 写 index、was、latex；delete 写 index、was；number 写 index、was、number。";
+    let ops: Vec<MathOp> = serde_json::from_value(args["ops"].clone())
+        .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
+    edit::check(&ops).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let (doc, file) = open_docx(args, ctx, "改")?;
+    let out = edit::apply(&doc, &ops).map_err(tool_error)?;
+    ctx.cancel.check()?;
+    let mut rejected_lines = String::new();
+    for r in out.rejected.iter().take(30) {
+        let _ = write!(
+            rejected_lines,
+            "\n- 第 {} 处（{}）：{}",
+            r.op + 1,
+            r.what,
+            r.why
+        );
+    }
+    if out.rejected.len() > 30 {
+        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
+    }
+    if out.changed.is_empty() {
+        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
+        let hint = shared()
+            .manifest()
+            .iter()
+            .find(|t| t.name == "word_math_edit")
+            .and_then(|t| t.errors.iter().find(|e| e.kind == kind))
+            .map(|e| e.hint.clone())
+            .unwrap_or_default();
+        return Err(ToolError::new(
+            kind,
+            format!(
+                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
+                out.rejected.len()
+            ),
+            hint,
+            kind != "not_editable",
+        ));
+    }
+    let (name, mime) = edited_name(args["name"].as_str(), &file);
+    let count = |what: &str| out.changed.iter().filter(|c| c.what == what).count();
+    let summary: Vec<String> = [
+        ("insert", "插入"),
+        ("replace", "换了"),
+        ("delete", "删了"),
+        ("number", "改编号"),
+    ]
+    .iter()
+    .filter(|(k, _)| count(k) > 0)
+    .map(|(k, zh)| format!("{zh} {} 个", count(k)))
+    .collect();
+    let mut text = format!("改好了「{name}」：{}。", summary.join("、"));
+    for c in out.changed.iter().take(40) {
+        let mut note = vec![if c.display { "独立" } else { "行内" }.to_string()];
+        if let Some(n) = &c.number {
+            note.push(format!("编号{n}"));
+        }
+        let _ = write!(
+            text,
+            "\n- 第 {} 处（{}）：{}，{}：`${}$`",
+            c.op + 1,
+            c.what,
+            c.label,
+            note.join("，"),
+            c.latex
+        );
+    }
+    if out.changed.len() > 40 {
+        let _ = write!(text, "\n……还有 {} 处", out.changed.len() - 40);
+    }
+    if !out.rejected.is_empty() {
+        let _ = write!(
+            text,
+            "\n没做的 {} 处（别的照做了）：{rejected_lines}",
+            out.rejected.len()
+        );
+    }
+    for w in &out.warnings {
+        let _ = write!(text, "\n提醒：{w}");
+    }
+    if let Some(note) = crate::patch::shift_note(&out.shifts) {
+        let _ = write!(text, "\n{note}");
+    }
+    text.push_str("\n核对过了：写进去的公式读回来和上面的 LaTeX 一样，别的段落一字不差、别的部件原样。公式编号（公式 N）按新文件重新 word_math。新文件在附件里，存到哪由用户定。");
+    let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    data["name"] = json!(name);
+    data["bytes"] = json!(out.bytes.len());
+    Ok(Output {
+        text,
+        data,
+        attachments: vec![Attachment {
+            filename: name,
+            mime_type: mime.into(),
+            content: AttachmentContent::Bytes(out.bytes),
+        }],
         ..Output::default()
     })
 }

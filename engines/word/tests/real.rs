@@ -41,6 +41,11 @@
 //! `local/word/math-real.md` 给人看（同名覆盖）。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release --features samples --test real real_math -- --ignored --nocapture
+//!
+//! 公式反着写回去（1.2.0 第 8 期，`real_math_roundtrip`）：每个读得准（unsure 为空、LaTeX 非空）的 Word 公式，
+//! `math::compile(LaTeX)` 写成 OMML 再读回来，记号和原来的 LaTeX 一样；失败的全列出来。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_math_roundtrip -- --ignored --nocapture
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -896,4 +901,49 @@ fn real_math() {
         println!("✗ {b}");
     }
     assert!(omml > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_math_roundtrip() {
+    use engine_word::math::{self, Kind};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut tried, mut ok) = (0, 0);
+    let mut bad = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let Ok(found) = math::list(&doc) else {
+            continue;
+        };
+        for x in found
+            .iter()
+            .filter(|x| x.kind == Kind::Omml && x.unsure.is_empty() && !x.latex.trim().is_empty())
+        {
+            tried += 1;
+            match math::compile(&x.latex) {
+                Ok(w) if math::tokens(&w.latex) == math::tokens(&x.latex) => ok += 1,
+                Ok(w) => bad.push(format!(
+                    "{rel} 公式 {}：{}\n    读回不一样：{}",
+                    x.index, x.latex, w.latex
+                )),
+                Err(e) => bad.push(format!("{rel} 公式 {}：{}\n    {e}", x.index, x.latex)),
+            }
+        }
+    }
+    println!("读得准的 Word 公式 {tried} 个，写回去读回一样的 {ok} 个");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(tried > 0 && bad.is_empty(), "{} 个往返不了", bad.len());
 }

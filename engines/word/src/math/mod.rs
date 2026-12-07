@@ -1,11 +1,15 @@
-//! 公式（设计稿 §12.2，v0.5）：读成 LaTeX（Phase 2），LaTeX 写成公式（Phase 3）。
+//! 公式（设计稿 §12.2，v0.5）：读成 LaTeX（Phase 2），LaTeX 写成公式（1.2.0）。
 //!
-//! 读写共用一棵树（`ast`）和一份符号表（`symbols`）：OMML → 树（`omml_read`）→ LaTeX（`latex_write`）。
+//! 读写共用一棵树（`ast`）和一份符号表（`symbols`）：读 OMML → 树（`omml_read`）→ LaTeX（`latex_write`）；
+//! 写 LaTeX → 树（`latex_read`）→ OMML（`omml_write`），`compile` 写完照读的路读回来自查。
 //! MathType、老公式编辑器这类嵌入对象（OLE）读不出，列出来（`Kind::Ole`），建议看页图。
 
 pub mod ast;
+pub mod edit;
+pub mod latex_read;
 pub mod latex_write;
 pub mod omml_read;
+pub mod omml_write;
 pub mod symbols;
 
 use roxmltree::Node as X;
@@ -13,9 +17,11 @@ use serde::Serialize;
 
 use crate::document::Document;
 use crate::equations;
+use crate::error::Error;
 use crate::outline;
 use crate::read::{Container, Parts, ReadOptions, View};
 use crate::{NS_M, NS_W, Result};
+use ast::{Node, Row};
 
 /// 公式是哪一种
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -265,4 +271,92 @@ pub fn tokens(latex: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// LaTeX 写成的公式：树和读回来的规范写法
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub row: Row,
+    /// 写成 OMML 再读回来的 LaTeX（`latex_write` 的写法）
+    pub latex: String,
+}
+
+/// 解析并自查：树 → OMML → 用 `omml_read` 读回 → `latex_write`，和 `latex_write(树)` 按 [`tokens`] 比；
+/// 读回有 unsure、或对不上，报 `Error::BadLatex`。`latex` 是读回来的规范写法。
+pub fn compile(latex: &str) -> Result<Written> {
+    let row = latex_read::parse(latex).map_err(|e| Error::BadLatex {
+        at: e.at,
+        what: e.what,
+    })?;
+    let bad = |what: String| Error::BadLatex { at: 0, what };
+    if has_unknown(&row) {
+        return Err(bad("有认不出的部分".into()));
+    }
+    let ns = omml_write::Ns {
+        m: "m",
+        w: "w",
+        declare_m: false,
+    };
+    let xml = format!(
+        r#"<x xmlns:m="{NS_M}" xmlns:w="{NS_W}">{}</x>"#,
+        omml_write::omath(&row, &ns)
+    );
+    let doc = roxmltree::Document::parse(&xml)
+        .map_err(|e| Error::Internal(format!("写出的公式 XML 不合格：{e}")))?;
+    let Some(omath) = doc.root_element().first_element_child() else {
+        return Err(Error::Internal("写出的公式是空的".into()));
+    };
+    let (back, mut unsure) = omml_read::read(omath);
+    let (back_latex, more) = latex_write::latex(&back);
+    unsure.extend(more);
+    if !unsure.is_empty() {
+        return Err(bad(format!(
+            "写成 Word 公式后有读不准的地方：{}",
+            unsure.join("、")
+        )));
+    }
+    let (want, _) = latex_write::latex(&row);
+    if tokens(&want) != tokens(&back_latex) {
+        return Err(bad(format!("写成 Word 公式后读回来不一样：{back_latex}")));
+    }
+    Ok(Written {
+        row,
+        latex: back_latex,
+    })
+}
+
+/// 树里有没有认不出的元素
+fn has_unknown(row: &Row) -> bool {
+    row.iter().any(|n| match n {
+        Node::Unknown(_) => true,
+        Node::Run { .. } | Node::Text(_) | Node::Break => false,
+        Node::Frac { num, den, .. } => has_unknown(num) || has_unknown(den),
+        Node::Scripts { base, sub, sup } => {
+            has_unknown(base)
+                || sub.as_ref().is_some_and(has_unknown)
+                || sup.as_ref().is_some_and(has_unknown)
+        }
+        Node::Pre { sub, sup, base } => has_unknown(sub) || has_unknown(sup) || has_unknown(base),
+        Node::Root { degree, body } => {
+            degree.as_ref().is_some_and(has_unknown) || has_unknown(body)
+        }
+        Node::Nary { sub, sup, body, .. } => {
+            sub.as_ref().is_some_and(has_unknown)
+                || sup.as_ref().is_some_and(has_unknown)
+                || has_unknown(body)
+        }
+        Node::Delim { items, .. } => items.iter().any(has_unknown),
+        Node::Matrix { rows } => rows.iter().flatten().any(has_unknown),
+        Node::Lines { rows } => rows.iter().any(has_unknown),
+        Node::Func { name, body } => has_unknown(name) || has_unknown(body),
+        Node::Under { body, lim } | Node::Over { body, lim } => {
+            has_unknown(body) || has_unknown(lim)
+        }
+        Node::Accent { body, .. }
+        | Node::Bar { body, .. }
+        | Node::Group { body, .. }
+        | Node::Boxed(body)
+        | Node::Bundle(body)
+        | Node::Phantom(body) => has_unknown(body),
+    })
 }

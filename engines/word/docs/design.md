@@ -18,7 +18,7 @@
 | `word_read` | v0.2 | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注分开列；没读完给 `next` | 只读 |
 | `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量 | 只读 |
 | `word_find` | v0.2 | 找一个词或一句话：段落编号、所在容器、段内位置、前后文 | 只读 |
-| `word_create` | v0.3 | 中性文档或 Markdown → 新的 .docx | 新字节 |
+| `word_create` | v0.3 | 中性文档或 Markdown → 新的 .docx；Markdown 里的 `$…$`、`$$…$$` 写成真公式（1.2.0 第 8 期） | 新字节 |
 | `word_edit` | v0.3 | 润色写回：只改不同的字；正文、表格格子、脚注尾注、页眉页脚，带引文的段改引文以外的字 | 新字节 |
 | `word_format` | v0.4 | 按规范排版（含结构类和新补五样），中文报告，核对不过不交文件 | 新字节 |
 | `word_style` | v0.4 | 改样式和页面（只改样式，不对点名的段直接改格式，`decisions/0009`） | 新字节 |
@@ -26,10 +26,11 @@
 | `word_comment` | v0.5 草案 | 列出批注（带回复、已解决）；在某段某几个字上加批注、回复、标已解决、删（§12.3） | 只读 / 新字节 |
 | `word_table` | v0.5 草案 | 表格增删行列、插整张新表（默认三线表）（§12.4） | 新字节 |
 | `word_image` | v0.5 草案 | 列出图片；替换、插入、删（§12.5） | 只读 / 新字节 |
-| `word_math` | v0.5 草案 | 公式读成 LaTeX（读不准的标出来）；LaTeX 写成 Word 公式：插入、替换、删（§12.2） | 只读 / 新字节 |
+| `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
+| `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
 | `word_pages` | v0.5 草案 | 页图：借 Word 导出 PDF，再交 engine-pdf 画；没装 Word 退回第一页缩略图（§12.6；feature `pages`，Mac） | 只读 |
 
-错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math` 写）、`bad_image`（`word_image` 不认的图片格式）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
+错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
 
 ## 2. Rust 接口
 
@@ -65,10 +66,10 @@ Block  = heading { level 1–6, inlines, bookmark? } | para { inlines, align?, b
        | quote { inlines, label?, tint? } | code { lines, lang? }
        | table { head?, rows: [{ cells: [inlines], bookmark? }] }
        | picture { src, width_pt, height_pt, caption?, alt? } | note { inlines }
-       | rule | toc { title? } | page_break
+       | rule | toc { title? } | page_break | math { latex, number? }
 Inline = text { text, bold, italic, underline, strike, code, sup, sub, highlight?, color? }
        | link { url, inlines } | ref { to, inlines } | bookmark { name } | footnote { inlines }
-       | picture { src, width_pt, height_pt }
+       | picture { src, width_pt, height_pt } | math { latex }
 Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向、页边距）、header、header_on_first_page、page_numbers、toc
 ```
 
@@ -151,26 +152,35 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **新 id**（批注 `w:id`、`docPr id`、`w14:paraId`、`w16cid:durableId`、书签）不和已有的重；新部件补关系和内容类型；没人引用的媒体部件删掉。
 - 都是本机、不花钱：`cost: local`、`confirm: never`；只列出时 `writes: none`，带 `ops` 时交回新文件的字节（`writes: new_bytes`），参数 `name` 默认和原文件同名。
 
-### 12.2 公式：`word_math`（`src/math/`）
+### 12.2 公式：`word_math`（读）、`word_math_edit`（写）（`src/math/`）
 
-读写共用一棵树：OMML → 树 → LaTeX（读）；LaTeX → 树 → OMML（写）。
+1.2.0 第 8 期写定，取舍见 `decisions/0014`。读写共用一棵树：OMML → 树 → LaTeX（读）；LaTeX → 树 → OMML（写）。
 
 - **树**（`ast.rs`）：一串元素；普通字（数字、字母、符号，带样式：斜体默认、正体、粗体、黑板体、花体、无衬线、等宽）、分数（含斜分数、线性）、上标、下标、上下标、左上下标、根号（带次数）、大型运算符（求和、积分……带上下限和限的位置）、括号（左右、中间分隔符、自动伸缩）、矩阵、方程组和对齐、函数（`\sin`、`\lim`……）、重音（帽、横、波浪、箭头、点）、上下划线、上下括号（`\overbrace`）、下限上限（`\lim_{x\to0}`）、方框、文字（`\text`）、空白。
 - **符号表**（`symbols.rs`）：Unicode ↔ LaTeX 命令一份，读写共用（希腊字母、关系、运算、箭头、集合、逻辑、点、黑板体和花体字母）。
 - **读**（`omml_read.rs`、`latex_write.rs`）：`m:r`、`m:f`、`m:sSup`、`m:sSub`、`m:sSubSup`、`m:sPre`、`m:rad`、`m:nary`、`m:d`、`m:m`、`m:eqArr`、`m:func`、`m:acc`、`m:bar`、`m:groupChr`、`m:limLow`、`m:limUpp`、`m:box`、`m:borderBox`、`m:phant`，外面是 `m:oMath` / `m:oMathPara`。不认的元素、符号写成 `\text{?}`，记进 `unsure`（第几处、元素名），不丢。MathType、老公式编辑器这类嵌入对象（OLE）读不出，列出来（`kind: ole`），建议看页图。
-- **写**（`latex_read.rs`、`omml_write.rs`）：认树里有的；环境 `matrix`、`pmatrix`、`bmatrix`、`Bmatrix`、`vmatrix`、`Vmatrix`、`cases`、`aligned`、`gathered`、`array`（列对齐）；`\left … \right`、`\operatorname`、`\mathrm`、`\mathbf`、`\mathbb`、`\mathcal`、`\mathsf`、`\mathtt`、`\boldsymbol`、`\text`、`\,`、`\;`、`\quad`、`\qquad`。不认的命令、括号不配对报 `bad_latex`（第几个字、哪个命令），不猜。OMML 照 Word 自己写的样子（Cambria Math、`m:ctrlPr`），独立公式段是 `m:oMathPara`。
-- **核对**：写进去的读回 LaTeX，和交来的规范化以后一样（空白、可省的花括号、`\left( … \right)` 和自动伸缩括号算一样）。
-- **`word_read`**：段说明里的「公式」写成「公式 `$…$`」（长了截断，提示用 `word_math`）；段的纯文字不变，`word_edit` 不受影响。
+- **写**（`latex_read.rs`、`omml_write.rs`）：认树里有的；环境 `matrix`、`pmatrix`、`bmatrix`、`Bmatrix`、`vmatrix`、`Vmatrix`、`cases`、`aligned`、`gathered`、`array`（列对齐），模型常写的外壳 `equation`、`align`、`gather`（带不带星号）；`\left … \right`、`\operatorname`、`\mathrm`、`\mathbf`、`\mathbb`、`\mathcal`、`\mathsf`、`\mathtt`、`\boldsymbol`、`\text`、`\,`、`\;`、`\quad`、`\qquad`。不认的命令、括号不配对报 `bad_latex`（第几个字、哪个命令），不猜。OMML 照 Word 自己写的样子（Cambria Math、`m:ctrlPr`），独立公式段是 `m:oMathPara`。
+- **自查**（`math::compile`）：树写成 OMML 再用读的那条路读回 LaTeX，和树自己写出的按记号比（空白、可省的花括号不算）；对不上、读回有读不准的报 `bad_latex`。结果里给的是读回的 LaTeX。
+- **`word_read`**：段说明里的「公式」写成「公式 `$…$`」（长了截断，提示用 `word_math`）；段的纯文字不变，带公式的段 `word_edit` 不改。
 
-| 参数 | 说明 |
-| --- | --- |
-| `file` | |
-| `paras` | 只列这些正文段里的（写法同 `word_find`），默认全文 |
-| `max` | 最多列几个，默认 200，最多 2000；超了给 `next` |
-| `ops` | 不给就只读。每项一种：`insert`（`para`、`starts_with`、`latex`；`display`：`true` 默认，在这一段后面加一个独立公式段，`false` 插在这一段里第 `at` 个字处；`number`：如「（3.1）」，独立公式才有，用 v0.4 编号公式的排法：居中、靠右两个制表位）、`replace`（`index`、`latex`；独立、行内照原来的）、`delete`（`index`；独立公式段整段删，带编号的连编号删） |
-| `name` | |
+**`word_math`**（只读）：`file`、`paras`（只列这些正文段里的）、`from`、`max`（默认 200，最多 2000；超了给 `next`）。`text` 每个一行「公式 3（第 52 段，独立，编号（2.1））：`$…$`」；`data.items`：`index`、`para`、`container`、`display`、`latex`、`number`、`unsure`、`kind`（`omml` / `ole`）。
 
-结果：只读时 `text` 每个一行「公式 3（第 52 段，独立，编号（2.1））：`$…$`」；`data.items`：`index`、`para`、`container`、`display`、`latex`、`number`、`unsure`、`kind`（`omml` / `ole`）。改时同 §12.1。
+**`word_math_edit`**（改，`src/math/edit.rs`）：`file`、`ops`、`name`。位置都按改之前的文档算；一处不行别的照做（`changed`、`rejected`）；同一个公式上两处改动、两处改到同一块字节整次报 `bad_range`。
+
+| `ops` 每项 | 字段 | 做什么 |
+| --- | --- | --- |
+| `insert`（独立） | `para`、`starts_with`、`latex`、`number`（可选） | 在这一段后面加一个独立公式段（`m:oMathPara`，样式跟着前一段，标题、列表不跟，缩进 0）。带 `number` 的照 v0.4 编号公式的排法：公式是行内的 `m:oMath`，前后各一个制表符，段落上写居中、靠右两个制表位（按这一节的版心宽），编号是普通文字。`number` 写 `auto` 时照前一个编号公式接着编（隔了一级标题章号往上加、序号从 1 起，并提醒）。表格格子里不排编号；段落标记隐藏的公式段后面不加段 |
+| `insert`（行内） | `para`、`starts_with`、`latex`、`display: false`、`after` 或 `before`、`occurrence` | 插在段里这几个字的后面或前面（原样的字，第几处），都不写放在段末；落在 run 中间就切开，两半照抄 run 属性（`patch::put_at`）；引文、域、内容控件里面不插 |
+| `replace` | `index`、`was`、`latex` | 换掉这个公式的 `m:oMath`；独立、行内、编号照原来的；原来写在公式里的 `\tag` 新的没写就照旧带上 |
+| `delete` | `index`、`was` | 行内的只去掉公式；独立公式整段删，编号在下一段的两段一起删；段里有书签、批注、分节符，或删了会让格子空掉、两张表格连起来的，留一个空段；表格排的编号公式拒绝 |
+| `number` | `index`、`was`、`number` | 改已有公式的文字编号（同一段、下一段、表格另一格）；编号是域的、写在公式里的拒绝 |
+
+- `was` 是这个公式现在的 LaTeX 的开头一截，按记号比，对不上报 `para_mismatch`。嵌入对象、文本框里的、夹着书签、超链接、修订的报 `not_editable`。
+- **核对**：`patch::verify_change`（§12.1）之外，新文件每一段的公式读回 LaTeX，和说好的位置（段里第几个字处）、LaTeX、编号比；不过报 `verify_failed`。
+- **提醒**（`warnings`）：新文件里重了的编号、删掉的带编号公式（后面的不顺延）、`auto` 跨了章。
+- 结果：`text` 每处一行（位置、独立还是行内、编号、读回的 LaTeX），`data`：`changed`（`op`、`what`、`label`、`display`、`latex`、`number`）、`rejected`、`parts`、`shifts`、`warnings`、`name`、`bytes`。
+
+**`word_create` 里的公式**：中性文档多一种块 `math { latex, number? }` 和一种行内 `math { latex }`；Markdown 的 `$…$`、`$$…$$` 默认换成它们（`$$…$$` 里的 `\tag{3.1}` 当编号），引擎不认的 LaTeX 原样留成文字并进 `warnings`；`doc` 里写明的公式不认时报 `bad_latex`。带编号的排法同上。
 
 ### 12.3 批注：`word_comment`（`src/comments.rs`）
 

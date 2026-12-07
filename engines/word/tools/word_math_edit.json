@@ -1,0 +1,325 @@
+{
+  "name": "word_math_edit",
+  "title": "写 Word 文档里的公式",
+  "description": "把 LaTeX 写成 Word 公式（Word 里能点开改）：在某段后面或段内插入、换掉或删掉已有的公式、改编号，交回新文件。先用 word_read 拿段落编号、word_math 拿公式编号。",
+  "details": "不改原文件，存到哪由用户定。ops 每项一种：insert 插入：para、starts_with（这一段开头的几个字，照 word_read 抄）、latex；display 是 true（默认）时在这一段后面加一个独立公式段，可带 number（「（3.2）」这样的编号，或写 auto 照前一个编号公式接着编），排成公式居中、编号靠右；display 是 false 时插在这一段里：after 或 before 写段里原样的几个字（插在它后面或前面，occurrence 是第几处），都不写就放在段末。replace 换掉：index（word_math 列的「公式 N」）、was（它现在的 LaTeX，开头一截就行，防止换错）、latex；独立、行内、编号照原来的。delete 删：index、was；独立公式整段删，带编号的连编号一起删，行内的只去掉公式。number 改编号：index、was、number（新编号，不能写 auto）；只改同一段、下一段或表格另一格里的文字编号。LaTeX 只认论文常见的写法：分数、根号、上下标、求和积分、\\left \\right、矩阵和 cases、aligned、\\text、\\mathbf 这类字体、重音、希腊字母和常见符号；不认的命令报 bad_latex 并指出第几个字，不猜。写进去的公式都读回来比过，结果里给读回的 LaTeX。位置都按改之前的文档算；一处不行别的照做，结果里列出没做的和原因。插在中间的编号公式，后面的编号不会自动顺延（结果里提醒，用 number 逐个改，正文里引用编号的字用 word_edit 改）。带公式的段 word_edit 改不了字，先改好字再插行内公式。MathType 这类嵌入对象、文本框和页眉页脚里的公式不能改。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "ops": {
+        "type": "array",
+        "maxItems": 200,
+        "description": "要做的几处：insert、replace、delete、number",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "insert",
+                "replace",
+                "delete",
+                "number"
+              ],
+              "description": "insert 插入，replace 换掉，delete 删，number 改编号"
+            },
+            "latex": {
+              "type": "string",
+              "description": "公式的 LaTeX（insert、replace），不带 $",
+              "details": "两头的 $、$$、\\[ \\] 会去掉；只认论文常见写法，不认的命令报 bad_latex"
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "insert：正文段落编号，照 word_read"
+            },
+            "starts_with": {
+              "type": "string",
+              "description": "insert：这一段开头的几个字，照读出来的抄"
+            },
+            "display": {
+              "type": "boolean",
+              "default": true,
+              "description": "insert：true 在这段后面加独立公式段，false 插在段里"
+            },
+            "number": {
+              "type": "string",
+              "description": "编号如「（3.2）」；insert 可写 auto 接着前一个编",
+              "details": "insert 只有独立公式能带；number 这一种里是新编号，空字符串不行。括号里是数字，可带章号和「式」字：（3.2）、(2-1)、（式 4.1）"
+            },
+            "after": {
+              "type": "string",
+              "description": "行内 insert：插在段里这几个字后面（原样抄）"
+            },
+            "before": {
+              "type": "string",
+              "description": "行内 insert：插在段里这几个字前面（原样抄）"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "description": "after、before 的字在段里出现几次时，第几处"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "replace、delete、number：word_math 列的「公式 N」"
+            },
+            "was": {
+              "type": "string",
+              "description": "replace、delete、number：这个公式现在的 LaTeX，开头一截就行",
+              "details": "照 word_math 读出来的抄；对不上就不改，防止编号变了改错公式"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名"
+      }
+    },
+    "required": [
+      "file",
+      "ops"
+    ]
+  },
+  "result": "改好的新文件（附件）和报告：每处做了什么（位置、独立还是行内、编号、读回的 LaTeX），没做的几处和原因，段落编号的变化，提醒（后面没顺延的编号这类）。data 里是 changed（每项 op、what、label、display、latex、number）、rejected（op、what、kind、why）、parts、shifts、warnings、name、bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "做了的几处：op（第几处，从 0 起）、what、label、display、latex（读回的）、number"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没做的几处：op、what、kind（bad_latex、para_mismatch、not_editable、bad_range）、why"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了的部件"
+      },
+      "shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "段落编号的变化：改之前第 after 段以后的都加 by"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "changed",
+      "rejected",
+      "parts",
+      "shifts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）里的公式。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_latex",
+      "message": "LaTeX 写得不对，或用了不认的命令。",
+      "hint": "照说明里指出的位置改：只认论文常见的写法（\\frac、\\sqrt、上下标、\\sum、\\int、\\left \\right、矩阵、cases、aligned、\\text、\\mathbf、希腊字母和常见符号），不认的命令换成认的再试。",
+      "retry": true
+    },
+    {
+      "kind": "para_mismatch",
+      "message": "段落的开头或公式现在的 LaTeX 对不上。",
+      "hint": "文档变过了：重新 word_read、word_math，照新的编号和写法再调。",
+      "retry": true
+    },
+    {
+      "kind": "not_editable",
+      "message": "这里的公式不能改，或这一段里不能插公式。",
+      "hint": "嵌入对象（MathType）、文本框、页眉页脚、目录和内容控件里的不能改；照原因换一处，或请用户在 Word 里改。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这一段或这个公式，或几处改动互相打架。",
+      "hint": "先用 word_read 看一共几段、word_math 看一共几个公式；同一个公式一次只做一种改动。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。换一种改法（少改几处、分几次），或请用户在 Word 里改。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 400
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 8 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/extras.docx",
+        "ops": [
+          {
+            "op": "insert",
+            "para": 13,
+            "starts_with": "设",
+            "latex": "\\sum_{i=1}^{n} i=\\frac{n(n+1)}{2}",
+            "number": "auto"
+          }
+        ],
+        "name": "加了公式.docx"
+      },
+      "expect": {
+        "contains": "第 13 段后面新加的一段，独立，编号（1.5）：`$\\sum_{i=1}^{n} i=\\frac{n(n+1)}{2}$`",
+        "data": {
+          "name": "加了公式.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-math.docx",
+        "ops": [
+          {
+            "op": "insert",
+            "para": 9,
+            "starts_with": "fraction",
+            "latex": "\\alpha+\\beta",
+            "display": false,
+            "after": "fraction"
+          },
+          {
+            "op": "replace",
+            "index": 8,
+            "was": "\\frac{a}",
+            "latex": "\\frac{c}{d+1}"
+          },
+          {
+            "op": "delete",
+            "index": 1,
+            "was": "x"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "改好了「v05-math.docx」：插入 1 个、换了 1 个、删了 1 个。"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/extras.docx",
+        "ops": [
+          {
+            "op": "number",
+            "index": 1,
+            "was": "y=ax+b",
+            "number": "（1.0）"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "公式 1（第 9 段），独立，编号（1.0）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-math.docx",
+        "ops": [
+          {
+            "op": "insert",
+            "para": 3,
+            "starts_with": "roman",
+            "latex": "\\frac{a}{b}+\\nosuch{x}"
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_latex"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-math.docx",
+        "ops": [
+          {
+            "op": "replace",
+            "index": 8,
+            "was": "x^2",
+            "latex": "y"
+          }
+        ]
+      },
+      "expect": {
+        "error": "para_mismatch"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-math.docx",
+        "ops": [
+          {
+            "op": "delete",
+            "index": 50,
+            "was": "x"
+          }
+        ]
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    }
+  ]
+}

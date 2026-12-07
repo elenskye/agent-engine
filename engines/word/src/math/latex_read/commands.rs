@@ -1,0 +1,577 @@
+//! 命令（`\frac`、`\left`、`\text`、函数名、大型运算符……）读成东西。
+
+use super::*;
+
+impl Parser {
+    pub(super) fn command(&mut self, name: &str, at: usize) -> Res<Prim> {
+        let full = format!("\\{name}");
+        if IGNORED.contains(&name) {
+            return Ok(Prim::Nothing);
+        }
+        if let Some(c) = symbols::space_char(&full) {
+            return Ok(Prim::one(self.run(c)));
+        }
+        if let Some(op) = symbols::nary_char(&full) {
+            return Ok(Prim::Nary(op));
+        }
+        if symbols::operator_name(name).is_some() {
+            return Ok(Prim::Name {
+                name: name.to_string(),
+                limits: LIMITS.contains(&name),
+            });
+        }
+        if let Some(style) = font_style(name) {
+            let saved = self.style.replace(style);
+            let row = self.required(at, &full);
+            self.style = saved;
+            return Ok(Prim::Nodes {
+                nodes: row?,
+                kind: Kind::Group,
+            });
+        }
+        if BIGS.contains(&name) {
+            let (tok, _, next) = self.lex()?;
+            let Some(d) = delim_of(&tok) else {
+                return err(at, format!("{full} 后面不是认得的括号"));
+            };
+            self.pos = next;
+            return Ok(match d {
+                Some(c) => Prim::one(self.run(c)),
+                None => Prim::Nothing,
+            });
+        }
+        let node = match name {
+            " " | "\n" | "\t" => self.run(' '),
+            ">" | "medspace" => self.run('\u{205F}'),
+            "thinspace" => self.run('\u{2009}'),
+            "thickspace" => self.run('\u{2004}'),
+            "qquad" => {
+                return Ok(Prim::Nodes {
+                    nodes: vec![self.run('\u{2003}'), self.run('\u{2003}')],
+                    kind: Kind::Qquad,
+                });
+            }
+            "colon" => self.run(':'),
+            "lt" => self.run('<'),
+            "gt" => self.run('>'),
+            "lbrack" => self.run('['),
+            "rbrack" => self.run(']'),
+            "lparen" => self.run('('),
+            "rparen" => self.run(')'),
+            "not" => self.not(at)?,
+            "label" => {
+                self.text_arg(at, "\\label")?;
+                return Ok(Prim::Nothing);
+            }
+            "operatorname" => {
+                let limits = self.eat(&Tok::Ch('*'))?;
+                let text = self.text_arg(at, "\\operatorname")?;
+                let name: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                if name.is_empty() {
+                    return err(at, "\\operatorname 的参数是空的");
+                }
+                if !name.chars().all(|c| c.is_ascii_alphabetic()) {
+                    return err(at, "\\operatorname 里只能写字母");
+                }
+                return Ok(Prim::Name { name, limits });
+            }
+            "frac" | "dfrac" | "tfrac" | "cfrac" | "sfrac" => {
+                let num = self.required(at, &full)?;
+                let den = self.required(at, &full)?;
+                let kind = if name == "sfrac" {
+                    FracKind::Skewed
+                } else {
+                    FracKind::Bar
+                };
+                Node::Frac { kind, num, den }
+            }
+            "binom" | "dbinom" | "tbinom" => {
+                let num = self.required(at, &full)?;
+                let den = self.required(at, &full)?;
+                Node::Delim {
+                    open: Some('('),
+                    close: Some(')'),
+                    sep: '|',
+                    items: vec![vec![Node::Frac {
+                        kind: FracKind::NoBar,
+                        num,
+                        den,
+                    }]],
+                }
+            }
+            "genfrac" => self.genfrac(at)?,
+            "sqrt" => {
+                let mut degree = None;
+                if self.eat(&Tok::Ch('['))? {
+                    let (items, term, _) = self.row(Stops {
+                        bracket: true,
+                        ..Stops::default()
+                    })?;
+                    if term != Term::Bracket {
+                        return err(at, "\\sqrt[ 缺 ]");
+                    }
+                    let d = finish(items);
+                    degree = (!d.is_empty()).then_some(d);
+                }
+                Node::Root {
+                    degree,
+                    body: self.required(at, &full)?,
+                }
+            }
+            "overline" | "underline" => Node::Bar {
+                top: name == "overline",
+                body: self.required(at, &full)?,
+            },
+            "overbrace" | "underbrace" => {
+                let top = name == "overbrace";
+                let body = self.required(at, &full)?;
+                let chr = if top { '\u{23DE}' } else { '\u{23DF}' };
+                return Ok(Prim::Brace {
+                    node: Node::Group { chr, top, body },
+                    top,
+                });
+            }
+            "overrightarrow" | "overleftarrow" | "overleftrightarrow" | "underrightarrow"
+            | "underleftarrow" => {
+                let chr = if name.ends_with("leftrightarrow") {
+                    '↔'
+                } else if name.ends_with("rightarrow") {
+                    '→'
+                } else {
+                    '←'
+                };
+                Node::Group {
+                    chr,
+                    top: name.starts_with("over"),
+                    body: self.required(at, &full)?,
+                }
+            }
+            "overset" | "stackrel" | "underset" => {
+                let lim = self.required(at, &full)?;
+                let body = self.required(at, &full)?;
+                if name == "underset" {
+                    Node::Under { body, lim }
+                } else {
+                    Node::Over { body, lim }
+                }
+            }
+            "boxed" => Node::Boxed(self.required(at, &full)?),
+            "phantom" | "hphantom" | "vphantom" => Node::Phantom(self.required(at, &full)?),
+            "text" | "mbox" | "textrm" | "textnormal" => {
+                let text = self.text_arg(at, &full)?;
+                if text.is_empty() {
+                    return Ok(Prim::Nothing);
+                }
+                Node::Text(text)
+            }
+            "begin" => return self.env(at),
+            "left" => self.left(at)?,
+            "end" => return err(at, "多了 \\end（前面没有配对的 \\begin）"),
+            "right" => return err(at, "\\right 没有配对的 \\left"),
+            "middle" => return err(at, "\\middle 不在 \\left … \\right 里"),
+            "\\" | "tag" => return err(at, format!("这里不能用 {full}")),
+            _ => {
+                if let Some(c) = symbols::char_of(&full) {
+                    self.run(c)
+                } else if let Some(chr) = symbols::accent_char(&full) {
+                    Node::Accent {
+                        chr,
+                        body: self.required(at, &full)?,
+                    }
+                } else {
+                    return err(at, format!("不认的命令 {full}"));
+                }
+            }
+        };
+        Ok(Prim::one(node))
+    }
+
+    /// `\not` 后面接关系符号
+    pub(super) fn not(&mut self, at: usize) -> Res<Node> {
+        let (tok, _, next) = self.lex()?;
+        let c = match &tok {
+            Tok::Ch('=') => '≠',
+            Tok::Ch('<') => '≮',
+            Tok::Ch('>') => '≯',
+            Tok::Cmd(n) => match n.as_str() {
+                "in" => '∉',
+                "leq" | "le" => '≰',
+                "geq" | "ge" => '≱',
+                "exists" => '∄',
+                _ => return err(at, format!("不认的写法 \\not\\{n}")),
+            },
+            t => return err(at, format!("不认的写法 \\not{}", tok_text(t))),
+        };
+        self.pos = next;
+        Ok(self.run(c))
+    }
+
+    /// `\genfrac{左}{右}{线粗}{样式}{分子}{分母}`
+    pub(super) fn genfrac(&mut self, at: usize) -> Res<Node> {
+        let side = |p: &mut Parser| -> Res<Option<char>> {
+            let s = p.text_arg(at, "\\genfrac")?;
+            let s = s.trim();
+            if s.is_empty() {
+                return Ok(None);
+            }
+            match symbols::delim_char(s) {
+                Some(c) => Ok(Some(c)),
+                None => err(at, format!("\\genfrac 不认的括号 {s}")),
+            }
+        };
+        let open = side(self)?;
+        let close = side(self)?;
+        let thick = self.text_arg(at, "\\genfrac")?;
+        self.text_arg(at, "\\genfrac")?;
+        let num = self.required(at, "\\genfrac")?;
+        let den = self.required(at, "\\genfrac")?;
+        let digits: String = thick
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let no_bar = !digits.is_empty() && digits.parse::<f64>().is_ok_and(|x| x == 0.0);
+        let frac = Node::Frac {
+            kind: if no_bar {
+                FracKind::NoBar
+            } else {
+                FracKind::Bar
+            },
+            num,
+            den,
+        };
+        Ok(if open.is_none() && close.is_none() {
+            frac
+        } else {
+            Node::Delim {
+                open,
+                close,
+                sep: '|',
+                items: vec![vec![frac]],
+            }
+        })
+    }
+
+    /// 正文字的参数 `{…}`：照字读（转义的 `\{`、`\_`、`\textbackslash{}`、`\^{}`……还原），不认公式
+    pub(super) fn text_arg(&mut self, at: usize, cmd: &str) -> Res<String> {
+        let (tok, open_at, next) = self.lex()?;
+        if tok != Tok::Open {
+            return err(at, format!("{cmd} 后面要跟 {{…}}"));
+        }
+        let mut i = next;
+        let mut depth = 1;
+        let mut out = String::new();
+        // `\^{}`、`\textbackslash{}` 后面空的 `{}` 读掉
+        let skip_braces = |cs: &[char], i: usize, end: usize| -> usize {
+            if i + 1 < end && cs[i] == '{' && cs[i + 1] == '}' {
+                i + 2
+            } else {
+                i
+            }
+        };
+        while i < self.end {
+            let c = self.cs[i];
+            match c {
+                '{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    i += 1;
+                    if depth == 0 {
+                        self.pos = i;
+                        return Ok(out);
+                    }
+                }
+                '$' => return err(i, format!("{cmd} 里不能写 $（公式写在外面）")),
+                '~' => {
+                    out.push('\u{00A0}');
+                    i += 1;
+                }
+                '\\' => {
+                    let Some(&n) = self.cs.get(i + 1).filter(|_| i + 1 < self.end) else {
+                        return err(i, "末尾多了一个反斜杠");
+                    };
+                    if n.is_ascii_alphabetic() {
+                        let mut j = i + 1;
+                        while j < self.end && self.cs[j].is_ascii_alphabetic() {
+                            j += 1;
+                        }
+                        let word: String = self.cs[i + 1..j].iter().collect();
+                        match word.as_str() {
+                            "textbackslash" => out.push('\\'),
+                            "textasciitilde" => out.push('~'),
+                            "textasciicircum" => out.push('^'),
+                            "quad" | "qquad" => out.push(' '),
+                            _ => return err(i, format!("{cmd} 里不认的命令 \\{word}")),
+                        }
+                        i = skip_braces(&self.cs, j, self.end);
+                        // 命令后面的空格是分隔，不算字
+                        while i < self.end && self.cs[i] == ' ' {
+                            i += 1;
+                        }
+                    } else {
+                        match n {
+                            '{' | '}' | '#' | '$' | '%' | '&' | '_' => out.push(n),
+                            '^' | '~' => out.push(n),
+                            ' ' | ',' | ';' | ':' | '!' => {
+                                if n != '!' {
+                                    out.push(' ');
+                                }
+                            }
+                            '\\' => return err(i, format!("{cmd} 里不能换行")),
+                            _ => return err(i, format!("{cmd} 里不认的写法 \\{n}")),
+                        }
+                        i = if matches!(n, '^' | '~') {
+                            skip_braces(&self.cs, i + 2, self.end)
+                        } else {
+                            i + 2
+                        };
+                    }
+                }
+                c => {
+                    out.push(if c == '\n' || c == '\t' { ' ' } else { c });
+                    i += 1;
+                }
+            }
+        }
+        err(open_at, "缺右花括号（这个左花括号没配上）")
+    }
+
+    /// 大型运算符：`\limits`、上下限、作用对象
+    pub(super) fn nary(&mut self, op: char) -> Res<Item> {
+        let mut under_over = !is_integral(op);
+        loop {
+            if self.eat(&Tok::Cmd("limits".into()))? {
+                under_over = true;
+            } else if self.eat(&Tok::Cmd("nolimits".into()))? {
+                under_over = false;
+            } else if !self.eat(&Tok::Cmd("displaystyle".into()))? {
+                break;
+            }
+        }
+        let (sub, sup) = self.scripts()?;
+        let (tok, at, next) = self.lex()?;
+        let body = match tok {
+            Tok::Open => {
+                self.pos = next;
+                self.group(at)?
+            }
+            Tok::Ch('(' | '[') => finish(self.term(Vec::new())?),
+            t if self.ends_paren(&t) || self.ends_term(&t) || matches!(t, Tok::Ch(')' | ']')) => {
+                Vec::new()
+            }
+            _ => {
+                // 一样东西（`latex_write` 不加花括号的那种）就是作用对象；不然一直取下去
+                let first = self.item()?;
+                if first.kind != Kind::Sealed && atomic(&first.nodes) {
+                    finish(vec![first])
+                } else {
+                    finish(self.term(vec![first])?)
+                }
+            }
+        };
+        Ok(Item::plain(vec![Node::Nary {
+            op,
+            sub,
+            sup,
+            under_over,
+            body,
+        }]))
+    }
+
+    /// 大型运算符的作用对象：接着 `items` 一直取到关系、加减号、逗号、大空白、正文字或这一层的末尾
+    pub(super) fn term(&mut self, mut items: Vec<Item>) -> Res<Vec<Item>> {
+        // 作用对象里自己开的圆括号、方括号：括号里的加减号不算结束
+        let mut depth = 0usize;
+        loop {
+            let (tok, _, _) = self.lex()?;
+            if self.ends_paren(&tok) {
+                break;
+            }
+            match tok {
+                Tok::Ch('(' | '[') => depth += 1,
+                Tok::Ch(')' | ']') if depth == 0 => break,
+                Tok::Ch(')' | ']') => depth -= 1,
+                _ if depth == 0 && self.ends_term(&tok) => break,
+                _ => {}
+            }
+            let it = self.item()?;
+            items.push(it);
+        }
+        Ok(items)
+    }
+
+    pub(super) fn ends_term(&self, tok: &Tok) -> bool {
+        match tok {
+            Tok::Eof | Tok::Close | Tok::Amp => true,
+            Tok::Sup | Tok::Sub | Tok::Open => false,
+            Tok::Ch(c) => (*c == ']' && self.stops.bracket) || REL.contains(*c),
+            Tok::Cmd(n) => {
+                matches!(
+                    n.as_str(),
+                    "\\" | "end"
+                        | "right"
+                        | "middle"
+                        | "tag"
+                        | "quad"
+                        | "qquad"
+                        | "text"
+                        | "mbox"
+                        | "textrm"
+                        | "textnormal"
+                        | "not"
+                ) || symbols::char_of(&format!("\\{n}")).is_some_and(|c| REL.contains(c))
+            }
+        }
+    }
+
+    /// 函数名：上下标，再看自变量
+    pub(super) fn name(&mut self, name: String, limits: bool) -> Res<Item> {
+        while self.eat(&Tok::Cmd("limits".into()))? || self.eat(&Tok::Cmd("nolimits".into()))? {}
+        let (sub, sup) = self.scripts()?;
+        let run = Node::Run {
+            text: name,
+            style: PLAIN,
+        };
+        let scripted = sub.is_some() || sup.is_some();
+        let head = match (sub, sup) {
+            (None, None) => run,
+            (Some(lim), None) if limits => Node::Under {
+                body: vec![run],
+                lim,
+            },
+            (None, Some(lim)) if limits => Node::Over {
+                body: vec![run],
+                lim,
+            },
+            (sub, sup) => Node::Scripts {
+                base: vec![run],
+                sub,
+                sup,
+            },
+        };
+        let (tok, at, next) = self.lex()?;
+        if tok == Tok::Open {
+            self.pos = next;
+            let body = self.group(at)?;
+            return Ok(Item::plain(vec![Node::Func {
+                name: vec![head],
+                body,
+            }]));
+        }
+        if !scripted {
+            return Ok(Item {
+                nodes: vec![head],
+                kind: Kind::Sealed,
+            });
+        }
+        if matches!(head, Node::Under { .. } | Node::Over { .. }) {
+            return Ok(Item::plain(vec![head]));
+        }
+        let body = self.func_body()?;
+        Ok(Item::plain(vec![Node::Func {
+            name: vec![head],
+            body,
+        }]))
+    }
+
+    /// 带上下标的函数名后面的自变量：一对圆括号、一样东西，都没有是空的
+    pub(super) fn func_body(&mut self) -> Res<Row> {
+        let (tok, _, next) = self.lex()?;
+        match &tok {
+            Tok::Ch('(') => {
+                let saved = self.pos;
+                self.pos = next;
+                let mut items = vec![Item::plain(vec![self.run('(')])];
+                let mut depth = 1;
+                loop {
+                    let (t, _, n) = self.lex()?;
+                    match &t {
+                        Tok::Ch('(') => depth += 1,
+                        Tok::Ch(')') => {
+                            depth -= 1;
+                            if depth == 0 {
+                                self.pos = n;
+                                items.push(Item::plain(vec![self.run(')')]));
+                                return Ok(finish(items));
+                            }
+                        }
+                        t if self.ends_paren(t) => {
+                            // 圆括号没配上：不当自变量
+                            self.pos = saved;
+                            return Ok(Vec::new());
+                        }
+                        _ => {}
+                    }
+                    let it = self.item()?;
+                    items.push(it);
+                }
+            }
+            Tok::Ch(c) if c.is_alphanumeric() => Ok(finish(vec![self.item()?])),
+            Tok::Cmd(n)
+                if n == "left"
+                    || symbols::char_of(&format!("\\{n}")).is_some_and(|c| c.is_alphabetic()) =>
+            {
+                Ok(finish(vec![self.item()?]))
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub(super) fn ends_paren(&self, t: &Tok) -> bool {
+        match t {
+            Tok::Eof | Tok::Close | Tok::Amp => true,
+            Tok::Ch(']') => self.stops.bracket,
+            Tok::Cmd(n) => matches!(n.as_str(), "\\" | "end" | "right" | "middle" | "tag"),
+            _ => false,
+        }
+    }
+
+    /// `\left` 读过了：括号、几项（`\middle` 分开）、`\right`
+    pub(super) fn left(&mut self, at: usize) -> Res<Node> {
+        let open = self.delim(at, "\\left")?;
+        let mut items = Vec::new();
+        let mut sep = None;
+        loop {
+            let (its, term, tat) = self.row(Stops::default())?;
+            items.push(finish(its));
+            match term {
+                Term::Middle => {
+                    self.pos = tat + "\\middle".len();
+                    match self.delim(tat, "\\middle")? {
+                        Some(c) => {
+                            sep.get_or_insert(c);
+                        }
+                        None => return err(tat, "\\middle 后面要跟括号，不能是 ."),
+                    }
+                }
+                Term::Right => {
+                    self.pos = tat + "\\right".len();
+                    let close = self.delim(tat, "\\right")?;
+                    return Ok(Node::Delim {
+                        open,
+                        close,
+                        sep: sep.unwrap_or('|'),
+                        items,
+                    });
+                }
+                _ => return err(at, "\\left 没有配对的 \\right"),
+            }
+        }
+    }
+
+    /// `\left`、`\middle`、`\right` 后面的括号
+    pub(super) fn delim(&mut self, at: usize, cmd: &str) -> Res<Option<char>> {
+        let (tok, _, next) = self.lex()?;
+        match delim_of(&tok) {
+            Some(d) => {
+                self.pos = next;
+                Ok(d)
+            }
+            None if tok == Tok::Eof => err(at, format!("{cmd} 后面缺括号")),
+            None if tok == Tok::Open => err(at, format!("{cmd} 后面不认 {{，花括号写 \\{{")),
+            None => err(at, format!("{cmd} 后面不认的括号 {}", tok_text(&tok))),
+        }
+    }
+}

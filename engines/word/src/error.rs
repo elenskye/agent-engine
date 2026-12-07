@@ -77,6 +77,8 @@ pub enum Error {
     ParaMismatch(String),
     /// 润色：这一段（或这一处）不能改（v0.3）；内容是一句中文说明，写清原因
     NotEditable(String),
+    /// LaTeX 写不成 Word 公式：`at` 是出错处在输入里第几个字（Unicode 字符，从 0 起），`what` 是一句中文
+    BadLatex { at: usize, what: String },
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -101,6 +103,7 @@ impl Error {
             Error::VerifyFailed(_) => "verify_failed",
             Error::ParaMismatch(_) => "para_mismatch",
             Error::NotEditable(_) => "not_editable",
+            Error::BadLatex { .. } => "bad_latex",
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -141,6 +144,9 @@ impl Error {
             Error::NotEditable(_) => {
                 "换一段改，或者把不能动的那几个字（引文、域、制表符、换行）原样留着再改；实在要改请用户在 Word 里改。"
             }
+            Error::BadLatex { .. } => {
+                "照出错处改 LaTeX 再试：只认论文常见的写法（\\frac、\\sqrt、上下标、\\sum、\\int、\\left…\\right、matrix、cases、aligned……），不认的命令换成认的，正文用 \\text{…}。"
+            }
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -154,6 +160,7 @@ impl Error {
                 | Error::BadDoc(_)
                 | Error::ParaMismatch(_)
                 | Error::NotEditable(_)
+                | Error::BadLatex { .. }
                 | Error::AutomationDenied(_)
                 | Error::Timeout(_)
                 | Error::Internal(_)
@@ -218,6 +225,9 @@ impl fmt::Display for Error {
             Error::BadDoc(why) => write!(f, "文档内容不对：{why}"),
             Error::VerifyFailed(_) => f.write_str("写出的文件核对不过，没有交出文件"),
             Error::ParaMismatch(why) | Error::NotEditable(why) => f.write_str(why),
+            Error::BadLatex { at, what } => {
+                write!(f, "LaTeX 写不成公式：第 {} 个字，{what}", at + 1)
+            }
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

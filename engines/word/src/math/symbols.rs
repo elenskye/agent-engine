@@ -201,6 +201,13 @@ pub const SYMBOLS: &[(char, &str)] = &[
     ('⊤', r"\top"),
     ('°', r"{}^{\circ}"),
     ('∡', r"\measuredangle"),
+    // 不伸缩的括号（`\bigl\langle` 这类写成普通字时用；伸缩的走 `m:d`，见 [`DELIMS`]）
+    ('⟨', r"\langle"),
+    ('⟩', r"\rangle"),
+    ('⌊', r"\lfloor"),
+    ('⌋', r"\rfloor"),
+    ('⌈', r"\lceil"),
+    ('⌉', r"\rceil"),
     // 点
     ('…', r"\ldots"),
     ('⋯', r"\cdots"),
@@ -274,6 +281,15 @@ pub const ALIASES: &[(&str, char)] = &[
     (r"\impliedby", '⟸'),
     (r"\prime", '′'),
     (r"\coloneq", '≔'),
+    (r"\lvert", '|'),
+    (r"\rvert", '|'),
+    (r"\bot", '⊥'),
+    (r"\Box", '□'),
+    (r"\smallsetminus", '∖'),
+    (r"\dotsc", '…'),
+    (r"\dotsb", '⋯'),
+    (r"\dotsm", '⋯'),
+    (r"\dotsi", '⋯'),
 ];
 
 /// 字 → 首选 LaTeX 命令；ASCII 字母数字和普通标点不在表里，交 `None`。
