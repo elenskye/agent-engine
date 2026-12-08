@@ -38,7 +38,8 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - `word_edit` 带公式的段：照纯文字抄（不写 `$…$`）时挨着公式的改动不再把公式贴到字上，拿不准的那一处拒绝；`track: true` 删段遇到空的 `<w:t/>` 不再整次失败；大纲级别直接写在段落属性里的标题能改级别了。
   - `word_comment`：正文里没引用的批注不再和正文里的重号；`quote` 可以连 `$…$` 一起抄；只有公式或图片的段批整段时把它们包进去。
   - 读回的 LaTeX 又变了几处：`\sin(x)^2` → `\sin{(x)^{2}}`；作用对象空的大型运算符后面写 `{}`；两个 `\quad` 读回 `\qquad`；几行各带编号的方程组每行末尾是 `\qquad \left(1\right)`；编号 `(2-1)` 读回 `\tag*{(2-1)}`。`array` 列格式里的 `|`、`\tag` 里的 `&` `#` 改成报错。
-- **验收**：借本机 Word（`tests/word_review.rs`）——Word 自己「全部接受」得到的字 = 直接改的结果、「全部拒绝」= 原文；带 17 条各种修订的样本上 `word_revise` 全部接受、全部拒绝的结果和 Word 自己做的一样；Word 数到的批注条数和「读」一样。
+- 真实副本的公式往返里碰到的：函数名后面带不可见的「函数应用」字符（U+2061）时，读出的 LaTeX 写回去会变成另一种结构；现在读成 `\mathrm{Pr}(B)`，往返一样。
+- **验收**：借本机 Word（`tests/word_review.rs`）——Word 自己「全部接受」得到的字 = 直接改的结果、「全部拒绝」= 原文；带 17 条各种修订的样本上 `word_revise` 全部接受、全部拒绝的结果和 Word 自己做的一样；Word 数到的批注条数和「读」一样。真实副本（`tests/real.rs` 的 `real_review`）：44 份、519 段写成修订再接受、拒绝都对，批注的加、回复、标解决、删都对。
 - **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
   - `read::Parts` 多字段 `revisions`：自己写 `Parts { … }` 的要补；`Parts::ALL` 现在多读一节修订。`Reading` 多 `revisions`、`Counts` 多 `revisions`；`Para` 多 `resolved`、`reply_to`、`revisions`、`inserted`；`Locked` 多 `at`。带行内公式的段 `fixed` 不再是「公式」，`text` 里出现 `$…$`（`plain` 不变）。
   - `edit::apply` 签名不变；新入口 `edit::apply_with(doc, edits, &Options { track })`、`Track`、`Revisions`、`utc_now`；`Edited` 多 `tracked`、`revisions`、`warnings`（空的不进 JSON）。带没处理的修订的段，拒绝原因改成「先用 word_revise 接受或拒绝」。
