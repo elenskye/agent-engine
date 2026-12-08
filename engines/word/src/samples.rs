@@ -12,6 +12,7 @@ use crate::package::Package;
 mod clean;
 mod compare;
 mod extras;
+mod fields;
 mod fill;
 mod images;
 mod neutral;
@@ -26,6 +27,7 @@ pub use compare::{
     compare_table,
 };
 pub use extras::build_extras;
+pub use fields::{build_fields, fields_expected};
 pub use fill::{build_fill_contract, build_fill_resume, build_fill_sample, v12_fill};
 pub use images::{build_image_doc, png_image, sample_images, v11_images};
 pub use neutral::{neutral_doc, neutral_look, neutral_media};

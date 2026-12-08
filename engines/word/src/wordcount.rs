@@ -641,6 +641,8 @@ struct Counter<'n> {
     counts: HashMap<String, BTreeMap<u32, u32>>,
     /// 用过起始值覆盖的 numId、级别
     overridden: std::collections::HashSet<(String, u32)>,
+    /// 上一次 `label` 的编号去掉 lvlText 前后的字（「第3章」→「3」）、lvlText 带不带全部上级（域重算用）
+    last: Option<(String, bool)>,
 }
 
 impl Counter<'_> {
@@ -762,6 +764,8 @@ impl Counter<'_> {
             return Some((String::new(), false, None, None));
         }
         let mut text = String::new();
+        // 编号的第一个、最后一个 %n 写出来的位置（字节），和用到了哪几级
+        let (mut first, mut last_end, mut used) = (None::<usize>, 0usize, 0u32);
         let mut chars = this.text.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '%'
@@ -769,6 +773,8 @@ impl Counter<'_> {
             {
                 chars.next();
                 let i = d.saturating_sub(1);
+                first.get_or_insert(text.len());
+                used |= 1 << i.min(8);
                 let v = counts
                     .get(&i)
                     .copied()
@@ -783,6 +789,7 @@ impl Counter<'_> {
                         .unwrap_or_else(|| "decimal".into())
                 };
                 text.push_str(&format_number(v, &fmt));
+                last_end = text.len();
             } else if c == '\u{F0B7}' {
                 // Symbol 字体的项目符号：Word 当 • 看
                 text.push('\u{2022}');
@@ -790,6 +797,9 @@ impl Counter<'_> {
                 text.push(c);
             }
         }
+        let core = first.map_or(String::new(), |f| text[f..last_end].to_string());
+        let full = (0..=ilvl.min(8)).all(|i| used & (1 << i) != 0);
+        self.last = Some((core, full));
         let after = match this.suff.as_str() {
             "nothing" => None,
             "space" => Some(' '),
@@ -836,6 +846,7 @@ pub fn paragraphs(pkg: &Package) -> Result<Vec<ParaCount>> {
         styles: &styles,
         counts: HashMap::new(),
         overridden: Default::default(),
+        last: None,
     };
     let Some(body) = doc.descendants().find(|n| is(n, "body")) else {
         return Ok(Vec::new());
@@ -896,6 +907,25 @@ pub fn paragraphs(pkg: &Package) -> Result<Vec<ParaCount>> {
 /// 每段自动编号的字（段落编号 → 「第3章」「1.2」），照 Word 的数法；文本框里的段不在里面。题注找所在章的章号用
 /// （1.2.0 第 11 期，`caption`）
 pub(crate) fn labels(pkg: &Package) -> Result<std::collections::BTreeMap<usize, String>> {
+    Ok(numbers(pkg)?
+        .into_iter()
+        .map(|(k, n)| (k, n.label))
+        .collect())
+}
+
+/// 一段的自动编号（域重算用，1.2.0 第 12 期 `fields`）
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Number {
+    /// 整个编号的字：「第3章」「1.2」「[1]」
+    pub(crate) label: String,
+    /// 去掉 lvlText 前后的字：「3」「1.2」「1」（Word 的 `\t`、`STYLEREF \s`）
+    pub(crate) core: String,
+    /// lvlText 带着本级和全部上级（「%1.%2」）：「相对」「完整」的编号就是 `label`
+    pub(crate) full: bool,
+}
+
+/// 每段自动编号（段落编号 → 编号），同 [`labels`]
+pub(crate) fn numbers(pkg: &Package) -> Result<std::collections::BTreeMap<usize, Number>> {
     let xml = pkg.get_str(&crate::document::main_part(pkg)?)?;
     let doc = crate::outline::parse(&xml)?;
     let nx = pkg.get_str("word/numbering.xml").ok();
@@ -909,6 +939,7 @@ pub(crate) fn labels(pkg: &Package) -> Result<std::collections::BTreeMap<usize, 
         styles: &styles,
         counts: HashMap::new(),
         overridden: Default::default(),
+        last: None,
     };
     let mut out = std::collections::BTreeMap::new();
     let Some(body) = doc.descendants().find(|n| is(n, "body")) else {
@@ -926,7 +957,8 @@ pub(crate) fn labels(pkg: &Package) -> Result<std::collections::BTreeMap<usize, 
         if let Some((label, ..)) = counter.label(p, pstyle.as_deref())
             && !label.is_empty()
         {
-            out.insert(i + 1, label);
+            let (core, full) = counter.last.take().unwrap_or_default();
+            out.insert(i + 1, Number { label, core, full });
         }
     }
     Ok(out)

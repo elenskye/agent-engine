@@ -14,6 +14,7 @@ use roxmltree::Node;
 use serde::Serialize;
 
 use crate::document::Document;
+use crate::fields;
 use crate::outline;
 use crate::patch::{self, child, is, wval};
 use crate::read::{Container, Reading};
@@ -115,60 +116,9 @@ impl Seen {
     }
 }
 
-/// 段里最外层的域（简单域、复杂域）的代码，按先后
-fn fields(p: Node) -> Vec<String> {
-    let mut out = Vec::new();
-    // 复杂域：(代码, 到了 separate 没有)；只收最外层的
-    let mut stack: Vec<(String, bool)> = Vec::new();
-    for n in p.descendants().filter(|n| n.is_element()) {
-        if n.tag_name().namespace() != Some(NS_W) {
-            continue;
-        }
-        match n.tag_name().name() {
-            "fldSimple" if stack.is_empty() => {
-                out.push(n.attribute((NS_W, "instr")).unwrap_or("").to_string());
-            }
-            "fldChar" => match n.attribute((NS_W, "fldCharType")) {
-                Some("begin") => stack.push((String::new(), false)),
-                Some("separate") => {
-                    if let Some(top) = stack.last_mut() {
-                        top.1 = true;
-                    }
-                }
-                Some("end") => {
-                    if let Some((instr, _)) = stack.pop()
-                        && stack.is_empty()
-                    {
-                        out.push(instr);
-                    }
-                }
-                _ => {}
-            },
-            "instrText" => {
-                if let [top] = stack.as_mut_slice()
-                    && !top.1
-                {
-                    top.0.push_str(n.text().unwrap_or(""));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 /// 域代码的第一个词（大写）
 fn field_word(instr: &str) -> String {
     instr.split_whitespace().next().unwrap_or("").to_uppercase()
-}
-
-/// `SEQ` 域的名字（`SEQ 表 \* ARABIC` 的「表」）
-fn seq_name(instr: &str) -> Option<&str> {
-    let mut it = instr.split_whitespace();
-    (it.next()?.eq_ignore_ascii_case("SEQ"))
-        .then(|| it.next())
-        .flatten()
-        .filter(|n| !n.starts_with('\\'))
 }
 
 fn caption_re() -> &'static Regex {
@@ -295,12 +245,12 @@ fn scan_in(reading: &Reading, src: &str, tree: &roxmltree::Document) -> Vec<Seen
 
 /// 一段是不是题注（`p` 是 `src` 里的段，`plain` 是它读出来的字）
 fn seen_of(src: &str, p: Node, para: usize, plain: &str) -> Option<Seen> {
-    let flds = fields(p);
+    let flds = fields::codes_in(p);
     let seq = flds.iter().find(|f| field_word(f) == "SEQ");
     let styleref = flds.iter().find(|f| field_word(f) == "STYLEREF");
     let parsed = parse_with(caption_re(), plain).or_else(|| {
         // 带 SEQ 域、标签不在常见的几种里：标签是域的名字
-        let name = seq.and_then(|f| seq_name(f))?;
+        let name = seq.and_then(|f| fields::seq_name(f))?;
         let re = Regex::new(&format!(
             r"^({})(\s*)([A-Z]?\d+)(?:([.\-－–])(\d+))?",
             regex::escape(name)
@@ -414,7 +364,7 @@ fn seq_label(label: &str) -> String {
 
 /// 换掉 SEQ 域代码里的名字，开关原样
 fn renamed_seq(instr: &str, name: &str) -> String {
-    match seq_name(instr) {
+    match fields::seq_name(instr) {
         Some(old) if old != name => {
             let at = instr.find(old).unwrap_or(0);
             format!("{}{name}{}", &instr[..at], &instr[at + old.len()..])
@@ -452,15 +402,6 @@ fn style_id(doc: &Document, want: &[&str]) -> Option<String> {
 fn run(w: &str, rpr: &str, text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     patch::new_run(w, rpr, &chars)
-}
-
-/// 一个复杂域：开始、代码、分开、结果、结束（Word 的写法）
-fn field_runs(w: &str, rpr: &str, instr: &str, result: &str) -> String {
-    let instr = patch::esc(instr);
-    format!(
-        r#"<{w}:r>{rpr}<{w}:fldChar {w}:fldCharType="begin"/></{w}:r><{w}:r>{rpr}<{w}:instrText xml:space="preserve">{instr}</{w}:instrText></{w}:r><{w}:r>{rpr}<{w}:fldChar {w}:fldCharType="separate"/></{w}:r>{}<{w}:r>{rpr}<{w}:fldChar {w}:fldCharType="end"/></{w}:r>"#,
-        run(w, rpr, result)
-    )
 }
 
 /// 写一个题注段，将插在改之前文档第 `at` 段后面（0 = 最前）；`at` 用来数前面的同类题注、找所在的章。
@@ -690,14 +631,14 @@ pub(crate) fn build_in(
     let mut plain = format!("{label}{gap}");
     if let Some(c) = &chapter {
         match &styleref {
-            Some(instr) => body.push_str(&field_runs(w, &rpr, instr, c)),
+            Some(instr) => body.push_str(&fields::field_xml(w, &rpr, instr, c)),
             None => body.push_str(&run(w, &rpr, c)),
         }
         body.push_str(&run(w, &rpr, &sep));
         plain.push_str(&format!("{c}{sep}"));
     }
     match &seq_instr {
-        Some(instr) => body.push_str(&field_runs(w, &rpr, instr, &seq.to_string())),
+        Some(instr) => body.push_str(&fields::field_xml(w, &rpr, instr, &seq.to_string())),
         None => body.push_str(&run(w, &rpr, &seq.to_string())),
     }
     plain.push_str(&seq.to_string());
@@ -763,7 +704,7 @@ mod tests {
 
     #[test]
     fn seq_names() {
-        assert_eq!(seq_name(" SEQ 表 \\* ARABIC \\s 1 "), Some("表"));
+        assert_eq!(fields::seq_name(" SEQ 表 \\* ARABIC \\s 1 "), Some("表"));
         assert_eq!(
             renamed_seq(" SEQ 图 \\* ARABIC \\s 1 ", "表"),
             " SEQ 表 \\* ARABIC \\s 1 "
