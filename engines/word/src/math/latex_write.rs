@@ -293,7 +293,11 @@ impl Writer {
             takes: true,
         };
         match n {
-            Node::Run { text, .. } => match text.chars().find(|c| *c != ' ') {
+            // 不可见的字（函数应用 U+2061 这类、零宽空格）写出来是空的，读的时候看到的是它后面的字
+            Node::Run { text, .. } => match text
+                .chars()
+                .find(|c| !matches!(c, ' ' | '\u{2061}'..='\u{2064}' | '\u{200B}'))
+            {
                 None => unsure,
                 Some(c) => Follow {
                     stops: REL.contains(c)
@@ -858,6 +862,10 @@ impl Writer {
                 self.unsure.push(format!("符号 U+{:04X} {c}", c as u32));
                 (Some(r"\text"), c.to_string())
             };
+            // 写出来是空的字（U+2061 这类）不截断前面的一组：`Pr⁡(B)` 的 `(` 照样会被函数名取走
+            if piece.is_empty() && wrapper.is_none() {
+                continue;
+            }
             let then_takes = c.is_alphanumeric() || c == '(' || c == ' ';
             match (&mut group, wrapper) {
                 (Some((w, body)), Some(x)) if *w == x => join(body, &piece),

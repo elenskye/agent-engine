@@ -1045,3 +1045,26 @@ fn a_formula_that_already_has_a_number_takes_no_second_one() {
     assert!(math::compile_numbered(r"x=1 \tag{2}", "(3.1)").is_err());
     assert!(math::compile_numbered(r"x=1", "(3.1)").is_ok());
 }
+
+/// Word 在函数名后面放的不可见「函数应用」（U+2061）不截断：`Pr` 后面的 `(B)` 读的时候会被取成自变量，
+/// 所以不在 `m:func` 里的正体 `Pr` 要写成 `\mathrm{Pr}`，写回去再读还是它（真实论文里碰到的）
+#[test]
+fn an_invisible_function_application_does_not_hide_the_argument() {
+    const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    for body in [
+        // 分两个 run
+        "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>Pr</m:t></m:r><m:r><m:t>\u{2061}(B)</m:t></m:r>",
+        // 同一个 run
+        "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>Pr\u{2061}(B)</m:t></m:r>",
+        // 后面是字母
+        "<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>sin</m:t></m:r><m:r><m:t>\u{2061}x</m:t></m:r>",
+    ] {
+        let xml = format!("<m:oMath xmlns:m=\"{M}\">{body}</m:oMath>");
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let (latex, unsure) = math::latex_of(doc.root_element());
+        assert!(unsure.is_empty(), "{latex}：{unsure:?}");
+        assert!(latex.contains(r"\mathrm{"), "{latex}");
+        let again = math::compile(&latex).unwrap();
+        assert_eq!(math::tokens(&again.latex), math::tokens(&latex), "{latex}");
+    }
+}
