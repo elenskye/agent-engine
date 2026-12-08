@@ -32,12 +32,18 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **带编号的独立公式换了写法**（改掉第 8 期的制表位排法）：`word_math_edit` 的 `number`、`word_create` 的 `\tag` 和块 `math` 的 `number` 都写成 Word 自己的编号（公式里、靠右），显示是完整的独立公式；读回的 LaTeX 带 `\tag{3.2}`（全角括号、带「式」的是 `\tag*{…}`），那一段没有字。`word_math_edit` 的 `number` 能直接改公式里的编号。`word_format` 的「编号公式靠右」暂时不认这种（它本来就靠右），第 14 期补。
 - **公式在 Word 里的显示**（第 8 期借 Word 导出后看到的）：`\sin x`、`\max x` 写成函数（不再挤成「sinx」）；求和、积分没写花括号时作用对象取到下一个加减号、关系符号、逗号或层末；`\bmod`、`\pmod` 留空白；`array` 的列对齐保留；`cases` 的值和条件之间留空；新认 `\xrightarrow{…}`、`\xleftarrow{…}`、`\textbf`、`\textit`。读回的 LaTeX 是规范写法，和写的可能不一样（`\sin x` → `\sin{x}`，`cases` 里多 `\quad`）。
 - **`word_create`**：粗体里的行内公式跟着变粗；花括号不配对、没认出来的 `$$…$$` 留成字并提醒；脚注里的公式也读回核对；公式自己带编号又另给 `number` 的报 `bad_latex`。
+- **审核**（Opus 子代理四份：批注、修订、写成修订和带公式的段、公式）提了 37 条（高 1、中 13、低 23），除一条只修了一半（见 `HANDOFF.md`「已知问题」）外都改了代码、带测试。要紧的几条：
+  - 公式一层套一层（`\sin\sin…`、`\int\int…`，以及之前就有的 `\left(`、矩阵套几十层）会栈溢出、让整个进程退出：现在都算进嵌套上限，报 `bad_latex`；读 Word 文件里的公式最多 110 层。
+  - `word_revise`：做了会带走别的修订的那一条（并段时前一段段落标记上的修订、删整张表格时旁边的并段修订……）不再悄悄带走，拒绝并写明要一起处理哪几条；核对多查修订条数、删掉的字只能在删除修订里、属性的样子。`parts: ["revisions"]` 不带正文也列全部修订。
+  - `word_edit` 带公式的段：照纯文字抄（不写 `$…$`）时挨着公式的改动不再把公式贴到字上，拿不准的那一处拒绝；`track: true` 删段遇到空的 `<w:t/>` 不再整次失败；大纲级别直接写在段落属性里的标题能改级别了。
+  - `word_comment`：正文里没引用的批注不再和正文里的重号；`quote` 可以连 `$…$` 一起抄；只有公式或图片的段批整段时把它们包进去。
+  - 读回的 LaTeX 又变了几处：`\sin(x)^2` → `\sin{(x)^{2}}`；作用对象空的大型运算符后面写 `{}`；两个 `\quad` 读回 `\qquad`；几行各带编号的方程组每行末尾是 `\qquad \left(1\right)`；编号 `(2-1)` 读回 `\tag*{(2-1)}`。`array` 列格式里的 `|`、`\tag` 里的 `&` `#` 改成报错。
 - **验收**：借本机 Word（`tests/word_review.rs`）——Word 自己「全部接受」得到的字 = 直接改的结果、「全部拒绝」= 原文；带 17 条各种修订的样本上 `word_revise` 全部接受、全部拒绝的结果和 Word 自己做的一样；Word 数到的批注条数和「读」一样。
 - **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
   - `read::Parts` 多字段 `revisions`：自己写 `Parts { … }` 的要补；`Parts::ALL` 现在多读一节修订。`Reading` 多 `revisions`、`Counts` 多 `revisions`；`Para` 多 `resolved`、`reply_to`、`revisions`、`inserted`；`Locked` 多 `at`。带行内公式的段 `fixed` 不再是「公式」，`text` 里出现 `$…$`（`plain` 不变）。
   - `edit::apply` 签名不变；新入口 `edit::apply_with(doc, edits, &Options { track })`、`Track`、`Revisions`、`utc_now`；`Edited` 多 `tracked`、`revisions`、`warnings`（空的不进 JSON）。带没处理的修订的段，拒绝原因改成「先用 word_revise 接受或拒绝」。
   - `Error` 多 `BadArgs(String)`（`bad_args`）、`NoRevisions`（`no_revisions`）：穷举 `match` 的要补。
-  - 新模块 `comments`（`CommentOp`、`Stamp`、`apply`）、`revisions`（`scan`、`Revision`、`RevKind`）、`revise`（`ReviseOps`、`Action`、`apply`）。
+  - 新模块 `comments`（`CommentOp`、`Stamp`、`apply`）、`revisions`（`scan`、`Revision`、`RevKind`）、`revise`（`ReviseOps`、`Action`、`apply`）。`revise::Revised` 有 `in_comments`（批注里还有几处修订）。
   - `math::ast`：`Node::Text` 多 `Prose`、`Node::Matrix` 多 `cols`、新增 `Node::Arrow`；新函数 `math::compile_numbered`、`math::tag_latex`。存着旧的读回 LaTeX 去比的要留意写法变了。
   - 批注、修订的作者默认是 `Agent`：App 在 `word_comment`、`word_edit` 上把参数 `author` 的默认值覆盖成自己的名字。
   - 工具数 10 → 12，`skills/engine-word/SKILL.md` 改了。
