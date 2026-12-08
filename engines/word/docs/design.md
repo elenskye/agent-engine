@@ -361,14 +361,13 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **写**（`build`）：照最近的同类题注（先前面、再后面、再另一类）抄标签、空格、章号和分隔符；那一个是 `SEQ` 域就写域（只换标识，结果填上数好的编号），是普通字就写普通字；一个都没有写「表 N」「图 N」加 `SEQ` 域。章号先看本章已有的题注，再看标题的自动编号、标题的字。样式：给的、已有题注的、「题注」，都没有就提醒。
 - **插在中间**：`SEQ` 的由工具写好以后重算（§12.15），不提醒；普通字的不改，提醒没顺延、要用 `word_edit` 改。新题注读回要认得出是题注（核对的一部分）。
 
-### 12.15 域重算（`src/fields/`）
+### 12.13 照模板填：`word_fill`（`src/fill/`、`src/tool_fill.rs`）
 
-1.2.0 第 12 期，细则见 `decisions/0024`。
+1.2.0 第 12 期，细则见 `decisions/0022`。两种填法一次给一种。
 
-- **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
-- **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
-- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
-- **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
+- **`values`**：`{{key}}`、`{{a.b}}` 换成值（正文、表格、页眉页脚、脚注尾注、文本框连兼容副本；拆在几个 run 里也认得，格式照第一个字，`\n`、`\t` 写成换行、制表符）。区块 `{{#key}}…{{/key}}` 按数组重复、真的出一次、空的去掉，`{{^key}}` 反过来；在一段里、跨几段（标记在段的开头或结尾，只有标记的段跟着去掉）、在表格里按行重复，能套，找不到的 key 往外层找。复制出来的段 id 换新、书签去掉；要重复的区块里有脚注批注拒绝。内容控件按 tag、再按标题对上：纯文本、富文本、复选框、下拉（要在列表里）、组合框、日期（照 `dateFormat` 显示）、重复区。没给值的原样留着（`unfilled`）或 `missing: empty` 填成空的；给了没用上的列在 `unused`。
+- **`lines`**：把正文 `replace`（默认整个正文）换成一串行，每行照模板第 `like` 段写：段落属性、每列第一个字的格式（`\t` 分列）、`**粗**` 用粗体的格式、开头的项目符号。范围里有表格、图片、内容控件、域、脚注批注、修订、中间的分节符拒绝；最后一段的分节属性留在新的最后一段。
+- **核对**：`values` 走 `fill/check.rs`（roxmltree）：别的部件逐字节一样、不剩该填的标记、值读得回来、内容控件读回来对、模板以外的段一字不差；`lines` 走 `patch::verify_change` 再看新段的样式和分节。
 
 ### 12.14 脚注、尾注：`word_note`（`src/notes/`、`src/tool_note.rs`）
 
@@ -379,10 +378,11 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **`NOTEREF`**：重算接 `fields::refresh` 的地方是 `notes::finish`，接上之前只提醒更新域。
 - **核对**：`patch::verify_change`，再走 `notes/check.rs`：正文每段的字、引用个数、部件里的条数、没动的每条原文、新写的字和标记、孤儿、新部件的关系和内容类型。不过报 `verify_failed`。
 
-### 12.13 照模板填：`word_fill`（`src/fill/`、`src/tool_fill.rs`）
+### 12.15 域重算（`src/fields/`）
 
-1.2.0 第 12 期，细则见 `decisions/0022`。两种填法一次给一种。
+1.2.0 第 12 期，细则见 `decisions/0024`。
 
-- **`values`**：`{{key}}`、`{{a.b}}` 换成值（正文、表格、页眉页脚、脚注尾注、文本框连兼容副本；拆在几个 run 里也认得，格式照第一个字，`\n`、`\t` 写成换行、制表符）。区块 `{{#key}}…{{/key}}` 按数组重复、真的出一次、空的去掉，`{{^key}}` 反过来；在一段里、跨几段（标记在段的开头或结尾，只有标记的段跟着去掉）、在表格里按行重复，能套，找不到的 key 往外层找。复制出来的段 id 换新、书签去掉；要重复的区块里有脚注批注拒绝。内容控件按 tag、再按标题对上：纯文本、富文本、复选框、下拉（要在列表里）、组合框、日期（照 `dateFormat` 显示）、重复区。没给值的原样留着（`unfilled`）或 `missing: empty` 填成空的；给了没用上的列在 `unused`。
-- **`lines`**：把正文 `replace`（默认整个正文）换成一串行，每行照模板第 `like` 段写：段落属性、每列第一个字的格式（`\t` 分列）、`**粗**` 用粗体的格式、开头的项目符号。范围里有表格、图片、内容控件、域、脚注批注、修订、中间的分节符拒绝；最后一段的分节属性留在新的最后一段。
-- **核对**：`values` 走 `fill/check.rs`（roxmltree）：别的部件逐字节一样、不剩该填的标记、值读得回来、内容控件读回来对、模板以外的段一字不差；`lines` 走 `patch::verify_change` 再看新段的样式和分节。
+- **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
+- **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
+- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
+- **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
