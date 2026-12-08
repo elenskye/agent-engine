@@ -318,6 +318,58 @@ fn replace_alt_and_prune_the_old_part() {
 }
 
 #[test]
+fn insert_with_a_seq_caption_in_the_middle_renumbers_the_rest() {
+    // 样本的三个图题都换成 SEQ 域，再在第 2 段（浮动图那段）后面插带图题的图
+    let mut pkg = samples::build_image_doc();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let seq = |n: u32, title: &str| {
+        format!(
+            r#"<w:r><w:t xml:space="preserve">图 </w:t></w:r><w:fldSimple w:instr=" SEQ 图 \* ARABIC "><w:r><w:t>{n}</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> {title}</w:t></w:r>"#
+        )
+    };
+    let plain = |s: &str| format!(r#"<w:r><w:t xml:space="preserve">{s}</w:t></w:r>"#);
+    assert!(xml.contains(&plain("图 1 系统结构")));
+    let xml = xml
+        .replace(&plain("图 1 系统结构"), &seq(1, "系统结构"))
+        .replace(&plain("图 3 照片"), &seq(3, "照片"));
+    pkg.set("word/document.xml", xml.into_bytes());
+    let d = Document::open(&pkg.write().unwrap()).unwrap();
+    let mut o = insert(4, "正文里有", "tall-300dpi.png");
+    o.caption = Some("新图".into());
+    let a = images::apply(&d, &[o], &media()).unwrap();
+    assert_eq!(a.changed.len(), 1, "{:?}", a.rejected);
+    assert_eq!(a.changed[0].caption.as_deref(), Some("图 2 新图"));
+    let p = plains(&a.bytes);
+    assert!(p.contains(&"图 2 新图".to_string()), "{p:?}");
+    assert!(p.contains(&"图 3 动图".to_string()), "{p:?}");
+    assert!(p.contains(&"图 4 照片".to_string()), "{p:?}");
+    assert_eq!(a.fields.len(), 2, "{:?}", a.fields);
+    assert!(
+        a.warnings
+            .iter()
+            .any(|w| w.starts_with("后面的编号和引用都已改好")),
+        "{:?}",
+        a.warnings
+    );
+    assert!(
+        !a.warnings.iter().any(|w| w.contains("F9")),
+        "{:?}",
+        a.warnings
+    );
+    // 删掉新图（连图题），后面的编号回来
+    let d2 = Document::open(&a.bytes).unwrap();
+    let new_index = listed(&a.bytes)
+        .iter()
+        .find(|i| i.caption.as_deref() == Some("图 2 新图"))
+        .unwrap()
+        .index;
+    let b = images::apply(&d2, &[delete(new_index)], &media()).unwrap();
+    let p = plains(&b.bytes);
+    assert!(p.contains(&"图 2 动图".to_string()), "{p:?}");
+    assert!(p.contains(&"图 3 照片".to_string()), "{p:?}");
+}
+
+#[test]
 fn insert_with_caption_at_the_end() {
     let mut o = insert(15, "结尾", "tall-300dpi.png");
     o.caption = Some("竖的示意图".into());

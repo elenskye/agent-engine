@@ -113,6 +113,9 @@ pub(crate) fn word_image(
         let _ = write!(text, "\n提醒：{w}");
     }
     text.push_str("\n核对过了：图片以外的段一字不差，换的、插的图读回来大小和文件都对，删的没了，关系和内容类型齐全，别的部件原样。新文件在附件里，存到哪由用户定。");
+    if let Some(s) = crate::fields::report(&out.fields) {
+        text.push_str(&s);
+    }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     let check_only = crate::preview::check_only(args);

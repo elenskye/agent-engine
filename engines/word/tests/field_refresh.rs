@@ -281,6 +281,15 @@ fn bad_inserts_are_rejected() {
         let e = fields::insert(&d, std::slice::from_ref(&bad)).unwrap_err();
         assert!(matches!(e, Error::BadRange(_)), "{bad:?} → {e:?}");
     }
+    // 同一批里重名（不分大小写）
+    let dup = |name: &str, para: usize| Insert::Bookmark {
+        para,
+        from: 0,
+        to: 1,
+        name: Some(name.into()),
+    };
+    let e = fields::insert(&d, &[dup("Fig_A", 4), dup("fig_a", 5)]).unwrap_err();
+    assert!(matches!(e, Error::BadRange(_)), "{e:?}");
 }
 
 #[test]

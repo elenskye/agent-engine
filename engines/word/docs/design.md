@@ -60,6 +60,9 @@ images::list(&doc)?;                        // 列出图片：Listing { images, 
 images::apply(&doc, &[ImageOp], &media)?;   // 换、插、删图片；media 是 src → 字节，App 读好交来（§12.5）
 notes::apply(&doc, &[NoteOp], &cancel)?;    // 加、改、删脚注和尾注（§12.14）
 caption::build(&doc, at, &Caption { label, title, style })?;   // 写一个题注段，插在第 at 段后面（§12.12）
+fields::refresh(&doc)?;                     // 重算 SEQ、STYLEREF、REF、NOTEREF 的结果：Refreshed { bytes, changes, same, pending, warnings }（§12.15）
+fields::insert(&doc, &[fields::Insert])?;   // 正文里插 REF / NOTEREF 域、包书签，再重算（word_ref 的底子，§12.15）
+fields::bookmarks(&doc)?;                   // 列出全文的书签（§12.15）
 compare::run(&old, &new, &compare::Options { author, date })?;   // 对比，不同写成修订（§12.9）
 clean::run(&doc, &clean::Options { .. })?;   // 清稿（§12.10）
 preview::diff(Some(&doc), &new_bytes)?;     // 逐段前后对照，新建时 old 是 None（§12.11）
@@ -356,7 +359,16 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 - **认**（`scan`）：按文字认「图 3-2」「表 1.1」「Figure 2」这类短段（规矩同 `checks` 的图表按章编号），另认带 `SEQ` 域的段。
 - **写**（`build`）：照最近的同类题注（先前面、再后面、再另一类）抄标签、空格、章号和分隔符；那一个是 `SEQ` 域就写域（只换标识，结果填上数好的编号），是普通字就写普通字；一个都没有写「表 N」「图 N」加 `SEQ` 域。章号先看本章已有的题注，再看标题的自动编号、标题的字。样式：给的、已有题注的、「题注」，都没有就提醒。
-- **插在中间**：后面的编号不改，提醒（`SEQ` 的在 Word 里全选 F9 更新；普通字的没顺延，要用 `word_edit` 改）。新题注读回要认得出是题注（核对的一部分）。
+- **插在中间**：`SEQ` 的由工具写好以后重算（§12.15），不提醒；普通字的不改，提醒没顺延、要用 `word_edit` 改。新题注读回要认得出是题注（核对的一部分）。
+
+### 12.15 域重算（`src/fields/`）
+
+1.2.0 第 12 期，细则见 `decisions/0024`。
+
+- **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
+- **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
+- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
+- **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
 
 ### 12.14 脚注、尾注：`word_note`（`src/notes/`、`src/tool_note.rs`）
 

@@ -132,6 +132,9 @@ pub struct ImageApplied {
     pub warnings: Vec<String>,
     /// 改了、加了、删了的部件
     pub parts: Vec<String>,
+    /// 加删了带域的图题以后引擎重算、改了的域结果（`fields::refresh`）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::fields::Change>,
 }
 
 fn bad_char(s: &str) -> bool {
@@ -239,9 +242,21 @@ struct Planned {
     /// 插在第几段后面、加的几段的纯文字
     added: Option<(usize, Vec<String>)>,
     shifts: Vec<Shift>,
+    /// 加删了题注（写好以后重算编号和引用）；手写编号的新图题另记
+    caption: CaptionMove,
     warnings: Vec<String>,
     done: ImageDone,
     want: super::check::Want,
+}
+
+/// 这一处加删的题注
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptionMove {
+    None,
+    /// 带 SEQ 域的（删的不论写法都重算一遍）
+    Field,
+    /// 手写编号的新图题
+    Plain,
 }
 
 const RID: &str = "\u{1}RID\u{1}";
@@ -330,6 +345,7 @@ pub fn apply(
             shifts: Vec::new(),
             warnings: Vec::new(),
             parts: Vec::new(),
+            fields: Vec::new(),
         });
     }
     write(&cx, plans, rejected)
@@ -483,6 +499,11 @@ fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<Ima
     let placed = super::check::verify(cx.doc, &cx.images, &bytes, &wants, &shifts)
         .map_err(Error::VerifyFailed)?;
 
+    let renumber = plans.iter().any(|p| p.caption == CaptionMove::Field);
+    let plain_captions = plans
+        .iter()
+        .filter(|p| p.caption == CaptionMove::Plain)
+        .count();
     let mut changed = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     for p in plans {
@@ -501,14 +522,9 @@ fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<Ima
         }
     }
     changed.sort_by_key(|c| c.op);
-    if changed
-        .iter()
-        .filter(|c| c.what == "insert" && c.caption.is_some())
-        .count()
-        > 1
-    {
+    if plain_captions > 1 {
         warnings.push(
-            "一次插了几个图题，编号各按原文算的，可能重了：在 Word 里全选按 F9 更新域，或分几次插"
+            "一次插了几个手写编号的图题，编号各按原文算的，可能重了：分几次插，或用 word_edit 改"
                 .into(),
         );
     }
@@ -520,6 +536,11 @@ fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<Ima
         .collect();
     parts.sort();
     parts.dedup();
+    let (bytes, fields) = if renumber {
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+    } else {
+        (bytes, Vec::new())
+    };
     Ok(ImageApplied {
         bytes,
         changed,
@@ -527,6 +548,7 @@ fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<Ima
         shifts,
         warnings,
         parts,
+        fields,
     })
 }
 
@@ -1014,6 +1036,7 @@ fn plan_replace(
         added: None,
         shifts: Vec::new(),
         warnings,
+        caption: CaptionMove::None,
         done: ImageDone {
             op: k,
             what: "replace",
@@ -1239,7 +1262,7 @@ fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, R
                 if c.descendants().any(|d| is_el(&d, NS_W, "bookmarkStart")) {
                     push_once(
                         &mut warnings,
-                        "图题里的书签（交叉引用指着它）一起删了：引用这张图的地方在 Word 里更新域后会显示错误，记得改掉",
+                        "图题里的书签（交叉引用指着它）一起删了：引用这张图的地方会显示「错误!未定义书签。」，记得改掉",
                     );
                 }
                 let seq = c.descendants().any(|d| {
@@ -1247,14 +1270,13 @@ fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, R
                         || (is_el(&d, NS_W, "fldSimple")
                             && d.attribute((NS_W, "instr")).unwrap_or("").contains("SEQ"))
                 });
-                push_once(
-                    &mut warnings,
-                    if seq {
-                        "后面图的编号要更新：在 Word 里全选、按 F9 更新域"
-                    } else {
-                        "后面图题的编号是手写的，删了一张图要自己改（word_edit）"
-                    },
-                );
+                // 域的写好以后重算（`fields::after_edit`）
+                if !seq {
+                    push_once(
+                        &mut warnings,
+                        "后面图题的编号是手写的，删了一张图要自己改（word_edit）",
+                    );
+                }
                 caption_gone = Some(text);
             }
             _ => push_once(
@@ -1292,6 +1314,11 @@ fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, R
         added: None,
         shifts,
         warnings,
+        caption: if caption_gone.is_some() {
+            CaptionMove::Field
+        } else {
+            CaptionMove::None
+        },
         done: ImageDone {
             op: k,
             what: "delete",
@@ -1446,6 +1473,7 @@ fn plan_insert(
         r#"<{wp}:p><{wp}:pPr>{style}{keep_next}<{wp}:spacing {wp}:line="240" {wp}:lineRule="auto"/><{wp}:ind {wp}:firstLine="0" {wp}:firstLineChars="0"/><{wp}:jc {wp}:val="center"/></{wp}:pPr>{run}</{wp}:p>"#
     );
     let mut added = vec![String::new()];
+    let mut field = false;
     let mut caption = None;
     if let Some(title) = &o.caption {
         let built = crate::caption::build(
@@ -1463,6 +1491,7 @@ fn plan_insert(
         for w in built.warnings {
             push_once(&mut warnings, &w);
         }
+        field = built.field;
         caption = Some(built.plain);
     }
     let at = p.range().end;
@@ -1487,6 +1516,13 @@ fn plan_insert(
             after: para,
             by: n_added,
         }],
+        caption: if caption.is_none() {
+            CaptionMove::None
+        } else if field {
+            CaptionMove::Field
+        } else {
+            CaptionMove::Plain
+        },
         warnings,
         done: ImageDone {
             op: k,

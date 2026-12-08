@@ -330,6 +330,82 @@ fn result_xml(w: &str, r: &scan::Region, text: &str) -> String {
     }
 }
 
+/// 写工具加删了题注、编号公式以后调：重算 `bytes`，交回最后的字节和改了的几处。提醒（改好的一句、算不了的、
+/// 页码目录要 F9）加进 `warnings`，重算动到的部件加进 `parts`。重算出错（核对不过）不挡这次改动：交回原来的
+/// 字节，提醒在 Word 里全选按 F9（`word_table`、`word_image`、`word_math_edit` 共用）
+pub(crate) fn after_edit(
+    bytes: Vec<u8>,
+    parts: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<u8>, Vec<Change>)> {
+    let doc = Document::open(&bytes)?;
+    let r = match refresh(&doc) {
+        Ok(r) => r,
+        Err(Error::VerifyFailed(_)) => {
+            warnings.push("后面的编号和引用没能自动改好：在 Word 里全选按 F9 更新域".into());
+            return Ok((bytes, Vec::new()));
+        }
+        Err(e) => return Err(e),
+    };
+    let mut push = |w: String| {
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    };
+    if let Some(s) = r.summary() {
+        push(s);
+    }
+    for w in r.warnings.iter().take(5) {
+        push(w.clone());
+    }
+    if r.warnings.len() > 5 {
+        push(format!("域的提醒还有 {} 条没列", r.warnings.len() - 5));
+    }
+    if let Some(n) = r.layout_note() {
+        push(n);
+    }
+    if r.bytes.is_empty() {
+        return Ok((bytes, Vec::new()));
+    }
+    for c in &r.changes {
+        if !parts.contains(&c.part) {
+            parts.push(c.part.clone());
+        }
+    }
+    Ok((r.bytes, r.changes))
+}
+
+/// 写工具的文字结果里加的一节：重算改了的域（最多列 10 处）和怎么核对的；没改是 None
+pub(crate) fn report(changes: &[Change]) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut s = format!("\n重算了 {} 处域的结果：", changes.len());
+    for c in changes.iter().take(10) {
+        s.push_str(&format!(
+            "\n- {}「{}」：{} → {}",
+            c.label, c.code, c.before, c.after
+        ));
+    }
+    if changes.len() > 10 {
+        s.push_str(&format!("\n- ……还有 {} 处", changes.len() - 10));
+    }
+    s.push_str("\n域另核对过：除了这些结果每段一字不差、域代码一个不少，题注编号等于重新数的号。");
+    Some(s)
+}
+
+/// 正文部件里 `SEQ` 域的个数（公式编辑用它看加删了没有：变了才重算）
+pub(crate) fn seq_count(doc: &Document) -> Result<usize> {
+    let main = doc.main_part().to_string();
+    let src = doc.package().get_str(&main)?;
+    let tree = crate::outline::parse(&src).map_err(|e| e.in_part(&main))?;
+    Ok(crate::patch::body_paras(&tree)
+        .into_iter()
+        .flat_map(write::codes_in)
+        .filter(|c| write::seq_name(c).is_some())
+        .count())
+}
+
 /// 这份文档里每个书签名（核对新名字不重用）
 pub fn bookmark_names(doc: &Document) -> Result<Vec<String>> {
     let mut seen: HashMap<String, ()> = HashMap::new();

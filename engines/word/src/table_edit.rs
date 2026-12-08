@@ -271,6 +271,9 @@ pub struct TableApplied {
     pub shifts: Vec<Shift>,
     pub warnings: Vec<String>,
     pub tables: Vec<Shape>,
+    /// 加删了题注以后引擎重算、改了的域结果（`fields::refresh`）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::fields::Change>,
 }
 
 // ---------- 读表格 ----------
@@ -2589,6 +2592,8 @@ fn apply_with(
     let mut expected: Vec<Placed> = Vec::new();
     let mut deleted: std::collections::HashSet<NodeId> = Default::default();
     let mut lost = false;
+    // 加删了题注：写好以后重算编号和引用
+    let mut renumber = false;
 
     for (t, plan) in &plans {
         cancel.check()?;
@@ -2636,25 +2641,19 @@ fn apply_with(
             lost = true;
             let label = match cap {
                 Some((_, s)) => {
+                    renumber = true;
                     let later: Vec<&Seen> = cx
                         .seen
                         .iter()
                         .filter(|x| x.para > s.para && x.kind == s.kind)
                         .collect();
-                    if !later.is_empty() {
-                        warnings.push(if s.seq_field.is_some() {
-                            format!(
-                                "删了表题「{}」：后面的 {} 个表题编号要在 Word 里更新域（全选 F9）",
-                                s.plain,
-                                later.len()
-                            )
-                        } else {
-                            format!(
-                                "删了表题「{}」：后面的 {} 个表题编号没顺延，要用 word_edit 逐个改",
-                                s.plain,
-                                later.len()
-                            )
-                        });
+                    // SEQ 域的写好以后重算（`fields::after_edit`），手写的提醒
+                    if !later.is_empty() && s.seq_field.is_none() {
+                        warnings.push(format!(
+                            "删了表题「{}」：后面的 {} 个表题编号没顺延，要用 word_edit 逐个改",
+                            s.plain,
+                            later.len()
+                        ));
                     }
                     format!(
                         "删了表格 {t}（连表题「{}」）",
@@ -2851,6 +2850,7 @@ fn apply_with(
             shifts: Vec::new(),
             warnings: Vec::new(),
             tables: Vec::new(),
+            fields: Vec::new(),
         });
     }
     if let Some((a, b)) = batch.clash() {
@@ -2944,6 +2944,13 @@ fn apply_with(
         }
     }
     changed.sort_by_key(|c| c.op);
+    renumber |= news.iter().any(|nt| nt.caption.is_some());
+    let (bytes, fields) = if renumber {
+        cancel.check()?;
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+    } else {
+        (bytes, Vec::new())
+    };
     Ok(TableApplied {
         bytes,
         changed,
@@ -2952,6 +2959,7 @@ fn apply_with(
         shifts,
         warnings,
         tables,
+        fields,
     })
 }
 

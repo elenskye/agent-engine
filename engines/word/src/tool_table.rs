@@ -99,6 +99,9 @@ pub(crate) fn word_table(
         let _ = write!(text, "\n{note}");
     }
     text.push_str("\n核对过了：表格外的段一字不差，动过的表格逐格读回来和上面一样、每行的格数和列宽表对得上，别的部件原样。表格编号按新文件重新 word_read。新文件在附件里，存到哪由用户定。");
+    if let Some(s) = crate::fields::report(&out.fields) {
+        text.push_str(&s);
+    }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     let check_only = crate::preview::check_only(args);

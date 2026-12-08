@@ -317,7 +317,7 @@ fn english_figures() {
 }
 
 #[test]
-fn inserting_in_the_middle_warns_about_fields() {
+fn inserting_in_the_middle_is_renumbered_by_refresh() {
     let seq = |n: u32, t: &str| {
         format!(
             r#"<w:p><w:pPr><w:pStyle w:val="{CAPTION_STYLE}"/></w:pPr>{}<w:fldSimple w:instr=" SEQ 图 \* ARABIC ">{}</w:fldSimple>{}</w:p>"#,
@@ -331,12 +331,14 @@ fn inserting_in_the_middle_warns_about_fields() {
     let b = caption::build(&d, 1, &figure("新")).unwrap();
     assert_eq!(b.plain, "图 1 新");
     assert!(b.xml.contains(" SEQ 图 \\* ARABIC "), "{}", b.xml);
-    assert_eq!(
-        b.warnings,
-        vec!["后面的 2 个图题编号要在 Word 里更新域（全选 F9）".to_string()]
-    );
+    // 域的不提醒：工具写好以后调 fields::refresh 重算
+    assert!(b.field && b.warnings.is_empty(), "{:?}", b.warnings);
     let new = insert(&body, 1, &b);
     assert_eq!(plain_at(&new, 2), b.plain);
+    let r = engine_word::fields::refresh(&new).unwrap();
+    let new = engine_word::Document::open(&r.bytes).unwrap();
+    assert_eq!(plain_at(&new, 3), "图 2 甲");
+    assert_eq!(plain_at(&new, 5), "图 3 乙");
 }
 
 #[test]

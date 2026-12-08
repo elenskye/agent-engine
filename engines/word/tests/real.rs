@@ -64,6 +64,11 @@
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_images -- --ignored --nocapture
 //!
+//! 域重算（1.2.0 第 12 期，`real_fields`）：每份 .docx 跑 `fields::refresh`，数算了的域里和存着的不一样的几处、逐处打出来，
+//! 重算出错、第二遍还改的算不对。只读。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_fields -- --ignored --nocapture
+//!
 //! 脚注、尾注（1.2.0 第 12 期，`real_notes`）：每份 .docx 在正文两段各加一条脚注、加一条尾注，改脚注 1、删最后一条脚注，
 //! 每次都过 `word_note` 自己的核对，读回来条数对。只读，改好的几份存到 `local/tmp/word/notes/`。
 //!
@@ -1744,6 +1749,126 @@ fn real_images() {
         }
     }
     println!("{docs} 份，{with} 份有图片，共 {total} 张；做成 {done} 次，没做 {refused} 次");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+/// 域重算（1.2.0 第 12 期）：每份 .docx 跑一遍 `fields::refresh`（只算、不写回目录），数算了的域里和存着的结果
+/// 不一样的几处，逐处打出来查（真文件的字只打在本机终端，不进仓库）；重算出错、第二遍还改的算不对。
+#[test]
+#[ignore]
+fn real_fields() {
+    use engine_word::fields;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut with, mut same, mut changed, mut layout, mut skipped) = (0, 0, 0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let t = std::time::Instant::now();
+        let r = match fields::refresh(&doc) {
+            Ok(r) => r,
+            Err(e) => {
+                bad.push(format!("{rel}：重算：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let ms = t.elapsed().as_millis();
+        let lay = r.pending.iter().filter(|p| p.kind == "layout").count();
+        let skip = r.pending.len() - lay;
+        if r.same + r.changes.len() + r.pending.len() > 0 {
+            with += 1;
+        }
+        same += r.same;
+        changed += r.changes.len();
+        layout += lay;
+        skipped += skip;
+        println!(
+            "{rel}：算了 {}（不一样 {}），要排版 {lay}，没算 {skip}，提醒 {}，{ms} ms",
+            r.same + r.changes.len(),
+            r.changes.len(),
+            r.warnings.len()
+        );
+        for c in &r.changes {
+            println!("  ≠ {}「{}」：{} → {}", c.label, c.code, c.before, c.after);
+        }
+        for p in r.pending.iter().filter(|p| p.kind == "skipped") {
+            println!("  ? {}「{}」：{}", p.label, p.code, p.why);
+        }
+        for w in &r.warnings {
+            println!("  ! {w}");
+        }
+        // 正文中间一段后面插一张带表题的表（word_table 写好以后重算）：重算不能退回 F9，结果再算一遍不改
+        let reading = doc.read(&ReadOptions::ALL).unwrap();
+        let able: Vec<_> = reading
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, engine_word::read::Container::Body)
+                    && p.fixed.is_none()
+                    && !p.copy
+                    && !p.plain.is_empty()
+            })
+            .collect();
+        if let Some(p) = able.get(able.len() / 2) {
+            let ops: Vec<engine_word::table_edit::TableOp> =
+                serde_json::from_value(serde_json::json!([{
+                    "op": "create", "para": p.para,
+                    "starts_with": p.plain.chars().take(6).collect::<String>(),
+                    "rows": [["甲", "乙"]], "caption": "插进来的"
+                }]))
+                .unwrap();
+            match engine_word::table_edit::apply(&doc, &ops, &Cancel::new()) {
+                Ok(out) if out.bytes.is_empty() => {}
+                Ok(out) => {
+                    if out.warnings.iter().any(|w| w.contains("没能自动改好")) {
+                        bad.push(format!("{rel}：插表以后重算退回了 F9：{:?}", out.warnings));
+                    }
+                    println!("  插表：重算改了 {} 处", out.fields.len());
+                    match Document::open(&out.bytes).and_then(|d| fields::refresh(&d)) {
+                        Ok(again) if again.changes.is_empty() => {}
+                        Ok(again) => bad.push(format!(
+                            "{rel}：插表重算以后又改了 {} 处：{:?}",
+                            again.changes.len(),
+                            again.changes.first()
+                        )),
+                        Err(e) => bad.push(format!("{rel}：插表以后：{e}（{}）", e.kind())),
+                    }
+                }
+                Err(e) => bad.push(format!("{rel}：插表：{e}（{}）", e.kind())),
+            }
+        }
+        if r.bytes.is_empty() {
+            continue;
+        }
+        // 重算的结果再算一遍：不再改
+        match Document::open(&r.bytes).and_then(|d| fields::refresh(&d)) {
+            Ok(again) if again.changes.is_empty() => {}
+            Ok(again) => bad.push(format!(
+                "{rel}：第二遍又改了 {} 处：{:?}",
+                again.changes.len(),
+                again.changes.first()
+            )),
+            Err(e) => bad.push(format!("{rel}：第二遍：{e}（{}）", e.kind())),
+        }
+    }
+    println!(
+        "\n{docs} 份，{with} 份有域；算了 {}，和存着的不一样 {changed}；要排版的 {layout}，没算的 {skipped}",
+        same + changed
+    );
     for b in &bad {
         println!("✗ {b}");
     }

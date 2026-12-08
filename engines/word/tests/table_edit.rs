@@ -847,6 +847,97 @@ fn create_in_a_middle_numbers_on_and_warns() {
     );
 }
 
+/// 带 SEQ 域的表题，`bm` 给了就用书签包着「表 n」
+fn seq_cap(n: u32, title: &str, bm: Option<(u32, &str)>) -> String {
+    let label = format!(
+        r#"<w:r><w:t xml:space="preserve">表 </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SEQ 表 \* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{n}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+    );
+    let label = match bm {
+        Some((id, name)) => format!(
+            r#"<w:bookmarkStart w:id="{id}" w:name="{name}"/>{label}<w:bookmarkEnd w:id="{id}"/>"#
+        ),
+        None => label,
+    };
+    format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="a5"/></w:pPr>{label}<w:r><w:t xml:space="preserve"> {}</w:t></w:r></w:p>"#,
+        esc(title)
+    )
+}
+
+#[test]
+fn create_in_the_middle_renumbers_seq_captions_and_references() {
+    let one = tbl(1, &[tr(&[tc("x", "")])], "");
+    let doc = custom(&[
+        para("正文。"),
+        seq_cap(1, "甲", Some((1, "_Ref000000101"))),
+        one.clone(),
+        para("中间。"),
+        seq_cap(2, "乙", Some((2, "_Ref000000102"))),
+        one,
+        para_ref("_Ref000000102", "表 2"),
+    ]);
+    let out = run(
+        &doc,
+        serde_json::json!([{"op": "create", "para": 1, "starts_with": "正文", "rows": [["中"]], "caption": "新"}]),
+    );
+    let new = ok(&out);
+    let r = read(&new);
+    let plains: Vec<&str> = r.paras.iter().map(|p| p.plain.as_str()).collect();
+    assert!(plains.contains(&"表 1 新"), "{plains:?}");
+    assert!(plains.contains(&"表 2 甲"), "{plains:?}");
+    assert!(plains.contains(&"表 3 乙"), "{plains:?}");
+    assert_eq!(*plains.last().unwrap(), "见表 3。");
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.starts_with("后面的编号和引用都已改好")),
+        "{:?}",
+        out.warnings
+    );
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("F9")),
+        "{:?}",
+        out.warnings
+    );
+    assert_eq!(out.fields.len(), 3, "{:?}", out.fields);
+}
+
+#[test]
+fn delete_in_the_middle_renumbers_seq_captions() {
+    let one = tbl(1, &[tr(&[tc("x", "")])], "");
+    let doc = custom(&[
+        para("正文。"),
+        seq_cap(1, "甲", None),
+        one.clone(),
+        para("中间。"),
+        seq_cap(2, "乙", Some((2, "_Ref000000102"))),
+        one,
+        para_ref("_Ref000000102", "表 2"),
+    ]);
+    let out = run(
+        &doc,
+        serde_json::json!([{"op": "delete", "table": 1, "was": "表 1"}]),
+    );
+    let new = ok(&out);
+    let r = read(&new);
+    let plains: Vec<&str> = r.paras.iter().map(|p| p.plain.as_str()).collect();
+    assert!(plains.contains(&"表 1 乙"), "{plains:?}");
+    assert_eq!(*plains.last().unwrap(), "见表 1。");
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("F9")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+/// 「见{REF}。」
+fn para_ref(name: &str, result: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">见</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF {name} \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t xml:space="preserve">{}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>。</w:t></w:r></w:p>"#,
+        esc(result)
+    )
+}
+
 #[test]
 fn create_with_wrong_starts_with_is_para_mismatch() {
     let doc = sample();

@@ -1461,6 +1461,104 @@ end run"#;
     assert_eq!(failed, 0);
 }
 
+/// 域重算（1.2.0 第 12 期）要 Word 认的几份：样本重算好的、样本中间插了带表题的表以后的
+fn field_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::fields;
+    let doc = Document::open(&samples::build_fields().write().unwrap()).unwrap();
+    let once = fields::refresh(&doc).unwrap();
+    let refreshed = Document::open(&once.bytes).unwrap();
+    let ops: Vec<engine_word::table_edit::TableOp> = serde_json::from_value(serde_json::json!([
+        {"op": "create", "para": 4, "starts_with": "图 1-1", "rows": [["甲", "乙"]], "caption": "插进来的"}
+    ]))
+    .unwrap();
+    let table = engine_word::table_edit::apply(&refreshed, &ops, &engine_word::Cancel::new())
+        .unwrap()
+        .bytes;
+    vec![("fields-refreshed", once.bytes), ("fields-table", table)]
+}
+
+/// 引擎重算的 SEQ、STYLEREF、REF、NOTEREF 结果和 Word 自己更新的一样：Word 打开，记下每个域的结果，
+/// 逐个更新，再记一遍，这几种的前后要一字不差（页码、目录这类不比）。
+///
+///   cargo test -p engine-word --features samples --test word_app word_agrees_with_refreshed_fields -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_agrees_with_refreshed_fields() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  set out to ""
+  set n to count of fields of d
+  repeat with i from 1 to n
+    set f to field i of d
+    set before to content of result range of f
+    update field f
+    set after to content of result range of f
+    set out to out & (field type of f as text) & tab & before & tab & after & linefeed
+  end repeat
+  return out
+end tell
+end timeout
+end run"#;
+    let compared = ["sequence", "ref", "note ref", "style ref"];
+    let files = field_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) => {
+                let mut n = 0;
+                for line in s.lines() {
+                    let cols: Vec<&str> = line.split('\t').collect();
+                    let [kind, before, after] = cols[..] else {
+                        continue;
+                    };
+                    if !compared.iter().any(|k| kind.contains(k)) {
+                        continue;
+                    }
+                    n += 1;
+                    if before != after {
+                        failed += 1;
+                        println!("✗ {name}：{kind} 引擎写的「{before}」，Word 更新成「{after}」");
+                    }
+                }
+                println!("{name}：比了 {n} 个域");
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来
+#[test]
+fn the_field_files_for_word_build() {
+    for (name, bytes) in field_files() {
+        assert!(!bytes.is_empty(), "{name}");
+        Document::open(&bytes).unwrap();
+    }
+}
+
 /// 不开 Word：上面那几份造得出来、读得回去
 #[test]
 fn the_table_files_for_word_build() {

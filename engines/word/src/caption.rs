@@ -7,7 +7,7 @@
 //!   写普通字。文档里一个题注都没有时写「表 1 题目」，编号是 `SEQ 表 \* ARABIC` 域，样式用「题注」（caption）。
 //! - **编号**按前面的题注数：不按章的接着前一个同类的编号；按章的章号取这一章里已有的题注、所在一级标题的自动编号或
 //!   标题里的「第 3 章」「3」，序号在这一章里接着数。域的结果就是算好的编号，Word 更新域时自己重排。
-//! - 插在中间时后面的题注编号不改，`warnings` 里提醒（域：在 Word 里全选 F9 更新；普通字：没顺延）。
+//! - 插在中间时：域的由工具写好以后调 `fields::after_edit` 重算后面的编号和引用；普通字的不改，`warnings` 里提醒没顺延。
 
 use regex::Regex;
 use roxmltree::Node;
@@ -42,6 +42,8 @@ pub struct Built {
     /// 这一段读出来的字（`word_read` 的 `plain`）
     pub plain: String,
     pub warnings: Vec<String>,
+    /// 编号写成了 SEQ 域（写好以后要 `fields::after_edit` 重算后面的）
+    pub field: bool,
 }
 
 /// 题注的种类：表、图按标签认（中英文算同一种），别的按标签本身
@@ -646,18 +648,18 @@ pub(crate) fn build_in(
         body.push_str(&run(w, &rpr, &tail));
         plain.push_str(&tail);
     }
-    if later > 0 {
-        warnings.push(if seq_instr.is_some() {
-            format!("后面的 {later} 个{what}编号要在 Word 里更新域（全选 F9）")
-        } else {
-            format!("后面的 {later} 个{what}编号没顺延，要用 word_edit 逐个改")
-        });
+    // 域的：写好以后工具调 `fields::after_edit` 重算；手写的提醒
+    if later > 0 && seq_instr.is_none() {
+        warnings.push(format!(
+            "后面的 {later} 个{what}编号没顺延，要用 word_edit 逐个改"
+        ));
     }
     Ok(Built {
         xml: format!("<{w}:p>{ppr}{body}</{w}:p>"),
         number,
         plain,
         warnings,
+        field: seq_instr.is_some(),
     })
 }
 

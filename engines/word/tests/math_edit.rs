@@ -982,3 +982,58 @@ fn deleting_a_formula_numbered_inside_removes_the_paragraph() {
         out.warnings
     );
 }
+
+// ---------- 1.2.0 第 12 期：编号是 SEQ 域的公式 ----------
+
+/// 删一个编号是 SEQ 域的公式：后面的编号引擎重算，不再提醒没顺延
+#[test]
+fn deleting_a_seq_numbered_formula_renumbers_the_rest() {
+    // build_extras 第 9 段的编号换成「（{SEQ 式}）」，后面再抄一段，存着的结果是 2
+    let mut pkg = samples::build_extras();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let old = r#"<w:r><w:t xml:space="preserve">                    （1.1）</w:t></w:r>"#;
+    let at = xml.find(old).unwrap();
+    let start = xml[..at].rfind("<w:p>").unwrap();
+    let end = at + xml[at..].find("</w:p>").unwrap() + "</w:p>".len();
+    let num = |n: u32| {
+        format!(
+            r#"<w:r><w:t xml:space="preserve">                    （</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SEQ 式 \* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{n}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>）</w:t></w:r>"#
+        )
+    };
+    let para = &xml[start..end];
+    let two = format!(
+        "{}{}",
+        para.replace(old, &num(1)),
+        para.replace(old, &num(2))
+    );
+    let xml = format!("{}{two}{}", &xml[..start], &xml[end..]);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let doc = open(&pkg);
+    let before = math::list(&doc).unwrap();
+    let f = before.iter().find(|f| f.para == 9).unwrap();
+    assert_eq!(f.number.as_deref(), Some("（1）"), "{f:?}");
+    let out = edit::apply(&doc, &[MathOp::delete(f.index, &f.latex)]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (_, list, _) = after(&out);
+    let g = list.iter().find(|f| f.para == 9).unwrap();
+    assert_eq!(g.number.as_deref(), Some("（1）"), "{g:?}");
+    // 全文一起重算：样本第 10 段「SEQ 公式」存着的 1.2 也改成 Word 会显示的 1
+    let got: Vec<(Option<usize>, &str, &str)> = out
+        .fields
+        .iter()
+        .map(|c| (c.para, c.before.as_str(), c.after.as_str()))
+        .collect();
+    assert_eq!(got, vec![(Some(9), "2", "1"), (Some(10), "1.2", "1")]);
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.starts_with("后面的编号和引用都已改好")),
+        "{:?}",
+        out.warnings
+    );
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("没有顺延")),
+        "{:?}",
+        out.warnings
+    );
+}

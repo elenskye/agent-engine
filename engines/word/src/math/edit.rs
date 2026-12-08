@@ -184,6 +184,9 @@ pub struct MathApplied {
     pub shifts: Vec<Shift>,
     /// 提醒：编号重了、后面的编号没顺延……
     pub warnings: Vec<String>,
+    /// 加删了编号是 SEQ 域的公式以后引擎重算、改了的域结果（`fields::refresh`）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::fields::Change>,
 }
 
 fn blank(s: &Option<String>) -> bool {
@@ -945,6 +948,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
             parts: Vec::new(),
             shifts: Vec::new(),
             warnings: Vec::new(),
+            fields: Vec::new(),
         });
     }
     if let Some((a, b)) = batch.clash() {
@@ -1094,25 +1098,35 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
             dup.join("；")
         ));
     }
+    // 加删了 SEQ 域（编号是域的公式）：写好以后重算后面的编号和引用
+    let renumber =
+        crate::fields::seq_count(doc)? != crate::fields::seq_count(&Document::open(&bytes)?)?;
     let cut: Vec<&str> = changed
         .iter()
         .filter(|c| c.what == "delete")
         .filter_map(|c| c.number.as_deref())
         .collect();
-    if !cut.is_empty() {
+    if !cut.is_empty() && !renumber {
         warnings.push(format!(
             "删掉的公式带编号{}：后面的编号没有顺延，要改用 number 逐个改。",
             cut.join("、")
         ));
     }
 
+    let mut parts = batch.parts();
+    let (bytes, fields) = if renumber {
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+    } else {
+        (bytes, Vec::new())
+    };
     Ok(MathApplied {
         bytes,
         changed,
         rejected,
-        parts: batch.parts(),
+        parts,
         shifts,
         warnings,
+        fields,
     })
 }
 
