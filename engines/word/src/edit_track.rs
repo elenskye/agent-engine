@@ -17,7 +17,8 @@ use std::collections::BTreeSet;
 use roxmltree::Node;
 
 use super::{
-    Ctx, NewPara, Outcome, Planned, Revisions, Track, near_numpr, para_kids, parse_new, retext,
+    Ctx, NewPara, Outcome, Planned, Revisions, Track, check_added_math, formulas_of,
+    math_delete_why, math_outcome, near_numpr, para_kids, parse_new, place_formulas, retext_with,
 };
 use crate::package::Package;
 use crate::patch::{
@@ -187,6 +188,9 @@ pub(super) fn plan(
         if let Some(r) = a.regions.first() {
             return Err(format!("{label}里有{}，不能整段删", r.kind));
         }
+        if !formulas_of(p).is_empty() {
+            return Err(math_delete_why(label));
+        }
         let next = p.next_siblings().skip(1).find(|n| n.is_element());
         if !next.is_some_and(|n| is(&n, "p")) {
             return Err(format!(
@@ -304,8 +308,11 @@ pub(super) fn plan(
             None => push(&mut out.patches, (a.open.1, a.open.1), ppr),
         }
     }
-    // 这一段自己的字：改了的 run 整个重写
-    let rt = retext(&a, &first.chars);
+    // 这一段自己的字：改了的 run 整个重写（行内公式不动，当成不占字的记号）
+    let fs = formulas_of(p);
+    check_added_math(label, &fs, &paras)?;
+    let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs);
+    out.outcome.math = math_outcome(&fs, &rt);
     out.skipped = rt.skipped.clone();
     let mut touched: BTreeSet<usize> = BTreeSet::new();
     for (n, node) in a.nodes.iter().enumerate() {

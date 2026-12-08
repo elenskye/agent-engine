@@ -24,6 +24,9 @@
 //!
 //! 写成 Word 的修订（1.2.0，`apply_with` 带 `track`）：求差照上面，写法在 `edit_track.rs`，核对在 `verify_track.rs`
 //! （「全部接受」「全部拒绝」两种看法）。不带 `track` 时和以前逐字节一样。
+//!
+//! 带行内公式的段（1.2.0）：公式是段里不能动、不占字的一处（`place_formulas`、`retext_with`），删、改、挪公式的
+//! 那一处不改，别的照改；核对时另读回每段公式的个数、LaTeX、位置（`check_math`）。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -956,6 +959,187 @@ fn diff(old: &[char], new: &[char]) -> Vec<Op> {
     ops
 }
 
+// ---------- 行内公式（1.2.0） ----------
+
+/// 段里的一个行内公式：前面有几个字、LaTeX 的记号、`m:oMath` 的字节范围
+#[derive(Clone, Debug)]
+pub(crate) struct Formula {
+    pub(crate) at: usize,
+    pub(crate) toks: Vec<String>,
+    pub(crate) range: (usize, usize),
+}
+
+/// 公式 i 在求差里的记号（第 15、16 号私用平面，「读」不让这样的段改）；对不上的 `$…$` 是 `FOREIGN`
+fn sentinel(i: usize) -> char {
+    char::from_u32(0xF0000 + i as u32).unwrap_or(FOREIGN)
+}
+
+const FOREIGN: char = '\u{10FFFD}';
+
+fn sentinel_of(c: char) -> Option<usize> {
+    let v = c as u32;
+    (0xF0000..0x10FFFD)
+        .contains(&v)
+        .then(|| (v - 0xF0000) as usize)
+}
+
+fn is_marker(c: char) -> bool {
+    c >= '\u{F0000}'
+}
+
+/// 段里的行内公式，按先后（「读」认成能改的段才有：`fixed` 是 None 时段里的公式都是直接在段落下的行内公式）
+fn formulas_of(p: Node) -> Vec<Formula> {
+    let spots = crate::read::math_spots(p);
+    let nodes: Vec<Node> = crate::math::own(p)
+        .into_iter()
+        .filter_map(|f| match f {
+            crate::math::Own::Omml { node, .. } => Some(node),
+            crate::math::Own::Ole { .. } => None,
+        })
+        .collect();
+    nodes
+        .iter()
+        .zip(spots)
+        .map(|(n, at)| Formula {
+            at,
+            toks: crate::math::tokens(&crate::math::latex_of(*n).0),
+            range: (n.range().start, n.range().end),
+        })
+        .collect()
+}
+
+fn math_delete_why(label: &str) -> String {
+    format!("{label}里有公式，不能整段删（公式用 word_math_edit 删）")
+}
+
+/// 段里有公式时，新加的段里不能写 `$…$`（公式不能挪到别的段，新公式用 word_math_edit 插）
+fn check_added_math(
+    label: &str,
+    fs: &[Formula],
+    paras: &[NewPara],
+) -> std::result::Result<(), String> {
+    if !fs.is_empty()
+        && paras
+            .iter()
+            .skip(1)
+            .any(|p| !dollar_pairs(&p.chars).is_empty())
+    {
+        return Err(format!(
+            "{label}新加的段里写了公式：公式不能挪到别的段，也不能在这里新写，用 word_math_edit"
+        ));
+    }
+    Ok(())
+}
+
+/// 改完以后每个公式在哪、是什么
+fn math_outcome(fs: &[Formula], rt: &Retext) -> Vec<(usize, Vec<String>)> {
+    fs.iter()
+        .zip(&rt.math_at)
+        .map(|(f, at)| (*at, f.toks.clone()))
+        .collect()
+}
+
+/// 新文字里成对的 `$…$`：（开头的 `$` 在第几个字，结尾的 `$` 在第几个字）
+fn dollar_pairs(new: &[(char, Flags)]) -> Vec<(usize, usize)> {
+    let at: Vec<usize> = new
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.0 == '$')
+        .map(|(i, _)| i)
+        .collect();
+    at.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[a, b]| (*a, *b))
+        .collect()
+}
+
+/// 新文字里的公式换成记号（交给 `retext_with`）：
+///
+/// - 写了 `$…$`：按记号（`math::tokens`）和公式对，对上的换成那个公式的记号（同样的几个按先后），对不上的换成
+///   `FOREIGN`（那一处不改）。没写到的公式在求差里是删了的，那一处不改。
+/// - 一个 `$` 都没写（照 `plain` 抄的）：按公式两边的字对位：两边没改的字在新文字里还挨着，放在它们中间；只有一边
+///   没改，贴着那一边；两边都改了，或者两边中间插了字（不知道放在哪边），不放（那一处不改）。
+///
+/// 段首、段尾算没改的一边。新文字里本来就有记号那个范围的字的换成 `FOREIGN`
+fn place_formulas(old: &[char], fs: &[Formula], new: &[(char, Flags)]) -> Vec<(char, Flags)> {
+    if fs.is_empty() {
+        return new.to_vec();
+    }
+    let new: Vec<(char, Flags)> = new
+        .iter()
+        .map(|c| if is_marker(c.0) { (FOREIGN, c.1) } else { *c })
+        .collect();
+    let pairs = dollar_pairs(&new);
+    if new.iter().any(|c| c.0 == '$') {
+        let mut used = vec![false; fs.len()];
+        let mut out = Vec::new();
+        let mut i = 0;
+        for (s, e) in pairs {
+            out.extend_from_slice(&new[i..s]);
+            let inner: String = new[s + 1..e].iter().map(|c| c.0).collect();
+            let toks = crate::math::tokens(&inner);
+            let m = (0..fs.len()).find(|k| !used[*k] && fs[*k].toks == toks);
+            if let Some(k) = m {
+                used[k] = true;
+            }
+            out.push((m.map_or(FOREIGN, sentinel), Flags::default()));
+            i = e + 1;
+        }
+        out.extend_from_slice(&new[i..]);
+        return out;
+    }
+    let plain: Vec<char> = new.iter().map(|c| c.0).collect();
+    let mut kept: Vec<Option<usize>> = vec![None; old.len()];
+    let mut j = 0;
+    for op in diff(old, &plain) {
+        match op {
+            Op::Keep(k) => {
+                kept[k] = Some(j);
+                j += 1;
+            }
+            Op::Ins(..) => j += 1,
+            Op::Del(_) => {}
+        }
+    }
+    let mut at: Vec<(usize, usize)> = Vec::new();
+    for (i, f) in fs.iter().enumerate() {
+        let left = if f.at == 0 {
+            Some(0)
+        } else {
+            kept[f.at - 1].map(|j| j + 1)
+        };
+        let right = if f.at >= old.len() {
+            Some(plain.len())
+        } else {
+            kept[f.at]
+        };
+        let pos = match (left, right) {
+            (Some(l), Some(r)) if l == r => Some(l),
+            (Some(_), Some(_)) => None,
+            (Some(l), None) => Some(l),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        };
+        if let Some(p) = pos {
+            at.push((p, i));
+        }
+    }
+    let mut out = Vec::new();
+    let mut k = 0;
+    for (i, c) in new.iter().enumerate() {
+        while k < at.len() && at[k].0 == i {
+            out.push((sentinel(at[k].1), Flags::default()));
+            k += 1;
+        }
+        out.push(*c);
+    }
+    for (_, f) in &at[k..] {
+        out.push((sentinel(*f), Flags::default()));
+    }
+    out
+}
+
 /// 字差落到节点上的结果
 struct Retext {
     /// 每个 `w:t` 节点新的字和格式
@@ -972,39 +1156,114 @@ struct Retext {
     kept: Vec<Vec<Option<Flags>>>,
     /// 每个 `w:t` 节点里插入的字：（插在第几个字前面，字，格式）；写成修订时用
     inserts: Vec<Vec<(usize, char, Flags)>>,
+    /// 每个公式改完以后前面有几个字（1.2.0）
+    math_at: Vec<usize>,
 }
 
+/// 求差里的一步，下标都是原来的字（`a.plain`）的
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Keep(usize),
+    Del(usize),
+    /// 插在原来的第几个字前面；紧挨着公式的记着挨着哪个、在它哪边
+    Ins(usize, char, Near),
+    /// 公式 i 留着
+    KeepF(usize),
+    /// 公式 i 没了（这一处不改）
+    DelF(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Near {
+    No,
+    /// 紧跟在公式 i 后面
+    After(usize),
+    /// 紧挨在公式 i 前面
+    Before(usize),
+}
+
+const MATH_WHY: &str = "改到了公式（公式不能在这里改，用 word_math_edit）";
+
 /// 字差映射到节点。改到制表符、换行、不能动的几处的那一处（连着的一串改动）不改，别的照改。
-fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
-    let old = &a.plain;
+///
+/// 段里有行内公式（`fs`，1.2.0）时，公式在新旧两边都是一个不占字的记号（`new` 里已经放好，见 `place_formulas`），
+/// 按字求差时当成一个字；改动的那一处删了、挪了、换了公式就不改。`fs` 是空的时和 v0.3 的一样
+fn retext_with(a: &Analyzed, new: &[(char, Flags)], fs: &[Formula]) -> Retext {
+    // 旧的字加上公式的记号
+    let mut old: Vec<char> = Vec::new();
+    let mut real: Vec<Option<usize>> = Vec::new();
+    let mut fi = 0;
+    for k in 0..=a.plain.len() {
+        while fi < fs.len() && fs[fi].at <= k {
+            old.push(sentinel(fi));
+            real.push(None);
+            fi += 1;
+        }
+        if k < a.plain.len() {
+            old.push(a.plain[k]);
+            real.push(Some(k));
+        }
+    }
     let plain: Vec<char> = new.iter().map(|x| x.0).collect();
-    let ops = diff(old, &plain);
+    // 增广下标 → 前面有几个原来的字
+    let mut before = vec![0usize; old.len() + 1];
+    for (i, r) in real.iter().enumerate() {
+        before[i + 1] = before[i] + usize::from(r.is_some());
+    }
+    let ops: Vec<Step> = diff(&old, &plain)
+        .into_iter()
+        .map(|op| match op {
+            Op::Keep(i) => match real[i] {
+                Some(k) => Step::Keep(k),
+                None => Step::KeepF(sentinel_of(old[i]).unwrap_or(0)),
+            },
+            Op::Del(i) => match real[i] {
+                Some(k) => Step::Del(k),
+                None => Step::DelF(sentinel_of(old[i]).unwrap_or(0)),
+            },
+            Op::Ins(i, c) => {
+                let near = match (
+                    i.checked_sub(1).filter(|p| real[*p].is_none()),
+                    old.get(i).filter(|_| real[i].is_none()),
+                ) {
+                    (Some(p), _) => Near::After(sentinel_of(old[p]).unwrap_or(0)),
+                    (None, Some(s)) => Near::Before(sentinel_of(*s).unwrap_or(0)),
+                    (None, None) => Near::No,
+                };
+                Step::Ins(before[i], c, near)
+            }
+        })
+        .collect();
+    let old = &a.plain;
     let old_flags = a.char_flags();
+    let kept_step = |s: &Step| matches!(s, Step::Keep(_) | Step::KeepF(_));
 
     // 一串连着的改动是一处；看每一处能不能改
     let mut bad: Vec<Option<String>> = vec![None; ops.len()];
     let mut skipped: Vec<String> = Vec::new();
     let mut i = 0;
     while i < ops.len() {
-        if matches!(ops[i], Op::Keep(_)) {
+        if kept_step(&ops[i]) {
             i += 1;
             continue;
         }
         let start = i;
-        while i < ops.len() && !matches!(ops[i], Op::Keep(_)) {
+        while i < ops.len() && !kept_step(&ops[i]) {
             i += 1;
         }
         let mut why: Option<String> = None;
         for op in &ops[start..i] {
             let w = match *op {
-                Op::Del(k) => match (a.slots[k], a.guard[k]) {
+                Step::Del(k) => match (a.slots[k], a.guard[k]) {
                     (_, Some(g)) => Some(guard_why(a, g)),
                     (Slot::Fixed { .. }, None) => {
                         Some("碰到了制表符或换行（它们不在字里，没法保留格式；原样留着，旁边的字照常改）".to_string())
                     }
                     _ => None,
                 },
-                Op::Ins(at, c) => {
+                Step::DelF(_) => Some(MATH_WHY.to_string()),
+                Step::Ins(_, c, _) if is_marker(c) => Some(MATH_WHY.to_string()),
+                Step::Ins(at, c, _) => {
                     if c == '\t' || c == '\n' {
                         Some("加了制表符或换行（没法保留格式；要分段就在 text 里空一行）".to_string())
                     } else {
@@ -1017,7 +1276,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                         }
                     }
                 }
-                Op::Keep(_) => None,
+                Step::Keep(_) | Step::KeepF(_) => None,
             };
             if w.is_some() {
                 why = w;
@@ -1040,6 +1299,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
     let mut loose: Vec<(usize, Vec<(char, Flags)>)> = Vec::new();
     let mut result = String::new();
     let mut result_flags: Vec<Flags> = Vec::new();
+    let mut math_at: Vec<usize> = vec![0; fs.len()];
     let mut j = 0;
     let text_at = |k: usize| match a.slots.get(k) {
         Some(Slot::Text(n, off)) if a.guard[k].is_none() => Some((*n, *off)),
@@ -1047,7 +1307,12 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
     };
     for (op, bad) in ops.iter().zip(&bad) {
         match *op {
-            Op::Keep(k) => {
+            Step::KeepF(f) => {
+                math_at[f] = result_flags.len();
+                j += 1;
+            }
+            Step::DelF(f) => math_at[f] = result_flags.len(),
+            Step::Keep(k) => {
                 let f = if a.guard[k].is_some() {
                     old_flags[k]
                 } else {
@@ -1060,7 +1325,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                 result_flags.push(f);
                 j += 1;
             }
-            Op::Del(k) => {
+            Step::Del(k) => {
                 if bad.is_some() {
                     // 这一处不改：留着原来的字和格式
                     if let Slot::Text(n, off) = a.slots[k] {
@@ -1070,7 +1335,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                     result_flags.push(old_flags[k]);
                 }
             }
-            Op::Ins(at, c) => {
+            Step::Ins(at, c, near) => {
                 let f = new[j].1;
                 j += 1;
                 if bad.is_some() {
@@ -1080,25 +1345,37 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                 result_flags.push(f);
                 let prev = at.checked_sub(1).and_then(text_at).map(|(n, k)| (n, k + 1));
                 let next = text_at(at);
-                // 接在前一个字后面（它的格式）；正好在两个 run 交界、后一个的格式才是要的，就放在后一个前面
-                let spot = match (prev, next) {
-                    (Some(p), Some(nx))
-                        if p.1 == nodes[p.0].len()
-                            && nx.1 == 0
-                            && a.node_flags(p.0) != f
-                            && a.node_flags(nx.0) == f =>
-                    {
-                        Some(nx)
+                // 接在前一个字后面（它的格式）；正好在两个 run 交界、后一个的格式才是要的，就放在后一个前面。
+                // 紧挨着公式的：公式后面的放在后一个字前面，公式前面的接在前一个字后面，没有就在公式外面新写 run
+                let spot = match near {
+                    Near::After(fi) => {
+                        match next.filter(|_| !fs[fi + 1..].iter().any(|g| g.at == at)) {
+                            Some(nx) => Ok(nx),
+                            None => Err(fs[fi].range.1),
+                        }
                     }
-                    (Some(p), _) => Some(p),
-                    (None, Some(nx)) => Some(nx),
-                    (None, None) => None,
+                    Near::Before(fi) => match prev.filter(|_| at > 0) {
+                        Some(p) => Ok(p),
+                        None => Err(fs[fi].range.0),
+                    },
+                    Near::No => match (prev, next) {
+                        (Some(p), Some(nx))
+                            if p.1 == nodes[p.0].len()
+                                && nx.1 == 0
+                                && a.node_flags(p.0) != f
+                                && a.node_flags(nx.0) == f =>
+                        {
+                            Ok(nx)
+                        }
+                        (Some(p), _) => Ok(p),
+                        (None, Some(nx)) => Ok(nx),
+                        (None, None) => Err(loose_spot(a, at)),
+                    },
                 };
                 match spot {
-                    Some((n, k)) => inserts[n].push((k, c, f)),
-                    None => {
-                        // 前后都不是能改的字：在前一个元素（制表符、引文……）后面，或后一个前面，新写一个 run
-                        let pos = loose_spot(a, at);
+                    Ok((n, k)) => inserts[n].push((k, c, f)),
+                    Err(pos) => {
+                        // 前后都不是能改的字：在前一个元素（制表符、引文、公式……）后面，或后一个前面，新写一个 run
                         match loose.last_mut() {
                             Some((p, list)) if *p == pos => list.push((c, f)),
                             _ => loose.push((pos, vec![(c, f)])),
@@ -1136,6 +1413,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
         flags: result_flags,
         kept,
         inserts,
+        math_at,
     }
 }
 
@@ -1254,6 +1532,8 @@ struct Outcome {
     chars: Vec<(char, Flags)>,
     /// 后面加的几段每个字和格式
     added_chars: Vec<Vec<(char, Flags)>>,
+    /// 这一段的行内公式改完以后：（前面有几个字，LaTeX 的记号）（1.2.0）
+    math: Vec<(usize, Vec<String>)>,
 }
 
 struct Planned {
@@ -1386,6 +1666,9 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
         if let Some(r) = a.regions.first() {
             return Err(format!("{label}里有{}，不能整段删", r.kind));
         }
+        if !formulas_of(p).is_empty() {
+            return Err(math_delete_why(label));
+        }
         push(&mut out.patches, a.range, String::new());
         out.outcome.deleted = true;
         return Ok(out);
@@ -1424,8 +1707,11 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
         }
     }
 
-    // 这一段自己的字
-    let rt = retext(&a, &first.chars);
+    // 这一段自己的字（行内公式当成不占字的记号）
+    let fs = formulas_of(p);
+    check_added_math(label, &fs, &paras)?;
+    let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs);
+    out.outcome.math = math_outcome(&fs, &rt);
     out.skipped = rt.skipped.clone();
     let which = label.as_str();
     for (node, chars) in a.nodes.iter().zip(&rt.nodes) {
@@ -1715,6 +2001,7 @@ fn check(
             .find(|(n, _)| *n == ex.part)
             .map(|(_, s)| s.as_str())
             .unwrap_or(&ex.old);
+        check_math(ex, new_src)?;
         let a = verify::story_of(&ex.old_without_deleted).map_err(|e| e.to_string())?;
         let b = verify::story_of(new_src).map_err(|e| e.to_string())?;
         if a.field_codes != b.field_codes {
@@ -1763,20 +2050,10 @@ fn check_tracked(
             let Some(o) = ex.outcomes.get(&t.loc) else {
                 continue;
             };
-            let (scope, index) = match &t.loc {
-                Locator::Body(i) => {
-                    body.push((*i, o));
-                    (Scope::Body, *i)
-                }
-                Locator::Note { endnote, id, k } => (
-                    Scope::Note {
-                        endnote: *endnote,
-                        id: id.clone(),
-                    },
-                    *k,
-                ),
-                Locator::Part(k) => (Scope::Part, *k),
-            };
+            let (scope, index) = scope_of(&t.loc);
+            if scope == Scope::Body {
+                body.push((index, o));
+            }
             wants.push(Want {
                 scope,
                 index,
@@ -1784,6 +2061,7 @@ fn check_tracked(
                 chars: o.chars.clone(),
                 added: o.added_chars.clone(),
                 props: !t.text_only,
+                math: o.math.clone(),
             });
         }
         parts.push(PartWant {
@@ -1816,6 +2094,65 @@ fn check_tracked(
         }
     }
     Ok(())
+}
+
+/// 行内公式（1.2.0）：改了的部件里每一段的公式（个数、LaTeX 的记号、前面有几个字）和说好的一样。另一条路
+/// （`verify_track::formulas`）读新旧两份
+fn check_math(ex: &Expect, new_src: &str) -> std::result::Result<(), String> {
+    if !ex.outcomes.values().any(|o| !o.math.is_empty()) {
+        return Ok(());
+    }
+    let old_tree = verify::parse(&ex.old).map_err(|e| e.to_string())?;
+    let new_tree = verify::parse(new_src).map_err(|e| e.to_string())?;
+    let mut scopes: Vec<(Scope, Vec<(usize, &Outcome)>)> = Vec::new();
+    for t in &ex.list {
+        let Some(o) = ex.outcomes.get(&t.loc) else {
+            continue;
+        };
+        let (scope, k) = scope_of(&t.loc);
+        match scopes.iter_mut().find(|x| x.0 == scope) {
+            Some(x) => x.1.push((k, o)),
+            None => scopes.push((scope, vec![(k, o)])),
+        }
+    }
+    for (scope, edited) in scopes {
+        let old = verify_track::scope_paras(&old_tree, &scope);
+        let new = verify_track::scope_paras(&new_tree, &scope);
+        let mut want: Vec<Vec<(usize, Vec<String>)>> = Vec::new();
+        for (i, p) in old.iter().enumerate() {
+            match edited.iter().find(|x| x.0 == i) {
+                Some((_, o)) if o.deleted => {}
+                Some((_, o)) => {
+                    want.push(o.math.clone());
+                    want.extend(o.added.iter().map(|_| Vec::new()));
+                }
+                None => want.push(verify_track::formulas(*p, true)?),
+            }
+        }
+        if want.len() != new.len() {
+            return Err(format!("{}：段数不对", ex.part));
+        }
+        for (k, (w, p)) in want.iter().zip(&new).enumerate() {
+            if *w != verify_track::formulas(*p, true)? {
+                return Err(format!("{} 第 {} 段：公式或它的位置变了", ex.part, k + 1));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scope_of(loc: &Locator) -> (Scope, usize) {
+    match loc {
+        Locator::Body(i) => (Scope::Body, *i),
+        Locator::Note { endnote, id, k } => (
+            Scope::Note {
+                endnote: *endnote,
+                id: id.clone(),
+            },
+            *k,
+        ),
+        Locator::Part(k) => (Scope::Part, *k),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

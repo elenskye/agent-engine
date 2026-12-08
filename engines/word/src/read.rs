@@ -214,10 +214,13 @@ pub struct Inserted {
 /// 段里不能动的一处
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Locked {
-    /// 引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件
+    /// 引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件、公式（1.2.0，行内公式）
     pub kind: &'static str,
-    /// 显示的字
+    /// 显示的字；公式是它的 LaTeX（`$…$`）
     pub text: String,
+    /// 公式在段里第几个字处（前面有几个字，按 `plain` 数；1.2.0）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -695,6 +698,33 @@ fn plain_text(p: Node) -> String {
     list.into_iter().map(|(c, _)| c).collect()
 }
 
+/// 段里每个公式（`m:oMath`、`m:oMathPara`）前面有几个字：和 `chars` 取一样的字（1.2.0，行内公式的位置）
+pub(crate) fn math_spots(p: Node) -> Vec<usize> {
+    fn walk(n: Node, count: &mut usize, out: &mut Vec<usize>) {
+        for c in n.children().filter(|c| c.is_element()) {
+            let name = c.tag_name().name();
+            if c.tag_name().namespace() == Some(NS_W) {
+                match name {
+                    "t" => *count += c.text().unwrap_or("").chars().count(),
+                    "tab" | "br" | "cr" | "noBreakHyphen" => *count += 1,
+                    "del" | "moveFrom" | "pPr" | "rPr" | "drawing" | "pict" | "object"
+                    | "txbxContent" => {}
+                    _ => walk(c, count, out),
+                }
+            } else if c.tag_name().namespace() == Some(NS_M) {
+                if matches!(name, "oMath" | "oMathPara") {
+                    out.push(*count);
+                }
+            } else if name != "AlternateContent" {
+                walk(c, count, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(p, &mut 0, &mut out);
+    out
+}
+
 /// 一串段落的稳定编号（按先后，重复的加 `-2`、`-3`）
 fn keys_of(ps: &[Node]) -> HashMap<NodeId, String> {
     let texts: Vec<String> = ps.iter().map(|p| plain_text(*p)).collect();
@@ -852,6 +882,27 @@ fn paragraph(
         push(revision_label(&revs));
     }
 
+    // 有字又有行内公式的段（1.2.0）：公式当成段里不能动的一处，别的字能改。独立公式（`m:oMathPara`、单独成段、
+    // 带编号的排法）、嵌入对象、公式不直接在段落下、段里本来就有 `$` 的，照旧整段不能改
+    let spots = if math { math_spots(p) } else { Vec::new() };
+    let inline_math = math
+        && text_chars > 0
+        && ole.is_empty()
+        && !plain.contains('$')
+        && !plain.chars().any(|c| c >= '\u{F0000}')
+        && spots.len() == math_latex.len()
+        && formulas.iter().all(|f| match f {
+            crate::math::Own::Omml { node, display } => {
+                !display && node.parent().map(|x| x.id()) == Some(p.id())
+            }
+            crate::math::Own::Ole { .. } => false,
+        })
+        && math_latex.iter().all(|l| crate::math::tag_of(l).is_none())
+        && {
+            let toks = crate::equations::tokens(p);
+            !crate::equations::formula_only(&toks, true)
+                && crate::equations::number_of(&toks).is_none()
+        };
     let in_cell = p.ancestors().skip(1).any(|a| is(&a, "tc"));
     let merged = p
         .ancestors()
@@ -866,7 +917,7 @@ fn paragraph(
         Some("文本框")
     } else if in_sdt {
         Some("内容控件")
-    } else if math {
+    } else if math && !inline_math {
         Some("公式")
     } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"]) {
         Some("修订")
@@ -902,17 +953,51 @@ fn paragraph(
     } else {
         None
     };
-    let locked: Vec<Locked> = if fixed.is_none() && (field.is_some() || has_w(&["sdt"])) {
+    let mut locked: Vec<Locked> = if fixed.is_none() && (field.is_some() || has_w(&["sdt"])) {
         crate::patch::locked_of(p)
             .into_iter()
-            .map(|(kind, text)| Locked { kind, text })
+            .map(|(kind, text)| Locked {
+                kind,
+                text,
+                at: None,
+            })
             .collect()
     } else {
         Vec::new()
     };
+    let inline_math = inline_math && fixed.is_none();
+    if inline_math {
+        for (at, l) in spots.iter().zip(&math_latex) {
+            locked.push(Locked {
+                kind: "公式",
+                text: format!("${l}$"),
+                at: Some(*at),
+            });
+        }
+    }
     let heading = styles.heading(ppr);
     let kind = styles.list(ppr);
     let text = match view {
+        View::Marked if inline_math => {
+            // 公式写成 `$…$` 放在它的位置上（`plain` 里没有）
+            let mut with: Vec<(char, Flags)> = Vec::new();
+            let mut k = 0;
+            for (i, c) in list.iter().enumerate() {
+                while k < spots.len() && spots[k] == i {
+                    with.extend(
+                        format!("${}$", math_latex[k])
+                            .chars()
+                            .map(|c| (c, Flags::default())),
+                    );
+                    k += 1;
+                }
+                with.push(*c);
+            }
+            for l in &math_latex[k..] {
+                with.extend(format!("${l}$").chars().map(|c| (c, Flags::default())));
+            }
+            render(heading, kind, &with)
+        }
         View::Marked if fixed.is_none() => render(heading, kind, &list),
         _ => plain.clone(),
     };
@@ -1727,8 +1812,9 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
         m.push(a.clone());
     }
     // 不能动的几处，按种类：「引文不能改：（Campbell 等，1954）、（Niemi 等，1991）」
+    // 行内公式（1.2.0）上面的「公式 `$…$`」已经列了，不再列一遍
     let mut kinds: Vec<&str> = Vec::new();
-    for l in &p.locked {
+    for l in p.locked.iter().filter(|l| l.kind != "公式") {
         if !kinds.contains(&l.kind) {
             kinds.push(l.kind);
         }

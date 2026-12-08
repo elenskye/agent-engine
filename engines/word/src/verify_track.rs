@@ -43,6 +43,8 @@ pub(crate) struct Want {
     pub(crate) added: Vec<Vec<(char, Flags)>>,
     /// 段落属性可以变（正文；格子、脚注、页眉页脚不行）
     pub(crate) props: bool,
+    /// 「全部接受」这一段的行内公式：（前面有几个字，LaTeX 的记号）
+    pub(crate) math: Vec<(usize, Vec<String>)>,
 }
 
 /// 一个改了的部件
@@ -99,8 +101,18 @@ struct In {
     ins: bool,
 }
 
-/// 一段的字（取字的规矩照「读」：制表符、换行、不断行连字符算，图、文本框、公式不算）
-fn chars(n: Node, view: View, f: Flags, at: In, out: &mut Chars) -> Result<(), String> {
+/// 一段的公式：（前面有几个字，LaTeX 的记号）
+type Maths = Vec<(usize, Vec<String>)>;
+
+/// 一段的字（取字的规矩照「读」：制表符、换行、不断行连字符算，图、文本框、公式不算；公式另记在 `math`）
+fn chars(
+    n: Node,
+    view: View,
+    f: Flags,
+    at: In,
+    out: &mut Chars,
+    math: &mut Maths,
+) -> Result<(), String> {
     let shown = match view {
         View::Accept => !at.del,
         View::Reject => !at.ins,
@@ -132,8 +144,8 @@ fn chars(n: Node, view: View, f: Flags, at: In, out: &mut Chars) -> Result<(), S
                         out.push((ch, f, false));
                     }
                 }
-                "del" | "moveFrom" => chars(c, view, f, In { del: true, ..at }, out)?,
-                "ins" | "moveTo" => chars(c, view, f, In { ins: true, ..at }, out)?,
+                "del" | "moveFrom" => chars(c, view, f, In { del: true, ..at }, out, math)?,
+                "ins" | "moveTo" => chars(c, view, f, In { ins: true, ..at }, out, math)?,
                 "pPr" | "rPr" | "drawing" | "pict" | "object" | "txbxContent" => {}
                 "r" => {
                     let rpr = child(c, "rPr");
@@ -142,22 +154,48 @@ fn chars(n: Node, view: View, f: Flags, at: In, out: &mut Chars) -> Result<(), S
                         (View::Reject, Some(ch)) => flags(child(ch, "rPr")),
                         _ => flags(rpr),
                     };
-                    chars(c, view, rf, at, out)?;
+                    chars(c, view, rf, at, out, math)?;
                 }
-                _ => chars(c, view, f, at, out)?,
+                _ => chars(c, view, f, at, out, math)?,
             }
         } else if ns == Some(NS_M) {
+            let list: Vec<Node> = match name {
+                "oMath" => vec![c],
+                "oMathPara" => c
+                    .children()
+                    .filter(|x| x.tag_name().name() == "oMath")
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if shown {
+                for m in list {
+                    let latex = crate::math::latex_of(m).0;
+                    math.push((out.len(), crate::math::tokens(&latex)));
+                }
+            }
         } else if name != "AlternateContent" {
-            chars(c, view, f, at, out)?;
+            chars(c, view, f, at, out, math)?;
         }
     }
     Ok(())
 }
 
-fn view_of(p: Node, view: View) -> Result<Chars, String> {
-    let mut out = Vec::new();
-    chars(p, view, Flags::default(), In::default(), &mut out)?;
-    Ok(out)
+fn walk(p: Node, view: View) -> Result<(Chars, Maths), String> {
+    let (mut out, mut math) = (Vec::new(), Vec::new());
+    chars(
+        p,
+        view,
+        Flags::default(),
+        In::default(),
+        &mut out,
+        &mut math,
+    )?;
+    Ok((out, math))
+}
+
+/// 一段的公式（全部接受或全部拒绝以后）：（前面有几个字，LaTeX 的记号）。直接改的核对也用
+pub(crate) fn formulas(p: Node, accept: bool) -> Result<Maths, String> {
+    Ok(walk(p, if accept { View::Accept } else { View::Reject })?.1)
 }
 
 /// 段落标记：插入、删除，还是没标
@@ -192,7 +230,10 @@ fn props(src: &str, p: Node, view: View) -> Vec<String> {
 }
 
 /// 一组里的段
-fn scope_paras<'a, 'i>(tree: &'a roxmltree::Document<'i>, scope: &Scope) -> Vec<Node<'a, 'i>> {
+pub(crate) fn scope_paras<'a, 'i>(
+    tree: &'a roxmltree::Document<'i>,
+    scope: &Scope,
+) -> Vec<Node<'a, 'i>> {
     let root = match scope {
         Scope::Body => tree.descendants().find(|n| is(n, "body")),
         Scope::Note { endnote, id } => {
@@ -449,10 +490,11 @@ fn check_group(
     if mark(a)? != Mark::Normal {
         return Err(format!("{what}：原来就带修订"));
     }
-    let old = view_of(a, View::Reject)?;
+    let (old, old_math) = walk(a, View::Reject)?;
     let old_props = props(a_src, a, View::Reject);
     let last = group.len() - 1;
     let mut reject: Chars = Vec::new();
+    let mut reject_math: Maths = Vec::new();
     for (k, p) in group.iter().enumerate() {
         let want_mark = if w.deleted {
             Mark::Deleted
@@ -472,15 +514,24 @@ fn check_group(
         } else {
             &w.added[k - 1]
         };
-        same(
-            &view_of(*p, View::Accept)?,
-            want,
-            &format!("{what}（全部接受，第 {} 段）", k + 1),
-        )?;
+        let (acc, acc_math) = walk(*p, View::Accept)?;
+        same(&acc, want, &format!("{what}（全部接受，第 {} 段）", k + 1))?;
+        let want_math: &[(usize, Vec<String>)] = if k == 0 && !w.deleted { &w.math } else { &[] };
+        if acc_math != want_math {
+            return Err(format!(
+                "{what}（全部接受，第 {} 段）：公式或它的位置不对",
+                k + 1
+            ));
+        }
         if !w.props && props(b_src, *p, View::Accept) != old_props {
             return Err(format!("{what}：段落属性不该变"));
         }
-        reject.extend(view_of(*p, View::Reject)?);
+        let (rej, rej_math) = walk(*p, View::Reject)?;
+        reject_math.extend(rej_math.into_iter().map(|(at, t)| (at + reject.len(), t)));
+        reject.extend(rej);
+    }
+    if reject_math != old_math {
+        return Err(format!("{what}（全部拒绝）：公式或它的位置和原来不一样"));
     }
     // 全部拒绝：插入的段落标记并回去，字、格式、段落属性（并出来的用最后一段的）和原来一样
     let want: Vec<(char, Flags)> = old.iter().map(|x| (x.0, x.1)).collect();
@@ -546,6 +597,7 @@ mod tests {
                 chars: "abX def!".chars().map(|c| (c, Flags::default())).collect(),
                 added: Vec::new(),
                 props: true,
+                math: Vec::new(),
             }],
         }];
         let new = Package::read(&out.bytes).unwrap();
