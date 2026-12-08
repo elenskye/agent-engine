@@ -225,7 +225,9 @@ pub(crate) fn view(xml: &str, accept: &dyn Fn(usize) -> bool) -> Result<View, St
             let name = d.tag_name().name();
             if ns == Some(NS_W) {
                 match name {
-                    "t" | "delText" => text.push_str(d.text().unwrap_or("")),
+                    "t" => text.push_str(d.text().unwrap_or("")),
+                    // 删掉的字只在删除、移走里面才算（别处的 Word 不显示）
+                    "delText" if in_removal(d) => text.push_str(d.text().unwrap_or("")),
                     "tab" => text.push('\t'),
                     "br" | "cr" => text.push('\n'),
                     "noBreakHyphen" => text.push('-'),
@@ -263,6 +265,238 @@ pub(crate) fn view(xml: &str, accept: &dyn Fn(usize) -> bool) -> Result<View, St
 pub(crate) fn count(xml: &str) -> Result<usize, String> {
     let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
     Ok(rev_elements(&tree).len())
+}
+
+/// 拿掉一块内容时照样留在原处的标记：书签、批注起止、权限、移动和 customXml 的范围标记
+/// （移动的范围标记是这次要做的那条移动的，就跟着去掉）
+pub(crate) const HOISTED: &[&str] = &[
+    "bookmarkStart",
+    "bookmarkEnd",
+    "commentRangeStart",
+    "commentRangeEnd",
+    "permStart",
+    "permEnd",
+    "moveFromRangeStart",
+    "moveFromRangeEnd",
+    "moveToRangeStart",
+    "moveToRangeEnd",
+    "customXmlInsRangeStart",
+    "customXmlInsRangeEnd",
+    "customXmlDelRangeStart",
+    "customXmlDelRangeEnd",
+    "customXmlMoveFromRangeStart",
+    "customXmlMoveFromRangeEnd",
+    "customXmlMoveToRangeStart",
+    "customXmlMoveToRangeEnd",
+];
+
+/// 拿掉一块内容时，`n` 自己要留（`acted`：这个修订元素是这次要做的）：留的标记、带批注引用的 run
+pub(crate) fn hoisted(n: Node, acted: &dyn Fn(Node) -> bool) -> bool {
+    (n.is_element()
+        && n.tag_name().namespace() == Some(NS_W)
+        && HOISTED.contains(&n.tag_name().name())
+        && !acted(n))
+        || (is(&n, "r") && n.children().any(|c| is(&c, "commentReference")))
+}
+
+/// 拿掉 `root` 时 `d`（`root` 里面的）还在：它自己或它到 `root` 之间的祖先是留下来的
+pub(crate) fn survives(d: Node, root: Node, acted: &dyn Fn(Node) -> bool) -> bool {
+    for a in d.ancestors() {
+        if a == root {
+            return false;
+        }
+        if hoisted(a, acted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 在包着字的删除、移走里面
+fn in_removal(n: Node) -> bool {
+    n.ancestors()
+        .skip(1)
+        .any(|a| wraps(a) && (is(&a, "del") || is(&a, "moveFrom")))
+}
+
+/// 不在删除、移走里面的 `w:delText`、`w:delInstrText` 有几个（Word 不显示，字和域代码其实丢了）
+pub(crate) fn stray(xml: &str) -> Result<usize, String> {
+    let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
+    Ok(tree
+        .descendants()
+        .filter(|n| (is(n, "delText") || is(n, "delInstrText")) && !in_removal(*n))
+        .count())
+}
+
+/// 决定：第 k 个修订元素接受（`Some(true)`）、拒绝（`Some(false)`）、不动（`None`）
+pub(crate) type Decide<'a> = &'a dyn Fn(usize) -> Option<bool>;
+
+/// 包着字的修订照决定拿掉（接受的删除、移走，拒绝的插入、移到）
+fn hidden_by(n: Node, k: usize, dec: Decide) -> bool {
+    wraps(n) && dec(k).is_some_and(|a| !shows(n, k, &|_| a))
+}
+
+/// 新部件该有几个修订元素：旧的减去要做的，再减去里面全拿掉、自己空了的外层（不留空的 `w:ins` / `w:del`）
+pub(crate) fn expected_count(xml: &str, dec: Decide) -> Result<usize, String> {
+    let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
+    let keys = index(&tree);
+    let acted_node = |n: Node| keys.get(&n.id()).is_some_and(|&k| dec(k).is_some());
+    fn emptied(
+        n: Node,
+        keys: &HashMap<NodeId, usize>,
+        dec: Decide,
+        acted: &dyn Fn(Node) -> bool,
+    ) -> bool {
+        let Some(&k) = keys.get(&n.id()) else {
+            return false;
+        };
+        if !wraps(n) || dec(k).is_some() {
+            return false;
+        }
+        let kids: Vec<Node> = n.children().filter(|c| c.is_element()).collect();
+        !kids.is_empty()
+            && kids.iter().all(|c| {
+                let gone = keys.get(&c.id()).is_some_and(|&kc| hidden_by(*c, kc, dec))
+                    && !c
+                        .descendants()
+                        .skip(1)
+                        .any(|d| d.is_element() && hoisted(d, acted));
+                gone || emptied(*c, keys, dec, acted)
+            })
+    }
+    let elems = rev_elements(&tree);
+    let acted = elems.iter().filter(|n| acted_node(**n)).count();
+    let empty = elems
+        .iter()
+        .filter(|n| emptied(**n, &keys, dec, &acted_node))
+        .count();
+    Ok(elems.len() - acted - empty)
+}
+
+/// 属性的外层、它的格式修订、外层里不跟着格式修订走的（拒绝时照留）
+const HOLDERS: &[(&str, &str, &[&str])] = &[
+    ("rPr", "rPrChange", &["ins", "del", "moveFrom", "moveTo"]),
+    ("pPr", "pPrChange", &["rPr", "sectPr"]),
+    (
+        "sectPr",
+        "sectPrChange",
+        &["headerReference", "footerReference"],
+    ),
+    ("tblPr", "tblPrChange", &[]),
+    ("tcPr", "tcPrChange", &[]),
+    ("trPr", "trPrChange", &["ins", "del"]),
+    ("tblGrid", "tblGridChange", &[]),
+];
+
+/// 属性外层的样子：（父元素名，外层名，除了照留的那几样以外的子元素原文）。旧部件照决定算（接受的格式修订去掉，
+/// 拒绝的换成里面存的旧属性；拿掉了的、里面还有别的要做的修订的不算），新部件照原样
+pub(crate) fn holders(
+    xml: &str,
+    dec: Option<Decide>,
+) -> Result<HashMap<(String, String, String), usize>, String> {
+    let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
+    let keys = index(&tree);
+    let acted = |n: Node| keys.get(&n.id()).and_then(|&k| dec.and_then(|d| d(k)));
+    let row_gone = |tr: Node| {
+        tr.children()
+            .filter(|c| is(c, "trPr"))
+            .flat_map(|pr| pr.children())
+            .any(|m| {
+                keys.get(&m.id())
+                    .is_some_and(|&k| dec.is_some_and(|d| hidden_row(m, k, d)))
+            })
+    };
+    let gone = |n: Node| {
+        dec.is_some()
+            && n.ancestors().any(|a| {
+                keys.get(&a.id())
+                    .is_some_and(|&k| dec.is_some_and(|d| hidden_by(a, k, d)))
+                    || (is(&a, "tr") && row_gone(a))
+                    || (is(&a, "tbl") && {
+                        let trs: Vec<Node> = a.children().filter(|c| is(c, "tr")).collect();
+                        !trs.is_empty() && trs.iter().all(|t| row_gone(*t))
+                    })
+                    || (is(&a, "pPr")
+                        && a.parent().is_some_and(|p| is(&p, "p"))
+                        && a.children()
+                            .filter(|c| is(c, "rPr"))
+                            .flat_map(|r| r.children())
+                            .any(|m| {
+                                m.is_element()
+                                    && matches!(
+                                        m.tag_name().name(),
+                                        "ins" | "del" | "moveFrom" | "moveTo"
+                                    )
+                                    && acted(m).is_some_and(|acc| {
+                                        matches!(m.tag_name().name(), "ins" | "moveTo") != acc
+                                    })
+                            }))
+            })
+    };
+    let mut out: HashMap<(String, String, String), usize> = HashMap::new();
+    for h in tree.descendants().filter(|n| n.is_element()) {
+        let Some((name, change, keep)) = HOLDERS
+            .iter()
+            .find(|(h_, _, _)| is(&h, h_))
+            .map(|(a, b, c)| (*a, *b, *c))
+        else {
+            continue;
+        };
+        let Some(parent) = h.parent().filter(|p| p.is_element()) else {
+            continue;
+        };
+        if parent.tag_name().namespace() != Some(NS_W)
+            || parent.tag_name().name().ends_with("Change")
+            || in_fallback(h)
+            || gone(h)
+        {
+            continue;
+        }
+        let ch = h.children().find(|c| is(c, change));
+        let rest: Vec<Node> = h
+            .children()
+            .filter(|c| c.is_element() && !keep.iter().any(|k| is(c, k)))
+            .collect();
+        // 里面还有别的要做的修订：样子说不准，不算
+        if dec.is_some()
+            && rest
+                .iter()
+                .filter(|c| Some(**c) != ch)
+                .any(|c| c.descendants().any(|d| acted(d).is_some()))
+        {
+            continue;
+        }
+        let mut sig = String::new();
+        match ch.and_then(|c| acted(c).map(|a| (c, a))) {
+            Some((c, false)) => {
+                for o in c
+                    .children()
+                    .filter(|x| x.is_element())
+                    .flat_map(|old| old.children().filter(|x| x.is_element()))
+                {
+                    sig.push_str(&xml[o.range()]);
+                }
+            }
+            Some((c, true)) => {
+                for o in rest.iter().filter(|x| **x != c) {
+                    sig.push_str(&xml[o.range()]);
+                }
+            }
+            None => {
+                for o in &rest {
+                    sig.push_str(&xml[o.range()]);
+                }
+            }
+        }
+        *out.entry((parent.tag_name().name().to_string(), name.to_string(), sig))
+            .or_default() += 1;
+    }
+    Ok(out)
+}
+
+/// 行上的插入删除照决定拿掉了这一行
+fn hidden_row(m: Node, k: usize, dec: Decide) -> bool {
+    (is(&m, "ins") || is(&m, "del")) && dec(k).is_some_and(|a| !shows(m, k, &|_| a))
 }
 
 /// 没碰的段原样：旧部件里不含要动的修订元素（`acted(k)`）、不在要动的行和表格里、前一段的段落标记不动的段，

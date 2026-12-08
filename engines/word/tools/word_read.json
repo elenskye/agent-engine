@@ -51,7 +51,7 @@
           "revisions"
         ],
         "description": "读哪几样：正文、脚注尾注、页眉页脚、批注、修订",
-        "details": "body 正文（含表格、文本框），notes 脚注和尾注，headers 页眉页脚，comments 批注，revisions 修订（插入、删除、移动、格式改动，跟着正文列）"
+        "details": "body 正文（含表格、文本框），notes 脚注和尾注，headers 页眉页脚，comments 批注，revisions 修订（插入、删除、移动、格式改动；和 body 一起时跟着这次读到的正文列，不带 body 时全部列出，位置照样写段落编号）"
       },
       "view": {
         "type": "string",

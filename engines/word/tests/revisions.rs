@@ -745,3 +745,282 @@ fn the_check_catches_broken_files() {
     );
     assert!(revise::verify_revised(&old, &good, &[(3, Action::Reject)]).is_err());
 }
+
+// ---------- 审核 B 修的几处 ----------
+
+const JIA: &str = r#"w:author="甲" w:date="2026-12-01T00:00:00Z""#;
+const YI: &str = r#"w:author="乙" w:date="2026-12-02T00:00:00Z""#;
+
+fn xml_of(bytes: &[u8]) -> String {
+    Package::read(bytes)
+        .unwrap()
+        .get_str("word/document.xml")
+        .unwrap()
+}
+
+fn ops(accept: &[usize], reject: &[usize]) -> ReviseOps {
+    ReviseOps {
+        accept: accept.to_vec(),
+        reject: reject.to_vec(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn merging_keeps_other_mark_revisions_or_refuses() {
+    // 第 1 段的段落属性里：段落标记删除（甲）、段落标记的格式（乙）、段落格式（乙）
+    let body = format!(
+        r#"<w:p><w:pPr><w:jc w:val="right"/><w:rPr><w:del w:id="3" {JIA}/><w:rPrChange w:id="4" {YI}><w:rPr><w:b/></w:rPr></w:rPrChange></w:rPr><w:pPrChange w:id="5" {YI}><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>第一段</w:t></w:r></w:p><w:p><w:r><w:t>第二段</w:t></w:r></w:p><w:p><w:ins w:id="6" {JIA}><w:r><w:t>好的</w:t></w:r></w:ins></w:p>"#
+    );
+    let d = Document::open(&tiny(&body)).unwrap();
+    let r = all(&d);
+    assert_eq!(r.counts.revisions, 4);
+    let mark = r
+        .revisions
+        .iter()
+        .find(|x| x.kind == RevKind::Paragraph)
+        .unwrap()
+        .index;
+    let ins = r
+        .revisions
+        .iter()
+        .find(|x| x.kind == RevKind::Insert)
+        .unwrap()
+        .index;
+    let others: Vec<usize> = (1..=4).filter(|n| *n != mark && *n != ins).collect();
+    // 只接受并段：拒绝，写清还有哪几条
+    let out = revise::apply(&d, &ops(&[mark, ins], &[])).unwrap();
+    assert_eq!(numbers(&out), [ins]);
+    assert_eq!(out.rejected[0].revision, mark);
+    let why = &out.rejected[0].why;
+    assert!(why.contains("段落标记上还有修订"), "{why}");
+    for n in &others {
+        assert!(why.contains(&n.to_string()), "{why}");
+    }
+    assert_eq!(out.left, 3);
+    // 一起决定：照做
+    let out = revise::apply(&d, &every(Action::Accept)).unwrap();
+    assert_eq!(out.changed.len(), 4);
+    assert_eq!(out.left, 0);
+    assert_eq!(plains(&out.bytes)[0], "第一段第二段");
+}
+
+#[test]
+fn the_check_counts_revisions() {
+    // 一段里有插入（修订 1）和字的格式（修订 2）：只接受 1，却把 2 也去掉了
+    let body = format!(
+        r#"<w:p><w:ins w:id="1" {JIA}><w:r><w:t>插入</w:t></w:r></w:ins><w:r><w:rPr><w:b/><w:rPrChange w:id="2" {YI}><w:rPr/></w:rPrChange></w:rPr><w:t>加粗</w:t></w:r></w:p>"#
+    );
+    let old = Document::open(&tiny(&body)).unwrap();
+    let good = revise::apply(&old, &ops(&[1], &[])).unwrap().bytes;
+    assert_eq!(
+        revise::verify_revised(&old, &good, &[(1, Action::Accept)]),
+        Ok(())
+    );
+    let bad = tamper(
+        &good,
+        "word/document.xml",
+        &format!(r#"<w:rPrChange w:id="2" {YI}><w:rPr/></w:rPrChange>"#),
+        "",
+    );
+    let e = revise::verify_revised(&old, &bad, &[(1, Action::Accept)]).unwrap_err();
+    assert!(e.contains("修订元素"), "{e}");
+}
+
+#[test]
+fn the_check_catches_deleted_text_left_outside_deletions() {
+    let old = doc();
+    let done: Vec<(usize, Action)> = (1..=17).map(|n| (n, Action::Reject)).collect();
+    let good = run(every(Action::Reject)).bytes;
+    assert_eq!(revise::verify_revised(&old, &good, &done), Ok(()));
+    // 拒绝删除时 delText 没换回 t
+    let bad = tamper(
+        &good,
+        "word/document.xml",
+        r#"<w:t xml:space="preserve">多余的</w:t>"#,
+        r#"<w:delText xml:space="preserve">多余的</w:delText>"#,
+    );
+    assert!(revise::verify_revised(&old, &bad, &done).is_err());
+    // 域代码没换回 instrText
+    let bad = tamper(
+        &good,
+        "word/document.xml",
+        r#"<w:instrText xml:space="preserve"> DATE </w:instrText>"#,
+        r#"<w:delInstrText xml:space="preserve"> DATE </w:delInstrText>"#,
+    );
+    let e = revise::verify_revised(&old, &bad, &done).unwrap_err();
+    assert!(e.contains("删掉的字"), "{e}");
+}
+
+#[test]
+fn the_check_looks_at_rejected_properties() {
+    let old = doc();
+    let good = run(ops(&[], &[11])).bytes;
+    assert_eq!(
+        revise::verify_revised(&old, &good, &[(11, Action::Reject)]),
+        Ok(())
+    );
+    // 拒绝样式的改动，却把新样式留着
+    let xml = xml_of(&good);
+    let at = xml.find("改了样式的段").unwrap();
+    let start = xml[..at].rfind("<w:pPr").unwrap();
+    let end = start + xml[start..].find("</w:pPr>").unwrap() + 8;
+    assert!(end < at, "{}", &xml[start..at]);
+    let bad = tamper(
+        &good,
+        "word/document.xml",
+        &xml[start..end],
+        r#"<w:pPr><w:pStyle w:val="Heading2"/></w:pPr>"#,
+    );
+    let e = revise::verify_revised(&old, &bad, &[(11, Action::Reject)]).unwrap_err();
+    assert!(e.contains("属性"), "{e}");
+}
+
+#[test]
+fn listing_revisions_without_the_body_lists_them_all() {
+    for parts in [json!(["revisions"]), json!(["notes", "revisions"])] {
+        let out = call("word_read", json!({ "file": FILE, "parts": parts })).unwrap();
+        let list = out.data["revisions"].as_array().unwrap();
+        assert_eq!(list.len(), 17, "{}", out.text);
+        assert_eq!(list[0]["label"], "第 2 段");
+        assert!(out.text.contains("修订 3 · 林青"), "{}", out.text);
+    }
+}
+
+#[test]
+fn dropping_a_table_next_to_a_merge_is_refused_with_a_reason() {
+    let body = format!(
+        r#"<w:p><w:pPr><w:rPr><w:del w:id="8" {JIA}/></w:rPr></w:pPr><w:r><w:t>接表格</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="10" {JIA}/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>唯一的行</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>表后</w:t></w:r></w:p><w:p><w:ins w:id="11" {YI}><w:r><w:t>好的</w:t></w:r></w:ins></w:p>"#
+    );
+    let d = Document::open(&tiny(&body)).unwrap();
+    let r = all(&d);
+    let kinds: Vec<RevKind> = r.revisions.iter().map(|x| x.kind).collect();
+    assert_eq!(kinds, [RevKind::Paragraph, RevKind::Row, RevKind::Insert]);
+    // 行里的段不能直接改（L5）
+    assert_eq!(r.paras[1].fixed, Some("修订"));
+    let out = revise::apply(&d, &ops(&[3], &[2])).unwrap();
+    assert_eq!(numbers(&out), [3]);
+    assert_eq!(out.rejected[0].revision, 2);
+    assert!(out.rejected[0].why.contains("修订 1"), "{:?}", out.rejected);
+    // 一起处理（拒绝段落标记的删除）：表格删了
+    let out = revise::apply(&d, &ops(&[], &[1, 2])).unwrap();
+    assert_eq!(numbers(&out), [1, 2]);
+    assert_eq!(plains(&out.bytes), ["接表格", "表后", "好的"]);
+}
+
+#[test]
+fn nested_revisions_leave_no_empty_wrapper_and_go_together() {
+    let body = format!(
+        r#"<w:p><w:r><w:t>前</w:t></w:r><w:ins w:id="1" {JIA}><w:del w:id="2" {YI}><w:r><w:delText>嵌套</w:delText></w:r></w:del></w:ins><w:r><w:t>后</w:t></w:r></w:p>"#
+    );
+    let d = Document::open(&tiny(&body)).unwrap();
+    assert_eq!(all(&d).counts.revisions, 2);
+    // 只接受里面的删除：外面空了的插入整个去掉，不算还剩
+    let out = revise::apply(&d, &ops(&[2], &[])).unwrap();
+    assert_eq!(out.left, 0);
+    let xml = xml_of(&out.bytes);
+    assert!(!xml.contains("<w:ins"), "{xml}");
+    // 只拒绝外面的插入：里面的删除会跟着没了，拒绝
+    let e = revise::apply(&d, &ops(&[], &[1])).unwrap_err();
+    assert_eq!(e.kind(), "not_editable");
+    assert!(e.to_string().contains("修订 2"), "{e}");
+    let out = revise::apply(&d, &ops(&[2], &[1])).unwrap();
+    assert_eq!(plains(&out.bytes), ["前后"]);
+}
+
+#[test]
+fn deletion_comes_before_the_insertion_that_carries_a_mark() {
+    let body = format!(
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="3" {JIA}/></w:rPr></w:pPr><w:r><w:t>有三个</w:t></w:r><w:del w:id="1" {JIA}><w:r><w:delText>。</w:delText></w:r></w:del><w:ins w:id="2" {JIA}><w:r><w:t>：</w:t></w:r></w:ins></w:p><w:p><w:ins w:id="4" {JIA}><w:r><w:t>新加的一段。</w:t></w:r></w:ins></w:p><w:p><w:r><w:t>结束</w:t></w:r></w:p>"#
+    );
+    let r = all(&Document::open(&tiny(&body)).unwrap());
+    let got: Vec<(usize, RevKind, &str)> = r
+        .revisions
+        .iter()
+        .map(|x| (x.index, x.kind, x.text.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, RevKind::Delete, "。"),
+            (2, RevKind::Insert, "：新加的一段。")
+        ]
+    );
+}
+
+#[test]
+fn revision_tags_with_odd_whitespace_are_found() {
+    for gap in ["\n ", "\t", "\r\n\t"] {
+        let body = format!(
+            r#"<w:p><w:r><w:t>前</w:t></w:r><w:ins{gap}w:id="1" {JIA}><w:r><w:t>插</w:t></w:r></w:ins></w:p><w:p><w:r><w:t>结束</w:t></w:r></w:p>"#
+        );
+        let d = Document::open(&tiny(&body)).unwrap();
+        assert_eq!(all(&d).counts.revisions, 1, "{gap:?}");
+        let out = revise::apply(&d, &every(Action::Accept)).unwrap();
+        assert_eq!(out.left, 0);
+    }
+}
+
+#[test]
+fn other_ranges_inside_removed_text_stay() {
+    // 删掉的字里夹着另一次移动的开头、customXml 的范围标记
+    let body = format!(
+        r#"<w:p><w:r><w:t>前</w:t></w:r><w:del w:id="1" {YI}><w:r><w:delText>删</w:delText></w:r><w:moveFromRangeStart w:id="20" {JIA} w:name="mv"/><w:customXmlInsRangeStart w:id="30" {JIA}/><w:customXmlInsRangeEnd w:id="30"/></w:del><w:moveFrom w:id="21" {JIA}><w:r><w:t>挪走</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="20"/></w:p><w:p><w:moveToRangeStart w:id="22" {JIA} w:name="mv"/><w:moveTo w:id="23" {JIA}><w:r><w:t>挪走</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="22"/></w:p>"#
+    );
+    let d = Document::open(&tiny(&body)).unwrap();
+    let r = all(&d);
+    let del = r
+        .revisions
+        .iter()
+        .find(|x| x.kind == RevKind::Delete)
+        .unwrap()
+        .index;
+    let out = revise::apply(&d, &ops(&[del], &[])).unwrap();
+    let xml = xml_of(&out.bytes);
+    assert!(xml.contains(r#"<w:moveFromRangeStart w:id="20""#), "{xml}");
+    assert!(xml.contains("customXmlInsRangeStart"), "{xml}");
+    // 移动照样能做，范围标记一起去掉
+    let left = Document::open(&out.bytes).unwrap();
+    let out = revise::apply(&left, &every(Action::Accept)).unwrap();
+    assert!(!xml_of(&out.bytes).contains("moveFromRange"));
+}
+
+#[test]
+fn revisions_in_comments_are_mentioned() {
+    let mut pkg = samples::build_revisions();
+    let c = pkg.get_str("word/comments.xml").unwrap();
+    let at = c.find("这几个字要删吗？").unwrap();
+    let start = c[..at].rfind("<w:r>").unwrap();
+    let end = at + c[at..].find("</w:r>").unwrap() + 6;
+    let new = format!(
+        r#"{}<w:ins w:id="900" {JIA}>{}</w:ins>{}"#,
+        &c[..start],
+        &c[start..end],
+        &c[end..]
+    );
+    pkg.set("word/comments.xml", new.into_bytes());
+    let file = "samples/out/revisions-comments-test.docx";
+    std::fs::create_dir_all("samples/out").unwrap();
+    std::fs::write(file, pkg.write().unwrap()).unwrap();
+    let out = call("word_revise", json!({ "file": file, "all": "accept" })).unwrap();
+    assert_eq!(out.data["left"], 0);
+    assert_eq!(out.data["in_comments"], 1);
+    assert!(out.text.contains("批注里还有 1 处修订"), "{}", out.text);
+    assert!(!out.text.contains("新文件里没有修订了"), "{}", out.text);
+}
+
+#[test]
+fn row_and_paragraph_format_text_is_the_accepted_text() {
+    let body = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="1" {JIA}/></w:trPr><w:tc><w:p><w:del w:id="2" {JIA}><w:r><w:delText>唯一</w:delText></w:r></w:del><w:ins w:id="3" {JIA}><w:r><w:t>改过</w:t></w:r></w:ins><w:r><w:t>的行</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pPrChange w:id="4" {YI}><w:pPr/></w:pPrChange></w:pPr><w:del w:id="5" {JIA}><w:r><w:delText>旧标题</w:delText></w:r></w:del><w:r><w:t>详见</w:t></w:r></w:p>"#
+    );
+    let r = all(&Document::open(&tiny(&body)).unwrap());
+    let row = r.revisions.iter().find(|x| x.kind == RevKind::Row).unwrap();
+    assert_eq!(row.text, "改过的行");
+    let fmt = r
+        .revisions
+        .iter()
+        .find(|x| x.kind == RevKind::Format)
+        .unwrap();
+    assert_eq!(fmt.text, "详见");
+}

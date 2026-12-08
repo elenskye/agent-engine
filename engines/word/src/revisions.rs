@@ -291,21 +291,7 @@ pub fn scan(pkg: &Package, main: &str) -> Result<Scan> {
         let Ok(xml) = pkg.get_str(&part) else {
             continue;
         };
-        // 一眼看得出没有修订元素的部件不解析（带不带前缀都认）
-        let maybe = [
-            "ins ",
-            "ins/",
-            "del ",
-            "del/",
-            "Change",
-            "move",
-            "cellIns",
-            "cellDel",
-            "cellMerge",
-        ]
-        .iter()
-        .any(|k| xml.contains(k));
-        if !maybe {
+        if !maybe_revisions(&xml) {
             continue;
         }
         let base = out.revs.len();
@@ -329,6 +315,22 @@ pub fn scan(pkg: &Package, main: &str) -> Result<Scan> {
         }
     }
     Ok(out)
+}
+
+/// 一眼看得出没有修订元素的部件不解析：`ins`、`del` 后面跟空白（空格、制表符、换行）、`/` 或 `>`，
+/// 或者有 `Change`、`move`、`cellIns` 这类字样（带不带前缀都认；多认了只是多解析一次）
+pub(crate) fn maybe_revisions(xml: &str) -> bool {
+    ["Change", "move", "cellIns", "cellDel", "cellMerge"]
+        .iter()
+        .any(|k| xml.contains(k))
+        || ["ins", "del"].iter().any(|k| {
+            xml.match_indices(k).any(|(i, _)| {
+                xml[i + k.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace() || c == '/' || c == '>')
+            })
+        })
 }
 
 struct Names<'a> {
@@ -366,6 +368,47 @@ fn para_of<'a, 'i>(n: Node<'a, 'i>, last: Option<Node<'a, 'i>>) -> Option<Node<'
 fn text_of(n: Node) -> String {
     let mut s = String::new();
     for d in n.descendants().filter(|d| d.is_element()) {
+        let ns = d.tag_name().namespace();
+        match d.tag_name().name() {
+            "t" | "delText" if ns == Some(NS_W) || ns == Some(NS_M) => {
+                s.push_str(d.text().unwrap_or(""))
+            }
+            "tab" if ns == Some(NS_W) => s.push('\t'),
+            "br" | "cr" if ns == Some(NS_W) => s.push('\n'),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// 包着字的插入删除（不是段落标记、行上的）
+fn wrapper(n: Node) -> bool {
+    n.is_element()
+        && n.tag_name().namespace() == Some(NS_W)
+        && matches!(n.tag_name().name(), "ins" | "del" | "moveFrom" | "moveTo")
+        && n.parent()
+            .is_none_or(|p| !matches!(p.tag_name().name(), "rPr" | "trPr"))
+}
+
+/// 全部接受（`accepted`）或全部拒绝以后看得见的字：删掉的、移走的字只在拒绝时算，插入的、移来的只在接受时算
+fn text_as(n: Node, accepted: bool) -> String {
+    let hidden =
+        |a: Node| wrapper(a) && matches!(a.tag_name().name(), "del" | "moveFrom") == accepted;
+    let mut s = String::new();
+    for d in n.descendants().filter(|d| d.is_element()) {
+        let mut shown = true;
+        for a in d.ancestors() {
+            if hidden(a) {
+                shown = false;
+                break;
+            }
+            if a == n {
+                break;
+            }
+        }
+        if !shown {
+            continue;
+        }
         let ns = d.tag_name().namespace();
         match d.tag_name().name() {
             "t" | "delText" if ns == Some(NS_W) || ns == Some(NS_M) => {
@@ -458,8 +501,8 @@ fn rpr_detail(src: &str, now: Node, was: Option<Node>) -> String {
     out.join("、")
 }
 
-/// 排序用的第一块元素的下标、写好的一条、移动的（一头，范围名）
-type Listed = (usize, Raw, Option<(bool, String)>);
+/// 排序用的位置（字节、第一块元素的下标）、写好的一条、移动的（一头，范围名）
+type Listed = ((usize, usize), Raw, Option<(bool, String)>);
 
 fn p_style<'a>(n: Option<Node<'a, '_>>) -> Option<&'a str> {
     n.and_then(|x| child(x, "pStyle"))
@@ -758,7 +801,8 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
             let tr = pieces[i].0.ancestors().find(|a| is(a, "tr")).unwrap_or(*n0);
             (
                 RevKind::Row,
-                text_of(tr),
+                // 插入的行写接受以后的字，删除的行写原来的字（拒绝以后的），不把删掉的和插入的拼在一起
+                text_as(tr, !f.removes()),
                 if f.removes() {
                     "删除的行"
                 } else {
@@ -817,7 +861,7 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
                                 p.map(|p| {
                                     p.children()
                                         .filter(|c| !is(c, "pPr"))
-                                        .map(text_of)
+                                        .map(|c| text_as(c, true))
                                         .collect()
                                 })
                                 .unwrap_or_default(),
@@ -891,8 +935,21 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
             .and_then(|k| range_marks.get(k))
             .cloned()
             .unwrap_or_default();
+        // 排序：按跟字有关的第一块（段落标记在 `pPr` 里、排在段首，不算）；只有段落标记的按段末
+        let order = idx
+            .iter()
+            .find(|&&i| !matches!(pieces[i].1.role, Role::Mark(_)))
+            .map(|&i| pieces[i].1.at)
+            .or_else(|| {
+                pieces[first]
+                    .0
+                    .ancestors()
+                    .find(|a| is(a, "p"))
+                    .map(|p| p.range().end)
+            })
+            .unwrap_or(p0.at);
         list.push((
-            p0.key,
+            (order, p0.key),
             Raw {
                 index: 0,
                 kind,

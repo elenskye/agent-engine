@@ -911,6 +911,10 @@ fn paragraph(
         .and_then(|pr| child(pr, "vMerge"))
         .is_some_and(|v| wval(v) != Some("restart"));
     let nested = p.ancestors().filter(|a| is(a, "tbl")).count() > 1;
+    // 在插入、删除的行里：拒绝、接受这一行时字跟着整行没了
+    let in_rev_row = p.ancestors().filter(|a| is(a, "tr")).any(|tr| {
+        child(tr, "trPr").is_some_and(|pr| pr.children().any(|c| is(&c, "ins") || is(&c, "del")))
+    });
     let fixed = if let Some(f) = field.filter(|f| f.whole) {
         Some(f.kind)
     } else if textbox || p.ancestors().skip(1).any(|a| is(&a, "txbxContent")) {
@@ -919,7 +923,7 @@ fn paragraph(
         Some("内容控件")
     } else if math && !inline_math {
         Some("公式")
-    } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"]) {
+    } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"]) || in_rev_row {
         Some("修订")
     } else if in_cell && merged {
         Some("和上面的格子合并了")
@@ -1278,6 +1282,42 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         part: "word/document.xml",
         scan: &scan,
     };
+    // 正文段的位置：容器和给人看的标签
+    let place_of = |p: Node, no: usize| -> (Container, String) {
+        let tc = p.ancestors().find(|a| is(a, "tc"));
+        let in_box = p.ancestors().skip(1).any(|a| is(&a, "txbxContent"));
+        match tc {
+            Some(tc) if !in_box => {
+                let tr = tc.ancestors().find(|a| is(a, "tr"));
+                let tbl = tc.ancestors().find(|a| is(a, "tbl"));
+                let t = tbl
+                    .and_then(|t| table_no.get(&t.id()).copied())
+                    .unwrap_or(0);
+                let r = tr.and_then(|r| row_no.get(&r.id()).copied()).unwrap_or(0);
+                let c = col_no.get(&tc.id()).copied().unwrap_or(0);
+                (
+                    Container::Table {
+                        table: t,
+                        row: r,
+                        col: c,
+                    },
+                    format!("表格 {t} 第 {r} 行第 {c} 格（第 {no} 段）"),
+                )
+            }
+            _ if in_box => (Container::TextBox, format!("文本框里（第 {no} 段）")),
+            _ => (Container::Body, format!("第 {no} 段")),
+        }
+    };
+    // 不读正文、只列修订时：正文段的位置也照样登记（修订一节照样全列）
+    if !opts.parts.body && opts.parts.revisions && !scan.is_empty() {
+        for (i, p) in ps.iter().enumerate() {
+            let (container, label) = place_of(*p, i + 1);
+            places.insert(
+                ("word/document.xml".to_string(), p.range().start),
+                (container, i + 1, label, Some(i + 1)),
+            );
+        }
+    }
     let mut paras = Vec::new();
     let mut tables: Vec<TableInfo> = Vec::new();
     let mut next = None;
@@ -1303,34 +1343,13 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             debug_assert_eq!(para.plain, outline.paragraphs[i].text);
             para.para = no;
             para.key = keys[&p.id()].clone();
-            let tc = p.ancestors().find(|a| is(a, "tc"));
-            let in_box = p.ancestors().skip(1).any(|a| is(&a, "txbxContent"));
-            (para.container, para.label) = match tc {
-                Some(tc) if !in_box => {
-                    let tr = tc.ancestors().find(|a| is(a, "tr"));
-                    let tbl = tc.ancestors().find(|a| is(a, "tbl"));
-                    let t = tbl
-                        .and_then(|t| table_no.get(&t.id()).copied())
-                        .unwrap_or(0);
-                    let r = tr.and_then(|r| row_no.get(&r.id()).copied()).unwrap_or(0);
-                    let c = col_no.get(&tc.id()).copied().unwrap_or(0);
-                    if let Some(info) = outline.table_list.get(t.wrapping_sub(1))
-                        && !tables.iter().any(|x| x.index == t)
-                    {
-                        tables.push(info.clone());
-                    }
-                    (
-                        Container::Table {
-                            table: t,
-                            row: r,
-                            col: c,
-                        },
-                        format!("表格 {t} 第 {r} 行第 {c} 格（第 {no} 段）"),
-                    )
-                }
-                _ if in_box => (Container::TextBox, format!("文本框里（第 {no} 段）")),
-                _ => (Container::Body, format!("第 {no} 段")),
-            };
+            (para.container, para.label) = place_of(*p, no);
+            if let Container::Table { table: t, .. } = para.container
+                && let Some(info) = outline.table_list.get(t.wrapping_sub(1))
+                && !tables.iter().any(|x| x.index == t)
+            {
+                tables.push(info.clone());
+            }
             if !scan.is_empty() {
                 places.insert(
                     ("word/document.xml".to_string(), p.range().start),

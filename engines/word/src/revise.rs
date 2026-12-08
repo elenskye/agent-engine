@@ -96,6 +96,13 @@ pub struct Revised {
     /// 段落编号的变化（按改之前的编号）
     pub shifts: Vec<Shift>,
     pub warnings: Vec<String>,
+    /// 批注部件里的修订元素（这个工具不处理，`left` 里不算）
+    #[serde(skip_serializing_if = "is_zero")]
+    pub in_comments: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// 参数对不对：不对交回一句原因（工具报 `bad_args`）
@@ -244,7 +251,20 @@ pub fn apply(doc: &Document, ops: &ReviseOps) -> Result<Revised> {
     let mut warnings: Vec<String> = Vec::new();
     for (part, list) in &by_part {
         let src = pkg.get_str(part)?;
-        let out = revise_part(&src, list).map_err(|e| e.in_part(part))?;
+        // 部件里的修订元素、移动范围标记（字节位置）→ 编号
+        let owner: HashMap<usize, usize> = scan
+            .revs
+            .iter()
+            .filter(|r| r.part == *part)
+            .flat_map(|r| {
+                r.pieces
+                    .iter()
+                    .map(|p| p.at)
+                    .chain(r.ranges.iter().copied())
+                    .map(move |at| (at, r.index))
+            })
+            .collect();
+        let out = revise_part(&src, list, &owner).map_err(|e| e.in_part(part))?;
         for (n, kind, why) in out.refused {
             rejected.push(RevRefused {
                 revision: n,
@@ -311,7 +331,12 @@ pub fn apply(doc: &Document, ops: &ReviseOps) -> Result<Revised> {
         })
         .collect();
     shifts.sort_by_key(|s| s.after);
+    let in_comments = match pkg.get_str("word/comments.xml") {
+        Ok(x) if revisions::maybe_revisions(&x) => vr::count(&x).unwrap_or(0),
+        _ => 0,
+    };
     Ok(Revised {
+        in_comments,
         bytes,
         changed,
         rejected,
@@ -393,13 +418,60 @@ fn fields_paired(nodes: &[Node]) -> bool {
     depth == 0
 }
 
-fn revise_part(src: &str, list: &[(&Raw, Action)]) -> Result<PartOut> {
+/// 一条能做的修订：要拿掉的内容、要并的段、要删的行
+struct Planned<'a, 'i> {
+    index: usize,
+    act: Action,
+    nodes: Vec<(Node<'a, 'i>, Role)>,
+    ranges: Vec<Node<'a, 'i>>,
+    removed: Vec<Node<'a, 'i>>,
+    merges: Vec<Node<'a, 'i>>,
+    rows: Vec<Node<'a, 'i>>,
+}
+
+/// 「修订 3、5」；认不出归属的写成「认不出归属的修订标记」
+fn rev_list(list: &BTreeSet<usize>) -> String {
+    let parts: Vec<String> = list
+        .iter()
+        .filter(|n| **n > 0)
+        .map(usize::to_string)
+        .collect();
+    let mut out = if parts.is_empty() {
+        String::new()
+    } else {
+        format!("修订 {}", parts.join("、"))
+    };
+    if list.contains(&0) {
+        if !out.is_empty() {
+            out.push('、');
+        }
+        out.push_str("认不出归属的修订标记");
+    }
+    out
+}
+
+fn revise_part(
+    src: &str,
+    list: &[(&Raw, Action)],
+    owner: &HashMap<usize, usize>,
+) -> Result<PartOut> {
     let tree = outline::parse(src)?;
     let at: HashMap<usize, Node> = tree
         .descendants()
         .filter(|n| n.is_element())
         .map(|n| (n.range().start, n))
         .collect();
+    let revs: HashSet<NodeId> = vr::rev_elements(&tree).iter().map(|n| n.id()).collect();
+    // 做不了的（编号 → 原因）：先看每条自己，再看做了以后会不会带走别的没做的修订，有就拒绝这一条再从头看
+    let mut late: BTreeMap<usize, String> = BTreeMap::new();
+    let (mut out, planned) = loop {
+        let (out, planned) = plan(&at, list, &late)?;
+        let more = side_effects(&tree, &revs, owner, &planned);
+        if more.is_empty() {
+            break (out, planned);
+        }
+        late.extend(more);
+    };
     let mut em = Em {
         src,
         act: HashMap::new(),
@@ -408,6 +480,86 @@ fn revise_part(src: &str, list: &[(&Raw, Action)]) -> Result<PartOut> {
         drop_tables: HashSet::new(),
         dirty: HashSet::new(),
     };
+    let mut gone_comments: BTreeSet<String> = BTreeSet::new();
+    let mut lost_notes = false;
+    for p in &planned {
+        for (n, _) in &p.nodes {
+            em.act.insert(n.id(), p.act);
+            em.mark_dirty(*n);
+        }
+        for n in &p.ranges {
+            em.act.insert(n.id(), p.act);
+            em.mark_dirty(*n);
+        }
+        for q in &p.merges {
+            em.merge.insert(q.id());
+            em.mark_dirty(*q);
+            out.gone.push((q.range().start, true));
+        }
+        for tr in &p.rows {
+            em.drop_rows.insert(tr.id());
+            em.mark_dirty(*tr);
+            out.gone.extend(
+                tr.descendants()
+                    .filter(|d| is(d, "p"))
+                    .map(|d| (d.range().start, false)),
+            );
+        }
+        for n in &p.removed {
+            for d in n.descendants() {
+                if is(&d, "commentRangeStart") || is(&d, "commentReference") {
+                    gone_comments.insert(d.attribute((NS_W, "id")).unwrap_or("").to_string());
+                }
+                if is(&d, "footnoteReference") || is(&d, "endnoteReference") {
+                    lost_notes = true;
+                }
+            }
+        }
+        out.done.push(p.index);
+    }
+    // 行删光了的表格
+    for tbl in tree.descendants().filter(|n| is(n, "tbl")) {
+        if dropped_table(tbl, &em.drop_rows) {
+            em.drop_tables.insert(tbl.id());
+            em.mark_dirty(tbl);
+        }
+    }
+    if !gone_comments.is_empty() {
+        out.warnings.push(format!(
+            "删掉的字里夹着批注的起止或引用（批注 id {}）：起止和引用留在原处，批注本身留着；批的字删光了的，要不要删批注请用户定。",
+            gone_comments.iter().cloned().collect::<Vec<_>>().join("、")
+        ));
+    }
+    if lost_notes {
+        out.warnings.push(
+            "删掉的字里有脚注或尾注的引用：引用没了，脚注、尾注的字还留在文件里（Word 打开时不显示）。".into(),
+        );
+    }
+    if out.done.is_empty() {
+        out.xml = src.to_string();
+        return Ok(out);
+    }
+    let root = tree.root_element();
+    let mut xml = String::with_capacity(src.len());
+    xml.push_str(&src[..root.range().start]);
+    em.emit(root, false, &mut xml);
+    xml.push_str(&src[root.range().end..]);
+    out.xml = xml;
+    Ok(out)
+}
+
+/// 这张表格的行都要删
+fn dropped_table(tbl: Node, rows: &HashSet<NodeId>) -> bool {
+    let trs: Vec<Node> = tbl.children().filter(|c| is(c, "tr")).collect();
+    !trs.is_empty() && trs.iter().all(|t| rows.contains(&t.id()))
+}
+
+/// 每条先看自己能不能做（`late` 里的照那里的原因不做）
+fn plan<'a, 'i>(
+    at: &HashMap<usize, Node<'a, 'i>>,
+    list: &[(&Raw, Action)],
+    late: &BTreeMap<usize, String>,
+) -> Result<(PartOut, Vec<Planned<'a, 'i>>)> {
     let mut out = PartOut {
         xml: String::new(),
         done: Vec::new(),
@@ -415,11 +567,14 @@ fn revise_part(src: &str, list: &[(&Raw, Action)]) -> Result<PartOut> {
         gone: Vec::new(),
         warnings: Vec::new(),
     };
-    let mut gone_comments: BTreeSet<String> = BTreeSet::new();
-    let mut lost_notes = false;
+    let mut planned = Vec::new();
     for (r, act) in list {
         let act = *act;
         let refuse = |why: String| (r.index, "not_editable", why);
+        if let Some(w) = late.get(&r.index) {
+            out.refused.push(refuse(w.clone()));
+            continue;
+        }
         if r.textbox {
             out.refused.push(refuse(
                 "在文本框里：文本框有给旧版 Word 的副本，两份要一起改，请在 Word 里接受或拒绝"
@@ -427,10 +582,10 @@ fn revise_part(src: &str, list: &[(&Raw, Action)]) -> Result<PartOut> {
             ));
             continue;
         }
-        let nodes: Vec<(Node, &Role)> = r
+        let nodes: Vec<(Node, Role)> = r
             .pieces
             .iter()
-            .filter_map(|p| at.get(&p.at).map(|n| (*n, &p.role)))
+            .filter_map(|p| at.get(&p.at).map(|n| (*n, p.role.clone())))
             .collect();
         if nodes.len() != r.pieces.len() {
             return Err(Error::Internal("修订元素对不上".into()));
@@ -506,73 +661,178 @@ fn revise_part(src: &str, list: &[(&Raw, Action)]) -> Result<PartOut> {
             out.refused.push(refuse(w));
             continue;
         }
-        // 做
-        for (n, _) in &nodes {
-            em.act.insert(n.id(), act);
-            em.mark_dirty(*n);
-        }
-        for b in &r.ranges {
-            if let Some(n) = at.get(b) {
-                em.act.insert(n.id(), act);
-                em.mark_dirty(*n);
-            }
-        }
-        for p in merges {
-            em.merge.insert(p.id());
-            em.mark_dirty(p);
-            out.gone.push((p.range().start, true));
-        }
-        for tr in rows {
-            em.drop_rows.insert(tr.id());
-            em.mark_dirty(tr);
-            out.gone.extend(
-                tr.descendants()
-                    .filter(|d| is(d, "p"))
-                    .map(|d| (d.range().start, false)),
-            );
-        }
-        for n in &removed {
-            for d in n.descendants() {
-                if is(&d, "commentRangeStart") || is(&d, "commentReference") {
-                    gone_comments.insert(d.attribute((NS_W, "id")).unwrap_or("").to_string());
-                }
-                if is(&d, "footnoteReference") || is(&d, "endnoteReference") {
-                    lost_notes = true;
-                }
-            }
-        }
-        out.done.push(r.index);
+        planned.push(Planned {
+            index: r.index,
+            act,
+            ranges: r.ranges.iter().filter_map(|b| at.get(b).copied()).collect(),
+            nodes,
+            removed,
+            merges,
+            rows,
+        });
     }
-    // 行删光了的表格
+    Ok((out, planned))
+}
+
+/// 做了以后会不会带走别的没做的修订（编号 → 原因）：拿掉的内容、删的行、并段去掉的段落属性、拒绝格式修订换掉的
+/// 属性里夹着的修订元素，要这次一起做；删掉整张表格时，表格上的格式修订要一起做，前一段段落标记上的修订要先处理
+/// （不然它并段的对象就从「不能并」变成表后的段）
+fn side_effects(
+    tree: &roxmltree::Document,
+    revs: &HashSet<NodeId>,
+    owner: &HashMap<usize, usize>,
+    planned: &[Planned],
+) -> BTreeMap<usize, String> {
+    let alive: HashSet<usize> = planned.iter().map(|p| p.index).collect();
+    let own = |d: Node| owner.get(&d.range().start).copied().unwrap_or(0);
+    let acted = |d: Node| revs.contains(&d.id()) && alive.contains(&own(d));
+    // `root` 里面（不含 `root`）拿掉的修订元素，不是 `me` 也不是这次做的：归哪几条
+    let others = |root: Node, me: usize, hoist: bool| -> BTreeSet<usize> {
+        root.descendants()
+            .skip(1)
+            .filter(|d| revs.contains(&d.id()))
+            .filter(|d| !hoist || !vr::survives(*d, root, &acted))
+            .map(own)
+            .filter(|o| *o != me && !alive.contains(o))
+            .collect()
+    };
+    let mut more: BTreeMap<usize, String> = BTreeMap::new();
+    for p in planned {
+        let mut why: Vec<String> = Vec::new();
+        let mut hit: BTreeSet<usize> = BTreeSet::new();
+        for n in &p.removed {
+            hit.extend(others(*n, p.index, true));
+        }
+        if !hit.is_empty() {
+            why.push(format!(
+                "要拿掉的字里还有{}，会跟着一起没了，请一起接受或拒绝",
+                rev_list(&hit)
+            ));
+        }
+        let mut hit: BTreeSet<usize> = BTreeSet::new();
+        for tr in &p.rows {
+            hit.extend(others(*tr, p.index, true));
+        }
+        if !hit.is_empty() {
+            why.push(format!(
+                "这一行里还有{}，删了这一行它也没了，请一起处理",
+                rev_list(&hit)
+            ));
+        }
+        let mut hit: BTreeSet<usize> = BTreeSet::new();
+        for q in &p.merges {
+            if let Some(ppr) = child(*q, "pPr") {
+                hit.extend(others(ppr, p.index, false));
+            }
+        }
+        if !hit.is_empty() {
+            why.push(format!(
+                "这一段的段落标记上还有{}，并段会把它们一起去掉，请一起处理",
+                rev_list(&hit)
+            ));
+        }
+        let mut hit: BTreeSet<usize> = BTreeSet::new();
+        if p.act == Action::Reject {
+            for (n, role) in &p.nodes {
+                let Role::Change(_) = role else { continue };
+                let Some(holder) = n.parent() else { continue };
+                let keep = keeps(holder.tag_name().name());
+                for c in holder
+                    .children()
+                    .filter(|c| c.is_element() && *c != *n && !keep.iter().any(|k| is(c, k)))
+                {
+                    hit.extend(
+                        c.descendants()
+                            .filter(|d| revs.contains(&d.id()))
+                            .map(own)
+                            .filter(|o| *o != p.index && !alive.contains(o)),
+                    );
+                }
+            }
+        }
+        if !hit.is_empty() {
+            why.push(format!(
+                "换回旧属性会去掉同一层属性里的{}，请一起处理",
+                rev_list(&hit)
+            ));
+        }
+        if !why.is_empty() {
+            more.insert(p.index, why.join("；"));
+        }
+    }
+    // 整张表格要删
+    let rows: HashSet<NodeId> = planned
+        .iter()
+        .flat_map(|p| p.rows.iter().map(|t| t.id()))
+        .collect();
     for tbl in tree.descendants().filter(|n| is(n, "tbl")) {
-        let trs: Vec<Node> = tbl.children().filter(|c| is(c, "tr")).collect();
-        if !trs.is_empty() && trs.iter().all(|t| em.drop_rows.contains(&t.id())) {
-            em.drop_tables.insert(tbl.id());
-            em.mark_dirty(tbl);
+        if !dropped_table(tbl, &rows) {
+            continue;
+        }
+        let mut why: Vec<String> = Vec::new();
+        // 表格上的格式修订（行里的上面已经查过）
+        let props: BTreeSet<usize> = tbl
+            .descendants()
+            .filter(|d| revs.contains(&d.id()))
+            .filter(|d| !d.ancestors().any(|a| is(&a, "tr")))
+            .map(own)
+            .filter(|o| !alive.contains(o))
+            .collect();
+        if !props.is_empty() {
+            why.push(format!(
+                "行删光了要连表格一起删，表格上还有{}，删了表格它也没了，请一起处理",
+                rev_list(&props)
+            ));
+        }
+        // 前一段的段落标记
+        let prev = tbl.prev_siblings().skip(1).find(|s| {
+            s.is_element()
+                && !(s.tag_name().namespace() == Some(NS_W)
+                    && vr::MARKERS.contains(&s.tag_name().name()))
+        });
+        let marks: BTreeSet<usize> = prev
+            .filter(|s| is(s, "p"))
+            .and_then(|p| child(p, "pPr"))
+            .and_then(|pp| child(pp, "rPr"))
+            .map(|rpr| {
+                rpr.children()
+                    .filter(|m| revs.contains(&m.id()))
+                    .filter(|m| {
+                        matches!(m.tag_name().name(), "ins" | "del" | "moveFrom" | "moveTo")
+                    })
+                    .map(own)
+                    .filter(|o| !alive.contains(o))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !marks.is_empty() {
+            let l = rev_list(&marks);
+            why.push(format!(
+                "行删光了要连表格一起删，删了表格，前一段段落标记上的{l}就会和表后的段并成一段，请先处理{l}"
+            ));
+        }
+        if why.is_empty() {
+            continue;
+        }
+        let why = why.join("；");
+        for p in planned {
+            if p.rows.iter().any(|tr| tbl.children().any(|c| c == *tr)) {
+                more.entry(p.index).or_insert_with(|| why.clone());
+            }
         }
     }
-    if !gone_comments.is_empty() {
-        out.warnings.push(format!(
-            "删掉的字里夹着批注的起止或引用（批注 id {}）：起止和引用留在原处，批注本身留着；批的字删光了的，要不要删批注请用户定。",
-            gone_comments.iter().cloned().collect::<Vec<_>>().join("、")
-        ));
+    more
+}
+
+/// 拒绝格式修订时，外面这层属性里照留的（不跟着旧属性换掉）：前面的、后面的
+fn keeps(holder: &str) -> &'static [&'static str] {
+    match holder {
+        "rPr" => &["ins", "del", "moveFrom", "moveTo"],
+        "sectPr" => &["headerReference", "footerReference"],
+        "pPr" => &["rPr", "sectPr"],
+        "trPr" => &["ins", "del"],
+        _ => &[],
     }
-    if lost_notes {
-        out.warnings.push(
-            "删掉的字里有脚注或尾注的引用：引用没了，脚注、尾注的字还留在文件里（Word 打开时不显示）。".into(),
-        );
-    }
-    if out.done.is_empty() {
-        out.xml = src.to_string();
-        return Ok(out);
-    }
-    let root = tree.root_element();
-    let mut xml = String::with_capacity(src.len());
-    xml.push_str(&src[..root.range().start]);
-    em.emit(root, false, &mut xml);
-    xml.push_str(&src[root.range().end..]);
-    out.xml = xml;
-    Ok(out)
 }
 
 // ---------- 写 ----------
@@ -707,8 +967,9 @@ impl Em<'_> {
         out.push_str(&close);
     }
 
-    /// 拿掉的东西里要留着的：书签、批注起止、带批注引用的 run
+    /// 拿掉的东西里要留着的：书签、批注起止、权限、别的移动和 customXml 的范围标记、带批注引用的 run
     fn hoist(&self, n: Node, out: &mut String) {
+        let acted = |d: Node| self.act.contains_key(&d.id());
         let mut skip: Option<Node> = None;
         for d in n.descendants().filter(|d| d.is_element()) {
             if let Some(s) = skip
@@ -716,16 +977,7 @@ impl Em<'_> {
             {
                 continue;
             }
-            let keep = matches!(
-                d.tag_name().name(),
-                "bookmarkStart"
-                    | "bookmarkEnd"
-                    | "commentRangeStart"
-                    | "commentRangeEnd"
-                    | "permStart"
-                    | "permEnd"
-            ) && d.tag_name().namespace() == Some(NS_W);
-            if keep || (is(&d, "r") && d.children().any(|c| is(&c, "commentReference"))) {
+            if vr::hoisted(d, &acted) {
                 self.raw(d, out);
                 skip = Some(d);
             }
@@ -792,6 +1044,18 @@ impl Em<'_> {
             return;
         }
         let (open, close) = self.tags(n);
+        if w && run_level(n) && n.children().any(|c| c.is_element()) {
+            // 没动的外层修订：里面的都拿掉了、空了，整个去掉（不留空的 w:ins / w:del）
+            let mut body = String::new();
+            self.inner(n, restore, &mut body);
+            if !body.contains('<') {
+                return;
+            }
+            out.push_str(&open);
+            out.push_str(&body);
+            out.push_str(&close);
+            return;
+        }
         out.push_str(&open);
         self.inner(n, restore, out);
         out.push_str(&close);
@@ -804,8 +1068,7 @@ impl Em<'_> {
         out.push_str(&open);
         let name = holder.tag_name().name();
         let keep_first: &[&str] = match name {
-            "rPr" => &["ins", "del", "moveFrom", "moveTo"],
-            "sectPr" => &["headerReference", "footerReference"],
+            "rPr" | "sectPr" => keeps(name),
             _ => &[],
         };
         for c in holder.children().filter(|c| c.is_element()) {
@@ -819,8 +1082,7 @@ impl Em<'_> {
             out.push_str(&self.src[f.range().start..l.range().end]);
         }
         let keep_last: &[&str] = match name {
-            "pPr" => &["rPr", "sectPr"],
-            "trPr" => &["ins", "del"],
+            "pPr" | "trPr" => keeps(name),
             _ => &[],
         };
         for c in holder.children().filter(|c| c.is_element()) {
@@ -924,6 +1186,48 @@ fn verify_with(
             }
         }
         vr::kept(&a, &b, &|k| acted.contains_key(&k)).map_err(|e| format!("{part}：{e}"))?;
+        let dec = |k: usize| acted.get(&k).map(|x| *x == Action::Accept);
+        // 修订元素的个数：原来的 − 做了的（移动两头和范围标记都算）− 里面拿空了的外层；多了少了都是有修订悄悄没了
+        let (want, got) = (vr::expected_count(&a, &dec)?, vr::count(&b)?);
+        if want != got {
+            return Err(format!(
+                "{part}：新文件应该还有 {want} 个修订元素，实际 {got} 个（有没做的修订跟着没了，或者做了的没去掉）"
+            ));
+        }
+        // 删掉的字（delText、delInstrText）只能在删除、移走里面
+        if vr::stray(&b)? > vr::stray(&a)? {
+            return Err(format!("{part}：有删掉的字不在删除修订里了（Word 不显示）"));
+        }
+        // 属性：接受的格式修订去掉了、拒绝的换回了旧属性，别的属性原样
+        let (hold_a, hold_b) = (vr::holders(&a, Some(&dec))?, vr::holders(&b, None)?);
+        for (sig, n) in &hold_a {
+            if hold_b.get(sig).copied().unwrap_or(0) < *n {
+                return Err(format!("{part}：处理格式修订以后的属性（{}）不对", sig.1));
+            }
+        }
+        // 编号指的元素：同一条里作者一样、种类一样
+        let elems = vr::rev_elements(&tree);
+        for n in done.keys() {
+            let r = &scan.revs[n - 1];
+            if r.part != *part {
+                continue;
+            }
+            let nodes: Vec<roxmltree::Node> = r
+                .pieces
+                .iter()
+                .filter_map(|p| keys.get(&p.at).map(|k| elems[*k]))
+                .collect();
+            let authors: BTreeSet<&str> = nodes
+                .iter()
+                .map(|x| x.attribute((NS_W, "author")).unwrap_or(""))
+                .collect();
+            let names: BTreeSet<&str> = nodes.iter().map(|x| x.tag_name().name()).collect();
+            if authors.len() > 1 || names.len() > 1 {
+                return Err(format!(
+                    "{part}：修订 {n} 包含的元素对不上（作者或种类不一样）"
+                ));
+            }
+        }
         let (sa, sb) = (
             crate::verify::story_of(&a).map_err(|e| e.to_string())?,
             crate::verify::story_of(&b).map_err(|e| e.to_string())?,

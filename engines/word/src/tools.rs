@@ -1626,7 +1626,12 @@ fn word_revise(
     let _ = write!(
         text,
         "\n{}",
-        if out.left == 0 {
+        if out.left == 0 && out.in_comments > 0 {
+            format!(
+                "正文、脚注、页眉页脚里没有修订了；批注里还有 {} 处修订，这个工具不处理（请在 Word 里处理）。",
+                out.in_comments
+            )
+        } else if out.left == 0 {
             "新文件里没有修订了。".to_string()
         } else {
             format!(
