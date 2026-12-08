@@ -34,6 +34,11 @@ const WRITERS: &[&str] = &[
     // 写入器用的两棵小元素树
     "xml::patch",
     "xml::tree",
+    // 前缀改写（核对自己的一份在 `verify/plain.rs`）、复制表带对象、表名的引号（核对自己的在 `verify/`）
+    "xmlns",
+    "sheets::copy",
+    "formula::quote_sheet",
+    "formula::needs_quotes",
 ];
 
 /// 写入器读请求的小函数（范围、列名、日期的写法）。核对自己读一份（`verify/req.rs`），一处读错不会两边一起错。

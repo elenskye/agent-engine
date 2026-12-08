@@ -4,7 +4,6 @@
 use super::build::{self, Cat, Series};
 use super::combo::{self, Target};
 use super::model::{self, ChartDoc, OnSheet, kind_label};
-use super::pkg::quote_sheet;
 use super::style::{self, Ap, Lab};
 use super::{
     AddChart, Axes, AxisSet, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditChart, Labels,
@@ -13,6 +12,7 @@ use super::{
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::drawing::{Batch, CHART_TYPE};
 use crate::edit::{EditResult, Item, Kind, Report};
+use crate::formula::quote_sheet;
 use crate::pkg::{A_NS, CHART_CT, NewPart, Package, SheetKind, damaged};
 use crate::xml::patch::{El, Patches, parse};
 use crate::{Book, Cancel, Open, Result, Value};

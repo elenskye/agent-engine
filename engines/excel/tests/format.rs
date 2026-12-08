@@ -329,17 +329,65 @@ fn prefixed_xml_and_cells_without_addresses() {
     );
     let xml = part(&out, "xl/worksheets/sheet1.xml");
     assert!(
-        xml.contains(
-            r#"<x:c r="A1"><x:v>1</x:v></x:c><x:c r="B1"><x:v>2</x:v></x:c><x:c r="C1" s="1"/>"#
-        ),
+        xml.contains(r#"<c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1" s="1"/>"#),
         "{xml}"
     );
     assert!(
-        xml.contains(r#"<x:row r="3"><x:c r="C3" s="1"/></x:row>"#),
+        xml.contains(r#"<row r="3"><c r="C3" s="1"/></row>"#),
         "{xml}"
     );
-    assert!(part(&out, "xl/styles.xml").contains("<x:font><x:b/><x:sz val=\"11\"/></x:font>"));
+    assert!(part(&out, "xl/styles.xml").contains("<font><b/><sz val=\"11\"/></font>"));
+    // 改写过的部件换成默认命名空间（`0017`「命名空间前缀」）
+    assert!(
+        !xml.contains("<x:") && xml.starts_with("<worksheet xmlns="),
+        "{xml}"
+    );
     assert_eq!(shown(&out, "表", 1, 2), "3");
+}
+
+/// `samples/odd.xlsx`（元素都带 `x:`，共享字符串不在默认位置）：加行、改格子、改表名都能做，改过的部件不再带前缀。
+#[test]
+fn the_prefixed_sample_takes_rows_cells_and_a_new_name() {
+    use engine_excel::edit::{AddRows, Change, Edit, edit};
+    use engine_excel::sheets::{RenameSheet, SheetEdit};
+    let data = samples::odd_xlsx();
+    let request = Edit {
+        changes: vec![Change {
+            sheet: String::new(),
+            cell: "B2".into(),
+            value: "43".into(),
+        }],
+        add_rows: vec![AddRows {
+            sheet: String::new(),
+            after: 2,
+            rows: vec![vec!["梨".into(), "7".into()]],
+        }],
+        ..Edit::default()
+    };
+    let out = edit(&data, &open(), &request).unwrap();
+    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    let out = out.bytes.unwrap();
+    assert_eq!(shown(&out, "别的程序", 2, 2), "43");
+    assert_eq!(shown(&out, "别的程序", 1, 3), "梨");
+    assert_eq!(shown(&out, "别的程序", 3, 6), "跟在 B5 后面");
+    assert!(!part(&out, "xl/worksheets/data.xml").contains("<x:"));
+
+    let renamed = engine_excel::sheets::edit(
+        &data,
+        &open(),
+        &SheetEdit {
+            rename: vec![RenameSheet {
+                sheet: "别的程序".into(),
+                to: "数据".into(),
+            }],
+            ..SheetEdit::default()
+        },
+    )
+    .unwrap();
+    assert!(renamed.rejected.is_empty(), "{:?}", renamed.rejected);
+    let out = renamed.bytes.unwrap();
+    assert!(part(&out, "xl/workbook.xml").contains("<sheet name=\"数据\""));
+    assert_eq!(shown(&out, "数据", 2, 2), "42");
 }
 
 #[test]

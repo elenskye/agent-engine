@@ -181,9 +181,10 @@ fn adds_charts_next_to_the_data_with_caches_and_new_parts() {
     assert_eq!(
         refs(&listed[0]),
         [(
-            "'数据'!$B$1".into(),
-            "'数据'!$A$2:$A$5".into(),
-            "'数据'!$B$2:$B$5".into()
+            // 汉字表名照 Excel 不加引号（`0017`「表名的引号」）
+            "数据!$B$1".into(),
+            "数据!$A$2:$A$5".into(),
+            "数据!$B$2:$B$5".into()
         )]
     );
     // 数据表原来没有 drawing：新建一份，表里加 <drawing>，登记类型。
@@ -316,7 +317,7 @@ fn chartsheets_take_title_and_data_but_not_delete() {
     );
     let c = &charts(&out, "图表1")[0];
     assert_eq!(c.title.as_deref(), Some("开销"));
-    assert_eq!(c.series[0].values.as_deref(), Some("'数据'!$B$2:$B$4"));
+    assert_eq!(c.series[0].values.as_deref(), Some("数据!$B$2:$B$4"));
     let why = rejected(
         &source,
         &req(json!({ "delete": [{ "sheet": "图表1", "chart": 1 }] })),

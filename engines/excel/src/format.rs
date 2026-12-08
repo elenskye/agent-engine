@@ -204,7 +204,7 @@ pub fn format(bytes: &[u8], open: &Open<'_>, request: &FormatRequest) -> Result<
         request.check_only,
         || Err(Error::CsvNoFormat),
         || write::format(bytes, request, open),
-        |output| verify::format::compare(bytes, output, request, open),
+        |before, output| verify::format::compare(before, output, request, open),
     )
 }
 

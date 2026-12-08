@@ -373,12 +373,12 @@ impl Workbook {
                 }
             }
             _ if v.is_empty() => String::new(),
-            _ => match v.parse::<f64>() {
+            // 别的程序会在数的前后留空白（`<v> 42 </v>`），读的路径照数认
+            _ => match v.trim().parse::<f64>() {
                 Ok(x) if self.styles.is_date(c.s) => serial_text(x, self.date1904),
                 Ok(x) if self.styles.is_percent(c.s) => format!("{}%", ((x * 1e8).round() / 1e6)),
-                _ => v
-                    .parse::<f64>()
-                    .map_or_else(|_| v.to_string(), crate::value::number_text),
+                Ok(x) => crate::value::number_text(x),
+                Err(_) => v.to_string(),
             },
         }
     }

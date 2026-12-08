@@ -58,6 +58,7 @@ pub mod verify;
 mod xlsx;
 mod xml;
 mod xml2003;
+mod xmlns;
 
 pub use addr::Area;
 pub use book::{

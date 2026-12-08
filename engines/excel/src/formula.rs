@@ -356,9 +356,77 @@ pub(crate) fn no_prefix(formula: &str) -> String {
     formula.replace("_xlfn._xlws.", "").replace("_xlfn.", "")
 }
 
+/// 写进公式的表名要不要加引号（照 Excel 在格子公式里的写法，`0017`）：只有字母（含汉字这类 Unicode 字母）、
+/// 数字、`_`、`.`，不以数字开头，不像格子地址、R1C1、TRUE/FALSE 的才不加。新图的 `c:f`、改名、透视表的数据源、
+/// 删表格对象改成的普通引用都照它写；读的时候加不加引号都认。
+pub(crate) fn needs_quotes(name: &str) -> bool {
+    let Some(first) = name.chars().next() else {
+        return true;
+    };
+    if !(first.is_alphabetic() || first == '_') {
+        return true;
+    }
+    if name
+        .chars()
+        .any(|c| !(c.is_alphanumeric() || c == '_' || c == '.'))
+    {
+        return true;
+    }
+    let letters = name.chars().take_while(char::is_ascii_alphabetic).count();
+    if (1..=3).contains(&letters)
+        && name
+            .chars()
+            .nth(letters)
+            .is_some_and(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    let up = name.to_ascii_uppercase();
+    let mut chars = up.chars();
+    let (a, b) = (chars.next(), chars.next());
+    if matches!(a, Some('R' | 'C'))
+        && (b.is_none() || b.is_some_and(|c| c.is_ascii_digit() || c == 'C' || c == 'R'))
+    {
+        return true;
+    }
+    matches!(up.as_str(), "TRUE" | "FALSE")
+}
+
+/// 表名在公式里的写法（不含 `!`）：要引号的加引号，里面的 `'` 写两个。
+pub(crate) fn quote_sheet(name: &str) -> String {
+    if needs_quotes(name) {
+        format!("'{}'", name.replace('\'', "''"))
+    } else {
+        name.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoting_follows_excel() {
+        for (name, quoted) in [
+            ("数据", false),
+            ("月度", false),
+            ("Sheet1", false),
+            ("预算 表", true),
+            ("A1", true),
+            ("R2C3", true),
+            ("rc", true),
+            ("Report", false),
+            ("2026", true),
+            ("1月", true),
+            ("TRUE", true),
+            ("a-b", true),
+        ] {
+            assert_eq!(needs_quotes(name), quoted, "{name}");
+        }
+        assert_eq!(quote_sheet("销售"), "销售");
+        assert_eq!(quote_sheet("Bob's 表"), "'Bob''s 表'");
+        assert_eq!(quote_sheet("1月"), "'1月'");
+    }
 
     #[test]
     fn shared_formulas_move_like_excel() {

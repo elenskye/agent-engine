@@ -10,7 +10,6 @@ mod apply;
 mod build;
 mod combo;
 mod model;
-mod pkg;
 mod style;
 
 pub(crate) use model::protected;
@@ -428,6 +427,6 @@ pub fn chart(bytes: &[u8], open: &Open<'_>, request: &ChartRequest) -> Result<Ed
             })
         },
         || apply::run(bytes, open, request),
-        |out| verify::charts(bytes, out, request, open),
+        |before, out| verify::charts(before, out, request, open),
     )
 }

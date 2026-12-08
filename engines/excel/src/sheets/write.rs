@@ -3,12 +3,13 @@
 //! 没动的部件按原压缩字节复制；去掉 calcChain、要求全量重算。
 
 use super::SheetEdit;
+use super::copy::Copier;
 use super::layout::{self, Layout, Origin, State};
 use super::names::{self, NamePlan};
 use super::refs::{self, NameRef, Scope};
 use super::scan::{self, Kind, Site, set_attr};
 use crate::edit::ooxml::{NewCells, recalc};
-use crate::edit::{EditResult, Report};
+use crate::edit::{EditResult, Item, Kind as ItemKind, Report};
 use crate::pkg::{Graph, NewPart, Package, Rel, Repack, dir_of, relative, rels_of, repack};
 use crate::xml::{attr, esc, esc_attr};
 use crate::{Cancel, Error, Open, Result};
@@ -549,7 +550,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         &wb_rels,
         &mut report,
     )?;
-    copy_problems(req, entries, &layout, &graph, &mut report);
+    copy_problems(&pkg, req, entries, &layout, &graph, &mut report)?;
     if report.is_rejected() {
         return Ok(finish(report));
     }
@@ -761,7 +762,19 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         cancel,
     )?;
 
-    preview(req, entries, &layout, &changed, &mut report);
+    let macros = pkg
+        .rels(&wb_path)?
+        .iter()
+        .any(|r| !r.external && r.kind == "vbaProject");
+    preview(
+        req,
+        entries,
+        &layout,
+        &changed,
+        &added.copies,
+        macros,
+        &mut report,
+    );
     name_follows(&name_plan, &name_list, entries, &names_changed, &mut report);
     report.order(&GROUPS);
     let order: Vec<String> = layout
@@ -920,14 +933,16 @@ fn removals(
     })
 }
 
-/// 复制：只复制普通工作表，表上不能有图表、批注、表格对象这些。
+/// 复制：只复制普通工作表；图表、图片、备注、表格对象跟着复制（`copy.rs`），透视表、新式批注、控件、切片器、
+/// 日程表、嵌入对象、数据透视图这些拒绝（顺着关系往下查，共用的图片不往下走）。
 fn copy_problems(
+    pkg: &Package,
     req: &SheetEdit,
     entries: &[Entry],
     layout: &Layout,
     graph: &Graph,
     report: &mut Report,
-) {
+) -> Result<()> {
     for (k, c) in req.copy.iter().enumerate() {
         let e = &entries[layout.copy_source[k]];
         let it = || layout::item("copy", k, &e.name).after(c.name.clone());
@@ -936,35 +951,31 @@ fn copy_problems(
             continue;
         }
         let mut why: Vec<String> = vec![];
-        for rel in graph
-            .rels
-            .get(e.part.as_deref().unwrap_or(""))
-            .into_iter()
-            .flatten()
-        {
-            if rel.external || rel.kind == "printerSettings" {
-                continue;
-            }
-            let reason = match rel.kind.as_str() {
-                "drawing" => "图表或图片".to_string(),
-                "vmlDrawing" | "comments" | "threadedComment" | "ctrlProp" => {
-                    "批注或控件".to_string()
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut todo: Vec<String> = e.part.iter().cloned().collect();
+        while let Some(part) = todo.pop() {
+            for rel in graph.rels.get(&part).into_iter().flatten() {
+                if rel.external {
+                    continue;
                 }
-                "table" => "表格对象".to_string(),
-                "pivotTable" => "数据透视表".to_string(),
-                "image" => "背景图".to_string(),
-                "oleObject" | "package" => "嵌入的对象".to_string(),
-                other => format!("Excel 的「{other}」对象"),
-            };
-            if !why.contains(&reason) {
-                why.push(reason);
+                if let Some(reason) = super::copy::problem(pkg, &rel.kind, &rel.target)? {
+                    if !why.contains(&reason) {
+                        why.push(reason);
+                    }
+                    continue;
+                }
+                if !super::copy::SHARED.contains(&rel.kind.as_str())
+                    && seen.insert(rel.target.clone())
+                {
+                    todo.push(rel.target.clone());
+                }
             }
         }
         if !why.is_empty() {
             report.reject(
                 it(),
                 format!(
-                    "{}有{}，复制不了（这一版不复制它们）；复制出来的「{}」请用户在 Excel 里做",
+                    "{}有{}，复制不了；复制出来的「{}」请用户在 Excel 里做（在表的标签上右键「移动或复制」）",
                     e.label(),
                     why.join("、"),
                     c.name
@@ -972,6 +983,7 @@ fn copy_problems(
             );
         }
     }
+    Ok(())
 }
 
 /// 包里写着公式的部件：工作表、图表、透视缓存、表格对象、图形……
@@ -1365,7 +1377,12 @@ struct Added {
     rels: Vec<String>,
     fresh: HashMap<Origin, (String, String, u32)>,
     types_xml: String,
+    /// 复制的第几项带的表格对象改名、改指新表的图（见 `copy.rs`）。
+    copies: HashMap<usize, CopiedObjects>,
 }
+
+/// 复制一张表时表格对象的 (原名, 新名) 和改指新表的图的编号。
+type CopiedObjects = (Vec<(String, String)>, Vec<usize>);
 
 impl Added {
     /// 部件的名字、关系号、sheetId：都取没用过的。复制的表带上它自己的关系（外部的照抄，打印设置另存一份）。
@@ -1422,6 +1439,13 @@ impl Added {
             .map_or(WS_TYPE.to_string(), |r| r.ty.clone());
         let types_xml = pkg.read("[Content_Types].xml")?.ok_or_else(damaged)?;
         let overrides = parse_overrides(&types_xml);
+        let defined: Vec<String> = wb.names.iter().map(|n| n.name.clone()).collect();
+        let mut copier = if layout.copy_source.is_empty() {
+            None
+        } else {
+            Some(Copier::new(pkg, graph, &overrides, patched, &defined)?)
+        };
+        let mut copies: HashMap<usize, CopiedObjects> = HashMap::new();
 
         let mut new_parts: Vec<(String, NewPart)> = vec![];
         let mut new_types: Vec<(String, String)> = vec![];
@@ -1456,30 +1480,24 @@ impl Added {
                     let xml = without_code_name(&xml);
                     let xml = scan::with_tab(&xml, pos == active).unwrap_or(xml);
                     let part = new_name(&ws_dir, "sheet", "xml");
-                    let mut rels = String::new();
-                    for rel in graph.rels.get(src_part).into_iter().flatten() {
-                        if rel.external {
-                            rels.push_str(&format!(
-                                "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\" TargetMode=\"External\"/>",
-                                esc_attr(&rel.id),
-                                esc_attr(&rel.ty),
-                                esc_attr(&rel.target)
-                            ));
-                        } else {
-                            let (stem, ext) = file_stem(&rel.target);
-                            let copy = new_name(dir_of(&rel.target), &stem, &ext);
-                            if let Some(ct) = overrides.get(&key(&rel.target)) {
-                                new_types.push((copy.clone(), ct.clone()));
-                            }
-                            rels.push_str(&format!(
-                                "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"/>",
-                                esc_attr(&rel.id),
-                                esc_attr(&rel.ty),
-                                esc_attr(&relative(&part, &copy))
-                            ));
-                            new_parts.push((copy, NewPart::Raw(rel.target.clone())));
-                        }
-                    }
+                    // 原表改完以后的名字：图表里换过表名的 `c:f` 写的是它
+                    let from = layout
+                        .renamed
+                        .get(&layout.copy_source[k])
+                        .unwrap_or(&src.name);
+                    let copied = copier.as_mut().ok_or_else(damaged)?.copy(
+                        src_part,
+                        &part,
+                        from,
+                        &layout.sheets[pos].name,
+                        xml,
+                        &mut new_name,
+                    )?;
+                    let rels = copied.rels;
+                    let xml = copied.xml;
+                    new_parts.extend(copied.parts);
+                    new_types.extend(copied.types);
+                    copies.insert(k, (copied.tables, copied.charts));
                     if !rels.is_empty() {
                         new_parts.push((
                             rels_of(&part),
@@ -1508,6 +1526,7 @@ impl Added {
             rels: new_rels,
             fresh,
             types_xml,
+            copies,
         })
     }
 }
@@ -1817,6 +1836,8 @@ fn preview(
     entries: &[Entry],
     layout: &Layout,
     changed: &[(Option<usize>, usize)],
+    copies: &HashMap<usize, CopiedObjects>,
+    macros: bool,
     report: &mut Report,
 ) {
     let name = |s: &str| {
@@ -1846,6 +1867,14 @@ fn preview(
             item("delete", k, &d).before(d.clone()),
             format!("删除表「{d}」"),
         );
+        if macros {
+            // 引擎不改 vbaProject.bin（docs/decisions/0017「.xlsm」）
+            report.warn(
+                "delete",
+                k,
+                format!("「{d}」的表模块里的宏不跟着删，还留在 VBA 工程里"),
+            );
+        }
     }
     let mut renamed: Vec<(&usize, &usize)> = layout.renamed_op.iter().collect();
     renamed.sort_by_key(|(_, k)| **k);
@@ -1894,6 +1923,30 @@ fn preview(
             item("copy", k, &from).after(c.name.clone()),
             format!("复制表「{from}」为「{}」，放在第 {pos} 个", c.name),
         );
+        if macros {
+            report.warn(
+                "copy",
+                k,
+                format!("「{}」没有「{from}」表模块里的宏（宏不跟着复制）", c.name),
+            );
+        }
+        let Some((tables, charts)) = copies.get(&k) else {
+            continue;
+        };
+        for (old, new) in tables {
+            report.follow(
+                Item::new("copy", k, ItemKind::Table, &c.name, new.clone())
+                    .before(old.clone())
+                    .after(new.clone()),
+                format!("表格对象「{old}」复制成「{new}」"),
+            );
+        }
+        for n in charts {
+            report.follow(
+                Item::new("copy", k, ItemKind::Chart, &c.name, n.to_string()),
+                format!("图 {n} 的数据改指「{}」", c.name),
+            );
+        }
     }
 }
 
@@ -1945,17 +1998,6 @@ fn without_code_name(xml: &str) -> String {
             _ => {}
         }
     }
-}
-
-/// `xl/printerSettings/printerSettings1.bin` → (`printerSettings`, `bin`)。
-fn file_stem(path: &str) -> (String, String) {
-    let file = path.rsplit('/').next().unwrap_or(path);
-    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, "bin"));
-    (
-        stem.trim_end_matches(|c: char| c.is_ascii_digit())
-            .to_string(),
-        ext.to_string(),
-    )
 }
 
 /// 内容类型里各部件的 Override：小写的部件路径（不带 `/`）→ 类型。
@@ -2266,10 +2308,6 @@ mod tests {
                 "<Override PartName=\"/b\"/>"
             ),
             r#"<x:Types xmlns:x="t"><x:Override PartName="/a"/><x:Override PartName="/b"/></x:Types>"#
-        );
-        assert_eq!(
-            file_stem("xl/printerSettings/printerSettings12.bin"),
-            ("printerSettings".into(), "bin".into())
         );
         assert_eq!(
             resolve("xl/", "worksheets/sheet1.xml"),

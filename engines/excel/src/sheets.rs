@@ -1,6 +1,7 @@
 //! 工作表的增、删、改名、挪动、隐藏 / 取消隐藏、复制，和定义的名称（`excel_sheet`）。一批里的表名都是改之前的名字，
 //! 先后规则见 [`SheetEdit`]；只交回核对过的新文件。写入在 `sheets/`，独立核对在 `verify::compare_sheets`。
 
+mod copy;
 mod layout;
 pub(crate) mod names;
 pub(crate) mod refs;
@@ -123,6 +124,6 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &SheetEdit) -> Result<EditRe
             })
         },
         || write::apply(bytes, request, open),
-        |output| verify::compare_sheets(bytes, output, request, open),
+        |before, output| verify::compare_sheets(before, output, request, open),
     )
 }

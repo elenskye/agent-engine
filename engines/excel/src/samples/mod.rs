@@ -11,7 +11,7 @@ mod objects;
 use crate::xml::esc_attr;
 pub use charts::{charts_xlsx, chartsheet_xlsx};
 pub use gallery::{dot_gif, gallery_xlsx, logo_png, other_images, photo_jpeg, square_png};
-pub use ledger::ledger_xlsx;
+pub use ledger::{date1904_ledger_xlsx, ledger_xlsx};
 pub use objects::objects_xlsx;
 use std::io::Write;
 

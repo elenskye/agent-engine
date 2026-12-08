@@ -78,6 +78,16 @@ fn pivot_table(name: &str, cache_id: u32, location: &str, field: usize) -> Strin
 
 /// 流水、订单、汇总、透视四张表，见模块说明。
 pub fn ledger_xlsx() -> Vec<u8> {
+    ledger(false)
+}
+
+/// 同一份 `ledger_xlsx`，只是日期从 1904 年算（`workbookPr date1904`，流水的序号少 1462）：比两种起算的结果一样。
+pub fn date1904_ledger_xlsx() -> Vec<u8> {
+    ledger(true)
+}
+
+fn ledger(date1904: bool) -> Vec<u8> {
+    let shift = if date1904 { 1462 } else { 0 };
     let mut st = Strings(vec![]);
     let s = |st: &mut Strings, at: &str, t: &str| cs(at, st.add(t));
 
@@ -97,7 +107,7 @@ pub fn ledger_xlsx() -> Vec<u8> {
             r,
             "",
             &[
-                cn(&format!("A{r}"), &serial.to_string(), 1),
+                cn(&format!("A{r}"), &(serial - shift).to_string(), 1),
                 s(&mut st, &format!("B{r}"), region),
                 s(&mut st, &format!("C{r}"), product),
                 cn(&format!("D{r}"), &qty.to_string(), 0),
@@ -304,6 +314,11 @@ pub fn ledger_xlsx() -> Vec<u8> {
             "<Relationship Id=\"rId99\" Type=\"{REL}/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition1.xml\"/><Relationship Id=\"rId100\" Type=\"{REL}/pivotCacheDefinition\" Target=\"pivotCache/pivotCacheDefinition2.xml\"/>"
         ),
         extra,
+        workbook_pr: if date1904 {
+            "<workbookPr date1904=\"1\"/>".into()
+        } else {
+            String::new()
+        },
         ..Spec::default()
     }
     .build()

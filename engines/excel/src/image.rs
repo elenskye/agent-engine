@@ -291,6 +291,6 @@ pub fn image(bytes: &[u8], open: &Open<'_>, request: &ImageRequest) -> Result<Ed
             })
         },
         || apply::run(bytes, open, request),
-        |out| verify::images(bytes, out, request, open),
+        |before, out| verify::images(before, out, request, open),
     )
 }

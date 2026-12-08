@@ -172,7 +172,7 @@ pub fn table(bytes: &[u8], open: &Open<'_>, request: &TableRequest) -> Result<Ed
             })
         },
         || apply::run(bytes, open, request),
-        |out| verify::table(bytes, out, request, open),
+        |before, out| verify::table(before, out, request, open),
     )
 }
 

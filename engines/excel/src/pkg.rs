@@ -271,6 +271,17 @@ fn too_large(max: u64) -> Error {
     }
 }
 
+/// 写入器要的文字：主命名空间带前缀的部件改写成默认命名空间；认不出的写法（默认命名空间另有所指）报不支持。
+fn for_write(text: String) -> Result<String> {
+    match crate::xmlns::unprefix(&text) {
+        Ok(std::borrow::Cow::Borrowed(_)) => Ok(text),
+        Ok(std::borrow::Cow::Owned(t)) => Ok(t),
+        Err(crate::xmlns::Fail) => Err(Error::Unsupported {
+            what: "改这种写法的部件（主命名空间带前缀，默认命名空间又另有所指）；请用户在 Excel 里打开另存一份再改",
+        }),
+    }
+}
+
 // ---------- 包 ----------
 
 type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
@@ -376,7 +387,8 @@ impl<'a> Package<'a> {
         Ok(Some(out))
     }
 
-    /// 一个部件的文字；没有这个部件交 `None`，不是 UTF-8 算坏了。
+    /// 一个部件的文字；没有这个部件交 `None`，不是 UTF-8 算坏了。主命名空间带前缀的改写成默认命名空间
+    /// （`xmlns.rs`）：写入器都经这里读要改的部件，没改的部件按原字节复制，不经这里。
     pub(crate) fn read(&self, name: &str) -> Result<Option<String>> {
         if let Some(hit) = self
             .cache
@@ -386,7 +398,7 @@ impl<'a> Package<'a> {
             return Ok(hit);
         }
         let text = match self.bytes_until(name, None)? {
-            Some(b) => Some(String::from_utf8(b).map_err(|_| damaged())?),
+            Some(b) => Some(for_write(String::from_utf8(b).map_err(|_| damaged())?)?),
             None => None,
         };
         if let Some(c) = &self.cache {

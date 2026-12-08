@@ -63,40 +63,10 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     );
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
-    let Err(e) = toolkit.check_examples(&host.ctx(&cancel)) else {
-        assert!(
-            PENDING.is_empty(),
-            "PENDING 里的例子都过了，删掉 PENDING 那几行"
-        );
-        return;
-    };
-    let pending = |line: &str| {
-        PENDING
-            .iter()
-            .any(|(tool, n, _)| line.starts_with(&format!("{tool} 示例 {n}：")))
-    };
-    let failed: Vec<&str> = e.lines().filter(|l| !pending(l)).collect();
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
-    for (tool, n, block) in PENDING {
-        assert!(
-            e.lines()
-                .any(|l| l.starts_with(&format!("{tool} 示例 {n}："))),
-            "{tool} 示例 {n}（{block}）已经过了，从 PENDING 里删掉"
-        );
+    if let Err(e) = toolkit.check_examples(&host.ctx(&cancel)) {
+        panic!("{e}");
     }
 }
-
-/// 第 6 期别的块才做的清单例子（工具, 第几个，从 1 数, 哪一块做）：先跳过；那一块做完从这里删掉，
-/// 删完是空的就把这份清单一起删掉。
-const PENDING: &[(&str, usize, &str)] = &[
-    ("excel_edit", 40, "块 2：odd.xlsx 的命名空间前缀"),
-    ("excel_format", 15, "块 2：odd.xlsx 的命名空间前缀"),
-    ("excel_sheet", 13, "块 2：复制表带图表"),
-    ("excel_sheet", 14, "块 2：复制表带表格对象"),
-    ("excel_sheet", 15, "块 2：复制表带备注"),
-    ("excel_sheet", 16, "块 2：复制表带图表（Excel 存的）"),
-    ("excel_sheet", 17, "块 2：复制表遇到新式批注"),
-];
 
 #[test]
 fn read_wraps_the_rows_and_hands_back_next() {

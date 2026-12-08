@@ -4,6 +4,7 @@
 //! （`names::compare_parts`）。名称（`names`）的预期在 `names.rs`。
 
 use super::names::{Named, Wanted, compare_parts};
+use super::structured::renamed_table;
 use super::{Contents, Workbook, check_contents, expect_cell, worksheet};
 use crate::error::{Error, Result};
 use crate::sheets::SheetEdit;
@@ -141,7 +142,7 @@ fn expected(old: &[calamine::Sheet], req: &SheetEdit) -> Result<Vec<Want>> {
 
 /// 公式的比较写法：字符串原样；表名一律写成 `'小写的名字'!`（`name` 先换成改完以后的名字）；别的去掉空白、
 /// 大写、去掉 `_xlfn.` 这类前缀。外部工作簿 `[1]表!` 的表名不换。
-fn canon(formula: &str, name: &dyn Fn(&str) -> String) -> String {
+pub(super) fn canon(formula: &str, name: &dyn Fn(&str) -> String) -> String {
     let f = formula.trim_start();
     let f = f.strip_prefix('=').unwrap_or(f);
     let chars: Vec<char> = f.chars().collect();
@@ -376,6 +377,8 @@ pub fn compare_sheets(
     let (old_names, _) = defined_names(before, max)?;
     let old_sheet_names: Vec<String> = old.iter().map(|s| s.name.clone()).collect();
     let wanted = Wanted::of(&old_names, &old_sheet_names, req)?;
+    // 复制带的对象（`copy.rs`）：图表、备注、表格对象和原表的比
+    let copied = super::copy::compare_copies(before, after, req, max)?;
     let named = |cells: Contents, ctx: usize| -> Contents {
         cells
             .into_iter()
@@ -401,7 +404,16 @@ pub fn compare_sheets(
                     .iter()
                     .find(|s| s.name.to_lowercase() == source.to_lowercase())
                     .ok_or(Error::VerifyFailed)?;
-                canon_contents(worksheet(&mut original, &s.name, open.cancel)?, &map)
+                // 带过去的表格对象改了名：新表上点到它的公式跟着换
+                let mut cells = worksheet(&mut original, &s.name, open.cancel)?;
+                for (old_name, new_name) in copied.get(*k).into_iter().flatten() {
+                    for (_, f) in cells.values_mut() {
+                        if let Some(f) = f {
+                            *f = renamed_table(f, old_name, new_name);
+                        }
+                    }
+                }
+                canon_contents(cells, &map)
             }
             From::Add(k) => {
                 let mut cells = Contents::new();

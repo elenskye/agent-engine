@@ -412,18 +412,18 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
   跟着改的（`follow: true`）用引起它的 `op` + `index`：合计这类扩进新行新列的公式、跟着挪的透视表范围、`excel_table` 和 `excel_edit` 改名改列名时改写的公式（照 `preview` 一格一条）；`excel_sheet` 改表名、名称时跟着改的一张表并成一条（`at` 是那张表，`count` 是几处）。
 - **序列化**：请求类型都 `Serialize + Deserialize + PartialEq`，`EditResult`、`Item` 都 `Serialize + Deserialize`；`bytes`、`ImageRequest.files` 不序列化。`excel_create` 加 `CreateRequest { name, sheets }`，只为调用方存请求；`create`、`create_limited` 照旧收 `&[NewSheet]`。
 - **同一张表既增删行又增删列**：去掉 `edit/ooxml.rs`、`edit/csv.rs` 里「不能同时增删行和增删列」的拒绝，改成两条：新行的值落在这一批要删的列上、新列的值落在这一批要删的行上，拒绝。写入器的先后照旧（先改格子，从右往左加列，从下往上加行，最后一次删行删列）；新行的值按改之前的列号换成加列以后的列号再写（`write.rs` 的 `spread`，CSV 是 `Cols::spread`），新列在新行里空着；新列的值只写原有的行。新行里的公式先照「只做完这一条加行」理解行号，再照加列挪列（停在加列位置上的范围和别的行一样扩进新列）。核对（`verify.rs` 的 `expected_cells`）新行的列、新列的行都按另一套映射换算，交叉格是空的。
-- **复制表带对象**（`sheets/copy.rs`，新）：从关系图上取源表的 drawing、chart（连 `chartStyle`、`colors`、`userShapes`）、comments、vmlDrawing、table、背景图的关系；逐个复制部件、取没用过的部件名和关系号、加内容类型。`c:f` 里的表名照 `sheets/refs.rs` 的扫描换成新表（只换指着源表的）；表格对象改 `id`、`name`、`displayName`，新表上的格子公式、计算列、汇总行、条件格式和数据验证公式里的结构化引用用 `structured.rs` 的改名换掉；VML 换 `o:idmap`、`o:spid`、`id`。图片的 `r:embed` 换成新关系，指着原来的图片部件。透视表、新式批注、控件、切片器、日程表、OLE、数据透视图照旧拒绝（`copy_problems`）。
-- **`.xlsm`**：`sheets/write.rs` 在删表、复制表时看包里有没有 `vbaProject.bin`；按 `0017` 验收的结论放行加提醒或拒绝。
-- **命名空间前缀**（`xmlns.rs`，新）：`unprefix(xml) -> Result<Cow<str>, Fail>`，主命名空间带前缀时整份改写成默认命名空间；`pkg.rs` 读要重写的部件时调一次（`Package::text_for_write`），读的路径（`xlsx.rs`）不动。
-- **表名的引号**：`formula::quote_sheet` 一份，规则照 `sheets/refs.rs` 原来的 `needs_quotes`；`chart/pkg.rs`、`table/pivot.rs`、`structured.rs`、`sheets/refs.rs` 都改用它。核对在 `verify/` 另写一份。
-- **1904**：先在 `tests/date1904.rs` 把会比日期、写日期的地方都过一遍（`excel_read where`、`excel_find`、`excel_format` 的筛选和数据验证、`excel_edit` 的排序和写日期、`excel_table` 的透视表筛选值和按日期分组），用 `date1904.xlsx` 和 1900 年起算的同一份数据比结果；错的在读入、写出处换算。
+- **复制表带对象**（`sheets/copy.rs`，新）：`Copier` 先扫整份已有的表格对象 `id` 和名字、VML 的块；复制一张表时逐个跟它的关系：外部的照抄，图片、媒体这类（`SHARED`）新关系指着同一个部件，drawing、chart（连 `chartStyle`、`colors`、`userShapes`）、comments、vmlDrawing、table、打印设置（`COPIED`）复制一份、取没用过的部件名，部件自己的 rels 关系号照抄，加内容类型。`c:f` 里的表名照 `sheets/refs.rs` 的扫描换成新表（只换指着源表的，`formula::quote_sheet` 写）；表格对象改 `id`、`name`、`displayName`（`fresh_table_name`），新表上的格子公式、计算列、汇总行、条件格式和数据验证公式里的结构化引用用 `structured.rs` 的改名换掉；VML 换 `o:idmap`、`o:spid`、`id`。图片的 `r:embed` 关系号照抄，新 drawing 的 rels 指着原来的图片部件。拒绝的在 `copy::problem`，`sheets/write.rs` 的 `copy_problems` 从表的关系往下走一遍收原因。核对 `verify/copy.rs`：新旧两份逐个关系比，图只差 `c:f` 里的表名，VML 只差编号，表格对象只差 `id`、名字和公式里的名字，别的逐字节一样；表格对象名、`id`、VML 的块整份不重。
+- **`.xlsm`**：`sheets/write.rs` 看工作簿的关系里有没有 `vbaProject`，有就在删表、复制表那一项挂提醒（见 `0017`「块 2」）。
+- **命名空间前缀**（`xmlns.rs`，新）：`unprefix(xml) -> Result<Cow<str>, Fail>`，根元素带前缀、前缀绑着主命名空间时，元素名去掉前缀、根上补 `xmlns`，原声明留着；默认命名空间被占或前缀被改绑交 `Fail`。`pkg.rs` 的 `Package::read` 读每个部件时都过一遍（写入器才用 `Package`，读的路径 `xlsx.rs` 不动），`Fail` 报 `Unsupported`。核对的另一份在 `verify/plain.rs`（`edit::guarded` 先把新旧两份改写再交给各工具的核对，另查前缀没留下）。
+- **表名的引号**：`formula::quote_sheet`、`formula::needs_quotes` 一份（原 `chart/pkg.rs` 删掉，`sheets/refs.rs` 改用它，`structured.rs` 经 `refs::prefix_text` 用它）。核对在 `verify/` 另写一份。
+- **1904**：`tests/date1904.rs` 拿 `samples::date1904_ledger_xlsx`（`ledger_xlsx` 的 1904 版，序号少 1462）和 1900 的那份跑同样的请求比结果。结论见 `0017`「块 2」。
 - **大表**：
   - 先量：`examples/measure.rs` 加 `format-col`、`edit-cells`、`add-row`、`chart`、`table`、`pivot`、`image`、`rename` 几种，分步记时（解包、读模型、写、压缩、核对），release 跑 `local/excel/xlsx/big/` 里的文件，记进 `local/runs/v1.2.0/big.md`。
   - 局部改写（`edit/ooxml/splice.rs`，新）：只改几格、只设格式时，工作表 XML 不整份解析成模型再写，而是流式扫一遍，没碰的行原样复制字节，碰到的行（`<row>`）、`<cols>`、`<sheetFormatPr>` 之后的表尾元素按原来的写法重写。整列设格式时每行只改那一格的 `s`，仍是一遍扫描。要挪行列、改合并格、加对象的照旧整份走模型。
   - 核对跳过没动的部件（`verify/pkg.rs` 比压缩字节和 CRC）；动过的表照旧 calamine 全读。
   - 压缩：先量；只有压缩是大头时才给大部件换低一档的压缩级别（写进决定）。
 - **核对补盲点**：`verify/columns.rs`（新，列宽跟着增删列、复制表）；`verify/rules.rs`（新，条件格式、数据验证的公式按引用扫描换算后比，含 `cfvo`、扩展里的 `xm:f`）；`verify/charts.rs` 加系列个数、类型、坐标轴、样子在非 `excel_chart` 的工具里逐字节不变，`c:f` 按映射换算。
-- **Excel 验收的结论**：（第 6 期跑完写这里）
+- **Excel 验收的结论**（2026-12-08）：复制带对象（`gallery.xlsx` 的组合图和图片、新建表上的表格对象、备注、图）、一批里加行又删列、`.xlsm` 删表和复制表，交给 Excel 原样打开都不修复、不弹框；存回读回对，VBA 工程的模块代码一字不差。`.xlsm` 删表、复制表放行并提醒。详见 `0017`「Excel 验收」。
 
 ## 8. 从两家搬什么、怎么核对旧行为
 

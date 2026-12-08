@@ -8,7 +8,7 @@ use super::{Contents, Workbook, req, worksheet};
 use crate::addr::{Area, parse_cell};
 use crate::error::{Error, Result};
 use crate::table::TableRequest;
-use calamine::{Data, Reader as _};
+use calamine::{Data, ExcelDateTime, ExcelDateTimeType, Reader as _};
 use std::collections::HashMap;
 use std::io::Cursor;
 
@@ -608,6 +608,7 @@ pub(super) fn check_table(
     let sheets: Vec<String> = after_book.sheet_names().to_vec();
     let names = scoped_names(&b)?;
     let mut memo: HashMap<String, Contents> = HashMap::new();
+    let date1904 = after_book.has_1904_epoch();
     let cancel = open.cancel;
     let styles = custom_formats(&b)?;
     for (ask, want) in req.add_pivots.iter().zip(&exp.adds) {
@@ -621,7 +622,10 @@ pub(super) fn check_table(
             if let Some(c) = memo.get(s) {
                 return Ok(c.clone());
             }
-            let c = worksheet(&mut after_book, s, cancel)?;
+            let mut c = worksheet(&mut after_book, s, cancel)?;
+            if date1904 {
+                to_1900(&mut c);
+            }
             memo.insert(s.to_string(), c.clone());
             Ok(c)
         };
@@ -727,6 +731,24 @@ fn custom_formats(zip: &Zip<'_>) -> Result<HashMap<u32, String>> {
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// 1904 年起算的格子换成 1900 年起算的序号（缓存里的日期写成年月日，按 1900 年起算算）。
+fn to_1900(cells: &mut Contents) {
+    for (d, _) in cells.values_mut() {
+        if let Data::DateTime(dt) = d {
+            let kind = if dt.is_duration() {
+                ExcelDateTimeType::TimeDelta
+            } else {
+                ExcelDateTimeType::DateTime
+            };
+            *d = Data::DateTime(ExcelDateTime::new(
+                dt.as_f64() + crate::value::OFFSET_1904,
+                kind,
+                false,
+            ));
+        }
+    }
 }
 
 /// 一列的数据行：(行, 值)。

@@ -119,7 +119,7 @@ fn area_and_scatter_are_built_with_their_own_elements() {
     );
     let info = charts(&out, "散点").pop().unwrap();
     assert_eq!(info.kind, "scatter");
-    assert_eq!(info.series[0].values.as_deref(), Some("'散点'!$B$2:$B$11"));
+    assert_eq!(info.series[0].values.as_deref(), Some("散点!$B$2:$B$11"));
     let xml = part(&out, "xl/charts/chart5.xml").unwrap();
     assert!(
         xml.contains("<c:xVal>") && xml.contains("<c:yVal>"),
@@ -513,7 +513,7 @@ fn rows_and_columns_at_the_end_grow_and_by_rows_charts_say_no_new_series() {
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
     let out = result.bytes.take().unwrap();
     let info = charts(&out, "月度").pop().unwrap();
-    assert_eq!(info.series[0].values.as_deref(), Some("'月度'!$B$2:$E$2"));
+    assert_eq!(info.series[0].values.as_deref(), Some("月度!$B$2:$E$2"));
 }
 
 #[test]

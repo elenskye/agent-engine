@@ -54,6 +54,14 @@ pub(crate) fn print(
     }
 }
 
+/// 只给验收用（`tests/office_xlsm.rs`、`tests/office_wrap.rs`，`docs/decisions/0017`）：副本原样（不去掉宏、不去计算链）交给
+/// 本机 Excel 打开，在原处存一遍，交回存过的字节。宏照槽位的规矩强制禁用；要修复、弹提示时 Excel 卡在框上，
+/// 到时限（两分钟）报错。
+#[cfg(feature = "samples")]
+pub fn saved_as_is(bytes: &[u8], ext: &str) -> Result<Vec<u8>> {
+    excel::saved_as_is(ext, bytes)
+}
+
 /// 借不了 Excel 的格式先挡掉（在读整份之前：Numbers 读一次要开 Numbers）。
 pub(crate) fn check_format(bytes: &[u8], open: &Open<'_>, pages: bool) -> Result<()> {
     match sniff(bytes, open.name)? {
@@ -495,6 +503,75 @@ end tell
 return "ok"
 end run"#;
 
+    /// 等这份出现在 Excel 里（最多一分钟），照原样另存（.xlsm 存成带宏的，别的存成 .xlsx；刚打开时 Excel 还接不住另存，报 -1708：
+    /// 隔一秒再试，最多半分钟），按新名字不保存关掉。
+    #[cfg(feature = "samples")]
+    const SAVE_AS_IS: &str = r#"on run argv
+set bookName to item 1 of argv
+set outPath to item 2 of argv
+set outName to item 3 of argv
+set withMacros to (item 4 of argv is "xlsm")
+tell application "Microsoft Excel"
+with timeout of 110 seconds
+set found to false
+repeat 300 times
+try
+if exists workbook bookName then
+set found to true
+exit repeat
+end if
+end try
+delay 0.2
+end repeat
+if not found then return "missing"
+set done to false
+repeat 30 times
+try
+if withMacros then
+save workbook as (workbook bookName) filename outPath file format macro enabled XML file format
+else
+save workbook as (workbook bookName) filename outPath file format workbook normal file format
+end if
+set done to true
+exit repeat
+end try
+delay 1
+end repeat
+if not done then return "unsaved"
+close workbook outName saving no
+end timeout
+end tell
+return "ok"
+end run"#;
+
+    #[cfg(feature = "samples")]
+    pub(super) fn saved_as_is(ext: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+        let cancel = Cancel::new();
+        let mut slot = office::Slot::take(office::App::Excel, &cancel).map_err(borrowed)?;
+        let path = slot.put(ext, bytes).map_err(borrowed)?;
+        slot.open(&path).map_err(borrowed)?;
+        let name = office::Slot::name(&path);
+        let out = slot.reserve(ext);
+        slot.renamed(&out);
+        let out_name = office::Slot::name(&out);
+        let args = [
+            name.as_str(),
+            &out.to_string_lossy(),
+            out_name.as_str(),
+            ext,
+        ];
+        match slot
+            .script(SAVE_AS_IS, &args, Duration::from_secs(120))
+            .map_err(borrowed)?
+            .as_str()
+        {
+            "ok" => slot.read(&out).map_err(borrowed),
+            _ => Err(Error::Excel(office::Error::Script(
+                "Excel 没能打开这份文件。".into(),
+            ))),
+        }
+    }
+
     fn ready(slot: &mut office::Slot, name: &str) -> Result<()> {
         match slot
             .script(READY, &[name], LIMIT)
@@ -569,6 +646,11 @@ mod excel {
     use engine_core::office;
 
     pub(super) fn recalc(_: &str, _: &[u8], _: &Open<'_>) -> Result<Vec<u8>> {
+        Err(Error::Excel(office::Error::Unsupported))
+    }
+
+    #[cfg(feature = "samples")]
+    pub(super) fn saved_as_is(_: &str, _: &[u8]) -> Result<Vec<u8>> {
         Err(Error::Excel(office::Error::Unsupported))
     }
 

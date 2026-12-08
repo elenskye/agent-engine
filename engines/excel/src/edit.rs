@@ -219,7 +219,7 @@ pub fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<EditResult>
         request.check_only,
         || csv::edit(bytes, open, request),
         || ooxml::edit(bytes, request, open),
-        |output| verify::compare(bytes, output, request, open),
+        |before, output| verify::compare(before, output, request, open),
     )
 }
 
@@ -280,7 +280,7 @@ pub(crate) fn guarded(
     check_only: bool,
     csv: impl FnOnce() -> Result<EditResult>,
     write: impl FnOnce() -> Result<EditResult>,
-    verify: impl FnOnce(&[u8]) -> Result<()>,
+    verify: impl FnOnce(&[u8], &[u8]) -> Result<()>,
 ) -> Result<EditResult> {
     if bytes.len() as u64 > open.limits.max_file {
         return Err(too_large(open.limits.max_file));
@@ -306,7 +306,14 @@ pub(crate) fn guarded(
                 if output.len() as u64 > open.limits.max_file {
                     return Err(too_large(open.limits.max_file));
                 }
-                verify(output)?;
+                // 主命名空间带前缀的部件：核对读改写成默认命名空间的两份（`verify/plain.rs`）
+                let max = open.limits.max_part;
+                crate::verify::prefixes_gone(bytes, output, max)?;
+                let (before, after) = (
+                    crate::verify::plain(bytes, max)?,
+                    crate::verify::plain(output, max)?,
+                );
+                verify(&before, &after)?;
             }
             if check_only {
                 result.bytes = None;

@@ -457,43 +457,9 @@ pub(super) fn names_renamed(
     })
 }
 
-/// 写进公式的表名要不要加引号：只有字母、数字、`_`、`.`，不以数字开头，不像格子地址、R1C1、TRUE/FALSE 的才不加。
-fn needs_quotes(name: &str) -> bool {
-    let Some(first) = name.chars().next() else {
-        return true;
-    };
-    if !(first.is_alphabetic() || first == '_') {
-        return true;
-    }
-    if name
-        .chars()
-        .any(|c| !(c.is_alphanumeric() || c == '_' || c == '.'))
-    {
-        return true;
-    }
-    let letters = name.chars().take_while(char::is_ascii_alphabetic).count();
-    if (1..=3).contains(&letters)
-        && name
-            .chars()
-            .nth(letters)
-            .is_some_and(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    let up = name.to_ascii_uppercase();
-    let mut chars = up.chars();
-    let (a, b) = (chars.next(), chars.next());
-    if matches!(a, Some('R' | 'C'))
-        && (b.is_none() || b.is_some_and(|c| c.is_ascii_digit() || c == 'C' || c == 'R'))
-    {
-        return true;
-    }
-    matches!(up.as_str(), "TRUE" | "FALSE")
-}
-
 /// 一个或两个表名写成公式里的前缀（不含 `!`）。
 pub(crate) fn prefix_text(names: &[&str]) -> String {
-    if names.iter().any(|n| needs_quotes(n)) {
+    if names.iter().any(|n| crate::formula::needs_quotes(n)) {
         format!("'{}'", names.join(":").replace('\'', "''"))
     } else {
         names.join(":")
@@ -604,23 +570,5 @@ mod tests {
             names_renamed("AVERAGE(分数)+名单!分数+\"分数\"", &[], &mut map).unwrap(),
             "AVERAGE(成绩)+名单!成绩+\"分数\""
         );
-    }
-
-    #[test]
-    fn quoting_follows_excel() {
-        for (name, quoted) in [
-            ("数据", false),
-            ("Sheet1", false),
-            ("预算 表", true),
-            ("A1", true),
-            ("R2C3", true),
-            ("rc", true),
-            ("Report", false),
-            ("2026", true),
-            ("TRUE", true),
-            ("a-b", true),
-        ] {
-            assert_eq!(needs_quotes(name), quoted, "{name}");
-        }
     }
 }
