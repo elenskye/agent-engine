@@ -49,6 +49,21 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - 批注、修订的作者默认是 `Agent`：App 在 `word_comment`、`word_edit` 上把参数 `author` 的默认值覆盖成自己的名字。
   - 工具数 10 → 12，`skills/engine-word/SKILL.md` 改了。
 
+#### 第 10 期：对比、预览、清稿
+
+站主定：对比以新稿为底、只比字；逐段对照每次都给；`check_only` 照样生成、核对，只是不交文件；清稿默认全部接受修订。决定 `engines/word/docs/decisions/0017`、`0018`、`0019`，做法 `engines/word/docs/design.md` §12.9–§12.11。
+
+- **新工具 `word_compare`**（改，交回新文件）：`old`、`new` 两份 .docx，以新稿为底，旧稿多的字写成删除修订、新稿多的写成插入修订（作者 `author`，默认 `Agent`）；段内按字标不同，差别碰到域、公式、图、内容控件、脚注引用的段整段换写；表格逐格比。格式差别、脚注尾注、页眉页脚、文本框里的不同只列在清单里。`data.items` 是改动清单（`kind` 有 `changed`、`added`、`deleted`、`format`、`unmarked`），另有 `counts`、`revisions`、`same`（字一样时不出文件）。新稿有修订报 `not_editable`；旧稿的按全部接受以后比。
+- **新工具 `word_clean`**（改，交回新文件）：`revisions`（`accept` 默认、`reject`、`keep`）、`comments`、`hidden`、`properties` 默认都做，`title` 默认不做，`personal` 开 Word「存盘时去掉个人信息」；做不了的修订列在 `rejected`、留在文件里；本来就干净时 `clean: true`、不交文件。`data.removed.properties[].was` 是原来的值（作者名这类）。全都关了报 `bad_args`。
+- **所有写工具**（`word_create`、`word_edit`、`word_format`、`word_style`、`word_math_edit`、`word_comment`、`word_revise` 和两个新的）：
+  - 新参数 `check_only`（默认 `false`）：照样生成、核对（不过照样报 `verify_failed`），不交附件；`data` 没有 `bytes`、多 `check_only: true`，文字开头换成「只预览「x.docx」，没交文件：」（`word_clean` 原来的「清好了「x」：」也换掉）。`word_create` 清单里的 `bytes` 改成不必填。
+  - 结果多逐段对照 `data.items`（每个变了的段一条：`kind`、`para`、`old_para`、`container`、`label`、`before`、`after`、`note`；最多 200 条，多了 `items_more`），文字末尾多「逐段对照」一节（前 20 条）。原来的文字一句不删。`word_compare` 的 `items` 是它自己的改动清单。
+- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
+  - 新模块 `compare`（`run`、`run_with`、`Options { author, date }`、`Compared`）、`clean`（`run`、`Options`、`Revisions`、`Cleaned`）、`preview`（`diff`、`diff_docs`、`Item`、`Preview`）。
+  - 两个新工具要接进 Agent 循环；`word_compare` 的作者默认是 `Agent`，App 按工具名把参数 `author` 的默认值覆盖成自己的名字（同 `word_comment`、`word_edit`）。
+  - 确认卡片（改文件前给用户看的）可以直接用 `data.items` 的前后对照；要用户先看的，先带 `check_only: true` 调一次，点头再正式调。
+  - 工具数 12 → 14，`skills/engine-word/SKILL.md` 改了。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。

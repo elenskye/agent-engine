@@ -112,7 +112,7 @@
     {
       "kind": "verify_failed",
       "message": "对比完核对没通过，没有交出新文件。",
-      "hint": "两份原文件都没动。用 check_only 只要清单，或请用户在 Word 里用「审阅 › 比较」。",
+      "hint": "两份原文件都没动。请用户在 Word 里用「审阅 › 比较」。",
       "retry": false
     }
   ],

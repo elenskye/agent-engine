@@ -25,11 +25,15 @@
 | `word_check` | v0.4 | 只检查：摘要字数、关键词个数、参考文献条数和外文占比、图表按章编号、全文字数（和 Word 一样） | 只读 |
 | `word_comment` | 1.2.0 第 9 期 | 在某段某几个字上加批注、回复、标已解决、删（列出归 `word_read`；§12.3，`decisions/0016`） | 新字节 |
 | `word_revise` | 1.2.0 第 9 期 | 接受、拒绝修订：按编号、全部、按作者、按段（列出归 `word_read`；§12.8） | 新字节 |
+| `word_compare` | 1.2.0 第 10 期 | 旧稿、新稿对比：以新稿为底、只比字，不同写成修订，另交改动清单（§12.9，`decisions/0017`） | 新字节 |
+| `word_clean` | 1.2.0 第 10 期 | 清稿：接受或拒绝全部修订、删全部批注、去掉隐藏文字、清作者和元数据，各项可关（§12.10，`decisions/0018`） | 新字节 |
 | `word_table` | v0.5 草案 | 表格增删行列、插整张新表（默认三线表）（§12.4） | 新字节 |
 | `word_image` | v0.5 草案 | 列出图片；替换、插入、删（§12.5） | 只读 / 新字节 |
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
 | `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
 | `word_pages` | v0.5 草案 | 页图：借 Word 导出 PDF，再交 engine-pdf 画；没装 Word 退回第一页缩略图（§12.6；feature `pages`，Mac） | 只读 |
+
+所有写工具（交回新字节的）都收 `check_only`（照样生成、核对，不交文件），结果都带逐段对照 `data.items`（§12.11，`decisions/0019`）。
 
 错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
 
@@ -49,6 +53,9 @@ edit::apply(&doc, &[Edit])?;                // 润色写回（§5）
 format::run(&doc, &Spec, &Plan)?;           // 排版：排、写出、读回、核对、报告（§6）
 style::apply(&doc, &[StyleSet], Some(&PageSet))?;     // 改样式和页面
 checks::run_in(doc.package(), &outline, kind, min, max)?;   // 只检查的项；全文字数用 wordcount（§7）
+compare::run(&old, &new, &compare::Options { author, date })?;   // 对比，不同写成修订（§12.9）
+clean::run(&doc, &clean::Options { .. })?;   // 清稿（§12.10）
+preview::diff(Some(&doc), &new_bytes)?;     // 逐段前后对照，新建时 old 是 None（§12.11）
 
 tools::toolkit()                            // engine_core::call::Toolkit<()>，命令行是仓库根的 engine（cli/）
 ```
@@ -304,3 +311,32 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **核对**（`verify_revisions`，另一条路，不调写入的代码）：两种看法——每个部件「每条修订照给的决定以后」每段的字（插入接受才看得见、删除拒绝才看得见；段落标记看不见的段并进下一段，规则同上；行标记决定整行在不在），另数看得见的域、公式、图片、脚注尾注引用。新文件「全部接受」的看法 = 旧文件「点名的照点名、其余全接受」的看法，「全部拒绝」同理；全做完时新文件里不剩修订元素；没碰的段（不含要动的修订元素、不在有改动的表格里、前一段的段落标记不动）XML 按先后原样出现在新部件里；书签、批注引用一个不少，批注起止的个数不变；改了的部件以外逐字节一样，部件不多不少。另查：修订元素的条数 = 原来的 − 做了的 − 拿空去掉的外层；`w:delText`、`w:delInstrText` 只在删除、移走的修订里才算字，新文件里不在修订里的不能比原来多；属性外层（`rPr`、`pPr`、`sectPr`、`tblPr`、`tcPr`、`trPr`、`tblGrid`）照决定算出的样子在新部件里都找得到；每条做了的修订各块的作者、元素名一样。编号 → 元素的分组两边仍共用 `revisions::scan`（同一个人同一种修订被分错编号查不出）。不过报 `verify_failed`、不交文件。`revise::verify_revised` 公开给测试用（三种以上改坏法查得出）。
 - **结果**：`text` 开头「改好了「x.docx」：接受了 5 条、拒绝了 2 条。」，每条一行「修订 N（种类，在哪，谁的）：接受」，没做的和原因，还剩几条，提醒，段落编号的变化；`data`：`changed`（`revision`、`action`、`kind`、`label`、`author`、`with`）、`rejected`（`revision`、`what`（种类）、`kind`（错误种类）、`why`）、`left`、`parts`、`shifts`、`warnings`、`name`、`bytes`。一条都没做时报第一条的错误种类。
 - **样本**：`samples::build_revisions()`（`samples/out/v05-revisions.docx`），编号钉在 `tests/revisions.rs`；借 Word 打开原件、全接受、全拒绝、接受一半四份：`tests/word_app.rs` 的 `word_opens_revised_files`（`#[ignore]`）。
+
+### 12.9 对比：`word_compare`（`src/compare/`、`src/tool_compare.rs`）
+
+1.2.0 第 10 期，细则见 `decisions/0017`。
+
+- **新稿为底、只比字**：格式、图、表照新稿；旧稿多的字写成删除修订，新稿多的写成插入修订（元素写法照 `decisions/0015`，作者 `author` 默认 `Agent`）。格式差别不写修订，清单里记「格式不同」。
+- **对齐**：一个容器里的段和表格按块求差，字重合度 ≥ 0.5 的配成「改了的段」，段内按字（汉字一个、英文一个词）标不同；差别碰到域、公式、图、内容控件、脚注引用的段整段换写。两边对上的表格逐行逐格比；旧稿多的行、整张表格不插回，只列出。
+- **只列出的**：脚注尾注、页眉页脚、文本框、块级内容控件里的不同，只有格式不同的段。
+- **已有修订**：新稿有修订报 `not_editable`（先 `word_revise`）；旧稿的先在内存里全部接受再比。
+- **结果**：带修订的新文件（默认「新稿名-对比.docx」；两份字一样时不出文件，`same: true`）和改动清单 `data.items`（`kind` 多 `format`、`unmarked` 两种，`para` 新稿段号、`old_para` 旧稿段号）、`counts`、`revisions`。
+- **核对**（`compare/check.rs`，另一条路）：全部接受每段的字 = 新稿，全部拒绝 = 旧稿（清单里没写成修订的除外），正文以外的部件逐字节一样。不过报 `verify_failed`。
+
+### 12.10 清稿：`word_clean`（`src/clean.rs`、`src/verify_clean.rs`、`src/tool_clean.rs`）
+
+1.2.0 第 10 期，细则见 `decisions/0018`。
+
+- **各项**：`revisions`（`accept` 默认、`reject`、`keep`）、`comments`、`hidden`、`properties`（默认都做）、`title`（默认不清）、`personal`（默认开 Word 的「存盘时去掉个人信息」，不能单独用）；全关报 `bad_args`。
+- **先修订、后别的**：修订走 `revise` 的全部接受或拒绝，做不了的照实列出、留在文件里；后几步在修订以后的文件上做，段落编号报改之前的。
+- **批注**全删（连回复和附属部件）；**隐藏文字**整个 run 去掉，整段都是隐藏字的段删掉（几种位置留成空段），段落标记上的隐藏只去掉隐藏、不并段；域、公式、文本框、修订里的隐藏字不动。**属性**清作者、最后修改者、公司、经理、模板路径、自定义属性这些，`was` 报原来的值。
+- **本来就干净**：`clean: true`，不交文件。
+- **核对**（`verify_clean`，另一条路）：接受、拒绝两种看法跳过隐藏文字以后每段的字一样；不剩批注；属性清空；说好的部件以外逐字节一样。不过报 `verify_failed`。
+
+### 12.11 逐段对照和 `check_only`（`src/preview.rs`）
+
+1.2.0 第 10 期，细则见 `decisions/0019`。
+
+- **每个写工具都给**：改之前和新文件各整份读一遍，按容器分组、对齐，每个变了的段一条 `preview::Item`（`kind`：changed / added / deleted；`para`、`old_para`、`container`、`label`、`before`、`after`、`note`）。`data.items` 最多 200 条（多了 `items_more`），文字末尾「逐段对照」列前 20 条。样式的定义、页面、字体字号这类不在段里的格式不在对照里。
+- **收尾都走 `preview::deliver`**；`word_compare` 例外，它的改动清单就是对照，只照这里换 `check_only` 的说法。
+- **`check_only: true`**：照样生成、照样核对（不过照样报 `verify_failed`），不交文件；`data` 没有 `bytes`、有 `check_only: true`，文字开头「只预览「x.docx」，没交文件：」。
