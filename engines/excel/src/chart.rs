@@ -1,12 +1,19 @@
-//! 图表（`excel_chart`）：新建嵌在表上的柱、条、折线、饼；改标题、数据、类型；删图。列出每张表上的图和它用的
-//! 数据（`list`）给概况（`excel_outline`，1.2.0）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 表名的引号（包和关系在 `crate::pkg`），`model`
-//! 读图和锚点，`build` 写新图的 XML，`apply` 规划和写出；小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用这里的函数）。
-//! 增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §7「图表」、`docs/decisions/0012-charts.md`。
+//! 图表（`excel_chart`）：新建嵌在表上的柱、条、折线、面积、饼、散点和组合图；改标题、数据、类型、系列和样子
+//! （图例、轴标题、数据标签、颜色、数字格式）；删图（组合里的也能删）。列出每张表上的图和它用的数据（`list`）给
+//! 概况（`excel_outline`）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 表名的引号，
+//! `model` 读图，`build` 写新图的 XML，`combo` 组合图的分组和坐标轴，`style` 样子，`apply` 规划和写出；
+//! drawing、锚点、关系在 `crate::drawing`，小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用
+//! 这里的函数）。增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §7.3、§7.8，
+//! `docs/decisions/0012`、`0016`。
 
 mod apply;
 mod build;
+mod combo;
 mod model;
 mod pkg;
+mod style;
+
+pub(crate) use model::protected;
 
 use crate::edit::EditResult;
 use crate::{Cancel, Error, Format, Open, Result, sniff, verify};
@@ -37,12 +44,66 @@ pub struct Size {
     pub rows: u32,
 }
 
+/// 数据标签：显示什么、放哪、数字格式。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Labels {
+    /// `value`、`category`、`series_name`、`percent`；空的关掉。不给照 `value`。
+    #[serde(default)]
+    pub show: Option<Vec<String>>,
+    #[serde(default)]
+    pub position: Option<String>,
+    /// 空字符串跟着格子。
+    #[serde(default)]
+    pub number_format: Option<String>,
+}
+
+/// 一根坐标轴的标题和数字格式。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AxisSet {
+    /// 空字符串去掉。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 空字符串跟着格子（`General` + `sourceLinked`）。
+    #[serde(default)]
+    pub number_format: Option<String>,
+}
+
+/// 分类轴（散点图是 x 轴）、数值轴、次数值轴。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Axes {
+    #[serde(default)]
+    pub category: Option<AxisSet>,
+    #[serde(default)]
+    pub value: Option<AxisSet>,
+    #[serde(default)]
+    pub secondary: Option<AxisSet>,
+}
+
+/// 一个系列的设置：按编号（从 1 数）或名字点。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SeriesSet {
+    #[serde(default)]
+    pub index: Option<u32>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `column`、`bar`、`line`、`area`（组合图）。
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub secondary: Option<bool>,
+    /// `#RRGGBB`。
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub data_labels: Option<Labels>,
+}
+
 /// 新建一张嵌在表上的图。
 #[derive(Debug, Clone, Deserialize)]
 pub struct AddChart {
     #[serde(default)]
     pub sheet: String,
-    /// `column`、`bar`、`line`、`pie`。
+    /// `column`、`bar`、`line`、`area`、`pie`、`scatter`。
     #[serde(rename = "type")]
     pub kind: String,
     /// `A1:C13`，或 `'表'!A1:C13`。
@@ -57,6 +118,15 @@ pub struct AddChart {
     pub at: Option<String>,
     #[serde(default)]
     pub size: Option<Size>,
+    #[serde(default)]
+    pub series: Vec<SeriesSet>,
+    /// `right`、`left`、`top`、`bottom`、`top_right`、`none`。
+    #[serde(default)]
+    pub legend: Option<String>,
+    #[serde(default)]
+    pub axes: Option<Axes>,
+    #[serde(default)]
+    pub data_labels: Option<Labels>,
 }
 
 /// 改一张已有的图：只改给了的几样。
@@ -75,6 +145,14 @@ pub struct EditChart {
     pub series_in: Option<String>,
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub series: Vec<SeriesSet>,
+    #[serde(default)]
+    pub legend: Option<String>,
+    #[serde(default)]
+    pub axes: Option<Axes>,
+    #[serde(default)]
+    pub data_labels: Option<Labels>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +193,12 @@ pub struct SeriesInfo {
     pub categories: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values: Option<String>,
+    /// 组合图里这个系列画成什么（不是组合图不给）。
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// 走次坐标轴。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secondary: bool,
 }
 
 /// 列出时的一张图。
@@ -133,13 +217,17 @@ pub struct ChartInfo {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_ref: Option<String>,
+    /// 看得见的系列，按 `c:order` 排。
     pub series: Vec<SeriesInfo>,
+    /// 隐藏的系列个数（「选择数据」里取消勾选的）。
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hidden_series: usize,
     /// 盖住的格子，如 `E2:L16`。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
-    /// 能改数据和类型。
+    /// 能改数据、类型、系列和样子。
     pub editable: bool,
-    /// 在组合里：能改标题和数据，不能单独删（请用户在 Excel 里取消组合）。
+    /// 在组合里（能改、能删）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub grouped: bool,
     /// 数据透视图：只能列出。
@@ -148,6 +236,21 @@ pub struct ChartInfo {
     /// 新式图表（chartEx：瀑布图、树状图等）：只能列出。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chart_ex: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// 组合图里系列类型的简称。
+fn short(kind: &str) -> &str {
+    match kind {
+        "column" => "柱形",
+        "bar" => "条形",
+        "line" => "折线",
+        "area" => "面积",
+        _ => kind,
+    }
 }
 
 impl ChartInfo {
@@ -178,12 +281,27 @@ impl ChartInfo {
             line.push_str("（只能改标题）");
         }
         if self.grouped {
-            line.push_str("（在组合里，不能删）");
+            line.push_str("（在组合里）");
         }
+        let hidden = if self.hidden_series > 0 {
+            format!("另有 {} 个隐藏的系列", self.hidden_series)
+        } else {
+            String::new()
+        };
         if self.series.is_empty() {
+            if !hidden.is_empty() {
+                line.push('：');
+                line.push_str(&hidden);
+            }
             return line;
         }
         let first = self.series[0].categories.as_ref();
+        // 散点图的「分类」是 x 值
+        let cat = if self.kind == "scatter" {
+            "x 值"
+        } else {
+            "分类"
+        };
         let shared = first.is_some() && self.series.iter().all(|s| s.categories.as_ref() == first);
         let shown = max_series.unwrap_or(usize::MAX).min(self.series.len());
         let parts: Vec<String> = self.series[..shown]
@@ -200,19 +318,29 @@ impl ChartInfo {
                     part.push_str("（没有名字和值）");
                 }
                 if let (false, Some(c)) = (shared, &s.categories) {
-                    part.push_str(&format!("（分类 {c}）"));
+                    part.push_str(&format!("（{cat} {c}）"));
+                }
+                match (&s.kind, s.secondary) {
+                    (Some(k), true) => part.push_str(&format!("（{}，次坐标轴）", short(k))),
+                    (Some(k), false) => part.push_str(&format!("（{}）", short(k))),
+                    (None, true) => part.push_str("（次坐标轴）"),
+                    (None, false) => {}
                 }
                 part
             })
             .collect();
         line.push('：');
         if let (true, Some(c)) = (shared, first) {
-            line.push_str(&format!("分类 {c}；"));
+            line.push_str(&format!("{cat} {c}；"));
         }
         line.push_str("系列");
         line.push_str(&parts.join("、"));
         if shown < self.series.len() {
             line.push_str(&format!(" 等 {} 个系列", self.series.len()));
+        }
+        if !hidden.is_empty() {
+            line.push('，');
+            line.push_str(&hidden);
         }
         line
     }

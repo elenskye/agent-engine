@@ -395,6 +395,11 @@ impl<'a> Package<'a> {
         Ok(text)
     }
 
+    /// 一个部件的字节（图片这类不是文字的）；没有这个部件交 `None`。
+    pub(crate) fn bytes(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.bytes_until(name, None)
+    }
+
     /// 读到 `stop` 出现为止（看工作表开头的 `sheetView`，不解压整张表）。截断处可能在一个字的中间。
     pub(crate) fn head(&self, name: &str, stop: &str) -> Result<Option<String>> {
         Ok(self
@@ -547,10 +552,11 @@ pub(crate) fn root_of(xml: &str) -> Result<El> {
 
 // ---------- 重新打包 ----------
 
-/// 新部件：写的文字，或照搬原包里某个部件的压缩字节（改个名字）。
+/// 新部件：写的文字，照搬原包里某个部件的压缩字节（改个名字），或原样的字节（图片）。
 pub(crate) enum NewPart {
     Text(String),
     Raw(String),
+    Bytes(Vec<u8>),
 }
 
 /// 一次重新打包要做的：改写哪些（名字不分大小写）、删哪些、在最后加哪些（照给的先后）。
@@ -608,6 +614,11 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
         check()?;
         match part {
             NewPart::Text(text) => put(&mut w, name, &text)?,
+            NewPart::Bytes(data) => {
+                w.start_file(name, opts).map_err(failed)?;
+                w.write_all(&data)
+                    .map_err(|_| Error::Damaged { part: "新文件" })?;
+            }
             NewPart::Raw(src) => {
                 let index = zip.index_for_name(&src).ok_or_else(damaged)?;
                 let f = zip.by_index_raw(index).map_err(|_| damaged())?;

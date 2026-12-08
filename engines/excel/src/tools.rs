@@ -32,6 +32,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_format.json"),
     include_str!("../tools/excel_sheet.json"),
     include_str!("../tools/excel_chart.json"),
+    include_str!("../tools/excel_image.json"),
     include_str!("../tools/excel_table.json"),
     include_str!("../tools/excel_calc.json"),
     include_str!("../tools/excel_pages.json"),
@@ -72,6 +73,7 @@ pub fn toolkit_for(settings: Settings) -> Toolkit<Settings> {
             ("excel_format", Handler::new(excel_format)),
             ("excel_sheet", Handler::new(excel_sheet)),
             ("excel_chart", Handler::new(excel_chart)),
+            ("excel_image", Handler::new(excel_image)),
             ("excel_table", Handler::new(excel_table)),
             ("excel_calc", Handler::new(excel_calc)),
             ("excel_pages", Handler::new(excel_pages)),
@@ -731,6 +733,37 @@ fn excel_chart(
     }
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
+    finish(result, open.name, request.check_only)
+}
+
+fn excel_image(
+    settings: &Settings,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let mut request: crate::image::ImageRequest =
+        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    if request.is_empty() {
+        return Err(ToolError::new(
+            "bad_args",
+            "只给了 file：excel_image 只管插入、替换、删图片。",
+            "要看有哪些图片、编号用 excel_outline（写 sheet 只看一张表）；要改就在 add、replace、delete 里至少给一项。",
+            true,
+        ));
+    }
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
+    // 图片文件也经调用方允许读的范围；读不了的原因交给规划写进 rejected。
+    for path in request.paths() {
+        ctx.cancel.check()?;
+        let got = match ctx.files.read(&path) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind == "cancelled" => return Err(e),
+            Err(e) => Err(e.message),
+        };
+        request.files.insert(path, got);
+    }
+    let result = crate::image::image(&bytes, &open, &request).map_err(tool_error)?;
     finish(result, open.name, request.check_only)
 }
 

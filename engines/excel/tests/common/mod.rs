@@ -135,6 +135,20 @@ pub const EXPECTED: &[(&str, &str, u32, &str, &str)] = &[
         "扩展 4 行，到第 4 行、A 列（有扩展的条件格式、新式批注，不能加行删行）",
     ),
     (
+        "xlsx/gallery.xlsx",
+        "月度",
+        0,
+        "月度 13 行，到第 13 行、D 列（有图表或图片，不能加行删行）",
+        "月度 13 行，到第 13 行、D 列（）",
+    ),
+    (
+        "xlsx/gallery.xlsx",
+        "散点",
+        0,
+        "散点 11 行，到第 11 行、B 列（有图表或图片，不能加行删行）",
+        "散点 11 行，到第 11 行、B 列（）",
+    ),
+    (
         "xlsx/ledger.xlsx",
         "订单",
         0,
@@ -151,10 +165,11 @@ pub const EXPECTED: &[(&str, &str, u32, &str, &str)] = &[
 ];
 
 /// 样本（生成的 + `samples/fixed/` 里借 Excel 转的）：(路径, 字节)。`fixed/locked.xlsx`（打不开）、`*.numbers`（要借
-/// Numbers）不算。
+/// Numbers）、图片（`images/`，不是表格）不算。
 pub fn all_samples() -> Vec<(String, Vec<u8>)> {
     let mut all: Vec<(String, Vec<u8>)> = engine_excel::samples::all()
         .into_iter()
+        .filter(|s| !s.path.starts_with("images/"))
         .map(|s| (s.path.to_string(), s.bytes))
         .collect();
     let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/fixed");

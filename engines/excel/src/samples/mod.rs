@@ -4,11 +4,13 @@
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
 mod charts;
+mod gallery;
 mod ledger;
 mod objects;
 
 use crate::xml::esc_attr;
 pub use charts::{charts_xlsx, chartsheet_xlsx};
+pub use gallery::{dot_gif, gallery_xlsx, logo_png, other_images, photo_jpeg, square_png};
 pub use ledger::ledger_xlsx;
 pub use objects::objects_xlsx;
 use std::io::Write;
@@ -46,6 +48,11 @@ pub fn all() -> Vec<Sample> {
         x("xlsx/charts.xlsx", charts_xlsx(), false),
         x("xlsx/chartsheet.xlsx", chartsheet_xlsx(), false),
         x("xlsx/objects.xlsx", objects_xlsx(), false),
+        x("xlsx/gallery.xlsx", gallery_xlsx(), true),
+        x("images/logo.png", logo_png(), false),
+        x("images/square.png", square_png(), false),
+        x("images/photo.jpeg", photo_jpeg(), false),
+        x("images/dot.gif", dot_gif(), false),
         x("xlsx/ledger.xlsx", ledger_xlsx(), false),
         x("xlsm/macro.xlsm", macro_xlsm(), false),
         x("bad/not-a-sheet.docx", not_a_sheet(), false),
@@ -56,6 +63,11 @@ pub fn all() -> Vec<Sample> {
         x("web/table.xls", web_table_xls(), false),
         x("web/single-file.xls", web_mht_xls(), false),
     ];
+    out.extend(
+        other_images()
+            .into_iter()
+            .map(|(path, bytes)| x(path, bytes, false)),
+    );
     out.extend(
         csv_samples()
             .into_iter()

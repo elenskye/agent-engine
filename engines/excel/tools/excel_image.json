@@ -1,0 +1,430 @@
+{
+  "name": "excel_image",
+  "title": "插入、替换、删除表格里的图片",
+  "description": "在 .xlsx、.xlsm 的表上插入、替换、删图片（本机的 PNG、JPEG、GIF 文件），交回新文件。有哪些图片、图片的编号看 excel_outline。",
+  "details": "add、replace、delete 至少给一项（只给 file 报 bad_args：列出图片在 excel_outline）。图片只认本机文件的路径（path），读不读得到由调用方允许读的文件定；格式按文件内容认，只认 PNG、JPEG、GIF，SVG、TIFF、BMP、WebP、HEIC、EMF 这类拒绝（请调用方先转成 PNG），一张最大 20 MB。编号是 excel_outline 里这张表上图片的编号：每张表从 1 数，按图在文件里的先后，组合里的也数，和图表的编号各数各的；一批里都按改之前的写，先删、再替换、最后插入。add 插一张新图：at 是图左上角的格子（必填）；大小不写就是图的原始像素大小（按 96 DPI，1 像素 = 9525 EMU）；只写 width 或 height（像素）按原图比例缩放，两个都写就照写的（比例不同会被拉伸，进提醒）；写 size（cols、rows）就铺满从 at 起这几列几行（随列宽行高，比例不保证），和 width、height 不能一起写。插入的图随格子移动、不随格子缩放（同 Excel 插图的默认）。name 是图片名（不写取没用过的「图片 N」），alt 是替代文字（读屏软件念的说明）。replace 把一张已有的图换成新文件：fit=box（默认）位置和框不变，新图铺进原来的框（比例不同会被拉伸，进提醒）；fit=ratio 左上角和宽不变，高按新图的比例重算。几张图共用同一份图片数据时（Excel 复制粘贴的图会这样），只换点名的这一张。delete 删一张图；组合里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。图片数据没有别的图再用时一起从文件里去掉。增删行列（excel_edit）时图片的位置会跟着移，不用另外改。做不到：图表页上不能插图；链接到外部文件的图（不在文件里）只能删、不能替换；单元格里的图（Excel 365「放在单元格中」）、页眉页脚的图、背景图、图表里的图、形状的图片填充不列出也不能改；图不改裁剪、旋转、边框这些样子；设了保护的表不能改；CSV、TSV 存不了图片（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": ".xlsx 或 .xlsm 文件路径"
+      },
+      "add": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "图放在哪张表上；只有一张表时可省略"
+            },
+            "path": {
+              "type": "string",
+              "description": "本机图片文件的路径：PNG、JPEG 或 GIF",
+              "details": "格式按文件内容认，不看扩展名；SVG、TIFF 这类拒绝，请调用方先转成 PNG。要在调用方允许读的文件里，一张最大 20 MB。"
+            },
+            "at": {
+              "type": "string",
+              "description": "图左上角的格子，如 G1"
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "description": "显示的宽（像素）；只写它时高按比例算"
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "description": "显示的高（像素）；只写它时宽按比例算"
+            },
+            "size": {
+              "type": "object",
+              "properties": {
+                "cols": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100,
+                  "description": "图宽几列"
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500,
+                  "description": "图高几行"
+                }
+              },
+              "required": [
+                "cols",
+                "rows"
+              ],
+              "description": "铺满从 at 起几列几行；不和 width、height 一起写",
+              "details": "图跟着这几列的宽、这几行的高走，比例不保证。"
+            },
+            "name": {
+              "type": "string",
+              "description": "图片名；不写取没用过的「图片 N」"
+            },
+            "alt": {
+              "type": "string",
+              "description": "替代文字（读屏软件念的说明）"
+            }
+          },
+          "required": [
+            "path",
+            "at"
+          ]
+        },
+        "maxItems": 20,
+        "default": [],
+        "description": "要插入的图"
+      },
+      "replace": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "图所在的表；只有一张表上有图片时可省略"
+            },
+            "image": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "excel_outline 里这张表上图片的编号"
+            },
+            "path": {
+              "type": "string",
+              "description": "新图片文件的路径：PNG、JPEG 或 GIF"
+            },
+            "fit": {
+              "type": "string",
+              "enum": [
+                "box",
+                "ratio"
+              ],
+              "default": "box",
+              "description": "box 位置和框不变；ratio 宽不变、高按新图比例",
+              "details": "box：新图铺进原来的框，比例不同会被拉伸（进提醒）。ratio：左上角和宽不变，高按新图的宽高比重算；组合里的图只能 box。"
+            }
+          },
+          "required": [
+            "image",
+            "path"
+          ]
+        },
+        "maxItems": 20,
+        "default": [],
+        "description": "要换成新文件的图"
+      },
+      "delete": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "default": "",
+              "description": "图所在的表；只有一张表上有图片时可省略"
+            },
+            "image": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "excel_outline 里这张表上图片的编号"
+            }
+          },
+          "required": [
+            "image"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要删的图"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "文字给出每处做了什么（插入的图写格式、原始像素、放在哪、显示多大）、拒绝的操作和提醒；data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。",
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种表格格式只支持读取格子，改不了图片。",
+      "hint": "请用户先另存成 .xlsx，再改图片。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户引擎核对新文件没通过、没交文件；可以拆成小一点的几批再试，或请用户在 Excel 里做。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "每处做了什么：插入、替换、删除的图，格式、原始像素、位置和显示大小。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因（含图片文件读不了、格式不认）。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒，如新图比例和框不同被拉伸、图很大、共用的图片数据留给别的图。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      }
+    },
+    "required": [
+      "preview",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "除了 file，还读 add、replace 里 path 指的本机图片文件（和 file 一样受调用方允许读的文件管），不联网；图片原样放进新文件，不重新编码。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add": [
+          {
+            "sheet": "预算 表",
+            "path": "samples/out/images/logo.png",
+            "at": "G1"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add": [
+          {
+            "sheet": "预算 表",
+            "path": "samples/out/images/logo.png",
+            "at": "G2",
+            "width": 60,
+            "alt": "公司标志"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "表「预算 表」插入图片「图片 1」：PNG 120×40 像素，从 G2 起，显示 60×20 像素",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add": [
+          {
+            "sheet": "预算 表",
+            "path": "samples/out/images/photo.jpeg",
+            "at": "G2",
+            "size": {
+              "cols": 3,
+              "rows": 4
+            }
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "占 G2:I5（3 列 × 4 行）",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add": [
+          {
+            "sheet": "预算 表",
+            "path": "samples/out/images/vector.svg",
+            "at": "G2"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "只认 PNG、JPEG、GIF"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add": [
+          {
+            "sheet": "预算 表",
+            "path": "samples/out/images/没有这个文件.png",
+            "at": "G2"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/gallery.xlsx",
+        "replace": [
+          {
+            "sheet": "月度",
+            "image": 2,
+            "path": "samples/out/images/square.png",
+            "fit": "ratio"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "按新图比例",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/gallery.xlsx",
+        "delete": [
+          {
+            "sheet": "月度",
+            "image": 1
+          },
+          {
+            "sheet": "月度",
+            "image": 3
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/chartsheet.xlsx",
+        "add": [
+          {
+            "sheet": "图表1",
+            "path": "samples/out/images/dot.gif",
+            "at": "A1"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "图表页"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "add": [
+          {
+            "path": "samples/out/images/logo.png",
+            "at": "A1"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/old/report2003.xls",
+        "add": [
+          {
+            "path": "samples/out/images/logo.png",
+            "at": "A1"
+          }
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    }
+  ]
+}

@@ -209,8 +209,9 @@ fn defined_names(workbook: &str) -> Vec<(String, String)> {
     }
 }
 
-/// 在 `sheet` 第 `after` 行（列）后加行（列）时，范围正好停在那里的：定义的名称、数据验证、条件格式扩进了
-/// 新行（列），每样一句提醒；图表不扩，也提醒（格子公式的扩展另有提醒）。
+/// 在 `sheet` 第 `after` 行（列）后加行（列）时，范围正好停在那里的：图表的数据、定义的名称、数据验证、条件格式
+/// 扩进了新行（列），每样一句提醒（格子公式的扩展另有提醒）。按行分系列的图在最后一个系列后面加行（按列的加列）
+/// 不会多出系列，另提醒。数据透视图不扩。
 pub(super) fn growth_warnings(
     book: &Workbook,
     charts: &[crate::chart::ChartInfo],
@@ -220,7 +221,7 @@ pub(super) fn growth_warnings(
     let unit = axis.unit();
     let ends = |f: &str| grows_into(axis, f, "", sheet, 0, after);
     let mut out = vec![];
-    for c in charts {
+    for c in charts.iter().filter(|c| !c.pivot) {
         let refs = c.series.iter().flat_map(|s| {
             [&s.name_ref, &s.categories, &s.values]
                 .into_iter()
@@ -232,21 +233,26 @@ pub(super) fn growth_warnings(
                 hit.push(f);
             }
         }
-        if hit.is_empty() {
-            continue;
-        }
         let place = if c.chartsheet { "图表页" } else { "表" };
         let title = c
             .title
             .as_deref()
             .map_or(" ".to_string(), |t| format!("「{t}」"));
-        let refs: Vec<&str> = hit.iter().map(|f| f.as_str()).collect();
-        out.push(format!(
-            "{place}「{}」的图 {}{title}的数据（{}）没扩进新{unit}：要的话用 excel_chart 的 edit 改这张图的 data",
-            c.sheet,
-            c.chart,
-            refs.join("、")
-        ));
+        let who = format!("{place}「{}」的图 {}{title}", c.sheet, c.chart);
+        if !hit.is_empty() {
+            let refs: Vec<&str> = hit.iter().map(|f| f.as_str()).collect();
+            out.push(format!("{who}的数据（{}）扩进了新{unit}", refs.join("、")));
+        }
+        if last_series_line(c, axis, sheet) == Some(after) {
+            let (how, new) = match axis {
+                Axis::Row => ("按行分系列", format!("第 {} 行", after + 1)),
+                Axis::Col => ("按列分系列", format!(" {} 列", col_name(after + 1))),
+            };
+            out.push(format!(
+                    "{place}「{}」的图 {} {how}，新加的{new}没有成为新系列：要的话用 excel_chart 改 data",
+                    c.sheet, c.chart
+                ));
+        }
     }
     for (name, f) in workbook.map(defined_names).unwrap_or_default() {
         if ends(&f) {
@@ -268,6 +274,31 @@ pub(super) fn growth_warnings(
         }
     }
     out
+}
+
+/// 每个系列的值都是 `sheet` 上的一行（`axis` 是行时；列同理）时，最后一个系列在第几行（列）。
+fn last_series_line(c: &crate::chart::ChartInfo, axis: Axis, sheet: &str) -> Option<u32> {
+    let mut last = None;
+    for s in &c.series {
+        let f = s.values.as_deref()?;
+        let (name, range) = f.rsplit_once('!')?;
+        let name = name.trim();
+        let name = match name.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+            Some(q) => q.replace("''", "'"),
+            None => name.to_string(),
+        };
+        if !name.eq_ignore_ascii_case(sheet) {
+            return None;
+        }
+        let a = crate::addr::Area::parse(&range.replace('$', ""))?;
+        let n = match axis {
+            Axis::Row if a.first_row == a.last_row && a.first_col < a.last_col => a.first_row,
+            Axis::Col if a.first_col == a.last_col && a.first_row < a.last_row => a.first_col,
+            _ => return None,
+        };
+        last = Some(last.map_or(n, |m: u32| m.max(n)));
+    }
+    last
 }
 
 /// 删行列时一起删掉的备注（格子被删的），每张表一句提醒（地址按改之前的号）。

@@ -672,8 +672,17 @@ impl Book {
                 Err(_) => charts_broken = true,
             }
         }
+        let (mut images, mut images_broken) = (vec![], false);
+        if let (Source::Xlsx(x), Format::Xlsx | Format::Xlsm) = (&self.source, self.format) {
+            match crate::image::in_package(x.bytes(), x.max_part(), self.cancel.as_ref()) {
+                Ok(all) => images = all,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => images_broken = true,
+            }
+        }
         if let Some(o) = only {
             charts.retain(|c| c.sheet == self.sheets[o].name);
+            images.retain(|c| c.sheet == self.sheets[o].name);
         }
         let names = match (&self.source, self.format) {
             (Source::Xlsx(x), Format::Xlsx | Format::Xlsm) => x.names.clone(),
@@ -686,8 +695,10 @@ impl Book {
             csv: self.csv.clone(),
             sheets,
             charts,
+            images,
             all_charts: only.is_none(),
             charts_broken,
+            images_broken,
             sheet_count: self.sheets.len(),
         })
     }
@@ -928,12 +939,17 @@ pub struct Outline {
     pub sheets: Vec<SheetOutline>,
     /// 每张图（只有 .xlsx、.xlsm；只看一张表时只有它上面的），照表的先后、表上的编号。
     pub charts: Vec<crate::chart::ChartInfo>,
+    /// 每张图片（同 `charts`：只有 .xlsx、.xlsm，照表的先后、表上的编号）。
+    pub images: Vec<crate::image::ImageInfo>,
     /// 看的是整份（文字里图多时只写前几张）；只看一张表时为假，图全写。
     #[serde(skip)]
     pub all_charts: bool,
     /// 图表部件坏了，列不出图。
     #[serde(skip)]
     pub charts_broken: bool,
+    /// 图片部件坏了，列不出图片。
+    #[serde(skip)]
+    pub images_broken: bool,
     /// 整份有几张表（只看一张表时 `sheets` 只有它）。
     #[serde(skip)]
     pub sheet_count: usize,
@@ -1016,18 +1032,33 @@ impl Outline {
         if self.charts_broken {
             out.push_str("图表读不出（部件坏了）。");
         }
+        if self.images_broken {
+            out.push_str("图片读不出（部件坏了）。");
+        }
         let (cap, series) = if self.all_charts {
             (CHARTS_SHOWN, Some(SERIES_SHOWN))
         } else {
             (usize::MAX, None)
         };
+        let pic_cap = if self.all_charts {
+            IMAGES_SHOWN
+        } else {
+            usize::MAX
+        };
         let (mut shown, mut left) = (0usize, 0usize);
+        let (mut pics_shown, mut pics_left) = (0usize, 0usize);
         for s in &self.sheets {
             out.push('\n');
             out.push_str(&s.text());
             let mine: Vec<_> = self.charts.iter().filter(|c| c.sheet == s.name).collect();
+            let pics: Vec<_> = self.images.iter().filter(|c| c.sheet == s.name).collect();
+            match (mine.len(), pics.len()) {
+                (0, 0) => {}
+                (c, 0) => out.push_str(&format!("；图 {c} 张")),
+                (0, p) => out.push_str(&format!("；图片 {p} 张")),
+                (c, p) => out.push_str(&format!("；图 {c} 张、图片 {p} 张")),
+            }
             if !mine.is_empty() {
-                out.push_str(&format!("；图 {} 张", mine.len()));
                 let here = mine.len().min(cap - shown);
                 for c in &mine[..here] {
                     out.push_str("\n  ");
@@ -1037,6 +1068,18 @@ impl Outline {
                 left += mine.len() - here;
                 if here > 0 && here < mine.len() {
                     out.push_str(&format!("\n  还有 {} 张没列出", mine.len() - here));
+                }
+            }
+            if !pics.is_empty() {
+                let here = pics.len().min(pic_cap - pics_shown);
+                for p in &pics[..here] {
+                    out.push_str("\n  ");
+                    out.push_str(&p.line());
+                }
+                pics_shown += here;
+                pics_left += pics.len() - here;
+                if here > 0 && here < pics.len() {
+                    out.push_str(&format!("\n  还有 {} 张图片没列出", pics.len() - here));
                 }
             }
             out.push_str(&s.objects_text());
@@ -1062,6 +1105,11 @@ impl Outline {
                 "\n图多，只列了前 {CHARTS_SHOWN} 张：写 sheet 看某张表上的全部图。"
             ));
         }
+        if pics_left > 0 {
+            out.push_str(&format!(
+                "\n图片多，只列了前 {IMAGES_SHOWN} 张：写 sheet 看某张表上的全部图片。"
+            ));
+        }
         out
     }
 }
@@ -1069,6 +1117,9 @@ impl Outline {
 /// 看整份时文字里最多写几张图、每张图几个系列（全部在 `charts` 里；只看一张表时全写）。
 pub const CHARTS_SHOWN: usize = 30;
 pub const SERIES_SHOWN: usize = 3;
+
+/// 看整份时文字里最多写几张图片（全部在 `images` 里；只看一张表时全写）。
+pub const IMAGES_SHOWN: usize = 30;
 
 /// 只看一张表时，条件格式、备注这些每样最多列几条；多的只写一共几条（全部在 data 里）。
 const LISTED_SHOWN: usize = 50;

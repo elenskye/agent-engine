@@ -9,14 +9,15 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 
 | 要做什么 | 工具 | 常用参数 |
 | --- | --- | --- |
-| 先看概况：每张表多大、猜的表头和列名、隐藏、合并、公式、表格对象、透视表，每张图的编号、类型和数据范围 | `excel_outline` | `file`、`sheet`（只看这张表，图全列出） |
+| 先看概况：每张表多大、猜的表头和列名、隐藏、合并、公式、表格对象、透视表，每张图、每张图片的编号、类型和位置 | `excel_outline` | `file`、`sheet`（只看这张表，图全列出） |
 | 按行读，或按条件查 | `excel_read` | `file`、`sheet`、`rows`（如 `"3-200"`）、`columns`（`"A-E"` 或列名）、`where`（条件）、`view`（`cells` 带地址和公式，`table` 只写值）、`table`（表格对象或透视表的名字，读它那块） |
 | 找一个词、一个数在哪个格子 | `excel_find` | `file`、`query`、`within`（`formulas` 找公式的文字） |
 | 改格子、查找替换、填充、排序、加改删备注和超链接、增删行列 | `excel_edit` | `file`、`changes`（表名、格子、新值）、`replace`（`find`、`with`、`within`）、`fill`（`range`、`direction`）、`sort`（`range`、`by`）、`notes`（`cell`、`text`）、`links`（`cell`、`url` 或 `to`）、`add_rows`、`delete_rows`、`add_cols`、`delete_cols`、`check_only` |
 | 新建 .xlsx 文件 | `excel_create` | `name`（文件名）、`sheets`（每张表的名称和行，第一行是表头） |
 | 设格式：数字格式、加粗、颜色、底色、对齐、边框、列宽、行高、冻结；合并格、条件格式、数据验证、筛选 | `excel_format` | `file`、`cells`（`sheet`、`range` + 要改的样子）、`columns`（`cols`、`width`）、`rows`（`rows`、`height`）、`freeze`（`cell`）、`merge`、`unmerge`（`range`）、`conditional`（新加 `range`、`type`；改、删 `rule`）、`validation`（`range`、`type`、`list`……；`delete`）、`filter`（`range`、`where`）、`check_only` |
 | 增删、改名、挪动、隐藏、复制工作表；加、改、改名、删定义的名称 | `excel_sheet` | `file`、`add`、`delete`、`rename`、`move`（`to` 从 1 数）、`hide`、`show`、`copy`、`names`、`check_only` |
-| 新建、改、删柱形图、条形图、折线图、饼图 | `excel_chart` | `file`、`add`（`type`、`data`、`title`、`at`）、`edit`（`chart` 编号 + 要改的）、`delete`、`check_only` |
+| 新建、改、删柱形图、条形图、折线图、饼图、面积图、散点图、组合图（次坐标轴），设图例、轴标题、数据标签、颜色、数字格式 | `excel_chart` | `file`、`add`（`type`、`data`、`title`、`at`、`series`、`legend`、`axes`、`data_labels`）、`edit`（`chart` 编号 + 要改的）、`delete`、`check_only` |
+| 在表上插入、替换、删图片（本机的 PNG、JPEG、GIF 文件） | `excel_image` | `file`、`add`（`sheet`、`path`、`at`、`width`、`height`、`size`、`name`、`alt`）、`replace`（`image` 编号 + `path`、`fit`）、`delete`（`image`）、`check_only` |
 | 把一块格子建成表格对象（带筛选和样式的「表格」），改它的范围、名字、样式、汇总行，或变回普通区域；建、删数据透视表 | `excel_table` | `file`、`add_tables`（`sheet`、`range`、`name`、`header`、`style`、`totals_row`、`totals`）、`edit_tables`（`table` + `range`、`to`、`style`、`totals_row`、`totals`）、`delete_tables`（名字）、`add_pivots`（`source`、`rows`、`columns`、`values`、`filters`、`group`、`sheet` + `cell` 或新表）、`delete_pivots`（`pivot`）、`check_only`、`recalc` |
 | 公式算出来是多少、哪几格是 `#REF!` 这类错误值 | `excel_calc` | `file`、`sheet`、`only_errors` |
 | 打印出来什么样（版式、列宽、图表、分页） | `excel_pages` | `file`、`sheet`、`pages`（`"2-4"`，要和 `sheet` 一起）、`format` |
@@ -32,14 +33,15 @@ description: 用本机命令 `engine` 的 excel_* 工具读、查、找表格，
 - 同一张表一批里不能既增删行又增删列，分两批提交（第二批用第一批改完的文件和新的编号）。
 - 改不了的：合并格只能改左上角；数组公式、设了保护的表；有新式批注、表单控件、扩展条件格式的表只能改格子、不能增删行列（备注不挡）；有透视表的表能在透视表上面、左边、下面、右边增删行列（压到透视表的拒绝，连着切片器、数据透视图的整张表都不行），数据源能加行、加列（写字段名）、删没用着的列（加过列还没在 Excel 里刷新的不能删列），改用着的字段的表头拒绝，数据源指整列、`OFFSET` 的那张表只能改格子，透视表的位置和数据源引擎跟着挪、设成 Excel 打开时刷新（写 `recalc: true` 当场读回刷新出来的格子）；合并格中间不能插列、有合并格的行列不能删。
 - 删行列时条件格式、数据验证、超链接、允许编辑的区域的范围跟着缩，整条落在删掉的行列里的照 Excel 去掉，`warnings` 里会说是哪条；删掉的格子被公式、超链接用到会变成 `#REF!`，也只提醒；备注跟着格子挪，删掉的格子上的备注一起删（进提醒）；分页符、冻结窗格、选中的格子跟着移；公式里小写的整列（`sum(b:b)`）也跟着挪。
-- 加在合计范围最后一行（列）后面的行列，格子公式、定义的名称、数据验证、条件格式的范围自己扩进去，`warnings` 里说「扩进了」；图表数据不扩，`warnings` 里会点名，要扩就用 `excel_chart` 改 `data`。
+- 加在合计范围最后一行（列）后面的行列，格子公式、定义的名称、数据验证、条件格式、图表的数据范围自己扩进去，`warnings` 里说「扩进了」；按行分系列的图在最后一个系列下面加行不会多出系列（按列的加列同理），`warnings` 里会点名，要加就用 `excel_chart` 改 `data`。
 - 有表格对象的表能增删行：在表格里面（表头下面到汇总行上面）加的行扩进表格，计算列没给值的引擎照公式填上；表头行、汇总行不能删，不能删光数据行，汇总行里有汇总函数的格子不能改。
 - 表格对象里能增删列（`excel_edit` 的 `add_cols`、`delete_cols`）：加在表格里面或紧挨着最后一列右边的列扩进表格，表头那一格就是列名（空着写「列N」、重名加数字，`warnings` 里说）；被公式点名用到的列（`订单[客户]`、`[@客户]`）删不了，拒绝里列出在哪，先改公式；挂着切片器的列不能删、不能改名（请用户在 Excel 里先删切片器）；删掉的列上有筛选条件时，表格里藏起来的行都放出来（`warnings` 里说）。改表头格子（`changes`）就是改列名，公式、计算列、定义的名称、图表里的 `表[列]` 引擎跟着改（预览里一处一行）；表头不能写公式。
 - `excel_table`：新表格默认有表头、样式 `TableStyleMedium2`、名字「表N」，表头格子是空的、数、重名的引擎改写成列名并提醒；`totals_row: true` 放在范围下面一行（那一行要空），不写 `totals` 就是第一列「汇总」、最后一列求和或计数。`to` 改名时公式里的表名跟着改；`delete_tables` 照 Excel 的「转换为区域」：`表[列]` 换成普通引用、样式颜色不留；带切片器的表格删不了。一批的先后：删 → 改 → 建；同一个表格一批里只出现一次。
 - 透视表：`add_pivots` 只写定义，格子要 Excel 刷新才有数（引擎不汇总）；要当场看结果加 `recalc: true`，结果的「透视表（Excel 刷新后）」一段就是刷新出来的格子。`source` 写 `表!A1:E200`（要有界，不认整列）、表格对象名或定义的名称，第一行是字段名；不写 `sheet`、`cell` 就新建一张表；写了的话从 `cell` 往右、往下要空着。`values` 默认求和，两个以上并排；`filters` 的 `value` 只看一个值；日期字段可按 `years`、`quarters`、`months` 分组。改透视表的字段请删了重建。
 - `excel_read` 的 `table` 写表格对象或透视表的名字（不用写 `sheet`），`rows`、`columns`、`where` 只在它那块里算，`columns` 和 `where` 可以用它的列名；`where` 只在数据行里找，不算表头行和汇总行。透视表读的是上次刷新时存下的值，引擎不重算。
-- 增删行列时图表的数据范围和图的位置引擎跟着挪；删到某张图的整段数据（或图所在的全部行列）会被拒绝，先用 `excel_chart` 改数据范围或删图。
-- 图表：先用 `excel_outline` 看有哪些图（图多时它只列前 30 张，写 `sheet` 看一张表上的全部）。`excel_chart` 只管建、改、删，`add`、`edit`、`delete` 至少给一项；`edit`、`delete` 的 `chart` 写概况里那张表上的编号（一批里都按改之前的）；`data` 默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；不写 `at` 就放在数据右边空两列、和已有的图不重叠；`sheet` 写在 `add`、`edit`、`delete` 的每一项里，`series_in` 要和 `data` 一起给。组合图、三维图、散点图这类只能改标题，新式图表、数据透视图改不了；组合里的图能改不能删（请用户在 Excel 里取消组合）；图表页上的图能改不能删（删图表页用 `excel_sheet`）。
+- 增删行列时图表的数据范围和图、图片的位置引擎跟着挪；删到某张图的整段数据（或图所在的全部行列）会被拒绝，先用 `excel_chart` 改数据范围或删图。
+- 图表：先用 `excel_outline` 看有哪些图（图多时它只列前 30 张，写 `sheet` 看一张表上的全部）。`excel_chart` 只管建、改、删，`add`、`edit`、`delete` 至少给一项；`edit`、`delete` 的 `chart` 写概况里那张表上的编号（一批里都按改之前的）；`data` 默认第一行是系列名、第一列是分类，`series_in: "rows"` 反过来；不写 `at` 就放在数据右边空两列、和已有的图不重叠；`sheet` 写在 `add`、`edit`、`delete` 的每一项里，`series_in` 要和 `data` 一起给。组合图：图的 `type` 写主要的类型，`series` 里给某几个系列另设 `type`（column、line、area 任意搭配；bar 只和 bar）或 `secondary: true`（次坐标轴），至少一个留在主坐标轴；饼图、散点图不进组合。系列用 `index`（从 1 数，按 `data` 或概况的先后，隐藏的不数）或 `name` 点。样子：`legend`（right、left、top、bottom、top_right、none）、`axes`（`category`、`value`、`secondary` 各 `title`、`number_format`）、`data_labels`（`show`、`position`、`number_format`，位置照类型限制）、`series[].color`（`#RRGGBB`，饼图不能设）。散点图第一列是 x 值、要全是数，只能和散点图互换类型。换类型时隐藏的系列跟着换。三维图这类只能改标题，新式图表、数据透视图改不了；组合（几样东西组在一起）里的图能改能删；图表页上的图能改不能删（删图表页用 `excel_sheet`）。
+- 图片：先用 `excel_outline` 看有哪些图片和编号（每张表从 1 数，组合里的也数，和图表各数各的）。`excel_image` 只管插、换、删，一批里先删、再换、最后插，编号都按改之前的。`path` 写图片文件的绝对路径，要在调用方允许读的范围里；只认 PNG、JPEG、GIF（看文件内容，不看扩展名），SVG、TIFF、WebP 这类先转成 PNG，一张最大 20 MB。插入：`at` 必写（图左上角的格子）；不写大小是原始像素，只写 `width` 或 `height` 按比例缩，两个都写会被拉伸（进提醒）；`size`（`cols`、`rows`）铺满几列几行，不和宽高一起写；不写 `name` 取「图片 N」，`alt` 是替代文字。替换：`fit: "box"`（默认）位置和框不变，`"ratio"` 左上角和宽不变、高按新图比例（组合里的图只能 `box`）；几张共用一份数据时只换点名的那张；裁剪和 SVG 去掉；链接到外部文件的图只能删。删组合里的图只去掉它。图表页上不能插图，单元格里的图、页眉页脚的图、背景图看不到也改不了。
 - `excel_sheet` 里的表名都写改之前的（`move` 还认这一批新表的名字）。改名时公式、名称、图表里的表名引擎跟着改；要删的表被别处用到会被拒绝，并列出是哪几处，先用 `excel_edit` 改掉引用再删。有图表、图片、批注、表格对象、透视表、控件的表复制不了。定义的名称用 `names`：`name` + `refers_to`（`=` 开头）新加或改指向，写 `sheet` 是那张表的局部名称；`to` 改名，公式、条件格式、数据验证、别的名称、图表里用到的跟着改；`delete: true` 删，被用到会被拒绝并列出是哪几处。名字照 Excel（不能像 `A1`、不能有空格），打印区域这类内置名称改不了；`names` 和删表、复制表分两批。
 - `excel_edit` 的查找替换：不写 `sheet` 是每张表，`within: "formulas"` 只换公式的字；数字格换完不像数会写成文字（`warnings` 里说）。填充照 Ctrl+D（`direction: "right"` 是 Ctrl+R）：第一行抄满整块，公式的相对引用跟着挪。排序只挪 `range` 里那几列，`header` 默认第一行是表头不动，`by` 写列名或列字母；空格子总在最后，文字按编码比（常用简体字近似拼音序，标点、繁体字的先后可能和 Excel 不同），`range` 写整表也行（收到有格子的地方）；有筛掉的行先取消筛选，公式格要文件里存过结果，同一张表排序和增删行列分两批。备注 `text` 空串是删，新式批注只能删；超链接 `url` 只认 http、https、mailto，`to` 写 `表!A1` 或定义的名称，`url: ""` 删掉，`text` 同时改格子里的字。一批里两项不能点到同一格，填充、排序算整块；一批的查找替换、填充、排序一共最多动 100 万格。字里不能有控制字符。CSV、TSV 只能查找替换值。
 - CSV、TSV 的值都是文字，原来的编码、分隔符、换行照旧；`=`、`+`、`-`、`@` 开头的值用 Excel 打开会被当成公式。

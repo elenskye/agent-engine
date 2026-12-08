@@ -12,8 +12,10 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 mod bulk;
+mod chart_doc;
 mod charts;
 pub(crate) mod format;
+mod images;
 mod links;
 mod names;
 mod notes;
@@ -28,6 +30,7 @@ mod tables;
 mod tail;
 pub use charts::charts;
 pub use format::compare as compare_format;
+pub use images::images;
 pub use read::{Problem, against_calamine};
 pub use sheets::compare_sheets;
 pub use table::table;
@@ -894,7 +897,21 @@ pub fn compare(
                 Some(l) => Some((l.place(l.alive_from(At::Old(n))?)?, l.is_deleted(n))),
             }
         };
-        charts::follows(before, after, &shift, &normalized, &place, open)?;
+        let grow = |f: &str| {
+            normalized(&plan.renamed(
+                moved(
+                    f,
+                    &plan,
+                    &Where {
+                        grow: true,
+                        ..Where::nowhere()
+                    },
+                ),
+                None,
+                None,
+            ))
+        };
+        charts::follows(before, after, (&shift, &grow), &normalized, &place, open)?;
     }
     // 透视表的位置、数据源跟着挪，数据源变了的缓存打开时刷新（verify/pivots.rs）。
     {

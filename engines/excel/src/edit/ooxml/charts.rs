@@ -1,13 +1,14 @@
-//! 增删行列时图表跟着移：所有 chart 部件里点到这张表的 `f` 照公式的规则挪；这张表 drawing 里的锚点（图、图片、
-//! 形状）跟着挪。删掉的行列盖住了某个图用到的整段数据、或盖住了表上整个东西时拒绝。
+//! 增删行列时图表跟着移：所有 chart 部件里点到这张表的 `f` 照公式的规则挪，加在数据最后一行（列）后面的扩进去
+//! （同用户定义的名称；数据透视图不扩）；这张表 drawing 里的锚点（图、图片、形状）跟着挪。删掉的行列盖住了某个
+//! 图用到的整段数据、或盖住了表上整个东西时拒绝。
 use super::*;
 use crate::xml::esc;
 use crate::xml::patch::{El, Patches, parse};
 
 /// 读进来的 chart 部件和每张表的 drawing，改过的记着新内容。
 pub(super) struct Follow {
-    /// (部件, XML, 改过没有)。
-    charts: Vec<(String, String, bool)>,
+    /// (部件, XML, 改过没有, 数据透视图)。
+    charts: Vec<(String, String, bool, bool)>,
     /// 表名 → (drawing 部件, XML, 改过没有)。
     drawings: HashMap<String, (String, String, bool)>,
 }
@@ -23,7 +24,8 @@ impl Follow {
             check_cancel(cancel)?;
             let xml = pkg.read(&name)?.unwrap_or_default();
             if xml.contains("f>") {
-                charts.push((name, xml, false));
+                let pivot = parse(&xml).is_some_and(|r| r.child("pivotSource").is_some());
+                charts.push((name, xml, false, pivot));
             }
         }
         let mut drawings = HashMap::new();
@@ -47,7 +49,8 @@ impl Follow {
     /// 这张表做了一步增删以后，挪图表的引用和这张表上的锚点。
     pub(super) fn moved(&mut self, sheet: &str, m: Shift) -> Result<(), String> {
         let unit = m.axis().unit();
-        for (_, xml, changed) in &mut self.charts {
+        for (_, xml, changed, pivot) in &mut self.charts {
+            let grow = m.inserted().filter(|_| !*pivot);
             let root = parse(xml).ok_or_else(bad)?;
             let mut fs = vec![];
             root.all("f", &mut fs);
@@ -57,8 +60,13 @@ impl Follow {
                 if !refers_to(&text, sheet) {
                     continue;
                 }
-                let new = shift_formula(&text, "", sheet, m)
+                let mut new = shift_formula(&text, "", sheet, m)
                     .map_err(|e| format!("图表的数据范围 {text}：{e}"))?;
+                if let Some((after, count)) = grow
+                    && grows_into(m.axis(), &text, "", sheet, 0, after)
+                {
+                    new = grown_into(m.axis(), &new, "", sheet, 0, after, count);
+                }
                 if new.contains("#REF!") && !text.contains("#REF!") {
                     return Err(format!(
                         "要删的{unit}盖住了图表用到的整段数据（{text}）：先用 excel_chart 改这张图的数据范围或删图，再删{unit}"
@@ -89,8 +97,9 @@ impl Follow {
     pub(super) fn changed(&self) -> impl Iterator<Item = (String, String)> + '_ {
         self.charts
             .iter()
-            .chain(self.drawings.values())
-            .filter(|(_, _, changed)| *changed)
+            .map(|(n, x, c, _)| (n, x, c))
+            .chain(self.drawings.values().map(|(n, x, c)| (n, x, c)))
+            .filter(|(_, _, changed)| **changed)
             .map(|(n, x, _)| (n.clone(), x.clone()))
     }
 }

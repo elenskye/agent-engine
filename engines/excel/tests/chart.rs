@@ -554,7 +554,7 @@ fn grouped_xlsx() -> Vec<u8> {
 }
 
 #[test]
-fn charts_in_a_group_are_each_listed_edited_but_not_deleted() {
+fn charts_in_a_group_are_each_listed_edited_and_deleted() {
     let source = grouped_xlsx();
     let sales = charts(&source, "销售");
     assert_eq!(sales.len(), 2, "{sales:?}");
@@ -563,11 +563,7 @@ fn charts_in_a_group_are_each_listed_edited_but_not_deleted() {
         (sales[0].kind.as_str(), sales[1].kind.as_str()),
         ("column", "line")
     );
-    assert!(
-        sales
-            .iter()
-            .all(|c| c.line(None).contains("（在组合里，不能删）"))
-    );
+    assert!(sales.iter().all(|c| c.line(None).contains("（在组合里）")));
     // 改标题、数据只动 chart 部件。
     let r = req(json!({ "edit": [
         { "sheet": "销售", "chart": 2, "title": "支出" },
@@ -580,11 +576,42 @@ fn charts_in_a_group_are_each_listed_edited_but_not_deleted() {
         part(&out, "xl/drawings/drawing1.xml"),
         part(&source, "xl/drawings/drawing1.xml")
     );
-    // 删组合里的图拒绝，核对那边也不认。
+    // 删组合里的一张：组合留着（只剩一个成员也留着），grpSpPr 一字不改，图的部件和关系去掉。
     let r = req(json!({ "delete": [{ "sheet": "销售", "chart": 2 }] }));
-    let why = rejected(&source, &r);
-    assert!(why.contains("在组合里，请在 Excel 里取消组合再删"), "{why}");
-    assert!(verify::charts(&source, &source, &r, &open()).is_err());
+    let (out, result) = ok(&source, &r);
+    assert!(
+        result.preview[0].contains("在组合里"),
+        "{:?}",
+        result.preview
+    );
+    let d = part(&out, "xl/drawings/drawing1.xml").unwrap();
+    assert!(d.contains("<xdr:grpSp>") && d.contains("组合 5"), "{d}");
+    assert!(d.contains("<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"100\" cy=\"100\"/>"));
+    assert_eq!(d.matches("<xdr:graphicFrame").count(), 1);
+    let left = charts(&out, "销售");
+    assert_eq!(left.len(), 1);
+    assert!(left[0].grouped && left[0].kind == "column");
+    assert!(
+        !part(&out, "xl/drawings/_rels/drawing1.xml.rels")
+            .unwrap()
+            .contains("rId2")
+    );
+    // 两张都删：整个组合（锚点）去掉，形状留着。
+    let r = req(json!({ "delete": [
+        { "sheet": "销售", "chart": 1 },
+        { "sheet": "销售", "chart": 2 },
+    ] }));
+    let (out, _) = ok(&source, &r);
+    let d = part(&out, "xl/drawings/drawing1.xml").unwrap();
+    assert!(!d.contains("grpSp") && d.contains("说明"), "{d}");
+    assert_eq!(d.matches("twoCellAnchor>").count(), 2);
+    // 核对认得出删错的：拿删了一张的结果去对「两张都删」。
+    let one = ok(
+        &source,
+        &req(json!({ "delete": [{ "sheet": "销售", "chart": 2 }] })),
+    )
+    .0;
+    assert!(verify::charts(&source, &one, &r, &open()).is_err());
     // 组合跟着增删行挪。
     let mut result = edit(&source, &open(), &add_rows("销售", 6)).unwrap();
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
@@ -946,22 +973,20 @@ end run"#;
 }
 
 #[test]
-fn rows_after_the_last_month_name_the_charts_that_do_not_grow() {
+fn rows_after_the_last_month_grow_into_the_charts() {
     let source = samples::charts_xlsx();
     let result = edit(&source, &open(), &add_rows("销售", 13)).unwrap();
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
     let about: Vec<&String> = result
         .warnings
         .iter()
-        .filter(|w| w.contains("没扩进新行"))
+        .filter(|w| w.contains("的数据（") && w.ends_with("扩进了新行"))
         .collect();
     assert_eq!(about.len(), 3, "{:?}", result.warnings);
-    assert!(about[0].starts_with("表「销售」的图 1"), "{}", about[0]);
     assert!(
-        about
-            .iter()
-            .all(|w| w.contains("用 excel_chart 的 edit 改这张图的 data")),
-        "{about:?}"
+        about[0].starts_with("表「销售」的图 1「月度收支」的数据（"),
+        "{}",
+        about[0]
     );
     assert!(about[2].starts_with("表「汇总」的图 1"), "{}", about[2]);
     // 同一个引用只说一次
@@ -971,7 +996,31 @@ fn rows_after_the_last_month_name_the_charts_that_do_not_grow() {
         "{}",
         about[0]
     );
-    // 图表的数据确实没动
+    // 分类、值都扩进了第 14 行，系列名不动；别的表上的图（汇总）也扩
+    let out = result.bytes.unwrap();
+    let sales = charts(&out, "销售");
+    assert_eq!(
+        refs(&sales[0])[0],
+        (
+            "'销售'!$B$1".to_string(),
+            "'销售'!$A$2:$A$14".to_string(),
+            "'销售'!$B$2:$B$14".to_string()
+        )
+    );
+    assert_eq!(
+        charts(&out, "汇总")[0].series[0].values.as_deref(),
+        Some("'销售'!$B$2:$B$14")
+    );
+    // 加在中间的不算「末尾」，只是挪（第 5 行后）
+    let result = edit(&source, &open(), &add_rows("销售", 5)).unwrap();
+    assert!(
+        !result
+            .warnings
+            .iter()
+            .any(|w| w.contains("扩进了新行") && w.contains("的图"))
+    );
+    // 隔一行加的不扩
+    let result = edit(&source, &open(), &add_rows("销售", 14)).unwrap();
     let out = result.bytes.unwrap();
     assert_eq!(
         charts(&out, "销售")[0].series[0].values.as_deref(),

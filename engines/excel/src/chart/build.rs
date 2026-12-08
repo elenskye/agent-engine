@@ -1,6 +1,6 @@
 //! 写新图的 XML：整张 chart 部件、一个系列、绘图区里的一种图、坐标轴、标题、drawing 里的锚点。
 //! `cp`、`ap` 是 chart 和 DrawingML 命名空间在那份 XML 里的前缀（带冒号）。
-use crate::pkg::{A_NS, C_NS, REL_NS, XDR_NS};
+use crate::pkg::{A_NS, C_NS, REL_NS};
 use crate::xml::patch::El;
 use crate::xml::{esc, esc_attr};
 
@@ -64,30 +64,40 @@ pub(crate) fn tx_xml(cp: &str, s: &Series) -> String {
     )
 }
 
-pub(crate) fn cat_xml(cp: &str, s: &Series) -> String {
+/// 分类（`tag` 是 `cat`，散点图是 `xVal`）。
+fn cat_as(cp: &str, s: &Series, tag: &str) -> String {
     let Some(c) = &s.cat else {
         return String::new();
     };
     match &c.nums {
         Some(nums) => format!(
-            "<{cp}cat><{cp}numRef><{cp}f>{}</{cp}f><{cp}numCache>{}</{cp}numCache></{cp}numRef></{cp}cat>",
+            "<{cp}{tag}><{cp}numRef><{cp}f>{}</{cp}f><{cp}numCache>{}</{cp}numCache></{cp}numRef></{cp}{tag}>",
             esc(&c.reference),
             pts_num(cp, nums)
         ),
         None => format!(
-            "<{cp}cat><{cp}strRef><{cp}f>{}</{cp}f><{cp}strCache>{}</{cp}strCache></{cp}strRef></{cp}cat>",
+            "<{cp}{tag}><{cp}strRef><{cp}f>{}</{cp}f><{cp}strCache>{}</{cp}strCache></{cp}strRef></{cp}{tag}>",
             esc(&c.reference),
             pts_str(cp, &c.texts)
         ),
     }
 }
 
-pub(crate) fn val_xml(cp: &str, s: &Series) -> String {
+fn val_as(cp: &str, s: &Series, tag: &str) -> String {
     format!(
-        "<{cp}val><{cp}numRef><{cp}f>{}</{cp}f><{cp}numCache>{}</{cp}numCache></{cp}numRef></{cp}val>",
+        "<{cp}{tag}><{cp}numRef><{cp}f>{}</{cp}f><{cp}numCache>{}</{cp}numCache></{cp}numRef></{cp}{tag}>",
         esc(&s.val_ref),
         pts_num(cp, &s.vals)
     )
+}
+
+/// 系列的数据：(分类那个元素, 值那个元素)，散点图是 `xVal`、`yVal`。
+fn data_tags(kind: &str) -> (&'static str, &'static str) {
+    if kind == "scatter" {
+        ("xVal", "yVal")
+    } else {
+        ("cat", "val")
+    }
 }
 
 /// 一个新系列。
@@ -99,22 +109,27 @@ pub(crate) fn ser_xml(cp: &str, kind: &str, idx: u32, order: u32, s: &Series) ->
     let mid = match kind {
         "column" | "bar" => format!("<{cp}invertIfNegative val=\"0\"/>"),
         "line" => format!("<{cp}marker><{cp}symbol val=\"none\"/></{cp}marker>"),
+        // 散点图只有标记：线是 noFill。
+        "scatter" => format!(
+            "<{cp}spPr><a:ln w=\"19050\" cap=\"rnd\" xmlns:a=\"{A_NS}\"><a:noFill/><a:round/></a:ln></{cp}spPr><{cp}marker><{cp}symbol val=\"circle\"/><{cp}size val=\"5\"/></{cp}marker>"
+        ),
         _ => String::new(),
     };
-    let tail = if kind == "line" {
+    let tail = if matches!(kind, "line" | "scatter") {
         format!("<{cp}smooth val=\"0\"/>")
     } else {
         String::new()
     };
+    let (ct, vt) = data_tags(kind);
     format!(
         "{head}{mid}{}{}{tail}</{cp}ser>",
-        cat_xml(cp, s),
-        val_xml(cp, s)
+        cat_as(cp, s, ct),
+        val_as(cp, s, vt)
     )
 }
 
-/// 系列里各种子元素在三种图里的先后（按 schema）。
-fn ser_order(kind: &str) -> &'static [&'static str] {
+/// 系列里各种子元素在各种图里的先后（按 schema）。
+pub(crate) fn ser_order(kind: &str) -> &'static [&'static str] {
     match kind {
         "column" | "bar" => &[
             "idx",
@@ -147,6 +162,35 @@ fn ser_order(kind: &str) -> &'static [&'static str] {
             "smooth",
             "extLst",
         ],
+        "area" => &[
+            "idx",
+            "order",
+            "tx",
+            "spPr",
+            "pictureOptions",
+            "dPt",
+            "dLbls",
+            "trendline",
+            "errBars",
+            "cat",
+            "val",
+            "extLst",
+        ],
+        "scatter" => &[
+            "idx",
+            "order",
+            "tx",
+            "spPr",
+            "marker",
+            "dPt",
+            "dLbls",
+            "trendline",
+            "errBars",
+            "xVal",
+            "yVal",
+            "smooth",
+            "extLst",
+        ],
         _ => &[
             "idx",
             "order",
@@ -162,8 +206,9 @@ fn ser_order(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// 一个已有的系列换上新数据：留着原来的格式（颜色、标记、数据标签……），换掉 tx、cat、val。
-/// `keep_only` 时（换了类型）只留 idx、order、tx、spPr，再按新类型补上必要的元素。交回新 XML 和丢掉了什么。
+/// 一个已有的系列换上新数据：留着原来的格式（颜色、标记、数据标签……），换掉 tx、cat、val（散点图 xVal、yVal）。
+/// `keep_only` 时（换了绘图元素）只留 idx、order、tx、spPr、dLbls、cat、val，再按新类型补上必要的元素（数据
+/// 标签的位置合不合新类型由 `combo` 再看）。交回新 XML 和丢掉了什么。
 pub(crate) fn merged_ser(
     cp: &str,
     old: &El,
@@ -178,12 +223,11 @@ pub(crate) fn merged_ser(
     let rank = |l: &str| order.iter().position(|o| *o == l);
     for c in &old.children {
         let l = c.local();
-        if new.is_some() && matches!(l, "tx" | "cat" | "val") {
+        if new.is_some() && matches!(l, "tx" | "cat" | "val" | "xVal" | "yVal") {
             continue;
         }
-        if keep_only && !matches!(l, "idx" | "order" | "tx" | "spPr" | "cat" | "val") {
+        if keep_only && !matches!(l, "idx" | "order" | "tx" | "spPr" | "dLbls" | "cat" | "val") {
             match l {
-                "dLbls" => dropped.push("数据标签"),
                 "dPt" => dropped.push("单个点的格式"),
                 "trendline" => dropped.push("趋势线"),
                 "errBars" => dropped.push("误差线"),
@@ -199,12 +243,13 @@ pub(crate) fn merged_ser(
         }
     }
     if let Some(s) = new {
+        let (ct, vt) = data_tags(kind);
         parts.push((rank("tx").unwrap_or(2), tx_xml(cp, s)));
-        let cat = cat_xml(cp, s);
+        let cat = cat_as(cp, s, ct);
         if !cat.is_empty() {
-            parts.push((rank("cat").unwrap_or(10), cat));
+            parts.push((rank(ct).unwrap_or(10), cat));
         }
-        parts.push((rank("val").unwrap_or(11), val_xml(cp, s)));
+        parts.push((rank(vt).unwrap_or(11), val_as(cp, s, vt)));
     }
     if keep_only {
         match kind {
@@ -234,13 +279,15 @@ pub(crate) fn merged_ser(
     )
 }
 
-/// 绘图区里的一种图（系列已写好）。`ax` 是两根坐标轴的编号（饼图没有）；`grouping` 是原来的堆积方式。
+/// 绘图区里的一种图（系列已写好）。`ax` 是两根坐标轴的编号（饼图没有）；`grouping` 是原来的堆积方式；`ext` 是
+/// 接在最后的 `c:extLst`（隐藏的系列，没有就空）。
 pub(crate) fn plot_xml(
     cp: &str,
     kind: &str,
     sers: &str,
     ax: Option<(u32, u32)>,
     grouping: Option<&str>,
+    ext: &str,
 ) -> String {
     let axes = ax.map_or(String::new(), |(a, b)| {
         format!("<{cp}axId val=\"{a}\"/><{cp}axId val=\"{b}\"/>")
@@ -260,39 +307,108 @@ pub(crate) fn plot_xml(
                 String::new()
             };
             format!(
-                "<{cp}barChart><{cp}barDir val=\"{dir}\"/><{cp}grouping val=\"{g}\"/><{cp}varyColors val=\"0\"/>{sers}<{cp}gapWidth val=\"150\"/>{overlap}{axes}</{cp}barChart>"
+                "<{cp}barChart><{cp}barDir val=\"{dir}\"/><{cp}grouping val=\"{g}\"/><{cp}varyColors val=\"0\"/>{sers}<{cp}gapWidth val=\"150\"/>{overlap}{axes}{ext}</{cp}barChart>"
             )
         }
-        "line" => {
+        "line" | "area" => {
             let g = if stacked {
                 grouping.unwrap()
             } else {
                 "standard"
             };
+            let (tag, marker) = if kind == "line" {
+                ("lineChart", format!("<{cp}marker val=\"1\"/>"))
+            } else {
+                ("areaChart", String::new())
+            };
             format!(
-                "<{cp}lineChart><{cp}grouping val=\"{g}\"/><{cp}varyColors val=\"0\"/>{sers}<{cp}marker val=\"1\"/>{axes}</{cp}lineChart>"
+                "<{cp}{tag}><{cp}grouping val=\"{g}\"/><{cp}varyColors val=\"0\"/>{sers}{marker}{axes}{ext}</{cp}{tag}>"
             )
         }
+        "scatter" => format!(
+            "<{cp}scatterChart><{cp}scatterStyle val=\"lineMarker\"/><{cp}varyColors val=\"0\"/>{sers}{axes}{ext}</{cp}scatterChart>"
+        ),
         _ => format!(
-            "<{cp}pieChart><{cp}varyColors val=\"1\"/>{sers}<{cp}firstSliceAng val=\"0\"/></{cp}pieChart>"
+            "<{cp}pieChart><{cp}varyColors val=\"1\"/>{sers}<{cp}firstSliceAng val=\"0\"/>{ext}</{cp}pieChart>"
         ),
     }
 }
 
-/// 分类轴和数值轴。条形图的分类轴在左边。
-pub(crate) fn axes_xml(cp: &str, kind: &str, (cat, val): (u32, u32)) -> String {
+/// 绘图元素的名字。
+pub(crate) fn element(kind: &str) -> &'static str {
+    match kind {
+        "column" | "bar" => "barChart",
+        "line" => "lineChart",
+        "area" => "areaChart",
+        "scatter" => "scatterChart",
+        _ => "pieChart",
+    }
+}
+
+/// 数值轴的 `crossBetween`：只有面积（散点）的 `midCat`，有柱、折线的 `between`。
+pub(crate) fn cross_between(kinds: &[&str]) -> &'static str {
+    if !kinds.is_empty() && kinds.iter().all(|k| matches!(*k, "area" | "scatter")) {
+        "midCat"
+    } else {
+        "between"
+    }
+}
+
+/// 分类轴和数值轴。条形图的分类轴在左边；散点图是两根数值轴。`between` 是数值轴的 `crossBetween`。
+pub(crate) fn axes_xml(cp: &str, kind: &str, ids: (u32, u32), between: &str) -> String {
+    if kind == "scatter" {
+        return scatter_axes_xml(cp, ids);
+    }
+    let (cat, val) = ids;
     let (cat_pos, val_pos) = if kind == "bar" {
         ("l", "b")
     } else {
         ("b", "l")
     };
     format!(
-        "<{cp}catAx><{cp}axId val=\"{cat}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"0\"/><{cp}axPos val=\"{cat_pos}\"/><{cp}numFmt formatCode=\"General\" sourceLinked=\"1\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{val}\"/><{cp}crosses val=\"autoZero\"/><{cp}auto val=\"1\"/><{cp}lblAlgn val=\"ctr\"/><{cp}lblOffset val=\"100\"/><{cp}noMultiLvlLbl val=\"0\"/></{cp}catAx><{cp}valAx><{cp}axId val=\"{val}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"0\"/><{cp}axPos val=\"{val_pos}\"/><{cp}majorGridlines/><{cp}numFmt formatCode=\"General\" sourceLinked=\"1\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{cat}\"/><{cp}crosses val=\"autoZero\"/><{cp}crossBetween val=\"between\"/></{cp}valAx>"
+        "<{cp}catAx><{cp}axId val=\"{cat}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"0\"/><{cp}axPos val=\"{cat_pos}\"/><{cp}numFmt formatCode=\"General\" sourceLinked=\"1\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{val}\"/><{cp}crosses val=\"autoZero\"/><{cp}auto val=\"1\"/><{cp}lblAlgn val=\"ctr\"/><{cp}lblOffset val=\"100\"/><{cp}noMultiLvlLbl val=\"0\"/></{cp}catAx><{cp}valAx><{cp}axId val=\"{val}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"0\"/><{cp}axPos val=\"{val_pos}\"/><{cp}majorGridlines/><{cp}numFmt formatCode=\"General\" sourceLinked=\"1\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{cat}\"/><{cp}crosses val=\"autoZero\"/><{cp}crossBetween val=\"{between}\"/></{cp}valAx>"
+    )
+}
+
+/// 散点图的两根数值轴：x 在下，y 在左带主网格线。
+fn scatter_axes_xml(cp: &str, (x, y): (u32, u32)) -> String {
+    let ax = |id: u32, pos: &str, grid: &str, cross: u32| {
+        format!(
+            "<{cp}valAx><{cp}axId val=\"{id}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"0\"/><{cp}axPos val=\"{pos}\"/>{grid}<{cp}numFmt formatCode=\"General\" sourceLinked=\"1\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{cross}\"/><{cp}crosses val=\"autoZero\"/><{cp}crossBetween val=\"midCat\"/></{cp}valAx>"
+        )
+    };
+    format!(
+        "{}{}",
+        ax(x, "b", "", y),
+        ax(y, "l", &format!("<{cp}majorGridlines/>"), x)
+    )
+}
+
+/// 次坐标轴那一组：数值轴在右边（条形图在上面）、和分类轴在最大处交叉、没有网格线；分类轴藏着（`delete` 1）。
+/// 照 Excel 存的先后，数值轴在前。
+pub(crate) fn secondary_axes_xml(
+    cp: &str,
+    kind: &str,
+    (cat, val): (u32, u32),
+    between: &str,
+) -> String {
+    let (cat_pos, val_pos) = if kind == "bar" {
+        ("r", "t")
+    } else {
+        ("b", "r")
+    };
+    format!(
+        "<{cp}valAx><{cp}axId val=\"{val}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"0\"/><{cp}axPos val=\"{val_pos}\"/><{cp}numFmt formatCode=\"General\" sourceLinked=\"1\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{cat}\"/><{cp}crosses val=\"max\"/><{cp}crossBetween val=\"{between}\"/></{cp}valAx><{cp}catAx><{cp}axId val=\"{cat}\"/><{cp}scaling><{cp}orientation val=\"minMax\"/></{cp}scaling><{cp}delete val=\"1\"/><{cp}axPos val=\"{cat_pos}\"/><{cp}majorTickMark val=\"out\"/><{cp}minorTickMark val=\"none\"/><{cp}tickLblPos val=\"nextTo\"/><{cp}crossAx val=\"{val}\"/><{cp}crosses val=\"autoZero\"/><{cp}auto val=\"1\"/><{cp}lblAlgn val=\"ctr\"/><{cp}lblOffset val=\"100\"/><{cp}noMultiLvlLbl val=\"0\"/></{cp}catAx>"
     )
 }
 
 /// 标题。`ap` 是 DrawingML 的前缀；`declare` 时在 `rich` 上声明它。
 pub(crate) fn title_xml(cp: &str, ap: &str, declare: bool, text: &str) -> String {
+    titled(cp, ap, declare, text, false)
+}
+
+/// 标题（坐标轴的也用）：`vertical` 时字转 90°（竖着的轴），照 Excel 写 `bodyPr rot="-5400000" vert="horz"`。
+pub(crate) fn titled(cp: &str, ap: &str, declare: bool, text: &str, vertical: bool) -> String {
     let ns = if declare {
         format!(" xmlns:{}=\"{A_NS}\"", ap.trim_end_matches(':'))
     } else {
@@ -307,8 +423,13 @@ pub(crate) fn title_xml(cp: &str, ap: &str, declare: bool, text: &str) -> String
             )
         })
         .collect();
+    let body = if vertical {
+        format!("<{ap}bodyPr rot=\"-5400000\" vert=\"horz\"/>")
+    } else {
+        format!("<{ap}bodyPr/>")
+    };
     format!(
-        "<{cp}title><{cp}tx><{cp}rich{ns}><{ap}bodyPr/><{ap}lstStyle/>{paras}</{cp}rich></{cp}tx><{cp}overlay val=\"0\"/></{cp}title>"
+        "<{cp}title><{cp}tx><{cp}rich{ns}>{body}<{ap}lstStyle/>{paras}</{cp}rich></{cp}tx><{cp}overlay val=\"0\"/></{cp}title>"
     )
 }
 
@@ -379,7 +500,7 @@ pub(crate) fn title_tx(
 /// 新图的坐标轴编号。
 pub(crate) const AXES: (u32, u32) = (500_000_001, 500_000_002);
 
-/// 一整个新的 chart 部件。
+/// 一整个新的 chart 部件（一种图；组合、样子由 `combo`、`style` 再改）。
 pub(crate) fn chart_xml(kind: &str, title: Option<&str>, series: &[Series]) -> String {
     let cp = "c:";
     let sers: String = series
@@ -389,8 +510,10 @@ pub(crate) fn chart_xml(kind: &str, title: Option<&str>, series: &[Series]) -> S
         .collect();
     let pie = kind == "pie";
     let ax = (!pie).then_some(AXES);
-    let plot = plot_xml(cp, kind, &sers, ax, None);
-    let axes = ax.map_or(String::new(), |a| axes_xml(cp, kind, a));
+    let plot = plot_xml(cp, kind, &sers, ax, None, "");
+    let axes = ax.map_or(String::new(), |a| {
+        axes_xml(cp, kind, a, cross_between(&[kind]))
+    });
     let (title, deleted) = match title.filter(|t| !t.is_empty()) {
         Some(t) => (title_xml(cp, "a:", false, t), "0"),
         None => (String::new(), if series.len() == 1 { "0" } else { "1" }),
@@ -418,13 +541,6 @@ pub(crate) fn anchor_xml(xp: &str, from: (u32, u32), to: (u32, u32), id: u32, ri
         pos("to", to),
         esc_attr(&format!("Chart {id}")),
         esc_attr(rid)
-    )
-}
-
-/// 一份新的 drawing。
-pub(crate) fn drawing_xml(anchors: &str) -> String {
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<xdr:wsDr xmlns:xdr=\"{XDR_NS}\" xmlns:a=\"{A_NS}\">{anchors}</xdr:wsDr>"
     )
 }
 

@@ -52,6 +52,23 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **样本**：`xlsx/ledger.xlsx`（流水、订单表格、汇总、两张透视表）。
 - **engine-excel 的 Rust 接口**：新模块 `table`（`table::table`、`TableRequest`、`AddTable`、`EditTable`、`Total`、`AddPivot`、`DeletePivot` 等）、`verify::table`；`TableInfo` 多 `style`，`TableInfo`、`PivotInfo` 的 `area` 序列化成字；`PivotInfo` 多 `rows`、`columns`、`values`、`filters`、`refresh_on_open`，`PivotSource` 多 `kind`、`refers_to`；`TableRequest` 多 `recalc`，新类型 `table::PivotBack`；`Fixed::Pivot` 只给连着切片器、日程表、数据透视图的透视表；`samples::ledger_xlsx`。
 
+### 第 5 期：图表补全、图片
+
+决定 `engines/excel/docs/decisions/0016`，做法 `engines/excel/docs/design.md` §7.8。
+
+- **`excel_chart` 新类型**：面积图（标准）、散点图（只有标记，x 值要全是数，只和散点图互换类型）。
+- **组合图**：`series[].type`（column、line、area 任意搭配；bar 只和 bar）、`series[].secondary`（次坐标轴，至少一个留在主坐标轴）；改已有的图能一种改成组合、组合换成一种（次坐标轴上的照旧）、把系列挪回主坐标轴（次坐标轴空了去掉）。饼图、散点图不进组合，组合图不能直接换成饼图。
+- **样子**：`legend`（right、left、top、bottom、top_right、none）、`axes`（`category`、`value`、`secondary` 各 `title`、`number_format`）、`data_labels`（`show`、`position`、`number_format`，整张图的和 `series[].data_labels` 盖过的；位置照类型限制）、`series[].color`（`#RRGGBB`）。新建、改都能给；只能改标题的图给了拒绝。
+- **换类型留着隐藏的系列**（Excel「选择数据」里取消勾选的）：跟着换成新类型的元素，照旧藏着；新类型不支持的数据标签位置去掉、进提醒。
+- **组合（几样东西组在一起）里的图能删**：只去掉那张图，组合的位置不动，空了的组合去掉。
+- **`excel_edit` 末尾扩**：加在图的数据最后一行（列）后面的行（列），分类、值（含隐藏系列的）扩进去，逐张图提醒「扩进了新行」；按行分系列的图在最后一个系列后面加行（按列的加列）不多出系列，另提醒。数据透视图不扩。
+- **`excel_outline`**：组合图写「图（柱形图 + 折线图）」，每个系列后面写类型和「次坐标轴」；系列按 `c:order` 排；隐藏的系列写个数；散点图写「x 值」；`data.charts[].series[]` 多 `type`、`secondary`，`charts[]` 多 `hidden_series`，`kinds` 每种只写一次（同一种分在主、次坐标轴上也是组合图）；`grouped` 的图能删了。`data` 多 `images`。
+- **新工具 `excel_image`**：在 .xlsx、.xlsm 的工作表上插入本机的 PNG、JPEG、GIF（`at` 必写；默认原始像素、只给宽或高按比例、两个都给照写、`size` 铺满几列几行；`name`、`alt`），把已有的图换成新文件（`fit: box` 框不变、`ratio` 宽不变高按新图比例；共用数据的只换点名的一张，裁剪和 SVG 去掉），删图（组合里的只去掉它；图片数据没人用了一起去掉）。一批先删、再换、最后插，编号按改之前的。格式看文件头，SVG、TIFF 这类点名拒绝；一张最大 20 MB；图片文件经调用方允许读的范围（`Ctx.files`），读不了的进 `rejected`。图表页上不插图，链接到外部文件的图只能删。增删行列时图片跟着挪。
+- **`excel_outline` 列图片**：表那一行「；图 N 张、图片 M 张」，下面每张图片一行（编号、名字、格式、原始像素、在哪、显示多大、替代文字、在组合里、链接的）；整份最多写 30 张；`data.images` 是全部的图片（`sheet`、`image`、`name`、`alt`、`format`、`width`、`height`、`shown_width`、`shown_height`、`at`、`grouped`、`linked`）；图片部件坏了开头一句「图片读不出」。
+- **核对**：`verify/charts.rs` 自己算每个系列的类型、坐标轴、颜色、数据标签、图例、轴标题和格式，查轴号成对、次数值轴在最大处、条形不混别的、数据标签位置合乎类型、`c15` 前缀有声明、隐藏的系列个数和引用不变；删组合里的图查组合和别的成员不变；末尾扩用名称那套会扩的换算自己算。新的 `verify/images.rs` 自己读图片文件头、drawing、关系和内容类型：删、换、插完每个东西该是什么样（换的图 `r:embed` 指着新字节、`ratio` 按自己数的行高改锚点；新图的锚点、大小、名字、替代文字、字节）、没换的图片字节不变、没人用的图片部件去掉、新图片部件的内容类型合格式。
+- **样本**：`xlsx/gallery.xlsx`（带隐藏系列和次坐标轴的组合图、组合里的两张图和一张图片、两张 logo、散点图）、`images/`（logo.png、square.png、photo.jpeg、dot.gif，认不了的 vector.svg、scan.tiff、fake.png）。
+- **engine-excel 的 Rust 接口**：`chart::AddChart`、`EditChart` 多 `series`、`legend`、`axes`、`data_labels`，新类型 `chart::SeriesSet`、`Axes`、`AxisSet`、`Labels`；`SeriesInfo` 多 `kind`、`secondary`，`ChartInfo` 多 `hidden_series`；`Outline` 多 `images`（`Vec<image::ImageInfo>`）；新模块 `image`（`image::image`、`list`、`ImageRequest`（`files` 由调用方放好每个 `path` 的字节）、`AddImage`、`ReplaceImage`、`DeleteImage`、`Span`、`ImageInfo`）、`verify::images`；`samples::gallery_xlsx` 和图片样本（`logo_png`、`square_png`、`photo_jpeg`、`dot_gif`、`other_images`）。
+
 ### App 升级要改什么（到时）
 
 - 读 `engine tools` 的不用改代码：重装 `engine` 后拿到的就是短版。
@@ -60,6 +77,7 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - 测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
 - 把 engine-excel 编进去、类型里写了 `Toolkit<Limits>` 的：改成 `Toolkit<engine_excel::tools::Settings>`。
 - 工具多了 `excel_calc`、`excel_pages`（会在用户屏幕后台开 Excel、页图是附件）：要不要给模型、Pomelo 给不给柚子，到第 7 期接 Pomelo 时定；测试里不想开真 Excel 的用 `toolkit_for(Settings { office: Office::Fake, .. })`（feature `samples`）。
+- 第 5 期：直接构造 `chart::AddChart`、`EditChart`、`SeriesInfo`、`ChartInfo`、`Outline` 的补新字段；按 `kinds` 的个数判断组合图的改看 `type == "combo"`。
 - 第 4 期：工具多了 `excel_table`；读 `excel_outline` 的 `data.sheets[].tables[].area`、`pivots[].area` 的，从 `{first_col, …}` 改成按 `"A1:D5"` 读；构造 `TableInfo` 的补 `style`，构造 `PivotInfo`、`PivotSource` 的补新字段（`TableRequest`、`PivotSource` 可写 `..Default::default()`）。按「有数据透视表」「只能改格子」认表能不能增删行列的，改看 `fixed`（只剩连着切片器的透视表）。
 - 第 3 期：直接构造 `edit::Edit`、`format::FormatRequest`、`sheets::SheetEdit` 的要补新字段（或写 `..Default::default()`）；`match` 了 `Fixed` 的加 `FormControl`。读 `excel_outline` 的 `fixed` 文字的：备注不再挡增删行列，多了「表单控件」。
 

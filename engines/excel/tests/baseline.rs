@@ -158,6 +158,8 @@ fn saved_name(path: &str) -> String {
 fn samples() -> Vec<(String, Vec<u8>)> {
     let mut all: Vec<(String, Vec<u8>)> = engine_excel::samples::all()
         .into_iter()
+        // 图片不是表格，旧代码不读
+        .filter(|s| !s.path.starts_with("images/"))
         .map(|s| (s.path.to_string(), s.bytes))
         .collect();
     let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/fixed");

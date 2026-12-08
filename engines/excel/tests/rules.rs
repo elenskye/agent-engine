@@ -17,6 +17,14 @@ const WRITERS: &[&str] = &[
     "chart::build",
     "chart::model",
     "chart::pkg",
+    "chart::combo",
+    "chart::style",
+    // 图表和图片共用的锚点、组合、drawing 部件
+    "drawing",
+    // 图片（`excel_image`）
+    "image::apply",
+    "image::model",
+    "image::probe",
     // 表格对象、透视表（`excel_table`）和结构化引用的改写（核对自己的一份在 `verify/structured.rs`）
     "structured",
     "table::apply",

@@ -24,6 +24,8 @@
 | `xlsx/chartsheet.xlsx` | 一张数据表和一张图表页（绝对位置的饼图，引用数据表） |
 | `xlsx/ledger.xlsx` | 表格对象和透视表（1.2.0 第 4 期）：「流水」A1:E13 日期、地区、产品、数量、金额 12 行；「订单」表格对象「订单」A1:F4（计算列「金额」= 单价 × 数量，「备注」没人用）；「汇总」`COUNTA(订单[客户])`、`SUM(订单金额)`（名称 = `订单[金额]`）、`SUM(流水!E2:E13)`；「透视」两张透视表，「按地区」A3:B7 数据源写表加范围、「按产品」D3:E7 写定义的名称「流水区」，格子里存着上次刷新的值（建、删透视表和增删行列跟着挪的例子、`tests/pivots.rs`、`tests/pivot_shift.rs` 用它） |
 | `xlsx/objects.xlsx` | 表上的对象（1.2.0 第 3 期）：「名单」筛选「部门 = 销售」藏了 5 行、条件格式 3 条（值、包含、色阶）、数据验证 2 条（整数、列表）、备注 2 条（`comments1.xml` + VML）、超链接 2 个（外部、内部）；「汇总」用名称「分数」的公式；「扩展」普通条件格式 1 条加 `extLst` 里的 x14 数据条、新式批注和它的旧式占位；定义的名称 5 个（一个局部、打印区域、隐藏的 `_FilterDatabase`） |
+| `xlsx/gallery.xlsx` | 图表补全和图片（1.2.0 第 5 期）：「月度」A1:D13 月份、销量、收入、利润率（百分比）；组合图「收入和利润率」F1:M16（柱形「收入」，「销量」藏着，次坐标轴上的折线「利润率」，图例在下面）；F18:M33 一个组合（柱形图「销量」、面积图「收入走势」、图片「照片」）；图片「logo」（随格子移动、不随格子缩放，A15:C17）和共用它那条关系的「logo 副本」（`oneCellAnchor`，从 H35 起、显示 60×20）。「散点」A1:B11 温度、销量，一张散点图。标了 `to_excel`，`fixed/gallery.xlsx` 是 Excel 另存的 |
+| `images/` | 插图片用（1.2.0 第 5 期，代码现拼的；`excel_image` 的例子用，`tests/images.rs` 直接拿 `samples::logo_png` 这些）：`logo.png` 120×40（左蓝右橙，拉伸看得出）、`square.png` 40×40、`photo.jpeg` 64×32 灰度、`dot.gif` 16×16；认得出但不收的 `vector.svg`、`scan.tiff`，认不出的 `fake.png`（文字） |
 | `bad/` | 不是表格（.docx）、坏了（只剩一半字节）、没有 workbook.xml |
 | `old/report2003.xls` | Excel 2003 的 XML 表格，照 Excel 另存的写法：日期、百分比、时间的样式，合并的标题，隐藏的行、列、表，设了保护的表，R1C1 的公式（相对、绝对、范围、别的表），布尔、错误、富文本、`ss:Index` 跳格 |
 | `old/gbk2003.xml` | 网站导出的那种 Excel 2003 XML：开头声明 gb2312、整份 GBK |
@@ -37,7 +39,7 @@
 纯 Rust 写不出 .xls、.xlsb，Excel 存的 .xlsx、.ods 也和代码拼的不一样，所以借本机的 Excel 另存一份提交进来。都是从上面生成的样本转的，没有许可证问题。
 
 - 怎么转：`scripts/fixed-samples.sh`（AppleScript 控制 Excel：打开 → 另存成 .xlsx、.xls（Excel 97–2004）、.xlsb、.ods → 关掉不存）。.ods 不在 Excel 的脚本词典里，用它的格式号 60。
-- 哪几份：`platform`、`kinds`、`structure`、`date1904`、`empty`，各 4 种格式；另有 `locked.xlsx`：`platform` 加了打开密码（测试用的密码 `engine-excel-test`），只用来测「打不开」。
+- 哪几份：`platform`、`kinds`、`structure`、`date1904`、`empty`，各 4 种格式；另有 `locked.xlsx`：`platform` 加了打开密码（测试用的密码 `engine-excel-test`），只用来测「打不开」。`gallery` 只要 .xlsx（`tests/office_visuals.rs` 用，`scripts/fixed-samples.sh xlsx/gallery.xlsx` 转，多出的 .xls、.xlsb、.ods 删掉）。
 - Pomelo 的 `budget` 不转：它的 `calcChain.xml` 用了占位的命名空间，Excel 要修复才打得开。`markers`、`odd`、`recalc` 也不转（壳部件、怪写法 Excel 会修掉）。
 - 转的时候：Microsoft Excel 16.115.2（macOS），2026-11-27。第一次控制 Excel 要在系统里允许；Excel 的沙盒对每份文件弹一次「Grant Access」，要站主点。读的路径用 POSIX 路径，另存的路径要在 `tell` 外面换成冒号路径，否则报参数错误或超时。
 - 文件里带着 Excel 写的作者名（`lastModifiedBy`、`dc:creator`、Last Saved By），站主 2026-11-27 定：原样提交。

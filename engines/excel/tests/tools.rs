@@ -55,6 +55,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "excel_format",
             "excel_sheet",
             "excel_chart",
+            "excel_image",
             "excel_table",
             "excel_calc",
             "excel_pages"
@@ -263,6 +264,7 @@ fn apps_override_by_name_and_export() {
             "excel_format",
             "excel_sheet",
             "excel_chart",
+            "excel_image",
             "excel_table",
             "excel_calc",
             "excel_pages"
@@ -315,7 +317,7 @@ fn command_line() {
     let (code, out) = cli(&["tools"]);
     assert_eq!(code, 0);
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 12);
     let (code, out) = cli(&["describe", "excel_find"]);
     assert_eq!(code, 0);
     assert!(

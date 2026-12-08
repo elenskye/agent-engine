@@ -211,7 +211,7 @@ pub(super) fn attr_span(tag: &str, key: &str) -> Option<(usize, usize, usize)> {
 }
 
 /// 改开始标签里的一个属性：`Some` 换成或加上这个值，`None` 去掉它。
-pub(super) fn set_attr(tag: &str, key: &str, value: Option<&str>) -> String {
+pub(crate) fn set_attr(tag: &str, key: &str, value: Option<&str>) -> String {
     match (attr_span(tag, key), value) {
         (Some((_, a, b)), Some(v)) => format!("{}{}{}", &tag[..a], esc_attr(v), &tag[b..]),
         (Some((ws, _, b)), None) => format!("{}{}", &tag[..ws], &tag[b + 1..]),
