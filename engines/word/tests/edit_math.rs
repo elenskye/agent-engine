@@ -291,3 +291,158 @@ fn formula_at_the_start_and_tracked_views() {
         assert_eq!(tp.plain, read(&d.bytes).paras[p.para - 1].plain);
     }
 }
+
+// ---------- 审核 C ----------
+
+/// 一段 Markdown 生成的文件
+fn md_doc(md: &str) -> Vec<u8> {
+    let (d, warnings) = neutral::from_markdown_noted(md, &[]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    create::docx(&d, &Options::default()).unwrap().bytes
+}
+
+/// 第 1 段改成 `text`：直接改和写成修订一样；读回来是 `want`（`None`：这一处拒绝，原因说要写 `$…$`，段落原样）
+fn spot(src: &str, text: &str, want: Option<&str>) {
+    let b = md_doc(src);
+    let r = read(&b);
+    let p = &r.paras[0];
+    assert_eq!(p.text, src);
+    for (out, tracked) in [
+        (apply(&b, &[Edit::for_para(p, text)]), false),
+        (apply_track(&b, &[Edit::for_para(p, text)]), true),
+    ] {
+        let after = &read(&out.bytes).paras[0];
+        assert_eq!(all_math(&out.bytes), all_math(&b), "{text}");
+        match want {
+            Some(w) => {
+                assert!(out.rejected.is_empty(), "{text}: {:?}", out.rejected);
+                if !tracked {
+                    assert_eq!(after.text, w, "{text}");
+                }
+                assert_eq!(
+                    after.plain,
+                    want_plain_spaced(w),
+                    "{text} tracked={tracked}"
+                );
+            }
+            None => {
+                assert!(out.changed.is_empty(), "{text}");
+                assert_eq!(out.rejected.len(), 1, "{text}");
+                assert!(
+                    out.rejected[0].why.contains("改动挨着公式")
+                        && out.rejected[0].why.contains("`$…$`"),
+                    "{}",
+                    out.rejected[0].why
+                );
+                assert_eq!(after.text, src);
+            }
+        }
+    }
+}
+
+/// `$…$` 去掉以后的纯文字（空格留着）
+fn want_plain_spaced(marked: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in marked.chars() {
+        if c == '$' {
+            inside = !inside;
+        } else if !inside {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn plain_text_next_to_formulas_keeps_them_in_place_or_refuses() {
+    // 公式两边各一个空格、新文字里合成一个：公式留在原处，两边的空格照原样
+    spot(
+        "value $x$ is big",
+        "the value is big",
+        Some("the value $x$ is big"),
+    );
+    spot(
+        "value $x$ is big",
+        "value is huge",
+        Some("value $x$ is huge"),
+    );
+    spot("x $a$ and $a$ y", "X and y", Some("X $a$ and $a$ y"));
+    spot("x $a$ and $a$ y", "x and y.", Some("x $a$ and $a$ y."));
+    spot(
+        "frac $\\frac{a}{b}$ end",
+        "Frac end.",
+        Some("Frac $\\frac{a}{b}$ end."),
+    );
+    // 紧挨着公式的字换了、段尾公式旁边换成了标点、两个公式之间的字变了：拒绝这一处
+    spot("a $x$$y$ b", "A b", None);
+    spot("末尾是 $e$", "末尾是。", None);
+    spot("x $a$ and $a$ y", "x or y", None);
+    spot("设A$x$B为", "设C为", None);
+    // 照纯文字抄、什么都没改：不改也不报错
+    let b = md_doc("x $a$ and $a$ y");
+    let r = read(&b);
+    let out = apply(&b, &[Edit::for_para(&r.paras[0], "x and y")]);
+    assert!(out.changed.is_empty() && out.rejected.is_empty());
+}
+
+#[test]
+fn formulas_are_copied_verbatim_not_as_markdown() {
+    let b = md_doc("设 $a^{*}b^{*}$ 为积。");
+    let r = read(&b);
+    let p = &r.paras[0];
+    assert_eq!(p.text, "设 $a^{\\*}b^{\\*}$ 为积。");
+    // 照「读」写的 \* 抄、写不转义的 *，都对得上；公式外面的 *斜* 照常
+    for text in [
+        "令 $a^{\\*}b^{\\*}$ 为积。",
+        "令 $a^{*}b^{*}$ 为积。",
+        "令 $a^{*}b^{*}$ 为*积*。",
+    ] {
+        for out in [
+            apply(&b, &[Edit::for_para(p, text)]),
+            apply_track(&b, &[Edit::for_para(p, text)]),
+        ] {
+            assert_eq!(out.changed.len(), 1, "{text}");
+            assert!(out.rejected.is_empty(), "{text}: {:?}", out.rejected);
+            assert_eq!(all_math(&out.bytes), all_math(&b));
+            assert!(read(&out.bytes).paras[0].plain.starts_with("令 "));
+        }
+    }
+    let out = apply(&b, &[Edit::for_para(p, "令 $a^{*}c$ 为积。")]);
+    assert!(out.changed[0].partial);
+    assert!(
+        out.rejected[0].why.contains("原样抄"),
+        "{}",
+        out.rejected[0].why
+    );
+}
+
+#[test]
+fn a_lone_dollar_in_a_formula_paragraph_is_refused() {
+    let b = md_doc("value $x$ is big");
+    let r = read(&b);
+    let p = &r.paras[0];
+    for out in [
+        apply(&b, &[Edit::for_para(p, "value $x$ costs $5 big")]),
+        apply_track(&b, &[Edit::for_para(p, "value $x$ costs $5 big")]),
+    ] {
+        assert!(out.changed.is_empty());
+        assert!(
+            out.rejected[0].why.contains("落单"),
+            "{}",
+            out.rejected[0].why
+        );
+        assert_eq!(read(&out.bytes).paras[0].fixed, None);
+    }
+    // 成对却对不上公式的（$5 … $6）：那一处不改，这一段以后照样能改
+    let out = apply(&b, &[Edit::for_para(p, "value $x$ is $5 or $6 big")]);
+    assert!(out.changed.is_empty() || out.changed[0].partial);
+    assert!(
+        out.rejected[0].why.contains("原样抄"),
+        "{}",
+        out.rejected[0].why
+    );
+    let after = &read(&out.bytes).paras[0];
+    assert_eq!(after.fixed, None);
+    assert!(!after.plain.contains('$'));
+}

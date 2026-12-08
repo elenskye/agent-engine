@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use roxmltree::Node;
 
 use super::{
-    Ctx, NewPara, Outcome, Planned, Revisions, Track, check_added_math, formulas_of,
+    Ctx, NewPara, Outcome, Planned, Revisions, Track, check_added_math, check_dollars, formulas_of,
     math_delete_why, math_outcome, near_numpr, para_kids, parse_new, place_formulas, retext_with,
 };
 use crate::package::Package;
@@ -197,6 +197,31 @@ pub(super) fn plan(
                 "{label}后面是表格或文档末尾，写成修订时不能整段删（Word 删不掉这里的段落标记）"
             ));
         }
+        // 不在字里的 w:t：直接在 run 里的空 <w:t/> 一并改名；别的（Word 给旧版本留的副本 mc:AlternateContent 里的、
+        // 不在 run 里的）删不准，整处不改
+        let mut empty: Vec<(usize, usize, String)> = Vec::new();
+        for t in p.descendants().filter(|d| is(d, "t")) {
+            let r = t.range();
+            if a.nodes.iter().any(|n| n.tag.0 == r.start) {
+                continue;
+            }
+            let in_run = t
+                .parent()
+                .is_some_and(|x| a.runs.iter().any(|run| run.range.0 == x.range().start));
+            if !in_run || t.text().is_some_and(|x| !x.is_empty()) {
+                return Err(format!(
+                    "{label}有几个字在 Word 给旧版本留的副本这类结构里，写成修订时不能整段删"
+                ));
+            }
+            let name = qname(&src[r.clone()]);
+            let prefix = name
+                .rsplit_once(':')
+                .map_or(String::new(), |x| format!("{}:", x.0));
+            empty.push((r.start, r.end, format!("<{prefix}delText/>")));
+        }
+        for (s, e, x) in empty {
+            push(&mut out.patches, (s, e), x);
+        }
         // 段落属性先放：和第一个 run 前面的 w:del 在同一处时要在它前面
         let marker = format!("<{w}:del {}/>", wr.attrs());
         let ppr = props(
@@ -250,7 +275,9 @@ pub(super) fn plan(
             "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
         ));
     }
-    let paras = parse_new(&a.plain, new, !ctx.text_only);
+    let fs = formulas_of(p);
+    check_dollars(label, &fs, new)?;
+    let paras = parse_new(&a.plain, new, !ctx.text_only, !fs.is_empty());
     let paras = if paras.is_empty() {
         vec![NewPara {
             heading: info.heading,
@@ -309,7 +336,6 @@ pub(super) fn plan(
         }
     }
     // 这一段自己的字：改了的 run 整个重写（行内公式不动，当成不占字的记号）
-    let fs = formulas_of(p);
     check_added_math(label, &fs, &paras)?;
     let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs);
     out.outcome.math = math_outcome(&fs, &rt);

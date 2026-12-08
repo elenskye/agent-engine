@@ -1587,7 +1587,7 @@ pub(crate) struct Ids {
     comment: BTreeSet<i64>,
     doc_pr: BTreeSet<i64>,
     bookmark: BTreeSet<i64>,
-    /// 修订（`w:ins`、`w:del`、`*Change`、`moveFrom…`……，1.2.0）
+    /// 修订（`w:ins`、`w:del`、`*Change`、`moveFrom…`……，1.2.0）和别的带 `w:id` 的元素：新修订的 id 都避开
     revision: BTreeSet<i64>,
     /// `w14:paraId`、`w14:textId`、`durableId` 共用一个池（都是 8 位十六进制，小于 0x80000000）
     hex: HashSet<u32>,
@@ -1624,13 +1624,15 @@ impl Ids {
                         "bookmarkStart" | "bookmarkEnd" => {
                             ids.bookmark.extend(num(n.attribute((NS_W, "id"))));
                         }
-                        _ if crate::verify_track::is_revision(&n) => {
-                            ids.revision.extend(num(n.attribute((NS_W, "id"))));
-                        }
-                        _ => {}
+                        // 修订用的 id 避开别的每个带 w:id 的元素（修订、customXml…Range 这类、脚注……），
+                        // 不靠核对那边的分类，哪种没列到也不会重
+                        _ => ids.revision.extend(num(n.attribute((NS_W, "id")))),
                     }
-                } else if local == "docPr" {
-                    ids.doc_pr.extend(num(n.attribute("id")));
+                } else {
+                    if local == "docPr" {
+                        ids.doc_pr.extend(num(n.attribute("id")));
+                    }
+                    ids.revision.extend(num(n.attribute((NS_W, "id"))));
                 }
                 for a in n.attributes() {
                     if matches!(a.name(), "paraId" | "textId" | "durableId")

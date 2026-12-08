@@ -524,6 +524,134 @@ fn author_is_escaped_and_checked() {
 }
 
 #[test]
+fn author_with_tabs_and_out_of_range_dates_are_bad_args() {
+    let body =
+        r#"<w:p><w:r><w:t>一段字。</w:t></w:r></w:p><w:p><w:r><w:t>二段字。</w:t></w:r></w:p>"#;
+    let b = tiny(body, None);
+    let run = |author: &str, date: &str| {
+        edit::apply_with(
+            &Document::open(&b).unwrap(),
+            &[Edit::body(1, "一段", "一段新字。")],
+            &Options {
+                track: Some(Track {
+                    author: author.into(),
+                    date: date.into(),
+                }),
+            },
+        )
+    };
+    for a in ["A\tB", "A\nB", "A\rB"] {
+        assert_eq!(run(a, DATE).unwrap_err().kind(), "bad_args", "{a:?}");
+    }
+    for d in [
+        "2026-99-99T99:99:99Z",
+        "2026-13-01T00:00:00Z",
+        "2026-00-10T00:00:00Z",
+        "2026-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-12-08T24:00:00Z",
+        "2026-12-08T03:60:00Z",
+        "2026-12-08T03:04:60Z",
+    ] {
+        assert_eq!(run("A", d).unwrap_err().kind(), "bad_args", "{d}");
+    }
+    for d in ["2024-02-29T23:59:59Z", "2000-02-29T00:00:00Z", DATE] {
+        assert!(run("A", d).is_ok(), "{d}");
+    }
+}
+
+#[test]
+fn deleting_a_paragraph_with_empty_text_elements() {
+    // 空的 <w:t/>（别的工具会写）一并改名，同一批别的改动照做
+    let body = r#"<w:p><w:r><w:t/></w:r><w:r><w:t>del me</w:t></w:r></w:p><w:p><w:r><w:t>keep me</w:t></w:r></w:p><w:p><w:r><w:t>end</w:t></w:r></w:p>"#;
+    let b = tiny(body, None);
+    let edits = [Edit::body(1, "del", ""), Edit::body(2, "keep", "kept")];
+    let (_, t) = both(&b, &edits);
+    assert_eq!(t.changed.len(), 2);
+    let x = part(&t.bytes, "word/document.xml");
+    assert!(!x.contains("<w:t/>"), "{x}");
+    assert!(x.contains("<w:delText/>"));
+    assert_eq!(view(&x, true), ["kept", "end"]);
+
+    // Word 给旧版本留的副本里的字：删不准，整处不改（在计划时拒绝，不让整次核对失败）
+    let body = r#"<w:p><w:r><w:t>del me</w:t><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14"><w:t>x</w:t></mc:Choice><mc:Fallback><w:t>x</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p><w:p><w:r><w:t>keep me</w:t></w:r></w:p><w:p><w:r><w:t>end</w:t></w:r></w:p>"#;
+    let b = tiny(body, None);
+    let t = tracked(&b, &edits);
+    assert_eq!(t.changed.len(), 1, "{:?}", t.rejected);
+    assert_eq!(t.changed[0].edit, 1);
+    assert!(
+        t.rejected[0].why.contains("不能整段删"),
+        "{}",
+        t.rejected[0].why
+    );
+}
+
+#[test]
+fn new_ids_avoid_every_element_with_an_id() {
+    let body = r#"<w:p><w:r><w:t>第一段。</w:t></w:r></w:p><w:p><w:customXmlInsRangeStart w:id="900" w:author="X"/><w:r><w:t>第二段。</w:t></w:r><w:customXmlInsRangeEnd w:id="900"/></w:p>"#;
+    let b = tiny(body, None);
+    let t = tracked(&b, &[Edit::body(1, "第一段", "第一段改了。")]);
+    assert_eq!(t.changed.len(), 1);
+    let x = part(&t.bytes, "word/document.xml");
+    let doc = roxmltree::Document::parse(&x).unwrap();
+    let ids: Vec<i64> = doc
+        .descendants()
+        .filter(|n| matches!(n.tag_name().name(), "ins" | "del"))
+        .map(|n| n.attribute((NS_W, "id")).unwrap().parse().unwrap())
+        .collect();
+    assert!(!ids.is_empty());
+    assert!(ids.iter().all(|i| *i > 900), "{ids:?}");
+}
+
+#[test]
+fn headings_from_a_direct_outline_level() {
+    // 样式是正文、大纲级别直接写在段落属性里的标题：改成正文直接改和写成修订都改得对，同一批别的改动照做
+    let body = r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>标题</w:t></w:r></w:p><w:p><w:r><w:t>正文一段。</w:t></w:r></w:p><w:p><w:r><w:t>末段。</w:t></w:r></w:p>"#;
+    let b = tiny(body, None);
+    let r = all(&b);
+    assert_eq!(
+        (r.paras[0].heading, r.paras[0].text.as_str()),
+        (1, "# 标题")
+    );
+    let edits = [
+        Edit::body(1, "标题", "标题改成正文"),
+        Edit::body(2, "正文", "正文改了一段。"),
+    ];
+    let (d, t) = both(&b, &edits);
+    for out in [&d, &t] {
+        assert_eq!(out.changed.len(), 2, "{:?}", out.rejected);
+        let after = all(&out.bytes);
+        assert_eq!(after.paras[0].heading, 0);
+        assert_eq!(after.paras[0].plain, "标题改成正文");
+        assert_eq!(after.paras[1].plain, "正文改了一段。");
+    }
+    // 写成修订：pPrChange 里留着原来的大纲级别（全部拒绝回到标题）
+    let x = part(&t.bytes, "word/document.xml");
+    let doc = roxmltree::Document::parse(&x).unwrap();
+    let ch = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "pPrChange")
+        .unwrap();
+    assert!(w(w(ch, "pPr").unwrap(), "outlineLvl").is_some());
+    // 后面加的正文段也不再是标题
+    let (d, _) = both(&b, &[Edit::body(1, "标题", "# 标题\n\n新加的正文。")]);
+    let after = all(&d.bytes);
+    assert_eq!((after.paras[0].heading, after.paras[1].heading), (1, 0));
+    // 换级别：文档里没有标题样式，在计划时拒绝（不让整次核对失败），别的照做
+    for out in [
+        direct(&b, &[Edit::body(1, "标题", "## 标题"), edits[1].clone()]),
+        tracked(&b, &[Edit::body(1, "标题", "## 标题"), edits[1].clone()]),
+    ] {
+        assert_eq!(out.changed.len(), 1);
+        assert!(
+            out.rejected[0].why.contains("标题 2"),
+            "{}",
+            out.rejected[0].why
+        );
+    }
+}
+
+#[test]
 fn whole_sample_round_trips_both_ways() {
     // 样本里每段能改的都改一个字：全部接受 = 直接改，全部拒绝 = 原文
     let b = polish();

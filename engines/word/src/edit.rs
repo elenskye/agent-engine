@@ -246,26 +246,49 @@ impl Track {
                 "修订的作者要写 1–{AUTHOR_MAX} 个字，现在是 {n} 个"
             )));
         }
-        if !self.author.chars().all(xml_char) {
+        // 制表符、换行在属性里会被解析器规整成空格，读回来的作者就对不上了
+        if !self
+            .author
+            .chars()
+            .all(|c| xml_char(c) && !matches!(c, '\t' | '\n' | '\r'))
+        {
             return Err(Error::BadArgs(
-                "修订的作者里有控制字符（XML 不允许），去掉再试".into(),
+                "修订的作者里有制表符、换行或控制字符，去掉再试".into(),
             ));
         }
-        let ok = self.date.len() == 20
-            && self.date.bytes().enumerate().all(|(i, b)| match i {
-                4 | 7 => b == b'-',
-                10 => b == b'T',
-                13 | 16 => b == b':',
-                19 => b == b'Z',
-                _ => b.is_ascii_digit(),
-            });
-        if !ok {
+        if !date_ok(&self.date) {
             return Err(Error::BadArgs(
                 "修订的时间要写成 2026-12-08T03:04:05Z 这样".into(),
             ));
         }
         Ok(())
     }
+}
+
+/// `2026-12-08T03:04:05Z` 这样的 UTC 时间：形状对，月、日（按年份算闰年）、时、分、秒都在范围里
+fn date_ok(s: &str) -> bool {
+    let shape = s.len() == 20
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            19 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        });
+    if !shape {
+        return false;
+    }
+    let num = |a: usize, b: usize| s[a..b].parse::<u32>().unwrap_or(u32::MAX);
+    let (y, m, d) = (num(0, 4), num(5, 7), num(8, 10));
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d) && num(11, 13) < 24 && num(14, 16) < 60 && num(17, 19) < 60
 }
 
 /// XML 1.0 允许的字（制表、换行、回车以外的控制字符不行）
@@ -835,6 +858,11 @@ pub(crate) fn plain_of_marked(s: &str) -> String {
 
 /// 一段新文字：`# ` 标题、`- ` / `1. ` 列表、`**粗**`、`*斜*`、`<u>下划线</u>`、`\*`（照 Pomelo）
 fn parse_para(s: &str) -> NewPara {
+    parse_para_as(s, false)
+}
+
+/// 同上；`math`（段里有行内公式）时 `$…$` 里面不按 Markdown 解析，原样留给公式对位（「读」写的 `\*` 也认成 `*`）
+fn parse_para_as(s: &str, math: bool) -> NewPara {
     let (mut heading, mut list) = (0u8, None);
     let mut rest = s;
     if let Some(r) = s
@@ -860,9 +888,22 @@ fn parse_para(s: &str) -> NewPara {
     let mut f = Flags::default();
     let cs: Vec<char> = rest.chars().collect();
     let mut i = 0;
+    let mut in_math = false;
     while i < cs.len() {
         let at = |t: &str| cs[i..].iter().take(t.chars().count()).collect::<String>() == t;
-        if cs[i] == '\\' && cs.get(i + 1) == Some(&'*') {
+        if math && cs[i] == '$' {
+            in_math = !in_math;
+            chars.push(('$', f));
+            i += 1;
+        } else if in_math {
+            if cs[i] == '\\' && cs.get(i + 1) == Some(&'*') {
+                chars.push(('*', f));
+                i += 2;
+            } else {
+                chars.push((cs[i], f));
+                i += 1;
+            }
+        } else if cs[i] == '\\' && cs.get(i + 1) == Some(&'*') {
             chars.push(('*', f));
             i += 2;
         } else if at("**") {
@@ -890,8 +931,8 @@ fn parse_para(s: &str) -> NewPara {
 }
 
 /// 一段的新文字拆成几段（空行另起一段；原来的字里本来就有空行时不拆）。没有空行时原样一段：
-/// 段末本来的换行（`<w:br/>`）不去掉（Pomelo 会去掉，改段末带换行的段就碰到换行）
-fn parse_new(old_plain: &[char], new: &str, split: bool) -> Vec<NewPara> {
+/// 段末本来的换行（`<w:br/>`）不去掉（Pomelo 会去掉，改段末带换行的段就碰到换行）。`math` 见 `parse_para_as`
+fn parse_new(old_plain: &[char], new: &str, split: bool, math: bool) -> Vec<NewPara> {
     let has_blank = old_plain.windows(2).any(|w| w == ['\n', '\n']);
     let pieces: Vec<&str> = if has_blank || !split || !new.contains("\n\n") {
         vec![new]
@@ -901,7 +942,7 @@ fn parse_new(old_plain: &[char], new: &str, split: bool) -> Vec<NewPara> {
             .filter(|p| !p.trim().is_empty())
             .collect()
     };
-    pieces.into_iter().map(parse_para).collect()
+    pieces.into_iter().map(|p| parse_para_as(p, math)).collect()
 }
 
 // ---------- 求差 ----------
@@ -1031,6 +1072,17 @@ fn check_added_math(
     Ok(())
 }
 
+/// 段里有公式时新文字的 `$` 要成对（`$…$` 只用来标公式）：落单的整处不改，不把字面的 `$` 写进去（写进去以后
+/// 「读」认这一段不能改）
+fn check_dollars(label: &str, fs: &[Formula], new: &str) -> std::result::Result<(), String> {
+    if !fs.is_empty() && new.matches('$').count() % 2 == 1 {
+        return Err(format!(
+            "{label}新文字里的 `$` 落单：这一段有公式，`$…$` 只用来标公式，要照 word_read 的写法原样抄（这一段写不了字面的 `$`）"
+        ));
+    }
+    Ok(())
+}
+
 /// 改完以后每个公式在哪、是什么
 fn math_outcome(fs: &[Formula], rt: &Retext) -> Vec<(usize, Vec<String>)> {
     fs.iter()
@@ -1058,13 +1110,19 @@ fn dollar_pairs(new: &[(char, Flags)]) -> Vec<(usize, usize)> {
 ///
 /// - 写了 `$…$`：按记号（`math::tokens`）和公式对，对上的换成那个公式的记号（同样的几个按先后），对不上的换成
 ///   `FOREIGN`（那一处不改）。没写到的公式在求差里是删了的，那一处不改。
-/// - 一个 `$` 都没写（照 `plain` 抄的）：按公式两边的字对位：两边没改的字在新文字里还挨着，放在它们中间；只有一边
-///   没改，贴着那一边；两边都改了，或者两边中间插了字（不知道放在哪边），不放（那一处不改）。
+/// - 一个 `$` 都没写（照 `plain` 抄的）：按公式两边的字对位：两边没改的字在新文字里还挨着，放在它们中间。公式两边
+///   各一个空白、新文字里只剩一个（只删了其中一个，旁边没别的改动）：公式留在原处，删掉的那个空白补回去（不算改）。
+///   别的（紧挨着的字删了、换了，两边中间插了字，两个公式之间的字变了）拿不准放哪，不放，记进 `unsure`（那一处不改，
+///   原因是 `UNSURE_WHY`）。
 ///
 /// 段首、段尾算没改的一边。新文字里本来就有记号那个范围的字的换成 `FOREIGN`
-fn place_formulas(old: &[char], fs: &[Formula], new: &[(char, Flags)]) -> Vec<(char, Flags)> {
+fn place_formulas(old: &[char], fs: &[Formula], new: &[(char, Flags)]) -> Placed {
+    let mut unsure = vec![false; fs.len()];
     if fs.is_empty() {
-        return new.to_vec();
+        return Placed {
+            chars: new.to_vec(),
+            unsure,
+        };
     }
     let new: Vec<(char, Flags)> = new
         .iter()
@@ -1087,57 +1145,104 @@ fn place_formulas(old: &[char], fs: &[Formula], new: &[(char, Flags)]) -> Vec<(c
             i = e + 1;
         }
         out.extend_from_slice(&new[i..]);
-        return out;
+        return Placed { chars: out, unsure };
     }
     let plain: Vec<char> = new.iter().map(|c| c.0).collect();
+    let ops = diff(old, &plain);
     let mut kept: Vec<Option<usize>> = vec![None; old.len()];
+    // 只删了这一个字：求差里前后都是没改的字（或段首、段尾）
+    let mut lone_del = vec![false; old.len()];
+    let calm = |o: Option<&Op>| o.is_none_or(|o| matches!(o, Op::Keep(_)));
     let mut j = 0;
-    for op in diff(old, &plain) {
-        match op {
+    for (n, op) in ops.iter().enumerate() {
+        match *op {
             Op::Keep(k) => {
                 kept[k] = Some(j);
                 j += 1;
             }
             Op::Ins(..) => j += 1,
-            Op::Del(_) => {}
+            Op::Del(k) => {
+                lone_del[k] =
+                    calm(n.checked_sub(1).and_then(|p| ops.get(p))) && calm(ops.get(n + 1));
+            }
         }
     }
-    let mut at: Vec<(usize, usize)> = Vec::new();
-    for (i, f) in fs.iter().enumerate() {
-        let left = if f.at == 0 {
+    // 一组挨着的公式（前面的字数一样）放在一处：（新文字里第几个字前面，补回的空白，公式）
+    let mut spots: Vec<(usize, Pad, Vec<usize>)> = Vec::new();
+    let mut i = 0;
+    while i < fs.len() {
+        let k = fs[i].at;
+        let mut e = i;
+        while e < fs.len() && fs[e].at == k {
+            e += 1;
+        }
+        let left = if k == 0 {
             Some(0)
         } else {
-            kept[f.at - 1].map(|j| j + 1)
+            kept[k - 1].map(|j| j + 1)
         };
-        let right = if f.at >= old.len() {
+        let right = if k >= old.len() {
             Some(plain.len())
         } else {
-            kept[f.at]
+            kept[k]
         };
-        let pos = match (left, right) {
-            (Some(l), Some(r)) if l == r => Some(l),
-            (Some(_), Some(_)) => None,
-            (Some(l), None) => Some(l),
-            (None, Some(r)) => Some(r),
-            (None, None) => None,
+        // 公式两边各一个空白，只删了其中 `c` 这一个
+        let merged = |c: usize| {
+            k > 0
+                && k < old.len()
+                && old[k - 1].is_whitespace()
+                && old[k].is_whitespace()
+                && lone_del[c]
         };
-        if let Some(p) = pos {
-            at.push((p, i));
+        let spot = match (left, right) {
+            (Some(l), Some(r)) if l == r => Some((l, Pad::No)),
+            (None, Some(r)) if merged(k - 1) => Some((r, Pad::Before(old[k - 1], new[r].1))),
+            (Some(l), None) if merged(k) => Some((l, Pad::After(old[k], new[l - 1].1))),
+            _ => None,
+        };
+        match spot {
+            Some((pos, pad)) => spots.push((pos, pad, (i..e).collect())),
+            None => unsure[i..e].fill(true),
         }
+        i = e;
     }
+    let emit = |out: &mut Vec<(char, Flags)>, (_, pad, list): &(usize, Pad, Vec<usize>)| {
+        if let Pad::Before(c, f) = pad {
+            out.push((*c, *f));
+        }
+        out.extend(list.iter().map(|f| (sentinel(*f), Flags::default())));
+        if let Pad::After(c, f) = pad {
+            out.push((*c, *f));
+        }
+    };
     let mut out = Vec::new();
-    let mut k = 0;
+    let mut g = 0;
     for (i, c) in new.iter().enumerate() {
-        while k < at.len() && at[k].0 == i {
-            out.push((sentinel(at[k].1), Flags::default()));
-            k += 1;
+        while g < spots.len() && spots[g].0 == i {
+            emit(&mut out, &spots[g]);
+            g += 1;
         }
         out.push(*c);
     }
-    for (_, f) in &at[k..] {
-        out.push((sentinel(*f), Flags::default()));
+    for s in &spots[g..] {
+        emit(&mut out, s);
     }
-    out
+    Placed { chars: out, unsure }
+}
+
+/// 公式的记号放好以后的新文字（交给 `retext_with`）
+struct Placed {
+    chars: Vec<(char, Flags)>,
+    /// 不写 `$…$` 时放不准的公式（求差里当成删了，那一处不改，原因是 `UNSURE_WHY`）
+    unsure: Vec<bool>,
+}
+
+/// 公式两边的空白合成了一个时补回的那个：在公式前面还是后面，字和格式
+#[derive(Clone, Copy)]
+enum Pad {
+    No,
+    Before(char, Flags),
+    After(char, Flags),
 }
 
 /// 字差落到节点上的结果
@@ -1184,11 +1289,19 @@ enum Near {
 
 const MATH_WHY: &str = "改到了公式（公式不能在这里改，用 word_math_edit）";
 
+/// 写的 `$…$` 和段里哪个公式都对不上
+const FOREIGN_WHY: &str =
+    "写的 `$…$` 和段里的公式对不上：公式要照 word_read 的写法原样抄（改公式用 word_math_edit）";
+
+/// 不写 `$…$` 时改动挨着公式，拿不准公式放哪
+const UNSURE_WHY: &str = "这一段有公式，改动挨着公式：请照 word_read 的写法把 `$…$` 抄在新文字里该在的位置（公式本身用 word_math_edit 改）";
+
 /// 字差映射到节点。改到制表符、换行、不能动的几处的那一处（连着的一串改动）不改，别的照改。
 ///
 /// 段里有行内公式（`fs`，1.2.0）时，公式在新旧两边都是一个不占字的记号（`new` 里已经放好，见 `place_formulas`），
 /// 按字求差时当成一个字；改动的那一处删了、挪了、换了公式就不改。`fs` 是空的时和 v0.3 的一样
-fn retext_with(a: &Analyzed, new: &[(char, Flags)], fs: &[Formula]) -> Retext {
+fn retext_with(a: &Analyzed, placed: &Placed, fs: &[Formula]) -> Retext {
+    let new = placed.chars.as_slice();
     // 旧的字加上公式的记号
     let mut old: Vec<char> = Vec::new();
     let mut real: Vec<Option<usize>> = Vec::new();
@@ -1261,7 +1374,11 @@ fn retext_with(a: &Analyzed, new: &[(char, Flags)], fs: &[Formula]) -> Retext {
                     }
                     _ => None,
                 },
+                Step::DelF(f) if placed.unsure.get(f) == Some(&true) => {
+                    Some(UNSURE_WHY.to_string())
+                }
                 Step::DelF(_) => Some(MATH_WHY.to_string()),
+                Step::Ins(_, FOREIGN, _) => Some(FOREIGN_WHY.to_string()),
                 Step::Ins(_, c, _) if is_marker(c) => Some(MATH_WHY.to_string()),
                 Step::Ins(at, c, _) => {
                     if c == '\t' || c == '\n' {
@@ -1596,6 +1713,12 @@ fn para_kids(
         } else {
             set(&mut kids, "pStyle", None);
         }
+        // 段落自己写的大纲级别（样式是正文、`w:outlineLvl` 直接写在段落里的标题）：改成标题时交给样式（去掉），
+        // 改成正文时写成 9（正文），不靠样式往上继承
+        if kids.iter().any(|(n, _)| n == "outlineLvl") {
+            let body = (para.heading == 0).then(|| format!(r#"<{w}:outlineLvl {w}:val="9"/>"#));
+            set(&mut kids, "outlineLvl", body);
+        }
     }
     if para.list != was.1 {
         match para.list {
@@ -1679,7 +1802,9 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
             "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
         ));
     }
-    let paras = parse_new(&a.plain, new, !ctx.text_only);
+    let fs = formulas_of(p);
+    check_dollars(label, &fs, new)?;
+    let paras = parse_new(&a.plain, new, !ctx.text_only, !fs.is_empty());
     let paras = if paras.is_empty() {
         vec![NewPara {
             heading: info.heading,
@@ -1708,7 +1833,6 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
     }
 
     // 这一段自己的字（行内公式当成不占字的记号）
-    let fs = formulas_of(p);
     check_added_math(label, &fs, &paras)?;
     let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs);
     out.outcome.math = math_outcome(&fs, &rt);
@@ -2211,7 +2335,15 @@ mod tests {
         assert_eq!(p.heading, 1);
         assert_eq!(p.chars.first().map(|c| c.0), Some('\n'));
         assert_eq!(parse_para("1. 一").list, Some(ListKind::Number));
-        assert_eq!(parse_new(&[], "a\n\n\n\nb", true).len(), 2);
-        assert_eq!(parse_new(&['x', '\n', '\n'], "a\n\nb", true).len(), 1);
+        assert_eq!(parse_new(&[], "a\n\n\n\nb", true, false).len(), 2);
+        assert_eq!(
+            parse_new(&['x', '\n', '\n'], "a\n\nb", true, false).len(),
+            1
+        );
+        // 有公式的段：$…$ 里面原样（不转义的 * 不当斜体，「读」写的 \* 认成 *），外面照常
+        let p = parse_para_as("*斜* $a^{*}b^{\\*}$ **粗**", true);
+        let s: String = p.chars.iter().map(|c| c.0).collect();
+        assert_eq!(s, "斜 $a^{*}b^{*}$ 粗");
+        assert!(p.chars[0].1.i && p.chars.last().unwrap().1.b);
     }
 }
