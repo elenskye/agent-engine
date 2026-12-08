@@ -130,6 +130,9 @@ pub struct Filled {
     pub shifts: Vec<Shift>,
     pub parts: Vec<String>,
     pub warnings: Vec<String>,
+    /// 重算改了的域结果（区块复制出来的题注编号、交叉引用这类；没改不写）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::fields::Change>,
 }
 
 impl Filled {
@@ -153,10 +156,34 @@ pub fn apply(doc: &Document, args: &FillArgs, cancel: &Cancel) -> Result<Filled>
             if args.replace.is_some() {
                 return Err(Error::BadArgs("replace 只和 lines 一起用".into()));
             }
-            values::apply(doc, values, args.missing, cancel)
+            renumber(values::apply(doc, values, args.missing, cancel)?)
         }
-        (None, Some(lines)) => lines::apply(doc, lines, args.replace, cancel),
+        (None, Some(lines)) => renumber(lines::apply(doc, lines, args.replace, cancel)?),
     }
+}
+
+/// 填好、核对过以后：新文件里有域（区块复制的 `SEQ` 题注、`REF` 这类）就重算全文（`fields::after_edit`）
+fn renumber(mut out: Filled) -> Result<Filled> {
+    if out.bytes.is_empty() {
+        return Ok(out);
+    }
+    let doc = Document::open(&out.bytes)?;
+    let has = crate::package::story_parts(doc.package())
+        .iter()
+        .any(|part| {
+            doc.package()
+                .get_str(part)
+                .is_ok_and(|x| x.contains("instrText") || x.contains("fldSimple"))
+        });
+    if has {
+        let bytes = std::mem::take(&mut out.bytes);
+        let (bytes, fields) = crate::fields::after_edit(bytes, &mut out.parts, &mut out.warnings)?;
+        out.bytes = bytes;
+        out.fields = fields;
+        out.parts.sort();
+        out.parts.dedup();
+    }
+    Ok(out)
 }
 
 /// 值写成字：字符串原样，数字照 JSON，布尔 `true` / `false`，null 空的；对象、数组不行（None）

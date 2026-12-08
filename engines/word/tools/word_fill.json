@@ -2,7 +2,7 @@
   "name": "word_fill",
   "title": "照模板填 Word",
   "description": "照模板填 Word 文档，交回新文件：给 values 填 {{key}} 占位、{{#key}}…{{/key}} 区块（按数组重复）和内容控件；或给 lines 照模板第 N 段的样子写一串行（简历这类）。先用 word_read 看模板。",
-  "details": "不改原文件，存到哪由用户定；两种填法一次给一种。\n① values（key → 字、数、布尔、对象、数组、null）：{{key}}、{{a.b}} 换成值，正文、表格、页眉页脚、脚注尾注、文本框里的都填；Word 把 {{key}} 拆在几个 run 里也认得；填进去的字用占位第一个字的格式；值里的 \\n 写成换行、\\t 写成制表符。区块 {{#key}}…{{/key}}：值是数组按每一项重复（项是对象时里面写 {{name}}，是字时写 {{.}}），true 或非空对象出一次，false、null、空数组整块去掉；{{^key}}…{{/key}} 反过来，空的时候才出。区块可以在一段里、跨几段（标记最好单独一段，那段跟着去掉；跨段的标记要在一段的开头或结尾）、在表格里（开头结尾在同一行不同格子，或在不同的行，按行重复）；区块可以套区块，里面找不到的 key 往外层找。内容控件按 tag 或标题对上 key：纯文本、富文本换字（格式照第一个字，去掉占位文字的灰色）、复选框（true / false）、下拉（值要在列表里，写值或显示的字都行，不在列表里的不填）、组合框（可写任意字）、日期（写 2026-12-08，照控件的显示格式写出来）、重复区（数组，每项照第一项抄一份）。没给值的占位、区块、内容控件原样留着、列在 unfilled；missing: empty 时没给值的占位填成空的、区块当作空的去掉。给了没用上的 key 列在 unused。要重复的区块里有脚注、尾注、批注的拒绝（复制出来会重号）。区块标记配不上（少了结尾、交叉套）报 not_editable，说清哪个标记。\n② lines（每行 like：模板正文第几段，照 word_read 的段落编号；text：这一行的字）：把正文从 replace.from 到 replace.to（默认整个正文）的段换成这串行。每行照第 like 段写：段落属性照抄；text 里的 \\t 分列，每列用模板那一列第一个字的格式；**粗** 用模板里粗体字的格式；模板段开头的项目符号（•、- 这类加空格）照抄到每行开头；\\n 写成换行；text 为空出一个照那段段落属性的空段。被换的范围里有表格、图片、文本框、公式、域、内容控件、脚注、批注、修订、中间的分节符的拒绝（not_editable），范围最后一段的分节属性留在新写的最后一段上；书签、超链接跟着被换掉的段没了（提醒里写）。段落编号会变（结果里写），接着改之前重新 word_read。\n结果的 data.items 是逐段对照（kind changed、added、deleted；para、old_para、before、after），最多 200 条。check_only: true 只预览：照样填、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "details": "不改原文件，存到哪由用户定；两种填法一次给一种。\n① values（key → 字、数、布尔、对象、数组、null）：{{key}}、{{a.b}} 换成值，正文、表格、页眉页脚、脚注尾注、文本框里的都填；Word 把 {{key}} 拆在几个 run 里也认得；填进去的字用占位第一个字的格式；值里的 \\n 写成换行、\\t 写成制表符。区块 {{#key}}…{{/key}}：值是数组按每一项重复（项是对象时里面写 {{name}}，是字时写 {{.}}），true 或非空对象出一次，false、null、空数组整块去掉；{{^key}}…{{/key}} 反过来，空的时候才出。区块可以在一段里、跨几段（标记最好单独一段，那段跟着去掉；跨段的标记要在一段的开头或结尾）、在表格里（开头结尾在同一行不同格子，或在不同的行，按行重复）；区块可以套区块，里面找不到的 key 往外层找。内容控件按 tag 或标题对上 key：纯文本、富文本换字（格式照第一个字，去掉占位文字的灰色）、复选框（true / false）、下拉（值要在列表里，写值或显示的字都行，不在列表里的不填）、组合框（可写任意字）、日期（写 2026-12-08，照控件的显示格式写出来）、重复区（数组，每项照第一项抄一份）。没给值的占位、区块、内容控件原样留着、列在 unfilled；missing: empty 时没给值的占位填成空的、区块当作空的去掉。给了没用上的 key 列在 unused。要重复的区块里有脚注、尾注、批注的拒绝（复制出来会重号）。区块标记配不上（少了结尾、交叉套）报 not_editable，说清哪个标记。\n② lines（每行 like：模板正文第几段，照 word_read 的段落编号；text：这一行的字）：把正文从 replace.from 到 replace.to（默认整个正文）的段换成这串行。每行照第 like 段写：段落属性照抄；text 里的 \\t 分列，每列用模板那一列第一个字的格式；**粗** 用模板里粗体字的格式；模板段开头的项目符号（•、- 这类加空格）照抄到每行开头；\\n 写成换行；text 为空出一个照那段段落属性的空段。被换的范围里有表格、图片、文本框、公式、域、内容控件、脚注、批注、修订、中间的分节符的拒绝（not_editable），范围最后一段的分节属性留在新写的最后一段上；书签、超链接跟着被换掉的段没了（提醒里写）。段落编号会变（结果里写），接着改之前重新 word_read。\n文档里有域（SEQ 题注号、REF 交叉引用、NOTEREF）时，填完引擎重算全文的域（区块重复出来的题注接着编号），读回来就是对的号，结果的 data.fields 列出改了的；页码要排版，在 Word 里 F9。\n结果的 data.items 是逐段对照（kind changed、added、deleted；para、old_para、before、after），最多 200 条。check_only: true 只预览：照样填、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -80,7 +80,7 @@
       "file"
     ]
   },
-  "result": "填好的新文件（附件）和报告：填了几处（每个 key 几处）、区块各出了几份或去掉、没填的 key（原样留着）、给了没用上的 key、没做的和原因、提醒；照段落写的说写了几行、换掉了第几到第几段、段落编号怎么变。data 里是 mode（values 或 lines）、filled（每项 key、kind、count、in）、filled_count、unfilled、unused、blocks（key、inverted、times、copies）、blanked、rejected（key、kind、why）、lines、replaced、shifts、parts、warnings、name、bytes；data.items 是逐段对照，check_only 时 data 有 check_only: true、没有 bytes。",
+  "result": "填好的新文件（附件）和报告：填了几处（每个 key 几处）、区块各出了几份或去掉、没填的 key（原样留着）、给了没用上的 key、没做的和原因、提醒、重算了哪些域；照段落写的说写了几行、换掉了第几到第几段、段落编号怎么变。data 里是 mode（values 或 lines）、filled（每项 key、kind、count、in）、filled_count、unfilled、unused、blocks（key、inverted、times、copies）、blanked、rejected（key、kind、why）、lines、replaced、shifts、parts、warnings、fields（重算改了的域，没有就不出）、name、bytes；data.items 是逐段对照，check_only 时 data 有 check_only: true、没有 bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -168,6 +168,13 @@
         "items": {
           "type": "string"
         }
+      },
+      "fields": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "重算改了结果的域：label、code、before、after"
       },
       "items": {
         "type": "array",

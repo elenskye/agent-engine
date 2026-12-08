@@ -315,6 +315,30 @@ fn copies_get_fresh_ids_and_no_duplicate_bookmarks() {
 }
 
 #[test]
+fn repeated_seq_captions_are_renumbered() {
+    // 区块里的图题带 SEQ 域：复制三份以后重算成 1、2、3
+    let body = format!(
+        "{}{}{}{}",
+        p("{{#figs}}"),
+        r#"<w:p><w:r><w:t xml:space="preserve">图 </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SEQ 图 \* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> {{name}}</w:t></w:r></w:p>"#,
+        p("{{/figs}}"),
+        p("结尾")
+    );
+    let doc = with_body(samples::build_fill_contract(), &body);
+    let out = fill(
+        &doc,
+        json!({"values": {"figs": [{"name": "甲"}, {"name": "乙"}, {"name": "丙"}]}}),
+    )
+    .unwrap();
+    assert_eq!(body_texts(&out), ["图 1 甲", "图 2 乙", "图 3 丙", "结尾"]);
+    assert_eq!(out.fields.len(), 2, "{:?}", out.fields);
+    // 没有域的模板不重算
+    let doc = with_body(samples::build_fill_contract(), &p("{{x}}"));
+    let out = fill(&doc, json!({"values": {"x": "字"}})).unwrap();
+    assert!(out.fields.is_empty());
+}
+
+#[test]
 fn nested_lookup_goes_outward_and_dot_paths() {
     let body = format!(
         "{}{}{}{}",

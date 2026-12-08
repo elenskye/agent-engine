@@ -116,6 +116,9 @@ pub(crate) fn word_fill(
     if let Some(note) = crate::patch::shift_note(&out.shifts) {
         let _ = write!(text, "\n{note}");
     }
+    if let Some(s) = crate::fields::report(&out.fields) {
+        text.push_str(&s);
+    }
     if out.mode == "lines" {
         text.push_str("\n核对过了：范围外的段一字不差，新写的段照样板的段落样式，分节属性留着，别的部件原样。新文件在附件里，存到哪由用户定。");
     } else {

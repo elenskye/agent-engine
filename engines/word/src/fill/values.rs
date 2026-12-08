@@ -289,6 +289,7 @@ pub(super) fn apply(
         parts: changed,
         warnings: run.warnings,
         unfilled,
+        fields: Vec::new(),
     };
     let allowed: BTreeSet<String> = filled
         .unfilled
