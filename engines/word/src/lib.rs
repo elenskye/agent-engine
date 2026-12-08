@@ -21,6 +21,7 @@
 //! - `package`：.docx 的 OPC 压缩包，没改的部件按原压缩字节复制
 //! - `patch`（v0.5）：改文件的新工具共用的局部改动：按段落编号定位、段内按字切 run、几处改动一起写、部件和关系、不重的新 id、写出前核对
 //! - `xml`：可编辑的 XML 树，没改的标签和文字按原字节写回
+//! - `preview`（1.2.0 第 10 期）：逐段前后对照（改前、改后按容器对齐段落），写文件的工具共用的收尾和 `check_only`
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod checks;
@@ -39,6 +40,7 @@ pub mod outline;
 pub mod package;
 pub mod patch;
 pub mod plan;
+pub mod preview;
 pub mod read;
 pub mod report;
 pub mod revise;

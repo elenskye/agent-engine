@@ -2,7 +2,7 @@
   "name": "word_format",
   "title": "按规范排版 Word 论文",
   "description": "按一份排版规范（学校、期刊对论文样子的要求）排 Word 文档（.docx）：页面、各类段落样式、页眉页码、三线表、目录等，只改格式不改字，交回新文件和报告。只改几个样式用 word_style。",
-  "details": "不改原文件，存到哪由用户定。能做：页面（A4、页边距、页眉页脚距离、装订线）；正文、各级标题、题注、表格文字、图片段落、脚注、参考文献、页眉页脚、目录、代码各自的字体字号行距对齐缩进段前段后（改样式，再清掉和样式冲突的直接格式，加粗斜体上下标这类有含义的不动）；结构类：分区（封面、前置部分、正文、正文之后）后各自的页眉（文字、{章名}、横线，单面或分奇偶页）、页码（前置部分罗马数字、正文阿拉伯数字，各自从 1 起）、正文从奇数页起、三线表、脚注编号（①②③、每页重新编号）、紧跟上一级标题时段前不空、目录（有的按现在的标题更新条目，没有的在计划指定的位置生成，带跳到标题的链接）、编号公式（公式居中、编号靠右；公式和编号在同一段的、编号在下一段的、表格排的都认）、四线表（合计行上面加线）、表注（紧跟表格的「注：」段）、脚注分隔线。plan 是这一份文档的计划（可选）：粘贴来的样式归到哪个样式（style_map）、按文字认的段落（paragraph_rules，如手动排的图题）、封面这类不能动的分节（protect_sections）、各部分从哪段开始（layout，段落编号照 word_read）、目录放在哪（layout.toc_at）、不排的编号公式（layout.skip_equations）、认合计行的字（layout.total_labels）。不做：改字（目录条目和编号公式前后的空白除外）、挪段落、算页码（目录和页码引用交给 Word 更新域）、修订、批注、文本框里的版式。排完用另一个解析器核对：字、域、图片、公式、脚注一个不差，只有该变的变了；核对不过不交文件。规范逐项是否生效也列在报告里（✗ 的写了期望和实际）。",
+  "details": "不改原文件，存到哪由用户定。能做：页面（A4、页边距、页眉页脚距离、装订线）；正文、各级标题、题注、表格文字、图片段落、脚注、参考文献、页眉页脚、目录、代码各自的字体字号行距对齐缩进段前段后（改样式，再清掉和样式冲突的直接格式，加粗斜体上下标这类有含义的不动）；结构类：分区（封面、前置部分、正文、正文之后）后各自的页眉（文字、{章名}、横线，单面或分奇偶页）、页码（前置部分罗马数字、正文阿拉伯数字，各自从 1 起）、正文从奇数页起、三线表、脚注编号（①②③、每页重新编号）、紧跟上一级标题时段前不空、目录（有的按现在的标题更新条目，没有的在计划指定的位置生成，带跳到标题的链接）、编号公式（公式居中、编号靠右；公式和编号在同一段的、编号在下一段的、表格排的都认）、四线表（合计行上面加线）、表注（紧跟表格的「注：」段）、脚注分隔线。plan 是这一份文档的计划（可选）：粘贴来的样式归到哪个样式（style_map）、按文字认的段落（paragraph_rules，如手动排的图题）、封面这类不能动的分节（protect_sections）、各部分从哪段开始（layout，段落编号照 word_read）、目录放在哪（layout.toc_at）、不排的编号公式（layout.skip_equations）、认合计行的字（layout.total_labels）。不做：改字（目录条目和编号公式前后的空白除外）、挪段落、算页码（目录和页码引用交给 Word 更新域）、修订、批注、文本框里的版式。排完用另一个解析器核对：字、域、图片、公式、脚注一个不差，只有该变的变了；核对不过不交文件。规范逐项是否生效也列在报告里（✗ 的写了期望和实际）。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -23,6 +23,11 @@
       "name": {
         "type": "string",
         "description": "交回的文件名（默认和原文件同名）"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
       }
     },
     "required": [
@@ -30,7 +35,7 @@
       "spec"
     ]
   },
-  "result": "排好的新文件（附件）和中文报告（Markdown）：结论、改了什么（样式、清掉的直接格式、样式映射、受保护的区域、分区、页眉页码、三线表、四线表、目录、编号公式、表注、脚注分隔线……）、没处理原样留着的、提示、规范核对（每项 ✓ ✗ 和说明）。data 里是 name、bytes、report（排版做了什么）、checks（item、ok、detail）、failed（不符合的项数）。",
+  "result": "排好的新文件（附件）和中文报告（Markdown）：结论、改了什么（样式、清掉的直接格式、样式映射、受保护的区域、分区、页眉页码、三线表、四线表、目录、编号公式、表注、脚注分隔线……）、没处理原样留着的、提示、规范核对（每项 ✓ ✗ 和说明）。data 里是 name、bytes、report（排版做了什么）、checks（item、ok、detail）、failed（不符合的项数）；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -56,6 +61,58 @@
         "type": "integer",
         "minimum": 0,
         "description": "规范核对里不符合的项数"
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "changed",
+                "added",
+                "deleted"
+              ]
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "old_para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "container": {
+              "type": "object"
+            },
+            "label": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "para",
+            "label"
+          ]
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -311,6 +368,68 @@
         "contains": "四线表",
         "data": {
           "failed": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/real-like.docx",
+        "spec": {
+          "name": "测试规范",
+          "page": {
+            "paper": "A4",
+            "margins_cm": {
+              "top": 3.0,
+              "bottom": 2.5,
+              "left": 2.5,
+              "right": 2.5
+            }
+          },
+          "body": {
+            "font_latin": "Times New Roman",
+            "font_east_asia": "宋体",
+            "size_pt": 12,
+            "align": "both",
+            "line_spacing_exact_pt": 20,
+            "first_line_indent_chars": 2
+          },
+          "headings": [
+            {
+              "level": 1,
+              "font_east_asia": "黑体",
+              "size_pt": 16,
+              "align": "center",
+              "page_break_before": true
+            }
+          ],
+          "caption": {
+            "size_pt": 10.5,
+            "align": "center"
+          }
+        },
+        "plan": {
+          "style_map": {
+            "Normal (Web)": "Normal",
+            "p1": "Normal"
+          },
+          "paragraph_rules": [
+            {
+              "pattern": "^(图|表)\\s*\\d+(\\s|：)",
+              "max_chars": 40,
+              "style": "caption"
+            }
+          ],
+          "protect_sections": [
+            1
+          ]
+        },
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「real-like.docx」，没交文件：",
+        "data": {
+          "check_only": true,
+          "name": "real-like.docx"
         }
       }
     }

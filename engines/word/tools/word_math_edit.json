@@ -2,7 +2,7 @@
   "name": "word_math_edit",
   "title": "写 Word 文档里的公式",
   "description": "把 LaTeX 写成 Word 公式（Word 里能点开改）：在某段后面或段内插入、换掉或删掉已有的公式、改编号，交回新文件。先用 word_read 拿段落编号、word_math 拿公式编号。",
-  "details": "不改原文件，存到哪由用户定。ops 每项一种：insert 插入：para、starts_with（这一段开头的几个字，照 word_read 抄；只有公式、没有字的段写空字符串）、latex；display 是 true（默认）时在这一段后面加一个独立公式段，可带 number（「（3.2）」这样的编号，或写 auto 照前一个编号公式接着编），写成 Word 自己的编号：公式居中、编号靠右，编号在公式里（读回的 LaTeX 是 \\tag{3.2}，全角括号、带「式」、带连字符的是 \\tag*{（3.2）}）；display 是 false 时插在这一段里：after 或 before 写段里原样的几个字（插在它后面或前面，occurrence 是第几处），都不写就放在段末（段里所有东西的后面）。replace 换掉：index（word_math 列的「公式 N」）、was（它现在的 LaTeX，开头一截就行，防止换错）、latex；独立、行内、编号照原来的。delete 删：index、was；独立公式整段删，带编号的连编号一起删，行内的只去掉公式。number 改编号：index、was、number（新编号，不能写 auto）；编号写在公式里的（\\tag）只换编号，公式别的不动；编号是公式外面的字的（同一段、紧挨着的下一段或表格另一格）改那几个字。LaTeX 只认论文常见的写法：分数、根号、上下标、求和积分、\\left \\right、矩阵、array（列对齐 l c r 保留；Word 不画竖线，列格式里写 | 报错）、cases、aligned、\\text、\\textbf、\\textit、\\mathbf 这类字体、重音、\\xrightarrow、希腊字母和常见符号；不认的命令报 bad_latex 并指出第几个字，不猜。读回的 LaTeX 是规范写法，可能和写的不一样：\\sin x 读回 \\sin{x}（函数名后面紧跟的一样东西是自变量）；求和、积分没写花括号时作用对象一直取到等号、加减号、逗号或这一层末尾（\\int_0^1 f(x)\\,dx 读回 \\int_{0}^{1}{f(x)\\,dx}）；cases 的值和条件之间补一个 \\quad（Word 里不补会挤在一起，已写了逗号或空白的不补）。写进去的公式都读回来比过，结果里给读回的 LaTeX。位置都按改之前的文档算；一处不行别的照做，结果里列出没做的和原因。auto 照这一批改完以后的样子接：这一批删掉的不算，改了编号的按新编号。插在中间的编号公式，后面的编号不会自动顺延（结果里提醒，用 number 逐个改，正文里引用编号的字用 word_edit 改）。有字又有行内公式的段 word_edit 能改公式前后的字（公式写成 `$…$` 原样留着）；独立公式段的字 word_edit 改不了。独立公式和它的编号那一段里不插行内公式。段末带分节符的段，后面新加的公式段落在下一节（结果里提醒）。不能改的：MathType 这类嵌入对象，文本框、内容控件、页眉页脚、脚注里的公式，带修订的段（请用户先接受或拒绝修订）。",
+  "details": "不改原文件，存到哪由用户定。ops 每项一种：insert 插入：para、starts_with（这一段开头的几个字，照 word_read 抄；只有公式、没有字的段写空字符串）、latex；display 是 true（默认）时在这一段后面加一个独立公式段，可带 number（「（3.2）」这样的编号，或写 auto 照前一个编号公式接着编），写成 Word 自己的编号：公式居中、编号靠右，编号在公式里（读回的 LaTeX 是 \\tag{3.2}，全角括号、带「式」、带连字符的是 \\tag*{（3.2）}）；display 是 false 时插在这一段里：after 或 before 写段里原样的几个字（插在它后面或前面，occurrence 是第几处），都不写就放在段末（段里所有东西的后面）。replace 换掉：index（word_math 列的「公式 N」）、was（它现在的 LaTeX，开头一截就行，防止换错）、latex；独立、行内、编号照原来的。delete 删：index、was；独立公式整段删，带编号的连编号一起删，行内的只去掉公式。number 改编号：index、was、number（新编号，不能写 auto）；编号写在公式里的（\\tag）只换编号，公式别的不动；编号是公式外面的字的（同一段、紧挨着的下一段或表格另一格）改那几个字。LaTeX 只认论文常见的写法：分数、根号、上下标、求和积分、\\left \\right、矩阵、array（列对齐 l c r 保留；Word 不画竖线，列格式里写 | 报错）、cases、aligned、\\text、\\textbf、\\textit、\\mathbf 这类字体、重音、\\xrightarrow、希腊字母和常见符号；不认的命令报 bad_latex 并指出第几个字，不猜。读回的 LaTeX 是规范写法，可能和写的不一样：\\sin x 读回 \\sin{x}（函数名后面紧跟的一样东西是自变量）；求和、积分没写花括号时作用对象一直取到等号、加减号、逗号或这一层末尾（\\int_0^1 f(x)\\,dx 读回 \\int_{0}^{1}{f(x)\\,dx}）；cases 的值和条件之间补一个 \\quad（Word 里不补会挤在一起，已写了逗号或空白的不补）。写进去的公式都读回来比过，结果里给读回的 LaTeX。位置都按改之前的文档算；一处不行别的照做，结果里列出没做的和原因。auto 照这一批改完以后的样子接：这一批删掉的不算，改了编号的按新编号。插在中间的编号公式，后面的编号不会自动顺延（结果里提醒，用 number 逐个改，正文里引用编号的字用 word_edit 改）。有字又有行内公式的段 word_edit 能改公式前后的字（公式写成 `$…$` 原样留着）；独立公式段的字 word_edit 改不了。独立公式和它的编号那一段里不插行内公式。段末带分节符的段，后面新加的公式段落在下一节（结果里提醒）。不能改的：MathType 这类嵌入对象，文本框、内容控件、页眉页脚、脚注里的公式，带修订的段（请用户先接受或拒绝修订）。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -86,6 +86,11 @@
       "name": {
         "type": "string",
         "description": "新文件的名字，不给和原文件同名"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
       }
     },
     "required": [
@@ -93,7 +98,7 @@
       "ops"
     ]
   },
-  "result": "改好的新文件（附件）和报告：每处做了什么（位置、独立还是行内、编号、读回的 LaTeX），没做的几处和原因，段落编号的变化，提醒（后面没顺延的编号这类）。data 里是 changed（每项 op、what、label、display、latex、number）、rejected（op、what、kind、why）、parts、shifts、warnings、name、bytes。",
+  "result": "改好的新文件（附件）和报告：每处做了什么（位置、独立还是行内、编号、读回的 LaTeX），没做的几处和原因，段落编号的变化，提醒（后面没顺延的编号这类）。data 里是 changed（每项 op、what、label、display、latex、number）、rejected（op、what、kind、why）、parts、shifts、warnings、name、bytes；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -137,6 +142,58 @@
         "items": {
           "type": "string"
         }
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "changed",
+                "added",
+                "deleted"
+              ]
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "old_para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "container": {
+              "type": "object"
+            },
+            "label": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "para",
+            "label"
+          ]
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -345,6 +402,29 @@
       },
       "expect": {
         "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/extras.docx",
+        "ops": [
+          {
+            "op": "insert",
+            "para": 13,
+            "starts_with": "设",
+            "latex": "\\sum_{i=1}^{n} i=\\frac{n(n+1)}{2}",
+            "number": "auto"
+          }
+        ],
+        "name": "加了公式.docx",
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「加了公式.docx」，没交文件：",
+        "data": {
+          "check_only": true,
+          "name": "加了公式.docx"
+        }
       }
     }
   ]

@@ -1,0 +1,488 @@
+//! 逐段前后对照和 `check_only`（1.2.0 第 10 期，`src/preview.rs`）：每个写工具各一组（改字、加段、删段、改样式、
+//! 加批注、接受修订并段、插公式、新建）；`check_only` 不带附件、对照和不带时一样；200 条的上限；表格格子、脚注的容器。
+//! 真实副本上的耗时是 `real_preview_timing`（`#[ignore]`，`ENGINE_WORD_REAL`）。
+
+#![cfg(feature = "samples")]
+
+use std::path::PathBuf;
+
+use engine_core::Cancel;
+use engine_core::call::{LocalHost, Output, ToolError};
+use serde_json::{Value, json};
+
+/// 样本写进这个测试自己的临时目录（不和别的测试抢 `samples/out/`）；名字照 `samples/out/` 的（v0.5 的带 `v05-`）
+fn sample(name: &str) -> String {
+    // 几个测试同时跑：一次只写一份，免得读到写了一半的
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("engine-word-preview-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path: PathBuf = dir.join(format!("{name}.docx"));
+    if !path.exists() {
+        let bare = name.strip_prefix("v05-").unwrap_or(name);
+        let list = if name.starts_with("v05-") {
+            engine_word::samples::v05()
+        } else {
+            engine_word::samples::all()
+                .into_iter()
+                .chain(engine_word::samples::more())
+                .collect()
+        };
+        let pkg = list
+            .into_iter()
+            .find(|(n, _)| *n == bare)
+            .unwrap_or_else(|| panic!("没有样本 {name}"))
+            .1;
+        std::fs::write(&path, pkg.write().unwrap()).unwrap();
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn call(name: &str, args: Value) -> Result<Output, ToolError> {
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    engine_word::tools::call(name, &args, &host.ctx(&cancel))
+}
+
+fn items(out: &Output) -> Vec<Value> {
+    out.data["items"].as_array().unwrap().clone()
+}
+
+/// 一条的要点：(kind, para, old_para, before, after)
+fn brief(it: &Value) -> (String, u64, Option<u64>, Option<String>, Option<String>) {
+    (
+        it["kind"].as_str().unwrap().to_string(),
+        it["para"].as_u64().unwrap(),
+        it["old_para"].as_u64(),
+        it["before"].as_str().map(String::from),
+        it["after"].as_str().map(String::from),
+    )
+}
+
+fn s(x: &str) -> Option<String> {
+    Some(x.to_string())
+}
+
+/// 同一组参数带和不带 `check_only` 各调一次：带的不交文件、没有 `bytes`、开头写「只预览」，对照一样
+fn both(tool: &str, mut args: Value, name: &str) -> Output {
+    let out = call(tool, args.clone()).unwrap();
+    assert_eq!(out.attachments.len(), 1, "{}", out.text);
+    assert!(out.text.contains("逐段对照"), "{}", out.text);
+    args["check_only"] = json!(true);
+    let only = call(tool, args).unwrap();
+    assert!(only.attachments.is_empty());
+    assert!(
+        only.text
+            .starts_with(&format!("只预览「{name}」，没交文件：")),
+        "{}",
+        only.text
+    );
+    assert!(!only.text.contains("改好了「"), "{}", only.text);
+    assert!(!only.text.contains("在附件里"), "{}", only.text);
+    assert!(only.data.get("bytes").is_none());
+    assert_eq!(only.data["check_only"], json!(true));
+    assert_eq!(only.data["items"], out.data["items"]);
+    assert_eq!(only.data.get("items_more"), out.data.get("items_more"));
+    out
+}
+
+#[test]
+fn edit_changes_adds_and_deletes_paragraphs() {
+    let out = both(
+        "word_edit",
+        json!({ "file": sample("polish"), "edits": [
+            { "para": 2, "starts_with": "政治效能感", "text": "政治效能感是公民参与政治的关键前提（Campbell 等，1954）。后来的研究进一步区分了内在效能感与外在效能感（Niemi 等，1991）。" },
+            { "para": 4, "starts_with": "详见", "text": "详见国家统计局门户的数据。\n\n新加的一段。" },
+            { "para": 9, "starts_with": "家庭背景", "text": "" },
+        ]}),
+        "polish.docx",
+    );
+    let list: Vec<_> = items(&out).iter().map(brief).collect();
+    assert_eq!(
+        list,
+        vec![
+            (
+                "changed".into(),
+                2,
+                Some(2),
+                s(
+                    "政治效能感是公民参与的重要前提（Campbell 等，1954）。后续研究进一步区分了内在效能感与外在效能感（Niemi 等，1991）。"
+                ),
+                s(
+                    "政治效能感是公民参与政治的关键前提（Campbell 等，1954）。后来的研究进一步区分了内在效能感与外在效能感（Niemi 等，1991）。"
+                )
+            ),
+            (
+                "changed".into(),
+                4,
+                Some(4),
+                s("详见国家统计局网站的数据。"),
+                s("详见国家统计局门户的数据。")
+            ),
+            ("added".into(), 5, None, None, s("新加的一段。")),
+            (
+                "deleted".into(),
+                9,
+                Some(9),
+                s("1. 家庭背景怎样影响效能感；"),
+                None
+            ),
+        ]
+    );
+    // 正文的不写 container；加删段以后后面的段没算成变了
+    assert!(items(&out).iter().all(|i| i.get("container").is_none()));
+    assert!(
+        out.text.contains(
+            "\n- 第 4 段：「详见国家统计局网站的数据。」 → 「详见国家统计局门户的数据。」"
+        ),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("\n- 第 5 段（新加）：「新加的一段。」"));
+    assert!(
+        out.text
+            .contains("\n- 原第 9 段（删了）：「1. 家庭背景怎样影响效能感；」")
+    );
+    // 原来的说法还在，对照接在末尾
+    assert!(out.text.starts_with("改好了「polish.docx」：改了 3 段"));
+    assert!(out.text.contains("新文件在附件里"));
+}
+
+#[test]
+fn edit_style_and_format_notes() {
+    let out = both(
+        "word_edit",
+        json!({ "file": sample("polish"), "edits": [
+            { "para": 7, "starts_with": "本文的研究问题", "text": "# 本文的研究问题有三个。" },
+            { "para": 4, "starts_with": "详见", "text": "详见**国家统计局**网站的数据。" },
+        ]}),
+        "polish.docx",
+    );
+    let list = items(&out);
+    assert_eq!(list.len(), 2, "{list:#?}");
+    assert_eq!(list[0]["para"], 4);
+    assert_eq!(list[0]["note"], "格式变了，字一样");
+    assert_eq!(list[0]["after"], "详见**国家统计局**网站的数据。");
+    assert_eq!(list[1]["para"], 7);
+    let note = list[1]["note"].as_str().unwrap();
+    assert!(note.starts_with("样式 ") && note.contains(" → "), "{note}");
+    // 批注 1 原来就在这一段，看法里还有它：只是样式变了
+    assert!(!note.contains("批注"), "{note}");
+    assert_eq!(list[1]["after"], "# 本文的研究问题有三个。");
+}
+
+#[test]
+fn tracked_edit_is_noted_as_revision() {
+    let out = both(
+        "word_edit",
+        json!({ "file": sample("polish"), "track": true, "edits": [
+            { "para": 4, "starts_with": "详见", "text": "详见国家统计局门户的数据。" },
+        ]}),
+        "polish.docx",
+    );
+    let list = items(&out);
+    assert_eq!(list.len(), 1, "{list:#?}");
+    assert_eq!(list[0]["after"], "详见国家统计局门户的数据。");
+    assert_eq!(list[0]["note"], "写成了修订 1、2");
+}
+
+#[test]
+fn table_cells_and_footnotes_carry_their_container() {
+    let out = both(
+        "word_edit",
+        json!({ "file": sample("polish"), "edits": [
+            { "para": 14, "starts_with": "甲市", "text": "甲市（省会）" },
+            { "in": "footnote", "note": 1, "para": 2, "starts_with": "这一脚注", "text": "这一脚注的第二段，含 English words。" },
+        ]}),
+        "polish.docx",
+    );
+    let list = items(&out);
+    assert_eq!(list.len(), 2, "{list:#?}");
+    assert_eq!(list[0]["para"], 14);
+    assert_eq!(
+        list[0]["container"],
+        json!({ "in": "table", "table": 1, "row": 2, "col": 1 })
+    );
+    assert_eq!(list[0]["label"], "表格 1 第 2 行第 1 格（第 14 段）");
+    assert_eq!(
+        (&list[0]["before"], &list[0]["after"]),
+        (&json!("甲市"), &json!("甲市（省会）"))
+    );
+    assert_eq!(list[1]["para"], 2);
+    assert_eq!(list[1]["container"]["in"], "footnote");
+    assert!(list[1]["container"]["id"].is_i64());
+    assert_eq!(list[1]["label"], "脚注 1 第 2 段");
+    assert_eq!(list[1]["after"], "这一脚注的第二段，含 English words。");
+    assert!(out.text.contains("\n- 脚注 1 第 2 段："), "{}", out.text);
+}
+
+#[test]
+fn style_changes_outside_paragraphs_list_nothing() {
+    let out = both(
+        "word_style",
+        json!({ "file": sample("polish"), "page": { "paper": "A4", "margins_cm": { "top": 2.5 } } }),
+        "polish.docx",
+    );
+    assert_eq!(items(&out), Vec::<Value>::new());
+    assert!(
+        out.text
+            .contains("逐段对照：读回来各段的字、样式名、粗斜体下划线、批注、修订、公式都没变")
+    );
+}
+
+#[test]
+fn comment_added_before_others_does_not_flag_renumbered_ones() {
+    // 加在第 1 段最前面：它成了批注 1，原来的批注 1–6 变成 2–7，那几段不算变了
+    let out = both(
+        "word_comment",
+        json!({ "file": sample("v05-comments"), "ops": [
+            { "op": "add", "para": 1, "starts_with": "请检查", "quote": "请检查", "text": "开头也看看。" },
+            { "op": "resolve", "comment": 5 },
+        ]}),
+        "v05-comments.docx",
+    );
+    let list = items(&out);
+    let short: Vec<(String, String)> = list
+        .iter()
+        .map(|i| {
+            (
+                i["label"].as_str().unwrap().to_string(),
+                i["note"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        short,
+        vec![
+            ("第 1 段".into(), "加了批注 1".into()),
+            ("批注 1".into(), String::new()),
+            ("批注 6".into(), "标了已解决".into()),
+        ],
+        "{list:#?}"
+    );
+    assert_eq!(list[1]["kind"], "added");
+    assert_eq!(list[1]["container"]["in"], "comment");
+    assert_eq!(list[1]["after"], "开头也看看。");
+    assert_eq!(list[2]["kind"], "changed");
+}
+
+#[test]
+fn accepting_a_paragraph_mark_merges_two_paragraphs() {
+    let out = both(
+        "word_revise",
+        json!({ "file": sample("v05-revisions"), "accept": [8] }),
+        "v05-revisions.docx",
+    );
+    let list: Vec<_> = items(&out).iter().map(brief).collect();
+    assert_eq!(
+        list,
+        vec![
+            ("deleted".into(), 8, Some(8), s("上一段的末尾"), None),
+            (
+                "changed".into(),
+                8,
+                Some(9),
+                s("下一段的开头。"),
+                s("上一段的末尾下一段的开头。")
+            ),
+        ]
+    );
+    let all = items(&out);
+    assert_eq!(all[0]["note"], "并进了第 8 段");
+    assert_eq!(all[1]["note"], "第 8、9 段并成了一段");
+    // 别的修订编号挪了（9 → 8……），那些段不算变了
+    assert!(out.text.contains("- 第 8 段（原第 9 段）：「下一段的开头。」 → 「上一段的末尾下一段的开头。」（第 8、9 段并成了一段）"), "{}", out.text);
+}
+
+#[test]
+fn accepting_a_style_revision_notes_the_style() {
+    let out = both(
+        "word_revise",
+        json!({ "file": sample("v05-revisions"), "accept": [11] }),
+        "v05-revisions.docx",
+    );
+    let list = items(&out);
+    assert_eq!(list.len(), 1, "{list:#?}");
+    assert_eq!(list[0]["para"], 13);
+    let note = list[0]["note"].as_str().unwrap();
+    assert!(note.contains("修订 11 已接受或拒绝"), "{note}");
+}
+
+#[test]
+fn inserting_a_display_formula_adds_one_paragraph() {
+    let out = both(
+        "word_math_edit",
+        json!({ "file": sample("extras"), "ops": [
+            { "op": "insert", "para": 13, "starts_with": "设", "latex": "\\sum_{i=1}^{n} i=\\frac{n(n+1)}{2}", "number": "auto" }
+        ]}),
+        "extras.docx",
+    );
+    let list = items(&out);
+    assert_eq!(list.len(), 1, "{list:#?}");
+    assert_eq!(list[0]["kind"], "added");
+    assert_eq!(list[0]["para"], 14);
+    assert_eq!(list[0]["note"], "公式 1 个");
+}
+
+#[test]
+fn created_files_list_every_paragraph_as_added() {
+    let out = both(
+        "word_create",
+        json!({ "markdown": "# 租房调研\n\n结论：选朝阳那套。\n\n- 采光好\n- 通勤 35 分钟" }),
+        "租房调研.docx",
+    );
+    let list: Vec<_> = items(&out).iter().map(brief).collect();
+    assert_eq!(
+        list,
+        vec![
+            ("added".into(), 1, None, None, s("# 租房调研")),
+            ("added".into(), 2, None, None, s("结论：选朝阳那套。")),
+            ("added".into(), 3, None, None, s("- 采光好")),
+            ("added".into(), 4, None, None, s("- 通勤 35 分钟")),
+        ]
+    );
+    assert!(
+        out.text
+            .contains("逐段对照（新文件 4 段）：\n- 第 1 段：「# 租房调研」"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.starts_with("写好了「租房调研.docx」"));
+}
+
+#[test]
+fn more_than_200_paragraphs_are_capped() {
+    let md: String = (1..=250).map(|i| format!("第 {i} 段的字。\n\n")).collect();
+    let out = both(
+        "word_create",
+        json!({ "markdown": md, "name": "长.docx" }),
+        "长.docx",
+    );
+    let total = out.data["paragraphs"].as_u64().unwrap();
+    assert!(total >= 250);
+    assert_eq!(items(&out).len(), 200);
+    assert_eq!(out.data["items_more"], json!(total - 200));
+    assert!(
+        out.text
+            .contains(&format!("逐段对照（新文件 {total} 段，这里列前 20 段）"))
+    );
+    assert_eq!(out.text.matches("\n- 第 ").count(), 20);
+    assert!(out.text.contains("（data.items 里有前 200 段）"));
+    // 每条 before/after 最多 400 字，文字里每条截 120 字
+    let long = "长".repeat(500);
+    let out = call(
+        "word_create",
+        json!({ "markdown": long, "name": "一段.docx" }),
+    )
+    .unwrap();
+    let after = items(&out)[0]["after"].as_str().unwrap().to_string();
+    assert_eq!(after.chars().count(), 401);
+    assert!(after.ends_with('…'));
+    assert!(out.text.contains(&format!("「{}…」", "长".repeat(120))));
+}
+
+/// 清单里每个写工具的第一个例子：带 `check_only` 的和不带的对照一样、不交文件
+#[test]
+fn every_write_tool_previews_its_first_example() {
+    let tools = [
+        "word_create",
+        "word_edit",
+        "word_format",
+        "word_style",
+        "word_math_edit",
+        "word_comment",
+        "word_revise",
+    ];
+    for spec in engine_word::tools::manifest()
+        .iter()
+        .filter(|t| tools.contains(&t.name.as_str()))
+    {
+        assert!(
+            spec.params["properties"]["check_only"].is_object(),
+            "{}",
+            spec.name
+        );
+        let mut args = spec.examples[0].args.clone();
+        if let Some(f) = args["file"].as_str() {
+            let stem = f.rsplit('/').next().unwrap().trim_end_matches(".docx");
+            args["file"] = json!(sample(stem));
+        }
+        let name = args["name"].as_str().map(String::from).unwrap_or_else(|| {
+            match args["file"].as_str() {
+                Some(f) => f.rsplit('/').next().unwrap().to_string(),
+                None => "租房调研.docx".into(),
+            }
+        });
+        both(&spec.name, args, &name);
+    }
+}
+
+/// 真实副本上把整份读两遍、对齐的代价（只读）：每份文件和自己比、和改了一段的比
+///
+///   ENGINE_WORD_REAL=<local/word> cargo test --release --features samples --test preview -- --ignored --nocapture
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_preview_timing() {
+    use engine_word::{Document, preview};
+    use std::time::Instant;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    fn walk(d: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "baseline") {
+                    walk(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x == "docx") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    let mut rows = Vec::new();
+    for f in &files {
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let t = Instant::now();
+        let Ok(r) = preview::read_all(&doc) else {
+            continue;
+        };
+        let read = t.elapsed();
+        let t = Instant::now();
+        let p = preview::diff(Some(&doc), &bytes).unwrap();
+        let whole = t.elapsed();
+        assert!(
+            p.items.is_empty(),
+            "{}：和自己比不该有变化：{:#?}",
+            f.display(),
+            &p.items[..p.items.len().min(3)]
+        );
+        let paras = r.paras.len() + r.notes.len() + r.headers.len() + r.comments.len();
+        let xml = doc.package().get(doc.main_part()).map_or(0, <[u8]>::len);
+        rows.push((
+            whole,
+            read,
+            paras,
+            xml,
+            f.strip_prefix(&root).unwrap().display().to_string(),
+        ));
+    }
+    rows.sort_by_key(|a| std::cmp::Reverse(a.0));
+    println!(
+        "{} 份；最慢的几份（diff 整份 = 打开新文件 + 读两遍 + 对齐）：",
+        rows.len()
+    );
+    for (whole, read, paras, xml, name) in rows.iter().take(6) {
+        println!(
+            "  {:>6.1} ms（读一遍 {:>6.1} ms）{paras:>5} 段 document.xml {:>6} KB  {name}",
+            whole.as_secs_f64() * 1e3,
+            read.as_secs_f64() * 1e3,
+            xml / 1024
+        );
+    }
+}

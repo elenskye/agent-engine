@@ -2,7 +2,7 @@
   "name": "word_style",
   "title": "改 Word 的样式和页面",
   "description": "改 Word 文档（.docx）的样式（字体、字号、行距、对齐、缩进）和页面（纸张、方向、边距），交回新文件。按整套学校规范排版用 word_format。",
-  "details": "用户说「正文改成宋体小四、1.5 倍行距」「标题 1 居中加粗」「页边距上下 2.5 厘米」「改成 A4 横向」这类时用。不改原文件，存到哪由用户定。样式按名字找：内置名（Normal、heading 1、caption、toc 1、footnote text、header）或 Word 里显示的名字（正文、标题 1、题注、目录 1、脚注文本、页眉）都行，样式 ID 也认；文档里没有的内置样式（标题 1–9、题注、目录 1–9、页眉、页脚、脚注文本、尾注文本、参考文献）会新建，别的找不到就报错并列出文档里有的样式。每个样式能改：字体（font_latin 西文、font_east_asia 中文）、字号 size_pt（小四 12、五号 10.5、三号 16）、bold、italic、color、align（both 两端 / center / left / right）、行距（line_spacing 倍数或 line_spacing_exact_pt 固定值，二选一）、space_before_pt、space_after_pt、首行缩进 first_line_indent_chars、page_break_before。用这些样式的段落里和这次改的项冲突的直接格式会清掉（不然样式改了也看不出来）；加粗斜体上下标下划线这类有含义的不动，黑体、楷体这类有意为之的字体不动，编号列表、参考文献的缩进不动。页面每一节都改：paper（A4、A3、A5、B5、Letter、Legal）、orientation（portrait / landscape；换方向时没写的页边距跟着纸转，和 Word 一样）、margins_cm、header_cm、footer_cm、gutter_cm。只改样式，不给点名的某一段直接加格式。改完用另一个解析器核对：文字一字不差，每一项都生效；核对不过不交文件。",
+  "details": "用户说「正文改成宋体小四、1.5 倍行距」「标题 1 居中加粗」「页边距上下 2.5 厘米」「改成 A4 横向」这类时用。不改原文件，存到哪由用户定。样式按名字找：内置名（Normal、heading 1、caption、toc 1、footnote text、header）或 Word 里显示的名字（正文、标题 1、题注、目录 1、脚注文本、页眉）都行，样式 ID 也认；文档里没有的内置样式（标题 1–9、题注、目录 1–9、页眉、页脚、脚注文本、尾注文本、参考文献）会新建，别的找不到就报错并列出文档里有的样式。每个样式能改：字体（font_latin 西文、font_east_asia 中文）、字号 size_pt（小四 12、五号 10.5、三号 16）、bold、italic、color、align（both 两端 / center / left / right）、行距（line_spacing 倍数或 line_spacing_exact_pt 固定值，二选一）、space_before_pt、space_after_pt、首行缩进 first_line_indent_chars、page_break_before。用这些样式的段落里和这次改的项冲突的直接格式会清掉（不然样式改了也看不出来）；加粗斜体上下标下划线这类有含义的不动，黑体、楷体这类有意为之的字体不动，编号列表、参考文献的缩进不动。页面每一节都改：paper（A4、A3、A5、B5、Letter、Legal）、orientation（portrait / landscape；换方向时没写的页边距跟着纸转，和 Word 一样）、margins_cm、header_cm、footer_cm、gutter_cm。只改样式，不给点名的某一段直接加格式。改完用另一个解析器核对：文字一字不差，每一项都生效；核对不过不交文件。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -152,13 +152,18 @@
       "name": {
         "type": "string",
         "description": "交回的文件名（默认和原文件同名）"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
       }
     },
     "required": [
       "file"
     ]
   },
-  "result": "改好的新文件（附件）和说明：改了哪几个样式（文档里叫什么、用它的段落有几段、新建的标出来）、清掉几处冲突的直接格式、页面改了几节，核对结果。data 里是 name、bytes、styles（asked、name、id、created、paragraphs）、sections、runs_cleaned、paragraphs_cleaned、checks、parts。",
+  "result": "改好的新文件（附件）和说明：改了哪几个样式（文档里叫什么、用它的段落有几段、新建的标出来）、清掉几处冲突的直接格式、页面改了几节，核对结果。data 里是 name、bytes、styles（asked、name、id、created、paragraphs）、sections、runs_cleaned、paragraphs_cleaned、checks、parts；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -198,6 +203,58 @@
         "items": {
           "type": "string"
         }
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "changed",
+                "added",
+                "deleted"
+              ]
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "old_para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "container": {
+              "type": "object"
+            },
+            "label": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "para",
+            "label"
+          ]
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -317,6 +374,41 @@
       },
       "expect": {
         "error": "bad_spec"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "styles": [
+          {
+            "style": "正文",
+            "font_latin": "Times New Roman",
+            "font_east_asia": "宋体",
+            "size_pt": 12,
+            "line_spacing": 1.5
+          },
+          {
+            "style": "标题 1",
+            "font_east_asia": "黑体",
+            "align": "center",
+            "bold": true
+          }
+        ],
+        "page": {
+          "paper": "A4",
+          "margins_cm": {
+            "top": 2.5,
+            "bottom": 2.5
+          }
+        },
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「sample.docx」，没交文件：",
+        "data": {
+          "check_only": true,
+          "name": "sample.docx"
+        }
       }
     }
   ]
