@@ -1950,3 +1950,184 @@ fn the_ref_files_for_word_build() {
     let links: Vec<usize> = files.iter().map(|(_, b)| link_count(b)).collect();
     assert_eq!(links, [2, 2, 2, 1]);
 }
+
+/// 第 13 期：`word_pages` 借本机 Word 出页图（`decisions/0026`）。样本（带目录的、多页的、有图的、有公式的、有域的、
+/// textutil 转的 .doc）加三份真实副本（`ENGINE_WORD_REAL`：两份论文 .docx、一份 .doc）：不走缓存导一遍，页数要和 Word 自己数的
+/// （`compute statistics … statistic pages`）一样，每页的页图不空；再调一次走缓存、不借 Word。页图存到 `local/tmp/word/word-check/pages/`。
+///   ENGINE_WORD_REAL=<主目录>/local/word cargo test --features samples --test word_app word_pages_through_word -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_pages_through_word() {
+    use engine_core::{Cancel, office};
+    use engine_word::pages::{self, Export, Local, PagesAsk, Via};
+
+    /// 不缓存的本机导出：每份都真借 Word
+    struct Fresh;
+    impl Export for Fresh {
+        fn word(&self) -> bool {
+            Local.word()
+        }
+        fn pdf(&self, ext: &str, copy: &[u8], cancel: &Cancel) -> engine_word::Result<Vec<u8>> {
+            Local.pdf(ext, copy, cancel)
+        }
+        fn thumbnail(
+            &self,
+            ext: &str,
+            bytes: &[u8],
+            max_side: u32,
+            cancel: &Cancel,
+        ) -> engine_word::Result<Vec<u8>> {
+            Local.thumbnail(ext, bytes, max_side, cancel)
+        }
+        fn cache_dir(&self) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    /// Word 自己数几页（两种数法），不存就关
+    fn word_counts(ext: &str, copy: &[u8]) -> Result<(u32, u32), String> {
+        const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 280 seconds
+tell application "Microsoft Word"
+  repeat 300 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  set a to compute statistics d statistic statistic pages
+  set b to get range information (text object of d) information type number of pages in document
+  return (a as text) & "|" & (b as text)
+end tell
+end timeout
+end run"#;
+        let cancel = Cancel::new();
+        let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+        let path = slot.put(ext, copy).map_err(|e| e.to_string())?;
+        slot.open(&path).map_err(|e| e.to_string())?;
+        let name = office::Slot::name(&path);
+        let said = slot
+            .script(SCRIPT, &[name.as_str()], Duration::from_secs(300))
+            .map_err(|e| e.to_string())?;
+        let (a, b) = said
+            .split_once('|')
+            .ok_or(format!("Word 的回答看不懂：{said}"))?;
+        Ok((
+            a.trim().parse().map_err(|_| said.clone())?,
+            b.trim().parse().map_err(|_| said.clone())?,
+        ))
+    }
+
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/pages");
+    std::fs::create_dir_all(&keep).unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "thesis-like".into(),
+            samples::build_thesis_like().write().unwrap(),
+        ),
+        (
+            "real-like".into(),
+            samples::build_real_like().write().unwrap(),
+        ),
+        (
+            "v05-images".into(),
+            samples::build_images().write().unwrap(),
+        ),
+        ("v05-math".into(), samples::build_math().write().unwrap()),
+        (
+            "v12-fields".into(),
+            samples::build_fields().write().unwrap(),
+        ),
+    ];
+    // textutil 转的 .doc
+    let html = keep.join("old.html");
+    std::fs::write(
+        &html,
+        "<html><body><h1>旧格式</h1><p>一段字。</p></body></html>",
+    )
+    .unwrap();
+    let doc = keep.join("old.doc");
+    assert!(
+        Command::new("/usr/bin/textutil")
+            .args(["-convert", "doc", "-output"])
+            .arg(&doc)
+            .arg(&html)
+            .status()
+            .unwrap()
+            .success()
+    );
+    files.push(("textutil-doc".into(), std::fs::read(&doc).unwrap()));
+    if let Some(dir) = std::env::var_os("ENGINE_WORD_REAL") {
+        let dir = PathBuf::from(dir);
+        for (i, rel) in [
+            "real-thesis/src/毕业论文_终稿.docx",
+            "real-thesis/src/Requirement_1.doc",
+            "public/hust_bachelor.docx",
+        ]
+        .iter()
+        .enumerate()
+        {
+            match std::fs::read(dir.join(rel)) {
+                Ok(b) => files.push((format!("real-{}", i + 1), b)),
+                Err(e) => println!("（没有 {rel}：{e}）"),
+            }
+        }
+    } else {
+        println!("（没设 ENGINE_WORD_REAL：只跑样本）");
+    }
+
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let start = Instant::now();
+        let ask = PagesAsk {
+            pages: Some("1-".into()),
+            max_side: 1000,
+            png: false,
+        };
+        let out = match pages::pages(bytes, name, &ask, &Fresh, &Cancel::new()) {
+            Ok(o) => o,
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}（{}）", e.kind());
+                continue;
+            }
+        };
+        let took = start.elapsed();
+        let total = out.pages_total.unwrap_or(0);
+        let (ext, copy) = pages::prepared(bytes).unwrap();
+        let counts = word_counts(ext, &copy);
+        let empty = out.images.iter().filter(|im| im.bytes.len() < 2000).count();
+        for im in &out.images {
+            std::fs::write(keep.join(&im.attachment), &im.bytes).unwrap();
+        }
+        let ok = out.via == Via::Word
+            && empty == 0
+            && !out.images.is_empty()
+            && counts.as_ref().is_ok_and(|(a, _)| *a == total);
+        if !ok {
+            failed += 1;
+        }
+        println!(
+            "{} {name}：PDF {total} 页，Word 数 {counts:?}（statistic pages | number of pages in document），交了 {:?}，空图 {empty}，{:.1} 秒",
+            if ok { "✓" } else { "✗" },
+            out.pages,
+            took.as_secs_f64()
+        );
+    }
+    // 走缓存：第一份用本机的（缓存在系统临时目录）调两次，第二次不借 Word
+    let (_, first) = &files[0];
+    let a = pages::pages(first, "c", &PagesAsk::default(), &Local, &Cancel::new()).unwrap();
+    let start = Instant::now();
+    let b = pages::pages(first, "c", &PagesAsk::default(), &Local, &Cancel::new()).unwrap();
+    println!(
+        "缓存：第二次 cached={}，{:.2} 秒（第一次 cached={}）",
+        b.cached,
+        start.elapsed().as_secs_f64(),
+        a.cached
+    );
+    assert!(b.cached);
+    let _ = std::fs::remove_file(std::env::temp_dir().join(pages::cache_name(first)));
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}

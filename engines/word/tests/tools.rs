@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 fn samples() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // word_pages 的例子不开 Word：假的导出，每份 3 页、不缓存（1.2.0 第 13 期）
+        engine_word::pages::use_for_tools(Box::new(engine_word::pages::Fake::word(3)));
         let dir = std::path::Path::new("samples/out");
         std::fs::create_dir_all(dir).unwrap();
         for (name, pkg) in engine_word::samples::all()
@@ -80,7 +82,8 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_image",
             "word_note",
             "word_fill",
-            "word_ref"
+            "word_ref",
+            "word_pages"
         ]
     );
     let host = LocalHost { yes: false };
@@ -88,7 +91,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
     // 导出成模型的工具格式
     let tools = engine_core::overrides::to_anthropic(toolkit.manifest());
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
 }
 
 #[test]
@@ -258,7 +261,7 @@ fn command_line_lists_describes_and_calls() {
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 20);
     let (code, out) = run(&["describe", "word_find"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));

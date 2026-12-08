@@ -34,11 +34,11 @@
 | `word_fill` | 1.2.0 第 12 期 | 照模板填：`values` 填 `{{key}}` 占位、`{{#key}}…{{/key}}` 区块和内容控件；或 `lines` 照模板第 N 段的样子写一串行（§12.13，`decisions/0022`） | 新字节 |
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
 | `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
-| `word_pages` | v0.5 草案 | 页图：借 Word 导出 PDF，再交 engine-pdf 画；没装 Word 退回第一页缩略图（§12.6；feature `pages`，Mac） | 只读 |
+| `word_pages` | 1.2.0 第 13 期 | 页图和一共几页：借本机 Word（core 的槽位）导出 PDF，再交 engine-pdf 画；同一份字节的 PDF 缓存着；没装 Word 退回快速查看的第一页缩略图（§12.6，`decisions/0026`；Mac） | 只读 |
 
 所有写工具（交回新字节的）都收 `check_only`（照样生成、核对，不交文件），结果都带逐段对照 `data.items`（§12.11，`decisions/0019`）。
 
-错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
+错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）；1.2.0 第 13 期加借 Word 的 `word_busy`、`word_stuck`、`word_failed`（`Error::Word`，`decisions/0026`）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
 
 ## 2. Rust 接口
 
@@ -67,6 +67,7 @@ fields::bookmarks(&doc)?;                   // 列出全文的书签（§12.15�
 compare::run(&old, &new, &compare::Options { author, date })?;   // 对比，不同写成修订（§12.9）
 clean::run(&doc, &clean::Options { .. })?;   // 清稿（§12.10）
 preview::diff(Some(&doc), &new_bytes)?;     // 逐段前后对照，新建时 old 是 None（§12.11）
+pages::pages(&bytes, stem, &PagesAsk { .. }, &pages::Local, &cancel)?;   // 页图：Printed { pages_total, pages, via, cached, images, next }（§12.6）
 
 tools::toolkit()                            // engine_core::call::Toolkit<()>，命令行是仓库根的 engine（cli/）
 ```
@@ -152,7 +153,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 | --- | --- | --- |
 | .doc（以及 .rtf、.odt）的文字 | 系统 `textutil`，60 秒时限 | 非 Mac 交 `Unsupported` |
 | Pages 的文字 | 借装着的 Pages 导出 .docx 再读（`decisions/0003`），120 秒时限 | 没装：`app_missing`；没给权限：`automation_denied` |
-| 页图（v0.5，feature `pages`） | 借装着的 Word 导出 PDF（固定的槽位文件，§12.6），再交 engine-pdf 画 | 没装 Word：系统快速查看的第一页缩略图 |
+| 页图（1.2.0 第 13 期） | 借装着的 Word 在 core 的槽位里导出 PDF（§12.6），再交 engine-pdf 画 | 没装 Word：系统快速查看的第一页缩略图；没给权限：`automation_denied` |
 
 ## 11. 还没定的
 
@@ -262,23 +263,26 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **不改的**：链接的外部图、VML、组合图形里的、带修订的段（`not_editable`）。不写成修订。
 - **核对**：`patch::verify_change`，再走 `images/check.rs`：重新列出图片，和「改之前 + 说好的改动」逐张比，媒体部件的字节、关系、内容类型都对。不过报 `verify_failed`。
 
-### 12.6 页图：`word_pages`（`src/pages.rs`，feature `pages`，Mac）
+### 12.6 页图：`word_pages`（`src/pages/`、`src/tool_pages.rs`，Mac）
 
-- 借本机 Word 导出 PDF，交 engine-pdf（钉最新 tag，现在 `v1.0.3`）的 `Document::render` 画。Word 会短暂打开这份文档，导完关掉；原来没开 Word 就退出。
-- **槽位**：`~/Library/Application Support/engine-word/pages/`（`PagesOptions.dir` 可换）下固定的文件名（`slot-1.docx`…和对应的 `.pdf`），轮流覆盖。Word 的沙盒对每个新路径弹一次「授权访问」，由用户点，之后覆盖不再问（v0.3 `tests/word_app.rs` 的 `SLOTS`）；槽位所有 App 共用，授权一次。加锁，几个 App 同时调排队。
-- **对话框**：「打开时更新域」这类提示不能弹出来挡住导出；怎么关实测定，记进 `decisions/`。时限默认 120 秒，收 `Cancel`（杀掉 `osascript`）；超时后 Word 可能卡住，`hint` 建议等 Word 空闲再试。
-- **缓存**：同一份字节（SHA-256）导出的 PDF 放系统临时目录 `engine-word-pages-<前 16 位>.pdf`，命中就不再借 Word（`clean.sh --round` 清一天没动的）。
-- **没装 Word**：`qlmanage -t` 拿第一页缩略图，`text` 和 `data.via` 写明「快速查看、只有第一页」。
-- **测试**：导出这一步是个 trait，测试换成假的（交 `tests/fixtures/` 里的 PDF），不装 Word 也能跑；真 Word 的放 `tests/word_app.rs`（`#[ignore]`）。
+1.2.0 第 13 期写定，细则见 `decisions/0026`。
+
+- **借 Word**：照 Excel 的 `excel_pages`，走 engine-core 的槽位（`engine_core::office`，core 设计稿 §13）：副本放进槽位、经系统「打开文件」交给 Word（沙盒放行，不弹「授权访问」）、AppleScript 存成 PDF（不存 .docx）、槽位用完不保存关掉；锁排队，不退出 Word。PDF 交 engine-pdf（只在 Mac 上依赖，CoreGraphics 渲染，不要 PDFium）的 `Document::render` 画。不另开 feature、不另设槽位目录（草案里的 `pages` feature 和 `engine-word/pages/` 槽位不要了）。
+- **收的格式**：.docx（.docm、.dotx、.dotm）、.doc、.rtf、.odt；加了密码的 `locked`，别的 `not_docx`。
+- **交给 Word 的副本**（`pages::prepared`）：.docx 去掉 `w:updateFields`，模板的主部件类型改成普通文档（带宏的存 .docm，宏照槽位强制禁用），别的部件逐字节不动；旧格式原样。
+- **对话框**：副本去掉「打开时更新域」，打开前把 Word 的 `display alerts` 设成不提示、导完改回原值（实测：全部提示时带 `updateFields` 的文档一打开就弹框，导不出来，还挡住后面的打开）。导出时限 300 秒，收 `Cancel`；到时限报 `word_stuck`，槽位不保存关掉打开过的。
+- **缓存**：同一份字节（SHA-256 前 16 位）导出的 PDF 放系统临时目录 `engine-word-pages-<前 16 位>.pdf`，命中不借 Word、修改时间改成现在；`clean.sh --round` 清一天没动的（实测列得出）。缓存坏了删掉重借。
+- **没装 Word**：`qlmanage -t` 拿第一页缩略图，系统的 JavaScript for Automation（AppKit）铺白底、缩到 `max_side`、转格式；`text` 和 `data.via` 写明「快速查看、只有第一页」，没有 `pages_total`。要第 2 页以后的、快速查看也给不出的报 `app_missing`。
+- **导出可换**：`pages::Export`（`word`、`pdf`、`thumbnail`、`cache_dir`），本机是 `Local`，测试用 `Fake`（feature `samples`，代码写的 PDF）；工具用的那份测试里可以换一次（`use_for_tools`），清单的例子不装 Word 也能跑。
 
 | 参数 | 说明 |
 | --- | --- |
 | `file` | |
-| `pages` | `"1"`、`"2-4"`、`"1,3"`，默认 `"1"`；一次最多 5 页 |
-| `max_side` | 默认 1568，最多 4096 |
+| `pages` | `"1"` 默认、`"2-4"`、`"3-"`、`"1,3"`；物理页，一次最多 5 页，多的给 `next`；起始页超出报 `bad_range`（写一共几页），结束页超出按最后一页算 |
+| `max_side` | 默认 1568，200–4096 |
 | `format` | `jpeg` 默认 / `png` |
 
-结果：附件是页图；`text`「一共 12 页，这是第 2–4 页（借 Word 导出）」；`data`：`pages_total`、`pages`、`via`（`word` / `quicklook`）、`cached`。错误：`app_missing`（没装 Word，快速查看也不行）、`automation_denied`（没给 App 控制 Word 的权限）、`timeout`、`bad_range`（页码超出，`message` 写一共几页）、`unsupported`（非 Mac、没开 `pages`）。
+结果：附件是页图（「文件名-页码.jpg」）；`text`「一共 12 页，这是第 2–4 页（借 Word 导出）」；`data`：`pages_total`、`pages`、`via`（`word` / `quicklook`）、`cached`、`images`（`page`、`format`、`width`、`height`、`attachment`），没交完时 `next`（`pages`）。错误：`not_docx`、`damaged`、`locked`、`bad_range`、`app_missing`（没装 Word 又要第 2 页以后的，或快速查看也不行）、`automation_denied`（没给 App 控制 Word 的权限）、`word_busy`、`word_stuck`、`word_failed`（和 Excel 的 `excel_*` 对应）、`unsupported`（非 Mac）。
 
 ### 12.7 v0.4 留下的排版问题
 

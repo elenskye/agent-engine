@@ -1,6 +1,6 @@
 ---
 name: engine-word
-description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、.rtf、.odt、Pages）时用本机命令 `engine` 的 word_* 工具：按段落编号读、看结构、找原话、读公式成 LaTeX、把 LaTeX 写成 Word 公式、从 Markdown 生成 .docx（带公式）、只改几段的字（格式原样，可写成修订）、加和回复批注、接受和拒绝修订、两份对比写成修订、交稿前清稿、改表格（加删行列、改格子、插三线表）、换插删图片、加删题注书签交叉引用和超链接、照模板填、改样式和页面、按学校或期刊规范排版、数字数。
+description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、.rtf、.odt、Pages）时用本机命令 `engine` 的 word_* 工具：按段落编号读、看结构、找原话、读公式成 LaTeX、把 LaTeX 写成 Word 公式、从 Markdown 生成 .docx（带公式）、只改几段的字（格式原样，可写成修订）、加和回复批注、接受和拒绝修订、两份对比写成修订、交稿前清稿、改表格（加删行列、改格子、插三线表）、换插删图片、加删题注书签交叉引用和超链接、照模板填、改样式和页面、按学校或期刊规范排版、数字数、看页图。
 ---
 
 # Word：engine 的 word_* 工具
@@ -28,6 +28,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 | 改样式和页面（正文宋体小四、1.5 倍行距、A4 横向…） | `word_style` | `file`、`styles`、`page` |
 | 按排版规范排论文 | `word_format` | `file`、`spec`（规范，一个对象：`name`、`page`、`body`、各级标题……，字段见 `engine describe word_format`） |
 | 数字数：摘要字数、关键词个数、参考文献条数… | `word_check` | `file`、`items` |
+| 看排出来的样子：页图和一共几页（借本机 Word 导出） | `word_pages` | `file`、`pages`（`"1"`、`"2-4"`、`"3-"`，一次最多 5 页） |
 
 ## 注意
 
@@ -46,6 +47,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 - 照模板填（`word_fill`）：先 `word_read` 模板，看有哪些 `{{…}}`、区块和内容控件（tag、标题），`values` 的 key 照它们写；区块里的值给数组，每项是对象（里面写 `{{name}}` 的给 `{"name": …}`），不要的区块给 `false` 或 `[]`。没给的原样留着、列在「没填的」，问用户要不要补；给了没用上的 key 多半是名字写错。模板里的段落样子要照抄、又没有占位的（简历这类）用 `lines`：每行写 `like`（照第几段的样子）和 `text`（`\t` 分列、`**粗**`），`replace` 写要换掉的那几段（不写是整个正文，中间有分节符、表格会被拒绝）。模板里有题注编号、交叉引用这类域的，填完引擎重算，不用按 F9。
 - 题注和引用（`word_ref`）：先 `word_outline` 看「表格 N」「图片 N」、题注、书签、超链接（「超链接 N」）。`to.caption` 写「图 3」「表 2-1」，同号的有几个时写题注的段号（字符串）；`to.note` 写「脚注 2」「尾注 1」。交叉引用照 Word 的写法，插完引擎重算全文，结果的 `shown` 是现在显示的字，不用请用户按 F9；只有 `show: page`（页码）先写「?」，要请用户在 Word 里全选按 F9。删题注、删书签时指着它的引用会显示「错误!未定义书签。」，结果里提醒在哪几段，问用户要不要改掉。网址只能 http、https、mailto。加删题注以后段落编号会变，接着改之前重新读。
 - 写工具都能先 `check_only: true` 预览：照样生成、核对，不交文件；结果的 `data.items` 是逐段前后对照（文字末尾列前 20 段）。改动大或用户要先看时，先预览、把对照给用户看，点头再去掉 `check_only` 调一次。
+- 页图（`word_pages`）：看版式、分页、图表和公式排得对不对时用；页码是物理页（Word 状态栏的「第 N 页」），不是页脚印的页码。先要第 1 页，结果里写着一共几页，再按需要 `pages`；没交完时照 `next` 接着要。同一份文件再要别的页不再借 Word，很快。结果说「快速查看」的是这台 Mac 没装 Word：只有第一页的缩略图，要更多请用户装 Word。说 Word 没在时限内做完时请用户看看 Word 是不是弹了对话框，不要连着重试。只看不改：改版式用 `word_style`、`word_format`。
 - 字数、个数让 `word_check` 数，不要自己数。
 - `word_edit`、`word_math_edit`、`word_comment`、`word_revise`、`word_compare`、`word_clean`、`word_table`、`word_image`、`word_note`、`word_fill`、`word_ref`、`word_style`、`word_format`、`word_create` 交回新文件（附件），不改原文件；用户点头才覆盖原文件或放到指定地方。
 - 参数长（`word_create` 的 Markdown、`word_format` 的规范）先写进 JSON 文件，用 `@文件` 交。

@@ -2342,3 +2342,84 @@ fn real_refs() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 页图（1.2.0 第 13 期，`real_pages_copies`）：每份 .docx、.doc、.rtf、.odt 做出交给 Word 的副本（`pages::prepared`），
+/// .docx 除了 `settings.xml`、`[Content_Types].xml` 每个部件逐字节一样，不剩 `updateFields`，读得回来；旧格式原样。不开 Word。
+///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --test real real_pages_copies -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_pages_copies() {
+    use engine_word::pages;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docx, mut old, mut stripped, mut skipped) = (0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in &list {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(bytes) = std::fs::read(f) else {
+            continue;
+        };
+        match sniff(&bytes) {
+            Format::Docx => {}
+            Format::Doc | Format::Rtf | Format::Odt => {
+                old += 1;
+                match pages::prepared(&bytes) {
+                    Ok((_, copy)) if copy == bytes => {}
+                    other => bad.push(format!("{rel}：旧格式没原样交：{:?}", other.err())),
+                }
+                continue;
+            }
+            _ => {
+                skipped += 1;
+                continue;
+            }
+        }
+        docx += 1;
+        let (_, copy) = match pages::prepared(&bytes) {
+            Ok(c) => c,
+            Err(e) => {
+                bad.push(format!("{rel}：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let (a, b) = (raw_entries(&bytes), raw_entries(&copy));
+        if a.len() != b.len() {
+            bad.push(format!("{rel}：部件个数变了"));
+            continue;
+        }
+        for ((na, ca, ra), (nb, cb, rb)) in a.iter().zip(&b) {
+            let free = na == "[Content_Types].xml" || na.ends_with("/settings.xml");
+            if na != nb || (!free && (ca != cb || ra != rb)) {
+                bad.push(format!("{rel}：{na} 不该动"));
+            }
+        }
+        let pkg = Package::read(&copy).unwrap();
+        if pkg
+            .names()
+            .iter()
+            .filter(|n| n.ends_with("/settings.xml"))
+            .any(|n| pkg.get_str(n).unwrap_or_default().contains("updateFields"))
+        {
+            bad.push(format!("{rel}：还有 updateFields"));
+        }
+        if copy != bytes {
+            stripped += 1;
+            println!("{rel}：去掉了「打开时更新域」或改了模板类型");
+        }
+        if Document::open(&copy).is_err() {
+            bad.push(format!("{rel}：副本打不开"));
+        }
+    }
+    println!(
+        ".docx {docx} 份（改了副本的 {stripped} 份），旧格式 {old} 份，别的 {skipped} 份；不对 {} 处",
+        bad.len()
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docx > 0);
+    assert!(bad.is_empty());
+}

@@ -15,6 +15,7 @@
 //! `word_note`（1.2.0 第 12 期）加、改、删脚注和尾注（外壳在 `tool_note.rs`）。
 //! `word_ref`（1.2.0 第 12 期）加删题注、书签、交叉引用、超链接（外壳在 `tool_ref.rs`）。
 //! `word_fill`（1.2.0 第 12 期）照模板填：占位、区块、内容控件，或照第 N 段写一串行（外壳在 `tool_fill.rs`）。
+//! `word_pages`（1.2.0 第 13 期）借本机 Word 出页图（外壳在 `tool_pages.rs`）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -55,6 +56,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_note.json"),
     include_str!("../tools/word_fill.json"),
     include_str!("../tools/word_ref.json"),
+    include_str!("../tools/word_pages.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -89,6 +91,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_note", Handler::new(crate::tool_note::word_note)),
             ("word_fill", Handler::new(crate::tool_fill::word_fill)),
             ("word_ref", Handler::new(crate::tool_ref::word_ref)),
+            ("word_pages", Handler::new(crate::tool_pages::word_pages)),
         ],
     )
     .expect("清单和实现一一对应")

@@ -86,6 +86,9 @@ pub enum Error {
     NoRevisions,
     /// 图片格式不收（1.2.0 第 11 期，`word_image`）：只收 PNG、JPEG、GIF，太大、读不出大小也算；内容是一句中文说明
     BadImage(String),
+    /// 借本机 Word 没成功（1.2.0 第 13 期，`decisions/0026`）：一直被别的调用占着（`word_busy`）、卡在对话框上没做完
+    /// （`word_stuck`）、打不开这份副本或没导出来（`word_failed`）。没装、没权限、取消照 `AppMissing`、`AutomationDenied`、`Cancelled` 报
+    Word(engine_core::office::Error),
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -114,6 +117,11 @@ impl Error {
             Error::BadArgs(_) => "bad_args",
             Error::NoRevisions => "no_revisions",
             Error::BadImage(_) => "bad_image",
+            Error::Word(e) => match e {
+                engine_core::office::Error::Busy(_) => "word_busy",
+                engine_core::office::Error::Stuck(_) => "word_stuck",
+                _ => "word_failed",
+            },
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -160,6 +168,13 @@ impl Error {
             Error::BadArgs(_) => "照说明改参数再试。",
             Error::NoRevisions => "文档里没有修订，不用接受或拒绝；要改字用 word_edit。",
             Error::BadImage(_) => "请 App 先把图片转成 PNG（或 JPEG、GIF），再交来。",
+            Error::Word(engine_core::office::Error::Busy(_)) => "过一会儿再试。",
+            Error::Word(engine_core::office::Error::Stuck(_)) => {
+                "请用户切到 Word 看看，有对话框就关掉再试；文档很大时多等一会儿再试，别连着重试。"
+            }
+            Error::Word(_) => {
+                "照错误里的原因处理：Word 打不开这份文件时请用户在 Word 里打开看看（可能要修复、要密码）；别的过一会儿再试。"
+            }
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -177,6 +192,7 @@ impl Error {
                 | Error::BadArgs(_)
                 | Error::AutomationDenied(_)
                 | Error::Timeout(_)
+                | Error::Word(_)
                 | Error::Internal(_)
         )
     }
@@ -246,6 +262,7 @@ impl fmt::Display for Error {
             Error::BadArgs(why) => f.write_str(why),
             Error::NoRevisions => f.write_str("文档里没有修订"),
             Error::BadImage(why) => f.write_str(why),
+            Error::Word(e) => f.write_str(e.to_string().trim_end_matches('。')),
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }
