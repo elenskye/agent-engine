@@ -13,6 +13,8 @@
 //!   哪是公式先照 pulldown-cmark（GitHub 的规则：`$` 后面紧跟空白、前面紧跟数字的不算），里面没有字母、
 //!   反斜杠、`^ _ = + - < >` 的也不算（「$5 到 $10」）。`math::compile` 写不成的原样留成字（连美元号），
 //!   记一条提醒。列表项、引用、脚注里的独立公式降成行内（编号跟在后面写成字）。
+//! - 正文里成对的 `$$` 没被认成公式（花括号不配对时 pulldown-cmark 不当公式）：字照留，记一条提醒；代码里的不算。
+//! - 粗体里的行内公式写成粗的（整个套 `\boldsymbol`，Word 里选中加粗也是这样）；标题里的不加（标题样式已经粗了）。
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -44,6 +46,8 @@ pub fn from_markdown_noted(md: &str, sources: &[String]) -> (Doc, Vec<String>) {
         defs: HashMap::new(),
         in_note: false,
         warnings: Vec::new(),
+        loose: String::new(),
+        in_heading: false,
     };
     // 先收脚注的注文（定义可以写在引用后面）
     let mut i = 0;
@@ -168,6 +172,10 @@ struct P<'a> {
     in_note: bool,
     /// 没写成公式的几处
     warnings: Vec<String>,
+    /// 连着的几段普通字（看里面有没有没认出来的 `$$…$$`）
+    loose: String,
+    /// 正在读标题
+    in_heading: bool,
 }
 
 fn para(inlines: Vec<Inline>) -> Block {
@@ -298,7 +306,28 @@ impl<'a> P<'a> {
     fn next(&mut self) -> Option<Event<'a>> {
         let e = self.ev.get(self.i).cloned();
         self.i += 1;
+        if !matches!(
+            e,
+            Some(Event::Text(_) | Event::SoftBreak | Event::HardBreak)
+        ) {
+            self.flush_loose();
+        }
         e
+    }
+
+    /// 连着的普通字读完了：里面成对的 `$$…$$`（像公式的）没被认成公式，记提醒
+    fn flush_loose(&mut self) {
+        let t = std::mem::take(&mut self.loose);
+        let marks: Vec<usize> = t.match_indices("$$").map(|(i, _)| i).collect();
+        for [a, b] in marks.as_chunks::<2>().0 {
+            let inner = &t[a + 2..*b];
+            if looks_like_math(inner) {
+                self.warnings.push(format!(
+                    "这一处像公式但没认出来（花括号不配对？），留成了字：「$${}$$」",
+                    head(inner)
+                ));
+            }
+        }
     }
 
     /// 一处 `$…$` / `$$…$$`：写得成公式交回 LaTeX；不然交回原文（连美元号），写不成的记一条提醒
@@ -400,7 +429,9 @@ impl<'a> P<'a> {
                 }
             }
             Tag::Heading { level, .. } => {
+                self.in_heading = true;
                 let inl = self.inlines();
+                self.in_heading = false;
                 out.push(Block::Heading {
                     level: level as u8,
                     inlines: inl,
@@ -579,9 +610,15 @@ impl<'a> P<'a> {
 
     fn inline_event(&mut self, e: Event<'a>, out: &mut Vec<Inline>, m: Marks) {
         match e {
-            Event::Text(t) => push_text(out, &t, m),
+            Event::Text(t) => {
+                self.loose.push_str(&t);
+                push_text(out, &t, m)
+            }
             Event::Code(t) => push_text(out, &t, Marks { code: true, ..m }),
-            Event::SoftBreak | Event::HardBreak => push_text(out, "\n", m),
+            Event::SoftBreak | Event::HardBreak => {
+                self.loose.push('\n');
+                push_text(out, "\n", m)
+            }
             Event::InlineHtml(h) | Event::Html(h) => {
                 if is_br(&h) {
                     push_text(out, "\n", m)
@@ -592,6 +629,16 @@ impl<'a> P<'a> {
             Event::InlineMath(t) | Event::DisplayMath(t) => {
                 let span = self.spans[self.i - 1].clone();
                 match self.formula(&t, span) {
+                    // 粗体里的写成粗的（标题里的不加：标题样式已经粗了）
+                    Ok(latex) if m.bold && !self.in_heading => {
+                        let bold = format!(r"\boldsymbol{{{latex}}}");
+                        let latex = if crate::math::compile(&bold).is_ok() {
+                            bold
+                        } else {
+                            latex
+                        };
+                        out.push(Inline::Math { latex })
+                    }
                     Ok(latex) => out.push(Inline::Math { latex }),
                     Err(src) => push_text(out, &src, m),
                 }
@@ -757,5 +804,69 @@ mod tests {
         assert!(from_markdown("", &[]).blocks.is_empty());
         let d = from_markdown("<div>\n原样\n</div>\n\n- \n", &[]);
         assert_eq!(texts(&d)[0], "p <div>\n原样\n</div>");
+    }
+}
+
+#[cfg(test)]
+mod math_tests {
+    use super::*;
+
+    fn maths(d: &Doc) -> Vec<String> {
+        let mut out = Vec::new();
+        for b in &d.blocks {
+            let list = match b {
+                Block::Para { inlines, .. } | Block::Heading { inlines, .. } => inlines,
+                _ => continue,
+            };
+            for i in list {
+                if let Inline::Math { latex } = i {
+                    out.push(latex.clone());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn unpaired_display_math_is_noted() {
+        for md in [
+            "前 $$\\frac{a}{b$$ 后",
+            "$$\n\\frac{a}{b\n$$",
+            "一 $$\\sqrt{x$$ 二",
+        ] {
+            let (d, w) = from_markdown_noted(md, &[]);
+            assert!(!w.is_empty() && w[0].contains("像公式"), "{md}: {w:?}");
+            assert!(maths(&d).is_empty(), "{md}");
+            assert!(
+                crate::neutral::plain(match &d.blocks[0] {
+                    Block::Para { inlines, .. } => inlines,
+                    b => panic!("{b:?}"),
+                })
+                .contains("$$")
+            );
+        }
+        let (_, w) = from_markdown_noted("一 $$\\sqrt{x$$ 二\n\n三 $$\\frac{a}{b$$ 四", &[]);
+        assert_eq!(w.len(), 2, "{w:?}");
+        // 不误报：代码里的、不像公式的、认出来的、单个美元号
+        for md in [
+            "`$$x{$$`",
+            "```\n$$x{$$\n```",
+            "$$ 100 $$ 元",
+            "价格 $5 到 $10",
+            "$$x^2$$",
+            "好的 $x+1$ 和 $$y$$",
+        ] {
+            let (_, w) = from_markdown_noted(md, &[]);
+            assert!(w.is_empty(), "{md}: {w:?}");
+        }
+    }
+
+    #[test]
+    fn inline_math_in_bold_is_bold() {
+        let (d, _) = from_markdown_noted("**粗 $x+1$** 和 $y$ 和 *斜 $z$*", &[]);
+        assert_eq!(maths(&d), [r"\boldsymbol{x+1}", "y", "z"]);
+        // 标题里的不加（样式已经粗了）
+        let (d, _) = from_markdown_noted("# 题 **$E$**", &[]);
+        assert_eq!(maths(&d), ["E"]);
     }
 }

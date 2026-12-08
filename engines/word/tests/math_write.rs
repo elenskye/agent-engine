@@ -3,7 +3,7 @@
 //! 坏输入报 `LatexError`，位置和命令名对；合成样本的每个公式反着写回去一样；随机拼的树写成 LaTeX 再读回来一样。
 #![cfg(feature = "samples")]
 
-use engine_word::math::ast::{FracKind, Node, Row, Style, Weight};
+use engine_word::math::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
 use engine_word::math::omml_write::{self, Ns};
 use engine_word::math::symbols::Font;
 use engine_word::math::{self, latex_read, latex_write, omml_read};
@@ -73,8 +73,9 @@ const BAD: &[(&str, usize, &str)] = &[
     (r"\operatorname{}", 0, r"\operatorname"),
     (r"\not\foo", 0, r"\not"),
     (r"\sqrt[3{x}", 0, "]"),
-    (r"x\textbf{y}", 1, r"\textbf"),
-    (r"\xrightarrow{f}", 0, r"\xrightarrow"),
+    (r"x\textbf{$y$}", 9, "$"),
+    (r"\xrightarrow[a]{f}", 0, r"\xrightarrow"),
+    (r"\xleftarrow{}", 0, r"\xleftarrow"),
     (r"\begin{array}{c} 1 & 2 \end{array}", 0, "array"),
 ];
 
@@ -283,7 +284,7 @@ fn tree(r: &mut Rng, depth: usize) -> Row {
             (Some(Node::Run { text, style }), Node::Run { text: t, style: s }) if *style == s => {
                 text.push_str(&t)
             }
-            (Some(Node::Text(a)), Node::Text(b)) => a.push_str(&b),
+            (Some(Node::Text(a, p)), Node::Text(b, q)) if *p == q => a.push_str(&b),
             (_, n) => out.push(n),
         }
     }
@@ -346,8 +347,19 @@ fn node(r: &mut Rng, depth: usize) -> Node {
         },
         9 => Node::Matrix {
             rows: vec![vec![tree(r, d), tree(r, d)], vec![tree(r, d), tree(r, d)]],
+            cols: match r.pick(3) {
+                0 => vec![ColJc::Left, ColJc::Right],
+                1 => vec![ColJc::Center, ColJc::Left],
+                _ => Vec::new(),
+            },
         },
-        10 => Node::Text("说明".into()),
+        10 => Node::Text(
+            "说明".into(),
+            Prose {
+                bold: r.pick(2) == 0,
+                italic: r.pick(2) == 0,
+            },
+        ),
         _ => leaf(r),
     }
 }
@@ -526,7 +538,29 @@ const SHAPES: &[(&str, &str)] = &[
     (r"a \\ b", "r(wrPr t'a') r(wrPr w:br) r(wrPr t'b')"),
     (
         r"x \tag{1}",
-        "eqArr(eqArrPr(ctrl) e(r(wrPr t'x#') d(dPr(ctrl) e(r(wrPr t'1')))))",
+        "eqArr(eqArrPr(maxDist=1 ctrl) e(r(wrPr t'x#') d(dPr(ctrl) e(r(wrPr t'1')))))",
+    ),
+    // 1.2.0 第 9 期
+    (
+        r"\sin x",
+        "func(funcPr(ctrl) fName(r(rPr(sty=p) wrPr t'sin')) e(r(wrPr t'x')))",
+    ),
+    (
+        r"\begin{array}{lcr} a & b & c \end{array}",
+        "m(mPr(mcs(mc(mcPr(count=1 mcJc=left)) mc(mcPr(count=1 mcJc=center)) mc(mcPr(count=1 mcJc=right))) ctrl) mr(e(r(wrPr t'a')) e(r(wrPr t'b')) e(r(wrPr t'c'))))",
+    ),
+    (
+        r"\begin{array}{rr} a & b \end{array}",
+        "m(mPr(mcs(mc(mcPr(count=2 mcJc=right))) ctrl) mr(e(r(wrPr t'a')) e(r(wrPr t'b'))))",
+    ),
+    (
+        r"\xrightarrow{f}",
+        "box(boxPr(opEmu=1 ctrl) e(groupChr(groupChrPr(chr=→ vertJc=bot ctrl) e(r(wrPr t'f')))))",
+    ),
+    (r"\textbf{a}", "r(rPr(nor) wrPr t'a')"),
+    (
+        r"\begin{cases} 1 & x \end{cases}",
+        "d(dPr(begChr={ endChr= ctrl) e(eqArr(eqArrPr(ctrl) e(r(wrPr t'1\u{2003}&x')))))",
     ),
 ];
 
@@ -554,6 +588,121 @@ fn omml_structure_matches_word() {
         xml.contains(r#"<m:r><m:rPr><m:sty m:val="b"/></m:rPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t>x</m:t></m:r>"#),
         "{xml}"
     );
+    // 正文字的粗、斜在 w:rPr 里（字体后面）
+    let row = latex_read::parse(r"\textbf{\textit{a}}").unwrap();
+    let xml = omml_write::omath(
+        &row,
+        &Ns {
+            m: "m",
+            w: "w",
+            declare_m: false,
+        },
+    );
+    assert!(
+        xml.contains(r#"<m:rPr><m:nor/></m:rPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:b/><w:i/></w:rPr>"#),
+        "{xml}"
+    );
+}
+
+/// 读 Word 写的公式（不是自己写的）：箭头上写字、列对齐、正文字的粗斜、没有空白的 cases、光秃秃的函数名
+#[test]
+fn reads_word_written_shapes() {
+    let read = |xml: &str| {
+        let full = format!(r#"<m:oMath xmlns:m="{NS_M}" xmlns:w="{NS_W}">{xml}</m:oMath>"#);
+        let doc = roxmltree::Document::parse(&full).unwrap();
+        let (row, unsure) = omml_read::read(doc.root_element());
+        assert!(unsure.is_empty(), "{unsure:?}");
+        latex_write::latex(&row).0
+    };
+    let r = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
+    // 带 opEmu 的 box 里是箭头：\xrightarrow；不带的只是一组；箭头在上的照旧
+    let arrow = |op: &str, pos: &str| {
+        format!(
+            r#"<m:box><m:boxPr>{op}</m:boxPr><m:e><m:groupChr><m:groupChrPr><m:chr m:val="←"/>{pos}</m:groupChrPr><m:e>{}</m:e></m:groupChr></m:e></m:box>"#,
+            r("f")
+        )
+    };
+    assert_eq!(
+        read(&arrow(r#"<m:opEmu m:val="1"/>"#, "")),
+        r"\xleftarrow{f}"
+    );
+    assert_eq!(read(&arrow("", "")), r"\underleftarrow{f}");
+    assert_eq!(
+        read(&arrow(r#"<m:opEmu m:val="1"/>"#, r#"<m:pos m:val="top"/>"#)),
+        r"\overleftarrow{f}"
+    );
+    // 列对齐：count 几列一组；全居中的是 matrix
+    let m = |mcs: &str| {
+        format!(
+            r#"<m:m><m:mPr><m:mcs>{mcs}</m:mcs></m:mPr><m:mr><m:e>{}</m:e><m:e>{}</m:e><m:e>{}</m:e></m:mr></m:m>"#,
+            r("a"),
+            r("b"),
+            r("c")
+        )
+    };
+    let mc = |n: u32, jc: &str| {
+        format!(r#"<m:mc><m:mcPr><m:count m:val="{n}"/><m:mcJc m:val="{jc}"/></m:mcPr></m:mc>"#)
+    };
+    assert_eq!(
+        read(&m(&format!("{}{}", mc(2, "left"), mc(1, "right")))),
+        r"\begin{array}{llr} a & b & c \end{array}"
+    );
+    assert_eq!(
+        read(&m(&mc(3, "center"))),
+        r"\begin{matrix} a & b & c \end{matrix}"
+    );
+    // 正文字的粗斜：w:b、w:i
+    assert_eq!(
+        read(
+            r#"<m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:b/></w:rPr><m:t>粗</m:t></m:r><m:r><m:rPr><m:nor/></m:rPr><w:rPr><w:i w:val="1"/><w:b w:val="0"/></w:rPr><m:t>斜</m:t></m:r>"#
+        ),
+        r"\textbf{粗}\textit{斜}"
+    );
+    // 值和条件之间没有空白的 cases：写成 aligned 套左花括号，读回来不会多出 \quad
+    let cases = format!(
+        r#"<m:d><m:dPr><m:begChr m:val="{{"/><m:endChr m:val=""/></m:dPr><m:e><m:eqArr><m:e>{}</m:e><m:e>{}</m:e></m:eqArr></m:e></m:d>"#,
+        r("1&amp;x&gt;0"),
+        r("0&amp;x≤0")
+    );
+    let latex = read(&cases);
+    assert_eq!(
+        latex,
+        r"\left\{\begin{aligned} 1&x>0 \\ 0&x\leq0 \end{aligned}\right."
+    );
+    let back = math::compile(&latex).unwrap();
+    assert_eq!(math::tokens(&back.latex), math::tokens(&latex));
+    // 不在 m:func 里的正体 sin 后面跟着 x：写成 \mathrm{sin}，读回来一样
+    let plain = format!(
+        r#"<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>sin</m:t></m:r>{}"#,
+        r("x")
+    );
+    let latex = read(&plain);
+    assert_eq!(latex, r"\mathrm{sin}x");
+    assert_eq!(
+        math::tokens(&math::compile(&latex).unwrap().latex),
+        math::tokens(&latex)
+    );
+    // 作用对象只有 f、后面跟着 (x)dx：加花括号，读回来作用对象不会变大
+    let nary = format!(
+        r#"<m:nary><m:naryPr><m:subHide m:val="1"/><m:supHide m:val="1"/></m:naryPr><m:sub/><m:sup/><m:e>{}</m:e></m:nary>{}"#,
+        r("f"),
+        r("(x)dx")
+    );
+    let latex = read(&nary);
+    assert_eq!(latex, r"\int{f}(x)dx");
+    assert_eq!(
+        math::tokens(&math::compile(&latex).unwrap().latex),
+        math::tokens(&latex)
+    );
+    // 作用对象是一样东西、后面截断：不加花括号
+    let nary = format!(
+        r#"<m:nary><m:naryPr><m:subHide m:val="1"/><m:supHide m:val="1"/></m:naryPr><m:sub/><m:sup/><m:e>{}</m:e></m:nary>{}"#,
+        r("f"),
+        r("=1")
+    );
+    assert_eq!(read(&nary), r"\int f=1");
+    // math::tokens 不去花括号：可省的花括号也算记号
+    assert_ne!(math::tokens(r"\int f(x)dx"), math::tokens(r"\int{f(x)dx}"));
 }
 
 /// 在 2 MB 栈的线程里跑（App 在这样的线程里调）

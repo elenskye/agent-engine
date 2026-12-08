@@ -177,7 +177,7 @@
           "properties": {
             "type": { "const": "math" },
             "latex": { "type": "string", "description": "LaTeX，不带 $$" },
-            "number": { "type": "string", "pattern": "^[（(].*[)）]$", "description": "编号「(3.2)」：公式居中、编号靠右" }
+            "number": { "type": "string", "pattern": "^[（(].*[)）]$", "description": "编号「(3.2)」：Word 自己的编号，公式居中、编号靠右" }
           }
         }
       ]

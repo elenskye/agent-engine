@@ -28,6 +28,22 @@ pub struct Style {
     pub weight: Weight,
 }
 
+/// 正文字的粗、斜（`\textbf`、`\textit`；Word 写在 `w:rPr` 的 `w:b`、`w:i`）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Prose {
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// 矩阵一列的对齐（OMML `m:mcJc`；`array` 的列格式 `l c r`）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ColJc {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
 /// 分数的样子（OMML `m:type`）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FracKind {
@@ -47,8 +63,8 @@ pub enum FracKind {
 pub enum Node {
     /// 一串普通字（数字、字母、符号），同一种样式（`m:r`）
     Run { text: String, style: Style },
-    /// 正文字（`m:nor`，或公式里的 `w:r`）：LaTeX 的 `\text`
-    Text(String),
+    /// 正文字（`m:nor`，或公式里的 `w:r`）：LaTeX 的 `\text`、`\textbf`、`\textit`
+    Text(String, Prose),
     /// 分数（`m:f`）
     Frac { kind: FracKind, num: Row, den: Row },
     /// 上标、下标、上下标（`m:sSup`、`m:sSub`、`m:sSubSup`）
@@ -76,8 +92,11 @@ pub enum Node {
         sep: char,
         items: Vec<Row>,
     },
-    /// 矩阵（`m:m`）：每行每格
-    Matrix { rows: Vec<Vec<Row>> },
+    /// 矩阵（`m:m`）：每行每格；`cols` 是每列的对齐，空的是全居中（`matrix` 这类），不然是 `array` 的列格式
+    Matrix {
+        rows: Vec<Vec<Row>>,
+        cols: Vec<ColJc>,
+    },
     /// 方程组、对齐的几行（`m:eqArr`）；行里的 `&` 是对齐点
     Lines { rows: Vec<Row> },
     /// 函数（`m:func`）：函数名、自变量
@@ -94,6 +113,8 @@ pub enum Node {
     Over { body: Row, lim: Row },
     /// 方框（`m:borderBox`）
     Boxed(Row),
+    /// 箭头上写字（`m:box` 带 `m:opEmu`、里面是箭头在下的 `m:groupChr`）：`\xrightarrow{…}`、`\xleftarrow{…}`
+    Arrow { chr: char, body: Row },
     /// 不画框的组（`m:box`）：只是把几样东西当一个
     Bundle(Row),
     /// 占位、不显示（`m:phant`）

@@ -38,18 +38,22 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"\sum_{i=1}^{n}{x_{i}^{2}}",
     ),
     ("sum_braced", r"\sum_{i=1}^{n}{a_{i}b_{i}}", ""),
-    ("int_dx", r"\int_{0}^{1} f(x)\,dx", ""),
+    (
+        "int_dx",
+        r"\int_{0}^{1} f(x)\,dx",
+        r"\int_{0}^{1}{f(x)\,dx}",
+    ),
     (
         "int_term",
         r"\int_{0}^{1} x^2\,dx",
         r"\int_{0}^{1}{x^{2}\,dx}",
     ),
     ("int_limits", r"\int\limits_a^b x", r"\int_{a}^{b} x"),
-    ("iint", r"\iint_D f\,dA", r"\iint_{D} f\,dA"),
+    ("iint", r"\iint_D f\,dA", r"\iint_{D}{f\,dA}"),
     (
         "oint",
         r"\oint_C \vec{F}\cdot d\vec{r}",
-        r"\oint_{C} \vec{F}\cdot d\vec{r}",
+        r"\oint_{C}{\vec{F}\cdot d\vec{r}}",
     ),
     ("prod", r"\prod_{k=1}^{n} k", ""),
     ("bigcup", r"\bigcup_{i} A_i", r"\bigcup_{i}{A_{i}}"),
@@ -102,7 +106,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "cases",
         r"f(x)=\begin{cases} 1 & x>0 \\ 0 & x\leq 0 \end{cases}",
-        "",
+        r"f(x)=\begin{cases} 1\quad & x>0 \\ 0\quad & x\leq 0 \end{cases}",
     ),
     ("aligned", r"\begin{aligned} x&=1 \\ y&=2 \end{aligned}", ""),
     (
@@ -127,14 +131,14 @@ pub const CASES: &[(&str, &str, &str)] = &[
     ),
     // 函数、极限
     ("sin_braced", r"\sin{x}", ""),
-    ("sin_bare", r"\sin x", ""),
+    ("sin_bare", r"\sin x", r"\sin{x}"),
     ("sin_squared", r"\sin^2 x", r"\sin^{2}{x}"),
     ("sin_squared_paren", r"\sin^2(x)", r"\sin^{2}{(x)}"),
     ("log_base", r"\log_2 n", r"\log_{2}{n}"),
     (
         "limit",
         r"\lim_{x\to 0} \frac{\sin x}{x} = 1",
-        r"\lim_{x \to 0}\frac{\sin x}{x}=1",
+        r"\lim_{x \to 0}\frac{\sin{x}}{x}=1",
     ),
     (
         "limit_func",
@@ -149,7 +153,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"\operatorname*{arg\,max}_{x} f(x)",
         r"\underset{x}{\mathrm{argmax}} f(x)",
     ),
-    ("names_side_by_side", r"\log\log n", ""),
+    ("names_side_by_side", r"\log\log n", r"\log{\log{n}}"),
     // 重音、上下划线、上下括号
     ("hat", r"\hat{a}", ""),
     ("widehat", r"\widehat{xy}", r"\hat{xy}"),
@@ -269,12 +273,12 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "binomial_theorem",
         r"(a+b)^n=\sum_{k=0}^{n}\binom{n}{k}a^{n-k}b^{k}",
-        r"(a+b)^{n}=\sum_{k=0}^{n} \binom{n}{k}a^{n-k}b^{k}",
+        r"(a+b)^{n}=\sum_{k=0}^{n}{\binom{n}{k}a^{n-k}b^{k}}",
     ),
     (
         "fourier",
         r"f(x)=\frac{a_0}{2}+\sum_{n=1}^{\infty}\left(a_n\cos\frac{n\pi x}{L}+b_n\sin\frac{n\pi x}{L}\right)",
-        r"f(x)=\frac{a_{0}}{2}+\sum_{n=1}^{\infty} \left(a_{n}\cos\frac{n\pi x}{L}+b_{n}\sin\frac{n\pi x}{L}\right)",
+        r"f(x)=\frac{a_{0}}{2}+\sum_{n=1}^{\infty} \left(a_{n}\cos{\frac{n\pi x}{L}}+b_{n}\sin{\frac{n\pi x}{L}}\right)",
     ),
     (
         "normal_pdf",
@@ -321,12 +325,12 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "taylor",
         r"f(x)=\sum_{n=0}^{\infty}\frac{f^{(n)}(a)}{n!}(x-a)^n",
-        r"f(x)=\sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!}(x-a)^{n}",
+        r"f(x)=\sum_{n=0}^{\infty}{\frac{f^{(n)}(a)}{n!}(x-a)^{n}}",
     ),
     (
         "variance",
         r"\operatorname{Var}(X)=E\left[(X-\mu)^2\right]",
-        r"\mathrm{Var}(X)=E\left[(X-\mu)^{2}\right]",
+        r"\operatorname{Var}{(X)}=E\left[(X-\mu)^{2}\right]",
     ),
     (
         "derivative",
@@ -351,7 +355,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "cross_entropy",
         r"\mathcal{L}(\theta)=-\frac{1}{N}\sum_{i=1}^{N}\left[y_i\log\hat{y}_i+(1-y_i)\log(1-\hat{y}_i)\right]",
-        r"\mathcal{L}(\theta)=-\frac{1}{N}\sum_{i=1}^{N} \left[y_{i}\log\hat{y}_{i}+(1-y_{i})\log(1-\hat{y}_{i})\right]",
+        r"\mathcal{L}(\theta)=-\frac{1}{N}\sum_{i=1}^{N} \left[y_{i}\log{\hat{y}_{i}}+(1-y_{i})\log{(1-\hat{y}_{i})}\right]",
     ),
     (
         "cauchy_schwarz",
@@ -368,7 +372,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "cases_by_array",
         r"\left\{\begin{array}{ll} 1 & x>0\\ 0 & \text{否则}\end{array}\right.",
-        r"\begin{cases} 1 & x>0 \\ 0 & \text{否则} \end{cases}",
+        r"\left\{\begin{array}{ll} 1 & x>0 \\ 0 & \text{否则} \end{array}\right.",
     ),
     ("comment", "a % 注释\n + b", "a+b"),
     ("dots_alias", r"\{1,2,\dots,n\}", r"\{1,2,\ldots,n\}"),
@@ -380,7 +384,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "ftc",
         r"\frac{d}{dx}\left[\int_a^x f(t)\,dt\right]=f(x)",
-        r"\frac{d}{dx}\left[\int_{a}^{x} f(t)\,dt\right]=f(x)",
+        r"\frac{d}{dx}\left[\int_{a}^{x}{f(t)\,dt}\right]=f(x)",
     ),
     (
         "norm_sub",
@@ -438,7 +442,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "array_at",
         r"\begin{array}{@{}l|r@{\,}} a & b \end{array}",
-        r"\begin{matrix} a & b \end{matrix}",
+        r"\begin{array}{lr} a & b \end{array}",
     ),
     ("text_cr", "\\text{a\rb}", r"\text{a b}"),
     ("escaped_amp_top", r"a\&b", ""),
@@ -447,8 +451,12 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"\begin{matrix} a\&b \end{matrix}",
         "",
     ),
-    ("pmod", r"a\equiv b\pmod{n}", r"a\equiv b(\mathrm{mod}\,n)"),
-    ("bmod", r"a\bmod b", r"a\mathrm{mod}b"),
+    (
+        "pmod",
+        r"a\equiv b\pmod{n}",
+        r"a\equiv b\;(\mathrm{mod}\,n)",
+    ),
+    ("bmod", r"a\bmod b", r"a\;\mathrm{mod}\;b"),
     ("not_subset", r"A\not\subset B", ""),
     ("not_equiv", r"a\not\equiv b", ""),
     ("not_mid", r"a\not\mid b", r"a\nmid b"),
@@ -469,5 +477,63 @@ pub const CASES: &[(&str, &str, &str)] = &[
         "substack",
         r"\sum_{\substack{i<n \\ j<m}} a_{ij}",
         r"\sum_{\begin{aligned} i<n \\ j<m \end{aligned}}{a_{ij}}",
+    ),
+    // 1.2.0 第 9 期：Word 里看到的显示问题
+    ("tag_number_right", r"x=1 \tag{2.3}", ""),
+    ("sin_frac", r"\cos\frac{\pi}{2}=0", r"\cos{\frac{\pi}{2}}=0"),
+    ("sin_paren", r"\sin(x+y)", r"\sin{(x+y)}"),
+    ("sin_greek", r"\sin\theta", r"\sin{\theta}"),
+    ("sin_sqrt", r"\sin\sqrt{x}", r"\sin{\sqrt{x}}"),
+    ("log_hat", r"y_i\log\hat y_i", r"y_{i}\log{\hat{y}_{i}}"),
+    ("sin_before_op", r"\sin + \cos", r"\sin+\cos"),
+    ("sin_end", r"f=\sin", ""),
+    ("mathrm_sin_plain", r"\mathrm{sin}\,x", r"\sin\,x"),
+    ("mathrm_sin_arg", r"\mathrm{sin}x", ""),
+    ("max_bare_unchanged", r"\max x", r"\max x"),
+    (
+        "int_greedy_rel",
+        r"\int_0^1 f(x)\,dx = F(1)",
+        r"\int_{0}^{1}{f(x)\,dx}=F(1)",
+    ),
+    (
+        "int_greedy_quad",
+        r"\sum_i a_i b_i \quad i>0",
+        r"\sum_{i}{a_{i}b_{i}}\quad i>0",
+    ),
+    ("sum_braced_then", r"\sum_{i}{a}b", ""),
+    ("sum_atom_rel", r"\sum_{i} x = y", r"\sum_{i} x=y"),
+    (
+        "array_lcr",
+        r"\begin{array}{lcr} a & b & c \\ 1 & 2 & 3 \end{array}",
+        "",
+    ),
+    (
+        "array_in_paren",
+        r"\left(\begin{array}{rl} 1 & 0 \end{array}\right)",
+        "",
+    ),
+    (
+        "brace_matrix",
+        r"\left\{\begin{matrix} a & b \end{matrix}\right.",
+        "",
+    ),
+    (
+        "cases_spaced",
+        r"\begin{cases} 1\quad & x>0 \\ 0,& \text{否则} \end{cases}",
+        r"\begin{cases} 1\quad & x>0 \\ 0, & \text{否则} \end{cases}",
+    ),
+    ("xrightarrow", r"A\xrightarrow{f}B", ""),
+    (
+        "xleftarrow",
+        r"A\xleftarrow{n\to\infty}B",
+        r"A\xleftarrow{n \to \infty}B",
+    ),
+    ("textbf", r"x\ \textbf{粗}", r"x \textbf{粗}"),
+    ("textit", r"\textit{if} x>0", ""),
+    ("textbf_textit", r"\textbf{\textit{注}}", ""),
+    (
+        "tag_cases",
+        r"f(x)=\begin{cases} 1, & x>0 \\ 0, & x\le 0 \end{cases} \tag{4}",
+        r"f(x)=\begin{cases} 1, & x>0 \\ 0, & x\leq 0 \end{cases} \tag{4}",
     ),
 ];

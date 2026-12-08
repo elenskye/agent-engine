@@ -657,6 +657,7 @@ fn formula_files() -> Vec<(String, Vec<u8>)> {
     // 3. Markdown 生成：行内、独立、带 \tag，标题、列表、表格里的；不带模板和带模板各一份
     let md = "# 公式 $E=mc^2$ 的标题\n\n\
         正态分布的密度是 $f(x)=\\frac{1}{\\sigma\\sqrt{2\\pi}}e^{-\\frac{(x-\\mu)^2}{2\\sigma^2}}$，价格是 $5 到 $10。\n\n\
+        **粗体里的 $a+b$** 和 $\\sin x$、$\\cos\\frac{\\pi}{2}$。\n\n\
         $$\\int_0^1 x^2\\,dx=\\frac{1}{3} \\tag{3.1}$$\n\n\
         $$A=\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$$\n\n\
         - 第一项 $\\alpha_i$\n- 第二项 $\\sqrt[3]{x}$\n\n\

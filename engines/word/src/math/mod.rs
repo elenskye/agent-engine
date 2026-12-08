@@ -246,6 +246,69 @@ pub(crate) fn tag_of(latex: &str) -> Option<String> {
     None
 }
 
+/// 字面编号写成公式里的 `\tag`（Word 自己的编号写法：方程组一行，行末 `#` 后面是编号）：半角括号里只有数字、点、
+/// 连字符的（`(3.2)`）写成 `\tag{3.2}`，别的（全角括号、带「式」、带字母的）原样当正文字写成 `\tag*{（3.2）}`。
+/// 两种读回来的编号（[`tag_of`]）都和 `number` 一样
+pub fn tag_latex(number: &str) -> String {
+    let n = number.trim();
+    if let Some(inner) = n.strip_prefix('(').and_then(|x| x.strip_suffix(')'))
+        && !inner.is_empty()
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+        && inner.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return format!(r"\tag{{{inner}}}");
+    }
+    let mut esc = String::new();
+    for c in n.chars() {
+        match c {
+            '\\' => esc.push_str(r"\textbackslash{}"),
+            '{' | '}' | '#' | '$' | '%' | '&' | '_' => {
+                esc.push('\\');
+                esc.push(c);
+            }
+            '^' => esc.push_str(r"\^{}"),
+            '~' => esc.push_str(r"\~{}"),
+            c => esc.push(c),
+        }
+    }
+    format!(r"\tag*{{{esc}}}")
+}
+
+/// LaTeX 加上编号（[`tag_latex`]）写成公式
+pub fn compile_numbered(latex: &str, number: &str) -> Result<Written> {
+    compile(&format!("{} {}", bare(latex), tag_latex(number)))
+}
+
+/// 两头的 `$`、`$$`、`\[ \]`、`\( \)` 去掉
+pub(crate) fn bare(latex: &str) -> &str {
+    let s = latex.trim();
+    let s = [("$$", "$$"), ("$", "$"), (r"\[", r"\]"), (r"\(", r"\)")]
+        .iter()
+        .find_map(|(a, b)| s.strip_prefix(a).and_then(|x| x.strip_suffix(b)))
+        .unwrap_or(s);
+    s.trim()
+}
+
+/// 编号在公式里的样子：方程组一行里 `#` 后面的几样（改公式里的编号时只换这一截）
+pub(crate) fn number_nodes(number: &str) -> Result<Row> {
+    let row =
+        latex_read::parse(&format!("x {}", tag_latex(number))).map_err(|e| Error::BadLatex {
+            at: None,
+            what: e.what,
+        })?;
+    if let [ast::Node::Lines { rows }] = row.as_slice()
+        && let [r] = rows.as_slice()
+        && let Some(i) = r
+            .iter()
+            .position(|n| matches!(n, ast::Node::Run { text, .. } if text.ends_with('#')))
+    {
+        return Ok(r[i + 1..].to_vec());
+    }
+    Err(Error::Internal("编号写不成公式里的一截".into()))
+}
+
 /// 规范化以后比 LaTeX（测试和 Phase 3 的读回比对用）：拆成记号（命令、单个字），去掉空白
 pub fn tokens(latex: &str) -> Vec<String> {
     let cs: Vec<char> = latex.chars().collect();

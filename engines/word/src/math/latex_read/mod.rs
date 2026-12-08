@@ -2,11 +2,13 @@
 //!
 //! - 字母、数字、标点一个字一样东西（上下标只挂前一样），最后同样式的连成一串（和 `omml_read` 一样）；`-` 写成
 //!   U+2212，`'` 写成撇号 U+2032，`~` 是不断行的空格。汉字这类写成正文字。
-//! - 函数名 `\sin`：后面跟 `{…}` 的是函数（`m:func`），带上下标没跟花括号的取下一样东西（或一对圆括号）当自变量；
-//!   `\lim`、`\max` 这类带下标没跟花括号的是下限（`\lim_{x \to 0}`）；光秃秃的是正体字。
-//! - 大型运算符的作用对象：后面是 `{…}` 就是它；是 `latex_write` 不加花括号的一样东西（一个字、分数、根号、
-//!   `\left…\right`、重音……）就只是它（`\int_0^1 f(x)\,dx` 只装 `f`）；是别的（带上下标的字、函数……）才一直取到
-//!   等号、加减号、逗号、关系符号、大空白、正文字或这一层的末尾（`\sum_i x_i^2 + 1` 装 `x_i^2`）；什么都没有是空的。
+//! - 函数名 `\sin`：后面跟 `{…}` 的是函数（`m:func`）；没跟花括号的取下一样东西当自变量（一个带上下标的字、分数、
+//!   根号、`\left…\right`、一对圆括号、另一个函数……，`\sin x` 是 `\sin{x}`）；后面什么都没有、或是关系符号、
+//!   运算符、标点、右括号时，带上下标的自变量是空的，光秃秃的是正体字。`\lim`、`\max` 这类带下标的是下限
+//!   （`\lim_{x \to 0}`），光秃秃的是正体字，不取自变量。
+//! - 大型运算符的作用对象：后面是 `{…}` 就是它；不然一律贪心，一直取到关系符号、加减号、逗号分号、`\quad`、
+//!   正文字、`\\`、`&`、右括号 / `\right` 或这一层的末尾（`\int_0^1 f(x)\,dx` 装 `f(x)\,dx`；细空白不截断）；
+//!   什么都没有是空的。`latex_write` 只在作用对象是一样东西、后面又正好截断时不加花括号，读回来一样。
 //! - `{}_{a}^{b}x`（上下都有）是左上下标；用户写的 `{…}/…`、`…/{…}` 是线性分数，别的 `/`（包括字体命令后面的）
 //!   是普通字。
 //! - `\tag{X}`：整个公式写成一行方程组，行末接 `#(X)`（Word 自己编号的写法，`latex_write::split_tag` 反过来）；
@@ -24,7 +26,9 @@ use std::fmt;
 mod commands;
 mod env;
 
-use super::ast::{FracKind, Node, Row, Style, Weight};
+pub(crate) use env::amp_gap;
+
+use super::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
 use super::symbols::{self, Font};
 
 /// LaTeX 读不成树
@@ -227,12 +231,12 @@ const PLAIN: Style = Style {
 };
 
 /// 带下标是下限的函数名（LaTeX 里 `\limits` 的那些）
-const LIMITS: &[&str] = &[
+pub(crate) const LIMITS: &[&str] = &[
     "lim", "liminf", "limsup", "max", "min", "sup", "inf", "det", "gcd", "Pr",
 ];
 
 /// 大型运算符的作用对象到这些字为止：关系、加减、逗号
-const REL: &str =
+pub(crate) const REL: &str =
     "=<>+-−,;±∓≤≥≠≈≡∼≃≅∝≪≫≺≻⪯⪰⊂⊃⊆⊇⊊⊋∈∉∋∣⊢⊨≐≜≔≮≯≰≱⩽⩾≲≳≍→←↔⇒⇐⇔↦⟶⟵⟷⟹⟸⟺↪⇌∌⊄⊅⊈⊉≢≁≄≇≉∤∦⊀⊁⊬⊭↚↛↮⇍⇏⇎";
 
 /// `\big` 一族：只当普通括号
@@ -323,11 +327,13 @@ fn push_run(out: &mut Row, text: String, style: Style) {
 fn push(out: &mut Row, n: Node) {
     match n {
         Node::Run { text, style } => push_run(out, text, style),
-        Node::Text(t) => {
-            if let Some(Node::Text(prev)) = out.last_mut() {
+        Node::Text(t, p) => {
+            if let Some(Node::Text(prev, q)) = out.last_mut()
+                && *q == p
+            {
                 prev.push_str(&t);
             } else {
-                out.push(Node::Text(t));
+                out.push(Node::Text(t, p));
             }
         }
         n => out.push(n),
@@ -686,7 +692,7 @@ impl Parser {
                 if text.trim().is_empty() {
                     return err(at, "\\tag* 的参数是空的");
                 }
-                vec![Node::Text(text)]
+                vec![Node::Text(text, Prose::default())]
             }
         } else {
             let row = self.required(at, "\\tag")?;
@@ -891,7 +897,7 @@ impl Parser {
     /// 从 `escapes` 的第几个记起
     fn no_marks(&self, row: &[Node], from: usize) -> Res<()> {
         let bad = row.iter().any(
-            |n| matches!(n, Node::Run { text, .. } | Node::Text(text) if text.contains(['&', '#'])),
+            |n| matches!(n, Node::Run { text, .. } | Node::Text(text, _) if text.contains(['&', '#'])),
         );
         if bad {
             let at = self.escapes.get(from).copied().unwrap_or(0);
@@ -918,35 +924,12 @@ impl Parser {
             {
                 self.run(c)
             }
-            c if c.is_alphabetic() || is_cjk_punct(c) => Node::Text(c.to_string()),
+            c if c.is_alphabetic() || is_cjk_punct(c) => {
+                Node::Text(c.to_string(), Prose::default())
+            }
             c => return err(at, format!("不认的字 {c}（U+{:04X}）", c as u32)),
         };
         Ok(Prim::one(node))
-    }
-}
-
-/// 一行是不是一样东西（同 `latex_write` 的 `is_atom`：它写的时候不加花括号）
-fn atomic(row: &[Node]) -> bool {
-    match row {
-        [Node::Run { text, .. }] => {
-            text.chars()
-                .filter(|c| !matches!(c, '\u{2061}'..='\u{2064}' | ' '))
-                .count()
-                == 1
-        }
-        [n] => matches!(
-            n,
-            Node::Text(_)
-                | Node::Frac { .. }
-                | Node::Root { .. }
-                | Node::Delim { .. }
-                | Node::Matrix { .. }
-                | Node::Accent { .. }
-                | Node::Bar { .. }
-                | Node::Boxed(_)
-                | Node::Phantom(_)
-        ),
-        _ => false,
     }
 }
 
@@ -977,7 +960,7 @@ fn qquad_tag(items: &mut Vec<Item>) -> Option<Vec<Node>> {
     let mut text = String::new();
     for n in inner {
         match n {
-            Node::Run { text: t, .. } | Node::Text(t) => text.push_str(t),
+            Node::Run { text: t, .. } | Node::Text(t, _) => text.push_str(t),
             _ => return None,
         }
     }
@@ -1059,7 +1042,15 @@ mod tests {
 
     #[test]
     fn bare_names_do_not_merge() {
-        let row = parse(r"\sin\cos").unwrap();
+        let row = parse(r"\max\min").unwrap();
         assert!(matches!(row[0], Node::Bundle(_)), "{row:?}");
+        // 别的函数名取下一样东西当自变量，套着的函数也是
+        let row = parse(r"\sin\cos x").unwrap();
+        let [Node::Func { body, .. }] = row.as_slice() else {
+            panic!("{row:?}")
+        };
+        assert!(matches!(body.as_slice(), [Node::Func { .. }]), "{row:?}");
+        // 后面是关系符号：照旧是正体字
+        assert!(matches!(parse(r"\sin=1").unwrap()[0], Node::Run { .. }));
     }
 }

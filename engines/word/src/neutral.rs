@@ -148,8 +148,8 @@ pub enum Block {
     },
     /// 分页
     PageBreak,
-    /// 独立公式（单独一段，LaTeX 写成 Word 公式）。`number` 是字面编号「(3.2)」：有就照 v0.4 编号公式的排法
-    /// （公式居中、编号靠右）；LaTeX 不认时整个调用报 `bad_latex`
+    /// 独立公式（单独一段，LaTeX 写成 Word 公式）。`number` 是字面编号「(3.2)」：有就写成 Word 自己的编号
+    /// （编号在公式里 `#` 后面，公式居中、编号靠右）；LaTeX 不认时整个调用报 `bad_latex`
     Math {
         latex: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

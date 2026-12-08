@@ -72,7 +72,7 @@ fn insert_a_display_formula_after_a_paragraph() {
 }
 
 #[test]
-fn numbered_formulas_use_the_v04_layout_and_auto_goes_on() {
+fn numbered_formulas_use_words_own_numbering_and_auto_goes_on() {
     let doc = open(&samples::build_extras());
     let (before, r) = (math::list(&doc).unwrap(), read(&doc));
     // 第 12 段是「公式 （1.4）」；在它后面加两个：auto 接着编成（1.5）、（1.6）
@@ -103,12 +103,26 @@ fn numbered_formulas_use_the_v04_layout_and_auto_goes_on() {
     assert!(a.display && a.number.as_deref() == Some("（1.5）"), "{a:?}");
     let b = list.iter().find(|f| f.para == 15).unwrap();
     assert!(b.display && b.number.as_deref() == Some("（1.6）"), "{b:?}");
-    assert_eq!(r2.paras[12].plain, "\t\t（1.5）");
-    // 居中、靠右两个制表位，公式是行内的 m:oMath（v0.4 的排法，排版和核对认得出）
+    // 编号在公式里（`#` 后面）：段的字是空的；独立公式段带 maxDist，不写制表位
+    assert_eq!(r2.paras[12].plain, "");
+    assert!(
+        same(&a.latex, r"a^{2}+b^{2}=c^{2} \tag*{（1.5）}"),
+        "{}",
+        a.latex
+    );
     let xml = main_xml(&new);
+    let old = main_xml(&doc);
     assert_eq!(
-        xml.matches(r#"w:val="center""#).count(),
-        main_xml(&doc).matches(r#"w:val="center""#).count() + 2
+        xml.matches(r#"<m:maxDist m:val="1"/>"#).count(),
+        old.matches(r#"<m:maxDist m:val="1"/>"#).count() + 2
+    );
+    assert_eq!(
+        xml.matches("<m:oMathPara>").count(),
+        old.matches("<m:oMathPara>").count() + 2
+    );
+    assert_eq!(
+        xml.matches(r#"<w:tab w:val="center""#).count(),
+        old.matches(r#"<w:tab w:val="center""#).count()
     );
     // 跨了一章的 auto：第 44 段前面隔着一级标题
     let out = edit::apply(
@@ -637,11 +651,9 @@ fn after_a_section_break_the_new_paragraph_uses_the_next_section_and_says_so() {
     );
     let (new, _, _) = after(&out);
     let xml = main_xml(&new);
-    // 版心 11906 - 2880 = 9026：居中 4513、靠右 9026（不是横向那一节的 13958）
-    assert!(
-        xml.contains(r#"<w:tab w:val="right" w:pos="9026"/>"#),
-        "{xml}"
-    );
+    // 编号在公式里，不写制表位
+    assert!(!xml.contains("<w:tabs>"), "{xml}");
+    assert!(xml.contains(r#"<m:maxDist m:val="1"/>"#), "{xml}");
     assert_eq!(xml.matches("<w:sectPr>").count(), 2);
 }
 
@@ -838,4 +850,135 @@ fn an_empty_shell_is_not_a_formula() {
         let e = edit::apply(&doc, &[MathOp::display(3, "roman", latex, None)]).unwrap_err();
         assert!(matches!(e, Error::BadRange(_)), "{latex}: {e:?}");
     }
+}
+
+// ---------- 1.2.0 第 9 期：编号写在公式里 ----------
+
+/// 公式里的编号（`#` 后面）能直接改：只换编号那一截，公式别的不动；半角的写成公式里的括号，全角的是正文字
+#[test]
+fn numbers_inside_the_formula_can_be_changed() {
+    let doc = open(&samples::build_math());
+    let r = read(&doc);
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::display(3, &start(&r, 3), r"\frac{a}{b}=c", Some("(2.1)")),
+            MathOp::display(4, &start(&r, 4), r"x+y", Some("（2.2）")),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (tagged, list, _) = after(&out);
+    let f1 = list
+        .iter()
+        .find(|f| f.number.as_deref() == Some("(2.1)"))
+        .unwrap();
+    let f2 = list
+        .iter()
+        .find(|f| f.number.as_deref() == Some("（2.2）"))
+        .unwrap();
+    assert!(same(&f1.latex, r"\frac{a}{b}=c \tag{2.1}"), "{}", f1.latex);
+    let out = edit::apply(
+        &tagged,
+        &[
+            MathOp::renumber(f1.index, &f1.latex, "（3.1）"),
+            MathOp::renumber(f2.index, &f2.latex, "(3.2)"),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert_eq!(out.changed[0].number.as_deref(), Some("（3.1）"));
+    assert!(same(&out.changed[0].latex, r"\frac{a}{b}=c \tag*{（3.1）}"));
+    let (new, list2, r2) = after(&out);
+    let g1 = list2.iter().find(|f| f.index == f1.index).unwrap();
+    let g2 = list2.iter().find(|f| f.index == f2.index).unwrap();
+    assert_eq!(g1.number.as_deref(), Some("（3.1）"));
+    assert_eq!(g2.number.as_deref(), Some("(3.2)"));
+    assert!(
+        same(&g1.latex, r"\frac{a}{b}=c \tag*{（3.1）}"),
+        "{}",
+        g1.latex
+    );
+    assert!(same(&g2.latex, r"x+y \tag{3.2}"), "{}", g2.latex);
+    assert_eq!(r2.total, read(&tagged).total);
+    // 公式本身（分数那一截）的字节没动
+    let frac = |x: &str| {
+        let a = x.find("<m:f>").unwrap();
+        x[a..a + x[a..].find("</m:f>").unwrap()].to_string()
+    };
+    assert_eq!(frac(&main_xml(&new)), frac(&main_xml(&tagged)));
+}
+
+/// Word 自己写的编号：`#` 和编号在同一个字里（「x=1#(2)」）也能改；几行各带编号的拒绝
+#[test]
+fn word_written_numbers_inside_the_formula() {
+    let row = |t: &str| format!("<m:e><m:r><m:t>{t}</m:t></m:r></m:e>");
+    let para = |rows: &str| {
+        format!(
+            r#"<w:p><m:oMathPara><m:oMath><m:eqArr><m:eqArrPr><m:maxDist m:val="1"/></m:eqArrPr>{rows}</m:eqArr></m:oMath></m:oMathPara></w:p>"#
+        )
+    };
+    let one = para(&row("x=1#(2)"));
+    let two = para(&format!("{}{}", row("a=1#(3)"), row("b=2#(4)")));
+    let doc = patched(|x| x.replacen(FIRST, &format!("{one}{two}"), 1));
+    let list = math::list(&doc).unwrap();
+    let f = &list[0];
+    assert_eq!(f.number.as_deref(), Some("(2)"), "{f:?}");
+    let g = &list[1];
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::renumber(f.index, &f.latex, "(5)"),
+            MathOp::renumber(g.index, &g.latex, "(6)"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(out.changed.len(), 1, "{:#?}", out.rejected);
+    assert_eq!(out.rejected[0].kind, "not_editable");
+    // 几行各带编号的读成 `\qquad (X)`，不算一个编号
+    assert!(g.number.is_none(), "{g:?}");
+    let (new, list, _) = after(&out);
+    assert_eq!(list[0].number.as_deref(), Some("(5)"));
+    assert!(same(&list[0].latex, r"x=1 \tag{5}"), "{}", list[0].latex);
+    assert!(main_xml(&new).contains("<m:t>x=1#</m:t>"));
+}
+
+/// 换掉带编号的公式：写在公式里的编号照旧带上；v0.4 排法的换完还是 v0.4 排法（段里的字、编号都不动）
+#[test]
+fn replace_keeps_the_numbering_layout() {
+    let doc = open(&samples::build_extras());
+    let before = math::list(&doc).unwrap();
+    let f = before.iter().find(|f| f.para == 9).unwrap();
+    let r = read(&doc);
+    let out = edit::apply(&doc, &[MathOp::replace(f.index, &f.latex, "p=mv")]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (_, list, r2) = after(&out);
+    let g = list.iter().find(|g| g.para == 9).unwrap();
+    assert_eq!(g.number, f.number);
+    assert!(same(&g.latex, "p=mv"), "{}", g.latex);
+    assert_eq!(r2.paras[8].plain, r.paras[8].plain);
+}
+
+/// 删 `#` 编号的独立公式：整段删
+#[test]
+fn deleting_a_formula_numbered_inside_removes_the_paragraph() {
+    let doc = open(&samples::build_math());
+    let r = read(&doc);
+    let out = edit::apply(
+        &doc,
+        &[MathOp::display(3, &start(&r, 3), "x=1", Some("(1)"))],
+    )
+    .unwrap();
+    let (tagged, list, r1) = after(&out);
+    let f = list.iter().find(|f| f.number.is_some()).unwrap();
+    let out = edit::apply(&tagged, &[MathOp::delete(f.index, "x=1")]).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let (_, list2, r2) = after(&out);
+    assert_eq!(r2.total, r1.total - 1);
+    assert_eq!(list2.len(), list.len() - 1);
+    assert!(
+        out.warnings.iter().any(|w| w.contains("(1)")),
+        "{:?}",
+        out.warnings
+    );
 }

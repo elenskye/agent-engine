@@ -4,12 +4,16 @@
 //!   `m:t` 首尾有空白时带 `xml:space="preserve"`；换行是只带 `w:br` 的 `m:r`。
 //! - 每个对象的属性（`m:fPr`、`m:naryPr`……）最后是 `m:ctrlPr`，里面是同样的 `w:rPr`；属性的先后照 ECMA-376，
 //!   和 Word 默认值一样的省掉（积分号、圆括号、`|` 分隔符、根号的次数要显示……），求和号这类写 `m:chr`。
+//! - 正文字是 `m:nor`，粗、斜写在 `w:rPr` 的 `w:b`、`w:i`（Word 的写法）。
+//! - 方程组的行里有 `#`（Word 自己的编号）时写 `m:maxDist`：公式照独立公式的样子居中、编号靠右。
+//! - 矩阵的列对齐写进 `m:mcs`，连着一样的并成一个 `m:mc`（`m:count`）。
+//! - 箭头上写字是带 `m:opEmu` 的 `m:box` 里一个箭头在下的 `m:groupChr`（Word「运算符」模板的写法）。
 //! - 认不出的元素（`Node::Unknown`）写成正文字「?」。
 //! - 前缀用 `Ns` 给的；文字和属性值都转义。
 
 use std::fmt::Write as _;
 
-use super::ast::{FracKind, Node, Row, Style, Weight};
+use super::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
 use super::symbols::Font;
 use crate::NS_M;
 
@@ -58,6 +62,22 @@ pub fn omath_para(row: &Row, ns: &Ns) -> String {
     )
 }
 
+/// 一串元素（不带外面的 `m:oMath`）：改公式里的一截时用
+pub fn fragment(row: &Row, ns: &Ns) -> String {
+    let mut w = Writer {
+        ns: *ns,
+        out: String::new(),
+    };
+    w.row(row);
+    w.out
+}
+
+/// 方程组的一行里有没有 `#`（Word 自己的编号）
+fn numbered(row: &Row) -> bool {
+    row.iter()
+        .any(|n| matches!(n, Node::Run { text, .. } if text.contains('#')))
+}
+
 /// 文字、属性值的 XML 转义
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -90,9 +110,24 @@ impl Writer<'_> {
 
     /// 字体是 Cambria Math 的 `w:rPr`
     fn rpr(&self) -> String {
+        self.rpr_with(Prose::default())
+    }
+
+    /// 同 [`Self::rpr`]，正文字的粗、斜写在字体后面
+    fn rpr_with(&self, p: Prose) -> String {
         let w = self.ns.w;
+        let b = if p.bold {
+            format!("<{w}:b/>")
+        } else {
+            String::new()
+        };
+        let i = if p.italic {
+            format!("<{w}:i/>")
+        } else {
+            String::new()
+        };
         format!(
-            r#"<{w}:rPr><{w}:rFonts {w}:ascii="Cambria Math" {w}:hAnsi="Cambria Math"/></{w}:rPr>"#
+            r#"<{w}:rPr><{w}:rFonts {w}:ascii="Cambria Math" {w}:hAnsi="Cambria Math"/>{b}{i}</{w}:rPr>"#
         )
     }
 
@@ -134,11 +169,15 @@ impl Writer<'_> {
 
     /// 一串字：`m_rpr` 是 `m:rPr` 里面的
     fn run(&mut self, text: &str, m_rpr: &str) {
+        self.run_with(text, m_rpr, Prose::default());
+    }
+
+    fn run_with(&mut self, text: &str, m_rpr: &str, prose: Prose) {
         if text.is_empty() {
             return;
         }
         let m = self.ns.m;
-        let rpr = self.rpr();
+        let rpr = self.rpr_with(prose);
         let pr = if m_rpr.is_empty() {
             String::new()
         } else {
@@ -185,7 +224,7 @@ impl Writer<'_> {
                 let pr = self.style_pr(*style);
                 self.run(text, &pr);
             }
-            Node::Text(t) => self.run(t, &format!("<{m}:nor/>")),
+            Node::Text(t, p) => self.run_with(t, &format!("<{m}:nor/>"), *p),
             Node::Unknown(_) => self.run("?", &format!("<{m}:nor/>")),
             Node::Break => {
                 let w = self.ns.w;
@@ -287,13 +326,33 @@ impl Writer<'_> {
                     }
                 });
             }
-            Node::Matrix { rows } => {
-                let cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-                let props = format!(
-                    "<{m}:mcs><{m}:mc><{m}:mcPr>{}{}</{m}:mcPr></{m}:mc></{m}:mcs>",
-                    self.val("count", &cols.to_string()),
-                    self.val("mcJc", "center")
-                );
+            Node::Matrix { rows, cols } => {
+                let width = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                // 每列的对齐，连着一样的并成一组
+                let mut groups: Vec<(ColJc, usize)> = Vec::new();
+                for i in 0..width {
+                    let jc = cols.get(i).copied().unwrap_or_default();
+                    match groups.last_mut() {
+                        Some((j, n)) if *j == jc => *n += 1,
+                        _ => groups.push((jc, 1)),
+                    }
+                }
+                let mcs: String = groups
+                    .iter()
+                    .map(|(jc, n)| {
+                        let jc = match jc {
+                            ColJc::Left => "left",
+                            ColJc::Center => "center",
+                            ColJc::Right => "right",
+                        };
+                        format!(
+                            "<{m}:mc><{m}:mcPr>{}{}</{m}:mcPr></{m}:mc>",
+                            self.val("count", &n.to_string()),
+                            self.val("mcJc", jc)
+                        )
+                    })
+                    .collect();
+                let props = format!("<{m}:mcs>{mcs}</{m}:mcs>");
                 self.object("m", &props, |w| {
                     for r in rows {
                         let _ = write!(w.out, "<{m}:mr>");
@@ -304,11 +363,19 @@ impl Writer<'_> {
                     }
                 });
             }
-            Node::Lines { rows } => self.object("eqArr", "", |w| {
-                for r in rows {
-                    w.arg("e", r);
-                }
-            }),
+            Node::Lines { rows } => {
+                // 带编号的行：公式照独立公式的样子居中，编号靠右（不写的话 Word 把编号挤在公式后面）
+                let props = if rows.iter().any(numbered) {
+                    self.val("maxDist", "1")
+                } else {
+                    String::new()
+                };
+                self.object("eqArr", &props, |w| {
+                    for r in rows {
+                        w.arg("e", r);
+                    }
+                })
+            }
             Node::Func { name, body } => self.object("func", "", |w| {
                 w.arg("fName", name);
                 w.arg("e", body);
@@ -343,6 +410,20 @@ impl Writer<'_> {
                 w.arg("lim", lim);
             }),
             Node::Boxed(body) => self.object("borderBox", "", |w| w.arg("e", body)),
+            Node::Arrow { chr, body } => {
+                let props = self.val("opEmu", "1");
+                self.object("box", &props, |w| {
+                    let props = format!(
+                        "{}{}",
+                        w.val("chr", &chr.to_string()),
+                        w.val("vertJc", "bot")
+                    );
+                    let m = w.ns.m;
+                    let _ = write!(w.out, "<{m}:e>");
+                    w.object("groupChr", &props, |w| w.arg("e", body));
+                    let _ = write!(w.out, "</{m}:e>");
+                })
+            }
             Node::Bundle(body) => self.object("box", "", |w| w.arg("e", body)),
             Node::Phantom(body) => {
                 let props = self.val("show", "0");

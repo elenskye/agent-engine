@@ -1,5 +1,5 @@
 //! 生成里的公式（1.2.0 第 8 期，设计稿 §3、§12.2）：中性文档的 `math` 块和行内、Markdown 的 `$…$`、`$$…$$`
-//! 写成 Word 公式，`math::list` 读回来对得上；带编号的照 v0.4 的排法（`equations` 认得出）；Markdown 里写不成的
+//! 写成 Word 公式，`math::list` 读回来对得上；带编号的用 Word 自己的编号写法（公式里 `#` 后面）；Markdown 里写不成的
 //! 留成字加提醒，`doc` 里写不成的报 `bad_latex`；不是公式的美元号照旧是字。
 
 use engine_word::create::{self, Created, Options};
@@ -119,7 +119,7 @@ fn a_neutral_doc_with_every_kind_of_formula() {
         "E=mc^{2}",
         r"\alpha+\beta",
         GAUSS,
-        "a^{2}+b^{2}=c^{2}",
+        r"a^{2}+b^{2}=c^{2} \tag{3.1}",
         "x_{1}",
         r"\pi r^{2}",
         r"\sqrt{2}",
@@ -134,7 +134,8 @@ fn a_neutral_doc_with_every_kind_of_formula() {
     let r = read(&c.bytes);
     assert_eq!(r.paras[0].plain, "能量 ");
     assert_eq!(r.paras[1].plain, "设  是角。");
-    assert_eq!(r.paras[3].plain, "\t\t(3.1)");
+    // 编号在公式里：段的字是空的
+    assert_eq!(r.paras[3].plain, "");
     // 脚注里的公式写进了 footnotes.xml，根上声明了 m
     let notes = Package::read(&c.bytes)
         .unwrap()
@@ -142,37 +143,49 @@ fn a_neutral_doc_with_every_kind_of_formula() {
         .unwrap();
     assert!(notes.contains("<m:oMath>") && notes.contains("xmlns:m="));
     let xml = main_xml(&c.bytes);
-    assert_eq!(xml.matches("<m:oMathPara>").count(), 1);
+    assert_eq!(xml.matches("<m:oMathPara>").count(), 2);
 }
 
-/// 带编号的公式照 v0.4 的排法：`equations` 认得出「公式 编号」，和 `word_math_edit` 写的一样
+/// 带编号的公式是 Word 自己的编号写法：独立公式里一行方程组（带 maxDist），`#` 后面是编号；不写制表位。
+/// 全角括号的编号是正文字，半角的是公式里的括号；读回来的编号和写进去的一样
 #[test]
-fn numbered_formula_is_recognised_by_equations() {
-    let doc = Doc {
-        blocks: vec![Block::Math {
-            latex: "x+y".into(),
-            number: Some("（2.1）".into()),
-        }],
-        ..Doc::default()
-    };
-    let c = make(&doc);
-    let xml = main_xml(&c.bytes);
-    let tree = roxmltree::Document::parse(&xml).unwrap();
-    let p = tree
-        .descendants()
-        .find(|n| {
-            n.tag_name().namespace() == Some(NS_W)
-                && n.tag_name().name() == "p"
-                && n.descendants()
-                    .any(|d| d.tag_name().namespace() == Some(NS_M))
-        })
-        .unwrap();
-    let toks = equations::tokens(p);
-    assert_eq!(equations::number_of(&toks).as_deref(), Some("（2.1）"));
-    // 制表位：版心一半居中、版心右边靠右；左对齐
-    assert!(xml.contains(r#"<w:tab w:val="center""#));
-    assert!(xml.contains(r#"<w:tab w:val="right""#));
-    assert!(xml.contains(r#"<w:jc w:val="left"/>"#));
+fn numbered_formula_is_words_own() {
+    for (number, inside) in [("（2.1）", "<m:nor/>"), ("(2.1)", "<m:d>")] {
+        let doc = Doc {
+            blocks: vec![Block::Math {
+                latex: "x+y".into(),
+                number: Some(number.into()),
+            }],
+            ..Doc::default()
+        };
+        let c = make(&doc);
+        let xml = main_xml(&c.bytes);
+        assert_eq!(xml.matches("<m:oMathPara>").count(), 1, "{xml}");
+        assert!(
+            xml.contains(r#"<m:eqArrPr><m:maxDist m:val="1"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains("#</m:t>") && xml.contains(inside), "{xml}");
+        assert!(
+            !xml.contains("<w:tabs>") && !xml.contains("<w:tab/>"),
+            "{xml}"
+        );
+        let list = formulas(&c.bytes);
+        assert!(list[0].display);
+        assert_eq!(list[0].number.as_deref(), Some(number));
+        // v0.4 的排法认不出这种（第 14 期再认）
+        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let p = tree
+            .descendants()
+            .find(|n| {
+                n.tag_name().namespace() == Some(NS_W)
+                    && n.tag_name().name() == "p"
+                    && n.descendants()
+                        .any(|d| d.tag_name().namespace() == Some(NS_M))
+            })
+            .unwrap();
+        assert_eq!(equations::number_of(&equations::tokens(p)), None);
+    }
 }
 
 #[test]
@@ -197,7 +210,10 @@ fn markdown_inline_display_and_tag() {
     assert!(numbered.display);
     assert_eq!(numbered.number.as_deref(), Some("(3.1)"));
     assert!(
-        same(&numbered.latex, r"\int_{0}^{1}x\,dx=\frac{1}{2}"),
+        same(
+            &numbered.latex,
+            r"\int_{0}^{1}{x\,dx}=\frac{1}{2} \tag{3.1}"
+        ),
         "{}",
         numbered.latex
     );
@@ -358,7 +374,7 @@ fn the_result_can_be_edited_by_word_math_edit() {
     assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
     let after = formulas(&out.bytes);
     assert_eq!(after.len(), list.len());
-    assert!(same(&after[0].latex, "a-b"));
+    assert!(same(&after[0].latex, r"a-b \tag{1.1}"));
     assert_eq!(after[0].number.as_deref(), Some("(1.1)"));
 }
 

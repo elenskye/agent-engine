@@ -60,18 +60,24 @@ impl Parser {
             "rparen" => self.run(')'),
             "not" => self.not(at)?,
             "bmod" | "mod" => {
+                // 两边各一个 `\;`：Word 不给正体字加间距，不加就挤成「amodb」
                 return Ok(Prim::Nodes {
-                    nodes: vec![Node::Run {
-                        text: "mod".into(),
-                        style: PLAIN,
-                    }],
-                    kind: Kind::Sealed,
+                    nodes: vec![
+                        self.run('\u{2004}'),
+                        Node::Run {
+                            text: "mod".into(),
+                            style: PLAIN,
+                        },
+                        self.run('\u{2004}'),
+                    ],
+                    kind: Kind::Plain,
                 });
             }
             "pmod" => {
-                // ` (mod n)`：括号、正体的 mod、细空、n
+                // ` (mod n)`：`\;`、括号、正体的 mod、细空、n
                 let n = self.required(at, &full)?;
                 let mut nodes = vec![
+                    self.run('\u{2004}'),
                     self.run('('),
                     Node::Run {
                         text: "mod".into(),
@@ -196,12 +202,24 @@ impl Parser {
                     ),
                 );
             }
-            "text" | "mbox" | "textrm" | "textnormal" => {
-                let text = self.text_arg(at, &full)?;
+            "text" | "mbox" | "textrm" | "textnormal" | "textbf" | "textit" => {
+                let (text, prose) = self.prose(at, name)?;
                 if text.is_empty() {
                     return Ok(Prim::Nothing);
                 }
-                Node::Text(text)
+                Node::Text(text, prose)
+            }
+            "xrightarrow" | "xleftarrow" => {
+                if self.lex()?.0 == Tok::Ch('[') {
+                    return err(
+                        at,
+                        format!("{full}[…] 不认：Word 的箭头上写字只有上面一处，下面的字去掉"),
+                    );
+                }
+                Node::Arrow {
+                    chr: if name == "xrightarrow" { '→' } else { '←' },
+                    body: self.required(at, &full)?,
+                }
             }
             "begin" => return self.env(at),
             "left" => self.left(at)?,
@@ -289,6 +307,34 @@ impl Parser {
                 items: vec![vec![frac]],
             }
         })
+    }
+
+    /// `\text`、`\textbf`、`\textit` 的参数：字和粗斜；认套一层的 `\textbf{\textit{…}}`（`latex_write` 的粗斜体写法）
+    pub(super) fn prose(&mut self, at: usize, name: &str) -> Res<(String, Prose)> {
+        let mut prose = Prose {
+            bold: name == "textbf",
+            italic: name == "textit",
+        };
+        let full = format!("\\{name}");
+        let (tok, _, next) = self.lex()?;
+        if tok == Tok::Open {
+            let saved = self.pos;
+            self.pos = next;
+            if let (Tok::Cmd(inner), _, after) = self.lex()?
+                && matches!(inner.as_str(), "textbf" | "textit")
+                && inner != name
+            {
+                self.pos = after;
+                let text = self.text_arg(at, &format!("\\{inner}"))?;
+                if self.eat(&Tok::Close)? {
+                    prose.bold |= inner == "textbf";
+                    prose.italic |= inner == "textit";
+                    return Ok((text, prose));
+                }
+            }
+            self.pos = saved;
+        }
+        Ok((self.text_arg(at, &full)?, prose))
     }
 
     /// 正文字的参数 `{…}`：照字读（转义的 `\{`、`\_`、`\textbackslash{}`、`\^{}`……还原），不认公式
@@ -412,15 +458,8 @@ impl Parser {
             t if self.ends_paren(&t) || self.ends_term(&t) || matches!(t, Tok::Ch(')' | ']')) => {
                 Vec::new()
             }
-            _ => {
-                // 一样东西（`latex_write` 不加花括号的那种）就是作用对象；不然一直取下去
-                let first = self.item()?;
-                if first.kind != Kind::Sealed && atomic(&first.nodes) {
-                    finish(vec![first])
-                } else {
-                    finish(self.term(vec![first])?)
-                }
-            }
+            // 一律贪心：一直取到截断的地方
+            _ => finish(self.term(Vec::new())?),
         };
         Ok(Item::plain(vec![Node::Nary {
             op,
@@ -431,7 +470,7 @@ impl Parser {
         }]))
     }
 
-    /// 大型运算符的作用对象：接着 `items` 一直取到关系、加减号、逗号、大空白、正文字或这一层的末尾
+    /// 大型运算符的作用对象：接着 `items` 一直取到关系、加减号、逗号分号、大空白、正文字、箭头或这一层的末尾
     pub(super) fn term(&mut self, mut items: Vec<Item>) -> Res<Vec<Item>> {
         // 作用对象里自己开的圆括号、方括号：括号里的加减号不算结束
         let mut depth = 0usize;
@@ -471,6 +510,10 @@ impl Parser {
                         | "mbox"
                         | "textrm"
                         | "textnormal"
+                        | "textbf"
+                        | "textit"
+                        | "xrightarrow"
+                        | "xleftarrow"
                         | "not"
                 ) || symbols::char_of(&format!("\\{n}")).is_some_and(|c| REL.contains(c))
             }
@@ -511,23 +554,28 @@ impl Parser {
                 body,
             }]));
         }
-        if !scripted {
+        if matches!(head, Node::Under { .. } | Node::Over { .. }) {
+            return Ok(Item::plain(vec![head]));
+        }
+        let body = if limits && !scripted {
+            Vec::new()
+        } else {
+            self.func_body()?
+        };
+        if !scripted && body.is_empty() {
             return Ok(Item {
                 nodes: vec![head],
                 kind: Kind::Sealed,
             });
         }
-        if matches!(head, Node::Under { .. } | Node::Over { .. }) {
-            return Ok(Item::plain(vec![head]));
-        }
-        let body = self.func_body()?;
         Ok(Item::plain(vec![Node::Func {
             name: vec![head],
             body,
         }]))
     }
 
-    /// 带上下标的函数名后面的自变量：一对圆括号、一样东西，都没有是空的
+    /// 函数名后面没跟花括号时的自变量：一对圆括号、一样东西（字母数字、分数、根号、`\left…\right`、重音、字体、
+    /// 另一个函数……，连上下标）；后面是关系、运算符、标点、右括号、空白命令、正文字或什么都没有时是空的
     pub(super) fn func_body(&mut self) -> Res<Row> {
         let (tok, _, next) = self.lex()?;
         match &tok {
@@ -561,12 +609,7 @@ impl Parser {
                 }
             }
             Tok::Ch(c) if c.is_alphanumeric() => Ok(finish(vec![self.item()?])),
-            Tok::Cmd(n)
-                if n == "left"
-                    || symbols::char_of(&format!("\\{n}")).is_some_and(|c| c.is_alphabetic()) =>
-            {
-                Ok(finish(vec![self.item()?]))
-            }
+            Tok::Cmd(n) if takes_arg(n) => Ok(finish(vec![self.item()?])),
             _ => Ok(Vec::new()),
         }
     }
@@ -703,6 +746,31 @@ impl Parser {
             None => err(at, format!("{cmd} 后面不认的括号 {}", tok_text(&tok))),
         }
     }
+}
+
+/// 函数名后面的这个命令能当自变量：括号、分数、根号、重音、字体、另一个函数、字母一样的符号（希腊字母）
+fn takes_arg(n: &str) -> bool {
+    let full = format!("\\{n}");
+    matches!(
+        n,
+        "left"
+            | "frac"
+            | "dfrac"
+            | "tfrac"
+            | "cfrac"
+            | "sfrac"
+            | "binom"
+            | "dbinom"
+            | "tbinom"
+            | "sqrt"
+            | "overline"
+            | "underline"
+            | "operatorname"
+            | "begin"
+    ) || font_style(n).is_some()
+        || symbols::accent_char(&full).is_some()
+        || symbols::operator_name(n).is_some()
+        || symbols::char_of(&full).is_some_and(|c| c.is_alphabetic())
 }
 
 /// 关系符号 → 划掉的那个（有预组合字的才有）

@@ -32,6 +32,7 @@ impl Parser {
         let prim = match name.as_str() {
             "matrix" | "smallmatrix" => Prim::one(Node::Matrix {
                 rows: self.cells(&name, at, None)?,
+                cols: Vec::new(),
             }),
             "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" => {
                 let (o, c) = match name.as_str() {
@@ -42,20 +43,34 @@ impl Parser {
                     _ => ('‖', '‖'),
                 };
                 let rows = self.cells(&name, at, None)?;
-                Prim::one(wrap(o, Some(c), Node::Matrix { rows }))
+                Prim::one(wrap(
+                    o,
+                    Some(c),
+                    Node::Matrix {
+                        rows,
+                        cols: Vec::new(),
+                    },
+                ))
             }
             "array" => {
                 let (spec, spec_at) = self.raw_group(at, "\\begin{array}")?;
-                let cols = array_cols(&spec, spec_at)?;
-                if cols == 0 {
+                let mut cols = array_cols(&spec, spec_at)?;
+                if cols.is_empty() {
                     return err(at, "array 的列格式里没有列");
                 }
-                Prim::one(Node::Matrix {
-                    rows: self.cells(&name, at, Some(cols))?,
-                })
+                let rows = self.cells(&name, at, Some(cols.len()))?;
+                // 列对齐照列格式（多出来的列格式不算）；全居中的和 matrix 一样
+                cols.truncate(rows.first().map_or(0, Vec::len));
+                if cols.iter().all(|c| *c == ColJc::Center) {
+                    cols.clear();
+                }
+                Prim::one(Node::Matrix { rows, cols })
             }
             "cases" | "dcases" => {
-                let rows = self.lines(&name, at)?;
+                let mut rows = self.lines(&name, at)?;
+                for r in &mut rows {
+                    spaced_amp(r);
+                }
                 Prim::one(wrap('{', None, Node::Lines { rows }))
             }
             "aligned" | "split" | "align" | "align*" | "alignat" | "alignat*" | "alignedat"
@@ -230,9 +245,35 @@ impl Parser {
     }
 }
 
-/// array 的列格式数列数：认 `l c r`、`|`、`@{…}` `!{…}`（不算列）、`p{…}` `m{…}` `b{…}`（一列）、`*{n}{…}`（重复）；
+/// `cases` 一行的值和条件之间（第一个 `&` 前面）补一个 `\quad` 宽的空白：Word 的方程组里 `&` 只是对齐点，没有列间距，
+/// 不补就挤成「1x>0」。`&` 前面已经是逗号、空白或什么都没有的不补
+fn spaced_amp(row: &mut Row) {
+    if let Some((i, k)) = amp_gap(row)
+        && let Node::Run { text, .. } = &mut row[i]
+    {
+        text.insert(k, '\u{2003}');
+    }
+}
+
+/// `cases` 的一行要补空白的地方：（第几样，字里的字节位置）；不用补的交 None（`latex_write` 照这个决定写不写成 cases）
+pub(crate) fn amp_gap(row: &Row) -> Option<(usize, usize)> {
+    for (i, n) in row.iter().enumerate() {
+        let Node::Run { text, .. } = n else { continue };
+        let Some(k) = text.find('&') else { continue };
+        let open = match text[..k].chars().next_back() {
+            Some(c) => {
+                !(c == ',' || c == '，' || c.is_whitespace() || symbols::space_latex(c).is_some())
+            }
+            None => i > 0,
+        };
+        return open.then_some((i, k));
+    }
+    None
+}
+
+/// array 的列格式：每列的对齐（`l c r`；`p{…}` `m{…}` `b{…}` 当居中）；认 `|`、`@{…}` `!{…}`（不算列）、`*{n}{…}`（重复）；
 /// `at` 是 `spec` 第一个字在输入里的位置
-fn array_cols(spec: &str, at: usize) -> Res<usize> {
+fn array_cols(spec: &str, at: usize) -> Res<Vec<ColJc>> {
     let cs: Vec<char> = spec.chars().collect();
     // 从 i 起读一个 `{…}`：交回里面的字和读完的位置
     let group = |i: usize| -> Res<(String, usize)> {
@@ -263,17 +304,21 @@ fn array_cols(spec: &str, at: usize) -> Res<usize> {
         }
         err(at + i, "array 的列格式缺右花括号")
     };
-    let (mut i, mut cols) = (0, 0usize);
+    let (mut i, mut cols) = (0, Vec::new());
     while i < cs.len() {
         let c = cs[i];
         match c {
             c if c.is_whitespace() || c == '|' => i += 1,
             'l' | 'c' | 'r' => {
-                cols += 1;
+                cols.push(match c {
+                    'l' => ColJc::Left,
+                    'r' => ColJc::Right,
+                    _ => ColJc::Center,
+                });
                 i += 1;
             }
             'p' | 'm' | 'b' => {
-                cols += 1;
+                cols.push(ColJc::Center);
                 i = group(i + 1)?.1;
             }
             '@' | '!' => i = group(i + 1)?.1,
@@ -283,9 +328,12 @@ fn array_cols(spec: &str, at: usize) -> Res<usize> {
                     return err(at + i, "array 的列格式 *{n}{…} 里 n 要是数字");
                 };
                 let (inner, k) = group(j)?;
-                cols += n.saturating_mul(array_cols(&inner, at + j)?);
-                if cols > 1000 {
+                let one = array_cols(&inner, at + j)?;
+                if n.saturating_mul(one.len()).saturating_add(cols.len()) > 1000 {
                     return err(at + i, "array 的列太多");
+                }
+                for _ in 0..n {
+                    cols.extend_from_slice(&one);
                 }
                 i = k;
             }
