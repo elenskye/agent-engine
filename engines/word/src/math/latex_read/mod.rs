@@ -13,8 +13,8 @@
 //!   是普通字。
 //! - `\tag{X}`：整个公式写成一行方程组，行末接 `#(X)`（Word 自己编号的写法，`latex_write::split_tag` 反过来）；
 //!   `\tag*{X}` 接 `#` 和正文字 X。`aligned` 这类环境里的 `\tag` 跟着那一行。
-//!   几行各带编号时 `latex_write` 写成「行 `\qquad` `\left(X\right)`」：X 是编号的样子（`equations::number_re`）
-//!   才当编号读回来。
+//!   几行各带编号时 `latex_write` 写成「行 `\qquad` `\left(X\right)`」（全角括号、带「式」的写成 `\text{…}`）：
+//!   是编号的样子（`equations::number_re`）才当编号读回来。编号那一截也不能有 `\&`、`\#`。
 //! - `gathered`、`gather` 是整个公式时写成几行（换行），套在别的东西里时写成方程组；`\\` 只能在最外层（换行）
 //!   和认行的环境里，`\\[2pt]` 这种方括号里是长度的才当行距去掉。
 //! - 会写成方程组（`m:eqArr`）的行里，Word 把 `&` 当对齐点、`#` 后面当编号，`\&`、`\#` 写不成，报错。
@@ -491,11 +491,12 @@ impl Parser {
             },
             _ => finish(items),
         };
-        if let Some((tag, _)) = self.tag.take() {
-            // 带编号的整式写成一行方程组：`\&`、`\#` 写不成
+        if let Some((tag, tag_at)) = self.tag.take() {
+            // 带编号的整式写成一行方程组：`\&`、`\#` 写不成，编号那一截也是
             if !matches!(row.as_slice(), [Node::Lines { rows }] if rows.len() == 1) {
                 self.no_marks(&row, 0)?;
             }
+            self.tag_marks(&tag, tag_at)?;
             row = match row.as_slice() {
                 [Node::Lines { rows }] if rows.len() == 1 => {
                     let mut r = rows[0].clone();
@@ -532,6 +533,16 @@ impl Parser {
             return err(at, format!("嵌套太深：超过 {MAX_DEPTH} 层"));
         }
         Ok(())
+    }
+
+    /// 进一层读 `f`。除了 `primary`、花括号，这几条也各算一层：函数名的自变量、大型运算符的作用对象（里面又是
+    /// `item`）；环境、`\left`、`\sqrt[…]`（每层用的栈是花括号的两倍多，debug 构建一层二十几 KB，多算一层，
+    /// 套到上限也在 2 MB 栈里）
+    fn deeper<T>(&mut self, at: usize, f: impl FnOnce(&mut Parser) -> Res<T>) -> Res<T> {
+        self.enter(at)?;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     fn row_inner(&mut self) -> Res<(Vec<Item>, Term, usize)> {
@@ -709,7 +720,7 @@ impl Parser {
 
     /// 一样东西连同后面的上下标
     fn item(&mut self) -> Res<Item> {
-        let (tok, _, _) = self.lex()?;
+        let (tok, at, _) = self.lex()?;
         let prim = match tok {
             Tok::Sup | Tok::Sub => Prim::Nodes {
                 nodes: Vec::new(),
@@ -719,8 +730,9 @@ impl Parser {
         };
         match prim {
             Prim::Nothing => Ok(Item::plain(Vec::new())),
-            Prim::Nary(op) => self.nary(op),
-            Prim::Name { name, limits } => self.name(name, limits),
+            // 作用对象、自变量里又是 `item`（`\sin\sin…`、`\int\int…`）：各算一层
+            Prim::Nary(op) => self.deeper(at, |p| p.nary(op)),
+            Prim::Name { name, limits } => self.deeper(at, |p| p.name(name, limits)),
             Prim::Brace { node, top } => {
                 let (sub, sup) = self.scripts()?;
                 Ok(Item::plain(vec![match (sub, sup) {
@@ -909,6 +921,28 @@ impl Parser {
         Ok(())
     }
 
+    /// 编号那一截（`\tag{…}` 的括号里、`\tag*{…}`）也接在方程组那一行末尾：同样不能有 `&`、`#`
+    fn tag_marks(&self, tag: &[Node], tag_at: usize) -> Res<()> {
+        let mut flat: Row = Vec::new();
+        for n in tag {
+            match n {
+                Node::Delim { items, .. } => flat.extend(items.iter().flatten().cloned()),
+                n => flat.push(n.clone()),
+            }
+        }
+        let from = self
+            .escapes
+            .iter()
+            .position(|e| *e > tag_at)
+            .unwrap_or(usize::MAX);
+        self.no_marks(&flat, from).map_err(|mut e| {
+            if from == usize::MAX {
+                e.at = tag_at;
+            }
+            e
+        })
+    }
+
     fn char_prim(&mut self, c: char, at: usize) -> Res<Prim> {
         let node = match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' => self.run(c),
@@ -941,6 +975,15 @@ fn qquad_tag(items: &mut Vec<Item>) -> Option<Vec<Node>> {
     let n = items.len();
     if n < 2 || items[n - 2].kind != Kind::Qquad {
         return None;
+    }
+    // 全角括号、带「式」的编号：`\qquad \text{（2）}`
+    if let [Node::Text(s, p)] = items[n - 1].nodes.as_slice()
+        && *p == Prose::default()
+        && crate::equations::number_re().is_match(s.trim())
+    {
+        let tag = items.pop()?.nodes;
+        items.pop();
+        return Some(tag);
     }
     let [
         Node::Delim {

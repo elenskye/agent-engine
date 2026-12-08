@@ -13,13 +13,16 @@
 //!   哪是公式先照 pulldown-cmark（GitHub 的规则：`$` 后面紧跟空白、前面紧跟数字的不算），里面没有字母、
 //!   反斜杠、`^ _ = + - < >` 的也不算（「$5 到 $10」）。`math::compile` 写不成的原样留成字（连美元号），
 //!   记一条提醒。列表项、引用、脚注里的独立公式降成行内（编号跟在后面写成字）。
-//! - 正文里成对的 `$$` 没被认成公式（花括号不配对时 pulldown-cmark 不当公式）：字照留，记一条提醒；代码里的不算。
-//! - 粗体里的行内公式写成粗的（整个套 `\boldsymbol`，Word 里选中加粗也是这样）；标题里的不加（标题样式已经粗了）。
+//! - 正文里的 `$$` 没被认成公式（花括号不配对时 pulldown-cmark 不当公式，还会把它和后面公式的 `$$` 配成一对）：
+//!   按整段（一段字连着里面认出的公式）算，有落单的 `$$`、或成对的 `$$` 中间像公式，字照留，记一条提醒；
+//!   代码里的、反斜杠转义的 `\$` 不算。
+//! - 粗体里的行内公式写成粗的（整个套 `\boldsymbol`，里面的正文字改成 `\textbf`，Word 里选中加粗也是这样）；
+//!   标题里的不加（标题样式已经粗了）。
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{Block, Doc, Inline, ListItem, Row};
 
@@ -140,6 +143,82 @@ fn split_tag(latex: &str) -> (String, Option<String>) {
     let tail = &inner[end + 1..];
     let out = format!("{}{}", latex[..at].trim_end(), tail);
     (out.trim().to_string(), Some(number))
+}
+
+/// 粗体里的公式：`\boldsymbol` 管不到正文字（`\text{…}`），把它们改成粗的；没有正文字的原样交回
+fn bold_prose(latex: &str) -> String {
+    use crate::math::ast::Node;
+    fn walk(row: &mut [Node]) -> bool {
+        let mut any = false;
+        for n in row {
+            any |= match n {
+                Node::Text(_, p) => {
+                    let was = p.bold;
+                    p.bold = true;
+                    !was
+                }
+                Node::Run { .. } | Node::Break | Node::Unknown(_) => false,
+                Node::Frac { num, den, .. } => walk(num) | walk(den),
+                Node::Scripts { base, sub, sup } => {
+                    walk(base)
+                        | sub.as_mut().is_some_and(|r| walk(r))
+                        | sup.as_mut().is_some_and(|r| walk(r))
+                }
+                Node::Pre { sub, sup, base } => walk(sub) | walk(sup) | walk(base),
+                Node::Root { degree, body } => {
+                    degree.as_mut().is_some_and(|r| walk(r)) | walk(body)
+                }
+                Node::Nary { sub, sup, body, .. } => {
+                    sub.as_mut().is_some_and(|r| walk(r))
+                        | sup.as_mut().is_some_and(|r| walk(r))
+                        | walk(body)
+                }
+                Node::Delim { items, .. } | Node::Lines { rows: items } => {
+                    items.iter_mut().fold(false, |a, r| walk(r) | a)
+                }
+                Node::Matrix { rows, .. } => {
+                    rows.iter_mut().flatten().fold(false, |a, r| walk(r) | a)
+                }
+                Node::Func { name, body } => walk(name) | walk(body),
+                Node::Under { body, lim } | Node::Over { body, lim } => walk(body) | walk(lim),
+                Node::Accent { body, .. }
+                | Node::Bar { body, .. }
+                | Node::Group { body, .. }
+                | Node::Arrow { body, .. }
+                | Node::Boxed(body)
+                | Node::Bundle(body)
+                | Node::Phantom(body) => walk(body),
+            };
+        }
+        any
+    }
+    let Ok(mut row) = crate::math::latex_read::parse(latex) else {
+        return latex.to_string();
+    };
+    if !walk(&mut row) {
+        return latex.to_string();
+    }
+    crate::math::latex_write::latex(&row).0
+}
+
+/// `loose` 里一处认出的公式
+const FORMULA: char = '\u{1}';
+
+/// 原文里没被反斜杠转义的 `$$` 的位置（`\$\$` 不算）
+fn unescaped_marks(t: &str) -> Vec<usize> {
+    let b = t.as_bytes();
+    let (mut i, mut out) = (0, Vec::new());
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'$' if b.get(i + 1) == Some(&b'$') => {
+                out.push(i);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    out
 }
 
 /// LaTeX 开头一截（提醒里用）
@@ -306,25 +385,53 @@ impl<'a> P<'a> {
     fn next(&mut self) -> Option<Event<'a>> {
         let e = self.ev.get(self.i).cloned();
         self.i += 1;
-        if !matches!(
-            e,
-            Some(Event::Text(_) | Event::SoftBreak | Event::HardBreak)
-        ) {
+        // 一段里的字、换行、认出的公式、行内的粗斜和链接连着算（公式在 `loose` 里记一个 FORMULA）
+        let inline = match &e {
+            Some(
+                Event::Text(_)
+                | Event::SoftBreak
+                | Event::HardBreak
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_),
+            ) => true,
+            Some(Event::Start(t)) => matches!(
+                t,
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }
+            ),
+            Some(Event::End(t)) => matches!(
+                t,
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link
+            ),
+            _ => false,
+        };
+        if !inline {
             self.flush_loose();
         }
         e
     }
 
-    /// 连着的普通字读完了：里面成对的 `$$…$$`（像公式的）没被认成公式，记提醒
+    /// 一段普通字（连着里面认出的公式）读完了：有落单的 `$$`，或成对的 `$$…$$` 中间像公式、夹着认出的公式
+    /// （pulldown-cmark 把它和别处的 `$$` 配成了一对），记提醒
     fn flush_loose(&mut self) {
         let t = std::mem::take(&mut self.loose);
-        let marks: Vec<usize> = t.match_indices("$$").map(|(i, _)| i).collect();
+        let marks = unescaped_marks(&t);
+        let shown = |s: &str| head(&s.replace(FORMULA, " "));
+        if marks.len() % 2 == 1 {
+            let a = marks[marks.len() - 1];
+            if looks_like_math(&t) || t.contains(FORMULA) {
+                self.warnings.push(format!(
+                    "这一段有落单的 $$（花括号不配对？），字照留，旁边的字可能被当成了公式：「{}」",
+                    shown(&t[a..])
+                ));
+            }
+            return;
+        }
         for [a, b] in marks.as_chunks::<2>().0 {
             let inner = &t[a + 2..*b];
-            if looks_like_math(inner) {
+            if looks_like_math(&inner.replace(FORMULA, "")) || inner.contains(FORMULA) {
                 self.warnings.push(format!(
                     "这一处像公式但没认出来（花括号不配对？），留成了字：「$${}$$」",
-                    head(inner)
+                    shown(inner)
                 ));
             }
         }
@@ -611,7 +718,13 @@ impl<'a> P<'a> {
     fn inline_event(&mut self, e: Event<'a>, out: &mut Vec<Inline>, m: Marks) {
         match e {
             Event::Text(t) => {
-                self.loose.push_str(&t);
+                // 原文（看得出反斜杠转义）：`\$` 的反斜杠不在这个字的位置里时补上
+                let span = self.spans[self.i - 1].clone();
+                let src = self.md.get(span.clone()).unwrap_or(&t);
+                if span.start > 0 && self.md.as_bytes().get(span.start - 1) == Some(&b'\\') {
+                    self.loose.push('\\');
+                }
+                self.loose.push_str(src);
                 push_text(out, &t, m)
             }
             Event::Code(t) => push_text(out, &t, Marks { code: true, ..m }),
@@ -627,11 +740,12 @@ impl<'a> P<'a> {
                 }
             }
             Event::InlineMath(t) | Event::DisplayMath(t) => {
+                self.loose.push(FORMULA);
                 let span = self.spans[self.i - 1].clone();
                 match self.formula(&t, span) {
                     // 粗体里的写成粗的（标题里的不加：标题样式已经粗了）
                     Ok(latex) if m.bold && !self.in_heading => {
-                        let bold = format!(r"\boldsymbol{{{latex}}}");
+                        let bold = format!(r"\boldsymbol{{{}}}", bold_prose(&latex));
                         let latex = if crate::math::compile(&bold).is_ok() {
                             bold
                         } else {
@@ -862,11 +976,42 @@ mod math_tests {
     }
 
     #[test]
+    fn stray_display_marks_across_formulas_are_noted() {
+        // 花括号不配对的 `$$` 被 pulldown-cmark 和后面公式的 `$$` 配成一对：按整段算
+        for md in [
+            r"a $$\frac{a}{b$$ and $$x$$ c",
+            r"a $$\frac{a}{b$$ b $$c$$ d $$\frac{e$$",
+            r"**a $$\frac{a}{b$$** and $$x$$ c",
+        ] {
+            let (_, w) = from_markdown_noted(md, &[]);
+            assert!(!w.is_empty(), "{md}");
+            assert!(w.iter().all(|x| x.contains("$$")), "{md}: {w:?}");
+        }
+        // 反斜杠转义的美元号是字面的，不报
+        for md in [
+            r"写 \$\$a+b\$\$ 字面",
+            r"写 \$$a+b\$$ 字面",
+            r"好的 $x+1$ 和 $$y$$ 再 $z$",
+            r"**粗 $x$** 和 $$y$$",
+        ] {
+            let (_, w) = from_markdown_noted(md, &[]);
+            assert!(w.is_empty(), "{md}: {w:?}");
+        }
+        assert_eq!(unescaped_marks(r"\$\$a$$b\\$$"), [5, 10]);
+    }
+
+    #[test]
     fn inline_math_in_bold_is_bold() {
         let (d, _) = from_markdown_noted("**粗 $x+1$** 和 $y$ 和 *斜 $z$*", &[]);
         assert_eq!(maths(&d), [r"\boldsymbol{x+1}", "y", "z"]);
         // 标题里的不加（样式已经粗了）
         let (d, _) = from_markdown_noted("# 题 **$E$**", &[]);
         assert_eq!(maths(&d), ["E"]);
+        // 公式里的正文字也粗
+        let (d, _) = from_markdown_noted(r"**粗 $\text{abc} x$ 粗**", &[]);
+        let m = maths(&d);
+        assert_eq!(m.len(), 1);
+        let w = crate::math::compile(&m[0]).unwrap();
+        assert!(w.latex.contains(r"\textbf{abc}"), "{}", w.latex);
     }
 }

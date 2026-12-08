@@ -218,7 +218,10 @@ impl Parser {
                 self.no_marks(&it.nodes, mark)?;
             }
             let tag = match self.tag.take() {
-                Some((tag, _)) => Some(tag),
+                Some((tag, tag_at)) => {
+                    self.tag_marks(&tag, tag_at)?;
+                    Some(tag)
+                }
                 None => qquad_tag(&mut items),
             };
             let mut row = finish(items);
@@ -271,7 +274,8 @@ pub(crate) fn amp_gap(row: &Row) -> Option<(usize, usize)> {
     None
 }
 
-/// array 的列格式：每列的对齐（`l c r`；`p{…}` `m{…}` `b{…}` 当居中）；认 `|`、`@{…}` `!{…}`（不算列）、`*{n}{…}`（重复）；
+/// array 的列格式：每列的对齐（`l c r`；`p{…}` `m{…}` `b{…}` 当居中）；认 `@{…}` `!{…}`（不算列）、`*{n}{…}`（重复）；
+/// `|` 报错（Word 的矩阵画不了列间竖线）；
 /// `at` 是 `spec` 第一个字在输入里的位置
 fn array_cols(spec: &str, at: usize) -> Res<Vec<ColJc>> {
     let cs: Vec<char> = spec.chars().collect();
@@ -308,7 +312,8 @@ fn array_cols(spec: &str, at: usize) -> Res<Vec<ColJc>> {
     while i < cs.len() {
         let c = cs[i];
         match c {
-            c if c.is_whitespace() || c == '|' => i += 1,
+            c if c.is_whitespace() => i += 1,
+            '|' => return err(at + i, "Word 的矩阵不画竖线，去掉列格式里的 |"),
             'l' | 'c' | 'r' => {
                 cols.push(match c {
                     'l' => ColJc::Left,

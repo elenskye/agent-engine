@@ -140,9 +140,11 @@ impl Parser {
             "sqrt" => {
                 let mut degree = None;
                 if self.eat(&Tok::Ch('['))? {
-                    let (items, term, _) = self.row(Stops {
-                        bracket: true,
-                        ..Stops::default()
+                    let (items, term, _) = self.deeper(at, |p| {
+                        p.row(Stops {
+                            bracket: true,
+                            ..Stops::default()
+                        })
                     })?;
                     if term != Term::Bracket {
                         return err(at, "\\sqrt[ 缺 ]");
@@ -221,8 +223,8 @@ impl Parser {
                     body: self.required(at, &full)?,
                 }
             }
-            "begin" => return self.env(at),
-            "left" => self.left(at)?,
+            "begin" => return self.deeper(at, |p| p.env(at)),
+            "left" => self.deeper(at, |p| p.left(at))?,
             "end" => return err(at, "多了 \\end（前面没有配对的 \\begin）"),
             "right" => return err(at, "\\right 没有配对的 \\left"),
             "middle" => return err(at, "\\middle 不在 \\left … \\right 里"),
@@ -589,7 +591,18 @@ impl Parser {
                             depth -= 1;
                             if depth == 0 {
                                 self.pos = n;
-                                items.push(Item::plain(vec![self.run(')')]));
+                                // `\sin(x)^2`：上下标挂在 `)` 上（和不带函数名的 `(x)^2` 一样），不留空底
+                                let close = self.run(')');
+                                let (sub, sup) = self.scripts()?;
+                                items.push(Item::plain(vec![if sub.is_none() && sup.is_none() {
+                                    close
+                                } else {
+                                    Node::Scripts {
+                                        base: vec![close],
+                                        sub,
+                                        sup,
+                                    }
+                                }]));
                                 return Ok(finish(items));
                             }
                         }

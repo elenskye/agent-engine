@@ -12,13 +12,22 @@ use crate::{NS_M, NS_W};
 
 /// 读一个公式（`m:oMath`）：树和读不准的几处（元素名、符号）
 pub fn read(omath: X) -> (Row, Vec<String>) {
-    let mut r = Reader { unsure: Vec::new() };
+    let mut r = Reader {
+        unsure: Vec::new(),
+        depth: 0,
+    };
     let row = r.row(omath);
     (row, r.unsure)
 }
 
+/// 读的时候最多套几层（每个参数、修订、内容控件各算一层）：文件是别人给的，套得再深也不能爆栈。
+/// `latex_read` 读得成的公式（[`MAX_DEPTH`](super::latex_read::MAX_DEPTH) 层以内）写成 OMML 都在这个深度以内
+pub const MAX_DEPTH: usize = super::latex_read::MAX_DEPTH + 10;
+
 struct Reader {
     unsure: Vec<String>,
+    /// 现在套了几层 `row`
+    depth: usize,
 }
 
 fn is_m(n: &X, name: &str) -> bool {
@@ -64,6 +73,21 @@ impl Reader {
     }
 
     fn row(&mut self, n: X) -> Row {
+        if self.depth >= MAX_DEPTH {
+            // 再往里不读：写成认不出的一样东西，记一次
+            if !self.unsure.iter().any(|u| u.starts_with("嵌套太深")) {
+                self.unsure
+                    .push(format!("嵌套太深：超过 {MAX_DEPTH} 层，里面的没读"));
+            }
+            return vec![Node::Unknown("deep".into())];
+        }
+        self.depth += 1;
+        let out = self.row_inner(n);
+        self.depth -= 1;
+        out
+    }
+
+    fn row_inner(&mut self, n: X) -> Row {
         let mut out: Row = Vec::new();
         for c in n.children().filter(|c| c.is_element()) {
             let ns = c.tag_name().namespace().unwrap_or("");
@@ -349,7 +373,7 @@ fn prose_of(wrpr: Option<X>, sty: Option<&str>) -> Prose {
     }
 }
 
-/// 矩阵每列的对齐（`m:mcs` 里的 `m:mc`，`m:count` 几列一组）；全居中交空的
+/// 矩阵每列的对齐（`m:mcs` 里的 `m:mc`，`m:count` 几列一组；没盖到的列居中，Word 的默认）；全居中交空的
 fn col_jcs(m: X, width: usize) -> Vec<ColJc> {
     let mut out = Vec::new();
     if let Some(mcs) = child(m, "mPr").and_then(|p| child(p, "mcs")) {
@@ -366,7 +390,7 @@ fn col_jcs(m: X, width: usize) -> Vec<ColJc> {
             out.extend(std::iter::repeat_n(jc, n));
         }
     }
-    out.truncate(width);
+    out.resize(width, ColJc::Center);
     if out.iter().all(|c| *c == ColJc::Center) {
         out.clear();
     }

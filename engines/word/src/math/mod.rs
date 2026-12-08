@@ -247,16 +247,14 @@ pub(crate) fn tag_of(latex: &str) -> Option<String> {
     None
 }
 
-/// 字面编号写成公式里的 `\tag`（Word 自己的编号写法：方程组一行，行末 `#` 后面是编号）：半角括号里只有数字、点、
-/// 连字符的（`(3.2)`）写成 `\tag{3.2}`，别的（全角括号、带「式」、带字母的）原样当正文字写成 `\tag*{（3.2）}`。
-/// 两种读回来的编号（[`tag_of`]）都和 `number` 一样
+/// 字面编号写成公式里的 `\tag`（Word 自己的编号写法：方程组一行，行末 `#` 后面是编号）：半角括号里只有数字、点的
+/// （`(3.2)`）写成 `\tag{3.2}`，别的（全角括号、带「式」、带字母、带连字符的）原样当正文字写成 `\tag*{（3.2）}`
+/// （`(2-1)` 的 `-` 在公式里是减号，Word 两边加空）。两种读回来的编号（[`tag_of`]）都和 `number` 一样
 pub fn tag_latex(number: &str) -> String {
     let n = number.trim();
     if let Some(inner) = n.strip_prefix('(').and_then(|x| x.strip_suffix(')'))
         && !inner.is_empty()
-        && inner
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+        && inner.chars().all(|c| c.is_ascii_digit() || c == '.')
         && inner.starts_with(|c: char| c.is_ascii_digit())
     {
         return format!(r"\tag{{{inner}}}");

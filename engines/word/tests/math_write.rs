@@ -77,6 +77,13 @@ const BAD: &[(&str, usize, &str)] = &[
     (r"\xrightarrow[a]{f}", 0, r"\xrightarrow"),
     (r"\xleftarrow{}", 0, r"\xleftarrow"),
     (r"\begin{array}{c} 1 & 2 \end{array}", 0, "array"),
+    // 第 9 期审核 D：列格式里的竖线、编号里的 & / #
+    (r"\begin{array}{l|r} a & b \end{array}", 15, "竖线"),
+    (r"\begin{array}{|c|} a \end{array}", 14, "竖线"),
+    (r"x \tag*{A\#B}", 9, "#"),
+    (r"x \tag{a\&b}", 8, "&"),
+    (r"a \tag*{A\&B}", 9, "&"),
+    (r"\begin{aligned} x&=1 \tag{1\#2} \end{aligned}", 27, "#"),
 ];
 
 fn canon(input: &'static str, want: &'static str) -> &'static str {
@@ -705,6 +712,113 @@ fn reads_word_written_shapes() {
     assert_ne!(math::tokens(r"\int f(x)dx"), math::tokens(r"\int{f(x)dx}"));
 }
 
+/// 第 9 期审核 D：函数名圆括号后的上下标、列格式没盖满、空的作用对象
+#[test]
+fn review_d_shapes_round_trip() {
+    // M1：上下标挂在 `)` 上，不出底是空的上标
+    fn empty_base(row: &Row) -> bool {
+        row.iter().any(|n| match n {
+            Node::Scripts { base, .. } if base.is_empty() => true,
+            Node::Func { name, body } => empty_base(name) || empty_base(body),
+            Node::Scripts { base, .. } => empty_base(base),
+            _ => false,
+        })
+    }
+    for input in [r"\sin(x)^2", r"\det(A)^{-1}", r"\exp(x)^2", r"\Pr(X)_i^2"] {
+        let w = math::compile(input).unwrap();
+        assert!(!empty_base(&w.row), "{input}: {:?}", w.row);
+        assert!(!w.latex.contains("{}^"), "{input}: {}", w.latex);
+    }
+    let read = |xml: &str| {
+        let full = format!(r#"<m:oMath xmlns:m="{NS_M}" xmlns:w="{NS_W}">{xml}</m:oMath>"#);
+        let doc = roxmltree::Document::parse(&full).unwrap();
+        math::latex_of(doc.root_element()).0
+    };
+    let r = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
+    // M2：m:mcs 只盖一列，没盖到的居中补齐，读出的 array 再写得回去
+    let m = format!(
+        r#"<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="1"/><m:mcJc m:val="left"/></m:mcPr></m:mc></m:mcs></m:mPr><m:mr><m:e>{}</m:e><m:e>{}</m:e><m:e>{}</m:e></m:mr></m:m>"#,
+        r("a"),
+        r("b"),
+        r("c")
+    );
+    let latex = read(&m);
+    assert_eq!(latex, r"\begin{array}{lcc} a & b & c \end{array}");
+    assert_eq!(
+        math::tokens(&math::compile(&latex).unwrap().latex),
+        math::tokens(&latex)
+    );
+    // M3：作用对象空、后面还有东西：写 `{}`，读回还是空的作用对象
+    let nary = format!(
+        r#"<m:nary><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e/></m:nary>{}"#,
+        r("0"),
+        r("1"),
+        r("fdx")
+    );
+    let latex = read(&nary);
+    assert_eq!(latex, r"\int_{0}^{1}{}fdx");
+    let w = math::compile(&latex).unwrap();
+    assert_eq!(math::tokens(&w.latex), math::tokens(&latex));
+    assert!(
+        matches!(&w.row[0], Node::Nary { body, .. } if body.is_empty()),
+        "{:?}",
+        w.row
+    );
+    let w = math::compile(r"\int_0^1{} f\,dx").unwrap();
+    let again = math::compile(&w.latex).unwrap();
+    assert_eq!(math::tokens(&again.latex), math::tokens(&w.latex));
+    // 后面截断的照旧不写 `{}`
+    assert_eq!(
+        math::compile(r"\int_0^1{} = 0").unwrap().latex,
+        r"\int_{0}^{1}=0"
+    );
+    // L3：编号里的 `-` 不写成减号（走正文字），读回的编号照旧
+    let w = math::compile_numbered("x=1", "(2-1)").unwrap();
+    assert!(w.latex.contains(r"\tag*{(2-1)}"), "{}", w.latex);
+    assert!(!format!("{:?}", w.row).contains('−'), "{:?}", w.row);
+    assert!(
+        math::compile_numbered("x=1", "(3.1)")
+            .unwrap()
+            .latex
+            .contains(r"\tag{3.1}")
+    );
+    // L5：Word 自己的「几行各带编号」（编号和 # 在同一个 m:t、全角括号的正文字）读出来再写两遍稳定、编号不丢
+    for xml in [
+        format!(
+            "<m:eqArr><m:e>{}</m:e><m:e>{}</m:e></m:eqArr>",
+            r("a#(1)"),
+            r("b#(2-1)")
+        ),
+        format!(
+            r#"<m:eqArr><m:e>{}<m:r><m:rPr><m:nor/></m:rPr><m:t>（2）</m:t></m:r></m:e><m:e>{}</m:e></m:eqArr>"#,
+            r("a&amp;=1#"),
+            r("b&amp;=2#(3)")
+        ),
+    ] {
+        let latex = read(&xml);
+        assert!(!latex.contains(r"\quad\quad"), "{latex}");
+        let first = math::compile(&latex).unwrap_or_else(|e| panic!("{latex}：{e}"));
+        assert_eq!(math::tokens(&first.latex), math::tokens(&latex), "{latex}");
+        let again = math::compile(&first.latex).unwrap();
+        assert_eq!(math::tokens(&again.latex), math::tokens(&first.latex));
+        let tags = format!("{:?}", first.row).matches('#').count();
+        assert_eq!(tags, 2, "{latex}");
+    }
+    for input in [
+        r"\begin{aligned}a&=b \tag{1}\\c&=d \tag{x>0}\end{aligned}",
+        r"\begin{aligned}a&=b \tag{1}\\c&=d \tag*{（2）}\end{aligned}",
+        r"\begin{aligned}a&=b \tag{1}\\c&=d \tag{2-1}\end{aligned}",
+    ] {
+        let first = math::compile(input).unwrap();
+        let again = math::compile(&first.latex).unwrap_or_else(|e| panic!("{input}：{e}"));
+        assert_eq!(
+            math::tokens(&again.latex),
+            math::tokens(&first.latex),
+            "{input}"
+        );
+    }
+}
+
 /// 在 2 MB 栈的线程里跑（App 在这样的线程里调）
 fn small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
@@ -763,6 +877,140 @@ fn deepest_allowed_fits_in_small_stack() {
             }
             assert!(deepest >= 20, "{deepest}");
         }
+    });
+}
+
+#[test]
+fn nested_names_and_operators_are_refused_without_overflow() {
+    // 函数名取下一样东西当自变量、大型运算符贪心取作用对象：一层套一层也算进嵌套层数
+    small_stack(|| {
+        for input in [
+            r"\sin".repeat(400) + " x",
+            r"\int".repeat(400) + " f",
+            r"\sum_i".repeat(400) + " x",
+            r"\log".repeat(400) + " x",
+            r"\sin\int\sum_i\lim_{n}\max".repeat(100) + " x",
+            r"\sin(".repeat(400) + "x" + &")".repeat(400),
+            r"\int\sin x".repeat(400),
+        ] {
+            match math::compile(&input) {
+                Err(Error::BadLatex { at: Some(_), what }) => {
+                    assert!(what.contains("嵌套太深"), "{what}")
+                }
+                other => panic!("{}…：{other:?}", &input[..20]),
+            }
+        }
+    });
+}
+
+#[test]
+fn nested_names_within_the_limit_still_compile() {
+    small_stack(|| {
+        for input in [
+            r"\sin".repeat(20) + " x",
+            r"\int".repeat(20) + " f",
+            r"\sum_i".repeat(20) + " x",
+            r"\sin\int".repeat(10) + " x",
+        ] {
+            let w = math::compile(&input).unwrap_or_else(|e| panic!("{input}：{e}"));
+            let again = math::compile(&w.latex).unwrap();
+            assert_eq!(math::tokens(&again.latex), math::tokens(&w.latex));
+        }
+        // 一直写到上限报错，上限以内的都写得成、读得回
+        let gens: [fn(usize) -> String; 3] = [
+            |n| r"\sin".repeat(n) + " x",
+            |n| r"\int".repeat(n) + " f",
+            |n| r"\sum_i\sin".repeat(n) + " x",
+        ];
+        for g in gens {
+            let mut deepest = 0;
+            for n in 1..=200 {
+                match math::compile(&g(n)) {
+                    Ok(_) => deepest = n,
+                    Err(Error::BadLatex { what, .. }) if what.contains("嵌套") => break,
+                    Err(e) => panic!("{}：{e}", g(n)),
+                }
+            }
+            assert!(deepest >= 20, "{deepest}");
+        }
+    });
+}
+
+#[test]
+fn heavy_nesting_near_the_limit_fits_in_small_stack() {
+    // 环境、`\left`、`\sqrt[…]` 每层用的栈多：套到上限附近（以前 80、100 层就爆栈）要么写得成，要么报「嵌套太深」
+    small_stack(|| {
+        let gens: [fn(usize) -> String; 7] = [
+            |n| nested(r"\left(", "x", r"\right)", n),
+            |n| nested(r"\begin{matrix}", "x", r"\end{matrix}", n),
+            |n| nested(r"\begin{aligned}", "x", r"\end{aligned}", n),
+            |n| nested(r"\begin{cases}", "x", r"\end{cases}", n),
+            |n| nested(r"\sqrt[", "x", "]{x}", n),
+            |n| nested(r"\sin\left(", "x", r"\right)", n),
+            |n| nested(r"\sum_i\begin{pmatrix}", "x", r"\end{pmatrix}", n),
+        ];
+        for g in gens {
+            for n in [20, 40, 60, 80, 99, 150] {
+                match math::compile(&g(n)) {
+                    Ok(_) => assert!(n < 99, "{}", g(n)),
+                    Err(Error::BadLatex { what, .. }) if what.contains("嵌套太深") => {
+                        assert!(n > 20, "{}", g(n))
+                    }
+                    Err(e) => panic!("{}：{e}", g(n)),
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn deep_omml_is_read_without_overflow() {
+    // 别人给的文件里套得很深的公式：读出来记「嵌套太深」，不爆栈
+    let deep = |open: &str, close: &str, n: usize| {
+        format!(
+            r#"<m:oMath xmlns:m="{NS_M}" xmlns:w="{NS_W}">{}<m:r><m:t>x</m:t></m:r>{}</m:oMath>"#,
+            open.repeat(n),
+            close.repeat(n)
+        )
+    };
+    small_stack(move || {
+        for xml in [
+            deep("<m:f><m:num>", "</m:num><m:den/></m:f>", 5000),
+            deep("<m:func><m:fName/><m:e>", "</m:e></m:func>", 5000),
+            deep("<m:nary><m:e>", "</m:e></m:nary>", 5000),
+            deep("<m:d><m:e>", "</m:e></m:d>", 5000),
+            deep("<w:ins>", "</w:ins>", 5000),
+            deep("<m:oMath>", "</m:oMath>", 5000),
+            deep("<m:m><m:mr><m:e>", "</m:e></m:mr></m:m>", 5000),
+            deep("<m:eqArr><m:e>", "</m:e></m:eqArr>", 5000),
+            deep("<m:sSup><m:e>", "</m:e><m:sup/></m:sSup>", 5000),
+            deep(
+                "<m:d><m:e><m:limLow><m:e>",
+                "</m:e><m:lim/></m:limLow></m:e></m:d>",
+                3000,
+            ),
+            deep("<m:rad><m:deg>", "</m:deg><m:e/></m:rad>", 5000),
+            deep("<m:box><m:e>", "</m:e></m:box>", 5000),
+            deep(
+                r#"<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr><m:e><m:eqArr><m:e>"#,
+                "</m:e></m:eqArr></m:e></m:d>",
+                3000,
+            ),
+            deep("<w:sdt><w:sdtContent>", "</w:sdtContent></w:sdt>", 5000),
+        ] {
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let (latex, unsure) = math::latex_of(doc.root_element());
+            assert!(
+                unsure.iter().any(|u| u.contains("嵌套太深")),
+                "{unsure:?} {}",
+                &latex[..latex.len().min(80)]
+            );
+        }
+        // 合理的深度照旧读得出
+        let xml = deep("<m:f><m:num>", "</m:num><m:den/></m:f>", 20);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let (_, unsure) = math::latex_of(doc.root_element());
+        assert!(unsure.is_empty(), "{unsure:?}");
     });
 }
 

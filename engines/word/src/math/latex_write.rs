@@ -9,7 +9,8 @@
 //! - 矩阵的列不是全居中的写成 `array`，列格式 `l c r`。
 //! - 方程组、对齐的几行（`m:eqArr`）写成 `aligned`，行里的 `&` 照原样是对齐点。
 //! - 大型运算符 `\sum_{i=1}^{n} x`（上下限在旁边还是上下不分）：作用对象是一样东西、后面又是读的时候会截断的
-//!   （关系、加减、逗号、`\quad`、正文字、右括号、末尾）才不加花括号，不然加（读的时候作用对象一律贪心）。
+//!   （关系、加减、逗号、`\quad`、正文字、右括号、末尾）才不加花括号，不然加（读的时候作用对象一律贪心）；
+//!   作用对象空、后面又不截断的写 `{}`（`\int_{0}^{1}{}f`）。
 //! - 函数 `\sin{x}`（自变量总带花括号），LaTeX 没有的函数名写成 `\operatorname{…}`；`\lim_{x \to 0}`、`\max^{n}`；
 //!   下限、上限的底不是函数名时写成 `\underset`、`\overset`。不在 `m:func` 里的正体函数名后面跟着读的时候会被当成
 //!   自变量的东西时写成 `\mathrm{sin}`（`\sin x` 读的时候是函数）。
@@ -197,6 +198,28 @@ fn split_tag(row: &Row) -> (Row, Option<Row>) {
         }
     }
     (row.clone(), None)
+}
+
+/// 一行只有字（普通字、正文字、一对圆括号里的字）：交回连起来的字
+fn plain_text(row: &Row) -> Option<String> {
+    let mut out = String::new();
+    for n in row {
+        match n {
+            Node::Run { text, .. } | Node::Text(text, _) => out.push_str(text),
+            Node::Delim {
+                open: Some('('),
+                close: Some(')'),
+                items,
+                ..
+            } if items.len() == 1 => {
+                out.push('(');
+                out.push_str(&plain_text(&items[0])?);
+                out.push(')');
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 /// 一行是不是一样东西（做上下标的底、运算符的作用对象时不用加花括号）
@@ -470,13 +493,16 @@ impl Writer {
                 if let Some(x) = sup {
                     s += &format!("^{}", self.braced(x));
                 }
-                if !body.is_empty() {
-                    if is_atom(body) && open_end {
-                        s += " ";
-                        join(&mut s, self.render(body).trim());
-                    } else {
-                        s += &self.braced(body);
+                if body.is_empty() {
+                    // 作用对象空、后面的东西读的时候会被取进去：写 `{}`
+                    if !open_end {
+                        s += "{}";
                     }
+                } else if is_atom(body) && open_end {
+                    s += " ";
+                    join(&mut s, self.render(body).trim());
+                } else {
+                    s += &self.braced(body);
                 }
                 self.push(&s);
             }
@@ -528,7 +554,7 @@ impl Writer {
                         .map(|(r, t)| {
                             let body = self.lines(std::slice::from_ref(r));
                             match t {
-                                Some(t) => format!(r"{body} \qquad {}", self.render(t).trim()),
+                                Some(t) => format!(r"{body} \qquad {}", self.row_tag(t)),
                                 None => body,
                             }
                         })
@@ -647,6 +673,25 @@ impl Writer {
             return format!(r"\tag*{{{}}}", text_escape(s.trim()));
         }
         format!(r"\tag*{{{}}}", self.render(t).trim())
+    }
+
+    /// 几行各带编号时一行的编号（写在 `\qquad` 后面）：编号的样子（`equations::number_re`）写成读得回编号的写法——
+    /// 半角括号的 `\left(X\right)`，别的（全角括号、带「式」）`\text{…}`；不是编号样子的照写（读回来是那一行的内容）
+    fn row_tag(&mut self, t: &Row) -> String {
+        if let Some(s) = plain_text(t) {
+            let s = s.trim();
+            if crate::equations::number_re().is_match(s) {
+                if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+                    let inner = vec![Node::Run {
+                        text: inner.replace('−', "-"),
+                        style: Style::default(),
+                    }];
+                    return format!(r"\left({}\right)", self.render(&inner).trim());
+                }
+                return format!(r"\text{{{}}}", text_escape(s));
+            }
+        }
+        self.render(t).trim().to_string()
     }
 
     /// 上下括号、箭头
@@ -774,14 +819,22 @@ impl Writer {
                     }
                 }
             };
-        for c in text.chars() {
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            // 两个 em 空白写成 `\qquad`（读回来是它；几行各带编号时编号前面的就是它）
+            let qquad = c == '\u{2003}' && chars.peek() == Some(&'\u{2003}');
+            if qquad {
+                chars.next();
+            }
             let (c, font, weight) = match symbols::math_alnum(c) {
                 Some((b, f, bold, italic)) if symbols::latex_of(c).is_none() => {
                     (b, f, weight_of(bold, italic))
                 }
                 _ => (c, style.font, style.weight),
             };
-            let (wrapper, piece): (Option<&'static str>, String) = if c == ' ' {
+            let (wrapper, piece): (Option<&'static str>, String) = if qquad {
+                (None, r"\qquad".to_string())
+            } else if c == ' ' {
                 (None, " ".into())
             } else if c == '&' && self.in_lines {
                 (None, "&".into())
@@ -977,7 +1030,10 @@ mod tests {
             rows: vec![vec![run("a&=1#(1)")], vec![run("b&=2#(2)")]],
         };
         let s = l(vec![two]).0;
-        assert!(!s.contains(r"\tag") && s.contains(r"\qquad (1)"), "{s}");
+        assert!(
+            !s.contains(r"\tag") && s.contains(r"\qquad \left(1\right)"),
+            "{s}"
+        );
         // 正文字的编号
         let text = Node::Lines {
             rows: vec![vec![

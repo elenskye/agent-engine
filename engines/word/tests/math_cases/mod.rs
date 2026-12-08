@@ -193,11 +193,8 @@ pub const CASES: &[(&str, &str, &str)] = &[
     ("textrm", r"\textrm{当}x>0", r"\text{当}x>0"),
     ("cjk_bare", "x为实数", r"x\text{为实数}"),
     // 空白
-    (
-        "spaces",
-        r"a\,b\:c\;d\quad e\qquad f",
-        r"a\,b\:c\;d\quad e\quad\quad f",
-    ),
+    ("spaces", r"a\,b\:c\;d\quad e\qquad f", ""),
+    ("quad_quad", r"e\quad\quad f", r"e\qquad f"),
     ("negative_space", r"a\!b", "ab"),
     ("tilde_space", "a~b", ""),
     ("control_space", r"a\ b", "a b"),
@@ -366,7 +363,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     ("interval", r"x\in[0,1)", ""),
     (
         "array_hline",
-        r"\begin{array}{c|c} a & b \\ \hline c & d \end{array}",
+        r"\begin{array}{cc} a & b \\ \hline c & d \end{array}",
         r"\begin{matrix} a & b \\ c & d \end{matrix}",
     ),
     (
@@ -416,7 +413,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     (
         "qquad_not_number",
         r"\begin{aligned} x&=1 \qquad \left(x>0\right) \\ y&=2 \end{aligned}",
-        r"\begin{aligned} x&=1\quad\quad\left(x>0\right) \\ y&=2 \end{aligned}",
+        r"\begin{aligned} x&=1\qquad\left(x>0\right) \\ y&=2 \end{aligned}",
     ),
     (
         "qquad_number",
@@ -441,7 +438,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
     ),
     (
         "array_at",
-        r"\begin{array}{@{}l|r@{\,}} a & b \end{array}",
+        r"\begin{array}{@{}lr@{\,}} a & b \end{array}",
         r"\begin{array}{lr} a & b \end{array}",
     ),
     ("text_cr", "\\text{a\rb}", r"\text{a b}"),
@@ -538,4 +535,9 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"f(x)=\begin{cases} 1, & x>0 \\ 0, & x\le 0 \end{cases} \tag{4}",
         r"f(x)=\begin{cases} 1, & x>0 \\ 0, & x\leq 0 \end{cases} \tag{4}",
     ),
+    // 第 9 期审核：函数名的圆括号自变量后面跟上下标
+    ("sin_paren_sup", r"\sin(x)^2", r"\sin{(x)^{2}}"),
+    ("det_paren_sup", r"\det(A)^{-1}", r"\det{(A)^{-1}}"),
+    ("exp_paren_sup", r"\exp(x)^2 + 1", r"\exp{(x)^{2}}+1"),
+    ("log_paren_sub", r"\log(n)_i", r"\log{(n)_{i}}"),
 ];
