@@ -1,45 +1,50 @@
 # HANDOFF
 
-更新于 2026-12-08。**1.2.0 第 5 期做完了**（Excel 图表补全、图片，没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。装着的 `engine` 是 1.1.1，没重装：新工具等 1.2.0 发版、两家 App 换钉以后一起上。下一步是第 6 期（Excel 收口），等站主说开。
+更新于 2026-12-08。**Excel：1.2.0 第 6 期做完了**（Excel 收口；没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。Excel 的 1.2.0 几期（第 2–6 期）到此做完，下一步是第 7 期（接 Pomelo 的 Excel），等站主说开。装着的 `engine` 是 1.1.1，没重装：新工具等 1.2.0 发版、两家 App 换钉以后一起上。Word 的进度见下面「Word」一节。
 
-## 这一轮做了什么
+## Excel 这一轮做了什么
 
-细目见 `CHANGELOG.md`「1.2.0」第 5 期；决定 `engines/excel/docs/decisions/0016`（站主定的三样：新工具 `excel_image`、图片只认本机文件路径、组合图每个系列可选类型和次坐标轴；「替站主选的」是这一轮替站主选的，请过目），做法和 Excel 验收的结论 `engines/excel/docs/design.md` §7.8。
+细目见 `CHANGELOG.md`「1.2.0」第 6 期；决定 `engines/excel/docs/decisions/0017`（「替站主选的」和「实现时补定的」是这一轮替站主选的，请过目），做法 `engines/excel/docs/design.md` §7.9。分四块：块 1 主会话派一个 Opus 子代理先做、提交；块 2、3 两个子代理在各自的 worktree 里并行，主会话合回；最后一块真实文件全量核对和文档。按站主要求没派审核子代理。
 
-- **`excel_chart`**：新类型面积、散点；组合图（`series[].type`、`secondary`）；图例、轴标题、数据标签、系列颜色、数字格式，新建和改都能给；换类型留着隐藏的系列（修了原来会丢的 Bug）；组合里的图能删（组合的位置不动，剩一个也留着组合）。
-- **`excel_edit`**：在图的数据最后一行（列）后面加行（列），图的范围跟着扩并提醒。
-- **新工具 `excel_image`**：插入本机的 PNG、JPEG、GIF（路径受调用方允许读的范围管），换图（框不变或按新图比例），删图；`excel_outline` 列出图片。
-- **共用件**：图表和图片的 drawing 读写挪进 `src/drawing.rs`。
-- **样本**：新 `xlsx/gallery.xlsx` 和图片样本（代码生成）；`samples/fixed/gallery.xlsx` 是站主同意后 Excel 另存的。
-- 按站主要求这期没派审核子代理；整版的审查站主另开会话。
+- **`items`**：七个改文件的工具结果里每处一条（`op`、`index`、`follow`、`kind`、`sheet`、`at`、`before`、`after`、`count`、`status` ok / warning / rejected、`notes`、`text`），和 `preview`、`rejected`、`warnings` 并存，给第 7 期 Pomelo 的确认卡片用；请求、结果的 Rust 类型都能序列化（新 `CreateRequest`）。
+- **同一张表一批里能既增删行又增删列**（CSV、TSV 也放开）。
+- **复制工作表**带图表（改指新表）、图片（共用图片数据）、备注、表格对象（改名「明细2」）；透视表、新式批注、控件、切片器等仍拒绝。
+- **`.xlsm`**：删表、复制表借真 Excel 验过（两份公开测试文件，`local/excel/xlsm/`，站主同意下载）：宏禁用时打得开、别的模块代码不变，放行并提醒「表模块里的宏不跟着删 / 复制」。
+- **命名空间前缀**（`x:`）的工作表能改；新图里表名的引号和格子公式统一（汉字表名不加）；**1904** 日期系统上建透视表的核对修了。
+- **核对补盲点**：列宽、条件格式和数据验证的公式、图表除引用外不变；没动的表跳过逐格比。
+- **大表**（14 MB）：设一整列 6.8 → 3.7 秒、改 3 格 6.7 → 3.5 秒、加一行 8.6 → 4.8 秒，别的都在 5 秒内（0017「大表量下来」）。
+- **真实文件全量核对**（`tests/real.rs` 的 `real_writes`）：29 份文件、337 次改动，255 次交出文件、82 次有原因地拒绝，没有崩溃和核对失败；找出并修了 5 个 Bug（多表公式的排序和填充、复制带内部链接的 drawing、表格对象筛选按钮、图表页、UTF-16 的 customXml），每个带生成样本的测试。
+- **文档**：design、toolkit、README、Excel 的 `CLAUDE.md`、SKILL 合了一遍；0008、0011、0012 里被后来改掉的说法标了「见 …」。
 
-改的文件：`engines/excel/` 下 `src/`（新 `drawing.rs`、`image.rs`、`image/`、`chart/{combo,style}.rs`、`verify/{chart_doc,images}.rs`、`samples/gallery.rs`；重写 `chart/apply.rs`，改了 `chart.rs`、`chart/{build,model}.rs`、`edit/ooxml/{charts,notes}.rs`、`book.rs`、`tools.rs`、`verify.rs`、`verify/charts.rs` 等）、`tools/excel_{image,chart,outline,edit}.json`、`tests/`（新 `chart_more`、`images`、`office_visuals`，改了 `chart`、`tools`、`rules`、`baseline`、`common`；baseline 新增 gallery 两份）、`samples/fixed/gallery.xlsx`、`docs/{design.md,toolkit.md,decisions/0016}`、`samples/README.md`、`README.md`、`CLAUDE.md`；`skills/engine-excel/SKILL.md`；`cli/tests/engine.rs`；`CHANGELOG.md`、`ROADMAP.md`。
+提交：`dff1aca`（块 1）、`d7e26e3`（块 2）、`719a167`（块 3）、`f12479f`（真实文件、文档）、本轮收尾一笔（HANDOFF、ROADMAP）。
 
-## 测试
+## Excel 测试
 
-- `./scripts/check.sh`：全部通过；加了 `fixed/gallery.xlsx` 和它的 baseline 以后又跑 `./scripts/check.sh excel`，全过。
-- 真 Excel（`cargo test -p engine-excel --features samples --test office --test office_objects --test office_tables --test office_visuals -- --ignored --test-threads=1`，站主同意后跑的）：16 个全过，第 2–5 期一起。第 5 期 4 个：新建书上的散点、面积、组合图（次坐标轴、数据标签、图例、颜色、数字格式）、换类型、删组合里的图、末尾加行扩图；Excel 存过的 gallery 上改图、插图、换图、删共用数据的图、增删行列后图片跟着挪。打开都不修复、读回对。没有弹框。
-- 没跑：真实文件的批量核对；两家 App 的 `pnpm check`（没改 App）。
+- `./scripts/check.sh`：全部通过（最后一块做完以后跑的）。
+- 真 Excel（`ENGINE_EXCEL_REAL` 指 `local/excel`，`cargo test -p engine-excel --features samples --test office --test office_objects --test office_tables --test office_visuals --test office_wrap --test office_xlsm -- --ignored --test-threads=1`，站主同意后跑的）：21 个全过，第 2–6 期一起；没有弹框。
+- 真实文件批量核对（`cargo test -p engine-excel --features samples --test real -- --ignored --test-threads=1`）：8 个全过，报告 `local/excel/real-report.txt`。
+- 没跑：两家 App 的 `pnpm check`（没改 App）。
 
-## 已知问题
+## Excel 已知问题
 
-- 删图时「图片数据还给图片 N 用着」只点第一张还在用的图；换图的「框不变」提醒只在读得出显示大小时给。
-- 不看 JPEG 的 EXIF 方向，图按 96 DPI 算大小（0016）。
-- 第 4 期的：分组项和部分总计表头 Excel 刷新时按界面语言重写；`excel_read`、`excel_calc`、`excel_pages` 不刷新用户文件里原来就等着刷新的透视表；改列名、改表格名、删表格时超链接 `location` 里的结构化引用不跟着改。
-- 1904 日期系统的工作簿：筛选、查询比日期时可能筛错（第 6 期收口时修）。
+- `excel_edit` 读整份模型仍是大表上最贵的一步（1–2 秒）；大部件压缩低一档，文件比原来的第 6 档大一成多（0017「已知」）。
+- 条件格式「按格子的值比」写成日期字时照文字比，日期格子比不上（0017「已知」）。
+- `.xlsm` 删表后表模块留在 VBA 工程里、复制的表没有模块；用户启用宏后 Excel 怎么处理没验。
+- 跨几张表的公式（`SUM(一:三!C5)`）挡增删行列和改了跨度的表操作。
+- 第 4、5 期的：分组项和部分总计表头 Excel 刷新时按界面语言重写；`excel_read`、`excel_calc`、`excel_pages` 不刷新用户文件里原来就等着刷新的透视表；改列名、改表格名、删表格时超链接 `location` 里的结构化引用不跟着改；不看 JPEG 的 EXIF 方向。
 - 概况不标「读不懂的备注」；改名、删名称时 `docProps/app.xml` 里的名称列表不跟着改。
 - 用户自己的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` / `excel_stuck`。
-- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「App 升级要改什么」；排了期的见 `ROADMAP.md`「1.2.0」，不修的见「已知局限」。
+- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「App 升级要改什么」；不修的见 `ROADMAP.md`「已知局限」。
 
-## 等站主
+## Excel 等站主
 
-- 过目 0016「替站主选的」（尤其：条形图只和条形图组合；删组合里的图不取消组合；图片按 96 DPI、不看 EXIF 方向；换图去掉裁剪）。
-- **推**：本仓库 `main`（这期没有新 tag）。
-- 说「开第 6 期」再开。验收：`ROADMAP.md`「用户验收清单」。
+- 过目 0017「替站主选的」「实现时补定的」（尤其：`items` 和预览并存、勾选单位是请求里的一项；复制表时表格对象改名、图片共用数据；`.xlsm` 放行并提醒）。
+- **推**：本仓库 `main`（没有新 tag）。
+- 说「开第 7 期」再开（动 Pomelo：开工时列出给 Pomelo 加功能、改看得见的行为的几处给站主看）。
 
-## 下一步
+## Excel 下一步
 
-- 第 6 期：Excel 收口（`items` 接口、复制带对象的表、核对补盲点、大表提速、`.xlsm` 借 Excel 验、命名空间前缀、真实文件全量核对）。
+- 第 7 期：接 Pomelo 的 Excel（柚子写表换成引擎，确认卡片用 `items`）；Pith 新工具的状态行和插件说明。
 
 ## Word（第 8–14 期；每期在自己的 worktree 分支上做，做完合回 `main`）
 
