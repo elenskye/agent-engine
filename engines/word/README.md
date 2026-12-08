@@ -10,6 +10,7 @@ Word 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）。App 把 .docx �
 - **批注、修订**：加批注、回复、标已解决、删（`word_comment`）；接受、拒绝修订，按编号、全部、按作者、按段（`word_revise`）；列出都在 `word_read`。
 - **排版**：按规范排版（Pith 的排版原样搬来，逐字节一样），加目录、编号公式、四线表、表注、脚注分隔线（`word_format`）；改样式和页面（`word_style`）；只检查的项，全文字数和 Word 一字不差（`word_check`）。改文件前都用另一个解析器独立核对。
 - **公式**：读成 LaTeX（`word_math`，`word_read` 的段说明里也带），MathType 这类嵌入对象列出来；LaTeX 写成 Word 公式（`word_math_edit`：独立、行内、带编号的插入（编号是 Word 自己的写法，在公式里、靠右），替换、删、改编号；`word_create` 的 Markdown 里 `$…$`、`$$…$$` 写成真公式），写进去的读回来比过。
+- **脚注、尾注**：在某段某几个字后面加，整条换字，连正文里的引用删；没有脚注部件、样式就补上，结果给 Word 显示的号（`word_note`）。
 - **还要做**（根 `ROADMAP.md`「1.2.0」第 10–14 期）：对比和清稿、表格、图片、模板和域、页图。
 
 Word 插件和引文留在 Pith。设计见 `docs/design.md`，接线见 `docs/toolkit.md`。

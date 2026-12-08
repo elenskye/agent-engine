@@ -1470,3 +1470,147 @@ fn the_table_files_for_word_build() {
         assert!(!table_rows(bytes).is_empty(), "{name}");
     }
 }
+
+/// 第 12 期：加、改、删过脚注尾注的几份（名字，字节）：脚注样本上加（拆 run、格子里、尾注）一份、改和删一份，
+/// 没有脚注部件的样本上新建两种部件，带圈编号的样本上加一条；再加 `real_notes` 存在 `local/tmp/word/notes/` 的（有就带上）
+fn note_files() -> Vec<(String, Vec<u8>)> {
+    use engine_word::notes::{self, NoteOp};
+    let run = |doc: &Document, v: serde_json::Value| {
+        let ops: Vec<NoteOp> = serde_json::from_value(v).unwrap();
+        let out = notes::apply(doc, &ops, &engine_core::Cancel::new()).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        out.bytes
+    };
+    let open = |b: Vec<u8>| Document::open(&b).unwrap();
+    let full = open(samples::build_notes().write().unwrap());
+    let none = open(samples::build_notes_none().write().unwrap());
+    let circled = open(samples::build_notes_circled().write().unwrap());
+    let mut files = vec![
+        (
+            "notes-added".to_string(),
+            run(
+                &full,
+                serde_json::json!([
+                    {"op": "add", "para": 2, "starts_with": "第一段", "after": "加粗", "text": "拆开的 run"},
+                    {"op": "add", "para": 7, "starts_with": "格子一", "text": "格子里的\n两段"},
+                    {"op": "add", "kind": "endnote", "para": 15, "starts_with": "结尾", "text": "新尾注"}
+                ]),
+            ),
+        ),
+        (
+            "notes-edited-deleted".to_string(),
+            run(
+                &full,
+                serde_json::json!([
+                    {"op": "edit", "note": 3, "text": "改过的脚注"},
+                    {"op": "delete", "note": 1},
+                    {"op": "delete", "note": 2},
+                    {"op": "delete", "kind": "endnote", "note": 1}
+                ]),
+            ),
+        ),
+        (
+            "notes-new-parts".to_string(),
+            run(
+                &none,
+                serde_json::json!([
+                    {"op": "add", "para": 2, "starts_with": "这是第一段", "after": "加粗", "text": "第一条脚注"},
+                    {"op": "add", "kind": "endnote", "para": 3, "starts_with": "第二段", "text": "第一条尾注"}
+                ]),
+            ),
+        ),
+        (
+            "notes-circled".to_string(),
+            run(
+                &circled,
+                serde_json::json!([{"op": "add", "para": 15, "starts_with": "结尾", "text": "最后一条"}]),
+            ),
+        ),
+    ];
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/notes");
+    if let Ok(dir) = std::fs::read_dir(&real) {
+        let mut list: Vec<PathBuf> = dir.flatten().map(|e| e.path()).collect();
+        list.sort();
+        for p in list
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+        {
+            let name = format!("real-{}", p.file_stem().unwrap().to_string_lossy());
+            files.push((name, std::fs::read(&p).unwrap()));
+        }
+    }
+    files
+}
+
+/// 引擎读到的脚注、尾注条数
+fn note_counts(bytes: &[u8]) -> (usize, usize) {
+    let r = Document::open(bytes)
+        .unwrap()
+        .read(&ReadOptions::ALL)
+        .unwrap();
+    (r.counts.footnotes, r.counts.endnotes)
+}
+
+/// 借本机 Word 打开加、改、删过脚注尾注的文件（1.2.0 第 12 期，站主手动跑）：不弹修复，
+/// Word 数到的脚注、尾注条数和引擎读的一样
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edited_notes -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_edited_notes() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  return ((count of footnotes of d) as text) & "," & ((count of endnotes of d) as text)
+end tell
+end timeout
+end run"#;
+    let files = note_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let (f, e) = note_counts(bytes);
+        let want = format!("{f},{e}");
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) if s.trim() == want => println!("✓ {name}：脚注、尾注 {want}"),
+            Ok(s) => {
+                failed += 1;
+                println!("✗ {name}：Word 数到脚注、尾注 {}，该是 {want}", s.trim());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来、读得回去
+#[test]
+fn the_note_files_for_word_build() {
+    let counts: Vec<(usize, usize)> = note_files()
+        .iter()
+        .take(4)
+        .map(|(_, b)| note_counts(b))
+        .collect();
+    assert_eq!(counts, [(6, 3), (2, 1), (1, 1), (5, 2)]);
+}

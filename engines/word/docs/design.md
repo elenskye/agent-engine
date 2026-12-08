@@ -29,6 +29,7 @@
 | `word_clean` | 1.2.0 第 10 期 | 清稿：接受或拒绝全部修订、删全部批注、去掉隐藏文字、清作者和元数据，各项可关（§12.10，`decisions/0018`） | 新字节 |
 | `word_table` | 1.2.0 第 11 期 | 改表格：加删行列（删的编号 `which`，加列的字 `texts`）、改格子的字（`set_cells`）、插整张新表（默认三线表，可带表题）、删整张表（连表题）（§12.4，`decisions/0020`） | 新字节 |
 | `word_image` | 1.2.0 第 11 期 | 换、插（可带图题）、删图片；列出归 `word_outline`，不给 `ops` 报 `bad_args`（§12.5，`decisions/0021`） | 新字节 |
+| `word_note` | 1.2.0 第 12 期 | 加、整条换字、删脚注和尾注；列出归 `word_read`（§12.14，`decisions/0023`） | 新字节 |
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
 | `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
 | `word_pages` | v0.5 草案 | 页图：借 Word 导出 PDF，再交 engine-pdf 画；没装 Word 退回第一页缩略图（§12.6；feature `pages`，Mac） | 只读 |
@@ -56,6 +57,7 @@ checks::run_in(doc.package(), &outline, kind, min, max)?;   // 只检查的项�
 table_edit::apply(&doc, &[TableOp], &cancel)?;   // 改表格（§12.4）
 images::list(&doc)?;                        // 列出图片：Listing { images, charts, smartart, objects }（§12.5）
 images::apply(&doc, &[ImageOp], &media)?;   // 换、插、删图片；media 是 src → 字节，App 读好交来（§12.5）
+notes::apply(&doc, &[NoteOp], &cancel)?;    // 加、改、删脚注和尾注（§12.14）
 caption::build(&doc, at, &Caption { label, title, style })?;   // 写一个题注段，插在第 at 段后面（§12.12）
 compare::run(&old, &new, &compare::Options { author, date })?;   // 对比，不同写成修订（§12.9）
 clean::run(&doc, &clean::Options { .. })?;   // 清稿（§12.10）
@@ -354,3 +356,12 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **认**（`scan`）：按文字认「图 3-2」「表 1.1」「Figure 2」这类短段（规矩同 `checks` 的图表按章编号），另认带 `SEQ` 域的段。
 - **写**（`build`）：照最近的同类题注（先前面、再后面、再另一类）抄标签、空格、章号和分隔符；那一个是 `SEQ` 域就写域（只换标识，结果填上数好的编号），是普通字就写普通字；一个都没有写「表 N」「图 N」加 `SEQ` 域。章号先看本章已有的题注，再看标题的自动编号、标题的字。样式：给的、已有题注的、「题注」，都没有就提醒。
 - **插在中间**：后面的编号不改，提醒（`SEQ` 的在 Word 里全选 F9 更新；普通字的没顺延，要用 `word_edit` 改）。新题注读回要认得出是题注（核对的一部分）。
+
+### 12.14 脚注、尾注：`word_note`（`src/notes/`、`src/tool_note.rs`）
+
+1.2.0 第 12 期，细则见 `decisions/0023`。
+
+- **`ops`** 每项 `add`（`para`、`starts_with`、`text`，可加 `after` / `before`、`occurrence`）、`edit`（`note`、`text`、`was`）、`delete`（`note`、`was`）；`kind` 是 `footnote`（默认）或 `endnote`。`note` 是 `word_read` 的「脚注 N」，结果另给 Word 显示的号 `shown`（跳过自定义标记，照编号格式写）。
+- **加**在正文和表格格子的段里，照第一条脚注的格式写；没有部件、样式、`footnotePr` 就补上。**改**整条换字；**删**连正文里的引用 run。文本框、内容控件、有修订的不改（`not_editable`），打架的整次 `bad_range`。不写成修订。
+- **`NOTEREF`**：重算接 `fields::refresh` 的地方是 `notes::finish`，接上之前只提醒更新域。
+- **核对**：`patch::verify_change`，再走 `notes/check.rs`：正文每段的字、引用个数、部件里的条数、没动的每条原文、新写的字和标记、孤儿、新部件的关系和内容类型。不过报 `verify_failed`。

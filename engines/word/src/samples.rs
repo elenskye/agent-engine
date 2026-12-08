@@ -14,6 +14,7 @@ mod compare;
 mod extras;
 mod images;
 mod neutral;
+mod notes;
 mod polish;
 mod revisions;
 mod v05;
@@ -26,6 +27,7 @@ pub use compare::{
 pub use extras::build_extras;
 pub use images::{build_image_doc, png_image, sample_images, v11_images};
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
+pub use notes::{build_notes, build_notes_circled, build_notes_none, v12_notes};
 pub use polish::build_polish;
 pub use revisions::build_revisions;
 pub use v05::{

@@ -1,0 +1,352 @@
+{
+  "name": "word_note",
+  "title": "加、改、删 Word 文档的脚注和尾注",
+  "description": "在 Word 文档的某段某几个字后面加脚注或尾注，整条换掉脚注的字，或删掉一条脚注（连正文里的引用），交回新文件。先用 word_read 拿段落编号和「脚注 N」。",
+  "details": "不改原文件，存到哪由用户定；正文的字一字不差（只多、少脚注标记）。ops 每项一种：add 加：para、starts_with（照 word_read 抄，没字的段写空字符串）、text（脚注的字，\\n 分段）；after 或 before 是段里原样的几个字（不带 ** 这类格式标记），加在它后面或前面，occurrence 是第几处（默认 1），都不写加在段末；kind 是 footnote（默认）或 endnote。能加在正文的段和表格格子的段里；文本框、内容控件、有修订的段不加。edit 整条换字：note（word_read 的「脚注 N」的 N，尾注写 kind: endnote）、text，was 是这条脚注现在开头的几个字（可不写，对不上不改）；段落和字的格式照原来的第一段；脚注里有域（引文）、超链接、图片、表格、批注、书签的不整条换（改几个字用 word_edit）。delete 删：note、kind、was；正文里的引用 run 和脚注本身一起去掉，自定义标记的连标记的字一起去掉；引用在修订、文本框里，或引用了不止一次的不删。新脚注照文档里已有的第一条脚注的段落和字的格式写，第一段开头是脚注标记和一个空格；没有脚注部件就新建，样式「脚注文本」「脚注引用」没有就照 Word 默认的补上。编号：「脚注 N」和 word_read 一样按正文里引用的先后数（自定义标记的也占号）；结果的 shown 是 Word 里显示出来的号（跳过自定义标记的，照文档的编号格式写，如「②」「iii」；每页重新编号的算不出）。插在中间、删了中间的，后面的显示号 Word 自己顺延，不用改；加删以后「脚注 N」的编号会变，接着改之前重新 word_read。被交叉引用（NOTEREF）指着的脚注删了会提醒。脚注和尾注的编号各算各的；同一条一次只做一种改动，打架的（删了又改）整次不做（bad_range）；一处不行别的照做，结果里列出没做的和原因。结果的 data.items 是逐段对照（kind changed、added、deleted；para 新段号、old_para 旧段号；before、after；note），最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "ops": {
+        "type": "array",
+        "maxItems": 100,
+        "description": "要做的几处，每项一种 op",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "add",
+                "edit",
+                "delete"
+              ],
+              "description": "add 加、edit 整条换字、delete 删"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "footnote",
+                "endnote"
+              ],
+              "default": "footnote",
+              "description": "脚注（默认）还是尾注"
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "add：加在第几段，照 word_read"
+            },
+            "starts_with": {
+              "type": "string",
+              "description": "add：这一段开头的几个字，照读出来的抄",
+              "details": "一定要写；没字的段写空字符串"
+            },
+            "after": {
+              "type": "string",
+              "description": "add：加在段里这几个字后面（原样的字）",
+              "details": "after、before 只写一个；都不写加在段末"
+            },
+            "before": {
+              "type": "string",
+              "description": "add：加在段里这几个字前面（原样的字）"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "description": "add：after、before 的字在段里第几处"
+            },
+            "text": {
+              "type": "string",
+              "description": "add、edit：脚注的字，\\n 分段",
+              "details": "不用写开头的空格，引擎在标记后面加一个"
+            },
+            "note": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "edit、delete：word_read 的「脚注 N」的 N"
+            },
+            "was": {
+              "type": "string",
+              "description": "edit、delete：这条脚注现在开头的几个字，可不写",
+              "details": "对不上不改，防止编号变了改错"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
+      }
+    },
+    "required": [
+      "file",
+      "ops"
+    ]
+  },
+  "result": "改好的新文件（附件）和报告：每处做了什么（在第几段哪几个字后面加了脚注几、显示成几，脚注几换了字，删了脚注几），改完一共几条脚注、尾注，没做的几处和原因，提醒（后面的显示号 Word 会顺延、编号变了要重新读、被 NOTEREF 指着）。data 里是 changed（每项 op、what、kind、note、shown、label）、rejected（op、what、kind、why）、totals（footnotes、endnotes）、parts、warnings、name、bytes；data.items 是逐段对照，check_only 时 data 有 check_only: true、没有 bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "做了的几处：op（第几处，从 0 起）、what、kind、note（加、改的是新文件里的编号，删的是改之前的）、shown（显示的号）、label"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没做的几处：op、what、kind（para_mismatch、not_editable、bad_range）、why"
+      },
+      "totals": {
+        "type": "object",
+        "description": "改完一共几条：footnotes、endnotes"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了、加了的部件"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object"
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "changed",
+      "rejected",
+      "totals",
+      "parts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）里的脚注。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "para_mismatch",
+      "message": "段落的开头或脚注现在开头的字对不上。",
+      "hint": "文档变过了，或抄错了：重新 word_read，照新的编号和原样的字再调。",
+      "retry": true
+    },
+    {
+      "kind": "not_editable",
+      "message": "这一段或这条脚注不能这样改。",
+      "hint": "文本框、内容控件、有修订的段不加脚注（修订先用 word_revise）；脚注里有引文域、超链接、图片这些的不整条换字，改几个字用 word_edit；引用在修订、文本框里的请用户在 Word 里删。照原因换一处或请用户在 Word 里改。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这一段、这几个字或这条脚注，或几处改动互相打架。",
+      "hint": "先用 word_read 看段落编号、段里原样的字和「脚注 N」；同一条脚注一次只做一种改动，分几次改。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。换一种改法（少改几处、分几次），或请用户在 Word 里改。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 200
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 12 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v12-notes.docx",
+        "ops": [
+          {
+            "op": "add",
+            "para": 5,
+            "starts_with": "第四段",
+            "after": "第四段",
+            "text": "新加的脚注"
+          }
+        ],
+        "name": "加了脚注.docx"
+      },
+      "expect": {
+        "contains": "改好了「加了脚注.docx」：在第 5 段「第四段」后面加了脚注 4（显示「3」）。",
+        "data": {
+          "name": "加了脚注.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-notes-none.docx",
+        "ops": [
+          {
+            "op": "add",
+            "kind": "endnote",
+            "para": 3,
+            "starts_with": "第二段",
+            "text": "第一条尾注"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "在第 3 段末尾加了尾注 1（显示「i」）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-notes.docx",
+        "ops": [
+          {
+            "op": "edit",
+            "note": 3,
+            "was": "第三条脚注",
+            "text": "改过的脚注"
+          },
+          {
+            "op": "delete",
+            "note": 1,
+            "was": "第一条脚注"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "脚注 3（新文件里是脚注 2）换了字"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-notes-circled.docx",
+        "ops": [
+          {
+            "op": "add",
+            "para": 15,
+            "starts_with": "结尾",
+            "text": "最后一条"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "加了脚注 5（显示「④」）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-notes.docx",
+        "ops": [
+          {
+            "op": "add",
+            "para": 12,
+            "starts_with": "内容控件",
+            "text": "加不进去"
+          }
+        ]
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-notes.docx",
+        "ops": [
+          {
+            "op": "delete",
+            "note": 1
+          },
+          {
+            "op": "edit",
+            "note": 1,
+            "text": "又改"
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_range"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-notes.docx",
+        "ops": [
+          {
+            "op": "delete",
+            "note": 3
+          }
+        ],
+        "name": "删了脚注.docx",
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「删了脚注.docx」，没交文件：",
+        "data": {
+          "check_only": true,
+          "name": "删了脚注.docx"
+        }
+      }
+    }
+  ]
+}

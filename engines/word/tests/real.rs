@@ -63,6 +63,11 @@
 //! 删中间一张能改的，每次都过 `word_image` 自己的核对，读回来张数对。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_images -- --ignored --nocapture
+//!
+//! 脚注、尾注（1.2.0 第 12 期，`real_notes`）：每份 .docx 在正文两段各加一条脚注、加一条尾注，改脚注 1、删最后一条脚注，
+//! 每次都过 `word_note` 自己的核对，读回来条数对。只读，改好的几份存到 `local/tmp/word/notes/`。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_notes -- --ignored --nocapture
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -1739,6 +1744,171 @@ fn real_images() {
         }
     }
     println!("{docs} 份，{with} 份有图片，共 {total} 张；做成 {done} 次，没做 {refused} 次");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_notes() {
+    use engine_word::notes::{self, NoteKind, NoteOp};
+    use engine_word::read::Container;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/notes");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut done, mut refused, mut saved) = (0, 0, 0, 0);
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut bad: Vec<String> = Vec::new();
+    let mut slowest = (0u128, String::new());
+    let cancel = Cancel::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(doc) = Document::open(&std::fs::read(f).unwrap()) else {
+            continue;
+        };
+        let Ok(r) = doc.read(&ReadOptions::ALL) else {
+            continue;
+        };
+        let parts = [
+            (NoteKind::Footnote, "word/footnotes.xml".to_string()),
+            (NoteKind::Endnote, "word/endnotes.xml".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let Ok(before) = notes::numbers(doc.package(), doc.main_part(), &parts) else {
+            bad.push(format!("{rel}：数不出脚注"));
+            continue;
+        };
+        // 能加脚注的段：正文里、没有不能改的原因、字够长
+        let ok_paras: Vec<&engine_word::read::Para> = r
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, Container::Body)
+                    && p.fixed.is_none()
+                    && p.plain.trim().chars().count() >= 8
+            })
+            .collect();
+        let mut runs: Vec<(String, Value, i64, i64)> = Vec::new();
+        if ok_paras.len() >= 2 {
+            let a = ok_paras[ok_paras.len() / 3];
+            let b = ok_paras[ok_paras.len() * 2 / 3];
+            let start =
+                |p: &engine_word::read::Para| -> String { p.plain.chars().take(6).collect() };
+            let after: String = b.plain.chars().skip(2).take(3).collect();
+            runs.push((
+                format!("第 {} 段末尾、第 {} 段中间加脚注", a.para, b.para),
+                serde_json::json!([
+                    {"op": "add", "para": a.para, "starts_with": start(a), "text": "验收加的脚注"},
+                    {"op": "add", "para": b.para, "starts_with": start(b), "after": after, "text": "验收加的第二条\n两段"}
+                ]),
+                2,
+                0,
+            ));
+            runs.push((
+                format!("第 {} 段加尾注", a.para),
+                serde_json::json!([{"op": "add", "kind": "endnote", "para": a.para, "starts_with": start(a), "text": "验收加的尾注"}]),
+                0,
+                1,
+            ));
+        }
+        let n = before.foot.order.len();
+        if n > 0 {
+            runs.push((
+                "改脚注 1".into(),
+                serde_json::json!([{"op": "edit", "note": 1, "text": "验收改的脚注"}]),
+                0,
+                0,
+            ));
+            runs.push((
+                format!("删脚注 {n}"),
+                serde_json::json!([{"op": "delete", "note": n}]),
+                -1,
+                0,
+            ));
+        }
+        if runs.is_empty() {
+            continue;
+        }
+        docs += 1;
+        let mut line = Vec::new();
+        for (name, v, dfoot, dend) in runs {
+            let ops: Vec<NoteOp> = serde_json::from_value(v).unwrap();
+            let t = std::time::Instant::now();
+            match notes::apply(&doc, &ops, &cancel) {
+                Ok(out) if !out.bytes.is_empty() => {
+                    done += 1;
+                    let ms = t.elapsed().as_millis();
+                    if ms > slowest.0 {
+                        slowest = (ms, format!("{rel}：{name}"));
+                    }
+                    let new = Document::open(&out.bytes).unwrap();
+                    let after = notes::numbers(new.package(), new.main_part(), &parts).unwrap();
+                    // 部分没做时只比做了的
+                    let (mut want_f, mut want_e) = (dfoot, dend);
+                    for rj in &out.rejected {
+                        let o = &ops[rj.op];
+                        let d = match o.op {
+                            Some(notes::OpKind::Add) => 1,
+                            Some(notes::OpKind::Delete) => -1,
+                            _ => 0,
+                        };
+                        if o.kind == Some(NoteKind::Endnote) {
+                            want_e -= d;
+                        } else {
+                            want_f -= d;
+                        }
+                    }
+                    if after.foot.order.len() as i64 != before.foot.order.len() as i64 + want_f
+                        || after.end.order.len() as i64 != before.end.order.len() as i64 + want_e
+                    {
+                        bad.push(format!("{rel}：{name}：读回来条数不对"));
+                    }
+                    let r2 = new.read(&ReadOptions::ALL).unwrap();
+                    if r2.paras.len() != r.paras.len() {
+                        bad.push(format!("{rel}：{name}：段数变了"));
+                    }
+                    if saved < 12 {
+                        saved += 1;
+                        std::fs::write(out_dir.join(format!("{saved:02}.docx")), &out.bytes)
+                            .unwrap();
+                    }
+                    let note = if out.rejected.is_empty() {
+                        String::new()
+                    } else {
+                        format!("（{} 处没做：{}）", out.rejected.len(), out.rejected[0].why)
+                    };
+                    line.push(format!("{name} ✓ {ms} ms{note}"));
+                }
+                Ok(out) => {
+                    refused += 1;
+                    let rj = &out.rejected[0];
+                    *kinds.entry(rj.kind.to_string()).or_default() += 1;
+                    line.push(format!("{name} 没做（{}：{}）", rj.kind, rj.why));
+                }
+                Err(Error::BadRange(e)) => {
+                    refused += 1;
+                    *kinds.entry("bad_range".into()).or_default() += 1;
+                    line.push(format!("{name} 没做（{e}）"));
+                }
+                Err(e) => bad.push(format!("{rel}：{name}：{e:?}")),
+            }
+        }
+        println!("{rel}：{}", line.join("；"));
+    }
+    println!(
+        "{docs} 份：做成 {done} 次，没做 {refused} 次 {kinds:?}；最慢 {} ms（{}）；存了 {saved} 份到 local/tmp/word/notes/",
+        slowest.0, slowest.1
+    );
     for b in &bad {
         println!("✗ {b}");
     }
