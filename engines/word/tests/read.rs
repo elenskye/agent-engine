@@ -665,8 +665,9 @@ mod on_samples {
             "{text}"
         );
         assert!(
-            text.contains("还有脚注 2 条、尾注 1 条、页眉页脚 2 个、批注 1 条没列出来。")
-                && text.contains("接着读：从第 6 段起。"),
+            text.contains(
+                "还有脚注 2 条、尾注 1 条、页眉页脚 2 个、批注 1 条、修订 2 条没列出来。"
+            ) && text.contains("接着读：从第 6 段起。"),
             "{text}"
         );
         // 读到表格中间：读完这个表格再停
@@ -736,6 +737,7 @@ mod on_samples {
                     notes: false,
                     headers: false,
                     comments: true,
+                    revisions: false,
                 },
                 ..Default::default()
             },

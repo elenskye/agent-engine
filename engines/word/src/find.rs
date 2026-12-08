@@ -116,19 +116,47 @@ pub fn find(
             cancel.check()?;
         }
         let text = p.plain.as_str();
-        finder.scan(text, Source::Text, |r| WordLoc {
-            container: p.container.clone(),
-            para: p.para,
-            key: p.key.clone(),
-            label: p.label.clone(),
-            chars: [
+        finder.scan(text, Source::Text, |r| {
+            let chars = [
                 text[..r.start].chars().count(),
                 text[..r.end].chars().count(),
-            ],
+            ];
+            WordLoc {
+                container: p.container.clone(),
+                para: p.para,
+                key: p.key.clone(),
+                label: label_of(p, chars),
+                chars,
+            }
         });
     }
     cancel.check()?;
     Ok(finder.finish())
+}
+
+/// 位置标签；命中落在插入的修订里的注明「（修订 7：张三插入）」
+fn label_of(p: &Para, chars: [usize; 2]) -> String {
+    let hits: Vec<&crate::read::Inserted> = p
+        .inserted
+        .iter()
+        .filter(|s| s.chars[0] < chars[1] && chars[0] < s.chars[1])
+        .collect();
+    if hits.is_empty() {
+        return p.label.clone();
+    }
+    let mut notes: Vec<String> = Vec::new();
+    for h in hits {
+        let n = format!(
+            "修订 {}：{}{}",
+            h.revision,
+            crate::revisions::author_label(&h.author),
+            if h.moved { "移来" } else { "插入" }
+        );
+        if !notes.contains(&n) {
+            notes.push(n);
+        }
+    }
+    format!("{}（{}）", p.label, notes.join("；"))
 }
 
 #[cfg(test)]

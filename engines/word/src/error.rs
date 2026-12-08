@@ -82,6 +82,8 @@ pub enum Error {
     BadLatex { at: Option<usize>, what: String },
     /// 参数不对（1.2.0：修订的作者太长、有控制字符，时间写法不对）；内容是一句中文说明
     BadArgs(String),
+    /// 要接受、拒绝修订，可文档里没有修订（1.2.0 第 9 期）
+    NoRevisions,
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -108,6 +110,7 @@ impl Error {
             Error::NotEditable(_) => "not_editable",
             Error::BadLatex { .. } => "bad_latex",
             Error::BadArgs(_) => "bad_args",
+            Error::NoRevisions => "no_revisions",
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -152,6 +155,7 @@ impl Error {
                 "照出错处改 LaTeX 再试：只认论文常见的写法（\\frac、\\sqrt、上下标、\\sum、\\int、\\left…\\right、matrix、cases、aligned……），不认的命令换成认的，正文用 \\text{…}。"
             }
             Error::BadArgs(_) => "照说明改参数再试。",
+            Error::NoRevisions => "文档里没有修订，不用接受或拒绝；要改字用 word_edit。",
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -236,6 +240,7 @@ impl fmt::Display for Error {
             }
             Error::BadLatex { at: None, what } => write!(f, "LaTeX 写不成公式：{what}"),
             Error::BadArgs(why) => f.write_str(why),
+            Error::NoRevisions => f.write_str("文档里没有修订"),
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

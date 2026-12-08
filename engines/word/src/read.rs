@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::outline::{self, Outline, StyleDef, TableInfo};
 use crate::package::{Package, relationships};
+use crate::revisions::{self, RevKind, Revision, Scan};
 use crate::{Error, NS_M, NS_R, NS_W, Result};
 
 const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -39,6 +40,8 @@ pub struct Parts {
     /// 页眉和页脚
     pub headers: bool,
     pub comments: bool,
+    /// 修订一节（1.2.0 第 9 期）：跟着正文列，和脚注、批注一样
+    pub revisions: bool,
 }
 
 impl Parts {
@@ -47,12 +50,14 @@ impl Parts {
         notes: false,
         headers: false,
         comments: false,
+        revisions: false,
     };
     pub const ALL: Parts = Parts {
         body: true,
         notes: true,
         headers: true,
         comments: true,
+        revisions: true,
     };
 }
 
@@ -187,6 +192,23 @@ pub struct Para {
     /// 批注：是一条回复，回的是「批注 K」的 K（`w15:paraIdParent`；1.2.0 第 9 期）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<usize>,
+    /// 碰到这一段的修订（「修订 N」的 N，1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<usize>,
+    /// 段里插入（含移来）的字在哪：`word_find` 标注用
+    #[serde(skip)]
+    pub inserted: Vec<Inserted>,
+}
+
+/// 段里插入的一截字
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inserted {
+    /// 段内第几个字到第几个字（不含后一个）
+    pub chars: [usize; 2],
+    pub revision: usize,
+    pub author: String,
+    /// 移来的（`w:moveTo`）
+    pub moved: bool,
 }
 
 /// 段里不能动的一处
@@ -205,6 +227,13 @@ pub struct Counts {
     pub comments: usize,
     /// 页眉页脚部件的个数
     pub headers: usize,
+    /// 修订几条（全文，1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "is_zero")]
+    pub revisions: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -224,6 +253,9 @@ pub struct Reading {
     pub headers: Vec<Para>,
     /// 批注（`parts.comments`）
     pub comments: Vec<Para>,
+    /// 修订（`parts.revisions`）：只列这次读到的段里的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<Revision>,
     pub counts: Counts,
     #[serde(skip)]
     parts: Parts,
@@ -264,27 +296,45 @@ fn run_flags(r: Node) -> Flags {
 
 /// 段落的字和每个字的格式，取字的规则和 `outline::para_text` 一样；第二个数是 `w:t` 里的字数
 fn chars(n: Node, flags: Flags, out: &mut Vec<(char, Flags)>, text: &mut usize) {
+    let mut owners = Vec::new();
+    chars_in(n, flags, None, out, &mut owners, text);
+}
+
+/// 同上，另记每个字外面最近的插入（`w:ins`、`w:moveTo`）在原文里的开头
+fn chars_in(
+    n: Node,
+    flags: Flags,
+    ins: Option<usize>,
+    out: &mut Vec<(char, Flags)>,
+    owners: &mut Vec<Option<usize>>,
+    text: &mut usize,
+) {
     for c in n.children().filter(|c| c.is_element()) {
         let name = c.tag_name().name();
         if c.tag_name().namespace() == Some(NS_W) {
+            let mut push = |ch: char| {
+                out.push((ch, flags));
+                owners.push(ins);
+            };
             match name {
                 "t" => {
                     for ch in c.text().unwrap_or("").chars() {
-                        out.push((ch, flags));
+                        push(ch);
                         *text += 1;
                     }
                 }
-                "tab" => out.push(('\t', flags)),
-                "br" | "cr" => out.push(('\n', flags)),
-                "noBreakHyphen" => out.push(('-', flags)),
+                "tab" => push('\t'),
+                "br" | "cr" => push('\n'),
+                "noBreakHyphen" => push('-'),
                 "del" | "moveFrom" | "pPr" | "rPr" | "drawing" | "pict" | "object"
                 | "txbxContent" => {}
-                "r" => chars(c, run_flags(c), out, text),
-                _ => chars(c, flags, out, text),
+                "r" => chars_in(c, run_flags(c), ins, out, owners, text),
+                "ins" | "moveTo" => chars_in(c, flags, Some(c.range().start), out, owners, text),
+                _ => chars_in(c, flags, ins, out, owners, text),
             }
         } else if c.tag_name().namespace() == Some(NS_M) {
         } else if name != "AlternateContent" {
-            chars(c, flags, out, text);
+            chars_in(c, flags, ins, out, owners, text);
         }
     }
 }
@@ -654,11 +704,81 @@ fn keys_of(ps: &[Node]) -> HashMap<NodeId, String> {
         .collect()
 }
 
-fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<FieldHere>) -> Para {
+/// 修订：哪个部件、全文的修订
+struct Marks<'s> {
+    part: &'s str,
+    scan: &'s Scan,
+}
+
+impl Marks<'_> {
+    /// 碰到这一段的修订编号、插入的字在哪（`owners` 是每个字外面的插入）
+    fn of(&self, p: Node, owners: &[Option<usize>]) -> (Vec<usize>, Vec<Inserted>) {
+        let mut list = self
+            .scan
+            .by_para
+            .get(&(self.part.to_string(), p.range().start))
+            .cloned()
+            .unwrap_or_default();
+        list.sort();
+        let mut spans: Vec<Inserted> = Vec::new();
+        for (i, o) in owners.iter().enumerate() {
+            let Some(n) = o.and_then(|at| self.scan.by_piece.get(&(self.part.to_string(), at)))
+            else {
+                continue;
+            };
+            match spans.last_mut() {
+                Some(s) if s.revision == *n && s.chars[1] == i => s.chars[1] = i + 1,
+                _ => {
+                    let r = &self.scan.revs[n - 1];
+                    spans.push(Inserted {
+                        chars: [i, i + 1],
+                        revision: *n,
+                        author: r.author.clone(),
+                        moved: r.kind == RevKind::MoveTo,
+                    })
+                }
+            }
+        }
+        (list, spans)
+    }
+}
+
+/// 「修订 3–5」「修订 2、7」
+fn revision_label(list: &[usize]) -> String {
+    if list.len() > 1 && list.windows(2).all(|w| w[1] == w[0] + 1) {
+        format!("修订 {}–{}", list[0], list[list.len() - 1])
+    } else {
+        format!(
+            "修订 {}",
+            list.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("、")
+        )
+    }
+}
+
+fn paragraph(
+    p: Node,
+    styles: &Styles,
+    refs: &Refs,
+    view: View,
+    field: Option<FieldHere>,
+    marks: &Marks,
+) -> Para {
     let ppr = child(p, "pPr");
     let mut list = Vec::new();
+    let mut owners = Vec::new();
     let mut text_chars = 0;
-    chars(p, Flags::default(), &mut list, &mut text_chars);
+    chars_in(
+        p,
+        Flags::default(),
+        None,
+        &mut list,
+        &mut owners,
+        &mut text_chars,
+    );
+    let (revs, inserted) = marks.of(p, &owners);
     let plain: String = list.iter().map(|(c, _)| c).collect();
     // 段落自己的东西（不算文本框里的段落）
     let own: Vec<Node> = p
@@ -727,6 +847,9 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
         {
             push(l);
         }
+    }
+    if !revs.is_empty() {
+        push(revision_label(&revs));
     }
 
     let in_cell = p.ancestors().skip(1).any(|a| is(&a, "tc"));
@@ -815,6 +938,8 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
         at: None,
         resolved: false,
         reply_to: None,
+        revisions: revs,
+        inserted,
     }
 }
 
@@ -1039,6 +1164,13 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     }
     let field = fields(&ps);
     let keys = keys_of(&ps);
+    let scan = revisions::scan(pkg, "word/document.xml")?;
+    // 修订的位置：（部件，段在原文里的开头）→（容器，段落编号，给人看的位置，脚注、尾注在正文第几段）
+    let mut places: Places = HashMap::new();
+    let body_marks = Marks {
+        part: "word/document.xml",
+        scan: &scan,
+    };
     let mut paras = Vec::new();
     let mut tables: Vec<TableInfo> = Vec::new();
     let mut next = None;
@@ -1053,7 +1185,14 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         let mut stopping = false;
         for (i, p) in ps.iter().enumerate().skip(from - 1) {
             let no = i + 1;
-            let mut para = paragraph(*p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+            let mut para = paragraph(
+                *p,
+                &styles,
+                &refs,
+                opts.view,
+                field.get(&p.id()).copied(),
+                &body_marks,
+            );
             debug_assert_eq!(para.plain, outline.paragraphs[i].text);
             para.para = no;
             para.key = keys[&p.id()].clone();
@@ -1085,6 +1224,12 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 _ if in_box => (Container::TextBox, format!("文本框里（第 {no} 段）")),
                 _ => (Container::Body, format!("第 {no} 段")),
             };
+            if !scan.is_empty() {
+                places.insert(
+                    ("word/document.xml".to_string(), p.range().start),
+                    (para.container.clone(), no, para.label.clone(), Some(no)),
+                );
+            }
             let n = if para.copy {
                 0
             } else {
@@ -1128,7 +1273,12 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     };
 
     // 脚注、尾注、批注、页眉页脚
-    let mut counts = Counts::default();
+    let mut counts = Counts {
+        revisions: scan.len(),
+        ..Counts::default()
+    };
+    // 不列脚注、页眉页脚但要列修订时，也照样走一遍（只记修订的位置）
+    let revs_too = opts.parts.revisions && !scan.is_empty();
     let mut notes = Vec::new();
     for (part, tag, map, foot) in [
         ("word/footnotes.xml", "footnote", &refs.footnotes, true),
@@ -1145,9 +1295,10 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         } else {
             counts.endnotes = list.len();
         }
-        if !opts.parts.notes {
+        if !opts.parts.notes && !revs_too {
             continue;
         }
+        let marks = Marks { part, scan: &scan };
         let name = if foot { "脚注" } else { "尾注" };
         let all: Vec<Node> = d.descendants().filter(|n| is(n, "p")).collect();
         let field = fields(&all);
@@ -1170,7 +1321,14 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             let nps: Vec<Node> = note.descendants().filter(|n| is(n, "p")).collect();
             let many = nps.len() > 1;
             for (k, p) in nps.into_iter().enumerate() {
-                let mut para = paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+                let mut para = paragraph(
+                    p,
+                    &styles,
+                    &refs,
+                    opts.view,
+                    field.get(&p.id()).copied(),
+                    &marks,
+                );
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
                 para.at = at;
@@ -1184,7 +1342,15 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 } else {
                     base.clone()
                 };
-                notes.push(para);
+                if revs_too {
+                    places.insert(
+                        (part.to_string(), p.range().start),
+                        (para.container.clone(), para.para, para.label.clone(), at),
+                    );
+                }
+                if opts.parts.notes {
+                    notes.push(para);
+                }
             }
         }
     }
@@ -1258,9 +1424,19 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                         about.push_str(&e);
                     }
                 }
+                let marks = Marks {
+                    part: "word/comments.xml",
+                    scan: &scan,
+                };
                 for (j, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
-                    let mut para =
-                        paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+                    let mut para = paragraph(
+                        p,
+                        &styles,
+                        &refs,
+                        opts.view,
+                        field.get(&p.id()).copied(),
+                        &marks,
+                    );
                     para.para = j + 1;
                     para.key = keys[&p.id()].clone();
                     para.at = at;
@@ -1331,7 +1507,7 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     parts_seen.dedup();
     counts.headers = parts_seen.len();
     let mut headers = Vec::new();
-    if opts.parts.headers && (!opts.parts.body || from == 1) {
+    if (opts.parts.headers || revs_too) && (!opts.parts.body || from == 1) {
         for (part, footer, kind, secs) in &used {
             let Ok(x) = pkg.get_str(part) else { continue };
             let d: Tree = outline::parse(&x).map_err(|e| e.in_part(part))?;
@@ -1349,8 +1525,16 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             let hps: Vec<Node> = d.descendants().filter(|n| is(n, "p")).collect();
             let keys = keys_of(&hps);
             let many = hps.len() > 1;
+            let marks = Marks { part, scan: &scan };
             for (k, p) in hps.into_iter().enumerate() {
-                let mut para = paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+                let mut para = paragraph(
+                    p,
+                    &styles,
+                    &refs,
+                    opts.view,
+                    field.get(&p.id()).copied(),
+                    &marks,
+                );
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
                 let section = secs[0];
@@ -1370,11 +1554,23 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 } else {
                     base.clone()
                 };
-                headers.push(para);
+                if revs_too {
+                    places
+                        .entry((part.to_string(), p.range().start))
+                        .or_insert((para.container.clone(), para.para, para.label.clone(), None));
+                }
+                if opts.parts.headers {
+                    headers.push(para);
+                }
             }
         }
     }
 
+    let revisions = if opts.parts.revisions {
+        listed_revisions(&scan, &places)
+    } else {
+        Vec::new()
+    };
     Ok(Reading {
         view: opts.view,
         total,
@@ -1384,9 +1580,54 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         notes,
         headers,
         comments,
+        revisions,
         counts,
         parts: opts.parts,
     })
+}
+
+type Places = HashMap<(String, usize), (Container, usize, String, Option<usize>)>;
+
+/// 修订一节：段在这次列的范围里的那几条，配上位置；移动写上另一头在哪
+fn listed_revisions(scan: &Scan, places: &Places) -> Vec<Revision> {
+    let place = |r: &revisions::Raw| r.para_at.and_then(|at| places.get(&(r.part.clone(), at)));
+    let mut out = Vec::new();
+    for r in &scan.revs {
+        let Some((container, para, label, _)) = place(r) else {
+            continue;
+        };
+        let mut detail = r.detail.clone();
+        if let Some(n) = r.partner {
+            let other = scan
+                .revs
+                .get(n - 1)
+                .and_then(place)
+                .map(|x| format!("，{}", x.2))
+                .unwrap_or_default();
+            detail = match r.kind {
+                RevKind::MoveFrom => format!("移到修订 {n}{other}"),
+                _ => format!("从修订 {n}{other}移来"),
+            };
+        } else if matches!(r.kind, RevKind::MoveFrom | RevKind::MoveTo) {
+            detail = if r.kind == RevKind::MoveFrom {
+                "移走的一头，另一头没找到".into()
+            } else {
+                "移来的一头，另一头没找到".into()
+            };
+        }
+        out.push(Revision {
+            index: r.index,
+            kind: r.kind,
+            author: r.author.clone(),
+            date: r.date.clone(),
+            para: *para,
+            container: container.clone(),
+            label: label.clone(),
+            text: revisions::clip(&r.text, 60),
+            detail,
+        });
+    }
+    out
 }
 
 /// 只有纯文字的旧格式（.doc、.rtf、.odt 借 textutil 读出的，一行一段）照同样的编号和分段读：
@@ -1428,6 +1669,8 @@ pub fn from_text(text: &str, opts: &ReadOptions) -> Result<Reading> {
                 at: None,
                 resolved: false,
                 reply_to: None,
+                revisions: Vec::new(),
+                inserted: Vec::new(),
             });
             end = no;
             if paras.len() >= opts.limit.max(1) || used >= opts.max_chars {
@@ -1444,6 +1687,7 @@ pub fn from_text(text: &str, opts: &ReadOptions) -> Result<Reading> {
         notes: Vec::new(),
         headers: Vec::new(),
         comments: Vec::new(),
+        revisions: Vec::new(),
         counts: Counts::default(),
         parts: Parts {
             body: opts.parts.body,
@@ -1461,7 +1705,7 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
         matches!(
             (p.fixed, h),
             (Some("公式"), "公式") | (Some("只有图片"), "图片") | (Some("文本框"), "文本框")
-        )
+        ) || (p.fixed == Some("修订") && h.starts_with("修订 "))
     };
     for h in p
         .has
@@ -1517,6 +1761,14 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
     }
     match p.fixed {
         Some("空段") => m.push("空段".into()),
+        Some("修订") if !p.revisions.is_empty() => m.push(format!(
+            "不能改：修订（修订 {}，先用 word_revise 接受或拒绝）",
+            p.revisions
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("、")
+        )),
         Some(why) => m.push(format!("不能改：{why}")),
         None => {}
     }
@@ -1639,6 +1891,12 @@ impl Reading {
                 line(&mut out, &p.label, &meta(p, false), display_text(p));
             }
         }
+        if !self.revisions.is_empty() {
+            let _ = writeln!(out, "\n修订：");
+            for r in &self.revisions {
+                let _ = writeln!(out, "{}", r.line());
+            }
+        }
         out
     }
 
@@ -1657,6 +1915,9 @@ impl Reading {
         }
         if !self.parts.comments && c.comments > 0 {
             rest.push(format!("批注 {} 条", c.comments));
+        }
+        if !self.parts.revisions && c.revisions > 0 {
+            rest.push(format!("修订 {} 条", c.revisions));
         }
         (!rest.is_empty()).then(|| format!("还有{}没列出来。", rest.join("、")))
     }

@@ -41,6 +41,8 @@ pub mod patch;
 pub mod plan;
 pub mod read;
 pub mod report;
+pub mod revise;
+pub mod revisions;
 #[cfg(feature = "samples")]
 pub mod samples;
 pub mod spec;
@@ -51,6 +53,7 @@ pub mod toc;
 pub mod tools;
 pub mod verify;
 pub mod verify_extras;
+pub(crate) mod verify_revisions;
 pub mod verify_structure;
 pub(crate) mod verify_track;
 pub mod wordcount;

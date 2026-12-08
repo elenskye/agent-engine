@@ -884,3 +884,79 @@ fn the_commented_files_for_word_build() {
         assert!(read.comments.iter().any(|c| c.reply_to.is_some()), "{name}");
     }
 }
+
+/// 修订样本的四份：原件、全部接受、全部拒绝、只接受一半（1.2.0 第 9 期）
+fn revision_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::revise::{self, Action, ReviseOps};
+    let original = samples::build_revisions().write().unwrap();
+    let doc = Document::open(&original).unwrap();
+    let run = |ops: ReviseOps| revise::apply(&doc, &ops).unwrap().bytes;
+    let all = |a: Action| ReviseOps {
+        all: Some(a),
+        ..Default::default()
+    };
+    vec![
+        ("revisions-original", original.clone()),
+        ("revisions-accepted", run(all(Action::Accept))),
+        ("revisions-rejected", run(all(Action::Reject))),
+        (
+            "revisions-half",
+            run(ReviseOps {
+                accept: vec![1, 3, 6, 8, 10, 12, 14],
+                reject: vec![2, 4, 9, 11, 13, 15, 17],
+                ..Default::default()
+            }),
+        ),
+    ]
+}
+
+/// 借本机 Word 打开修订样本和接受、拒绝以后的几份，导出 PDF（站主手动跑）
+#[test]
+#[ignore]
+fn word_opens_revised_files() {
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/revisions");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = revision_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那四份造得出来、读得回去
+#[test]
+fn the_revision_files_for_word_build() {
+    let files = revision_files();
+    assert_eq!(files.len(), 4);
+    let left: Vec<usize> = files
+        .iter()
+        .map(|(_, b)| {
+            let doc = Document::open(b).unwrap();
+            doc.read(&ReadOptions {
+                from: 1,
+                limit: usize::MAX,
+                max_chars: usize::MAX,
+                parts: Parts::ALL,
+                view: View::Plain,
+            })
+            .unwrap()
+            .counts
+            .revisions
+        })
+        .collect();
+    assert_eq!(left, [17, 0, 0, 2]);
+}

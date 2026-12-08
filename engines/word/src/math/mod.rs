@@ -155,6 +155,7 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
             notes: false,
             headers: false,
             comments: false,
+            revisions: false,
         },
         view: View::Plain,
     })?;

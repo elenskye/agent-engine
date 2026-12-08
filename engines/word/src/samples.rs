@@ -12,11 +12,13 @@ use crate::package::Package;
 mod extras;
 mod neutral;
 mod polish;
+mod revisions;
 mod v05;
 mod wordcount;
 pub use extras::build_extras;
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use polish::build_polish;
+pub use revisions::build_revisions;
 pub use v05::{
     build_comments, build_comments_legacy, build_images, build_math, build_tables, math_cases,
 };
@@ -610,6 +612,7 @@ pub fn v05() -> Vec<(&'static str, Package)> {
         ("tables", build_tables()),
         ("images", build_images()),
         ("math", build_math()),
+        ("revisions", build_revisions()),
     ]
 }
 
