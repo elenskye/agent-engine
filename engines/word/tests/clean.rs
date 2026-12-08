@@ -436,14 +436,22 @@ fn tool_reports_and_check_only() {
     assert!(out.text.contains("清了作者等 10 项属性"), "{}", out.text);
     assert!(out.text.contains("第 4 段以后的编号 -1"), "{}", out.text);
     assert_eq!(out.attachments.len(), 1);
+    assert!(out.text.contains("逐段对照"), "{}", out.text);
     assert_eq!(out.data["removed"]["hidden"][0]["para"], 4);
     assert_eq!(out.data["removed"]["properties"][0]["was"], "林青");
 
     let out = call(json!({ "file": path, "check_only": true })).unwrap();
-    assert!(out.text.starts_with("检查过「论文.docx」"), "{}", out.text);
+    assert!(
+        out.text
+            .starts_with("只预览「论文.docx」，没交文件：接受了 2 条修订"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("逐段对照"), "{}", out.text);
     assert!(out.attachments.is_empty());
-    assert_eq!(out.data["bytes"], 0);
+    assert!(out.data.get("bytes").is_none());
     assert_eq!(out.data["check_only"], true);
+    assert!(!out.data["items"].as_array().unwrap().is_empty());
 
     // 本来就干净
     let cleaned = dir.join("干净.docx");

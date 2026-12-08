@@ -871,7 +871,8 @@ pub(crate) fn deliver(
         map.remove("bytes");
     }
     data["check_only"] = json!(true);
-    for done in [format!("改好了「{name}」："), format!("写好了「{name}」：")] {
+    for done in ["改好了", "写好了", "清好了", "对比好了"].map(|v| format!("{v}「{name}」："))
+    {
         if let Some(at) = text.find(&done) {
             text.replace_range(at..at + done.len(), "");
             break;

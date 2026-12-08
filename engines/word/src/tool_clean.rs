@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Quote, ToolError};
+use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
 use crate::clean::{self, Cleaned, HiddenDone, Options, Revisions};
@@ -153,9 +153,6 @@ pub(crate) fn word_clean(
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
-    // 交出去的文件多大；只核对、本来就干净时没交文件，是 0
-    data["bytes"] = json!(if check_only { 0 } else { out.bytes.len() });
-    data["check_only"] = json!(check_only);
 
     let mut text = String::new();
     if out.clean {
@@ -181,14 +178,8 @@ pub(crate) fn word_clean(
         }
     } else {
         let s = summary(&out).join("、");
-        if check_only {
-            let _ = write!(
-                text,
-                "检查过「{name}」，照这次的参数清会是这样：{s}。没交文件（check_only）。"
-            );
-        } else {
-            let _ = write!(text, "清好了「{name}」：{s}。");
-        }
+        // check_only 时 preview::deliver 把开头换成「只预览」
+        let _ = write!(text, "清好了「{name}」：{s}。");
         if let Some(rv) = &out.removed.revisions
             && rv.action == Revisions::Keep
             && rv.left > 0
@@ -216,29 +207,22 @@ pub(crate) fn word_clean(
         let _ = write!(text, "\n{note}");
     }
     if out.clean {
+        data["check_only"] = json!(check_only);
         return Ok(Output {
             text,
             data,
             ..Output::default()
         });
     }
-    text.push_str("\n核对过了：每段看得见的字和原来一样（去掉的只是隐藏文字），批注、修订、属性都清干净了，没动的部件原样。");
-    if check_only {
-        return Ok(Output {
-            text,
-            data,
-            ..Output::default()
-        });
-    }
-    text.push_str("新文件在附件里，存到哪由用户定。");
-    Ok(Output {
+    text.push_str("\n核对过了：每段看得见的字和原来一样（去掉的只是隐藏文字），批注、修订、属性都清干净了，没动的部件原样。新文件在附件里，存到哪由用户定。");
+    crate::preview::deliver(
+        Some(&doc),
+        out.bytes,
+        name,
+        mime,
+        check_only,
         text,
         data,
-        attachments: vec![Attachment {
-            filename: name,
-            mime_type: mime.into(),
-            content: AttachmentContent::Bytes(out.bytes),
-        }],
-        ..Output::default()
-    })
+        ctx.cancel,
+    )
 }
