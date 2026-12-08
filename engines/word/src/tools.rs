@@ -11,6 +11,7 @@
 //! `word_math`（v0.5）把公式读成 LaTeX，`word_math_edit`（1.2.0）把 LaTeX 写成 Word 公式。
 //! `word_comment`（1.2.0 第 9 期）加批注、回复、标已解决、删；列批注归 `word_read`。
 //! `word_compare`（1.2.0 第 10 期）对比两份 .docx，不同写成修订（外壳在 `tool_compare.rs`）。
+//! `word_table`（1.2.0 第 11 期）加删行列、改格子、插新表（带表题）、删表（外壳在 `tool_table.rs`）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -46,6 +47,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_revise.json"),
     include_str!("../tools/word_clean.json"),
     include_str!("../tools/word_compare.json"),
+    include_str!("../tools/word_table.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -75,6 +77,7 @@ pub fn toolkit() -> Toolkit<()> {
                 "word_compare",
                 Handler::new(crate::tool_compare::word_compare),
             ),
+            ("word_table", Handler::new(crate::tool_table::word_table)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -105,7 +108,7 @@ pub(crate) fn tool_error(e: Error) -> ToolError {
 }
 
 /// 清单里这个工具的这一种错误写的建议（没列这一种就是 `None`）
-fn manifest_hint(tool: &str, kind: &str) -> Option<String> {
+pub(crate) fn manifest_hint(tool: &str, kind: &str) -> Option<String> {
     shared()
         .manifest()
         .iter()

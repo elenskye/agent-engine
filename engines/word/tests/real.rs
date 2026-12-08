@@ -1450,3 +1450,144 @@ fn real_compare() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 表格（1.2.0 第 11 期，`real_tables`）：每份 .docx 的前三张表格各做一遍改格子、末尾加行、删中间一行、加一列、
+/// 删最后一列，正文最后一段后插一张带表题的三线表，再删第一张表格（连表题）；每次单独做，自己的核对在里面。
+/// 不能改的（文本框里、有修订、合并格会切开）记下原因不算错。改好的前 12 份存到 `local/tmp/word/tables/`，
+/// 给 `tests/word_app.rs` 的 `word_opens_edited_tables` 让 Word 打开。不往真实副本的目录里写东西。
+///
+///   ENGINE_WORD_REAL=local/word cargo test --release -p engine-word --features samples --test real real_tables -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_tables() {
+    use engine_word::read::Container;
+    use engine_word::table_edit::{self, TableOp};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/tables");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut done, mut refused, mut saved) = (0, 0, 0, 0);
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut bad: Vec<String> = Vec::new();
+    let cancel = Cancel::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(doc) = Document::open(&std::fs::read(f).unwrap()) else {
+            continue;
+        };
+        let Ok(r) = doc.read(&ReadOptions::ALL) else {
+            continue;
+        };
+        let mut runs: Vec<(String, Value)> = Vec::new();
+        for t in r.tables.iter().filter(|t| !t.nested).take(3) {
+            let n = t.index;
+            runs.push((
+                format!("表格 {n} 改格子"),
+                serde_json::json!([{"op": "set_cells", "table": n, "cells": [{"row": 1, "col": 1, "text": "验收改的格子"}]}]),
+            ));
+            runs.push((
+                format!("表格 {n} 末尾加行"),
+                serde_json::json!([{"op": "insert_rows", "table": n, "after": t.rows, "rows": [["验收加的行"]]}]),
+            ));
+            if t.rows >= 3 {
+                runs.push((
+                    format!("表格 {n} 删中间一行"),
+                    serde_json::json!([{"op": "delete_rows", "table": n, "which": [t.rows / 2 + 1]}]),
+                ));
+            }
+            runs.push((
+                format!("表格 {n} 加一列"),
+                serde_json::json!([{"op": "insert_columns", "table": n, "after": t.cols, "texts": ["验收加的列"]}]),
+            ));
+            if t.cols >= 2 {
+                runs.push((
+                    format!("表格 {n} 删最后一列"),
+                    serde_json::json!([{"op": "delete_columns", "table": n, "which": [t.cols]}]),
+                ));
+            }
+        }
+        if let Some(p) = r
+            .paras
+            .iter()
+            .rev()
+            .find(|p| matches!(p.container, Container::Body))
+        {
+            let start: String = p.plain.chars().take(6).collect();
+            runs.push((
+                "插一张三线表".into(),
+                serde_json::json!([{"op": "create", "para": p.para, "starts_with": start, "head": ["项目", "数值"], "rows": [["验收", "1"]], "caption": "验收插的表"}]),
+            ));
+        }
+        if let Some(t) = r.tables.iter().find(|t| !t.nested) {
+            let was: String = t
+                .first_row
+                .split(" | ")
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(4)
+                .collect();
+            if !was.trim().is_empty() {
+                runs.push((
+                    format!("删表格 {}", t.index),
+                    serde_json::json!([{"op": "delete", "table": t.index, "was": was}]),
+                ));
+            }
+        }
+        if runs.is_empty() {
+            continue;
+        }
+        docs += 1;
+        let mut line = Vec::new();
+        for (name, v) in runs {
+            let ops: Vec<TableOp> = serde_json::from_value(v).unwrap();
+            let t = std::time::Instant::now();
+            match table_edit::apply(&doc, &ops, &cancel) {
+                Ok(out) if !out.bytes.is_empty() => {
+                    done += 1;
+                    // 交回的文件再读一遍：段数照 shifts 变
+                    let r2 = Document::open(&out.bytes)
+                        .unwrap()
+                        .read(&ReadOptions::ALL)
+                        .unwrap();
+                    let moved: i64 = out.shifts.iter().map(|s| s.by).sum();
+                    if r2.paras.len() as i64 != r.paras.len() as i64 + moved {
+                        bad.push(format!("{rel}：{name}：段数和 shifts 对不上"));
+                    }
+                    if saved < 12 {
+                        saved += 1;
+                        std::fs::write(out_dir.join(format!("{saved:02}.docx")), &out.bytes)
+                            .unwrap();
+                    }
+                    line.push(format!("{name} ✓ {} ms", t.elapsed().as_millis()));
+                }
+                Ok(out) => {
+                    refused += 1;
+                    let rj = &out.rejected[0];
+                    *kinds.entry(rj.kind.to_string()).or_default() += 1;
+                    line.push(format!("{name} 没做（{}：{}）", rj.kind, rj.why));
+                }
+                Err(Error::BadRange(e)) => {
+                    refused += 1;
+                    *kinds.entry("bad_range".into()).or_default() += 1;
+                    line.push(format!("{name} 没做（{e}）"));
+                }
+                Err(e) => bad.push(format!("{rel}：{name}：{e:?}")),
+            }
+        }
+        println!("{rel}：{}", line.join("；"));
+    }
+    println!(
+        "{docs} 份：做成 {done} 次，没做 {refused} 次 {kinds:?}；存了 {saved} 份到 local/tmp/word/tables/"
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}

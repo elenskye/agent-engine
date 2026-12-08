@@ -1215,3 +1215,162 @@ fn the_compared_files_for_word_build() {
         assert!(read.counts.revisions > 0, "{name}");
     }
 }
+
+/// 第 11 期：改过表格的几份（名字，字节）：表格样本上每种改动各一份、带 SEQ 表题的新表，
+/// 再加 `real_tables` 存在 `local/tmp/word/tables/` 的（有就带上）
+fn table_files() -> Vec<(String, Vec<u8>)> {
+    use engine_word::table_edit::{self, TableOp};
+    let doc = Document::open(&samples::build_tables().write().unwrap()).unwrap();
+    let run = |doc: &Document, v: serde_json::Value| {
+        let ops: Vec<TableOp> = serde_json::from_value(v).unwrap();
+        let out = table_edit::apply(doc, &ops, &engine_core::Cancel::new()).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        out.bytes
+    };
+    let mut files = vec![
+        (
+            "tables-rows".to_string(),
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "insert_rows", "table": 2, "after": 2, "rows": [["丙", "三"]]},
+                    {"op": "insert_rows", "table": 1, "after": 3, "rows": [["三", "四"]]},
+                    {"op": "delete_rows", "table": 3, "which": [2]}
+                ]),
+            ),
+        ),
+        (
+            "tables-columns".to_string(),
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "insert_columns", "table": 2, "after": 1, "texts": ["中", "间"]},
+                    {"op": "delete_columns", "table": 6, "which": [2]},
+                    {"op": "set_cells", "table": 5, "cells": [{"row": 1, "col": 1, "text": "里面\n两段"}]}
+                ]),
+            ),
+        ),
+        (
+            "tables-create-delete".to_string(),
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "delete", "table": 2, "was": "表 2"},
+                    {"op": "create", "para": 34, "starts_with": "表格说明", "head": ["名称", "数量"], "rows": [["苹果", "3"]], "caption": "水果"},
+                    {"op": "create", "para": 1, "starts_with": "以下是", "rows": [["a", "b"]], "look": "grid"}
+                ]),
+            ),
+        ),
+    ];
+    // 没有表题的文档：新表题是 SEQ 域
+    let mut plain = samples::build_tables();
+    let xml = plain.get_str("word/document.xml").unwrap();
+    let (head, rest) = xml.split_once("<w:body>").unwrap();
+    let sect = &rest[rest.find("<w:sectPr").unwrap()..rest.find("</w:body>").unwrap()];
+    plain.set(
+        "word/document.xml",
+        format!(
+            "{head}<w:body><w:p><w:r><w:t>第一段。</w:t></w:r></w:p><w:p><w:r><w:t>第二段。</w:t></w:r></w:p>{sect}</w:body></w:document>"
+        )
+        .into_bytes(),
+    );
+    let plain = Document::open(&plain.write().unwrap()).unwrap();
+    files.push((
+        "tables-seq-caption".to_string(),
+        run(
+            &plain,
+            serde_json::json!([{"op": "create", "para": 1, "starts_with": "第一段", "head": ["甲", "乙"], "rows": [["1", "2"]], "caption": "新表"}]),
+        ),
+    ));
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/tables");
+    if let Ok(dir) = std::fs::read_dir(&real) {
+        let mut list: Vec<PathBuf> = dir.flatten().map(|e| e.path()).collect();
+        list.sort();
+        for p in list
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+        {
+            let name = format!("real-{}", p.file_stem().unwrap().to_string_lossy());
+            files.push((name, std::fs::read(&p).unwrap()));
+        }
+    }
+    files
+}
+
+/// 每张不套在格子里的表格几行（Word 的 `tables of document` 只数这些）
+fn table_rows(bytes: &[u8]) -> Vec<usize> {
+    let r = Document::open(bytes)
+        .unwrap()
+        .read(&ReadOptions::ALL)
+        .unwrap();
+    r.tables
+        .iter()
+        .filter(|t| !t.nested)
+        .map(|t| t.rows)
+        .collect()
+}
+
+/// 借本机 Word 打开改过表格的文件（1.2.0 第 11 期，站主手动跑）：不弹修复，Word 数到的表格数、每张几行和引擎读的一样
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edited_tables -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_edited_tables() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  set out to ""
+  repeat with i from 1 to (count of tables of d)
+    set out to out & ((count of rows of table i of d) as text) & ","
+  end repeat
+  return out
+end tell
+end timeout
+end run"#;
+    let files = table_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let want: String = table_rows(bytes).iter().map(|n| format!("{n},")).collect();
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) if s.trim() == want => println!("✓ {name}：每张表的行数 {want}"),
+            Ok(s) => {
+                failed += 1;
+                println!("✗ {name}：Word 数到每张表的行数 {}，该是 {want}", s.trim());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来、读得回去
+#[test]
+fn the_table_files_for_word_build() {
+    let files = table_files();
+    assert!(files.len() >= 4);
+    for (name, bytes) in files.iter().take(4) {
+        assert!(!table_rows(bytes).is_empty(), "{name}");
+    }
+}

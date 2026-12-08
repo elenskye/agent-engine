@@ -286,49 +286,70 @@ fn scan_in(reading: &Reading, src: &str, tree: &roxmltree::Document) -> Vec<Seen
         let Some(p) = ps.get(info.para - 1) else {
             continue;
         };
-        let flds = fields(*p);
-        let seq = flds.iter().find(|f| field_word(f) == "SEQ");
-        let styleref = flds.iter().find(|f| field_word(f) == "STYLEREF");
-        let parsed = parse_with(caption_re(), &info.plain).or_else(|| {
-            // 带 SEQ 域、标签不在常见的几种里：标签是域的名字
-            let name = seq.and_then(|f| seq_name(f))?;
-            let re = Regex::new(&format!(
-                r"^({})(\s*)([A-Z]?\d+)(?:([.\-－–])(\d+))?",
-                regex::escape(name)
-            ))
-            .ok()?;
-            parse_with(&re, &info.plain)
-        });
-        let Some((label, gap, chapter, sep, seq_no, rest)) = parsed else {
-            continue;
-        };
-        let pstyle = child(*p, "pPr")
-            .and_then(|pp| child(pp, "pStyle"))
-            .and_then(wval)
-            .map(String::from);
-        let number = match &chapter {
-            Some(c) => format!("{c}{sep}{seq_no}"),
-            None => seq_no.to_string(),
-        };
-        out.push(Seen {
-            para: info.para,
-            kind: kind_of(&label),
-            label,
-            chapter,
-            seq: seq_no,
-            number,
-            plain: info.plain.clone(),
-            seq_field: seq.cloned(),
-            styleref: styleref.cloned(),
-            gap,
-            sep,
-            after: lead(&rest),
-            ppr: clean_ppr(src, *p),
-            pstyle,
-            rpr: first_rpr(src, *p),
-        });
+        if let Some(s) = seen_of(src, *p, info.para, &info.plain) {
+            out.push(s);
+        }
     }
     out
+}
+
+/// 一段是不是题注（`p` 是 `src` 里的段，`plain` 是它读出来的字）
+fn seen_of(src: &str, p: Node, para: usize, plain: &str) -> Option<Seen> {
+    let flds = fields(p);
+    let seq = flds.iter().find(|f| field_word(f) == "SEQ");
+    let styleref = flds.iter().find(|f| field_word(f) == "STYLEREF");
+    let parsed = parse_with(caption_re(), plain).or_else(|| {
+        // 带 SEQ 域、标签不在常见的几种里：标签是域的名字
+        let name = seq.and_then(|f| seq_name(f))?;
+        let re = Regex::new(&format!(
+            r"^({})(\s*)([A-Z]?\d+)(?:([.\-－–])(\d+))?",
+            regex::escape(name)
+        ))
+        .ok()?;
+        parse_with(&re, plain)
+    });
+    let (label, gap, chapter, sep, seq_no, rest) = parsed?;
+    let pstyle = child(p, "pPr")
+        .and_then(|pp| child(pp, "pStyle"))
+        .and_then(wval)
+        .map(String::from);
+    let number = match &chapter {
+        Some(c) => format!("{c}{sep}{seq_no}"),
+        None => seq_no.to_string(),
+    };
+    Some(Seen {
+        para,
+        kind: kind_of(&label),
+        label,
+        chapter,
+        seq: seq_no,
+        number,
+        plain: plain.to_string(),
+        seq_field: seq.cloned(),
+        styleref: styleref.cloned(),
+        gap,
+        sep,
+        after: lead(&rest),
+        ppr: clean_ppr(src, p),
+        pstyle,
+        rpr: first_rpr(src, p),
+    })
+}
+
+/// 一批里写了几个题注时：刚写好的这个记进 `seen`（当作在改之前第 `at` 段后面），后面的照它接着编号
+pub(crate) fn push_built(seen: &mut Vec<Seen>, built: &Built, at: usize, w: &str) {
+    let wrapped = format!(r#"<{w}:body xmlns:{w}="{NS_W}">{}</{w}:body>"#, built.xml);
+    let Ok(tree) = outline::parse(&wrapped) else {
+        return;
+    };
+    let Some(p) = tree.descendants().find(|n| is(n, "p")) else {
+        return;
+    };
+    let Some(item) = seen_of(&wrapped, p, at, &built.plain) else {
+        return;
+    };
+    let pos = seen.iter().position(|s| s.para > at).unwrap_or(seen.len());
+    seen.insert(pos, item);
 }
 
 /// 中文数字（一到九十九、〇）→ 数

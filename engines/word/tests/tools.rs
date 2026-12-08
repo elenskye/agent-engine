@@ -63,7 +63,8 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_comment",
             "word_revise",
             "word_clean",
-            "word_compare"
+            "word_compare",
+            "word_table"
         ]
     );
     let host = LocalHost { yes: false };
@@ -71,7 +72,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
     // 导出成模型的工具格式
     let tools = engine_core::overrides::to_anthropic(toolkit.manifest());
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 15);
 }
 
 #[test]
@@ -241,7 +242,7 @@ fn command_line_lists_describes_and_calls() {
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 15);
     let (code, out) = run(&["describe", "word_find"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));
@@ -414,4 +415,34 @@ fn compare_reports_every_change() {
     )
     .unwrap_err();
     assert_eq!(err.kind, "not_docx", "{}", err.message);
+}
+
+#[test]
+fn table_needs_ops_and_reports_shapes() {
+    let err = call(
+        "word_table",
+        json!({ "file": "samples/out/v05-tables.docx" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    let out = call(
+        "word_table",
+        json!({ "file": "samples/out/v05-tables.docx", "ops": [
+            { "op": "insert_columns", "table": 2, "after": 2, "texts": ["单位", "元"] },
+            { "op": "set_cells", "table": 6, "cells": [{ "row": 1, "col": 1, "text": "x", "was": "不对" }] }
+        ] }),
+    )
+    .unwrap();
+    assert!(
+        out.text.contains("改完：表格 2 2 行 3 列。"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("没做的 1 处（别的照做了）"),
+        "{}",
+        out.text
+    );
+    assert_eq!(out.data["tables"][0]["cols"], 3);
+    assert_eq!(out.attachments.len(), 1);
 }
