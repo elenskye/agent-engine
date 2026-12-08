@@ -441,6 +441,14 @@ pub(super) fn compare_parts(
         if want != got {
             return Err(Error::VerifyFailed);
         }
+        // 图表除了引用一字不变（`0017`「核对补盲点」）。
+        if kind == Part::Chart {
+            use super::charts::{dom, same_but_refs};
+            match (dom(&a), dom(&b)) {
+                (Some(x), Some(y)) if same_but_refs(&x, &y) => {}
+                _ => return Err(Error::VerifyFailed),
+            }
+        }
     }
     Ok(())
 }

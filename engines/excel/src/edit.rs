@@ -301,11 +301,14 @@ pub(crate) fn guarded(
                     return Err(too_large(open.limits.max_part));
                 }
             }
+            let step = crate::steps::step("写（合计）");
             let mut result = write()?;
+            drop(step);
             if let Some(output) = result.bytes.as_deref() {
                 if output.len() as u64 > open.limits.max_file {
                     return Err(too_large(open.limits.max_file));
                 }
+                let _step = crate::steps::step("核对（合计）");
                 // 主命名空间带前缀的部件：核对读改写成默认命名空间的两份（`verify/plain.rs`）
                 let max = open.limits.max_part;
                 crate::verify::prefixes_gone(bytes, output, max)?;

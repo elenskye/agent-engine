@@ -60,7 +60,7 @@ fn rules(xml: &str) -> Result<Vec<Rule>> {
 
 /// 一个方向上 `a..=b` 这一段的去向；整段删光交 `None`。停在最后一行（列）的末端不动。`grow` 时停在加行
 /// （列）位置上的扩进新行（列）。
-fn ends(lines: Option<&Rows>, a: u32, b: u32, grow: bool) -> Option<(u32, u32)> {
+pub(super) fn ends(lines: Option<&Rows>, a: u32, b: u32, grow: bool) -> Option<(u32, u32)> {
     let Some(lines) = lines else {
         return Some((a, b));
     };
@@ -149,6 +149,24 @@ pub(super) fn named(asked: &str, name: &str, count: usize) -> bool {
     (asked.is_empty() && count == 1) || asked.to_lowercase() == name.to_lowercase()
 }
 
+/// 工作表里 `sheetData` 后面的那一段（照最后一次出现的 `sheetData` 那个标签之后算）。
+fn after_cells(xml: &[u8]) -> Option<&[u8]> {
+    let at = memchr::memmem::rfind(xml, b"sheetData")?;
+    let gt = memchr::memchr(b'>', &xml[at..])?;
+    Some(&xml[at + gt + 1..])
+}
+
+/// `sheetData` 后面、根元素结束标签前面的那一段：条件格式、数据验证、超链接、分页符、扩展都只在这里，大表
+/// 不用把格子再扫几遍（`0017`「大表」）。找不到 `sheetData` 的交整份。
+fn tail_part(xml: &str) -> &str {
+    let Some(rest) = after_cells(xml.as_bytes()) else {
+        return xml;
+    };
+    let start = xml.len() - rest.len();
+    let end = xml.rfind("</").filter(|&e| e >= start).unwrap_or(xml.len());
+    &xml[start..end]
+}
+
 /// 比每张表的条件格式、数据验证、超链接；改了超链接的表另比（`links`），排过序的表不该还有排序状态，
 /// 备注在 `notes`。没有增删、也没改超链接、备注、排序时不用比。
 pub(super) fn compare_tails(
@@ -159,19 +177,44 @@ pub(super) fn compare_tails(
     max: u64,
     cancel: Option<&crate::Cancel>,
 ) -> Result<()> {
-    if plan.sheets.is_empty()
-        && plan.cols.is_empty()
-        && request.links.is_empty()
-        && request.notes.is_empty()
-        && request.sort.is_empty()
-    {
-        return Ok(());
-    }
     let old = Zip::open(before, max)?;
     let new = Zip::open(after, max)?;
     let (old_sheets, new_sheets) = (sheets(&old)?, sheets(&new)?);
     if old_sheets.len() != new_sheets.len() {
         return Err(Error::VerifyFailed);
+    }
+    let cells_only = plan.sheets.is_empty()
+        && plan.cols.is_empty()
+        && request.links.is_empty()
+        && request.notes.is_empty()
+        && request.sort.is_empty();
+    // 列宽：改过的表都比（只读 `sheetData` 前面那段）；原样复制的部件不用读。只改格子时，`sheetData` 后面的
+    // （条件格式、数据验证、超链接……）一字不变。
+    for ((name, a), (_, b)) in old_sheets.iter().zip(&new_sheets) {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        let (Some(a), Some(b)) = (a, b) else { continue };
+        if a == b && new.same_raw(&old, a) {
+            continue;
+        }
+        let (old_head, new_head) = (
+            old.head(a)?.ok_or(Error::VerifyFailed)?,
+            new.head(b)?.ok_or(Error::VerifyFailed)?,
+        );
+        super::columns::follow(&old_head, &new_head, plan.cols(name))?;
+        if cells_only {
+            let (x, y) = (
+                old.bytes(a)?.ok_or(Error::VerifyFailed)?,
+                new.bytes(b)?.ok_or(Error::VerifyFailed)?,
+            );
+            if after_cells(&x) != after_cells(&y) {
+                return Err(Error::VerifyFailed);
+            }
+        }
+    }
+    if cells_only {
+        return Ok(());
     }
     for ((name, a), (_, b)) in old_sheets.iter().zip(&new_sheets) {
         if let Some(c) = cancel {
@@ -182,6 +225,7 @@ pub(super) fn compare_tails(
             old.text(a)?.ok_or(Error::VerifyFailed)?,
             new.text(b)?.ok_or(Error::VerifyFailed)?,
         );
+        let (old_tail, new_tail) = (tail_part(&old_xml), tail_part(&new_xml));
         let count = old_sheets.len();
         let links: Vec<&crate::edit::LinkEdit> = request
             .links
@@ -191,14 +235,14 @@ pub(super) fn compare_tails(
         if request.sort.iter().any(|s| named(&s.sheet, name, count)) {
             super::links::no_sort_state(&new_xml)?;
         }
-        let (mut was, mut got) = (rules(&old_xml)?, rules(&new_xml)?);
+        let (mut was, mut got) = (rules(old_tail)?, rules(new_tail)?);
         if !links.is_empty() {
             super::links::well_formed(&new_xml)?;
             super::links::check(&old, &new, (name, a, b), &links, plan)?;
             was.retain(|r| r.0 != "hyperlink");
             got.retain(|r| r.0 != "hyperlink");
         }
-        let (was_breaks, got_breaks) = (breaks(&old_xml)?, breaks(&new_xml)?);
+        let (was_breaks, got_breaks) = (breaks(old_tail)?, breaks(new_tail)?);
         let (rows, cols) = (plan.rows(name), plan.cols(name));
         let here = Where {
             here: Some(name),
@@ -234,6 +278,14 @@ pub(super) fn compare_tails(
         }
         breaks_follow(&was_breaks[0], &got_breaks[0], rows)?;
         breaks_follow(&was_breaks[1], &got_breaks[1], cols)?;
+        // 规则里的公式：还在的规则（和上面 `want` 同一条去留）照新的左上角平移、再跟着行列走。
+        let kept = |pieces: &[(u32, u32, u32, u32)]| {
+            pieces.is_empty()
+                || pieces.iter().any(|&(c1, r1, c2, r2)| {
+                    ends(rows, r1, r2, true).is_some() && ends(cols, c1, c2, true).is_some()
+                })
+        };
+        super::rules::follow(old_tail, new_tail, name, plan, &kept)?;
     }
     let both: Vec<_> = old_sheets
         .into_iter()

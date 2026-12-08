@@ -365,6 +365,7 @@ pub(super) fn apply_edits(
     workbook = with_recalc(&workbook);
     // 备注一条不剩时，表上的 legacyDrawing 要在写出表之前去掉。
     let note_out = notes.finish(&mut book)?;
+    let step = crate::steps::step("写：表写成 XML");
     let mut changed: HashMap<String, String> = book
         .sheets
         .iter()
@@ -377,6 +378,7 @@ pub(super) fn apply_edits(
             .filter(|t| t.changed)
             .map(|t| (t.part.clone(), t.xml.clone())),
     );
+    drop(step);
     for (s, old) in book.sheets.iter().zip(&old_links) {
         if !s.changed || old.is_empty() {
             continue;
@@ -412,6 +414,7 @@ pub(super) fn apply_edits(
         None
     };
     // 只重写动过的部件；去掉 calcChain 和指着它的关系、内容类型。
+    let step = crate::steps::step("写：收尾（透视、关系）");
     let mut job = Repack::default();
     job.replaced.extend(changed);
     job.replaced.extend(follow.changed());
@@ -439,5 +442,7 @@ pub(super) fn apply_edits(
     }
     job.replaced.insert(paths.workbook, workbook);
     job.removed.extend(paths.calc_chain);
+    drop(step);
+    let _step = crate::steps::step("写：重新打包");
     Ok((repack(data, job, cancel)?, warnings))
 }

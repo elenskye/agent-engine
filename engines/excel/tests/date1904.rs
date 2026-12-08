@@ -11,9 +11,12 @@ use std::path::PathBuf;
 
 const SHIFT: f64 = 1462.0;
 
-/// 两份文件：(1900 的, 1904 的)，同名放在两个文件夹里，结果里的文件名也一样。
+/// 两份文件：(1900 的, 1904 的)，同名放在两个文件夹里，结果里的文件名也一样。每次调用一个新文件夹
+/// （几个测试并行，共用一份会边写边读）。
 fn files() -> (PathBuf, PathBuf) {
-    let root = std::env::temp_dir().join(format!("engine-excel-1904-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("engine-excel-1904-{}-{n}", std::process::id()));
     let a = root.join("a").join("账.xlsx");
     let b = root.join("b").join("账.xlsx");
     for (p, bytes) in [

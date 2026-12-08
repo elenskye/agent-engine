@@ -579,6 +579,20 @@ pub(crate) struct Repack {
     pub created: Vec<(String, NewPart)>,
 }
 
+/// 解压后超过它的部件用低的一档（2）压缩（`docs/decisions/0017`「大表」：75 MB 的表默认一档（6）要 0.5 秒，
+/// 第 2 档 0.13 秒，压出来和 Excel 自己存的一样大；第 1 档再快一点，但大三成）。
+const FAST_OVER: usize = 20 * 1024 * 1024;
+
+fn options(len: usize) -> zip::write::SimpleFileOptions {
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    if len > FAST_OVER {
+        opts.compression_level(Some(2))
+    } else {
+        opts
+    }
+}
+
 /// 写出新包：删的跳过，改的重写，别的按原压缩字节复制，新部件在最后。
 pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Result<Vec<u8>> {
     let check = || -> Result<()> {
@@ -595,11 +609,9 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
         .collect();
     let removed: HashSet<String> = job.removed.iter().map(|k| k.to_lowercase()).collect();
     let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
     let failed = |_| Error::Damaged { part: "新文件" };
     let put = |w: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: String, text: &str| {
-        w.start_file(name, opts).map_err(failed)?;
+        w.start_file(name, options(text.len())).map_err(failed)?;
         w.write_all(text.as_bytes())
             .map_err(|_| Error::Damaged { part: "新文件" })
     };
@@ -627,7 +639,7 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
         match part {
             NewPart::Text(text) => put(&mut w, name, &text)?,
             NewPart::Bytes(data) => {
-                w.start_file(name, opts).map_err(failed)?;
+                w.start_file(name, options(data.len())).map_err(failed)?;
                 w.write_all(&data)
                     .map_err(|_| Error::Damaged { part: "新文件" })?;
             }

@@ -240,8 +240,32 @@ pub(super) fn read_cells(r: &mut Reader<&[u8]>, xml: &str, row: &mut Row) -> Res
 }
 
 pub(super) fn cell_of(e: &BytesStart, row: &Row) -> Result<Cell, String> {
+    // 大表每格都走这里：属性只扫一遍（和 `attr` 一样按本地名取第一个，和 `raw_attrs` 一样按全名留下别的）。
+    let (mut r, mut s, mut t) = (None, None, None);
+    let mut other = String::new();
+    for a in e.attributes().flatten() {
+        let full = a.key.as_ref();
+        let slot = match a.key.local_name().as_ref() {
+            "r" => &mut r,
+            "s" => &mut s,
+            "t" => &mut t,
+            _ => &mut None,
+        };
+        if slot.is_none() {
+            *slot = Some(crate::xml::attr_value(&a.value));
+        }
+        if !matches!(full, "r" | "s" | "t") {
+            other.push(' ');
+            other.push_str(full);
+            other.push_str("=\"");
+            other.push_str(&a.value.replace('"', "&quot;"));
+            other.push('"');
+        }
+    }
+    // 认不出的转义和 `attr` 一样当没写。
+    let (r, s, t) = (r.flatten(), s.flatten(), t.flatten());
     let last = row.cells.last().map_or(0, |c| c.col);
-    let col = match attr(e, "r") {
+    let col = match r {
         Some(address) => {
             let (col, number) = parse_addr(&address).ok_or_else(bad)?;
             if number != row.r {
@@ -256,9 +280,9 @@ pub(super) fn cell_of(e: &BytesStart, row: &Row) -> Result<Cell, String> {
     }
     Ok(Cell {
         col,
-        s: attr(e, "s").and_then(|v| v.parse().ok()),
-        t: attr(e, "t"),
-        other: raw_attrs(e, &["r", "s", "t"]),
+        s: s.and_then(|v| v.parse().ok()),
+        t,
+        other,
         f: None,
         v: None,
         is_raw: None,
@@ -273,11 +297,16 @@ pub(super) fn read_children(r: &mut Reader<&[u8]>, xml: &str, c: &mut Cell) -> R
         match r.read_event().map_err(|_| bad())? {
             Event::Start(e) => {
                 let end = e.to_end().into_owned();
-                let name = e.local_name().as_ref().to_string();
+                let name = match e.local_name().as_ref() {
+                    "f" => "f",
+                    "v" => "v",
+                    "is" => "is",
+                    _ => "",
+                };
                 let f = (name == "f").then(|| formula_of(&e));
                 let span = r.read_to_end(end.name()).map_err(|_| bad())?;
                 let inner = &xml[span.start as usize..span.end as usize];
-                match name.as_str() {
+                match name {
                     "f" => {
                         c.f = f.map(|mut x| {
                             x.text = unescape_raw(inner);

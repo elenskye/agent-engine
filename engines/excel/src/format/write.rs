@@ -493,7 +493,9 @@ pub(crate) fn format(
 ) -> crate::Result<EditResult> {
     let cancel = open.cancel;
     let max = open.limits.max_part;
+    let step = crate::steps::step("写：读包");
     let pkg = Workbook::read(bytes, max)?;
+    drop(step);
     let mut report = Report::default();
     let mut plans: HashMap<usize, Plan> = HashMap::new();
     let where_ = |i: usize| format!("表「{}」", pkg.sheets[i].name);
@@ -721,10 +723,13 @@ pub(crate) fn format(
             c.check()?;
         }
         let part = pkg.sheets[i].part.clone().expect("已查过是工作表");
+        let step = crate::steps::step("写：解压表");
         let xml = pkg
             .parts
             .read(&part)?
             .ok_or(Error::Damaged { part: "工作表" })?;
+        drop(step);
+        let step = crate::steps::step("写：解析表");
         let existing = if plans[&i].objects() {
             match objects::Existing::read(&xml) {
                 Ok(x) => Some(x),
@@ -745,6 +750,7 @@ pub(crate) fn format(
             }
             Err(Fail::Engine(e)) => return Err(e),
         };
+        drop(step);
         if doc.protected {
             report.reject_all(format!(
                 "{}设了保护，不能设格式（请用户先在 Excel 里取消保护）",
@@ -877,6 +883,7 @@ pub(crate) fn format(
     let mut created = 0u64;
     for (i, mut doc) in docs {
         let plan = &plans[&i];
+        let step = crate::steps::step("写：改表");
         let result = (|| -> Result<(), Fail> {
             for (op, target, overlay) in &plan.cells {
                 check(cancel)?;
@@ -924,7 +931,10 @@ pub(crate) fn format(
                 doc.set_hidden(r, false);
             }
         }
+        drop(step);
+        let step = crate::steps::step("写：表写成 XML");
         let mut xml = doc.xml();
+        drop(step);
         if let Some(tail) = tails.get(&i) {
             xml = match objects::apply(&xml, tail) {
                 Ok(x) => x,
@@ -973,6 +983,7 @@ pub(crate) fn format(
         changed.insert(styles_path.clone(), styles.xml());
     }
     let new_styles = styles.created && pkg.styles.is_none();
+    let _step = crate::steps::step("写：重新打包");
     report.bytes = Some(write(
         bytes,
         &pkg,

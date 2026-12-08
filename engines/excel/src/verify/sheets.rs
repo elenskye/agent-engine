@@ -416,7 +416,7 @@ pub fn compare_sheets(
                 canon_contents(cells, &map)
             }
             From::Add(k) => {
-                let mut cells = Contents::new();
+                let mut cells = Contents::default();
                 for (r, row) in req.add[*k].rows.iter().enumerate() {
                     for (c, value) in row.iter().enumerate() {
                         if let Some((v, f)) = expect_cell(value, None, date1904) {

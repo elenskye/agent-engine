@@ -643,6 +643,7 @@ impl Expect {
             if self.title_only {
                 return Ok(());
             }
+            self.rest_of_plot(got, o)?;
         }
         if got.series.len() != self.series.len() {
             return fail();
@@ -700,6 +701,71 @@ impl Expect {
         self.legend_match(got, old)?;
         self.axes_match(got, old)?;
         sound(got, xml, self.regrouped)
+    }
+
+    /// 绘图区里没点名的地方照旧（`0017`「核对补盲点」）：绘图区自己的布局、底色这些（不是绘图元素、不是轴的）
+    /// 一直不动；没重排时，每个绘图元素里系列以外的设置（分组、间距、重叠……；改了数据标签的不算 `dLbls`）
+    /// 和每根轴除标题、数字格式以外的（刻度、网格线、位置、字体……）也照旧。
+    fn rest_of_plot(&self, got: &Full<'_>, old: &Full<'_>) -> Result<()> {
+        let others = |f: &Full<'_>| -> Vec<String> {
+            f.chart
+                .get("plotArea")
+                .map(|a| {
+                    a.kids
+                        .iter()
+                        .filter(|k| plot_kind(k).is_none() && !k.tag.ends_with("Ax"))
+                        .map(flat)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if others(old) != others(got) {
+            return fail();
+        }
+        if self.regrouped {
+            return Ok(());
+        }
+        let labels = self.series.iter().any(|w| w.lab.is_some());
+        let settings = |p: &Plot<'_>| -> Vec<String> {
+            p.n.kids
+                .iter()
+                .filter(|k| k.tag != "ser" && !(labels && k.tag == "dLbls"))
+                .map(flat)
+                .collect()
+        };
+        if old.plots.len() != got.plots.len()
+            || old
+                .plots
+                .iter()
+                .zip(&got.plots)
+                .any(|(a, b)| a.kind != b.kind || settings(a) != settings(b))
+        {
+            return fail();
+        }
+        let ids = |f: &Full<'_>| f.axes.iter().map(|(i, _)| *i).collect::<Vec<_>>();
+        if ids(old) != ids(got) {
+            return fail();
+        }
+        let rest = |a: &N| {
+            (
+                a.tag.clone(),
+                a.attrs.clone(),
+                a.kids
+                    .iter()
+                    .filter(|k| !matches!(k.tag.as_str(), "title" | "numFmt"))
+                    .map(flat)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if old
+            .axes
+            .iter()
+            .zip(&got.axes)
+            .any(|((_, a), (_, b))| rest(a) != rest(b))
+        {
+            return fail();
+        }
+        Ok(())
     }
 
     /// 隐藏的系列：个数、引用和改之前一样，包的名字照它所在的绘图元素；换了类型的跟着是新类型。

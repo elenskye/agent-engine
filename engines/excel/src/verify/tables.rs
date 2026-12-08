@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use calamine::{Data, Reader as _};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 一个表格对象部件里要比的东西。
 #[derive(Debug, Clone, PartialEq)]
@@ -346,8 +346,8 @@ impl Tables {
         after: &[u8],
         plan: &Plan<'_>,
         want: &Cols,
-        original: &mut Workbook<'_>,
-        output: &mut Workbook<'_>,
+        books: (&mut Workbook<'_>, &mut Workbook<'_>),
+        read: Read<'_>,
         cancel: Option<&crate::Cancel>,
     ) -> Result<()> {
         let now = Tables::read(after, self.1)?;
@@ -475,7 +475,22 @@ impl Tables {
                 return Err(Error::VerifyFailed);
             }
         }
-        self.cells(&now, plan, want, original, output, cancel)
+        self.cells(&now, plan, want, books, read, cancel)
+    }
+
+    /// 每张表上表格对象的表头行、汇总行（小写的表名 → 行号）：`cells` 要比的格子都在这几行上。
+    pub(super) fn edge_rows(&self) -> HashMap<String, HashSet<u32>> {
+        let mut out: HashMap<String, HashSet<u32>> = HashMap::new();
+        for (sheet, t) in &self.0 {
+            let rows = out.entry(sheet.clone()).or_default();
+            if t.header > 0 {
+                rows.insert(t.area.1);
+            }
+            if t.totals > 0 {
+                rows.insert(t.area.3);
+            }
+        }
+        out
     }
 
     /// 表头格子的字和列名一样（原文件里一样的、改了名的、新加的列，改完都要一样）；汇总行里有汇总函数的那几格
@@ -485,8 +500,8 @@ impl Tables {
         now: &Tables,
         plan: &Plan<'_>,
         want: &Cols,
-        original: &mut Workbook<'_>,
-        output: &mut Workbook<'_>,
+        (original, output): (&mut Workbook<'_>, &mut Workbook<'_>),
+        (seen, skip): Read<'_>,
         cancel: Option<&crate::Cancel>,
     ) -> Result<()> {
         let names: Vec<String> = original.sheet_names().to_vec();
@@ -502,6 +517,13 @@ impl Tables {
             };
             if old.header == 0 && !old.totals_fn.iter().any(|f| *f) {
                 continue;
+            }
+            // 新旧一定一样的表（`verify.rs` 的 `skip`）：表头、汇总行都没变，不用读。
+            if skip(sheet) {
+                continue;
+            }
+            if let Some(pair) = seen.get(sheet) {
+                read.entry(sheet.clone()).or_insert_with(|| pair.clone());
             }
             if !read.contains_key(sheet) {
                 let actual = names
@@ -577,6 +599,11 @@ pub(super) struct Cols {
 
 /// 表格对象里带范围的一个元素：(元素名, 范围)。
 type Ranged = (String, (u32, u32, u32, u32));
+/// 主核对读过的表头行、汇总行（小写的表名 → (原来的, 新的)），和新旧一定一样、不用读的表。
+pub(super) type Read<'a> = (
+    &'a HashMap<String, (Contents, Contents)>,
+    &'a dyn Fn(&str) -> bool,
+);
 /// 表格对象在哪：(小写的表名, 表格名, (首列, 首行, 末列, 末行))。
 pub(super) type TableArea = (String, String, (u32, u32, u32, u32));
 

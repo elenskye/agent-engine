@@ -279,7 +279,25 @@ impl SheetDoc {
                 }
                 let end = r.buffer_position() as usize;
                 let last = out.last().map_or(0, |c| c.col);
-                let (col, has_r) = match attr(&e, "r") {
+                // 整列设格式时每格都走这里：属性只扫一遍（`r`、`s` 和 `attr` 一样按本地名取第一个，别的和
+                // `raw_attrs` 一样按全名留下）。
+                let (mut at_r, mut at_s) = (None, None);
+                let mut attrs = vec![];
+                for a in e.attributes().with_checks(false).flatten() {
+                    let full = a.key.as_ref();
+                    let slot = match a.key.local_name().as_ref() {
+                        "r" => &mut at_r,
+                        "s" => &mut at_s,
+                        _ => &mut None,
+                    };
+                    if slot.is_none() {
+                        *slot = Some(crate::xml::attr_value(&a.value));
+                    }
+                    if full != "r" && full != "s" {
+                        attrs.push((full.to_string(), a.value.replace('"', "&quot;")));
+                    }
+                }
+                let (col, has_r) = match at_r.flatten() {
                     Some(a) => (parse_cell(&a).ok_or_else(bad)?.0, true),
                     None => (last + 1, false),
                 };
@@ -291,11 +309,8 @@ impl SheetDoc {
                     span: Some((start + at, start + tag_end, start + end)),
                     self_closing,
                     has_r,
-                    attrs: raw_attrs(&e)
-                        .into_iter()
-                        .filter(|(k, _)| k != "r" && k != "s")
-                        .collect(),
-                    s: attr(&e, "s").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    attrs,
+                    s: at_s.flatten().and_then(|v| v.parse().ok()).unwrap_or(0),
                     changed: false,
                 });
             }

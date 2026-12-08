@@ -29,3 +29,7 @@ engine-pdf = { path = "../pdf" }
 [[example]]
 name = "excel_samples"
 required-features = ["samples"]
+
+[[example]]
+name = "measure"
+required-features = ["samples"]

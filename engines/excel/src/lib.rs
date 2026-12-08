@@ -49,6 +49,7 @@ mod read;
 pub mod samples;
 pub mod sheets;
 mod sniff;
+mod steps;
 mod structured;
 pub mod table;
 mod tables;

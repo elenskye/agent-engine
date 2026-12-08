@@ -8,12 +8,13 @@ use crate::addr::{MAX_COL, MAX_ROW, col_name};
 use crate::error::{Error, Result};
 use crate::value::{OFFSET_1904, parse_date};
 use calamine::{Data, Reader};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 mod bulk;
 mod chart_doc;
 mod charts;
+mod columns;
 mod copy;
 pub(crate) mod format;
 mod images;
@@ -25,6 +26,7 @@ mod pkg;
 mod plain;
 mod read;
 mod req;
+mod rules;
 mod sheets;
 mod structured;
 mod table;
@@ -48,8 +50,44 @@ fn close(a: f64, b: f64) -> bool {
 // 用 calamine 读新旧两份文件来比。比的是格子的值、公式（规范化后）、合并格、定义的名称和表的清单；
 // 样式（数字格式、字体、行高列宽）、条件格式、数据验证、超链接、筛选 calamine 读不出来，比不了。
 
+/// 格子坐标这类小整数的哈希（Fx 的做法）：大表每格都要进出几次表，默认的 SipHash 占了核对的一大块
+/// （`docs/decisions/0017`「大表」）。文件里的坐标只是数，不怕碰撞攻击之外的问题；最坏只是慢。
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CellHash(u64);
+
+impl CellHash {
+    fn add(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl std::hash::Hasher for CellHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.add(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+}
+
+pub(crate) type Fast = std::hash::BuildHasherDefault<CellHash>;
+
 /// 只存有值或公式的格子：`(行, 列)` → (值, 公式)，都从 1 起。
-type Contents = HashMap<(u32, u32), (Data, Option<String>)>;
+type Contents = HashMap<(u32, u32), (Data, Option<String>), Fast>;
 type Workbook<'a> = calamine::Xlsx<Cursor<&'a [u8]>>;
 
 /// 从另一个解析器逐格读取，只存有值或公式的格子。最远一格在 XFD 也不展开矩形。
@@ -58,7 +96,7 @@ fn worksheet(
     sheet: &str,
     cancel: Option<&crate::Cancel>,
 ) -> Result<Contents> {
-    let mut cells = Contents::new();
+    let mut cells = Contents::default();
     let mut reader = book
         .worksheet_cells_reader(sheet)
         .map_err(|_| Error::VerifyFailed)?;
@@ -253,7 +291,7 @@ pub(crate) fn created(
         return Err(Error::VerifyFailed);
     }
     for sheet in sheets {
-        let mut expected = Contents::new();
+        let mut expected = Contents::default();
         for (r, row) in sheet.rows.iter().enumerate() {
             if let Some(cancel) = cancel {
                 cancel.check()?;
@@ -441,6 +479,37 @@ impl Plan<'_> {
 
     fn cols(&self, sheet: &str) -> Option<&Rows> {
         self.cols.get(&sheet.to_lowercase())
+    }
+
+    /// 拆成先后两步：只加行列的，和加完以后（号照加完的算）只删行列的。条件格式、数据验证的公式照新的
+    /// 左上角平移发生在删的那一步（`rules.rs`）。
+    fn phases(&self) -> (Plan<'static>, Plan<'static>) {
+        let split = |all: &HashMap<String, Rows>| {
+            let mut adds = HashMap::new();
+            let mut gone = HashMap::new();
+            for (sheet, rows) in all {
+                let only = Rows::new(vec![], rows.inserts.clone(), rows.max);
+                let deleted: Vec<u32> = rows
+                    .deleted
+                    .iter()
+                    .filter_map(|&d| only.place(At::Old(d)))
+                    .collect();
+                gone.insert(sheet.clone(), Rows::new(deleted, vec![], rows.max));
+                adds.insert(sheet.clone(), only);
+            }
+            (adds, gone)
+        };
+        let ((rows_a, rows_d), (cols_a, cols_d)) = (split(&self.sheets), split(&self.cols));
+        let plan = |sheets, cols| Plan {
+            sheets,
+            added: HashMap::new(),
+            cols,
+            added_cols: HashMap::new(),
+            names: self.names.clone(),
+            renames: vec![],
+            areas: vec![],
+        };
+        (plan(rows_a, cols_a), plan(rows_d, cols_d))
     }
 }
 
@@ -830,7 +899,10 @@ pub fn compare(
     request: &crate::edit::Edit,
     open: &crate::Open<'_>,
 ) -> Result<()> {
+    let step = crate::steps::step("核对：改写的部件读得通");
     pkg::rewritten_parts_sound(before, after, open.limits.max_part)?;
+    drop(step);
+    let step = crate::steps::step("核对：calamine 打开两份");
     let mut original = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let tables = tables::Tables::read(before, open.limits.max_part)?;
     let mut output = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
@@ -853,6 +925,17 @@ pub fn compare(
     plan.renames = columns.renames.clone();
     plan.areas = columns.areas.clone();
     names_match(&original, &output, &plan)?;
+    // 这一批碰不到、部件也按原压缩字节复制的表新旧一定一样，不再用 calamine 读（`0017`「跳过没动的部件」）。
+    let kept = pkg::Kept::read(before, after, open.limits.max_part)?;
+    let quiet = untouched(request, &plan, &sheets);
+    let skip = |name: &str| kept.sheet(name) && quiet.contains(&name.to_lowercase());
+    let edges = (
+        tables.edge_rows(),
+        tables::Tables::read(after, open.limits.max_part)?.edge_rows(),
+    );
+    let mut seen: HashMap<String, (Contents, Contents)> = HashMap::new();
+    drop(step);
+    let step = crate::steps::step("核对：逐表比格子、合并格");
     // 填充、排序要比样式：自己读表 XML。
     let xml = if request.fill.is_empty() && request.sort.is_empty() {
         None
@@ -864,6 +947,10 @@ pub fn compare(
             continue;
         }
         let name = sheet.name.as_str();
+        if skip(name) {
+            continue;
+        }
+        let key = name.to_lowercase();
         let expect = Sheets {
             plan: &plan,
             tables: &tables,
@@ -872,10 +959,18 @@ pub fn compare(
             cancel: open.cancel,
             xml: xml.as_ref(),
         };
-        let expected = expect.expected_cells(&mut original, name, request)?;
-        check_contents(expected, worksheet(&mut output, name, open.cancel)?)?;
+        let (expected, old_edges) =
+            expect.expected_cells(&mut original, name, request, edges.0.get(&key))?;
+        let actual = worksheet(&mut output, name, open.cancel)?;
+        seen.insert(
+            key.clone(),
+            (old_edges, on_rows(&actual, edges.1.get(&key))),
+        );
+        check_contents(expected, actual)?;
         merged_match(&mut original, &mut output, name, &plan)?;
     }
+    drop(step);
+    let step = crate::steps::step("核对：表尾、图表、透视表");
     // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
     tail::compare_tails(
         before,
@@ -947,12 +1042,14 @@ pub fn compare(
             open.limits.max_part,
         )?;
     }
+    drop(step);
+    let _step = crate::steps::step("核对：表格对象");
     tables.check(
         after,
         &plan,
         &columns,
-        &mut original,
-        &mut output,
+        (&mut original, &mut output),
+        (&seen, &skip),
         open.cancel,
     )
 }
@@ -1102,21 +1199,28 @@ impl Sheets<'_> {
         Ok(())
     }
 
-    /// 一张表改完以后的格子：原来的格子改过值、按行列去向挪，加上新行、新列。
+    /// 一张表改完以后的格子：原来的格子改过值、按行列去向挪，加上新行、新列。另交原来在 `rows` 这几行上的格子
+    /// （表格对象的表头行、汇总行，`tables.rs` 后面要比，不再读一遍）。
     fn expected_cells(
         &self,
         original: &mut Workbook<'_>,
         name: &str,
         request: &crate::edit::Edit,
-    ) -> Result<Contents> {
+        rows: Option<&HashSet<u32>>,
+    ) -> Result<(Contents, Contents)> {
         let (plan, date1904) = (self.plan, self.date1904);
         let key = name.to_lowercase();
         let mut cells = worksheet(original, name, self.cancel)?;
+        let edges = on_rows(&cells, rows);
         let bulk = !(request.replace.is_empty()
             && request.fill.is_empty()
             && request.sort.is_empty()
             && request.links.is_empty());
-        let was = if bulk { cells.clone() } else { Contents::new() };
+        let was = if bulk {
+            cells.clone()
+        } else {
+            Contents::default()
+        };
         for change in &request.changes {
             if resolve(self.sheets, &change.sheet)? != key {
                 continue;
@@ -1157,7 +1261,7 @@ impl Sheets<'_> {
                 Some((row, col))
             })?;
         }
-        let mut expected = Contents::with_capacity(cells.len());
+        let mut expected = Contents::with_capacity_and_hasher(cells.len(), Fast::default());
         for ((row, col), (value, formula)) in cells {
             self.check()?;
             let Some(new_row) = here_rows.map_or(Some(row), |r| r.place(At::Old(row))) else {
@@ -1258,8 +1362,51 @@ impl Sheets<'_> {
                 }
             }
         }
-        Ok(expected)
+        Ok((expected, edges))
     }
+}
+
+/// 落在这几行上的格子。
+fn on_rows(cells: &Contents, rows: Option<&HashSet<u32>>) -> Contents {
+    match rows {
+        Some(rows) if !rows.is_empty() => cells
+            .iter()
+            .filter(|((r, _), _)| rows.contains(r))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect(),
+        _ => Contents::default(),
+    }
+}
+
+/// 这一批碰不到、新旧该一样的表（小写的表名）：没有增删行列、没改表格对象的列名（这些会改别的表上的公式），
+/// 请求里也没有一项点到它。表名认不出（只有一张表时不写也行）的算点到每张表。
+fn untouched(
+    request: &crate::edit::Edit,
+    plan: &Plan<'_>,
+    sheets: &[calamine::Sheet],
+) -> HashSet<String> {
+    let mut quiet: HashSet<String> = sheets.iter().map(|s| s.name.to_lowercase()).collect();
+    if !(plan.sheets.is_empty() && plan.cols.is_empty() && plan.renames.is_empty()) {
+        return HashSet::new();
+    }
+    let named = request
+        .changes
+        .iter()
+        .map(|c| &c.sheet)
+        .chain(request.replace.iter().map(|c| &c.sheet))
+        .chain(request.fill.iter().map(|c| &c.sheet))
+        .chain(request.sort.iter().map(|c| &c.sheet))
+        .chain(request.notes.iter().map(|c| &c.sheet))
+        .chain(request.links.iter().map(|c| &c.sheet));
+    for name in named {
+        match resolve(sheets, name) {
+            Ok(s) => {
+                quiet.remove(&s);
+            }
+            Err(_) => return HashSet::new(),
+        }
+    }
+    quiet
 }
 
 /// 合并格：按行列去向挪，整块删光的不再有。

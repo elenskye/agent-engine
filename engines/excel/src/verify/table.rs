@@ -491,7 +491,7 @@ pub fn table(
     // 格子
     for n in &sheet_names {
         let low = n.to_lowercase();
-        let mut expected = Contents::new();
+        let mut expected = Contents::default();
         for ((row, col), (v, f)) in &cells[&low] {
             // 删掉的透视表清掉的格子
             if pivots

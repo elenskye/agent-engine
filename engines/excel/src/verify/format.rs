@@ -20,7 +20,7 @@ use std::io::Cursor;
 
 type Map = BTreeMap<String, String>;
 /// 一张表的值和公式：(行, 列)（从 0 起）→ (值, 公式)。
-type Contents = HashMap<(u32, u32), (Data, Option<String>)>;
+type Contents = HashMap<(u32, u32), (Data, Option<String>), super::Fast>;
 
 const L: u8 = 1;
 const R: u8 = 2;
@@ -443,7 +443,7 @@ struct View {
 
 #[derive(Default)]
 struct SheetXml {
-    cells: HashMap<(u32, u32), u32>,
+    cells: HashMap<(u32, u32), u32, super::Fast>,
     rows: BTreeMap<u32, RowInfo>,
     cols: Vec<ColInfo>,
     views: Vec<View>,
@@ -487,13 +487,45 @@ impl SheetXml {
         loop {
             let at = r.buffer_position() as usize;
             let ev = r.read_event().ok()?;
-            let (e, empty) = match &ev {
-                Event::Start(e) => (Some(e.clone()), false),
-                Event::Empty(e) => (Some(e.clone()), true),
+            let (e, empty) = match ev {
+                Event::Start(e) => (Some(e), false),
+                Event::Empty(e) => (Some(e), true),
                 Event::End(_) => (None, false),
                 Event::Eof => break,
                 _ => continue,
             };
+            // 格子和格子里面（大表的大头）：只取格子的 `r`、`s`，不建属性表。路径上记空名字，结束时照常弹出。
+            if let Some(e) = &e
+                && (path.len() >= 4 || (path.len() == 3 && path[1] == "sheetData"))
+            {
+                if path.len() == 3 && path[2] == "row" && e.local_name().as_ref() == "c" {
+                    let (mut r_at, mut style) = (None, 0u32);
+                    for a in e.attributes().with_checks(false).flatten() {
+                        if a.key.as_ref().starts_with("xmlns") {
+                            continue;
+                        }
+                        match a.key.local_name().as_ref() {
+                            "r" => r_at = Some(a.value),
+                            "s" => {
+                                style = quick_xml::escape::unescape(&a.value)
+                                    .ok()
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(0)
+                            }
+                            _ => {}
+                        }
+                    }
+                    col = match r_at {
+                        Some(v) => parse_cell(&quick_xml::escape::unescape(&v).ok()?)?.0,
+                        None => col + 1,
+                    };
+                    s.cells.insert((row, col), style);
+                }
+                if !empty {
+                    path.push(String::new());
+                }
+                continue;
+            }
             let Some(e) = e else {
                 let name = path.pop()?;
                 if path.len() == 1 && cut_out(&name) {
@@ -706,7 +738,7 @@ impl Looks {
 /// 一张表上每格、每行、每列看起来的样子（编号）。
 #[derive(Clone, PartialEq, Debug)]
 struct State {
-    cells: HashMap<(u32, u32), u32>,
+    cells: HashMap<(u32, u32), u32, super::Fast>,
     rows: BTreeMap<u32, Option<u32>>,
     cols: Vec<u32>,
 }
@@ -720,7 +752,7 @@ impl State {
                 cols[x as usize] = id;
             }
         }
-        let mut cells = HashMap::with_capacity(s.cells.len());
+        let mut cells = HashMap::with_capacity_and_hasher(s.cells.len(), super::Fast::default());
         for (&p, &st) in &s.cells {
             cells.insert(p, styles(st)?);
         }
@@ -875,7 +907,7 @@ fn contents(
     sheet: &str,
     cancel: Option<&crate::Cancel>,
 ) -> Result<Contents> {
-    let mut out = HashMap::new();
+    let mut out = Contents::default();
     let mut reader = wb
         .worksheet_cells_reader(sheet)
         .map_err(|_| Error::VerifyFailed)?;
@@ -916,7 +948,9 @@ pub fn compare(
     request: &FormatRequest,
     open: &crate::Open<'_>,
 ) -> Result<()> {
+    let step = crate::steps::step("核对：改写的部件读得通");
     super::pkg::rewritten_parts_sound(before, after, open.limits.max_part)?;
+    drop(step);
     let fail = || Error::VerifyFailed;
     let check = || -> Result<()> {
         if let Some(c) = open.cancel {
@@ -930,7 +964,6 @@ pub fn compare(
     if old.sheets != new.sheets {
         return Err(fail());
     }
-    same_contents(before, after, &old, open.cancel)?;
     let old_styles = old.styles()?;
     let new_styles = new.styles()?.ok_or_else(fail)?;
     let plain = styles_kept(old_styles.as_ref(), &new_styles)?;
@@ -945,10 +978,16 @@ pub fn compare(
     for name in request.sheets() {
         touched.insert(sheet_of(name)?);
     }
+    // 值和公式：只读点到的表。别的表下面 `others_kept` 查部件一字不变、`styles_kept` 查原有的样式条目不变，
+    // calamine 读出来一定一样（`0017`「跳过没动的部件」）。
+    let step = crate::steps::step("核对：calamine 比值");
+    same_contents(before, after, &old, &touched, open.cancel)?;
+    drop(step);
     let workbook = (!request.filter.is_empty())
         .then(|| old.zip.workbook())
         .transpose()?
         .map(|w| old.zip.name(&w).unwrap_or(&w).to_string());
+    let step = crate::steps::step("核对：别的部件不变");
     others_kept(
         &old,
         &new,
@@ -957,14 +996,18 @@ pub fn compare(
         workbook.as_deref(),
         open.cancel,
     )?;
+    drop(step);
     let mut objs = objects::Ctx::new(before, open, &old_styles, &new_styles)?;
 
     let mut order: Vec<usize> = touched.into_iter().collect();
     order.sort_unstable();
     for i in order {
         check()?;
+        let step = crate::steps::step("核对：解析表（新旧）");
         let a = old.sheet(i)?;
         let b = new.sheet(i)?;
+        drop(step);
+        let _step = crate::steps::step("核对：叠加、比样子");
         if a.rest != b.rest || !in_order(&b.tops) {
             return Err(fail());
         }
@@ -991,7 +1034,7 @@ pub fn compare(
         };
         let base0 = old_look(0, &mut looks)?;
         // 一处一处叠加
-        let mut memo: HashMap<(u32, usize, u8), u32> = HashMap::new();
+        let mut memo: HashMap<(u32, usize, u8), u32, super::Fast> = HashMap::default();
         let mut apply = |id: u32, op: usize, c: &CellFormat, sides: u8, looks: &mut Looks| {
             *memo.entry((id, op, sides)).or_insert_with(|| {
                 let l = overlay(&looks.list[id as usize], c, sides);
@@ -1124,6 +1167,7 @@ fn same_contents(
     before: &[u8],
     after: &[u8],
     old: &Book,
+    touched: &HashSet<usize>,
     cancel: Option<&crate::Cancel>,
 ) -> Result<()> {
     let fail = || Error::VerifyFailed;
@@ -1132,7 +1176,10 @@ fn same_contents(
     if cal_old.sheet_names() != cal_new.sheet_names() {
         return Err(fail());
     }
-    for (name, _, work) in &old.sheets {
+    for (i, (name, _, work)) in old.sheets.iter().enumerate() {
+        if !touched.contains(&i) {
+            continue;
+        }
         if *work && contents(&mut cal_old, name, cancel)? != contents(&mut cal_new, name, cancel)? {
             return Err(fail());
         }
@@ -1213,7 +1260,9 @@ fn others_kept(
             c.check()?;
         }
         if !allowed.contains(name)
-            && (!new.zip.names.contains(name) || old.zip.bytes(name)? != new.zip.bytes(name)?)
+            && (!new.zip.names.contains(name)
+                || (!new.zip.same_raw(&old.zip, name)
+                    && old.zip.bytes(name)? != new.zip.bytes(name)?))
         {
             return Err(fail());
         }

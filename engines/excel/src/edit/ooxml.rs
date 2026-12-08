@@ -83,7 +83,9 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
+    let step = crate::steps::step("写：读整份模型");
     let workbook = Workbook::read(bytes, open.limits.max_part, cancel);
+    drop(step);
     if let Some(cancel) = cancel {
         cancel.check()?;
     }

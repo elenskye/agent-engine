@@ -21,6 +21,8 @@
 
 都不联网、不花钱，没有账本（engine-core `spend` 用不到）；花钱的规矩对它们不起作用。`.numbers` 要借本机的 Numbers 导出（macOS、装了 Numbers，一份约 2 秒，会打开再关掉 Numbers；第一次要用户允许控制 Numbers），所以费用写「本机」。
 
+改文件的工具在大表上也只花几秒：14 MB、12 万行的表上设一整列、改几格约 3.5 秒，加行、加图、建透视表、插图片、改表名不超过 5 秒（release，M3 Pro，含写出后的独立核对，`docs/decisions/0017`「大表量下来」）。调用方要放进 `spawn_blocking`，别在界面线程上调。
+
 `excel_calc`、`excel_pages` 和读找改建的 `recalc: true` 借本机 Excel（macOS、装了 Excel，一次约 5 秒）：在后台打开引擎目录里的一份副本、用完关掉，不碰用户开着的文档、不退出 Excel；第一次要用户允许控制 Excel。用户的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` 或 `excel_stuck`（core `docs/design.md` §13）。
 
 ## App 要交什么

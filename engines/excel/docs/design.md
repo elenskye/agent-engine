@@ -417,12 +417,12 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **命名空间前缀**（`xmlns.rs`，新）：`unprefix(xml) -> Result<Cow<str>, Fail>`，根元素带前缀、前缀绑着主命名空间时，元素名去掉前缀、根上补 `xmlns`，原声明留着；默认命名空间被占或前缀被改绑交 `Fail`。`pkg.rs` 的 `Package::read` 读每个部件时都过一遍（写入器才用 `Package`，读的路径 `xlsx.rs` 不动），`Fail` 报 `Unsupported`。核对的另一份在 `verify/plain.rs`（`edit::guarded` 先把新旧两份改写再交给各工具的核对，另查前缀没留下）。
 - **表名的引号**：`formula::quote_sheet`、`formula::needs_quotes` 一份（原 `chart/pkg.rs` 删掉，`sheets/refs.rs` 改用它，`structured.rs` 经 `refs::prefix_text` 用它）。核对在 `verify/` 另写一份。
 - **1904**：`tests/date1904.rs` 拿 `samples::date1904_ledger_xlsx`（`ledger_xlsx` 的 1904 版，序号少 1462）和 1900 的那份跑同样的请求比结果。结论见 `0017`「块 2」。
-- **大表**：
-  - 先量：`examples/measure.rs` 加 `format-col`、`edit-cells`、`add-row`、`chart`、`table`、`pivot`、`image`、`rename` 几种，分步记时（解包、读模型、写、压缩、核对），release 跑 `local/excel/xlsx/big/` 里的文件，记进 `local/runs/v1.2.0/big.md`。
-  - 局部改写（`edit/ooxml/splice.rs`，新）：只改几格、只设格式时，工作表 XML 不整份解析成模型再写，而是流式扫一遍，没碰的行原样复制字节，碰到的行（`<row>`）、`<cols>`、`<sheetFormatPr>` 之后的表尾元素按原来的写法重写。整列设格式时每行只改那一格的 `s`，仍是一遍扫描。要挪行列、改合并格、加对象的照旧整份走模型。
-  - 核对跳过没动的部件（`verify/pkg.rs` 比压缩字节和 CRC）；动过的表照旧 calamine 全读。
-  - 压缩：先量；只有压缩是大头时才给大部件换低一档的压缩级别（写进决定）。
-- **核对补盲点**：`verify/columns.rs`（新，列宽跟着增删列、复制表）；`verify/rules.rs`（新，条件格式、数据验证的公式按引用扫描换算后比，含 `cfvo`、扩展里的 `xm:f`）；`verify/charts.rs` 加系列个数、类型、坐标轴、样子在非 `excel_chart` 的工具里逐字节不变，`c:f` 按映射换算。
+- **大表**（量出来的数和省在哪见 `0017`「大表量下来」）：
+  - 量：`examples/measure.rs` 有 `format-col`、`edit-cells`、`add-row`、`chart`、`table`、`pivot`、`image`、`rename`、`all`，每种记一次工具调用的总时间和单独一遍核对的时间；`ENGINE_EXCEL_STEPS=1` 时 `src/steps.rs` 的 `step("…")` 把写入器、核对里各步的用时打在标准错误上（feature `samples` 以外是空函数）。`tests/big.rs`（`#[ignore]`）在 `local/excel/xlsx/big/` 上查上限。
+  - 核对：`verify/pkg.rs` 的 `same_raw`（压缩字节、CRC、压缩法一样）让「改写的部件读得通」跳过原样复制的部件，`Kept` 认出没动的表（部件原样、共享字符串和样式只往后加），`verify.rs` 的 `untouched` 再去掉请求点名的表，两样都满足的逐格比跳过；表格对象的表头、汇总行用逐表比时顺手取的格子（`on_rows`），不再另读一遍。`verify/format.rs` 只用 calamine 比改了的表；自己读样子时格子只取 `r`、`s`。`verify/tail.rs` 的规则、分页符、规则公式只扫 `sheetData` 后面那段（`tail_part`）。格子坐标的表用 `verify.rs` 的 `CellHash`。
+  - 写入：格子的属性只扫一遍（`edit/ooxml/model.rs` 的 `cell_of`、`format/write/sheet.rs`）；`pkg.rs` 解压后超过 20 MB 的部件用第 2 档压缩。
+  - 流式局部改写没做（各项已达标；`excel_edit` 读整份模型是剩下最贵的一步，见 `0017`「已知」）。
+- **核对补盲点**：`verify/columns.rs`（新，列宽逐列跟着增删列，别的改过的表 `<cols>` 不变；`verify/copy.rs` 查复制出来的表 `<cols>` 和源表一样）；`verify/rules.rs`（新，条件格式、数据验证的公式照写入的先后换算后比：先加、再删行、再删列，删的那步照新左上角平移；扩展里的公式一字不变），从 `tail.rs` 调；`tail.rs` 另查只改格子时表尾逐字节不变；`verify/charts.rs` 的 `same_but_refs` 查增删行列、改名、复制表后图表除 `f` 外逐字不变（`follows`、`names.rs` 的 `compare_parts`、`copy.rs`）；`verify/chart_doc.rs` 的 `rest_of_plot` 查 `excel_chart` 没点名的绘图区、绘图元素和轴的设置。写坏的输出在 `tests/verify_gaps.rs`。
 - **Excel 验收的结论**（2026-12-08）：复制带对象（`gallery.xlsx` 的组合图和图片、新建表上的表格对象、备注、图）、一批里加行又删列、`.xlsm` 删表和复制表，交给 Excel 原样打开都不修复、不弹框；存回读回对，VBA 工程的模块代码一字不差。`.xlsm` 删表、复制表放行并提醒。详见 `0017`「Excel 验收」。
 
 ## 8. 从两家搬什么、怎么核对旧行为

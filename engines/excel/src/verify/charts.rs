@@ -137,6 +137,16 @@ impl N {
     }
 }
 
+/// 除了引用（`f`）里的字，两棵树一样（`0017`「核对补盲点」：增删行列、改表名只动引用，系列的颜色、
+/// 缓存、轴这些一字不变）。
+pub(super) fn same_but_refs(a: &N, b: &N) -> bool {
+    a.tag == b.tag
+        && a.attrs == b.attrs
+        && (a.tag == "f" || a.text == b.text)
+        && a.kids.len() == b.kids.len()
+        && a.kids.iter().zip(&b.kids).all(|(x, y)| same_but_refs(x, y))
+}
+
 // ---------- 表上的东西和图 ----------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1425,6 +1435,7 @@ pub(super) fn follows(
                 .iter()
                 .zip(&fb)
                 .any(|(x, y)| moved(&x.text) != norm(&y.text))
+            || !same_but_refs(&a, &b)
         {
             return fail();
         }

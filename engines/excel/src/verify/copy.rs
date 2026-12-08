@@ -2,7 +2,7 @@
 //! （同一个关系号、同一类）；图片、背景图共用原来的部件，别的都是新部件（包里原来没有、内容类型和原来的一样）。
 //! 各部件和原来的那份比，只差在自己算出来的地方：图表的 `c:f` 里原表换成新表（别的表不动）；表格对象的 `id`、名字
 //! 和计算列、汇总行里的表名；VML 的块号和图形编号。另查表格对象的名字整份不重、不像格子地址，`id` 整份不重，
-//! VML 用的块别的 VML 没用。不调用写入器（`sheets::copy`）。
+//! VML 用的块别的 VML 没用。复制出来的表的 `<cols>` 和原表一样（`verify/columns.rs`）。不调用写入器（`sheets::copy`）。
 
 use super::pkg::{Rel, Zip};
 use super::sheets::canon;
@@ -299,8 +299,14 @@ impl Check<'_> {
         match kind {
             "chart" => {
                 let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| Error::VerifyFailed);
-                let (os, of) = hollow(&text(ob)?, &["f"])?;
-                let (ns, nf) = hollow(&text(nb)?, &["f"])?;
+                let (ot, nt) = (text(ob)?, text(nb)?);
+                // 元素树上除 `f` 外逐字一样（和增删行列后的图表同一个比法，`verify/charts.rs`）
+                match (super::charts::dom(&ot), super::charts::dom(&nt)) {
+                    (Some(a), Some(b)) if super::charts::same_but_refs(&a, &b) => {}
+                    _ => return Err(Error::VerifyFailed),
+                }
+                let (os, of) = hollow(&ot, &["f"])?;
+                let (ns, nf) = hollow(&nt, &["f"])?;
                 let from = low(&self.from);
                 let to = self.to.clone();
                 let map = |n: &str| {
@@ -447,6 +453,9 @@ pub(super) fn compare_copies(
         };
         check.rels(&src, &copy)?;
         seen = check.seen;
+        // 列宽、列样式和源表一样（`verify/columns.rs`，没有增删列）。
+        let head = |z: &Zip<'_>, part: &str| z.head(part)?.ok_or(Error::VerifyFailed);
+        super::columns::follow(&head(&old, &src)?, &head(&new, &copy)?, None)?;
         out.push(check.tables);
     }
     // 表格对象：名字（不分大小写，连定义的名称）、id 整份不重
