@@ -2,13 +2,13 @@
   "name": "word_create",
   "title": "生成 Word 文档",
   "description": "把 Markdown 或中性文档 JSON 写成一份新的 Word 文档（.docx），交回文件：真样式、真编号、真目录。改已有的文档用 word_edit、word_style。",
-  "details": "内容二选一：markdown（Markdown 写的正文：标题、列表、任务框、表格、引用、代码、粗斜删除线、链接、脚注 [^1]；sources 不空时文末加一节「出处」），或 doc（中性文档 JSON：块和行内都是带 type 的对象，能写图、书签和文档内跳转、目录、分页、小字注，写法见 doc 参数）。样子默认素净（宋体 / Times New Roman 正文，黑体 / Arial 标题，A4），可以用 look 改字体、颜色、字号、行距、页面、页眉、页码、目录，或用 template 交一份 .docx 当模板（用它的样式和页面）。写出前会读回来核对，核对不过不交文件。不改任何已有的文件；存到哪由用户定。",
+  "details": "内容二选一：markdown（Markdown 写的正文：标题、列表、任务框、表格、引用、代码、粗斜删除线、链接、脚注 [^1]、公式 $…$ 和 $$…$$；sources 不空时文末加一节「出处」），或 doc（中性文档 JSON：块和行内都是带 type 的对象，能写图、书签和文档内跳转、目录、分页、小字注、公式，写法见 doc 参数）。公式写成 Word 自己的公式（能在 Word 里改）：Markdown 里 $…$ 是行内公式，单独成段的 $$…$$ 是独立公式，$$…$$ 里的 \\tag{3.1} 写成 Word 自己的编号「(3.1)」（公式居中、编号靠右，编号在公式里）；粗体里的行内公式跟着变粗；「$5 到 $10」这种不当公式，花括号不配对没认出来的 $$…$$ 留成字并提醒。引擎不认的 LaTeX 原样留成字（连美元号），文件照交，结果里列出是哪几条、为什么，照着改好再生成一次；doc 里写明的公式不认时整个报 bad_latex。样子默认素净（宋体 / Times New Roman 正文，黑体 / Arial 标题，A4），可以用 look 改字体、颜色、字号、行距、页面、页眉、页码、目录，或用 template 交一份 .docx 当模板（用它的样式和页面）。写出前会读回来核对，核对不过不交文件。不改任何已有的文件；存到哪由用户定。",
   "params": {
     "type": "object",
     "properties": {
       "markdown": {
         "type": "string",
-        "description": "Markdown 写的正文（和 doc 二选一）"
+        "description": "Markdown 写的正文（和 doc 二选一），$…$、$$…$$ 是公式"
       },
       "sources": {
         "type": "array",
@@ -22,7 +22,7 @@
       "doc": {
         "type": "object",
         "description": "中性文档 JSON（和 markdown 二选一），能写图、书签、跳转、目录",
-        "details": "写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）。图片的 src 写图片文件的路径（PNG、JPEG、GIF）。完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json。"
+        "details": "写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"},{\"type\":\"math\",\"latex\":\"E=mc^2\",\"number\":\"(3.1)\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）、math（latex，行内公式）。块 math 是独立公式一段，number 可不写。图片的 src 写图片文件的路径（PNG、JPEG、GIF）。完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json。"
       },
       "title": {
         "type": "string",
@@ -44,7 +44,7 @@
       }
     }
   },
-  "result": "新文件（附件，.docx）和一句话：段数、标题、列表、表格、图、脚注各几个，页面（纸张、方向、页边距）；data 里是同样的数和文件名。",
+  "result": "新文件（附件，.docx）和一句话：段数、标题、列表、表格、图、脚注各几个，页面（纸张、方向、页边距），公式几个；Markdown 里没写成的公式列在后面。data 里是同样的数、文件名和 warnings。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -81,9 +81,21 @@
         "type": "integer",
         "minimum": 0
       },
+      "formulas": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "写进去几个公式（脚注里的也算）"
+      },
       "page": {
         "type": "object",
         "description": "width_cm、height_cm、landscape、margins_cm（上右下左）、from_template、header、page_numbers、toc"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Markdown 里没写成公式、留成字的几处：哪一条、为什么（没有就不给）"
       }
     },
     "required": [
@@ -98,6 +110,12 @@
       "kind": "bad_doc",
       "message": "内容写得不对（图片没给、标题级别不对、跳转找不到书签、链接不是 http/https/mailto……）。",
       "hint": "照出错处改 markdown 或 doc；doc 的写法见 engine describe word_create，拿不准就改用 markdown。",
+      "retry": true
+    },
+    {
+      "kind": "bad_latex",
+      "message": "doc 里写明的公式（math）LaTeX 写不成 Word 公式。",
+      "hint": "照出错处改 LaTeX：只认论文常见的写法（\\frac、\\sqrt、上下标、\\sum、\\int、\\left…\\right、matrix、cases、aligned……），正文用 \\text{…}；或改用 markdown（不认的留成字）。",
       "retry": true
     },
     {
@@ -255,6 +273,19 @@
     },
     {
       "args": {
+        "markdown": "# 勾股定理\n\n直角三角形里 $a^2+b^2=c^2$。\n\n$$\n\\int_0^1 x\\,dx = \\frac{1}{2} \\tag{3.1}\n$$\n\n价格是 $5 到 $10，写错的 $x+\\foo$ 留成字。"
+      },
+      "expect": {
+        "contains": "公式 2 个",
+        "data": {
+          "name": "勾股定理.docx",
+          "formulas": 2,
+          "headings": 1
+        }
+      }
+    },
+    {
+      "args": {
         "doc": {
           "blocks": [
             {
@@ -267,6 +298,21 @@
       },
       "expect": {
         "error": "bad_doc"
+      }
+    },
+    {
+      "args": {
+        "doc": {
+          "blocks": [
+            {
+              "type": "math",
+              "latex": "\\frac{1}{"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "bad_latex"
       }
     },
     {

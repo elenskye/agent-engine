@@ -8,7 +8,8 @@
 //! 走 `legacy::open`（`docs/decisions/0004`）。`word_create`（v0.3）把 Markdown 或中性文档写成新的 .docx，
 //! `word_edit`（v0.3）润色写回；`word_format`（v0.4）按规范排版，`word_style`（v0.4）改样式和页面；这几个都把新文件
 //! 作附件交回，不写任何文件。`word_check`（v0.4）只检查字数、个数。
-//! `word_math`（v0.5）把公式读成 LaTeX。
+//! `word_math`（v0.5）把公式读成 LaTeX，`word_math_edit`（1.2.0）把 LaTeX 写成 Word 公式。
+//! `word_comment`（1.2.0 第 9 期）加批注、回复、标已解决、删；列批注归 `word_read`。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -41,6 +42,9 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_check.json"),
     include_str!("../tools/word_style.json"),
     include_str!("../tools/word_math.json"),
+    include_str!("../tools/word_math_edit.json"),
+    include_str!("../tools/word_comment.json"),
+    include_str!("../tools/word_revise.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -62,6 +66,9 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_check", Handler::new(word_check)),
             ("word_style", Handler::new(word_style)),
             ("word_math", Handler::new(word_math)),
+            ("word_math_edit", Handler::new(word_math_edit)),
+            ("word_comment", Handler::new(word_comment)),
+            ("word_revise", Handler::new(word_revise)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -89,6 +96,25 @@ const DATA_NOTE: &str =
 /// 引擎的错误 → 工具的错误：种类照清单，说明和建议用引擎自己的（带上一共几段、是什么文件这些细节）。
 fn tool_error(e: Error) -> ToolError {
     ToolError::new(e.kind(), e.to_string(), e.hint(), e.retry())
+}
+
+/// 清单里这个工具的这一种错误写的建议（没列这一种就是 `None`）
+fn manifest_hint(tool: &str, kind: &str) -> Option<String> {
+    shared()
+        .manifest()
+        .iter()
+        .find(|t| t.name == tool)
+        .and_then(|t| t.errors.iter().find(|e| e.kind == kind))
+        .map(|e| e.hint.clone())
+}
+
+/// 改文件的工具用：建议先取这个工具清单里的（引擎通用的建议说的是 `word_read` 的参数，
+/// 对「修订编号不对」「批注编号不对」这类不合用），清单没列的种类照 [`tool_error`]。
+fn tool_error_in(tool: &str, e: Error) -> ToolError {
+    match manifest_hint(tool, e.kind()) {
+        Some(hint) => ToolError::new(e.kind(), e.to_string(), hint, e.retry()),
+        None => tool_error(e),
+    }
 }
 
 /// 读文件、认格式、打开。App 交的是字节（`Ctx.files.read`）；文件夹式的 Pages 包读不成字节，
@@ -121,6 +147,7 @@ fn parts(args: &Value) -> Parts {
         notes: has("notes"),
         headers: has("headers"),
         comments: has("comments"),
+        revisions: has("revisions"),
     }
 }
 
@@ -169,6 +196,7 @@ fn counts_line(r: &Reading) -> Vec<String> {
         ("尾注", c.endnotes, "条"),
         ("批注", c.comments, "条"),
         ("页眉页脚", c.headers, "个"),
+        ("修订", c.revisions, "条"),
     ]
     .into_iter()
     .filter(|(_, n, _)| *n > 0)
@@ -219,6 +247,9 @@ fn word_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
     });
     if let Some(n) = &next {
         data["next"] = n.clone();
+    }
+    if !r.revisions.is_empty() {
+        data["revisions"] = json!(r.revisions);
     }
     Ok(Output {
         text,
@@ -286,6 +317,7 @@ fn word_outline(
             "endnotes": 0,
             "comments": 0,
             "headers": 0,
+            "revisions": 0,
             "pages_hint": null,
         });
         return Ok(Output {
@@ -410,6 +442,13 @@ fn word_outline(
         "\n别的：图片 {} 处，公式 {math} 段，脚注 {} 条，尾注 {} 条，批注 {} 条，页眉页脚 {} 个。",
         o.figures, c.footnotes, c.endnotes, c.comments, c.headers
     );
+    if c.revisions > 0 {
+        let _ = writeln!(
+            text,
+            "有修订 {} 条（还没接受或拒绝）：word_read 的修订一节列出，word_revise 接受或拒绝。",
+            c.revisions
+        );
+    }
     if !styles.is_empty() {
         let _ = writeln!(
             text,
@@ -467,6 +506,7 @@ fn word_outline(
         "endnotes": c.endnotes,
         "comments": c.comments,
         "headers": c.headers,
+        "revisions": c.revisions,
         "pages_hint": o.pages_hint,
     });
     Ok(Output {
@@ -521,6 +561,15 @@ fn word_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
             found.hits.len()
         );
     }
+    let revised = opened.document().map_or(0, |d| {
+        crate::revisions::scan(d.package(), d.main_part()).map_or(0, |s| s.len())
+    });
+    if revised > 0 {
+        let _ = write!(
+            text,
+            "\n\n文档里有修订 {revised} 条：找的是全部接受以后的字，删掉的字找不到，要看用 word_read 的修订一节。"
+        );
+    }
     if found.total > 0 {
         let _ = write!(text, "\n\n{DATA_NOTE}");
     }
@@ -573,7 +622,7 @@ fn picture_sources(doc: &Doc) -> Vec<String> {
                 Inline::Link { inlines, .. }
                 | Inline::Ref { inlines, .. }
                 | Inline::Footnote { inlines } => inl(inlines, out),
-                Inline::Text { .. } | Inline::Bookmark { .. } => {}
+                Inline::Text { .. } | Inline::Bookmark { .. } | Inline::Math { .. } => {}
             }
         }
     }
@@ -591,7 +640,11 @@ fn picture_sources(doc: &Doc) -> Vec<String> {
                     cells.iter().for_each(|c| inl(c, &mut out));
                 }
             }
-            Block::Code { .. } | Block::Rule | Block::Toc { .. } | Block::PageBreak => {}
+            Block::Code { .. }
+            | Block::Rule
+            | Block::Toc { .. }
+            | Block::PageBreak
+            | Block::Math { .. } => {}
         }
     }
     let mut seen = Vec::new();
@@ -612,6 +665,7 @@ fn word_create(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let given = |k: &str| args.get(k).filter(|v| !v.is_null());
+    let mut warnings = Vec::new();
     let mut doc = match (args["markdown"].as_str(), given("doc")) {
         (Some(_), Some(_)) => return Err(bad_doc("markdown 和 doc 只给一样")),
         (None, None) => return Err(bad_doc("要给 markdown 或 doc")),
@@ -625,7 +679,9 @@ fn word_create(
                         .collect()
                 })
                 .unwrap_or_default();
-            neutral::from_markdown(md, &sources)
+            let (doc, notes) = neutral::from_markdown_noted(md, &sources);
+            warnings = notes;
+            doc
         }
         (None, Some(v)) => serde_json::from_value::<Doc>(v.clone())
             .map_err(|e| bad_doc(format!("doc 的写法不对（{}）", json_why(&e))))?,
@@ -664,8 +720,9 @@ fn word_create(
         None => None,
     };
     ctx.cancel.check()?;
-    let created: Created =
+    let mut created: Created =
         create::docx(&doc, &create::Options { media, template }).map_err(tool_error)?;
+    created.warnings = warnings;
     ctx.cancel.check()?;
     // 没给文件名用标题，没有标题用第一个标题段
     let first_heading = doc.blocks.iter().find_map(|b| match b {
@@ -719,6 +776,19 @@ fn word_create(
         let _ = write!(text, "，{}", extras.join("，"));
     }
     text.push_str("。文件在附件里，存到哪由用户定；读回来核对过了。");
+    if created.formulas > 0 {
+        let _ = write!(text, "公式 {} 个。", created.formulas);
+    }
+    if !created.warnings.is_empty() {
+        let _ = write!(
+            text,
+            "\n\n有 {} 处公式没写成，留成了字（照提醒改好 LaTeX 再生成一次）：",
+            created.warnings.len()
+        );
+        for w in &created.warnings {
+            let _ = write!(text, "\n- {w}");
+        }
+    }
     let mut data = serde_json::to_value(&created).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     data["bytes"] = json!(created.bytes.len());
@@ -798,6 +868,25 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
             true,
         ));
     }
+    let track = args["track"].as_bool().unwrap_or(false);
+    let author = args["author"]
+        .as_str()
+        .unwrap_or("Agent")
+        .trim()
+        .to_string();
+    let opts = edit::Options {
+        track: track.then(|| edit::Track::now(author.clone())),
+    };
+    if let Some(t) = &opts.track
+        && let Err(e) = t.validate()
+    {
+        return Err(ToolError::new(
+            "bad_args",
+            e.to_string(),
+            "author 写 1–60 个字，不要控制字符；不写就是 Agent。",
+            true,
+        ));
+    }
     let file = args["file"].as_str().unwrap_or_default();
     let bytes = ctx.files.read(file)?;
     ctx.cancel.check()?;
@@ -811,7 +900,7 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         e => tool_error(e),
     })?;
     ctx.cancel.check()?;
-    let out = edit::apply(&doc, &edits).map_err(tool_error)?;
+    let out = edit::apply_with(&doc, &edits, &opts).map_err(tool_error)?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), file);
     let what = |label: &str, place: In| {
@@ -869,7 +958,15 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         })
         .collect();
     let shown: Vec<&str> = labels.iter().take(20).map(String::as_str).collect();
-    let mut text = format!(
+    let mut text = String::new();
+    if out.tracked {
+        let _ = writeln!(
+            text,
+            "写成了修订（作者 {author}），在 Word 的「审阅」里逐条接受或拒绝。"
+        );
+    }
+    let _ = write!(
+        text,
         "改好了「{name}」：改了 {} 段（{}{}）",
         out.changed.len(),
         shown.join("、"),
@@ -879,9 +976,23 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         let _ = write!(text, "，加了 {added} 段");
     }
     if deleted > 0 {
-        let _ = write!(text, "，删了 {deleted} 段");
+        if out.tracked {
+            let _ = write!(
+                text,
+                "，标了删除 {deleted} 段（接受以后才消失，在那以前段落编号不变）"
+            );
+        } else {
+            let _ = write!(text, "，删了 {deleted} 段");
+        }
     }
     text.push('。');
+    if let Some(r) = &out.revisions {
+        let _ = write!(
+            text,
+            "\n修订：插入 {} 处、删除 {} 处、格式 {} 处、加段 {} 处、删段 {} 处。",
+            r.inserted, r.deleted, r.format, r.paras_added, r.paras_deleted
+        );
+    }
     if !out.rejected.is_empty() {
         let _ = write!(
             text,
@@ -889,7 +1000,14 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
             out.rejected.len()
         );
     }
-    text.push_str("\n核对过了：读回来只有这几段的字变了，引文、域、图片、表格结构和别的部件原样。直接改的，没写成 Word 的修订。新文件在附件里，存到哪由用户定。");
+    if out.tracked {
+        text.push_str("\n核对过了：全部接受是要改成的字和格式，全部拒绝是原文；引文、域、图片、表格结构和别的部件原样。新文件在附件里，存到哪由用户定。");
+    } else {
+        text.push_str("\n核对过了：读回来只有这几段的字变了，引文、域、图片、表格结构和别的部件原样。直接改的，没写成 Word 的修订。新文件在附件里，存到哪由用户定。");
+    }
+    for w in &out.warnings {
+        let _ = write!(text, "\n注意：{w}。");
+    }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     data["bytes"] = json!(out.bytes.len());
@@ -1227,6 +1345,319 @@ fn word_math(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         text,
         data,
         next,
+        ..Output::default()
+    })
+}
+
+/// LaTeX 写成 Word 公式：插入、替换、删、改编号（1.2.0 第 8 期）
+fn word_math_edit(
+    _: &(),
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    use crate::math::edit::{self, MathOp};
+    const HINT: &str = "insert 写 para、starts_with、latex（行内加 display: false 和 after 或 before）；replace 写 index、was、latex；delete 写 index、was；number 写 index、was、number。";
+    let ops: Vec<MathOp> = serde_json::from_value(args["ops"].clone())
+        .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
+    edit::check(&ops).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let (doc, file) = open_docx(args, ctx, "改")?;
+    let out = edit::apply(&doc, &ops).map_err(|e| tool_error_in("word_math_edit", e))?;
+    ctx.cancel.check()?;
+    let mut rejected_lines = String::new();
+    for r in out.rejected.iter().take(30) {
+        let _ = write!(
+            rejected_lines,
+            "\n- 第 {} 处（{}）：{}",
+            r.op + 1,
+            r.what,
+            r.why
+        );
+    }
+    if out.rejected.len() > 30 {
+        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
+    }
+    if out.changed.is_empty() {
+        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
+        let hint = manifest_hint("word_math_edit", kind).unwrap_or_default();
+        return Err(ToolError::new(
+            kind,
+            format!(
+                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
+                out.rejected.len()
+            ),
+            hint,
+            kind != "not_editable",
+        ));
+    }
+    let (name, mime) = edited_name(args["name"].as_str(), &file);
+    let count = |what: &str| out.changed.iter().filter(|c| c.what == what).count();
+    let summary: Vec<String> = [
+        ("insert", "插入"),
+        ("replace", "换了"),
+        ("delete", "删了"),
+        ("number", "改编号"),
+    ]
+    .iter()
+    .filter(|(k, _)| count(k) > 0)
+    .map(|(k, zh)| format!("{zh} {} 个", count(k)))
+    .collect();
+    let mut text = format!("改好了「{name}」：{}。", summary.join("、"));
+    for c in out.changed.iter().take(40) {
+        let mut note = vec![if c.display { "独立" } else { "行内" }.to_string()];
+        if let Some(n) = &c.number {
+            note.push(format!("编号{n}"));
+        }
+        let _ = write!(
+            text,
+            "\n- 第 {} 处（{}）：{}，{}：`${}$`",
+            c.op + 1,
+            c.what,
+            c.label,
+            note.join("，"),
+            c.latex
+        );
+    }
+    if out.changed.len() > 40 {
+        let _ = write!(text, "\n……还有 {} 处", out.changed.len() - 40);
+    }
+    if !out.rejected.is_empty() {
+        let _ = write!(
+            text,
+            "\n没做的 {} 处（别的照做了）：{rejected_lines}",
+            out.rejected.len()
+        );
+    }
+    for w in &out.warnings {
+        let _ = write!(text, "\n提醒：{w}");
+    }
+    if let Some(note) = crate::patch::shift_note(&out.shifts) {
+        let _ = write!(text, "\n{note}");
+    }
+    text.push_str("\n核对过了：写进去的公式读回来和上面的 LaTeX 一样，别的段落一字不差、别的部件原样。公式编号（公式 N）按新文件重新 word_math。新文件在附件里，存到哪由用户定。");
+    let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    data["name"] = json!(name);
+    data["bytes"] = json!(out.bytes.len());
+    Ok(Output {
+        text,
+        data,
+        attachments: vec![Attachment {
+            filename: name,
+            mime_type: mime.into(),
+            content: AttachmentContent::Bytes(out.bytes),
+        }],
+        ..Output::default()
+    })
+}
+
+/// 改批注：加、回复、标已解决、删（1.2.0 第 9 期）；列批注用 word_read
+fn word_comment(
+    _: &(),
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    use crate::comments::{self, CommentOp, Stamp};
+    const HINT: &str = "add 写 para、starts_with、text（可加 quote、occurrence）；reply 写 comment、text；resolve 写 comment（done: false 重新打开）；delete 写 comment。列批注用 word_read。";
+    if args["ops"].is_null() {
+        return Err(ToolError::new(
+            "bad_args",
+            "没给 ops：word_comment 只管改批注，列批注用 word_read".to_string(),
+            HINT,
+            true,
+        ));
+    }
+    let ops: Vec<CommentOp> = serde_json::from_value(args["ops"].clone())
+        .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
+    let author = args["author"].as_str().unwrap_or("Agent");
+    comments::check(&ops, author).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let (doc, file) = open_docx(args, ctx, "改")?;
+    let out = comments::apply(&doc, &ops, &Stamp::now(author))
+        .map_err(|e| tool_error_in("word_comment", e))?;
+    ctx.cancel.check()?;
+    let mut rejected_lines = String::new();
+    for r in out.rejected.iter().take(30) {
+        let _ = write!(
+            rejected_lines,
+            "\n- 第 {} 处（{}）：{}",
+            r.op + 1,
+            r.what,
+            r.why
+        );
+    }
+    if out.rejected.len() > 30 {
+        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
+    }
+    if out.changed.is_empty() {
+        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
+        let hint = manifest_hint("word_comment", kind).unwrap_or_default();
+        return Err(ToolError::new(
+            kind,
+            format!(
+                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
+                out.rejected.len()
+            ),
+            hint,
+            kind != "not_editable",
+        ));
+    }
+    let (name, mime) = edited_name(args["name"].as_str(), &file);
+    let count = |what: &str| out.changed.iter().filter(|c| c.what == what).count();
+    let summary: Vec<String> = [
+        ("add", "加了"),
+        ("reply", "回复"),
+        ("resolve", "标已解决或重新打开"),
+        ("delete", "删了"),
+    ]
+    .iter()
+    .filter(|(k, _)| count(k) > 0)
+    .map(|(k, zh)| format!("{zh} {} 处", count(k)))
+    .collect();
+    let mut text = format!("改好了「{name}」：{}。", summary.join("、"));
+    for c in out.changed.iter().take(40) {
+        let _ = write!(text, "\n- 第 {} 处：{}", c.op + 1, c.label);
+    }
+    if out.changed.len() > 40 {
+        let _ = write!(text, "\n……还有 {} 处", out.changed.len() - 40);
+    }
+    if !out.rejected.is_empty() {
+        let _ = write!(
+            text,
+            "\n没做的 {} 处（别的照做了）：{rejected_lines}",
+            out.rejected.len()
+        );
+    }
+    for w in &out.warnings {
+        let _ = write!(text, "\n提醒：{w}");
+    }
+    text.push_str("\n核对过了：正文的字一字不差，批注读回来和上面一样，几个批注部件之间对得上，别的部件原样。新文件在附件里，存到哪由用户定。");
+    let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    data["name"] = json!(name);
+    data["bytes"] = json!(out.bytes.len());
+    Ok(Output {
+        text,
+        data,
+        attachments: vec![Attachment {
+            filename: name,
+            mime_type: mime.into(),
+            content: AttachmentContent::Bytes(out.bytes),
+        }],
+        ..Output::default()
+    })
+}
+
+/// 接受、拒绝修订（1.2.0 第 9 期）
+fn word_revise(
+    _: &(),
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    use crate::revise::{self, Action, ReviseOps};
+    const HINT: &str = "accept、reject 写修订编号（word_read 修订一节的「修订 N」），all 写 accept 或 reject；author、paras 要和 all 一起用。";
+    let bad = |why: String| ToolError::new("bad_args", why, HINT, true);
+    let numbers = |key: &str| -> Result<Vec<usize>, ToolError> {
+        match &args[key] {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(list) => list
+                .iter()
+                .map(|v| {
+                    v.as_u64()
+                        .map(|n| n as usize)
+                        .ok_or_else(|| bad(format!("{key} 里要写修订编号（正整数）")))
+                })
+                .collect(),
+            _ => Err(bad(format!("{key} 要写成编号的数组，如 [3, 4]"))),
+        }
+    };
+    let all = match args["all"].as_str() {
+        None if args["all"].is_null() => None,
+        Some("accept") => Some(Action::Accept),
+        Some("reject") => Some(Action::Reject),
+        _ => return Err(bad("all 只能写 accept 或 reject".into())),
+    };
+    let paras = match args["paras"].as_str().map(str::trim) {
+        Some(s) if !s.is_empty() => Some(find::paras(s).map_err(|e| bad(e.to_string()))?),
+        _ => None,
+    };
+    let ops = ReviseOps {
+        accept: numbers("accept")?,
+        reject: numbers("reject")?,
+        all,
+        author: args["author"].as_str().map(String::from),
+        paras,
+    };
+    revise::check(&ops).map_err(bad)?;
+    let (doc, file) = open_docx(args, ctx, "改")?;
+    let out = revise::apply(&doc, &ops).map_err(|e| tool_error_in("word_revise", e))?;
+    ctx.cancel.check()?;
+    let (name, mime) = edited_name(args["name"].as_str(), &file);
+    let count = |a: Action| out.changed.iter().filter(|c| c.action == a).count();
+    let summary: Vec<String> = [(Action::Accept, "接受了"), (Action::Reject, "拒绝了")]
+        .iter()
+        .filter(|(a, _)| count(*a) > 0)
+        .map(|(a, zh)| format!("{zh} {} 条", count(*a)))
+        .collect();
+    let mut text = format!("改好了「{name}」：{}。", summary.join("、"));
+    for c in out.changed.iter().take(60) {
+        let with = c
+            .with
+            .map(|n| format!("（和修订 {n} 是一次移动，一起{}）", c.action.label()))
+            .unwrap_or_default();
+        let _ = write!(
+            text,
+            "\n- 修订 {}（{}，{}，{}）：{}{with}",
+            c.revision,
+            c.kind,
+            c.label,
+            crate::revisions::author_label(&c.author),
+            c.action.label()
+        );
+    }
+    if out.changed.len() > 60 {
+        let _ = write!(text, "\n……还有 {} 条", out.changed.len() - 60);
+    }
+    if !out.rejected.is_empty() {
+        let _ = write!(text, "\n没做的 {} 条（别的照做了）：", out.rejected.len());
+        for r in out.rejected.iter().take(30) {
+            let _ = write!(text, "\n- 修订 {}：{}", r.revision, r.why);
+        }
+    }
+    let _ = write!(
+        text,
+        "\n{}",
+        if out.left == 0 && out.in_comments > 0 {
+            format!(
+                "正文、脚注、页眉页脚里没有修订了；批注里还有 {} 处修订，这个工具不处理（请在 Word 里处理）。",
+                out.in_comments
+            )
+        } else if out.left == 0 {
+            "新文件里没有修订了。".to_string()
+        } else {
+            format!(
+                "新文件里还剩 {} 条修订（编号按新文件重新 word_read）。",
+                out.left
+            )
+        }
+    );
+    for w in &out.warnings {
+        let _ = write!(text, "\n提醒：{w}");
+    }
+    if let Some(note) = crate::patch::shift_note(&out.shifts) {
+        let _ = write!(text, "\n{note}");
+    }
+    text.push_str("\n核对过了：新文件全部接受、全部拒绝两种看法每段的字都和说好的一样，没动的段和别的部件原样。新文件在附件里，存到哪由用户定。");
+    let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    data["name"] = json!(name);
+    data["bytes"] = json!(out.bytes.len());
+    Ok(Output {
+        text,
+        data,
+        attachments: vec![Attachment {
+            filename: name,
+            mime_type: mime.into(),
+            content: AttachmentContent::Bytes(out.bytes),
+        }],
         ..Output::default()
     })
 }

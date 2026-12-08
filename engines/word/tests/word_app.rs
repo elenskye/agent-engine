@@ -21,6 +21,7 @@ use engine_word::samples;
 
 mod convert;
 mod format_cases;
+mod math_cases;
 
 /// 站主在 Word 里授权过的文件名（同一个路径以后不用再点）
 const SLOTS: [&str; 5] = [
@@ -596,4 +597,366 @@ fn word_updates_tocs() {
   end repeat"#;
     let keep = root.join("../../local/tmp/word/word-check/extras");
     assert_eq!(through_slots_with(&files, &keep, update), 0);
+}
+
+/// 写进去的公式（1.2.0 第 8 期）：`word_math_edit` 改过的、`word_create` 从 Markdown 生成的、
+/// LaTeX 用例表里每一条都写成独立公式的一份。
+fn formula_files() -> Vec<(String, Vec<u8>)> {
+    use engine_word::math::edit::{self as medit, MathOp};
+    use engine_word::neutral::{self, Block, Doc, Inline};
+
+    let open = |pkg: &engine_word::package::Package| Document::open(&pkg.write().unwrap()).unwrap();
+    let start = |doc: &Document, para: usize| -> String {
+        let r = doc.read(&ReadOptions::ALL).unwrap();
+        r.paras[para - 1].plain.trim().chars().take(6).collect()
+    };
+    let mut files = Vec::new();
+
+    // 1. 往带编号公式的样本里再加一条（auto）、改一个编号
+    let doc = open(&samples::build_extras());
+    let list = engine_word::math::list(&doc).unwrap();
+    let first = &list[0];
+    let out = medit::apply(
+        &doc,
+        &[
+            MathOp::display(
+                13,
+                &start(&doc, 13),
+                r"\sum_{i=1}^{n} i=\frac{n(n+1)}{2}",
+                Some("auto"),
+            ),
+            MathOp::renumber(first.index, &first.latex, "（1.0）"),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("math-numbered".into(), out.bytes));
+
+    // 2. 公式样本：段后加独立公式、段里加行内公式、换一个、删一个
+    let doc = open(&samples::build_math());
+    let list = engine_word::math::list(&doc).unwrap();
+    let (swap, cut) = (&list[7], &list[0]);
+    let out = medit::apply(
+        &doc,
+        &[
+            MathOp::display(
+                3,
+                &start(&doc, 3),
+                r"f(x)=\frac{1}{\sigma\sqrt{2\pi}}e^{-\frac{(x-\mu)^{2}}{2\sigma^{2}}}",
+                None,
+            ),
+            MathOp::inline(9, &start(&doc, 9), r"\alpha+\beta", None),
+            MathOp::replace(swap.index, &swap.latex, r"\frac{c}{d+1}"),
+            MathOp::delete(cut.index, &cut.latex),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("math-edited".into(), out.bytes));
+
+    // 3. Markdown 生成：行内、独立、带 \tag，标题、列表、表格里的；不带模板和带模板各一份
+    let md = "# 公式 $E=mc^2$ 的标题\n\n\
+        正态分布的密度是 $f(x)=\\frac{1}{\\sigma\\sqrt{2\\pi}}e^{-\\frac{(x-\\mu)^2}{2\\sigma^2}}$，价格是 $5 到 $10。\n\n\
+        **粗体里的 $a+b$** 和 $\\sin x$、$\\cos\\frac{\\pi}{2}$。\n\n\
+        $$\\int_0^1 x^2\\,dx=\\frac{1}{3} \\tag{3.1}$$\n\n\
+        $$A=\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$$\n\n\
+        - 第一项 $\\alpha_i$\n- 第二项 $\\sqrt[3]{x}$\n\n\
+        | 名字 | 式子 |\n| --- | --- |\n| 和 | $\\sum_{i=1}^n i$ |\n| 极限 | $\\lim_{x\\to 0}\\frac{\\sin x}{x}$ |\n";
+    let (neutral_doc, notes) = neutral::from_markdown_noted(md, &[]);
+    assert!(notes.is_empty(), "{notes:?}");
+    let made = create::docx(&neutral_doc, &Options::default()).unwrap();
+    assert!(made.formulas >= 8, "{}", made.formulas);
+    files.push(("math-created".into(), made.bytes));
+    let made = create::docx(
+        &neutral_doc,
+        &Options {
+            template: Some(samples::build_polish().write().unwrap()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    files.push(("math-created-template".into(), made.bytes));
+
+    // 4. 用例表里的每一条：一段名字，一个独立公式（每三条带一个编号）
+    let mut blocks = Vec::new();
+    for (k, (name, latex, _)) in math_cases::CASES.iter().enumerate() {
+        blocks.push(Block::Para {
+            inlines: vec![Inline::text(format!("{}　{name}", k + 1))],
+            align: None,
+            bookmark: None,
+        });
+        blocks.push(Block::Math {
+            latex: (*latex).into(),
+            // 自己带编号的（`\tag`、行末读成编号的）不再另给
+            number: (k % 3 == 0 && engine_word::math::compile_numbered(latex, "（1）").is_ok())
+                .then(|| format!("（{}）", k / 3 + 1)),
+        });
+    }
+    let all = Doc {
+        title: "LaTeX 用例".into(),
+        blocks,
+        ..Doc::default()
+    };
+    let made = create::docx(&all, &Options::default()).unwrap();
+    assert_eq!(made.formulas, math_cases::CASES.len());
+    files.push(("math-cases".into(), made.bytes));
+    files
+}
+
+/// 经 core 的槽位（`engine_core::office`，不用授权）交给 Word 打开、导出 PDF。一次一份，Word 停在对话框上就报出来。
+fn through_office_slot(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+set outPath to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  save as document docName file name outPath file format format PDF
+  return "ok"
+end tell
+end timeout
+end run"#;
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+    let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+    slot.open(&path).map_err(|e| e.to_string())?;
+    let name = office::Slot::name(&path);
+    let pdf = slot.reserve("pdf");
+    // 另存成 PDF 以后文档的名字可能变成 PDF 的：出错时也按它关
+    slot.renamed(&pdf);
+    let said = slot
+        .script(
+            SCRIPT,
+            &[name.as_str(), &pdf.to_string_lossy()],
+            Duration::from_secs(300),
+        )
+        .map_err(|e| e.to_string())?;
+    if said != "ok" {
+        return Err(format!("Word 里没有这份文档（{said}）"));
+    }
+    match slot.read(&pdf) {
+        Ok(b) if b.len() > 1000 => Ok(b),
+        _ => Err("没导出 PDF".into()),
+    }
+}
+
+/// 手动看：导出的 PDF 在 `local/tmp/word/word-check/math/`，公式是公式（不是一串字、不是空框），编号靠右。
+///   cargo test --features samples --test word_app word_opens_written_formulas -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_written_formulas() {
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/math");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = formula_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份文件引擎自己造得出来、读得回去（平时的检查里跑）。
+#[test]
+fn the_formula_files_for_word_build() {
+    let files = formula_files();
+    assert_eq!(files.len(), 5);
+    for (name, bytes) in &files {
+        let doc = Document::open(bytes).unwrap();
+        let list = engine_word::math::list(&doc).unwrap();
+        assert!(!list.is_empty(), "{name}");
+        // 引擎写的公式读回都没有读不准的（样本里原有的嵌入对象不算）
+        assert!(
+            list.iter().filter(|f| f.unsure.is_empty()).count() >= list.len() - 1,
+            "{name}"
+        );
+    }
+}
+
+/// 第 9 期：改过批注的三份文件（新式线程样本上加两条、回复、标解决、删；老式样本上回复和标解决；
+/// word_create 生成的、本来没有批注部件的文档上加批注再回复）
+fn commented_files() -> Vec<(String, Vec<u8>)> {
+    use engine_word::comments::{self, CommentOp, Stamp};
+    let stamp = Stamp {
+        author: "验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let open = |pkg: &engine_word::package::Package| Document::open(&pkg.write().unwrap()).unwrap();
+    let mut files = Vec::new();
+
+    let doc = open(&samples::build_comments());
+    let out = comments::apply(
+        &doc,
+        &[
+            CommentOp::add(5, "第二段", Some("结束"), "这里要改。"),
+            CommentOp::add(2, "这项", None, "整段的意见。\n第二段意见。"),
+            CommentOp::reply(1, "改好了。"),
+            CommentOp::resolve(1, true),
+            CommentOp::delete(5),
+        ],
+        &stamp,
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("comments-thread".to_string(), out.bytes));
+
+    let doc = open(&samples::build_comments_legacy());
+    let out = comments::apply(
+        &doc,
+        &[CommentOp::reply(1, "已改。"), CommentOp::resolve(1, true)],
+        &stamp,
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("comments-legacy".to_string(), out.bytes));
+
+    let md = engine_word::neutral::from_markdown("# 标题\n\n第一段的字。\n\n第二段的字。", &[]);
+    let created = create::docx(&md, &Options::default()).unwrap();
+    let doc = Document::open(&created.bytes).unwrap();
+    let out = comments::apply(
+        &doc,
+        &[CommentOp::add(2, "第一段", Some("第一段"), "新的批注。")],
+        &stamp,
+    )
+    .unwrap();
+    let doc = Document::open(&out.bytes).unwrap();
+    let out = comments::apply(&doc, &[CommentOp::reply(1, "回复。")], &stamp).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("comments-created".to_string(), out.bytes));
+    files
+}
+
+/// 手动看：导出的 PDF 在 `local/tmp/word/word-check/comments/`，批注在页边，回复跟在原批注下面，已解决的变灰。
+///   cargo test --features samples --test word_app word_opens_commented_files -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_commented_files() {
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/comments");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = commented_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份文件造得出来、读得回去（平时的检查里跑）。
+#[test]
+fn the_commented_files_for_word_build() {
+    let files = commented_files();
+    assert_eq!(files.len(), 3);
+    let want = [8, 2, 2];
+    for ((name, bytes), n) in files.iter().zip(want) {
+        let doc = Document::open(bytes).unwrap();
+        let read = doc.read(&ReadOptions::ALL).unwrap();
+        let firsts = read.comments.iter().filter(|c| c.para == 1).count();
+        assert_eq!(firsts, n, "{name}");
+        assert!(read.comments.iter().any(|c| c.reply_to.is_some()), "{name}");
+    }
+}
+
+/// 修订样本的四份：原件、全部接受、全部拒绝、只接受一半（1.2.0 第 9 期）
+fn revision_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::revise::{self, Action, ReviseOps};
+    let original = samples::build_revisions().write().unwrap();
+    let doc = Document::open(&original).unwrap();
+    let run = |ops: ReviseOps| revise::apply(&doc, &ops).unwrap().bytes;
+    let all = |a: Action| ReviseOps {
+        all: Some(a),
+        ..Default::default()
+    };
+    vec![
+        ("revisions-original", original.clone()),
+        ("revisions-accepted", run(all(Action::Accept))),
+        ("revisions-rejected", run(all(Action::Reject))),
+        (
+            "revisions-half",
+            run(ReviseOps {
+                accept: vec![1, 3, 6, 8, 10, 12, 14],
+                reject: vec![2, 4, 9, 11, 13, 15, 17],
+                ..Default::default()
+            }),
+        ),
+    ]
+}
+
+/// 借本机 Word 打开修订样本和接受、拒绝以后的几份，导出 PDF（站主手动跑）
+#[test]
+#[ignore]
+fn word_opens_revised_files() {
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/revisions");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = revision_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那四份造得出来、读得回去
+#[test]
+fn the_revision_files_for_word_build() {
+    let files = revision_files();
+    assert_eq!(files.len(), 4);
+    let left: Vec<usize> = files
+        .iter()
+        .map(|(_, b)| {
+            let doc = Document::open(b).unwrap();
+            doc.read(&ReadOptions {
+                from: 1,
+                limit: usize::MAX,
+                max_chars: usize::MAX,
+                parts: Parts::ALL,
+                view: View::Plain,
+            })
+            .unwrap()
+            .counts
+            .revisions
+        })
+        .collect();
+    assert_eq!(left, [17, 0, 0, 2]);
 }

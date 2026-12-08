@@ -511,9 +511,21 @@ mod on_samples {
                 Some("修订")
             )
         );
-        // 段里有公式，整段不能改（里面的引文控件就不另列）
-        assert_eq!(find(&r, "已有综述").fixed, Some("公式"));
-        assert!(find(&r, "已有综述").locked.is_empty());
+        // 有字又有行内公式的段（1.2.0）：段能改，引文和公式不能动；公式在给模型的字里写成 `$…$`，纯文字里没有
+        let review = find(&r, "已有综述");
+        assert_eq!(review.fixed, None);
+        assert_eq!(
+            review.locked.iter().map(|l| l.kind).collect::<Vec<_>>(),
+            ["引文", "公式"]
+        );
+        assert_eq!(review.locked[1].text, "$\\alpha=0.05$");
+        assert_eq!(review.locked[1].at, Some(review.plain.chars().count() - 1));
+        assert!(
+            review.text.ends_with("显著性水平取 $\\alpha=0.05$。"),
+            "{}",
+            review.text
+        );
+        assert!(!review.plain.contains('$'));
         // 题注编号是段内的域：段能改，编号的字不能动
         let cap = find(&r, "表 1");
         assert_eq!(cap.fixed, None);
@@ -665,8 +677,9 @@ mod on_samples {
             "{text}"
         );
         assert!(
-            text.contains("还有脚注 2 条、尾注 1 条、页眉页脚 2 个、批注 1 条没列出来。")
-                && text.contains("接着读：从第 6 段起。"),
+            text.contains(
+                "还有脚注 2 条、尾注 1 条、页眉页脚 2 个、批注 1 条、修订 2 条没列出来。"
+            ) && text.contains("接着读：从第 6 段起。"),
             "{text}"
         );
         // 读到表格中间：读完这个表格再停
@@ -736,6 +749,7 @@ mod on_samples {
                     notes: false,
                     headers: false,
                     comments: true,
+                    revisions: false,
                 },
                 ..Default::default()
             },

@@ -77,6 +77,13 @@ pub enum Error {
     ParaMismatch(String),
     /// 润色：这一段（或这一处）不能改（v0.3）；内容是一句中文说明，写清原因
     NotEditable(String),
+    /// LaTeX 写不成 Word 公式：`at` 是出错处在输入里第几个字（Unicode 字符，从 0 起；自查读回对不上时没有），
+    /// `what` 是一句中文
+    BadLatex { at: Option<usize>, what: String },
+    /// 参数不对（1.2.0：修订的作者太长、有控制字符，时间写法不对）；内容是一句中文说明
+    BadArgs(String),
+    /// 要接受、拒绝修订，可文档里没有修订（1.2.0 第 9 期）
+    NoRevisions,
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -101,6 +108,9 @@ impl Error {
             Error::VerifyFailed(_) => "verify_failed",
             Error::ParaMismatch(_) => "para_mismatch",
             Error::NotEditable(_) => "not_editable",
+            Error::BadLatex { .. } => "bad_latex",
+            Error::BadArgs(_) => "bad_args",
+            Error::NoRevisions => "no_revisions",
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -141,6 +151,11 @@ impl Error {
             Error::NotEditable(_) => {
                 "换一段改，或者把不能动的那几个字（引文、域、制表符、换行）原样留着再改；实在要改请用户在 Word 里改。"
             }
+            Error::BadLatex { .. } => {
+                "照出错处改 LaTeX 再试：只认论文常见的写法（\\frac、\\sqrt、上下标、\\sum、\\int、\\left…\\right、matrix、cases、aligned……），不认的命令换成认的，正文用 \\text{…}。"
+            }
+            Error::BadArgs(_) => "照说明改参数再试。",
+            Error::NoRevisions => "文档里没有修订，不用接受或拒绝；要改字用 word_edit。",
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -154,6 +169,8 @@ impl Error {
                 | Error::BadDoc(_)
                 | Error::ParaMismatch(_)
                 | Error::NotEditable(_)
+                | Error::BadLatex { .. }
+                | Error::BadArgs(_)
                 | Error::AutomationDenied(_)
                 | Error::Timeout(_)
                 | Error::Internal(_)
@@ -218,6 +235,12 @@ impl fmt::Display for Error {
             Error::BadDoc(why) => write!(f, "文档内容不对：{why}"),
             Error::VerifyFailed(_) => f.write_str("写出的文件核对不过，没有交出文件"),
             Error::ParaMismatch(why) | Error::NotEditable(why) => f.write_str(why),
+            Error::BadLatex { at: Some(at), what } => {
+                write!(f, "LaTeX 写不成公式：第 {} 个字，{what}", at + 1)
+            }
+            Error::BadLatex { at: None, what } => write!(f, "LaTeX 写不成公式：{what}"),
+            Error::BadArgs(why) => f.write_str(why),
+            Error::NoRevisions => f.write_str("文档里没有修订"),
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

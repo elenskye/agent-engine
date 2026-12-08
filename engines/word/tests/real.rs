@@ -41,6 +41,17 @@
 //! `local/word/math-real.md` 给人看（同名覆盖）。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release --features samples --test real real_math -- --ignored --nocapture
+//!
+//! 公式反着写回去（1.2.0 第 8 期，`real_math_roundtrip`）：每个读得准（unsure 为空、LaTeX 非空）的 Word 公式，
+//! `math::compile(LaTeX)` 写成 OMML 再读回来，记号和原来的 LaTeX 一样；失败的全列出来。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_math_roundtrip -- --ignored --nocapture
+//!
+//! 批注、修订（1.2.0 第 9 期，`real_review`）：每份 .docx——挑几段用 `word_edit` 写成修订，再用 `word_revise` 全部接受
+//! （= 直接改的结果）、全部拒绝（= 原文）；本来带修订的再整份全部接受、全部拒绝一遍；加三条批注、回复一条、
+//! 标解决一条、删一条，读回来条数对、正文一字不差。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_review -- --ignored --nocapture
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -896,4 +907,300 @@ fn real_math() {
         println!("✗ {b}");
     }
     assert!(omml > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_math_roundtrip() {
+    use engine_word::math::{self, Kind};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut tried, mut ok) = (0, 0);
+    let mut bad = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let Ok(found) = math::list(&doc) else {
+            continue;
+        };
+        for x in found
+            .iter()
+            .filter(|x| x.kind == Kind::Omml && x.unsure.is_empty() && !x.latex.trim().is_empty())
+        {
+            tried += 1;
+            match math::compile(&x.latex) {
+                Ok(w) if math::tokens(&w.latex) == math::tokens(&x.latex) => ok += 1,
+                Ok(w) => bad.push(format!(
+                    "{rel} 公式 {}：{}\n    读回不一样：{}",
+                    x.index, x.latex, w.latex
+                )),
+                Err(e) => bad.push(format!("{rel} 公式 {}：{}\n    {e}", x.index, x.latex)),
+            }
+        }
+    }
+    println!("读得准的 Word 公式 {tried} 个，写回去读回一样的 {ok} 个");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(tried > 0 && bad.is_empty(), "{} 个往返不了", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_review() {
+    use engine_word::comments::{self, CommentOp, Stamp};
+    use engine_word::edit::{self, Edit, Options, Track};
+    use engine_word::read::{Reading, View};
+    use engine_word::revise::{self, Action, ReviseOps};
+    const DATE: &str = "2026-12-08T03:04:05Z";
+    const WHO: &str = "engine 验收";
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let read = |b: &[u8]| -> Reading {
+        Document::open(b)
+            .unwrap()
+            .read(&ReadOptions {
+                parts: Parts::ALL,
+                view: View::Marked,
+                ..ReadOptions::ALL
+            })
+            .unwrap()
+    };
+    let texts = |r: &Reading| -> Vec<String> {
+        r.paras
+            .iter()
+            .chain(&r.notes)
+            .chain(&r.headers)
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    let plains = |r: &Reading| -> Vec<String> { r.paras.iter().map(|p| p.plain.clone()).collect() };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut tracked_paras, mut had_revisions, mut commented) = (0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let Ok(before) = doc.read(&ReadOptions {
+            parts: Parts::ALL,
+            view: View::Marked,
+            ..ReadOptions::ALL
+        }) else {
+            continue;
+        };
+        docs += 1;
+        let mut line = format!("{rel}：");
+
+        // 1. 本来带修订的：整份全部接受、全部拒绝（核对在里面做，过不了会报错）
+        if before.counts.revisions > 0 {
+            had_revisions += 1;
+            for action in [Action::Accept, Action::Reject] {
+                let ops = ReviseOps {
+                    all: Some(action),
+                    ..ReviseOps::default()
+                };
+                match revise::apply(&doc, &ops) {
+                    Ok(out) => {
+                        let left = read(&out.bytes).counts.revisions;
+                        if left != out.left {
+                            bad.push(format!(
+                                "{rel}：{action:?} 说剩 {} 条，读回 {left} 条",
+                                out.left
+                            ));
+                        }
+                        line += &format!(
+                            "原有修订 {} 条 {action:?} 做了 {}、没做 {}；",
+                            before.counts.revisions,
+                            out.changed.len(),
+                            out.rejected.len()
+                        );
+                    }
+                    Err(e) => bad.push(format!("{rel}：原有修订 {action:?}：{e}（{}）", e.kind())),
+                }
+            }
+        }
+
+        // 2. 挑几段写成修订，再全部接受、全部拒绝（只动这次的作者）
+        let able: Vec<_> = before
+            .paras
+            .iter()
+            .filter(|p| {
+                p.fixed.is_none() && p.locked.is_empty() && p.plain.chars().count() >= 6 && !p.copy
+            })
+            .collect();
+        let step = (able.len() / 12).max(1);
+        let edits: Vec<Edit> = able
+            .iter()
+            .step_by(step)
+            .take(12)
+            .map(|p| Edit::for_para(p, format!("{}（验收）", p.text)))
+            .collect();
+        if !edits.is_empty() {
+            let opts = Options {
+                track: Some(Track {
+                    author: WHO.into(),
+                    date: DATE.into(),
+                }),
+            };
+            match (
+                edit::apply(&doc, &edits),
+                edit::apply_with(&doc, &edits, &opts),
+            ) {
+                (Ok(d), Ok(t)) if !t.changed.is_empty() => {
+                    // 直接改能做而写成修订不做的（表格前的段这类）会让两边不一样：只比两边都做了的情形
+                    let same_set = d.changed.len() == t.changed.len();
+                    tracked_paras += t.changed.len();
+                    let tdoc = Document::open(&t.bytes).unwrap();
+                    for (action, want) in [
+                        (Action::Accept, same_set.then(|| texts(&read(&d.bytes)))),
+                        (Action::Reject, Some(texts(&before))),
+                    ] {
+                        let ops = ReviseOps {
+                            all: Some(action),
+                            author: Some(WHO.into()),
+                            ..ReviseOps::default()
+                        };
+                        match revise::apply(&tdoc, &ops) {
+                            Ok(out) => {
+                                if !out.rejected.is_empty() {
+                                    bad.push(format!(
+                                        "{rel}：写成修订后 {action:?} 有 {} 条没做（{}）",
+                                        out.rejected.len(),
+                                        out.rejected[0].why
+                                    ));
+                                } else if let Some(want) = want
+                                    && texts(&read(&out.bytes)) != want
+                                {
+                                    bad.push(format!(
+                                        "{rel}：写成修订后 {action:?} 的字和预期不一样"
+                                    ));
+                                }
+                            }
+                            Err(e) => bad
+                                .push(format!("{rel}：写成修订后 {action:?}：{e}（{}）", e.kind())),
+                        }
+                    }
+                    line += &format!("写成修订 {} 段；", t.changed.len());
+                }
+                (Ok(_), Ok(_)) => {}
+                (d, t) => {
+                    for (side, r) in [("直接改", d), ("写成修订", t)] {
+                        if let Err(e) = r {
+                            bad.push(format!("{rel}：{side}改不成：{e:?}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 批注：加三条，再回复一条、标解决一条、删一条
+        let stamp = Stamp {
+            author: WHO.into(),
+            date: DATE.into(),
+        };
+        let spots: Vec<_> = before
+            .paras
+            .iter()
+            .filter(|p| {
+                p.fixed.is_none()
+                    && p.locked.is_empty()
+                    && p.revisions.is_empty()
+                    && p.plain.chars().count() >= 6
+                    && !p.copy
+                    && matches!(
+                        p.container,
+                        engine_word::read::Container::Body
+                            | engine_word::read::Container::Table { .. }
+                    )
+            })
+            .collect();
+        if spots.len() >= 3 {
+            let pick = [spots[0], spots[spots.len() / 2], spots[spots.len() - 1]];
+            let start = |p: &engine_word::read::Para| p.plain.chars().take(6).collect::<String>();
+            let quote =
+                |p: &engine_word::read::Para| p.plain.chars().skip(1).take(3).collect::<String>();
+            let ops: Vec<CommentOp> = pick
+                .iter()
+                .enumerate()
+                .map(|(k, p)| {
+                    let q = quote(p);
+                    CommentOp::add(
+                        p.para,
+                        &start(p),
+                        (k != 1).then_some(q.as_str()),
+                        &format!("验收批注 {}", k + 1),
+                    )
+                })
+                .collect();
+            let had = before.comments.iter().filter(|c| c.para == 1).count();
+            match comments::apply(&doc, &ops, &stamp) {
+                Ok(out) if out.changed.len() == 3 => {
+                    let mid = read(&out.bytes);
+                    let mine: Vec<usize> = out.changed.iter().filter_map(|c| c.comment).collect();
+                    let ops2 = [
+                        CommentOp::reply(mine[0], "验收回复"),
+                        CommentOp::resolve(mine[1], true),
+                        CommentOp::delete(mine[2]),
+                    ];
+                    match comments::apply(&Document::open(&out.bytes).unwrap(), &ops2, &stamp) {
+                        Ok(out2) if out2.rejected.is_empty() => {
+                            let after = read(&out2.bytes);
+                            let n = after.comments.iter().filter(|c| c.para == 1).count();
+                            if n != had + 3 {
+                                bad.push(format!("{rel}：批注该是 {} 条，读回 {n} 条", had + 3));
+                            }
+                            if plains(&after) != plains(&before) || plains(&mid) != plains(&before)
+                            {
+                                bad.push(format!("{rel}：加批注以后正文的字变了"));
+                            }
+                            if !after.comments.iter().any(|c| c.resolved)
+                                || !after.comments.iter().any(|c| c.reply_to.is_some())
+                            {
+                                bad.push(format!("{rel}：读回没有已解决或回复"));
+                            }
+                            commented += 1;
+                            line += "批注加 3、回复 1、解决 1、删 1；";
+                        }
+                        Ok(out2) => bad.push(format!(
+                            "{rel}：第二轮批注没做 {} 处（{}）",
+                            out2.rejected.len(),
+                            out2.rejected[0].why
+                        )),
+                        Err(e) => bad.push(format!("{rel}：第二轮批注：{e}（{}）", e.kind())),
+                    }
+                }
+                Ok(out) => bad.push(format!(
+                    "{rel}：加批注只做了 {} 处（{}）",
+                    out.changed.len(),
+                    out.rejected.first().map(|r| r.why.as_str()).unwrap_or("")
+                )),
+                Err(e) => bad.push(format!("{rel}：加批注：{e}（{}）", e.kind())),
+            }
+        }
+        println!("{line}");
+    }
+    println!(
+        "{docs} 份：写成修订共 {tracked_paras} 段，本来带修订的 {had_revisions} 份，加了批注的 {commented} 份"
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }

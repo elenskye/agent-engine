@@ -699,3 +699,41 @@ fn verifier_catches_broken_phase6_items() {
     pkg.set("word/footnotes.xml", g.into_bytes());
     assert_eq!(failed(&before, &read(pkg), &spec, &plan).1, ["脚注分隔线"]);
 }
+
+/// Word 自己的编号写法（独立公式里 `#` 后面是编号，1.2.0 第 9 期 `word_math_edit` / `word_create` 写的）：
+/// v0.4 的公式编号排版暂时不认（第 14 期补），原样留着、不报错
+#[test]
+fn numbers_inside_display_formulas_are_left_alone() {
+    use engine_word::Document;
+    use engine_word::math::{self, edit};
+    let base = read(samples::build_extras());
+    let doc = Document::open(&base.write().unwrap()).unwrap();
+    let r = doc.read(&engine_word::read::ReadOptions::ALL).unwrap();
+    let last = r.paras.len();
+    let start: String = r.paras[last - 1].plain.trim().chars().take(6).collect();
+    let out = edit::apply(
+        &doc,
+        &[edit::MathOp::display(last, &start, "x+y", Some("（9.9）"))],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let before = Package::read(&out.bytes).unwrap();
+    let spec = Spec::from_json(SPEC).unwrap();
+    let plan = extras_plan("");
+    let (_, plain_rep) = run(&base, &spec, &plan);
+    let (after, rep) = run(&before, &spec, &plan);
+    // 认出来的编号公式和没加这一段时一样
+    assert_eq!(
+        rep.structure.as_ref().unwrap().equations,
+        plain_rep.structure.as_ref().unwrap().equations
+    );
+    // 公式和编号原样
+    let grab = |p: &Package| {
+        let x = p.get_str("word/document.xml").unwrap();
+        let a = x.rfind("<m:oMathPara>").unwrap();
+        x[a..a + x[a..].find("</m:oMathPara>").unwrap()].to_string()
+    };
+    assert_eq!(grab(&after), grab(&before));
+    let list = math::list(&Document::open(&after.write().unwrap()).unwrap()).unwrap();
+    assert_eq!(list.last().unwrap().number.as_deref(), Some("（9.9）"));
+}

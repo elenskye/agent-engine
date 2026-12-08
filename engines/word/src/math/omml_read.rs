@@ -1,23 +1,33 @@
 //! OMML → 树（设计稿 §12.2）。认 `m:r`、`m:f`、`m:sSup`、`m:sSub`、`m:sSubSup`、`m:sPre`、`m:rad`、`m:nary`、
 //! `m:d`、`m:m`、`m:eqArr`、`m:func`、`m:acc`、`m:bar`、`m:groupChr`、`m:limLow`、`m:limUpp`、`m:box`、
-//! `m:borderBox`、`m:phant`；修订照「读」的规矩（删掉的不算、插入的算）。认不出的元素写成 `Node::Unknown`，
+//! `m:borderBox`、`m:phant`（带 `m:opEmu` 的 `m:box` 里是箭头的 `m:groupChr` 读成箭头上写字）；矩阵读列对齐，
+//! 正文字读 `w:rPr` 的粗、斜；修订照「读」的规矩（删掉的不算、插入的算）。认不出的元素写成 `Node::Unknown`，
 //! 记进 `unsure`，不丢掉整个公式。
 
 use roxmltree::Node as X;
 
-use super::ast::{FracKind, Node, Row, Style, Weight};
+use super::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
 use super::symbols::Font;
 use crate::{NS_M, NS_W};
 
 /// 读一个公式（`m:oMath`）：树和读不准的几处（元素名、符号）
 pub fn read(omath: X) -> (Row, Vec<String>) {
-    let mut r = Reader { unsure: Vec::new() };
+    let mut r = Reader {
+        unsure: Vec::new(),
+        depth: 0,
+    };
     let row = r.row(omath);
     (row, r.unsure)
 }
 
+/// 读的时候最多套几层（每个参数、修订、内容控件各算一层）：文件是别人给的，套得再深也不能爆栈。
+/// `latex_read` 读得成的公式（[`MAX_DEPTH`](super::latex_read::MAX_DEPTH) 层以内）写成 OMML 都在这个深度以内
+pub const MAX_DEPTH: usize = super::latex_read::MAX_DEPTH + 10;
+
 struct Reader {
     unsure: Vec<String>,
+    /// 现在套了几层 `row`
+    depth: usize,
 }
 
 fn is_m(n: &X, name: &str) -> bool {
@@ -63,6 +73,21 @@ impl Reader {
     }
 
     fn row(&mut self, n: X) -> Row {
+        if self.depth >= MAX_DEPTH {
+            // 再往里不读：写成认不出的一样东西，记一次
+            if !self.unsure.iter().any(|u| u.starts_with("嵌套太深")) {
+                self.unsure
+                    .push(format!("嵌套太深：超过 {MAX_DEPTH} 层，里面的没读"));
+            }
+            return vec![Node::Unknown("deep".into())];
+        }
+        self.depth += 1;
+        let out = self.row_inner(n);
+        self.depth -= 1;
+        out
+    }
+
+    fn row_inner(&mut self, n: X) -> Row {
         let mut out: Row = Vec::new();
         for c in n.children().filter(|c| c.is_element()) {
             let ns = c.tag_name().namespace().unwrap_or("");
@@ -76,7 +101,7 @@ impl Reader {
                 }
                 match self.element(c) {
                     Some(Node::Run { text, style }) => push_run(&mut out, text, style),
-                    Some(Node::Text(t)) => push_text(&mut out, t),
+                    Some(Node::Text(t, p)) => push_text(&mut out, t, p),
                     Some(x) => out.push(x),
                     None => {}
                 }
@@ -105,6 +130,7 @@ impl Reader {
 
     /// 公式里的正文 run（`w:r`）：写成 `\text`
     fn w_run(&mut self, r: X, out: &mut Row) {
+        let prose = prose_of(child_w(r, "rPr"), None);
         let mut text = String::new();
         for k in r.children().filter(|k| k.is_element()) {
             match k.tag_name().name() {
@@ -112,7 +138,7 @@ impl Reader {
                 "tab" => text.push(' '),
                 "br" | "cr" => {
                     if !text.is_empty() {
-                        out.push(Node::Text(std::mem::take(&mut text)));
+                        out.push(Node::Text(std::mem::take(&mut text), prose));
                     }
                     out.push(Node::Break);
                 }
@@ -120,7 +146,7 @@ impl Reader {
             }
         }
         if !text.is_empty() {
-            out.push(Node::Text(text));
+            out.push(Node::Text(text, prose));
         }
     }
 
@@ -150,6 +176,7 @@ impl Reader {
             _ => Font::Roman,
         };
         let style = Style { font, weight };
+        let prose = prose_of(child_w(r, "rPr"), attr("sty"));
         let mut out = Vec::new();
         let mut text = String::new();
         let flush = |out: &mut Vec<Node>, text: &mut String| {
@@ -158,7 +185,7 @@ impl Reader {
             }
             let t = std::mem::take(text);
             out.push(if normal {
-                Node::Text(t)
+                Node::Text(t, prose)
             } else {
                 Node::Run { text: t, style }
             });
@@ -258,13 +285,18 @@ impl Reader {
                 sep: chr(c, "dPr", "sepChr", '|').unwrap_or('|'),
                 items: self.args(c, "e"),
             },
-            "m" => Node::Matrix {
-                rows: c
+            "m" => {
+                let rows: Vec<Vec<Row>> = c
                     .children()
                     .filter(|r| is_m(r, "mr"))
                     .map(|r| self.args(r, "e"))
-                    .collect(),
-            },
+                    .collect();
+                let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+                Node::Matrix {
+                    cols: col_jcs(c, width),
+                    rows,
+                }
+            }
             "eqArr" => Node::Lines {
                 rows: self.args(c, "e"),
             },
@@ -293,7 +325,13 @@ impl Reader {
                 body: self.arg(c, "e"),
                 lim: self.arg(c, "lim"),
             },
-            "box" => Node::Bundle(self.arg(c, "e")),
+            "box" => match arrow(c) {
+                Some((chr, g)) => Node::Arrow {
+                    chr,
+                    body: self.arg(g, "e"),
+                },
+                None => Node::Bundle(self.arg(c, "e")),
+            },
             "borderBox" => Node::Boxed(self.arg(c, "e")),
             "phant" => {
                 let body = self.arg(c, "e");
@@ -316,6 +354,66 @@ impl Reader {
     }
 }
 
+/// `w:` 命名空间的子元素
+fn child_w<'a, 'i>(n: X<'a, 'i>, name: &str) -> Option<X<'a, 'i>> {
+    n.children().find(|c| {
+        c.is_element() && c.tag_name().namespace() == Some(NS_W) && c.tag_name().name() == name
+    })
+}
+
+/// 正文字的粗、斜：`w:rPr` 的 `w:b`、`w:i`，或 `m:sty` 是 `b`、`bi`
+fn prose_of(wrpr: Option<X>, sty: Option<&str>) -> Prose {
+    let on = |name: &str| {
+        wrpr.and_then(|p| child_w(p, name))
+            .is_some_and(|e| !matches!(e.attribute((NS_W, "val")), Some("0" | "false" | "off")))
+    };
+    Prose {
+        bold: on("b") || matches!(sty, Some("b" | "bi")),
+        italic: on("i") || sty == Some("bi"),
+    }
+}
+
+/// 矩阵每列的对齐（`m:mcs` 里的 `m:mc`，`m:count` 几列一组；没盖到的列居中，Word 的默认）；全居中交空的
+fn col_jcs(m: X, width: usize) -> Vec<ColJc> {
+    let mut out = Vec::new();
+    if let Some(mcs) = child(m, "mPr").and_then(|p| child(p, "mcs")) {
+        for mc in mcs.children().filter(|c| is_m(c, "mc")) {
+            let n = val(mc, "mcPr", "count")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1)
+                .min(width.saturating_sub(out.len()));
+            let jc = match val(mc, "mcPr", "mcJc") {
+                Some("left") => ColJc::Left,
+                Some("right") => ColJc::Right,
+                _ => ColJc::Center,
+            };
+            out.extend(std::iter::repeat_n(jc, n));
+        }
+    }
+    out.resize(width, ColJc::Center);
+    if out.iter().all(|c| *c == ColJc::Center) {
+        out.clear();
+    }
+    out
+}
+
+/// 带 `m:opEmu` 的 `m:box` 里只有一个箭头（→ ←）在下的 `m:groupChr`：交回箭头和那个 `m:groupChr`
+fn arrow<'a, 'i>(b: X<'a, 'i>) -> Option<(char, X<'a, 'i>)> {
+    if !flag(b, "boxPr", "opEmu") {
+        return None;
+    }
+    let e = child(b, "e")?;
+    let mut kids = e
+        .children()
+        .filter(|c| c.is_element() && !c.tag_name().name().ends_with("Pr"));
+    let g = kids.next().filter(|g| is_m(g, "groupChr"))?;
+    if kids.next().is_some() || val(g, "groupChrPr", "pos").is_some_and(|p| p == "top") {
+        return None;
+    }
+    let chr = chr(g, "groupChrPr", "chr", '\u{23DF}')?;
+    matches!(chr, '→' | '←').then_some((chr, g))
+}
+
 /// 修订里整个删掉的结构：Word 在它的属性 `*Pr/m:ctrlPr` 下面写 `w:del`
 fn deleted(c: X) -> bool {
     c.children()
@@ -334,19 +432,21 @@ fn append(out: &mut Row, nodes: Row) {
     for n in nodes {
         match n {
             Node::Run { text, style } => push_run(out, text, style),
-            Node::Text(t) => push_text(out, t),
+            Node::Text(t, p) => push_text(out, t, p),
             n => out.push(n),
         }
     }
 }
 
-/// 加一段正文字：前一样也是正文字就接上（`\text{x=(}\text{1}` 写成一个）
-fn push_text(out: &mut Row, text: String) {
-    if let Some(Node::Text(t)) = out.last_mut() {
+/// 加一段正文字：前一样也是同样粗斜的正文字就接上（`\text{x=(}\text{1}` 写成一个）
+fn push_text(out: &mut Row, text: String, prose: Prose) {
+    if let Some(Node::Text(t, p)) = out.last_mut()
+        && *p == prose
+    {
         t.push_str(&text);
         return;
     }
-    out.push(Node::Text(text));
+    out.push(Node::Text(text, prose));
 }
 
 /// 加一串普通字：和前一串样式一样就接上（「lim」拆成几个 run 也认得出函数名）

@@ -1,0 +1,251 @@
+{
+  "name": "word_revise",
+  "title": "接受或拒绝 Word 文档里的修订",
+  "description": "接受或拒绝 Word 文档里的修订（修订模式留下的插入、删除、移动、格式改动），交回新文件。先用 word_read 看「修订」一节拿编号（修订 N）。",
+  "details": "不改原文件，存到哪由用户定。accept、reject 写修订编号（word_read 修订一节列的「修订 N」的 N，按改之前的文档）；all 写 accept 或 reject 是其余全部接受或全部拒绝，可配 author（只动这个人的）、paras（只动这几段里的，写法同 word_find 的 paras，如 \"3-10,15\"；脚注尾注里的按引用它的段算，页眉页脚里的不算）；点名的照点名，其余照 all。三样（accept、reject、all）至少给一样。照 Word 的意思做：插入接受留下、拒绝删掉；删除接受删掉、拒绝恢复；移动的两头一起做（点了一头就带上另一头，结果里写明）；段落标记的删除接受、插入拒绝都是把这一段和下一段并成一段（用后一段的段落格式）；格式改动接受留新格式、拒绝换回旧格式；表格行的插入拒绝、删除接受是删掉这一行。做不了的（文本框里的、格子的插入删除合并、编号改动的拒绝、并段碰到表格或分节符、删掉的部分只有半个域、带批注的行；做了会把别的没点到的修订一起带走的，如并段时这一段段落标记上的格式修订、要删的字里嵌着的别人的修订、删掉整张表格时前一段的段落标记修订，结果里写明要一起处理哪几条）列在结果里并说明，别的照做；请用户在 Word 里处理那几条。删掉的字里夹着的书签、批注起止和引用留在原处（批注本身不删，结果里提醒）。并段、删行以后段落编号会变，结果里写明，接着改之前重新 word_read。写出前另用一条路核对：新文件「全部接受」「全部拒绝」两种看法每段的字都和说好的一样，没动的段原样。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "accept": {
+        "type": "array",
+        "maxItems": 500,
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "description": "接受这几条：修订编号（修订 N 的 N）"
+      },
+      "reject": {
+        "type": "array",
+        "maxItems": 500,
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "description": "拒绝这几条：修订编号"
+      },
+      "all": {
+        "type": "string",
+        "enum": [
+          "accept",
+          "reject"
+        ],
+        "description": "其余的全部接受（accept）或全部拒绝（reject）",
+        "details": "和 accept、reject 一起给时，点名的照点名，其余照这个；可配 author、paras 只动一部分"
+      },
+      "author": {
+        "type": "string",
+        "description": "配合 all：只动这个人的修订（照 word_read 列的作者）"
+      },
+      "paras": {
+        "type": "string",
+        "description": "配合 all：只动这几段里的，如 \"3-10,15\"",
+        "details": "正文段落编号，两头都含；\"100-\" 到最后；脚注尾注里的修订按引用它的段算，页眉页脚里的不算"
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "改好的新文件（附件）和报告：接受、拒绝了几条，每条一行（修订 N、种类、在哪、谁的、接受还是拒绝），没做的几条和原因，还剩几条修订，段落编号的变化，提醒。data 里是 changed（revision、action、kind、label、author、with）、rejected（revision、what、kind、why）、left、parts、shifts、warnings、name、bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "做了的几条：revision（编号）、action（accept、reject）、kind（插入、删除……）、label、author、with（跟着一起做的移动另一头）"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没做的几条：revision、what（种类）、kind（bad_range、not_editable）、why"
+      },
+      "left": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "新文件里还剩几条修订（批注里的不算）"
+      },
+      "in_comments": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "批注里的修订（这个工具不处理）；有才写"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了的部件"
+      },
+      "shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "段落编号的变化：改之前第 after 段以后的都加 by"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "changed",
+      "rejected",
+      "left",
+      "parts",
+      "shifts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）里的修订。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再试。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这一条修订，或没有符合条件的修订，或移动的两头一个接受一个拒绝。",
+      "hint": "重新 word_read 看修订一节的编号和作者；移动的两头要一起接受或一起拒绝。",
+      "retry": true
+    },
+    {
+      "kind": "not_editable",
+      "message": "这几条修订引擎做不了。",
+      "hint": "照原因告诉用户在 Word 里接受或拒绝那几条（文本框里的、格子的、编号改动的拒绝这类）；别的照常用 word_revise。",
+      "retry": false
+    },
+    {
+      "kind": "no_revisions",
+      "message": "文档里没有修订。",
+      "hint": "不用接受或拒绝；要改字用 word_edit。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。少做几条、分几次再试，或请用户在 Word 里处理。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 9 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx",
+        "all": "accept",
+        "name": "接受了修订.docx"
+      },
+      "expect": {
+        "contains": "改好了「接受了修订.docx」：接受了 17 条。",
+        "data": {
+          "name": "接受了修订.docx",
+          "left": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx",
+        "reject": [
+          3,
+          4
+        ]
+      },
+      "expect": {
+        "contains": "拒绝了 2 条",
+        "data": {
+          "left": 15
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx",
+        "all": "accept",
+        "author": "周岚"
+      },
+      "expect": {
+        "contains": "接受了 7 条",
+        "data": {
+          "left": 10
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx",
+        "accept": [
+          99
+        ]
+      },
+      "expect": {
+        "error": "bad_range"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-math.docx",
+        "all": "reject"
+      },
+      "expect": {
+        "error": "no_revisions"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

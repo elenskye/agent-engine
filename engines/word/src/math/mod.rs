@@ -1,11 +1,15 @@
-//! 公式（设计稿 §12.2，v0.5）：读成 LaTeX（Phase 2），LaTeX 写成公式（Phase 3）。
+//! 公式（设计稿 §12.2，v0.5）：读成 LaTeX（Phase 2），LaTeX 写成公式（1.2.0）。
 //!
-//! 读写共用一棵树（`ast`）和一份符号表（`symbols`）：OMML → 树（`omml_read`）→ LaTeX（`latex_write`）。
+//! 读写共用一棵树（`ast`）和一份符号表（`symbols`）：读 OMML → 树（`omml_read`）→ LaTeX（`latex_write`）；
+//! 写 LaTeX → 树（`latex_read`）→ OMML（`omml_write`），`compile` 写完照读的路读回来自查。
 //! MathType、老公式编辑器这类嵌入对象（OLE）读不出，列出来（`Kind::Ole`），建议看页图。
 
 pub mod ast;
+pub mod edit;
+pub mod latex_read;
 pub mod latex_write;
 pub mod omml_read;
+pub mod omml_write;
 pub mod symbols;
 
 use roxmltree::Node as X;
@@ -13,9 +17,11 @@ use serde::Serialize;
 
 use crate::document::Document;
 use crate::equations;
+use crate::error::Error;
 use crate::outline;
 use crate::read::{Container, Parts, ReadOptions, View};
 use crate::{NS_M, NS_W, Result};
+use ast::Row;
 
 /// 公式是哪一种
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -149,6 +155,7 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
             notes: false,
             headers: false,
             comments: false,
+            revisions: false,
         },
         view: View::Plain,
     })?;
@@ -213,7 +220,7 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
 }
 
 /// LaTeX 里第一个 `\tag{X}`：交回「(X)」；`\tag*{X}`（编号是别的写法）交回 X
-fn tag_of(latex: &str) -> Option<String> {
+pub(crate) fn tag_of(latex: &str) -> Option<String> {
     let (at, star) = match (latex.find(r"\tag{"), latex.find(r"\tag*{")) {
         (Some(i), _) => (i + r"\tag{".len(), false),
         (None, Some(i)) => (i + r"\tag*{".len(), true),
@@ -238,6 +245,85 @@ fn tag_of(latex: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 字面编号写成公式里的 `\tag`（Word 自己的编号写法：方程组一行，行末 `#` 后面是编号）：半角括号里只有数字、点的
+/// （`(3.2)`）写成 `\tag{3.2}`，别的（全角括号、带「式」、带字母、带连字符的）原样当正文字写成 `\tag*{（3.2）}`
+/// （`(2-1)` 的 `-` 在公式里是减号，Word 两边加空）。两种读回来的编号（[`tag_of`]）都和 `number` 一样
+pub fn tag_latex(number: &str) -> String {
+    let n = number.trim();
+    if let Some(inner) = n.strip_prefix('(').and_then(|x| x.strip_suffix(')'))
+        && !inner.is_empty()
+        && inner.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && inner.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return format!(r"\tag{{{inner}}}");
+    }
+    let mut esc = String::new();
+    for c in n.chars() {
+        match c {
+            '\\' => esc.push_str(r"\textbackslash{}"),
+            '{' | '}' | '#' | '$' | '%' | '&' | '_' => {
+                esc.push('\\');
+                esc.push(c);
+            }
+            '^' => esc.push_str(r"\^{}"),
+            '~' => esc.push_str(r"\~{}"),
+            c => esc.push(c),
+        }
+    }
+    format!(r"\tag*{{{esc}}}")
+}
+
+/// LaTeX 加上编号（[`tag_latex`]）写成公式
+pub fn compile_numbered(latex: &str, number: &str) -> Result<Written> {
+    // 公式自己已经带编号（`\tag`，或多行里某一行末尾「\qquad (2)」这种读成编号的）：两个编号会叠在一起
+    let has_number = |row: &Row| {
+        row.iter().any(|n| {
+            matches!(n, ast::Node::Lines { rows } if rows.iter().any(|r| {
+                r.iter().any(|x| matches!(x, ast::Node::Run { text, .. } if text.ends_with('#')))
+            }))
+        })
+    };
+    let row = latex_read::parse(bare(latex)).map_err(|e| Error::BadLatex {
+        at: Some(e.at),
+        what: e.what,
+    })?;
+    if has_number(&row) {
+        return Err(Error::BadLatex {
+            at: None,
+            what: "公式里已经有编号（\\tag 或行末的编号），不要再另给编号".into(),
+        });
+    }
+    compile(&format!("{} {}", bare(latex), tag_latex(number)))
+}
+
+/// 两头的 `$`、`$$`、`\[ \]`、`\( \)` 去掉
+pub(crate) fn bare(latex: &str) -> &str {
+    let s = latex.trim();
+    let s = [("$$", "$$"), ("$", "$"), (r"\[", r"\]"), (r"\(", r"\)")]
+        .iter()
+        .find_map(|(a, b)| s.strip_prefix(a).and_then(|x| x.strip_suffix(b)))
+        .unwrap_or(s);
+    s.trim()
+}
+
+/// 编号在公式里的样子：方程组一行里 `#` 后面的几样（改公式里的编号时只换这一截）
+pub(crate) fn number_nodes(number: &str) -> Result<Row> {
+    let row =
+        latex_read::parse(&format!("x {}", tag_latex(number))).map_err(|e| Error::BadLatex {
+            at: None,
+            what: e.what,
+        })?;
+    if let [ast::Node::Lines { rows }] = row.as_slice()
+        && let [r] = rows.as_slice()
+        && let Some(i) = r
+            .iter()
+            .position(|n| matches!(n, ast::Node::Run { text, .. } if text.ends_with('#')))
+    {
+        return Ok(r[i + 1..].to_vec());
+    }
+    Err(Error::Internal("编号写不成公式里的一截".into()))
 }
 
 /// 规范化以后比 LaTeX（测试和 Phase 3 的读回比对用）：拆成记号（命令、单个字），去掉空白
@@ -265,4 +351,58 @@ pub fn tokens(latex: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// LaTeX 写成的公式：树和读回来的规范写法
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub row: Row,
+    /// 写成 OMML 再读回来的 LaTeX（`latex_write` 的写法）
+    pub latex: String,
+}
+
+/// 解析并自查：树 → OMML → 用 `omml_read` 读回 → `latex_write`，和 `latex_write(树)` 按 [`tokens`] 比；
+/// 读回有 unsure、或对不上，报 `Error::BadLatex`（`at` 是 None）。`latex` 是读回来的规范写法。
+///
+/// 自查查得出：写出的 XML 不合格、`omml_read` 认不出的元素和符号、写和读两边结构对不上（LaTeX 记号看得出的那些）。
+/// 查不出：只在 OMML 里不同、LaTeX 记号一样的（上下限在旁边还是上下、不画框的组、字的样式里 `latex_write` 不写的）、
+/// 解析本身认错了（两边照同一棵错树写读，照样一样）、Word 显示上的问题（空的作用对象显示虚线框）。
+/// `parse` 不出 `Node::Unknown`（`omml_write` 碰到它写成正文字「?」，读回不报 unsure），所以不另查。
+pub fn compile(latex: &str) -> Result<Written> {
+    let row = latex_read::parse(latex).map_err(|e| Error::BadLatex {
+        at: Some(e.at),
+        what: e.what,
+    })?;
+    let bad = |what: String| Error::BadLatex { at: None, what };
+    let ns = omml_write::Ns {
+        m: "m",
+        w: "w",
+        declare_m: false,
+    };
+    let xml = format!(
+        r#"<x xmlns:m="{NS_M}" xmlns:w="{NS_W}">{}</x>"#,
+        omml_write::omath(&row, &ns)
+    );
+    let doc = roxmltree::Document::parse(&xml)
+        .map_err(|e| Error::Internal(format!("写出的公式 XML 不合格：{e}")))?;
+    let Some(omath) = doc.root_element().first_element_child() else {
+        return Err(Error::Internal("写出的公式是空的".into()));
+    };
+    let (back, mut unsure) = omml_read::read(omath);
+    let (back_latex, more) = latex_write::latex(&back);
+    unsure.extend(more);
+    if !unsure.is_empty() {
+        return Err(bad(format!(
+            "写成 Word 公式后有读不准的地方：{}",
+            unsure.join("、")
+        )));
+    }
+    let (want, _) = latex_write::latex(&row);
+    if tokens(&want) != tokens(&back_latex) {
+        return Err(bad(format!("写成 Word 公式后读回来不一样：{back_latex}")));
+    }
+    Ok(Written {
+        row,
+        latex: back_latex,
+    })
 }

@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::outline::{self, Outline, StyleDef, TableInfo};
 use crate::package::{Package, relationships};
+use crate::revisions::{self, RevKind, Revision, Scan};
 use crate::{Error, NS_M, NS_R, NS_W, Result};
 
 const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -39,6 +40,8 @@ pub struct Parts {
     /// 页眉和页脚
     pub headers: bool,
     pub comments: bool,
+    /// 修订一节（1.2.0 第 9 期）：跟着正文列，和脚注、批注一样
+    pub revisions: bool,
 }
 
 impl Parts {
@@ -47,12 +50,14 @@ impl Parts {
         notes: false,
         headers: false,
         comments: false,
+        revisions: false,
     };
     pub const ALL: Parts = Parts {
         body: true,
         notes: true,
         headers: true,
         comments: true,
+        revisions: true,
     };
 }
 
@@ -176,19 +181,46 @@ pub struct Para {
     /// 段里的公式读成的 LaTeX（v0.5，按先后；嵌入对象的公式不在这里，在 `has` 里写「公式（MathType 对象）」）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub math: Vec<String>,
-    /// 批注的第一段：谁批的、批在哪一段哪几个字
+    /// 批注的第一段：谁批的、批在哪一段哪几个字；有线程信息（`commentsExtended.xml`）的文档再带日期、已解决、
+    /// 回复哪一条
     pub about: Option<String>,
     /// 脚注、尾注、批注：在正文第几段（第一次引用、批注开头所在的段）；正文里没引用的是 None
     pub at: Option<usize>,
+    /// 批注：标了已解决（`commentsExtended.xml` 的 `w15:done="1"`；1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
+    /// 批注：是一条回复，回的是「批注 K」的 K（`w15:paraIdParent`；1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<usize>,
+    /// 碰到这一段的修订（「修订 N」的 N，1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<usize>,
+    /// 段里插入（含移来）的字在哪：`word_find` 标注用
+    #[serde(skip)]
+    pub inserted: Vec<Inserted>,
+}
+
+/// 段里插入的一截字
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inserted {
+    /// 段内第几个字到第几个字（不含后一个）
+    pub chars: [usize; 2],
+    pub revision: usize,
+    pub author: String,
+    /// 移来的（`w:moveTo`）
+    pub moved: bool,
 }
 
 /// 段里不能动的一处
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Locked {
-    /// 引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件
+    /// 引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件、公式（1.2.0，行内公式）
     pub kind: &'static str,
-    /// 显示的字
+    /// 显示的字；公式是它的 LaTeX（`$…$`）
     pub text: String,
+    /// 公式在段里第几个字处（前面有几个字，按 `plain` 数；1.2.0）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -198,6 +230,13 @@ pub struct Counts {
     pub comments: usize,
     /// 页眉页脚部件的个数
     pub headers: usize,
+    /// 修订几条（全文，1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "is_zero")]
+    pub revisions: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -217,6 +256,9 @@ pub struct Reading {
     pub headers: Vec<Para>,
     /// 批注（`parts.comments`）
     pub comments: Vec<Para>,
+    /// 修订（`parts.revisions`）：只列这次读到的段里的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<Revision>,
     pub counts: Counts,
     #[serde(skip)]
     parts: Parts,
@@ -257,27 +299,45 @@ fn run_flags(r: Node) -> Flags {
 
 /// 段落的字和每个字的格式，取字的规则和 `outline::para_text` 一样；第二个数是 `w:t` 里的字数
 fn chars(n: Node, flags: Flags, out: &mut Vec<(char, Flags)>, text: &mut usize) {
+    let mut owners = Vec::new();
+    chars_in(n, flags, None, out, &mut owners, text);
+}
+
+/// 同上，另记每个字外面最近的插入（`w:ins`、`w:moveTo`）在原文里的开头
+fn chars_in(
+    n: Node,
+    flags: Flags,
+    ins: Option<usize>,
+    out: &mut Vec<(char, Flags)>,
+    owners: &mut Vec<Option<usize>>,
+    text: &mut usize,
+) {
     for c in n.children().filter(|c| c.is_element()) {
         let name = c.tag_name().name();
         if c.tag_name().namespace() == Some(NS_W) {
+            let mut push = |ch: char| {
+                out.push((ch, flags));
+                owners.push(ins);
+            };
             match name {
                 "t" => {
                     for ch in c.text().unwrap_or("").chars() {
-                        out.push((ch, flags));
+                        push(ch);
                         *text += 1;
                     }
                 }
-                "tab" => out.push(('\t', flags)),
-                "br" | "cr" => out.push(('\n', flags)),
-                "noBreakHyphen" => out.push(('-', flags)),
+                "tab" => push('\t'),
+                "br" | "cr" => push('\n'),
+                "noBreakHyphen" => push('-'),
                 "del" | "moveFrom" | "pPr" | "rPr" | "drawing" | "pict" | "object"
                 | "txbxContent" => {}
-                "r" => chars(c, run_flags(c), out, text),
-                _ => chars(c, flags, out, text),
+                "r" => chars_in(c, run_flags(c), ins, out, owners, text),
+                "ins" | "moveTo" => chars_in(c, flags, Some(c.range().start), out, owners, text),
+                _ => chars_in(c, flags, ins, out, owners, text),
             }
         } else if c.tag_name().namespace() == Some(NS_M) {
         } else if name != "AlternateContent" {
-            chars(c, flags, out, text);
+            chars_in(c, flags, ins, out, owners, text);
         }
     }
 }
@@ -638,6 +698,33 @@ fn plain_text(p: Node) -> String {
     list.into_iter().map(|(c, _)| c).collect()
 }
 
+/// 段里每个公式（`m:oMath`、`m:oMathPara`）前面有几个字：和 `chars` 取一样的字（1.2.0，行内公式的位置）
+pub(crate) fn math_spots(p: Node) -> Vec<usize> {
+    fn walk(n: Node, count: &mut usize, out: &mut Vec<usize>) {
+        for c in n.children().filter(|c| c.is_element()) {
+            let name = c.tag_name().name();
+            if c.tag_name().namespace() == Some(NS_W) {
+                match name {
+                    "t" => *count += c.text().unwrap_or("").chars().count(),
+                    "tab" | "br" | "cr" | "noBreakHyphen" => *count += 1,
+                    "del" | "moveFrom" | "pPr" | "rPr" | "drawing" | "pict" | "object"
+                    | "txbxContent" => {}
+                    _ => walk(c, count, out),
+                }
+            } else if c.tag_name().namespace() == Some(NS_M) {
+                if matches!(name, "oMath" | "oMathPara") {
+                    out.push(*count);
+                }
+            } else if name != "AlternateContent" {
+                walk(c, count, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(p, &mut 0, &mut out);
+    out
+}
+
 /// 一串段落的稳定编号（按先后，重复的加 `-2`、`-3`）
 fn keys_of(ps: &[Node]) -> HashMap<NodeId, String> {
     let texts: Vec<String> = ps.iter().map(|p| plain_text(*p)).collect();
@@ -647,11 +734,81 @@ fn keys_of(ps: &[Node]) -> HashMap<NodeId, String> {
         .collect()
 }
 
-fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<FieldHere>) -> Para {
+/// 修订：哪个部件、全文的修订
+struct Marks<'s> {
+    part: &'s str,
+    scan: &'s Scan,
+}
+
+impl Marks<'_> {
+    /// 碰到这一段的修订编号、插入的字在哪（`owners` 是每个字外面的插入）
+    fn of(&self, p: Node, owners: &[Option<usize>]) -> (Vec<usize>, Vec<Inserted>) {
+        let mut list = self
+            .scan
+            .by_para
+            .get(&(self.part.to_string(), p.range().start))
+            .cloned()
+            .unwrap_or_default();
+        list.sort();
+        let mut spans: Vec<Inserted> = Vec::new();
+        for (i, o) in owners.iter().enumerate() {
+            let Some(n) = o.and_then(|at| self.scan.by_piece.get(&(self.part.to_string(), at)))
+            else {
+                continue;
+            };
+            match spans.last_mut() {
+                Some(s) if s.revision == *n && s.chars[1] == i => s.chars[1] = i + 1,
+                _ => {
+                    let r = &self.scan.revs[n - 1];
+                    spans.push(Inserted {
+                        chars: [i, i + 1],
+                        revision: *n,
+                        author: r.author.clone(),
+                        moved: r.kind == RevKind::MoveTo,
+                    })
+                }
+            }
+        }
+        (list, spans)
+    }
+}
+
+/// 「修订 3–5」「修订 2、7」
+fn revision_label(list: &[usize]) -> String {
+    if list.len() > 1 && list.windows(2).all(|w| w[1] == w[0] + 1) {
+        format!("修订 {}–{}", list[0], list[list.len() - 1])
+    } else {
+        format!(
+            "修订 {}",
+            list.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("、")
+        )
+    }
+}
+
+fn paragraph(
+    p: Node,
+    styles: &Styles,
+    refs: &Refs,
+    view: View,
+    field: Option<FieldHere>,
+    marks: &Marks,
+) -> Para {
     let ppr = child(p, "pPr");
     let mut list = Vec::new();
+    let mut owners = Vec::new();
     let mut text_chars = 0;
-    chars(p, Flags::default(), &mut list, &mut text_chars);
+    chars_in(
+        p,
+        Flags::default(),
+        None,
+        &mut list,
+        &mut owners,
+        &mut text_chars,
+    );
+    let (revs, inserted) = marks.of(p, &owners);
     let plain: String = list.iter().map(|(c, _)| c).collect();
     // 段落自己的东西（不算文本框里的段落）
     let own: Vec<Node> = p
@@ -721,7 +878,31 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
             push(l);
         }
     }
+    if !revs.is_empty() {
+        push(revision_label(&revs));
+    }
 
+    // 有字又有行内公式的段（1.2.0）：公式当成段里不能动的一处，别的字能改。独立公式（`m:oMathPara`、单独成段、
+    // 带编号的排法）、嵌入对象、公式不直接在段落下、段里本来就有 `$` 的，照旧整段不能改
+    let spots = if math { math_spots(p) } else { Vec::new() };
+    let inline_math = math
+        && text_chars > 0
+        && ole.is_empty()
+        && !plain.contains('$')
+        && !plain.chars().any(|c| c >= '\u{F0000}')
+        && spots.len() == math_latex.len()
+        && formulas.iter().all(|f| match f {
+            crate::math::Own::Omml { node, display } => {
+                !display && node.parent().map(|x| x.id()) == Some(p.id())
+            }
+            crate::math::Own::Ole { .. } => false,
+        })
+        && math_latex.iter().all(|l| crate::math::tag_of(l).is_none())
+        && {
+            let toks = crate::equations::tokens(p);
+            !crate::equations::formula_only(&toks, true)
+                && crate::equations::number_of(&toks).is_none()
+        };
     let in_cell = p.ancestors().skip(1).any(|a| is(&a, "tc"));
     let merged = p
         .ancestors()
@@ -730,15 +911,19 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
         .and_then(|pr| child(pr, "vMerge"))
         .is_some_and(|v| wval(v) != Some("restart"));
     let nested = p.ancestors().filter(|a| is(a, "tbl")).count() > 1;
+    // 在插入、删除的行里：拒绝、接受这一行时字跟着整行没了
+    let in_rev_row = p.ancestors().filter(|a| is(a, "tr")).any(|tr| {
+        child(tr, "trPr").is_some_and(|pr| pr.children().any(|c| is(&c, "ins") || is(&c, "del")))
+    });
     let fixed = if let Some(f) = field.filter(|f| f.whole) {
         Some(f.kind)
     } else if textbox || p.ancestors().skip(1).any(|a| is(&a, "txbxContent")) {
         Some("文本框")
     } else if in_sdt {
         Some("内容控件")
-    } else if math {
+    } else if math && !inline_math {
         Some("公式")
-    } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"]) {
+    } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"]) || in_rev_row {
         Some("修订")
     } else if in_cell && merged {
         Some("和上面的格子合并了")
@@ -772,17 +957,51 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
     } else {
         None
     };
-    let locked: Vec<Locked> = if fixed.is_none() && (field.is_some() || has_w(&["sdt"])) {
+    let mut locked: Vec<Locked> = if fixed.is_none() && (field.is_some() || has_w(&["sdt"])) {
         crate::patch::locked_of(p)
             .into_iter()
-            .map(|(kind, text)| Locked { kind, text })
+            .map(|(kind, text)| Locked {
+                kind,
+                text,
+                at: None,
+            })
             .collect()
     } else {
         Vec::new()
     };
+    let inline_math = inline_math && fixed.is_none();
+    if inline_math {
+        for (at, l) in spots.iter().zip(&math_latex) {
+            locked.push(Locked {
+                kind: "公式",
+                text: format!("${l}$"),
+                at: Some(*at),
+            });
+        }
+    }
     let heading = styles.heading(ppr);
     let kind = styles.list(ppr);
     let text = match view {
+        View::Marked if inline_math => {
+            // 公式写成 `$…$` 放在它的位置上（`plain` 里没有）
+            let mut with: Vec<(char, Flags)> = Vec::new();
+            let mut k = 0;
+            for (i, c) in list.iter().enumerate() {
+                while k < spots.len() && spots[k] == i {
+                    with.extend(
+                        format!("${}$", math_latex[k])
+                            .chars()
+                            .map(|c| (c, Flags::default())),
+                    );
+                    k += 1;
+                }
+                with.push(*c);
+            }
+            for l in &math_latex[k..] {
+                with.extend(format!("${l}$").chars().map(|c| (c, Flags::default())));
+            }
+            render(heading, kind, &with)
+        }
         View::Marked if fixed.is_none() => render(heading, kind, &list),
         _ => plain.clone(),
     };
@@ -806,7 +1025,125 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
         math: math_latex,
         about: None,
         at: None,
+        resolved: false,
+        reply_to: None,
+        revisions: revs,
+        inserted,
     }
+}
+
+/// 批注的线程（`commentsExtended.xml`，1.2.0 第 9 期）：每条批注（按在 comments.xml 里的先后）回的是哪一条、
+/// 标没标已解决。几个部件靠批注最后一段的 `w14:paraId` 连上
+struct Threads {
+    parent: Vec<Option<usize>>,
+    done: Vec<bool>,
+}
+
+const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+
+/// 正文的关系里某一类批注部件（关系类型的最后一段）的名字；没有就用惯常的名字
+fn comment_part(pkg: &Package, ty: &str, default: &str) -> String {
+    relationships(pkg, "word/_rels/document.xml.rels")
+        .iter()
+        .find(|r| r.1.rsplit('/').next() == Some(ty) && r.3 != "External")
+        .map(|r| crate::patch::resolve_target("word/document.xml", &r.2))
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// 「批注 k」：正文里引用的照 `body`（按出现的先后），别的按在 comments.xml 里的先后接着最大编号往后编
+fn comment_numbers(ids: &[&str], body: &HashMap<String, usize>) -> Vec<usize> {
+    let mut next = body.values().copied().max().unwrap_or(0);
+    ids.iter()
+        .map(|id| {
+            body.get(*id).copied().unwrap_or_else(|| {
+                next += 1;
+                next
+            })
+        })
+        .collect()
+}
+
+/// 没有 `commentsExtended.xml` 的（老式批注）交 None：读法和以前一样
+fn threads_of(pkg: &Package, part: &str, list: &[Node]) -> Result<Option<Threads>> {
+    let Ok(x) = pkg.get_str(part) else {
+        return Ok(None);
+    };
+    let d = outline::parse(&x).map_err(|e| e.in_part(part))?;
+    // 最后一段的 paraId → 第几条
+    let mut by_para: HashMap<String, usize> = HashMap::new();
+    for (i, c) in list.iter().enumerate() {
+        if let Some(pid) = c
+            .descendants()
+            .rfind(|n| is(n, "p"))
+            .and_then(|p| p.attribute((NS_W14, "paraId")))
+        {
+            by_para.entry(pid.to_ascii_uppercase()).or_insert(i);
+        }
+    }
+    let mut t = Threads {
+        parent: vec![None; list.len()],
+        done: vec![false; list.len()],
+    };
+    for ex in d.descendants().filter(|n| {
+        n.is_element()
+            && n.tag_name().name() == "commentEx"
+            && n.tag_name().namespace() == Some(NS_W15)
+    }) {
+        let get = |k: &str| ex.attribute((NS_W15, k)).map(str::to_ascii_uppercase);
+        let Some(&i) = get("paraId").and_then(|p| by_para.get(&p)) else {
+            continue;
+        };
+        t.done[i] = matches!(ex.attribute((NS_W15, "done")), Some("1" | "true"));
+        t.parent[i] = get("paraIdParent")
+            .and_then(|p| by_para.get(&p).copied())
+            .filter(|p| *p != i);
+    }
+    Ok(Some(t))
+}
+
+/// 列的先后：原批注按文件里的先后，它的回复（回复的回复也算）按文件里的先后紧跟在它后面
+fn thread_order(threads: Option<&Threads>, n: usize) -> Vec<usize> {
+    let Some(t) = threads else {
+        return (0..n).collect();
+    };
+    // 顺着 parent 找到原批注；绕成圈的当原批注
+    let root = |i: usize| {
+        let mut at = i;
+        let mut seen = vec![at];
+        while let Some(p) = t.parent[at] {
+            if seen.contains(&p) {
+                return i;
+            }
+            seen.push(p);
+            at = p;
+        }
+        at
+    };
+    let roots: Vec<usize> = (0..n).map(root).collect();
+    let mut out = Vec::with_capacity(n);
+    for r in 0..n {
+        if roots[r] != r {
+            continue;
+        }
+        out.push(r);
+        out.extend((0..n).filter(|&i| i != r && roots[i] == r));
+    }
+    out
+}
+
+/// `w:date` 的年月日（`2026-11-07T00:00:00Z` → `2026-11-07`）；认不出的交 None
+fn day_of(date: &str) -> Option<String> {
+    let d = date.trim().get(..10)?;
+    let b = d.as_bytes();
+    let ok = b.iter().enumerate().all(|(k, c)| {
+        if k == 4 || k == 7 {
+            *c == b'-'
+        } else {
+            c.is_ascii_digit()
+        }
+    });
+    ok.then(|| d.to_string())
 }
 
 fn sections_label(sections: &[usize]) -> String {
@@ -938,6 +1275,49 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     }
     let field = fields(&ps);
     let keys = keys_of(&ps);
+    let scan = revisions::scan(pkg, "word/document.xml")?;
+    // 修订的位置：（部件，段在原文里的开头）→（容器，段落编号，给人看的位置，脚注、尾注在正文第几段）
+    let mut places: Places = HashMap::new();
+    let body_marks = Marks {
+        part: "word/document.xml",
+        scan: &scan,
+    };
+    // 正文段的位置：容器和给人看的标签
+    let place_of = |p: Node, no: usize| -> (Container, String) {
+        let tc = p.ancestors().find(|a| is(a, "tc"));
+        let in_box = p.ancestors().skip(1).any(|a| is(&a, "txbxContent"));
+        match tc {
+            Some(tc) if !in_box => {
+                let tr = tc.ancestors().find(|a| is(a, "tr"));
+                let tbl = tc.ancestors().find(|a| is(a, "tbl"));
+                let t = tbl
+                    .and_then(|t| table_no.get(&t.id()).copied())
+                    .unwrap_or(0);
+                let r = tr.and_then(|r| row_no.get(&r.id()).copied()).unwrap_or(0);
+                let c = col_no.get(&tc.id()).copied().unwrap_or(0);
+                (
+                    Container::Table {
+                        table: t,
+                        row: r,
+                        col: c,
+                    },
+                    format!("表格 {t} 第 {r} 行第 {c} 格（第 {no} 段）"),
+                )
+            }
+            _ if in_box => (Container::TextBox, format!("文本框里（第 {no} 段）")),
+            _ => (Container::Body, format!("第 {no} 段")),
+        }
+    };
+    // 不读正文、只列修订时：正文段的位置也照样登记（修订一节照样全列）
+    if !opts.parts.body && opts.parts.revisions && !scan.is_empty() {
+        for (i, p) in ps.iter().enumerate() {
+            let (container, label) = place_of(*p, i + 1);
+            places.insert(
+                ("word/document.xml".to_string(), p.range().start),
+                (container, i + 1, label, Some(i + 1)),
+            );
+        }
+    }
     let mut paras = Vec::new();
     let mut tables: Vec<TableInfo> = Vec::new();
     let mut next = None;
@@ -952,38 +1332,30 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         let mut stopping = false;
         for (i, p) in ps.iter().enumerate().skip(from - 1) {
             let no = i + 1;
-            let mut para = paragraph(*p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+            let mut para = paragraph(
+                *p,
+                &styles,
+                &refs,
+                opts.view,
+                field.get(&p.id()).copied(),
+                &body_marks,
+            );
             debug_assert_eq!(para.plain, outline.paragraphs[i].text);
             para.para = no;
             para.key = keys[&p.id()].clone();
-            let tc = p.ancestors().find(|a| is(a, "tc"));
-            let in_box = p.ancestors().skip(1).any(|a| is(&a, "txbxContent"));
-            (para.container, para.label) = match tc {
-                Some(tc) if !in_box => {
-                    let tr = tc.ancestors().find(|a| is(a, "tr"));
-                    let tbl = tc.ancestors().find(|a| is(a, "tbl"));
-                    let t = tbl
-                        .and_then(|t| table_no.get(&t.id()).copied())
-                        .unwrap_or(0);
-                    let r = tr.and_then(|r| row_no.get(&r.id()).copied()).unwrap_or(0);
-                    let c = col_no.get(&tc.id()).copied().unwrap_or(0);
-                    if let Some(info) = outline.table_list.get(t.wrapping_sub(1))
-                        && !tables.iter().any(|x| x.index == t)
-                    {
-                        tables.push(info.clone());
-                    }
-                    (
-                        Container::Table {
-                            table: t,
-                            row: r,
-                            col: c,
-                        },
-                        format!("表格 {t} 第 {r} 行第 {c} 格（第 {no} 段）"),
-                    )
-                }
-                _ if in_box => (Container::TextBox, format!("文本框里（第 {no} 段）")),
-                _ => (Container::Body, format!("第 {no} 段")),
-            };
+            (para.container, para.label) = place_of(*p, no);
+            if let Container::Table { table: t, .. } = para.container
+                && let Some(info) = outline.table_list.get(t.wrapping_sub(1))
+                && !tables.iter().any(|x| x.index == t)
+            {
+                tables.push(info.clone());
+            }
+            if !scan.is_empty() {
+                places.insert(
+                    ("word/document.xml".to_string(), p.range().start),
+                    (para.container.clone(), no, para.label.clone(), Some(no)),
+                );
+            }
             let n = if para.copy {
                 0
             } else {
@@ -1027,7 +1399,12 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     };
 
     // 脚注、尾注、批注、页眉页脚
-    let mut counts = Counts::default();
+    let mut counts = Counts {
+        revisions: scan.len(),
+        ..Counts::default()
+    };
+    // 不列脚注、页眉页脚但要列修订时，也照样走一遍（只记修订的位置）
+    let revs_too = opts.parts.revisions && !scan.is_empty();
     let mut notes = Vec::new();
     for (part, tag, map, foot) in [
         ("word/footnotes.xml", "footnote", &refs.footnotes, true),
@@ -1044,9 +1421,10 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         } else {
             counts.endnotes = list.len();
         }
-        if !opts.parts.notes {
+        if !opts.parts.notes && !revs_too {
             continue;
         }
+        let marks = Marks { part, scan: &scan };
         let name = if foot { "脚注" } else { "尾注" };
         let all: Vec<Node> = d.descendants().filter(|n| is(n, "p")).collect();
         let field = fields(&all);
@@ -1069,7 +1447,14 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             let nps: Vec<Node> = note.descendants().filter(|n| is(n, "p")).collect();
             let many = nps.len() > 1;
             for (k, p) in nps.into_iter().enumerate() {
-                let mut para = paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+                let mut para = paragraph(
+                    p,
+                    &styles,
+                    &refs,
+                    opts.view,
+                    field.get(&p.id()).copied(),
+                    &marks,
+                );
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
                 para.at = at;
@@ -1083,14 +1468,27 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 } else {
                     base.clone()
                 };
-                notes.push(para);
+                if revs_too {
+                    places.insert(
+                        (part.to_string(), p.range().start),
+                        (para.container.clone(), para.para, para.label.clone(), at),
+                    );
+                }
+                if opts.parts.notes {
+                    notes.push(para);
+                }
             }
         }
     }
 
     let mut comments = Vec::new();
-    if let Ok(x) = pkg.get_str("word/comments.xml") {
-        let d = outline::parse(&x).map_err(|e| e.in_part("word/comments.xml"))?;
+    // 批注部件按正文的关系找（和 word_comment 一样），关系里没有就用惯常的名字
+    let (c_part, ex_part) = (
+        comment_part(pkg, "comments", "word/comments.xml"),
+        comment_part(pkg, "commentsExtended", "word/commentsExtended.xml"),
+    );
+    if let Ok(x) = pkg.get_str(&c_part) {
+        let d = outline::parse(&x).map_err(|e| e.in_part(&c_part))?;
         let list: Vec<Node> = d.descendants().filter(|n| is(n, "comment")).collect();
         counts.comments = list.len();
         if opts.parts.comments {
@@ -1101,14 +1499,23 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 .flat_map(|c| c.descendants().filter(|d| is(d, "p")))
                 .collect();
             let keys = keys_of(&in_comments);
-            for (order, c) in list.into_iter().enumerate() {
-                let id_s = c.attribute((NS_W, "id")).unwrap_or("");
+            let ids: Vec<&str> = list
+                .iter()
+                .map(|c| c.attribute((NS_W, "id")).unwrap_or(""))
+                .collect();
+            // 「批注 k」：按正文里出现的先后；正文里没有的（只在脚注、页眉里，或没有引用）按在 comments.xml 里的
+            // 先后接着正文的最大编号往后编，不和正文里的重
+            let number = comment_numbers(&ids, &refs.comments);
+            let threads = threads_of(pkg, &ex_part, &list)?;
+            for i in thread_order(threads.as_ref(), list.len()) {
+                let c = list[i];
+                let id_s = ids[i];
                 let id: i64 = id_s.parse().unwrap_or(0);
                 let at = anchors.get(id_s).map(|a| a.0).filter(|a| *a > 0);
                 if !listed(at) {
                     continue;
                 }
-                let k = refs.comments.get(id_s).copied().unwrap_or(order + 1);
+                let k = number[i];
                 let author = c.attribute((NS_W, "author")).unwrap_or("");
                 let mut about = String::new();
                 if !author.is_empty() {
@@ -1123,20 +1530,56 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                         let _ = write!(about, "「{}」", snippet(text, 30));
                     }
                 }
-                for (i, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
-                    let mut para =
-                        paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
-                    para.para = i + 1;
+                // 线程信息（有 commentsExtended.xml 的文档）：日期、已解决、回复哪一条
+                let (mut resolved, mut reply_to) = (false, None);
+                if let Some(t) = &threads {
+                    let mut extra: Vec<String> = Vec::new();
+                    if let Some(day) = c.attribute((NS_W, "date")).and_then(day_of) {
+                        extra.push(day);
+                    }
+                    resolved = t.done[i];
+                    if resolved {
+                        extra.push("已解决".into());
+                    }
+                    reply_to = t.parent[i].map(|p| number[p]);
+                    if let Some(r) = reply_to {
+                        extra.push(format!("回复批注 {r}"));
+                    }
+                    for e in extra {
+                        if !about.is_empty() {
+                            about.push('，');
+                        }
+                        about.push_str(&e);
+                    }
+                }
+                let marks = Marks {
+                    part: &c_part,
+                    scan: &scan,
+                };
+                for (j, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
+                    let mut para = paragraph(
+                        p,
+                        &styles,
+                        &refs,
+                        opts.view,
+                        field.get(&p.id()).copied(),
+                        &marks,
+                    );
+                    para.para = j + 1;
                     para.key = keys[&p.id()].clone();
                     para.at = at;
                     para.container = Container::Comment { id };
-                    para.label = if i == 0 {
+                    para.label = if j == 0 {
                         format!("批注 {k}")
                     } else {
-                        format!("批注 {k} 第 {} 段", i + 1)
+                        format!("批注 {k} 第 {} 段", j + 1)
                     };
-                    if i == 0 && !about.is_empty() {
-                        para.about = Some(about.clone());
+                    if j == 0 {
+                        if !about.is_empty() {
+                            para.about = Some(about.clone());
+                        }
+                        para.resolved = resolved;
+                        para.reply_to = reply_to;
                     }
                     comments.push(para);
                 }
@@ -1192,7 +1635,7 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     parts_seen.dedup();
     counts.headers = parts_seen.len();
     let mut headers = Vec::new();
-    if opts.parts.headers && (!opts.parts.body || from == 1) {
+    if (opts.parts.headers || revs_too) && (!opts.parts.body || from == 1) {
         for (part, footer, kind, secs) in &used {
             let Ok(x) = pkg.get_str(part) else { continue };
             let d: Tree = outline::parse(&x).map_err(|e| e.in_part(part))?;
@@ -1210,8 +1653,16 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             let hps: Vec<Node> = d.descendants().filter(|n| is(n, "p")).collect();
             let keys = keys_of(&hps);
             let many = hps.len() > 1;
+            let marks = Marks { part, scan: &scan };
             for (k, p) in hps.into_iter().enumerate() {
-                let mut para = paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
+                let mut para = paragraph(
+                    p,
+                    &styles,
+                    &refs,
+                    opts.view,
+                    field.get(&p.id()).copied(),
+                    &marks,
+                );
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
                 let section = secs[0];
@@ -1231,11 +1682,23 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 } else {
                     base.clone()
                 };
-                headers.push(para);
+                if revs_too {
+                    places
+                        .entry((part.to_string(), p.range().start))
+                        .or_insert((para.container.clone(), para.para, para.label.clone(), None));
+                }
+                if opts.parts.headers {
+                    headers.push(para);
+                }
             }
         }
     }
 
+    let revisions = if opts.parts.revisions {
+        listed_revisions(&scan, &places)
+    } else {
+        Vec::new()
+    };
     Ok(Reading {
         view: opts.view,
         total,
@@ -1245,9 +1708,54 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
         notes,
         headers,
         comments,
+        revisions,
         counts,
         parts: opts.parts,
     })
+}
+
+type Places = HashMap<(String, usize), (Container, usize, String, Option<usize>)>;
+
+/// 修订一节：段在这次列的范围里的那几条，配上位置；移动写上另一头在哪
+fn listed_revisions(scan: &Scan, places: &Places) -> Vec<Revision> {
+    let place = |r: &revisions::Raw| r.para_at.and_then(|at| places.get(&(r.part.clone(), at)));
+    let mut out = Vec::new();
+    for r in &scan.revs {
+        let Some((container, para, label, _)) = place(r) else {
+            continue;
+        };
+        let mut detail = r.detail.clone();
+        if let Some(n) = r.partner {
+            let other = scan
+                .revs
+                .get(n - 1)
+                .and_then(place)
+                .map(|x| format!("，{}", x.2))
+                .unwrap_or_default();
+            detail = match r.kind {
+                RevKind::MoveFrom => format!("移到修订 {n}{other}"),
+                _ => format!("从修订 {n}{other}移来"),
+            };
+        } else if matches!(r.kind, RevKind::MoveFrom | RevKind::MoveTo) {
+            detail = if r.kind == RevKind::MoveFrom {
+                "移走的一头，另一头没找到".into()
+            } else {
+                "移来的一头，另一头没找到".into()
+            };
+        }
+        out.push(Revision {
+            index: r.index,
+            kind: r.kind,
+            author: r.author.clone(),
+            date: r.date.clone(),
+            para: *para,
+            container: container.clone(),
+            label: label.clone(),
+            text: revisions::clip(&r.text, 60),
+            detail,
+        });
+    }
+    out
 }
 
 /// 只有纯文字的旧格式（.doc、.rtf、.odt 借 textutil 读出的，一行一段）照同样的编号和分段读：
@@ -1287,6 +1795,10 @@ pub fn from_text(text: &str, opts: &ReadOptions) -> Result<Reading> {
                 math: Vec::new(),
                 about: None,
                 at: None,
+                resolved: false,
+                reply_to: None,
+                revisions: Vec::new(),
+                inserted: Vec::new(),
             });
             end = no;
             if paras.len() >= opts.limit.max(1) || used >= opts.max_chars {
@@ -1303,6 +1815,7 @@ pub fn from_text(text: &str, opts: &ReadOptions) -> Result<Reading> {
         notes: Vec::new(),
         headers: Vec::new(),
         comments: Vec::new(),
+        revisions: Vec::new(),
         counts: Counts::default(),
         parts: Parts {
             body: opts.parts.body,
@@ -1320,7 +1833,7 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
         matches!(
             (p.fixed, h),
             (Some("公式"), "公式") | (Some("只有图片"), "图片") | (Some("文本框"), "文本框")
-        )
+        ) || (p.fixed == Some("修订") && h.starts_with("修订 "))
     };
     for h in p
         .has
@@ -1342,8 +1855,9 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
         m.push(a.clone());
     }
     // 不能动的几处，按种类：「引文不能改：（Campbell 等，1954）、（Niemi 等，1991）」
+    // 行内公式（1.2.0）上面的「公式 `$…$`」已经列了，不再列一遍
     let mut kinds: Vec<&str> = Vec::new();
-    for l in &p.locked {
+    for l in p.locked.iter().filter(|l| l.kind != "公式") {
         if !kinds.contains(&l.kind) {
             kinds.push(l.kind);
         }
@@ -1376,6 +1890,14 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
     }
     match p.fixed {
         Some("空段") => m.push("空段".into()),
+        Some("修订") if !p.revisions.is_empty() => m.push(format!(
+            "不能改：修订（修订 {}，先用 word_revise 接受或拒绝）",
+            p.revisions
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("、")
+        )),
         Some(why) => m.push(format!("不能改：{why}")),
         None => {}
     }
@@ -1498,6 +2020,12 @@ impl Reading {
                 line(&mut out, &p.label, &meta(p, false), display_text(p));
             }
         }
+        if !self.revisions.is_empty() {
+            let _ = writeln!(out, "\n修订：");
+            for r in &self.revisions {
+                let _ = writeln!(out, "{}", r.line());
+            }
+        }
         out
     }
 
@@ -1516,6 +2044,9 @@ impl Reading {
         }
         if !self.parts.comments && c.comments > 0 {
             rest.push(format!("批注 {} 条", c.comments));
+        }
+        if !self.parts.revisions && c.revisions > 0 {
+            rest.push(format!("修订 {} 条", c.revisions));
         }
         (!rest.is_empty()).then(|| format!("还有{}没列出来。", rest.join("、")))
     }

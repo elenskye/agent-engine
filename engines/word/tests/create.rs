@@ -602,6 +602,14 @@ fn the_schema_matches_the_code() {
     }
     let mut doc = engine_word::samples::neutral_doc();
     doc.look = engine_word::samples::neutral_look();
+    // 公式（1.2.0）不进样本（生成的字节要和 v0.3 的基线一样），这里补上
+    doc.blocks.push(Block::Math {
+        latex: "a^{2}+b^{2}=c^{2}".into(),
+        number: Some("(1.1)".into()),
+    });
+    doc.blocks.push(para(vec![Inline::Math {
+        latex: r"\alpha".into(),
+    }]));
     let v = serde_json::to_value(&doc).unwrap();
     let mut seen = Vec::new();
     check(&schema, &schema, &v, "doc", &mut seen);
