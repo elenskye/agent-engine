@@ -824,6 +824,25 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
             true,
         ));
     }
+    let track = args["track"].as_bool().unwrap_or(false);
+    let author = args["author"]
+        .as_str()
+        .unwrap_or("Agent")
+        .trim()
+        .to_string();
+    let opts = edit::Options {
+        track: track.then(|| edit::Track::now(author.clone())),
+    };
+    if let Some(t) = &opts.track
+        && let Err(e) = t.validate()
+    {
+        return Err(ToolError::new(
+            "bad_args",
+            e.to_string(),
+            "author 写 1–60 个字，不要控制字符；不写就是 Agent。",
+            true,
+        ));
+    }
     let file = args["file"].as_str().unwrap_or_default();
     let bytes = ctx.files.read(file)?;
     ctx.cancel.check()?;
@@ -837,7 +856,7 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         e => tool_error(e),
     })?;
     ctx.cancel.check()?;
-    let out = edit::apply(&doc, &edits).map_err(tool_error)?;
+    let out = edit::apply_with(&doc, &edits, &opts).map_err(tool_error)?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), file);
     let what = |label: &str, place: In| {
@@ -895,7 +914,15 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         })
         .collect();
     let shown: Vec<&str> = labels.iter().take(20).map(String::as_str).collect();
-    let mut text = format!(
+    let mut text = String::new();
+    if out.tracked {
+        let _ = writeln!(
+            text,
+            "写成了修订（作者 {author}），在 Word 的「审阅」里逐条接受或拒绝。"
+        );
+    }
+    let _ = write!(
+        text,
         "改好了「{name}」：改了 {} 段（{}{}）",
         out.changed.len(),
         shown.join("、"),
@@ -905,9 +932,23 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         let _ = write!(text, "，加了 {added} 段");
     }
     if deleted > 0 {
-        let _ = write!(text, "，删了 {deleted} 段");
+        if out.tracked {
+            let _ = write!(
+                text,
+                "，标了删除 {deleted} 段（接受以后才消失，在那以前段落编号不变）"
+            );
+        } else {
+            let _ = write!(text, "，删了 {deleted} 段");
+        }
     }
     text.push('。');
+    if let Some(r) = &out.revisions {
+        let _ = write!(
+            text,
+            "\n修订：插入 {} 处、删除 {} 处、格式 {} 处、加段 {} 处、删段 {} 处。",
+            r.inserted, r.deleted, r.format, r.paras_added, r.paras_deleted
+        );
+    }
     if !out.rejected.is_empty() {
         let _ = write!(
             text,
@@ -915,7 +956,14 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
             out.rejected.len()
         );
     }
-    text.push_str("\n核对过了：读回来只有这几段的字变了，引文、域、图片、表格结构和别的部件原样。直接改的，没写成 Word 的修订。新文件在附件里，存到哪由用户定。");
+    if out.tracked {
+        text.push_str("\n核对过了：全部接受是要改成的字和格式，全部拒绝是原文；引文、域、图片、表格结构和别的部件原样。新文件在附件里，存到哪由用户定。");
+    } else {
+        text.push_str("\n核对过了：读回来只有这几段的字变了，引文、域、图片、表格结构和别的部件原样。直接改的，没写成 Word 的修订。新文件在附件里，存到哪由用户定。");
+    }
+    for w in &out.warnings {
+        let _ = write!(text, "\n注意：{w}。");
+    }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     data["bytes"] = json!(out.bytes.len());

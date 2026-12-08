@@ -2,7 +2,7 @@
   "name": "word_edit",
   "title": "润色 Word 文档",
   "description": "把 Word 文档（.docx）里的几段改成新文字，只改不同的字、格式原样，交回新文件。先用 word_read 拿段落编号和写法。",
-  "details": "格式、图片、表格结构、引文、批注这些原样；不改原文件，存到哪由用户定。照 word_read 给的段落编号和写法改：每处给 para（段落编号）、starts_with（这一段开头的几个字，照读出来的抄，防止改错段）、text（这一段新的完整文字，写法和 word_read 的一样：`# ` 标题、`- ` / `1. ` 列表、**粗**、*斜*、<u>下划线</u>）。正文的段能改成标题或列表；text 里的空行在后面加段；text 为空是删段。表格格子、脚注尾注、页眉页脚只改字和粗斜下划线（不加段、不删段，空文字是把字删光）；脚注写 in: footnote 和 note（第几条，和读出的「脚注 N」一样），页眉写 in: header、section（第几节）、kind（default、first、even）。读出来标着「引文不能改：……」的那几个字（Zotero 引文、交叉引用、题注编号这类）要原样留着，引文前后的字能改；标着「不能改」的整段（参考文献表、目录、页码、公式、文本框……）不能改。制表符、段内换行也要原样留着（紧挨着它们的字照样能改，只要制表符、换行本身不动）。改到不能动的那一处不改、别的照改，报告里列出没改的和原因；一处都改不了才报错。直接改，不写成 Word 的修订。编号都按改之前的文档算，一次可以改很多段。",
+  "details": "格式、图片、表格结构、引文、批注这些原样；不改原文件，存到哪由用户定。照 word_read 给的段落编号和写法改：每处给 para（段落编号）、starts_with（这一段开头的几个字，照读出来的抄，防止改错段）、text（这一段新的完整文字，写法和 word_read 的一样：`# ` 标题、`- ` / `1. ` 列表、**粗**、*斜*、<u>下划线</u>）。正文的段能改成标题或列表；text 里的空行在后面加段；text 为空是删段。表格格子、脚注尾注、页眉页脚只改字和粗斜下划线（不加段、不删段，空文字是把字删光）；脚注写 in: footnote 和 note（第几条，和读出的「脚注 N」一样），页眉写 in: header、section（第几节）、kind（default、first、even）。读出来标着「引文不能改：……」的那几个字（Zotero 引文、交叉引用、题注编号这类）要原样留着，引文前后的字能改；标着「不能改」的整段（参考文献表、目录、页码、公式、文本框……）不能改。制表符、段内换行也要原样留着（紧挨着它们的字照样能改，只要制表符、换行本身不动）。改到不能动的那一处不改、别的照改，报告里列出没改的和原因；一处都改不了才报错。默认直接改；track: true 时写成 Word 的修订（删掉的、插入的字，格式、标题列表的变化，加段、删段都留痕，作者是 author），用户在 Word 的「审阅」里逐条接受或拒绝；写成修订的段带了修订，接受或拒绝以前 word_edit 不能再改它，所以一段要一次改好。原来就带修订的段不能改。文档自己开着修订而没写 track 时，结果里会提醒。编号都按改之前的文档算，一次可以改很多段。",
   "params": {
     "type": "object",
     "properties": {
@@ -80,6 +80,18 @@
         "maxItems": 500,
         "description": "几处改动；编号都按改之前的文档算"
       },
+      "track": {
+        "type": "boolean",
+        "default": false,
+        "description": "写成 Word 的修订（留痕），默认直接改",
+        "details": "true 时删掉的字、插入的字、格式和标题列表的变化、加段删段都写成修订，用户在 Word 的「审阅」里接受或拒绝。写成修订的段下次 word_edit 改不了（先接受或拒绝）。删段标删除、接受以后才消失，段落编号暂时不变；表格前、文档末尾的段和段末带分节符的段后面加段，写成修订时不做"
+      },
+      "author": {
+        "type": "string",
+        "default": "Agent",
+        "description": "修订的作者（只在 track 时用），最长 60 字",
+        "details": "Word「审阅」里显示的作者名；不能有控制字符"
+      },
       "name": {
         "type": "string",
         "description": "交回的文件名（默认和原文件同名）"
@@ -90,7 +102,7 @@
       "edits"
     ]
   },
-  "result": "改好的新文件（附件）和报告：改了哪几段（加了几段、删了几段），没改的几处和原因（开头对不上、整段不能改、改到了引文或制表符这一处……），核对结果（只有这几段的字变了，别的原样）。data 里是 changed、rejected（每项：edit 第几处改动、label、in、para、kind、why）、parts。",
+  "result": "改好的新文件（附件）和报告：改了哪几段（加了几段、删了几段），没改的几处和原因（开头对不上、整段不能改、改到了引文或制表符这一处……），核对结果（只有这几段的字变了，别的原样）。track 时开头写明写成了修订和作者，另报插入、删除、格式、加段、删段各几处，核对的是全部接受是要改成的、全部拒绝是原文。data 里是 changed、rejected（每项：edit 第几处改动、label、in、para、kind、why）、parts；track 时另有 tracked、revisions（inserted、deleted、format、paras_added、paras_deleted）；有提醒时有 warnings。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -121,6 +133,21 @@
           "type": "string"
         },
         "description": "改了的部件"
+      },
+      "tracked": {
+        "type": "boolean",
+        "description": "写成了 Word 的修订（只在 track 时有）"
+      },
+      "revisions": {
+        "type": "object",
+        "description": "写了几处修订：inserted、deleted、format、paras_added、paras_deleted"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒：文档开着修订却直接改了、写成修订的段下次改不了"
       }
     },
     "required": [
@@ -184,7 +211,7 @@
     "network": false,
     "writes": "new_bytes"
   },
-  "note": "纯 Rust，只交回新文件的字节（附件），不改原文件；写回原处还是另存由 App 定。直接改字，不写成 Word 的修订，也不给前后对比。",
+  "note": "纯 Rust，只交回新文件的字节（附件），不改原文件；写回原处还是另存由 App 定。默认直接改字；track: true 时写成 Word 的修订（作者默认 Agent，App 可以覆盖默认值），不给前后对比。",
   "examples": [
     {
       "args": {
@@ -296,6 +323,27 @@
       },
       "expect": {
         "error": "bad_range"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/polish.docx",
+        "edits": [
+          {
+            "para": 2,
+            "starts_with": "政治效能感",
+            "text": "政治效能感是公民参与政治的关键前提（Campbell 等，1954）。后来的研究进一步区分了内在效能感与外在效能感（Niemi 等，1991）。"
+          }
+        ],
+        "track": true,
+        "author": "柚子"
+      },
+      "expect": {
+        "contains": "写成了修订（作者 柚子）",
+        "data": {
+          "name": "polish.docx",
+          "tracked": true
+        }
       }
     }
   ]

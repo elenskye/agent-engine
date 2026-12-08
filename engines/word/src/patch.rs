@@ -1587,6 +1587,8 @@ pub(crate) struct Ids {
     comment: BTreeSet<i64>,
     doc_pr: BTreeSet<i64>,
     bookmark: BTreeSet<i64>,
+    /// 修订（`w:ins`、`w:del`、`*Change`、`moveFrom…`……，1.2.0）
+    revision: BTreeSet<i64>,
     /// `w14:paraId`、`w14:textId`、`durableId` 共用一个池（都是 8 位十六进制，小于 0x80000000）
     hex: HashSet<u32>,
     state: u64,
@@ -1621,6 +1623,9 @@ impl Ids {
                         }
                         "bookmarkStart" | "bookmarkEnd" => {
                             ids.bookmark.extend(num(n.attribute((NS_W, "id"))));
+                        }
+                        _ if crate::verify_track::is_revision(&n) => {
+                            ids.revision.extend(num(n.attribute((NS_W, "id"))));
                         }
                         _ => {}
                     }
@@ -1658,6 +1663,16 @@ impl Ids {
     /// 新书签的 `w:id`
     pub(crate) fn bookmark(&mut self) -> i64 {
         Ids::next(&mut self.bookmark, 0)
+    }
+
+    /// 新修订的 `w:id`（1.2.0）：和已有的修订、批注、书签都不重（Word 各算各的，这里稳妥些）
+    pub(crate) fn revision(&mut self) -> i64 {
+        let floor = [&self.revision, &self.comment, &self.bookmark]
+            .iter()
+            .filter_map(|s| s.last())
+            .max()
+            .map_or(0, |m| m + 1);
+        Ids::next(&mut self.revision, floor)
     }
 
     /// 新的 `w14:paraId`、`w14:textId`、`w16cid:durableId`：8 位十六进制大写，小于 0x80000000，和已有的不重。

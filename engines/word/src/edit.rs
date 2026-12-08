@@ -21,6 +21,9 @@
 //! 写法：用 roxmltree（和「读」同一个解析器）找每个字在部件原文里的字节位置，按位置替换，没改的字节原样；
 //! 写出前用「读」把新文件读回来，逐段比对，再用 `verify::story_of` 比域代码、修订、公式、书签、结构数量。
 //! 核对不过不交文件（`verify_failed`）。
+//!
+//! 写成 Word 的修订（1.2.0，`apply_with` 带 `track`）：求差照上面，写法在 `edit_track.rs`，核对在 `verify_track.rs`
+//! （「全部接受」「全部拒绝」两种看法）。不带 `track` 时和以前逐字节一样。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -35,7 +38,11 @@ use crate::patch::{
 };
 use crate::read::{Container, HeaderKind, ListKind, Para, Reading};
 use crate::verify;
+use crate::verify_track::{self, PartWant, Scope, Want};
 use crate::{Error, NS_R, NS_W, Result};
+
+#[path = "edit_track.rs"]
+mod track;
 
 /// 改哪里
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,13 +171,149 @@ pub struct Edited {
     pub rejected: Vec<Rejected>,
     /// 改了的部件
     pub parts: Vec<String>,
+    /// 写成了 Word 的修订（1.2.0）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tracked: bool,
+    /// 写成修订时写了几处（1.2.0）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revisions: Option<Revisions>,
+    /// 给模型的提醒（1.2.0）：文档开着修订却直接改了、写成修订以后这几段下次改不了
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
-/// 照 `edits` 改，交回新文件的字节和报告。编号都按改之前的文档算。
+/// 写成修订时写了几处（1.2.0）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Revisions {
+    /// 插入的字（`w:ins`）
+    pub inserted: usize,
+    /// 删除的字（`w:del`）
+    pub deleted: usize,
+    /// 格式（粗斜下划线 `w:rPrChange`、标题列表 `w:pPrChange`）
+    pub format: usize,
+    /// 加的段（段落标记标插入）
+    pub paras_added: usize,
+    /// 删的段（段落标记标删除，接受以后才消失）
+    pub paras_deleted: usize,
+}
+
+impl Revisions {
+    fn add(&mut self, o: Revisions) {
+        self.inserted += o.inserted;
+        self.deleted += o.deleted;
+        self.format += o.format;
+        self.paras_added += o.paras_added;
+        self.paras_deleted += o.paras_deleted;
+    }
+}
+
+/// 怎么改（1.2.0）
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// 写成 Word 的修订（作者、时间）；None 是直接改（和以前一样）
+    pub track: Option<Track>,
+}
+
+/// 修订的作者和时间
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    /// 作者：最长 60 字，不能有 XML 不允许的控制字符
+    pub author: String,
+    /// 时间：`2026-12-08T03:04:05Z` 这样的 UTC 时间（工具包传现在的，见 `utc_now`）
+    pub date: String,
+}
+
+/// 修订作者最长几个字
+pub const AUTHOR_MAX: usize = 60;
+
+impl Track {
+    /// 时间是现在的 UTC 时间
+    pub fn now(author: impl Into<String>) -> Track {
+        Track {
+            author: author.into(),
+            date: utc_now(),
+        }
+    }
+
+    /// 作者、时间合不合规矩（`apply_with` 先查；工具包在读文件前也查）
+    pub fn validate(&self) -> Result<()> {
+        let n = self.author.chars().count();
+        if self.author.trim().is_empty() || n > AUTHOR_MAX {
+            return Err(Error::BadArgs(format!(
+                "修订的作者要写 1–{AUTHOR_MAX} 个字，现在是 {n} 个"
+            )));
+        }
+        if !self.author.chars().all(xml_char) {
+            return Err(Error::BadArgs(
+                "修订的作者里有控制字符（XML 不允许），去掉再试".into(),
+            ));
+        }
+        let ok = self.date.len() == 20
+            && self.date.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                10 => b == b'T',
+                13 | 16 => b == b':',
+                19 => b == b'Z',
+                _ => b.is_ascii_digit(),
+            });
+        if !ok {
+            return Err(Error::BadArgs(
+                "修订的时间要写成 2026-12-08T03:04:05Z 这样".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// XML 1.0 允许的字（制表、换行、回车以外的控制字符不行）
+fn xml_char(c: char) -> bool {
+    !matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// 现在的 UTC 时间，写成 `2026-12-08T03:04:05Z`
+pub fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    utc_of(secs)
+}
+
+/// 从 1970-01-01 起的秒数 → `2026-12-08T03:04:05Z`（Howard Hinnant 的 civil_from_days）
+pub(crate) fn utc_of(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// 照 `edits` 改，交回新文件的字节和报告。编号都按改之前的文档算。直接改，不写成修订（同 `apply_with` 不带 `track`）。
 ///
 /// 不行的那几处不改、写进 `rejected`；一处都没改成时 `changed` 是空的（工具包这时报错、不交文件）。
 /// 写出前独立核对，不过就报 `VerifyFailed`。
 pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
+    apply_with(doc, edits, &Options::default())
+}
+
+/// 同 `apply`，`opts.track` 给了就写成 Word 的修订（1.2.0，设计稿 §5「写成修订」）：删掉的字包进 `w:del`、
+/// 插入的字包进 `w:ins`，格式变了记 `w:rPrChange` / `w:pPrChange`，加段、删段标在段落标记上。写出前用另一条路
+/// 核对「全部接受」是要改成的、「全部拒绝」是原文（`verify_track`）。不带 `track` 时和 `apply` 逐字节一样
+pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edited> {
+    if let Some(t) = &opts.track {
+        t.validate()?;
+    }
     let reading = crate::patch::read_all(doc)?;
     let pkg = doc.package();
     let main = doc.main_part().to_string();
@@ -183,6 +326,8 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
         .lookup_prefix(NS_W)
         .unwrap_or("w")
         .to_string();
+    let mut writer = opts.track.as_ref().map(|t| track::Writer::new(pkg, &w, t));
+    let mut revs = Revisions::default();
 
     // 每处改动落到哪个部件的哪一段
     let mut rejected: Vec<Rejected> = Vec::new();
@@ -237,10 +382,15 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
             continue;
         }
         if let Some(why) = t.info.fixed.filter(|f| *f != "空段") {
-            rejected.push(reject(
-                "not_editable",
-                format!("{}不能改：{why}", t.info.label),
-            ));
+            let why = if why == "修订" {
+                format!(
+                    "{}有没处理的修订，先用 word_revise 接受或拒绝",
+                    t.info.label
+                )
+            } else {
+                format!("{}不能改：{why}", t.info.label)
+            };
+            rejected.push(reject("not_editable", why));
             continue;
         }
         targets.push(Target { edit: i, ..t });
@@ -294,7 +444,11 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
                 main_src: &main_src,
                 text_only: t.text_only,
             };
-            match plan(&ctx, p, &t.info, &e.text) {
+            let planned = match writer.as_mut() {
+                Some(wr) => track::plan(&ctx, p, &t.info, &e.text, wr),
+                None => plan(&ctx, p, &t.info, &e.text),
+            };
+            match planned {
                 Err(why) => rejected.push(Rejected {
                     edit: t.edit,
                     label: t.info.label.clone(),
@@ -320,6 +474,7 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
                     if pl.outcome.deleted {
                         deletions.extend(pl.patches.iter().cloned());
                     }
+                    revs.add(pl.revs);
                     patches.extend(pl.patches);
                     changed.push(Changed {
                         edit: t.edit,
@@ -356,14 +511,46 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
     }
     let bytes = out.write()?;
     if !new_parts.is_empty() {
-        check(doc, &bytes, &reading, &expect, &new_parts).map_err(Error::VerifyFailed)?;
+        match &opts.track {
+            None => check(doc, &bytes, &reading, &expect, &new_parts),
+            Some(t) => check_tracked(doc, &bytes, &reading, &expect, &revs, t),
+        }
+        .map_err(Error::VerifyFailed)?;
     }
+    let mut warnings = Vec::new();
+    match &opts.track {
+        None if tracking_on(doc, &rels) => {
+            warnings.push("这份文档开着修订，这次是直接改的；要留痕写 track: true".to_string())
+        }
+        Some(_) if !changed.is_empty() => warnings.push(
+            "写成修订的这几段带了修订：在 Word 里接受或拒绝以前，word_edit 改不了它们".to_string(),
+        ),
+        _ => {}
+    }
+    let tracked = opts.track.is_some();
     Ok(Edited {
         bytes,
         changed,
         rejected,
         parts: new_parts.into_iter().map(|(n, _)| n).collect(),
+        tracked,
+        revisions: tracked.then_some(revs),
+        warnings,
     })
+}
+
+/// 文档自己开着「修订」（`settings.xml` 里的 `w:trackRevisions`）
+fn tracking_on(doc: &Document, rels: &Rels) -> bool {
+    let part = rels.by_type("settings").unwrap_or("word/settings.xml");
+    let Ok(xml) = doc.package().get_str(part) else {
+        return false;
+    };
+    let Ok(tree) = verify::parse(&xml) else {
+        return false;
+    };
+    tree.descendants()
+        .filter(|n| is(n, "trackRevisions"))
+        .any(|n| crate::patch::on(n))
 }
 
 // ---------- 改到哪 ----------
@@ -779,6 +966,12 @@ struct Retext {
     skipped: Vec<String>,
     /// 改完以后这一段的纯文字
     plain: String,
+    /// 改完以后每个字的格式（和 `plain` 一样长；写成修订时核对「全部接受」用）
+    flags: Vec<Flags>,
+    /// 每个 `w:t` 节点里每个字留下时的格式（None：删了）；写成修订时用
+    kept: Vec<Vec<Option<Flags>>>,
+    /// 每个 `w:t` 节点里插入的字：（插在第几个字前面，字，格式）；写成修订时用
+    inserts: Vec<Vec<(usize, char, Flags)>>,
 }
 
 /// 字差映射到节点。改到制表符、换行、不能动的几处的那一处（连着的一串改动）不改，别的照改。
@@ -846,6 +1039,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
     let mut inserts: Vec<Vec<(usize, char, Flags)>> = vec![Vec::new(); nodes.len()];
     let mut loose: Vec<(usize, Vec<(char, Flags)>)> = Vec::new();
     let mut result = String::new();
+    let mut result_flags: Vec<Flags> = Vec::new();
     let mut j = 0;
     let text_at = |k: usize| match a.slots.get(k) {
         Some(Slot::Text(n, off)) if a.guard[k].is_none() => Some((*n, *off)),
@@ -863,6 +1057,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                     kept[n][off] = Some(f);
                 }
                 result.push(old[k]);
+                result_flags.push(f);
                 j += 1;
             }
             Op::Del(k) => {
@@ -872,6 +1067,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                         kept[n][off] = Some(old_flags[k]);
                     }
                     result.push(old[k]);
+                    result_flags.push(old_flags[k]);
                 }
             }
             Op::Ins(at, c) => {
@@ -881,6 +1077,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
                     continue;
                 }
                 result.push(c);
+                result_flags.push(f);
                 let prev = at.checked_sub(1).and_then(text_at).map(|(n, k)| (n, k + 1));
                 let next = text_at(at);
                 // 接在前一个字后面（它的格式）；正好在两个 run 交界、后一个的格式才是要的，就放在后一个前面
@@ -911,7 +1108,7 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
             }
         }
     }
-    let nodes = nodes
+    let new_nodes = nodes
         .iter()
         .enumerate()
         .map(|(n, chars)| {
@@ -932,10 +1129,13 @@ fn retext(a: &Analyzed, new: &[(char, Flags)]) -> Retext {
         })
         .collect();
     Retext {
-        nodes,
+        nodes: new_nodes,
         loose,
         skipped,
         plain: result,
+        flags: result_flags,
+        kept,
+        inserts,
     }
 }
 
@@ -1050,12 +1250,18 @@ struct Outcome {
     list: Option<Option<ListKind>>,
     /// 后面加的几段：（纯文字、标题级别、列表）
     added: Vec<(String, u8, Option<ListKind>)>,
+    /// 这一段改完以后每个字和格式（写成修订时核对「全部接受」用）
+    chars: Vec<(char, Flags)>,
+    /// 后面加的几段每个字和格式
+    added_chars: Vec<Vec<(char, Flags)>>,
 }
 
 struct Planned {
     patches: Vec<Patch>,
     skipped: Vec<String>,
     outcome: Outcome,
+    /// 写成修订时写了几处
+    revs: Revisions,
 }
 
 /// 一段的段落属性照 `para` 改（标题级别、列表），用文档自己的样式；`numpr` 是要照着的列表编号。
@@ -1068,6 +1274,19 @@ fn para_props(
     numpr: &dyn Fn(ListKind) -> Option<String>,
     keep_sect: bool,
 ) -> std::result::Result<String, String> {
+    let kids = para_kids(ctx, a, was, para, numpr, keep_sect)?;
+    Ok(props(ctx.w, "pPr", kids, PPR_ORDER))
+}
+
+/// 同上，交回段落属性的子元素（本地名，原文），写成修订时还要往里加东西
+fn para_kids(
+    ctx: &Ctx,
+    a: &Analyzed,
+    was: (u8, Option<ListKind>),
+    para: &NewPara,
+    numpr: &dyn Fn(ListKind) -> Option<String>,
+    keep_sect: bool,
+) -> std::result::Result<Vec<(String, String)>, String> {
     let w = ctx.w;
     let mut kids: Vec<(String, String)> = a
         .ppr_kids
@@ -1130,7 +1349,7 @@ fn para_props(
             }
         }
     }
-    Ok(props(w, "pPr", kids, PPR_ORDER))
+    Ok(kids)
 }
 
 /// 一段改成 `new`：要做的替换，和改完以后应该读出什么。整段不行交 `Err(原因)`。
@@ -1151,6 +1370,7 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
         patches: Vec::new(),
         skipped: Vec::new(),
         outcome: Outcome::default(),
+        revs: Revisions::default(),
     };
     let mut seq = 0;
     let mut push = |patches: &mut Vec<Patch>, range: (usize, usize), text: String| {
@@ -1523,6 +1743,81 @@ fn check(
     Ok(())
 }
 
+/// 写成修订的核对：另一条路（`verify_track`，只用 roxmltree）看「全部接受」「全部拒绝」两种看法；正文的标题级别、
+/// 列表用「读」读回来比（「读」看的是段落现在的属性，就是「全部接受」的）
+fn check_tracked(
+    doc: &Document,
+    bytes: &[u8],
+    before: &Reading,
+    expect: &[Expect],
+    revs: &Revisions,
+    track: &Track,
+) -> std::result::Result<(), String> {
+    let after_doc = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let after = crate::patch::read_all(&after_doc).map_err(|e| format!("新文件读不了：{e}"))?;
+    let mut parts = Vec::new();
+    let mut body: Vec<(usize, &Outcome)> = Vec::new();
+    for ex in expect {
+        let mut wants = Vec::new();
+        for t in &ex.list {
+            let Some(o) = ex.outcomes.get(&t.loc) else {
+                continue;
+            };
+            let (scope, index) = match &t.loc {
+                Locator::Body(i) => {
+                    body.push((*i, o));
+                    (Scope::Body, *i)
+                }
+                Locator::Note { endnote, id, k } => (
+                    Scope::Note {
+                        endnote: *endnote,
+                        id: id.clone(),
+                    },
+                    *k,
+                ),
+                Locator::Part(k) => (Scope::Part, *k),
+            };
+            wants.push(Want {
+                scope,
+                index,
+                deleted: o.deleted,
+                chars: o.chars.clone(),
+                added: o.added_chars.clone(),
+                props: !t.text_only,
+            });
+        }
+        parts.push(PartWant {
+            part: ex.part.clone(),
+            wants,
+        });
+    }
+    verify_track::check(doc.package(), after_doc.package(), &parts, revs, track)?;
+    body.sort_by_key(|x| x.0);
+    let mut shift = 0;
+    for (i, o) in body {
+        let j = i + shift;
+        shift += o.added.len();
+        if o.deleted {
+            continue;
+        }
+        let old = &before.paras[i];
+        let mut want = vec![(o.heading.unwrap_or(old.heading), o.list.unwrap_or(old.list))];
+        want.extend(o.added.iter().map(|(_, h, l)| (*h, *l)));
+        for (k, (h, l)) in want.into_iter().enumerate() {
+            let Some(got) = after.paras.get(j + k) else {
+                return Err(format!("正文第 {} 段读不回来", j + k + 1));
+            };
+            if (got.heading, got.list) != (h, l) {
+                return Err(format!(
+                    "正文第 {} 段：「全部接受」的标题级别或列表不对",
+                    j + k + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum GroupKey {
     Body,
@@ -1547,6 +1842,24 @@ mod tests {
             })
             .collect();
         assert_eq!(kept, "我对贵公司的产品岗位感兴趣");
+    }
+
+    #[test]
+    fn utc_dates() {
+        assert_eq!(utc_of(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_of(1_796_699_045), "2026-12-08T03:04:05Z");
+        assert_eq!(utc_of(951_868_799), "2000-02-29T23:59:59Z");
+        assert_eq!(utc_of(4_107_542_400), "2100-03-01T00:00:00Z");
+        let now = utc_now();
+        assert!(
+            Track {
+                author: "A".into(),
+                date: now.clone()
+            }
+            .validate()
+            .is_ok(),
+            "{now}"
+        );
     }
 
     #[test]

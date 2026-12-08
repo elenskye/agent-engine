@@ -80,6 +80,8 @@ pub enum Error {
     /// LaTeX 写不成 Word 公式：`at` 是出错处在输入里第几个字（Unicode 字符，从 0 起；自查读回对不上时没有），
     /// `what` 是一句中文
     BadLatex { at: Option<usize>, what: String },
+    /// 参数不对（1.2.0：修订的作者太长、有控制字符，时间写法不对）；内容是一句中文说明
+    BadArgs(String),
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -105,6 +107,7 @@ impl Error {
             Error::ParaMismatch(_) => "para_mismatch",
             Error::NotEditable(_) => "not_editable",
             Error::BadLatex { .. } => "bad_latex",
+            Error::BadArgs(_) => "bad_args",
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -148,6 +151,7 @@ impl Error {
             Error::BadLatex { .. } => {
                 "照出错处改 LaTeX 再试：只认论文常见的写法（\\frac、\\sqrt、上下标、\\sum、\\int、\\left…\\right、matrix、cases、aligned……），不认的命令换成认的，正文用 \\text{…}。"
             }
+            Error::BadArgs(_) => "照说明改参数再试。",
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -162,6 +166,7 @@ impl Error {
                 | Error::ParaMismatch(_)
                 | Error::NotEditable(_)
                 | Error::BadLatex { .. }
+                | Error::BadArgs(_)
                 | Error::AutomationDenied(_)
                 | Error::Timeout(_)
                 | Error::Internal(_)
@@ -230,6 +235,7 @@ impl fmt::Display for Error {
                 write!(f, "LaTeX 写不成公式：第 {} 个字，{what}", at + 1)
             }
             Error::BadLatex { at: None, what } => write!(f, "LaTeX 写不成公式：{what}"),
+            Error::BadArgs(why) => f.write_str(why),
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

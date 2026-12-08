@@ -3,7 +3,8 @@
 //! v0.2.0「底子与读」；v0.3.0「生成与润色」；v0.4.0「排版与样式」；v0.5.0「批注、表格、图片、公式、页图」在做。设计见 `docs/design.md`，版本见 `ROADMAP.md`，工具包的接线见 `docs/toolkit.md`。
 //!
 //! - `tools`：给 Agent 的工具包（`word_read`、`word_outline`、`word_find`、`word_create`，engine-core 的格式）；命令行 `engine-word`
-//! - `edit`（v0.3）：润色写回，只改不同的字，别的原样；写出前读回核对
+//! - `edit`（v0.3）：润色写回，只改不同的字，别的原样；写出前读回核对。1.2.0 起能写成 Word 的修订（`apply_with`），
+//!   `verify_track` 是它的独立核对
 //! - `neutral`、`create`（v0.3）：中性文档（`neutral::from_markdown` 从 Markdown 来），和把它写成 .docx（样子：素净、App 交的字体颜色、模板）
 //! - `document`：`Document::open`（不是 docx、损坏、加了密码分开报）、`sniff`（认格式）
 //! - `read`：按段落编号读给模型，带格式标记；脚注、页眉页脚、批注分开列
@@ -51,6 +52,7 @@ pub mod tools;
 pub mod verify;
 pub mod verify_extras;
 pub mod verify_structure;
+pub(crate) mod verify_track;
 pub mod wordcount;
 pub mod xml;
 
