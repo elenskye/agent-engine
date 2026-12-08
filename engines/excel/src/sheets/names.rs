@@ -4,6 +4,7 @@
 use super::NameEdit;
 use super::layout::Layout;
 use super::refs;
+use crate::edit::{Item, Kind, Report};
 use std::collections::{HashMap, HashSet};
 
 /// 内置名称（文件里写 `_xlnm.` 开头）的短名，小写。
@@ -55,6 +56,8 @@ pub(super) struct Added {
     /// 指向（文件里的写法，表名、名称还是改之前的；不带 `=`）。
     pub text: String,
     pub comment: Option<String>,
+    /// 请求 `names` 里第几项。
+    pub op: usize,
 }
 
 /// 这一批名称的改动：原有的按序号，新加的另列。
@@ -68,7 +71,10 @@ pub(super) struct NamePlan {
     /// 原有的序号 → 新备注（`None` 去掉）。
     pub comments: HashMap<usize, Option<String>>,
     pub added: Vec<Added>,
-    pub preview: Vec<String>,
+    /// 原有的序号 → 请求 `names` 里第几项。
+    pub ops: HashMap<usize, usize>,
+    /// 每一项的预览（`op` 是 `names`）。
+    pub report: Report,
 }
 
 impl NamePlan {
@@ -161,16 +167,16 @@ fn scope_text(local: Option<usize>, sheets: &[String]) -> String {
     }
 }
 
-/// 排出这批名称的改动；拒绝的原因进 `rejected`。`sheets` 是原来的表名（照先后），`layout` 用来查表名
+/// 排出这批名称的改动；预览和拒绝的原因记进 `out.report`。`sheets` 是原来的表名（照先后），`layout` 用来查表名
 /// 改名、新指向里的表在不在。
 pub(super) fn plan(
     existing: &[Existing],
     sheets: &[String],
     req: &[NameEdit],
     layout: &Layout,
-    rejected: &mut Vec<String>,
 ) -> NamePlan {
     let mut out = NamePlan::default();
+    let mut rejected = Report::default();
     let find_sheet = |name: &str| crate::book::pick_sheet(sheets.iter().map(String::as_str), name);
     let find = |name: &str, local: Option<usize>| {
         existing
@@ -178,31 +184,43 @@ pub(super) fn plan(
             .position(|e| e.local == local && !e.builtin() && key(&e.name) == key(name))
     };
     let mut seen: HashSet<(String, Option<usize>)> = HashSet::new();
-    for item in req {
+    for (j, item) in req.iter().enumerate() {
         let name = item.name.trim();
+        let given = item.sheet.as_deref().map_or("", str::trim);
+        let it = |local: Option<usize>| {
+            Item::new(
+                "names",
+                j,
+                Kind::Name,
+                local.map_or(given, |i| sheets[i].as_str()),
+                name,
+            )
+        };
         let local = match item.sheet.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(s) => match find_sheet(s) {
                 Some(i) => Some(i),
                 None => {
-                    rejected.push(format!(
-                        "名称「{name}」：没有叫「{s}」的表（names 里的表名写改之前的）"
-                    ));
+                    rejected.reject(
+                        it(None),
+                        format!("名称「{name}」：没有叫「{s}」的表（names 里的表名写改之前的）"),
+                    );
                     continue;
                 }
             },
         };
         let label = format!("名称「{name}」{}", scope_text(local, sheets));
         if let Some(short) = builtin_short(name) {
-            rejected.push(format!(
+            rejected.reject(it(local), format!(
                 "「{short}」是 Excel 的内置名称，names 不能新加、改、改名或删除它（打印区域、打印标题请用户在 Excel 的「页面布局」里设，筛选用 excel_format 的 filter）"
             ));
             continue;
         }
         if !seen.insert((key(name), local)) {
-            rejected.push(format!(
-                "{label}在 names 里写了两次，一个名称一批里只能写一次"
-            ));
+            rejected.reject(
+                it(local),
+                format!("{label}在 names 里写了两次，一个名称一批里只能写一次"),
+            );
             continue;
         }
         let found = find(name, local);
@@ -224,22 +242,27 @@ pub(super) fn plan(
         };
         if item.delete {
             if item.refers_to.is_some() || item.to.is_some() || item.comment.is_some() {
-                rejected.push(format!(
-                    "{label}：delete 不能和 refers_to、to、comment 写在一起"
-                ));
+                rejected.reject(
+                    it(local),
+                    format!("{label}：delete 不能和 refers_to、to、comment 写在一起"),
+                );
                 continue;
             }
             match found {
                 Some(k) => {
                     out.deleted.insert(k);
-                    out.preview.push(format!("删除{label}"));
+                    out.ops.insert(k, j);
+                    out.report.done(
+                        it(local).before(existing[k].name.clone()),
+                        format!("删除{label}"),
+                    );
                 }
-                None => rejected.push(format!("没有{label}，删不了{}", elsewhere())),
+                None => rejected.reject(it(local), format!("没有{label}，删不了{}", elsewhere())),
             }
             continue;
         }
         if item.refers_to.is_none() && item.to.is_none() && item.comment.is_none() {
-            rejected.push(format!(
+            rejected.reject(it(local), format!(
                 "{label}：没写要做什么（新加或改指向写 refers_to，改名写 to，删除写 delete=true）"
             ));
             continue;
@@ -250,20 +273,20 @@ pub(super) fn plan(
             } else {
                 "新加名称要写 refers_to"
             };
-            rejected.push(format!("没有{label}，{what}{}", elsewhere()));
+            rejected.reject(it(local), format!("没有{label}，{what}{}", elsewhere()));
             continue;
         }
         if found.is_none()
             && let Some(why) = bad_name(name)
         {
-            rejected.push(format!("新名称不能这样起：{why}"));
+            rejected.reject(it(local), format!("新名称不能这样起：{why}"));
             continue;
         }
         let text = match &item.refers_to {
             Some(f) => match refers_text(f, layout, sheets) {
                 Ok(t) => Some(t),
                 Err(why) => {
-                    rejected.push(format!("{label}的指向{why}"));
+                    rejected.reject(it(local), format!("{label}的指向{why}"));
                     continue;
                 }
             },
@@ -271,11 +294,14 @@ pub(super) fn plan(
         };
         let comment = match &item.comment {
             Some(c) if c.chars().count() > 255 => {
-                rejected.push(format!("{label}的备注超过 255 个字"));
+                rejected.reject(it(local), format!("{label}的备注超过 255 个字"));
                 continue;
             }
             Some(c) if crate::xml::text_ok(c).is_err() => {
-                rejected.push(format!("{label}的备注含 XML 存不了的字符（控制字符这类）"));
+                rejected.reject(
+                    it(local),
+                    format!("{label}的备注含 XML 存不了的字符（控制字符这类）"),
+                );
                 continue;
             }
             Some(c) => Some((!c.trim().is_empty()).then(|| c.clone())),
@@ -283,15 +309,20 @@ pub(super) fn plan(
         };
         let Some(k) = found else {
             let text = text.unwrap_or_default();
-            out.preview.push(format!("新加{label}= {text}"));
+            out.report.done(
+                it(local).after(format!("={text}")),
+                format!("新加{label}= {text}"),
+            );
             out.added.push(Added {
                 name: name.to_string(),
                 local,
                 text,
                 comment: comment.flatten(),
+                op: j,
             });
             continue;
         };
+        out.ops.insert(k, j);
         let shown = format!(
             "名称「{}」{}",
             existing[k].name,
@@ -300,31 +331,42 @@ pub(super) fn plan(
         if let Some(to) = &item.to {
             let to = to.trim();
             if let Some(short) = builtin_short(to) {
-                rejected.push(format!(
-                    "{shown}不能改名为「{short}」：那是 Excel 的内置名称"
-                ));
+                rejected.reject(
+                    it(local),
+                    format!("{shown}不能改名为「{short}」：那是 Excel 的内置名称"),
+                );
                 continue;
             }
             if let Some(why) = bad_name(to) {
-                rejected.push(format!("{shown}不能改名：{why}"));
+                rejected.reject(it(local), format!("{shown}不能改名：{why}"));
                 continue;
             }
             if to == existing[k].name {
-                rejected.push(format!("{shown}改名前后一样"));
+                rejected.reject(it(local), format!("{shown}改名前后一样"));
                 continue;
             }
             out.renamed.insert(k, to.to_string());
-            out.preview.push(format!("{shown}改名为「{to}」"));
+            out.report.done(
+                it(local)
+                    .before(existing[k].name.clone())
+                    .after(to.to_string()),
+                format!("{shown}改名为「{to}」"),
+            );
         }
         if let Some(t) = text {
-            out.preview.push(format!("{shown}改指向 {t}"));
+            out.report.done(
+                it(local).after(format!("={t}")),
+                format!("{shown}改指向 {t}"),
+            );
             out.refers.insert(k, t);
         }
         if let Some(c) = comment {
-            out.preview.push(match &c {
+            let line = match &c {
                 Some(c) => format!("{shown}的备注改成「{c}」"),
                 None => format!("{shown}去掉备注"),
-            });
+            };
+            out.report
+                .done(it(local).after(c.clone().unwrap_or_default()), line);
             out.comments.insert(k, c);
         }
     }
@@ -336,24 +378,28 @@ pub(super) fn plan(
         }
         taken.insert((key(&e.name), e.local), e.name.clone());
     }
-    let mut claim = |name: &str, local: Option<usize>, rejected: &mut Vec<String>| {
+    out.report.append(rejected);
+    let mut claim = |name: &str, local: Option<usize>, j: usize, report: &mut Report| {
         if let Some(had) = taken.insert((key(name), local), name.to_string()) {
             let place = match local {
                 Some(i) => format!("表「{}」里已经有局部名称「{had}」", sheets[i]),
                 None => format!("整份已经有名称「{had}」"),
             };
-            rejected.push(format!(
-                "名称「{name}」和别的重名：{place}（名称不分大小写）"
-            ));
+            report.refuse(
+                "names",
+                j,
+                None,
+                format!("名称「{name}」和别的重名：{place}（名称不分大小写）"),
+            );
         }
     };
     let mut renamed: Vec<(&usize, &String)> = out.renamed.iter().collect();
     renamed.sort();
     for (k, to) in renamed {
-        claim(to, existing[*k].local, rejected);
+        claim(to, existing[*k].local, out.ops[k], &mut out.report);
     }
     for a in &out.added {
-        claim(&a.name, a.local, rejected);
+        claim(&a.name, a.local, a.op, &mut out.report);
     }
     out
 }

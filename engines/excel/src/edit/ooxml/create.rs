@@ -222,7 +222,30 @@ pub(super) fn new_xlsx(
 }
 
 /// 用 Markdown 预览每张表的前几行：一张表一段，都是表名加表格。
-pub(super) fn preview(sheets: &[NewSheet]) -> Vec<String> {
+/// 新建的结果：一张表一条 item（「新建表「支出」：2 行 × 2 列」），后面跟着这张表的样子（总结，只进 `preview`）。
+/// `given` 是请求里的表名（被改过时进 `before`）。
+pub(super) fn report(given: &[NewSheet], sheets: &[NewSheet]) -> crate::edit::Report {
+    use crate::edit::{Item, Kind, Report};
+    let mut report = Report::default();
+    for (k, (s, block)) in sheets.iter().zip(preview(sheets)).enumerate() {
+        let width = s.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let size = format!("{} 行 × {width} 列", s.rows.len());
+        let before = given
+            .get(k)
+            .map(|g| g.name.as_str())
+            .filter(|g| *g != s.name);
+        report.done(
+            Item::new("sheets", k, Kind::Sheet, "", s.name.clone())
+                .before(before.unwrap_or_default())
+                .after(size.clone()),
+            format!("新建表「{}」：{size}", s.name),
+        );
+        report.summary(block);
+    }
+    report
+}
+
+fn preview(sheets: &[NewSheet]) -> Vec<String> {
     const ROWS: usize = 30;
     sheets
         .iter()
@@ -241,7 +264,7 @@ pub(super) fn preview(sheets: &[NewSheet]) -> Vec<String> {
                         .join(" | ")
                 )
             };
-            let mut out = vec![format!("表「{}」：", s.name), String::new()];
+            let mut out = vec![];
             if let Some(h) = s.rows.first() {
                 out.push(line(h));
                 out.push(format!("|{}", " --- |".repeat(width)));

@@ -7,8 +7,11 @@ use crate::structured::{self, Spot, SpotKind};
 use crate::table::names::SameText;
 use crate::table::names::{HeaderCell, column_names};
 
-/// 一处改列名：(表格名, 旧列名, 新列名)。
-pub(super) type Rename = (String, String, String);
+/// 一处改列名：(表格名, 旧列名, 新列名, 出自 `ops` 里的第几个)。
+pub(super) type Rename = (String, String, String, usize);
+
+/// 一句提醒或拒绝，和它出自 `ops` 里的第几个（说不清的是 `None`）。
+pub(super) type Said = (Option<usize>, String);
 
 /// 规划完的一批 `ops` 里碰到表格对象列的：定列名、改写表头格子、查删列。交回改列名的清单、提醒；
 /// 不行的交 `Err`（几句原因）。
@@ -17,10 +20,10 @@ pub(super) fn table_columns(
     ops: &mut [Op],
     bytes: &[u8],
     open: &Open<'_>,
-) -> Result<(Vec<Rename>, Vec<String>), Vec<String>> {
+) -> Result<(Vec<Rename>, Vec<Said>), Vec<Said>> {
     let mut renames: Vec<Rename> = vec![];
-    let mut warnings = vec![];
-    let mut rejected = vec![];
+    let mut warnings: Vec<Said> = vec![];
+    let mut rejected: Vec<Said> = vec![];
     // 每个表格对象（部件）这一刻的列名，跟着这一批的改名、加列变
     let mut names: HashMap<String, Vec<String>> = book
         .tables
@@ -58,7 +61,7 @@ pub(super) fn table_columns(
             .map(|p| p.name.clone())
     };
     // 改表头格子 = 改列名
-    for op in ops.iter_mut() {
+    for (n, op) in ops.iter_mut().enumerate() {
         let Op::Cell { sheet, cell, value } = op else {
             continue;
         };
@@ -86,7 +89,7 @@ pub(super) fn table_columns(
         let named = match column_names(&[given(value)], &others) {
             Ok(n) => n[0].0.clone(),
             Err(why) => {
-                rejected.push(format!("{cell}：{why}"));
+                rejected.push((Some(n), format!("{cell}：{why}")));
                 continue;
             }
         };
@@ -96,36 +99,48 @@ pub(super) fn table_columns(
             continue;
         }
         if has_slicer(&slicers, t, k) {
-            rejected.push(format!(
-                "{cell} 是表格对象「{}」的列名「{old}」，这一列上有切片器：先在 Excel 里删掉切片器再改",
-                t.now.name
+            rejected.push((
+                Some(n),
+                format!(
+                    "{cell} 是表格对象「{}」的列名「{old}」，这一列上有切片器：先在 Excel 里删掉切片器再改",
+                    t.now.name
+                ),
             ));
             continue;
         }
         if let Some(p) = pivot_use(&t.now.name, &old) {
-            rejected.push(format!(
-                "{cell} 是表格对象「{}」的列名「{old}」，透视表「{p}」用着这个字段：改了名 Excel 刷新时它会从透视表里掉出去，先删了透视表再改",
-                t.now.name
+            rejected.push((
+                Some(n),
+                format!(
+                    "{cell} 是表格对象「{}」的列名「{old}」，透视表「{p}」用着这个字段：改了名 Excel 刷新时它会从透视表里掉出去，先删了透视表再改",
+                    t.now.name
+                ),
             ));
             continue;
         }
         if asked.is_empty() {
-            warnings.push(format!(
-                "{cell} 是表格对象「{}」的表头，空着不行，写成了「{named}」",
-                t.now.name
+            warnings.push((
+                Some(n),
+                format!(
+                    "{cell} 是表格对象「{}」的表头，空着不行，写成了「{named}」",
+                    t.now.name
+                ),
             ));
         } else if named != asked {
-            warnings.push(format!(
-                "{cell} 和表格对象「{}」的别的列重名，写成了「{named}」",
-                t.now.name
+            warnings.push((
+                Some(n),
+                format!(
+                    "{cell} 和表格对象「{}」的别的列重名，写成了「{named}」",
+                    t.now.name
+                ),
             ));
         }
         list[k] = named.clone();
-        renames.push((t.now.name.clone(), old, named));
+        renames.push((t.now.name.clone(), old, named, n));
     }
     // 表格里加的列
     let mut table_cols: HashMap<(String, u32), Vec<String>> = HashMap::new();
-    for op in ops.iter_mut() {
+    for (n, op) in ops.iter_mut().enumerate() {
         let Op::AddCols {
             sheet,
             after,
@@ -161,9 +176,9 @@ pub(super) fn table_columns(
             let fresh = match column_names(&cells, list) {
                 Ok(n) => n,
                 Err(why) => {
-                    rejected.push(format!(
-                        "表「{sheet}」加在表格对象「{}」里的列：{why}",
-                        t.now.name
+                    rejected.push((
+                        Some(n),
+                        format!("表「{sheet}」加在表格对象「{}」里的列：{why}", t.now.name),
                     ));
                     continue;
                 }
@@ -190,15 +205,21 @@ pub(super) fn table_columns(
             let at = (*after + 1 - a.first_col) as usize;
             list.splice(at..at, new.iter().cloned());
             let shown = new.iter().map(|n| format!("「{n}」")).collect::<String>();
-            warnings.push(match new.len() {
-                1 => format!("表格对象「{}」加了一列{shown}", t.now.name),
-                n => format!("表格对象「{}」加了 {n} 列{shown}", t.now.name),
-            });
-            for ((n, rewrite), c) in fresh.iter().zip(&cells) {
+            warnings.push((
+                Some(n),
+                match new.len() {
+                    1 => format!("表格对象「{}」加了一列{shown}", t.now.name),
+                    m => format!("表格对象「{}」加了 {m} 列{shown}", t.now.name),
+                },
+            ));
+            for ((name, rewrite), c) in fresh.iter().zip(&cells) {
                 if *rewrite && matches!(c, HeaderCell::Text(_)) {
-                    warnings.push(format!(
-                        "新列和表格对象「{}」的别的列重名，列名写成了「{n}」",
-                        t.now.name
+                    warnings.push((
+                        Some(n),
+                        format!(
+                            "新列和表格对象「{}」的别的列重名，列名写成了「{name}」",
+                            t.now.name
+                        ),
                     ));
                 }
             }
@@ -233,9 +254,12 @@ pub(super) fn table_columns(
             continue;
         }
         if cols.len() >= t.now.columns.len() {
-            rejected.push(format!(
-                "这一批删光了表格对象「{}」（{}）的列：要整个去掉用 excel_table 的 delete_tables",
-                t.now.name, t.now.area
+            rejected.push((
+                None,
+                format!(
+                    "这一批删光了表格对象「{}」（{}）的列：要整个去掉用 excel_table 的 delete_tables",
+                    t.now.name, t.now.area
+                ),
             ));
             continue;
         }
@@ -243,24 +267,33 @@ pub(super) fn table_columns(
     }
     if !hits.is_empty() {
         match used_columns(book, &hits, bytes, open) {
-            Ok(lines) => rejected.extend(lines),
-            Err(e) => rejected.push(e.to_string()),
+            Ok(lines) => rejected.extend(lines.into_iter().map(|l| (None, l))),
+            Err(e) => rejected.push((None, e.to_string())),
         }
         for (t, cols) in &hits {
             for (c, name) in cols {
                 if has_slicer(&slicers, t, (c - t.now.area.first_col) as usize) {
-                    rejected.push(format!(
-                        "表格对象「{}」的列「{name}」上有切片器，不能删：先在 Excel 里删掉切片器",
-                        t.now.name
+                    rejected.push((
+                        None,
+                        format!(
+                            "表格对象「{}」的列「{name}」上有切片器，不能删：先在 Excel 里删掉切片器",
+                            t.now.name
+                        ),
                     ));
                 }
                 if let Some(p) = pivot_use(&t.now.name, name) {
-                    rejected.push(format!(
-                        "表格对象「{}」的列「{name}」是透视表「{p}」用着的字段，不能删：先删了透视表",
-                        t.now.name
+                    rejected.push((
+                        None,
+                        format!(
+                            "表格对象「{}」的列「{name}」是透视表「{p}」用着的字段，不能删：先删了透视表",
+                            t.now.name
+                        ),
                     ));
                 }
-                warnings.push(format!("表格对象「{}」删了一列「{name}」", t.now.name));
+                warnings.push((
+                    None,
+                    format!("表格对象「{}」删了一列「{name}」", t.now.name),
+                ));
             }
         }
     }
@@ -281,9 +314,12 @@ pub(super) fn table_columns(
                 a.first_row + t.now.header,
                 a.last_row - t.now.totals,
             ));
-            warnings.push(format!(
-                "表格对象「{}」删掉的列上有筛选条件，条件去掉了，表格里藏起来的行都显示出来；别的列的筛选条件留着，要的话在 Excel 里重新应用筛选",
-                t.now.name
+            warnings.push((
+                None,
+                format!(
+                    "表格对象「{}」删掉的列上有筛选条件，条件去掉了，表格里藏起来的行都显示出来；别的列的筛选条件留着，要的话在 Excel 里重新应用筛选",
+                    t.now.name
+                ),
             ));
         }
     }
@@ -422,8 +458,14 @@ fn used_columns(
     Ok(out)
 }
 
-/// 改完列名的新包、预览的几行、提醒。
-type Followed = (Vec<u8>, Vec<String>, Vec<String>);
+/// 跟着改列名改写的公式：每处一行（`lines`），和它的 item（`op`、`index` 由 `edit_book` 填）、出自第几个改名。
+pub(super) struct Swept {
+    pub(super) found: Vec<(usize, crate::edit::Item)>,
+    pub(super) lines: Vec<String>,
+}
+
+/// 改完列名的新包、改写的公式、提醒。
+type Followed = (Vec<u8>, Swept, Vec<String>);
 
 /// 写完以后跟着改列名：`tableColumn` 的名字，整份的结构化引用。交回新包和预览的几行（改写了哪些公式）、提醒。
 pub(super) fn follow_renames(
@@ -441,7 +483,7 @@ pub(super) fn follow_renames(
         .filter(|(_, k)| k == "table")
         .map(|(p, _)| p)
         .collect();
-    for (table, old, new) in renames {
+    for (table, old, new, _) in renames {
         for part in &parts {
             let Some(xml) = extra
                 .get(part)
@@ -489,7 +531,7 @@ pub(super) fn follow_renames(
                 .and_then(|w| w.attr("name").map(str::to_string))
         });
         let Some(source) = source else { continue };
-        if let Some((table, _, _)) = renames.iter().find(|(t, _, _)| t.same_text(&source)) {
+        if let Some((table, ..)) = renames.iter().find(|(t, ..)| t.same_text(&source)) {
             extra.insert(part, refreshed(&xml, None)?);
             let w = format!("以表格对象「{table}」为数据源的透视表改了列名，Excel 打开时刷新");
             if !warnings.contains(&w) {
@@ -497,11 +539,15 @@ pub(super) fn follow_renames(
             }
         }
     }
+    // 每处改写出自第几个改名（和 `swept.lines` 一一对应）
+    let mut who = vec![];
     let swept = structured::sweep(&pkg, &extra, cancel, &mut |spot: &Spot, formula: &str| {
         let mut f = formula.to_string();
-        for (table, old, new) in renames {
+        let mut first = None;
+        for (n, (table, old, new, _)) in renames.iter().enumerate() {
             if let Some(g) = structured::rename_column(&f, table, spot.own.as_deref(), old, new) {
                 f = g;
+                first.get_or_insert(n);
             }
             if structured::in_strings(&f, table) {
                 let w = format!(
@@ -513,11 +559,18 @@ pub(super) fn follow_renames(
                 }
             }
         }
-        (f != formula).then_some(f)
+        if f == formula {
+            return None;
+        }
+        who.push(first.unwrap_or(0));
+        Some(f)
     })?;
-    let lines = swept.preview();
+    let followed = Swept {
+        found: who.into_iter().zip(swept.items).collect(),
+        lines: swept.lines,
+    };
     let mut job = Repack::default();
     job.replaced.extend(extra);
     job.replaced.extend(swept.parts);
-    Ok((repack(data, job, cancel)?, lines, warnings))
+    Ok((repack(data, job, cancel)?, followed, warnings))
 }

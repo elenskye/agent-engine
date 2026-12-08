@@ -2,7 +2,7 @@
 
 use crate::addr::{MAX_COL, MAX_ROW, cell_name, col_name, parse_cell};
 use crate::csv::{Csv, sheet_name};
-use crate::edit::{Edit, EditResult};
+use crate::edit::{Edit, EditResult, Item, Kind, Report};
 use crate::{Error, Format, Open, Result, sniff};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use engine_core::encoding::Newline;
@@ -222,6 +222,20 @@ impl Cols<'_> {
         self.adds.is_empty() && self.gone.is_empty()
     }
 
+    /// 新加的一行（值照改之前的列排）增删列以后的样子：去掉要删的列，新列空着（`0017`）。
+    fn spread(&self, row: &[String]) -> Vec<String> {
+        if self.is_empty() {
+            return row.to_vec();
+        }
+        self.slots(0, row.len())
+            .into_iter()
+            .map(|slot| match slot {
+                Slot::Old(i) => row[i].clone(),
+                Slot::Pad | Slot::New(..) => String::new(),
+            })
+            .collect()
+    }
+
     /// 第 `row` 行第 `group` 处插入的第 `k` 列的值。
     fn value(&self, row: u32, group: usize, k: usize) -> &str {
         let (_, from_row, cols) = self.adds[group];
@@ -277,6 +291,11 @@ enum Field<'a> {
 
 /// 一批改动排好以后：每行改哪几格、删哪几行、在哪行后加哪些行（共加几行）、增删列。
 struct Plan<'r> {
+    /// 预览的每一处出自请求里哪一项：(组, 行或列, 第几格) → 第几项。改格子是 (行, 格)，删行是 (行, 0)，
+    /// 加行、加列是 (after, 0)，删列是 (列, 0)。
+    origin: BTreeMap<(&'static str, u32, u32), usize>,
+    /// 表名（取文件名）。
+    sheet: String,
     changes: BTreeMap<u32, BTreeMap<usize, &'r str>>,
     /// 查找替换换到的格子：预览已经列好了（前 50 格加总数），写的时候不再一格一格列。
     quiet: BTreeSet<(u32, usize)>,
@@ -305,9 +324,9 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     }
     let original = Csv::open(bytes, open.name, open.encoding)?;
     let info = &original.info;
-    let mut result = EditResult::default();
+    let mut result = Report::default();
     let Some((mut layout, bom)) = open_layout(bytes, open, info, &mut result) else {
-        return Ok(result);
+        return Ok(result.into_result());
     };
     let name = sheet_name(open.name);
     if !request.fill.is_empty()
@@ -315,15 +334,14 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         || !request.notes.is_empty()
         || !request.links.is_empty()
     {
-        result.rejected.push(
-            "CSV、TSV 只能改值：fill、sort、notes、links 只对 .xlsx、.xlsm；请另存成 .xlsx 再做"
-                .into(),
+        result.reject_all(
+            "CSV、TSV 只能改值：fill、sort、notes、links 只对 .xlsx、.xlsm；请另存成 .xlsx 再做",
         );
-        return Ok(result);
+        return Ok(result.into_result());
     }
     let replaced = replacements(request, &original, &name, &mut result);
-    if !result.rejected.is_empty() {
-        return Ok(result);
+    if result.is_rejected() {
+        return Ok(result.into_result());
     }
     let plan = plan(
         request,
@@ -334,14 +352,14 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         open,
         &mut result,
     )?;
-    if !result.rejected.is_empty() {
-        return Ok(result);
+    if result.is_rejected() {
+        return Ok(result.into_result());
     }
     let Some(shape) = measure(&mut layout, open, &mut result)? else {
-        return Ok(result);
+        return Ok(result.into_result());
     };
     if !fits(&plan, &shape, &mut result) {
-        return Ok(result);
+        return Ok(result.into_result());
     }
     layout.at = bom;
     let output = write(
@@ -362,7 +380,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         && Csv::open(&output, open.name, Some(&info.encoding.name))
             .is_ok_and(|again| again.info.delimiter != delimiter)
     {
-        result.warnings.push(format!(
+        result.warn_all(format!(
             "改完后前几行里别的分隔符比「{}」多，别的程序或下次读时可能拆错列",
             delimiter.escape_default()
         ));
@@ -370,7 +388,16 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
     if !request.check_only {
         result.bytes = Some(output);
     }
-    Ok(result)
+    // 预览照文件里的先后写出来；items 照请求的先后排
+    result.order(&[
+        "changes",
+        "replace",
+        "add_rows",
+        "delete_rows",
+        "add_cols",
+        "delete_cols",
+    ]);
+    Ok(result.into_result())
 }
 
 /// 按认出的编码和分隔符准备按字节切记录：(切法, BOM 的长度)。编码改了会动到别的字节、和指定的编码对不上、
@@ -379,12 +406,12 @@ fn open_layout<'b>(
     bytes: &'b [u8],
     open: &Open<'_>,
     info: &crate::csv::CsvInfo,
-    result: &mut EditResult,
+    result: &mut Report,
 ) -> Option<(Layout<'b>, usize)> {
     let Some(encoding) = Encoding::for_label(info.encoding.name.as_bytes()).filter(|encoding| {
         encoding.is_ascii_compatible() || *encoding == UTF_16LE || *encoding == UTF_16BE
     }) else {
-        result.rejected.push(format!(
+        result.reject_all(format!(
             "这份 CSV 的编码（{}）改了会动到别的字节，请另存成 UTF-8 再改",
             info.encoding.name
         ));
@@ -394,7 +421,7 @@ fn open_layout<'b>(
     if let Some(given) = &given
         && let Some(actual) = encoding_mismatch(bytes, encoding)
     {
-        result.rejected.push(format!(
+        result.reject_all(format!(
             "内容像是 {actual}，和指定的编码「{given}」对不上；去掉 encoding 让引擎自己认，或改成对的编码"
         ));
         return None;
@@ -405,7 +432,7 @@ fn open_layout<'b>(
         0
     };
     if info.encoding.replaced > 0 && encoding.decode_without_bom_handling(&bytes[bom..]).1 {
-        result.rejected.push(match &given {
+        result.reject_all(match &given {
             Some(given) => format!(
                 "按指定的编码「{given}」有解不通的字节；去掉 encoding 让引擎自己认，或改成对的编码"
             ),
@@ -431,30 +458,40 @@ fn open_layout<'b>(
     Some((layout, bom))
 }
 
-/// 读请求排改动：表名、格子位置、重复、写不出的字、行列一起动，有问题的进 `result.rejected`。
+/// 读请求排改动：表名、格子位置、重复、写不出的字、新行列的值落在要删的列行上，有问题的记成拒绝。
 fn plan<'r>(
     request: &'r Edit,
-    replaced: &'r [(u32, usize, String)],
+    replaced: &'r [(u32, usize, String, usize)],
     name: &str,
     layout: &Layout,
     encoding_name: &str,
     open: &Open<'_>,
-    result: &mut EditResult,
+    result: &mut Report,
 ) -> Result<Plan<'r>> {
     let matches_sheet = |requested: &str| {
         let requested = requested.trim();
         requested.is_empty() || requested.to_lowercase() == name.to_lowercase()
     };
+    let mut origin = BTreeMap::new();
     let mut changes = BTreeMap::<u32, BTreeMap<usize, &str>>::new();
     let mut deletions = BTreeSet::new();
     let mut additions = BTreeMap::new();
     let no_sheet = |sheet: &str| format!("没有表「{sheet}」，这份 CSV 只有「{name}」一张表");
-    for delete in &request.delete_rows {
+    // 这一处在哪张表上：认得出的写表名
+    let on = |sheet: &str| {
+        if matches_sheet(sheet) {
+            name.to_string()
+        } else {
+            sheet.trim().to_string()
+        }
+    };
+    for (k, delete) in request.delete_rows.iter().enumerate() {
+        let item = |at: String| Item::new("delete_rows", k, Kind::Rows, &on(&delete.sheet), at);
         if delete.rows.is_empty() {
-            result.rejected.push("没有指定要删除的 CSV 行".into());
+            result.reject(item(String::new()), "没有指定要删除的 CSV 行");
         }
         if !matches_sheet(&delete.sheet) {
-            result.rejected.push(no_sheet(&delete.sheet));
+            result.reject(item(String::new()), no_sheet(&delete.sheet));
             continue;
         }
         for &row in &delete.rows {
@@ -462,74 +499,89 @@ fn plan<'r>(
                 cancel.check()?;
             }
             if !(1..=MAX_ROW).contains(&row) {
-                result.rejected.push(format!("没有第 {row} 行"));
+                result.reject(item(row.to_string()), format!("没有第 {row} 行"));
             } else if !deletions.insert(row) {
-                result.rejected.push(format!("第 {row} 行重复删除"));
+                result.reject(item(row.to_string()), format!("第 {row} 行重复删除"));
+            } else {
+                origin.insert(("delete_rows", row, 0), k);
             }
         }
     }
     let writable = |value: &str| !value.contains('\0') && layout.encode(value).is_some();
-    for change in &request.changes {
+    for (k, change) in request.changes.iter().enumerate() {
         if let Some(cancel) = open.cancel {
             cancel.check()?;
         }
+        let cell = change.cell.trim().to_ascii_uppercase();
+        let at = if parse_cell(&cell).is_some() {
+            cell
+        } else {
+            change.cell.clone()
+        };
+        let item = Item::new("changes", k, Kind::Cell, &on(&change.sheet), at)
+            .after(change.value.trim_end());
         if !matches_sheet(&change.sheet) {
-            result.rejected.push(no_sheet(&change.sheet));
+            result.reject(item, no_sheet(&change.sheet));
             continue;
         }
         let Some((col, row)) = parse_cell(&change.cell) else {
-            result
-                .rejected
-                .push(format!("「{}」不是格子的位置（写 B3 这样的）", change.cell));
+            result.reject(
+                item,
+                format!("「{}」不是格子的位置（写 B3 这样的）", change.cell),
+            );
             continue;
         };
         if deletions.contains(&row) {
-            result
-                .rejected
-                .push(format!("{} 所在行同时被删除", change.cell));
+            result.reject(item, format!("{} 所在行同时被删除", change.cell));
         } else if !writable(&change.value) {
-            result.rejected.push(unwritable(
-                format!("{} 的新值里", change.cell),
-                encoding_name,
-            ));
+            result.reject(
+                item,
+                unwritable(format!("{} 的新值里", change.cell), encoding_name),
+            );
         } else if changes
             .entry(row)
             .or_default()
             .insert(col as usize - 1, &change.value)
             .is_some()
         {
-            result.rejected.push(format!("{} 重复修改", change.cell));
+            result.reject(item, format!("{} 重复修改", change.cell));
+        } else {
+            origin.insert(("changes", row, col - 1), k);
         }
     }
     let mut added_count = 0;
-    for add in &request.add_rows {
+    for (k, add) in request.add_rows.iter().enumerate() {
         if let Some(cancel) = open.cancel {
             cancel.check()?;
         }
+        let item = Item::new(
+            "add_rows",
+            k,
+            Kind::Rows,
+            &on(&add.sheet),
+            add.after.to_string(),
+        );
         if !matches_sheet(&add.sheet) {
-            result.rejected.push(no_sheet(&add.sheet));
+            result.reject(item, no_sheet(&add.sheet));
         } else if add.after > MAX_ROW {
-            result.rejected.push(format!("没有第 {} 行", add.after));
+            result.reject(item, format!("没有第 {} 行", add.after));
         } else if add.rows.iter().any(|row| row.len() > MAX_COL as usize) {
-            result.rejected.push(format!(
-                "第 {} 行后的新行超过 Excel 的 {MAX_COL} 列上限",
-                add.after
-            ));
+            result.reject(
+                item,
+                format!("第 {} 行后的新行超过 Excel 的 {MAX_COL} 列上限", add.after),
+            );
         } else if !add.rows.iter().flatten().all(|value| writable(value)) {
-            result.rejected.push(unwritable(
-                format!("第 {} 行后的新行里", add.after),
-                encoding_name,
-            ));
+            result.reject(
+                item,
+                unwritable(format!("第 {} 行后的新行里", add.after), encoding_name),
+            );
         } else if add.rows.is_empty() {
-            result
-                .rejected
-                .push(format!("第 {} 行后没有要加的行", add.after));
+            result.reject(item, format!("第 {} 行后没有要加的行", add.after));
         } else if additions.insert(add.after, add.rows.as_slice()).is_some() {
-            result
-                .rejected
-                .push(format!("第 {} 行后重复加行", add.after));
+            result.reject(item, format!("第 {} 行后重复加行", add.after));
         } else {
             added_count += add.rows.len();
+            origin.insert(("add_rows", add.after, 0), k);
         }
     }
     let mut cols = Cols {
@@ -541,25 +593,36 @@ fn plan<'r>(
         crate::addr::col_number(&text.to_ascii_uppercase())
             .ok_or_else(|| format!("「{text}」不是列字母（写 D 这样的）"))
     };
-    for delete in &request.delete_cols {
+    for (k, delete) in request.delete_cols.iter().enumerate() {
+        let item = |at: &str| {
+            let upper = at.trim().to_ascii_uppercase();
+            let at = if letters(&upper).is_ok() {
+                upper
+            } else {
+                at.to_string()
+            };
+            Item::new("delete_cols", k, Kind::Cols, &on(&delete.sheet), at)
+        };
         if delete.cols.is_empty() {
-            result.rejected.push("没有指定要删除的 CSV 列".into());
+            result.reject(item(""), "没有指定要删除的 CSV 列");
         }
         if !matches_sheet(&delete.sheet) {
-            result.rejected.push(no_sheet(&delete.sheet));
+            result.reject(item(""), no_sheet(&delete.sheet));
             continue;
         }
         for col in &delete.cols {
             match letters(col) {
-                Err(reason) => result.rejected.push(reason),
-                Ok(n) if !cols.gone.insert(n) => result
-                    .rejected
-                    .push(format!("第 {} 列重复删除", col_name(n))),
-                Ok(_) => {}
+                Err(reason) => result.reject(item(col), reason),
+                Ok(n) if !cols.gone.insert(n) => {
+                    result.reject(item(col), format!("{} 列重复删除", col_name(n)))
+                }
+                Ok(n) => {
+                    origin.insert(("delete_cols", n, 0), k);
+                }
             }
         }
     }
-    for add in &request.add_cols {
+    for (k, add) in request.add_cols.iter().enumerate() {
         if let Some(cancel) = open.cancel {
             cancel.check()?;
         }
@@ -568,83 +631,141 @@ fn plan<'r>(
         } else {
             letters(&add.after)
         };
-        let place = match &after {
-            Ok(0) => "A 列前".to_string(),
-            Ok(n) => format!("{} 列后", col_name(*n)),
-            Err(_) => String::new(),
+        let (place, at) = match &after {
+            Ok(0) => ("A 列前".to_string(), String::new()),
+            Ok(n) => (format!("{} 列后", col_name(*n)), col_name(*n)),
+            Err(_) => (String::new(), add.after.clone()),
         };
         let tallest = add.cols.iter().map(Vec::len).max().unwrap_or(0);
+        let item = Item::new("add_cols", k, Kind::Cols, &on(&add.sheet), at);
         if !matches_sheet(&add.sheet) {
-            result.rejected.push(no_sheet(&add.sheet));
+            result.reject(item, no_sheet(&add.sheet));
         } else if let Err(reason) = after {
-            result.rejected.push(reason);
+            result.reject(item, reason);
         } else if add.cols.is_empty() {
-            result.rejected.push(format!("{place}没有要加的列"));
+            result.reject(item, format!("{place}没有要加的列"));
         } else if !(1..=MAX_ROW).contains(&add.from_row)
             || tallest > (MAX_ROW - add.from_row.min(MAX_ROW) + 1) as usize
         {
-            result
-                .rejected
-                .push(format!("{place}的新列超过 Excel 的 {MAX_ROW} 行上限"));
+            result.reject(item, format!("{place}的新列超过 Excel 的 {MAX_ROW} 行上限"));
         } else if !add.cols.iter().flatten().all(|value| writable(value)) {
-            result
-                .rejected
-                .push(unwritable(format!("{place}的新列里"), encoding_name));
+            result.reject(item, unwritable(format!("{place}的新列里"), encoding_name));
         } else if let Ok(after) = after {
             if cols.adds.iter().any(|(a, _, _)| *a == after) {
-                result.rejected.push(format!("{place}重复加列"));
+                result.reject(item, format!("{place}重复加列"));
             } else {
                 cols.adds.push((after, add.from_row, add.cols.as_slice()));
+                origin.insert(("add_cols", after, 0), k);
             }
         }
     }
     cols.adds.sort_by_key(|(after, _, _)| *after);
     if !cols.is_empty() {
-        if !request.add_rows.is_empty() || !request.delete_rows.is_empty() {
-            result.rejected.push(format!(
-                "表「{name}」一批里不能同时增删行和增删列，请分两批提交"
-            ));
-        }
-        for change in &request.changes {
+        for (k, change) in request.changes.iter().enumerate() {
             if let Some((col, _)) = parse_cell(&change.cell)
                 && cols.gone.contains(&col)
             {
-                result
-                    .rejected
-                    .push(format!("{} 所在列同时被删除", change.cell));
+                let cell = change.cell.trim().to_ascii_uppercase();
+                result.reject(
+                    Item::new("changes", k, Kind::Cell, &on(&change.sheet), cell),
+                    format!("{} 所在列同时被删除", change.cell),
+                );
             }
         }
     }
-    for &(row, idx, ref value) in replaced {
+    // 同一张表两个方向都动（`0017`）：新行的值照改之前的列排，落在要删的列上的拒绝；新列的值落在要删的行上的也拒绝。
+    for (k, add) in request.add_rows.iter().enumerate() {
+        for (j, row) in add.rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                let col = c as u32 + 1;
+                if v.trim().is_empty() || !cols.gone.contains(&col) {
+                    continue;
+                }
+                let place = if add.after == 0 {
+                    "第 1 行前加的行".to_string()
+                } else {
+                    format!("第 {} 行后加的行", add.after)
+                };
+                let nth = if add.rows.len() > 1 {
+                    format!("第 {} 行的", j + 1)
+                } else {
+                    String::new()
+                };
+                result.reject(
+                    Item::new(
+                        "add_rows",
+                        k,
+                        Kind::Rows,
+                        &on(&add.sheet),
+                        add.after.to_string(),
+                    ),
+                    format!(
+                        "表「{name}」{place}：{nth}第 {} 个值「{}」落在这一批要删的 {} 列",
+                        c + 1,
+                        v.trim(),
+                        col_name(col)
+                    ),
+                );
+            }
+        }
+    }
+    for (k, add) in request.add_cols.iter().enumerate() {
+        for (j, column) in add.cols.iter().enumerate() {
+            for (r, v) in column.iter().enumerate() {
+                let row = add.from_row + r as u32;
+                if v.trim().is_empty() || !deletions.contains(&row) {
+                    continue;
+                }
+                let after = letters(&add.after).unwrap_or(0);
+                let place = if after == 0 {
+                    "A 列前加的列".to_string()
+                } else {
+                    format!("{} 列后加的列", col_name(after))
+                };
+                let nth = if add.cols.len() > 1 {
+                    format!("第 {} 列的", j + 1)
+                } else {
+                    String::new()
+                };
+                let at = if after == 0 {
+                    String::new()
+                } else {
+                    col_name(after)
+                };
+                result.reject(
+                    Item::new("add_cols", k, Kind::Cols, &on(&add.sheet), at),
+                    format!(
+                        "表「{name}」{place}：{nth}值「{}」落在这一批要删的第 {row} 行",
+                        v.trim()
+                    ),
+                );
+            }
+        }
+    }
+    for &(row, idx, ref value, k) in replaced {
+        let cell = cell_name(idx as u32 + 1, row);
+        let mut refuse = |line: String| result.refuse("replace", k, Some(&cell), line);
         if deletions.contains(&row) {
-            result.rejected.push(format!(
-                "{} 所在行同时被删除",
-                cell_name(idx as u32 + 1, row)
-            ));
+            refuse(format!("{cell} 所在行同时被删除"));
         } else if cols.gone.contains(&(idx as u32 + 1)) {
-            result.rejected.push(format!(
-                "{} 所在列同时被删除",
-                cell_name(idx as u32 + 1, row)
-            ));
+            refuse(format!("{cell} 所在列同时被删除"));
         } else if !writable(value) {
-            result.rejected.push(unwritable(
-                format!("{} 换完的字里", cell_name(idx as u32 + 1, row)),
-                encoding_name,
-            ));
+            refuse(unwritable(format!("{cell} 换完的字里"), encoding_name));
         } else if changes
             .entry(row)
             .or_default()
             .insert(idx, value.as_str())
             .is_some()
         {
-            result.rejected.push(format!(
-                "{}：changes 和 replace 点到同一格，一批里一格只能改一次，请分两批提交",
-                cell_name(idx as u32 + 1, row)
+            refuse(format!(
+                "{cell}：changes 和 replace 点到同一格，一批里一格只能改一次，请分两批提交"
             ));
         }
     }
-    let quiet = replaced.iter().map(|&(r, i, _)| (r, i)).collect();
+    let quiet = replaced.iter().map(|&(r, i, _, _)| (r, i)).collect();
     Ok(Plan {
+        origin,
+        sheet: name.to_string(),
         changes,
         quiet,
         deletions,
@@ -654,48 +775,57 @@ fn plan<'r>(
     })
 }
 
-/// CSV 的查找替换（只改值，都是文字）：交回 (行, 第几格（从 0 数）, 换完的字)，预览列前 50 格和一共几格。
+/// CSV 的查找替换（只改值，都是文字）：交回 (行, 第几格（从 0 数）, 换完的字, 第几项)，预览列前 50 格和一共几格。
 fn replacements(
     request: &Edit,
     original: &Csv,
     name: &str,
-    result: &mut EditResult,
-) -> Vec<(u32, usize, String)> {
+    result: &mut Report,
+) -> Vec<(u32, usize, String, usize)> {
     use crate::edit::ReplaceIn;
     let mut out = vec![];
-    for r in &request.replace {
+    for (k, r) in request.replace.iter().enumerate() {
         let sheet = r.sheet.trim();
+        let on = if sheet.is_empty() || sheet.to_lowercase() == name.to_lowercase() {
+            name
+        } else {
+            sheet
+        };
+        let range = r.range.trim().to_ascii_uppercase();
+        let whole = |result: &mut Report, line: String| {
+            result.reject(
+                Item::new("replace", k, Kind::Range, on, r.range.trim()),
+                line,
+            )
+        };
         if !sheet.is_empty() && sheet.to_lowercase() != name.to_lowercase() {
-            result
-                .rejected
-                .push(format!("没有表「{sheet}」，这份 CSV 只有「{name}」一张表"));
+            whole(
+                result,
+                format!("没有表「{sheet}」，这份 CSV 只有「{name}」一张表"),
+            );
             continue;
         }
         if r.find.is_empty() {
-            result.rejected.push("find 不能是空的".into());
+            whole(result, "find 不能是空的".into());
             continue;
         }
         if r.within == ReplaceIn::Formulas {
-            result
-                .rejected
-                .push("CSV、TSV 没有公式：within 写 values".into());
+            whole(result, "CSV、TSV 没有公式：within 写 values".into());
             continue;
         }
         let area = match r.range.trim() {
             "" => None,
-            range => match crate::format::Target::parse(range) {
+            text => match crate::format::Target::parse(text) {
                 Some(t) => Some(t.area()),
                 None => {
-                    result
-                        .rejected
-                        .push(format!("「{range}」不是范围（写 A2:F200 这样的）"));
+                    whole(result, format!("「{text}」不是范围（写 A2:F200 这样的）"));
                     continue;
                 }
             },
         };
         let (mut total, mut shown) = (0usize, 0usize);
-        for (k, row) in original.rows().enumerate() {
-            let num = k as u32 + 1;
+        for (n, row) in original.rows().enumerate() {
+            let num = n as u32 + 1;
             for (idx, text) in row.iter().enumerate() {
                 if area.is_some_and(|a| !a.contains(idx as u32 + 1, num)) {
                     continue;
@@ -712,33 +842,40 @@ fn replacements(
                 total += 1;
                 if shown < 50 {
                     shown += 1;
-                    result.preview.push(format!(
-                        "{}：{} → {}",
-                        cell_name(idx as u32 + 1, num),
-                        shown_text(text),
-                        shown_text(&new)
-                    ));
+                    let cell = cell_name(idx as u32 + 1, num);
+                    let line = format!("{cell}：{} → {}", shown_text(text), shown_text(&new));
+                    result.done(
+                        Item::new("replace", k, Kind::Cell, name, cell)
+                            .before(text.as_str())
+                            .after(new.as_str()),
+                        line,
+                    );
                 }
-                out.push((num, idx, new));
+                out.push((num, idx, new, k));
             }
         }
         if total > crate::edit::ooxml::MAX_REPLACED {
-            result.rejected.push(format!(
-                "一处最多替换 {} 格，找到的超过了：缩小 range 分几批",
-                crate::edit::ooxml::MAX_REPLACED
-            ));
+            whole(
+                result,
+                format!(
+                    "一处最多替换 {} 格，找到的超过了：缩小 range 分几批",
+                    crate::edit::ooxml::MAX_REPLACED
+                ),
+            );
         }
+        let line = format!("「{}」换成「{}」：一共替换 {total} 格", r.find, r.with);
         if total > shown {
-            result
-                .preview
-                .push(format!("……另有 {} 格没列", total - shown));
+            result.done(
+                Item::new("replace", k, Kind::Range, name, range.clone())
+                    .count((total - shown) as u64),
+                format!("……另有 {} 格没列", total - shown),
+            );
         }
-        result.preview.push(format!(
-            "「{}」换成「{}」：一共替换 {total} 格",
-            r.find, r.with
-        ));
         if total == 0 {
-            result.warnings.push(format!("没找到「{}」", r.find));
+            result.done(Item::new("replace", k, Kind::Range, name, range), line);
+            result.warn("replace", k, format!("没找到「{}」", r.find));
+        } else {
+            result.summary(line);
         }
     }
     out
@@ -753,11 +890,7 @@ fn shown_text(text: &str) -> String {
 }
 
 /// 先切一遍原文件，量出它的样子；太宽、太长的拒绝，交 `None`。
-fn measure(
-    layout: &mut Layout<'_>,
-    open: &Open<'_>,
-    result: &mut EditResult,
-) -> Result<Option<Shape>> {
+fn measure(layout: &mut Layout<'_>, open: &Open<'_>, result: &mut Report) -> Result<Option<Shape>> {
     let mut row_count = 0;
     let mut widest = 0;
     let mut first_ending = None;
@@ -772,7 +905,7 @@ fn measure(
             Ok(None) => break,
             Err(Bad::Broken) => return Err(Error::CsvBroken),
             Err(Bad::TooWide) => {
-                result.rejected.push(format!(
+                result.reject_all(format!(
                     "CSV 第 {} 行超过 Excel 的 {MAX_COL} 列上限，改不了",
                     row_count + 1
                 ));
@@ -781,9 +914,7 @@ fn measure(
         };
         row_count += 1;
         if row_count > MAX_ROW {
-            result
-                .rejected
-                .push(format!("CSV 超过 Excel 的 {MAX_ROW} 行上限，改不了"));
+            result.reject_all(format!("CSV 超过 Excel 的 {MAX_ROW} 行上限，改不了"));
             return Ok(None);
         }
         widest = widest.max(row.fields.len());
@@ -800,8 +931,8 @@ fn measure(
     }))
 }
 
-/// 改动的行在原表里、改完不超过 Excel 的行列上限；不行的进 `result.rejected`，交 `false`。
-fn fits(plan: &Plan, shape: &Shape, result: &mut EditResult) -> bool {
+/// 改动的行在原表里、改完不超过 Excel 的行列上限；不行的记成拒绝，交 `false`。
+fn fits(plan: &Plan, shape: &Shape, result: &mut Report) -> bool {
     let Plan {
         changes,
         deletions,
@@ -826,12 +957,10 @@ fn fits(plan: &Plan, shape: &Shape, result: &mut EditResult) -> bool {
         .chain(col_rows)
     {
         if row > row_count {
-            result
-                .rejected
-                .push(format!("第 {row} 行超出原表范围（共 {row_count} 行）"));
+            result.reject_all(format!("第 {row} 行超出原表范围（共 {row_count} 行）"));
         }
     }
-    if !result.rejected.is_empty() {
+    if result.is_rejected() {
         return false;
     }
     let new_cols: usize = cols.adds.iter().map(|(_, _, c)| c.len()).sum();
@@ -844,15 +973,11 @@ fn fits(plan: &Plan, shape: &Shape, result: &mut EditResult) -> bool {
     ) + new_cols
         > MAX_COL as usize
     {
-        result
-            .rejected
-            .push(format!("改完后的 CSV 超过 Excel 的 {MAX_COL} 列上限"));
+        result.reject_all(format!("改完后的 CSV 超过 Excel 的 {MAX_COL} 列上限"));
         return false;
     }
     if row_count as usize - deletions.len() + added_count > MAX_ROW as usize {
-        result
-            .rejected
-            .push(format!("改完后的 CSV 超过 Excel 的 {MAX_ROW} 行上限"));
+        result.reject_all(format!("改完后的 CSV 超过 Excel 的 {MAX_ROW} 行上限"));
         return false;
     }
     true
@@ -869,7 +994,7 @@ fn write(
     shape: &Shape,
     original: &Csv,
     open: &Open<'_>,
-    result: &mut EditResult,
+    result: &mut Report,
 ) -> Result<Vec<u8>> {
     let too_large = || Error::TooLarge {
         limit_mb: open.limits.max_file / (1024 * 1024),
@@ -923,9 +1048,12 @@ fn write(
                 ending = own;
             }
             if deletions.contains(&row_num) {
-                result
-                    .preview
-                    .push(format!("第 {row_num} 行：删除 {}", row_text(&old)));
+                let text = row_text(&old);
+                result.done(
+                    plan.item("delete_rows", row_num, 0, Kind::Rows, row_num.to_string())
+                        .before(text.as_str()),
+                    format!("第 {row_num} 行：删除 {text}"),
+                );
             } else {
                 let start = output.len();
                 let newline = encoding.decode_without_bom_handling(ending).0;
@@ -937,7 +1065,7 @@ fn write(
                     num: row_num,
                     newline: &newline,
                     separator: &separator,
-                    quiet: &plan.quiet,
+                    plan,
                 };
                 if !cols.is_empty() {
                     row.with_cols(
@@ -968,13 +1096,18 @@ fn write(
                 if let Some(cancel) = open.cancel {
                     cancel.check()?;
                 }
-                result
-                    .preview
-                    .push(format!("{place}：增加 {}", row_text(row)));
+                let text = row_text(row);
+                result.done(
+                    plan.item("add_rows", row_num, 0, Kind::Rows, row_num.to_string())
+                        .after(text.as_str()),
+                    format!("{place}：增加 {text}"),
+                );
                 if open_end {
                     output.extend_from_slice(ending);
                 }
                 let start = output.len();
+                // 这批也增删列：新行的值照改之前的列排，换到增删列以后的位置，新列空着
+                let row = &cols.spread(row);
                 for (column, value) in row.iter().enumerate() {
                     if column > 0 {
                         output.extend_from_slice(&separator);
@@ -1008,7 +1141,7 @@ fn write(
     if old_rows.next().is_some() {
         return Err(Error::VerifyFailed);
     }
-    col_previews(cols, gone_text, result);
+    col_previews(plan, gone_text, result);
     if let Some((start, end)) = last {
         // 原文件末尾没有换行，新文件也不带。
         if shape.row_count > 0 && !shape.terminated && !open_end {
@@ -1036,22 +1169,25 @@ struct Row<'a> {
     num: u32,
     newline: &'a str,
     separator: &'a [u8],
-    quiet: &'a BTreeSet<(u32, usize)>,
+    plan: &'a Plan<'a>,
 }
 
 impl Row<'_> {
     /// 预览里的一处改格子。
-    fn preview(&self, idx: usize, value: &str, result: &mut EditResult) -> String {
+    fn preview(&self, idx: usize, value: &str, result: &mut Report) -> String {
         let previous = self.old.get(idx).map_or("", String::as_str);
-        if self.quiet.contains(&(self.num, idx)) {
+        if self.plan.quiet.contains(&(self.num, idx)) {
             return previous.to_string();
         }
-        result.preview.push(format!(
-            "{}：{} → {}",
-            cell_name(idx as u32 + 1, self.num),
-            shown(previous),
-            shown(value)
-        ));
+        let cell = cell_name(idx as u32 + 1, self.num);
+        let line = format!("{cell}：{} → {}", shown_text(previous), shown_text(value));
+        result.done(
+            self.plan
+                .item("changes", self.num, idx as u32, Kind::Cell, cell)
+                .before(previous)
+                .after(value.trim_end()),
+            line,
+        );
         previous.to_string()
     }
 
@@ -1062,7 +1198,7 @@ impl Row<'_> {
         cols: &Cols,
         gone_text: &mut BTreeMap<u32, Vec<String>>,
         output: &mut Vec<u8>,
-        result: &mut EditResult,
+        result: &mut Report,
     ) -> Result<()> {
         let (bytes, layout, record, row_num) = (self.bytes, self.layout, self.record, self.num);
         let mut fields: Vec<Field> = record.fields.iter().cloned().map(Field::Raw).collect();
@@ -1122,7 +1258,7 @@ impl Row<'_> {
         &self,
         row_changes: &BTreeMap<usize, &str>,
         output: &mut Vec<u8>,
-        result: &mut EditResult,
+        result: &mut Report,
     ) -> Result<()> {
         let (bytes, layout, record) = (self.bytes, self.layout, self.record);
         let mut copied = record.start;
@@ -1161,8 +1297,8 @@ impl Row<'_> {
 }
 
 /// 增删列的预览：加了哪几列、写了什么，删掉的列原来有什么。
-fn col_previews(cols: &Cols, gone_text: BTreeMap<u32, Vec<String>>, result: &mut EditResult) {
-    for (after, from_row, new) in &cols.adds {
+fn col_previews(plan: &Plan, gone_text: BTreeMap<u32, Vec<String>>, result: &mut Report) {
+    for (after, from_row, new) in &plan.cols.adds {
         let place = if *after == 0 {
             "A 列前".to_string()
         } else {
@@ -1184,11 +1320,18 @@ fn col_previews(cols: &Cols, gone_text: BTreeMap<u32, Vec<String>>, result: &mut
                 }
             })
             .collect();
-        result.preview.push(format!(
-            "{place}：增加 {} 列：{}",
-            new.len(),
-            text.join("；")
-        ));
+        let at = if *after == 0 {
+            String::new()
+        } else {
+            col_name(*after)
+        };
+        let text = text.join("；");
+        result.done(
+            plan.item("add_cols", *after, 0, Kind::Cols, at)
+                .after(text.as_str())
+                .many(new.len() as u64),
+            format!("{place}：增加 {} 列：{text}", new.len()),
+        );
     }
     for (col, text) in gone_text {
         let text = if text.is_empty() {
@@ -1196,9 +1339,24 @@ fn col_previews(cols: &Cols, gone_text: BTreeMap<u32, Vec<String>>, result: &mut
         } else {
             text.join(" | ")
         };
-        result
-            .preview
-            .push(format!("第 {} 列：删除 {text}", col_name(col)));
+        let before = if text == "（空列）" {
+            String::new()
+        } else {
+            text.clone()
+        };
+        result.done(
+            plan.item("delete_cols", col, 0, Kind::Cols, col_name(col))
+                .before(before),
+            format!("{} 列：删除 {text}", col_name(col)),
+        );
+    }
+}
+
+impl Plan<'_> {
+    /// 预览的一处：照 `origin` 找它出自请求里的第几项。
+    fn item(&self, op: &'static str, a: u32, b: u32, kind: Kind, at: String) -> Item {
+        let index = self.origin.get(&(op, a, b)).copied().unwrap_or_default();
+        Item::new(op, index, kind, &self.sheet, at)
     }
 }
 
@@ -1268,6 +1426,7 @@ fn check_back(
                 if let Some(cancel) = open.cancel {
                     cancel.check()?;
                 }
+                let row = cols.spread(row);
                 let expected = if row.is_empty() {
                     vec![String::new()]
                 } else {
@@ -1317,7 +1476,8 @@ mod tests {
         assert!(checked.bytes.is_none());
         assert!(checked.rejected.is_empty());
         assert_eq!(checked.preview.len(), 3);
-        assert!(checked.preview[2].contains("B4"));
+        // 预览照请求的先后：改格子、加行、删行
+        assert!(checked.preview[0].contains("B4"));
         request.check_only = false;
         let result = edit(bytes, &open, &request).unwrap();
         assert_eq!(result.preview, checked.preview);
@@ -1675,7 +1835,7 @@ mod tests {
             [
                 "C1：c → c2",
                 "A 列后：增加 1 列：1=n1 | 2=n2",
-                "第 B 列：删除 1=b | 2=x,y",
+                "B 列：删除 1=b | 2=x,y",
             ]
         );
         // 没改的字段（带空格的 ` 3 `）原样；短行没有值的不补
@@ -1716,14 +1876,15 @@ mod tests {
             assert!(result.bytes.is_none());
             result.rejected.join("\n")
         };
-        let mut request = columns("A", 1, &[&["x"]], &[]);
+        // 同一张表既加列又删行：新列的值落在要删的行上拒绝（0017）
+        let mut request = columns("A", 1, &[&["x", "y"]], &[]);
         request.delete_rows.push(DeleteRows {
             sheet: String::new(),
             rows: vec![2],
         });
         assert_eq!(
             refused(&request),
-            "表「data」一批里不能同时增删行和增删列，请分两批提交"
+            "表「data」A 列后加的列：值「y」落在这一批要删的第 2 行"
         );
         let mut request = columns("", 1, &[], &["B"]);
         request.changes.push(Change {

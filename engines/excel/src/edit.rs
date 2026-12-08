@@ -2,11 +2,15 @@
 
 mod csv;
 pub(crate) mod ooxml;
+mod report;
+
+pub(crate) use report::Report;
+pub use report::{Item, Kind, Status};
 
 use crate::{Cancel, Error, Format, Limits, Open, Result, sniff, verify};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     #[serde(default)]
     pub sheet: String,
@@ -14,7 +18,7 @@ pub struct Change {
     pub value: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddRows {
     #[serde(default)]
     pub sheet: String,
@@ -23,7 +27,7 @@ pub struct AddRows {
     pub rows: Vec<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteRows {
     #[serde(default)]
     pub sheet: String,
@@ -31,7 +35,7 @@ pub struct DeleteRows {
 }
 
 /// 在某列后插入几列。`cols` 的每一项是一列，从 `from_row` 行往下的值。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddCols {
     #[serde(default)]
     pub sheet: String,
@@ -46,7 +50,7 @@ fn first_row() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteCols {
     #[serde(default)]
     pub sheet: String,
@@ -55,7 +59,7 @@ pub struct DeleteCols {
 }
 
 /// 查找替换：`within` 是 `values`（常量格的文字、数）或 `formulas`（公式的字）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Replace {
     /// 表名；不写是全部表。
     #[serde(default)]
@@ -73,7 +77,7 @@ pub struct Replace {
     pub whole_cell: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReplaceIn {
     #[default]
@@ -82,7 +86,7 @@ pub enum ReplaceIn {
 }
 
 /// 填充：把 `range` 第一行（`right` 时第一列）的值、公式和样式抄满整块。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fill {
     #[serde(default)]
     pub sheet: String,
@@ -91,7 +95,7 @@ pub struct Fill {
     pub direction: Direction,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     #[default]
@@ -100,7 +104,7 @@ pub enum Direction {
 }
 
 /// 排序：`range` 里的行按 `by` 排（`header` 时第一行不动）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sort {
     #[serde(default)]
     pub sheet: String,
@@ -110,7 +114,7 @@ pub struct Sort {
     pub by: Vec<SortKey>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SortKey {
     /// 列名（表头里的字）或列字母。
     pub column: String,
@@ -123,7 +127,7 @@ fn yes() -> bool {
 }
 
 /// 备注（旧式批注）：`text` 为空删掉这格的备注。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoteEdit {
     #[serde(default)]
     pub sheet: String,
@@ -134,7 +138,7 @@ pub struct NoteEdit {
 }
 
 /// 超链接：`url`（`""` 删掉）和 `to` 二选一；`text` 顺便写格子显示的字。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkEdit {
     #[serde(default)]
     pub sheet: String,
@@ -149,7 +153,7 @@ pub struct LinkEdit {
     pub tip: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Edit {
     pub changes: Vec<Change>,
@@ -165,18 +169,29 @@ pub struct Edit {
     pub check_only: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewSheet {
     pub name: String,
     pub rows: Vec<Vec<String>>,
 }
 
-#[derive(Debug, Default)]
+/// `excel_create` 的请求（只为调用方存请求、再交一次；`create` 仍收 `&[NewSheet]`）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CreateRequest {
+    pub name: String,
+    pub sheets: Vec<NewSheet>,
+}
+
+/// 改文件的结果。`preview`、`rejected`、`warnings` 给模型看，`items` 给 App 做确认卡片（`docs/decisions/0017`）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditResult {
     pub preview: Vec<String>,
     pub rejected: Vec<String>,
     pub warnings: Vec<String>,
-    /// 预览或任何一项被拒绝时为空。
+    #[serde(default)]
+    pub items: Vec<Item>,
+    /// 预览或任何一项被拒绝时为空；不序列化（作附件交）。
+    #[serde(skip)]
     pub bytes: Option<Vec<u8>>,
 }
 

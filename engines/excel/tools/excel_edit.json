@@ -411,7 +411,7 @@
       "file"
     ]
   },
-  "result": "文字给出改动预览、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。",
+  "result": "文字给出改动预览、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。",
   "errors": [
     {
       "kind": "not_spreadsheet",
@@ -479,6 +479,107 @@
           "type": "string"
         },
         "description": "改动提醒，如合计范围、条件格式扩进了新行或新列，删掉的格子上的备注一起删了。"
+      },
+      "items": {
+        "type": "array",
+        "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；先后照请求（参数的组照清单的先后，组里照 index），跟着改的紧跟在引起它的那条后面。",
+        "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "changes",
+                "replace",
+                "fill",
+                "sort",
+                "notes",
+                "links",
+                "add_rows",
+                "delete_rows",
+                "add_cols",
+                "delete_cols"
+              ],
+              "description": "请求里哪一组（参数名）"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "那一组里的第几项，从 0 数"
+            },
+            "follow": {
+              "type": "boolean",
+              "description": "跟着改的（合计扩进新行、公式里的名字跟着改这类），不是请求点名的；只在是 true 时给"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cell",
+                "range",
+                "rows",
+                "cols",
+                "sheet",
+                "name",
+                "chart",
+                "image",
+                "table",
+                "pivot"
+              ],
+              "description": "位置是什么：格子、范围、行、列、表、名称、图表、图片、表格对象、透视表"
+            },
+            "sheet": {
+              "type": "string",
+              "description": "在哪张表上（改之前的表名）；kind 是 sheet、整份的名称时没有"
+            },
+            "at": {
+              "type": "string",
+              "description": "位置，一律按改之前、和请求里写的一样",
+              "details": "changes、replace、notes、links 是格子（B3）；fill、sort 是范围；add_rows 是 after 的行号（0 是最前面），add_cols 是 after 的列字母（空串是 A 列前）；delete_rows、delete_cols 每行、每列各一条（4、E）。跟着改的（follow）是被改的那一格。查找替换一项最多列 50 格，再多的并成一条（at 是查找的范围，空串是整张表，count 是另外几格）。"
+            },
+            "before": {
+              "type": "string",
+              "description": "原来的样子（写法同 preview）；新加的没有"
+            },
+            "after": {
+              "type": "string",
+              "description": "改成的样子；删掉的没有"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "这一条代表几行、几列、几格；只代表一处时不给（查找替换并起来的那条总给）"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "warning",
+                "rejected"
+              ],
+              "description": "ok 这一处能做；warning 能做、有提醒（在 notes）；rejected 这一处做不了（原因在 notes），整批不出文件"
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "这一处的提醒或拒绝原因，和 warnings、rejected 里的那一句一样；没有时不给"
+            },
+            "text": {
+              "type": "string",
+              "description": "给人看的一行：同 preview 里的那一行（被拒绝的同 rejected 里的那一行）"
+            }
+          },
+          "required": [
+            "op",
+            "index",
+            "kind",
+            "at",
+            "status",
+            "text"
+          ]
+        }
       },
       "name": {
         "type": "string",
@@ -583,7 +684,8 @@
     "required": [
       "preview",
       "rejected",
-      "warnings"
+      "warnings",
+      "items"
     ]
   },
   "cost": {
@@ -795,7 +897,11 @@
         ]
       },
       "expect": {
-        "contains": "分两批"
+        "contains": "文件在附件里",
+        "data": {
+          "name": "recalc.xlsx",
+          "rejected": []
+        }
       }
     },
     {
@@ -810,7 +916,24 @@
         ]
       },
       "expect": {
-        "contains": "整批未生成文件"
+        "contains": "整批未生成文件",
+        "data": {
+          "items": [
+            {
+              "op": "changes",
+              "index": 0,
+              "kind": "cell",
+              "sheet": "预算 表",
+              "at": "不是地址",
+              "after": "3200",
+              "status": "rejected",
+              "notes": [
+                "表「预算 表」：「不是地址」不是格子的位置（写 B3 这样的）"
+              ],
+              "text": "表「预算 表」：「不是地址」不是格子的位置（写 B3 这样的）"
+            }
+          ]
+        }
       }
     },
     {
@@ -1378,6 +1501,163 @@
         "contains": "图 1「月度收支」的数据（'销售'!$A$2:$A$13、'销售'!$B$2:$B$13、'销售'!$C$2:$C$13）扩进了新行",
         "data": {
           "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "changes": [
+          {
+            "sheet": "预算 表",
+            "cell": "B3",
+            "value": "3200"
+          }
+        ],
+        "delete_rows": [
+          {
+            "sheet": "预算 表",
+            "rows": [
+              4
+            ]
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": [],
+          "items": [
+            {
+              "op": "changes",
+              "index": 0,
+              "kind": "cell",
+              "sheet": "预算 表",
+              "at": "B3",
+              "before": "3000",
+              "after": "3200",
+              "status": "ok",
+              "text": "表「预算 表」B3：3000 → 3200"
+            },
+            {
+              "op": "delete_rows",
+              "index": 0,
+              "kind": "rows",
+              "sheet": "预算 表",
+              "at": "4",
+              "before": "A=水电 | B=120.5 | C=2026-10-05 | D==B4*2（结果 241） | E=007",
+              "status": "ok",
+              "text": "表「预算 表」删第 4 行：A=水电 | B=120.5 | C=2026-10-05 | D==B4*2（结果 241） | E=007"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx",
+        "add_rows": [
+          {
+            "sheet": "预算",
+            "after": 3,
+            "rows": [
+              [
+                "网费",
+                "100"
+              ]
+            ]
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": [],
+          "items": [
+            {
+              "op": "add_rows",
+              "index": 0,
+              "kind": "rows",
+              "sheet": "预算",
+              "at": "3",
+              "after": "网费 | 100",
+              "status": "ok",
+              "text": "表「预算」第 3 行后加 1 行：网费 | 100"
+            },
+            {
+              "op": "add_rows",
+              "index": 0,
+              "follow": true,
+              "kind": "cell",
+              "sheet": "预算",
+              "at": "B4",
+              "before": "=SUM(B2:B3)",
+              "after": "=SUM(B2:B4)",
+              "status": "ok",
+              "text": "表「预算」B4（=SUM(B2:B3)）的范围扩进了新行"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/recalc.xlsx",
+        "add_rows": [
+          {
+            "sheet": "预算",
+            "after": 3,
+            "rows": [
+              [
+                "网费",
+                "100"
+              ]
+            ]
+          }
+        ],
+        "delete_cols": [
+          {
+            "sheet": "预算",
+            "cols": [
+              "B"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "落在这一批要删的 B 列"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/odd.xlsx",
+        "changes": [
+          {
+            "cell": "B2",
+            "value": "9"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": [],
+          "items": [
+            {
+              "op": "changes",
+              "index": 0,
+              "kind": "cell",
+              "sheet": "别的程序",
+              "at": "B2",
+              "before": "42",
+              "after": "9",
+              "status": "ok",
+              "text": "表「别的程序」B2：42 → 9"
+            }
+          ]
         }
       }
     }

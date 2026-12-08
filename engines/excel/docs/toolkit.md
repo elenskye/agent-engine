@@ -60,9 +60,9 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 - 行号是文件里的物理行号（表头也占号）。同批编辑中的位置一律按修改前的文件填写。`add_rows.after: 0` 表示在首行前插入。
 - 读不完时文字最后写「接着读：rows="201-"」，`Output.next` 是 `{"rows": "201-"}`：别的参数照旧、`rows` 换成这个再调一次。
 - `excel_find` 每处一行：「- 表「预算 表」B3（金额 · 房租）：前文**命中**后文」，前后文是同一行里的格子（` | ` 隔开）。整句找不到时写「按词找到 N 处（几个词在同一行）」。
-- `excel_edit` 交回预览（`B3：旧 → 新`、`第 2 行：删除 A=甲 | B=乙`、`第 3 行后：增加 …`、`第 C 列：删除 1=备注 | …`）、拒绝的原因（带是哪一处：`表「数据」B2：…`）和提醒（停在加的位置的合计、定义的名称、数据验证、条件格式、图表的数据扩进了新行或新列，按行分系列的图在最后一个系列后面加行不会多出系列；删掉的格子被公式、超链接用到会变成 `#REF!`；删掉的格子上的备注一起删了；CSV 改完后别的程序可能认错分隔符）。有一处被拒绝整批不出附件，调用方改了再整批提交。
+- `excel_edit` 交回预览（`B3：旧 → 新`、`第 2 行：删除 A=甲 | B=乙`、`第 3 行后：增加 …`、`C 列：删除 1=备注 | …`，停在加的位置的合计 `表「数据」B5（=SUM(B2:B4)）的范围扩进了新行`；照参数的先后）、拒绝的原因（带是哪一处：`表「数据」B2：…`）和提醒（停在加的位置的定义的名称、数据验证、条件格式、图表的数据扩进了新行或新列，按行分系列的图在最后一个系列后面加行不会多出系列；删掉的格子被公式、超链接用到会变成 `#REF!`；删掉的格子上的备注一起删了；CSV 改完后别的程序可能认错分隔符）。有一处被拒绝整批不出附件，调用方改了再整批提交。
 - `excel_edit` 的查找替换、填充、排序、备注、超链接（1.2.0）：预览各一行或几行（`表「预算 表」A5：网费 → 宽带`、末尾「「网费」换成「宽带」：一共替换 N 格」；`表「预算 表」D3:D6 填充（照第 3 行往下）：…`；`表「预算 表」A3:E5 按 金额从小到大 排：第 5 行 → 第 3 行；…`；`表「名单」C2 备注：加「…」（编者）`；`表「预算 表」A3 超链接：https://…（提示：…）`）。数字格换完不像数写成文字、没找到、要删的备注或超链接本来没有，进提醒。拒绝里调用方可能要转述给用户的：排序碰到筛掉的行（「先取消筛选」）、公式没存结果（要用户在 Excel 里打开存一次）、新式批注只能删（「新式批注」）、网址不是 http、https、mailto、字里有控制字符或太长（格子、备注、超链接的字最多 32767 个，公式 8192 个）；两项点到同一格、一批的查找替换、填充、排序一共超过 100 万格，要分几批提交。网址里的空格、汉字这类按 URI 规矩编码后写进文件。都是一批一起过，规矩同上。
-- `excel_sheet` 交回预览（`表「预算」改名为「2026 预算」`、`公式、定义的名称、图表等 N 处里的表名跟着改了`、`复制表「X」为「Y」，放在第 N 个`；名称的 `新加名称「终点」（只在「名单」）= 名单!$E$9`、`名称「分数」改名为「成绩」`、`删除名称「税率」`、`公式、条件格式、图表等 N 处里的名称跟着改了`；最后一行是改完以后表的顺序）、拒绝的原因（要删的表、名称被哪几处用到；内置名称；名字不合规矩、重名）和提醒（INDIRECT 里的表名、名称没改，字符串里写着的名称没改，打开时显示的表换了）。`names` 不能和删表、复制表同一批。附件名和原文件一样。
+- `excel_sheet` 交回预览（`表「预算」改名为「2026 预算」`、跟着改的一张表一行 `表「汇总」里 3 处的表名「预算」跟着改成「2026 预算」`、`复制表「X」为「Y」，放在第 N 个`；名称的 `新加名称「终点」（只在「名单」）= 名单!$E$9`、`名称「分数」改名为「成绩」`、`删除名称「税率」`、`表「名单」里 2 处的名称「分数」跟着改成「成绩」`；照参数的先后，最后一行是改完以后表的顺序）、拒绝的原因（要删的表、名称被哪几处用到；内置名称；名字不合规矩、重名）和提醒（INDIRECT 里的表名、名称没改，字符串里写着的名称没改，打开时显示的表换了）。`names` 不能和删表、复制表同一批。附件名和原文件一样。
 - `excel_create` 的 `name` 是附件名，缺少 `.xlsx` 后缀时自动补上。成功生成的编辑或新建文件都在 `Output.attachments` 中，调用方决定保存位置。
 - `excel_outline` 的图片（1.2.0）：表那一行末尾写「；图 N 张、图片 M 张」（没有图时「；图片 M 张」），图下面每张图片一行：`图片 2.「logo」PNG 120×40，在 A15:C17`、`图片 3.「logo 副本」PNG 120×40，从 H35 起，显示 60×20`，后面依次加「，替代文字「…」」「（在组合里）」「（链接到外部文件，只能删）」；整份最多写 30 张，同图表的收法。图片部件坏了开头一句「图片读不出（部件坏了）」。`data.images` 总是全部的图片。
 - `excel_outline` 的图（1.2.0）：有图的表那一行末尾写「；图 N 张」，下面每张图一行：编号、类型（组合图写「图（柱形图 + 折线图）」）、标题、盖住哪块格子、改不了的标记、在组合里的标记、分类（散点图写「x 值」）和每个系列的值的范围（照文件里存的写法；组合图每个系列后面写类型和「次坐标轴」），隐藏的系列只写个数。不写 `sheet` 时整份最多写 30 张、每张 3 个系列，多的只写张数，最后一行说写 `sheet` 看全；写了 `sheet` 全写。`data.charts` 总是全部的图。
@@ -83,7 +83,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 | `excel_outline` | `Outline`：`format`、`recalc`、`csv`（编码、分隔符、换行；不是 CSV 时没有）、`charts`（1.2.0；每张图：`sheet`、`chart` 编号、`chartsheet`、`type`（`column`、`bar`、`line`、`pie`，别的写 `area`、`scatter`、`column_3d`、`combo`（组合图）、`other`（新式图表）这类）、`kinds`（组合图的每一种，每种一次）、`title`、`title_ref`、`series`（按 `c:order`：`name`、`name_ref`、`categories`、`values`，组合图才给的 `type`、是才给的 `secondary`）、`hidden_series`（有才给）、`at`、`editable`，是才给的 `grouped`（在组合里，能改能删）、`pivot`（数据透视图）、`chart_ex`（新式图表）；只有 .xlsx、.xlsm 有，写了 `sheet` 只有这张表的）、`images`（1.2.0；每张图片：`sheet`、`image` 编号、`name`、有才给的 `alt`、`format`（`png`、`jpeg`、`gif`、`svg`、`linked`，认不出的 `other`）、有才给的 `width`、`height`（原始像素）和 `shown_width`、`shown_height`（显示的像素）、`at`（`A15:C17`，只有左上角的写 `H35`；图表页上、绝对位置的不给），是才给的 `grouped`、`linked`；范围同 `charts`）、`sheets`（写了 `sheet` 只有这一张；每张表：`name`、`kind`、`visibility`、`protected`、`rows`、`last_row`、`last_col`、`hidden_rows`、`hidden_cols`、`merged`、`arrays`、`header_row`、`header`、`fixed`、`pivot_sources`（数据源在这张表上的透视表名）、`tables`（每个表格对象：`name`、`display_name`、`sheet`、`area`（`"A1:D5"`）、`columns`、`header_row`、`totals_row`、`calculated`、有才给的 `style`）、`pivots`（`name`、`sheet`、`area`（`"A3:B7"`）、`source {sheet, range, name, kind, refers_to}`（有才给）、`rows`、`columns`、`values`、`filters`、是才给的 `refresh_on_open`）、`counts`（`conditional`、`validations`、`notes`、`links`；只有 .xlsx、.xlsm 的工作表有）、`filter`（有才给：`range`、`columns[{col, name, condition}]`、`hidden`）；写了 `sheet` 再给 `conditional`（`rule`、`range`、`type`、`text`、`priority`、是才给的 `readonly`）、`validations`（`range`、`type`、`text`）、`notes`（`cell`、`text`、`author`、是才给的 `threaded`）、`links`（`cell`、`url`、`to`、`tip`））、`names`（1.2.0；整份的定义的名称，含隐藏的：`name`、`refers_to`、`sheet`（局部的）、是才给的 `builtin`、`hidden`、`comment`；不受 `sheet` 影响；不列的格式是空数组） |
 | `excel_read` | `Rows` 去掉 `text`：`sheet`、`view`、`from`、`to`、`header_row`、`header`、`columns`、`rows`（每行 `row`、`hidden`、`cells`：`col`、`value {type, value}`、`formula`、`stale`）、`matched`、`next`、`last_row`、`table`（给了 `table` 参数时是它的名字） |
 | `excel_find` | engine-core 的 `Found<ExcelLoc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`）、`total`、`truncated`；`location` 是 `sheet`、`cell`、`row`、`col`、`header`、`row_label`、`within`（`value` / `formula`）、`hidden`（`sheet` / `row` / `column`）、`label` |
-| `excel_edit`、`excel_create`、`excel_format` | `preview`、`rejected`、`warnings`（均为字符串数组）；实际生成附件时有 `name` |
+| `excel_edit`、`excel_create`、`excel_format` | `preview`、`rejected`、`warnings`（均为字符串数组）、`items`（1.2.0，每处改动一条，给 App 做确认卡片：`op`、`index`、是才给的 `follow`、`kind`、`sheet`、`at`、`before`、`after`、`count`、`status`（`ok`、`warning`、`rejected`）、`notes`、`text`；见下「确认卡片」）；实际生成附件时有 `name` |
 | `excel_sheet` | 同 `excel_edit` |
 | `excel_calc` | `Calc`：`formulas`、`errors`、`changed`（几格）、`cells`（每格 `sheet`、`cell`、`formula`、`value {type, value}`、`before`（和存的不一样时才给）、`changed`、`error`）、`truncated` |
 | `excel_pages` | `Printed`：`sheets`（每张 `sheet`、`pages`）、`images`（每张 `sheet`、`page`、`format`、`width`、`height`、`attachment`、`overflow`）、`next` |
@@ -95,6 +95,15 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 `recalc: true` 时 `excel_read`、`excel_find` 的 `data` 多一项 `recalc`：`{status: "done"}` 或 `{status: "skipped", reason: 种类}`；`excel_edit`、`excel_create` 的 `recalc` 是 `status` 加上 `Calc` 的各项，`excel_edit` 另有 `pivots`（同 `excel_table`）。
 
 顶层值为 `null` 的字段不给（`to`、`matched`、`next` 这类「有才给」）。`header` 是 `[[列号, 列名], …]`，`merged`、`arrays` 是 `{first_col, first_row, last_col, last_row}`。
+
+### 确认卡片（`items`）
+
+改文件的七个工具都交 `items`，规则见 `docs/decisions/0017`「规则」：
+
+- 一条一处改动，先后照请求（参数的组照清单的先后，组里照 `index`）；`text` 就是 `preview`（被拒绝的是 `rejected`）里那一行，`notes` 和顶层 `warnings`、`rejected` 里的句子一字不差。`preview` 里的总结行（表的顺序、新建的表格、一共改写几处）不进 `items`。
+- 勾选的单位是请求里的一项（`op` + `index`）。只做其中几项：从存着的请求 JSON 里去掉没勾的项、整批再交一次（位置照旧按改之前写）。`follow: true` 的是跟着改的，不能单独勾。
+- 有没有文件只看 `rejected` 和 `name`：整批的拒绝（结构保护、CSV 只有一张表）只在顶层 `rejected`。
+- 请求能存：`Edit`、`CreateRequest`（`excel_create` 的 `name` 加 `sheets`）、`FormatRequest`、`SheetEdit`、`ChartRequest`、`ImageRequest`（不存图片字节，存 `path`）、`TableRequest` 都能 `Serialize`、`Deserialize`；工具参数去掉 `file`、`encoding`、`recalc` 就是请求的 JSON。`EditResult` 也能序列化（不带新文件的字节）。
 
 ## 出错
 
@@ -116,7 +125,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 App 自己的界面、知识库直接调库：`Book::open` → `outline()`（1.2.0 起带图表；`outline_sheet(表名)` 只看一张）、`read(&Read)`、`find(&Query, &FindScope)`、`grid()`（知识库分段）、`text()`（Pith 取正文）。工具包也是建在这几个上面的，结果一样。
 
-改与建直接用 `edit::edit(bytes, &open, &request)`、`edit::create_limited(&sheets, &limits, cancel)`，交回 `EditResult`（`preview`、`rejected`、`warnings`、`bytes`）；核对已经在里面做了。
+改与建直接用 `edit::edit(bytes, &open, &request)`、`edit::create_limited(&sheets, &limits, cancel)`，交回 `EditResult`（`preview`、`rejected`、`warnings`、`items`、`bytes`）；核对已经在里面做了。
 
 借 Excel 的（只在 Mac 上有用）：`calc::calc(bytes, &open, Office::Excel, &CalcAsk)` 交回 `Calc`；`calc::after_edit`、`calc::after_create` 是改、建后的那段「重算」；`pages::pages(bytes, &open, Office::Excel, &PagesAsk)` 交回 `Printed`（页图字节在 `images[i].bytes`）。表格对象、透视表的列表用 `Book::tables()`、`Book::pivots()`（`TableInfo`、`PivotInfo`）。
 

@@ -7,8 +7,8 @@ use super::names::{HeaderCell, column_names, default_table_name, header_cell, ta
 use super::objects::{self, NewTable, TABLE_CT, TABLE_REL, TotalCell};
 use super::{AddTable, EditTable, TableRequest, Total, pivot};
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number};
-use crate::edit::EditResult;
 use crate::edit::ooxml::{Put, drop_calc_chain, put_cells, recalc_on_open};
+use crate::edit::{EditResult, Item as Entry, Kind, Report};
 use crate::pkg::{
     CONTENT_TYPES, NewPart, PKG_REL_NS, Package, Repack, SheetKind, SheetPart, damaged, relative,
     rels_edited, rels_of, repack, types_edited,
@@ -241,13 +241,52 @@ struct Work {
     /// 数据源（表格对象）的数据区变了、要打开时刷新的透视缓存部件。
     refresh: HashSet<String>,
     style_note: bool,
+    /// 删的表格对象名 → `delete_tables` 第几项；改名的旧名 → `edit_tables` 第几项（跟着改的公式挂在哪）。
+    deleted_op: Vec<(String, usize)>,
+    renamed_op: Vec<(String, usize)>,
+}
+
+/// 参数的组照清单的先后（`items` 照它排）。
+const GROUPS: [&str; 5] = [
+    "add_tables",
+    "edit_tables",
+    "delete_tables",
+    "add_pivots",
+    "delete_pivots",
+];
+
+/// 请求里一项：表格对象、透视表的名字。
+pub(super) fn item(op: &str, k: usize, sheet: &str, name: &str) -> Entry {
+    let kind = if op.ends_with("pivots") {
+        Kind::Pivot
+    } else {
+        Kind::Table
+    };
+    Entry::new(op, k, kind, sheet, name)
+}
+
+/// 预览的几行记到这一项上；透视表的数据源跟着改的是 follow（透视表在哪张表上这里不知道，不给表名）。
+fn lines(report: &mut Report, it: &Entry, preview: Vec<String>) {
+    for line in preview {
+        let pivot = line
+            .strip_prefix("透视表「")
+            .and_then(|r| r.split_once('」'))
+            .filter(|(_, rest)| rest.starts_with("的数据源"))
+            .map(|(n, _)| n.to_string());
+        match pivot {
+            Some(n) => {
+                report.follow(Entry::new(&it.op, it.index, Kind::Pivot, "", n), line);
+            }
+            None => report.done(it.clone(), line),
+        }
+    }
 }
 
 pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<EditResult> {
     let cancel = open.cancel;
     let pkg = Package::open(bytes, open.limits.max_part)?.cached();
     let mut st = read_state(&pkg, bytes, open)?;
-    let mut report = EditResult::default();
+    let mut report = Report::default();
     let mut work = Work::default();
 
     // 名字：这一刻还在的表格对象名，这一批删掉、改掉的旧名（不许再起）。
@@ -262,39 +301,43 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
     let gone = pivot::plan_deletes(&mut st, req, &mut report, &mut work.cells)?;
 
     // 2. 删表格对象
-    for name in &req.delete_tables {
+    for (k, name) in req.delete_tables.iter().enumerate() {
         check(cancel)?;
         let i = match st.find_tab(name) {
             Ok(i) => i,
             Err(why) => {
-                report.rejected.push(why);
+                report.reject(item("delete_tables", k, "", name), why);
                 continue;
             }
         };
         let t = &st.tabs[i];
         let tname = t.now.name.clone();
+        let sheet = st.sheets[t.sheet].name.clone();
+        let it = item("delete_tables", k, &sheet, &tname);
         if !touched.insert(tname.to_lowercase()) {
-            report
-                .rejected
-                .push(format!("表格对象「{tname}」在一批里出现了两次"));
+            report.reject(it, format!("表格对象「{tname}」在一批里出现了两次"));
             continue;
         }
         if let Some(why) = blocked(&mut st, i)? {
-            report.rejected.push(why);
+            report.reject(it, why);
             continue;
         }
         let t = &st.tabs[i];
         if st.slicers.iter().any(|(id, _)| *id == t.id) {
-            report.rejected.push(format!(
-                "表格对象「{tname}」上有切片器，不能删：先在 Excel 里删掉切片器"
-            ));
+            report.reject(
+                it,
+                format!("表格对象「{tname}」上有切片器，不能删：先在 Excel 里删掉切片器"),
+            );
             continue;
         }
-        let sheet = st.sheets[t.sheet].name.clone();
-        report.preview.push(format!(
-            "表格对象「{tname}」（「{sheet}」{}）变回普通区域",
-            t.now.area
-        ));
+        report.done(
+            it.clone().before(t.now.area.to_string()),
+            format!(
+                "表格对象「{tname}」（「{sheet}」{}）变回普通区域",
+                t.now.area
+            ),
+        );
+        work.deleted_op.push((tname.clone(), k));
         // 以它为数据源的透视表改成表名加范围（不含汇总行）
         let data = Area {
             last_row: t.now.area.last_row - t.now.totals,
@@ -305,10 +348,14 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
                 .as_deref()
                 .is_some_and(|n| n.same_text(&tname))
         }) {
-            report.preview.push(format!(
-                "透视表「{}」的数据源改成 表「{sheet}」{data}",
-                p.name
-            ));
+            lines(
+                &mut report,
+                &it,
+                vec![format!(
+                    "透视表「{}」的数据源改成 表「{sheet}」{data}",
+                    p.name
+                )],
+            );
             work.caches.insert(
                 p.cache.clone(),
                 vec![
@@ -322,9 +369,11 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
             let rows: Vec<u32> =
                 (t.now.area.first_row + t.now.header..=t.now.area.last_row).collect();
             work.unhide.entry(t.sheet).or_default().extend(rows);
-            report.warnings.push(format!(
-                "表格对象「{tname}」的筛选去掉了，筛选藏起来的行都显示出来"
-            ));
+            report.warn(
+                "delete_tables",
+                k,
+                format!("表格对象「{tname}」的筛选去掉了，筛选藏起来的行都显示出来"),
+            );
         }
         work.style_note = true;
         live.retain(|n| !n.same_text(&tname));
@@ -333,24 +382,24 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
     }
 
     // 3. 改表格对象
-    for e in &req.edit_tables {
+    for (k, e) in req.edit_tables.iter().enumerate() {
         check(cancel)?;
         let i = match st.find_tab(&e.table) {
             Ok(i) => i,
             Err(why) => {
-                report.rejected.push(why);
+                report.reject(item("edit_tables", k, "", &e.table), why);
                 continue;
             }
         };
         let tname = st.tabs[i].now.name.clone();
+        let sheet = st.sheets[st.tabs[i].sheet].name.clone();
+        let it = item("edit_tables", k, &sheet, &tname);
         if !touched.insert(tname.to_lowercase()) {
-            report
-                .rejected
-                .push(format!("表格对象「{tname}」在一批里出现了两次"));
+            report.reject(it, format!("表格对象「{tname}」在一批里出现了两次"));
             continue;
         }
         if let Some(why) = blocked(&mut st, i)? {
-            report.rejected.push(why);
+            report.reject(it, why);
             continue;
         }
         match edit_one(&mut st, i, e, &live, &retired, &taken, &mut work)? {
@@ -359,31 +408,41 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
                 if let Some(now) = work.tables.get(part).and_then(|x| parse_table(x)) {
                     work.moved.insert(i, now.area);
                 }
-                report.preview.extend(done.preview);
-                report.warnings.extend(done.warnings);
+                lines(&mut report, &it, done.preview);
+                for w in done.warnings {
+                    report.warn("edit_tables", k, w);
+                }
                 if let Some(new) = &done.renamed {
                     live.retain(|n| !n.same_text(&tname));
                     live.push(new.clone());
                     retired.push(tname.clone());
+                    work.renamed_op.push((tname.clone(), k));
                 }
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => report.reject(it, why),
         }
     }
 
     // 4. 新建表格对象
-    for a in &req.add_tables {
+    for (k, a) in req.add_tables.iter().enumerate() {
         check(cancel)?;
         match add_one(&mut st, a, &live, &retired, &taken, &mut next_id, &work)? {
             Ok(done) => {
-                report.preview.extend(done.preview);
-                report.warnings.extend(done.warnings);
+                let sheet = st.sheets[done.added.sheet].name.clone();
+                let it = item("add_tables", k, &sheet, &done.name);
+                lines(&mut report, &it, done.preview);
+                for w in done.warnings {
+                    report.warn("add_tables", k, w);
+                }
                 live.push(done.name.clone());
                 taken.push((done.added.sheet, done.area));
                 work.cells.extend(done.cells);
                 work.added.push(done.added);
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => {
+                let at = a.name.clone().unwrap_or_else(|| a.range.clone());
+                report.reject(item("add_tables", k, &a.sheet, &at), why);
+            }
         }
     }
 
@@ -402,17 +461,19 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
         .collect();
     let adds = pivot::plan_adds(&mut st, req, &finals, &gone, &headers, &mut report)?;
 
-    if !report.rejected.is_empty() {
-        return Ok(report);
+    report.order(&GROUPS);
+    if report.is_rejected() {
+        return Ok(report.into_result());
     }
     write(bytes, &pkg, &mut st, work, &mut report, open)?;
-    if report.rejected.is_empty()
+    if !report.is_rejected()
         && (!gone.is_empty() || !adds.is_empty())
         && let Some(out) = report.bytes.take()
     {
         report.bytes = pivot::write(&out, open, &st, &gone, adds, &mut report)?;
     }
-    Ok(report)
+    report.order(&GROUPS);
+    Ok(report.into_result())
 }
 
 /// 这一批做完以后的表格对象：没删的（改过的照新部件）和新建的。
@@ -1492,7 +1553,7 @@ fn write(
     pkg: &Package<'_>,
     st: &mut State<'_>,
     work: Work,
-    report: &mut EditResult,
+    report: &mut Report,
     open: &Open<'_>,
 ) -> Result<()> {
     let cancel = open.cancel;
@@ -1645,20 +1706,53 @@ fn write(
             }
             (out != f).then_some(out)
         })?;
+        // 跟着改的公式挂在引起它的那一项上：先看删的表格对象，再看改名的
+        let op_of = |old: &str| -> Option<(&'static str, usize)> {
+            let low = old.to_lowercase();
+            let hit = |list: &[(String, usize)]| {
+                list.iter()
+                    .find(|(n, _)| low.contains(&n.to_lowercase()))
+                    .map(|x| x.1)
+            };
+            hit(&work.deleted_op)
+                .map(|k| ("delete_tables", k))
+                .or_else(|| hit(&work.renamed_op).map(|k| ("edit_tables", k)))
+        };
         if !stuck.is_empty() {
-            report.rejected.extend(stuck);
-            report.preview.clear();
+            for line in stuck {
+                let k = work
+                    .deleted_op
+                    .iter()
+                    .find(|(n, _)| line.contains(&format!("「{n}」")))
+                    .map(|x| x.1);
+                match k {
+                    Some(k) => report.refuse("delete_tables", k, None, line),
+                    None => report.reject_all(line),
+                }
+            }
             return Ok(());
         }
-        report.preview.extend(swept.preview());
+        for (n, (it, line)) in swept.items.into_iter().zip(&swept.lines).enumerate() {
+            if n == 50 {
+                report.summary(format!("一共改写了 {} 处公式", swept.lines.len()));
+                break;
+            }
+            let Some((op, k)) = it.before.as_deref().and_then(op_of) else {
+                continue;
+            };
+            let mut it = it;
+            it.op = op.into();
+            it.index = k;
+            report.follow(it, line.clone());
+        }
         strings.dedup();
-        report.warnings.extend(strings);
+        for w in strings {
+            report.warn_all(w);
+        }
         parts.extend(swept.parts);
     }
     if work.style_note {
-        report
-            .warnings
-            .push("表格样式的颜色不会留下（格子自己的格式留着）".into());
+        report.warn_all("表格样式的颜色不会留下（格子自己的格式留着）");
     }
 
     // 透视缓存的数据源

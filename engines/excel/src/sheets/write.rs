@@ -7,14 +7,25 @@ use super::layout::{self, Layout, Origin, State};
 use super::names::{self, NamePlan};
 use super::refs::{self, NameRef, Scope};
 use super::scan::{self, Kind, Site, set_attr};
-use crate::edit::EditResult;
 use crate::edit::ooxml::{NewCells, recalc};
+use crate::edit::{EditResult, Report};
 use crate::pkg::{Graph, NewPart, Package, Rel, Repack, dir_of, relative, rels_of, repack};
 use crate::xml::{attr, esc, esc_attr};
 use crate::{Cancel, Error, Open, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// 参数的组照清单的先后（`items` 照它排）。
+const GROUPS: [&str; 8] = [
+    "add", "delete", "rename", "move", "hide", "show", "copy", "names",
+];
+
+/// 交回前照请求的先后排好。
+fn finish(mut report: Report) -> EditResult {
+    report.order(&GROUPS);
+    report.into_result()
+}
 
 const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -264,7 +275,8 @@ struct Collector<'a> {
     used_names: Vec<(usize, String)>,
     /// 字符串里写着要改名、要删的名称：(第几个名称, 哪一处)。
     name_strings: Vec<(usize, String)>,
-    names_changed: usize,
+    /// 名称跟着改的：(在哪张表上，原来的第几张；没有是整份的, 第几个名称)。
+    names_changed: Vec<(Option<usize>, usize)>,
     deleted: &'a HashSet<usize>,
     renamed: &'a HashMap<usize, String>,
     /// 要删的表上的表格对象：小写名字 → 哪张表。
@@ -274,7 +286,8 @@ struct Collector<'a> {
     indirect: usize,
     /// 字符串里写着要删、要改名的表名（`HYPERLINK("#表!A1")`）：(哪张表, 哪一处)。
     in_strings: Vec<(usize, String)>,
-    changed: usize,
+    /// 表名跟着改的：(在哪张表上, 改名的是原来的第几张)。
+    changed: Vec<(Option<usize>, usize)>,
 }
 
 impl Collector<'_> {
@@ -316,12 +329,19 @@ impl Collector<'_> {
             }
         }
         let this = &*self;
+        let mut first = None;
         let out = refs::names_renamed(text, this.name_list, &mut |r| {
-            this.name_of(r, ctx)
-                .and_then(|n| this.plan.renamed.get(&n).cloned())
+            let n = this.name_of(r, ctx)?;
+            let new = this.plan.renamed.get(&n).cloned();
+            if new.is_some() && first.is_none() {
+                first = Some(n);
+            }
+            new
         });
-        if out.is_some() {
-            self.names_changed += 1;
+        if out.is_some()
+            && let Some(n) = first
+        {
+            self.names_changed.push((ctx, n));
         }
         out
     }
@@ -362,7 +382,17 @@ impl Collector<'_> {
         }
         let out = refs::renamed(named.as_deref().unwrap_or(text), &|n| self.map(n));
         if out.is_some() {
-            self.changed += 1;
+            // 记到这一处点到的第一张改名的表上
+            let hit = s
+                .prefixes
+                .iter()
+                .flat_map(|p| p.names.iter())
+                .filter_map(|n| self.find(n))
+                .find(|i| self.renamed.contains_key(i))
+                .or_else(|| self.renamed.keys().min().copied());
+            if let Some(i) = hit {
+                self.changed.push((ctx, i));
+            }
         }
         out.or(named)
     }
@@ -385,7 +415,7 @@ impl Collector<'_> {
                 }
                 let new = self.renamed.get(&i).cloned();
                 if new.is_some() {
-                    self.changed += 1;
+                    self.changed.push((ctx, i));
                 }
                 new
             }
@@ -407,7 +437,7 @@ impl Collector<'_> {
                 }
                 let new = self.plan.renamed.get(&n).cloned();
                 if new.is_some() {
-                    self.names_changed += 1;
+                    self.names_changed.push((ctx, n));
                 }
                 new
             }
@@ -436,12 +466,12 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         .map_or_else(|| "xl/workbook.xml".to_string(), |r| r.target.clone());
     let wb_xml = pkg.read(&wb_path)?.ok_or_else(damaged)?;
     let mut wb = parse_workbook(&wb_xml)?;
-    let mut report = EditResult::default();
     if wb.lock {
-        report.rejected.push(
-            "工作簿设了结构保护，不能增删、改名、挪动、隐藏工作表；请用户在 Excel 里取消「保护工作簿」再试".into(),
+        let mut report = Report::default();
+        report.reject_all(
+            "工作簿设了结构保护，不能增删、改名、挪动、隐藏工作表；请用户在 Excel 里取消「保护工作簿」再试",
         );
-        return Ok(report);
+        return Ok(report.into_result());
     }
     let graph = pkg.graph()?;
     check(cancel)?;
@@ -459,13 +489,11 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     }
     let entries = &wb.entries;
     let old: Vec<(String, State)> = entries.iter().map(|e| (e.name.clone(), e.state)).collect();
-    let layout = match layout::plan(&old, req) {
+    let mut layout = match layout::plan(&old, req) {
         Ok(l) => l,
-        Err(rejected) => {
-            report.rejected = rejected;
-            return Ok(report);
-        }
+        Err(rejected) => return Ok(finish(rejected)),
     };
+    let mut report = std::mem::take(&mut layout.report);
     let old_index: HashMap<String, usize> = entries
         .iter()
         .enumerate()
@@ -485,21 +513,16 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         NamePlan::default()
     } else {
         if !req.delete.is_empty() || !req.copy.is_empty() {
-            report.rejected.push(
-                "names 不能和删表（delete）、复制表（copy）同一批：局部名称会跟着表删、跟着表复制，请分两批提交".into(),
+            report.reject_all(
+                "names 不能和删表（delete）、复制表（copy）同一批：局部名称会跟着表删、跟着表复制，请分两批提交",
             );
-            return Ok(report);
+            return Ok(finish(report));
         }
         let sheet_names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-        let plan = names::plan(
-            &existing,
-            &sheet_names,
-            &req.names,
-            &layout,
-            &mut report.rejected,
-        );
-        if !report.rejected.is_empty() {
-            return Ok(report);
+        let mut plan = names::plan(&existing, &sheet_names, &req.names, &layout);
+        report.append(std::mem::take(&mut plan.report));
+        if report.is_rejected() {
+            return Ok(finish(report));
         }
         plan
     };
@@ -527,8 +550,8 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         &mut report,
     )?;
     copy_problems(req, entries, &layout, &graph, &mut report);
-    if !report.rejected.is_empty() {
-        return Ok(report);
+    if report.is_rejected() {
+        return Ok(finish(report));
     }
 
     // 各处的表名：查删表被谁用到、跨几张表的引用，改名时换掉
@@ -541,7 +564,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         plan: &name_plan,
         used_names: vec![],
         name_strings: vec![],
-        names_changed: 0,
+        names_changed: vec![],
         deleted: &layout.deleted,
         renamed: &layout.renamed,
         tables: &gone.tables,
@@ -549,7 +572,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         three_d: vec![],
         indirect: 0,
         in_strings: vec![],
-        changed: 0,
+        changed: vec![],
     };
     let reorders = !req.rename.is_empty()
         || !req.delete.is_empty()
@@ -602,7 +625,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         names_changed,
         ..
     } = col;
-    refuse_used(&gone.list, &used, entries, &mut report);
+    refuse_used(&gone.list, &used, entries, &layout, &mut report);
     refuse_used_names(&name_plan, &used_names, &name_list, &mut report);
     refuse_spans(&three_d, &layout, entries, &mut report);
 
@@ -615,10 +638,8 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     let mut cells = match NewCells::new(styles_xml.as_deref(), wb.date1904) {
         Ok(c) => c,
         Err(why) => {
-            report
-                .rejected
-                .push(format!("样式表读不懂（{why}），加不了新表"));
-            return Ok(report);
+            report.reject_all(format!("样式表读不懂（{why}），加不了新表"));
+            return Ok(finish(report));
         }
     };
     let new_names = NewNames {
@@ -636,9 +657,9 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         &mut report,
     )?;
     check(cancel)?;
-    if !report.rejected.is_empty() {
-        report.rejected.dedup();
-        return Ok(report);
+    if report.is_rejected() {
+        report.dedup_rejected();
+        return Ok(finish(report));
     }
 
     let view_tags: Vec<&str> = wb.views.iter().map(|&(a, b)| &wb_xml[a..b]).collect();
@@ -740,19 +761,77 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         cancel,
     )?;
 
-    report.preview = preview(req, entries, &layout, changed);
-    let order = report.preview.pop();
-    report.preview.extend(name_plan.preview.iter().cloned());
-    if names_changed > 0 {
-        report.preview.push(format!(
-            "公式、条件格式、图表等 {names_changed} 处里的名称跟着改了"
-        ));
-    }
-    report.preview.extend(order);
+    preview(req, entries, &layout, &changed, &mut report);
+    name_follows(&name_plan, &name_list, entries, &names_changed, &mut report);
+    report.order(&GROUPS);
+    let order: Vec<String> = layout
+        .sheets
+        .iter()
+        .map(|s| match s.state {
+            State::Visible => s.name.clone(),
+            _ => format!("{}（隐藏）", s.name),
+        })
+        .collect();
+    report.summary(format!("改完以后表的顺序：{}", order.join("、")));
     warn_strings(req, entries, &layout, indirect, &in_strings, &mut report);
     warn_names(&name_plan, &name_list, indirect, &name_strings, &mut report);
     report.bytes = Some(out);
-    Ok(report)
+    Ok(report.into_result())
+}
+
+/// 跟着改的按在哪张表上并成一条：(在哪张表上, 几处)，整份的放最后。
+fn by_host(hits: impl Iterator<Item = Option<usize>>) -> Vec<(Option<usize>, u64)> {
+    let mut count: BTreeMap<(bool, usize), u64> = BTreeMap::new();
+    for h in hits {
+        *count.entry((h.is_none(), h.unwrap_or(0))).or_default() += 1;
+    }
+    count
+        .into_iter()
+        .map(|((none, i), n)| ((!none).then_some(i), n))
+        .collect()
+}
+
+/// 「表「汇总」里 3 处」；整份的（定义的名称、没在哪张表上的图表这类）写「工作簿里」。
+fn host_text(entries: &[Entry], host: Option<usize>, n: u64) -> (String, String) {
+    match host {
+        Some(i) => (
+            entries[i].name.clone(),
+            format!("表「{}」里 {n} 处", entries[i].name),
+        ),
+        None => (
+            String::new(),
+            format!("工作簿里 {n} 处（定义的名称、图表这类）"),
+        ),
+    }
+}
+
+/// 名称改名后公式里跟着改的：一张表一条，挂在那一项名称上。
+fn name_follows(
+    plan: &NamePlan,
+    name_list: &[String],
+    entries: &[Entry],
+    changed: &[(Option<usize>, usize)],
+    report: &mut Report,
+) {
+    let mut ks: Vec<usize> = changed.iter().map(|c| c.1).collect();
+    ks.sort_unstable();
+    ks.dedup();
+    for k in ks {
+        let (Some(&j), Some(new)) = (plan.ops.get(&k), plan.renamed.get(&k)) else {
+            continue;
+        };
+        let old = &name_list[k];
+        for (host, n) in by_host(changed.iter().filter(|c| c.1 == k).map(|c| c.0)) {
+            let (at, place) = host_text(entries, host, n);
+            report.follow(
+                layout::item("names", j, &at)
+                    .before(old.clone())
+                    .after(new.clone())
+                    .many(n),
+                format!("{place}的名称「{old}」跟着改成「{new}」"),
+            );
+        }
+    }
 }
 
 /// 删表要去掉的：要删的表上的表格对象（小写名字 → 哪张表）、要删的表（照号排）、计算链的关系、只有它们用到的部件。
@@ -771,7 +850,7 @@ fn removals(
     layout: &Layout,
     wb_path: &str,
     wb_rels: &[Rel],
-    report: &mut EditResult,
+    report: &mut Report,
 ) -> Result<Removals> {
     let deleted_parts: HashSet<String> = layout
         .deleted
@@ -785,21 +864,28 @@ fn removals(
         let Some(part) = &entries[i].part else {
             continue;
         };
+        let it = || layout::item("delete", layout.deleted_op[&i], &entries[i].name);
         for rel in graph.rels.get(part).into_iter().flatten() {
             if rel.external {
                 continue;
             }
             if rel.kind == "pivotTable" {
-                report.rejected.push(format!(
-                    "{}上有数据透视表，删不了；请用户在 Excel 里删",
-                    entries[i].label()
-                ));
+                report.reject(
+                    it(),
+                    format!(
+                        "{}上有数据透视表，删不了；请用户在 Excel 里删",
+                        entries[i].label()
+                    ),
+                );
             } else if !DELETABLE.contains(&rel.kind.as_str()) {
-                report.rejected.push(format!(
-                    "{}上有 Excel 的「{}」对象，删不了；请用户在 Excel 里删",
-                    entries[i].label(),
-                    rel.kind
-                ));
+                report.reject(
+                    it(),
+                    format!(
+                        "{}上有 Excel 的「{}」对象，删不了；请用户在 Excel 里删",
+                        entries[i].label(),
+                        rel.kind
+                    ),
+                );
             } else if rel.kind == "table"
                 && let Some(xml) = pkg.read(&rel.target)?
                 && let Some(name) = table_name(&xml)
@@ -840,14 +926,13 @@ fn copy_problems(
     entries: &[Entry],
     layout: &Layout,
     graph: &Graph,
-    report: &mut EditResult,
+    report: &mut Report,
 ) {
     for (k, c) in req.copy.iter().enumerate() {
         let e = &entries[layout.copy_source[k]];
+        let it = || layout::item("copy", k, &e.name).after(c.name.clone());
         if !e.has_cells() || e.part.is_none() {
-            report
-                .rejected
-                .push(format!("{}不是普通工作表，复制不了", e.label()));
+            report.reject(it(), format!("{}不是普通工作表，复制不了", e.label()));
             continue;
         }
         let mut why: Vec<String> = vec![];
@@ -876,12 +961,15 @@ fn copy_problems(
             }
         }
         if !why.is_empty() {
-            report.rejected.push(format!(
-                "{}有{}，复制不了（这一版不复制它们）；复制出来的「{}」请用户在 Excel 里做",
-                e.label(),
-                why.join("、"),
-                c.name
-            ));
+            report.reject(
+                it(),
+                format!(
+                    "{}有{}，复制不了（这一版不复制它们）；复制出来的「{}」请用户在 Excel 里做",
+                    e.label(),
+                    why.join("、"),
+                    c.name
+                ),
+            );
         }
     }
 }
@@ -959,7 +1047,8 @@ fn refuse_used(
     deleted: &[usize],
     used: &[(usize, String)],
     entries: &[Entry],
-    report: &mut EditResult,
+    layout: &Layout,
+    report: &mut Report,
 ) {
     for &i in deleted {
         let mut places: Vec<&str> = used
@@ -984,10 +1073,13 @@ fn refuse_used(
         } else {
             String::new()
         };
-        report.rejected.push(format!(
-            "{}被别处用到，删不了：{shown}{more}；先改掉这些引用再删",
-            entries[i].label()
-        ));
+        report.reject(
+            layout::item("delete", layout.deleted_op[&i], &entries[i].name),
+            format!(
+                "{}被别处用到，删不了：{shown}{more}；先改掉这些引用再删",
+                entries[i].label()
+            ),
+        );
     }
 }
 
@@ -996,7 +1088,7 @@ fn refuse_used_names(
     plan: &NamePlan,
     used: &[(usize, String)],
     name_list: &[String],
-    report: &mut EditResult,
+    report: &mut Report,
 ) {
     let mut deleted: Vec<usize> = plan.deleted.iter().copied().collect();
     deleted.sort_unstable();
@@ -1023,10 +1115,15 @@ fn refuse_used_names(
         } else {
             String::new()
         };
-        report.rejected.push(format!(
-            "定义的名称「{}」被别处用到，删不了：{shown}{more}；先改掉这些引用再删",
-            name_list[k]
-        ));
+        report.refuse(
+            "names",
+            plan.ops[&k],
+            None,
+            format!(
+                "定义的名称「{}」被别处用到，删不了：{shown}{more}；先改掉这些引用再删",
+                name_list[k]
+            ),
+        );
     }
 }
 
@@ -1036,13 +1133,13 @@ fn warn_names(
     name_list: &[String],
     indirect: usize,
     in_strings: &[(usize, String)],
-    report: &mut EditResult,
+    report: &mut Report,
 ) {
     if !plan.touches_formulas() {
         return;
     }
     if indirect > 0 {
-        report.warnings.push(format!(
+        report.warn_all(format!(
             "有 {indirect} 处公式用了 INDIRECT：写在字符串里的名称没跟着改，请用户核对"
         ));
     }
@@ -1059,12 +1156,16 @@ fn warn_names(
             Some(new) => format!("没跟着改成「{new}」"),
             None => "名称删掉后会失效".into(),
         };
-        report.warnings.push(format!(
-            "有 {} 处字符串里写着名称「{}」（如{}）：{what}，请用户核对",
-            places.len(),
-            name_list[k],
-            places[0]
-        ));
+        report.warn(
+            "names",
+            plan.ops[&k],
+            format!(
+                "有 {} 处字符串里写着名称「{}」（如{}）：{what}，请用户核对",
+                places.len(),
+                name_list[k],
+                places[0]
+            ),
+        );
     }
 }
 
@@ -1073,7 +1174,7 @@ fn refuse_spans(
     three_d: &[(usize, usize, String)],
     layout: &Layout,
     entries: &[Entry],
-    report: &mut EditResult,
+    report: &mut Report,
 ) {
     let mut seen_3d = HashSet::new();
     for (a, b, label) in three_d {
@@ -1092,7 +1193,7 @@ fn refuse_spans(
             _ => true, // 端点被删的已在上面拒绝
         };
         if !same && seen_3d.insert(label.clone()) {
-            report.rejected.push(format!(
+            report.reject_all(format!(
                 "{label}跨几张表引用（「{}」到「{}」），这批改动会改变它包含哪些表；请先改掉这个引用",
                 entries[*a].name, entries[*b].name
             ));
@@ -1116,12 +1217,13 @@ fn new_sheet_rows(
     names: &NewNames<'_>,
     cells: &mut NewCells,
     cancel: Option<&Cancel>,
-    report: &mut EditResult,
+    report: &mut Report,
 ) -> Result<Vec<String>> {
     let final_names: HashSet<String> = layout.sheets.iter().map(|s| key(&s.name)).collect();
     let mut new_rows: Vec<String> = vec![];
-    for a in &req.add {
+    for (k, a) in req.add.iter().enumerate() {
         check(cancel)?;
+        let it = || layout::item("add", k, &a.name);
         let mut rows = a.rows.clone();
         let mut ok = true;
         for value in rows.iter_mut().flatten() {
@@ -1132,18 +1234,22 @@ fn new_sheet_rows(
                 for n in &p.names {
                     match old_index.get(&key(n)) {
                         Some(i) if layout.deleted.contains(i) => {
-                            report
-                                .rejected
-                                .push(format!("新表「{}」的公式用到要删的表「{n}」", a.name));
+                            report.reject(
+                                it(),
+                                format!("新表「{}」的公式用到要删的表「{n}」", a.name),
+                            );
                             ok = false;
                         }
                         Some(_) => {}
                         None if final_names.contains(&key(n)) => {}
                         None => {
-                            report.rejected.push(format!(
-                                "新表「{}」的公式里没有叫「{n}」的表（写改之前的表名）",
-                                a.name
-                            ));
+                            report.reject(
+                                it(),
+                                format!(
+                                    "新表「{}」的公式里没有叫「{n}」的表（写改之前的表名）",
+                                    a.name
+                                ),
+                            );
                             ok = false;
                         }
                     }
@@ -1154,10 +1260,13 @@ fn new_sheet_rows(
                     if let Some(k) = name_of(old_index, names.index, &r, None)
                         && names.plan.deleted.contains(&k)
                     {
-                        report.rejected.push(format!(
-                            "新表「{}」的公式用到要删的名称「{}」",
-                            a.name, names.list[k]
-                        ));
+                        report.reject(
+                            it(),
+                            format!(
+                                "新表「{}」的公式用到要删的名称「{}」",
+                                a.name, names.list[k]
+                            ),
+                        );
                         ok = false;
                     }
                 }
@@ -1181,7 +1290,7 @@ fn new_sheet_rows(
         }
         match cells.rows(&a.name, &rows, cancel) {
             Ok(xml) => new_rows.push(xml),
-            Err(why) => report.rejected.push(format!("新表「{}」{why}", a.name)),
+            Err(why) => report.reject(it(), format!("新表「{}」{why}", a.name)),
         }
     }
     Ok(new_rows)
@@ -1223,7 +1332,7 @@ impl<'a> Tabs<'a> {
     }
 
     /// 改完以后活动的表；原来那张要删、被隐藏时提醒。
-    fn active(&self, view_tags: &[&str], entries: &[Entry], report: &mut EditResult) -> usize {
+    fn active(&self, view_tags: &[&str], entries: &[Entry], report: &mut Report) -> usize {
         let layout = self.layout;
         let old_active = view_tags
             .first()
@@ -1239,7 +1348,7 @@ impl<'a> Tabs<'a> {
                 "变了"
             };
             if why != "变了" {
-                report.warnings.push(format!(
+                report.warn_all(format!(
                     "打开时显示的表「{}」{why}，改成显示「{}」",
                     entries[old_active].name, layout.sheets[active].name
                 ));
@@ -1660,15 +1769,15 @@ fn warn_strings(
     layout: &Layout,
     indirect: usize,
     in_strings: &[(usize, String)],
-    report: &mut EditResult,
+    report: &mut Report,
 ) {
     if indirect > 0 && !req.rename.is_empty() {
-        report.warnings.push(format!(
+        report.warn_all(format!(
             "有 {indirect} 处公式用了 INDIRECT：写在字符串里的表名没跟着改，请用户核对"
         ));
     }
     if indirect > 0 && !req.delete.is_empty() {
-        report.warnings.push(format!(
+        report.warn_all(format!(
             "有 {indirect} 处公式用了 INDIRECT：字符串里拼的表名认不出，要是点到删掉的表会变成 #REF!，请用户核对"
         ));
     }
@@ -1683,19 +1792,33 @@ fn warn_strings(
             .collect();
         let first = places[0];
         let count = places.len();
-        let what = match layout.renamed.get(&i) {
-            Some(new) if !layout.deleted.contains(&i) => format!("没跟着改成「{new}」"),
-            _ => "表删掉后会失效".into(),
+        let (what, op, k) = match layout.renamed.get(&i) {
+            Some(new) if !layout.deleted.contains(&i) => (
+                format!("没跟着改成「{new}」"),
+                "rename",
+                layout.renamed_op.get(&i),
+            ),
+            _ => ("表删掉后会失效".into(), "delete", layout.deleted_op.get(&i)),
         };
-        report.warnings.push(format!(
+        let line = format!(
             "有 {count} 处字符串里写着表名「{}」（如{first}）：{what}，请用户核对",
             entries[i].name
-        ));
+        );
+        match k {
+            Some(&k) => report.warn(op, k, line),
+            None => report.warn_all(line),
+        }
     }
-    report.warnings.extend(layout.warnings.iter().cloned());
 }
 
-fn preview(req: &SheetEdit, entries: &[Entry], layout: &Layout, changed: usize) -> Vec<String> {
+/// 每一项的预览（照请求的先后，改名后面跟着各张表里跟着改的）；改完以后表的顺序由调用方最后加。
+fn preview(
+    req: &SheetEdit,
+    entries: &[Entry],
+    layout: &Layout,
+    changed: &[(Option<usize>, usize)],
+    report: &mut Report,
+) {
     let name = |s: &str| {
         let k = key(s);
         entries
@@ -1704,26 +1827,7 @@ fn preview(req: &SheetEdit, entries: &[Entry], layout: &Layout, changed: usize) 
             .or_else(|| entries.iter().find(|e| key(&e.name) == k))
             .map_or_else(|| s.to_string(), |e| e.name.clone())
     };
-    let mut out = vec![];
-    for d in &req.delete {
-        out.push(format!("删除表「{}」", name(d)));
-    }
-    for r in &req.rename {
-        out.push(format!("表「{}」改名为「{}」", name(&r.sheet), r.to));
-    }
-    if changed > 0 {
-        out.push(format!(
-            "公式、定义的名称、图表等 {changed} 处里的表名跟着改了"
-        ));
-    }
-    for (k, c) in req.copy.iter().enumerate() {
-        let pos = layout.position(Origin::Copy(k)).map_or(0, |p| p + 1);
-        out.push(format!(
-            "复制表「{}」为「{}」，放在第 {pos} 个",
-            name(&c.sheet),
-            c.name
-        ));
-    }
+    let item = layout::item;
     for (k, a) in req.add.iter().enumerate() {
         let pos = layout.position(Origin::Add(k)).map_or(0, |p| p + 1);
         let rows = if a.rows.is_empty() {
@@ -1731,27 +1835,66 @@ fn preview(req: &SheetEdit, entries: &[Entry], layout: &Layout, changed: usize) 
         } else {
             format!("{} 行", a.rows.len())
         };
-        out.push(format!("新建表「{}」（{rows}），放在第 {pos} 个", a.name));
+        report.done(
+            item("add", k, &a.name).after(format!("{rows}，第 {pos} 个")),
+            format!("新建表「{}」（{rows}），放在第 {pos} 个", a.name),
+        );
     }
-    for m in &req.moves {
-        out.push(format!("表「{}」挪到第 {} 个", name(&m.sheet), m.to));
+    for (k, d) in req.delete.iter().enumerate() {
+        let d = name(d);
+        report.done(
+            item("delete", k, &d).before(d.clone()),
+            format!("删除表「{d}」"),
+        );
     }
-    for h in &req.hide {
-        out.push(format!("隐藏表「{}」", name(h)));
+    let mut renamed: Vec<(&usize, &usize)> = layout.renamed_op.iter().collect();
+    renamed.sort_by_key(|(_, k)| **k);
+    for (&i, &k) in renamed {
+        let (old, new) = (&entries[i].name, &layout.renamed[&i]);
+        report.done(
+            item("rename", k, old)
+                .before(old.clone())
+                .after(new.clone()),
+            format!("表「{old}」改名为「{new}」"),
+        );
+        for (host, n) in by_host(changed.iter().filter(|c| c.1 == i).map(|c| c.0)) {
+            let (at, place) = host_text(entries, host, n);
+            report.follow(
+                item("rename", k, &at)
+                    .before(old.clone())
+                    .after(new.clone())
+                    .many(n),
+                format!("{place}的表名「{old}」跟着改成「{new}」"),
+            );
+        }
     }
-    for s in &req.show {
-        out.push(format!("取消隐藏表「{}」", name(s)));
+    for (k, m) in req.moves.iter().enumerate() {
+        let m_name = name(&m.sheet);
+        report.done(
+            item("move", k, &m_name).after(format!("第 {} 个", m.to)),
+            format!("表「{m_name}」挪到第 {} 个", m.to),
+        );
     }
-    let order: Vec<String> = layout
-        .sheets
-        .iter()
-        .map(|s| match s.state {
-            State::Visible => s.name.clone(),
-            _ => format!("{}（隐藏）", s.name),
-        })
-        .collect();
-    out.push(format!("改完以后表的顺序：{}", order.join("、")));
-    out
+    for (op, list, what) in [
+        ("hide", &req.hide, "隐藏表"),
+        ("show", &req.show, "取消隐藏表"),
+    ] {
+        for (k, h) in list.iter().enumerate() {
+            // 本来就是那样的已经记过（text 是提醒）
+            if !report.has(op, k) {
+                let h = name(h);
+                report.done(item(op, k, &h), format!("{what}「{h}」"));
+            }
+        }
+    }
+    for (k, c) in req.copy.iter().enumerate() {
+        let pos = layout.position(Origin::Copy(k)).map_or(0, |p| p + 1);
+        let from = name(&c.sheet);
+        report.done(
+            item("copy", k, &from).after(c.name.clone()),
+            format!("复制表「{from}」为「{}」，放在第 {pos} 个", c.name),
+        );
+    }
 }
 
 /// 表格对象部件里的名字（`displayName`，没有就 `name`）。

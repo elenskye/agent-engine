@@ -192,7 +192,9 @@ fn a_workbook_without_names_gets_defined_names_in_schema_order() {
         result
             .preview
             .iter()
-            .any(|l| l.contains("处里的名称跟着改了"))
+            .any(|l| l.contains("的名称「系数」跟着改成「倍数」")),
+        "{:?}",
+        result.preview
     );
     // 删的时候说出表格对象
     let why = rejected(&used, &names(vec![delete("系数", "")]));
@@ -256,10 +258,20 @@ fn renaming_follows_into_cells_rules_links_names_and_charts() {
             .contains("<definedName name=\"税率\">0.13*COUNT(成绩)</definedName>")
     );
     assert!(listed(&out).iter().any(|n| n.0 == "成绩"));
+    // 跟着改的一张表一条（整份的名称写「工作簿里」），一共 5 处，都挂在改名那一项上
+    let follow: Vec<_> = result.items.iter().filter(|i| i.follow).collect();
+    assert_eq!(
+        follow.iter().map(|i| i.count.unwrap_or(1)).sum::<u64>(),
+        5,
+        "{:?}",
+        result.preview
+    );
+    assert!(follow.iter().all(|i| i.op == "names" && i.index == 0));
     assert!(
         result
             .preview
-            .contains(&"公式、条件格式、图表等 5 处里的名称跟着改了".to_string()),
+            .iter()
+            .any(|l| l.starts_with("表「名单」里") && l.ends_with("的名称「分数」跟着改成「成绩」")),
         "{:?}",
         result.preview
     );

@@ -2,11 +2,12 @@
 //! 写出部件。引擎只写定义：缓存设成打开时刷新、不带数据，从不汇总；筛选选值、日期分组只读数据源的一列。
 //! 部件的写法见 `docs/design.md` §7.7，选型见 `docs/decisions/0015`。核对在 `verify/pivots.rs`（不调这里）。
 
+use super::apply::item;
 use super::apply::{State, check, meets, parse_range};
 use super::names::SameText;
 use super::{AddPivot, TableRequest};
 use crate::addr::{Area, MAX_ROW, cell_name, parse_cell};
-use crate::edit::EditResult;
+use crate::edit::Report;
 use crate::edit::ooxml::Put;
 use crate::error::Result;
 use crate::pkg::{
@@ -230,11 +231,11 @@ pub(super) fn read_parts(
 pub(super) fn plan_deletes(
     st: &mut State<'_>,
     req: &TableRequest,
-    report: &mut EditResult,
+    report: &mut Report,
     cells: &mut Vec<(String, u32, u32, Put)>,
 ) -> Result<Vec<usize>> {
     let mut gone: Vec<usize> = vec![];
-    for d in &req.delete_pivots {
+    for (j, d) in req.delete_pivots.iter().enumerate() {
         check(st.cancel)?;
         let want = d.pivot.trim();
         let mut hits: Vec<usize> = (0..st.pivots.len())
@@ -247,7 +248,7 @@ pub(super) fn plan_deletes(
         let k = match hits.as_slice() {
             [k] => *k,
             [] => {
-                report.rejected.push(missing(st, want));
+                report.reject(item("delete_pivots", j, on, want), missing(st, want));
                 continue;
             }
             _ => {
@@ -255,37 +256,44 @@ pub(super) fn plan_deletes(
                     .iter()
                     .map(|&k| st.sheets[st.pivots[k].sheet].name.as_str())
                     .collect();
-                report.rejected.push(format!(
-                    "几张表上都有叫「{want}」的透视表（「{}」）：写 sheet 说是哪张",
-                    sheets.join("」「")
-                ));
+                report.reject(
+                    item("delete_pivots", j, on, want),
+                    format!(
+                        "几张表上都有叫「{want}」的透视表（「{}」）：写 sheet 说是哪张",
+                        sheets.join("」「")
+                    ),
+                );
                 continue;
             }
         };
         let p = &st.pivots[k];
         let (name, si, area, linked) = (p.name.clone(), p.sheet, p.area(), p.linked);
         let sheet = st.sheets[si].name.clone();
+        let it = item("delete_pivots", j, &sheet, &name);
         if gone.contains(&k) {
-            report
-                .rejected
-                .push(format!("透视表「{name}」在一批里出现了两次"));
+            report.reject(it, format!("透视表「{name}」在一批里出现了两次"));
             continue;
         }
         if linked {
-            report.rejected.push(format!(
-                "透视表「{name}」连着数据透视图、切片器或日程表：请用户在 Excel 里先删掉它们"
-            ));
+            report.reject(
+                it,
+                format!(
+                    "透视表「{name}」连着数据透视图、切片器或日程表：请用户在 Excel 里先删掉它们"
+                ),
+            );
             continue;
         }
         if st.sheet(si)?.protected {
-            report.rejected.push(format!(
-                "表「{sheet}」设了保护，不能删上面的透视表「{name}」"
-            ));
+            report.reject(
+                it,
+                format!("表「{sheet}」设了保护，不能删上面的透视表「{name}」"),
+            );
             continue;
         }
-        report
-            .preview
-            .push(format!("删了透视表「{name}」，清掉了「{sheet}」{area}"));
+        report.done(
+            it.before(area.to_string()),
+            format!("删了透视表「{name}」，清掉了「{sheet}」{area}"),
+        );
         cells.push((
             sheet.clone(),
             area.first_col,
@@ -310,9 +318,11 @@ pub(super) fn plan_deletes(
             .take(5)
             .collect();
         for u in users {
-            report.warnings.push(format!(
-                "{u} 用 GETPIVOTDATA 取透视表「{name}」的数，删了以后会出错（#REF!）"
-            ));
+            report.warn(
+                "delete_pivots",
+                j,
+                format!("{u} 用 GETPIVOTDATA 取透视表「{name}」的数，删了以后会出错（#REF!）"),
+            );
         }
         gone.push(k);
     }
@@ -416,17 +426,21 @@ pub(super) fn plan_adds(
     tables: &[TableGeom],
     gone: &[usize],
     headers: &HashMap<(usize, u32, u32), String>,
-    report: &mut EditResult,
+    report: &mut Report,
 ) -> Result<Adds> {
     let mut adds = Adds::default();
     let mut new_sheets: Vec<String> = vec![];
-    for a in &req.add_pivots {
+    for (j, a) in req.add_pivots.iter().enumerate() {
         check(st.cancel)?;
         match plan_one(st, a, tables, gone, headers, &adds.list, &new_sheets)? {
             Ok((p, text)) => {
-                report.preview.push(text);
+                let sheet = match &p.target {
+                    Target::New { name, .. } => name.clone(),
+                    Target::Old(i) => st.sheets[*i].name.clone(),
+                };
+                report.done(item("add_pivots", j, &sheet, &p.name), text);
                 if !req.recalc {
-                    report.warnings.push(format!(
+                    report.warn("add_pivots", j, format!(
                         "透视表「{}」的格子要 Excel 打开时刷新才有数（引擎不汇总）；要现在看结果写 recalc=true",
                         p.name
                     ));
@@ -436,7 +450,11 @@ pub(super) fn plan_adds(
                 }
                 adds.list.push(p);
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => {
+                let at = a.name.clone().unwrap_or_default();
+                let sheet = a.sheet.clone().unwrap_or_default();
+                report.reject(item("add_pivots", j, &sheet, &at), why);
+            }
         }
     }
     // 自定义数字格式登记进样式表
@@ -466,9 +484,8 @@ pub(super) fn plan_adds(
                 }
                 adds.styles = part.zip(new);
             }
-            None => report.rejected.push(
-                "值字段的 number_format 要登记进样式表，这份文件的样式表读不懂（或没有）：先不写 number_format"
-                    .into(),
+            None => report.reject_all(
+                "值字段的 number_format 要登记进样式表，这份文件的样式表读不懂（或没有）：先不写 number_format",
             ),
         }
     }
@@ -1575,7 +1592,7 @@ pub(super) fn write(
     st: &State<'_>,
     gone: &[usize],
     adds: Adds,
-    report: &mut EditResult,
+    report: &mut Report,
 ) -> Result<Option<Vec<u8>>> {
     let cancel = open.cancel;
     let new_sheets: Vec<crate::sheets::AddSheet> = adds
@@ -1596,7 +1613,9 @@ pub(super) fn write(
     } else {
         let done = crate::sheets::add_blank(bytes, open, new_sheets)?;
         if !done.rejected.is_empty() {
-            report.rejected.extend(done.rejected);
+            for why in done.rejected {
+                report.reject_all(why);
+            }
             return Ok(None);
         }
         base = done.bytes.ok_or_else(damaged)?;

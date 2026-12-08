@@ -188,6 +188,66 @@ fn rules_and_names_ending_where_rows_go_grow_into_them() {
 }
 
 #[test]
+fn rows_and_columns_in_one_batch_move_rules_and_names_both_ways() {
+    // 0017：同一批既加行又加列，名称、条件格式、数据验证两个方向都扩；没扩、扩错拦得住
+    let source = book(
+        r#"<conditionalFormatting sqref="B2:C6"><cfRule type="expression" priority="1" dxfId="0"><formula>B2&gt;15</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="whole" sqref="A2:A6"><formula1>0</formula1></dataValidation></dataValidations>"#,
+        r#"<definedName name="数">表!$A$2:$C$6</definedName>"#,
+    );
+    let request = Edit {
+        add_rows: vec![add_rows(6, 1)],
+        add_cols: vec![AddCols {
+            sheet: "表".into(),
+            after: "C".into(),
+            from_row: 1,
+            cols: vec![vec!["x".into()]],
+        }],
+        ..Edit::default()
+    };
+    let (out, warnings) = edited(&source, &request);
+    assert!(warnings.contains(&"定义的名称「数」（表!$A$2:$C$6）的范围扩进了新行".to_string()));
+    assert!(warnings.contains(&"定义的名称「数」（表!$A$2:$C$6）的范围扩进了新列".to_string()));
+    let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(xml.contains(r#"sqref="B2:D7""#), "{xml}");
+    assert!(xml.contains(r#"sqref="A2:A7""#), "{xml}");
+    assert!(
+        part(&out, "xl/workbook.xml")
+            .unwrap()
+            .contains(">表!$A$2:$D$7<")
+    );
+    caught(
+        &source,
+        &tampered(&out, "xl/workbook.xml", "$A$2:$D$7", "$A$2:$D$6"),
+        &request,
+    );
+    caught(
+        &source,
+        &tampered(&out, "xl/worksheets/sheet1.xml", "B2:D7", "B2:C7"),
+        &request,
+    );
+
+    // 加列又删行：删的行在范围里，范围缩；列照样扩
+    let request = Edit {
+        add_cols: vec![AddCols {
+            sheet: "表".into(),
+            after: "C".into(),
+            from_row: 1,
+            cols: vec![vec!["x".into()]],
+        }],
+        delete_rows: vec![delete_rows(&[3])],
+        ..Edit::default()
+    };
+    let (out, _) = edited(&source, &request);
+    let xml = part(&out, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(xml.contains(r#"sqref="B2:D5""#), "{xml}");
+    assert!(
+        part(&out, "xl/workbook.xml")
+            .unwrap()
+            .contains(">表!$A$2:$D$5<")
+    );
+}
+
+#[test]
 fn page_breaks_follow_the_row_below_them() {
     let source = book(
         r#"<rowBreaks count="3" manualBreakCount="3"><brk id="2" max="16383" man="1"/><brk id="3" max="16383" man="1"/><brk id="5" max="16383" man="1"/></rowBreaks><colBreaks count="1" manualBreakCount="1"><brk id="1" max="1048575" man="1"/></colBreaks>"#,

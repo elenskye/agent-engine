@@ -1193,6 +1193,11 @@ impl Sheets<'_> {
                         let Some((value, formula)) = expect_cell(value, None, date1904) else {
                             continue;
                         };
+                        // 新行的值照改之前的列排，同一批增删的列照常换算（`0017`）
+                        let old_col = c as u32 + 1;
+                        let col = here_cols
+                            .map_or(Some(old_col), |l| l.place(At::Old(old_col)))
+                            .ok_or(Error::VerifyFailed)?;
                         let formula = formula.map(|f| {
                             let f = moved(
                                 &f,
@@ -1200,15 +1205,15 @@ impl Sheets<'_> {
                                 &Where {
                                     here: Some(name),
                                     at: Some(at),
-                                    at_col: None,
+                                    at_col: here_cols.map(|_| At::Old(old_col)),
                                     own: Some((after, count)),
                                     own_col: None,
                                     grow: true,
                                 },
                             );
-                            plan.renamed(f, Some(name), Some((after, c as u32 + 1)))
+                            plan.renamed(f, Some(name), Some((after, old_col)))
                         });
-                        expected.insert((row, c as u32 + 1), (value, formula));
+                        expected.insert((row, col), (value, formula));
                     }
                 }
             }
@@ -1236,7 +1241,7 @@ impl Sheets<'_> {
                                 plan,
                                 &Where {
                                     here: Some(name),
-                                    at: None,
+                                    at: here_rows.map(|_| At::Old(from_row + j as u32)),
                                     at_col: Some(at),
                                     own: None,
                                     own_col: Some((after, count)),

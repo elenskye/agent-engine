@@ -43,6 +43,7 @@
 | `excel_calc` | 1.2.0 | 借本机 Excel 重算整份，列出公式格算好的值（§14） | `file`、`sheet`、`only_errors`、`limit`（默认 100，上限 1000）、`max_chars` | 一共几个公式格、几格出错、几格和文件里存的不一样；每格「「表」格子 =公式 → 值（文件里存的 X）」，出错的排最前 | 只读 |
 | `excel_pages` | 1.2.0 | 借本机 Excel 按打印的样子排页，交回页图（§14） | `file`、`sheet`、`pages`（`"2-4"`，要和 `sheet` 一起）、`limit`（默认 4，上限 20）、`max_side`、`format`（`jpeg` / `png`） | 每张表几页；页图作附件（`预算-1.jpg`）；页上有 `##` 的标出来；没交完时 `next` 给接着要的 `sheet`、`pages` | 只读 |
 
+- 改文件的七个工具（`excel_edit`、`excel_create`、`excel_format`、`excel_sheet`、`excel_chart`、`excel_image`、`excel_table`）的结果都有 `items`：每处改动一条，给 App 做确认卡片（1.2.0 第 6 期，§7.9）。
 - `excel_read`、`excel_find`、`excel_edit`、`excel_create`、`excel_table` 有参数 `recalc`（默认 `false`，1.2.0）：借 Excel 重算后再读、再找，改完、建完把变了的公式格放进结果（§14）；`excel_table` 另把透视表刷新后的格子读回（§7.7）。
 - 增删列并进 `excel_edit`（`add_cols`、`delete_cols`），和增删行一个写法（`docs/decisions/0008`）。
 - 表格对象、透视表里的数据由 `excel_outline` 列出、`excel_read` 的 `table` 参数读；有表格对象的表能增删行（`docs/decisions/0011`）。1.2.0 第 4 期起：建、改、删归 `excel_table`，表格里增删列、改列名、有透视表的表增删行列归 `excel_edit`（§7.7，`docs/decisions/0015`）。
@@ -105,7 +106,7 @@ verify::against_calamine(&bytes, &book)?;   // Vec<Problem>：另一个读法逐
 改与建（1.1.0）：
 
 ```rust
-edit::edit(&bytes, &open, &request)?;             // EditResult { preview, rejected, warnings, bytes }；check_only 只预览
+edit::edit(&bytes, &open, &request)?;             // EditResult { preview, rejected, warnings, items, bytes }；check_only 只预览；items 见 §7.9
 edit::create_limited(&sheets, &limits, cancel)?;  // 新建 .xlsx，同一种结果；edit::create 用默认上限
 format::format(&bytes, &open, &request)?;         // 设格式（§7.1）；format::look、format::layout 读现在的样子
 sheets::edit(&bytes, &open, &request)?;           // 工作表（§7.2）
@@ -225,7 +226,7 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **改名跟着改的**：所有表的公式、条件格式和数据验证、超链接位置、定义的名称、图表的 `c:f`、透视缓存的 `worksheetSource`、表格对象的计算列、图形和控件的链接；要加引号的加（`'预算 表'!A1`，`'` 写成 `''`）；字符串里的不改：有 INDIRECT，或字符串里写着「表名!」（`HYPERLINK("#表!A1")`）就提醒，删表时也提醒。
 - **跟着顺序走的**：`localSheetId`、`activeTab`、`firstSheet`、`tabSelected`、`docProps/app.xml` 的表名清单（认不出就整段去掉，Excel 存的时候会重写）。打开时显示的表被删、被隐藏时改成第一张显示的，并提醒。
 - **删**：被别的表、定义的名称、图表、透视表、超链接用到就拒绝，列出前几处；只归这张表的部件（图表页的 drawing、chart、打印设置这类，从关系图上算）一起删掉，还被别处用的留着；它的局部名称一起删。
-- **复制**：只复制普通工作表的 XML 和打印设置，去掉 `codeName`、`tabSelected`；有图表、图片、批注、控件、表格对象、透视表的拒绝；局部名称（打印区域）复制一份给新表。
+- **复制**：复制工作表的 XML 和打印设置，去掉 `codeName`、`tabSelected`；局部名称（打印区域）复制一份给新表。图表、图片、备注、表格对象一起复制，透视表、新式批注、控件这些拒绝（1.2.0 第 6 期，§7.9）。
 - **新建**：`rows` 的值和 `excel_edit` 一样认，写进新的 `sheetN.xml`；日期、百分比要的样式加进 `styles.xml`。
 - **拒绝的**：工作簿设了结构保护；同一张表在一批里既删又做别的；重名、名字不合规矩；挪到同一个位置；删光或隐藏光；跨几张表的引用（`一月:三月!A1`）的头尾或中间被删、被挪、或有新表插进去。
 - **定义的名称**（`names`，1.2.0）：
@@ -383,6 +384,46 @@ v0.2 Phase 4 定的，细节和原因见 `docs/decisions/0004`。
 - **核对**：见 `0016`「独立核对」。`tests/rules.rs` 的 `WRITERS` 加 `drawing`、`image::apply`、`image::model`、`image::probe`、`chart::combo`、`chart::style`。
 - **概况的 `images`**：`Outline` 加 `images: Vec<ImageInfo>`（`sheet`、`image`、`name`、`alt`、`format`、`width`、`height`、`shown_width`、`shown_height`、`at`、`grouped`、`linked`），读不出时和图表一样开头加一句「图片读不出（部件坏了）」。
 - **Excel 验收的结论**（`tests/office_visuals.rs`，Excel 16 for Mac 跑过，打开都没弹修复）：新建书上的散点、面积、组合图（次坐标轴、数据标签、图例、颜色、数字格式）、换类型、删组合里的图（只剩一个成员的组合留着）、在数据末尾加行扩图；Excel 另存过的 `fixed/gallery.xlsx` 上改图、插图、换图（box、ratio）、删共用数据的图、增删行列后图片跟着挪，Excel 都照样打开，存回后读回的结果和预期一致。
+
+### 7.9 收口：`items`、复制带对象、大表（1.2.0 第 6 期）
+
+范围和替站主选的见 `docs/decisions/0017`。
+
+- **`items`**（七个改文件的工具都有）：`EditResult` 加 `items: Vec<Item>`，`Item { op, index, follow, kind, sheet, at, before, after, count, status, notes, text }`，`Status = Ok | Warning | Rejected`，`Kind = Cell | Range | Rows | Cols | Sheet | Name | Chart | Image | Table | Pivot`（serde 小写）。写入器不再直接往 `preview`、`rejected`、`warnings` 里推字，改调 `edit::Report`（`edit/report.rs`）：`done`（能做的一处）、`follow`（跟着改的，插在同一项最后一条后面）、`reject`（做不了的一处）、`refuse`（记过的一处后来查出做不了）、`warn`、`warn_at`（挂到同一项上，先找请求点名的那条）、`warn_all`、`reject_all`（只进顶层）、`summary`（只进 `preview`）、`order`（照清单里参数的先后排，预览照文件先后写出来的 CSV、几组交错规划的工具最后调一次）、`into_result`。它同时记 `items` 和三个字符串数组，保证两边一字不差。一张表上一批对象（条件格式、数据验证）一起规划的，写入器先记「第几处说了什么」（`format/write.rs` 的 `Said`、`edit/ooxml/columns.rs` 的 `Said`），再按请求的下标记进 `Report`。工具层 `edit_output` 把 `items` 放进 `data`。
+
+  | 工具 | `op` | 一条是什么 | `before` / `after` |
+  | --- | --- | --- | --- |
+  | `excel_edit` | `changes`、`notes`、`links` | 一格 | 格子的写法 / 备注的字 / 链接 |
+  | | `replace` | 一格（一项最多 50 条，再多并成一条带 `count`） | 格子的写法 |
+  | | `fill`、`sort` | 一块（`count` 是格数、行数） | 没有；`text` 说怎么填、按什么排 |
+  | | `add_rows`、`add_cols` | 一项（`at` 是 `after`，`count` 是几行几列） | 没有 / 新行（`网费 \| 100`，几行各一行）、新列的值 |
+  | | `delete_rows`、`delete_cols` | 一行、一列 | 那一行（`A=… \| B=…`）、那一列有内容的格子（`B1=… \| B2=…`，最多 20 格）/ 没有 |
+  | `excel_create` | `sheets` | 一张表 | 给的名字（被改过时）/ `2 行 × 2 列` |
+  | `excel_format` | `cells` | 一块（`count` 是格数，整行整列是行数、列数） | 没有 / 改成什么样 |
+  | | `merge`、`unmerge` | 一块 | 拆掉的合并格 / 合并成的 |
+  | | `conditional`、`validation`、`filter` | 一项（规则、验证、筛选） | 没有；`text` 说改成什么 |
+  | | `columns`、`rows`、`freeze` | 几列、几行、冻结 | 没有 / 新的宽、高、冻结 |
+  | `excel_sheet` | `add`…`copy` | 一张表 | 删、改名的原名 / 新名、挪到第几个、新表几行放第几个 |
+  | | `names` | 一个名称的一种改动（改名、改指向、改备注各一条） | 原名 / 新名、新指向、新备注 |
+  | `excel_chart` | `add`、`edit`、`delete` | 一张图 | 删的是概况里那一行（类型、标题、数据），别的没有 |
+  | `excel_image` | `add`、`replace`、`delete` | 一张图片 | 没有；`text` 说名字、格式、位置 |
+  | `excel_table` | 五组 | 一个表格对象、透视表（改一项可以有几条：范围、名字、样式、汇总行） | 删的是范围，别的没有 |
+
+  跟着改的（`follow: true`）用引起它的 `op` + `index`：合计这类扩进新行新列的公式、跟着挪的透视表范围、`excel_table` 和 `excel_edit` 改名改列名时改写的公式（照 `preview` 一格一条）；`excel_sheet` 改表名、名称时跟着改的一张表并成一条（`at` 是那张表，`count` 是几处）。
+- **序列化**：请求类型都 `Serialize + Deserialize + PartialEq`，`EditResult`、`Item` 都 `Serialize + Deserialize`；`bytes`、`ImageRequest.files` 不序列化。`excel_create` 加 `CreateRequest { name, sheets }`，只为调用方存请求；`create`、`create_limited` 照旧收 `&[NewSheet]`。
+- **同一张表既增删行又增删列**：去掉 `edit/ooxml.rs`、`edit/csv.rs` 里「不能同时增删行和增删列」的拒绝，改成两条：新行的值落在这一批要删的列上、新列的值落在这一批要删的行上，拒绝。写入器的先后照旧（先改格子，从右往左加列，从下往上加行，最后一次删行删列）；新行的值按改之前的列号换成加列以后的列号再写（`write.rs` 的 `spread`，CSV 是 `Cols::spread`），新列在新行里空着；新列的值只写原有的行。新行里的公式先照「只做完这一条加行」理解行号，再照加列挪列（停在加列位置上的范围和别的行一样扩进新列）。核对（`verify.rs` 的 `expected_cells`）新行的列、新列的行都按另一套映射换算，交叉格是空的。
+- **复制表带对象**（`sheets/copy.rs`，新）：从关系图上取源表的 drawing、chart（连 `chartStyle`、`colors`、`userShapes`）、comments、vmlDrawing、table、背景图的关系；逐个复制部件、取没用过的部件名和关系号、加内容类型。`c:f` 里的表名照 `sheets/refs.rs` 的扫描换成新表（只换指着源表的）；表格对象改 `id`、`name`、`displayName`，新表上的格子公式、计算列、汇总行、条件格式和数据验证公式里的结构化引用用 `structured.rs` 的改名换掉；VML 换 `o:idmap`、`o:spid`、`id`。图片的 `r:embed` 换成新关系，指着原来的图片部件。透视表、新式批注、控件、切片器、日程表、OLE、数据透视图照旧拒绝（`copy_problems`）。
+- **`.xlsm`**：`sheets/write.rs` 在删表、复制表时看包里有没有 `vbaProject.bin`；按 `0017` 验收的结论放行加提醒或拒绝。
+- **命名空间前缀**（`xmlns.rs`，新）：`unprefix(xml) -> Result<Cow<str>, Fail>`，主命名空间带前缀时整份改写成默认命名空间；`pkg.rs` 读要重写的部件时调一次（`Package::text_for_write`），读的路径（`xlsx.rs`）不动。
+- **表名的引号**：`formula::quote_sheet` 一份，规则照 `sheets/refs.rs` 原来的 `needs_quotes`；`chart/pkg.rs`、`table/pivot.rs`、`structured.rs`、`sheets/refs.rs` 都改用它。核对在 `verify/` 另写一份。
+- **1904**：先在 `tests/date1904.rs` 把会比日期、写日期的地方都过一遍（`excel_read where`、`excel_find`、`excel_format` 的筛选和数据验证、`excel_edit` 的排序和写日期、`excel_table` 的透视表筛选值和按日期分组），用 `date1904.xlsx` 和 1900 年起算的同一份数据比结果；错的在读入、写出处换算。
+- **大表**：
+  - 先量：`examples/measure.rs` 加 `format-col`、`edit-cells`、`add-row`、`chart`、`table`、`pivot`、`image`、`rename` 几种，分步记时（解包、读模型、写、压缩、核对），release 跑 `local/excel/xlsx/big/` 里的文件，记进 `local/runs/v1.2.0/big.md`。
+  - 局部改写（`edit/ooxml/splice.rs`，新）：只改几格、只设格式时，工作表 XML 不整份解析成模型再写，而是流式扫一遍，没碰的行原样复制字节，碰到的行（`<row>`）、`<cols>`、`<sheetFormatPr>` 之后的表尾元素按原来的写法重写。整列设格式时每行只改那一格的 `s`，仍是一遍扫描。要挪行列、改合并格、加对象的照旧整份走模型。
+  - 核对跳过没动的部件（`verify/pkg.rs` 比压缩字节和 CRC）；动过的表照旧 calamine 全读。
+  - 压缩：先量；只有压缩是大头时才给大部件换低一档的压缩级别（写进决定）。
+- **核对补盲点**：`verify/columns.rs`（新，列宽跟着增删列、复制表）；`verify/rules.rs`（新，条件格式、数据验证的公式按引用扫描换算后比，含 `cfvo`、扩展里的 `xm:f`）；`verify/charts.rs` 加系列个数、类型、坐标轴、样子在非 `excel_chart` 的工具里逐字节不变，`c:f` 按映射换算。
+- **Excel 验收的结论**：（第 6 期跑完写这里）
 
 ## 8. 从两家搬什么、怎么核对旧行为
 

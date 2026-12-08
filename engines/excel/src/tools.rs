@@ -816,9 +816,11 @@ fn edit_output(
         preview,
         rejected,
         warnings,
+        items,
         ..
     } = result;
-    let mut data = json!({ "preview": preview, "rejected": rejected, "warnings": warnings });
+    let mut data =
+        json!({ "preview": preview, "rejected": rejected, "warnings": warnings, "items": items });
     let mut output = Output::default();
     let summary = if !rejected.is_empty() {
         "有操作被拒绝，整批未生成文件。"

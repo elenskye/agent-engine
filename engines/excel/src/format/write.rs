@@ -7,7 +7,7 @@ mod sheet;
 mod styles;
 
 use crate::addr::{Area, cell_name, col_name, parse_cell};
-use crate::edit::{EditResult, Fail};
+use crate::edit::{EditResult, Fail, Item, Kind, Report};
 use crate::format::{
     CellFormat, FormatRequest, MAX_CELLS, Target, argb, code_of, code_problem, parse_cols,
     parse_rows, span,
@@ -358,6 +358,8 @@ struct Plan {
     heights: Vec<(u32, u32, f64)>,
     /// 冻结线右下的第一格；`None` 取消。
     freeze: Option<Option<(u32, u32)>>,
+    /// 冻结是请求里第几处。
+    freeze_op: usize,
     /// 表上的对象：请求里第几处。
     merge: Vec<usize>,
     unmerge: Vec<usize>,
@@ -373,6 +375,87 @@ impl Plan {
             && self.conditional.is_empty()
             && self.validation.is_empty()
             && self.filter.is_none())
+    }
+}
+
+/// 参数的组照清单的先后（`items` 照它排）。
+const GROUPS: [&str; 9] = [
+    "cells",
+    "columns",
+    "rows",
+    "freeze",
+    "merge",
+    "unmerge",
+    "conditional",
+    "validation",
+    "filter",
+];
+
+/// 请求里一项的位置：照写的规整成大写（冻结是格子，列宽是列，行高是行，别的是范围）。
+fn piece(op: &str, k: usize, sheet: &str, at: &str) -> Item {
+    let kind = match op {
+        "freeze" => Kind::Cell,
+        "columns" => Kind::Cols,
+        "rows" => Kind::Rows,
+        _ => Kind::Range,
+    };
+    Item::new(op, k, kind, sheet, at.trim().to_ascii_uppercase())
+}
+
+/// 一张表上对象的改动说的话：`usize` 是这一组在这张表上的第几处（`Plan` 里那一组的下标）。
+#[derive(Default)]
+pub(super) struct Said {
+    done: Vec<(usize, String)>,
+    warned: Vec<(usize, String)>,
+    /// `None` 是说不清哪一处（整张表的对象读不懂这类）。
+    refused: Vec<(Option<usize>, String)>,
+}
+
+impl Said {
+    pub(super) fn done(&mut self, j: usize, line: String) {
+        self.done.push((j, line));
+    }
+    pub(super) fn warn(&mut self, j: usize, line: String) {
+        self.warned.push((j, line));
+    }
+    pub(super) fn refuse(&mut self, j: usize, line: String) {
+        self.refused.push((Some(j), line));
+    }
+    pub(super) fn refuse_all(&mut self, line: String) {
+        self.refused.push((None, line));
+    }
+    pub(super) fn refused(&self) -> usize {
+        self.refused.len()
+    }
+
+    /// 记进 `report`：第 j 处是请求里的 `ops[j]`，位置 `at(k)`。没有一句话的那处不记（拒绝时别处已记）。
+    fn into(
+        self,
+        report: &mut Report,
+        op: &str,
+        ops: &[usize],
+        sheet: &str,
+        at: impl Fn(usize) -> String,
+    ) {
+        let item = |j: usize| piece(op, ops[j], sheet, &at(ops[j]));
+        for (j, line) in self.done {
+            report.done(item(j), line);
+        }
+        for (j, line) in self.refused {
+            match j {
+                Some(j) => report.reject(item(j), line),
+                None => report.reject_all(line),
+            }
+        }
+        for (j, line) in self.warned {
+            if report.has(op, ops[j]) {
+                report.warn(op, ops[j], line);
+            } else {
+                // 没什么可做的也出一条：text 和提醒是同一句
+                report.done(item(j), line.clone());
+                report.warn(op, ops[j], line);
+            }
+        }
     }
 }
 
@@ -411,7 +494,7 @@ pub(crate) fn format(
     let cancel = open.cancel;
     let max = open.limits.max_part;
     let pkg = Workbook::read(bytes, max)?;
-    let mut report = EditResult::default();
+    let mut report = Report::default();
     let mut plans: HashMap<usize, Plan> = HashMap::new();
     let where_ = |i: usize| format!("表「{}」", pkg.sheets[i].name);
 
@@ -420,43 +503,51 @@ pub(crate) fn format(
         let at = match pkg.sheet(&c.sheet) {
             Ok(i) => i,
             Err(e) => {
-                report.rejected.push(e);
+                report.reject(piece("cells", op, &c.sheet, &c.range), e);
                 continue;
             }
         };
+        let item = || piece("cells", op, &pkg.sheets[at].name, &c.range);
         let Some(target) = Target::parse(&c.range) else {
-            report.rejected.push(format!(
-                "{}「{}」不是范围的写法（写 B3、B2:D20、B:D 或 3:5）",
-                where_(at),
-                c.range
-            ));
+            report.reject(
+                item(),
+                format!(
+                    "{}「{}」不是范围的写法（写 B3、B2:D20、B:D 或 3:5）",
+                    where_(at),
+                    c.range
+                ),
+            );
             continue;
         };
         let overlay = match Overlay::of(c) {
             Ok(o) => o,
             Err(why) => {
-                report
-                    .rejected
-                    .push(format!("{}{}：{why}", where_(at), target.label()));
+                report.reject(item(), format!("{}{}：{why}", where_(at), target.label()));
                 continue;
             }
         };
         if overlay.border == Some(Border::Outline) && !matches!(target, Target::Area(_)) {
-            report.rejected.push(format!(
-                "{}{}：外框只能用在有界范围（如 B2:D20），整列、整行请用 all 或 bottom",
-                where_(at),
-                target.label()
-            ));
+            report.reject(
+                item(),
+                format!(
+                    "{}{}：外框只能用在有界范围（如 B2:D20），整列、整行请用 all 或 bottom",
+                    where_(at),
+                    target.label()
+                ),
+            );
             continue;
         }
         if let Target::Rows(a, b) = target
             && u64::from(b - a + 1) > MAX_CELLS
         {
-            report.rejected.push(format!(
-                "{}{}：一次最多设 {MAX_CELLS} 行，请分几批",
-                where_(at),
-                target.label()
-            ));
+            report.reject(
+                item(),
+                format!(
+                    "{}{}：一次最多设 {MAX_CELLS} 行，请分几批",
+                    where_(at),
+                    target.label()
+                ),
+            );
             continue;
         }
         plans
@@ -465,69 +556,66 @@ pub(crate) fn format(
             .cells
             .push((op, target, overlay));
     }
-    for w in &request.columns {
+    for (op, w) in request.columns.iter().enumerate() {
         let at = match pkg.sheet(&w.sheet) {
             Ok(i) => i,
             Err(e) => {
-                report.rejected.push(e);
+                report.reject(piece("columns", op, &w.sheet, &w.cols), e);
                 continue;
             }
         };
+        let item = || piece("columns", op, &pkg.sheets[at].name, &w.cols);
         let Some((a, b)) = parse_cols(&w.cols) else {
-            report.rejected.push(format!(
-                "{}「{}」不是列的写法（写 B 或 B:D）",
-                where_(at),
-                w.cols
-            ));
+            report.reject(
+                item(),
+                format!("{}「{}」不是列的写法（写 B 或 B:D）", where_(at), w.cols),
+            );
             continue;
         };
         if !(w.width.is_finite() && (0.0..=255.0).contains(&w.width)) {
-            report
-                .rejected
-                .push(format!("{}：列宽要在 0 到 255 之间", where_(at)));
+            report.reject(item(), format!("{}：列宽要在 0 到 255 之间", where_(at)));
             continue;
         }
         plans.entry(at).or_default().widths.push((a, b, w.width));
     }
-    for h in &request.rows {
+    for (op, h) in request.rows.iter().enumerate() {
         let at = match pkg.sheet(&h.sheet) {
             Ok(i) => i,
             Err(e) => {
-                report.rejected.push(e);
+                report.reject(piece("rows", op, &h.sheet, &h.rows), e);
                 continue;
             }
         };
+        let item = || piece("rows", op, &pkg.sheets[at].name, &h.rows);
         let Some((a, b)) = parse_rows(&h.rows) else {
-            report.rejected.push(format!(
-                "{}「{}」不是行号的写法（写 1 或 1:3）",
-                where_(at),
-                h.rows
-            ));
+            report.reject(
+                item(),
+                format!("{}「{}」不是行号的写法（写 1 或 1:3）", where_(at), h.rows),
+            );
             continue;
         };
         if !(h.height.is_finite() && (0.0..=409.0).contains(&h.height)) {
-            report
-                .rejected
-                .push(format!("{}：行高要在 0 到 409 之间", where_(at)));
+            report.reject(item(), format!("{}：行高要在 0 到 409 之间", where_(at)));
             continue;
         }
         if u64::from(b - a + 1) > MAX_CELLS {
-            report.rejected.push(format!(
-                "{}：一次最多改 {MAX_CELLS} 行的行高，请分几批",
-                where_(at)
-            ));
+            report.reject(
+                item(),
+                format!("{}：一次最多改 {MAX_CELLS} 行的行高，请分几批", where_(at)),
+            );
             continue;
         }
         plans.entry(at).or_default().heights.push((a, b, h.height));
     }
-    for f in &request.freeze {
+    for (op, f) in request.freeze.iter().enumerate() {
         let at = match pkg.sheet(&f.sheet) {
             Ok(i) => i,
             Err(e) => {
-                report.rejected.push(e);
+                report.reject(piece("freeze", op, &f.sheet, &f.cell), e);
                 continue;
             }
         };
+        let item = || piece("freeze", op, &pkg.sheets[at].name, &f.cell);
         let cell = f.cell.trim();
         let pos = if cell.is_empty() {
             None
@@ -536,45 +624,47 @@ pub(crate) fn format(
                 Some((1, 1)) => None,
                 Some(p) => Some(p),
                 None => {
-                    report.rejected.push(format!(
-                        "{}「{cell}」不是格子的写法（写 B2 这样的，取消冻结写空字符串）",
-                        where_(at)
-                    ));
+                    report.reject(
+                        item(),
+                        format!(
+                            "{}「{cell}」不是格子的写法（写 B2 这样的，取消冻结写空字符串）",
+                            where_(at)
+                        ),
+                    );
                     continue;
                 }
             }
         };
         let plan = plans.entry(at).or_default();
         if plan.freeze.is_some() {
-            report
-                .rejected
-                .push(format!("{} 冻结写了两次，只留一处", where_(at)));
+            report.reject(item(), format!("{} 冻结写了两次，只留一处", where_(at)));
             continue;
         }
         plan.freeze = Some(pos);
+        plan.freeze_op = op;
     }
     for (k, m) in request.merge.iter().enumerate() {
         match pkg.sheet(&m.sheet) {
             Ok(i) => plans.entry(i).or_default().merge.push(k),
-            Err(e) => report.rejected.push(e),
+            Err(e) => report.reject(piece("merge", k, &m.sheet, &m.range), e),
         }
     }
     for (k, m) in request.unmerge.iter().enumerate() {
         match pkg.sheet(&m.sheet) {
             Ok(i) => plans.entry(i).or_default().unmerge.push(k),
-            Err(e) => report.rejected.push(e),
+            Err(e) => report.reject(piece("unmerge", k, &m.sheet, &m.range), e),
         }
     }
     for (k, c) in request.conditional.iter().enumerate() {
         match pkg.sheet(&c.sheet) {
             Ok(i) => plans.entry(i).or_default().conditional.push(k),
-            Err(e) => report.rejected.push(e),
+            Err(e) => report.reject(piece("conditional", k, &c.sheet, &cf_at(c)), e),
         }
     }
     for (k, v) in request.validation.iter().enumerate() {
         match pkg.sheet(&v.sheet) {
             Ok(i) => plans.entry(i).or_default().validation.push(k),
-            Err(e) => report.rejected.push(e),
+            Err(e) => report.reject(piece("validation", k, &v.sheet, &v.range), e),
         }
     }
     for (k, f) in request.filter.iter().enumerate() {
@@ -582,18 +672,19 @@ pub(crate) fn format(
             Ok(i) => {
                 let plan = plans.entry(i).or_default();
                 if plan.filter.is_some() {
-                    report
-                        .rejected
-                        .push(format!("{}筛选写了两次（每张表一处），只留一处", where_(i)));
+                    report.reject(
+                        piece("filter", k, &pkg.sheets[i].name, &f.range),
+                        format!("{}筛选写了两次（每张表一处），只留一处", where_(i)),
+                    );
                 } else {
                     plan.filter = Some(k);
                 }
             }
-            Err(e) => report.rejected.push(e),
+            Err(e) => report.reject(piece("filter", k, &f.sheet, &f.range), e),
         }
     }
-    if !report.rejected.is_empty() {
-        return Ok(report);
+    if report.is_rejected() {
+        return Ok(done(report));
     }
     let styles_xml = match &pkg.styles {
         Some(p) => pkg.parts.read(p)?,
@@ -602,8 +693,8 @@ pub(crate) fn format(
     let mut styles = match StyleSheet::parse(styles_xml) {
         Ok(s) => s,
         Err(Fail::Reject(why)) => {
-            report.rejected.push(why);
-            return Ok(report);
+            report.reject_all(why);
+            return Ok(done(report));
         }
         Err(Fail::Engine(e)) => return Err(e),
     };
@@ -618,12 +709,12 @@ pub(crate) fn format(
     };
     let mut tails: HashMap<usize, objects::TailPlan> = HashMap::new();
     let mut filters: HashMap<usize, objects::FilterOut> = HashMap::new();
-    let mut object_preview: Vec<String> = vec![];
 
     // 2. 读要改的表：设了保护的拒绝；有界范围碰到合并格就扩；规模卡上限。
     let mut order: Vec<usize> = plans.keys().copied().collect();
     order.sort_unstable();
     let mut docs: Vec<(usize, SheetDoc)> = vec![];
+    let mut grown: Vec<(usize, String)> = vec![];
     let mut budget = 0u64;
     for &i in &order {
         if let Some(c) = cancel {
@@ -638,7 +729,7 @@ pub(crate) fn format(
             match objects::Existing::read(&xml) {
                 Ok(x) => Some(x),
                 Err(Fail::Reject(why)) => {
-                    report.rejected.push(format!("{}{why}", where_(i)));
+                    report.reject_all(format!("{}{why}", where_(i)));
                     continue;
                 }
                 Err(Fail::Engine(e)) => return Err(e),
@@ -649,20 +740,19 @@ pub(crate) fn format(
         let doc = match SheetDoc::parse(xml) {
             Ok(d) => d,
             Err(Fail::Reject(why)) => {
-                report.rejected.push(format!("{}{why}", where_(i)));
+                report.reject_all(format!("{}{why}", where_(i)));
                 continue;
             }
             Err(Fail::Engine(e)) => return Err(e),
         };
         if doc.protected {
-            report.rejected.push(format!(
+            report.reject_all(format!(
                 "{}设了保护，不能设格式（请用户先在 Excel 里取消保护）",
                 where_(i)
             ));
             continue;
         }
         if let Some(ex) = &existing {
-            let mut warnings = vec![];
             match plan_objects(
                 request,
                 &plans[&i],
@@ -673,9 +763,7 @@ pub(crate) fn format(
                 &mut styles,
                 pkg.date1904,
                 &where_(i),
-                &mut object_preview,
-                &mut warnings,
-                &mut report.rejected,
+                &mut report,
             )? {
                 Some((tail, filter)) => {
                     tails.insert(i, tail);
@@ -685,16 +773,14 @@ pub(crate) fn format(
                 }
                 None => continue,
             }
-            report.warnings.extend(warnings);
         }
         let plan = plans.get_mut(&i).expect("有计划");
-        for (_, target, _) in plan.cells.iter_mut() {
+        for (op, target, _) in plan.cells.iter_mut() {
             if let Target::Area(a) = target {
                 let big = expanded(*a, &doc.merged);
                 if big != *a {
-                    report
-                        .warnings
-                        .push(format!("{}{a} 碰到合并格，范围扩成 {big}", where_(i)));
+                    // 预览还没记：先放着，记完那一项再挂上
+                    grown.push((*op, format!("{}{a} 碰到合并格，范围扩成 {big}", where_(i))));
                     *a = big;
                 }
                 budget += u64::from(a.last_col - a.first_col + 1)
@@ -704,46 +790,63 @@ pub(crate) fn format(
         docs.push((i, doc));
     }
     if budget > MAX_CELLS {
-        report.rejected.push(format!(
+        report.reject_all(format!(
             "有界范围一共 {budget} 格，超过 {MAX_CELLS} 格；整列写 B:D、整行写 3:5，或分几批"
         ));
     }
-    if !report.rejected.is_empty() {
-        return Ok(report);
+    if report.is_rejected() {
+        return Ok(done(report));
     }
 
     // 3. 预览（照请求的先后）。
     for (op, c) in request.cells.iter().enumerate() {
         let i = pkg.sheet(&c.sheet).expect("已查过");
         let (_, target, overlay) = plans[&i].cells.iter().find(|x| x.0 == op).expect("已规划");
-        report.preview.push(format!(
-            "{}{}：{}",
-            where_(i),
-            target.label(),
-            overlay.describe()
-        ));
+        let a = target.area();
+        let cells =
+            u64::from(a.last_col - a.first_col + 1) * u64::from(a.last_row - a.first_row + 1);
+        let item = piece("cells", op, &pkg.sheets[i].name, &c.range).many(match *target {
+            Target::Area(_) => cells,
+            Target::Cols(x, y) | Target::Rows(x, y) => u64::from(y - x + 1),
+        });
+        let what = overlay.describe();
+        report.done(
+            item.after(what.clone()),
+            format!("{}{}：{what}", where_(i), target.label()),
+        );
+        for (_, line) in grown.iter().filter(|g| g.0 == op) {
+            report.warn("cells", op, line.clone());
+        }
     }
-    for w in &request.columns {
+    for (op, w) in request.columns.iter().enumerate() {
         let i = pkg.sheet(&w.sheet).expect("已查过");
         let (a, b) = parse_cols(&w.cols).expect("已查过");
-        report.preview.push(format!(
-            "{}{} 列：列宽 {}",
-            where_(i),
-            span(a, b, col_name),
-            number(w.width)
-        ));
+        let item = piece("columns", op, &pkg.sheets[i].name, &w.cols).many(u64::from(b - a + 1));
+        report.done(
+            item.after(format!("列宽 {}", number(w.width))),
+            format!(
+                "{}{} 列：列宽 {}",
+                where_(i),
+                span(a, b, col_name),
+                number(w.width)
+            ),
+        );
     }
-    for h in &request.rows {
+    for (op, h) in request.rows.iter().enumerate() {
         let i = pkg.sheet(&h.sheet).expect("已查过");
         let (a, b) = parse_rows(&h.rows).expect("已查过");
-        report.preview.push(format!(
-            "{}{}：行高 {}",
-            where_(i),
-            Target::Rows(a, b).label(),
-            number(h.height)
-        ));
+        let item = piece("rows", op, &pkg.sheets[i].name, &h.rows).many(u64::from(b - a + 1));
+        report.done(
+            item.after(format!("行高 {}", number(h.height))),
+            format!(
+                "{}{}：行高 {}",
+                where_(i),
+                Target::Rows(a, b).label(),
+                number(h.height)
+            ),
+        );
     }
-    for f in &request.freeze {
+    for (op, f) in request.freeze.iter().enumerate() {
         let i = pkg.sheet(&f.sheet).expect("已查过");
         let line = match plans[&i].freeze.flatten() {
             None => "取消冻结".to_string(),
@@ -762,10 +865,12 @@ pub(crate) fn format(
                 format!("冻结{}（{}）", parts.join("和 "), cell_name(c, r))
             }
         };
-        report.preview.push(format!("{}：{line}", where_(i)));
+        report.done(
+            piece("freeze", op, &pkg.sheets[i].name, &f.cell).after(line.clone()),
+            format!("{}：{line}", where_(i)),
+        );
     }
-
-    report.preview.extend(object_preview);
+    report.order(&GROUPS);
 
     // 4. 写。
     let mut changed: HashMap<String, String> = HashMap::new();
@@ -795,17 +900,19 @@ pub(crate) fn format(
             if let Some(pos) = plan.freeze
                 && doc.freeze(pos)
             {
-                report
-                    .warnings
-                    .push(format!("{}原来的拆分窗格换成了冻结", where_(i)));
+                report.warn(
+                    "freeze",
+                    plan.freeze_op,
+                    format!("{}原来的拆分窗格换成了冻结", where_(i)),
+                );
             }
             Ok(())
         })();
         match result {
             Ok(()) => {}
             Err(Fail::Reject(why)) => {
-                report.rejected.push(format!("{}{why}", where_(i)));
-                return Ok(report);
+                report.reject_all(format!("{}{why}", where_(i)));
+                return Ok(done(report));
             }
             Err(Fail::Engine(e)) => return Err(e),
         }
@@ -822,8 +929,8 @@ pub(crate) fn format(
             xml = match objects::apply(&xml, tail) {
                 Ok(x) => x,
                 Err(Fail::Reject(why)) => {
-                    report.rejected.push(format!("{}{why}", where_(i)));
-                    return Ok(report);
+                    report.reject_all(format!("{}{why}", where_(i)));
+                    return Ok(done(report));
                 }
                 Err(Fail::Engine(e)) => return Err(e),
             };
@@ -849,8 +956,8 @@ pub(crate) fn format(
             }
             Ok(_) => {}
             Err(Fail::Reject(why)) => {
-                report.rejected.push(why);
-                return Ok(report);
+                report.reject_all(why);
+                return Ok(done(report));
             }
             Err(Fail::Engine(e)) => return Err(e),
         }
@@ -873,11 +980,26 @@ pub(crate) fn format(
         new_styles.then_some(&styles_path),
         cancel,
     )?);
-    Ok(report)
+    Ok(report.into_result())
+}
+
+/// 拒绝时交回：照请求的先后排好。
+fn done(mut report: Report) -> EditResult {
+    report.order(&GROUPS);
+    report.into_result()
+}
+
+/// 条件格式一项的位置：写了范围用范围，只写了编号用「第 N 条」。
+fn cf_at(c: &crate::format::Conditional) -> String {
+    match (&c.range, c.rule) {
+        (Some(r), _) if !r.trim().is_empty() => r.clone(),
+        (_, Some(n)) => format!("第 {n} 条"),
+        _ => String::new(),
+    }
 }
 
 /// 一张表上的对象（合并、条件格式、数据验证、筛选）：校验、预览、算出表尾要换成什么。有拒绝的交 `None`
-/// （原因进 `rejected`）。
+/// （原因记进 `report`）。
 #[allow(clippy::too_many_arguments)]
 fn plan_objects(
     request: &FormatRequest,
@@ -889,11 +1011,10 @@ fn plan_objects(
     styles: &mut StyleSheet,
     date1904: bool,
     at: &str,
-    preview: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-    rejected: &mut Vec<String>,
+    report: &mut Report,
 ) -> crate::Result<Option<(objects::TailPlan, Option<objects::FilterOut>)>> {
-    let before = rejected.len();
+    let before = report.rejected().len();
+    let range = |op: &'static str, k: usize, r: &str| piece(op, k, name, r);
     let mut tail = objects::TailPlan::default();
     let mut out_filter = None;
     let pfx = doc.prefix().to_string();
@@ -913,15 +1034,23 @@ fn plan_objects(
     if !plan.merge.is_empty() || !plan.unmerge.is_empty() {
         let mut merged = doc.merged.clone();
         for &k in &plan.unmerge {
+            let item = range("unmerge", k, &request.unmerge[k].range);
             match objects::unmerge(&mut merged, &request.unmerge[k].range) {
                 Ok((area, gone)) if gone.is_empty() => {
-                    warnings.push(format!("{at}{area} 里没有合并格，不用拆"));
+                    // 没什么可做的也出一条：text 和提醒是同一句
+                    let line = format!("{at}{area} 里没有合并格，不用拆");
+                    report.done(item, line.clone());
+                    report.warn("unmerge", k, line);
                 }
                 Ok((_, gone)) => {
                     let list: Vec<String> = gone.iter().map(Area::to_string).collect();
-                    preview.push(format!("{at}拆开合并格 {}", list.join("、")));
+                    report.done(
+                        item.before(format!("合并 {}", list.join("、")))
+                            .many(gone.len() as u64),
+                        format!("{at}拆开合并格 {}", list.join("、")),
+                    );
                 }
-                Err(why) => rejected.push(format!("{at}{why}")),
+                Err(why) => report.reject(item, format!("{at}{why}")),
             }
         }
         if let Some((sheet, tables, pivots)) = &loaded {
@@ -932,9 +1061,13 @@ fn plan_objects(
                 pivots: pivots.clone(),
             };
             for &k in &plan.merge {
+                let item = range("merge", k, &request.merge[k].range);
                 match objects::merge(&mut merged, &request.merge[k].range, &cells) {
-                    Ok(a) => preview.push(format!("{at}合并 {a}（只留左上角的值）")),
-                    Err(why) => rejected.push(format!("{at}{why}")),
+                    Ok(a) => report.done(
+                        item.after(format!("合并 {a}")),
+                        format!("{at}合并 {a}（只留左上角的值）"),
+                    ),
+                    Err(why) => report.reject(item, format!("{at}{why}")),
                 }
             }
         }
@@ -948,7 +1081,12 @@ fn plan_objects(
             .iter()
             .map(|&k| &request.conditional[k])
             .collect();
-        if let Some(cf) = objects::conditional(&ops, ex, styles, &pfx, at, preview, rejected) {
+        let mut said = Said::default();
+        let cf = objects::conditional(&ops, ex, styles, &pfx, at, &mut said);
+        said.into(report, "conditional", &plan.conditional, name, |k| {
+            cf_at(&request.conditional[k])
+        });
+        if let Some(cf) = cf {
             tail.cf = Some(cf);
         }
     }
@@ -958,15 +1096,19 @@ fn plan_objects(
             .iter()
             .map(|&k| &request.validation[k])
             .collect();
-        if let Some(dv) =
-            objects::validation(&ops, ex, &pfx, date1904, at, preview, warnings, rejected)
-        {
+        let mut said = Said::default();
+        let dv = objects::validation(&ops, ex, &pfx, date1904, at, &mut said);
+        said.into(report, "validation", &plan.validation, name, |k| {
+            request.validation[k].range.clone()
+        });
+        if let Some(dv) = dv {
             tail.dv = Some(dv);
         }
     }
     if let (Some(k), Some((sheet, tables, _))) = (plan.filter, &loaded) {
         let rows: HashMap<u32, &crate::Row> = sheet.rows.iter().map(|r| (r.row, r)).collect();
-        match objects::filter(
+        let mut said = Said::default();
+        let out = objects::filter(
             &request.filter[k],
             ex,
             &doc.hidden_rows(),
@@ -975,19 +1117,21 @@ fn plan_objects(
             &pfx,
             date1904,
             at,
-            preview,
-            warnings,
-        ) {
-            Ok(Some(f)) => {
-                tail.filter = Some(f.node.clone());
-                tail.filter_mode = Some(f.mode);
-                out_filter = Some(f);
-            }
-            Ok(None) => {}
-            Err(why) => rejected.push(format!("{at}{why}")),
+            &mut said,
+        );
+        if let Err(why) = &out {
+            said.refuse(0, format!("{at}{why}"));
+        }
+        said.into(report, "filter", &[k], name, |k| {
+            request.filter[k].range.clone()
+        });
+        if let Ok(Some(f)) = out {
+            tail.filter = Some(f.node.clone());
+            tail.filter_mode = Some(f.mode);
+            out_filter = Some(f);
         }
     }
-    if rejected.len() > before {
+    if report.rejected().len() > before {
         return Ok(None);
     }
     Ok(Some((tail, out_filter)))

@@ -1,7 +1,7 @@
 //! 规划查找替换、填充、排序、备注、超链接：每一项换成待执行的操作、它点到的格子（一批里两项点到同一格拒绝）、
 //! 预览和提醒；写不了的在这里拒绝。位置都按改之前读到的。
 use super::*;
-use crate::edit::{Direction, Fill, LinkEdit, NoteEdit, Replace, ReplaceIn, Sort};
+use crate::edit::{Direction, Fill, Kind, LinkEdit, NoteEdit, Replace, ReplaceIn, Report, Sort};
 use crate::format::Target;
 
 /// 一处查找替换最多改几格；一处填充最多填几格。
@@ -24,8 +24,13 @@ pub(super) struct Item {
     pub(super) cells: Vec<(usize, Rect)>,
     /// 动到几格（算进一批的总数）。
     pub(super) size: u64,
-    pub(super) preview: Vec<String>,
-    pub(super) warnings: Vec<String>,
+    /// 这一项的 items、预览和提醒（`op`、`index` 由 `edit_book` 填）。
+    pub(super) report: Report,
+}
+
+/// 这一项里的一处（`op`、`index` 由 `edit_book` 填）。
+fn piece(kind: Kind, sheet: &str, at: impl Into<String>) -> crate::edit::Item {
+    crate::edit::Item::new("", 0, kind, sheet, at)
 }
 
 /// 查找替换：`hay` 里的 `find` 都换成 `with`；`whole` 时整格等于才换。没找到交 `None`。
@@ -133,7 +138,7 @@ fn area_text((a, b, c, d): (u32, u32, u32, u32)) -> String {
 }
 
 /// 一格的文字或空串（预览用）。
-fn shown(text: &str) -> &str {
+pub(super) fn shown(text: &str) -> &str {
     if text.is_empty() { "（空）" } else { text }
 }
 
@@ -164,6 +169,8 @@ impl Workbook {
         };
         let mut item = Item::default();
         let mut total = 0usize;
+        // 没列出来的几格的提醒：并成的那一条出来以后再挂
+        let mut later = vec![];
         for i in sheets {
             let s = &self.sheets[i];
             let arrays = self.array_ranges(s);
@@ -188,22 +195,32 @@ impl Workbook {
                     let addr = cell_name(c.col, row.r);
                     self.writable(i, (c.col, row.r), &arrays, Some(&value))
                         .map_err(|e| format!("表「{}」{e}", s.name))?;
-                    if c.f.is_none()
+                    let warning = (c.f.is_none()
                         && c.t.as_deref().is_none_or(|t| t == "n")
-                        && matches!(value, Typed::Text(_))
-                    {
-                        item.warnings.push(format!(
+                        && matches!(value, Typed::Text(_)))
+                    .then(|| {
+                        format!(
                             "表「{}」{addr} 原来是数，换完「{after}」不像数，写成了文字",
                             s.name
-                        ));
-                    }
-                    if item.preview.len() < SHOWN {
-                        item.preview.push(format!(
-                            "表「{}」{addr}：{} → {}",
-                            s.name,
-                            shown(&before),
-                            shown(&after)
-                        ));
+                        )
+                    });
+                    if total <= SHOWN {
+                        item.report.done(
+                            piece(Kind::Cell, &s.name, addr.clone())
+                                .before(before.clone())
+                                .after(after.clone()),
+                            format!(
+                                "表「{}」{addr}：{} → {}",
+                                s.name,
+                                shown(&before),
+                                shown(&after)
+                            ),
+                        );
+                        if let Some(w) = warning {
+                            item.report.warn("", 0, w);
+                        }
+                    } else if let Some(w) = warning {
+                        later.push(w);
                     }
                     item.cells.push((i, (c.col, row.r, c.col, row.r)));
                     item.ops.push(Op::Put {
@@ -215,16 +232,28 @@ impl Workbook {
             }
         }
         item.size = total as u64;
+        let line = format!("「{}」换成「{}」：一共替换 {total} 格", r.find, r.with);
+        // 并成的那一条和没找到时的那一条：在查找的范围上（整张表是空串）
+        let sheet = if r.sheet.trim().is_empty() {
+            String::new()
+        } else {
+            self.sheets[self.sheet_index(&r.sheet)?].name.clone()
+        };
+        let range = r.range.trim().to_ascii_uppercase();
         if total > SHOWN {
-            item.preview
-                .push(format!("……另有 {} 格没列", total - SHOWN));
+            item.report.done(
+                piece(Kind::Range, &sheet, range.clone()).count((total - SHOWN) as u64),
+                format!("……另有 {} 格没列", total - SHOWN),
+            );
+            for w in later {
+                item.report.warn("", 0, w);
+            }
         }
-        item.preview.push(format!(
-            "「{}」换成「{}」：一共替换 {total} 格",
-            r.find, r.with
-        ));
         if total == 0 {
-            item.warnings.push(format!("没找到「{}」", r.find));
+            item.report.done(piece(Kind::Range, &sheet, range), line);
+            item.report.warn("", 0, format!("没找到「{}」", r.find));
+        } else {
+            item.report.summary(line);
         }
         Ok(item)
     }
@@ -397,12 +426,15 @@ impl Workbook {
         } else {
             format!("照第 {r1} 行往下")
         };
-        item.preview.push(format!(
-            "表「{}」{} 填充（{from}）：{}",
-            s.name,
-            area_text(bounds),
-            shown_cells.join("；")
-        ));
+        item.report.done(
+            piece(Kind::Range, &s.name, area_text(bounds)).many(count as u64),
+            format!(
+                "表「{}」{} 填充（{from}）：{}",
+                s.name,
+                area_text(bounds),
+                shown_cells.join("；")
+            ),
+        );
         item.ops.push(Op::Fill {
             sheet: s.name.clone(),
             area: bounds,
@@ -604,12 +636,15 @@ impl Workbook {
         } else {
             moves.join("；")
         };
-        item.preview.push(format!(
-            "表「{}」{} 按 {} 排：{after}",
-            s.name,
-            area_text(data),
-            how.join("，再按 ")
-        ));
+        item.report.done(
+            piece(Kind::Range, &s.name, area_text(data)).many(order.len() as u64),
+            format!(
+                "表「{}」{} 按 {} 排：{after}",
+                s.name,
+                area_text(data),
+                how.join("，再按 ")
+            ),
+        );
         if !order.is_empty() {
             item.ops.push(Op::Sort {
                 sheet: s.name.clone(),
@@ -697,8 +732,11 @@ impl Workbook {
             .map(str::to_string);
         let mut item = Item::default();
         if text.is_empty() && !had && !threaded {
-            item.warnings
-                .push(format!("表「{}」{addr} 没有备注，不用删", s.name));
+            // 没什么可做的也出一条：text 和提醒是同一句
+            let line = format!("表「{}」{addr} 没有备注，不用删", s.name);
+            item.report
+                .done(piece(Kind::Cell, &s.name, addr), line.clone());
+            item.report.warn("", 0, line);
             return Ok(item);
         }
         let what = if text.is_empty() {
@@ -714,8 +752,10 @@ impl Workbook {
                 .unwrap_or_default();
             format!("{}「{text}」{by}", if had { "改成" } else { "加" })
         };
-        item.preview
-            .push(format!("表「{}」{addr} 备注：{what}", s.name));
+        item.report.done(
+            piece(Kind::Cell, &s.name, addr.clone()).after(text),
+            format!("表「{}」{addr} 备注：{what}", s.name),
+        );
         item.cells.push((i, (col, row, col, row)));
         item.ops.push(Op::Note {
             sheet: s.name.clone(),
@@ -833,8 +873,10 @@ impl Workbook {
             .any(|x| x.area == Some((col, row, col, row)));
         let mut item = Item::default();
         if link.is_none() && !had {
-            item.warnings
-                .push(format!("表「{}」{addr} 没有超链接，不用删", s.name));
+            let line = format!("表「{}」{addr} 没有超链接，不用删", s.name);
+            item.report
+                .done(piece(Kind::Cell, &s.name, addr.clone()), line.clone());
+            item.report.warn("", 0, line);
         } else {
             let what = match &link {
                 None => "删掉".to_string(),
@@ -852,8 +894,14 @@ impl Workbook {
                     format!("{}{goes}{tip}", if had { "换成 " } else { "" })
                 }
             };
-            item.preview
-                .push(format!("表「{}」{addr} 超链接：{what}", s.name));
+            let new = link
+                .as_ref()
+                .and_then(|k| k.url.clone().or_else(|| k.location.clone()))
+                .unwrap_or_default();
+            item.report.done(
+                piece(Kind::Cell, &s.name, addr.clone()).after(new),
+                format!("表「{}」{addr} 超链接：{what}", s.name),
+            );
             item.ops.push(Op::Link {
                 sheet: s.name.clone(),
                 col,
@@ -866,8 +914,12 @@ impl Workbook {
                 .cell_at(s, col, row)
                 .map(|c| self.cell_text(s, row, c))
                 .unwrap_or_default();
-            item.preview
-                .push(format!("表「{}」{addr}：{} → {t}", s.name, shown(&before)));
+            item.report.done(
+                piece(Kind::Cell, &s.name, addr.clone())
+                    .before(before.clone())
+                    .after(t),
+                format!("表「{}」{addr}：{} → {t}", s.name, shown(&before)),
+            );
             item.ops.push(Op::Put {
                 sheet: s.name.clone(),
                 cell: addr,

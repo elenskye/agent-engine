@@ -608,6 +608,22 @@ impl Spot {
         }
     }
 
+    /// 跟着改写的这一处公式的 item（`op`、`index` 由调用方填）：格子是那一格，名称是名字，
+    /// 计算列是表格对象，条件格式、数据验证和图表没有位置。
+    pub(crate) fn item(&self, old: &str, new: &str) -> crate::edit::Item {
+        use crate::edit::{Item, Kind};
+        let sheet = self.sheet.as_deref().unwrap_or_default();
+        let at = |s: &Option<String>| s.clone().unwrap_or_default();
+        let item = match self.kind {
+            SpotKind::Cell => Item::new("", 0, Kind::Cell, sheet, at(&self.cell)),
+            SpotKind::Rule => Item::new("", 0, Kind::Range, sheet, ""),
+            SpotKind::Table => Item::new("", 0, Kind::Table, sheet, at(&self.own)),
+            SpotKind::Chart => Item::new("", 0, Kind::Chart, sheet, ""),
+            SpotKind::Name => Item::new("", 0, Kind::Name, sheet, at(&self.cell)),
+        };
+        item.before(format!("={old}")).after(format!("={new}"))
+    }
+
     /// 这一处公式所在的行（格子才有）。
     pub(crate) fn row(&self) -> Option<u32> {
         self.cell
@@ -634,17 +650,8 @@ impl Spot {
 pub(crate) struct Swept {
     pub parts: HashMap<String, String>,
     pub lines: Vec<String>,
-}
-
-impl Swept {
-    /// 预览用：前 50 处，多了再写一共几处。
-    pub(crate) fn preview(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.lines.iter().take(50).cloned().collect();
-        if self.lines.len() > 50 {
-            out.push(format!("一共改写了 {} 处公式", self.lines.len()));
-        }
-        out
-    }
+    /// 和 `lines` 一一对应的 item（跟着改的，`op`、`index` 由调用方填）。
+    pub items: Vec<crate::edit::Item>,
 }
 
 /// 表格对象在哪：(表名小写, 表格名, 范围)。
@@ -708,6 +715,7 @@ pub(crate) fn sweep(
             return None;
         }
         out.lines.push(format!("{} ={old} → ={new}", spot.label()));
+        out.items.push(spot.item(old, &new));
         Some(new)
     };
     for s in sheets.iter().filter(|s| s.kind == SheetKind::Work) {
