@@ -144,6 +144,11 @@ fn anchor(reading: &Reading, rev: &revisions::Revision) -> Option<usize> {
 }
 
 pub fn apply(doc: &Document, ops: &ReviseOps) -> Result<Revised> {
+    apply_with(doc, ops, true)
+}
+
+/// 同 [`apply`]；`strict: false` 时一条都没做成也交回结果（`bytes` 是空的，`rejected` 列着每一条），清稿用
+pub(crate) fn apply_with(doc: &Document, ops: &ReviseOps, strict: bool) -> Result<Revised> {
     check(ops).map_err(Error::BadRange)?;
     let pkg = doc.package();
     let main = doc.main_part().to_string();
@@ -306,6 +311,18 @@ pub fn apply(doc: &Document, ops: &ReviseOps) -> Result<Revised> {
         parts.push(part.clone());
     }
     rejected.sort_by_key(|r| r.revision);
+    if done.is_empty() && !strict {
+        return Ok(Revised {
+            bytes: Vec::new(),
+            changed: Vec::new(),
+            rejected,
+            left: total,
+            parts: Vec::new(),
+            shifts: Vec::new(),
+            warnings: Vec::new(),
+            in_comments: 0,
+        });
+    }
     if done.is_empty() {
         return Err(none_done(&rejected));
     }

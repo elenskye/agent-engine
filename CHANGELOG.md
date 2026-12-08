@@ -49,6 +49,36 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - 批注、修订的作者默认是 `Agent`：App 在 `word_comment`、`word_edit` 上把参数 `author` 的默认值覆盖成自己的名字。
   - 工具数 10 → 12，`skills/engine-word/SKILL.md` 改了。
 
+#### 第 10 期：对比、预览、清稿
+
+站主定：对比以新稿为底、只比字；逐段对照每次都给；`check_only` 照样生成、核对，只是不交文件；清稿默认全部接受修订。决定 `engines/word/docs/decisions/0017`、`0018`、`0019`，做法 `engines/word/docs/design.md` §12.9–§12.11。
+
+- **新工具 `word_compare`**（改，交回新文件）：`old`、`new` 两份 .docx，以新稿为底，旧稿多的字写成删除修订、新稿多的写成插入修订（作者 `author`，默认 `Agent`）；段内按字标不同，差别碰到域、公式、图、内容控件、脚注引用的段整段换写；表格逐格比。格式差别、脚注尾注、页眉页脚、文本框里的不同只列在清单里。`data.items` 是改动清单（`kind` 有 `changed`、`added`、`deleted`、`format`、`unmarked`），另有 `counts`、`revisions`、`same`（字一样时不出文件）。新稿有修订报 `not_editable`；旧稿的按全部接受以后比。
+- **新工具 `word_clean`**（改，交回新文件）：`revisions`（`accept` 默认、`reject`、`keep`）、`comments`、`hidden`、`properties` 默认都做，`title` 默认不做，`personal` 开 Word「存盘时去掉个人信息」；做不了的修订列在 `rejected`、留在文件里；本来就干净时 `clean: true`、不交文件。`data.removed.properties[].was` 是原来的值（作者名这类）。全都关了报 `bad_args`。
+- **所有写工具**（`word_create`、`word_edit`、`word_format`、`word_style`、`word_math_edit`、`word_comment`、`word_revise` 和两个新的）：
+  - 新参数 `check_only`（默认 `false`）：照样生成、核对（不过照样报 `verify_failed`），不交附件；`data` 没有 `bytes`、多 `check_only: true`，文字开头换成「只预览「x.docx」，没交文件：」（`word_clean` 原来的「清好了「x」：」也换掉）。`word_create` 清单里的 `bytes` 改成不必填。
+  - 结果多逐段对照 `data.items`（每个变了的段一条：`kind`、`para`、`old_para`、`container`、`label`、`before`、`after`、`note`；最多 200 条，多了 `items_more`），文字末尾多「逐段对照」一节（前 20 条）。原来的文字一句不删。`word_compare` 的 `items` 是它自己的改动清单。
+- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
+  - 新模块 `compare`（`run`、`run_with`、`Options { author, date }`、`Compared`）、`clean`（`run`、`Options`、`Revisions`、`Cleaned`）、`preview`（`diff`、`diff_docs`、`Item`、`Preview`）。
+  - 两个新工具要接进 Agent 循环；`word_compare` 的作者默认是 `Agent`，App 按工具名把参数 `author` 的默认值覆盖成自己的名字（同 `word_comment`、`word_edit`）。
+  - 确认卡片（改文件前给用户看的）可以直接用 `data.items` 的前后对照；要用户先看的，先带 `check_only: true` 调一次，点头再正式调。
+  - 工具数 12 → 14，`skills/engine-word/SKILL.md` 改了。
+
+#### 第 11 期：表格、图片
+
+站主定：列出图片并进 `word_outline`，`word_image` 只管换、插、删；新表题、图题写成 Word 的题注域（`SEQ`），文档里原有的题注是普通字的照写普通字；这一期不做 `track: true`。决定 `engines/word/docs/decisions/0020`、`0021`，做法 `engines/word/docs/design.md` §12.4、§12.5、§12.12。
+
+- **新工具 `word_table`**（改，交回新文件）：`ops` 每项一种：`insert_rows`、`delete_rows`、`insert_columns`、`delete_columns`（删的编号写 `which`，加列的字写 `texts`）、`set_cells`（换格子里的字，`was` 防改错）、`create`（插新表，`look` 默认三线表，可带表题 `caption`）、`delete`（删整张表连正上方的表题，要写 `was`）。新行新列照相邻的抄，格子上画的三线表顶线底线跟着挪；切开合并格的、文本框里的、有修订的不改；写出前逐张核对表格。`data.tables` 是动过的表格改完的行列数。
+- **新工具 `word_image`**（改，交回新文件）：`replace`（`fit`：`box` 默认、`width`、`original`）、`insert`（正文和表格格子的段后面，可带图题 `caption`）、`delete`（连只剩它的段和紧跟的图题）。新图只收 PNG、JPEG、GIF，最大 50 MB；共用的图片部件只换这一处，没人用的旧部件删掉；链接的外部图、旧式 VML、组合图形里的不改。不给 `ops` 报 `bad_args`。
+- **`word_outline`**：有图片时多「图片」一节（每张一行「图片 N」，最多 50 行）和 `data.images`、`charts`、`smartart`、`objects`；没有图片的文档结果和以前一字不差。
+- **题注**（新模块 `caption`，两个新工具共用）：照最近的同类题注写标签、章号、分隔符，`SEQ` 域或普通字照文档；一个都没有写「表 N」「图 N」加 `SEQ` 域。插在中间时后面的编号不改，提醒（`SEQ` 的全选 F9 更新）。
+- **新错误种类 `bad_image`**：新图不是 PNG、JPEG、GIF，读不出大小，或超过 50 MB。
+- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
+  - 新模块 `table_edit`（`TableOp`、`apply`、`TableApplied`）、`images`（`list`、`Listing`、`Image`、`probe`、`ImageOp`、`Fit`、`apply`、`ImageApplied`）、`caption`（`scan`、`build`、`Caption`、`Built`）。`images::apply` 的 `media` 是 `src` → 字节，App 读好交来。
+  - `Error` 多 `BadImage(String)`（`bad_image`）：穷举 `match` 的要补。App 收到 `bad_image` 时先把图转成 PNG 再调。
+  - 两个新工具要接进 Agent 循环；`word_image` 的 `src` 经 `Ctx.files` 读，只能是调用方允许读的文件。
+  - 工具数 14 → 16，`skills/engine-word/SKILL.md` 改了。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。

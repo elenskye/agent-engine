@@ -52,6 +52,17 @@
 //! 标解决一条、删一条，读回来条数对、正文一字不差。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_review -- --ignored --nocapture
+//!
+//! 两份对比（1.2.0 第 10 期，`real_compare`）：每份 .docx（带修订的先全部接受）当旧稿，用 `edit::apply` 改一段的字、
+//! 删一段、加一段当新稿，`compare::run` 对比（自己的核对在里面）；另用 `revise::apply` 全部接受 = 新稿、全部拒绝 =
+//! 旧稿；自己和自己比没有修订。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_compare -- --ignored --nocapture
+//!
+//! 图片（1.2.0 第 11 期，`real_images`）：每份 .docx 列出图片；正文中间一段后面插一张带图题的、换第一张能改的、
+//! 删中间一张能改的，每次都过 `word_image` 自己的核对，读回来张数对。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_images -- --ignored --nocapture
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -1199,6 +1210,535 @@ fn real_review() {
     println!(
         "{docs} 份：写成修订共 {tracked_paras} 段，本来带修订的 {had_revisions} 份，加了批注的 {commented} 份"
     );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+/// 清稿（1.2.0 第 10 期，`real_clean`）：每份 .docx 照默认清一遍（接受修订、删批注、去隐藏文字、清属性）：核对过、
+/// 读得出、不剩批注和修订（引擎做不了的那几条除外）；本来就干净的照实报。只读，不往目录里写东西。
+///
+///   ENGINE_WORD_REAL=local cargo test -p engine-word --features samples --test real real_clean -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_clean() {
+    use engine_word::clean::{self, Options};
+    use engine_word::read::View;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut cleaned, mut already) = (0, 0, 0);
+    let (mut revs, mut notes, mut hidden, mut props) = (0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let out = match clean::run(&doc, &Options::default()) {
+            Ok(o) => o,
+            Err(e) => {
+                bad.push(format!("{rel}：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        if out.clean {
+            already += 1;
+            println!("{rel}：本来就干净");
+            continue;
+        }
+        cleaned += 1;
+        let r = out.removed.revisions.as_ref().map_or(0, |r| r.done);
+        let c = out.removed.comments.as_ref().map_or(0, |c| c.count);
+        revs += r;
+        notes += c;
+        hidden += out.removed.hidden.len();
+        props += out.removed.properties.len();
+        let new = match Document::open(&out.bytes).and_then(|d| {
+            d.read(&ReadOptions {
+                parts: Parts::ALL,
+                view: View::Marked,
+                ..ReadOptions::ALL
+            })
+        }) {
+            Ok(x) => x,
+            Err(e) => {
+                bad.push(format!("{rel}：清好的读不出：{e}"));
+                continue;
+            }
+        };
+        let left = out.removed.revisions.as_ref().map_or(0, |r| r.left);
+        if new.counts.revisions != left {
+            bad.push(format!(
+                "{rel}：该剩 {left} 条修订，读回 {} 条",
+                new.counts.revisions
+            ));
+        }
+        if !new.comments.is_empty() {
+            bad.push(format!("{rel}：还剩 {} 条批注", new.comments.len()));
+        }
+        println!(
+            "{rel}：修订 {r}、批注 {c}、隐藏 {}、属性 {}；没做的修订 {}；提醒 {}",
+            out.removed.hidden.len(),
+            out.removed.properties.len(),
+            out.rejected.len(),
+            out.warnings.len()
+        );
+    }
+    println!(
+        "{docs} 份：清了 {cleaned} 份、本来就干净 {already} 份；共接受修订 {revs} 条、删批注 {notes} 条、去隐藏 {hidden} 处、清属性 {props} 项"
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_compare() {
+    use engine_word::compare::{self, Options};
+    use engine_word::edit::{self, Edit};
+    use engine_word::read::{Container, Reading};
+    use engine_word::revise::{self, Action, ReviseOps};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let opts = Options {
+        author: "engine 验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let read = |d: &Document| -> Reading { d.read(&ReadOptions::ALL).unwrap() };
+    let plains = |r: &Reading| -> Vec<String> { r.paras.iter().map(|p| p.plain.clone()).collect() };
+    let all = |d: &Document, action| {
+        revise::apply(
+            d,
+            &ReviseOps {
+                all: Some(action),
+                ..ReviseOps::default()
+            },
+        )
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut revisions, mut unmarked) = (0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let Ok(first) = doc.read(&ReadOptions::ALL) else {
+            continue;
+        };
+        // 旧稿：带修订的先全部接受（对比只收没有修订的新稿，新稿从旧稿改出来）
+        let old = if first.counts.revisions > 0 {
+            match all(&doc, Action::Accept) {
+                Ok(r) if r.rejected.is_empty() && r.left == 0 => Document::open(&r.bytes).unwrap(),
+                _ => {
+                    println!("{rel}：原有修订接受不全，跳过");
+                    continue;
+                }
+            }
+        } else {
+            doc
+        };
+        let before = read(&old);
+        let able: Vec<_> = before
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, Container::Body)
+                    && p.fixed.is_none()
+                    && p.locked.is_empty()
+                    && p.plain.chars().count() >= 6
+                    && !p.copy
+            })
+            .collect();
+        if able.len() < 3 {
+            continue;
+        }
+        let (a, b, c) = (
+            able[able.len() / 4],
+            able[able.len() / 2],
+            able[able.len() * 3 / 4],
+        );
+        let edits = vec![
+            Edit::for_para(a, format!("{}（验收改）", a.text)),
+            Edit::for_para(b, ""),
+            Edit::for_para(c, format!("{}\n\n验收加的一段。", c.text)),
+        ];
+        // 改不成的几处（如终稿里那几段不能改）照 word_edit 的规矩跳过，改成了的照样比
+        let new = match edit::apply(&old, &edits) {
+            Ok(e) if !e.changed.is_empty() => {
+                if let Some(r) = e.rejected.first() {
+                    println!("{rel}：改稿没改成 {} 处（{}）", e.rejected.len(), r.why);
+                }
+                Document::open(&e.bytes).unwrap()
+            }
+            Ok(_) => {
+                println!("{rel}：改稿一处都没改成，跳过");
+                continue;
+            }
+            Err(e) => {
+                bad.push(format!("{rel}：改稿：{e}"));
+                continue;
+            }
+        };
+        docs += 1;
+        match compare::run(&old, &old, &opts) {
+            Ok(out) if out.same && out.bytes.is_empty() => {}
+            Ok(out) => bad.push(format!("{rel}：自己和自己比有 {} 条修订", out.revisions)),
+            Err(e) => bad.push(format!("{rel}：自己和自己比：{e}（{}）", e.kind())),
+        }
+        let t = std::time::Instant::now();
+        let out = match compare::run(&old, &new, &opts) {
+            Ok(out) => out,
+            Err(e) => {
+                bad.push(format!("{rel}：对比：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let ms = t.elapsed().as_millis();
+        if out.bytes.is_empty() {
+            bad.push(format!("{rel}：对比没出文件"));
+            continue;
+        }
+        revisions += out.revisions;
+        unmarked += out.counts.unmarked;
+        let res = Document::open(&out.bytes).unwrap();
+        for (action, want) in [
+            (Action::Accept, plains(&read(&new))),
+            (Action::Reject, plains(&before)),
+        ] {
+            match all(&res, action) {
+                Ok(r) if !r.rejected.is_empty() => bad.push(format!(
+                    "{rel}：{action:?} 有 {} 条没做（{}）",
+                    r.rejected.len(),
+                    r.rejected[0].why
+                )),
+                Ok(r) => {
+                    let got = plains(&read(&Document::open(&r.bytes).unwrap()));
+                    if got != want && !(action == Action::Reject && out.counts.unmarked > 0) {
+                        let at = got.iter().zip(&want).position(|(x, y)| x != y);
+                        bad.push(format!(
+                            "{rel}：{action:?} 以后的字不对（{} 段 / 该是 {} 段，第一处在 {at:?}）",
+                            got.len(),
+                            want.len()
+                        ));
+                    }
+                }
+                Err(e) => bad.push(format!("{rel}：{action:?}：{e}（{}）", e.kind())),
+            }
+        }
+        let c = &out.counts;
+        println!(
+            "{rel}：改 {}、加 {}、删 {}、格式 {}、没写成修订 {}，{} 条修订，{ms} ms",
+            c.changed, c.added, c.deleted, c.format, c.unmarked, out.revisions
+        );
+    }
+    println!("{docs} 份：共 {revisions} 条修订，没写成修订的 {unmarked} 处");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+/// 表格（1.2.0 第 11 期，`real_tables`）：每份 .docx 的前三张表格各做一遍改格子、末尾加行、删中间一行、加一列、
+/// 删最后一列，正文最后一段后插一张带表题的三线表，再删第一张表格（连表题）；每次单独做，自己的核对在里面。
+/// 不能改的（文本框里、有修订、合并格会切开）记下原因不算错。改好的前 12 份存到 `local/tmp/word/tables/`，
+/// 给 `tests/word_app.rs` 的 `word_opens_edited_tables` 让 Word 打开。不往真实副本的目录里写东西。
+///
+///   ENGINE_WORD_REAL=local/word cargo test --release -p engine-word --features samples --test real real_tables -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_tables() {
+    use engine_word::read::Container;
+    use engine_word::table_edit::{self, TableOp};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/tables");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut done, mut refused, mut saved) = (0, 0, 0, 0);
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut bad: Vec<String> = Vec::new();
+    let cancel = Cancel::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(doc) = Document::open(&std::fs::read(f).unwrap()) else {
+            continue;
+        };
+        let Ok(r) = doc.read(&ReadOptions::ALL) else {
+            continue;
+        };
+        let mut runs: Vec<(String, Value)> = Vec::new();
+        for t in r.tables.iter().filter(|t| !t.nested).take(3) {
+            let n = t.index;
+            runs.push((
+                format!("表格 {n} 改格子"),
+                serde_json::json!([{"op": "set_cells", "table": n, "cells": [{"row": 1, "col": 1, "text": "验收改的格子"}]}]),
+            ));
+            runs.push((
+                format!("表格 {n} 末尾加行"),
+                serde_json::json!([{"op": "insert_rows", "table": n, "after": t.rows, "rows": [["验收加的行"]]}]),
+            ));
+            if t.rows >= 3 {
+                runs.push((
+                    format!("表格 {n} 删中间一行"),
+                    serde_json::json!([{"op": "delete_rows", "table": n, "which": [t.rows / 2 + 1]}]),
+                ));
+            }
+            runs.push((
+                format!("表格 {n} 加一列"),
+                serde_json::json!([{"op": "insert_columns", "table": n, "after": t.cols, "texts": ["验收加的列"]}]),
+            ));
+            if t.cols >= 2 {
+                runs.push((
+                    format!("表格 {n} 删最后一列"),
+                    serde_json::json!([{"op": "delete_columns", "table": n, "which": [t.cols]}]),
+                ));
+            }
+        }
+        if let Some(p) = r
+            .paras
+            .iter()
+            .rev()
+            .find(|p| matches!(p.container, Container::Body))
+        {
+            let start: String = p.plain.chars().take(6).collect();
+            runs.push((
+                "插一张三线表".into(),
+                serde_json::json!([{"op": "create", "para": p.para, "starts_with": start, "head": ["项目", "数值"], "rows": [["验收", "1"]], "caption": "验收插的表"}]),
+            ));
+        }
+        if let Some(t) = r.tables.iter().find(|t| !t.nested) {
+            let was: String = t
+                .first_row
+                .split(" | ")
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(4)
+                .collect();
+            if !was.trim().is_empty() {
+                runs.push((
+                    format!("删表格 {}", t.index),
+                    serde_json::json!([{"op": "delete", "table": t.index, "was": was}]),
+                ));
+            }
+        }
+        if runs.is_empty() {
+            continue;
+        }
+        docs += 1;
+        let mut line = Vec::new();
+        for (name, v) in runs {
+            let ops: Vec<TableOp> = serde_json::from_value(v).unwrap();
+            let t = std::time::Instant::now();
+            match table_edit::apply(&doc, &ops, &cancel) {
+                Ok(out) if !out.bytes.is_empty() => {
+                    done += 1;
+                    // 交回的文件再读一遍：段数照 shifts 变
+                    let r2 = Document::open(&out.bytes)
+                        .unwrap()
+                        .read(&ReadOptions::ALL)
+                        .unwrap();
+                    let moved: i64 = out.shifts.iter().map(|s| s.by).sum();
+                    if r2.paras.len() as i64 != r.paras.len() as i64 + moved {
+                        bad.push(format!("{rel}：{name}：段数和 shifts 对不上"));
+                    }
+                    if saved < 12 {
+                        saved += 1;
+                        std::fs::write(out_dir.join(format!("{saved:02}.docx")), &out.bytes)
+                            .unwrap();
+                    }
+                    line.push(format!("{name} ✓ {} ms", t.elapsed().as_millis()));
+                }
+                Ok(out) => {
+                    refused += 1;
+                    let rj = &out.rejected[0];
+                    *kinds.entry(rj.kind.to_string()).or_default() += 1;
+                    line.push(format!("{name} 没做（{}：{}）", rj.kind, rj.why));
+                }
+                Err(Error::BadRange(e)) => {
+                    refused += 1;
+                    *kinds.entry("bad_range".into()).or_default() += 1;
+                    line.push(format!("{name} 没做（{e}）"));
+                }
+                Err(e) => bad.push(format!("{rel}：{name}：{e:?}")),
+            }
+        }
+        println!("{rel}：{}", line.join("；"));
+    }
+    println!(
+        "{docs} 份：做成 {done} 次，没做 {refused} 次 {kinds:?}；存了 {saved} 份到 local/tmp/word/tables/"
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_images() {
+    use engine_word::images::{self, ImageOp, OpKind};
+    use engine_word::read::Container;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    // 新图用进 Git 的样本文件（不开 feature samples 也能编）
+    let media: std::collections::BTreeMap<String, Vec<u8>> = ["wide.png", "photo.jpg"]
+        .into_iter()
+        .map(|n| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("samples/images")
+                .join(n);
+            (n.to_string(), std::fs::read(path).unwrap())
+        })
+        .collect();
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut with, mut total, mut done, mut refused) = (0, 0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let t = std::time::Instant::now();
+        let listing = match images::list(&doc) {
+            Ok(l) => l,
+            Err(e) => {
+                bad.push(format!("{rel}：列图片：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let ms = t.elapsed().as_millis();
+        let imgs = &listing.images;
+        total += imgs.len();
+        // 插：挑正文中间一段能改的，后面插一张带图题的
+        let reading = doc.read(&ReadOptions::ALL).unwrap();
+        let able: Vec<_> = reading
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, Container::Body)
+                    && p.fixed.is_none()
+                    && !p.copy
+                    && !p.plain.is_empty()
+            })
+            .collect();
+        let mut runs: Vec<(&str, Vec<ImageOp>)> = Vec::new();
+        if let Some(p) = able.get(able.len() / 2) {
+            runs.push((
+                "插",
+                vec![ImageOp {
+                    op: Some(OpKind::Insert),
+                    para: Some(p.para),
+                    starts_with: Some(p.plain.chars().take(6).collect()),
+                    src: Some("wide.png".into()),
+                    caption: Some("验收插的图".into()),
+                    ..ImageOp::default()
+                }],
+            ));
+        }
+        let editable: Vec<_> = imgs
+            .iter()
+            .filter(|i| i.fixed.is_none() && !i.linked && i.part.is_some())
+            .collect();
+        if let Some(i) = editable.first() {
+            runs.push((
+                "换",
+                vec![ImageOp {
+                    op: Some(OpKind::Replace),
+                    index: Some(i.index),
+                    src: Some("photo.jpg".into()),
+                    ..ImageOp::default()
+                }],
+            ));
+        }
+        if let Some(i) = editable.get(editable.len() / 2) {
+            runs.push((
+                "删",
+                vec![ImageOp {
+                    op: Some(OpKind::Delete),
+                    index: Some(i.index),
+                    ..ImageOp::default()
+                }],
+            ));
+        }
+        if !imgs.is_empty() {
+            with += 1;
+        }
+        let mut notes = Vec::new();
+        for (what, ops) in runs {
+            match images::apply(&doc, &ops, &media) {
+                Ok(a) if !a.changed.is_empty() => {
+                    done += 1;
+                    let after = images::list(&Document::open(&a.bytes).unwrap())
+                        .unwrap()
+                        .images
+                        .len();
+                    let want = match what {
+                        "插" => imgs.len() + 1,
+                        "删" => imgs.len() - 1,
+                        _ => imgs.len(),
+                    };
+                    if after != want {
+                        bad.push(format!("{rel}：{what}了以后 {after} 张，应该 {want} 张"));
+                    }
+                    notes.push(format!("{what}✓"));
+                }
+                Ok(a) => {
+                    refused += 1;
+                    let r = &a.rejected[0];
+                    notes.push(format!("{what}没做（{}：{}）", r.kind, r.why));
+                }
+                Err(e) => bad.push(format!(
+                    "{rel}：{what}：{e}（{}，{}）",
+                    e.kind(),
+                    e.detail().unwrap_or("")
+                )),
+            }
+        }
+        if !imgs.is_empty() || !notes.is_empty() {
+            let kinds = imgs.iter().filter(|i| i.kind == "floating").count();
+            println!(
+                "{rel}：{} 张（浮动 {kinds}、链接 {}、不能改 {}），图表 {}、对象 {}，列 {ms} ms；{}",
+                imgs.len(),
+                imgs.iter().filter(|i| i.linked).count(),
+                imgs.iter().filter(|i| i.fixed.is_some()).count(),
+                listing.charts,
+                listing.objects,
+                notes.join("、")
+            );
+        }
+    }
+    println!("{docs} 份，{with} 份有图片，共 {total} 张；做成 {done} 次，没做 {refused} 次");
     for b in &bad {
         println!("✗ {b}");
     }

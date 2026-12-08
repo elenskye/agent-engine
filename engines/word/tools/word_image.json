@@ -1,0 +1,405 @@
+{
+  "name": "word_image",
+  "title": "换、插、删 Word 文档里的图片",
+  "description": "换掉、插入、删掉 Word 文档里的图片，交回新文件。先用 word_outline 看有哪些图片（「图片 N」的 N 就是 index）和段落编号。",
+  "details": "不改原文件，存到哪由用户定；图片以外的字一个不改。ops 每项一种：replace 换图：index（word_outline 列的「图片 N」的 N）、src（新图的路径）；fit 是新图怎么放：box（默认，放进原来的框里、保持新图的比例）、width（宽照 width_cm，高按比例；给了 width_cm 都照它）、original（按新图的分辨率原大，比版心宽就缩到版心宽）；alt 是替代文字（不写留原来的）。嵌入式、浮动的都能换，页眉页脚、文本框、脚注里的也能换；原来的裁剪、调色去掉；和别处共用同一个图片文件的，只换这一处。insert 插图：para、starts_with（这一段开头的几个字，照 word_read 抄；没字的段写空字符串），在这一段后面加一段放图（嵌入式、居中、首行不缩进）；width_cm 不写就按图的分辨率原大，比版心（在表格格子里是格子）宽就缩到版心宽；caption 是图题（只写题目，如「系统结构」，「图 2-1」这样的编号引擎照文档里已有的图题写，新文档写成 Word 的题注域），放在图下面；caption_style 是图题的段落样式（不写照文档里已有的图题，再不行用「题注」）。只能插在正文和表格格子里的段后面，文本框、脚注、页眉页脚里不能插。delete 删图：index；段里只有这张图就连这一段删掉（段里还有书签、批注、域、分节符，或是格子、正文的最后一段时留一个空段）；紧跟着的下一段是这张图的图题时一起删（with_caption: false 不删）；浮动图只去掉图。新图只收 PNG、JPEG、GIF（别的格式报 bad_image，请 App 先转成 PNG），最大 50 MB。链接的外部图、组合图形里的、旧式（VML）图片、带修订的段里的不改。编号都按改之前的文档算：同一张图一次只做一种改动，不能在要删的段后面插图。插、删以后图片编号和段落编号会变，接着改之前重新 word_outline。一处不行别的照做，结果里列出没做的和原因。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「加了图片」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "ops": {
+        "type": "array",
+        "maxItems": 100,
+        "description": "要做的几处：replace、insert、delete",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "replace",
+                "insert",
+                "delete"
+              ],
+              "description": "replace 换图，insert 插图，delete 删图"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "replace、delete：word_outline 列的「图片 N」的 N"
+            },
+            "src": {
+              "type": "string",
+              "description": "replace、insert：新图的路径（PNG、JPEG、GIF，最大 50 MB）"
+            },
+            "fit": {
+              "type": "string",
+              "enum": [
+                "box",
+                "width",
+                "original"
+              ],
+              "default": "box",
+              "description": "replace：box 放进原框，width 照 width_cm，original 按原大"
+            },
+            "width_cm": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 100,
+              "description": "图宽几厘米，高按比例（replace 给了它就不看 fit）"
+            },
+            "alt": {
+              "type": "string",
+              "description": "replace、insert：替代文字，最长 1000 字"
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "insert：插在第几段后面（正文段落编号，照 word_read）"
+            },
+            "starts_with": {
+              "type": "string",
+              "description": "insert：这一段开头的几个字，照读出来的抄；没字的段写空字符串"
+            },
+            "caption": {
+              "type": "string",
+              "description": "insert：图题，只写题目（编号由引擎写），最长 300 字"
+            },
+            "caption_style": {
+              "type": "string",
+              "description": "insert：图题的段落样式名，不写照文档里已有的图题"
+            },
+            "with_caption": {
+              "type": "boolean",
+              "default": true,
+              "description": "delete：紧跟的图题一起删"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
+      }
+    },
+    "required": [
+      "file",
+      "ops"
+    ]
+  },
+  "result": "改好的新文件（附件）和报告：每处做了什么（图片几换成了哪个文件、多大，在第几段后面插了图片几和图题，删了图片几和图题），没做的几处和原因，提醒（图片编号、段落编号变了，图题编号要更新域）。data 里是 changed（每项 op、what、index：换、插的在新文件里是图片几，删的是改之前的图片几；label、width_cm、height_cm、caption）、rejected（op、what、kind、why）、shifts（after、by：改之前第几段以后的段落编号加几）、warnings、parts、name、bytes；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "做了的几处：op（第几处，从 0 起）、what、index、label、width_cm、height_cm、caption"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没做的几处：op、what、kind（bad_range、para_mismatch、not_editable、bad_image）、why"
+      },
+      "shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "段落编号的变化：after（改之前第几段以后）、by（加几，可以是负的）"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了、加了、删了的部件"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "changed",
+                "added",
+                "deleted"
+              ]
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "old_para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "container": {
+              "type": "object"
+            },
+            "label": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "para",
+            "label"
+          ]
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "changed",
+      "rejected",
+      "shifts",
+      "parts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）里的图片。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_image",
+      "message": "新图片不是 PNG、JPEG、GIF，太大，或读不出大小。",
+      "hint": "请 App 先把图片转成 PNG（或 JPEG、GIF），再交来。",
+      "retry": false
+    },
+    {
+      "kind": "para_mismatch",
+      "message": "插图那一段的开头对不上。",
+      "hint": "文档变过了，或抄错了：重新 word_read，照新的编号和开头再插。",
+      "retry": true
+    },
+    {
+      "kind": "not_editable",
+      "message": "这张图不能改，或这里不能插图。",
+      "hint": "链接的外部图、组合图形里的、旧式图片、带修订的段里的不改（修订先用 word_revise）；文本框、脚注、页眉页脚、目录这类域里不能插。换一张图或一段。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这张图片或这一段，或几处改动互相打架。",
+      "hint": "先用 word_outline 看有几张图、一共几段；同一张图一次只做一种改动，不要在要删的段后面插图。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。换一种改法（少改几处、分几次），或请用户在 Word 里改。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust，不引图像库：读文件头拿像素和分辨率。1.2.0 第 11 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "replace",
+            "index": 1,
+            "src": "samples/images/wide.png"
+          }
+        ],
+        "name": "换了图.docx"
+      },
+      "expect": {
+        "contains": "图片 1（第 2 段）换成了 wide.png（4.0×1.5 cm）",
+        "data": {
+          "name": "换了图.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "insert",
+            "para": 15,
+            "starts_with": "结尾",
+            "src": "samples/images/tall-300dpi.png",
+            "caption": "竖的示意图"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "在第 15 段后面插了图片 8（tall-300dpi.png，0.8×1.4 cm），图题「图 4 竖的示意图」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "delete",
+            "index": 1
+          },
+          {
+            "op": "delete",
+            "index": 4
+          }
+        ]
+      },
+      "expect": {
+        "contains": "删了图片 1（第 2 段，连这一段）和图题「图 1 系统结构」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "replace",
+            "index": 1,
+            "src": "samples/images/vector.svg"
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_image"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "replace",
+            "index": 5,
+            "src": "samples/images/wide.png"
+          }
+        ]
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "replace",
+            "index": 2,
+            "src": "samples/images/wide.png"
+          },
+          {
+            "op": "delete",
+            "index": 2
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_range"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx",
+        "ops": [
+          {
+            "op": "replace",
+            "index": 6,
+            "src": "samples/images/photo.jpg",
+            "fit": "width",
+            "width_cm": 3
+          }
+        ],
+        "name": "预览.docx",
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「预览.docx」，没交文件：",
+        "data": {
+          "check_only": true,
+          "name": "预览.docx"
+        }
+      }
+    }
+  ]
+}

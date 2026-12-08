@@ -1,0 +1,294 @@
+{
+  "name": "word_clean",
+  "title": "交稿前清理 Word 文档",
+  "description": "交稿前清稿：全部接受（或拒绝）修订、删掉全部批注、去掉隐藏文字、清掉作者公司模板这些元数据，交回新文件和「去掉了什么」的清单。各项可以单独关。",
+  "details": "不改原文件，存到哪由用户定。各项默认都做：revisions 默认 accept（全部接受；reject 全部拒绝；keep 不动），引擎做不了的修订（文本框里的、格子的插入删除合并这类）照实列出、留在文件里，请用户在 Word 里处理；comments 删全部批注（正文、表格、脚注、页眉页脚里的，连回复和批注的附属部件）；hidden 去掉隐藏文字（字上设了隐藏，或字符样式是隐藏的），整段都是隐藏字的段删掉（格子、脚注、页眉页脚的最后一段和带分节符的段留成空段），段落标记上的隐藏只去掉隐藏、不并段；域里的、公式里的、文本框里的、修订里的、和图片或脚注引用在一起的隐藏字不动，结果里提醒；properties 清掉作者、最后修改者、最后打印时间（修订次数改成 1），公司、经理、超链接基础，模板只留文件名，自定义属性整个删，去掉附加模板（带本机路径）。标题、主题、关键词、备注默认不动，title: true 一起清。personal（默认 true）另开 Word 的「存盘时去掉个人信息」，以后在 Word 里存盘也不写作者和时间。全都关了报 bad_args；文档本来就干净（照参数没有要去掉的）时说清楚、不交文件。check_only: true 照样清一遍、核对，但不交文件，用来先看会去掉什么（结果开头是「只预览」）。结果的 data.items 是逐段对照（同 word_edit）。删了整段以后段落编号会变，结果里写明，接着改之前重新 word_read。结果的 data.removed.properties 里有原来的作者名这类个人信息，只给用户看、不要写进别的文件。写出前另用一条路核对：每段看得见的字和原来一样（照接受或拒绝修订以后的样子，去掉的只是隐藏文字），批注、修订、属性都清干净了。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要清的 .docx 的路径"
+      },
+      "revisions": {
+        "type": "string",
+        "enum": [
+          "accept",
+          "reject",
+          "keep"
+        ],
+        "default": "accept",
+        "description": "修订：accept 全部接受，reject 全部拒绝，keep 不动"
+      },
+      "comments": {
+        "type": "boolean",
+        "default": true,
+        "description": "删全部批注（连回复）"
+      },
+      "hidden": {
+        "type": "boolean",
+        "default": true,
+        "description": "去掉隐藏文字"
+      },
+      "properties": {
+        "type": "boolean",
+        "default": true,
+        "description": "清作者、最后修改者、公司、经理、模板路径、自定义属性这些元数据"
+      },
+      "title": {
+        "type": "boolean",
+        "default": false,
+        "description": "另清标题、主题、关键词、备注"
+      },
+      "personal": {
+        "type": "boolean",
+        "default": true,
+        "description": "开 Word 的「存盘时去掉个人信息」（跟着别的一起写，不能单独用）"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只清一遍、核对、报告会去掉什么，不交文件"
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "清好的新文件（附件；check_only 或本来就干净时没有）和报告：接受或拒绝了几条修订、删了几条批注（含几条回复）、去掉几处隐藏文字（第几段、什么字）、清了哪几项属性，做不了的修订和原因，提醒，段落编号的变化。data 里是 clean（本来就干净）、removed（revisions：action、done、left；comments：count、replies；hidden：每处 para、part、what、text；properties：每项 key、name、was；personal）、rejected、shifts、warnings、parts、name、bytes（check_only 时没有）、check_only；items 是逐段对照（每个变了的段一条，最多 200 条，多了 items_more），文字末尾「逐段对照」一节列前 20 段。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "check_only": {
+        "type": "boolean"
+      },
+      "clean": {
+        "type": "boolean",
+        "description": "本来就干净：什么都没去掉，没交文件"
+      },
+      "removed": {
+        "type": "object",
+        "properties": {
+          "revisions": {
+            "type": "object",
+            "description": "action（accept、reject、keep）、done（做了几条）、left（新文件里还剩几条）；文档没有修订时不写"
+          },
+          "comments": {
+            "type": "object",
+            "description": "count（删了几条，含回复）、replies（其中回复几条）；没有批注时不写"
+          },
+          "hidden": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "去掉的隐藏文字：para（正文第几段，改之前的编号；脚注、页眉页脚里的没有）、part、what（字、整段、段落标记）、text"
+          },
+          "properties": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "清掉的属性：key（元素名）、name（中文名）、was（原来的值）"
+          },
+          "personal": {
+            "type": "boolean",
+            "description": "开了「存盘时去掉个人信息」"
+          }
+        },
+        "required": [
+          "hidden",
+          "properties",
+          "personal"
+        ]
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "做不了的修订：revision、what（种类）、kind（not_editable……）、why"
+      },
+      "shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "段落编号的变化：改之前第 after 段以后的都加 by"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了、删了的部件"
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "changed",
+                "added",
+                "deleted"
+              ]
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "old_para": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "container": {
+              "type": "object"
+            },
+            "label": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "para",
+            "label"
+          ]
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "required": [
+      "clean",
+      "removed",
+      "rejected",
+      "shifts",
+      "warnings",
+      "parts"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能清 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再试。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "清完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。关掉一两项（如 hidden）再试，或请用户在 Word 里用「检查文档」清理。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 10 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v10-dirty.docx",
+        "name": "清好的.docx"
+      },
+      "expect": {
+        "contains": "清好了「清好的.docx」：接受了 2 条修订、删了 4 条批注（含 1 条回复）、去掉 6 处隐藏文字",
+        "data": {
+          "name": "清好的.docx",
+          "clean": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx",
+        "revisions": "reject",
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「v05-revisions.docx」，没交文件：拒绝了",
+        "data": {
+          "check_only": true
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v10-dirty.docx",
+        "revisions": "keep",
+        "comments": false,
+        "hidden": false
+      },
+      "expect": {
+        "contains": "清了作者等",
+        "data": {
+          "clean": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/sample.docx",
+        "revisions": "keep",
+        "comments": false,
+        "hidden": false,
+        "properties": false
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

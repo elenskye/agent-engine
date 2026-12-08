@@ -198,18 +198,8 @@ pub fn bookmark_name(name: &str) -> String {
     format!("b_{keep}_{}", engine_core::stable_id::of(name))
 }
 
-/// 图片格式（从字节认）
-fn image_ext(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("png")
-    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("jpeg")
-    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        Some("gif")
-    } else {
-        None
-    }
-}
+// 图片格式（从字节认）和 `word_image` 共用
+use crate::images::image_ext;
 
 // ---------- 样式 ----------
 

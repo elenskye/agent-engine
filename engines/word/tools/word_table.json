@@ -1,0 +1,480 @@
+{
+  "name": "word_table",
+  "title": "改 Word 文档里的表格",
+  "description": "在 Word 文档里给表格加行、删行、加列、删列、改格子的字，插一张新表格（默认三线表，可带表题），或删一整张表格（连表题），交回新文件。先用 word_read 拿「表格 N」、行和格、段落编号。",
+  "details": "不改原文件，存到哪由用户定；表格外的段一字不差。table 是 word_read 的「表格 N」（全文第几个表格，套在格子里的、文本框里的也占号），行、列、格都从 1 起。ops 每项一种：insert_rows 加行：after（第几行后面，0 = 最前）、rows（每行各格的字，少给的格留空，多给拒绝）；新行照相邻的行抄（行高、格子的底色和线、第一段的段落和字的格式），照表头抄的也重复表头。delete_rows 删行：which（第几行）；不能删光，删整张表用 delete。insert_columns 加列：after（第几列后面，按列宽表的列算，0 = 最左）、texts（每行一格的字，按改之前的行，可不写）、width_cm（新列宽，不写取各列的平均宽）；总宽不变，别的列按比例让出来。delete_columns 删列：which（第几列，按列宽表的列）；删了的列宽从表格总宽里减掉。set_cells 改格子的字：cells 每项 row、col（word_read 的「第 r 行第 c 格」）、text（\\n 分段），was 是格子现在的字的开头（对不上不改）；格子的段落和字的格式照第一段。create 插新表格：para、starts_with（照 word_read 抄，没字的段写空字符串），新表格放在这一段后面；para 在表格里时放在那张表格后面。head 是表头一行（重复表头），rows 是其余的行；look 是 three_line（默认：顶线、底线 1.5 磅，表头下 0.75 磅，居中、占满版心宽）、grid（全框线 0.5 磅）、plain（无线），或文档里已有的表格样式名；widths_cm 每列宽（不写平分版心宽）；caption 是表题的题目（放在表格上面），编号照文档里已有的表题：已有的是 Word 题注（SEQ 域）就写域、按章编号的照着按章，已有的是普通字就写普通字，一个都没有就写「表 N」的 SEQ 域；caption_style 是表题的段落样式（不写照已有的表题，再没有用「题注」样式）。delete 删整张表格：was 是表题或第一行某一格的开头（对不上不删）；表格正上方的表题一起删，套在里面的表格一起没。合并格：竖着合并的块、横跨几列的格子，改动会把它切开的拒绝（整块一起删可以），合并块里不是第一格的格子不能改字。不能改的：文本框里的表格、有修订的表格（先用 word_revise）、格子里有公式、图片、域、脚注、批注、书签、内容控件的不能整格换字（改字用 word_edit）；有批注、脚注的行列不删（先删批注，脚注请用户在 Word 里删）。三线表的线画在格子上的：最后一行换了，底线挪到新的最后一行；第一行换了，顶线挪到新的第一行；线在表格或表格样式上的不用管。位置都按改之前的文档算；同一张表上几处一起改，同一处互相打架的（删了的行又往后加行、同一格改两次、删了表又改它、改外层表又改套在里面的）整次不做（bad_range）。一处不行别的照做，结果里列出没做的和原因。加删表格、加删行以后表格编号和段落编号会变，接着改之前重新 word_read。插在中间的新表题编号：SEQ 域的要在 Word 里全选按 F9 更新，普通字的后面的不会顺延（提醒里写）。结果的 data.items 是逐段对照（kind changed、added、deleted；para 新段号、old_para 旧段号；before、after；note），最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "要改的 .docx 的路径"
+      },
+      "ops": {
+        "type": "array",
+        "maxItems": 100,
+        "description": "要做的几处，每项一种 op",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "insert_rows",
+                "delete_rows",
+                "insert_columns",
+                "delete_columns",
+                "set_cells",
+                "create",
+                "delete"
+              ],
+              "description": "加删行、加删列、改格子、插新表、删整张表",
+              "details": "insert_rows 加行，delete_rows 删行，insert_columns 加列，delete_columns 删列，set_cells 改格子的字，create 插新表格，delete 删整张表格"
+            },
+            "table": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "除了 create 都要：word_read 的「表格 N」的 N"
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "insert_rows：第几行后面；insert_columns：第几列后面（0 = 最前、最左）"
+            },
+            "rows": {
+              "type": "array",
+              "maxItems": 1000,
+              "description": "insert_rows、create：每行各格的字",
+              "items": {
+                "type": "array",
+                "maxItems": 63,
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "which": {
+              "type": "array",
+              "maxItems": 1000,
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "description": "delete_rows：删第几行；delete_columns：删第几列（按列宽表的列）"
+            },
+            "texts": {
+              "type": "array",
+              "maxItems": 1000,
+              "items": {
+                "type": "string"
+              },
+              "description": "insert_columns：新列每行一格的字（按改之前的行），可不写"
+            },
+            "cells": {
+              "type": "array",
+              "maxItems": 500,
+              "description": "set_cells：要改的格子",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "row": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "第几行"
+                  },
+                  "col": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "这一行第几格（word_read 的「第 r 行第 c 格」的 c）",
+                    "details": "横跨几列的格子算一格"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "新的字，\\n 分段"
+                  },
+                  "was": {
+                    "type": "string",
+                    "description": "格子现在的字的开头，可不写",
+                    "details": "对不上不改，防止表格变了改错"
+                  }
+                },
+                "required": [
+                  "row",
+                  "col",
+                  "text"
+                ]
+              }
+            },
+            "width_cm": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 100,
+              "description": "insert_columns：新列宽（厘米），不写取平均宽"
+            },
+            "para": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "create：新表格放在第几段后面，照 word_read"
+            },
+            "starts_with": {
+              "type": "string",
+              "description": "create：这一段开头的几个字，照读出来的抄",
+              "details": "一定要写；没字的段写空字符串"
+            },
+            "head": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 63,
+              "description": "create：表头一行（重复表头），可不写"
+            },
+            "look": {
+              "type": "string",
+              "default": "three_line",
+              "description": "create：three_line、grid、plain，或文档里已有的表格样式名"
+            },
+            "caption": {
+              "type": "string",
+              "description": "create：表题的题目，不带「表 N」；不写没有表题"
+            },
+            "caption_style": {
+              "type": "string",
+              "description": "create：表题的段落样式名，不写照已有的表题"
+            },
+            "widths_cm": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 100
+              },
+              "description": "create：每列宽（厘米），个数和列数一样；不写平分版心宽"
+            },
+            "was": {
+              "type": "string",
+              "description": "delete：表题或第一行某一格开头的几个字，照 word_read 抄",
+              "details": "对不上不删，防止表格编号变了删错"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样生成并核对，不交文件"
+      }
+    },
+    "required": [
+      "file",
+      "ops"
+    ]
+  },
+  "result": "改好的新文件（附件）和报告：每处做了什么（表格几加了几行、删了第几列、改了哪几格、在第几段后加了表格几和表题、删了表格几连表题），动过的表格改完几行几列，没做的几处和原因，提醒（表题编号要更新、段落编号变了）。data 里是 changed（每项 op、what、table、label）、rejected（op、what、kind、why）、shifts（after、by：改之前第 after 段以后的段号加 by）、tables（动过和新插的表格：table 新编号、rows、cols、was 原编号）、parts、warnings、name、bytes；data.items 是逐段对照，check_only 时 data 有 check_only: true、没有 bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "做了的几处：op（第几处，从 0 起）、what、table（改的、删的是改之前的编号，新插的是新文件里的）、label"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没做的几处：op、what、kind（para_mismatch、not_editable、bad_range）、why"
+      },
+      "shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "段落编号的变化：after、by"
+      },
+      "tables": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "动过和新插的表格：table、rows、cols、was"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "改了、删了的部件"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object"
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "changed",
+      "rejected",
+      "shifts",
+      "tables",
+      "parts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能改 Word 文件（.docx）里的表格。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "para_mismatch",
+      "message": "段落的开头、格子现在的字或表题对不上。",
+      "hint": "文档变过了，或抄错了：重新 word_read，照新的编号和原样的字再调。",
+      "retry": true
+    },
+    {
+      "kind": "not_editable",
+      "message": "这张表格或这几格不能这样改。",
+      "hint": "文本框里的、有修订的表格不改（修订先用 word_revise）；会切开合并格的改成整块一起改，或请用户在 Word 里先拆开；格子里有公式、图片、域、批注这类的不能整格换字。照原因换一处或请用户在 Word 里改。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "没有这张表格、这一行列或这一段，或几处改动互相打架。",
+      "hint": "先用 word_read 看一共几个表格、每张几行几格；同一处一次只做一种改动，分几次改；删整张表用 delete。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。换一种改法（少改几处、分几次），或请用户在 Word 里改。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 11 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "insert_rows",
+            "table": 2,
+            "after": 2,
+            "rows": [
+              [
+                "丙",
+                "三"
+              ]
+            ]
+          }
+        ],
+        "name": "加了一行.docx"
+      },
+      "expect": {
+        "contains": "改好了「加了一行.docx」：表格 2 加了 1 行（第 2 行后）。",
+        "data": {
+          "name": "加了一行.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "set_cells",
+            "table": 3,
+            "cells": [
+              {
+                "row": 2,
+                "col": 2,
+                "text": "二十",
+                "was": "二"
+              }
+            ]
+          },
+          {
+            "op": "delete_columns",
+            "table": 6,
+            "which": [
+              2
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "表格 3 改了 1 格（第 2 行第 2 格）；表格 6 删了第 2 列"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "create",
+            "para": 34,
+            "starts_with": "表格说明",
+            "head": [
+              "名称",
+              "数量"
+            ],
+            "rows": [
+              [
+                "苹果",
+                "3"
+              ]
+            ],
+            "caption": "水果"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "第 34 段后加了表格 7（2 行 2 列，三线表），表题「表 6 水果」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "delete",
+            "table": 2,
+            "was": "表 2"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "删了表格 2（连表题「表 2 示例」）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "delete_rows",
+            "table": 1,
+            "which": [
+              2
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "delete_rows",
+            "table": 2,
+            "which": [
+              2
+            ]
+          },
+          {
+            "op": "insert_rows",
+            "table": 2,
+            "after": 2,
+            "rows": [
+              [
+                "x"
+              ]
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_range"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "ops": [
+          {
+            "op": "insert_rows",
+            "table": 2,
+            "after": 2,
+            "rows": [
+              [
+                "丙",
+                "三"
+              ]
+            ]
+          }
+        ],
+        "name": "加了一行.docx",
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「加了一行.docx」，没交文件：",
+        "data": {
+          "check_only": true,
+          "name": "加了一行.docx"
+        }
+      }
+    }
+  ]
+}

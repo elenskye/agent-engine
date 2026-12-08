@@ -16,7 +16,7 @@
 | 工具 | 版本 | 做什么 | 影响 |
 | --- | --- | --- | --- |
 | `word_read` | v0.2 | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注（带回复、已解决）、修订分开列；没读完给 `next` | 只读 |
-| `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量 | 只读 |
+| `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量；有图片时逐张列出（「图片 N」，1.2.0 第 11 期，`decisions/0021`） | 只读 |
 | `word_find` | v0.2 | 找一个词或一句话：段落编号、所在容器、段内位置、前后文 | 只读 |
 | `word_create` | v0.3 | 中性文档或 Markdown → 新的 .docx；Markdown 里的 `$…$`、`$$…$$` 写成真公式（1.2.0 第 8 期） | 新字节 |
 | `word_edit` | v0.3 | 润色写回：只改不同的字；正文、表格格子、脚注尾注、页眉页脚，带引文、行内公式的段改它们以外的字；`track: true` 写成修订（1.2.0 第 9 期，`decisions/0015`） | 新字节 |
@@ -25,11 +25,15 @@
 | `word_check` | v0.4 | 只检查：摘要字数、关键词个数、参考文献条数和外文占比、图表按章编号、全文字数（和 Word 一样） | 只读 |
 | `word_comment` | 1.2.0 第 9 期 | 在某段某几个字上加批注、回复、标已解决、删（列出归 `word_read`；§12.3，`decisions/0016`） | 新字节 |
 | `word_revise` | 1.2.0 第 9 期 | 接受、拒绝修订：按编号、全部、按作者、按段（列出归 `word_read`；§12.8） | 新字节 |
-| `word_table` | v0.5 草案 | 表格增删行列、插整张新表（默认三线表）（§12.4） | 新字节 |
-| `word_image` | v0.5 草案 | 列出图片；替换、插入、删（§12.5） | 只读 / 新字节 |
+| `word_compare` | 1.2.0 第 10 期 | 旧稿、新稿对比：以新稿为底、只比字，不同写成修订，另交改动清单（§12.9，`decisions/0017`） | 新字节 |
+| `word_clean` | 1.2.0 第 10 期 | 清稿：接受或拒绝全部修订、删全部批注、去掉隐藏文字、清作者和元数据，各项可关（§12.10，`decisions/0018`） | 新字节 |
+| `word_table` | 1.2.0 第 11 期 | 改表格：加删行列（删的编号 `which`，加列的字 `texts`）、改格子的字（`set_cells`）、插整张新表（默认三线表，可带表题）、删整张表（连表题）（§12.4，`decisions/0020`） | 新字节 |
+| `word_image` | 1.2.0 第 11 期 | 换、插（可带图题）、删图片；列出归 `word_outline`，不给 `ops` 报 `bad_args`（§12.5，`decisions/0021`） | 新字节 |
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
 | `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
 | `word_pages` | v0.5 草案 | 页图：借 Word 导出 PDF，再交 engine-pdf 画；没装 Word 退回第一页缩略图（§12.6；feature `pages`，Mac） | 只读 |
+
+所有写工具（交回新字节的）都收 `check_only`（照样生成、核对，不交文件），结果都带逐段对照 `data.items`（§12.11，`decisions/0019`）。
 
 错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
 
@@ -49,6 +53,13 @@ edit::apply(&doc, &[Edit])?;                // 润色写回（§5）
 format::run(&doc, &Spec, &Plan)?;           // 排版：排、写出、读回、核对、报告（§6）
 style::apply(&doc, &[StyleSet], Some(&PageSet))?;     // 改样式和页面
 checks::run_in(doc.package(), &outline, kind, min, max)?;   // 只检查的项；全文字数用 wordcount（§7）
+table_edit::apply(&doc, &[TableOp], &cancel)?;   // 改表格（§12.4）
+images::list(&doc)?;                        // 列出图片：Listing { images, charts, smartart, objects }（§12.5）
+images::apply(&doc, &[ImageOp], &media)?;   // 换、插、删图片；media 是 src → 字节，App 读好交来（§12.5）
+caption::build(&doc, at, &Caption { label, title, style })?;   // 写一个题注段，插在第 at 段后面（§12.12）
+compare::run(&old, &new, &compare::Options { author, date })?;   // 对比，不同写成修订（§12.9）
+clean::run(&doc, &clean::Options { .. })?;   // 清稿（§12.10）
+preview::diff(Some(&doc), &new_bytes)?;     // 逐段前后对照，新建时 old 是 None（§12.11）
 
 tools::toolkit()                            // engine_core::call::Toolkit<()>，命令行是仓库根的 engine（cli/）
 ```
@@ -149,13 +160,13 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 共用代码在 `src/patch.rs`（Phase 1），四个改文件的工具都用它，不各写一份。
 
-- **位置**：段落用 `para` + `starts_with`（这一段开头几个字，对不上报 `para_mismatch`，和 `word_edit` 一样）；表格用 `table`（全文第几个表格，和 `word_read` 的「表格 N」一样）；批注用 `id`（`word_comment` 列出的）；图片、公式用 `index`（`word_image`、`word_math` 列出的全文第几个）。
+- **位置**：段落用 `para` + `starts_with`（这一段开头几个字，对不上报 `para_mismatch`，和 `word_edit` 一样）；表格用 `table`（全文第几个表格，和 `word_read` 的「表格 N」一样）；批注用 `id`（`word_comment` 列出的）；图片、公式用 `index`（`word_outline`、`word_math` 列出的全文第几个）。
 - **一次调用的几处改动都按改之前的文档定位**；同一个对象上互相打架的（删了一行又在它后面加行、删了一条批注又回复它）整次报 `bad_range`。
 - **一处不行，别的照做**：结果里 `changed`、`rejected`（每处 `op`、`why`），全不行时报第一处的错误种类（同 `word_edit`）。
 - **段落编号会变的**（加删段、表格加删行）：`text` 里写「第 N 段以后的编号 +k」，建议接着改之前重新读。
 - **写出前核对**（`patch::verify_change`）：用「读」把新文件读回来，说好的段可以变、加、删，其余每段一字不差；说好的部件以外逐字节一样；改到的部件里域代码、修订、书签没少（照 `edit.rs` 的 `story_of`）。核对不过报 `verify_failed`，不交文件。
 - **新 id**（批注 `w:id`、`docPr id`、`w14:paraId`、`w16cid:durableId`、书签）不和已有的重；新部件补关系和内容类型；没人引用的媒体部件删掉。
-- 都是本机、不花钱：`cost: local`、`confirm: never`；只列出时 `writes: none`，带 `ops` 时交回新文件的字节（`writes: new_bytes`），参数 `name` 默认和原文件同名。
+- 都是本机、不花钱：`cost: local`、`confirm: never`；交回新文件的字节（`writes: new_bytes`），参数 `name` 默认和原文件同名。列出归只读的工具（`word_read`、`word_outline`），改的工具不给 `ops` 报 `bad_args`。
 
 ### 12.2 公式：`word_math`（读）、`word_math_edit`（写）（`src/math/`）
 
@@ -212,35 +223,37 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 | `resolve` | `comment`、`was`（可选）、`done`（默认 `true`，`false` 重新打开） | 标在线程的原批注上 |
 | `delete` | `comment`、`was`（可选） | 删；原批注连回复；正文里的起止和引用一起去掉 |
 
-### 12.4 表格：`word_table`（`src/table_edit.rs`）
+### 12.4 表格：`word_table`（`src/table_edit.rs`、`src/tool_table.rs`）
 
-| `ops` 每项 | 说明 |
+1.2.0 第 11 期，细则见 `decisions/0020`。
+
+| `ops` 每项 | 字段 |
 | --- | --- |
-| `insert_rows` | `table`、`after`（第几行后面，0 = 最前）、`rows`（每行各格的文字） |
-| `delete_rows` | `table`、`rows`（第几行，可以几行） |
-| `insert_columns` | `table`、`after`（0 = 最左）、`cells`（每行一格的文字，可以空）、`width_cm` |
-| `delete_columns` | `table`、`cols` |
-| `create` | `para`、`starts_with`（插在这一段后面）、`head`（表头一行，可以没有）、`rows`、`look`（`three_line` 默认、`grid`、`plain`，或文档里的表格样式名）、`caption`（表题，放表格上面）、`caption_style`（默认「题注」）、`widths_cm`（不给就平分版心宽） |
+| `insert_rows` | `table`、`after`（第几行后面，0 = 最前）、`rows`（每行各格的字） |
+| `delete_rows` | `table`、`which`（第几行，可以几行） |
+| `insert_columns` | `table`、`after`（按列宽表的列，0 = 最左）、`texts`（每行一格的字，可不写）、`width_cm` |
+| `delete_columns` | `table`、`which`（按列宽表的列） |
+| `set_cells` | `table`、`cells`（每项 `row`、`col`、`text`，`was` 可选） |
+| `create` | `para`、`starts_with`、`head`、`rows`、`look`（`three_line` 默认、`grid`、`plain`、文档里的表格样式名）、`widths_cm`、`caption`、`caption_style` |
+| `delete` | `table`、`was`（表题或第一行某一格的开头） |
 
-- 新行照相邻的行（行属性、格属性、每格第一段的段落和字的格式）；在最后加行时，三线表写在格子上的底线挪到新的最后一行；表头重复照旧。
-- 新列默认取平均宽、表格总宽不变（别的列按比例缩）；给了 `width_cm` 照给的、别的列缩。
-- **合并格**：被切开的（插删的行落在竖并块中间、插删的列落在横跨的格子里）拒绝，`why` 写哪一格；合并块外照常。
-- 格子里写纯文字（`**粗**` 这类标记不认，原样写）。改格子里的字用 `word_edit`。
-- 能改的表格：`word_read` 编号的（正文、表格里套的表）；页眉页脚、文本框里的不改。
-- 新表格的题注是普通文字段（不加 SEQ 域，v0.4 按文字认题注）。
-- 核对：表格外的段一字不差；表格的行列数、每格的字是要的；每行的格数（横跨合计）和 `tblGrid` 对得上。
+- **定位**：`table` 是 `word_read` 的「表格 N」，行、格从 1 起；几处都按改之前的文档算，同一张表上的一起写（没动的行、格照抄原字节）。
+- **新行、新列**照相邻的抄（去掉合并、修订、列表编号）；加列总宽不变、别的列按比例让；格子里写纯文字。
+- **线**：画在格子上的三线表，换了第一、最后一行时顶线、底线跟着挪；线在表格或样式上的不管。
+- **不做的**：切开合并格的、文本框里的、有修订的表格（`not_editable`）；格子里有公式、图片、域、批注这类的不整格换字；打架的整次 `bad_range`。不写成修订。
+- **新表格**的表题由 `caption::build` 写（§12.12）；`delete` 连正上方的表题一起删。
+- **核对**：`patch::verify_change`，再用 roxmltree 逐张比表格的行列数、每格的字、每行格数和列宽表、三线表的线。不过报 `verify_failed`。
 
-### 12.5 图片：`word_image`（`src/images.rs`）
+### 12.5 图片：`word_outline` 列出、`word_image` 换插删（`src/images/`、`src/tool_image.rs`）
 
-| 参数 / `ops` 每项 | 说明 |
-| --- | --- |
-| 不给 `ops` | 列出：`index`（全文第几张：正文、表格、文本框、页眉页脚都算，按部件顺序）、`para`、`container`、`inline` / `floating`、`width_cm`、`height_cm`、`pixels`、`format`、`alt`、`linked`（链接的外部图，只列不改） |
-| `replace` | `index`、`src`（新图的路径，经 `Ctx.files` 读）、`fit`（`box` 默认：放进原来的框里、保持新图的比例；`width`：照 `width_cm`，高按比例）、`alt`（不给留原来的） |
-| `insert` | `para`、`starts_with`（在这一段后面加一段，嵌入式、居中）、`src`、`width_cm`（默认按图的 DPI 原大，宽过版心缩到版心宽）、`alt`、`caption`（图题，放图下面）、`caption_style`（默认「题注」） |
-| `delete` | `index`；段里只有这张图（和空白）就删这一段，段里有书签、批注、分节符的留一个空段 |
+1.2.0 第 11 期，细则见 `decisions/0021`。
 
-- 格式：PNG、JPEG、GIF；别的报 `bad_image`（「请 App 先转成 PNG」）。读文件头拿像素和 DPI，不引图像库（`create.rs` 的 `image_ext` 挪进来共用）。
-- 浮动图只换、只删，不新插。旧的图片部件还有别处在用就留着，没人用了就删。
+- **列出**（`images::list`，进 `word_outline`）：DrawingML 的嵌入、浮动图和旧式 VML 图，按「读」的部件顺序编「图片 N」；每张给 `index`、`para`、`container`、`label`、`kind`、`width_cm` / `height_cm`、`pixels`、`format`、`alt`、`linked`、`part`、`shared`、`caption`、`fixed`。图表、SmartArt、嵌入对象只报个数。没有图片的文档 `word_outline` 的结果和以前一样。
+- **`word_image`**：`ops` 每项 `replace`（`index`、`src`、`fit`：`box` 默认 / `width` / `original`、`width_cm`、`alt`）、`insert`（`para`、`starts_with`、`src`、`width_cm`、`alt`、`caption`、`caption_style`）、`delete`（`index`、`with_caption` 默认 `true`）。不给 `ops` 报 `bad_args`。
+- **新图**只收 PNG、JPEG、GIF，最大 50 MB（读文件头拿像素和 DPI，不引图像库），别的报 `bad_image`；`src` 经 `Ctx.files` 读。
+- **换**：新建媒体部件，旧的没人用了删、共用的留着；原来的裁剪、调色去掉并提醒。**插**：只在正文和表格格子的段后面，新起一段嵌入式、居中，宽过版心缩到版心。**删**：段里只剩这张图连段删，紧跟的图题一起删。
+- **不改的**：链接的外部图、VML、组合图形里的、带修订的段（`not_editable`）。不写成修订。
+- **核对**：`patch::verify_change`，再走 `images/check.rs`：重新列出图片，和「改之前 + 说好的改动」逐张比，媒体部件的字节、关系、内容类型都对。不过报 `verify_failed`。
 
 ### 12.6 页图：`word_pages`（`src/pages.rs`，feature `pages`，Mac）
 
@@ -304,3 +317,40 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **核对**（`verify_revisions`，另一条路，不调写入的代码）：两种看法——每个部件「每条修订照给的决定以后」每段的字（插入接受才看得见、删除拒绝才看得见；段落标记看不见的段并进下一段，规则同上；行标记决定整行在不在），另数看得见的域、公式、图片、脚注尾注引用。新文件「全部接受」的看法 = 旧文件「点名的照点名、其余全接受」的看法，「全部拒绝」同理；全做完时新文件里不剩修订元素；没碰的段（不含要动的修订元素、不在有改动的表格里、前一段的段落标记不动）XML 按先后原样出现在新部件里；书签、批注引用一个不少，批注起止的个数不变；改了的部件以外逐字节一样，部件不多不少。另查：修订元素的条数 = 原来的 − 做了的 − 拿空去掉的外层；`w:delText`、`w:delInstrText` 只在删除、移走的修订里才算字，新文件里不在修订里的不能比原来多；属性外层（`rPr`、`pPr`、`sectPr`、`tblPr`、`tcPr`、`trPr`、`tblGrid`）照决定算出的样子在新部件里都找得到；每条做了的修订各块的作者、元素名一样。编号 → 元素的分组两边仍共用 `revisions::scan`（同一个人同一种修订被分错编号查不出）。不过报 `verify_failed`、不交文件。`revise::verify_revised` 公开给测试用（三种以上改坏法查得出）。
 - **结果**：`text` 开头「改好了「x.docx」：接受了 5 条、拒绝了 2 条。」，每条一行「修订 N（种类，在哪，谁的）：接受」，没做的和原因，还剩几条，提醒，段落编号的变化；`data`：`changed`（`revision`、`action`、`kind`、`label`、`author`、`with`）、`rejected`（`revision`、`what`（种类）、`kind`（错误种类）、`why`）、`left`、`parts`、`shifts`、`warnings`、`name`、`bytes`。一条都没做时报第一条的错误种类。
 - **样本**：`samples::build_revisions()`（`samples/out/v05-revisions.docx`），编号钉在 `tests/revisions.rs`；借 Word 打开原件、全接受、全拒绝、接受一半四份：`tests/word_app.rs` 的 `word_opens_revised_files`（`#[ignore]`）。
+
+### 12.9 对比：`word_compare`（`src/compare/`、`src/tool_compare.rs`）
+
+1.2.0 第 10 期，细则见 `decisions/0017`。
+
+- **新稿为底、只比字**：格式、图、表照新稿；旧稿多的字写成删除修订，新稿多的写成插入修订（元素写法照 `decisions/0015`，作者 `author` 默认 `Agent`）。格式差别不写修订，清单里记「格式不同」。
+- **对齐**：一个容器里的段和表格按块求差，字重合度 ≥ 0.5 的配成「改了的段」，段内按字（汉字一个、英文一个词）标不同；差别碰到域、公式、图、内容控件、脚注引用的段整段换写。两边对上的表格逐行逐格比；旧稿多的行、整张表格不插回，只列出。
+- **只列出的**：脚注尾注、页眉页脚、文本框、块级内容控件里的不同，只有格式不同的段。
+- **已有修订**：新稿有修订报 `not_editable`（先 `word_revise`）；旧稿的先在内存里全部接受再比。
+- **结果**：带修订的新文件（默认「新稿名-对比.docx」；两份字一样时不出文件，`same: true`）和改动清单 `data.items`（`kind` 多 `format`、`unmarked` 两种，`para` 新稿段号、`old_para` 旧稿段号）、`counts`、`revisions`。
+- **核对**（`compare/check.rs`，另一条路）：全部接受每段的字 = 新稿，全部拒绝 = 旧稿（清单里没写成修订的除外），正文以外的部件逐字节一样。不过报 `verify_failed`。
+
+### 12.10 清稿：`word_clean`（`src/clean.rs`、`src/verify_clean.rs`、`src/tool_clean.rs`）
+
+1.2.0 第 10 期，细则见 `decisions/0018`。
+
+- **各项**：`revisions`（`accept` 默认、`reject`、`keep`）、`comments`、`hidden`、`properties`（默认都做）、`title`（默认不清）、`personal`（默认开 Word 的「存盘时去掉个人信息」，不能单独用）；全关报 `bad_args`。
+- **先修订、后别的**：修订走 `revise` 的全部接受或拒绝，做不了的照实列出、留在文件里；后几步在修订以后的文件上做，段落编号报改之前的。
+- **批注**全删（连回复和附属部件）；**隐藏文字**整个 run 去掉，整段都是隐藏字的段删掉（几种位置留成空段），段落标记上的隐藏只去掉隐藏、不并段；域、公式、文本框、修订里的隐藏字不动。**属性**清作者、最后修改者、公司、经理、模板路径、自定义属性这些，`was` 报原来的值。
+- **本来就干净**：`clean: true`，不交文件。
+- **核对**（`verify_clean`，另一条路）：接受、拒绝两种看法跳过隐藏文字以后每段的字一样；不剩批注；属性清空；说好的部件以外逐字节一样。不过报 `verify_failed`。
+
+### 12.11 逐段对照和 `check_only`（`src/preview.rs`）
+
+1.2.0 第 10 期，细则见 `decisions/0019`。
+
+- **每个写工具都给**：改之前和新文件各整份读一遍，按容器分组、对齐，每个变了的段一条 `preview::Item`（`kind`：changed / added / deleted；`para`、`old_para`、`container`、`label`、`before`、`after`、`note`）。`data.items` 最多 200 条（多了 `items_more`），文字末尾「逐段对照」列前 20 条。样式的定义、页面、字体字号这类不在段里的格式不在对照里。
+- **收尾都走 `preview::deliver`**；`word_compare` 例外，它的改动清单就是对照，只照这里换 `check_only` 的说法。
+- **`check_only: true`**：照样生成、照样核对（不过照样报 `verify_failed`），不交文件；`data` 没有 `bytes`、有 `check_only: true`，文字开头「只预览「x.docx」，没交文件：」。
+
+### 12.12 题注（`src/caption.rs`）
+
+1.2.0 第 11 期，`word_table` 的表题、`word_image` 的图题共用，细则见 `decisions/0020`。
+
+- **认**（`scan`）：按文字认「图 3-2」「表 1.1」「Figure 2」这类短段（规矩同 `checks` 的图表按章编号），另认带 `SEQ` 域的段。
+- **写**（`build`）：照最近的同类题注（先前面、再后面、再另一类）抄标签、空格、章号和分隔符；那一个是 `SEQ` 域就写域（只换标识，结果填上数好的编号），是普通字就写普通字；一个都没有写「表 N」「图 N」加 `SEQ` 域。章号先看本章已有的题注，再看标题的自动编号、标题的字。样式：给的、已有题注的、「题注」，都没有就提醒。
+- **插在中间**：后面的编号不改，提醒（`SEQ` 的在 Word 里全选 F9 更新；普通字的没顺延，要用 `word_edit` 改）。新题注读回要认得出是题注（核对的一部分）。

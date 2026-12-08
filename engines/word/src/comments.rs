@@ -43,7 +43,7 @@ pub const MAX_TEXT: usize = 5000;
 pub const MAX_AUTHOR: usize = 60;
 
 /// 几个批注部件：（关系类型的最后一段，默认部件名，内容类型，关系类型）
-const KINDS: [(&str, &str, &str, &str); 5] = [
+pub(crate) const KINDS: [(&str, &str, &str, &str); 5] = [
     (
         "comments",
         "word/comments.xml",

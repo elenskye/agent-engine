@@ -202,6 +202,15 @@ fn index(tree: &Tree) -> HashMap<NodeId, usize> {
 
 /// 一个部件按决定看到的样子。`accept(k)`：第 k 个修订元素（[`rev_elements`] 的下标）接受还是拒绝
 pub(crate) fn view(xml: &str, accept: &dyn Fn(usize) -> bool) -> Result<View, String> {
+    view_with(xml, accept, &|_| false)
+}
+
+/// 同 [`view`]，另外不看 `skip` 说的段（整段不算）和东西（字、域、图……；清稿核对时跳过隐藏文字用）
+pub(crate) fn view_with(
+    xml: &str,
+    accept: &dyn Fn(usize) -> bool,
+    skip: &dyn Fn(Node) -> bool,
+) -> Result<View, String> {
     let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
     let ix = Ix {
         keys: index(&tree),
@@ -213,12 +222,12 @@ pub(crate) fn view(xml: &str, accept: &dyn Fn(usize) -> bool) -> Result<View, St
         .descendants()
         .filter(|n| is(n, "p") && !in_fallback(*n))
     {
-        if !ix.row_shown(p) {
+        if !ix.row_shown(p) || skip(p) {
             continue;
         }
         let mut text = pending.remove(&p.id()).unwrap_or_default();
         for d in own(p) {
-            if !ix.visible(d, p) {
+            if !ix.visible(d, p) || skip(d) {
                 continue;
             }
             let ns = d.tag_name().namespace();

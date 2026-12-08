@@ -960,3 +960,513 @@ fn the_revision_files_for_word_build() {
         .collect();
     assert_eq!(left, [17, 0, 0, 2]);
 }
+
+/// 清过的几份：脏样本默认清、全部拒绝、修订不动，修订样本默认清（名字，字节，Word 该数到几条修订）
+fn cleaned_files() -> Vec<(&'static str, Vec<u8>, usize)> {
+    use engine_word::clean::{self, Options, Revisions};
+    let dirty = Document::open(&samples::build_dirty().write().unwrap()).unwrap();
+    let revised = Document::open(&samples::build_revisions().write().unwrap()).unwrap();
+    let with = |doc: &Document, revisions: Revisions| {
+        clean::run(
+            doc,
+            &Options {
+                revisions,
+                ..Options::default()
+            },
+        )
+        .unwrap()
+        .bytes
+    };
+    vec![
+        ("dirty-accept", with(&dirty, Revisions::Accept), 0),
+        ("dirty-reject", with(&dirty, Revisions::Reject), 0),
+        ("dirty-keep", with(&dirty, Revisions::Keep), 2),
+        ("revisions-accept", with(&revised, Revisions::Accept), 0),
+    ]
+}
+
+/// 借本机 Word 打开清过的样本（1.2.0 第 10 期，站主手动跑）：不弹修复，Word 数到的批注是 0、修订是该剩的条数
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_cleaned_files -- --ignored --nocapture
+#[test]
+#[ignore]
+fn word_opens_cleaned_files() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  return ((count of Word comments of d) as text) & "|" & ((count of revisions of d) as text)
+end tell
+end timeout
+end run"#;
+    let files = cleaned_files();
+    let mut failed = 0;
+    for (name, bytes, revisions) in &files {
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) if s.trim() == format!("0|{revisions}") => println!("✓ {name}：{}", s.trim()),
+            Ok(s) => {
+                failed += 1;
+                println!(
+                    "✗ {name}：Word 数到「批注|修订」= {}，该是 0|{revisions}",
+                    s.trim()
+                );
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来、读得回去
+#[test]
+fn the_cleaned_files_for_word_build() {
+    let files = cleaned_files();
+    assert_eq!(files.len(), 4);
+    for (name, bytes, revisions) in &files {
+        let r = Document::open(bytes)
+            .unwrap()
+            .read(&ReadOptions {
+                from: 1,
+                limit: usize::MAX,
+                max_chars: usize::MAX,
+                parts: Parts::ALL,
+                view: View::Plain,
+            })
+            .unwrap();
+        assert_eq!(
+            (r.comments.len(), r.counts.revisions),
+            (0, *revisions),
+            "{name}"
+        );
+    }
+}
+
+/// 名字、旧稿、新稿、对比出的文件
+type Compared = (&'static str, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// 第 10 期：对比的两对：对比样本；润色样本改字、删段、加段
+fn compared_files() -> Vec<Compared> {
+    use engine_word::compare::{self, Options};
+    let opts = Options {
+        author: "验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let polish = samples::build_polish().write().unwrap();
+    let edited = edit::apply(
+        &Document::open(&polish).unwrap(),
+        &[
+            Edit::body(2, "政治效能感", "政治效能感是公民参与政治的前提。"),
+            Edit::body(4, "详见", ""),
+            Edit::body(7, "本文", "本文的研究问题有三个。\n\n这一段是新加的。"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(edited.changed.len(), 3, "{:#?}", edited.rejected);
+    let pairs = [
+        (
+            "compare-sample",
+            samples::build_compare_old().write().unwrap(),
+            samples::build_compare_new().write().unwrap(),
+        ),
+        ("compare-polish", polish, edited.bytes),
+    ];
+    pairs
+        .into_iter()
+        .map(|(name, old, new)| {
+            let out = compare::run(
+                &Document::open(&old).unwrap(),
+                &Document::open(&new).unwrap(),
+                &opts,
+            )
+            .unwrap();
+            (name, old, new, out.bytes)
+        })
+        .collect()
+}
+
+/// Word 打开一份：几条修订；`act` 是 accept / reject 时全部接受 / 拒绝以后还剩几条、正文的字。不存就关
+fn word_sees(bytes: &[u8], act: &str) -> Result<(usize, usize, String), String> {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+set act to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  set nr to count of revisions of d
+  if act is "accept" then accept all revisions d
+  if act is "reject" then reject all revisions d
+  set nl to count of revisions of d
+  return (nr as text) & "|" & (nl as text) & "|" & (content of text object of d)
+end tell
+end timeout
+end run"#;
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+    let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+    slot.open(&path).map_err(|e| e.to_string())?;
+    let name = office::Slot::name(&path);
+    let said = slot
+        .script(SCRIPT, &[name.as_str(), act], Duration::from_secs(300))
+        .map_err(|e| e.to_string())?;
+    let mut it = said.splitn(3, '|');
+    let mut num = || {
+        it.next()
+            .and_then(|x| x.trim().parse::<usize>().ok())
+            .ok_or_else(|| {
+                format!(
+                    "Word 的回答看不懂：{}",
+                    said.chars().take(80).collect::<String>()
+                )
+            })
+    };
+    let (revisions, left) = (num()?, num()?);
+    // 段落用 `\r` 分、格子末尾带 `\u{7}`：只留字
+    let text = it
+        .next()
+        .unwrap_or("")
+        .split(['\r', '\n'])
+        .map(|l| l.replace('\u{7}', "").trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((revisions, left, text))
+}
+
+/// 借本机 Word：对比出的文件打得开、有修订；Word 自己全部接受的字 = 它读新稿的字，全部拒绝 = 它读旧稿的字
+/// （对比样本的脚注不同只列出，不在正文里，不影响）。站主手动跑：
+///   cargo test --features samples --test word_app word_opens_compared_files -- --ignored --nocapture --test-threads 1
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_compared_files() {
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/compare");
+    std::fs::create_dir_all(&keep).unwrap();
+    let mut bad = Vec::new();
+    for (name, old, new, out) in compared_files() {
+        std::fs::write(keep.join(format!("{name}.docx")), &out).unwrap();
+        let run = || -> Result<String, String> {
+            let (_, _, want_new) = word_sees(&new, "none")?;
+            let (_, _, want_old) = word_sees(&old, "none")?;
+            let (n, left, accepted) = word_sees(&out, "accept")?;
+            let (_, _, rejected) = word_sees(&out, "reject")?;
+            if n == 0 || left != 0 {
+                return Err(format!("Word 数到 {n} 条修订、接受以后剩 {left} 条"));
+            }
+            if accepted != want_new {
+                return Err(format!(
+                    "全部接受的字和新稿不一样：\n{accepted}\n----\n{want_new}"
+                ));
+            }
+            if rejected != want_old {
+                return Err(format!(
+                    "全部拒绝的字和旧稿不一样：\n{rejected}\n----\n{want_old}"
+                ));
+            }
+            Ok(format!("Word 数到 {n} 条修订"))
+        };
+        match run() {
+            Ok(s) => println!("✓ {name}：{s}"),
+            Err(e) => {
+                println!("✗ {name}：{e}");
+                bad.push(name);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// 改过图片的几份（1.2.0 第 11 期）：图片样本原样、换了三张（嵌入、浮动、页眉的）、插了两张（一张带图题、
+/// 一张在格子里）、删了三张（整段、留空段、文本框里的）
+fn image_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::images::{self, ImageOp, OpKind};
+    let original = samples::build_image_doc().write().unwrap();
+    let doc = Document::open(&original).unwrap();
+    let media = samples::sample_images()
+        .into_iter()
+        .map(|(n, b)| (n.to_string(), b))
+        .collect();
+    let op = |op, index: Option<usize>, para: Option<usize>, src: Option<&str>| ImageOp {
+        op: Some(op),
+        index,
+        para,
+        starts_with: para.map(|_| String::new()),
+        src: src.map(str::to_string),
+        ..ImageOp::default()
+    };
+    let run = |ops: Vec<ImageOp>| {
+        let a = images::apply(&doc, &ops, &media).unwrap();
+        assert!(a.rejected.is_empty(), "{:?}", a.rejected);
+        a.bytes
+    };
+    let mut captioned = op(OpKind::Insert, None, Some(15), Some("tall-300dpi.png"));
+    captioned.caption = Some("插的图".into());
+    vec![
+        ("images-original", original.clone()),
+        (
+            "images-replaced",
+            run(vec![
+                op(OpKind::Replace, Some(1), None, Some("wide.png")),
+                op(OpKind::Replace, Some(2), None, Some("photo.jpg")),
+                op(OpKind::Replace, Some(8), None, Some("anim.gif")),
+            ]),
+        ),
+        (
+            "images-inserted",
+            run(vec![
+                captioned,
+                op(OpKind::Insert, None, Some(6), Some("wide.png")),
+            ]),
+        ),
+        (
+            "images-deleted",
+            run(vec![
+                op(OpKind::Delete, Some(1), None, None),
+                op(OpKind::Delete, Some(4), None, None),
+                op(OpKind::Delete, Some(7), None, None),
+            ]),
+        ),
+    ]
+}
+
+/// 借本机 Word 打开改过图片的几份、导出 PDF（1.2.0 第 11 期，站主手动跑）：不弹修复，导得出来
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edited_images -- --ignored --nocapture
+#[test]
+#[ignore]
+fn word_opens_edited_images() {
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/images");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = image_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来
+#[test]
+fn the_image_files_for_word_build() {
+    let counts: Vec<usize> = image_files()
+        .iter()
+        .map(|(_, b)| {
+            engine_word::images::list(&Document::open(b).unwrap())
+                .unwrap()
+                .images
+                .len()
+        })
+        .collect();
+    assert_eq!(counts, [8, 8, 10, 5]);
+}
+
+/// 不开 Word：上面那两对造得出来，对比出的文件有修订
+#[test]
+fn the_compared_files_for_word_build() {
+    let files = compared_files();
+    assert_eq!(files.len(), 2);
+    for (name, _, _, out) in &files {
+        let read = Document::open(out)
+            .unwrap()
+            .read(&ReadOptions::ALL)
+            .unwrap();
+        assert!(read.counts.revisions > 0, "{name}");
+    }
+}
+
+/// 第 11 期：改过表格的几份（名字，字节）：表格样本上每种改动各一份、带 SEQ 表题的新表，
+/// 再加 `real_tables` 存在 `local/tmp/word/tables/` 的（有就带上）
+fn table_files() -> Vec<(String, Vec<u8>)> {
+    use engine_word::table_edit::{self, TableOp};
+    let doc = Document::open(&samples::build_tables().write().unwrap()).unwrap();
+    let run = |doc: &Document, v: serde_json::Value| {
+        let ops: Vec<TableOp> = serde_json::from_value(v).unwrap();
+        let out = table_edit::apply(doc, &ops, &engine_core::Cancel::new()).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        out.bytes
+    };
+    let mut files = vec![
+        (
+            "tables-rows".to_string(),
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "insert_rows", "table": 2, "after": 2, "rows": [["丙", "三"]]},
+                    {"op": "insert_rows", "table": 1, "after": 3, "rows": [["三", "四"]]},
+                    {"op": "delete_rows", "table": 3, "which": [2]}
+                ]),
+            ),
+        ),
+        (
+            "tables-columns".to_string(),
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "insert_columns", "table": 2, "after": 1, "texts": ["中", "间"]},
+                    {"op": "delete_columns", "table": 6, "which": [2]},
+                    {"op": "set_cells", "table": 5, "cells": [{"row": 1, "col": 1, "text": "里面\n两段"}]}
+                ]),
+            ),
+        ),
+        (
+            "tables-create-delete".to_string(),
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "delete", "table": 2, "was": "表 2"},
+                    {"op": "create", "para": 34, "starts_with": "表格说明", "head": ["名称", "数量"], "rows": [["苹果", "3"]], "caption": "水果"},
+                    {"op": "create", "para": 1, "starts_with": "以下是", "rows": [["a", "b"]], "look": "grid"}
+                ]),
+            ),
+        ),
+    ];
+    // 没有表题的文档：新表题是 SEQ 域
+    let mut plain = samples::build_tables();
+    let xml = plain.get_str("word/document.xml").unwrap();
+    let (head, rest) = xml.split_once("<w:body>").unwrap();
+    let sect = &rest[rest.find("<w:sectPr").unwrap()..rest.find("</w:body>").unwrap()];
+    plain.set(
+        "word/document.xml",
+        format!(
+            "{head}<w:body><w:p><w:r><w:t>第一段。</w:t></w:r></w:p><w:p><w:r><w:t>第二段。</w:t></w:r></w:p>{sect}</w:body></w:document>"
+        )
+        .into_bytes(),
+    );
+    let plain = Document::open(&plain.write().unwrap()).unwrap();
+    files.push((
+        "tables-seq-caption".to_string(),
+        run(
+            &plain,
+            serde_json::json!([{"op": "create", "para": 1, "starts_with": "第一段", "head": ["甲", "乙"], "rows": [["1", "2"]], "caption": "新表"}]),
+        ),
+    ));
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/tables");
+    if let Ok(dir) = std::fs::read_dir(&real) {
+        let mut list: Vec<PathBuf> = dir.flatten().map(|e| e.path()).collect();
+        list.sort();
+        for p in list
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+        {
+            let name = format!("real-{}", p.file_stem().unwrap().to_string_lossy());
+            files.push((name, std::fs::read(&p).unwrap()));
+        }
+    }
+    files
+}
+
+/// 每张不套在格子里的表格几行（Word 的 `tables of document` 只数这些）
+fn table_rows(bytes: &[u8]) -> Vec<usize> {
+    let r = Document::open(bytes)
+        .unwrap()
+        .read(&ReadOptions::ALL)
+        .unwrap();
+    r.tables
+        .iter()
+        .filter(|t| !t.nested)
+        .map(|t| t.rows)
+        .collect()
+}
+
+/// 借本机 Word 打开改过表格的文件（1.2.0 第 11 期，站主手动跑）：不弹修复，Word 数到的表格数、每张几行和引擎读的一样
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edited_tables -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_edited_tables() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  set out to ""
+  repeat with i from 1 to (count of tables of d)
+    set out to out & ((count of rows of table i of d) as text) & ","
+  end repeat
+  return out
+end tell
+end timeout
+end run"#;
+    let files = table_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let want: String = table_rows(bytes).iter().map(|n| format!("{n},")).collect();
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) if s.trim() == want => println!("✓ {name}：每张表的行数 {want}"),
+            Ok(s) => {
+                failed += 1;
+                println!("✗ {name}：Word 数到每张表的行数 {}，该是 {want}", s.trim());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来、读得回去
+#[test]
+fn the_table_files_for_word_build() {
+    let files = table_files();
+    assert!(files.len() >= 4);
+    for (name, bytes) in files.iter().take(4) {
+        assert!(!table_rows(bytes).is_empty(), "{name}");
+    }
+}

@@ -1,0 +1,930 @@
+//! 逐段前后对照（1.2.0 第 10 期，`docs/decisions/0019`）：改文件的工具交回新文件前，把改前、改后两份用「读」
+//! 整份读出来（正文、表格、脚注尾注、页眉页脚、批注），按容器对齐段落，列出每个变了的段。
+//!
+//! - 对齐：同一容器里按「看法」（样式名 + 带格式标记的字 + 段里的批注、脚注、修订、图片 + 公式的 LaTeX）做 LCS；
+//!   看法一样的段算没变。批注按 `w:id`、修订按内容（谁、何时、哪一种、哪几个字）比，编号挪了不算变。
+//!   LCS 没对上的一截里，两边段数一样就按位置配成「改了」，不一样就按字的相似度配，剩下的是「加了」「删了」。
+//! - [`diff`]：两份文件比（改之前的 `Document`、新文件的字节）；[`diff_docs`]、[`diff_readings`] 给已经打开、读过的。
+//! - [`deliver`]：写文件的工具共用的收尾：结果里加 `items`、文字末尾加「逐段对照」一节；`check_only` 时不带附件。
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use engine_core::Cancel;
+use engine_core::call::{Attachment, AttachmentContent, Output, ToolError};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::read::{Container, Para, Parts, ReadOptions, Reading, View};
+use crate::{Document, Result};
+
+/// `data.items` 最多几条（多了写 `items_more`）
+pub const MAX_ITEMS: usize = 200;
+/// 每条的 `before`、`after` 最多几个字
+pub const MAX_CHARS: usize = 400;
+/// 文字里列几条
+pub const TEXT_ITEMS: usize = 20;
+/// 文字里每条截几个字
+pub const TEXT_CHARS: usize = 120;
+
+/// 这一段怎么变的
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Changed,
+    Added,
+    Deleted,
+}
+
+/// 变了的一段
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Item {
+    pub kind: Kind,
+    /// 新文件里的段号（和 `word_read` 一样：正文用全文编号，脚注、页眉页脚、批注里从 1 编）；删掉的写旧段号
+    pub para: usize,
+    /// 旧文件里的段号（加的段没有）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_para: Option<usize>,
+    /// 所在容器，照 `word_read` 的写法（`{"in": "table", "table": 1, "row": 2, "col": 1}`）；正文不写
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
+    /// 给人看的位置（「第 37 段」「表格 2 第 3 行第 1 格（第 52 段）」「脚注 4」）；删掉的是旧文件里的
+    pub label: String,
+    /// 改前（带格式标记，最多 [`MAX_CHARS`] 字，截断标「…」）；加的段没有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// 改后；删的段没有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// 说明：「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」「第 4、5 段并成了一段」
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// 前后对照的结果：全部变了的段（不截条数；`before`、`after` 已截到 [`MAX_CHARS`] 字）
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Preview {
+    pub items: Vec<Item>,
+    /// 新建（没有改之前的文件）
+    #[serde(skip)]
+    pub created: bool,
+}
+
+/// 读对照用的：整份、带格式标记、全部部件
+pub fn read_all(doc: &Document) -> Result<Reading> {
+    doc.read(&ReadOptions {
+        view: View::Marked,
+        parts: Parts::ALL,
+        ..ReadOptions::ALL
+    })
+}
+
+/// 改之前的文档（新建是 `None`）和新文件的字节比
+pub fn diff(old: Option<&Document>, new_bytes: &[u8]) -> Result<Preview> {
+    let new = Document::open(new_bytes)?;
+    diff_docs(old, &new)
+}
+
+/// 两份打开了的文档比
+pub fn diff_docs(old: Option<&Document>, new: &Document) -> Result<Preview> {
+    let old = old.map(read_all).transpose()?;
+    let new = read_all(new)?;
+    Ok(diff_readings(old.as_ref(), &new))
+}
+
+/// 两份读好的比（都要用 [`read_all`] 那样整份、带格式标记读）
+pub fn diff_readings(old: Option<&Reading>, new: &Reading) -> Preview {
+    let new_units = units(new);
+    let old_units = old.map(units).unwrap_or_default();
+    // 按容器分组：正文、脚注尾注、页眉页脚、批注（按批注编号），同一类里按新文件的先后，旧文件独有的接在后面
+    type Group<'u, 'r> = (Vec<&'u Unit<'r>>, Vec<&'u Unit<'r>>);
+    let mut groups: HashMap<&str, Group> = HashMap::new();
+    let mut order: Vec<(u8, usize, &str)> = Vec::new();
+    for (side, list) in [(1, &new_units), (0, &old_units)] {
+        for u in list.iter() {
+            let g = groups.entry(u.group.as_str()).or_insert_with(|| {
+                let rank = match u.p.container {
+                    Container::Body | Container::Table { .. } | Container::TextBox => 0,
+                    Container::Footnote { .. } | Container::Endnote { .. } => 1,
+                    Container::Header { .. } | Container::Footer { .. } => 2,
+                    Container::Comment { .. } => 3,
+                };
+                let at = match u.p.container {
+                    Container::Comment { .. } => {
+                        numbered(&u.p.label, "批注 ").unwrap_or(usize::MAX)
+                    }
+                    _ => order.len(),
+                };
+                order.push((rank, at, u.group.as_str()));
+                (Vec::new(), Vec::new())
+            });
+            if side == 1 { &mut g.1 } else { &mut g.0 }.push(u);
+        }
+    }
+    order.sort();
+    let mut items = Vec::new();
+    for (_, _, g) in &order {
+        let (o, n) = &groups[g];
+        group_items(o, n, &mut items);
+    }
+    Preview {
+        items,
+        created: old.is_none(),
+    }
+}
+
+impl Preview {
+    /// 一共几段变了
+    pub fn total(&self) -> usize {
+        self.items.len()
+    }
+
+    /// 写进工具结果的 `data`：`items`（前 [`MAX_ITEMS`] 条），多了加 `items_more`
+    pub fn put(&self, data: &mut Value) {
+        let shown: Vec<&Item> = self.items.iter().take(MAX_ITEMS).collect();
+        data["items"] = json!(shown);
+        if self.items.len() > MAX_ITEMS {
+            data["items_more"] = json!(self.items.len() - MAX_ITEMS);
+        }
+    }
+
+    /// 文字末尾的「逐段对照」一节（开头带空行）
+    pub fn section(&self) -> String {
+        let mut out = String::from("\n\n");
+        if self.items.is_empty() {
+            out.push_str("逐段对照：读回来各段的字、样式名、粗斜体下划线、批注、修订、公式都没变（样式的定义、页面、字体字号行距这类格式不在对照里）。");
+            return out;
+        }
+        let total = self.items.len();
+        if self.created {
+            let _ = write!(out, "逐段对照（新文件 {total} 段");
+        } else {
+            let _ = write!(out, "逐段对照（{total} 段有变化");
+        }
+        if total > TEXT_ITEMS {
+            let _ = write!(out, "，这里列前 {TEXT_ITEMS} 段");
+        }
+        out.push_str("）：");
+        for it in self.items.iter().take(TEXT_ITEMS) {
+            out.push_str("\n- ");
+            out.push_str(&it.line(self.created));
+        }
+        if total > TEXT_ITEMS {
+            let more = total - TEXT_ITEMS;
+            if total > MAX_ITEMS {
+                let _ = write!(
+                    out,
+                    "\n……还有 {more} 段没列（data.items 里有前 {MAX_ITEMS} 段）。"
+                );
+            } else {
+                let _ = write!(out, "\n……还有 {more} 段没列（全在 data.items 里）。");
+            }
+        }
+        out
+    }
+}
+
+impl Item {
+    /// 文字里的一行：「第 12 段：「旧」→「新」（注）」
+    pub fn line(&self, created: bool) -> String {
+        let q = |s: &Option<String>| quote(s.as_deref().unwrap_or(""));
+        let mut out = match self.kind {
+            Kind::Changed => {
+                let moved = match (self.container.is_none(), self.old_para) {
+                    (true, Some(o)) if o != self.para => format!("（原第 {o} 段）"),
+                    _ => String::new(),
+                };
+                if self.before == self.after {
+                    format!("{}{moved}：{}", self.label, q(&self.after))
+                } else {
+                    format!(
+                        "{}{moved}：{} → {}",
+                        self.label,
+                        q(&self.before),
+                        q(&self.after)
+                    )
+                }
+            }
+            Kind::Added if created => format!("{}：{}", self.label, q(&self.after)),
+            Kind::Added => format!("{}（新加）：{}", self.label, q(&self.after)),
+            Kind::Deleted => format!("原{}（删了）：{}", self.label, q(&self.before)),
+        };
+        if !self.note.is_empty() {
+            let _ = write!(out, "（{}）", self.note);
+        }
+        out
+    }
+}
+
+fn quote(s: &str) -> String {
+    if s.is_empty() {
+        return "（空段）".into();
+    }
+    format!("「{}」", clip(&s.replace(['\n', '\t'], " "), TEXT_CHARS))
+}
+
+/// 截到 `max` 个字，截了标「…」
+fn clip(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+// ---------- 每段的看法 ----------
+
+/// 一段：在哪组、看法、说明要用的东西
+struct Unit<'a> {
+    p: &'a Para,
+    group: String,
+    /// 看法：一样就算没变
+    look: String,
+    /// 段里的批注：(`w:id`, 显示的编号)
+    comments: Vec<(i64, usize)>,
+    footnotes: usize,
+    endnotes: usize,
+    /// 碰到这一段的修订：(内容, 编号)
+    revisions: Vec<(String, usize)>,
+    /// 段里别的东西（图片、文本框……）
+    other: Vec<String>,
+    /// 批注：回的是哪一条（`w:id`）
+    reply_to: Option<i64>,
+}
+
+fn group_of(c: &Container) -> String {
+    match c {
+        Container::Body | Container::Table { .. } | Container::TextBox => "body".into(),
+        Container::Footnote { id } => format!("footnote {id}"),
+        Container::Endnote { id } => format!("endnote {id}"),
+        Container::Header { section, kind } => format!("header {section} {kind:?}"),
+        Container::Footer { section, kind } => format!("footer {section} {kind:?}"),
+        Container::Comment { id } => format!("comment {id}"),
+    }
+}
+
+/// 正文里的容器算进看法：表格格子按行列（不按第几个表格，前面加删表格不至于整片对不上）
+fn place_of(c: &Container) -> String {
+    match c {
+        Container::Table { row, col, .. } => format!("格 {row},{col}"),
+        Container::TextBox => "文本框".into(),
+        _ => String::new(),
+    }
+}
+
+/// 「批注 3」「脚注 2」这类后面的编号
+fn numbered(h: &str, head: &str) -> Option<usize> {
+    h.strip_prefix(head)?.trim().parse().ok()
+}
+
+fn units(r: &Reading) -> Vec<Unit<'_>> {
+    // 批注的显示编号 → `w:id`（批注一节第一段的「批注 k」）
+    let mut comment_id: HashMap<usize, i64> = HashMap::new();
+    for p in &r.comments {
+        if let (Container::Comment { id }, Some(k)) = (&p.container, numbered(&p.label, "批注 "))
+        {
+            comment_id.insert(k, *id);
+        }
+    }
+    let revision: HashMap<usize, String> = r
+        .revisions
+        .iter()
+        .map(|v| {
+            (
+                v.index,
+                format!(
+                    "{:?}|{}|{}|{}",
+                    v.kind,
+                    v.author,
+                    v.date.as_deref().unwrap_or(""),
+                    v.text
+                ),
+            )
+        })
+        .collect();
+    r.paras
+        .iter()
+        .chain(&r.notes)
+        .chain(&r.headers)
+        .chain(&r.comments)
+        .filter(|p| !p.copy)
+        .map(|p| unit(p, &comment_id, &revision))
+        .collect()
+}
+
+fn unit<'a>(
+    p: &'a Para,
+    comment_id: &HashMap<usize, i64>,
+    revision: &HashMap<usize, String>,
+) -> Unit<'a> {
+    let (mut comments, mut footnotes, mut endnotes, mut other) = (Vec::new(), 0, 0, Vec::new());
+    for h in &p.has {
+        if let Some(k) = numbered(h, "批注 ") {
+            comments.push((comment_id.get(&k).copied().unwrap_or(-(k as i64)), k));
+        } else if numbered(h, "脚注 ").is_some() {
+            footnotes += 1;
+        } else if numbered(h, "尾注 ").is_some() {
+            endnotes += 1;
+        } else if h.starts_with("修订") || (h == "公式" && !p.math.is_empty()) {
+            // 修订按下面的内容比；公式按 LaTeX 比
+        } else {
+            other.push(h.clone());
+        }
+    }
+    let revisions: Vec<(String, usize)> = p
+        .revisions
+        .iter()
+        .map(|n| (revision.get(n).cloned().unwrap_or_default(), *n))
+        .collect();
+    let reply_to = p
+        .reply_to
+        .map(|k| comment_id.get(&k).copied().unwrap_or(-(k as i64)));
+    let mut look = String::new();
+    let mut add = |s: &str| {
+        look.push_str(s);
+        look.push('\u{1}');
+    };
+    add(&place_of(&p.container));
+    add(&p.style);
+    add(&p.text);
+    for (id, _) in &comments {
+        add(&format!("批注#{id}"));
+    }
+    add(&format!("脚注{footnotes} 尾注{endnotes}"));
+    for (sig, _) in &revisions {
+        add(sig);
+    }
+    for o in &other {
+        add(o);
+    }
+    for m in &p.math {
+        add(m);
+    }
+    if matches!(p.container, Container::Comment { .. }) {
+        add(&format!("{} {:?}", p.resolved, reply_to));
+    }
+    Unit {
+        p,
+        group: group_of(&p.container),
+        look,
+        comments,
+        footnotes,
+        endnotes,
+        revisions,
+        other,
+        reply_to,
+    }
+}
+
+// ---------- 对齐 ----------
+
+/// 对齐的一步
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Same(usize, usize),
+    Old(usize),
+    New(usize),
+}
+
+/// LCS 用整张表的上限（格子数）；再大先用窗口贪心对齐
+const LCS_CELLS: usize = 4_000_000;
+/// 一截没对上的按相似度配对的上限（格子数）；再大按位置配
+const PAIR_CELLS: usize = 40_000;
+/// 贪心对齐往前看几段
+const WINDOW: usize = 64;
+
+fn align(old: &[u64], new: &[u64]) -> Vec<Step> {
+    let (n, m) = (old.len(), new.len());
+    let mut pre = 0;
+    while pre < n && pre < m && old[pre] == new[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < n - pre && suf < m - pre && old[n - 1 - suf] == new[m - 1 - suf] {
+        suf += 1;
+    }
+    let mut steps: Vec<Step> = (0..pre).map(|i| Step::Same(i, i)).collect();
+    let (o, w) = (&old[pre..n - suf], &new[pre..m - suf]);
+    let mid = if o.len().saturating_mul(w.len()) <= LCS_CELLS {
+        lcs(o, w)
+    } else {
+        greedy(o, w)
+    };
+    steps.extend(mid.into_iter().map(|s| match s {
+        Step::Same(i, j) => Step::Same(i + pre, j + pre),
+        Step::Old(i) => Step::Old(i + pre),
+        Step::New(j) => Step::New(j + pre),
+    }));
+    steps.extend((0..suf).map(|k| Step::Same(n - suf + k, m - suf + k)));
+    steps
+}
+
+fn lcs(old: &[u64], new: &[u64]) -> Vec<Step> {
+    let (n, m) = (old.len(), new.len());
+    let w = m + 1;
+    // len[i][j]：old[i..]、new[j..] 的 LCS 长度
+    let mut len = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            len[i * w + j] = if old[i] == new[j] {
+                len[(i + 1) * w + j + 1] + 1
+            } else {
+                len[(i + 1) * w + j].max(len[i * w + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::with_capacity(n + m);
+    while i < n && j < m {
+        if old[i] == new[j] {
+            out.push(Step::Same(i, j));
+            i += 1;
+            j += 1;
+        } else if len[(i + 1) * w + j] >= len[i * w + j + 1] {
+            out.push(Step::Old(i));
+            i += 1;
+        } else {
+            out.push(Step::New(j));
+            j += 1;
+        }
+    }
+    out.extend((i..n).map(Step::Old));
+    out.extend((j..m).map(Step::New));
+    out
+}
+
+/// 太大的一截：一样的就对上；不一样时往前看 [`WINDOW`] 段找下一个对得上的
+fn greedy(old: &[u64], new: &[u64]) -> Vec<Step> {
+    let (n, m) = (old.len(), new.len());
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::with_capacity(n + m);
+    while i < n && j < m {
+        if old[i] == new[j] {
+            out.push(Step::Same(i, j));
+            i += 1;
+            j += 1;
+            continue;
+        }
+        let in_new = (1..WINDOW).find(|k| new.get(j + k) == Some(&old[i]));
+        let in_old = (1..WINDOW).find(|k| old.get(i + k) == Some(&new[j]));
+        match (in_new, in_old) {
+            (Some(a), Some(b)) if a <= b => {
+                out.extend((j..j + a).map(Step::New));
+                j += a;
+            }
+            (Some(a), None) => {
+                out.extend((j..j + a).map(Step::New));
+                j += a;
+            }
+            (_, Some(b)) => {
+                out.extend((i..i + b).map(Step::Old));
+                i += b;
+            }
+            (None, None) => {
+                out.push(Step::Old(i));
+                out.push(Step::New(j));
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend((i..n).map(Step::Old));
+    out.extend((j..m).map(Step::New));
+    out
+}
+
+fn hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// 两段字的相似度（字的二元组的 Dice 系数，0–1）
+fn similar(a: &str, b: &str) -> f64 {
+    let grams = |s: &str| -> HashMap<(char, char), usize> {
+        let cs: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut m = HashMap::new();
+        if cs.len() == 1 {
+            *m.entry((cs[0], '\0')).or_default() += 1;
+        }
+        for w in cs.windows(2) {
+            *m.entry((w[0], w[1])).or_default() += 1;
+        }
+        m
+    };
+    let (ga, gb) = (grams(a), grams(b));
+    let (na, nb): (usize, usize) = (ga.values().sum(), gb.values().sum());
+    if na + nb == 0 {
+        return 1.0;
+    }
+    let common: usize = ga
+        .iter()
+        .map(|(k, v)| (*v).min(gb.get(k).copied().unwrap_or(0)))
+        .sum();
+    2.0 * common as f64 / (na + nb) as f64
+}
+
+/// 没对上的一截：段数一样按位置配；不一样按相似度配（单调、总分最大，太不像的不配）
+fn pair_run(old: &[&Unit], new: &[&Unit]) -> Vec<Step> {
+    let (n, m) = (old.len(), new.len());
+    if n == m || n == 0 || m == 0 || n * m > PAIR_CELLS {
+        let k = n.min(m);
+        let mut out: Vec<Step> = (0..k).map(|i| Step::Same(i, i)).collect();
+        out.extend((k..n).map(Step::Old));
+        out.extend((k..m).map(Step::New));
+        return out;
+    }
+    const AT_LEAST: f64 = 0.2;
+    let w = m + 1;
+    let sim: Vec<f64> = (0..n * m)
+        .map(|x| {
+            let (a, b) = (old[x / m].p, new[x % m].p);
+            let s = similar(&a.plain, &b.plain);
+            if s >= AT_LEAST { s } else { -1.0 }
+        })
+        .collect();
+    // best[i][j]：old[i..]、new[j..] 能配出的最大总分
+    let mut best = vec![0f64; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let s = sim[i * m + j];
+            let pair = if s > 0.0 {
+                best[(i + 1) * w + j + 1] + s
+            } else {
+                f64::MIN
+            };
+            best[i * w + j] = pair.max(best[(i + 1) * w + j]).max(best[i * w + j + 1]);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < n && j < m {
+        let s = sim[i * m + j];
+        if s > 0.0 && best[i * w + j] == best[(i + 1) * w + j + 1] + s {
+            out.push(Step::Same(i, j));
+            i += 1;
+            j += 1;
+        } else if best[i * w + j] == best[(i + 1) * w + j] {
+            out.push(Step::Old(i));
+            i += 1;
+        } else {
+            out.push(Step::New(j));
+            j += 1;
+        }
+    }
+    out.extend((i..n).map(Step::Old));
+    out.extend((j..m).map(Step::New));
+    out
+}
+
+/// 一组（同一容器）里的变了的段，按新文件的先后（删掉的放在原来的位置）
+fn group_items(old: &[&Unit], new: &[&Unit], items: &mut Vec<Item>) {
+    let oh: Vec<u64> = old.iter().map(|u| hash(&u.look)).collect();
+    let nh: Vec<u64> = new.iter().map(|u| hash(&u.look)).collect();
+    let steps = align(&oh, &nh);
+    // 没对上的几截各自配对
+    let mut pairs: Vec<Step> = Vec::new();
+    let (mut run_o, mut run_n): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    let flush = |run_o: &mut Vec<usize>, run_n: &mut Vec<usize>, pairs: &mut Vec<Step>| {
+        if run_o.is_empty() && run_n.is_empty() {
+            return;
+        }
+        let o: Vec<&Unit> = run_o.iter().map(|&i| old[i]).collect();
+        let n: Vec<&Unit> = run_n.iter().map(|&j| new[j]).collect();
+        for s in pair_run(&o, &n) {
+            pairs.push(match s {
+                Step::Same(a, b) => Step::Same(run_o[a], run_n[b]),
+                Step::Old(a) => Step::Old(run_o[a]),
+                Step::New(b) => Step::New(run_n[b]),
+            });
+        }
+        run_o.clear();
+        run_n.clear();
+    };
+    for s in steps {
+        match s {
+            Step::Same(..) => flush(&mut run_o, &mut run_n, &mut pairs),
+            Step::Old(i) => run_o.push(i),
+            Step::New(j) => run_n.push(j),
+        }
+    }
+    flush(&mut run_o, &mut run_n, &mut pairs);
+    let start = items.len();
+    for s in &pairs {
+        items.push(match *s {
+            Step::Same(i, j) => changed(old[i], new[j]),
+            Step::Old(i) => deleted(old[i]),
+            Step::New(j) => added(new[j]),
+        });
+    }
+    merges(&pairs, old, new, &mut items[start..]);
+}
+
+/// 并段：改了的一段，字正好是旧文件里它和挨着的、删掉的几段连起来（接受了段落标记的删除、`word_edit` 并段）
+fn merges(pairs: &[Step], old: &[&Unit], new: &[&Unit], items: &mut [Item]) {
+    let deleted: HashMap<usize, usize> = pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(k, s)| match s {
+            Step::Old(i) => Some((*i, k)),
+            _ => None,
+        })
+        .collect();
+    for (k, s) in pairs.iter().enumerate() {
+        let Step::Same(i, j) = *s else { continue };
+        let mut a = i;
+        while a > 0 && deleted.contains_key(&(a - 1)) {
+            a -= 1;
+        }
+        let mut b = i;
+        while deleted.contains_key(&(b + 1)) {
+            b += 1;
+        }
+        if a == b {
+            continue;
+        }
+        let want: String = new[j]
+            .p
+            .plain
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // 从 a..=b 里找包含 i 的、连起来正好是新段的一截
+        let found = (a..=i).find_map(|x| {
+            (i..=b)
+                .find(|&y| {
+                    let got: String = (x..=y)
+                        .flat_map(|t| old[t].p.plain.chars())
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    y > x && got == want
+                })
+                .map(|y| (x, y))
+        });
+        let Some((x, y)) = found else { continue };
+        let nums: Vec<String> = (x..=y).map(|t| old[t].p.para.to_string()).collect();
+        let what = if old[x].p.container == Container::Body {
+            format!("第 {} 段并成了一段", nums.join("、"))
+        } else {
+            format!("{} 段并成了一段", nums.len())
+        };
+        let it = &mut items[k];
+        it.note = if it.note.is_empty() {
+            what
+        } else {
+            format!("{what}；{}", it.note)
+        };
+        for t in (x..=y).filter(|&t| t != i) {
+            if let Some(&d) = deleted.get(&t) {
+                items[d].note = format!("并进了{}", new[j].p.label);
+            }
+        }
+    }
+}
+
+fn container_of(p: &Para) -> Option<Container> {
+    (p.container != Container::Body).then(|| p.container.clone())
+}
+
+fn changed(o: &Unit, n: &Unit) -> Item {
+    Item {
+        kind: Kind::Changed,
+        para: n.p.para,
+        old_para: Some(o.p.para),
+        container: container_of(n.p),
+        label: n.p.label.clone(),
+        before: Some(clip(&o.p.text, MAX_CHARS)),
+        after: Some(clip(&n.p.text, MAX_CHARS)),
+        note: note(o, n),
+    }
+}
+
+fn added(n: &Unit) -> Item {
+    let mut notes = Vec::new();
+    if !n.p.math.is_empty() {
+        notes.push(format!("公式 {} 个", n.p.math.len()));
+    }
+    for (_, k) in &n.comments {
+        notes.push(format!("带批注 {k}"));
+    }
+    if !n.revisions.is_empty() {
+        notes.push(format!("修订 {}", numbers(n.revisions.iter().map(|r| r.1))));
+    }
+    Item {
+        kind: Kind::Added,
+        para: n.p.para,
+        old_para: None,
+        container: container_of(n.p),
+        label: n.p.label.clone(),
+        before: None,
+        after: Some(clip(&n.p.text, MAX_CHARS)),
+        note: notes.join("；"),
+    }
+}
+
+fn deleted(o: &Unit) -> Item {
+    Item {
+        kind: Kind::Deleted,
+        para: o.p.para,
+        old_para: Some(o.p.para),
+        container: container_of(o.p),
+        label: o.p.label.clone(),
+        before: Some(clip(&o.p.text, MAX_CHARS)),
+        after: None,
+        note: String::new(),
+    }
+}
+
+fn numbers(list: impl Iterator<Item = usize>) -> String {
+    list.map(|n| n.to_string()).collect::<Vec<_>>().join("、")
+}
+
+/// 多重集合的差：`a` 里有、`b` 里没有（按个数）
+fn minus<'x, T: PartialEq, U: Copy>(a: &'x [(T, U)], b: &[(T, U)]) -> Vec<&'x (T, U)> {
+    let mut used = vec![false; b.len()];
+    a.iter()
+        .filter(|x| {
+            match b
+                .iter()
+                .enumerate()
+                .position(|(k, y)| !used[k] && y.0 == x.0)
+            {
+                Some(k) => {
+                    used[k] = true;
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect()
+}
+
+fn note(o: &Unit, n: &Unit) -> String {
+    let (a, b) = (o.p, n.p);
+    let mut out: Vec<String> = Vec::new();
+    if a.style != b.style {
+        out.push(format!("样式 {} → {}", a.style, b.style));
+    }
+    if a.plain == b.plain && a.text != b.text {
+        out.push("格式变了，字一样".into());
+    }
+    let gone = minus(&o.comments, &n.comments);
+    let came = minus(&n.comments, &o.comments);
+    if !came.is_empty() {
+        out.push(format!("加了批注 {}", numbers(came.iter().map(|c| c.1))));
+    }
+    if !gone.is_empty() {
+        out.push(format!("删了批注 {}", numbers(gone.iter().map(|c| c.1))));
+    }
+    for (what, x, y) in [
+        ("脚注", o.footnotes, n.footnotes),
+        ("尾注", o.endnotes, n.endnotes),
+    ] {
+        if y > x {
+            out.push(format!("加了{what} {} 条", y - x));
+        } else if x > y {
+            out.push(format!("删了{what} {} 条", x - y));
+        }
+    }
+    let gone = minus(&o.revisions, &n.revisions);
+    let came = minus(&n.revisions, &o.revisions);
+    if !gone.is_empty() {
+        out.push(format!(
+            "修订 {} 已接受或拒绝",
+            numbers(gone.iter().map(|r| r.1))
+        ));
+    }
+    if !came.is_empty() {
+        out.push(format!("写成了修订 {}", numbers(came.iter().map(|r| r.1))));
+    }
+    if a.math != b.math {
+        let (x, y) = (a.math.len(), b.math.len());
+        out.push(if y > x {
+            format!("加了公式 {} 个", y - x)
+        } else if x > y {
+            format!("删了公式 {} 个", x - y)
+        } else {
+            "公式变了".into()
+        });
+    }
+    for h in n.other.iter().filter(|h| !o.other.contains(h)) {
+        out.push(format!("加了{h}"));
+    }
+    for h in o.other.iter().filter(|h| !n.other.contains(h)) {
+        out.push(format!("去掉了{h}"));
+    }
+    if a.resolved != b.resolved {
+        out.push(
+            if b.resolved {
+                "标了已解决"
+            } else {
+                "重新打开"
+            }
+            .into(),
+        );
+    }
+    if o.reply_to != n.reply_to && n.reply_to.is_some() {
+        out.push("改成了回复".into());
+    }
+    out.join("；")
+}
+
+// ---------- 写文件的工具共用的收尾 ----------
+
+/// 交文件那句话在 `check_only` 时换成的说法
+const NOT_HANDED: &str = "这次只预览，没交文件";
+
+/// 写文件的工具共用的收尾：比对改之前的文档（新建给 `None`）和新文件，`data` 加 `items`（和 `items_more`），
+/// `text` 末尾加「逐段对照」一节；`check_only` 时不带附件、`data` 不写 `bytes`、加 `check_only: true`，
+/// `text` 开头换成「只预览「x.docx」，没交文件：」（原来的「改好了「x」：」「写好了「x」：」去掉）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver(
+    old: Option<&Document>,
+    bytes: Vec<u8>,
+    name: String,
+    mime: &str,
+    check_only: bool,
+    text: String,
+    mut data: Value,
+    cancel: &Cancel,
+) -> std::result::Result<Output, ToolError> {
+    cancel.check()?;
+    let preview = diff(old, &bytes).map_err(crate::tools::tool_error)?;
+    cancel.check()?;
+    preview.put(&mut data);
+    let mut text = text + &preview.section();
+    if !check_only {
+        data["bytes"] = json!(bytes.len());
+        return Ok(Output {
+            text,
+            data,
+            attachments: vec![Attachment {
+                filename: name,
+                mime_type: mime.into(),
+                content: AttachmentContent::Bytes(bytes),
+            }],
+            ..Output::default()
+        });
+    }
+    if let Some(map) = data.as_object_mut() {
+        map.remove("bytes");
+    }
+    data["check_only"] = json!(true);
+    for done in ["改好了", "写好了", "清好了", "对比好了"].map(|v| format!("{v}「{name}」："))
+    {
+        if let Some(at) = text.find(&done) {
+            text.replace_range(at..at + done.len(), "");
+            break;
+        }
+    }
+    for handed in [
+        format!("排好的「{name}」在附件里，存到哪由用户定"),
+        "新文件在附件里，存到哪由用户定".to_string(),
+        "文件在附件里，存到哪由用户定".to_string(),
+    ] {
+        text = text.replace(&handed, NOT_HANDED);
+    }
+    // 排版报告这类 Markdown 开头的，另起一段
+    let gap = if text.starts_with('#') { "\n\n" } else { "" };
+    Ok(Output {
+        text: format!("只预览「{name}」，没交文件：{gap}{text}"),
+        data,
+        ..Output::default()
+    })
+}
+
+/// `check_only` 参数
+pub(crate) fn check_only(args: &Value) -> bool {
+    args["check_only"].as_bool().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lcs_and_greedy_agree_on_small_edits() {
+        let old = [1, 2, 3, 4, 5];
+        let new = [1, 9, 3, 4, 7, 5];
+        let a = lcs(&old, &new);
+        let b = greedy(&old, &new);
+        let same = |s: &[Step]| s.iter().filter(|x| matches!(x, Step::Same(..))).count();
+        assert_eq!(same(&a), 4);
+        assert_eq!(same(&b), 4);
+        assert_eq!(same(&align(&old, &new)), 4);
+    }
+
+    #[test]
+    fn clip_marks_cut_text() {
+        assert_eq!(clip("一二三", 2), "一二…");
+        assert_eq!(clip("一二", 2), "一二");
+    }
+
+    #[test]
+    fn similarity_is_symmetric_and_bounded() {
+        assert_eq!(similar("", ""), 1.0);
+        assert!(similar("今天天气很好", "今天天气不错") > 0.3);
+        assert!(similar("甲乙丙丁", "戊己庚辛") < 0.01);
+    }
+}

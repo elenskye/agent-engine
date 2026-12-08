@@ -1,0 +1,480 @@
+//! 1.2.0 第 10 期：`word_compare`（`compare::run`）。每组都用 `word_revise` 全部接受、全部拒绝结果文件，读回每段的字：
+//! 接受 = 新稿，拒绝 = 旧稿；`word_read` 读得出修订。另有改坏的文件，核对要查得出。
+
+#![cfg(feature = "samples")]
+
+use engine_word::Document;
+use engine_word::compare::{self, Compared, Kind, Options};
+use engine_word::package::Package;
+use engine_word::read::ReadOptions;
+use engine_word::revise::{self, Action, ReviseOps};
+use engine_word::samples::{
+    self, compare_doc as doc, compare_field as field, compare_para as para, compare_run as r,
+    compare_table as table,
+};
+
+const DATE: &str = "2026-12-08T03:04:05Z";
+
+fn opts() -> Options {
+    Options {
+        author: "对比".into(),
+        date: DATE.into(),
+    }
+}
+
+fn bytes(p: &Package) -> Vec<u8> {
+    p.write().unwrap()
+}
+
+fn plains(b: &[u8]) -> Vec<String> {
+    Document::open(b)
+        .unwrap()
+        .read(&ReadOptions::ALL)
+        .unwrap()
+        .paras
+        .iter()
+        .filter(|p| !p.copy)
+        .map(|p| p.plain.clone())
+        .collect()
+}
+
+fn decide(b: &[u8], action: Action) -> Vec<u8> {
+    let out = revise::apply(
+        &Document::open(b).unwrap(),
+        &ReviseOps {
+            all: Some(action),
+            ..ReviseOps::default()
+        },
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    assert_eq!(out.left, 0);
+    out.bytes
+}
+
+fn run(old: &[u8], new: &[u8]) -> Compared {
+    compare::run(
+        &Document::open(old).unwrap(),
+        &Document::open(new).unwrap(),
+        &opts(),
+    )
+    .unwrap_or_else(|e| panic!("{e}：{:?}", e.detail()))
+}
+
+/// 对比、核对两种看法；交回结果
+fn both(old: &[u8], new: &[u8]) -> Compared {
+    let out = run(old, new);
+    assert!(!out.bytes.is_empty(), "没交文件：{:#?}", out.items);
+    let read = Document::open(&out.bytes)
+        .unwrap()
+        .read(&ReadOptions::ALL)
+        .unwrap();
+    assert!(read.counts.revisions > 0);
+    assert_eq!(read.counts.revisions, out.revisions);
+    assert_eq!(
+        plains(&decide(&out.bytes, Action::Accept)),
+        plains(new),
+        "全部接受"
+    );
+    assert_eq!(
+        plains(&decide(&out.bytes, Action::Reject)),
+        plains(old),
+        "全部拒绝"
+    );
+    out
+}
+
+fn body(paras: &[&str]) -> Vec<u8> {
+    let b: String = paras.iter().map(|t| para("", &r(t))).collect();
+    bytes(&doc(&b, &[]))
+}
+
+fn kinds(out: &Compared) -> Vec<Kind> {
+    out.items.iter().map(|i| i.kind).collect()
+}
+
+#[test]
+fn sample_pair() {
+    let (old, new) = (
+        bytes(&samples::build_compare_old()),
+        bytes(&samples::build_compare_new()),
+    );
+    let out = both(&old, &new);
+    let c = &out.counts;
+    assert_eq!(
+        (c.changed, c.added, c.deleted, c.format, c.unmarked),
+        (4, 3, 1, 1, 1),
+        "{:#?}",
+        out.items
+    );
+    // 改字：中文、英文词，段内写成插入删除（不是整段换写）
+    let first = &out.items[0];
+    assert_eq!(first.kind, Kind::Changed);
+    assert_eq!(first.para, Some(2));
+    assert_eq!(first.before, "今天天气很好，我们去公园散步。");
+    assert!(first.note.is_none());
+    // 引文换了：整段换写
+    let cite = out
+        .items
+        .iter()
+        .find(|i| i.before.contains("张三"))
+        .unwrap();
+    assert!(cite.note.as_deref().unwrap().contains("引文"), "{cite:?}");
+    // 脚注只列出
+    assert!(
+        out.items
+            .iter()
+            .any(|i| i.kind == Kind::Unmarked && i.label.contains("脚注"))
+    );
+    // 加粗：只记格式不同
+    let f = out.items.iter().find(|i| i.kind == Kind::Format).unwrap();
+    assert!(f.note.as_deref().unwrap().contains("加粗"));
+    // 表格多的一行是插入行
+    let xml = Document::open(&out.bytes)
+        .unwrap()
+        .package()
+        .get_str("word/document.xml")
+        .unwrap();
+    assert!(xml.contains("<w:trPr><w:ins "), "{xml}");
+    // 结构化数据
+    let json = serde_json::to_value(&out).unwrap();
+    assert_eq!(json["items"][0]["kind"], "changed");
+    assert_eq!(json["items"][0]["container"]["in"], "body");
+}
+
+#[test]
+fn words_and_chars() {
+    let old = body(&["中文改几个字的一段。", "We like apples and pears."]);
+    let new = body(&["中文换几个词的一段！", "We love apples, pears and plums."]);
+    let out = both(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Changed, Kind::Changed]);
+    assert!(out.items.iter().all(|i| i.note.is_none()));
+    // 英文按词：like → love 是删一个词插一个词
+    let xml = Document::open(&out.bytes)
+        .unwrap()
+        .package()
+        .get_str("word/document.xml")
+        .unwrap();
+    assert!(
+        xml.contains(r#"<w:delText xml:space="preserve">like</w:delText>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:t xml:space="preserve">love</w:t>"#),
+        "{xml}"
+    );
+}
+
+#[test]
+fn whole_paragraphs_added_and_deleted() {
+    let old = body(&["第一段。", "要删的一段，和别的不像。", "第三段。"]);
+    let new = body(&["第一段。", "第三段。", "最后加了完全不同的话"]);
+    let out = both(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Deleted, Kind::Added]);
+    let del = &out.items[0];
+    assert_eq!((del.para, del.old_para), (Some(2), Some(2)));
+    // 末尾加的段后面没有段落：前一段的段落标记标插入
+    assert!(out.items[1].note.as_deref().unwrap().contains("前一段"));
+    // 删末尾的段
+    let old = body(&["第一段。", "第二段。", "末尾这段会被删掉，内容很长很长。"]);
+    let new = body(&["第一段。", "第二段。"]);
+    let out = both(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Deleted]);
+    // 开头加两段
+    let old = body(&["原来的第一段。"]);
+    let new = body(&["加的甲。", "加的乙。", "原来的第一段。"]);
+    assert_eq!(kinds(&both(&old, &new)), [Kind::Added, Kind::Added]);
+}
+
+#[test]
+fn merged_and_split_paragraphs() {
+    let old = body(&["前一半的字在这里，", "后一半的字在那里。", "尾。"]);
+    let new = body(&["前一半的字在这里，后一半的字在那里。", "尾。"]);
+    both(&old, &new);
+    both(&new, &old);
+}
+
+#[test]
+fn tables() {
+    let t = |rows: &[&[&str]]| {
+        bytes(&doc(
+            &format!("{}{}", table(rows), para("", &r("表后。"))),
+            &[],
+        ))
+    };
+    // 格子改字、加行
+    let old = t(&[&["名称", "数"], &["甲", "一百"]]);
+    let new = t(&[&["名称", "数"], &["甲", "两百"], &["乙", "三百"]]);
+    let out = both(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Changed, Kind::Added, Kind::Added]);
+    assert!(matches!(
+        out.items[0].container,
+        Some(engine_word::read::Container::Table {
+            table: 1,
+            row: 2,
+            col: 2
+        })
+    ));
+    // 格子里的字整个换了（不像）：配成一对
+    let old = t(&[&["是"]]);
+    let new = t(&[&["否"]]);
+    assert_eq!(kinds(&both(&old, &new)), [Kind::Changed]);
+    // 旧稿多的行：不插回，只列出
+    let old = t(&[&["名称"], &["甲"], &["乙"]]);
+    let new = t(&[&["名称"], &["乙"]]);
+    let out = run(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Unmarked]);
+    assert!(out.items[0].note.as_deref().unwrap().contains("第 2 行"));
+    assert!(out.bytes.is_empty());
+    // 整张新表
+    let old = body(&["一段。", "尾。"]);
+    let new = bytes(&doc(
+        &format!(
+            "{}{}{}",
+            para("", &r("一段。")),
+            table(&[&["新", "表"]]),
+            para("", &r("尾。"))
+        ),
+        &[],
+    ));
+    let out = both(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Added, Kind::Added]);
+    // 新表后面加的空段：前后都不是能并的段落，全部拒绝以后剩一个空段（清单里写明）
+    let old = body(&["只有一段。"]);
+    let new = bytes(&doc(
+        &format!("{}{}<w:p/>", para("", &r("只有一段。")), table(&[&["新"]])),
+        &[],
+    ));
+    let out = run(&old, &new);
+    assert!(
+        out.items
+            .last()
+            .unwrap()
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("空段")
+    );
+    assert_eq!(plains(&decide(&out.bytes, Action::Accept)), plains(&new));
+    assert_eq!(
+        plains(&decide(&out.bytes, Action::Reject)),
+        ["只有一段。", ""]
+    );
+}
+
+#[test]
+fn paragraphs_next_to_tables() {
+    let tb = table(&[&["格"]]);
+    // 表格前删一段、加一段
+    let old = bytes(&doc(
+        &format!(
+            "{}{}{tb}{}",
+            para("", &r("开头。")),
+            para("", &r("表格前要删的说明文字。")),
+            para("", &r("尾。"))
+        ),
+        &[],
+    ));
+    let new = bytes(&doc(
+        &format!("{}{tb}{}", para("", &r("开头。")), para("", &r("尾。"))),
+        &[],
+    ));
+    let out = both(&old, &new);
+    assert_eq!(kinds(&out), [Kind::Deleted]);
+    both(&new, &old);
+}
+
+#[test]
+fn fields_and_formulas() {
+    let cite = |who: &str| field(r#"ADDIN ZOTERO_ITEM CSL_CITATION {}"#, who);
+    // 改的字不挨着域：段内改
+    let old = bytes(&doc(
+        &para(
+            "",
+            &format!(
+                "{}{}{}",
+                r("前面的话"),
+                cite("（甲，2020）"),
+                r("后面的字。")
+            ),
+        ),
+        &[],
+    ));
+    let new = bytes(&doc(
+        &para(
+            "",
+            &format!(
+                "{}{}{}",
+                r("前面的话"),
+                cite("（甲，2020）"),
+                r("后面改了的字。")
+            ),
+        ),
+        &[],
+    ));
+    let out = both(&old, &new);
+    assert!(out.items[0].note.is_none(), "{:?}", out.items[0]);
+    // 域本身变了：整段换写
+    let new = bytes(&doc(
+        &para(
+            "",
+            &format!(
+                "{}{}{}",
+                r("前面的话"),
+                cite("（乙，2021）"),
+                r("后面的字。")
+            ),
+        ),
+        &[],
+    ));
+    let out = both(&old, &new);
+    assert!(
+        out.items[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .starts_with("整段换写")
+    );
+    // 带公式的段改字：差别碰到公式时整段换写
+    let math = r#"<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"#;
+    let old = bytes(&doc(
+        &para("", &format!("{}{math}{}", r("设"), r("为正数。"))),
+        &[],
+    ));
+    let new = bytes(&doc(
+        &para("", &format!("{}{}", r("设"), r("为正数。"))),
+        &[],
+    ));
+    let out = both(&old, &new);
+    assert!(
+        out.items[0].note.as_deref().unwrap().contains("公式"),
+        "{:?}",
+        out.items[0]
+    );
+    // 公式没动、别处改字：段内改
+    let new = bytes(&doc(
+        &para("", &format!("{}{math}{}", r("设"), r("为负数。"))),
+        &[],
+    ));
+    let out = both(&old, &new);
+    assert!(out.items[0].note.is_none(), "{:?}", out.items[0]);
+}
+
+#[test]
+fn same_text_gives_no_file() {
+    let a = bytes(&samples::build_compare_old());
+    let out = run(&a, &a);
+    assert!(out.same && out.bytes.is_empty() && out.items.is_empty());
+    assert_eq!(out.revisions, 0);
+}
+
+#[test]
+fn revisions_in_the_drafts() {
+    let rev = bytes(&samples::build_revisions());
+    let plain = body(&["随便一段。"]);
+    // 新稿有修订：拒绝
+    let e = compare::run(
+        &Document::open(&plain).unwrap(),
+        &Document::open(&rev).unwrap(),
+        &opts(),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind(), "not_editable");
+    assert!(e.to_string().contains("word_revise"));
+    // 旧稿有修订：按全部接受以后的比
+    let accepted = decide(&rev, Action::Accept);
+    let new = {
+        let d = Document::open(&accepted).unwrap();
+        let reading = d.read(&ReadOptions::ALL).unwrap();
+        let p = reading
+            .paras
+            .iter()
+            .find(|p| p.plain.contains("结束"))
+            .unwrap();
+        engine_word::edit::apply(&d, &[engine_word::Edit::for_para(p, "结束了。")])
+            .unwrap()
+            .bytes
+    };
+    let out = compare::run(
+        &Document::open(&rev).unwrap(),
+        &Document::open(&new).unwrap(),
+        &opts(),
+    )
+    .unwrap();
+    assert!(out.warnings[0].contains("全部接受"), "{:?}", out.warnings);
+    assert_eq!(plains(&decide(&out.bytes, Action::Accept)), plains(&new));
+    assert_eq!(
+        plains(&decide(&out.bytes, Action::Reject)),
+        plains(&accepted)
+    );
+}
+
+#[test]
+fn bad_author() {
+    let a = body(&["一"]);
+    let e = compare::run(
+        &Document::open(&a).unwrap(),
+        &Document::open(&a).unwrap(),
+        &Options {
+            author: String::new(),
+            date: DATE.into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind(), "bad_args");
+}
+
+/// 改坏的文件核对查得出
+#[test]
+fn tampered_files_are_caught() {
+    let (old, new) = (
+        bytes(&samples::build_compare_old()),
+        bytes(&samples::build_compare_new()),
+    );
+    let out = run(&old, &new);
+    let new_doc = Document::open(&new).unwrap();
+    compare::verify(&new_doc, &out, &out.bytes).unwrap();
+    let xml = Document::open(&out.bytes)
+        .unwrap()
+        .package()
+        .get_str("word/document.xml")
+        .unwrap();
+    let with = |x: String| {
+        let mut p = Document::open(&out.bytes).unwrap().package().clone();
+        p.set("word/document.xml", x.into_bytes());
+        p.write().unwrap()
+    };
+    // 插入的字改了
+    let bad = xml.replacen(
+        r#"<w:t xml:space="preserve">不错</w:t>"#,
+        r#"<w:t xml:space="preserve">不对</w:t>"#,
+        1,
+    );
+    assert_ne!(bad, xml);
+    let e = compare::verify(&new_doc, &out, &with(bad)).unwrap_err();
+    assert!(e.contains("全部接受"), "{e}");
+    // 漏标一段删除：删掉的段的段落标记不标
+    let start = xml.find("这一段会被删掉").unwrap();
+    let p0 = xml[..start].rfind("<w:p>").unwrap();
+    let seg = &xml[p0..start];
+    let rpr0 = seg.find("<w:rPr><w:del ").unwrap();
+    let rpr1 = seg[rpr0..].find("</w:rPr>").unwrap() + rpr0 + "</w:rPr>".len();
+    let bad = format!("{}{}{}", &xml[..p0 + rpr0], &xml[p0 + rpr1..], "");
+    let e = compare::verify(&new_doc, &out, &with(bad)).unwrap_err();
+    assert!(!e.is_empty());
+    // 整个删除修订拿掉
+    let d0 = xml.find("<w:del ").unwrap();
+    let d1 = xml[d0..].find("</w:del>").unwrap() + d0 + "</w:del>".len();
+    let bad = format!("{}{}", &xml[..d0], &xml[d1..]);
+    let e = compare::verify(&new_doc, &out, &with(bad)).unwrap_err();
+    assert!(e.contains("全部拒绝") || e.contains("修订元素"), "{e}");
+    // 别的部件变了
+    let mut p = Document::open(&out.bytes).unwrap().package().clone();
+    let styles = p.get_str("word/styles.xml").unwrap();
+    p.set(
+        "word/styles.xml",
+        styles.replacen("<w:style ", "<w:style  ", 1).into_bytes(),
+    );
+    let e = compare::verify(&new_doc, &out, &p.write().unwrap()).unwrap_err();
+    assert!(e.contains("不该变"), "{e}");
+}
