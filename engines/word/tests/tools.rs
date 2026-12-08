@@ -75,8 +75,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_compare",
             "word_table",
             "word_image",
-            "word_note"
-            "word_image",
+            "word_note",
             "word_fill"
         ]
     );
