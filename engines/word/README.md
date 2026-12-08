@@ -4,12 +4,13 @@ Word 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）。App 把 .docx �
 
 能做的（接口变化见根上的 `CHANGELOG.md`，还没做的见 `docs/plans/word.md`）：
 
-- **读、找**：段落、样式、表格、脚注、页眉页脚、批注按段落编号读，带格式标记和稳定编号 `key`；`word_find` 交回段落编号、所在容器、段内位置；.doc、.rtf、.odt、Pages 只读文字。
+- **读、找**：段落、样式、表格、脚注、页眉页脚、批注（带回复、已解决）、修订按段落编号读，带格式标记和稳定编号 `key`；`word_find` 交回段落编号、所在容器、段内位置；.doc、.rtf、.odt、Pages 只读文字。
 - **生成**：中性文档或 Markdown → 真样式、真列表、真目录的 .docx（`word_create`）。
-- **润色写回**：只改不同的字，格式原样，别的逐字节不变；直接改，不写修订（`word_edit`）。
+- **润色写回**：只改不同的字，格式原样，别的逐字节不变；默认直接改，`track: true` 写成 Word 的修订；带行内公式的段也能改字（`word_edit`）。
+- **批注、修订**：加批注、回复、标已解决、删（`word_comment`）；接受、拒绝修订，按编号、全部、按作者、按段（`word_revise`）；列出都在 `word_read`。
 - **排版**：按规范排版（Pith 的排版原样搬来，逐字节一样），加目录、编号公式、四线表、表注、脚注分隔线（`word_format`）；改样式和页面（`word_style`）；只检查的项，全文字数和 Word 一字不差（`word_check`）。改文件前都用另一个解析器独立核对。
-- **公式**：读成 LaTeX（`word_math`，`word_read` 的段说明里也带），MathType 这类嵌入对象列出来；LaTeX 写成 Word 公式（`word_math_edit`：独立、行内、带编号的插入，替换、删、改编号；`word_create` 的 Markdown 里 `$…$`、`$$…$$` 写成真公式），写进去的读回来比过。
-- **还要做**（根 `ROADMAP.md`「1.2.0」第 9–14 期）：批注和修订、对比和清稿、表格、图片、模板和域、页图。
+- **公式**：读成 LaTeX（`word_math`，`word_read` 的段说明里也带），MathType 这类嵌入对象列出来；LaTeX 写成 Word 公式（`word_math_edit`：独立、行内、带编号的插入（编号是 Word 自己的写法，在公式里、靠右），替换、删、改编号；`word_create` 的 Markdown 里 `$…$`、`$$…$$` 写成真公式），写进去的读回来比过。
+- **还要做**（根 `ROADMAP.md`「1.2.0」第 10–14 期）：对比和清稿、表格、图片、模板和域、页图。
 
 Word 插件和引文留在 Pith。设计见 `docs/design.md`，接线见 `docs/toolkit.md`。
 

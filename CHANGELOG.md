@@ -21,6 +21,27 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - 新模块 `math::edit`（`MathOp`、`apply`、`MathApplied`）、`math::compile`。
   - 工具数 9 → 10，`skills/engine-word/SKILL.md` 改了。
 
+#### 第 9 期：批注、修订
+
+站主定：列出并进 `word_read`、改各一个工具；`track: true` 才写成修订；这一期只有 `word_edit` 能写成修订；带编号的独立公式换成 Word 自己的编号写法。决定 `engines/word/docs/decisions/0015`、`0016`，做法 `engines/word/docs/design.md` §5、§12.2、§12.3、§12.8。
+
+- **新工具 `word_comment`**（改，交回新文件）：`add`（批整段或段里的几个字）、`reply`、`resolve`（`done: false` 重新打开）、`delete`（原批注连回复一起删）。用「批注 N + 开头几个字」定位；作者是参数 `author`（默认 `Agent`）。老式批注（只有 `comments.xml`）上回复、标解决时补齐线程部件；正文的字一个不改。
+- **新工具 `word_revise`**（改，交回新文件）：接受、拒绝修订：`accept` / `reject` 写编号，`all` 处理其余的，可配 `author`、`paras`。移动的两头一起做，并段用后一段的格式；做不了的几种（文本框里的、表格格子的插入删除合并……）列出来。新错误种类 `no_revisions`。
+- **`word_read`**：批注一节带回复和已解决（有线程信息的文档；回复紧跟在原批注后面）；`parts` 多 `revisions`（默认就读）：新的一节「修订」，每条「修订 N · 作者 · 日期 · 种类 —— 在哪「字」」，同一个人、同一种、紧挨着的几块算一条；带修订的段说明里写出是哪几条。`word_outline` 多修订条数。`word_find` 命中插入的字时注明是哪条修订。没有修订、没有批注线程的文档读出来和以前一样。
+- **`word_edit`**：`track: true`（加 `author`）把改字、加段、删段、粗斜下划线、改成标题或列表写成 Word 的修订；不写照旧直接改，输出逐字节不变。文档自己开着修订而没写 `track` 时结果里提醒。**有字又有行内公式的段能改字了**：公式是段里不能动的一处，`word_read` 的字里写成 `$LaTeX$`；独立公式段照旧。
+- **带编号的独立公式换了写法**（改掉第 8 期的制表位排法）：`word_math_edit` 的 `number`、`word_create` 的 `\tag` 和块 `math` 的 `number` 都写成 Word 自己的编号（公式里、靠右），显示是完整的独立公式；读回的 LaTeX 带 `\tag{3.2}`（全角括号、带「式」的是 `\tag*{…}`），那一段没有字。`word_math_edit` 的 `number` 能直接改公式里的编号。`word_format` 的「编号公式靠右」暂时不认这种（它本来就靠右），第 14 期补。
+- **公式在 Word 里的显示**（第 8 期借 Word 导出后看到的）：`\sin x`、`\max x` 写成函数（不再挤成「sinx」）；求和、积分没写花括号时作用对象取到下一个加减号、关系符号、逗号或层末；`\bmod`、`\pmod` 留空白；`array` 的列对齐保留；`cases` 的值和条件之间留空；新认 `\xrightarrow{…}`、`\xleftarrow{…}`、`\textbf`、`\textit`。读回的 LaTeX 是规范写法，和写的可能不一样（`\sin x` → `\sin{x}`，`cases` 里多 `\quad`）。
+- **`word_create`**：粗体里的行内公式跟着变粗；花括号不配对、没认出来的 `$$…$$` 留成字并提醒；脚注里的公式也读回核对；公式自己带编号又另给 `number` 的报 `bad_latex`。
+- **验收**：借本机 Word（`tests/word_review.rs`）——Word 自己「全部接受」得到的字 = 直接改的结果、「全部拒绝」= 原文；带 17 条各种修订的样本上 `word_revise` 全部接受、全部拒绝的结果和 Word 自己做的一样；Word 数到的批注条数和「读」一样。
+- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
+  - `read::Parts` 多字段 `revisions`：自己写 `Parts { … }` 的要补；`Parts::ALL` 现在多读一节修订。`Reading` 多 `revisions`、`Counts` 多 `revisions`；`Para` 多 `resolved`、`reply_to`、`revisions`、`inserted`；`Locked` 多 `at`。带行内公式的段 `fixed` 不再是「公式」，`text` 里出现 `$…$`（`plain` 不变）。
+  - `edit::apply` 签名不变；新入口 `edit::apply_with(doc, edits, &Options { track })`、`Track`、`Revisions`、`utc_now`；`Edited` 多 `tracked`、`revisions`、`warnings`（空的不进 JSON）。带没处理的修订的段，拒绝原因改成「先用 word_revise 接受或拒绝」。
+  - `Error` 多 `BadArgs(String)`（`bad_args`）、`NoRevisions`（`no_revisions`）：穷举 `match` 的要补。
+  - 新模块 `comments`（`CommentOp`、`Stamp`、`apply`）、`revisions`（`scan`、`Revision`、`RevKind`）、`revise`（`ReviseOps`、`Action`、`apply`）。
+  - `math::ast`：`Node::Text` 多 `Prose`、`Node::Matrix` 多 `cols`、新增 `Node::Arrow`；新函数 `math::compile_numbered`、`math::tag_latex`。存着旧的读回 LaTeX 去比的要留意写法变了。
+  - 批注、修订的作者默认是 `Agent`：App 在 `word_comment`、`word_edit` 上把参数 `author` 的默认值覆盖成自己的名字。
+  - 工具数 10 → 12，`skills/engine-word/SKILL.md` 改了。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。

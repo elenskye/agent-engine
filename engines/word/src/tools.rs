@@ -98,6 +98,25 @@ fn tool_error(e: Error) -> ToolError {
     ToolError::new(e.kind(), e.to_string(), e.hint(), e.retry())
 }
 
+/// 清单里这个工具的这一种错误写的建议（没列这一种就是 `None`）
+fn manifest_hint(tool: &str, kind: &str) -> Option<String> {
+    shared()
+        .manifest()
+        .iter()
+        .find(|t| t.name == tool)
+        .and_then(|t| t.errors.iter().find(|e| e.kind == kind))
+        .map(|e| e.hint.clone())
+}
+
+/// 改文件的工具用：建议先取这个工具清单里的（引擎通用的建议说的是 `word_read` 的参数，
+/// 对「修订编号不对」「批注编号不对」这类不合用），清单没列的种类照 [`tool_error`]。
+fn tool_error_in(tool: &str, e: Error) -> ToolError {
+    match manifest_hint(tool, e.kind()) {
+        Some(hint) => ToolError::new(e.kind(), e.to_string(), hint, e.retry()),
+        None => tool_error(e),
+    }
+}
+
 /// 读文件、认格式、打开。App 交的是字节（`Ctx.files.read`）；文件夹式的 Pages 包读不成字节，
 /// 用 App 给的本机路径（`Ctx.files.local_path`）。
 fn load(args: &Value, ctx: &Ctx<'_>) -> Result<Opened, ToolError> {
@@ -1343,7 +1362,7 @@ fn word_math_edit(
         .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
     edit::check(&ops).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = edit::apply(&doc, &ops).map_err(tool_error)?;
+    let out = edit::apply(&doc, &ops).map_err(|e| tool_error_in("word_math_edit", e))?;
     ctx.cancel.check()?;
     let mut rejected_lines = String::new();
     for r in out.rejected.iter().take(30) {
@@ -1360,13 +1379,7 @@ fn word_math_edit(
     }
     if out.changed.is_empty() {
         let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = shared()
-            .manifest()
-            .iter()
-            .find(|t| t.name == "word_math_edit")
-            .and_then(|t| t.errors.iter().find(|e| e.kind == kind))
-            .map(|e| e.hint.clone())
-            .unwrap_or_default();
+        let hint = manifest_hint("word_math_edit", kind).unwrap_or_default();
         return Err(ToolError::new(
             kind,
             format!(
@@ -1459,7 +1472,8 @@ fn word_comment(
     let author = args["author"].as_str().unwrap_or("Agent");
     comments::check(&ops, author).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = comments::apply(&doc, &ops, &Stamp::now(author)).map_err(tool_error)?;
+    let out = comments::apply(&doc, &ops, &Stamp::now(author))
+        .map_err(|e| tool_error_in("word_comment", e))?;
     ctx.cancel.check()?;
     let mut rejected_lines = String::new();
     for r in out.rejected.iter().take(30) {
@@ -1476,13 +1490,7 @@ fn word_comment(
     }
     if out.changed.is_empty() {
         let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = shared()
-            .manifest()
-            .iter()
-            .find(|t| t.name == "word_comment")
-            .and_then(|t| t.errors.iter().find(|e| e.kind == kind))
-            .map(|e| e.hint.clone())
-            .unwrap_or_default();
+        let hint = manifest_hint("word_comment", kind).unwrap_or_default();
         return Err(ToolError::new(
             kind,
             format!(
@@ -1581,7 +1589,7 @@ fn word_revise(
     };
     revise::check(&ops).map_err(bad)?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = revise::apply(&doc, &ops).map_err(tool_error)?;
+    let out = revise::apply(&doc, &ops).map_err(|e| tool_error_in("word_revise", e))?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let count = |a: Action| out.changed.iter().filter(|c| c.action == a).count();

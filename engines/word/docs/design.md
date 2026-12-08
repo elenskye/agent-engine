@@ -15,15 +15,16 @@
 
 | 工具 | 版本 | 做什么 | 影响 |
 | --- | --- | --- | --- |
-| `word_read` | v0.2 | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注分开列；没读完给 `next` | 只读 |
+| `word_read` | v0.2 | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注（带回复、已解决）、修订分开列；没读完给 `next` | 只读 |
 | `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量 | 只读 |
 | `word_find` | v0.2 | 找一个词或一句话：段落编号、所在容器、段内位置、前后文 | 只读 |
 | `word_create` | v0.3 | 中性文档或 Markdown → 新的 .docx；Markdown 里的 `$…$`、`$$…$$` 写成真公式（1.2.0 第 8 期） | 新字节 |
-| `word_edit` | v0.3 | 润色写回：只改不同的字；正文、表格格子、脚注尾注、页眉页脚，带引文的段改引文以外的字 | 新字节 |
+| `word_edit` | v0.3 | 润色写回：只改不同的字；正文、表格格子、脚注尾注、页眉页脚，带引文、行内公式的段改它们以外的字；`track: true` 写成修订（1.2.0 第 9 期，`decisions/0015`） | 新字节 |
 | `word_format` | v0.4 | 按规范排版（含结构类和新补五样），中文报告，核对不过不交文件 | 新字节 |
 | `word_style` | v0.4 | 改样式和页面（只改样式，不对点名的段直接改格式，`decisions/0009`） | 新字节 |
 | `word_check` | v0.4 | 只检查：摘要字数、关键词个数、参考文献条数和外文占比、图表按章编号、全文字数（和 Word 一样） | 只读 |
-| `word_comment` | v0.5 草案 | 列出批注（带回复、已解决）；在某段某几个字上加批注、回复、标已解决、删（§12.3） | 只读 / 新字节 |
+| `word_comment` | 1.2.0 第 9 期 | 在某段某几个字上加批注、回复、标已解决、删（列出归 `word_read`；§12.3，`decisions/0016`） | 新字节 |
+| `word_revise` | 1.2.0 第 9 期 | 接受、拒绝修订：按编号、全部、按作者、按段（列出归 `word_read`；§12.8） | 新字节 |
 | `word_table` | v0.5 草案 | 表格增删行列、插整张新表（默认三线表）（§12.4） | 新字节 |
 | `word_image` | v0.5 草案 | 列出图片；替换、插入、删（§12.5） | 只读 / 新字节 |
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
@@ -164,7 +165,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **读**（`omml_read.rs`、`latex_write.rs`）：`m:r`、`m:f`、`m:sSup`、`m:sSub`、`m:sSubSup`、`m:sPre`、`m:rad`、`m:nary`、`m:d`、`m:m`、`m:eqArr`、`m:func`、`m:acc`、`m:bar`、`m:groupChr`、`m:limLow`、`m:limUpp`、`m:box`、`m:borderBox`、`m:phant`，外面是 `m:oMath` / `m:oMathPara`。不认的元素、符号写成 `\text{?}`，记进 `unsure`（第几处、元素名），不丢。MathType、老公式编辑器这类嵌入对象（OLE）读不出，列出来（`kind: ole`），建议看页图。
 - **写**（`latex_read.rs`、`omml_write.rs`）：认树里有的；环境 `matrix`、`pmatrix`、`bmatrix`、`Bmatrix`、`vmatrix`、`Vmatrix`、`cases`、`aligned`、`gathered`、`array`（列对齐 `l c r` 写进 `m:mcJc`，读回 `array{lcr}`；全居中的读回 `matrix`），模型常写的外壳 `equation`、`align`、`gather`（带不带星号）；`\left … \right`、`\operatorname`、`\mathrm`、`\mathbf`、`\mathbb`、`\mathcal`、`\mathsf`、`\mathtt`、`\boldsymbol`、`\text`、`\textbf`、`\textit`（`m:nor` 加 `w:rPr` 的 `w:b`、`w:i`）、`\xrightarrow{…}`、`\xleftarrow{…}`（带 `m:opEmu` 的 `m:box` 里箭头在下的 `m:groupChr`）、`\,`、`\;`、`\quad`、`\qquad`；`\pmod`、`\bmod`（两边各一个 `\;`）、`\not` 加关系符号（有预组合字的 29 个）、`\substack`（写成方程组，读回是 `aligned`）。不认的命令、括号不配对报 `bad_latex`（第几个字、哪个命令），不猜。OMML 照 Word 自己写的样子（Cambria Math、`m:ctrlPr`），独立公式段是 `m:oMathPara`。
   - **限制**（都报 `bad_latex`，不猜）：嵌套最多 100 层、公式最长 2 万字；`\\` 只能用在公式最外层和认行的环境里（`\frac{a\\b}{c}` 不行）；多行公式（`aligned`、`cases`、`gathered`、带 `\tag` 的）里写不了 `\&`、`\#`；一对 `\left … \right` 里的几个 `\middle` 要同一个符号；`\\[…]` 方括号里是长度才当行距；`\text` 里不能有控制字符；不认 `\vphantom`、`\hphantom`、`\xrightarrow[…]{…}` 的下方参数。
-  - **和 LaTeX 不一样的地方**（1.2.0 第 9 期借 Word 导出 PDF 看过以后定）：大型运算符的作用对象（Word 的 `m:nary` 要一个）这样取：后面是 `{…}` 就是它；不然一律贪心，一直取到关系符号、加减号、逗号分号、`\quad`、正文字、`\\`、`&`、右括号 / `\right` 或这一层末尾（细空白 `\,` 不截断；只拿一样的话 `\int f(x)\,dx` 在 Word 里 f 和 (x) 中间有缝）；`latex_write` 只在作用对象是一样东西、后面又正好截断时不加花括号，`math::tokens` 不去花括号，读回来记号一样。函数名（`\lim`、`\max` 这类除外）后面没跟花括号时取下一样东西当自变量写成 `m:func`（`\sin x` 读回 `\sin{x}`；Word 不给光秃秃的正体字加间距，会挤成「sinx」），后面是关系、运算符、标点、右括号时照旧是正体字；不在 `m:func` 里的正体函数名后面跟着会被取走的东西时读回 `\mathrm{sin}`。`cases` 的值和条件之间（`&` 前面）补一个 `\quad` 宽的空白（Word 的 `m:eqArr` 里 `&` 只是对齐点），已写了逗号、空白的不补；读到没空白的左花括号方程组写成 `\left\{\begin{aligned} … \end{aligned}\right.`，左花括号加矩阵写成 `\left\{\begin{matrix} … \end{matrix}\right.`，读回来不会多出 `\quad`。方程组的行里有 `#`（Word 自己的编号）时写 `m:maxDist`：公式照独立公式的样子居中、编号靠右（不写时 Word 把编号挤在公式后面）。大型运算符后面紧跟关系符号、开头就是 `^2`、`\sin^2` 后面没有自变量这几种，Word 里会显示一个空的占位框。只有写成 `{…}/…`、`…/{…}` 的才是线性分数，`\mathbb{Z}/n\mathbb{Z}` 是普通斜杠。
+  - **和 LaTeX 不一样的地方**（1.2.0 第 9 期借 Word 导出 PDF 看过以后定）：大型运算符的作用对象（Word 的 `m:nary` 要一个）这样取：后面是 `{…}` 就是它；不然一律贪心，一直取到关系符号、加减号、逗号分号、`\quad`、正文字、`\\`、`&`、右括号 / `\right` 或这一层末尾（细空白 `\,` 不截断；只拿一样的话 `\int f(x)\,dx` 在 Word 里 f 和 (x) 中间有缝）；`latex_write` 只在作用对象是一样东西、后面又正好截断时不加花括号，`math::tokens` 不去花括号，读回来记号一样。函数名（`\sin`、`\log`，也包括没带上下限的 `\max`、`\lim` 这类）后面没跟花括号时取下一样东西当自变量写成 `m:func`（`\sin x` 读回 `\sin{x}`；Word 不给光秃秃的正体字加间距，会挤成「sinx」），后面是关系、运算符、标点、右括号时照旧是正体字；不在 `m:func` 里的正体函数名后面跟着会被取走的东西时读回 `\mathrm{sin}`。`cases` 的值和条件之间（`&` 前面）补一个 `\quad` 宽的空白（Word 的 `m:eqArr` 里 `&` 只是对齐点），已写了逗号、空白的不补；读到没空白的左花括号方程组写成 `\left\{\begin{aligned} … \end{aligned}\right.`，左花括号加矩阵写成 `\left\{\begin{matrix} … \end{matrix}\right.`，读回来不会多出 `\quad`。方程组的行里有 `#`（Word 自己的编号）时写 `m:maxDist`：公式照独立公式的样子居中、编号靠右（不写时 Word 把编号挤在公式后面）。大型运算符后面紧跟关系符号、开头就是 `^2`、`\sin^2` 后面没有自变量这几种，Word 里会显示一个空的占位框。只有写成 `{…}/…`、`…/{…}` 的才是线性分数，`\mathbb{Z}/n\mathbb{Z}` 是普通斜杠。
 - **自查**（`math::compile`）：树写成 OMML 再用读的那条路读回 LaTeX，和树自己写出的按记号比（空白、可省的花括号不算）；对不上、读回有读不准的报 `bad_latex`。结果里给的是读回的 LaTeX。查得出：写出的 XML 不合格、读不出的元素和符号、两边在 LaTeX 记号上看得出的结构不一致。查不出：只在 OMML 里不同的（上下限的位置、`latex_write` 不写的样式）、解析本身认错的（两边用同一棵树）、Word 里显示的样子；后两样靠 `tests/math_write.rs` 的用例表和骨架断言、借本机 Word 打开（`tests/word_app.rs` 的 `word_opens_written_formulas`）。
 - **`word_read`**：段说明里的「公式」写成「公式 `$…$`」（长了截断，提示用 `word_math`）；段的纯文字不变，带公式的段 `word_edit` 不改。
 
