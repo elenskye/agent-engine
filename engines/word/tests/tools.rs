@@ -29,6 +29,9 @@ fn samples() {
             engine_word::samples::build_dirty().write().unwrap(),
         )
         .unwrap();
+        for (name, pkg) in engine_word::samples::v10() {
+            std::fs::write(dir.join(format!("v10-{name}.docx")), pkg.write().unwrap()).unwrap();
+        }
     });
 }
 
@@ -59,7 +62,8 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_math_edit",
             "word_comment",
             "word_revise",
-            "word_clean"
+            "word_clean",
+            "word_compare"
         ]
     );
     let host = LocalHost { yes: false };
@@ -67,7 +71,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
     // 导出成模型的工具格式
     let tools = engine_core::overrides::to_anthropic(toolkit.manifest());
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
 }
 
 #[test]
@@ -237,7 +241,7 @@ fn command_line_lists_describes_and_calls() {
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 14);
     let (code, out) = run(&["describe", "word_find"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));
@@ -349,4 +353,65 @@ fn word_math_pages_by_formula_number() {
     )
     .unwrap_err();
     assert_eq!(err.kind, "bad_range");
+}
+
+#[test]
+fn compare_reports_every_change() {
+    let (old, new) = (
+        "samples/out/v10-compare-old.docx",
+        "samples/out/v10-compare-new.docx",
+    );
+    let out = call(
+        "word_compare",
+        json!({ "old": old, "new": new, "name": "对比结果" }),
+    )
+    .unwrap();
+    for line in [
+        "- 第 2 段：「今天天气很好，我们去公园散步。」→「今天天气不错，我们去公园跑步。」",
+        "- 第 4 段前，删：「这一段会被删掉。」",
+        "- 第 5 段，加：「新加的一段。」",
+        "（整段换写：差别碰到了引文）",
+        "- 表格 1 第 2 行第 2 格（第 10 段）：「1」→「2」",
+        "格式不同（加粗）",
+        "不同、但没写成修订的 1 处",
+        "- 脚注 1：",
+        "新文件「对比结果.docx」在附件里",
+    ] {
+        assert!(out.text.contains(line), "{line}\n{}", out.text);
+    }
+    assert_eq!(out.attachments.len(), 1);
+    assert_eq!(out.attachments[0].filename, "对比结果.docx");
+    assert_eq!(out.data["items"].as_array().unwrap().len(), 10);
+    // 交回的文件 word_read 能读出修订
+    let dir = std::env::temp_dir().join(format!("engine-word-compare-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("对比结果.docx");
+    let engine_core::call::AttachmentContent::Bytes(bytes) = &out.attachments[0].content else {
+        panic!("附件是字节");
+    };
+    std::fs::write(&path, bytes).unwrap();
+    let read = call("word_read", json!({ "file": path.to_str().unwrap() })).unwrap();
+    assert!(read.text.contains("修订"), "{}", read.text);
+    std::fs::remove_dir_all(&dir).unwrap();
+    // 只要清单：没有附件；作者不对、旧格式报错
+    let only = call(
+        "word_compare",
+        json!({ "old": old, "new": new, "check_only": true }),
+    )
+    .unwrap();
+    assert!(only.attachments.is_empty());
+    assert!(only.data.get("name").is_none());
+    assert_eq!(only.data["revisions"], 15);
+    let err = call(
+        "word_compare",
+        json!({ "old": old, "new": new, "author": "  " }),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    let err = call(
+        "word_compare",
+        json!({ "old": "samples/out/sample.docx", "new": "Cargo.toml" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "not_docx", "{}", err.message);
 }

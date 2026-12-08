@@ -4,7 +4,7 @@
 //!
 //! 输出目录默认是本仓库的 `samples/out/`（不进 Git）。写出 `sample.docx`、`real-like.docx`、
 //! `thesis-like.docx`、`polish.docx`（润色样本）、`created-*.docx`（中性文档用素净、App 交的样子、两种模板生成的）
-//! `v05-*.docx`（v0.5 专用样本）和合成规范 `thesis-sample.spec.json`；同名文件直接覆盖。
+//! `v05-*.docx`（v0.5 专用样本）、`v10-*.docx`（1.2.0 的对比样本）和合成规范 `thesis-sample.spec.json`；同名文件直接覆盖。
 
 use std::path::PathBuf;
 
@@ -33,6 +33,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = dir.join("v10-dirty.docx");
     std::fs::write(&path, samples::build_dirty().write()?)?;
     println!("{}", path.display());
+    for (name, pkg) in samples::v10() {
+        let path = dir.join(format!("v10-{name}.docx"));
+        std::fs::write(&path, pkg.write()?)?;
+        println!("{}", path.display());
+    }
     // 生成（v0.3）：同一份中性文档，素净、App 交的样子、两种模板（Pith 的合成论文、润色样本）
     let doc = samples::neutral_doc();
     let media = samples::neutral_media();

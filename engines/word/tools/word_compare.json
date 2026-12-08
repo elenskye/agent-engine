@@ -1,0 +1,198 @@
+{
+  "name": "word_compare",
+  "title": "对比两份 Word 文档",
+  "description": "对比同一份 Word 文档（.docx）的旧稿和新稿，交回一份以新稿为底、把不同写成修订的新文件，和一份改动清单（哪段改了、加了、删了）。",
+  "details": "不改两份原文件，新文件存到哪由用户定；用户在 Word 的「审阅」里逐条接受或拒绝。只比字：正文和表格格子里的段按顺序对齐，字差得不多的段算「改了」（段内只标不同的字：汉字一个字一个字比，英文按词），差得多的算一段删、一段加；整段加、整段删的连段落一起标。表格：两边对上的表格逐格比，新稿多的行标成插入行，旧稿多的行不插回，只列在清单里。段里有域（Zotero 引文、交叉引用）、公式、图片、内容控件、脚注引用这些、差别又碰到它们时，这一段整段换写（旧的整段标删除、新的整段标插入），清单里写明。字一样、只有格式不同（加粗、字号、样式）的段不写修订，清单里记一句。脚注、尾注、页眉页脚、文本框里的不同只列在清单里，不写修订。新稿里已经有修订的先用 word_revise 全部接受或全部拒绝再对比；旧稿里的修订按全部接受以后的字比（结果里提醒）。批注、书签和别的部件照新稿原样。段落编号：para 是新稿的（照 word_read），old_para 是旧稿的；删掉的段写它在新稿第几段前。check_only: true 只要清单、不出文件。写出前另用一条路核对：新文件全部接受和新稿每段的字一样，全部拒绝和旧稿一样（清单里没写成修订的除外），别的部件原样。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "old": {
+        "type": "string",
+        "description": "旧稿（改之前）的 .docx 路径"
+      },
+      "new": {
+        "type": "string",
+        "description": "新稿（改之后）的 .docx 路径；新文件以它为底"
+      },
+      "author": {
+        "type": "string",
+        "default": "Agent",
+        "description": "修订的作者（Word「审阅」里显示的名字），1–60 个字"
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给是「新稿名-对比.docx」"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只列改动清单，不出文件"
+      }
+    },
+    "required": [
+      "old",
+      "new"
+    ]
+  },
+  "result": "带修订的新文件（附件；两份正文和表格的字一样、或 check_only 时没有）和报告：改了、加了、删了几段，写成几条修订，前 20 处改动各一行（位置、旧字 → 新字），没写成修订的几处，提醒。data 里是 items（kind：changed、added、deleted、format、unmarked；para、old_para、container、label、before、after、note）、counts、revisions、warnings、same、name、bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "新文件的名字（出了文件才有）"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "改动清单：kind、para（新稿段落编号）、old_para（旧稿段落编号）、container、label、before、after、note"
+      },
+      "counts": {
+        "type": "object",
+        "description": "各种类几处：changed、added、deleted、format、unmarked"
+      },
+      "revisions": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "写成了几条修订（照 word_read 修订一节的数法）"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "same": {
+        "type": "boolean",
+        "description": "正文和表格的字一样（没有新文件）"
+      },
+      "check_only": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "items",
+      "counts",
+      "revisions",
+      "warnings",
+      "same"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能对比 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再试。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户哪份坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "not_editable",
+      "message": "新稿里已经有修订。",
+      "hint": "先用 word_revise 把新稿的修订全部接受或全部拒绝（交回的新文件当新稿），再对比。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "对比完核对没通过，没有交出新文件。",
+      "hint": "两份原文件都没动。用 check_only 只要清单，或请用户在 Word 里用「审阅 › 比较」。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 500
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 10 期。",
+  "examples": [
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v10-compare-new.docx",
+        "author": "审稿"
+      },
+      "expect": {
+        "contains": "对比好了：改了 4 段、加了 3 段、删了 1 段，写成 15 条修订（作者 审稿）",
+        "data": {
+          "name": "v10-compare-new-对比.docx",
+          "counts": {
+            "changed": 4,
+            "added": 3,
+            "deleted": 1,
+            "format": 1,
+            "unmarked": 1
+          },
+          "revisions": 15
+        }
+      }
+    },
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v10-compare-new.docx",
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「v10-compare-new-对比.docx」，没交文件：对比好了",
+        "data": {
+          "same": false,
+          "check_only": true
+        }
+      }
+    },
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v10-compare-old.docx"
+      },
+      "expect": {
+        "contains": "没有要写的修订，没出新文件",
+        "data": {
+          "same": true,
+          "revisions": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v05-revisions.docx"
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

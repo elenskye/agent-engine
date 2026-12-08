@@ -52,6 +52,12 @@
 //! 标解决一条、删一条，读回来条数对、正文一字不差。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_review -- --ignored --nocapture
+//!
+//! 两份对比（1.2.0 第 10 期，`real_compare`）：每份 .docx（带修订的先全部接受）当旧稿，用 `edit::apply` 改一段的字、
+//! 删一段、加一段当新稿，`compare::run` 对比（自己的核对在里面）；另用 `revise::apply` 全部接受 = 新稿、全部拒绝 =
+//! 旧稿；自己和自己比没有修订。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_compare -- --ignored --nocapture
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -1285,6 +1291,160 @@ fn real_clean() {
     println!(
         "{docs} 份：清了 {cleaned} 份、本来就干净 {already} 份；共接受修订 {revs} 条、删批注 {notes} 条、去隐藏 {hidden} 处、清属性 {props} 项"
     );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_compare() {
+    use engine_word::compare::{self, Options};
+    use engine_word::edit::{self, Edit};
+    use engine_word::read::{Container, Reading};
+    use engine_word::revise::{self, Action, ReviseOps};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let opts = Options {
+        author: "engine 验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let read = |d: &Document| -> Reading { d.read(&ReadOptions::ALL).unwrap() };
+    let plains = |r: &Reading| -> Vec<String> { r.paras.iter().map(|p| p.plain.clone()).collect() };
+    let all = |d: &Document, action| {
+        revise::apply(
+            d,
+            &ReviseOps {
+                all: Some(action),
+                ..ReviseOps::default()
+            },
+        )
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut revisions, mut unmarked) = (0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        let Ok(first) = doc.read(&ReadOptions::ALL) else {
+            continue;
+        };
+        // 旧稿：带修订的先全部接受（对比只收没有修订的新稿，新稿从旧稿改出来）
+        let old = if first.counts.revisions > 0 {
+            match all(&doc, Action::Accept) {
+                Ok(r) if r.rejected.is_empty() && r.left == 0 => Document::open(&r.bytes).unwrap(),
+                _ => {
+                    println!("{rel}：原有修订接受不全，跳过");
+                    continue;
+                }
+            }
+        } else {
+            doc
+        };
+        let before = read(&old);
+        let able: Vec<_> = before
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, Container::Body)
+                    && p.fixed.is_none()
+                    && p.locked.is_empty()
+                    && p.plain.chars().count() >= 6
+                    && !p.copy
+            })
+            .collect();
+        if able.len() < 3 {
+            continue;
+        }
+        let (a, b, c) = (
+            able[able.len() / 4],
+            able[able.len() / 2],
+            able[able.len() * 3 / 4],
+        );
+        let edits = vec![
+            Edit::for_para(a, format!("{}（验收改）", a.text)),
+            Edit::for_para(b, ""),
+            Edit::for_para(c, format!("{}\n\n验收加的一段。", c.text)),
+        ];
+        // 改不成的几处（如终稿里那几段不能改）照 word_edit 的规矩跳过，改成了的照样比
+        let new = match edit::apply(&old, &edits) {
+            Ok(e) if !e.changed.is_empty() => {
+                if let Some(r) = e.rejected.first() {
+                    println!("{rel}：改稿没改成 {} 处（{}）", e.rejected.len(), r.why);
+                }
+                Document::open(&e.bytes).unwrap()
+            }
+            Ok(_) => {
+                println!("{rel}：改稿一处都没改成，跳过");
+                continue;
+            }
+            Err(e) => {
+                bad.push(format!("{rel}：改稿：{e}"));
+                continue;
+            }
+        };
+        docs += 1;
+        match compare::run(&old, &old, &opts) {
+            Ok(out) if out.same && out.bytes.is_empty() => {}
+            Ok(out) => bad.push(format!("{rel}：自己和自己比有 {} 条修订", out.revisions)),
+            Err(e) => bad.push(format!("{rel}：自己和自己比：{e}（{}）", e.kind())),
+        }
+        let t = std::time::Instant::now();
+        let out = match compare::run(&old, &new, &opts) {
+            Ok(out) => out,
+            Err(e) => {
+                bad.push(format!("{rel}：对比：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let ms = t.elapsed().as_millis();
+        if out.bytes.is_empty() {
+            bad.push(format!("{rel}：对比没出文件"));
+            continue;
+        }
+        revisions += out.revisions;
+        unmarked += out.counts.unmarked;
+        let res = Document::open(&out.bytes).unwrap();
+        for (action, want) in [
+            (Action::Accept, plains(&read(&new))),
+            (Action::Reject, plains(&before)),
+        ] {
+            match all(&res, action) {
+                Ok(r) if !r.rejected.is_empty() => bad.push(format!(
+                    "{rel}：{action:?} 有 {} 条没做（{}）",
+                    r.rejected.len(),
+                    r.rejected[0].why
+                )),
+                Ok(r) => {
+                    let got = plains(&read(&Document::open(&r.bytes).unwrap()));
+                    if got != want && !(action == Action::Reject && out.counts.unmarked > 0) {
+                        let at = got.iter().zip(&want).position(|(x, y)| x != y);
+                        bad.push(format!(
+                            "{rel}：{action:?} 以后的字不对（{} 段 / 该是 {} 段，第一处在 {at:?}）",
+                            got.len(),
+                            want.len()
+                        ));
+                    }
+                }
+                Err(e) => bad.push(format!("{rel}：{action:?}：{e}（{}）", e.kind())),
+            }
+        }
+        let c = &out.counts;
+        println!(
+            "{rel}：改 {}、加 {}、删 {}、格式 {}、没写成修订 {}，{} 条修订，{ms} ms",
+            c.changed, c.added, c.deleted, c.format, c.unmarked, out.revisions
+        );
+    }
+    println!("{docs} 份：共 {revisions} 条修订，没写成修订的 {unmarked} 处");
     for b in &bad {
         println!("✗ {b}");
     }

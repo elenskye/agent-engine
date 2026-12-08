@@ -10,6 +10,7 @@
 use crate::package::Package;
 
 mod clean;
+mod compare;
 mod extras;
 mod neutral;
 mod polish;
@@ -17,6 +18,10 @@ mod revisions;
 mod v05;
 mod wordcount;
 pub use clean::build_dirty;
+pub use compare::{
+    build_compare_new, build_compare_old, compare_doc, compare_field, compare_para, compare_run,
+    compare_table,
+};
 pub use extras::build_extras;
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use polish::build_polish;
@@ -615,6 +620,14 @@ pub fn v05() -> Vec<(&'static str, Package)> {
         ("images", build_images()),
         ("math", build_math()),
         ("revisions", build_revisions()),
+    ]
+}
+
+/// 1.2.0 第 10 期的样本（写出时带 `v10-` 前缀）
+pub fn v10() -> Vec<(&'static str, Package)> {
+    vec![
+        ("compare-old", build_compare_old()),
+        ("compare-new", build_compare_new()),
     ]
 }
 

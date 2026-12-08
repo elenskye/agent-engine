@@ -1061,3 +1061,157 @@ fn the_cleaned_files_for_word_build() {
         );
     }
 }
+
+/// 名字、旧稿、新稿、对比出的文件
+type Compared = (&'static str, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// 第 10 期：对比的两对：对比样本；润色样本改字、删段、加段
+fn compared_files() -> Vec<Compared> {
+    use engine_word::compare::{self, Options};
+    let opts = Options {
+        author: "验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let polish = samples::build_polish().write().unwrap();
+    let edited = edit::apply(
+        &Document::open(&polish).unwrap(),
+        &[
+            Edit::body(2, "政治效能感", "政治效能感是公民参与政治的前提。"),
+            Edit::body(4, "详见", ""),
+            Edit::body(7, "本文", "本文的研究问题有三个。\n\n这一段是新加的。"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(edited.changed.len(), 3, "{:#?}", edited.rejected);
+    let pairs = [
+        (
+            "compare-sample",
+            samples::build_compare_old().write().unwrap(),
+            samples::build_compare_new().write().unwrap(),
+        ),
+        ("compare-polish", polish, edited.bytes),
+    ];
+    pairs
+        .into_iter()
+        .map(|(name, old, new)| {
+            let out = compare::run(
+                &Document::open(&old).unwrap(),
+                &Document::open(&new).unwrap(),
+                &opts,
+            )
+            .unwrap();
+            (name, old, new, out.bytes)
+        })
+        .collect()
+}
+
+/// Word 打开一份：几条修订；`act` 是 accept / reject 时全部接受 / 拒绝以后还剩几条、正文的字。不存就关
+fn word_sees(bytes: &[u8], act: &str) -> Result<(usize, usize, String), String> {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+set act to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  set nr to count of revisions of d
+  if act is "accept" then accept all revisions d
+  if act is "reject" then reject all revisions d
+  set nl to count of revisions of d
+  return (nr as text) & "|" & (nl as text) & "|" & (content of text object of d)
+end tell
+end timeout
+end run"#;
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+    let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+    slot.open(&path).map_err(|e| e.to_string())?;
+    let name = office::Slot::name(&path);
+    let said = slot
+        .script(SCRIPT, &[name.as_str(), act], Duration::from_secs(300))
+        .map_err(|e| e.to_string())?;
+    let mut it = said.splitn(3, '|');
+    let mut num = || {
+        it.next()
+            .and_then(|x| x.trim().parse::<usize>().ok())
+            .ok_or_else(|| {
+                format!(
+                    "Word 的回答看不懂：{}",
+                    said.chars().take(80).collect::<String>()
+                )
+            })
+    };
+    let (revisions, left) = (num()?, num()?);
+    // 段落用 `\r` 分、格子末尾带 `\u{7}`：只留字
+    let text = it
+        .next()
+        .unwrap_or("")
+        .split(['\r', '\n'])
+        .map(|l| l.replace('\u{7}', "").trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((revisions, left, text))
+}
+
+/// 借本机 Word：对比出的文件打得开、有修订；Word 自己全部接受的字 = 它读新稿的字，全部拒绝 = 它读旧稿的字
+/// （对比样本的脚注不同只列出，不在正文里，不影响）。站主手动跑：
+///   cargo test --features samples --test word_app word_opens_compared_files -- --ignored --nocapture --test-threads 1
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_compared_files() {
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/compare");
+    std::fs::create_dir_all(&keep).unwrap();
+    let mut bad = Vec::new();
+    for (name, old, new, out) in compared_files() {
+        std::fs::write(keep.join(format!("{name}.docx")), &out).unwrap();
+        let run = || -> Result<String, String> {
+            let (_, _, want_new) = word_sees(&new, "none")?;
+            let (_, _, want_old) = word_sees(&old, "none")?;
+            let (n, left, accepted) = word_sees(&out, "accept")?;
+            let (_, _, rejected) = word_sees(&out, "reject")?;
+            if n == 0 || left != 0 {
+                return Err(format!("Word 数到 {n} 条修订、接受以后剩 {left} 条"));
+            }
+            if accepted != want_new {
+                return Err(format!(
+                    "全部接受的字和新稿不一样：\n{accepted}\n----\n{want_new}"
+                ));
+            }
+            if rejected != want_old {
+                return Err(format!(
+                    "全部拒绝的字和旧稿不一样：\n{rejected}\n----\n{want_old}"
+                ));
+            }
+            Ok(format!("Word 数到 {n} 条修订"))
+        };
+        match run() {
+            Ok(s) => println!("✓ {name}：{s}"),
+            Err(e) => {
+                println!("✗ {name}：{e}");
+                bad.push(name);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// 不开 Word：上面那两对造得出来，对比出的文件有修订
+#[test]
+fn the_compared_files_for_word_build() {
+    let files = compared_files();
+    assert_eq!(files.len(), 2);
+    for (name, _, _, out) in &files {
+        let read = Document::open(out)
+            .unwrap()
+            .read(&ReadOptions::ALL)
+            .unwrap();
+        assert!(read.counts.revisions > 0, "{name}");
+    }
+}
