@@ -48,45 +48,42 @@
 
 ## Word（第 8–14 期；每期在自己的 worktree 分支上做，做完合回 `main`）
 
-更新于 2026-12-08。**第 12 期做完了**（模板、学术写作的域；没发版，版本号还是 1.1.1）。第 8–11 期的两条 worktree 分支已合进本地 `main` 并删掉（连远端的 `claude/agent-engine-v1-phase-10-fc28e9`）；第 12 期也合进了本地 `main`。下一步是第 13 期（借本机 Word），等站主说开。
+更新于 2026-12-09。**第 13 期做完了**（借本机 Word；没发版，版本号还是 1.1.1）。第 13 期的 worktree 分支已合进本地 `main`，推过、删掉了。下一步是第 14 期（排版遗留、收尾），等站主说开。
 
 ### 这一轮做了什么
 
-细目见 `CHANGELOG.md`「Word」第 12 期；设计 `engines/word/docs/design.md` §12.13–§12.16，决定 `engines/word/docs/decisions/0022`（照模板填）、`0023`（脚注尾注）、`0024`（域重算）、`0025`（题注、书签、交叉引用、超链接）。站主定的：三个新工具；引擎自己重算域的结果；`word_fill` 两种填法都认。四块各由一个 Opus 子代理在自己的 worktree 里做，主会话拣回来、合冲突、跑验收。
+细目见 `CHANGELOG.md`「Word」第 13 期；设计 `engines/word/docs/design.md` §12.6、§12.17，决定 `engines/word/docs/decisions/0026`（页图）、`0027`（借 Word 更新）。站主定的：两个新工具；`word_update` 只把结果搬回原件；没装 Word 时 `word_pages` 用快速查看出第一页。两块各由一个 Opus 子代理在自己的 worktree 里做，主会话拣回来、跑全量检查。
 
-- **`word_fill`**（新）：`values` 填 `{{key}}` 占位、`{{#key}}…{{/key}}` 区块（一段里、跨段、表格行，可套）、内容控件；或 `lines` 照模板第 N 段的样子写一串行（Pomelo Seeker 现在的写法，第 15 期 Seeker 换引擎直接用）。
-- **`word_note`**（新）：脚注尾注的加、整条换字、删，结果给 Word 显示的号。
-- **`word_ref`**（新）：给已有的表、图补题注、删题注；书签；交叉引用（题注、书签、脚注）；超链接加改删。`word_outline` 多四节。
-- **域重算**（`fields`）：`SEQ`、`REF`、`NOTEREF`、题注里的 `STYLEREF` 的结果引擎算好；六个写工具插在中间后面都顺延，不再提醒 F9。
-- **借 Word 实测后主会话改的三处**（`0024`「借 Word 实测后改的」）：脚注编号格式只认分节里的（Word 不管 `settings.xml` 里的 `numFmt`，`word_note` 的 `shown` 一起改）；`\p` 单用时中文写「见上方 / 见下方」；书签不在的错误字 Word 照界面语言写，验收两边都是错误字算对。另修了两个测试里的 AppleScript（`before` / `after` 是保留字、超链接要写 `hyperlink objects`）。
-- 工具 16 → 19 个。没有代码审核（站主定第 8–14 期之后另开会话审）。
+- **`word_pages`**（新）：借 Word 导出 PDF、engine-pdf 画页图，交回一共几页；同一份字节的 PDF 缓存着；收 .doc、.rtf、.odt；没装 Word 用快速查看出第一页。
+- **`word_update`**（新）：Word 在槽位里更新 `SEQ`、目录、域、页码，引擎只把目录整段和域的结果搬回原件，别的逐字节不动，搬不了的列出来；`what: []` 只数页数；.doc、.rtf、.odt 顺便转 .docx。
+- 第 12 期提醒「按 F9」的地方改成提醒用 `word_update`。新错误种类 `Error::Word`（`word_busy`、`word_stuck`、`word_failed`）。
+- 工具 19 → 21 个。没有代码审核（站主定第 8–14 期之后另开会话审）。
 
-改的文件：`engines/word/` 下 `src/`（新 `fill/`、`notes/`、`fields/`、`refs/`、`tool_fill.rs`、`tool_note.rs`、`tool_ref.rs`、`samples/{fill,notes,fields,refs}.rs`；改 `caption.rs`、`table_edit.rs`、`tool_table.rs`、`images/edit.rs`、`tool_image.rs`、`math/edit.rs`、`wordcount.rs`、`tools.rs`、`lib.rs`、`samples.rs`）、`tools/`（新 `word_fill`、`word_note`、`word_ref`；改 `word_table`、`word_image`、`word_math_edit`）、`tests/`（新 `fill`、`notes`、`field_refresh`、`refs`；改 `tools`、`caption`、`table_edit`、`images`、`math_edit`、`real`、`word_app`）、`examples/word_samples.rs`、`docs/`、`CLAUDE.md`、`README.md`；`skills/engine-word/SKILL.md`；根 `CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动。
+改的文件：`engines/word/` 下 `src/`（新 `pages/`、`update/`、`tool_pages.rs`、`tool_update.rs`；改 `error.rs`、`tools.rs`、`lib.rs`、`fields/mod.rs`、`refs/plan.rs`）、`tools/`（新 `word_pages`、`word_update`；改 `word_fill`、`word_table` 的说明）、`tests/`（新 `pages`、`update`；改 `tools`、`real`、`word_app`）、`Cargo.toml`（macOS 上依赖 `engine-pdf`）、`docs/`、`CLAUDE.md`、`README.md`；`skills/engine-word/SKILL.md`；根 `CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动。
 
 ### 测试
 
-- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：全部通过（最后一处改动之后跑的）。
-- 真实副本的批量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real <名字> -- --ignored --nocapture --exact`，只读，44 份）：`real_fields` 算了 216 处域、和 Word 存的结果不一样 0 处；`real_notes` 做成 96 次、没做 0；`real_fill` 44 份填回去都对；`real_refs` 做成 170 次、没做 2 次（文本框里的表格、超链接，`not_editable`）；`real_tables` 470 / 44（`not_editable`），`real_images` 122 / 0（重跑，接了重算以后）。
-- 借本机 Word（走 core 的槽位）：`cargo test -p engine-word --features samples --test word_app -- --ignored --nocapture --test-threads 1 word_agrees_with_refreshed_fields word_opens_edited_notes word_opens_filled_templates word_opens_edited_refs word_opens_edited_tables word_opens_edited_images`：六项全过。Word 逐个更新 46 个域，结果和引擎算的一样（第一次跑 3 处不一样，见上）；脚注 16 份、表格 16 份、图片 4 份、模板 3 份、交叉引用和超链接 4 份 Word 都打开、数对。
+- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：全部通过（合进来之后跑的）。
+- 真实副本的批量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real <名字> -- --ignored --nocapture --exact`，只读，44 份）：`real_pages_copies` 44 份都出了页图；`real_update_transplant` 44 份搬回后没动的部分逐字节一样，27 个目录搬上。
+- 借本机 Word（走 core 的槽位，`--test word_app -- --ignored --nocapture --test-threads 1`）：`word_pages_through_word` 9 项全过（48 页的论文 12.2 秒，再要别的页走缓存 0.02 秒）；`word_updates_tocs`、`word_updates_fields` 过（过期的样本、几份真实论文，2 份 .doc 转好）。
 - 没跑：两家 App 的 `pnpm check`（没改 App）。
 
 ### 已知问题
 
-- 域重算：页眉页脚里的 `SEQ`、`STYLEREF`，每页重编的注号，`PAGEREF`、页码、目录不算（第 13 期借 Word）；`REF \r`、`\w` 的少见写法、带书签参数的 `SEQ`、复杂的 `\#`、结果里夹着修订的不改，提醒 F9。全文一起重算，用户手改过的域结果会被改回（列在 `data.fields`）。`\p` 和编号一起用、`NOTEREF \p`、settings 里的起始号没借 Word 实测。
-- `word_math_edit` 插的新公式编号仍写在公式里（`\tag`），和文档里 SEQ 编号的公式混着会重号（只提醒）。
-- `word_note`：删了被 `NOTEREF` 指着的脚注，那处显示旧号（只提醒）；每页重新编号的显示号算不出。
-- `word_ref`：文本框、页眉页脚、脚注里的不改；`show: page` 先写「?」；只给嵌入式图片补题注。
-- `word_fill`：不做条件、格式化这类模板语言，占位里不写图片表格，不改内容控件的数据绑定，`lines` 不写进表格、文本框、页眉页脚。
+- `word_update`：原件里目录块夹着书签、批注范围或文本框的（一份真实论文的目录被书签包着、一份的 `\c` 目录在批注文本框里）不搬，列进「没搬的」；页眉页脚里每页不同的域、`HYPERLINK` 不搬；慢（一个域几十到一百多毫秒，几百个域的论文一两分钟）；Pages 文稿要先导出。
+- `word_pages`：页图上不标 `word_find` 的命中；只给物理页、不给页脚上的页码；缓存不按 App 分、不设总大小上限；深色模式下快速查看给 .rtf、.odt 的缩略图是深底的。
+- 本机 Word 的「显示提示」现在是关着的（可能是中途停掉的一次实测留下的）；退出 Word 再开就恢复，引擎每次打开前自己关、用完不改回。
+- 第 12 期留下的：域重算不算页眉页脚里的 `SEQ`、`STYLEREF` 和每页重编的注号；`REF \r`、`\w` 的少见写法、带书签参数的 `SEQ`、复杂的 `\#`、结果里夹修订的不改（现在提醒用 `word_update`）；全文一起重算会改回手改的域结果；`word_math_edit` 新公式编号写在公式里会和 SEQ 编号重号；`word_note` 每页重编的显示号算不出；`word_ref` 不改文本框、页眉页脚、脚注里的，`show: page` 先写「?」（可再跑 `word_update`）；`word_fill` 不做条件、格式化。
 - 第 9–11 期留下的：表头下线和底线一样粗的两行三线表认不出；图片插在文本框后面不行；对比的格式差别只列出、旧稿多的表格行不插回、`word_compare` 的 `items` 规矩和别的写工具不完全一样；清稿不认段落样式上的隐藏、`clean::run` 不收 `Cancel`；`word_comment` 在批注部件没有关系时不补关系；`word_revise` 核对和写入共用 `revisions::scan`；修订上不叠修订；`word_format` 不认 Word 自己的编号写法（第 14 期）。
 - 作者默认 `Agent`：1.2.0 发版、两家换钉时在 `word_comment`、`word_edit`、`word_compare` 上覆盖。别的见 `CHANGELOG.md`「Word」「App 升级要改什么」。
 
 ### 等站主
 
 - 第 8–14 期的代码审核和已知问题另开会话处理（站主定）。
-- 过目 0022–0025「本机 Claude 定的」（尤其：`values` 和 `lines` 一次只给一种；布尔值填成 `true` / `false`；全文一起重算会改回手改的域结果；`word_ref` 的 `to.caption` 写「图 3」或段号）。
+- 过目 0026、0027「本机 Claude 定的」（尤其：一次最多 5 页写死；`skip` 默认跳过 `DATE`、`TIME` 这类；`HYPERLINK` 和页眉页脚里每页不同的域不搬；`what: []` 只数页数不交文件）。
 - **推**：本仓库 `main`（这期没有新 tag）。
-- 说「开第 13 期」再开。验收：`ROADMAP.md`「用户验收清单」第 12 期那一条。
+- 说「开第 14 期」再开。验收：`ROADMAP.md`「用户验收清单」第 13 期那一条。
 
 ### 下一步
 
-- 第 13 期：借本机 Word（`word_pages` 页图；更新目录、页码和所有域；数页数；.doc 转 .docx），照 `ROADMAP.md`「1.2.0」Word 那几行；页码、`PAGEREF` 接着补进 `fields` 的「要排版的」。
+- 第 14 期：排版遗留、收尾（编号公式的另两种写法；多个目录、简单域的目录、夹分节符的目录；目录条目的自动编号；四线表合计线、脚注接续等），照 `ROADMAP.md`「1.2.0」Word 那几行；做完合回 `main`，删掉 `CLAUDE.md`「四」里的暂时例外。

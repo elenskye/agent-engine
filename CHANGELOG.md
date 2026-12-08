@@ -93,6 +93,19 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - `table_edit::TableApplied`、`images::ImageApplied`、`math` 的编辑结果、`caption::Built` 多了公开字段（`fields`、`field`）：直接构造这几个结构体的要补。
   - 三个新工具要接进 Agent 循环；工具数 16 → 19，`skills/engine-word/SKILL.md` 改了。
 
+#### 第 13 期：借本机 Word
+
+站主定：两个新工具 `word_pages`、`word_update`；`word_update` 只把 Word 更新好的结果搬回原件；没装 Word 时 `word_pages` 用快速查看出第一页、`word_update` 报 `app_missing`。都走 core 的槽位（不碰原路径、不退出 Word、有锁排队），只在 Mac 上。决定 `engines/word/docs/decisions/0026`、`0027`，做法 `engines/word/docs/design.md` §12.6、§12.17。
+
+- **新工具 `word_pages`**（只读）：借 Word 导出 PDF、交 engine-pdf 画页图，一次最多 5 页（`pages`、`max_side`、`format`），结果带一共几页（`pages_total`）、`via`（`word` / `quicklook`）、`cached`。同一份字节的 PDF 缓存在系统临时目录（`engine-word-pages-` 开头），再要别的页不再借 Word。也收 .doc、.rtf、.odt、.dotx。没装 Word 用快速查看出第一页缩略图，写明只有第一页、不知道一共几页。
+- **新工具 `word_update`**（改，交回新文件）：Word 在槽位里依次更新 `SEQ`、目录、别的域、页码，存好；引擎把目录整段和别的域的结果搬回原来的字节，别的部件、段落逐字节不动，搬不了的列进「没搬的」。`what` 选更新哪几样（`what: []` 只数页数、不交文件），`skip` 跳过的域（默认跳过 `DATE`、`TIME` 这类会变的），`check_only`、`name`。结果带 Word 数的页数、每节从第几页起、每个目录换前换后、变了的域。.doc、.rtf、.odt 顺便转成 .docx（没有原件可搬，交 Word 存的整份；带宏的 .doc 不收）。页眉页脚里每页不同的域、`HYPERLINK` 不搬。
+- 第 12 期提醒「在 Word 里按 F9」的地方（域重算核对不过、`PAGEREF`、页码、目录）改成提醒用 `word_update`。
+- **App 升级要改什么**（两个 App 现在的调用都不用改）：
+  - 新模块 `pages`、`update`。
+  - 新错误种类 `Error::Word(office::Error)`（`word_busy`、`word_stuck`、`word_failed`）：对 `Error` 穷举 `match` 的要补一支。
+  - `engine-word` 在 macOS 上多依赖本仓库的 `engine-pdf`（不开 PDFium，用系统的 CoreGraphics 画页图）：不用多准备大文件。
+  - 两个新工具要接进 Agent 循环；工具数 19 → 21，`skills/engine-word/SKILL.md` 改了。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。
