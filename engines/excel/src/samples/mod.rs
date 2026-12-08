@@ -4,10 +4,12 @@
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。
 
 mod charts;
+mod ledger;
 mod objects;
 
 use crate::xml::esc_attr;
 pub use charts::{charts_xlsx, chartsheet_xlsx};
+pub use ledger::ledger_xlsx;
 pub use objects::objects_xlsx;
 use std::io::Write;
 
@@ -44,6 +46,7 @@ pub fn all() -> Vec<Sample> {
         x("xlsx/charts.xlsx", charts_xlsx(), false),
         x("xlsx/chartsheet.xlsx", chartsheet_xlsx(), false),
         x("xlsx/objects.xlsx", objects_xlsx(), false),
+        x("xlsx/ledger.xlsx", ledger_xlsx(), false),
         x("xlsm/macro.xlsm", macro_xlsm(), false),
         x("bad/not-a-sheet.docx", not_a_sheet(), false),
         x("bad/damaged.xlsx", damaged_xlsx(), false),

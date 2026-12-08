@@ -14,6 +14,7 @@
 | `excel_format` | 给 .xlsx、.xlsm 设数字格式、字体、底色、对齐、边框、列宽、行高、冻结，合并格、条件格式、数据验证、筛选，可先预览 | 本机 | 不问 | 交回新字节 |
 | `excel_sheet` | 新建、删除、改名、挪动、隐藏、取消隐藏、复制 .xlsx、.xlsm 的工作表，加、改、改名、删定义的名称，可先预览 | 本机 | 不问 | 交回新字节 |
 | `excel_chart` | 在 .xlsx、.xlsm 里新建、改、删柱形图、条形图、折线图、饼图，可先预览（列出图表在 `excel_outline`） | 本机 | 不问 | 交回新字节 |
+| `excel_table` | 在 .xlsx、.xlsm 里新建、改（范围、改名、样式、汇总行）、删表格对象，新建、删透视表，可先预览（列出在 `excel_outline`）；透视表的格子要 Excel 刷新，`recalc: true` 借本机 Excel 刷新并读回 | 本机 | 不问 | 交回新字节 |
 | `excel_calc` | 借本机 Excel 重算整份，列出每个公式格算好的值、出错的格子、和文件里存的不一样的 | 本机（几秒） | 不问 | 只读 |
 | `excel_pages` | 借本机 Excel 按打印的样子排页，交回页图 | 本机（几秒） | 不问 | 只读 |
 
@@ -65,17 +66,18 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 - `excel_outline` 的图（1.2.0）：有图的表那一行末尾写「；图 N 张」，下面每张图一行：编号、类型、标题、盖住哪块格子、改不了的标记、分类和每个系列的值的范围（照文件里存的写法）。不写 `sheet` 时整份最多写 30 张、每张 3 个系列，多的只写张数，最后一行说写 `sheet` 看全；写了 `sheet` 全写。`data.charts` 总是全部的图。
 - `excel_outline` 的表上对象（1.2.0）：不写 `sheet` 时开头一句加「；定义的名称 N 个」，每张表那一行末尾加「条件格式 N 条、数据验证 N 处、备注 N 条、超链接 N 个、筛选 A1:D9」；写了 `sheet` 时这张表下面缩进列出条件格式（带编号，`excel_format` 的 `rule` 写它；扩展里的标「扩展，只能看」）、数据验证、备注（新式批注标出来）、超链接、筛选（每列条件、藏了几行），最后一行是整份的定义的名称（隐藏的不列）。只有 .xlsx、.xlsm 列；写法见 `design.md` §7.5。
 - `excel_chart` 和 `excel_edit` 一样交回预览（`表「销售」新建饼图「收入占比」：数据 '销售'!A1:B13（按列分系列），1 个系列，放在 F34:M48`、`表「销售」第 1 张图（柱形图「月度收支」）：标题改成「收支」`）、拒绝的原因和提醒（饼图只画第一个系列、换类型丢掉的数据标签这类）。先预览再写入同样把 `check_only` 默认值覆盖成 `true`。
+- `excel_table`（1.2.0）和 `excel_edit` 一样交回预览（`新建表格对象「表1」：「预算 表」A2:E5（列 …；样式 TableStyleMedium2）`、`表格对象「订单」改名为「订单表」`、`表格对象「明细」（「明细」A1:D5）变回普通区域`，再一行一处跟着改写的公式 `「汇总」B1 =COUNTA(订单[客户]) → =COUNTA(订单表[客户])`，多于 50 处只写总数）、拒绝的原因和提醒（表头格子改写成了列名、表格样式的颜色不会留下、字符串里写着的表名没改、筛选藏着的行放出来了，含去掉、删掉带筛选条件的列）。`excel_edit` 在表格里加列、删列、改表头时提醒「表格对象「订单」加了一列「折扣」」「删了一列「备注」」，改列名时预览里同样一行一处改写的公式。先预览再写入同样把 `check_only` 默认值覆盖成 `true`；`recalc: true` 同 `excel_edit`。
 - `excel_format` 和 `excel_edit` 一样交回预览（`表「预算」E3:E5：数字格式 0.0%`、`表「预算」B 列：列宽 14`、`表「预算」：冻结第 1–2 行和 A 列（B3）`）、拒绝的原因和提醒（范围扩进了合并格、拆分窗口换成冻结、新的数据验证盖掉了原来的）；筛选的预览写筛出几行、藏了几行；有一处被拒绝整批不出附件。先预览再写入同样把 `check_only` 默认值覆盖成 `true`。
 
 - `excel_calc`：开头一句「公式 N 格，出错 N 格，和文件里存的不一样 N 格」，下面每格一行「「预算」B4 =SUM(B2:B3) → 3320.5（文件里存的 3120.5）」，文件里没存结果的写「（文件里没存）」；出错的排最前，其次是变了的。列不完时最后写还有几格、怎么缩小（`sheet`、`only_errors`）。
-- `recalc: true`：`excel_read` 的公式写「（结果 3320.5）」，不再标「待重算」；`excel_find` 按算好的值找；`excel_edit`、`excel_create` 的结果多一段「重算」，列变了的和出错的公式格（最多 50 格，改动所在的表排前）。没借到 Excel 时开头写「没重算：原因。下面是文件里上次存的值。」，照常交结果。
+- `recalc: true`：`excel_read` 的公式写「（结果 3320.5）」，不再标「待重算」；`excel_find` 按算好的值找；`excel_edit`、`excel_create` 的结果多一段「重算」，列变了的和出错的公式格（最多 50 格，改动所在的表排前）；`excel_edit`、`excel_table` 只刷新这一批改了数据源或新建的透视表，读回成「透视表（Excel 刷新后）」一段，原文件里本来等刷新的透视表不刷新（`excel_read`、`excel_calc`、`excel_pages` 一张都不刷新，见 `docs/decisions/0015`）。没借到 Excel 时开头写「没重算：原因。下面是文件里上次存的值。」，照常交结果。
 - `excel_pages`：先写每张表排出几页，页图在 `Output.attachments`（`预算-1.jpg`，`image/jpeg` 或 `image/png`）；页上有放不下的数（`##`）标出来。没交完时 `Output.next` 是 `{"sheet": …, "pages": …}`，别的参数照旧再调一次。
 
 ## `data` 的样子
 
 | 工具 | `data` |
 | --- | --- |
-| `excel_outline` | `Outline`：`format`、`recalc`、`csv`（编码、分隔符、换行；不是 CSV 时没有）、`charts`（1.2.0；每张图：`sheet`、`chart` 编号、`chartsheet`、`type`（`column`、`bar`、`line`、`pie`，别的写 `area`、`scatter`、`column_3d`、`combo`（组合图）、`other`（新式图表）这类）、`kinds`（组合图的每一种）、`title`、`title_ref`、`series`（`name`、`name_ref`、`categories`、`values`）、`at`、`editable`，是才给的 `grouped`（在组合里，不能删）、`pivot`（数据透视图）、`chart_ex`（新式图表）；只有 .xlsx、.xlsm 有，写了 `sheet` 只有这张表的）、`sheets`（写了 `sheet` 只有这一张；每张表：`name`、`kind`、`visibility`、`protected`、`rows`、`last_row`、`last_col`、`hidden_rows`、`hidden_cols`、`merged`、`arrays`、`header_row`、`header`、`fixed`、`pivot_sources`（数据源在这张表上的透视表名，有它这张表也不能增删行列）、`tables`（每个表格对象：`name`、`display_name`、`sheet`、`area`、`columns`、`header_row`、`totals_row`、`calculated`）、`pivots`（`name`、`sheet`、`area`、`source {sheet, range, name}`）、`counts`（`conditional`、`validations`、`notes`、`links`；只有 .xlsx、.xlsm 的工作表有）、`filter`（有才给：`range`、`columns[{col, name, condition}]`、`hidden`）；写了 `sheet` 再给 `conditional`（`rule`、`range`、`type`、`text`、`priority`、是才给的 `readonly`）、`validations`（`range`、`type`、`text`）、`notes`（`cell`、`text`、`author`、是才给的 `threaded`）、`links`（`cell`、`url`、`to`、`tip`））、`names`（1.2.0；整份的定义的名称，含隐藏的：`name`、`refers_to`、`sheet`（局部的）、是才给的 `builtin`、`hidden`、`comment`；不受 `sheet` 影响；不列的格式是空数组） |
+| `excel_outline` | `Outline`：`format`、`recalc`、`csv`（编码、分隔符、换行；不是 CSV 时没有）、`charts`（1.2.0；每张图：`sheet`、`chart` 编号、`chartsheet`、`type`（`column`、`bar`、`line`、`pie`，别的写 `area`、`scatter`、`column_3d`、`combo`（组合图）、`other`（新式图表）这类）、`kinds`（组合图的每一种）、`title`、`title_ref`、`series`（`name`、`name_ref`、`categories`、`values`）、`at`、`editable`，是才给的 `grouped`（在组合里，不能删）、`pivot`（数据透视图）、`chart_ex`（新式图表）；只有 .xlsx、.xlsm 有，写了 `sheet` 只有这张表的）、`sheets`（写了 `sheet` 只有这一张；每张表：`name`、`kind`、`visibility`、`protected`、`rows`、`last_row`、`last_col`、`hidden_rows`、`hidden_cols`、`merged`、`arrays`、`header_row`、`header`、`fixed`、`pivot_sources`（数据源在这张表上的透视表名）、`tables`（每个表格对象：`name`、`display_name`、`sheet`、`area`（`"A1:D5"`）、`columns`、`header_row`、`totals_row`、`calculated`、有才给的 `style`）、`pivots`（`name`、`sheet`、`area`（`"A3:B7"`）、`source {sheet, range, name, kind, refers_to}`（有才给）、`rows`、`columns`、`values`、`filters`、是才给的 `refresh_on_open`）、`counts`（`conditional`、`validations`、`notes`、`links`；只有 .xlsx、.xlsm 的工作表有）、`filter`（有才给：`range`、`columns[{col, name, condition}]`、`hidden`）；写了 `sheet` 再给 `conditional`（`rule`、`range`、`type`、`text`、`priority`、是才给的 `readonly`）、`validations`（`range`、`type`、`text`）、`notes`（`cell`、`text`、`author`、是才给的 `threaded`）、`links`（`cell`、`url`、`to`、`tip`））、`names`（1.2.0；整份的定义的名称，含隐藏的：`name`、`refers_to`、`sheet`（局部的）、是才给的 `builtin`、`hidden`、`comment`；不受 `sheet` 影响；不列的格式是空数组） |
 | `excel_read` | `Rows` 去掉 `text`：`sheet`、`view`、`from`、`to`、`header_row`、`header`、`columns`、`rows`（每行 `row`、`hidden`、`cells`：`col`、`value {type, value}`、`formula`、`stale`）、`matched`、`next`、`last_row`、`table`（给了 `table` 参数时是它的名字） |
 | `excel_find` | engine-core 的 `Found<ExcelLoc>`：`hits`（`location`、`before`、`matched`、`after`、`how`、`source`）、`total`、`truncated`；`location` 是 `sheet`、`cell`、`row`、`col`、`header`、`row_label`、`within`（`value` / `formula`）、`hidden`（`sheet` / `row` / `column`）、`label` |
 | `excel_edit`、`excel_create`、`excel_format` | `preview`、`rejected`、`warnings`（均为字符串数组）；实际生成附件时有 `name` |
@@ -84,8 +86,9 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 | `excel_pages` | `Printed`：`sheets`（每张 `sheet`、`pages`）、`images`（每张 `sheet`、`page`、`format`、`width`、`height`、`attachment`、`overflow`）、`next` |
 
 | `excel_chart` | 同 `excel_edit`（1.1 列出时的 `charts` 挪到 `excel_outline`） |
+| `excel_table` | 同 `excel_edit`；`recalc: true` 时多一项 `recalc`（同 `excel_edit`），重算了的另有 `pivots`：这一批新建、改了数据源的透视表在 Excel 刷新后的样子（`name`、`sheet`、`area`、`refreshed`、`rows`（每行的格子，写法同 `excel_read` 的 table 视图，最多 50 行、20 列）、`truncated`） |
 
-`recalc: true` 时 `excel_read`、`excel_find` 的 `data` 多一项 `recalc`：`{status: "done"}` 或 `{status: "skipped", reason: 种类}`；`excel_edit`、`excel_create` 的 `recalc` 是 `status` 加上 `Calc` 的各项。
+`recalc: true` 时 `excel_read`、`excel_find` 的 `data` 多一项 `recalc`：`{status: "done"}` 或 `{status: "skipped", reason: 种类}`；`excel_edit`、`excel_create` 的 `recalc` 是 `status` 加上 `Calc` 的各项，`excel_edit` 另有 `pivots`（同 `excel_table`）。
 
 顶层值为 `null` 的字段不给（`to`、`matched`、`next` 这类「有才给」）。`header` 是 `[[列号, 列名], …]`，`merged`、`arrays` 是 `{first_col, first_row, last_col, last_row}`。
 
@@ -96,6 +99,8 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 改与建另有：只读的格式报 `read_only_format`；写出后独立核对不过报 `verify_failed`（不交文件）；CSV 的引号没闭合、分不清格子的边界报 `damaged`；一项改动都没给是 `bad_args`；新建的规模超过 `Limits` 是 `too_large`。一批里某一处做不了（地址写错、表名不对、设了保护、合并格、数组公式、这张表不能增删行列、同一张表一批里又增删行又增删列、公式写错、`encoding` 和内容对不上、原编码写不出的字）不是错误，进结果的 `rejected`，一处一句原因（`docs/decisions/0007`）。
 
 `excel_chart` 另有：只给 `file`（`add`、`edit`、`delete` 都没给）报 `bad_args`，建议里指向 `excel_outline`；.xls 这类报 `read_only_format`；CSV、TSV 进 `rejected`。`excel_outline` 写了 `sheet` 而表名不对报 `no_sheet`。编号不对、类型或数据区域写错、设了保护、改组合图这类的数据或类型、改新式图表和数据透视图、删图表页上的图和组合里的图、新图超出表的边界进 `rejected`（`docs/decisions/0012`）；区域里没有数（公式还没算过这类）不拒，只进提醒。增删行列删到某张图的整段数据时，`excel_edit` 把这一处进 `rejected`。
+
+`excel_table` 另有：只给 `file`（五组改动都没给）报 `bad_args`，建议里指向 `excel_outline`；.xls 这类报 `read_only_format`；CSV、TSV 进 `rejected`。名字找不到、范围不对、重名、盖住合并格或别的表格、汇总行那一行有内容，透视表的字段写错、放的地方不空、数据源不是有界的一块、连着切片器的透视表不能删、带切片器的表格对象不能删（挂着切片器的列不能去掉、删、改名）都进 `rejected`（`docs/decisions/0015`）。`excel_edit` 增删行列压到透视表、删到透视表数据源的表头或用着的字段、在数据源里加了没字段名的列也进 `rejected`；透视表跟着挪了、数据源变了（Excel 打开时刷新）进提醒。
 
 `excel_calc`、`excel_pages` 另有：没装 Excel、不在 Mac 上报 `no_excel`；别的调用借着 Excel、等了 2 分钟报 `excel_busy`；Excel 没在时限内做完（多半停在对话框上）报 `excel_stuck`；打不开、没允许控制、导出没成功报 `excel_failed`。CSV、TSV、Numbers、Excel 2003 XML 和带宏的（有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb；.xlsm 的 VBA 引擎自己去掉）报 `cannot_recalc_format`（`excel_calc`）、`cannot_print_format`（`excel_pages`）；有东西的表没导出 PDF 报 `excel_failed`；`pages` 写错或没写 `sheet` 报 `bad_pages`；页图画不出报 `render_failed`。读找改建的 `recalc` 借不到 Excel 不报错（见上）。
 

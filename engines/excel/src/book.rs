@@ -81,6 +81,7 @@ pub enum Fixed {
     Comments,
     /// 1.1.0 起表格对象不挡增删行，不再列在这里（见 `Outline` 的 `tables`）。
     Table,
+    /// 1.2.0 第 4 期起只有连着切片器、日程表、数据透视图的透视表（和它的数据源那张表）算。
     Pivot,
     Extension,
     /// 旧式绘图（VML）里的表单控件（复选框、按钮、下拉框……）：它们钉在格子上，增删行列时不跟着挪。1.2.0 加的。
@@ -93,7 +94,7 @@ impl Fixed {
             Fixed::Drawing => "图表或图片",
             Fixed::Comments => "新式批注",
             Fixed::Table => "表格对象",
-            Fixed::Pivot => "数据透视表",
+            Fixed::Pivot => "连着切片器、日程表或数据透视图的数据透视表",
             Fixed::Extension => "扩展的条件格式等扩展内容",
             Fixed::FormControl => "表单控件",
         }
@@ -456,6 +457,14 @@ impl Book {
         })
     }
 
+    /// 整份的定义的名称（只有 .xlsx、.xlsm 的）。
+    pub(crate) fn defined_names(&self) -> &[crate::objects::DefinedName] {
+        match &self.source {
+            Source::Xlsx(x) => &x.names,
+            _ => &[],
+        }
+    }
+
     /// 第 `idx` 张表上的表格对象、透视表（只有 .xlsx、.xlsm、Numbers 导出的才认得出）。
     pub(crate) fn objects(
         &self,
@@ -616,29 +625,43 @@ impl Book {
                 links: listed.links,
             });
         }
-        // 透视表的数据源在哪张表：写了表名的照表名，写名字的看是不是某张表上的表格对象（按整份算）。
+        // 透视表的数据源在哪张表：写了表名的照表名，写名字的看是不是某张表上的表格对象（按整份算），
+        // 定义的名称看它指向的表。
         let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
+        let by_name = |sheet: &str| {
+            names
+                .iter()
+                .position(|n| *n == sheet)
+                .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(sheet)))
+        };
         for p in self.pivots() {
             let on = match (&p.source.sheet, &p.source.name) {
+                (_, Some(_)) if p.source.refers_to.is_some() => {
+                    let to = p.source.refers_to.as_deref().unwrap_or_default();
+                    to.trim_start_matches('=')
+                        .rsplit_once('!')
+                        .map(|(s, _)| s.trim_matches('\'').replace("''", "'"))
+                        .and_then(|s| by_name(&s))
+                }
                 (_, Some(name)) => (0..self.sheets.len()).find(|&i| {
                     self.objects(i).0.iter().any(|t| {
                         t.name.eq_ignore_ascii_case(name)
                             || t.display_name.eq_ignore_ascii_case(name)
                     })
                 }),
-                (Some(sheet), None) => names
-                    .iter()
-                    .position(|n| n == sheet)
-                    .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(sheet))),
+                (Some(sheet), None) => by_name(sheet),
                 _ => None,
             };
             let Some(on) = on.map(|i| self.sheets[i].name.as_str()) else {
                 continue;
             };
-            if let Some(s) = sheets.iter_mut().find(|s| s.name == on)
-                && !s.pivot_sources.contains(&p.name)
-            {
-                s.pivot_sources.push(p.name.clone());
+            if let Some(s) = sheets.iter_mut().find(|s| s.name == on) {
+                if !s.pivot_sources.contains(&p.name) {
+                    s.pivot_sources.push(p.name.clone());
+                }
+                if p.linked && !s.fixed.contains(&Fixed::Pivot) {
+                    s.fixed.push(Fixed::Pivot);
+                }
             }
         }
         let (mut charts, mut charts_broken) = (vec![], false);
@@ -940,7 +963,8 @@ pub struct SheetOutline {
     /// 表格对象、透视表（`tables.rs`）。
     pub tables: Vec<crate::tables::TableInfo>,
     pub pivots: Vec<crate::tables::PivotInfo>,
-    /// 数据源在这张表上的透视表（数据源写表名、或写这张表上的表格对象名的）：这张表也不能增删行列。
+    /// 数据源在这张表上的透视表（数据源写表名、或写这张表上的表格对象名的）。1.2.0 第 4 期起能增删行列，
+    /// 透视表跟着（连着切片器、日程表、数据透视图的除外，记在 `fixed`）。
     pub pivot_sources: Vec<String>,
     /// 条件格式、数据验证、备注、超链接的条数（只有 .xlsx、.xlsm 的工作表有）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1094,7 +1118,7 @@ impl SheetOutline {
         }
         if !self.pivot_sources.is_empty() {
             notes.push(format!(
-                "是透视表「{}」的数据源，只能改格子、不能增删行列",
+                "是透视表「{}」的数据源",
                 self.pivot_sources.join("」「")
             ));
         }
@@ -1156,7 +1180,7 @@ impl SheetOutline {
                 areas_text(&self.arrays)
             ));
         }
-        let locked = !self.fixed.is_empty() || !self.pivot_sources.is_empty();
+        let locked = !self.fixed.is_empty();
         line.push_str(&crate::tables::outline_text(
             &self.tables,
             &self.pivots,

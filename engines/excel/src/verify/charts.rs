@@ -22,10 +22,10 @@ fn fail<T>() -> Result<T> {
 // ---------- 小解析 ----------
 
 #[derive(Debug, Clone, Default)]
-struct N {
-    tag: String,
-    attrs: Vec<(String, String)>,
-    kids: Vec<N>,
+pub(super) struct N {
+    pub(super) tag: String,
+    pub(super) attrs: Vec<(String, String)>,
+    pub(super) kids: Vec<N>,
     text: String,
 }
 
@@ -50,7 +50,7 @@ fn node(e: &quick_xml::events::BytesStart) -> N {
     }
 }
 
-fn dom(xml: &str) -> Option<N> {
+pub(super) fn dom(xml: &str) -> Option<N> {
     let mut r = quick_xml::Reader::from_str(xml);
     let mut stack: Vec<N> = vec![];
     loop {
@@ -100,22 +100,22 @@ fn dom(xml: &str) -> Option<N> {
 }
 
 impl N {
-    fn get(&self, tag: &str) -> Option<&N> {
+    pub(super) fn get(&self, tag: &str) -> Option<&N> {
         self.kids.iter().find(|k| k.tag == tag)
     }
 
-    fn at(&self, path: &[&str]) -> Option<&N> {
+    pub(super) fn at(&self, path: &[&str]) -> Option<&N> {
         path.iter().try_fold(self, |n, t| n.get(t))
     }
 
-    fn attr(&self, key: &str) -> Option<&str> {
+    pub(super) fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
     }
 
-    fn every<'a>(&'a self, tag: &str, out: &mut Vec<&'a N>) {
+    pub(super) fn every<'a>(&'a self, tag: &str, out: &mut Vec<&'a N>) {
         for k in &self.kids {
             if k.tag == tag {
                 out.push(k);
@@ -125,7 +125,7 @@ impl N {
     }
 
     /// 所有后代的字连起来。
-    fn all_text(&self) -> String {
+    pub(super) fn all_text(&self) -> String {
         let mut s = self.text.clone();
         for k in &self.kids {
             s.push_str(&k.all_text());

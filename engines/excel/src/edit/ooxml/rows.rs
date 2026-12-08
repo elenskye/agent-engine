@@ -51,6 +51,33 @@ impl Sheet {
         }
     }
 
+    /// 去掉一块里的格子（值和样式），行留着（行高照旧）。块里有共享公式的主格先展开它的子格。交回去掉了几格。
+    pub(super) fn clear(&mut self, (c1, r1, c2, r2): (u32, u32, u32, u32)) -> usize {
+        let inside = |c: u32, r: u32| (c1..=c2).contains(&c) && (r1..=r2).contains(&r);
+        let masters: Vec<u32> = self
+            .rows
+            .iter()
+            .flat_map(|r| r.cells.iter().map(move |c| (r.r, c)))
+            .filter(|(r, c)| inside(c.col, *r))
+            .filter_map(|(_, c)| c.f.as_ref())
+            .filter(|f| f.kind == FKind::Shared && !f.text.is_empty())
+            .filter_map(|f| f.si)
+            .collect();
+        for si in masters {
+            self.expand_shared(Some(si));
+        }
+        let mut n = 0;
+        for r in self.rows.iter_mut().filter(|r| (r1..=r2).contains(&r.r)) {
+            let before = r.cells.len();
+            r.cells.retain(|c| !(c1..=c2).contains(&c.col));
+            n += before - r.cells.len();
+        }
+        if n > 0 {
+            self.changed = true;
+        }
+        n
+    }
+
     /// 照写好的值写一格（不再按样子认）：查找替换、超链接的显示字用。
     pub(super) fn put(
         &mut self,

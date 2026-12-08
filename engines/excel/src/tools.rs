@@ -32,6 +32,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/excel_format.json"),
     include_str!("../tools/excel_sheet.json"),
     include_str!("../tools/excel_chart.json"),
+    include_str!("../tools/excel_table.json"),
     include_str!("../tools/excel_calc.json"),
     include_str!("../tools/excel_pages.json"),
 ];
@@ -71,6 +72,7 @@ pub fn toolkit_for(settings: Settings) -> Toolkit<Settings> {
             ("excel_format", Handler::new(excel_format)),
             ("excel_sheet", Handler::new(excel_sheet)),
             ("excel_chart", Handler::new(excel_chart)),
+            ("excel_table", Handler::new(excel_table)),
             ("excel_calc", Handler::new(excel_calc)),
             ("excel_pages", Handler::new(excel_pages)),
         ],
@@ -226,7 +228,7 @@ fn book_for(
         return Ok((book, None));
     }
     Ok(
-        match Recalc::of(calc::recalculated(&bytes, &open, settings.office))? {
+        match Recalc::of(calc::recalculated(&bytes, &open, settings.office, &[]))? {
             Recalc::Done(fresh) => (fresh, Some(Recalc::Done(()))),
             Recalc::Skipped(kind, why) => (book, Some(Recalc::Skipped(kind, why))),
         },
@@ -397,19 +399,61 @@ fn excel_edit(
     let mut run = request.clone();
     run.check_only = request.check_only && !wants;
     let mut result = edit::edit(&bytes, &open, &run).map_err(tool_error)?;
-    let recalc =
-        match result.bytes.as_deref() {
-            Some(new) if wants && result.rejected.is_empty() => Some(Recalc::of(
-                calc::after_edit(&bytes, new, &request, &open, settings.office),
-            )?),
-            _ => None,
-        };
+    let (recalc, backs) = match result.bytes.as_deref() {
+        Some(new) if wants && result.rejected.is_empty() => {
+            recalc_with_pivots(&bytes, new, &request, &open, settings.office)?
+        }
+        _ => (None, None),
+    };
     if request.check_only {
         result.bytes = None;
     }
     let mut output = finish(result, open.name, request.check_only)?;
     add_recalc(&mut output, recalc, false);
+    add_pivots(&mut output, backs);
     Ok(output)
+}
+
+/// 重算的结果和读回的透视表。
+type Rerun = (Option<Recalc<Calc>>, Option<Vec<crate::table::PivotBack>>);
+
+/// 改完借 Excel 重算，这一批新建、改过的透视缓存一起刷新，刷新出来的透视表读回。
+fn recalc_with_pivots(
+    old: &[u8],
+    new: &[u8],
+    request: &Edit,
+    open: &Open<'_>,
+    office: crate::Office,
+) -> Result<Rerun, ToolError> {
+    let mut backs = None;
+    let done = match calc::after_edit_book(old, new, request, open, office) {
+        Ok((c, after, fresh)) => {
+            backs =
+                Some(crate::table::pivots_after(new, open, &after, &fresh).map_err(tool_error)?);
+            Ok(c)
+        }
+        Err(e) => Err(e),
+    };
+    Ok((Some(Recalc::of(done)?), backs))
+}
+
+/// 结果里加「透视表（Excel 刷新后）」一段和 `data.recalc.pivots`。
+fn add_pivots(output: &mut Output, backs: Option<Vec<crate::table::PivotBack>>) {
+    let Some(backs) = backs else { return };
+    if let Value::Object(m) = &mut output.data["recalc"] {
+        m.insert("pivots".into(), json!(backs));
+    }
+    if !backs.is_empty() {
+        let mut block = "\n\n**透视表（Excel 刷新后）**".to_string();
+        for b in &backs {
+            for line in b.lines() {
+                block.push_str(&format!("\n{}", fence(&line)));
+            }
+        }
+        if let Some(at) = output.text.rfind("\n</file-text>") {
+            output.text.insert_str(at, &block);
+        }
+    }
 }
 
 /// 改、建的结果里加「重算」一段和 `data.recalc`；没重算时在提醒里说。
@@ -688,6 +732,44 @@ fn excel_chart(
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
     finish(result, open.name, request.check_only)
+}
+
+fn excel_table(
+    settings: &Settings,
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    let request: crate::table::TableRequest =
+        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    if request.is_empty() {
+        return Err(ToolError::new(
+            "bad_args",
+            "只给了 file：excel_table 只管新建、改、删表格对象和透视表。",
+            "看有哪些表格对象、透视表用 excel_outline；要改就在 add_tables、edit_tables、delete_tables、add_pivots、delete_pivots 里至少给一项。",
+            true,
+        ));
+    }
+    let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let wants = args["recalc"].as_bool().unwrap_or(false);
+    // 要重算时预览也写出新文件（算完再去掉字节）
+    let mut run = request.clone();
+    run.check_only = request.check_only && !wants;
+    let mut result = crate::table::table(&bytes, &open, &run).map_err(tool_error)?;
+    // 借 Excel 重算、刷新透视表，再把刷新出来的透视表读回
+    let (recalc, backs) = match result.bytes.as_deref() {
+        Some(new) if wants && result.rejected.is_empty() => {
+            recalc_with_pivots(&bytes, new, &Edit::default(), &open, settings.office)?
+        }
+        _ => (None, None),
+    };
+    if request.check_only {
+        result.bytes = None;
+    }
+    let mut output = finish(result, open.name, request.check_only)?;
+    add_recalc(&mut output, recalc, false);
+    add_pivots(&mut output, backs);
+    Ok(output)
 }
 
 /// 改与建的结果。`file` 是核对过的新文件（名字、类型、字节）；预览或有拒绝时没有。

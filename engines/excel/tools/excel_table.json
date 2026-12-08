@@ -1,0 +1,956 @@
+{
+  "name": "excel_table",
+  "title": "新建、修改、删除表格对象和数据透视表",
+  "description": "在 .xlsx、.xlsm 里新建、改、删表格对象（「插入 › 表格」那种），新建、删数据透视表，交回新文件。透视表由 Excel 打开时刷新出数，引擎不汇总。有哪些、叫什么看 excel_outline。",
+  "details": "add_tables、edit_tables、delete_tables、add_pivots、delete_pivots 至少给一项（只给 file 报 bad_args）。先用 excel_outline 看表名、已有的表格对象（名字、范围、列名、样式）和透视表（名字、位置、数据源、字段），用 excel_read 看区域里的字。这个工具不挪格子，位置都按现在读到的写；查重叠按这一批前面改完的范围（含开关的汇总行）。一批里先删透视表、删表格对象，再改、新建表格对象，最后新建透视表；同一个表格对象一批里只出现一次；add_pivots 的 source 写这一批做完以后的名字（新建、改名的照新名字）。\n\n表格对象：add_tables 把一块区域做成表格对象，range 含表头行（如 A2:E20）。header=true（默认）时第一行是列名：空格子照 Excel 写成「列1」「列2」，重名的加数字（「金额2」），数字、日期写成它们的字，都写进表头格子并进提醒；表头里有公式、错误值的拒绝。header=false 时没有表头行，列名记成 列1、列2…，格子不动。名字不写取没用过的 表1、表2…；样式默认 TableStyleMedium2（Excel 的默认）。totals_row=true 在范围下面一行加汇总行（那一行在这几列里要空着）；不写 totals 照 Excel：第一列写「汇总」，最后一列全是数就求和、不然计数；写了 totals 就只算写了的列。汇总写成 SUBTOTAL(109,表1[金额]) 这类公式，筛掉、藏起来的行不算。edit_tables 按名字改，只改给了的几样：range 改范围（表头行不能挪、要和原范围重叠；多出的列照表头格子起列名，去掉的列被结构化引用、透视表用着或挂着切片器时拒绝，去掉的列上有筛选条件时条件跟着去掉、表格里藏起来的行都显示出来（进提醒）；有汇总行的只能改列，要扩行先关掉汇总行另一批改，或用 excel_edit 在表格里加行）；to 改名（所有公式、定义的名称、计算列、透视表数据源里的 表1[…] 跟着改）；style 换样式；totals_row 开关汇总行（关掉时那一行的格子清空，被 表1[#Totals] 用着时拒绝，被普通引用点到的进提醒）；totals 改汇总行的算法。delete_tables 把表格对象变回普通区域：格子的值、公式和格子自己的格式留着，表格样式的颜色不留；用到它的结构化引用照 Excel 改成普通引用（表1[金额] → 表!$C$2:$C$20，本行的 表1[@金额] → C2），以它为数据源的透视表改成表名加范围；表格的筛选去掉，因筛选藏起来的行显示出来；带切片器的拒绝（请用户在 Excel 里先删切片器）。表内增删列、改列名用 excel_edit（add_cols、delete_cols，changes 改表头格子）。\n\n透视表：add_pivots 的 source 是数据源：表!A1:E200（有界范围）、表格对象名或定义的名称；第一行是字段名（不能有空的，不分大小写不能重名），至少一行数据。数据会变多时先把它做成表格对象、source 写表格对象名，以后加行透视表自己跟上。rows、columns 是行、列字段（从外到里）；values 是值字段（默认求和；显示名不写照 Excel 写「求和项:金额」这类，不能和字段同名；number_format 写格式码）；filters 是报表筛选字段（不写 value 是全部，写了只看这一个值）；group 把行、列里的日期字段按年、季度、月分组：最细的一级留在这个字段上，粗的几级成了新字段「年」「季度」排在它前面（rows [日期] 加 by [years, months] 成了 行 年 › 日期（按月））。同一个字段只能在行、列、筛选里出现一次，可以同时是值字段；rows、columns、values 至少给一样。放在哪：写 sheet 和 cell 放在已有的表上，cell 是透视表（含上面的筛选字段）的左上角，从 cell 往右、往下到这张表用到的最后一行、最后一列都要空着（刷新出来多大事先不知道，压到格子上 Excel 会弹框）；都不写就新建一张表（名字写 new_sheet，不写取透视表的名字），放在数据源那张表后面，主体从 A3 起（照 Excel）。名字不写取没用过的 数据透视表1、2…。引擎只写透视表的定义、设成打开时刷新，不自己汇总：交回的文件里透视表那块是空的，Excel 打开时才算出来；要当场知道结果写 recalc=true（借本机 Excel 刷新，把透视表算出的格子读回结果里，交回的仍是引擎写的文件；借不到 Excel 时照实说没刷新）。delete_pivots 删透视表，连同它占的格子（值和格式）一起清掉，它的缓存没别的透视表用时一起去掉；连着数据透视图、切片器、日程表的拒绝（请用户在 Excel 里先删它们）。不做：计算字段、值显示方式（占比这类）、排序、总计开关、按天分组；改已有透视表的字段请删了重建。\n\n做不到：表格对象不能盖住合并格、多格的数组公式、别的表格对象、透视表和这张表自己的筛选（先用 excel_format 去掉筛选）；连着外部数据（查询表）、XML 映射的表格对象只能看；设了保护的表、图表页不能改；CSV、TSV 存不了表格对象和透视表（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": ".xlsx 或 .xlsm 文件路径"
+      },
+      "add_tables": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sheet": {
+              "type": "string",
+              "description": "表名；只有一张表时可省略",
+              "default": ""
+            },
+            "range": {
+              "type": "string",
+              "description": "表格的范围，含表头行，如 A2:E20",
+              "details": "只给了表头行时，下面一行算第一行数据（要是空的）。汇总行不算在里面，用 totals_row 加。"
+            },
+            "name": {
+              "type": "string",
+              "description": "表格名（公式里 表1[金额] 用它）；不写取 表1、表2…",
+              "details": "字母、汉字或 _ 开头，不能有空格，不能像格子地址（A1、R1C1），最长 255 字；不分大小写不能和别的表格对象、定义的名称重名。"
+            },
+            "header": {
+              "type": "boolean",
+              "description": "第一行是表头（列名）",
+              "default": true,
+              "details": "false：没有表头行，列名记成 列1、列2…，格子不动。"
+            },
+            "style": {
+              "type": "string",
+              "description": "表格样式名，如 TableStyleLight9；空字符串不要样式",
+              "default": "TableStyleMedium2",
+              "details": "内置的有 TableStyleLight1–21、TableStyleMedium1–28、TableStyleDark1–11；文件里自定义的表格样式也认。"
+            },
+            "totals_row": {
+              "type": "boolean",
+              "description": "在范围下面一行加汇总行",
+              "default": false,
+              "details": "那一行在表格的几列里要空着。不写 totals 时照 Excel：第一列写「汇总」，最后一列全是数就求和，不然计数。"
+            },
+            "totals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string",
+                    "description": "列名或列字母"
+                  },
+                  "function": {
+                    "type": "string",
+                    "description": "sum 求和、average 平均、count 计数、max、min 等",
+                    "enum": [
+                      "sum",
+                      "average",
+                      "count",
+                      "count_numbers",
+                      "max",
+                      "min",
+                      "std_dev",
+                      "var",
+                      "none"
+                    ],
+                    "default": "sum",
+                    "details": "count 数非空的格子，count_numbers 只数数字，std_dev 标准偏差，var 方差，none 这一格不算（清空）。写成 SUBTOTAL(109,表1[金额]) 这类公式，筛掉、藏起来的行不算。"
+                  },
+                  "label": {
+                    "type": "string",
+                    "description": "这一格写字（如 合计），不算数；写了就不看 function"
+                  }
+                },
+                "required": [
+                  "column"
+                ]
+              },
+              "maxItems": 100,
+              "default": [],
+              "description": "汇总行每列怎么算；给了就有汇总行"
+            }
+          },
+          "required": [
+            "range"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要新建的表格对象"
+      },
+      "edit_tables": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "description": "表格对象的名字（excel_outline 里列着）",
+              "details": "不分大小写，name、displayName 都认，不用写 sheet。"
+            },
+            "range": {
+              "type": "string",
+              "description": "新范围，含表头行和汇总行；表头行不能挪",
+              "details": "要和原来的范围重叠。多出的列照表头格子起列名（同 add_tables），去掉的列被结构化引用、透视表用着时拒绝；有汇总行的只能改列（要扩行先关掉汇总行另一批改，或用 excel_edit 在表格里加行）。新行里没给值的计算列照公式填。"
+            },
+            "to": {
+              "type": "string",
+              "description": "改成的新名字",
+              "details": "规矩同 add_tables 的 name。所有公式、定义的名称、计算列、透视表数据源里的 表1[…] 跟着改；字符串里的（INDIRECT）不改，进提醒。"
+            },
+            "style": {
+              "type": "string",
+              "description": "新的样式名；空字符串不要样式"
+            },
+            "totals_row": {
+              "type": "boolean",
+              "description": "true 加汇总行，false 去掉汇总行",
+              "details": "加：表格下面一行在这几列里要空着。去掉：那一行的格子清空，表格缩回去；被 表1[#Totals] 用着时拒绝，被普通引用（如 明细!D5）点到的进提醒。"
+            },
+            "totals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string",
+                    "description": "列名或列字母"
+                  },
+                  "function": {
+                    "type": "string",
+                    "description": "sum 求和、average 平均、count 计数、max、min 等",
+                    "enum": [
+                      "sum",
+                      "average",
+                      "count",
+                      "count_numbers",
+                      "max",
+                      "min",
+                      "std_dev",
+                      "var",
+                      "none"
+                    ],
+                    "default": "sum",
+                    "details": "count 数非空的格子，count_numbers 只数数字，std_dev 标准偏差，var 方差，none 这一格不算（清空）。写成 SUBTOTAL(109,表1[金额]) 这类公式，筛掉、藏起来的行不算。"
+                  },
+                  "label": {
+                    "type": "string",
+                    "description": "这一格写字（如 合计），不算数；写了就不看 function"
+                  }
+                },
+                "required": [
+                  "column"
+                ]
+              },
+              "maxItems": 100,
+              "description": "改汇总行这几列的算法；没有汇总行时先加上"
+            }
+          },
+          "required": [
+            "table"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要改的表格对象，只改给了的几样"
+      },
+      "delete_tables": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50,
+        "default": [],
+        "details": "格子留着；用到它的结构化引用改成普通引用，以它为数据源的透视表改成表名加范围。",
+        "description": "变回普通区域的表格对象名字"
+      },
+      "add_pivots": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "数据源：表!A1:E200、表格对象名或定义的名称",
+              "details": "第一行是字段名（不能有空的，不分大小写不能重名），至少一行数据。要有界的范围（不认 A:E 整列）；数据会变多时先做成表格对象、写表格对象名。写这一批做完以后的名字。"
+            },
+            "name": {
+              "type": "string",
+              "description": "透视表名；不写取 数据透视表1、2…",
+              "details": "同一张表上不能重名。"
+            },
+            "sheet": {
+              "type": "string",
+              "description": "放到哪张已有的表上，要和 cell 一起写；不写就新建一张表"
+            },
+            "cell": {
+              "type": "string",
+              "description": "透视表（含上面的筛选字段）左上角，如 H3",
+              "details": "从 cell 往右、往下到这张表用到的最后一行、最后一列都要空着。新表上不写 sheet、cell：主体从 A3 起（照 Excel），筛选字段多于一个时往下让。"
+            },
+            "new_sheet": {
+              "type": "string",
+              "description": "新表的名字；不写取透视表的名字",
+              "details": "放在数据源那张表后面；重名的加序号。"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "default": [],
+              "description": "行字段：字段名，从外到里"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "default": [],
+              "description": "列字段：字段名，从外到里"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "description": "字段名（数据源第一行的字）"
+                  },
+                  "function": {
+                    "type": "string",
+                    "description": "sum 求和、count 计数、average 平均、max 最大、min 最小",
+                    "enum": [
+                      "sum",
+                      "count",
+                      "average",
+                      "max",
+                      "min"
+                    ],
+                    "default": "sum",
+                    "details": "count 数非空的格子（文字也算）。sum、average 这类只算数，文字不算。"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "显示名；不写照 Excel 写「求和项:金额」这类",
+                    "details": "不能和数据源的字段同名，几个值字段不能重名。"
+                  },
+                  "number_format": {
+                    "type": "string",
+                    "description": "数字格式码，如 #,##0.00；不写是常规",
+                    "details": "写法同 excel_format 的 number_format。"
+                  }
+                },
+                "required": [
+                  "field"
+                ]
+              },
+              "maxItems": 20,
+              "default": [],
+              "details": "两个以上时照 Excel 在列上并排（「数值」放在列字段最后）。",
+              "description": "值字段"
+            },
+            "filters": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "description": "字段名"
+                  },
+                  "value": {
+                    "type": "string",
+                    "description": "只看这一个值；不写是全部",
+                    "details": "照 excel_read 读出的写法写（数 3000、日期 2026-10-01），数据源这一列里要有这个值。一列里文字和数混着的不能选值。"
+                  }
+                },
+                "required": [
+                  "field"
+                ]
+              },
+              "maxItems": 8,
+              "default": [],
+              "description": "报表筛选字段，放在透视表上面"
+            },
+            "group": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "description": "行字段或列字段里的日期字段"
+                  },
+                  "by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "years",
+                        "quarters",
+                        "months"
+                      ]
+                    },
+                    "maxItems": 3,
+                    "details": "如 [\"years\", \"months\"]。最细的一级留在这个字段上，粗的几级成了新字段「年」「季度」，排在它前面。这一列要全是日期（空格子可以）。",
+                    "description": "分到哪几级：years 年、quarters 季度、months 月"
+                  }
+                },
+                "required": [
+                  "field",
+                  "by"
+                ]
+              },
+              "maxItems": 4,
+              "default": [],
+              "description": "把行、列里的日期字段按年、季度、月分组"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        },
+        "maxItems": 20,
+        "default": [],
+        "details": "rows、columns、values 至少给一样；同一个字段只能在行、列、筛选里出现一次，可以同时是值字段。",
+        "description": "要新建的数据透视表"
+      },
+      "delete_pivots": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "pivot": {
+              "type": "string",
+              "description": "透视表的名字"
+            },
+            "sheet": {
+              "type": "string",
+              "description": "所在的表；几张表上有同名的透视表时才写",
+              "default": ""
+            }
+          },
+          "required": [
+            "pivot"
+          ]
+        },
+        "maxItems": 50,
+        "default": [],
+        "description": "要删的透视表，连同它占的格子"
+      },
+      "check_only": {
+        "type": "boolean",
+        "description": "只预览：照样生成并核对，不交文件",
+        "default": false
+      },
+      "recalc": {
+        "type": "boolean",
+        "description": "写完借本机 Excel 刷新透视表、重算，把结果读回",
+        "default": false,
+        "details": "只在装了 Excel 的 Mac 上有用，多花几秒。结果里多「透视表」一段（每张新建或数据源变了的透视表算出的格子，最多 50 行）和「重算」一段（值变了、出错的公式格，同 excel_edit）。算好的不写进交回的文件。借不到 Excel 时文件照交，提醒里写着没刷新。check_only=true 时也照样刷新。"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "文字给出每处做了什么（新建、改了什么、改写了哪些公式）、拒绝的操作和提醒；写了 recalc 再给透视表刷新后的格子和变了的公式格。data 给 preview、rejected、warnings、recalc；整批通过且实际生成文件时交回附件。",
+  "errors": [
+    {
+      "kind": "not_spreadsheet",
+      "message": "这不是表格文件。",
+      "hint": "换一个文件；Word、PDF、文字文件用对应的工具。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "表格文件坏了，打不开。",
+      "hint": "告诉用户文件坏了，请在 Excel 里打开后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份表格加了打开密码。",
+      "hint": "请用户先去掉密码（或另存一份没密码的副本）。",
+      "retry": false
+    },
+    {
+      "kind": "web_page",
+      "message": "这其实是网页（HTML），不是表格文件。",
+      "hint": "请用户在 Excel 里打开后另存成 .xlsx。",
+      "retry": false
+    },
+    {
+      "kind": "read_only_format",
+      "message": "这种表格格式只支持读取，存不了表格对象和透视表。",
+      "hint": "请用户先另存成 .xlsx，再提交。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "写出的表格没有通过核对。",
+      "hint": "告诉用户引擎核对新文件没通过、没交文件；可以拆成小一点的几批再试，或请用户在 Excel 里做。",
+      "retry": false
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "preview": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "每处做了什么：新建、改、删的表格对象和透视表，改写的公式（前后对照，前 50 处）。"
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "被拒绝的操作及原因。有任何拒绝时整批不出附件。"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "提醒，如表头格子改写成了列名、透视表要 Excel 打开时刷新才有数、字符串里的表格名没改。"
+      },
+      "name": {
+        "type": "string",
+        "description": "附件文件名；生成附件时才给。"
+      },
+      "recalc": {
+        "type": "object",
+        "description": "写了 recalc 时才有。status 是 done 或 skipped；done 时 formulas 这几项同 excel_calc，另有 pivots",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "skipped"
+            ],
+            "description": "done 是刷新、重算了；skipped 是没有"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_excel",
+              "excel_busy",
+              "excel_stuck",
+              "excel_failed",
+              "cannot_recalc_format"
+            ],
+            "description": "没做时为什么，同 excel_edit"
+          },
+          "formulas": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "一共几个公式格"
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "算出错误值的格数"
+          },
+          "changed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "算好的值和文件里存的不一样的格数"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "变了、出错的公式格，写法同 excel_edit 的 recalc.cells"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "公式格没列完"
+          },
+          "pivots": {
+            "type": "array",
+            "description": "新建的、数据源变了的透视表，Excel 刷新后的样子",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sheet": {
+                  "type": "string"
+                },
+                "area": {
+                  "type": "string",
+                  "description": "刷新后占的范围（含上面的筛选字段），如 A1:D12"
+                },
+                "refreshed": {
+                  "type": "boolean",
+                  "description": "Excel 刷新出来了；false 时 rows 是空的"
+                },
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "从上到下每行的格子，写法同 excel_read 的 table 视图"
+                },
+                "truncated": {
+                  "type": "boolean",
+                  "description": "超过 50 行、20 列没列完"
+                }
+              },
+              "required": [
+                "name",
+                "sheet",
+                "refreshed",
+                "rows"
+              ]
+            }
+          }
+        },
+        "required": [
+          "status"
+        ]
+      }
+    },
+    "required": [
+      "preview",
+      "rejected",
+      "warnings"
+    ]
+  },
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add_tables": [
+          {
+            "sheet": "预算 表",
+            "range": "A2:E5"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "新建表格对象「表1」：「预算 表」A2:E5",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add_tables": [
+          {
+            "sheet": "预算 表",
+            "range": "A2:E5",
+            "name": "预算明细",
+            "totals_row": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "A6:E6 里有内容"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add_tables": [
+          {
+            "sheet": "预算 表",
+            "range": "A2:E5",
+            "name": "合计格"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "和定义的名称「合计格」重名"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/structure.xlsx",
+        "add_tables": [
+          {
+            "sheet": "数据",
+            "range": "A3:D8"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "合并的格子 C7:C8"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "edit_tables": [
+          {
+            "table": "清单表",
+            "style": "TableStyleLight9",
+            "totals": [
+              {
+                "column": "天数",
+                "function": "sum"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "tables.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "edit_tables": [
+          {
+            "table": "明细",
+            "range": "A1:D7"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "有汇总行"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "edit_tables": [
+          {
+            "table": "订单",
+            "to": "订单表"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "「汇总」B1 =COUNTA(订单[客户]) → =COUNTA(订单表[客户])",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "delete_tables": [
+          "明细"
+        ]
+      },
+      "expect": {
+        "contains": "「汇总」B1 =SUM(明细[小计]) → =SUM(明细!$D$2:$D$4)",
+        "data": {
+          "name": "tables.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/pivot.xlsx",
+        "delete_tables": [
+          "销售"
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "透视表「数据透视表1」的数据源改成 表「数据」A1:C4",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add_pivots": [
+          {
+            "source": "'预算 表'!A2:C5",
+            "rows": [
+              "项目"
+            ],
+            "values": [
+              {
+                "field": "金额"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "新建透视表「数据透视表1」：放在新表「数据透视表1」",
+        "data": {
+          "name": "budget.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "add_pivots": [
+          {
+            "source": "'预算 表'!A2:C5",
+            "rows": [
+              "项目"
+            ],
+            "values": [
+              {
+                "field": "金额"
+              }
+            ]
+          }
+        ],
+        "check_only": true,
+        "recalc": true
+      },
+      "expect": {
+        "contains": "| 房租 | 3000 |",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "add_pivots": [
+          {
+            "source": "流水!A1:E13",
+            "name": "月度",
+            "rows": [
+              "日期"
+            ],
+            "columns": [
+              "地区"
+            ],
+            "values": [
+              {
+                "field": "金额",
+                "name": "金额合计",
+                "number_format": "#,##0"
+              },
+              {
+                "field": "数量",
+                "function": "count"
+              }
+            ],
+            "filters": [
+              {
+                "field": "产品",
+                "value": "苹果"
+              }
+            ],
+            "group": [
+              {
+                "field": "日期",
+                "by": [
+                  "years",
+                  "months"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "行 年 › 日期（按月）",
+        "data": {
+          "name": "ledger.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "add_pivots": [
+          {
+            "source": "流水!A1:E13",
+            "sheet": "流水",
+            "cell": "A10",
+            "rows": [
+              "地区"
+            ],
+            "values": [
+              {
+                "field": "金额"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "从 A10 往右、往下有内容"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "add_pivots": [
+          {
+            "source": "流水区",
+            "rows": [
+              "地区"
+            ],
+            "values": [
+              {
+                "field": "价格"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "没有字段「价格」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "add_pivots": [
+          {
+            "source": "流水区",
+            "rows": [
+              "产品"
+            ],
+            "values": [
+              {
+                "field": "金额"
+              }
+            ],
+            "filters": [
+              {
+                "field": "地区",
+                "value": "西北"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "「地区」列里没有「西北」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "add_pivots": [
+          {
+            "source": "订单",
+            "rows": [
+              "客户"
+            ],
+            "values": [
+              {
+                "field": "金额",
+                "name": "金额"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "和字段「金额」同名"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/pivot.xlsx",
+        "delete_pivots": [
+          {
+            "pivot": "数据透视表1"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "清掉了「透视」A3:B6",
+        "data": {
+          "name": "pivot.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/csv/tab.tsv",
+        "add_tables": [
+          {
+            "range": "A1:B3"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/old/report2003.xls",
+        "add_tables": [
+          {
+            "range": "A1:B3"
+          }
+        ]
+      },
+      "expect": {
+        "error": "read_only_format"
+      }
+    }
+  ]
+}

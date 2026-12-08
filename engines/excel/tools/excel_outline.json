@@ -2,7 +2,7 @@
   "name": "excel_outline",
   "title": "表格概况",
   "description": "看一份表格里有什么：每张表的名字、大小、表头和列名、不能增删行列的地方、表格对象、透视表、图表；写 sheet 再列条件格式、数据验证、备注、超链接、筛选和名称。读、找、改之前先用它。",
-  "details": "认 .xlsx、.xlsm、CSV、.xls、.xlsb、.ods、Excel 2003 XML、Numbers。每张表给：名字、用到第几行哪一列、有内容的行数、猜的表头行和列名、隐藏的表行列、设了保护的、合并的格子、数组公式；有新式批注、透视表、扩展条件格式这类只能改格子、不能增删行列的地方（透视表数据源所在的表也算；图表、图片、表格对象和备注不挡增删行）；图表页。表格对象（名字、范围、列名、有没有表头行和汇总行、计算列）和透视表（名字、放在哪、数据源）也列出，要读它们用 excel_read 的 table。有图的表下面每张图一行：编号（这张表上从 1 数，excel_chart 的 chart 写它）、类型、标题、盖住哪块格子、分类和每个系列的数据范围（如 '销售'!$B$2:$B$13），只能改标题、只能看、不能删的标出来；没列就是没有。图多时文字只写前 30 张、每张前 3 个系列，别的只写张数：写 sheet 只看一张表，它上面的图全部列出。只有 .xlsx、.xlsm 列图表。不写 sheet 时每张表那一行只加条件格式、数据验证、备注、超链接的条数和筛选的范围，开头一句加定义的名称有几个；写了 sheet 时这张表下面再列：条件格式每条一行（编号是 excel_format 的 conditional 里 rule 写的，按文件里的先后从 1 数；范围、种类、条件、满足时的样子；扩展里的规则标「扩展，只能看」）、数据验证（范围、允许什么、选项或界限）、备注（格子、内容、作者；新式批注标出来）、超链接（格子、网址或位置）、筛选（范围、每列的条件、藏了几行），最后列整份的定义的名称（名字 = 指向，局部的写只在哪张表；打印区域这类内置名称也列，隐藏的不列）。这些只有 .xlsx、.xlsm 列。行号、列字母都是文件里的物理位置，excel_read、excel_find 用同一套。.xls、.xlsb 只读得到公式的结果；CSV 的值都是文字。",
+  "details": "认 .xlsx、.xlsm、CSV、.xls、.xlsb、.ods、Excel 2003 XML、Numbers。每张表给：名字、用到第几行哪一列、有内容的行数、猜的表头行和列名、隐藏的表行列、设了保护的、合并的格子、数组公式；有新式批注、扩展条件格式这类只能改格子、不能增删行列的地方（图表、图片、表格对象、透视表和备注不挡）；图表页。表格对象（名字、范围、列名、有没有表头行和汇总行、计算列、样式）和透视表（名字、放在哪、数据源、行列值筛选字段）也列出，要读它们用 excel_read 的 table，建、改、删用 excel_table；透视表的数据源写成定义的名称时写出它指向哪（「流水区」（定义的名称 = 流水!$A$1:$E$13）），写成表格对象名的标「表格对象」；设成打开时刷新的透视表标「Excel 打开时刷新」：引擎新建的、数据源变过的都是，格子里是空的或旧的；要看刷新出来的数，在 excel_edit、excel_table 改它的那一次写 recalc=true。有图的表下面每张图一行：编号（这张表上从 1 数，excel_chart 的 chart 写它）、类型、标题、盖住哪块格子、分类和每个系列的数据范围（如 '销售'!$B$2:$B$13），只能改标题、只能看、不能删的标出来；没列就是没有。图多时文字只写前 30 张、每张前 3 个系列，别的只写张数：写 sheet 只看一张表，它上面的图全部列出。只有 .xlsx、.xlsm 列图表。不写 sheet 时每张表那一行只加条件格式、数据验证、备注、超链接的条数和筛选的范围，开头一句加定义的名称有几个；写了 sheet 时这张表下面再列：条件格式每条一行（编号是 excel_format 的 conditional 里 rule 写的，按文件里的先后从 1 数；范围、种类、条件、满足时的样子；扩展里的规则标「扩展，只能看」）、数据验证（范围、允许什么、选项或界限）、备注（格子、内容、作者；新式批注标出来）、超链接（格子、网址或位置）、筛选（范围、每列的条件、藏了几行），最后列整份的定义的名称（名字 = 指向，局部的写只在哪张表；打印区域这类内置名称也列，隐藏的不列）。这些只有 .xlsx、.xlsm 列。行号、列字母都是文件里的物理位置，excel_read、excel_find 用同一套。.xls、.xlsb 只读得到公式的结果；CSV 的值都是文字。",
   "params": {
     "type": "object",
     "properties": {
@@ -199,6 +199,140 @@
                   }
                 }
               }
+            },
+            "tables": {
+              "type": "array",
+              "description": "这张表上的表格对象",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "sheet": {
+                    "type": "string"
+                  },
+                  "area": {
+                    "type": "string",
+                    "description": "范围，含表头行和汇总行"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "列名，从左到右"
+                  },
+                  "header_row": {
+                    "type": "boolean"
+                  },
+                  "totals_row": {
+                    "type": "boolean"
+                  },
+                  "calculated": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "计算列的列名"
+                  },
+                  "style": {
+                    "type": "string",
+                    "description": "表格样式名；没有样式时不给"
+                  }
+                }
+              }
+            },
+            "pivots": {
+              "type": "array",
+              "description": "放在这张表上的透视表",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "sheet": {
+                    "type": "string"
+                  },
+                  "area": {
+                    "type": "string",
+                    "description": "上次刷新时占的范围（不含上面的筛选字段）；没刷新过的是一格"
+                  },
+                  "source": {
+                    "type": "object",
+                    "description": "数据源",
+                    "properties": {
+                      "sheet": {
+                        "type": "string"
+                      },
+                      "range": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string",
+                        "description": "表格对象名或定义的名称"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "range",
+                          "table",
+                          "defined_name",
+                          "external"
+                        ],
+                        "description": "range 表加范围、table 表格对象、defined_name 定义的名称、external 外部数据"
+                      },
+                      "refers_to": {
+                        "type": "string",
+                        "description": "定义的名称指向哪（是名称才给）"
+                      }
+                    }
+                  },
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "行字段"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "列字段"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "值字段的显示名"
+                  },
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "报表筛选字段"
+                  },
+                  "refresh_on_open": {
+                    "type": "boolean",
+                    "description": "Excel 打开时刷新：格子里是空的或旧的（是才给）"
+                  }
+                }
+              }
+            },
+            "pivot_sources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "以这张表为数据源的透视表名字"
             }
           }
         }
@@ -451,7 +585,7 @@
         "file": "samples/out/xlsx/tables.xlsx"
       },
       "expect": {
-        "contains": "表格对象「明细」A1:D5（表头第 1 行、汇总行第 5 行；列 A 品名 · B 单价 · C 数量 · D 小计；计算列 小计），能加行删行"
+        "contains": "表格对象「明细」A1:D5（表头第 1 行、汇总行第 5 行；列 A 品名 · B 单价 · C 数量 · D 小计；计算列 小计；样式 TableStyleMedium2）"
       }
     },
     {
@@ -565,6 +699,22 @@
       },
       "expect": {
         "contains": "（扩展，只能看）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx"
+      },
+      "expect": {
+        "contains": "透视表「按产品」D3:E7（数据源 「流水区」（定义的名称 = 流水!$A$1:$E$13）；行 产品；值 求和项:金额"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx"
+      },
+      "expect": {
+        "contains": "透视表「按地区」A3:B7（数据源 表「流水」A1:E13；行 地区；值 求和项:金额"
       }
     }
   ]

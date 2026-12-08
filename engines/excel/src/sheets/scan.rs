@@ -7,7 +7,7 @@ use quick_xml::events::{BytesStart, Event};
 
 /// 哪一类部件。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Worksheet,
     Chart,
     PivotCache,
@@ -18,7 +18,7 @@ pub(super) enum Kind {
 
 impl Kind {
     /// 关系的类型（最后一段）→ 哪一类；不写表名的交 `None`。工作表另外认。
-    pub(super) fn of_rel(kind: &str) -> Option<Kind> {
+    pub(crate) fn of_rel(kind: &str) -> Option<Kind> {
         Some(match kind {
             "chart" | "chartEx" => Kind::Chart,
             "pivotCacheDefinition" => Kind::PivotCache,
@@ -32,7 +32,7 @@ impl Kind {
 
 /// 写着表名的一处。
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Site {
+pub(crate) enum Site {
     /// 格子的公式，带地址。
     Cell(String),
     /// 条件格式、数据验证、迷你图的公式。
@@ -53,7 +53,7 @@ pub(super) enum Site {
 
 /// 逐处交给 `f`（处、原来的文字），`f` 交回 `Some(新文字)` 就换掉。有换的交回新的 XML。
 /// XML 读不懂时交 `Err`。
-pub(super) fn visit(
+pub(crate) fn visit(
     kind: Kind,
     xml: &str,
     f: &mut dyn FnMut(&Site, &str) -> Option<String>,

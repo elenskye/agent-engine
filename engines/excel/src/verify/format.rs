@@ -28,7 +28,7 @@ const T: u8 = 4;
 const B: u8 = 8;
 
 /// 内置数字格式的码（ECMA-376 18.8.30）。
-fn builtin(id: u32) -> Option<&'static str> {
+pub(super) fn builtin(id: u32) -> Option<&'static str> {
     Some(match id {
         0 => "General",
         1 => "0",

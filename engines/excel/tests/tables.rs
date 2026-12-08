@@ -1,5 +1,6 @@
 //! 表格对象和透视表：概况列出、`excel_read` 按名字读、有表格对象的表增删行（范围跟着、新行扩进表格、计算列填上）、
-//! 拒绝的（表头行、汇总行、删光数据行、表格的列中间增删列、透视表）、独立核对能发现表格范围不对。
+//! 拒绝的（表头行、汇总行、删光数据行、删被公式用着的列、透视表）、独立核对能发现表格范围不对。表格里增删列、
+//! 改列名见 `tests/table_columns.rs`，建、改、删表格对象见 `tests/table_objects.rs`。
 #![cfg(feature = "samples")]
 
 use engine_excel::edit::{AddCols, AddRows, Change, DeleteCols, DeleteRows, Edit, edit};
@@ -69,10 +70,10 @@ fn outline_lists_tables_and_pivots() {
     let outline = book.outline().unwrap();
     let text = outline.text();
     assert!(
-        text.contains("表格对象「明细」A1:D5（表头第 1 行、汇总行第 5 行；列 A 品名 · B 单价 · C 数量 · D 小计；计算列 小计），能加行删行，不能在它的列中间增删列"),
+        text.contains("表格对象「明细」A1:D5（表头第 1 行、汇总行第 5 行；列 A 品名 · B 单价 · C 数量 · D 小计；计算列 小计；样式 TableStyleMedium2）"),
         "{text}"
     );
-    assert!(text.contains("表格对象「清单表」A1:B4（表头第 1 行；列 A 事项 · B 天数）"));
+    assert!(text.contains("表格对象「清单表」A1:B4（表头第 1 行；列 A 事项 · B 天数"));
     // 表格对象不再让表只能改格子。
     assert!(!text.contains("只能改格子"), "{text}");
     let t = &outline.sheets[0].tables[0];
@@ -86,7 +87,7 @@ fn outline_lists_tables_and_pivots() {
     let pivot = open(&samples::pivot_xlsx()).outline().unwrap();
     let text = pivot.text();
     assert!(
-        text.contains("透视表「数据透视表1」A3:B6（数据源 「销售」；格子是上次刷新时存的值；这张表和数据源那张表都不能增删行列）"),
+        text.contains("透视表「数据透视表1」A3:B6（数据源 「销售」（表格对象）；行 地区；值 求和项:金额；格子是上次刷新时存的值）"),
         "{text}"
     );
     assert_eq!(
@@ -364,19 +365,7 @@ fn what_tables_refuse() {
         why.contains("删光了表格对象「明细」（A1:D5）的数据行"),
         "{why}"
     );
-    let why = refused(Edit {
-        add_cols: vec![AddCols {
-            sheet: "明细".into(),
-            after: "B".into(),
-            cols: vec![vec!["新".into()]],
-            from_row: 1,
-        }],
-        ..Edit::default()
-    });
-    assert!(
-        why.contains("B 列在表格对象「明细」（A1:D5）的列中间"),
-        "{why}"
-    );
+    // 1.2.0 第 4 期起表格里能增删列（0015）：被计算列用着的列、删光所有列照旧拒绝。
     let why = refused(Edit {
         delete_cols: vec![DeleteCols {
             sheet: "明细".into(),
@@ -385,18 +374,18 @@ fn what_tables_refuse() {
         ..Edit::default()
     });
     assert!(
-        why.contains("第 C 列在表格对象「明细」（A1:D5）里"),
+        why.contains("表格对象「明细」的列「数量」被公式用着，不能删")
+            && why.contains("计算列「小计」"),
         "{why}"
     );
     let why = refused(Edit {
-        changes: vec![Change {
-            sheet: "明细".into(),
-            cell: "B1".into(),
-            value: "价格".into(),
+        delete_cols: vec![DeleteCols {
+            sheet: "清单".into(),
+            cols: vec!["A".into(), "B".into()],
         }],
         ..Edit::default()
     });
-    assert!(why.contains("B1 是表格对象「明细」的列名「单价」"), "{why}");
+    assert!(why.contains("删光了表格对象「清单表」"), "{why}");
     // 写成原来的列名、改汇总行的字都可以。
     written(
         &source,
@@ -448,11 +437,9 @@ fn columns_outside_the_table_move_it() {
             ..Edit::default()
         },
     );
-    assert_eq!(area_of(&right, "明细"), "A1:D5");
-    assert_eq!(
-        part(&right, "xl/tables/table1.xml"),
-        part(&source, "xl/tables/table1.xml")
-    );
+    // 紧挨着最后一列右边加的扩进表格（0015）
+    assert_eq!(area_of(&right, "明细"), "A1:E5");
+    assert!(part(&right, "xl/tables/table1.xml").contains("name=\"备注\""));
     let gone = written(
         &source,
         Edit {
@@ -467,43 +454,56 @@ fn columns_outside_the_table_move_it() {
 }
 
 #[test]
-fn pivots_still_keep_rows_and_columns_fixed() {
+fn pivots_follow_rows_and_columns() {
     let source = samples::pivot_xlsx();
-    let reason = |sheet: &str, request: Edit| {
-        let out = run(&source, request);
-        assert!(out.bytes.is_none(), "{sheet}");
-        out.rejected.join("\n")
-    };
-    // 数据源写成表格对象名：表格对象所在的表也挡。
-    let why = reason(
-        "数据",
+    let cache = "xl/pivotCache/pivotCacheDefinition1.xml";
+    let pivot = "xl/pivotTables/pivotTable1.xml";
+    // 数据源写成表格对象名：表格扩进新行，缓存设成打开时刷新（0015）
+    let out = run(
+        &source,
         Edit {
             add_rows: vec![rows("数据", 4, &[&["华南", "橙", "50"]])],
             ..Edit::default()
         },
     );
-    assert!(why.contains("数据透视表以表「数据」为数据源"), "{why}");
-    let why = reason(
-        "数据",
-        Edit {
-            add_cols: vec![AddCols {
-                sheet: "数据".into(),
-                after: "D".into(),
-                cols: vec![vec!["x".into()]],
-                from_row: 1,
-            }],
-            ..Edit::default()
-        },
+    let bytes = out.bytes.expect("加得了");
+    assert!(part(&bytes, cache).contains("refreshOnLoad=\"1\""));
+    assert_eq!(part(&bytes, pivot), part(&source, pivot));
+    let all = out.warnings.join("\n");
+    assert!(
+        all.contains("透视表「数据透视表1」的数据源「销售」变了"),
+        "{all}"
     );
-    assert!(why.contains("数据透视表"), "{why}");
-    let why = reason(
-        "透视",
+    // 透视表上面删行：位置跟着往上挪，缓存不动
+    let out = run(
+        &source,
         Edit {
             delete_rows: vec![delete("透视", &[1])],
             ..Edit::default()
         },
     );
-    assert!(why.contains("有数据透视表"), "{why}");
+    let bytes = out.bytes.expect("删得了");
+    assert!(part(&bytes, pivot).contains("ref=\"A2:B5\""));
+    assert_eq!(part(&bytes, cache), part(&source, cache));
+    assert!(
+        out.warnings
+            .join("\n")
+            .contains("透视表「数据透视表1」A3:B6 → A2:B5")
+    );
+    // 压到透视表的拒绝
+    let out = run(
+        &source,
+        Edit {
+            delete_rows: vec![delete("透视", &[4])],
+            ..Edit::default()
+        },
+    );
+    assert!(out.bytes.is_none());
+    assert!(
+        out.rejected
+            .join("\n")
+            .contains("压到透视表「数据透视表1」")
+    );
     // 不相干的表照常；透视表的部件一个字节不动。
     let other = written(
         &source,
@@ -512,11 +512,7 @@ fn pivots_still_keep_rows_and_columns_fixed() {
             ..Edit::default()
         },
     );
-    for name in [
-        "xl/pivotTables/pivotTable1.xml",
-        "xl/pivotCache/pivotCacheDefinition1.xml",
-        "xl/tables/table1.xml",
-    ] {
+    for name in [pivot, cache, "xl/tables/table1.xml"] {
         assert_eq!(part(&other, name), part(&source, name));
     }
 }
@@ -606,23 +602,22 @@ fn change(cell: &str, value: &str) -> Edit {
 }
 
 #[test]
-fn header_cells_must_be_written_exactly_as_the_column_name() {
+fn header_cells_are_column_names() {
     let source = samples::tables_xlsx();
-    // 照写入的规则算：开头的空格留着、= 开头是公式、数是数，都和列名「单价」不一样。
-    for value in [" 单价", "=\"单价\""] {
-        let out = run(&source, change("B1", value));
-        assert!(out.bytes.is_none(), "{value:?}");
-        let why = out.rejected.join("");
-        assert!(why.contains("列名「单价」"), "{value:?}: {why}");
-        assert!(why.starts_with("表「明细」B1 是表格对象"), "{why}");
-        assert!(
-            why.contains("前面多空格、写成数或公式都不行；尾部的空格会去掉"),
-            "{why}"
+    // 表头写公式拒绝；写成和原来一样的字（' 开头、前后空格去掉）不算改名。
+    let out = run(&source, change("B1", "=\"单价\""));
+    assert!(out.bytes.is_none());
+    let why = out.rejected.join("");
+    assert!(
+        why.starts_with("表「明细」B1 是表格对象") && why.contains("表头不能写公式"),
+        "{why}"
+    );
+    for value in ["'单价", "单价  ", " 单价"] {
+        let out = written(&source, change("B1", value));
+        assert_eq!(
+            part(&out, "xl/tables/table1.xml"),
+            part(&source, "xl/tables/table1.xml")
         );
-    }
-    // ' 开头写成文字、末尾的空格去掉：写出来就是「单价」，放行。
-    for value in ["'单价", "单价  "] {
-        written(&source, change("B1", value));
     }
     // 汇总行里有汇总函数的那一格（D5，sum）由表格对象管；A5 是汇总行的字，能改。
     let why = run(&source, change("D5", "99")).rejected.join("");
@@ -708,14 +703,11 @@ fn where_on_a_table_only_matches_data_rows() {
 }
 
 #[test]
-fn outline_says_pivot_sources_cannot_take_rows() {
+fn outline_marks_pivot_sources() {
     let text = open(&samples::pivot_xlsx()).outline().unwrap().text();
     let data = text.lines().find(|l| l.starts_with("- 「数据」")).unwrap();
-    assert!(
-        data.contains("是透视表「数据透视表1」的数据源，只能改格子、不能增删行列"),
-        "{data}"
-    );
-    assert!(data.contains("这张表只能改格子、不能增删行列"), "{data}");
+    assert!(data.contains("是透视表「数据透视表1」的数据源"), "{data}");
+    assert!(!data.contains("只能改格子"), "{data}");
     assert!(!data.contains("能加行删行"), "{data}");
 }
 

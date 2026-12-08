@@ -92,7 +92,7 @@ fn r1c1_like(name: &str) -> bool {
 }
 
 /// 照 Excel 的规矩查名称，不行交一句原因。
-pub(super) fn bad_name(name: &str) -> Option<String> {
+pub(crate) fn bad_name(name: &str) -> Option<String> {
     let Some(first) = name.chars().next() else {
         return Some("名称不能是空的".into());
     };

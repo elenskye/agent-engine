@@ -363,7 +363,7 @@ impl Workbook {
                 matches!(c.t.as_deref(), Some("s" | "inlineStr"))
                     .then(|| Typed::Text(self.value_text(c)))
             });
-            self.check_table_cell(i, (col, row), written.as_ref())?;
+            self.check_table_cell(i, (col, row), written.as_ref(), false)?;
             let formula = source.and_then(|c| self.formula_text(s, sr, c));
             let new = formula
                 .as_ref()
@@ -519,7 +519,7 @@ impl Workbook {
                 t.now.name
             ));
         }
-        if s.fixed.contains(&"数据透视表") {
+        if self.pivots.list.iter().any(|p| p.sheet == i) {
             return Err(format!(
                 "表「{}」有数据透视表，排序会错位：请在 Excel 里排",
                 s.name

@@ -71,7 +71,7 @@ pub fn calc(bytes: &[u8], open: &Open<'_>, office: Office, ask: &CalcAsk) -> Res
         Some(name) => Some(before.sheets[before.index(name)?].name.clone()),
         None => None,
     };
-    let after = recalculated(bytes, open, office)?;
+    let after = recalculated(bytes, open, office, &[])?;
     let cells = collect(
         &after,
         only.as_deref(),
@@ -90,9 +90,22 @@ pub fn after_edit(
     open: &Open<'_>,
     office: Office,
 ) -> Result<Calc> {
+    after_edit_book(old, new, edit, open, office).map(|(c, _, _)| c)
+}
+
+/// 同 [`after_edit`]，另交回 Excel 算好的那份和这一批新建、改过的透视缓存（只有它们让 Excel 刷新，
+/// `table::pivots_after` 读刷新后的透视表）。
+pub(crate) fn after_edit_book(
+    old: &[u8],
+    new: &[u8],
+    edit: &Edit,
+    open: &Open<'_>,
+    office: Office,
+) -> Result<(Calc, Book, Vec<String>)> {
     let before = Book::open(old, open)?;
     let moves = Moves::of(edit, &before);
-    let after = recalculated(new, open, office)?;
+    let fresh = office::fresh_caches(old, new, open);
+    let after = recalculated(new, open, office, &fresh)?;
     let cells = collect(
         &after,
         None,
@@ -110,19 +123,24 @@ pub fn after_edit(
     cells.sort_by_key(|c| !touched.iter().any(|t| t.eq_ignore_ascii_case(&c.sheet)));
     let mut calc = report(cells, false, AFTER_EDIT_LIMIT, usize::MAX);
     calc.formulas = count_formulas(&after, open)?;
-    Ok(calc)
+    Ok((calc, after, fresh))
 }
 
 /// 新建再算：`new` 是新建的工作簿。列每个公式格。
 pub fn after_create(new: &[u8], open: &Open<'_>, office: Office) -> Result<Calc> {
-    let after = recalculated(new, open, office)?;
+    let after = recalculated(new, open, office, &[])?;
     let cells = collect(&after, None, open, &mut |_, _, _| None, None)?;
     Ok(report(cells, false, AFTER_EDIT_LIMIT, usize::MAX))
 }
 
-/// 借 Excel 重算出的 .xlsx 读成一份表格。
-pub(crate) fn recalculated(bytes: &[u8], open: &Open<'_>, office: Office) -> Result<Book> {
-    let out = office::recalc(office, bytes, open)?;
+/// 借 Excel 重算出的 .xlsx 读成一份表格。`fresh` 见 `office::recalc`。
+pub(crate) fn recalculated(
+    bytes: &[u8],
+    open: &Open<'_>,
+    office: Office,
+    fresh: &[String],
+) -> Result<Book> {
+    let out = office::recalc(office, bytes, open, fresh)?;
     let name = recalculated_name(open.name);
     let reopen = Open {
         name: &name,

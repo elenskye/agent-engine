@@ -13,12 +13,13 @@ use serde::Serialize;
 /// 一个表格对象（Excel「插入 › 表格」建的那种）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TableInfo {
-    /// 名字（公式里 `表1[金额]` 用的就是它）。
+    /// 名字（公式里 `表1[金额]` 用的就是它，即部件的 `displayName`）。
     pub name: String,
     pub display_name: String,
     /// 在哪张表上。
     pub sheet: String,
     /// 占的范围，含表头行和汇总行。
+    #[serde(serialize_with = "area_text")]
     pub area: Area,
     /// 列名，从左到右。
     pub columns: Vec<String>,
@@ -26,6 +27,14 @@ pub struct TableInfo {
     pub totals_row: bool,
     /// 计算列（整列一个公式）的列名。
     pub calculated: Vec<String>,
+    /// 表格样式名；没有样式时没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+}
+
+/// 范围在结果里写成 `A1:D5`。
+fn area_text<S: serde::Serializer>(area: &Area, s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&area.to_string())
 }
 
 impl TableInfo {
@@ -69,6 +78,9 @@ impl TableInfo {
         if !self.calculated.is_empty() {
             more.push(format!("计算列 {}", self.calculated.join("、")));
         }
+        if let Some(style) = &self.style {
+            more.push(format!("样式 {style}"));
+        }
         format!(
             "表格对象「{}」{}（{}；{}）",
             self.name,
@@ -79,30 +91,60 @@ impl TableInfo {
     }
 }
 
-/// 一个透视表：放在哪、数据从哪来。格子里是上次刷新时存的值。
+/// 一个透视表：放在哪、数据从哪来、行列值筛选字段。格子里是上次刷新时存的值（设成打开时刷新的是空的或旧的）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PivotInfo {
     pub name: String,
     /// 放在哪张表上。
     pub sheet: String,
-    /// 在表上占的那块（不含上面的筛选字段）。
+    /// 在表上占的那块（不含上面的筛选字段）；没刷新过的是一格。
+    #[serde(serialize_with = "area_text")]
     pub area: Area,
     pub source: PivotSource,
+    /// 行字段、列字段、值字段的显示名、报表筛选字段（分组出来的「年」「季度」照缓存字段名）。
+    pub rows: Vec<String>,
+    pub columns: Vec<String>,
+    pub values: Vec<String>,
+    pub filters: Vec<String>,
+    /// 缓存设成 Excel 打开时刷新（`refreshOnLoad`）：格子是空的或旧的。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refresh_on_open: bool,
+    /// 上面筛选字段占几行（`rowPageCount`）。
+    #[serde(skip)]
+    pub(crate) pages: u32,
+    /// 连着切片器、日程表或数据透视图：它和数据源那张表不能增删行列。
+    #[serde(skip)]
+    pub(crate) linked: bool,
+    /// 缓存定义部件。
+    #[serde(skip)]
+    pub(crate) cache: Option<String>,
 }
 
 /// 透视表的数据源：表名加范围，或表格对象名、定义的名称；都没有的是外部数据。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PivotSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub range: Option<String>,
     /// 表格对象名或定义的名称。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// `range` 表加范围、`table` 表格对象、`defined_name` 定义的名称、`external` 外部数据。
+    pub kind: String,
+    /// 定义的名称指向哪（是名称才有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refers_to: Option<String>,
 }
 
 impl PivotSource {
     pub fn text(&self) -> String {
         match (&self.sheet, &self.range, &self.name) {
-            (_, _, Some(name)) => format!("「{name}」"),
+            (_, _, Some(name)) => match (self.kind.as_str(), &self.refers_to) {
+                ("table", _) => format!("「{name}」（表格对象）"),
+                ("defined_name", Some(to)) => format!("「{name}」（定义的名称 = {to}）"),
+                _ => format!("「{name}」"),
+            },
             (Some(sheet), Some(range), None) => format!("表「{sheet}」{range}"),
             (Some(sheet), None, None) => format!("表「{sheet}」"),
             _ => "外部数据".into(),
@@ -111,12 +153,31 @@ impl PivotSource {
 }
 
 impl PivotInfo {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
+        let mut parts = vec![format!("数据源 {}", self.source.text())];
+        for (label, list, sep) in [
+            ("行", &self.rows, " › "),
+            ("列", &self.columns, " › "),
+            ("值", &self.values, "、"),
+            ("筛选", &self.filters, "、"),
+        ] {
+            if !list.is_empty() {
+                parts.push(format!("{label} {}", list.join(sep)));
+            }
+        }
+        parts.push(if self.refresh_on_open {
+            "Excel 打开时刷新，格子是空的或旧的".into()
+        } else {
+            "格子是上次刷新时存的值".into()
+        });
+        if self.linked {
+            parts.push("连着切片器、日程表或数据透视图，这张表和数据源那张表都不能增删行列".into());
+        }
         format!(
-            "透视表「{}」{}（数据源 {}；格子是上次刷新时存的值；这张表和数据源那张表都不能增删行列）",
+            "透视表「{}」{}（{}）",
             self.name,
             self.area,
-            self.source.text()
+            parts.join("；")
         )
     }
 }
@@ -129,10 +190,7 @@ pub(crate) fn outline_text(tables: &[TableInfo], pivots: &[PivotInfo], locked: b
         if locked {
             out.push_str(&format!("；{}，这张表只能改格子、不能增删行列", t.text()));
         } else {
-            out.push_str(&format!(
-                "；{}，能加行删行，不能在它的列中间增删列",
-                t.text()
-            ));
+            out.push_str(&format!("；{}", t.text()));
         }
     }
     for p in pivots {
@@ -158,6 +216,7 @@ pub(crate) struct TableColumn {
 /// 一个表格对象部件（`xl/tables/tableN.xml`）里读写要用的东西。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TableXml {
+    /// 公式里用的名字：`displayName`（没有时用 `name` 属性）。改名时两个属性一起改。
     pub name: String,
     pub display_name: String,
     pub area: Area,
@@ -167,6 +226,8 @@ pub(crate) struct TableXml {
     pub columns: Vec<TableColumn>,
     /// `tableType`：`worksheet`（普通的）、`queryTable`（连着外部数据）、`xml`。
     pub kind: String,
+    /// `tableStyleInfo` 的样式名。
+    pub style: Option<String>,
 }
 
 impl TableXml {
@@ -185,6 +246,7 @@ impl TableXml {
                 .filter(|c| c.formula.is_some())
                 .map(|c| c.name.clone())
                 .collect(),
+            style: self.style.clone(),
         }
     }
 }
@@ -202,16 +264,23 @@ pub(crate) fn parse_table(xml: &str) -> Option<TableXml> {
                 let num = |k: &str, default: u32| {
                     attr(&e, k).map_or(Some(default), |v| v.trim().parse::<u32>().ok())
                 };
-                let name = attr(&e, "name").or_else(|| attr(&e, "displayName"))?;
+                // 公式里用的是 displayName；`name` 属性只在没有 displayName 时顶上
+                let display = attr(&e, "displayName").or_else(|| attr(&e, "name"))?;
                 table = Some(TableXml {
-                    display_name: attr(&e, "displayName").unwrap_or_else(|| name.clone()),
-                    name,
+                    name: display.clone(),
+                    display_name: display,
                     area: Area::parse(&attr(&e, "ref")?)?,
                     header: num("headerRowCount", 1)?,
                     totals: num("totalsRowCount", 0)?,
                     columns: vec![],
                     kind: attr(&e, "tableType").unwrap_or_else(|| "worksheet".into()),
+                    style: None,
                 });
+            }
+            Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "tableStyleInfo" => {
+                if let Some(t) = table.as_mut() {
+                    t.style = attr(&e, "name").filter(|n| !n.is_empty());
+                }
             }
             Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "tableColumn" => {
                 table.as_mut()?.columns.push(TableColumn {
@@ -241,40 +310,219 @@ pub(crate) fn parse_table(xml: &str) -> Option<TableXml> {
     })
 }
 
-/// 透视表定义部件的名字和位置（`location ref`）。
-pub(crate) fn parse_pivot(xml: &str) -> Option<(String, Area)> {
+/// 透视表定义部件里概况要的：名字、位置、筛选占几行，行、列、筛选字段（缓存字段的号，`-2` 是「数值」），
+/// 值字段的显示名。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PivotXml {
+    pub name: String,
+    pub area: Area,
+    pub pages: u32,
+    pub rows: Vec<i64>,
+    pub cols: Vec<i64>,
+    pub filters: Vec<i64>,
+    pub values: Vec<String>,
+}
+
+/// 解析透视表定义部件；没有名字、位置的交 `None`。
+pub(crate) fn parse_pivot(xml: &str) -> Option<PivotXml> {
     let mut r = Reader::from_str(xml);
-    let mut name = None;
+    let mut out = PivotXml {
+        name: String::new(),
+        area: Area::parse("A1")?,
+        pages: 0,
+        rows: vec![],
+        cols: vec![],
+        filters: vec![],
+        values: vec![],
+    };
+    let (mut name, mut area) = (None, None);
+    let mut list = "";
     loop {
         match r.read_event().ok()? {
             Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
                 "pivotTableDefinition" => name = attr(&e, "name"),
-                "location" => return Some((name?, Area::parse(&attr(&e, "ref")?)?)),
+                "location" => {
+                    area = Area::parse(&attr(&e, "ref")?);
+                    out.pages = attr(&e, "rowPageCount")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                }
+                "rowFields" => list = "rows",
+                "colFields" => list = "cols",
+                "field" => {
+                    let x = attr(&e, "x").and_then(|v| v.parse().ok());
+                    match (list, x) {
+                        ("rows", Some(x)) => out.rows.push(x),
+                        ("cols", Some(x)) => out.cols.push(x),
+                        _ => {}
+                    }
+                }
+                "pageField" => {
+                    if let Some(x) = attr(&e, "fld").and_then(|v| v.parse().ok()) {
+                        out.filters.push(x);
+                    }
+                }
+                "dataField" => out.values.push(attr(&e, "name").unwrap_or_default()),
                 _ => {}
             },
-            Event::Eof => return None,
+            Event::End(e) if matches!(e.local_name().as_ref(), "rowFields" | "colFields") => {
+                list = ""
+            }
+            Event::Eof => break,
             _ => {}
         }
     }
+    out.name = name?;
+    out.area = area?;
+    Some(out)
 }
 
-/// 透视缓存定义里的数据源（`worksheetSource`）。
-pub(crate) fn parse_cache_source(xml: &str) -> PivotSource {
+/// 透视缓存定义里概况要的：数据源（`worksheetSource`）、字段名、是不是打开时刷新。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct CacheXml {
+    pub source: PivotSource,
+    pub fields: Vec<String>,
+    pub refresh: bool,
+}
+
+pub(crate) fn parse_cache(xml: &str) -> CacheXml {
     let mut r = Reader::from_str(xml);
+    let mut out = CacheXml::default();
+    let mut found = false;
     loop {
         match r.read_event() {
-            Ok(Event::Start(e) | Event::Empty(e))
-                if e.local_name().as_ref() == "worksheetSource" =>
-            {
-                return PivotSource {
-                    sheet: attr(&e, "sheet"),
-                    range: attr(&e, "ref"),
-                    name: attr(&e, "name"),
-                };
-            }
-            Ok(Event::Eof) | Err(_) => return PivotSource::default(),
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "pivotCacheDefinition" => {
+                    out.refresh = matches!(attr(&e, "refreshOnLoad").as_deref(), Some("1" | "true"))
+                }
+                "worksheetSource" if !found => {
+                    found = true;
+                    let external = e
+                        .attributes()
+                        .flatten()
+                        .any(|a| a.key.local_name().as_ref() == "id");
+                    out.source = PivotSource {
+                        sheet: attr(&e, "sheet"),
+                        range: attr(&e, "ref"),
+                        name: attr(&e, "name"),
+                        kind: if external { "external" } else { "range" }.into(),
+                        refers_to: None,
+                    };
+                    if external {
+                        out.source.sheet = None;
+                        out.source.range = None;
+                        out.source.name = None;
+                    }
+                }
+                "cacheField" => out.fields.push(attr(&e, "name").unwrap_or_default()),
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
+    }
+    if !found {
+        out.source.kind = "external".into();
+    }
+    out
+}
+
+/// 连着数据透视图（图表的 `c:pivotSource` 写着 `[文件]表!透视表名`）、切片器、日程表（缓存里的
+/// `pivotTable name`）的透视表名字。`names` 是包里的部件名，`text` 读一个部件。
+pub(crate) fn linked_pivots(
+    names: &[String],
+    text: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut out = vec![];
+    for n in names {
+        let low = n.to_lowercase();
+        if low.contains("_rels") || !low.ends_with(".xml") {
+            continue;
+        }
+        let chart = low.starts_with("xl/charts/chart");
+        let cache = low.starts_with("xl/slicercaches/") || low.starts_with("xl/timelinecaches/");
+        if !chart && !cache {
+            continue;
+        }
+        let Some(xml) = text(n) else { continue };
+        if chart && !xml.contains("pivotSource") {
+            continue;
+        }
+        let mut r = Reader::from_str(&xml);
+        let mut in_source = false;
+        loop {
+            match r.read_event() {
+                Ok(Event::Start(e)) if e.local_name().as_ref() == "pivotSource" => in_source = true,
+                Ok(Event::End(e)) if e.local_name().as_ref() == "pivotSource" => in_source = false,
+                Ok(Event::Start(e)) if in_source && e.local_name().as_ref() == "name" => {
+                    let end = e.to_end().into_owned();
+                    if let Ok(t) = r.read_text(end.name()) {
+                        let t = crate::xml::unescape_text(&t);
+                        out.push(t.rsplit('!').next().unwrap_or(&t).to_string());
+                    }
+                }
+                Ok(Event::Start(e) | Event::Empty(e))
+                    if cache && e.local_name().as_ref() == "pivotTable" =>
+                {
+                    out.extend(attr(&e, "name"));
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 表格对象上的切片器：每个切片器缓存（`xl/slicerCaches/`）里的 `tableSlicerCache` 交 (表格 `id`, 列 `id`)。
+/// `names` 是包里的部件名，`text` 读一个部件。
+pub(crate) fn table_slicers(
+    names: &[String],
+    text: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(u32, u32)> {
+    let mut out = vec![];
+    for n in names {
+        let low = n.to_lowercase();
+        if !low.starts_with("xl/slicercaches/") || low.contains("_rels") || !low.ends_with(".xml") {
+            continue;
+        }
+        let Some(xml) = text(n) else { continue };
+        let mut r = Reader::from_str(&xml);
+        loop {
+            match r.read_event() {
+                Ok(Event::Start(e) | Event::Empty(e))
+                    if e.local_name().as_ref() == "tableSlicerCache" =>
+                {
+                    let num = |k: &str| attr(&e, k).and_then(|v| v.trim().parse::<u32>().ok());
+                    if let (Some(t), Some(c)) = (num("tableId"), num("column")) {
+                        out.push((t, c));
+                    }
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 写名字的数据源是表格对象还是定义的名称（名称写出指向哪）。
+pub(crate) fn source_kind(
+    source: &mut PivotSource,
+    tables: &[String],
+    names: &[crate::objects::DefinedName],
+) {
+    let Some(name) = &source.name else { return };
+    let low = name.to_lowercase();
+    if tables.iter().any(|t| t.to_lowercase() == low) {
+        source.kind = "table".into();
+    } else if let Some(d) = names
+        .iter()
+        .filter(|d| d.name.to_lowercase() == low)
+        .min_by_key(|d| d.sheet.is_some())
+    {
+        source.kind = "defined_name".into();
+        source.refers_to = Some(d.refers_to.clone());
     }
 }
 
@@ -295,20 +543,43 @@ pub(crate) fn of_sheet(
                 }
             }
             "pivotTable" => {
-                let Some((name, area)) = text(target).as_deref().and_then(parse_pivot) else {
+                let Some(p) = text(target).as_deref().and_then(parse_pivot) else {
                     continue;
                 };
-                let source = rels_of(target)
+                let cache_part = rels_of(target)
                     .into_iter()
                     .find(|(k, _)| k == "pivotCacheDefinition")
-                    .and_then(|(_, cache)| text(&cache))
-                    .map(|x| parse_cache_source(&x))
-                    .unwrap_or_default();
+                    .map(|(_, cache)| cache);
+                let cache = cache_part
+                    .as_deref()
+                    .and_then(text)
+                    .map(|x| parse_cache(&x))
+                    .unwrap_or_else(|| CacheXml {
+                        source: PivotSource {
+                            kind: "external".into(),
+                            ..PivotSource::default()
+                        },
+                        ..CacheXml::default()
+                    });
+                let names = |xs: &[i64]| -> Vec<String> {
+                    xs.iter()
+                        .filter_map(|&x| usize::try_from(x).ok())
+                        .filter_map(|x| cache.fields.get(x).cloned())
+                        .collect()
+                };
                 pivots.push(PivotInfo {
-                    name,
+                    name: p.name.clone(),
                     sheet: sheet.to_string(),
-                    area,
-                    source,
+                    area: p.area,
+                    rows: names(&p.rows),
+                    columns: names(&p.cols),
+                    values: p.values.clone(),
+                    filters: names(&p.filters),
+                    refresh_on_open: cache.refresh,
+                    pages: p.pages,
+                    linked: false,
+                    source: cache.source.clone(),
+                    cache: cache_part,
                 });
             }
             _ => {}
@@ -532,13 +803,16 @@ mod tests {
     #[test]
     fn a_pivot_and_its_cache_source() {
         let pivot = r#"<pivotTableDefinition xmlns="x" name="透视1" cacheId="1"><location ref="A3:B7" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>"#;
+        let p = parse_pivot(pivot).unwrap();
         assert_eq!(
-            parse_pivot(pivot),
-            Some(("透视1".into(), Area::parse("A3:B7").unwrap()))
+            (p.name.as_str(), p.area),
+            ("透视1", Area::parse("A3:B7").unwrap())
         );
-        let cache = r#"<pivotCacheDefinition xmlns="x"><cacheSource type="worksheet"><worksheetSource ref="A1:C9" sheet="数据"/></cacheSource></pivotCacheDefinition>"#;
-        assert_eq!(parse_cache_source(cache).text(), "表「数据」A1:C9");
+        let cache = r#"<pivotCacheDefinition xmlns="x" refreshOnLoad="1"><cacheSource type="worksheet"><worksheetSource ref="A1:C9" sheet="数据"/></cacheSource><cacheFields count="1"><cacheField name="甲"/></cacheFields></pivotCacheDefinition>"#;
+        let c = parse_cache(cache);
+        assert_eq!(c.source.text(), "表「数据」A1:C9");
+        assert!(c.refresh && c.fields == ["甲"] && c.source.kind == "range");
         let named = r#"<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource name="明细"/></cacheSource></pivotCacheDefinition>"#;
-        assert_eq!(parse_cache_source(named).text(), "「明细」");
+        assert_eq!(parse_cache(named).source.text(), "「明细」");
     }
 }

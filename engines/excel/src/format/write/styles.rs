@@ -297,6 +297,16 @@ impl StyleSheet {
         self.dxfs.intern(node)
     }
 
+    /// 透视表的值字段用：格式码 → numFmtId（同 `fmt_id`）。
+    pub(super) fn number_format(&mut self, code: &str) -> u32 {
+        self.fmt_id(code)
+    }
+
+    /// 加了自定义格式。
+    pub(super) fn added_formats(&self) -> bool {
+        self.fmts.len() > self.fmts_read
+    }
+
     /// 格式码 → numFmtId：已有的自定义格式同码的用它，再认内置的，都没有就新加一个（164 起不撞）。
     fn fmt_id(&mut self, code: &str) -> u32 {
         if let Some((id, _)) = self.fmts.iter().find(|(_, c)| c == code) {

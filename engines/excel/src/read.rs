@@ -188,7 +188,7 @@ fn markdown_head(cols: &[String]) -> String {
     )
 }
 
-fn markdown_line(row: u32, hidden: bool, cells: &[String]) -> String {
+pub(crate) fn markdown_line(row: u32, hidden: bool, cells: &[String]) -> String {
     format!(
         "| {row}{} | {} |",
         if hidden { "（隐藏的行）" } else { "" },
@@ -210,7 +210,7 @@ fn table_text(s: &str) -> String {
 }
 
 /// `table` 视图里一格：只写值；没存结果的公式写「（待 Excel 重算）」。
-fn table_cell(c: &Cell) -> String {
+pub(crate) fn table_cell(c: &Cell) -> String {
     let v = c.display();
     if c.formula.is_some() && c.stale && v.is_empty() {
         "（待 Excel 重算）".into()

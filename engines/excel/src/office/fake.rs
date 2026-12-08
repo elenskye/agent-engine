@@ -32,7 +32,153 @@ pub(super) fn recalc(copy: &[u8], open: &Open<'_>) -> Result<Vec<u8>> {
         wb,
         workbook.replace("fullCalcOnLoad=\"1\"", "fullCalcOnLoad=\"0\""),
     );
-    repack(copy, job, open.cancel)
+    let out = repack(copy, job, open.cancel)?;
+    refresh_pivots(&out, open)
+}
+
+/// 透视表：只刷新最简单的（打开时刷新的缓存、数据源是表加范围或表格对象，一个行字段，没有列字段、筛选、
+/// 分组，一个求和或计数的值字段），照紧凑布局写「行标签 | 显示名」、每个值一行（按数据源里出现的先后）、
+/// 「总计」，改 `location`。别的留着不刷新（测「没刷新出来」那条路）。引擎本身从不汇总。
+fn refresh_pivots(bytes: &[u8], open: &Open<'_>) -> Result<Vec<u8>> {
+    use crate::edit::ooxml::{Put, put_cells};
+    use crate::xml::patch::parse;
+    let pkg = Package::open(bytes, open.limits.max_part)?;
+    let book = crate::Book::open(bytes, open)?;
+    let mut cells: Vec<(String, u32, u32, Put)> = vec![];
+    let mut job = Repack::default();
+    for sheet in pkg.sheets(open.cancel)? {
+        let Some(part) = &sheet.part else { continue };
+        for rel in pkg.rels(part)? {
+            if rel.external || rel.kind != "pivotTable" {
+                continue;
+            }
+            let Some(xml) = pkg.read(&rel.target)? else {
+                continue;
+            };
+            let Some(cache) = pkg
+                .rels(&rel.target)?
+                .into_iter()
+                .find(|r| r.kind == "pivotCacheDefinition")
+            else {
+                continue;
+            };
+            let Some(cxml) = pkg.read(&cache.target)? else {
+                continue;
+            };
+            let (Some(pt), Some(c)) = (parse(&xml), parse(&cxml)) else {
+                continue;
+            };
+            let count = |list: &str| pt.child(list).map_or(0, |l| l.children.len());
+            if c.attr("refreshOnLoad") != Some("1")
+                || count("rowFields") != 1
+                || count("colFields") != 0
+                || count("pageFields") != 0
+                || count("dataFields") != 1
+                || cxml.contains("fieldGroup")
+            {
+                continue;
+            }
+            let field = |list: &str, key: &str| -> Option<usize> {
+                pt.child(list)?.children.first()?.attr(key)?.parse().ok()
+            };
+            let (Some(row_f), Some(data_f)) = (field("rowFields", "x"), field("dataFields", "fld"))
+            else {
+                continue;
+            };
+            let data = pt.child("dataFields").and_then(|d| d.children.first());
+            let shown = data
+                .and_then(|d| d.attr("name"))
+                .unwrap_or_default()
+                .to_string();
+            let counting = data.and_then(|d| d.attr("subtotal")) == Some("count");
+            if data
+                .and_then(|d| d.attr("subtotal"))
+                .is_some_and(|s| s != "count")
+            {
+                continue;
+            }
+            // 数据源：表加范围，或表格对象（按名字找）
+            let Some(ws) = c.path(&["cacheSource", "worksheetSource"]) else {
+                continue;
+            };
+            let found = match (ws.attr("sheet"), ws.attr("ref"), ws.attr("name")) {
+                (Some(s), Some(r), None) => crate::addr::Area::parse(r).map(|a| (s.to_string(), a)),
+                (None, None, Some(n)) => book.tables().into_iter().find_map(|t| {
+                    t.name.eq_ignore_ascii_case(n).then(|| {
+                        let mut a = t.area;
+                        a.last_row -= t.totals_row as u32;
+                        (t.sheet.clone(), a)
+                    })
+                }),
+                _ => None,
+            };
+            let Some((src_sheet, area)) = found else {
+                continue;
+            };
+            let Ok(src) = book.sheet(&src_sheet) else {
+                continue;
+            };
+            let mut keys: Vec<(String, f64)> = vec![];
+            for r in area.first_row + 1..=area.last_row {
+                let key = src
+                    .cell(area.first_col + row_f as u32, r)
+                    .map(|x| x.display())
+                    .unwrap_or_default();
+                let v = src.cell(area.first_col + data_f as u32, r);
+                let add = match v.map(|x| &x.value) {
+                    _ if counting => v.is_some_and(|x| !x.display().is_empty()) as u8 as f64,
+                    Some(crate::Value::Number(x)) => *x,
+                    _ => 0.0,
+                };
+                match keys.iter_mut().find(|(k, _)| *k == key) {
+                    Some(k) => k.1 += add,
+                    None => keys.push((key, add)),
+                }
+            }
+            let Some(loc) = pt.child("location") else {
+                continue;
+            };
+            let Some((c0, r0)) = loc
+                .attr("ref")
+                .and_then(|r| r.split(':').next())
+                .and_then(parse_cell)
+            else {
+                continue;
+            };
+            let name = sheet.name.clone();
+            cells.push((name.clone(), c0, r0, Put::Text("行标签".into())));
+            cells.push((name.clone(), c0 + 1, r0, Put::Text(shown)));
+            let mut total = 0.0;
+            for (i, (k, v)) in keys.iter().enumerate() {
+                let r = r0 + 1 + i as u32;
+                cells.push((name.clone(), c0, r, Put::Text(k.clone())));
+                cells.push((name.clone(), c0 + 1, r, Put::Number(*v)));
+                total += v;
+            }
+            let last = r0 + 1 + keys.len() as u32;
+            cells.push((name.clone(), c0, last, Put::Text("总计".into())));
+            cells.push((name, c0 + 1, last, Put::Number(total)));
+            let old = loc.tag(&xml);
+            let new_ref = format!(
+                "{}:{}",
+                crate::addr::cell_name(c0, r0),
+                crate::addr::cell_name(c0 + 1, last)
+            );
+            let tag = old.replacen(
+                &format!("ref=\"{}\"", loc.attr("ref").unwrap_or_default()),
+                &format!("ref=\"{new_ref}\""),
+                1,
+            );
+            job.replaced
+                .insert(rel.target.clone(), xml.replacen(old, &tag, 1));
+        }
+    }
+    if cells.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    job.replaced
+        .extend(put_cells(bytes, open.limits.max_part, open.cancel, cells)?);
+    repack(bytes, job, open.cancel)
 }
 
 /// 一格在原文里的位置和要用的东西。

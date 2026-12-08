@@ -22,9 +22,15 @@ pub enum Office {
     Fake,
 }
 
-/// 全量重算一份副本，交回 Excel 另存的 .xlsx 字节（算好的值在里面）。
-pub(crate) fn recalc(office: Office, bytes: &[u8], open: &Open<'_>) -> Result<Vec<u8>> {
-    let (ext, copy) = prepared(bytes, open, false)?;
+/// 全量重算一份副本，交回 Excel 另存的 .xlsx 字节（算好的值在里面）。`fresh` 是这一批引擎新建或改过、
+/// 要 Excel 刷新的透视缓存部件（`fresh_caches`）；别的缓存一律不刷新。
+pub(crate) fn recalc(
+    office: Office,
+    bytes: &[u8],
+    open: &Open<'_>,
+    fresh: &[String],
+) -> Result<Vec<u8>> {
+    let (ext, copy) = prepared(bytes, open, false, fresh)?;
     match office {
         Office::Excel => excel::recalc(ext, &copy, open),
         #[cfg(feature = "samples")]
@@ -40,7 +46,7 @@ pub(crate) fn print(
     open: &Open<'_>,
     sheets: &[String],
 ) -> Result<Vec<Option<Vec<u8>>>> {
-    let (ext, copy) = prepared(bytes, open, true)?;
+    let (ext, copy) = prepared(bytes, open, true, &[])?;
     match office {
         Office::Excel => excel::print(ext, &copy, open, sheets),
         #[cfg(feature = "samples")]
@@ -65,12 +71,13 @@ fn prepared<'a>(
     bytes: &'a [u8],
     open: &Open<'_>,
     pages: bool,
+    fresh: &[String],
 ) -> Result<(&'static str, Cow<'a, [u8]>)> {
     check_format(bytes, open, pages)?;
     let format = sniff(bytes, open.name)?;
     let ext = match format {
         Format::Xlsx | Format::Xlsm => {
-            return Ok(("xlsx", Cow::Owned(for_excel(bytes, open, pages)?)));
+            return Ok(("xlsx", Cow::Owned(for_excel(bytes, open, pages, fresh)?)));
         }
         Format::Xls => "xls",
         Format::Xlsb => "xlsb",
@@ -122,8 +129,9 @@ const OTHER_MAINS: [&str; 3] = [
 ];
 
 /// .xlsx、.xlsm 的副本：去掉计算链、打开时全量重算；去掉 VBA 工程，主部件改成普通工作簿的类型；
-/// 外部链接不更新、数据连接打开时不刷新（不联网、不弹提示）。有 Excel 4.0 宏表、对话框表的不借。
-fn for_excel(bytes: &[u8], open: &Open<'_>, pages: bool) -> Result<Vec<u8>> {
+/// 外部链接不更新、数据连接和透视缓存打开时不刷新（不联网、不弹提示）；只有 `fresh` 里、数据源在本工作簿的
+/// 透视缓存留着刷新。有 Excel 4.0 宏表、对话框表的不借。
+fn for_excel(bytes: &[u8], open: &Open<'_>, pages: bool, fresh: &[String]) -> Result<Vec<u8>> {
     let pkg = Package::open(bytes, open.limits.max_part)?;
     if pkg.names.iter().any(|n| {
         let low = n.to_ascii_lowercase();
@@ -135,8 +143,8 @@ fn for_excel(bytes: &[u8], open: &Open<'_>, pages: bool) -> Result<Vec<u8>> {
     let wb_rels = rels_of(&wb);
     let mut job = Repack::default();
     let rels = pkg.rels(&wb)?;
-    let workbook = pkg.read(&wb)?.ok_or_else(crate::pkg::damaged)?;
-    let mut workbook = crate::edit::ooxml::recalc(&workbook);
+    let original = pkg.read(&wb)?.ok_or_else(crate::pkg::damaged)?;
+    let mut workbook = crate::edit::ooxml::recalc(&original);
     if rels.iter().any(|r| r.kind == "externalLink") {
         workbook = links_never_update(&workbook);
     }
@@ -172,6 +180,14 @@ fn for_excel(bytes: &[u8], open: &Open<'_>, pages: bool) -> Result<Vec<u8>> {
                 continue;
             }
             if let Some(xml) = pkg.read(name)? {
+                // 这一批新建、改过的透视缓存，数据源在本工作簿里的留着「打开时刷新」：只在本机算，`recalc`
+                // 才读得到刷新后的透视表。原来就设着刷新的照旧关掉：刷新出来更大会弹「是否替换」框
+                if low.contains("pivotcachedefinition")
+                    && fresh.iter().any(|f| f.eq_ignore_ascii_case(name))
+                    && local_pivot_cache(&xml, &original)
+                {
+                    continue;
+                }
                 let quiet = no_refresh_on_load(&xml);
                 if quiet != xml {
                     job.replaced.insert(name.clone(), quiet);
@@ -298,7 +314,71 @@ fn links_never_update(xml: &str) -> String {
     )
 }
 
-/// 数据连接、查询表、透视缓存打开时不刷新。
+/// 透视缓存的数据源是本工作簿里的格子（`cacheSource type="worksheet"`，`worksheetSource` 不指外部的工作簿；
+/// 数据源是定义的名称时，名称的公式里没有外部引用 `[1]表!…`）。`workbook` 是工作簿部件。
+fn local_pivot_cache(xml: &str, workbook: &str) -> bool {
+    let Some(root) = crate::xml::patch::parse(xml) else {
+        return false;
+    };
+    let Some(src) = root.child("cacheSource") else {
+        return false;
+    };
+    let Some(w) = src.child("worksheetSource") else {
+        return false;
+    };
+    if src.attr("type").unwrap_or("worksheet") != "worksheet"
+        || w.attrs.iter().any(|(k, _)| k.ends_with(":id") || k == "id")
+    {
+        return false;
+    }
+    match w.attr("name") {
+        Some(n) => !defined_formulas(workbook, n)
+            .iter()
+            .any(|f| f.contains('[')),
+        None => true,
+    }
+}
+
+/// 工作簿里叫 `name` 的定义的名称的公式（不分大小写）。
+fn defined_formulas(workbook: &str, name: &str) -> Vec<String> {
+    let Some(root) = crate::xml::patch::parse(workbook) else {
+        return vec![];
+    };
+    root.child("definedNames")
+        .map(|d| {
+            d.kids("definedName")
+                .filter(|x| {
+                    x.attr("name")
+                        .is_some_and(|n| n.to_lowercase() == name.to_lowercase())
+                })
+                .map(|x| x.text(workbook))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 新文件里这一批引擎新建或改过、设成打开时刷新的透视缓存部件：原文件里没有，或字节变了。
+pub(crate) fn fresh_caches(old: &[u8], new: &[u8], open: &Open<'_>) -> Vec<String> {
+    let max = open.limits.max_part;
+    let (Ok(a), Ok(b)) = (Package::open(old, max), Package::open(new, max)) else {
+        return vec![];
+    };
+    b.names
+        .iter()
+        .filter(|n| {
+            let low = n.to_ascii_lowercase();
+            low.contains("pivotcachedefinition") && !low.contains("_rels")
+        })
+        .filter(|n| {
+            let now = b.read(n).ok().flatten().unwrap_or_default();
+            let flag = crate::xml::patch::parse(&now)
+                .is_some_and(|r| matches!(r.attr("refreshOnLoad"), Some("1" | "true")));
+            flag && a.read(n).ok().flatten().is_none_or(|was| was != now)
+        })
+        .cloned()
+        .collect()
+}
+
 fn no_refresh_on_load(xml: &str) -> String {
     xml.replace("refreshOnLoad=\"1\"", "refreshOnLoad=\"0\"")
         .replace("refreshOnLoad=\"true\"", "refreshOnLoad=\"0\"")
@@ -325,8 +405,10 @@ mod excel {
     /// 每段脚本的时限（脚本里的 `with timeout` 比它短一点）。
     const LIMIT: Duration = Duration::from_secs(300);
 
-    /// 等这份副本出现在 Excel 里（最多一分钟），每张工作表算两遍（跨表引用按先后算不全时补一遍）。
+    /// 等这份副本出现在 Excel 里（最多一分钟），刷新要刷新的透视表，每张工作表算两遍（跨表引用按先后算不全时补一遍）。
     /// 打开时已经全量重算（.xlsx 要求了），.xls 这类靠这两遍。
+    // 脚本打开的工作簿不照 refreshOnLoad 刷新透视表：这里逐张 `refresh table`，只刷缓存带「打开时刷新」的
+    // （副本里只有这一轮新建、改过且数据源在本工作簿的留着它，见 `for_excel`）；不用 `refresh all`，免得连外部数据。
     const READY: &str = r#"on run argv
 set bookName to item 1 of argv
 tell application "Microsoft Excel"
@@ -338,6 +420,15 @@ end repeat
 if not (exists workbook bookName) then return "missing"
 set b to workbook bookName
 set n to count of worksheets of b
+repeat with i from 1 to n
+set k to count of pivot tables of worksheet i of b
+repeat with j from 1 to k
+set p to pivot table j of worksheet i of b
+try
+if refresh on file open of (pivot cache of p) then refresh table p
+end try
+end repeat
+end repeat
 repeat 2 times
 repeat with i from 1 to n
 calculate (worksheet i of b)
@@ -501,7 +592,7 @@ mod tests {
         #[cfg(feature = "samples")]
         {
             let xlsm = crate::samples::macro_xlsm();
-            let out = for_excel(&xlsm, &Open::new("a.xlsm"), true).unwrap();
+            let out = for_excel(&xlsm, &Open::new("a.xlsm"), true, &[]).unwrap();
             assert_eq!(sniff(&out, "a.xlsx").unwrap(), Format::Xlsx);
             let pkg = Package::open(&out, u64::MAX).unwrap();
             assert!(pkg.actual("xl/vbaProject.bin").is_none());
@@ -515,7 +606,7 @@ mod tests {
             );
 
             let budget = crate::samples::budget_xlsx();
-            let out = for_excel(&budget, &Open::new("b.xlsx"), false).unwrap();
+            let out = for_excel(&budget, &Open::new("b.xlsx"), false, &[]).unwrap();
             let pkg = Package::open(&out, u64::MAX).unwrap();
             assert!(pkg.actual("xl/calcChain.xml").is_none());
             assert!(
@@ -532,7 +623,7 @@ mod tests {
     #[test]
     fn an_excel_saved_copy_changes_only_what_it_must() {
         let original = std::fs::read("samples/fixed/kinds.xlsx").unwrap();
-        let out = for_excel(&original, &Open::new("kinds.xlsx"), false).unwrap();
+        let out = for_excel(&original, &Open::new("kinds.xlsx"), false, &[]).unwrap();
         let read = |b: &[u8]| -> std::collections::BTreeMap<String, Vec<u8>> {
             let mut z = zip::ZipArchive::new(std::io::Cursor::new(b.to_vec())).unwrap();
             (0..z.len())
@@ -573,6 +664,71 @@ mod tests {
         );
     }
 
+    /// 审核第 8 条：只有这一批新建、改过的透视缓存留着打开时刷新；原来就设着刷新、这一批没动的关掉。
+    #[cfg(feature = "samples")]
+    #[test]
+    fn only_fresh_pivot_caches_refresh_in_excel() {
+        use crate::edit::{AddRows, Change, Edit, edit};
+        let cache = "xl/pivotCache/pivotCacheDefinition1.xml";
+        let open = Open::new("账.xlsx");
+        // 原文件里按地区的缓存本来就设着刷新
+        let mut z =
+            zip::ZipArchive::new(std::io::Cursor::new(crate::samples::ledger_xlsx())).unwrap();
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            let mut text = vec![];
+            std::io::Read::read_to_end(&mut f, &mut text).unwrap();
+            if name == cache {
+                text = String::from_utf8(text)
+                    .unwrap()
+                    .replacen("r:id=\"rId1\"", "r:id=\"rId1\" refreshOnLoad=\"1\"", 1)
+                    .into_bytes();
+            }
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut w, &text).unwrap();
+        }
+        let old = w.finish().unwrap().into_inner();
+        let flag = |bytes: &[u8], fresh: &[String]| -> String {
+            let copy = for_excel(bytes, &open, false, fresh).unwrap();
+            let pkg = Package::open(&copy, u64::MAX).unwrap();
+            let xml = pkg.read(cache).unwrap().unwrap();
+            crate::xml::patch::parse(&xml)
+                .unwrap()
+                .attr("refreshOnLoad")
+                .unwrap_or_default()
+                .to_string()
+        };
+        // 不碰数据源：哪份缓存都不算新的，原有的刷新关掉
+        let request = Edit {
+            changes: vec![Change {
+                sheet: "汇总".into(),
+                cell: "D1".into(),
+                value: "x".into(),
+            }],
+            ..Edit::default()
+        };
+        let new = edit(&old, &open, &request).unwrap().bytes.unwrap();
+        let fresh = fresh_caches(&old, &new, &open);
+        assert!(fresh.is_empty(), "{fresh:?}");
+        assert_eq!(flag(&new, &fresh), "0");
+        // 数据源扩了一行：两份缓存都是这一批改的，留着刷新
+        let request = Edit {
+            add_rows: vec![AddRows {
+                sheet: "流水".into(),
+                after: 13,
+                rows: vec![vec!["2026-05-02".into(), "华南".into()]],
+            }],
+            ..Edit::default()
+        };
+        let new = edit(&old, &open, &request).unwrap().bytes.unwrap();
+        let fresh = fresh_caches(&old, &new, &open);
+        assert_eq!(fresh.len(), 2, "{fresh:?}");
+        assert_eq!(flag(&new, &fresh), "1");
+    }
+
     #[test]
     fn external_links_are_never_updated() {
         assert_eq!(
@@ -595,6 +751,41 @@ mod tests {
             no_refresh_on_load(r#"<connection refreshOnLoad="1"/>"#),
             r#"<connection refreshOnLoad="0"/>"#
         );
+        let cache = |src: &str| {
+            format!(
+                r#"<pivotCacheDefinition xmlns="m" xmlns:r="r" refreshOnLoad="1">{src}</pivotCacheDefinition>"#
+            )
+        };
+        let wb = r#"<workbook><definedNames><definedName name="外面">[1]表!$A$1:$C$4</definedName><definedName name="里面">表!$A$1:$C$4</definedName></definedNames></workbook>"#;
+        assert!(local_pivot_cache(
+            &cache(
+                r#"<cacheSource type="worksheet"><worksheetSource ref="A1:C4" sheet="数据"/></cacheSource>"#
+            ),
+            wb
+        ));
+        assert!(local_pivot_cache(
+            &cache(r#"<cacheSource type="worksheet"><worksheetSource name="销售"/></cacheSource>"#),
+            wb
+        ));
+        assert!(local_pivot_cache(
+            &cache(r#"<cacheSource type="worksheet"><worksheetSource name="里面"/></cacheSource>"#),
+            wb
+        ));
+        // 名称指着外部的工作簿：当外部
+        assert!(!local_pivot_cache(
+            &cache(r#"<cacheSource type="worksheet"><worksheetSource name="外面"/></cacheSource>"#),
+            wb
+        ));
+        assert!(!local_pivot_cache(
+            &cache(
+                r#"<cacheSource type="worksheet"><worksheetSource ref="A1:C4" sheet="S" r:id="rId1"/></cacheSource>"#
+            ),
+            wb
+        ));
+        assert!(!local_pivot_cache(
+            &cache(r#"<cacheSource type="external" connectionId="1"/>"#),
+            wb
+        ));
     }
 
     /// 带 Excel 4.0 宏表的不借；模板改成普通工作簿的类型。
@@ -624,14 +815,16 @@ mod tests {
         };
         let open = Open::new("k.xlsx");
         let macro_sheet = with("xl/macrosheets/sheet1.xml", None);
-        let e = for_excel(&macro_sheet, &open, false).unwrap_err();
+        let e = for_excel(&macro_sheet, &open, false, &[]).unwrap_err();
         assert_eq!(e.kind(), "cannot_recalc_format");
         assert_eq!(
-            for_excel(&macro_sheet, &open, true).unwrap_err().kind(),
+            for_excel(&macro_sheet, &open, true, &[])
+                .unwrap_err()
+                .kind(),
             "cannot_print_format"
         );
         let template = with("", Some((PLAIN_MAIN, OTHER_MAINS[1])));
-        let out = for_excel(&template, &open, false).unwrap();
+        let out = for_excel(&template, &open, false, &[]).unwrap();
         let types = Package::open(&out, u64::MAX)
             .unwrap()
             .content_types()
@@ -643,7 +836,7 @@ mod tests {
     fn old_formats_with_macros_are_refused() {
         let mut xls = std::fs::read("samples/fixed/kinds.xls").unwrap();
         let open = Open::new("k.xls");
-        assert!(prepared(&xls, &open, false).is_ok());
+        assert!(prepared(&xls, &open, false, &[]).is_ok());
         // OLE 目录里出现 VBA 工程的名字
         let name: Vec<u8> = "_VBA_PROJECT_CUR"
             .encode_utf16()
@@ -651,7 +844,7 @@ mod tests {
             .collect();
         xls.extend_from_slice(&name);
         assert_eq!(
-            prepared(&xls, &open, false).unwrap_err().kind(),
+            prepared(&xls, &open, false, &[]).unwrap_err().kind(),
             "cannot_recalc_format"
         );
     }
@@ -661,7 +854,7 @@ mod tests {
         let csv = b"a,b\n1,2\n";
         let open = Open::new("a.csv");
         assert_eq!(
-            recalc(Office::Excel, csv, &open).unwrap_err().kind(),
+            recalc(Office::Excel, csv, &open, &[]).unwrap_err().kind(),
             "cannot_recalc_format"
         );
         assert_eq!(

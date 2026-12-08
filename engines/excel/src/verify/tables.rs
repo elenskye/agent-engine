@@ -12,28 +12,39 @@ use std::collections::HashMap;
 
 /// 一个表格对象部件里要比的东西。
 #[derive(Debug, Clone, PartialEq)]
-struct Part {
-    path: String,
-    xml: String,
-    name: String,
+pub(super) struct Part {
+    pub(super) path: String,
+    pub(super) xml: String,
+    pub(super) name: String,
     /// (首列, 首行, 末列, 末行)。
-    area: (u32, u32, u32, u32),
-    header: u32,
-    totals: u32,
-    columns: Vec<String>,
+    pub(super) area: (u32, u32, u32, u32),
+    pub(super) header: u32,
+    pub(super) totals: u32,
+    pub(super) columns: Vec<String>,
     /// 每列在汇总行有没有汇总函数（`totalsRowFunction` 不是 `none`）。
-    totals_fn: Vec<bool>,
+    pub(super) totals_fn: Vec<bool>,
     /// (第几列（从 0 起）, 公式, 是不是数组公式)。
-    formulas: Vec<(usize, String, bool)>,
+    pub(super) formulas: Vec<(usize, String, bool)>,
     /// 筛选、排序这些里面的范围：(元素名, 范围)，照部件里的先后。
-    inner: Vec<(String, (u32, u32, u32, u32))>,
+    pub(super) inner: Vec<(String, (u32, u32, u32, u32))>,
+    /// 表格 `id`、`name` 属性（`name` 字段是公式里用的 `displayName`）、样式名。
+    pub(super) id: u32,
+    pub(super) attr_name: String,
+    pub(super) style: Option<String>,
+    /// 每列的 `id`、汇总行的标签和函数（`totalsRowLabel`、`totalsRowFunction`）。
+    pub(super) col_ids: Vec<u32>,
+    pub(super) totals_label: Vec<Option<String>>,
+    pub(super) totals_func: Vec<Option<String>>,
+    /// `tableType`（没写是 `worksheet`）、筛选条件的列（`filterColumn colId`，照先后）。
+    pub(super) kind: String,
+    pub(super) filter_ids: Vec<u32>,
 }
 
 /// 一份工作簿里的表格对象：(小写的表名, 部件)，和读部件时每个部件的大小上限。
-pub(super) struct Tables(Vec<(String, Part)>, u64);
+pub(super) struct Tables(pub(super) Vec<(String, Part)>, pub(super) u64);
 
 /// OOXML 字符串里的 `_xHHHH_` 换回字（`_x005F_` 是字面的下划线）：列名里的换行这样存。
-fn decoded(s: &str) -> String {
+pub(super) fn decoded(s: &str) -> String {
     let mut out = String::new();
     let mut units: Vec<u16> = vec![];
     let mut rest = s;
@@ -83,6 +94,8 @@ fn parse(path: String, xml: String) -> Option<Part> {
     let mut part: Option<Part> = None;
     let (mut columns, mut formulas, mut inner) = (vec![], vec![], vec![]);
     let mut totals_fn = vec![];
+    let (mut col_ids, mut labels, mut funcs, mut style) = (vec![], vec![], vec![], None);
+    let mut filter_ids = vec![];
     loop {
         match r.read_event().ok()? {
             Event::Start(e) | Event::Empty(e) => {
@@ -95,7 +108,8 @@ fn parse(path: String, xml: String) -> Option<Part> {
                         part = Some(Part {
                             path: path.clone(),
                             xml: String::new(),
-                            name: value(&e, "name")?,
+                            // 公式里用 displayName，没有时用 name 属性
+                            name: value(&e, "displayName").or_else(|| value(&e, "name"))?,
                             area: area(&value(&e, "ref")?)?,
                             header: count("headerRowCount", 1)?,
                             totals: count("totalsRowCount", 0)?,
@@ -103,6 +117,14 @@ fn parse(path: String, xml: String) -> Option<Part> {
                             totals_fn: vec![],
                             formulas: vec![],
                             inner: vec![],
+                            id: value(&e, "id").and_then(|v| v.parse().ok()).unwrap_or(0),
+                            attr_name: value(&e, "name").unwrap_or_default(),
+                            style: None,
+                            col_ids: vec![],
+                            totals_label: vec![],
+                            totals_func: vec![],
+                            kind: value(&e, "tableType").unwrap_or_else(|| "worksheet".into()),
+                            filter_ids: vec![],
                         });
                     }
                     "tableColumn" => {
@@ -110,6 +132,15 @@ fn parse(path: String, xml: String) -> Option<Part> {
                         totals_fn.push(
                             value(&e, "totalsRowFunction").is_some_and(|f| f.trim() != "none"),
                         );
+                        col_ids.push(value(&e, "id").and_then(|v| v.parse().ok()).unwrap_or(0));
+                        labels.push(value(&e, "totalsRowLabel"));
+                        funcs.push(value(&e, "totalsRowFunction").filter(|f| f != "none"));
+                    }
+                    "filterColumn" => {
+                        filter_ids.push(value(&e, "colId")?.parse().ok()?);
+                    }
+                    "tableStyleInfo" => {
+                        style = value(&e, "name").filter(|n| !n.is_empty());
                     }
                     "calculatedColumnFormula" => {
                         let array = matches!(value(&e, "array").as_deref(), Some("1" | "true"));
@@ -136,6 +167,11 @@ fn parse(path: String, xml: String) -> Option<Part> {
     part.totals_fn = totals_fn;
     part.formulas = formulas;
     part.inner = inner;
+    part.style = style;
+    part.col_ids = col_ids;
+    part.totals_label = labels;
+    part.totals_func = funcs;
+    part.filter_ids = filter_ids;
     Some(part)
 }
 
@@ -185,12 +221,131 @@ impl Tables {
         rows
     }
 
+    /// 这一批表格对象里的列怎么变（照请求自己算，0015「列名的规矩」）：改表头格子 = 改列名，表格里面（含
+    /// 紧挨着最后一列右边）加的列定下列名，删的列去掉。`request` 里写进表头的值换成写下去的列名（`'` 开头的字），
+    /// 后面算格子照它算。
+    pub(super) fn columns(
+        &self,
+        request: &mut crate::edit::Edit,
+        sheets: &[calamine::Sheet],
+    ) -> Result<Cols> {
+        let mut cols = Cols::default();
+        for (sheet, t) in &self.0 {
+            let list = t
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(k, n)| ColWant {
+                    from: Some(t.area.0 + k as u32),
+                    name: decoded(n),
+                })
+                .collect();
+            cols.wants.insert(t.path.clone(), list);
+            cols.areas.push((sheet.clone(), t.name.clone(), t.area));
+        }
+        for change in &mut request.changes {
+            let sheet = super::resolve(sheets, &change.sheet)?;
+            let (col, row) = crate::addr::parse_cell(&change.cell).ok_or(Error::VerifyFailed)?;
+            let Some((_, t)) = self.0.iter().find(|(s, t)| {
+                *s == sheet
+                    && t.header > 0
+                    && t.area.1 == row
+                    && (t.area.0..=t.area.2).contains(&col)
+            }) else {
+                continue;
+            };
+            let list = cols.wants.get_mut(&t.path).ok_or(Error::VerifyFailed)?;
+            let k = list
+                .iter()
+                .position(|c| c.from == Some(col))
+                .ok_or(Error::VerifyFailed)?;
+            let others: Vec<String> = list
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != k)
+                .map(|(_, c)| c.name.clone())
+                .collect();
+            let name = fresh_names(&[header_text(&change.value)], &others).remove(0);
+            change.value = format!("'{name}");
+            if name != list[k].name {
+                cols.renames
+                    .push((t.name.clone(), list[k].name.clone(), name.clone()));
+                list[k].name = name;
+            }
+        }
+        for add in &mut request.add_cols {
+            let sheet = super::resolve(sheets, &add.sheet)?;
+            let after = super::column(&add.after).ok_or(Error::VerifyFailed)?;
+            for (_, t) in self
+                .0
+                .iter()
+                .filter(|(s, t)| *s == sheet && t.kind == "worksheet")
+            {
+                if !(t.area.0 <= after && after <= t.area.2) {
+                    continue;
+                }
+                let header = (t.header > 0).then_some(t.area.1);
+                let given: Vec<Option<String>> = add
+                    .cols
+                    .iter()
+                    .map(|c| match header {
+                        Some(r) if r >= add.from_row => c
+                            .get((r - add.from_row) as usize)
+                            .and_then(|v| header_text(v)),
+                        _ => None,
+                    })
+                    .collect();
+                let list = cols.wants.get_mut(&t.path).ok_or(Error::VerifyFailed)?;
+                let taken: Vec<String> = list.iter().map(|c| c.name.clone()).collect();
+                let names = fresh_names(&given, &taken);
+                if let Some(r) = header {
+                    if add.from_row > r {
+                        let pad = (add.from_row - r) as usize;
+                        for c in &mut add.cols {
+                            let mut v = vec![String::new(); pad];
+                            v.append(c);
+                            *c = v;
+                        }
+                        add.from_row = r;
+                    }
+                    let at = (r - add.from_row) as usize;
+                    for (c, n) in add.cols.iter_mut().zip(&names) {
+                        if c.len() <= at {
+                            c.resize(at + 1, String::new());
+                        }
+                        c[at] = format!("'{n}");
+                    }
+                }
+                let at = list
+                    .iter()
+                    .position(|c| c.from == Some(after))
+                    .ok_or(Error::VerifyFailed)?
+                    + 1;
+                let fresh = names.into_iter().map(|name| ColWant { from: None, name });
+                list.splice(at..at, fresh);
+            }
+        }
+        for delete in &request.delete_cols {
+            let sheet = super::resolve(sheets, &delete.sheet)?;
+            for letters in &delete.cols {
+                let col = super::column(letters).ok_or(Error::VerifyFailed)?;
+                for (_, t) in self.0.iter().filter(|(s, _)| *s == sheet) {
+                    if let Some(list) = cols.wants.get_mut(&t.path) {
+                        list.retain(|c| c.from != Some(col));
+                    }
+                }
+            }
+        }
+        Ok(cols)
+    }
+
     /// 新文件里的表格对象和照请求算出来的一样吗；表头格子和列名对得上、汇总行里有汇总函数的格子没动
     /// （`original`、`output` 是 calamine 读的新旧两份）。
     pub(super) fn check(
         &self,
         after: &[u8],
         plan: &Plan<'_>,
+        want: &Cols,
         original: &mut Workbook<'_>,
         output: &mut Workbook<'_>,
         cancel: Option<&crate::Cancel>,
@@ -205,57 +360,131 @@ impl Tables {
                 return Err(Error::VerifyFailed);
             };
             let (rows, cols) = (plan.rows(sheet), plan.cols(sheet));
-            if rows.is_none() && cols.is_none() {
+            if rows.is_none() && cols.is_none() && want.renames.is_empty() {
                 if new.xml != old.xml {
                     return Err(Error::VerifyFailed);
                 }
                 continue;
             }
-            let want = |range: (u32, u32, u32, u32)| -> Option<(u32, u32, u32, u32)> {
+            let wants = want.wants.get(&old.path).ok_or(Error::VerifyFailed)?;
+            // 紧挨着表格最后一列右边加的列扩进表格（表格、筛选、排序停在最后一列的）。
+            let grow = cols
+                .filter(|_| old.kind == "worksheet")
+                .and_then(|c| c.inserts.iter().find(|(a, _)| *a == old.area.2).copied());
+            let col_span = |a: u32, b: u32, whole: bool| -> Option<(u32, u32)> {
+                let Some(c) = cols else { return Some((a, b)) };
+                let x = c.place(c.alive_from(At::Old(a))?)?;
+                let mut y = c.place(c.alive_until(At::Old(b))?)?;
+                if let (true, true, Some((after, n))) = (whole, b == old.area.2, grow) {
+                    y = y.max(c.place(At::New(after, n - 1))?);
+                }
+                (x <= y).then_some((x, y))
+            };
+            let span = |range: (u32, u32, u32, u32), whole: bool| -> Option<(u32, u32, u32, u32)> {
                 let (c1, r1, c2, r2) = range;
                 let (r1, r2) = match rows {
                     Some(rows) => expected_rows(old, rows, r1, r2)?,
                     None => (r1, r2),
                 };
-                let (c1, c2) = match cols {
-                    Some(cols) => (cols.place(At::Old(c1))?, cols.place(At::Old(c2))?),
-                    None => (c1, c2),
-                };
+                let (c1, c2) = col_span(c1, c2, whole)?;
                 Some((c1, r1, c2, r2))
             };
-            let inner: Option<Vec<_>> = old
-                .inner
+            // 删掉的列上的排序条件去掉，一条不剩时连 sortState 去掉。
+            let gone = |c: u32| cols.is_some_and(|l| l.is_deleted(c));
+            let mut inner: Vec<Option<Ranged>> = vec![];
+            let mut state: Option<(usize, usize, usize)> = None;
+            let close = |inner: &mut Vec<Option<Ranged>>, state: Option<(usize, usize, usize)>| {
+                if let Some((at, all, dead)) = state
+                    && all > 0
+                    && all == dead
+                {
+                    inner[at] = None;
+                }
+            };
+            for (k, a) in &old.inner {
+                match k.as_str() {
+                    "sortState" => {
+                        close(&mut inner, state);
+                        state = Some((inner.len(), 0, 0));
+                    }
+                    "sortCondition" => {
+                        if let Some(s) = &mut state {
+                            s.1 += 1;
+                            if gone(a.0) {
+                                s.2 += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let moved = span(*a, k != "sortCondition").ok_or(Error::VerifyFailed)?;
+                inner.push(Some((k.clone(), moved)));
+            }
+            close(&mut inner, state);
+            let inner: Vec<_> = inner.into_iter().flatten().collect();
+            let place_of = |orig: u32| wants.iter().position(|c| c.from == Some(orig));
+            let filters: Option<Vec<u32>> = old
+                .filter_ids
                 .iter()
-                .map(|(k, a)| want(*a).map(|a| (k.clone(), a)))
+                .map(|id| Some(place_of(old.area.0 + id).map(|p| p as u32)))
+                .collect::<Option<Vec<Option<u32>>>>()
+                .map(|v| v.into_iter().flatten().collect());
+            let renamed = |f: &str| {
+                let mut f = f.to_string();
+                for (t, o, n) in &want.renames {
+                    f = super::structured::renamed_column(&f, t, Some(&old.name), o, n);
+                }
+                normalized(&f)
+            };
+            let formulas: Vec<(usize, String, bool)> = old
+                .formulas
+                .iter()
+                .filter_map(|(k, f, arr)| {
+                    let at = place_of(old.area.0 + *k as u32)?;
+                    Some((at, renamed(f), *arr))
+                })
                 .collect();
-            let same = Some(new.area) == want(old.area)
-                && Some(&new.inner) == inner.as_ref()
-                && (
-                    new.name.as_str(),
-                    new.header,
-                    new.totals,
-                    &new.columns,
-                    &new.formulas,
-                ) == (
-                    old.name.as_str(),
-                    old.header,
-                    old.totals,
-                    &old.columns,
-                    &old.formulas,
-                );
+            let got_formulas: Vec<(usize, String, bool)> = new
+                .formulas
+                .iter()
+                .map(|(k, f, arr)| (*k, normalized(f), *arr))
+                .collect();
+            let totals_fn: Vec<bool> = wants
+                .iter()
+                .map(|c| {
+                    c.from
+                        .is_some_and(|o| old.totals_fn[(o - old.area.0) as usize])
+                })
+                .collect();
+            let names: Vec<String> = new.columns.iter().map(|c| decoded(c)).collect();
+            let expected: Vec<&String> = wants.iter().map(|c| &c.name).collect();
+            let mut ids = new.col_ids.clone();
+            ids.sort_unstable();
+            ids.dedup();
+            let same = Some(new.area) == span(old.area, true)
+                && new.inner == inner
+                && Some(&new.filter_ids) == filters.as_ref()
+                && names.iter().collect::<Vec<_>>() == expected
+                && ids.len() == new.col_ids.len()
+                && formulas == got_formulas
+                && new.totals_fn == totals_fn
+                && (new.name.as_str(), new.header, new.totals, &new.style)
+                    == (old.name.as_str(), old.header, old.totals, &old.style);
             if !same {
                 return Err(Error::VerifyFailed);
             }
         }
-        self.cells(&now, plan, original, output, cancel)
+        self.cells(&now, plan, want, original, output, cancel)
     }
 
-    /// 表头格子的字和列名一样（原文件里一样的，改完也要一样）；汇总行里有汇总函数的那几格的值没变，
-    /// 这张表没增删行列时公式也没变。
+    /// 表头格子的字和列名一样（原文件里一样的、改了名的、新加的列，改完都要一样）；汇总行里有汇总函数的那几格
+    /// 的值没变，这张表没增删行列、没改列名时公式也没变。
     fn cells(
         &self,
         now: &Tables,
         plan: &Plan<'_>,
+        want: &Cols,
         original: &mut Workbook<'_>,
         output: &mut Workbook<'_>,
         cancel: Option<&crate::Cancel>,
@@ -286,12 +515,23 @@ impl Tables {
                 read.insert(sheet.clone(), pair);
             }
             let (a, b) = &read[sheet];
-            let moved = plan.rows(sheet).is_some() || plan.cols(sheet).is_some();
-            for (k, name) in old.columns.iter().enumerate() {
-                let (oc, nc) = (old.area.0 + k as u32, new.area.0 + k as u32);
+            let moved = plan.rows(sheet).is_some()
+                || plan.cols(sheet).is_some()
+                || !want.renames.is_empty();
+            let wants = want.wants.get(&old.path).ok_or(Error::VerifyFailed)?;
+            for (j, w) in wants.iter().enumerate() {
+                let nc = new.area.0 + j as u32;
+                let Some(oc) = w.from else {
+                    if new.header > 0 && text(b, (new.area.1, nc)).as_ref() != Some(&w.name) {
+                        return Err(Error::VerifyFailed);
+                    }
+                    continue;
+                };
+                let k = (oc - old.area.0) as usize;
+                let renamed = w.name != decoded(&old.columns[k]);
                 if old.header > 0
-                    && text(a, (old.area.1, oc)) == Some(decoded(name))
-                    && text(b, (new.area.1, nc)) != Some(decoded(&new.columns[k]))
+                    && (renamed || text(a, (old.area.1, oc)) == Some(decoded(&old.columns[k])))
+                    && text(b, (new.area.1, nc)).as_ref() != Some(&w.name)
                 {
                     return Err(Error::VerifyFailed);
                 }
@@ -316,6 +556,62 @@ impl Tables {
         }
         Ok(())
     }
+}
+
+/// 表格对象里一列改完的样子：从原来的第几列来（新加的是 `None`），列名。
+#[derive(Debug, Clone)]
+pub(super) struct ColWant {
+    pub(super) from: Option<u32>,
+    pub(super) name: String,
+}
+
+/// 这一批表格对象的列：改的名、每个表格（部件）改完的列、每个表格原来在哪（认公式在哪个表格里）。
+#[derive(Debug, Default)]
+pub(super) struct Cols {
+    /// (表格名, 旧列名, 新列名)，照先后。
+    pub(super) renames: Vec<(String, String, String)>,
+    pub(super) wants: HashMap<String, Vec<ColWant>>,
+    /// (小写的表名, 表格名, 原来的范围)。
+    pub(super) areas: Vec<TableArea>,
+}
+
+/// 表格对象里带范围的一个元素：(元素名, 范围)。
+type Ranged = (String, (u32, u32, u32, u32));
+/// 表格对象在哪：(小写的表名, 表格名, (首列, 首行, 末列, 末行))。
+pub(super) type TableArea = (String, String, (u32, u32, u32, u32));
+
+/// 写进表头的一格当列名的字：`'` 开头的去掉 `'`；空的交 `None`（起「列N」）。
+fn header_text(value: &str) -> Option<String> {
+    let v = value.trim();
+    let v = v.strip_prefix('\'').unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// 一批新列名（自己的一份）：给了字的照字，不分大小写和 `taken`、前面定的重名时加 2、3……（也不和这一批别处
+/// 给的字撞）；没给的起「列N」。
+fn fresh_names(given: &[Option<String>], taken: &[String]) -> Vec<String> {
+    let low = |s: &str| s.to_lowercase();
+    let mut used: Vec<String> = taken.iter().map(|t| low(t)).collect();
+    let wanted: Vec<String> = given.iter().flatten().map(|g| low(g)).collect();
+    let mut out = vec![];
+    for g in given {
+        let free =
+            |n: &String, used: &[String]| !used.contains(&low(n)) && !wanted.contains(&low(n));
+        let name = match g {
+            Some(b) if !used.contains(&low(b)) => b.clone(),
+            Some(b) => (2..)
+                .map(|k| format!("{b}{k}"))
+                .find(|n| free(n, &used))
+                .unwrap_or_default(),
+            None => (1..)
+                .map(|k| format!("列{k}"))
+                .find(|n| free(n, &used))
+                .unwrap_or_default(),
+        };
+        used.push(low(&name));
+        out.push(name);
+    }
+    out
 }
 
 /// 在原来第 `after` 行后加的行在表格 `t` 里面吗。
@@ -345,7 +641,7 @@ fn expected_rows(t: &Part, rows: &Rows, a: u32, b: u32) -> Option<(u32, u32)> {
 }
 
 /// 公式里有没有 `A1`、`A1:B2`、`3:5` 这样的普通引用（自己扫：跳过字符串、方括号里的结构化引用、函数名）。
-fn has_plain_refs(formula: &str) -> bool {
+pub(super) fn has_plain_refs(formula: &str) -> bool {
     let chars: Vec<char> = formula.chars().collect();
     let mut i = 0;
     while i < chars.len() {

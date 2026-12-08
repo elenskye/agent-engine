@@ -2,9 +2,9 @@
 //! 先后规则见 [`SheetEdit`]；只交回核对过的新文件。写入在 `sheets/`，独立核对在 `verify::compare_sheets`。
 
 mod layout;
-mod names;
+pub(crate) mod names;
 pub(crate) mod refs;
-mod scan;
+pub(crate) mod scan;
 mod write;
 
 use crate::edit::EditResult;
@@ -94,6 +94,15 @@ impl SheetEdit {
 }
 
 /// 预览或执行一批工作表的改动。预览也生成文件并核对，只是不交字节。
+/// 新建几张空表（`excel_table` 放新透视表用）：只写，不核对（调用方自己核对整批）。
+pub(crate) fn add_blank(bytes: &[u8], open: &Open<'_>, add: Vec<AddSheet>) -> Result<EditResult> {
+    let req = SheetEdit {
+        add,
+        ..SheetEdit::default()
+    };
+    write::apply(bytes, &req, open)
+}
+
 pub fn edit(bytes: &[u8], open: &Open<'_>, request: &SheetEdit) -> Result<EditResult> {
     if let Some(cancel) = open.cancel {
         cancel.check()?;

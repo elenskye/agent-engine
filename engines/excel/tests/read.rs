@@ -147,7 +147,8 @@ fn what_keeps_rows_fixed() {
             vec![],
             // 表格对象不挡增删行（1.1.0），列在概况的表格对象里。
             vec![],
-            vec![Fixed::Pivot],
+            // 透视表跟着增删行列挪（1.2.0），只有连着切片器、日程表、数据透视图的才挡
+            vec![],
             vec![Fixed::Extension],
             vec![]
         ]

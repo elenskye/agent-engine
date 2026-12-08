@@ -17,16 +17,20 @@ pub(crate) mod format;
 mod links;
 mod names;
 mod notes;
+mod pivots;
 mod pkg;
 mod read;
 mod req;
 mod sheets;
+mod structured;
+mod table;
 mod tables;
 mod tail;
 pub use charts::charts;
 pub use format::compare as compare_format;
 pub use read::{Problem, against_calamine};
 pub use sheets::compare_sheets;
+pub use table::table;
 
 fn close(a: f64, b: f64) -> bool {
     a == b || (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
@@ -145,25 +149,66 @@ fn expect_cell(
     text(v)
 }
 
-/// 比公式用的写法：去掉开头的 `=`、字符串外的空白，字符串外一律大写，去掉 `_xlfn.` 这类前缀。
+/// 比公式用的写法：去掉开头的 `=`、字符串外的空白，字符串外一律大写，去掉 `_xlfn.` 这类前缀。最里层方括号
+/// 里的列名（结构化引用、外部工作簿编号）原样留着，只差大小写、空格的列名也算不一样；`#` 起头的特殊项照样统一。
 fn normalized(formula: &str) -> String {
     let formula = formula.trim_start().strip_prefix('=').unwrap_or(formula);
+    let chars: Vec<char> = formula.chars().collect();
     let mut out = String::with_capacity(formula.len());
     let mut quoted = false;
-    for c in formula.chars() {
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
         if c == '"' {
             quoted = !quoted;
         }
         if quoted || c == '"' {
             out.push(c);
-        } else if !c.is_whitespace() {
+            k += 1;
+            continue;
+        }
+        if c == '['
+            && let Some(end) = leaf_end(&chars, k)
+        {
+            let inner: String = chars[k + 1..end].iter().collect();
+            out.push('[');
+            if inner.trim_start().starts_with('#') {
+                out.extend(
+                    inner
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .flat_map(char::to_uppercase),
+                );
+            } else {
+                out.push_str(&inner);
+            }
+            out.push(']');
+            k = end + 1;
+            continue;
+        }
+        if !c.is_whitespace() {
             out.extend(c.to_uppercase());
         }
+        k += 1;
     }
     for prefix in ["_XLFN.", "_XLWS.", "_XLUDF.", "_XLPM."] {
         out = out.replace(prefix, "");
     }
     out
+}
+
+/// `chars[at]` 的 `[` 到配对的 `]`，中间没有别的 `[`（`'` 转义下一个字）：最里层的一段。
+fn leaf_end(chars: &[char], at: usize) -> Option<usize> {
+    let mut k = at + 1;
+    while k < chars.len() {
+        match chars[k] {
+            '\'' => k += 2,
+            '[' => return None,
+            ']' => return Some(k),
+            _ => k += 1,
+        }
+    }
+    None
 }
 
 fn check_contents(expected: Contents, mut actual: Contents) -> Result<()> {
@@ -356,9 +401,34 @@ struct Plan<'a> {
     added_cols: AddedCols<'a>,
     /// 工作簿里定义的名称：小写的 `foo:bar` 和它们同名时不当整列。
     names: Vec<String>,
+    /// 表格对象改的列名：(表格名, 旧列名, 新列名)；表格对象原来在哪：(小写的表名, 表格名, 范围)。
+    renames: Vec<(String, String, String)>,
+    areas: Vec<tables::TableArea>,
 }
 
 impl Plan<'_> {
+    /// 换算好的公式再跟着改列名。`here`、`at` 是公式原来所在的表和 (行, 列)，认它在哪个表格对象里
+    /// （不带表名的 `[@列]` 指那个表格）。
+    fn renamed(&self, formula: String, here: Option<&str>, at: Option<(u32, u32)>) -> String {
+        if self.renames.is_empty() {
+            return formula;
+        }
+        let own = here.zip(at).and_then(|(s, (row, col))| {
+            let s = s.to_lowercase();
+            self.areas
+                .iter()
+                .find(|(sh, _, a)| {
+                    *sh == s && (a.0..=a.2).contains(&col) && (a.1..=a.3).contains(&row)
+                })
+                .map(|(_, n, _)| n.as_str())
+        });
+        let mut f = formula;
+        for (t, o, n) in &self.renames {
+            f = structured::renamed_column(&f, t, own, o, n);
+        }
+        f
+    }
+
     fn rows(&self, sheet: &str) -> Option<&Rows> {
         self.sheets.get(&sheet.to_lowercase())
     }
@@ -769,7 +839,13 @@ pub fn compare(
         .iter()
         .map(|(n, _)| n.clone())
         .collect();
-    let plan = batch(request, &sheets, names)?;
+    // 表格对象里的列（改列名、加列删列）：写进表头的值换成写下去的列名，后面照换过的请求算
+    let mut asked = request.clone();
+    let columns = tables.columns(&mut asked, &sheets)?;
+    let request = &asked;
+    let mut plan = batch(request, &sheets, names)?;
+    plan.renames = columns.renames.clone();
+    plan.areas = columns.areas.clone();
     names_match(&original, &output, &plan)?;
     // 填充、排序要比样式：自己读表 XML。
     let xml = if request.fill.is_empty() && request.sort.is_empty() {
@@ -805,7 +881,8 @@ pub fn compare(
     )?;
     // 增删行列时：图表的引用、drawing 里的锚点跟着挪（verify/charts.rs）。
     if !plan.sheets.is_empty() || !plan.cols.is_empty() {
-        let shift = |f: &str| normalized(&moved(f, &plan, &Where::nowhere()));
+        let shift =
+            |f: &str| normalized(&plan.renamed(moved(f, &plan, &Where::nowhere()), None, None));
         let place = |sheet: &str, row: bool, n: u32| {
             let lines = if row {
                 plan.rows(sheet)
@@ -819,7 +896,45 @@ pub fn compare(
         };
         charts::follows(before, after, &shift, &normalized, &place, open)?;
     }
-    tables.check(after, &plan, &mut original, &mut output, open.cancel)
+    // 透视表的位置、数据源跟着挪，数据源变了的缓存打开时刷新（verify/pivots.rs）。
+    {
+        let shift = |f: &str| moved(f, &plan, &Where::nowhere());
+        let grow = |f: &str| {
+            moved(
+                f,
+                &plan,
+                &Where {
+                    grow: true,
+                    ..Where::nowhere()
+                },
+            )
+        };
+        let names = |book: &Workbook<'_>| book.defined_names().to_vec();
+        let touched: Vec<String> = plan
+            .sheets
+            .keys()
+            .chain(plan.cols.keys())
+            .cloned()
+            .collect();
+        pivots::follows(
+            before,
+            after,
+            &shift,
+            &grow,
+            &normalized,
+            (&names(&original), &names(&output)),
+            &touched,
+            open.limits.max_part,
+        )?;
+    }
+    tables.check(
+        after,
+        &plan,
+        &columns,
+        &mut original,
+        &mut output,
+        open.cancel,
+    )
 }
 
 /// 请求里的表名 → 小写的表名（只有一张表时可以不写）。
@@ -907,6 +1022,8 @@ fn batch<'r>(
         cols: lines(deleted_cols, col_inserts, MAX_COL),
         added_cols,
         names,
+        renames: vec![],
+        areas: vec![],
     })
 }
 
@@ -934,7 +1051,7 @@ fn names_match(original: &Workbook<'_>, output: &Workbook<'_>, plan: &Plan<'_>) 
                     grow: !n.to_ascii_lowercase().starts_with("_xlnm."),
                 },
             );
-            (n, normalized(&f))
+            (n, normalized(&plan.renamed(f, None, None)))
         })
         .collect();
     let actual_names: Vec<(String, String)> = names(output)
@@ -1030,7 +1147,7 @@ impl Sheets<'_> {
                 continue;
             };
             let formula = formula.map(|f| {
-                moved(
+                let f = moved(
                     &f,
                     plan,
                     &Where {
@@ -1041,7 +1158,8 @@ impl Sheets<'_> {
                         own_col: None,
                         grow: true,
                     },
-                )
+                );
+                plan.renamed(f, Some(name), Some((row, col)))
             });
             expected.insert((new_row, new_col), (value, formula));
         }
@@ -1059,7 +1177,7 @@ impl Sheets<'_> {
                             continue;
                         };
                         let formula = formula.map(|f| {
-                            moved(
+                            let f = moved(
                                 &f,
                                 plan,
                                 &Where {
@@ -1070,7 +1188,8 @@ impl Sheets<'_> {
                                     own_col: None,
                                     grow: true,
                                 },
-                            )
+                            );
+                            plan.renamed(f, Some(name), Some((after, c as u32 + 1)))
                         });
                         expected.insert((row, c as u32 + 1), (value, formula));
                     }
@@ -1095,7 +1214,7 @@ impl Sheets<'_> {
                             })
                             .ok_or(Error::VerifyFailed)?;
                         let formula = formula.map(|f| {
-                            moved(
+                            let f = moved(
                                 &f,
                                 plan,
                                 &Where {
@@ -1106,7 +1225,8 @@ impl Sheets<'_> {
                                     own_col: Some((after, count)),
                                     grow: true,
                                 },
-                            )
+                            );
+                            plan.renamed(f, Some(name), Some((from_row + j as u32, after)))
                         });
                         expected.insert((row, col), (value, formula));
                     }

@@ -17,6 +17,12 @@ const WRITERS: &[&str] = &[
     "chart::build",
     "chart::model",
     "chart::pkg",
+    // 表格对象、透视表（`excel_table`）和结构化引用的改写（核对自己的一份在 `verify/structured.rs`）
+    "structured",
+    "table::apply",
+    "table::objects",
+    "table::pivot",
+    "table::names",
     // 写入器用的两棵小元素树
     "xml::patch",
     "xml::tree",
@@ -109,10 +115,11 @@ fn verify_does_not_use_writers() {
         let code = code(&std::fs::read_to_string(file).unwrap());
         let paths = crate_paths(&code);
         for writer in WRITERS {
+            // 只有一段的（`structured`）核对里也有同名的自己那份（`super::structured`），只认 `crate::` 起头的路径
             let hit = paths
                 .iter()
                 .any(|p| p.starts_with(&format!("crate::{writer}")))
-                || code.contains(&format!("{writer}::"));
+                || (writer.contains("::") && code.contains(&format!("{writer}::")));
             if hit {
                 bad.push(format!("{}：{writer}", file.display()));
             }

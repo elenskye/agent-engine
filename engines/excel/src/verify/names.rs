@@ -312,7 +312,7 @@ fn renamed(formula: &str, fate: &Fate<'_>) -> String {
 
 /// 部件里写公式的地方是哪一类。
 #[derive(Clone, Copy, PartialEq)]
-enum Part {
+pub(super) enum Part {
     Sheet,
     Chart,
     Table,
@@ -320,7 +320,7 @@ enum Part {
 }
 
 /// 每张表上的部件：(路径, 哪一类, 在第几张表上)。图表、表格对象跟着第一张走到它的表。
-fn parts(zip: &Zip<'_>) -> Result<Vec<(String, Part, Option<usize>)>> {
+pub(super) fn parts(zip: &Zip<'_>) -> Result<Vec<(String, Part, Option<usize>)>> {
     let mut out: Vec<(String, Part, Option<usize>)> = vec![];
     let mut seen: HashSet<String> = HashSet::new();
     for (i, (_, rel)) in zip.sheets()?.into_iter().enumerate() {

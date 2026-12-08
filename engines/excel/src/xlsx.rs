@@ -480,9 +480,7 @@ impl Xlsx {
                     &text(&rels_of(p), "工作表的关系")?.unwrap_or_default(),
                     dir_of(p),
                 );
-                if srels.iter().any(|r| r.kind == "pivotTable") {
-                    rel_fixed.push(Fixed::Pivot);
-                }
+                // 透视表跟着增删行列走（1.2.0 第 4 期）；连着切片器、日程表、数据透视图的在下面挡。
                 // 备注（旧式）跟着增删行列走（1.2.0），只有新式批注挡。
                 if srels.iter().any(|r| r.kind == "threadedComment") {
                     rel_fixed.push(Fixed::Comments);
@@ -538,6 +536,30 @@ impl Xlsx {
                 tables,
                 pivots,
             });
+        }
+        // 透视表的数据源是哪一种、名称指向哪；连着切片器、日程表、数据透视图的那张表不能增删行列。
+        let table_names: Vec<String> = sheets
+            .iter()
+            .flat_map(|s| {
+                s.tables
+                    .iter()
+                    .flat_map(|t| [t.name.clone(), t.display_name.clone()])
+            })
+            .collect();
+        let all: Vec<String> = lower.values().cloned().collect();
+        let linked = crate::tables::linked_pivots(&all, &|p| text(p, "图表").ok().flatten());
+        for s in &mut sheets {
+            let mut lock = false;
+            for p in &mut s.pivots {
+                crate::tables::source_kind(&mut p.source, &table_names, &names);
+                p.linked = linked
+                    .iter()
+                    .any(|n| n.to_lowercase() == p.name.to_lowercase());
+                lock |= p.linked;
+            }
+            if lock {
+                s.rel_fixed.push(Fixed::Pivot);
+            }
         }
         Ok(Xlsx {
             data,

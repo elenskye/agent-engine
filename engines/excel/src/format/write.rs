@@ -32,6 +32,21 @@ const STYLES_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
 const STYLES_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
 
+/// 透视表值字段的数字格式：格式码 → numFmtId，自定义的登记进样式表。交回 (每个码的编号, 改过的样式表 XML)；
+/// 没有样式表却要登记自定义格式、样式表读不懂时交 `None`。
+pub(crate) fn number_formats(
+    styles: Option<&str>,
+    codes: &[String],
+) -> Option<(Vec<u32>, Option<String>)> {
+    let mut sheet = StyleSheet::parse(styles.map(str::to_string)).ok()?;
+    let ids = codes.iter().map(|c| sheet.number_format(c)).collect();
+    match (sheet.added_formats(), styles) {
+        (false, _) => Some((ids, None)),
+        (true, Some(_)) => Some((ids, Some(sheet.xml()))),
+        (true, None) => None,
+    }
+}
+
 pub(super) fn check(cancel: Option<&Cancel>) -> Result<(), Fail> {
     match cancel {
         Some(c) if c.is_cancelled() => Err(Fail::Engine(Error::Cancelled)),

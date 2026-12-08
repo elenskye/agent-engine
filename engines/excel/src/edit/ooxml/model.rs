@@ -180,9 +180,6 @@ pub(super) fn parse_sheet(
     if !closed {
         return Err(bad());
     }
-    if rels.is_some_and(|x| x.contains("relationships/pivotTable")) {
-        fixed.push("数据透视表");
-    }
     if rels.is_some_and(|x| x.contains("relationships/threadedComment")) {
         fixed.push("新式批注");
     }

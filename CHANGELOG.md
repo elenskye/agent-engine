@@ -40,6 +40,18 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - `Fixed` 多了 `FormControl`（`Fixed` 没标 `#[non_exhaustive]`，穷举 `match` 的调用方要加一支；两个 App 都没 `match` 它）。`Fixed::Comments` 只指新式批注。
 - **修了**：读定义的名称时，名字以多字节字符开头、长过 6 个字节的会在查 `_xlnm.` 时崩（按字节切到字符中间）。
 
+### 第 4 期：表格对象、透视表
+
+决定 `engines/excel/docs/decisions/0015`，做法 `engines/excel/docs/design.md` §7.7。
+
+- **新工具 `excel_table`**：`add_tables`（有表头、没表头、样式、汇总行和每列的汇总）、`edit_tables`（改范围、`to` 改名、换样式、开关汇总行、改汇总）、`delete_tables`（照 Excel 的「转换为区域」：结构化引用换成普通引用，透视表的数据源改成表加范围，筛选藏着的行放出来），`add_pivots`（数据源是表加范围、表格对象、定义的名称；行、列、值字段（求和、计数、平均、最大、最小，显示名、数字格式）、筛选选一个值、日期按年、季度、月分组；放新表或已有表的空地方）、`delete_pivots`（清掉占的格子和跟着它的条件格式，没人用的缓存一起去掉；连着切片器、数据透视图的拒绝），`check_only`、`recalc`。表头格子照列名规矩改写（空的「列N」、重名加数字、数和日期写成字）并提醒；名字照定义的名称的规矩，不和别的表格、名称重名。改名、删表格时整份的格子公式、条件格式、数据验证、计算列、图表、定义的名称里的结构化引用跟着改，预览里一处一行。`edit_tables` 改了透视表数据源（表格对象）的范围，缓存设成打开时刷新。透视表只写定义（缓存设成打开时刷新、不带数据），引擎不汇总；`recalc: true` 借本机 Excel 刷新，结果多一段「透视表（Excel 刷新后）」和 `data.recalc.pivots`。
+- **`excel_edit` 的表格对象**：表格里面（含紧挨着最后一列右边）能加列，`tableColumns`、筛选的 `colId` 跟着改，表头那一格写成列名；能删没人用的列（被结构化引用点名用到、被透视表用着的拒绝，说出前几处；删光列拒绝）；改表头格子就是改列名，结构化引用跟着改（特殊字符照 Excel 加括号、转义），表头写公式拒绝。原来这几样整个拒绝（`0011`）。
+- **`excel_edit` 的透视表**：有透视表的表在透视表上面、左边增删行列时它跟着挪（提醒「透视表「按地区」A3:B7 → A4:B8」），下面、右边的不管，压到它的拒绝；数据源所在的表能增删行列：表加范围的数据源照合计的规矩挪、扩、缩，写成表格对象、名称的跟着它们，变了的缓存设成打开时刷新并提醒；删到数据源表头、删光数据行、删掉用着的字段（含分组字段的底）、在数据源里加没字段名的列、改掉用着的字段的表头拒绝；缓存等刷新（加过列还没在 Excel 里刷新）时删数据源里的列拒绝；数据源认不出范围的（名称指整列、OFFSET，缓存范围写成整列）那张表只能改格子。改了数据源里没用着的列名、表头也设刷新。连着切片器、日程表、数据透视图的透视表照旧挡它所在的表和数据源的表（数据源是表格对象、名称时也挡）。原来有透视表、是透视表数据源的表只能改格子（`0011`）。
+- **借 Excel**：交给 Excel 的副本里，只有这一批新建、改过、数据源在本工作簿的透视缓存保留「打开时刷新」，脚本逐张刷新这些透视表（脚本打开的工作簿 Excel 不照「打开时刷新」刷），`excel_edit`、`excel_table` 的 `recalc` 读回它们刷新后的格子（`data.recalc.pivots`）；原文件里本来等刷新的、`excel_read`、`excel_calc`、`excel_pages` 借 Excel 时都不刷新透视表（免得弹框卡住）。
+- **`excel_outline`**：表格对象多「样式 …」；透视表多行、列、值、筛选字段，数据源写清是表格对象还是名称（名称指向哪），打开时刷新的标出来；有透视表的表、数据源的表不再写「只能改格子」，`fixed` 里的「数据透视表」只剩连着切片器、日程表、数据透视图的。去掉「能加行删行，不能在它的列中间增删列」。`data` 里表格对象、透视表的 `area` 是 `"A1:D5"` 这样的字（原来是四个数的对象），表格对象多 `style`；透视表的 `source` 里没有的项不给（原来给 `null`）。
+- **样本**：`xlsx/ledger.xlsx`（流水、订单表格、汇总、两张透视表）。
+- **engine-excel 的 Rust 接口**：新模块 `table`（`table::table`、`TableRequest`、`AddTable`、`EditTable`、`Total`、`AddPivot`、`DeletePivot` 等）、`verify::table`；`TableInfo` 多 `style`，`TableInfo`、`PivotInfo` 的 `area` 序列化成字；`PivotInfo` 多 `rows`、`columns`、`values`、`filters`、`refresh_on_open`，`PivotSource` 多 `kind`、`refers_to`；`TableRequest` 多 `recalc`，新类型 `table::PivotBack`；`Fixed::Pivot` 只给连着切片器、日程表、数据透视图的透视表；`samples::ledger_xlsx`。
+
 ### App 升级要改什么（到时）
 
 - 读 `engine tools` 的不用改代码：重装 `engine` 后拿到的就是短版。
@@ -48,6 +60,7 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - 测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
 - 把 engine-excel 编进去、类型里写了 `Toolkit<Limits>` 的：改成 `Toolkit<engine_excel::tools::Settings>`。
 - 工具多了 `excel_calc`、`excel_pages`（会在用户屏幕后台开 Excel、页图是附件）：要不要给模型、Pomelo 给不给柚子，到第 7 期接 Pomelo 时定；测试里不想开真 Excel 的用 `toolkit_for(Settings { office: Office::Fake, .. })`（feature `samples`）。
+- 第 4 期：工具多了 `excel_table`；读 `excel_outline` 的 `data.sheets[].tables[].area`、`pivots[].area` 的，从 `{first_col, …}` 改成按 `"A1:D5"` 读；构造 `TableInfo` 的补 `style`，构造 `PivotInfo`、`PivotSource` 的补新字段（`TableRequest`、`PivotSource` 可写 `..Default::default()`）。按「有数据透视表」「只能改格子」认表能不能增删行列的，改看 `fixed`（只剩连着切片器的透视表）。
 - 第 3 期：直接构造 `edit::Edit`、`format::FormatRequest`、`sheets::SheetEdit` 的要补新字段（或写 `..Default::default()`）；`match` 了 `Fixed` 的加 `FormControl`。读 `excel_outline` 的 `fixed` 文字的：备注不再挡增删行列，多了「表单控件」。
 
 ## 1.1.1（2026-12-06）

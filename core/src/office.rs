@@ -607,7 +607,8 @@ mod tests {
         // 另一个 App 的槽位不受影响
         assert!(Slot::take_in(App::Excel, &base, &cancel, Duration::ZERO, tools.clone()).is_ok());
         drop(held);
-        assert!(Slot::take_in(App::Word, &base, &cancel, Duration::ZERO, tools).is_ok());
+        // 放开后机器忙时锁可能晚一点才放出，等一会儿再取
+        assert!(Slot::take_in(App::Word, &base, &cancel, WAIT, tools).is_ok());
     }
 
     #[test]

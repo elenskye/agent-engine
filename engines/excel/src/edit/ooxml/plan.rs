@@ -95,8 +95,8 @@ pub(super) struct Workbook {
     pub(super) date1904: bool,
     /// 图表部件里的 `c:f`：引用到哪张表，那张表就不能增删行。
     pub(super) chart_formulas: Vec<String>,
-    /// 透视缓存的来源表（数据源写成表格对象名、定义的名称的，换成它所在的表）。
-    pub(super) pivot_sources: Vec<String>,
+    /// 透视表和它们的缓存（`pivots.rs`）。
+    pub(super) pivots: Pivots,
     /// 表格对象（`tables.rs`）。
     pub(super) tables: Vec<Table>,
     pub(super) cancel: Option<Cancel>,
@@ -106,6 +106,8 @@ pub(super) struct Workbook {
     pub(super) paths: Paths,
     /// 定义的名称（名字）：小写的 `foo:bar` 和它们同名时不当整列（`formula::with_names`）。
     pub(super) names: Vec<String>,
+    /// 加在表格对象里的列的列名：(表格部件, 在第几列后) → 列名（`columns::table_columns` 定）。
+    pub(super) table_cols: HashMap<(String, u32), Vec<String>>,
 }
 
 /// 新行、新列、新表里的一个值：是公式就查写法，再查它是不是用到了自己。`at` 是这个值写进去后的
@@ -263,31 +265,13 @@ impl Workbook {
             .map(Styles::parse)
             .transpose()?
             .unwrap_or_default();
-        let (mut chart_formulas, mut pivot_sources, mut pivot_names) = (vec![], vec![], vec![]);
-        for (name, pivot) in chart_and_pivot_parts(&pkg)? {
+        let mut chart_formulas = vec![];
+        for (name, _) in chart_and_pivot_parts(&pkg)?.into_iter().filter(|(_, p)| !p) {
             check_cancel(cancel)?;
-            if !pivot {
-                chart_formulas.extend(texts_of(&part(&name)?.unwrap_or_default(), "f")?);
-            } else {
-                let xml = part(&name)?.unwrap_or_default();
-                let mut r = Reader::from_str(xml.as_str());
-                loop {
-                    match r.read_event() {
-                        Ok(Event::Empty(e) | Event::Start(e))
-                            if e.local_name().as_ref() == "worksheetSource" =>
-                        {
-                            pivot_sources.extend(attr(&e, "sheet"));
-                            pivot_names.extend(attr(&e, "name"));
-                        }
-                        Ok(Event::Eof) => break,
-                        Err(_) => return Err(bad().into()),
-                        _ => {}
-                    }
-                }
-            }
+            chart_formulas.extend(texts_of(&part(&name)?.unwrap_or_default(), "f")?);
         }
-        pivot_sources.extend(named_sources(&workbook, &pivot_names, &tables, &sheets));
-        Ok(Workbook {
+        let pivots = read_pivots(&pkg, &workbook, &sheets, &tables, cancel)?;
+        let mut book = Workbook {
             tables,
             sheets,
             strings,
@@ -295,12 +279,15 @@ impl Workbook {
             has_styles: styles_xml.is_some(),
             date1904,
             chart_formulas,
-            pivot_sources,
+            pivots,
             cancel: cancel.cloned(),
             delete_checked: RefCell::default(),
             paths,
             names,
-        })
+            table_cols: HashMap::new(),
+        };
+        book.read_heads();
+        Ok(book)
     }
 
     pub(super) fn sheet_index(&self, want: &str) -> Result<usize, String> {
@@ -486,7 +473,7 @@ impl Workbook {
                 format!("{addr} 在数组公式 {at} 的范围里，不能改")
             });
         }
-        self.check_table_cell(i, (col, row), written)
+        self.check_table_cell(i, (col, row), written, false)
     }
 
     pub(super) fn plan_cell(
@@ -561,7 +548,7 @@ impl Workbook {
             self.date1904,
         )
         .ok();
-        self.check_table_cell(i, (col, row), written.as_ref())?;
+        self.check_table_cell(i, (col, row), written.as_ref(), true)?;
         if let Some(f) = value.trim().strip_prefix('=') {
             let f = formula_for_file(f)?;
             if names_itself(&f, &s.name, col, row) {
@@ -585,8 +572,8 @@ impl Workbook {
         })
     }
 
-    /// 这张表能不能增删行（列，看 `m`）：保护、图表、表格对象、新式批注、表单控件、透视表、扩展条件格式，别处的图表、
-    /// 透视表、扩展规则点到它，或者有公式挪不了。
+    /// 这张表能不能增删行（列，看 `m`）：保护、新式批注、表单控件、扩展条件格式，别处的图表、扩展规则点到它，
+    /// 或者有公式挪不了。表格对象、透视表另查（`check_tables`、`check_pivots`）。
     pub(super) fn check_row_ops(&self, i: usize, m: Shift) -> Result<(), String> {
         let s = &self.sheets[i];
         let verb = m.axis().verb();
@@ -611,16 +598,6 @@ impl Workbook {
                 Ok(_) => {}
                 Err(e) => return Err(format!("图表的数据范围 {f}：{e}")),
             }
-        }
-        if self
-            .pivot_sources
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&s.name))
-        {
-            return Err(format!(
-                "有数据透视表以表「{}」为数据源，{verb}会错位：只能改格子",
-                s.name
-            ));
         }
         if let Some(other) = self
             .sheets
@@ -680,6 +657,7 @@ impl Workbook {
         };
         self.check_row_ops(i, shift)?;
         self.check_tables(i, shift)?;
+        self.check_pivots(i, shift)?;
         if let Some((a, b, c, d)) = s
             .merged
             .iter()
@@ -764,6 +742,7 @@ impl Workbook {
         }
         self.check_once(i, Shift::Delete(&[row]))?;
         self.check_tables(i, Shift::Delete(&[row]))?;
+        self.check_pivots(i, Shift::Delete(&[row]))?;
         if let Some((a, b, c, d)) = s.merged.iter().find(|(_, b, _, d)| row >= *b && row <= *d) {
             return Err(format!(
                 "第 {row} 行有合并的格子（{}{b}:{}{d}），不能删",
@@ -868,6 +847,8 @@ impl Workbook {
         let count = cols.len() as u32;
         self.check_row_ops(i, Shift::InsertCols { after, count })?;
         self.check_tables(i, Shift::InsertCols { after, count })?;
+        self.check_pivots(i, Shift::InsertCols { after, count })?;
+        self.check_pivot_cols(i, after, from_row, cols)?;
         if let Some((a, b, c, d)) = s
             .merged
             .iter()
@@ -940,6 +921,7 @@ impl Workbook {
         let name = col_name(col);
         self.check_once(i, Shift::DeleteCols(&[col]))?;
         self.check_tables(i, Shift::DeleteCols(&[col]))?;
+        self.check_pivots(i, Shift::DeleteCols(&[col]))?;
         if let Some((a, b, c, d)) = s.merged.iter().find(|(a, _, c, _)| col >= *a && col <= *c) {
             return Err(format!(
                 "第 {name} 列有合并的格子（{}{b}:{}{d}），不能删",

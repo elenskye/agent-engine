@@ -6,6 +6,7 @@
 mod batch;
 mod cells;
 mod charts;
+mod columns;
 mod create;
 mod fresh;
 mod legacy;
@@ -13,6 +14,7 @@ mod links;
 mod model;
 mod notes;
 mod parts;
+mod pivots;
 mod plan;
 mod refs;
 mod remarks;
@@ -27,12 +29,14 @@ mod values;
 mod write;
 
 use charts::*;
+use columns::*;
 use create::*;
 use legacy::*;
 use links::*;
 use model::*;
 use notes::*;
 use parts::Parts;
+use pivots::*;
 use plan::*;
 use refs::*;
 use remarks::*;
@@ -90,7 +94,7 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
 
 fn edit_book(
     bytes: &[u8],
-    workbook: Workbook,
+    mut workbook: Workbook,
     request: &Edit,
     open: &Open<'_>,
 ) -> crate::Result<EditResult> {
@@ -493,10 +497,33 @@ fn edit_book(
     if !report.rejected.is_empty() || ops.is_empty() {
         return Ok(report);
     }
+    // 表格对象里的列：定列名、查删列、算改名（0015）
+    let renames = match table_columns(&mut workbook, &mut ops, bytes, open) {
+        Ok((renames, warnings)) => {
+            report.warnings.extend(warnings);
+            renames
+        }
+        Err(why) => {
+            report.rejected.extend(why);
+            return Ok(report);
+        }
+    };
     report.warnings.extend(dropped_warnings(&workbook, &ops));
     report.warnings.extend(ref_warnings(&workbook, &ops));
     report.warnings.extend(note_warnings(&workbook, &ops));
-    let output = apply_edits(bytes, workbook, &ops, open.limits.max_part, cancel);
+    let output = apply_edits(bytes, workbook, &ops, open.limits.max_part, cancel).and_then(
+        |(out, warnings)| {
+            report.warnings.extend(warnings);
+            if renames.is_empty() {
+                return Ok(out);
+            }
+            let (out, lines, warnings) =
+                follow_renames(&out, &renames, open.limits.max_part, cancel)?;
+            report.preview.extend(lines);
+            report.warnings.extend(warnings);
+            Ok(out)
+        },
+    );
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
@@ -539,4 +566,66 @@ pub(crate) fn create(
         }),
         Err(Fail::Engine(e)) => Err(e),
     }
+}
+
+// ---------- 给表格对象的写入器（`crate::table`）用 ----------
+
+/// 直接写进一格的东西。
+pub(crate) enum Put {
+    Text(String),
+    /// 公式（不带 `=`），不存结果。
+    Formula(String),
+    /// 只有假 Excel（`office/fake.rs`）写。
+    #[cfg_attr(not(feature = "samples"), allow(dead_code))]
+    Number(f64),
+    Empty,
+    /// 去掉从这一格到 (列, 行) 那一块的格子（值和样式）。
+    Clear(u32, u32),
+}
+
+/// 在几张表上直接写几格：(表名, 列, 行, 写什么)。不查表格对象、不挪别的，样式留着。交回改过的表部件（部件 → XML）。
+pub(crate) fn put_cells(
+    data: &[u8],
+    max_part: u64,
+    cancel: Option<&Cancel>,
+    cells: Vec<(String, u32, u32, Put)>,
+) -> crate::Result<HashMap<String, String>> {
+    if cells.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut book = Workbook::read(data, max_part, cancel)?;
+    let has_styles = book.has_styles;
+    for (sheet, col, row, put) in cells {
+        let i = book
+            .sheet_index(&sheet)
+            .map_err(|_| Error::Damaged { part: "工作表" })?;
+        let value = match put {
+            Put::Text(t) => Typed::Text(t),
+            Put::Formula(f) => Typed::Formula(f),
+            Put::Number(x) => Typed::Num(x),
+            Put::Empty => Typed::Empty,
+            Put::Clear(c2, r2) => {
+                book.sheets[i].clear((col, row, c2, r2));
+                continue;
+            }
+        };
+        let styles = &mut book.styles;
+        book.sheets[i].put(styles, has_styles, (col, row), value);
+    }
+    Ok(book
+        .sheets
+        .iter()
+        .filter(|s| s.changed)
+        .map(|s| (s.part.clone(), s.xml()))
+        .collect())
+}
+
+/// 工作簿要求 Excel 打开时全量重算。
+pub(crate) fn recalc_on_open(workbook: &str) -> String {
+    with_recalc(workbook)
+}
+
+/// 工作簿关系、内容类型里去掉计算链；没有交 `None`。
+pub(crate) fn drop_calc_chain(xml: &str) -> crate::Result<Option<String>> {
+    without_calc_chain(xml).map_err(|_| Error::Damaged { part: "工作簿" })
 }

@@ -11,6 +11,7 @@ pub(super) fn apply(data: &[u8], ops: &[Op]) -> Result<Vec<u8>, Fail> {
         Limits::default().max_part,
         None,
     )
+    .map(|(out, _)| out)
 }
 
 /// 一张表上的一步移动：插行（带新行的值）、一次删掉几行，插列、一次删掉几列。
@@ -154,10 +155,11 @@ pub(super) fn apply_edits(
     ops: &[Op],
     max_part: u64,
     cancel: Option<&Cancel>,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<(Vec<u8>, Vec<String>), Fail> {
     let pkg = Package::open(data, max_part)?;
     let paths = book.paths.clone();
     let mut workbook = pkg.read(&paths.workbook)?.ok_or_else(bad)?;
+    let workbook_before = workbook.clone();
     let (date1904, has_styles) = (book.date1904, book.has_styles);
     let strings = std::mem::take(&mut book.strings);
     let mut parts = Parts::new(&pkg);
@@ -228,6 +230,7 @@ pub(super) fn apply_edits(
     // 再按和顺序无关的步骤增删行、列。
     let mut done: Vec<(String, Axis, u32, u32)> = vec![];
     let mut follow = Follow::read(&pkg, &book, cancel)?;
+    let mut pivots = PivotFollow::read(&book);
     for step in steps(ops) {
         check_cancel(cancel)?;
         let (sheet, m) = match &step {
@@ -269,6 +272,7 @@ pub(super) fn apply_edits(
             _ => vec![],
         };
         follow.moved(&name, m)?;
+        pivots.moved(&name, m)?;
         notes.moved(&name, m)?;
         let styles = &mut book.styles;
         match &step {
@@ -363,6 +367,10 @@ pub(super) fn apply_edits(
     let mut job = Repack::default();
     job.replaced.extend(changed);
     job.replaced.extend(follow.changed());
+    // 透视表数据源的表头要读改完的字
+    book.strings = strings;
+    let (pivot_parts, warnings) = pivots.finish(&pkg, &workbook_before, &workbook, &book)?;
+    job.replaced.extend(pivot_parts);
     for name in [paths.workbook_rels.as_str(), CONTENT_TYPES] {
         if let Some(xml) = pkg.read(name)?
             && let Some(new) = without_calc_chain(&xml)?
@@ -383,5 +391,5 @@ pub(super) fn apply_edits(
     }
     job.replaced.insert(paths.workbook, workbook);
     job.removed.extend(paths.calc_chain);
-    Ok(repack(data, job, cancel)?)
+    Ok((repack(data, job, cancel)?, warnings))
 }

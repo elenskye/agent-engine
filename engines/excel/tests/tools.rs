@@ -55,13 +55,16 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "excel_format",
             "excel_sheet",
             "excel_chart",
+            "excel_table",
             "excel_calc",
             "excel_pages"
         ]
     );
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
-    toolkit.check_examples(&host.ctx(&cancel)).unwrap();
+    if let Err(e) = toolkit.check_examples(&host.ctx(&cancel)) {
+        panic!("{e}");
+    }
 }
 
 #[test]
@@ -260,6 +263,7 @@ fn apps_override_by_name_and_export() {
             "excel_format",
             "excel_sheet",
             "excel_chart",
+            "excel_table",
             "excel_calc",
             "excel_pages"
         ]
@@ -311,7 +315,7 @@ fn command_line() {
     let (code, out) = cli(&["tools"]);
     assert_eq!(code, 0);
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 11);
     let (code, out) = cli(&["describe", "excel_find"]);
     assert_eq!(code, 0);
     assert!(
@@ -563,4 +567,40 @@ fn edit_recalc_follows_moved_rows() {
         out.text
     );
     assert_eq!(out.data["recalc"]["errors"], 0);
+}
+
+/// 审核第 8 条：excel_edit 带 recalc 时，这一批改了数据源的透视表一起刷新、读回；不碰数据源的不刷新。
+#[test]
+fn edit_recalc_reads_back_the_pivots_it_changed() {
+    let out = call(
+        "excel_edit",
+        json!({
+            "file": "samples/out/xlsx/ledger.xlsx",
+            "add_rows": [{ "sheet": "流水", "after": 13, "rows": [["2026-05-02", "华南", "梨", "4", "100"]] }],
+            "check_only": true,
+            "recalc": true
+        }),
+    )
+    .unwrap();
+    assert!(
+        out.text.contains("**透视表（Excel 刷新后）**"),
+        "{}",
+        out.text
+    );
+    let backs = out.data["recalc"]["pivots"].as_array().unwrap();
+    let region = backs.iter().find(|b| b["name"] == "按地区").unwrap();
+    assert_eq!(region["refreshed"], true, "{region}");
+    assert!(region["rows"].to_string().contains("华南"), "{region}");
+    let out = call(
+        "excel_edit",
+        json!({
+            "file": "samples/out/xlsx/ledger.xlsx",
+            "changes": [{ "sheet": "汇总", "cell": "D1", "value": "x" }],
+            "check_only": true,
+            "recalc": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(out.data["recalc"]["pivots"], json!([]), "{}", out.data);
+    assert!(!out.text.contains("透视表（Excel 刷新后）"), "{}", out.text);
 }

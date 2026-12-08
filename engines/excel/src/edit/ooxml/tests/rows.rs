@@ -248,7 +248,7 @@ fn other_sheets_rules_follow_a_move() {
 }
 
 #[test]
-fn charts_follow_rows_but_pivots_and_extended_rules_elsewhere_keep_them() {
+fn charts_follow_rows_but_extended_rules_elsewhere_keep_them() {
     let chart = r#"<c:chartSpace xmlns:c="c"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>Lists!$A$1:$A$3</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
     let pivot = r#"<pivotCacheDefinition xmlns="m"><cacheSource type="worksheet"><worksheetSource ref="A1:A3" sheet="Lists"/></cacheSource></pivotCacheDefinition>"#;
     let ext = r#"<extLst><ext uri="x"><x14:dataValidations xmlns:x14="x14" xmlns:xm="xm"><x14:dataValidation><x14:formula1><xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>D2</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#;
@@ -285,7 +285,8 @@ fn charts_follow_rows_but_pivots_and_extended_rules_elsewhere_keep_them() {
         &[("xl/pivotCache/pivotCacheDefinition1.xml", pivot)],
         "",
     );
-    assert!(add(&data, "Lists").unwrap_err().contains("透视表"));
+    // 没有透视表用的缓存不挡（透视表跟着增删行列见 `tests/pivot_shift.rs`）
+    assert!(add(&data, "Lists").is_ok());
     let data = book_of(
         &[
             ("Data", &format!("{}{ext}", numbered(2))),

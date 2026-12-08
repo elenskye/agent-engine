@@ -88,6 +88,7 @@ fn version_list_and_tools() {
         "excel_sheet",
         "excel_format",
         "excel_chart",
+        "excel_table",
         "excel_calc",
         "excel_pages",
     ] {

@@ -47,6 +47,8 @@ mod read;
 pub mod samples;
 pub mod sheets;
 mod sniff;
+mod structured;
+pub mod table;
 mod tables;
 pub mod tools;
 mod value;
