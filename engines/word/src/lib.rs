@@ -18,6 +18,7 @@
 //! - `checks`（v0.4）：只检查不改的项（摘要字数、关键词个数、参考文献条数、图表按章编号、全文字数）；`report`：排版报告（中文 Markdown）
 //! - `math`（v0.5）：公式读成 LaTeX（OMML → 树 → LaTeX），列出全文的公式（`math::list`），嵌入对象的公式列出来
 //!   （1.2.0）LaTeX 写成公式（LaTeX → 树 → OMML，`math::compile` 写完读回自查），`math::edit` 插入、换、删、改编号
+//! - `clean`（1.2.0 第 10 期）：清稿（`word_clean`）：接受或拒绝全部修订、删批注、去掉隐藏文字、清作者和元数据，`verify_clean` 是它的独立核对
 //! - `package`：.docx 的 OPC 压缩包，没改的部件按原压缩字节复制
 //! - `patch`（v0.5）：改文件的新工具共用的局部改动：按段落编号定位、段内按字切 run、几处改动一起写、部件和关系、不重的新 id、写出前核对
 //! - `xml`：可编辑的 XML 树，没改的标签和文字按原字节写回
@@ -25,6 +26,7 @@
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod checks;
+pub mod clean;
 pub mod comments;
 pub mod create;
 pub mod document;
@@ -52,8 +54,10 @@ pub mod structure;
 pub mod style;
 pub mod table_notes;
 pub mod toc;
+mod tool_clean;
 pub mod tools;
 pub mod verify;
+pub(crate) mod verify_clean;
 pub mod verify_extras;
 pub(crate) mod verify_revisions;
 pub mod verify_structure;

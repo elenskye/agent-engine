@@ -9,12 +9,14 @@
 
 use crate::package::Package;
 
+mod clean;
 mod extras;
 mod neutral;
 mod polish;
 mod revisions;
 mod v05;
 mod wordcount;
+pub use clean::build_dirty;
 pub use extras::build_extras;
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use polish::build_polish;

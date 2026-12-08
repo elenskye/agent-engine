@@ -23,6 +23,12 @@ fn samples() {
         for (name, pkg) in engine_word::samples::v05() {
             std::fs::write(dir.join(format!("v05-{name}.docx")), pkg.write().unwrap()).unwrap();
         }
+        // 清稿的脏样本（1.2.0 第 10 期）
+        std::fs::write(
+            dir.join("v10-dirty.docx"),
+            engine_word::samples::build_dirty().write().unwrap(),
+        )
+        .unwrap();
     });
 }
 
@@ -52,7 +58,8 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_math",
             "word_math_edit",
             "word_comment",
-            "word_revise"
+            "word_revise",
+            "word_clean"
         ]
     );
     let host = LocalHost { yes: false };
@@ -60,7 +67,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
     // 导出成模型的工具格式
     let tools = engine_core::overrides::to_anthropic(toolkit.manifest());
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
 }
 
 #[test]
@@ -230,7 +237,7 @@ fn command_line_lists_describes_and_calls() {
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 13);
     let (code, out) = run(&["describe", "word_find"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));

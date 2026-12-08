@@ -29,6 +29,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(&path, pkg.write()?)?;
         println!("{}", path.display());
     }
+    // 清稿用的脏样本（1.2.0 第 10 期）
+    let path = dir.join("v10-dirty.docx");
+    std::fs::write(&path, samples::build_dirty().write()?)?;
+    println!("{}", path.display());
     // 生成（v0.3）：同一份中性文档，素净、App 交的样子、两种模板（Pith 的合成论文、润色样本）
     let doc = samples::neutral_doc();
     let media = samples::neutral_media();

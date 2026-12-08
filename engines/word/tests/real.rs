@@ -1204,3 +1204,89 @@ fn real_review() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 清稿（1.2.0 第 10 期，`real_clean`）：每份 .docx 照默认清一遍（接受修订、删批注、去隐藏文字、清属性）：核对过、
+/// 读得出、不剩批注和修订（引擎做不了的那几条除外）；本来就干净的照实报。只读，不往目录里写东西。
+///
+///   ENGINE_WORD_REAL=local cargo test -p engine-word --features samples --test real real_clean -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_clean() {
+    use engine_word::clean::{self, Options};
+    use engine_word::read::View;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut cleaned, mut already) = (0, 0, 0);
+    let (mut revs, mut notes, mut hidden, mut props) = (0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let out = match clean::run(&doc, &Options::default()) {
+            Ok(o) => o,
+            Err(e) => {
+                bad.push(format!("{rel}：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        if out.clean {
+            already += 1;
+            println!("{rel}：本来就干净");
+            continue;
+        }
+        cleaned += 1;
+        let r = out.removed.revisions.as_ref().map_or(0, |r| r.done);
+        let c = out.removed.comments.as_ref().map_or(0, |c| c.count);
+        revs += r;
+        notes += c;
+        hidden += out.removed.hidden.len();
+        props += out.removed.properties.len();
+        let new = match Document::open(&out.bytes).and_then(|d| {
+            d.read(&ReadOptions {
+                parts: Parts::ALL,
+                view: View::Marked,
+                ..ReadOptions::ALL
+            })
+        }) {
+            Ok(x) => x,
+            Err(e) => {
+                bad.push(format!("{rel}：清好的读不出：{e}"));
+                continue;
+            }
+        };
+        let left = out.removed.revisions.as_ref().map_or(0, |r| r.left);
+        if new.counts.revisions != left {
+            bad.push(format!(
+                "{rel}：该剩 {left} 条修订，读回 {} 条",
+                new.counts.revisions
+            ));
+        }
+        if !new.comments.is_empty() {
+            bad.push(format!("{rel}：还剩 {} 条批注", new.comments.len()));
+        }
+        println!(
+            "{rel}：修订 {r}、批注 {c}、隐藏 {}、属性 {}；没做的修订 {}；提醒 {}",
+            out.removed.hidden.len(),
+            out.removed.properties.len(),
+            out.rejected.len(),
+            out.warnings.len()
+        );
+    }
+    println!(
+        "{docs} 份：清了 {cleaned} 份、本来就干净 {already} 份；共接受修订 {revs} 条、删批注 {notes} 条、去隐藏 {hidden} 处、清属性 {props} 项"
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}

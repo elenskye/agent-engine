@@ -43,6 +43,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_math_edit.json"),
     include_str!("../tools/word_comment.json"),
     include_str!("../tools/word_revise.json"),
+    include_str!("../tools/word_clean.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -67,6 +68,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_math_edit", Handler::new(word_math_edit)),
             ("word_comment", Handler::new(word_comment)),
             ("word_revise", Handler::new(word_revise)),
+            ("word_clean", Handler::new(crate::tool_clean::word_clean)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -108,7 +110,7 @@ fn manifest_hint(tool: &str, kind: &str) -> Option<String> {
 
 /// 改文件的工具用：建议先取这个工具清单里的（引擎通用的建议说的是 `word_read` 的参数，
 /// 对「修订编号不对」「批注编号不对」这类不合用），清单没列的种类照 [`tool_error`]。
-fn tool_error_in(tool: &str, e: Error) -> ToolError {
+pub(crate) fn tool_error_in(tool: &str, e: Error) -> ToolError {
     match manifest_hint(tool, e.kind()) {
         Some(hint) => ToolError::new(e.kind(), e.to_string(), hint, e.retry()),
         None => tool_error(e),
@@ -803,7 +805,7 @@ fn word_create(
 }
 
 /// 改过的文件叫什么：给了就用（补扩展名），不给和原文件同名
-fn edited_name(given: Option<&str>, file: &str) -> (String, &'static str) {
+pub(crate) fn edited_name(given: Option<&str>, file: &str) -> (String, &'static str) {
     let base = file.rsplit(['/', '\\']).next().unwrap_or("");
     let lower = base.to_ascii_lowercase();
     let (ext, mime) = if lower.ends_with(".docm") {
@@ -1022,7 +1024,7 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
 }
 
 /// 只收 .docx（.docm、.dotx、.dotm 也行）：读文件、打开；旧格式报 `not_docx`，说清只能读文字
-fn open_docx(
+pub(crate) fn open_docx(
     args: &Value,
     ctx: &Ctx<'_>,
     what: &str,
@@ -1661,7 +1663,7 @@ fn word_revise(
 }
 
 /// 报告里写的文件名（路径的最后一段）
-fn file_label(file: &str) -> &str {
+pub(crate) fn file_label(file: &str) -> &str {
     file.rsplit(['/', '\\']).next().unwrap_or(file)
 }
 

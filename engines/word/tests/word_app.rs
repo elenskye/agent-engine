@@ -960,3 +960,104 @@ fn the_revision_files_for_word_build() {
         .collect();
     assert_eq!(left, [17, 0, 0, 2]);
 }
+
+/// 清过的几份：脏样本默认清、全部拒绝、修订不动，修订样本默认清（名字，字节，Word 该数到几条修订）
+fn cleaned_files() -> Vec<(&'static str, Vec<u8>, usize)> {
+    use engine_word::clean::{self, Options, Revisions};
+    let dirty = Document::open(&samples::build_dirty().write().unwrap()).unwrap();
+    let revised = Document::open(&samples::build_revisions().write().unwrap()).unwrap();
+    let with = |doc: &Document, revisions: Revisions| {
+        clean::run(
+            doc,
+            &Options {
+                revisions,
+                ..Options::default()
+            },
+        )
+        .unwrap()
+        .bytes
+    };
+    vec![
+        ("dirty-accept", with(&dirty, Revisions::Accept), 0),
+        ("dirty-reject", with(&dirty, Revisions::Reject), 0),
+        ("dirty-keep", with(&dirty, Revisions::Keep), 2),
+        ("revisions-accept", with(&revised, Revisions::Accept), 0),
+    ]
+}
+
+/// 借本机 Word 打开清过的样本（1.2.0 第 10 期，站主手动跑）：不弹修复，Word 数到的批注是 0、修订是该剩的条数
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_cleaned_files -- --ignored --nocapture
+#[test]
+#[ignore]
+fn word_opens_cleaned_files() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  return ((count of Word comments of d) as text) & "|" & ((count of revisions of d) as text)
+end tell
+end timeout
+end run"#;
+    let files = cleaned_files();
+    let mut failed = 0;
+    for (name, bytes, revisions) in &files {
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) if s.trim() == format!("0|{revisions}") => println!("✓ {name}：{}", s.trim()),
+            Ok(s) => {
+                failed += 1;
+                println!(
+                    "✗ {name}：Word 数到「批注|修订」= {}，该是 0|{revisions}",
+                    s.trim()
+                );
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来、读得回去
+#[test]
+fn the_cleaned_files_for_word_build() {
+    let files = cleaned_files();
+    assert_eq!(files.len(), 4);
+    for (name, bytes, revisions) in &files {
+        let r = Document::open(bytes)
+            .unwrap()
+            .read(&ReadOptions {
+                from: 1,
+                limit: usize::MAX,
+                max_chars: usize::MAX,
+                parts: Parts::ALL,
+                view: View::Plain,
+            })
+            .unwrap();
+        assert_eq!(
+            (r.comments.len(), r.counts.revisions),
+            (0, *revisions),
+            "{name}"
+        );
+    }
+}
