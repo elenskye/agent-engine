@@ -388,3 +388,29 @@ fn verify_catches_broken_copies() {
         x.replacen("<t", "<t xml:space=\"preserve\"", 1)
     });
 }
+
+/// 真实文件全量核对找出的（1.2.0 第 6 期）：图形上跳到工作簿里某处的超链接（drawing 的关系 `Target="#表!A1"`，
+/// 不是部件）原来当成认不出的部件，复制报「工作表坏了」。现在照抄，核对也认。
+#[test]
+fn drawing_links_into_the_book_are_kept() {
+    let source = samples::charts_xlsx();
+    let rels = part(&source, "xl/drawings/_rels/drawing1.xml.rels").unwrap().replace(
+        "</Relationships>",
+        "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"#'销售'!A1\"/></Relationships>",
+    );
+    let source = with_parts(
+        &source,
+        &[("xl/drawings/_rels/drawing1.xml.rels", rels)],
+        &[],
+    );
+    let (out, _) = ok(&source, &copy("销售", "销售 副本"));
+    let new = added(&source, &out)
+        .into_iter()
+        .find(|n| n.starts_with("xl/drawings/_rels/"))
+        .unwrap();
+    let rels = part(&out, &new).unwrap();
+    assert!(
+        rels.contains("Target=\"#&apos;销售&apos;!A1\"") || rels.contains("Target=\"#'销售'!A1\""),
+        "{rels}"
+    );
+}

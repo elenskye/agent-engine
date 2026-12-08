@@ -169,6 +169,12 @@ pub(crate) type RefFn<'a> = dyn FnMut(Option<&str>, Ref) -> Result<String, ()> +
 /// `f` 交回的写法和原来一样时留原来的字。
 /// 字符串、名称、函数、结构化引用原样留着。跨好几张表的引用（`Sheet1:Sheet3!A1`）报错。
 pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
+    rewrite_spans(formula, f, false)
+}
+
+/// 同 [`rewrite`]；`spans` 为真时跨好几张表的引用也交给 `f`（表名是 `Sheet1:Sheet3`），给只按位置挪、
+/// 不看表名的改写（复制、填充、排序、共享公式展开）用。
+fn rewrite_spans(formula: &str, f: &mut RefFn, spans: bool) -> Result<String, ()> {
     let chars: Vec<char> = formula.chars().collect();
     let mut out = String::with_capacity(formula.len());
     let mut i = 0;
@@ -215,7 +221,7 @@ pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
                 if chars.get(i) == Some(&'!') {
                     out.push('!');
                     i += 1;
-                    if name.contains(':') {
+                    if name.contains(':') && !spans {
                         return Err(());
                     }
                     external = name.starts_with('[');
@@ -265,7 +271,16 @@ pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
                         && chars[i + 1..].iter().take_while(|c| word_char(**c)).count() > 0
                         && chars[i + 1..].iter().find(|c| !word_char(**c)) == Some(&'!')
                     {
-                        return Err(());
+                        if !spans {
+                            return Err(());
+                        }
+                        let n = chars[i + 1..].iter().take_while(|c| word_char(**c)).count();
+                        let last: String = chars[i + 1..i + 1 + n].iter().collect();
+                        out.push(':');
+                        out.push_str(&last);
+                        out.push('!');
+                        i += n + 2;
+                        sheet = Some(format!("{word}:{last}"));
                     } else {
                         sheet = None;
                         external = false;
@@ -305,15 +320,19 @@ pub(crate) fn translate(formula: &str, dcol: i64, drow: i64) -> String {
         row: row(e.row, e.row_abs),
         ..e
     };
-    rewrite(formula, &mut |_, r| {
-        Ok(match r {
-            Ref::One(e) => Ref::One(end(e)),
-            Ref::Two(a, b) => Ref::Two(end(a), end(b)),
-            Ref::Rows(a, b) => Ref::Rows((row(a.0, a.1), a.1), (row(b.0, b.1), b.1)),
-            Ref::Cols(a, b) => Ref::Cols((col(a.0, a.1), a.1), (col(b.0, b.1), b.1)),
-        }
-        .text())
-    })
+    rewrite_spans(
+        formula,
+        &mut |_, r| {
+            Ok(match r {
+                Ref::One(e) => Ref::One(end(e)),
+                Ref::Two(a, b) => Ref::Two(end(a), end(b)),
+                Ref::Rows(a, b) => Ref::Rows((row(a.0, a.1), a.1), (row(b.0, b.1), b.1)),
+                Ref::Cols(a, b) => Ref::Cols((col(a.0, a.1), a.1), (col(b.0, b.1), b.1)),
+            }
+            .text())
+        },
+        true,
+    )
     .unwrap_or_else(|_| formula.to_string())
 }
 
@@ -335,19 +354,23 @@ pub(crate) fn copied(formula: &str, dcol: i64, drow: i64) -> String {
             ..e
         })
     };
-    rewrite(formula, &mut |_, r| {
-        let moved = match r {
-            Ref::One(e) => end(e).map(Ref::One),
-            Ref::Two(a, b) => end(a).zip(end(b)).map(|(a, b)| Ref::Two(a, b)),
-            Ref::Rows(a, b) => row(a.0, a.1)
-                .zip(row(b.0, b.1))
-                .map(|(x, y)| Ref::Rows((x, a.1), (y, b.1))),
-            Ref::Cols(a, b) => col(a.0, a.1)
-                .zip(col(b.0, b.1))
-                .map(|(x, y)| Ref::Cols((x, a.1), (y, b.1))),
-        };
-        Ok(moved.map_or_else(|| "#REF!".to_string(), |r| r.text()))
-    })
+    rewrite_spans(
+        formula,
+        &mut |_, r| {
+            let moved = match r {
+                Ref::One(e) => end(e).map(Ref::One),
+                Ref::Two(a, b) => end(a).zip(end(b)).map(|(a, b)| Ref::Two(a, b)),
+                Ref::Rows(a, b) => row(a.0, a.1)
+                    .zip(row(b.0, b.1))
+                    .map(|(x, y)| Ref::Rows((x, a.1), (y, b.1))),
+                Ref::Cols(a, b) => col(a.0, a.1)
+                    .zip(col(b.0, b.1))
+                    .map(|(x, y)| Ref::Cols((x, a.1), (y, b.1))),
+            };
+            Ok(moved.map_or_else(|| "#REF!".to_string(), |r| r.text()))
+        },
+        true,
+    )
     .unwrap_or_else(|_| formula.to_string())
 }
 
@@ -404,6 +427,24 @@ pub(crate) fn quote_sheet(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_move_references_across_sheet_spans() {
+        // 真实文件里排序跨几张表的引用（`Sheet1:Sheet3!A1`）原来原样留着，核对拦下
+        assert_eq!(
+            copied("SUM(Sheet1:Sheet3!A1)+'一 月:三月'!B$2", 0, 2),
+            "SUM(Sheet1:Sheet3!A3)+'一 月:三月'!B$2"
+        );
+        assert_eq!(
+            copied("MIN(Sheet1:Sheet3!A1)", 0, -1),
+            "MIN(Sheet1:Sheet3!#REF!)"
+        );
+        assert_eq!(
+            translate("AVERAGE(Sheet1:Sheet3!A1:B2)", 1, 1),
+            "AVERAGE(Sheet1:Sheet3!B2:C3)"
+        );
+        assert!(rewrite("SUM(Sheet1:Sheet3!A1)", &mut |_, r| Ok(r.text())).is_err());
+    }
 
     #[test]
     fn quoting_follows_excel() {

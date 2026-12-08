@@ -273,6 +273,13 @@ impl Check<'_> {
             return fail();
         }
         for (o, n) in a.iter().zip(&b) {
+            // 图形上跳到工作簿里某处的超链接（`#表!A1`）不是部件：照抄
+            if o.kind == "hyperlink" && o.id == n.id && n.kind == "hyperlink" {
+                if o.target != n.target {
+                    return fail();
+                }
+                continue;
+            }
             if o.id != n.id || o.kind != n.kind || self.new.name(&n.target).is_none() {
                 return fail();
             }

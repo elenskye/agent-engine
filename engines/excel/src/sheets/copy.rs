@@ -286,7 +286,8 @@ impl<'a, 'p> Copier<'a, 'p> {
         if rel.external {
             return Ok(rel_xml(rel, &rel.target));
         }
-        if SHARED.contains(&rel.kind.as_str()) {
+        // 共用的数据，和图形上跳到工作簿里某处的超链接（`#表!A1`，不是部件）：指着原来的
+        if SHARED.contains(&rel.kind.as_str()) || rel.kind == "hyperlink" {
             return Ok(rel_xml(rel, &relative(owner, &rel.target)));
         }
         if !COPIED.contains(&rel.kind.as_str()) {

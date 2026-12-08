@@ -182,8 +182,20 @@ pub fn table(
     let defined: Vec<(String, String)> = original.defined_names().to_vec();
     let mut cells: HashMap<String, Contents> = HashMap::new();
     let read = |book: &mut Workbook<'_>, name: &str| worksheet(book, name, cancel);
+    // 图表页没有格子（calamine 读不了），当空表
+    let charts: Vec<String> = original
+        .sheets_metadata()
+        .iter()
+        .filter(|s| s.typ != calamine::SheetType::WorkSheet)
+        .map(|s| s.name.clone())
+        .collect();
     for n in &sheet_names {
-        cells.insert(n.to_lowercase(), read(&mut original, n)?);
+        let c = if charts.contains(n) {
+            Contents::default()
+        } else {
+            read(&mut original, n)?
+        };
+        cells.insert(n.to_lowercase(), c);
     }
 
     // 照请求算
@@ -430,8 +442,12 @@ pub fn table(
             .iter()
             .find(|(k, _)| k == "autoFilter")
             .map(|(_, a)| *a);
-        let want_filter = w
-            .header
+        // 原来没有筛选（表头上不显示筛选按钮）的照旧没有
+        let had_filter = w
+            .old
+            .as_ref()
+            .is_none_or(|o| o.inner.iter().any(|(k, _)| k == "autoFilter"));
+        let want_filter = (w.header && had_filter)
             .then(|| (w.area.0, w.area.1, w.area.2, w.area.3 - w.totals as u32));
         if filter != want_filter {
             return fail();
@@ -579,7 +595,12 @@ pub fn table(
             }
         }
         expected.retain(|_, (v, f)| !(matches!(v, Data::Empty) && f.is_none()));
-        check_contents(expected, read(&mut output, n)?)?;
+        let got = if charts.contains(n) {
+            Contents::default()
+        } else {
+            read(&mut output, n)?
+        };
+        check_contents(expected, got)?;
     }
 
     // 定义的名称
@@ -887,7 +908,9 @@ fn no_mentions(
     let zip = Zip::open(after, max)?;
     for n in &zip.names {
         let low = n.to_lowercase();
+        // customXml 里是别的程序存的数据（常是 UTF-16），没有公式
         if !low.ends_with(".xml")
+            || low.starts_with("customxml/")
             || low.contains("sharedstrings")
             || low.contains("pivotcacherecords")
             || low.starts_with("docprops/")

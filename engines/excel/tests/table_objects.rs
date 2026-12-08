@@ -587,3 +587,70 @@ fn rows_hidden_by_a_dropped_filter_come_back() {
             .contains("filterColumn")
     );
 }
+
+/// 真实文件全量核对找出的（1.2.0 第 6 期）：原来没有筛选（表头不显示筛选按钮）的表格对象改名、改样式，核对要它有筛选，
+/// 核对不过。
+#[test]
+fn tables_without_filter_buttons_stay_without() {
+    let source = swapped(
+        &samples::tables_xlsx(),
+        "xl/tables/table1.xml",
+        "<autoFilter ref=\"A1:D4\"/>",
+        "",
+    );
+    let (out, _) = written(
+        &source,
+        json!({"edit_tables": [{"table": "明细", "to": "明细二", "style": "TableStyleLight9"}]}),
+    );
+    let xml = part(&out, "xl/tables/table1.xml").unwrap();
+    assert!(
+        xml.contains("name=\"明细二\"") && !xml.contains("autoFilter"),
+        "{xml}"
+    );
+}
+
+/// 真实文件全量核对找出的：工作簿里有图表页时建表格对象、建删透视表，核对去读图表页的格子，核对不过。
+#[test]
+fn chart_sheets_have_no_cells_to_check() {
+    let source = samples::chartsheet_xlsx();
+    let b = book(&source);
+    let ws = b
+        .sheets
+        .iter()
+        .find(|s| s.kind == engine_excel::SheetKind::Worksheet)
+        .unwrap()
+        .name
+        .clone();
+    let (out, _) = written(
+        &source,
+        json!({"add_tables": [{"sheet": ws, "range": "A1:B4", "name": "开销表"}]}),
+    );
+    assert!(book(&out).tables().iter().any(|t| t.name == "开销表"));
+}
+
+/// 真实文件全量核对找出的：删表格对象时核对查整份有没有公式还点着它，连 `customXml/` 里别的程序存的 UTF-16 部件也
+/// 当 UTF-8 读，核对不过。
+#[test]
+fn utf16_custom_xml_is_not_read_for_formulas() {
+    let mut utf16 = vec![0xFF, 0xFE];
+    for u in "<?xml version=\"1.0\" encoding=\"utf-16\"?><b:Sources xmlns:b=\"x\"/>".encode_utf16()
+    {
+        utf16.extend(u.to_le_bytes());
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(samples::tables_xlsx())).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let mut b = vec![];
+        f.read_to_end(&mut b).unwrap();
+        parts.push((f.name().unwrap().to_string(), b));
+    }
+    parts.push(("customXml/item1.xml".into(), utf16));
+    let refs: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let source = samples::zipped(&refs);
+    let (out, _) = written(&source, json!({"delete_tables": ["明细"]}));
+    assert!(book(&out).tables().iter().all(|t| t.name != "明细"));
+}

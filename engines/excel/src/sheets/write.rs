@@ -972,12 +972,18 @@ fn copy_problems(
             }
         }
         if !why.is_empty() {
+            let what = why.join("、");
+            // 「有 Excel 的…」：汉字和拉丁字母之间空一格
+            let gap = if what.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+                " "
+            } else {
+                ""
+            };
             report.reject(
                 it(),
                 format!(
-                    "{}有{}，复制不了；复制出来的「{}」请用户在 Excel 里做（在表的标签上右键「移动或复制」）",
+                    "{}有{gap}{what}，复制不了；复制出来的「{}」请用户在 Excel 里做（在表的标签上右键「移动或复制」）",
                     e.label(),
-                    why.join("、"),
                     c.name
                 ),
             );

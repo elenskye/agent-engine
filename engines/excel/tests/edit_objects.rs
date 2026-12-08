@@ -353,6 +353,51 @@ fn sort_moves_formulas_with_their_rows() {
     );
 }
 
+/// 真实文件全量核对找出的（1.2.0 第 6 期）：跨几张表的引用（`一:三!C5`）排序、填充时原样留着（写入器的改写遇到它
+/// 就放弃），核对按 Excel 挪了相对引用，核对不过。现在和别的引用一样挪。
+#[test]
+fn sort_and_fill_move_references_across_sheet_spans() {
+    let sheets: Vec<NewSheet> = ["表", "一", "二", "三"]
+        .iter()
+        .map(|n| NewSheet {
+            name: n.to_string(),
+            rows: if *n == "表" {
+                vec![
+                    vec!["k".into(), "f".into()],
+                    vec!["1".into(), "=SUM(一:三!C5)".into()],
+                    vec!["2".into(), "=SUM(一:三!C9)".into()],
+                ]
+            } else {
+                vec![vec!["1".into()]]
+            },
+        })
+        .collect();
+    let made = create(&sheets, None).unwrap().bytes.unwrap();
+    // 排序要公式存着结果
+    let source = tampered(
+        &tampered(
+            &made,
+            SHEET1,
+            "<f>SUM(一:三!C5)</f>",
+            "<f>SUM(一:三!C5)</f><v>0</v>",
+        ),
+        SHEET1,
+        "<f>SUM(一:三!C9)</f>",
+        "<f>SUM(一:三!C9)</f><v>0</v>",
+    );
+    let (out, _) = edited(
+        &source,
+        json!({"sort": [{"sheet": "表", "range": "A1:B3", "by": [{"column": "k", "descending": true}]}]}),
+    );
+    assert_eq!(formula(&out, "表", 2, 2), "SUM(一:三!C8)");
+    assert_eq!(formula(&out, "表", 3, 2), "SUM(一:三!C6)");
+    let (out, _) = edited(
+        &source,
+        json!({"fill": [{"sheet": "表", "range": "B2:B4"}]}),
+    );
+    assert_eq!(formula(&out, "表", 4, 2), "SUM(一:三!C7)");
+}
+
 #[test]
 fn sorting_the_whole_sheet_shrinks_to_what_has_cells() {
     let book = made(&[&["名称", "值"], &["一", "3"], &["二", "1"], &["三", "2"]]);
