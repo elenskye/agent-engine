@@ -298,7 +298,7 @@ fn strict() -> Error {
 }
 
 /// 正文部件：`_rels/.rels` 里 officeDocument 关系指的部件；没有这份关系时退回 `word/document.xml`。
-fn main_part(pkg: &Package) -> Result<String> {
+pub(crate) fn main_part(pkg: &Package) -> Result<String> {
     let rels = relationships(pkg, "_rels/.rels");
     if rels
         .iter()

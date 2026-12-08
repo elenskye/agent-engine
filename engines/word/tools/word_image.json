@@ -43,7 +43,7 @@
                 "original"
               ],
               "default": "box",
-              "description": "replace：box 放进原来的框里，original 按原大（宽过版心就缩）；给了 width_cm 就照它"
+              "description": "replace：box 放进原框，width 照 width_cm，original 按原大"
             },
             "width_cm": {
               "type": "number",

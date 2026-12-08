@@ -64,6 +64,21 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - 确认卡片（改文件前给用户看的）可以直接用 `data.items` 的前后对照；要用户先看的，先带 `check_only: true` 调一次，点头再正式调。
   - 工具数 12 → 14，`skills/engine-word/SKILL.md` 改了。
 
+#### 第 11 期：表格、图片
+
+站主定：列出图片并进 `word_outline`，`word_image` 只管换、插、删；新表题、图题写成 Word 的题注域（`SEQ`），文档里原有的题注是普通字的照写普通字；这一期不做 `track: true`。决定 `engines/word/docs/decisions/0020`、`0021`，做法 `engines/word/docs/design.md` §12.4、§12.5、§12.12。
+
+- **新工具 `word_table`**（改，交回新文件）：`ops` 每项一种：`insert_rows`、`delete_rows`、`insert_columns`、`delete_columns`（删的编号写 `which`，加列的字写 `texts`）、`set_cells`（换格子里的字，`was` 防改错）、`create`（插新表，`look` 默认三线表，可带表题 `caption`）、`delete`（删整张表连正上方的表题，要写 `was`）。新行新列照相邻的抄，格子上画的三线表顶线底线跟着挪；切开合并格的、文本框里的、有修订的不改；写出前逐张核对表格。`data.tables` 是动过的表格改完的行列数。
+- **新工具 `word_image`**（改，交回新文件）：`replace`（`fit`：`box` 默认、`width`、`original`）、`insert`（正文和表格格子的段后面，可带图题 `caption`）、`delete`（连只剩它的段和紧跟的图题）。新图只收 PNG、JPEG、GIF，最大 50 MB；共用的图片部件只换这一处，没人用的旧部件删掉；链接的外部图、旧式 VML、组合图形里的不改。不给 `ops` 报 `bad_args`。
+- **`word_outline`**：有图片时多「图片」一节（每张一行「图片 N」，最多 50 行）和 `data.images`、`charts`、`smartart`、`objects`；没有图片的文档结果和以前一字不差。
+- **题注**（新模块 `caption`，两个新工具共用）：照最近的同类题注写标签、章号、分隔符，`SEQ` 域或普通字照文档；一个都没有写「表 N」「图 N」加 `SEQ` 域。插在中间时后面的编号不改，提醒（`SEQ` 的全选 F9 更新）。
+- **新错误种类 `bad_image`**：新图不是 PNG、JPEG、GIF，读不出大小，或超过 50 MB。
+- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
+  - 新模块 `table_edit`（`TableOp`、`apply`、`TableApplied`）、`images`（`list`、`Listing`、`Image`、`probe`、`ImageOp`、`Fit`、`apply`、`ImageApplied`）、`caption`（`scan`、`build`、`Caption`、`Built`）。`images::apply` 的 `media` 是 `src` → 字节，App 读好交来。
+  - `Error` 多 `BadImage(String)`（`bad_image`）：穷举 `match` 的要补。App 收到 `bad_image` 时先把图转成 PNG 再调。
+  - 两个新工具要接进 Agent 循环；`word_image` 的 `src` 经 `Ctx.files` 读，只能是调用方允许读的文件。
+  - 工具数 14 → 16，`skills/engine-word/SKILL.md` 改了。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。

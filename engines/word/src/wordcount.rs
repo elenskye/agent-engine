@@ -896,7 +896,7 @@ pub fn paragraphs(pkg: &Package) -> Result<Vec<ParaCount>> {
 /// 每段自动编号的字（段落编号 → 「第3章」「1.2」），照 Word 的数法；文本框里的段不在里面。题注找所在章的章号用
 /// （1.2.0 第 11 期，`caption`）
 pub(crate) fn labels(pkg: &Package) -> Result<std::collections::BTreeMap<usize, String>> {
-    let xml = pkg.get_str("word/document.xml")?;
+    let xml = pkg.get_str(&crate::document::main_part(pkg)?)?;
     let doc = crate::outline::parse(&xml)?;
     let nx = pkg.get_str("word/numbering.xml").ok();
     let ndoc = nx.as_deref().map(crate::outline::parse).transpose()?;
