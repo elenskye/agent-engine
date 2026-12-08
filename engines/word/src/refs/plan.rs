@@ -1472,7 +1472,7 @@ impl<'a> Cx<'a> {
         };
         if show == Show::Page {
             plan.warnings
-                .push("页码（PAGEREF）要排版才知道，先写了「?」：在 Word 里全选按 F9 更新".into());
+                .push("页码（PAGEREF）要排版才知道，先写了「?」：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）".into());
         }
         plan.base = format!(
             "在{}{where_}插了交叉引用，指向{target}（{}）",

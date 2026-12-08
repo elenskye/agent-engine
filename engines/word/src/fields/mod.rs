@@ -3,7 +3,7 @@
 //! **重算**（[`refresh`]）：按文档顺序（正文顺序；脚注、尾注里的按引用它的位置；兼容副本照正本）算出
 //! `SEQ`（题注编号）、题注里的 `STYLEREF`（章号）、`REF`（交叉引用：书签里的字、所在段的编号、上方下方）、
 //! `NOTEREF`（脚注尾注的显示号），只换结果那一段 run 的字（格式照结果第一个 run），域代码不动，结果没变的不碰
-//! （逐字节一样）。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版才知道的不算，记进 `pending`（第 13 期借 Word）。
+//! （逐字节一样）。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版才知道的不算，记进 `pending`（借 Word 的 `word_update` 更新）。
 //! 写出前用另一条路核对（`check`）：除了域的结果每段一字不差、域代码一个不少，算了的 `SEQ` 等于自己数的号，
 //! 只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。规矩的细则在 `calc` 开头。
 //!
@@ -67,7 +67,7 @@ pub struct Pending {
     pub para: Option<usize>,
     pub label: String,
     pub code: String,
-    /// `layout`：要排版才知道（页码、目录，第 13 期借 Word）；`skipped`：认得，可这一处没算
+    /// `layout`：要排版才知道（页码、目录，用 `word_update` 借 Word 更新）；`skipped`：认得，可这一处没算
     pub kind: &'static str,
     pub why: String,
 }
@@ -100,11 +100,11 @@ impl Refreshed {
         Some(format!("后面的编号和引用都已改好（{}）", parts.join("、")))
     }
 
-    /// 要排版才知道的域：「页码、目录这类 4 处要排版才知道，没重算：在 Word 里全选按 F9 更新」；没有是 None
+    /// 要排版才知道的域：「页码、目录这类域 4 处要排版才知道，没重算：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）」；没有是 None
     pub fn layout_note(&self) -> Option<String> {
         let n = self.pending.iter().filter(|p| p.kind == "layout").count();
         (n > 0).then(|| {
-            format!("页码、目录这类域 {n} 处要排版才知道，没重算：在 Word 里全选按 F9 更新")
+            format!("页码、目录这类域 {n} 处要排版才知道，没重算：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）")
         })
     }
 }
@@ -265,7 +265,7 @@ pub fn refresh_with(doc: &Document, tamper: impl Fn(&mut Package)) -> Result<Ref
     }
     if odd > 0 {
         out.warnings.push(format!(
-            "{odd} 处域的结果写法少见（套着别的域、跨段、有修订……），没改：在 Word 里全选按 F9 更新"
+            "{odd} 处域的结果写法少见（套着别的域、跨段、有修订……），没改：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）"
         ));
     }
     if patches.is_empty() {
@@ -331,8 +331,8 @@ fn result_xml(w: &str, r: &scan::Region, text: &str) -> String {
 }
 
 /// 写工具加删了题注、编号公式以后调：重算 `bytes`，交回最后的字节和改了的几处。提醒（改好的一句、算不了的、
-/// 页码目录要 F9）加进 `warnings`，重算动到的部件加进 `parts`。重算出错（核对不过）不挡这次改动：交回原来的
-/// 字节，提醒在 Word 里全选按 F9（`word_table`、`word_image`、`word_math_edit` 共用）
+/// 页码目录要 `word_update`）加进 `warnings`，重算动到的部件加进 `parts`。重算出错（核对不过）不挡这次改动：交回原来的
+/// 字节，提醒用 `word_update` 更新（`word_table`、`word_image`、`word_math_edit` 共用）
 pub(crate) fn after_edit(
     bytes: Vec<u8>,
     parts: &mut Vec<String>,
@@ -342,7 +342,7 @@ pub(crate) fn after_edit(
     let r = match refresh(&doc) {
         Ok(r) => r,
         Err(Error::VerifyFailed(_)) => {
-            warnings.push("后面的编号和引用没能自动改好：在 Word 里全选按 F9 更新域".into());
+            warnings.push("后面的编号和引用没能自动改好：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）".into());
             return Ok((bytes, Vec::new()));
         }
         Err(e) => return Err(e),

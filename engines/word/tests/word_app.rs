@@ -2131,3 +2131,187 @@ end run"#;
     println!("共 {} 份，不过 {failed} 份", files.len());
     assert_eq!(failed, 0);
 }
+
+/// 第 13 期：`word_update` 借本机 Word 更新目录、页码和域（`decisions/0027`）。样本（目录、PAGEREF、NUMPAGES 都是旧的，
+/// 题注编号插乱了，一级标题段前分页）加五份真实副本（`ENGINE_WORD_REAL`）：更新、搬回、核对都过；再借 Word 更新一遍
+/// 搬好的文件，目录不再变（= 目录的页码和 Word 自己再更新的一样）；PAGEREF 搬回来的是数字；页数是 Word 数的。
+/// 另把两份 .doc 转成 .docx，读得出段落。改好的存到 `local/tmp/word/word-check/update/`。
+///   ENGINE_WORD_REAL=<主目录>/local/word cargo test --features samples --test word_app word_updates_fields -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_updates_fields() {
+    use engine_core::Cancel;
+    use engine_word::package::Package;
+    use engine_word::update::{self, LocalWord, Options};
+
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/update");
+    std::fs::create_dir_all(&keep).unwrap();
+    // 样本：build_fields，一级标题段前分页，末尾加一段 NUMPAGES（旧的 99）
+    let stale = {
+        let mut pkg = Package::read(&samples::build_fields().write().unwrap()).unwrap();
+        let styles = pkg.get_str("word/styles.xml").unwrap();
+        let re = regex::Regex::new(r#"(<w:style [^>]*w:styleId="1"[^>]*>.*?<w:pPr>)"#).unwrap();
+        assert!(re.is_match(&styles), "一级标题样式没有 pPr");
+        let styles = re.replace(&styles, "${1}<w:pageBreakBefore/>").into_owned();
+        pkg.set("word/styles.xml", styles.into_bytes());
+        let doc = pkg.get_str("word/document.xml").unwrap();
+        let at = doc.rfind("<w:sectPr").unwrap();
+        let para = format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">共 </w:t></w:r>{}<w:r><w:t xml:space=\"preserve\"> 页</w:t></w:r></w:p>",
+            samples::compare_field("NUMPAGES", "99")
+        );
+        pkg.set(
+            "word/document.xml",
+            format!("{}{para}{}", &doc[..at], &doc[at..]).into_bytes(),
+        );
+        pkg.write().unwrap()
+    };
+    let mut files: Vec<(String, Vec<u8>)> = vec![("v13-stale".into(), stale)];
+    let real = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from);
+    if let Some(root) = &real {
+        for rel in [
+            "real-thesis/src/毕业论文_终稿.docx",
+            "public/hust_master_thesis.docx",
+            "public/nankai_mba.docx",
+            "public/weibofilter_thesis_final.docx",
+            "public/ucas_thesis_template.docx",
+        ] {
+            if let Ok(b) = std::fs::read(root.join(rel)) {
+                files.push((rel.to_string(), b));
+            }
+        }
+    }
+    let cancel = Cancel::new();
+    let mut bad: Vec<String> = Vec::new();
+    for (name, bytes) in &files {
+        let t = Instant::now();
+        let out = match update::run(bytes, &Options::default(), &LocalWord, &cancel) {
+            Ok(o) => o,
+            Err(e) => {
+                bad.push(format!("{name}：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let ms = t.elapsed().as_millis();
+        let new = out.bytes.clone().unwrap();
+        let file = keep.join(format!(
+            "{}.docx",
+            name.replace('/', "_").trim_end_matches(".docx")
+        ));
+        std::fs::write(&file, &new).unwrap();
+        println!(
+            "{name}：{} 页 {:?}，目录 {:?}，域 {} 处（一样的 {}），没搬 {}，skip {}，页眉页脚每页不同 {}，书签 {}，样式 {:?}，{ms} ms",
+            out.pages,
+            out.sections.iter().map(|s| s.last_page).collect::<Vec<_>>(),
+            out.tocs
+                .iter()
+                .map(|t| (t.para, t.paras_before, t.paras_after))
+                .collect::<Vec<_>>(),
+            out.fields.len(),
+            out.same,
+            out.skipped.len(),
+            out.kept,
+            out.per_page,
+            out.bookmarks.len(),
+            out.styles
+        );
+        for s in out.skipped.iter().take(5) {
+            println!("  没搬：{:?} {}「{}」：{}", s.para, s.part, s.code, s.why);
+        }
+        for f in out.fields.iter().take(8) {
+            println!("  域：{:?}「{}」{} → {}", f.para, f.code, f.before, f.after);
+        }
+        for w in &out.warnings {
+            println!("  提醒：{w}");
+        }
+        if out.pages == 0 {
+            bad.push(format!("{name}：Word 没数出页数"));
+        }
+        for f in out.fields.iter().filter(|f| f.code.starts_with("PAGEREF")) {
+            if f.after.trim().is_empty()
+                || !f
+                    .after
+                    .trim()
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c.is_alphabetic())
+            {
+                bad.push(format!("{name}：PAGEREF 搬回来的不是页码：{:?}", f.after));
+            }
+        }
+        // 再借 Word 更新一遍：目录不再变
+        match update::run(&new, &Options::default(), &LocalWord, &cancel) {
+            Ok(again) => {
+                if !again.tocs.is_empty() {
+                    bad.push(format!(
+                        "{name}：再更新一遍目录又变了：{:?}",
+                        again.tocs.iter().map(|t| &t.entries).collect::<Vec<_>>()
+                    ));
+                }
+                if again.pages != out.pages {
+                    println!("  （再更新一遍页数 {} → {}）", out.pages, again.pages);
+                }
+                println!(
+                    "  再更新一遍：目录 {}，域 {}，没搬 {}",
+                    again.tocs.len(),
+                    again.fields.len(),
+                    again.skipped.len()
+                );
+            }
+            Err(e) => bad.push(format!("{name}：再更新一遍：{e}（{}）", e.kind())),
+        }
+        if name == "v13-stale" {
+            let t = &out.tocs;
+            if t.len() != 1 || !t[0].entries.iter().any(|e| !e.ends_with(" 1")) {
+                bad.push(format!("{name}：目录的页码没更新：{t:?}"));
+            }
+            if !out
+                .fields
+                .iter()
+                .any(|f| f.code == "NUMPAGES" && f.after == out.pages.to_string())
+            {
+                bad.push(format!("{name}：NUMPAGES 没换成 {}", out.pages));
+            }
+        }
+    }
+    // 两份 .doc 转成 .docx
+    if let Some(root) = &real {
+        for rel in [
+            "real-thesis/src/Requirement_1.doc",
+            "real-thesis/src/Requirement_2.doc",
+        ] {
+            let Ok(bytes) = std::fs::read(root.join(rel)) else {
+                bad.push(format!("{rel}：没有这份"));
+                continue;
+            };
+            let t = Instant::now();
+            match update::run(&bytes, &Options::default(), &LocalWord, &cancel) {
+                Ok(out) => {
+                    let new = out.bytes.unwrap();
+                    let doc = Document::open(&new).unwrap();
+                    let n = engine_word::preview::read_all(&doc).unwrap().paras.len();
+                    println!(
+                        "{rel}：转成 .docx，{} 页，{n} 段，目录 {}，域 {}，没搬 {}，{} ms",
+                        out.pages,
+                        out.tocs.len(),
+                        out.fields.len(),
+                        out.skipped.len(),
+                        t.elapsed().as_millis()
+                    );
+                    if out.converted.is_none() || n == 0 {
+                        bad.push(format!("{rel}：转得不对"));
+                    }
+                    let file = keep.join(format!(
+                        "{}.docx",
+                        rel.rsplit('/').next().unwrap().trim_end_matches(".doc")
+                    ));
+                    std::fs::write(file, &new).unwrap();
+                }
+                Err(e) => bad.push(format!("{rel}：{e}（{}）", e.kind())),
+            }
+        }
+    }
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(bad.is_empty(), "{} 处不对", bad.len());
+}

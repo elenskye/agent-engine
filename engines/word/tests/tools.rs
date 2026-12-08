@@ -46,6 +46,15 @@ fn samples() {
         for (name, pkg) in engine_word::samples::v12_fill() {
             std::fs::write(dir.join(format!("v12-{name}.docx")), pkg.write().unwrap()).unwrap();
         }
+        // word_update 的样本（1.2.0 第 13 期）；工具包里的 Word 换成假的
+        for (name, pkg) in engine_word::samples::v13_update() {
+            std::fs::write(
+                dir.join(format!("v13-update-{name}.docx")),
+                pkg.write().unwrap(),
+            )
+            .unwrap();
+        }
+        engine_word::update::use_fake_word(true);
     });
 }
 
@@ -83,7 +92,8 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_note",
             "word_fill",
             "word_ref",
-            "word_pages"
+            "word_pages",
+            "word_update"
         ]
     );
     let host = LocalHost { yes: false };
@@ -91,7 +101,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
     // 导出成模型的工具格式
     let tools = engine_core::overrides::to_anthropic(toolkit.manifest());
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
 }
 
 #[test]
@@ -261,7 +271,7 @@ fn command_line_lists_describes_and_calls() {
     let (code, out) = run(&["tools"]);
     assert_eq!(code, Some(0));
     let all: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(all["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 21);
     let (code, out) = run(&["describe", "word_find"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("\"name\": \"word_find\"") || out.contains("\"name\":\"word_find\""));

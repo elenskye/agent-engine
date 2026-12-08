@@ -31,6 +31,7 @@
 //! - `fill`（1.2.0 第 12 期）：照模板填（`word_fill`）：`{{key}}` 占位、区块、内容控件，或照第 N 段的样子写一串行
 //! - `refs`（1.2.0 第 12 期）：题注、书签、交叉引用、超链接（`word_ref`），列在 `word_outline`，`refs::check` 是独立核对
 //! - `pages`（1.2.0 第 13 期）：页图（`word_pages`）：借本机 Word 在槽位里导出 PDF，交 engine-pdf 画；没装 Word 用快速查看的第一页缩略图
+//! - `update`（1.2.0 第 13 期）：借本机 Word 更新目录、页码和域，只把结果搬回原件（`word_update`）；.doc 这类转成 .docx
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod caption;
@@ -79,7 +80,9 @@ mod tool_note;
 mod tool_pages;
 mod tool_ref;
 mod tool_table;
+mod tool_update;
 pub mod tools;
+pub mod update;
 pub mod verify;
 pub(crate) mod verify_clean;
 pub mod verify_extras;

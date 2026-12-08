@@ -35,10 +35,11 @@
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
 | `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
 | `word_pages` | 1.2.0 第 13 期 | 页图和一共几页：借本机 Word（core 的槽位）导出 PDF，再交 engine-pdf 画；同一份字节的 PDF 缓存着；没装 Word 退回快速查看的第一页缩略图（§12.6，`decisions/0026`；Mac） | 只读 |
+| `word_update` | 1.2.0 第 13 期 | 借本机 Word 更新目录、页码和域，数页数；只把结果搬回原件（目录整段、别的域的结果 run），对不上的列出来；.doc、.rtf、.odt 转成 .docx（§12.17，`decisions/0027`；Mac） | 新字节 |
 
 所有写工具（交回新字节的）都收 `check_only`（照样生成、核对，不交文件），结果都带逐段对照 `data.items`（§12.11，`decisions/0019`）。
 
-错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）；1.2.0 第 13 期加借 Word 的 `word_busy`、`word_stuck`、`word_failed`（`Error::Word`，`decisions/0026`）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
+错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）；1.2.0 第 13 期加借 Word 的 `word_busy`、`word_stuck`、`word_failed`（`Error::Word`，`decisions/0026`；`word_update` 共用）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
 
 ## 2. Rust 接口
 
@@ -390,7 +391,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 - **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
 - **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
-- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，`word_note` 加删了被 `NOTEREF` 指着的脚注，`word_fill` 填了带域的文档，`word_ref` 每次，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
+- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，`word_note` 加删了被 `NOTEREF` 指着的脚注，`word_fill` 填了带域的文档，`word_ref` 每次，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒用 `word_update` 借 Word 更新（§12.17）。
 - **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
 
 ### 12.16 题注、书签、交叉引用、超链接：`word_ref`（`src/refs/`、`src/tool_ref.rs`）
@@ -402,3 +403,31 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - 只改正文和表格格子里的段；文本框、页眉页脚、脚注、有修订、内容控件里的 `not_editable`，打架的整次 `bad_range`。
 - **列出**归 `word_outline`（`refs::outline_sections`）：「题注」「书签」（隐藏的只给个数）「交叉引用」「超链接」，没有的不列。
 - **核对**：`patch::verify_change`，重算以后再走 `refs/check.rs`（`refs/walk.rs` 另读一遍）：去掉域以后每段的字，书签成对不重，新引用指着在的书签、结果等于书签里的字 / 上方下方 / 自己数的号，新 `SEQ` 的号，超链接的字和目标、外部关系，别的部件逐字节一样。不过报 `verify_failed`。
+
+### 12.17 借 Word 更新：`word_update`（`src/update/`、`src/tool_update.rs`，Mac）
+
+1.2.0 第 13 期，细则见 `decisions/0027`。
+
+- **借 Word**：和 `word_pages` 同一套（core 的槽位、打开前关提示、去掉 `w:updateFields`、错误种类 `pages::from_office`）。Word 按「故事」更新正文、脚注尾注、文本框、
+  页眉页脚里的域：题注编号 → 目录和图表目录 → 别的域 → 目录页码（每个域只问种类，不读代码）；会弹框、读别的文件、引文插件的域和超链接不更新。数页数、字数、每节最后一页，存成 .docx。
+  脚本 600 秒，收 `Cancel`。`update::Word` 可换（本机 `LocalWord`，测试 `fake::FakeWord`）。
+- **只搬结果**（`graft.rs`）：部件按关系配对，最外层的域按归一化代码做最长公共子序列配对。目录（和跨段的域）整块换成 Word 的段，别的域只换结果 run；
+  Word 的写法改回原件的（样式按名字对 id、原件没有的样式补上，前缀照原件，去掉 Word 自己的书签和 `w14` id，`w:sectPr` 换回原件的）；新目录指向的标题
+  在原件里用现成的 `_Toc` 书签或补一个。对不上的不搬，列进 `skipped`（部件、段号、代码、原因）。页眉页脚里每页不同的（`PAGE`、`NUMPAGES`、`STYLEREF`……）
+  不搬；`skip`（默认日期时间）不搬。没搬任何东西时交回原件的字节。
+- **核对**（`check.rs`，roxmltree）：没动的部件逐字节一样；目录块以外的段落、域代码、最外层的域个数不变；结果只在搬的地方变；书签只多不少、多的正好是补的。
+  不过报 `verify_failed`。引擎自己算得了的域（`fields::refresh`）和 Word 的比，不一样的写进提醒，照 Word 的搬。
+- **转格式**：.doc、.rtf、.odt 让 Word 先原样存一份 .docx 当底，更新后的搬到底上；带宏的 .doc 报 `unsupported`。.docm 这类交给 Word 的副本去掉宏，搬回去的是原件。
+
+| 参数 | 说明 |
+| --- | --- |
+| `file` | .docx 一类，也收 .doc、.rtf、.odt |
+| `what` | `toc`、`fields`；不写都做，`[]` 只数页数（不交文件） |
+| `skip` | 不搬的域种类；默认 `DATE`、`TIME`、`PRINTDATE`、`SAVEDATE`、`CREATEDATE`、`EDITTIME`，`[]` 都搬 |
+| `name` | 默认和原文件同名（转格式的换成 .docx） |
+| `check_only` | §12.11 |
+
+结果：`text`「改好了「名字」：借 Word 更新了 N 个目录、M 处域的结果，一共 P 页（Word 数的）……」；`data`：`pages`、`sections`（`section`、`pages`、`last_page`）、
+`words`、`tocs`（`part`、`para`、`code`、`paras_before`、`paras_after`、`entries`）、`fields`（`part`、`para`、`code`、`before`、`after`）、`skipped`（`part`、`para`、`code`、`why`）、
+`same`、`kept`、`per_page`、`bookmarks`、`styles`、`converted`、`warnings`，加 §12.11 的 `items`。错误：`not_docx`、`damaged`、`locked`、`app_missing`、`automation_denied`、
+`word_busy`、`word_stuck`、`word_failed`、`verify_failed`、`unsupported`（非 Mac、带宏的 .doc、Pages）。

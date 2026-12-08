@@ -641,6 +641,11 @@ pub fn v10() -> Vec<(&'static str, Package)> {
     ]
 }
 
+/// 1.2.0 第 13 期 `word_update` 的样本（写出时带 `v13-update-` 前缀）
+pub fn v13_update() -> Vec<(&'static str, Package)> {
+    vec![("fields", build_fields())]
+}
+
 pub fn more() -> Vec<(&'static str, Package)> {
     vec![
         ("polish", build_polish()),

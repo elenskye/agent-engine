@@ -16,6 +16,7 @@
 //! `word_ref`（1.2.0 第 12 期）加删题注、书签、交叉引用、超链接（外壳在 `tool_ref.rs`）。
 //! `word_fill`（1.2.0 第 12 期）照模板填：占位、区块、内容控件，或照第 N 段写一串行（外壳在 `tool_fill.rs`）。
 //! `word_pages`（1.2.0 第 13 期）借本机 Word 出页图（外壳在 `tool_pages.rs`）。
+//! `word_update`（1.2.0 第 13 期）借本机 Word 更新目录、页码和域，只把结果搬回原件（外壳在 `tool_update.rs`）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,6 +58,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_fill.json"),
     include_str!("../tools/word_ref.json"),
     include_str!("../tools/word_pages.json"),
+    include_str!("../tools/word_update.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -92,6 +94,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_fill", Handler::new(crate::tool_fill::word_fill)),
             ("word_ref", Handler::new(crate::tool_ref::word_ref)),
             ("word_pages", Handler::new(crate::tool_pages::word_pages)),
+            ("word_update", Handler::new(crate::tool_update::word_update)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -1163,7 +1166,7 @@ fn word_format(
     let mut text = out.markdown.trim_end().to_string();
     let _ = write!(
         text,
-        "\n\n---\n\n排好的「{name}」在附件里，存到哪由用户定；原文件没动。目录、页码引用这些域显示的页码是旧的，要在 Word 里更新域（全选后按 F9）{}。",
+        "\n\n---\n\n排好的「{name}」在附件里，存到哪由用户定；原文件没动。目录、页码引用这些域显示的页码是旧的，用 word_update 借 Word 更新（没装 Word 时在 Word 里全选后按 F9）{}。",
         if spec.update_fields_on_open {
             "，这份规范打开了 update_fields_on_open，Word 打开时会自己更新"
         } else {

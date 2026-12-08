@@ -1,0 +1,172 @@
+{
+  "name": "word_update",
+  "title": "借本机 Word 更新目录、页码和域",
+  "description": "借本机装的 Word 更新 Word 文档的目录、页码、交叉引用、题注编号这些域，数一共几页，交回新文件；.doc、.rtf、.odt 顺便转成 .docx。只想知道几页时 what 写 []。",
+  "details": "只在 Mac 上、要装了 Word。不改原文件，存到哪由用户定。Word 在引擎自己的槽位里打开一份副本（不碰用户开着的文档，不退出 Word），更新所有目录（含图表目录 TOC \\c）和正文、脚注尾注、文本框、页眉页脚里的域（PAGE、NUMPAGES、SECTIONPAGES、PAGEREF、REF、SEQ、STYLEREF……），存好；引擎只把结果搬回原文件：目录整段换成 Word 新写的段（样式照 Word 的），别的域只换结果的字，别的段落、部件逐字节不动，域代码一个不改。会弹框、读别的文件、联网、引文插件的域（ASK、FILLIN、INCLUDETEXT、INCLUDEPICTURE、LINK、ADDIN 这类，Zotero 引文就是 ADDIN）不更新。页眉页脚里的页码、章名每页不同，不搬，Word 打开时自己算。对不上的（Word 改了域代码、结果写法少见、结果中间有书签批注）不搬，列在「没搬的」里，原件那几处照旧。目录指向的标题原来没有书签的，在那一段加上（字不变）；原件没有的「目录 1」这类样式照 Word 的补上。what：toc（目录）、fields（别的域），不写是都做；[] 只数页数，不交文件。skip：不搬的域种类，默认 DATE、TIME、PRINTDATE、SAVEDATE、CREATEDATE、EDITTIME（一更新就变成今天的），写 [] 都搬。结果带 Word 数的总页数和每节到第几页，字数是 Word 的统计。.doc、.rtf、.odt：Word 打开、更新、另存成 .docx，交的是 Word 存的整份（name 默认把扩展名换成 .docx，data.converted 写从什么格式转的）；带宏的 .doc 不借。.docm 照 .docx 处理，交给 Word 的副本去掉宏，搬回去的是原件，宏照样留着。Pages 文稿请先导出成 .docx。段落编号是更新之前的；目录换了以后后面的段号会变，接着改之前重新 word_read。Word 卡在对话框上报 word_stuck，请用户切到 Word 看看。结果的 data.items 是逐段对照，最多 200 条。check_only: true 只预览：照样借 Word、搬、核对（核对不过照样报 verify_failed），但不交文件。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "Word 文档的路径（.docx，也收 .doc、.rtf、.odt）"
+      },
+      "what": {
+        "type": "array",
+        "maxItems": 2,
+        "items": {
+          "type": "string",
+          "enum": ["toc", "fields"]
+        },
+        "description": "更新什么：toc 目录、fields 别的域；不写都做，[] 只数页数"
+      },
+      "skip": {
+        "type": "array",
+        "maxItems": 40,
+        "items": {
+          "type": "string"
+        },
+        "description": "不搬的域种类，如 DATE；不写跳过日期时间这类，[] 都搬"
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和原文件同名（转格式的换成 .docx）"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样借 Word 更新并核对，不交文件"
+      }
+    },
+    "required": ["file"]
+  },
+  "result": "更新好的新文件（附件）和报告：更新了几个目录（每个换之前、之后几段，前几条）、几处域（前后变了的列前 20 处：段落编号、域代码、前、后）、没搬的几处和原因、按 skip 没搬的几处、页眉页脚里每页不同没搬的几处、加的标题书签和补的样式、提醒（Word 算的和引擎自己算的不一样的），一共几页、每节到第几页。data 里是 pages、sections（section、pages、last_page）、words、tocs（part、para、code、paras_before、paras_after、entries）、fields（part、para、code、before、after）、skipped（part、para、code、why）、same、kept、per_page、bookmarks、styles、converted、warnings、name、bytes；data.items 是逐段对照，check_only 时 data 有 check_only: true、没有 bytes。what 为 [] 时只有 pages、sections、words，没有文件。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string" },
+      "bytes": { "type": "integer", "minimum": 0 },
+      "pages": { "type": "integer", "minimum": 0, "description": "Word 数的总页数" },
+      "sections": {
+        "type": "array",
+        "items": { "type": "object" },
+        "description": "每节：section、pages、last_page（这一节最后一页的页码）"
+      },
+      "words": { "type": "integer", "minimum": 0 },
+      "tocs": { "type": "array", "items": { "type": "object" }, "description": "换了的目录：part、para、code、paras_before、paras_after、entries" },
+      "fields": { "type": "array", "items": { "type": "object" }, "description": "搬了结果的域：part、para、code、before、after" },
+      "skipped": { "type": "array", "items": { "type": "object" }, "description": "没搬的：part、para、code、why" },
+      "same": { "type": "integer", "minimum": 0 },
+      "kept": { "type": "integer", "minimum": 0 },
+      "per_page": { "type": "integer", "minimum": 0 },
+      "bookmarks": { "type": "array", "items": { "type": "string" } },
+      "styles": { "type": "array", "items": { "type": "string" } },
+      "converted": { "type": "string", "description": "从什么格式转的：doc、rtf、odt" },
+      "warnings": { "type": "array", "items": { "type": "string" } },
+      "items": { "type": "array", "maxItems": 200, "items": { "type": "object" } },
+      "items_more": { "type": "integer", "minimum": 1 },
+      "check_only": { "type": "boolean" }
+    },
+    "required": ["pages", "sections"]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "不是 Word 文件。",
+      "hint": "word_update 收 .docx、.doc、.rtf、.odt；PDF 用 pdf_read，表格用 excel_read。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "app_missing",
+      "message": "这台 Mac 没装 Word，借不了。",
+      "hint": "告诉用户更新不了目录和页码：请用户自己在 Word 里打开，全选后按 F9 更新域、右键目录选「更新域」；不要换别的工具硬算页码。",
+      "retry": false
+    },
+    {
+      "kind": "automation_denied",
+      "message": "没有控制 Word 的权限。",
+      "hint": "请用户在「系统设置 → 隐私与安全性 → 自动化」里允许控制 Microsoft Word，再试一次。",
+      "retry": true
+    },
+    {
+      "kind": "word_busy",
+      "message": "Word 正被别的调用占着。",
+      "hint": "过一会儿再试。",
+      "retry": true
+    },
+    {
+      "kind": "word_stuck",
+      "message": "Word 没在时限内做完（多半停在一个对话框上）。",
+      "hint": "请用户切到 Word 看看，有对话框就关掉再试；文档很大时多等一会儿再试，别连着重试。",
+      "retry": true
+    },
+    {
+      "kind": "word_failed",
+      "message": "借 Word 没成功。",
+      "hint": "照错误里的原因处理：Word 打不开这份文件时请用户在 Word 里打开看看（可能要修复）；别的过一会儿再试。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "搬回去以后核对没通过，没有交出新文件。",
+      "hint": "原文件没动。可以只更新目录（what: [\"toc\"]）或只更新域再试，或请用户在 Word 里自己更新。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 8000
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "借本机 Word（Mac，core 的槽位）。1.2.0 第 13 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v13-update-fields.docx",
+        "name": "更新了.docx"
+      },
+      "expect": {
+        "contains": "改好了「更新了.docx」：借 Word 更新了 1 个目录、",
+        "data": { "name": "更新了.docx", "pages": 1 }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v13-update-fields.docx",
+        "what": []
+      },
+      "expect": {
+        "contains": "一共 1 页（Word 数的）。",
+        "data": { "pages": 1 }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v13-update-fields.docx",
+        "what": ["toc"],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「v13-update-fields.docx」，没交文件：借 Word 更新了 1 个目录、0 处域的结果",
+        "data": { "check_only": true }
+      }
+    }
+  ]
+}

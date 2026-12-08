@@ -2423,3 +2423,168 @@ fn real_pages_copies() {
     assert!(docx > 0);
     assert!(bad.is_empty());
 }
+
+/// 借 Word 更新（1.2.0 第 13 期，`real_update_transplant`，不开 Word）：每份 .docx 拿自己当「Word 存好的」搬一遍，
+/// 交回的文件和原件逐字节一样；把每个目录里的数字换掉当「Word 存好的」，只有目录那几段变了。只读。
+///
+///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_update_transplant -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_update_transplant() {
+    use engine_word::update::{self, Job, Options, Saved, Word};
+    struct Echo(fn(&[u8]) -> Vec<u8>);
+    impl Word for Echo {
+        fn update(
+            &self,
+            copy: &[u8],
+            _: &str,
+            job: &Job,
+            _: &Cancel,
+        ) -> engine_word::Result<Saved> {
+            Ok(Saved {
+                updated: job.save.then(|| (self.0)(copy)),
+                pages: 1,
+                section_ends: vec![1],
+                ..Saved::default()
+            })
+        }
+    }
+    /// 目录条目（带 `PAGEREF _Toc` 的段）里显示的数字都加一
+    fn bump(copy: &[u8]) -> Vec<u8> {
+        let mut pkg = Package::read(copy).unwrap();
+        let doc = Document::open(copy).unwrap();
+        let main = doc.main_part().to_string();
+        let xml = pkg.get_str(&main).unwrap();
+        let para = regex::Regex::new(r"(?s)<w:p\b[^>]*>.*?</w:p>").unwrap();
+        let text = regex::Regex::new(r"(<w:t(?:\s[^>]*)?>)([^<]*)(</w:t>)").unwrap();
+        let new = para.replace_all(&xml, |c: &regex::Captures| {
+            let p = &c[0];
+            if !p.contains("PAGEREF _Toc") {
+                return p.to_string();
+            }
+            text.replace_all(p, |t: &regex::Captures| {
+                let s: String = t[2]
+                    .chars()
+                    .map(|ch| match ch.to_digit(10) {
+                        Some(d) => char::from_digit((d + 1) % 10, 10).unwrap(),
+                        None => ch,
+                    })
+                    .collect();
+                format!("{}{s}{}", &t[1], &t[3])
+            })
+            .into_owned()
+        });
+        pkg.set(&main, new.into_owned().into_bytes());
+        pkg.write().unwrap()
+    }
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let cancel = Cancel::new();
+    let (mut docs, mut with_toc, mut moved) = (0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(base) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let t = std::time::Instant::now();
+        // 自己当 Word 的：逐字节一样
+        match update::run(&bytes, &Options::default(), &Echo(|c| c.to_vec()), &cancel) {
+            Ok(out) => {
+                if out.bytes.as_deref() != Some(bytes.as_slice()) {
+                    bad.push(format!("{rel}：自己搬自己，文件变了"));
+                }
+                if !(out.tocs.is_empty() && out.fields.is_empty() && out.bookmarks.is_empty()) {
+                    bad.push(format!(
+                        "{rel}：自己搬自己，搬了 {} 个目录、{} 处域",
+                        out.tocs.len(),
+                        out.fields.len()
+                    ));
+                }
+            }
+            Err(e) => {
+                bad.push(format!("{rel}：自己搬自己：{e:?}"));
+                continue;
+            }
+        }
+        let ms1 = t.elapsed().as_millis();
+        // 目录的数字换掉的
+        let t = std::time::Instant::now();
+        let out = match update::run(&bytes, &Options::default(), &Echo(bump), &cancel) {
+            Ok(out) => out,
+            Err(e) => {
+                bad.push(format!("{rel}：换目录数字：{e:?}"));
+                continue;
+            }
+        };
+        let ms2 = t.elapsed().as_millis();
+        let new = out.bytes.clone().unwrap();
+        if out.tocs.is_empty() {
+            if new != bytes {
+                bad.push(format!("{rel}：没有目录，文件却变了"));
+            }
+            println!(
+                "{rel}：没有目录（没搬 {:?}），{ms1} + {ms2} ms",
+                out.skipped
+                    .iter()
+                    .map(|s| (&s.code, &s.why))
+                    .collect::<Vec<_>>()
+            );
+            continue;
+        }
+        with_toc += 1;
+        moved += out.tocs.len();
+        if !out.fields.is_empty() {
+            bad.push(format!(
+                "{rel}：目录外搬了 {} 处域：{:?}",
+                out.fields.len(),
+                out.fields[0]
+            ));
+        }
+        let ranges: Vec<(usize, usize)> = out
+            .tocs
+            .iter()
+            .filter_map(|t| t.para.map(|p| (p, p + t.paras_before)))
+            .collect();
+        let items = engine_word::preview::diff(Some(&base), &new).unwrap().items;
+        for it in &items {
+            let inside = it.container.is_none()
+                && it.kind == engine_word::preview::Kind::Changed
+                && ranges.iter().any(|(a, b)| (*a..*b).contains(&it.para));
+            if !inside {
+                bad.push(format!("{rel}：目录外的段变了：{} {:?}", it.label, it.kind));
+                break;
+            }
+        }
+        let a = Package::read(&bytes).unwrap();
+        let b = Package::read(&new).unwrap();
+        for n in a.names() {
+            if n != base.main_part() && a.get(n) != b.get(n) {
+                bad.push(format!("{rel}：{n} 变了"));
+            }
+        }
+        println!(
+            "{rel}：{} 个目录 {:?}，变了 {} 段，没搬 {}，{ms1} + {ms2} ms",
+            out.tocs.len(),
+            out.tocs
+                .iter()
+                .map(|t| (t.para, t.paras_before, t.paras_after))
+                .collect::<Vec<_>>(),
+            items.len(),
+            out.skipped.len()
+        );
+    }
+    println!("{docs} 份：{with_toc} 份有目录，换了 {moved} 个");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
