@@ -784,3 +784,16 @@ fn unclosed_function_parens_are_linear() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_formula_that_already_has_a_number_takes_no_second_one() {
+    // 多行里某一行末尾的「\qquad (2-1)」读成那一行的编号；再给一个编号会叠在一起
+    let e = math::compile_numbered(
+        r"\begin{aligned} x&=1 \qquad \left(2-1\right) \\ y&=2 \end{aligned}",
+        "(3.1)",
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("已经有编号"), "{e}");
+    assert!(math::compile_numbered(r"x=1 \tag{2}", "(3.1)").is_err());
+    assert!(math::compile_numbered(r"x=1", "(3.1)").is_ok());
+}

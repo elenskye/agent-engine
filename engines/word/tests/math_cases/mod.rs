@@ -489,7 +489,9 @@ pub const CASES: &[(&str, &str, &str)] = &[
     ("sin_end", r"f=\sin", ""),
     ("mathrm_sin_plain", r"\mathrm{sin}\,x", r"\sin\,x"),
     ("mathrm_sin_arg", r"\mathrm{sin}x", ""),
-    ("max_bare_unchanged", r"\max x", r"\max x"),
+    ("max_bare", r"\max x", r"\max{x}"),
+    ("max_paren", r"\max(a,b)", r"\max{(a,b)}"),
+    ("max_end", r"m=\max", ""),
     (
         "int_greedy_rel",
         r"\int_0^1 f(x)\,dx = F(1)",

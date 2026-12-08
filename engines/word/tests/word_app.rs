@@ -687,7 +687,9 @@ fn formula_files() -> Vec<(String, Vec<u8>)> {
         });
         blocks.push(Block::Math {
             latex: (*latex).into(),
-            number: (k % 3 == 0 && !latex.contains(r"\tag")).then(|| format!("（{}）", k / 3 + 1)),
+            // 自己带编号的（`\tag`、行末读成编号的）不再另给
+            number: (k % 3 == 0 && engine_word::math::compile_numbered(latex, "（1）").is_ok())
+                .then(|| format!("（{}）", k / 3 + 1)),
         });
     }
     let all = Doc {

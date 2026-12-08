@@ -1042,9 +1042,9 @@ mod tests {
 
     #[test]
     fn bare_names_do_not_merge() {
+        // 函数名取下一样东西当自变量，套着的函数也是；`\max`、`\lim` 这类没带上下限时一样
         let row = parse(r"\max\min").unwrap();
-        assert!(matches!(row[0], Node::Bundle(_)), "{row:?}");
-        // 别的函数名取下一样东西当自变量，套着的函数也是
+        assert!(matches!(row.as_slice(), [Node::Func { .. }]), "{row:?}");
         let row = parse(r"\sin\cos x").unwrap();
         let [Node::Func { body, .. }] = row.as_slice() else {
             panic!("{row:?}")

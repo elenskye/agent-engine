@@ -19,7 +19,7 @@
 //! - 认不出的符号写成 `\text{符号}`（字留着）、认不出的元素写成 `\text{?}`，都记进 unsure。
 
 use super::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
-use super::latex_read::{LIMITS, REL, amp_gap};
+use super::latex_read::{REL, amp_gap};
 use super::symbols::{self, Font};
 
 /// 一个公式写成 LaTeX；交回 LaTeX 和写的时候认不准的符号
@@ -745,7 +745,7 @@ impl Writer {
     fn run(&mut self, text: &str, style: Style) {
         // 正体函数名后面跟着会被当成自变量的：写成 `\mathrm{…}`（`\sin x` 读的时候是函数）
         let takes = self.next.takes;
-        let bare = |name: &str| !takes || LIMITS.contains(&name);
+        let bare = |_name: &str| !takes;
         if style.font == Font::Roman
             && style.weight == Weight::Plain
             && let Some(op) = op_of(
@@ -764,21 +764,16 @@ impl Writer {
         let mut group: Option<(&'static str, String)> = None;
         let mut out = String::new();
         // `then_takes`：组后面接着的会被函数名当自变量
-        let flush = |out: &mut String,
-                     group: &mut Option<(&'static str, String)>,
-                     then_takes: bool| {
-            if let Some((w, body)) = group.take() {
-                // 正体的一串字母正好是函数名（`max`、`sin`）：写成 `\max`
-                match symbols::operator_name(&body) {
-                    Some(op)
-                        if w == r"\mathrm" && (!then_takes || LIMITS.contains(&body.as_str())) =>
-                    {
-                        join(out, op)
+        let flush =
+            |out: &mut String, group: &mut Option<(&'static str, String)>, then_takes: bool| {
+                if let Some((w, body)) = group.take() {
+                    // 正体的一串字母正好是函数名（`max`、`sin`）：写成 `\max`
+                    match symbols::operator_name(&body) {
+                        Some(op) if w == r"\mathrm" && !then_takes => join(out, op),
+                        _ => join(out, &format!("{w}{{{body}}}")),
                     }
-                    _ => join(out, &format!("{w}{{{body}}}")),
                 }
-            }
-        };
+            };
         for c in text.chars() {
             let (c, font, weight) = match symbols::math_alnum(c) {
                 Some((b, f, bold, italic)) if symbols::latex_of(c).is_none() => {

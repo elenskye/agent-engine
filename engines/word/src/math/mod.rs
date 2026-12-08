@@ -278,6 +278,24 @@ pub fn tag_latex(number: &str) -> String {
 
 /// LaTeX 加上编号（[`tag_latex`]）写成公式
 pub fn compile_numbered(latex: &str, number: &str) -> Result<Written> {
+    // 公式自己已经带编号（`\tag`，或多行里某一行末尾「\qquad (2)」这种读成编号的）：两个编号会叠在一起
+    let has_number = |row: &Row| {
+        row.iter().any(|n| {
+            matches!(n, ast::Node::Lines { rows } if rows.iter().any(|r| {
+                r.iter().any(|x| matches!(x, ast::Node::Run { text, .. } if text.ends_with('#')))
+            }))
+        })
+    };
+    let row = latex_read::parse(bare(latex)).map_err(|e| Error::BadLatex {
+        at: Some(e.at),
+        what: e.what,
+    })?;
+    if has_number(&row) {
+        return Err(Error::BadLatex {
+            at: None,
+            what: "公式里已经有编号（\\tag 或行末的编号），不要再另给编号".into(),
+        });
+    }
     compile(&format!("{} {}", bare(latex), tag_latex(number)))
 }
 

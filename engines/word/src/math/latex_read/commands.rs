@@ -557,11 +557,7 @@ impl Parser {
         if matches!(head, Node::Under { .. } | Node::Over { .. }) {
             return Ok(Item::plain(vec![head]));
         }
-        let body = if limits && !scripted {
-            Vec::new()
-        } else {
-            self.func_body()?
-        };
+        let body = self.func_body()?;
         if !scripted && body.is_empty() {
             return Ok(Item {
                 nodes: vec![head],
