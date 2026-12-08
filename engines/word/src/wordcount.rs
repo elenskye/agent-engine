@@ -893,6 +893,45 @@ pub fn paragraphs(pkg: &Package) -> Result<Vec<ParaCount>> {
     Ok(list)
 }
 
+/// 每段自动编号的字（段落编号 → 「第3章」「1.2」），照 Word 的数法；文本框里的段不在里面。题注找所在章的章号用
+/// （1.2.0 第 11 期，`caption`）
+pub(crate) fn labels(pkg: &Package) -> Result<std::collections::BTreeMap<usize, String>> {
+    let xml = pkg.get_str("word/document.xml")?;
+    let doc = crate::outline::parse(&xml)?;
+    let nx = pkg.get_str("word/numbering.xml").ok();
+    let ndoc = nx.as_deref().map(crate::outline::parse).transpose()?;
+    let sx = pkg.get_str("word/styles.xml").ok();
+    let sdoc = sx.as_deref().map(crate::outline::parse).transpose()?;
+    let numbering = numbering(ndoc.as_ref());
+    let (styles, default) = styles(sdoc.as_ref());
+    let mut counter = Counter {
+        numbering: &numbering,
+        styles: &styles,
+        counts: HashMap::new(),
+        overridden: Default::default(),
+    };
+    let mut out = std::collections::BTreeMap::new();
+    let Some(body) = doc.descendants().find(|n| is(n, "body")) else {
+        return Ok(out);
+    };
+    for (i, p) in body.descendants().filter(|n| is(n, "p")).enumerate() {
+        if p.ancestors().any(|a| is(&a, "txbxContent")) {
+            continue;
+        }
+        let pstyle = child(p, "pPr")
+            .and_then(|pp| child(pp, "pStyle"))
+            .and_then(val)
+            .map(String::from)
+            .or_else(|| default.clone());
+        if let Some((label, ..)) = counter.label(p, pstyle.as_deref())
+            && !label.is_empty()
+        {
+            out.insert(i + 1, label);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

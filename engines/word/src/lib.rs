@@ -16,6 +16,7 @@
 //! - `spec`、`plan`（v0.4）：排版规范（学校要求，可序列化）和这一份文档的排版计划（样式映射、按文字认的题注、受保护的分节、分区）
 //! - `format`（v0.4）：按规范和计划排版，只改格式不改文字；`structure`：结构类排版（页眉、页码、三线表……，Phase 3 搬）
 //! - `style`（v0.4）：改样式和页面（`word_style`），冲突的直接格式照 `format` 的规矩清掉，写出前核对
+//! - `caption`（1.2.0 第 11 期）：题注：认文档里的表题、图题，照它们的写法写新的（`SEQ` 域或普通字），`word_table`、`word_image` 共用
 //! - `checks`（v0.4）：只检查不改的项（摘要字数、关键词个数、参考文献条数、图表按章编号、全文字数）；`report`：排版报告（中文 Markdown）
 //! - `math`（v0.5）：公式读成 LaTeX（OMML → 树 → LaTeX），列出全文的公式（`math::list`），嵌入对象的公式列出来
 //!   （1.2.0）LaTeX 写成公式（LaTeX → 树 → OMML，`math::compile` 写完读回自查），`math::edit` 插入、换、删、改编号
@@ -26,6 +27,7 @@
 //! - `preview`（1.2.0 第 10 期）：逐段前后对照（改前、改后按容器对齐段落），写文件的工具共用的收尾和 `check_only`
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
+pub mod caption;
 pub mod checks;
 pub mod clean;
 pub mod comments;
