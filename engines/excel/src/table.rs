@@ -22,7 +22,7 @@ fn medium2() -> String {
 }
 
 /// 汇总行一列怎么算。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Total {
     /// 列名或列字母。
     pub column: String,
@@ -34,7 +34,7 @@ pub struct Total {
     pub label: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddTable {
     #[serde(default)]
     pub sheet: String,
@@ -52,7 +52,7 @@ pub struct AddTable {
     pub totals: Vec<Total>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditTable {
     pub table: String,
     #[serde(default)]
@@ -68,7 +68,7 @@ pub struct EditTable {
 }
 
 /// 透视表的值字段。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PivotValue {
     pub field: String,
     #[serde(default)]
@@ -80,7 +80,7 @@ pub struct PivotValue {
 }
 
 /// 报表筛选字段。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PivotFilter {
     pub field: String,
     #[serde(default)]
@@ -88,13 +88,13 @@ pub struct PivotFilter {
 }
 
 /// 日期分组。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PivotGroup {
     pub field: String,
     pub by: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddPivot {
     pub source: String,
     #[serde(default)]
@@ -117,7 +117,7 @@ pub struct AddPivot {
     pub group: Vec<PivotGroup>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeletePivot {
     pub pivot: String,
     #[serde(default)]
@@ -125,7 +125,7 @@ pub struct DeletePivot {
 }
 
 /// 一批表格对象、透视表的改动。位置都按改之前读到的写；`add_pivots.source` 写这一批做完以后的名字。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TableRequest {
     pub add_tables: Vec<AddTable>,

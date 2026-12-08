@@ -52,7 +52,7 @@
       "sheets"
     ]
   },
-  "result": "文字和 data 给工作簿预览；文件作为附件交回。",
+  "result": "文字和 data 给工作簿预览；文件作为附件交回。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。",
   "errors": [
     {
       "kind": "verify_failed",
@@ -84,6 +84,98 @@
           "type": "string"
         },
         "description": "改动提醒，如合计范围扩进了新行。"
+      },
+      "items": {
+        "type": "array",
+        "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；先后照请求（参数的组照清单的先后，组里照 index），跟着改的紧跟在引起它的那条后面。",
+        "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "sheets"
+              ],
+              "description": "请求里哪一组（参数名）"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "那一组里的第几项，从 0 数"
+            },
+            "follow": {
+              "type": "boolean",
+              "description": "跟着改的（合计扩进新行、公式里的名字跟着改这类），不是请求点名的；只在是 true 时给"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cell",
+                "range",
+                "rows",
+                "cols",
+                "sheet",
+                "name",
+                "chart",
+                "image",
+                "table",
+                "pivot"
+              ],
+              "description": "位置是什么：格子、范围、行、列、表、名称、图表、图片、表格对象、透视表"
+            },
+            "sheet": {
+              "type": "string",
+              "description": "在哪张表上（改之前的表名）；kind 是 sheet、整份的名称时没有"
+            },
+            "at": {
+              "type": "string",
+              "description": "位置，一律按改之前、和请求里写的一样",
+              "details": "新表的名字（改过名的写改过的，before 是给的名字）。"
+            },
+            "before": {
+              "type": "string",
+              "description": "原来的样子（写法同 preview）；新加的没有"
+            },
+            "after": {
+              "type": "string",
+              "description": "改成的样子；删掉的没有"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "这一条代表几行、几列、几格；只代表一处时不给（查找替换并起来的那条总给）"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "warning",
+                "rejected"
+              ],
+              "description": "ok 这一处能做；warning 能做、有提醒（在 notes）；rejected 这一处做不了（原因在 notes），整批不出文件"
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "这一处的提醒或拒绝原因，和 warnings、rejected 里的那一句一样；没有时不给"
+            },
+            "text": {
+              "type": "string",
+              "description": "给人看的一行：同 preview 里的那一行（被拒绝的同 rejected 里的那一行）"
+            }
+          },
+          "required": [
+            "op",
+            "index",
+            "kind",
+            "at",
+            "status",
+            "text"
+          ]
+        }
       },
       "name": {
         "type": "string",
@@ -181,7 +273,8 @@
     "required": [
       "preview",
       "rejected",
-      "warnings"
+      "warnings",
+      "items"
     ]
   },
   "cost": {
@@ -218,7 +311,18 @@
         "contains": "文件在附件里",
         "data": {
           "name": "预算.xlsx",
-          "rejected": []
+          "rejected": [],
+          "items": [
+            {
+              "op": "sheets",
+              "index": 0,
+              "kind": "sheet",
+              "at": "支出",
+              "after": "2 行 × 2 列",
+              "status": "ok",
+              "text": "新建表「支出」：2 行 × 2 列"
+            }
+          ]
         }
       }
     },

@@ -71,7 +71,8 @@ fn line_steps<'a>(
 }
 
 /// 增删的做法和处理顺序无关：先做完所有插入（列再行，各自从后往前），再每张表一次删掉要删的行、列。
-/// 一张表一批里只有一个方向（规划时拦下），所以行和列的先后不影响结果。
+/// 同一张表两个方向都动时（`0017`）：新行的值照改之前的列排，加行时换成加列以后的列号（`spread`）；
+/// 新列的值只写原有的行，后面的加行、删行照常挪它们。
 pub(super) fn steps(ops: &[Op]) -> Vec<Step<'_>> {
     let mut row_values: HashMap<(&str, u32), &[Vec<String>]> = HashMap::new();
     // 新列的值：(从第几行起, 新列)。
@@ -126,11 +127,12 @@ pub(super) fn steps(ops: &[Op]) -> Vec<Step<'_>> {
 /// 新行（列）里的公式按「原表只做完这一组插入」的号写：新行占 `after+1 … after+count`，原来在
 /// `after` 下面的行下移 `count`，所以新行能引用自己；列同理。已经做过的插入（`done`：表、方向、after、
 /// 数目）换到这套号里照常挪（合计照常扩）；之后的插入和最后的删除像对别的公式一样作用在它上面。
-/// `pos` 是公式所在格在 `axis` 方向上的号。
+/// `pos` 是公式所在格在 `axis` 方向上的号，`cross` 是另一个方向上改之前的号（同一张表先加了列再加行时，
+/// 新行里的公式照常跟着加的列挪）。
 pub(super) fn new_line_formula(
     formula: String,
     here: &str,
-    (axis, pos): (Axis, u32),
+    (axis, pos, cross): (Axis, u32, u32),
     after: u32,
     count: u32,
     done: &[(String, Axis, u32, u32)],
@@ -139,6 +141,7 @@ pub(super) fn new_line_formula(
     for (sheet, done_axis, a, c) in done {
         let same = sheet.eq_ignore_ascii_case(here) && *done_axis == axis;
         let a = if same && *a > after { a + count } else { *a };
+        let pos = if *done_axis == axis { pos } else { cross };
         let moved = shift_formula(&f, here, sheet, done_axis.insert(a, *c))?;
         f = if grows_into(*done_axis, &f, here, sheet, pos, a) {
             grown_into(*done_axis, &moved, here, sheet, pos, a, *c)
@@ -147,6 +150,47 @@ pub(super) fn new_line_formula(
         };
     }
     Ok(f)
+}
+
+/// 新行的值（照改之前的列排）换到这张表已经加过的列之后的列号，新列空着；交回换好的几行和「新列号 → 原列号」。
+fn spread(
+    rows: &[Vec<String>],
+    sheet: &str,
+    done: &[(String, Axis, u32, u32)],
+) -> (Vec<Vec<String>>, HashMap<u32, u32>) {
+    let inserts: Vec<(u32, u32)> = done
+        .iter()
+        .filter(|(s, axis, ..)| s.eq_ignore_ascii_case(sheet) && *axis == Axis::Col)
+        .map(|(_, _, a, c)| (*a, *c))
+        .collect();
+    let mut back = HashMap::new();
+    if inserts.is_empty() {
+        return (rows.to_vec(), back);
+    }
+    // 加列从右往左做，`a` 都是改之前的列号
+    let to = |col: u32| {
+        col + inserts
+            .iter()
+            .filter(|(a, _)| *a < col)
+            .map(|(_, c)| c)
+            .sum::<u32>()
+    };
+    let spread = rows
+        .iter()
+        .map(|r| {
+            let mut out = vec![String::new(); r.len().max(1)];
+            for (k, v) in r.iter().enumerate() {
+                let col = to(k as u32 + 1);
+                if out.len() < col as usize {
+                    out.resize(col as usize, String::new());
+                }
+                out[col as usize - 1] = v.clone();
+                back.insert(col, k as u32 + 1);
+            }
+            out
+        })
+        .collect();
+    (spread, back)
 }
 
 pub(super) fn apply_edits(
@@ -266,10 +310,13 @@ pub(super) fn apply_edits(
         for other in book.sheets.iter_mut() {
             other.formulas_moved(&name, m, cancel)?;
         }
-        // 落在表格对象里的新行：没给值的计算列照计算列的公式填上。
-        let filled = match &step {
-            Step::Add { after, rows, .. } => book.filled_rows(i, *after, rows),
-            _ => vec![],
+        // 落在表格对象里的新行：没给值的计算列照计算列的公式填上。这张表先加了列的，新行的值先换到加列以后的列号。
+        let (filled, back) = match &step {
+            Step::Add { after, rows, .. } => {
+                let (rows, back) = spread(rows, &name, &done);
+                (book.filled_rows(i, *after, &rows), back)
+            }
+            _ => (vec![], HashMap::new()),
         };
         follow.moved(&name, m)?;
         pivots.moved(&name, m)?;
@@ -279,8 +326,9 @@ pub(super) fn apply_edits(
             Step::Add { after, .. } => {
                 let (after, rows) = (*after, filled.as_slice());
                 let count = rows.len() as u32;
-                let adjust = |f: String, row: u32| {
-                    new_line_formula(f, &name, (Axis::Row, row), after, count, &done)
+                let adjust = |f: String, col: u32, row: u32| {
+                    let cross = back.get(&col).copied().unwrap_or(col);
+                    new_line_formula(f, &name, (Axis::Row, row, cross), after, count, &done)
                 };
                 book.sheets[i]
                     .insert_rows(styles, has_styles, date1904, after, rows, &adjust, cancel)?;
@@ -292,8 +340,8 @@ pub(super) fn apply_edits(
                 ..
             } => {
                 let (after, count) = (*after, cols.len() as u32);
-                let adjust = |f: String, col: u32| {
-                    new_line_formula(f, &name, (Axis::Col, col), after, count, &done)
+                let adjust = |f: String, col: u32, row: u32| {
+                    new_line_formula(f, &name, (Axis::Col, col, row), after, count, &done)
                 };
                 book.sheets[i].insert_cols(
                     styles,

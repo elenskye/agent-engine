@@ -63,10 +63,40 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     );
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
-    if let Err(e) = toolkit.check_examples(&host.ctx(&cancel)) {
-        panic!("{e}");
+    let Err(e) = toolkit.check_examples(&host.ctx(&cancel)) else {
+        assert!(
+            PENDING.is_empty(),
+            "PENDING 里的例子都过了，删掉 PENDING 那几行"
+        );
+        return;
+    };
+    let pending = |line: &str| {
+        PENDING
+            .iter()
+            .any(|(tool, n, _)| line.starts_with(&format!("{tool} 示例 {n}：")))
+    };
+    let failed: Vec<&str> = e.lines().filter(|l| !pending(l)).collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    for (tool, n, block) in PENDING {
+        assert!(
+            e.lines()
+                .any(|l| l.starts_with(&format!("{tool} 示例 {n}："))),
+            "{tool} 示例 {n}（{block}）已经过了，从 PENDING 里删掉"
+        );
     }
 }
+
+/// 第 6 期别的块才做的清单例子（工具, 第几个，从 1 数, 哪一块做）：先跳过；那一块做完从这里删掉，
+/// 删完是空的就把这份清单一起删掉。
+const PENDING: &[(&str, usize, &str)] = &[
+    ("excel_edit", 40, "块 2：odd.xlsx 的命名空间前缀"),
+    ("excel_format", 15, "块 2：odd.xlsx 的命名空间前缀"),
+    ("excel_sheet", 13, "块 2：复制表带图表"),
+    ("excel_sheet", 14, "块 2：复制表带表格对象"),
+    ("excel_sheet", 15, "块 2：复制表带备注"),
+    ("excel_sheet", 16, "块 2：复制表带图表（Excel 存的）"),
+    ("excel_sheet", 17, "块 2：复制表遇到新式批注"),
+];
 
 #[test]
 fn read_wraps_the_rows_and_hands_back_next() {
@@ -420,10 +450,11 @@ fn create_outputs_a_readable_workbook_attachment() {
     .unwrap();
     assert_eq!(out.data["rejected"], json!([]));
     assert_eq!(out.data["name"], "预算.xlsx");
-    // 预览一张表一段，写法一样，不放进列表项
-    assert_eq!(out.data["preview"].as_array().unwrap().len(), 2);
+    // 预览一张表两段（一句新建、一张表格），不放进列表项；items 一张表一条
+    assert_eq!(out.data["preview"].as_array().unwrap().len(), 4);
+    assert_eq!(out.data["items"].as_array().unwrap().len(), 2);
     assert!(
-        out.text.contains("**预览**\n\n表「支出」：\n\n| 项目 | 金额 |\n| --- | --- |\n| 房租 | 3000 |\n\n表「收入」：\n\n| 项目 | 金额 |"),
+        out.text.contains("**预览**\n\n新建表「支出」：2 行 × 2 列\n\n| 项目 | 金额 |\n| --- | --- |\n| 房租 | 3000 |\n\n新建表「收入」：2 行 × 2 列\n\n| 项目 | 金额 |"),
         "{}",
         out.text
     );

@@ -7,13 +7,13 @@ pub(crate) mod write;
 use crate::addr::{Area, MAX_COL, MAX_ROW, col_number, parse_cell};
 use crate::edit::EditResult;
 use crate::{Error, Open, Result, verify};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// 有界范围（B2:D20）里一批最多建、改这么多格；整行最多这么多行。
 pub const MAX_CELLS: u64 = 100_000;
 
 /// 一处格子格式。没给的项照格子原来的样子。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CellFormat {
     pub sheet: String,
@@ -39,7 +39,7 @@ pub struct CellFormat {
 }
 
 /// 列宽（Excel 的字符宽度）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColumnWidth {
     #[serde(default)]
     pub sheet: String,
@@ -49,7 +49,7 @@ pub struct ColumnWidth {
 }
 
 /// 行高（磅）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RowHeight {
     #[serde(default)]
     pub sheet: String,
@@ -59,7 +59,7 @@ pub struct RowHeight {
 }
 
 /// 冻结在这一格的左上；空字符串（或 `A1`）取消冻结。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Freeze {
     #[serde(default)]
     pub sheet: String,
@@ -67,7 +67,7 @@ pub struct Freeze {
 }
 
 /// 合并或拆开的一块。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MergeRange {
     pub sheet: String,
@@ -75,7 +75,7 @@ pub struct MergeRange {
 }
 
 /// 一条条件格式：新加写 `range` 和 `kind`；改、删写 `rule`（excel_outline 列的编号）。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conditional {
     pub sheet: String,
@@ -102,7 +102,7 @@ pub struct Conditional {
 }
 
 /// 一处数据验证：按范围设（新的盖掉旧的），或 `delete` 去掉这块上的。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Validation {
     pub sheet: String,
@@ -124,7 +124,7 @@ pub struct Validation {
 }
 
 /// 筛选的一个条件（写法同 `excel_read` 的 `where`，`column` 必填；`=` 可写几个值）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilterWhere {
     pub column: String,
     pub op: crate::Op,
@@ -135,7 +135,7 @@ pub struct FilterWhere {
 }
 
 /// 一张表的筛选：`range` 空字符串去掉；不写 `where`（或空数组）只放下拉箭头。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filter {
     pub sheet: String,
@@ -145,7 +145,7 @@ pub struct Filter {
 }
 
 /// 一批格式改动。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FormatRequest {
     pub cells: Vec<CellFormat>,

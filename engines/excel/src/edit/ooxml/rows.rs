@@ -239,7 +239,7 @@ impl Sheet {
     }
 
     /// 在指定位置后插行，照抄上一行的行高和每格样式（不抄隐藏、分级）。
-    /// `adjust` 把新行里写的公式（第几行新行）换到这一刻的行号，见 `new_row_formula`。
+    /// `adjust` 把新行里写的公式（所在的列、第几行新行）换到这一刻的号，见 `new_line_formula`。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn insert_rows(
         &mut self,
@@ -248,7 +248,7 @@ impl Sheet {
         date1904: bool,
         after: u32,
         rows: &[Vec<String>],
-        adjust: &dyn Fn(String, u32) -> Result<String, String>,
+        adjust: &dyn Fn(String, u32, u32) -> Result<String, String>,
         cancel: Option<&Cancel>,
     ) -> Result<(), String> {
         let count = rows.len() as u32;
@@ -301,7 +301,7 @@ impl Sheet {
                     raw: None,
                 };
                 let v = match typed(value, None, false, styles.is_date(s), date1904)? {
-                    Typed::Formula(f) => Typed::Formula(adjust(f, number)?),
+                    Typed::Formula(f) => Typed::Formula(adjust(f, col, number)?),
                     v => v,
                 };
                 fill(&mut c, styles, has_styles, v, &self.pfx.clone());
@@ -372,7 +372,7 @@ impl Sheet {
         date1904: bool,
         (after, from_row): (u32, u32),
         cols: &[Vec<String>],
-        adjust: &dyn Fn(String, u32) -> Result<String, String>,
+        adjust: &dyn Fn(String, u32, u32) -> Result<String, String>,
         cancel: Option<&Cancel>,
     ) -> Result<(), String> {
         let count = cols.len() as u32;
@@ -435,7 +435,7 @@ impl Sheet {
                     raw: None,
                 };
                 let v = match typed(value, None, false, styles.is_date(s), date1904)? {
-                    Typed::Formula(f) => Typed::Formula(adjust(f, col)?),
+                    Typed::Formula(f) => Typed::Formula(adjust(f, col, number)?),
                     v => v,
                 };
                 fill(&mut c, styles, has_styles, v, &pfx);

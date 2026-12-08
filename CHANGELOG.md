@@ -144,6 +144,18 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **样本**：`xlsx/gallery.xlsx`（带隐藏系列和次坐标轴的组合图、组合里的两张图和一张图片、两张 logo、散点图）、`images/`（logo.png、square.png、photo.jpeg、dot.gif，认不了的 vector.svg、scan.tiff、fake.png）。
 - **engine-excel 的 Rust 接口**：`chart::AddChart`、`EditChart` 多 `series`、`legend`、`axes`、`data_labels`，新类型 `chart::SeriesSet`、`Axes`、`AxisSet`、`Labels`；`SeriesInfo` 多 `kind`、`secondary`，`ChartInfo` 多 `hidden_series`；`Outline` 多 `images`（`Vec<image::ImageInfo>`）；新模块 `image`（`image::image`、`list`、`ImageRequest`（`files` 由调用方放好每个 `path` 的字节）、`AddImage`、`ReplaceImage`、`DeleteImage`、`Span`、`ImageInfo`）、`verify::images`；`samples::gallery_xlsx` 和图片样本（`logo_png`、`square_png`、`photo_jpeg`、`dot_gif`、`other_images`）。
 
+### 第 6 期：Excel 收口
+
+决定 `engines/excel/docs/decisions/0017`，做法 `engines/excel/docs/design.md` §7.9。分三块做，这里先记块 1。
+
+#### 块 1：`items`、序列化、同批增删行列
+
+- **改文件的七个工具都交 `items`**（`excel_edit`、`excel_create`、`excel_format`、`excel_sheet`、`excel_chart`、`excel_image`、`excel_table`）：每处改动一条（`op` + `index` 指着请求里那一项，`kind`、`sheet`、`at` 是位置，`before`、`after` 是给人看的前后，`count`、`status`、`notes`、`text`），跟着改的标 `follow`。写入器都改成经 `edit::Report` 记，三个字符串数组和 `items` 一字不差。
+- **请求、结果能序列化**：请求类型都加 `Serialize`、`PartialEq`，新 `CreateRequest { name, sheets }`；`EditResult` 加 `items`、能 `Serialize`、`Deserialize`（不带新文件的字节）。
+- **同一张表一批里能既增删行又增删列**（原来拒绝「分两批」）：新行的值照改之前的列排、新列在新行里空着；新行有值落在这一批要删的列上、新列有值落在要删的行上拒绝。CSV、TSV 同样放开。核对两套映射一起换算，交叉格是空的。
+- **预览的字变了**（按字认的调用方留意）：前或后整个没有的不写箭头（「表「预算」第 3 行后加 1 行：网费 | 100」「删第 4 行：A=水电 | …」）、删列写「删 E 列」；格子公式扩进新行新列从 `warnings` 挪到 `preview`；`excel_sheet` 跟着改的表名、名称一张表一行（「表「汇总」里 3 处的表名「预算」跟着改成「收支」」）；`excel_create` 一张表先一句「新建表「支出」：2 行 × 2 列」再一段表格；没什么可做的（删没有的备注、拆没有的合并格……）也进 `preview`；预览照参数的先后（`excel_sheet` 原来先删、`excel_chart` 原来先删、CSV 原来照文件先后）；`excel_chart`、`excel_image` 有拒绝时不再清空能做的那几条。
+- **App 升级要改什么**：直接构造 `EditResult` 的补 `items`（或 `..Default::default()`）；读 `preview` 的字判断的照上一条核对（Pith、Pomelo 现在都不按字判断）。
+
 ### App 升级要改什么（到时）
 
 - 读 `engine tools` 的不用改代码：重装 `engine` 后拿到的就是短版。

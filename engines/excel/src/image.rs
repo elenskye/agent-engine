@@ -24,14 +24,14 @@ pub const COL_PX: u32 = 64;
 pub const ROW_PX: u32 = 20;
 
 /// 图铺满几列几行。
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Span {
     pub cols: u32,
     pub rows: u32,
 }
 
 /// 插一张新图。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddImage {
     #[serde(default)]
     pub sheet: String,
@@ -52,7 +52,7 @@ pub struct AddImage {
 }
 
 /// 把一张已有的图换成新文件。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplaceImage {
     #[serde(default)]
     pub sheet: String,
@@ -64,7 +64,7 @@ pub struct ReplaceImage {
     pub fit: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteImage {
     #[serde(default)]
     pub sheet: String,
@@ -72,7 +72,7 @@ pub struct DeleteImage {
 }
 
 /// 一批图片改动。编号都按改之前列出的（`excel_outline` 里的）。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageRequest {
     pub add: Vec<AddImage>,

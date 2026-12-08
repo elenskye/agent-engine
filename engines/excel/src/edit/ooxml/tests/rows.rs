@@ -57,10 +57,15 @@ fn adding_rows_moves_whats_below() {
     );
     // added right after the last item: the 合计 below takes it in (Excel would not); another sheet's range stays
     assert_eq!(
-        b.ranges_ending_at(Axis::Row, "预算 表", 5),
-        ["表「预算 表」B6（=SUM(B3:B5)）"]
+        b.ranges_ending_at(Axis::Row, "预算 表", 5, 1),
+        [(
+            "预算 表".to_string(),
+            "B6".to_string(),
+            "=SUM(B3:B5)".to_string(),
+            "=SUM(B3:B6)".to_string()
+        )]
     );
-    assert!(b.ranges_ending_at(Axis::Row, "预算 表", 4).is_empty());
+    assert!(b.ranges_ending_at(Axis::Row, "预算 表", 4, 1).is_empty());
     let out = apply(
         &data,
         &[
@@ -384,9 +389,9 @@ fn a_total_on_another_sheet_grows_too() {
     )
     .unwrap();
     assert_eq!(formula_of_cell(&out, "Sum", "A1"), "SUM(Data!A2:A6)");
-    let warned = b.ranges_ending_at(Axis::Row, "Data", 5);
+    let warned = b.ranges_ending_at(Axis::Row, "Data", 5, 1);
     assert!(
-        warned.iter().any(|w| w.contains("表「Sum」A1")),
+        warned.iter().any(|(s, c, ..)| s == "Sum" && c == "A1"),
         "{warned:?}"
     );
 }

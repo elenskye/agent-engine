@@ -228,10 +228,14 @@ fn ranges_ending_where_rows_are_added_grow_into_them() {
     };
     let result = edit(&data, &request, None).unwrap();
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    // 格子里的合计是跟着改的（进预览），名称、条件格式、数据验证是提醒
+    assert_eq!(
+        result.preview[1],
+        "表「数据」B5（=SUM(B2:B4)）的范围扩进了新行"
+    );
     assert_eq!(
         result.warnings,
         [
-            "表「数据」B5（=SUM(B2:B4)）的范围扩进了新行",
             "定义的名称「钱」（数据!$B$2:$B$4）的范围扩进了新行",
             "表「数据」B2:B4 的条件格式扩进了新行",
             "表「数据」A2:A4 的数据验证扩进了新行",

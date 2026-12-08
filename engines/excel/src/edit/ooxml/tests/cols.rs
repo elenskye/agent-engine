@@ -134,15 +134,18 @@ fn a_column_after_the_last_month_grows_the_row_totals() {
     let data = months();
     let b = Workbook::open(&data, None).unwrap();
     assert_eq!(
-        b.ranges_ending_at(Axis::Col, "表", 3),
+        b.ranges_ending_at(Axis::Col, "表", 3, 1)
+            .iter()
+            .map(|(s, c, old, new)| format!("表「{s}」{c}（{old} → {new}）"))
+            .collect::<Vec<_>>(),
         [
-            "表「表」D2（=SUM(B2:C2)）",
-            "表「表」D3（=SUM(B3:C3)）",
-            "表「表」D4（=SUM($B$4:$C$4)+SUM(B:C)）",
-            "表「引用」A1（=SUM(表!B2:C3)+表!D4）",
+            "表「表」D2（=SUM(B2:C2) → =SUM(B2:D2)）",
+            "表「表」D3（=SUM(B3:C3) → =SUM(B3:D3)）",
+            "表「表」D4（=SUM($B$4:$C$4)+SUM(B:C) → =SUM($B$4:$D$4)+SUM(B:C)）",
+            "表「引用」A1（=SUM(表!B2:C3)+表!D4 → =SUM(表!B2:D3)+表!E4）",
         ]
     );
-    assert!(b.ranges_ending_at(Axis::Col, "表", 2).is_empty());
+    assert!(b.ranges_ending_at(Axis::Col, "表", 2, 1).is_empty());
     let request = Edit {
         add_cols: vec![add_cols(
             "表",
@@ -154,11 +157,12 @@ fn a_column_after_the_last_month_grows_the_row_totals() {
     };
     let result = public(&data, &request);
     assert!(result.rejected.is_empty(), "{:?}", result.rejected);
-    assert_eq!(result.warnings.len(), 6, "{:?}", result.warnings);
-    assert!(result.warnings[0].ends_with("的范围扩进了新列"));
-    // 名称、条件格式停在 C 列：和合计一样扩进新列
+    // 格子里的合计扩进新列是跟着改的（进预览）；名称、条件格式停在 C 列：和合计一样扩进新列，是提醒
+    assert_eq!(result.preview.len(), 5, "{:?}", result.preview);
+    assert!(result.preview[1].ends_with("的范围扩进了新列"));
+    assert!(result.items[1].follow);
     assert_eq!(
-        result.warnings[4..],
+        result.warnings,
         [
             "定义的名称「月份」（表!$B$1:$C$1）的范围扩进了新列",
             "表「表」B2:C3 的条件格式扩进了新列"
@@ -184,10 +188,7 @@ fn deleting_a_column_moves_whats_right() {
     let p = b.plan_delete_col("表", "b").unwrap();
     assert_eq!(
         (p.label.as_str(), p.before.as_str()),
-        (
-            "表「表」删第 B 列",
-            "1=一月 | 2=3000 | 3=100 | 4==SUM(B2:B3)"
-        )
+        ("表「表」删 B 列", "1=一月 | 2=3000 | 3=100 | 4==SUM(B2:B3)")
     );
     let out = written(
         &data,
@@ -386,16 +387,20 @@ fn columns_are_refused_where_they_would_go_wrong() {
         })
         .contains("所在列也在删除清单中")
     );
+    // 同一张表一批里既加行又删列：新行的值落在要删的列上拒绝（0017）
     let both = refused(Edit {
         add_rows: vec![crate::edit::AddRows {
             sheet: "表".into(),
             after: 3,
-            rows: vec![vec!["x".into()]],
+            rows: vec![vec!["其他".into(), "50".into()]],
         }],
-        add_cols: vec![add_cols("表", "B", 1, &[&["x"]])],
+        delete_cols: vec![delete_cols("表", &["B"])],
         ..Edit::default()
     });
-    assert_eq!(both, "表「表」一批里不能同时增删行和增删列，请分两批提交");
+    assert_eq!(
+        both,
+        "表「表」第 3 行后加的行：第 2 个值「50」落在这一批要删的 B 列"
+    );
     // 不同的表各朝一个方向可以
     let out = written(
         &data,
@@ -532,8 +537,12 @@ fn preview_and_write_agree_for_columns() {
     assert_eq!(
         result.preview,
         [
-            "表「表」C 列后加 1 列（从第 2 行起）： → 3200 | 130",
-            "表「表」删第 B 列：1=一月 | 2=3000 | 3=100 | 4==SUM(B2:B3) → ",
+            "表「表」C 列后加 1 列（从第 2 行起）：3200 | 130",
+            "表「表」D2（=SUM(B2:C2)）的范围扩进了新列",
+            "表「表」D3（=SUM(B3:C3)）的范围扩进了新列",
+            "表「表」D4（=SUM($B$4:$C$4)+SUM(B:C)）的范围扩进了新列",
+            "表「引用」A1（=SUM(表!B2:C3)+表!D4）的范围扩进了新列",
+            "表「表」删 B 列：1=一月 | 2=3000 | 3=100 | 4==SUM(B2:B3)",
         ]
     );
     let out = result.bytes.unwrap();
@@ -541,4 +550,70 @@ fn preview_and_write_agree_for_columns() {
     assert_eq!(value(&r, 2, 3), Data::Float(3200.0));
     assert_eq!(value(&r, 1, 3), Data::Empty);
     assert_eq!(value(&r, 1, 2), Data::String("二月".into()));
+}
+
+#[test]
+fn rows_and_columns_move_together_in_one_batch() {
+    // 0017：同一张表一批里既加行又加列。新行的值照改之前的列排，新列在新行里空着；合计两个方向都扩。
+    let data = months();
+    let out = written(
+        &data,
+        &Edit {
+            add_rows: vec![crate::edit::AddRows {
+                sheet: "表".into(),
+                after: 3,
+                rows: vec![vec![
+                    "其他".into(),
+                    "50".into(),
+                    "60".into(),
+                    "=B4+C4".into(),
+                ]],
+            }],
+            add_cols: vec![add_cols("表", "C", 1, &[&["三月", "3200", "130"]])],
+            ..Edit::default()
+        },
+    );
+    let r = sheet_of(&out, "表");
+    assert_eq!(value(&r, 1, 4), Data::String("三月".into()));
+    assert_eq!(value(&r, 2, 4), Data::Float(3200.0));
+    assert_eq!(value(&r, 4, 1), Data::String("其他".into()));
+    assert_eq!(value(&r, 4, 3), Data::Float(60.0));
+    // 新行 × 新列的交叉格是空的
+    assert_eq!(value(&r, 4, 4), Data::Empty);
+    // 新行里的公式：行照「只做完这一条」，列照改之前再跟着加的列挪
+    assert_eq!(formula_of_cell(&out, "表", "E4"), "B4+C4");
+    // 原来的合计挪到第 5 行、E 列，范围两个方向都扩
+    assert_eq!(formula_of_cell(&out, "表", "B5"), "SUM(B2:B4)");
+    assert_eq!(formula_of_cell(&out, "表", "E2"), "SUM(B2:D2)");
+    // 加列又删行：新列的值落在要删的行上拒绝
+    let result = public(
+        &data,
+        &Edit {
+            add_cols: vec![add_cols("表", "C", 1, &[&["三月", "3200"]])],
+            delete_rows: vec![crate::edit::DeleteRows {
+                sheet: "表".into(),
+                rows: vec![2],
+            }],
+            ..Edit::default()
+        },
+    );
+    assert_eq!(
+        result.rejected,
+        ["表「表」C 列后加的列：值「3200」落在这一批要删的第 2 行"]
+    );
+    // 加列又删行、值不落在删的行上：照做
+    let out = written(
+        &data,
+        &Edit {
+            add_cols: vec![add_cols("表", "C", 3, &[&["130"]])],
+            delete_rows: vec![crate::edit::DeleteRows {
+                sheet: "表".into(),
+                rows: vec![2],
+            }],
+            ..Edit::default()
+        },
+    );
+    let r = sheet_of(&out, "表");
+    assert_eq!(value(&r, 2, 4), Data::Float(130.0));
+    assert_eq!(value(&r, 2, 1), Data::String("水电".into()));
 }

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::drawing::{Batch, CHART_TYPE};
-use crate::edit::EditResult;
+use crate::edit::{EditResult, Item, Kind, Report};
 use crate::pkg::{A_NS, CHART_CT, NewPart, Package, SheetKind, damaged};
 use crate::xml::patch::{El, Patches, parse};
 use crate::{Book, Cancel, Open, Result, Value};
@@ -917,7 +917,11 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
         open,
         sheets: HashMap::new(),
     };
-    let mut report = EditResult::default();
+    let mut report = Report::default();
+    // 请求里一项：位置是图的编号（从 1 数）
+    let item = |op: &str, k: usize, sheet: &str, n: u32| {
+        Item::new(op, k, Kind::Chart, sheet, n.to_string())
+    };
     let mut adds: Vec<NewChart> = vec![];
     let mut changes: Vec<Change> = vec![];
     let mut deletes: Vec<(usize, usize)> = vec![];
@@ -933,7 +937,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
             why
         }
     };
-    for e in &req.delete {
+    for (k, e) in req.delete.iter().enumerate() {
         check(cancel)?;
         let r = (|| -> Result<Plain<(usize, usize)>> {
             let (i, n) = match plan.chart_sheet(&e.sheet, e.chart) {
@@ -955,72 +959,92 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
         match r {
             Ok((i, n)) => {
                 let on = &plan.all[i];
+                let it = item("delete", k, &on.sheet.name, e.chart);
                 if touched.insert((i, n), "删").is_some() {
-                    report.rejected.push(format!(
-                        "表「{}」第 {} 张图在一批里出现了两次",
-                        on.sheet.name,
-                        n + 1
-                    ));
+                    report.reject(
+                        it,
+                        format!("表「{}」第 {} 张图在一批里出现了两次", on.sheet.name, n + 1),
+                    );
                     continue;
                 }
-                report.preview.push(format!(
-                    "表「{}」删第 {} 张图（{}{}）",
-                    on.sheet.name,
-                    n + 1,
-                    describe(&on.charts[n].doc),
-                    if on.charts[n].grouped {
-                        "，在组合里"
-                    } else {
-                        ""
-                    }
-                ));
+                let what = describe(&on.charts[n].doc);
+                report.done(
+                    it.before(what.clone()),
+                    format!(
+                        "表「{}」删第 {} 张图（{what}{}）",
+                        on.sheet.name,
+                        n + 1,
+                        if on.charts[n].grouped {
+                            "，在组合里"
+                        } else {
+                            ""
+                        }
+                    ),
+                );
                 deletes.push((i, n));
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => report.reject(item("delete", k, &e.sheet, e.chart), why),
         }
     }
 
-    for e in &req.edit {
+    for (k, e) in req.edit.iter().enumerate() {
         check(cancel)?;
         let r = plan_edit(&plan, &mut cells, e, &per_item)?;
         match r {
             Ok((c, line, warnings)) => {
+                let it = item("edit", k, &plan.all[c.sheet].sheet.name, e.chart);
                 if let Some(prev) = touched.insert((c.sheet, c.chart), "改") {
-                    report.rejected.push(format!(
-                        "表「{}」第 {} 张图在一批里既{prev}又改，请分开提交",
-                        plan.all[c.sheet].sheet.name,
-                        c.chart + 1
-                    ));
+                    report.reject(
+                        it,
+                        format!(
+                            "表「{}」第 {} 张图在一批里既{prev}又改，请分开提交",
+                            plan.all[c.sheet].sheet.name,
+                            c.chart + 1
+                        ),
+                    );
                     continue;
                 }
-                report.preview.push(line);
-                report.warnings.extend(warnings);
+                report.done(it, line);
+                for w in warnings {
+                    report.warn("edit", k, w);
+                }
                 changes.push(c);
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => report.reject(item("edit", k, &e.sheet, e.chart), why),
         }
     }
 
-    for a in &req.add {
+    for (k, a) in req.add.iter().enumerate() {
         check(cancel)?;
         match plan_add(&plan, &mut cells, &mut taken, a)? {
             Ok((c, line, warnings)) => {
-                report.preview.push(line);
-                report.warnings.extend(warnings);
+                // 新图会拿到的编号：这张表上删完剩下的，加上这一批前面新建的
+                let on = &plan.all[c.sheet];
+                let gone = deletes.iter().filter(|d| d.0 == c.sheet).count();
+                let before = adds.iter().filter(|x| x.sheet == c.sheet).count();
+                let n = (on.charts.len() - gone + before + 1) as u32;
+                report.done(item("add", k, &on.sheet.name, n), line);
+                for w in warnings {
+                    report.warn("add", k, w);
+                }
                 adds.push(c);
             }
-            Err(why) => report.rejected.push(per_item(&a.sheet, why)),
+            Err(why) => {
+                let it = Item::new("add", k, Kind::Chart, &a.sheet, "");
+                report.reject(it, per_item(&a.sheet, why));
+            }
         }
     }
-    if !report.rejected.is_empty() {
-        report.preview.clear();
-        return Ok(report);
+    // 照请求的先后（清单里是 add、edit、delete）
+    report.order(&["add", "edit", "delete"]);
+    if report.is_rejected() {
+        return Ok(report.into_result());
     }
     match write(&plan, bytes, &adds, &changes, &deletes, cancel)? {
         Ok(out) => report.bytes = Some(out),
-        Err(why) => report.rejected.push(why),
+        Err(why) => report.reject_all(why),
     }
-    Ok(report)
+    Ok(report.into_result())
 }
 
 fn plan_edit(

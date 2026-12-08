@@ -699,8 +699,15 @@ impl Workbook {
         })
     }
 
-    /// 在 `sheet` 的第 `n` 行（列）后加行（列）时会扩进新行（列）的范围（所有表上的），写成「表「…」B6（=…）」。
-    pub(super) fn ranges_ending_at(&self, axis: Axis, sheet: &str, n: u32) -> Vec<String> {
+    /// 在 `sheet` 的第 `n` 行（列）后加 `count` 行（列）时会扩进新行（列）的范围（所有表上的）：
+    /// (所在的表, 格子, 原来的公式, 只做完这一条以后的公式)，公式都带 `=`。
+    pub(super) fn ranges_ending_at(
+        &self,
+        axis: Axis,
+        sheet: &str,
+        n: u32,
+        count: u32,
+    ) -> Vec<(String, String, String, String)> {
         let Ok(i) = self.sheet_index(sheet) else {
             return vec![];
         };
@@ -720,12 +727,14 @@ impl Workbook {
                         Axis::Col => c.col,
                     };
                     if grows_into(axis, &f, &s.name, target, pos, n) {
-                        out.push(format!(
-                            "表「{}」{}{}（={}）",
-                            s.name,
-                            col_name(c.col),
-                            r.r,
-                            no_prefix(&f)
+                        let moved = shift_formula(&f, &s.name, target, axis.insert(n, count))
+                            .unwrap_or_else(|_| f.clone());
+                        let grown = grown_into(axis, &moved, &s.name, target, pos, n, count);
+                        out.push((
+                            s.name.clone(),
+                            cell_name(c.col, r.r),
+                            format!("={}", no_prefix(&f)),
+                            format!("={}", no_prefix(&grown)),
                         ));
                     }
                 }
@@ -940,7 +949,7 @@ impl Workbook {
             return Err(format!("第 {name} 列盖住了整段筛选或排序的范围，不能删"));
         }
         Ok(Planned {
-            label: format!("表「{}」删第 {name} 列", s.name),
+            label: format!("表「{}」删 {name} 列", s.name),
             before: self.col_text(s, col),
             after: String::new(),
             op: Op::DeleteCol {

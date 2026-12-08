@@ -530,7 +530,7 @@
       "file"
     ]
   },
-  "result": "文字给出每处改了什么（表、范围、改成什么样）、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。",
+  "result": "文字给出每处改了什么（表、范围、改成什么样）、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。",
   "errors": [
     {
       "kind": "not_spreadsheet",
@@ -599,6 +599,106 @@
         },
         "description": "提醒，如范围扩到了整个合并格、拆分窗格换成了冻结、新的数据验证盖掉了旧的。"
       },
+      "items": {
+        "type": "array",
+        "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；先后照请求（参数的组照清单的先后，组里照 index），跟着改的紧跟在引起它的那条后面。",
+        "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "cells",
+                "columns",
+                "rows",
+                "freeze",
+                "merge",
+                "unmerge",
+                "conditional",
+                "validation",
+                "filter"
+              ],
+              "description": "请求里哪一组（参数名）"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "那一组里的第几项，从 0 数"
+            },
+            "follow": {
+              "type": "boolean",
+              "description": "跟着改的（合计扩进新行、公式里的名字跟着改这类），不是请求点名的；只在是 true 时给"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cell",
+                "range",
+                "rows",
+                "cols",
+                "sheet",
+                "name",
+                "chart",
+                "image",
+                "table",
+                "pivot"
+              ],
+              "description": "位置是什么：格子、范围、行、列、表、名称、图表、图片、表格对象、透视表"
+            },
+            "sheet": {
+              "type": "string",
+              "description": "在哪张表上（改之前的表名）；kind 是 sheet、整份的名称时没有"
+            },
+            "at": {
+              "type": "string",
+              "description": "位置，一律按改之前、和请求里写的一样",
+              "details": "cells、merge、unmerge、conditional、validation、filter 是范围（照写的规整成大写，B2:D20、B:D、3:5）；columns 是列（B:D），rows 是行（3:5）；freeze 是冻结的格子（空串是取消）。"
+            },
+            "before": {
+              "type": "string",
+              "description": "原来的样子（写法同 preview）；新加的没有"
+            },
+            "after": {
+              "type": "string",
+              "description": "改成的样子；删掉的没有"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "这一条代表几行、几列、几格；只代表一处时不给（查找替换并起来的那条总给）"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "warning",
+                "rejected"
+              ],
+              "description": "ok 这一处能做；warning 能做、有提醒（在 notes）；rejected 这一处做不了（原因在 notes），整批不出文件"
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "这一处的提醒或拒绝原因，和 warnings、rejected 里的那一句一样；没有时不给"
+            },
+            "text": {
+              "type": "string",
+              "description": "给人看的一行：同 preview 里的那一行（被拒绝的同 rejected 里的那一行）"
+            }
+          },
+          "required": [
+            "op",
+            "index",
+            "kind",
+            "at",
+            "status",
+            "text"
+          ]
+        }
+      },
       "name": {
         "type": "string",
         "description": "附件文件名；生成附件时才给。"
@@ -607,7 +707,8 @@
     "required": [
       "preview",
       "rejected",
-      "warnings"
+      "warnings",
+      "items"
     ]
   },
   "cost": {
@@ -943,6 +1044,24 @@
       },
       "expect": {
         "contains": "表格对象自带筛选"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/odd.xlsx",
+        "cells": [
+          {
+            "range": "B2",
+            "bold": true
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "odd.xlsx",
+          "rejected": []
+        }
       }
     }
   ]

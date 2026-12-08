@@ -36,7 +36,7 @@ fn fifteen() -> u32 {
 }
 
 /// 图占几列几行。
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     #[serde(default = "eight")]
     pub cols: u32,
@@ -45,7 +45,7 @@ pub struct Size {
 }
 
 /// 数据标签：显示什么、放哪、数字格式。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Labels {
     /// `value`、`category`、`series_name`、`percent`；空的关掉。不给照 `value`。
     #[serde(default)]
@@ -58,7 +58,7 @@ pub struct Labels {
 }
 
 /// 一根坐标轴的标题和数字格式。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AxisSet {
     /// 空字符串去掉。
     #[serde(default)]
@@ -69,7 +69,7 @@ pub struct AxisSet {
 }
 
 /// 分类轴（散点图是 x 轴）、数值轴、次数值轴。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Axes {
     #[serde(default)]
     pub category: Option<AxisSet>,
@@ -80,7 +80,7 @@ pub struct Axes {
 }
 
 /// 一个系列的设置：按编号（从 1 数）或名字点。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SeriesSet {
     #[serde(default)]
     pub index: Option<u32>,
@@ -99,7 +99,7 @@ pub struct SeriesSet {
 }
 
 /// 新建一张嵌在表上的图。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddChart {
     #[serde(default)]
     pub sheet: String,
@@ -130,7 +130,7 @@ pub struct AddChart {
 }
 
 /// 改一张已有的图：只改给了的几样。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditChart {
     #[serde(default)]
     pub sheet: String,
@@ -155,7 +155,7 @@ pub struct EditChart {
     pub data_labels: Option<Labels>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteChart {
     #[serde(default)]
     pub sheet: String,
@@ -163,7 +163,7 @@ pub struct DeleteChart {
 }
 
 /// 一批图表改动。编号都按改之前列出的（`excel_outline` 里的）。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartRequest {
     /// 清单里没有：多给了顶层的 `sheet`（1.1 列出时用的）只为在拒绝原因里提醒写到每一项里。

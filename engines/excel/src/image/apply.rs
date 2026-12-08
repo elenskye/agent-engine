@@ -7,7 +7,7 @@ use super::probe::{Probe, content_type, probe};
 use super::{AddImage, BIG_PX, COL_PX, ImageRequest, MAX_IMAGE, ROW_PX, ReplaceImage};
 use crate::addr::{MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::drawing::{Batch, Drawing, IMAGE_TYPE, Target, anchor_of, rel_ids_in};
-use crate::edit::EditResult;
+use crate::edit::{EditResult, Item, Kind, Report};
 use crate::pkg::{A_NS, NewPart, Package, REL_NS, SheetKind, damaged, rels_of};
 use crate::sheets::scan::set_attr;
 use crate::xml::esc_attr;
@@ -307,7 +307,11 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         all: model::read_all(&pkg, cancel)?,
         pkg: &pkg,
     };
-    let mut report = EditResult::default();
+    let mut report = Report::default();
+    // 请求里一项：位置是图片的编号（从 1 数）
+    let item = |op: &str, k: usize, sheet: &str, n: u32| {
+        Item::new(op, k, Kind::Image, sheet, n.to_string())
+    };
     let mut touched: HashSet<(usize, usize)> = HashSet::new();
     let mut deletes: Vec<(usize, usize)> = vec![];
     let mut swaps: Vec<Swap<'_>> = vec![];
@@ -317,82 +321,101 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         Ok(crate::chart::protected(plan.pkg, &on.sheet)?
             .then(|| format!("表「{}」设了保护，不能改图片", on.sheet.name)))
     };
-    let mut twice = |i: usize, n: usize, report: &mut EditResult| {
+    let mut twice = |i: usize, n: usize, it: &Item, report: &mut Report| {
         if touched.insert((i, n)) {
             return false;
         }
-        report.rejected.push(format!(
-            "表「{}」{}在一批里出现了两次",
-            plan.all[i].sheet.name,
-            plan.label(i, n)
-        ));
+        report.reject(
+            it.clone(),
+            format!(
+                "表「{}」{}在一批里出现了两次",
+                plan.all[i].sheet.name,
+                plan.label(i, n)
+            ),
+        );
         true
     };
 
-    for e in &req.delete {
+    for (k, e) in req.delete.iter().enumerate() {
         check(cancel)?;
         let (i, n) = match plan.pic_sheet(&e.sheet, e.image) {
             Ok(x) => x,
             Err(why) => {
-                report.rejected.push(why);
+                report.reject(item("delete", k, &e.sheet, e.image), why);
                 continue;
             }
         };
+        let it = item("delete", k, &plan.all[i].sheet.name, e.image);
         if let Some(why) = protected(i)? {
-            report.rejected.push(why);
+            report.reject(it, why);
             continue;
         }
-        if twice(i, n, &mut report) {
+        if twice(i, n, &it, &mut report) {
             continue;
         }
         let p = &plan.all[i].pics[n];
-        report.preview.push(format!(
-            "表「{}」删{}{}",
-            plan.all[i].sheet.name,
-            plan.label(i, n),
-            if p.grouped { "（在组合里）" } else { "" }
-        ));
+        report.done(
+            it,
+            format!(
+                "表「{}」删{}{}",
+                plan.all[i].sheet.name,
+                plan.label(i, n),
+                if p.grouped { "（在组合里）" } else { "" }
+            ),
+        );
         deletes.push((i, n));
     }
 
-    for r in &req.replace {
+    for (k, r) in req.replace.iter().enumerate() {
         check(cancel)?;
         let (i, n) = match plan.pic_sheet(&r.sheet, r.image) {
             Ok(x) => x,
             Err(why) => {
-                report.rejected.push(why);
+                report.reject(item("replace", k, &r.sheet, r.image), why);
                 continue;
             }
         };
+        let it = item("replace", k, &plan.all[i].sheet.name, r.image);
         if let Some(why) = protected(i)? {
-            report.rejected.push(why);
+            report.reject(it, why);
             continue;
         }
-        if twice(i, n, &mut report) {
+        if twice(i, n, &it, &mut report) {
             continue;
         }
         match plan_swap(&plan, i, n, r, req)? {
             Ok((s, line, warnings)) => {
-                report.preview.push(line);
-                report.warnings.extend(warnings);
+                report.done(it, line);
+                for w in warnings {
+                    report.warn("replace", k, w);
+                }
                 swaps.push(s);
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => report.reject(it, why),
         }
     }
 
     let mut names: HashMap<usize, HashSet<String>> = HashMap::new();
-    for a in &req.add {
+    for (k, a) in req.add.iter().enumerate() {
         check(cancel)?;
         let i = match plan.work_sheet(&a.sheet) {
             Ok(i) => i,
             Err(why) => {
-                report.rejected.push(why);
+                report.reject(Item::new("add", k, Kind::Image, &a.sheet, ""), why);
                 continue;
             }
         };
+        // 新图会拿到的编号：这张表上删完剩下的，加上这一批前面新建的
+        let gone = deletes.iter().filter(|d| d.0 == i).count();
+        let before = adds.iter().filter(|x| x.sheet == i).count();
+        let it = item(
+            "add",
+            k,
+            &plan.all[i].sheet.name,
+            (plan.all[i].pics.len() - gone + before + 1) as u32,
+        );
         if let Some(why) = protected(i)? {
-            report.rejected.push(why);
+            report.reject(it, why);
             continue;
         }
         let taken = names.entry(i).or_insert_with(|| {
@@ -407,26 +430,28 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         match plan_add(&plan, i, a, req, taken) {
             Ok((p, line, warnings)) => {
                 taken.insert(p.name.clone());
-                report.preview.push(line);
-                report.warnings.extend(warnings);
+                report.done(it, line);
+                for w in warnings {
+                    report.warn("add", k, w);
+                }
                 adds.push(p);
             }
-            Err(why) => report.rejected.push(why),
+            Err(why) => report.reject(it, why),
         }
     }
-    if !report.rejected.is_empty() {
-        report.preview.clear();
-        report.warnings.clear();
-        return Ok(report);
+    // 照请求的先后（清单里是 add、replace、delete）
+    report.order(&["add", "replace", "delete"]);
+    if report.is_rejected() {
+        return Ok(report.into_result());
     }
-    report
-        .warnings
-        .extend(shared_warnings(&plan, &deletes, &swaps));
+    for w in shared_warnings(&plan, &deletes, &swaps) {
+        report.warn_all(w);
+    }
     match write(&plan, bytes, &adds, &swaps, &deletes, cancel)? {
         Ok(out) => report.bytes = Some(out),
-        Err(why) => report.rejected.push(why),
+        Err(why) => report.reject_all(why),
     }
-    Ok(report)
+    Ok(report.into_result())
 }
 
 /// 删、换的图和别的图共用图片数据时说一声。

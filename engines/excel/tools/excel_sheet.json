@@ -2,7 +2,7 @@
   "name": "excel_sheet",
   "title": "管工作表和名称",
   "description": "管 .xlsx、.xlsm 的工作表和定义的名称：新建、删除、改名、挪位置、隐藏或取消隐藏、复制表，加、改、改名、删名称；表名都写改之前的。改格子用 excel_edit。",
-  "details": "新建时可以带初始内容（rows）。先用 excel_outline 看有哪些表、哪些隐藏。一批里写的表名一律是改之前的名字（改名、挪动、复制、after 都是），只有 move 还认这一批复制、新建的表的名字（要放到第一个就这样写）；先删、再在 after 那张表后面放复制的和新建的（同一张后面的按 copy、add 的先后排，copy 不写 after 就放在原表后面，add 不写 after 放在最后），最后照 move 把点名的表放到第 to 个（从 1 数，算上新表），别的表保持原来的先后。改名时所有公式、定义的名称、条件格式和数据验证、图表、透视表数据源、超链接里的表名跟着改；写在字符串里的表名（如 INDIRECT(\"表1!A1\")）不改，会给提醒。新表 rows 的值和 excel_edit 一样认（= 开头是公式，' 开头是文字），第一行不加粗；新表里的公式也用改之前的表名，用到所在的格子自己（循环引用）拒绝。复制整张表的格子、格式、合并、条件格式、数据验证、列宽、筛选和它的打印区域等局部名称，公式原样。做不到：要删的表被别的表的公式、定义的名称、条件格式、数据验证、图表、透视表、超链接用到时拒绝，并说出前几处，先改掉这些引用再删；表上有透视表时不能删；有图表、图片、批注、表格对象、透视表、控件的表不能复制；工作簿设了结构保护整批拒绝；至少留一张显示的表；同一张表在一批里既删又做别的、两处改成同一个名字、两张挪到同一个位置都拒绝。表名不超过 31 字，不能有 [ ] : * ? / \\，不能以 ' 开头或结尾，不能叫 History，不分大小写不能重名。CSV、TSV 只有一张表，.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。names 管定义的名称（excel_outline 写 sheet 时列出整份的名称）：写 name 和 refers_to 是新加或改指向，写了 sheet 是只在这张表里的局部名称；写 to 是改名，所有表的公式、条件格式、数据验证、别的名称、图表里用到它的跟着改（字符串里的不改，给提醒）；delete=true 删掉，被公式、条件格式、数据验证、图表、别的名称用到时拒绝并说出前几处。名称照 Excel 的规矩：字母、汉字或 _ 开头，不能像格子地址（A1、R1C1），不能有空格，最长 255 字，不分大小写不能重名（局部名称只在同一张表里不重名）；打印区域这类内置名称（_xlnm.）不能改名、删除。names 里的表名也写改之前的。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
+  "details": "新建时可以带初始内容（rows）。先用 excel_outline 看有哪些表、哪些隐藏。一批里写的表名一律是改之前的名字（改名、挪动、复制、after 都是），只有 move 还认这一批复制、新建的表的名字（要放到第一个就这样写）；先删、再在 after 那张表后面放复制的和新建的（同一张后面的按 copy、add 的先后排，copy 不写 after 就放在原表后面，add 不写 after 放在最后），最后照 move 把点名的表放到第 to 个（从 1 数，算上新表），别的表保持原来的先后。改名时所有公式、定义的名称、条件格式和数据验证、图表、透视表数据源、超链接里的表名跟着改；写在字符串里的表名（如 INDIRECT(\"表1!A1\")）不改，会给提醒。新表 rows 的值和 excel_edit 一样认（= 开头是公式，' 开头是文字），第一行不加粗；新表里的公式也用改之前的表名，用到所在的格子自己（循环引用）拒绝。复制整张表的格子、格式、合并、条件格式、数据验证、列宽、筛选和它的打印区域等局部名称，公式原样。做不到：要删的表被别的表的公式、定义的名称、条件格式、数据验证、图表、透视表、超链接用到时拒绝，并说出前几处，先改掉这些引用再删；表上有透视表时不能删；复制时表上的图表、图片、备注（旧式批注）、表格对象一起复制：复制出来的图表里指着原表的数据改指新表，表格对象照 Excel 改名（「明细」→「明细2」），新表上用到它的公式跟着改名；有透视表、新式批注、控件、切片器、嵌入对象的表和图表页不能复制。带 VBA 宏的 .xlsm 删表、复制表时，表模块里的宏不跟着删、不跟着复制，结果里提醒；工作簿设了结构保护整批拒绝；至少留一张显示的表；同一张表在一批里既删又做别的、两处改成同一个名字、两张挪到同一个位置都拒绝。表名不超过 31 字，不能有 [ ] : * ? / \\，不能以 ' 开头或结尾，不能叫 History，不分大小写不能重名。CSV、TSV 只有一张表，.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。names 管定义的名称（excel_outline 写 sheet 时列出整份的名称）：写 name 和 refers_to 是新加或改指向，写了 sheet 是只在这张表里的局部名称；写 to 是改名，所有表的公式、条件格式、数据验证、别的名称、图表里用到它的跟着改（字符串里的不改，给提醒）；delete=true 删掉，被公式、条件格式、数据验证、图表、别的名称用到时拒绝并说出前几处。名称照 Excel 的规矩：字母、汉字或 _ 开头，不能像格子地址（A1、R1C1），不能有空格，最长 255 字，不分大小写不能重名（局部名称只在同一张表里不重名）；打印区域这类内置名称（_xlnm.）不能改名、删除。names 里的表名也写改之前的。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经另一个读法独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -148,7 +148,8 @@
         },
         "maxItems": 255,
         "default": [],
-        "description": "要复制的表"
+        "description": "要复制的表",
+        "details": "格子、格式、合并、条件格式、数据验证、列宽、筛选、打印设置和局部名称照抄，公式原样；图表、图片、备注、表格对象一起复制。有透视表、新式批注、控件、切片器、嵌入对象的表和图表页不能复制。"
       },
       "names": {
         "type": "array",
@@ -200,7 +201,7 @@
       "file"
     ]
   },
-  "result": "文字给出每处做了什么、改完以后表的顺序、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。",
+  "result": "文字给出每处做了什么、改完以后表的顺序、拒绝的操作和提醒；data 给结构化结果。整批通过且实际生成文件时交回附件。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。",
   "errors": [
     {
       "kind": "not_spreadsheet",
@@ -263,6 +264,105 @@
         },
         "description": "提醒，如活动的表换了、字符串里的表名或名称没跟着改。"
       },
+      "items": {
+        "type": "array",
+        "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；先后照请求（参数的组照清单的先后，组里照 index），跟着改的紧跟在引起它的那条后面。",
+        "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。",
+        "items": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "add",
+                "delete",
+                "rename",
+                "move",
+                "hide",
+                "show",
+                "copy",
+                "names"
+              ],
+              "description": "请求里哪一组（参数名）"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "那一组里的第几项，从 0 数"
+            },
+            "follow": {
+              "type": "boolean",
+              "description": "跟着改的（合计扩进新行、公式里的名字跟着改这类），不是请求点名的；只在是 true 时给"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cell",
+                "range",
+                "rows",
+                "cols",
+                "sheet",
+                "name",
+                "chart",
+                "image",
+                "table",
+                "pivot"
+              ],
+              "description": "位置是什么：格子、范围、行、列、表、名称、图表、图片、表格对象、透视表"
+            },
+            "sheet": {
+              "type": "string",
+              "description": "在哪张表上（改之前的表名）；kind 是 sheet、整份的名称时没有"
+            },
+            "at": {
+              "type": "string",
+              "description": "位置，一律按改之前、和请求里写的一样",
+              "details": "表名（改之前的；add 是新表的名字）；names 是名称，局部名称另给 sheet。跟着改的（follow，如公式里的表名、名称跟着改）一张表一条，at 是那张表，count 是几处。"
+            },
+            "before": {
+              "type": "string",
+              "description": "原来的样子（写法同 preview）；新加的没有"
+            },
+            "after": {
+              "type": "string",
+              "description": "改成的样子；删掉的没有"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "这一条代表几行、几列、几格；只代表一处时不给（查找替换并起来的那条总给）"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "warning",
+                "rejected"
+              ],
+              "description": "ok 这一处能做；warning 能做、有提醒（在 notes）；rejected 这一处做不了（原因在 notes），整批不出文件"
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "这一处的提醒或拒绝原因，和 warnings、rejected 里的那一句一样；没有时不给"
+            },
+            "text": {
+              "type": "string",
+              "description": "给人看的一行：同 preview 里的那一行（被拒绝的同 rejected 里的那一行）"
+            }
+          },
+          "required": [
+            "op",
+            "index",
+            "kind",
+            "at",
+            "status",
+            "text"
+          ]
+        }
+      },
       "name": {
         "type": "string",
         "description": "附件文件名；生成附件时才给。"
@@ -271,7 +371,8 @@
     "required": [
       "preview",
       "rejected",
-      "warnings"
+      "warnings",
+      "items"
     ]
   },
   "cost": {
@@ -481,6 +582,136 @@
       },
       "expect": {
         "contains": "整批未生成文件"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "rename": [
+          {
+            "sheet": "引用",
+            "to": "汇总"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": [],
+          "items": [
+            {
+              "op": "rename",
+              "index": 0,
+              "kind": "sheet",
+              "at": "引用",
+              "before": "引用",
+              "after": "汇总",
+              "status": "ok",
+              "text": "表「引用」改名为「汇总」"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "copy": [
+          {
+            "sheet": "销售",
+            "name": "销售 副本"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "复制表「销售」为「销售 副本」",
+        "data": {
+          "name": "charts.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/tables.xlsx",
+        "copy": [
+          {
+            "sheet": "明细",
+            "name": "明细 副本"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "表格对象「明细」复制成「明细2」",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "copy": [
+          {
+            "sheet": "名单",
+            "name": "名单 副本"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "文件在附件里",
+        "data": {
+          "name": "objects.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/gallery.xlsx",
+        "copy": [
+          {
+            "sheet": "月度",
+            "name": "月度 副本"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "copy": [
+          {
+            "sheet": "扩展",
+            "name": "扩展 副本"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "新式批注"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/ledger.xlsx",
+        "copy": [
+          {
+            "sheet": "透视",
+            "name": "透视 副本"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "数据透视表"
       }
     }
   ]

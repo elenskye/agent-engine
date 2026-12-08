@@ -196,7 +196,11 @@ fn preview_refusal_and_cancellation_return_no_bytes() {
     let result = edit(data, &request, None).unwrap();
     assert!(result.bytes.is_none() && result.rejected.is_empty());
     assert!(result.preview[0].contains("3000 → 3200"));
-    assert!(result.warnings[0].contains("范围扩进了新行"));
+    assert!(
+        result.preview.iter().any(|l| l.contains("范围扩进了新行")),
+        "{:?}",
+        result.preview
+    );
 
     request.check_only = false;
     request.delete_rows.push(DeleteRows {

@@ -6,8 +6,8 @@
 //! x14 的（只能看）。新加的规则排在最前、优先级最高（一批里照请求的先后 1、2……），原有的（连 x14 的）
 //! 优先级都往后挪新加的条数。
 
-use super::Fail;
 use super::styles::{FONT_ORDER, StyleSheet};
+use super::{Fail, Said};
 use crate::addr::{Area, MAX_COL, col_name};
 use crate::format::{
     Conditional, Filter, FilterWhere, Validation, areas_of, argb, filter_area, filter_tests,
@@ -935,15 +935,14 @@ fn edit_rule(
 /// 一条旧规则的改动：（删、改成的规则、新范围）。
 type Change = (bool, Option<Node>, Option<Vec<Area>>);
 
-/// 一张表上条件格式的改动：交回新的几块和 x14 要挪的优先级；拒绝的原因进 `rejected`，预览进 `preview`。
+/// 一张表上条件格式的改动：交回新的几块和 x14 要挪的优先级；预览、拒绝的原因记进 `said`（第几处）。
 pub(super) fn conditional(
     ops: &[&Conditional],
     ex: &Existing,
     st: &mut StyleSheet,
     pfx: &str,
     at: &str,
-    preview: &mut Vec<String>,
-    rejected: &mut Vec<String>,
+    said: &mut Said,
 ) -> Option<CfPlan> {
     let rules = &ex.objects.conditional;
     // 和扩展里的规则配对的主规则（Excel 2010 起的数据条）：交回配对的编号。
@@ -969,7 +968,7 @@ pub(super) fn conditional(
         })
         .sum();
     if in_blocks != main {
-        rejected.push(format!("{at}的条件格式读不懂，不能改"));
+        said.refuse_all(format!("{at}的条件格式读不懂，不能改"));
         return None;
     }
     let adds: Vec<&&Conditional> = ops.iter().filter(|c| c.rule.is_none()).collect();
@@ -1002,64 +1001,75 @@ pub(super) fn conditional(
     let mut new_blocks: Vec<Node> = vec![];
     let mut changes: HashMap<usize, Change> = HashMap::new();
     let mut next = 1u32;
-    let before = rejected.len();
-    for c in ops {
+    let before = said.refused();
+    for (j, c) in ops.iter().enumerate() {
         match c.rule {
             None => {
                 if c.delete {
-                    rejected.push(format!("{at}：delete=true 要和 rule（编号）一起写"));
+                    said.refuse(j, format!("{at}：delete=true 要和 rule（编号）一起写"));
                     continue;
                 }
                 let Some(range) = c.range.as_deref() else {
-                    rejected.push(format!(
-                        "{at}：新加条件格式要写 range 和 type（改、删写 rule）"
-                    ));
+                    said.refuse(
+                        j,
+                        format!("{at}：新加条件格式要写 range 和 type（改、删写 rule）"),
+                    );
                     continue;
                 };
                 let Some(areas) = areas_of(range) else {
-                    rejected.push(format!(
-                        "{at}「{range}」不是范围的写法（写 B2:B20、B:B，几块用逗号）"
-                    ));
+                    said.refuse(
+                        j,
+                        format!("{at}「{range}」不是范围的写法（写 B2:B20、B:B，几块用逗号）"),
+                    );
                     continue;
                 };
                 if c.kind.is_none() {
-                    rejected.push(format!("{at}{}：新加条件格式要写 type", sqref_of(&areas)));
+                    said.refuse(
+                        j,
+                        format!("{at}{}：新加条件格式要写 type", sqref_of(&areas)),
+                    );
                     continue;
                 }
                 match new_rule(c, &areas, next, st, pfx, None) {
                     Ok(r) => {
                         next += 1;
                         let sqref = sqref_of(&areas);
-                        preview.push(format!("{at}新加条件格式：{}", describe(&r, st, &sqref)));
+                        said.done(j, format!("{at}新加条件格式：{}", describe(&r, st, &sqref)));
                         let mut b =
                             node(&format!("<{pfx}conditionalFormatting sqref=\"{sqref}\"/>"));
                         b.kids.push(Kid::El(r));
                         new_blocks.push(b);
                     }
-                    Err(why) => rejected.push(format!("{at}{}：{why}", sqref_of(&areas))),
+                    Err(why) => said.refuse(j, format!("{at}{}：{why}", sqref_of(&areas))),
                 }
             }
             Some(n) => {
                 let n = n as usize;
                 if n == 0 || n > total {
-                    rejected.push(format!(
-                        "{at}没有第 {n} 条条件格式（{}；编号看 excel_outline 写 sheet）",
-                        if total == 0 {
-                            "这张表没有条件格式".to_string()
-                        } else {
-                            format!("有 {total} 条")
-                        }
-                    ));
+                    said.refuse(
+                        j,
+                        format!(
+                            "{at}没有第 {n} 条条件格式（{}；编号看 excel_outline 写 sheet）",
+                            if total == 0 {
+                                "这张表没有条件格式".to_string()
+                            } else {
+                                format!("有 {total} 条")
+                            }
+                        ),
+                    );
                     continue;
                 }
                 if rules[n - 1].ext {
-                    rejected.push(format!(
-                        "{at}第 {n} 条条件格式在扩展里，只能看，不能改、删（请在 Excel 里改）"
-                    ));
+                    said.refuse(
+                        j,
+                        format!(
+                            "{at}第 {n} 条条件格式在扩展里，只能看，不能改、删（请在 Excel 里改）"
+                        ),
+                    );
                     continue;
                 }
                 if changes.contains_key(&n) {
-                    rejected.push(format!("{at}第 {n} 条条件格式一批里改了两次，合成一处"));
+                    said.refuse(j, format!("{at}第 {n} 条条件格式一批里改了两次，合成一处"));
                     continue;
                 }
                 let old = &rules[n - 1];
@@ -1069,15 +1079,18 @@ pub(super) fn conditional(
                         || c.kind.is_some()
                         || c.stop.is_some()
                     {
-                        rejected.push(format!(
+                        said.refuse(j, format!(
                             "{at}第 {n} 条：删的时候只写 rule 和 delete（多给的字段删不了也用不上）"
                         ));
                         continue;
                     }
-                    preview.push(format!(
-                        "{at}删掉第 {n} 条条件格式（{}）",
-                        old.describe(&dxfs_before)
-                    ));
+                    said.done(
+                        j,
+                        format!(
+                            "{at}删掉第 {n} 条条件格式（{}）",
+                            old.describe(&dxfs_before)
+                        ),
+                    );
                     if let Some(id) = paired(old) {
                         pairs.push((id, None));
                     }
@@ -1088,9 +1101,10 @@ pub(super) fn conditional(
                     Some(r) => match areas_of(r) {
                         Some(a) => Some(a),
                         None => {
-                            rejected.push(format!(
-                                "{at}「{r}」不是范围的写法（写 B2:B20、B:B，几块用逗号）"
-                            ));
+                            said.refuse(
+                                j,
+                                format!("{at}「{r}」不是范围的写法（写 B2:B20、B:B，几块用逗号）"),
+                            );
                             continue;
                         }
                     },
@@ -1101,16 +1115,20 @@ pub(super) fn conditional(
                     && c.stop.is_none()
                     && new_areas.is_none()
                 {
-                    rejected.push(format!(
-                        "{at}第 {n} 条：没有给要改的（range、type、fill……至少一样）"
-                    ));
+                    said.refuse(
+                        j,
+                        format!("{at}第 {n} 条：没有给要改的（range、type、fill……至少一样）"),
+                    );
                     continue;
                 }
                 let Some(old_areas) = pieces(&old.sqref) else {
-                    rejected.push(format!(
-                        "{at}第 {n} 条的范围「{}」认不出，请在 Excel 里改",
-                        old.sqref
-                    ));
+                    said.refuse(
+                        j,
+                        format!(
+                            "{at}第 {n} 条的范围「{}」认不出，请在 Excel 里改",
+                            old.sqref
+                        ),
+                    );
                     continue;
                 };
                 let areas = new_areas.clone().unwrap_or_else(|| old_areas.clone());
@@ -1119,7 +1137,7 @@ pub(super) fn conditional(
                     if c.kind.is_some() {
                         pairs.push((id, None));
                     } else if !given(c).is_empty() {
-                        rejected.push(format!(
+                        said.refuse(j, format!(
                             "{at}第 {n} 条是带扩展样式的数据条（Excel 2010 起的渐变、负值样式另存一份），只能改范围、换 type 或删；改颜色请在 Excel 里改"
                         ));
                         continue;
@@ -1127,7 +1145,7 @@ pub(super) fn conditional(
                         && sqref_of(a) != sqref_of(&old_areas)
                     {
                         if ex.ext_groups.get(&id).copied().unwrap_or(0) != 1 {
-                            rejected.push(format!(
+                            said.refuse(j, format!(
                                 "{at}第 {n} 条的扩展样式和别的规则存在一块里，改范围请在 Excel 里改"
                             ));
                             continue;
@@ -1137,7 +1155,7 @@ pub(super) fn conditional(
                 }
                 let old_node = rule_node(ex, n - 1).cloned();
                 let Some(mut r) = old_node else {
-                    rejected.push(format!("{at}的条件格式读不懂，不能改"));
+                    said.refuse(j, format!("{at}的条件格式读不懂，不能改"));
                     continue;
                 };
                 let priority = old.priority.map(|p| p as u32);
@@ -1161,18 +1179,21 @@ pub(super) fn conditional(
                 };
                 match result {
                     Ok(r) => {
-                        preview.push(format!(
-                            "{at}第 {n} 条条件格式改成：{}",
-                            describe(&r, st, &sqref_of(&areas))
-                        ));
+                        said.done(
+                            j,
+                            format!(
+                                "{at}第 {n} 条条件格式改成：{}",
+                                describe(&r, st, &sqref_of(&areas))
+                            ),
+                        );
                         changes.insert(n, (false, Some(r), new_areas));
                     }
-                    Err(why) => rejected.push(format!("{at}第 {n} 条：{why}")),
+                    Err(why) => said.refuse(j, format!("{at}第 {n} 条：{why}")),
                 }
             }
         }
     }
-    if rejected.len() > before {
+    if said.refused() > before {
         return None;
     }
     // 原有的几块：删的去掉，改的换上，换了范围的单拿出来放在原来那块后面；优先级往后挪 k。
@@ -1420,14 +1441,12 @@ pub(super) fn validation(
     pfx: &str,
     date1904: bool,
     at: &str,
-    preview: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-    rejected: &mut Vec<String>,
+    said: &mut Said,
 ) -> Option<Option<Node>> {
     let mut ext: Vec<Area> = vec![];
     for v in ex.objects.validations.iter().filter(|v| v.ext) {
         let Some(p) = pieces(&v.sqref) else {
-            rejected.push(format!(
+            said.refuse_all(format!(
                 "{at}已有的数据验证范围「{}」认不出，请在 Excel 里改",
                 v.sqref
             ));
@@ -1447,27 +1466,31 @@ pub(super) fn validation(
     {
         let sqref = n.get("sqref").unwrap_or("");
         let Some(p) = pieces(sqref) else {
-            rejected.push(format!(
+            said.refuse_all(format!(
                 "{at}已有的数据验证范围「{sqref}」认不出，请在 Excel 里改"
             ));
             return None;
         };
         list.push((p, n.clone()));
     }
-    let before = rejected.len();
-    for v in ops {
+    let before = said.refused();
+    for (j, v) in ops.iter().enumerate() {
         let Some(areas) = areas_of(&v.range) else {
-            rejected.push(format!(
-                "{at}「{}」不是范围的写法（写 D2:D200、D:D，几块用逗号）",
-                v.range
-            ));
+            said.refuse(
+                j,
+                format!(
+                    "{at}「{}」不是范围的写法（写 D2:D200、D:D，几块用逗号）",
+                    v.range
+                ),
+            );
             continue;
         };
         let label = format!("{at}{}", sqref_of(&areas).replace(' ', ","));
         if ext.iter().any(|e| areas.iter().any(|a| overlaps(a, e))) {
-            rejected.push(format!(
-                "{label}：这里有扩展里的数据验证，只能看，请在 Excel 里改"
-            ));
+            said.refuse(
+                j,
+                format!("{label}：这里有扩展里的数据验证，只能看，请在 Excel 里改"),
+            );
             continue;
         }
         let new = if v.delete {
@@ -1486,7 +1509,10 @@ pub(super) fn validation(
                 (v.strict == Some(false), "strict"),
             ];
             if let Some((_, f)) = extra.iter().find(|(on, _)| *on) {
-                rejected.push(format!("{label}：去掉时只写 range 和 delete（多给了 {f}）"));
+                said.refuse(
+                    j,
+                    format!("{label}：去掉时只写 range 和 delete（多给了 {f}）"),
+                );
                 continue;
             }
             None
@@ -1494,7 +1520,7 @@ pub(super) fn validation(
             match dv_node(v, pfx, date1904) {
                 Ok(n) => Some(n),
                 Err(why) => {
-                    rejected.push(format!("{label}：{why}"));
+                    said.refuse(j, format!("{label}：{why}"));
                     continue;
                 }
             }
@@ -1530,22 +1556,22 @@ pub(super) fn validation(
                     .validations
                     .first()
                     .map_or_else(String::new, |d: &DataCheck| d.describe(date1904));
-                preview.push(format!("{label} 数据验证：{text}"));
+                said.done(j, format!("{label} 数据验证：{text}"));
                 if hit {
-                    warnings.push(format!("{label}：新的数据验证盖掉了原来的"));
+                    said.warn(j, format!("{label}：新的数据验证盖掉了原来的"));
                 }
                 list.push((areas, n));
             }
             None => {
                 if hit {
-                    preview.push(format!("{label}：去掉数据验证"));
+                    said.done(j, format!("{label}：去掉数据验证"));
                 } else {
-                    warnings.push(format!("{label}：这块没有数据验证，不用去掉"));
+                    said.warn(j, format!("{label}：这块没有数据验证，不用去掉"));
                 }
             }
         }
     }
-    if rejected.len() > before {
+    if said.refused() > before {
         return None;
     }
     if list.is_empty() {
@@ -1715,8 +1741,7 @@ pub(super) fn filter(
     pfx: &str,
     date1904: bool,
     at: &str,
-    preview: &mut Vec<String>,
-    warnings: &mut Vec<String>,
+    said: &mut Said,
 ) -> Result<Option<FilterOut>, String> {
     let old = ex.filter_area();
     // 原来因筛选藏起来的行：在原筛选范围里（表头下面）且隐藏。
@@ -1729,14 +1754,14 @@ pub(super) fn filter(
     });
     if f.range.trim().is_empty() {
         let Some(a) = old else {
-            warnings.push(format!("{at}没有筛选，不用去掉"));
+            said.warn(0, format!("{at}没有筛选，不用去掉"));
             return Ok(None);
         };
         let mut line = format!("{at}去掉筛选 {a}");
         if !by_filter.is_empty() {
             line.push_str(&format!("，原来筛掉的 {} 行显示出来了", by_filter.len()));
         }
-        preview.push(line);
+        said.done(0, line);
         return Ok(Some(FilterOut {
             node: None,
             hide: vec![],
@@ -1814,7 +1839,7 @@ pub(super) fn filter(
         if !show.is_empty() {
             line.push_str(&format!("；原来筛掉的 {} 行显示出来了", show.len()));
         }
-        preview.push(line);
+        said.done(0, line);
         return Ok(Some(FilterOut {
             node: Some(n),
             hide,
@@ -1863,10 +1888,13 @@ pub(super) fn filter(
         ));
     }
     let text: Vec<String> = conds.iter().map(cond_text).collect();
-    preview.push(format!(
-        "{at}筛选 {area}：{}，筛出 {shown} 行，藏了 {hidden_after} 行",
-        text.join("，且 ")
-    ));
+    said.done(
+        0,
+        format!(
+            "{at}筛选 {area}：{}，筛出 {shown} 行，藏了 {hidden_after} 行",
+            text.join("，且 ")
+        ),
+    );
     Ok(Some(FilterOut {
         node: Some(n),
         hide,

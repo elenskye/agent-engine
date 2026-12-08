@@ -9,10 +9,10 @@ mod write;
 
 use crate::edit::EditResult;
 use crate::{Error, Open, Result, verify};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// 新建一张表。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddSheet {
     pub name: String,
     /// 放在哪张表后面（改之前的名字）；`None` 放在最后。
@@ -23,20 +23,20 @@ pub struct AddSheet {
     pub rows: Vec<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RenameSheet {
     pub sheet: String,
     pub to: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MoveSheet {
     pub sheet: String,
     /// 改完以后在第几个，从 1 数。
     pub to: u32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CopySheet {
     pub sheet: String,
     pub name: String,
@@ -47,7 +47,7 @@ pub struct CopySheet {
 
 /// 定义的名称的一项改动。写 `refers_to` 是新加或改指向；写 `to` 是改名；`delete` 删掉；只写 `comment` 改备注。
 /// `sheet` 写了是那张表（改之前的名字）的局部名称。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NameEdit {
     pub name: String,
@@ -64,7 +64,7 @@ pub struct NameEdit {
 
 /// 一批工作表的改动。表名都是改之前的名字。先后：先删；再在 `after` 那张后面放复制的和新建的（同一张后面的
 /// 按 `copy`、`add` 的先后）；最后照 `moves` 把点名的表放到第 `to` 个，别的表保持原来的先后。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SheetEdit {
     pub add: Vec<AddSheet>,
