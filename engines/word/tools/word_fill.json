@@ -1,0 +1,392 @@
+{
+  "name": "word_fill",
+  "title": "照模板填 Word",
+  "description": "照模板填 Word 文档，交回新文件：给 values 填 {{key}} 占位、{{#key}}…{{/key}} 区块（按数组重复）和内容控件；或给 lines 照模板第 N 段的样子写一串行（简历这类）。先用 word_read 看模板。",
+  "details": "不改原文件，存到哪由用户定；两种填法一次给一种。\n① values（key → 字、数、布尔、对象、数组、null）：{{key}}、{{a.b}} 换成值，正文、表格、页眉页脚、脚注尾注、文本框里的都填；Word 把 {{key}} 拆在几个 run 里也认得；填进去的字用占位第一个字的格式；值里的 \\n 写成换行、\\t 写成制表符。区块 {{#key}}…{{/key}}：值是数组按每一项重复（项是对象时里面写 {{name}}，是字时写 {{.}}），true 或非空对象出一次，false、null、空数组整块去掉；{{^key}}…{{/key}} 反过来，空的时候才出。区块可以在一段里、跨几段（标记最好单独一段，那段跟着去掉；跨段的标记要在一段的开头或结尾）、在表格里（开头结尾在同一行不同格子，或在不同的行，按行重复）；区块可以套区块，里面找不到的 key 往外层找。内容控件按 tag 或标题对上 key：纯文本、富文本换字（格式照第一个字，去掉占位文字的灰色）、复选框（true / false）、下拉（值要在列表里，写值或显示的字都行，不在列表里的不填）、组合框（可写任意字）、日期（写 2026-12-08，照控件的显示格式写出来）、重复区（数组，每项照第一项抄一份）。没给值的占位、区块、内容控件原样留着、列在 unfilled；missing: empty 时没给值的占位填成空的、区块当作空的去掉。给了没用上的 key 列在 unused。要重复的区块里有脚注、尾注、批注的拒绝（复制出来会重号）。区块标记配不上（少了结尾、交叉套）报 not_editable，说清哪个标记。\n② lines（每行 like：模板正文第几段，照 word_read 的段落编号；text：这一行的字）：把正文从 replace.from 到 replace.to（默认整个正文）的段换成这串行。每行照第 like 段写：段落属性照抄；text 里的 \\t 分列，每列用模板那一列第一个字的格式；**粗** 用模板里粗体字的格式；模板段开头的项目符号（•、- 这类加空格）照抄到每行开头；\\n 写成换行；text 为空出一个照那段段落属性的空段。被换的范围里有表格、图片、文本框、公式、域、内容控件、脚注、批注、修订、中间的分节符的拒绝（not_editable），范围最后一段的分节属性留在新写的最后一段上；书签、超链接跟着被换掉的段没了（提醒里写）。段落编号会变（结果里写），接着改之前重新 word_read。\n结果的 data.items 是逐段对照（kind changed、added、deleted；para、old_para、before、after），最多 200 条。check_only: true 只预览：照样填、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "模板 .docx 的路径"
+      },
+      "values": {
+        "type": "object",
+        "description": "占位、区块、内容控件的值：key → 字、数、布尔、对象、数组、null",
+        "details": "key 是 {{key}} 里的名字、区块的名字，或内容控件的 tag、标题。区块给数组（每项重复一份）或布尔；对象里的写 {{对象.名字}}。"
+      },
+      "missing": {
+        "type": "string",
+        "enum": [
+          "keep",
+          "empty"
+        ],
+        "default": "keep",
+        "description": "values 里没给的：keep 原样留着，empty 填成空的"
+      },
+      "lines": {
+        "type": "array",
+        "maxItems": 2000,
+        "description": "照第 N 段写的一串行，每项 like、text",
+        "items": {
+          "type": "object",
+          "properties": {
+            "like": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "照模板正文第几段的样子（word_read 的段落编号）"
+            },
+            "text": {
+              "type": "string",
+              "description": "这一行的字：\\t 分列、**粗**、\\n 换行；空的出空段"
+            }
+          },
+          "required": [
+            "like"
+          ]
+        }
+      },
+      "replace": {
+        "type": "object",
+        "description": "lines 换掉正文的哪几段（含两头），不写是整个正文",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "从第几段"
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "到第几段"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      },
+      "name": {
+        "type": "string",
+        "description": "新文件的名字，不给和模板同名"
+      },
+      "check_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "只预览：照样填并核对，不交文件"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "填好的新文件（附件）和报告：填了几处（每个 key 几处）、区块各出了几份或去掉、没填的 key（原样留着）、给了没用上的 key、没做的和原因、提醒；照段落写的说写了几行、换掉了第几到第几段、段落编号怎么变。data 里是 mode（values 或 lines）、filled（每项 key、kind、count、in）、filled_count、unfilled、unused、blocks（key、inverted、times、copies）、blanked、rejected（key、kind、why）、lines、replaced、shifts、parts、warnings、name、bytes；data.items 是逐段对照，check_only 时 data 有 check_only: true、没有 bytes。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "values",
+          "lines"
+        ]
+      },
+      "filled": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "填了的：key（区块里的写成「区块.key」）、kind（placeholder、control）、count、in（正文、页眉……）"
+      },
+      "filled_count": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "unfilled": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没给值、原样留着的：key、kind（placeholder、block、control）、count、in"
+      },
+      "unused": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "给了没用上的 key"
+      },
+      "blocks": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "区块：key、inverted、times（算了几次）、copies（一共出了几份，去掉的是 0）"
+      },
+      "blanked": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "rejected": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "没做的：key、kind、why"
+      },
+      "lines": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "replaced": {
+        "type": "object"
+      },
+      "shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "段落编号的变化：after、by"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "items": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "object"
+        }
+      },
+      "items_more": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "check_only": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "mode",
+      "filled",
+      "unfilled",
+      "unused",
+      "blocks",
+      "rejected",
+      "shifts",
+      "parts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能填 Word 文件（.docx）。",
+      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再填。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请用户在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "not_editable",
+      "message": "模板这样填不了：区块标记配不上、要重复的区块里有脚注批注、一处都没填进去，或照段落写的范围里有表格图片这类。",
+      "hint": "照原因改：区块标记补齐、一层套一层；values 的 key 照 word_read 读到的占位名、内容控件的 tag 写；照段落写的缩小 replace 的范围，或换一份只用段落排版的模板。",
+      "retry": false
+    },
+    {
+      "kind": "bad_range",
+      "message": "lines 的 like 或 replace 超出了正文的段数。",
+      "hint": "先用 word_outline 或 word_read 看正文一共几段，like、from、to 照段落编号写。",
+      "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "填完核对没通过，没有交出新文件。",
+      "hint": "原文件没动。换一种写法再试（少填几处、分几次），或请用户在 Word 里填。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "note": "纯 Rust。1.2.0 第 12 期。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v12-fill-resume.docx",
+        "values": {
+          "name": "林小柚",
+          "phone": "138-0000-0000",
+          "email": "xiaoyou@example.com",
+          "jobs": [
+            {
+              "company": "柚子科技",
+              "period": "2023 – 至今",
+              "points": [
+                "负责引擎开发",
+                "写测试"
+              ]
+            }
+          ],
+          "skills": [
+            {
+              "name": "Rust",
+              "level": "熟练"
+            }
+          ],
+          "langs": [],
+          "awards": [],
+          "wechat": false,
+          "school": "示例大学"
+        },
+        "name": "简历.docx"
+      },
+      "expect": {
+        "contains": "写好了「简历.docx」：填了 15 处",
+        "data": {
+          "name": "简历.docx",
+          "mode": "values",
+          "unused": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-fill-contract.docx",
+        "values": {
+          "party_a": "柚子科技有限公司",
+          "signed": "2026-12-08",
+          "pay": "现金",
+          "urgent": true,
+          "items": [
+            {
+              "item": "苹果",
+              "qty": 3
+            },
+            {
+              "item": "梨",
+              "qty": 5
+            }
+          ]
+        }
+      },
+      "expect": {
+        "contains": "没填的（没给值，原样留着）：城市、terms、note"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-fill-contract.docx",
+        "values": {
+          "pay": "信用卡"
+        }
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-fill-sample.docx",
+        "lines": [
+          {
+            "like": 1,
+            "text": "王小橙"
+          },
+          {
+            "like": 5,
+            "text": "**橙子项目**\t2024"
+          },
+          {
+            "like": 6,
+            "text": "做了很多事"
+          }
+        ],
+        "replace": {
+          "from": 1,
+          "to": 10
+        }
+      },
+      "expect": {
+        "contains": "照模板的段写了 3 行，换掉了正文第 1–10 段（10 段）。",
+        "data": {
+          "mode": "lines",
+          "lines": 3
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-fill-sample.docx",
+        "lines": [
+          {
+            "like": 1,
+            "text": "王小橙"
+          }
+        ]
+      },
+      "expect": {
+        "error": "not_editable"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-fill-resume.docx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-fill-resume.docx",
+        "values": {
+          "name": "林小柚"
+        },
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览「v12-fill-resume.docx」，没交文件：",
+        "data": {
+          "check_only": true
+        }
+      }
+    }
+  ]
+}

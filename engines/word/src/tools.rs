@@ -13,6 +13,7 @@
 //! `word_compare`（1.2.0 第 10 期）对比两份 .docx，不同写成修订（外壳在 `tool_compare.rs`）。
 //! `word_table`（1.2.0 第 11 期）加删行列、改格子、插新表（带表题）、删表（外壳在 `tool_table.rs`）。
 //! `word_note`（1.2.0 第 12 期）加、改、删脚注和尾注（外壳在 `tool_note.rs`）。
+//! `word_fill`（1.2.0 第 12 期）照模板填：占位、区块、内容控件，或照第 N 段写一串行（外壳在 `tool_fill.rs`）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -51,6 +52,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_table.json"),
     include_str!("../tools/word_image.json"),
     include_str!("../tools/word_note.json"),
+    include_str!("../tools/word_fill.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -83,6 +85,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_table", Handler::new(crate::tool_table::word_table)),
             ("word_image", Handler::new(crate::tool_image::word_image)),
             ("word_note", Handler::new(crate::tool_note::word_note)),
+            ("word_fill", Handler::new(crate::tool_fill::word_fill)),
         ],
     )
     .expect("清单和实现一一对应")

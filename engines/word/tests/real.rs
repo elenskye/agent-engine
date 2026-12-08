@@ -1914,3 +1914,129 @@ fn real_notes() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 照模板填（1.2.0 第 12 期）：每份 .docx 正文里前几个够长的 `w:t` 开头两个字换成 `{{x0}}`、`{{x1}}`……当模板，
+/// 再用 `word_fill` 把原来的字填回去，读回来每段的字和原文件一样。只读，不往目录里写东西。
+///
+///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --test real real_fill -- --ignored --nocapture
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_fill() {
+    use engine_word::fill::{self, FillArgs};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut done, mut braces, mut short) = (0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    let all_text = |d: &Document| -> Vec<String> {
+        let r = d.read(&ReadOptions::ALL).unwrap();
+        r.paras
+            .iter()
+            .chain(&r.headers)
+            .chain(&r.notes)
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let main = doc.main_part().to_string();
+        let src = doc.package().get_str(&main).unwrap();
+        if all_text(&doc)
+            .iter()
+            .any(|t| t.contains("{{") || t.contains("}}"))
+        {
+            braces += 1;
+            continue;
+        }
+        // 正文里前 3 个够长、没有转义字符的 w:t：开头两个字换成占位
+        let body = src.find("<w:body").unwrap_or(0);
+        let mut out = String::with_capacity(src.len());
+        let mut values = serde_json::Map::new();
+        let mut pos = 0;
+        let mut cursor = body;
+        while values.len() < 3 {
+            let Some(i) = src[cursor..]
+                .find("<w:t>")
+                .or_else(|| src[cursor..].find("<w:t xml:space=\"preserve\">"))
+                .map(|i| i + cursor)
+            else {
+                break;
+            };
+            let open_end = i + src[i..].find('>').unwrap() + 1;
+            let close = open_end + src[open_end..].find("</w:t>").unwrap();
+            let text = &src[open_end..close];
+            cursor = close;
+            if text.contains('&') || text.chars().count() < 4 || text.trim().is_empty() {
+                continue;
+            }
+            let cut: usize = text.chars().take(2).map(char::len_utf8).sum();
+            let key = format!("x{}", values.len());
+            values.insert(key.clone(), Value::String(text[..cut].to_string()));
+            out.push_str(&src[pos..open_end]);
+            out.push_str(&format!("{{{{{key}}}}}"));
+            pos = open_end + cut;
+        }
+        out.push_str(&src[pos..]);
+        if values.is_empty() {
+            short += 1;
+            continue;
+        }
+        let mut pkg = doc.package().clone();
+        pkg.set(&main, out.into_bytes());
+        let template = Document::open(&pkg.write().unwrap()).unwrap();
+        let args = FillArgs {
+            values: Some(values.clone()),
+            ..FillArgs::default()
+        };
+        let t = std::time::Instant::now();
+        match fill::apply(&template, &args, &Cancel::new()) {
+            Ok(o) => {
+                let ms = t.elapsed().as_millis();
+                if !o.unfilled.is_empty() || o.filled_count() != values.len() {
+                    bad.push(format!(
+                        "{rel}：填了 {} 处、没填 {:?}",
+                        o.filled_count(),
+                        o.unfilled
+                    ));
+                    continue;
+                }
+                let back = Document::open(&o.bytes).unwrap();
+                let (a, b) = (all_text(&doc), all_text(&back));
+                if a != b {
+                    let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+                    bad.push(format!(
+                        "{rel}：填回去读出来不一样（第 {} 段，{} 段 vs {} 段）",
+                        i + 1,
+                        a.len(),
+                        b.len()
+                    ));
+                    continue;
+                }
+                done += 1;
+                println!("{rel}：{} 处，{ms} ms ✓", values.len());
+            }
+            Err(e) => bad.push(format!(
+                "{rel}：{e}（{}，{}）",
+                e.kind(),
+                e.detail().unwrap_or("")
+            )),
+        }
+    }
+    println!(
+        "{docs} 份，填回去对的 {done} 份；跳过：本来就有 {{{{ 或 }}}} 的 {braces} 份，正文没有够长的字的 {short} 份"
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}

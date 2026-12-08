@@ -27,6 +27,7 @@
 //! - `preview`（1.2.0 第 10 期）：逐段前后对照（改前、改后按容器对齐段落），写文件的工具共用的收尾和 `check_only`
 //! - `images`（1.2.0 第 11 期）：图片：列出（`word_outline` 的 `images`）、换、插、删（`word_image`），`images::check` 是它的独立核对
 //! - `notes`（1.2.0 第 12 期）：脚注、尾注的加、改、删（`word_note`），显示号照 Word 的编号格式，`notes::check` 是独立核对
+//! - `fill`（1.2.0 第 12 期）：照模板填（`word_fill`）：`{{key}}` 占位、区块、内容控件，或照第 N 段的样子写一串行
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod caption;
@@ -39,6 +40,7 @@ pub mod document;
 pub mod edit;
 pub mod equations;
 pub mod error;
+pub mod fill;
 pub mod find;
 pub mod format;
 pub mod images;
@@ -65,6 +67,7 @@ pub mod table_notes;
 pub mod toc;
 mod tool_clean;
 mod tool_compare;
+mod tool_fill;
 mod tool_image;
 mod tool_note;
 mod tool_table;

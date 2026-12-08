@@ -1614,3 +1614,102 @@ fn the_note_files_for_word_build() {
         .collect();
     assert_eq!(counts, [(6, 3), (2, 1), (1, 1), (5, 2)]);
 }
+
+/// 第 12 期：照模板填的几份：简历（区块重复、表格行重复、页眉脚注文本框）、合同（每种内容控件、重复区）、
+/// 照第 N 段写的简历
+fn filled_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::fill::{self, FillArgs};
+    let run = |pkg: engine_word::package::Package, v: serde_json::Value| {
+        let doc = Document::open(&pkg.write().unwrap()).unwrap();
+        let args: FillArgs = serde_json::from_value(v).unwrap();
+        fill::apply(&doc, &args, &engine_word::Cancel::new())
+            .unwrap()
+            .bytes
+    };
+    vec![
+        (
+            "filled-resume",
+            run(
+                samples::build_fill_resume(),
+                serde_json::json!({"values": {
+                    "name": "林小柚", "phone": "138-0000-0000", "email": "xiaoyou@example.com",
+                    "jobs": [
+                        {"company": "柚子科技", "period": "2023 – 至今", "points": ["写引擎", "写测试"]},
+                        {"company": "橙子工作室", "period": "2020 – 2023", "points": ["做网站"]}
+                    ],
+                    "skills": [{"name": "Rust", "level": "熟练"}, {"name": "SQL", "level": "会用"}],
+                    "langs": [{"lang": "英语", "score": "六级"}, {"lang": "日语", "score": "N2"}],
+                    "awards": ["一等奖"], "wechat": "xiaoyou", "school": "示例大学"
+                }}),
+            ),
+        ),
+        (
+            "filled-contract",
+            run(
+                samples::build_fill_contract(),
+                serde_json::json!({"values": {
+                    "party_a": "柚子科技有限公司", "signed": "2026-12-08", "pay": "cash", "城市": "杭州",
+                    "urgent": true, "terms": "第一条 交货\n第二条 付款",
+                    "items": [{"item": "苹果", "qty": 3}, {"item": "梨", "qty": 5}, {"item": "橙", "qty": 7}],
+                    "note": "无"
+                }}),
+            ),
+        ),
+        (
+            "filled-lines",
+            run(
+                samples::build_fill_sample(),
+                serde_json::json!({"lines": [
+                    {"like": 1, "text": "王小橙"},
+                    {"like": 2, "text": "电话 139\t邮箱 o@example.com"},
+                    {"like": 3, "text": ""},
+                    {"like": 4, "text": "项目经历"},
+                    {"like": 5, "text": "**橙子项目**\t2024"},
+                    {"like": 6, "text": "做了**很多**事\n第二行"}
+                ], "replace": {"from": 1, "to": 10}}),
+            ),
+        ),
+    ]
+}
+
+/// 借本机 Word 打开照模板填的几份、导出 PDF（1.2.0 第 12 期，站主手动跑）：不弹修复，导得出来
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_filled_templates -- --ignored --nocapture
+#[test]
+#[ignore]
+fn word_opens_filled_templates() {
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/fill");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = filled_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来
+#[test]
+fn the_filled_files_for_word_build() {
+    let files = filled_files();
+    assert_eq!(files.len(), 3);
+    for (name, bytes) in &files {
+        let read = Document::open(bytes)
+            .unwrap()
+            .read(&ReadOptions::ALL)
+            .unwrap();
+        assert!(!read.paras.iter().any(|p| p.text.contains("{{")), "{name}");
+    }
+}
