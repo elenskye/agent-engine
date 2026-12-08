@@ -176,10 +176,17 @@ pub struct Para {
     /// 段里的公式读成的 LaTeX（v0.5，按先后；嵌入对象的公式不在这里，在 `has` 里写「公式（MathType 对象）」）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub math: Vec<String>,
-    /// 批注的第一段：谁批的、批在哪一段哪几个字
+    /// 批注的第一段：谁批的、批在哪一段哪几个字；有线程信息（`commentsExtended.xml`）的文档再带日期、已解决、
+    /// 回复哪一条
     pub about: Option<String>,
     /// 脚注、尾注、批注：在正文第几段（第一次引用、批注开头所在的段）；正文里没引用的是 None
     pub at: Option<usize>,
+    /// 批注：标了已解决（`commentsExtended.xml` 的 `w15:done="1"`；1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
+    /// 批注：是一条回复，回的是「批注 K」的 K（`w15:paraIdParent`；1.2.0 第 9 期）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<usize>,
 }
 
 /// 段里不能动的一处
@@ -806,7 +813,101 @@ fn paragraph(p: Node, styles: &Styles, refs: &Refs, view: View, field: Option<Fi
         math: math_latex,
         about: None,
         at: None,
+        resolved: false,
+        reply_to: None,
     }
+}
+
+/// 批注的线程（`commentsExtended.xml`，1.2.0 第 9 期）：每条批注（按在 comments.xml 里的先后）回的是哪一条、
+/// 标没标已解决。几个部件靠批注最后一段的 `w14:paraId` 连上
+struct Threads {
+    parent: Vec<Option<usize>>,
+    done: Vec<bool>,
+}
+
+const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+
+/// 没有 `commentsExtended.xml` 的（老式批注）交 None：读法和以前一样
+fn threads_of(pkg: &Package, list: &[Node]) -> Result<Option<Threads>> {
+    let Ok(x) = pkg.get_str("word/commentsExtended.xml") else {
+        return Ok(None);
+    };
+    let d = outline::parse(&x).map_err(|e| e.in_part("word/commentsExtended.xml"))?;
+    // 最后一段的 paraId → 第几条
+    let mut by_para: HashMap<String, usize> = HashMap::new();
+    for (i, c) in list.iter().enumerate() {
+        if let Some(pid) = c
+            .descendants()
+            .rfind(|n| is(n, "p"))
+            .and_then(|p| p.attribute((NS_W14, "paraId")))
+        {
+            by_para.entry(pid.to_ascii_uppercase()).or_insert(i);
+        }
+    }
+    let mut t = Threads {
+        parent: vec![None; list.len()],
+        done: vec![false; list.len()],
+    };
+    for ex in d.descendants().filter(|n| {
+        n.is_element()
+            && n.tag_name().name() == "commentEx"
+            && n.tag_name().namespace() == Some(NS_W15)
+    }) {
+        let get = |k: &str| ex.attribute((NS_W15, k)).map(str::to_ascii_uppercase);
+        let Some(&i) = get("paraId").and_then(|p| by_para.get(&p)) else {
+            continue;
+        };
+        t.done[i] = matches!(ex.attribute((NS_W15, "done")), Some("1" | "true"));
+        t.parent[i] = get("paraIdParent")
+            .and_then(|p| by_para.get(&p).copied())
+            .filter(|p| *p != i);
+    }
+    Ok(Some(t))
+}
+
+/// 列的先后：原批注按文件里的先后，它的回复（回复的回复也算）按文件里的先后紧跟在它后面
+fn thread_order(threads: Option<&Threads>, n: usize) -> Vec<usize> {
+    let Some(t) = threads else {
+        return (0..n).collect();
+    };
+    // 顺着 parent 找到原批注；绕成圈的当原批注
+    let root = |i: usize| {
+        let mut at = i;
+        let mut seen = vec![at];
+        while let Some(p) = t.parent[at] {
+            if seen.contains(&p) {
+                return i;
+            }
+            seen.push(p);
+            at = p;
+        }
+        at
+    };
+    let roots: Vec<usize> = (0..n).map(root).collect();
+    let mut out = Vec::with_capacity(n);
+    for r in 0..n {
+        if roots[r] != r {
+            continue;
+        }
+        out.push(r);
+        out.extend((0..n).filter(|&i| i != r && roots[i] == r));
+    }
+    out
+}
+
+/// `w:date` 的年月日（`2026-11-07T00:00:00Z` → `2026-11-07`）；认不出的交 None
+fn day_of(date: &str) -> Option<String> {
+    let d = date.trim().get(..10)?;
+    let b = d.as_bytes();
+    let ok = b.iter().enumerate().all(|(k, c)| {
+        if k == 4 || k == 7 {
+            *c == b'-'
+        } else {
+            c.is_ascii_digit()
+        }
+    });
+    ok.then(|| d.to_string())
 }
 
 fn sections_label(sections: &[usize]) -> String {
@@ -1101,14 +1202,26 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 .flat_map(|c| c.descendants().filter(|d| is(d, "p")))
                 .collect();
             let keys = keys_of(&in_comments);
-            for (order, c) in list.into_iter().enumerate() {
-                let id_s = c.attribute((NS_W, "id")).unwrap_or("");
+            let ids: Vec<&str> = list
+                .iter()
+                .map(|c| c.attribute((NS_W, "id")).unwrap_or(""))
+                .collect();
+            // 「批注 k」：按正文里出现的先后；正文里没有的按在 comments.xml 里的先后
+            let number: Vec<usize> = ids
+                .iter()
+                .enumerate()
+                .map(|(order, id)| refs.comments.get(*id).copied().unwrap_or(order + 1))
+                .collect();
+            let threads = threads_of(pkg, &list)?;
+            for i in thread_order(threads.as_ref(), list.len()) {
+                let c = list[i];
+                let id_s = ids[i];
                 let id: i64 = id_s.parse().unwrap_or(0);
                 let at = anchors.get(id_s).map(|a| a.0).filter(|a| *a > 0);
                 if !listed(at) {
                     continue;
                 }
-                let k = refs.comments.get(id_s).copied().unwrap_or(order + 1);
+                let k = number[i];
                 let author = c.attribute((NS_W, "author")).unwrap_or("");
                 let mut about = String::new();
                 if !author.is_empty() {
@@ -1123,20 +1236,46 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                         let _ = write!(about, "「{}」", snippet(text, 30));
                     }
                 }
-                for (i, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
+                // 线程信息（有 commentsExtended.xml 的文档）：日期、已解决、回复哪一条
+                let (mut resolved, mut reply_to) = (false, None);
+                if let Some(t) = &threads {
+                    let mut extra: Vec<String> = Vec::new();
+                    if let Some(day) = c.attribute((NS_W, "date")).and_then(day_of) {
+                        extra.push(day);
+                    }
+                    resolved = t.done[i];
+                    if resolved {
+                        extra.push("已解决".into());
+                    }
+                    reply_to = t.parent[i].map(|p| number[p]);
+                    if let Some(r) = reply_to {
+                        extra.push(format!("回复批注 {r}"));
+                    }
+                    for e in extra {
+                        if !about.is_empty() {
+                            about.push('，');
+                        }
+                        about.push_str(&e);
+                    }
+                }
+                for (j, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
                     let mut para =
                         paragraph(p, &styles, &refs, opts.view, field.get(&p.id()).copied());
-                    para.para = i + 1;
+                    para.para = j + 1;
                     para.key = keys[&p.id()].clone();
                     para.at = at;
                     para.container = Container::Comment { id };
-                    para.label = if i == 0 {
+                    para.label = if j == 0 {
                         format!("批注 {k}")
                     } else {
-                        format!("批注 {k} 第 {} 段", i + 1)
+                        format!("批注 {k} 第 {} 段", j + 1)
                     };
-                    if i == 0 && !about.is_empty() {
-                        para.about = Some(about.clone());
+                    if j == 0 {
+                        if !about.is_empty() {
+                            para.about = Some(about.clone());
+                        }
+                        para.resolved = resolved;
+                        para.reply_to = reply_to;
                     }
                     comments.push(para);
                 }
@@ -1287,6 +1426,8 @@ pub fn from_text(text: &str, opts: &ReadOptions) -> Result<Reading> {
                 math: Vec::new(),
                 about: None,
                 at: None,
+                resolved: false,
+                reply_to: None,
             });
             end = no;
             if paras.len() >= opts.limit.max(1) || used >= opts.max_chars {

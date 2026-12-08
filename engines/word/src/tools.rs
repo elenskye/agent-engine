@@ -9,6 +9,7 @@
 //! `word_edit`（v0.3）润色写回；`word_format`（v0.4）按规范排版，`word_style`（v0.4）改样式和页面；这几个都把新文件
 //! 作附件交回，不写任何文件。`word_check`（v0.4）只检查字数、个数。
 //! `word_math`（v0.5）把公式读成 LaTeX，`word_math_edit`（1.2.0）把 LaTeX 写成 Word 公式。
+//! `word_comment`（1.2.0 第 9 期）加批注、回复、标已解决、删；列批注归 `word_read`。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -42,6 +43,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_style.json"),
     include_str!("../tools/word_math.json"),
     include_str!("../tools/word_math_edit.json"),
+    include_str!("../tools/word_comment.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -64,6 +66,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_style", Handler::new(word_style)),
             ("word_math", Handler::new(word_math)),
             ("word_math_edit", Handler::new(word_math_edit)),
+            ("word_comment", Handler::new(word_comment)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -1346,6 +1349,107 @@ fn word_math_edit(
         let _ = write!(text, "\n{note}");
     }
     text.push_str("\n核对过了：写进去的公式读回来和上面的 LaTeX 一样，别的段落一字不差、别的部件原样。公式编号（公式 N）按新文件重新 word_math。新文件在附件里，存到哪由用户定。");
+    let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    data["name"] = json!(name);
+    data["bytes"] = json!(out.bytes.len());
+    Ok(Output {
+        text,
+        data,
+        attachments: vec![Attachment {
+            filename: name,
+            mime_type: mime.into(),
+            content: AttachmentContent::Bytes(out.bytes),
+        }],
+        ..Output::default()
+    })
+}
+
+/// 改批注：加、回复、标已解决、删（1.2.0 第 9 期）；列批注用 word_read
+fn word_comment(
+    _: &(),
+    args: &Value,
+    ctx: &Ctx<'_>,
+    _: Option<&Quote>,
+) -> Result<Output, ToolError> {
+    use crate::comments::{self, CommentOp, Stamp};
+    const HINT: &str = "add 写 para、starts_with、text（可加 quote、occurrence）；reply 写 comment、text；resolve 写 comment（done: false 重新打开）；delete 写 comment。列批注用 word_read。";
+    if args["ops"].is_null() {
+        return Err(ToolError::new(
+            "bad_args",
+            "没给 ops：word_comment 只管改批注，列批注用 word_read".to_string(),
+            HINT,
+            true,
+        ));
+    }
+    let ops: Vec<CommentOp> = serde_json::from_value(args["ops"].clone())
+        .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
+    let author = args["author"].as_str().unwrap_or("Agent");
+    comments::check(&ops, author).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let (doc, file) = open_docx(args, ctx, "改")?;
+    let out = comments::apply(&doc, &ops, &Stamp::now(author)).map_err(tool_error)?;
+    ctx.cancel.check()?;
+    let mut rejected_lines = String::new();
+    for r in out.rejected.iter().take(30) {
+        let _ = write!(
+            rejected_lines,
+            "\n- 第 {} 处（{}）：{}",
+            r.op + 1,
+            r.what,
+            r.why
+        );
+    }
+    if out.rejected.len() > 30 {
+        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
+    }
+    if out.changed.is_empty() {
+        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
+        let hint = shared()
+            .manifest()
+            .iter()
+            .find(|t| t.name == "word_comment")
+            .and_then(|t| t.errors.iter().find(|e| e.kind == kind))
+            .map(|e| e.hint.clone())
+            .unwrap_or_default();
+        return Err(ToolError::new(
+            kind,
+            format!(
+                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
+                out.rejected.len()
+            ),
+            hint,
+            kind != "not_editable",
+        ));
+    }
+    let (name, mime) = edited_name(args["name"].as_str(), &file);
+    let count = |what: &str| out.changed.iter().filter(|c| c.what == what).count();
+    let summary: Vec<String> = [
+        ("add", "加了"),
+        ("reply", "回复"),
+        ("resolve", "标已解决或重新打开"),
+        ("delete", "删了"),
+    ]
+    .iter()
+    .filter(|(k, _)| count(k) > 0)
+    .map(|(k, zh)| format!("{zh} {} 处", count(k)))
+    .collect();
+    let mut text = format!("改好了「{name}」：{}。", summary.join("、"));
+    for c in out.changed.iter().take(40) {
+        let _ = write!(text, "\n- 第 {} 处：{}", c.op + 1, c.label);
+    }
+    if out.changed.len() > 40 {
+        let _ = write!(text, "\n……还有 {} 处", out.changed.len() - 40);
+    }
+    if !out.rejected.is_empty() {
+        let _ = write!(
+            text,
+            "\n没做的 {} 处（别的照做了）：{rejected_lines}",
+            out.rejected.len()
+        );
+    }
+    for w in &out.warnings {
+        let _ = write!(text, "\n提醒：{w}");
+    }
+    text.push_str("\n核对过了：正文的字一字不差，批注读回来和上面一样，几个批注部件之间对得上，别的部件原样。新文件在附件里，存到哪由用户定。");
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     data["bytes"] = json!(out.bytes.len());

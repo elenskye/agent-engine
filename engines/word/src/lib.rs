@@ -23,6 +23,7 @@
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod checks;
+pub mod comments;
 pub mod create;
 pub mod document;
 pub mod edit;

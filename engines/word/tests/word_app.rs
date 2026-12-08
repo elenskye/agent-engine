@@ -785,3 +785,99 @@ fn the_formula_files_for_word_build() {
         );
     }
 }
+
+/// 第 9 期：改过批注的三份文件（新式线程样本上加两条、回复、标解决、删；老式样本上回复和标解决；
+/// word_create 生成的、本来没有批注部件的文档上加批注再回复）
+fn commented_files() -> Vec<(String, Vec<u8>)> {
+    use engine_word::comments::{self, CommentOp, Stamp};
+    let stamp = Stamp {
+        author: "验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let open = |pkg: &engine_word::package::Package| Document::open(&pkg.write().unwrap()).unwrap();
+    let mut files = Vec::new();
+
+    let doc = open(&samples::build_comments());
+    let out = comments::apply(
+        &doc,
+        &[
+            CommentOp::add(5, "第二段", Some("结束"), "这里要改。"),
+            CommentOp::add(2, "这项", None, "整段的意见。\n第二段意见。"),
+            CommentOp::reply(1, "改好了。"),
+            CommentOp::resolve(1, true),
+            CommentOp::delete(5),
+        ],
+        &stamp,
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("comments-thread".to_string(), out.bytes));
+
+    let doc = open(&samples::build_comments_legacy());
+    let out = comments::apply(
+        &doc,
+        &[CommentOp::reply(1, "已改。"), CommentOp::resolve(1, true)],
+        &stamp,
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("comments-legacy".to_string(), out.bytes));
+
+    let md = engine_word::neutral::from_markdown("# 标题\n\n第一段的字。\n\n第二段的字。", &[]);
+    let created = create::docx(&md, &Options::default()).unwrap();
+    let doc = Document::open(&created.bytes).unwrap();
+    let out = comments::apply(
+        &doc,
+        &[CommentOp::add(2, "第一段", Some("第一段"), "新的批注。")],
+        &stamp,
+    )
+    .unwrap();
+    let doc = Document::open(&out.bytes).unwrap();
+    let out = comments::apply(&doc, &[CommentOp::reply(1, "回复。")], &stamp).unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    files.push(("comments-created".to_string(), out.bytes));
+    files
+}
+
+/// 手动看：导出的 PDF 在 `local/tmp/word/word-check/comments/`，批注在页边，回复跟在原批注下面，已解决的变灰。
+///   cargo test --features samples --test word_app word_opens_commented_files -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_commented_files() {
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/comments");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = commented_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份文件造得出来、读得回去（平时的检查里跑）。
+#[test]
+fn the_commented_files_for_word_build() {
+    let files = commented_files();
+    assert_eq!(files.len(), 3);
+    let want = [8, 2, 2];
+    for ((name, bytes), n) in files.iter().zip(want) {
+        let doc = Document::open(bytes).unwrap();
+        let read = doc.read(&ReadOptions::ALL).unwrap();
+        let firsts = read.comments.iter().filter(|c| c.para == 1).count();
+        assert_eq!(firsts, n, "{name}");
+        assert!(read.comments.iter().any(|c| c.reply_to.is_some()), "{name}");
+    }
+}

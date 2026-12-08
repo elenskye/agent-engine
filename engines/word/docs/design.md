@@ -188,19 +188,25 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 ### 12.3 批注：`word_comment`（`src/comments.rs`）
 
-- **部件**：`comments.xml`（批注的字）、`commentsExtended.xml`（`w15:commentEx`：`paraId`、`paraIdParent` 是回复、`done` 是已解决）、`commentsIds.xml`（`w16cid:durableId`）、`commentsExtensible.xml`（`w16cex:dateUtc`）、`people.xml`（作者）。几个部件靠批注最后一段的 `w14:paraId` 连上。只有 `comments.xml` 的老式批注照列，回复、标解决时补齐另几个部件。
-- **正文里**：`commentRangeStart`、`commentRangeEnd` 包住批的那几个字（段内按字切 run，用 §12.1 的共用代码），后面跟一个带 `commentReference` 的 run。回复的起止和它批的那条放在同一处（照 Word 的写法）。
-- **能批**：正文、表格格子；文本框、脚注、页眉页脚里的报 `not_editable`。
-- **日期**：UTC 现在的时间；测试注入时钟。作者默认 App 的名字（`Ctx` 记账用的那个，命令行是「命令行」），`initials` 默认取作者的第一个字。
-- **`word_read`** 的批注一节带上回复（跟在原批注下面）和「已解决」。
+1.2.0 第 9 期写定，取舍见 `decisions/0016`。列批注并进 `word_read`，`word_comment` 只管改（不给 `ops` 报 `bad_args`）。
 
-| 参数 | 说明 |
-| --- | --- |
-| `file` | |
-| `ops` | 不给就列出。`add`（`para`、`starts_with`、`quote`：批这一段里的哪几个字，原样，不给就批整段；`occurrence`：第几处，默认 1；`text`；`author`、`initials`）、`reply`（`to`：批注 `id`；`text`；`author`）、`resolve`（`id`；`done`：`true` 默认 / `false`）、`delete`（`id`：连回复一起删，正文里的起止和引用一起去掉） |
-| `name` | |
+- **`word_read` 的批注一节**：有线程信息（`commentsExtended.xml`）的文档，每条批注第一段的说明在「作者，批在第 N 段「…」」后面补日期（`w:date` 的年月日）、「已解决」（`w15:done="1"`）、「回复批注 K」（`w15:paraIdParent` 指到的那条）；`Para` 多 `resolved`、`reply_to`（只有带线程的批注写进 JSON）。原批注按 comments.xml 里的先后列，它的回复（回复的回复也算）按文件里的先后紧跟在后面。「批注 N」的编号照旧按正文里出现的先后。没有 `commentsExtended.xml` 的老文档读出来和以前一样（连日期也不加）。
+- **部件**：`comments.xml`、`commentsExtended.xml`（`w15:commentEx`：`paraId`、`paraIdParent`、`done`）、`commentsIds.xml`（`w16cid:durableId`）、`commentsExtensible.xml`（`w16cex:dateUtc`）、`people.xml`（`w15:person`），靠批注最后一段的 `w14:paraId` 连上。部件名照 `document.xml.rels` 的关系，没有用默认名。`comments.xml`、`commentsExtended.xml` 缺了就新建（补内容类型、关系）；后三个文档里本来有才跟着加删（加批注各加一行，删时 commentsIds、commentsExtensible 各删一行；people 只加不删，作者别的批注可能还用），没有不建。已有的部件按原字节只加、删自己那几行。
+- **老式批注**（只有 `comments.xml`）：回复、标解决时给原批注最后一段补 `w14:paraId`（根上没声明 `w14` 就在根上声明），在 `commentsExtended.xml` 补它一行。新加的批注每段都带 `w14:paraId`，都在 `commentsExtended.xml` 里有一行。
+- **正文里**：`commentRangeStart`、`commentRangeEnd` 包住批的字（落在 run 中间用 `patch::put_at` 切开），终点后面跟 `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference/></w:r>`。整段：起点在段落属性后面，终点在段末。回复的起点紧跟原批注的起点，终点和引用 run 紧跟原批注的引用 run；原批注没有起止的回复只有引用 run。批注里的段：`CommentText` 段落样式、第一段开头一个带 `annotationRef` 的 run。样式按名字（annotation text、annotation reference）或 id（CommentText、CommentReference）找，文档里没有就不写样式引用、不往 `styles.xml` 加。
+- **作者、日期**：参数 `author`（默认 `Agent`，App 按工具名覆盖，最长 60 字），`w:initials` 取第一个字；`w:date` 是现在的 UTC 时间（`2026-12-08T03:04:05Z`，从 `SystemTime` 换算，不用日期库）。库入口 `comments::apply(doc, ops, &Stamp { author, date })`，测试传固定的。
+- **能批的**：正文的段、表格格子里的段。文本框（连带文本框的那一段）、脚注尾注、页眉页脚里的，整段是域（目录、参考文献表……）、在块级内容控件里、跨段的域里的，报 `not_editable`。`quote` 跨进引文、域、内容控件里面的拒绝（正好包住它们可以）。带公式的段可以批。带修订的段：批注起止之间碰到插入、删除、移动、格式修订的 run 就拒绝（「请先接受或拒绝修订」），不碰的可以批。
+- **编号按改之前的文档算**：`comment` 是「批注 N」，`was` 是那条批注开头的几个字（可不写，对不上报 `para_mismatch`）；一批里回复不了这一批新加的。`reply`、`resolve` 指到回复时回到线程的原批注上；`delete` 原批注连回复一起删，删回复只删它（和回它的）。同一条线程上打架的（删了又回复、删了又标解决、标两次、两处删重叠）整次 `bad_range`；标成本来就是的状态那一处 `bad_range`。正文以外（脚注、页眉）也有引用的批注不回复、不删（`not_editable`）。
+- **防错**（`bad_args`，`comments::check`）：`text` 不能空、最长 5000 字；`author` 不能空、最长 60 字、不带控制字符；XML 写不进的控制字符拒绝；`quote` 不能是空字符串。
+- **核对**（另一条路）：`patch::verify_change`（正文每段的 `plain` 一字不差、没碰的部件逐字节一样；`commentRangeStart`、`commentReference` 正好增减说好的个数，comments.xml 里的批注、段落个数照新写的和删掉的片段数）；再用 roxmltree 把批注部件和正文里的起止直接读成一张表（作者、日期、字、批的字、在第几段、回复谁、已解决、起止和引用的个数），和说好的比；几个部件之间 `paraId` / `durableId` 对得上、没有孤儿（原来就有的问题不算）；「读」读回的已解决、回复关系、所在段和表一样。不过报 `verify_failed`，不交文件。
+- **结果**：`text` 每处一行（「在第 52 段「批的字」上加了批注 7」「回复了批注 3，新回复是批注 8」「批注 3 标成已解决」「删了批注 4 和它的 2 条回复」）、没做的和原因、提醒（加、删、回复以后后面的批注编号会变）；`data`：`changed`（`op`、`what`、`label`、`comment`）、`rejected`、`parts`、`warnings`、`name`、`bytes`。
 
-结果：列出时每条一行「批注 3 · 张三 · 2026-12-01 · 已解决 —— 第 52 段「批的那几个字」：批注的字」，回复缩进跟在下面；`data.items`：`id`、`author`、`date`、`text`、`para`、`container`、`chars`、`quote`、`done`、`replies`。改时同 §12.1。
+| `ops` 每项 | 字段 | 做什么 |
+| --- | --- | --- |
+| `add` | `para`、`starts_with`（一定要写，没字的段写空字符串）、`quote`（原样，不写批整段）、`occurrence`（默认 1）、`text`（`\n` 分段） | 加一条批注 |
+| `reply` | `comment`、`was`（可选）、`text` | 回复，回到线程的原批注上 |
+| `resolve` | `comment`、`was`（可选）、`done`（默认 `true`，`false` 重新打开） | 标在线程的原批注上 |
+| `delete` | `comment`、`was`（可选） | 删；原批注连回复；正文里的起止和引用一起去掉 |
 
 ### 12.4 表格：`word_table`（`src/table_edit.rs`）
 
