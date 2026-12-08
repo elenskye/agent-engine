@@ -376,7 +376,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 - **`ops`** 每项 `add`（`para`、`starts_with`、`text`，可加 `after` / `before`、`occurrence`）、`edit`（`note`、`text`、`was`）、`delete`（`note`、`was`）；`kind` 是 `footnote`（默认）或 `endnote`。`note` 是 `word_read` 的「脚注 N」，结果另给 Word 显示的号 `shown`（跳过自定义标记，照编号格式写）。
 - **加**在正文和表格格子的段里，照第一条脚注的格式写；没有部件、样式、`footnotePr` 就补上。**改**整条换字；**删**连正文里的引用 run。文本框、内容控件、有修订的不改（`not_editable`），打架的整次 `bad_range`。不写成修订。
-- **`NOTEREF`**：重算接 `fields::refresh` 的地方是 `notes::finish`，接上之前只提醒更新域。
+- **`NOTEREF`**：加删了脚注、文档里有 `NOTEREF` 时，两层核对过了再重算全文（`fields::after_edit`，§12.15），结果列出改了的域（`data.fields`）。
 - **核对**：`patch::verify_change`，再走 `notes/check.rs`：正文每段的字、引用个数、部件里的条数、没动的每条原文、新写的字和标记、孤儿、新部件的关系和内容类型。不过报 `verify_failed`。
 
 ### 12.15 域重算（`src/fields/`）
@@ -385,7 +385,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 - **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
 - **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
-- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
+- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，`word_note` 加删了被 `NOTEREF` 指着的脚注，`word_ref` 每次，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
 - **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
 
 ### 12.16 题注、书签、交叉引用、超链接：`word_ref`（`src/refs/`、`src/tool_ref.rs`）

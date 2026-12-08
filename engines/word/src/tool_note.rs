@@ -92,6 +92,9 @@ pub(crate) fn word_note(
         let _ = write!(text, "\n提醒：{w}");
     }
     text.push_str("\n核对过了：正文每段的字除了脚注标记一字不差，脚注条数正好增减，新加、改的脚注读回来字对，引用和脚注一一对应，别的部件原样。新文件在附件里，存到哪由用户定。");
+    if let Some(s) = crate::fields::report(&out.fields) {
+        text.push_str(&s);
+    }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     let check_only = crate::preview::check_only(args);

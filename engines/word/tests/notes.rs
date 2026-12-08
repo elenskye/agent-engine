@@ -196,8 +196,10 @@ fn adds_into_an_existing_part_with_the_first_notes_look() {
         "{:?}",
         out.warnings
     );
+    // NOTEREF 指的脚注 3 在前面，号没变：重算了也不改
+    assert!(out.fields.is_empty(), "{:?}", out.fields);
     assert!(
-        out.warnings.iter().any(|w| w.contains("NOTEREF")),
+        !out.warnings.iter().any(|w| w.contains("F9")),
         "{:?}",
         out.warnings
     );
@@ -299,7 +301,11 @@ fn deletes_a_note_and_its_reference() {
     assert!(!main.contains(r#"<w:footnoteReference w:id="1"/>"#));
     assert!(!part(&new, "word/footnotes.xml").contains(r#"w:id="1""#));
     let r = read(&new);
-    assert_eq!(body_plain(&r), body_plain(&before));
+    // 第 6 段的 NOTEREF 重算成新的号
+    let mut want = body_plain(&before);
+    want[5] = "见脚注 1。".into();
+    assert_eq!(body_plain(&r), want);
+    assert_eq!(out.fields.len(), 1);
     assert_eq!(r.counts.footnotes, 3);
     assert!(r.paras[1].has.iter().all(|h| !h.starts_with("脚注")));
     assert_eq!(out.totals.footnotes, 3);
@@ -455,6 +461,42 @@ fn refuses_what_it_cannot_do_and_does_the_rest() {
     );
     assert_eq!(out.changed.len(), 1);
     assert!(Document::open(&out.bytes).is_ok());
+}
+
+#[test]
+fn noterefs_follow_added_and_deleted_notes() {
+    // 第 6 段「见脚注 2。」的 NOTEREF 指着脚注 3（自定义标记的不占号，显示「2」）
+    let doc = open(&samples::build_notes());
+    let out = run(
+        &doc,
+        json!([{"op": "add", "para": 2, "starts_with": "第一段", "after": "第一段正文", "text": "插在最前面"}]),
+    );
+    let new = ok(&out);
+    assert_eq!(read(&new).paras[5].plain, "见脚注 3。");
+    assert_eq!(out.fields.len(), 1, "{:?}", out.fields);
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("F9")),
+        "{:?}",
+        out.warnings
+    );
+    // 删了前面的一条，号往前补
+    let out = run(&doc, json!([{"op": "delete", "note": 1}]));
+    let new = ok(&out);
+    assert_eq!(read(&new).paras[5].plain, "见脚注 1。");
+    // 删了它指着的那条：提醒
+    let out = run(&doc, json!([{"op": "delete", "note": 3}]));
+    let new = ok(&out);
+    assert!(
+        out.warnings.iter().any(|w| w.contains("NOTEREF")),
+        "{:?}",
+        out.warnings
+    );
+    // 指着的脚注没了，重算算不出，留着原来的字（提醒里说了 Word 更新后会显示错误）
+    assert_eq!(read(&new).paras[5].plain, "见脚注 2。");
+    // 只改字：号没变，不重算
+    let out = run(&doc, json!([{"op": "edit", "note": 1, "text": "改了字"}]));
+    ok(&out);
+    assert!(out.fields.is_empty());
 }
 
 #[test]

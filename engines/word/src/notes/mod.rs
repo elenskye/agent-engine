@@ -9,7 +9,7 @@
 //! - **改**：整条换字，段落和字的格式照原来的第一段；**删**：去掉正文里的引用 run 和脚注本身。
 //! - **核对**：`patch::verify_change`（正文每段的字一字不差、没说好的部件逐字节一样、元素个数正好），再走
 //!   `check.rs`（另一条路，roxmltree 直接读新文件）。
-//! - **收尾**（`finish`）：NOTEREF 的显示结果按新的脚注号重算，留给 `fields::refresh` 接（见那里的说明）。
+//! - **重算**（`renumber`）：加删了脚注、文档里有 NOTEREF 时，两层核对过了再 `fields::after_edit` 重算全文，NOTEREF 显示新的号。
 
 mod check;
 mod number;
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
 use crate::outline;
+#[cfg(test)]
 use crate::package::Package;
 use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Side};
 use crate::read::{Container, Reading};
@@ -206,6 +207,8 @@ pub struct NoteApplied {
     /// 改了、加了的部件
     pub parts: Vec<String>,
     pub totals: Totals,
+    /// 重算改了的域结果（加删了脚注、文档里有 NOTEREF 时，`fields::after_edit`）
+    pub fields: Vec<crate::fields::Change>,
 }
 
 fn bad_char(s: &str) -> bool {
@@ -1596,6 +1599,7 @@ pub fn apply(doc: &Document, ops: &[NoteOp], cancel: &Cancel) -> Result<NoteAppl
             warnings: Vec::new(),
             parts: Vec::new(),
             totals: Totals::default(),
+            fields: Vec::new(),
         });
     }
     write(&cx, plans, rejected, &styles, cancel)
@@ -1690,7 +1694,7 @@ fn write(
             false,
         )?;
     }
-    let mut warnings = finish(&mut out, cx, &plans)?;
+    let mut warnings: Vec<String> = Vec::new();
     #[cfg(test)]
     if let Some(f) = TAMPER.with(std::cell::Cell::get) {
         f(&mut out);
@@ -1868,6 +1872,11 @@ fn write(
         .filter(|n| pkg.get(n) != out.get(n))
         .chain(new_parts.keys().map(|k| cx.parts[k].0.name.clone()))
         .collect();
+    let (bytes, fields) = if renumber(cx, &plans) {
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+    } else {
+        (bytes, Vec::new())
+    };
     parts.sort();
     parts.dedup();
     let totals = Totals {
@@ -1882,26 +1891,14 @@ fn write(
         warnings,
         parts,
         totals,
+        fields,
     })
 }
 
-/// 收尾（写出、核对之前）：脚注号变了以后，指着脚注的 NOTEREF 显示的号也该跟着变。
-///
-/// **接 `fields::refresh` 的地方**：主会话合并后在这里调它，把 `out` 里 NOTEREF（和别的要重算的域）的显示结果按新的
-/// 脚注号重算。接上以后要同时改两处：一是去掉下面「请在 Word 里更新域」的提醒；二是 `write` 里的核对——重算会改动
-/// NOTEREF 所在段的字，`patch::verify_change` 会把它当成「正文的字变了」，要把那几段记进 `ex.text`（读回重算后的字）、
-/// 把 `document.xml` 以外被改到的部件记进 `ex.parts` / `ex.free_text`，`check::verify` 的正文逐段比对也要跳过域结果。
-/// 现在只交回提醒：文档里有指着脚注、尾注的 NOTEREF，又加删了脚注（号变了）时提醒在 Word 里更新域。
-fn finish(_out: &mut Package, cx: &Cx, plans: &[Planned]) -> Result<Vec<String>> {
-    let mut warnings = Vec::new();
-    let moved = plans.iter().any(|p| p.what != OpKind::Edit);
-    if moved && !cx.noterefs.is_empty() {
-        warnings.push(
-            "文档里有交叉引用（NOTEREF，「见脚注 N」这类）：脚注号变了，那几处显示的号要在 Word 里全选按 F9 更新域"
-                .to_string(),
-        );
-    }
-    Ok(warnings)
+/// 脚注号变了（加了、删了），文档里又有指着脚注、尾注的 NOTEREF：写好、核对过以后重算全文的域
+/// （`fields::after_edit`，放在两层核对之后，核对比的还是没重算的字节）
+fn renumber(cx: &Cx, plans: &[Planned]) -> bool {
+    plans.iter().any(|p| p.what != OpKind::Edit) && !cx.noterefs.is_empty()
 }
 
 #[cfg(test)]
