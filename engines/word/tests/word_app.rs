@@ -1202,6 +1202,102 @@ fn word_opens_compared_files() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// 改过图片的几份（1.2.0 第 11 期）：图片样本原样、换了三张（嵌入、浮动、页眉的）、插了两张（一张带图题、
+/// 一张在格子里）、删了三张（整段、留空段、文本框里的）
+fn image_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::images::{self, ImageOp, OpKind};
+    let original = samples::build_image_doc().write().unwrap();
+    let doc = Document::open(&original).unwrap();
+    let media = samples::sample_images()
+        .into_iter()
+        .map(|(n, b)| (n.to_string(), b))
+        .collect();
+    let op = |op, index: Option<usize>, para: Option<usize>, src: Option<&str>| ImageOp {
+        op: Some(op),
+        index,
+        para,
+        starts_with: para.map(|_| String::new()),
+        src: src.map(str::to_string),
+        ..ImageOp::default()
+    };
+    let run = |ops: Vec<ImageOp>| {
+        let a = images::apply(&doc, &ops, &media).unwrap();
+        assert!(a.rejected.is_empty(), "{:?}", a.rejected);
+        a.bytes
+    };
+    let mut captioned = op(OpKind::Insert, None, Some(15), Some("tall-300dpi.png"));
+    captioned.caption = Some("插的图".into());
+    vec![
+        ("images-original", original.clone()),
+        (
+            "images-replaced",
+            run(vec![
+                op(OpKind::Replace, Some(1), None, Some("wide.png")),
+                op(OpKind::Replace, Some(2), None, Some("photo.jpg")),
+                op(OpKind::Replace, Some(8), None, Some("anim.gif")),
+            ]),
+        ),
+        (
+            "images-inserted",
+            run(vec![
+                captioned,
+                op(OpKind::Insert, None, Some(6), Some("wide.png")),
+            ]),
+        ),
+        (
+            "images-deleted",
+            run(vec![
+                op(OpKind::Delete, Some(1), None, None),
+                op(OpKind::Delete, Some(4), None, None),
+                op(OpKind::Delete, Some(7), None, None),
+            ]),
+        ),
+    ]
+}
+
+/// 借本机 Word 打开改过图片的几份、导出 PDF（1.2.0 第 11 期，站主手动跑）：不弹修复，导得出来
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edited_images -- --ignored --nocapture
+#[test]
+#[ignore]
+fn word_opens_edited_images() {
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/images");
+    std::fs::create_dir_all(&keep).unwrap();
+    let files = image_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        match through_office_slot(bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来
+#[test]
+fn the_image_files_for_word_build() {
+    let counts: Vec<usize> = image_files()
+        .iter()
+        .map(|(_, b)| {
+            engine_word::images::list(&Document::open(b).unwrap())
+                .unwrap()
+                .images
+                .len()
+        })
+        .collect();
+    assert_eq!(counts, [8, 8, 10, 5]);
+}
+
 /// 不开 Word：上面那两对造得出来，对比出的文件有修订
 #[test]
 fn the_compared_files_for_word_build() {

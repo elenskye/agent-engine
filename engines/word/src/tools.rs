@@ -48,6 +48,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_clean.json"),
     include_str!("../tools/word_compare.json"),
     include_str!("../tools/word_table.json"),
+    include_str!("../tools/word_image.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -78,6 +79,7 @@ pub fn toolkit() -> Toolkit<()> {
                 Handler::new(crate::tool_compare::word_compare),
             ),
             ("word_table", Handler::new(crate::tool_table::word_table)),
+            ("word_image", Handler::new(crate::tool_image::word_image)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -369,6 +371,9 @@ fn word_outline(
     styles.sort_by_key(|s| std::cmp::Reverse(s.count));
     let math = o.paragraphs.iter().filter(|p| p.math).count();
     let c = &r.counts;
+    // 图片（1.2.0 第 11 期）：没有图片的文档，文字和 data 都和以前一样
+    let (pics, _) = crate::images::list_with(doc, &r).map_err(tool_error)?;
+    ctx.cancel.check()?;
 
     let mut head = vec![
         kind_line(&opened),
@@ -446,6 +451,37 @@ fn word_outline(
             let _ = writeln!(text, "……还有 {} 个没列。", o.table_list.len() - 50);
         }
     }
+    if !pics.images.is_empty() {
+        let _ = writeln!(text, "\n图片（{} 张）：", pics.images.len());
+        for i in pics.images.iter().take(50) {
+            let _ = writeln!(text, "- {}", crate::images::line(i));
+        }
+        if pics.images.len() > 50 {
+            let _ = writeln!(
+                text,
+                "……还有 {} 张没列（data.images 里全有）。",
+                pics.images.len() - 50
+            );
+        }
+        let mut others = Vec::new();
+        for (n, what) in [
+            (pics.charts, "图表"),
+            (pics.smartart, "SmartArt"),
+            (pics.objects, "嵌入对象"),
+        ] {
+            if n > 0 {
+                others.push(format!("{what} {n} 个"));
+            }
+        }
+        if !others.is_empty() {
+            let _ = writeln!(
+                text,
+                "另有{}（不算图片，word_image 不改）。",
+                others.join("、")
+            );
+        }
+        text.push_str("换、插、删图片用 word_image（index 写「图片 N」的 N）。\n");
+    }
     let _ = writeln!(
         text,
         "\n别的：图片 {} 处，公式 {math} 段，脚注 {} 条，尾注 {} 条，批注 {} 条，页眉页脚 {} 个。",
@@ -480,7 +516,7 @@ fn word_outline(
     }
     text.push_str("\n从某一段读起：word_read 的 from 写段落编号（标题前方括号里的数）。");
 
-    let data = json!({
+    let mut data = json!({
         "format": opened.format(),
         "paragraphs": o.paragraphs.len(),
         "chars": chars,
@@ -518,6 +554,12 @@ fn word_outline(
         "revisions": c.revisions,
         "pages_hint": o.pages_hint,
     });
+    if !pics.images.is_empty() {
+        data["images"] = json!(pics.images);
+        data["charts"] = json!(pics.charts);
+        data["smartart"] = json!(pics.smartart);
+        data["objects"] = json!(pics.objects);
+    }
     Ok(Output {
         text,
         data,

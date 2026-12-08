@@ -12,6 +12,7 @@ use crate::package::Package;
 mod clean;
 mod compare;
 mod extras;
+mod images;
 mod neutral;
 mod polish;
 mod revisions;
@@ -23,6 +24,7 @@ pub use compare::{
     compare_table,
 };
 pub use extras::build_extras;
+pub use images::{build_image_doc, png_image, sample_images, v11_images};
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use polish::build_polish;
 pub use revisions::build_revisions;

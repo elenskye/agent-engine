@@ -25,6 +25,7 @@
 //! - `patch`（v0.5）：改文件的新工具共用的局部改动：按段落编号定位、段内按字切 run、几处改动一起写、部件和关系、不重的新 id、写出前核对
 //! - `xml`：可编辑的 XML 树，没改的标签和文字按原字节写回
 //! - `preview`（1.2.0 第 10 期）：逐段前后对照（改前、改后按容器对齐段落），写文件的工具共用的收尾和 `check_only`
+//! - `images`（1.2.0 第 11 期）：图片：列出（`word_outline` 的 `images`）、换、插、删（`word_image`），`images::check` 是它的独立核对
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod caption;
@@ -39,6 +40,7 @@ pub mod equations;
 pub mod error;
 pub mod find;
 pub mod format;
+pub mod images;
 pub mod legacy;
 pub mod math;
 pub mod neutral;
@@ -61,6 +63,7 @@ pub mod table_notes;
 pub mod toc;
 mod tool_clean;
 mod tool_compare;
+mod tool_image;
 mod tool_table;
 pub mod tools;
 pub mod verify;

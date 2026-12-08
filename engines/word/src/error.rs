@@ -84,6 +84,8 @@ pub enum Error {
     BadArgs(String),
     /// 要接受、拒绝修订，可文档里没有修订（1.2.0 第 9 期）
     NoRevisions,
+    /// 图片格式不收（1.2.0 第 11 期，`word_image`）：只收 PNG、JPEG、GIF，太大、读不出大小也算；内容是一句中文说明
+    BadImage(String),
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -111,6 +113,7 @@ impl Error {
             Error::BadLatex { .. } => "bad_latex",
             Error::BadArgs(_) => "bad_args",
             Error::NoRevisions => "no_revisions",
+            Error::BadImage(_) => "bad_image",
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -156,6 +159,7 @@ impl Error {
             }
             Error::BadArgs(_) => "照说明改参数再试。",
             Error::NoRevisions => "文档里没有修订，不用接受或拒绝；要改字用 word_edit。",
+            Error::BadImage(_) => "请 App 先把图片转成 PNG（或 JPEG、GIF），再交来。",
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -241,6 +245,7 @@ impl fmt::Display for Error {
             Error::BadLatex { at: None, what } => write!(f, "LaTeX 写不成公式：{what}"),
             Error::BadArgs(why) => f.write_str(why),
             Error::NoRevisions => f.write_str("文档里没有修订"),
+            Error::BadImage(why) => f.write_str(why),
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

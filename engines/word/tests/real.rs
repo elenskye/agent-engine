@@ -58,6 +58,11 @@
 //! 旧稿；自己和自己比没有修订。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_compare -- --ignored --nocapture
+//!
+//! 图片（1.2.0 第 11 期，`real_images`）：每份 .docx 列出图片；正文中间一段后面插一张带图题的、换第一张能改的、
+//! 删中间一张能改的，每次都过 `word_image` 自己的核对，读回来张数对。只读，不往目录里写东西。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_images -- --ignored --nocapture
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -1586,6 +1591,154 @@ fn real_tables() {
     println!(
         "{docs} 份：做成 {done} 次，没做 {refused} 次 {kinds:?}；存了 {saved} 份到 local/tmp/word/tables/"
     );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}
+
+#[test]
+#[ignore]
+fn real_images() {
+    use engine_word::images::{self, ImageOp, OpKind};
+    use engine_word::read::Container;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    // 新图用进 Git 的样本文件（不开 feature samples 也能编）
+    let media: std::collections::BTreeMap<String, Vec<u8>> = ["wide.png", "photo.jpg"]
+        .into_iter()
+        .map(|n| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("samples/images")
+                .join(n);
+            (n.to_string(), std::fs::read(path).unwrap())
+        })
+        .collect();
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut with, mut total, mut done, mut refused) = (0, 0, 0, 0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let bytes = std::fs::read(f).unwrap();
+        let Ok(doc) = Document::open(&bytes) else {
+            continue;
+        };
+        docs += 1;
+        let t = std::time::Instant::now();
+        let listing = match images::list(&doc) {
+            Ok(l) => l,
+            Err(e) => {
+                bad.push(format!("{rel}：列图片：{e}（{}）", e.kind()));
+                continue;
+            }
+        };
+        let ms = t.elapsed().as_millis();
+        let imgs = &listing.images;
+        total += imgs.len();
+        // 插：挑正文中间一段能改的，后面插一张带图题的
+        let reading = doc.read(&ReadOptions::ALL).unwrap();
+        let able: Vec<_> = reading
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, Container::Body)
+                    && p.fixed.is_none()
+                    && !p.copy
+                    && !p.plain.is_empty()
+            })
+            .collect();
+        let mut runs: Vec<(&str, Vec<ImageOp>)> = Vec::new();
+        if let Some(p) = able.get(able.len() / 2) {
+            runs.push((
+                "插",
+                vec![ImageOp {
+                    op: Some(OpKind::Insert),
+                    para: Some(p.para),
+                    starts_with: Some(p.plain.chars().take(6).collect()),
+                    src: Some("wide.png".into()),
+                    caption: Some("验收插的图".into()),
+                    ..ImageOp::default()
+                }],
+            ));
+        }
+        let editable: Vec<_> = imgs
+            .iter()
+            .filter(|i| i.fixed.is_none() && !i.linked && i.part.is_some())
+            .collect();
+        if let Some(i) = editable.first() {
+            runs.push((
+                "换",
+                vec![ImageOp {
+                    op: Some(OpKind::Replace),
+                    index: Some(i.index),
+                    src: Some("photo.jpg".into()),
+                    ..ImageOp::default()
+                }],
+            ));
+        }
+        if let Some(i) = editable.get(editable.len() / 2) {
+            runs.push((
+                "删",
+                vec![ImageOp {
+                    op: Some(OpKind::Delete),
+                    index: Some(i.index),
+                    ..ImageOp::default()
+                }],
+            ));
+        }
+        if !imgs.is_empty() {
+            with += 1;
+        }
+        let mut notes = Vec::new();
+        for (what, ops) in runs {
+            match images::apply(&doc, &ops, &media) {
+                Ok(a) if !a.changed.is_empty() => {
+                    done += 1;
+                    let after = images::list(&Document::open(&a.bytes).unwrap())
+                        .unwrap()
+                        .images
+                        .len();
+                    let want = match what {
+                        "插" => imgs.len() + 1,
+                        "删" => imgs.len() - 1,
+                        _ => imgs.len(),
+                    };
+                    if after != want {
+                        bad.push(format!("{rel}：{what}了以后 {after} 张，应该 {want} 张"));
+                    }
+                    notes.push(format!("{what}✓"));
+                }
+                Ok(a) => {
+                    refused += 1;
+                    let r = &a.rejected[0];
+                    notes.push(format!("{what}没做（{}：{}）", r.kind, r.why));
+                }
+                Err(e) => bad.push(format!(
+                    "{rel}：{what}：{e}（{}，{}）",
+                    e.kind(),
+                    e.detail().unwrap_or("")
+                )),
+            }
+        }
+        if !imgs.is_empty() || !notes.is_empty() {
+            let kinds = imgs.iter().filter(|i| i.kind == "floating").count();
+            println!(
+                "{rel}：{} 张（浮动 {kinds}、链接 {}、不能改 {}），图表 {}、对象 {}，列 {ms} ms；{}",
+                imgs.len(),
+                imgs.iter().filter(|i| i.linked).count(),
+                imgs.iter().filter(|i| i.fixed.is_some()).count(),
+                listing.charts,
+                listing.objects,
+                notes.join("、")
+            );
+        }
+    }
+    println!("{docs} 份，{with} 份有图片，共 {total} 张；做成 {done} 次，没做 {refused} 次");
     for b in &bad {
         println!("✗ {b}");
     }

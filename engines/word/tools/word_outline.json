@@ -2,7 +2,7 @@
   "name": "word_outline",
   "title": "看 Word 文档的结构",
   "description": "看 Word 文档的结构：标题树（带段落编号）、分节、表格、图片、公式、脚注、批注、页眉页脚、常用样式。长文档先用它看全貌，再用 word_read 的 from 读要的部分。",
-  "details": "分节给每节第几段到第几段、纸张和方向；表格给第几段起、几行几列、第一行写的什么；图片、公式、脚注、批注、页眉页脚各有多少；样式列用得最多的。标题按样式名「heading N」和大纲级别认，认不出时会说。也收 .doc、.rtf、.odt（只有段数和字数）和 Pages 文稿（借 Pages 导出成 Word 再看）。只读，不改文件。",
+  "details": "分节给每节第几段到第几段、纸张和方向；表格给第几段起、几行几列、第一行写的什么；图片、公式、脚注、批注、页眉页脚各有多少；有图片时「图片」一节逐张列出（读的顺序：正文和表格、文本框、脚注尾注、页眉页脚、批注）：「图片 N」的 N（word_image 用它）、在第几段、嵌入还是浮动、多大、格式和像素、紧跟的图题、替代文字、链接的外部图、和别处共用同一个文件的，最多列 50 张；图表、SmartArt、嵌入对象只报个数；样式列用得最多的。标题按样式名「heading N」和大纲级别认，认不出时会说。也收 .doc、.rtf、.odt（只有段数和字数）和 Pages 文稿（借 Pages 导出成 Word 再看）。只读，不改文件。",
   "params": {
     "type": "object",
     "properties": {
@@ -22,7 +22,7 @@
       "file"
     ]
   },
-  "result": "标题树（「- [段落编号] 标题」，按级缩进）、分节、表格、各种东西的个数、样式用量。",
+  "result": "标题树（「- [段落编号] 标题」，按级缩进）、分节、表格、有图片时逐张列出图片，各种东西的个数、样式用量。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -89,6 +89,28 @@
       "headers": {
         "type": "integer",
         "minimum": 0
+      },
+      "images": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "有图片才有：index、para、container、label、kind（inline、floating）、width_cm、height_cm、pixels、format、alt、linked、part、shared、caption、fixed（不能改的原因）"
+      },
+      "charts": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "有图片才有：图表个数"
+      },
+      "smartart": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "有图片才有：SmartArt 个数"
+      },
+      "objects": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "有图片才有：嵌入对象（OLE）个数"
       }
     },
     "required": [
@@ -172,6 +194,14 @@
       },
       "expect": {
         "contains": "- 第 2 节：第 32–35 段，A4 横向"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v11-images.docx"
+      },
+      "expect": {
+        "contains": "- 图片 4 · 第 7 段 · 嵌入 · 2.5×1.4 cm · GIF 160×90 · 图 2 动图（替代文字「动图」）"
       }
     },
     {
