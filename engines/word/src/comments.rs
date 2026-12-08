@@ -262,8 +262,9 @@ pub fn check(ops: &[CommentOp], author: &str) -> std::result::Result<(), String>
     if a.chars().count() > MAX_AUTHOR {
         return Err(format!("author 最长 {MAX_AUTHOR} 个字"));
     }
-    if a.chars().any(char::is_control) {
-        return Err("author 里有控制字符".into());
+    // 控制字符（含制表符、换行：写进属性会被读成空格）和 XML 写不进去的字
+    if let Some(c) = a.chars().find(|c| c.is_control()).or_else(|| bad_char(a)) {
+        return Err(format!("author 里有写不进文件的字（U+{:04X}）", c as u32));
     }
     for (k, o) in ops.iter().enumerate() {
         let miss = |what: &str| Err(format!("第 {} 处（{}）{what}", k + 1, o.op.name()));
@@ -447,6 +448,70 @@ fn find_nth(hay: &[char], needle: &str, nth: usize) -> std::result::Result<usize
         }
     }
     Err(seen)
+}
+
+/// 显示的一个字对应的：段里第几个字，或第几个行内公式的字（是不是 `$…$` 的头、尾）
+#[derive(Clone, Copy)]
+enum At {
+    Char(usize),
+    Math { k: usize, first: bool, last: bool },
+}
+
+/// 「读」显示的一段：行内公式写成 `$…$` 放在原处（`plain` 里没有公式）
+struct Shown {
+    chars: Vec<char>,
+    map: Vec<At>,
+    /// 几个行内公式
+    maths: usize,
+}
+
+impl Shown {
+    fn of(info: &Para, plain: &[char]) -> Shown {
+        let maths: Vec<(usize, Vec<char>)> = info
+            .locked
+            .iter()
+            .filter(|l| l.kind == "公式")
+            .filter_map(|l| l.at.map(|at| (at, l.text.chars().collect())))
+            .collect();
+        let mut s = Shown {
+            chars: Vec::new(),
+            map: Vec::new(),
+            maths: maths.len(),
+        };
+        let mut k = 0;
+        for i in 0..=plain.len() {
+            while k < maths.len() && (maths[k].0 <= i || i == plain.len()) {
+                let n = maths[k].1.len();
+                for (j, c) in maths[k].1.iter().enumerate() {
+                    s.chars.push(*c);
+                    s.map.push(At::Math {
+                        k,
+                        first: j == 0,
+                        last: j + 1 == n,
+                    });
+                }
+                k += 1;
+            }
+            if i < plain.len() {
+                s.chars.push(plain[i]);
+                s.map.push(At::Char(i));
+            }
+        }
+        s
+    }
+
+    /// 段里第 `a` 到第 `b` 个字（含）显示出来的样子，中间的公式也写出来
+    fn between(&self, a: usize, b: usize) -> String {
+        let pos = |i: usize| {
+            self.map
+                .iter()
+                .position(|m| matches!(m, At::Char(x) if *x == i))
+        };
+        match (pos(a), pos(b)) {
+            (Some(x), Some(y)) if x <= y => self.chars[x..=y].iter().collect(),
+            _ => String::new(),
+        }
+    }
 }
 
 /// 段落开头对得上之后，还能不能批：不能交原因
@@ -675,11 +740,9 @@ pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<Comment
                 number.insert(*id, k);
             }
         }
-        for (order, c) in t
-            .descendants()
-            .filter(|n| is_el(n, NS_W, "comment"))
-            .enumerate()
-        {
+        // 「读」都编了号；万一没有，接着最大的往后编（不和已有的重）
+        let mut next = number.values().copied().max().unwrap_or(0);
+        for c in t.descendants().filter(|n| is_el(n, NS_W, "comment")) {
             let id = c.attribute((NS_W, "id")).unwrap_or("").to_string();
             let idn: i64 = id.parse().unwrap_or(0);
             let last = c.descendants().rfind(|n| is_el(n, NS_W, "p"));
@@ -691,7 +754,10 @@ pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<Comment
                 .collect::<Vec<_>>()
                 .join("\n");
             known.push(Known {
-                number: number.get(&idn).copied().unwrap_or(order + 1),
+                number: number.get(&idn).copied().unwrap_or_else(|| {
+                    next += 1;
+                    next
+                }),
                 id,
                 node: c,
                 para_id: last
@@ -888,15 +954,40 @@ fn plan(
         }
         let id = ids.comment();
         let (start_xml, end_xml) = (cx.start_xml(id), cx.end_xml(id));
+        // 「读」显示的这一段（行内公式写成 `$…$`）；公式和段里的 `m:oMath` 一一对上才认 quote 里的 `$…$`
+        let shown = Shown::of(info, &a.plain);
+        let omaths: Vec<Node> = p
+            .children()
+            .filter(|c| {
+                c.tag_name().namespace() == Some(crate::NS_M) && c.tag_name().name() == "oMath"
+            })
+            .collect();
+        let math_ok = shown.maths > 0
+            && omaths.len() == shown.maths
+            && info.plain.chars().count() == a.plain.len();
+        // 没有字的段：真正的空段放在段首；有公式、图片的照整段批，把它们包进去
+        let bare = a.plain.is_empty()
+            && (!matches!(info.fixed, Some("公式" | "只有图片" | "只有公式对象"))
+                || a.open.1 == a.range.1);
+        let mut label_quote = String::new();
         let (start, end, quote) = match o.quote.as_deref() {
             Some(q) => {
                 let nth = o.occurrence.unwrap_or(1);
-                let at = find_nth(&a.plain, q, nth).map_err(|seen| {
+                let with_math = math_ok && q.contains('$');
+                let hay = if with_math { &shown.chars } else { &a.plain };
+                let at = find_nth(hay, q, nth).map_err(|seen| {
+                    let tip = if math_ok {
+                        "（这一段有行内公式：照 word_read 抄，公式连 $…$ 一起；或者只写公式以外的字）"
+                    } else if !info.math.is_empty() {
+                        "（这一段有公式，公式不算字：quote 只写公式以外的字）"
+                    } else {
+                        ""
+                    };
                     (
                         "para_mismatch",
                         if seen == 0 {
                             format!(
-                                "{}里没有这几个字「{}」",
+                                "{}里没有这几个字「{}」{tip}",
                                 info.label,
                                 outline::snippet(q, 20)
                             )
@@ -910,15 +1001,62 @@ fn plan(
                     )
                 })?;
                 let len = q.chars().count();
-                let s = a
-                    .put_at(cx.src, &cx.w, at, Side::Before, &start_xml)
-                    .map_err(|w| ("not_editable", w))?;
-                let e = a
-                    .put_at(cx.src, &cx.w, at + len, Side::After, &end_xml)
-                    .map_err(|w| ("not_editable", w))?;
-                (s, e, q.to_string())
+                if with_math {
+                    let mid = || {
+                        (
+                            "not_editable",
+                            format!(
+                                "{}里「{}」的头或尾落在公式中间：公式要整个包进去（连 $…$ 一起抄）",
+                                info.label,
+                                outline::snippet(q, 20)
+                            ),
+                        )
+                    };
+                    let s = match shown.map[at] {
+                        At::Char(i) => a
+                            .put_at(cx.src, &cx.w, i, Side::Before, &start_xml)
+                            .map_err(|w| ("not_editable", w))?,
+                        At::Math { k, first: true, .. } => {
+                            let b = omaths[k].range().start;
+                            vec![patch::Piece::plain((b, b), start_xml)]
+                        }
+                        At::Math { .. } => return Err(mid()),
+                    };
+                    let e = match shown.map[at + len - 1] {
+                        At::Char(i) => a
+                            .put_at(cx.src, &cx.w, i + 1, Side::After, &end_xml)
+                            .map_err(|w| ("not_editable", w))?,
+                        At::Math { k, last: true, .. } => {
+                            let b = omaths[k].range().end;
+                            vec![patch::Piece::plain((b, b), end_xml)]
+                        }
+                        At::Math { .. } => return Err(mid()),
+                    };
+                    // 说好的批的字：公式不算（核对时也不算）
+                    let plain: String = shown.map[at..at + len]
+                        .iter()
+                        .filter_map(|m| match m {
+                            At::Char(i) => Some(a.plain[*i]),
+                            At::Math { .. } => None,
+                        })
+                        .collect();
+                    label_quote = q.to_string();
+                    (s, e, plain)
+                } else {
+                    let s = a
+                        .put_at(cx.src, &cx.w, at, Side::Before, &start_xml)
+                        .map_err(|w| ("not_editable", w))?;
+                    let e = a
+                        .put_at(cx.src, &cx.w, at + len, Side::After, &end_xml)
+                        .map_err(|w| ("not_editable", w))?;
+                    // label 照「读」的样子：中间的行内公式写出来
+                    label_quote = Some(shown.between(at, at + len - 1))
+                        .filter(|s| math_ok && !s.is_empty())
+                        .unwrap_or_else(|| q.to_string());
+                    (s, e, q.to_string())
+                }
             }
-            None if a.plain.is_empty() => {
+            None if bare => {
                 let s = a
                     .put_at(cx.src, &cx.w, 0, Side::Before, &start_xml)
                     .map_err(|w| ("not_editable", w))?;
@@ -952,7 +1090,11 @@ fn plan(
             ));
         }
         let label = if o.quote.is_some() {
-            format!("{}「{}」", info.label, outline::snippet(&quote, 20))
+            format!("{}「{}」", info.label, outline::snippet(&label_quote, 20))
+        } else if bare && info.fixed == Some("空段") {
+            format!("{}（空段）", info.label)
+        } else if bare {
+            format!("{}（段首，没有字）", info.label)
         } else {
             format!("{}（整段）", info.label)
         };

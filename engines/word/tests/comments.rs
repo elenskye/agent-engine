@@ -672,3 +672,218 @@ fn date_and_stamp() {
     assert_eq!(s.date.len(), 20);
     assert!(s.date.ends_with('Z'));
 }
+
+// ---------- 审核修正（第 9 期审核 A） ----------
+
+/// 新式样本里批注 1（w:id 0）的起止和引用从正文去掉：它成了正文里没有引用的批注，回复 2、3 还在正文里
+fn orphaned() -> Package {
+    let mut pkg = samples::build_comments();
+    let d = pkg.get_str("word/document.xml").unwrap();
+    let re = regex::Regex::new(
+        r#"<w:commentRangeStart w:id="0"/>|<w:commentRangeEnd w:id="0"/><w:r><w:rPr><w:rStyle w:val="[^"]*"/></w:rPr><w:commentReference w:id="0"/></w:r>"#,
+    )
+    .unwrap();
+    let d = re.replace_all(&d, "").into_owned();
+    assert!(!d.contains(r#"w:id="0""#));
+    pkg.set("word/document.xml", d.into_bytes());
+    pkg
+}
+
+#[test]
+fn comments_not_referenced_in_the_body_get_their_own_numbers() {
+    let doc = open(&orphaned());
+    let r = read(&doc);
+    let labels: Vec<&str> = r.comments.iter().map(|c| c.label.as_str()).collect();
+    // 正文里的照出现的先后编 1–5，没引用的接着往后编；不重号
+    assert_eq!(
+        labels,
+        ["批注 6", "批注 1", "批注 2", "批注 3", "批注 4", "批注 5"]
+    );
+    assert_eq!(comment(&r, 6).plain, "请核对表述。");
+    assert_eq!(comment(&r, 1).reply_to, Some(6));
+    // 标解决能做；回复拒绝并说原因；删连回复一起删
+    let (out, new) = run(&doc, &[CommentOp::resolve(6, true).was("请核对")]);
+    assert_eq!(out.changed[0].label, "批注 6 标成已解决");
+    assert!(comment(&read(&new), 6).resolved);
+    let out = comments::apply(&doc, &[CommentOp::reply(6, "x")], &stamp("A")).unwrap();
+    assert_eq!(out.rejected[0].kind, "not_editable");
+    assert!(out.rejected[0].why.contains("正文里没有它的引用"));
+    let (out, new) = run(&doc, &[CommentOp::delete(6)]);
+    assert_eq!(out.changed[0].label, "删了批注 6 和它的 2 条回复");
+    assert_eq!(read(&new).comments.len(), 3);
+}
+
+#[test]
+fn comments_referenced_only_in_a_header_are_numbered_after_the_body() {
+    // 批注 1（w:id 0）的起止和引用挪进一个页眉部件
+    let mut pkg = orphaned();
+    pkg.set(
+        "word/header9.xml",
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:commentRangeStart w:id="0"/><w:r><w:t>页眉</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p></w:hdr>"#
+            .as_bytes()
+            .to_vec(),
+    );
+    let doc = open(&pkg);
+    let r = read(&doc);
+    assert_eq!(comment(&r, 6).plain, "请核对表述。");
+    assert_eq!(r.comments.iter().filter(|c| c.label == "批注 1").count(), 1);
+    // 删不干净的拒绝；标解决照做
+    let out = comments::apply(
+        &doc,
+        // w:id 3 已解决，在正文里是批注 3
+        &[CommentOp::delete(6), CommentOp::resolve(3, false)],
+        &stamp("A"),
+    )
+    .unwrap();
+    assert_eq!(out.rejected[0].kind, "not_editable");
+    assert!(out.rejected[0].why.contains("脚注、页眉"));
+    assert_eq!(out.changed.len(), 1);
+}
+
+#[test]
+fn quotes_with_inline_formulas_as_word_read_shows_them() {
+    let doc = open(&special());
+    let r = read(&doc);
+    assert_eq!(r.paras[7].locked[0].text, "$x$");
+    // 照 word_read 抄（带 $…$）：公式包在范围里
+    let (out, new) = run(&doc, &[CommentOp::add(8, "设", Some("设$x$为"), "一。")]);
+    assert_eq!(out.changed[0].label, "在第 8 段「设$x$为」上加了批注 2");
+    let d = part(&new, "word/document.xml");
+    let (s, m, e) = (
+        d.find(r#"<w:commentRangeStart w:id="1"/>"#).unwrap(),
+        d.find("<m:oMath>").unwrap(),
+        d.find(r#"<w:commentRangeEnd w:id="1"/>"#).unwrap(),
+    );
+    assert!(s < m && m < e, "{d}");
+    assert!(about(&read(&new), 2).contains("批在第 8 段「设为」"));
+    // 只批公式：起止紧贴公式两边
+    let (out, new) = run(&doc, &[CommentOp::add(8, "设", Some("$x$"), "二。")]);
+    assert_eq!(out.changed[0].label, "在第 8 段「$x$」上加了批注 2");
+    assert!(part(&new, "word/document.xml").contains(r#"<w:commentRangeStart w:id="1"/><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:commentRangeEnd w:id="1"/>"#));
+    // 公式开头、结尾的边上
+    let (_, new) = run(&doc, &[CommentOp::add(8, "设", Some("$x$为变"), "三。")]);
+    assert!(
+        part(&new, "word/document.xml").contains(r#"<w:commentRangeStart w:id="1"/><m:oMath>"#)
+    );
+    let (_, new) = run(&doc, &[CommentOp::add(8, "设", Some("设$x$"), "四。")]);
+    assert!(part(&new, "word/document.xml").contains(r#"</m:oMath><w:commentRangeEnd w:id="1"/>"#));
+    // 去掉公式的写法照旧能用，label 里写出公式
+    let (out, _) = run(&doc, &[CommentOp::add(8, "设", Some("设为"), "五。")]);
+    assert_eq!(out.changed[0].label, "在第 8 段「设$x$为」上加了批注 2");
+    // 落在公式中间的、找不到的：拒绝，原因提到公式
+    let out = comments::apply(
+        &doc,
+        &[
+            CommentOp::add(8, "设", Some("$x"), "x"),
+            CommentOp::add(8, "设", Some("设$y$"), "x"),
+        ],
+        &stamp("A"),
+    )
+    .unwrap();
+    assert_eq!(out.rejected[0].kind, "not_editable");
+    assert!(
+        out.rejected[0].why.contains("公式中间"),
+        "{}",
+        out.rejected[0].why
+    );
+    assert_eq!(out.rejected[1].kind, "para_mismatch");
+    assert!(
+        out.rejected[1].why.contains("公式"),
+        "{}",
+        out.rejected[1].why
+    );
+}
+
+/// 老式样本 + 特别的几段，后面再加独立公式段（第 11 段）、只有图片的段（第 12 段）
+fn with_figures() -> Package {
+    let mut pkg = special();
+    let doc = pkg.get_str("word/document.xml").unwrap();
+    let at = doc.rfind("<w:sectPr").unwrap();
+    let paras = r#"<w:p><m:oMathPara><m:oMath><m:r><m:t>y</m:t></m:r></m:oMath></m:oMathPara></w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing/></w:r></w:p>"#;
+    let doc = format!("{}{paras}{}", &doc[..at], &doc[at..]);
+    pkg.set("word/document.xml", doc.into_bytes());
+    pkg
+}
+
+#[test]
+fn whole_paragraph_comments_wrap_formulas_and_pictures() {
+    let doc = open(&with_figures());
+    let r = read(&doc);
+    assert_eq!(r.paras[10].fixed, Some("公式"));
+    assert_eq!(r.paras[11].fixed, Some("只有图片"));
+    let (out, new) = run(&doc, &[CommentOp::add(11, "", None, "公式。")]);
+    assert_eq!(out.changed[0].label, "在第 11 段（整段）上加了批注 2");
+    let d = part(&new, "word/document.xml");
+    assert!(
+        d.contains(r#"<w:p><w:commentRangeStart w:id="1"/><m:oMathPara>"#),
+        "{d}"
+    );
+    assert!(
+        d.contains(r#"</m:oMathPara><w:commentRangeEnd w:id="1"/>"#),
+        "{d}"
+    );
+    let (_, new) = run(&doc, &[CommentOp::add(12, "", None, "图。")]);
+    let d = part(&new, "word/document.xml");
+    assert!(d.contains(r#"</w:pPr><w:commentRangeStart w:id="1"/><w:r><w:drawing/></w:r><w:commentRangeEnd w:id="1"/>"#), "{d}");
+    // 真正的空段照旧放在段首，label 说是空段
+    let (out, _) = run(&doc, &[CommentOp::add(9, "", None, "空。")]);
+    assert_eq!(out.changed[0].label, "在第 9 段（空段）上加了批注 2");
+}
+
+#[test]
+fn bad_characters_in_the_author_are_bad_args() {
+    for a in ["A\u{FFFE}B", "A\u{FFFF}", "A\tB", "A\nB"] {
+        assert!(
+            comments::check(&[CommentOp::resolve(1, true)], a).is_err(),
+            "{a:?}"
+        );
+    }
+    assert!(comments::check(&[CommentOp::reply(1, "好\u{FFFE}")], "A").is_err());
+    // 改的时候也不会走到写文件那一步
+    let doc = open(&samples::build_comments());
+    let err = comments::apply(
+        &doc,
+        &[CommentOp::add(2, "这项", None, "x")],
+        &stamp("A\u{FFFE}"),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::BadRange(_)), "{err}");
+}
+
+#[test]
+fn comment_parts_with_other_names_are_found_through_the_relationships() {
+    let mut pkg = samples::build_comments();
+    for (old, new) in [
+        ("comments.xml", "notes1.xml"),
+        ("commentsExtended.xml", "notesEx1.xml"),
+    ] {
+        let bytes = pkg.get(&format!("word/{old}")).unwrap().to_vec();
+        pkg.remove(&format!("word/{old}"));
+        pkg.set(&format!("word/{new}"), bytes);
+        let rels = pkg
+            .get_str("word/_rels/document.xml.rels")
+            .unwrap()
+            .replace(&format!(r#"Target="{old}""#), &format!(r#"Target="{new}""#));
+        pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
+        let ct = pkg
+            .get_str("[Content_Types].xml")
+            .unwrap()
+            .replace(&format!(r#"/word/{old}""#), &format!(r#"/word/{new}""#));
+        pkg.set("[Content_Types].xml", ct.into_bytes());
+    }
+    let doc = open(&pkg);
+    let r = read(&doc);
+    assert_eq!(r.comments.len(), 6);
+    assert_eq!(comment(&r, 2).reply_to, Some(1));
+    assert!(comment(&r, 4).resolved);
+    let (out, new) = run(
+        &doc,
+        &[
+            CommentOp::add(5, "第二段", Some("结束"), "新的。"),
+            CommentOp::resolve(1, true),
+        ],
+    );
+    assert!(out.parts.iter().any(|p| p == "word/notes1.xml"));
+    assert!(new.package().get("word/comments.xml").is_none());
+    assert!(comment(&read(&new), 1).resolved);
+}

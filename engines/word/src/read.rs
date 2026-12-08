@@ -1038,12 +1038,34 @@ struct Threads {
 const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 
+/// 正文的关系里某一类批注部件（关系类型的最后一段）的名字；没有就用惯常的名字
+fn comment_part(pkg: &Package, ty: &str, default: &str) -> String {
+    relationships(pkg, "word/_rels/document.xml.rels")
+        .iter()
+        .find(|r| r.1.rsplit('/').next() == Some(ty) && r.3 != "External")
+        .map(|r| crate::patch::resolve_target("word/document.xml", &r.2))
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// 「批注 k」：正文里引用的照 `body`（按出现的先后），别的按在 comments.xml 里的先后接着最大编号往后编
+fn comment_numbers(ids: &[&str], body: &HashMap<String, usize>) -> Vec<usize> {
+    let mut next = body.values().copied().max().unwrap_or(0);
+    ids.iter()
+        .map(|id| {
+            body.get(*id).copied().unwrap_or_else(|| {
+                next += 1;
+                next
+            })
+        })
+        .collect()
+}
+
 /// 没有 `commentsExtended.xml` 的（老式批注）交 None：读法和以前一样
-fn threads_of(pkg: &Package, list: &[Node]) -> Result<Option<Threads>> {
-    let Ok(x) = pkg.get_str("word/commentsExtended.xml") else {
+fn threads_of(pkg: &Package, part: &str, list: &[Node]) -> Result<Option<Threads>> {
+    let Ok(x) = pkg.get_str(part) else {
         return Ok(None);
     };
-    let d = outline::parse(&x).map_err(|e| e.in_part("word/commentsExtended.xml"))?;
+    let d = outline::parse(&x).map_err(|e| e.in_part(part))?;
     // 最后一段的 paraId → 第几条
     let mut by_para: HashMap<String, usize> = HashMap::new();
     for (i, c) in list.iter().enumerate() {
@@ -1441,8 +1463,13 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     }
 
     let mut comments = Vec::new();
-    if let Ok(x) = pkg.get_str("word/comments.xml") {
-        let d = outline::parse(&x).map_err(|e| e.in_part("word/comments.xml"))?;
+    // 批注部件按正文的关系找（和 word_comment 一样），关系里没有就用惯常的名字
+    let (c_part, ex_part) = (
+        comment_part(pkg, "comments", "word/comments.xml"),
+        comment_part(pkg, "commentsExtended", "word/commentsExtended.xml"),
+    );
+    if let Ok(x) = pkg.get_str(&c_part) {
+        let d = outline::parse(&x).map_err(|e| e.in_part(&c_part))?;
         let list: Vec<Node> = d.descendants().filter(|n| is(n, "comment")).collect();
         counts.comments = list.len();
         if opts.parts.comments {
@@ -1457,13 +1484,10 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 .iter()
                 .map(|c| c.attribute((NS_W, "id")).unwrap_or(""))
                 .collect();
-            // 「批注 k」：按正文里出现的先后；正文里没有的按在 comments.xml 里的先后
-            let number: Vec<usize> = ids
-                .iter()
-                .enumerate()
-                .map(|(order, id)| refs.comments.get(*id).copied().unwrap_or(order + 1))
-                .collect();
-            let threads = threads_of(pkg, &list)?;
+            // 「批注 k」：按正文里出现的先后；正文里没有的（只在脚注、页眉里，或没有引用）按在 comments.xml 里的
+            // 先后接着正文的最大编号往后编，不和正文里的重
+            let number = comment_numbers(&ids, &refs.comments);
+            let threads = threads_of(pkg, &ex_part, &list)?;
             for i in thread_order(threads.as_ref(), list.len()) {
                 let c = list[i];
                 let id_s = ids[i];
@@ -1510,7 +1534,7 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                     }
                 }
                 let marks = Marks {
-                    part: "word/comments.xml",
+                    part: &c_part,
                     scan: &scan,
                 };
                 for (j, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
