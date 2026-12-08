@@ -13,6 +13,7 @@
 //! `word_compare`（1.2.0 第 10 期）对比两份 .docx，不同写成修订（外壳在 `tool_compare.rs`）。
 //! `word_table`（1.2.0 第 11 期）加删行列、改格子、插新表（带表题）、删表（外壳在 `tool_table.rs`）。
 //! `word_note`（1.2.0 第 12 期）加、改、删脚注和尾注（外壳在 `tool_note.rs`）。
+//! `word_ref`（1.2.0 第 12 期）加删题注、书签、交叉引用、超链接（外壳在 `tool_ref.rs`）。
 //! `word_fill`（1.2.0 第 12 期）照模板填：占位、区块、内容控件，或照第 N 段写一串行（外壳在 `tool_fill.rs`）。
 
 use std::collections::BTreeMap;
@@ -53,6 +54,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../tools/word_image.json"),
     include_str!("../tools/word_note.json"),
     include_str!("../tools/word_fill.json"),
+    include_str!("../tools/word_ref.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -86,6 +88,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_image", Handler::new(crate::tool_image::word_image)),
             ("word_note", Handler::new(crate::tool_note::word_note)),
             ("word_fill", Handler::new(crate::tool_fill::word_fill)),
+            ("word_ref", Handler::new(crate::tool_ref::word_ref)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -488,6 +491,9 @@ fn word_outline(
         }
         text.push_str("换、插、删图片用 word_image（index 写「图片 N」的 N）。\n");
     }
+    // 题注、书签、交叉引用、超链接（1.2.0 第 12 期）：没有的不列
+    let (refs_text, refs_data) = crate::refs::outline_sections(doc, &r).map_err(tool_error)?;
+    text.push_str(&refs_text);
     let _ = writeln!(
         text,
         "\n别的：图片 {} 处，公式 {math} 段，脚注 {} 条，尾注 {} 条，批注 {} 条，页眉页脚 {} 个。",
@@ -565,6 +571,9 @@ fn word_outline(
         data["charts"] = json!(pics.charts);
         data["smartart"] = json!(pics.smartart);
         data["objects"] = json!(pics.objects);
+    }
+    for (k, v) in refs_data {
+        data[k] = v;
     }
     Ok(Output {
         text,

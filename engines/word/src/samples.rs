@@ -18,6 +18,7 @@ mod images;
 mod neutral;
 mod notes;
 mod polish;
+mod refs;
 mod revisions;
 mod v05;
 mod wordcount;
@@ -33,6 +34,7 @@ pub use images::{build_image_doc, png_image, sample_images, v11_images};
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use notes::{build_notes, build_notes_circled, build_notes_none, v12_notes};
 pub use polish::build_polish;
+pub use refs::{build_refs, v12_refs};
 pub use revisions::build_revisions;
 pub use v05::{
     build_comments, build_comments_legacy, build_images, build_math, build_tables, math_cases,

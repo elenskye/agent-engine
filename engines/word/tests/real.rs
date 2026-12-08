@@ -2165,3 +2165,180 @@ fn real_fill() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 题注、书签、交叉引用、超链接（1.2.0 第 12 期，`real_refs`）：每份 .docx 各做几次（各自一次调用）：给第一个没题注的
+/// 表格加表题；在一段正文里插指向第一个题注的交叉引用；包一个书签再引用它的页码；把几个字变成网址链接；删掉第一个超链接
+/// （有的话）。每次都要核对通过（没做的列原因），读回来段数照说好的变。改好的存几份到 `local/tmp/word/refs/`。
+///
+///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --test real real_refs -- --ignored --nocapture
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_refs() {
+    use engine_word::read::Container;
+    use engine_word::refs::{self, RefOp};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/refs");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (mut docs, mut done, mut refused, mut saved) = (0, 0, 0, 0);
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut bad: Vec<String> = Vec::new();
+    let mut slowest = (0u128, String::new());
+    let cancel = Cancel::new();
+    let host = engine_core::call::LocalHost { yes: false };
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(doc) = Document::open(&std::fs::read(f).unwrap()) else {
+            continue;
+        };
+        let Ok(r) = doc.read(&ReadOptions::ALL) else {
+            continue;
+        };
+        let Ok(outline) = engine_word::tools::call(
+            "word_outline",
+            &serde_json::json!({"file": f.to_str().unwrap()}),
+            &host.ctx(&cancel),
+        ) else {
+            bad.push(format!("{rel}：word_outline 出错"));
+            continue;
+        };
+        let ok_paras: Vec<&engine_word::read::Para> = r
+            .paras
+            .iter()
+            .filter(|p| {
+                matches!(p.container, Container::Body)
+                    && p.fixed.is_none()
+                    && p.plain.trim().chars().count() >= 12
+            })
+            .collect();
+        let start = |p: &engine_word::read::Para| -> String { p.plain.chars().take(6).collect() };
+        // （说明，ops，段数的变化）
+        let mut runs: Vec<(String, Value, i64)> = Vec::new();
+        let tables = outline.data["tables"].as_array().map_or(0, Vec::len);
+        let captions = outline.data["captions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        // 第一个没题注的表格：一张张试，「已经有题注」的跳过
+        for t in 1..=tables.min(30) {
+            let v = serde_json::json!([{"op": "caption", "table": t, "title": "验收加的表题"}]);
+            let ops: Vec<RefOp> = serde_json::from_value(v.clone()).unwrap();
+            match refs::apply(&doc, &ops, &cancel) {
+                Ok(out) if out.changed.is_empty() && out.rejected[0].why.contains("已经有题注") =>
+                    {}
+                _ => {
+                    runs.push((format!("给表格 {t} 加表题"), v, 1));
+                    break;
+                }
+            }
+        }
+        if let (Some(c), Some(p)) = (captions.first(), ok_paras.get(ok_paras.len() / 2)) {
+            let cp = c["para"].as_u64().unwrap_or(0).to_string();
+            runs.push((
+                format!("第 {} 段引用第 {cp} 段的题注", p.para),
+                serde_json::json!([
+                    {"op": "cross_ref", "para": p.para, "starts_with": start(p), "to": {"caption": cp}},
+                    {"op": "cross_ref", "para": p.para, "starts_with": start(p), "after": start(p), "to": {"caption": cp}, "show": "above_below"}
+                ]),
+                0,
+            ));
+        }
+        if let Some(p) = ok_paras.get(ok_paras.len() / 3) {
+            let text: String = p.plain.chars().skip(2).take(4).collect();
+            runs.push((
+                format!("第 {} 段包书签、引用它", p.para),
+                serde_json::json!([
+                    {"op": "bookmark", "para": p.para, "starts_with": start(p), "text": text, "name": "验收书签"},
+                    {"op": "cross_ref", "para": p.para, "starts_with": start(p), "to": {"bookmark": "验收书签"}, "show": "page"}
+                ]),
+                0,
+            ));
+        }
+        if let Some(p) = ok_paras.get(ok_paras.len() * 2 / 3) {
+            let text: String = p.plain.chars().skip(3).take(3).collect();
+            runs.push((
+                format!("第 {} 段加网址链接", p.para),
+                serde_json::json!([{"op": "link", "para": p.para, "starts_with": start(p), "text": text, "url": "https://example.com/acceptance", "tooltip": "验收"}]),
+                0,
+            ));
+        }
+        if outline.data["links"]
+            .as_array()
+            .is_some_and(|l| !l.is_empty())
+        {
+            runs.push((
+                "去掉超链接 1".into(),
+                serde_json::json!([{"op": "delete_link", "link": 1}]),
+                0,
+            ));
+        }
+        if runs.is_empty() {
+            continue;
+        }
+        docs += 1;
+        let mut line = Vec::new();
+        for (name, v, dparas) in runs {
+            let ops: Vec<RefOp> = serde_json::from_value(v).unwrap();
+            let t = std::time::Instant::now();
+            match refs::apply(&doc, &ops, &cancel) {
+                Ok(out) if !out.bytes.is_empty() => {
+                    done += 1;
+                    let ms = t.elapsed().as_millis();
+                    if ms > slowest.0 {
+                        slowest = (ms, format!("{rel}：{name}"));
+                    }
+                    let new = Document::open(&out.bytes).unwrap();
+                    let r2 = new.read(&ReadOptions::ALL).unwrap();
+                    let want = if out.rejected.is_empty() { dparas } else { 0 };
+                    if r2.paras.len() as i64 != r.paras.len() as i64 + want {
+                        bad.push(format!("{rel}：{name}：段数不对"));
+                    }
+                    if saved < 12 {
+                        saved += 1;
+                        std::fs::write(out_dir.join(format!("{saved:02}.docx")), &out.bytes)
+                            .unwrap();
+                    }
+                    let shown: Vec<String> = out
+                        .changed
+                        .iter()
+                        .filter_map(|c| c.shown.clone())
+                        .map(|s| s.chars().take(20).collect())
+                        .collect();
+                    let note = if out.rejected.is_empty() {
+                        String::new()
+                    } else {
+                        format!("（{} 处没做：{}）", out.rejected.len(), out.rejected[0].why)
+                    };
+                    line.push(format!("{name} ✓ {ms} ms {shown:?}{note}"));
+                }
+                Ok(out) => {
+                    refused += 1;
+                    let rj = &out.rejected[0];
+                    *kinds.entry(rj.kind.to_string()).or_default() += 1;
+                    line.push(format!("{name} 没做（{}：{}）", rj.kind, rj.why));
+                }
+                Err(Error::BadRange(e)) => {
+                    refused += 1;
+                    *kinds.entry("bad_range".into()).or_default() += 1;
+                    line.push(format!("{name} 没做（{e}）"));
+                }
+                Err(e) => bad.push(format!("{rel}：{name}：{e:?}")),
+            }
+        }
+        println!("{rel}：{}", line.join("；"));
+    }
+    println!(
+        "{docs} 份：做成 {done} 次，没做 {refused} 次 {kinds:?}；最慢 {} ms（{}）；存了 {saved} 份到 local/tmp/word/refs/",
+        slowest.0, slowest.1
+    );
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
+}

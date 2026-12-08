@@ -16,7 +16,7 @@
 | 工具 | 版本 | 做什么 | 影响 |
 | --- | --- | --- | --- |
 | `word_read` | v0.2 | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注（带回复、已解决）、修订分开列；没读完给 `next` | 只读 |
-| `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量；有图片时逐张列出（「图片 N」，1.2.0 第 11 期，`decisions/0021`） | 只读 |
+| `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量；有图片时逐张列出（「图片 N」，1.2.0 第 11 期，`decisions/0021`）；有题注、书签、交叉引用、超链接时各列一节（「超链接 N」，1.2.0 第 12 期，`decisions/0025`） | 只读 |
 | `word_find` | v0.2 | 找一个词或一句话：段落编号、所在容器、段内位置、前后文 | 只读 |
 | `word_create` | v0.3 | 中性文档或 Markdown → 新的 .docx；Markdown 里的 `$…$`、`$$…$$` 写成真公式（1.2.0 第 8 期） | 新字节 |
 | `word_edit` | v0.3 | 润色写回：只改不同的字；正文、表格格子、脚注尾注、页眉页脚，带引文、行内公式的段改它们以外的字；`track: true` 写成修订（1.2.0 第 9 期，`decisions/0015`） | 新字节 |
@@ -30,6 +30,7 @@
 | `word_table` | 1.2.0 第 11 期 | 改表格：加删行列（删的编号 `which`，加列的字 `texts`）、改格子的字（`set_cells`）、插整张新表（默认三线表，可带表题）、删整张表（连表题）（§12.4，`decisions/0020`） | 新字节 |
 | `word_image` | 1.2.0 第 11 期 | 换、插（可带图题）、删图片；列出归 `word_outline`，不给 `ops` 报 `bad_args`（§12.5，`decisions/0021`） | 新字节 |
 | `word_note` | 1.2.0 第 12 期 | 加、整条换字、删脚注和尾注；列出归 `word_read`（§12.14，`decisions/0023`） | 新字节 |
+| `word_ref` | 1.2.0 第 12 期 | 给表格、图片补题注和删题注，加删书签，插指向题注、书签、脚注的交叉引用，加改删超链接；插完重算全文的域（§12.16，`decisions/0025`） | 新字节 |
 | `word_fill` | 1.2.0 第 12 期 | 照模板填：`values` 填 `{{key}}` 占位、`{{#key}}…{{/key}}` 区块和内容控件；或 `lines` 照模板第 N 段的样子写一串行（§12.13，`decisions/0022`） | 新字节 |
 | `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
 | `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
@@ -386,3 +387,13 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
 - **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒在 Word 里全选 F9。
 - **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
+
+### 12.16 题注、书签、交叉引用、超链接：`word_ref`（`src/refs/`、`src/tool_ref.rs`）
+
+1.2.0 第 12 期，细则见 `decisions/0025`。
+
+- **`ops`** 每项一种：`caption`（`table` 或 `image`、`title`，可加 `label`、`position`、`style`）、`delete_caption`（`para`、`was`）、`bookmark`（`para`、`starts_with`、`name`，可加 `text`、`occurrence`）、`delete_bookmark`（`name`）、`cross_ref`（`para`、`starts_with`、`to`、`show`，可加 `after` / `before`、`hyperlink`）、`link`（`para`、`starts_with`、`text`、`url` 或 `bookmark`，可加 `tooltip`）、`edit_link`、`delete_link`（`link` 是 `word_outline` 的「超链接 N」）。
+- **题注**交给 `caption::build_in`（§12.12），**交叉引用**照 Word：题注的「标签+编号」外包隐藏书签 `_Ref…`（已有就用），插 `REF`；书签插 `REF`；脚注的引用外包隐藏书签，插 `NOTEREF`；上方下方 `REF \p`、页码 `PAGEREF`（先写「?」）。插完、删完重算全文（§12.15）。**超链接**套「超链接」字符样式，没有就补；网址加外部关系，没人用的旧关系去掉。
+- 只改正文和表格格子里的段；文本框、页眉页脚、脚注、有修订、内容控件里的 `not_editable`，打架的整次 `bad_range`。
+- **列出**归 `word_outline`（`refs::outline_sections`）：「题注」「书签」（隐藏的只给个数）「交叉引用」「超链接」，没有的不列。
+- **核对**：`patch::verify_change`，重算以后再走 `refs/check.rs`（`refs/walk.rs` 另读一遍）：去掉域以后每段的字，书签成对不重，新引用指着在的书签、结果等于书签里的字 / 上方下方 / 自己数的号，新 `SEQ` 的号，超链接的字和目标、外部关系，别的部件逐字节一样。不过报 `verify_failed`。

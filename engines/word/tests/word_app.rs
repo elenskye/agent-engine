@@ -1811,3 +1811,137 @@ fn the_filled_files_for_word_build() {
         assert!(!read.paras.iter().any(|p| p.text.contains("{{")), "{name}");
     }
 }
+
+/// 第 12 期：加删过题注、书签、交叉引用、超链接的几份（`build_refs` 上做）
+fn ref_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::refs::{self, RefOp};
+    let doc = Document::open(&samples::build_refs().write().unwrap()).unwrap();
+    let none = Document::open(&samples::build_notes_none().write().unwrap()).unwrap();
+    let run = |doc: &Document, v: serde_json::Value| {
+        let ops: Vec<RefOp> = serde_json::from_value(v).unwrap();
+        let out = refs::apply(doc, &ops, &engine_core::Cancel::new()).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        out.bytes
+    };
+    vec![
+        (
+            "refs-captions",
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "caption", "table": 2, "title": "第二张表"},
+                    {"op": "caption", "image": 3, "title": "新图"},
+                    {"op": "cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 1"}},
+                    {"op": "cross_ref", "para": 9, "starts_with": "下面", "to": {"caption": "图 1"}, "show": "above_below"}
+                ]),
+            ),
+        ),
+        (
+            "refs-marks-notes",
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "bookmark", "para": 25, "starts_with": "结尾", "text": "一段", "name": "末段"},
+                    {"op": "cross_ref", "para": 16, "starts_with": "第一条", "to": {"bookmark": "末段"}, "show": "page"},
+                    {"op": "cross_ref", "para": 9, "starts_with": "下面", "to": {"note": "1"}},
+                    {"op": "delete_caption", "para": 13, "was": "图 2"}
+                ]),
+            ),
+        ),
+        (
+            "refs-links",
+            run(
+                &doc,
+                serde_json::json!([
+                    {"op": "link", "para": 15, "starts_with": "这里", "text": "关键结论", "url": "https://example.com/a?b=1&c=2", "tooltip": "提示"},
+                    {"op": "edit_link", "link": 1, "text": "新官网", "url": "https://example.net/"},
+                    {"op": "delete_link", "link": 2}
+                ]),
+            ),
+        ),
+        (
+            "refs-new-style",
+            run(
+                &none,
+                serde_json::json!([{"op": "link", "para": 2, "starts_with": "这是", "text": "加粗", "url": "mailto:someone@example.org"}]),
+            ),
+        ),
+    ]
+}
+
+/// 正文里的超链接个数（样本里没有文本框、兼容副本里的）
+fn link_count(bytes: &[u8]) -> usize {
+    Document::open(bytes)
+        .unwrap()
+        .package()
+        .get_str("word/document.xml")
+        .unwrap()
+        .matches("<w:hyperlink ")
+        .count()
+}
+
+/// 借本机 Word 打开加删过题注、书签、交叉引用、超链接的文件（1.2.0 第 12 期，站主手动跑）：不弹修复，
+/// Word 数到的超链接个数和引擎列的一样
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edited_refs -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_edited_refs() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+  return ((count of hyperlinks of d) as text) & "," & ((count of fields of d) as text)
+end tell
+end timeout
+end run"#;
+    let files = ref_files();
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let links = link_count(bytes);
+        let said = (|| -> Result<String, String> {
+            let cancel = Cancel::new();
+            let mut slot =
+                office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+            let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let doc = office::Slot::name(&path);
+            slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())
+        })();
+        match said {
+            Ok(s) if s.trim().split(',').next() == Some(links.to_string().as_str()) => {
+                println!("✓ {name}：超链接、域 {}", s.trim())
+            }
+            Ok(s) => {
+                failed += 1;
+                println!(
+                    "✗ {name}：Word 数到超链接、域 {}，超链接该是 {links}",
+                    s.trim()
+                );
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来
+#[test]
+fn the_ref_files_for_word_build() {
+    let files = ref_files();
+    assert_eq!(files.len(), 4);
+    let links: Vec<usize> = files.iter().map(|(_, b)| link_count(b)).collect();
+    assert_eq!(links, [2, 2, 2, 1]);
+}

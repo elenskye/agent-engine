@@ -111,7 +111,14 @@ fn rel(id: &str, kind: &str, target: &str, external: bool) -> String {
 }
 
 /// 一张图的 `w:drawing`（嵌入式或浮动），`attr` 是 `embed` 或 `link`
-fn drawing(id: u32, rid: &str, attr: &str, size: (i64, i64), floating: bool, alt: &str) -> String {
+pub(super) fn drawing(
+    id: u32,
+    rid: &str,
+    attr: &str,
+    size: (i64, i64),
+    floating: bool,
+    alt: &str,
+) -> String {
     let (cx, cy) = size;
     let descr = if alt.is_empty() {
         String::new()

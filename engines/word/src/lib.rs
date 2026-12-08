@@ -29,6 +29,7 @@
 //! - `images`（1.2.0 第 11 期）：图片：列出（`word_outline` 的 `images`）、换、插、删（`word_image`），`images::check` 是它的独立核对
 //! - `notes`（1.2.0 第 12 期）：脚注、尾注的加、改、删（`word_note`），显示号照 Word 的编号格式，`notes::check` 是独立核对
 //! - `fill`（1.2.0 第 12 期）：照模板填（`word_fill`）：`{{key}}` 占位、区块、内容控件，或照第 N 段的样子写一串行
+//! - `refs`（1.2.0 第 12 期）：题注、书签、交叉引用、超链接（`word_ref`），列在 `word_outline`，`refs::check` 是独立核对
 //! - `samples`（feature `samples`）：代码生成的样本文档
 
 pub mod caption;
@@ -56,6 +57,7 @@ pub mod patch;
 pub mod plan;
 pub mod preview;
 pub mod read;
+pub mod refs;
 pub mod report;
 pub mod revise;
 pub mod revisions;
@@ -72,6 +74,7 @@ mod tool_compare;
 mod tool_fill;
 mod tool_image;
 mod tool_note;
+mod tool_ref;
 mod tool_table;
 pub mod tools;
 pub mod verify;
