@@ -13,6 +13,7 @@ use engine_word::Document;
 use engine_word::comments::{self, CommentOp, Stamp};
 use engine_word::edit::{self, Edit, Options, Track};
 use engine_word::read::ReadOptions;
+use engine_word::revise::{self, Action, ReviseOps};
 use engine_word::samples;
 
 const DATE: &str = "2026-12-08T03:04:05Z";
@@ -214,5 +215,55 @@ fn word_counts_the_comments_we_wrote() {
         );
         assert_eq!(after.comments, ours, "{name}");
         assert_eq!(after.text, before.text, "{name}：正文的字变了");
+    }
+}
+
+/// 带各种修订的样本：Word 自己全部接受 / 全部拒绝得到的字 = `word_revise` 交回的文件在 Word 里的字
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_agrees_with_word_revise() {
+    let bytes = samples::build_revisions().write().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let ours = doc.read(&ReadOptions::ALL).unwrap().counts.revisions;
+    for (name, action, act) in [
+        ("全部接受", Action::Accept, "accept"),
+        ("全部拒绝", Action::Reject, "reject"),
+    ] {
+        let out = revise::apply(
+            &doc,
+            &ReviseOps {
+                all: Some(action),
+                ..ReviseOps::default()
+            },
+        )
+        .unwrap();
+        let word = ask_word(&bytes, act).unwrap();
+        let mine = ask_word(&out.bytes, "none").unwrap();
+        println!(
+            "{name}：Word 数到 {} 条修订（「读」合并后 {ours} 条），Word 做完剩 {}；word_revise 做了 {} 条、没做 {} 条，交回的文件 Word 数到 {} 条",
+            word.revisions,
+            word.left,
+            out.changed.len(),
+            out.rejected.len(),
+            mine.revisions
+        );
+        for r in &out.rejected {
+            println!("  没做：修订 {}（{}）{}", r.revision, r.what, r.why);
+        }
+        assert_eq!(mine.revisions, out.left, "{name}：剩的条数 Word 数的不一样");
+        // 样本里有一个日期域：Word 打开文件时会把它刷成今天（修订里的不刷），这一行不比
+        let stable = |t: &str| {
+            t.lines()
+                .filter(|l| !l.contains("日期"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if out.rejected.is_empty() {
+            assert_eq!(
+                stable(&mine.text),
+                stable(&word.text),
+                "{name}：和 Word 自己做的不一样"
+            );
+        }
     }
 }
