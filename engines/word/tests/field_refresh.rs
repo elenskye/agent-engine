@@ -90,7 +90,7 @@ fn text_after_refresh_reads_right() {
     let d = Document::open(&r.bytes).unwrap();
     assert_eq!(
         plain(&d, 3),
-        "结构见图 1-1，在下方；注i；另见错误!未定义书签。"
+        "结构见图 1-1，在见下方；注i；另见错误!未定义书签。"
     );
     assert_eq!(plain(&d, 4), "图 1-1 系统结构");
     assert_eq!(plain(&d, 5), "图 1-2 数据流");
@@ -163,7 +163,7 @@ fn inserting_a_caption_in_the_middle_renumbers_the_rest() {
     // 引用第一张图的还是 1-1
     assert_eq!(
         plain(&after, 3),
-        "结构见图 1-1，在下方；注i；另见错误!未定义书签。"
+        "结构见图 1-1，在见下方；注i；另见错误!未定义书签。"
     );
     assert_eq!(r.changes.len(), 2, "{:?}", r.changes);
 }
@@ -246,7 +246,7 @@ fn insert_bookmark_and_reference_fills_the_result() {
     )
     .unwrap();
     let d2 = Document::open(&ins2.bytes).unwrap();
-    assert_eq!(plain(&d2, 8), "上方详见第1.1节。");
+    assert_eq!(plain(&d2, 8), "见上方详见第1.1节。");
 }
 
 #[test]

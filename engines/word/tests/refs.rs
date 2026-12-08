@@ -196,7 +196,10 @@ fn cross_refs_to_captions_in_every_show() {
         .iter()
         .map(|c| c.shown.clone().unwrap_or_default())
         .collect();
-    assert_eq!(shown, ["表 1", "1", "图 1 系统结构", "上方", "下方", "?"]);
+    assert_eq!(
+        shown,
+        ["表 1", "1", "图 1 系统结构", "见上方", "见下方", "?"]
+    );
     let r = read(&new);
     assert_eq!(para(&r, 25), "结尾表 1的一段。");
     assert_eq!(para(&r, 15), "这里有1关键结论，后面还有字。");

@@ -1,5 +1,6 @@
 //! 脚注、尾注显示出来的号（照 Word）：按正文里引用的先后，跳过自定义标记的（`w:customMarkFollows`）和删除修订里的；
-//! 编号格式、起始号、重新编号照 `settings.xml` 的 `footnotePr` / `endnotePr`，分节的 `sectPr` 里写了的盖过它。
+//! 起始号、重新编号照 `settings.xml` 的 `footnotePr` / `endnotePr`，分节的 `sectPr` 里写了的盖过它；编号格式只认分节里的
+//! （Word 不管 `settings.xml` 里的 `numFmt`，借 Word 实测）。
 //! 每页重新编号的（`eachPage`）要排版才知道，算不出（`None`）。
 
 use std::collections::BTreeMap;
@@ -93,13 +94,13 @@ pub fn numbers(pkg: &Package, main: &str, parts: &BTreeMap<NoteKind, String>) ->
     };
     let mut out = Numbers::default();
     for kind in NoteKind::BOTH {
-        let base = Pr {
-            fmt: if kind == NoteKind::Footnote {
-                "decimal"
-            } else {
-                "lowerRoman"
-            }
-            .into(),
+        let default_fmt = if kind == NoteKind::Footnote {
+            "decimal"
+        } else {
+            "lowerRoman"
+        };
+        let mut base = Pr {
+            fmt: default_fmt.into(),
             start: 1,
             restart: "continuous".into(),
         }
@@ -108,6 +109,8 @@ pub fn numbers(pkg: &Package, main: &str, parts: &BTreeMap<NoteKind, String>) ->
                 .as_ref()
                 .and_then(|t| t.root_element().children().find(|c| is_w(c, kind.pr()))),
         );
+        // Word 只认分节里写的编号格式：`settings.xml` 里的 `numFmt` 不管（借 Word 实测，`decisions/0023`）
+        base.fmt = default_fmt.into();
         let spots = ref_spots(&tree, kind);
         let mut shown = Shown {
             order: order(&spots),

@@ -3,7 +3,7 @@
 //!
 //! 标题带多级编号（「第%1章」「%1.%2」）；图题 `图 {STYLEREF 1 \s}-{SEQ 图 \s 1}` 按章重编；表题用中文数字和罗马数字；
 //! `\r` 重设、`\c` 重复、`\h` 隐藏、`\n` 下一个；`fldSimple`；`REF` 取字、`\r` 取编号、`\p` 上方下方；`NOTEREF`
-//! 照 settings 的 `footnotePr`（小写罗马）；没定义的书签；跨段的目录域；代码里套着 `SEQ` 的公式域；脚注里的 `REF`；
+//! 照分节的 `footnotePr`（小写罗马；settings 里另写的大写字母 Word 不管）；没定义的书签；跨段的目录域；代码里套着 `SEQ` 的公式域；脚注里的 `REF`；
 //! `PAGEREF`（要排版，不算）；英文段里的 `\p` 和没定义的书签。
 
 use super::{DECL, W_NS_DECL, esc, p, r, sid, styles_xml};
@@ -256,7 +256,7 @@ pub fn build_fields() -> Package {
         "",
         &format!("{}{}", r("本章："), f(" STYLEREF 1 ", "绪论")),
     ));
-    let sect = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>"#;
+    let sect = r#"<w:sectPr><w:footnotePr><w:numFmt w:val="lowerRoman"/></w:footnotePr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>"#;
 
     let mut pkg = Package::new();
     let over = |part: &str, ty: &str| {
@@ -302,7 +302,7 @@ pub fn build_fields() -> Package {
     pkg.set(
         "word/settings.xml",
         format!(
-            r#"{DECL}<w:settings {W_NS_DECL}><w:footnotePr><w:numFmt w:val="lowerRoman"/><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr></w:settings>"#
+            r#"{DECL}<w:settings {W_NS_DECL}><w:footnotePr><w:numFmt w:val="upperLetter"/><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr></w:settings>"#
         )
         .into_bytes(),
     );
@@ -354,7 +354,7 @@ pub fn fields_expected() -> Vec<(
     let d = "word/document.xml";
     vec![
         (d, Some(3), "REF _Ref100000001 \\h", "图 1-3", "图 1-1"),
-        (d, Some(3), "REF _Ref100000001 \\p \\h", "上方", "下方"),
+        (d, Some(3), "REF _Ref100000001 \\p \\h", "上方", "见下方"),
         (d, Some(3), "NOTEREF _Ref200000001 \\h", "3", "i"),
         (
             d,

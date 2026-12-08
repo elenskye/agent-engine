@@ -41,45 +41,47 @@
 
 - 第 6 期：Excel 收口（`items` 接口、复制带对象的表、核对补盲点、大表提速、`.xlsm` 借 Excel 验、命名空间前缀、真实文件全量核对）。
 
-## Word（worktree 分支 `claude/agent-engine-v1-phase-10-fc28e9`，第 8–14 期，做完合回 `main`）
+## Word（第 8–14 期；每期在自己的 worktree 分支上做，做完合回 `main`）
 
-更新于 2026-12-08。**第 11 期做完了**（表格、图片；没发版，版本号还是 1.1.1）。第 10、11 期都在这条分支上（它接着第 9 期的 `claude/agent-engine-v1-phase-8-4e8796`，含第 8、9 期全部提交），已推上 GitHub；下一期接着在这条分支上做。约定见根 `CLAUDE.md`「四」暂时的例外。下一步是第 12 期，等站主说开。
+更新于 2026-12-08。**第 12 期做完了**（模板、学术写作的域；没发版，版本号还是 1.1.1）。第 8–11 期的两条 worktree 分支已合进本地 `main` 并删掉（连远端的 `claude/agent-engine-v1-phase-10-fc28e9`）；第 12 期也合进了本地 `main`。下一步是第 13 期（借本机 Word），等站主说开。
 
 ### 这一轮做了什么
 
-细目见 `CHANGELOG.md`「1.2.0」的「Word」第 11 期；设计 `engines/word/docs/design.md` §12.4、§12.5、§12.12，决定 `engines/word/docs/decisions/0020`（表格、题注）、`0021`（图片）。站主定的三样：列出图片并进 `word_outline`、`word_image` 只管换插删；新表格、新图的题注写成 Word 的题注域（SEQ），文档里原有题注是普通字的照写普通字；这一期不做 `track: true`。两块各由一个 Opus 子代理在自己的 worktree 里做（题注模块由表格那边先做、图片那边拣过去用），合进来后主会话写文档、跑验收。
+细目见 `CHANGELOG.md`「Word」第 12 期；设计 `engines/word/docs/design.md` §12.13–§12.16，决定 `engines/word/docs/decisions/0022`（照模板填）、`0023`（脚注尾注）、`0024`（域重算）、`0025`（题注、书签、交叉引用、超链接）。站主定的：三个新工具；引擎自己重算域的结果；`word_fill` 两种填法都认。四块各由一个 Opus 子代理在自己的 worktree 里做，主会话拣回来、合冲突、跑验收。
 
-- **`word_table`**（新）：增删行列（删的编号叫 `which`、加列的字叫 `texts`）、`set_cells` 改格子里的字、`create` 插整张新表（三线表默认、全框线、无线或文档里的表格样式，可带表题）、`delete` 删整表（要写 `was`，紧挨着的表题一起删）。新行照相邻行；三线表画在格子上的顶线、底线跟着挪；切开合并格的拒绝。
-- **`word_image`**（新）：换（放进原框、照宽、按原大）、插（嵌入式、居中，可带图题）、删（只有这张图的段整段删，连图题）。只收 PNG、JPEG、GIF，别的报新的错误种类 `bad_image`；最大 50 MB。链接的外部图只列不改。
-- **`word_outline`**：多一节「图片」（`data.images`：第几张、在哪段、嵌入还是浮动、大小、像素、格式、替代文字、题注……），另数图表、SmartArt、嵌入对象。
-- **题注**（`src/caption.rs`）：照文档里已有的同类题注写（标签、章号、分隔符、SEQ 开关、STYLEREF），没有时写「表 1」/「图 1」加 `SEQ`；插在中间时提醒后面的编号要在 Word 里全选 F9 更新。
-- 工具 14 → 16 个。没有代码审核（站主定第 8–14 期之后另开会话审）。
-- 文档代理顺手查出的三处对不上，修了：`word_image` 的 `fit` 短说明补 `width`；`0021` 里 BMP 也读像素；题注找章号时正文部件不叫 `word/document.xml` 的文档拿不到标题编号（`wordcount::labels` 改成按 `main_part` 找）。
+- **`word_fill`**（新）：`values` 填 `{{key}}` 占位、`{{#key}}…{{/key}}` 区块（一段里、跨段、表格行，可套）、内容控件；或 `lines` 照模板第 N 段的样子写一串行（Pomelo Seeker 现在的写法，第 15 期 Seeker 换引擎直接用）。
+- **`word_note`**（新）：脚注尾注的加、整条换字、删，结果给 Word 显示的号。
+- **`word_ref`**（新）：给已有的表、图补题注、删题注；书签；交叉引用（题注、书签、脚注）；超链接加改删。`word_outline` 多四节。
+- **域重算**（`fields`）：`SEQ`、`REF`、`NOTEREF`、题注里的 `STYLEREF` 的结果引擎算好；六个写工具插在中间后面都顺延，不再提醒 F9。
+- **借 Word 实测后主会话改的三处**（`0024`「借 Word 实测后改的」）：脚注编号格式只认分节里的（Word 不管 `settings.xml` 里的 `numFmt`，`word_note` 的 `shown` 一起改）；`\p` 单用时中文写「见上方 / 见下方」；书签不在的错误字 Word 照界面语言写，验收两边都是错误字算对。另修了两个测试里的 AppleScript（`before` / `after` 是保留字、超链接要写 `hyperlink objects`）。
+- 工具 16 → 19 个。没有代码审核（站主定第 8–14 期之后另开会话审）。
 
-改的文件：`engines/word/` 下 `src/`（新 `caption.rs`、`table_edit.rs`、`tool_table.rs`、`images/{mod,edit,check}.rs`、`tool_image.rs`、`samples/images.rs`；改 `tools.rs`（`word_outline` 的图片一节）、`lib.rs`、`error.rs`（`BadImage`）、`create.rs`（`image_ext` 挪走）、`samples.rs`、`wordcount.rs`、`document.rs`）、`tools/`（新 `word_table.json`、`word_image.json`；改 `word_outline.json`）、`tests/`（新 `caption`、`table_edit`、`images`；改 `tools`、`real`、`word_app`）、`samples/images/`（6 个小图）、`examples/word_samples.rs`、`docs/`、`CLAUDE.md`；`skills/engine-word/SKILL.md`；根 `CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动。
+改的文件：`engines/word/` 下 `src/`（新 `fill/`、`notes/`、`fields/`、`refs/`、`tool_fill.rs`、`tool_note.rs`、`tool_ref.rs`、`samples/{fill,notes,fields,refs}.rs`；改 `caption.rs`、`table_edit.rs`、`tool_table.rs`、`images/edit.rs`、`tool_image.rs`、`math/edit.rs`、`wordcount.rs`、`tools.rs`、`lib.rs`、`samples.rs`）、`tools/`（新 `word_fill`、`word_note`、`word_ref`；改 `word_table`、`word_image`、`word_math_edit`）、`tests/`（新 `fill`、`notes`、`field_refresh`、`refs`；改 `tools`、`caption`、`table_edit`、`images`、`math_edit`、`real`、`word_app`）、`examples/word_samples.rs`、`docs/`、`CLAUDE.md`、`README.md`；`skills/engine-word/SKILL.md`；根 `CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动。
 
 ### 测试
 
-- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：core、pdf、web、word、txt、excel 全过；cli 那一步挂在我中途改的一句清单说明超过 60 字，改短后 `./scripts/check.sh word cli`：全部通过。
-- 真实副本的批量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real --test preview -- --ignored`，只读）：13 组全过。新的两组：`real_tables` 每份前三张表各改格子、加行、删行、加列、删列，再插带表题的新表、删第一张表（子代理报：做成 470 次、核对全过，不能做的 44 次都是 `not_editable`）；`real_images` 39 份有图的、220 张，每份换、插（带图题）、删各一张（子代理报：做成 122 次、没做 0 次）。
-- 借本机 Word（走 core 的槽位）：`cargo test -p engine-word --features samples --test word_app -- --ignored --nocapture --test-threads 1 word_opens_edited_tables word_opens_edited_images`：两项都过。表格 16 份（样本 4 份、真实副本改过的 12 份）Word 打开不报错、每张表的行数对；图片 4 份（原样、换、插、删）都打开并导出了 PDF。
+- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：全部通过（最后一处改动之后跑的）。
+- 真实副本的批量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real <名字> -- --ignored --nocapture --exact`，只读，44 份）：`real_fields` 算了 216 处域、和 Word 存的结果不一样 0 处；`real_notes` 做成 96 次、没做 0；`real_fill` 44 份填回去都对；`real_refs` 做成 170 次、没做 2 次（文本框里的表格、超链接，`not_editable`）；`real_tables` 470 / 44（`not_editable`），`real_images` 122 / 0（重跑，接了重算以后）。
+- 借本机 Word（走 core 的槽位）：`cargo test -p engine-word --features samples --test word_app -- --ignored --nocapture --test-threads 1 word_agrees_with_refreshed_fields word_opens_edited_notes word_opens_filled_templates word_opens_edited_refs word_opens_edited_tables word_opens_edited_images`：六项全过。Word 逐个更新 46 个域，结果和引擎算的一样（第一次跑 3 处不一样，见上）；脚注 16 份、表格 16 份、图片 4 份、模板 3 份、交叉引用和超链接 4 份 Word 都打开、数对。
 - 没跑：两家 App 的 `pnpm check`（没改 App）。
 
 ### 已知问题
 
-- 表格：表头下线和底线一样粗的两行三线表认不出，新行照抄原来的线；格子里有图片、批注、域、套表的、切开合并格的不改（`not_editable`）。
-- 图片：插在文本框（或套着文本框的段）后面不行；大小核对按 0.01 cm 比；浮动图只换、只删。
-- 题注：一批里插几个带题注的，编号按同一批接着编，但插在中间时后面原有的题注不顺延（SEQ 的靠 Word 更新域，普通字的只提醒）。
-- 第 10 期留下的：对比的格式差别、脚注页眉里的差别只列出，旧稿多的表格行不插回；`word_compare` 的 `items` 规矩和别的写工具不完全一样；清稿不认段落样式上的隐藏、`clean::run` 不收 `Cancel`；逐段对照看不出样式定义、页面这类格式。
-- 第 9 期留下的：`word_comment` 在批注部件没有关系时不补关系；`word_revise` 核对的编号分组和写入共用 `revisions::scan`；修订上不叠修订；`word_format` 不认 Word 自己的编号写法（第 14 期）；插在中间的编号公式后面不顺延（第 12 期）。
+- 域重算：页眉页脚里的 `SEQ`、`STYLEREF`，每页重编的注号，`PAGEREF`、页码、目录不算（第 13 期借 Word）；`REF \r`、`\w` 的少见写法、带书签参数的 `SEQ`、复杂的 `\#`、结果里夹着修订的不改，提醒 F9。全文一起重算，用户手改过的域结果会被改回（列在 `data.fields`）。`\p` 和编号一起用、`NOTEREF \p`、settings 里的起始号没借 Word 实测。
+- `word_math_edit` 插的新公式编号仍写在公式里（`\tag`），和文档里 SEQ 编号的公式混着会重号（只提醒）。
+- `word_note`：删了被 `NOTEREF` 指着的脚注，那处显示旧号（只提醒）；每页重新编号的显示号算不出。
+- `word_ref`：文本框、页眉页脚、脚注里的不改；`show: page` 先写「?」；只给嵌入式图片补题注。
+- `word_fill`：不做条件、格式化这类模板语言，占位里不写图片表格，不改内容控件的数据绑定，`lines` 不写进表格、文本框、页眉页脚。
+- 第 9–11 期留下的：表头下线和底线一样粗的两行三线表认不出；图片插在文本框后面不行；对比的格式差别只列出、旧稿多的表格行不插回、`word_compare` 的 `items` 规矩和别的写工具不完全一样；清稿不认段落样式上的隐藏、`clean::run` 不收 `Cancel`；`word_comment` 在批注部件没有关系时不补关系；`word_revise` 核对和写入共用 `revisions::scan`；修订上不叠修订；`word_format` 不认 Word 自己的编号写法（第 14 期）。
 - 作者默认 `Agent`：1.2.0 发版、两家换钉时在 `word_comment`、`word_edit`、`word_compare` 上覆盖。别的见 `CHANGELOG.md`「Word」「App 升级要改什么」。
 
 ### 等站主
 
 - 第 8–14 期的代码审核和已知问题另开会话处理（站主定）。
-- 第 8–9 期会话自己的 worktree（`claude/agent-engine-v1-phase-8-4e8796`）还留着：它的提交都在这条分支里，没推，删不删由站主定。各期子代理的 worktree 和分支合完都删了。
-- 说「开第 12 期」再开。验收：`ROADMAP.md`「用户验收清单」第 10、11 期那两条。
+- 过目 0022–0025「本机 Claude 定的」（尤其：`values` 和 `lines` 一次只给一种；布尔值填成 `true` / `false`；全文一起重算会改回手改的域结果；`word_ref` 的 `to.caption` 写「图 3」或段号）。
+- **推**：本仓库 `main`（这期没有新 tag）。
+- 说「开第 13 期」再开。验收：`ROADMAP.md`「用户验收清单」第 12 期那一条。
 
 ### 下一步
 
-- 第 12 期：模板、学术写作的域（`word_fill`；题注和编号、交叉引用、书签、超链接、脚注尾注），照 `ROADMAP.md`「1.2.0」Word 那几行；题注接着用 `src/caption.rs`。
+- 第 13 期：借本机 Word（`word_pages` 页图；更新目录、页码和所有域；数页数；.doc 转 .docx），照 `ROADMAP.md`「1.2.0」Word 那几行；页码、`PAGEREF` 接着补进 `fields` 的「要排版的」。

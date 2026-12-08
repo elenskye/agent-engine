@@ -167,11 +167,12 @@ pub fn build_notes() -> Package {
     notes_doc(None)
 }
 
-/// 同 `build_notes`，脚注编号格式 ①②③、尾注从 3 起的大写罗马数字（`notes-circled`）
+/// 同 `build_notes`，脚注编号格式 ①②③、尾注从 3 起的大写罗马数字（`notes-circled`；写在分节里，Word 不管
+/// `settings.xml` 里的编号格式）
 pub fn build_notes_circled() -> Package {
     notes_doc(Some((
-        r#"<w:footnotePr><w:numFmt w:val="decimalEnclosedCircle"/><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>"#,
-        r#"<w:endnotePr><w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/><w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr>"#,
+        r#"<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>"#,
+        r#"<w:endnotePr><w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr>"#,
     )))
 }
 
@@ -275,7 +276,19 @@ fn notes_doc(pr: Option<(&str, &str)>) -> Package {
     );
     package(
         &[
-            ("word/document.xml", CT_MAIN, document(&body)),
+            (
+                "word/document.xml",
+                CT_MAIN,
+                if pr.is_some() {
+                    document(&body).replacen(
+                    "<w:sectPr>",
+                    r#"<w:sectPr><w:footnotePr><w:numFmt w:val="decimalEnclosedCircle"/></w:footnotePr><w:endnotePr><w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/></w:endnotePr>"#,
+                    1,
+                )
+                } else {
+                    document(&body)
+                },
+            ),
             ("word/styles.xml", CT_STYLES, styles_xml()),
             ("word/settings.xml", CT_SETTINGS, settings),
             ("word/footnotes.xml", CT_FOOT, footnotes),

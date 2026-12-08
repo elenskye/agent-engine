@@ -57,6 +57,14 @@
 - **给 `word_ref` 的书签名**：用户给的要字母开头、不超过 40 字、只有字母数字下划线（汉字算字母）、不和已有的重（不分大小写）；
   不给用 `_Ref` + 9 位数字（Word 交叉引用自己的写法，和已有的不重）。新书签的 `w:id` 用 `patch::Ids::bookmark()`。
 
+### 借 Word 实测后改的（主会话，2026-12-08）
+
+`word_agrees_with_refreshed_fields` 第一次跑：46 个域里 3 个和 Word 自己更新的不一样，照 Word 改了两处，一处改测试：
+
+- **脚注、尾注的编号格式只认分节里的**：只写在 `settings.xml` 的 `footnotePr` 里的 `numFmt`，Word 照样显示阿拉伯数字（问 Word 的 `footnote number style` 也是 arabic）。`NOTEREF` 和 `word_note` 的 `shown` 都不再看 settings 里的格式（起始号、重新编号仍看，没实测）。样本改成写在 `sectPr` 里，settings 里另写一个 Word 不管的格式。
+- **`\p` 单用**：中文段 Word 写「见上方」「见下方」；和编号一起用的没实测，照旧。
+- **书签不在的错误字**：Word 照自己界面的语言写（英文界面写「Error! Reference source not found.」），引擎不知道界面语言，照旧按段落的语言写；验收里两边都是错误字算对。
+
 ## 没做的
 
 - `REF` 的 `\r`、`\w` 遇到编号只写本级的（「%2)」这类）：不算，列进 `pending`；`\d`（分隔符）、`\f`、`\t` 以外的开关同样。

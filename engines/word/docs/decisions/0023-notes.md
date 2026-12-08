@@ -29,6 +29,8 @@
 - 新建的部件只声明 `w`、`r` 两个命名空间（里面只有这两种元素）。
 - `word_read` 读脚注只认 `word/footnotes.xml`、`word/endnotes.xml`；`word_note` 按关系找部件，找不到才用这两个名字。真实文件里没见过别的名字，`read.rs` 没跟着改。
 
+- **编号格式只认分节里的**（借 Word 实测，主会话 2026-12-08 改）：只写在 `settings.xml` 的 `numFmt` Word 不管、照样显示阿拉伯数字，`shown` 也不看它；`notes-circled` 样本改成写在 `sectPr` 里。
+
 ## 没做的
 
 - 写成修订（`track`）；要先看用 `check_only`。

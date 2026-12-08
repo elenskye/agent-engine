@@ -1499,10 +1499,10 @@ tell application "Microsoft Word"
   set n to count of fields of d
   repeat with i from 1 to n
     set f to field i of d
-    set before to content of result range of f
+    set oldText to content of result range of f
     update field f
-    set after to content of result range of f
-    set out to out & (field type of f as text) & tab & before & tab & after & linefeed
+    set newText to content of result range of f
+    set out to out & (field type of f as text) & tab & oldText & tab & newText & linefeed
   end repeat
   return out
 end tell
@@ -1534,6 +1534,11 @@ end run"#;
                         continue;
                     }
                     n += 1;
+                    // 书签不在时的错误字照 Word 界面的语言写，引擎不知道：两边都是错误字就算对（decisions/0024）
+                    let error = |s: &str| s.starts_with("错误!") || s.starts_with("Error!");
+                    if error(before) && error(after) {
+                        continue;
+                    }
                     if before != after {
                         failed += 1;
                         println!("✗ {name}：{kind} 引擎写的「{before}」，Word 更新成「{after}」");
@@ -1898,7 +1903,7 @@ tell application "Microsoft Word"
   end repeat
   if not (exists document docName) then return "missing"
   set d to document docName
-  return ((count of hyperlinks of d) as text) & "," & ((count of fields of d) as text)
+  return ((count of hyperlink objects of d) as text) & "," & ((count of fields of d) as text)
 end tell
 end timeout
 end run"#;

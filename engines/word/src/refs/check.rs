@@ -457,7 +457,8 @@ pub(crate) fn verify(
                         hits.iter().all(|h| {
                             matches!(
                                 (h.result.as_str(), above),
-                                ("上方" | "above", true) | ("下方" | "below", false)
+                                ("上方" | "见上方" | "above", true)
+                                    | ("下方" | "见下方" | "below", false)
                             )
                         })
                     }

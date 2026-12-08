@@ -4,7 +4,7 @@
 
 Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理成正式的一节；下面按期记。
 
-### Word（第 8 期起，在 worktree 分支上做，Excel 的几期在下面各记各的）
+### Word（第 8 期起，每期在自己的 worktree 分支上做、做完合回 `main`；Excel 的几期在下面各记各的）
 
 #### 第 8 期：LaTeX 写成 Word 公式
 
@@ -78,6 +78,20 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - `Error` 多 `BadImage(String)`（`bad_image`）：穷举 `match` 的要补。App 收到 `bad_image` 时先把图转成 PNG 再调。
   - 两个新工具要接进 Agent 循环；`word_image` 的 `src` 经 `Ctx.files` 读，只能是调用方允许读的文件。
   - 工具数 14 → 16，`skills/engine-word/SKILL.md` 改了。
+
+#### 第 12 期：模板、学术写作的域
+
+站主定：三个新工具 `word_fill`、`word_note`、`word_ref`；引擎自己重算 `SEQ`、`REF`、`NOTEREF`、题注里 `STYLEREF` 的结果，Word 打开就是对的；`word_fill` 认 `{{key}}` 占位和区块、内容控件，也认「照第 N 段的样子」写一串行。决定 `engines/word/docs/decisions/0022`–`0025`，做法 `engines/word/docs/design.md` §12.13–§12.16。
+
+- **新工具 `word_fill`**（改，交回新文件）：`values` 填 `{{key}}`、`{{a.b}}`（正文、表格、页眉页脚、脚注尾注、文本框；拆在几个 run 里也认）、区块 `{{#key}}…{{/key}}` 和 `{{^key}}…{{/key}}`（一段里、跨段、表格行，按数组重复，可套）、内容控件（按 tag 再按标题：文字、复选框、下拉、组合框、日期、重复区）；没给值的留着列进 `unfilled`，给了没用上的列进 `unused`，`missing: empty` 填空。或 `lines`：把正文（或 `replace` 的范围）换成一串行，每行照模板第 `like` 段的样子（段落属性、`\t` 分列各列的字格式、`**粗**`、项目符号）。两种一次给一种。
+- **新工具 `word_note`**（改）：`add`（正文、表格格子的段里某几个字前后或段末，`kind: endnote` 写尾注）、`edit`（整条换字）、`delete`（连正文里的引用）。没有脚注部件、样式、`footnotePr` 就照 Word 默认补；结果给 Word 显示的号 `shown`。
+- **新工具 `word_ref`**（改）：`caption`（给已有的表、嵌入式图补题注）、`delete_caption`、`bookmark`、`delete_bookmark`、`cross_ref`（指向题注、书签、脚注；`show`：`label_number` 默认、`number`、`text`、`above_below`、`page`）、`link`、`edit_link`、`delete_link`（外部 http / https / mailto 或文档内书签）。
+- **域重算**（新模块 `fields`）：`SEQ`（`\s` 按章重编、`\r`、`\c`、`\h`、`\n`、阿拉伯 / 罗马 / 字母 / 中文数字）、题注里的 `STYLEREF`、`REF`（取字、`\r`、`\p`、`\h`）、`NOTEREF` 的结果按文档顺序算好，全文一起算（和 Word 的 F9 一样，手改过的域结果会被改回，列在 `data.fields`）。`word_table`、`word_image`、`word_math_edit`、`word_note`、`word_fill`、`word_ref` 写完都重算，插在中间不再提醒 F9。`PAGEREF`、`PAGE`、目录这类要排版的不算，提醒（第 13 期借 Word）。重算核对不过时交回没重算的文件并提醒 F9。
+- **`word_outline`**：多「题注」「书签」（不列隐藏的 `_` 开头的）「交叉引用」「超链接」四节和对应的 `data` 项；没有的不列，原来的输出不变。
+- **App 升级要改什么**（两个 App 现在的调用都不用改）：
+  - 新模块 `fill`（`FillArgs`、`apply`、`Filled`）、`notes`（`NoteOp`、`NoteKind`、`apply`、`NoteApplied`）、`refs`（`RefOp`、`apply`、`RefApplied`）、`fields`（`refresh`、`Refreshed`、`Change`、`Pending`、`bookmarks`、`insert`）。没有新的错误种类。
+  - `table_edit::TableApplied`、`images::ImageApplied`、`math` 的编辑结果、`caption::Built` 多了公开字段（`fields`、`field`）：直接构造这几个结构体的要补。
+  - 三个新工具要接进 Agent 循环；工具数 16 → 19，`skills/engine-word/SKILL.md` 改了。
 
 ### 第 1 期：地基和小项
 

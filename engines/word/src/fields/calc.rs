@@ -8,7 +8,7 @@
 //! - `STYLEREF n`（或样式名）：正文里往前找最近的 n 级标题（找不到往后找）；带 `\s`、`\t` 取编号去掉前后的字
 //!   （「第3章」→「3」），带 `\n`、`\r`、`\w` 取整个编号，都不带取标题的字。页眉页脚、脚注里的要排版才知道。
 //! - `REF 书签`：书签里的字（里面的域先算好）；`\n` 取所在段的编号，`\r`、`\w` 只算编号写着全部上级的（「%1.%2」），
-//!   `\t` 去掉编号前后的字，都去掉末尾的点；`\p` 加「上方 / 下方」（英文的段 above / below）。书签不在写 Word 的
+//!   `\t` 去掉编号前后的字，都去掉末尾的点；`\p` 加「上方 / 下方」（单用时中文写「见上方 / 见下方」，英文的段 above / below）。书签不在写 Word 的
 //!   「错误!未定义书签。」并提醒。
 //! - `NOTEREF 书签`：书签里第一个脚注、尾注引用的显示号（照 `footnotePr`、`endnotePr` 的格式、起始、每节重编；
 //!   每页重编的要排版才知道）。
@@ -627,10 +627,10 @@ fn note_numbers(m: &Model) -> HashMap<(StoryKind, i64), Result<String, String>> 
             .filter(|n| n.kind == kind && !n.copy && m.stories[n.story].kind == StoryKind::Body)
         {
             let sect = m.sections.get(n.sect).map(pick).unwrap_or_default();
+            // Word 只认分节里写的编号格式：`settings.xml` 里的 `numFmt` 不管（借 Word 实测，`decisions/0024`）
             let fmt = sect
                 .fmt
                 .clone()
-                .or(base.fmt.clone())
                 .unwrap_or_else(|| (if foot { "decimal" } else { "lowerRoman" }).into());
             let start = sect.start.or(base.start).unwrap_or(1);
             let restart = sect
@@ -867,7 +867,9 @@ fn reference_now(
         };
         let numbered = note || sw.has("n") || sw.has("r") || sw.has("w") || sw.has("t");
         text = match (numbered, here) {
-            (false, _) => word.to_string(),
+            // 单用时中文版 Word 写「见上方」「见下方」（借 Word 实测）
+            (false, true) => format!("见{word}"),
+            (false, false) => word.to_string(),
             (true, true) => format!("{text}{word}"),
             (true, false) => format!("{text} {word}"),
         };
