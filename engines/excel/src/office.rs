@@ -152,7 +152,7 @@ fn for_excel(bytes: &[u8], open: &Open<'_>, pages: bool, fresh: &[String]) -> Re
     let mut job = Repack::default();
     let rels = pkg.rels(&wb)?;
     let original = pkg.read(&wb)?.ok_or_else(crate::pkg::damaged)?;
-    let mut workbook = crate::edit::ooxml::recalc(&original);
+    let mut workbook = without_file_sharing(&crate::edit::ooxml::recalc(&original));
     if rels.iter().any(|r| r.kind == "externalLink") {
         workbook = links_never_update(&workbook);
     }
@@ -279,6 +279,44 @@ fn without_tags(xml: &str, name: &str, attr: &str, drop: impl Fn(&str) -> bool) 
     }
     out.push_str(&xml[done..]);
     out
+}
+
+/// 去掉 `fileSharing`（修改权限密码、建议只读）：Excel 打开时会为它弹框问密码或问只读。只动交给 Excel 的副本。
+/// 带命名空间前缀的（`<x:fileSharing`）也认。
+fn without_file_sharing(xml: &str) -> String {
+    let mut from = 0;
+    while let Some(i) = xml[from..].find("fileSharing") {
+        let i = from + i;
+        from = i + "fileSharing".len();
+        let Some(lt) = xml[..i].rfind('<') else {
+            continue;
+        };
+        let prefix = &xml[lt + 1..i];
+        if !(prefix.is_empty()
+            || prefix.strip_suffix(':').is_some_and(|p| {
+                !p.is_empty() && !p.contains(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            }))
+        {
+            continue;
+        }
+        if !xml[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+            continue;
+        }
+        let Some(gt) = xml[i..].find('>').map(|g| i + g) else {
+            break;
+        };
+        let end = if xml[..=gt].ends_with("/>") {
+            gt + 1
+        } else {
+            let close = format!("</{prefix}fileSharing>");
+            match xml[gt..].find(&close) {
+                Some(c) => gt + c + close.len(),
+                None => break,
+            }
+        };
+        return format!("{}{}", &xml[..lt], &xml[end..]);
+    }
+    xml.to_string()
 }
 
 /// 工作簿打开时不更新外部链接（`workbookPr` 的 `updateLinks="never"`）：不联网、不弹「更新链接」。
@@ -580,7 +618,7 @@ end run"#;
         {
             "ok" => Ok(()),
             _ => Err(Error::Excel(office::Error::Script(
-                "Excel 没能打开这份文件（可能要修复、要密码，或格式不认）。".into(),
+                "Excel 没能打开这份文件（可能要修复，或格式不认）：请用户在 Excel 里打开、另存一份再试。".into(),
             ))),
         }
     }
@@ -809,6 +847,58 @@ mod tests {
         let fresh = fresh_caches(&old, &new, &open);
         assert_eq!(fresh.len(), 2, "{fresh:?}");
         assert_eq!(flag(&new, &fresh), "1");
+    }
+
+    #[test]
+    fn the_copy_drops_file_sharing() {
+        assert_eq!(
+            without_file_sharing(
+                r#"<workbook><fileVersion appName="xl"/><fileSharing readOnlyRecommended="1" userName="甲" algorithmName="SHA-512" hashValue="x" saltValue="y" spinCount="100000"/><workbookPr/></workbook>"#
+            ),
+            r#"<workbook><fileVersion appName="xl"/><workbookPr/></workbook>"#
+        );
+        assert_eq!(
+            without_file_sharing(
+                r#"<x:workbook><x:fileSharing reservationPassword="CC3D"></x:fileSharing><x:workbookPr/></x:workbook>"#
+            ),
+            r#"<x:workbook><x:workbookPr/></x:workbook>"#
+        );
+        let plain = r#"<workbook><workbookPr/><definedNames><definedName name="fileSharing">1</definedName></definedNames></workbook>"#;
+        assert_eq!(without_file_sharing(plain), plain);
+        #[cfg(feature = "samples")]
+        {
+            let budget = crate::samples::budget_xlsx();
+            let pkg = Package::open(&budget, u64::MAX).unwrap();
+            let wb = pkg.read("xl/workbook.xml").unwrap().unwrap();
+            let at = wb
+                .find("<workbookPr")
+                .or_else(|| wb.find("<sheets"))
+                .unwrap();
+            let shared = format!(
+                "{}<fileSharing readOnlyRecommended=\"1\"/>{}",
+                &wb[..at],
+                &wb[at..]
+            );
+            let mut job = Repack::default();
+            job.replaced.insert("xl/workbook.xml".into(), shared);
+            let marked = repack(&budget, job, None).unwrap();
+            let out = for_excel(&marked, &Open::new("b.xlsx"), false, &[]).unwrap();
+            let pkg = Package::open(&out, u64::MAX).unwrap();
+            assert!(
+                !pkg.read("xl/workbook.xml")
+                    .unwrap()
+                    .unwrap()
+                    .contains("fileSharing")
+            );
+            // 交回的文件不动：只有副本去掉
+            let pkg = Package::open(&marked, u64::MAX).unwrap();
+            assert!(
+                pkg.read("xl/workbook.xml")
+                    .unwrap()
+                    .unwrap()
+                    .contains("fileSharing")
+            );
+        }
     }
 
     #[test]

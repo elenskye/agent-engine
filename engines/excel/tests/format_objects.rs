@@ -830,3 +830,50 @@ fn counts_and_drop_down_settings_are_checked() {
         v,
     );
 }
+
+#[test]
+fn cell_rules_compare_dates_by_serial_and_keep_a_way_to_compare_text() {
+    let data = book(
+        &[
+            row(1, "", &[s("A1", "日期")]),
+            row(2, "", &[n("A2", "46023")]),
+        ],
+        "",
+        "",
+    );
+    // 日期样子的值写成序号（1900 起算，2026-01-01 = 46023）；预览照写日期
+    let v = json!({"conditional": [{"range": "A2:A9", "type": "cell", "operator": "<", "value": "2026-01-01", "bold": true}]});
+    let (out, preview, _) = run(&data, v.clone());
+    assert!(preview[0].contains("< 2026-01-01"), "{preview:?}");
+    let xml = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("<formula>46023</formula>"), "{xml}");
+    // 写坏（仍照字写）的输出核对不过
+    caught(
+        &data,
+        &swapped(
+            &out,
+            "xl/worksheets/sheet1.xml",
+            "<formula>46023</formula>",
+            "<formula>\"2026-01-01\"</formula>",
+        ),
+        v,
+    );
+    // 改值也一样；between 两头都换
+    let (out2, preview2, _) = run(
+        &out,
+        json!({"conditional": [{"rule": 1, "operator": "between", "value": "2026-01-01", "value2": "2026-01-31"}]}),
+    );
+    assert!(preview2[0].contains("2026-01-31"), "{preview2:?}");
+    let xml2 = part(&out2, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml2.contains("<formula>46023</formula><formula>46053</formula>"),
+        "{xml2}"
+    );
+    // 想按字比：写 ="…"
+    let (out3, _, _) = run(
+        &data,
+        json!({"conditional": [{"range": "A2:A9", "type": "cell", "operator": "=", "value": "=\"2026-01-01\"", "bold": true}]}),
+    );
+    let xml3 = part(&out3, "xl/worksheets/sheet1.xml");
+    assert!(xml3.contains("<formula>\"2026-01-01\"</formula>"), "{xml3}");
+}

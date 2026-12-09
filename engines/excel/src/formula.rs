@@ -92,6 +92,32 @@ pub(crate) fn with_names<T>(names: &[String], f: impl FnOnce() -> T) -> T {
     out
 }
 
+thread_local! {
+    /// 正在改的工作簿里的工作表（小写，照工作簿里的先后）：认跨几张表的引用（`一:三!A1`）包含哪几张。
+    static SHEETS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 在 `f` 里认跨几张表的引用时，`sheets` 是工作簿里工作表的先后。做完换回原来的（没给时一律认不出）。
+pub(crate) fn with_sheets<T>(sheets: &[String], f: impl FnOnce() -> T) -> T {
+    let sheets: Vec<String> = sheets.iter().map(|n| n.to_lowercase()).collect();
+    let old = SHEETS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), sheets));
+    let out = f();
+    SHEETS.with(|cell| *cell.borrow_mut() = old);
+    out
+}
+
+/// 跨几张表的引用 `span`（`一:三`，两头含在内、照工作簿里的先后）包含 `sheet` 吗；两头有认不出的交 `None`。
+pub(crate) fn span_holds(span: &str, sheet: &str) -> Option<bool> {
+    let (a, b) = span.split_once(':')?;
+    SHEETS.with(|cell| {
+        let all = cell.borrow();
+        let at = |n: &str| all.iter().position(|s| *s == n.trim().to_lowercase());
+        let (i, j) = (at(a)?, at(b)?);
+        let k = at(sheet)?;
+        Some((i.min(j)..=i.max(j)).contains(&k))
+    })
+}
+
 fn is_name(word: &str) -> bool {
     let word = word.to_lowercase();
     NAMES.with(|cell| cell.borrow().contains(&word))
@@ -174,7 +200,7 @@ pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
 
 /// 同 [`rewrite`]；`spans` 为真时跨好几张表的引用也交给 `f`（表名是 `Sheet1:Sheet3`），给只按位置挪、
 /// 不看表名的改写（复制、填充、排序、共享公式展开）用。
-fn rewrite_spans(formula: &str, f: &mut RefFn, spans: bool) -> Result<String, ()> {
+pub(crate) fn rewrite_spans(formula: &str, f: &mut RefFn, spans: bool) -> Result<String, ()> {
     let chars: Vec<char> = formula.chars().collect();
     let mut out = String::with_capacity(formula.len());
     let mut i = 0;

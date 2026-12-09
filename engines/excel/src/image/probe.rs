@@ -52,6 +52,82 @@ fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// JPEG 的拍摄方向（EXIF `Orientation`，0x0112）：在第一个帧头之前的 APP1 `Exif\0\0` 段里，TIFF 的 IFD0
+/// 找；大小端两种都认。没有、读不懂的交回 `None`。只读不转（`docs/decisions/0016`）。
+pub(crate) fn jpeg_orientation(b: &[u8]) -> Option<u16> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut i = 2;
+    loop {
+        if *b.get(i)? != 0xFF {
+            return None;
+        }
+        while *b.get(i)? == 0xFF {
+            i += 1;
+        }
+        let m = *b.get(i)?;
+        i += 1;
+        if m == 0x01 || (0xD0..=0xD7).contains(&m) {
+            continue;
+        }
+        if m == 0xD9
+            || m == 0xDA
+            || ((0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC))
+        {
+            return None;
+        }
+        let len = be16(b, i)? as usize;
+        if len < 2 {
+            return None;
+        }
+        if m == 0xE1 {
+            let seg = b.get(i + 2..i + len)?;
+            if let Some(tiff) = seg.strip_prefix(b"Exif\0\0")
+                && let Some(o) = tiff_orientation(tiff)
+            {
+                return Some(o);
+            }
+        }
+        i += len;
+    }
+}
+
+/// TIFF 头起的 IFD0 里 0x0112 的值（SHORT）。
+fn tiff_orientation(t: &[u8]) -> Option<u16> {
+    let big = match t.get(0..4)? {
+        b"MM\0*" => true,
+        b"II*\0" => false,
+        _ => return None,
+    };
+    let u16_at = |i: usize| -> Option<u16> {
+        let x = [*t.get(i)?, *t.get(i + 1)?];
+        Some(if big {
+            u16::from_be_bytes(x)
+        } else {
+            u16::from_le_bytes(x)
+        })
+    };
+    let u32_at = |i: usize| -> Option<u32> {
+        let x: [u8; 4] = t.get(i..i + 4)?.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(x)
+        } else {
+            u32::from_le_bytes(x)
+        })
+    };
+    let ifd = u32_at(4)? as usize;
+    let n = u16_at(ifd)? as usize;
+    for k in 0..n.min(512) {
+        let e = ifd + 2 + k * 12;
+        if u16_at(e)? == 0x0112 {
+            // 类型 3（SHORT），个数 1：值在值域的头两个字节
+            return (u16_at(e + 2)? == 3).then(|| u16_at(e + 8)).flatten();
+        }
+    }
+    None
+}
+
 pub(crate) fn probe(b: &[u8]) -> Probe {
     if b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return match (b.get(12..16), be32(b, 16), be32(b, 20)) {
@@ -135,5 +211,18 @@ mod tests {
             [Probe::Named("SVG"), Probe::Named("TIFF"), Probe::Unknown]
         );
         assert_eq!(probe(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2]), Probe::Unknown);
+    }
+
+    #[test]
+    fn jpeg_orientation_is_read_in_both_byte_orders() {
+        assert_eq!(jpeg_orientation(&samples::photo_jpeg()), None);
+        for big in [true, false] {
+            let b = samples::turned_jpeg(6, big);
+            assert_eq!(jpeg_orientation(&b), Some(6));
+            // 宽高照存的像素
+            assert_eq!(probe(&b), Probe::Image("jpeg", 64, 32));
+        }
+        assert_eq!(jpeg_orientation(&samples::turned_jpeg(1, true)), Some(1));
+        assert_eq!(jpeg_orientation(&samples::logo_png()), None);
     }
 }

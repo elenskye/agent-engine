@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::calc::{self, Calc, CalcAsk};
 use crate::edit::{self, Edit, EditResult, NewSheet};
 use crate::pages::{self, PagesAsk};
-use crate::{Book, Error, FindScope, Format, Limits, Office, Open, Read, sniff};
+use crate::{Book, Error, FindScope, Format, Limits, Office, Open, PivotInfo, Read, sniff};
 
 const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -295,23 +295,47 @@ impl<T> Recalc<T> {
     }
 }
 
-/// 读、找用的表格：写了 `recalc` 先借 Excel 重算，借不成就用原来的。
-fn book_for(
-    settings: &Settings,
-    args: &Value,
-    ctx: &Ctx<'_>,
-) -> Result<(Book, Option<Recalc<()>>), ToolError> {
+/// 读、找用的表格、借 Excel 怎么样了、原文件里等着刷新的透视表。
+type Loaded = (Book, Option<Recalc<()>>, Vec<PivotInfo>);
+
+/// 读、找用的表格：写了 `recalc` 先借 Excel 重算，借不成就用原来的。另交回原文件里等 Excel 打开时刷新的
+/// 透视表（借 Excel 时这些不刷新，重算出的那份里不再标着）。
+fn book_for(settings: &Settings, args: &Value, ctx: &Ctx<'_>) -> Result<Loaded, ToolError> {
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let book = Book::open(&bytes, &open).map_err(tool_error)?;
+    let stale = waiting_pivots(&book);
     if !args["recalc"].as_bool().unwrap_or(false) {
-        return Ok((book, None));
+        return Ok((book, None, stale));
     }
     Ok(
         match Recalc::of(calc::recalculated(&bytes, &open, settings.office, &[]))? {
-            Recalc::Done(fresh) => (fresh, Some(Recalc::Done(()))),
-            Recalc::Skipped(kind, why) => (book, Some(Recalc::Skipped(kind, why))),
+            Recalc::Done(fresh) => (fresh, Some(Recalc::Done(())), stale),
+            Recalc::Skipped(kind, why) => (book, Some(Recalc::Skipped(kind, why)), stale),
         },
     )
+}
+
+/// 设成 Excel 打开时刷新、还没刷新的透视表（格子是上次存的，可能是空的或旧的）。
+fn waiting_pivots(book: &Book) -> Vec<PivotInfo> {
+    book.pivots()
+        .into_iter()
+        .filter(|p| p.refresh_on_open)
+        .collect()
+}
+
+/// 说一句哪几张透视表等着刷新；读、算、出页图都不替用户刷新（借 Excel 时刷新可能弹框卡住）。
+fn waiting_note(pivots: &[&PivotInfo]) -> Option<String> {
+    if pivots.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = pivots
+        .iter()
+        .map(|p| format!("「{}」（表「{}」{}）", p.name, p.sheet, p.area))
+        .collect();
+    Some(format!(
+        "透视表{}设成 Excel 打开时刷新、还没刷新：格子是上次存的（可能是空的或旧的），引擎不替它刷新；要新的值请用户在 Excel 里打开、存一次。",
+        names.join("、")
+    ))
 }
 
 /// 结果里的原文包在 `<file-text>` 里；原文里的结束标记换掉，免得提前收尾。
@@ -385,10 +409,33 @@ fn excel_read(
             true,
         )
     })?;
-    let (book, recalc) = book_for(settings, args, ctx)?;
+    let (book, recalc, stale) = book_for(settings, args, ctx)?;
     let rows = book.read(&q).map_err(tool_error)?;
     ctx.cancel.check()?;
     let mut text = wrapped(&rows.text);
+    // 读的是等着刷新的透视表（按 table 读，或读的行列碰到它）时说一句
+    let hit: Vec<&PivotInfo> = stale
+        .iter()
+        .filter(|p| {
+            if !p.sheet.eq_ignore_ascii_case(&rows.sheet) {
+                return false;
+            }
+            if let Some(t) = &rows.table {
+                return t.eq_ignore_ascii_case(&p.name);
+            }
+            let top = p.area.first_row.saturating_sub(p.pages).max(1);
+            let rows_meet = rows.from <= p.area.last_row && rows.to.is_none_or(|to| to >= top);
+            let cols_meet = rows.columns.is_empty()
+                || rows
+                    .columns
+                    .iter()
+                    .any(|c| (p.area.first_col..=p.area.last_col).contains(c));
+            rows_meet && cols_meet
+        })
+        .collect();
+    if let Some(note) = waiting_note(&hit) {
+        text = wrapped(&format!("{note}\n{}", rows.text));
+    }
     if let Some(notice) = recalc.as_ref().and_then(Recalc::notice) {
         text = format!("{notice}\n{text}");
     }
@@ -433,7 +480,7 @@ fn excel_find(
         }
         scope.sheets = vec![sheet.to_owned()];
     }
-    let (book, recalc) = book_for(settings, args, ctx)?;
+    let (book, recalc, _) = book_for(settings, args, ctx)?;
     let found = book.find(&query, &scope).map_err(tool_error)?;
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
         (0, _) => {
@@ -695,6 +742,18 @@ fn excel_calc(
     };
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let c = calc::calc(&bytes, &open, settings.office, &ask).map_err(tool_error)?;
+    let stale = Book::open(&bytes, &open)
+        .map(|b| waiting_pivots(&b))
+        .unwrap_or_default();
+    let only = ask
+        .sheet
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let waiting: Vec<&PivotInfo> = stale
+        .iter()
+        .filter(|p| only.is_none_or(|s| s.eq_ignore_ascii_case(&p.sheet)))
+        .collect();
     let mut body = c.lines(false).join("\n");
     if c.truncated {
         body.push_str(&format!(
@@ -702,11 +761,14 @@ fn excel_calc(
             c.cells.len()
         ));
     }
-    let text = if c.cells.is_empty() {
+    let mut text = if c.cells.is_empty() {
         format!("{}。", c.summary())
     } else {
         format!("{}：\n{}", c.summary(), wrapped(&body))
     };
+    if let Some(note) = waiting_note(&waiting) {
+        text.push_str(&format!("\n{}", wrapped(&note)));
+    }
     let data = serde_json::to_value(&c).map_err(|_| ToolError::of("internal"))?;
     Ok(Output {
         text,
@@ -730,6 +792,9 @@ fn excel_pages(
     };
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let printed = pages::pages(&bytes, &open, settings.office, &ask).map_err(tool_error)?;
+    let stale = Book::open(&bytes, &open)
+        .map(|b| waiting_pivots(&b))
+        .unwrap_or_default();
     let counts: Vec<String> = printed
         .sheets
         .iter()
@@ -738,6 +803,18 @@ fn excel_pages(
     let mut body = format!("排出来：{}。", counts.join("，"));
     if printed.images.is_empty() {
         body.push_str("\n没有页图（这几张表是空的，没有要打印的）。");
+    }
+    let waiting: Vec<&PivotInfo> = stale
+        .iter()
+        .filter(|p| {
+            printed
+                .sheets
+                .iter()
+                .any(|s| s.sheet.eq_ignore_ascii_case(&p.sheet))
+        })
+        .collect();
+    if let Some(note) = waiting_note(&waiting) {
+        body.push_str(&format!("\n{note}"));
     }
     for im in &printed.images {
         body.push_str(&format!(

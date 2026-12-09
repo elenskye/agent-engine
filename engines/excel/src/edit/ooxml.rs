@@ -56,7 +56,7 @@ pub(crate) use fresh::{NewCells, recalc};
 pub(crate) use values::formula_for_file;
 
 use crate::edit::{Edit, EditResult, Fail, Item, Kind, NewSheet, Report};
-use crate::formula::{End, Ref, no_prefix, rewrite, translate, word_char};
+use crate::formula::{End, Ref, no_prefix, rewrite, rewrite_spans, translate, word_char};
 use crate::pkg::{CONTENT_TYPES, Package, Repack, dir_of, rels_of, repack};
 use crate::value::OFFSET_1904;
 use crate::xlsx::t_text;
@@ -91,7 +91,10 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
     }
     let workbook = workbook?;
     let names = workbook.names.clone();
-    crate::formula::with_names(&names, || edit_book(bytes, workbook, request, open))
+    let sheets: Vec<String> = workbook.sheets.iter().map(|s| s.name.clone()).collect();
+    crate::formula::with_names(&names, || {
+        crate::formula::with_sheets(&sheets, || edit_book(bytes, workbook, request, open))
+    })
 }
 
 /// 表名：认得出的写文件里的名字，认不出照写的。

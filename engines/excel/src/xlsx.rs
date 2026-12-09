@@ -486,16 +486,33 @@ impl Xlsx {
                     rel_fixed.push(Fixed::Comments);
                 }
                 // 旧式绘图（VML）里除了备注还有表单控件的，excel_edit 不增删行列。
+                // 备注的部件读不懂（改的一侧同一份读法 `objects::note_cells`、`vml_kinds`）也不能。
+                let has_comments = srels.iter().any(|r| r.kind == "comments" && !r.external);
+                let mut odd = false;
+                for r in srels.iter().filter(|r| r.kind == "comments" && !r.external) {
+                    if let Some(xml) = text(&r.target, "批注")?
+                        && crate::objects::note_cells(&xml).is_none()
+                    {
+                        odd = true;
+                    }
+                }
                 for r in srels
                     .iter()
                     .filter(|r| r.kind == "vmlDrawing" && !r.external)
                 {
-                    if let Some(vml) = text(&r.target, "绘图")?
-                        && has_form_control(&vml)
-                    {
-                        rel_fixed.push(Fixed::FormControl);
-                        break;
+                    if let Some(vml) = text(&r.target, "绘图")? {
+                        if has_form_control(&vml) {
+                            if !rel_fixed.contains(&Fixed::FormControl) {
+                                rel_fixed.push(Fixed::FormControl);
+                            }
+                        } else if has_comments && crate::objects::vml_kinds(&vml).is_none() {
+                            // 有备注时，读不懂的 VML 多半是备注的（页眉页脚的图片也用 VML，没有备注时不猜）
+                            odd = true;
+                        }
                     }
+                }
+                if odd {
+                    rel_fixed.push(Fixed::OddNotes);
                 }
                 let part = |kind: &str| {
                     srels

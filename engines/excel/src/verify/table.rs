@@ -781,6 +781,10 @@ fn side_formulas(xml: &str, chart: bool) -> Result<Vec<String>> {
         if !chart && local == "cfvo" && crate::xml::attr(&e, "type").as_deref() == Some("formula") {
             out.extend(crate::xml::attr(&e, "val"));
         }
+        // 超链接的位置（写法同公式，结构化引用跟着改名、删表格）
+        if !chart && local == "hyperlink" {
+            out.extend(crate::xml::attr(&e, "location"));
+        }
     }
     Ok(out)
 }
@@ -960,6 +964,7 @@ fn no_mentions(
                 }
                 "cfvo" => found.extend(crate::xml::attr(&e, "val")),
                 "worksheetSource" => found.extend(crate::xml::attr(&e, "name")),
+                "hyperlink" => found.extend(crate::xml::attr(&e, "location")),
                 _ => {}
             }
         }

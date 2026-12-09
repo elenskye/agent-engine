@@ -501,8 +501,9 @@ fn formula(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// 比的值：`=…` 是公式，像数的写成数，别的是带引号的字。
-fn cf_value(v: &str) -> Result<String, String> {
+/// 比的值：`=…` 是公式，像数的写成数，像日期的按工作簿的日期系统写成序号（同数据验证），
+/// 别的是带引号的字（要按字比日期样子的字写 `="2026-01-01"`）。
+fn cf_value(v: &str, date1904: bool) -> Result<String, String> {
     let t = v.trim();
     if t.is_empty() {
         return Err("value 是空的".into());
@@ -513,11 +514,42 @@ fn cf_value(v: &str) -> Result<String, String> {
     if t.parse::<f64>().is_ok_and(f64::is_finite) {
         return Ok(t.to_string());
     }
+    if let Some(x) = crate::value::parse_date(t) {
+        let x = if date1904 { x - crate::OFFSET_1904 } else { x };
+        if x < 0.0 {
+            return Err(format!("日期「{t}」太早"));
+        }
+        return Ok(crate::value::number_text(x));
+    }
     if t.chars().count() > 255 {
         return Err("值超过 255 个字".into());
     }
     crate::xml::text_ok(t).map_err(|e| format!("值{e}"))?;
     Ok(format!("\"{}\"", t.replace('"', "\"\"")))
+}
+
+/// 预览里把日期写成的序号换回请求里的日期（`值 < 46023` → `值 < 2026-01-01`），1900、1904 的说法一样。
+fn dates_shown(mut line: String, c: &Conditional, date1904: bool) -> String {
+    let mut from = 0;
+    for v in [&c.value, &c.value2].into_iter().flatten() {
+        let t = v.trim();
+        if t.starts_with('=') || t.parse::<f64>().is_ok() {
+            continue;
+        }
+        let Ok(serial) = cf_value(t, date1904) else {
+            continue;
+        };
+        if serial.starts_with('"') {
+            continue;
+        }
+        let needle = format!(" {serial}");
+        if let Some(i) = line[from..].find(&needle) {
+            let at = from + i + 1;
+            line.replace_range(at..at + serial.len(), t);
+            from = at + t.len();
+        }
+    }
+    line
 }
 
 /// 「包含」的公式：`NOT(ISERROR(SEARCH("字",B2)))`，B2 是范围左上角（照 Excel）。
@@ -682,6 +714,7 @@ fn new_rule(
     st: &mut StyleSheet,
     pfx: &str,
     base_dxf: Option<u32>,
+    date1904: bool,
 ) -> Result<Node, String> {
     let kind = c.kind.as_deref().unwrap_or("").trim();
     let ft = cf_type(kind).ok_or_else(|| {
@@ -698,9 +731,12 @@ fn new_rule(
             let op = c.operator.as_deref().ok_or("type=cell 要写 operator")?;
             let name = op_name(op).ok_or_else(|| format!("operator「{op}」认不出"))?;
             let two = matches!(name, "between" | "notBetween");
-            formulas.push(cf_value(c.value.as_deref().ok_or("type=cell 要写 value")?)?);
+            formulas.push(cf_value(
+                c.value.as_deref().ok_or("type=cell 要写 value")?,
+                date1904,
+            )?);
             match (two, &c.value2) {
-                (true, Some(v)) => formulas.push(cf_value(v)?),
+                (true, Some(v)) => formulas.push(cf_value(v, date1904)?),
                 (true, None) => return Err(format!("{op} 要写 value2（另一头）")),
                 (false, Some(_)) => return Err(format!("{op} 不用 value2")),
                 (false, None) => {}
@@ -791,6 +827,7 @@ fn edit_rule(
     areas: &[Area],
     range_changed: bool,
     st: &mut StyleSheet,
+    date1904: bool,
 ) -> Result<(), String> {
     let ft = old.kind.as_str();
     let allowed = fields_of(ft);
@@ -811,12 +848,12 @@ fn edit_rule(
             };
             let two = matches!(name.as_str(), "between" | "notBetween");
             let mut fs = vec![match &c.value {
-                Some(v) => cf_value(v)?,
+                Some(v) => cf_value(v, date1904)?,
                 None => old.formulas.first().cloned().ok_or("要写 value")?,
             }];
             if two {
                 fs.push(match &c.value2 {
-                    Some(v) => cf_value(v)?,
+                    Some(v) => cf_value(v, date1904)?,
                     None => old
                         .formulas
                         .get(1)
@@ -943,6 +980,7 @@ pub(super) fn conditional(
     pfx: &str,
     at: &str,
     said: &mut Said,
+    date1904: bool,
 ) -> Option<CfPlan> {
     let rules = &ex.objects.conditional;
     // 和扩展里的规则配对的主规则（Excel 2010 起的数据条）：交回配对的编号。
@@ -1030,11 +1068,17 @@ pub(super) fn conditional(
                     );
                     continue;
                 }
-                match new_rule(c, &areas, next, st, pfx, None) {
+                match new_rule(c, &areas, next, st, pfx, None, date1904) {
                     Ok(r) => {
                         next += 1;
                         let sqref = sqref_of(&areas);
-                        said.done(j, format!("{at}新加条件格式：{}", describe(&r, st, &sqref)));
+                        said.done(
+                            j,
+                            format!(
+                                "{at}新加条件格式：{}",
+                                dates_shown(describe(&r, st, &sqref), c, date1904)
+                            ),
+                        );
                         let mut b =
                             node(&format!("<{pfx}conditionalFormatting sqref=\"{sqref}\"/>"));
                         b.kids.push(Kid::El(r));
@@ -1160,22 +1204,29 @@ pub(super) fn conditional(
                 };
                 let priority = old.priority.map(|p| p as u32);
                 let result = if c.kind.is_some() {
-                    new_rule(c, &areas, priority.unwrap_or(0) + k, st, pfx, old.dxf).map(
-                        |mut nr| {
-                            if priority.is_none() {
-                                nr.unset("priority");
-                            }
-                            if c.stop.is_none() && old.stop {
-                                nr.set("stopIfTrue", "1");
-                            }
-                            nr
-                        },
+                    new_rule(
+                        c,
+                        &areas,
+                        priority.unwrap_or(0) + k,
+                        st,
+                        pfx,
+                        old.dxf,
+                        date1904,
                     )
+                    .map(|mut nr| {
+                        if priority.is_none() {
+                            nr.unset("priority");
+                        }
+                        if c.stop.is_none() && old.stop {
+                            nr.set("stopIfTrue", "1");
+                        }
+                        nr
+                    })
                 } else {
                     let changed = new_areas
                         .as_ref()
                         .is_some_and(|a| sqref_of(a) != sqref_of(&old_areas));
-                    edit_rule(&mut r, old, c, &areas, changed, st).map(|_| r)
+                    edit_rule(&mut r, old, c, &areas, changed, st, date1904).map(|_| r)
                 };
                 match result {
                     Ok(r) => {
@@ -1183,7 +1234,7 @@ pub(super) fn conditional(
                             j,
                             format!(
                                 "{at}第 {n} 条条件格式改成：{}",
-                                describe(&r, st, &sqref_of(&areas))
+                                dates_shown(describe(&r, st, &sqref_of(&areas)), c, date1904)
                             ),
                         );
                         changes.insert(n, (false, Some(r), new_areas));

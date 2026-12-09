@@ -168,13 +168,12 @@ fn filters_validations_and_rules_store_the_files_own_serials() {
         &numbers_in(&a, "<formula1>", "</formula1>"),
         &numbers_in(&b, "<formula1>", "</formula1>"),
     );
-    // 条件格式按格子的值比时，日期样子的值照文字写（两份一样，和起算无关）。
-    let rule = |x: &str| {
-        let at = x.find("<conditionalFormatting").unwrap();
-        let end = x.find("</conditionalFormatting>").unwrap();
-        x[at..end].to_string()
-    };
-    assert_eq!(rule(&a), rule(&b));
+    // 条件格式按格子的值比时，日期样子的值也写成各自起算的序号。
+    shifted(
+        &numbers_in(&a, "<formula>", "</formula>"),
+        &numbers_in(&b, "<formula>", "</formula>"),
+    );
+    assert!(a.contains("<formula>46023</formula>"), "{a}");
 }
 
 #[test]

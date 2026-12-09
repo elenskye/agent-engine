@@ -277,7 +277,8 @@ impl<'a> Ctx<'a> {
                 return Err(fail());
             }
         } else {
-            self.conditional(&old_objects, &new_objects, &cf)?;
+            let date1904 = self.book()?.date1904;
+            self.conditional(&old_objects, &new_objects, &cf, date1904)?;
             if ext_rest(a.tail.get("extLst"))? != ext_rest(b.tail.get("extLst"))? {
                 return Err(fail());
             }
@@ -338,6 +339,7 @@ impl<'a> Ctx<'a> {
         old: &SheetObjects,
         new: &SheetObjects,
         ops: &[&Conditional],
+        date1904: bool,
     ) -> Result<()> {
         let k = ops.iter().filter(|c| c.rule.is_none()).count() as i64;
         let canon = |mut r: CfRule, dxfs: &[Dxf]| -> CfRule {
@@ -368,7 +370,14 @@ impl<'a> Ctx<'a> {
             match c.rule {
                 None => {
                     let areas = areas_of(c.range.as_deref().ok_or_else(fail)?).ok_or_else(fail)?;
-                    adds.push(wanted(c, &areas, Some(adds.len() as i64 + 1), None, false)?);
+                    adds.push(wanted(
+                        c,
+                        &areas,
+                        Some(adds.len() as i64 + 1),
+                        None,
+                        false,
+                        date1904,
+                    )?);
                 }
                 Some(n) => {
                     edits.insert(n as usize, c);
@@ -389,9 +398,16 @@ impl<'a> Ctx<'a> {
                         Some(x) => areas_of(x).ok_or_else(fail)?,
                         None => pieces(&r.sqref),
                     };
-                    rest.push(wanted(c, &areas, priority, r.own_dxf.clone(), r.stop)?);
+                    rest.push(wanted(
+                        c,
+                        &areas,
+                        priority,
+                        r.own_dxf.clone(),
+                        r.stop,
+                        date1904,
+                    )?);
                 }
-                Some(c) => rest.push(edited(r, c, priority)?),
+                Some(c) => rest.push(edited(r, c, priority, date1904)?),
                 None => rest.push(CfRule { priority, ..r }),
             }
         }
@@ -769,14 +785,17 @@ fn defined_names(xml: &str) -> Option<(String, Vec<(String, Option<String>, bool
     Some((rest, out))
 }
 
-/// 条件格式的值：`=…` 是公式，像数的写成数，别的是带引号的字。
-fn value_formula(v: &str) -> String {
+/// 条件格式的值：`=…` 是公式，像数的写成数，像日期的是工作簿日期系统里的序号，别的是带引号的字。
+fn value_formula(v: &str, date1904: bool) -> String {
     let t = v.trim();
     if t.starts_with('=') {
         return norm(t);
     }
     if t.parse::<f64>().is_ok_and(f64::is_finite) {
         return t.to_string();
+    }
+    if let Some(s) = crate::value::parse_date(t) {
+        return crate::value::number_text(if date1904 { s - crate::OFFSET_1904 } else { s });
     }
     format!("\"{}\"", t.replace('"', "\"\""))
 }
@@ -833,6 +852,7 @@ fn wanted(
     priority: Option<i64>,
     base: Option<Dxf>,
     stop: bool,
+    date1904: bool,
 ) -> Result<CfRule> {
     let kind = c.kind.as_deref().ok_or_else(fail)?.trim();
     let mut r = CfRule {
@@ -850,10 +870,12 @@ fn wanted(
                     .ok_or_else(fail)?
                     .into(),
             );
-            r.formulas
-                .push(value_formula(c.value.as_deref().ok_or_else(fail)?));
+            r.formulas.push(value_formula(
+                c.value.as_deref().ok_or_else(fail)?,
+                date1904,
+            ));
             if let Some(v) = &c.value2 {
-                r.formulas.push(value_formula(v));
+                r.formulas.push(value_formula(v, date1904));
             }
         }
         "text" => {
@@ -899,7 +921,7 @@ fn wanted(
 }
 
 /// 没给 `type` 的改：给了的字段换掉，别的照旧。
-fn edited(mut r: CfRule, c: &Conditional, priority: Option<i64>) -> Result<CfRule> {
+fn edited(mut r: CfRule, c: &Conditional, priority: Option<i64>, date1904: bool) -> Result<CfRule> {
     r.priority = priority;
     let old_areas = pieces(&r.sqref);
     let areas = match &c.range {
@@ -915,13 +937,13 @@ fn edited(mut r: CfRule, c: &Conditional, priority: Option<i64>) -> Result<CfRul
             }
             let two = matches!(r.operator.as_deref(), Some("between" | "notBetween"));
             let first = match &c.value {
-                Some(v) => value_formula(v),
+                Some(v) => value_formula(v, date1904),
                 None => r.formulas.first().cloned().ok_or_else(fail)?,
             };
             let mut fs = vec![first];
             if two {
                 fs.push(match &c.value2 {
-                    Some(v) => value_formula(v),
+                    Some(v) => value_formula(v, date1904),
                     None => r.formulas.get(1).cloned().ok_or_else(fail)?,
                 });
             }

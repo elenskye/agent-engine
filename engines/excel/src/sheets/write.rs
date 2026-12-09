@@ -736,7 +736,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     let mut replaced: HashMap<String, String> = patched;
     if let Some(app) = &app_path
         && let Some(xml) = pkg.read(app)?
-        && let Some(new) = app_xml(&xml, entries, &layout)
+        && let Some(new) = app_xml(&xml, entries, &layout, &existing, &name_plan)
     {
         replaced.insert(app.clone(), new);
     }
@@ -2078,7 +2078,13 @@ fn edit_list(
 
 /// docProps/app.xml 里的表名清单跟着改。认不出的结构就把清单整个去掉（它们可有可无，Excel 存的时候会重写）。
 /// 没变交 `None`。
-fn app_xml(xml: &str, entries: &[Entry], layout: &Layout) -> Option<String> {
+fn app_xml(
+    xml: &str,
+    entries: &[Entry],
+    layout: &Layout,
+    names: &[names::Existing],
+    name_plan: &NamePlan,
+) -> Option<String> {
     #[derive(Default)]
     struct Spot {
         whole: (usize, usize),
@@ -2196,43 +2202,61 @@ fn app_xml(xml: &str, entries: &[Entry], layout: &Layout) -> Option<String> {
     for (label, n) in &pairs {
         let part = &titles.values[at..at + n];
         at += n;
-        let list: Vec<String> =
-            if !part.is_empty() && part.iter().all(|t| work.contains(t.as_str())) {
-                layout
-                    .sheets
-                    .iter()
-                    .filter(|s| !is_chart(s))
-                    .map(|s| s.name.clone())
-                    .collect()
-            } else if !part.is_empty() && part.iter().all(|t| chart.contains(t.as_str())) {
-                layout
-                    .sheets
-                    .iter()
-                    .filter(|s| is_chart(s))
-                    .map(|s| s.name.clone())
-                    .collect()
-            } else {
-                // 名称一类：`表!Print_Area`
-                part.iter()
-                    .filter(|t| {
-                        !refs::scan(t).prefixes.iter().any(|p| {
-                            p.names.iter().any(|n| {
-                                old_index
-                                    .get(&key(n))
-                                    .is_some_and(|i| layout.deleted.contains(i))
-                            })
-                        })
-                    })
-                    .map(|t| {
-                        refs::renamed(t, &|n| {
+        let list: Vec<String> = if !part.is_empty()
+            && part.iter().all(|t| work.contains(t.as_str()))
+        {
+            layout
+                .sheets
+                .iter()
+                .filter(|s| !is_chart(s))
+                .map(|s| s.name.clone())
+                .collect()
+        } else if !part.is_empty() && part.iter().all(|t| chart.contains(t.as_str())) {
+            layout
+                .sheets
+                .iter()
+                .filter(|s| is_chart(s))
+                .map(|s| s.name.clone())
+                .collect()
+        } else {
+            // 名称一类：`表!Print_Area`、`汇总!税率`。删了的表、删了的名称去掉；名称改名、表改名跟着换
+            part.iter()
+                .filter(|t| {
+                    !refs::scan(t).prefixes.iter().any(|p| {
+                        p.names.iter().any(|n| {
                             old_index
                                 .get(&key(n))
-                                .and_then(|i| layout.renamed.get(i).cloned())
+                                .is_some_and(|i| layout.deleted.contains(i))
                         })
-                        .unwrap_or_else(|| t.clone())
                     })
-                    .collect()
-            };
+                })
+                .filter(|t| {
+                    !app_name(t, entries, names).is_some_and(|k| name_plan.deleted.contains(&k))
+                })
+                .map(|t| {
+                    let t =
+                        match app_name(t, entries, names).and_then(|k| name_plan.renamed.get(&k)) {
+                            Some(new) => {
+                                let (head, _) =
+                                    t.rsplit_once('!').map_or(("", t.as_str()), |(h, n)| (h, n));
+                                let new = new.strip_prefix("_xlnm.").unwrap_or(new);
+                                if head.is_empty() {
+                                    new.to_string()
+                                } else {
+                                    format!("{head}!{new}")
+                                }
+                            }
+                            None => t.clone(),
+                        };
+                    refs::renamed(&t, &|n| {
+                        old_index
+                            .get(&key(n))
+                            .and_then(|i| layout.renamed.get(i).cloned())
+                    })
+                    .unwrap_or(t)
+                })
+                .collect()
+        };
         if !list.is_empty() {
             new_pairs.push((label.clone(), list));
         }
@@ -2284,6 +2308,32 @@ fn app_xml(xml: &str, entries: &[Entry], layout: &Layout) -> Option<String> {
         out.replace_range(a..b, &text);
     }
     Some(out)
+}
+
+/// app.xml 名称一类里的一项（`'预算 表'!Print_Area`、`汇总!税率`、`合计格`）是第几个定义的名称：名字照工作簿里的
+/// （内置的去掉 `_xlnm.` 写），带表名前缀的是那张表的局部名称。认不出交 `None`。
+fn app_name(title: &str, entries: &[Entry], names: &[names::Existing]) -> Option<usize> {
+    let (sheet, name) = match title.rsplit_once('!') {
+        Some((h, n)) => {
+            let h = h.trim();
+            let h = h
+                .strip_prefix('\'')
+                .and_then(|x| x.strip_suffix('\''))
+                .map_or_else(|| h.to_string(), |x| x.replace("\'\'", "\'"));
+            (Some(h), n)
+        }
+        None => (None, title),
+    };
+    let want = key(name.trim());
+    names.iter().position(|n| {
+        let k = key(&n.name);
+        let same = k == want || k.strip_prefix("_xlnm.").is_some_and(|b| b == want);
+        same && match (&sheet, n.local) {
+            (Some(s), Some(i)) => entries.get(i).is_some_and(|e| key(&e.name) == key(s)),
+            (None, None) => true,
+            _ => false,
+        }
+    })
 }
 
 #[cfg(test)]

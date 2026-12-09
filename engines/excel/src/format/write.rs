@@ -1093,7 +1093,7 @@ fn plan_objects(
             .map(|&k| &request.conditional[k])
             .collect();
         let mut said = Said::default();
-        let cf = objects::conditional(&ops, ex, styles, &pfx, at, &mut said);
+        let cf = objects::conditional(&ops, ex, styles, &pfx, at, &mut said, date1904);
         said.into(report, "conditional", &plan.conditional, name, |k| {
             cf_at(&request.conditional[k])
         });

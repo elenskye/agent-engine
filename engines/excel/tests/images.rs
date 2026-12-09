@@ -24,6 +24,8 @@ fn files() -> HashMap<String, Result<Vec<u8>, String>> {
     m.insert("img/square.png".into(), Ok(samples::square_png()));
     m.insert("img/photo.jpeg".into(), Ok(samples::photo_jpeg()));
     m.insert("img/dot.gif".into(), Ok(samples::dot_gif()));
+    m.insert("img/turned.jpeg".into(), Ok(samples::turned_jpeg(6, false)));
+    m.insert("img/upright.jpeg".into(), Ok(samples::turned_jpeg(1, true)));
     for (name, b) in samples::other_images() {
         m.insert(name.replace("images/", "img/"), Ok(b));
     }
@@ -144,6 +146,39 @@ fn gallery_lists_three_images() {
     assert_eq!(v["at"], json!("H35"));
     assert!(v.get("grouped").is_none() && v.get("linked").is_none());
     assert!(images(&gallery(), "散点").is_empty());
+}
+
+#[test]
+fn photos_with_an_orientation_are_flagged_not_turned() {
+    let source = samples::budget_xlsx();
+    let r = req(json!({ "add": [
+        { "sheet": "预算 表", "path": "img/turned.jpeg", "at": "G1" },
+        { "sheet": "预算 表", "path": "img/upright.jpeg", "at": "G9" },
+    ] }));
+    let (out, result) = ok(&source, &r);
+    let turned: Vec<&String> = result
+        .warnings
+        .iter()
+        .filter(|w| w.contains("带拍摄方向"))
+        .collect();
+    assert_eq!(turned.len(), 1, "{:?}", result.warnings);
+    assert!(turned[0].contains("turned.jpeg"), "{turned:?}");
+    // 宽高照存的像素，不转
+    assert!(
+        result.preview[0].contains("JPEG 64×32 像素") && result.preview[0].contains("显示 64×32"),
+        "{:?}",
+        result.preview
+    );
+    assert_eq!(images(&out, "预算 表").len(), 2);
+    // 替换成带方向的也提醒
+    let r =
+        req(json!({ "replace": [{ "sheet": "预算 表", "image": 2, "path": "img/turned.jpeg" }] }));
+    let (_, result) = ok(&out, &r);
+    assert!(
+        result.warnings.iter().any(|w| w.contains("带拍摄方向")),
+        "{:?}",
+        result.warnings
+    );
 }
 
 #[test]

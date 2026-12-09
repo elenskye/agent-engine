@@ -237,7 +237,9 @@ pub(super) fn check(
         .filter_map(|(area, url, loc, tip, display)| {
             let (r1, r2) = ends(rows, area.1, area.3)?;
             let (c1, c2) = ends(cols, area.0, area.2)?;
-            let loc = loc.map(|l| location_key(&moved(&l, plan, &here)));
+            // 改列名时位置里的结构化引用跟着改
+            let loc =
+                loc.map(|l| location_key(&plan.renamed(moved(&l, plan, &here), Some(name), None)));
             Some(((c1, r1, c2, r2), url, loc, tip, display))
         })
         .collect();

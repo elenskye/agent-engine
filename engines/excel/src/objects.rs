@@ -11,6 +11,30 @@ use crate::xml::unescape_text;
 use quick_xml::events::BytesStart;
 use serde::Serialize;
 
+/// comments 部件里每条备注的格子 (列, 行)，照文件里的先后；读不懂交 `None`。改的一侧（`edit/ooxml/legacy.rs`）
+/// 和概况（`Fixed::OddNotes`）用同一份。
+pub(crate) fn note_cells(xml: &str) -> Option<Vec<(u32, u32)>> {
+    let root = crate::xml::patch::parse(xml)?;
+    let mut all = vec![];
+    root.all("comment", &mut all);
+    all.iter()
+        .map(|c| c.attr("ref").and_then(crate::addr::parse_cell))
+        .collect()
+}
+
+/// VML 里每个 `x:ClientData` 的 `ObjectType`（`Note` 是备注，`Checkbox`、`Button`、`Drop` 这些是表单控件）；
+/// 读不懂交 `None`。
+pub(crate) fn vml_kinds(xml: &str) -> Option<Vec<String>> {
+    let root = crate::xml::patch::parse(xml)?;
+    let mut all = vec![];
+    root.all("ClientData", &mut all);
+    Some(
+        all.iter()
+            .map(|c| c.attr("ObjectType").unwrap_or("").to_string())
+            .collect(),
+    )
+}
+
 /// 颜色元素 → `#RRGGBB`；主题色、调色板里的写成「主题色 N」「颜色 N」。
 pub(crate) fn color_of(el: &El) -> Option<String> {
     if let Some(rgb) = el.attr("rgb") {

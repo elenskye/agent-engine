@@ -207,6 +207,46 @@ pub fn photo_jpeg() -> Vec<u8> {
     jpeg_gray(64, 32)
 }
 
+/// 带拍摄方向的 64×32 灰色 JPEG：SOI 后插一段 APP1 `Exif`，IFD0 里只有 Orientation（`big` 是大端的 TIFF）。
+pub fn turned_jpeg(orientation: u16, big: bool) -> Vec<u8> {
+    let w16 = |x: u16| {
+        if big {
+            x.to_be_bytes()
+        } else {
+            x.to_le_bytes()
+        }
+    };
+    let w32 = |x: u32| {
+        if big {
+            x.to_be_bytes()
+        } else {
+            x.to_le_bytes()
+        }
+    };
+    let mut tiff: Vec<u8> = if big {
+        b"MM\0*".to_vec()
+    } else {
+        b"II*\0".to_vec()
+    };
+    tiff.extend(w32(8));
+    tiff.extend(w16(1));
+    tiff.extend(w16(0x0112));
+    tiff.extend(w16(3));
+    tiff.extend(w32(1));
+    tiff.extend(w16(orientation));
+    tiff.extend([0, 0]);
+    tiff.extend(w32(0));
+    let mut seg = b"Exif\0\0".to_vec();
+    seg.extend(tiff);
+    let plain = photo_jpeg();
+    let mut out = plain[..2].to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(((seg.len() + 2) as u16).to_be_bytes());
+    out.extend(seg);
+    out.extend(&plain[2..]);
+    out
+}
+
 /// 16×16 的一色 GIF。
 pub fn dot_gif() -> Vec<u8> {
     gif(16, 16, [0xC0, 0x00, 0x00])

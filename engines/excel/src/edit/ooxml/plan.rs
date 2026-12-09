@@ -129,6 +129,15 @@ pub(crate) fn new_formula_ok(
     Ok(())
 }
 
+/// 表上第一个输入格合 `hit`（列, 行）的模拟运算表：(它的范围, 输入格)。
+fn data_table_input(s: &Sheet, hit: impl Fn(u32, u32) -> bool) -> Option<(String, String)> {
+    s.rows.iter().flat_map(|r| &r.cells).find_map(|c| {
+        let f = c.f.as_ref()?;
+        let (_, col, row) = f.inputs().into_iter().find(|(_, c, r)| hit(*c, *r))?;
+        Some((f.reference.clone().unwrap_or_default(), cell_name(col, row)))
+    })
+}
+
 /// 「3」或「3–5」。
 fn span_text(a: u32, b: u32, name: &dyn Fn(u32) -> String) -> String {
     if a == b {
@@ -762,6 +771,11 @@ impl Workbook {
         if vanishes(&s.tail, Shift::Delete(&[row])) {
             return Err(format!("第 {row} 行盖住了整段筛选或排序的范围，不能删"));
         }
+        if let Some((at, input)) = data_table_input(s, |_, r| r == row) {
+            return Err(format!(
+                "第 {row} 行有模拟运算表 {at} 的输入格 {input}，删了 Excel 会算错：先在 Excel 里改模拟运算表"
+            ));
+        }
         let before = s
             .rows
             .iter()
@@ -947,6 +961,11 @@ impl Workbook {
         }
         if vanishes(&s.tail, Shift::DeleteCols(&[col])) {
             return Err(format!("第 {name} 列盖住了整段筛选或排序的范围，不能删"));
+        }
+        if let Some((at, input)) = data_table_input(s, |c, _| c == col) {
+            return Err(format!(
+                "第 {name} 列有模拟运算表 {at} 的输入格 {input}，删了 Excel 会算错：先在 Excel 里改模拟运算表"
+            ));
         }
         Ok(Planned {
             label: format!("表「{}」删 {name} 列", s.name),

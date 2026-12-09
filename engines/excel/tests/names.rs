@@ -631,3 +631,67 @@ fn short_names_next_to_a_colon_are_names_not_columns() {
     let why = rejected(&source, &names(vec![delete("fee", "")]));
     assert!(why.contains("G2"), "{why}");
 }
+
+#[test]
+fn renamed_and_deleted_names_follow_in_app_xml() {
+    const APP: &str = "docProps/app.xml";
+    // 加一个没人用的局部名称「闲置」（只在「汇总」），app.xml 的名称一类也列上
+    let source = patched(
+        &samples::sheets_xlsx(),
+        "xl/workbook.xml",
+        "</definedNames>",
+        "<definedName name=\"闲置\" localSheetId=\"1\">汇总!$A$1</definedName></definedNames>",
+    );
+    let source = patched(
+        &source,
+        APP,
+        "<vt:i4>2</vt:i4></vt:variant></vt:vector></HeadingPairs>",
+        "<vt:i4>3</vt:i4></vt:variant></vt:vector></HeadingPairs>",
+    );
+    let source = patched(
+        &source,
+        APP,
+        "<vt:lpstr>汇总!税率</vt:lpstr>",
+        "<vt:lpstr>汇总!税率</vt:lpstr><vt:lpstr>汇总!闲置</vt:lpstr>",
+    );
+    let source = patched(
+        &source,
+        APP,
+        "vector size=\"7\" baseType=\"lpstr\"",
+        "vector size=\"8\" baseType=\"lpstr\"",
+    );
+    let (out, _) = ok(
+        &source,
+        &names(vec![rename("税率", "汇总", "费率"), delete("闲置", "汇总")]),
+    );
+    let app = part(&out, APP).unwrap();
+    assert!(app.contains("<vt:lpstr>汇总!费率</vt:lpstr>"), "{app}");
+    assert!(!app.contains("税率") && !app.contains("闲置"), "{app}");
+    assert!(
+        app.contains("<vt:lpstr>'预算 表'!Print_Area</vt:lpstr>"),
+        "{app}"
+    );
+    assert!(
+        app.contains("<vt:lpstr>命名范围</vt:lpstr></vt:variant><vt:variant><vt:i4>2</vt:i4>"),
+        "{app}"
+    );
+    assert!(
+        app.contains("vector size=\"7\" baseType=\"lpstr\""),
+        "{app}"
+    );
+    // 同一批改表名：名称和表名前缀都换
+    let (out, _) = ok(
+        &source,
+        &SheetEdit {
+            rename: vec![RenameSheet {
+                sheet: "汇总".into(),
+                to: "总表".into(),
+            }],
+            names: vec![rename("税率", "汇总", "费率")],
+            ..SheetEdit::default()
+        },
+    );
+    let app = part(&out, APP).unwrap();
+    assert!(app.contains("<vt:lpstr>总表!费率</vt:lpstr>"), "{app}");
+    assert!(app.contains("<vt:lpstr>总表!闲置</vt:lpstr>"), "{app}");
+}

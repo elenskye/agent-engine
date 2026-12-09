@@ -341,6 +341,9 @@ impl Sheet {
                         f.reference = Some(moved);
                         c.raw = None;
                     }
+                    if moved_inputs(f, m)? {
+                        c.raw = None;
+                    }
                 }
             }
         }
@@ -477,6 +480,9 @@ impl Sheet {
                         f.reference = Some(moved);
                         c.raw = None;
                     }
+                    if moved_inputs(f, m)? {
+                        c.raw = None;
+                    }
                 }
             }
         }
@@ -603,6 +609,34 @@ impl Sheet {
         out.push_str(&self.tail);
         out
     }
+}
+
+/// 模拟运算表的输入格跟着同一步挪（不挪的话 Excel 重算时拿别的格子当输入，静默算错）。有挪的交 `true`；
+/// 输入格被删掉、挪出上限的交 `Err`（规划时已拒绝删输入格，这里兜底）。
+fn moved_inputs(f: &mut Formula, m: Shift) -> Result<bool, String> {
+    let axis = m.axis();
+    let mut changed = false;
+    for (key, col, row) in f.inputs() {
+        let n = match axis {
+            Axis::Row => row,
+            Axis::Col => col,
+        };
+        let moved = m.one(n).filter(|x| *x <= axis.max()).ok_or_else(|| {
+            format!(
+                "模拟运算表的输入格 {} 被删掉或挪出了上限",
+                cell_name(col, row)
+            )
+        })?;
+        if moved != n {
+            let (c, r) = match axis {
+                Axis::Row => (col, moved),
+                Axis::Col => (moved, row),
+            };
+            f.set_input(key, c, r);
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 pub(super) fn cell_xml(p: &str, row: u32, c: &Cell) -> String {

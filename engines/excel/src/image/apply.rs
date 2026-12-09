@@ -36,9 +36,21 @@ struct File<'r> {
     format: &'static str,
     w: u32,
     h: u32,
+    /// JPEG 带拍摄方向（EXIF Orientation 2–8）。
+    turned: bool,
 }
 
 impl File<'_> {
+    /// 带拍摄方向时的提醒（不转正：宽高照存的像素算）。
+    fn turned_warning(&self) -> Option<String> {
+        self.turned.then(|| {
+            format!(
+                "图片 {} 带拍摄方向（手机照片常见），Excel 里可能是躺着或翻着的：要正的请先转正再插",
+                self.short()
+            )
+        })
+    }
+
     fn short(&self) -> &str {
         self.path.rsplit(['/', '\\']).next().unwrap_or(self.path)
     }
@@ -71,6 +83,8 @@ fn file<'r>(req: &'r ImageRequest, path: &'r str) -> Plain<File<'r>> {
             format,
             w,
             h,
+            turned: format == "jpeg"
+                && super::probe::jpeg_orientation(bytes).is_some_and(|o| (2..=8).contains(&o)),
         }),
         Probe::Named(kind) => Err(format!(
             "图片 {path} 是 {kind}（只认 PNG、JPEG、GIF）：请先转成 PNG 再插入"
@@ -543,7 +557,7 @@ fn plan_swap<'r>(
     };
     let d = on.drawing.as_ref().ok_or_else(damaged)?;
     let el = d.at(p.obj, &p.path).ok_or_else(damaged)?;
-    let mut warnings = vec![];
+    let mut warnings: Vec<String> = f.turned_warning().into_iter().collect();
     let head = format!("表「{sheet}」{label}换成 {}（{}）", f.short(), f.label());
     if el.path(&["blipFill", "srcRect"]).is_some_and(|s| {
         ["l", "t", "r", "b"]
@@ -663,7 +677,7 @@ fn plan_add<'r>(
         .filter(|s| !s.is_empty())
         .map(String::from);
     let head = format!("表「{sheet}」插入图片「{name}」：{}", f.label());
-    let mut warnings = vec![];
+    let mut warnings: Vec<String> = f.turned_warning().into_iter().collect();
     let (to, px, line) = match a.size {
         Some(s) => {
             if s.cols == 0 || s.rows == 0 {

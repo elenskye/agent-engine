@@ -18,28 +18,8 @@ pub(super) struct NoteParts {
     pub(super) threaded_cells: Vec<(u32, u32)>,
 }
 
-/// comments 部件里每条备注的格子 (列, 行)，照文件里的先后；读不懂交 `None`。
-pub(super) fn note_cells(xml: &str) -> Option<Vec<(u32, u32)>> {
-    let root = parse(xml)?;
-    let mut all = vec![];
-    root.all("comment", &mut all);
-    all.iter()
-        .map(|c| c.attr("ref").and_then(parse_addr))
-        .collect()
-}
-
-/// VML 里每个 `x:ClientData` 的 `ObjectType`（`Note` 是备注，`Checkbox`、`Button`、`Drop` 这些是表单控件）；
-/// 读不懂交 `None`。
-pub(super) fn vml_kinds(xml: &str) -> Option<Vec<String>> {
-    let root = parse(xml)?;
-    let mut all = vec![];
-    root.all("ClientData", &mut all);
-    Some(
-        all.iter()
-            .map(|c| c.attr("ObjectType").unwrap_or("").to_string())
-            .collect(),
-    )
-}
+// 读法和概况共用（概况据此标「读不懂的备注」）：`crate::objects`。
+pub(super) use crate::objects::{note_cells, vml_kinds};
 
 /// VML 里的备注框：直接带着 `ObjectType="Note"` 的 `x:ClientData` 的 `v:shape`（照先后）。
 pub(super) fn note_shapes(root: &Node) -> Vec<&Node> {

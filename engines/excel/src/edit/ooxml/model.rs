@@ -330,6 +330,40 @@ pub(super) fn read_children(r: &mut Reader<&[u8]>, xml: &str, c: &mut Cell) -> R
     }
 }
 
+impl Formula {
+    /// 模拟运算表（`t="dataTable"`）的输入格：(`r1`/`r2`, 列, 行)。Excel 记成同一张表上的格子；输入格被删过
+    /// （`del1`/`del2`）的不算。
+    pub(super) fn inputs(&self) -> Vec<(&'static str, u32, u32)> {
+        if self.kind != FKind::Table {
+            return vec![];
+        }
+        [("r1", "del1"), ("r2", "del2")]
+            .into_iter()
+            .filter(|(_, del)| !matches!(attr_in(&self.attrs, del), Some("1" | "true")))
+            .filter_map(|(key, _)| {
+                let at = attr_in(&self.attrs, key)?.replace('$', "");
+                let (c, r) = parse_addr(&at)?;
+                Some((key, c, r))
+            })
+            .collect()
+    }
+
+    /// 换掉输入格 `key`（`r1`/`r2`）的地址。
+    pub(super) fn set_input(&mut self, key: &str, col: u32, row: u32) {
+        let mut attrs = without_keys(&self.attrs, &[key]);
+        attrs.push_str(&format!(" {key}=\"{}\"", cell_name(col, row)));
+        self.attrs = attrs;
+    }
+}
+
+/// `raw_attrs` 写出的属性串（` a="1" b="2"`）里属性 `key` 的值。
+fn attr_in<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!(" {key}=\"");
+    let at = attrs.find(&pat)? + pat.len();
+    let end = attrs[at..].find('"')?;
+    Some(&attrs[at..at + end])
+}
+
 pub(super) fn formula_of(e: &BytesStart) -> Formula {
     let kind = match attr(e, "t").as_deref() {
         Some("shared") => FKind::Shared,

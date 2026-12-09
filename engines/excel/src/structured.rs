@@ -584,6 +584,8 @@ pub(crate) struct Spot {
 pub(crate) enum SpotKind {
     Cell,
     Rule,
+    /// 超链接的位置（`hyperlink@location`）。
+    Link,
     Table,
     Chart,
     Name,
@@ -596,6 +598,7 @@ impl Spot {
         match self.kind {
             SpotKind::Cell => format!("「{sheet}」{}", self.cell.as_deref().unwrap_or_default()),
             SpotKind::Rule => format!("「{sheet}」的条件格式或数据验证"),
+            SpotKind::Link => format!("「{sheet}」的超链接"),
             SpotKind::Table => format!(
                 "表格对象「{}」的计算列或汇总行",
                 self.own.as_deref().unwrap_or_default()
@@ -616,7 +619,7 @@ impl Spot {
         let at = |s: &Option<String>| s.clone().unwrap_or_default();
         let item = match self.kind {
             SpotKind::Cell => Item::new("", 0, Kind::Cell, sheet, at(&self.cell)),
-            SpotKind::Rule => Item::new("", 0, Kind::Range, sheet, ""),
+            SpotKind::Rule | SpotKind::Link => Item::new("", 0, Kind::Range, sheet, ""),
             SpotKind::Table => Item::new("", 0, Kind::Table, sheet, at(&self.own)),
             SpotKind::Chart => Item::new("", 0, Kind::Chart, sheet, ""),
             SpotKind::Name => Item::new("", 0, Kind::Name, sheet, at(&self.cell)),
@@ -636,7 +639,9 @@ impl Spot {
     pub(crate) fn here(&self) -> Here<'_> {
         Here {
             sheet: match self.kind {
-                SpotKind::Cell | SpotKind::Rule | SpotKind::Table => self.sheet.as_deref(),
+                SpotKind::Cell | SpotKind::Rule | SpotKind::Link | SpotKind::Table => {
+                    self.sheet.as_deref()
+                }
                 _ => None,
             },
             row: self.row(),
@@ -727,6 +732,7 @@ pub(crate) fn sweep(
             let (cell, kind) = match site {
                 Site::Cell(at) => (Some(at.clone()), SpotKind::Cell),
                 Site::Rule => (None, SpotKind::Rule),
+                Site::Link => (None, SpotKind::Link),
                 _ => return None,
             };
             let own = cell

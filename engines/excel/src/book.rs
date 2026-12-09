@@ -86,6 +86,8 @@ pub enum Fixed {
     Extension,
     /// 旧式绘图（VML）里的表单控件（复选框、按钮、下拉框……）：它们钉在格子上，增删行列时不跟着挪。1.2.0 加的。
     FormControl,
+    /// 读不懂的备注（comments 部件或备注的 VML 不是规整的 XML、格子写坏了）：增删行列、写备注都被拒。1.2.0 加的。
+    OddNotes,
 }
 
 impl Fixed {
@@ -97,6 +99,7 @@ impl Fixed {
             Fixed::Pivot => "连着切片器、日程表或数据透视图的数据透视表",
             Fixed::Extension => "扩展的条件格式等扩展内容",
             Fixed::FormControl => "表单控件",
+            Fixed::OddNotes => "读不懂的备注",
         }
     }
 }

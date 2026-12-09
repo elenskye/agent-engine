@@ -116,7 +116,9 @@ impl Shift<'_> {
     }
 }
 
-/// 平移公式对 `sheet` 的行号（或列号，看 `m`）的引用。`here` 是公式所在表。
+/// 平移公式对 `sheet` 的行号（或列号，看 `m`）的引用。`here` 是公式所在表。跨几张表的引用（`一:三!C5`）
+/// 不包含 `sheet` 时原样留着；包含它（两头也算）或认不出两头时交 `Err`：Excel 在其中一张表上增删行列时
+/// 不跟着改这种引用（`docs/decisions/0017`）。
 pub(super) fn shift_formula(
     formula: &str,
     here: &str,
@@ -126,7 +128,17 @@ pub(super) fn shift_formula(
     let axis = m.axis();
     let max = axis.max();
     let mut outside = false;
-    rewrite(formula, &mut |named, r| {
+    let mut span: Option<String> = None;
+    rewrite_spans(formula, &mut |named, r| {
+        if let Some(n) = named.filter(|n| n.contains(':')) {
+            return match crate::formula::span_holds(n, sheet) {
+                Some(false) => Ok(r.text()),
+                _ => {
+                    span = Some(n.to_string());
+                    Err(())
+                }
+            };
+        }
         if !named.unwrap_or(here).eq_ignore_ascii_case(sheet) {
             return Ok(r.text());
         }
@@ -155,9 +167,18 @@ pub(super) fn shift_formula(
             Ref::Rows(..) | Ref::Cols(..) => Some(r.text()),
         };
         text.ok_or_else(|| outside = true)
-    })
+    }, true)
     .map_err(|()| {
-        if outside {
+        if let Some(n) = &span {
+            let both = n.split_once(':').filter(|_| crate::formula::span_holds(n, sheet).is_some());
+            match both {
+                Some((a, b)) => format!(
+                    "跨几张表的引用「{a}」到「{b}」包含表「{sheet}」（Excel 在其中一张表上{}时不跟着改这种引用，请先改掉它）",
+                    axis.verb()
+                ),
+                None => format!("公式里有跨几张表的引用（{n}），认不出它包含哪些表"),
+            }
+        } else if outside {
             format!(
                 "新增{}会把引用移出 Excel 的{}数上限",
                 axis.unit(),
@@ -180,12 +201,16 @@ pub(super) fn grows_into(
     after: u32,
 ) -> bool {
     let mut hit = false;
-    let _ = rewrite(formula, &mut |named, r| {
-        if let Ref::Two(a, b) = r {
-            hit |= ends_at(named, here, target, pos, after, axis.of(a), axis.of(b));
-        }
-        Ok(r.text())
-    });
+    let _ = rewrite_spans(
+        formula,
+        &mut |named, r| {
+            if let Ref::Two(a, b) = r {
+                hit |= ends_at(named, here, target, pos, after, axis.of(a), axis.of(b));
+            }
+            Ok(r.text())
+        },
+        true,
+    );
     hit
 }
 
@@ -216,51 +241,68 @@ pub(super) fn grown_into(
     after: u32,
     count: u32,
 ) -> String {
-    rewrite(formula, &mut |named, r| {
-        Ok(match r {
-            Ref::Two(a, b) if ends_at(named, here, target, pos, after, axis.of(a), axis.of(b)) => {
-                if axis.of(a) > axis.of(b) {
-                    Ref::Two(axis.with(a, after + count), b)
-                } else {
-                    Ref::Two(a, axis.with(b, after + count))
+    rewrite_spans(
+        formula,
+        &mut |named, r| {
+            Ok(match r {
+                Ref::Two(a, b)
+                    if ends_at(named, here, target, pos, after, axis.of(a), axis.of(b)) =>
+                {
+                    if axis.of(a) > axis.of(b) {
+                        Ref::Two(axis.with(a, after + count), b)
+                    } else {
+                        Ref::Two(a, axis.with(b, after + count))
+                    }
+                    .text()
                 }
-                .text()
-            }
-            r => r.text(),
-        })
-    })
+                r => r.text(),
+            })
+        },
+        true,
+    )
     .unwrap_or_else(|_| formula.to_string())
 }
 
 /// 公式点到 `sheet` 了吗（认不出时按字面找表名，宁可多算）。
 pub(super) fn refers_to(formula: &str, sheet: &str) -> bool {
     let mut hit = false;
-    let parsed = rewrite(formula, &mut |named, r| {
-        hit |= named.is_some_and(|n| n.eq_ignore_ascii_case(sheet));
-        Ok(r.text())
-    });
+    let parsed = rewrite_spans(
+        formula,
+        &mut |named, r| {
+            hit |= named.is_some_and(|n| {
+                n.eq_ignore_ascii_case(sheet)
+                    || (n.contains(':') && crate::formula::span_holds(n, sheet) != Some(false))
+            });
+            Ok(r.text())
+        },
+        true,
+    );
     hit || (parsed.is_err() && formula.contains(sheet))
 }
 
 /// 检查公式是否直接引用自己。
 pub(super) fn names_itself(formula: &str, here: &str, col: u32, row: u32) -> bool {
     let mut hit = false;
-    let _ = rewrite(formula, &mut |named, r| {
-        if named.is_none_or(|n| n.eq_ignore_ascii_case(here)) {
-            hit |= match r {
-                Ref::One(e) => (e.col, e.row) == (col, row),
-                Ref::Two(a, b) => {
-                    col >= a.col.min(b.col)
-                        && col <= a.col.max(b.col)
-                        && row >= a.row.min(b.row)
-                        && row <= a.row.max(b.row)
-                }
-                Ref::Rows(a, b) => row >= a.0.min(b.0) && row <= a.0.max(b.0),
-                Ref::Cols(a, b) => col >= a.0.min(b.0) && col <= a.0.max(b.0),
-            };
-        }
-        Ok(r.text())
-    });
+    let _ = rewrite_spans(
+        formula,
+        &mut |named, r| {
+            if named.is_none_or(|n| n.eq_ignore_ascii_case(here)) {
+                hit |= match r {
+                    Ref::One(e) => (e.col, e.row) == (col, row),
+                    Ref::Two(a, b) => {
+                        col >= a.col.min(b.col)
+                            && col <= a.col.max(b.col)
+                            && row >= a.row.min(b.row)
+                            && row <= a.row.max(b.row)
+                    }
+                    Ref::Rows(a, b) => row >= a.0.min(b.0) && row <= a.0.max(b.0),
+                    Ref::Cols(a, b) => col >= a.0.min(b.0) && col <= a.0.max(b.0),
+                };
+            }
+            Ok(r.text())
+        },
+        true,
+    );
     hit
 }
 

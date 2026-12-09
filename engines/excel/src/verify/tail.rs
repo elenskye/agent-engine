@@ -58,6 +58,78 @@ fn rules(xml: &str) -> Result<Vec<Rule>> {
     }
 }
 
+/// 一张表上的模拟运算表（`<f t="dataTable">`）：(范围, 输入格 `r1`、`r2` 的 (列, 行))，按文件里的先后。
+type DataTable = ((u32, u32, u32, u32), Vec<(String, u32, u32)>);
+
+fn data_tables(xml: &str) -> Result<Vec<DataTable>> {
+    let mut out = vec![];
+    if !xml.contains("dataTable") {
+        return Ok(out);
+    }
+    let mut r = Reader::from_str(xml);
+    r.config_mut().check_end_names = false;
+    loop {
+        match r.read_event() {
+            Ok(Event::Empty(e) | Event::Start(e))
+                if e.local_name().as_ref() == "f"
+                    && attr(&e, "t").as_deref() == Some("dataTable") =>
+            {
+                let area = attr(&e, "ref")
+                    .and_then(|a| Area::parse(&a))
+                    .ok_or(Error::VerifyFailed)?
+                    .bounds();
+                let mut inputs = vec![];
+                for (key, del) in [("r1", "del1"), ("r2", "del2")] {
+                    if matches!(attr(&e, del).as_deref(), Some("1" | "true")) {
+                        continue;
+                    }
+                    if let Some(at) = attr(&e, key) {
+                        let (c, r) = crate::addr::parse_cell(&at.replace('$', ""))
+                            .ok_or(Error::VerifyFailed)?;
+                        inputs.push((key.to_string(), c, r));
+                    }
+                }
+                out.push((area, inputs));
+            }
+            Ok(Event::Eof) => return Ok(out),
+            Err(_) => return Err(Error::VerifyFailed),
+            _ => {}
+        }
+    }
+}
+
+/// 模拟运算表的范围和输入格都照整批的行列去向挪（输入格不跟着挪，Excel 重算时会拿别的格子当输入）。
+fn data_tables_follow(
+    old: &str,
+    new: &str,
+    rows: Option<&Rows>,
+    cols: Option<&Rows>,
+) -> Result<()> {
+    let one = |lines: Option<&Rows>, n: u32| ends(lines, n, n, false).map(|(x, _)| x);
+    let mut want = vec![];
+    for ((c1, r1, c2, r2), inputs) in data_tables(old)? {
+        // 整块删光的不再有；输入格被删的写入器该拒绝
+        let (Some((r1, r2)), Some((c1, c2))) =
+            (ends(rows, r1, r2, false), ends(cols, c1, c2, false))
+        else {
+            continue;
+        };
+        let inputs = inputs
+            .into_iter()
+            .map(|(k, c, r)| Some((k, one(cols, c)?, one(rows, r)?)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Error::VerifyFailed)?;
+        want.push(((c1, r1, c2, r2), inputs));
+    }
+    let mut got = data_tables(new)?;
+    want.sort();
+    got.sort();
+    if want != got {
+        return Err(Error::VerifyFailed);
+    }
+    Ok(())
+}
+
 /// 一个方向上 `a..=b` 这一段的去向；整段删光交 `None`。停在最后一行（列）的末端不动。`grow` 时停在加行
 /// （列）位置上的扩进新行（列）。
 pub(super) fn ends(lines: Option<&Rows>, a: u32, b: u32, grow: bool) -> Option<(u32, u32)> {
@@ -183,8 +255,10 @@ pub(super) fn compare_tails(
     if old_sheets.len() != new_sheets.len() {
         return Err(Error::VerifyFailed);
     }
+    // 改列名时超链接位置里的结构化引用跟着改，表尾不再一字不变
     let cells_only = plan.sheets.is_empty()
         && plan.cols.is_empty()
+        && plan.renames.is_empty()
         && request.links.is_empty()
         && request.notes.is_empty()
         && request.sort.is_empty();
@@ -264,7 +338,8 @@ pub(super) fn compare_tails(
                         Some((c1, r1, c2, r2))
                     })
                     .collect();
-                let location = location.map(|l| moved(&l, plan, &here));
+                let location =
+                    location.map(|l| plan.renamed(moved(&l, plan, &here), Some(name), None));
                 (!pieces.is_empty()).then_some((kind, pieces, location))
             })
             .collect();
@@ -286,6 +361,7 @@ pub(super) fn compare_tails(
                 })
         };
         super::rules::follow(old_tail, new_tail, name, plan, &kept)?;
+        data_tables_follow(&old_xml, &new_xml, rows, cols)?;
     }
     let both: Vec<_> = old_sheets
         .into_iter()

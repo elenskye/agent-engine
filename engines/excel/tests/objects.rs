@@ -181,3 +181,77 @@ fn other_samples_list_their_objects() {
     assert!(!text.contains("不能加行删行"), "{text}");
     assert!(text.contains("\n  备注：A1「一条批注」"), "{text}");
 }
+
+/// 换掉（没有就加上）包里的几个部件。
+fn with_parts(bytes: &[u8], changes: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let mut b = vec![];
+        f.read_to_end(&mut b).unwrap();
+        parts.push((f.name().unwrap().to_string(), b));
+    }
+    for (name, text) in changes {
+        match parts.iter_mut().find(|(n, _)| n == name) {
+            Some(p) => p.1 = text.as_bytes().to_vec(),
+            None => parts.push((name.to_string(), text.as_bytes().to_vec())),
+        }
+    }
+    let refs: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    samples::zipped(&refs)
+}
+
+#[test]
+fn unreadable_notes_show_in_the_outline_as_the_edit_refuses() {
+    const VML: &str = "xl/drawings/vmlDrawing1.vml";
+    let good_vml = "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><v:shape><x:ClientData ObjectType=\"Note\"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>";
+    let base = with_parts(&samples::markers_xlsx(), &[(VML, good_vml)]);
+    let open = Open::new("markers.xlsx");
+    let fixed = |b: &[u8]| Book::open(b, &open).unwrap().sheet("有批注").unwrap().fixed;
+    assert!(!fixed(&base).contains(&Fixed::OddNotes));
+    let add = serde_json::from_value::<engine_excel::edit::Edit>(json!({
+        "add_rows": [{ "sheet": "有批注", "after": 1, "rows": [["新"]] }]
+    }))
+    .unwrap();
+
+    // comments 部件截断一半、VML 里 <br> 没闭合：概况标出来，改的一侧拒绝，说法一致
+    let mut comments = String::new();
+    {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&base)).unwrap();
+        zip.by_name("xl/comments1.xml")
+            .unwrap()
+            .read_to_string(&mut comments)
+            .unwrap();
+    }
+    let half = &comments[..comments.len() / 2];
+    let broken_vml = good_vml.replace("<v:shape>", "<v:shape><br>");
+    for bad in [
+        with_parts(&base, &[("xl/comments1.xml", half)]),
+        with_parts(&base, &[(VML, &broken_vml)]),
+    ] {
+        let f = fixed(&bad);
+        assert!(f.contains(&Fixed::OddNotes), "{f:?}");
+        let label = Fixed::OddNotes.label();
+        assert_eq!(label, "读不懂的备注");
+        let o = Book::open(&bad, &open)
+            .unwrap()
+            .outline_sheet("有批注")
+            .unwrap();
+        assert!(o.text().contains(label), "{}", o.text());
+        let v = serde_json::to_value(&o).unwrap();
+        assert!(v.to_string().contains("odd_notes"), "{v}");
+        let refused = engine_excel::edit::edit(&bad, &open, &add).unwrap();
+        assert!(refused.bytes.is_none());
+        assert!(
+            refused.rejected.iter().any(|r| r.contains(label)),
+            "{:?}",
+            refused.rejected
+        );
+    }
+}
