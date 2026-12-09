@@ -2,7 +2,7 @@
   "name": "word_comment",
   "title": "改 Word 文档里的批注",
   "description": "在 Word 文档里加批注、回复批注、标已解决或重新打开、删批注，交回新文件。先用 word_read 拿段落编号和「批注 N」（列批注也用 word_read）。",
-  "details": "不改原文件，存到哪由用户定；正文的字一个不改。ops 每项一种：add 加批注：para、starts_with（这一段开头的几个字，照 word_read 抄；一定要写，没字的段写空字符串）、text（批注的字，\\n 分段）；quote 是批这一段里的哪几个字（照 word_read 原样抄，行内公式连 $…$ 一起抄；不写就批整段），occurrence 是 quote 在段里第几处（默认 1）。reply 回复：comment（word_read 列的「批注 N」的 N）、text；comment 指的是一条回复时，回到那条线程的原批注上；正文里没有引用的批注（只在脚注、页眉里，或没有引用）回复不了。resolve 标已解决：comment；done 写 false 是重新打开；标在线程的原批注上。delete 删：comment；删原批注连它的回复一起删，删回复只删它自己；正文里批注的起止和引用一起去掉；脚注、页眉里也有起止或引用的删不了（请用户在 Word 里删）。reply、resolve、delete 可以带 was（那条批注开头的几个字，照 word_read 抄），对不上就不改，防止编号变了改错。author 是新批注和回复的作者。能批的：正文的段、表格格子里的段；文本框、脚注尾注、页眉页脚里的，整段是目录、参考文献表这类域的，不能批；quote 不能跨进引文、域、内容控件里面（可以正好包住它们）；带修订的段，quote 落在修订里不行（请用户先接受或拒绝修订）。编号都按改之前的文档算：同一批里不能回复这一批新加的批注（它还没有编号，加完重新 word_read 再回复）；同一条批注上互相打架的（删了又回复、标两次）整次不做。加、删批注以后后面批注的编号会变，接着改之前重新 word_read。一处不行别的照做，结果里列出没做的和原因。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "details": "不改原文件，存到哪由用户定；正文的字一个不改。ops 每项一种：add 加批注：para、starts_with（这一段开头的几个字，照 word_read 抄；一定要写，没字的段写空字符串）、text（批注的字，\\n 分段）；quote 是批这一段里的哪几个字（照 word_read 原样抄，行内公式连 $…$ 一起抄；不写就批整段），occurrence 是 quote 在段里第几处（默认 1）。reply 回复：comment（word_read 列的「批注 N」的 N）、text；comment 指的是一条回复时，回到那条线程的原批注上；正文里没有引用的批注（只在脚注、页眉里，或没有引用）回复不了。resolve 标已解决：comment；done 写 false 是重新打开；标在线程的原批注上。delete 删：comment；删原批注连它的回复一起删，删回复只删它自己；正文里批注的起止和引用一起去掉；脚注、页眉里也有起止或引用的删不了（请用户在 Word 里删）。reply、resolve、delete 可以带 was（那条批注开头的几个字，照 word_read 抄），对不上就不改，防止编号变了改错。author 是新批注和回复的作者。能批的：正文的段、表格格子里的段；文本框、脚注尾注、页眉页脚里的，整段是目录、参考文献表这类域的，不能批；quote 不能跨进引文、域、内容控件里面（可以正好包住它们）；带修订的段，quote 落在修订里不行（请用户先接受或拒绝修订）。编号都按改之前的文档算：同一批里不能回复这一批新加的批注（它还没有编号，加完重新 word_read 再回复）；同一条批注上互相打架的（删了又回复、标两次）整次不做。加、删批注以后后面批注的编号会变，接着改之前重新 word_read。一处不行别的照做，结果里列出没做的和原因。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。 data.items 每条带 op、index：op 是它属于请求里哪一项的 op，index 是那一项在 ops 里的下标（从 0 起）；follow: true 的是跟着变的（引擎重算的题注编号、交叉引用、脚注号这类），不能单独去掉，跟着那一项走。去掉某一项就从原文件重放其余各项（条目按文档顺序，不按请求）；只动了看不见的地方（换图、改格式）的项可能没有对应的条。",
   "params": {
     "type": "object",
     "properties": {
@@ -138,6 +138,19 @@
         "items": {
           "type": "object",
           "properties": {
+            "op": {
+              "type": "string",
+              "description": "属于请求里哪一项：那一项的 op"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "那一项在请求数组里的下标，从 0 起"
+            },
+            "follow": {
+              "type": "boolean",
+              "description": "跟着变的（重算的编号、交叉引用），不能单独去掉；只在 true 时有"
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -171,6 +184,8 @@
             }
           },
           "required": [
+            "op",
+            "index",
             "kind",
             "para",
             "label"

@@ -900,6 +900,7 @@ fn word_create(
         check_only,
         text,
         data,
+        crate::origin::whole("create"),
         ctx.cancel,
     )
 }
@@ -1119,6 +1120,7 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         check_only,
         text,
         data,
+        crate::origin::edits(&edits),
         ctx.cancel,
     )
 }
@@ -1216,6 +1218,7 @@ fn word_format(
         check_only,
         text,
         data,
+        crate::origin::whole("format"),
         ctx.cancel,
     )
 }
@@ -1372,6 +1375,7 @@ fn word_style(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<
         check_only,
         text,
         data,
+        crate::origin::whole("style"),
         ctx.cancel,
     )
 }
@@ -1564,6 +1568,7 @@ fn word_math_edit(
         check_only,
         text,
         data,
+        crate::origin::maths(&ops),
         ctx.cancel,
     )
 }
@@ -1662,6 +1667,7 @@ fn word_comment(
         check_only,
         text,
         data,
+        crate::origin::comments(&ops),
         ctx.cancel,
     )
 }
@@ -1784,6 +1790,7 @@ fn word_revise(
         check_only,
         text,
         data,
+        crate::origin::revise(&ops),
         ctx.cancel,
     )
 }

@@ -486,3 +486,184 @@ fn real_preview_timing() {
         );
     }
 }
+
+/// 每条带 op、index：哪一项点名改的就是哪一项，跟着变的标 follow（1.2.0 第 15 期，`src/origin.rs`）
+#[test]
+fn items_name_the_request_item_they_come_from() {
+    let refs = {
+        let path =
+            std::env::temp_dir().join(format!("engine-word-items-{}.docx", std::process::id()));
+        std::fs::write(&path, engine_word::samples::build_refs().write().unwrap()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let who = |out: &Output| -> Vec<(String, u64, bool, Option<String>)> {
+        items(out)
+            .iter()
+            .map(|it| {
+                (
+                    it["op"].as_str().unwrap().to_string(),
+                    it["index"].as_u64().unwrap(),
+                    it["follow"].as_bool().unwrap_or(false),
+                    it["after"]
+                        .as_str()
+                        .or(it["before"].as_str())
+                        .map(String::from),
+                )
+            })
+            .collect()
+    };
+    // word_ref：补表题、补图题、改超链接的字；删图题让交叉引用跟着变
+    let out = call(
+        "word_ref",
+        json!({ "file": &refs, "check_only": true, "ops": [
+            { "op": "add_caption", "table": 2, "title": "另一张" },
+            { "op": "add_caption", "image": 3, "title": "第三张" },
+            { "op": "edit_link", "link": 1, "url": "https://example.com/", "text": "官方网站" },
+        ] }),
+    )
+    .unwrap();
+    let w = who(&out);
+    assert!(
+        w.contains(&("add_caption".into(), 0, false, s("表 2 另一张"))),
+        "{w:?}"
+    );
+    assert!(
+        w.contains(&("add_caption".into(), 1, false, s("图 3 第三张"))),
+        "{w:?}"
+    );
+    assert!(
+        w.contains(&(
+            "edit_link".into(),
+            2,
+            false,
+            s("正文第一段，详见官方网站。")
+        )),
+        "{w:?}"
+    );
+    let out = call(
+        "word_ref",
+        json!({ "file": &refs, "check_only": true, "ops": [
+            { "op": "delete_caption", "para": 4, "starts_with": "图 1" },
+        ] }),
+    )
+    .unwrap();
+    let w = who(&out);
+    assert_eq!(
+        w[0],
+        ("delete_caption".into(), 0, false, s("图 1 系统结构")),
+        "{w:?}"
+    );
+    assert!(
+        w.len() > 1 && w[1..].iter().all(|x| x.0 == "delete_caption" && x.2),
+        "{w:?}"
+    );
+    // word_note：删脚注 1 让正文里的「脚注 2」改成 1（跟着变）；加的脚注按它在正文的段
+    let out = call(
+        "word_note",
+        json!({ "file": &refs, "check_only": true, "ops": [
+            { "op": "delete", "note": 1, "was": "第一条" },
+            { "op": "add", "para": 25, "starts_with": "结尾", "text": "新脚注" },
+        ] }),
+    )
+    .unwrap();
+    for it in items(&out) {
+        let (op, k) = (it["op"].as_str().unwrap(), it["index"].as_u64().unwrap());
+        assert!(matches!((op, k), ("delete", 0) | ("add", 1)), "{it}");
+        if it["kind"] == "added" {
+            assert_eq!((op, k), ("add", 1), "{it}");
+        }
+        if it["kind"] == "deleted" {
+            assert_eq!((op, k), ("delete", 0), "{it}");
+        }
+    }
+    // word_table：每项各是各的（新表格整张算 create）
+    let out = call(
+        "word_table",
+        json!({ "file": sample("v05-tables"), "check_only": true, "ops": [
+            { "op": "set_cells", "table": 1, "cells": [{ "row": 1, "col": 1, "text": "X" }] },
+            { "op": "insert_rows", "table": 6, "after_row": 1, "rows": [["a", "b"]] },
+            { "op": "create", "para": 1, "starts_with": "以下", "head": ["甲", "乙"], "rows": [["1", "2"]] },
+        ] }),
+    )
+    .unwrap();
+    let w = who(&out);
+    assert!(
+        w.contains(&("set_cells".into(), 0, false, s("**X**"))),
+        "{w:?}"
+    );
+    assert_eq!(
+        w.iter()
+            .filter(|x| x.0 == "insert_rows" && x.1 == 1)
+            .count(),
+        2,
+        "{w:?}"
+    );
+    assert_eq!(
+        w.iter().filter(|x| x.0 == "create" && x.1 == 2).count(),
+        4,
+        "{w:?}"
+    );
+    // word_comment：回复批注 1 和删批注 2 分得开（两条批在同一段）
+    let out = call(
+        "word_comment",
+        json!({ "file": sample("v05-comments"), "check_only": true, "ops": [
+            { "op": "reply", "comment": 1, "text": "好" },
+            { "op": "delete", "comment": 2 },
+        ] }),
+    )
+    .unwrap();
+    for it in items(&out) {
+        let want = if it["kind"] == "deleted" {
+            ("delete", 1)
+        } else {
+            ("reply", 0)
+        };
+        assert_eq!(
+            (it["op"].as_str().unwrap(), it["index"].as_u64().unwrap()),
+            want,
+            "{it}"
+        );
+    }
+    // word_edit 每处是 edit；word_revise 的 accept、reject 各按数组里的下标
+    let out = call(
+        "word_edit",
+        json!({ "file": &refs, "check_only": true, "edits": [
+            { "para": 25, "starts_with": "结尾", "text": "结尾。" },
+            { "in": "footnote", "note": 2, "para": 1, "starts_with": "第二条", "text": "第二条脚注改了。" },
+        ] }),
+    )
+    .unwrap();
+    let w = who(&out);
+    assert_eq!(w[0], ("edit".into(), 0, false, s("结尾。")), "{w:?}");
+    assert_eq!(
+        w[1],
+        ("edit".into(), 1, false, s("第二条脚注改了。")),
+        "{w:?}"
+    );
+    let out = call(
+        "word_revise",
+        json!({ "file": sample("v05-revisions"), "check_only": true, "accept": [1, 2], "reject": [3] }),
+    )
+    .unwrap();
+    let w: Vec<(String, u64)> = who(&out).into_iter().map(|x| (x.0, x.1)).collect();
+    assert_eq!(
+        w,
+        [
+            ("accept".to_string(), 0),
+            ("accept".to_string(), 1),
+            ("reject".to_string(), 0)
+        ],
+        "{w:?}"
+    );
+    // 整次一项的：新建
+    let out = call(
+        "word_create",
+        json!({ "markdown": "# 标题\n\n一段。", "check_only": true }),
+    )
+    .unwrap();
+    assert!(
+        items(&out)
+            .iter()
+            .all(|it| it["op"] == "create" && it["index"] == 0 && it.get("follow").is_none())
+    );
+}

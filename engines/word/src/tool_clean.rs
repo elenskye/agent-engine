@@ -223,6 +223,7 @@ pub(crate) fn word_clean(
         check_only,
         text,
         data,
+        crate::origin::whole("clean"),
         ctx.cancel,
     )
 }

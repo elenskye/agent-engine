@@ -90,6 +90,7 @@ pub(crate) fn word_update(
         crate::preview::check_only(args),
         text,
         data,
+        crate::origin::whole("update"),
         ctx.cancel,
     )
 }

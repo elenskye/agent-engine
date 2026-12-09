@@ -149,7 +149,7 @@ impl TableOp {
         }
     }
 
-    fn table(&self) -> Option<usize> {
+    pub(crate) fn table(&self) -> Option<usize> {
         match self {
             TableOp::InsertRows { table, .. }
             | TableOp::DeleteRows { table, .. }

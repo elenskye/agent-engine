@@ -2,7 +2,7 @@
   "name": "word_math_edit",
   "title": "写 Word 文档里的公式",
   "description": "把 LaTeX 写成 Word 公式（Word 里能点开改）：在某段后面或段内插入、换掉或删掉已有的公式、改编号，交回新文件。先用 word_read 拿段落编号、word_math 拿「公式 N」（用户说的「式 (3.2)」是编号，在 word_math 里对上是第几个）。",
-  "details": "不改原文件，存到哪由用户定。ops 每项一种：insert 插入：para、starts_with（这一段开头的几个字，照 word_read 抄；只有公式、没有字的段写空字符串）、latex；display 是 true（默认）时在这一段后面加一个独立公式段，可带 number（「（3.2）」这样的编号，或写 auto 照前一个编号公式接着编），写成 Word 自己的编号：公式居中、编号靠右，编号在公式里（读回的 LaTeX 是 \\tag{3.2}，全角括号、带「式」、带连字符的是 \\tag*{（3.2）}）；display 是 false 时插在这一段里：after 或 before 写段里原样的几个字（插在它后面或前面，occurrence 是第几处），都不写就放在段末（段里所有东西的后面）。replace 换掉：math（word_math 列的「公式 N」的 N，全文第几个公式，行内的也算；不是编号「（3.2）」）、was（它现在的 LaTeX，开头一截就行，防止换错）、latex；独立、行内、编号照原来的。delete 删：math、was；独立公式整段删，带编号的连编号一起删，行内的只去掉公式。number 改编号：math、was、number（新编号，不能写 auto）；编号写在公式里的（\\tag）只换编号，公式别的不动；编号是公式外面的字的（同一段、紧挨着的下一段或表格另一格）改那几个字。LaTeX 只认论文常见的写法：分数、根号、上下标、求和积分、\\left \\right、矩阵、array（列对齐 l c r 保留；Word 不画竖线，列格式里写 | 报错）、cases、aligned、\\text、\\textbf、\\textit、\\mathbf 这类字体、重音、\\xrightarrow、希腊字母和常见符号；不认的命令报 bad_latex 并指出第几个字，不猜。读回的 LaTeX 是规范写法，可能和写的不一样：\\sin x 读回 \\sin{x}（函数名后面紧跟的一样东西是自变量）；求和、积分没写花括号时作用对象一直取到等号、加减号、逗号或这一层末尾（\\int_0^1 f(x)\\,dx 读回 \\int_{0}^{1}{f(x)\\,dx}）；cases 的值和条件之间补一个 \\quad（Word 里不补会挤在一起，已写了逗号或空白的不补）。写进去的公式都读回来比过，结果里给读回的 LaTeX。公式编号不是题注，word_ref 的交叉引用指不了。位置都按改之前的文档算；每项只写这种 op 用得上的字段，多写的、写错名字的报 bad_args；一处不行别的照做，结果里列出没做的和原因。auto 照这一批改完以后的样子接：这一批删掉的不算，改了编号的按新编号。插在中间的编号公式，后面的编号不会自动顺延（结果里提醒，用 number 逐个改，正文里引用编号的字用 word_edit 改）；编号是 SEQ 域的公式（Word 题注插的「（{SEQ 公式}）」）删了，引擎写好以后重算后面的编号和交叉引用，结果里列出改了哪几处（data.fields）。有字又有行内公式的段 word_edit 能改公式前后的字（公式写成 `$…$` 原样留着）；独立公式段的字 word_edit 改不了。独立公式和它的编号那一段里不插行内公式。段末带分节符的段，后面新加的公式段落在下一节（结果里提醒）。不能改的：MathType 这类嵌入对象，文本框、内容控件、页眉页脚、脚注里的公式，带修订的段（请用户先接受或拒绝修订）。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "details": "不改原文件，存到哪由用户定。ops 每项一种：insert 插入：para、starts_with（这一段开头的几个字，照 word_read 抄；只有公式、没有字的段写空字符串）、latex；display 是 true（默认）时在这一段后面加一个独立公式段，可带 number（「（3.2）」这样的编号，或写 auto 照前一个编号公式接着编），写成 Word 自己的编号：公式居中、编号靠右，编号在公式里（读回的 LaTeX 是 \\tag{3.2}，全角括号、带「式」、带连字符的是 \\tag*{（3.2）}）；display 是 false 时插在这一段里：after 或 before 写段里原样的几个字（插在它后面或前面，occurrence 是第几处），都不写就放在段末（段里所有东西的后面）。replace 换掉：math（word_math 列的「公式 N」的 N，全文第几个公式，行内的也算；不是编号「（3.2）」）、was（它现在的 LaTeX，开头一截就行，防止换错）、latex；独立、行内、编号照原来的。delete 删：math、was；独立公式整段删，带编号的连编号一起删，行内的只去掉公式。number 改编号：math、was、number（新编号，不能写 auto）；编号写在公式里的（\\tag）只换编号，公式别的不动；编号是公式外面的字的（同一段、紧挨着的下一段或表格另一格）改那几个字。LaTeX 只认论文常见的写法：分数、根号、上下标、求和积分、\\left \\right、矩阵、array（列对齐 l c r 保留；Word 不画竖线，列格式里写 | 报错）、cases、aligned、\\text、\\textbf、\\textit、\\mathbf 这类字体、重音、\\xrightarrow、希腊字母和常见符号；不认的命令报 bad_latex 并指出第几个字，不猜。读回的 LaTeX 是规范写法，可能和写的不一样：\\sin x 读回 \\sin{x}（函数名后面紧跟的一样东西是自变量）；求和、积分没写花括号时作用对象一直取到等号、加减号、逗号或这一层末尾（\\int_0^1 f(x)\\,dx 读回 \\int_{0}^{1}{f(x)\\,dx}）；cases 的值和条件之间补一个 \\quad（Word 里不补会挤在一起，已写了逗号或空白的不补）。写进去的公式都读回来比过，结果里给读回的 LaTeX。公式编号不是题注，word_ref 的交叉引用指不了。位置都按改之前的文档算；每项只写这种 op 用得上的字段，多写的、写错名字的报 bad_args；一处不行别的照做，结果里列出没做的和原因。auto 照这一批改完以后的样子接：这一批删掉的不算，改了编号的按新编号。插在中间的编号公式，后面的编号不会自动顺延（结果里提醒，用 number 逐个改，正文里引用编号的字用 word_edit 改）；编号是 SEQ 域的公式（Word 题注插的「（{SEQ 公式}）」）删了，引擎写好以后重算后面的编号和交叉引用，结果里列出改了哪几处（data.fields）。有字又有行内公式的段 word_edit 能改公式前后的字（公式写成 `$…$` 原样留着）；独立公式段的字 word_edit 改不了。独立公式和它的编号那一段里不插行内公式。段末带分节符的段，后面新加的公式段落在下一节（结果里提醒）。不能改的：MathType 这类嵌入对象，文本框、内容控件、页眉页脚、脚注里的公式，带修订的段（请用户先接受或拒绝修订）。 结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。 data.items 每条带 op、index：op 是它属于请求里哪一项的 op，index 是那一项在 ops 里的下标（从 0 起）；follow: true 的是跟着变的（引擎重算的题注编号、交叉引用、脚注号这类），不能单独去掉，跟着那一项走。去掉某一项就从原文件重放其余各项（条目按文档顺序，不按请求）；只动了看不见的地方（换图、改格式）的项可能没有对应的条。",
   "params": {
     "type": "object",
     "properties": {
@@ -150,6 +150,19 @@
         "items": {
           "type": "object",
           "properties": {
+            "op": {
+              "type": "string",
+              "description": "属于请求里哪一项：那一项的 op"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "那一项在请求数组里的下标，从 0 起"
+            },
+            "follow": {
+              "type": "boolean",
+              "description": "跟着变的（重算的编号、交叉引用），不能单独去掉；只在 true 时有"
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -183,6 +196,8 @@
             }
           },
           "required": [
+            "op",
+            "index",
             "kind",
             "para",
             "label"

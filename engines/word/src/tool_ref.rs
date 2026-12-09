@@ -107,6 +107,7 @@ pub(crate) fn word_ref(
         check_only,
         text,
         data,
+        crate::origin::refs(&ops),
         ctx.cancel,
     )
 }

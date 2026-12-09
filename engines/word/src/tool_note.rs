@@ -108,6 +108,7 @@ pub(crate) fn word_note(
         check_only,
         text,
         data,
+        crate::origin::notes(&ops),
         ctx.cancel,
     )
 }

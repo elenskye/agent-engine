@@ -39,6 +39,13 @@ pub enum Kind {
 /// 变了的一段
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Item {
+    /// 属于请求里哪一项：那一项的 op（没有 op 的工具是固定的词，如 `word_edit` 的 `edit`），1.2.0 第 15 期
+    pub op: String,
+    /// 那一项在请求数组里的下标（从 0 起；整次一项的工具是 0）
+    pub index: usize,
+    /// 跟着变的（引擎重算的题注编号、交叉引用这类），不是那一项点名改的：不能单独勾，跟着 `op` + `index` 那一项走
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
     pub kind: Kind,
     /// 新文件里的段号（和 `word_read` 一样：正文用全文编号，脚注、页眉页脚、批注里从 1 编）；删掉的写旧段号
     pub para: usize,
@@ -59,6 +66,9 @@ pub struct Item {
     /// 说明：「样式 正文 → 标题 2」「加了批注 3」「格式变了，字一样」「第 4、5 段并成了一段」
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// 在改之前的文档里的位置（对给请求里的哪一项用）
+    #[serde(skip)]
+    pub(crate) spot: crate::origin::Spot,
 }
 
 /// 前后对照的结果：全部变了的段（不截条数；`before`、`after` 已截到 [`MAX_CHARS`] 字）
@@ -123,9 +133,23 @@ pub fn diff_readings(old: Option<&Reading>, new: &Reading) -> Preview {
     }
     order.sort();
     let mut items = Vec::new();
+    // 新文件的正文段号 → 改之前的（加的段是它前面那一段），给脚注、批注这类找它们在正文的哪一段
+    let mut body_map: HashMap<usize, usize> = HashMap::new();
     for (_, _, g) in &order {
         let (o, n) = &groups[g];
-        group_items(o, n, &mut items);
+        let start = items.len();
+        group_items(o, n, &mut items, &mut body_map);
+        if *g != "body" {
+            for it in &mut items[start..] {
+                if let Some(at) = it.spot.body.take() {
+                    it.spot.body = Some(if it.old_para.is_some() {
+                        at
+                    } else {
+                        body_map.get(&at).copied().unwrap_or(at)
+                    });
+                }
+            }
+        }
     }
     Preview {
         items,
@@ -252,7 +276,7 @@ struct Unit<'a> {
     reply_to: Option<i64>,
 }
 
-fn group_of(c: &Container) -> String {
+pub(crate) fn group_of(c: &Container) -> String {
     match c {
         Container::Body | Container::Table { .. } | Container::TextBox => "body".into(),
         Container::Footnote { id } => format!("footnote {id}"),
@@ -578,11 +602,30 @@ fn pair_run(old: &[&Unit], new: &[&Unit]) -> Vec<Step> {
     out
 }
 
-/// 一组（同一容器）里的变了的段，按新文件的先后（删掉的放在原来的位置）
-fn group_items(old: &[&Unit], new: &[&Unit], items: &mut Vec<Item>) {
+/// 一组（同一容器）里的变了的段，按新文件的先后（删掉的放在原来的位置）。正文这一组顺带填 `body_map`
+/// （新文件的段号 → 改之前的，加的段是它前面那一段）
+fn group_items(
+    old: &[&Unit],
+    new: &[&Unit],
+    items: &mut Vec<Item>,
+    body_map: &mut HashMap<usize, usize>,
+) {
     let oh: Vec<u64> = old.iter().map(|u| hash(&u.look)).collect();
     let nh: Vec<u64> = new.iter().map(|u| hash(&u.look)).collect();
     let steps = align(&oh, &nh);
+    // 每个新段前面最近的旧段（段号）
+    let mut prev: Vec<usize> = vec![0; new.len()];
+    let mut last = 0;
+    for s in &steps {
+        match *s {
+            Step::Same(i, j) => {
+                last = old[i].p.para;
+                prev[j] = last;
+            }
+            Step::Old(i) => last = old[i].p.para,
+            Step::New(j) => prev[j] = last,
+        }
+    }
     // 没对上的几截各自配对
     let mut pairs: Vec<Step> = Vec::new();
     let (mut run_o, mut run_n): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
@@ -602,23 +645,58 @@ fn group_items(old: &[&Unit], new: &[&Unit], items: &mut Vec<Item>) {
         run_o.clear();
         run_n.clear();
     };
-    for s in steps {
-        match s {
+    for s in &steps {
+        match *s {
             Step::Same(..) => flush(&mut run_o, &mut run_n, &mut pairs),
             Step::Old(i) => run_o.push(i),
             Step::New(j) => run_n.push(j),
         }
     }
     flush(&mut run_o, &mut run_n, &mut pairs);
+    let body = new
+        .first()
+        .or(old.first())
+        .is_some_and(|u| u.group == "body");
+    if body {
+        for s in steps.iter().chain(&pairs) {
+            match *s {
+                Step::Same(i, j) => {
+                    body_map.insert(new[j].p.para, old[i].p.para);
+                }
+                Step::New(j) => {
+                    body_map.entry(new[j].p.para).or_insert(prev[j]);
+                }
+                Step::Old(_) => {}
+            }
+        }
+    }
     let start = items.len();
     for s in &pairs {
         items.push(match *s {
             Step::Same(i, j) => changed(old[i], new[j]),
             Step::Old(i) => deleted(old[i]),
-            Step::New(j) => added(new[j]),
+            Step::New(j) => {
+                let mut it = added(new[j]);
+                if body {
+                    it.spot.body = Some(prev[j]);
+                }
+                it
+            }
         });
     }
     merges(&pairs, old, new, &mut items[start..]);
+}
+
+/// 这一段在改之前的文档里的位置：正文是段号，脚注、批注这类是它在正文的哪一段（新段的先写新编号，回头换）
+fn spot_of(u: &Unit, old: bool) -> crate::origin::Spot {
+    let body = match u.p.container {
+        Container::Body | Container::Table { .. } | Container::TextBox => Some(u.p.para),
+        _ => u.p.at,
+    };
+    crate::origin::Spot {
+        group: u.group.clone(),
+        body: if old || body.is_some() { body } else { None },
+    }
 }
 
 /// 并段：改了的一段，字正好是旧文件里它和挨着的、删掉的几段连起来（接受了段落标记的删除、`word_edit` 并段）
@@ -689,6 +767,10 @@ fn container_of(p: &Para) -> Option<Container> {
 
 fn changed(o: &Unit, n: &Unit) -> Item {
     Item {
+        op: String::new(),
+        index: 0,
+        follow: false,
+        spot: spot_of(o, true),
         kind: Kind::Changed,
         para: n.p.para,
         old_para: Some(o.p.para),
@@ -712,6 +794,10 @@ fn added(n: &Unit) -> Item {
         notes.push(format!("修订 {}", numbers(n.revisions.iter().map(|r| r.1))));
     }
     Item {
+        op: String::new(),
+        index: 0,
+        follow: false,
+        spot: spot_of(n, false),
         kind: Kind::Added,
         para: n.p.para,
         old_para: None,
@@ -725,6 +811,10 @@ fn added(n: &Unit) -> Item {
 
 fn deleted(o: &Unit) -> Item {
     Item {
+        op: String::new(),
+        index: 0,
+        follow: false,
+        spot: spot_of(o, true),
         kind: Kind::Deleted,
         para: o.p.para,
         old_para: Some(o.p.para),
@@ -835,8 +925,8 @@ fn note(o: &Unit, n: &Unit) -> String {
 /// 交文件那句话在 `check_only` 时换成的说法
 const NOT_HANDED: &str = "这次只预览，没交文件";
 
-/// 写文件的工具共用的收尾：比对改之前的文档（新建给 `None`）和新文件，`data` 加 `items`（和 `items_more`），
-/// `text` 末尾加「逐段对照」一节；`check_only` 时不带附件、`data` 不写 `bytes`、加 `check_only: true`，
+/// 写文件的工具共用的收尾：比对改之前的文档（新建给 `None`）和新文件，`data` 加 `items`（和 `items_more`；
+/// 每条带 `op`、`index`，照 `resolve` 说的请求各项对，见 `origin`），`text` 末尾加「逐段对照」一节；`check_only` 时不带附件、`data` 不写 `bytes`、加 `check_only: true`，
 /// `text` 开头换成「只预览「x.docx」，没交文件：」（原来的「改好了「x」：」「写好了「x」：」去掉）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver(
@@ -847,11 +937,21 @@ pub(crate) fn deliver(
     check_only: bool,
     text: String,
     mut data: Value,
+    resolve: crate::origin::Resolve<'_>,
     cancel: &Cancel,
 ) -> std::result::Result<Output, ToolError> {
     cancel.check()?;
-    let preview = diff(old, &bytes).map_err(crate::tools::tool_error)?;
+    let old_r = old
+        .map(read_all)
+        .transpose()
+        .map_err(crate::tools::tool_error)?;
+    let new_r = Document::open(&bytes)
+        .and_then(|d| read_all(&d))
+        .map_err(crate::tools::tool_error)?;
+    let mut preview = diff_readings(old_r.as_ref(), &new_r);
     cancel.check()?;
+    let origins = resolve(old.zip(old_r.as_ref()));
+    crate::origin::attribute(&mut preview.items, &origins);
     preview.put(&mut data);
     let mut text = text + &preview.section();
     if !check_only {

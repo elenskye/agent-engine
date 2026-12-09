@@ -110,6 +110,13 @@ pub(crate) fn word_compare(
         let _ = write!(text, "\n提醒：{w}");
     }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    // 和别的写工具一样每条带 op、index（整次一项：compare、0），见 `origin`
+    if let Some(items) = data["items"].as_array_mut() {
+        for it in items.iter_mut().filter_map(Value::as_object_mut) {
+            it.insert("op".into(), json!("compare"));
+            it.insert("index".into(), json!(0));
+        }
+    }
     let mut attachments = Vec::new();
     if !out.bytes.is_empty() {
         text.push_str("\n核对过了：新文件全部接受和新稿一样，全部拒绝和旧稿一样（上面列的没写成修订的除外），别的部件原样。");

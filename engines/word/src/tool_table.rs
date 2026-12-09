@@ -115,6 +115,7 @@ pub(crate) fn word_table(
         check_only,
         text,
         data,
+        crate::origin::tables(&ops),
         ctx.cancel,
     )
 }

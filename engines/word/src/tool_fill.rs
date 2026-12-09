@@ -136,6 +136,7 @@ pub(crate) fn word_fill(
         check_only,
         text,
         data,
+        crate::origin::whole("fill"),
         ctx.cancel,
     )
 }

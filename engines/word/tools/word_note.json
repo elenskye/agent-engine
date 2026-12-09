@@ -2,7 +2,7 @@
   "name": "word_note",
   "title": "加、改、删 Word 文档的脚注和尾注",
   "description": "在 Word 文档的某段某几个字后面加脚注或尾注，整条换掉脚注的字，或删掉一条脚注（连正文里的引用），交回新文件。先用 word_read 拿段落编号和「脚注 N」。",
-  "details": "不改原文件，存到哪由用户定；正文的字一字不差（只多、少脚注标记）。ops 每项一种：add 加：para、starts_with（照 word_read 抄，没字的段写空字符串）、text（脚注的字，\\n 分段）；after 或 before 是段里原样的几个字（不带 ** 这类格式标记），加在它后面或前面，occurrence 是第几处（默认 1），都不写加在段末；in 是 footnote（默认）或 endnote（和 word_edit 的 in 同一个词）。能加在正文的段和表格格子的段里；文本框、内容控件、有修订的段不加。edit 整条换字：note（word_read 的「脚注 N」的 N，尾注写 in: endnote）、text，was 是这条脚注现在开头的几个字（可不写，对不上不改）；段落和字的格式照原来的第一段；脚注里有域（引文）、超链接、图片、表格、批注、书签的不整条换（改几个字用 word_edit）。delete 删：note、in、was；正文里的引用 run 和脚注本身一起去掉，自定义标记的连标记的字一起去掉；引用在修订、文本框里，或引用了不止一次的不删。新脚注照文档里已有的第一条脚注的段落和字的格式写，第一段开头是脚注标记和一个空格；没有脚注部件就新建，样式「脚注文本」「脚注引用」没有就照 Word 默认的补上。编号：「脚注 N」和 word_read 一样按正文里引用的先后数（自定义标记的也占号）；结果的 shown 是 Word 里显示出来的号（跳过自定义标记的，照文档的编号格式写，如「②」「iii」；每页重新编号的算不出）。插在中间、删了中间的，后面的显示号 Word 自己顺延，不用改；加删以后「脚注 N」的编号会变，接着改之前重新 word_read。文档里有交叉引用（NOTEREF，「见脚注 N」）时，加删以后引擎重算全文的域，那几处显示新的号（结果的 data.fields 列出改了的），不用按 F9；被 NOTEREF 指着的脚注删了会提醒。脚注和尾注的编号各算各的；同一条一次只做一种改动，打架的（删了又改）整次不做（bad_range）；一处不行别的照做，结果里列出没做的和原因。结果的 data.items 是逐段对照（kind changed、added、deleted；para 新段号、old_para 旧段号；before、after；note），最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "details": "不改原文件，存到哪由用户定；正文的字一字不差（只多、少脚注标记）。ops 每项一种：add 加：para、starts_with（照 word_read 抄，没字的段写空字符串）、text（脚注的字，\\n 分段）；after 或 before 是段里原样的几个字（不带 ** 这类格式标记），加在它后面或前面，occurrence 是第几处（默认 1），都不写加在段末；in 是 footnote（默认）或 endnote（和 word_edit 的 in 同一个词）。能加在正文的段和表格格子的段里；文本框、内容控件、有修订的段不加。edit 整条换字：note（word_read 的「脚注 N」的 N，尾注写 in: endnote）、text，was 是这条脚注现在开头的几个字（可不写，对不上不改）；段落和字的格式照原来的第一段；脚注里有域（引文）、超链接、图片、表格、批注、书签的不整条换（改几个字用 word_edit）。delete 删：note、in、was；正文里的引用 run 和脚注本身一起去掉，自定义标记的连标记的字一起去掉；引用在修订、文本框里，或引用了不止一次的不删。新脚注照文档里已有的第一条脚注的段落和字的格式写，第一段开头是脚注标记和一个空格；没有脚注部件就新建，样式「脚注文本」「脚注引用」没有就照 Word 默认的补上。编号：「脚注 N」和 word_read 一样按正文里引用的先后数（自定义标记的也占号）；结果的 shown 是 Word 里显示出来的号（跳过自定义标记的，照文档的编号格式写，如「②」「iii」；每页重新编号的算不出）。插在中间、删了中间的，后面的显示号 Word 自己顺延，不用改；加删以后「脚注 N」的编号会变，接着改之前重新 word_read。文档里有交叉引用（NOTEREF，「见脚注 N」）时，加删以后引擎重算全文的域，那几处显示新的号（结果的 data.fields 列出改了的），不用按 F9；被 NOTEREF 指着的脚注删了会提醒。脚注和尾注的编号各算各的；同一条一次只做一种改动，打架的（删了又改）整次不做（bad_range）；一处不行别的照做，结果里列出没做的和原因。结果的 data.items 是逐段对照（kind changed、added、deleted；para 新段号、old_para 旧段号；before、after；note），最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。 data.items 每条带 op、index：op 是它属于请求里哪一项的 op，index 是那一项在 ops 里的下标（从 0 起）；follow: true 的是跟着变的（引擎重算的题注编号、交叉引用、脚注号这类），不能单独去掉，跟着那一项走。去掉某一项就从原文件重放其余各项（条目按文档顺序，不按请求）；只动了看不见的地方（换图、改格式）的项可能没有对应的条。",
   "params": {
     "type": "object",
     "properties": {
@@ -150,7 +150,8 @@
         "maxItems": 200,
         "items": {
           "type": "object"
-        }
+        },
+        "description": "逐段对照，每个变了的段一条：op、index（属于请求里哪一项）、follow（跟着变的才有）、kind、para、old_para、container、label、before、after、note"
       },
       "items_more": {
         "type": "integer",

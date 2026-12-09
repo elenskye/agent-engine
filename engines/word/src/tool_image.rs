@@ -129,6 +129,7 @@ pub(crate) fn word_image(
         check_only,
         text,
         data,
+        crate::origin::images(&ops),
         ctx.cancel,
     )
 }
