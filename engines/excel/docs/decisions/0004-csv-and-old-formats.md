@@ -1,5 +1,7 @@
 # 0004 CSV 和旧格式（v0.2 Phase 4）
 
+> 状态：有效。
+
 2026-11-28。站主定的（本机 Claude 开工时提问）：编码识别收进 engine-core、Numbers 借本机 Numbers 导出、Excel 2003 的 XML 自己读而网页说清楚；下面别的是本机 Claude 定的。
 
 ## CSV

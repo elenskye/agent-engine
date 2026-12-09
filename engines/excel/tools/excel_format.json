@@ -292,7 +292,8 @@
             },
             "value": {
               "type": "string",
-              "description": "type=cell：比的值，数、文字或 = 开头的公式"
+              "description": "type=cell：比的值，数、日期（2026-01-31）、文字或 = 开头的公式",
+              "details": "日期按工作簿的日期系统写成序号，和日期格子按日期比；要按字比日期样子的字写 =\"2026-01-31\"。value2 同样。"
             },
             "value2": {
               "type": "string",

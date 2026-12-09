@@ -42,12 +42,12 @@
 - 哪几份：`platform`、`kinds`、`structure`、`date1904`、`empty`，各 4 种格式；另有 `locked.xlsx`：`platform` 加了打开密码（测试用的密码 `engine-excel-test`），只用来测「打不开」。`gallery` 只要 .xlsx（`tests/office_visuals.rs` 用，`scripts/fixed-samples.sh xlsx/gallery.xlsx` 转，多出的 .xls、.xlsb、.ods 删掉）。
 - Pomelo 的 `budget` 不转：它的 `calcChain.xml` 用了占位的命名空间，Excel 要修复才打得开。`markers`、`odd`、`recalc` 也不转（壳部件、怪写法 Excel 会修掉）。
 - 转的时候：Microsoft Excel 16.115.2（macOS），2026-11-27。第一次控制 Excel 要在系统里允许；Excel 的沙盒对每份文件弹一次「Grant Access」，要站主点。读的路径用 POSIX 路径，另存的路径要在 `tell` 外面换成冒号路径，否则报参数错误或超时。
-- 文件里带着 Excel 写的作者名（`lastModifiedBy`、`dc:creator`、Last Saved By），站主 2026-11-27 定：原样提交。
+- 文件里带着 Excel 写的作者名（`lastModifiedBy`、`dc:creator`、Last Saved By）和保存时的路径（`workbook.xml` 的 `absPath`），站主 2026-11-27 定：原样提交（`ROADMAP.md`「已知局限」）。
 
-读：`.xlsx` 在 v0.2 Phase 2 起读，和 calamine 逐格核对（`tests/read.rs`）；`.xls`、`.xlsb`、`.ods` 在 Phase 4 读，读出的值和 Excel 存的 .xlsx 逐格比（`tests/old_formats.rs`，差别见 `docs/decisions/0004`）。
+读的核对：`.xlsx` 和 calamine 逐格比（`tests/read.rs`）；`.xls`、`.xlsb`、`.ods` 读出的值和 Excel 存的 .xlsx 逐格比（`tests/old_formats.rs`，差别见 `docs/decisions/0004`）。
 
 **Numbers**（`platform`、`structure`、`date1904` 的 `.numbers`）：`scripts/numbers-samples.sh` 借本机 Numbers 16（「Numbers Creator Studio」，按 bundle id 找）把 Excel 存的 .xlsx 另存成 .numbers，2026-11-28。第一次控制 Numbers 时有一个窗口要站主点。每份约 600 KB（Numbers 存了预览图）；`Metadata/Properties.plist` 里只有文档的 UUID，没有用户名。读回来和 .xlsx 原件比：`tests/old_formats.rs` 的 `numbers_files_through_numbers`（要 `ENGINE_EXCEL_NUMBERS=1`）。
 
 ## 真实文件（`local/`，不提交）
 
-站主的副本，或公开下载的测试文件（来源记在 `local/SOURCES.md`）。核对见 `tests/real.rs`、`tests/baseline.rs` 开头。
+站主的副本，或公开下载的测试文件（来源记在 `local/excel/SOURCES.md`）。核对见 `tests/real.rs`、`tests/baseline.rs` 开头。

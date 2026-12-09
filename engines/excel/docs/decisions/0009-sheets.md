@@ -1,5 +1,7 @@
 # 0009 · 工作表的增删、改名、挪动、复制（1.1.0 第 2 期）
 
+> 状态：部分被后来的改掉，就地标了「见 …」。
+
 2026-12-06 做。工具是 `excel_sheet`，参数和例子以工具清单为准，做法见 `docs/design.md` §7「工作表」。
 
 - **能改的格式**：.xlsx、.xlsm。CSV、TSV 只有一张表，进 `rejected` 说明改内容用 `excel_edit`；.xls 这类照旧报 `read_only_format`。

@@ -2,7 +2,7 @@
 
 Word 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）。App 把 .docx 交进来，拿回带编号的正文、找到的位置、生成或改好的新文件；Word 处理只维护这一份，界面、文件权限、业务数据各 App 自己管。
 
-能做的（接口变化见根上的 `CHANGELOG.md`，还没做的见 `docs/plans/word.md`）：
+能做的（接口变化见根上的 `CHANGELOG.md`，还没做的见根上的 `ROADMAP.md`）：
 
 - **读、找**：段落、样式、表格、脚注、页眉页脚、批注（带回复、已解决）、修订按段落编号读，带格式标记和稳定编号 `key`；`word_find` 交回段落编号、所在容器、段内位置；.doc、.rtf、.odt、Pages 只读文字。
 - **生成**：中性文档或 Markdown → 真样式、真列表、真目录的 .docx（`word_create`）。

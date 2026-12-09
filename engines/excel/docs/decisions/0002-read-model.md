@@ -1,5 +1,7 @@
 # 0002 读 .xlsx 的做法（v0.2 Phase 1–2）
 
+> 状态：有效。
+
 2026-11-27 本机 Claude 定（站主说「直接开始 Phase 1、2，决策点用提问问我」；下面「站主定」的几条是那次提问的回答）。
 
 ## 读法
@@ -15,7 +17,7 @@
 
 ## 样本和核对
 
-- **公开的真实样本**（站主定）：站主问能不能联网抓样本，同意下载约 40 份、47 MB 的公开文件（Apache POI、calamine 等的测试文件，微软示例，英国、台湾、巴黎等政府开放数据，中金所的 GBK CSV），放 `local/`，不进 Git，来源和许可记在 `local/SOURCES.md`。站主自己的副本以后照样放 `local/`。
+- **公开的真实样本**（站主定）：站主问能不能联网抓样本，同意下载约 40 份、47 MB 的公开文件（Apache POI、calamine 等的测试文件，微软示例，英国、台湾、巴黎等政府开放数据，中金所的 GBK CSV），放 `local/`，不进 Git，来源和许可记在 `local/excel/SOURCES.md`。站主自己的副本以后照样放 `local/`。
 - **固定样本带着 Excel 写的作者名**（站主定）：Excel 另存的文件里有 Office 的用户名，站主说原样提交。
 - **借 Excel 转固定样本**：`scripts/fixed-samples.sh`。Pomelo 的 `budget` 不转（Excel 要修复才打得开）；.ods 也由 Excel 转（格式号 60）。Excel 的沙盒对每份文件要一次「Grant Access」，由站主点。
 - **核对**：每份样本、每份真实 .xlsx 都和 calamine 逐格对值和公式（`verify::against_calamine`），2026-11-27 全部 0 处对不上；和 Pomelo 的旧读法逐字段对，差别全是 DIFF.md 里列的。

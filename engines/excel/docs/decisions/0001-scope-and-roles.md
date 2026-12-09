@@ -33,3 +33,13 @@
 - 提交说明 `v<版本>: <description>`，英文一行，不署名；`main` 和 tag 只由站主推。
 - 验收用代码生成的样本，加站主给的真实副本的本机批量核对（放 `local/`，不进 Git）。
 - 2026-11-27 站主定：引擎现在就开工，开发顺序不定死；工具包和 find 要等 engine-core 发 tag，之前先做不依赖它的部分。engine-excel 当天补建（原来照问卷排在 engine-web 之后）。
+
+## 搬之前两家的代码
+
+1.0.0 搬代码时两家各自的写法（搬法和取舍见设计稿 §0）。
+
+| | 读 | 查 | 改和建 | CSV | 旧格式 |
+| --- | --- | --- | --- | --- | --- |
+| **Pomelo** `youzi/excel.rs`（2,295 行，只用 `zip` + `quick-xml`，calamine 只在测试里当另一个读法） | `Book::open`、`outline`、`read_rows`、`merged_text`：按单元格地址读，`行号：列=值 \| …`；公式写成 `=B3*2（结果 6000）`；日期、百分比按格式写成人看得懂的样子；先列出不能改的地方 | `read_rows` 的 `from`、`to`、`keyword` | `plan_cell`、`plan_add`、`plan_delete`（每处先核对，给前后对照进卡片）→ `apply`（只重写动过的表；增删行时移公式、合并格、条件格式、数据验证、超链接、筛选、定义的名称）；`new_xlsx`、`clean_sheets`、`preview` | — | — |
+| **Pomelo** `youzi/office.rs` 表格部分（约 180 行） | `read_table`：calamine 读 .xlsx、.xlsm、.xls、.ods，第一行当表头；去掉空行空列；格子压成一行、`\|` 换成 `/`、截到 200 字 | `table_query`（`pomelo_table`：按行号、含某字、某列等于某值；行号按数据行从 1 数，不算表头）；`table_segments`：200 行以内整表交给模型，再大只交表头和前 50 行 | — | `parse_csv`：看第一行，逗号或制表符；编码只认 UTF-8、UTF-16 | 经 calamine |
+| **Pith** `research/content.rs` 表格部分（约 90 行） | `sheet_text`：calamine（0.38）读每张表，表名一行，下面每行用制表符隔开 | — | — | `csv_rows`：看前 6 行猜逗号、制表符、分号；`decode`：BOM → 声明的编码 → UTF-8 → 退到 GB18030 | `.xls` 经 calamine |

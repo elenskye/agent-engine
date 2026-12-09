@@ -1,5 +1,7 @@
 # 0007 · 改与建的范围和写法（1.1.0 第 1 期）
 
+> 状态：有效。
+
 2026-12-05 做，2026-12-06 审核后改定。工具是 `excel_edit`、`excel_create`，参数和例子以工具清单为准，做法见 `docs/design.md` §7。
 
 - **能改的格式**：.xlsx、.xlsm 改格子、增删行；.xlsm 里的宏作为没改的 ZIP 部件原字节复制，引擎不执行宏。CSV、TSV 照决定 `0005`：新值是文字，原来的编码、BOM、分隔符、换行和没改的记录的引号写法照旧。新建只出 .xlsx。
@@ -9,4 +11,4 @@
 - **预览和真写一个结论**：预览也把新文件生成出来、独立核对，只是不交字节。
 - **核对用另一种办法**：calamine 重读新旧两份；预期由 `verify.rs` 自己从请求算（原行号到新行号的映射、自己的引用扫描），不调用写入器的函数。核对不过报 `verify_failed`，不交文件。
 - **和 Pomelo 旧写法的关系**：固定对照（`tests/fixtures/edit/`）逐字节一样。Pomelo 的错没有照搬，有意不一样的列在 `tests/fixtures/edit/README.md`。
-- **Excel 的重算**只在 macOS 手动验收里做（`tests/write.rs` 的 `excel_opens_and_recalculates`），用代码生成的 .xlsx；带宏的只核对部件和格子。
+- **Excel 的重算**（验收方法；借 Excel 给结果见 `0013`）只在 macOS 手动验收里做（`tests/write.rs` 的 `excel_opens_and_recalculates`），用代码生成的 .xlsx；带宏的只核对部件和格子。

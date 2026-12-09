@@ -13,7 +13,7 @@
 | `unicode-normalization` | `^0.1.26` | (MIT OR Apache-2.0) AND Unicode-3.0 | core | find 归一化：带原文位置映射的兼容分解和重组 | [crate](https://crates.io/crates/unicode-normalization) |
 | `unicode-script` | `^0.5.9` | MIT OR Apache-2.0 | core | find 归一化：汉字和拉丁字母的脚本识别 | [crate](https://crates.io/crates/unicode-script) |
 | `zeroize` | `^1.9.1` | Apache-2.0 OR MIT | core、pdf | 清零密钥和 PDF 密码 | [crate](https://crates.io/crates/zeroize) |
-| `encoding_rs` | `^0.8.35` | (Apache-2.0 OR MIT) AND BSD-3-Clause | core（feature `encoding`）、web、txt、excel | 认 BOM、解 GBK / GB18030、Big5、UTF-16、Shift_JIS 等 | [crate](https://crates.io/crates/encoding_rs) |
+| `encoding_rs` | `^0.8.35`（web、excel `^0.8.44`） | (Apache-2.0 OR MIT) AND BSD-3-Clause | core（feature `encoding`）、web、txt、excel | 认 BOM、解 GBK / GB18030、Big5、UTF-16、Shift_JIS 等 | [crate](https://crates.io/crates/encoding_rs) |
 | `chardetng` | `^1.0.0` | Apache-2.0 OR MIT | core（feature `encoding`）、web | 没有 BOM、不是 UTF-8 时猜编码 | [crate](https://crates.io/crates/chardetng) |
 | `lopdf` | `^0.42.0` | MIT | pdf | 在原文件对象上写出改动、拼页、读写表单、烧平外观层、加密权限 | [crate](https://crates.io/crates/lopdf) |
 | `pdfium-render` | `^0.9.6` | MIT OR Apache-2.0 | pdf（feature `pdfium`） | PDFium 的 Rust 绑定 | [crate](https://crates.io/crates/pdfium-render) |
@@ -27,7 +27,7 @@
 | `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
 | `ureq` | `^3.5.1` | MIT OR Apache-2.0 | pdf、web | 同步 HTTP（Mathpix、抓取、Tavily）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
 | `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
-| `zip` | `^9.4.1`；pdf 的 `fake` 用 `^4.6.1` | MIT | word、txt、excel、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |
+| `zip` | `^9.4.1`（excel `^9.8.2`）；pdf 的 `fake` 用 `^4.6.1` | MIT | word、txt、excel、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |
 | `dom_smoothie` | `^0.18.2` | MIT | web | 抽正文（Readability 的移植）、元数据 | [crate](https://crates.io/crates/dom_smoothie) |
 | `dom_query` | `^0.28.0`（`markdown`） | MIT | web | HTML 解析、转 Markdown | [crate](https://crates.io/crates/dom_query) |
 | `psl` | `^2.1.267` | MIT OR Apache-2.0 | web | 公共后缀表（编进库里）：同一可注册域名、cookie 的 `Domain` | [crate](https://crates.io/crates/psl) |

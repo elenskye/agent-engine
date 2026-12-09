@@ -29,7 +29,7 @@
 engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
 ```
 
-工具包怎么接、能覆盖什么、结果和 `data` 的样子见 `docs/toolkit.md`。
+工具包怎么接、能覆盖什么、两家怎么接见 `docs/toolkit.md`；结果的字段见清单的 `result_schema`（`engine describe`）。
 
 ## 命令行
 

@@ -2,7 +2,7 @@
   "name": "excel_calc",
   "title": "借 Excel 重算",
   "description": "借本机 Excel 把整份工作簿重算一遍，列出每个公式格算好的值、出错的格子（#REF!、#DIV/0! …）和与文件里存的不一样的值；原文件不改，只在装了 Excel 的 Mac 上能用。只要几行算好的值用 excel_read 加 recalc=true。",
-  "details": "引擎自己不算公式：excel_read 读到的「结果」是文件上次存的值，写着「结果待 Excel 重算」的不可信。原文件不改，宏一律不运行。结果开头一行写「公式 N 格，出错 N 格，和文件里存的不一样 N 格」，这几个数是全部的，不受 only_errors、limit 影响；接着逐格列「「表」格子 =公式 → 值（文件里存的 X）」，文件里没存值时写「（文件里没存）」，一样时不写括号。先列出错的，再列值变了的，再列其余公式格；最多 limit 格、max_chars 字。.xlsx、.xlsm、.xls、.xlsb、.ods 都行；CSV、TSV 没有公式，Numbers 请先导出成 .xlsx。一份要几秒到几十秒（大表更久），Excel 同时只给一个调用用。",
+  "details": "引擎自己不算公式：excel_read 读到的「结果」是文件上次存的值，写着「结果待 Excel 重算」的不可信。原文件不改，宏一律不运行。结果开头一行写「公式 N 格，出错 N 格，和文件里存的不一样 N 格」，这几个数是全部的，不受 only_errors、limit 影响；接着逐格列「「表」格子 =公式 → 值（文件里存的 X）」，文件里没存值时写「（文件里没存）」，一样时不写括号。先列出错的，再列值变了的，再列其余公式格；最多 limit 格、max_chars 字。.xlsx、.xlsm、.xls、.xlsb、.ods 都行；CSV、TSV 没有公式，Numbers 请先导出成 .xlsx。一份要几秒到几十秒（大表更久），Excel 同时只给一个调用用。设成 Excel 打开时刷新、还没刷新的透视表不替它刷新：结果里会说一句，格子是上次存的（可能是空的或旧的），要新的值请用户在 Excel 里打开存一次。",
   "params": {
     "type": "object",
     "properties": {
