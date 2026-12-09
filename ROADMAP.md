@@ -1,6 +1,6 @@
 # ROADMAP
 
-现在：**1.2.0 第 15 期在做**（2026-12-09 开，接两家的 Word，同一期审核第 8–14 期；进度见 `HANDOFF.md`）。第 1–14 期都做完、都在 `main`，没发版；剩第 16 期（排版迁移和发版）。上一个发出去的版本是 1.1.1。
+现在：**1.2.0 第 15 期做完了**（2026-12-09，接两家的 Word，同一期审核第 8–14 期；现状见 `HANDOFF.md`）。第 1–15 期都在 `main`，没发版；剩第 16 期（排版迁移和发版），等站主说开。上一个发出去的版本是 1.1.1。
 
 ## 1.2.0：Excel、Word 完全体
 
@@ -45,7 +45,7 @@
 
 | 期 | 做什么 | 做完站主能 |
 | --- | --- | --- |
-| 15 接两家的 Word（2026-12-09） | Pomelo（并进它的 2.1.0）：柚子改 Word 换成引擎的七个写工具（`word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`），自己的实现（`youzi/word.rs`、`pomelo_word`）退场；确认卡片照 Excel，用带 `op`、`index` 的 `items`，一回一张、里面分步，确认时从原文件重放；`word_pages`、`word_update` 只在真的运行方式里给；作者名「柚子」；「保存为 Word」、速查卡走 `create`，Seeker 照模板写简历走 `fill` 的 `lines`；见字如面的导出 Word 这期不换。Pith（2.0.5）：新工具的接线和状态行；Word 正开着的那份改之前出逐段前后对照的改动卡（点头时 Word 还开着就先不写），其余直接改、留一键撤销；调研报告导出 Word 换成 `create`，带图加数据表；作者名 `Pith`。同一期审核第 8–14 期：修六条已知问题，参数理顺（`ops` 拒未知字段、`was` 核对、几处改名），`items` 能对回请求，清理代码和文档（`engines/word/docs/decisions/0031`）。两家给模型的工具走装好的 `engine`，程序自己调的编进 `engine-word`，发版前用 `[patch]` 指本机 | 在 Pith 里让 Agent 改开着的论文，先看到改动再点头；在 Pomelo 里让柚子改一份 Word，卡片点了就改好 |
+| 15 接两家的 Word（2026-12-09 做完） | Pomelo（并进它的 2.1.0）：柚子改 Word 换成引擎的七个写工具（`word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`），自己的实现（`youzi/word.rs`、`pomelo_word`）退场；确认卡片照 Excel，用带 `op`、`index` 的 `items`，一回一张、里面分步，确认时从原文件重放；`word_pages`、`word_update` 只在真的运行方式里给；作者名「柚子」；「保存为 Word」、速查卡走 `create`，Seeker 照模板写简历走 `fill` 的 `lines`；见字如面的导出 Word 这期不换。Pith（2.0.5）：新工具的接线和状态行；Word 正开着的那份改之前出逐段前后对照的改动卡（点头时 Word 还开着就先不写），其余直接改、留一键撤销；调研报告导出 Word 换成 `create`，带图加数据表；作者名 `Pith`。同一期审核第 8–14 期：修六条已知问题，参数理顺（`ops` 拒未知字段、`was` 核对、几处改名），`items` 能对回请求，清理代码和文档（`engines/word/docs/decisions/0031`）。两家给模型的工具走装好的 `engine`，程序自己调的编进 `engine-word`，发版前用 `[patch]` 指本机 | 在 Pith 里让 Agent 改开着的论文，先看到改动再点头；在 Pomelo 里让柚子改一份 Word，卡片点了就改好 |
 | 16 排版迁移、发版 | Pith 的排版（docx-engine 的通用部分、`research/docx.rs`）换成 engine-word，学校规范留在 Pith；两家删掉抄过去的旧实现；发 `v1.2.0`，站主推了两家改钉、装正式版 | 两个 App 里读、改、建 Excel 和 Word 走的都是同一套引擎 |
 
 - 确认卡片、能改哪些文件、撤销、知识库怎么分段归调用方；引擎给预览、每处改动的前后对照和拒绝的原因。
