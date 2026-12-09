@@ -1,50 +1,43 @@
 # HANDOFF
 
-更新于 2026-12-08。**Excel：1.2.0 第 6 期做完了**（Excel 收口；没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。Excel 的 1.2.0 几期（第 2–6 期）到此做完，下一步是第 7 期（接 Pomelo 的 Excel），等站主说开。装着的 `engine` 是 1.1.1，没重装：新工具等 1.2.0 发版、两家 App 换钉以后一起上。Word 的进度见下面「Word」一节。
+更新于 2026-12-09。**Excel：1.2.0 第 7 期做完了**（接 Pomelo 的 Excel、Pith 的状态行，同一期审核第 1–6 期；没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。Excel 在 1.2.0 里的事到此做完，剩第 15、16 期（接两家的 Word、排版迁移、发版）。装着的 `engine` 是 1.1.1，站主定等 1.2.0 发版再装：Pomelo 写表的新能力那之后才看得到。Word 的进度见下面「Word」一节。
 
 ## Excel 这一轮做了什么
 
-细目见 `CHANGELOG.md`「1.2.0」第 6 期；决定 `engines/excel/docs/decisions/0017`（「替站主选的」和「实现时补定的」是这一轮替站主选的，请过目），做法 `engines/excel/docs/design.md` §7.9。分四块：块 1 主会话派一个 Opus 子代理先做、提交；块 2、3 两个子代理在各自的 worktree 里并行，主会话合回；最后一块真实文件全量核对和文档。按站主要求没派审核子代理。
+细目见 `CHANGELOG.md`「1.2.0」第 7 期；决定、审核结论、替站主选的、留给站主定的都在 `engines/excel/docs/decisions/0018`（请过目）；两家现在怎么接见 `engines/excel/docs/toolkit.md`「两家怎么接」。主会话统筹，重活派 Opus 子代理：先五个只读的审核（功能、工具分工、代码、文档、已知问题），再修（已知问题、工具清单各一个 worktree，合回后代码清理、文档清理各一个），Pomelo 后端、前端各一个。
 
-- **`items`**：七个改文件的工具结果里每处一条（`op`、`index`、`follow`、`kind`、`sheet`、`at`、`before`、`after`、`count`、`status` ok / warning / rejected、`notes`、`text`），和 `preview`、`rejected`、`warnings` 并存，给第 7 期 Pomelo 的确认卡片用；请求、结果的 Rust 类型都能序列化（新 `CreateRequest`）。
-- **同一张表一批里能既增删行又增删列**（CSV、TSV 也放开）。
-- **复制工作表**带图表（改指新表）、图片（共用图片数据）、备注、表格对象（改名「明细2」）；透视表、新式批注、控件、切片器等仍拒绝。
-- **`.xlsm`**：删表、复制表借真 Excel 验过（两份公开测试文件，`local/excel/xlsm/`，站主同意下载）：宏禁用时打得开、别的模块代码不变，放行并提醒「表模块里的宏不跟着删 / 复制」。
-- **命名空间前缀**（`x:`）的工作表能改；新图里表名的引号和格子公式统一（汉字表名不加）；**1904** 日期系统上建透视表的核对修了。
-- **核对补盲点**：列宽、条件格式和数据验证的公式、图表除引用外不变；没动的表跳过逐格比。
-- **大表**（14 MB）：设一整列 6.8 → 3.7 秒、改 3 格 6.7 → 3.5 秒、加一行 8.6 → 4.8 秒，别的都在 5 秒内（0017「大表量下来」）。
-- **真实文件全量核对**（`tests/real.rs` 的 `real_writes`）：29 份文件、337 次改动，255 次交出文件、82 次有原因地拒绝，没有崩溃和核对失败；找出并修了 5 个 Bug（多表公式的排序和填充、复制带内部链接的 drawing、表格对象筛选按钮、图表页、UTF-16 的 customXml），每个带生成样本的测试。
-- **文档**：design、toolkit、README、Excel 的 `CLAUDE.md`、SKILL 合了一遍；0008、0011、0012 里被后来改掉的说法标了「见 …」。
+- **审核第 1–6 期**：功能都做了，只缺几处测试（补了，没测出新 Bug）；十二个工具的名字和分工不改，改的是会让模型用错的参数和说明；代码、文档各清了一遍。
+- **修了九条已知问题**：三维引用只挡跨度里的表；条件格式里日期样子的值按日期比；借 Excel 的副本去掉 `fileSharing`；等着刷新的透视表在读、算、出页图时说一句；带拍摄方向的照片提醒；超链接 `location` 里的结构化引用跟着改；概况标「读不懂的备注」；名称改名、删除时 `docProps/app.xml` 跟着改；模拟运算表的输入格跟着挪。
+- **工具清单**：五个改的工具收顶层 `sheet`，`excel_find` 收 `sheet`，`excel_format` 的行列也收 `3-5`、`B-D`；出错建议取被调工具自己清单里的；清单、SKILL 里和代码矛盾的话改掉。
+- **代码**：删死代码、合并写入器和核对两侧各自重复的小函数（净少五百多行，行为不变）；`edit/ooxml/notes.rs` 改名 `warnings.rs`。
+- **文档**：`toolkit.md` 不再重复清单；`design.md` 节号理顺（借 Excel 是 §11）；`CHANGELOG.md`「1.2.0」按共用、Excel、Word 分组；做完的 `docs/plans/word.md` 删了。
+- **Pomelo**（并进它的 2.1.0）：柚子写表换成引擎的七个工具，自己的实现退场；确认卡片一回一张、里面分步，确认时从原文件重放，只有最后一步能去勾；`excel_calc`、`excel_pages`、`recalc` 只在真的运行方式里给；读附件里的表改用编进去的 `engine-excel`（钉 `v1.1.1`）；以前附上的表格下次用到时重新抽成物理行号。
+- **Pith**（2.0.4）：`excel_calc`、`excel_pages` 的状态行；`excel_pages` 只给看得了图的模型；`excel_image` 的 `path` 当项目里的文件；插件说明。
 
-提交：`dff1aca`（块 1）、`d7e26e3`（块 2）、`719a167`（块 3）、`f12479f`（真实文件、文档）、本轮收尾一笔（HANDOFF、ROADMAP）。
+提交：`d607a14`（工具清单）、`82224df`（已知问题）、`412d840`、`c8601a3`（两句提示、格式）、`168d043`（文档）、`77032bc`（代码清理）、`432fb9b`（决定、路线图）、本轮收尾一笔（HANDOFF）。
 
 ## Excel 测试
 
-- `./scripts/check.sh`：全部通过（最后一块做完以后跑的）。
-- 真 Excel（`ENGINE_EXCEL_REAL` 指 `local/excel`，`cargo test -p engine-excel --features samples --test office --test office_objects --test office_tables --test office_visuals --test office_wrap --test office_xlsm -- --ignored --test-threads=1`，站主同意后跑的）：21 个全过，第 2–6 期一起；没有弹框。
-- 真实文件批量核对（`cargo test -p engine-excel --features samples --test real -- --ignored --test-threads=1`）：8 个全过，报告 `local/excel/real-report.txt`。
-- 没跑：两家 App 的 `pnpm check`（没改 App）。
+- `./scripts/check.sh`：全部通过（代码清理合回以后跑的，17 种配置）。跑的时候别和别的大编译挤在一起：内存吃紧时测试进程会被系统杀掉（不是断言失败），本机识别的测试会超时。
+- 两家 App：见它们各自的 `HANDOFF.md`。Pomelo 的卡片测试真调引擎，装着的 `engine` 是旧的时跳过，用 `ENGINE_BIN` 指新构建的 `engine` 才真跑。
+- 没跑：真 Excel 的验收（这一期没有新跑；要验的见「等站主」）、真实文件批量核对（`tests/real.rs`，这一期修的九条都带生成样本的测试，没在真实副本上重跑）。
 
 ## Excel 已知问题
 
-- `excel_edit` 读整份模型仍是大表上最贵的一步（1–2 秒）；大部件压缩低一档，文件比原来的第 6 档大一成多（0017「已知」）。
-- 条件格式「按格子的值比」写成日期字时照文字比，日期格子比不上（0017「已知」）。
-- `.xlsm` 删表后表模块留在 VBA 工程里、复制的表没有模块；用户启用宏后 Excel 怎么处理没验。
-- 跨几张表的公式（`SUM(一:三!C5)`）挡增删行列和改了跨度的表操作。
-- 第 4、5 期的：分组项和部分总计表头 Excel 刷新时按界面语言重写；`excel_read`、`excel_calc`、`excel_pages` 不刷新用户文件里原来就等着刷新的透视表；改列名、改表格名、删表格时超链接 `location` 里的结构化引用不跟着改；不看 JPEG 的 EXIF 方向。
-- 概况不标「读不懂的备注」；改名、删名称时 `docProps/app.xml` 里的名称列表不跟着改。
-- 用户自己的文件要修复、要密码时，Excel 的对话框会弹在用户屏幕上，引擎等到时限报 `excel_failed` / `excel_stuck`。
-- 1.2.0 发版、两家换钉时要跟着改的见 `CHANGELOG.md`「App 升级要改什么」；不修的见 `ROADMAP.md`「已知局限」。
+- 留着的都在 `ROADMAP.md`「已知局限」和 `0018`「没做的、留给站主定的」：跨度里的三维引用仍拒绝增删行列；带拍摄方向的照片只提醒不转正；图片按 96 DPI 算大小；条件格式指着不存在的 `dxfId` 的文件加规则时核对拦下（样本 `budget.xlsx` 就是这样）；`excel_edit` 读整份模型仍是大表上最贵的一步。
+- 没有备注部件、只有 `legacyDrawing` 的 VML 读不懂的表：概况不标，改的时候拒绝。`excel_table` 新建透视表时新建的工作表不进 `docProps/app.xml`（Excel 打开会自己补）。
+- Pomelo 提的三个接口缺口记在 `0018` 末尾，接 Word 时一起看。
 
 ## Excel 等站主
 
-- 过目 0017「替站主选的」「实现时补定的」（尤其：`items` 和预览并存、勾选单位是请求里的一项；复制表时表格对象改名、图片共用数据；`.xlsm` 放行并提醒）。
-- **推**：本仓库 `main`（没有新 tag）。
-- 说「开第 7 期」再开（动 Pomelo：开工时列出给 Pomelo 加功能、改看得见的行为的几处给站主看）。
+- 过目 `0018`「替站主选的」（尤其：一回只改一个文件、只有最后一步能去勾、确认时从原文件重放、认新版 `engine` 的办法）和「没做的、留给站主定的」。
+- **要不要用真 Excel 验**这一期的三样：去掉修改权限密码、建议只读后不再弹框；模拟运算表挪过以后 Excel 算的值不变；带拍摄方向的照片在 Excel 里的样子。同意了再跑。
+- **推**：本仓库 `main` 先推（没有新 tag），再推 Pomelo、Pith。
+- 子代理留下的 worktree（`.claude/worktrees/` 下）要不要删。
 
 ## Excel 下一步
 
-- 第 7 期：接 Pomelo 的 Excel（柚子写表换成引擎，确认卡片用 `items`）；Pith 新工具的状态行和插件说明。
+- 第 15 期：接两家的 Word。第 16 期：排版迁移、发 `v1.2.0`、重装 `engine`、两家改钉（Pomelo 多一个 `engine-excel`）；那时走 `ROADMAP.md`「用户验收清单」第 7 期。
 
 ## Word（第 8–14 期，都已合回 `main`）
 
