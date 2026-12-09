@@ -25,7 +25,7 @@ use crate::document::Document;
 use crate::outline;
 #[cfg(test)]
 use crate::package::Package;
-use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Side};
+use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Side, find_nth};
 use crate::read::{Container, Reading};
 use crate::verify;
 use crate::xml::escape_attr;
@@ -422,24 +422,6 @@ pub(crate) fn notes_in<'a, 'i>(tree: &'a Tree<'i>, kind: NoteKind) -> Vec<Node<'
         .children()
         .filter(|n| is_w(n, kind.tag()) && wattr(*n, "type").is_none_or(|t| t == "normal"))
         .collect()
-}
-
-/// 在 `hay` 里第 `nth` 次出现 `needle` 的位置（字）；没有交出现了几次
-fn find_nth(hay: &[char], needle: &str, nth: usize) -> std::result::Result<usize, usize> {
-    let n: Vec<char> = needle.chars().collect();
-    let mut seen = 0;
-    if n.is_empty() || n.len() > hay.len() {
-        return Err(0);
-    }
-    for i in 0..=hay.len() - n.len() {
-        if hay[i..i + n.len()] == n[..] {
-            seen += 1;
-            if seen == nth {
-                return Ok(i);
-            }
-        }
-    }
-    Err(seen)
 }
 
 /// 开头对得上：前后空白不算；自定义标记的脚注，去掉标记再比也行

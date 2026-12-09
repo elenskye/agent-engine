@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::Document;
 use crate::outline;
 use crate::package::Package;
-use crate::patch::{self, Analyzed, Batch, Expect, Ids, Refused, Rels, Side};
+use crate::patch::{self, Analyzed, Batch, Expect, Ids, Refused, Rels, Side, find_nth};
 use crate::read::{Container, Para, Reading};
 use crate::verify;
 use crate::xml::escape_attr;
@@ -209,36 +209,16 @@ pub struct Stamp {
 impl Stamp {
     /// 现在的 UTC 时间
     pub fn now(author: &str) -> Stamp {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
         Stamp {
             author: author.to_string(),
-            date: utc_date(secs),
+            date: crate::edit::utc_now(),
         }
     }
 }
 
 /// 1970 年以来的秒数 → `2026-12-08T03:04:05Z`（公历，不用日期库）
 pub fn utc_date(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rest = secs % 86_400;
-    // Howard Hinnant 的 civil_from_days
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    crate::edit::utc_of(secs)
 }
 
 /// XML 1.0 写不进去的字（制表符、换行以外的控制字符，U+FFFE、U+FFFF）
@@ -433,24 +413,6 @@ fn style_id(styles: Option<&str>, kind: &str, names: &[&str], ids: &[&str]) -> O
         }
     }
     by_name
-}
-
-/// 段里第 `nth` 处 `needle`（按字）：交回开头是第几个字；没有交回一共几处
-fn find_nth(hay: &[char], needle: &str, nth: usize) -> std::result::Result<usize, usize> {
-    let n: Vec<char> = needle.chars().collect();
-    let mut seen = 0;
-    if n.is_empty() || n.len() > hay.len() {
-        return Err(0);
-    }
-    for i in 0..=hay.len() - n.len() {
-        if hay[i..i + n.len()] == n[..] {
-            seen += 1;
-            if seen == nth {
-                return Ok(i);
-            }
-        }
-    }
-    Err(seen)
 }
 
 /// 显示的一个字对应的：段里第几个字，或第几个行内公式的字（是不是 `$…$` 的头、尾）

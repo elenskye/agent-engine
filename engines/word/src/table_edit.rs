@@ -2434,11 +2434,11 @@ fn put_slots(
 /// 改表格（`word_table`）：`ops` 都按 `doc`（改之前）定位。一处都没做成时 `bytes` 是空的、原因在 `rejected`；
 /// 几处互相打架报 `BadRange`；核对不过报 `VerifyFailed`
 pub fn apply(doc: &Document, ops: &[TableOp], cancel: &Cancel) -> Result<TableApplied> {
-    apply_with(doc, ops, cancel, |_| {})
+    apply_tampered(doc, ops, cancel, |_| {})
 }
 
 /// `tamper` 在写出之后、核对之前动一下新文件（测试核对用）
-fn apply_with(
+fn apply_tampered(
     doc: &Document,
     ops: &[TableOp],
     cancel: &Cancel,
@@ -3041,7 +3041,7 @@ mod tests {
         ]))
         .unwrap();
         let main = doc.main_part().to_string();
-        apply_with(&doc, &ops, &Cancel::new(), |pkg| {
+        apply_tampered(&doc, &ops, &Cancel::new(), |pkg| {
             let xml = pkg.get_str(&main).unwrap();
             let bad = edit(&xml);
             assert_ne!(bad, xml);

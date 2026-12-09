@@ -711,7 +711,7 @@ pub(crate) fn list_with(doc: &Document, reading: &Reading) -> Result<(Listing, V
     let mut extra: HashMap<String, usize> = HashMap::new();
     let mut used_ids: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for name in pkg.names() {
-        let Some(source) = name.strip_suffix(".rels").and_then(source_of_rels) else {
+        let Some(source) = patch::source_of_rels(name).filter(|s| !s.is_empty()) else {
             continue;
         };
         for (id, ty, target, mode) in relationships(pkg, name) {
@@ -747,11 +747,6 @@ pub(crate) fn list_with(doc: &Document, reading: &Reading) -> Result<(Listing, V
 }
 
 /// `_rels/x.xml.rels` → `x.xml`（包本身的 `_rels/.rels` 交 None）
-fn source_of_rels(stem: &str) -> Option<String> {
-    let (dir, name) = stem.rsplit_once("_rels/")?;
-    (!name.is_empty()).then(|| format!("{dir}{name}"))
-}
-
 fn list_part(
     pkg: &Package,
     name: &str,

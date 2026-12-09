@@ -1384,7 +1384,7 @@ fn word_style(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<
     )
 }
 
-/// 公式读成 LaTeX（v0.5 Phase 2 只读）
+/// 公式读成 LaTeX（`word_math`；写公式是 `word_math_edit`）
 fn word_math(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
     use crate::math::{self, Kind};
     let ranges = match args["paras"].as_str().map(str::trim) {

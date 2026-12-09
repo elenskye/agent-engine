@@ -349,7 +349,7 @@ fn conflicts_are_refused_whole() {
 #[test]
 fn the_check_catches_tampering() {
     let doc = refs_doc();
-    let e = refs::apply_with(
+    let e = refs::apply_tampered(
         &doc,
         &ops(
             json!([{"op": "add_bookmark", "para": 25, "starts_with": "结尾", "bookmark": "末段"}]),
@@ -371,7 +371,7 @@ fn the_check_catches_tampering() {
 #[test]
 fn the_check_catches_a_link_that_is_not_external() {
     let doc = refs_doc();
-    let e = refs::apply_with(
+    let e = refs::apply_tampered(
         &doc,
         &ops(json!([{"op": "add_link", "para": 25, "starts_with": "结尾", "quote": "结尾", "url": "https://example.com/"}])),
         &Cancel::new(),

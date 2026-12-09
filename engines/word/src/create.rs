@@ -24,6 +24,7 @@ use serde::Serialize;
 use crate::math::{self, edit as math_edit, omml_write};
 use crate::neutral::{self, Align, Block, Doc, Inline, ListItem, Look};
 use crate::package::{Package, relationships};
+use crate::patch::rels_path;
 use crate::read::{Container, ListKind, Parts, ReadOptions};
 use crate::xml::{escape_attr, escape_text};
 use crate::{Document, Error, NS_M, NS_R, NS_W, Result};
@@ -595,13 +596,6 @@ fn part_target(rels_owner: &str, target: &str) -> String {
         }
     }
     parts.join("/")
-}
-
-fn rels_path(part: &str) -> String {
-    match part.rsplit_once('/') {
-        Some((d, f)) => format!("{d}/_rels/{f}.rels"),
-        None => format!("_rels/{part}.rels"),
-    }
 }
 
 fn template(bytes: &[u8], look: &Look, pal: &Palette) -> Result<FromTemplate> {

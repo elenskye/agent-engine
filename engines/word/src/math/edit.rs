@@ -24,7 +24,7 @@ use super::{
 use crate::document::Document;
 use crate::equations;
 use crate::outline;
-use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Shift, Side, Slot};
+use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Shift, Side, Slot, find_nth};
 use crate::read::{Container, Para, Reading};
 use crate::verify;
 use crate::{Error, NS_M, NS_W, Result};
@@ -592,24 +592,6 @@ fn next_number(prev: &str, crossed: usize) -> Option<String> {
         chapter.checked_add(crossed as u64)?,
         &m[2]
     ))
-}
-
-/// 段里第 `nth` 处 `needle`（按字）：交回开头是第几个字；没有交回一共几处
-fn find_nth(hay: &[char], needle: &str, nth: usize) -> std::result::Result<usize, usize> {
-    let n: Vec<char> = needle.chars().collect();
-    let mut seen = 0;
-    if n.is_empty() || n.len() > hay.len() {
-        return Err(0);
-    }
-    for i in 0..=hay.len() - n.len() {
-        if hay[i..i + n.len()] == n[..] {
-            seen += 1;
-            if seen == nth {
-                return Ok(i);
-            }
-        }
-    }
-    Err(seen)
 }
 
 /// 想好了、还没写的一处

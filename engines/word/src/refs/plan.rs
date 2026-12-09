@@ -7,14 +7,14 @@ use roxmltree::{Document as Tree, Node, NodeId};
 
 use super::check::{Expect as Look, Want};
 use super::walk::{self, Walk};
-use super::{CaptionRef, NoteRef, OpKind, Position, REL_LINK, RefOp, Show, find_nth, same_name};
+use super::{CaptionRef, NoteRef, OpKind, Position, REL_LINK, RefOp, Show, same_name};
 use crate::caption::{self, Caption, Kind, Seen};
 use crate::document::Document;
 use crate::fields::{self, NumberMode};
 use crate::images::Listing;
 use crate::notes::{self, NoteKind};
 use crate::package::relationships;
-use crate::patch::{self, Analyzed, Expect, Piece, Shift, Side, Slot, is};
+use crate::patch::{self, Analyzed, Expect, Piece, Shift, Side, Slot, find_nth, is};
 use crate::read::{Container, Para, Reading};
 use crate::xml::escape_attr;
 use crate::{Error, NS_R, NS_W, Result, outline, verify};

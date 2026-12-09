@@ -10,6 +10,7 @@
 
 use super::{DECL, styles_xml};
 use crate::package::Package;
+use crate::xml::escape_text as esc;
 
 const NS: &str = concat!(
     r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" "#,
@@ -27,10 +28,6 @@ const NS: &str = concat!(
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
-
-fn esc(s: &str) -> String {
-    crate::xml::escape_text(s)
-}
 
 fn r(text: &str) -> String {
     format!(

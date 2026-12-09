@@ -21,8 +21,6 @@ mod graft;
 mod scan;
 mod word;
 
-use std::io::{Cursor, Read};
-
 use engine_core::Cancel;
 use serde::Serialize;
 
@@ -131,12 +129,12 @@ pub struct Outcome {
 
 /// 借 Word 更新（见模块开头）
 pub fn run(bytes: &[u8], opts: &Options, word: &dyn Word, cancel: &Cancel) -> Result<Outcome> {
-    run_with(bytes, opts, word, cancel, |_| {})
+    run_tampered(bytes, opts, word, cancel, |_| {})
 }
 
 /// `tamper` 在核对之前动一下搬好的字节（测试核对用，不是给调用方的）
 #[doc(hidden)]
-pub fn run_with(
+pub fn run_tampered(
     bytes: &[u8],
     opts: &Options,
     word: &dyn Word,
@@ -424,16 +422,6 @@ pub(crate) fn docx_name(given: Option<&str>, file: &str) -> String {
         stem
     };
     format!("{stem}.docx")
-}
-
-/// zip 里的一个部件（测试、假 Word 用）
-#[allow(dead_code)]
-pub(crate) fn zip_part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let mut f = z.by_name(name).ok()?;
-    let mut s = String::new();
-    f.read_to_string(&mut s).ok()?;
-    Some(s)
 }
 
 #[cfg(feature = "samples")]

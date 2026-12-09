@@ -172,7 +172,7 @@ fn inserting_a_caption_in_the_middle_renumbers_the_rest() {
 fn a_tampered_write_is_caught() {
     let d = doc();
     // 写出前把一个算好的 SEQ 结果改坏
-    let e = fields::refresh_with(&d, |pkg| {
+    let e = fields::refresh_tampered(&d, |pkg| {
         let xml = pkg.get_str("word/document.xml").unwrap();
         let xml = xml.replacen(
             r#"<w:t xml:space="preserve">7</w:t>"#,
@@ -184,7 +184,7 @@ fn a_tampered_write_is_caught() {
     .unwrap_err();
     assert!(matches!(e, Error::VerifyFailed(_)), "{e:?}");
     // 改了正文的字也拦得住
-    let e = fields::refresh_with(&d, |pkg| {
+    let e = fields::refresh_tampered(&d, |pkg| {
         let xml = pkg.get_str("word/document.xml").unwrap();
         let xml = xml.replacen("系统结构", "系统框架", 1);
         pkg.set("word/document.xml", xml.into_bytes());
@@ -192,7 +192,7 @@ fn a_tampered_write_is_caught() {
     .unwrap_err();
     assert!(matches!(e, Error::VerifyFailed(_)), "{e:?}");
     // 丢了一个域代码也拦得住
-    let e = fields::refresh_with(&d, |pkg| {
+    let e = fields::refresh_tampered(&d, |pkg| {
         let xml = pkg.get_str("word/document.xml").unwrap();
         let xml = xml.replacen(" SEQ 表 \\* ROMAN ", " SEQ 表 ", 1);
         pkg.set("word/document.xml", xml.into_bytes());

@@ -16,6 +16,7 @@ use crate::outline::{self, Outline};
 use crate::package::{Package, relationships};
 use crate::read::{self, ReadOptions, Reading};
 use crate::verify::{self, Snapshot};
+use crate::xml::escape_attr as esc;
 use crate::{NS_W, xml};
 
 const CFB_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -126,22 +127,14 @@ impl Document {
         if self.main == "word/document.xml" {
             return Cow::Borrowed(&self.pkg);
         }
-        let (dir, name) = match self.main.rsplit_once('/') {
-            Some((d, n)) => (d, n),
-            None => ("", self.main.as_str()),
-        };
-        let rels_path = if dir.is_empty() {
-            format!("_rels/{name}.rels")
-        } else {
-            format!("{dir}/_rels/{name}.rels")
-        };
+        let rels_path = crate::patch::rels_path(&self.main);
         let mut pkg = self.pkg.clone();
         let mut xml = String::from(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
         );
         for (id, ty, target, mode) in relationships(&self.pkg, &rels_path) {
             let external = mode == "External";
-            let path = resolve(dir, &target);
+            let path = crate::patch::resolve_target(&self.main, &target);
             let shown = if external {
                 target.clone()
             } else {
@@ -177,33 +170,6 @@ impl Document {
         }
         Cow::Owned(pkg)
     }
-}
-
-/// 关系的目标 → 包内路径（不带开头的 `/`）：相对的按 `dir` 拼，`..`、`.` 收掉
-fn resolve(dir: &str, target: &str) -> String {
-    let joined = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None if dir.is_empty() => target.to_string(),
-        None => format!("{dir}/{target}"),
-    };
-    let mut out: Vec<&str> = Vec::new();
-    for seg in joined.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            s => out.push(s),
-        }
-    }
-    out.join("/")
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// 认格式：只看文件头和压缩包里的部件名，不解析 XML，不保证文件完好。App 拿它决定交给谁读

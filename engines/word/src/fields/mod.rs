@@ -11,8 +11,8 @@
 //!
 //! ```ignore
 //! // 段内第 at 个字前面插一个域（结果空着）：交回放进 patch::Batch 的替换
-//! fields::put_field(&a /* patch::Analyzed */, &src, w, at, &fields::ref_code("_Ref123456789", None, false, true), None)?;
-//! fields::put_field(&a, &src, w, at, &fields::noteref_code("_Ref1", false, true, true), None)?;
+//! write::put_field(&a /* patch::Analyzed */, &src, w, at, &fields::ref_code("_Ref123456789", None, false, true), None)?;
+//! write::put_field(&a, &src, w, at, &fields::noteref_code("_Ref1", false, true, true), None)?;
 //! // 第 from 到第 to 个字（不含 to）外面包书签：id 用 patch::Ids::bookmark()，名字先 check_name
 //! fields::check_name(name, false)?;                       // 字母开头、≤ 40 字、只有字母数字下划线
 //! let name = fields::ref_name(&taken, seed);              // 隐藏书签 _Ref + 9 位数字，和 taken 不重
@@ -43,8 +43,7 @@ pub use write::{
     Bookmark, Insert, Inserted, NumberMode, bookmarks, check_name, field_xml, insert, noteref_code,
     ref_code, ref_name,
 };
-#[allow(unused_imports)] // put_field、wrap_bookmark 给 word_ref 用
-pub(crate) use write::{codes_in, put_field, seq_name, wrap_bookmark};
+pub(crate) use write::{codes_in, seq_name, wrap_bookmark};
 
 /// 改了的一处
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -121,12 +120,12 @@ fn kind_name(code: &str) -> &'static str {
 
 /// 重算全文的 `SEQ`、`STYLEREF`、`REF`、`NOTEREF`（见模块开头）。没有要改的交回空的 `bytes`
 pub fn refresh(doc: &Document) -> Result<Refreshed> {
-    refresh_with(doc, |_| {})
+    refresh_tampered(doc, |_| {})
 }
 
 /// `tamper` 在写出之前动一下新的包（测试核对用，不是给调用方的）
 #[doc(hidden)]
-pub fn refresh_with(doc: &Document, tamper: impl Fn(&mut Package)) -> Result<Refreshed> {
+pub fn refresh_tampered(doc: &Document, tamper: impl Fn(&mut Package)) -> Result<Refreshed> {
     let reading = doc.read(&ReadOptions {
         from: 1,
         limit: usize::MAX,

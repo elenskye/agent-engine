@@ -444,12 +444,12 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
 
 /// 改好、核对好的新文件。`ops` 都按改之前的文档定位；打架的整次 `bad_range`，一处不行别的照做
 pub fn apply(doc: &Document, ops: &[RefOp], cancel: &Cancel) -> Result<RefApplied> {
-    apply_with(doc, ops, cancel, |_| {})
+    apply_tampered(doc, ops, cancel, |_| {})
 }
 
 /// `tamper` 在写出之前动一下新的包（测试核对用）
 #[doc(hidden)]
-pub fn apply_with(
+pub fn apply_tampered(
     doc: &Document,
     ops: &[RefOp],
     cancel: &Cancel,
@@ -670,28 +670,6 @@ fn write(
         shifts,
         fields,
     })
-}
-
-/// 在 `hay` 里第 `nth` 次出现 `needle` 的位置（字）；没有交出现了几次
-pub(crate) fn find_nth(
-    hay: &[char],
-    needle: &str,
-    nth: usize,
-) -> std::result::Result<usize, usize> {
-    let n: Vec<char> = needle.chars().collect();
-    let mut seen = 0;
-    if n.is_empty() || n.len() > hay.len() {
-        return Err(0);
-    }
-    for i in 0..=hay.len() - n.len() {
-        if hay[i..i + n.len()] == n[..] {
-            seen += 1;
-            if seen == nth {
-                return Ok(i);
-            }
-        }
-    }
-    Err(seen)
 }
 
 /// 书签名比较（Word 不分大小写）

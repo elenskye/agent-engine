@@ -1,6 +1,6 @@
-//! engine-word：Peck、Pith、Pomelo 共用的 Word 引擎。
+//! engine-word：给 Agent 用的 Word 引擎（Pith、Pomelo 经 `engine` 命令或直接链这个包）。
 //!
-//! v0.2.0「底子与读」；v0.3.0「生成与润色」；v0.4.0「排版与样式」；v0.5.0「批注、表格、图片、公式、页图」在做。设计见 `docs/design.md`，版本见 `ROADMAP.md`，工具包的接线见 `docs/toolkit.md`。
+//! 设计见 `docs/design.md`，版本见 `ROADMAP.md`，工具包的接线见 `docs/toolkit.md`。
 //!
 //! - `tools`：给 Agent 的工具包（`word_read`、`word_outline`、`word_find`、`word_create`，engine-core 的格式）；命令行 `engine-word`
 //! - `compare`（1.2.0）：两份 .docx 对比，新稿为底、不同写成修订，另交改动清单（`word_compare`）
@@ -14,7 +14,7 @@
 //! - `verify`：用另一个解析器抽取各部件的文字和结构，比对前后；核对规范是否生效、受保护分节的外观、段前分页、自带缩进（v0.4）；`verify_all` 是排版结果的全部核对，结构类的在 `verify_structure`
 //! - `legacy`：.doc、.rtf、.odt、Pages 只读文字（借 macOS 的 textutil 和 Pages）；`legacy::open` 认格式后打开
 //! - `spec`、`plan`（v0.4）：排版规范（学校要求，可序列化）和这一份文档的排版计划（样式映射、按文字认的题注、受保护的分节、分区）
-//! - `format`（v0.4）：按规范和计划排版，只改格式不改文字；`structure`：结构类排版（页眉、页码、三线表……，Phase 3 搬）
+//! - `format`（v0.4）：按规范和计划排版，只改格式不改文字；`structure`：结构类排版（页眉、页码、三线表……）
 //! - `style`（v0.4）：改样式和页面（`word_style`），冲突的直接格式照 `format` 的规矩清掉，写出前核对
 //! - `caption`（1.2.0 第 11 期）：题注：认文档里的表题、图题，照它们的写法写新的（`SEQ` 域或普通字），`word_table`、`word_image` 共用
 //! - `fields`（1.2.0 第 12 期）：引擎重算 `SEQ`、`STYLEREF`、`REF`、`NOTEREF` 的结果（`refresh`）；插域、包书签、列书签的零件

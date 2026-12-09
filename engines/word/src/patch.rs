@@ -1,5 +1,5 @@
-//! 改文件的新工具共用的局部改动（设计稿 §12.1，v0.5 Phase 1）。`word_comment`、`word_table`、`word_image`、
-//! `word_math` 都用这里的，不各写一份；`edit`（润色写回）的一段拆开、写 run 也挪到了这里。
+//! 改文件的工具共用的局部改动（设计稿 §12.1）。`word_comment`、`word_table`、`word_image`、
+//! `word_math_edit` 这些都用这里的，不各写一份；`edit`（润色写回）的一段拆开、写 run 也挪到了这里。
 //!
 //! - **定位**：段落编号 + 开头几个字（`locate`，和 `word_edit` 一样对不上报 `para_mismatch`）。
 //! - **一段拆开**（`Analyzed`）：每个字在部件原文里的字节位置、所在的 run、不能动的几处；`put_at` 在段内第几个字处
@@ -7,7 +7,7 @@
 //! - **几处改动一起写**（`Batch`）：都按改之前的文档定位，按部件收替换，最后一起改；不同的几处改到同一块字节报冲突。
 //! - **部件、关系、内容类型**：加部件（`add_part`）、加关系（`add_rel`）、删没人用的图片部件（`prune_media`）。
 //! - **不重的新 id**（`Ids`）：批注 `w:id`、`docPr id`、书签、`w14:paraId`、`w16cid:durableId`。
-//! - **结果**（`Applied`、`Done`、`Refused`）：一处不行别的照做；全不行报第一处的错误种类（`none_done`）。
+//! - **结果**（`Applied`、`Done`、`Refused`）：一处不行别的照做，不行的照实列出。
 //! - **写出前核对**（`verify_change`）：用「读」读回，只有说好的段变、加、删，别的段一字不差；说好的部件以外逐字节
 //!   一样；改到的部件里域代码、修订、公式、书签这些没少，各种元素的个数正好是说好的增减。
 
@@ -562,11 +562,28 @@ pub(crate) const RPR_ORDER: &[&str] = &[
     "oMath",
 ];
 
-pub(crate) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+pub(crate) use crate::xml::escape_attr as esc;
+
+/// 段里第 `nth` 处 `needle`（按字）：交回开头是第几个字；没有交回一共几处
+pub(crate) fn find_nth(
+    hay: &[char],
+    needle: &str,
+    nth: usize,
+) -> std::result::Result<usize, usize> {
+    let n: Vec<char> = needle.chars().collect();
+    let mut seen = 0;
+    if n.is_empty() || n.len() > hay.len() {
+        return Err(0);
+    }
+    for i in 0..=hay.len() - n.len() {
+        if hay[i..i + n.len()] == n[..] {
+            seen += 1;
+            if seen == nth {
+                return Ok(i);
+            }
+        }
+    }
+    Err(seen)
 }
 
 pub(crate) fn props(w: &str, tag: &str, mut kids: Vec<(String, String)>, order: &[&str]) -> String {
@@ -684,7 +701,6 @@ pub(crate) fn read_all(doc: &Document) -> Result<Reading> {
     })
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 正文里所有的段，和「读」的编号一样（第 N 段是下标 N - 1，表格、文本框里的也算）
 pub(crate) fn body_paras<'a, 'i>(tree: &'a Tree<'i>) -> Vec<Node<'a, 'i>> {
     tree.descendants()
@@ -693,7 +709,6 @@ pub(crate) fn body_paras<'a, 'i>(tree: &'a Tree<'i>) -> Vec<Node<'a, 'i>> {
         .unwrap_or_default()
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 按段落编号和开头定位正文的一段（§12.1）；`reading` 要是 `read_all` 读的。不行交（错误种类，原因）
 pub(crate) fn locate<'r>(
     reading: &'r Reading,
@@ -731,7 +746,6 @@ pub(crate) fn locate<'r>(
 
 // ---------- 段内按字切 run ----------
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 在段内第几个字处放东西时贴着哪边
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -741,7 +755,6 @@ pub(crate) enum Side {
     After,
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 放的地方
 enum Spot {
     /// 两个 run 之间（不用切）
@@ -752,7 +765,6 @@ enum Spot {
     InText { node: usize, pos: usize },
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 一处替换：字节范围和新写的字。`wrap` 是切开 run 时套在外面的前后两截：同一位置、同样前后两截的几处
 /// （两条批注的起点落在同一个字前面）由 `Batch` 并成一处，只切一刀
 #[derive(Clone, Debug, PartialEq)]
@@ -762,7 +774,6 @@ pub(crate) struct Piece {
     pub(crate) wrap: Option<(String, String)>,
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 impl Piece {
     pub(crate) fn plain(range: (usize, usize), text: String) -> Piece {
         Piece {
@@ -781,7 +792,6 @@ impl Piece {
     }
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 原文里第 `k` 个字（实体、`\r\n` 算一个字，和解析器读出的一样）的字节位置
 fn byte_of_char(raw: &str, k: usize) -> Option<usize> {
     if raw.contains('<') {
@@ -806,7 +816,6 @@ fn byte_of_char(raw: &str, k: usize) -> Option<usize> {
     (i <= b.len()).then_some(i)
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 impl Analyzed {
     /// 每个字所在 run 的 rPr 原文（不在 run 里的是空的）：`verify_change` 比格式用
     fn formats(&self) -> Vec<&str> {
@@ -995,7 +1004,6 @@ impl Analyzed {
 
 // ---------- 几处改动一起写 ----------
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 一次调用的全部替换：按部件收，记是第几处改动的。几处改动都按改之前的文档定位，最后一起改（§12.1）
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Batch {
@@ -1003,7 +1011,6 @@ pub(crate) struct Batch {
     seq: usize,
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 impl Batch {
     /// 第 `op` 处改动要在 `part` 里把 `range` 换成 `text`（同一位置的几处插入按加进来的先后）
     pub(crate) fn push(&mut self, part: &str, op: usize, range: (usize, usize), text: String) {
@@ -1022,10 +1029,6 @@ impl Batch {
         for p in pieces {
             self.add(part, op, p);
         }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.parts.is_empty()
     }
 
     /// 要改的部件
@@ -1186,46 +1189,14 @@ pub fn shift_note(shifts: &[Shift]) -> Option<String> {
     })
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
-/// 错误种类和原因 → `Error`
-pub(crate) fn error_of(kind: &str, why: String) -> Error {
-    match kind {
-        "para_mismatch" => Error::ParaMismatch(why),
-        "not_editable" => Error::NotEditable(why),
-        "verify_failed" => Error::VerifyFailed(why),
-        "bad_doc" => Error::BadDoc(why),
-        "unsupported" => Error::Unsupported(why),
-        _ => Error::BadRange(why),
-    }
-}
-
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
-/// 一处都没做成：报第一处的错误种类（同 `word_edit`）；原因里列出每一处
-pub(crate) fn none_done(rejected: &[Refused]) -> Error {
-    let Some(first) = rejected.first() else {
-        return Error::BadRange("没有要做的改动".into());
-    };
-    let why = rejected
-        .iter()
-        .map(|r| format!("第 {} 处（{}）：{}", r.op + 1, r.what, r.why))
-        .collect::<Vec<_>>()
-        .join("；");
-    error_of(first.kind, why)
-}
-
 // ---------- 部件、关系、内容类型 ----------
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 pub(crate) const REL_IMAGE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 const NS_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 const NS_O: &str = "urn:schemas-microsoft-com:office:office";
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 部件的 .rels 路径：`word/document.xml` → `word/_rels/document.xml.rels`
 pub(crate) fn rels_path(part: &str) -> String {
     match part.rsplit_once('/') {
@@ -1234,14 +1205,12 @@ pub(crate) fn rels_path(part: &str) -> String {
     }
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// .rels 路径 → 它说的那个部件（包本身的 `_rels/.rels` 是空字符串）
-fn source_of_rels(rels: &str) -> Option<String> {
+pub(crate) fn source_of_rels(rels: &str) -> Option<String> {
     let (dir, name) = rels.rsplit_once("_rels/")?;
     Some(format!("{dir}{}", name.strip_suffix(".rels")?))
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 关系的 Target → 包里的部件名（相对 `source` 所在的目录；`/` 开头的是包的根）
 pub(crate) fn resolve_target(source: &str, target: &str) -> String {
     let dir = source.rsplit_once('/').map_or("", |x| x.0);
@@ -1263,7 +1232,6 @@ pub(crate) fn resolve_target(source: &str, target: &str) -> String {
     out.join("/")
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 部件 `part` 相对 `source` 的 Target（`word/document.xml` 指 `word/media/a.png` 是 `media/a.png`）
 pub(crate) fn relative_target(source: &str, part: &str) -> String {
     let from: Vec<&str> = source
@@ -1281,7 +1249,6 @@ pub(crate) fn relative_target(source: &str, part: &str) -> String {
     out.join("/")
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 在根元素最后加一个子元素（原文别处一字不动）
 fn append_child(xml: &str, child: &str) -> Result<String> {
     let tree = verify::parse(xml)?;
@@ -1305,7 +1272,6 @@ fn append_child(xml: &str, child: &str) -> Result<String> {
     }
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 去掉根元素下第一个满足 `pick` 的子元素（原文别处一字不动）；没有交 None
 fn remove_child(xml: &str, pick: impl Fn(Node) -> bool) -> Result<Option<String>> {
     let tree = verify::parse(xml)?;
@@ -1345,7 +1311,6 @@ pub(crate) fn ensure_override(pkg: &mut Package, name: &str, ctype: &str) -> Res
     Ok(true)
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 部件的内容类型（Override，没有就看扩展名的 Default）
 pub(crate) fn content_type(pkg: &Package, part: &str) -> Option<String> {
     let xml = pkg.get_str(CONTENT_TYPES).ok()?;
@@ -1376,7 +1341,6 @@ pub(crate) fn content_type(pkg: &Package, part: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 加一个新部件（已有同名的报错）；内容类型和扩展名的 Default 一样就不另写 Override
 pub(crate) fn add_part(pkg: &mut Package, name: &str, data: Vec<u8>, ctype: &str) -> Result<()> {
     if pkg.get(name).is_some() {
@@ -1408,7 +1372,6 @@ pub(crate) fn add_part(pkg: &mut Package, name: &str, data: Vec<u8>, ctype: &str
     Ok(())
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 一个扩展名的 Default 内容类型（图片 png、jpeg 这类），没有就加
 pub(crate) fn ensure_default(pkg: &mut Package, ext: &str, ctype: &str) -> Result<()> {
     let ct = pkg.get_str(CONTENT_TYPES)?;
@@ -1434,7 +1397,6 @@ pub(crate) fn ensure_default(pkg: &mut Package, ext: &str, ctype: &str) -> Resul
     Ok(())
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 删一个部件和它的 Override（没有就什么都不做）
 pub(crate) fn remove_part(pkg: &mut Package, name: &str) -> Result<bool> {
     if !pkg.remove(name) {
@@ -1452,7 +1414,6 @@ pub(crate) fn remove_part(pkg: &mut Package, name: &str) -> Result<bool> {
     Ok(true)
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 包里还没有的部件名：`word/media/image` + 数字 + `.png`
 pub(crate) fn free_name(pkg: &Package, stem: &str, ext: &str) -> String {
     let names: HashSet<String> = pkg.names().iter().map(|n| n.to_ascii_lowercase()).collect();
@@ -1462,7 +1423,6 @@ pub(crate) fn free_name(pkg: &Package, stem: &str, ext: &str) -> String {
         .unwrap_or_default()
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 给 `source` 加一条关系，交回新的 `rId`（和已有的不重）；.rels 没有就新建
 pub(crate) fn add_rel(
     pkg: &mut Package,
@@ -1508,7 +1468,6 @@ pub(crate) fn add_rel(
     Ok(id)
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 删 `source` 的一条关系；有没有删到
 pub(crate) fn remove_rel(pkg: &mut Package, source: &str, id: &str) -> Result<bool> {
     let path = rels_path(source);
@@ -1524,7 +1483,6 @@ pub(crate) fn remove_rel(pkg: &mut Package, source: &str, id: &str) -> Result<bo
     }
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 fn relationships_in(xml: &str) -> Result<Vec<(String, String, String, String)>> {
     let tree = verify::parse(xml)?;
     Ok(tree
@@ -1537,7 +1495,6 @@ fn relationships_in(xml: &str) -> Result<Vec<(String, String, String, String)>> 
         .collect())
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 部件里用到的关系 Id（`r:` 命名空间的属性，和 VML 的 `o:relid`）
 pub(crate) fn rel_ids_used(xml: &str) -> Result<HashSet<String>> {
     let tree = verify::parse(xml)?;
@@ -1552,7 +1509,6 @@ pub(crate) fn rel_ids_used(xml: &str) -> Result<HashSet<String>> {
         .collect())
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 改过的 `sources` 里，改之前（`before`）用着、改之后不用了的图片关系删掉；那些关系指的图片部件，别处（任何部件的
 /// 任何关系）也不指了就删掉。原来就没人用的关系和图片部件不动。交回删掉的部件
 pub(crate) fn prune_media(
@@ -1605,7 +1561,6 @@ pub(crate) fn prune_media(
 
 // ---------- 不重的新 id ----------
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 文档里已经用了的 id，新给的不和它们重（§12.1）
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Ids {
@@ -1619,7 +1574,6 @@ pub(crate) struct Ids {
     state: u64,
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 impl Ids {
     /// 看一遍包里每个 XML 部件
     pub(crate) fn of(pkg: &Package) -> Ids {
@@ -1720,7 +1674,6 @@ impl Ids {
 
 // ---------- 写出前核对 ----------
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 说好的改动（`verify_change` 照这个核对）。段落编号都是改之前的
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Expect {
@@ -1746,7 +1699,6 @@ pub(crate) struct Expect {
     pub(crate) math: bool,
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 impl Expect {
     /// `part` 里 `kind` 的个数增减 `by`
     pub(crate) fn count(&mut self, part: &str, kind: &str, by: i64) {
@@ -1762,7 +1714,6 @@ impl Expect {
     }
 }
 
-#[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 写出的新文件独立核对（§12.1）：用「读」读回来，只有说好的段变、加、删，其余每段一字不差（标题级别、列表、样式
 /// 也一样）；说好的部件以外逐字节一样，部件不多不少；改到的部件另一个解析器解析得了，域代码、修订、公式、各种 id
 /// 没变（说好可以变的除外），各种元素的个数正好是说好的增减。不过交回哪里不对（报 `verify_failed`，不交文件）
@@ -2455,24 +2406,5 @@ mod tests {
             s.contains("第 52 段以后的编号 +1、第 80 段以后的编号 +3、第 90 段以后的编号 +0"),
             "{s}"
         );
-    }
-
-    #[test]
-    fn nobody_done_reports_the_first_kind() {
-        let e = none_done(&[
-            Refused {
-                op: 0,
-                what: "add",
-                kind: "para_mismatch",
-                why: "开头对不上".into(),
-            },
-            Refused {
-                op: 1,
-                what: "add",
-                kind: "bad_range",
-                why: "没有第 9 段".into(),
-            },
-        ]);
-        assert_eq!(e.kind(), "para_mismatch");
     }
 }

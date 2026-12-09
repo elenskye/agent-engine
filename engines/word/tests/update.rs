@@ -394,11 +394,11 @@ fn verify_stops_bad_output() {
         }),
     ];
     for (what, t) in tampers {
-        let r = update::run_with(&bytes, &Options::default(), &FakeWord, &Cancel::new(), t);
+        let r = update::run_tampered(&bytes, &Options::default(), &FakeWord, &Cancel::new(), t);
         assert!(matches!(r, Err(Error::VerifyFailed(_))), "{what}：{r:?}");
     }
     // 不动就过
-    update::run_with(
+    update::run_tampered(
         &bytes,
         &Options::default(),
         &FakeWord,

@@ -2306,11 +2306,8 @@ mod tests {
     }
 
     #[test]
-    fn utc_dates() {
-        assert_eq!(utc_of(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc_of(1_796_699_045), "2026-12-08T03:04:05Z");
-        assert_eq!(utc_of(951_868_799), "2000-02-29T23:59:59Z");
-        assert_eq!(utc_of(4_107_542_400), "2100-03-01T00:00:00Z");
+    fn utc_now_is_a_valid_date() {
+        // 秒数换日期的例子在 comments::tests::dates_from_seconds（同一个 utc_of）
         let now = utc_now();
         assert!(
             Track {

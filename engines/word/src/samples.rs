@@ -8,6 +8,7 @@
 //! 只在 `samples` feature 下编译。
 
 use crate::package::Package;
+use crate::xml::escape_text as esc;
 
 mod abstract_count;
 mod clean;
@@ -84,10 +85,6 @@ pub mod sid {
     pub const TOC1: &str = "11";
     pub const TOC2: &str = "21";
     pub const CODE: &str = "Code";
-}
-
-fn esc(s: &str) -> String {
-    crate::xml::escape_text(s)
 }
 
 fn t(text: &str) -> String {
