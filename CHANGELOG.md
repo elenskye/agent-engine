@@ -119,9 +119,7 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **Rust 接口**：`Fixed` 多了 `OddNotes`。
 - 代码清理（删死代码、合并写入器和核对两侧各自重复的小函数），不改行为。
 
-### Word（第 8–14 期）
-
-每期在自己的 worktree 分支上做、做完合回 `main`。
+### Word（第 8–15 期）
 
 #### 第 8 期：LaTeX 写成 Word 公式
 
@@ -131,19 +129,13 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **LaTeX → OMML**（`math::compile`）：分数、根号、上下标、求和积分、`\left \right`、矩阵、`cases`、`aligned`、`\text`、字体、重音、希腊字母和常见符号、`\pmod`、`\not…`、`\substack`；不认的报 `bad_latex` 并指出第几个字，不猜。限制和与 LaTeX 不一样的地方见设计稿 §12.2。
 - **`word_create`**：Markdown 里的 `$…$`、`$$…$$` 写成真公式（`$$…$$` 里的 `\tag{3.1}` 当编号）；引擎不认的那一条原样留成字，结果的 `warnings` 里列出，文件照交；「$5 到 $10」这种不当公式。中性文档多块 `math { latex, number? }` 和行内 `math { latex }`，`doc` 里写错的报 `bad_latex`。结果多 `formulas`、`warnings`。没有公式的文档和以前逐字节一样。
 - **读公式认得更多符号**：⟨⟩⌊⌋⌈⌉ 和划掉的关系符号（⊄ ≢ ∤ 等 24 个）以前读成 `\text{…}` 加一条「读不准」，现在读成 LaTeX 命令。
-- **App 升级要改什么**（engine-word 的 Rust 接口）：
-  - `neutral::Block` 多 `Math { latex, number }`、`neutral::Inline` 多 `Math { latex }`：穷举 `match` 的要补一支。Markdown 里的 `$…$` 现在会变成它们，要原样的字就转义成 `\$`。
-  - `Error` 多 `BadLatex { at: Option<usize>, what }`（种类 `bad_latex`）。
-  - `create::Created` 多 `formulas`、`warnings`；新函数 `neutral::from_markdown_noted(md, sources) -> (Doc, Vec<String>)`，`from_markdown` 签名不变（丢掉提醒）。
-  - 新模块 `math::edit`（`MathOp`、`apply`、`MathApplied`）、`math::compile`。
-  - 工具数 9 → 10，`skills/engine-word/SKILL.md` 改了。
 
 #### 第 9 期：批注、修订
 
 站主定：列出并进 `word_read`、改各一个工具；`track: true` 才写成修订；这一期只有 `word_edit` 能写成修订；带编号的独立公式换成 Word 自己的编号写法。决定 `engines/word/docs/decisions/0015`、`0016`，做法 `engines/word/docs/design.md` §5、§12.2、§12.3、§12.8。
 
 - **新工具 `word_comment`**（改，交回新文件）：`add`（批整段或段里的几个字）、`reply`、`resolve`（`done: false` 重新打开）、`delete`（原批注连回复一起删）。用「批注 N + 开头几个字」定位；作者是参数 `author`（默认 `Agent`）。老式批注（只有 `comments.xml`）上回复、标解决时补齐线程部件；正文的字一个不改。
-- **新工具 `word_revise`**（改，交回新文件）：接受、拒绝修订：`accept` / `reject` 写编号，`all` 处理其余的，可配 `author`、`paras`。移动的两头一起做，并段用后一段的格式；做不了的几种（文本框里的、表格格子的插入删除合并……）列出来。新错误种类 `no_revisions`。
+- **新工具 `word_revise`**（改，交回新文件）：接受、拒绝修订：`accept` / `reject` 写编号，`all` 处理其余的，可配 `only_author`、`paras`。移动的两头一起做，并段用后一段的格式；做不了的几种（文本框里的、表格格子的插入删除合并……）列出来。新错误种类 `no_revisions`。
 - **`word_read`**：批注一节带回复和已解决（有线程信息的文档；回复紧跟在原批注后面）；`parts` 多 `revisions`（默认就读）：新的一节「修订」，每条「修订 N · 作者 · 日期 · 种类 —— 在哪「字」」，同一个人、同一种、紧挨着的几块算一条；带修订的段说明里写出是哪几条。`word_outline` 多修订条数。`word_find` 命中插入的字时注明是哪条修订。没有修订、没有批注线程的文档读出来和以前一样。
 - **`word_edit`**：`track: true`（加 `author`）把改字、加段、删段、粗斜下划线、改成标题或列表写成 Word 的修订；不写照旧直接改，输出逐字节不变。文档自己开着修订而没写 `track` 时结果里提醒。**有字又有行内公式的段能改字了**：公式是段里不能动的一处，`word_read` 的字里写成 `$LaTeX$`；独立公式段照旧。
 - **带编号的独立公式换了写法**（改掉第 8 期的制表位排法）：`word_math_edit` 的 `number`、`word_create` 的 `\tag` 和块 `math` 的 `number` 都写成 Word 自己的编号（公式里、靠右），显示是完整的独立公式；读回的 LaTeX 带 `\tag{3.2}`（全角括号、带「式」的是 `\tag*{…}`），那一段没有字。`word_math_edit` 的 `number` 能直接改公式里的编号。`word_format` 的「编号公式靠右」暂时不认这种（它本来就靠右），第 14 期补。
@@ -157,88 +149,69 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - 读回的 LaTeX 又变了几处：`\sin(x)^2` → `\sin{(x)^{2}}`；作用对象空的大型运算符后面写 `{}`；两个 `\quad` 读回 `\qquad`；几行各带编号的方程组每行末尾是 `\qquad \left(1\right)`；编号 `(2-1)` 读回 `\tag*{(2-1)}`。`array` 列格式里的 `|`、`\tag` 里的 `&` `#` 改成报错。
 - 真实副本的公式往返里碰到的：函数名后面带不可见的「函数应用」字符（U+2061）时，读出的 LaTeX 写回去会变成另一种结构；现在读成 `\mathrm{Pr}(B)`，往返一样。
 - **验收**：借本机 Word（`tests/word_review.rs`）——Word 自己「全部接受」得到的字 = 直接改的结果、「全部拒绝」= 原文；带 17 条各种修订的样本上 `word_revise` 全部接受、全部拒绝的结果和 Word 自己做的一样；Word 数到的批注条数和「读」一样。真实副本（`tests/real.rs` 的 `real_review`）：44 份、519 段写成修订再接受、拒绝都对，批注的加、回复、标解决、删都对。
-- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
-  - `read::Parts` 多字段 `revisions`：自己写 `Parts { … }` 的要补；`Parts::ALL` 现在多读一节修订。`Reading` 多 `revisions`、`Counts` 多 `revisions`；`Para` 多 `resolved`、`reply_to`、`revisions`、`inserted`；`Locked` 多 `at`。带行内公式的段 `fixed` 不再是「公式」，`text` 里出现 `$…$`（`plain` 不变）。
-  - `edit::apply` 签名不变；新入口 `edit::apply_with(doc, edits, &Options { track })`、`Track`、`Revisions`、`utc_now`；`Edited` 多 `tracked`、`revisions`、`warnings`（空的不进 JSON）。带没处理的修订的段，拒绝原因改成「先用 word_revise 接受或拒绝」。
-  - `Error` 多 `BadArgs(String)`（`bad_args`）、`NoRevisions`（`no_revisions`）：穷举 `match` 的要补。
-  - 新模块 `comments`（`CommentOp`、`Stamp`、`apply`）、`revisions`（`scan`、`Revision`、`RevKind`）、`revise`（`ReviseOps`、`Action`、`apply`）。`revise::Revised` 有 `in_comments`（批注里还有几处修订）。
-  - `math::ast`：`Node::Text` 多 `Prose`、`Node::Matrix` 多 `cols`、新增 `Node::Arrow`；新函数 `math::compile_numbered`、`math::tag_latex`。存着旧的读回 LaTeX 去比的要留意写法变了。
-  - 批注、修订的作者默认是 `Agent`：App 在 `word_comment`、`word_edit` 上把参数 `author` 的默认值覆盖成自己的名字。
-  - 工具数 10 → 12，`skills/engine-word/SKILL.md` 改了。
 
 #### 第 10 期：对比、预览、清稿
 
-站主定：对比以新稿为底、只比字；逐段对照每次都给；`check_only` 照样生成、核对，只是不交文件；清稿默认全部接受修订。决定 `engines/word/docs/decisions/0017`、`0018`、`0019`，做法 `engines/word/docs/design.md` §12.9–§12.11。
+站主定：对比以新稿为底、只比字；逐段对照每次都给；`check_only` 照样生成、核对，只是不交文件；清稿默认全部接受修订。决定 `engines/word/docs/decisions/0017`、`0018`、`0019`，做法 `engines/word/docs/design.md` §12.7、§12.9、§12.10。
 
 - **新工具 `word_compare`**（改，交回新文件）：`old`、`new` 两份 .docx，以新稿为底，旧稿多的字写成删除修订、新稿多的写成插入修订（作者 `author`，默认 `Agent`）；段内按字标不同，差别碰到域、公式、图、内容控件、脚注引用的段整段换写；表格逐格比。格式差别、脚注尾注、页眉页脚、文本框里的不同只列在清单里。`data.items` 是改动清单（`kind` 有 `changed`、`added`、`deleted`、`format`、`unmarked`），另有 `counts`、`revisions`、`same`（字一样时不出文件）。新稿有修订报 `not_editable`；旧稿的按全部接受以后比。
 - **新工具 `word_clean`**（改，交回新文件）：`revisions`（`accept` 默认、`reject`、`keep`）、`comments`、`hidden`、`properties` 默认都做，`title` 默认不做，`personal` 开 Word「存盘时去掉个人信息」；做不了的修订列在 `rejected`、留在文件里；本来就干净时 `clean: true`、不交文件。`data.removed.properties[].was` 是原来的值（作者名这类）。全都关了报 `bad_args`。
 - **所有写工具**（`word_create`、`word_edit`、`word_format`、`word_style`、`word_math_edit`、`word_comment`、`word_revise` 和两个新的）：
   - 新参数 `check_only`（默认 `false`）：照样生成、核对（不过照样报 `verify_failed`），不交附件；`data` 没有 `bytes`、多 `check_only: true`，文字开头换成「只预览「x.docx」，没交文件：」（`word_clean` 原来的「清好了「x」：」也换掉）。`word_create` 清单里的 `bytes` 改成不必填。
   - 结果多逐段对照 `data.items`（每个变了的段一条：`kind`、`para`、`old_para`、`container`、`label`、`before`、`after`、`note`；最多 200 条，多了 `items_more`），文字末尾多「逐段对照」一节（前 20 条）。原来的文字一句不删。`word_compare` 的 `items` 是它自己的改动清单。
-- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
-  - 新模块 `compare`（`run`、`run_with`、`Options { author, date }`、`Compared`）、`clean`（`run`、`Options`、`Revisions`、`Cleaned`）、`preview`（`diff`、`diff_docs`、`Item`、`Preview`）。
-  - 两个新工具要接进 Agent 循环；`word_compare` 的作者默认是 `Agent`，App 按工具名把参数 `author` 的默认值覆盖成自己的名字（同 `word_comment`、`word_edit`）。
-  - 确认卡片（改文件前给用户看的）可以直接用 `data.items` 的前后对照；要用户先看的，先带 `check_only: true` 调一次，点头再正式调。
-  - 工具数 12 → 14，`skills/engine-word/SKILL.md` 改了。
 
 #### 第 11 期：表格、图片
 
-站主定：列出图片并进 `word_outline`，`word_image` 只管换、插、删；新表题、图题写成 Word 的题注域（`SEQ`），文档里原有的题注是普通字的照写普通字；这一期不做 `track: true`。决定 `engines/word/docs/decisions/0020`、`0021`，做法 `engines/word/docs/design.md` §12.4、§12.5、§12.12。
+站主定：列出图片并进 `word_outline`，`word_image` 只管换、插、删；新表题、图题写成 Word 的题注域（`SEQ`），文档里原有的题注是普通字的照写普通字；这一期不做 `track: true`。决定 `engines/word/docs/decisions/0020`、`0021`，做法 `engines/word/docs/design.md` §12.4、§12.5、§12.11。
 
 - **新工具 `word_table`**（改，交回新文件）：`ops` 每项一种：`insert_rows`、`delete_rows`、`insert_columns`、`delete_columns`（删的编号写 `which`，加列的字写 `texts`）、`set_cells`（换格子里的字，`was` 防改错）、`create`（插新表，`look` 默认三线表，可带表题 `caption`）、`delete`（删整张表连正上方的表题，要写 `was`）。新行新列照相邻的抄，格子上画的三线表顶线底线跟着挪；切开合并格的、文本框里的、有修订的不改；写出前逐张核对表格。`data.tables` 是动过的表格改完的行列数。
 - **新工具 `word_image`**（改，交回新文件）：`replace`（`fit`：`box` 默认、`width`、`original`）、`insert`（正文和表格格子的段后面，可带图题 `caption`）、`delete`（连只剩它的段和紧跟的图题）。新图只收 PNG、JPEG、GIF，最大 50 MB；共用的图片部件只换这一处，没人用的旧部件删掉；链接的外部图、旧式 VML、组合图形里的不改。不给 `ops` 报 `bad_args`。
 - **`word_outline`**：有图片时多「图片」一节（每张一行「图片 N」，最多 50 行）和 `data.images`、`charts`、`smartart`、`objects`；没有图片的文档结果和以前一字不差。
 - **题注**（新模块 `caption`，两个新工具共用）：照最近的同类题注写标签、章号、分隔符，`SEQ` 域或普通字照文档；一个都没有写「表 N」「图 N」加 `SEQ` 域。插在中间时后面的编号不改，提醒（`SEQ` 的全选 F9 更新）。
 - **新错误种类 `bad_image`**：新图不是 PNG、JPEG、GIF，读不出大小，或超过 50 MB。
-- **App 升级要改什么**（engine-word 的 Rust 接口；两个 App 现在的调用都不用改）：
-  - 新模块 `table_edit`（`TableOp`、`apply`、`TableApplied`）、`images`（`list`、`Listing`、`Image`、`probe`、`ImageOp`、`Fit`、`apply`、`ImageApplied`）、`caption`（`scan`、`build`、`Caption`、`Built`）。`images::apply` 的 `media` 是 `src` → 字节，App 读好交来。
-  - `Error` 多 `BadImage(String)`（`bad_image`）：穷举 `match` 的要补。App 收到 `bad_image` 时先把图转成 PNG 再调。
-  - 两个新工具要接进 Agent 循环；`word_image` 的 `src` 经 `Ctx.files` 读，只能是调用方允许读的文件。
-  - 工具数 14 → 16，`skills/engine-word/SKILL.md` 改了。
 
 #### 第 12 期：模板、学术写作的域
 
-站主定：三个新工具 `word_fill`、`word_note`、`word_ref`；引擎自己重算 `SEQ`、`REF`、`NOTEREF`、题注里 `STYLEREF` 的结果，Word 打开就是对的；`word_fill` 认 `{{key}}` 占位和区块、内容控件，也认「照第 N 段的样子」写一串行。决定 `engines/word/docs/decisions/0022`–`0025`，做法 `engines/word/docs/design.md` §12.13–§12.16。
+站主定：三个新工具 `word_fill`、`word_note`、`word_ref`；引擎自己重算 `SEQ`、`REF`、`NOTEREF`、题注里 `STYLEREF` 的结果，Word 打开就是对的；`word_fill` 认 `{{key}}` 占位和区块、内容控件，也认「照第 N 段的样子」写一串行。决定 `engines/word/docs/decisions/0022`–`0025`，做法 `engines/word/docs/design.md` §12.12–§12.15。
 
 - **新工具 `word_fill`**（改，交回新文件）：`values` 填 `{{key}}`、`{{a.b}}`（正文、表格、页眉页脚、脚注尾注、文本框；拆在几个 run 里也认）、区块 `{{#key}}…{{/key}}` 和 `{{^key}}…{{/key}}`（一段里、跨段、表格行，按数组重复，可套）、内容控件（按 tag 再按标题：文字、复选框、下拉、组合框、日期、重复区）；没给值的留着列进 `unfilled`，给了没用上的列进 `unused`，`missing: empty` 填空。或 `lines`：把正文（或 `replace` 的范围）换成一串行，每行照模板第 `like` 段的样子（段落属性、`\t` 分列各列的字格式、`**粗**`、项目符号）。两种一次给一种。
-- **新工具 `word_note`**（改）：`add`（正文、表格格子的段里某几个字前后或段末，`kind: endnote` 写尾注）、`edit`（整条换字）、`delete`（连正文里的引用）。没有脚注部件、样式、`footnotePr` 就照 Word 默认补；结果给 Word 显示的号 `shown`。
-- **新工具 `word_ref`**（改）：`caption`（给已有的表、嵌入式图补题注）、`delete_caption`、`bookmark`、`delete_bookmark`、`cross_ref`（指向题注、书签、脚注；`show`：`label_number` 默认、`number`、`text`、`above_below`、`page`）、`link`、`edit_link`、`delete_link`（外部 http / https / mailto 或文档内书签）。
+- **新工具 `word_note`**（改）：`add`（正文、表格格子的段里某几个字前后或段末，`in: endnote` 写尾注）、`edit`（整条换字）、`delete`（连正文里的引用）。没有脚注部件、样式、`footnotePr` 就照 Word 默认补；结果给 Word 显示的号 `shown`。
+- **新工具 `word_ref`**（改）：`add_caption`（给已有的表、嵌入式图补题注）、`delete_caption`、`add_bookmark`、`delete_bookmark`、`add_cross_ref`（指向题注、书签、脚注；`show`：`label_number` 默认、`number`、`text`、`above_below`、`page`）、`add_link`、`edit_link`、`delete_link`（外部 http / https / mailto 或文档内书签）。
 - **域重算**（新模块 `fields`）：`SEQ`（`\s` 按章重编、`\r`、`\c`、`\h`、`\n`、阿拉伯 / 罗马 / 字母 / 中文数字）、题注里的 `STYLEREF`、`REF`（取字、`\r`、`\p`、`\h`）、`NOTEREF` 的结果按文档顺序算好，全文一起算（和 Word 的 F9 一样，手改过的域结果会被改回，列在 `data.fields`）。`word_table`、`word_image`、`word_math_edit`、`word_note`、`word_fill`、`word_ref` 写完都重算，插在中间不再提醒 F9。`PAGEREF`、`PAGE`、目录这类要排版的不算，提醒（第 13 期借 Word）。重算核对不过时交回没重算的文件并提醒 F9。
 - **`word_outline`**：多「题注」「书签」（不列隐藏的 `_` 开头的）「交叉引用」「超链接」四节和对应的 `data` 项；没有的不列，原来的输出不变。
-- **App 升级要改什么**（两个 App 现在的调用都不用改）：
-  - 新模块 `fill`（`FillArgs`、`apply`、`Filled`）、`notes`（`NoteOp`、`NoteKind`、`apply`、`NoteApplied`）、`refs`（`RefOp`、`apply`、`RefApplied`）、`fields`（`refresh`、`Refreshed`、`Change`、`Pending`、`bookmarks`、`insert`）。没有新的错误种类。
-  - `table_edit::TableApplied`、`images::ImageApplied`、`math` 的编辑结果、`caption::Built` 多了公开字段（`fields`、`field`）：直接构造这几个结构体的要补。
-  - 三个新工具要接进 Agent 循环；工具数 16 → 19，`skills/engine-word/SKILL.md` 改了。
 
 #### 第 13 期：借本机 Word
 
-站主定：两个新工具 `word_pages`、`word_update`；`word_update` 只把 Word 更新好的结果搬回原件；没装 Word 时 `word_pages` 用快速查看出第一页、`word_update` 报 `app_missing`。都走 core 的槽位（不碰原路径、不退出 Word、有锁排队），只在 Mac 上。决定 `engines/word/docs/decisions/0026`、`0027`，做法 `engines/word/docs/design.md` §12.6、§12.17。
+站主定：两个新工具 `word_pages`、`word_update`；`word_update` 只把 Word 更新好的结果搬回原件；没装 Word 时 `word_pages` 用快速查看出第一页、`word_update` 报 `app_missing`。都走 core 的槽位（不碰原路径、不退出 Word、有锁排队），只在 Mac 上。决定 `engines/word/docs/decisions/0026`、`0027`，做法 `engines/word/docs/design.md` §12.6、§12.16。
 
 - **新工具 `word_pages`**（只读）：借 Word 导出 PDF、交 engine-pdf 画页图，一次最多 5 页（`pages`、`max_side`、`format`），结果带一共几页（`pages_total`）、`via`（`word` / `quicklook`）、`cached`。同一份字节的 PDF 缓存在系统临时目录（`engine-word-pages-` 开头），再要别的页不再借 Word。也收 .doc、.rtf、.odt、.dotx。没装 Word 用快速查看出第一页缩略图，写明只有第一页、不知道一共几页。
 - **新工具 `word_update`**（改，交回新文件）：Word 在槽位里依次更新 `SEQ`、目录、别的域、页码，存好；引擎把目录整段和别的域的结果搬回原来的字节，别的部件、段落逐字节不动，搬不了的列进「没搬的」。`what` 选更新哪几样（`what: []` 只数页数、不交文件），`skip` 跳过的域（默认跳过 `DATE`、`TIME` 这类会变的），`check_only`、`name`。结果带 Word 数的页数、每节从第几页起、每个目录换前换后、变了的域。.doc、.rtf、.odt 顺便转成 .docx（没有原件可搬，交 Word 存的整份；带宏的 .doc 不收）。页眉页脚里每页不同的域、`HYPERLINK` 不搬。
 - 第 12 期提醒「在 Word 里按 F9」的地方（域重算核对不过、`PAGEREF`、页码、目录）改成提醒用 `word_update`。
-- **App 升级要改什么**（两个 App 现在的调用都不用改）：
-  - 新模块 `pages`、`update`。
-  - 新错误种类 `Error::Word(office::Error)`（`word_busy`、`word_stuck`、`word_failed`）：对 `Error` 穷举 `match` 的要补一支。
-  - `engine-word` 在 macOS 上多依赖本仓库的 `engine-pdf`（不开 PDFium，用系统的 CoreGraphics 画页图）：不用多准备大文件。
-  - 两个新工具要接进 Agent 循环；工具数 19 → 21，`skills/engine-word/SKILL.md` 改了。
 
 #### 第 14 期：排版遗留、收尾
 
-照 `engines/word/docs/design.md` §12.7（v0.5 定的「做的」）做完 v0.4 留下的排版问题；规范没写新字段时排出来和原来逐字节一样（`format_baseline`、`real_format` 照过）。决定 `engines/word/docs/decisions/0028`（编号公式）、`0029`（目录）、`0030`（四线表合计线、接续分隔线、摘要字数）。
+做完排版遗留（`engines/word/docs/design.md` §6.1）；规范没写新字段、也没有带自动编号标题的目录时，排出来和原来逐字节一样（`format_baseline`、`real_format` 照过）。决定 `engines/word/docs/decisions/0028`（编号公式）、`0029`（目录）、`0030`（四线表合计线、接续分隔线、摘要字数）。
 
 - **编号公式**（`word_format` 的 `equation_numbers`）多认三种：两个公式中间有字的（每处最多 6 个字、没有句末标点和括号，照制表位排，中间的字原样）；手打点线的（「…」「．」「.」「·」删掉换成制表符，报告写删了几个字，核对只放行这几个字）；Word 自己的编号写法（`m:eqArr` + `#`，认出来、列进报告，一点不改）。报告多 `equations_words`、`equations_leader`、`equations_native`。
 - **目录**：一份文档里几个正文目录都更新（报告第一个在 `toc`，别的在 `moreTocs`）；简单域的目录换成复杂域（`converted`）；夹分节符的照更新，分节符放在链到同一个标题的那一条（`sectionBreaks`）；夹表格的、`\f`、`\b` 目录不动、提示里说；图表目录照旧不动。条目写上标题的自动编号（编号算法从 `wordcount.rs` 抽成 `numbering.rs`，字数结果不变），借 Word 更新一遍比过：15 份样本 482 条的字一样。顺带修了：`\o` 不带 `\u` 时认基于标题 N 的样式；目录域开头那段、结尾那段里的标题不再漏。
 - **四线表合计线**：规范 `structure.four_line_rule_pt`（可选，默认 0.75，0–6 磅，要和 `four_line_tables` 一起写）。**脚注接续分隔线**：写了 `footnote_separator` 时接续分隔线也改成同样粗、版心全宽的下边框（`continuation: false` 不动；报告 `footnote_continuation`）。
 - **摘要字数**：`word_check` 的 `abstract_zh_chars` 可写 `method`（`pith` 默认 / `word` 和 Word「字数统计」一样）；规范顶层可选 `abstract_zh_chars_method`（排版不看，留给调用方）；新函数 `checks::run_with`。
-- **App 升级要改什么**（两个 App 现在的调用都不用改）：
-  - 规范多了可选字段（`structure.four_line_rule_pt`、`footnote_separator.continuation`、`abstract_zh_chars_method`），`tools/schemas/format-spec.json` 跟着改。
-  - `StructReport` 多了字段（`equations_words`、`equations_leader`、`equations_native`、`moreTocs`、`converted`、`sectionBreaks`、`footnote_continuation`、`four_line_rule_pt`）：直接构造它的要补。`numberedHeadings` 现在是「写了编号的条目数」。
-  - **行为变了**：规范写了 `footnote_separator` 的，接续分隔线现在跟着改；文档里有几个目录的，现在都更新。Pith 的规范要是不想改接续分隔线，写 `continuation: false`。
+
+#### 第 15 期：接两家的 Word、审核第 8–14 期
+
+站主定：Pomelo 的柚子给七个 Word 写工具、只出确认卡片，Pith 改开着的 Word 前给逐段对照；`items` 要能对回请求。决定和第 8–14 期的审核结论见 `engines/word/docs/decisions/0031`，两家怎么接见 `engines/word/docs/toolkit.md`「两家怎么接」。
+
+- **参数**（1.2.0 新工具的叫法，写错报 `bad_args`）：指已有对象的字段名就是「X N」里的 X（`word_image` 的 `image`、`word_math_edit` 的 `math`）；`word_ref` 的 op 是 `add_caption`、`delete_caption`、`add_bookmark`、`delete_bookmark`、`add_cross_ref`、`add_link`、`edit_link`、`delete_link`，圈段里原样的字用 `quote`、题注样式 `caption_style`、书签名 `bookmark`，`delete_caption` 用 `para` + `starts_with`；`word_note` 的脚注还是尾注写 `in`；`word_table` 插在第几行、列后面写 `after_row`、`after_col`；`word_revise` 只处理某人的修订写 `only_author`。Rust 结构体的字段名不变。
+- **`ops` 拒未知字段**：每项只收这种 op 用得上的字段，多写的、写错名字的、别的 op 才用的报 `bad_args` 并说对的写法（原来静默不生效）。
+- **`was` 核对**：`word_table` 除 `create` 外各项可写（表题或第一行某格的开头），`delete` 必写；`word_image` 的 `replace`、`delete` 可写（图题或替代文字的开头）。`word_outline` 的表格行带表题。
+- **`data.items` 每条多 `op`、`index`、`follow`**：属于请求里哪一项、那一项的下标，跟着变的（重算的题注编号、交叉引用、脚注号）标 `follow: true`。整次一项的工具 `op` 是固定的词、`index` 0；`word_compare` 的 `op` 是 `compare`。
+- **已知问题**：清稿也去掉段落样式带隐藏的字（原来留着）；`word_comment` 在批注部件没有关系时补上关系和内容类型（原来新批注写进 Word 看不见的部件）；`word_math` 读得出中间有字、手打点线的编号（原来 `number` 是空的），`word_math_edit` 也能改它们；两行的三线表加删行时底线跟着挪；目录条目写上天干、地支、大写中文数字的编号（原来不写）；`word_revise` 的核对另走一条路，不再和写入共用 `revisions::scan`。
+- **说明和建议**：`word_check` 写明只数数、查格式用 `word_format` 加 `check_only`；`word_clean` 写明只想接受修订用 `word_revise`；`not_docx` 的建议指向 `word_update` 转格式；指向不存在的 `ppt_read` 的建议删掉，改成「请用户导出成 PDF 再用 `pdf_read`」（txt 的 `other_engine` 也改了，`OtherFormat::Slides` 不再给工具名）；`word_edit` 出错的建议取自己清单里的。`word_outline`、`word_format` 的清单补上第 9、12、14 期加的内容和例子。
+- **文档**：`engines/word/docs/toolkit.md` 重写（只写接线要知道的），`design.md` §12 定稿、排版遗留并进 §6.1，SKILL 补「X N 从哪拿」的表。
 
 ### App 升级要改什么（到时）
 
-- **发版时**：重装 `engine`（`./scripts/install.sh`），两家重开就有新工具。Pomelo 的 `engine-core`、`engine-pdf`、`engine-excel` 改钉 `v1.2.0`，重装 `engine` 后柚子才有写表的工具（之前只能读）；Pith 改钉 `v1.2.0`。
+- **发版时**：重装 `engine`（`./scripts/install.sh`），两家重开就有新工具。Pomelo 的 `engine-core`、`engine-pdf`、`engine-excel`、`engine-word` 改钉 `v1.2.0`，重装 `engine` 后柚子才有写表、写 Word 的工具（之前只能读）；Pith 改钉 `v1.2.0`。Word 的工具从 9 个变成 21 个（新的 12 个要接进 Agent 循环），`skills/engine-word/SKILL.md` 改了。
 - **第 1 期**：读 `engine tools` 的不用改代码，重装 `engine` 后拿到的就是短版。把引擎编进去、自己拿清单给模型的（Pith `engines.rs` 的 `built_in_manifest`）：`Toolkit::manifest()` 现在带 `details`，要改用 `manifest_for(Detail::Brief)` 或 `Detail::Full`，别把 `details` 原样发给模型接口。Pith 状态行里 `excel_chart` 只给 `file` 写「看了 x 里的图表」那一支用不上了，删掉；文档里「excel_chart 只给 file 是列出」改成 `excel_outline`。测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
 - **第 2 期**：把 engine-excel 编进去、类型里写了 `Toolkit<Limits>` 的：改成 `Toolkit<engine_excel::tools::Settings>`。工具多了 `excel_calc`、`excel_pages`（会在用户屏幕后台开 Excel、页图是附件）；测试里不想开真 Excel 的用 `toolkit_for(Settings { office: Office::Fake, .. })`（feature `samples`）。
 - **第 3 期**：直接构造 `edit::Edit`、`format::FormatRequest`、`sheets::SheetEdit` 的要补新字段（或写 `..Default::default()`）；`match` 了 `Fixed` 的加 `FormControl`。读 `excel_outline` 的 `fixed` 文字的：备注不再挡增删行列，多了「表单控件」。
@@ -246,6 +219,14 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **第 5 期**：直接构造 `chart::AddChart`、`EditChart`、`SeriesInfo`、`ChartInfo`、`Outline` 的补新字段；按 `kinds` 的个数判断组合图的改看 `type == "combo"`。
 - **第 6 期**：直接构造 `EditResult` 的补 `items`（或 `..Default::default()`）；按字认预览的照块 1「预览的字变了」核对；按字认新图 `c:f` 带引号的改成两种都认（Pith、Pomelo 都不按字认）。确认卡片用 `items`，规则见 `engines/excel/docs/toolkit.md`「确认卡片」、`engines/excel/docs/decisions/0017`「规则」。
 - **第 7 期**：自己拼参数、过滤清单外字段的，放过新的顶层 `sheet`（五个改的工具）和 `excel_find` 的 `sheet`。按 hint 原文判断的跟着改（多半没有）。`Fixed` 多了 `OddNotes`（两家都不 `match` 它，不用改代码）。
+- **第 8 期（Word）**：`neutral::Block` 多 `Math { latex, number }`、`neutral::Inline` 多 `Math { latex }`，`Error` 多 `BadLatex`（`bad_latex`）：穷举 `match` 的补一支。Markdown 里的 `$…$` 现在变成公式，要原样的字转义成 `\$`。`create::Created` 多 `formulas`、`warnings`；新函数 `neutral::from_markdown_noted`（`from_markdown` 签名不变）；新模块 `math::edit`、`math::compile`。
+- **第 9 期**：`read::Parts` 多 `revisions`（自己写 `Parts { … }` 的补；`Parts::ALL` 多读一节修订）；`Reading`、`Counts` 多 `revisions`，`Para` 多 `resolved`、`reply_to`、`revisions`、`inserted`，`Locked` 多 `at`；带行内公式的段 `fixed` 不再是「公式」，`text` 里出现 `$…$`（`plain` 不变）。`edit::apply` 签名不变，新入口 `edit::apply_with`；`Edited` 多 `tracked`、`revisions`、`warnings`。`Error` 多 `BadArgs`、`NoRevisions`。新模块 `comments`、`revisions`、`revise`。`math::ast` 的 `Node` 多几支，存着旧的读回 LaTeX 去比的留意写法变了。
+- **第 10 期**：新模块 `compare`、`clean`、`preview`。所有写工具多 `check_only` 和 `data.items`，确认卡片用它（见第 15 期）。
+- **第 11 期**：新模块 `table_edit`、`images`、`caption`；`Error` 多 `BadImage`（收到先把图转成 PNG 再调）。`word_image` 的 `src` 经 `Ctx.files` 读，只能是调用方允许读的文件。
+- **第 12 期**：新模块 `fill`、`notes`、`refs`、`fields`；`table_edit::TableApplied`、`images::ImageApplied`、公式的编辑结果、`caption::Built` 多公开字段，直接构造的补。`word_table`、`word_image`、`word_math_edit`（第 8、11 期就有）和 `word_note`、`word_fill`、`word_ref` 写完对全文重算域：会改到说好的段以外的题注编号、交叉引用，手改过的域结果会被改回；确认卡片照 `data.fields`（第 15 期起也在 `items` 里，`follow: true`）一起列。
+- **第 13 期**：新模块 `pages`、`update`；`Error` 多 `Word(office::Error)`（`word_busy`、`word_stuck`、`word_failed`）；macOS 上多依赖 `engine-pdf`（不开 PDFium，不用准备大文件）。`word_pages`、`word_update` 一调就在用户屏幕后台开 Word：测试、模拟模式里不想开的，开 feature `samples`、启动时调 `pages::use_for_tools(Box::new(pages::Fake::word(n)))` 和 `update::use_fake_word(true)`，或者不给这两个工具（`engines/word/docs/toolkit.md`「借本机 Word」）。
+- **第 14 期**：规范多可选字段 `structure.four_line_rule_pt`、`footnote_separator.continuation`、`abstract_zh_chars_method`（`tools/schemas/format-spec.json` 跟着改）。Rust 结构体 `StructReport` 多 `equations_words`、`equations_leader`、`equations_native`、`more_tocs`、`footnote_continuation`、`four_line_rule_pt`，`toc::TocReport` 多 `converted`、`section_breaks`，`numbered_headings` 现在是「写了编号的条目数」；按 JSON 读报告的，键名是 `equationsWords`、`equationsLeader`、`equationsNative`、`moreTocs`、`footnoteContinuation`、`fourLineRulePt`、`converted`、`sectionBreaks`、`numberedHeadings`。**行为变了**（规范没写新字段也生效）：目录条目写上标题的自动编号（原来要 Word 更新域后才有），有带编号标题的目录排出来和 docx-engine 不再逐字节一样，Pith 迁移排版（第 16 期）对照时要预期到；`\f`、`\b` 目录原来照 `\o` 排，现在不动；简单域的目录换成复杂域；挑条目时 `\o` 不带 `\u` 也收基于标题 N 的样式、`\u` 不收大纲级别 9 的段、目录域首尾段里的标题不再漏、只放分节符的空段不编号；几个目录都更新，「只更新了第一个」的提示去掉。规范写了 `footnote_separator` 的，接续分隔线也跟着改，不想改写 `continuation: false`。
+- **第 15 期**：Word 写工具的参数是 1.2.0 新工具里定下的叫法（见第 15 期「参数」），1.1.1 里没有这些工具，两家的代码里没写死；自己拼 JSON 的照清单写，`ops` 多写字段会报 `bad_args`。确认卡片用 `items` 的 `op`、`index`、`follow`（`engines/word/docs/toolkit.md`「确认卡片」）；`rejected`、`changed` 里的 `op` 仍是下标。作者名覆盖 `word_edit`、`word_comment`、`word_compare` 的 `author`，`word_revise` 的 `only_author` 不覆盖。按 hint 原文认 `ppt_read` 的跟着改。
 
 ## 1.1.1（2026-12-06）
 
