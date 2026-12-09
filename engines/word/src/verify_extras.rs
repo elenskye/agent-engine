@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use roxmltree::{Document, Node};
 
+use crate::dom::{child, is, wattr};
 use crate::equations::{self, Kind, Target};
 use crate::outline;
 use crate::package::Package;
@@ -21,18 +22,6 @@ use crate::verify::{Check, Mask};
 use crate::{NS_M, NS_W, Result};
 
 const DOC: &str = "word/document.xml";
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
-    n.children().find(|c| is(c, name))
-}
-
-fn wattr<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    n.attribute((NS_W, name))
-}
 
 fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()

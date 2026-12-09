@@ -8,7 +8,7 @@ use crate::xml::unescape;
 use crate::{Error, NS_W, Result};
 
 /// 标记的 mc 命名空间
-pub(crate) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+pub(crate) use crate::dom::NS_MC;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Para {

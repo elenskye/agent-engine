@@ -6,12 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use engine_core::Cancel;
-use engine_core::call::{LocalHost, Output, ToolError};
 use engine_word::images::{self, Fit, ImageApplied, ImageOp, OpKind};
 use engine_word::read::Container;
 use engine_word::{Document, Error, ReadOptions, samples};
-use serde_json::{Value, json};
+use serde_json::json;
+
+mod common;
+use common::call;
 
 fn doc() -> Document {
     Document::open(&samples::build_image_doc().write().unwrap()).unwrap()
@@ -91,12 +92,6 @@ fn file(name: &str, bytes: &[u8]) -> String {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
     path.to_string_lossy().to_string()
-}
-
-fn call(name: &str, args: Value) -> Result<Output, ToolError> {
-    let host = LocalHost { yes: false };
-    let cancel = Cancel::new();
-    engine_word::tools::call(name, &args, &host.ctx(&cancel))
 }
 
 #[test]

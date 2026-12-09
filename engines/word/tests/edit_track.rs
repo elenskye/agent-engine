@@ -12,6 +12,9 @@ use engine_word::read::{ListKind, Parts, ReadOptions, View};
 use engine_word::samples;
 use roxmltree::Node;
 
+mod common;
+use common::part;
+
 const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const DATE: &str = "2026-12-08T03:04:05Z";
 
@@ -45,10 +48,6 @@ fn direct(bytes: &[u8], edits: &[Edit]) -> Edited {
 
 fn tracked(bytes: &[u8], edits: &[Edit]) -> Edited {
     edit::apply_with(&Document::open(bytes).unwrap(), edits, &track("Agent")).unwrap()
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    Package::read(bytes).unwrap().get_str(name).unwrap()
 }
 
 // ---------- 两种看法（这个文件自己的，和引擎的核对各写各的） ----------

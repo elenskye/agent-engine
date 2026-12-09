@@ -12,6 +12,9 @@ use engine_word::read::{Container, ReadOptions, Reading, View};
 use engine_word::{Document, Error, samples};
 use serde_json::json;
 
+mod common;
+use common::doc_part as part;
+
 fn open(pkg: &Package) -> Document {
     Document::open(&pkg.write().unwrap()).unwrap()
 }
@@ -37,10 +40,6 @@ fn ok(out: &NoteApplied) -> Document {
 
 fn read(doc: &Document) -> Reading {
     doc.read(&ReadOptions::ALL).unwrap()
-}
-
-fn part(doc: &Document, name: &str) -> String {
-    doc.package().get_str(name).unwrap()
 }
 
 /// 「读」列的脚注、尾注：（标签，字）

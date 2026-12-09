@@ -31,6 +31,7 @@ use roxmltree::Node;
 use serde::Serialize;
 
 use crate::document::Document;
+use crate::dom::{in_fallback, is_ns};
 use crate::edit::Track;
 use crate::outline;
 use crate::patch::{self, Analyzed, Ids, NO_RUN, PPR_ORDER, Patch, RPR_ORDER, Slot, esc, props};
@@ -40,7 +41,7 @@ use crate::revisions;
 use crate::{Error, NS_M, NS_W, Result};
 use diff::{MAX_D, Op, diff as lcs, replace_all};
 
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+use crate::dom::NS_MC;
 
 /// 没对上的段字的重合度到这个数就配成「改了的段」
 pub const SIMILAR: f64 = 0.5;
@@ -402,14 +403,6 @@ fn wide(c: char) -> bool {
 /// 连成词的字（拉丁字母、数字……）
 fn word_char(c: char) -> bool {
     c.is_alphanumeric() && !wide(c)
-}
-
-fn is_ns(n: &Node, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().namespace() == Some(ns) && n.tag_name().name() == name
-}
-
-fn in_fallback(n: Node) -> bool {
-    n.ancestors().any(|a| is_ns(&a, NS_MC, "Fallback"))
 }
 
 /// 段里不在纯文字里的东西：公式、图、对象、脚注尾注引用、符号、兼容结构

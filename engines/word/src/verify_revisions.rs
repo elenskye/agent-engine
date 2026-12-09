@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 use roxmltree::{Document as Tree, Node, NodeId};
 
+pub(crate) use crate::dom::in_fallback;
+use crate::dom::is;
 use crate::{NS_A, NS_M, NS_W};
-
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 /// 算修订的元素名
 pub(crate) const REV_NAMES: &[&str] = &[
@@ -53,15 +53,6 @@ pub(crate) const MARKERS: &[&str] = &[
     "permEnd",
     "proofErr",
 ];
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-pub(crate) fn in_fallback(n: Node) -> bool {
-    n.ancestors()
-        .any(|a| a.tag_name().name() == "Fallback" && a.tag_name().namespace() == Some(NS_MC))
-}
 
 /// 部件里的修订元素，按文档顺序
 pub(crate) fn rev_elements<'a, 'i>(tree: &'a Tree<'i>) -> Vec<Node<'a, 'i>> {

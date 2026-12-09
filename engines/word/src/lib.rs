@@ -41,6 +41,7 @@ pub mod comments;
 pub mod compare;
 pub mod create;
 pub mod document;
+pub(crate) mod dom;
 pub mod edit;
 pub mod equations;
 pub mod error;

@@ -6,14 +6,9 @@
 use engine_word::package::Package;
 use engine_word::{Document, Format, samples, sniff};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-fn hex(b: &[u8]) -> String {
-    Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
-}
+mod common;
+use common::hex;
 
 fn baseline(name: &str) -> Value {
     let text = match name {

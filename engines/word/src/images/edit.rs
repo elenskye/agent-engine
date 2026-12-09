@@ -20,6 +20,7 @@ use super::{
     frame_of, is_el, list_with, natural_emu, probe,
 };
 use crate::document::Document;
+use crate::dom::qname;
 use crate::outline;
 use crate::package::Package;
 use crate::patch::{self, Batch, Expect, Refused, Shift};
@@ -142,9 +143,9 @@ pub struct ImageApplied {
     pub fields: Vec<crate::fields::Change>,
 }
 
+/// XML 写不进去的字（`xml::bad_char`），或回车（换行只认 `\n`）
 fn bad_char(s: &str) -> bool {
-    s.chars()
-        .any(|c| c.is_control() && c != '\n' && c != '\t' || c == '\u{FFFE}' || c == '\u{FFFF}')
+    crate::xml::bad_char(s).is_some() || s.contains('\r')
 }
 
 /// 参数自查（不看文档）：不过的交一句中文，报 `bad_args`
@@ -324,7 +325,7 @@ pub fn apply_cancellable(
         }
     }
 
-    let mut ids = next_ids(doc.package());
+    let mut ids = patch::Ids::of(doc.package());
     let mut rejected = Vec::new();
     let mut plans: Vec<Planned> = Vec::new();
     for (k, o) in ops.iter().enumerate() {
@@ -579,13 +580,6 @@ fn write(
 
 // ---------- 定位、共用的小工具 ----------
 
-fn qname(src: &str, n: Node) -> String {
-    src[n.range().start + 1..]
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
-        .collect()
-}
-
 /// 元素名的前缀（`a:blip` → `a`；没有前缀是空字符串）
 fn prefix(src: &str, n: Node) -> String {
     qname(src, n)
@@ -612,30 +606,6 @@ fn r_prefix(n: Node) -> (String, bool) {
 
 fn w_prefix(n: Node) -> String {
     n.lookup_prefix(NS_W).unwrap_or("w").to_string()
-}
-
-/// 已有的 `docPr`、`cNvPr` 的 id 最大是几，新的从它往上
-fn next_ids(pkg: &Package) -> i64 {
-    let mut max = 0i64;
-    for name in pkg.names() {
-        if !name.ends_with(".xml") {
-            continue;
-        }
-        let Ok(x) = pkg.get_str(name) else { continue };
-        if !x.contains("docPr") && !x.contains("cNvPr") {
-            continue;
-        }
-        let Ok(t) = verify::parse(&x) else { continue };
-        for n in t
-            .descendants()
-            .filter(|n| matches!(n.tag_name().name(), "docPr" | "cNvPr"))
-        {
-            if let Some(v) = n.attribute("id").and_then(|v| v.trim().parse::<i64>().ok()) {
-                max = max.max(v);
-            }
-        }
-    }
-    max
 }
 
 /// 改一个属性的值（没有这个属性就在开始标签里加上）
@@ -1439,7 +1409,7 @@ fn plan_insert(
     k: usize,
     o: &ImageOp,
     media: &BTreeMap<String, Vec<u8>>,
-    ids: &mut i64,
+    ids: &mut patch::Ids,
 ) -> std::result::Result<Planned, Reject> {
     let para = o.para.unwrap_or(0);
     let info = patch::locate(cx.reading, para, o.starts_with.as_deref().unwrap_or(""))?;
@@ -1505,8 +1475,7 @@ fn plan_insert(
         None => nat,
     };
     let size = (w.round().max(1.0) as i64, h.round().max(1.0) as i64);
-    *ids += 1;
-    let id = *ids;
+    let id = ids.doc_pr();
     let wp = w_prefix(p);
     let rp = r_prefix(p);
     let style = figure_style(cx.doc.package())

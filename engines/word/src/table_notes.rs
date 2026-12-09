@@ -9,21 +9,18 @@
 use regex::Regex;
 use roxmltree::Node as RNode;
 
+use crate::Result;
+use crate::dom::is;
 use crate::outline::Outline;
 use crate::package::Package;
 use crate::plan::Plan;
 use crate::structure::{P_ORDER, StructReport};
 use crate::toc::{at_mut, para_paths};
 use crate::xml::{self, El};
-use crate::{NS_W, Result};
 
 /// 表注的开头
 pub fn note_re() -> Regex {
     Regex::new(r"^\s*(?:注\s*[：:]|(?i:notes?)\s*[：:])").expect("正则")
-}
-
-fn is(n: &RNode, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
 }
 
 fn text_of(p: RNode) -> String {

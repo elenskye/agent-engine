@@ -31,6 +31,8 @@ use crate::verify;
 use crate::xml::escape_attr;
 use crate::{Error, NS_W, Result};
 
+pub(crate) use crate::dom::is as is_w;
+use crate::dom::{qname, wattr};
 pub use number::{Numbers, Shown, numbers};
 
 /// 一次最多几处
@@ -212,9 +214,9 @@ pub struct NoteApplied {
     pub fields: Vec<crate::fields::Change>,
 }
 
+/// XML 写不进去的字（`xml::bad_char`），或回车（换行只认 `\n`）
 fn bad_char(s: &str) -> bool {
-    s.chars()
-        .any(|c| c.is_control() && c != '\n' && c != '\t' || c == '\u{FFFE}' || c == '\u{FFFF}')
+    crate::xml::bad_char(s).is_some() || s.contains('\r')
 }
 
 /// 参数自查（`bad_args`）：每处该写的写了、字不空不超长、没有 XML 写不进的字
@@ -285,24 +287,8 @@ pub fn check(ops: &[NoteOp]) -> std::result::Result<(), String> {
 
 // ---------- 小工具 ----------
 
-pub(crate) fn is_w(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn wattr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    n.attribute((NS_W, name))
-}
-
 fn on(v: Option<&str>) -> bool {
     matches!(v, Some("1" | "true" | "on"))
-}
-
-/// 元素的限定名（带前缀）
-fn qname(src: &str, n: Node) -> String {
-    src[n.range().start + 1..]
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
-        .collect()
 }
 
 /// 部件里 WordprocessingML 的前缀

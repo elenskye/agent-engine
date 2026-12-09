@@ -20,6 +20,7 @@ use roxmltree::{Node, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
+use crate::dom::{child, is};
 use crate::outline;
 use crate::patch::{self, Shift};
 use crate::read::{Container, Reading};
@@ -123,14 +124,6 @@ pub fn check(o: &ReviseOps) -> std::result::Result<(), String> {
         return Err("only_author 是空的：照 word_read 修订一节列的作者名原样抄，或者不写".into());
     }
     Ok(())
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| is(c, name))
 }
 
 /// 修订在正文第几段：正文的是它的段，脚注、尾注里的是引用它的段，页眉页脚的没有

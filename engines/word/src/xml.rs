@@ -259,6 +259,17 @@ pub fn unescape(s: &str) -> String {
     out
 }
 
+/// XML 1.0 写得进去的字：制表、换行、回车以外的 C0 控制字符和 U+FFFE、U+FFFF 不行（U+007F–U+009F 可以）。
+/// 参数自查都用这一份；要不要再拦换行、制表符由各工具自己定
+pub(crate) fn xml_char(c: char) -> bool {
+    !matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// 第一个 XML 1.0 写不进去的字（见 [`xml_char`]）
+pub(crate) fn bad_char(s: &str) -> Option<char> {
+    s.chars().find(|c| !xml_char(*c))
+}
+
 pub fn escape_text(v: &str) -> String {
     v.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -355,5 +366,19 @@ impl XmlDoc {
             .iter()
             .find(|(_, u)| u.as_str() == uri)
             .map(|(p, _)| p.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_chars_follow_xml_1_0() {
+        assert_eq!(bad_char("制表\t换行\n回车\r"), None);
+        assert_eq!(bad_char("DEL\u{7f} 和 C1\u{85}\u{9f}"), None);
+        assert_eq!(bad_char("a\u{1}b"), Some('\u{1}'));
+        assert_eq!(bad_char("a\u{b}"), Some('\u{b}'));
+        assert_eq!(bad_char("x\u{fffe}"), Some('\u{fffe}'));
     }
 }

@@ -6,9 +6,11 @@
 
 use std::path::PathBuf;
 
-use engine_core::Cancel;
-use engine_core::call::{LocalHost, Output, ToolError};
+use engine_core::call::Output;
 use serde_json::{Value, json};
+
+mod common;
+use common::call;
 
 /// 样本写进这个测试自己的临时目录（不和别的测试抢 `samples/out/`）；名字照 `samples/out/` 的（v0.5 的带 `v05-`）
 fn sample(name: &str) -> String {
@@ -36,12 +38,6 @@ fn sample(name: &str) -> String {
         std::fs::write(&path, pkg.write().unwrap()).unwrap();
     }
     path.to_string_lossy().into_owned()
-}
-
-fn call(name: &str, args: Value) -> Result<Output, ToolError> {
-    let host = LocalHost { yes: false };
-    let cancel = Cancel::new();
-    engine_word::tools::call(name, &args, &host.ctx(&cancel))
 }
 
 fn items(out: &Output) -> Vec<Value> {

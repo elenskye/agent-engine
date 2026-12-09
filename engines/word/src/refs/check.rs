@@ -13,6 +13,7 @@ use roxmltree::Node;
 
 use super::walk::{self, Walk};
 use crate::document::Document;
+use crate::dom::is;
 use crate::notes::NoteKind;
 use crate::package::{Package, relationships};
 use crate::patch::rels_path;
@@ -147,10 +148,6 @@ fn roman(mut n: usize) -> String {
         }
     }
     s
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
 }
 
 /// 书签 `name` 包着的脚注引用现在显示几号；文档改了编号格式、起始号、重新编号的交回 None（不核对）

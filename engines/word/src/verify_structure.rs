@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::{Document, Node, ParsingOptions};
 
+use crate::dom::{child, is, wattr};
 use crate::outline;
 use crate::package::{Package, relationships};
 use crate::plan::{Anchor, Plan};
@@ -34,18 +35,6 @@ fn parse(s: &str) -> Result<Document<'_>> {
         },
     )
     .map_err(Error::damaged)
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
-    n.children().find(|c| is(c, name))
-}
-
-fn wattr<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    n.attribute((NS_W, name))
 }
 
 /// 新部件的名字：`word/header_pith<N>.xml` / `word/footer_pith<N>.xml`

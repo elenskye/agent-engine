@@ -14,10 +14,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use roxmltree::{Document as Tree, Node, NodeId};
 
 use crate::document::Document;
+use crate::dom::{in_fallback, is};
 use crate::package::Package;
 use crate::{NS_W, outline};
-
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 /// 段和段之间可以夹着的标记（不挡并段）
 const MARKERS: &[&str] = &[
@@ -44,15 +43,6 @@ pub(crate) struct Claim<'a> {
     pub(crate) marks: usize,
     pub(crate) author: &'a str,
     pub(crate) date: &'a str,
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn in_fallback(n: Node) -> bool {
-    n.ancestors()
-        .any(|a| a.tag_name().name() == "Fallback" && a.tag_name().namespace() == Some(NS_MC))
 }
 
 /// 文本框、块级内容控件、customXml 里的段（对比不碰它们）

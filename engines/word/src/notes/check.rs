@@ -12,6 +12,7 @@ use roxmltree::{Document as Tree, Node};
 
 use super::{NoteKind, OpKind};
 use crate::document::Document;
+use crate::dom::is;
 use crate::package::{Package, relationships};
 use crate::patch::{content_type, rels_path, resolve_target};
 use crate::{NS_W, verify};
@@ -23,10 +24,6 @@ pub(crate) struct Want {
     pub(crate) what: OpKind,
     /// 加的、改的：读回来每段该是的字
     pub(crate) text: Option<Vec<String>>,
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
 }
 
 fn id_of<'a>(n: Node<'a, '_>) -> &'a str {

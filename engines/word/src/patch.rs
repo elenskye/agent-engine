@@ -17,6 +17,7 @@ use roxmltree::{Document as Tree, Node};
 use serde::Serialize;
 
 use crate::document::Document;
+pub(crate) use crate::dom::{child, is, on, wval};
 use crate::outline;
 use crate::package::{Package, relationships};
 use crate::read::{Para, Parts, ReadOptions, Reading, View};
@@ -73,22 +74,6 @@ pub(crate) fn starts_ok(info: &Para, starts: &str) -> bool {
 }
 
 // ---------- 一段 ----------
-
-pub(crate) fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-pub(crate) fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| is(c, name))
-}
-
-pub(crate) fn wval<'a>(n: Node<'a, '_>) -> Option<&'a str> {
-    n.attribute((NS_W, "val"))
-}
-
-pub(crate) fn on(n: Node) -> bool {
-    !matches!(wval(n), Some("0" | "false" | "off" | "none"))
-}
 
 /// 直接设在 run 上、模型看得见改得了的格式
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1608,7 +1593,7 @@ impl Ids {
                         _ => ids.revision.extend(num(n.attribute((NS_W, "id")))),
                     }
                 } else {
-                    if local == "docPr" {
+                    if local == "docPr" || local == "cNvPr" {
                         ids.doc_pr.extend(num(n.attribute("id")));
                     }
                     ids.revision.extend(num(n.attribute((NS_W, "id"))));
@@ -1636,7 +1621,7 @@ impl Ids {
         Ids::next(&mut self.comment, 0)
     }
 
-    /// 新图的 `wp:docPr id`（从 1 起）
+    /// 新图的 `wp:docPr id`（从 1 起，避开已有的 `docPr`、`cNvPr`）
     pub(crate) fn doc_pr(&mut self) -> i64 {
         Ids::next(&mut self.doc_pr, 1)
     }

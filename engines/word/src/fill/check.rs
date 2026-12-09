@@ -15,14 +15,7 @@ use super::tokens::tokens_in;
 use super::values::{ControlFill, NS_W14, NS_W15};
 use crate::NS_W;
 use crate::document::Document;
-
-fn is(n: &Node, local: &str) -> bool {
-    n.is_element() && n.tag_name().namespace() == Some(NS_W) && n.tag_name().name() == local
-}
-
-fn wval<'a>(n: Node<'a, '_>) -> Option<&'a str> {
-    n.attribute((NS_W, "val"))
-}
+use crate::dom::{is, wval};
 
 /// 一段自己的字（套着的文本框不算；删掉的、域代码不算）
 pub(crate) fn para_text(p: Node) -> String {

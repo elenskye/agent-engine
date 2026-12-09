@@ -1,15 +1,10 @@
 //! 写工具 ops 每项的字段（1.2.0 第 15 期）：这种 op 用不上的字段、写错名字的、旧名字，都报 bad_args 并说对的写法；
 //! 清单填进每一项的默认值不算多写。字段在打开文件之前查，这里的文件不用存在。
 
-use engine_core::Cancel;
-use engine_core::call::{LocalHost, Output, ToolError};
 use serde_json::{Value, json};
 
-fn call(name: &str, args: Value) -> Result<Output, ToolError> {
-    let host = LocalHost { yes: false };
-    let cancel = Cancel::new();
-    engine_word::tools::call(name, &args, &host.ctx(&cancel))
-}
+mod common;
+use common::call;
 
 /// 报 bad_args，说明里含这几样
 fn refused(name: &str, ops: Value, has: &[&str]) {

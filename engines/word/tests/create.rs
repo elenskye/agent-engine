@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 
 use engine_word::create::{self, Options};
 use engine_word::neutral::{Block, Doc, Inline, ListItem, Look, Row};
-use engine_word::package::Package;
 use engine_word::read::{ListKind, Parts, ReadOptions};
 use engine_word::{Document, Reading};
+
+mod common;
+use common::part;
 
 fn png() -> Vec<u8> {
     // 1×1 的 PNG
@@ -44,10 +46,6 @@ fn all(bytes: &[u8]) -> Reading {
             ..ReadOptions::ALL
         })
         .unwrap()
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    Package::read(bytes).unwrap().get_str(name).unwrap()
 }
 
 #[test]
@@ -102,6 +100,7 @@ fn a_small_document_reads_back() {
 #[cfg(feature = "samples")]
 mod on_samples {
     use super::*;
+    use engine_word::package::Package;
     use engine_word::read::Container;
     use engine_word::samples;
 

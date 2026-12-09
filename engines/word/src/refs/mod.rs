@@ -238,9 +238,9 @@ pub struct RefApplied {
     pub fields: Vec<crate::fields::Change>,
 }
 
+/// XML 写不进去的字（`xml::bad_char`），或制表、换行、回车
 fn bad_char(s: &str) -> bool {
-    s.chars()
-        .any(|c| c.is_control() || c == '\u{FFFE}' || c == '\u{FFFF}')
+    crate::xml::bad_char(s).is_some() || s.contains(['\t', '\n', '\r'])
 }
 
 /// 网址合不合：http、https、mailto，没有空白和控制字符

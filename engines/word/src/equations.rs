@@ -25,6 +25,7 @@
 use regex::Regex;
 use roxmltree::{Document, Node as RNode};
 
+use crate::dom::is_ns as is;
 use crate::outline::Outline;
 use crate::package::Package;
 use crate::plan::Plan;
@@ -85,10 +86,6 @@ pub enum Tok {
     Tab,
     /// 段落里有别的看得见的东西（换行、符号、脚注引用……）：不是编号公式段
     Other,
-}
-
-fn is(n: &RNode, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(ns)
 }
 
 /// 段落拆成一串东西（只认简单的写法；有超链接、修订、内容控件这类包着的就是 Other）

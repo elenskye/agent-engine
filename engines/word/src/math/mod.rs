@@ -16,6 +16,7 @@ use roxmltree::Node as X;
 use serde::Serialize;
 
 use crate::document::Document;
+use crate::dom::is_ns as is;
 use crate::equations;
 use crate::error::Error;
 use crate::outline;
@@ -87,10 +88,6 @@ pub fn ole_program(prog_id: &str) -> Option<&'static str> {
 pub(crate) enum Own<'a, 'i> {
     Omml { node: X<'a, 'i>, display: bool },
     Ole { prog_id: &'a str },
-}
-
-fn is(n: &X, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().namespace() == Some(ns) && n.tag_name().name() == name
 }
 
 /// 段落 `p` 自己的公式，按先后：`m:oMath`（在 `m:oMathPara` 里的是独立公式）和公式的嵌入对象

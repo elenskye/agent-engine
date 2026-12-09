@@ -24,6 +24,7 @@ use roxmltree::{Node, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
+use crate::dom::{child, is};
 use crate::outline;
 use crate::package::{Package, relationships};
 use crate::patch::{self, Patch, Rels, Shift};
@@ -433,14 +434,6 @@ fn original_number(m: usize, shifts: &[Shift]) -> usize {
 }
 
 // ---------- 隐藏文字 ----------
-
-fn is(n: &Node, name: &str) -> bool {
-    patch::is(n, name)
-}
-
-fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    patch::child(n, name)
-}
 
 /// 字符样式、段落样式：哪个隐藏（顺着 basedOn 找第一个写了 vanish 的）
 pub(crate) struct HiddenStyles {

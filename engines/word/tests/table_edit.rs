@@ -12,6 +12,9 @@ use engine_word::table_edit::{self, TableApplied, TableOp};
 use engine_word::{Document, Error, samples};
 use roxmltree::Node;
 
+mod common;
+use common::main_xml;
+
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 fn open(pkg: &Package) -> Document {
@@ -43,10 +46,6 @@ fn ok(out: &TableApplied) -> Document {
 
 fn read(doc: &Document) -> Reading {
     doc.read(&ReadOptions::ALL).unwrap()
-}
-
-fn main_xml(doc: &Document) -> String {
-    doc.package().get_str(doc.main_part()).unwrap()
 }
 
 fn is(n: &Node, name: &str) -> bool {

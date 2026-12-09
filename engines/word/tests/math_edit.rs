@@ -9,6 +9,9 @@ use engine_word::package::Package;
 use engine_word::read::{ReadOptions, Reading};
 use engine_word::{Document, Error, samples};
 
+mod common;
+use common::main_xml;
+
 fn open(pkg: &Package) -> Document {
     Document::open(&pkg.write().unwrap()).unwrap()
 }
@@ -32,10 +35,6 @@ fn same(a: &str, b: &str) -> bool {
 /// 第 `para` 段的开头几个字
 fn start(r: &Reading, para: usize) -> String {
     r.paras[para - 1].plain.trim().chars().take(6).collect()
-}
-
-fn main_xml(doc: &Document) -> String {
-    doc.package().get_str(doc.main_part()).unwrap()
 }
 
 const GAUSS: &str = r"f(x)=\frac{1}{\sigma\sqrt{2\pi}}e^{-\frac{(x-\mu)^{2}}{2\sigma^{2}}}";

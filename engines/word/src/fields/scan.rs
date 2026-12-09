@@ -24,7 +24,7 @@ pub(crate) const OBJ: char = '\u{FFFC}';
 /// 段落结尾
 pub(crate) const PARA: char = '\u{2029}';
 
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+use crate::dom::NS_MC;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StoryKind {

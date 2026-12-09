@@ -11,12 +11,13 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::dom::is_ns as is;
 use crate::package::{Package, relationships, story_parts};
 use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, cm_to_twips, same_font};
 use crate::{Error, NS_A, NS_M, NS_V, NS_W, Result};
 
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+use crate::dom::NS_MC;
 
 /// 统计的结构：(命名空间, 元素名, 报告用中文名)
 const COUNTED: &[(&str, &str, &str)] = &[
@@ -87,10 +88,6 @@ pub(crate) fn parse(s: &str) -> Result<Document<'_>> {
         },
     )
     .map_err(Error::damaged)
-}
-
-fn is(n: &Node, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(ns)
 }
 
 fn wattr<'a>(n: &Node<'a, 'a>, name: &str) -> Option<&'a str> {

@@ -83,10 +83,12 @@ use engine_word::plan::Plan;
 use engine_word::read::{Parts, ReadOptions};
 use engine_word::{Document, Error, Format, legacy, outline, sniff, verify, xml};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 mod format_cases;
+
+mod common;
+use common::hex;
 
 /// Pith `tests/outline.rs` 里的计划，对照的 preview 是用它生成的
 const PLAN: &str = r#"{
@@ -94,13 +96,6 @@ const PLAN: &str = r#"{
   "paragraph_rules": [ { "pattern": "^(图|表)\\s*\\d+(\\s|：)", "max_chars": 40, "style": "caption" } ],
   "protect_sections": [1]
 }"#;
-
-fn hex(b: &[u8]) -> String {
-    Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
-}
 
 fn files(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)

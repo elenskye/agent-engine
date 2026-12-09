@@ -16,6 +16,7 @@ use engine_core::Cancel;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
+use crate::dom::{is, wattr};
 use crate::format::{Resolver, SECT_ORDER, apply_text_style, create_builtin, q, style_mut};
 use crate::package::{Package, story_parts};
 use crate::spec::{DirectFormatting, Margins, TextStyle, cm_to_twips, same_font};
@@ -719,14 +720,6 @@ pub fn apply_cancellable(
 }
 
 // ---------- 独立核对（roxmltree，和上面的 quick-xml 树分开） ----------
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn wattr<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    n.attribute((NS_W, name))
-}
 
 /// 用了目标样式的段落里还剩下的冲突直接格式
 fn leftovers(

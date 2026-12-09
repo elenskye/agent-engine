@@ -10,6 +10,9 @@ use engine_word::package::Package;
 use engine_word::read::{Container, ReadOptions, Reading};
 use engine_word::{Document, Error, samples};
 
+mod common;
+use common::doc_part as part;
+
 const DATE: &str = "2026-12-08T03:04:05Z";
 
 fn open(pkg: &Package) -> Document {
@@ -62,10 +65,6 @@ fn comment(r: &Reading, k: usize) -> &engine_word::read::Para {
 
 fn about(r: &Reading, k: usize) -> String {
     comment(r, k).about.clone().unwrap_or_default()
-}
-
-fn part(doc: &Document, name: &str) -> String {
-    doc.package().get_str(name).unwrap()
 }
 
 /// 老式样本后面加几段：重复的字、修订、文本框、目录域、段内的交叉引用域、公式、空段

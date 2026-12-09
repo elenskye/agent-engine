@@ -12,7 +12,7 @@ use roxmltree::Node;
 
 use crate::{NS_R, NS_W};
 
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+use crate::dom::NS_MC;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WPara {

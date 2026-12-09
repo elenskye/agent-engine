@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
+use crate::dom::{child, is};
 use crate::edit::{Revisions, Track};
 use crate::package::Package;
 use crate::patch::Flags;
@@ -52,14 +53,6 @@ pub(crate) struct Want {
 pub(crate) struct PartWant {
     pub(crate) part: String,
     pub(crate) wants: Vec<Want>,
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| is(c, name))
 }
 
 fn flags(rpr: Option<Node>) -> Flags {

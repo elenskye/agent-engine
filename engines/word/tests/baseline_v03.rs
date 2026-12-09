@@ -7,17 +7,12 @@ use std::path::{Path, PathBuf};
 use engine_word::Document;
 use engine_word::package::Package;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+
+mod common;
+use common::hex;
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/baseline/v0.3")
-}
-
-fn hex(b: &[u8]) -> String {
-    Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
 }
 
 fn json(path: &Path) -> Value {

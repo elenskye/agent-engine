@@ -24,12 +24,13 @@ use crate::{NS_A, NS_R, NS_V, NS_W, Result};
 pub(crate) mod check;
 pub mod edit;
 
+pub(crate) use crate::dom::{in_fallback, is_ns as is_el};
 pub use edit::{Fit, ImageApplied, ImageDone, ImageOp, OpKind, apply, apply_cancellable};
 
 pub(crate) const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 pub(crate) const NS_WP: &str =
     "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-pub(crate) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+pub(crate) use crate::dom::NS_MC;
 const NS_C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 const NS_DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 
@@ -338,14 +339,6 @@ pub(crate) struct Spot {
     pub(crate) rid: Option<String>,
     /// 在修订（插入、删除、移动）里
     pub(crate) revised: bool,
-}
-
-pub(crate) fn is_el(n: &Node, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(ns)
-}
-
-pub(crate) fn in_fallback(n: Node) -> bool {
-    n.ancestors().any(|a| is_el(&a, NS_MC, "Fallback"))
 }
 
 /// 一个部件里的图片节点（`pic:pic` 和单独的 `v:imagedata`），按文档顺序，不含兼容副本

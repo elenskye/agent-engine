@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use roxmltree::{Node, NodeId};
 use serde::Serialize;
 
+use crate::dom::{child, is, on};
 use crate::outline::{self, StyleDef};
 use crate::package::{Package, relationships};
 use crate::read::Container;
@@ -213,14 +214,6 @@ impl Scan {
     pub fn is_empty(&self) -> bool {
         self.revs.is_empty()
     }
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| is(c, name))
 }
 
 /// 修订列的部件，按「读」列的顺序：正文、脚注、尾注、页眉页脚（按分节，一个部件一次）
@@ -459,13 +452,6 @@ const RPR_WORDS: &[(&str, &str)] = &[
     ("rStyle", "字符样式"),
     ("spacing", "字距"),
 ];
-
-fn on(n: Node) -> bool {
-    !matches!(
-        n.attribute((NS_W, "val")),
-        Some("0" | "false" | "off" | "none")
-    )
-}
 
 /// 字的格式改了什么：「加粗」「去掉斜体」「字号」……认不出就是空的
 fn rpr_detail(src: &str, now: Node, was: Option<Node>) -> String {

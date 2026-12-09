@@ -12,16 +12,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use roxmltree::{Document, Node};
 
+pub(crate) use crate::dom::{child, is};
 use crate::package::Package;
 use crate::{NS_W, Result};
-
-pub(crate) fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-pub(crate) fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| is(c, name))
-}
 
 pub(crate) fn val<'a>(n: Node<'a, '_>) -> Option<&'a str> {
     n.attribute((NS_W, "val"))

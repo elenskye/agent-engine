@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
 
+use crate::dom::{child, is, wval};
 use crate::package::Package;
 use crate::plan::Plan;
 use crate::{Error, NS_M, NS_W, Result};
@@ -125,18 +126,6 @@ pub(crate) fn parse(s: &str) -> Result<Document<'_>> {
         },
     )
     .map_err(Error::damaged)
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
-    n.children().find(|c| is(c, name))
-}
-
-fn wval<'a>(n: Node<'a, 'a>) -> Option<&'a str> {
-    n.attribute((NS_W, "val"))
 }
 
 /// 段落文字：w:t、制表符、换行；不含删除的文字、域代码，也不进文本框和图形里的段落（它们单独算）

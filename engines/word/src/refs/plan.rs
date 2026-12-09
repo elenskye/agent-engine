@@ -10,6 +10,7 @@ use super::walk::{self, Walk};
 use super::{CaptionRef, NoteRef, OpKind, Position, REL_LINK, RefOp, Show, same_name};
 use crate::caption::{self, Caption, Kind, Seen};
 use crate::document::Document;
+use crate::dom::in_fallback;
 use crate::fields::{self, NumberMode};
 use crate::images::Listing;
 use crate::notes::{self, NoteKind};
@@ -188,14 +189,6 @@ fn w_attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
 fn cjk(s: &[char]) -> bool {
     s.iter()
         .any(|c| matches!(*c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF))
-}
-
-fn in_fallback(n: Node) -> bool {
-    n.ancestors().any(|a| {
-        a.tag_name().name() == "Fallback"
-            && a.tag_name().namespace()
-                == Some("http://schemas.openxmlformats.org/markup-compatibility/2006")
-    })
 }
 
 /// 段内第 `at` 个字所在 run 的格式（段末取最后一个字的）

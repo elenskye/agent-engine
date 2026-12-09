@@ -14,12 +14,13 @@ use engine_core::stable_id;
 use roxmltree::{Document as Tree, Node, NodeId};
 use serde::Serialize;
 
+use crate::dom::{child, is, on, wval};
 use crate::outline::{self, Outline, StyleDef, TableInfo};
 use crate::package::{Package, relationships};
 use crate::revisions::{self, RevKind, Revision, Scan};
 use crate::{Error, NS_M, NS_R, NS_W, Result};
 
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+use crate::dom::NS_MC;
 
 /// 给模型看的写法
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -269,22 +270,6 @@ struct Flags {
     b: bool,
     i: bool,
     u: bool,
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
-    n.children().find(|c| is(c, name))
-}
-
-fn wval<'a>(n: Node<'a, 'a>) -> Option<&'a str> {
-    n.attribute((NS_W, "val"))
-}
-
-fn on(n: Node) -> bool {
-    !matches!(wval(n), Some("0" | "false" | "off" | "none"))
 }
 
 fn run_flags(r: Node) -> Flags {

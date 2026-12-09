@@ -14,6 +14,9 @@ use engine_word::samples;
 mod fields;
 use fields::fields_and_controls;
 
+mod common;
+use common::part;
+
 fn polish() -> Vec<u8> {
     samples::build_polish().write().unwrap()
 }
@@ -31,10 +34,6 @@ fn all(bytes: &[u8]) -> engine_word::Reading {
 
 fn apply(bytes: &[u8], edits: &[Edit]) -> Edited {
     edit::apply(&Document::open(bytes).unwrap(), edits).unwrap()
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    Package::read(bytes).unwrap().get_str(name).unwrap()
 }
 
 #[test]

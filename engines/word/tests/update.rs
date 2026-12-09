@@ -12,6 +12,9 @@ use engine_word::update::{self, Job, Options, Outcome, Saved, Word};
 use engine_word::{Document, Error, Result, samples};
 use serde_json::{Value, json};
 
+mod common;
+use common::part;
+
 fn fields_doc() -> Vec<u8> {
     samples::build_fields().write().unwrap()
 }
@@ -29,10 +32,6 @@ fn texts(bytes: &[u8]) -> Vec<String> {
         .into_iter()
         .map(|p| p.text)
         .collect()
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    Package::read(bytes).unwrap().get_str(name).unwrap()
 }
 
 /// 改一个部件

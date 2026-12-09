@@ -251,7 +251,7 @@ impl Track {
         if !self
             .author
             .chars()
-            .all(|c| xml_char(c) && !matches!(c, '\t' | '\n' | '\r'))
+            .all(|c| crate::xml::xml_char(c) && !matches!(c, '\t' | '\n' | '\r'))
         {
             return Err(Error::BadArgs(
                 "修订的作者里有制表符、换行或控制字符，去掉再试".into(),
@@ -290,11 +290,6 @@ fn date_ok(s: &str) -> bool {
         _ => return false,
     };
     (1..=days).contains(&d) && num(11, 13) < 24 && num(14, 16) < 60 && num(17, 19) < 60
-}
-
-/// XML 1.0 允许的字（制表、换行、回车以外的控制字符不行）
-fn xml_char(c: char) -> bool {
-    !matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
 /// 现在的 UTC 时间，写成 `2026-12-08T03:04:05Z`

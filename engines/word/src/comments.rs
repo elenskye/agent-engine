@@ -24,6 +24,7 @@ use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
+use crate::dom::{is_ns as is_el, qname};
 use crate::outline;
 use crate::package::Package;
 use crate::patch::{self, Analyzed, Batch, Expect, Ids, Refused, Rels, Side, find_nth};
@@ -36,7 +37,7 @@ const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 const NS_CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
 const NS_CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
-const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+use crate::dom::NS_MC;
 
 /// 一处改动最多几处、批注的字最长几个字、作者最长几个字
 pub const MAX_OPS: usize = 200;
@@ -222,13 +223,6 @@ pub fn utc_date(secs: u64) -> String {
     crate::edit::utc_of(secs)
 }
 
-/// XML 1.0 写不进去的字（制表符、换行以外的控制字符，U+FFFE、U+FFFF）
-fn bad_char(s: &str) -> Option<char> {
-    s.chars().find(|c| {
-        (*c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}')
-    })
-}
-
 /// 参数对不对：不行交回一句原因（工具报 `bad_args`）
 pub fn check(ops: &[CommentOp], author: &str) -> std::result::Result<(), String> {
     if ops.is_empty() {
@@ -245,7 +239,11 @@ pub fn check(ops: &[CommentOp], author: &str) -> std::result::Result<(), String>
         return Err(format!("author 最长 {MAX_AUTHOR} 个字"));
     }
     // 控制字符（含制表符、换行：写进属性会被读成空格）和 XML 写不进去的字
-    if let Some(c) = a.chars().find(|c| c.is_control()).or_else(|| bad_char(a)) {
+    if let Some(c) = a
+        .chars()
+        .find(|c| c.is_control())
+        .or_else(|| crate::xml::bad_char(a))
+    {
         return Err(format!("author 里有写不进文件的字（U+{:04X}）", c as u32));
     }
     for (k, o) in ops.iter().enumerate() {
@@ -256,7 +254,7 @@ pub fn check(ops: &[CommentOp], author: &str) -> std::result::Result<(), String>
             ("starts_with", &o.starts_with),
             ("was", &o.was),
         ] {
-            if let Some(c) = v.as_deref().and_then(bad_char) {
+            if let Some(c) = v.as_deref().and_then(crate::xml::bad_char) {
                 return miss(&format!(
                     "的 {field} 里有写不进文件的控制字符（U+{:04X}）",
                     c as u32
@@ -364,23 +362,11 @@ struct PartSrc {
     linked: bool,
 }
 
-fn is_el(n: &Node, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().namespace() == Some(ns) && n.tag_name().name() == name
-}
-
 /// 根元素上某个命名空间的前缀
 fn prefix_of<'a>(root: Node<'a, '_>, ns: &str) -> Option<&'a str> {
     root.namespaces()
         .find(|n| n.uri() == ns && n.name().is_some())
         .and_then(|n| n.name())
-}
-
-/// 根元素的限定名
-fn qname(src: &str, root: Node) -> String {
-    src[root.range().start + 1..]
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
-        .collect()
 }
 
 /// 根元素开始标签的结尾（`>` 或 `/>` 之前，字节位置），和是不是自闭合

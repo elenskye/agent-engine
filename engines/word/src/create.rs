@@ -201,6 +201,7 @@ pub fn bookmark_name(name: &str) -> String {
 }
 
 // 图片格式（从字节认）和 `word_image` 共用
+use crate::dom::wattr;
 use crate::images::image_ext;
 
 // ---------- 样式 ----------
@@ -565,10 +566,6 @@ struct Settings {
 
 fn w_is(n: &Node, name: &str) -> bool {
     n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn wattr<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    n.attribute((NS_W, name))
 }
 
 /// 一个元素的原文
