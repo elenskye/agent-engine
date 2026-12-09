@@ -106,6 +106,19 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
   - `engine-word` 在 macOS 上多依赖本仓库的 `engine-pdf`（不开 PDFium，用系统的 CoreGraphics 画页图）：不用多准备大文件。
   - 两个新工具要接进 Agent 循环；工具数 19 → 21，`skills/engine-word/SKILL.md` 改了。
 
+#### 第 14 期：排版遗留、收尾
+
+照 `engines/word/docs/design.md` §12.7（v0.5 定的「做的」）做完 v0.4 留下的排版问题；规范没写新字段时排出来和原来逐字节一样（`format_baseline`、`real_format` 照过）。决定 `engines/word/docs/decisions/0028`（编号公式）、`0029`（目录）、`0030`（四线表合计线、接续分隔线、摘要字数）。
+
+- **编号公式**（`word_format` 的 `equation_numbers`）多认三种：两个公式中间有字的（每处最多 6 个字、没有句末标点和括号，照制表位排，中间的字原样）；手打点线的（「…」「．」「.」「·」删掉换成制表符，报告写删了几个字，核对只放行这几个字）；Word 自己的编号写法（`m:eqArr` + `#`，认出来、列进报告，一点不改）。报告多 `equations_words`、`equations_leader`、`equations_native`。
+- **目录**：一份文档里几个正文目录都更新（报告第一个在 `toc`，别的在 `moreTocs`）；简单域的目录换成复杂域（`converted`）；夹分节符的照更新，分节符放在链到同一个标题的那一条（`sectionBreaks`）；夹表格的、`\f`、`\b` 目录不动、提示里说；图表目录照旧不动。条目写上标题的自动编号（编号算法从 `wordcount.rs` 抽成 `numbering.rs`，字数结果不变），借 Word 更新一遍比过：15 份样本 482 条的字一样。顺带修了：`\o` 不带 `\u` 时认基于标题 N 的样式；目录域开头那段、结尾那段里的标题不再漏。
+- **四线表合计线**：规范 `structure.four_line_rule_pt`（可选，默认 0.75，0–6 磅，要和 `four_line_tables` 一起写）。**脚注接续分隔线**：写了 `footnote_separator` 时接续分隔线也改成同样粗、版心全宽的下边框（`continuation: false` 不动；报告 `footnote_continuation`）。
+- **摘要字数**：`word_check` 的 `abstract_zh_chars` 可写 `method`（`pith` 默认 / `word` 和 Word「字数统计」一样）；规范顶层可选 `abstract_zh_chars_method`（排版不看，留给调用方）；新函数 `checks::run_with`。
+- **App 升级要改什么**（两个 App 现在的调用都不用改）：
+  - 规范多了可选字段（`structure.four_line_rule_pt`、`footnote_separator.continuation`、`abstract_zh_chars_method`），`tools/schemas/format-spec.json` 跟着改。
+  - `StructReport` 多了字段（`equations_words`、`equations_leader`、`equations_native`、`moreTocs`、`converted`、`sectionBreaks`、`footnote_continuation`、`four_line_rule_pt`）：直接构造它的要补。`numberedHeadings` 现在是「写了编号的条目数」。
+  - **行为变了**：规范写了 `footnote_separator` 的，接续分隔线现在跟着改；文档里有几个目录的，现在都更新。Pith 的规范要是不想改接续分隔线，写 `continuation: false`。
+
 ### 第 1 期：地基和小项
 
 - **清单分短说明和长说明**（core `docs/design.md` §1.1，`core/docs/decisions/0010`）：工具清单多一项 `details`，参数也能写 `details`；`description` 是短的（工具不超过 150 字、参数不超过 60 字）。`engine tools` 默认交短版，`engine tools --full`、`engine describe` 交长版；交出去的都没有 `details`，和 1.1 同一个格式。全家短版约是长版的三分之一。各引擎出错时的建议补到能把只看过短版的模型带回正路（PDF、Word 的出错带上原因和要哪些字段）。

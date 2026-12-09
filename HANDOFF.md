@@ -46,44 +46,46 @@
 
 - 第 7 期：接 Pomelo 的 Excel（柚子写表换成引擎，确认卡片用 `items`）；Pith 新工具的状态行和插件说明。
 
-## Word（第 8–14 期；每期在自己的 worktree 分支上做，做完合回 `main`）
+## Word（第 8–14 期，都已合回 `main`）
 
-更新于 2026-12-09。**第 13 期做完了**（借本机 Word；没发版，版本号还是 1.1.1）。第 13 期的 worktree 分支已合进本地 `main`，推过、删掉了。下一步是第 14 期（排版遗留、收尾），等站主说开。
+更新于 2026-12-09。**第 14 期做完了**（排版遗留、收尾；没发版，版本号还是 1.1.1）。Word 的几期（第 8–14 期）到此做完；第 14 期的 worktree 分支已合进本地 `main`，推过、删掉了；根 `CLAUDE.md`「四」里 Word 在 worktree 上做的暂时例外已删。下一步是动 App 的第 15 期（接两家的 Word），等站主说开。
 
 ### 这一轮做了什么
 
-细目见 `CHANGELOG.md`「Word」第 13 期；设计 `engines/word/docs/design.md` §12.6、§12.17，决定 `engines/word/docs/decisions/0026`（页图）、`0027`（借 Word 更新）。站主定的：两个新工具；`word_update` 只把结果搬回原件；没装 Word 时 `word_pages` 用快速查看出第一页。两块各由一个 Opus 子代理在自己的 worktree 里做，主会话拣回来、跑全量检查。
+细目见 `CHANGELOG.md`「Word」第 14 期；设计 `engines/word/docs/design.md` §12.7（v0.5 定的「做的」，这期照它做），决定 `engines/word/docs/decisions/0028`（编号公式）、`0029`（目录）、`0030`（四线表合计线、接续分隔线、摘要字数）。三块各由一个 Opus 子代理在自己的 worktree 里做，主会话拣回来、合冲突、跑全量核对和借 Word 的验收。
 
-- **`word_pages`**（新）：借 Word 导出 PDF、engine-pdf 画页图，交回一共几页；同一份字节的 PDF 缓存着；收 .doc、.rtf、.odt；没装 Word 用快速查看出第一页。
-- **`word_update`**（新）：Word 在槽位里更新 `SEQ`、目录、域、页码，引擎只把目录整段和域的结果搬回原件，别的逐字节不动，搬不了的列出来；`what: []` 只数页数；.doc、.rtf、.odt 顺便转 .docx。
-- 第 12 期提醒「按 F9」的地方改成提醒用 `word_update`。新错误种类 `Error::Word`（`word_busy`、`word_stuck`、`word_failed`）。
-- 工具 19 → 21 个。没有代码审核（站主定第 8–14 期之后另开会话审）。
+- **编号公式**：多认两个公式中间有字的、手打点线的；Word 自己的编号写法认出来、不改。
+- **目录**：几个正文目录都更新；简单域的换成复杂域；夹分节符的照更新；条目带标题的自动编号（`numbering.rs` 从 `wordcount.rs` 抽出来共用）。借 Word 发现并修了几处旧问题（`\f`、`\b` 目录不再排；`\o` 不带 `\u` 认基于标题 N 的样式；目录域开头、结尾那段的标题不再漏）。
+- **小项**：四线表合计线粗细能写进规范；接续分隔线跟着分隔线改；摘要字数可选 Word 的算法。
+- 规范没写新字段时排出来和原来逐字节一样。**两处行为变了**（写进 CHANGELOG「App 升级要改什么」）：写了 `footnote_separator` 的接续分隔线现在跟着改；几个目录现在都更新。
+- 没有代码审核（站主定第 8–14 期之后另开会话审）。
 
-改的文件：`engines/word/` 下 `src/`（新 `pages/`、`update/`、`tool_pages.rs`、`tool_update.rs`；改 `error.rs`、`tools.rs`、`lib.rs`、`fields/mod.rs`、`refs/plan.rs`）、`tools/`（新 `word_pages`、`word_update`；改 `word_fill`、`word_table` 的说明）、`tests/`（新 `pages`、`update`；改 `tools`、`real`、`word_app`）、`Cargo.toml`（macOS 上依赖 `engine-pdf`）、`docs/`、`CLAUDE.md`、`README.md`；`skills/engine-word/SKILL.md`；根 `CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动。
+改的文件：`engines/word/` 下 `src/`（新 `numbering.rs`、`samples/{equations,tocs,abstract_count}.rs`；改 `equations.rs`、`toc.rs`、`wordcount.rs`、`structure.rs`、`format.rs`、`checks.rs`、`spec.rs`、`report.rs`、`verify.rs`、`verify_extras.rs`、`verify_structure.rs`、`tools.rs`、`lib.rs`、`samples.rs`）、`tools/`（`word_check`、`word_format`、`schemas/format-spec.json`）、`tests/`（新 `equations`、`toc`、`format_rules`；改 `extras`、`schemas`、`tools`、`real`、`word_app`）、`docs/`；`skills/engine-word/SKILL.md`；根 `CLAUDE.md`、`CHANGELOG.md`、`ROADMAP.md`、本文件。`core`、`cli`、根 `Cargo.toml`、`THIRD_PARTY.md` 没动。
 
 ### 测试
 
-- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：全部通过（合进来之后跑的）。
-- 真实副本的批量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real <名字> -- --ignored --nocapture --exact`，只读，44 份）：`real_pages_copies` 44 份都出了页图；`real_update_transplant` 44 份搬回后没动的部分逐字节一样，27 个目录搬上。
-- 借本机 Word（走 core 的槽位，`--test word_app -- --ignored --nocapture --test-threads 1`）：`word_pages_through_word` 9 项全过（48 页的论文 12.2 秒，再要别的页走缓存 0.02 秒）；`word_updates_tocs`、`word_updates_fields` 过（过期的样本、几份真实论文，2 份 .doc 转好）。
+- `./scripts/check.sh`（`PDFIUM_STATIC_LIB_PATH` 指主目录的 PDFium）：全部通过（三块合进来之后跑的）。
+- 真实副本全量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real -- --ignored --test-threads 1`）：18 项全过（`real_format` 和 Pith 逐字节一样；`real_extras` 14 份全过；`real_word_count` 不变；`real_math_roundtrip` 104 / 104；别的各期照旧）。
+- 借本机 Word（`--test word_app --test word_review --test toc -- --ignored --test-threads 1`；旧的授权路径用 `ENGINE_WORD_CHECK_DIR` 指主目录的 `local/word/word-check/`）：26 项全过，含新的 `word_lays_out_numbered_equations`（9 处编号离版心右边不到 0.5 磅）、`word_agrees_with_toc_entries`（15 份 482 条目录条目和 Word 更新的一样）、`word_draws_total_rules_and_separators`，以及第 8–13 期的批注成串、修订、对比、表格、图片、公式、模板、页图、更新域。第一遍连着跑时 `word_creates_from_real_files`（两份 700 段的论文 300 秒没做完）、`word_draws_total_rules_and_separators`（一次「Word 里没有这份文档」）没过，单独重跑都过；是 Word 连跑太久变慢，不是代码。
 - 没跑：两家 App 的 `pnpm check`（没改 App）。
 
 ### 已知问题
 
-- `word_update`：原件里目录块夹着书签、批注范围或文本框的（一份真实论文的目录被书签包着、一份的 `\c` 目录在批注文本框里）不搬，列进「没搬的」；页眉页脚里每页不同的域、`HYPERLINK` 不搬；慢（一个域几十到一百多毫秒，几百个域的论文一两分钟）；Pages 文稿要先导出。
-- `word_pages`：页图上不标 `word_find` 的命中；只给物理页、不给页脚上的页码；缓存不按 App 分、不设总大小上限；深色模式下快速查看给 .rtf、.odt 的缩略图是深底的。
-- 本机 Word 的「显示提示」现在是关着的（可能是中途停掉的一次实测留下的）；退出 Word 再开就恢复，引擎每次打开前自己关、用完不改回。
-- 第 12 期留下的：域重算不算页眉页脚里的 `SEQ`、`STYLEREF` 和每页重编的注号；`REF \r`、`\w` 的少见写法、带书签参数的 `SEQ`、复杂的 `\#`、结果里夹修订的不改（现在提醒用 `word_update`）；全文一起重算会改回手改的域结果；`word_math_edit` 新公式编号写在公式里会和 SEQ 编号重号；`word_note` 每页重编的显示号算不出；`word_ref` 不改文本框、页眉页脚、脚注里的，`show: page` 先写「?」（可再跑 `word_update`）；`word_fill` 不做条件、格式化。
-- 第 9–11 期留下的：表头下线和底线一样粗的两行三线表认不出；图片插在文本框后面不行；对比的格式差别只列出、旧稿多的表格行不插回、`word_compare` 的 `items` 规矩和别的写工具不完全一样；清稿不认段落样式上的隐藏、`clean::run` 不收 `Cancel`；`word_comment` 在批注部件没有关系时不补关系；`word_revise` 核对和写入共用 `revisions::scan`；修订上不叠修订；`word_format` 不认 Word 自己的编号写法（第 14 期）。
+- 编号公式：点线的只在合成样本上验过（南开那 2 处在文本框里，照旧不排）；`word_math` 读不出中间有字的编号；Word 自己写法缺 `m:maxDist` 的只提醒；编号在下一段、表格排的再夹字或点线的不认。
+- 目录：Word 自己更新目录时会删掉目录里的分节符，之后 `word_update` 搬不了那个目录（列进「没搬的」）；条目的靠左制表位是估的；天干、大写中文数字这类编号不写（提示里说）；只放文本框或占位域的标题不出条目（Word 出一条空的）；英文界面的 Word 不认 `\t "标题 N"`。
+- 接续分隔线在 Mac 版 Word 导出的 PDF 上看不出（跨页脚注上面画的也是分隔线），改读 Word 另存的 XML 验。
+- 第 13 期留下的：`word_update` 目录块夹书签、批注范围、文本框的不搬，页眉页脚里每页不同的域和 `HYPERLINK` 不搬，慢；`word_pages` 不标命中、只给物理页。本机 Word 的「显示提示」是关着的（退出 Word 再开恢复）。
+- 第 12 期留下的：域重算不算页眉页脚里的 `SEQ`、`STYLEREF` 和每页重编的注号，少见写法提醒用 `word_update`；全文一起重算会改回手改的域结果；`word_math_edit` 新公式编号写在公式里会和 SEQ 编号重号；`word_ref` 不改文本框、页眉页脚、脚注里的，`show: page` 先写「?」；`word_fill` 不做条件、格式化。
+- 第 9–11 期留下的：表头下线和底线一样粗的两行三线表认不出；图片插在文本框后面不行；对比的格式差别只列出、旧稿多的表格行不插回、`word_compare` 的 `items` 规矩和别的写工具不完全一样；清稿不认段落样式上的隐藏、`clean::run` 不收 `Cancel`；`word_comment` 在批注部件没有关系时不补关系；`word_revise` 核对和写入共用 `revisions::scan`；修订上不叠修订。
 - 作者默认 `Agent`：1.2.0 发版、两家换钉时在 `word_comment`、`word_edit`、`word_compare` 上覆盖。别的见 `CHANGELOG.md`「Word」「App 升级要改什么」。
 
 ### 等站主
 
 - 第 8–14 期的代码审核和已知问题另开会话处理（站主定）。
-- 过目 0026、0027「本机 Claude 定的」（尤其：一次最多 5 页写死；`skip` 默认跳过 `DATE`、`TIME` 这类；`HYPERLINK` 和页眉页脚里每页不同的域不搬；`what: []` 只数页数不交文件）。
+- 过目 0028–0030「本机 Claude 定的」（尤其：中间有字的门槛每处最多 6 个字；点线只认四个字；接续分隔线默认跟着改；`\f`、`\b` 目录不再排；规范里的数法叫 `abstract_zh_chars_method`、放顶层）。
 - **推**：本仓库 `main`（这期没有新 tag）。
-- 说「开第 14 期」再开。验收：`ROADMAP.md`「用户验收清单」第 13 期那一条。
+- 说「开第 15 期」（或 Excel 的第 7 期）再开。验收：`ROADMAP.md`「用户验收清单」第 14 期那一条。
 
 ### 下一步
 
-- 第 14 期：排版遗留、收尾（编号公式的另两种写法；多个目录、简单域的目录、夹分节符的目录；目录条目的自动编号；四线表合计线、脚注接续等），照 `ROADMAP.md`「1.2.0」Word 那几行；做完合回 `main`，删掉 `CLAUDE.md`「四」里的暂时例外。
+- 第 15 期：接两家的 Word（Pomelo 的 `word.rs`、保存为 Word、Seeker 照模板写简历换成引擎；Pith 改论文前用修订或前后对照给用户看），照 `ROADMAP.md`「1.2.0」App 那几行；动 App 前读它的 `CLAUDE.md`，给 App 加功能、改站主看得见的行为的那几处先列出来问站主。
