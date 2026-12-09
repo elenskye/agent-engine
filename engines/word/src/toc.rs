@@ -7,6 +7,9 @@
 //! - 新生成的目录前面加一个标题段（「TOC Heading」样式，跟一级标题一个样子，自己不进目录），另起一页。
 //! - 已有的目录只在它整段整段地占着几个相邻段落时更新（第一段在域开始前、最后一段在域结束后没有别的字）；
 //!   样子没把握就不动，写进报告。最后一段带的分节符挪到新的最后一段上。
+//! - 1.2.0 第 14 期（`decisions/0029`）：几个正文目录都更新；简单域（`w:fldSimple`）的目录换成复杂域再更新；
+//!   中间夹着分节符的照更新，分节符放回链到同一个标题的那一条（找不到照原来是第几段）；条目写上标题的自动编号
+//!   （`numbering`，照 Word 更新目录的写法：编号、制表符或空格、标题的字）。夹着表格的照旧不动。
 //! - 改的只是目录那几段、标题上的书签、目录样式和「打开时更新域」；`verify_structure` 独立核对。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,8 +49,18 @@ pub struct TocReport {
     /// 目录（含标题）排版后从第几段起、占几段
     pub first: usize,
     pub paragraphs: usize,
-    /// 带自动编号的标题：目录里的编号要 Word 更新域后才有
+    /// 条目里写上了标题自动编号的条数（1.2.0 第 14 期起照 Word 的写法写进条目；以前要 Word 更新域后才有）
     pub numbered_headings: usize,
+    /// 原来是简单域（`w:fldSimple`），换成了复杂域（1.2.0 第 14 期）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub converted: bool,
+    /// 中间夹着、留下来的分节符个数（1.2.0 第 14 期）
+    #[serde(skip_serializing_if = "is_zero")]
+    pub section_breaks: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// 目录改动前后的段落编号：排版前编号 >= `from` 的段落挪了 `delta` 段
@@ -92,6 +105,18 @@ fn levels_re() -> Regex {
 /// 目录域收到几级（`\o "1-3"` 的 3）；没写 `\o` 是 None
 pub fn depth_of(code: &str) -> Option<u8> {
     rule_of(code).range.map(|r| r.1)
+}
+
+/// 引擎排不了的目录：收 TC 域的（`\f`）、只收一段书签里的（`\b`）。交回说明
+pub(crate) fn unsupported(code: &str) -> Option<&'static str> {
+    let words: Vec<&str> = code.split_whitespace().collect();
+    if words.iter().any(|s| s.eq_ignore_ascii_case("\\f")) {
+        Some("目录收 TC 域（\\f），引擎不认")
+    } else if words.iter().any(|s| s.eq_ignore_ascii_case("\\b")) {
+        Some("目录只收一段书签里的标题（\\b），引擎不认")
+    } else {
+        None
+    }
 }
 
 /// 新生成的目录域代码
@@ -171,6 +196,33 @@ impl Rule {
             .and_then(|n| n.parse::<u8>().ok());
         by_name
             .or(if self.outline { outline_level } else { None })
+            .filter(|l| (lo..=hi).contains(l))
+    }
+
+    /// 同 [`Rule::level`]，另给两样：样式顺着「基于」找到的 heading N（`\o` 照它收），
+    /// 段落上直接写了正文级别（`\u` 不收）
+    pub(crate) fn level_with(
+        &self,
+        style: &str,
+        outline_level: Option<u8>,
+        based: Option<u8>,
+        body: bool,
+    ) -> Option<u8> {
+        let key = style_key(style);
+        if let Some((_, l)) = self.styles.iter().find(|(n, _)| *n == key) {
+            return Some(*l);
+        }
+        let (lo, hi) = self.range.or(self.styles.is_empty().then_some((1, 9)))?;
+        let by_name = key
+            .strip_prefix("heading ")
+            .and_then(|n| n.parse::<u8>().ok())
+            .or(based);
+        by_name
+            .or(if self.outline && !body {
+                outline_level
+            } else {
+                None
+            })
             .filter(|l| (lo..=hi).contains(l))
     }
 
@@ -379,17 +431,149 @@ fn visible_marks(p: &El, w: &str, out: &mut Vec<bool>) {
     }
 }
 
-/// 已有的目录能不能整段换掉：(父元素的位置, 子元素下标的范围, 第一段是不是留着)。不能就说为什么。
+/// 段落里按先后的域字符和看得见的东西：Some(true) 域开始、Some(false) 域结束、None 看得见的东西
+fn field_events(p: &El, w: &str, out: &mut Vec<Option<bool>>) {
+    for c in p.els() {
+        if c.prefix() == w {
+            match c.local() {
+                "pPr" | "rPr" | "instrText" | "delText" | "del" => continue,
+                "fldChar" => {
+                    match c.attr(&q(w, "fldCharType")) {
+                        Some("begin") => out.push(Some(true)),
+                        Some("end") => out.push(Some(false)),
+                        _ => {}
+                    }
+                    continue;
+                }
+                "t" => {
+                    if !text_of(c).trim().is_empty() {
+                        out.push(None);
+                    }
+                    continue;
+                }
+                "tab" | "ptab" | "sym" | "drawing" | "pict" | "object" => {
+                    out.push(None);
+                    continue;
+                }
+                _ => {}
+            }
+        } else if c.local() == "oMath" || c.local() == "oMathPara" {
+            out.push(None);
+            continue;
+        }
+        field_events(c, w, out);
+    }
+}
+
+/// 跨几段的域：第一段在域开始前有字（「目录」标题那一段），最后一段在域结束后有字（下一个标题接在域后面）。
+/// 这两段的字不算目录里的，Word 更新目录时照样收它
+fn outside_text(first: &El, last: &El, w: &str) -> (bool, bool) {
+    let mut ev = Vec::new();
+    field_events(first, w, &mut ev);
+    // 这一段里没结束的最外层那个域开始
+    let mut open = Vec::new();
+    for (i, e) in ev.iter().enumerate() {
+        match e {
+            Some(true) => open.push(i),
+            Some(false) => {
+                open.pop();
+            }
+            None => {}
+        }
+    }
+    let head = open
+        .first()
+        .is_some_and(|b| ev[..*b].iter().any(Option::is_none));
+    let mut ev = Vec::new();
+    field_events(last, w, &mut ev);
+    // 这一段里第一个对不上开始的结束
+    let mut depth = 0i32;
+    let mut tail = false;
+    for (i, e) in ev.iter().enumerate() {
+        match e {
+            Some(true) => depth += 1,
+            Some(false) => {
+                depth -= 1;
+                if depth < 0 {
+                    tail = ev[i + 1..].iter().any(Option::is_none);
+                    break;
+                }
+            }
+            None => {}
+        }
+    }
+    (head, tail)
+}
+
+/// 一个能换掉的目录在树里的位置
+struct Place {
+    /// 父元素的位置、换掉的子元素下标范围
+    parent: Vec<usize>,
+    from: usize,
+    to: usize,
+    /// 第一段留着（目录域从「目录」那一段的末尾开始）
+    host: bool,
+    /// 中间的分节符（1.2.0 第 14 期）：(在换掉的几段里是第几段（从 0 起）, 那一段条目的链接指的书签, 分节属性)
+    mids: Vec<(usize, Option<String>, El)>,
+}
+
+/// 段落里第一个链接指的书签（目录条目跳到的标题）
+fn anchor_of(p: &El, w: &str) -> Option<String> {
+    if p.name == q(w, "hyperlink") {
+        return p.attr(&q(w, "anchor")).map(unescape);
+    }
+    p.els().find_map(|c| anchor_of(c, w))
+}
+
+/// 简单域（`w:fldSimple`）的目录：那一段里只有这个域（和段落属性、书签这类）才换，整段换成复杂域的目录
+fn simple_place(body: &El, path: &[usize], w: &str) -> std::result::Result<Place, String> {
+    let p = at(body, path).ok_or("目录的位置读不了")?;
+    let mut fields = 0;
+    for n in &p.children {
+        let ok = match n {
+            Node::Raw(r) => r.trim().is_empty(),
+            Node::El(e) if e.prefix() != w => false,
+            Node::El(e) => match e.local() {
+                "pPr" | "bookmarkStart" | "bookmarkEnd" | "proofErr" | "permStart" | "permEnd" => {
+                    true
+                }
+                "fldSimple" => {
+                    fields += 1;
+                    true
+                }
+                // 空的 run（只有字的格式）
+                "r" => e.els().all(|c| c.name == q(w, "rPr")),
+                _ => false,
+            },
+        };
+        if !ok {
+            return Err("简单域的目录所在的段还有别的东西".into());
+        }
+    }
+    if fields != 1 {
+        return Err("简单域的目录所在的段还有别的域".into());
+    }
+    let (last, parent) = path.split_last().ok_or("目录的位置读不了")?;
+    Ok(Place {
+        parent: parent.to_vec(),
+        from: *last,
+        to: *last,
+        host: false,
+        mids: Vec::new(),
+    })
+}
+
+/// 已有的目录能不能整段换掉，不能就说为什么。
 /// 第一段留着：目录域从「目录」那一段的末尾开始（标题、域开始、域代码、分隔都在那一段，条目从下一段起），
-/// 这种只换后面那几段。
+/// 这种只换后面那几段。中间夹着分节符的记下来，换完放回去（`place_mids`）。
 fn replaceable(
     body: &El,
     paths: &[Vec<usize>],
     span: &Span,
     w: &str,
-) -> std::result::Result<(Vec<usize>, usize, usize, bool), String> {
+) -> std::result::Result<Place, String> {
     if span.simple {
-        return Err("目录是简单域（fldSimple），没把握".into());
+        return simple_place(body, &paths[span.first - 1], w);
     }
     let mine: Vec<&Vec<usize>> = (span.first..=span.last)
         .filter_map(|n| paths.get(n - 1))
@@ -430,20 +614,54 @@ fn replaceable(
     }
     let mut last = Vec::new();
     visible_marks(para(mine.len() - 1), w, &mut last);
-    if last.last() != Some(&true) {
+    if last.last() != Some(&true)
+        || (mine.len() > 1 && outside_text(para(0), para(mine.len() - 1), w).1)
+    {
         return Err("目录的最后一段在目录域后面还有字".into());
     }
     let sect = q(w, "sectPr");
-    for k in 0..mine.len() - 1 {
-        if para(k)
-            .child(&q(w, "pPr"))
-            .is_some_and(|pp| pp.child(&sect).is_some())
-        {
-            return Err("目录中间有分节符".into());
+    let skip = usize::from(host);
+    let mut mids = Vec::new();
+    for k in skip..mine.len() - 1 {
+        if let Some(s) = para(k).child(&q(w, "pPr")).and_then(|pp| pp.child(&sect)) {
+            mids.push((k - skip, anchor_of(para(k), w), s.clone()));
         }
     }
     let from = if host { idx[1] } else { idx[0] };
-    Ok((parent.to_vec(), from, idx[idx.len() - 1], host))
+    Ok(Place {
+        parent: parent.to_vec(),
+        from,
+        to: idx[idx.len() - 1],
+        host,
+        mids,
+    })
+}
+
+/// 中间的分节符放到新目录的哪几段（从 0 起）：先找条目链到同一个标题的那一段，找不到照原来是第几段；
+/// 都在最后一段之前、一个比一个靠后。放不下（新目录的段太少）交 None。
+fn place_mids(
+    mids: &[(usize, Option<String>, El)],
+    heading_of: &dyn Fn(&str) -> Option<usize>,
+    items: &[Item],
+    paragraphs: usize,
+) -> Option<Vec<usize>> {
+    let mut out: Vec<usize> = Vec::new();
+    for (k, anchor, _) in mids {
+        let by_heading = anchor
+            .as_deref()
+            .and_then(heading_of)
+            .and_then(|h| items.iter().position(|it| it.heading == h));
+        let mut j = by_heading.unwrap_or(*k);
+        if let Some(prev) = out.last() {
+            j = j.max(prev + 1);
+        }
+        let j = j.min(paragraphs.checked_sub(2)?);
+        if out.last().is_some_and(|prev| j <= *prev) {
+            return None;
+        }
+        out.push(j);
+    }
+    Some(out)
 }
 
 /// 留着的第一段里的域代码改成 `code`（第一个 instrText 写新代码，别的清空）
@@ -613,6 +831,8 @@ fn create_heading_style(
 
 struct Styles {
     levels: BTreeMap<u8, String>,
+    /// 各级目录样式的左缩进（twips，顺着基于的样式找）
+    left: BTreeMap<u8, i64>,
     heading: Option<String>,
     created: Vec<String>,
 }
@@ -642,6 +862,7 @@ fn ensure_styles(pkg: &mut Package, max: u8, title: bool) -> Result<Styles> {
         .unwrap_or_else(|| "Normal".into());
     let mut out = Styles {
         levels: BTreeMap::new(),
+        left: BTreeMap::new(),
         heading: None,
         created: Vec::new(),
     };
@@ -658,6 +879,11 @@ fn ensure_styles(pkg: &mut Package, max: u8, title: bool) -> Result<Styles> {
         };
         out.levels.insert(level, id);
     }
+    out.left = out
+        .levels
+        .iter()
+        .map(|(l, id)| (*l, style_left(&doc.root, &w, id)))
+        .collect();
     if title {
         out.heading = Some(match id_by_name(&book, TOC_HEADING) {
             Some(id) => id,
@@ -673,6 +899,33 @@ fn ensure_styles(pkg: &mut Package, max: u8, title: bool) -> Result<Styles> {
         pkg.set("word/styles.xml", doc.to_xml().into_bytes());
     }
     Ok(out)
+}
+
+/// 段落样式的左缩进（twips）：样式自己没写就看基于的
+fn style_left(root: &El, w: &str, id: &str) -> i64 {
+    let mut cur = Some(id.to_string());
+    for _ in 0..10 {
+        let Some(i) = cur else { break };
+        let Some(s) = root
+            .els()
+            .find(|e| e.name == q(w, "style") && e.attr(&q(w, "styleId")) == Some(i.as_str()))
+        else {
+            break;
+        };
+        if let Some(v) = s
+            .child(&q(w, "pPr"))
+            .and_then(|pp| pp.child(&q(w, "ind")))
+            .and_then(|ind| ind.attr(&q(w, "left")).or(ind.attr(&q(w, "start"))))
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            return v;
+        }
+        cur = s
+            .child(&q(w, "basedOn"))
+            .and_then(|b| b.attr(&q(w, "val")))
+            .map(String::from);
+    }
+    0
 }
 
 /// 打开「打开时更新域」（已经开着就不动）。返回改没改。
@@ -745,7 +998,7 @@ struct Gen<'a> {
 }
 
 impl Gen<'_> {
-    fn ppr(&self, level: u8, page_break: bool) -> String {
+    fn ppr(&self, level: u8, page_break: bool, tab: Option<i64>) -> String {
         let w = self.w;
         let id = self
             .styles
@@ -755,19 +1008,21 @@ impl Gen<'_> {
             .cloned()
             .unwrap_or_default();
         format!(
-            r#"<{w}:pPr><{w}:pStyle {w}:val="{}"/>{}<{w}:tabs><{w}:tab {w}:val="right" {w}:leader="dot" {w}:pos="{}"/></{w}:tabs></{w}:pPr>"#,
+            r#"<{w}:pPr><{w}:pStyle {w}:val="{}"/>{}<{w}:tabs>{}<{w}:tab {w}:val="right" {w}:leader="dot" {w}:pos="{}"/></{w}:tabs></{w}:pPr>"#,
             escape_attr(&id),
             if page_break {
                 format!("<{w}:pageBreakBefore/>")
             } else {
                 String::new()
             },
+            tab.map(|t| format!(r#"<{w}:tab {w}:val="left" {w}:pos="{t}"/>"#))
+                .unwrap_or_default(),
             self.width
         )
     }
 
     /// 目录的几段：(标题, 条目)。第一条带域开始，最后一条带域结束；一条都没有时是一个空的目录域。
-    fn paragraphs(&self, title: Option<&str>, list: &[(u8, String, String)]) -> String {
+    fn paragraphs(&self, title: Option<&str>, list: &[Item]) -> String {
         let w = self.w;
         let mut out = String::new();
         if let (Some(t), Some(hid)) = (title, &self.styles.heading) {
@@ -791,13 +1046,14 @@ impl Gen<'_> {
         if list.is_empty() {
             out.push_str(&format!(
                 "<{w}:p>{}{begin}{}</{w}:p>",
-                self.ppr(1, page_break_first),
+                self.ppr(1, page_break_first, None),
                 fld(w, "end")
             ));
             return out;
         }
         let last = list.len() - 1;
-        for (i, (level, text, mark)) in list.iter().enumerate() {
+        for (i, it) in list.iter().enumerate() {
+            let (text, mark) = (&it.text, &it.mark);
             let link = format!(
                 r#"<{w}:hyperlink {w}:anchor="{m}" {w}:history="1">{}<{w}:r><{w}:tab/></{w}:r>{}{}{}{}</{w}:hyperlink>"#,
                 text_runs(w, text),
@@ -809,7 +1065,7 @@ impl Gen<'_> {
             );
             out.push_str(&format!(
                 "<{w}:p>{}{}{link}{}</{w}:p>",
-                self.ppr(*level, i == 0 && page_break_first),
+                self.ppr(it.level, i == 0 && page_break_first, it.tab),
                 if i == 0 { begin.as_str() } else { "" },
                 if i == last {
                     fld(w, "end")
@@ -838,13 +1094,201 @@ pub(crate) fn width_at(body: &El, w: &str, k: usize) -> i64 {
 // ---------- 排 ----------
 
 pub(crate) struct Done {
-    pub report: TocReport,
-    pub shift: Shift,
-    pub flow: FlowEdit,
+    /// 每个目录一份，按文档里的先后
+    pub reports: Vec<TocReport>,
+    /// 每个换了的目录挪了几段（排版前的编号，按先后；挪的时候从后往前挪）
+    pub shifts: Vec<Shift>,
+    pub flows: Vec<FlowEdit>,
     pub styles_created: Vec<String>,
 }
 
+/// 排版前的编号挪到排版后：从后往前一个个挪（后面的目录挪了不影响前面的编号）
+pub(crate) fn map_all(shifts: &[Shift], n: usize) -> usize {
+    shifts.iter().rev().fold(n, |n, s| s.map(n))
+}
+
+/// 一个要换（或新生成）的目录：排之前都定好，换的时候从后往前换
+struct Target {
+    parent: Vec<usize>,
+    from: usize,
+    to: Option<usize>,
+    /// 换掉（或插进）的第一段的编号、换掉几段
+    first_para: usize,
+    removed: usize,
+    /// 第一段留着（域开始在「目录」那一段末尾）
+    host: Option<usize>,
+    code: String,
+    code_changed: bool,
+    title: Option<String>,
+    action: &'static str,
+    flow_path: Vec<usize>,
+    /// 最后一段带的分节符
+    sect: Option<El>,
+    mids: Vec<(usize, Option<String>, El)>,
+    simple: bool,
+}
+
+/// 一条要写的目录：级别、字（带编号）、链接的书签、标题在第几段、编号后面的制表位
+struct Item {
+    level: u8,
+    text: String,
+    mark: String,
+    heading: usize,
+    tab: Option<i64>,
+}
+
+/// 挑条目、写编号要从原文件里再读的几样（[`Rule`] 和 `outline` 读不出来的）
+pub(crate) struct Heads {
+    /// 每段自动编号在条目里的写法：编号（去掉尾巴上的空格）加制表符或空格；写不准的格式是 None
+    pub(crate) pre: BTreeMap<usize, Option<String>>,
+    /// 段落上直接写了「大纲级别：正文」（`outlineLvl` 9）的段：`\u` 不收它（`outline` 会退回去读样式的级别）
+    pub(crate) body: BTreeSet<usize>,
+    /// 样式不叫 heading N、顺着「基于」找到 heading N（中间没写自己的大纲级别）的段：`\o` 照 heading N 收
+    pub(crate) based: BTreeMap<usize, u8>,
+}
+
+pub(crate) fn prefixes(pkg: &Package) -> Result<Heads> {
+    let pre = crate::numbering::numbers(pkg)?
+        .into_iter()
+        .map(|(k, n)| {
+            let label = n.label.trim_end();
+            let pre = (!n.rough && !label.is_empty())
+                .then(|| format!("{label}{}", if n.suffix == Some('\t') { '\t' } else { ' ' }));
+            (k, pre)
+        })
+        .collect();
+    let (mut body, mut based) = (BTreeSet::new(), BTreeMap::new());
+    let xml = pkg.get_str(&crate::document::main_part(pkg)?)?;
+    let doc = crate::outline::parse(&xml)?;
+    let sx = pkg.get_str("word/styles.xml").ok();
+    let sdoc = sx.as_deref().map(crate::outline::parse).transpose()?;
+    let ns = crate::NS_W;
+    let el = |n: &roxmltree::Node, name: &str| {
+        n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(ns)
+    };
+    fn kid<'a, 'i>(n: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
+        n.children().find(|c| {
+            c.is_element()
+                && c.tag_name().name() == name
+                && c.tag_name().namespace() == Some(crate::NS_W)
+        })
+    }
+    let wv = |n: roxmltree::Node| n.attribute((ns, "val")).map(String::from);
+    // 样式：(名字的比较写法, 基于, 自己写的大纲级别)
+    let mut styles: BTreeMap<String, (String, Option<String>, Option<String>)> = BTreeMap::new();
+    let mut default = None;
+    if let Some(sd) = &sdoc {
+        for st in sd
+            .descendants()
+            .filter(|n| el(n, "style") && n.attribute((ns, "type")) == Some("paragraph"))
+        {
+            let Some(id) = st.attribute((ns, "styleId")) else {
+                continue;
+            };
+            if matches!(st.attribute((ns, "default")), Some("1" | "true")) {
+                default = Some(id.to_string());
+            }
+            let name = kid(st, "name")
+                .and_then(wv)
+                .unwrap_or_else(|| id.to_string());
+            let outline = kid(st, "pPr")
+                .and_then(|p| kid(p, "outlineLvl"))
+                .and_then(wv);
+            styles.insert(
+                id.to_string(),
+                (style_key(&name), kid(st, "basedOn").and_then(wv), outline),
+            );
+        }
+    }
+    let heading = |id: &str| {
+        let (key, ..) = styles.get(id)?;
+        key.strip_prefix("heading ")?.parse::<u8>().ok()
+    };
+    let Some(b) = doc.descendants().find(|n| el(n, "body")) else {
+        return Ok(Heads { pre, body, based });
+    };
+    for (i, p) in b.descendants().filter(|n| el(n, "p")).enumerate() {
+        let ppr = kid(p, "pPr");
+        if ppr
+            .and_then(|pp| kid(pp, "outlineLvl"))
+            .and_then(wv)
+            .and_then(|v| v.parse::<u8>().ok())
+            .is_some_and(|v| v >= 9)
+        {
+            body.insert(i + 1);
+        }
+        let Some(sid) = ppr
+            .and_then(|pp| kid(pp, "pStyle"))
+            .and_then(wv)
+            .or_else(|| default.clone())
+        else {
+            continue;
+        };
+        if heading(&sid).is_some() {
+            continue;
+        }
+        let mut cur = styles
+            .get(&sid)
+            .and_then(|s| s.2.is_none().then(|| s.1.clone()))
+            .flatten();
+        for _ in 0..20 {
+            let Some(id) = cur else { break };
+            if let Some(l) = heading(&id) {
+                based.insert(i + 1, l);
+                break;
+            }
+            cur = styles
+                .get(&id)
+                .and_then(|s| s.2.is_none().then(|| s.1.clone()))
+                .flatten();
+        }
+    }
+    Ok(Heads { pre, body, based })
+}
+
+/// 同 [`entries`]，再照 [`Heads`] 改两处（`\o` 收基于 heading N 的样式、`\u` 不收直接写了正文级别的段），
+/// 条目的字前面加上标题的自动编号
+pub(crate) fn entries_numbered(
+    o: &Outline,
+    rule: &Rule,
+    skip: &dyn Fn(usize) -> bool,
+    heads: &Heads,
+) -> Vec<Entry> {
+    o.paragraphs
+        .iter()
+        .filter(|p| !p.in_textbox && !skip(p.index) && !p.style.eq_ignore_ascii_case(TOC_HEADING))
+        .filter_map(|p| {
+            let level = rule.level_with(
+                &p.style,
+                p.outline_level,
+                heads.based.get(&p.index).copied(),
+                heads.body.contains(&p.index),
+            )?;
+            let text = entry_text(&p.text);
+            (!text.is_empty()).then(|| Entry {
+                paragraph: p.index,
+                level,
+                text: match heads.pre.get(&p.index) {
+                    Some(Some(pre)) => format!("{pre}{text}"),
+                    _ => text,
+                },
+            })
+        })
+        .collect()
+}
+
+/// 编号后面跟制表符的条目：编号后面加一个靠左的制表位（不加的话制表符会跳到页码前面的点线上）。
+/// Word 量了字宽再放，这里按 10.5 磅估：汉字一个字宽、别的半个，再空一个字。
+fn number_tab(left: i64, label: &str, width: i64) -> i64 {
+    let w: i64 = label
+        .chars()
+        .map(|c| if c as u32 >= 0x2E80 { 210 } else { 105 })
+        .sum();
+    (left + w + 210).min(width - 420).max(left + 105)
+}
+
 /// 排目录。`o` 是排之前的文档（格式已排好），`plan` 用排之前的段落编号。没动文档时交回 None（原因写进 `notes`）。
+/// 一份文档里几个正文目录都更新（1.2.0 第 14 期）；图表目录（`\c`、`\a`）不动。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply(
     doc: &mut xml::XmlDoc,
@@ -858,6 +1302,7 @@ pub(crate) fn apply(
     let m = doc.prefix_of(NS_M).unwrap_or_else(|| "m".into());
     let (mut names, mut max_id) = (BTreeSet::new(), 0i64);
     marks(&doc.root, w, &mut names, &mut max_id);
+    let pre = prefixes(pkg)?;
     let body = doc
         .root
         .child_mut(&q(w, "body"))
@@ -870,72 +1315,88 @@ pub(crate) fn apply(
         paths: Vec::new(),
     };
     scan(body, 0, &mut Vec::new(), &mut s);
-    let Scan { spans, paths, .. } = s;
-    if spans.len() > 1 {
-        notes.push(format!("文档里有 {} 个目录域，只更新了第一个", spans.len()));
-    }
+    let Scan {
+        mut spans, paths, ..
+    } = s;
+    // 复杂域在结束时才记下：套着的按开始的先后排
+    spans.sort_by_key(|s| (s.first, s.last));
+    let many = spans.len() > 1;
+    let label = |k: usize, span: &Span| {
+        if many {
+            format!("第 {} 个目录（第 {} 段起）", k + 1, span.first)
+        } else {
+            "目录".into()
+        }
+    };
 
     // 定下来：换掉哪几段（父元素、子元素下标范围）或插在哪；收几级；要不要标题
-    struct Target {
-        parent: Vec<usize>,
-        from: usize,
-        to: Option<usize>,
-        /// 换掉（或插进）的第一段的编号、换掉几段
-        first_para: usize,
-        removed: usize,
-        /// 目录自己的那几段（挑条目时跳过）
-        own: Option<std::ops::RangeInclusive<usize>>,
-        /// 第一段留着（域开始在「目录」那一段末尾）
-        host: Option<usize>,
-        code: String,
-        code_changed: bool,
-        title: Option<String>,
-        action: &'static str,
-        flow_path: Vec<usize>,
-        sect: Option<El>,
-    }
-    let target = if let Some(span) = spans.first() {
+    let mut targets: Vec<Target> = Vec::new();
+    if !spans.is_empty() {
         if plan.layout.toc_at.is_some() {
             notes.push("文档已经有目录，按原来的位置更新，没有用计划里的目录位置".into());
         }
-        if o.paragraphs
-            .get(span.first - 1)
-            .is_some_and(|p| plan.is_protected(p.section))
-        {
-            notes.push("目录在受保护的分节里，没有更新".into());
-            return Ok(None);
-        }
-        let (parent, from, to, host) = match replaceable(body, &paths, span, w) {
-            Ok(x) => x,
-            Err(why) => {
-                notes.push(format!("{why}，目录没有更新，请在 Word 里更新域"));
-                return Ok(None);
+        for (k, span) in spans.iter().enumerate() {
+            if o.paragraphs
+                .get(span.first - 1)
+                .is_some_and(|p| plan.is_protected(p.section))
+            {
+                notes.push(format!("{}在受保护的分节里，没有更新", label(k, span)));
+                continue;
             }
-        };
-        let (code, code_changed) = match tb.depth {
-            Some(d) if depth_of(&span.code) != Some(d) => (with_depth(&span.code, d), true),
-            _ => (span.code.clone(), false),
-        };
-        let last = at(body, &paths[span.last - 1]).expect("段落");
-        let sect = last
-            .child(&q(w, "pPr"))
-            .and_then(|pp| pp.child(&q(w, "sectPr")))
-            .cloned();
-        let first_para = if host { span.first + 1 } else { span.first };
-        Target {
-            parent,
-            from,
-            to: Some(to),
-            first_para,
-            removed: span.last - first_para + 1,
-            own: Some(span.first..=span.last),
-            host: host.then_some(span.first),
-            code,
-            code_changed,
-            title: None,
-            action: "updated",
-            flow_path: paths[first_para - 1].clone(),
-            sect,
+            if targets
+                .last()
+                .is_some_and(|t| t.first_para + t.removed > span.first)
+            {
+                notes.push(format!("{}套在别的目录里，没有更新", label(k, span)));
+                continue;
+            }
+            let place = match unsupported(&span.code)
+                .map(String::from)
+                .map_or_else(|| replaceable(body, &paths, span, w), Err)
+            {
+                Ok(x) => x,
+                Err(why) => {
+                    notes.push(if many {
+                        format!("{}：{why}，没有更新，请在 Word 里更新域", label(k, span))
+                    } else {
+                        format!("{why}，目录没有更新，请在 Word 里更新域")
+                    });
+                    continue;
+                }
+            };
+            let (code, code_changed) = match tb.depth {
+                Some(d) if depth_of(&span.code) != Some(d) => (with_depth(&span.code, d), true),
+                _ => (span.code.clone(), false),
+            };
+            let last = at(body, &paths[span.last - 1]).expect("段落");
+            let sect = last
+                .child(&q(w, "pPr"))
+                .and_then(|pp| pp.child(&q(w, "sectPr")))
+                .cloned();
+            let first_para = if place.host {
+                span.first + 1
+            } else {
+                span.first
+            };
+            targets.push(Target {
+                parent: place.parent,
+                from: place.from,
+                to: Some(place.to),
+                first_para,
+                removed: span.last - first_para + 1,
+                host: place.host.then_some(span.first),
+                code,
+                code_changed,
+                title: None,
+                action: "updated",
+                flow_path: paths[first_para - 1].clone(),
+                sect,
+                mids: place.mids,
+                simple: span.simple,
+            });
+        }
+        if targets.is_empty() {
+            return Ok(None);
         }
     } else if let Some(a) = &plan.layout.toc_at {
         check_anchor(o, a, "目录的位置")?;
@@ -953,13 +1414,12 @@ pub(crate) fn apply(
                 a.paragraph
             )));
         }
-        Target {
+        targets.push(Target {
             parent: Vec::new(),
             from: path[0],
             to: None,
             first_para: a.paragraph,
             removed: 0,
-            own: None,
             host: None,
             code: field_code(tb.depth.unwrap_or(DEFAULT_DEPTH)),
             code_changed: false,
@@ -967,109 +1427,232 @@ pub(crate) fn apply(
             action: "generated",
             flow_path: path.clone(),
             sect: None,
-        }
+            mids: Vec::new(),
+            simple: false,
+        });
     } else {
         notes.push("文档里没有目录，计划里也没有指出目录放在哪（layout.toc_at），没有生成".into());
         return Ok(None);
-    };
-
-    let rule = rule_of(&target.code);
-    let depth = rule.depth();
-    let own = target.own.clone();
-    let list = entries(o, &rule, &|n| own.as_ref().is_some_and(|r| r.contains(&n)));
-
-    // 1 标题上的书签（不改段落的位置，先做）
-    let mut added = 0;
-    let mut items = Vec::new();
-    let mut next = MARK_BASE;
-    for e in &list {
-        let p = at_mut(body, &paths[e.paragraph - 1]).expect("段落");
-        let mark = match toc_mark(p, w) {
-            Some(m) => m,
-            None => {
-                while names.contains(&format!("_Toc{next}")) {
-                    next += 1;
-                }
-                let name = format!("_Toc{next}");
-                names.insert(name.clone());
-                max_id += 1;
-                add_mark(p, w, max_id, &name);
-                added += 1;
-                name
-            }
-        };
-        items.push((e.level, e.text.clone(), mark));
     }
+
+    // 1 每个目录的条目和标题上的书签（不改段落的位置，先做）。目录自己的段（几个目录的都算）不进条目；
+    //   目录域从标题那一段末尾开始的，那个标题照样进（Word 也收它）
+    //   目录域结束后面接着标题的（同一段），那个标题也进
+    let hosts: BTreeSet<usize> = targets.iter().filter_map(|t| t.host).collect();
+    let own: Vec<std::ops::RangeInclusive<usize>> = spans
+        .iter()
+        .map(|s| {
+            let (head, tail) = match (paths.get(s.first - 1), paths.get(s.last - 1)) {
+                (Some(a), Some(b)) if s.first < s.last => match (at(body, a), at(body, b)) {
+                    (Some(a), Some(b)) => outside_text(a, b, w),
+                    _ => (false, false),
+                },
+                _ => (false, false),
+            };
+            let from = s.first + usize::from(head || hosts.contains(&s.first));
+            from..=s.last - usize::from(tail)
+        })
+        .collect();
+    let skip = |n: usize| own.iter().any(|r| r.contains(&n));
+    let mut next = MARK_BASE;
+    let mut lists: Vec<(Vec<Item>, usize, usize)> = Vec::new();
+    for t in &targets {
+        let rule = rule_of(&t.code);
+        let list = entries_numbered(o, &rule, &skip, &pre);
+        let mut added = 0;
+        let mut items = Vec::new();
+        for e in &list {
+            let p = at_mut(body, &paths[e.paragraph - 1]).expect("段落");
+            let mark = match toc_mark(p, w) {
+                Some(m) => m,
+                None => {
+                    while names.contains(&format!("_Toc{next}")) {
+                        next += 1;
+                    }
+                    let name = format!("_Toc{next}");
+                    names.insert(name.clone());
+                    max_id += 1;
+                    add_mark(p, w, max_id, &name);
+                    added += 1;
+                    name
+                }
+            };
+            items.push(Item {
+                level: e.level,
+                text: e.text.clone(),
+                mark,
+                heading: e.paragraph,
+                tab: None,
+            });
+        }
+        let numbered = list
+            .iter()
+            .filter(|e| matches!(pre.pre.get(&e.paragraph), Some(Some(_))))
+            .count();
+        let rough = list
+            .iter()
+            .filter(|e| matches!(pre.pre.get(&e.paragraph), Some(None)))
+            .count();
+        if rough > 0 {
+            notes.push(format!(
+                "{} 个标题的编号格式引擎写不准，目录里没写它们的编号，Word 更新域时会写上",
+                rough
+            ));
+        }
+        lists.push((items, added, numbered));
+    }
+    // 标题上的书签（链接指的书签 → 标题在第几段），中间的分节符找回原来那一条用
+    let heading_marks: BTreeMap<String, usize> = lists
+        .iter()
+        .flat_map(|(items, ..)| items.iter().map(|it| it.heading))
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .flat_map(|h| {
+            let p = at(body, &paths[h - 1]).expect("段落");
+            p.els()
+                .filter(|e| e.name == q(w, "bookmarkStart"))
+                .filter_map(|e| e.attr(&q(w, "name")).map(unescape))
+                .map(move |n| (n, h))
+                .collect::<Vec<_>>()
+        })
+        .collect();
 
     // 2 样式
-    let max_level = list.iter().map(|e| e.level).max().unwrap_or(1);
-    let styles = ensure_styles(pkg, max_level, target.title.is_some())?;
+    let max_level = lists
+        .iter()
+        .flat_map(|(items, ..)| items.iter().map(|it| it.level))
+        .max()
+        .unwrap_or(1);
+    let titled = targets.iter().any(|t| t.title.is_some());
+    let styles = ensure_styles(pkg, max_level, titled)?;
 
-    // 3 目录的几段
-    let mut flow_at = 0;
-    flow_before(body, w, &m, &target.flow_path, 0, &mut flow_at);
-    let top = target.flow_path[0];
-    let width = width_at(body, w, top);
-    let maker = Gen {
-        w,
-        code: target.code.clone(),
-        width,
-        styles: &styles,
-        new_page: target.action == "generated",
-        begin: target.host.is_none(),
-    };
-    let mut nodes = fragment(w, &maker.paragraphs(target.title.as_deref(), &items));
-    if let Some(sect) = target.sect.clone()
-        && let Some(Node::El(last)) = nodes.last_mut()
-    {
-        last.ensure_child(&q(w, "pPr"), w, &["pPr"])
-            .put_child(sect, w, P_ORDER);
+    // 3 每个目录的几段（还在原来的树上算位置）
+    struct Built {
+        nodes: Vec<Node>,
+        flow_at: usize,
+        added: usize,
     }
-    let added_paras = nodes.len();
-    if let Some(h) = target.host
-        && target.code_changed
-        && let Some(p) = at_mut(body, &paths[h - 1])
-    {
-        set_code(p, w, &target.code);
-    }
-    let holder = at_mut(body, &target.parent).expect("目录的位置");
-    match target.to {
-        Some(to) => {
-            holder.children.splice(target.from..=to, nodes);
+    let mut built: Vec<Option<Built>> = Vec::new();
+    for (t, (items, ..)) in targets.iter().zip(lists.iter_mut()) {
+        let mut flow_at = 0;
+        flow_before(body, w, &m, &t.flow_path, 0, &mut flow_at);
+        let width = width_at(body, w, t.flow_path[0]);
+        for it in items.iter_mut() {
+            if let Some((label, _)) = it.text.split_once('\t')
+                && matches!(pre.pre.get(&it.heading), Some(Some(p)) if p.ends_with('\t'))
+            {
+                let left = styles.left.get(&it.level).copied().unwrap_or(0);
+                it.tab = Some(number_tab(left, label, width));
+            }
         }
-        None => {
-            holder.children.splice(target.from..target.from, nodes);
+        let maker = Gen {
+            w,
+            code: t.code.clone(),
+            width,
+            styles: &styles,
+            new_page: t.action == "generated",
+            begin: t.host.is_none(),
+        };
+        let mut nodes = fragment(w, &maker.paragraphs(t.title.as_deref(), items));
+        if !t.mids.is_empty() {
+            let heading_of = |name: &str| heading_marks.get(name).copied();
+            match place_mids(&t.mids, &heading_of, items, nodes.len()) {
+                Some(at_list) => {
+                    for (j, (_, _, sect)) in at_list.iter().zip(&t.mids) {
+                        if let Some(Node::El(p)) = nodes.get_mut(*j) {
+                            p.ensure_child(&q(w, "pPr"), w, &["pPr"]).put_child(
+                                sect.clone(),
+                                w,
+                                P_ORDER,
+                            );
+                        }
+                    }
+                }
+                None => {
+                    notes.push(format!(
+                        "第 {} 段起的目录中间有 {} 个分节符，新目录的段太少放不下，没有更新",
+                        t.host.unwrap_or(t.first_para),
+                        t.mids.len()
+                    ));
+                    built.push(None);
+                    continue;
+                }
+            }
+        }
+        if let Some(sect) = t.sect.clone()
+            && let Some(Node::El(last)) = nodes.last_mut()
+        {
+            last.ensure_child(&q(w, "pPr"), w, &["pPr"])
+                .put_child(sect, w, P_ORDER);
+        }
+        let added = nodes.len();
+        built.push(Some(Built {
+            nodes,
+            flow_at,
+            added,
+        }));
+    }
+    if built.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+
+    // 4 从后往前换（前面的位置不受影响）
+    for (t, b) in targets.iter().zip(built.iter_mut()).rev() {
+        let Some(b) = b else { continue };
+        if let Some(h) = t.host
+            && t.code_changed
+            && let Some(p) = at_mut(body, &paths[h - 1])
+        {
+            set_code(p, w, &t.code);
+        }
+        let nodes = std::mem::take(&mut b.nodes);
+        let holder = at_mut(body, &t.parent).expect("目录的位置");
+        match t.to {
+            Some(to) => {
+                holder.children.splice(t.from..=to, nodes);
+            }
+            None => {
+                holder.children.splice(t.from..t.from, nodes);
+            }
         }
     }
 
     update_fields_on_open(pkg)?;
-    let shift = Shift {
-        from: target.first_para + target.removed,
-        delta: added_paras as isize - target.removed as isize,
-    };
-    let numbered = list
-        .iter()
-        .filter(|e| o.paragraphs[e.paragraph - 1].numbered)
-        .count();
-    Ok(Some(Done {
-        report: TocReport {
-            action: target.action.into(),
-            depth,
-            entries: list.len(),
-            bookmarks_added: added,
-            title: target.title,
-            first: target.host.unwrap_or(target.first_para),
-            paragraphs: added_paras + usize::from(target.host.is_some()),
-            numbered_headings: numbered,
-        },
-        shift,
-        flow: FlowEdit {
-            at: flow_at,
-            removed: target.removed,
-            added: added_paras,
-        },
+    let mut done = Done {
+        reports: Vec::new(),
+        shifts: Vec::new(),
+        flows: Vec::new(),
         styles_created: styles.created,
-    }))
+    };
+    for ((t, b), (items, added, numbered)) in targets.iter().zip(&built).zip(&lists) {
+        let Some(b) = b else { continue };
+        let added_paras = b.added;
+        let shift = Shift {
+            from: t.first_para + t.removed,
+            delta: added_paras as isize - t.removed as isize,
+        };
+        // 排版后从第几段起：前面换过的目录挪过的段算进去
+        let first = map_all(&done.shifts, t.host.unwrap_or(t.first_para));
+        done.reports.push(TocReport {
+            action: t.action.into(),
+            depth: rule_of(&t.code).depth(),
+            entries: items.len(),
+            bookmarks_added: *added,
+            title: t.title.clone(),
+            first,
+            paragraphs: added_paras + usize::from(t.host.is_some()),
+            numbered_headings: *numbered,
+            converted: t.simple,
+            section_breaks: t.mids.len(),
+        });
+        done.shifts.push(shift);
+        done.flows.push(FlowEdit {
+            at: b.flow_at,
+            removed: t.removed,
+            added: added_paras,
+        });
+    }
+    Ok(Some(done))
 }
 
 #[cfg(test)]

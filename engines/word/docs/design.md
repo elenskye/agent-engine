@@ -131,7 +131,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 ## 7. 全文字数（v0.4）
 
-`src/wordcount.rs`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差。规矩借本机 Word 实测（`decisions/0010`）：东亚字一个算一个，中西文共用的字看 run 上的东亚提示，破折号当空白，自动编号、公式、MACROBUTTON 算进去，东亚字体是 Times New Roman 的 run 里中文也连着算。摘要字数默认照旧用 Pith 的算法（排版报告要和 Pith 一样），`method: word` 时照这里的算法（`decisions/0030`）。
+`src/wordcount.rs`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差。规矩借本机 Word 实测（`decisions/0010`）：东亚字一个算一个，中西文共用的字看 run 上的东亚提示，破折号当空白，自动编号、公式、MACROBUTTON 算进去，东亚字体是 Times New Roman 的 run 里中文也连着算。摘要字数默认照旧用 Pith 的算法（排版报告要和 Pith 一样），`method: word` 时照这里的算法（`decisions/0030`）。自动编号怎么数在 `src/numbering.rs`（目录条目也用它，`decisions/0029`）。
 
 ## 8. 迁移和回退
 
@@ -290,8 +290,10 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 规范、计划只加可选字段；**规范没写新字段时和 Pith 逐字节一样**（`format_baseline`、`real_format` 照过）。
 
 - **编号公式**：做了，见 `decisions/0028`。两个公式中间有字的（`Kind::Words`：段以公式开头、以编号结尾，公式和公式中间每处去掉空白最多 6 个字、没有句末标点和括号、不夹制表符；照同一段的排法排，中间的字和它前后的空白原样，`StructReport.equations_words`）；手打点线的（`Kind::Leader`：公式和编号之间只有「…」「．」「.」「·」和空白：删掉、换成制表符，`equations_leader` 记段落编号和删了几个字；保真核对只对这几段放行这四个字，`verify::Mask.dots`）；Word 自己的编号写法（`Kind::Native`：独立公式里只有一个方程组，行末 `#` 后面是编号）认出来、一点不改，列在 `equations_native`（不在 `equations` 里），核对排版前后独立公式一模一样，没写 `m:maxDist` 的提醒。借 Word 导出 PDF 量过：编号右边贴版心右边、公式中线在版心中线上（`word_lays_out_numbered_equations`）。
-- **目录**：一份文档里几个正文目录（`TOC \o`）都更新；简单域（`w:fldSimple`）的目录换成复杂域再更新；夹分节符的照更新，分节符留在原来那一段；夹表格的先看样本，没有就照旧不动、报告里说。
-- **目录条目写上标题的自动编号**：编号算法从 `wordcount.rs` 抽成 `numbering.rs` 共用；条目照 Word 更新域后的写法（编号、制表符、标题的字）。
+- **目录**：做了，见 `decisions/0029`。几个正文目录（`TOC \o`）一起排：条目一起挑、从后往前换，第一个的报告在 `toc`、别的在 `moreTocs`；简单域（`w:fldSimple`）换成复杂域（`converted`）；
+  中间的分节符放在链到同一个标题的那一条（`sectionBreaks`）；夹表格的、收 TC 域（`\f`）的、只收书签里的（`\b`）不动、提示里说；图表目录不动。
+- **目录条目写上标题的自动编号**：做了，见 `decisions/0029`。编号在 `numbering.rs`（从 `wordcount.rs` 抽出来，两边共用）；条目照 Word 更新域后的写法：编号去掉尾巴上的空格，
+  跟制表符的写制表符（段落加一个估好的靠左制表位），别的写一个空格，再接标题的字；写不准的编号格式不写。借 Word 更新一遍，15 份样本 482 条的字一样。
 - **四线表合计线**（做了，见 `decisions/0030`）：`structure.four_line_rule_pt`（可选，默认 0.75，要和 `four_line_tables` 一起写），合计行上边、倒数第二行下边都写这个粗细，栏目线照旧 0.75；`check_table` 分开认栏目线和合计线。**脚注接续分隔线**（做了，见 `0030`）：写了 `footnote_separator` 时，接续分隔线也去掉 Word 的线、改成下边框、同样粗细、版心全宽（右缩进 0）；`continuation: false` 不动；核对多一项「脚注接续分隔线」。
 - **摘要字数**（做了，见 `0030`）：`word_check` 的 `abstract_zh_chars` 加可选 `method`（`pith` 默认 / `word`，`checks::run_with`；`word` 用同一批段落、按 `wordcount::paragraphs` 加起来）；规范顶层的 `abstract_zh_chars_method` 同样可选，排版不看，调用方照它数；默认不变，v0.6 接 Pith 时再定。
 

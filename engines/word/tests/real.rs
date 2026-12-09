@@ -733,16 +733,28 @@ fn real_extras() {
             .and_then(|s| s.toc.as_ref())
             .map_or("目录没动".to_string(), |t| {
                 format!(
-                    "目录{}（{} 条，加书签 {}）",
+                    "目录{}（{} 条，带编号 {}，加书签 {}）",
                     if t.action == "generated" {
                         "新生成"
                     } else {
                         "更新"
                     },
                     t.entries,
+                    t.numbered_headings,
                     t.bookmarks_added
                 )
             });
+        // 1.2.0 第 14 期：别的几个正文目录、换成复杂域的、夹着分节符的
+        let toc = match st.map(|s| &s.more_tocs).filter(|m| !m.is_empty()) {
+            Some(m) => format!(
+                "{toc}，另 {} 个目录（{} 条，换成复杂域 {}，分节符 {}）",
+                m.len(),
+                m.iter().map(|t| t.entries).sum::<usize>(),
+                m.iter().filter(|t| t.converted).count(),
+                m.iter().map(|t| t.section_breaks).sum::<usize>()
+            ),
+            None => toc,
+        };
         let eq = st.map_or(String::from("0"), |s| {
             format!(
                 "{}（下一段 {}、表格 {}、中间有字 {}、点线 {} 删 {} 字；Word 自己排 {}；全文连文本框像的：中间有字 {}、点线 {}、Word 自己排 {}）",

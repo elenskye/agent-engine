@@ -3,8 +3,8 @@
 //! - 保真：目录那几段（含新加的标题）整段不比，标题上新加的 `_Toc` 书签不算，编号公式段比文字时不看空白；
 //!   别的照 `verify_structure::compare` 一样，一个字、一个结构都不许变。目录插进、删掉了段落时，
 //!   分区、受保护段落、段前分页这几项按挪过的编号对。
-//! - 生效：目录的位置、域代码、条目（和排版后文档里的标题一条一条对：级别、字、先后）、链接和页码域、
-//!   打开时更新域；分级写的目录样式；编号公式每段只剩「制表符、公式、制表符、编号」，居中、靠右两个制表位按版心宽度、
+//! - 生效：目录的位置、域代码、条目（和排版后文档里的标题一条一条对：级别、字（带标题的自动编号）、先后）、
+//!   链接和页码域、打开时更新域，几个正文目录各对各的（1.2.0 第 14 期）；目录里的分节符一个不少（`toc_problems`）；分级写的目录样式；编号公式每段只剩「制表符、公式、制表符、编号」，居中、靠右两个制表位按版心宽度、
 //!   左对齐、缩进 0。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,6 +55,8 @@ pub(crate) struct Region {
     pub title: Option<(usize, String)>,
     /// 域开始那一段里、域前面的字（目录域从「目录」那一段末尾开始的写法）
     pub lead: String,
+    /// 域结束那一段里、域后面的字（下一个标题接在域结束后面的写法）
+    pub tail: String,
 }
 
 impl Region {
@@ -68,6 +70,14 @@ impl Region {
 
     pub fn contains(&self, n: usize) -> bool {
         (self.start()..=self.last).contains(&n)
+    }
+
+    /// 算目录自己的段（挑条目时跳过）：域前面、后面有字的那一段不算（Word 照样收它）
+    pub fn owns(&self, n: usize) -> bool {
+        let multi = self.first < self.last;
+        let from = self.first + usize::from(multi && !self.lead.trim().is_empty());
+        let to = self.last - usize::from(multi && !self.tail.trim().is_empty());
+        (from..=to).contains(&n)
     }
 }
 
@@ -128,7 +138,7 @@ pub(crate) fn toc_regions(pkg: &Package) -> Result<Vec<Region>> {
                     if let Some((first, code, begin)) = stack.pop()
                         && toc::is_main_toc(&code)
                     {
-                        out.push((first, para_of(n), code, Some(begin)));
+                        out.push((first, para_of(n), code, Some((begin, n.id()))));
                     }
                 }
                 _ => {}
@@ -153,8 +163,18 @@ pub(crate) fn toc_regions(pkg: &Package) -> Result<Vec<Region>> {
                 .then(|| paras[first - 2])
                 .filter(|p| style_of(*p, &names, default.as_deref()) == toc::TOC_HEADING)
                 .map(|p| (first - 1, para_text(p)));
+            let tail = begin
+                .map(|(_, e)| {
+                    paras[last - 1]
+                        .descendants()
+                        .skip_while(|d| d.id() != e)
+                        .filter(|d| is(d, "t"))
+                        .filter_map(|d| d.text())
+                        .collect()
+                })
+                .unwrap_or_default();
             let lead = begin
-                .map(|b| {
+                .map(|(b, _)| {
                     paras[first - 1]
                         .descendants()
                         .take_while(|d| d.id() != b)
@@ -169,6 +189,7 @@ pub(crate) fn toc_regions(pkg: &Package) -> Result<Vec<Region>> {
                 code,
                 title,
                 lead,
+                tail,
             }
         })
         .collect())
@@ -189,11 +210,17 @@ fn bookmark_names(pkg: &Package) -> Result<BTreeSet<String>> {
 /// 新补几样的预期：目录挪了几段、保真核对略过哪些段、要排的编号公式
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Expect {
-    pub shift: Option<Shift>,
+    /// 每个目录挪了几段（排版前的编号，按先后；从后往前挪）
+    pub shifts: Vec<Shift>,
     pub before: Mask,
     pub after: Mask,
+    /// 第一个目录排版前后
     pub toc_before: Option<Region>,
     pub toc_after: Option<Region>,
+    /// 第二个起的目录排版前后（1.2.0 第 14 期）
+    pub more_tocs: Vec<(Region, Region)>,
+    /// 排版前后正文目录的个数（不一样时保真报出来）
+    pub toc_counts: (usize, usize),
     pub equations: Vec<Target>,
     /// Word 自己排的编号公式：（排版前的段落编号，独立公式排版前的样子）（第 14 期）
     pub natives: Vec<(usize, String)>,
@@ -209,25 +236,51 @@ impl Expect {
             && self.after.marks.is_empty())
     }
 
+    /// 目录挪了段落
+    pub fn shifted(&self) -> bool {
+        !self.shifts.is_empty()
+    }
+
+    /// 排版后分区的分界点（计划按挪过的编号）
+    pub fn plan(&self, plan: &Plan) -> Plan {
+        self.shifts
+            .iter()
+            .rev()
+            .fold(plan.clone(), |p, s| p.shifted(s.from, s.delta))
+    }
+
     /// 排版前的段落编号 → 排版后的
     pub fn map(&self, n: usize) -> usize {
-        self.shift.map_or(n, |s| s.map(n))
+        toc::map_all(&self.shifts, n)
     }
 
     /// 排版后的段落编号 → 排版前的；目录自己的那几段是 None
     pub fn back(&self, n: usize) -> Option<usize> {
-        match (&self.shift, &self.toc_after) {
-            (Some(s), Some(a)) => {
-                if a.contains(n) {
-                    None
-                } else if n > a.last {
-                    Some(n.saturating_add_signed(-s.delta))
-                } else {
-                    Some(n)
-                }
+        let firsts = self.toc_after.iter();
+        let mut delta = 0isize;
+        for (a, s) in firsts
+            .chain(self.more_tocs.iter().map(|(_, a)| a))
+            .zip(&self.shifts)
+        {
+            if a.contains(n) {
+                return None;
             }
-            _ => Some(n),
+            if n > a.last {
+                delta += s.delta;
+            } else {
+                break;
+            }
         }
+        Some(n.saturating_add_signed(-delta))
+    }
+
+    /// 排版前后的目录，一对一对（新生成的排版前是 None）
+    fn tocs(&self) -> Vec<(Option<&Region>, &Region)> {
+        self.toc_after
+            .iter()
+            .map(|a| (self.toc_before.as_ref(), a))
+            .chain(self.more_tocs.iter().map(|(b, a)| (Some(b), a)))
+            .collect()
     }
 }
 
@@ -240,32 +293,44 @@ pub(crate) fn expect(
     let st = &spec.structure;
     let mut ex = Expect::default();
     if st.toc.is_some() {
-        let rb = toc_regions(before)?.into_iter().next();
-        let ra = toc_regions(after)?.into_iter().next();
-        ex.shift = match (&rb, &ra) {
-            (Some(b), Some(a)) => Some(Shift {
-                from: b.last + 1,
-                delta: a.len() as isize - b.len() as isize,
-            }),
-            (None, Some(a)) => Some(Shift {
-                from: a.start(),
-                delta: a.len() as isize,
-            }),
-            _ => None,
-        };
-        if let Some(b) = &rb {
+        let mut rb = toc_regions(before)?;
+        let mut ra = toc_regions(after)?;
+        rb.sort_by_key(|r| (r.first, r.last));
+        ra.sort_by_key(|r| (r.first, r.last));
+        ex.toc_counts = (rb.len(), ra.len());
+        if rb.is_empty() {
+            if let Some(a) = ra.first() {
+                ex.shifts.push(Shift {
+                    from: a.start(),
+                    delta: a.len() as isize,
+                });
+            }
+        } else {
+            for (b, a) in rb.iter().zip(&ra) {
+                ex.shifts.push(Shift {
+                    from: b.last + 1,
+                    delta: a.len() as isize - b.len() as isize,
+                });
+            }
+        }
+        for b in &rb {
             ex.before.skip.extend(b.start()..=b.last);
         }
-        if let Some(a) = &ra {
+        for a in &ra {
             ex.after.skip.extend(a.start()..=a.last);
+        }
+        if !ra.is_empty() {
             let had = bookmark_names(before)?;
             ex.after.marks = bookmark_names(after)?
                 .into_iter()
                 .filter(|n| n.starts_with("_Toc") && !had.contains(n))
                 .collect();
         }
-        ex.toc_before = rb;
-        ex.toc_after = ra;
+        let mut rb = rb.into_iter();
+        let mut ra = ra.into_iter();
+        ex.toc_before = rb.next();
+        ex.toc_after = ra.next();
+        ex.more_tocs = rb.zip(ra).collect();
     }
     if st.equation_numbers == Some(true) {
         let (list, _) = equations::targets(before, plan, &outline::read(before)?)?;
@@ -297,6 +362,69 @@ pub(crate) fn expect(
         ex.notes = crate::table_notes::targets(before, plan, &outline::read(before)?)?.notes;
     }
     Ok(ex)
+}
+
+// ---------- 保真：目录里的分节符 ----------
+
+/// 目录那几段里的分节符：(在目录里是第几段（从 0 起）, 是不是最后一段)
+fn sects_in(paras: &[Node], r: &Region) -> Vec<(usize, bool)> {
+    (r.first..=r.last)
+        .filter(|n| {
+            paras
+                .get(n - 1)
+                .and_then(|p| child(*p, "pPr"))
+                .and_then(|pp| child(pp, "sectPr"))
+                .is_some()
+        })
+        .map(|n| (n - r.first, n == r.last))
+        .collect()
+}
+
+/// 目录的保真（1.2.0 第 14 期）：正文目录的个数不变；每个目录里的分节符一个不少，
+/// 最后一段带的还在最后一段，中间的还在中间（目录那几段整段不比，这里另外看）
+pub(crate) fn toc_problems(
+    before: &Package,
+    after: &Package,
+    ex: &Expect,
+) -> Result<Vec<crate::verify::Problem>> {
+    let mut out = Vec::new();
+    let (nb, na) = ex.toc_counts;
+    if nb > 0 && nb != na {
+        out.push(crate::verify::Problem {
+            part: DOC.into(),
+            kind: "目录个数变化".into(),
+            detail: format!("排版前有 {nb} 个正文目录，排版后有 {na} 个"),
+        });
+    }
+    let pairs = ex.tocs();
+    if pairs.iter().all(|(b, _)| b.is_none()) {
+        return Ok(out);
+    }
+    let (xb, xa) = (before.get_str(DOC)?, after.get_str(DOC)?);
+    let (db, da) = (crate::verify::parse(&xb)?, crate::verify::parse(&xa)?);
+    let pb: Vec<Node> = db.descendants().filter(|n| is(n, "p")).collect();
+    let pa: Vec<Node> = da.descendants().filter(|n| is(n, "p")).collect();
+    for (k, (b, a)) in pairs.iter().enumerate() {
+        let Some(b) = b else { continue };
+        let (sb, sa) = (sects_in(&pb, b), sects_in(&pa, a));
+        // 分节属性本身会被后面分区那一步改（页眉页脚、页码），这里只看个数和在不在最后一段
+        let same = sb.len() == sa.len() && sb.iter().zip(&sa).all(|(x, y)| x.1 == y.1);
+        if !same {
+            out.push(crate::verify::Problem {
+                part: DOC.into(),
+                kind: "目录里的分节符变化".into(),
+                detail: format!(
+                    "第 {} 个目录：排版前 {} 个分节符（{} 个在最后一段），排版后 {} 个（{} 个在最后一段）",
+                    k + 1,
+                    sb.len(),
+                    sb.iter().filter(|s| s.1).count(),
+                    sa.len(),
+                    sa.iter().filter(|s| s.1).count()
+                ),
+            });
+        }
+    }
+    Ok(out)
 }
 
 // ---------- 生效 ----------
@@ -362,7 +490,7 @@ fn toc_checks(
     let Some(tb) = &spec.structure.toc else {
         return Ok(());
     };
-    let Some(a) = &ex.toc_after else {
+    if ex.toc_after.is_none() {
         push(
             out,
             "目录",
@@ -374,120 +502,15 @@ fn toc_checks(
             String::new(),
         );
         return Ok(());
-    };
+    }
     let o = outline::read(after)?;
     let xml = after.get_str(DOC)?;
     let doc = crate::verify::parse(&xml)?;
     let paras: Vec<Node> = doc.descendants().filter(|n| is(n, "p")).collect();
     let (names, default) = style_names(after)?;
-
-    // 位置和标题
-    let generated = ex.toc_before.is_none();
-    let problem = if generated {
-        let next = o.paragraphs.get(a.last).map(|p| squash(&p.text));
-        match (&plan.layout.toc_at, tb.title()) {
-            (None, _) => Some("排版前没有目录，计划里也没有目录的位置，却多了一个目录".into()),
-            (Some(at), _) if !next.is_some_and(|t| t.starts_with(&squash(&at.text))) => Some(
-                format!("目录后面不是「{}」", outline::snippet(&at.text, 12)),
-            ),
-            (_, Some(t)) if a.title.as_ref().map(|x| squash(&x.1)) != Some(squash(t)) => {
-                Some(format!("目录的标题不是「{t}」"))
-            }
-            (_, None) if a.title.is_some() => Some("规范说不加标题，目录前面却有标题".into()),
-            _ => None,
-        }
-    } else {
-        let b = ex.toc_before.as_ref().expect("排版前的目录");
-        if a.start() != b.start() {
-            Some(format!(
-                "目录从第 {} 段挪到了第 {} 段",
-                b.start(),
-                a.start()
-            ))
-        } else if b.title.as_ref().map(|t| &t.1) != a.title.as_ref().map(|t| &t.1)
-            || squash(&b.lead) != squash(&a.lead)
-        {
-            Some("目录的标题变了".into())
-        } else {
-            None
-        }
-    };
-    push(
-        out,
-        "目录：位置",
-        problem,
-        if generated {
-            format!(
-                "新生成，从第 {} 段起{}",
-                a.start(),
-                a.title
-                    .as_ref()
-                    .map(|t| format!("，标题「{}」", t.1))
-                    .unwrap_or_default()
-            )
-        } else {
-            format!("原来的位置（第 {} 段起）", a.start())
-        },
-    );
-
-    // 域代码：新生成的收 1–N 级、带链接；更新的照原来的（规范改了级数就只改 \o）
-    let (code_ok, want_code) = match &ex.toc_before {
-        None => {
-            let d = tb.depth.unwrap_or(toc::DEFAULT_DEPTH);
-            (
-                toc::depth_of(&a.code) == Some(d) && a.code.split_whitespace().any(|s| s == "\\h"),
-                format!("收 1–{d} 级标题，带跳到标题的链接"),
-            )
-        }
-        Some(b) => {
-            let want = match tb.depth {
-                Some(d) if toc::depth_of(&b.code) != Some(d) => toc::with_depth(&b.code, d),
-                _ => b.code.clone(),
-            };
-            (norm(&a.code) == norm(&want), format!("「{}」", norm(&want)))
-        }
-    };
-    push(
-        out,
-        "目录：域代码",
-        (!code_ok).then(|| format!("域代码是「{}」，应是 {want_code}", norm(&a.code))),
-        want_code.clone(),
-    );
-
-    // 条目：和排版后文档里的标题一条一条对
-    let rule = toc::rule_of(&a.code);
-    let want = toc::entries(&o, &rule, &|n| a.contains(n));
-    let got: Vec<Got> = (a.first..=a.last)
-        .filter_map(|n| paras.get(n - 1))
-        .filter_map(|p| entry_of(*p, &names, default.as_deref()))
-        .collect();
-    let mut problem = None;
-    if got.len() != want.len() {
-        problem = Some(format!("目录有 {} 条，标题有 {} 个", got.len(), want.len()));
-    }
-    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-        if problem.is_some() {
-            break;
-        }
-        if g.level != Some(w.level) || norm(&g.text) != norm(&w.text) {
-            problem = Some(format!(
-                "第 {} 条是「{}」（{} 级），标题是「{}」（{} 级）",
-                i + 1,
-                outline::snippet(&g.text, 16),
-                g.level.map_or("?".into(), |l| l.to_string()),
-                outline::snippet(&w.text, 16),
-                w.level
-            ));
-        }
-    }
-    push(
-        out,
-        "目录：条目和标题对得上",
-        problem,
-        format!("{} 条（字、级别、先后和标题一样）", want.len()),
-    );
-
-    // 链接、页码域
+    // 条目前面的编号照排版后文档里标题的自动编号（`numbering`）；几个目录自己的段都不进条目
+    let pre = toc::prefixes(after)?;
+    let regions: Vec<&Region> = ex.tocs().into_iter().map(|(_, a)| a).collect();
     let marks: HashMap<&str, usize> = doc
         .descendants()
         .filter(|n| is(n, "bookmarkStart"))
@@ -497,31 +520,151 @@ fn toc_checks(
             Some((wattr(n, "name")?, i + 1))
         })
         .collect();
-    let mut problem = None;
-    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-        let anchor = g.anchor.as_deref().unwrap_or("");
-        let p = if marks.get(anchor) != Some(&w.paragraph) {
-            Some("链接没有指到标题上的书签")
-        } else if g.pageref.as_deref() != Some(anchor) {
-            Some("页码域没有指到同一个书签")
-        } else {
-            None
+
+    for (k, (b, a)) in ex.tocs().into_iter().enumerate() {
+        // 第一个目录的几项照原来的名字，第二个起加上第几个
+        let name = |item: &str| {
+            if k == 0 {
+                format!("目录：{item}")
+            } else {
+                format!("目录 {}：{item}", k + 1)
+            }
         };
-        if let Some(p) = p {
-            problem = Some(format!(
-                "第 {} 条「{}」：{p}",
-                i + 1,
-                outline::snippet(&g.text, 16)
-            ));
-            break;
+        // 引擎排不了的（`\f`、`\b`）原样留着、交回了提示，不比条目
+        if b.is_some_and(|b| toc::unsupported(&b.code).is_some()) {
+            continue;
         }
+        // 位置和标题
+        let generated = b.is_none();
+        let problem = if generated {
+            let next = o.paragraphs.get(a.last).map(|p| squash(&p.text));
+            match (&plan.layout.toc_at, tb.title()) {
+                (None, _) => Some("排版前没有目录，计划里也没有目录的位置，却多了一个目录".into()),
+                (Some(at), _) if !next.is_some_and(|t| t.starts_with(&squash(&at.text))) => Some(
+                    format!("目录后面不是「{}」", outline::snippet(&at.text, 12)),
+                ),
+                (_, Some(t)) if a.title.as_ref().map(|x| squash(&x.1)) != Some(squash(t)) => {
+                    Some(format!("目录的标题不是「{t}」"))
+                }
+                (_, None) if a.title.is_some() => Some("规范说不加标题，目录前面却有标题".into()),
+                _ => None,
+            }
+        } else {
+            let b = b.expect("排版前的目录");
+            let want = ex.map(b.start());
+            if a.start() != want {
+                Some(format!("目录从第 {} 段挪到了第 {} 段", want, a.start()))
+            } else if b.title.as_ref().map(|t| &t.1) != a.title.as_ref().map(|t| &t.1)
+                || squash(&b.lead) != squash(&a.lead)
+            {
+                Some("目录的标题变了".into())
+            } else {
+                None
+            }
+        };
+        push(
+            out,
+            &name("位置"),
+            problem,
+            if generated {
+                format!(
+                    "新生成，从第 {} 段起{}",
+                    a.start(),
+                    a.title
+                        .as_ref()
+                        .map(|t| format!("，标题「{}」", t.1))
+                        .unwrap_or_default()
+                )
+            } else {
+                format!("原来的位置（第 {} 段起）", a.start())
+            },
+        );
+
+        // 域代码：新生成的收 1–N 级、带链接；更新的照原来的（规范改了级数就只改 \o）
+        let (code_ok, want_code) = match b {
+            None => {
+                let d = tb.depth.unwrap_or(toc::DEFAULT_DEPTH);
+                (
+                    toc::depth_of(&a.code) == Some(d)
+                        && a.code.split_whitespace().any(|s| s == "\\h"),
+                    format!("收 1–{d} 级标题，带跳到标题的链接"),
+                )
+            }
+            Some(b) => {
+                let want = match tb.depth {
+                    Some(d) if toc::depth_of(&b.code) != Some(d) => toc::with_depth(&b.code, d),
+                    _ => b.code.clone(),
+                };
+                (norm(&a.code) == norm(&want), format!("「{}」", norm(&want)))
+            }
+        };
+        push(
+            out,
+            &name("域代码"),
+            (!code_ok).then(|| format!("域代码是「{}」，应是 {want_code}", norm(&a.code))),
+            want_code.clone(),
+        );
+
+        // 条目：和排版后文档里的标题一条一条对（带自动编号的，编号照 Word 的写法写在前面）
+        let rule = toc::rule_of(&a.code);
+        let want = toc::entries_numbered(&o, &rule, &|n| regions.iter().any(|r| r.owns(n)), &pre);
+        let got: Vec<Got> = (a.first..=a.last)
+            .filter_map(|n| paras.get(n - 1))
+            .filter_map(|p| entry_of(*p, &names, default.as_deref()))
+            .collect();
+        let mut problem = None;
+        if got.len() != want.len() {
+            problem = Some(format!("目录有 {} 条，标题有 {} 个", got.len(), want.len()));
+        }
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            if problem.is_some() {
+                break;
+            }
+            if g.level != Some(w.level) || norm(&g.text) != norm(&w.text) {
+                problem = Some(format!(
+                    "第 {} 条是「{}」（{} 级），标题是「{}」（{} 级）",
+                    i + 1,
+                    outline::snippet(&g.text, 16),
+                    g.level.map_or("?".into(), |l| l.to_string()),
+                    outline::snippet(&w.text, 16),
+                    w.level
+                ));
+            }
+        }
+        push(
+            out,
+            &name("条目和标题对得上"),
+            problem,
+            format!("{} 条（字、级别、先后和标题一样）", want.len()),
+        );
+
+        // 链接、页码域
+        let mut problem = None;
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            let anchor = g.anchor.as_deref().unwrap_or("");
+            let p = if marks.get(anchor) != Some(&w.paragraph) {
+                Some("链接没有指到标题上的书签")
+            } else if g.pageref.as_deref() != Some(anchor) {
+                Some("页码域没有指到同一个书签")
+            } else {
+                None
+            };
+            if let Some(p) = p {
+                problem = Some(format!(
+                    "第 {} 条「{}」：{p}",
+                    i + 1,
+                    outline::snippet(&g.text, 16)
+                ));
+                break;
+            }
+        }
+        push(
+            out,
+            &name("链接和页码域"),
+            problem,
+            "每条都跳到标题，页码域等 Word 更新".into(),
+        );
     }
-    push(
-        out,
-        "目录：链接和页码域",
-        problem,
-        "每条都跳到标题，页码域等 Word 更新".into(),
-    );
 
     // 打开时更新域
     let settings = after.get_str("word/settings.xml").unwrap_or_default();

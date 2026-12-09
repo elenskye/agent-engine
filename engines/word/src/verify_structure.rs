@@ -215,6 +215,7 @@ pub fn compare(
     }
     let mut problems = verify::compare(&sb, &sa);
     problems.extend(order_problems(before, after));
+    problems.extend(crate::verify_extras::toc_problems(before, after, &ex)?);
     if spec.structure.is_empty() {
         return Ok(problems);
     }
@@ -611,12 +612,11 @@ pub fn check(before: &Package, after: &Package, spec: &Spec, plan: &Plan) -> Res
     let ex = crate::verify_extras::expect(before, after, spec, plan)?;
     let original = plan;
     let shifted;
-    let plan = match ex.shift {
-        Some(s) => {
-            shifted = plan.shifted(s.from, s.delta);
-            &shifted
-        }
-        None => plan,
+    let plan = if ex.shifted() {
+        shifted = ex.plan(plan);
+        &shifted
+    } else {
+        plan
     };
     let mut push = |item: &str, problem: Option<String>, good: &str| {
         out.push(Check {

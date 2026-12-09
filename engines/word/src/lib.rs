@@ -53,6 +53,7 @@ pub mod legacy;
 pub mod math;
 pub mod neutral;
 pub mod notes;
+pub(crate) mod numbering;
 pub mod outline;
 pub mod package;
 pub mod pages;

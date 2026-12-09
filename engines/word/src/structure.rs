@@ -285,9 +285,12 @@ pub struct StructReport {
     /// 紧跟上一级标题、段前改成 0 的标题数
     pub tight_headings: usize,
     pub notes: Vec<String>,
-    /// 目录（v0.4 新加；规范没写时不出现）
+    /// 目录（v0.4 新加；规范没写时不出现）。有几个正文目录时是第一个，别的在 `more_tocs`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toc: Option<crate::toc::TocReport>,
+    /// 第二个起的正文目录（1.2.0 第 14 期）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_tocs: Vec<crate::toc::TocReport>,
     /// 公式居中、编号靠右的段（排版前的段落编号；v0.4 新加）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations: Vec<usize>,
@@ -331,11 +334,11 @@ pub struct StructReport {
     /// 四线表合计线的粗细（磅；规范写了 `four_line_rule_pt` 才有，不写是 0.75；1.2.0）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub four_line_rule_pt: Option<f64>,
-    /// 目录挪了段落：排版前编号 >= from 的挪 delta 段（核对、段前分页那一步用）
+    /// 目录挪了段落：排版前编号 >= from 的挪 delta 段，每个目录一个（核对、段前分页那一步用）
     #[serde(skip)]
-    pub(crate) shift: Option<crate::toc::Shift>,
+    pub(crate) shift: Vec<crate::toc::Shift>,
     #[serde(skip)]
-    pub(crate) flow_edit: Option<crate::toc::FlowEdit>,
+    pub(crate) flow_edit: Vec<crate::toc::FlowEdit>,
 }
 
 fn q(w: &str, local: &str) -> String {
@@ -1357,12 +1360,18 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
     {
         pkg.set("word/document.xml", doc.to_xml().into_bytes());
         o = outline::read(pkg)?;
-        shifted = plan.shifted(done.shift.from, done.shift.delta);
+        shifted = done
+            .shifts
+            .iter()
+            .rev()
+            .fold(plan.clone(), |p, s| p.shifted(s.from, s.delta));
         plan = &shifted;
-        rep.shift = Some(done.shift);
-        rep.flow_edit = Some(done.flow);
+        rep.shift = done.shifts;
+        rep.flow_edit = done.flows;
         rep.styles_created = done.styles_created;
-        rep.toc = Some(done.report);
+        let mut reports = done.reports.into_iter();
+        rep.toc = reports.next();
+        rep.more_tocs = reports.collect();
     }
 
     let mut duplex = None;

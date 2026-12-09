@@ -1688,7 +1688,8 @@ pub fn apply_with_plan(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Re
     // 结构类要求（页眉、页码、三线表等）在格式排完之后做
     rep.structure = crate::structure::apply(pkg, spec, plan)?;
     // 目录插进、删掉了段落（v0.4）：受保护的标记跟着挪（目录不在受保护的分节里）
-    if let Some(fe) = rep.structure.as_ref().and_then(|s| s.flow_edit) {
+    // 几个目录时从后往前挪（前面的位置不受影响）
+    for fe in rep.structure.iter().flat_map(|s| s.flow_edit.iter().rev()) {
         let at = fe.at.min(top_protected.len());
         let end = (at + fe.removed).min(top_protected.len());
         top_protected.splice(at..end, std::iter::repeat_n(false, fe.added));

@@ -22,6 +22,7 @@ mod notes;
 mod polish;
 mod refs;
 mod revisions;
+mod tocs;
 mod v05;
 mod wordcount;
 pub use abstract_count::{ABSTRACT_COUNTS, build_abstract, v14_checks};
@@ -40,6 +41,7 @@ pub use notes::{build_notes, build_notes_circled, build_notes_none, v12_notes};
 pub use polish::build_polish;
 pub use refs::{build_refs, v12_refs};
 pub use revisions::build_revisions;
+pub use tocs::build_tocs;
 pub use v05::{
     build_comments, build_comments_legacy, build_images, build_math, build_tables, math_cases,
 };

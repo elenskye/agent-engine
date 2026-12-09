@@ -147,7 +147,7 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
                     st.tight_headings
                 ));
             }
-            if let Some(t) = &st.toc {
+            for t in st.toc.iter().chain(&st.more_tocs) {
                 s.push_str(&format!(
                     "- 目录：{}，{} 条（收到 {} 级），跳到标题的链接；标题上新加书签 {} 个；页码等 Word 更新域时填（已打开「打开时更新域」）\n",
                     if t.action == "generated" {
@@ -168,8 +168,17 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
                 ));
                 if t.numbered_headings > 0 {
                     s.push_str(&format!(
-                        "- 带自动编号的标题 {} 个：目录里的编号要 Word 更新域后才有\n",
+                        "- 带自动编号的标题 {} 个：目录条目照 Word 的写法写上了编号\n",
                         t.numbered_headings
+                    ));
+                }
+                if t.converted {
+                    s.push_str("- 原来是简单域的目录，换成了 Word 平常写的复杂域\n");
+                }
+                if t.section_breaks > 0 {
+                    s.push_str(&format!(
+                        "- 目录中间的分节符 {} 个：放回链到同一个标题的那一条\n",
+                        t.section_breaks
                     ));
                 }
             }

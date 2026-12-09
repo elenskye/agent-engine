@@ -1168,18 +1168,20 @@ pub fn verify_all(
     let mut problems = crate::verify_structure::compare(before, after, spec, plan)?;
     // 目录插进、删掉了段落时，受保护段落和段前分页按挪过的编号对（v0.4）
     let ex = crate::verify_extras::expect(before, after, spec, plan)?;
-    match ex.shift {
-        Some(_) => problems.extend(check_protected_mapped(before, after, plan, &|i| {
+    if ex.shifted() {
+        problems.extend(check_protected_mapped(before, after, plan, &|i| {
             ex.map(i + 1) - 1
-        })?),
-        None => problems.extend(check_protected(before, after, plan)?),
+        })?);
+    } else {
+        problems.extend(check_protected(before, after, plan)?);
     }
     let mut checks = check_spec_with_plan(after, spec, plan)?;
     checks.extend(crate::verify_extras::style_checks(after, spec)?);
     checks.extend(crate::verify_structure::check(before, after, spec, plan)?);
-    match ex.shift {
-        Some(_) => checks.extend(check_page_breaks_mapped(before, after, &|n| ex.back(n))?),
-        None => checks.extend(check_page_breaks(before, after)?),
+    if ex.shifted() {
+        checks.extend(check_page_breaks_mapped(before, after, &|n| ex.back(n))?);
+    } else {
+        checks.extend(check_page_breaks(before, after)?);
     }
     checks.extend(check_own_indents(before, after)?);
     Ok((problems, checks))
