@@ -84,7 +84,9 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 - `kind` 是 `changed`、`added`、`deleted`；`para` 是新文件的段号（删的写旧段号），`old_para` 旧段号，`container` 照 `word_read` 的写法（正文不写），`before`、`after` 带格式标记、各截到 400 字。
 - `op`、`index`：属于请求里哪一项。有 `ops` 的工具（`word_comment`、`word_math_edit`、`word_image`、`word_note`、`word_ref`、`word_table`）是那一项的 op 和它在 `ops` 里的下标；`word_edit` 是 `edit` 和 `edits` 的下标；`word_revise` 是 `accept`、`reject`（在那个数组里的下标）或 `all`（0）；整次一项的（`word_create`、`word_format`、`word_style`、`word_clean`、`word_fill`、`word_update`、`word_compare`）是固定的词、`index` 都是 0。
-- `follow: true`（只在 true 时有）：不是那一项点名改的，是跟着变的（重算的题注编号、交叉引用、脚注号），挂在文档里前一条点名的那项上（前面没有就挂后一条的），不能单独勾。
+- 每一项说到它真正动的地方（位置都按改之前的文档）：改格子是那几格，加行是加在哪一行后面，删行是那几行，加删列、删整张表是整张表；改脚注、标已解决只是那一条；同一段加的几条批注、脚注按字各认各的，回复认回的那一串和字。同一张表上的几项、同一段上的几条批注各认各的条。
+- `shared`（只在不止一项时有）：`[{ "op", "index" }…]`，这条是这几项一起改出来的、分不开（同一段里一条修订接受一条拒绝、同一段换两个公式、加的行紧挨着改了字数的格子）；`op`、`index` 填其中第一项。卡片上这样的条去勾就把这几项一起去掉（连带：去掉的项又出现在别的条的 `shared` 里，那几项也去掉）。
+- `follow: true`（只在 true 时有）：不是那一项点名改的，是跟着变的（重算的题注编号、交叉引用、脚注号；几项各加了批注、脚注的那一段正文，只多了标记），挂在文档里前一条点名的那项上（前面没有就挂后一条的），不能单独勾。
 - 和 Excel 的不同：条目按**文档顺序**（不按请求顺序）；一项可能几条，也可能一条都没有（换图、只改格式这类字没变的）；没做的项在 `rejected`、不出条目。
 - 只做其中几项：把没勾的项从存着的请求里拿掉、整批从原文件再调一次（位置照旧按改之前写）。存工具参数原样、重放时再调工具就行。
 - 例外：`word_compare` 的 `items` 是改动清单本身，不封顶、没有 `items_more`，`kind` 多 `format`（格式差别）、`unmarked`（没写成修订的不同）。

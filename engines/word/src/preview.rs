@@ -46,6 +46,10 @@ pub struct Item {
     /// 跟着变的（引擎重算的题注编号、交叉引用这类），不是那一项点名改的：不能单独勾，跟着 `op` + `index` 那一项走
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub follow: bool,
+    /// 这条是几项一起改出来的（同一段同一处，分不开）：这几项（含 `op` + `index` 那项），去勾要一起去；
+    /// 只有一项时不写
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<Share>,
     pub kind: Kind,
     /// 新文件里的段号（和 `word_read` 一样：正文用全文编号，脚注、页眉页脚、批注里从 1 编）；删掉的写旧段号
     pub para: usize,
@@ -69,6 +73,13 @@ pub struct Item {
     /// 在改之前的文档里的位置（对给请求里的哪一项用）
     #[serde(skip)]
     pub(crate) spot: crate::origin::Spot,
+}
+
+/// 请求里的一项（[`Item::shared`] 的每个）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Share {
+    pub op: String,
+    pub index: usize,
 }
 
 /// 前后对照的结果：全部变了的段（不截条数；`before`、`after` 已截到 [`MAX_CHARS`] 字）
@@ -142,11 +153,13 @@ pub fn diff_readings(old: Option<&Reading>, new: &Reading) -> Preview {
         if *g != "body" {
             for it in &mut items[start..] {
                 if let Some(at) = it.spot.body.take() {
-                    it.spot.body = Some(if it.old_para.is_some() {
+                    let at = if it.old_para.is_some() {
                         at
                     } else {
                         body_map.get(&at).copied().unwrap_or(at)
-                    });
+                    };
+                    it.spot.body = Some(at);
+                    it.spot.range = it.spot.added.then_some((at, at));
                 }
             }
         }
@@ -287,10 +300,11 @@ pub(crate) fn group_of(c: &Container) -> String {
     }
 }
 
-/// 正文里的容器算进看法：表格格子按行列（不按第几个表格，前面加删表格不至于整片对不上）
+/// 正文里的容器算进看法：表格格子只记「格」（不按第几个表格、第几行第几格：加删表格、行、列以后，
+/// 后面没动的格子照样对得上，不算改了）
 fn place_of(c: &Container) -> String {
     match c {
-        Container::Table { row, col, .. } => format!("格 {row},{col}"),
+        Container::Table { .. } => "格".into(),
         Container::TextBox => "文本框".into(),
         _ => String::new(),
     }
@@ -626,33 +640,29 @@ fn group_items(
             Step::New(j) => prev[j] = last,
         }
     }
-    // 没对上的几截各自配对
+    // 没对上的几截各自配对；顺带记每个新段在改之前的文档里夹在哪（见 `Spot::range`）
     let mut pairs: Vec<Step> = Vec::new();
-    let (mut run_o, mut run_n): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
-    let flush = |run_o: &mut Vec<usize>, run_n: &mut Vec<usize>, pairs: &mut Vec<Step>| {
-        if run_o.is_empty() && run_n.is_empty() {
-            return;
-        }
-        let o: Vec<&Unit> = run_o.iter().map(|&i| old[i]).collect();
-        let n: Vec<&Unit> = run_n.iter().map(|&j| new[j]).collect();
-        for s in pair_run(&o, &n) {
-            pairs.push(match s {
-                Step::Same(a, b) => Step::Same(run_o[a], run_n[b]),
-                Step::Old(a) => Step::Old(run_o[a]),
-                Step::New(b) => Step::New(run_n[b]),
-            });
-        }
-        run_o.clear();
-        run_n.clear();
+    let mut gaps = Gaps {
+        tight: vec![(0, 0); new.len()],
+        wide: vec![(0, 0); new.len()],
     };
+    let (mut run_o, mut run_n): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    let mut anchor = 0;
     for s in &steps {
         match *s {
-            Step::Same(..) => flush(&mut run_o, &mut run_n, &mut pairs),
+            Step::Same(i, _) => {
+                flush(
+                    old, new, anchor, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
+                );
+                anchor = old[i].p.para;
+            }
             Step::Old(i) => run_o.push(i),
             Step::New(j) => run_n.push(j),
         }
     }
-    flush(&mut run_o, &mut run_n, &mut pairs);
+    flush(
+        old, new, anchor, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
+    );
     let body = new
         .first()
         .or(old.first())
@@ -673,18 +683,87 @@ fn group_items(
     let start = items.len();
     for s in &pairs {
         items.push(match *s {
-            Step::Same(i, j) => changed(old[i], new[j]),
+            Step::Same(i, j) => {
+                let mut it = changed(old[i], new[j]);
+                if body {
+                    it.spot.range = Some(gaps.wide[j]);
+                }
+                it
+            }
             Step::Old(i) => deleted(old[i]),
             Step::New(j) => {
                 let mut it = added(new[j]);
                 if body {
                     it.spot.body = Some(prev[j]);
+                    it.spot.range = Some(gaps.tight[j]);
                 }
                 it
             }
         });
     }
     merges(&pairs, old, new, &mut items[start..]);
+}
+
+/// 新段在改之前的文档里夹在哪两段之间（段号，两头都含；0 是最前面）
+struct Gaps {
+    /// 加的段：前一个对上（一样或配成「改了」）的段 .. 到下一个对上的段之前删掉的最后一段
+    tight: Vec<(usize, usize)>,
+    /// 配成「改了」的段：它所在没对上的一截（LCS 前一个一样的段 .. 这一截里删掉的最后一段）
+    wide: Vec<(usize, usize)>,
+}
+
+/// 没对上的一截配对，记进 `pairs` 和 `gaps`；`anchor` 是这一截前面一样的那段（没有是 0）
+#[allow(clippy::too_many_arguments)]
+fn flush(
+    old: &[&Unit],
+    new: &[&Unit],
+    anchor: usize,
+    run_o: &mut Vec<usize>,
+    run_n: &mut Vec<usize>,
+    pairs: &mut Vec<Step>,
+    gaps: &mut Gaps,
+) {
+    if run_o.is_empty() && run_n.is_empty() {
+        return;
+    }
+    let o: Vec<&Unit> = run_o.iter().map(|&i| old[i]).collect();
+    let n: Vec<&Unit> = run_n.iter().map(|&j| new[j]).collect();
+    let top = run_o
+        .iter()
+        .map(|&i| old[i].p.para)
+        .max()
+        .unwrap_or(anchor)
+        .max(anchor);
+    for &j in run_n.iter() {
+        gaps.wide[j] = (anchor, top);
+    }
+    // 加的段：按配好的先后，夹在前后两个配上的段之间（中间删掉的段都算）
+    let (mut lo, mut hi, mut waiting) = (anchor, anchor, Vec::new());
+    let mut close = |lo: usize, hi: usize, waiting: &mut Vec<usize>| {
+        for j in waiting.drain(..) {
+            gaps.tight[j] = (lo, hi.max(lo));
+        }
+    };
+    for s in pair_run(&o, &n) {
+        let s = match s {
+            Step::Same(a, b) => Step::Same(run_o[a], run_n[b]),
+            Step::Old(a) => Step::Old(run_o[a]),
+            Step::New(b) => Step::New(run_n[b]),
+        };
+        match s {
+            Step::Same(i, _) => {
+                close(lo, hi, &mut waiting);
+                lo = old[i].p.para;
+                hi = lo;
+            }
+            Step::Old(i) => hi = hi.max(old[i].p.para),
+            Step::New(j) => waiting.push(j),
+        }
+        pairs.push(s);
+    }
+    close(lo, hi, &mut waiting);
+    run_o.clear();
+    run_n.clear();
 }
 
 /// 这一段在改之前的文档里的位置：正文是段号，脚注、批注这类是它在正文的哪一段（新段的先写新编号，回头换）
@@ -696,7 +775,33 @@ fn spot_of(u: &Unit, old: bool) -> crate::origin::Spot {
     crate::origin::Spot {
         group: u.group.clone(),
         body: if old || body.is_some() { body } else { None },
+        added: !old,
+        range: None,
+        // 加的批注回的是哪一条
+        parent: match (old, u.reply_to) {
+            (false, Some(id)) => Some(format!("comment {id}")),
+            _ => None,
+        },
+        text: if old {
+            String::new()
+        } else {
+            u.p.plain.trim().to_string()
+        },
+        marks: false,
     }
+}
+
+/// 两段只差批注、脚注尾注的标记
+fn marks_only(o: &Unit, n: &Unit) -> bool {
+    o.group == "body"
+        && o.p.style == n.p.style
+        && o.p.text == n.p.text
+        && o.p.math == n.p.math
+        && o.revisions
+            .iter()
+            .map(|r| &r.0)
+            .eq(n.revisions.iter().map(|r| &r.0))
+        && o.other == n.other
 }
 
 /// 并段：改了的一段，字正好是旧文件里它和挨着的、删掉的几段连起来（接受了段落标记的删除、`word_edit` 并段）
@@ -770,7 +875,11 @@ fn changed(o: &Unit, n: &Unit) -> Item {
         op: String::new(),
         index: 0,
         follow: false,
-        spot: spot_of(o, true),
+        shared: Vec::new(),
+        spot: crate::origin::Spot {
+            marks: marks_only(o, n),
+            ..spot_of(o, true)
+        },
         kind: Kind::Changed,
         para: n.p.para,
         old_para: Some(o.p.para),
@@ -797,6 +906,7 @@ fn added(n: &Unit) -> Item {
         op: String::new(),
         index: 0,
         follow: false,
+        shared: Vec::new(),
         spot: spot_of(n, false),
         kind: Kind::Added,
         para: n.p.para,
@@ -814,6 +924,7 @@ fn deleted(o: &Unit) -> Item {
         op: String::new(),
         index: 0,
         follow: false,
+        shared: Vec::new(),
         spot: spot_of(o, true),
         kind: Kind::Deleted,
         para: o.p.para,
@@ -951,7 +1062,7 @@ pub(crate) fn deliver(
     let mut preview = diff_readings(old_r.as_ref(), &new_r);
     cancel.check()?;
     let origins = resolve(old.zip(old_r.as_ref()));
-    crate::origin::attribute(&mut preview.items, &origins);
+    crate::origin::attribute(&mut preview.items, &origins, &crate::origin::skipped(&data));
     preview.put(&mut data);
     let mut text = text + &preview.section();
     if !check_only {
