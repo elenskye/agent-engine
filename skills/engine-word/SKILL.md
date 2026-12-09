@@ -19,7 +19,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 | 加批注、回复、标已解决、删批注 | `word_comment` | `file`、`ops`：`add`（`para`、`starts_with`、`text`，可加 `quote`）、`reply` / `resolve` / `delete`（`comment`：批注几） |
 | 接受、拒绝修订（只动修订，批注留着；「全部接受」写 `all: accept`） | `word_revise` | `file`、`accept` / `reject`（修订编号）、`all`（`accept` 或 `reject`，可配 `only_author`、`paras`） |
 | 对比旧稿、新稿：交回以新稿为底、不同写成修订的文件和改动清单 | `word_compare` | `old`（旧稿）、`new`（新稿）、`author` |
-| 交稿前一次清干净：接受修订、**删光批注**、去掉隐藏文字、清作者这些元数据（只想接受修订用 `word_revise`） | `word_clean` | `file`；各项可关：`revisions`（`accept` / `reject` / `keep`）、`comments`、`hidden`、`properties` |
+| 交稿前一次清干净：接受修订、**删光批注**、去掉隐藏文字、清作者这些元数据（只想接受修订用 `word_revise`） | `word_clean` | `file`；各项可关：`revisions`（`accept` / `reject` / `keep`）、`comments`、`hidden`、`properties`；`title`（标题、关键词这些）默认不清 |
 | 改表格：加删行列、改格子的字、插新表（默认三线表，可带表题）、删整张表 | `word_table` | `file`、`ops`：`insert_rows`（`table`、`after_row`、`rows`）、`delete_rows` / `delete_columns`（`table`、`which`）、`insert_columns`（`table`、`after_col`、`texts`）、`set_cells`（`table`、`cells`）、`create`（`para`、`starts_with`、`head`、`rows`、`caption`）、`delete`（`table`、`was`）；除 `create` 都可加 `was` |
 | 换、插（可带图题）、删图片 | `word_image` | `file`、`ops`：`replace`（`image`、`src`，可加 `was`）、`insert`（`para`、`starts_with`、`src`、`caption`）、`delete`（`image`，可加 `was`） |
 | 加、整条换字、删脚注和尾注 | `word_note` | `file`、`ops`：`add`（`para`、`starts_with`、`text`，可加 `after`、`in: endnote`）、`edit`（`note`、`text`、`was`）、`delete`（`note`、`was`） |
