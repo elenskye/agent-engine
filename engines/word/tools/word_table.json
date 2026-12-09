@@ -264,7 +264,7 @@
     {
       "kind": "not_docx",
       "message": "只能改 Word 文件（.docx）里的表格。",
-      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "hint": ".doc、.rtf、.odt 先用 word_update 转成 .docx（要装 Word），Pages 请用户导出成 .docx。",
       "retry": false
     },
     {
@@ -480,6 +480,29 @@
         "data": {
           "check_only": true,
           "name": "加了一行.docx"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx",
+        "check_only": true,
+        "ops": [
+          {
+            "op": "insert_columns",
+            "table": 6,
+            "was": "表 5",
+            "after_col": 1,
+            "texts": [
+              "新列"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "表格 6 加了 1 列（第 1 列后",
+        "data": {
+          "check_only": true
         }
       }
     }

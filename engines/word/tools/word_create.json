@@ -1,7 +1,7 @@
 {
   "name": "word_create",
   "title": "生成 Word 文档",
-  "description": "把 Markdown 或中性文档 JSON 写成一份新的 Word 文档（.docx），交回文件：真样式、真编号、真目录。改已有的文档用 word_edit、word_style。",
+  "description": "把 Markdown 或中性文档 JSON 写成一份新的 Word 文档（.docx），交回文件：真样式、真编号、真目录。有 {{占位}} 的模板用 word_fill；改已有的文档用 word_edit、word_style。",
   "details": "内容二选一：markdown（Markdown 写的正文：标题、列表、任务框、表格、引用、代码、粗斜删除线、链接、脚注 [^1]、公式 $…$ 和 $$…$$；sources 不空时文末加一节「出处」），或 doc（中性文档 JSON：块和行内都是带 type 的对象，能写图、书签和文档内跳转、目录、分页、小字注、公式，写法见 doc 参数）。公式写成 Word 自己的公式（能在 Word 里改）：Markdown 里 $…$ 是行内公式，单独成段的 $$…$$ 是独立公式，$$…$$ 里的 \\tag{3.1} 写成 Word 自己的编号「(3.1)」（公式居中、编号靠右，编号在公式里）；粗体里的行内公式跟着变粗；「$5 到 $10」这种不当公式，花括号不配对没认出来的 $$…$$ 留成字并提醒。引擎不认的 LaTeX 原样留成字（连美元号），文件照交，结果里列出是哪几条、为什么，照着改好再生成一次；doc 里写明的公式不认时整个报 bad_latex。样子默认素净（宋体 / Times New Roman 正文，黑体 / Arial 标题，A4），可以用 look 改字体、颜色、字号、行距、页面、页眉、页码、目录，或用 template 交一份 .docx 当模板（用它的样式和页面）。写出前会读回来核对，核对不过不交文件。不改任何已有的文件；存到哪由用户定。 结果的 data.items 列新文件的段（都是 added，para 是段号、container 照 word_read 的写法、after 带格式标记截到 400 字），最多 200 条，多了写 items_more；文字末尾列前 20 段。check_only: true 只预览：照样生成、照样核对，但不交文件（data 没有 bytes，有 check_only: true）。 data.items 每条带 op、index：op 都是 create，index 都是 0（整次一项）。",
   "params": {
     "type": "object",

@@ -145,7 +145,7 @@
     {
       "kind": "not_docx",
       "message": "这不是 Word 文件。",
-      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片用 ppt_read，网页用 web_extract，别的文字文件用 txt_read。",
+      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片请用户导出成 PDF 再用 pdf_read，网页用 web_extract，别的文字文件用 txt_read。",
       "retry": false
     },
     {
@@ -175,7 +175,7 @@
     {
       "kind": "bad_range",
       "message": "没有这一段（段落编号超出，或范围写法不对）。",
-      "hint": "先用 word_outline 看一共几段，再改 from 或 paras。",
+      "hint": "先用 word_outline 看一共几段，再改 from。",
       "retry": true
     }
   ],

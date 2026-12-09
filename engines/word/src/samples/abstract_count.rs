@@ -62,7 +62,10 @@ pub fn build_abstract() -> Package {
     pkg
 }
 
-/// 1.2.0 第 14 期小项的样本（写出时带 `v14-` 前缀）
+/// 1.2.0 第 14 期的样本（写出时带 `v14-` 前缀；工具清单的例子用）
 pub fn v14_checks() -> Vec<(&'static str, Package)> {
-    vec![("abstract", build_abstract())]
+    vec![
+        ("abstract", build_abstract()),
+        ("tocs", super::build_tocs()),
+    ]
 }

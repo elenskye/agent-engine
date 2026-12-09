@@ -131,7 +131,7 @@ impl Error {
     pub fn hint(&self) -> &'static str {
         match self {
             Error::NotDocx { .. } => {
-                "这不是 Word 文件：PDF 用 pdf_read，表格用 excel_read，幻灯片用 ppt_read，网页用 web_extract，别的文字文件用 txt_read。"
+                "这不是 Word 文件：PDF 用 pdf_read，表格用 excel_read，幻灯片请用户导出成 PDF 再用 pdf_read，网页用 web_extract，别的文字文件用 txt_read。"
             }
             Error::Damaged { .. } | Error::Missing(_) => {
                 "告诉用户文件坏了，请在 Word 里打开、另存一份再给你。"
@@ -149,7 +149,7 @@ impl Error {
             Error::Timeout(_) => {
                 "请用户看一眼那个 App 是不是弹了对话框（比如要密码），关掉后再试。"
             }
-            Error::BadRange(_) => "先用 word_outline 看一共几段，再改 from 或 paras。",
+            Error::BadRange(_) => "先用 word_outline 看一共几段、几条，再照它改范围。",
             Error::BadDoc(_) => {
                 "照出错处改 markdown 或 doc；doc 的写法见 engine describe word_create，拿不准就改用 markdown。"
             }

@@ -165,7 +165,7 @@ fn open(file: &str, ctx: &Ctx<'_>, which: &str) -> Result<Document, ToolError> {
                 "{which}「{}」{e}：只能对比 Word 文件（.docx）",
                 file_label(file)
             ),
-            "请用户在 Word 里另存为 .docx 再试；只读文字的话用 word_read。",
+            ".doc、.rtf、.odt 先用 word_update 转成 .docx（要装 Word），Pages 请用户导出成 .docx；只读文字的话用 word_read。",
             false,
         ),
         e => tool_error(e),

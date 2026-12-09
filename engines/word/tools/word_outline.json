@@ -164,7 +164,7 @@
     {
       "kind": "not_docx",
       "message": "这不是 Word 文件。",
-      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片用 ppt_read，网页用 web_extract，别的文字文件用 txt_read。",
+      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片请用户导出成 PDF 再用 pdf_read，网页用 web_extract，别的文字文件用 txt_read。",
       "retry": false
     },
     {

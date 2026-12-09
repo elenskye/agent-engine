@@ -57,7 +57,7 @@
 | --- | --- | --- |
 | `not_text` | 二进制、压缩包 | 否 |
 | `unknown_encoding` | 认不出编码（`hint` 说用 `encoding` 指定） | 是 |
-| `other_engine` | HTML、PDF、Word、表格（含 CSV）、幻灯片、图片；`hint` 写该用的工具（`web_extract`、`pdf_read`、`word_read`、`excel_read`、`ppt_read`） | 否 |
+| `other_engine` | HTML、PDF、Word、表格（含 CSV）、幻灯片、图片；`hint` 写该用的工具（`web_extract`、`pdf_read`、`word_read`、`excel_read`；幻灯片没有对应的工具，请用户导出成 PDF 再用 `pdf_read`） | 否 |
 | `drm`、`damaged` | 加密的 EPUB、坏文件（没有时间行的 srt、读不出来的 RTF） | 否 |
 | `bad_range` | 行号、标题、字幕序号、时间、页码超出；`message` 写清一共多少（「第 99 行，一共 7 行」「没有第 999 页；这本书的页码从 101 到 127，一共 27 页」） | 是 |
 | `read_only_format` | `txt_edit` 遇到 EPUB、RTF | 否 |
@@ -95,7 +95,7 @@ let out = toolkit.call("txt_read", &args, &ctx)?;                          // �
 | `.pdf`，或开头是 `%PDF-` | engine-pdf 的 `pdf_read` |
 | `.docx`、`.doc`、`.odt`、`.pages` | engine-word 的 `word_read` |
 | `.xlsx`、`.xls`、`.ods`、`.numbers`、`.csv`、`.tsv` | engine-excel 的 `excel_read` |
-| `.pptx`、`.ppt`、`.odp`、`.key` | engine-ppt 的 `ppt_read` |
+| `.pptx`、`.ppt`、`.odp`、`.key` | 没有对应的工具：请用户导出成 PDF 再用 `pdf_read` |
 | 图片 | engine-image（还没定名） |
 
 别的扩展名（`.log`、`.json`、`.py`、没扩展名的）是文字就按纯文本读（`decisions/0003`）。

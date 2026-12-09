@@ -267,7 +267,9 @@ fn word_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
             View::Marked
         },
     };
-    let r = opened.read(&opts).map_err(tool_error)?;
+    let r = opened
+        .read(&opts)
+        .map_err(|e| tool_error_in("word_read", e))?;
     ctx.cancel.check()?;
     let mut head = vec![kind_line(&opened), format!("正文 {} 段", r.total)];
     head.extend(counts_line(&r));
@@ -618,7 +620,9 @@ fn word_outline(
 
 fn word_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
     let paras = match args["paras"].as_str().map(str::trim) {
-        Some(s) if !s.is_empty() => Some(find::paras(s).map_err(tool_error)?),
+        Some(s) if !s.is_empty() => {
+            Some(find::paras(s).map_err(|e| tool_error_in("word_find", e))?)
+        }
         _ => None,
     };
     let scope = Scope {
@@ -630,7 +634,7 @@ fn word_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
     let opened = load(args, ctx)?;
     let found = opened
         .find(&query, &scope, ctx.cancel)
-        .map_err(tool_error)?;
+        .map_err(|e| tool_error_in("word_find", e))?;
     let mut text = String::new();
     if opened.format() != Format::Docx {
         let _ = writeln!(text, "〔{}〕", kind_line(&opened));
@@ -995,13 +999,13 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         Error::NotDocx { .. } => ToolError::new(
             "not_docx",
             format!("{e}：只能改 Word 文件（.docx）"),
-            "请用户在 Word 里另存为 .docx 再改；只读的话用 word_read。",
+            ".doc、.rtf、.odt 先用 word_update 转成 .docx（要装 Word），Pages 请用户导出成 .docx；只读文字的话用 word_read。",
             false,
         ),
-        e => tool_error(e),
+        e => tool_error_in("word_edit", e),
     })?;
     ctx.cancel.check()?;
-    let out = edit::apply_with(&doc, &edits, &opts).map_err(tool_error)?;
+    let out = edit::apply_with(&doc, &edits, &opts).map_err(|e| tool_error_in("word_edit", e))?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), file);
     let what = |label: &str, place: In| {
@@ -1044,7 +1048,7 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
                 "一处都没改，没有交出新文件。没改的 {} 处：{rejected_lines}",
                 out.rejected.len()
             ),
-            e.hint(),
+            manifest_hint("word_edit", kind).unwrap_or_else(|| e.hint().into()),
             true,
         ));
     }
@@ -1138,7 +1142,7 @@ pub(crate) fn open_docx(
         Error::NotDocx { .. } => ToolError::new(
             "not_docx",
             format!("{e}：只能{what} Word 文件（.docx）"),
-            "请用户在 Word 里另存为 .docx 再试；只读文字的话用 word_read。",
+            ".doc、.rtf、.odt 先用 word_update 转成 .docx（要装 Word），Pages 请用户导出成 .docx；只读文字的话用 word_read。",
             false,
         ),
         e => tool_error(e),

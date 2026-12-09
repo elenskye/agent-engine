@@ -173,7 +173,7 @@
     {
       "kind": "not_docx",
       "message": "只能改 Word 文件（.docx）里的脚注。",
-      "hint": ".doc、Pages 这类请用户在 Word 里另存为 .docx 再改。",
+      "hint": ".doc、.rtf、.odt 先用 word_update 转成 .docx（要装 Word），Pages 请用户导出成 .docx。",
       "retry": false
     },
     {

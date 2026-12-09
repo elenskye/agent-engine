@@ -2,7 +2,7 @@
   "name": "word_find",
   "title": "在 Word 文档里找字",
   "description": "在 Word 文档（.docx，也收 .doc、.rtf、.odt 和 Pages）里找一个词或一句话，交回每处的段落编号、所在位置、原文和前后文。",
-  "details": "位置写在正文、表格格子、脚注、页眉页脚还是批注里。比的是段落里的字：域代码、删掉的修订不算，插入的算。简繁、全角半角、大小写、弯直引号、破折号、被换行拆开的词都能找到；整句找不到时按词找（几个词在同一段），并标出来。parts 挑在哪几样里找，paras 只在某几段正文里找（脚注、批注跟着引用它们的段落）。没找到就换个说法、少几个词，或去掉范围。",
+  "details": "位置写在正文、表格格子、脚注、页眉页脚还是批注里。比的是段落里的字：域代码、删掉的修订不算，插入的算：落在修订里的位置标「（修订 N：某某插入）」，N 是 word_read 修订一节的编号。简繁、全角半角、大小写、弯直引号、破折号、被换行拆开的词都能找到；整句找不到时按词找（几个词在同一段），并标出来。parts 挑在哪几样里找，paras 只在某几段正文里找（脚注、批注跟着引用它们的段落）。没找到就换个说法、少几个词，或去掉范围。",
   "params": {
     "type": "object",
     "properties": {
@@ -89,7 +89,7 @@
     {
       "kind": "not_docx",
       "message": "这不是 Word 文件。",
-      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片用 ppt_read，网页用 web_extract，别的文字文件用 txt_read。",
+      "hint": "PDF 用 pdf_read，表格用 excel_read，幻灯片请用户导出成 PDF 再用 pdf_read，网页用 web_extract，别的文字文件用 txt_read。",
       "retry": false
     },
     {
@@ -119,7 +119,7 @@
     {
       "kind": "bad_range",
       "message": "没有这一段（段落编号超出，或范围写法不对）。",
-      "hint": "先用 word_outline 看一共几段，再改 from 或 paras。",
+      "hint": "先用 word_outline 看一共几段，再改 paras。",
       "retry": true
     }
   ],
@@ -278,6 +278,18 @@
       },
       "expect": {
         "error": "bad_range"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx",
+        "query": "分成几块"
+      },
+      "expect": {
+        "contains": "- 第 5 段（修订 5：周岚插入）：",
+        "data": {
+          "total": 1
+        }
       }
     }
   ]

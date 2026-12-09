@@ -72,6 +72,9 @@ impl Error {
             Error::BadEncodingName(_) => "换成常见的编码名，如 utf-8、gbk、big5、utf-16le。".into(),
             Error::OtherEngine(f) => match f.tool() {
                 Some(tool) => format!("用 {tool} 读。"),
+                None if *f == OtherFormat::Slides => {
+                    "幻灯片请用户导出成 PDF 再用 pdf_read。".into()
+                }
                 None => format!("交给处理{}的工具。", f.label()),
             },
             Error::Drm => "告诉用户这本书有版权保护，请换没加密的版本。".into(),
@@ -202,7 +205,8 @@ impl OtherFormat {
             OtherFormat::Pdf => Some("pdf_read"),
             OtherFormat::Word => Some("word_read"),
             OtherFormat::Sheet => Some("excel_read"),
-            OtherFormat::Slides => Some("ppt_read"),
+            // 还没有读幻灯片的引擎：请用户导出成 PDF（见 `hint`）
+            OtherFormat::Slides => None,
             OtherFormat::Image => None,
         }
     }
