@@ -62,10 +62,6 @@ pub(crate) struct PicRef {
 /// drawing 里的一个东西（`wsDr` 下的一个子元素：锚点，或包着锚点的 `mc:AlternateContent`）。
 #[derive(Debug, Clone)]
 pub(crate) struct Obj {
-    #[allow(dead_code)] // 留着：东西在 drawing 原文里的位置
-    pub start: usize,
-    #[allow(dead_code)]
-    pub end: usize,
     /// 锚点的种类（`twoCellAnchor`、`oneCellAnchor`、`absoluteAnchor`；认不出是空串）。
     pub anchor: String,
     pub edit_as: Option<String>,
@@ -191,8 +187,6 @@ pub(crate) fn anchor_of(e: &El) -> Option<&El> {
 
 fn obj_of(e: &El, xml: &str) -> Obj {
     let mut obj = Obj {
-        start: e.start,
-        end: e.end,
         anchor: String::new(),
         edit_as: None,
         from: None,

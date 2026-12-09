@@ -3,10 +3,11 @@
 //! 部件的写法见 `docs/design.md` §7.7，选型见 `docs/decisions/0015`。核对在 `verify/pivots.rs`（不调这里）。
 
 use super::apply::item;
-use super::apply::{State, check, meets, parse_range};
+use super::apply::{State, meets, parse_range};
 use super::names::SameText;
 use super::{AddPivot, TableRequest};
 use crate::addr::{Area, MAX_ROW, cell_name, parse_cell};
+use crate::cancel::check;
 use crate::edit::Report;
 use crate::edit::ooxml::Put;
 use crate::error::Result;
@@ -17,10 +18,10 @@ use crate::pkg::{
 use crate::value::{Value, date_text, number_text};
 use crate::xml::patch::{Patches, parse};
 use crate::xml::{WORKBOOK_ORDER, esc_attr};
+use crate::xmlns::MAIN;
 use crate::{Cancel, Open};
 use std::collections::{HashMap, HashSet};
 
-const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const PIVOT_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 const CACHE_CT: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
@@ -507,12 +508,7 @@ fn split_ref(text: &str) -> Option<(String, String)> {
     let t = text.trim().trim_start_matches('=');
     let at = t.rfind('!')?;
     let (s, r) = (&t[..at], &t[at + 1..]);
-    let s = if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
-        s[1..s.len() - 1].replace("''", "'")
-    } else {
-        s.to_string()
-    };
-    Some((s, r.trim().to_string()))
+    Some((crate::formula::unquote_sheet(s), r.trim().to_string()))
 }
 
 /// 整列（`A:E`）、整行（`1:20`）的写法。
@@ -1454,7 +1450,7 @@ fn cache_xml(p: &NewPivot) -> String {
         })
         .collect();
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotCacheDefinition xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\" r:id=\"rId1\" refreshOnLoad=\"1\" createdVersion=\"6\" refreshedVersion=\"6\" minRefreshableVersion=\"3\" recordCount=\"0\"><cacheSource type=\"worksheet\">{}</cacheSource><cacheFields count=\"{}\">{fields}</cacheFields></pivotCacheDefinition>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotCacheDefinition xmlns=\"{MAIN}\" xmlns:r=\"{REL_NS}\" r:id=\"rId1\" refreshOnLoad=\"1\" createdVersion=\"6\" refreshedVersion=\"6\" minRefreshableVersion=\"3\" recordCount=\"0\"><cacheSource type=\"worksheet\">{}</cacheSource><cacheFields count=\"{}\">{fields}</cacheFields></pivotCacheDefinition>",
         p.source,
         p.fields.len()
     )
@@ -1462,7 +1458,7 @@ fn cache_xml(p: &NewPivot) -> String {
 
 fn records_xml() -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotCacheRecords xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\" count=\"0\"/>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotCacheRecords xmlns=\"{MAIN}\" xmlns:r=\"{REL_NS}\" count=\"0\"/>"
     )
 }
 
@@ -1566,7 +1562,7 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
         )
     };
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotTableDefinition xmlns=\"{MAIN_NS}\" name=\"{}\" cacheId=\"{cache_id}\" applyNumberFormats=\"0\" applyBorderFormats=\"0\" applyFontFormats=\"0\" applyPatternFormats=\"0\" applyAlignmentFormats=\"0\" applyWidthHeightFormats=\"1\" dataCaption=\"值\" updatedVersion=\"6\" minRefreshableVersion=\"3\" useAutoFormatting=\"1\" itemPrintTitles=\"1\" createdVersion=\"6\" indent=\"0\" outline=\"1\" outlineData=\"1\" multipleFieldFilters=\"0\" rowHeaderCaption=\"行标签\" colHeaderCaption=\"列标签\" grandTotalCaption=\"总计\"><location ref=\"{}\" firstHeaderRow=\"1\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"{pages}/><pivotFields count=\"{}\">{fields}</pivotFields>{}{}{page_fields}{data_fields}<pivotTableStyleInfo name=\"PivotStyleLight16\" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/></pivotTableDefinition>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotTableDefinition xmlns=\"{MAIN}\" name=\"{}\" cacheId=\"{cache_id}\" applyNumberFormats=\"0\" applyBorderFormats=\"0\" applyFontFormats=\"0\" applyPatternFormats=\"0\" applyAlignmentFormats=\"0\" applyWidthHeightFormats=\"1\" dataCaption=\"值\" updatedVersion=\"6\" minRefreshableVersion=\"3\" useAutoFormatting=\"1\" itemPrintTitles=\"1\" createdVersion=\"6\" indent=\"0\" outline=\"1\" outlineData=\"1\" multipleFieldFilters=\"0\" rowHeaderCaption=\"行标签\" colHeaderCaption=\"列标签\" grandTotalCaption=\"总计\"><location ref=\"{}\" firstHeaderRow=\"1\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"{pages}/><pivotFields count=\"{}\">{fields}</pivotFields>{}{}{page_fields}{data_fields}<pivotTableStyleInfo name=\"PivotStyleLight16\" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/></pivotTableDefinition>",
         esc_attr(&p.name),
         cell_name(p.body.0, p.body.1),
         p.fields.len(),

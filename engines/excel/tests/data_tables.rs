@@ -2,6 +2,8 @@
 //! 删到输入格的拒绝；输入格没跟着挪（写坏）的输出核对不过。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part_text as part;
 use engine_excel::edit::{AddCols, AddRows, DeleteCols, DeleteRows, Edit, edit};
 use engine_excel::{Error, Open, samples, verify};
 use std::io::Read;
@@ -11,13 +13,6 @@ const SHEET: &str = "xl/worksheets/sheet1.xml";
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(data: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
 }
 
 fn n(at: &str, v: &str) -> String {

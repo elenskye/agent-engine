@@ -6,6 +6,7 @@
 //! 新建的样子），再挪；新建的部件要在包里、内容类型对，`legacyDrawing` 照先后、前缀声明过；删掉的新式批注连同
 //! 对话没了。不调用写入器的函数。
 
+use super::fail;
 use super::pkg::{Rel, Zip};
 use super::{At, Plan, Rows};
 use crate::addr::{MAX_COL, MAX_ROW, parse_cell};
@@ -18,10 +19,6 @@ use std::collections::HashMap;
 
 /// 一个备注框：(行, 列, 锚点的八项)，都从 0 数。
 type Shape = (u32, u32, Vec<i64>);
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 /// 表上 `legacyDrawing` 的关系编号。
 fn legacy_id(sheet: &str) -> Result<Option<String>> {

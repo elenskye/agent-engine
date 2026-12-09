@@ -352,9 +352,7 @@ impl Book {
     /// 按内容认格式，读工作簿和每张表的名字（不读格子）。`open.cancel` 之后这份表格的读、查都认它。
     pub fn open(bytes: &[u8], open: &Open) -> Result<Book> {
         if bytes.len() as u64 > open.limits.max_file {
-            return Err(Error::TooLarge {
-                limit_mb: open.limits.max_file / (1024 * 1024),
-            });
+            return Err(Error::too_large(open.limits.max_file));
         }
         let xlsx = |f: Format, bytes: &[u8]| {
             let x = Xlsx::open(bytes, open.limits.max_part, open.cancel)?;

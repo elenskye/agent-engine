@@ -450,6 +450,19 @@ pub(crate) fn quote_sheet(name: &str) -> String {
     }
 }
 
+/// `quote_sheet` 反过来：两头都是单引号的去掉引号、`''` 换回 `'`，别的照原样。
+pub(crate) fn unquote_sheet(s: &str) -> String {
+    s.strip_prefix('\'')
+        .and_then(|x| x.strip_suffix('\''))
+        .map_or_else(|| s.to_string(), |x| x.replace("''", "'"))
+}
+
+/// `'表 名'!A1:C5` 拆成 (表名, `!` 后面的原文)：表名去掉两头的空白和引号。没有 `!` 交 `None`。
+pub(crate) fn split_sheet(text: &str) -> Option<(String, &str)> {
+    let (s, r) = text.rsplit_once('!')?;
+    Some((unquote_sheet(s.trim()), r))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

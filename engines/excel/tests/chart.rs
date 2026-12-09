@@ -1,50 +1,15 @@
 //! `excel_chart`：新建、改、删图表，列出（`excel_outline` 里的图），增删行列时图跟着移，和写出后的独立核对。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{names, part, with_part};
 use engine_excel::chart::{ChartInfo, ChartRequest, chart, list};
 use engine_excel::edit::{AddCols, AddRows, DeleteCols, DeleteRows, Edit, EditResult, edit};
 use engine_excel::{Book, Error, Open, Value, samples, verify};
 use serde_json::json;
-use std::io::Read;
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut f = zip.by_name(name).ok()?;
-    let mut s = String::new();
-    f.read_to_string(&mut s).unwrap();
-    Some(s)
-}
-
-fn names(bytes: &[u8]) -> Vec<String> {
-    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    zip.file_names()
-        .filter_map(|n| n.ok().map(|n| n.into_owned()))
-        .collect()
-}
-
-/// 换掉包里的一个部件（别的照抄）。
-fn with_part(bytes: &[u8], name: &str, text: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = vec![];
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let mut b = vec![];
-        f.read_to_end(&mut b).unwrap();
-        let n = f.name().unwrap().to_string();
-        if n == name {
-            b = text.as_bytes().to_vec();
-        }
-        parts.push((n, b));
-    }
-    let refs: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    samples::zipped(&refs)
 }
 
 fn req(v: serde_json::Value) -> ChartRequest {

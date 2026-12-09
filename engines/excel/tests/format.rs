@@ -2,12 +2,13 @@
 //! 拒绝的情形；最后一个是借本机 Excel 的验收（`#[ignore]`）。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part_text as part;
 use engine_excel::edit::{NewSheet, create};
 use engine_excel::format::{
     CellFormat, CellLook, ColumnWidth, FormatRequest, Freeze, RowHeight, format, layout, look,
 };
 use engine_excel::{Book, Error, Open, samples};
-use std::io::{Cursor, Read};
 
 fn open() -> Open<'static> {
     Open::new("t.xlsx")
@@ -45,13 +46,6 @@ fn of(cells: Vec<CellFormat>) -> FormatRequest {
 fn shown(data: &[u8], sheet: &str, col: u32, row: u32) -> String {
     let book = Book::open(data, &open()).unwrap();
     book.sheet(sheet).unwrap().cell(col, row).unwrap().display()
-}
-
-fn part(data: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
 }
 
 fn new_book(rows: &[&[&str]]) -> Vec<u8> {

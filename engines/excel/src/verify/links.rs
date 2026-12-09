@@ -3,6 +3,7 @@
 //! 照挪，逐条比；外部网址的关系要是 `TargetMode="External"`、类型是 hyperlink、目标就是网址，没人用的超链接
 //! 关系不该多出来。表上的直属元素要照 CT_Worksheet 的先后，`r:id` 的前缀要在根元素上声明。不调用写入器的函数。
 
+use super::fail;
 use super::pkg::{Zip, join, rels_name};
 use super::{Plan, Rows, Where, moved};
 use crate::addr::{Area, parse_cell};
@@ -12,10 +13,6 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 /// 一条关系：编号、类型全文、目标（内部的解成包里的路径，外部的照原样）、是不是外部的。
 #[derive(Debug, Clone)]

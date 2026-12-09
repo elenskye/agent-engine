@@ -32,15 +32,6 @@ impl Element {
             .map(|(_, v)| v.as_str())
     }
 
-    /// 不管前缀，按本地名取属性（`type` 能取到 `epub:type`）
-    #[allow(dead_code)] // 搬来时带着；本引擎暂时没用到
-    pub fn attr_local(&self, local: &str) -> Option<&str> {
-        self.attrs
-            .iter()
-            .find(|(k, _)| k == local || k.rsplit(':').next() == Some(local))
-            .map(|(_, v)| v.as_str())
-    }
-
     pub fn id(&self) -> Option<&str> {
         self.attr("id").or_else(|| self.attr("xml:id"))
     }
@@ -586,7 +577,6 @@ mod tests {
         );
         let nav = doc.find(&|e| e.name == "nav").unwrap();
         assert_eq!(nav.attr("epub:type"), Some("toc"));
-        assert_eq!(nav.attr_local("type"), Some("toc"));
         assert_eq!(nav.text(), "One");
     }
 }

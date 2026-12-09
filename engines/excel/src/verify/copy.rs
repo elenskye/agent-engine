@@ -4,6 +4,7 @@
 //! 和计算列、汇总行里的表名；VML 的块号和图形编号。另查表格对象的名字整份不重、不像格子地址，`id` 整份不重，
 //! VML 用的块别的 VML 没用。复制出来的表的 `<cols>` 和原表一样（`verify/columns.rs`）。不调用写入器（`sheets::copy`）。
 
+use super::fail;
 use super::pkg::{Rel, Zip};
 use super::sheets::canon;
 use super::structured::renamed_table;
@@ -13,10 +14,6 @@ use crate::xml::attr;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{BTreeSet, HashMap, HashSet};
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 const SHARED: &[&str] = &["image", "hdphoto", "media", "video", "audio"];
 

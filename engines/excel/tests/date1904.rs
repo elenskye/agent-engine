@@ -3,10 +3,11 @@
 //! 写进文件的序号照各自的起算（1904 的少 1462）。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part_text as part;
 use engine_core::Cancel;
 use engine_core::call::{AttachmentContent, LocalHost, Output};
 use serde_json::{Value, json};
-use std::io::Read;
 use std::path::PathBuf;
 
 const SHIFT: f64 = 1462.0;
@@ -56,13 +57,6 @@ fn bytes(out: &Output) -> Vec<u8> {
         Some(AttachmentContent::Bytes(b)) => b.clone(),
         _ => panic!("应交回附件"),
     }
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
 }
 
 /// 名字里带 `like` 的部件，按名字排好连起来。

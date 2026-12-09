@@ -3,6 +3,8 @@
 //! 在 `tests/pivots.rs`。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{part, swapped};
 use engine_excel::edit::EditResult;
 use engine_excel::table::{TableRequest, table};
 use engine_excel::{Book, Error, Open, samples, verify};
@@ -27,40 +29,12 @@ fn book(bytes: &[u8]) -> Book {
     Book::open(bytes, &Open::new("表.xlsx")).unwrap()
 }
 
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = String::new();
-    zip.by_name(name).ok()?.read_to_string(&mut out).unwrap();
-    Some(out)
-}
-
 fn formula(bytes: &[u8], sheet: &str, col: u32, row: u32) -> Option<String> {
     book(bytes)
         .sheet(sheet)
         .unwrap()
         .cell(col, row)
         .and_then(|c| c.formula.clone())
-}
-
-/// 换掉 `name` 部件里的一段（别的照抄）。
-fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let file = f.name().unwrap().to_string();
-        let mut text = vec![];
-        f.read_to_end(&mut text).unwrap();
-        if file == name {
-            let t = String::from_utf8(text).unwrap();
-            assert!(t.contains(from), "{name} 里没有 {from}");
-            text = t.replacen(from, to, 1).into_bytes();
-        }
-        w.start_file(file, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut w, &text).unwrap();
-    }
-    w.finish().unwrap().into_inner()
 }
 
 #[test]

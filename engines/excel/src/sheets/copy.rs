@@ -9,16 +9,16 @@
 //! 哪些拒绝（透视表、新式批注、控件……）由 `write.rs` 的 `copy_problems` 先查过；这里遇到清单外的关系报坏了。
 
 use super::refs;
-use super::scan::{self, Kind, set_attr};
-use crate::pkg::{Graph, NewPart, PKG_REL_NS as PKG_REL, Package, Rel, dir_of, relative, rels_of};
+use super::scan::{self, Kind};
+use crate::pkg::{
+    DECL, Graph, NewPart, PKG_REL_NS as PKG_REL, Package, Rel, dir_of, relative, rels_of,
+};
 use crate::structured::rename_table;
-use crate::xml::{attr, esc_attr};
+use crate::xml::{attr, esc_attr, set_attr};
 use crate::{Error, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{BTreeSet, HashMap, HashSet};
-
-const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 
 /// 和原表共用数据的关系（不复制字节）。
 pub(super) const SHARED: &[&str] = &["image", "hdphoto", "media", "video", "audio"];

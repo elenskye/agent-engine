@@ -249,6 +249,8 @@ pub(crate) fn types_edited(
 
 // ---------- 常量 ----------
 
+/// 新写的部件开头的 XML 声明。
+pub(crate) const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 pub(crate) const CONTENT_TYPES: &str = "[Content_Types].xml";
 pub(crate) const REL_NS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -263,12 +265,6 @@ pub(crate) const DRAWING_CT: &str = "application/vnd.openxmlformats-officedocume
 
 pub(crate) fn damaged() -> Error {
     Error::Damaged { part: "工作簿" }
-}
-
-fn too_large(max: u64) -> Error {
-    Error::TooLarge {
-        limit_mb: max / (1024 * 1024),
-    }
 }
 
 /// 写入器要的文字：主命名空间带前缀的部件改写成默认命名空间；认不出的写法（默认命名空间另有所指）报不支持。
@@ -351,7 +347,7 @@ impl<'a> Package<'a> {
         let mut zip = self.zip.borrow_mut();
         let f = zip.by_name(&name).map_err(|_| damaged())?;
         if f.size() > self.max {
-            return Err(too_large(self.max));
+            return Err(Error::too_large(self.max));
         }
         let mut r = Limited {
             inner: f,
@@ -359,7 +355,7 @@ impl<'a> Package<'a> {
         };
         let map = |e: std::io::Error| {
             if is_too_large(&e) {
-                too_large(self.max)
+                Error::too_large(self.max)
             } else {
                 damaged()
             }

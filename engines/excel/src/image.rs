@@ -195,21 +195,9 @@ impl ImageInfo {
     }
 }
 
-fn check_size(bytes: &[u8], open: &Open<'_>) -> Result<()> {
-    if let Some(cancel) = open.cancel {
-        cancel.check()?;
-    }
-    if bytes.len() as u64 > open.limits.max_file {
-        return Err(Error::TooLarge {
-            limit_mb: open.limits.max_file / (1024 * 1024),
-        });
-    }
-    Ok(())
-}
-
 /// 列出图片。`sheet` 不空时只列这张表（或图表页）。CSV 没有图片。
 pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ImageInfo>> {
-    check_size(bytes, open)?;
+    crate::edit::check_size(bytes, open)?;
     match sniff(bytes, open.name)? {
         Format::Csv => {
             if !sheet.trim().is_empty() {
@@ -273,7 +261,7 @@ pub(crate) fn in_package(
 
 /// 插入、替换、删除图片：一批一起过，预览也生成、也核对。
 pub fn image(bytes: &[u8], open: &Open<'_>, request: &ImageRequest) -> Result<EditResult> {
-    check_size(bytes, open)?;
+    crate::edit::check_size(bytes, open)?;
     if request.is_empty() {
         return Err(Error::InvalidEdit("没有指定图片改动"));
     }

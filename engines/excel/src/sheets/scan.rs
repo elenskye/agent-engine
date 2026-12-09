@@ -1,7 +1,7 @@
 //! 部件里哪些地方写着表名：格子的公式、条件格式（含 `cfvo` 的公式阈值）和数据验证（含 `extLst` 里的）、超链接的位置、图表的数据、
 //! 透视表的数据源、表格对象的计算列、图形和控件链到的格子。逐处交给回调，回调给了新写法就换掉，别的字节不动。
 
-use crate::xml::{esc, esc_attr};
+use crate::xml::{esc, esc_attr, set_attr, value_span};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -177,59 +177,6 @@ fn local_attr(e: &BytesStart, key: &str) -> Option<String> {
                 .ok()
                 .map(|v| v.into_owned())
         })
-}
-
-/// 开始标签里属性 `key`（不带前缀）的值在哪（引号里面）。
-pub(super) fn value_span(tag: &str, key: &str) -> Option<(usize, usize)> {
-    attr_span(tag, key).map(|(_, a, b)| (a, b))
-}
-
-/// 属性 `key` 在开始标签里的位置：(属性名前的空白起, 值起, 值止)。
-pub(super) fn attr_span(tag: &str, key: &str) -> Option<(usize, usize, usize)> {
-    let bytes = tag.as_bytes();
-    for (index, _) in tag.match_indices(key) {
-        if index == 0 || !bytes[index - 1].is_ascii_whitespace() {
-            continue;
-        }
-        let rest = tag[index + key.len()..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote @ ('"' | '\'')) = rest.chars().next() else {
-            continue;
-        };
-        let start = tag.len() - rest.len() + 1;
-        let end = tag[start..].find(quote)? + start;
-        let mut ws = index;
-        while ws > 0 && bytes[ws - 1].is_ascii_whitespace() {
-            ws -= 1;
-        }
-        return Some((ws, start, end));
-    }
-    None
-}
-
-/// 改开始标签里的一个属性：`Some` 换成或加上这个值，`None` 去掉它。
-pub(crate) fn set_attr(tag: &str, key: &str, value: Option<&str>) -> String {
-    match (attr_span(tag, key), value) {
-        (Some((_, a, b)), Some(v)) => format!("{}{}{}", &tag[..a], esc_attr(v), &tag[b..]),
-        (Some((ws, _, b)), None) => format!("{}{}", &tag[..ws], &tag[b + 1..]),
-        (None, None) => tag.to_string(),
-        (None, Some(v)) => {
-            let close = if tag.ends_with("/>") {
-                tag.len() - 2
-            } else {
-                tag.len() - 1
-            };
-            format!(
-                "{} {key}=\"{}\"{}",
-                &tag[..close],
-                esc_attr(v),
-                &tag[close..]
-            )
-        }
-    }
 }
 
 /// 工作表、图表页开头的 `sheetView` 有没有 `tabSelected`。`xml` 可以只是开头一段。

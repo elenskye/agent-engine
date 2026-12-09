@@ -6,12 +6,12 @@ use super::model::{self, EMU, OnSheet, SVG_EXT};
 use super::probe::{Probe, content_type, probe};
 use super::{AddImage, BIG_PX, COL_PX, ImageRequest, MAX_IMAGE, ROW_PX, ReplaceImage};
 use crate::addr::{MAX_COL, MAX_ROW, cell_name, parse_cell};
+use crate::cancel::check;
 use crate::drawing::{Batch, Drawing, IMAGE_TYPE, Target, anchor_of, rel_ids_in};
 use crate::edit::{EditResult, Item, Kind, Report};
 use crate::pkg::{A_NS, NewPart, Package, REL_NS, SheetKind, damaged, rels_of};
-use crate::sheets::scan::set_attr;
-use crate::xml::esc_attr;
 use crate::xml::patch::El;
+use crate::xml::{esc_attr, set_attr};
 use crate::{Cancel, Open, Result};
 use quick_xml::events::Event;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -20,13 +20,6 @@ type Plain<T> = std::result::Result<T, String>;
 
 /// 1 磅 = 12700 EMU。
 const PT: f64 = 12700.0;
-
-fn check(cancel: Option<&Cancel>) -> Result<()> {
-    if let Some(c) = cancel {
-        c.check()?;
-    }
-    Ok(())
-}
 
 /// 读好、认过的一个图片文件。
 #[derive(Clone, Copy)]

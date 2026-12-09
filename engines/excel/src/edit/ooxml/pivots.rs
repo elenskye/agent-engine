@@ -325,10 +325,7 @@ fn read_cache(
 /// `表!$A$1:$E$13` 这样一段指向的表和范围；别的写法交 `None`。
 fn sheet_area(formula: &str, sheets: &[Sheet]) -> Option<(usize, Area)> {
     let (s, r) = formula.trim().rsplit_once('!')?;
-    let s = s
-        .strip_prefix('\'')
-        .and_then(|x| x.strip_suffix('\''))
-        .map_or_else(|| s.to_string(), |x| x.replace("''", "'"));
+    let s = crate::formula::unquote_sheet(s);
     let i = sheets
         .iter()
         .position(|x| x.name.eq_ignore_ascii_case(&s))?;
@@ -678,7 +675,7 @@ impl PivotFollow {
             p.put(
                 loc.start,
                 loc.start + loc.tag(&xml).len(),
-                crate::table::objects::with_attr(loc.tag(&xml), "ref", Some(&now.to_string())),
+                crate::xml::with_attr(loc.tag(&xml), "ref", Some(&now.to_string())),
             );
             parts.insert(part.clone(), p.apply(&xml).ok_or_else(bad)?);
             warnings.push(format!("透视表「{name}」{was} → {now}"));
@@ -812,7 +809,7 @@ pub(super) fn refreshed(xml: &str, new_ref: Option<&str>) -> Result<String, Fail
     p.put(
         root.start,
         root.start + tag.len(),
-        crate::table::objects::with_attr(tag, "refreshOnLoad", Some("1")),
+        crate::xml::with_attr(tag, "refreshOnLoad", Some("1")),
     );
     if let Some(r) = new_ref {
         let w = root
@@ -822,7 +819,7 @@ pub(super) fn refreshed(xml: &str, new_ref: Option<&str>) -> Result<String, Fail
         p.put(
             w.start,
             w.start + tag.len(),
-            crate::table::objects::with_attr(tag, "ref", Some(r)),
+            crate::xml::with_attr(tag, "ref", Some(r)),
         );
     }
     Ok(p.apply(xml).ok_or_else(bad)?)

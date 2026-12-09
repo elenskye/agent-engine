@@ -2,6 +2,7 @@
 //! （calamine）、定义的名称、透视缓存的数据源，照请求自己算每个表格该是什么样、每条公式改完该是什么，和新文件比。
 //! 不调用写入器（`crate::table` 的 `apply`、`objects`、`names`、`pivot`，`crate::structured`）。
 
+use super::fail;
 use super::pivots::{Expect, Tab, check_table};
 use super::pkg::{Zip, rewritten_parts_sound};
 use super::structured::{self as vs, Shape};
@@ -13,10 +14,6 @@ use crate::table::{TableRequest, Total};
 use calamine::{Data, Reader as _};
 use std::collections::HashMap;
 use std::io::Cursor;
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()

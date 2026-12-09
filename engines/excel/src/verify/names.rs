@@ -125,22 +125,9 @@ fn plain(c: char) -> bool {
 }
 
 /// 像 `A1`、`XFD1048576` 的格子地址。
+/// 只认 ASCII 的词（`addr::parse_cell` 会把 `ß` 这类大写成字母）。
 fn is_cell(word: &str) -> bool {
-    let k = word
-        .find(|c: char| !c.is_ascii_alphabetic())
-        .unwrap_or(word.len());
-    let (letters, digits) = word.split_at(k);
-    if letters.is_empty() || letters.len() > 3 || digits.is_empty() {
-        return false;
-    }
-    let Ok(row) = digits.parse::<u32>() else {
-        return false;
-    };
-    let mut col = 0u32;
-    for b in letters.bytes() {
-        col = col * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1);
-    }
-    col <= 16384 && (1..=1_048_576).contains(&row)
+    word.is_ascii() && crate::addr::parse_cell(word).is_some()
 }
 
 /// 一个词换成什么：(范围, 词) → 新名字。范围同 [`Wanted::which`]。

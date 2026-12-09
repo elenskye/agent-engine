@@ -150,6 +150,83 @@ pub(crate) fn esc_attr(s: &str) -> String {
         .replace('\t', "&#9;")
 }
 
+/// 开始标签（写入器拿到的原文）里属性 `key`（不带前缀）的值在哪（引号里面）。
+pub(crate) fn value_span(tag: &str, key: &str) -> Option<(usize, usize)> {
+    attr_span(tag, key).map(|(_, a, b)| (a, b))
+}
+
+/// 属性 `key` 在开始标签里的位置：(属性名前的空白起, 值起, 值止)。
+pub(crate) fn attr_span(tag: &str, key: &str) -> Option<(usize, usize, usize)> {
+    let bytes = tag.as_bytes();
+    for (index, _) in tag.match_indices(key) {
+        if index == 0 || !bytes[index - 1].is_ascii_whitespace() {
+            continue;
+        }
+        let rest = tag[index + key.len()..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(quote @ ('"' | '\'')) = rest.chars().next() else {
+            continue;
+        };
+        let start = tag.len() - rest.len() + 1;
+        let end = tag[start..].find(quote)? + start;
+        let mut ws = index;
+        while ws > 0 && bytes[ws - 1].is_ascii_whitespace() {
+            ws -= 1;
+        }
+        return Some((ws, start, end));
+    }
+    None
+}
+
+/// 改开始标签里的一个属性：`Some` 换成或加上这个值，`None` 去掉它。
+pub(crate) fn set_attr(tag: &str, key: &str, value: Option<&str>) -> String {
+    match (attr_span(tag, key), value) {
+        (Some((_, a, b)), Some(v)) => format!("{}{}{}", &tag[..a], esc_attr(v), &tag[b..]),
+        (Some((ws, _, b)), None) => format!("{}{}", &tag[..ws], &tag[b + 1..]),
+        (None, None) => tag.to_string(),
+        (None, Some(v)) => {
+            let close = if tag.ends_with("/>") {
+                tag.len() - 2
+            } else {
+                tag.len() - 1
+            };
+            format!(
+                "{} {key}=\"{}\"{}",
+                &tag[..close],
+                esc_attr(v),
+                &tag[close..]
+            )
+        }
+    }
+}
+
+/// 开始标签里设（`Some`）或去掉（`None`）一个属性。和 `set_attr` 找属性的办法一样，写法不同：换值时
+/// 一律写成 `key="…"`（原来的单引号、等号两边的空白不留），加属性前先去掉 `/>` 前的空白。
+pub(crate) fn with_attr(tag: &str, key: &str, value: Option<&str>) -> String {
+    if let Some((ws, _, b)) = attr_span(tag, key) {
+        let s = ws + (tag[ws..].len() - tag[ws..].trim_start().len());
+        return match value {
+            Some(v) => format!("{}{key}=\"{}\"{}", &tag[..s], esc_attr(v), &tag[b + 1..]),
+            None => format!("{}{}", &tag[..ws], &tag[b + 1..]),
+        };
+    }
+    match value {
+        None => tag.to_string(),
+        Some(v) => {
+            let end = if tag.ends_with("/>") {
+                tag.len() - 2
+            } else {
+                tag.len() - 1
+            };
+            let head = tag[..end].trim_end();
+            format!("{head} {key}=\"{}\"{}", esc_attr(v), &tag[end..])
+        }
+    }
+}
+
 /// 元素里的字（读 .xlsx 用）：先照 XML 的规矩把原样的换行（`\r\n`、`\r`）统一成 `\n`，再反转义（`&#13;` 这样写的回车留着）。
 /// Excel 会把格子里的换行原样写成 `\r\n`。
 pub(crate) fn unescape_text(s: &str) -> String {

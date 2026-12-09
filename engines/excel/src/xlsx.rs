@@ -62,9 +62,7 @@ pub(crate) struct XSheet {
 /// quick-xml 的错误 → 本引擎的：解压超过上限的是 `TooLarge`，别的都是这一部分坏了。
 fn xml_error(e: quick_xml::Error, part: &'static str, max_part: u64) -> Error {
     match &e {
-        quick_xml::Error::Io(io) if is_too_large(io) => Error::TooLarge {
-            limit_mb: max_part / (1024 * 1024),
-        },
+        quick_xml::Error::Io(io) if is_too_large(io) => Error::too_large(max_part),
         _ => Error::Damaged { part },
     }
 }
@@ -100,9 +98,7 @@ fn with_part<T>(
     let Some(actual) = actual(zip, lower, name) else {
         return Ok(None);
     };
-    let too_large = || Error::TooLarge {
-        limit_mb: max_part / (1024 * 1024),
-    };
+    let too_large = || Error::too_large(max_part);
     let mut zip = zip.clone();
     let file = zip.by_name(&actual).map_err(|_| Error::Damaged { part })?;
     if file.size() > max_part {
@@ -171,9 +167,7 @@ fn part_text(
         let mut bytes = vec![];
         r.read_to_end(&mut bytes).map_err(|e| {
             if is_too_large(&e) {
-                Error::TooLarge {
-                    limit_mb: max_part / (1024 * 1024),
-                }
+                Error::too_large(max_part)
             } else {
                 Error::Damaged { part }
             }
@@ -809,9 +803,7 @@ fn parse_sheet(
 
 fn io_error(e: std::io::Error, part: &'static str, max_part: u64) -> Error {
     if is_too_large(&e) {
-        Error::TooLarge {
-            limit_mb: max_part / (1024 * 1024),
-        }
+        Error::too_large(max_part)
     } else {
         Error::Damaged { part }
     }

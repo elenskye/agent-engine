@@ -281,12 +281,7 @@ fn last_series_line(c: &crate::chart::ChartInfo, axis: Axis, sheet: &str) -> Opt
     let mut last = None;
     for s in &c.series {
         let f = s.values.as_deref()?;
-        let (name, range) = f.rsplit_once('!')?;
-        let name = name.trim();
-        let name = match name.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
-            Some(q) => q.replace("''", "'"),
-            None => name.to_string(),
-        };
+        let (name, range) = crate::formula::split_sheet(f)?;
         if !name.eq_ignore_ascii_case(sheet) {
             return None;
         }

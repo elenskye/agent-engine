@@ -241,7 +241,7 @@ pub(super) struct NameRef {
 }
 
 /// 像格子地址（`A1`、`XFD1048576`）的词。
-fn cell_like(word: &str) -> bool {
+pub(super) fn cell_like(word: &str) -> bool {
     let letters = word.chars().take_while(char::is_ascii_alphabetic).count();
     let digits = &word[letters..];
     if !(1..=3).contains(&letters)
@@ -255,7 +255,7 @@ fn cell_like(word: &str) -> bool {
         .bytes()
         .fold(0u32, |n, b| n * 26 + u32::from(b - b'A' + 1));
     let row: u64 = digits.parse().unwrap_or(0);
-    col <= 16384 && (1..=1_048_576).contains(&row)
+    col <= crate::addr::MAX_COL && (1..=u64::from(crate::addr::MAX_ROW)).contains(&row)
 }
 
 /// 找出公式里可能是定义的名称的词：跳过字符串、错误值、函数名、表名前缀、表格对象名和方括号里的、`$` 连着的、

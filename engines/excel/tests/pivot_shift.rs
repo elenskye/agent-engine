@@ -3,6 +3,8 @@
 //! 独立核对能发现挪错的。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part_text as part;
 use engine_excel::edit::{
     AddCols, AddRows, Change, DeleteCols, DeleteRows, Edit, EditResult, edit,
 };
@@ -28,13 +30,6 @@ fn refused(bytes: &[u8], request: &Edit) -> String {
     let out = run(bytes, request);
     assert!(out.bytes.is_none());
     out.rejected.join("\n")
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
-    out
 }
 
 /// 换掉 `name` 部件里的一段；`name` 不在包里时加进去（`from` 写空）。

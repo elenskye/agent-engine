@@ -3,11 +3,12 @@
 //! 的非法字符、属性重复和写错的 `count`。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{part_text as part, swapped as tampered};
 use engine_excel::edit::{Edit, edit};
 use engine_excel::format::{FormatRequest, format};
 use engine_excel::{Book, Error, Open, samples, verify};
 use serde_json::json;
-use std::io::{Cursor, Read};
 
 fn open() -> Open<'static> {
     Open::new("t.xlsx")
@@ -54,36 +55,6 @@ fn styles(dxfs: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><styleSheet xmlns=\"{NS}\"><fonts count=\"1\"><font><sz val=\"11\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>{dxfs}</styleSheet>"
     )
-}
-
-fn part(data: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
-}
-
-/// 把一个部件里的一段字换掉（只换第一处）。
-fn tampered(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = vec![];
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let mut b = vec![];
-        f.read_to_end(&mut b).unwrap();
-        let n = f.name().unwrap().to_string();
-        if n == name {
-            let xml = String::from_utf8(b).unwrap();
-            assert!(xml.contains(from), "{name} 里没有 {from}");
-            b = xml.replacen(from, to, 1).into_bytes();
-        }
-        parts.push((n, b));
-    }
-    let refs: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    samples::zipped(&refs)
 }
 
 fn edit_req(v: serde_json::Value) -> Edit {

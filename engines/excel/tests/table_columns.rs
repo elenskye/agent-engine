@@ -3,6 +3,8 @@
 //! （结构化引用跟着改，特殊字符照 Excel 的写法），独立核对能发现列名没跟上的。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{part_text as part, swapped};
 use engine_excel::edit::{AddCols, Change, DeleteCols, Edit, EditResult, edit};
 use engine_excel::{Book, Error, Open, samples, verify};
 use std::io::Read as _;
@@ -19,13 +21,6 @@ fn written(bytes: &[u8], request: &Edit) -> (Vec<u8>, EditResult) {
 
 fn book(bytes: &[u8]) -> Book {
     Book::open(bytes, &Open::new("表.xlsx")).unwrap()
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
-    out
 }
 
 fn columns(bytes: &[u8], table: &str) -> (String, Vec<String>) {
@@ -251,27 +246,6 @@ fn the_check_catches_columns_that_did_not_follow() {
         verify::compare(&source, &bad, &ask, &open).unwrap_err(),
         Error::VerifyFailed
     );
-}
-
-/// 换掉 `name` 部件里的一段（别的照抄）。
-fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let file = f.name().unwrap().to_string();
-        let mut text = vec![];
-        f.read_to_end(&mut text).unwrap();
-        if file == name {
-            let t = String::from_utf8(text).unwrap();
-            assert!(t.contains(from), "{name} 里没有 {from}");
-            text = t.replacen(from, to, 1).into_bytes();
-        }
-        w.start_file(file, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut w, &text).unwrap();
-    }
-    w.finish().unwrap().into_inner()
 }
 
 #[test]

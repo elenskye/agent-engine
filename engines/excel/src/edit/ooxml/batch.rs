@@ -770,12 +770,7 @@ impl Workbook {
 
     /// 超链接要去的文件里的位置：`表!A1`（表名照文件里的写法，要引号时加上）或定义的名称。
     fn location(&self, to: &str) -> Result<String, String> {
-        if let Some((sheet, at)) = to.rsplit_once('!') {
-            let sheet = sheet.trim();
-            let name = sheet
-                .strip_prefix('\'')
-                .and_then(|x| x.strip_suffix('\''))
-                .map_or_else(|| sheet.to_string(), |x| x.replace("''", "'"));
+        if let Some((name, at)) = crate::formula::split_sheet(to) {
             let actual =
                 crate::book::pick_sheet(self.sheets.iter().map(|s| s.name.as_str()), &name)
                     .map(|k| self.sheets[k].name.clone())

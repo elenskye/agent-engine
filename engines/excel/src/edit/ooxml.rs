@@ -12,7 +12,6 @@ mod fresh;
 mod legacy;
 mod links;
 mod model;
-mod notes;
 mod parts;
 mod pivots;
 mod plan;
@@ -26,6 +25,7 @@ mod tail;
 mod tests;
 mod util;
 mod values;
+mod warnings;
 mod write;
 
 use charts::*;
@@ -34,7 +34,6 @@ use create::*;
 use legacy::*;
 use links::*;
 use model::*;
-use notes::*;
 use parts::Parts;
 use pivots::*;
 use plan::*;
@@ -46,6 +45,7 @@ use tables::*;
 use tail::*;
 use util::*;
 use values::*;
+use warnings::*;
 use write::*;
 
 use crate::addr::{
@@ -60,7 +60,7 @@ use crate::formula::{End, Ref, no_prefix, rewrite, rewrite_spans, translate, wor
 use crate::pkg::{CONTENT_TYPES, Package, Repack, dir_of, rels_of, repack};
 use crate::value::OFFSET_1904;
 use crate::xlsx::t_text;
-use crate::xml::{attr, esc, esc_attr, ooxml_escape, unescape_raw};
+use crate::xml::{attr, attr_span, esc, esc_attr, ooxml_escape, unescape_raw, value_span};
 use crate::{Cancel, Error, Limits, Open};
 
 use quick_xml::Reader;

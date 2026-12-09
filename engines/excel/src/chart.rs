@@ -1,6 +1,6 @@
 //! 图表（`excel_chart`）：新建嵌在表上的柱、条、折线、面积、饼、散点和组合图；改标题、数据、类型、系列和样子
 //! （图例、轴标题、数据标签、颜色、数字格式）；删图（组合里的也能删）。列出每张表上的图和它用的数据（`list`）给
-//! 概况（`excel_outline`）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：`pkg` 表名的引号，
+//! 概况（`excel_outline`）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：
 //! `model` 读图，`build` 写新图的 XML，`combo` 组合图的分组和坐标轴，`style` 样子，`apply` 规划和写出；
 //! drawing、锚点、关系在 `crate::drawing`，小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用
 //! 这里的函数）。增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §7.3、§7.8，
@@ -345,21 +345,9 @@ impl ChartInfo {
     }
 }
 
-fn check_size(bytes: &[u8], open: &Open<'_>) -> Result<()> {
-    if let Some(cancel) = open.cancel {
-        cancel.check()?;
-    }
-    if bytes.len() as u64 > open.limits.max_file {
-        return Err(Error::TooLarge {
-            limit_mb: open.limits.max_file / (1024 * 1024),
-        });
-    }
-    Ok(())
-}
-
 /// 列出图表。`sheet` 不空时只列这张表（或图表页）。CSV 没有图表。
 pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ChartInfo>> {
-    check_size(bytes, open)?;
+    crate::edit::check_size(bytes, open)?;
     match sniff(bytes, open.name)? {
         Format::Csv => {
             if !sheet.trim().is_empty() {
@@ -409,7 +397,7 @@ pub(crate) fn in_package(
 
 /// 新建、修改、删除图：一批一起过，预览也生成、也核对。
 pub fn chart(bytes: &[u8], open: &Open<'_>, request: &ChartRequest) -> Result<EditResult> {
-    check_size(bytes, open)?;
+    crate::edit::check_size(bytes, open)?;
     if request.is_listing() {
         return Err(Error::InvalidEdit("没有指定图表改动"));
     }

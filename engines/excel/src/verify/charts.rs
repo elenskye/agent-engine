@@ -8,8 +8,10 @@
 //!   表上的锚点按行列去向挪。
 
 use super::chart_doc::{self, Expect, flat};
+use super::fail;
 use super::pkg::{Rel, Zip, rels_name};
 use super::{Contents, Workbook, check_contents, worksheet};
+use crate::addr::{col_name, parse_cell};
 use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS};
 use crate::error::{Error, Result};
 use crate::{Cancel, Open};
@@ -17,10 +19,6 @@ use calamine::{Reader, SheetType};
 use quick_xml::events::Event;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 // ---------- 小解析 ----------
 
@@ -465,21 +463,10 @@ fn sheet_for(sheets: &[Sheet], want: &str, with_charts: bool) -> Result<usize> {
     }
 }
 
-fn col_letters(s: &str) -> Option<u32> {
-    if s.is_empty() || s.len() > 3 || !s.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    Some(s.chars().fold(0, |n, c| {
-        n * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
-    }))
-}
-
-/// `B12` → (2, 12)。
+/// `B12` → (2, 12)。只认 ASCII 的写法（`addr::parse_cell` 会把 `ß` 这类大写成字母）。
 fn cell(s: &str) -> Option<(u32, u32)> {
-    let s = s.trim().replace('$', "");
-    let i = s.find(|c: char| c.is_ascii_digit())?;
-    let (c, r) = s.split_at(i);
-    Some((col_letters(c)?, r.parse().ok().filter(|r| *r >= 1)?))
+    let s = s.trim();
+    s.is_ascii().then(|| parse_cell(s)).flatten()
 }
 
 /// 照 data 自己排出系列的引用 (名字, 分类, 值) 和系列名那一格 (表, 列, 行)。
@@ -510,15 +497,15 @@ fn expected_series(
         canon(&format!(
             "'{}'!{}{r}",
             sheet.replace('\'', "''"),
-            letters(c)
+            col_name(c)
         ))
     };
     let span = |ca: u32, ra: u32, cb: u32, rb: u32| {
         canon(&format!(
             "'{}'!{}{ra}:{}{rb}",
             sheet.replace('\'', "''"),
-            letters(ca),
-            letters(cb)
+            col_name(ca),
+            col_name(cb)
         ))
     };
     let mut out = vec![];
@@ -546,16 +533,6 @@ fn expected_series(
         }
     }
     Ok(out)
-}
-
-fn letters(mut c: u32) -> String {
-    let mut s = vec![];
-    while c > 0 {
-        let m = (c - 1) % 26;
-        s.push((b'A' + m as u8) as char);
-        c = (c - 1) / 26;
-    }
-    s.iter().rev().collect()
 }
 
 /// 改完以后一张表上的一个东西：锚点和图（预期）。

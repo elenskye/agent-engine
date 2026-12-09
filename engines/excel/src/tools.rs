@@ -124,17 +124,8 @@ fn tool_error(e: Error) -> ToolError {
     if kind == "cancelled" {
         return ToolError::of(kind);
     }
-    if let Error::InvalidEdit(reason) = e {
-        let hint = match reason {
-            "没有指定改动" => {
-                "在 changes、replace、fill、sort、notes、links、add_rows、delete_rows、add_cols、delete_cols 里至少给一项。"
-            }
-            "没有指定格式改动" => {
-                "在 cells、columns、rows、freeze、merge、unmerge、conditional、validation、filter 里至少给一项。"
-            }
-            _ => "照工具参数说明改参数后重试。",
-        };
-        return ToolError::new(kind, format!("{e}。"), hint, true);
+    if let Error::InvalidEdit(_) = e {
+        return ToolError::new(kind, format!("{e}。"), "照工具参数说明改参数后重试。", true);
     }
     let declared = specs()
         .iter()
@@ -157,6 +148,14 @@ fn tool_error(e: Error) -> ToolError {
         message.push('。');
     }
     ToolError::new(kind, message, hint, retry)
+}
+
+/// 同 [`tool_error`]，入口报空请求（`InvalidEdit`，各入口只在什么都没给时报）时建议用 `hint`（该给哪几项）。
+fn or_empty(hint: &'static str) -> impl Fn(Error) -> ToolError {
+    move |e| match e {
+        Error::InvalidEdit(_) => ToolError::new(e.kind(), format!("{e}。"), hint, true),
+        e => tool_error(e),
+    }
 }
 
 /// [`tool_error`] 照全家第一个声明这个种类的清单给建议；交出前换成这个工具自己清单里写的
@@ -536,21 +535,47 @@ fn excel_edit(
     let request: Edit = serde_json::from_value(with_sheet(args, EDIT_LISTS))
         .map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let empty = or_empty(
+        "在 changes、replace、fill、sort、notes、links、add_rows、delete_rows、add_cols、delete_cols 里至少给一项。",
+    );
+    with_recalc(
+        settings,
+        args,
+        &bytes,
+        &open,
+        request.check_only,
+        &request,
+        |check_only| {
+            let mut run = request.clone();
+            run.check_only = check_only;
+            edit::edit(&bytes, &open, &run).map_err(&empty)
+        },
+    )
+}
+
+/// `excel_edit`、`excel_table` 共用：要重算（参数 `recalc`）时预览也写出新文件（算完再去掉字节）；有新文件、
+/// 没拒绝就借 Excel 重算、刷新透视表并读回。`run` 收这次要不要只预览。`calc_for` 是重算后对应行列用的改动。
+fn with_recalc(
+    settings: &Settings,
+    args: &Value,
+    bytes: &[u8],
+    open: &Open<'_>,
+    check_only: bool,
+    calc_for: &Edit,
+    run: impl FnOnce(bool) -> Result<EditResult, ToolError>,
+) -> Result<Output, ToolError> {
     let wants = args["recalc"].as_bool().unwrap_or(false);
-    // 要重算时预览也写出新文件（算完再去掉字节）
-    let mut run = request.clone();
-    run.check_only = request.check_only && !wants;
-    let mut result = edit::edit(&bytes, &open, &run).map_err(tool_error)?;
+    let mut result = run(check_only && !wants)?;
     let (recalc, backs) = match result.bytes.as_deref() {
         Some(new) if wants && result.rejected.is_empty() => {
-            recalc_with_pivots(&bytes, new, &request, &open, settings.office)?
+            recalc_with_pivots(bytes, new, calc_for, open, settings.office)?
         }
         _ => (None, None),
     };
-    if request.check_only {
+    if check_only {
         result.bytes = None;
     }
-    let mut output = finish(result, open.name, request.check_only)?;
+    let mut output = finish(result, open.name, check_only)?;
     add_recalc(&mut output, recalc, false);
     add_pivots(&mut output, backs);
     Ok(output)
@@ -651,7 +676,9 @@ fn excel_format(
         serde_json::from_value(with_sheet(args, FORMAT_LISTS))
             .map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
-    let result = crate::format::format(&bytes, &open, &request).map_err(tool_error)?;
+    let result = crate::format::format(&bytes, &open, &request).map_err(or_empty(
+        "在 cells、columns、rows、freeze、merge、unmerge、conditional、validation、filter 里至少给一项。",
+    ))?;
     finish(result, open.name, request.check_only)
 }
 
@@ -874,15 +901,9 @@ fn excel_sheet(
     let request: crate::sheets::SheetEdit =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
-    let result = crate::sheets::edit(&bytes, &open, &request).map_err(|e| match e {
-        Error::InvalidEdit(_) => ToolError::new(
-            "bad_args",
-            format!("{e}。"),
-            "在 add、delete、rename、move、hide、show、copy、names 里至少给一项。",
-            true,
-        ),
-        e => tool_error(e),
-    })?;
+    let result = crate::sheets::edit(&bytes, &open, &request).map_err(or_empty(
+        "在 add、delete、rename、move、hide、show、copy、names 里至少给一项。",
+    ))?;
     finish(result, open.name, request.check_only)
 }
 
@@ -956,25 +977,20 @@ fn excel_table(
         ));
     }
     let (bytes, open) = source(&settings.limits, args, ctx)?;
-    let wants = args["recalc"].as_bool().unwrap_or(false);
-    // 要重算时预览也写出新文件（算完再去掉字节）
-    let mut run = request.clone();
-    run.check_only = request.check_only && !wants;
-    let mut result = crate::table::table(&bytes, &open, &run).map_err(tool_error)?;
-    // 借 Excel 重算、刷新透视表，再把刷新出来的透视表读回
-    let (recalc, backs) = match result.bytes.as_deref() {
-        Some(new) if wants && result.rejected.is_empty() => {
-            recalc_with_pivots(&bytes, new, &Edit::default(), &open, settings.office)?
-        }
-        _ => (None, None),
-    };
-    if request.check_only {
-        result.bytes = None;
-    }
-    let mut output = finish(result, open.name, request.check_only)?;
-    add_recalc(&mut output, recalc, false);
-    add_pivots(&mut output, backs);
-    Ok(output)
+    let calc_for = Edit::default();
+    with_recalc(
+        settings,
+        args,
+        &bytes,
+        &open,
+        request.check_only,
+        &calc_for,
+        |check_only| {
+            let mut run = request.clone();
+            run.check_only = check_only;
+            crate::table::table(&bytes, &open, &run).map_err(tool_error)
+        },
+    )
 }
 
 /// 改与建的结果。`file` 是核对过的新文件（名字、类型、字节）；预览或有拒绝时没有。

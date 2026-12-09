@@ -3,20 +3,14 @@
 //! 部件也去掉。都走公开入口（写入 + 独立核对），再拿写坏的输出试核对拦不拦得住。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part;
 use engine_excel::edit::{AddCols, AddRows, DeleteCols, DeleteRows, Edit, NewSheet, create, edit};
 use engine_excel::{Book, Error, Open, samples, verify};
 use std::io::Read;
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut f = zip.by_name(name).ok()?;
-    let mut s = String::new();
-    f.read_to_string(&mut s).unwrap();
-    Some(s)
 }
 
 /// 换掉（`text` 为 `None` 时去掉）包里的部件，再加上 `extra`。

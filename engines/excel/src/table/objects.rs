@@ -4,13 +4,13 @@
 
 use crate::addr::Area;
 use crate::xml::patch::{El, Patches, parse, shallow};
-use crate::xml::{WORKSHEET_ORDER, esc_attr, ooxml_escape};
+use crate::xml::{WORKSHEET_ORDER, esc_attr, ooxml_escape, with_attr};
+use crate::xmlns::MAIN;
 
 pub(crate) const TABLE_CT: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
 pub(crate) const TABLE_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table";
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// CT_Table 里直属元素的先后。
@@ -59,48 +59,6 @@ pub(crate) fn subtotal_code(function: &str) -> Option<u32> {
         "var" => 110,
         _ => return None,
     })
-}
-
-/// 开始标签里设（`Some`）或去掉（`None`）一个属性。
-pub(crate) fn with_attr(tag: &str, key: &str, value: Option<&str>) -> String {
-    let bytes = tag.as_bytes();
-    // 找 ` key=` 或 ` key =`（前面是空白）
-    let mut at = None;
-    let mut i = 0;
-    while let Some(k) = tag[i..].find(key) {
-        let s = i + k;
-        let before = s.checked_sub(1).map(|b| bytes[b]);
-        let rest = tag[s + key.len()..].trim_start();
-        if before.is_some_and(|b| b.is_ascii_whitespace()) && rest.starts_with('=') {
-            at = Some(s);
-            break;
-        }
-        i = s + key.len();
-    }
-    if let Some(s) = at {
-        let eq = s + key.len() + tag[s + key.len()..].find('=').unwrap_or(0);
-        let after = tag[eq + 1..].trim_start();
-        let q0 = eq + 1 + (tag[eq + 1..].len() - after.len());
-        let quote = tag.as_bytes().get(q0).copied().unwrap_or(b'"') as char;
-        let q1 = tag[q0 + 1..].find(quote).map_or(tag.len(), |k| q0 + 1 + k);
-        let start = tag[..s].trim_end().len();
-        return match value {
-            Some(v) => format!("{}{key}=\"{}\"{}", &tag[..s], esc_attr(v), &tag[q1 + 1..]),
-            None => format!("{}{}", &tag[..start], &tag[q1 + 1..]),
-        };
-    }
-    match value {
-        None => tag.to_string(),
-        Some(v) => {
-            let end = if tag.ends_with("/>") {
-                tag.len() - 2
-            } else {
-                tag.len() - 1
-            };
-            let head = tag[..end].trim_end();
-            format!("{head} {key}=\"{}\"{}", esc_attr(v), &tag[end..])
-        }
-    }
 }
 
 /// 元素 `el` 的开始标签换成设好属性的。

@@ -7,11 +7,12 @@ use super::copy::Copier;
 use super::layout::{self, Layout, Origin, State};
 use super::names::{self, NamePlan};
 use super::refs::{self, NameRef, Scope};
-use super::scan::{self, Kind, Site, set_attr};
+use super::scan::{self, Kind, Site};
+use crate::cancel::check;
 use crate::edit::ooxml::{NewCells, recalc};
 use crate::edit::{EditResult, Item, Kind as ItemKind, Report};
 use crate::pkg::{Graph, NewPart, Package, Rel, Repack, dir_of, relative, rels_of, repack};
-use crate::xml::{attr, esc, esc_attr};
+use crate::xml::{attr, esc, esc_attr, set_attr, value_span};
 use crate::{Cancel, Error, Open, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -28,9 +29,8 @@ fn finish(mut report: Report) -> EditResult {
     report.into_result()
 }
 
-const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-use crate::pkg::{PKG_REL_NS as PKG_REL, REL_NS};
+use crate::pkg::{DECL, PKG_REL_NS as PKG_REL, REL_NS, damaged};
+use crate::xmlns::MAIN;
 const WS_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
 const WS_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -48,10 +48,6 @@ const DELETABLE: &[&str] = &[
     "package",
     "hyperlink",
 ];
-
-fn damaged() -> Error {
-    Error::Damaged { part: "工作簿" }
-}
 
 /// `<sheets>` 里的一张表。
 struct Entry {
@@ -445,13 +441,6 @@ impl Collector<'_> {
             _ => self.formula(&label, text, ctx),
         }
     }
-}
-
-fn check(cancel: Option<&Cancel>) -> Result<()> {
-    if let Some(c) = cancel {
-        c.check()?;
-    }
-    Ok(())
 }
 
 /// 照这批请求生成新文件；拒绝的原因进结果的 `rejected`。各步见下面的函数，按先后：删表的限制 → 复制的限制 →
@@ -1316,7 +1305,7 @@ fn new_sheet_rows(
 
 /// 视图标签里某个号（`activeTab`、`firstSheet`），没写是 0。
 fn tab_of(tag: &str, k: &str) -> usize {
-    scan::value_span(tag, k)
+    value_span(tag, k)
         .and_then(|(a, b)| tag[a..b].parse::<usize>().ok())
         .unwrap_or(0)
 }
@@ -1650,14 +1639,14 @@ fn workbook_xml(
         let mut new = tag.to_string();
         let old_tab = tab_of(tag, "activeTab").min(entries.len() - 1);
         let tab = tabs.new_tab(old_tab);
-        if tab != old_tab || scan::value_span(tag, "activeTab").is_some() {
+        if tab != old_tab || value_span(tag, "activeTab").is_some() {
             new = set_attr(
                 &new,
                 "activeTab",
                 (tab != 0).then(|| tab.to_string()).as_deref(),
             );
         }
-        if scan::value_span(tag, "firstSheet").is_some() {
+        if value_span(tag, "firstSheet").is_some() {
             let first = tab_of(tag, "firstSheet").min(entries.len() - 1);
             let first = layout.position(Origin::Old(first)).map(|p| p.min(tab));
             new = set_attr(

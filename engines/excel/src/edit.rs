@@ -265,10 +265,13 @@ impl From<Error> for Fail {
     }
 }
 
-fn too_large(limit: u64) -> Error {
-    Error::TooLarge {
-        limit_mb: limit / (1024 * 1024),
+/// 先查取消，再查整份文件有没有超过 `max_file`（`excel_chart`、`excel_image` 的入口和列表用）。
+pub(crate) fn check_size(bytes: &[u8], open: &Open<'_>) -> Result<()> {
+    crate::cancel::check(open.cancel)?;
+    if bytes.len() as u64 > open.limits.max_file {
+        return Err(Error::too_large(open.limits.max_file));
     }
+    Ok(())
 }
 
 /// 改文件的工具共用的外壳（取消、空请求由各入口先查）：原文件大小 → 认格式 → CSV 交给 `csv` →
@@ -283,7 +286,7 @@ pub(crate) fn guarded(
     verify: impl FnOnce(&[u8], &[u8]) -> Result<()>,
 ) -> Result<EditResult> {
     if bytes.len() as u64 > open.limits.max_file {
-        return Err(too_large(open.limits.max_file));
+        return Err(Error::too_large(open.limits.max_file));
     }
     match sniff(bytes, open.name)? {
         Format::Csv => csv(),
@@ -298,7 +301,7 @@ pub(crate) fn guarded(
                     .by_index_raw(index)
                     .map_err(|_| Error::Damaged { part: "ZIP 部件" })?;
                 if entry.size() > open.limits.max_part {
-                    return Err(too_large(open.limits.max_part));
+                    return Err(Error::too_large(open.limits.max_part));
                 }
             }
             let step = crate::steps::step("写（合计）");
@@ -306,7 +309,7 @@ pub(crate) fn guarded(
             drop(step);
             if let Some(output) = result.bytes.as_deref() {
                 if output.len() as u64 > open.limits.max_file {
-                    return Err(too_large(open.limits.max_file));
+                    return Err(Error::too_large(open.limits.max_file));
                 }
                 let _step = crate::steps::step("核对（合计）");
                 // 主命名空间带前缀的部件：核对读改写成默认命名空间的两份（`verify/plain.rs`）

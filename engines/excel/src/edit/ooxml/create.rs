@@ -188,7 +188,7 @@ pub(super) fn new_xlsx(
             }
             body.push_str("</row>");
             if body.len() as u64 > limits.max_part {
-                return Err(too_large(limits.max_part).into());
+                return Err(Error::too_large(limits.max_part).into());
             }
         }
         let cols = if widths.is_empty() {
@@ -216,7 +216,7 @@ pub(super) fn new_xlsx(
     }
     let made = w.finish().map_err(|e| e.to_string())?.into_inner();
     if made.len() as u64 > limits.max_file {
-        return Err(too_large(limits.max_file).into());
+        return Err(Error::too_large(limits.max_file).into());
     }
     Ok(made)
 }

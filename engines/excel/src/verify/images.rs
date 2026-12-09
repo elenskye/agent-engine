@@ -8,6 +8,7 @@ use super::charts::{
     N, Sheet, anchor_node, check, dom, drawing_in_order, find_sheet, has_members, overrides,
     package_whole, same_cells, sheets_of, strip_drawing, targets, values,
 };
+use super::fail;
 use super::pkg::{Zip, rels_name};
 use crate::error::{Error, Result};
 use crate::image::{AddImage, ImageRequest};
@@ -19,10 +20,6 @@ const EMU: i64 = 9525;
 const SVG_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 /// 换过的图的 `r:embed` 在两边都写成这个再比（后面接换的是第几个）。
 const STAR: &str = "\u{2217}";
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 // ---------- 图片文件 ----------
 

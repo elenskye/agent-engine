@@ -68,7 +68,7 @@ pub(super) fn moved_breaks(xml: &str, m: Shift) -> Option<String> {
                 manual += matches!(b.attr("man"), Some("1" | "true")) as u32;
                 if n - 1 != id {
                     let tag = b.tag(xml);
-                    if let Some((x, y)) = attribute_value(tag, "id") {
+                    if let Some((x, y)) = value_span(tag, "id") {
                         p.put(b.start + x, b.start + y, (n - 1).to_string());
                     }
                 }
@@ -83,7 +83,7 @@ pub(super) fn moved_breaks(xml: &str, m: Shift) -> Option<String> {
     }
     let tag = root.tag(xml);
     for (key, n) in [("count", kept), ("manualBreakCount", manual)] {
-        if let Some((x, y)) = attribute_value(tag, key) {
+        if let Some((x, y)) = value_span(tag, key) {
             p.put(root.start + x, root.start + y, n.to_string());
         }
     }
@@ -183,8 +183,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
                                 patches.retain(|p| p.1 <= start || p.0 >= end);
                                 patches.push((start, end, String::new()));
                             } else if dropped > 0
-                                && let Some((a, b)) =
-                                    attribute_value(&tail[start..tag_end], "count")
+                                && let Some((a, b)) = value_span(&tail[start..tag_end], "count")
                             {
                                 patches.push((start + a, start + b, (kids - dropped).to_string()));
                             }
@@ -266,7 +265,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             let end = r.buffer_position() as usize;
             let raw = &tail[at..end];
             if new != old
-                && let Some((a, b)) = attribute_value(raw, key)
+                && let Some((a, b)) = value_span(raw, key)
             {
                 patches.push((at + a, at + b, esc_attr(&new)));
             }
@@ -275,7 +274,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
                 && let Some(location) = attr(&e, "location")
                 && let Ok(moved) = shift_formula(&location, sheet, sheet, m)
                 && moved != location
-                && let Some((a, b)) = attribute_value(raw, "location")
+                && let Some((a, b)) = value_span(raw, "location")
             {
                 patches.push((at + a, at + b, esc_attr(&moved)));
             }
@@ -293,7 +292,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             let end = r.buffer_position() as usize;
             let raw = &tail[at..end];
             if col - new_first != id
-                && let Some((a, b)) = attribute_value(raw, "colId")
+                && let Some((a, b)) = value_span(raw, "colId")
             {
                 patches.push((at + a, at + b, (col - new_first).to_string()));
             }
@@ -305,7 +304,7 @@ pub(super) fn moved_tail(tail: &str, sheet: &str, m: Shift) -> Result<String, St
             let new = moved_rule(&val, sheet, sheet, m, anchor)?;
             let end = r.buffer_position() as usize;
             if new != val
-                && let Some((a, b)) = attribute_value(&tail[at..end], "val")
+                && let Some((a, b)) = value_span(&tail[at..end], "val")
             {
                 patches.push((at + a, at + b, esc_attr(&new)));
             }
@@ -370,7 +369,7 @@ pub(super) fn moved_rule_formulas(
                     shift_formula(&old, here, sheet, m).unwrap_or_else(|_| old.clone())
                 };
                 if new != old
-                    && let Some((a, b)) = attribute_value(&tail[at..end], key)
+                    && let Some((a, b)) = value_span(&tail[at..end], key)
                 {
                     patches.push((at + a, at + b, esc_attr(&new)));
                 }
@@ -465,26 +464,6 @@ pub(super) fn moved_names(workbook: &str, sheet: &str, m: Shift) -> Result<Strin
     Ok(out)
 }
 
-pub(super) fn attribute_value(tag: &str, key: &str) -> Option<(usize, usize)> {
-    for (index, _) in tag.match_indices(key) {
-        if index == 0 || !tag.as_bytes()[index - 1].is_ascii_whitespace() {
-            continue;
-        }
-        let rest = tag[index + key.len()..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote @ ('"' | '\'')) = rest.chars().next() else {
-            continue;
-        };
-        let start = tag.len() - rest.len() + 1;
-        let end = tag[start..].find(quote)? + start;
-        return Some((start, end));
-    }
-    None
-}
-
 /// 要求 Excel 打开时全量重算。
 pub(super) fn with_recalc(workbook: &str) -> String {
     let mut r = Reader::from_str(workbook);
@@ -497,7 +476,7 @@ pub(super) fn with_recalc(workbook: &str) -> String {
             Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "calcPr" => {
                 let end = r.buffer_position() as usize;
                 let tag = &workbook[at..end];
-                if let Some((a, b)) = attribute_value(tag, "fullCalcOnLoad") {
+                if let Some((a, b)) = value_span(tag, "fullCalcOnLoad") {
                     if matches!(&tag[a..b], "1" | "true") {
                         return workbook.to_owned();
                     }

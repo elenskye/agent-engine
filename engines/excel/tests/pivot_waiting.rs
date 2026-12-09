@@ -2,10 +2,11 @@
 //! 旧的或空的，要用户在 Excel 里打开存一次；只提醒，不替它刷新。用假 Excel，不开真的。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::swapped;
 use engine_core::Cancel;
 use engine_core::call::{LocalHost, Output};
 use serde_json::{Value, json};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const NOTE: &str = "设成 Excel 打开时刷新、还没刷新";
@@ -28,28 +29,6 @@ fn file(waiting: bool) -> PathBuf {
     let path = dir.join("账.xlsx");
     std::fs::write(&path, bytes).unwrap();
     path
-}
-
-fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = vec![];
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let mut b = vec![];
-        f.read_to_end(&mut b).unwrap();
-        let n = f.name().unwrap().to_string();
-        if n == name {
-            let xml = String::from_utf8(b).unwrap();
-            assert!(xml.contains(from), "{name} 里没有 {from}");
-            b = xml.replacen(from, to, 1).into_bytes();
-        }
-        parts.push((n, b));
-    }
-    let refs: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    engine_excel::samples::zipped(&refs)
 }
 
 fn call(name: &str, file: &Path, mut args: Value) -> Output {

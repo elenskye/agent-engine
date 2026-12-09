@@ -3,6 +3,7 @@
 //! （calamine 读）自己算；不调用写入器（`crate::table::pivot`、`crate::edit::ooxml` 都不用）。
 
 use super::charts::{N, dom};
+use super::fail;
 use super::pkg::{Rel, Zip};
 use super::{Contents, Workbook, req, worksheet};
 use crate::addr::{Area, parse_cell};
@@ -11,10 +12,6 @@ use crate::table::TableRequest;
 use calamine::{Data, ExcelDateTime, ExcelDateTimeType, Reader as _};
 use std::collections::HashMap;
 use std::io::Cursor;
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()

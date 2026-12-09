@@ -119,30 +119,13 @@ pub(crate) fn bad_name(name: &str) -> Option<String> {
             "「{name}」里有 Excel 不许的字符 {c}（只能用字母、汉字、数字、_ 和 .）"
         ));
     }
-    if refs_cell_like(name) || r1c1_like(name) {
+    if refs::cell_like(name) || r1c1_like(name) {
         return Some(format!("「{name}」像格子地址，Excel 不许这样起名"));
     }
     if name.eq_ignore_ascii_case("true") || name.eq_ignore_ascii_case("false") {
         return Some(format!("「{name}」是逻辑值，不能当名称"));
     }
     None
-}
-
-fn refs_cell_like(name: &str) -> bool {
-    let letters = name.chars().take_while(char::is_ascii_alphabetic).count();
-    let digits = &name[letters..];
-    if !(1..=3).contains(&letters)
-        || digits.is_empty()
-        || !digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        return false;
-    }
-    let col = name[..letters]
-        .to_ascii_uppercase()
-        .bytes()
-        .fold(0u32, |n, b| n * 26 + u32::from(b - b'A' + 1));
-    let row: u64 = digits.parse().unwrap_or(0);
-    col <= 16384 && (1..=1_048_576).contains(&row)
 }
 
 /// 是不是内置名称（`Print_Area`、`_xlnm.Print_Area` 都算）；是的交短名。

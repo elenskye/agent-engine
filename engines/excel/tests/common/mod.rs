@@ -206,3 +206,5 @@ pub fn saved(path: &str) -> String {
 }
 
 pub mod compare;
+#[cfg(feature = "samples")]
+pub mod zip;

@@ -18,12 +18,6 @@ pub(super) fn tail_bad(sheet: &str) -> String {
     format!("表「{sheet}」的条件格式、数据验证或超链接的范围认不出，不能增删行")
 }
 
-pub(super) fn too_large(max: u64) -> Error {
-    Error::TooLarge {
-        limit_mb: max / (1024 * 1024),
-    }
-}
-
 /// 工作簿各部件在包里的位置（按关系找，名字照包里的写法）。没有关系指着的样式、共享字符串、计算链，
 /// 再看工作簿旁边的默认名字。
 #[derive(Debug, Clone)]

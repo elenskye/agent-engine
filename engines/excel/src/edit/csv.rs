@@ -996,9 +996,7 @@ fn write(
     open: &Open<'_>,
     result: &mut Report,
 ) -> Result<Vec<u8>> {
-    let too_large = || Error::TooLarge {
-        limit_mb: open.limits.max_file / (1024 * 1024),
-    };
+    let too_large = || Error::too_large(open.limits.max_file);
     let Plan {
         changes,
         deletions,

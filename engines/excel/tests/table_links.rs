@@ -2,46 +2,17 @@
 //! （`excel_edit` 改表头格子）时跟着改；删被它用到的列拒绝；写坏（没跟着改）的输出核对不过。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{part_text as part, swapped};
 use engine_excel::edit::{Change, DeleteCols, Edit, edit};
 use engine_excel::table::{TableRequest, table};
 use engine_excel::{Error, Open, samples, verify};
 use serde_json::json;
-use std::io::Read as _;
 
 const SUMMARY: &str = "xl/worksheets/sheet3.xml";
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
-    out
-}
-
-/// 换掉 `name` 部件里的一段（别的照抄）。
-fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = vec![];
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let mut b = vec![];
-        f.read_to_end(&mut b).unwrap();
-        let n = f.name().unwrap().to_string();
-        if n == name {
-            let t = String::from_utf8(b).unwrap();
-            assert!(t.contains(from), "{name} 里没有 {from}");
-            b = t.replacen(from, to, 1).into_bytes();
-        }
-        parts.push((n, b));
-    }
-    let refs: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    samples::zipped(&refs)
 }
 
 /// 流水样本，「汇总」H2 上一个超链接，位置是 `订单[金额]`。

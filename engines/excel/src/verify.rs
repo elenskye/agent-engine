@@ -4,7 +4,7 @@
 //! 这里的文件都不许 `use` 写入器（`crate::edit::ooxml`、`crate::format::write`、`crate::sheets` 的写入、
 //! `crate::chart` 的写出），`tests/rules.rs` 守着。
 
-use crate::addr::{MAX_COL, MAX_ROW, col_name};
+use crate::addr::{MAX_COL, MAX_ROW, col_name, col_number};
 use crate::error::{Error, Result};
 use crate::value::{OFFSET_1904, parse_date};
 use calamine::{Data, Reader};
@@ -32,6 +32,12 @@ mod structured;
 mod table;
 mod tables;
 mod tail;
+
+/// 核对不过（各核对文件共用）。
+fn fail<T>() -> Result<T> {
+    Err(Error::VerifyFailed)
+}
+
 pub use charts::charts;
 pub use format::compare as compare_format;
 pub use images::images;
@@ -588,13 +594,7 @@ fn piece(word: &str, names: &[String]) -> Option<Piece> {
         Some(r) => (true, r),
         None => (false, rest),
     };
-    let col_number = || {
-        (1..=3).contains(&col.len()).then(|| {
-            col.chars().fold(0u32, |n, c| {
-                n * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
-            })
-        })
-    };
+    let col_no = || col_number(&col.to_ascii_uppercase());
     let row_number = || {
         (!digits.is_empty()
             && digits.chars().all(|c| c.is_ascii_digit())
@@ -604,16 +604,15 @@ fn piece(word: &str, names: &[String]) -> Option<Piece> {
         .filter(|r| (1..=MAX_ROW).contains(r))
     };
     match (col.is_empty(), digits.is_empty() && !row_abs) {
-        (false, true) => col_number()
-            .filter(|c| {
-                *c <= MAX_COL
-                    && (col.chars().all(|c| c.is_ascii_uppercase())
-                        || !names.iter().any(|n| n.eq_ignore_ascii_case(col)))
+        (false, true) => col_no()
+            .filter(|_| {
+                col.chars().all(|c| c.is_ascii_uppercase())
+                    || !names.iter().any(|n| n.eq_ignore_ascii_case(col))
             })
             .map(|c| Piece::Col(c, col_abs)),
         (true, false) if !col_abs => row_number().map(|r| Piece::Row(r, row_abs)),
         (false, false) => {
-            let col = col_number().filter(|c| *c <= MAX_COL)?;
+            let col = col_no()?;
             Some(Piece::Cell(End {
                 col,
                 col_abs,
@@ -640,13 +639,7 @@ fn column(letters: &str) -> Option<u32> {
     if letters.is_empty() {
         return Some(0);
     }
-    if letters.len() > 3 || !letters.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let n = letters.chars().fold(0u32, |n, c| {
-        n * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1)
-    });
-    (n <= MAX_COL).then_some(n)
+    col_number(&letters.to_ascii_uppercase())
 }
 
 /// 按整批的行、列去向换算一条公式。自己扫一遍：跳过字符串、方括号，认 `A1`、`$A$1`、`A1:B9`、`3:5`、`A:C`、

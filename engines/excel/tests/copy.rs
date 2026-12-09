@@ -2,25 +2,14 @@
 //! 表格对象改名、背景图；还拒绝的几种；核对拦得住写坏的。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{names, part};
 use engine_excel::sheets::{CopySheet, SheetEdit, edit};
 use engine_excel::{Book, Open, samples, verify};
 use std::io::Read;
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut f = zip.by_name(name).ok()?;
-    let mut s = String::new();
-    f.read_to_string(&mut s).unwrap();
-    Some(s)
-}
-
-fn names(bytes: &[u8]) -> Vec<String> {
-    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    zip.file_names().map(|n| n.unwrap().into_owned()).collect()
 }
 
 /// 换掉几个部件、再加几个（别的照抄）。

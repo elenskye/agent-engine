@@ -2,11 +2,13 @@
 //! 看值、公式、样式、部件和关系；再拿写坏的输出试核对拦不拦得住。
 #![cfg(feature = "samples")]
 
+mod common;
 use calamine::{Data, Reader, Xlsx};
+use common::zip::{part, swapped as tampered};
 use engine_excel::edit::{Edit, EditResult, NewSheet, create, edit};
 use engine_excel::{Error, Open, samples, verify};
 use serde_json::json;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
@@ -31,37 +33,6 @@ fn rejected(source: &[u8], v: serde_json::Value) -> String {
     let result = run(source, v);
     assert!(result.bytes.is_none());
     result.rejected.join("\n")
-}
-
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut f = zip.by_name(name).ok()?;
-    let mut s = String::new();
-    f.read_to_string(&mut s).unwrap();
-    Some(s)
-}
-
-/// 把一个部件里的一段字换掉（只换第一处）。
-fn tampered(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = vec![];
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let mut b = vec![];
-        f.read_to_end(&mut b).unwrap();
-        let n = f.name().unwrap().to_string();
-        if n == name {
-            let xml = String::from_utf8(b).unwrap();
-            assert!(xml.contains(from), "{name} 里没有 {from}");
-            b = xml.replacen(from, to, 1).into_bytes();
-        }
-        parts.push((n, b));
-    }
-    let refs: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    samples::zipped(&refs)
 }
 
 fn caught(source: &[u8], bad: &[u8], v: serde_json::Value) {

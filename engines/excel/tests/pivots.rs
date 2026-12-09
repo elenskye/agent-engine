@@ -2,11 +2,12 @@
 //! 新表和已有表）、删（清格子、去部件、没人用的缓存），各条拒绝，独立核对能发现写错的。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{names, part, swapped};
 use engine_excel::edit::EditResult;
 use engine_excel::table::{TableRequest, table};
 use engine_excel::{Book, Open, samples, verify};
 use serde_json::{Value, json};
-use std::io::Read as _;
 
 fn request(v: Value) -> TableRequest {
     serde_json::from_value(v).unwrap()
@@ -30,41 +31,6 @@ fn refused(bytes: &[u8], v: Value) -> String {
 
 fn book(bytes: &[u8]) -> Book {
     Book::open(bytes, &Open::new("表.xlsx")).unwrap()
-}
-
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = String::new();
-    zip.by_name(name).ok()?.read_to_string(&mut out).unwrap();
-    Some(out)
-}
-
-fn names(bytes: &[u8]) -> Vec<String> {
-    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    zip.file_names()
-        .filter_map(|n| n.ok().map(|n| n.into_owned()))
-        .collect()
-}
-
-/// 换掉 `name` 部件里的一段（别的照抄）。
-fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let file = f.name().unwrap().to_string();
-        let mut text = vec![];
-        f.read_to_end(&mut text).unwrap();
-        if file == name {
-            let t = String::from_utf8(text).unwrap();
-            assert!(t.contains(from), "{name} 里没有 {from}：{t}");
-            text = t.replacen(from, to, 1).into_bytes();
-        }
-        w.start_file(file, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut w, &text).unwrap();
-    }
-    w.finish().unwrap().into_inner()
 }
 
 /// 新建的透视表部件（原文件里没有的）。

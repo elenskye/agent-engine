@@ -71,6 +71,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// 超过上限（字节）的 `TooLarge`，报的是 MB。
+    pub(crate) fn too_large(limit_bytes: u64) -> Error {
+        Error::TooLarge {
+            limit_mb: limit_bytes / (1024 * 1024),
+        }
+    }
+
     /// 种类（给 App 分辨，也是工具结果里的 `kind`）。
     pub fn kind(&self) -> &'static str {
         match self {

@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# 代码生成的样本（src/samples.rs），测试和 examples/excel_samples 用
+# 代码生成的样本（src/samples/），测试和 examples/excel_samples 用
 samples = []
 
 [dependencies]

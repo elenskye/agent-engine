@@ -16,7 +16,6 @@ const WRITERS: &[&str] = &[
     "chart::apply",
     "chart::build",
     "chart::model",
-    "chart::pkg",
     "chart::combo",
     "chart::style",
     // 图表和图片共用的锚点、组合、drawing 部件
@@ -39,6 +38,13 @@ const WRITERS: &[&str] = &[
     "sheets::copy",
     "formula::quote_sheet",
     "formula::needs_quotes",
+    "formula::split_sheet",
+    "formula::unquote_sheet",
+    // 写入器改开始标签里属性的小工具（放在共用的 `xml.rs`，核对不用）
+    "xml::attr_span",
+    "xml::value_span",
+    "xml::set_attr",
+    "xml::with_attr",
 ];
 
 /// 写入器读请求的小函数（范围、列名、日期的写法）。核对自己读一份（`verify/req.rs`），一处读错不会两边一起错。

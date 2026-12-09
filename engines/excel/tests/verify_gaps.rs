@@ -4,6 +4,8 @@
 //! 逐格比的前提（共享字符串、样式只往后加）也试一遍。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part;
 use engine_excel::chart::{ChartRequest, chart};
 use engine_excel::edit::{
     AddCols, AddRows, Change, DeleteCols, DeleteRows, Edit, NewSheet, create, edit,
@@ -14,14 +16,6 @@ use std::io::Read;
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(bytes: &[u8], name: &str) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut f = zip.by_name(name).ok()?;
-    let mut s = String::new();
-    f.read_to_string(&mut s).unwrap();
-    Some(s)
 }
 
 /// 换掉包里的部件（别的照抄）。

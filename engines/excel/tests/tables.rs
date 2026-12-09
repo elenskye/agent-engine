@@ -3,6 +3,8 @@
 //! 改列名见 `tests/table_columns.rs`，建、改、删表格对象见 `tests/table_objects.rs`。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{part_text as part, swapped};
 use engine_excel::edit::{AddCols, AddRows, Change, DeleteCols, DeleteRows, Edit, edit};
 use engine_excel::{Area, Book, Error, Open, Read, samples, verify};
 use std::io::Read as _;
@@ -37,13 +39,6 @@ fn written(bytes: &[u8], request: Edit) -> Vec<u8> {
     let out = run(bytes, request);
     assert!(out.rejected.is_empty(), "{:?}", out.rejected);
     out.bytes.unwrap()
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
-    out
 }
 
 fn area_of(bytes: &[u8], table: &str) -> String {
@@ -567,27 +562,6 @@ fn the_check_catches_a_wrong_table_range() {
             Error::VerifyFailed
         );
     }
-}
-
-/// 换掉 `name` 部件里的一段（别的照抄）。
-fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let file = f.name().unwrap().to_string();
-        let mut text = vec![];
-        f.read_to_end(&mut text).unwrap();
-        if file == name {
-            let t = String::from_utf8(text).unwrap();
-            assert!(t.contains(from), "{name} 里没有 {from}");
-            text = t.replacen(from, to, 1).into_bytes();
-        }
-        w.start_file(file, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut w, &text).unwrap();
-    }
-    w.finish().unwrap().into_inner()
 }
 
 fn change(cell: &str, value: &str) -> Edit {

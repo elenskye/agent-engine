@@ -5,9 +5,9 @@ use std::io::Read as _;
 
 mod cells;
 mod cols;
-mod notes;
 mod rows;
 mod tails;
+mod warnings;
 
 fn create(sheets: &[NewSheet], cancel: Option<&Cancel>) -> crate::Result<EditResult> {
     super::create(sheets, &Limits::default(), cancel)

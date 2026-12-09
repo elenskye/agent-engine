@@ -2,6 +2,8 @@
 //! 逐字不变、别的引用照常挪；跨度里的表（含两头）拒绝，说出是哪条公式、哪个跨度；改表那边（挪表改了跨度）照旧拒绝。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::part_text as part;
 use engine_excel::edit::{AddCols, AddRows, DeleteCols, DeleteRows, Edit, NewSheet, create, edit};
 use engine_excel::sheets::{MoveSheet, SheetEdit};
 use engine_excel::{Book, Open, verify};
@@ -9,13 +11,6 @@ use std::io::Read;
 
 fn open() -> Open<'static> {
     Open::new("表.xlsx")
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
 }
 
 /// 换掉包里的一个部件。

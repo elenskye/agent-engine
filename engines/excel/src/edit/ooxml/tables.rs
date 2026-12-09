@@ -215,7 +215,7 @@ impl Table {
                     let new = format!("{}:{}", cell_name(a, b), cell_name(c, d));
                     if new != old {
                         let end = r.buffer_position() as usize;
-                        if let Some((a, b)) = attribute_value(&xml[at..end], "ref") {
+                        if let Some((a, b)) = value_span(&xml[at..end], "ref") {
                             patches.push((at + a, at + b, esc_attr(&new)));
                         }
                     }

@@ -3,7 +3,8 @@
 //! 样本写进临时目录，不和 `tests/tools.rs` 抢 `samples/out/`。
 #![cfg(feature = "samples")]
 
-use std::io::Read;
+mod common;
+use common::zip::part_text as part;
 use std::path::PathBuf;
 
 use engine_core::Cancel;
@@ -42,13 +43,6 @@ fn written(name: &str, args: Value) -> Vec<u8> {
         Some(AttachmentContent::Bytes(b)) => b,
         other => panic!("没有新文件：{other:?}"),
     }
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
 }
 
 #[test]

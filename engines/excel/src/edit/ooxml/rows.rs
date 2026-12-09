@@ -736,7 +736,7 @@ pub(super) fn moved_col_widths(head: &str, m: Shift) -> Result<String, String> {
                         let raw = &head[at..end];
                         for (key, old, new) in [("min", min, x), ("max", max, y)] {
                             if old != new
-                                && let Some((a, b)) = attribute_value(raw, key)
+                                && let Some((a, b)) = value_span(raw, key)
                             {
                                 patches.push((at + a, at + b, new.to_string()));
                             }
@@ -796,14 +796,13 @@ fn moved_cell(cell: &str, m: Shift) -> Option<String> {
     })
 }
 
-/// 属性 `key` 连同前面的空白在开始标签里的位置。
+/// 属性 `key` 连同前面的空白在开始标签里的位置（只认名字后面紧跟 `=` 的写法）。
 fn attr_with_space(tag: &str, key: &str) -> Option<(usize, usize)> {
-    let (_, b) = attribute_value(tag, key)?;
-    let mut a = tag[..b].rfind(&format!("{key}="))?;
-    while a > 0 && tag.as_bytes()[a - 1].is_ascii_whitespace() {
-        a -= 1;
-    }
-    Some((a, b + 1))
+    let (ws, a, b) = attr_span(tag, key)?;
+    let name = ws + (tag[ws..].len() - tag[ws..].trim_start().len());
+    tag[name + key.len()..a]
+        .starts_with('=')
+        .then_some((ws, b + 1))
 }
 
 /// 冻结窗格和选中的格子跟着行（列）走：在冻结线上面（左边）增删时冻结线跟着移，冻住的行（列）删光时取消
@@ -834,7 +833,7 @@ pub(super) fn moved_views(head: &str, m: Shift) -> String {
         let mut end = r.buffer_position() as usize;
         let tag = head[at..end].to_string();
         let set = |patches: &mut Vec<(usize, usize, String)>, k: &str, v: String| {
-            if let Some((a, b)) = attribute_value(&tag, k) {
+            if let Some((a, b)) = value_span(&tag, k) {
                 patches.push((at + a, at + b, esc_attr(&v)));
             }
         };

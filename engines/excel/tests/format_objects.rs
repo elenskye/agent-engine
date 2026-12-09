@@ -3,10 +3,11 @@
 //! 筛选按存的值、去掉筛选只放出筛掉的行、`_xlnm._FilterDatabase`、元素顺序、拒绝的情形。
 #![cfg(feature = "samples")]
 
+mod common;
+use common::zip::{part_text as part, swapped};
 use engine_excel::format::{FormatRequest, format};
 use engine_excel::{Book, Open, samples};
 use serde_json::json;
-use std::io::{Cursor, Read};
 
 fn open() -> Open<'static> {
     Open::new("t.xlsx")
@@ -27,13 +28,6 @@ fn rejected(data: &[u8], v: serde_json::Value) -> String {
     assert!(out.bytes.is_none());
     assert!(!out.rejected.is_empty());
     out.rejected.join("\n")
-}
-
-fn part(data: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data)).unwrap();
-    let mut s = String::new();
-    zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
-    s
 }
 
 fn hidden_rows(data: &[u8], sheet: &str) -> Vec<u32> {
@@ -511,29 +505,6 @@ fn whole_column_ranges_in_the_file_are_kept() {
         "",
     );
     assert!(rejected(&odd, json!({"conditional": [{"rule": 1, "bold": true}]})).contains("认不出"));
-}
-
-/// 包里一个部件换掉一段字（只换第一处，必须有）。
-fn swapped(data: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data)).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = vec![];
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).unwrap();
-        let mut b = vec![];
-        f.read_to_end(&mut b).unwrap();
-        let n = f.name().unwrap().to_string();
-        if n == name {
-            let xml = String::from_utf8(b).unwrap();
-            assert!(xml.contains(from), "{name} 里没有 {from}");
-            b = xml.replacen(from, to, 1).into_bytes();
-        }
-        parts.push((n, b));
-    }
-    let refs: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    samples::zipped(&refs)
 }
 
 fn caught(source: &[u8], bad: &[u8], v: serde_json::Value) {

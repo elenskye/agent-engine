@@ -10,6 +10,7 @@ use super::{
     MAX_POINTS, MAX_SERIES, SeriesSet,
 };
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
+use crate::cancel::check;
 use crate::drawing::{Batch, CHART_TYPE};
 use crate::edit::{EditResult, Item, Kind, Report};
 use crate::formula::quote_sheet;
@@ -21,13 +22,6 @@ use std::collections::{BTreeMap, HashMap};
 type Plain<T> = std::result::Result<T, String>;
 
 const KINDS: &[&str] = &["column", "bar", "line", "area", "pie", "scatter"];
-
-fn check(cancel: Option<&Cancel>) -> Result<()> {
-    match cancel {
-        Some(c) => Ok(c.check()?),
-        None => Ok(()),
-    }
-}
 
 /// 数据区域：在哪张表、哪块格子、按列还是按行分系列。
 #[derive(Debug, Clone)]
@@ -267,13 +261,8 @@ impl Plan<'_> {
             Some(x) => return Err(format!("series_in 只能是 columns 或 rows（写的是「{x}」）")),
         };
         let text = text.trim();
-        let (sheet, range) = match text.rsplit_once('!') {
+        let (sheet, range) = match crate::formula::split_sheet(text) {
             Some((s, r)) => {
-                let s = s.trim();
-                let s = match s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
-                    Some(q) => q.replace("''", "'"),
-                    None => s.to_string(),
-                };
                 let i = self
                     .by_name(&s)
                     .ok_or_else(|| format!("没有叫「{s}」的表（有：{}）", self.names(|_| true)))?;

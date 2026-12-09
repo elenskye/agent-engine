@@ -155,7 +155,7 @@ fn moved_comments(xml: &str, m: Shift) -> Result<Option<String>, String> {
                     Axis::Row => cell_name(col, k),
                     Axis::Col => cell_name(k, row),
                 };
-                let (a, b) = attribute_value(c.tag(xml), "ref").ok_or_else(bad)?;
+                let (a, b) = value_span(c.tag(xml), "ref").ok_or_else(bad)?;
                 p.put(c.start + a, c.start + b, at);
             }
             Some(_) => {}

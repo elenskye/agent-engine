@@ -3,14 +3,11 @@
 //! 写法（轴号成对、次坐标轴、条形不混、数据标签的位置、系列编号、散点的 x、前缀都声明了）。规则见
 //! `docs/decisions/0016`；不调用 `chart` 模块的函数，位置表、分组的规矩在这里另写一份。
 use super::charts::{N, Refs, canon};
+use super::fail;
 use crate::chart::{AddChart, EditChart, Labels, SeriesSet};
 use crate::error::{Error, Result};
 use quick_xml::events::Event;
 use std::collections::HashSet;
-
-fn fail<T>() -> Result<T> {
-    Err(Error::VerifyFailed)
-}
 
 /// 元素拍平成一行字（比两份一样不一样；前缀和命名空间声明不算，字去掉首尾空白）。
 pub(super) fn flat(n: &N) -> String {

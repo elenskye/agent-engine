@@ -7,6 +7,7 @@ use super::names::{HeaderCell, column_names, default_table_name, header_cell, ta
 use super::objects::{self, NewTable, TABLE_CT, TABLE_REL, TotalCell};
 use super::{AddTable, EditTable, TableRequest, Total, pivot};
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number};
+use crate::cancel::check;
 use crate::edit::ooxml::{Put, drop_calc_chain, put_cells, recalc_on_open};
 use crate::edit::{EditResult, Item as Entry, Kind, Report};
 use crate::pkg::{
@@ -22,13 +23,6 @@ use std::collections::{HashMap, HashSet};
 
 /// 一张表的关系要改的：去掉的关系号、加的关系 (号, 类型, 目标, 外部的)。
 pub(super) type RelChanges = (Vec<String>, Vec<(String, String, String, bool)>);
-
-pub(super) fn check(cancel: Option<&Cancel>) -> Result<()> {
-    match cancel {
-        Some(c) => Ok(c.check()?),
-        None => Ok(()),
-    }
-}
 
 /// 已有的一个表格对象部件。
 struct Tab {
@@ -1764,7 +1758,7 @@ fn write(
         };
         let mut tag = ws.tag(&xml).to_string();
         for (k, v) in attrs {
-            tag = objects::with_attr(&tag, k, v.as_deref());
+            tag = crate::xml::with_attr(&tag, k, v.as_deref());
         }
         let mut p = Patches::default();
         p.put(ws.start, if ws.empty { ws.end } else { ws.inner }, tag);
@@ -1778,7 +1772,7 @@ fn write(
         p.put(
             root.start,
             root.start + tag.len(),
-            objects::with_attr(tag, "refreshOnLoad", Some("1")),
+            crate::xml::with_attr(tag, "refreshOnLoad", Some("1")),
         );
         parts.insert(cache.clone(), p.apply(&xml).ok_or_else(damaged)?);
     }

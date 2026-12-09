@@ -7,8 +7,8 @@ use super::legacy::{Doc, Follower, NoteFollow, note_shapes};
 use super::parts::{COMMENTS_CT, COMMENTS_REL, Parts, VML_REL, rel_prefix, tail_with};
 use super::*;
 use crate::xml::patch::{El as Node, Patches, parse};
+use crate::xmlns::MAIN;
 
-const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const V_NS: &str = "urn:schemas-microsoft-com:vml";
 const O_NS: &str = "urn:schemas-microsoft-com:office:office";
 const X_NS: &str = "urn:schemas-microsoft-com:office:excel";
@@ -20,7 +20,7 @@ fn unreadable() -> String {
 /// 新的 comments 部件。
 fn new_comments() -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<comments xmlns=\"{MAIN_NS}\"><authors></authors><commentList></commentList></comments>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<comments xmlns=\"{MAIN}\"><authors></authors><commentList></commentList></comments>"
     )
 }
 
@@ -101,7 +101,7 @@ fn comments_edit(xml: &str, edits: &[Change<'_>]) -> Result<String, String> {
             Some(c) => {
                 if let Some(id) = author_id {
                     let tag = c.tag(xml);
-                    match attribute_value(tag, "authorId") {
+                    match value_span(tag, "authorId") {
                         Some((a, b)) => patches.put(c.start + a, c.start + b, id.to_string()),
                         None => return Err(unreadable()),
                     }
@@ -260,7 +260,7 @@ fn vml_edit(
                 .collect::<Vec<_>>()
                 .join(",");
             let tag = idmap.tag(xml);
-            match attribute_value(tag, "data") {
+            match value_span(tag, "data") {
                 Some((a, b)) => patches.put(idmap.start + a, idmap.start + b, joined),
                 None => {
                     let end = idmap.start + tag.len() - if idmap.empty { 2 } else { 1 };
