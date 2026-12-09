@@ -412,7 +412,7 @@ fn two_row_three_line_table_with_equal_lines() {
     // 加在最后
     let new = ok(&run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 1, "after": 2, "rows": [["乙", "二"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 1, "after_row": 2, "rows": [["乙", "二"]]}]),
     ));
     assert_eq!(grids(&new)[0].len(), 3);
     assert!(borders(&new, 1, 3, "bottom").iter().all(|b| *b == thick));
@@ -425,7 +425,7 @@ fn two_row_three_line_table_with_equal_lines() {
     // 加在中间：原第 2 行还是最后一行，留着底线；新行没有底线
     let new = ok(&run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 1, "after": 1, "rows": [["乙", "二"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 1, "after_row": 1, "rows": [["乙", "二"]]}]),
     ));
     assert_eq!(grids(&new)[0][1], s(&["乙", "二"]));
     assert!(borders(&new, 1, 1, "bottom").iter().all(|b| *b == thick));
