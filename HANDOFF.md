@@ -18,7 +18,8 @@
 **站主定的**（12-09）：
 
 - Pomelo：柚子给七个 Word 写工具（`word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`），都只出确认卡片。
-- Pith：**规则 4 改了**：只有 Word 正开着的那份改之前给看，其余的模型直接改，留一键撤销的入口。调研报告导出这期就换成 engine-word，图（PNG）加数据表。
+- Pith：**规则 4 改了**：只有 Word 正开着的那份改之前给看（逐段前后对照的改动卡；点头时 Word 还开着这份就先不写，关了再点），其余的模型直接改，留一键撤销的入口。调研报告导出这期就换成 engine-word，图（PNG）加数据表。
+- Pomelo 的 Muse：登录加固用「连接窗口 + 配对码」（只在站主点「连接」后的 2 分钟里接受一次登录，弹窗和等待页显示同一个 4 位码，回调只认 Muse 的）；规则仍和本机 Agent 共用「发给 MCP」那套，第一次打开 Muse 开关时列出会给出去的模块、确认一次。
 
 **本机 Claude 替站主选的**（照 Excel 第 7 期的先例，站主过目）：借本机 Word 的两个工具只在真的运行方式里给；作者名 Pomelo 用「柚子」、Pith 用「Pith」；旧的 `pomelo_word` 拿掉（装着的 `engine` 是 1.1.1 时柚子对 Word 只能读，和 Excel 一样）；「保存为 Word」、速查卡的样子调成和今天一样；Seeker 的内置模板不变、换成 `word_fill` 的 `lines`；见字如面的导出 Word 这期不换；Pith 算补丁 2.0.5；引擎给 Word 写工具的 `items` 补 `op`、`index`（卡片能逐项去勾）。
 
