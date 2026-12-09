@@ -479,3 +479,48 @@ fn table_needs_ops_and_reports_shapes() {
     assert_eq!(out.data["tables"][0]["cols"], 3);
     assert_eq!(out.attachments.len(), 1);
 }
+
+/// 用户说的「表 5」「图 2」是题注号（1.2.0 第 15 期）：`was` 写表题、图题开头，对不上的拒绝并说现在是什么
+#[test]
+fn was_catches_caption_numbers_taken_for_table_and_image_numbers() {
+    // v05-tables：表格 5 是套在表格 4 里的、没有表题，「表 5」是表格 6
+    let ok = call(
+        "word_table",
+        json!({ "file": "samples/out/v05-tables.docx", "check_only": true, "ops": [
+            { "op": "insert_rows", "table": 6, "was": "表 5", "after_row": 1, "rows": [["丙", "丁"]] }
+        ] }),
+    )
+    .unwrap();
+    assert_eq!(ok.data["changed"][0]["table"], 6);
+    let e = call(
+        "word_table",
+        json!({ "file": "samples/out/v05-tables.docx", "ops": [
+            { "op": "set_cells", "table": 5, "was": "表 5", "cells": [{ "row": 1, "col": 1, "text": "x" }] }
+        ] }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "para_mismatch", "{}", e.message);
+    assert!(
+        e.message.contains("没有表题，第一行是「内部」") && e.message.contains("word_outline"),
+        "{}",
+        e.message
+    );
+    // v12-refs：图片 2 的图题是「图 2 手写的图题」，图片 3 没有图题
+    let ok = call(
+        "word_image",
+        json!({ "file": "samples/out/v12-refs.docx", "check_only": true, "ops": [
+            { "op": "replace", "image": 2, "was": "图 2", "src": "samples/images/wide.png" }
+        ] }),
+    )
+    .unwrap();
+    assert_eq!(ok.data["changed"][0]["index"], 2);
+    let e = call(
+        "word_image",
+        json!({ "file": "samples/out/v12-refs.docx", "ops": [
+            { "op": "delete", "image": 3, "was": "图 2" }
+        ] }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "para_mismatch", "{}", e.message);
+    assert!(e.message.contains("图片 3 没有图题"), "{}", e.message);
+}

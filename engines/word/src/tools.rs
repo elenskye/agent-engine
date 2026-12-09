@@ -202,8 +202,28 @@ fn fence(s: &str) -> String {
     s.replace("</file-text", "<\\/file-text")
 }
 
-fn table_json(t: &TableInfo) -> Value {
-    json!({
+/// 表题（1.2.0 第 15 期）：紧挨在表格第一段前面、认得出是「表 N」「Table N」的那一段的字；没有是 None。
+/// 用户说的「表 2」是题注号，和「表格 N」对上靠它
+pub(crate) fn table_caption(r: &Reading, t: &TableInfo) -> Option<String> {
+    let p = r
+        .paras
+        .iter()
+        .find(|p| p.para + 1 == t.paragraph && !p.copy)?;
+    let text = p.plain.trim();
+    if text.is_empty() || text.chars().count() > 200 {
+        return None;
+    }
+    if let Some((label, _)) = crate::caption::recognize(text) {
+        return (crate::caption::kind_of(&label) == crate::caption::Kind::Table)
+            .then(|| text.to_string());
+    }
+    let style = p.style.to_lowercase();
+    let styled = style == "caption" || style.contains("题注") || style.contains("表题");
+    (styled && (text.starts_with('表') || text.starts_with("Table"))).then(|| text.to_string())
+}
+
+fn table_json(t: &TableInfo, caption: Option<String>) -> Value {
+    let mut v = json!({
         "index": t.index,
         "section": t.section,
         "rows": t.rows,
@@ -212,7 +232,11 @@ fn table_json(t: &TableInfo) -> Value {
         "first_row": t.first_row,
         "bordered": t.bordered,
         "nested": t.nested,
-    })
+    });
+    if let Some(c) = caption {
+        v["caption"] = json!(c);
+    }
+    v
 }
 
 fn counts_line(r: &Reading) -> Vec<String> {
@@ -268,7 +292,7 @@ fn word_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         "notes": r.notes,
         "headers": r.headers,
         "comments": r.comments,
-        "tables": r.tables.iter().map(table_json).collect::<Vec<_>>(),
+        "tables": r.tables.iter().map(|t| table_json(t, table_caption(&r, t))).collect::<Vec<_>>(),
         "counts": r.counts,
     });
     if let Some(n) = &next {
@@ -447,9 +471,12 @@ fn word_outline(
     if !o.table_list.is_empty() {
         let _ = writeln!(text, "\n表格（{} 个）：", o.table_list.len());
         for t in o.table_list.iter().take(50) {
+            let caption = table_caption(&r, t)
+                .map(|c| format!("，表题「{}」", snippet(&c, 40)))
+                .unwrap_or_default();
             let _ = writeln!(
                 text,
-                "- 表格 {}：第 {} 段起，{} 行 {} 列{}，第一行「{}」",
+                "- 表格 {}：第 {} 段起，{} 行 {} 列{}{caption}，第一行「{}」",
                 t.index,
                 t.paragraph,
                 t.rows,
@@ -465,6 +492,7 @@ fn word_outline(
         if o.table_list.len() > 50 {
             let _ = writeln!(text, "……还有 {} 个没列。", o.table_list.len() - 50);
         }
+        text.push_str("用户说的「表 N」是表题里的号，改表时 word_table 的 table 写这里的「表格 N」、was 写表题开头。\n");
     }
     if !pics.images.is_empty() {
         let _ = writeln!(text, "\n图片（{} 张）：", pics.images.len());
@@ -495,7 +523,7 @@ fn word_outline(
                 others.join("、")
             );
         }
-        text.push_str("换、插、删图片用 word_image（index 写「图片 N」的 N）。\n");
+        text.push_str("换、插、删图片用 word_image（image 写「图片 N」的 N，was 写图题开头；用户说的「图 N」是图题里的号）。\n");
     }
     // 题注、书签、交叉引用、超链接（1.2.0 第 12 期）：没有的不列
     let (refs_text, refs_data) = crate::refs::outline_sections(doc, &r).map_err(tool_error)?;
@@ -555,7 +583,7 @@ fn word_outline(
             "paragraphs": s.paragraphs,
             "chars": s.chars,
         })).collect::<Vec<_>>(),
-        "tables": o.table_list.iter().map(table_json).collect::<Vec<_>>(),
+        "tables": o.table_list.iter().map(|t| table_json(t, table_caption(&r, t))).collect::<Vec<_>>(),
         "styles": styles.iter().map(|s| json!({
             "id": s.id,
             "name": s.name,

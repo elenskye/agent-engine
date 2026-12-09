@@ -1,8 +1,8 @@
 {
   "name": "word_outline",
   "title": "看 Word 文档的结构",
-  "description": "看 Word 文档的结构：标题树（带段落编号）、分节、表格、图片、公式、脚注、批注、页眉页脚、常用样式。长文档先用它看全貌，再用 word_read 的 from 读要的部分。",
-  "details": "分节给每节第几段到第几段、纸张和方向；表格给第几段起、几行几列、第一行写的什么；图片、公式、脚注、批注、页眉页脚各有多少；有图片时「图片」一节逐张列出（读的顺序：正文和表格、文本框、脚注尾注、页眉页脚、批注）：「图片 N」的 N（word_image 用它）、在第几段、嵌入还是浮动、多大、格式和像素、紧跟的图题、替代文字、链接的外部图、和别处共用同一个文件的，最多列 50 张；图表、SmartArt、嵌入对象只报个数；样式列用得最多的。标题按样式名「heading N」和大纲级别认，认不出时会说。也收 .doc、.rtf、.odt（只有段数和字数）和 Pages 文稿（借 Pages 导出成 Word 再看）。只读，不改文件。",
+  "description": "看 Word 文档的结构：标题树（带段落编号）、分节、表格（带表题）、图片（带图题）、题注、书签、交叉引用、超链接、公式、脚注、批注、修订条数、常用样式。长文档先用它看全貌，再用 word_read 读要的部分。",
+  "details": "分节给每节第几段到第几段、纸张和方向；表格逐个列「表格 N」（全文第几个，套着的也占号）、第几段起、几行几列、紧挨在上面的表题、第一行写的什么；有图片时「图片」一节逐张列出（读的顺序：正文和表格、文本框、脚注尾注、页眉页脚、批注）：「图片 N」的 N（word_image 用它）、在第几段、嵌入还是浮动、多大、格式和像素、紧跟的图题、替代文字、链接的外部图、和别处共用同一个文件的，最多列 50 张；图表、SmartArt、嵌入对象只报个数。用户说的「表 2」「图 4」是题注号，不是「表格 2」「图片 4」：按这里列的表题、图题对上，word_table、word_image 再写 was 核对。有题注、书签、交叉引用、超链接的各列一节（没有的不列，每节最多 50 行，多的在 data 里）：题注列第几段、标签和编号、是域还是手写、整段字；书签列名字、在哪、包着的字，「_」开头的隐藏书签（Word 交叉引用自己加的）只报个数；交叉引用列第几段、指着哪个书签、REF 还是 NOTEREF、PAGEREF、现在显示的字；超链接列「超链接 N」（word_ref 的 edit_link、delete_link 用它）、第几段、链接的字和目标。有没接受的修订时报条数（逐条在 word_read 的修订一节）。公式、脚注、批注、页眉页脚各有多少；样式列用得最多的。标题按样式名「heading N」和大纲级别认，认不出时会说。也收 .doc、.rtf、.odt（只有段数和字数）和 Pages 文稿（借 Pages 导出成 Word 再看）。只读，不改文件。",
   "params": {
     "type": "object",
     "properties": {
@@ -22,7 +22,7 @@
       "file"
     ]
   },
-  "result": "标题树（「- [段落编号] 标题」，按级缩进）、分节、表格、有图片时逐张列出图片，各种东西的个数、样式用量。",
+  "result": "标题树（「- [段落编号] 标题」，按级缩进）、分节、表格（带表题）、有图片时逐张列出图片，有题注、书签、交叉引用、超链接时各列一节，各种东西的个数（含修订条数）、样式用量。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -58,7 +58,8 @@
         "type": "array",
         "items": {
           "type": "object"
-        }
+        },
+        "description": "每个表格：index（表格 N）、section、rows、cols、para（第一段）、first_row、bordered、nested、caption（紧挨在上面的表题，没有不给）"
       },
       "styles": {
         "type": "array",
@@ -111,6 +112,44 @@
         "type": "integer",
         "minimum": 0,
         "description": "有图片才有：嵌入对象（OLE）个数"
+      },
+      "revisions": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "还没接受或拒绝的修订条数（逐条在 word_read）"
+      },
+      "captions": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "有题注才有：para、kind（table、figure、other）、label、number、field（是 SEQ 域）、text"
+      },
+      "bookmarks": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "有书签才有（不含「_」开头的隐藏书签）：name、para、where、text、spans（跨段）"
+      },
+      "hidden_bookmarks": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "有书签才有：「_」开头的隐藏书签个数"
+      },
+      "cross_refs": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "有交叉引用才有：para、field（REF、NOTEREF、PAGEREF）、bookmark、shown（现在显示的字）、code"
+      },
+      "links": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "有超链接才有：index（超链接 N）、para、text、url 或 bookmark（链到的书签）、tooltip"
       }
     },
     "required": [
@@ -202,6 +241,37 @@
       },
       "expect": {
         "contains": "- 图片 4 · 第 7 段 · 嵌入 · 2.5×1.4 cm · GIF 160×90 · 图 2 动图（替代文字「动图」）"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-refs.docx"
+      },
+      "expect": {
+        "contains": "- 超链接 1：第 2 段「官网」→ https://example.org/",
+        "data": {
+          "hidden_bookmarks": 2,
+          "revisions": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-tables.docx"
+      },
+      "expect": {
+        "contains": "- 表格 6：第 32 段起，1 行 2 列，表题「表 5 示例」"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v05-revisions.docx"
+      },
+      "expect": {
+        "contains": "有修订 17 条",
+        "data": {
+          "revisions": 17
+        }
       }
     },
     {
