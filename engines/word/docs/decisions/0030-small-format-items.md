@@ -1,6 +1,6 @@
 # 0030 排版小项：四线表合计线的粗细、脚注接续分隔线、摘要字数的两种数法
 
-2026-12-09，agent-engine 1.2.0 第 14 期（C 块）。范围是 `0013` 定的 v0.4 已知问题里的三小项，设计稿 §12.7。代码在 `src/spec.rs`（新字段）、
+2026-12-09，agent-engine 1.2.0 第 14 期（C 块）。范围是 `0013` 定的 v0.4 已知问题里的三小项，设计稿 §6.1。代码在 `src/spec.rs`（新字段）、
 `src/structure.rs`（排）、`src/verify_structure.rs`、`src/verify_extras.rs`（核对）、`src/checks.rs`（摘要字数），测试在 `tests/format_rules.rs`。
 
 ## 站主定的
@@ -23,10 +23,10 @@
 
 ## 本机 Claude 定的
 
-- **字段名和位置**：合计线粗细放在 `structure` 下、和 `four_line_tables` 挨着（§12.7 写的名字）；接续分隔线的开关放在 `footnote_separator` 里叫 `continuation`；
+- **字段名和位置**：合计线粗细放在 `structure` 下、和 `four_line_tables` 挨着（设计稿原来定的名字）；接续分隔线的开关放在 `footnote_separator` 里叫 `continuation`；
   规范里的数法叫 `abstract_zh_chars_method`、放在规范顶层（规范里没有「只检查」的清单，放顶层最短），**排版不看它**，是给调用方（Pith）照规范数摘要时用的。
 - **`four_line_rule_pt` 没开 `four_line_tables` 时报 `bad_spec`**，和「四线表要和三线表一起开」一个规矩；粗细要在 0–6 磅（Word 边框的上限）。
-- **接续分隔线默认跟着改**（§12.7「写了 `footnote_separator` 时也改」）：写过 `footnote_separator` 的旧规范排出来，脚注部件会多改这一条；
+- **接续分隔线默认跟着改**（设计稿原来就定「写了 `footnote_separator` 时也改」）：写过 `footnote_separator` 的旧规范排出来，脚注部件会多改这一条；
   这类规范是 v0.4 新补的字段，不在 Pith 的对照里，`format_baseline` 不受影响。
 - **`method` 写在别的项上不看**，不报错（清单里写了只对 `abstract_zh_chars`）；写了不认的值报 `bad_args`。
 - **`word` 数法的范围**照 `pith` 的认法，不另认段落：两种数法只差在怎么数，报告里的段数一样。

@@ -1,6 +1,6 @@
 # 0028 编号公式再认三种：两个公式中间有字的、手打点线的照制表位排，Word 自己的编号写法认出来不改
 
-2026-12-09，agent-engine 1.2.0 第 14 期。站主定范围（`0013`「v0.4 的已知问题」、设计稿 §12.7），做法本机 Claude 定。
+2026-12-09，agent-engine 1.2.0 第 14 期。站主定范围（`0013`「v0.4 的已知问题」、设计稿 §6.1），做法本机 Claude 定。
 代码在 `src/equations.rs`，核对在 `src/verify_extras.rs`（保真放行点线在 `src/verify.rs` 的 `Mask.dots`），
 测试在 `tests/equations.rs`，样本 `samples::build_equations`。
 

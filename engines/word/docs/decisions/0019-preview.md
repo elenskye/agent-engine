@@ -1,5 +1,7 @@
 # 0019 逐段前后对照和 `check_only`：每个写工具都给，改前改后整份读两遍、按容器对齐
 
+> `items` 每条 1.2.0 第 15 期加了 `op`、`index`、`follow`，见 `0031`。
+
 2026-12-08，agent-engine 1.2.0 第 10 期。站主定方向（开工时），做法本机 Claude 定。代码在 `src/preview.rs`，测试在 `tests/preview.rs`。
 
 ## 站主定的

@@ -1,5 +1,7 @@
 # 0021 图片：`word_outline` 列出，`word_image` 换、插、删；新图的图题写成题注域
 
+> `word_image` 的 `index` 1.2.0 第 15 期改叫 `image`，`replace`、`delete` 加了 `was`，见 `0031`。
+
 2026-12-08，agent-engine 1.2.0 第 11 期。站主定三样（开工时提问），其余本机 Claude 定。代码在 `src/images/`（`mod.rs` 列出和认文件头、`edit.rs` 改、`check.rs` 独立核对）、`src/tool_image.rs`；改了设计稿 §12.5 草案的地方都写在这里。
 
 ## 站主定的

@@ -1,5 +1,7 @@
 # 0020 表格和题注：`word_table` 改表格、插带表题的新表，表题照文档已有的写（SEQ 域或普通字）
 
+> `insert_rows`、`insert_columns` 的 `after` 1.2.0 第 15 期改叫 `after_row`、`after_col`，各项加了 `was`，见 `0031`。
+
 2026-12-08，agent-engine 1.2.0 第 11 期。站主定方向（开工时），做法本机 Claude 定。代码在 `src/caption.rs`（共用的题注）、
 `src/table_edit.rs`（改表格）、`src/tool_table.rs`（工具外壳），测试在 `tests/caption.rs`、`tests/table_edit.rs`。
 

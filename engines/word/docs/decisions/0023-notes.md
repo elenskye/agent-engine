@@ -1,5 +1,7 @@
 # 0023 脚注、尾注：`word_note` 加、改、删
 
+> `word_note` 的 `kind` 1.2.0 第 15 期改叫 `in`，见 `0031`。
+
 2026-12-08，agent-engine 1.2.0 第 12 期。站主定两样（开工时），其余本机 Claude 定。代码在 `src/notes/`（`mod.rs` 定位、写出、核对的第一道，`number.rs` 显示的号，`check.rs` 独立核对）、`src/tool_note.rs`；样本在 `src/samples/notes.rs`。
 
 ## 站主定的

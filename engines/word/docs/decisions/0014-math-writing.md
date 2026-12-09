@@ -1,5 +1,7 @@
 # 0014 LaTeX 写成 Word 公式：新工具 `word_math_edit`，字面编号加 auto，Markdown 默认认公式
 
+> 参数 `index` 1.2.0 第 15 期改叫 `math`，见 `0031`。
+
 2026-12-08，agent-engine 1.2.0 第 8 期。站主定三样（开工时提问），其余本机 Claude 定。做法在 `docs/design.md` §12.2。
 
 ## 站主定的

@@ -1,45 +1,42 @@
 # engine-word 设计稿
 
-> v0.2.0–v0.4.0 的部分已定稿，v0.5 的是草案（§12，在它那一版的 Phase 里写定，收尾时并进各节）。范围见 `docs/decisions/0001`，开发准则见 `CLAUDE.md`「一」到「五」；工具清单、调用上下文、命中类型照 engine-core 的设计稿。每版接口的变化见 `CHANGELOG.md`，取舍见 `docs/decisions/`，这里只写结论。
+> 各节都已定稿，只写结论。范围见 `docs/decisions/0001` 和根 `docs/decisions/0001`，开发准则见根 `CLAUDE.md`；工具清单、调用上下文、命中类型照 engine-core 的设计稿。接口的变化见 `CHANGELOG.md`，取舍见 `docs/decisions/`，App 接线见 `docs/toolkit.md`。
 
 ## 0. 从哪来、什么留在 App
 
-- 底子（包、XML 树、原字节写回）、读的编号、排版和核对取自 **Pith** `crates/docx-engine/`（v0.2、v0.4 原样搬来，和它逐字节一样）。
-- 给模型读的写法（格式标记、不能改的原因）、润色写回取自 **Pomelo** `youzi/word.rs`（v0.3）。
+- 底子（包、XML 树、原字节写回）、读的编号、排版和核对取自 **Pith** `crates/docx-engine/`（原样搬来）。
+- 给模型读的写法（格式标记、不能改的原因）、润色写回取自 **Pomelo** `youzi/word.rs`。
 - 生成把 Pith 报告、Pomelo 回复、见字如面三处合成一个中性文档模型（§3）。
 - **留在 Pith**：引文（`cite/`）、Word 模板和宏（`vba.rs`、`template.rs`）、插件桥接（`src-tauri/src/word/`）、排版 Agent 的业务（从要求文档提炼规范、生成计划）。引擎给它们通用的接口：`package`、`xml`、规范和计划的格式。
 
 ## 1. 工具清单
 
-所有工具都是本机的：`cost` 是 `local`，`confirm` 是 `never`。改文件的工具只交回新文件的字节（`writes: new_bytes`），写回原处还是另存由 App 定。参数、结果、错误的细节在 `tools/*.json` 和 `docs/toolkit.md`。
+参数、结果、错误种类以 `tools/*.json` 为准，费用、确认、影响和接线见 `docs/toolkit.md`。一个工具要么只看、要么改：批注、修订、脚注 `word_read` 列；图片、题注、书签、交叉引用、超链接 `word_outline` 列；公式 `word_math` 列。
 
-| 工具 | 版本 | 做什么 | 影响 |
-| --- | --- | --- | --- |
-| `word_read` | v0.2 | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注（带回复、已解决）、修订分开列；没读完给 `next` | 只读 |
-| `word_outline` | v0.2 | 结构摘要：标题树、分节、表格、图片和公式的个数、样式用量；有图片时逐张列出（「图片 N」，1.2.0 第 11 期，`decisions/0021`）；有题注、书签、交叉引用、超链接时各列一节（「超链接 N」，1.2.0 第 12 期，`decisions/0025`） | 只读 |
-| `word_find` | v0.2 | 找一个词或一句话：段落编号、所在容器、段内位置、前后文 | 只读 |
-| `word_create` | v0.3 | 中性文档或 Markdown → 新的 .docx；Markdown 里的 `$…$`、`$$…$$` 写成真公式（1.2.0 第 8 期） | 新字节 |
-| `word_edit` | v0.3 | 润色写回：只改不同的字；正文、表格格子、脚注尾注、页眉页脚，带引文、行内公式的段改它们以外的字；`track: true` 写成修订（1.2.0 第 9 期，`decisions/0015`） | 新字节 |
-| `word_format` | v0.4 | 按规范排版（含结构类和新补五样），中文报告，核对不过不交文件 | 新字节 |
-| `word_style` | v0.4 | 改样式和页面（只改样式，不对点名的段直接改格式，`decisions/0009`） | 新字节 |
-| `word_check` | v0.4 | 只检查：摘要字数、关键词个数、参考文献条数和外文占比、图表按章编号、全文字数（和 Word 一样） | 只读 |
-| `word_comment` | 1.2.0 第 9 期 | 在某段某几个字上加批注、回复、标已解决、删（列出归 `word_read`；§12.3，`decisions/0016`） | 新字节 |
-| `word_revise` | 1.2.0 第 9 期 | 接受、拒绝修订：按编号、全部、按作者、按段（列出归 `word_read`；§12.8） | 新字节 |
-| `word_compare` | 1.2.0 第 10 期 | 旧稿、新稿对比：以新稿为底、只比字，不同写成修订，另交改动清单（§12.9，`decisions/0017`） | 新字节 |
-| `word_clean` | 1.2.0 第 10 期 | 清稿：接受或拒绝全部修订、删全部批注、去掉隐藏文字、清作者和元数据，各项可关（§12.10，`decisions/0018`） | 新字节 |
-| `word_table` | 1.2.0 第 11 期 | 改表格：加删行列（删的编号 `which`，加列的字 `texts`）、改格子的字（`set_cells`）、插整张新表（默认三线表，可带表题）、删整张表（连表题）（§12.4，`decisions/0020`） | 新字节 |
-| `word_image` | 1.2.0 第 11 期 | 换、插（可带图题）、删图片；列出归 `word_outline`，不给 `ops` 报 `bad_args`（§12.5，`decisions/0021`） | 新字节 |
-| `word_note` | 1.2.0 第 12 期 | 加、整条换字、删脚注和尾注；列出归 `word_read`（§12.14，`decisions/0023`） | 新字节 |
-| `word_ref` | 1.2.0 第 12 期 | 给表格、图片补题注和删题注，加删书签，插指向题注、书签、脚注的交叉引用，加改删超链接；插完重算全文的域（§12.16，`decisions/0025`） | 新字节 |
-| `word_fill` | 1.2.0 第 12 期 | 照模板填：`values` 填 `{{key}}` 占位、`{{#key}}…{{/key}}` 区块和内容控件；或 `lines` 照模板第 N 段的样子写一串行（§12.13，`decisions/0022`） | 新字节 |
-| `word_math` | v0.5 | 公式读成 LaTeX（读不准的标出来）（§12.2） | 只读 |
-| `word_math_edit` | 1.2.0 第 8 期 | LaTeX 写成 Word 公式：插入（独立、行内、带编号）、替换、删、改编号（§12.2，`decisions/0014`） | 新字节 |
-| `word_pages` | 1.2.0 第 13 期 | 页图和一共几页：借本机 Word（core 的槽位）导出 PDF，再交 engine-pdf 画；同一份字节的 PDF 缓存着；没装 Word 退回快速查看的第一页缩略图（§12.6，`decisions/0026`；Mac） | 只读 |
-| `word_update` | 1.2.0 第 13 期 | 借本机 Word 更新目录、页码和域，数页数；只把结果搬回原件（目录整段、别的域的结果 run），对不上的列出来；.doc、.rtf、.odt 转成 .docx（§12.17，`decisions/0027`；Mac） | 新字节 |
+| 工具 | 做什么 | 见 |
+| --- | --- | --- |
+| `word_read` | 按段落编号读，带格式标记；表格、脚注、页眉页脚、批注、修订分开列 | §4 |
+| `word_outline` | 结构摘要：标题树、分节、表格（带表题）、图片、题注、书签、交叉引用、超链接、公式、样式用量 | §4、§12.5、§12.12 |
+| `word_find` | 找一个词或一句话 | §4 |
+| `word_create` | 中性文档或 Markdown → 新的 .docx | §3 |
+| `word_edit` | 润色写回：只改不同的字；`track: true` 写成修订 | §5 |
+| `word_format` | 按规范排版，带报告 | §6 |
+| `word_style` | 改样式和页面 | §6 |
+| `word_check` | 数数：摘要字数、关键词、参考文献条数、图表编号、全文字数 | §7 |
+| `word_math`、`word_math_edit` | 公式读成 LaTeX；LaTeX 写成 Word 公式 | §12.2 |
+| `word_comment` | 批注加、回复、标已解决、删 | §12.3 |
+| `word_table` | 表格加删行列、改格子、插删整表 | §12.4 |
+| `word_image` | 图片换、插、删 | §12.5 |
+| `word_pages` | 借 Word 出页图 | §12.6 |
+| `word_revise` | 接受、拒绝修订 | §12.8 |
+| `word_compare` | 两稿对比，不同写成修订 | §12.9 |
+| `word_clean` | 清稿 | §12.10 |
+| `word_ref` | 题注、书签、交叉引用、超链接 | §12.12 |
+| `word_fill` | 照模板填 | §12.14 |
+| `word_note` | 脚注、尾注 | §12.15 |
+| `word_update` | 借 Word 更新目录、页码和域 | §12.16 |
 
-所有写工具（交回新字节的）都收 `check_only`（照样生成、核对，不交文件），结果都带逐段对照 `data.items`（§12.11，`decisions/0019`）。
-
-错误种类（engine-core 的通用种类之外）：`not_docx`、`damaged`、`locked`、`unsupported`（Strict Open XML、非 Mac 读旧格式）、`bad_doc`、`para_mismatch`、`not_editable`、`verify_failed`、`bad_spec`、`app_missing`、`automation_denied`、`timeout`、`bad_range`；v0.5 加 `bad_latex`（`word_math_edit`、`word_create` 的 `doc`）、`bad_image`（`word_image` 不认的图片格式）；1.2.0 第 13 期加借 Word 的 `word_busy`、`word_stuck`、`word_failed`（`Error::Word`，`decisions/0026`；`word_update` 共用）。什么时候报、给模型的下一步见 `docs/toolkit.md`「出错」。
+所有写工具都收 `check_only`，结果都带逐段对照 `data.items`（§12.7）。
 
 ## 2. Rust 接口
 
@@ -60,15 +57,17 @@ checks::run_in(doc.package(), &outline, kind, min, max)?;   // 只检查的项�
 table_edit::apply(&doc, &[TableOp], &cancel)?;   // 改表格（§12.4）
 images::list(&doc)?;                        // 列出图片：Listing { images, charts, smartart, objects }（§12.5）
 images::apply(&doc, &[ImageOp], &media)?;   // 换、插、删图片；media 是 src → 字节，App 读好交来（§12.5）
-notes::apply(&doc, &[NoteOp], &cancel)?;    // 加、改、删脚注和尾注（§12.14）
-caption::build(&doc, at, &Caption { label, title, style })?;   // 写一个题注段，插在第 at 段后面（§12.12）
-fields::refresh(&doc)?;                     // 重算 SEQ、STYLEREF、REF、NOTEREF 的结果：Refreshed { bytes, changes, same, pending, warnings }（§12.15）
-fields::insert(&doc, &[fields::Insert])?;   // 正文里插 REF / NOTEREF 域、包书签，再重算（word_ref 的底子，§12.15）
-fields::bookmarks(&doc)?;                   // 列出全文的书签（§12.15）
+notes::apply(&doc, &[NoteOp], &cancel)?;    // 加、改、删脚注和尾注（§12.15）
+caption::build(&doc, at, &Caption { label, title, style })?;   // 写一个题注段，插在第 at 段后面（§12.11）
+fields::refresh(&doc)?;                     // 重算 SEQ、STYLEREF、REF、NOTEREF 的结果：Refreshed { bytes, changes, same, pending, warnings }（§12.13）
+fields::insert(&doc, &[fields::Insert])?;   // 正文里插 REF / NOTEREF 域、包书签，再重算（word_ref 的底子，§12.13）
+fields::bookmarks(&doc)?;                   // 列出全文的书签（§12.13）
 compare::run(&old, &new, &compare::Options { author, date })?;   // 对比，不同写成修订（§12.9）
 clean::run(&doc, &clean::Options { .. })?;   // 清稿（§12.10）
-preview::diff(Some(&doc), &new_bytes)?;     // 逐段前后对照，新建时 old 是 None（§12.11）
+preview::diff(Some(&doc), &new_bytes)?;     // 逐段前后对照，新建时 old 是 None（§12.7）
 pages::pages(&bytes, stem, &PagesAsk { .. }, &pages::Local, &cancel)?;   // 页图：Printed { pages_total, pages, via, cached, images, next }（§12.6）
+// 别的写入口：comments::apply（§12.3）、revise::apply（§12.8）、math::edit::apply（§12.2）、refs::apply（§12.12）、
+// fill::apply（§12.14）、update::run（§12.16）；参数见各自的文档注释
 
 tools::toolkit()                            // engine_core::call::Toolkit<()>，命令行是仓库根的 engine（cli/）
 ```
@@ -76,7 +75,7 @@ tools::toolkit()                            // engine_core::call::Toolkit<()>，
 - `Error` 枚举，`kind()` 和错误种类同名，`Display` 一句中文（只带部件名，不带路径），解析器原话在 `detail()`，另有 `hint()`、`retry()`。
 - 从 Pith 搬来的模块（`package`、`xml`、`outline`、`plan`、`verify`、`spec`、`format`、`structure`、`verify_structure`、`checks`、`report`）名字和 JSON 字段不改，Pith 接入时只换路径。
 
-## 3. 中性文档模型（v0.3）
+## 3. 中性文档模型
 
 三处生成合成一份 `neutral::Doc`，App 交内容和样子，引擎写成 Word 认的 .docx（真样式、真列表编号、真目录域）。类型在 `src/neutral.rs`，JSON 写法在 `tools/schemas/neutral-doc.json`，写出在 `src/create.rs`，取舍见 `decisions/0007`。
 
@@ -111,7 +110,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **稳定编号 `key`**：engine-core `stable_id::assign` 按这一段的纯文字算，只在结构化数据里。
 - **`WordLoc`** = 容器（`Body`、`Table { table, row, col }`、`TextBox`、`Footnote`、`Endnote`、`Header`、`Footer`、`Comment`）+ `para` + `key` + `label`（「表格 2 第 3 行第 1 格（第 52 段）」）+ `chars`（段内第几个字，Unicode 字符，从 0 起）。find 的单元是「读」的一段，交给 engine-core 的 `Finder`。
 
-## 5. 润色写回（v0.3）
+## 5. 润色写回
 
 照 Pomelo `edit_docx`，取舍见 `decisions/0008`：
 
@@ -122,30 +121,32 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **写成修订**（1.2.0，`track: true`，`edit::apply_with`；取舍见 `decisions/0015`）：明说才写，不写和以前逐字节一样；文档自己开着修订（`w:trackRevisions`）而没写时提醒一句。写法照 Word：删掉的字 `w:del` + `w:delText`（原 run 属性），插入的字 `w:ins`（旁边的格式），一处替换先删后插，落在 run 中间就切开；粗斜下划线变了记 `w:rPrChange`、标题列表变了记 `w:pPrChange`（各自是 `rPr`、`pPr` 的最后一个子元素）；加段时第 N 段和前面几个新段的段落标记是插入的，最后一个新段带着 N 原来的段落标记；删段时 run 都包进 `w:del`、段落标记标删除，段落编号不变。作者默认 `Agent`（最长 60 字，转义，控制字符、制表符、换行拒绝），时间是现在的 UTC（库入口给的时间要是真实的日期和时刻）；`w:id` 比全文每个带 `w:id` 的元素都大。格子、脚注、页眉页脚照样只改字和粗斜下划线。不做：原来就带修订的段（先 `word_revise`）、表格前和文档末尾的段整段删（Word 删不掉那里的段落标记）、段末带分节符的段后面加段（拒绝以后分节符会挪位置）、注音这类套着的结构里的字、有字落在 `mc:AlternateContent` 这类结构里的段整段删。删段时空的 `<w:t/>` 一并改成 `w:delText`。写成修订的段下次 `word_edit` 改不了，结果里提醒。核对走另一条路（`verify_track`，只用 roxmltree）：「全部接受」每段的字和粗斜下划线是要改成的、标题列表用「读」读回比；「全部拒绝」的字、粗斜下划线、段数、段落属性是原文；改了的段以外逐字节一样，修订元素只多说好的几个，新 id 不重、作者时间对。
 - **带公式的段**（1.2.0，`decisions/0015`）：有字又有行内公式的段能改字。公式是段里不能动的一处、不占字：「读」的 marked 字里写成 `$LaTeX$` 放在原处，`plain` 里没有（find、字数照旧），`locked` 列出它（「公式」、`$…$`、前面有几个字）。求差时公式是一个不能跨过的记号：新文字里写了 `$…$` 的按记号（`math::tokens`）对上公式，一个 `$` 都没写的按公式两边的字对位：两边没改的字还挨着就放中间；公式两边各一个空格、新文字里合成了一个，公式留在原处、空格补回；别的（紧挨着的字删了或换了、段首段尾旁边换成标点、两个公式之间的字变了、中间插了字）拿不准，那一处不改，原因让模型把 `$…$` 写在该在的位置。`$…$` 里面原样比、不按 Markdown 解析；有公式的段写不了字面的 `$`（落单的 `$` 那一处不改）。删了、改了、挪了公式的那一处不改（原因指向 `word_math_edit`），别的照改；新加的段里不能写 `$…$`，有公式的段不整段删。核对另一条路读回每段公式的个数、LaTeX、前面有几个字。独立公式（`m:oMathPara`、单独成段、带编号的排法）、嵌入对象、公式不直接在段落下、段里本来就有 `$` 的，照旧整段不能改。写成修订时一样。
 
-## 6. 排版（v0.4）
+## 6. 排版
 
-- 从 Pith 原样搬：`spec`（规范，JSON 字段不改）、`format`（样式、页面、清冲突的直接格式、计划的样式映射、按文字认题注、受保护的分节）、`structure`（分区、页眉、页码、正文从奇数页起、三线表、脚注编号、标题紧跟）、`verify` / `verify_structure`（保真只放行该有的改动，规范逐项核对）、`checks`、`report`。**规范没写新补的五样时，排出的文件、报告、核对和 docx-engine 逐字节一样**（`format_baseline`、`real_format`），Pith 接入靠这条。
-- **新补五样**（`decisions/0009`、`0011`）：目录（`toc.rs`：有的按现在的标题更新，没有的在计划的位置生成，页码交给 Word 更新域）、编号公式（`equations.rs`：同一段的、编号在下一段的、表格排的；1.2.0 第 14 期加两个公式中间有字的、手打点线的，Word 自己的编号写法认出来不改，`decisions/0028`）、四线表、表注（`table_notes.rs`）、脚注分隔线。规范、计划只加可选字段；独立核对在 `verify_extras.rs`。
+- 从 Pith 原样搬：`spec`（规范，JSON 字段不改）、`format`（样式、页面、清冲突的直接格式、计划的样式映射、按文字认题注、受保护的分节）、`structure`（分区、页眉、页码、正文从奇数页起、三线表、脚注编号、标题紧跟）、`verify` / `verify_structure`（保真只放行该有的改动，规范逐项核对）、`checks`、`report`。**规范没写新补的五样、也没有目录（或目录里的标题不带自动编号）时，排出的文件、报告、核对和 docx-engine 逐字节一样**（`format_baseline`、`real_format`），Pith 接入靠这条。
+- **新补五样**（`decisions/0009`、`0011`）：目录（`toc.rs`：有的按现在的标题更新，没有的在计划的位置生成，页码交给 Word 更新域）、编号公式（`equations.rs`）、四线表、表注（`table_notes.rs`）、脚注分隔线。规范、计划只加可选字段；独立核对在 `verify_extras.rs`。
 - **改样式和页面**（`style.rs`，`decisions/0010`）：样式按内置名、显示名、别名、ID 找；清用这些样式的段落里冲突的直接格式；换方向时边距跟着纸转。
 - 不做：挪段落、算页码（交给 Word）、修订、批注、文本框里的版式。
 
-## 7. 全文字数（v0.4）
+### 6.1 排版遗留（1.2.0 第 14 期）
+
+- **编号公式**（`decisions/0028`）：认同一段的、编号在下一段的、表格排的，加两个公式中间有字的（每处最多 6 个字、没有句末标点和括号，照同一段的排法，中间的字原样，`equations_words`）、手打点线的（「…」「．」「.」「·」删掉换成制表符，`equations_leader` 记段号和删了几个字，核对只对这几段放行这几个字）。Word 自己的编号写法（独立公式里一个方程组、行末 `#` 后面是编号）认出来、一点不改，列在 `equations_native`；没写 `m:maxDist` 的提醒。借 Word 导出量过：编号贴版心右边、公式中线在版心中线上。
+- **目录**（`decisions/0029`）：几个正文目录（`TOC \o`）一起排，第一个的报告在 `toc`、别的在 `moreTocs`；简单域换成复杂域（`converted`）；中间的分节符放在链到同一个标题的那一条（`sectionBreaks`）；夹表格的、`\f`、`\b` 目录不动、提示里说；图表目录不动。条目照 Word 更新域后的写法写上标题的自动编号（`numbering.rs`，和字数共用；写不准的编号格式不写），跟制表符的段落加一个估好的靠左制表位。
+- **四线表合计线、脚注接续分隔线**（`decisions/0030`）：`structure.four_line_rule_pt`（默认 0.75，要和 `four_line_tables` 一起写）；写了 `footnote_separator` 时接续分隔线也改成同样粗、版心全宽的下边框，`continuation: false` 不动。
+- **摘要字数**（`0030`）：`word_check` 的 `abstract_zh_chars` 可写 `method`（`pith` 默认 / `word`），规范顶层的 `abstract_zh_chars_method` 排版不看、留给调用方。
+
+## 7. 全文字数
 
 `src/wordcount.rs`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差。规矩借本机 Word 实测（`decisions/0010`）：东亚字一个算一个，中西文共用的字看 run 上的东亚提示，破折号当空白，自动编号、公式、MACROBUTTON 算进去，东亚字体是 Times New Roman 的 run 里中文也连着算。摘要字数默认照旧用 Pith 的算法（排版报告要和 Pith 一样），`method: word` 时照这里的算法（`decisions/0030`）。自动编号怎么数在 `src/numbering.rs`（目录条目也用它，`decisions/0029`）。
 
-## 8. 迁移和回退
+## 8. 回退
 
-| 什么时候 | 做什么 | 怎么核对 |
-| --- | --- | --- |
-| v0.6 接 Pith | 排版 Agent、报告导出、正文读取、知识库读 Word 换成引擎；docx-engine 只留引文、宏、模板；Pith `CLAUDE.md` 规则 4 改成「润色直接改、不给前后对比」 | 排版 Agent 在真实论文上排出的文件和换之前逐字节一样；Word 插件、引文照常 |
-| v0.7 接 Pomelo | 换 `word.rs`、`articles/docx.rs`、`office.rs` 的 .doc | 柚子读、改、生成照常；见字如面导出在 Word 里和以前一样 |
-
-**回退**：引擎有问题，App 把 tag 改回上一版；接入本身有问题，装回 App 的上一版或 `git revert`。不在 App 里留新旧两套。
+引擎有问题，App 把 tag 改回上一版；接入本身有问题，装回 App 的上一版或 `git revert`。不在 App 里留新旧两套。两家这一期怎么接见 `docs/toolkit.md`「两家怎么接」，接入的先后见根 `ROADMAP.md`。
 
 ## 9. 样本和真实文件
 
-- **生成的样本**（feature `samples`，能提交）：从 Pith 搬的 `build`、`build_real_like`、`build_thesis_like`；润色样本 `build_polish`；中性文档 `neutral_doc` / `neutral_look` / `neutral_media`；新补五样 `build_extras`；字数规矩 `build_wordcount`。
-- **旧代码的对照**：`tests/fixtures/baseline/`（v0.2 读、v0.3 生成和润色、v0.4 排版）。
+- **生成的样本**（feature `samples`，能提交）：从 Pith 搬的 `build`、`build_real_like`、`build_thesis_like`；润色样本 `build_polish`；中性文档 `neutral_doc` / `neutral_look` / `neutral_media`；新补五样 `build_extras`；字数规矩 `build_wordcount`；1.2.0 各工具的样本在 `src/samples/`。
+- **旧代码的对照**：`tests/fixtures/baseline/`（读、生成和润色、排版各一份）。
 - **真实文件**（只在本机 `local/`，不进 Git）：Pith 的真实论文和规范副本（`local/real-thesis/`）、公开的论文模板和学位论文（`local/public/`，来源在 `SOURCES.md`）。批量核对标 `#[ignore]`，`ENGINE_WORD_REAL=local` 指过去，见 README。
 
 ## 10. Mac 专属
@@ -154,24 +155,30 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 | --- | --- | --- |
 | .doc（以及 .rtf、.odt）的文字 | 系统 `textutil`，60 秒时限 | 非 Mac 交 `Unsupported` |
 | Pages 的文字 | 借装着的 Pages 导出 .docx 再读（`decisions/0003`），120 秒时限 | 没装：`app_missing`；没给权限：`automation_denied` |
-| 页图（1.2.0 第 13 期） | 借装着的 Word 在 core 的槽位里导出 PDF（§12.6），再交 engine-pdf 画 | 没装 Word：系统快速查看的第一页缩略图；没给权限：`automation_denied` |
+| 页图 | 借装着的 Word 在 core 的槽位里导出 PDF（§12.6），再交 engine-pdf 画 | 没装 Word：系统快速查看的第一页缩略图；没给权限：`automation_denied` |
+| 更新目录、页码和域 | 借装着的 Word 在槽位里更新、存好，只把结果搬回原件（§12.16） | 没装 Word：`app_missing` |
 
 ## 11. 还没定的
 
-- Seeker 的简历模板填空归谁（v0.7）。
+做不做、怎么做都要站主定，已知局限见根 `ROADMAP.md`「已知局限」。
 
+- **公式编号和交叉引用**：`word_math_edit` 的编号是公式里的字（`\tag`），不进 `SEQ` 计数，和 `SEQ` 编号的公式混着会重号（只提醒）；`word_ref` 的交叉引用指不了公式。要改得把编号写成和前一个一样的域、给公式包书签，并借 Word 验。
+- **对比的格式差别**：只进清单，不写成 `w:rPrChange` / `w:pPrChange`；旧稿多的表格行不插回。要借 Word 验接受、拒绝后对不对。
+- **`word_update` 搬不了的**：目录块里夹的书签、批注范围、文本框，页眉页脚里每页不同的域，`HYPERLINK`。
+- **英文界面的 Word**：目录域 `\t` 写的是样式名，自定义样式在英文界面认不认没验。
 
-## 12. v0.5 草案
+## 12. 1.2.0 加的工具
 
-范围和分工见 `decisions/0013`，Phase 表见 `ROADMAP.md`。这里是接口的草案：实施时照这里写 `tools/*.json` 和 Rust 接口；要改草案的，在 `HANDOFF.md`「要本机 Claude 核对」里写清改了什么、为什么，不静默改。收尾时并进 §1、§2、§4–§7。
+1.2.0 第 8–15 期加的工具和共用的规矩；范围见根 `docs/decisions/0001`，各期的取舍见 `decisions/0014`–`0031`。
 
 ### 12.1 改文件的新工具共用的规矩
 
-共用代码在 `src/patch.rs`（Phase 1），四个改文件的工具都用它，不各写一份。
+共用代码在 `src/patch.rs`，各改文件的工具都用它，不各写一份。
 
-- **位置**：段落用 `para` + `starts_with`（这一段开头几个字，对不上报 `para_mismatch`，和 `word_edit` 一样）；表格用 `table`（全文第几个表格，和 `word_read` 的「表格 N」一样）；批注用 `id`（`word_comment` 列出的）；图片、公式用 `index`（`word_outline`、`word_math` 列出的全文第几个）。
+- **位置**：段落用 `para` + `starts_with`（这一段开头几个字，对不上报 `para_mismatch`，和 `word_edit` 一样）；别的对象用「X N」的 N，字段名就是 X：表格 `table`、图片 `image`、公式 `math`、批注 `comment`、脚注 `note`、超链接 `link`（全文第几个，从 `word_outline`、`word_read`、`word_math` 拿）。改、删已有对象的可加 `was` 核对（批注、脚注写开头几个字，公式写 LaTeX 开头一截，表格写表题或第一行某格的开头，图片写图题或替代文字的开头；`word_table` 的 `delete` 必写），对不上就拒绝。
+- **参数只收用得上的**（`src/op_fields.rs`）：`ops` 每项只收这种 op 用得上的字段，多写的、写错名字的、别的 op 才用的报 `bad_args`，并说对的写法。
 - **一次调用的几处改动都按改之前的文档定位**；同一个对象上互相打架的（删了一行又在它后面加行、删了一条批注又回复它）整次报 `bad_range`。
-- **一处不行，别的照做**：结果里 `changed`、`rejected`（每处 `op`、`why`），全不行时报第一处的错误种类（同 `word_edit`）。
+- **一处不行，别的照做**：结果里 `changed`、`rejected`（每处 `op` 是 `ops` 里的下标、`what` 是哪一种、`kind`、`why`），全不行时报第一处的错误种类（同 `word_edit`）。
 - **段落编号会变的**（加删段、表格加删行）：`text` 里写「第 N 段以后的编号 +k」，建议接着改之前重新读。
 - **写出前核对**（`patch::verify_change`）：用「读」把新文件读回来，说好的段可以变、加、删，其余每段一字不差；说好的部件以外逐字节一样；改到的部件里域代码、修订、书签没少（照 `edit.rs` 的 `story_of`）。核对不过报 `verify_failed`，不交文件。
 - **新 id**（批注 `w:id`、`docPr id`、`w14:paraId`、`w16cid:durableId`、书签）不和已有的重；新部件补关系和内容类型；没人引用的媒体部件删掉。
@@ -190,7 +197,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **自查**（`math::compile`）：树写成 OMML 再用读的那条路读回 LaTeX，和树自己写出的按记号比（空白、可省的花括号不算）；对不上、读回有读不准的报 `bad_latex`。结果里给的是读回的 LaTeX。查得出：写出的 XML 不合格、读不出的元素和符号、两边在 LaTeX 记号上看得出的结构不一致。查不出：只在 OMML 里不同的（上下限的位置、`latex_write` 不写的样式）、解析本身认错的（两边用同一棵树）、Word 里显示的样子；后两样靠 `tests/math_write.rs` 的用例表和骨架断言、借本机 Word 打开（`tests/word_app.rs` 的 `word_opens_written_formulas`）。
 - **`word_read`**：段说明里的「公式」写成「公式 `$…$`」（长了截断，提示用 `word_math`）；段的纯文字不变，带公式的段 `word_edit` 不改。
 
-**`word_math`**（只读）：`file`、`paras`（只列这些正文段里的）、`from`、`max`（默认 200，最多 2000；超了给 `next`）。`text` 每个一行「公式 3（第 52 段，独立，编号（2.1））：`$…$`」；`data.items`：`index`、`para`、`container`、`display`、`latex`、`number`、`unsure`、`kind`（`omml` / `ole`）。
+**`word_math`**（只读）：`file`、`paras`（只列这些正文段里的）、`from`、`max`（默认 200，最多 2000；超了给 `next`）。`text` 每个一行「公式 3（第 52 段，独立，编号（2.1））：`$…$`」；编号也认中间有字的、手打点线的（和排版认的一样，`word_math_edit` 也能改它们）；`data.items`：`index`、`para`、`container`、`display`、`latex`、`number`、`unsure`、`kind`（`omml` / `ole`）。
 
 **`word_math_edit`**（改，`src/math/edit.rs`）：`file`、`ops`、`name`。位置都按改之前的文档算；一处不行别的照做（`changed`、`rejected`）；同一个公式上两处改动、两处改到同一块字节整次报 `bad_range`。
 
@@ -198,9 +205,9 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 | --- | --- | --- |
 | `insert`（独立） | `para`、`starts_with`、`latex`、`number`（可选） | `starts_with` 一定要写：只有公式、没有字的段写空字符串，有字的段不能留空。在这一段后面加一个独立公式段（`m:oMathPara`，样式跟着前一段，标题、列表不跟，缩进 0）。带 `number` 的写成 Word 自己的编号（站主 2026-12-08 定，见 `decisions/0014`）：公式写成一行方程组（`m:eqArr`，带 `m:maxDist`），行末 `#` 后面是编号，编号是普通的字（不是域）：半角括号里只有数字和点的（`(3.2)`）写成公式里的括号，读回 `\tag{3.2}`；全角括号、带「式」、带字母、带连字符的（`(2-1)`，免得连字符排成减号）照原样当正文字，读回 `\tag*{（3.2）}`（`math::tag_latex`）；两种读回的编号都和写进去的一样。`number` 写 `auto` 时照前一个编号公式接着编（隔了一级标题章号往上加、序号从 1 起，并提醒）；「前一个」按这一批改完以后算：这一批删掉的不算，改了编号的按新编号。表格格子里不排编号；段落标记隐藏的公式段后面不加段。这一段带分节符时新段落在下一节，并提醒（和 `word_edit` 加段一样） |
 | `insert`（行内） | `para`、`starts_with`、`latex`、`display: false`、`after` 或 `before`、`occurrence` | 插在段里这几个字的后面或前面（原样的字，第几处），都不写放在段末（段里所有东西的后面，原有的公式也在它前面）；落在 run 中间就切开，两半照抄 run 属性（`patch::put_at`）；引文、域、内容控件里面不插；独立公式和它的编号那一段里不插（多一个公式，v0.4 的编号排法就认不出了） |
-| `replace` | `index`、`was`、`latex` | 换掉这个公式的 `m:oMath`；独立、行内、编号照原来的；原来写在公式里的 `\tag` 新的没写就照旧带上；原来的编号是公式外面的字（v0.4 的排法）时只换 `m:oMath`、段落别的不动，新的不能带 `\tag`（会出两个编号，改编号用 `number`） |
-| `delete` | `index`、`was` | 行内的只去掉公式；独立公式整段删，编号在紧挨着的下一段的两段一起删（隔着表格、在另一个容器里的不算，拒绝）；段里有书签、批注、分节符，或删了会让格子空掉、两张表格连起来、正文以表格结尾的，留一个空段；编号在公式里（`#`）的就是这一段，整段删；表格排的编号公式拒绝 |
-| `number` | `index`、`was`、`number` | 改已有公式的编号：写在公式里的（最外层方程组一行里 `#` 后面，整个公式只有一处）只换 `#` 后面那一截，公式别的字节不动；公式外面的字（同一段、紧挨着的下一段、表格另一格）改那几个字；编号是域的、几行各带编号的拒绝 |
+| `replace` | `math`、`was`、`latex` | 换掉这个公式的 `m:oMath`；独立、行内、编号照原来的；原来写在公式里的 `\tag` 新的没写就照旧带上；原来的编号是公式外面的字（排版认的旧排法）时只换 `m:oMath`、段落别的不动，新的不能带 `\tag`（会出两个编号，改编号用 `number`） |
+| `delete` | `math`、`was` | 行内的只去掉公式；独立公式整段删，编号在紧挨着的下一段的两段一起删（隔着表格、在另一个容器里的不算，拒绝）；段里有书签、批注、分节符，或删了会让格子空掉、两张表格连起来、正文以表格结尾的，留一个空段；编号在公式里（`#`）的就是这一段，整段删；表格排的编号公式拒绝 |
+| `number` | `math`、`was`、`number` | 改已有公式的编号：写在公式里的（最外层方程组一行里 `#` 后面，整个公式只有一处）只换 `#` 后面那一截，公式别的字节不动；公式外面的字（同一段、紧挨着的下一段、表格另一格）改那几个字；编号是域的、几行各带编号的拒绝 |
 
 - `was` 是这个公式现在的 LaTeX 的开头一截，按记号比，对不上报 `para_mismatch`。`latex` 两头的 `$`、`$$`、`\[ \]`、`\( \)` 去掉再认。
 - **不改的**（`not_editable`）：嵌入对象；文本框（连它的兼容副本，两份要一起改）、内容控件、页眉页脚、脚注里的；带修订的段和公式（`w:ins`、`w:del`、移动、`w:pPrChange`、`w:rPrChange`：「读」的优先级里公式盖过修订，所以这里自己查）；夹着书签、超链接的。`m:oMath` 里是空的壳不算公式。
@@ -215,7 +222,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 1.2.0 第 9 期写定，取舍见 `decisions/0016`。列批注并进 `word_read`，`word_comment` 只管改（不给 `ops` 报 `bad_args`）。
 
 - **`word_read` 的批注一节**：有线程信息（`commentsExtended.xml`）的文档，每条批注第一段的说明在「作者，批在第 N 段「…」」后面补日期（`w:date` 的年月日）、「已解决」（`w15:done="1"`）、「回复批注 K」（`w15:paraIdParent` 指到的那条）；`Para` 多 `resolved`、`reply_to`（只有带线程的批注写进 JSON）。原批注按 comments.xml 里的先后列，它的回复（回复的回复也算）按文件里的先后紧跟在后面。「批注 N」的编号：正文里引用的按出现的先后；正文里没引用的（只在脚注、页眉里引用，或哪儿都没引用）按 comments.xml 里的先后接着正文的最大编号往后编，不重号。「读」和 `word_comment` 一样按 `document.xml.rels` 的关系找批注部件，关系里没有才用默认名。没有 `commentsExtended.xml` 的老文档读出来和以前一样（连日期也不加）。
-- **部件**：`comments.xml`、`commentsExtended.xml`（`w15:commentEx`：`paraId`、`paraIdParent`、`done`）、`commentsIds.xml`（`w16cid:durableId`）、`commentsExtensible.xml`（`w16cex:dateUtc`）、`people.xml`（`w15:person`），靠批注最后一段的 `w14:paraId` 连上。部件名照 `document.xml.rels` 的关系，没有用默认名。`comments.xml`、`commentsExtended.xml` 缺了就新建（补内容类型、关系）；后三个文档里本来有才跟着加删（加批注各加一行，删时 commentsIds、commentsExtensible 各删一行；people 只加不删，作者别的批注可能还用），没有不建。已有的部件按原字节只加、删自己那几行。
+- **部件**：`comments.xml`、`commentsExtended.xml`（`w15:commentEx`：`paraId`、`paraIdParent`、`done`）、`commentsIds.xml`（`w16cid:durableId`）、`commentsExtensible.xml`（`w16cex:dateUtc`）、`people.xml`（`w15:person`），靠批注最后一段的 `w14:paraId` 连上。部件名照 `document.xml.rels` 的关系，没有用默认名。`comments.xml`、`commentsExtended.xml` 缺了就新建（补内容类型、关系），部件在、关系没写的补上关系和内容类型；后三个文档里本来有才跟着加删（加批注各加一行，删时 commentsIds、commentsExtensible 各删一行；people 只加不删，作者别的批注可能还用），没有不建。已有的部件按原字节只加、删自己那几行。
 - **老式批注**（只有 `comments.xml`）：回复、标解决时给原批注最后一段补 `w14:paraId`（根上没声明 `w14` 就在根上声明），在 `commentsExtended.xml` 补它一行。新加的批注每段都带 `w14:paraId`，都在 `commentsExtended.xml` 里有一行。
 - **正文里**：`commentRangeStart`、`commentRangeEnd` 包住批的字（落在 run 中间用 `patch::put_at` 切开），终点后面跟 `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference/></w:r>`。整段：起点在段落属性后面，终点在段末。回复的起点紧跟原批注的起点，终点和引用 run 紧跟原批注的引用 run；原批注没有起止的回复只有引用 run。批注里的段：`CommentText` 段落样式、第一段开头一个带 `annotationRef` 的 run。样式按名字（annotation text、annotation reference）或 id（CommentText、CommentReference）找，文档里没有就不写样式引用、不往 `styles.xml` 加。
 - **作者、日期**：参数 `author`（默认 `Agent`，App 按工具名覆盖，最长 60 字），`w:initials` 取第一个字；`w:date` 是现在的 UTC 时间（`2026-12-08T03:04:05Z`，从 `SystemTime` 换算，不用日期库）。库入口 `comments::apply(doc, ops, &Stamp { author, date })`，测试传固定的。
@@ -238,19 +245,19 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 | `ops` 每项 | 字段 |
 | --- | --- |
-| `insert_rows` | `table`、`after`（第几行后面，0 = 最前）、`rows`（每行各格的字） |
+| `insert_rows` | `table`、`after_row`（第几行后面，0 = 最前）、`rows`（每行各格的字） |
 | `delete_rows` | `table`、`which`（第几行，可以几行） |
-| `insert_columns` | `table`、`after`（按列宽表的列，0 = 最左）、`texts`（每行一格的字，可不写）、`width_cm` |
+| `insert_columns` | `table`、`after_col`（按列宽表的列，0 = 最左）、`texts`（每行一格的字，可不写）、`width_cm` |
 | `delete_columns` | `table`、`which`（按列宽表的列） |
 | `set_cells` | `table`、`cells`（每项 `row`、`col`、`text`，`was` 可选） |
 | `create` | `para`、`starts_with`、`head`、`rows`、`look`（`three_line` 默认、`grid`、`plain`、文档里的表格样式名）、`widths_cm`、`caption`、`caption_style` |
 | `delete` | `table`、`was`（表题或第一行某一格的开头） |
 
-- **定位**：`table` 是 `word_read` 的「表格 N」，行、格从 1 起；几处都按改之前的文档算，同一张表上的一起写（没动的行、格照抄原字节）。
+- **定位**：`table` 是 `word_outline`（每行带表题）或 `word_read` 的「表格 N」，行、格从 1 起；`create` 以外各项可加 `was`（表题或第一行某格的开头），`delete` 必写；几处都按改之前的文档算，同一张表上的一起写（没动的行、格照抄原字节）。
 - **新行、新列**照相邻的抄（去掉合并、修订、列表编号）；加列总宽不变、别的列按比例让；格子里写纯文字。
-- **线**：画在格子上的三线表，换了第一、最后一行时顶线、底线跟着挪；线在表格或样式上的不管。
+- **线**：画在格子上的三线表，换了第一、最后一行时顶线、底线跟着挪（两行的、三条线一样粗的也认）；线在表格或样式上的不管。
 - **不做的**：切开合并格的、文本框里的、有修订的表格（`not_editable`）；格子里有公式、图片、域、批注这类的不整格换字；打架的整次 `bad_range`。不写成修订。
-- **新表格**的表题由 `caption::build` 写（§12.12）；`delete` 连正上方的表题一起删。
+- **新表格**的表题由 `caption::build` 写（§12.11）；`delete` 连正上方的表题一起删。
 - **核对**：`patch::verify_change`，再用 roxmltree 逐张比表格的行列数、每格的字、每行格数和列宽表、三线表的线。不过报 `verify_failed`。
 
 ### 12.5 图片：`word_outline` 列出、`word_image` 换插删（`src/images/`、`src/tool_image.rs`）
@@ -258,7 +265,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 1.2.0 第 11 期，细则见 `decisions/0021`。
 
 - **列出**（`images::list`，进 `word_outline`）：DrawingML 的嵌入、浮动图和旧式 VML 图，按「读」的部件顺序编「图片 N」；每张给 `index`、`para`、`container`、`label`、`kind`、`width_cm` / `height_cm`、`pixels`、`format`、`alt`、`linked`、`part`、`shared`、`caption`、`fixed`。图表、SmartArt、嵌入对象只报个数。没有图片的文档 `word_outline` 的结果和以前一样。
-- **`word_image`**：`ops` 每项 `replace`（`index`、`src`、`fit`：`box` 默认 / `width` / `original`、`width_cm`、`alt`）、`insert`（`para`、`starts_with`、`src`、`width_cm`、`alt`、`caption`、`caption_style`）、`delete`（`index`、`with_caption` 默认 `true`）。不给 `ops` 报 `bad_args`。
+- **`word_image`**：`ops` 每项 `replace`（`image`、`was`、`src`、`fit`：`box` 默认 / `width` / `original`、`width_cm`、`alt`）、`insert`（`para`、`starts_with`、`src`、`width_cm`、`alt`、`caption`、`caption_style`）、`delete`（`image`、`was`、`with_caption` 默认 `true`）。不给 `ops` 报 `bad_args`。
 - **新图**只收 PNG、JPEG、GIF，最大 50 MB（读文件头拿像素和 DPI，不引图像库），别的报 `bad_image`；`src` 经 `Ctx.files` 读。
 - **换**：新建媒体部件，旧的没人用了删、共用的留着；原来的裁剪、调色去掉并提醒。**插**：只在正文和表格格子的段后面，新起一段嵌入式、居中，宽过版心缩到版心。**删**：段里只剩这张图连段删，紧跟的图题一起删。
 - **不改的**：链接的外部图、VML、组合图形里的、带修订的段（`not_editable`）。不写成修订。
@@ -285,17 +292,14 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 结果：附件是页图（「文件名-页码.jpg」）；`text`「一共 12 页，这是第 2–4 页（借 Word 导出）」；`data`：`pages_total`、`pages`、`via`（`word` / `quicklook`）、`cached`、`images`（`page`、`format`、`width`、`height`、`attachment`），没交完时 `next`（`pages`）。错误：`not_docx`、`damaged`、`locked`、`bad_range`、`app_missing`（没装 Word 又要第 2 页以后的，或快速查看也不行）、`automation_denied`（没给 App 控制 Word 的权限）、`word_busy`、`word_stuck`、`word_failed`（和 Excel 的 `excel_*` 对应）、`unsupported`（非 Mac）。
 
-### 12.7 v0.4 留下的排版问题
+### 12.7 逐段对照和 `check_only`（`src/preview.rs`）
 
-规范、计划只加可选字段；**规范没写新字段时和 Pith 逐字节一样**（`format_baseline`、`real_format` 照过）。
+1.2.0 第 10 期，细则见 `decisions/0019`；`op`、`index`、`follow` 是第 15 期加的（`decisions/0031`，`src/origin.rs`）。
 
-- **编号公式**：做了，见 `decisions/0028`。两个公式中间有字的（`Kind::Words`：段以公式开头、以编号结尾，公式和公式中间每处去掉空白最多 6 个字、没有句末标点和括号、不夹制表符；照同一段的排法排，中间的字和它前后的空白原样，`StructReport.equations_words`）；手打点线的（`Kind::Leader`：公式和编号之间只有「…」「．」「.」「·」和空白：删掉、换成制表符，`equations_leader` 记段落编号和删了几个字；保真核对只对这几段放行这四个字，`verify::Mask.dots`）；Word 自己的编号写法（`Kind::Native`：独立公式里只有一个方程组，行末 `#` 后面是编号）认出来、一点不改，列在 `equations_native`（不在 `equations` 里），核对排版前后独立公式一模一样，没写 `m:maxDist` 的提醒。借 Word 导出 PDF 量过：编号右边贴版心右边、公式中线在版心中线上（`word_lays_out_numbered_equations`）。
-- **目录**：做了，见 `decisions/0029`。几个正文目录（`TOC \o`）一起排：条目一起挑、从后往前换，第一个的报告在 `toc`、别的在 `moreTocs`；简单域（`w:fldSimple`）换成复杂域（`converted`）；
-  中间的分节符放在链到同一个标题的那一条（`sectionBreaks`）；夹表格的、收 TC 域（`\f`）的、只收书签里的（`\b`）不动、提示里说；图表目录不动。
-- **目录条目写上标题的自动编号**：做了，见 `decisions/0029`。编号在 `numbering.rs`（从 `wordcount.rs` 抽出来，两边共用）；条目照 Word 更新域后的写法：编号去掉尾巴上的空格，
-  跟制表符的写制表符（段落加一个估好的靠左制表位），别的写一个空格，再接标题的字；写不准的编号格式不写。借 Word 更新一遍，15 份样本 482 条的字一样。
-- **四线表合计线**（做了，见 `decisions/0030`）：`structure.four_line_rule_pt`（可选，默认 0.75，要和 `four_line_tables` 一起写），合计行上边、倒数第二行下边都写这个粗细，栏目线照旧 0.75；`check_table` 分开认栏目线和合计线。**脚注接续分隔线**（做了，见 `0030`）：写了 `footnote_separator` 时，接续分隔线也去掉 Word 的线、改成下边框、同样粗细、版心全宽（右缩进 0）；`continuation: false` 不动；核对多一项「脚注接续分隔线」。
-- **摘要字数**（做了，见 `0030`）：`word_check` 的 `abstract_zh_chars` 加可选 `method`（`pith` 默认 / `word`，`checks::run_with`；`word` 用同一批段落、按 `wordcount::paragraphs` 加起来）；规范顶层的 `abstract_zh_chars_method` 同样可选，排版不看，调用方照它数；默认不变，v0.6 接 Pith 时再定。
+- **每个写工具都给**：改之前和新文件各整份读一遍，按容器分组、对齐，每个变了的段一条 `preview::Item`（`kind`：changed / added / deleted；`para`、`old_para`、`container`、`label`、`before`、`after`、`note`）。`data.items` 最多 200 条（多了 `items_more`），文字末尾「逐段对照」列前 20 条。样式的定义、页面、字体字号这类不在段里的格式不在对照里。
+- **属于请求里哪一项**：每条带 `op`、`index`（那一项的 op 和下标；整次一项的工具是固定的词、0），跟着变的（重算的题注编号、交叉引用、脚注号）`follow: true`，挂在文档里前一条点名的项上。每项说成改之前文档里的几处（正文第几段到第几段、某条脚注或批注、某种页眉页脚），每条按它在改之前文档里的位置对给第一个点着它的项。条目按文档顺序；字没变的改动（换图、只改格式）没有条目。App 怎么用见 `docs/toolkit.md`「确认卡片」。
+- **收尾都走 `preview::deliver`**；`word_compare` 例外：它的 `items` 是改动清单本身，不封顶、没有 `items_more`，`kind` 多 `format`、`unmarked`，`op` 是 `compare`。
+- **`check_only: true`**：照样生成、照样核对（不过照样报 `verify_failed`），不交文件；`data` 没有 `bytes`、有 `check_only: true`，文字开头「只预览「x.docx」，没交文件：」。
 
 ### 12.8 修订：读、`word_revise`（`src/revisions.rs`、`src/revise.rs`、`src/verify_revisions.rs`）
 
@@ -318,10 +322,10 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 | `file` | |
 | `accept`、`reject` | 修订编号的数组 |
 | `all` | `accept` / `reject`：其余全部接受或拒绝；点名的照点名 |
-| `author`、`paras` | 配合 `all` 筛：只动这个人的、只动这几段里的（`find::paras` 的写法；脚注尾注里的按引用它的段，页眉页脚里的不算） |
+| `only_author`、`paras` | 配合 `all` 筛：只动这个人的、只动这几段里的（`find::paras` 的写法；脚注尾注里的按引用它的段，页眉页脚里的不算） |
 | `name` | |
 
-三样都没给、同一条又接受又拒绝、`author` / `paras` 没配 `all` 报 `bad_args`；编号超出的那一条 `bad_range`（别的照做），筛完一条都没有报 `bad_range`（写出文档里的作者）；文档没有修订报 `no_revisions`。
+三样都没给、同一条又接受又拒绝、`only_author` / `paras` 没配 `all` 报 `bad_args`；编号超出的那一条 `bad_range`（别的照做），筛完一条都没有报 `bad_range`（写出文档里的作者）；文档没有修订报 `no_revisions`。
 
 - **怎么做**（照 Word）：插入接受去壳、拒绝连字删；删除接受连字删、拒绝去壳并把 `w:delText` → `w:t`、`w:delInstrText` → `w:instrText`；移动的移走当删除、移到当插入，两头的范围标记一起去掉，点了一头就带上另一头（`changed[].with`），一头接受一头拒绝两头都不做（`bad_range`）。段落标记删除的接受、插入的拒绝是并段：并出来的段用后一段的段落属性和 `w:p` 开始标签，前一段的字接在前面，两段之间的书签这类标记放在接缝处；碰到段末分节符、后面是表格或别的块、格子或部件的最后一段，这一条不做。格式修订接受去掉 `*PrChange`；拒绝把里面存的旧属性换回来（`rPr` 里的段落标记修订、`pPr` 里的 `rPr` 和 `sectPr`、`trPr` 里的行标记、`sectPr` 里的页眉页脚引用照留）；`numberingChange` 只存了旧编号的样子，拒绝不做；`tcPrChange` 的格子还有格子修订时拒绝不做。行的插入拒绝、删除接受删掉这一行，表格的行删光了连表格一起删；套在格子里的表格、行里有批注、行里有上下合并的格子不做。格子修订、文本框里的、公式 run 属性里的标记都不做（`not_editable`）。
 - **会带走别的修订的不做**（`not_editable`，原因写明要一起处理哪几条；一起点到了就照做）：并段时前一段段落标记上还有别的修订（`pPrChange`、段落标记的 `rPrChange`、别人的段落标记修订）；要拿掉的字、要删的行里嵌着别人的修订；拒绝格式修订时同一层属性里还有别的修订；删最后一行会连表格一起删、而前一段段落标记上或表格属性上还有没一起做的修订。外层修订里面的都拿掉以后空了，整个去掉、不算进还剩几条。
@@ -349,64 +353,56 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 - **各项**：`revisions`（`accept` 默认、`reject`、`keep`）、`comments`、`hidden`、`properties`（默认都做）、`title`（默认不清）、`personal`（默认开 Word 的「存盘时去掉个人信息」，不能单独用）；全关报 `bad_args`。
 - **先修订、后别的**：修订走 `revise` 的全部接受或拒绝，做不了的照实列出、留在文件里；后几步在修订以后的文件上做，段落编号报改之前的。
-- **批注**全删（连回复和附属部件）；**隐藏文字**整个 run 去掉，整段都是隐藏字的段删掉（几种位置留成空段），段落标记上的隐藏只去掉隐藏、不并段；域、公式、文本框、修订里的隐藏字不动。**属性**清作者、最后修改者、公司、经理、模板路径、自定义属性这些，`was` 报原来的值。
+- **批注**全删（连回复和附属部件）；**隐藏文字**整个 run 去掉（直接写的、字符样式上的，字符样式没写时再看段落样式；段落样式带隐藏、整段删不了的，段落标记留着并提醒），整段都是隐藏字的段删掉（几种位置留成空段），段落标记上的隐藏只去掉隐藏、不并段；域、公式、文本框、修订里的隐藏字不动。**属性**清作者、最后修改者、公司、经理、模板路径、自定义属性这些，`was` 报原来的值。
 - **本来就干净**：`clean: true`，不交文件。
 - **核对**（`verify_clean`，另一条路）：接受、拒绝两种看法跳过隐藏文字以后每段的字一样；不剩批注；属性清空；说好的部件以外逐字节一样。不过报 `verify_failed`。
 
-### 12.11 逐段对照和 `check_only`（`src/preview.rs`）
-
-1.2.0 第 10 期，细则见 `decisions/0019`。
-
-- **每个写工具都给**：改之前和新文件各整份读一遍，按容器分组、对齐，每个变了的段一条 `preview::Item`（`kind`：changed / added / deleted；`para`、`old_para`、`container`、`label`、`before`、`after`、`note`）。`data.items` 最多 200 条（多了 `items_more`），文字末尾「逐段对照」列前 20 条。样式的定义、页面、字体字号这类不在段里的格式不在对照里。
-- **收尾都走 `preview::deliver`**；`word_compare` 例外，它的改动清单就是对照，只照这里换 `check_only` 的说法。
-- **`check_only: true`**：照样生成、照样核对（不过照样报 `verify_failed`），不交文件；`data` 没有 `bytes`、有 `check_only: true`，文字开头「只预览「x.docx」，没交文件：」。
-
-### 12.12 题注（`src/caption.rs`）
+### 12.11 题注（`src/caption.rs`）
 
 1.2.0 第 11 期，`word_table` 的表题、`word_image` 的图题共用，细则见 `decisions/0020`。
 
 - **认**（`scan`）：按文字认「图 3-2」「表 1.1」「Figure 2」这类短段（规矩同 `checks` 的图表按章编号），另认带 `SEQ` 域的段。
 - **写**（`build`）：照最近的同类题注（先前面、再后面、再另一类）抄标签、空格、章号和分隔符；那一个是 `SEQ` 域就写域（只换标识，结果填上数好的编号），是普通字就写普通字；一个都没有写「表 N」「图 N」加 `SEQ` 域。章号先看本章已有的题注，再看标题的自动编号、标题的字。样式：给的、已有题注的、「题注」，都没有就提醒。
-- **插在中间**：`SEQ` 的由工具写好以后重算（§12.15），不提醒；普通字的不改，提醒没顺延、要用 `word_edit` 改。新题注读回要认得出是题注（核对的一部分）。
+- **插在中间**：`SEQ` 的由工具写好以后重算（§12.13），不提醒；普通字的不改，提醒没顺延、要用 `word_edit` 改。新题注读回要认得出是题注（核对的一部分）。
 
-### 12.13 照模板填：`word_fill`（`src/fill/`、`src/tool_fill.rs`）
+### 12.12 题注、书签、交叉引用、超链接：`word_ref`（`src/refs/`、`src/tool_ref.rs`）
+
+1.2.0 第 12 期，细则见 `decisions/0025`。
+
+- **`ops`** 每项一种：`add_caption`（`table` 或 `image`、`title`，可加 `label`、`position`、`caption_style`）、`delete_caption`（`para`、`starts_with`）、`add_bookmark`（`para`、`starts_with`、`bookmark`，可加 `quote`、`occurrence`）、`delete_bookmark`（`bookmark`）、`add_cross_ref`（`para`、`starts_with`、`to`、`show`，可加 `after` / `before`、`occurrence`、`hyperlink`）、`add_link`（`para`、`starts_with`、`quote`、`url` 或 `bookmark`，可加 `occurrence`、`tooltip`）、`edit_link`（`link`，改 `url`、`bookmark`、`text`、`tooltip`）、`delete_link`（`link`，可加 `keep_text`；`link` 是 `word_outline` 的「超链接 N」）。`quote` 是段里原样的字，`edit_link` 的 `text` 是链接换成的新字；`add_link`、`edit_link` 的 `bookmark` 是链到的书签。
+- **题注**交给 `caption::build_in`（§12.11），**交叉引用**照 Word：题注的「标签+编号」外包隐藏书签 `_Ref…`（已有就用），插 `REF`；书签插 `REF`；脚注的引用外包隐藏书签，插 `NOTEREF`；上方下方 `REF \p`、页码 `PAGEREF`（先写「?」）。插完、删完重算全文（§12.13）。**超链接**套「超链接」字符样式，没有就补；网址加外部关系，没人用的旧关系去掉。
+- 只改正文和表格格子里的段；文本框、页眉页脚、脚注、有修订、内容控件里的 `not_editable`，打架的整次 `bad_range`。
+- **列出**归 `word_outline`（`refs::outline_sections`）：「题注」「书签」（隐藏的只给个数）「交叉引用」「超链接」，没有的不列。
+- **核对**：`patch::verify_change`，重算以后再走 `refs/check.rs`（`refs/walk.rs` 另读一遍）：去掉域以后每段的字，书签成对不重，新引用指着在的书签、结果等于书签里的字 / 上方下方 / 自己数的号，新 `SEQ` 的号，超链接的字和目标、外部关系，别的部件逐字节一样。不过报 `verify_failed`。
+
+### 12.13 域重算（`src/fields/`）
+
+1.2.0 第 12 期，细则见 `decisions/0024`。
+
+- **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
+- **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
+- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，`word_note` 加删了被 `NOTEREF` 指着的脚注，`word_fill` 填了带域的文档，`word_ref` 每次，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒用 `word_update` 借 Word 更新（§12.16）。
+- **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
+
+### 12.14 照模板填：`word_fill`（`src/fill/`、`src/tool_fill.rs`）
 
 1.2.0 第 12 期，细则见 `decisions/0022`。两种填法一次给一种。
 
 - **`values`**：`{{key}}`、`{{a.b}}` 换成值（正文、表格、页眉页脚、脚注尾注、文本框连兼容副本；拆在几个 run 里也认得，格式照第一个字，`\n`、`\t` 写成换行、制表符）。区块 `{{#key}}…{{/key}}` 按数组重复、真的出一次、空的去掉，`{{^key}}` 反过来；在一段里、跨几段（标记在段的开头或结尾，只有标记的段跟着去掉）、在表格里按行重复，能套，找不到的 key 往外层找。复制出来的段 id 换新、书签去掉；要重复的区块里有脚注批注拒绝。内容控件按 tag、再按标题对上：纯文本、富文本、复选框、下拉（要在列表里）、组合框、日期（照 `dateFormat` 显示）、重复区。没给值的原样留着（`unfilled`）或 `missing: empty` 填成空的；给了没用上的列在 `unused`。
 - **`lines`**：把正文 `replace`（默认整个正文）换成一串行，每行照模板第 `like` 段写：段落属性、每列第一个字的格式（`\t` 分列）、`**粗**` 用粗体的格式、开头的项目符号。范围里有表格、图片、内容控件、域、脚注批注、修订、中间的分节符拒绝；最后一段的分节属性留在新的最后一段。
 - **核对**：`values` 走 `fill/check.rs`（roxmltree）：别的部件逐字节一样、不剩该填的标记、值读得回来、内容控件读回来对、模板以外的段一字不差；`lines` 走 `patch::verify_change` 再看新段的样式和分节。
-- **域**：核对过了、文档里有域时重算全文（`fields::after_edit`，§12.15），区块重复出来的 `SEQ` 题注接着编号，结果列出改了的域（`data.fields`）。
+- **域**：核对过了、文档里有域时重算全文（`fields::after_edit`，§12.13），区块重复出来的 `SEQ` 题注接着编号，结果列出改了的域（`data.fields`）。
 
-### 12.14 脚注、尾注：`word_note`（`src/notes/`、`src/tool_note.rs`）
+### 12.15 脚注、尾注：`word_note`（`src/notes/`、`src/tool_note.rs`）
 
 1.2.0 第 12 期，细则见 `decisions/0023`。
 
-- **`ops`** 每项 `add`（`para`、`starts_with`、`text`，可加 `after` / `before`、`occurrence`）、`edit`（`note`、`text`、`was`）、`delete`（`note`、`was`）；`kind` 是 `footnote`（默认）或 `endnote`。`note` 是 `word_read` 的「脚注 N」，结果另给 Word 显示的号 `shown`（跳过自定义标记，照编号格式写）。
+- **`ops`** 每项 `add`（`para`、`starts_with`、`text`，可加 `after` / `before`、`occurrence`）、`edit`（`note`、`text`、`was`）、`delete`（`note`、`was`）；`in` 是 `footnote`（默认）或 `endnote`。`note` 是 `word_read` 的「脚注 N」，结果另给 Word 显示的号 `shown`（跳过自定义标记，照编号格式写）。
 - **加**在正文和表格格子的段里，照第一条脚注的格式写；没有部件、样式、`footnotePr` 就补上。**改**整条换字；**删**连正文里的引用 run。文本框、内容控件、有修订的不改（`not_editable`），打架的整次 `bad_range`。不写成修订。
-- **`NOTEREF`**：加删了脚注、文档里有 `NOTEREF` 时，两层核对过了再重算全文（`fields::after_edit`，§12.15），结果列出改了的域（`data.fields`）。
+- **`NOTEREF`**：加删了脚注、文档里有 `NOTEREF` 时，两层核对过了再重算全文（`fields::after_edit`，§12.13），结果列出改了的域（`data.fields`）。
 - **核对**：`patch::verify_change`，再走 `notes/check.rs`：正文每段的字、引用个数、部件里的条数、没动的每条原文、新写的字和标记、孤儿、新部件的关系和内容类型。不过报 `verify_failed`。
 
-### 12.15 域重算（`src/fields/`）
-
-1.2.0 第 12 期，细则见 `decisions/0024`。
-
-- **重算**（`fields::refresh`）：按文档顺序（脚注尾注里的按引用它的位置，兼容副本照正本）算 `SEQ`（`\r` `\s` `\c` `\h` `\n`，`\*` 的数字格式和大小写，简单的 `\#`）、`STYLEREF`（章号取标题的自动编号）、`REF`（书签里的字；`\n` `\r` `\w` 取编号，`\p` 上方下方）、`NOTEREF`（照 `footnotePr`）。只换结果那段 run 的字，格式照结果第一个 run，域代码不动；结果本来就对的逐字节不动。`PAGEREF`、`PAGE`、`NUMPAGES`、`TOC` 这类要排版的列进 `pending`。
-- **核对**（`fields::check`，roxmltree 另读一遍）：除了域的结果每段一字不差、域代码一个不少，结果只在说好的几处变，算了的 `SEQ` 等于自己数的号，只取字的 `REF` 等于书签里的字。不过报 `verify_failed`。
-- **接进写工具**：`word_table`、`word_image` 加删了带域的题注，`word_math_edit` 加删了 `SEQ` 域，`word_note` 加删了被 `NOTEREF` 指着的脚注，`word_fill` 填了带域的文档，`word_ref` 每次，写好以后对新文件重算全文（`fields::after_edit`），结果里列出改了的域（`data.fields`）；重算核对不过时交回没重算的文件，提醒用 `word_update` 借 Word 更新（§12.17）。
-- **给 `word_ref` 的零件**：`put_field`（段内第几个字前插一个空结果的域）、`wrap_bookmark`（包书签）、`check_name`、`ref_name`（隐藏的 `_Ref` + 9 位数字）、`ref_code`、`noteref_code`、`bookmarks`；`insert` 把它们串起来再重算，是用法的示范。用法在 `src/fields/mod.rs` 开头。
-
-### 12.16 题注、书签、交叉引用、超链接：`word_ref`（`src/refs/`、`src/tool_ref.rs`）
-
-1.2.0 第 12 期，细则见 `decisions/0025`。
-
-- **`ops`** 每项一种：`caption`（`table` 或 `image`、`title`，可加 `label`、`position`、`style`）、`delete_caption`（`para`、`was`）、`bookmark`（`para`、`starts_with`、`name`，可加 `text`、`occurrence`）、`delete_bookmark`（`name`）、`cross_ref`（`para`、`starts_with`、`to`、`show`，可加 `after` / `before`、`hyperlink`）、`link`（`para`、`starts_with`、`text`、`url` 或 `bookmark`，可加 `tooltip`）、`edit_link`、`delete_link`（`link` 是 `word_outline` 的「超链接 N」）。
-- **题注**交给 `caption::build_in`（§12.12），**交叉引用**照 Word：题注的「标签+编号」外包隐藏书签 `_Ref…`（已有就用），插 `REF`；书签插 `REF`；脚注的引用外包隐藏书签，插 `NOTEREF`；上方下方 `REF \p`、页码 `PAGEREF`（先写「?」）。插完、删完重算全文（§12.15）。**超链接**套「超链接」字符样式，没有就补；网址加外部关系，没人用的旧关系去掉。
-- 只改正文和表格格子里的段；文本框、页眉页脚、脚注、有修订、内容控件里的 `not_editable`，打架的整次 `bad_range`。
-- **列出**归 `word_outline`（`refs::outline_sections`）：「题注」「书签」（隐藏的只给个数）「交叉引用」「超链接」，没有的不列。
-- **核对**：`patch::verify_change`，重算以后再走 `refs/check.rs`（`refs/walk.rs` 另读一遍）：去掉域以后每段的字，书签成对不重，新引用指着在的书签、结果等于书签里的字 / 上方下方 / 自己数的号，新 `SEQ` 的号，超链接的字和目标、外部关系，别的部件逐字节一样。不过报 `verify_failed`。
-
-### 12.17 借 Word 更新：`word_update`（`src/update/`、`src/tool_update.rs`，Mac）
+### 12.16 借 Word 更新：`word_update`（`src/update/`、`src/tool_update.rs`，Mac）
 
 1.2.0 第 13 期，细则见 `decisions/0027`。
 
@@ -427,9 +423,9 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 | `what` | `toc`、`fields`；不写都做，`[]` 只数页数（不交文件） |
 | `skip` | 不搬的域种类；默认 `DATE`、`TIME`、`PRINTDATE`、`SAVEDATE`、`CREATEDATE`、`EDITTIME`，`[]` 都搬 |
 | `name` | 默认和原文件同名（转格式的换成 .docx） |
-| `check_only` | §12.11 |
+| `check_only` | §12.7 |
 
 结果：`text`「改好了「名字」：借 Word 更新了 N 个目录、M 处域的结果，一共 P 页（Word 数的）……」；`data`：`pages`、`sections`（`section`、`pages`、`last_page`）、
 `words`、`tocs`（`part`、`para`、`code`、`paras_before`、`paras_after`、`entries`）、`fields`（`part`、`para`、`code`、`before`、`after`）、`skipped`（`part`、`para`、`code`、`why`）、
-`same`、`kept`、`per_page`、`bookmarks`、`styles`、`converted`、`warnings`，加 §12.11 的 `items`。错误：`not_docx`、`damaged`、`locked`、`app_missing`、`automation_denied`、
+`same`、`kept`、`per_page`、`bookmarks`、`styles`、`converted`、`warnings`，加 §12.7 的 `items`。错误：`not_docx`、`damaged`、`locked`、`app_missing`、`automation_denied`、
 `word_busy`、`word_stuck`、`word_failed`、`verify_failed`、`unsupported`（非 Mac、带宏的 .doc、Pages）。
