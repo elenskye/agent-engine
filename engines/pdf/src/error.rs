@@ -212,7 +212,11 @@ impl From<Error> for engine_core::call::ToolError {
             | Error::InvalidRotation { .. }
             | Error::InvalidTarget
             | Error::InvalidGeometry
-            | Error::InvalidFieldValue => ("bad_args", "原样再调没用：照工具说明改好参数再调用。", false),
+            | Error::InvalidFieldValue => (
+                "bad_args",
+                "原样再调没用：照工具说明改好参数再调用。",
+                false,
+            ),
             Error::Cancelled => ("cancelled", "需要时可重新调用。", true),
             Error::Io(_) => ("file", "请检查文件和访问权限，或换一份文件。", false),
             Error::Mathpix(error) => match error.kind {
