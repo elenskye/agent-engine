@@ -1320,6 +1320,31 @@ fn remove_child(xml: &str, pick: impl Fn(Node) -> bool) -> Result<Option<String>
     Ok(Some(format!("{}{}", &xml[..r.start], &xml[r.end..])))
 }
 
+/// 已有的部件内容类型不对（缺 Override）时补一条；已经对的不动
+pub(crate) fn ensure_override(pkg: &mut Package, name: &str, ctype: &str) -> Result<bool> {
+    if content_type(pkg, name).as_deref() == Some(ctype) {
+        return Ok(false);
+    }
+    let ct = pkg.get_str(CONTENT_TYPES)?;
+    let want = format!("/{name}");
+    let ct = remove_child(&ct, |e| {
+        e.tag_name().name() == "Override"
+            && e.attribute("PartName")
+                .is_some_and(|p| p.eq_ignore_ascii_case(&want))
+    })?
+    .unwrap_or(ct);
+    let new = append_child(
+        &ct,
+        &format!(
+            r#"<Override PartName="/{}" ContentType="{}"/>"#,
+            escape_attr(name),
+            escape_attr(ctype)
+        ),
+    )?;
+    pkg.set(CONTENT_TYPES, new.into_bytes());
+    Ok(true)
+}
+
 #[allow(dead_code)] // v0.5 Phase 2–6 的工具接上以后去掉
 /// 部件的内容类型（Override，没有就看扩展名的 Default）
 pub(crate) fn content_type(pkg: &Package, part: &str) -> Option<String> {

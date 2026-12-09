@@ -5,7 +5,8 @@
 //! - **批注**：故事部件（正文、脚注尾注、页眉页脚）里的 `commentRangeStart` / `End` 和引用 run 去掉；
 //!   `comments.xml`、`commentsExtended.xml`、`commentsIds.xml`、`commentsExtensible.xml` 整个删（连关系、内容类型、
 //!   它们自己的 .rels 和只有它们用的图片）；`people.xml` 在文件里不再有任何 `w:author` 时一起删。
-//! - **隐藏文字**：run 上 `w:vanish`（或 `rStyle` 指的字符样式链上带 `vanish`）的整个 run 去掉；段落标记的 `vanish`
+//! - **隐藏文字**：run 上 `w:vanish`（没写看 `rStyle` 指的字符样式链，再没写看所在段的段落样式链）的整个 run 去掉；
+//!   段落样式带隐藏、整段删不了的段落标记留着并提醒。段落标记的 `vanish`
 //!   只去掉这个属性（不并段）；整段都是隐藏字的段删掉（格子、部件的最后一段、带分节符、夹在两张表格之间的留成空段）。
 //!   不碰：`specVanish`、域里的（代码和结果）、公式里的、文本框里的、修订里的、带图 / 脚注引用这类东西的 run——
 //!   有字的照实数出来、提醒。
@@ -263,6 +264,7 @@ fn run_inner(
     let stories = revisions::story_order(mpkg, &main);
     let mut kept_hidden = 0;
     let mut kept_marks = 0;
+    let mut style_marks = 0;
     let mut mid_deleted: Vec<usize> = Vec::new();
     let mut items: Vec<(Option<usize>, HiddenDone)> = Vec::new();
     for part in &stories {
@@ -273,6 +275,7 @@ fn run_inner(
         let out = story(&tree, *part == main, o, &styles);
         kept_hidden += out.kept_runs;
         kept_marks += out.kept_marks;
+        style_marks += out.style_marks;
         for (no, mut item) in out.items {
             item.part = part.clone();
             items.push((no, item));
@@ -285,7 +288,7 @@ fn run_inner(
             StoryExpect {
                 dropped: out.dropped.iter().copied().collect(),
                 kept_runs: out.kept_runs,
-                kept_marks: out.kept_marks,
+                kept_marks: out.kept_marks + out.style_marks,
             },
         );
         if !out.patches.is_empty() {
@@ -314,6 +317,11 @@ fn run_inner(
     }
     if kept_marks > 0 {
         warnings.push(format!("文本框里有 {kept_marks} 个隐藏的段落标记没动"));
+    }
+    if style_marks > 0 {
+        warnings.push(format!(
+            "有 {style_marks} 段的段落样式带隐藏（段里还有看得见的字或是空段），段落标记跟着样式隐藏，没动。请用户在 Word 里看这几段的样式"
+        ));
     }
 
     // 三、批注部件
@@ -424,25 +432,36 @@ fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     patch::child(n, name)
 }
 
-/// 字符样式：哪个隐藏（顺着 basedOn 找第一个写了 vanish 的）
+/// 字符样式、段落样式：哪个隐藏（顺着 basedOn 找第一个写了 vanish 的）
 pub(crate) struct HiddenStyles {
     own: HashMap<String, (Option<bool>, Option<String>)>,
+    /// 默认段落样式（段里没写 pStyle 时用它）
+    default_para: Option<String>,
 }
 
 impl HiddenStyles {
     fn of(pkg: &Package, rels: &Rels) -> HiddenStyles {
         let name = rels.by_type("styles").unwrap_or("word/styles.xml");
         let mut own = HashMap::new();
+        let mut default_para = None;
         if let Ok(src) = pkg.get_str(name)
             && let Ok(tree) = outline::parse(&src)
         {
             for s in tree.descendants().filter(|n| is(n, "style")) {
-                if s.attribute((NS_W, "type")) != Some("character") {
+                let ty = s.attribute((NS_W, "type"));
+                if !matches!(ty, Some("character") | Some("paragraph")) {
                     continue;
                 }
                 let Some(id) = s.attribute((NS_W, "styleId")) else {
                     continue;
                 };
+                if ty == Some("paragraph")
+                    && default_para.is_none()
+                    && s.attribute((NS_W, "default"))
+                        .is_some_and(|v| v == "1" || v == "true")
+                {
+                    default_para = Some(id.to_string());
+                }
                 let vanish = child(s, "rPr")
                     .and_then(|r| child(r, "vanish"))
                     .map(patch::on);
@@ -452,40 +471,62 @@ impl HiddenStyles {
                 own.insert(id.to_string(), (vanish, based));
             }
         }
-        HiddenStyles { own }
+        HiddenStyles { own, default_para }
     }
 
-    fn hidden(&self, id: &str) -> bool {
+    /// 样式链上第一个写了 vanish 的；都没写是 None
+    fn lookup(&self, id: &str) -> Option<bool> {
         let mut at = id;
         for _ in 0..20 {
-            let Some((v, based)) = self.own.get(at) else {
-                return false;
-            };
+            let (v, based) = self.own.get(at)?;
             if let Some(v) = v {
-                return *v;
+                return Some(*v);
             }
-            match based {
-                Some(b) => at = b,
-                None => return false,
-            }
+            at = based.as_deref()?;
         }
-        false
+        None
     }
 
-    /// 这个 run 显示不显示：直接写的 vanish 优先，没写看字符样式；带 specVanish 的不算
-    fn run_hidden(&self, r: Node) -> bool {
-        let Some(rpr) = child(r, "rPr") else {
-            return false;
-        };
-        if child(rpr, "specVanish").is_some() {
-            return false;
-        }
-        if let Some(v) = child(rpr, "vanish") {
-            return patch::on(v);
-        }
-        child(rpr, "rStyle")
+    /// 段落样式（没写 pStyle 用默认段落样式）带不带隐藏
+    fn para_hidden(&self, p: Node) -> Option<bool> {
+        let style = child(p, "pPr")
+            .and_then(|pp| child(pp, "pStyle"))
             .and_then(patch::wval)
-            .is_some_and(|s| self.hidden(s))
+            .map(str::to_string)
+            .or_else(|| self.default_para.clone())?;
+        self.lookup(&style)
+    }
+
+    /// 这个 run 显示不显示：直接写的 vanish 优先，没写看字符样式，再没写看所在段的段落样式；带 specVanish 的不算
+    fn run_hidden(&self, r: Node) -> bool {
+        if let Some(rpr) = child(r, "rPr") {
+            if child(rpr, "specVanish").is_some() {
+                return false;
+            }
+            if let Some(v) = child(rpr, "vanish") {
+                return patch::on(v);
+            }
+            if let Some(v) = child(rpr, "rStyle")
+                .and_then(patch::wval)
+                .and_then(|s| self.lookup(s))
+            {
+                return v;
+            }
+        }
+        r.ancestors()
+            .skip(1)
+            .find(|a| is(a, "p"))
+            .and_then(|p| self.para_hidden(p))
+            .unwrap_or(false)
+    }
+
+    /// 段落标记只因段落样式隐藏（段落标记上没直接写 vanish、specVanish）
+    fn mark_hidden_by_style(&self, p: Node) -> bool {
+        let rpr = child(p, "pPr").and_then(|pp| child(pp, "rPr"));
+        if rpr.is_some_and(|r| child(r, "vanish").is_some() || child(r, "specVanish").is_some()) {
+            return false;
+        }
+        self.para_hidden(p).unwrap_or(false)
     }
 }
 
@@ -534,6 +575,8 @@ struct StoryOut {
     kept_runs: usize,
     /// 没去掉的隐藏段落标记（文本框里的）
     kept_marks: usize,
+    /// 段落样式带隐藏、整段没删的段（段落标记留着）
+    style_marks: usize,
 }
 
 fn story(tree: &roxmltree::Document, main: bool, o: &Options, st: &HiddenStyles) -> StoryOut {
@@ -581,6 +624,8 @@ fn story(tree: &roxmltree::Document, main: bool, o: &Options, st: &HiddenStyles)
     // 隐藏的 run
     // 段（原文开头）→（段，去掉的字，段落标记隐藏）
     let mut hidden_in: BTreeMap<usize, (NodeId, String, bool)> = BTreeMap::new();
+    // 段落样式带隐藏的段（段落标记跟着隐藏）
+    let mut style_marks: Vec<NodeId> = Vec::new();
     if o.hidden {
         let mut depth: i64 = 0;
         for r in tree.descendants().filter(|n| is(n, "r")) {
@@ -633,6 +678,11 @@ fn story(tree: &roxmltree::Document, main: bool, o: &Options, st: &HiddenStyles)
             if vr::in_fallback(p) {
                 continue;
             }
+            if st.mark_hidden_by_style(p) {
+                // 段落样式带隐藏：段里的字（没另写不隐藏的）上面已经去掉；整段删不了的段落标记留着、提醒
+                style_marks.push(p.id());
+                continue;
+            }
             let Some(rpr) = child(p, "pPr").and_then(|pp| child(pp, "rPr")) else {
                 continue;
             };
@@ -672,6 +722,10 @@ fn story(tree: &roxmltree::Document, main: bool, o: &Options, st: &HiddenStyles)
         }
     }
     let whole_ids: HashSet<NodeId> = whole.iter().map(|p| p.id()).collect();
+    out.style_marks = style_marks
+        .iter()
+        .filter(|id| !whole_ids.contains(id))
+        .count();
     for (pid, text, mark) in hidden_in.values() {
         let no = numbers.get(pid).copied();
         let dropped = whole_ids.contains(pid);

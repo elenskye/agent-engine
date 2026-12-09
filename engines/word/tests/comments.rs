@@ -296,6 +296,42 @@ fn add_overlapping_an_existing_comment() {
     assert_eq!(comment(&r, 3).reply_to, Some(2));
 }
 
+/// comments.xml 在默认路径上、可正文的关系和内容类型里都没有它：加批注时补上关系和 Override
+#[test]
+fn add_links_an_unlinked_comments_part() {
+    let mut pkg = samples::build_comments_legacy();
+    let rels = pkg.get_str("word/_rels/document.xml.rels").unwrap();
+    let re = regex::Regex::new(r#"<Relationship [^>]*relationships/comments"[^>]*/>"#).unwrap();
+    assert!(re.is_match(&rels), "{rels}");
+    pkg.set(
+        "word/_rels/document.xml.rels",
+        re.replace(&rels, "").into_owned().into_bytes(),
+    );
+    let ct = pkg.get_str("[Content_Types].xml").unwrap();
+    let re = regex::Regex::new(r#"<Override PartName="/word/comments.xml"[^>]*/>"#).unwrap();
+    assert!(re.is_match(&ct), "{ct}");
+    pkg.set(
+        "[Content_Types].xml",
+        re.replace(&ct, "").into_owned().into_bytes(),
+    );
+    let doc = open(&pkg);
+    let (out, new) = run(&doc, &[CommentOp::add(1, "请检查", None, "补上关系。")]);
+    for p in ["[Content_Types].xml", "word/_rels/document.xml.rels"] {
+        assert!(out.parts.iter().any(|x| x == p), "{p}: {:?}", out.parts);
+    }
+    assert!(
+        part(&new, "word/_rels/document.xml.rels").contains("relationships/comments\""),
+        "没补上关系"
+    );
+    assert!(
+        part(&new, "[Content_Types].xml").contains(
+            r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#
+        ),
+        "没补上内容类型"
+    );
+    assert_eq!(read(&new).comments.len(), 2);
+}
+
 #[test]
 fn add_to_a_document_without_comment_parts() {
     let doc = open(&created());

@@ -378,6 +378,8 @@ struct Known<'a, 'i> {
 struct PartSrc {
     name: String,
     src: Option<String>,
+    /// 正文的关系里有它（没有的是在默认路径上、Word 看不见的部件）
+    linked: bool,
 }
 
 fn is_el(n: &Node, ns: &str, name: &str) -> bool {
@@ -711,9 +713,10 @@ pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<Comment
     let parts: Vec<PartSrc> = KINDS
         .iter()
         .map(|(ty, default, _, _)| {
+            let linked = rels.by_type(ty).is_some();
             let name = rels.by_type(ty).unwrap_or(default).to_string();
             let src = pkg.get_str(&name).ok();
-            PartSrc { name, src }
+            PartSrc { name, src, linked }
         })
         .collect();
     let trees: Vec<Option<roxmltree::Document>> = parts
@@ -1687,12 +1690,26 @@ fn write(
         patch::add_rel(&mut out, cx.main, rel, &target, false)?;
         created.push(name.clone());
     }
+    // 动了批注部件时，在默认路径上、正文的关系里没有的那几份（Word 看不见）一起补上关系和内容类型
+    let touched: BTreeSet<String> = batch.parts().into_iter().collect();
+    let any = !created.is_empty() || cx.parts.iter().any(|p| touched.contains(&p.name));
+    let mut linked_now = false;
+    for (i, part) in cx.parts.iter().enumerate() {
+        if !any || part.linked || part.src.is_none() {
+            continue;
+        }
+        let (_, _, ctype, rel) = KINDS[i];
+        patch::ensure_override(&mut out, &part.name, ctype)?;
+        let target = patch::relative_target(cx.main, &part.name);
+        patch::add_rel(&mut out, cx.main, rel, &target, false)?;
+        linked_now = true;
+    }
     let bytes = out.write()?;
 
     // ---------- 核对 ----------
     let mut ex = Expect::default();
     let mut parts_changed: BTreeSet<String> = batch.parts().into_iter().collect();
-    if !created.is_empty() {
+    if !created.is_empty() || linked_now {
         parts_changed.insert(patch::CONTENT_TYPES.to_string());
         parts_changed.insert(patch::rels_path(cx.main));
     }
@@ -1747,9 +1764,9 @@ fn write(
     patch::verify_change(doc, cx.reading, &bytes, &ex).map_err(Error::VerifyFailed)?;
 
     // 批注读成表，和说好的比
-    let before = model(pkg, cx.main)?;
+    let before = model(pkg, cx.main, false)?;
     let new_doc = Document::open(&bytes)?;
-    let after = model(new_doc.package(), cx.main)?;
+    let after = model(new_doc.package(), cx.main, true)?;
     let mut want = before.notes.clone();
     for i in &deleted {
         want.remove(&cx.known[*i].id);
@@ -2050,8 +2067,9 @@ fn walk_quotes(
     }
 }
 
-/// 包里的批注读成表（另一条路：roxmltree 直接读部件，不经「读」和写的代码）
-fn model(pkg: &Package, main: &str) -> Result<Model> {
+/// 包里的批注读成表（另一条路：roxmltree 直接读部件，不经「读」和写的代码）。`linked_only`：只认正文关系里有的部件
+/// （新文件用：没关系的部件 Word 看不见，当没有）；原文件照旧按默认路径兜底
+fn model(pkg: &Package, main: &str, linked_only: bool) -> Result<Model> {
     let mut notes: BTreeMap<String, Note> = BTreeMap::new();
     let mut problems: BTreeSet<String> = BTreeSet::new();
     let get = |ty: &str, default: &str| -> Option<String> {
@@ -2059,8 +2077,12 @@ fn model(pkg: &Package, main: &str) -> Result<Model> {
         let name = rels
             .iter()
             .find(|r| r.1.rsplit('/').next() == Some(ty) && r.3 != "External")
-            .map(|r| patch::resolve_target(main, &r.2))
-            .unwrap_or_else(|| default.to_string());
+            .map(|r| patch::resolve_target(main, &r.2));
+        let name = match name {
+            Some(n) => n,
+            None if linked_only => return None,
+            None => default.to_string(),
+        };
         pkg.get_str(&name).ok()
     };
     let texts: Vec<Option<String>> = KINDS.iter().map(|(t, d, _, _)| get(t, d)).collect();
@@ -2233,7 +2255,7 @@ mod tests {
     #[test]
     fn the_model_sees_orphans_and_threads() {
         let pkg = crate::samples::build_comments();
-        let m = model(&pkg, "word/document.xml").unwrap();
+        let m = model(&pkg, "word/document.xml", true).unwrap();
         assert!(m.problems.is_empty(), "{:?}", m.problems);
         assert_eq!(m.notes["1"].parent.as_deref(), Some("0"));
         assert!(m.notes["3"].done);
@@ -2252,7 +2274,7 @@ mod tests {
             1,
         );
         bad.set("word/document.xml", d.into_bytes());
-        let m = model(&bad, "word/document.xml").unwrap();
+        let m = model(&bad, "word/document.xml", true).unwrap();
         assert_eq!(m.problems.len(), 2, "{:?}", m.problems);
     }
 

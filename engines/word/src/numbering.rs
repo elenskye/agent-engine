@@ -242,6 +242,26 @@ fn chinese(n: u32) -> String {
         .collect()
 }
 
+/// 天干、地支
+const STEMS: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+const BRANCHES: [&str; 12] = [
+    "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥",
+];
+
+/// 大写中文数字（壹贰叁）：照 `chinese` 的写法换成大写的字（十 → 拾、百 → 佰）
+fn legal(n: u32) -> String {
+    const LOW: [char; 12] = [
+        '零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百',
+    ];
+    const UP: [char; 12] = [
+        '零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '拾', '佰',
+    ];
+    chinese(n)
+        .chars()
+        .map(|c| LOW.iter().position(|x| *x == c).map_or(c, |i| UP[i]))
+        .collect()
+}
+
 fn letters(n: u32, upper: bool) -> String {
     let n = n.max(1);
     let c = (b'a' + ((n - 1) % 26) as u8) as char;
@@ -289,7 +309,6 @@ fn format_number(n: u32, fmt: &str) -> String {
         | "japaneseCounting"
         | "taiwaneseCounting"
         | "koreanCounting"
-        | "chineseLegalSimplified"
         | "japaneseLegal"
         | "taiwaneseCountingThousand"
         | "koreanDigital2" => chinese(n),
@@ -306,15 +325,20 @@ fn format_number(n: u32, fmt: &str) -> String {
             .chars()
             .map(|c| char::from_u32(c as u32 - '0' as u32 + 0xFF10).unwrap_or(c))
             .collect(),
-        "ideographTraditional"
-        | "ideographZodiac"
-        | "ideographZodiacTraditional"
-        | "aiueo"
-        | "aiueoFullWidth"
-        | "iroha"
-        | "irohaFullWidth"
-        | "ganada"
-        | "chosung" => "甲".into(),
+        "chineseLegalSimplified" => legal(n),
+        "ideographTraditional" => STEMS[((n.max(1) - 1) % 10) as usize].into(),
+        "ideographZodiac" => BRANCHES[((n.max(1) - 1) % 12) as usize].into(),
+        "ideographZodiacTraditional" => {
+            let k = n.max(1) - 1;
+            format!(
+                "{}{}",
+                STEMS[(k % 10) as usize],
+                BRANCHES[(k % 12) as usize]
+            )
+        }
+        "aiueo" | "aiueoFullWidth" | "iroha" | "irohaFullWidth" | "ganada" | "chosung" => {
+            "甲".into()
+        }
         "decimalEnclosedCircle"
         | "decimalEnclosedCircleChinese"
         | "decimalEnclosedFullstop"
@@ -348,6 +372,10 @@ fn exact(n: u32, fmt: &str) -> bool {
         | "decimalFullWidth"
         | "decimalFullWidth2" => n < 1000,
         "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" => (1..=20).contains(&n),
+        // 天干、地支只在一轮之内准；大写中文数字只认个位（十起 Word 怎么写没验）
+        "ideographTraditional" => (1..=10).contains(&n),
+        "ideographZodiac" => (1..=12).contains(&n),
+        "chineseLegalSimplified" => (1..=9).contains(&n),
         _ => false,
     }
 }
@@ -629,6 +657,17 @@ mod tests {
         assert_eq!(letters(28, false), "bb");
         assert_eq!(format_number(12, "decimalFullWidth"), "１２");
         assert_eq!(format_number(3, "decimalEnclosedCircleChinese"), "③");
+        assert_eq!(format_number(1, "ideographTraditional"), "甲");
+        assert_eq!(format_number(10, "ideographTraditional"), "癸");
+        assert!(exact(10, "ideographTraditional") && !exact(11, "ideographTraditional"));
+        assert_eq!(format_number(12, "ideographZodiac"), "亥");
+        assert!(exact(12, "ideographZodiac") && !exact(13, "ideographZodiac"));
+        assert_eq!(format_number(3, "ideographZodiacTraditional"), "丙寅");
+        assert!(!exact(3, "ideographZodiacTraditional"));
+        assert_eq!(format_number(3, "chineseLegalSimplified"), "叁");
+        assert_eq!(format_number(9, "chineseLegalSimplified"), "玖");
+        assert_eq!(format_number(12, "chineseLegalSimplified"), "拾贰");
+        assert!(exact(9, "chineseLegalSimplified") && !exact(10, "chineseLegalSimplified"));
         // 「第十二章」4 个词，「1.1」1 个
         assert_eq!(
             crate::wordcount::count(format!("第{}章", chinese(12)).chars().map(|c| (c, false))),

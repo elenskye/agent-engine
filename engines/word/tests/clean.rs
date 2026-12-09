@@ -471,3 +471,70 @@ fn tool_reports_and_check_only() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 脏样本加三段：段落样式带隐藏的、样式链上带隐藏的，各整段删掉；第三段同样式、另有一个显式不隐藏的 run，留下那个 run
+fn with_hidden_para_style() -> Document {
+    let mut pkg = samples::build_dirty();
+    let styles = pkg.get_str("word/styles.xml").unwrap().replace(
+        "</w:styles>",
+        &format!(
+            r#"<w:style w:type="paragraph" w:styleId="HiddenPara"><w:name w:val="Hidden Para"/><w:basedOn w:val="{}"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="HiddenPara2"><w:name w:val="Hidden Para 2"/><w:basedOn w:val="HiddenPara"/><w:rPr><w:i/></w:rPr></w:style></w:styles>"#,
+            samples::sid::NORMAL
+        ),
+    );
+    pkg.set("word/styles.xml", styles.into_bytes());
+    let end = "<w:p><w:r><w:t xml:space=\"preserve\">结束。</w:t></w:r></w:p>";
+    let doc = pkg.get_str("word/document.xml").unwrap();
+    assert!(doc.contains(end));
+    let added = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="HiddenPara"/></w:pPr><w:r><w:t>样式藏的第一段</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="HiddenPara2"/></w:pPr><w:r><w:t>样式链藏的第二段</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="HiddenPara"/></w:pPr><w:r><w:t>藏着的</w:t></w:r><w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>显出来的</w:t></w:r></w:p>"#,
+    );
+    pkg.set(
+        "word/document.xml",
+        doc.replacen(end, &format!("{added}{end}"), 1).into_bytes(),
+    );
+    Document::open(&pkg.write().unwrap()).unwrap()
+}
+
+#[test]
+fn hidden_paragraph_style_counts_as_hidden() {
+    let o = only(|o| o.hidden = true);
+    let base = plains(&read(&run(&dirty(), &o).bytes));
+    let doc = with_hidden_para_style();
+    let out = run(&doc, &o);
+    let after = plains(&read(&out.bytes));
+    assert_eq!(after.len(), base.len() + 1, "{after:?}");
+    assert!(!after.iter().any(|p| p.contains("样式藏的第一段")));
+    assert!(!after.iter().any(|p| p.contains("样式链藏的第二段")));
+    assert!(after.iter().any(|p| p == "显出来的"), "{after:?}");
+    assert!(
+        out.removed
+            .hidden
+            .iter()
+            .any(|h| h.text == "样式藏的第一段"),
+        "{:?}",
+        out.removed.hidden
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("1 段的段落样式带隐藏")),
+        "{:?}",
+        out.warnings
+    );
+    // 改坏：同样式的段里留下一个隐藏的 run，核对查得出
+    let e = clean::run_tampered(&doc, &o, &|pkg: &mut Package| {
+        let x = pkg.get_str("word/document.xml").unwrap();
+        let from = "<w:t>显出来的</w:t></w:r>";
+        assert!(x.contains(from));
+        pkg.set(
+            "word/document.xml",
+            x.replacen(from, &format!("{from}<w:r><w:t>藏着的</w:t></w:r>"), 1)
+                .into_bytes(),
+        );
+    })
+    .unwrap_err();
+    assert_eq!(e.kind(), "verify_failed", "{e}");
+}

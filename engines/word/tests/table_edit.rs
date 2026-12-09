@@ -391,6 +391,55 @@ fn too_many_cells_in_a_new_row_is_refused() {
 
 // ---------- 删行 ----------
 
+/// 两行的三线表，顶线、表头下线、底线一样粗：加在最后、加在中间、删第 2 行，底线都跟着最后一行
+#[test]
+fn two_row_three_line_table_with_equal_lines() {
+    let line = r#"<w:tcBorders><w:top w:val="single" w:sz="12" w:color="auto"/><w:bottom w:val="single" w:sz="12" w:color="auto"/></w:tcBorders>"#;
+    let low = r#"<w:tcBorders><w:bottom w:val="single" w:sz="12" w:color="auto"/></w:tcBorders>"#;
+    let doc = custom(&[
+        para("前文。"),
+        tbl(
+            2,
+            &[
+                tr(&[tc("头1", line), tc("头2", line)]),
+                tr(&[tc("甲", low), tc("一", low)]),
+            ],
+            "",
+        ),
+        para("后文。"),
+    ]);
+    let thick = Some(("single".to_string(), "12".to_string()));
+    // 加在最后
+    let new = ok(&run(
+        &doc,
+        serde_json::json!([{"op": "insert_rows", "table": 1, "after": 2, "rows": [["乙", "二"]]}]),
+    ));
+    assert_eq!(grids(&new)[0].len(), 3);
+    assert!(borders(&new, 1, 3, "bottom").iter().all(|b| *b == thick));
+    assert!(
+        borders(&new, 1, 2, "bottom").iter().all(|b| *b != thick),
+        "{:?}",
+        borders(&new, 1, 2, "bottom")
+    );
+    assert!(borders(&new, 1, 1, "bottom").iter().all(|b| *b == thick));
+    // 加在中间：原第 2 行还是最后一行，留着底线；新行没有底线
+    let new = ok(&run(
+        &doc,
+        serde_json::json!([{"op": "insert_rows", "table": 1, "after": 1, "rows": [["乙", "二"]]}]),
+    ));
+    assert_eq!(grids(&new)[0][1], s(&["乙", "二"]));
+    assert!(borders(&new, 1, 1, "bottom").iter().all(|b| *b == thick));
+    assert!(borders(&new, 1, 2, "bottom").iter().all(|b| *b != thick));
+    assert!(borders(&new, 1, 3, "bottom").iter().all(|b| *b == thick));
+    // 删第 2 行：表头那行自己有底线
+    let new = ok(&run(
+        &doc,
+        serde_json::json!([{"op": "delete_rows", "table": 1, "which": [2]}]),
+    ));
+    assert_eq!(grids(&new)[0].len(), 1);
+    assert!(borders(&new, 1, 1, "bottom").iter().all(|b| *b == thick));
+}
+
 #[test]
 fn delete_the_last_row_of_a_three_line_table_moves_the_bottom_line() {
     let doc = custom(&[

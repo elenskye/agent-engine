@@ -149,6 +149,65 @@ fn words_leaders_and_word_numbers_are_recognised() {
     assert_eq!(failed(&after, &twice), (vec![], vec![]));
 }
 
+/// `word_math` 读的一侧也认中间有字的、手打点线的编号（中间有字的编号给最后一个公式）
+#[test]
+fn word_math_reads_words_and_leader_numbers() {
+    let doc = engine_word::Document::open(&samples::build_equations().write().unwrap()).unwrap();
+    let list = engine_word::math::list(&doc).unwrap();
+    let number = |latex: &str| {
+        list.iter()
+            .find(|f| f.latex.replace(' ', "") == latex)
+            .unwrap_or_else(|| panic!("没有公式 {latex}：{list:#?}"))
+            .number
+            .clone()
+    };
+    for (latex, want) in [
+        ("a=b", None),
+        ("c=d", Some("（3.1）")),
+        ("u=v", None),
+        ("w=z", Some("（3.2）")),
+        ("p=q", None),
+        ("r=s", None),
+        ("g=h", None),
+        ("k=l", None),
+        ("x=1", Some("（3.5）")),
+        ("y=2", Some("(3.6)")),
+        ("z=3", Some("(3.7)")),
+    ] {
+        assert_eq!(number(latex).as_deref(), want, "{latex}");
+    }
+    // 中间有字的两个公式都算独立公式
+    assert!(
+        list.iter()
+            .filter(|f| ["a=b", "c=d"].contains(&f.latex.replace(' ', "").as_str()))
+            .all(|f| f.display)
+    );
+    // 改编号：两种写法都在同一段里改，读回新编号
+    use engine_word::math::edit::{self, MathOp};
+    let pick = |latex: &str| {
+        list.iter()
+            .find(|f| f.latex.replace(' ', "") == latex)
+            .unwrap()
+    };
+    let (cd, x1) = (pick("c=d"), pick("x=1"));
+    let out = edit::apply(
+        &doc,
+        &[
+            MathOp::renumber(cd.index, &cd.latex, "（4.1）"),
+            MathOp::renumber(x1.index, &x1.latex, "（4.5）"),
+        ],
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let new = engine_word::Document::open(&out.bytes).unwrap();
+    let list2 = engine_word::math::list(&new).unwrap();
+    let got = |i: usize| list2.iter().find(|f| f.index == i).unwrap().number.clone();
+    assert_eq!(got(cd.index).as_deref(), Some("（4.1）"));
+    assert_eq!(got(x1.index).as_deref(), Some("（4.5）"));
+    let xml = new.package().get_str("word/document.xml").unwrap();
+    assert!(xml.contains("……………………"), "点线留着");
+}
+
 #[test]
 fn verifier_catches_broken_new_equations() {
     let before = read(samples::build_equations());

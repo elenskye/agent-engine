@@ -1741,12 +1741,24 @@ impl Cx<'_, '_> {
                 next.is_none_or(|r| edge(r, side).is_none_or(|x| sz_of(&x) != sz_of(l)))
             })
         };
-        let orig_top = distinct(edge(&rows[0], "top"), rows.get(1), "top");
-        let orig_bottom = distinct(
-            edge(&rows[nrows - 1], "bottom"),
-            nrows.checked_sub(2).map(|i| &rows[i]),
-            "bottom",
-        );
+        // 两行的三线表（顶线、表头下线、底线常一样粗）：第一行有顶线、第二行有底线，表头下线只画在一边
+        // （第一行的底线或第二行的顶线，两边都画的多半是每行都画线的表单）就认，不查相邻那行
+        let two = nrows == 2
+            && edge(&rows[0], "top").is_some()
+            && edge(&rows[1], "bottom").is_some()
+            && edge(&rows[0], "bottom").is_some() != edge(&rows[1], "top").is_some();
+        let (orig_top, orig_bottom) = if two {
+            (edge(&rows[0], "top"), edge(&rows[1], "bottom"))
+        } else {
+            (
+                distinct(edge(&rows[0], "top"), rows.get(1), "top"),
+                distinct(
+                    edge(&rows[nrows - 1], "bottom"),
+                    nrows.checked_sub(2).map(|i| &rows[i]),
+                    "bottom",
+                ),
+            )
+        };
         let n = live.len();
         for (i, row) in live.iter_mut().enumerate() {
             let (first, last) = (i == 0, i == n - 1);

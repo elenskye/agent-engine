@@ -316,6 +316,38 @@ fn toc_with_a_table_inside_is_left_alone() {
 }
 
 /// 改样本的字：每处 `from` 必须找得到
+/// 标题编号是天干、大写中文数字的：条目照样写上编号，不再提示「写不准」
+#[test]
+fn stem_and_legal_numbers_are_written() {
+    for (fmt, first, second) in [
+        ("ideographTraditional", "第甲章", "第乙章"),
+        ("chineseLegalSimplified", "第壹章", "第贰章"),
+    ] {
+        let mut pkg = samples::build_tocs();
+        edit(
+            &mut pkg,
+            "word/numbering.xml",
+            &[(
+                r#"<w:numFmt w:val="chineseCounting"/>"#,
+                &format!(r#"<w:numFmt w:val="{fmt}"/>"#),
+            )],
+        );
+        let before = read(pkg);
+        let (after, rep) = run(&before);
+        let (p, c) = failed(&before, &after);
+        assert!(p.is_empty() && c.is_empty(), "{fmt}：{p:?} {c:?}");
+        let st = rep.structure.unwrap();
+        assert!(
+            !st.notes.iter().any(|n| n.contains("写不准")),
+            "{fmt}：{:?}",
+            st.notes
+        );
+        let got = shown(&toc_entries(&after)[0]);
+        assert!(got.contains(&format!("1|{first} 绪论")), "{fmt}：{got:?}");
+        assert!(got.contains(&format!("1|{second} 结果")), "{fmt}：{got:?}");
+    }
+}
+
 fn edit(pkg: &mut Package, part: &str, edits: &[(&str, &str)]) {
     let mut x = pkg.get_str(part).unwrap();
     for (from, to) in edits {

@@ -122,10 +122,22 @@ pub(crate) fn own<'a, 'i>(p: X<'a, 'i>) -> Vec<Own<'a, 'i>> {
     out
 }
 
-/// 公式所在段的编号：同一段「公式 编号」、段落标记隐藏的下一段、表格同一行的另一格
+/// 编号就在公式这一段的末尾：「公式 编号」、两个公式中间有字的、手打点线的（第 14 期排版认的几种，
+/// `equations.rs`）。交回编号和「是不是中间有字的」（那种编号给这一段最后一个公式）
+pub(crate) fn same_para_number(toks: &[equations::Tok]) -> Option<(String, bool)> {
+    if let Some(n) = equations::number_of(toks) {
+        return Some((n, false));
+    }
+    if let Some(n) = equations::number_words(toks) {
+        return Some((n, true));
+    }
+    equations::number_leader(toks).map(|(n, _)| (n, false))
+}
+
+/// 公式所在段的编号：同一段（「公式 编号」、中间有字、手打点线）、段落标记隐藏的下一段、表格同一行的另一格
 fn number_of(p: X, next: Option<X>) -> Option<String> {
     let toks = equations::tokens(p);
-    if let Some(n) = equations::number_of(&toks) {
+    if let Some((n, _)) = same_para_number(&toks) {
         return Some(n);
     }
     if equations::formula_only(&toks, true) {
@@ -176,10 +188,13 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
             continue;
         }
         let toks = equations::tokens(*p);
-        let alone = equations::formula_only(&toks, true) || equations::number_of(&toks).is_some();
+        let words = same_para_number(&toks).is_some_and(|x| x.1);
+        let alone = equations::formula_only(&toks, true) || same_para_number(&toks).is_some();
         let number = number_of(*p, ps.get(i + 1).copied());
-        let single = found.len() == 1;
-        for f in found {
+        let last = found.len() - 1;
+        for (k, f) in found.into_iter().enumerate() {
+            // 编号给谁：段里只有一个公式的给它；中间有字的给最后一个
+            let single = last == 0 || (words && k == last);
             let base = Formula {
                 index: out.len() + 1,
                 para: info.para,

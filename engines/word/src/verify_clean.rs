@@ -8,7 +8,7 @@
 //! - **清干净了**：修订元素的个数不变（全部做完时是 0）；不剩批注起止和引用、批注部件和关系、内容类型；
 //!   隐藏的 run、段落标记只剩说好留下的那几个；属性部件里那几项是空的；书签一个不少。
 //!
-//! 隐藏的判断在这里另写一份（直接的 `vanish` 优先，没写看字符样式链；带 `specVanish` 的不算）。
+//! 隐藏的判断在这里另写一份（直接的 `vanish` 优先，没写看字符样式链，再没写看段落样式链；带 `specVanish` 的不算）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -57,9 +57,11 @@ fn on(n: &Node) -> bool {
     )
 }
 
-/// 字符样式链上的隐藏
+/// 字符样式链、段落样式链上的隐藏
 struct Hide {
     styles: HashMap<String, (Option<bool>, Option<String>)>,
+    /// 默认段落样式
+    normal: Option<String>,
 }
 
 impl Hide {
@@ -70,14 +72,22 @@ impl Hide {
             .map(|r| patch::resolve_target(main, &r.2))
             .unwrap_or_else(|| "word/styles.xml".into());
         let mut styles = HashMap::new();
+        let mut normal = None;
         if let Ok(src) = pkg.get_str(&path)
             && let Ok(t) = verify::parse(&src)
         {
             for s in t.descendants().filter(|n| w(n, "style")) {
-                if s.attribute((NS_W, "type")) != Some("character") {
+                let ty = s.attribute((NS_W, "type")).unwrap_or("");
+                if ty != "character" && ty != "paragraph" {
                     continue;
                 }
                 let id = s.attribute((NS_W, "styleId")).unwrap_or("").to_string();
+                if ty == "paragraph"
+                    && normal.is_none()
+                    && matches!(s.attribute((NS_W, "default")), Some("1") | Some("true"))
+                {
+                    normal = Some(id.clone());
+                }
                 let mut vanish = None;
                 let mut based = None;
                 for c in s.children() {
@@ -91,43 +101,61 @@ impl Hide {
                 styles.insert(id, (vanish, based));
             }
         }
-        Hide { styles }
+        Hide { styles, normal }
     }
 
-    fn run(&self, r: Node) -> bool {
-        let Some(rpr) = r.children().find(|c| w(c, "rPr")) else {
-            return false;
-        };
-        let mut vanish = None;
-        let mut style = None;
-        for c in rpr.children() {
-            if w(&c, "specVanish") {
-                return false;
-            }
-            if w(&c, "vanish") {
-                vanish = Some(on(&c));
-            }
-            if w(&c, "rStyle") {
-                style = c.attribute((NS_W, "val"));
-            }
-        }
-        if let Some(v) = vanish {
-            return v;
-        }
+    fn chain(&self, start: Option<&str>) -> Option<bool> {
         let mut seen = 0;
-        let mut at = style;
+        let mut at = start;
         while let Some(id) = at {
             seen += 1;
             if seen > 20 {
-                return false;
+                return None;
             }
             match self.styles.get(id) {
-                Some((Some(v), _)) => return *v,
+                Some((Some(v), _)) => return Some(*v),
                 Some((None, b)) => at = b.as_deref(),
-                None => return false,
+                None => return None,
             }
         }
-        false
+        None
+    }
+
+    /// 段的段落样式链（没写用默认段落样式）
+    fn para(&self, p: Node) -> Option<bool> {
+        let style = p
+            .children()
+            .filter(|c| w(c, "pPr"))
+            .flat_map(|pp| pp.children().filter(|c| w(c, "pStyle")))
+            .find_map(|c| c.attribute((NS_W, "val")))
+            .or(self.normal.as_deref());
+        self.chain(style)
+    }
+
+    fn run(&self, r: Node) -> bool {
+        let mut vanish = None;
+        let mut style = None;
+        if let Some(rpr) = r.children().find(|c| w(c, "rPr")) {
+            for c in rpr.children() {
+                if w(&c, "specVanish") {
+                    return false;
+                }
+                if w(&c, "vanish") {
+                    vanish = Some(on(&c));
+                }
+                if w(&c, "rStyle") {
+                    style = c.attribute((NS_W, "val"));
+                }
+            }
+        }
+        if let Some(v) = vanish.or_else(|| self.chain(style)) {
+            return v;
+        }
+        r.ancestors()
+            .skip(1)
+            .find(|a| w(a, "p"))
+            .and_then(|p| self.para(p))
+            .unwrap_or(false)
     }
 
     /// 这个东西在隐藏的 run 里（往上先碰到 run 而不是段）
@@ -155,18 +183,23 @@ impl Hide {
     }
 }
 
-/// 隐藏的段落标记的个数（兼容副本里的不算）
-fn marks(t: &roxmltree::Document) -> usize {
+/// 隐藏的段落标记的个数（兼容副本里的不算）：段落标记上直接写的 `vanish`，没写看段落样式链
+fn marks(t: &roxmltree::Document, hide: &Hide) -> usize {
     t.descendants()
         .filter(|n| w(n, "p") && !vr::in_fallback(*n))
         .filter(|p| {
-            p.children()
+            let rpr = p
+                .children()
                 .filter(|c| w(c, "pPr"))
                 .flat_map(|pp| pp.children().filter(|c| w(c, "rPr")))
-                .any(|rpr| {
-                    rpr.children().any(|c| w(&c, "vanish") && on(&c))
-                        && !rpr.children().any(|c| w(&c, "specVanish"))
-                })
+                .next();
+            match rpr {
+                Some(r) if r.children().any(|c| w(&c, "specVanish")) => false,
+                Some(r) if r.children().any(|c| w(&c, "vanish")) => {
+                    r.children().any(|c| w(&c, "vanish") && on(&c))
+                }
+                _ => hide.para(*p).unwrap_or(false),
+            }
         })
         .count()
 }
@@ -238,7 +271,7 @@ pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), St
                     se.kept_runs
                 ));
             }
-            let left = marks(&tb);
+            let left = marks(&tb, &hide);
             if left != se.kept_marks {
                 return Err(format!(
                     "{part}：应该留下 {} 个隐藏的段落标记，实际 {left} 个",

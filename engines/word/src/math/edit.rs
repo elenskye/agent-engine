@@ -1229,7 +1229,7 @@ fn plan<'a, 'i>(
                     .and_then(equations::table_row)
                     .is_some_and(|(f, n, _)| f.id() == p.id() || n.id() == p.id());
                 if equations::formula_only(&here, true)
-                    || equations::number_of(&here).is_some()
+                    || super::same_para_number(&here).is_some()
                     || pair
                     || cell
                 {
@@ -1352,7 +1352,7 @@ fn removal<'a, 'i>(
     let p = cx.ps[pi];
     let info = &cx.reading.paras[pi];
     let toks = equations::tokens(p);
-    let alone = equations::formula_only(&toks, true) || equations::number_of(&toks).is_some();
+    let alone = equations::formula_only(&toks, true) || super::same_para_number(&toks).is_some();
     let single = own(p).len() == 1;
     if !(alone && single) {
         return Ok(Removal::Node(node));
@@ -1452,7 +1452,7 @@ fn number_spot(
     let p = cx.ps[pi];
     let toks = equations::tokens(p);
     // 编号在哪：同一段；表格排的在另一格；段落标记隐藏的在紧挨着的下一段
-    let (qi, next) = if equations::number_of(&toks).is_some() {
+    let (qi, next) = if super::same_para_number(&toks).is_some() {
         (pi, false)
     } else if let Some(tr) = p.ancestors().find(|a| is_w(a, "tr"))
         && let Some((fp, np, _)) = equations::table_row(tr)
