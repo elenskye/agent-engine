@@ -1,7 +1,7 @@
 # 0028 编号公式再认三种：两个公式中间有字的、手打点线的照制表位排，Word 自己的编号写法认出来不改
 
 2026-12-09，agent-engine 1.2.0 第 14 期。站主定范围（`0013`「v0.4 的已知问题」、设计稿 §6.1），做法本机 Claude 定。
-代码在 `src/equations.rs`，核对在 `src/verify_extras.rs`（保真放行点线在 `src/verify.rs` 的 `Mask.dots`），
+代码在 `src/equation_numbers.rs`，核对在 `src/verify_extras.rs`（保真放行点线在 `src/verify.rs` 的 `Mask.dots`），
 测试在 `tests/equations.rs`，样本 `samples::build_equations`。
 
 ## 站主定的
@@ -60,7 +60,7 @@
   （「…」、「．」和编号同一个 run、半角点和间隔号夹空格）删了 8 + 6 + 6 = 20 个字；Word 自己的写法三处（引擎写的、`m:d`
   括号的、没写 `maxDist` 的）认出来、原样，没写 `maxDist` 的那处提醒；排两遍字不变；保真、规范核对全过。改坏：点线加回去、
   点线的段改编号、多删括号、别的段删点、中间的字改了 / 删了、编号前的制表符没了、Native 的编号改了、`maxDist` 去掉了，
-  都查得出。`equations.rs` 的单元测试覆盖两个识别函数的门槛。
+  都查得出。`equation_numbers.rs` 的单元测试覆盖两个识别函数的门槛。
 - `real_extras`（两份真实论文、12 份公开样本）：全过；新多出的是公开学位论文（weibofilter）中间有字的 2 处、
   重庆交通公开模板 Word 自己的编号写法 1 处；全文连文本框统计，南开有 2 处点线（在文本框里，不排）。
 - 借 Word（`word_lays_out_numbered_equations`，core 的槽位）：排好的合成样本导出 PDF，量 9 处（同一段的 2、中间有字的 2、

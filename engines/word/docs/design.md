@@ -124,7 +124,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 ## 6. 排版
 
 - 从 Pith 原样搬：`spec`（规范，JSON 字段不改）、`format`（样式、页面、清冲突的直接格式、计划的样式映射、按文字认题注、受保护的分节）、`structure`（分区、页眉、页码、正文从奇数页起、三线表、脚注编号、标题紧跟）、`verify` / `verify_structure`（保真只放行该有的改动，规范逐项核对）、`checks`、`report`。**规范没写新补的五样、也没有目录（或目录里的标题不带自动编号）时，排出的文件、报告、核对和 docx-engine 逐字节一样**（`format_baseline`、`real_format`），Pith 接入靠这条。
-- **新补五样**（`decisions/0009`、`0011`）：目录（`toc.rs`：有的按现在的标题更新，没有的在计划的位置生成，页码交给 Word 更新域）、编号公式（`equations.rs`）、四线表、表注（`table_notes.rs`）、脚注分隔线。规范、计划只加可选字段；独立核对在 `verify_extras.rs`。
+- **新补五样**（`decisions/0009`、`0011`）：目录（`toc.rs`：有的按现在的标题更新，没有的在计划的位置生成，页码交给 Word 更新域）、编号公式（`equation_numbers.rs`）、四线表、表注（`table_note_style.rs`）、脚注分隔线。规范、计划只加可选字段；独立核对在 `verify_extras.rs`。
 - **改样式和页面**（`style.rs`，`decisions/0010`）：样式按内置名、显示名、别名、ID 找；清用这些样式的段落里冲突的直接格式；换方向时边距跟着纸转。
 - 不做：挪段落、算页码（交给 Word）、修订、批注、文本框里的版式。
 

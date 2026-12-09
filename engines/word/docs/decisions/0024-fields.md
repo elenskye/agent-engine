@@ -53,7 +53,7 @@
 - **SEQ 在页眉页脚里的、套在别的域代码里的**不算（前者要排版，后者是公式域的一部分，Word 也不单独显示）。
 - **`refresh` 的结果**：`bytes` 空 = 没有要改的（原文件不用动）；`same` 是算了、本来就对的个数。
 - **测试文件叫 `tests/field_refresh.rs`**：`tests/fields/` 已是 `edit_citations.rs` 的帮手模块，再建 `tests/fields.rs` 编不过。
-- **`refresh_with`**（写出前动一下包）公开但不进文档（`#[doc(hidden)]`），只给测试核对用。
+- **`refresh_tampered`**（写出前动一下包）公开但不进文档（`#[doc(hidden)]`），只给测试核对用。
 - **给 `word_ref` 的书签名**：用户给的要字母开头、不超过 40 字、只有字母数字下划线（汉字算字母）、不和已有的重（不分大小写）；
   不给用 `_Ref` + 9 位数字（Word 交叉引用自己的写法，和已有的不重）。新书签的 `w:id` 用 `patch::Ids::bookmark()`。
 
