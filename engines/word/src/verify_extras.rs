@@ -876,73 +876,108 @@ fn separator_checks(
     if !had {
         return Ok(());
     }
+    // 排版前有接续分隔符的（1.2.0）：也要改成下边框
+    let had_cont = fs.continuation()
+        && before
+            .get_str("word/footnotes.xml")
+            .ok()
+            .and_then(|x| {
+                let d = crate::verify::parse(&x).ok()?;
+                Some(d.descendants().any(|n| {
+                    is(&n, "footnote") && wattr(n, "type") == Some("continuationSeparator")
+                }))
+            })
+            .unwrap_or(false);
     let xml = after.get_str("word/footnotes.xml")?;
     let doc = crate::verify::parse(&xml)?;
     let dx = after.get_str(DOC)?;
     let width = body_width(&crate::verify::parse(&dx)?);
     let (length, size) = (fs.length_twips(width), fs.size_eighths());
-    let sep: Vec<Node> = doc
-        .descendants()
-        .filter(|n| is(n, "footnote") && wattr(*n, "type") == Some("separator"))
-        .collect();
-    let problem = if sep.is_empty() {
-        Some("脚注部件里没有分隔符".to_string())
-    } else if sep
-        .iter()
-        .any(|f| f.descendants().any(|n| is(&n, "separator")))
-    {
-        Some("Word 自己画的分隔线还在".into())
-    } else {
-        let line = sep
-            .iter()
-            .flat_map(|f| f.children())
-            .filter(|p| is(p, "p"))
-            .find_map(|p| {
-                let ppr = child(p, "pPr")?;
-                let b = child(ppr, "pBdr").and_then(|b| child(b, "bottom"))?;
-                let ind = child(ppr, "ind");
-                Some((
-                    wattr(b, "val").unwrap_or("").to_string(),
-                    wattr(b, "sz")
-                        .and_then(|v| v.parse::<u32>().ok())
-                        .unwrap_or(0),
-                    ind.and_then(|i| wattr(i, "right"))
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .unwrap_or(0),
-                    ind.and_then(|i| wattr(i, "left"))
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .unwrap_or(0),
-                ))
-            });
-        match line {
-            None => Some("分隔符段落没有下边框".into()),
-            Some((val, _, _, _)) if val != "single" => Some(format!("分隔线是 {val}，应是实线")),
-            Some((_, sz, _, _)) if sz != size => Some(format!(
-                "分隔线粗 {} 磅，应是 {} 磅",
-                sz as f64 / 8.0,
-                size as f64 / 8.0
-            )),
-            Some((_, _, right, left)) if left != 0 || (width - right - length).abs() > 2 => {
-                Some(format!(
-                    "分隔线长 {:.2} cm，应是 {:.2} cm",
-                    (width - right - left) as f64 / 1440.0 * 2.54,
-                    length as f64 / 1440.0 * 2.54
-                ))
-            }
-            _ => None,
-        }
-    };
-    push(
-        out,
-        "脚注分隔线",
-        problem,
-        format!(
-            "长 {:.2} cm、粗 {} 磅",
-            length as f64 / 1440.0 * 2.54,
-            size as f64 / 8.0
+    let lines = [
+        ("脚注分隔线", "separator", "分隔符", length),
+        (
+            "脚注接续分隔线",
+            "continuationSeparator",
+            "接续分隔符",
+            width,
         ),
-    );
+    ];
+    for (item, kind, name, length) in lines {
+        if kind == "continuationSeparator" && !had_cont {
+            continue;
+        }
+        let sep: Vec<Node> = doc
+            .descendants()
+            .filter(|n| is(n, "footnote") && wattr(*n, "type") == Some(kind))
+            .collect();
+        push(
+            out,
+            item,
+            separator_problem(&sep, kind, name, width, length, size),
+            format!(
+                "长 {:.2} cm、粗 {} 磅",
+                length as f64 / 1440.0 * 2.54,
+                size as f64 / 8.0
+            ),
+        );
+    }
     Ok(())
+}
+
+/// 一种分隔符（`kind`：separator / continuationSeparator）的脚注改对了没有：Word 画的线去掉，
+/// 段落下边框是实线、粗细对、线长对（左缩进 0，版心宽减右缩进，±2 twips）
+fn separator_problem(
+    sep: &[Node],
+    kind: &str,
+    name: &str,
+    width: i64,
+    length: i64,
+    size: u32,
+) -> Option<String> {
+    if sep.is_empty() {
+        return Some(format!("脚注部件里没有{name}"));
+    }
+    if sep.iter().any(|f| f.descendants().any(|n| is(&n, kind))) {
+        return Some("Word 自己画的分隔线还在".into());
+    }
+    let line = sep
+        .iter()
+        .flat_map(|f| f.children())
+        .filter(|p| is(p, "p"))
+        .find_map(|p| {
+            let ppr = child(p, "pPr")?;
+            let b = child(ppr, "pBdr").and_then(|b| child(b, "bottom"))?;
+            let ind = child(ppr, "ind");
+            Some((
+                wattr(b, "val").unwrap_or("").to_string(),
+                wattr(b, "sz")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(0),
+                ind.and_then(|i| wattr(i, "right"))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0),
+                ind.and_then(|i| wattr(i, "left"))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0),
+            ))
+        });
+    match line {
+        None => Some(format!("{name}段落没有下边框")),
+        Some((val, _, _, _)) if val != "single" => Some(format!("分隔线是 {val}，应是实线")),
+        Some((_, sz, _, _)) if sz != size => Some(format!(
+            "分隔线粗 {} 磅，应是 {} 磅",
+            sz as f64 / 8.0,
+            size as f64 / 8.0
+        )),
+        Some((_, _, right, left)) if left != 0 || (width - right - length).abs() > 2 => {
+            Some(format!(
+                "分隔线长 {:.2} cm，应是 {:.2} cm",
+                (width - right - left) as f64 / 1440.0 * 2.54,
+                length as f64 / 1440.0 * 2.54
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// 新补几样逐项核对（结构类的；`verify_structure::check` 末尾调）

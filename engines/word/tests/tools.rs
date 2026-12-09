@@ -54,6 +54,10 @@ fn samples() {
             )
             .unwrap();
         }
+        // 第 14 期小项：摘要字数两种数法
+        for (name, pkg) in engine_word::samples::v14_checks() {
+            std::fs::write(dir.join(format!("v14-{name}.docx")), pkg.write().unwrap()).unwrap();
+        }
         engine_word::update::use_fake_word(true);
     });
 }

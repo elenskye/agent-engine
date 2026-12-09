@@ -131,7 +131,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 ## 7. 全文字数（v0.4）
 
-`src/wordcount.rs`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差。规矩借本机 Word 实测（`decisions/0010`）：东亚字一个算一个，中西文共用的字看 run 上的东亚提示，破折号当空白，自动编号、公式、MACROBUTTON 算进去，东亚字体是 Times New Roman 的 run 里中文也连着算。摘要字数照旧用 Pith 的算法（排版报告要和 Pith 一样）。
+`src/wordcount.rs`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差。规矩借本机 Word 实测（`decisions/0010`）：东亚字一个算一个，中西文共用的字看 run 上的东亚提示，破折号当空白，自动编号、公式、MACROBUTTON 算进去，东亚字体是 Times New Roman 的 run 里中文也连着算。摘要字数默认照旧用 Pith 的算法（排版报告要和 Pith 一样），`method: word` 时照这里的算法（`decisions/0030`）。
 
 ## 8. 迁移和回退
 
@@ -292,8 +292,8 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 - **编号公式**：两个公式中间有字的（段以公式开头、以编号结尾，中间的字短、不成句；门槛看真实样本定）；手打点线的（公式和编号之间只有「…」「．」「.」「·」和空白：删掉这些字、换成制表位，报告写删了几个字，`verify_extras` 只放行这些）。
 - **目录**：一份文档里几个正文目录（`TOC \o`）都更新；简单域（`w:fldSimple`）的目录换成复杂域再更新；夹分节符的照更新，分节符留在原来那一段；夹表格的先看样本，没有就照旧不动、报告里说。
 - **目录条目写上标题的自动编号**：编号算法从 `wordcount.rs` 抽成 `numbering.rs` 共用；条目照 Word 更新域后的写法（编号、制表符、标题的字）。
-- **四线表合计线**：`structure.four_line_rule_pt`（可选，默认 0.75）。**脚注接续分隔线**：写了 `footnote_separator` 时，接续分隔线也改成下边框、同样粗细，线长照 Word 默认（版心全宽）；`continuation: false` 不动。
-- **摘要字数**：`word_check` 的 `abstract_zh_chars` 加可选 `method`（`pith` 默认 / `word`），规范里同样可选；默认不变，v0.6 接 Pith 时再定。
+- **四线表合计线**（做了，见 `decisions/0030`）：`structure.four_line_rule_pt`（可选，默认 0.75，要和 `four_line_tables` 一起写），合计行上边、倒数第二行下边都写这个粗细，栏目线照旧 0.75；`check_table` 分开认栏目线和合计线。**脚注接续分隔线**（做了，见 `0030`）：写了 `footnote_separator` 时，接续分隔线也去掉 Word 的线、改成下边框、同样粗细、版心全宽（右缩进 0）；`continuation: false` 不动；核对多一项「脚注接续分隔线」。
+- **摘要字数**（做了，见 `0030`）：`word_check` 的 `abstract_zh_chars` 加可选 `method`（`pith` 默认 / `word`，`checks::run_with`；`word` 用同一批段落、按 `wordcount::paragraphs` 加起来）；规范顶层的 `abstract_zh_chars_method` 同样可选，排版不看，调用方照它数；默认不变，v0.6 接 Pith 时再定。
 
 ### 12.8 修订：读、`word_revise`（`src/revisions.rs`、`src/revise.rs`、`src/verify_revisions.rs`）
 

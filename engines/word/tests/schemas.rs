@@ -209,8 +209,10 @@ fn full_spec() -> Value {
             "footnote_numbering": { "format": "circled", "restart": "each_page" },
             "tight_headings": [2], "duplex_from_pages": 30,
             "toc": { "depth": 3, "title": "目  录" }, "equation_numbers": true,
-            "four_line_tables": true, "footnote_separator": { "length_cm": 4, "length_ratio": null, "width_pt": 0.75 }
-        }
+            "four_line_tables": true, "footnote_separator": { "length_cm": 4, "length_ratio": null, "width_pt": 0.75, "continuation": false },
+            "four_line_rule_pt": 0.5
+        },
+        "abstract_zh_chars_method": "word"
     })
 }
 

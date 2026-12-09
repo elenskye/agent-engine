@@ -343,6 +343,9 @@ pub struct Structure {
     /// 脚注和正文之间的分隔线（只改脚注部件里的分隔符；v0.4 新加）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footnote_separator: Option<FootnoteSeparator>,
+    /// 四线表合计线的粗细（磅；不写 0.75，和栏目线一样；要和 `four_line_tables` 一起写；1.2.0 新加）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub four_line_rule_pt: Option<f64>,
 }
 
 /// 脚注分隔线：长短（厘米或版心宽度的几分之几，二选一；都不写是 Word 默认的 5.08 cm）、粗细（磅，不写 0.5）
@@ -353,6 +356,10 @@ pub struct FootnoteSeparator {
     /// 版心宽度的几分之几（0–1），如 0.25 是四分之一
     pub length_ratio: Option<f64>,
     pub width_pt: Option<f64>,
+    /// 接续分隔线（脚注跨页时下一页的那条）也改：下边框、同样粗细、版心全宽（Word 默认的长度）。
+    /// 不写是改，`false` 不动（1.2.0 新加）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<bool>,
 }
 
 /// Word 默认的脚注分隔线：2 英寸、0.5 磅
@@ -368,6 +375,11 @@ impl FootnoteSeparator {
             _ => SEPARATOR_DEFAULT_TWIPS,
         }
         .clamp(1, text_width.max(1))
+    }
+
+    /// 接续分隔线跟着改（不写是改）
+    pub fn continuation(&self) -> bool {
+        self.continuation != Some(false)
     }
 
     /// 线宽（八分之一磅，w:sz）
@@ -404,6 +416,12 @@ impl TocBuild {
 impl Structure {
     pub fn is_empty(&self) -> bool {
         *self == Structure::default()
+    }
+
+    /// 四线表合计线的线宽（八分之一磅，w:sz）；不写是栏目线的 0.75 磅
+    pub fn four_line_rule_eighths(&self) -> u32 {
+        self.four_line_rule_pt
+            .map_or(RULE_LIGHT, |pt| (pt * 8.0).round().clamp(2.0, 96.0) as u32)
     }
 
     /// 要按「封面 / 前置部分 / 正文」分区处理的要求（需要计划里指出各部分从哪段开始）
@@ -443,6 +461,10 @@ pub struct Spec {
     /// 结构类要求（页眉、页码、三线表等）；没有就不动结构
     #[serde(default, skip_serializing_if = "Structure::is_empty")]
     pub structure: Structure,
+    /// 「只检查」的中文摘要字数用哪种数法（`pith` 默认 / `word`，见 `checks::Method`）；排版不看它，
+    /// 调用方照规范数摘要时用（1.2.0 新加）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abstract_zh_chars_method: Option<crate::checks::Method>,
 }
 
 impl Spec {
@@ -514,6 +536,17 @@ impl Spec {
             return Err(Error::BadSpec(
                 "四线表（four_line_tables）要和三线表（three_line_tables）一起开".into(),
             ));
+        }
+        if let Some(pt) = st.four_line_rule_pt {
+            if st.four_line_tables != Some(true) {
+                return Err(Error::BadSpec(
+                    "四线表合计线的粗细（four_line_rule_pt）要和四线表（four_line_tables）一起写"
+                        .into(),
+                ));
+            }
+            if !(pt > 0.0 && pt <= 6.0) {
+                return Err(Error::BadSpec("四线表合计线的粗细要在 0–6 磅之间".into()));
+            }
         }
         if let Some(f) = &st.footnote_separator {
             if f.length_cm.is_some() && f.length_ratio.is_some() {

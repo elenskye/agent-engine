@@ -1193,8 +1193,8 @@ fn word_format(
 }
 
 fn word_check(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
-    use crate::checks::{self, Kind};
-    let items: Vec<(Kind, Option<f64>, Option<f64>)> = match args["items"].as_array() {
+    use crate::checks::{self, Kind, Method};
+    let items: Vec<(Kind, Option<f64>, Option<f64>, Method)> = match args["items"].as_array() {
         Some(list) if !list.is_empty() => list
             .iter()
             .map(|i| {
@@ -1206,7 +1206,19 @@ fn word_check(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<
                         true,
                     )
                 })?;
-                Ok((kind, i["min"].as_f64(), i["max"].as_f64()))
+                // 摘要字数的数法（1.2.0）：不写是 pith，别的项写了也不看
+                let method = match i.get("method").filter(|m| !m.is_null()) {
+                    None => Method::Pith,
+                    Some(m) => serde_json::from_value(m.clone()).map_err(|_| {
+                        ToolError::new(
+                            "bad_args",
+                            format!("不认得的数法：{m}"),
+                            "method 只能是 pith（默认）或 word（照 Word「字数统计」的算法）。",
+                            true,
+                        )
+                    })?,
+                };
+                Ok((kind, i["min"].as_f64(), i["max"].as_f64(), method))
             })
             .collect::<Result<_, ToolError>>()?,
         _ => [
@@ -1217,16 +1229,17 @@ fn word_check(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<
             Kind::WordCount,
         ]
         .into_iter()
-        .map(|k| (k, None, None))
+        .map(|k| (k, None, None, Method::Pith))
         .collect(),
     };
     let (doc, file) = open_docx(args, ctx, "检查")?;
     let o = doc.outline().map_err(tool_error)?;
     let mut text = format!("检查了「{}」（只数、不改）：", file_label(&file));
     let mut list = Vec::new();
-    for (kind, min, max) in items {
+    for (kind, min, max, method) in items {
         ctx.cancel.check()?;
-        let out = checks::run_in(doc.package(), &o, kind, min, max).map_err(tool_error)?;
+        let out =
+            checks::run_with(doc.package(), &o, kind, min, max, method).map_err(tool_error)?;
         // 数个数的几项没给范围时只报数，不打勾（图表按章编号不要范围）
         let judged = kind == Kind::CaptionByChapter || min.is_some() || max.is_some();
         let mark = match out.ok {

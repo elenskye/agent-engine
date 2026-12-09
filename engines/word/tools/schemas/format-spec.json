@@ -35,7 +35,8 @@
     },
     "direct_formatting": { "$ref": "#/$defs/direct_formatting" },
     "update_fields_on_open": { "type": "boolean", "default": false, "description": "Word 打开时更新目录、页码引用这些域" },
-    "structure": { "$ref": "#/$defs/structure" }
+    "structure": { "$ref": "#/$defs/structure" },
+    "abstract_zh_chars_method": { "enum": ["pith", "word", null], "description": "「只检查」的中文摘要字数怎么数（1.2.0 新加）：pith（默认，和 Pith 一样数纯文字）或 word（照 Word「字数统计」的算法，连自动编号）。排版不看它，调用方照规范数摘要时用（word_check 的 method）" }
   },
   "$defs": {
     "text_style_base": {
@@ -183,7 +184,8 @@
           ],
           "description": "目录（v0.4 新加）：有目录的按现在的标题更新条目，没有的在计划的 layout.toc_at 那一段前面生成、另起一页。条目带跳到标题的链接；页码交给 Word：打开「打开时更新域」"
         },
-        "four_line_tables": { "type": ["boolean", "null"], "description": "四线表（v0.4 新加）：排成三线表的表格里，最后一行是合计行（第一格「合计」「总计」这类，计划的 layout.total_labels 能改）的，合计行上面加一条 0.75 磅的线；要和 three_line_tables 一起开" },
+        "four_line_tables": { "type": ["boolean", "null"], "description": "四线表（v0.4 新加）：排成三线表的表格里，最后一行是合计行（第一格「合计」「总计」这类，计划的 layout.total_labels 能改）的，合计行上面加一条线（粗细看 four_line_rule_pt，不写 0.75 磅）；要和 three_line_tables 一起开" },
+        "four_line_rule_pt": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 6, "description": "四线表合计线的粗细（磅；1.2.0 新加），不写 0.75（和栏目线一样）；要和 four_line_tables 一起写" },
         "footnote_separator": {
           "oneOf": [
             { "type": "null" },
@@ -193,11 +195,12 @@
               "properties": {
                 "length_cm": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "线长（厘米）；和 length_ratio 只写一个，都不写是 Word 默认的 5.08 cm" },
                 "length_ratio": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1, "description": "线长是版心宽度的几分之几，如 0.25" },
-                "width_pt": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 6, "description": "粗细（磅），不写 0.5" }
+                "width_pt": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 6, "description": "粗细（磅），不写 0.5" },
+                "continuation": { "type": ["boolean", "null"], "description": "接续分隔线（脚注跨页时下一页的那条）也改成同样粗细的线、版心全宽（Word 默认的长度）；不写是改，false 不动（1.2.0 新加）" }
               }
             }
           ],
-          "description": "脚注分隔线（v0.4 新加）：只改脚注部件里的分隔符（接续分隔线不动）"
+          "description": "脚注分隔线（v0.4 新加）：改脚注部件里的分隔符；接续分隔线跟着改粗细（1.2.0，continuation: false 不动）"
         },
         "equation_numbers": { "type": ["boolean", "null"], "description": "编号公式（v0.4 新加）：单独一行的公式后面带「（3.5）」这类编号的段，公式居中、编号靠右（加居中、靠右两个制表位，公式前后、编号前后的空白换成制表符，别的字不动）；计划的 layout.skip_equations 能排除个别段" }
       }

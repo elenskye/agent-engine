@@ -484,8 +484,10 @@ fn footer_problem(after: &Package, part: &str, align: &str) -> Option<String> {
     (jc != align).then(|| format!("页码对齐是 {jc}，应为 {align}"))
 }
 
-/// 三线表（`total` 时是四线表：合计行上面多一条细线；合计行紧挨表头时栏目线就是那条线）
-fn check_table(tbl: Node, total: bool) -> Option<String> {
+/// 三线表（`total`（合计线的线宽，八分之一磅）时是四线表：合计行上面多一条线；合计行紧挨表头时栏目线就是那条线）
+fn check_table(tbl: Node, total: Option<u32>) -> Option<String> {
+    let rule = total.unwrap_or(RULE_LIGHT);
+    let total = total.is_some();
     let side = |parent: Option<Node>, name: &str| -> (bool, u32) {
         let b = parent.and_then(|p| child(p, name));
         let val = b.and_then(|b| wattr(b, "val")).unwrap_or("");
@@ -517,6 +519,7 @@ fn check_table(tbl: Node, total: bool) -> Option<String> {
     let rows: Vec<Node> = tbl.children().filter(|c| is(c, "tr")).collect();
     // 栏目线：最后一行以外，底边是细线的那一行（只能有一行，且在上半部分）
     let mut light_rows = Vec::new();
+    let mut light_sizes = Vec::new();
     let mut total_tops = 0;
     for (i, row) in rows.iter().enumerate() {
         if child(*row, "tblPrEx")
@@ -532,7 +535,7 @@ fn check_table(tbl: Node, total: bool) -> Option<String> {
                 return Some(format!("第 {} 行有单元格没有写明边框", i + 1));
             }
             let (top_on, top_sz) = side(b, "top");
-            let total_top = total && i > 0 && i + 1 == rows.len() && top_on && top_sz == RULE_LIGHT;
+            let total_top = total && i > 0 && i + 1 == rows.len() && top_on && top_sz == rule;
             if !total_top && ((i == 0) != top_on || (i == 0 && top_sz != RULE_HEAVY)) {
                 return Some(format!("第 {} 行单元格的上边线不对", i + 1));
             }
@@ -555,10 +558,17 @@ fn check_table(tbl: Node, total: bool) -> Option<String> {
                 }
             }
             Some((true, sz)) => {
-                if sz != RULE_LIGHT {
-                    return Some(format!("第 {} 行下面的线应为 0.75 磅", i + 1));
+                // 合计行上面那条（倒数第二行的下边）可以是合计线的粗细；紧挨表头时它是栏目线
+                let total_line = total && i + 2 == rows.len() && sz == rule;
+                if sz != RULE_LIGHT && !total_line {
+                    return Some(if total && i + 2 == rows.len() {
+                        format!("合计线应为 {} 磅", rule as f64 / 8.0)
+                    } else {
+                        format!("第 {} 行下面的线应为 0.75 磅", i + 1)
+                    });
                 }
                 light_rows.push(i);
+                light_sizes.push(sz);
             }
             Some((false, _)) if i + 1 == rows.len() => return Some("没有底线".into()),
             _ => {}
@@ -572,7 +582,11 @@ fn check_table(tbl: Node, total: bool) -> Option<String> {
             .map_or(0, |r| r.children().filter(|c| is(c, "tc")).count());
         return match light_rows.len() {
             _ if !above => Some("合计行上面没有线".into()),
-            1 if total_tops == 0 => None,
+            // 合计行紧挨表头：栏目线就是那条线，是 0.75 磅
+            1 if total_tops == 0 && light_sizes[0] == RULE_LIGHT => None,
+            1 if total_tops == 0 => Some("栏目线应为 0.75 磅".into()),
+            2 if light_sizes[0] != RULE_LIGHT => Some("栏目线应为 0.75 磅".into()),
+            2 if light_sizes[1] != rule => Some(format!("合计线应为 {} 磅", rule as f64 / 8.0)),
             2 if light_rows[0] < n - 2 && total_tops == cells_in_total => None,
             2 => Some("合计行上面的线没画全".into()),
             0 => Some("没有栏目线（表头下面的细线）".into()),
@@ -860,7 +874,7 @@ pub fn check(before: &Package, after: &Package, spec: &Spec, plan: &Plan) -> Res
         for n in targets {
             let total = totals.contains(&n);
             let problem = match tables.get(n - 1) {
-                Some(t) => check_table(*t, total),
+                Some(t) => check_table(*t, total.then(|| st.four_line_rule_eighths())),
                 None => Some("排版后找不到这个表格".to_string()),
             };
             if total {

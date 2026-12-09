@@ -617,6 +617,21 @@ fn real_tools() {
             }
             Err(e) => failed.push(format!("word_check {short}：{e:?}")),
         }
+        // 摘要字数的两种数法（1.2.0 第 14 期）：都数得出，报两个数
+        let abs = |method: &str| {
+            call(
+                "word_check",
+                &serde_json::json!({ "file": path, "items": [{ "kind": "abstract_zh_chars", "method": method }] }),
+            )
+            .ok()
+            .and_then(|o| o.data["items"][0]["value"].as_str().map(String::from))
+        };
+        match (abs("pith"), abs("word")) {
+            (Some(p), Some(w)) if p != "没找到" && w != "没找到" => {
+                println!("✓ word_check {short} 摘要：pith {p}、word {w}")
+            }
+            other => failed.push(format!("word_check {short} 摘要两种数法：{other:?}")),
+        }
         // word_style：几组，读回来文字一字不差
         let before = Document::open(&std::fs::read(&file).unwrap()).unwrap();
         let (text0, paras0) = (
@@ -713,12 +728,13 @@ fn real_extras() {
         });
         let more = st.map_or(String::new(), |s| {
             format!(
-                "，三线表 {} 个（四线表 {:?}），表注 {:?}（不紧跟 {:?}），分隔线 {}",
+                "，三线表 {} 个（四线表 {:?}），表注 {:?}（不紧跟 {:?}），分隔线 {}（接续分隔线{}）",
                 s.three_line.len(),
                 s.four_line,
                 s.table_notes,
                 s.table_notes_loose,
-                s.footnote_separator.as_deref().unwrap_or("没改")
+                s.footnote_separator.as_deref().unwrap_or("没改"),
+                if s.footnote_continuation { "跟着改" } else { "没动" }
             )
         });
         let notes: Vec<&String> = st.map(|s| s.notes.iter().collect()).unwrap_or_default();

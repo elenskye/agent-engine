@@ -39,6 +39,16 @@ impl Kind {
     }
 }
 
+/// 中文摘要字数的数法（1.2.0 新加，`docs/decisions/0030`）：`Pith` 照 Pith docx-engine 的 `word_count` 数纯文字
+/// （默认，排版报告和 Pith 一样）；`Word` 照 `wordcount`（Word「字数统计」的算法，连自动编号、看 run 上的东亚提示）
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    #[default]
+    Pith,
+    Word,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
@@ -111,21 +121,82 @@ fn looks_like_heading(p: &Para) -> bool {
 }
 
 fn abstract_zh(o: &Outline, min: Option<f64>, max: Option<f64>) -> Outcome {
+    match abstract_paras(o) {
+        Err(out) => out,
+        Ok(list) => {
+            let mut text = String::new();
+            for p in &list {
+                text.push_str(&p.text);
+                text.push('\n');
+            }
+            abstract_outcome(
+                word_count(&text),
+                list.len(),
+                min,
+                max,
+                "按 Word「字数」的算法统计",
+            )
+        }
+    }
+}
+
+/// 摘要字数照 Word「字数统计」的算法（`wordcount`：连自动编号、看 run 上的东亚提示），段落和 `abstract_zh` 同一批
+fn abstract_zh_word(
+    pkg: &Package,
+    o: &Outline,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<Outcome> {
+    let list = match abstract_paras(o) {
+        Err(out) => return Ok(out),
+        Ok(list) => list,
+    };
+    let counts = crate::wordcount::paragraphs(pkg)?;
+    let n = list
+        .iter()
+        .filter_map(|p| counts.iter().find(|c| c.para == p.index))
+        .map(|c| c.words)
+        .sum();
+    Ok(abstract_outcome(
+        n,
+        list.len(),
+        min,
+        max,
+        "照 Word「字数统计」的算法（连自动编号）统计",
+    ))
+}
+
+fn abstract_outcome(
+    n: usize,
+    paras: usize,
+    min: Option<f64>,
+    max: Option<f64>,
+    how: &str,
+) -> Outcome {
+    Outcome {
+        kind: Kind::AbstractZhChars,
+        ok: Some(in_range(n, min, max)),
+        value: format!("{n} 字"),
+        detail: format!("{}；摘要正文 {paras} 段，{how}", range_text(min, max, "字")),
+    }
+}
+
+/// 摘要正文的段：「摘要」标题后、关键词（或 Abstract、目录、下一个标题）前有字的段；没有「摘要」标题交回「没找到」
+fn abstract_paras(o: &Outline) -> std::result::Result<Vec<&Para>, Outcome> {
     let kind = Kind::AbstractZhChars;
     let Some(start) = o
         .paragraphs
         .iter()
         .position(|p| title_is(p, &["摘要", "中文摘要"]))
     else {
-        return Outcome {
+        return Err(Outcome {
             kind,
             ok: None,
             value: "没找到".into(),
             detail: "文档里没有单独成段的「摘要」标题".into(),
-        };
+        });
     };
-    let mut text = String::new();
-    let mut paras = 0;
+    let mut list = Vec::new();
     for p in &o.paragraphs[start + 1..] {
         if keyword_line(p).is_some()
             || title_is(p, &["abstract", "目录", "目次"])
@@ -134,21 +205,10 @@ fn abstract_zh(o: &Outline, min: Option<f64>, max: Option<f64>) -> Outcome {
             break;
         }
         if p.chars() > 0 {
-            paras += 1;
-            text.push_str(&p.text);
-            text.push('\n');
+            list.push(p);
         }
     }
-    let n = word_count(&text);
-    Outcome {
-        kind,
-        ok: Some(in_range(n, min, max)),
-        value: format!("{n} 字"),
-        detail: format!(
-            "{}；摘要正文 {paras} 段，按 Word「字数」的算法统计",
-            range_text(min, max, "字")
-        ),
-    }
+    Ok(list)
 }
 
 fn keywords(o: &Outline, min: Option<f64>, max: Option<f64>) -> Outcome {
@@ -339,6 +399,21 @@ pub fn run_in(
     min: Option<f64>,
     max: Option<f64>,
 ) -> Result<Outcome> {
+    run_with(pkg, o, kind, min, max, Method::Pith)
+}
+
+/// 同 `run_in`，摘要字数按 `method` 数（`Method::Pith` 时和 `run_in` 一样；别的项不看 `method`）
+pub fn run_with(
+    pkg: &Package,
+    o: &Outline,
+    kind: Kind,
+    min: Option<f64>,
+    max: Option<f64>,
+    method: Method,
+) -> Result<Outcome> {
+    if kind == Kind::AbstractZhChars && method == Method::Word {
+        return abstract_zh_word(pkg, o, min, max);
+    }
     if kind != Kind::WordCount {
         return Ok(run(o, kind, min, max));
     }

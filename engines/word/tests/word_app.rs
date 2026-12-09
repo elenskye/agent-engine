@@ -2315,3 +2315,177 @@ fn word_updates_fields() {
     }
     assert!(bad.is_empty(), "{} 处不对", bad.len());
 }
+
+// ---------- 1.2.0 第 14 期小项：四线表合计线、脚注接续分隔线（decisions/0030） ----------
+
+/// 排好的两份：合计线 1.5 磅的四线表、长到跨页的脚注（接续分隔线跟着改 / `continuation: false` 不动）
+fn rule_files() -> Vec<(&'static str, Vec<u8>)> {
+    use engine_word::package::Package;
+    let mut base = samples::build_extras();
+    // 正文垫几十段，脚注 1 拉长：让它跨到下一页，Word 才画接续分隔线
+    let doc = base.get_str("word/document.xml").unwrap();
+    let at = doc.find(r#"<w:footnoteReference w:id="1"/>"#).unwrap();
+    let p = doc[..at].rfind("<w:p>").unwrap();
+    let filler: String = (1..=30)
+        .map(|i| format!("<w:p><w:r><w:t>垫页的第 {i} 段，让脚注落在页面下方。</w:t></w:r></w:p>"))
+        .collect();
+    let mut d = doc.clone();
+    // 引用那段后面也垫上：下一页有正文，接着排的脚注才在正文下面（Word 画接续分隔线）
+    let end = at + d[at..].find("</w:p>").unwrap() + "</w:p>".len();
+    d.insert_str(end, &filler);
+    d.insert_str(p, &filler);
+    base.set("word/document.xml", d.into_bytes());
+    let f = base.get_str("word/footnotes.xml").unwrap();
+    let at = f.find(r#"w:id="1""#).unwrap();
+    let close = at + f[at..].find("</w:p>").unwrap() + "</w:p>".len();
+    let long: String = (1..=90)
+        .map(|i| {
+            format!(
+                "<w:p><w:r><w:t>脚注的第 {i} 行：这一条很长，用来跨到下一页。</w:t></w:r></w:p>"
+            )
+        })
+        .collect();
+    let mut g = f.clone();
+    g.insert_str(close, &long);
+    base.set("word/footnotes.xml", g.into_bytes());
+    let base = Package::read(&base.write().unwrap()).unwrap();
+    let doc = Document::open(&base.write().unwrap()).unwrap();
+    let spec = |cont: &str| {
+        engine_word::spec::Spec::from_json(&format!(
+            r#"{{ "name": "x", "structure": {{ "three_line_tables": true, "four_line_tables": true, "four_line_rule_pt": 1.5, "footnote_separator": {{ "length_ratio": 0.25, "width_pt": 1.5{cont} }} }} }}"#
+        ))
+        .unwrap()
+    };
+    let mut files: Vec<(&'static str, Vec<u8>)> = [
+        ("rules-continuation", ""),
+        ("rules-no-continuation", r#", "continuation": false"#),
+    ]
+    .into_iter()
+    .map(|(name, cont)| {
+        let done = engine_word::format::run(&doc, &spec(cont), &Default::default()).unwrap();
+        assert!(done.problems.is_empty(), "{:?}", done.problems);
+        assert!(done.checks.iter().all(|c| c.ok), "{:?}", done.checks);
+        (name, done.bytes.unwrap())
+    })
+    .collect();
+    // 没排的原样（对照：Word 自己画的两条线）
+    files.push(("rules-original", base.write().unwrap()));
+    files
+}
+
+/// 经 core 的槽位让 Word 打开、另存成 .docx（Word 自己重写一遍 XML），交回另存的字节
+fn word_resaves(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+set outPath to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  save as document docName file name outPath file format format document
+  return "ok"
+end tell
+end timeout
+end run"#;
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+    let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+    slot.open(&path).map_err(|e| e.to_string())?;
+    let name = office::Slot::name(&path);
+    let out = slot.reserve("docx");
+    slot.renamed(&out);
+    let said = slot
+        .script(
+            SCRIPT,
+            &[name.as_str(), &out.to_string_lossy()],
+            Duration::from_secs(300),
+        )
+        .map_err(|e| e.to_string())?;
+    if said != "ok" {
+        return Err(format!("Word 里没有这份文档（{said}）"));
+    }
+    slot.read(&out).map_err(|e| e.to_string())
+}
+
+/// 脚注部件里接续分隔符那条脚注：(还有 Word 的线, 下边框的粗细, 右缩进)
+fn continuation_in(bytes: &[u8]) -> (bool, Option<String>, Option<String>) {
+    let pkg = engine_word::package::Package::read(bytes).unwrap();
+    let f = pkg.get_str("word/footnotes.xml").unwrap();
+    let at = f.find(r#"w:type="continuationSeparator""#).unwrap();
+    let note = &f[at..at + f[at..].find("</w:footnote>").unwrap()];
+    let attr = |tag: &str, key: &str| {
+        let t = note.find(&format!("<w:{tag} "))?;
+        let rest = &note[t..];
+        let rest = &rest[..rest.find('>')?];
+        let k = rest.find(&format!("w:{key}=\""))? + key.len() + 4;
+        Some(rest[k..k + rest[k..].find('"')?].to_string())
+    };
+    let bottom = note.find("<w:pBdr>").and_then(|_| attr("bottom", "sz"));
+    (
+        note.contains("<w:continuationSeparator/>"),
+        bottom,
+        attr("ind", "right"),
+    )
+}
+
+/// 借本机 Word：合计线 1.5 磅的四线表、跨页的长脚注各导出 PDF（`local/tmp/word/word-check/rules/`，看页图：合计线和顶线、
+/// 底线一样粗，栏目线细；分隔线四分之一版心、1.5 磅）。Mac 版 Word 导出 PDF 时跨页接着排的脚注上面画的也是分隔符
+/// （没排的原样也这样），接续分隔线在页图上看不出，所以再让 Word 另存一遍、读它写回的接续分隔符：
+/// 跟着改的是 1.5 磅、全宽的下边框、没有 Word 的线；`continuation: false` 和没排的还是 Word 的线。
+///   cargo test --features samples --test word_app word_draws_total_rules_and_separators -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_draws_total_rules_and_separators() {
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/rules");
+    std::fs::create_dir_all(&keep).unwrap();
+    let mut failed = 0;
+    for (name, bytes) in rule_files() {
+        std::fs::write(keep.join(format!("{name}.docx")), &bytes).unwrap();
+        match through_office_slot(&bytes) {
+            Ok(pdf) => {
+                let kept = keep.join(format!("{name}.pdf"));
+                std::fs::write(&kept, pdf).unwrap();
+                println!("✓ {name}：{}", kept.display());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+        match word_resaves(&bytes) {
+            Ok(saved) => {
+                std::fs::write(keep.join(format!("{name}-word.docx")), &saved).unwrap();
+                let got = continuation_in(&saved);
+                let ok = if name == "rules-continuation" {
+                    !got.0
+                        && got.1.as_deref() == Some("12")
+                        && got.2.as_deref().is_none_or(|r| r == "0")
+                } else {
+                    got.0 && got.1.is_none()
+                };
+                println!(
+                    "{} {name}：Word 另存后的接续分隔符 {got:?}",
+                    if ok { "✓" } else { "✗" }
+                );
+                if !ok {
+                    failed += 1;
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name} 另存：{e}");
+            }
+        }
+    }
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面三份排得出、核对过（平时的检查里跑）
+#[test]
+fn the_rule_files_for_word_build() {
+    assert_eq!(rule_files().len(), 3);
+}

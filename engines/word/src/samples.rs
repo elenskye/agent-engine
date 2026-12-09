@@ -9,6 +9,7 @@
 
 use crate::package::Package;
 
+mod abstract_count;
 mod clean;
 mod compare;
 mod extras;
@@ -22,6 +23,7 @@ mod refs;
 mod revisions;
 mod v05;
 mod wordcount;
+pub use abstract_count::{ABSTRACT_COUNTS, build_abstract, v14_checks};
 pub use clean::build_dirty;
 pub use compare::{
     build_compare_new, build_compare_old, compare_doc, compare_field, compare_para, compare_run,

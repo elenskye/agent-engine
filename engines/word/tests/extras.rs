@@ -571,8 +571,8 @@ fn four_line_tables_notes_and_separator() {
     assert!(!sep.contains("<w:separator/>"));
     assert!(sep.contains(r#"<w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/>"#));
     assert!(sep.contains(r#"w:right="6379""#), "{sep}");
-    // 接续分隔线不动
-    assert!(f.contains("<w:continuationSeparator/>"));
+    // 接续分隔线跟着改（1.2.0 第 14 期；细的在 tests/format_rules.rs）
+    assert!(!f.contains("<w:continuationSeparator/>"));
 }
 
 #[test]

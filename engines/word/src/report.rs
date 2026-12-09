@@ -205,8 +205,9 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
             }
             if !st.four_line.is_empty() {
                 s.push_str(&format!(
-                    "- 四线表：第 {} 个表格的合计行上面加了一条 0.75 磅的线\n",
-                    list(&st.four_line)
+                    "- 四线表：第 {} 个表格的合计行上面加了一条 {} 磅的线\n",
+                    list(&st.four_line),
+                    st.four_line_rule_pt.unwrap_or(0.75)
                 ));
             }
             if !st.table_notes.is_empty() {
@@ -228,7 +229,11 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
                 ));
             }
             if let Some(f) = &st.footnote_separator {
-                s.push_str(&format!("- 脚注分隔线：{f}（接续分隔线没动）\n"));
+                if st.footnote_continuation {
+                    s.push_str(&format!("- 脚注分隔线：{f}；接续分隔线同样粗、版心全宽\n"));
+                } else {
+                    s.push_str(&format!("- 脚注分隔线：{f}（接续分隔线没动）\n"));
+                }
             }
             if !st.equations_skipped.is_empty() {
                 s.push_str(&format!(

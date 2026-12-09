@@ -2,7 +2,7 @@
   "name": "word_check",
   "title": "检查 Word 论文的字数、个数",
   "description": "只检查、不改 Word 文档（.docx），由程序数、不靠你数：摘要字数、关键词个数、参考文献条数、图表是否按章编号、全文字数。",
-  "details": "能查五项：中文摘要字数（abstract_zh_chars：「摘要」标题后到关键词前的正文）、关键词个数（keywords_count：以「关键词」开头那一段，顺带报分隔符和末尾标点）、参考文献条数和外文占比（references_count：参考文献样式的段落，表格里的格子不算；没有就数「参考文献」标题后的段落）、图表是否按章编号（caption_by_chapter：「图 2.1」算按章，「图 3」不算）、全文字数（word_count：正文和表格连自动编号、公式，不含文本框、脚注、页眉页脚；和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差）。字数都按 Word「字数」的算法：每个汉字、全角标点算一个，连续的西文字母数字算一个词，破折号当空白；摘要字数照旧按纯文字估，和 Word 可能差几个（中西文共用的标点 Word 看字体算）。每项可以给 min、max（要求的范围），给了就判断符不符合。找不到要统计的地方（比如没有「摘要」标题）就说「没找到」，不猜：请用户自己看，或用 word_find 找到位置后告诉用户。",
+  "details": "能查五项：中文摘要字数（abstract_zh_chars：「摘要」标题后到关键词前的正文）、关键词个数（keywords_count：以「关键词」开头那一段，顺带报分隔符和末尾标点）、参考文献条数和外文占比（references_count：参考文献样式的段落，表格里的格子不算；没有就数「参考文献」标题后的段落）、图表是否按章编号（caption_by_chapter：「图 2.1」算按章，「图 3」不算）、全文字数（word_count：正文和表格连自动编号、公式，不含文本框、脚注、页眉页脚；和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差）。字数都按 Word「字数」的算法：每个汉字、全角标点算一个，连续的西文字母数字算一个词，破折号当空白；摘要字数默认照旧按纯文字估（method: pith，和 Pith 的排版报告一样），和 Word 可能差几个（中西文共用的标点 Word 看字体算、自动编号）；要和 Word 选中摘要后「字数统计」一样，写 method: word。每项可以给 min、max（要求的范围），给了就判断符不符合。找不到要统计的地方（比如没有「摘要」标题）就说「没找到」，不猜：请用户自己看，或用 word_find 找到位置后告诉用户。",
   "params": {
     "type": "object",
     "properties": {
@@ -35,6 +35,15 @@
               "type": "number",
               "minimum": 0,
               "description": "至多多少；参考文献条数不看 max"
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "pith",
+                "word"
+              ],
+              "default": "pith",
+              "description": "只对 abstract_zh_chars：pith 按纯文字估（默认）；word 和 Word「字数统计」一样"
             }
           },
           "required": [
@@ -160,6 +169,21 @@
       },
       "expect": {
         "contains": "✗"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-abstract.docx",
+        "items": [
+          {
+            "kind": "abstract_zh_chars",
+            "max": 500,
+            "method": "word"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "中文摘要字数：21 字 ✓"
       }
     }
   ]

@@ -316,6 +316,12 @@ pub struct StructReport {
     /// 脚注分隔线改成了什么样（长、粗）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footnote_separator: Option<String>,
+    /// 接续分隔线也改成了同样粗、版心全宽的下边框（1.2.0）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub footnote_continuation: bool,
+    /// 四线表合计线的粗细（磅；规范写了 `four_line_rule_pt` 才有，不写是 0.75；1.2.0）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub four_line_rule_pt: Option<f64>,
     /// 目录挪了段落：排版前编号 >= from 的挪 delta 段（核对、段前分页那一步用）
     #[serde(skip)]
     pub(crate) shift: Option<crate::toc::Shift>,
@@ -1034,15 +1040,16 @@ fn header_rows(rows: &[&El], w: &str) -> usize {
     depth.min(rows.len())
 }
 
-/// 排成三线表；`total` 时最后的合计行上面再加一条细线（四线表）。交回加没加合计线
+/// 排成三线表；`total`（合计线的线宽，八分之一磅）时最后的合计行上面再加一条线（四线表）。交回加没加合计线
 /// （合计行紧挨在表头下面时栏目线就是那条线，不另加）。
-fn three_line(tbl: &mut El, w: &str, total: bool) -> bool {
+fn three_line(tbl: &mut El, w: &str, total: Option<u32>) -> bool {
+    let rule = total.unwrap_or(RULE_LIGHT);
     let (tr, tc) = (q(w, "tr"), q(w, "tc"));
     let (n_rows, head) = {
         let rows: Vec<&El> = tbl.els().filter(|e| e.name == tr).collect();
         (rows.len(), header_rows(&rows, w))
     };
-    let total = total && n_rows >= 3 && n_rows - 1 > head;
+    let total = total.is_some() && n_rows >= 3 && n_rows - 1 > head;
     let mut borders = El::new(q(w, "tblBorders"));
     for (side, sz) in [
         ("top", Some(RULE_HEAVY)),
@@ -1071,14 +1078,16 @@ fn three_line(tbl: &mut El, w: &str, total: bool) -> bool {
         let top = if i == 0 {
             Some(RULE_HEAVY)
         } else if total && i + 1 == n_rows {
-            Some(RULE_LIGHT)
+            Some(rule)
         } else {
             None
         };
         let bottom = if i + 1 == n_rows {
             Some(RULE_HEAVY)
-        } else if i + 1 == head || (total && i + 2 == n_rows) {
+        } else if i + 1 == head {
             Some(RULE_LIGHT)
+        } else if total && i + 2 == n_rows {
+            Some(rule)
         } else {
             None
         };
@@ -1126,7 +1135,8 @@ pub fn total_tables(pkg: &Package, plan: &Plan) -> Result<Vec<usize>> {
 // ---------- 脚注分隔线 ----------
 
 /// 脚注分隔线：分隔符那条脚注里，去掉 Word 画的那条（`w:separator`），改成段落下边框：粗细照规范，
-/// 长短用右缩进定（版心宽度减线长）。只改分隔符，接续分隔符不动。
+/// 长短用右缩进定（版心宽度减线长）。接续分隔符（`w:continuationSeparator`，1.2.0）也照这样改：同样粗细、
+/// 版心全宽（Word 默认的长度）；规范写了 `continuation: false` 不动。
 fn footnote_separator(
     pkg: &mut Package,
     spec: &Spec,
@@ -1146,15 +1156,17 @@ fn footnote_separator(
     };
     let (length, size) = (fs.length_twips(width), fs.size_eighths());
     let mut done = false;
-    for f in doc
-        .root
-        .els_mut()
-        .filter(|e| e.name == q(&w, "footnote") && e.attr(&q(&w, "type")) == Some("separator"))
-    {
+    let mut cont = false;
+    for f in doc.root.els_mut().filter(|e| e.name == q(&w, "footnote")) {
+        let (mark, length) = match f.attr(&q(&w, "type")) {
+            Some("separator") => ("separator", length),
+            Some("continuationSeparator") if fs.continuation() => ("continuationSeparator", width),
+            _ => continue,
+        };
         for p in f.els_mut().filter(|e| e.name == q(&w, "p")) {
             p.children.retain(|n| {
                 !matches!(n, Node::El(r) if r.name == q(&w, "r")
-                    && r.els().any(|x| x.name == q(&w, "separator")))
+                    && r.els().any(|x| x.name == q(&w, mark)))
             });
             let ppr = p.ensure_child(&q(&w, "pPr"), &w, &["pPr"]);
             let mut bdr = El::new(q(&w, "pBdr"));
@@ -1178,7 +1190,11 @@ fn footnote_separator(
                 ind.set_attr(&q(&w, k), &v);
             }
             ppr.put_child(ind, &w, P_ORDER);
-            done = true;
+            if mark == "separator" {
+                done = true;
+            } else {
+                cont = true;
+            }
         }
     }
     if !done {
@@ -1193,6 +1209,7 @@ fn footnote_separator(
         width as f64 / 1440.0 * 2.54,
         size as f64 / 8.0
     ));
+    rep.footnote_continuation = cont;
     Ok(())
 }
 
@@ -1325,6 +1342,7 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
     } else {
         Vec::new()
     };
+    let total_rule = st.four_line_rule_eighths();
     if let Some(tb) = &st.toc
         && let Some(done) = crate::toc::apply(&mut doc, &w, pkg, tb, plan, &o, &mut rep.notes)?
     {
@@ -1380,13 +1398,16 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
                 sp.remove_attr(&q(&w, "beforeAutospacing"));
                 done_tight += 1;
             } else if !is_p && tables.contains(&n) {
-                if three_line(el, &w, totals.contains(&n)) {
+                if three_line(el, &w, totals.contains(&n).then_some(total_rule)) {
                     done_four.push(n);
                 }
                 done_tables.push(n);
             }
         });
         rep.three_line = done_tables;
+        if !done_four.is_empty() {
+            rep.four_line_rule_pt = st.four_line_rule_pt.map(|_| total_rule as f64 / 8.0);
+        }
         rep.four_line = done_four;
         rep.tight_headings = done_tight;
     }
