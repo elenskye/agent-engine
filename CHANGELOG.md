@@ -111,7 +111,8 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **名称改名、删除时 `docProps/app.xml`** 的命名范围清单跟着改（新加的不加）。
 - **概况标「读不懂的备注」**（`fixed` 新的一种 `odd_notes`）：原来概况说能增删行、一改就被拒。
 - **借 Excel**：副本去掉 `fileSharing`（修改权限密码、建议只读），不再因此弹框；`excel_failed` 的话改成「可能要修复，或格式不认：请用户在 Excel 里打开、另存一份再试」。用户文件里本来就等刷新的透视表，`excel_read`（读到它）、`excel_calc`、`excel_pages` 的文字里说一句格子是上次存的。
-- **图片**：JPEG 带拍摄方向（手机照片常见）时提醒，不转正。
+- **图片**：JPEG 带拍摄方向（手机照片常见）时提醒，不转正（Excel 自己也不照它转）。
+- **Excel 验收**（`tests/office_known.rs`，`#[ignore]`）：带建议只读、修改权限密码的表借 Excel 不卡；模拟运算表挪过以后 Excel 照新的输入格算；带拍摄方向的照片 Excel 画的是存着的像素。
 - **新参数**（都可选，不改调用也照旧）：`excel_edit`、`excel_format`、`excel_chart`、`excel_image`、`excel_table` 的顶层 `sheet`（这一批默认的表，项里写了的优先；`excel_table` 只用于 `add_tables`、`delete_pivots`）；`excel_find` 的 `sheet`（等于只写一张表的 `sheets`，两个都写报 `bad_args`）。`excel_format` 的 `rows`、`cols` 也收 `3-5`、`B-D`。
 - **出错建议**：Excel 各工具的建议改成取被调工具自己清单里的（原来取全家第一个声明这个种类的工具的）；通用 `bad_args` 的建议改成「原样再调没用：照工具说明改好参数再调用。」（PDF 的同样）。
 - **清单**：`excel_outline` 的 `result_schema` 补上 `csv`；各清单、SKILL 里和代码矛盾、容易用错的话改掉；`excel_read` 读透视表的提示补上怎么看刷新后的数。

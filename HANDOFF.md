@@ -20,7 +20,8 @@
 
 - `./scripts/check.sh`：全部通过（代码清理合回以后跑的，17 种配置）。跑的时候别和别的大编译挤在一起：内存吃紧时测试进程会被系统杀掉（不是断言失败），本机识别的测试会超时。
 - 两家 App：见它们各自的 `HANDOFF.md`。Pomelo 的卡片测试真调引擎，装着的 `engine` 是旧的时跳过，用 `ENGINE_BIN` 指新构建的 `engine` 才真跑。
-- 没跑：真 Excel 的验收（这一期没有新跑；要验的见「等站主」）、真实文件批量核对（`tests/real.rs`，这一期修的九条都带生成样本的测试，没在真实副本上重跑）。
+- 真 Excel 的验收：`cargo test -p engine-excel --features samples --test office_known -- --ignored --test-threads=1`，3 个都过（2026-12-09，站主同意后跑；结论在 `0018`「真 Excel 验的三样」）。
+- 没跑：以前各期的真 Excel 验收没重跑、真实文件批量核对（`tests/real.rs`，这一期修的九条都带生成样本的测试，没在真实副本上重跑）。
 
 ## Excel 已知问题
 
@@ -31,9 +32,8 @@
 ## Excel 等站主
 
 - 过目 `0018`「替站主选的」（尤其：一回只改一个文件、只有最后一步能去勾、确认时从原文件重放、认新版 `engine` 的办法）和「没做的、留给站主定的」。
-- **要不要用真 Excel 验**这一期的三样：去掉修改权限密码、建议只读后不再弹框；模拟运算表挪过以后 Excel 算的值不变；带拍摄方向的照片在 Excel 里的样子。同意了再跑。
 - **推**：本仓库 `main` 先推（没有新 tag），再推 Pomelo、Pith。
-- 子代理留下的 worktree（`.claude/worktrees/` 下）要不要删。
+- `.claude/worktrees/` 下还有三个以前几期留下的 worktree（这一期的四个已删），要不要删。
 
 ## Excel 下一步
 

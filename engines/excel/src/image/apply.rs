@@ -38,7 +38,7 @@ impl File<'_> {
     fn turned_warning(&self) -> Option<String> {
         self.turned.then(|| {
             format!(
-                "图片 {} 带拍摄方向（手机照片常见），Excel 里可能是躺着或翻着的：要正的请先转正再插",
+                "图片 {} 带拍摄方向（手机照片常见），Excel 不照它转正，会是躺着或倒着的：要正的请先转正再插",
                 self.short()
             )
         })
