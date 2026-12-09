@@ -165,7 +165,8 @@ pub struct DeleteChart {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartRequest {
-    /// 清单里没有：多给了顶层的 `sheet`（1.1 列出时用的）只为在拒绝原因里提醒写到每一项里。
+    /// 工具的顶层 `sheet` 在工具层（`tools.rs` 的 `with_sheet`）已经填进各项、到不了这里；
+    /// 直接用 Rust 接口多给了它时，只在拒绝原因里提醒写到每一项里。
     pub sheet: String,
     pub add: Vec<AddChart>,
     pub edit: Vec<EditChart>,

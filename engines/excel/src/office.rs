@@ -1,4 +1,4 @@
-//! 借本机 Excel（engine-core 的槽位，`core/docs/design.md` §13；本引擎的用法见 `docs/design.md` §14）：
+//! 借本机 Excel（engine-core 的槽位，`core/docs/design.md` §13；本引擎的用法见 `docs/design.md` §11）：
 //! 把一份副本全量重算后另存成 .xlsx（读回算好的值），或按表导出 PDF（出页图）。原文件不改。
 //!
 //! 交给 Excel 的副本先处理过（`docs/decisions/0013`）：.xlsx、.xlsm 去掉 VBA 工程（只要值和版式，宏从不运行）、

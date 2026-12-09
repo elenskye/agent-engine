@@ -1,4 +1,4 @@
-//! 表格打印出来的页图（设计稿 §14）：借 Excel 按表各导出一份 PDF（`office::print`），再交给 engine-pdf 画成页图
+//! 表格打印出来的页图（设计稿 §11）：借 Excel 按表各导出一份 PDF（`office::print`），再交给 engine-pdf 画成页图
 //! （只在 Mac 上）。页码按表各自从 1 数。
 
 use crate::office::{self, Office};
