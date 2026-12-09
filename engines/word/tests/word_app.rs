@@ -1329,8 +1329,8 @@ fn table_files() -> Vec<(String, Vec<u8>)> {
             run(
                 &doc,
                 serde_json::json!([
-                    {"op": "insert_rows", "table": 2, "after": 2, "rows": [["丙", "三"]]},
-                    {"op": "insert_rows", "table": 1, "after": 3, "rows": [["三", "四"]]},
+                    {"op": "insert_rows", "table": 2, "after_row": 2, "rows": [["丙", "三"]]},
+                    {"op": "insert_rows", "table": 1, "after_row": 3, "rows": [["三", "四"]]},
                     {"op": "delete_rows", "table": 3, "which": [2]}
                 ]),
             ),
@@ -1340,7 +1340,7 @@ fn table_files() -> Vec<(String, Vec<u8>)> {
             run(
                 &doc,
                 serde_json::json!([
-                    {"op": "insert_columns", "table": 2, "after": 1, "texts": ["中", "间"]},
+                    {"op": "insert_columns", "table": 2, "after_col": 1, "texts": ["中", "间"]},
                     {"op": "delete_columns", "table": 6, "which": [2]},
                     {"op": "set_cells", "table": 5, "cells": [{"row": 1, "col": 1, "text": "里面\n两段"}]}
                 ]),
@@ -1596,7 +1596,7 @@ fn note_files() -> Vec<(String, Vec<u8>)> {
                 serde_json::json!([
                     {"op": "add", "para": 2, "starts_with": "第一段", "after": "加粗", "text": "拆开的 run"},
                     {"op": "add", "para": 7, "starts_with": "格子一", "text": "格子里的\n两段"},
-                    {"op": "add", "kind": "endnote", "para": 15, "starts_with": "结尾", "text": "新尾注"}
+                    {"op": "add", "in": "endnote", "para": 15, "starts_with": "结尾", "text": "新尾注"}
                 ]),
             ),
         ),
@@ -1608,7 +1608,7 @@ fn note_files() -> Vec<(String, Vec<u8>)> {
                     {"op": "edit", "note": 3, "text": "改过的脚注"},
                     {"op": "delete", "note": 1},
                     {"op": "delete", "note": 2},
-                    {"op": "delete", "kind": "endnote", "note": 1}
+                    {"op": "delete", "in": "endnote", "note": 1}
                 ]),
             ),
         ),
@@ -1618,7 +1618,7 @@ fn note_files() -> Vec<(String, Vec<u8>)> {
                 &none,
                 serde_json::json!([
                     {"op": "add", "para": 2, "starts_with": "这是第一段", "after": "加粗", "text": "第一条脚注"},
-                    {"op": "add", "kind": "endnote", "para": 3, "starts_with": "第二段", "text": "第一条尾注"}
+                    {"op": "add", "in": "endnote", "para": 3, "starts_with": "第二段", "text": "第一条尾注"}
                 ]),
             ),
         ),
@@ -1834,10 +1834,10 @@ fn ref_files() -> Vec<(&'static str, Vec<u8>)> {
             run(
                 &doc,
                 serde_json::json!([
-                    {"op": "caption", "table": 2, "title": "第二张表"},
-                    {"op": "caption", "image": 3, "title": "新图"},
-                    {"op": "cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 1"}},
-                    {"op": "cross_ref", "para": 9, "starts_with": "下面", "to": {"caption": "图 1"}, "show": "above_below"}
+                    {"op": "add_caption", "table": 2, "title": "第二张表"},
+                    {"op": "add_caption", "image": 3, "title": "新图"},
+                    {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 1"}},
+                    {"op": "add_cross_ref", "para": 9, "starts_with": "下面", "to": {"caption": "图 1"}, "show": "above_below"}
                 ]),
             ),
         ),
@@ -1846,10 +1846,10 @@ fn ref_files() -> Vec<(&'static str, Vec<u8>)> {
             run(
                 &doc,
                 serde_json::json!([
-                    {"op": "bookmark", "para": 25, "starts_with": "结尾", "text": "一段", "name": "末段"},
-                    {"op": "cross_ref", "para": 16, "starts_with": "第一条", "to": {"bookmark": "末段"}, "show": "page"},
-                    {"op": "cross_ref", "para": 9, "starts_with": "下面", "to": {"note": "1"}},
-                    {"op": "delete_caption", "para": 13, "was": "图 2"}
+                    {"op": "add_bookmark", "para": 25, "starts_with": "结尾", "quote": "一段", "bookmark": "末段"},
+                    {"op": "add_cross_ref", "para": 16, "starts_with": "第一条", "to": {"bookmark": "末段"}, "show": "page"},
+                    {"op": "add_cross_ref", "para": 9, "starts_with": "下面", "to": {"note": "1"}},
+                    {"op": "delete_caption", "para": 13, "starts_with": "图 2"}
                 ]),
             ),
         ),
@@ -1858,7 +1858,7 @@ fn ref_files() -> Vec<(&'static str, Vec<u8>)> {
             run(
                 &doc,
                 serde_json::json!([
-                    {"op": "link", "para": 15, "starts_with": "这里", "text": "关键结论", "url": "https://example.com/a?b=1&c=2", "tooltip": "提示"},
+                    {"op": "add_link", "para": 15, "starts_with": "这里", "quote": "关键结论", "url": "https://example.com/a?b=1&c=2", "tooltip": "提示"},
                     {"op": "edit_link", "link": 1, "text": "新官网", "url": "https://example.net/"},
                     {"op": "delete_link", "link": 2}
                 ]),
@@ -1868,7 +1868,7 @@ fn ref_files() -> Vec<(&'static str, Vec<u8>)> {
             "refs-new-style",
             run(
                 &none,
-                serde_json::json!([{"op": "link", "para": 2, "starts_with": "这是", "text": "加粗", "url": "mailto:someone@example.org"}]),
+                serde_json::json!([{"op": "add_link", "para": 2, "starts_with": "这是", "quote": "加粗", "url": "mailto:someone@example.org"}]),
             ),
         ),
     ]

@@ -461,7 +461,7 @@ fn table_needs_ops_and_reports_shapes() {
     let out = call(
         "word_table",
         json!({ "file": "samples/out/v05-tables.docx", "ops": [
-            { "op": "insert_columns", "table": 2, "after": 2, "texts": ["单位", "元"] },
+            { "op": "insert_columns", "table": 2, "after_col": 2, "texts": ["单位", "元"] },
             { "op": "set_cells", "table": 6, "cells": [{ "row": 1, "col": 1, "text": "x", "was": "不对" }] }
         ] }),
     )

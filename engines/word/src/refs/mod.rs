@@ -40,11 +40,15 @@ pub(crate) const REL_LINK: &str =
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpKind {
+    #[serde(rename = "add_caption")]
     Caption,
     DeleteCaption,
+    #[serde(rename = "add_bookmark")]
     Bookmark,
     DeleteBookmark,
+    #[serde(rename = "add_cross_ref")]
     CrossRef,
+    #[serde(rename = "add_link")]
     Link,
     EditLink,
     DeleteLink,
@@ -53,12 +57,12 @@ pub enum OpKind {
 impl OpKind {
     pub fn name(self) -> &'static str {
         match self {
-            OpKind::Caption => "caption",
+            OpKind::Caption => "add_caption",
             OpKind::DeleteCaption => "delete_caption",
-            OpKind::Bookmark => "bookmark",
+            OpKind::Bookmark => "add_bookmark",
             OpKind::DeleteBookmark => "delete_bookmark",
-            OpKind::CrossRef => "cross_ref",
-            OpKind::Link => "link",
+            OpKind::CrossRef => "add_cross_ref",
+            OpKind::Link => "add_link",
             OpKind::EditLink => "edit_link",
             OpKind::DeleteLink => "delete_link",
         }
@@ -132,6 +136,7 @@ pub struct Target {
 
 /// `word_ref` 的一处改动
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RefOp {
     pub op: Option<OpKind>,
     /// caption：「表格 N」的 N
@@ -149,26 +154,23 @@ pub struct RefOp {
     /// caption：上方还是下方（表默认上方、图默认下方）
     #[serde(default)]
     pub position: Option<Position>,
-    /// caption：段落样式
+    /// add_caption：题注的段落样式
     #[serde(default)]
-    pub style: Option<String>,
+    pub caption_style: Option<String>,
     /// 第几段（`word_read` 的段落编号）
     #[serde(default)]
     pub para: Option<usize>,
     #[serde(default)]
     pub starts_with: Option<String>,
-    /// delete_caption：题注现在开头的几个字
+    /// add_bookmark、add_link：段里原样的几个字
     #[serde(default)]
-    pub was: Option<String>,
-    /// bookmark、link：段里这几个字；edit_link：换成的字
+    pub quote: Option<String>,
+    /// edit_link：链接换成的字
     #[serde(default)]
     pub text: Option<String>,
-    /// `text`、`after`、`before` 的第几处（默认 1）
+    /// `quote`、`after`、`before` 的第几处（默认 1）
     #[serde(default)]
     pub occurrence: Option<usize>,
-    /// bookmark、delete_bookmark：书签名
-    #[serde(default)]
-    pub name: Option<String>,
     /// cross_ref：插在段里这几个字后面
     #[serde(default)]
     pub after: Option<String>,
@@ -187,7 +189,7 @@ pub struct RefOp {
     /// link、edit_link：网址（http、https、mailto）
     #[serde(default)]
     pub url: Option<String>,
-    /// link、edit_link：文档里的书签
+    /// add_bookmark、delete_bookmark：书签名；add_link、edit_link：链到文档里的这个书签
     #[serde(default)]
     pub bookmark: Option<String>,
     /// link、edit_link：鼠标停上去的提示
@@ -274,7 +276,7 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
         let at = format!("第 {} 处", k + 1);
         let Some(kind) = o.op else {
             return Err(format!(
-                "{at}没写 op（caption、delete_caption、bookmark、delete_bookmark、cross_ref、link、edit_link、delete_link）"
+                "{at}没写 op（add_caption、delete_caption、add_bookmark、delete_bookmark、add_cross_ref、add_link、edit_link、delete_link）"
             ));
         };
         let need = |v: bool, what: &str| {
@@ -307,24 +309,24 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
             OpKind::DeleteCaption => {
                 para()?;
                 need(
-                    o.was.is_some() || o.starts_with.is_some(),
-                    "was（题注现在开头的几个字）",
+                    o.starts_with.is_some(),
+                    "starts_with（题注现在开头的几个字）",
                 )?;
             }
             OpKind::Bookmark => {
                 para()?;
                 starts()?;
-                let name = o.name.as_deref().unwrap_or("");
-                need(!name.is_empty(), "name")?;
+                let name = o.bookmark.as_deref().unwrap_or("");
+                need(!name.is_empty(), "bookmark（书签名）")?;
                 crate::fields::check_name(name, false).map_err(|why| format!("{at}：{why}"))?;
-                if o.text.as_deref().is_some_and(str::is_empty) {
-                    return Err(format!("{at}的 text 是空的：包整段就不写"));
+                if o.quote.as_deref().is_some_and(str::is_empty) {
+                    return Err(format!("{at}的 quote 是空的：包整段就不写"));
                 }
             }
             OpKind::DeleteBookmark => {
                 need(
-                    o.name.as_deref().is_some_and(|n| !n.trim().is_empty()),
-                    "name",
+                    o.bookmark.as_deref().is_some_and(|n| !n.trim().is_empty()),
+                    "bookmark（书签名）",
                 )?;
             }
             OpKind::CrossRef => {
@@ -366,8 +368,8 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                 para()?;
                 starts()?;
                 need(
-                    o.text.as_deref().is_some_and(|t| !t.is_empty()),
-                    "text（要变成链接的字）",
+                    o.quote.as_deref().is_some_and(|t| !t.is_empty()),
+                    "quote（段里原样的、要变成链接的字）",
                 )?;
                 need(
                     o.url.is_some() != o.bookmark.is_some(),
@@ -406,13 +408,15 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
             return Err(format!("{at}的 bookmark 是空的"));
         }
         // 照原文抄的几样可以有制表符、换行（段里本来就有）；写进去的字只许有制表符
-        let copied = [&o.after, &o.before, &o.starts_with, &o.was];
-        let written = [&o.title, &o.label, &o.style, &o.tooltip, &o.bookmark];
-        let text = if kind == OpKind::EditLink {
-            [&o.text, &None]
-        } else {
-            [&None, &o.text]
-        };
+        let copied = [&o.after, &o.before, &o.starts_with, &o.quote];
+        let written = [
+            &o.title,
+            &o.label,
+            &o.caption_style,
+            &o.tooltip,
+            &o.bookmark,
+        ];
+        let text = [&o.text, &None];
         for (v, allowed) in written
             .into_iter()
             .chain([text[0]])
@@ -705,19 +709,19 @@ mod tests {
 
     #[test]
     fn args_are_checked() {
-        assert!(check(&ops(serde_json::json!([{"op": "link", "para": 1, "starts_with": "", "text": "x", "url": "ftp://a"}]))).is_err());
-        assert!(check(&ops(serde_json::json!([{"op": "link", "para": 1, "starts_with": "", "text": "x", "url": "https://a.org/b"}]))).is_ok());
+        assert!(check(&ops(serde_json::json!([{"op": "add_link", "para": 1, "starts_with": "", "quote": "x", "url": "ftp://a"}]))).is_err());
+        assert!(check(&ops(serde_json::json!([{"op": "add_link", "para": 1, "starts_with": "", "quote": "x", "url": "https://a.org/b"}]))).is_ok());
         assert!(
             check(&ops(
-                serde_json::json!([{"op": "bookmark", "para": 1, "starts_with": "", "name": "1a"}])
+                serde_json::json!([{"op": "add_bookmark", "para": 1, "starts_with": "", "bookmark": "1a"}])
             ))
             .is_err()
         );
-        assert!(check(&ops(serde_json::json!([{"op": "cross_ref", "para": 1, "starts_with": "", "to": {"caption": "图 1", "bookmark": "a"}}]))).is_err());
-        assert!(check(&ops(serde_json::json!([{"op": "cross_ref", "para": 1, "starts_with": "", "to": {"caption": 3}}]))).is_ok());
+        assert!(check(&ops(serde_json::json!([{"op": "add_cross_ref", "para": 1, "starts_with": "", "to": {"caption": "图 1", "bookmark": "a"}}]))).is_err());
+        assert!(check(&ops(serde_json::json!([{"op": "add_cross_ref", "para": 1, "starts_with": "", "to": {"caption": 3}}]))).is_ok());
         assert!(
             check(&ops(
-                serde_json::json!([{"op": "caption", "table": 1, "image": 1}])
+                serde_json::json!([{"op": "add_caption", "table": 1, "image": 1}])
             ))
             .is_err()
         );

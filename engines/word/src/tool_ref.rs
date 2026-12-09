@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::refs::{self, RefOp};
 use crate::tools::{edited_name, manifest_hint, open_docx, tool_error_in};
 
-const HINT: &str = "每处写 op：caption 写 table 或 image、title；delete_caption 写 para、was；bookmark 写 para、starts_with、name（可加 text）；delete_bookmark 写 name；cross_ref 写 para、starts_with、to（caption、bookmark、note 选一个）、可加 after 或 before、show；link 写 para、starts_with、text、url 或 bookmark；edit_link、delete_link 写 link（word_outline 的「超链接 N」的 N）。";
+const HINT: &str = "每处写 op：add_caption 写 table 或 image、title（可加 label、position、caption_style）；delete_caption 写 para、starts_with；add_bookmark 写 para、starts_with、bookmark（可加 quote）；delete_bookmark 写 bookmark；add_cross_ref 写 para、starts_with、to（caption、bookmark、note 选一个），可加 after 或 before、show；add_link 写 para、starts_with、quote、url 或 bookmark；edit_link 写 link 和要改的 url、bookmark、text（新字）、tooltip；delete_link 写 link（word_outline 的「超链接 N」的 N）。";
 
 pub(crate) fn word_ref(
     _: &(),
@@ -26,7 +26,9 @@ pub(crate) fn word_ref(
             true,
         ));
     }
-    let ops: Vec<RefOp> = serde_json::from_value(args["ops"].clone()).map_err(|e| {
+    let raw = crate::op_fields::clean(&args["ops"], &crate::op_fields::REF)
+        .map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let ops: Vec<RefOp> = serde_json::from_value(raw).map_err(|e| {
         ToolError::new(
             "bad_args",
             format!("ops 的写法不对（{}）", crate::error::json_why(&e)),

@@ -52,6 +52,7 @@ impl OpKind {
 
 /// 一处改动（`word_math_edit` 的 `ops` 每项）；哪种要哪些字段见 [`check`]
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MathOp {
     pub op: OpKind,
     #[serde(default)]
@@ -75,8 +76,8 @@ pub struct MathOp {
     pub before: Option<String>,
     #[serde(default)]
     pub occurrence: Option<usize>,
-    /// replace、delete、number：全文第几个公式
-    #[serde(default)]
+    /// replace、delete、number：全文第几个公式（参数名 `math`）
+    #[serde(default, rename = "math")]
     pub index: Option<usize>,
     /// replace、delete、number：这个公式现在的 LaTeX（开头一截）
     #[serde(default)]
@@ -245,7 +246,7 @@ pub fn check(ops: &[MathOp]) -> std::result::Result<(), String> {
             }
             OpKind::Replace | OpKind::Delete | OpKind::Number => {
                 if o.index.is_none() {
-                    return miss("没写 index（word_math 列的「公式 N」）");
+                    return miss("没写 math（word_math 列的「公式 N」的 N）");
                 }
                 if blank(&o.was) {
                     return miss("没写 was（这个公式现在的 LaTeX，照 word_math 抄开头一截）");

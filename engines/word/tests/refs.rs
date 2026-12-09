@@ -70,7 +70,7 @@ fn captions_a_table_above_and_renumbers() {
     // 表格 2 没表题：加在上方，SEQ 接着「表 1」是 2
     let out = run(
         &doc,
-        json!([{"op": "caption", "table": 2, "title": "第二张表"}]),
+        json!([{"op": "add_caption", "table": 2, "title": "第二张表"}]),
     );
     let new = ok(&out);
     let r = read(&new);
@@ -87,14 +87,14 @@ fn captions_an_image_below_and_later_numbers_follow() {
     // 图片 1 已有图题；图片 3 没有。图片 2 的图题是手写的，「图 2」，加的图题在后面是 3
     let out = run(
         &doc,
-        json!([{"op": "caption", "image": 3, "title": "新的图"}]),
+        json!([{"op": "add_caption", "image": 3, "title": "新的图"}]),
     );
     let new = ok(&out);
     let r = read(&new);
     assert_eq!(para(&r, 15), "图 3 新的图");
     let refused = run(
         &doc,
-        json!([{"op": "caption", "image": 1, "title": "又一个"}]),
+        json!([{"op": "add_caption", "image": 1, "title": "又一个"}]),
     );
     assert_eq!(
         refused.rejected[0].kind, "bad_range",
@@ -103,7 +103,7 @@ fn captions_an_image_below_and_later_numbers_follow() {
     );
     let refused = run(
         &doc,
-        json!([{"op": "caption", "table": 1, "title": "又一个"}]),
+        json!([{"op": "add_caption", "table": 1, "title": "又一个"}]),
     );
     assert_eq!(
         refused.rejected[0].kind, "bad_range",
@@ -117,7 +117,7 @@ fn a_captioned_image_is_refused_on_either_side() {
     let doc = refs_doc();
     let out = run(
         &doc,
-        json!([{"op": "caption", "image": 1, "title": "x", "position": "above"}]),
+        json!([{"op": "add_caption", "image": 1, "title": "x", "position": "above"}]),
     );
     // 图片 1 下面已有图题：上方再加也拒
     assert_eq!(out.rejected.len(), 1, "{:?}", out.rejected);
@@ -128,7 +128,7 @@ fn deletes_a_caption_and_warns_about_refs() {
     let doc = refs_doc();
     let out = run(
         &doc,
-        json!([{"op": "delete_caption", "para": 4, "was": "图 1"}]),
+        json!([{"op": "delete_caption", "para": 4, "starts_with": "图 1"}]),
     );
     let new = ok(&out);
     let r = read(&new);
@@ -141,7 +141,7 @@ fn deletes_a_caption_and_warns_about_refs() {
     // 不是题注的段
     let out = run(
         &doc,
-        json!([{"op": "delete_caption", "para": 5, "was": "如"}]),
+        json!([{"op": "delete_caption", "para": 5, "starts_with": "如"}]),
     );
     assert_eq!(out.rejected[0].kind, "bad_range");
 }
@@ -152,9 +152,9 @@ fn adds_and_deletes_bookmarks() {
     let out = run(
         &doc,
         json!([
-            {"op": "bookmark", "para": 25, "starts_with": "结尾", "text": "一段", "name": "末段"},
-            {"op": "bookmark", "para": 9, "starts_with": "下面", "name": "整段"},
-            {"op": "delete_bookmark", "name": "重点"}
+            {"op": "add_bookmark", "para": 25, "starts_with": "结尾", "quote": "一段", "bookmark": "末段"},
+            {"op": "add_bookmark", "para": 9, "starts_with": "下面", "bookmark": "整段"},
+            {"op": "delete_bookmark", "bookmark": "重点"}
         ]),
     );
     let new = ok(&out);
@@ -171,7 +171,7 @@ fn adds_and_deletes_bookmarks() {
     // 同名的拒
     let out = run(
         &doc,
-        json!([{"op": "bookmark", "para": 25, "starts_with": "结尾", "name": "重点"}]),
+        json!([{"op": "add_bookmark", "para": 25, "starts_with": "结尾", "bookmark": "重点"}]),
     );
     assert_eq!(out.rejected[0].kind, "bad_range");
 }
@@ -182,12 +182,12 @@ fn cross_refs_to_captions_in_every_show() {
     let out = run(
         &doc,
         json!([
-            {"op": "cross_ref", "para": 25, "starts_with": "结尾", "after": "结尾", "to": {"caption": "表 1"}},
-            {"op": "cross_ref", "para": 15, "starts_with": "这里", "before": "关键", "to": {"caption": "图 1"}, "show": "number"},
-            {"op": "cross_ref", "para": 16, "starts_with": "第一条", "to": {"caption": 4}, "show": "text"},
-            {"op": "cross_ref", "para": 9, "starts_with": "下面", "to": {"caption": "表 1"}, "show": "above_below"},
-            {"op": "cross_ref", "para": 2, "starts_with": "正文", "to": {"caption": "图 1"}, "show": "above_below"},
-            {"op": "cross_ref", "para": 19, "starts_with": "跳到", "to": {"caption": "图 2"}, "show": "page"}
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "after": "结尾", "to": {"caption": "表 1"}},
+            {"op": "add_cross_ref", "para": 15, "starts_with": "这里", "before": "关键", "to": {"caption": "图 1"}, "show": "number"},
+            {"op": "add_cross_ref", "para": 16, "starts_with": "第一条", "to": {"caption": 4}, "show": "text"},
+            {"op": "add_cross_ref", "para": 9, "starts_with": "下面", "to": {"caption": "表 1"}, "show": "above_below"},
+            {"op": "add_cross_ref", "para": 2, "starts_with": "正文", "to": {"caption": "图 1"}, "show": "above_below"},
+            {"op": "add_cross_ref", "para": 19, "starts_with": "跳到", "to": {"caption": "图 2"}, "show": "page"}
         ]),
     );
     let new = ok(&out);
@@ -215,9 +215,9 @@ fn cross_refs_to_bookmarks_and_notes() {
     let out = run(
         &doc,
         json!([
-            {"op": "cross_ref", "para": 25, "starts_with": "结尾", "to": {"bookmark": "重点"}},
-            {"op": "cross_ref", "para": 16, "starts_with": "第一条", "after": "第一条", "to": {"note": 1}},
-            {"op": "cross_ref", "para": 9, "starts_with": "下面", "to": {"note": "脚注 2"}, "show": "above_below"}
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"bookmark": "重点"}},
+            {"op": "add_cross_ref", "para": 16, "starts_with": "第一条", "after": "第一条", "to": {"note": 1}},
+            {"op": "add_cross_ref", "para": 9, "starts_with": "下面", "to": {"note": "脚注 2"}, "show": "above_below"}
         ]),
     );
     ok(&out);
@@ -235,8 +235,8 @@ fn links_to_urls_and_bookmarks() {
     let out = run(
         &doc,
         json!([
-            {"op": "link", "para": 25, "starts_with": "结尾", "text": "结尾", "url": "https://example.com/a?b=1&c=2", "tooltip": "去看看"},
-            {"op": "link", "para": 9, "starts_with": "下面", "text": "表", "bookmark": "重点"}
+            {"op": "add_link", "para": 25, "starts_with": "结尾", "quote": "结尾", "url": "https://example.com/a?b=1&c=2", "tooltip": "去看看"},
+            {"op": "add_link", "para": 9, "starts_with": "下面", "quote": "表", "bookmark": "重点"}
         ]),
     );
     let new = ok(&out);
@@ -252,7 +252,7 @@ fn links_add_the_hyperlink_style_when_missing() {
     let doc = open(&samples::build_notes_none());
     let out = run(
         &doc,
-        json!([{"op": "link", "para": 2, "starts_with": "这是", "text": "第一段，加粗", "url": "mailto:someone@example.org"}]),
+        json!([{"op": "add_link", "para": 2, "starts_with": "这是", "quote": "第一段，加粗", "url": "mailto:someone@example.org"}]),
     );
     let new = ok(&out);
     let styles = part(&new, "word/styles.xml");
@@ -296,9 +296,9 @@ fn retargets_a_link_and_mixes_ops_in_one_paragraph() {
         &doc,
         json!([
             {"op": "edit_link", "link": 1, "bookmark": "重点", "tooltip": "跳过去"},
-            {"op": "bookmark", "para": 7, "starts_with": "甲", "name": "格子"},
-            {"op": "link", "para": 25, "starts_with": "结尾", "text": "一段", "bookmark": "格子"},
-            {"op": "cross_ref", "para": 25, "starts_with": "结尾", "after": "结尾", "to": {"bookmark": "格子"}}
+            {"op": "add_bookmark", "para": 7, "starts_with": "甲", "bookmark": "格子"},
+            {"op": "add_link", "para": 25, "starts_with": "结尾", "quote": "一段", "bookmark": "格子"},
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "after": "结尾", "to": {"bookmark": "格子"}}
         ]),
     );
     let new = ok(&out);
@@ -317,10 +317,10 @@ fn refuses_textbox_revision_and_control_paragraphs() {
     let out = run(
         &doc,
         json!([
-            {"op": "bookmark", "para": 21, "starts_with": "文本框", "name": "a"},
-            {"op": "bookmark", "para": 23, "starts_with": "有修订", "name": "b"},
-            {"op": "bookmark", "para": 24, "starts_with": "内容控件", "name": "c"},
-            {"op": "bookmark", "para": 25, "starts_with": "结尾", "name": "d"}
+            {"op": "add_bookmark", "para": 21, "starts_with": "文本框", "bookmark": "a"},
+            {"op": "add_bookmark", "para": 23, "starts_with": "有修订", "bookmark": "b"},
+            {"op": "add_bookmark", "para": 24, "starts_with": "内容控件", "bookmark": "c"},
+            {"op": "add_bookmark", "para": 25, "starts_with": "结尾", "bookmark": "d"}
         ]),
     );
     let kinds: Vec<_> = out.rejected.iter().map(|r| r.kind).collect();
@@ -339,8 +339,8 @@ fn conflicts_are_refused_whole() {
     let e = run_err(
         &doc,
         json!([
-            {"op": "delete_bookmark", "name": "重点"},
-            {"op": "cross_ref", "para": 25, "starts_with": "结尾", "to": {"bookmark": "重点"}}
+            {"op": "delete_bookmark", "bookmark": "重点"},
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"bookmark": "重点"}}
         ]),
     );
     assert!(matches!(e, Error::BadRange(_)), "{e:?}");
@@ -351,7 +351,9 @@ fn the_check_catches_tampering() {
     let doc = refs_doc();
     let e = refs::apply_with(
         &doc,
-        &ops(json!([{"op": "bookmark", "para": 25, "starts_with": "结尾", "name": "末段"}])),
+        &ops(
+            json!([{"op": "add_bookmark", "para": 25, "starts_with": "结尾", "bookmark": "末段"}]),
+        ),
         &Cancel::new(),
         |pkg| {
             let x = pkg.get_str("word/document.xml").unwrap();
@@ -371,7 +373,7 @@ fn the_check_catches_a_link_that_is_not_external() {
     let doc = refs_doc();
     let e = refs::apply_with(
         &doc,
-        &ops(json!([{"op": "link", "para": 25, "starts_with": "结尾", "text": "结尾", "url": "https://example.com/"}])),
+        &ops(json!([{"op": "add_link", "para": 25, "starts_with": "结尾", "quote": "结尾", "url": "https://example.com/"}])),
         &Cancel::new(),
         |pkg| {
             let x = pkg.get_str("word/_rels/document.xml.rels").unwrap();
@@ -411,7 +413,7 @@ fn refs_follow_a_figure_inserted_by_word_image() {
     assert_eq!(para(&r, 7), "如图 2所示，结构很简单。");
     let out = run(
         &d,
-        json!([{"op": "cross_ref", "para": 27, "starts_with": "结尾", "to": {"caption": 6}}]),
+        json!([{"op": "add_cross_ref", "para": 27, "starts_with": "结尾", "to": {"caption": 6}}]),
     );
     let new = ok(&out);
     assert_eq!(out.changed[0].shown.as_deref(), Some("图 2"));
@@ -431,7 +433,7 @@ fn check_only_previews_through_the_tool() {
         "word_ref",
         &json!({
             "file": file.to_str().unwrap(),
-            "ops": [{"op": "cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 1"}}],
+            "ops": [{"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 1"}}],
             "check_only": true
         }),
         &host.ctx(&cancel),
@@ -460,12 +462,12 @@ fn check_only_previews_through_the_tool() {
 fn bad_args_are_caught_before_opening() {
     for v in [
         json!([]),
-        json!([{"op": "caption", "title": "x"}]),
-        json!([{"op": "bookmark", "para": 2, "starts_with": "", "name": "有 空格"}]),
-        json!([{"op": "cross_ref", "para": 2, "starts_with": ""}]),
-        json!([{"op": "cross_ref", "para": 2, "starts_with": "", "to": {"note": 1}, "show": "text"}]),
-        json!([{"op": "link", "para": 2, "starts_with": "", "text": "x", "url": "javascript:alert(1)"}]),
-        json!([{"op": "link", "para": 2, "starts_with": "", "text": "x"}]),
+        json!([{"op": "add_caption", "title": "x"}]),
+        json!([{"op": "add_bookmark", "para": 2, "starts_with": "", "bookmark": "有 空格"}]),
+        json!([{"op": "add_cross_ref", "para": 2, "starts_with": ""}]),
+        json!([{"op": "add_cross_ref", "para": 2, "starts_with": "", "to": {"note": 1}, "show": "text"}]),
+        json!([{"op": "add_link", "para": 2, "starts_with": "", "quote": "x", "url": "javascript:alert(1)"}]),
+        json!([{"op": "add_link", "para": 2, "starts_with": "", "quote": "x"}]),
         json!([{"op": "delete_link"}]),
     ] {
         assert!(refs::check(&ops(v.clone())).is_err(), "{v}");

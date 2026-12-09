@@ -142,10 +142,11 @@ impl NoteKind {
 
 /// `word_note` 的一处改动
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NoteOp {
     pub op: Option<OpKind>,
-    /// 脚注（默认）还是尾注
-    #[serde(default)]
+    /// 脚注（默认）还是尾注（参数名 `in`，和 `word_edit` 一样）
+    #[serde(default, rename = "in")]
     pub kind: Option<NoteKind>,
     /// add：加在第几段（`word_read` 的段落编号）
     #[serde(default)]

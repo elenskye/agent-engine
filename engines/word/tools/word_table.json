@@ -1,8 +1,8 @@
 {
   "name": "word_table",
   "title": "改 Word 文档里的表格",
-  "description": "在 Word 文档里给表格加行、删行、加列、删列、改格子的字，插一张新表格（默认三线表，可带表题），或删一整张表格（连表题），交回新文件。先用 word_read 拿「表格 N」、行和格、段落编号。",
-  "details": "不改原文件，存到哪由用户定；表格外的段一字不差。table 是 word_read 的「表格 N」（全文第几个表格，套在格子里的、文本框里的也占号），行、列、格都从 1 起。ops 每项一种：insert_rows 加行：after（第几行后面，0 = 最前）、rows（每行各格的字，少给的格留空，多给拒绝）；新行照相邻的行抄（行高、格子的底色和线、第一段的段落和字的格式），照表头抄的也重复表头。delete_rows 删行：which（第几行）；不能删光，删整张表用 delete。insert_columns 加列：after（第几列后面，按列宽表的列算，0 = 最左）、texts（每行一格的字，按改之前的行，可不写）、width_cm（新列宽，不写取各列的平均宽）；总宽不变，别的列按比例让出来。delete_columns 删列：which（第几列，按列宽表的列）；删了的列宽从表格总宽里减掉。set_cells 改格子的字：cells 每项 row、col（word_read 的「第 r 行第 c 格」）、text（\\n 分段），was 是格子现在的字的开头（对不上不改）；格子的段落和字的格式照第一段。create 插新表格：para、starts_with（照 word_read 抄，没字的段写空字符串），新表格放在这一段后面；para 在表格里时放在那张表格后面。head 是表头一行（重复表头），rows 是其余的行；look 是 three_line（默认：顶线、底线 1.5 磅，表头下 0.75 磅，居中、占满版心宽）、grid（全框线 0.5 磅）、plain（无线），或文档里已有的表格样式名；widths_cm 每列宽（不写平分版心宽）；caption 是表题的题目（放在表格上面），编号照文档里已有的表题：已有的是 Word 题注（SEQ 域）就写域、按章编号的照着按章，已有的是普通字就写普通字，一个都没有就写「表 N」的 SEQ 域；caption_style 是表题的段落样式（不写照已有的表题，再没有用「题注」样式）。delete 删整张表格：was 是表题或第一行某一格的开头（对不上不删）；表格正上方的表题一起删，套在里面的表格一起没。合并格：竖着合并的块、横跨几列的格子，改动会把它切开的拒绝（整块一起删可以），合并块里不是第一格的格子不能改字。不能改的：文本框里的表格、有修订的表格（先用 word_revise）、格子里有公式、图片、域、脚注、批注、书签、内容控件的不能整格换字（改字用 word_edit）；有批注、脚注的行列不删（先删批注，脚注请用户在 Word 里删）。三线表的线画在格子上的：最后一行换了，底线挪到新的最后一行；第一行换了，顶线挪到新的第一行；线在表格或表格样式上的不用管。位置都按改之前的文档算；同一张表上几处一起改，同一处互相打架的（删了的行又往后加行、同一格改两次、删了表又改它、改外层表又改套在里面的）整次不做（bad_range）。一处不行别的照做，结果里列出没做的和原因。加删表格、加删行以后表格编号和段落编号会变，接着改之前重新 word_read。插在中间、删掉的表题：编号是 SEQ 域的，引擎写好以后重算全文的题注编号、章号和交叉引用（REF、NOTEREF），结果里列出改了哪几处（data.fields），不用在 Word 里更新；页码、目录这类要排版的域没重算（提醒里写，接着用 word_update 借 Word 更新）；普通字的编号后面的不会顺延（提醒里写）。结果的 data.items 是逐段对照（kind changed、added、deleted；para 新段号、old_para 旧段号；before、after；note），最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "description": "在 Word 文档里给表格加行、删行、加列、删列、改格子的字，插一张新表格（默认三线表，可带表题），或删一整张表格（连表题），交回新文件。先用 word_outline 看表格（带表题；用户说的「表 2」是题注号，在这里对上是哪个「表格 N」）、word_read 拿行和格、段落编号。",
+  "details": "不改原文件，存到哪由用户定；表格外的段一字不差。table 是 word_outline 或 word_read 的「表格 N」（全文第几个表格，套在格子里的、文本框里的也占号；不是题注号，用户说的「表 2」先在 word_outline 的表格一节按表题对上），行、列、格都从 1 起。除了 create 每项都可写 was：表题或第一行某一格开头的几个字，对不上不改并说现在是什么（delete 必写，别的建议总写上）。ops 每项一种：insert_rows 加行：after_row（第几行后面，行号，0 = 最前）、rows（每行各格的字，少给的格留空，多给拒绝）；新行照相邻的行抄（行高、格子的底色和线、第一段的段落和字的格式），照表头抄的也重复表头。delete_rows 删行：which（第几行）；不能删光，删整张表用 delete。insert_columns 加列：after_col（第几列后面，列号，按列宽表的列算，0 = 最左）、texts（每行一格的字，按改之前的行，可不写）、width_cm（新列宽，不写取各列的平均宽）；总宽不变，别的列按比例让出来。delete_columns 删列：which（第几列，按列宽表的列）；删了的列宽从表格总宽里减掉。set_cells 改格子的字：cells 每项 row、col（word_read 的「第 r 行第 c 格」）、text（\\n 分段），was 是格子现在的字的开头（对不上不改）；格子的段落和字的格式照第一段。create 插新表格：para、starts_with（照 word_read 抄，没字的段写空字符串），新表格放在这一段后面；para 在表格里时放在那张表格后面。head 是表头一行（重复表头），rows 是其余的行；look 是 three_line（默认：顶线、底线 1.5 磅，表头下 0.75 磅，居中、占满版心宽）、grid（全框线 0.5 磅）、plain（无线），或文档里已有的表格样式名；widths_cm 每列宽（不写平分版心宽）；caption 是表题的题目（放在表格上面），编号照文档里已有的表题：已有的是 Word 题注（SEQ 域）就写域、按章编号的照着按章，已有的是普通字就写普通字，一个都没有就写「表 N」的 SEQ 域；caption_style 是表题的段落样式（不写照已有的表题，再没有用「题注」样式）。表题只在 create 时写：已有的表补表题用 word_ref 的 add_caption（写 table）；新表要在正文引用，接着用 word_ref 的 add_cross_ref，to.caption 写结果里的「表 N」。delete 删整张表格：was 是表题或第一行某一格的开头（对不上不删）；表格正上方的表题一起删，套在里面的表格一起没。合并格：竖着合并的块、横跨几列的格子，改动会把它切开的拒绝（整块一起删可以），合并块里不是第一格的格子不能改字。不能改的：文本框里的表格、有修订的表格（先用 word_revise）、格子里有公式、图片、域、脚注、批注、书签、内容控件的不能整格换字（改字用 word_edit）；有批注、脚注的行列不删（先删批注，脚注请用户在 Word 里删）。三线表的线画在格子上的：最后一行换了，底线挪到新的最后一行；第一行换了，顶线挪到新的第一行；线在表格或表格样式上的不用管。位置都按改之前的文档算；同一张表上几处一起改，同一处互相打架的（删了的行又往后加行、同一格改两次、删了表又改它、改外层表又改套在里面的）整次不做（bad_range）。每项只写这种 op 用得上的字段，多写的、写错名字的报 bad_args 并说对的写法。一处不行别的照做，结果里列出没做的和原因。加删表格、加删行以后表格编号和段落编号会变，接着改之前重新 word_outline 或 word_read。插在中间、删掉的表题：编号是 SEQ 域的，引擎写好以后重算全文的题注编号、章号和交叉引用（REF、NOTEREF），结果里列出改了哪几处（data.fields），不用在 Word 里更新；页码、目录这类要排版的域没重算（提醒里写，接着用 word_update 借 Word 更新）；普通字的编号后面的不会顺延（提醒里写）。结果的 data.items 是逐段对照（kind changed、added、deleted；para 新段号、old_para 旧段号；before、after；note），最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -34,12 +34,18 @@
             "table": {
               "type": "integer",
               "minimum": 1,
-              "description": "除了 create 都要：word_read 的「表格 N」的 N"
+              "description": "除了 create 都要：word_outline 或 word_read 的「表格 N」的 N",
+              "details": "是全文第几个表格（套在格子里的、文本框里的也占号），不是题注号：用户说的「表 2」先在 word_outline 的表格一节里按表题对上"
             },
-            "after": {
+            "after_row": {
               "type": "integer",
               "minimum": 0,
-              "description": "insert_rows：第几行后面；insert_columns：第几列后面（0 = 最前、最左）"
+              "description": "insert_rows：加在第几行后面（行号，0 = 最前）"
+            },
+            "after_col": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "insert_columns：加在第几列后面（列号，0 = 最左）"
             },
             "rows": {
               "type": "array",
@@ -153,8 +159,8 @@
             },
             "was": {
               "type": "string",
-              "description": "delete：表题或第一行某一格开头的几个字，照 word_read 抄",
-              "details": "对不上不删，防止表格编号变了删错"
+              "description": "表题或第一行某一格开头的几个字：delete 必写，别的（create 除外）可不写",
+              "details": "照 word_outline、word_read 抄；对不上不改并说现在是什么，防止表格编号变了改错表。建议总写上"
             }
           },
           "required": [
@@ -317,7 +323,7 @@
           {
             "op": "insert_rows",
             "table": 2,
-            "after": 2,
+            "after_row": 2,
             "rows": [
               [
                 "丙",
@@ -436,7 +442,7 @@
           {
             "op": "insert_rows",
             "table": 2,
-            "after": 2,
+            "after_row": 2,
             "rows": [
               [
                 "x"
@@ -456,7 +462,7 @@
           {
             "op": "insert_rows",
             "table": 2,
-            "after": 2,
+            "after_row": 2,
             "rows": [
               [
                 "丙",

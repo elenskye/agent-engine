@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::table_edit::{self, TableOp};
 use crate::tools::{edited_name, manifest_hint, open_docx, tool_error_in};
 
-const HINT: &str = "每处写 op 和 table（word_read 的「表格 N」）：insert_rows 写 after、rows；delete_rows 写 which；insert_columns 写 after（可加 texts、width_cm）；delete_columns 写 which；set_cells 写 cells（row、col、text，可加 was）；delete 写 was（表题或第一行某一格的开头）。新表格 create 写 para、starts_with、head 或 rows（可加 look、caption、widths_cm）。";
+const HINT: &str = "每处写 op 和 table（word_outline 或 word_read 的「表格 N」；用户说的「表 2」是题注号，先在 word_outline 里对上），可加 was（表题或第一行某一格的开头）：insert_rows 写 after_row、rows；delete_rows 写 which；insert_columns 写 after_col（可加 texts、width_cm）；delete_columns 写 which；set_cells 写 cells（row、col、text，可加 was）；delete 必写 was。新表格 create 写 para、starts_with、head 或 rows（可加 look、caption、caption_style、widths_cm）。";
 
 pub(crate) fn word_table(
     _: &(),
@@ -25,7 +25,9 @@ pub(crate) fn word_table(
             true,
         ));
     }
-    let ops: Vec<TableOp> = serde_json::from_value(args["ops"].clone())
+    let raw = crate::op_fields::clean(&args["ops"], &crate::op_fields::TABLE)
+        .map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let ops: Vec<TableOp> = serde_json::from_value(raw)
         .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
     table_edit::check(&ops).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;

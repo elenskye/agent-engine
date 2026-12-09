@@ -71,11 +71,15 @@ pub enum Fit {
 
 /// `word_image` 的一处改动
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageOp {
     pub op: Option<OpKind>,
-    /// replace、delete：`word_outline` 列的「图片 N」的 N
-    #[serde(default)]
+    /// replace、delete：`word_outline` 列的「图片 N」的 N（参数名 `image`）
+    #[serde(default, rename = "image")]
     pub index: Option<usize>,
+    /// replace、delete：这张图的图题开头几个字（没有图题的写图片的替代文字开头），对不上不改
+    #[serde(default)]
+    pub was: Option<String>,
     /// replace、insert：新图（App 交来的文件；`apply` 的 `media` 里按它取字节）
     #[serde(default)]
     pub src: Option<String>,
@@ -163,7 +167,7 @@ pub fn check(ops: &[ImageOp]) -> std::result::Result<(), String> {
             }
         };
         match kind {
-            OpKind::Replace | OpKind::Delete => need(o.index.is_some_and(|i| i > 0), "index")?,
+            OpKind::Replace | OpKind::Delete => need(o.index.is_some_and(|i| i > 0), "image")?,
             OpKind::Insert => {
                 need(o.para.is_some_and(|p| p > 0), "para")?;
                 need(o.starts_with.is_some(), "starts_with")?;
@@ -206,12 +210,14 @@ pub fn check(ops: &[ImageOp]) -> std::result::Result<(), String> {
         let extra = match kind {
             OpKind::Replace => o.para.is_some() || o.caption.is_some(),
             // 清单的默认值（fit: box）会填进每一处，不算多写
-            OpKind::Insert => o.index.is_some() || o.fit.is_some_and(|f| f != Fit::Box),
+            OpKind::Insert => {
+                o.index.is_some() || o.was.is_some() || o.fit.is_some_and(|f| f != Fit::Box)
+            }
             OpKind::Delete => o.src.is_some() || o.para.is_some(),
         };
         if extra {
             return Err(format!(
-                "{at}（{}）多写了别的改动才用的字段：replace 写 index、src、fit、width_cm、alt；insert 写 para、starts_with、src、width_cm、alt、caption、caption_style；delete 写 index、with_caption",
+                "{at}（{}）多写了别的改动才用的字段：replace 写 image、src（可加 was、fit、width_cm、alt）；insert 写 para、starts_with、src（可加 width_cm、alt、caption、caption_style）；delete 写 image（可加 was、with_caption）",
                 kind.name()
             ));
         }
@@ -934,6 +940,28 @@ fn push_once(list: &mut Vec<String>, s: &str) {
     }
 }
 
+/// replace、delete 的 `was`：图题（没有图题的看替代文字）开头对得上才改
+fn was_ok(img: &Image, index: usize, was: Option<&str>) -> std::result::Result<(), Reject> {
+    let Some(w) = was.map(str::trim).filter(|w| !w.is_empty()) else {
+        return Ok(());
+    };
+    let hit = |s: &Option<String>| s.as_deref().is_some_and(|s| s.trim_start().starts_with(w));
+    if hit(&img.caption) || hit(&img.alt) {
+        return Ok(());
+    }
+    let now = match (&img.caption, &img.alt) {
+        (Some(c), _) => format!("图题是「{}」", crate::outline::snippet(c, 30)),
+        (None, Some(a)) => format!("没有图题，替代文字是「{}」", crate::outline::snippet(a, 30)),
+        (None, None) => "没有图题，也没有替代文字".to_string(),
+    };
+    Err((
+        "para_mismatch",
+        format!(
+            "图片 {index} {now}，和 was 对不上；用户说的「图 N」是题注号，先在 word_outline 里找到对应的「图片 N」"
+        ),
+    ))
+}
+
 fn plan_replace(
     cx: &Cx,
     k: usize,
@@ -942,6 +970,7 @@ fn plan_replace(
 ) -> std::result::Result<Planned, Reject> {
     let index = o.index.unwrap_or(0);
     let (img, spot) = editable(cx, index)?;
+    was_ok(img, index, o.was.as_deref())?;
     let (bytes, pr, nat) = load_src(o, media)?;
     let src = parse_part(cx, &spot.part).map_err(|e| ("bad_range", e.to_string()))?;
     let tree = verify::parse(&src).map_err(|e| ("bad_range", e.to_string()))?;
@@ -1159,6 +1188,7 @@ fn unit_of<'a, 'i>(pic: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
 fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, Reject> {
     let index = o.index.unwrap_or(0);
     let (img, spot) = editable(cx, index)?;
+    was_ok(img, index, o.was.as_deref())?;
     let src = parse_part(cx, &spot.part).map_err(|e| ("bad_range", e.to_string()))?;
     let tree = verify::parse(&src).map_err(|e| ("bad_range", e.to_string()))?;
     let Some(pic) = find_at(&tree, spot.at) else {

@@ -646,7 +646,7 @@ fn argument_errors() {
     assert_eq!(e.kind, "bad_range");
     let e = call(
         "word_revise",
-        json!({ "file": FILE, "all": "accept", "author": "没有这人" }),
+        json!({ "file": FILE, "all": "accept", "only_author": "没有这人" }),
     )
     .unwrap_err();
     assert_eq!(e.kind, "bad_range");

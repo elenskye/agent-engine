@@ -585,7 +585,7 @@ fn tool_writes_and_check_only() {
     let args = json!({
         "file": path,
         "ops": [
-            { "op": "replace", "index": 1, "src": "samples/images/wide.png" },
+            { "op": "replace", "image": 1, "src": "samples/images/wide.png" },
             { "op": "insert", "para": 15, "starts_with": "结尾", "src": "samples/images/photo.jpg", "caption": "照片二" }
         ]
     });
@@ -610,6 +610,6 @@ fn tool_writes_and_check_only() {
 
     let e = call("word_image", json!({ "file": path })).unwrap_err();
     assert_eq!(e.kind, "bad_args");
-    let e = call("word_image", json!({ "file": path, "ops": [{ "op": "replace", "index": 1, "src": "samples/images/vector.svg" }] })).unwrap_err();
+    let e = call("word_image", json!({ "file": path, "ops": [{ "op": "replace", "image": 1, "src": "samples/images/vector.svg" }] })).unwrap_err();
     assert_eq!(e.kind, "bad_image");
 }

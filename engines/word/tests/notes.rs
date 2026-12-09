@@ -116,7 +116,7 @@ fn adds_an_endnote_into_a_new_part() {
     let out = run(
         &doc,
         json!([
-            {"op": "add", "kind": "endnote", "para": 3, "starts_with": "第二段", "text": "尾注的字"},
+            {"op": "add", "in": "endnote", "para": 3, "starts_with": "第二段", "text": "尾注的字"},
             {"op": "add", "para": 3, "starts_with": "第二段", "before": "段", "text": "同一段的脚注"}
         ]),
     );
@@ -350,7 +350,7 @@ fn number_formats_follow_the_settings() {
         &doc,
         json!([
             {"op": "add", "para": 15, "starts_with": "结尾", "text": "最后一条脚注"},
-            {"op": "add", "kind": "endnote", "para": 15, "starts_with": "结尾", "text": "最后一条尾注"}
+            {"op": "add", "in": "endnote", "para": 15, "starts_with": "结尾", "text": "最后一条尾注"}
         ]),
     );
     ok(&out);
@@ -421,7 +421,7 @@ fn conflicting_ops_on_one_note_are_refused_whole() {
         &doc,
         json!([
             {"op": "delete", "note": 1},
-            {"op": "edit", "kind": "endnote", "note": 1, "text": "尾注改了"}
+            {"op": "edit", "in": "endnote", "note": 1, "text": "尾注改了"}
         ]),
     );
     ok(&out);

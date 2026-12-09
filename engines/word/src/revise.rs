@@ -116,10 +116,10 @@ pub fn check(o: &ReviseOps) -> std::result::Result<(), String> {
         return Err(format!("修订 {n} 又要接受又要拒绝，只能选一样"));
     }
     if o.all.is_none() && (o.author.is_some() || o.paras.is_some()) {
-        return Err("author、paras 是给 all 筛的，要和 all 一起用".into());
+        return Err("only_author、paras 是给 all 筛的，要和 all 一起用".into());
     }
     if o.author.as_deref().is_some_and(|a| a.trim().is_empty()) {
-        return Err("author 是空的：写作者的名字，或者不写".into());
+        return Err("only_author 是空的：照 word_read 修订一节列的作者名原样抄，或者不写".into());
     }
     Ok(())
 }

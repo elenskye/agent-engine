@@ -37,6 +37,7 @@ const TWIPS_PER_CM: f64 = 1440.0 / 2.54;
 
 /// 改一格的字
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct CellText {
     pub row: usize,
     pub col: usize,
@@ -49,40 +50,53 @@ pub struct CellText {
 
 /// 一处改动（`word_table` 的 `ops` 每项）
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TableOp {
     InsertRows {
         table: usize,
-        /// 第几行后面（0 = 最前）
+        /// 第几行后面（0 = 最前；参数名 `after_row`）
+        #[serde(rename = "after_row")]
         after: usize,
         /// 每行各格的字
         rows: Vec<Vec<String>>,
+        /// 表题或第一行某一格的开头，对不上不改（可不写）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
     },
     DeleteRows {
         table: usize,
         /// 第几行（参数名 `which`：`rows` 是加行时的字）
         #[serde(rename = "which")]
         rows: Vec<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
     },
     InsertColumns {
         table: usize,
-        /// 第几列后面（0 = 最左）
+        /// 第几列后面（0 = 最左；参数名 `after_col`）
+        #[serde(rename = "after_col")]
         after: usize,
         /// 每行一格的字（按改之前的行），可以空（参数名 `texts`：`cells` 是改格子用的）
         #[serde(default, rename = "texts")]
         cells: Vec<String>,
         #[serde(default)]
         width_cm: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
     },
     DeleteColumns {
         table: usize,
         /// 第几列（参数名 `which`，和删行一样）
         #[serde(rename = "which")]
         cols: Vec<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
     },
     SetCells {
         table: usize,
         cells: Vec<CellText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
     },
     Create {
         para: usize,
@@ -119,6 +133,19 @@ impl TableOp {
             TableOp::SetCells { .. } => "set_cells",
             TableOp::Create { .. } => "create",
             TableOp::Delete { .. } => "delete",
+        }
+    }
+
+    /// 核对表格用的 `was`（表题或第一行某一格的开头）：delete 必写，别的可不写，create 没有
+    fn was(&self) -> Option<&str> {
+        match self {
+            TableOp::InsertRows { was, .. }
+            | TableOp::DeleteRows { was, .. }
+            | TableOp::InsertColumns { was, .. }
+            | TableOp::DeleteColumns { was, .. }
+            | TableOp::SetCells { was, .. } => was.as_deref(),
+            TableOp::Delete { was, .. } => Some(was),
+            TableOp::Create { .. } => None,
         }
     }
 
@@ -724,6 +751,39 @@ impl<'a, 'i> Cx<'a, 'i> {
     }
 
     /// 紧挨在表格上面、认得出是题注（不是图题）的段
+    /// `was`（表题或第一行某一格的开头）对得上这张表：对不上交一句「现在是什么」
+    fn was_ok(&self, tbl: &Tbl<'a, 'i>, t: usize, was: &str) -> std::result::Result<(), String> {
+        let cap = self.caption_of(tbl);
+        // 第一行的格子（第一格空着时 word_read 的 first_row 从有字的格子起）
+        let heads: Vec<String> = tbl
+            .rows
+            .first()
+            .map(|r| r.cells.iter().map(|c| self.cell_plain(c)).collect())
+            .unwrap_or_default();
+        let first = heads
+            .iter()
+            .map(|h| h.trim())
+            .filter(|h| !h.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let was = was
+            .trim()
+            .trim_start_matches(|c: char| c == '|' || c.is_whitespace());
+        let ok = !was.is_empty()
+            && (heads.iter().any(|h| h.trim_start().starts_with(was))
+                || first.starts_with(was)
+                || cap.is_some_and(|(_, s)| s.plain.trim_start().starts_with(was)));
+        if ok {
+            return Ok(());
+        }
+        Err(format!(
+            "表格 {t} 的{}第一行是「{}」，和 was 对不上；用户说的「表 N」是题注号，先在 word_outline 里找到对应的「表格 N」再改",
+            cap.map(|(_, s)| format!("表题是「{}」、", outline::snippet(&s.plain, 20)))
+                .unwrap_or_else(|| "没有表题，".to_string()),
+            outline::snippet(&first, 20)
+        ))
+    }
+
     fn caption_of(&self, tbl: &Tbl<'a, 'i>) -> Option<(X<'a, 'i>, &Seen)> {
         let prev = tbl.node.prev_sibling_element()?;
         if !is(&prev, "p") {
@@ -768,6 +828,10 @@ impl<'a, 'i> Cx<'a, 'i> {
             Ok(())
         };
         let cut = |why: String| refuse(k, what, "not_editable", why);
+        if let Some(was) = o.was() {
+            self.was_ok(tbl, t, was)
+                .map_err(|why| refuse(k, what, "para_mismatch", why))?;
+        }
         match o {
             TableOp::InsertRows { after, rows, .. } => {
                 if *after > nrows {
@@ -775,7 +839,7 @@ impl<'a, 'i> Cx<'a, 'i> {
                         k,
                         what,
                         "bad_range",
-                        format!("表格 {t} 只有 {nrows} 行，after 最大是 {nrows}"),
+                        format!("表格 {t} 只有 {nrows} 行，after_row 最大是 {nrows}"),
                     ));
                 }
                 for (_, r1, r2, ci) in vblocks(tbl) {
@@ -837,7 +901,7 @@ impl<'a, 'i> Cx<'a, 'i> {
                         k,
                         what,
                         "bad_range",
-                        format!("表格 {t} 只有 {ncols} 列，after 最大是 {ncols}"),
+                        format!("表格 {t} 只有 {ncols} 列，after_col 最大是 {ncols}"),
                     ));
                 }
                 if cells.len() > nrows {
@@ -966,43 +1030,8 @@ impl<'a, 'i> Cx<'a, 'i> {
                     }
                 }
             }
-            TableOp::Delete { was, .. } => {
+            TableOp::Delete { .. } => {
                 let cap = self.caption_of(tbl);
-                // 第一行的格子（第一格空着时 word_read 的 first_row 从有字的格子起）
-                let heads: Vec<String> = tbl
-                    .rows
-                    .first()
-                    .map(|r| r.cells.iter().map(|c| self.cell_plain(c)).collect())
-                    .unwrap_or_default();
-                let first = heads
-                    .iter()
-                    .map(|h| h.trim())
-                    .filter(|h| !h.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                let was = was
-                    .trim()
-                    .trim_start_matches(|c: char| c == '|' || c.is_whitespace());
-                let ok = !was.is_empty()
-                    && (heads.iter().any(|h| h.trim_start().starts_with(was))
-                        || first.starts_with(was)
-                        || cap.is_some_and(|(_, s)| s.plain.trim_start().starts_with(was)));
-                if !ok {
-                    return Err(refuse(
-                        k,
-                        what,
-                        "para_mismatch",
-                        format!(
-                            "表格 {t} 的{}第一行是「{}」，和 was 对不上；重新读一下再删",
-                            cap.map(|(_, s)| format!(
-                                "表题是「{}」、",
-                                outline::snippet(&s.plain, 20)
-                            ))
-                            .unwrap_or_default(),
-                            outline::snippet(&first, 20)
-                        ),
-                    ));
-                }
                 let mut nodes = vec![tbl.node];
                 if let Some((p, _)) = cap {
                     nodes.push(p);
@@ -2986,7 +3015,7 @@ mod tests {
             check(&ops).unwrap_err()
         };
         assert!(
-            bad(serde_json::json!([{"op": "insert_rows", "table": 1, "after": 0, "rows": []}]))
+            bad(serde_json::json!([{"op": "insert_rows", "table": 1, "after_row": 0, "rows": []}]))
                 .contains("rows")
         );
         assert!(
@@ -3008,7 +3037,7 @@ mod tests {
     fn tampered(edit: impl Fn(&str) -> String) -> Error {
         let doc = Document::open(&crate::samples::build_tables().write().unwrap()).unwrap();
         let ops: Vec<TableOp> = serde_json::from_value(serde_json::json!([
-            {"op": "insert_rows", "table": 2, "after": 2, "rows": [["丙", "三"]]}
+            {"op": "insert_rows", "table": 2, "after_row": 2, "rows": [["丙", "三"]]}
         ]))
         .unwrap();
         let main = doc.main_part().to_string();
@@ -3027,7 +3056,7 @@ mod tests {
         // 先确认不动时是过的
         let doc = Document::open(&crate::samples::build_tables().write().unwrap()).unwrap();
         let ops: Vec<TableOp> = serde_json::from_value(serde_json::json!([
-            {"op": "insert_rows", "table": 2, "after": 2, "rows": [["丙", "三"]]}
+            {"op": "insert_rows", "table": 2, "after_row": 2, "rows": [["丙", "三"]]}
         ]))
         .unwrap();
         assert!(apply(&doc, &ops, &Cancel::new()).is_ok());

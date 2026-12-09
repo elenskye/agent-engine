@@ -106,6 +106,7 @@ impl OpKind {
 
 /// 一处改动（`word_comment` 的 `ops` 每项）；哪种要哪些字段见 [`check`]
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommentOp {
     pub op: OpKind,
     /// add：正文段落编号

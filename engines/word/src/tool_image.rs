@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::images::{self, ImageOp, OpKind};
 use crate::tools::{edited_name, manifest_hint, open_docx, tool_error_in};
 
-const HINT: &str = "replace 写 index、src（可加 fit、width_cm、alt）；insert 写 para、starts_with、src（可加 width_cm、alt、caption、caption_style）；delete 写 index（with_caption: false 不删图题）。index 是 word_outline 列的「图片 N」的 N。";
+const HINT: &str = "replace 写 image、src（可加 was、fit、width_cm、alt）；insert 写 para、starts_with、src（可加 width_cm、alt、caption、caption_style）；delete 写 image（可加 was；with_caption: false 不删图题）。image 是 word_outline 列的「图片 N」的 N（用户说的「图 3」是题注号，先在 word_outline 里对上），was 是图题开头几个字。";
 
 pub(crate) fn word_image(
     _: &(),
@@ -26,7 +26,9 @@ pub(crate) fn word_image(
             true,
         ));
     }
-    let ops: Vec<ImageOp> = serde_json::from_value(args["ops"].clone()).map_err(|e| {
+    let raw = crate::op_fields::clean(&args["ops"], &crate::op_fields::IMAGE)
+        .map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let ops: Vec<ImageOp> = serde_json::from_value(raw).map_err(|e| {
         ToolError::new(
             "bad_args",
             format!("ops 的写法不对（{}）", crate::error::json_why(&e)),

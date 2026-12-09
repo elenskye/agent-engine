@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::notes::{self, NoteOp};
 use crate::tools::{edited_name, manifest_hint, open_docx, tool_error_in};
 
-const HINT: &str = "每处写 op：add 写 para、starts_with、text（可加 after 或 before、occurrence、kind）；edit 写 note、text（可加 was、kind）；delete 写 note（可加 was、kind）。note 是 word_read 的「脚注 N」的 N，kind 是 footnote（默认）或 endnote。";
+const HINT: &str = "每处写 op：add 写 para、starts_with、text（可加 after 或 before、occurrence、in）；edit 写 note、text（可加 was、in）；delete 写 note（可加 was、in）。note 是 word_read 的「脚注 N」的 N，in 是 footnote（默认）或 endnote（和 word_edit 一样）。";
 
 pub(crate) fn word_note(
     _: &(),
@@ -25,7 +25,9 @@ pub(crate) fn word_note(
             true,
         ));
     }
-    let ops: Vec<NoteOp> = serde_json::from_value(args["ops"].clone()).map_err(|e| {
+    let raw = crate::op_fields::clean(&args["ops"], &crate::op_fields::NOTE)
+        .map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let ops: Vec<NoteOp> = serde_json::from_value(raw).map_err(|e| {
         ToolError::new(
             "bad_args",
             format!("ops 的写法不对（{}）", crate::error::json_why(&e)),

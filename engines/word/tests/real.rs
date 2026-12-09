@@ -1568,7 +1568,7 @@ fn real_tables() {
             ));
             runs.push((
                 format!("表格 {n} 末尾加行"),
-                serde_json::json!([{"op": "insert_rows", "table": n, "after": t.rows, "rows": [["验收加的行"]]}]),
+                serde_json::json!([{"op": "insert_rows", "table": n, "after_row": t.rows, "rows": [["验收加的行"]]}]),
             ));
             if t.rows >= 3 {
                 runs.push((
@@ -1578,7 +1578,7 @@ fn real_tables() {
             }
             runs.push((
                 format!("表格 {n} 加一列"),
-                serde_json::json!([{"op": "insert_columns", "table": n, "after": t.cols, "texts": ["验收加的列"]}]),
+                serde_json::json!([{"op": "insert_columns", "table": n, "after_col": t.cols, "texts": ["验收加的列"]}]),
             ));
             if t.cols >= 2 {
                 runs.push((
@@ -2001,7 +2001,7 @@ fn real_notes() {
             ));
             runs.push((
                 format!("第 {} 段加尾注", a.para),
-                serde_json::json!([{"op": "add", "kind": "endnote", "para": a.para, "starts_with": start(a), "text": "验收加的尾注"}]),
+                serde_json::json!([{"op": "add", "in": "endnote", "para": a.para, "starts_with": start(a), "text": "验收加的尾注"}]),
                 0,
                 1,
             ));
@@ -2287,7 +2287,7 @@ fn real_refs() {
             .unwrap_or_default();
         // 第一个没题注的表格：一张张试，「已经有题注」的跳过
         for t in 1..=tables.min(30) {
-            let v = serde_json::json!([{"op": "caption", "table": t, "title": "验收加的表题"}]);
+            let v = serde_json::json!([{"op": "add_caption", "table": t, "title": "验收加的表题"}]);
             let ops: Vec<RefOp> = serde_json::from_value(v.clone()).unwrap();
             match refs::apply(&doc, &ops, &cancel) {
                 Ok(out) if out.changed.is_empty() && out.rejected[0].why.contains("已经有题注") =>
@@ -2303,8 +2303,8 @@ fn real_refs() {
             runs.push((
                 format!("第 {} 段引用第 {cp} 段的题注", p.para),
                 serde_json::json!([
-                    {"op": "cross_ref", "para": p.para, "starts_with": start(p), "to": {"caption": cp}},
-                    {"op": "cross_ref", "para": p.para, "starts_with": start(p), "after": start(p), "to": {"caption": cp}, "show": "above_below"}
+                    {"op": "add_cross_ref", "para": p.para, "starts_with": start(p), "to": {"caption": cp}},
+                    {"op": "add_cross_ref", "para": p.para, "starts_with": start(p), "after": start(p), "to": {"caption": cp}, "show": "above_below"}
                 ]),
                 0,
             ));
@@ -2314,8 +2314,8 @@ fn real_refs() {
             runs.push((
                 format!("第 {} 段包书签、引用它", p.para),
                 serde_json::json!([
-                    {"op": "bookmark", "para": p.para, "starts_with": start(p), "text": text, "name": "验收书签"},
-                    {"op": "cross_ref", "para": p.para, "starts_with": start(p), "to": {"bookmark": "验收书签"}, "show": "page"}
+                    {"op": "add_bookmark", "para": p.para, "starts_with": start(p), "quote": text, "bookmark": "验收书签"},
+                    {"op": "add_cross_ref", "para": p.para, "starts_with": start(p), "to": {"bookmark": "验收书签"}, "show": "page"}
                 ]),
                 0,
             ));
@@ -2324,7 +2324,7 @@ fn real_refs() {
             let text: String = p.plain.chars().skip(3).take(3).collect();
             runs.push((
                 format!("第 {} 段加网址链接", p.para),
-                serde_json::json!([{"op": "link", "para": p.para, "starts_with": start(p), "text": text, "url": "https://example.com/acceptance", "tooltip": "验收"}]),
+                serde_json::json!([{"op": "add_link", "para": p.para, "starts_with": start(p), "quote": text, "url": "https://example.com/acceptance", "tooltip": "验收"}]),
                 0,
             ));
         }

@@ -490,13 +490,13 @@ impl<'a> Cx<'a> {
                     }
                 }
                 Some(OpKind::DeleteBookmark) => {
-                    let n = o.name.as_deref().unwrap_or("").trim().to_lowercase();
+                    let n = o.bookmark.as_deref().unwrap_or("").trim().to_lowercase();
                     if let Some(a) = gone.insert(n, k) {
                         return fight(a, k, "删同一个书签");
                     }
                 }
                 Some(OpKind::Bookmark) => {
-                    let n = o.name.as_deref().unwrap_or("").to_lowercase();
+                    let n = o.bookmark.as_deref().unwrap_or("").to_lowercase();
                     if let Some(a) = born.insert(n, k) {
                         return fight(a, k, "加了同名的书签");
                     }
@@ -530,7 +530,7 @@ impl<'a> Cx<'a> {
             }
             match o.op {
                 Some(OpKind::Bookmark) => {
-                    if let Some(a) = in_gone(o.name.as_deref().unwrap_or("")) {
+                    if let Some(a) = in_gone(o.bookmark.as_deref().unwrap_or("")) {
                         return fight(a, k, "删了书签又加同名的");
                     }
                 }
@@ -856,7 +856,7 @@ impl<'a> Cx<'a> {
                 .filter(|l| !l.trim().is_empty())
                 .unwrap_or_else(|| default_label.to_string()),
             title: o.title.clone().unwrap_or_default(),
-            style: o.style.clone(),
+            style: o.caption_style.clone(),
         };
         let built = caption::build_in(self.doc, self.reading, &self.seen_now, &self.w, at, &cap)
             .map_err(|e| match e {
@@ -886,7 +886,7 @@ impl<'a> Cx<'a> {
 
     fn delete_caption(&mut self, k: usize, o: &RefOp) -> R<Plan> {
         let para = o.para.unwrap_or(0);
-        let was = o.was.as_deref().or(o.starts_with.as_deref()).unwrap_or("");
+        let was = o.starts_with.as_deref().unwrap_or("");
         let info = patch::locate(self.reading, para, was).map_err(|(k, w)| Fail::Op(k, w))?;
         let p = self.ps[para - 1];
         let Some(s) = self.seen.iter().find(|s| s.para == para).cloned() else {
@@ -1004,7 +1004,7 @@ impl<'a> Cx<'a> {
     }
 
     fn bookmark(&mut self, k: usize, o: &RefOp) -> R<Plan> {
-        let name = o.name.clone().unwrap_or_default();
+        let name = o.bookmark.clone().unwrap_or_default();
         if self.taken(&name) {
             return Err(br(format!(
                 "已经有叫「{name}」的书签了（不分大小写）：换个名字"
@@ -1012,7 +1012,7 @@ impl<'a> Cx<'a> {
         }
         let para = o.para.unwrap_or(0);
         let (info, _, a) = self.para(para, o.starts_with.as_deref().unwrap_or(""))?;
-        let (from, to) = match &o.text {
+        let (from, to) = match &o.quote {
             Some(t) => {
                 let i = Self::spot(&a, info, t, o.occurrence.unwrap_or(1))?;
                 (i, i + t.chars().count())
@@ -1031,7 +1031,7 @@ impl<'a> Cx<'a> {
                 text: text.clone(),
             },
         );
-        let what = match &o.text {
+        let what = match &o.quote {
             Some(_) => format!("「{}」", outline::snippet(&text, 20)),
             None => "整段的字".to_string(),
         };
@@ -1053,7 +1053,7 @@ impl<'a> Cx<'a> {
     }
 
     fn delete_bookmark(&mut self, k: usize, o: &RefOp) -> R<Plan> {
-        let name = o.name.clone().unwrap_or_default().trim().to_string();
+        let name = o.bookmark.clone().unwrap_or_default().trim().to_string();
         let starts: Vec<Node> = self
             .tree
             .descendants()
@@ -1544,7 +1544,7 @@ impl<'a> Cx<'a> {
     fn link(&mut self, k: usize, o: &RefOp) -> R<Plan> {
         let para = o.para.unwrap_or(0);
         let (info, p, a) = self.para(para, o.starts_with.as_deref().unwrap_or(""))?;
-        let t = o.text.clone().unwrap_or_default();
+        let t = o.quote.clone().unwrap_or_default();
         let from = Self::spot(&a, info, &t, o.occurrence.unwrap_or(1))?;
         let to = from + t.chars().count();
         for i in from..to {

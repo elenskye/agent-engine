@@ -1442,8 +1442,10 @@ fn word_math_edit(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     use crate::math::edit::{self, MathOp};
-    const HINT: &str = "insert 写 para、starts_with、latex（行内加 display: false 和 after 或 before）；replace 写 index、was、latex；delete 写 index、was；number 写 index、was、number。";
-    let ops: Vec<MathOp> = serde_json::from_value(args["ops"].clone())
+    const HINT: &str = "insert 写 para、starts_with、latex（行内加 display: false 和 after 或 before）；replace 写 math、was、latex；delete 写 math、was；number 写 math、was、number。math 是 word_math 列的「公式 N」的 N（用户说的「式 (3.2)」是编号，先在 word_math 里对上）。";
+    let raw = crate::op_fields::clean(&args["ops"], &crate::op_fields::MATH)
+        .map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let ops: Vec<MathOp> = serde_json::from_value(raw)
         .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
     edit::check(&ops).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;
@@ -1555,7 +1557,9 @@ fn word_comment(
             true,
         ));
     }
-    let ops: Vec<CommentOp> = serde_json::from_value(args["ops"].clone())
+    let raw = crate::op_fields::clean(&args["ops"], &crate::op_fields::COMMENT)
+        .map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
+    let ops: Vec<CommentOp> = serde_json::from_value(raw)
         .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
     let author = args["author"].as_str().unwrap_or("Agent");
     comments::check(&ops, author).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
@@ -1642,8 +1646,14 @@ fn word_revise(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     use crate::revise::{self, Action, ReviseOps};
-    const HINT: &str = "accept、reject 写修订编号（word_read 修订一节的「修订 N」），all 写 accept 或 reject；author、paras 要和 all 一起用。";
+    const HINT: &str = "accept、reject 写修订编号（word_read 修订一节的「修订 N」），all 写 accept 或 reject；only_author、paras 要和 all 一起用，only_author 照 word_read 修订一节列的作者名原样抄。";
     let bad = |why: String| ToolError::new("bad_args", why, HINT, true);
+    if !args["author"].is_null() {
+        return Err(bad(
+            "author 改名叫 only_author 了：只动这个人的修订，照 word_read 修订一节列的作者名原样抄"
+                .into(),
+        ));
+    }
     let numbers = |key: &str| -> Result<Vec<usize>, ToolError> {
         match &args[key] {
             Value::Null => Ok(Vec::new()),
@@ -1672,7 +1682,7 @@ fn word_revise(
         accept: numbers("accept")?,
         reject: numbers("reject")?,
         all,
-        author: args["author"].as_str().map(String::from),
+        author: args["only_author"].as_str().map(String::from),
         paras,
     };
     revise::check(&ops).map_err(bad)?;

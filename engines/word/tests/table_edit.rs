@@ -266,7 +266,7 @@ fn insert_rows_on_a_three_line_table_with_lines_on_cells() {
     // 表格 2：第 1 行（表头）顶线 12、底线 6，第 2 行底线 12。加在最后
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 2, "after": 2, "rows": [["丙", "三"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 2, "after_row": 2, "rows": [["丙", "三"]]}]),
     );
     let new = ok(&out);
     assert_eq!(out.changed.len(), 1);
@@ -308,7 +308,7 @@ fn insert_rows_at_the_top_moves_the_top_line_and_keeps_header_repeat() {
     let doc = sample();
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 2, "after": 0, "rows": [["新头", "新值"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 2, "after_row": 0, "rows": [["新头", "新值"]]}]),
     );
     let new = ok(&out);
     assert_eq!(grids(&new)[1][0], s(&["新头", "新值"]));
@@ -325,8 +325,8 @@ fn insert_rows_in_the_middle_of_a_styled_and_a_grid_table() {
     let out = run(
         &doc,
         serde_json::json!([
-            {"op": "insert_rows", "table": 3, "after": 1, "rows": [["中", "间"], ["再", ""]]},
-            {"op": "insert_rows", "table": 6, "after": 1, "rows": [["全框丙"]]}
+            {"op": "insert_rows", "table": 3, "after_row": 1, "rows": [["中", "间"], ["再", ""]]},
+            {"op": "insert_rows", "table": 6, "after_row": 1, "rows": [["全框丙"]]}
         ]),
     );
     let new = ok(&out);
@@ -348,8 +348,8 @@ fn insert_rows_below_a_vertical_merge_does_not_cut_it() {
     let out = run(
         &doc,
         serde_json::json!([
-            {"op": "insert_rows", "table": 1, "after": 2, "rows": [["x"]]},
-            {"op": "insert_rows", "table": 1, "after": 3, "rows": [["e1", "e2", "e3", "e4"]]}
+            {"op": "insert_rows", "table": 1, "after_row": 2, "rows": [["x"]]},
+            {"op": "insert_rows", "table": 1, "after_row": 3, "rows": [["e1", "e2", "e3", "e4"]]}
         ]),
     );
     assert_eq!(out.rejected.len(), 1);
@@ -366,7 +366,7 @@ fn insert_rows_in_the_merged_sample_copies_the_row_shape() {
     // 表格 1：第 1 行横并（表头），第 2–3 行第 1 列竖并。加在最后
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 1, "after": 3, "rows": [["三", "四"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 1, "after_row": 3, "rows": [["三", "四"]]}]),
     );
     let new = ok(&out);
     assert_eq!(grids(&new)[0][3], s(&["三", "四"]));
@@ -383,7 +383,7 @@ fn too_many_cells_in_a_new_row_is_refused() {
     let doc = sample();
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 2, "after": 1, "rows": [["a", "b", "c"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 2, "after_row": 1, "rows": [["a", "b", "c"]]}]),
     );
     assert!(out.bytes.is_empty());
     assert_eq!(out.rejected[0].kind, "bad_range");
@@ -549,7 +549,7 @@ fn insert_a_column_keeps_the_total_width() {
     let doc = sample();
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_columns", "table": 2, "after": 2, "texts": ["单位", "元"]}]),
+        serde_json::json!([{"op": "insert_columns", "table": 2, "after_col": 2, "texts": ["单位", "元"]}]),
     );
     let new = ok(&out);
     assert_eq!(
@@ -571,7 +571,7 @@ fn insert_a_column_at_the_left_with_a_width() {
     let doc = sample();
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_columns", "table": 6, "after": 0, "texts": ["序"], "width_cm": 1.0}]),
+        serde_json::json!([{"op": "insert_columns", "table": 6, "after_col": 0, "texts": ["序"], "width_cm": 1.0}]),
     );
     let new = ok(&out);
     assert_eq!(grids(&new)[5], texts(&[&["序", "全框甲", "全框乙"]]));
@@ -586,8 +586,8 @@ fn columns_across_merged_cells() {
     let out = run(
         &doc,
         serde_json::json!([
-            {"op": "insert_columns", "table": 1, "after": 1},
-            {"op": "insert_columns", "table": 1, "after": 3, "texts": ["n1", "n2", "n3", "n4"]},
+            {"op": "insert_columns", "table": 1, "after_col": 1},
+            {"op": "insert_columns", "table": 1, "after_col": 3, "texts": ["n1", "n2", "n3", "n4"]},
             {"op": "delete_columns", "table": 1, "which": [4]}
         ]),
     );
@@ -729,7 +729,7 @@ fn insert_rows_into_a_nested_table() {
     let doc = sample();
     let out = run(
         &doc,
-        serde_json::json!([{"op": "insert_rows", "table": 5, "after": 1, "rows": [["里面第二行"]]}]),
+        serde_json::json!([{"op": "insert_rows", "table": 5, "after_row": 1, "rows": [["里面第二行"]]}]),
     );
     let new = ok(&out);
     assert_eq!(grids(&new)[4], texts(&[&["内部"], &["里面第二行"]]));
@@ -1078,7 +1078,7 @@ fn conflicting_ops_are_bad_range_for_the_whole_call() {
     for v in [
         serde_json::json!([
             {"op": "delete_rows", "table": 2, "which": [2]},
-            {"op": "insert_rows", "table": 2, "after": 2, "rows": [["x"]]}
+            {"op": "insert_rows", "table": 2, "after_row": 2, "rows": [["x"]]}
         ]),
         serde_json::json!([
             {"op": "delete", "table": 3, "was": "表 3"},
@@ -1094,7 +1094,7 @@ fn conflicting_ops_are_bad_range_for_the_whole_call() {
         ]),
         serde_json::json!([
             {"op": "delete_columns", "table": 2, "which": [2]},
-            {"op": "insert_columns", "table": 2, "after": 2}
+            {"op": "insert_columns", "table": 2, "after_col": 2}
         ]),
         serde_json::json!([
             {"op": "delete", "table": 2, "was": "表 2"},
@@ -1112,8 +1112,8 @@ fn several_ops_on_one_table_go_together() {
     let out = run(
         &doc,
         serde_json::json!([
-            {"op": "insert_rows", "table": 2, "after": 1, "rows": [["新", "行"]]},
-            {"op": "insert_columns", "table": 2, "after": 1, "texts": ["中1", "中2"]},
+            {"op": "insert_rows", "table": 2, "after_row": 1, "rows": [["新", "行"]]},
+            {"op": "insert_columns", "table": 2, "after_col": 1, "texts": ["中1", "中2"]},
             {"op": "set_cells", "table": 2, "cells": [{"row": 2, "col": 2, "text": "改"}]}
         ]),
     );
@@ -1151,7 +1151,7 @@ fn tables_in_textboxes_and_with_revisions_are_not_editable() {
         &doc,
         serde_json::json!([
             {"op": "set_cells", "table": 1, "cells": [{"row": 1, "col": 1, "text": "x"}]},
-            {"op": "insert_rows", "table": 2, "after": 1, "rows": [["y"]]},
+            {"op": "insert_rows", "table": 2, "after_row": 1, "rows": [["y"]]},
             {"op": "delete", "table": 2, "was": "旧"}
         ]),
     );
@@ -1206,7 +1206,7 @@ fn unknown_table_and_rows_are_bad_range() {
             {"op": "delete_rows", "table": 9, "which": [1]},
             {"op": "delete_rows", "table": 2, "which": [5]},
             {"op": "set_cells", "table": 2, "cells": [{"row": 1, "col": 3, "text": "x"}]},
-            {"op": "insert_columns", "table": 2, "after": 3}
+            {"op": "insert_columns", "table": 2, "after_col": 3}
         ]),
     );
     assert!(out.bytes.is_empty());

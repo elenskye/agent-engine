@@ -2,7 +2,7 @@
   "name": "word_ref",
   "title": "加删 Word 文档的题注、书签、交叉引用和超链接",
   "description": "给表格、图片补题注或删题注，加删书签，插指向题注、书签、脚注的交叉引用，把几个字变成超链接、改链接、去掉链接，交回新文件。先用 word_outline 看有哪些表格、图片、题注、书签、超链接，用 word_read 拿段落编号。",
-  "details": "不改原文件，存到哪由用户定。ops 每项一种：caption 写 table 或 image（word_outline 的「表格 N」「图片 N」）、title，可加 label、position、style；照文档已有的同类题注写（标签、按章编号、分隔、样式），已有的是 SEQ 域就也写域，插完重算后面的号和指着它们的交叉引用；已经有题注的不加。delete_caption 写 para、was，整段删掉；后面带 SEQ 的号跟着变，手写的不变（提醒）；交叉引用指着它的会显示「错误!未定义书签。」（提醒在哪几段）。bookmark 写 para、starts_with、name，text 是段里原样的几个字（不写包整段）、occurrence 第几处。delete_bookmark 写 name，只去掉标记、字不动；交叉引用、超链接指着它的提醒。cross_ref 写 para、starts_with、to、show，after 或 before 是段里原样的字（插在它后面或前面，都不写插在段末）；指向题注时照 Word 在「标签+编号」（show: number 只包编号，text 包整段）外包隐藏书签「_Ref…」（已有就用它），插 REF 域；指向书签插 REF；指向脚注插 NOTEREF；show: page 插 PAGEREF，先写「?」。插完重算全文的域，结果的 shown 是现在显示的字。link 写 para、starts_with、text、url 或 bookmark，可加 tooltip；字套文档的「超链接」字符样式（没有就照 Word 默认的补上）；网址只能 http、https、mailto。edit_link 写 link，改 url、bookmark、text、tooltip 里的几个；没人用了的旧关系去掉。delete_link 写 link，keep_text: false 连字删。能改的是正文和表格格子里的段；文本框、页眉页脚、脚注里的段，有修订的段，内容控件里的段不改（not_editable）。几处改动都按改之前的文档定位；打架的（删了书签又引用它、同一个超链接改两次、在要删的题注段里改）整次不做（bad_range）；一处不行别的照做，结果里列出没做的和原因。结果的 data.items 是逐段对照，最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
+  "details": "不改原文件，存到哪由用户定。ops 每项一种：add_caption 写 table 或 image（word_outline 的「表格 N」「图片 N」，是全文第几个，不是题注号）、title，可加 label、position、caption_style；照文档已有的同类题注写（标签、按章编号、分隔、样式），已有的是 SEQ 域就也写域，插完重算后面的号和指着它们的交叉引用；已经有题注的不加。delete_caption 写 para、starts_with（题注段开头的字），整段删掉；后面带 SEQ 的号跟着变，手写的不变（提醒）；交叉引用指着它的会显示「错误!未定义书签。」（提醒在哪几段）。add_bookmark 写 para、starts_with、bookmark（书签名），quote 是段里原样的几个字（不写包整段）、occurrence 第几处。delete_bookmark 写 bookmark，只去掉标记、字不动；交叉引用、超链接指着它的提醒。add_cross_ref 写 para、starts_with、to、show，after 或 before 是段里原样的字（插在它后面或前面，都不写插在段末）；指向题注时照 Word 在「标签+编号」（show: number 只包编号，text 包整段）外包隐藏书签「_Ref…」（已有就用它），插 REF 域；指向书签插 REF；指向脚注插 NOTEREF；show: page 插 PAGEREF，先写「?」。插完重算全文的域，结果的 shown 是现在显示的字。公式的编号（word_math_edit 写的「（3.2）」）不是题注，交叉引用指不了，正文里写普通字。add_link 写 para、starts_with、quote（段里原样的、要变成链接的字）、url 或 bookmark，可加 tooltip；字套文档的「超链接」字符样式（没有就照 Word 默认的补上）；网址只能 http、https、mailto。edit_link 写 link，改 url、bookmark、text（链接换成的新字）、tooltip 里的几个；没人用了的旧关系去掉。delete_link 写 link，keep_text: false 连字删。常见的一串：word_image insert 或 word_table create 带了题注以后要在正文引用，接着用 add_cross_ref，to.caption 写结果里的「图 N」「表 N」；给已有的图补图题用 add_caption 写 image。能改的是正文和表格格子里的段；文本框、页眉页脚、脚注里的段，有修订的段，内容控件里的段不改（not_editable）。几处改动都按改之前的文档定位；打架的（删了书签又引用它、同一个超链接改两次、在要删的题注段里改）整次不做（bad_range）；一处不行别的照做，结果里列出没做的和原因。每项只写这种 op 用得上的字段，多写的、写错名字的报 bad_args 并说对的写法。结果的 data.items 是逐段对照，最多 200 条，多了写 items_more。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -20,37 +20,37 @@
             "op": {
               "type": "string",
               "enum": [
-                "caption",
+                "add_caption",
                 "delete_caption",
-                "bookmark",
+                "add_bookmark",
                 "delete_bookmark",
-                "cross_ref",
-                "link",
+                "add_cross_ref",
+                "add_link",
                 "edit_link",
                 "delete_link"
               ],
               "description": "做什么：题注、书签、交叉引用、超链接的加删改",
-              "details": "caption 加题注、delete_caption 删题注、bookmark 加书签、delete_bookmark 删书签、cross_ref 插交叉引用、link 加超链接、edit_link 改超链接、delete_link 去掉超链接"
+              "details": "add_caption 加题注、delete_caption 删题注、add_bookmark 加书签、delete_bookmark 删书签、add_cross_ref 插交叉引用、add_link 加超链接、edit_link 改超链接、delete_link 去掉超链接"
             },
             "table": {
               "type": "integer",
               "minimum": 1,
-              "description": "caption：给 word_outline 的「表格 N」加表题",
+              "description": "add_caption：给 word_outline 的「表格 N」加表题",
               "details": "table、image 只写一个；已经有题注的不加"
             },
             "image": {
               "type": "integer",
               "minimum": 1,
-              "description": "caption：给 word_outline 的「图片 N」加图题",
+              "description": "add_caption：给 word_outline 的「图片 N」加图题",
               "details": "只给正文、表格里嵌入式的图片加；浮动的、文本框里的不加"
             },
             "title": {
               "type": "string",
-              "description": "caption：编号后面的字（不写只有标签和编号）"
+              "description": "add_caption：编号后面的字（不写只有标签和编号）"
             },
             "label": {
               "type": "string",
-              "description": "caption：标签（表、图、Table、Figure 这类），不写照文档已有的",
+              "description": "add_caption：标签（表、图、Table、Figure 这类），不写照文档已有的",
               "details": "按章编号、标签和编号之间的空格、编号后面的分隔照文档里已有的同类题注"
             },
             "position": {
@@ -59,54 +59,45 @@
                 "above",
                 "below"
               ],
-              "description": "caption：放在上面还是下面（表默认上面、图默认下面）"
+              "description": "add_caption：放在上面还是下面（表默认上面、图默认下面）"
             },
-            "style": {
+            "caption_style": {
               "type": "string",
-              "description": "caption：段落样式，不写照已有的题注或「题注」"
+              "description": "add_caption：题注的段落样式，不写照已有的题注或「题注」"
             },
             "para": {
               "type": "integer",
               "minimum": 1,
-              "description": "delete_caption、bookmark、cross_ref、link：第几段，照 word_read"
+              "description": "delete_caption、add_*（add_caption 除外）：第几段，照 word_read"
             },
             "starts_with": {
               "type": "string",
-              "description": "bookmark、cross_ref、link：这一段开头的几个字，照读出来的抄",
-              "details": "一定要写；没字的段写空字符串"
+              "description": "delete_caption、add_*（add_caption 除外）：这一段开头的几个字，照读出来的抄",
+              "details": "一定要写；没字的段写空字符串。delete_caption 是题注段开头的字，对不上不删，防止编号变了删错"
             },
-            "was": {
+            "quote": {
               "type": "string",
-              "description": "delete_caption：这段题注现在开头的几个字",
-              "details": "对不上不删，防止编号变了删错"
-            },
-            "text": {
-              "type": "string",
-              "description": "bookmark、link：段里原样的几个字（bookmark 不写包整段）；edit_link：换成的字"
+              "description": "add_bookmark、add_link：段里原样的几个字（add_bookmark 不写包整段）",
+              "details": "照 word_read 抄，配 occurrence 指第几处；和 word_comment 的 quote 一样"
             },
             "occurrence": {
               "type": "integer",
               "minimum": 1,
               "default": 1,
-              "description": "text、after、before 的字在段里第几处"
-            },
-            "name": {
-              "type": "string",
-              "description": "bookmark、delete_bookmark：书签名",
-              "details": "字母或汉字开头，只有字母、数字、汉字和下划线，最多 40 个字；不分大小写不能重名"
+              "description": "quote、after、before 的字在段里第几处"
             },
             "after": {
               "type": "string",
-              "description": "cross_ref：插在段里这几个字后面（原样的字）",
+              "description": "add_cross_ref：插在段里这几个字后面（原样的字）",
               "details": "after、before 只写一个；都不写插在段末"
             },
             "before": {
               "type": "string",
-              "description": "cross_ref：插在段里这几个字前面（原样的字）"
+              "description": "add_cross_ref：插在段里这几个字前面（原样的字）"
             },
             "to": {
               "type": "object",
-              "description": "cross_ref：指向哪，caption、bookmark、note 正好写一个",
+              "description": "add_cross_ref：指向哪，caption、bookmark、note 正好写一个",
               "properties": {
                 "caption": {
                   "type": "string",
@@ -120,7 +111,8 @@
                   "type": "string",
                   "description": "「脚注 2」「尾注 1」，只写号的算脚注，照 word_read"
                 }
-              }
+              },
+              "details": "公式的编号（word_math_edit 写的「（3.2）」）不是题注，不能交叉引用：正文里写普通字"
             },
             "show": {
               "type": "string",
@@ -132,31 +124,36 @@
                 "page"
               ],
               "default": "label_number",
-              "description": "cross_ref：显示什么",
+              "description": "add_cross_ref：显示什么",
               "details": "label_number：题注是「图 3」，书签是里面的字，脚注是显示的号；number：题注只要「3」，书签是所在段的自动编号；text：整段题注的字；above_below：「上方」「下方」；page：页码（先写「?」，在 Word 里更新）"
             },
             "hyperlink": {
               "type": "boolean",
               "default": true,
-              "description": "cross_ref：在 Word 里点了跳过去"
+              "description": "add_cross_ref：在 Word 里点了跳过去"
             },
             "url": {
               "type": "string",
-              "description": "link、edit_link：网址（http、https）或 mailto: 邮箱",
+              "description": "add_link、edit_link：网址（http、https）或 mailto: 邮箱",
               "details": "url、bookmark 只写一个"
             },
             "bookmark": {
               "type": "string",
-              "description": "link、edit_link：链到文档里的书签"
+              "description": "书签名（add_bookmark、delete_bookmark）；add_link、edit_link 是链到的书签",
+              "details": "书签名字母或汉字开头，只有字母、数字、汉字和下划线，最多 40 个字；不分大小写不能重名（word_outline 列着已有的）"
             },
             "tooltip": {
               "type": "string",
-              "description": "link、edit_link：鼠标停上去的提示"
+              "description": "add_link、edit_link：鼠标停上去的提示"
             },
             "link": {
               "type": "integer",
               "minimum": 1,
               "description": "edit_link、delete_link：word_outline 的「超链接 N」的 N"
+            },
+            "text": {
+              "type": "string",
+              "description": "edit_link：链接换成的字（新字）"
             },
             "keep_text": {
               "type": "boolean",
@@ -322,7 +319,7 @@
         "file": "samples/out/v12-refs.docx",
         "ops": [
           {
-            "op": "caption",
+            "op": "add_caption",
             "table": 2,
             "title": "第二张表"
           }
@@ -341,7 +338,7 @@
         "file": "samples/out/v12-refs.docx",
         "ops": [
           {
-            "op": "cross_ref",
+            "op": "add_cross_ref",
             "para": 25,
             "starts_with": "结尾",
             "after": "结尾",
@@ -360,24 +357,24 @@
         "file": "samples/out/v12-refs.docx",
         "ops": [
           {
-            "op": "bookmark",
+            "op": "add_bookmark",
             "para": 25,
             "starts_with": "结尾",
-            "text": "一段",
-            "name": "末段"
-          },
-          {
-            "op": "link",
-            "para": 9,
-            "starts_with": "下面",
-            "text": "表",
+            "quote": "一段",
             "bookmark": "末段"
           },
           {
-            "op": "link",
+            "op": "add_link",
+            "para": 9,
+            "starts_with": "下面",
+            "quote": "表",
+            "bookmark": "末段"
+          },
+          {
+            "op": "add_link",
             "para": 15,
             "starts_with": "这里",
-            "text": "关键结论",
+            "quote": "关键结论",
             "url": "https://example.com/"
           }
         ]
@@ -410,10 +407,10 @@
         "file": "samples/out/v12-refs.docx",
         "ops": [
           {
-            "op": "bookmark",
+            "op": "add_bookmark",
             "para": 21,
             "starts_with": "文本框",
-            "name": "框里"
+            "bookmark": "框里"
           }
         ]
       },
@@ -427,10 +424,10 @@
         "ops": [
           {
             "op": "delete_bookmark",
-            "name": "重点"
+            "bookmark": "重点"
           },
           {
-            "op": "cross_ref",
+            "op": "add_cross_ref",
             "para": 25,
             "starts_with": "结尾",
             "to": {
@@ -450,7 +447,7 @@
           {
             "op": "delete_caption",
             "para": 4,
-            "was": "图 1"
+            "starts_with": "图 1"
           }
         ],
         "name": "删了图题.docx",
