@@ -1,6 +1,33 @@
 # HANDOFF
 
-更新于 2026-12-09。**Excel：1.2.0 第 7 期做完了**（接 Pomelo 的 Excel、Pith 的状态行，同一期审核第 1–6 期；没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。Excel 在 1.2.0 里的事到此做完，剩第 15、16 期（接两家的 Word、排版迁移、发版）。装着的 `engine` 是 1.1.1，站主定等 1.2.0 发版再装：Pomelo 写表的新能力那之后才看得到。Word 的进度见下面「Word」一节。
+更新于 2026-12-09。**第 15 期开了头、没做完**（见下面第一节）。**Excel：1.2.0 第 7 期做完了**（接 Pomelo 的 Excel、Pith 的状态行，同一期审核第 1–6 期；没发版、没打 tag，`Cargo.toml` 里还是 1.1.1）。Excel 在 1.2.0 里的事到此做完，剩第 15、16 期（接两家的 Word、排版迁移、发版）。装着的 `engine` 是 1.1.1，站主定等 1.2.0 发版再装：Pomelo 写表的新能力那之后才看得到。Word 的进度见下面「Word」一节。
+
+## 第 15 期（进行中，2026-12-09 傍晚停在这）
+
+**只做了**：分支清干净（三个旧 worktree、两个 Excel 分支删了，内容核对过都在 `main`；三个仓库都只剩 `main`）；八个只读的审核和摸底（Opus 子代理），结果在 `local/runs/v1.2.0/phase15/`（不进 Git）：`word-features`、`word-tools`、`word-code`、`word-docs-known`、`pomelo-muse`、`pomelo-p1-3`、`recon-pomelo`、`recon-pith`。**代码一行没动**，`check.sh` 这一轮没跑。
+
+**审核结论**（细目看上面的文件）：
+
+- 功能：第 8–14 期 41 项都实现、都有测试；缺的是清单和 CHANGELOG 没写全（`word_outline` 的修订、题注、书签等四节，第 14 期目录的行为变化）。
+- 工具：21 个的分工合理，不合并、不改工具名。要修：六个写工具的 `ops` 不拒未知字段（写错名字悄悄不生效）；`not_docx` 的建议指着不存在的 `ppt_read`；用户说的「表 2」是题注号、引擎要全文第几个，`word_table` 不核对会改错表；「接受全部修改」会被 `word_clean` 吸走；.doc 转 .docx 藏在 `word_update` 里。1.2.0 新工具里几个参数叫法不统一（`text` / `quote`、`kind` / `in`、`index`、`after`、`author`、`style`），没发版，这期改。
+- 代码：没有 `unsafe`、没有 TODO；死代码两处；重复的小函数多（XML 转义 5 份、`find_nth` 4 份、roxmltree 小函数 21 份）；`patch.rs` 37 处过期的 `allow(dead_code)`；十一个写入入口不收 `Cancel`。
+- 文档：`toolkit.md`（45 KB，还停在 v0.4）、`design.md` §12 照 Excel 的范本重写；本文件和 `ROADMAP.md`、word `README.md` 有过期的话。
+- 已知问题：六条能便宜地修（`clean` 收 `Cancel`、段落样式上的隐藏、`word_comment` 补关系、`word_math` 读中间有字的编号、两行三线表、天干和大写中文编号）；`word_math_edit` 和 SEQ 重号、`word_revise` 核对和写入共用 `scan` 是中等；其余挪进 `ROADMAP.md`「已知局限」。
+- Pomelo 2.1.0：P1–P3 和 Excel 换引擎没有严重问题（一条中：确认命令没防重入，点两次会存两份）。**Muse（P4、P5）现在不能接真数据**：「允许」可以被公网上任何人冒充（授权码经谁都能轮询的 `/authorize/status` 交回）、弹窗能被刷；另有 `--overwrite-dns`、撤销的授权重启后复活等五条中等的。
+
+**站主定的**（12-09）：
+
+- Pomelo：柚子给七个 Word 写工具（`word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`），都只出确认卡片。
+- Pith：**规则 4 改了**：只有 Word 正开着的那份改之前给看，其余的模型直接改，留一键撤销的入口。调研报告导出这期就换成 engine-word，图（PNG）加数据表。
+
+**本机 Claude 替站主选的**（照 Excel 第 7 期的先例，站主过目）：借本机 Word 的两个工具只在真的运行方式里给；作者名 Pomelo 用「柚子」、Pith 用「Pith」；旧的 `pomelo_word` 拿掉（装着的 `engine` 是 1.1.1 时柚子对 Word 只能读，和 Excel 一样）；「保存为 Word」、速查卡的样子调成和今天一样；Seeker 的内置模板不变、换成 `word_fill` 的 `lines`；见字如面的导出 Word 这期不换；Pith 算补丁 2.0.5；引擎给 Word 写工具的 `items` 补 `op`、`index`（卡片能逐项去勾）。
+
+**接着做**（先引擎、后两家，每块一个 Opus 子代理，合回后跑 `check.sh`）：
+
+1. 引擎：工具清单和参数（上面「工具」那条，加 `items` 的 `op`、`index`、`0018` 末尾的统一标记和图片按名字走清单）；六条已知问题和 `Cancel`；代码清理；文档重写。
+2. Pomelo（2.1.0）：Word 换引擎（`recon-pomelo.md`）；Excel 卡片防重入和几条小的；Muse 的加固。
+3. Pith（2.0.5）：新工具的接线（`word_compare`、`word_image` 的路径、`word_pages`、状态行）；Word 开着时的对照卡；报告导出换引擎；改它的规则 4。
+4. 云端画布画 engine-word 示意图；收尾。
 
 ## Excel 这一轮做了什么
 
@@ -33,7 +60,6 @@
 
 - 过目 `0018`「替站主选的」（尤其：一回只改一个文件、只有最后一步能去勾、确认时从原文件重放、认新版 `engine` 的办法）和「没做的、留给站主定的」。
 - **推**：本仓库 `main` 先推（没有新 tag），再推 Pomelo、Pith。
-- `.claude/worktrees/` 下还有三个以前几期留下的 worktree（这一期的四个已删），要不要删。
 
 ## Excel 下一步
 
