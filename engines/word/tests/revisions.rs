@@ -746,6 +746,39 @@ fn the_check_catches_broken_files() {
     assert!(revise::verify_revised(&old, &good, &[(3, Action::Reject)]).is_err());
 }
 
+/// 核对的另一条路（不经 `revisions::scan` 的分组）：同一段里没动的修订元素换了身份（`w:id`、作者、日期），
+/// 字和个数都对，也查得出
+#[test]
+fn the_check_knows_each_remaining_revision_element() {
+    let old = doc();
+    let one = run(ReviseOps {
+        reject: vec![3],
+        ..Default::default()
+    });
+    assert_eq!(one.left, 16);
+    let done = [(3, Action::Reject)];
+    let good = one.bytes;
+    // 修订 4（插入「下跌」）和修订 3 在同一段，这一段整段重写过
+    let four = r#"<w:ins w:id="4" w:author="林青" w:date="2026-12-01T09:00:00Z">"#;
+    for to in [
+        r#"<w:ins w:id="99" w:author="林青" w:date="2026-12-01T09:00:00Z">"#,
+        r#"<w:ins w:id="4" w:author="周岚" w:date="2026-12-01T09:00:00Z">"#,
+        r#"<w:ins w:id="4" w:author="林青" w:date="2026-12-09T09:00:00Z">"#,
+    ] {
+        let bad = tamper(&good, "word/document.xml", four, to);
+        let e = revise::verify_revised(&old, &bad, &done).unwrap_err();
+        assert!(e.contains("修订元素"), "{to}：{e}");
+    }
+    // 做了的修订 3 的外层还留着（字照样是拒绝以后的样子）
+    let bad = tamper(
+        &good,
+        "word/document.xml",
+        four,
+        &format!(r#"<w:del w:id="3" w:author="林青" w:date="2026-12-01T09:00:00Z"/>{four}"#),
+    );
+    assert!(revise::verify_revised(&old, &bad, &done).is_err());
+}
+
 // ---------- 审核 B 修的几处 ----------
 
 const JIA: &str = r#"w:author="甲" w:date="2026-12-01T00:00:00Z""#;

@@ -9,7 +9,9 @@
 //! - **只改该改的**：按 roxmltree 的字节位置重写要动的元素，别的字节原样；没碰的部件原样。
 //! - **核对**（`verify_revised`，另一条路）：`verify_revisions` 的两种看法（全部接受、全部拒绝）——新文件的看法要
 //!   等于旧文件「点名的照点名、其余全接受 / 全拒绝」的看法（每段的字，域、公式、图片、脚注引用的个数）；没碰的段
-//!   XML 原样；书签、批注引用不少；别的部件逐字节一样。核对不过报 `verify_failed`、不交文件。
+//!   XML 原样；书签、批注引用不少；别的部件逐字节一样。`revisions::scan` 只用来把编号换成要做的元素：还在的每个修订
+//!   元素另按名字、`w:id`、作者、日期认（做了的不剩、没动的不变），scan 说的作者和种类和元素上写的对过；新文件还剩
+//!   几条由 scan 数，另一条路读出的元素都得算进某一条。核对不过报 `verify_failed`、不交文件。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -328,11 +330,7 @@ pub(crate) fn apply_with(doc: &Document, ops: &ReviseOps, strict: bool) -> Resul
     }
     let bytes = new_pkg.write()?;
     let all_done = done.len() == total;
-    verify_with(doc, &scan, &done, &bytes, all_done).map_err(Error::VerifyFailed)?;
-    let left = {
-        let new = Document::open(&bytes)?;
-        revisions::scan(new.package(), new.main_part())?.len()
-    };
+    let left = verify_with(doc, &scan, &done, &bytes, all_done).map_err(Error::VerifyFailed)?;
     let changed = done
         .iter()
         .map(|(n, act)| {
@@ -1123,16 +1121,65 @@ pub fn verify_revised(
     let scan = revisions::scan(old.package(), old.main_part()).map_err(|e| e.to_string())?;
     let done: BTreeMap<usize, Action> = done.iter().copied().collect();
     let all = done.len() == scan.len();
-    verify_with(old, &scan, &done, new, all)
+    verify_with(old, &scan, &done, new, all).map(|_| ())
 }
 
+/// 修订元素的「身份」：元素名、`w:id`、作者、日期（另一条路：roxmltree 直接读，不经 `revisions::scan` 的分组）。
+/// `skip` 按 `verify_revisions::rev_elements` 的下标挑掉不算的
+fn identities(
+    xml: &str,
+    skip: &dyn Fn(usize) -> bool,
+) -> std::result::Result<BTreeMap<String, usize>, String> {
+    let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, n) in vr::rev_elements(&tree).iter().enumerate() {
+        if skip(k) {
+            continue;
+        }
+        let a = |name: &str| n.attribute((NS_W, name)).unwrap_or("");
+        *out.entry(format!(
+            "{}|{}|{}|{}",
+            n.tag_name().name(),
+            a("id"),
+            a("author"),
+            a("date")
+        ))
+        .or_default() += 1;
+    }
+    Ok(out)
+}
+
+/// 这种修订能由哪些元素组成（核对 `scan` 说的种类和元素对得上）
+fn names_for(kind: revisions::RevKind) -> &'static [&'static str] {
+    use revisions::RevKind as K;
+    match kind {
+        K::Insert => &["ins"],
+        K::Delete => &["del"],
+        K::MoveFrom => &["moveFrom"],
+        K::MoveTo => &["moveTo"],
+        K::Paragraph | K::Row => &["ins", "del"],
+        K::Cell => &["cellIns", "cellDel", "cellMerge"],
+        K::Format => &[
+            "rPrChange",
+            "pPrChange",
+            "sectPrChange",
+            "tblPrChange",
+            "tcPrChange",
+            "trPrChange",
+            "tblGridChange",
+            "numberingChange",
+        ],
+    }
+}
+
+/// 写出的新文件独立核对；过了交回新文件还剩几条修订（`scan` 数的，和另一条路数的元素对过）
 fn verify_with(
     old: &Document,
     scan: &Scan,
     done: &BTreeMap<usize, Action>,
     bytes: &[u8],
     all_done: bool,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<usize, String> {
     let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     patch::read_all(&new).map_err(|e| format!("新文件读不了：{e}"))?;
     let (op, np) = (old.package(), new.package());
@@ -1211,6 +1258,21 @@ fn verify_with(
                 "{part}：新文件应该还有 {want} 个修订元素，实际 {got} 个（有没做的修订跟着没了，或者做了的没去掉）"
             ));
         }
+        // 每个还在的修订元素（另一条路按名字、w:id、作者、日期认）都是原来就有、这次没动的；做了的一个不剩
+        let (before, after) = (
+            identities(&a, &|k| acted.contains_key(&k))?,
+            identities(&b, &|_| false)?,
+        );
+        if let Some((id, n)) = after
+            .iter()
+            .find(|(id, n)| before.get(*id).copied().unwrap_or(0) < **n)
+        {
+            let what = id.split('|').take(2).collect::<Vec<_>>().join(" w:id=");
+            return Err(format!(
+                "{part}：新文件里的修订元素 {what} 有 {n} 个，原来没动的只有 {} 个（做了的没去掉，或者多出来的）",
+                before.get(id).copied().unwrap_or(0)
+            ));
+        }
         // 删掉的字（delText、delInstrText）只能在删除、移走里面
         if vr::stray(&b)? > vr::stray(&a)? {
             return Err(format!("{part}：有删掉的字不在删除修订里了（Word 不显示）"));
@@ -1244,6 +1306,15 @@ fn verify_with(
                     "{part}：修订 {n} 包含的元素对不上（作者或种类不一样）"
                 ));
             }
+            // scan 说的作者、种类和元素上写的一样
+            if nodes.len() != r.pieces.len()
+                || authors.iter().any(|x| *x != r.author)
+                || names.iter().any(|x| !names_for(r.kind).contains(x))
+            {
+                return Err(format!(
+                    "{part}：修订 {n} 列的作者、种类和文件里的元素对不上"
+                ));
+            }
         }
         let (sa, sb) = (
             crate::verify::story_of(&a).map_err(|e| e.to_string())?,
@@ -1261,7 +1332,35 @@ fn verify_with(
             return Err(format!("{part}：全部做完了，可还剩修订"));
         }
     }
-    Ok(())
+    // 还剩几条：scan 在新文件上数；另一条路读出的每个修订元素（移动的范围标记以外）都要在 scan 的某一条里，
+    // 条数不比原来的减去做了的多，有元素就不是 0 条
+    let rest = revisions::scan(np, new.main_part()).map_err(|e| e.to_string())?;
+    for part in revisions::story_order(np, new.main_part()) {
+        let Ok(x) = np.get_str(&part) else {
+            continue;
+        };
+        let tree = crate::verify::parse(&x).map_err(|e| e.to_string())?;
+        for n in vr::rev_elements(&tree)
+            .into_iter()
+            .filter(|n| !n.tag_name().name().contains("Range"))
+        {
+            if !rest.by_piece.contains_key(&(part.clone(), n.range().start)) {
+                return Err(format!(
+                    "{part}：新文件里有 {} 修订元素没算进任何一条修订",
+                    n.tag_name().name()
+                ));
+            }
+        }
+    }
+    if rest.len() > scan.len() - done.len() {
+        return Err(format!(
+            "新文件还剩 {} 条修订，比原来的 {} 条减去做了的 {} 条还多",
+            rest.len(),
+            scan.len(),
+            done.len()
+        ));
+    }
+    Ok(rest.len())
 }
 
 /// 正文「全部接受」或「全部拒绝」以后每段的字（独立的看法，测试、核对用）
