@@ -1,7 +1,7 @@
-//! 公式编号（v0.4.0 Phase 5、7，`docs/decisions/0011`）：规范要求「公式居中、编号靠右」（`structure.equation_numbers`）时，
-//! 单独一行的公式后面带「（3.5）」这类编号的，排成公式居中、编号靠到行最右。
+//! 公式编号（v0.4.0 Phase 5、7，`docs/decisions/0011`；1.2.0 第 14 期，`0028`）：规范要求「公式居中、编号靠右」
+//! （`structure.equation_numbers`）时，单独一行的公式后面带「（3.5）」这类编号的，排成公式居中、编号靠到行最右。
 //!
-//! - 认三种排法（`Kind`）。编号是括号里的「（3.5）」「(2-1)」「（公式 4.1）」，可以是域；书签、批注的起止和批注标记
+//! - 认几种排法（`Kind`）。编号是括号里的「（3.5）」「(2-1)」「（公式 4.1）」，可以是域；书签、批注的起止和批注标记
 //!   不算看得见的东西；计划能排除个别段（`layout.skip_equations`，写公式那一段的编号）。
 //!   - **同一段**（`Inline`）：正文里（不在表格、文本框里）的一段，只有公式（Word 公式、MathType 这类嵌入对象、图片）
 //!     和后面的编号，中间、前后只隔着空白。独立公式段（`m:oMathPara`，Word 自己排）不算。
@@ -10,6 +10,12 @@
 //!     时看编号那一段（2026-12-01 在 Word 里试过），所以两段都写。
 //!   - **表格排的**（`Table`，Phase 7）：最外层表格的一行里，一格只有公式（独立公式也算）、
 //!     一格只有编号，别的格空着。
+//!   - **两个公式中间有字的**（`Words`，第 14 期）：同一段的那样，只是公式和公式中间夹着几个字（「，」「和」「其中」），
+//!     每处去掉空白最多 [`WORDS_MAX`] 个字、没有句末标点和括号、不夹制表符。中间的字和它前后的空白原样留着。
+//!   - **手打点线的**（`Leader`，第 14 期，南开）：同一段的那样，只是公式和编号之间除了空白还有「…」「．」「.」「·」；
+//!     点线连同空白删掉、换成制表符（报告里写删了几个字）。
+//!   - **Word 自己的编号写法**（`Native`，第 14 期）：独立公式（`m:oMathPara`）里只有一个方程组（`m:eqArr`），行末 `#`
+//!     后面是编号（`word_math_edit`、`word_create` 写的就是这种）。Word 自己排，认出来、列进报告，一点不改。
 //! - 改什么（站主 2026-12-01 定）：公式、编号前后的空白（空格、全角空格、原来的制表符）删掉，别的字一个不动，
 //!   公式本身不动。同一段的：公式前面、公式和编号之间各一个制表符，段落上直接写居中、靠右两个制表位（按这一节的
 //!   版心宽度算，样式自带的别的制表位清掉）、左对齐、缩进都是 0。编号在下一段的：公式段照这样写（制表符在公式前后），
@@ -49,6 +55,12 @@ pub enum Kind {
     Hidden,
     /// 表格排的：一格公式、一格编号
     Table,
+    /// 同一段、两个公式中间有字的（第 14 期）
+    Words,
+    /// 同一段、公式和编号之间是手打的点线（第 14 期）
+    Leader,
+    /// Word 自己的编号写法：独立公式里 `#` 后面是编号（第 14 期，认出来不改）
+    Native,
 }
 
 /// 一个编号公式
@@ -154,18 +166,27 @@ fn blank_tok(t: &Tok) -> bool {
     }
 }
 
-/// 这串东西是不是「空白、公式、空白、编号、空白」：是就交回编号
-pub fn number_of(toks: &[Tok]) -> Option<String> {
+/// 第一个、最后一个公式在哪：没有别的看得见的东西、没有独立公式，第一个公式前面只有空白
+fn formula_span(toks: &[Tok]) -> Option<(usize, usize)> {
     let first = toks.iter().position(|t| *t == Tok::Formula)?;
     let last = toks.iter().rposition(|t| *t == Tok::Formula)?;
     if toks.iter().any(|t| matches!(t, Tok::Other | Tok::Display))
         || !toks[..first].iter().all(blank_tok)
-        || !toks[first..=last]
-            .iter()
-            .all(|t| *t == Tok::Formula || blank_tok(t))
     {
         return None;
     }
+    Some((first, last))
+}
+
+/// 公式和公式中间只有空白
+fn only_blank_between(toks: &[Tok], first: usize, last: usize) -> bool {
+    toks[first..=last]
+        .iter()
+        .all(|t| *t == Tok::Formula || blank_tok(t))
+}
+
+/// 最后一个公式后面的字（制表符写成 `\t`）；有别的东西就是 None
+fn tail_text(toks: &[Tok], last: usize) -> Option<String> {
     let mut rest = String::new();
     for t in &toks[last + 1..] {
         match t {
@@ -174,8 +195,175 @@ pub fn number_of(toks: &[Tok]) -> Option<String> {
             _ => return None,
         }
     }
-    let number = rest.trim_matches(is_blank).to_string();
+    Some(rest)
+}
+
+/// 去掉前后空白以后是不是编号
+fn as_number(s: &str) -> Option<String> {
+    let number = s.trim_matches(is_blank).to_string();
     (number_re().is_match(&number) && !number.contains('\t')).then_some(number)
+}
+
+/// 这串东西是不是「空白、公式、空白、编号、空白」：是就交回编号
+pub fn number_of(toks: &[Tok]) -> Option<String> {
+    let (first, last) = formula_span(toks)?;
+    if !only_blank_between(toks, first, last) {
+        return None;
+    }
+    as_number(&tail_text(toks, last)?)
+}
+
+/// 两个公式中间夹的字，每处去掉空白最多几个（第 14 期，`docs/decisions/0028`）
+pub const WORDS_MAX: usize = 6;
+
+/// 公式中间夹的一截能不能算「短、不成句」：None 是不行，Some(true) 是有字、Some(false) 是只有空白
+fn words_gap(gap: &str, tab: bool) -> Option<bool> {
+    let words: String = gap.chars().filter(|c| !is_blank(*c)).collect();
+    if words.is_empty() {
+        return Some(false);
+    }
+    let ok = !tab
+        && words.chars().count() <= WORDS_MAX
+        && !words.contains(['。', '！', '？', '!', '?', '(', ')', '（', '）']);
+    ok.then_some(true)
+}
+
+/// 两个公式中间有字的（「公式，公式（3.1）」「公式 和 公式 （4.8）」）：交回编号
+pub fn number_words(toks: &[Tok]) -> Option<String> {
+    let (first, last) = formula_span(toks)?;
+    let (mut gap, mut tab, mut worded) = (String::new(), false, false);
+    for t in &toks[first + 1..=last] {
+        match t {
+            Tok::Formula => {
+                worded |= words_gap(&gap, tab)?;
+                gap.clear();
+                tab = false;
+            }
+            Tok::Text(s) => gap.push_str(s),
+            Tok::Tab => tab = true,
+            _ => return None,
+        }
+    }
+    if !worded {
+        return None;
+    }
+    as_number(&tail_text(toks, last)?)
+}
+
+/// 手打点线的字（第 14 期，南开）：公式和编号之间只有这些和空白
+pub fn is_leader(c: char) -> bool {
+    matches!(c, '…' | '．' | '.' | '·')
+}
+
+fn blank_or_leader(c: char) -> bool {
+    is_blank(c) || is_leader(c)
+}
+
+/// 手打点线的（「公式……………（3.2）」）：交回编号、点线有几个字
+pub fn number_leader(toks: &[Tok]) -> Option<(String, usize)> {
+    let (first, last) = formula_span(toks)?;
+    if !only_blank_between(toks, first, last) {
+        return None;
+    }
+    let rest = tail_text(toks, last)?;
+    let body = rest.trim_start_matches(blank_or_leader);
+    let dropped = rest[..rest.len() - body.len()]
+        .chars()
+        .filter(|c| is_leader(*c))
+        .count();
+    if dropped == 0 {
+        return None;
+    }
+    Some((as_number(body)?, dropped))
+}
+
+/// Word 自己的编号写法：段里只有一个独立公式，里面只有一个方程组（`m:eqArr`），某几行 `#` 后面是编号。
+/// 交回编号（几行各带编号的用「、」连起来）。编号可以是几个 `m:r`，也可以带 Word 自己打的括号（`m:d`）
+pub fn native_number(p: RNode) -> Option<String> {
+    let toks = tokens(p);
+    if toks.iter().filter(|t| **t == Tok::Display).count() != 1
+        || !toks.iter().all(|t| *t == Tok::Display || blank_tok(t))
+    {
+        return None;
+    }
+    let para = p.children().find(|c| is(c, NS_M, "oMathPara"))?;
+    let maths: Vec<RNode> = para.children().filter(|c| is(c, NS_M, "oMath")).collect();
+    let [math] = maths.as_slice() else {
+        return None;
+    };
+    let kids: Vec<RNode> = math
+        .children()
+        .filter(|c| c.is_element() && !is(c, NS_M, "ctrlPr"))
+        .collect();
+    let [arr] = kids.as_slice() else {
+        return None;
+    };
+    if !is(arr, NS_M, "eqArr") {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    for e in arr.children().filter(|c| is(c, NS_M, "e")) {
+        if let Some(n) = row_number(e)? {
+            numbers.push(n);
+        }
+    }
+    (!numbers.is_empty()).then(|| numbers.join("、"))
+}
+
+/// 方程组一行里 `#` 后面的编号：这一行没有 `#` 是 Some(None)，`#` 后面不是编号（或 `#` 套在别的东西里）是 None
+fn row_number(e: RNode) -> Option<Option<String>> {
+    let texts = |n: RNode| -> String {
+        n.descendants()
+            .filter(|d| is(d, NS_M, "t"))
+            .filter_map(|d| d.text())
+            .collect()
+    };
+    let mut number: Option<String> = None;
+    for c in e.children().filter(|c| c.is_element()) {
+        match &mut number {
+            None if is(&c, NS_M, "r") => {
+                if let Some((_, after)) = texts(c).split_once('#') {
+                    number = Some(after.to_string());
+                }
+            }
+            None => {
+                if texts(c).contains('#') {
+                    return None;
+                }
+            }
+            Some(n) if is(&c, NS_M, "r") => n.push_str(&texts(c)),
+            Some(n) if is(&c, NS_M, "d") => {
+                let pr = c.children().find(|x| is(x, NS_M, "dPr"));
+                let chr = |k: &str, dflt: &str| {
+                    pr.and_then(|pr| pr.children().find(|x| is(x, NS_M, k)))
+                        .map_or(dflt.to_string(), |x| {
+                            x.attribute((NS_M, "val")).unwrap_or("").to_string()
+                        })
+                };
+                let (open, close) = (chr("begChr", "("), chr("endChr", ")"));
+                n.push_str(&open);
+                n.push_str(&texts(c));
+                n.push_str(&close);
+            }
+            Some(_) if is(&c, NS_M, "ctrlPr") => {}
+            Some(_) => return None,
+        }
+    }
+    match number {
+        None => Some(None),
+        Some(n) if n.contains('#') => None,
+        Some(n) => as_number(&n).map(Some),
+    }
+}
+
+/// 方程组写了 `m:maxDist`（不写的话 Word 把编号挤在公式后面）
+pub fn native_spread(p: RNode) -> bool {
+    p.descendants().filter(|d| is(d, NS_M, "eqArr")).any(|a| {
+        a.children()
+            .find(|c| is(c, NS_M, "eqArrPr"))
+            .and_then(|pr| pr.children().find(|c| is(c, NS_M, "maxDist")))
+            .is_some_and(|m| !matches!(m.attribute((NS_M, "val")), Some("0" | "off" | "false")))
+    })
 }
 
 /// 只有公式（和空白）。`display`：独立公式也算
@@ -259,13 +447,20 @@ pub fn targets(pkg: &Package, plan: &Plan, o: &Outline) -> Result<(Vec<Target>, 
         }
         let n = i + 1;
         let toks = tokens(*p);
+        let same = |number, kind| Target {
+            paragraph: n,
+            number,
+            kind,
+            number_para: n,
+        };
         if let Some(number) = number_of(&toks) {
-            found.push(Target {
-                paragraph: n,
-                number,
-                kind: Kind::Inline,
-                number_para: n,
-            });
+            found.push(same(number, Kind::Inline));
+        } else if let Some(number) = number_words(&toks) {
+            found.push(same(number, Kind::Words));
+        } else if let Some((number, _)) = number_leader(&toks) {
+            found.push(same(number, Kind::Leader));
+        } else if let Some(number) = native_number(*p) {
+            found.push(same(number, Kind::Native));
         } else if hidden_mark(*p)
             && formula_only(&toks, false)
             && let Some(q) = paras.get(i + 1)
@@ -472,6 +667,10 @@ enum Want {
     Formula { display: bool },
     /// 只有编号
     Number,
+    /// 公式 + 编号，两个公式中间有字（第 14 期）
+    Words,
+    /// 公式 + 点线 + 编号（第 14 期）
+    Leader,
 }
 
 fn fits(only: &[Tok], want: Want) -> bool {
@@ -479,29 +678,66 @@ fn fits(only: &[Tok], want: Want) -> bool {
         Want::Inline => number_of(only).is_some(),
         Want::Formula { display } => formula_only(only, display),
         Want::Number => number_only(only).is_some(),
+        Want::Words => number_words(only).is_some(),
+        Want::Leader => number_leader(only).is_some(),
     }
 }
 
-/// 这一段是不是 `want` 那样（改之前先看，几段要一起改的不会只改一半）
-fn fits_el(p: &El, w: &str, m: &str, want: Want) -> bool {
-    let only: Vec<Tok> = el_tokens(p, w, m).into_iter().map(|(t, _)| t).collect();
-    fits(&only, want)
+/// 公式和编号之间删掉的字：点线的段是空白和点线，别的只是空白
+fn droppable(want: Want) -> fn(char) -> bool {
+    match want {
+        Want::Leader => blank_or_leader,
+        _ => is_blank,
+    }
 }
 
-/// 改一段：公式、编号前后的空白删掉；`tabs` 时公式前后各加一个制表符。交回 false 表示这段和认的时候对不上（没改）。
-fn tidy(p: &mut El, w: &str, m: &str, want: Want, tabs: bool) -> bool {
-    let toks = el_tokens(p, w, m);
+/// 认得出，而且删得掉：点线不能在简单域里（简单域整个不拆）
+fn fits_toks(toks: &[(Tok, Loc)], want: Want) -> bool {
     let only: Vec<Tok> = toks.iter().map(|(t, _)| t.clone()).collect();
     if !fits(&only, want) {
         return false;
     }
+    if !matches!(want, Want::Leader) {
+        return true;
+    }
+    let Some(last) = only.iter().rposition(|t| *t == Tok::Formula) else {
+        return false;
+    };
+    for (t, loc) in &toks[last + 1..] {
+        let Tok::Text(s) = t else { continue };
+        let head: Vec<char> = s.chars().take_while(|c| blank_or_leader(*c)).collect();
+        if head.iter().any(|c| is_leader(*c)) && loc.inner.is_none() {
+            return false;
+        }
+        if head.len() < s.chars().count() {
+            break; // 编号从这里起
+        }
+    }
+    true
+}
+
+/// 这一段是不是 `want` 那样（改之前先看，几段要一起改的不会只改一半）
+fn fits_el(p: &El, w: &str, m: &str, want: Want) -> bool {
+    fits_toks(&el_tokens(p, w, m), want)
+}
+
+/// 改一段：公式、编号前后的空白删掉（点线的段连点线一起）；`tabs` 时公式前后各加一个制表符。
+/// 交回 false 表示这段和认的时候对不上（没改）。
+fn tidy(p: &mut El, w: &str, m: &str, want: Want, tabs: bool) -> bool {
+    let toks = el_tokens(p, w, m);
+    if !fits_toks(&toks, want) {
+        return false;
+    }
+    let only: Vec<Tok> = toks.iter().map(|(t, _)| t.clone()).collect();
+    let drop = droppable(want);
     let formula = |t: &Tok| matches!(t, Tok::Formula | Tok::Display);
     let first = only.iter().position(formula);
     let last = only.iter().rposition(formula);
     let after = last.map_or(0, |l| l + 1);
     let filled = |i: &usize| matches!(&only[*i], Tok::Text(s) if !s.chars().all(is_blank));
+    let starts = |i: &usize| matches!(&only[*i], Tok::Text(s) if !s.chars().all(drop));
     // 编号头尾在哪一样东西里（只有公式的段没有）
-    let num_first = (after..only.len()).find(filled);
+    let num_first = (after..only.len()).find(starts);
     let num_last = (after..only.len()).rfind(filled);
     let (Some(start), Some(end)) = (first.or(num_first), num_last.or(last)) else {
         return false;
@@ -515,7 +751,11 @@ fn tidy(p: &mut El, w: &str, m: &str, want: Want, tabs: bool) -> bool {
         }
         match t {
             Tok::Tab => removals.push(*loc),
-            Tok::Text(s) if s.chars().all(is_blank) && loc.inner.is_some() => removals.push(*loc),
+            Tok::Text(s)
+                if s.chars().all(if between { drop } else { is_blank }) && loc.inner.is_some() =>
+            {
+                removals.push(*loc)
+            }
             _ => {}
         }
     }
@@ -529,7 +769,7 @@ fn tidy(p: &mut El, w: &str, m: &str, want: Want, tabs: bool) -> bool {
                 continue; // 简单域里的不动（编号前后的空白在外面已经删了）
             }
             let new = if trim_start {
-                s.trim_start_matches(is_blank)
+                s.trim_start_matches(drop)
             } else {
                 s.trim_end_matches(is_blank)
             };
@@ -657,6 +897,19 @@ pub(crate) fn apply(
             .push("规范要排编号公式，文档里没找到「公式 + 括号里的编号」单独一行的段、编号在下一段的、表格排的".into());
         return Ok(());
     }
+    // Word 自己排的编号公式里写了 m:maxDist 的（段落编号）
+    let spread: Vec<usize> = if list.iter().any(|t| t.kind == Kind::Native) {
+        let xml = pkg.get_str("word/document.xml")?;
+        let d = crate::verify::parse(&xml)?;
+        d.descendants()
+            .filter(|n| is(n, NS_W, "p"))
+            .enumerate()
+            .filter(|(_, p)| native_spread(*p))
+            .map(|(i, _)| i + 1)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let sx = pkg.get_str("word/styles.xml").unwrap_or_default();
     let sdoc = crate::verify::parse(&sx).ok();
     let default = sdoc.as_ref().and_then(default_style);
@@ -671,7 +924,7 @@ pub(crate) fn apply(
         let path = &paths[t.paragraph - 1];
         let qpath = &paths[t.number_para - 1];
         let done = match t.kind {
-            Kind::Inline | Kind::Hidden => {
+            Kind::Inline | Kind::Hidden | Kind::Words | Kind::Leader => {
                 let width = width_at(body, w, path[0]);
                 // 段落样式自带的制表位（要清掉的）
                 let clear_of = |body: &El, path: &[usize]| {
@@ -686,14 +939,21 @@ pub(crate) fn apply(
                         .unwrap_or_default()
                 };
                 let clear = clear_of(body, path);
-                let want = if t.kind == Kind::Inline {
-                    Want::Inline
-                } else {
-                    Want::Formula { display: false }
+                let want = match t.kind {
+                    Kind::Inline => Want::Inline,
+                    Kind::Words => Want::Words,
+                    Kind::Leader => Want::Leader,
+                    _ => Want::Formula { display: false },
                 };
                 let ready = at(body, path).is_some_and(|p| fits_el(p, w, &m, want))
-                    && (t.kind == Kind::Inline
+                    && (t.kind != Kind::Hidden
                         || at(body, qpath).is_some_and(|p| fits_el(p, w, &m, Want::Number)));
+                if ready && t.kind == Kind::Leader {
+                    let p = at(body, path).expect("段落");
+                    let only: Vec<Tok> = el_tokens(p, w, &m).into_iter().map(|(t, _)| t).collect();
+                    let dropped = number_leader(&only).map_or(0, |x| x.1);
+                    rep.equations_leader.push((t.paragraph, dropped));
+                }
                 if ready {
                     if t.kind == Kind::Hidden {
                         // 两段显示成一行：只有 vanish 时 Word 用编号段的制表位、对齐，带 specVanish 时用公式段的
@@ -723,13 +983,26 @@ pub(crate) fn apply(
                 }
                 ready
             }
+            // Word 自己排的：一点不改
+            Kind::Native => {
+                rep.equations_native.push(t.paragraph);
+                if !spread.contains(&t.paragraph) {
+                    rep.notes.push(format!(
+                        "第 {} 段（编号「{}」）是 Word 自己的编号写法，但方程组没写 m:maxDist，Word 里编号会挤在公式后面；可以用 word_math_edit 重写这个公式",
+                        t.paragraph, t.number
+                    ));
+                }
+                continue;
+            }
         };
         if done {
             rep.equations.push(t.paragraph);
             match t.kind {
-                Kind::Inline => {}
+                Kind::Inline | Kind::Native => {}
                 Kind::Hidden => rep.equations_hidden.push(t.paragraph),
                 Kind::Table => rep.equations_table.push(t.paragraph),
+                Kind::Words => rep.equations_words.push(t.paragraph),
+                Kind::Leader => {}
             }
         } else {
             rep.notes
@@ -795,5 +1068,70 @@ mod tests {
         );
         assert_eq!(number_only(&[Formula, t("(2.1)")]), None);
         assert_eq!(number_only(&[t("见式（2.1）")]), None);
+    }
+
+    /// 第 14 期：两个公式中间有字的、手打点线的
+    #[test]
+    fn words_and_leaders() {
+        use Tok::*;
+        let t = |s: &str| Text(s.into());
+        let words = |v: &[Tok]| number_words(v);
+        assert_eq!(
+            words(&[Formula, t("  和  "), Formula, t(" （公式4.8）")]),
+            Some("（公式4.8）".into())
+        );
+        assert_eq!(
+            words(&[
+                t(" "),
+                Formula,
+                t("，"),
+                Formula,
+                t("其中"),
+                Formula,
+                t("(1)")
+            ]),
+            Some("(1)".into())
+        );
+        assert_eq!(
+            words(&[Formula, t(", and "), Formula, t("(1)")]),
+            Some("(1)".into())
+        );
+        // 只有空白的归「同一段的」；太长、带句号、带括号、夹制表符、前面有字的不算
+        assert_eq!(words(&[Formula, t("  "), Formula, t("(1)")]), None);
+        assert_eq!(
+            words(&[Formula, t("其中各个符号"), Formula, t("(1)")]),
+            Some("(1)".into())
+        );
+        assert_eq!(
+            words(&[Formula, t("其中各个符号是"), Formula, t("(1)")]),
+            None
+        );
+        assert_eq!(words(&[Formula, t("。"), Formula, t("(1)")]), None);
+        assert_eq!(words(&[Formula, t("（1.1）"), Formula, t("(1.2)")]), None);
+        assert_eq!(words(&[Formula, t("和"), Tab, Formula, t("(1)")]), None);
+        assert_eq!(words(&[t("设"), Formula, t("和"), Formula, t("(1)")]), None);
+        assert_eq!(words(&[Formula, t("和"), Formula, t("(1)"), Other]), None);
+        assert_eq!(number_of(&[Formula, t("和"), Formula, t("(1)")]), None);
+
+        let lead = |v: &[Tok]| number_leader(v);
+        assert_eq!(
+            lead(&[t("  "), Formula, t("……………"), t("（3.2）")]),
+            Some(("（3.2）".into(), 5))
+        );
+        assert_eq!(
+            lead(&[Formula, t(" . . ·· ．"), Tab, t("(3.2) ")]),
+            Some(("(3.2)".into(), 5))
+        );
+        assert_eq!(
+            lead(&[Formula, t("．．．(3.2)")]),
+            Some(("(3.2)".into(), 3))
+        );
+        // 没有点线的归「同一段的」；点线后面还有别的字、公式中间有字、点线在编号后面的不算
+        assert_eq!(lead(&[Formula, t("  (3.2)")]), None);
+        assert_eq!(lead(&[Formula, t("……见(3.2)")]), None);
+        assert_eq!(lead(&[Formula, t("和"), Formula, t("……(3.2)")]), None);
+        assert_eq!(lead(&[Formula, t("(3.2)……")]), None);
+        assert_eq!(lead(&[Formula, t("—— (3.2)")]), None);
+        assert_eq!(number_of(&[Formula, t("……(3.2)")]), None);
     }
 }

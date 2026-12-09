@@ -195,6 +195,8 @@ pub(crate) struct Expect {
     pub toc_before: Option<Region>,
     pub toc_after: Option<Region>,
     pub equations: Vec<Target>,
+    /// Word 自己排的编号公式：（排版前的段落编号，独立公式排版前的样子）（第 14 期）
+    pub natives: Vec<(usize, String)>,
     /// 要排的表注（排版前的段落编号）
     pub notes: Vec<usize>,
 }
@@ -268,9 +270,25 @@ pub(crate) fn expect(
     if st.equation_numbers == Some(true) {
         let (list, _) = equations::targets(before, plan, &outline::read(before)?)?;
         for t in &list {
+            if t.kind == Kind::Native {
+                // Word 自己排的不改：记下排版前的样子，排版后要一模一样
+                let xml = before.get_str(DOC)?;
+                let doc = crate::verify::parse(&xml)?;
+                let p = doc
+                    .descendants()
+                    .filter(|n| is(n, "p"))
+                    .nth(t.paragraph - 1);
+                ex.natives
+                    .push((t.paragraph, p.map(display_shape).unwrap_or_default()));
+                continue;
+            }
             for n in [t.paragraph, t.number_para] {
                 ex.before.squash.insert(n);
                 ex.after.squash.insert(ex.map(n));
+                if t.kind == Kind::Leader {
+                    ex.before.dots.insert(n);
+                    ex.after.dots.insert(ex.map(n));
+                }
             }
         }
         ex.equations = list;
@@ -627,6 +645,44 @@ fn formula_text(p: Node, tab_before: bool, tail: &str) -> Option<String> {
     })
 }
 
+/// 段里独立公式（`m:oMathPara`）的样子：元素（命名空间、名字、排好序的属性）和字，按先后写成一串。
+/// Word 自己排的编号公式排版前后要一模一样（第 14 期）；段里没有独立公式、或段里还有别的字时是空的
+fn display_shape(p: Node) -> String {
+    let paras: Vec<Node> = p
+        .children()
+        .filter(|c| {
+            c.is_element()
+                && c.tag_name().namespace() == Some(NS_M)
+                && c.tag_name().name() == "oMathPara"
+        })
+        .collect();
+    let [para] = paras.as_slice() else {
+        return String::new();
+    };
+    if !visible(p).trim().eq("\u{FFFC}") {
+        return String::new();
+    }
+    let mut out = String::new();
+    for d in para.descendants() {
+        if d.is_element() {
+            let mut attrs: Vec<String> = d
+                .attributes()
+                .map(|a| format!("{}:{}={}", a.namespace().unwrap_or(""), a.name(), a.value()))
+                .collect();
+            attrs.sort();
+            out.push_str(&format!(
+                "<{}:{} {}>",
+                d.tag_name().namespace().unwrap_or(""),
+                d.tag_name().name(),
+                attrs.join(" ")
+            ));
+        } else if let Some(t) = d.text() {
+            out.push_str(t);
+        }
+    }
+    out
+}
+
 fn zero_indent(ppr: Option<Node>) -> bool {
     let ind = ppr.and_then(|pp| child(pp, "ind"));
     let zero = |k: &str| ind.and_then(|i| wattr(i, k)).is_some_and(|v| v == "0");
@@ -758,7 +814,16 @@ fn equation_checks(after: &Package, ex: &Expect, out: &mut Vec<Check>) -> Result
         };
         let (sd, df) = (sdoc.as_ref(), default.as_deref());
         let p = match t.kind {
-            Kind::Inline => equation_problem(*p, &format!("\t{}", t.number), sd, df),
+            // 两个公式中间的字、点线删没删干净，保真那一步已经比过（只放行空白和点线）；这里看排成了「⇥公式…公式⇥编号」
+            Kind::Inline | Kind::Words | Kind::Leader => {
+                equation_problem(*p, &format!("\t{}", t.number), sd, df)
+            }
+            Kind::Native => {
+                let want = ex.natives.iter().find(|x| x.0 == t.paragraph).map(|x| &x.1);
+                let got = display_shape(*p);
+                (want != Some(&got) || got.is_empty())
+                    .then(|| "Word 自己排的独立公式变了（应原样不动）".to_string())
+            }
             Kind::Hidden => equation_problem(*p, "\t", sd, df)
                 .or_else(|| {
                     (!equations::hidden_mark(*p)).then(|| "公式段的段落标记不再隐藏".into())
@@ -797,8 +862,23 @@ fn equation_checks(after: &Package, ex: &Expect, out: &mut Vec<Check>) -> Result
             let of = |k: Kind| ex.equations.iter().filter(|t| t.kind == k).count();
             let mut parts = vec![format!(
                 "{} 处（居中、靠右两个制表位，编号前后的空白换成了制表符",
-                ex.equations.len()
+                ex.equations.len() - of(Kind::Native)
             )];
+            if of(Kind::Words) > 0 {
+                parts.push(format!("两个公式中间有字的 {} 处", of(Kind::Words)));
+            }
+            if of(Kind::Leader) > 0 {
+                parts.push(format!(
+                    "手打点线的 {} 处：点线换成了制表符",
+                    of(Kind::Leader)
+                ));
+            }
+            if of(Kind::Native) > 0 {
+                parts.push(format!(
+                    "Word 自己的编号写法 {} 处：原样没动",
+                    of(Kind::Native)
+                ));
+            }
             if of(Kind::Hidden) > 0 {
                 parts.push(format!("编号在下一段的 {} 处", of(Kind::Hidden)));
             }

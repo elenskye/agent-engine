@@ -125,7 +125,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 ## 6. 排版（v0.4）
 
 - 从 Pith 原样搬：`spec`（规范，JSON 字段不改）、`format`（样式、页面、清冲突的直接格式、计划的样式映射、按文字认题注、受保护的分节）、`structure`（分区、页眉、页码、正文从奇数页起、三线表、脚注编号、标题紧跟）、`verify` / `verify_structure`（保真只放行该有的改动，规范逐项核对）、`checks`、`report`。**规范没写新补的五样时，排出的文件、报告、核对和 docx-engine 逐字节一样**（`format_baseline`、`real_format`），Pith 接入靠这条。
-- **新补五样**（`decisions/0009`、`0011`）：目录（`toc.rs`：有的按现在的标题更新，没有的在计划的位置生成，页码交给 Word 更新域）、编号公式（`equations.rs`：同一段的、编号在下一段的、表格排的）、四线表、表注（`table_notes.rs`）、脚注分隔线。规范、计划只加可选字段；独立核对在 `verify_extras.rs`。
+- **新补五样**（`decisions/0009`、`0011`）：目录（`toc.rs`：有的按现在的标题更新，没有的在计划的位置生成，页码交给 Word 更新域）、编号公式（`equations.rs`：同一段的、编号在下一段的、表格排的；1.2.0 第 14 期加两个公式中间有字的、手打点线的，Word 自己的编号写法认出来不改，`decisions/0028`）、四线表、表注（`table_notes.rs`）、脚注分隔线。规范、计划只加可选字段；独立核对在 `verify_extras.rs`。
 - **改样式和页面**（`style.rs`，`decisions/0010`）：样式按内置名、显示名、别名、ID 找；清用这些样式的段落里冲突的直接格式；换方向时边距跟着纸转。
 - 不做：挪段落、算页码（交给 Word）、修订、批注、文本框里的版式。
 
@@ -289,7 +289,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 
 规范、计划只加可选字段；**规范没写新字段时和 Pith 逐字节一样**（`format_baseline`、`real_format` 照过）。
 
-- **编号公式**：两个公式中间有字的（段以公式开头、以编号结尾，中间的字短、不成句；门槛看真实样本定）；手打点线的（公式和编号之间只有「…」「．」「.」「·」和空白：删掉这些字、换成制表位，报告写删了几个字，`verify_extras` 只放行这些）。
+- **编号公式**：做了，见 `decisions/0028`。两个公式中间有字的（`Kind::Words`：段以公式开头、以编号结尾，公式和公式中间每处去掉空白最多 6 个字、没有句末标点和括号、不夹制表符；照同一段的排法排，中间的字和它前后的空白原样，`StructReport.equations_words`）；手打点线的（`Kind::Leader`：公式和编号之间只有「…」「．」「.」「·」和空白：删掉、换成制表符，`equations_leader` 记段落编号和删了几个字；保真核对只对这几段放行这四个字，`verify::Mask.dots`）；Word 自己的编号写法（`Kind::Native`：独立公式里只有一个方程组，行末 `#` 后面是编号）认出来、一点不改，列在 `equations_native`（不在 `equations` 里），核对排版前后独立公式一模一样，没写 `m:maxDist` 的提醒。借 Word 导出 PDF 量过：编号右边贴版心右边、公式中线在版心中线上（`word_lays_out_numbered_equations`）。
 - **目录**：一份文档里几个正文目录（`TOC \o`）都更新；简单域（`w:fldSimple`）的目录换成复杂域再更新；夹分节符的照更新，分节符留在原来那一段；夹表格的先看样本，没有就照旧不动、报告里说。
 - **目录条目写上标题的自动编号**：编号算法从 `wordcount.rs` 抽成 `numbering.rs` 共用；条目照 Word 更新域后的写法（编号、制表符、标题的字）。
 - **四线表合计线**（做了，见 `decisions/0030`）：`structure.four_line_rule_pt`（可选，默认 0.75，要和 `four_line_tables` 一起写），合计行上边、倒数第二行下边都写这个粗细，栏目线照旧 0.75；`check_table` 分开认栏目线和合计线。**脚注接续分隔线**（做了，见 `0030`）：写了 `footnote_separator` 时，接续分隔线也去掉 Word 的线、改成下边框、同样粗细、版心全宽（右缩进 0）；`continuation: false` 不动；核对多一项「脚注接续分隔线」。

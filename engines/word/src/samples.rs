@@ -12,6 +12,7 @@ use crate::package::Package;
 mod abstract_count;
 mod clean;
 mod compare;
+mod equations;
 mod extras;
 mod fields;
 mod fill;
@@ -29,6 +30,7 @@ pub use compare::{
     build_compare_new, build_compare_old, compare_doc, compare_field, compare_para, compare_run,
     compare_table,
 };
+pub use equations::build_equations;
 pub use extras::build_extras;
 pub use fields::{build_fields, fields_expected};
 pub use fill::{build_fill_contract, build_fill_resume, build_fill_sample, v12_fill};

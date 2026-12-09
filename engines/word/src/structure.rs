@@ -300,6 +300,15 @@ pub struct StructReport {
     /// 计划里说不排的编号公式
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_skipped: Vec<usize>,
+    /// 其中两个公式中间有字的（1.2.0 第 14 期）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub equations_words: Vec<usize>,
+    /// 其中手打点线的：（段落编号，删了几个点线的字）（1.2.0 第 14 期）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub equations_leader: Vec<(usize, usize)>,
+    /// Word 自己的编号写法（独立公式里 `#` 后面是编号）：认出来、没动，不在 `equations` 里（1.2.0 第 14 期）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub equations_native: Vec<usize>,
     /// 新建的样式（目录用的）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub styles_created: Vec<String>,

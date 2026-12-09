@@ -112,6 +112,8 @@ pub(crate) struct Mask {
     pub skip: std::collections::BTreeSet<usize>,
     /// 比文字时去掉空白（编号公式：空白换成了制表符）
     pub squash: std::collections::BTreeSet<usize>,
+    /// 比文字时连手打点线的字（「…」「．」「.」「·」）也去掉（1.2.0 第 14 期：点线换成了制表符的编号公式）
+    pub dots: std::collections::BTreeSet<usize>,
     /// 不算的书签（排版给标题新加的 `_Toc` 书签）
     pub marks: std::collections::BTreeSet<String>,
 }
@@ -129,7 +131,7 @@ impl Walk<'_> {
         for c in n.children().filter(|c| c.is_element()) {
             let name = c.tag_name().name();
             let ns = c.tag_name().namespace().unwrap_or("");
-            let mut squash_from = None;
+            let mut squash_from: Option<(usize, bool)> = None;
             if let Some(mask) = self.mask {
                 if ns == NS_W && name == "p" {
                     self.para += 1;
@@ -143,7 +145,7 @@ impl Walk<'_> {
                         continue;
                     }
                     if mask.squash.contains(&self.para) {
-                        squash_from = Some(self.story.text.len());
+                        squash_from = Some((self.story.text.len(), mask.dots.contains(&self.para)));
                     }
                 }
                 if ns == NS_W
@@ -232,10 +234,11 @@ impl Walk<'_> {
                 _ => {}
             }
             self.node(c);
-            if let Some(from) = squash_from {
+            if let Some((from, dots)) = squash_from {
                 let kept: String = self.story.text[from..]
                     .chars()
                     .filter(|ch| !crate::equations::is_blank(*ch))
+                    .filter(|ch| !(dots && crate::equations::is_leader(*ch)))
                     .collect();
                 self.story.text.truncate(from);
                 self.story.text.push_str(&kept);

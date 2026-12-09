@@ -202,6 +202,25 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
                         list(&st.equations_table)
                     ));
                 }
+                if !st.equations_words.is_empty() {
+                    s.push_str(&format!(
+                        "  - 其中第 {} 段两个公式中间有字：中间的字原样留着\n",
+                        list(&st.equations_words)
+                    ));
+                }
+                if !st.equations_leader.is_empty() {
+                    s.push_str(&format!(
+                        "  - 其中第 {} 段的公式和编号之间是手打的点线：点线删掉、换成制表符（共删 {} 个字）\n",
+                        list(&st.equations_leader.iter().map(|x| x.0).collect::<Vec<_>>()),
+                        st.equations_leader.iter().map(|x| x.1).sum::<usize>()
+                    ));
+                }
+            }
+            if !st.equations_native.is_empty() {
+                s.push_str(&format!(
+                    "- 编号公式：第 {} 段是 Word 自己的编号写法（独立公式里 # 后面是编号），Word 自己排，没有动\n",
+                    list(&st.equations_native)
+                ));
             }
             if !st.four_line.is_empty() {
                 s.push_str(&format!(

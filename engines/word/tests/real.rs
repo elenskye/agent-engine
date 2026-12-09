@@ -673,6 +673,30 @@ fn real_tools() {
     assert!(failed.is_empty());
 }
 
+/// 第 14 期：全文（连表格、文本框）有几段像「两个公式中间有字」「手打点线」「Word 自己的编号写法」的编号公式
+fn equation_shapes(pkg: &engine_word::package::Package) -> (usize, usize, usize) {
+    use engine_word::equations as eq;
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let doc = roxmltree::Document::parse_with_options(
+        &xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut n = (0, 0, 0);
+    for p in doc.descendants().filter(|x| {
+        x.tag_name().name() == "p" && x.tag_name().namespace() == Some(engine_word::NS_W)
+    }) {
+        let toks = eq::tokens(p);
+        n.0 += usize::from(eq::number_words(&toks).is_some());
+        n.1 += usize::from(eq::number_leader(&toks).is_some());
+        n.2 += usize::from(eq::native_number(p).is_some());
+    }
+    n
+}
+
 #[test]
 #[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
 fn real_extras() {
@@ -695,6 +719,7 @@ fn real_extras() {
         let plan = read("plan").map_or_else(Plan::default, |p| Plan::from_json(&p).unwrap());
         let doc = Document::open(&std::fs::read(root.join(c["file"].as_str().unwrap())).unwrap())
             .unwrap();
+        let looks = equation_shapes(doc.package());
         let done = match engine_word::format::run(&doc, &spec, &plan) {
             Ok(d) => d,
             Err(e) => {
@@ -720,10 +745,17 @@ fn real_extras() {
             });
         let eq = st.map_or(String::from("0"), |s| {
             format!(
-                "{}（下一段 {}、表格 {}）",
+                "{}（下一段 {}、表格 {}、中间有字 {}、点线 {} 删 {} 字；Word 自己排 {}；全文连文本框像的：中间有字 {}、点线 {}、Word 自己排 {}）",
                 s.equations.len(),
                 s.equations_hidden.len(),
-                s.equations_table.len()
+                s.equations_table.len(),
+                s.equations_words.len(),
+                s.equations_leader.len(),
+                s.equations_leader.iter().map(|x| x.1).sum::<usize>(),
+                s.equations_native.len(),
+                looks.0,
+                looks.1,
+                looks.2
             )
         });
         let more = st.map_or(String::new(), |s| {

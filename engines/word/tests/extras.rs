@@ -701,7 +701,7 @@ fn verifier_catches_broken_phase6_items() {
 }
 
 /// Word 自己的编号写法（独立公式里 `#` 后面是编号，1.2.0 第 9 期 `word_math_edit` / `word_create` 写的）：
-/// v0.4 的公式编号排版暂时不认（第 14 期补），原样留着、不报错
+/// 第 14 期起认成编号公式（`equations_native`），不在要排的 `equations` 里，原样留着、不报错
 #[test]
 fn numbers_inside_display_formulas_are_left_alone() {
     use engine_word::Document;
@@ -727,6 +727,9 @@ fn numbers_inside_display_formulas_are_left_alone() {
         rep.structure.as_ref().unwrap().equations,
         plain_rep.structure.as_ref().unwrap().equations
     );
+    // 新公式在最后一段后面
+    assert_eq!(rep.structure.as_ref().unwrap().equations_native, [last + 1]);
+    assert_clean(&before, &after, &spec, &plan);
     // 公式和编号原样
     let grab = |p: &Package| {
         let x = p.get_str("word/document.xml").unwrap();

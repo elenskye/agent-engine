@@ -2489,3 +2489,105 @@ fn word_draws_total_rules_and_separators() {
 fn the_rule_files_for_word_build() {
     assert_eq!(rule_files().len(), 3);
 }
+
+/// 第 14 期：排好的编号公式（同一段的、两个公式中间有字的、手打点线的；Word 自己的编号写法原样）交给 Word 导出 PDF，
+/// 量编号和公式的位置：编号的右边贴着版心右边、公式（连中间的字）的中线在版心中线上。导出的 PDF 存在
+/// `local/tmp/word/word-check/equations/`。
+///   cargo test --features samples --test word_app word_lays_out_numbered_equations -- --ignored --nocapture
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_lays_out_numbered_equations() {
+    use engine_word::plan::Plan;
+    use engine_word::spec::Spec;
+    let keep =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/equations");
+    std::fs::create_dir_all(&keep).unwrap();
+    // 只排编号公式；A4、左 2.5 + 装订线 1、右 2.5 cm
+    let spec = Spec::from_json(
+        r#"{ "name": "编号公式", "page": { "paper": "A4", "margins_cm": { "top": 3.0, "bottom": 2.5, "left": 2.5, "right": 2.5 }, "gutter_cm": 1.0 }, "structure": { "equation_numbers": true } }"#,
+    )
+    .unwrap();
+    let mut pkg = samples::build_equations();
+    engine_word::format::apply_with_plan(&mut pkg, &spec, &Plan::default()).unwrap();
+    let bytes = pkg.write().unwrap();
+    std::fs::write(keep.join("equations.docx"), &bytes).unwrap();
+    let pdf = through_office_slot(&bytes).unwrap_or_else(|e| panic!("Word 导不出：{e}"));
+    std::fs::write(keep.join("equations.pdf"), &pdf).unwrap();
+    use engine_pdf::find::{self, Query};
+    use engine_pdf::{Cancel, Document as Pdf, ImageFormat};
+    let doc = Pdf::from_bytes(&pdf).unwrap();
+    let cm = 72.0 / 2.54;
+    let (left, right) = (3.5 * cm, 595.3 - 2.5 * cm);
+    let middle = (left + right) / 2.0;
+    let pages: Vec<u32> = (1..=doc.page_count()).collect();
+    let opts = find::Options { ocr: None };
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    for number in [
+        "（1.1）",
+        "(1.3)",
+        "（3.1）",
+        "（3.2）",
+        "（3.5）",
+        "(3.6)",
+        "(3.7)",
+        "（3.8）",
+        "(3.9)",
+    ] {
+        let found = find::find(
+            &doc,
+            &pages,
+            &Query::new(number),
+            &opts,
+            &Cancel::new(),
+            &|_, _| {},
+        )
+        .unwrap();
+        // 编号：版心右半边的那一处
+        let Some((page, rect)) = found
+            .hits
+            .iter()
+            .flat_map(|h| h.location.rects.iter().map(|r| (h.location.page, *r)))
+            .find(|(_, r)| r.x > middle)
+        else {
+            bad.push(format!("{number}：PDF 里没找到"));
+            continue;
+        };
+        seen += 1;
+        // 页图上编号那一条横带里哪几列有墨：编号左边的是公式（连中间的字），最右的是编号的右边
+        let pb = doc.page_box(page).unwrap();
+        let img = doc.render(page, ImageFormat::Gray, 2400).unwrap();
+        let on = pb.on_image(&rect);
+        let (w, h) = (img.width as usize, img.height as usize);
+        let rows = ((on.y * h as f64) as usize)..(((on.y + on.height) * h as f64) as usize).min(h);
+        let start = (on.x * w as f64) as usize;
+        let ink: Vec<usize> = (0..w)
+            .filter(|&x| rows.clone().any(|y| img.bytes[y * w + x] < 128))
+            .collect();
+        let pt = |x: usize| pb.crop.x + x as f64 / w as f64 * pb.crop.width;
+        // 编号的右边按字框量（全角「）」的墨只在字框左半边）
+        let end = rect.x + rect.width;
+        let body: Vec<usize> = ink.iter().copied().filter(|&x| x + 2 < start).collect();
+        let (Some(&from), Some(&to)) = (body.first(), body.last()) else {
+            bad.push(format!("{number}：编号左边没有公式"));
+            continue;
+        };
+        let (from, to) = (pt(from), pt(to + 1));
+        let center = (from + to) / 2.0;
+        println!(
+            "第 {page} 页 {number}：行右边 {end:.1}（版心右边 {right:.1}），公式 {from:.1}–{to:.1}，中线 {center:.1}（版心中线 {middle:.1}）"
+        );
+        if (end - right).abs() > 3.0 {
+            bad.push(format!("{number} 没靠右：右边 {end:.1}"));
+        }
+        if (center - middle).abs() > 6.0 {
+            bad.push(format!("{number} 公式没居中：中线 {center:.1}"));
+        }
+    }
+    println!(
+        "量了 {seen} 处；PDF：{}",
+        keep.join("equations.pdf").display()
+    );
+    assert!(bad.is_empty(), "{bad:#?}");
+}
