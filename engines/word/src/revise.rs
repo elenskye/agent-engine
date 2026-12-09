@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use engine_core::Cancel;
 use roxmltree::{Node, NodeId};
 use serde::{Deserialize, Serialize};
 
@@ -146,11 +147,22 @@ fn anchor(reading: &Reading, rev: &revisions::Revision) -> Option<usize> {
 }
 
 pub fn apply(doc: &Document, ops: &ReviseOps) -> Result<Revised> {
-    apply_with(doc, ops, true)
+    apply_cancellable(doc, ops, &Cancel::new())
+}
+
+/// 同 [`apply`]，逐部件查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn apply_cancellable(doc: &Document, ops: &ReviseOps, cancel: &Cancel) -> Result<Revised> {
+    apply_with(doc, ops, true, cancel)
 }
 
 /// 同 [`apply`]；`strict: false` 时一条都没做成也交回结果（`bytes` 是空的，`rejected` 列着每一条），清稿用
-pub(crate) fn apply_with(doc: &Document, ops: &ReviseOps, strict: bool) -> Result<Revised> {
+pub(crate) fn apply_with(
+    doc: &Document,
+    ops: &ReviseOps,
+    strict: bool,
+    cancel: &Cancel,
+) -> Result<Revised> {
+    cancel.check()?;
     check(ops).map_err(Error::BadRange)?;
     let pkg = doc.package();
     let main = doc.main_part().to_string();
@@ -257,6 +269,7 @@ pub(crate) fn apply_with(doc: &Document, ops: &ReviseOps, strict: bool) -> Resul
     let mut shifts: Vec<Shift> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     for (part, list) in &by_part {
+        cancel.check()?;
         let src = pkg.get_str(part)?;
         // 部件里的修订元素、移动范围标记（字节位置）→ 编号
         let owner: HashMap<usize, usize> = scan
@@ -328,6 +341,7 @@ pub(crate) fn apply_with(doc: &Document, ops: &ReviseOps, strict: bool) -> Resul
     if done.is_empty() {
         return Err(none_done(&rejected));
     }
+    cancel.check()?;
     let bytes = new_pkg.write()?;
     let all_done = done.len() == total;
     let left = verify_with(doc, &scan, &done, &bytes, all_done).map_err(Error::VerifyFailed)?;

@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use engine_core::Cancel;
 use serde::Serialize;
 
 use crate::package::{Package, story_parts};
@@ -1581,6 +1582,12 @@ pub fn apply(pkg: &mut Package, spec: &Spec) -> Result<Report> {
 }
 
 pub fn apply_with_plan(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Report> {
+    apply_inner(pkg, spec, plan, &Cancel::new())
+}
+
+/// 同 [`apply_with_plan`]，逐部件查 `cancel`。取消时 `pkg` 可能排了一半：调用方交的是副本（`run_cancellable`）
+fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> Result<Report> {
+    cancel.check()?;
     let mut rep = Report {
         spec: spec.name.clone(),
         ..Report::default()
@@ -1608,6 +1615,7 @@ pub fn apply_with_plan(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Re
     let mut top_protected = Vec::new();
 
     for part in story_parts(pkg) {
+        cancel.check()?;
         if part.ends_with("comments.xml") {
             continue; // 批注不排版
         }
@@ -1686,6 +1694,7 @@ pub fn apply_with_plan(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Re
         }
     }
     // 结构类要求（页眉、页码、三线表等）在格式排完之后做
+    cancel.check()?;
     rep.structure = crate::structure::apply(pkg, spec, plan)?;
     // 目录插进、删掉了段落（v0.4）：受保护的标记跟着挪（目录不在受保护的分节里）
     // 几个目录时从后往前挪（前面的位置不受影响）
@@ -1727,10 +1736,21 @@ impl Formatted {
 /// 按规范和计划排一份文档，照 Pith 排版 Agent 的顺序：排格式和结构 → 写出 → 读回 → 另一个解析器核对（`verify_all`）→ 报告。
 /// 原文档不动；保真核对不过时 `bytes` 是 `None`（不交文件），报告照样有。
 pub fn run(doc: &crate::Document, spec: &Spec, plan: &Plan) -> Result<Formatted> {
+    run_cancellable(doc, spec, plan, &Cancel::new())
+}
+
+/// 同 [`run`]，逐部件查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn run_cancellable(
+    doc: &crate::Document,
+    spec: &Spec,
+    plan: &Plan,
+    cancel: &Cancel,
+) -> Result<Formatted> {
     spec.validate()?;
     let original = doc.package();
     let mut pkg = original.clone();
-    let report = apply_with_plan(&mut pkg, spec, plan)?;
+    let report = apply_inner(&mut pkg, spec, plan, cancel)?;
+    cancel.check()?;
     let bytes = pkg.write()?;
     let after = Package::read(&bytes)?;
     let (problems, checks) = crate::verify::verify_all(original, &after, spec, plan)?;

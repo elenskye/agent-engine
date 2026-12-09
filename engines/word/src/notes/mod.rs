@@ -1856,7 +1856,7 @@ fn write(
         .chain(new_parts.keys().map(|k| cx.parts[k].0.name.clone()))
         .collect();
     let (bytes, fields) = if renumber(cx, &plans) {
-        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
         (bytes, Vec::new())
     };

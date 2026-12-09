@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use engine_core::Cancel;
 use roxmltree::{Node, NodeId};
 use serde::{Deserialize, Serialize};
 
@@ -181,20 +182,27 @@ pub struct Cleaned {
 }
 
 pub fn run(doc: &Document, o: &Options) -> Result<Cleaned> {
-    run_inner(doc, o, None)
+    run_inner(doc, o, &Cancel::new(), None)
+}
+
+/// 同 [`run`]，逐部件查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn run_cancellable(doc: &Document, o: &Options, cancel: &Cancel) -> Result<Cleaned> {
+    run_inner(doc, o, cancel, None)
 }
 
 /// 测试用：写出前先照 `tamper` 改坏新包，看核对查不查得出
 #[doc(hidden)]
 pub fn run_tampered(doc: &Document, o: &Options, tamper: &dyn Fn(&mut Package)) -> Result<Cleaned> {
-    run_inner(doc, o, Some(tamper))
+    run_inner(doc, o, &Cancel::new(), Some(tamper))
 }
 
 fn run_inner(
     doc: &Document,
     o: &Options,
+    cancel: &Cancel,
     tamper: Option<&dyn Fn(&mut Package)>,
 ) -> Result<Cleaned> {
+    cancel.check()?;
     check(o).map_err(Error::BadArgs)?;
     let main = doc.main_part().to_string();
     let mut removed = Removed::default();
@@ -217,7 +225,7 @@ fn run_inner(
                 all: Some(act),
                 ..ReviseOps::default()
             };
-            let out = revise::apply_with(doc, &ops, false)?;
+            let out = revise::apply_with(doc, &ops, false, cancel)?;
             if !out.rejected.is_empty() {
                 warnings.push(format!(
                     "有 {} 条修订引擎做不了，留在文件里（见 rejected）：请用户在 Word 里{}",
@@ -268,6 +276,7 @@ fn run_inner(
     let mut mid_deleted: Vec<usize> = Vec::new();
     let mut items: Vec<(Option<usize>, HiddenDone)> = Vec::new();
     for part in &stories {
+        cancel.check()?;
         let Ok(src) = mpkg.get_str(part) else {
             continue;
         };
@@ -388,6 +397,7 @@ fn run_inner(
     if let Some(t) = tamper {
         t(&mut pkg);
     }
+    cancel.check()?;
     let bytes = pkg.write()?;
     expect.revisions_cleared = o.revisions != Revisions::Keep && rejected.is_empty();
     verify_clean::verify(mid, &bytes, &expect).map_err(Error::VerifyFailed)?;

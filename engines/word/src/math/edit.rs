@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use engine_core::Cancel;
 use roxmltree::Node as X;
 use serde::{Deserialize, Serialize};
 
@@ -679,6 +680,12 @@ pub(crate) fn zero_ind(w: &str) -> String {
 /// 改公式（`word_math_edit`）：`ops` 都按 `doc`（改之前）定位。一处都没做成时 `bytes` 是空的、`changed` 是空的，
 /// 原因在 `rejected`；同一个公式上两处改动、两处改到同一块字节报 `BadRange`；核对不过报 `VerifyFailed`
 pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
+    apply_cancellable(doc, ops, &Cancel::new())
+}
+
+/// 同 [`apply`]，逐段、逐处查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Result<MathApplied> {
+    cancel.check()?;
     check(ops).map_err(Error::BadRange)?;
     let reading = patch::read_all(doc)?;
     let main = doc.main_part().to_string();
@@ -689,6 +696,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     let listed = super::list(doc)?;
     let mut spots = Vec::new();
     for (pi, p) in ps.iter().enumerate() {
+        cancel.check()?;
         if reading.paras.get(pi).is_none_or(|i| i.copy) {
             continue;
         }
@@ -739,6 +747,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     let mut numbering: Vec<(usize, usize, Option<String>)> = Vec::new();
 
     for (k, o) in ops.iter().enumerate() {
+        cancel.check()?;
         match plan(&cx, k, o) {
             Ok(p) => {
                 if let (Planned::Display { pi, .. }, Some(n)) = (&p, o.number.as_deref()) {
@@ -946,6 +955,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
     for (part, xml) in batch.write(doc.package())? {
         pkg.set(&part, xml.into_bytes());
     }
+    cancel.check()?;
     let bytes = pkg.write()?;
     patch::verify_change(doc, &reading, &bytes, &ex).map_err(Error::VerifyFailed)?;
 
@@ -1098,7 +1108,7 @@ pub fn apply(doc: &Document, ops: &[MathOp]) -> Result<MathApplied> {
 
     let mut parts = batch.parts();
     let (bytes, fields) = if renumber {
-        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
         (bytes, Vec::new())
     };

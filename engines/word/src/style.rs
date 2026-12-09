@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use engine_core::Cancel;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
@@ -543,6 +544,17 @@ fn sections(el: &mut El, w: &str, page: &PageSet, n: &mut usize) {
 
 /// 改样式和页面，交回新文件的字节。核对不过报 `VerifyFailed`，不交文件。
 pub fn apply(doc: &Document, styles: &[StyleSet], page: Option<&PageSet>) -> Result<Styled> {
+    apply_cancellable(doc, styles, page, &Cancel::new())
+}
+
+/// 同 [`apply`]，逐个样式、逐部件查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn apply_cancellable(
+    doc: &Document,
+    styles: &[StyleSet],
+    page: Option<&PageSet>,
+    cancel: &Cancel,
+) -> Result<Styled> {
+    cancel.check()?;
     validate(styles, page)?;
     let page = page.filter(|p| !p.is_empty());
     let original = doc.package();
@@ -579,6 +591,7 @@ pub fn apply(doc: &Document, styles: &[StyleSet], page: Option<&PageSet>) -> Res
             .unwrap_or("Normal")
             .to_string();
         for s in styles {
+            cancel.check()?;
             let (idx, created) = match find(&list, &s.style)? {
                 Some(i) => (i, false),
                 None => {
@@ -632,6 +645,7 @@ pub fn apply(doc: &Document, styles: &[StyleSet], page: Option<&PageSet>) -> Res
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
     let mut n_sections = 0;
     for part in story_parts(&pkg) {
+        cancel.check()?;
         if part.ends_with("comments.xml") {
             continue;
         }
@@ -674,6 +688,7 @@ pub fn apply(doc: &Document, styles: &[StyleSet], page: Option<&PageSet>) -> Res
         d.paragraphs = used.get(&d.id).copied().unwrap_or(0);
     }
 
+    cancel.check()?;
     let bytes = pkg.write()?;
     let after = Package::read(&bytes)?;
     let checks = check(

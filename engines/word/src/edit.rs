@@ -30,6 +30,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use engine_core::Cancel;
 use roxmltree::{Document as Tree, Node};
 use serde::{Deserialize, Serialize};
 
@@ -337,6 +338,17 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
 /// 插入的字包进 `w:ins`，格式变了记 `w:rPrChange` / `w:pPrChange`，加段、删段标在段落标记上。写出前用另一条路
 /// 核对「全部接受」是要改成的、「全部拒绝」是原文（`verify_track`）。不带 `track` 时和 `apply` 逐字节一样
 pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edited> {
+    apply_cancellable(doc, edits, opts, &Cancel::new())
+}
+
+/// 同 [`apply_with`]，逐处、逐部件查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn apply_cancellable(
+    doc: &Document,
+    edits: &[Edit],
+    opts: &Options,
+    cancel: &Cancel,
+) -> Result<Edited> {
+    cancel.check()?;
     if let Some(t) = &opts.track {
         t.validate()?;
     }
@@ -360,6 +372,7 @@ pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edit
     let mut targets: Vec<Target> = Vec::new();
     let mut seen: HashSet<(String, Locator)> = HashSet::new();
     for (i, e) in edits.iter().enumerate() {
+        cancel.check()?;
         let t = match resolve(e, &reading, &main_tree, &main, &rels) {
             Ok(t) => t,
             Err(r) => {
@@ -432,6 +445,7 @@ pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edit
     // 核对用：每个改了的部件，每一段读回来应该是什么
     let mut expect: Vec<Expect> = Vec::new();
     for (part, list) in by_part {
+        cancel.check()?;
         let owned;
         let src: &str = if part == main {
             &main_src
@@ -449,6 +463,7 @@ pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edit
         let mut deletions: Vec<Patch> = Vec::new();
         let mut part_expect: HashMap<Locator, Outcome> = HashMap::new();
         for t in &list {
+            cancel.check()?;
             let e = &edits[t.edit];
             let Some(p) = t.loc.node(tree_ref) else {
                 rejected.push(Rejected {
@@ -535,6 +550,7 @@ pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edit
     for (name, xml) in &new_parts {
         out.set(name, xml.clone().into_bytes());
     }
+    cancel.check()?;
     let bytes = out.write()?;
     if !new_parts.is_empty() {
         match &opts.track {

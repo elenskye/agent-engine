@@ -2988,7 +2988,7 @@ fn apply_tampered(
     renumber |= news.iter().any(|nt| nt.caption.is_some());
     let (bytes, fields) = if renumber {
         cancel.check()?;
-        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
         (bytes, Vec::new())
     };

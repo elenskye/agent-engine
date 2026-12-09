@@ -634,7 +634,7 @@ fn write(
         .collect();
     let (bytes, fields) = if plans.iter().any(|p| p.renumber) {
         cancel.check()?;
-        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
         (bytes, Vec::new())
     };

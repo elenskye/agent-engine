@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use engine_core::Cancel;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
@@ -658,6 +659,17 @@ struct NewNote {
 
 /// 改批注：加、回复、标已解决、删（§12.3）。`stamp` 是新批注的作者和日期
 pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<CommentApplied> {
+    apply_cancellable(doc, ops, stamp, &Cancel::new())
+}
+
+/// 同 [`apply`]，逐处查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn apply_cancellable(
+    doc: &Document,
+    ops: &[CommentOp],
+    stamp: &Stamp,
+    cancel: &Cancel,
+) -> Result<CommentApplied> {
+    cancel.check()?;
     check(ops, &stamp.author).map_err(Error::BadRange)?;
     let author = stamp.author.trim().to_string();
     let reading = patch::read_all(doc)?;
@@ -871,6 +883,7 @@ pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<Comment
     let mut rejected: Vec<Refused> = Vec::new();
     let mut plans: Vec<(usize, Planned)> = Vec::new();
     for (k, o) in ops.iter().enumerate() {
+        cancel.check()?;
         let target = targets.get(&k).cloned();
         match plan(&cx, o, target, &mut ids) {
             Ok(p) => plans.push((k, p)),
@@ -887,6 +900,7 @@ pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<Comment
         });
     }
 
+    cancel.check()?;
     write(doc, &cx, ops, plans, rejected, stamp, &author, &mut ids)
 }
 

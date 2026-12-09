@@ -825,7 +825,8 @@ fn word_create(
     };
     ctx.cancel.check()?;
     let mut created: Created =
-        create::docx(&doc, &create::Options { media, template }).map_err(tool_error)?;
+        create::docx_cancellable(&doc, &create::Options { media, template }, ctx.cancel)
+            .map_err(tool_error)?;
     created.warnings = warnings;
     ctx.cancel.check()?;
     // 没给文件名用标题，没有标题用第一个标题段
@@ -1005,7 +1006,8 @@ fn word_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<O
         e => tool_error_in("word_edit", e),
     })?;
     ctx.cancel.check()?;
-    let out = edit::apply_with(&doc, &edits, &opts).map_err(|e| tool_error_in("word_edit", e))?;
+    let out = edit::apply_cancellable(&doc, &edits, &opts, ctx.cancel)
+        .map_err(|e| tool_error_in("word_edit", e))?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), file);
     let what = |label: &str, place: In| {
@@ -1176,7 +1178,8 @@ fn word_format(
     };
     plan.compile().map_err(tool_error)?;
     let (doc, file) = open_docx(args, ctx, "排")?;
-    let mut out = crate::format::run(&doc, &spec, &plan).map_err(tool_error)?;
+    let mut out =
+        crate::format::run_cancellable(&doc, &spec, &plan, ctx.cancel).map_err(tool_error)?;
     ctx.cancel.check()?;
     let Some(bytes) = out.bytes.take() else {
         let list: Vec<String> = out
@@ -1318,7 +1321,8 @@ fn word_style(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<
         _ => None,
     };
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = style::apply(&doc, &styles, page.as_ref()).map_err(tool_error)?;
+    let out =
+        style::apply_cancellable(&doc, &styles, page.as_ref(), ctx.cancel).map_err(tool_error)?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let mut text = format!("改好了「{name}」：");
@@ -1485,7 +1489,8 @@ fn word_math_edit(
         .map_err(|e| ToolError::new("bad_args", format!("ops 的写法不对（{e}）"), HINT, true))?;
     edit::check(&ops).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = edit::apply(&doc, &ops).map_err(|e| tool_error_in("word_math_edit", e))?;
+    let out = edit::apply_cancellable(&doc, &ops, ctx.cancel)
+        .map_err(|e| tool_error_in("word_math_edit", e))?;
     ctx.cancel.check()?;
     let mut rejected_lines = String::new();
     for r in out.rejected.iter().take(30) {
@@ -1601,7 +1606,7 @@ fn word_comment(
     let author = args["author"].as_str().unwrap_or("Agent");
     comments::check(&ops, author).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = comments::apply(&doc, &ops, &Stamp::now(author))
+    let out = comments::apply_cancellable(&doc, &ops, &Stamp::now(author), ctx.cancel)
         .map_err(|e| tool_error_in("word_comment", e))?;
     ctx.cancel.check()?;
     let mut rejected_lines = String::new();
@@ -1725,7 +1730,8 @@ fn word_revise(
     };
     revise::check(&ops).map_err(bad)?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = revise::apply(&doc, &ops).map_err(|e| tool_error_in("word_revise", e))?;
+    let out = revise::apply_cancellable(&doc, &ops, ctx.cancel)
+        .map_err(|e| tool_error_in("word_revise", e))?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let count = |a: Action| out.changed.iter().filter(|c| c.action == a).count();

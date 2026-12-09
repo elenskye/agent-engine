@@ -29,6 +29,7 @@ mod write;
 
 use std::collections::{BTreeMap, HashMap};
 
+use engine_core::Cancel;
 use serde::Serialize;
 
 use crate::document::Document;
@@ -120,12 +121,26 @@ fn kind_name(code: &str) -> &'static str {
 
 /// 重算全文的 `SEQ`、`STYLEREF`、`REF`、`NOTEREF`（见模块开头）。没有要改的交回空的 `bytes`
 pub fn refresh(doc: &Document) -> Result<Refreshed> {
-    refresh_tampered(doc, |_| {})
+    refresh_inner(doc, &Cancel::new(), |_| {})
+}
+
+/// 同 [`refresh`]，逐个域查 `cancel`：取消了报 `Cancelled`，不交文件
+pub fn refresh_cancellable(doc: &Document, cancel: &Cancel) -> Result<Refreshed> {
+    refresh_inner(doc, cancel, |_| {})
 }
 
 /// `tamper` 在写出之前动一下新的包（测试核对用，不是给调用方的）
 #[doc(hidden)]
 pub fn refresh_tampered(doc: &Document, tamper: impl Fn(&mut Package)) -> Result<Refreshed> {
+    refresh_inner(doc, &Cancel::new(), tamper)
+}
+
+fn refresh_inner(
+    doc: &Document,
+    cancel: &Cancel,
+    tamper: impl Fn(&mut Package),
+) -> Result<Refreshed> {
+    cancel.check()?;
     let reading = doc.read(&ReadOptions {
         from: 1,
         limit: usize::MAX,
@@ -160,6 +175,7 @@ pub fn refresh_tampered(doc: &Document, tamper: impl Fn(&mut Package)) -> Result
     };
     let mut odd = 0usize;
     for (fid, c) in calcs.iter().enumerate() {
+        cancel.check()?;
         let f = &m.fields[fid];
         let story = &m.stories[f.story];
         let (para, label) = match story.kind {
@@ -277,6 +293,7 @@ pub fn refresh_tampered(doc: &Document, tamper: impl Fn(&mut Package)) -> Result
         pkg.set(&story.name, xml.into_bytes());
     }
     tamper(&mut pkg);
+    cancel.check()?;
     let bytes = pkg.write()?;
     let parts: Vec<String> = m.stories.iter().map(|s| s.name.clone()).collect();
     check::verify(doc, &bytes, &parts, doc.main_part(), &ex).map_err(Error::VerifyFailed)?;
@@ -336,9 +353,10 @@ pub(crate) fn after_edit(
     bytes: Vec<u8>,
     parts: &mut Vec<String>,
     warnings: &mut Vec<String>,
+    cancel: &Cancel,
 ) -> Result<(Vec<u8>, Vec<Change>)> {
     let doc = Document::open(&bytes)?;
-    let r = match refresh(&doc) {
+    let r = match refresh_cancellable(&doc, cancel) {
         Ok(r) => r,
         Err(Error::VerifyFailed(_)) => {
             warnings.push("后面的编号和引用没能自动改好：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）".into());

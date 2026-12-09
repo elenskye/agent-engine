@@ -148,7 +148,8 @@ pub(crate) fn word_clean(
         _ => return Err(bad("check_only 要写 true 或 false".into())),
     };
     let (doc, file) = open_docx(args, ctx, "清")?;
-    let out = clean::run(&doc, &o).map_err(|e| tool_error_in("word_clean", e))?;
+    let out =
+        clean::run_cancellable(&doc, &o, ctx.cancel).map_err(|e| tool_error_in("word_clean", e))?;
     ctx.cancel.check()?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;

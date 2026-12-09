@@ -55,7 +55,8 @@ pub(crate) fn word_image(
         ctx.cancel.check()?;
         media.insert(src.to_string(), bytes);
     }
-    let out = images::apply(&doc, &ops, &media).map_err(|e| tool_error_in("word_image", e))?;
+    let out = images::apply_cancellable(&doc, &ops, &media, ctx.cancel)
+        .map_err(|e| tool_error_in("word_image", e))?;
     ctx.cancel.check()?;
 
     let mut rejected_lines = String::new();

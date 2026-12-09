@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use engine_core::Cancel;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
@@ -284,6 +285,17 @@ pub fn apply(
     ops: &[ImageOp],
     media: &BTreeMap<String, Vec<u8>>,
 ) -> Result<ImageApplied> {
+    apply_cancellable(doc, ops, media, &Cancel::new())
+}
+
+/// 同 [`apply`]，逐处查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn apply_cancellable(
+    doc: &Document,
+    ops: &[ImageOp],
+    media: &BTreeMap<String, Vec<u8>>,
+    cancel: &Cancel,
+) -> Result<ImageApplied> {
+    cancel.check()?;
     check(ops).map_err(Error::BadArgs)?;
     let reading = patch::read_all(doc)?;
     let (listing, spots) = list_with(doc, &reading)?;
@@ -316,6 +328,7 @@ pub fn apply(
     let mut rejected = Vec::new();
     let mut plans: Vec<Planned> = Vec::new();
     for (k, o) in ops.iter().enumerate() {
+        cancel.check()?;
         let kind = o.op.unwrap_or(OpKind::Delete);
         let r = match kind {
             OpKind::Replace => plan_replace(&cx, k, o, media),
@@ -354,10 +367,15 @@ pub fn apply(
             fields: Vec::new(),
         });
     }
-    write(&cx, plans, rejected)
+    write(&cx, plans, rejected, cancel)
 }
 
-fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<ImageApplied> {
+fn write(
+    cx: &Cx,
+    mut plans: Vec<Planned>,
+    rejected: Vec<Refused>,
+    cancel: &Cancel,
+) -> Result<ImageApplied> {
     let pkg = cx.doc.package();
     let mut out = pkg.clone();
     // 新媒体部件和关系
@@ -409,6 +427,7 @@ fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<Ima
     if let Some(f) = TAMPER.with(std::cell::Cell::get) {
         f(&mut out);
     }
+    cancel.check()?;
     let bytes = out.write()?;
 
     // ---------- 核对 ----------
@@ -543,7 +562,7 @@ fn write(cx: &Cx, mut plans: Vec<Planned>, rejected: Vec<Refused>) -> Result<Ima
     parts.sort();
     parts.dedup();
     let (bytes, fields) = if renumber {
-        crate::fields::after_edit(bytes, &mut parts, &mut warnings)?
+        crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
         (bytes, Vec::new())
     };

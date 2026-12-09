@@ -24,7 +24,7 @@ use crate::{NS_A, NS_R, NS_V, NS_W, Result};
 pub(crate) mod check;
 pub mod edit;
 
-pub use edit::{Fit, ImageApplied, ImageDone, ImageOp, OpKind, apply};
+pub use edit::{Fit, ImageApplied, ImageDone, ImageOp, OpKind, apply, apply_cancellable};
 
 pub(crate) const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 pub(crate) const NS_WP: &str =

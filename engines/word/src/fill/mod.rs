@@ -156,14 +156,14 @@ pub fn apply(doc: &Document, args: &FillArgs, cancel: &Cancel) -> Result<Filled>
             if args.replace.is_some() {
                 return Err(Error::BadArgs("replace 只和 lines 一起用".into()));
             }
-            renumber(values::apply(doc, values, args.missing, cancel)?)
+            renumber(values::apply(doc, values, args.missing, cancel)?, cancel)
         }
-        (None, Some(lines)) => renumber(lines::apply(doc, lines, args.replace, cancel)?),
+        (None, Some(lines)) => renumber(lines::apply(doc, lines, args.replace, cancel)?, cancel),
     }
 }
 
 /// 填好、核对过以后：新文件里有域（区块复制的 `SEQ` 题注、`REF` 这类）就重算全文（`fields::after_edit`）
-fn renumber(mut out: Filled) -> Result<Filled> {
+fn renumber(mut out: Filled, cancel: &Cancel) -> Result<Filled> {
     if out.bytes.is_empty() {
         return Ok(out);
     }
@@ -177,7 +177,8 @@ fn renumber(mut out: Filled) -> Result<Filled> {
         });
     if has {
         let bytes = std::mem::take(&mut out.bytes);
-        let (bytes, fields) = crate::fields::after_edit(bytes, &mut out.parts, &mut out.warnings)?;
+        let (bytes, fields) =
+            crate::fields::after_edit(bytes, &mut out.parts, &mut out.warnings, cancel)?;
         out.bytes = bytes;
         out.fields = fields;
         out.parts.sort();

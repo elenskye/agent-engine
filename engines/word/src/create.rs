@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
+use engine_core::Cancel;
 use roxmltree::Node;
 use serde::Serialize;
 
@@ -1709,6 +1710,12 @@ fn header_part(tag: &str, style: &str, inner: &str) -> String {
 
 /// 中性文档 → .docx 的字节
 pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
+    docx_cancellable(doc, opts, &Cancel::new())
+}
+
+/// 同 [`docx`]，逐块查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Created> {
+    cancel.check()?;
     let look = &doc.look;
     if !(look.size_pt.is_finite() && (5.0..=72.0).contains(&look.size_pt)) {
         return Err(bad("正文字号要在 5–72 磅"));
@@ -1864,6 +1871,7 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
 
     // 正文；表格后面紧跟表格、或者表格在最后时，垫一个空段
     for (i, b) in doc.blocks.iter().enumerate() {
+        cancel.check()?;
         body.push_str(&w.block(b)?);
         if matches!(b, Block::Table { .. })
             && matches!(doc.blocks.get(i + 1), None | Some(Block::Table { .. }))
@@ -2194,6 +2202,7 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
     for (src, (file, _)) in &w.media_files {
         pkg.set(&format!("word/{file}"), opts.media[src].clone());
     }
+    cancel.check()?;
     let bytes = pkg.write()?;
     check(&bytes, &w.want, &w.want_notes, w.tables)?;
     check_math(&bytes, &w.want_math)?;
