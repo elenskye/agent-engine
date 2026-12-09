@@ -492,17 +492,35 @@ pub(crate) fn filter_tests(
     Ok(out)
 }
 
-/// 列的范围 `B:D` / `B`（不收行号）。
+/// 行列范围也收 `excel_read` 的写法：两头都是纯数字或都是纯字母时 `3-5`、`B–D` 当 `3:5`、`B:D`。
+fn colon(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains(':') {
+        return s.into();
+    }
+    let Some((a, b)) = s.split_once(['-', '–']) else {
+        return s.into();
+    };
+    let (a, b) = (a.trim(), b.trim());
+    let digits = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit());
+    let letters = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphabetic());
+    if (digits(a) && digits(b)) || (letters(a) && letters(b)) {
+        format!("{a}:{b}").into()
+    } else {
+        s.into()
+    }
+}
+
+/// 列的范围 `B:D` / `B`（也收 `B-D`；不收行号）。
 pub(crate) fn parse_cols(s: &str) -> Option<(u32, u32)> {
-    match Target::parse(s)? {
+    match Target::parse(&colon(s))? {
         Target::Cols(a, b) => Some((a, b)),
         _ => None,
     }
 }
 
-/// 行的范围 `1:3` / `1`（不收列字母）。
+/// 行的范围 `1:3` / `1`（也收 `1-3`；不收列字母）。
 pub(crate) fn parse_rows(s: &str) -> Option<(u32, u32)> {
-    match Target::parse(s)? {
+    match Target::parse(&colon(s))? {
         Target::Rows(a, b) => Some((a, b)),
         _ => None,
     }
@@ -610,6 +628,22 @@ mod tests {
         }
         assert_eq!(Target::Rows(3, 5).label(), "第 3–5 行");
         assert_eq!(Target::Cols(2, 4).label(), "B:D 列");
+    }
+
+    #[test]
+    fn row_and_column_spans_take_dashes_too() {
+        assert_eq!(parse_rows("3-5"), Some((3, 5)));
+        assert_eq!(parse_rows(" 5 – 3 "), Some((3, 5)));
+        assert_eq!(parse_rows("1:3"), Some((1, 3)));
+        assert_eq!(parse_cols("B-D"), Some((2, 4)));
+        assert_eq!(parse_cols("d–b"), Some((2, 4)));
+        assert_eq!(parse_cols("B:D"), Some((2, 4)));
+        for bad in ["B-3", "3-", "-3", "B2-D4", "3-5-7"] {
+            assert_eq!(parse_rows(bad), None, "{bad}");
+            assert_eq!(parse_cols(bad), None, "{bad}");
+        }
+        assert_eq!(parse_cols("3-5"), None);
+        assert_eq!(parse_rows("B-D"), None);
     }
 
     #[test]

@@ -2,13 +2,18 @@
   "name": "excel_format",
   "title": "设置表格格式",
   "description": "给 .xlsx、.xlsm 设格式：数字格式、字体、颜色、底色、对齐、边框、列宽、行高、冻结窗格，合并格子、条件格式、数据验证、筛选；值和公式不动。改值用 excel_edit。",
-  "details": "先用 excel_outline 看表名（写 sheet 能看到这张表已有的条件格式和编号、数据验证、筛选），用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。merge 合并一块（至少两格，合并后只留左上角的值，别的格子要是空的），unmerge 拆开落在范围里的合并格。conditional 一项一条条件格式规则：新加的写 range 和 type，排在最前（优先级最高）；改、删用 excel_outline 列的编号写 rule（一批里都按改之前的编号），改时给了的字段换掉、别的照旧；扩展的规则（outline 标「只能看」）不能改、删；Excel 2010 起带扩展样式的数据条算一条，能删、改范围、换 type，改颜色要在 Excel 里改。validation 按范围设数据验证（像 Excel 的「数据验证」对话框），设到已有验证的格子上时新的盖掉旧的；delete=true 去掉这块上的验证。filter 每张表一处：引擎按文件里存的值（公式格按上次存的结果）算出不符合 where 的行，把它们隐藏，写好筛选条件，Excel 打开就是筛好的样子；不写 where 只放下拉箭头（已有的筛选取消，因筛选藏起来的行显示出来）；range 写空字符串去掉筛选。表格对象自带筛选，不归这里。位置一律用现在读到的物理地址。做不到：图标集条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（先用 excel_create 建成 .xlsx，或请用户另存成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动（filter 只改行的隐藏）；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "details": "cells、columns、rows、freeze、merge、unmerge、conditional、validation、filter 至少给一项。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。先用 excel_outline 看表名（写 sheet 能看到这张表已有的条件格式和编号、数据验证、筛选），用 excel_read、excel_find 确认地址。cells 里每一项只改给了的那几样，别的照格子原来的样子；range 写 B3、B2:D20（有界范围，最多 10 万格，缺的格子会建成带格式的空格子，碰到合并格就扩到整个合并格），整列写 B 或 B:D，整行写 3 或 3:5（整列、整行改列或行的格式和其中已有的格子）。columns 的 cols 写 B 或 B:D，rows 的 rows 写 1 或 1:3，两头都是纯字母、纯数字时也可以写成 B-D、1-3。几项点到同一格时按顺序叠加。格式码如 0.0%、#,##0.00、yyyy-mm-dd、@（文字），General 恢复常规；颜色写 #RRGGBB，fill 写空字符串去掉底色、font_color 写空字符串恢复自动颜色。border：all 每格细线框，outline 整个范围的外框（只用在有界范围），bottom 每格下边线，none 去掉边框。列宽是 Excel 的字符宽度（0–255），行高是磅（0–409）。freeze 的 cell 是冻结线右下的第一格：A2 冻结第一行，B1 冻结 A 列，B2 两样都冻；空字符串取消冻结；原来的拆分窗格会换成冻结。merge 合并一块（至少两格，合并后只留左上角的值，别的格子要是空的），unmerge 拆开落在范围里的合并格。conditional 一项一条条件格式规则：新加的写 range 和 type，排在最前（优先级最高）；改、删用 excel_outline 列的编号写 rule（一批里都按改之前的编号），改时给了的字段换掉、别的照旧；扩展的规则（outline 标「只能看」）不能改、删；Excel 2010 起带扩展样式的数据条算一条，能删、改范围、换 type，改颜色要在 Excel 里改。validation 按范围设数据验证（像 Excel 的「数据验证」对话框），设到已有验证的格子上时新的盖掉旧的；delete=true 去掉这块上的验证。filter 每张表一处：引擎按文件里存的值（公式格按上次存的结果）算出不符合 where 的行，把它们隐藏，写好筛选条件，Excel 打开就是筛好的样子；不写 where 只放下拉箭头（已有的筛选取消，因筛选藏起来的行显示出来）；range 写空字符串去掉筛选。表格对象自带筛选，不归这里。位置一律用现在读到的物理地址。做不到：图标集条件格式、单元格样式名、主题色、渐变底色、斜线；设了保护的表、图表页不能改；CSV、TSV 存不了格式（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 的原因改好，把整批重新提交。值和公式一格都不动（filter 只改行的隐藏）；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
         "description": "要设格式的 .xlsx 或 .xlsm 文件路径"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "这一批默认的表名；每一项自己写的 sheet 优先",
+        "details": "没写 sheet 的各项都用它，各项写了的照各项的。"
       },
       "cells": {
         "type": "array",
@@ -109,7 +114,7 @@
             },
             "cols": {
               "type": "string",
-              "description": "列字母，B 或 B:D"
+              "description": "列字母，B 或 B:D（B-D 也行）"
             },
             "width": {
               "type": "number",
@@ -139,7 +144,7 @@
             },
             "rows": {
               "type": "string",
-              "description": "行号，1 或 1:3"
+              "description": "行号，1 或 1:3（1-3 也行）"
             },
             "height": {
               "type": "number",
@@ -247,8 +252,8 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 100000,
-              "description": "改、删时：excel_outline 列的这张表上的规则编号",
-              "details": "按文件里的先后从 1 数；一批里都按改之前的编号。"
+              "description": "改、删时：excel_outline 列的规则编号；一批里按改之前的编号",
+              "details": "这张表上的编号，按文件里的先后从 1 数。"
             },
             "delete": {
               "type": "boolean",
@@ -559,7 +564,7 @@
     {
       "kind": "csv_no_format",
       "message": "CSV、TSV 是纯文字，存不了格式。",
-      "hint": "告诉用户 CSV 存不了格式；要格式就先用 excel_create 把内容建成 .xlsx（或请用户另存成 .xlsx），再对新文件调用 excel_format。",
+      "hint": "告诉用户 CSV 存不了格式：请用户另存成 .xlsx 再设；表很小的也可以用 excel_create 重建（数字、日期会按样子认），再对新文件调用 excel_format。",
       "retry": false
     },
     {
@@ -1060,6 +1065,59 @@
         "contains": "文件在附件里",
         "data": {
           "name": "odd.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "sheet": "预算 表",
+        "rows": [
+          {
+            "rows": "1-2",
+            "height": 20
+          }
+        ],
+        "columns": [
+          {
+            "cols": "B-C",
+            "width": 14
+          }
+        ],
+        "validation": [
+          {
+            "range": "A3:A5",
+            "type": "list",
+            "source": "=$A$3:$A$5"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/objects.xlsx",
+        "sheet": "名单",
+        "conditional": [
+          {
+            "range": "A2:D9",
+            "type": "formula",
+            "formula": "=$C2>80",
+            "fill": "#FFF2CC"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
           "rejected": []
         }
       }

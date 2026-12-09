@@ -540,4 +540,38 @@ mod tests {
         assert_eq!(m.skipped, vec!["pdf_future".to_owned()]);
         assert!(Manifest::parse("not json").is_err());
     }
+
+    #[test]
+    fn unknown_top_level_items_are_dropped_and_the_tool_kept() {
+        let mut newer = serde_json::json!({
+            "name": "pdf_read", "title": "读", "description": "读一页", "engine": "pdf",
+            "details": "长说明", "params": {"type": "object", "properties": {}},
+            "result": "文字", "result_schema": {}, "errors": [], "cost": {"kind": "free"},
+            "confirm": {"kind": "never"}, "effects": {"network": false, "writes": "none"},
+            "examples": []
+        });
+        let fields = newer.as_object_mut().unwrap();
+        fields.insert("future_field".into(), 1.into());
+        fields.insert(
+            "future_list".into(),
+            serde_json::json!([{"kind": "新东西"}]),
+        );
+        let text = serde_json::json!({
+            "version": "9.9.9",
+            "features": {"pdf": true},
+            "tools": [newer],
+            "future_top": "整份多出来的项也不挡"
+        })
+        .to_string();
+        let m = Manifest::parse(&text).unwrap();
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
+        assert_eq!(m.tools.len(), 1);
+        let tool = &m.tools[0];
+        assert_eq!(tool.engine, "pdf");
+        assert_eq!(tool.spec.name, "pdf_read");
+        assert_eq!(tool.spec.description, "读一页");
+        let back = serde_json::to_value(tool).unwrap();
+        assert!(back.get("future_field").is_none(), "{back}");
+        assert!(back.get("future_list").is_none(), "{back}");
+    }
 }

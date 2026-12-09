@@ -18,7 +18,7 @@ pub(crate) const COMMON_ERRORS: &[(&str, &str, &str, bool)] = &[
     (
         "bad_args",
         "工具参数不合规。",
-        "请照工具说明改参数后重试。",
+        "原样再调没用：照工具说明改好参数再调用。",
         false,
     ),
     (

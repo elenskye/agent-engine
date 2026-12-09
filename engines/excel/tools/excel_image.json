@@ -2,13 +2,18 @@
   "name": "excel_image",
   "title": "插入、替换、删除表格里的图片",
   "description": "在 .xlsx、.xlsm 的表上插入、替换、删图片（本机的 PNG、JPEG、GIF 文件），交回新文件。有哪些图片、图片的编号看 excel_outline。",
-  "details": "add、replace、delete 至少给一项（只给 file 报 bad_args：列出图片在 excel_outline）。图片只认本机文件的路径（path），读不读得到由调用方允许读的文件定；格式按文件内容认，只认 PNG、JPEG、GIF，SVG、TIFF、BMP、WebP、HEIC、EMF 这类拒绝（请调用方先转成 PNG），一张最大 20 MB。编号是 excel_outline 里这张表上图片的编号：每张表从 1 数，按图在文件里的先后，组合里的也数，和图表的编号各数各的；一批里都按改之前的写，先删、再替换、最后插入。add 插一张新图：at 是图左上角的格子（必填）；大小不写就是图的原始像素大小（按 96 DPI，1 像素 = 9525 EMU）；只写 width 或 height（像素）按原图比例缩放，两个都写就照写的（比例不同会被拉伸，进提醒）；写 size（cols、rows）就铺满从 at 起这几列几行（随列宽行高，比例不保证），和 width、height 不能一起写。插入的图随格子移动、不随格子缩放（同 Excel 插图的默认）。name 是图片名（不写取没用过的「图片 N」），alt 是替代文字（读屏软件念的说明）。replace 把一张已有的图换成新文件：fit=box（默认）位置和框不变，新图铺进原来的框（比例不同会被拉伸，进提醒）；fit=ratio 左上角和宽不变，高按新图的比例重算。几张图共用同一份图片数据时（Excel 复制粘贴的图会这样），只换点名的这一张。delete 删一张图；组合里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。图片数据没有别的图再用时一起从文件里去掉。增删行列（excel_edit）时图片的位置会跟着移，不用另外改。做不到：图表页上不能插图；链接到外部文件的图（不在文件里）只能删、不能替换；单元格里的图（Excel 365「放在单元格中」）、页眉页脚的图、背景图、图表里的图、形状的图片填充不列出也不能改；图不改裁剪、旋转、边框这些样子；设了保护的表不能改；CSV、TSV 存不了图片（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "details": "add、replace、delete 至少给一项（只给 file 报 bad_args：列出图片在 excel_outline）。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。图片只认本机文件的路径（path），读不读得到由调用方允许读的文件定；格式按文件内容认，只认 PNG、JPEG、GIF，SVG、TIFF、BMP、WebP、HEIC、EMF 这类拒绝（请调用方先转成 PNG），一张最大 20 MB。编号是 excel_outline 里这张表上图片的编号：每张表从 1 数，按图在文件里的先后，组合里的也数，和图表的编号各数各的；一批里都按改之前的写，先删、再替换、最后插入。add 插一张新图：at 是图左上角的格子（必填）；大小不写就是图的原始像素大小（按 96 DPI，1 像素 = 9525 EMU）；只写 width 或 height（像素）按原图比例缩放，两个都写就照写的（比例不同会被拉伸，进提醒）；写 size（cols、rows）就铺满从 at 起这几列几行（随列宽行高，比例不保证），和 width、height 不能一起写。插入的图随格子移动、不随格子缩放（同 Excel 插图的默认）。name 是图片名（不写取没用过的「图片 N」），alt 是替代文字（读屏软件念的说明）。replace 把一张已有的图换成新文件：fit=box（默认）位置和框不变，新图铺进原来的框（比例不同会被拉伸，进提醒）；fit=ratio 左上角和宽不变，高按新图的比例重算。几张图共用同一份图片数据时（Excel 复制粘贴的图会这样），只换点名的这一张。delete 删一张图；组合里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。图片数据没有别的图再用时一起从文件里去掉。增删行列（excel_edit）时图片的位置会跟着移，不用另外改。做不到：图表页上不能插图；链接到外部文件的图（不在文件里）只能删、不能替换；单元格里的图（Excel 365「放在单元格中」）、页眉页脚的图、背景图、图表里的图、形状的图片填充不列出也不能改；图不改裁剪、旋转、边框这些样子；设了保护的表不能改；CSV、TSV 存不了图片（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
         "description": ".xlsx 或 .xlsm 文件路径"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "这一批默认的表名；每一项自己写的 sheet 优先",
+        "details": "add、replace、delete 里没写 sheet 的各项都用它，各项写了的照各项的。"
       },
       "add": {
         "type": "array",
@@ -95,7 +100,7 @@
             "image": {
               "type": "integer",
               "minimum": 1,
-              "description": "excel_outline 里这张表上图片的编号"
+              "description": "excel_outline 里这张表上图片的编号；一批里按改之前的编号"
             },
             "path": {
               "type": "string",
@@ -134,7 +139,7 @@
             "image": {
               "type": "integer",
               "minimum": 1,
-              "description": "excel_outline 里这张表上图片的编号"
+              "description": "excel_outline 里这张表上图片的编号；一批里按改之前的编号"
             }
           },
           "required": [
@@ -519,6 +524,24 @@
       },
       "expect": {
         "error": "read_only_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/gallery.xlsx",
+        "sheet": "月度",
+        "delete": [
+          {
+            "image": 1
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
       }
     }
   ]

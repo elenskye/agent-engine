@@ -2,7 +2,7 @@
   "name": "excel_find",
   "title": "在表格里找字",
   "description": "在表格里找一个词或一句话，交回每处的表名、格子地址、表头和行名；简繁、全角半角、大小写都认。按条件筛行用 excel_read 的 where。",
-  "details": "每处另给同一行里前后的格子（用 | 隔开）。按格子显示的样子找：日期写 2026-10-01，百分比写 12.5%，公式格找它的结果；within=formulas 找公式的文字（如 SUM、B3），both 两样都找。弯直引号也能找到。整句只在一格里找；整句找不到时按词找，几个词在同一行就算（如「房租 3000」），并标出来。隐藏的表、行、列也找，标出来。可以用 sheets、range 只在一部分里找。没找到就换个说法、少几个词，或去掉范围。",
+  "details": "每处另给同一行里前后的格子（用 | 隔开）。按格子显示的样子找：日期写 2026-10-01，百分比写 12.5%，公式格找它的结果；within=formulas 找公式的文字（如 SUM、B3），both 两样都找。弯直引号也能找到。整句只在一格里找；整句找不到时按词找，几个词在同一行就算（如「房租 3000」），并标出来。隐藏的表、行、列也找，标出来。可以用 sheet（一张表）或 sheets（几张表）、range 只在一部分里找。没找到就换个说法、少几个词，或去掉范围。",
   "params": {
     "type": "object",
     "properties": {
@@ -29,13 +29,19 @@
         "maximum": 200,
         "description": "前后各留多少字（同一行里的）"
       },
+      "sheet": {
+        "type": "string",
+        "description": "只在这一张表里找，等于只写一张表的 sheets",
+        "details": "和 sheets 只能写一个，两个都写报 bad_args。"
+      },
       "sheets": {
         "type": "array",
         "maxItems": 50,
         "items": {
           "type": "string"
         },
-        "description": "只在这几张表里找；不写找所有表"
+        "description": "只在这几张表里找；不写找所有表",
+        "details": "range 会套到每一张表上；只在一张表的一块里找时写 sheet 加 range。"
       },
       "range": {
         "type": "string",
@@ -149,7 +155,7 @@
     {
       "kind": "no_sheet",
       "message": "没有这个名字的表。",
-      "hint": "照错误里列出的表名重写 sheet；不确定就先用 excel_outline。",
+      "hint": "照错误里列出的表名重写 sheet（一张表）或 sheets（几张表）；不确定就先用 excel_outline。",
       "retry": true
     },
     {
@@ -318,6 +324,48 @@
       },
       "expect": {
         "error": "bad_address"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "query": "预算 表",
+        "sheets": [
+          "引用"
+        ],
+        "within": "both"
+      },
+      "expect": {
+        "contains": "A1",
+        "data": {
+          "total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "query": "房租",
+        "sheet": "引用"
+      },
+      "expect": {
+        "contains": "没有找到",
+        "data": {
+          "total": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/budget.xlsx",
+        "query": "房租",
+        "sheet": "预算 表",
+        "sheets": [
+          "引用"
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
       }
     }
   ]

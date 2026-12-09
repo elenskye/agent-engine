@@ -2,13 +2,18 @@
   "name": "excel_chart",
   "title": "新建、修改、删除表格里的图表",
   "description": "在 .xlsx、.xlsm 里新建、改、删柱形图、条形图、折线图、饼图、面积图、散点图和组合图（次坐标轴），设轴标题、图例、数据标签、颜色、数字格式，交回新文件。图的编号看 excel_outline。",
-  "details": "add、edit、delete 至少给一项（只给 file 报 bad_args：列出图表在 excel_outline）。add 新建一张嵌在表上的图：type 是 column（竖柱）、bar（横条）、line（折线）、area（面积）、pie（饼）、scatter（散点）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；散点图的第一列（rows 时第一行）是 x 值，要全是数；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。系列编号（series 里的 index）从 1 数，按系列在 data 里的先后（改已有的图、没给 data 时按 excel_outline 列的先后；隐藏的系列不数）；也可以写 name（系列名，不分大小写，重名时要写 index）。组合图：series 里给某几个系列另设 type（column、line、area 任意搭配）或 secondary=true（走右边的次坐标轴），其余系列照图的 type，如 type=column 加 series [{index:2, type:line, secondary:true}] 是柱形图加次坐标轴上的折线；至少一个系列留在主坐标轴；条形图是横的，只能和条形图组合（可以走次坐标轴）；饼图、散点图不能组合。样子：title 标题；legend 图例位置（right、left、top、bottom、top_right）或 none 关掉，不写时多个系列和饼图有图例在右边；axes 给 category（分类轴，散点图是 x 轴）、value（数值轴）、secondary（次数值轴）的标题和数字格式（如 #,##0、0%、yyyy-mm），饼图没有坐标轴；data_labels 给整张图每个系列的数据标签：show 显示什么（value 值、category 分类名、series_name 系列名、percent 百分比，只有饼图有；空数组关掉），position 放哪（柱、条：center、inside_end、inside_base、outside_end，堆积的没有 outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设位置），number_format 数字格式；series 里某个系列的 data_labels 盖过整张图的；series 里的 color 是系列颜色 #RRGGBB（柱、条、面积是填充色，折线是线和标记的颜色，散点是标记的颜色），饼图不能设系列颜色。edit 改已有的图，chart 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、data 和 series_in（按新区域重排系列，原来系列的格式按先后留着）、type（在 column、bar、line、area、pie 之间换，组合图换成一种；散点图只能和散点图换，组合图不能直接换成饼图）、series（只改给了的系列和给了的几项；type 和 secondary 把一张图改成组合图或改组合）、legend、axes（title 空字符串去掉轴标题，number_format 空字符串改回跟着格子的格式）、data_labels（给了就换掉这些系列原来的数据标签设置，每个点单独的设置去掉）。换类型时系列的颜色、标题、数据范围留着；隐藏的系列（Excel 里在「选择数据」取消勾选的）跟着一起换、照旧隐藏；新类型不支持的设置（数据标签的位置、趋势线这类）去掉并进提醒。delete 删一张嵌在表上的图；组合（几张图、图片、形状组在一起）里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移；加在数据最后一行（列）后面的行（列）扩进图的数据，不用另外改。做不到：三维图、圆环图、雷达图、股价图这类只能改标题；新式图表（瀑布图、树状图等）、数据透视图不能改；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设堆积、平滑线、趋势线、坐标轴刻度范围、字体字号、单个点的颜色。CSV、TSV 存不了图表（先用 excel_create 建成 .xlsx）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "details": "add、edit、delete 至少给一项（只给 file 报 bad_args：列出图表在 excel_outline）。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。add 新建一张嵌在表上的图：type 是 column（竖柱）、bar（横条）、line（折线）、area（面积）、pie（饼）、scatter（散点）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；散点图的第一列（rows 时第一行）是 x 值，要全是数；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。系列编号（series 里的 index）从 1 数，按系列在 data 里的先后（改已有的图、没给 data 时按 excel_outline 列的先后；隐藏的系列不数）；也可以写 name（系列名，不分大小写，重名时要写 index）。组合图：series 里给某几个系列另设 type（column、line、area 任意搭配）或 secondary=true（走右边的次坐标轴），其余系列照图的 type，如 type=column 加 series [{index:2, type:line, secondary:true}] 是柱形图加次坐标轴上的折线；至少一个系列留在主坐标轴；条形图是横的，只能和条形图组合（可以走次坐标轴）；饼图、散点图不能组合。样子：title 标题；legend 图例位置（right、left、top、bottom、top_right）或 none 关掉，不写时多个系列和饼图有图例在右边；axes 给 category（分类轴，散点图是 x 轴）、value（数值轴）、secondary（次数值轴）的标题和数字格式（如 #,##0、0%、yyyy-mm），饼图没有坐标轴；data_labels 给整张图每个系列的数据标签：show 显示什么（value 值、category 分类名、series_name 系列名、percent 百分比，只有饼图有；空数组关掉），position 放哪（柱、条：center、inside_end、inside_base、outside_end，堆积的没有 outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设位置），number_format 数字格式；series 里某个系列的 data_labels 盖过整张图的；series 里的 color 是系列颜色 #RRGGBB（柱、条、面积是填充色，折线是线和标记的颜色，散点是标记的颜色），饼图不能设系列颜色。edit 改已有的图，chart 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、data 和 series_in（按新区域重排系列，原来系列的格式按先后留着）、type（在 column、bar、line、area、pie 之间换，组合图换成一种；散点图只能和散点图换，组合图不能直接换成饼图）、series（只改给了的系列和给了的几项；type 和 secondary 把一张图改成组合图或改组合）、legend、axes（title 空字符串去掉轴标题，number_format 空字符串改回跟着格子的格式）、data_labels（给了就换掉这些系列原来的数据标签设置，每个点单独的设置去掉）。换类型时系列的颜色、标题、数据范围留着；隐藏的系列（Excel 里在「选择数据」取消勾选的）跟着一起换、照旧隐藏；新类型不支持的设置（数据标签的位置、趋势线这类）去掉并进提醒。delete 删一张嵌在表上的图；组合（几张图、图片、形状组在一起）里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移；加在数据最后一行（列）后面的行（列）扩进图的数据，不用另外改。做不到：三维图、圆环图、雷达图、股价图这类只能改标题；新式图表（瀑布图、树状图等）、数据透视图不能改；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设堆积、平滑线、趋势线、坐标轴刻度范围、字体字号、单个点的颜色。CSV、TSV 存不了图表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
         "description": ".xlsx 或 .xlsm 文件路径"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "这一批默认的表名；每一项自己写的 sheet 优先",
+        "details": "add、edit、delete 里没写 sheet 的各项都用它，各项写了的照各项的。"
       },
       "add": {
         "type": "array",
@@ -128,7 +133,7 @@
                         },
                         "maxItems": 4,
                         "description": "显示什么；空数组关掉数据标签",
-                        "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。几样一起显示时用逗号隔开。"
+                        "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
                       },
                       "position": {
                         "type": "string",
@@ -239,7 +244,7 @@
                   },
                   "maxItems": 4,
                   "description": "显示什么；空数组关掉数据标签",
-                  "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。几样一起显示时用逗号隔开。"
+                  "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
                 },
                 "position": {
                   "type": "string",
@@ -288,7 +293,7 @@
             "chart": {
               "type": "integer",
               "minimum": 1,
-              "description": "excel_outline 里这张表上图的编号"
+              "description": "excel_outline 里这张表上图的编号；一批里按改之前的编号"
             },
             "title": {
               "type": "string",
@@ -372,7 +377,7 @@
                         },
                         "maxItems": 4,
                         "description": "显示什么；空数组关掉数据标签",
-                        "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。几样一起显示时用逗号隔开。"
+                        "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
                       },
                       "position": {
                         "type": "string",
@@ -483,7 +488,7 @@
                   },
                   "maxItems": 4,
                   "description": "显示什么；空数组关掉数据标签",
-                  "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。几样一起显示时用逗号隔开。"
+                  "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
                 },
                 "position": {
                   "type": "string",
@@ -531,7 +536,7 @@
             "chart": {
               "type": "integer",
               "minimum": 1,
-              "description": "excel_outline 里这张表上图的编号"
+              "description": "excel_outline 里这张表上图的编号；一批里按改之前的编号"
             }
           },
           "required": [
@@ -1072,6 +1077,24 @@
       },
       "expect": {
         "error": "read_only_format"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "sheet": "销售",
+        "delete": [
+          {
+            "chart": 1
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": []
+        }
       }
     }
   ]

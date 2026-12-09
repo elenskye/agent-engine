@@ -59,24 +59,31 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Settings> {
     })
 }
 
+/// 一个工具的实现，出错时的建议照这个工具自己的清单（见 [`own_hint`]）。
+macro_rules! handler {
+    ($name:literal, $run:ident) => {
+        Handler::new(|s, a, c, q| $run(s, a, c, q).map_err(|e| own_hint($name, e)))
+    };
+}
+
 /// 指定全部设置的工具包（测试用假 Excel：`Office::Fake`）。
 pub fn toolkit_for(settings: Settings) -> Toolkit<Settings> {
     Toolkit::new(
         settings,
         specs().to_vec(),
         [
-            ("excel_outline", Handler::new(excel_outline)),
-            ("excel_read", Handler::new(excel_read)),
-            ("excel_find", Handler::new(excel_find)),
-            ("excel_edit", Handler::new(excel_edit)),
-            ("excel_create", Handler::new(excel_create)),
-            ("excel_format", Handler::new(excel_format)),
-            ("excel_sheet", Handler::new(excel_sheet)),
-            ("excel_chart", Handler::new(excel_chart)),
-            ("excel_image", Handler::new(excel_image)),
-            ("excel_table", Handler::new(excel_table)),
-            ("excel_calc", Handler::new(excel_calc)),
-            ("excel_pages", Handler::new(excel_pages)),
+            ("excel_outline", handler!("excel_outline", excel_outline)),
+            ("excel_read", handler!("excel_read", excel_read)),
+            ("excel_find", handler!("excel_find", excel_find)),
+            ("excel_edit", handler!("excel_edit", excel_edit)),
+            ("excel_create", handler!("excel_create", excel_create)),
+            ("excel_format", handler!("excel_format", excel_format)),
+            ("excel_sheet", handler!("excel_sheet", excel_sheet)),
+            ("excel_chart", handler!("excel_chart", excel_chart)),
+            ("excel_image", handler!("excel_image", excel_image)),
+            ("excel_table", handler!("excel_table", excel_table)),
+            ("excel_calc", handler!("excel_calc", excel_calc)),
+            ("excel_pages", handler!("excel_pages", excel_pages)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -151,6 +158,76 @@ fn tool_error(e: Error) -> ToolError {
     }
     ToolError::new(kind, message, hint, retry)
 }
+
+/// [`tool_error`] 照全家第一个声明这个种类的清单给建议；交出前换成这个工具自己清单里写的
+/// （同一种错误，各工具的下一步不一样，如 excel_find 的 no_sheet 要写 sheets 或 sheet）。
+fn own_hint(tool: &str, mut e: ToolError) -> ToolError {
+    let declared = specs()
+        .iter()
+        .find(|s| s.name == tool)
+        .and_then(|s| s.errors.iter().find(|d| d.kind == e.kind));
+    if let Some(d) = declared {
+        e.hint = d.hint.clone();
+        e.retry = d.retry;
+    }
+    e
+}
+
+/// 改的工具的顶层 `sheet`：这一批里没写 sheet（或写了空的）的各项用它，各项自己写的优先。
+/// `lists` 是要填的几个列表；顶层的 `sheet` 填完就去掉，请求的类型不变。
+fn with_sheet(args: &Value, lists: &[&str]) -> Value {
+    let mut args = args.clone();
+    let sheet = match args.as_object_mut().and_then(|m| m.remove("sheet")) {
+        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_owned(),
+        _ => return args,
+    };
+    for key in lists {
+        let Some(Value::Array(items)) = args.get_mut(*key) else {
+            continue;
+        };
+        for item in items {
+            if let Value::Object(m) = item {
+                let empty = match m.get("sheet") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(s)) => s.trim().is_empty(),
+                    Some(_) => false,
+                };
+                if empty {
+                    m.insert("sheet".into(), json!(sheet));
+                }
+            }
+        }
+    }
+    args
+}
+
+const EDIT_LISTS: &[&str] = &[
+    "changes",
+    "replace",
+    "fill",
+    "sort",
+    "notes",
+    "links",
+    "add_rows",
+    "delete_rows",
+    "add_cols",
+    "delete_cols",
+];
+const FORMAT_LISTS: &[&str] = &[
+    "cells",
+    "columns",
+    "rows",
+    "freeze",
+    "merge",
+    "unmerge",
+    "conditional",
+    "validation",
+    "filter",
+];
+const CHART_LISTS: &[&str] = &["add", "edit", "delete"];
+const IMAGE_LISTS: &[&str] = &["add", "replace", "delete"];
+/// `add_pivots` 的 sheet 是「放到哪张已有的表上」，不跟着顶层的。
+const TABLE_LISTS: &[&str] = &["add_tables", "delete_pivots"];
 
 /// 读文件并准备打开选项。参数已照清单校验、补过默认值。
 fn source<'a>(
@@ -339,7 +416,23 @@ fn excel_find(
 ) -> Result<Output, ToolError> {
     let bad = || ToolError::of("bad_args");
     let query: Query = serde_json::from_value(args.clone()).map_err(|_| bad())?;
-    let scope: FindScope = serde_json::from_value(args.clone()).map_err(|_| bad())?;
+    let mut scope: FindScope = serde_json::from_value(args.clone()).map_err(|_| bad())?;
+    // sheet 是只写一张表的 sheets
+    if let Some(sheet) = args["sheet"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !scope.sheets.iter().all(|s| s.trim().is_empty()) {
+            return Err(ToolError::new(
+                "bad_args",
+                "sheet 和 sheets 只能写一个。",
+                "一张表写 sheet，几张表写 sheets。",
+                true,
+            ));
+        }
+        scope.sheets = vec![sheet.to_owned()];
+    }
     let (book, recalc) = book_for(settings, args, ctx)?;
     let found = book.find(&query, &scope).map_err(tool_error)?;
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
@@ -393,8 +486,8 @@ fn excel_edit(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let request: Edit =
-        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let request: Edit = serde_json::from_value(with_sheet(args, EDIT_LISTS))
+        .map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let wants = args["recalc"].as_bool().unwrap_or(false);
     // 要重算时预览也写出新文件（算完再去掉字节）
@@ -508,7 +601,8 @@ fn excel_format(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let request: crate::format::FormatRequest =
-        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+        serde_json::from_value(with_sheet(args, FORMAT_LISTS))
+            .map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::format::format(&bytes, &open, &request).map_err(tool_error)?;
     finish(result, open.name, request.check_only)
@@ -721,8 +815,8 @@ fn excel_chart(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let request: crate::chart::ChartRequest =
-        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let request: crate::chart::ChartRequest = serde_json::from_value(with_sheet(args, CHART_LISTS))
+        .map_err(|_| ToolError::of("bad_args"))?;
     if request.is_listing() {
         return Err(ToolError::new(
             "bad_args",
@@ -743,7 +837,8 @@ fn excel_image(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let mut request: crate::image::ImageRequest =
-        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+        serde_json::from_value(with_sheet(args, IMAGE_LISTS))
+            .map_err(|_| ToolError::of("bad_args"))?;
     if request.is_empty() {
         return Err(ToolError::new(
             "bad_args",
@@ -773,8 +868,8 @@ fn excel_table(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let request: crate::table::TableRequest =
-        serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
+    let request: crate::table::TableRequest = serde_json::from_value(with_sheet(args, TABLE_LISTS))
+        .map_err(|_| ToolError::of("bad_args"))?;
     if request.is_empty() {
         return Err(ToolError::new(
             "bad_args",
