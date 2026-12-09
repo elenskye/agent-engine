@@ -884,9 +884,9 @@ fn paragraph(
         })
         && math_latex.iter().all(|l| crate::math::tag_of(l).is_none())
         && {
-            let toks = crate::equations::tokens(p);
-            !crate::equations::formula_only(&toks, true)
-                && crate::equations::number_of(&toks).is_none()
+            let toks = crate::equation_numbers::tokens(p);
+            !crate::equation_numbers::formula_only(&toks, true)
+                && crate::equation_numbers::number_of(&toks).is_none()
         };
     let in_cell = p.ancestors().skip(1).any(|a| is(&a, "tc"));
     let merged = p

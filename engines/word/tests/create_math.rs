@@ -3,12 +3,13 @@
 //! 留成字加提醒，`doc` 里写不成的报 `bad_latex`；不是公式的美元号照旧是字。
 
 use engine_word::create::{self, Created, Options};
+use engine_word::equation_numbers as equations;
 use engine_word::math::edit::{self, MathOp};
 use engine_word::math::{self, Formula};
 use engine_word::neutral::{self, Block, Doc, Inline, Row};
 use engine_word::package::Package;
 use engine_word::read::{Parts, ReadOptions, Reading};
-use engine_word::{Document, NS_M, NS_W, equations};
+use engine_word::{Document, NS_M, NS_W};
 
 fn make(doc: &Doc) -> Created {
     create::docx(doc, &Options::default()).unwrap()

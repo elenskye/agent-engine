@@ -137,7 +137,7 @@ fn split_tag(latex: &str) -> (String, Option<String>) {
     } else {
         format!("({arg})")
     };
-    if !crate::equations::number_re().is_match(&number) {
+    if !crate::equation_numbers::number_re().is_match(&number) {
         return keep();
     }
     let tail = &inner[end + 1..];

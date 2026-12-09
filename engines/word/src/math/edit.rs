@@ -23,7 +23,7 @@ use super::{
     tag_of, tokens,
 };
 use crate::document::Document;
-use crate::equations;
+use crate::equation_numbers as equations;
 use crate::outline;
 use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Shift, Side, Slot, find_nth};
 use crate::read::{Container, Para, Reading};

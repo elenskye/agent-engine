@@ -1023,7 +1023,7 @@ impl<'a> Writer<'a> {
     fn math_block(&mut self, latex: &str, number: Option<&str>) -> Result<String> {
         let number = number.map(str::trim).filter(|n| !n.is_empty());
         if let Some(n) = number {
-            if !crate::equations::number_re().is_match(n) {
+            if !crate::equation_numbers::number_re().is_match(n) {
                 return Err(bad(format!(
                     "公式编号「{n}」写法不对：写成「(3.1)」这样括号里的数字"
                 )));

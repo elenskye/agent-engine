@@ -670,7 +670,7 @@ fn real_tools() {
 
 /// 第 14 期：全文（连表格、文本框）有几段像「两个公式中间有字」「手打点线」「Word 自己的编号写法」的编号公式
 fn equation_shapes(pkg: &engine_word::package::Package) -> (usize, usize, usize) {
-    use engine_word::equations as eq;
+    use engine_word::equation_numbers as eq;
     let xml = pkg.get_str("word/document.xml").unwrap();
     let doc = roxmltree::Document::parse_with_options(
         &xml,

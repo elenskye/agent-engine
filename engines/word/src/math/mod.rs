@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::document::Document;
 use crate::dom::is_ns as is;
-use crate::equations;
+use crate::equation_numbers as equations;
 use crate::error::Error;
 use crate::outline;
 use crate::read::{Container, Parts, ReadOptions, View};
@@ -120,7 +120,7 @@ pub(crate) fn own<'a, 'i>(p: X<'a, 'i>) -> Vec<Own<'a, 'i>> {
 }
 
 /// 编号就在公式这一段的末尾：「公式 编号」、两个公式中间有字的、手打点线的（第 14 期排版认的几种，
-/// `equations.rs`）。交回编号和「是不是中间有字的」（那种编号给这一段最后一个公式）
+/// `equation_numbers.rs`）。交回编号和「是不是中间有字的」（那种编号给这一段最后一个公式）
 pub(crate) fn same_para_number(toks: &[equations::Tok]) -> Option<(String, bool)> {
     if let Some(n) = equations::number_of(toks) {
         return Some((n, false));

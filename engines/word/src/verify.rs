@@ -234,8 +234,8 @@ impl Walk<'_> {
             if let Some((from, dots)) = squash_from {
                 let kept: String = self.story.text[from..]
                     .chars()
-                    .filter(|ch| !crate::equations::is_blank(*ch))
-                    .filter(|ch| !(dots && crate::equations::is_leader(*ch)))
+                    .filter(|ch| !crate::equation_numbers::is_blank(*ch))
+                    .filter(|ch| !(dots && crate::equation_numbers::is_leader(*ch)))
                     .collect();
                 self.story.text.truncate(from);
                 self.story.text.push_str(&kept);

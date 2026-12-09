@@ -1344,10 +1344,10 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
     let shifted;
     let mut plan = plan;
     if st.equation_numbers == Some(true) {
-        crate::equations::apply(&mut doc, &w, pkg, plan, &o, &mut rep)?;
+        crate::equation_numbers::apply(&mut doc, &w, pkg, plan, &o, &mut rep)?;
     }
     if spec.table_note.is_some() {
-        crate::table_notes::apply(&mut doc, &w, pkg, plan, &o, &mut rep)?;
+        crate::table_note_style::apply(&mut doc, &w, pkg, plan, &o, &mut rep)?;
     }
     let totals = if st.four_line_tables == Some(true) {
         total_tables(pkg, plan)?

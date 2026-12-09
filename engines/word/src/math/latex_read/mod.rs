@@ -979,7 +979,7 @@ fn qquad_tag(items: &mut Vec<Item>) -> Option<Vec<Node>> {
     // 全角括号、带「式」的编号：`\qquad \text{（2）}`
     if let [Node::Text(s, p)] = items[n - 1].nodes.as_slice()
         && *p == Prose::default()
-        && crate::equations::number_re().is_match(s.trim())
+        && crate::equation_numbers::number_re().is_match(s.trim())
     {
         let tag = items.pop()?.nodes;
         items.pop();
@@ -1008,7 +1008,7 @@ fn qquad_tag(items: &mut Vec<Item>) -> Option<Vec<Node>> {
         }
     }
     let text = text.replace('−', "-");
-    if !crate::equations::number_re().is_match(&format!("({text})")) {
+    if !crate::equation_numbers::number_re().is_match(&format!("({text})")) {
         return None;
     }
     let tag = items.pop()?.nodes;

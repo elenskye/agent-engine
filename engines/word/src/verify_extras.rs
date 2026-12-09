@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use roxmltree::{Document, Node};
 
 use crate::dom::{child, is, wattr};
-use crate::equations::{self, Kind, Target};
+use crate::equation_numbers::{self as equations, Kind, Target};
 use crate::outline;
 use crate::package::Package;
 use crate::plan::Plan;
@@ -348,7 +348,7 @@ pub(crate) fn expect(
         ex.equations = list;
     }
     if spec.table_note.is_some() {
-        ex.notes = crate::table_notes::targets(before, plan, &outline::read(before)?)?.notes;
+        ex.notes = crate::table_note_style::targets(before, plan, &outline::read(before)?)?.notes;
     }
     Ok(ex)
 }

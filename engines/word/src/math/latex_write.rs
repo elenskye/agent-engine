@@ -684,7 +684,7 @@ impl Writer {
     fn row_tag(&mut self, t: &Row) -> String {
         if let Some(s) = plain_text(t) {
             let s = s.trim();
-            if crate::equations::number_re().is_match(s) {
+            if crate::equation_numbers::number_re().is_match(s) {
                 if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
                     let inner = vec![Node::Run {
                         text: inner.replace('−', "-"),
