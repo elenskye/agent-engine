@@ -102,6 +102,23 @@ fn a_range_source_on_a_new_sheet() {
     );
 }
 
+/// 新表也进 docProps/app.xml 的表名清单（和加表一样）
+#[test]
+fn a_new_sheet_goes_into_app_xml() {
+    let source = samples::sheets_xlsx();
+    let old_app = part(&source, "docProps/app.xml").unwrap();
+    assert!(!old_app.contains("数据透视表1"), "{old_app}");
+    let (out, _) = written(
+        &source,
+        json!({"add_pivots": [{"source": "'预算 表'!A1:B3", "rows": ["项目"], "values": [{"field": "金额"}]}]}),
+    );
+    let app = part(&out, "docProps/app.xml").unwrap();
+    assert!(
+        app.contains("<vt:lpstr>预算 表</vt:lpstr><vt:lpstr>数据透视表1</vt:lpstr>"),
+        "{app}"
+    );
+}
+
 #[test]
 fn rows_columns_two_values_a_filter_and_date_groups() {
     let source = samples::ledger_xlsx();
