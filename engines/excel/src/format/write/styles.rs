@@ -136,6 +136,8 @@ pub(super) struct StyleSheet {
     starts: HashMap<String, usize>,
     root_end: usize,
     memo: HashMap<(u32, usize, u8), u32>,
+    /// 文件里别处（条件格式、表格对象……）指到的最大差异格式号 + 1：新加的接在它后面
+    dxf_floor: usize,
 }
 
 impl StyleSheet {
@@ -158,6 +160,7 @@ impl StyleSheet {
             starts: HashMap::new(),
             root_end: 0,
             memo: HashMap::new(),
+            dxf_floor: 0,
         };
         let mut r = Reader::from_str(&xml);
         let mut depth = 0usize;
@@ -292,8 +295,27 @@ impl StyleSheet {
         self.dxfs.items.get(i as usize)
     }
 
-    /// 一条差异格式的编号：一样的（原有的或这一批加过的）复用，没有就接在 `dxfs` 末尾。
+    /// 文件里别处指到的差异格式号（可能比 `dxfs` 的条数大：别的程序拼的文件）。
+    pub(super) fn dxf_used(&mut self, ids: impl IntoIterator<Item = u32>) {
+        if let Some(max) = ids.into_iter().max() {
+            self.dxf_floor = self.dxf_floor.max(max as usize + 1);
+        }
+    }
+
+    /// 一条差异格式的编号：一样的（原有的或这一批加过的）复用，没有就接在 `dxfs` 末尾。别处指着不存在的号时，
+    /// 先补空的 `<dxf/>` 到那一号（空的 = 没有样子，和原来指空号一样），新的接在后面，不占别人指着的号。
     pub(super) fn add_dxf(&mut self, node: Node) -> u32 {
+        if !self.dxfs.canon.contains_key(&node.canon()) {
+            while self.dxfs.items.len() < self.dxf_floor {
+                let Some(mut empty) = Node::parse("<dxf/>") else {
+                    break;
+                };
+                prefixed(&mut empty, &self.pfx);
+                let i = self.dxfs.items.len() as u32;
+                self.dxfs.canon.entry(empty.canon()).or_insert(i);
+                self.dxfs.items.push(empty);
+            }
+        }
         self.dxfs.intern(node)
     }
 

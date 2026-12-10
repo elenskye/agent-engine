@@ -244,6 +244,23 @@ fn an_identical_difference_format_is_reused() {
     );
 }
 
+/// 原有的规则指着样式表里没有的 0 号（`budget.xlsx` 没有 `dxfs`）：先补空的 0 号，新的样子是 1 号，旧规则还指 0 号
+#[test]
+fn a_dangling_difference_format_is_padded_first() {
+    let data = samples::budget_xlsx();
+    assert!(part(&data, "xl/worksheets/sheet1.xml").contains("dxfId=\"0\""));
+    assert!(!part(&data, "xl/styles.xml").contains("dxf"));
+    let (out, _, _) = run(
+        &data,
+        json!({"conditional": [{"sheet": "预算 表", "range": "B3:B5", "type": "cell", "operator": ">", "value": "1000", "fill": "#FFC7CE"}]}),
+    );
+    let st = part(&out, "xl/styles.xml");
+    assert!(st.contains("<dxfs count=\"2\"><dxf/><dxf>"), "{st}");
+    let xml = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("dxfId=\"1\" priority=\"1\""), "{xml}");
+    assert!(xml.contains("dxfId=\"0\" priority=\"2\""), "{xml}");
+}
+
 #[test]
 fn editing_and_deleting_rules_keep_the_numbering_of_the_rest() {
     let data = samples::objects_xlsx();

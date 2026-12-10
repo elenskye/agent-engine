@@ -47,6 +47,38 @@ pub(crate) fn number_formats(
     }
 }
 
+/// 工作表、表格对象、透视表和样式表里指到的差异格式号（`dxfId`、`dataDxfId` 这类属性）
+fn dxf_ids(parts: &Package) -> crate::Result<Vec<u32>> {
+    let mut out = vec![];
+    for name in &parts.names {
+        let lower = name.to_lowercase();
+        let wanted = lower.ends_with(".xml")
+            && (lower.contains("/worksheets/")
+                || lower.contains("/tables/")
+                || lower.contains("/pivottables/")
+                || lower.ends_with("/styles.xml"));
+        if !wanted {
+            continue;
+        }
+        let Some(xml) = parts.read(name)? else {
+            continue;
+        };
+        let mut rest = xml.as_str();
+        while let Some(at) = rest.find("xfId=\"") {
+            let before = &rest[..at];
+            rest = &rest[at + 6..];
+            if !before.ends_with('d') && !before.ends_with('D') {
+                continue;
+            }
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse() {
+                out.push(n);
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn check(cancel: Option<&Cancel>) -> Result<(), Fail> {
     match cancel {
         Some(c) if c.is_cancelled() => Err(Fail::Engine(Error::Cancelled)),
@@ -700,6 +732,9 @@ pub(crate) fn format(
         }
         Err(Fail::Engine(e)) => return Err(e),
     };
+    if !request.conditional.is_empty() {
+        styles.dxf_used(dxf_ids(&pkg.parts)?);
+    }
     // 合并、筛选要看格子里的值（存的值）、数组公式、表格对象、透视表：用读的一侧读原文件。
     let book = if plans
         .values()

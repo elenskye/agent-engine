@@ -352,6 +352,10 @@ impl<'a> Ctx<'a> {
             if r.own_dxf.is_none() {
                 r.own_dxf = r.dxf.and_then(|i| dxfs.get(i as usize)).cloned();
             }
+            // 空的差异格式（写入时给悬空的号补的 `<dxf/>`）和指着不存在的号一样：没有样子
+            if r.own_dxf.as_ref().is_some_and(|d| *d == Dxf::default()) {
+                r.own_dxf = None;
+            }
             r.dxf = None;
             if matches!(r.kind.as_str(), "colorScale" | "dataBar" | "iconSet") {
                 r.own_dxf = None;
