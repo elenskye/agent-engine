@@ -1,4 +1,4 @@
-//! 渲染和后备（v0.5 Phase 5，`docs/decisions/0009`）：模拟的渲染器（`Fake` 也是渲染器）和模拟的后备上跑，不开 WebKit、不连外网。
+//! 渲染和后备（`docs/design.md` §6、§7）：模拟的渲染器（`Fake` 也是渲染器）和模拟的后备上跑，不开 WebKit、不连外网。
 //! 真的 WebKit 在 `src/render/webkit.rs` 的测试里（本机起夹具），现网的在 `tests/real.rs`（`#[ignore]`）。
 #![cfg(feature = "fake")]
 
@@ -348,7 +348,7 @@ fn fetch_article_renders_through_the_rust_api() {
     assert_eq!((r.by.as_str(), r.asked, r.failed), ("WebKit", false, None));
     assert!(got.article.markdown.contains("本月新增用户"));
     assert_eq!(got.first.url, SHELL, "first 是没渲染的原件");
-    // 不交渲染器：照 v0.4 的样子交回空正文
+    // 不交渲染器：照旧交回空正文
     let got = fetch_article(
         SHELL,
         &FetchOptions::default(),

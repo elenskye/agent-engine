@@ -9,7 +9,7 @@
 
 use super::chart_doc::{self, Expect, flat};
 use super::fail;
-use super::pkg::{Rel, Zip, rels_name};
+use super::pkg::{Rel, Zip, owner_of, rels_name};
 use super::{Contents, Workbook, check_contents, worksheet};
 use crate::addr::{col_name, parse_cell};
 use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS};
@@ -135,7 +135,7 @@ impl N {
     }
 }
 
-/// 除了引用（`f`）里的字，两棵树一样（`0017`「核对补盲点」：增删行列、改表名只动引用，系列的颜色、
+/// 除了引用（`f`）里的字，两棵树一样（`docs/design.md` §9：增删行列、改表名只动引用，系列的颜色、
 /// 缓存、轴这些一字不变）。
 pub(super) fn same_but_refs(a: &N, b: &N) -> bool {
     a.tag == b.tag
@@ -1233,13 +1233,6 @@ pub(super) fn overrides(z: &Zip<'_>) -> Result<HashMap<String, String>> {
             ))
         })
         .collect())
-}
-
-/// 关系部件 `a/_rels/b.xml.rels` 是谁的：`a/b.xml`（包的 `_rels/.rels` 是空串）。
-fn owner_of(rels: &str) -> String {
-    let (dir, file) = rels.rsplit_once('/').unwrap_or(("", rels));
-    let dir = dir.strip_suffix("_rels").unwrap_or(dir);
-    format!("{dir}{}", file.strip_suffix(".rels").unwrap_or(file))
 }
 
 /// 包里所有关系指着的部件（小写）。

@@ -1,6 +1,6 @@
-//! 文字编码的识别和解码（feature `encoding`；`docs/design.md` §8，`decisions/0008`）。
+//! 文字编码的识别和解码（feature `encoding`；`docs/design.md` §8，`docs/decisions.md`「文字编码」）。
 //!
-//! 从 engine-txt v0.2 搬来，engine-txt 的 txt、Markdown、字幕和 engine-excel 的 CSV 共用。顺序：指定 → BOM →
+//! 从 engine-txt 搬来，engine-txt 的 txt、Markdown、字幕和 engine-excel 的 CSV 共用。顺序：指定 → BOM →
 //! 没有 BOM 的 UTF-16 → 二进制判定 → 合法 UTF-8（含 7 位的 ISO-2022-JP、HZ）→ XML 声明的编码 → chardetng 猜。
 //! 解完统一换行、去掉开头的 BOM，别的一个字不改。
 //!

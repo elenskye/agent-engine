@@ -475,7 +475,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"\sum_{\substack{i<n \\ j<m}} a_{ij}",
         r"\sum_{\begin{aligned} i<n \\ j<m \end{aligned}}{a_{ij}}",
     ),
-    // 1.2.0 第 9 期：Word 里看到的显示问题
+    // Word 里看到的显示问题
     ("tag_number_right", r"x=1 \tag{2.3}", ""),
     ("sin_frac", r"\cos\frac{\pi}{2}=0", r"\cos{\frac{\pi}{2}}=0"),
     ("sin_paren", r"\sin(x+y)", r"\sin{(x+y)}"),
@@ -535,7 +535,7 @@ pub const CASES: &[(&str, &str, &str)] = &[
         r"f(x)=\begin{cases} 1, & x>0 \\ 0, & x\le 0 \end{cases} \tag{4}",
         r"f(x)=\begin{cases} 1, & x>0 \\ 0, & x\leq 0 \end{cases} \tag{4}",
     ),
-    // 第 9 期审核：函数名的圆括号自变量后面跟上下标
+    // 函数名的圆括号自变量后面跟上下标
     ("sin_paren_sup", r"\sin(x)^2", r"\sin{(x)^{2}}"),
     ("det_paren_sup", r"\det(A)^{-1}", r"\det{(A)^{-1}}"),
     ("exp_paren_sup", r"\exp(x)^2 + 1", r"\exp{(x)^{2}}+1"),

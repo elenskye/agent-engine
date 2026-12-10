@@ -1,4 +1,4 @@
-//! 逐物理页查找：每页取哪份文字、命中处的框从哪来（design §6.2，`decisions/0021`、`0022`）。
+//! 逐物理页查找：每页取哪份文字、命中处的框从哪来（`docs/design.md` §6.2，`docs/decisions.md`「查找」）。
 
 use std::cell::OnceCell;
 use std::ops::Range;
@@ -15,8 +15,8 @@ use crate::ocr::{CharacterSpans, OcrBounds, OcrLine};
 use crate::{Cancel, Content, Document, Error, OcrOptions, ReadOptions};
 
 use super::cache::{self, Key};
-use super::geometry::from_cg_rect;
-use super::layer::{Layer, align, mapped_range, unique_range, valid_rect};
+use super::geometry::{self, from_cg_rect};
+use super::layer::{Layer, align, mapped_range, unique_range};
 use super::pdf::{embedded_ocr, label, latin, text};
 
 pub(crate) fn scan_find(
@@ -39,7 +39,7 @@ pub(crate) fn scan_find(
         )
     };
     // 所选页大多有完整文字层时，字少的页多半是插图、封面，只识别完全没字的页；
-    // 大多是扫描页时，盖了页码、水印的页也照样识别（`decisions/0022`）。
+    // 大多是扫描页时，盖了页码、水印的页也照样识别（`docs/decisions.md`「查找」）。
     let sample = pages.iter().step_by(pages.len().div_ceil(8).max(1));
     let (texts, sampled) = sample.fold((0, 0), |(texts, sampled), &index| {
         let full = page_data(index).is_ok_and(|data| amount(data.text()) == Amount::Full);
@@ -458,7 +458,7 @@ fn by_line(page: &PDFPage, selection: &PDFSelection) -> Vec<Rect> {
         .filter_map(|line| {
             // SAFETY: 该行来自当前页的选区。
             let rect = from_cg_rect(unsafe { line.boundsForPage(page) });
-            valid_rect(rect).then_some(rect)
+            geometry::check(&rect).is_ok().then_some(rect)
         })
         .collect()
 }

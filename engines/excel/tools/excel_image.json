@@ -339,6 +339,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "除了 file，还读 add、replace 里 path 指的本机图片文件（和 file 一样受调用方允许读的文件管），不联网；图片原样放进新文件，不重新编码。",
   "examples": [
     {

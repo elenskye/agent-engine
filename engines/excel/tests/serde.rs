@@ -1,4 +1,4 @@
-//! 请求、结果的序列化（0017「序列化」）：每份清单每个例子的参数 → 请求 → JSON → 请求，相等；`EditResult` 来回。
+//! 请求、结果的序列化（`docs/design.md` §2）：每份清单每个例子的参数 → 请求 → JSON → 请求，相等；`EditResult` 来回。
 
 use engine_excel::chart::ChartRequest;
 use engine_excel::edit::{CreateRequest, Edit, EditResult, Item, Kind, Status};

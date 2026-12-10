@@ -1,8 +1,8 @@
-//! 排版和 Pith docx-engine 的对照（v0.4.0）：照 `tools/pith-baseline format` 的做法用本引擎排一遍，逐项比。
+//! 排版和 Pith docx-engine 的对照：照生成对照时的做法用本引擎排一遍，逐项比。
 //! 样本（`tests/format_baseline.rs`）和真实副本（`tests/real.rs`）共用。
 //!
 //! 每个用例比：输入一样；排出的文件逐字节一样（不一样时列出哪几个部件不同）；`Report`、保真问题、规范核对、
-//! 只检查的项、报告的 Markdown 都一样（带结构类要求的也一样，v0.4.0 Phase 3 起）。
+//! 只检查的项、报告的 Markdown 都一样（带结构类要求的也一样）。
 //! `outputs` 交出每个用例排出的文件（`tests/word_app.rs` 拿去给 Word 打开）。
 
 #![allow(dead_code)]
@@ -34,7 +34,7 @@ pub struct Tally {
 
 type Only = Vec<(checks::Kind, Option<f64>, Option<f64>)>;
 
-/// 和 `tools/pith-baseline` 的 `format_case` 同一个顺序
+/// 和生成对照时的 `format_case` 同一个顺序
 fn run(
     input: &[u8],
     spec: &Spec,
@@ -180,7 +180,7 @@ pub fn outputs(cases: &Path, doc: &dyn Fn(&str) -> Vec<u8>) -> Vec<(String, Vec<
         .collect()
 }
 
-/// 跑 `cases` 里的每个用例，和 `baseline` 目录下 pith-baseline 写的结果比。`doc` 按名字生成样本（`sample` 这类）。
+/// 跑 `cases` 里的每个用例，和 `baseline` 目录下生成对照时写的结果比。`doc` 按名字生成样本（`sample` 这类）。
 pub fn check_all(cases: &Path, baseline: &Path, doc: &dyn Fn(&str) -> Vec<u8>) -> Tally {
     let (all, only) = load(cases, doc);
     let mut tally = Tally::default();
@@ -265,7 +265,7 @@ pub fn check_all(cases: &Path, baseline: &Path, doc: &dyn Fn(&str) -> Vec<u8>) -
     tally
 }
 
-/// `word_style` 在真实论文上跑的几组（v0.4.0 Phase 4）：名字、参数（不含 file）
+/// `word_style` 在真实论文上跑的几组：名字、参数（不含 file）
 pub fn style_runs() -> Vec<(&'static str, Value)> {
     vec![
         (

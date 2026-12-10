@@ -1,4 +1,4 @@
-//! Markdown：生成样本 `notes.md` 的每个单元、目录、front matter（v0.2 Phase 3）。
+//! Markdown：生成样本 `notes.md` 的每个单元、目录、front matter。
 
 use engine_txt::samples;
 use engine_txt::{Format, Loc, Options, UnitKind};

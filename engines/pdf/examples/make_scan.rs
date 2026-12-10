@@ -1,7 +1,7 @@
 //! 仿扫描件：把真实 PDF 的一页做成只有图的 PDF，原页的文字层另存成标准答案，给 OCR 验收算字错率用。
 //!
 //! ```bash
-//! cargo run --features samples --example make_scan -- <PDF> <物理页码> [输出目录，默认 local/scans]
+//! cargo run --features samples --example make_scan -- <PDF> <物理页码> [输出目录，默认 local/pdf/scans]
 //! ```
 //!
 //! 产物来自真实文件，只放 `local/`，不进 Git。

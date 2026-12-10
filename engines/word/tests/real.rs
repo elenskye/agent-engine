@@ -3,73 +3,73 @@
 //!   ENGINE_WORD_REAL=local cargo test --test real -- --ignored --nocapture
 //!
 //! `ENGINE_WORD_REAL` 指向放真实副本的目录（递归找 .docx，旧格式只认格式）；对照默认在它下面的 `baseline/`
-//! （`tools/pith-baseline real` 写的，按相对路径 + `.json`），可用 `ENGINE_WORD_BASELINE` 另指。
+//! （当初用 Pith docx-engine 的代码写的，按相对路径 + `.json`），可用 `ENGINE_WORD_BASELINE` 另指。
 //!
 //! 每份 .docx 核对：认得出、打得开；读进来不改直接写回，每个部件的原压缩字节和解压后的字节都和原文件一样，
-//! 写出的文件和 Pith 的对照逐字节一样；每个 XML 部件解析后原样写回（Phase 2）。
+//! 写出的文件和 Pith 的对照逐字节一样；每个 XML 部件解析后原样写回。
 //! `outline`、`doc_text`、`verify::snapshot`、计划预览和 Pith 的对照逐字段一样；「读」的编号和纯文字和
-//! `outline` 一样，脚注、页眉页脚、批注都读得出（Phase 3）。.doc 认得出，macOS 上用 textutil 读得出字（Phase 4）。
-//! 工具包（Phase 5）：`word_read` 照 `next` 一页页读完，段落不重不漏，脚注、批注合起来一条不少；
+//! `outline` 一样，脚注、页眉页脚、批注都读得出。.doc 认得出，macOS 上用 textutil 读得出字。
+//! 工具包：`word_read` 照 `next` 一页页读完，段落不重不漏，脚注、批注合起来一条不少；
 //! 从每份文件里挑段落截一句去 `word_find`，要在原处找到；`word_outline` 出得来。
-//! 段落的稳定编号（v0.3 Phase 1）：分页读的和整份读的一样、一份文件里不重。
+//! 段落的稳定编号：分页读的和整份读的一样、一份文件里不重。
 //!
-//! 排版（v0.4，`real_format`）：`<ENGINE_WORD_REAL>/real-thesis/format-cases.json` 的每个用例（论文、规范、计划）
-//! 用本引擎排一遍，和 `<对照>/v0.4/format/`（`tools/pith-baseline format` 写的）比：排出的文件逐字节一样，报告、
-//! 保真问题、规范核对、只检查的项都一样（带结构类要求的 Phase 3 起）。
+//! 排版（`real_format`）：`<ENGINE_WORD_REAL>/real-thesis/format-cases.json` 的每个用例（论文、规范、计划）
+//! 用本引擎排一遍，和 `<对照>/v0.4/format/`（Pith docx-engine 的代码写的）比：排出的文件逐字节一样，报告、
+//! 保真问题、规范核对、只检查的项都一样。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --test real real_format -- --ignored --nocapture
 //!
-//! 三个工具（v0.4 Phase 4，`real_tools`）：`word_format` 照 `format-cases.json` 排十次，交回的文件和对照逐字节一样；
+//! 三个工具（`real_tools`）：`word_format` 照 `format-cases.json` 排十次，交回的文件和对照逐字节一样；
 //! `word_check` 五项都数得出；`word_style` 每份论文跑三组（`format_cases::style_runs`），读回来文字一字不差、
 //! 段落数不变。改好的文件存到 `local/tmp/word/word-style/`，给 `tests/word_app.rs` 拿去让 Word 打开。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --test real real_tools -- --ignored --nocapture
 //!
-//! 新补的几样（v0.4 Phase 5 起，`real_extras`）：`<ENGINE_WORD_REAL>/real-thesis/extras-cases.json` 的每个用例
+//! 新补的几样（`real_extras`）：`<ENGINE_WORD_REAL>/real-thesis/extras-cases.json` 的每个用例
 //! （两份论文按带新补几样的规范排；公开样本只排目录和编号公式）排一遍：保真全过、规范核对全符合，
 //! 排出的文件存到 `local/tmp/word/extras/`，给 `tests/word_app.rs` 拿去让 Word 打开、更新域。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --test real real_extras -- --ignored --nocapture
 //!
-//! 全文字数（v0.4 Phase 7，`real_word_count`）：`<ENGINE_WORD_REAL>/checks/word-counts.json` 里每份文件 Word 自己数的
+//! 全文字数（`real_word_count`）：`<ENGINE_WORD_REAL>/checks/word-counts.json` 里每份文件 Word 自己数的
 //! 字数（`local/word/checks/word_counts.py` 借本机 Word 数的），引擎数的要一字不差。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --test real real_word_count -- --ignored --nocapture
 //!
-//! 公式读成 LaTeX（v0.5 Phase 2，`real_math`）：每份 .docx 的每个公式都读得出、不崩，正文里的 `m:oMath` 一个不漏，
+//! 公式读成 LaTeX（`real_math`）：每份 .docx 的每个公式都读得出、不崩，正文里的 `m:oMath` 一个不漏，
 //! LaTeX 的花括号、`\left`/`\right`、`\begin`/`\end` 配得上；读不准的列出来。全部公式写进
 //! `local/word/math-real.md` 给人看（同名覆盖）。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release --features samples --test real real_math -- --ignored --nocapture
 //!
-//! 公式反着写回去（1.2.0 第 8 期，`real_math_roundtrip`）：每个读得准（unsure 为空、LaTeX 非空）的 Word 公式，
+//! 公式反着写回去（`real_math_roundtrip`）：每个读得准（unsure 为空、LaTeX 非空）的 Word 公式，
 //! `math::compile(LaTeX)` 写成 OMML 再读回来，记号和原来的 LaTeX 一样；失败的全列出来。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_math_roundtrip -- --ignored --nocapture
 //!
-//! 批注、修订（1.2.0 第 9 期，`real_review`）：每份 .docx——挑几段用 `word_edit` 写成修订，再用 `word_revise` 全部接受
+//! 批注、修订（`real_review`）：每份 .docx——挑几段用 `word_edit` 写成修订，再用 `word_revise` 全部接受
 //! （= 直接改的结果）、全部拒绝（= 原文）；本来带修订的再整份全部接受、全部拒绝一遍；加三条批注、回复一条、
 //! 标解决一条、删一条，读回来条数对、正文一字不差。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_review -- --ignored --nocapture
 //!
-//! 两份对比（1.2.0 第 10 期，`real_compare`）：每份 .docx（带修订的先全部接受）当旧稿，用 `edit::apply` 改一段的字、
+//! 两份对比（`real_compare`）：每份 .docx（带修订的先全部接受）当旧稿，用 `edit::apply` 改一段的字、
 //! 删一段、加一段当新稿，`compare::run` 对比（自己的核对在里面）；另用 `revise::apply` 全部接受 = 新稿、全部拒绝 =
 //! 旧稿；自己和自己比没有修订。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_compare -- --ignored --nocapture
 //!
-//! 图片（1.2.0 第 11 期，`real_images`）：每份 .docx 列出图片；正文中间一段后面插一张带图题的、换第一张能改的、
+//! 图片（`real_images`）：每份 .docx 列出图片；正文中间一段后面插一张带图题的、换第一张能改的、
 //! 删中间一张能改的，每次都过 `word_image` 自己的核对，读回来张数对。只读，不往目录里写东西。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_images -- --ignored --nocapture
 //!
-//! 域重算（1.2.0 第 12 期，`real_fields`）：每份 .docx 跑 `fields::refresh`，数算了的域里和存着的不一样的几处、逐处打出来，
+//! 域重算（`real_fields`）：每份 .docx 跑 `fields::refresh`，数算了的域里和存着的不一样的几处、逐处打出来，
 //! 重算出错、第二遍还改的算不对。只读。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_fields -- --ignored --nocapture
 //!
-//! 脚注、尾注（1.2.0 第 12 期，`real_notes`）：每份 .docx 在正文两段各加一条脚注、加一条尾注，改脚注 1、删最后一条脚注，
+//! 脚注、尾注（`real_notes`）：每份 .docx 在正文两段各加一条脚注、加一条尾注，改脚注 1、删最后一条脚注，
 //! 每次都过 `word_note` 自己的核对，读回来条数对。只读，改好的几份存到 `local/tmp/word/notes/`。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_notes -- --ignored --nocapture
@@ -206,7 +206,7 @@ fn check_docx(bytes: &[u8], base: Option<&Value>, problems: &mut Vec<String>) ->
             } else {
                 "；写回和原文件的压缩包外壳不同、部件一样"
             });
-            // Phase 3：结构摘要、纯文字、快照、预览逐字段一样
+            // 结构摘要、纯文字、快照、预览逐字段一样
             let o = outline::read(&pkg).unwrap();
             let plan = Plan::from_json(PLAN).unwrap();
             for (what, got) in [
@@ -227,7 +227,7 @@ fn check_docx(bytes: &[u8], base: Option<&Value>, problems: &mut Vec<String>) ->
             }
         }
     }
-    // Phase 3：读
+    // 读
     if let Ok(doc) = Document::open(bytes) {
         let o = doc.outline().unwrap();
         let r = doc
@@ -266,7 +266,7 @@ fn check_docx(bytes: &[u8], base: Option<&Value>, problems: &mut Vec<String>) ->
     note
 }
 
-/// Phase 5：工具包在真实文件上跑一遍
+/// 工具包在真实文件上跑一遍
 fn check_tools(f: &Path, problems: &mut Vec<String>) -> String {
     use engine_core::call::LocalHost;
     use serde_json::json;
@@ -326,7 +326,7 @@ fn check_tools(f: &Path, problems: &mut Vec<String>) -> String {
                 ..ReadOptions::ALL
             })
             .unwrap();
-        // 段落的稳定编号（v0.3）：分页读的和整份读的一样，一份文件里不重，就是按纯文字算的那份
+        // 段落的稳定编号：分页读的和整份读的一样，一份文件里不重，就是按纯文字算的那份
         let whole: Vec<String> = all.paras.iter().map(|p| p.key.clone()).collect();
         let plains = all.paras.iter().map(|p| p.plain.as_str());
         if keys != whole || whole != engine_core::stable_id::assign(plains) {
@@ -408,7 +408,7 @@ fn check_tools(f: &Path, problems: &mut Vec<String>) -> String {
     format!("；工具：读 {pages} 页、{total} 段，找 {found}/{tried}，{outline}")
 }
 
-/// Phase 4：旧格式和 Pages 读得出字（macOS）。同名的 .txt（Pith 以前用 textutil 转的）在的话，读出来要逐字一样；
+/// 旧格式和 Pages 读得出字（macOS）。同名的 .txt（Pith 以前用 textutil 转的）在的话，读出来要逐字一样；
 /// Pages 导出的 .docx 要打得开、读得了。
 fn check_legacy(f: &Path, list: &[PathBuf], problems: &mut Vec<String>) -> String {
     if !cfg!(target_os = "macos") {
@@ -612,7 +612,7 @@ fn real_tools() {
             }
             Err(e) => failed.push(format!("word_check {short}：{e:?}")),
         }
-        // 摘要字数的两种数法（1.2.0 第 14 期）：都数得出，报两个数
+        // 摘要字数的两种数法：都数得出，报两个数
         let abs = |method: &str| {
             call(
                 "word_check",
@@ -668,7 +668,7 @@ fn real_tools() {
     assert!(failed.is_empty());
 }
 
-/// 第 14 期：全文（连表格、文本框）有几段像「两个公式中间有字」「手打点线」「Word 自己的编号写法」的编号公式
+/// 全文（连表格、文本框）有几段像「两个公式中间有字」「手打点线」「Word 自己的编号写法」的编号公式
 fn equation_shapes(pkg: &engine_word::package::Package) -> (usize, usize, usize) {
     use engine_word::equation_numbers as eq;
     let xml = pkg.get_str("word/document.xml").unwrap();
@@ -739,7 +739,7 @@ fn real_extras() {
                     t.bookmarks_added
                 )
             });
-        // 1.2.0 第 14 期：别的几个正文目录、换成复杂域的、夹着分节符的
+        // 别的几个正文目录、换成复杂域的、夹着分节符的
         let toc = match st.map(|s| &s.more_tocs).filter(|m| !m.is_empty()) {
             Some(m) => format!(
                 "{toc}，另 {} 个目录（{} 条，换成复杂域 {}，分节符 {}）",
@@ -1281,7 +1281,7 @@ fn real_review() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
-/// 清稿（1.2.0 第 10 期，`real_clean`）：每份 .docx 照默认清一遍（接受修订、删批注、去隐藏文字、清属性）：核对过、
+/// 清稿（`real_clean`）：每份 .docx 照默认清一遍（接受修订、删批注、去隐藏文字、清属性）：核对过、
 /// 读得出、不剩批注和修订（引擎做不了的那几条除外）；本来就干净的照实报。只读，不往目录里写东西。
 ///
 ///   ENGINE_WORD_REAL=local cargo test -p engine-word --features samples --test real real_clean -- --ignored --nocapture
@@ -1521,7 +1521,7 @@ fn real_compare() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
-/// 表格（1.2.0 第 11 期，`real_tables`）：每份 .docx 的前三张表格各做一遍改格子、末尾加行、删中间一行、加一列、
+/// 表格（`real_tables`）：每份 .docx 的前三张表格各做一遍改格子、末尾加行、删中间一行、加一列、
 /// 删最后一列，正文最后一段后插一张带表题的三线表，再删第一张表格（连表题）；每次单独做，自己的核对在里面。
 /// 不能改的（文本框里、有修订、合并格会切开）记下原因不算错。改好的前 12 份存到 `local/tmp/word/tables/`，
 /// 给 `tests/word_app.rs` 的 `word_opens_edited_tables` 让 Word 打开。不往真实副本的目录里写东西。
@@ -1810,7 +1810,7 @@ fn real_images() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
-/// 域重算（1.2.0 第 12 期）：每份 .docx 跑一遍 `fields::refresh`（只算、不写回目录），数算了的域里和存着的结果
+/// 域重算：每份 .docx 跑一遍 `fields::refresh`（只算、不写回目录），数算了的域里和存着的结果
 /// 不一样的几处，逐处打出来查（真文件的字只打在本机终端，不进仓库）；重算出错、第二遍还改的算不对。
 #[test]
 #[ignore]
@@ -2095,7 +2095,7 @@ fn real_notes() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
-/// 照模板填（1.2.0 第 12 期）：每份 .docx 正文里前几个够长的 `w:t` 开头两个字换成 `{{x0}}`、`{{x1}}`……当模板，
+/// 照模板填：每份 .docx 正文里前几个够长的 `w:t` 开头两个字换成 `{{x0}}`、`{{x1}}`……当模板，
 /// 再用 `word_fill` 把原来的字填回去，读回来每段的字和原文件一样。只读，不往目录里写东西。
 ///
 ///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --test real real_fill -- --ignored --nocapture
@@ -2221,7 +2221,7 @@ fn real_fill() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
-/// 题注、书签、交叉引用、超链接（1.2.0 第 12 期，`real_refs`）：每份 .docx 各做几次（各自一次调用）：给第一个没题注的
+/// 题注、书签、交叉引用、超链接（`real_refs`）：每份 .docx 各做几次（各自一次调用）：给第一个没题注的
 /// 表格加表题；在一段正文里插指向第一个题注的交叉引用；包一个书签再引用它的页码；把几个字变成网址链接；删掉第一个超链接
 /// （有的话）。每次都要核对通过（没做的列原因），读回来段数照说好的变。改好的存几份到 `local/tmp/word/refs/`。
 ///
@@ -2398,7 +2398,7 @@ fn real_refs() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
-/// 页图（1.2.0 第 13 期，`real_pages_copies`）：每份 .docx、.doc、.rtf、.odt 做出交给 Word 的副本（`pages::prepared`），
+/// 页图（`real_pages_copies`）：每份 .docx、.doc、.rtf、.odt 做出交给 Word 的副本（`pages::prepared`），
 /// .docx 除了 `settings.xml`、`[Content_Types].xml` 每个部件逐字节一样，不剩 `updateFields`，读得回来；旧格式原样。不开 Word。
 ///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --test real real_pages_copies -- --ignored --nocapture
 #[test]
@@ -2479,7 +2479,7 @@ fn real_pages_copies() {
     assert!(bad.is_empty());
 }
 
-/// 借 Word 更新（1.2.0 第 13 期，`real_update_transplant`，不开 Word）：每份 .docx 拿自己当「Word 存好的」搬一遍，
+/// 借 Word 更新（`real_update_transplant`，不开 Word）：每份 .docx 拿自己当「Word 存好的」搬一遍，
 /// 交回的文件和原件逐字节一样；把每个目录里的数字换掉当「Word 存好的」，只有目录那几段变了。只读。
 ///
 ///   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_update_transplant -- --ignored --nocapture

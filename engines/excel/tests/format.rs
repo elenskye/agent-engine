@@ -331,7 +331,7 @@ fn prefixed_xml_and_cells_without_addresses() {
         "{xml}"
     );
     assert!(part(&out, "xl/styles.xml").contains("<font><b/><sz val=\"11\"/></font>"));
-    // 改写过的部件换成默认命名空间（`0017`「命名空间前缀」）
+    // 改写过的部件换成默认命名空间（`docs/decisions.md`「复制表和别的程序写的文件」）
     assert!(
         !xml.contains("<x:") && xml.starts_with("<worksheet xmlns="),
         "{xml}"
@@ -339,7 +339,7 @@ fn prefixed_xml_and_cells_without_addresses() {
     assert_eq!(shown(&out, "表", 1, 2), "3");
 }
 
-/// `samples/odd.xlsx`（元素都带 `x:`，共享字符串不在默认位置）：加行、改格子、改表名都能做，改过的部件不再带前缀。
+/// 样本 `xlsx/odd.xlsx`（元素都带 `x:`，共享字符串不在默认位置）：加行、改格子、改表名都能做，改过的部件不再带前缀。
 #[test]
 fn the_prefixed_sample_takes_rows_cells_and_a_new_name() {
     use engine_excel::edit::{AddRows, Change, Edit, edit};

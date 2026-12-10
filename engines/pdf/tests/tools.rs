@@ -462,11 +462,16 @@ fn read_says_when_the_text_layer_is_fragmented() {
     .unwrap();
     let page = &read.data["pages"][0];
     assert_eq!(page["source"], "ocr");
+    // 不钉某一行：macOS 每次编译 Vision 模型（按程序名缓存）结果不全一样，个别版本会漏几行。
+    // 认出的整句过半，就说明走的是识别而不是碎行。
+    let text = page["text"].as_str().unwrap();
+    let whole = engine_pdf::samples::FRAGMENTED_TEXT
+        .iter()
+        .filter(|line| text.contains(*line))
+        .count();
     assert!(
-        page["text"]
-            .as_str()
-            .unwrap()
-            .contains("The harbor wakes before sunrise")
+        whole * 2 >= engine_pdf::samples::FRAGMENTED_TEXT.len(),
+        "{whole} 句"
     );
 }
 

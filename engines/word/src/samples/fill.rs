@@ -1,4 +1,4 @@
-//! 1.2.0 第 12 期 `word_fill` 的样本（写出时带 `v12-` 前缀），全部虚构：
+//! `word_fill` 的样本（写出时带 `v12-` 前缀），全部虚构：
 //!
 //! - `fill-resume`：带 `{{…}}` 占位的简历模板。拆在几个 run 里（夹着拼写标记、书签）的占位、跨段的区块套区块
 //!   （工作经历 → 要点）、表格行区块（技能，一行里两格）、跨几行的区块（语言，开头结尾各占一行）、行内的反向区块和
@@ -8,7 +8,7 @@
 //! - `fill-sample`：「照第 N 段」用的简历样板（照 Pomelo 内置模板的写法：制表符分两列、粗体标题、项目符号行），
 //!   第 10 段带分节符。
 
-use super::{DECL, styles_xml};
+use super::{DECL, REL, RELS_NS, para, r, r_pr, styles_xml, tc, text_box};
 use crate::package::Package;
 use crate::xml::escape_text as esc;
 
@@ -25,38 +25,14 @@ const NS: &str = concat!(
     r#"xmlns:o="urn:schemas-microsoft-com:office:office" "#,
     r#"mc:Ignorable="w14 w15""#
 );
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
-fn r(text: &str) -> String {
-    format!(
-        r#"<w:r><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        esc(text)
-    )
-}
-
-fn rb(text: &str) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        esc(text)
-    )
-}
-
-fn p(ppr: &str, body: &str) -> String {
-    if ppr.is_empty() {
-        format!("<w:p>{body}</w:p>")
-    } else {
-        format!("<w:p><w:pPr>{ppr}</w:pPr>{body}</w:p>")
-    }
+fn bold(text: &str) -> String {
+    r_pr("<w:b/>", text)
 }
 
 fn styled(style: &str, body: &str) -> String {
-    p(&format!(r#"<w:pStyle w:val="{style}"/>"#), body)
-}
-
-fn cell(body: &str) -> String {
-    format!(r#"<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{body}</w:tc>"#)
+    para(&format!(r#"<w:pStyle w:val="{style}"/>"#), body)
 }
 
 fn table(rows: &[String]) -> String {
@@ -69,15 +45,10 @@ fn table(rows: &[String]) -> String {
 fn row(cells: &[&str]) -> String {
     format!(
         "<w:tr>{}</w:tr>",
-        cells.iter().map(|c| cell(&p("", c))).collect::<String>()
-    )
-}
-
-/// 文本框（wps 和兼容的 VML 各一份，里面同一段）
-fn text_box(inner: &str) -> String {
-    let content = format!("<w:txbxContent>{inner}</w:txbxContent>");
-    format!(
-        r##"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251660288" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>3600000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1800000" cy="360000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="20" name="文本框 20"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1800000" cy="360000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>{content}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape id="文本框 20" o:spid="_x0000_s1026" type="#_x0000_t202" style="position:absolute;width:141.75pt;height:28.35pt"><v:textbox>{content}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"##
+        cells
+            .iter()
+            .map(|c| tc(4000, &para("", c)))
+            .collect::<String>()
     )
 }
 
@@ -144,65 +115,70 @@ fn package(body: &str, extra: &[(&str, &str, &str, String)]) -> Package {
 pub fn build_fill_resume() -> Package {
     let big = r#"<w:rPr><w:b/><w:sz w:val="36"/></w:rPr>"#;
     let mut body = String::new();
-    body.push_str(&p(
+    body.push_str(&para(
         r#"<w:jc w:val="center"/>"#,
         &format!(
             r#"<w:r>{big}<w:t>{{{{</w:t></w:r><w:proofErr w:type="spellStart"/><w:r>{big}<w:t>na</w:t></w:r><w:bookmarkStart w:id="1" w:name="姓名"/><w:r><w:rPr><w:b/></w:rPr><w:t>me}}}}</w:t></w:r><w:bookmarkEnd w:id="1"/><w:proofErr w:type="spellEnd"/>"#
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         "",
         &format!("{}{}", r("电话：{{phone}}　邮箱：{{"), r("email}}")),
     ));
-    body.push_str(&p("", &r("{{#jobs}}")));
-    body.push_str(&p(
+    body.push_str(&para("", &r("{{#jobs}}")));
+    body.push_str(&para(
         r#"<w:tabs><w:tab w:val="right" w:pos="8306"/></w:tabs>"#,
         &format!(
             "{}<w:r><w:tab/></w:r>{}",
-            rb("{{company}}"),
+            bold("{{company}}"),
             r("{{period}}")
         ),
     ));
-    body.push_str(&p("", &r("{{#points}}")));
-    body.push_str(&p(r#"<w:ind w:left="420"/>"#, &r("• {{.}}")));
-    body.push_str(&p("", &r("{{/points}}")));
-    body.push_str(&p("", &r("{{/jobs}}")));
+    body.push_str(&para("", &r("{{#points}}")));
+    body.push_str(&para(r#"<w:ind w:left="420"/>"#, &r("• {{.}}")));
+    body.push_str(&para("", &r("{{/points}}")));
+    body.push_str(&para("", &r("{{/jobs}}")));
     body.push_str(&table(&[
-        row(&[&rb("技能"), &rb("熟练度")]),
+        row(&[&bold("技能"), &bold("熟练度")]),
         row(&[&r("{{#skills}}{{name}}"), &r("{{level}}{{/skills}}")]),
     ]));
-    body.push_str(&p("", &r("语言：")));
+    body.push_str(&para("", &r("语言：")));
     body.push_str(&table(&[
         row(&[&r("{{#langs}}"), &r("")]),
         row(&[&r("{{lang}}"), &r("{{score}}")]),
         row(&[&r(""), &r("{{/langs}}")]),
     ]));
-    body.push_str(&p(
+    body.push_str(&para(
         "",
         &r("获奖：{{^awards}}暂无{{/awards}}{{#awards}}{{.}}；{{/awards}}"),
     ));
-    body.push_str(&p("", &r("{{#wechat}}微信：{{wechat}}{{/wechat}}")));
-    body.push_str(&p(
+    body.push_str(&para("", &r("{{#wechat}}微信：{{wechat}}{{/wechat}}")));
+    body.push_str(&para(
         "",
         &format!(
             r#"{}{}<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
             r("教育：{{school}}"),
-            text_box(&p("", &r("{{name}}")))
+            text_box(
+                &para("", &r("{{name}}")),
+                3600000,
+                (1800000, 360000),
+                "width:141.75pt;height:28.35pt",
+            )
         ),
     ));
-    body.push_str(&p("", &r("结尾不动的一段。")));
+    body.push_str(&para("", &r("结尾不动的一段。")));
     body.push_str(SECT);
     let hdr = format!(
         r#"{DECL}<w:hdr {NS}>{}</w:hdr>"#,
-        p("", &format!("{}{}", r("{{na"), r("me}} · 简历")))
+        para("", &format!("{}{}", r("{{na"), r("me}} · 简历")))
     );
     let ftr = format!(
         r#"{DECL}<w:ftr {NS}>{}</w:ftr>"#,
-        p("", &r("电话 {{phone}}"))
+        para("", &r("电话 {{phone}}"))
     );
     let notes = format!(
         r#"{DECL}<w:footnotes {NS}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
-        p(
+        para(
             "",
             &format!(
                 r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r>{}"#,
@@ -239,8 +215,8 @@ fn ph(text: &str) -> String {
 /// 13 结尾。
 pub fn build_fill_contract() -> Package {
     let mut body = String::new();
-    body.push_str(&p(r#"<w:jc w:val="center"/>"#, &rb("示例采购合同")));
-    body.push_str(&p(
+    body.push_str(&para(r#"<w:jc w:val="center"/>"#, &bold("示例采购合同")));
+    body.push_str(&para(
         "",
         &format!(
             "{}{}",
@@ -251,7 +227,7 @@ pub fn build_fill_contract() -> Package {
             )
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         "",
         &format!(
             "{}{}",
@@ -262,7 +238,7 @@ pub fn build_fill_contract() -> Package {
             )
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         "",
         &format!(
             "{}{}",
@@ -273,7 +249,7 @@ pub fn build_fill_contract() -> Package {
             )
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         "",
         &format!(
             "{}{}",
@@ -284,7 +260,7 @@ pub fn build_fill_contract() -> Package {
             )
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         "",
         &format!(
             "{}{}",
@@ -297,38 +273,44 @@ pub fn build_fill_contract() -> Package {
     ));
     body.push_str(&sdt(
         r#"<w:tag w:val="terms"/><w:id w:val="106"/><w:showingPlcHdr/>"#,
-        &p(r#"<w:ind w:firstLine="420"/>"#, &ph("在这里写条款")),
+        &para(r#"<w:ind w:firstLine="420"/>"#, &ph("在这里写条款")),
     ));
     let item = sdt(
         r#"<w:id w:val="108"/><w15:repeatingSectionItem/>"#,
         &format!(
             "<w:tr>{}{}</w:tr>",
-            cell(&p(
-                "",
-                &sdt(
-                    r#"<w:tag w:val="item"/><w:id w:val="109"/><w:showingPlcHdr/><w:text/>"#,
-                    &ph("品名")
+            tc(
+                4000,
+                &para(
+                    "",
+                    &sdt(
+                        r#"<w:tag w:val="item"/><w:id w:val="109"/><w:showingPlcHdr/><w:text/>"#,
+                        &ph("品名")
+                    )
                 )
-            )),
-            cell(&p(
-                "",
-                &sdt(
-                    r#"<w:tag w:val="qty"/><w:id w:val="110"/><w:showingPlcHdr/><w:text/>"#,
-                    &ph("数量")
+            ),
+            tc(
+                4000,
+                &para(
+                    "",
+                    &sdt(
+                        r#"<w:tag w:val="qty"/><w:id w:val="110"/><w:showingPlcHdr/><w:text/>"#,
+                        &ph("数量")
+                    )
                 )
-            ))
+            )
         ),
     );
     body.push_str(&format!(
         r#"<w:tbl><w:tblPr><w:tblStyle w:val="af"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>{}{}</w:tbl>"#,
-        row(&[&rb("品名"), &rb("数量")]),
+        row(&[&bold("品名"), &bold("数量")]),
         sdt(
             r#"<w:tag w:val="items"/><w:id w:val="107"/><w15:repeatingSection/>"#,
             &item
         )
     ));
-    body.push_str(&p("", &r("备注：{{note}}")));
-    body.push_str(&p("", &r("合同结尾。")));
+    body.push_str(&para("", &r("备注：{{note}}")));
+    body.push_str(&para("", &r("合同结尾。")));
     body.push_str(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#);
     package(&body, &[])
 }
@@ -345,11 +327,11 @@ pub fn build_fill_sample() -> Package {
     let bullet =
         r#"<w:r><w:rPr><w:color w:val="C00000"/></w:rPr><w:t xml:space="preserve">• </w:t></w:r>"#;
     let mut body = String::new();
-    body.push_str(&p(
+    body.push_str(&para(
         &format!(r#"<w:pStyle w:val="{TITLE}"/><w:jc w:val="center"/>"#),
-        &rb("林小柚"),
+        &bold("林小柚"),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         tabs,
         &format!(
             "{}<w:r><w:tab/></w:r>{}",
@@ -357,44 +339,44 @@ pub fn build_fill_sample() -> Package {
             r("邮箱 xiaoyou@example.com")
         ),
     ));
-    body.push_str(&p("", ""));
+    body.push_str(&para("", ""));
     body.push_str(&styled(H1, &r("工作经历")));
-    body.push_str(&p(
+    body.push_str(&para(
         tabs,
         &format!(
             "{}<w:r><w:tab/></w:r>{}",
-            rb("柚子科技"),
+            bold("柚子科技"),
             r(r#"2023.07 – 至今"#)
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         r#"<w:ind w:left="420" w:hanging="210"/>"#,
         &format!("{bullet}{}", r("负责引擎开发，做了很多事")),
     ));
     body.push_str(&styled(H1, &r("教育经历")));
-    body.push_str(&p(
+    body.push_str(&para(
         tabs,
         &format!(
             "{}{}<w:r><w:tab/></w:r>{}",
-            rb("示例大学"),
+            bold("示例大学"),
             r(" 计算机科学"),
             r("2019 – 2023")
         ),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         r#"<w:ind w:left="420" w:hanging="210"/>"#,
         &format!("{bullet}{}", r("课程：数据结构")),
     ));
-    body.push_str(&p(
+    body.push_str(&para(
         r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
         &r("第一节最后一段"),
     ));
-    body.push_str(&p("", &r("第二节")));
+    body.push_str(&para("", &r("第二节")));
     body.push_str(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#);
     package(&body, &[])
 }
 
-/// 1.2.0 第 12 期 `word_fill` 的样本（写出时带 `v12-` 前缀）
+/// `word_fill` 的样本（写出时带 `v12-` 前缀）
 pub fn v12_fill() -> Vec<(&'static str, Package)> {
     vec![
         ("fill-resume", build_fill_resume()),

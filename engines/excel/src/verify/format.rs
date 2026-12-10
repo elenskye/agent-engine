@@ -298,7 +298,6 @@ impl Styles {
         Some(s)
     }
 
-    #[allow(clippy::type_complexity)]
     fn close(
         &mut self,
         p: &[&str],
@@ -979,7 +978,7 @@ pub fn compare(
         touched.insert(sheet_of(name)?);
     }
     // 值和公式：只读点到的表。别的表下面 `others_kept` 查部件一字不变、`styles_kept` 查原有的样式条目不变，
-    // calamine 读出来一定一样（`0017`「跳过没动的部件」）。
+    // calamine 读出来一定一样（`docs/design.md` §9「没动的跳过」）。
     let step = crate::steps::step("核对：calamine 比值");
     same_contents(before, after, &old, &touched, open.cancel)?;
     drop(step);

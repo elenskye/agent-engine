@@ -1,4 +1,4 @@
-//! 生成用的中性文档样本（v0.3 Phase 2）：每种块、每种行内都有一份，全部是虚构内容。
+//! 生成用的中性文档样本：每种块、每种行内都有一份，全部是虚构内容。
 //! `word_samples` 用素净、App 交的样子、模板三种写成 `created-*.docx`，测试也用它。
 
 use std::collections::BTreeMap;

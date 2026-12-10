@@ -1,4 +1,4 @@
-//! v0.3 Phase 4：Pomelo 的润色写回用例（`tests/fixtures/baseline/v0.3/edit/`，Phase 1 用旧代码跑出来的）走引擎，
+//! Pomelo 的润色写回用例（`tests/fixtures/baseline/v0.3/edit/`，用旧代码跑出来的）走引擎，
 //! 改出的 `word/document.xml` 逐字节一样；Pomelo 拒绝的，引擎也不改、说得出原因。
 //!
 //! 编号换算（设计稿 §4）：Pomelo 一段一项、一个表格一项（从 0 起）；引擎每段一个编号（从 1 起，表格格子里的段也编）。

@@ -94,6 +94,45 @@ fn rejects_bad_defaults_unsupported_schema_and_reserved_errors() {
 }
 
 #[test]
+fn revises_names_a_file_param_of_a_tool_that_hands_back_a_file() {
+    let read: ToolSpec = specs().remove(1);
+    // 不写、写了都读得回来；写了的原样交出去
+    assert_eq!(read.revises, None);
+    assert!(
+        serde_json::to_value(&read)
+            .unwrap()
+            .get("revises")
+            .is_none()
+    );
+
+    let mut edit = read.clone();
+    assert_eq!(edit.effects.writes, engine_core::tool::Writes::NewBytes);
+    edit.revises = Some("file".into());
+    check_all(std::slice::from_ref(&edit), &["demo_read"]).unwrap();
+    assert_eq!(serde_json::to_value(&edit).unwrap()["revises"], "file");
+
+    // 只看的工具不能写
+    let mut looks = read.clone();
+    looks.effects.writes = engine_core::tool::Writes::None;
+    looks.revises = Some("file".into());
+    let failure = check_all(&[looks], &["demo_read"]).unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("revises 只给交回新文件的工具写")
+    );
+
+    // 指的参数要在、要是 string
+    edit.revises = Some("nowhere".into());
+    let failure = check_all(&[edit], &["demo_read"]).unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("revises 指的参数 nowhere 要是 string")
+    );
+}
+
+#[test]
 fn validates_nested_values_and_preserves_extra_fields() {
     let mut spec = specs().remove(0);
     spec.params = json!({

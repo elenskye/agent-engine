@@ -1,6 +1,6 @@
 //! .docx（OPC zip 包）读写。未改动的部件按原压缩字节原样复制，保证图片、数据部件等逐字节不变。
 //!
-//! 从 Pith docx-engine 搬来（v0.2.0），行为不变；错误改用本引擎的 `Error`。
+//! 从 Pith docx-engine 搬来，行为不变；错误改用本引擎的 `Error`。
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
@@ -89,7 +89,7 @@ impl Package {
         }
     }
 
-    /// 删一个部件（v0.5：删没人用的图片部件）；有没有删到
+    /// 删一个部件（删没人用的图片部件）；有没有删到
     pub fn remove(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.name != name);

@@ -166,7 +166,7 @@ fn add_row(after: u32, values: &[&str]) -> AddRows {
 
 #[test]
 fn rows_and_columns_are_added_in_one_batch() {
-    // 0017：新行的值照改之前的列排，新列在新行里空着；新行的公式照改之前的列、跟着加的列挪；合计两个方向都扩
+    // 同一批既加行又加列（`docs/decisions.md`「改与建」）：新行的值照改之前的列排，新列在新行里空着；新行的公式照改之前的列、跟着加的列挪；合计两个方向都扩
     let open = Open::new("开销.xlsx");
     let request = Edit {
         add_rows: vec![add_row(3, &["网费", "50", "60", "=SUM(B4:C4)"])],

@@ -30,6 +30,9 @@ pub struct ToolSpec {
     pub cost: Cost,
     pub confirm: Confirm,
     pub effects: Effects,
+    /// 交回的新文件是哪个参数那份文件改过的版本（参数名，如 `file`）；新建的、拼出来的不写（`docs/design.md` §1.2）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub examples: Vec<Example>,
@@ -237,6 +240,14 @@ fn check_spec(spec: &ToolSpec) -> Result<(), String> {
     schema::check(&spec.result_schema, "result_schema")?;
     if !spec.confirm.is_valid() {
         return Err("确认门槛必须是有限的非负金额".into());
+    }
+    if let Some(param) = &spec.revises {
+        if spec.effects.writes != Writes::NewBytes {
+            return Err("revises 只给交回新文件的工具写".into());
+        }
+        if spec.params["properties"][param.as_str()]["type"] != "string" {
+            return Err(format!("revises 指的参数 {param} 要是 string"));
+        }
     }
     if let Cost::Metered {
         service,

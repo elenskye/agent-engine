@@ -1,15 +1,11 @@
-//! 1.2.0 第 11 期图片的样本（`v11-images.docx`）和测试用的小图片文件（`samples/images/`）。
+//! 图片的样本（`v11-images.docx`）和测试用的小图片文件（`samples/images/`）。
 //!
 //! 正文：标题；只有一张图的段 + 图题；带字的段里一张浮动图；表格格子里的图（和第一张共用部件）；带书签的段里的
 //! GIF + 带 SEQ 域的图题；链接的外部图；JPEG + 图题；文本框里的图（`mc:AlternateContent`，兼容副本里有同一张）；
 //! 页眉里的图（又和第一张共用部件）；结尾。全部虚构。
 
-use super::{DECL, W_NS_DECL, p, r, sid, styles_xml};
+use super::{DECL, EXTRA_NS, RELS_NS, W_NS_DECL, p, r, rel, run, sid, styles_xml, text_box};
 use crate::package::Package;
-
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const EXTRA_NS: &str = r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
 
 /// 一张条纹 PNG（不压缩的 deflate）；`ppm` 是每米几个像素（写 pHYs），不给不写
 pub fn png_image(w: u32, h: u32, ppm: Option<u32>) -> Vec<u8> {
@@ -101,15 +97,6 @@ pub fn sample_images() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-fn rel(id: &str, kind: &str, target: &str, external: bool) -> String {
-    let mode = if external {
-        r#" TargetMode="External""#
-    } else {
-        ""
-    };
-    format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"{mode}/>"#)
-}
-
 /// 一张图的 `w:drawing`（嵌入式或浮动），`attr` 是 `embed` 或 `link`
 pub(super) fn drawing(
     id: u32,
@@ -137,18 +124,6 @@ pub(super) fn drawing(
             r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{graphic}</wp:inline></w:drawing>"#
         )
     }
-}
-
-fn run(inner: &str) -> String {
-    format!("<w:r>{inner}</w:r>")
-}
-
-/// 文本框（`mc:AlternateContent`：wps 和兼容的 VML，里面各一段，段里同一张图）
-fn text_box(inner_para: &str) -> String {
-    let content = format!("<w:txbxContent>{inner_para}</w:txbxContent>");
-    format!(
-        r##"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251660288" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="2160000" cy="1440000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="20" name="文本框 20"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2160000" cy="1440000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>{content}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape id="文本框 20" o:spid="_x0000_s1026" type="#_x0000_t202" style="position:absolute;width:170pt;height:113pt"><v:textbox>{content}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"##
-    )
 }
 
 /// 有各种图片的样本（`v11-images.docx`）
@@ -258,7 +233,11 @@ pub fn build_image_doc() -> Package {
     body.push_str(&p(
         None,
         "",
-        &format!("{}{}", r("这一段带一个文本框。"), text_box(&inner)),
+        &format!(
+            "{}{}",
+            r("这一段带一个文本框。"),
+            text_box(&inner, 0, (2160000, 1440000), "width:170pt;height:113pt")
+        ),
     ));
     body.push_str(&p(None, "", &r("结尾的一段。")));
     let sect = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
@@ -267,7 +246,7 @@ pub fn build_image_doc() -> Package {
     pkg.set(
         "_rels/.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}</Relationships>"#,
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}</Relationships>"#,
             rel("rId1", "officeDocument", "word/document.xml", false)
         )
         .into_bytes(),
@@ -289,7 +268,8 @@ pub fn build_image_doc() -> Package {
     .join("");
     pkg.set(
         "word/_rels/document.xml.rels",
-        format!(r#"{DECL}<Relationships xmlns="{XMLNS}">{doc_rels}</Relationships>"#).into_bytes(),
+        format!(r#"{DECL}<Relationships xmlns="{RELS_NS}">{doc_rels}</Relationships>"#)
+            .into_bytes(),
     );
     pkg.set("word/styles.xml", styles_xml().into_bytes());
     pkg.set(
@@ -325,7 +305,7 @@ pub fn build_image_doc() -> Package {
     pkg.set(
         "word/_rels/header1.xml.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}</Relationships>"#,
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}</Relationships>"#,
             rel("rIdHdrPng", "image", "media/image1.png", false)
         )
         .into_bytes(),
@@ -343,7 +323,7 @@ pub fn build_image_doc() -> Package {
     pkg
 }
 
-/// 1.2.0 第 11 期的样本（写出时带 `v11-` 前缀）
+/// 图片的样本（写出时带 `v11-` 前缀）
 pub fn v11_images() -> Vec<(&'static str, Package)> {
     vec![("images", build_image_doc())]
 }

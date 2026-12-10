@@ -4,7 +4,7 @@
 //!
 //! 样式 ID 仿中文版 Word（标题 1 的 ID 是 "1"、正文是 "a"），检验排版器是否按样式名而不是 ID 识别。
 //!
-//! 从 Pith docx-engine 的 `fixture` 搬来（v0.2.0），生成的每个部件和 Pith 逐字节一样（`tests/samples.rs` 对照）。
+//! 从 Pith docx-engine 的 `fixture` 搬来，生成的每个部件和 Pith 逐字节一样（`tests/samples.rs` 对照）。
 //! 只在 `samples` feature 下编译。
 
 use crate::package::Package;
@@ -116,6 +116,94 @@ fn fld(code: &str, result: &str) -> String {
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
         esc(code),
         r(result)
+    )
+}
+
+/// 关系类型的前缀（`Type="{REL}/styles"`）
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// 关系部件（`.rels`）的命名空间
+const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+const CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
+const CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
+/// 有文本框、VML 的正文要多声明的命名空间
+const EXTRA_NS: &str = r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
+/// A4、四边 1 英寸的分节
+const SECT: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+/// 修订、批注样本的时间
+const REV_DATE: &str = "2026-12-01T09:00:00Z";
+
+/// 一条关系，`kind` 是 [`REL`] 后面那段
+fn rel(id: &str, kind: &str, target: &str, external: bool) -> String {
+    let mode = if external {
+        r#" TargetMode="External""#
+    } else {
+        ""
+    };
+    format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"{mode}/>"#)
+}
+
+/// 段落：`ppr` 是 `w:pPr` 里的（空的不写 `w:pPr`）
+fn para(ppr: &str, body: &str) -> String {
+    p(None, ppr, body)
+}
+
+/// 包一个 run
+fn run(inner: &str) -> String {
+    format!("<w:r>{inner}</w:r>")
+}
+
+/// 表格格子，`width` 是 dxa
+fn tc(width: u32, body: &str) -> String {
+    format!(r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>{body}</w:tc>"#)
+}
+
+/// 一行两格的表格（各 4000 dxa，每格一段字）
+fn two_cells(a: &str, b: &str) -> String {
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+        tc(4000, &para("", &r(a))),
+        tc(4000, &para("", &r(b)))
+    )
+}
+
+/// 脚注引用（脚注引用的字符样式）
+fn foot_ref(id: u32) -> String {
+    format!(
+        r#"<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#,
+        sid::FOOTNOTE_REF
+    )
+}
+
+/// 只有一个 run 的行内公式
+fn omath(text: &str) -> String {
+    format!("<m:oMath><m:r><m:t>{}</m:t></m:r></m:oMath>", esc(text))
+}
+
+/// 修订、批注的 `w:id`、作者、时间
+fn who(id: u32, author: &str) -> String {
+    format!(r#"w:id="{id}" w:author="{author}" w:date="{REV_DATE}""#)
+}
+
+/// 批注范围的开头
+fn comment_start(id: usize) -> String {
+    format!(r#"<w:commentRangeStart w:id="{id}"/>"#)
+}
+
+/// 批注范围的结尾和批注引用
+fn comment_end(id: usize) -> String {
+    format!(
+        r#"<w:commentRangeEnd w:id="{id}"/><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:commentReference w:id="{id}"/></w:r>"#,
+        sid::COMMENT_REF
+    )
+}
+
+/// 浮动文本框（wps 和兼容的 VML 各一份，里面同一份内容）：`offset` 是横向位置，`size` 是 EMU，`vml` 是 VML 的宽高
+fn text_box(inner: &str, offset: u32, size: (u32, u32), vml: &str) -> String {
+    let content = format!("<w:txbxContent>{inner}</w:txbxContent>");
+    let (cx, cy) = size;
+    format!(
+        r##"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251660288" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>{offset}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="20" name="文本框 20"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>{content}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape id="文本框 20" o:spid="_x0000_s1026" type="#_x0000_t202" style="position:absolute;{vml}"><v:textbox>{content}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"##
     )
 }
 
@@ -620,10 +708,10 @@ pub fn build_thesis_like() -> Package {
     pkg
 }
 
-/// 合成的毕业论文排版规范（示例，不代表任何学校的真实要求），v0.4 的排版用
+/// 合成的毕业论文排版规范（示例，不代表任何学校的真实要求），排版用
 pub const THESIS_SPEC: &str = include_str!("../samples/spec/thesis-sample.json");
 
-/// 引擎自己加的样本（不在 Pith 的对照里）：(名字, 文档)。`polish` 是润色用的（v0.3），`extras` 是 v0.4 新补几样用的。
+/// 引擎自己加的样本（不在 Pith 的对照里）：(名字, 文档)。`polish` 是润色用的，`extras` 是排版新补几样用的。
 /// v0.5 专用样本，不混入旧版遍历的样本集。
 pub fn v05() -> Vec<(&'static str, Package)> {
     vec![
@@ -636,7 +724,7 @@ pub fn v05() -> Vec<(&'static str, Package)> {
     ]
 }
 
-/// 1.2.0 第 10 期的样本（写出时带 `v10-` 前缀）
+/// 对比的样本（写出时带 `v10-` 前缀）
 pub fn v10() -> Vec<(&'static str, Package)> {
     vec![
         ("compare-old", build_compare_old()),
@@ -644,7 +732,7 @@ pub fn v10() -> Vec<(&'static str, Package)> {
     ]
 }
 
-/// 1.2.0 第 13 期 `word_update` 的样本（写出时带 `v13-update-` 前缀）
+/// `word_update` 的样本（写出时带 `v13-update-` 前缀）
 pub fn v13_update() -> Vec<(&'static str, Package)> {
     vec![("fields", build_fields())]
 }

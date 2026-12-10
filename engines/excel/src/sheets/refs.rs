@@ -1,6 +1,8 @@
 //! 公式里的表名：认出 `表!`、`'表 名'!`、`表1:表3!`（跨几张表），跳过字符串、错误值、外部工作簿 `[1]表!`；
 //! 改名时只换表名这一段，别的字节不动。`formula::rewrite` 认的是引用、不交回表名的位置，所以这里另扫一遍。
 
+use crate::formula::word_char;
+
 /// 公式里的一处表名前缀（不含 `!`）。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Prefix {
@@ -64,14 +66,6 @@ fn names_in_string(text: &str) -> Vec<String> {
         }
     }
     out
-}
-
-fn word_char(c: char) -> bool {
-    c.is_alphanumeric()
-        || c == '_'
-        || c == '.'
-        || c == '\\'
-        || (!c.is_ascii() && !c.is_whitespace())
 }
 
 pub(super) fn scan(formula: &str) -> Scanned {

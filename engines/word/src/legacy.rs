@@ -1,10 +1,10 @@
-//! 旧格式和苹果格式只读文字（`docs/decisions/0003`）。
+//! 旧格式和苹果格式只读文字（`docs/decisions.md`「范围和边界」）。
 //!
 //! - .doc、.rtf、.odt：借系统的 `/usr/bin/textutil` 读成纯文字（macOS）。
 //! - Pages：借装着的 Pages 导出成 .docx（AppleScript，导完关掉文稿；Pages 原来没开就退出），再用本引擎读。
 //!   第一次用时系统会问要不要允许控制 Pages，由用户点；没装 Pages 报 `AppMissing`，没给权限报 `AutomationDenied`。
 //! - .docx 不借系统，直接用 `Document::text`。
-//! - [`open`]：认格式后打开，工具包的 `word_read`、`word_outline`、`word_find` 都从这里进（`decisions/0004`）。
+//! - [`open`]：认格式后打开，工具包的 `word_read`、`word_outline`、`word_find` 都从这里进（`docs/decisions.md`「读和找」）。
 //!
 //! 字节接口先把文件写进临时目录（用完删掉）；`*_at` 接口直接用 App 给的本机路径（Pages 仍先复制一份，
 //! 不让 Pages 碰原文件）。借系统的事都有时限，超时报 `Timeout`；`cancel` 了就杀掉进程、报 `Cancelled`

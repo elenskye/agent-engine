@@ -1,6 +1,7 @@
 //! 核对用的结构化引用：自己另认一遍（不调 `crate::structured`），从旧公式算出改表格名、改列名、换成普通引用
 //! 以后该是什么，交给核对和新文件比（比之前统一写法）。只认核对要的那几种写法，认不出的整段照旧。
 
+use super::same;
 use crate::addr::{Area, col_name};
 
 /// 一处 `名字[…]` 或不带名字的 `[…]`：字符下标的区间、表名、方括号里的原文。
@@ -201,10 +202,6 @@ fn norm_item(s: &str) -> String {
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
         .to_lowercase()
-}
-
-fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
 }
 
 fn splice(formula: &str, edits: &mut [(usize, usize, String)]) -> String {

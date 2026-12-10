@@ -318,6 +318,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "纯 Rust，只交回新文件的字节（附件），不改原文件。改样式的写法和 word_format 一样（样式按内置名找、去掉主题字体、首行缩进按字符写）。",
   "examples": [
     {

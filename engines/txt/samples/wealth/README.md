@@ -1,6 +1,6 @@
 # 夹具：《国富论》第一篇第 1–3 章
 
-> 从 Pith `crates/concept-engine/fixtures/wealth/` 原样复制（v0.3.0 Phase 1），engine-txt 的 `src/samples/epub.rs` 照 Pith 的 `fixture.rs` 现拼三份 EPUB。下面是 Pith 那边的原说明。
+> 从 Pith `crates/concept-engine/fixtures/wealth/` 原样复制，engine-txt 的 `src/samples/epub.rs` 照 Pith 的 `fixture.rs` 现拼三份 EPUB。下面是 Pith 那边的原说明。
 
 | 文件 | 来源 | 说明 |
 | --- | --- | --- |

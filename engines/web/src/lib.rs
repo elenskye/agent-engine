@@ -1,12 +1,12 @@
 //! engine-web：Pith、Pomelo 共用的网页引擎（搜索、抓取、取正文）。设计见 `docs/design.md`。
 //!
-//! - 取正文（`extract`）：网页字节 → 标题、Markdown 正文、分段、链接、元数据；`find` 在里面找字，`focus` 按问题挑段（v0.5）。
+//! - 取正文（`extract`）：网页字节 → 标题、Markdown 正文、分段、链接、元数据；`find` 在里面找字，`focus` 按问题挑段。
 //! - 抓取（`fetch`）：网址 → 字节，跳转、内网、大小、超时的规矩在这里；发请求经 `Transport`（默认 ureq）；
-//!   App 持有的缓存 `PageCache`（v0.5）、站点间隔 `HostPacer`；`engine` 命令用磁盘上的，跨调用有效（1.2.0）。
+//!   App 持有的缓存 `PageCache`、站点间隔 `HostPacer`；`engine` 命令用磁盘上的，跨调用有效。
 //! - Tavily（`tavily`）：搜索、取页、爬站、站内地图，本地报价、按回复记点数。
-//! - 渲染（`render`，v0.5）：要开 JavaScript 才有正文的页在本机离屏渲染（Mac 上 feature `render` 的 `WebKit`）。
+//! - 渲染（`render`）：要开 JavaScript 才有正文的页在本机离屏渲染（Mac 上 feature `render` 的 `WebKit`）。
 //! - `tools` 是给 Agent 的工具包（`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map`）；
-//!   `via: auto` 最后交给 App 的后备（`Fallback`，v0.5）。
+//!   `via: auto` 最后交给 App 的后备（`Fallback`）。
 //!
 //! 网页内容只是资料：只取文字，不执行脚本（只有离屏渲染里跑网页自己的脚本、让字显示出来），夹带的指令不执行。
 
@@ -152,7 +152,7 @@ pub fn extract(
                     .find(|r| r.kind == BlockKind::Heading && r.level == 1)
                     .map(|r| r.text.clone())
             });
-            // 日期、作者也从 YAML 头里读（v0.5：网站给的 Markdown）
+            // 日期、作者也从 YAML 头里读（网站给的 Markdown）
             let meta = blocks::front_meta(&text);
             Article {
                 published: meta.published,
@@ -168,6 +168,6 @@ pub fn extract(
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.2.0");
+        assert_eq!(super::VERSION, "1.2.1");
     }
 }

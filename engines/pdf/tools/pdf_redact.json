@@ -54,6 +54,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "always"},
   "effects": {"network": false, "writes": "new_bytes"},
+  "revises": "file",
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "areas": [{"page": 1, "rects": [{"x": 54, "y": 724, "width": 66, "height": 16}]}]}, "expect": {"data": {"page_count": 10}}}
   ],

@@ -1,4 +1,4 @@
-//! 磁盘上的缓存（1.2.0，`docs/decisions/0012`、`docs/design.md` §11.1）：几次调用、几个进程共用。
+//! 磁盘上的缓存（`docs/design.md` §8，为什么见 `docs/decisions.md`「缓存」）：几次调用、几个进程共用。
 //!
 //! ```text
 //! <目录>/

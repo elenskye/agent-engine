@@ -1,4 +1,4 @@
-//! v0.4 新补的几样（Phase 5：目录、公式编号）：排版对不对、独立核对查不查得出改坏的。只用合成文档。
+//! 排版新补的几样（目录、公式编号）：排版对不对、独立核对查不查得出改坏的。只用合成文档。
 
 #![cfg(feature = "samples")]
 
@@ -190,7 +190,7 @@ fn equations_are_centered_and_numbers_pushed_right() {
     let o = outline::read(&before).unwrap();
     let (after, rep) = run(&before, &spec, &plan);
     let st = rep.structure.as_ref().unwrap();
-    // 编号在下一段的、表格排的（Phase 7）：记的是公式那一段
+    // 编号在下一段的、表格排的：记的是公式那一段
     let (hidden, table) = (para_of(&o, "（2.1）") - 1, para_of(&o, "(2.2)") - 1);
     let mut want: Vec<usize> = ["（1.1）", "1.2", "(1.3)"]
         .iter()
@@ -509,7 +509,7 @@ fn specs_without_the_new_items_read_and_write_as_before() {
     );
 }
 
-// ---------- Phase 6：四线表、表注、脚注分隔线 ----------
+// ---------- 四线表、表注、脚注分隔线 ----------
 
 const SPEC6: &str = r#"{
   "name": "四线表、表注、脚注分隔线",
@@ -571,7 +571,7 @@ fn four_line_tables_notes_and_separator() {
     assert!(!sep.contains("<w:separator/>"));
     assert!(sep.contains(r#"<w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/>"#));
     assert!(sep.contains(r#"w:right="6379""#), "{sep}");
-    // 接续分隔线跟着改（1.2.0 第 14 期；细的在 tests/format_rules.rs）
+    // 接续分隔线跟着改（细的在 tests/format_rules.rs）
     assert!(!f.contains("<w:continuationSeparator/>"));
 }
 
@@ -700,8 +700,8 @@ fn verifier_catches_broken_phase6_items() {
     assert_eq!(failed(&before, &read(pkg), &spec, &plan).1, ["脚注分隔线"]);
 }
 
-/// Word 自己的编号写法（独立公式里 `#` 后面是编号，1.2.0 第 9 期 `word_math_edit` / `word_create` 写的）：
-/// 第 14 期起认成编号公式（`equations_native`），不在要排的 `equations` 里，原样留着、不报错
+/// Word 自己的编号写法（独立公式里 `#` 后面是编号，`word_math_edit` / `word_create` 写的）：
+/// 认成编号公式（`equations_native`），不在要排的 `equations` 里，原样留着、不报错
 #[test]
 fn numbers_inside_display_formulas_are_left_alone() {
     use engine_word::Document;

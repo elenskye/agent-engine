@@ -1,4 +1,4 @@
-//! v0.5 Phase 3：`focus` 挑段、`urls` 一次几个网址（`docs/decisions/0010`）。模拟服务上跑，不连外网、不花钱。
+//! `focus` 挑段、`urls` 一次几个网址（`docs/design.md` §10）。模拟服务上跑，不连外网、不花钱。
 #![cfg(feature = "fake")]
 
 use engine_web::Fake;

@@ -38,6 +38,11 @@ fn fail<T>() -> Result<T> {
     Err(Error::VerifyFailed)
 }
 
+/// 名字一样（大小写不算）。
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 pub use charts::charts;
 pub use format::compare as compare_format;
 pub use images::images;
@@ -57,7 +62,7 @@ fn close(a: f64, b: f64) -> bool {
 // 样式（数字格式、字体、行高列宽）、条件格式、数据验证、超链接、筛选 calamine 读不出来，比不了。
 
 /// 格子坐标这类小整数的哈希（Fx 的做法）：大表每格都要进出几次表，默认的 SipHash 占了核对的一大块
-/// （`docs/decisions/0017`「大表」）。文件里的坐标只是数，不怕碰撞攻击之外的问题；最坏只是慢。
+/// （`docs/decisions.md`「大表」）。文件里的坐标只是数，不怕碰撞攻击之外的问题；最坏只是慢。
 #[derive(Default, Clone, Copy)]
 pub(crate) struct CellHash(u64);
 
@@ -918,7 +923,7 @@ pub fn compare(
     plan.renames = columns.renames.clone();
     plan.areas = columns.areas.clone();
     names_match(&original, &output, &plan)?;
-    // 这一批碰不到、部件也按原压缩字节复制的表新旧一定一样，不再用 calamine 读（`0017`「跳过没动的部件」）。
+    // 这一批碰不到、部件也按原压缩字节复制的表新旧一定一样，不再用 calamine 读（`docs/design.md` §9「没动的跳过」）。
     let kept = pkg::Kept::read(before, after, open.limits.max_part)?;
     let quiet = untouched(request, &plan, &sheets);
     let skip = |name: &str| kept.sheet(name) && quiet.contains(&name.to_lowercase());
@@ -1293,7 +1298,7 @@ impl Sheets<'_> {
                         let Some((value, formula)) = expect_cell(value, None, date1904) else {
                             continue;
                         };
-                        // 新行的值照改之前的列排，同一批增删的列照常换算（`0017`）
+                        // 新行的值照改之前的列排，同一批增删的列照常换算（`docs/decisions.md`「改与建」）
                         let old_col = c as u32 + 1;
                         let col = here_cols
                             .map_or(Some(old_col), |l| l.place(At::Old(old_col)))

@@ -1,4 +1,4 @@
-//! robots.txt（RFC 9309，v0.5，`docs/decisions/0011`）：只管模型发起的取页。规则自己写，不引依赖。
+//! robots.txt（RFC 9309，`docs/decisions.md`「网址的规矩」）：只管模型发起的取页。规则自己写，不引依赖。
 //!
 //! - 按 User-Agent 的产品名（App 的 UA 第一段，如 `Pith`）找组，不分大小写；找不到用 `*` 的组；同名的几组合起来。
 //! - 同一组里最长的规则胜，一样长时允许胜；认 `*` 和 `$`；空的 `Disallow:` 不算；`/robots.txt` 总能取。
@@ -37,7 +37,7 @@ pub(crate) enum Verdict {
     Unreachable(String),
 }
 
-/// 取到的 robots.txt（缓存里存的就是它，1.2.0）：每次照调用方 User-Agent 的产品名解析，几个调用方共用一份不串。
+/// 取到的 robots.txt（缓存里存的就是它）：每次照调用方 User-Agent 的产品名解析，几个调用方共用一份不串。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Source {

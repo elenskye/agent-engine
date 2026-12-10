@@ -224,7 +224,7 @@ pub(crate) fn front_matter(md: &str) -> (Option<String>, &str) {
     (None, md)
 }
 
-/// YAML 头里的日期、作者（v0.5：网站给的 Markdown 常有）。只认顶格的「键: 值」和作者下面的「- 名字」。
+/// YAML 头里的日期、作者（网站给的 Markdown 常有）。只认顶格的「键: 值」和作者下面的「- 名字」。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FrontMeta {
     pub published: Option<String>,

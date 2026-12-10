@@ -1,5 +1,5 @@
 //! 在取好的网页里找字（engine-core 的统一 find）：单元是 `blocks` 里的一段，位置是标题路径 + 第几段。
-//! 位置约定见 `docs/decisions/0004`。
+//! 位置约定见 `docs/design.md` §9。
 
 use crate::{Article, Block, BlockKind, Error};
 use engine_core::find::{Finder, Found, Query, Source, normalize};

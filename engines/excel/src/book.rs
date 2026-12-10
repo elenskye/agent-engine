@@ -75,18 +75,19 @@ pub enum Visibility {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fixed {
-    /// 1.1.0 起图表和图片跟着增删行列移，读的时候不再给出；留着这一项只为旧调用方能编译。
+    /// 图表和图片跟着增删行列移，读的时候不再给出；留着这一项只为旧调用方能编译。
     Drawing,
-    /// 新式批注（threadedComments）。1.2.0 起备注（旧式批注）跟着增删行列走，不算。
+    /// 新式批注（threadedComments）。备注（旧式批注）跟着增删行列走，不算。
     Comments,
-    /// 1.1.0 起表格对象不挡增删行，不再列在这里（见 `Outline` 的 `tables`）。
+    /// 表格对象不挡增删行，不再列在这里（见 `Outline` 的 `tables`）。
     Table,
-    /// 1.2.0 第 4 期起只有连着切片器、日程表、数据透视图的透视表（和它的数据源那张表）算。
+    /// 只有连着切片器、日程表、数据透视图的透视表（和它的数据源那张表）算。
     Pivot,
     Extension,
-    /// 旧式绘图（VML）里的表单控件（复选框、按钮、下拉框……）：它们钉在格子上，增删行列时不跟着挪。1.2.0 加的。
+    /// 旧式绘图（VML）里的表单控件（复选框、按钮、下拉框……）：它们钉在格子上，增删行列时不跟着挪。
     FormControl,
-    /// 读不懂的备注（comments 部件或备注的 VML 不是规整的 XML、格子写坏了）：增删行列、写备注都被拒。1.2.0 加的。
+    /// 读不懂的备注（comments 部件或表上 `legacyDrawing` 指着的 VML 不是规整的 XML、格子写坏了；没有备注、
+    /// 只有这份 VML 时也算）：增删行列、写备注都被拒。
     OddNotes,
 }
 
@@ -137,6 +138,8 @@ pub(crate) struct Frame {
     /// (第一列, 最后一列)。
     pub hidden_cols: Vec<(u32, u32)>,
     pub fixed: Vec<Fixed>,
+    /// 表上 `legacyDrawing` 的关系编号（备注的 VML，也可能是表单控件的）。
+    pub legacy: Option<String>,
     /// 表尾的条件格式、数据验证、超链接、筛选（只有 .xlsx 这类有）。
     pub objects: crate::objects::SheetObjects,
 }
@@ -513,6 +516,7 @@ impl Book {
                         merged: s.merged.clone(),
                         hidden_cols: s.hidden_cols.clone(),
                         fixed: s.fixed.clone(),
+                        legacy: None,
                         objects: Default::default(),
                     }),
                     arrays: s.arrays.clone(),
@@ -980,7 +984,7 @@ pub struct SheetOutline {
     /// 表格对象、透视表（`tables.rs`）。
     pub tables: Vec<crate::tables::TableInfo>,
     pub pivots: Vec<crate::tables::PivotInfo>,
-    /// 数据源在这张表上的透视表（数据源写表名、或写这张表上的表格对象名的）。1.2.0 第 4 期起能增删行列，
+    /// 数据源在这张表上的透视表（数据源写表名、或写这张表上的表格对象名的）。能增删行列，
     /// 透视表跟着（连着切片器、日程表、数据透视图的除外，记在 `fixed`）。
     pub pivot_sources: Vec<String>,
     /// 条件格式、数据验证、备注、超链接的条数（只有 .xlsx、.xlsm 的工作表有）。

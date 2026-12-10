@@ -1,15 +1,13 @@
-//! 段落的稳定编号 `key`（v0.3 Phase 1，设计稿 §4）：engine-core `stable_id` 按这一段自己的纯文字算，
+//! 段落的稳定编号 `key`（设计稿 §4）：engine-core `stable_id` 按这一段自己的纯文字算，
 //! 文件别处增、删、改，这一段的编号不变；这一段的字改了，编号就变。分页读、整份读、find 给的一样；
 //! 正文在一份文件里不重，脚注、尾注、批注、每个页眉页脚部件各算各的。
 
+mod common;
+
 use engine_core::find::Query;
 use engine_core::stable_id;
-use engine_word::package::Package;
 use engine_word::read::{Parts, ReadOptions};
 use engine_word::{Cancel, Document, Reading, Scope, read};
-
-const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
-const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 
 fn p(text: &str) -> String {
     if text.is_empty() {
@@ -20,17 +18,9 @@ fn p(text: &str) -> String {
 }
 
 fn docx(body: &str) -> Vec<u8> {
-    let mut pkg = Package::new();
-    pkg.set("[Content_Types].xml", CONTENT_TYPES.as_bytes().to_vec());
-    pkg.set("_rels/.rels", RELS.as_bytes().to_vec());
-    pkg.set(
-        "word/document.xml",
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#
-        )
-        .into_bytes(),
-    );
-    pkg.write().unwrap()
+    common::docx_of(&format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+    ))
 }
 
 fn all(bytes: &[u8]) -> Reading {

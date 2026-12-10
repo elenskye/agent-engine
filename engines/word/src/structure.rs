@@ -1,4 +1,4 @@
-//! 结构类排版（v0.2 W4，`decisions/0019`）：要改文档结构才能满足的要求。在格式排完之后做，仍然不碰正文文字。
+//! 结构类排版（照 Pith 的决定）：要改文档结构才能满足的要求。在格式排完之后做，仍然不碰正文文字。
 //!
 //! - 分区：按计划里指出的段落，把文档分成 封面 / 前置部分（摘要、目录）/ 正文 / 正文之后。
 //!   分界处没有分节符就加一个（写进分界前那个段落的属性里，不新增段落）。
@@ -10,14 +10,15 @@
 //! - 脚注编号：文档设置里的编号形式与重新编号方式。
 //! - 标题紧跟上一级标题时段前不空：在那个标题段落上直接写段前 0。
 //!
-//! 做了什么都记在 `StructReport` 里；是否做对由 `verify_structure` 用另一套解析器独立核对。
+//! 做了什么都记在 `StructReport` 里；是否做对由 `verify::structure` 用另一套解析器独立核对。
 //!
-//! 从 Pith docx-engine 搬来（v0.4.0），行为不变：排出的文件和 docx-engine 逐字节一样（`tests/format_baseline.rs`）。
+//! 从 Pith docx-engine 搬来，行为不变：排出的文件和 docx-engine 逐字节一样（`tests/format_baseline.rs`）。
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::checks::squash;
 use crate::outline::{self, Outline};
 use crate::package::Package;
 use crate::plan::{Anchor, Plan};
@@ -285,37 +286,37 @@ pub struct StructReport {
     /// 紧跟上一级标题、段前改成 0 的标题数
     pub tight_headings: usize,
     pub notes: Vec<String>,
-    /// 目录（v0.4 新加；规范没写时不出现）。有几个正文目录时是第一个，别的在 `more_tocs`
+    /// 目录（规范没写时不出现）。有几个正文目录时是第一个，别的在 `more_tocs`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toc: Option<crate::toc::TocReport>,
-    /// 第二个起的正文目录（1.2.0 第 14 期）
+    /// 第二个起的正文目录
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more_tocs: Vec<crate::toc::TocReport>,
-    /// 公式居中、编号靠右的段（排版前的段落编号；v0.4 新加）
+    /// 公式居中、编号靠右的段（排版前的段落编号）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations: Vec<usize>,
-    /// 其中编号在下一段的（段落标记隐藏；公式段的编号，v0.4 Phase 7）
+    /// 其中编号在下一段的（段落标记隐藏；公式段的编号）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_hidden: Vec<usize>,
-    /// 其中表格排的（公式那格的段落编号，v0.4 Phase 7）
+    /// 其中表格排的（公式那格的段落编号）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_table: Vec<usize>,
     /// 计划里说不排的编号公式
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_skipped: Vec<usize>,
-    /// 其中两个公式中间有字的（1.2.0 第 14 期）
+    /// 其中两个公式中间有字的
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_words: Vec<usize>,
-    /// 其中手打点线的：（段落编号，删了几个点线的字）（1.2.0 第 14 期）
+    /// 其中手打点线的：（段落编号，删了几个点线的字）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_leader: Vec<(usize, usize)>,
-    /// Word 自己的编号写法（独立公式里 `#` 后面是编号）：认出来、没动，不在 `equations` 里（1.2.0 第 14 期）
+    /// Word 自己的编号写法（独立公式里 `#` 后面是编号）：认出来、没动，不在 `equations` 里
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equations_native: Vec<usize>,
     /// 新建的样式（目录用的）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub styles_created: Vec<String>,
-    /// 排成四线表（合计行上面加了线）的表格（第几个；v0.4 新加）
+    /// 排成四线表（合计行上面加了线）的表格（第几个）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub four_line: Vec<usize>,
     /// 套了表注样式的段（排版前的段落编号）、以「注：」开头却不紧跟表格的、计划认成别的样式的
@@ -328,10 +329,10 @@ pub struct StructReport {
     /// 脚注分隔线改成了什么样（长、粗）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footnote_separator: Option<String>,
-    /// 接续分隔线也改成了同样粗、版心全宽的下边框（1.2.0）
+    /// 接续分隔线也改成了同样粗、版心全宽的下边框
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub footnote_continuation: bool,
-    /// 四线表合计线的粗细（磅；规范写了 `four_line_rule_pt` 才有，不写是 0.75；1.2.0）
+    /// 四线表合计线的粗细（磅；规范写了 `four_line_rule_pt` 才有，不写是 0.75）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub four_line_rule_pt: Option<f64>,
     /// 目录挪了段落：排版前编号 >= from 的挪 delta 段，每个目录一个（核对、段前分页那一步用）
@@ -343,10 +344,6 @@ pub struct StructReport {
 
 fn q(w: &str, local: &str) -> String {
     format!("{w}:{local}")
-}
-
-fn squash(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// 计划里的一个分界点对得上文档吗：那一段得是正文里独立的一段，并且以给的文字开头
@@ -1147,7 +1144,7 @@ pub fn total_tables(pkg: &Package, plan: &Plan) -> Result<Vec<usize>> {
 // ---------- 脚注分隔线 ----------
 
 /// 脚注分隔线：分隔符那条脚注里，去掉 Word 画的那条（`w:separator`），改成段落下边框：粗细照规范，
-/// 长短用右缩进定（版心宽度减线长）。接续分隔符（`w:continuationSeparator`，1.2.0）也照这样改：同样粗细、
+/// 长短用右缩进定（版心宽度减线长）。接续分隔符（`w:continuationSeparator`）也照这样改：同样粗细、
 /// 版心全宽（Word 默认的长度）；规范写了 `continuation: false` 不动。
 fn footnote_separator(
     pkg: &mut Package,
@@ -1340,7 +1337,7 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
         Error::damaged("没有 WordprocessingML 命名空间").in_part("word/document.xml")
     })?;
 
-    // v0.4 新补的：公式编号按排版前的段落编号认，先排；目录会插进、删掉段落，排完以后分区等照挪过的编号做
+    // 公式编号按排版前的段落编号认，先排；目录会插进、删掉段落，排完以后分区等照挪过的编号做
     let shifted;
     let mut plan = plan;
     if st.equation_numbers == Some(true) {

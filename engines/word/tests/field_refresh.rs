@@ -1,4 +1,4 @@
-//! 域重算（1.2.0 第 12 期，`fields::refresh`）：样本 `samples::build_fields` 里故意存着旧结果。
+//! 域重算（`fields::refresh`）：样本 `samples::build_fields` 里故意存着旧结果。
 //! 文件名不叫 `fields.rs`：`tests/fields/` 是 `edit_citations.rs` 的帮手模块。
 
 #![cfg(feature = "samples")]

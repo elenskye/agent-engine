@@ -43,15 +43,15 @@ pub struct Web {
     /// 花钱的账本放在哪（engine-core `spend`）：默认所有 App 共用的；App 的开发版、测试用 `At(底)` 或 `Off`。
     /// 工具包照它定要不要问，真花了钱（模拟的服务不算）记进 `<底>/engine-web/tavily-ledger.jsonl`。
     pub ledger: Ledger,
-    /// 记进账本的 App 名字（Peck、Pith、Pomelo、命令行）。
+    /// 记进账本的 App 名字（Pith、Pomelo、命令行）。
     pub app: String,
-    /// 对话里出现过的网址（v0.5，`docs/decisions/0011`）：App 一个对话一份；给了就只取里面的（`url_not_seen`），
+    /// 对话里出现过的网址（`docs/design.md` §3）：App 一个对话一份；给了就只取里面的（`url_not_seen`），
     /// 工具交回的网址自动放进去。不给就不查。
     pub seen: Option<Arc<SeenUrls>>,
-    /// App 的后备（v0.5 Phase 5，`docs/decisions/0009`）：`web_fetch` 的 `via: auto` 本机（含渲染）、Tavily 都没取到时
+    /// App 的后备（`docs/design.md` §7）：`web_fetch` 的 `via: auto` 本机（含渲染）、Tavily 都没取到时
     /// 交给它（Pith 交 Claude 的 `web_fetch`）。不给就没有这一步。
     pub fallback: Option<Arc<dyn Fallback>>,
-    /// App 自己存网页时打开（v0.6，Pith）：`web_fetch` 取到一页时，`data.article` 另带整篇的正文（每段的编号、小标题路径、
+    /// App 自己存网页时打开（Pith）：`web_fetch` 取到一页时，`data.article` 另带整篇的正文（每段的编号、小标题路径、
     /// 段号、页、种类、字，图、文献信息），附件里带原件（本机抓到的字节；Tavily 取页、后备交回的是它们给的正文）。
     /// 给模型的文字不变。默认关；几个网址一起取（`urls`）时不带。
     pub app_article: bool,
@@ -81,7 +81,7 @@ impl Web {
         }
     }
 
-    /// `engine` 命令的设置（1.2.0）：`app`、`ledger` 记账用；`web` 是调用方 context 里的 `web` 一段：
+    /// `engine` 命令的设置：`app`、`ledger` 记账用；`web` 是调用方 context 里的 `web` 一段：
     ///
     /// - `seen_urls`（网址的数组）：只取对话里出现过的网址；
     /// - `article`（布尔）：`web_fetch` 另带整篇正文和原件（[`Web::app_article`]）；
@@ -130,7 +130,7 @@ impl Web {
     }
 }
 
-/// `engine` 命令里同一网站两次请求至少隔多久（跨调用、跨进程，1.2.0）。
+/// `engine` 命令里同一网站两次请求至少隔多久（跨调用、跨进程）。
 pub const COMMAND_HOST_GAP: Duration = Duration::from_secs(1);
 
 /// 默认设置的工具包。
@@ -278,7 +278,7 @@ fn seen_check(web: &Web, url: &str) -> Result<(), ToolError> {
     }
 }
 
-/// 这次调用的抓取设置：算模型发起的（守 robots.txt，v0.5）；`fresh: true` 时不看缓存；`render: true` 先渲染
+/// 这次调用的抓取设置：算模型发起的（守 robots.txt）；`fresh: true` 时不看缓存；`render: true` 先渲染
 /// （App 关了渲染时不渲染，报 `render_failed`）。
 /// App 没给缓存时，这一次调用自己建一份只存 robots.txt 的（多页接着抓时不每页都去取 robots.txt）。
 fn fetch_opts(web: &Web, args: &Value) -> FetchOptions {

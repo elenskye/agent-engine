@@ -1863,7 +1863,7 @@ fn preview(
             format!("删除表「{d}」"),
         );
         if macros {
-            // 引擎不改 vbaProject.bin（docs/decisions/0017「.xlsm」）
+            // 引擎不改 vbaProject.bin（docs/decisions.md「工作表和名称」）
             report.warn(
                 "delete",
                 k,

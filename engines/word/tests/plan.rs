@@ -1,6 +1,6 @@
 //! 真实论文才有的情况：粘贴来的正文样式、手动题注、靠直接格式排版的封面。只用合成文档。
 //!
-//! 从 Pith docx-engine `tests/` 原样搬来（v0.4.0 Phase 2），只换了路径（`fixture` → `samples`）。
+//! 从 Pith docx-engine `tests/` 原样搬来，只换了路径（`fixture` → `samples`）。
 
 #![cfg(feature = "samples")]
 

@@ -1,18 +1,16 @@
 //! 读一段：按范围（行、节、字幕条、时间、纸书页码）挑单元，拼成给模型的文字，太长就截在单元边上，交回接着读的范围。
 //!
-//! `txt_read`（v0.2 Phase 5）就是这一层加参数校验；`txt_find` 的范围也用 `Document::select`。EPUB 的读法在 `read_epub.rs`。
+//! `txt_read` 就是这一层加参数校验；`txt_find` 的范围也用 `Document::select`。EPUB 的读法在 `read_epub.rs`。
 
 use std::ops::Range;
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
+use crate::error::clip;
 use crate::{Document, Error, Loc, Unit, UnitKind, timestamp};
 
 /// 一次默认读多少字。
 pub const READ_CHARS: usize = 20_000;
-/// 一次最多读多少字（工具清单的上限；测试对照用）。
-#[cfg_attr(not(feature = "samples"), allow(dead_code))]
-pub const READ_CHARS_MAX: usize = 100_000;
 
 /// 读的范围，对应 `txt_read` 的四种范围参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +78,7 @@ impl Span {
         let bad = || {
             Error::BadRange(format!(
                 "页码「{}」看不懂，写成 110-115 或 iv-x",
-                clip(s.trim())
+                clip(s.trim(), 20)
             ))
         };
         let s = s.trim();
@@ -107,7 +105,7 @@ impl Span {
         let bad = || {
             Error::BadRange(format!(
                 "接着读的地方「{}」看不懂，照上次结果里 next 的参数原样传",
-                clip(at.trim())
+                clip(at.trim(), 20)
             ))
         };
         let (a, b) = at.trim().split_once(':').ok_or_else(bad)?;
@@ -201,15 +199,6 @@ impl Span {
         }
         Ok(())
     }
-}
-
-/// 回显调用方的参数时只留前 20 个字。
-fn clip(s: &str) -> String {
-    let mut out: String = s.chars().take(20).collect();
-    if s.chars().count() > 20 {
-        out.push('…');
-    }
-    out
 }
 
 fn range_text(first: u32, last: u32) -> String {

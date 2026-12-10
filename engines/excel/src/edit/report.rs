@@ -1,4 +1,4 @@
-//! 改文件的结果里的 `items`（`docs/decisions/0017`、design §7.9）：写入器不直接往 `preview`、`rejected`、`warnings`
+//! 改文件的结果里的 `items`（`docs/decisions.md`「给确认卡片的 `items`」、design §8.8）：写入器不直接往 `preview`、`rejected`、`warnings`
 //! 里推字，改调 `Report` 的方法；它同时记 `items` 和三组字，保证两边一字不差。
 //! - `done`、`follow`、`reject` 记一处（`follow` 紧跟在同一 `op` + `index` 的最后一条后面）；
 //! - `warn` 挂到同一 `op` + `index` 的最后一条上（`ok` 升成 `warning`），`refuse` 把记过的一处改成拒绝；

@@ -1,6 +1,6 @@
 //! 中文 Markdown 报告：改了什么、没处理什么、校验结果。
 //!
-//! 从 Pith docx-engine 搬来（v0.4.0），写法不变（和对照逐字一样）。
+//! 从 Pith docx-engine 搬来，写法不变（和对照逐字一样）。
 
 use crate::format::Report;
 use crate::verify::{Check, Problem};

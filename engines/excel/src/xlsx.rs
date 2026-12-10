@@ -1,9 +1,9 @@
-//! 读 .xlsx / .xlsm（只用 zip + quick-xml，照 Pomelo `youzi/excel.rs` 的读法），流式（`docs/decisions/0003`）。
+//! 读 .xlsx / .xlsm（只用 zip + quick-xml，照 Pomelo `youzi/excel.rs` 的读法），流式（`docs/decisions.md`「读」）。
 //!
 //! 打开时只读工作簿、关系、样式和共享字符串；每张表的格子要用时才从压缩包里边解压边读，读到要的那一行就停，
 //! 不把整张表留在内存里。和 Pomelo 不同的：工作簿、共享字符串、样式按关系找（不写死路径）；图表页、宏表认得出；
 //! 共享公式的主格总在子格前面，读到子格时就平移出它的写法；`t="d"` 的 ISO 日期、`_x000D_` 这类转义、1900 年的
-//! 闰年错照 Excel 显示；只读，不留原 XML（v0.3 改文件时另走一套保原样的读法）。
+//! 闰年错照 Excel 显示；只读，不留原 XML（改文件另走一套保原样的读法）。
 
 use crate::addr::{Area, parse_cell};
 use crate::book::{Fixed, Frame, Row, SheetInfo, SheetKind, Visibility};
@@ -49,6 +49,8 @@ pub(crate) struct XSheet {
     path: Option<String>,
     /// 从这张表的关系里看出来的：透视表、新式批注。
     rel_fixed: Vec<Fixed>,
+    /// 读不懂的 VML 的关系编号（没有备注时记下，表上 `legacyDrawing` 指着它才算读不懂的备注）。
+    odd_vml: Vec<String>,
     /// 备注、新式批注的部件（概况要时再读）。
     comments: Option<String>,
     threaded: Option<String>,
@@ -464,6 +466,7 @@ impl Xlsx {
                 .filter(|r| kind != SheetKind::Chart && !r.external)
                 .map(|r| r.target.clone());
             let mut rel_fixed = vec![];
+            let mut odd_vml = vec![];
             let (mut comments, mut threaded, mut link_rels) = (None, None, vec![]);
             let (mut tables, mut pivots) = (vec![], vec![]);
             if let Some(p) = &path {
@@ -474,8 +477,8 @@ impl Xlsx {
                     &text(&rels_of(p), "工作表的关系")?.unwrap_or_default(),
                     dir_of(p),
                 );
-                // 透视表跟着增删行列走（1.2.0 第 4 期）；连着切片器、日程表、数据透视图的在下面挡。
-                // 备注（旧式）跟着增删行列走（1.2.0），只有新式批注挡。
+                // 透视表跟着增删行列走；连着切片器、日程表、数据透视图的在下面挡。
+                // 备注（旧式）跟着增删行列走，只有新式批注挡。
                 if srels.iter().any(|r| r.kind == "threadedComment") {
                     rel_fixed.push(Fixed::Comments);
                 }
@@ -499,9 +502,14 @@ impl Xlsx {
                             if !rel_fixed.contains(&Fixed::FormControl) {
                                 rel_fixed.push(Fixed::FormControl);
                             }
-                        } else if has_comments && crate::objects::vml_kinds(&vml).is_none() {
-                            // 有备注时，读不懂的 VML 多半是备注的（页眉页脚的图片也用 VML，没有备注时不猜）
-                            odd = true;
+                        } else if crate::objects::vml_kinds(&vml).is_none() {
+                            // 有备注时，读不懂的 VML 多半是备注的；没有备注时页眉页脚的图片也用 VML，
+                            // 要表上 `legacyDrawing` 指着它才算（读格子时看，`scan`）
+                            if has_comments {
+                                odd = true;
+                            } else {
+                                odd_vml.push(r.id.clone());
+                            }
                         }
                     }
                 }
@@ -541,6 +549,7 @@ impl Xlsx {
                 info,
                 path,
                 rel_fixed,
+                odd_vml,
                 comments,
                 threaded,
                 link_rels,
@@ -688,6 +697,11 @@ impl Xlsx {
                 if !f.fixed.contains(x) {
                     f.fixed.push(*x);
                 }
+            }
+            if f.legacy.as_ref().is_some_and(|id| s.odd_vml.contains(id))
+                && !f.fixed.contains(&Fixed::OddNotes)
+            {
+                f.fixed.push(Fixed::OddNotes);
             }
         }
         Ok(out)
@@ -902,6 +916,9 @@ fn run<R: BufRead>(
                 }
                 if st.depth == 1 {
                     top_level(&mut st.frame, name);
+                    if name == "legacyDrawing" {
+                        st.frame.legacy = attr(&e, "id");
+                    }
                     if crate::objects::TAKEN.contains(&name) {
                         let e = e.into_owned();
                         let el = crate::xml::el::capture(r, &e).map_err(bad)?;
@@ -925,6 +942,9 @@ fn run<R: BufRead>(
                 let name = name.as_ref();
                 if st.depth == 1 {
                     top_level(&mut st.frame, name);
+                    if name == "legacyDrawing" {
+                        st.frame.legacy = attr(&e, "id");
+                    }
                     if crate::objects::TAKEN.contains(&name) {
                         st.frame.objects.take(&crate::xml::el::El::of(&e));
                     }

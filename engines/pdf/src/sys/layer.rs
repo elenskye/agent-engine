@@ -1,5 +1,5 @@
 //! PDFium 取的一页字和字形框（开了 `pdfium` 才有）：补连字的参照、PDFKit 读不出时的后备、
-//! 收紧偏高的行框（`decisions/0021`、`0022`）。另有在两份取字结果之间对位的工具。
+//! 收紧偏高的行框（`docs/decisions.md`「取字以 PDFKit 为准，开了 PDFium 只补连字、收紧中文框」）。另有在两份取字结果之间对位的工具。
 
 use std::ops::Range;
 
@@ -31,7 +31,7 @@ impl Layer {
                     .tight_bounds()
                     .ok()
                     .map(super::pdfium::rect)
-                    .filter(|rect| valid_rect(*rect))
+                    .filter(|rect| super::geometry::check(rect).is_ok())
             };
             glyphs.push((text.len(), bounds));
             text.push(ch);
@@ -102,14 +102,6 @@ fn union(a: Rect, b: Rect) -> Rect {
         width: (a.x + a.width).max(b.x + b.width) - x,
         height: (a.y + a.height).max(b.y + b.height) - y,
     }
-}
-
-pub(super) fn valid_rect(rect: Rect) -> bool {
-    [rect.x, rect.y, rect.width, rect.height]
-        .into_iter()
-        .all(f64::is_finite)
-        && rect.width > 0.0
-        && rect.height > 0.0
 }
 
 /// 对齐取字顺序相同、空白不同的两份文字。每对记录非空白字符的 UTF-8 开头。

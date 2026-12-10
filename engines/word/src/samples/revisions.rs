@@ -1,4 +1,4 @@
-//! 修订样本（1.2.0 第 9 期）：两个作者的插入、删除、替换（删接插）、拆成几块的插入、一对移动、段落标记的删除
+//! 修订样本：两个作者的插入、删除、替换（删接插）、拆成几块的插入、一对移动、段落标记的删除
 //! （两段要并）和插入、字的格式（加粗）、段落样式、表格里插入一行和删除一行、脚注里一处、夹着批注起止的删除、
 //! 和域相邻的插入、整个域被删掉。照 Word 自己写的样子（`w:id` 不重、带作者和日期）。全部为虚构内容。
 //!
@@ -6,17 +6,11 @@
 //! 5 插入「分成几块的插入」、6 移走、7 移到、8 段落标记（并段）、9 段落标记（分段）、10 加粗、11 样式、
 //! 12 插入的行、13 删除的行、14 删除「夹着批注」、15 插入「：」、16 删除（日期域）、17 脚注里插入「补充」。
 
-use super::{DECL, W_NS_DECL, r, sid, styles_xml};
+use super::{DECL, REL, REV_DATE, W_NS_DECL, para, r, sid, styles_xml, tc, who};
 use crate::package::Package;
 
 const A: &str = "林青";
 const B: &str = "周岚";
-const DATE: &str = "2026-12-01T09:00:00Z";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-fn who(id: u32, author: &str) -> String {
-    format!(r#"w:id="{id}" w:author="{author}" w:date="{DATE}""#)
-}
 
 fn ins(id: u32, author: &str, runs: &str) -> String {
     format!(r#"<w:ins {}>{runs}</w:ins>"#, who(id, author))
@@ -33,18 +27,6 @@ fn del(id: u32, author: &str, inner: &str) -> String {
     format!(r#"<w:del {}>{inner}</w:del>"#, who(id, author))
 }
 
-fn para(ppr: &str, body: &str) -> String {
-    if ppr.is_empty() {
-        format!("<w:p>{body}</w:p>")
-    } else {
-        format!("<w:p><w:pPr>{ppr}</w:pPr>{body}</w:p>")
-    }
-}
-
-fn cell(body: &str) -> String {
-    format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{body}</w:tc>"#)
-}
-
 fn body() -> String {
     let field_date = format!(
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText xml:space="preserve"> DATE </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
@@ -53,20 +35,20 @@ fn body() -> String {
     let rows = [
         format!(
             "<w:tr>{}{}</w:tr>",
-            cell(&para("", &r("甲"))),
-            cell(&para("", &r("乙")))
+            tc(3000, &para("", &r("甲"))),
+            tc(3000, &para("", &r("乙")))
         ),
         format!(
             r#"<w:tr><w:trPr><w:ins {}/></w:trPr>{}{}</w:tr>"#,
             who(120, B),
-            cell(&para("", &ins(121, B, &r("新行")))),
-            cell(&para("", &ins(122, B, &r("新"))))
+            tc(3000, &para("", &ins(121, B, &r("新行")))),
+            tc(3000, &para("", &ins(122, B, &r("新"))))
         ),
         format!(
             r#"<w:tr><w:trPr><w:del {}/></w:trPr>{}{}</w:tr>"#,
             who(130, A),
-            cell(&para("", &del(131, A, &del_runs("旧行")))),
-            cell(&para("", &del(132, A, &del_runs("旧"))))
+            tc(3000, &para("", &del(131, A, &del_runs("旧行")))),
+            tc(3000, &para("", &del(132, A, &del_runs("旧"))))
         ),
     ];
     [
@@ -243,7 +225,7 @@ pub fn build_revisions() -> Package {
     pkg.set(
         "word/comments.xml",
         format!(
-            r#"{DECL}<w:comments {W_NS_DECL}><w:comment w:id="0" w:author="{B}" w:initials="周" w:date="{DATE}"><w:p><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:annotationRef/></w:r>{}</w:p></w:comment></w:comments>"#,
+            r#"{DECL}<w:comments {W_NS_DECL}><w:comment w:id="0" w:author="{B}" w:initials="周" w:date="{REV_DATE}"><w:p><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:annotationRef/></w:r>{}</w:p></w:comment></w:comments>"#,
             sid::COMMENT_TEXT,
             sid::COMMENT_REF,
             r("这几个字要删吗？")

@@ -1,11 +1,11 @@
-//! 复制表带对象的核对（`docs/decisions/0017`「独立核对」）：自己读新旧两份，复制出来的表的每条关系和原表的一一对上
+//! 复制表带对象的核对（`docs/design.md` §9）：自己读新旧两份，复制出来的表的每条关系和原表的一一对上
 //! （同一个关系号、同一类）；图片、背景图共用原来的部件，别的都是新部件（包里原来没有、内容类型和原来的一样）。
 //! 各部件和原来的那份比，只差在自己算出来的地方：图表的 `c:f` 里原表换成新表（别的表不动）；表格对象的 `id`、名字
 //! 和计算列、汇总行里的表名；VML 的块号和图形编号。另查表格对象的名字整份不重、不像格子地址，`id` 整份不重，
 //! VML 用的块别的 VML 没用。复制出来的表的 `<cols>` 和原表一样（`verify/columns.rs`）。不调用写入器（`sheets::copy`）。
 
 use super::fail;
-use super::pkg::{Rel, Zip};
+use super::pkg::{Rel, Zip, owner_of};
 use super::sheets::canon;
 use super::structured::renamed_table;
 use crate::error::{Error, Result};
@@ -142,21 +142,6 @@ fn all_tables(z: &Zip<'_>) -> Result<Vec<(String, u32, String)>> {
         }
     }
     Ok(out)
-}
-
-/// `xl/worksheets/_rels/sheet1.xml.rels` → `xl/worksheets/sheet1.xml`。
-fn owner_of(rels: &str) -> String {
-    let (dir, file) = rels.rsplit_once('/').unwrap_or(("", rels));
-    let dir = dir
-        .strip_suffix("_rels")
-        .unwrap_or(dir)
-        .trim_end_matches('/');
-    let file = file.strip_suffix(".rels").unwrap_or(file);
-    if dir.is_empty() {
-        file.to_string()
-    } else {
-        format!("{dir}/{file}")
-    }
 }
 
 /// 定义的名称（小写）。

@@ -1,6 +1,6 @@
 //! 排版器与校验器的测试：只用代码生成的合成文档。
 //!
-//! 从 Pith docx-engine `tests/` 原样搬来（v0.4.0 Phase 2），只换了路径（`fixture` → `samples`）。
+//! 从 Pith docx-engine `tests/` 原样搬来，只换了路径（`fixture` → `samples`）。
 
 #![cfg(feature = "samples")]
 

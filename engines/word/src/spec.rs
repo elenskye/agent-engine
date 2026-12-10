@@ -1,6 +1,6 @@
 //! 排版规范（Formatting Spec）。Pith 的排版 Agent 从学校的要求文档提炼；样本见 `samples/spec/thesis-sample.json`。
 //!
-//! 从 Pith docx-engine 搬来（v0.4.0），字段和 JSON 格式不改，Pith 存下的规范照样能读；错误报 `Error::BadSpec`。
+//! 从 Pith docx-engine 搬来，字段和 JSON 格式不改，Pith 存下的规范照样能读；错误报 `Error::BadSpec`。
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ pub struct TextStyle {
     pub font_east_asia: Option<String>,
     pub size_pt: Option<f64>,
     pub bold: Option<bool>,
-    /// 斜体（v0.4 新加；不写时序列化也不出现，和 Pith 存下的规范一样）
+    /// 斜体（不写时序列化也不出现，和 Pith 存下的规范一样）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
     pub color: Option<String>,
@@ -39,7 +39,7 @@ pub struct HeadingStyle {
 }
 
 /// 目录各级的样子。旧写法 `{ ... }` 是 toc 1–3 一个样子（和 Pith 存下的规范一样）；
-/// v0.4 起能分级写 `[{ "level": 1, ... }, ...]`，只改写到的那几级。
+/// 也能分级写 `[{ "level": 1, ... }, ...]`，只改写到的那几级。
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum TocStyle {
@@ -211,7 +211,7 @@ pub fn same_font(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-// ---------- 结构类要求（v0.2 W4，`decisions/0019`）：要改文档结构才能满足的，不只是样式 ----------
+// ---------- 结构类要求（照 Pith 的决定）：要改文档结构才能满足的，不只是样式 ----------
 
 /// 页眉里代表「当前章名」的占位符（排成 STYLEREF 域，随所在页的一级标题变）
 pub const CHAPTER: &str = "{章名}";
@@ -331,19 +331,19 @@ pub struct Structure {
     pub tight_headings: Vec<u8>,
     /// 多少页及以上双面印制（只用来给「单面 / 双面」一个默认值，排版器不看它）
     pub duplex_from_pages: Option<u32>,
-    /// 目录：有目录的按现在的标题更新条目，没有的在计划指定的位置生成（v0.4 新加）
+    /// 目录：有目录的按现在的标题更新条目，没有的在计划指定的位置生成
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toc: Option<TocBuild>,
-    /// 单独一行的公式后面带「（3.5）」这类编号的段：公式居中、编号靠右（v0.4 新加）
+    /// 单独一行的公式后面带「（3.5）」这类编号的段：公式居中、编号靠右
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equation_numbers: Option<bool>,
-    /// 三线表里最后一行是合计行的，合计行上面加一条线（四线表；要和 `three_line_tables` 一起开；v0.4 新加）
+    /// 三线表里最后一行是合计行的，合计行上面加一条线（四线表；要和 `three_line_tables` 一起开）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub four_line_tables: Option<bool>,
-    /// 脚注和正文之间的分隔线（只改脚注部件里的分隔符；v0.4 新加）
+    /// 脚注和正文之间的分隔线（只改脚注部件里的分隔符）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footnote_separator: Option<FootnoteSeparator>,
-    /// 四线表合计线的粗细（磅；不写 0.75，和栏目线一样；要和 `four_line_tables` 一起写；1.2.0 新加）
+    /// 四线表合计线的粗细（磅；不写 0.75，和栏目线一样；要和 `four_line_tables` 一起写）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub four_line_rule_pt: Option<f64>,
 }
@@ -357,7 +357,7 @@ pub struct FootnoteSeparator {
     pub length_ratio: Option<f64>,
     pub width_pt: Option<f64>,
     /// 接续分隔线（脚注跨页时下一页的那条）也改：下边框、同样粗细、版心全宽（Word 默认的长度）。
-    /// 不写是改，`false` 不动（1.2.0 新加）
+    /// 不写是改，`false` 不动
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<bool>,
 }
@@ -447,10 +447,10 @@ pub struct Spec {
     /// 参考文献段落（内置样式 Bibliography，Zotero 书目也用它）
     pub bibliography: Option<TextStyle>,
     pub header_footer: Option<TextStyle>,
-    /// 目录各级（toc 1–9）：旧的写法一个样子管 toc 1–3；v0.4 起能分级写
+    /// 目录各级（toc 1–9）：旧的写法一个样子管 toc 1–3；也能分级写
     pub toc: Option<TocStyle>,
     pub code: Option<CodeStyle>,
-    /// 表注：紧跟表格（只隔着空段也算）、以「注：」「Note:」开头的段（新建样式 RL Table Note；v0.4 新加）
+    /// 表注：紧跟表格（只隔着空段也算）、以「注：」「Note:」开头的段（新建样式 RL Table Note）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_note: Option<TextStyle>,
     #[serde(default)]
@@ -462,7 +462,7 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Structure::is_empty")]
     pub structure: Structure,
     /// 「只检查」的中文摘要字数用哪种数法（`pith` 默认 / `word`，见 `checks::Method`）；排版不看它，
-    /// 调用方照规范数摘要时用（1.2.0 新加）
+    /// 调用方照规范数摘要时用
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abstract_zh_chars_method: Option<crate::checks::Method>,
 }

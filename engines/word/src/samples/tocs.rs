@@ -1,4 +1,4 @@
-//! 1.2.0 第 14 期目录的样本（`v14-tocs.docx`，`decisions/0029`）：一份文档里三个正文目录和一个图表目录。全部虚构。
+//! 目录的样本（`v14-tocs.docx`，`docs/decisions.md`「排版」）：一份文档里三个正文目录和一个图表目录。全部虚构。
 //!
 //! - 目录一（`TOC \o "1-3"`）：前面有「目录」标题段，条目是旧的；
 //! - 目录二（`TOC \o "1-2"`）：中间一条带分节符（`w:sectPr`，前面一节的页码是罗马数字），那一条链到「结果」；
@@ -8,11 +8,9 @@
 //! 标题带自动编号：一级「第%1章」中文数字、后面跟空格，二级「%1.%2」（`isLgl`，阿拉伯数字）、后面跟制表符，
 //! 三级「%1.%2.%3」后面什么都不跟；「参考文献」是一级标题但不编号（`numId` 0）。
 
-use super::{DECL, W_NS_DECL, esc, p, r, sid, styles_xml};
+use super::{DECL, RELS_NS, W_NS_DECL, esc, p, r, rel, sid, styles_xml};
 use crate::package::Package;
 
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const TABS: &str = r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8296"/></w:tabs>"#;
 
 fn begin(code: &str) -> String {
@@ -126,24 +124,21 @@ pub fn build_tocs() -> Package {
         )
         .into_bytes(),
     );
-    let rel = |id: &str, ty: &str, target: &str| {
-        format!(r#"<Relationship Id="{id}" Type="{REL}/{ty}" Target="{target}"/>"#)
-    };
     pkg.set(
         "_rels/.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}</Relationships>"#,
-            rel("rId1", "officeDocument", "word/document.xml")
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}</Relationships>"#,
+            rel("rId1", "officeDocument", "word/document.xml", false)
         )
         .into_bytes(),
     );
     pkg.set(
         "word/_rels/document.xml.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}{}{}</Relationships>"#,
-            rel("rIdStyles", "styles", "styles.xml"),
-            rel("rIdSettings", "settings", "settings.xml"),
-            rel("rIdNumbering", "numbering", "numbering.xml"),
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}{}{}</Relationships>"#,
+            rel("rIdStyles", "styles", "styles.xml", false),
+            rel("rIdSettings", "settings", "settings.xml", false),
+            rel("rIdNumbering", "numbering", "numbering.xml", false),
         )
         .into_bytes(),
     );

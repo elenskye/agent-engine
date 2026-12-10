@@ -1,8 +1,8 @@
 //! 「只检查、不改」的项目：由这里的确定性代码统计（字数、个数、编号形式），不由模型数。
 //! 找不到要统计的地方（比如文档里没有「摘要」标题）时结果是「没找到」，交给人工核对，不猜。
 //!
-//! 从 Pith docx-engine 搬来（v0.4.0），行为不变。全文字数（v0.4 新加）另有和 Word 一字不差的算法：
-//! `run_in`（`wordcount`，Phase 7，`docs/decisions/0010`）。
+//! 从 Pith docx-engine 搬来，行为不变。全文字数另有和 Word 一字不差的算法：
+//! `run_in`（`wordcount`，`docs/decisions.md`「字数」）。
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ pub enum Kind {
     ReferencesCount,
     /// 图、表编号是否按章（图 2.1）
     CaptionByChapter,
-    /// 全文字数（min–max）：正文和表格，按 Word「字数」的算法（v0.4 新加）
+    /// 全文字数（min–max）：正文和表格，按 Word「字数」的算法
     WordCount,
 }
 
@@ -39,7 +39,7 @@ impl Kind {
     }
 }
 
-/// 中文摘要字数的数法（1.2.0 新加，`docs/decisions/0030`）：`Pith` 照 Pith docx-engine 的 `word_count` 数纯文字
+/// 中文摘要字数的数法（`docs/decisions.md`「字数」）：`Pith` 照 Pith docx-engine 的 `word_count` 数纯文字
 /// （默认，排版报告和 Pith 一样）；`Word` 照 `wordcount`（Word「字数统计」的算法，连自动编号、看 run 上的东亚提示）
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -60,7 +60,8 @@ pub struct Outcome {
     pub detail: String,
 }
 
-fn squash(s: &str) -> String {
+/// 去掉所有空白
+pub(crate) fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
@@ -252,7 +253,7 @@ fn keywords(o: &Outline, min: Option<f64>, max: Option<f64>) -> Outcome {
 fn references(o: &Outline, min: Option<f64>) -> Outcome {
     let kind = Kind::ReferencesCount;
     // 先认参考文献样式（Pith、Zotero 的书目都用它），没有再按「参考文献」标题往后数。
-    // 表格、文本框里的不算：有的论文把表格文字设成参考文献样式（v0.4 修，Pith docx-engine 会把它们也数进去）
+    // 表格、文本框里的不算：有的论文把表格文字设成参考文献样式（Pith docx-engine 会把它们也数进去）
     let mut entries: Vec<&Para> = o
         .paragraphs
         .iter()

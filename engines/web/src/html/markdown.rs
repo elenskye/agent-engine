@@ -1,4 +1,4 @@
-//! 整理 `article` 模式转出来的 Markdown（Peck 的 `tidy_markdown` 加 Phase 3 的规则）。
+//! 整理 `article` 模式转出来的 Markdown（以 Peck 的 `tidy_markdown` 为底）。
 
 use regex::Regex;
 use std::sync::OnceLock;

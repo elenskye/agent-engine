@@ -146,7 +146,7 @@ fn adds_charts_next_to_the_data_with_caches_and_new_parts() {
     assert_eq!(
         refs(&listed[0]),
         [(
-            // 汉字表名照 Excel 不加引号（`0017`「表名的引号」）
+            // 汉字表名照 Excel 不加引号（`docs/decisions.md`「复制表和别的程序写的文件」）
             "数据!$B$1".into(),
             "数据!$A$2:$A$5".into(),
             "数据!$B$2:$B$5".into()

@@ -1,4 +1,4 @@
-//! LaTeX 写成 Word 公式（1.2.0 第 8 期，设计稿 §12.2）：`math::compile` 把 LaTeX 读成树、写成 OMML、照读的路读回来，
+//! LaTeX 写成 Word 公式（设计稿 §12.2）：`math::compile` 把 LaTeX 读成树、写成 OMML、照读的路读回来，
 //! 读回的记号和期望一样（比的是 `math::tokens`：空白不算）；写出的 OMML 换前缀、自己声明命名空间都解析得过；
 //! 坏输入报 `LatexError`，位置和命令名对；合成样本的每个公式反着写回去一样；随机拼的树写成 LaTeX 再读回来一样。
 #![cfg(feature = "samples")]
@@ -77,7 +77,7 @@ const BAD: &[(&str, usize, &str)] = &[
     (r"\xrightarrow[a]{f}", 0, r"\xrightarrow"),
     (r"\xleftarrow{}", 0, r"\xleftarrow"),
     (r"\begin{array}{c} 1 & 2 \end{array}", 0, "array"),
-    // 第 9 期审核 D：列格式里的竖线、编号里的 & / #
+    // 列格式里的竖线、编号里的 & / #
     (r"\begin{array}{l|r} a & b \end{array}", 15, "竖线"),
     (r"\begin{array}{|c|} a \end{array}", 14, "竖线"),
     (r"x \tag*{A\#B}", 9, "#"),
@@ -547,7 +547,6 @@ const SHAPES: &[(&str, &str)] = &[
         r"x \tag{1}",
         "eqArr(eqArrPr(maxDist=1 ctrl) e(r(wrPr t'x#') d(dPr(ctrl) e(r(wrPr t'1')))))",
     ),
-    // 1.2.0 第 9 期
     (
         r"\sin x",
         "func(funcPr(ctrl) fName(r(rPr(sty=p) wrPr t'sin')) e(r(wrPr t'x')))",
@@ -712,7 +711,7 @@ fn reads_word_written_shapes() {
     assert_ne!(math::tokens(r"\int f(x)dx"), math::tokens(r"\int{f(x)dx}"));
 }
 
-/// 第 9 期审核 D：函数名圆括号后的上下标、列格式没盖满、空的作用对象
+/// 函数名圆括号后的上下标、列格式没盖满、空的作用对象
 #[test]
 fn review_d_shapes_round_trip() {
     // M1：上下标挂在 `)` 上，不出底是空的上标

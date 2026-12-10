@@ -4,7 +4,7 @@
 //! 用 roxmltree 解析，与排版器（quick-xml 的可编辑树）分开；分节的数法与排版器、校验器一致：
 //! 分节符在段落属性里，属于该段所在的节。
 //!
-//! 从 Pith docx-engine 搬来（v0.2.0），结构和 JSON 字段不改，和 Pith 的对照逐字段一样（`tests/outline.rs`）。
+//! 从 Pith docx-engine 搬来，结构和 JSON 字段不改，和 Pith 的对照逐字段一样（`tests/outline.rs`）。
 
 use std::collections::BTreeMap;
 

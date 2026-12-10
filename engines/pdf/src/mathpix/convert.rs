@@ -1,5 +1,5 @@
 //! 转格式：把 Mathpix Markdown 交给 `/v3/converter` 转成 Word、PDF、LaTeX、HTML 等，不重新识别。
-//! Mathpix 的价目表里没有这一项，当不收费：不报价、不问、不记账（`decisions/0024`）。
+//! Mathpix 的价目表里没有这一项，当不收费：不报价、不问、不记账（`docs/decisions.md`「Mathpix」）。
 //! MMD 里的图由 Mathpix 照链接去取，本机路径的图 App 先换成链接或拿掉。
 //! Mathpix 偶尔报某种格式转不出来，过一会儿同样的内容又能转：引擎隔 `Options::convert_retry_after` 把这几种再交一次
 //! （只一次；站主 2026-11-30 看过后台，转格式不扣费）。

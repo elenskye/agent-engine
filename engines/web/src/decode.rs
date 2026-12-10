@@ -1,5 +1,5 @@
 //! 编码识别：BOM → 合法的 UTF-8 → 声明的编码（HTTP 头 → 网页 meta / XML 声明）→ chardetng 探测。
-//! 选型见 `docs/decisions/0005-encoding-detection.md`。
+//! 选型见 `docs/decisions.md`「依赖」「取正文」。
 //!
 //! 合法的 UTF-8 排在声明前面（和 Pith 一样）：老站改成 UTF-8 后常留着 `charset=gb2312`，按声明解反而乱码；
 //! 而真正的 GBK、Big5 字节几乎不可能恰好是合法的 UTF-8。

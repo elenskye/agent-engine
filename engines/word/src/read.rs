@@ -41,7 +41,7 @@ pub struct Parts {
     /// 页眉和页脚
     pub headers: bool,
     pub comments: bool,
-    /// 修订一节（1.2.0 第 9 期）：跟着正文列，和脚注、批注一样
+    /// 修订一节：跟着正文列，和脚注、批注一样
     pub revisions: bool,
 }
 
@@ -170,7 +170,7 @@ pub struct Para {
     pub plain: String,
     /// 不能改的原因（整段不能改）
     pub fixed: Option<&'static str>,
-    /// 段里不能动的几处（v0.3 Phase 5）：引文、交叉引用、题注编号这类段内的域和内容控件，里面的字要原样留着，
+    /// 段里不能动的几处：引文、交叉引用、题注编号这类段内的域和内容控件，里面的字要原样留着，
     /// 别的字能改。整段不能改（`fixed`）时不列
     pub locked: Vec<Locked>,
     /// 不能整段删掉的原因
@@ -179,7 +179,7 @@ pub struct Para {
     pub has: Vec<String>,
     /// 兼容副本（`mc:Fallback` 里，Word 给旧版本留的同一份内容）：编号照算，列的时候跳过
     pub copy: bool,
-    /// 段里的公式读成的 LaTeX（v0.5，按先后；嵌入对象的公式不在这里，在 `has` 里写「公式（MathType 对象）」）
+    /// 段里的公式读成的 LaTeX（按先后；嵌入对象的公式不在这里，在 `has` 里写「公式（MathType 对象）」）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub math: Vec<String>,
     /// 批注的第一段：谁批的、批在哪一段哪几个字；有线程信息（`commentsExtended.xml`）的文档再带日期、已解决、
@@ -187,13 +187,13 @@ pub struct Para {
     pub about: Option<String>,
     /// 脚注、尾注、批注：在正文第几段（第一次引用、批注开头所在的段）；正文里没引用的是 None
     pub at: Option<usize>,
-    /// 批注：标了已解决（`commentsExtended.xml` 的 `w15:done="1"`；1.2.0 第 9 期）
+    /// 批注：标了已解决（`commentsExtended.xml` 的 `w15:done="1"`）
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resolved: bool,
-    /// 批注：是一条回复，回的是「批注 K」的 K（`w15:paraIdParent`；1.2.0 第 9 期）
+    /// 批注：是一条回复，回的是「批注 K」的 K（`w15:paraIdParent`）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<usize>,
-    /// 碰到这一段的修订（「修订 N」的 N，1.2.0 第 9 期）
+    /// 碰到这一段的修订（「修订 N」的 N）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub revisions: Vec<usize>,
     /// 段里插入（含移来）的字在哪：`word_find` 标注用
@@ -215,11 +215,11 @@ pub struct Inserted {
 /// 段里不能动的一处
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Locked {
-    /// 引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件、公式（1.2.0，行内公式）
+    /// 引文、交叉引用、题注编号、超链接、日期、插件的域、域、内容控件、公式（行内公式）
     pub kind: &'static str,
     /// 显示的字；公式是它的 LaTeX（`$…$`）
     pub text: String,
-    /// 公式在段里第几个字处（前面有几个字，按 `plain` 数；1.2.0）
+    /// 公式在段里第几个字处（前面有几个字，按 `plain` 数）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<usize>,
 }
@@ -231,7 +231,7 @@ pub struct Counts {
     pub comments: usize,
     /// 页眉页脚部件的个数
     pub headers: usize,
-    /// 修订几条（全文，1.2.0 第 9 期）
+    /// 修订几条（全文）
     #[serde(skip_serializing_if = "is_zero")]
     pub revisions: usize,
 }
@@ -595,14 +595,14 @@ struct FieldHere {
     whole: bool,
 }
 
-/// 整段不能改的域：结果由 Word 或 Zotero 整段刷新（站主 2026-11-30 定，`decisions/0006`）
+/// 整段不能改的域：结果由 Word 或 Zotero 整段刷新（站主 2026-11-30 定，`docs/decisions.md`「润色写回」）
 fn whole_kind(k: &str) -> bool {
     matches!(k, "域（目录）" | "域（参考文献表）" | "域（页码）")
 }
 
 /// 每段碰到的域：段里开始、结束的，和从前面的段开始、还没结束的（参考文献表、目录的结果常跨好几段）。
 /// 只有到了结果部分（`separate` 之后）的域才带进下一段；域代码在段末还没完的（坏了的域）不往下带。
-/// 段内的引文、交叉引用这类（v0.3 Phase 5）不再整段不能改，`whole` 为假；跨段的、目录、参考文献表、页码整段不能改。
+/// 段内的引文、交叉引用这类不再整段不能改，`whole` 为假；跨段的、目录、参考文献表、页码整段不能改。
 /// `ps` 是同一个部件里按文档顺序的段落。
 fn fields(ps: &[Node]) -> HashMap<NodeId, FieldHere> {
     let mut instr: Vec<String> = Vec::new();
@@ -683,7 +683,7 @@ fn plain_text(p: Node) -> String {
     list.into_iter().map(|(c, _)| c).collect()
 }
 
-/// 段里每个公式（`m:oMath`、`m:oMathPara`）前面有几个字：和 `chars` 取一样的字（1.2.0，行内公式的位置）
+/// 段里每个公式（`m:oMath`、`m:oMathPara`）前面有几个字：和 `chars` 取一样的字（行内公式的位置）
 pub(crate) fn math_spots(p: Node) -> Vec<usize> {
     fn walk(n: Node, count: &mut usize, out: &mut Vec<usize>) {
         for c in n.children().filter(|c| c.is_element()) {
@@ -813,7 +813,7 @@ fn paragraph(
             && matches!(d.tag_name().name(), "oMath" | "oMathPara")
     });
     let figure = has_w(&["drawing", "pict", "object"]);
-    // 公式：Word 自己的读成 LaTeX；嵌入对象（MathType 这类）读不出，单独列出来、不算图片（v0.5）
+    // 公式：Word 自己的读成 LaTeX；嵌入对象（MathType 这类）读不出，单独列出来、不算图片
     let formulas = crate::math::own(p);
     let mut math_latex: Vec<String> = Vec::new();
     let mut ole: Vec<&'static str> = Vec::new();
@@ -867,7 +867,7 @@ fn paragraph(
         push(revision_label(&revs));
     }
 
-    // 有字又有行内公式的段（1.2.0）：公式当成段里不能动的一处，别的字能改。独立公式（`m:oMathPara`、单独成段、
+    // 有字又有行内公式的段：公式当成段里不能动的一处，别的字能改。独立公式（`m:oMathPara`、单独成段、
     // 带编号的排法）、嵌入对象、公式不直接在段落下、段里本来就有 `$` 的，照旧整段不能改
     let spots = if math { math_spots(p) } else { Vec::new() };
     let inline_math = math
@@ -1017,7 +1017,7 @@ fn paragraph(
     }
 }
 
-/// 批注的线程（`commentsExtended.xml`，1.2.0 第 9 期）：每条批注（按在 comments.xml 里的先后）回的是哪一条、
+/// 批注的线程（`commentsExtended.xml`）：每条批注（按在 comments.xml 里的先后）回的是哪一条、
 /// 标没标已解决。几个部件靠批注最后一段的 `w14:paraId` 连上
 struct Threads {
     parent: Vec<Option<usize>>,
@@ -1840,7 +1840,7 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
         m.push(a.clone());
     }
     // 不能动的几处，按种类：「引文不能改：（Campbell 等，1954）、（Niemi 等，1991）」
-    // 行内公式（1.2.0）上面的「公式 `$…$`」已经列了，不再列一遍
+    // 行内公式上面的「公式 `$…$`」已经列了，不再列一遍
     let mut kinds: Vec<&str> = Vec::new();
     for l in p.locked.iter().filter(|l| l.kind != "公式") {
         if !kinds.contains(&l.kind) {
@@ -1889,7 +1889,7 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
     m
 }
 
-/// 段说明里的公式：「公式 `$x^{2}$`」；长的截断，提示用 word_math（v0.5）
+/// 段说明里的公式：「公式 `$x^{2}$`」；长的截断，提示用 word_math
 fn math_note(list: &[String]) -> String {
     const ONE: usize = 80;
     const ALL: usize = 200;

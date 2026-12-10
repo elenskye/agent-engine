@@ -83,7 +83,7 @@ pub struct Meta {
     pub publisher: Option<String>,
     pub date: Option<String>,
     pub identifier: Option<String>,
-    /// 书的全部标识（EPUB：OPF 里每个 `dc:identifier` 原样、按出现的顺序，ISBN、UUID、豆瓣号都在这里，v0.4.0）。
+    /// 书的全部标识（EPUB：OPF 里每个 `dc:identifier` 原样、按出现的顺序，ISBN、UUID、豆瓣号都在这里）。
     /// `identifier` 是 `unique-identifier` 指的那一个。别的格式是空的。
     pub identifiers: Vec<String>,
     /// 文字的编码；EPUB、RTF 是 `None`（容器或系统自己管）。
@@ -106,7 +106,7 @@ pub struct Meta {
     pub warnings: Vec<String>,
 }
 
-/// 编码（`Encoding`、`DetectedBy`、`Newline`）v0.3 起是 engine-core 的（feature `encoding`），JSON 和 v0.2 一样。
+/// 编码（`Encoding`、`DetectedBy`、`Newline`）是 engine-core 的（feature `encoding`），JSON 和搬过去之前一样。
 pub use engine_core::encoding::{DetectedBy, Encoding, Newline};
 
 /// Markdown 开头的 front matter。
@@ -185,13 +185,13 @@ pub struct Unit {
     /// 段落的稳定编号：按这个单元自己的字算的 8 个字母数字（engine-core 的 `stable_id`），
     /// 文件别处改了、重读以后不变；一份文件里同样的字照先后加 `-2`、`-3`。`open`、`from_bytes` 读完填上。
     pub key: String,
-    /// EPUB 的图（`<img>`，v0.4.0）：在 `text` 里的位置、压缩包里的路径、`alt`。只有图、没有字的块，图记在下一个单元的开头
+    /// EPUB 的图（`<img>`）：在 `text` 里的位置、压缩包里的路径、`alt`。只有图、没有字的块，图记在下一个单元的开头
     /// （常是图注）；一份正文末尾的记在最后一个单元的末尾。取图的字节用 [`crate::epub_entry`]。别的格式是空的
     /// （Markdown 的图在 `links` 里）。
     pub images: Vec<ImageRef>,
 }
 
-/// 单元里的一张图（v0.4.0）。
+/// 单元里的一张图。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImageRef {
     /// 在 `text` 里的字节位置。

@@ -38,7 +38,7 @@ pub(super) fn article_of(
     Ok(article)
 }
 
-/// 抓到的网页 → 正文（`crate::pages::read_page`）：网页太薄先换网站的 Markdown 版（v0.5 Phase 4），还薄再渲染（Phase 5）；
+/// 抓到的网页 → 正文（`crate::pages::read_page`）：网页太薄先换网站的 Markdown 版，还薄再渲染；
 /// 挡程序的验证页交 `bot_check`；正文为空交 `no_article`，试过渲染没成的交 `render_failed`。
 pub(super) fn fetched_article(
     web: &Web,
@@ -66,7 +66,7 @@ pub(super) fn fetched_article(
     Ok((article, rendering))
 }
 
-/// 整篇正文写成 `data.article`（`Web::app_article`，v0.6）：App 自己存网页、切块、引用回跳用。
+/// 整篇正文写成 `data.article`（`Web::app_article`）：App 自己存网页、切块、引用回跳用。
 pub(super) fn article_json(a: &Article) -> Value {
     let mut v = json!({
         "kind": a.kind.key(),
@@ -234,7 +234,7 @@ pub(super) fn render(
     render_as(article, url, head, mode, &Shape::of(args)?, args, more)
 }
 
-/// 照 `shape` 交正文：给了 `focus` 就只交挑出的几段（`decisions/0010`），不然从 `offset` 起交 `max_chars` 字。
+/// 照 `shape` 交正文：给了 `focus` 就只交挑出的几段（`docs/design.md` §10），不然从 `offset` 起交 `max_chars` 字。
 pub(super) fn render_as(
     article: &Article,
     url: Option<&str>,
@@ -662,7 +662,7 @@ const SHOW_AUTHORS: usize = 10;
 /// 列几个机构。
 const SHOW_AFFILIATIONS: usize = 5;
 
-/// 文献信息给模型的几行（`decisions/0008`）：作者和机构、刊物、编号、PDF、关键词。摘要不重复（正文里有），
+/// 文献信息给模型的几行（`docs/design.md` §4）：作者和机构、刊物、编号、PDF、关键词。摘要不重复（正文里有），
 /// 发表日期和上面「日期」一样时也不重复（`shown_date`）。
 fn paper_lines(p: &crate::Paper, shown_date: Option<&str>) -> Vec<String> {
     let mut lines = vec!["文献：".to_string()];

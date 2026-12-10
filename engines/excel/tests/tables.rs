@@ -360,7 +360,7 @@ fn what_tables_refuse() {
         why.contains("删光了表格对象「明细」（A1:D5）的数据行"),
         "{why}"
     );
-    // 1.2.0 第 4 期起表格里能增删列（0015）：被计算列用着的列、删光所有列照旧拒绝。
+    // 表格里能增删列（`docs/decisions.md`「表格对象和透视表」）：被计算列用着的列、删光所有列照旧拒绝。
     let why = refused(Edit {
         delete_cols: vec![DeleteCols {
             sheet: "明细".into(),
@@ -432,7 +432,7 @@ fn columns_outside_the_table_move_it() {
             ..Edit::default()
         },
     );
-    // 紧挨着最后一列右边加的扩进表格（0015）
+    // 紧挨着最后一列右边加的扩进表格（`docs/design.md` §8.6）
     assert_eq!(area_of(&right, "明细"), "A1:E5");
     assert!(part(&right, "xl/tables/table1.xml").contains("name=\"备注\""));
     let gone = written(
@@ -453,7 +453,7 @@ fn pivots_follow_rows_and_columns() {
     let source = samples::pivot_xlsx();
     let cache = "xl/pivotCache/pivotCacheDefinition1.xml";
     let pivot = "xl/pivotTables/pivotTable1.xml";
-    // 数据源写成表格对象名：表格扩进新行，缓存设成打开时刷新（0015）
+    // 数据源写成表格对象名：表格扩进新行，缓存设成打开时刷新（`docs/design.md` §8.6）
     let out = run(
         &source,
         Edit {

@@ -1,4 +1,4 @@
-//! 题注、书签、交叉引用、超链接（1.2.0 第 12 期，`decisions/0025`）：`refs::apply` 在合成样本上的每种改动。
+//! 题注、书签、交叉引用、超链接（`docs/decisions.md`「脚注和域」）：`refs::apply` 在合成样本上的每种改动。
 //! 样本 `build_refs`（段落编号见它的说明）：图片 1 + 图题「图 1」（SEQ，`_Ref300`，第 5 段 REF 指它）、表题「表 1」（SEQ）+
 //! 表格 1、没表题的表格 2、图片 2 + 手写图题「图 2」、没图题的图片 3、书签「重点」（第 15 段）、脚注 1、2（第 18 段
 //! NOTEREF 指脚注 2）、超链接 1（网址，第 2 段）、超链接 2（书签「重点」，第 19 段）。
@@ -208,22 +208,58 @@ fn cross_refs_to_captions_in_every_show() {
     assert!(out.warnings.iter().any(|w| w.contains("F9")));
 }
 
-/// 同一批里先加题注再引用它：引用这一项不做，报错说分两次调；题注照加
+/// 同一批里先加题注再引用它：一次做完。新题注的「标签+编号」外包隐藏书签，引用的 `REF` 指它，重算以后的字对；
+/// 两处引用同一个新题注的同一段字共用一个书签；引用写在 add_caption 前面的不做，说清要写在后面
 #[test]
-fn cross_ref_to_a_caption_added_in_the_same_batch_says_two_calls() {
+fn cross_ref_to_a_caption_added_in_the_same_batch() {
     let doc = refs_doc();
     let out = run(
         &doc,
         json!([
             {"op": "add_caption", "table": 2, "title": "第二张表"},
-            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 2"}}
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "after": "结尾", "to": {"caption": "表 2"}},
+            {"op": "add_cross_ref", "para": 5, "starts_with": "如图", "to": {"caption": "表 2"}, "show": "number"},
+            {"op": "add_cross_ref", "para": 18, "starts_with": "见脚注", "to": {"caption": "表 2"}}
+        ]),
+    );
+    let new = ok(&out);
+    let r = read(&new);
+    assert_eq!(para(&r, 10), "表 2 第二张表");
+    assert_eq!(para(&r, 26), "结尾表 2的一段。");
+    assert_eq!(para(&r, 5), "如图 1所示，结构很简单。2");
+    assert_eq!(para(&r, 19), "见脚注 2。表 2");
+    // 新题注那一段：书签包着「表 2」和「2」，两处「表 2」的引用共用一个
+    let xml = part(&new, "word/document.xml");
+    let caption = xml
+        .split("</w:p>")
+        .find(|p| p.contains("第二张表"))
+        .unwrap()
+        .to_string();
+    let names: Vec<&str> = caption
+        .split(r#"w:bookmarkStart "#)
+        .skip(1)
+        .filter_map(|s| s.split(r#"w:name=""#).nth(1)?.split('"').next())
+        .collect();
+    assert_eq!(names.len(), 2, "{caption}");
+    assert!(names.iter().all(|n| n.starts_with("_Ref")), "{names:?}");
+    for (n, times) in [(names[0], 2), (names[1], 1)] {
+        assert_eq!(xml.matches(&format!("REF {n} ")).count(), times, "{n}");
+    }
+    // 引用写在加题注前面：这一项不做，题注照加
+    let out = run(
+        &doc,
+        json!([
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 2"}},
+            {"op": "add_caption", "table": 2, "title": "第二张表"}
         ]),
     );
     assert!(!out.bytes.is_empty());
     assert_eq!(out.rejected.len(), 1, "{:#?}", out.rejected);
-    assert_eq!(out.rejected[0].op, 1);
+    assert_eq!(out.rejected[0].op, 0);
     assert!(
-        out.rejected[0].why.contains("分两次调"),
+        out.rejected[0]
+            .why
+            .contains("写在引用它的 add_cross_ref 前面"),
         "{}",
         out.rejected[0].why
     );

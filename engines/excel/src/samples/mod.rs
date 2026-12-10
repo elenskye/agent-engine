@@ -1,4 +1,4 @@
-//! 代码生成的样本（feature `samples`，设计稿 §9）。测试、旧代码对照、`examples/excel_samples` 都从这里取。
+//! 代码生成的样本（feature `samples`，设计稿 §11）。测试、旧代码对照、`examples/excel_samples` 都从这里取。
 //!
 //! 改了这里的样本，要重存对照（`ENGINE_EXCEL_BLESS=1 cargo test --features samples --test baseline`），
 //! 标了 `to_excel` 的还要重转固定样本（`scripts/fixed-samples.sh`，见 `samples/README.md`）。

@@ -1,8 +1,8 @@
-//! Pomelo「见字如面」的 Markdown 写法（`docs/design.md` §3.7，`decisions/0009`）：标签、柚子链接、Bear 的行内记号、提示框。
+//! Pomelo「见字如面」的 Markdown 写法（`docs/design.md` §3.7，`docs/decisions.md`「Pomelo 的 Markdown 写法」）：标签、柚子链接、Bear 的行内记号、提示框。
 //!
 //! 规则照抄 Pomelo：标签照 `modules/tags.rs` 的 `tokens`，柚子链接照 `modules/links.rs` 的 `found_in`、`target_of`、`shown`，
 //! 高亮、下划线、图标、折叠记号、提示框照 `src/modules/articles/bear.ts`。哪里是代码由调用方用 pulldown-cmark 定
-//! （Pomelo 按行认围栏和反引号，差别见 `docs/compare-markdown.md`），这里只拿到代码已经涂掉的文字。
+//! （Pomelo 按行认围栏和反引号，差别见 `docs/decisions.md`「Pomelo 的 Markdown 写法」），这里只拿到代码已经涂掉的文字。
 
 use std::ops::Range;
 

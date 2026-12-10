@@ -1,4 +1,4 @@
-//! 1.2.0 第 9 期几样合起来：`word_edit` 写成修订 → `word_read` 列出来 → `word_revise` 接受、拒绝；写成修订的文档上
+//! 批注、修订几样合起来：`word_edit` 写成修订 → `word_read` 列出来 → `word_revise` 接受、拒绝；写成修订的文档上
 //! 加批注；带行内公式的段写成修订。各模块自己的测试在 `edit_track.rs`、`revisions.rs`、`comments.rs`、`edit_math.rs`。
 
 #![cfg(feature = "samples")]

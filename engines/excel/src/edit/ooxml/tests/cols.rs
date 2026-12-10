@@ -387,7 +387,7 @@ fn columns_are_refused_where_they_would_go_wrong() {
         })
         .contains("所在列也在删除清单中")
     );
-    // 同一张表一批里既加行又删列：新行的值落在要删的列上拒绝（0017）
+    // 同一张表一批里既加行又删列：新行的值落在要删的列上拒绝（`docs/decisions.md`「改与建」）
     let both = refused(Edit {
         add_rows: vec![crate::edit::AddRows {
             sheet: "表".into(),
@@ -554,7 +554,7 @@ fn preview_and_write_agree_for_columns() {
 
 #[test]
 fn rows_and_columns_move_together_in_one_batch() {
-    // 0017：同一张表一批里既加行又加列。新行的值照改之前的列排，新列在新行里空着；合计两个方向都扩。
+    // 同一张表一批里既加行又加列（`docs/decisions.md`「改与建」）。新行的值照改之前的列排，新列在新行里空着；合计两个方向都扩。
     let data = months();
     let out = written(
         &data,

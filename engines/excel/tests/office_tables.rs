@@ -1,9 +1,9 @@
-//! 表格对象和透视表的真 Excel 验收（`0015`「Excel 验收」）。要装着 Excel，标 `#[ignore]`，串行跑，跑之前问站主：
+//! 表格对象和透视表的真 Excel 验收（`docs/decisions.md`「表格对象和透视表」）。要装着 Excel，标 `#[ignore]`，串行跑，跑之前问站主：
 //! `cargo test -p engine-excel --features samples --test office_tables -- --ignored --test-threads=1`
 //!
 //! 只交 `excel_create` 新建的表（和 Excel 存过的 `samples/fixed/`）：代码拼的样本 Excel 要修复，修复框会弹在
 //! 用户的屏幕上。跑的时候看着屏幕：每一步 Excel 打开都不该弹修复框；弹了就是这一步的写法 Excel 不认，
-//! 记进 `docs/design.md` §7.7。中间文件放 `samples/out/office-tables/`。
+//! 记进 `docs/design.md` §8.6。中间文件放 `samples/out/office-tables/`。
 
 #![cfg(all(target_os = "macos", feature = "samples"))]
 

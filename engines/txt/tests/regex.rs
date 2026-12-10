@@ -1,4 +1,4 @@
-//! 按正则找（`txt_find` 的 `regex`，1.2.0，`decisions/0012`）：比原文（不归一化），`^`、`$` 按行，Markdown 比原文的记号。
+//! 按正则找（`txt_find` 的 `regex`，`docs/decisions.md`「正则在原样的文字上找」）：比原文（不归一化），`^`、`$` 按行，Markdown 比原文的记号。
 
 use engine_txt::testing::{Span, find};
 use engine_txt::{Cancel, Document, Error, Match, Options, Query, from_bytes};

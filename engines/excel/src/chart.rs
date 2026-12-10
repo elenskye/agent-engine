@@ -3,8 +3,8 @@
 //! 概况（`excel_outline`）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：
 //! `model` 读图，`build` 写新图的 XML，`combo` 组合图的分组和坐标轴，`style` 样子，`apply` 规划和写出；
 //! drawing、锚点、关系在 `crate::drawing`，小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用
-//! 这里的函数）。增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §7.3、§7.8，
-//! `docs/decisions/0012`、`0016`。
+//! 这里的函数）。增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §8.4，
+//! `docs/decisions.md`「图表」。
 
 mod apply;
 mod build;
@@ -175,7 +175,7 @@ pub struct ChartRequest {
 }
 
 impl ChartRequest {
-    /// 一项改动都没给（1.1 里这是列出，1.2.0 起列出归 `excel_outline`）。
+    /// 一项改动都没给（列出归 `excel_outline`）。
     pub fn is_listing(&self) -> bool {
         self.add.is_empty() && self.edit.is_empty() && self.delete.is_empty()
     }

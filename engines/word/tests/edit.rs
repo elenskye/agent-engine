@@ -1,4 +1,4 @@
-//! 润色写回（v0.3 Phase 4，设计稿 §5）：样本里每一段原样写回，文件逐字节一样；随机改几处字，只有点名的段变了，
+//! 润色写回（设计稿 §5）：样本里每一段原样写回，文件逐字节一样；随机改几处字，只有点名的段变了，
 //! 别的部件逐字节不变；几种不能改、对不上的情况说得出原因。Pomelo 的用例逐字节一样见 `tests/edit_baseline.rs`。
 //!
 //! 真实副本（本机、默认不跑）也跑同样的两样：
@@ -17,6 +17,7 @@ use engine_word::package::Package;
 use engine_word::read::{Container, ListKind, Parts, ReadOptions, View};
 use engine_word::samples;
 
+mod common;
 mod fields;
 use fields::fields_and_controls;
 
@@ -79,7 +80,7 @@ fn sample_files() -> Vec<(String, Vec<u8>)> {
 /// 每一段（能改的）照读出来的原样写回：一处都不改，文件的每个部件逐字节一样
 fn round_trip(name: &str, bytes: &[u8]) -> Result<usize, String> {
     let r = all(bytes);
-    // 正文、脚注尾注、页眉页脚（批注在 v0.5）
+    // 正文、脚注尾注、页眉页脚（批注里的段不能改）
     let edits: Vec<Edit> = r
         .paras
         .iter()
@@ -334,13 +335,11 @@ fn tiny(body: &str) -> Vec<u8> {
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body>{body}<w:sectPr/></w:body></w:document>"#
     );
-    let ct = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
-    let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
     let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, text) in [
-        ("[Content_Types].xml", ct),
-        ("_rels/.rels", rels),
+        ("[Content_Types].xml", common::MIN_CT),
+        ("_rels/.rels", common::MIN_RELS),
         ("word/_rels/document.xml.rels", doc_rels),
         ("word/document.xml", document.as_str()),
         ("word/styles.xml", styles.as_str()),

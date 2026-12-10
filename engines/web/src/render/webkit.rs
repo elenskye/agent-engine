@@ -1,4 +1,4 @@
-//! WebKit 渲染器（feature `render`，只在 Mac 上，`docs/decisions/0009`）：`sandbox-exec` 里的 `osascript -l JavaScript`
+//! WebKit 渲染器（feature `render`，只在 Mac 上，`docs/decisions.md`「渲染」）：`sandbox-exec` 里的 `osascript -l JavaScript`
 //! 跑 `web_render.js`，开离屏的 WKWebView。
 //!
 //! - 一次一个子进程（几个线程同时要渲染就排队），每次新开；取消、超时就杀子进程。不在引擎进程里开 WebKit。

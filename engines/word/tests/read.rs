@@ -340,7 +340,7 @@ fn fields_are_named_and_followed_across_paragraphs() {
     assert_eq!(
         fixed,
         vec![
-            // 段内的引文：不再整段不能改（v0.3 Phase 5），引文的字列在 locked 里
+            // 段内的引文：不再整段不能改，引文的字列在 locked 里
             None,
             Some("域（参考文献表）"),
             Some("域（参考文献表）"),
@@ -511,7 +511,7 @@ mod on_samples {
                 Some("修订")
             )
         );
-        // 有字又有行内公式的段（1.2.0）：段能改，引文和公式不能动；公式在给模型的字里写成 `$…$`，纯文字里没有
+        // 有字又有行内公式的段：段能改，引文和公式不能动；公式在给模型的字里写成 `$…$`，纯文字里没有
         let review = find(&r, "已有综述");
         assert_eq!(review.fixed, None);
         assert_eq!(

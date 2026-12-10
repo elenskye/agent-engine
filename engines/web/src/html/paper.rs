@@ -1,4 +1,4 @@
-//! 文献信息（`docs/decisions/0008`）：`citation_*`（Highwire Press，Google Scholar 收录用的那套）为主，
+//! 文献信息（`docs/design.md` §4）：`citation_*`（Highwire Press，Google Scholar 收录用的那套）为主，
 //! PRISM、Dublin Core 补没写的。只读 `<meta>`，照原样（去掉标签和多余空白），不猜、不补。
 
 use crate::{Author, Paper, PaperId};

@@ -1,4 +1,4 @@
-//! 表上的对象（1.2.0 第 3 期）：概况列条件格式、数据验证、备注、超链接、筛选和定义的名称（样本 `objects.xlsx`）。
+//! 表上的对象：概况列条件格式、数据验证、备注、超链接、筛选和定义的名称（样本 `objects.xlsx`）。
 #![cfg(feature = "samples")]
 
 use engine_excel::{Book, Fixed, Open, samples};
@@ -252,6 +252,94 @@ fn unreadable_notes_show_in_the_outline_as_the_edit_refuses() {
             refused.rejected.iter().any(|r| r.contains(label)),
             "{:?}",
             refused.rejected
+        );
+    }
+}
+
+#[test]
+fn unreadable_vml_without_notes_shows_in_the_outline_as_the_edit_refuses() {
+    // 「有批注」那张表去掉 comments 的关系，只留 legacyDrawing 指着的 VML，VML 不是规整的 XML
+    let base = samples::markers_xlsx();
+    let rels_part = {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&base)).unwrap();
+        let mut found = None;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            let mut t = String::new();
+            if f.name().unwrap().ends_with(".rels") {
+                f.read_to_string(&mut t).unwrap();
+                if t.contains("comments1.xml") {
+                    found = Some(f.name().unwrap().to_string());
+                }
+            }
+        }
+        found.unwrap()
+    };
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" Target=\"../drawings/vmlDrawing1.vml\"/></Relationships>";
+    let broken = "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\"><v:shape><br></v:shape></xml>";
+    let bad = with_parts(
+        &base,
+        &[
+            (rels_part.as_str(), rels),
+            ("xl/drawings/vmlDrawing1.vml", broken),
+        ],
+    );
+    let open = Open::new("markers.xlsx");
+    let book = Book::open(&bad, &open).unwrap();
+    let f = book.sheet("有批注").unwrap().fixed;
+    assert!(f.contains(&Fixed::OddNotes), "{f:?}");
+    let label = Fixed::OddNotes.label();
+    let text = book.outline_sheet("有批注").unwrap().text();
+    assert!(text.contains(label), "{text}");
+    let add = serde_json::from_value::<engine_excel::edit::Edit>(json!({
+        "add_rows": [{ "sheet": "有批注", "after": 1, "rows": [["新"]] }]
+    }))
+    .unwrap();
+    let refused = engine_excel::edit::edit(&bad, &open, &add).unwrap();
+    assert!(refused.bytes.is_none());
+    assert!(
+        refused.rejected.iter().any(|r| r.contains(label)),
+        "{:?}",
+        refused.rejected
+    );
+
+    // 表上没有 legacyDrawing 指着它（比如页眉页脚的 VML）：不标，改的一侧也不因它拒绝
+    // （这份样本的部件只有个壳，过不了写出后的核对，只看拒绝的原因）
+    let sheet_part = rels_part
+        .replace("_rels/", "")
+        .trim_end_matches(".rels")
+        .to_string();
+    let sheet_xml = {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bad)).unwrap();
+        let mut t = String::new();
+        zip.by_name(&sheet_part)
+            .unwrap()
+            .read_to_string(&mut t)
+            .unwrap();
+        t
+    };
+    let loose = with_parts(
+        &bad,
+        &[(
+            sheet_part.as_str(),
+            &sheet_xml.replace("<legacyDrawing r:id=\"rId2\"/>", ""),
+        )],
+    );
+    let book = Book::open(&loose, &open).unwrap();
+    assert!(
+        !book
+            .sheet("有批注")
+            .unwrap()
+            .fixed
+            .contains(&Fixed::OddNotes)
+    );
+    if let Ok(done) = engine_excel::edit::edit(&loose, &open, &add) {
+        assert!(
+            !done.rejected.iter().any(|r| r.contains(label)),
+            "{:?}",
+            done.rejected
         );
     }
 }

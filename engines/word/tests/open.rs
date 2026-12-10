@@ -1,10 +1,11 @@
 //! 打开：不是 docx、损坏、加了密码分开报；认格式。文件都是代码拼的。
 
+mod common;
+
+use common::{MIN_CT, MIN_RELS};
 use engine_word::package::Package;
 use engine_word::{Document, Error, Format, sniff};
 
-const CT: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
-const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 const DOC: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>你好</w:t></w:r></w:p></w:body></w:document>"#;
 
 fn zip_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
@@ -16,11 +17,7 @@ fn zip_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn docx(doc: &str) -> Vec<u8> {
-    zip_of(&[
-        ("[Content_Types].xml", CT.as_bytes()),
-        ("_rels/.rels", RELS.as_bytes()),
-        ("word/document.xml", doc.as_bytes()),
-    ])
+    common::docx_of(doc)
 }
 
 fn err(bytes: &[u8]) -> Error {
@@ -52,9 +49,9 @@ fn minimal_docx_opens() {
 
 #[test]
 fn main_part_follows_the_package_relationship() {
-    let rels = RELS.replace("word/document.xml", "/word/main.xml");
+    let rels = MIN_RELS.replace("word/document.xml", "/word/main.xml");
     let bytes = zip_of(&[
-        ("[Content_Types].xml", CT.as_bytes()),
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
         ("_rels/.rels", rels.as_bytes()),
         ("word/main.xml", DOC.as_bytes()),
     ]);
@@ -90,7 +87,7 @@ fn old_and_other_formats_are_named() {
         ("Metadata/Properties.plist", b"<x/>"),
     ]);
     let xlsx = zip_of(&[
-        ("[Content_Types].xml", CT.as_bytes()),
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
         ("xl/workbook.xml", b"<workbook/>"),
     ]);
     let xls = cfb(&["Workbook"]);
@@ -164,8 +161,8 @@ fn broken_main_part_is_damaged_and_named() {
         .map(|b| if b == 1 { 0xFF } else { b })
         .collect::<Vec<u8>>();
     let bytes = zip_of(&[
-        ("[Content_Types].xml", CT.as_bytes()),
-        ("_rels/.rels", RELS.as_bytes()),
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
+        ("_rels/.rels", MIN_RELS.as_bytes()),
         ("word/document.xml", &not_utf8),
     ]);
     let e = err(&bytes);
@@ -178,8 +175,8 @@ fn broken_main_part_is_damaged_and_named() {
 #[test]
 fn missing_parts_are_damaged() {
     let no_main = zip_of(&[
-        ("[Content_Types].xml", CT.as_bytes()),
-        ("_rels/.rels", RELS.as_bytes()),
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
+        ("_rels/.rels", MIN_RELS.as_bytes()),
         ("word/styles.xml", b"<x/>"),
     ]);
     let e = err(&no_main);
@@ -187,7 +184,7 @@ fn missing_parts_are_damaged() {
     assert_eq!(e.kind(), "damaged");
 
     let no_types = zip_of(&[
-        ("_rels/.rels", RELS.as_bytes()),
+        ("_rels/.rels", MIN_RELS.as_bytes()),
         ("word/document.xml", DOC.as_bytes()),
     ]);
     assert_eq!(err(&no_types), Error::Missing("[Content_Types].xml".into()));
@@ -214,12 +211,12 @@ fn strict_open_xml_is_unsupported() {
     assert_eq!(e.kind(), "unsupported");
     assert!(e.to_string().contains("Strict Open XML"));
 
-    let strict_rels = RELS.replace(
+    let strict_rels = MIN_RELS.replace(
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
         "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
     );
     let bytes = zip_of(&[
-        ("[Content_Types].xml", CT.as_bytes()),
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
         ("_rels/.rels", strict_rels.as_bytes()),
         ("word/document.xml", strict_doc.as_bytes()),
     ]);

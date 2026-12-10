@@ -1,4 +1,4 @@
-//! 生成里的公式（1.2.0 第 8 期，设计稿 §3、§12.2）：中性文档的 `math` 块和行内、Markdown 的 `$…$`、`$$…$$`
+//! 生成里的公式（设计稿 §3、§12.2）：中性文档的 `math` 块和行内、Markdown 的 `$…$`、`$$…$$`
 //! 写成 Word 公式，`math::list` 读回来对得上；带编号的用 Word 自己的编号写法（公式里 `#` 后面）；Markdown 里写不成的
 //! 留成字加提醒，`doc` 里写不成的报 `bad_latex`；不是公式的美元号照旧是字。
 
@@ -174,7 +174,7 @@ fn numbered_formula_is_words_own() {
         let list = formulas(&c.bytes);
         assert!(list[0].display);
         assert_eq!(list[0].number.as_deref(), Some(number));
-        // v0.4 的排法认不出这种（第 14 期再认）
+        // 按字认编号（`equations::number_of`）认不出这种
         let tree = roxmltree::Document::parse(&xml).unwrap();
         let p = tree
             .descendants()
@@ -238,7 +238,7 @@ fn tag_star_and_odd_tags() {
             _ => panic!("{b:?}"),
         })
         .collect();
-    // \tag*{X} 原样；v0.4 认不出的编号留在公式里（Word 自己的编号）
+    // \tag*{X} 原样；排版认不出的编号留在公式里（Word 自己的编号）
     assert_eq!(nums, [Some("(A.1)"), None]);
     let c = make(&doc);
     let list = formulas(&c.bytes);

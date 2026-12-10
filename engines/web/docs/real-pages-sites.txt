@@ -1,5 +1,5 @@
-# v0.4 真实页的网址（只存网址；快照放 local/pages/sites/，不进 Git）。
-# 用法：mkdir -p local/pages/sites && cp docs/real-pages-sites.txt local/pages/sites/urls.txt && ./scripts/snapshot.sh local/pages/sites/urls.txt && cargo run --release --example pages -- local/pages/sites
+# 站点规则的真实页网址（只存网址；快照放仓库根的 local/web/pages/sites/，不进 Git）。
+# 用法（在 engines/web 里）：mkdir -p ../../local/web/pages/sites && cp docs/real-pages-sites.txt ../../local/web/pages/sites/urls.txt && ./scripts/snapshot.sh ../../local/web/pages/sites/urls.txt && cargo run --release --example pages -- ../../local/web/pages/sites
 # 行的顺序就是快照的编号，只往后加，不删不挪（挡程序的也留着）。
 # 文献页：arXiv
 https://arxiv.org/abs/1706.03762

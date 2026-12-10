@@ -1,4 +1,4 @@
-//! 清稿（1.2.0 第 10 期，`word_clean`）：脏样本（`samples::build_dirty`）和修订样本，各项单开单关、拒绝、不动、
+//! 清稿（`word_clean`）：脏样本（`samples::build_dirty`）和修订样本，各项单开单关、拒绝、不动、
 //! 只核对、本来就干净、全关；读回断言；改坏新文件，核对要查得出。
 
 #![cfg(feature = "samples")]

@@ -109,7 +109,7 @@ pub fn numbers(pkg: &Package, main: &str, parts: &BTreeMap<NoteKind, String>) ->
                 .as_ref()
                 .and_then(|t| t.root_element().children().find(|c| is_w(c, kind.pr()))),
         );
-        // Word 只认分节里写的编号格式：`settings.xml` 里的 `numFmt` 不管（借 Word 实测，`decisions/0023`）
+        // Word 只认分节里写的编号格式：`settings.xml` 里的 `numFmt` 不管（借 Word 实测，`docs/decisions.md`「脚注和域」）
         base.fmt = default_fmt.into();
         let spots = ref_spots(&tree, kind);
         let mut shown = Shown {

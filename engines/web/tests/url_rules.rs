@@ -1,4 +1,4 @@
-//! v0.5 Phase 4：网址的规矩（`docs/decisions/0011`）：出现过的网址、允许 / 禁止名单、robots.txt、
+//! 网址的规矩（`docs/design.md` §3）：出现过的网址、允许 / 禁止名单、robots.txt、
 //! 同一可注册域名的跳转和临时 cookie、网页太薄时再要 Markdown。模拟服务上跑，不连外网、不花钱。
 #![cfg(feature = "fake")]
 

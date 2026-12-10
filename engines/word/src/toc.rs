@@ -1,4 +1,4 @@
-//! 目录（v0.4.0 Phase 5，`docs/decisions/0011`）：规范要排目录（`structure.toc`）时，
+//! 目录（`docs/decisions.md`「排版」）：规范要排目录（`structure.toc`）时，
 //! 有目录的按现在的标题更新条目，没有的在计划指定的位置（`layout.toc_at`）生成目录域。
 //!
 //! - 目录是一个 `TOC \o "1-N" \h \z \u` 域；条目照 Word 的写法：目录样式（toc 1–9）、靠右带点的制表位、
@@ -7,10 +7,10 @@
 //! - 新生成的目录前面加一个标题段（「TOC Heading」样式，跟一级标题一个样子，自己不进目录），另起一页。
 //! - 已有的目录只在它整段整段地占着几个相邻段落时更新（第一段在域开始前、最后一段在域结束后没有别的字）；
 //!   样子没把握就不动，写进报告。最后一段带的分节符挪到新的最后一段上。
-//! - 1.2.0 第 14 期（`decisions/0029`）：几个正文目录都更新；简单域（`w:fldSimple`）的目录换成复杂域再更新；
+//! - 几个正文目录都更新；简单域（`w:fldSimple`）的目录换成复杂域再更新；
 //!   中间夹着分节符的照更新，分节符放回链到同一个标题的那一条（找不到照原来是第几段）；条目写上标题的自动编号
 //!   （`numbering`，照 Word 更新目录的写法：编号、制表符或空格、标题的字）。夹着表格的照旧不动。
-//! - 改的只是目录那几段、标题上的书签、目录样式和「打开时更新域」；`verify_structure` 独立核对。
+//! - 改的只是目录那几段、标题上的书签、目录样式和「打开时更新域」；`verify::structure` 独立核对。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,12 +49,12 @@ pub struct TocReport {
     /// 目录（含标题）排版后从第几段起、占几段
     pub first: usize,
     pub paragraphs: usize,
-    /// 条目里写上了标题自动编号的条数（1.2.0 第 14 期起照 Word 的写法写进条目；以前要 Word 更新域后才有）
+    /// 条目里写上了标题自动编号的条数（照 Word 的写法写进条目）
     pub numbered_headings: usize,
-    /// 原来是简单域（`w:fldSimple`），换成了复杂域（1.2.0 第 14 期）
+    /// 原来是简单域（`w:fldSimple`），换成了复杂域
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub converted: bool,
-    /// 中间夹着、留下来的分节符个数（1.2.0 第 14 期）
+    /// 中间夹着、留下来的分节符个数
     #[serde(skip_serializing_if = "is_zero")]
     pub section_breaks: usize,
 }
@@ -513,7 +513,7 @@ struct Place {
     to: usize,
     /// 第一段留着（目录域从「目录」那一段的末尾开始）
     host: bool,
-    /// 中间的分节符（1.2.0 第 14 期）：(在换掉的几段里是第几段（从 0 起）, 那一段条目的链接指的书签, 分节属性)
+    /// 中间的分节符：(在换掉的几段里是第几段（从 0 起）, 那一段条目的链接指的书签, 分节属性)
     mids: Vec<(usize, Option<String>, El)>,
 }
 
@@ -1288,7 +1288,7 @@ fn number_tab(left: i64, label: &str, width: i64) -> i64 {
 }
 
 /// 排目录。`o` 是排之前的文档（格式已排好），`plan` 用排之前的段落编号。没动文档时交回 None（原因写进 `notes`）。
-/// 一份文档里几个正文目录都更新（1.2.0 第 14 期）；图表目录（`\c`、`\a`）不动。
+/// 一份文档里几个正文目录都更新；图表目录（`\c`、`\a`）不动。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply(
     doc: &mut xml::XmlDoc,

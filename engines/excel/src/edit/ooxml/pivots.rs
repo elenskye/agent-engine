@@ -1,4 +1,4 @@
-//! 透视表跟着增删行列（`0015`）：打开时读每个透视表的位置、筛选行数和缓存的数据源；规划时挡压到透视表的增删、
+//! 透视表跟着增删行列（`docs/decisions.md`「表格对象和透视表」）：打开时读每个透视表的位置、筛选行数和缓存的数据源；规划时挡压到透视表的增删、
 //! 删到数据源表头、删掉用着的字段那一列、加在数据源里却没写字段名的列；写出时挪 `location ref`、挪或扩缩
 //! `worksheetSource ref`（同合计的规矩），数据源变了的缓存加 `refreshOnLoad="1"`。缓存里存的旧数据不动。
 //! 连着切片器、日程表、数据透视图的透视表照旧挡。
@@ -757,7 +757,7 @@ impl PivotFollow {
     }
 
     /// 数据源（表加范围、认得出的名称）的表头和打开时比：用着的字段名没了就拒绝（Excel 刷新时它会从透视表里
-    /// 掉出去，`0015`）；别的变了交 `true`（缓存要刷新）。
+    /// 掉出去，`docs/decisions.md`「表格对象和透视表」）；别的变了交 `true`（缓存要刷新）。
     fn heads_moved(&self, c: &CacheFollow, after: &str, book: &Workbook) -> Result<bool, Fail> {
         let place = match (&c.source, &c.now) {
             (Source::Range { .. }, Some((now, _))) => sheet_area(now, &book.sheets),

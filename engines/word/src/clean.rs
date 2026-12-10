@@ -1,4 +1,4 @@
-//! 清稿（1.2.0 第 10 期，`docs/decisions/0018`）：`word_clean` 的实现。交稿前把修订、批注、隐藏文字、作者和元数据
+//! 清稿（`docs/decisions.md`「对比和清稿」）：`word_clean` 的实现。交稿前把修订、批注、隐藏文字、作者和元数据
 //! 清掉，交回新文件和「去掉了什么」的清单。只交回新文件的字节。
 //!
 //! - **修订**：`revise::apply_with` 全部接受（默认）或全部拒绝，做不了的照实列出、留在文件里；`keep` 不动。
@@ -14,7 +14,7 @@
 //!   删掉，模板只留文件名；`custom.xml` 整个删；`settings.xml` 的 `attachedTemplate` 去掉。`title: true` 另清标题、
 //!   主题、关键词、备注。`personal: true` 给 `settings.xml` 加 `removePersonalInformation`、`removeDateAndTime`。
 //! - **只改该改的**：按 roxmltree 的字节位置只去掉、改写要动的元素，别的字节原样；没碰的部件逐字节一样。
-//! - **核对**（`verify_clean`，另一条路）：修订那一步 `revise` 自己核对过；后一步用 `verify_revisions` 的看法比
+//! - **核对**（`verify::clean`，另一条路）：修订那一步 `revise` 自己核对过；后一步用 `verify::revisions` 的看法比
 //!   每段去掉隐藏文字以后的字，另查批注、隐藏文字、属性都清干净了。不过报 `verify_failed`、不交文件。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -30,8 +30,8 @@ use crate::package::{Package, relationships};
 use crate::patch::{self, Patch, Rels, Shift};
 use crate::revise::{self, Action, RevRefused, ReviseOps};
 use crate::revisions;
-use crate::verify_clean::{self, Expect, StoryExpect};
-use crate::verify_revisions as vr;
+use crate::verify::clean::{self as verify_clean, Expect, StoryExpect};
+use crate::verify::revisions as vr;
 use crate::{Error, NS_M, NS_W, Result};
 
 pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";

@@ -736,6 +736,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "examples": [
     {
       "args": {

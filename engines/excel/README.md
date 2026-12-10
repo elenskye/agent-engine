@@ -16,7 +16,7 @@
 - **表格对象和透视表** `table::table` / `excel_table`：新建、改、删表格对象，新建、删数据透视表。
 - **图片** `image::image` / `excel_image`：插入本机的 PNG、JPEG、GIF，换成新文件，删图；列出在概况里（`image::list` 也能单独列）。
 - **借本机 Excel**（只在 Mac 上）：`calc::calc` / `excel_calc` 重算整份、列出公式算好的值和错误值；`pages::pages` / `excel_pages` 按打印的样子出页图；读、找、改、建的 `recalc: true` 先重算。
-- **整张的文字**：`Book::grid`（知识库分段用）、`Book::text`（Pith 取正文用）。
+- **整张的文字**：`Book::grid`（知识库分段用）、`Book::text`（取正文用）。
 
 改、建、设格式、动工作表、图表、表格对象和图片都只交回新文件的字节（附件），写出后用另一种读法独立核对，不过就不交；存到哪由调用方定。**公式交给 Excel**：引擎不算公式，写过的文件打开时由 Excel 重算。
 
@@ -26,10 +26,10 @@
 
 ```toml
 [dependencies]
-engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
+engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本>" }
 ```
 
-工具包怎么接、能覆盖什么、两家怎么接见 `docs/toolkit.md`；结果的字段见清单的 `result_schema`（`engine describe`）。
+工具包怎么接、能覆盖什么见 `docs/toolkit.md`；结果的字段见清单的 `result_schema`（`engine describe`）。
 
 ## 命令行
 
@@ -56,4 +56,4 @@ ENGINE_EXCEL_REAL=$PWD/../../local/excel cargo test --release --features samples
 
 加 `ENGINE_EXCEL_NUMBERS=1` 才读 .numbers（会借本机 Numbers 导出）。Linux 编译检查：`cargo check --target aarch64-unknown-linux-gnu --all-targets --features samples`。
 
-规则见根上的 `CLAUDE.md` 和本目录的 `CLAUDE.md`。
+规则见根上的 `CLAUDE.md` 和本目录的 `CLAUDE.md`；设计 `docs/design.md`，决定 `docs/decisions.md`。

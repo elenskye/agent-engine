@@ -1,7 +1,7 @@
 //! 生成样本（feature `samples`）：现拼，文字是为本仓库写的，提交得了。
 //!
 //! `generate()` 交回每份样本的文件名、字节和期望的结果；`write_all` 落到目录里（`examples/samples` 写 `samples/out/`）。
-//! 设计见 `docs/design.md` §5。EPUB 的样本在 `samples/epub.rs`（v0.3.0 Phase 1）。
+//! 设计见 `docs/design.md` §5。EPUB 的样本在 `samples/epub.rs`。
 
 pub mod epub;
 
@@ -191,7 +191,7 @@ pub fn generate() -> Vec<Sample> {
             DetectedBy::Valid,
             &novel(),
         ),
-        // 带章回的小说（v0.3.2）：书前目录、楔子、卷和回、标题下面的分隔线、紧挨着重复的标题、行首像标题的正文
+        // 带章回的小说：书前目录、楔子、卷和回、标题下面的分隔线、紧挨着重复的标题、行首像标题的正文
         text(
             "chapters.txt",
             CHAPTERS_ZH.as_bytes().to_vec(),
@@ -277,7 +277,7 @@ pub fn generate() -> Vec<Sample> {
         ),
         err("photo.png", png(), "other_engine"),
     ];
-    // 以后的 Phase 读的格式
+    // 别的格式
     out.push(Sample {
         name: "notes.md",
         bytes: MARKDOWN.as_bytes().to_vec(),

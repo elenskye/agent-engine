@@ -124,7 +124,7 @@ fn real_tavily_search_extract_crawl_and_map() {
     println!("  地图：{} 个，如 {:?}", r.value.len(), r.value.first());
 }
 
-/// v0.5 Phase 4：Nature 先跳到 idp.nature.com 设 cookie 再跳回来（同一可注册域名、临时 cookie）；
+/// Nature 先跳到 idp.nature.com 设 cookie 再跳回来（同一可注册域名、临时 cookie）；
 /// 用户给的 DOI（App 放开 `follow_other_sites`）一路跳到文章页。不花钱、不要密钥。
 #[test]
 #[ignore]
@@ -170,7 +170,7 @@ fn real_nature_doi_reaches_the_article() {
     println!("DOI 跳转：{:?}", got.redirects);
 }
 
-/// 渲染（v0.5 Phase 5，不花钱）：只有脚本外壳的真实页渲染后有正文；挡程序的验证页不渲染。
+/// 渲染（不花钱）：只有脚本外壳的真实页渲染后有正文；挡程序的验证页不渲染。
 #[cfg(all(feature = "render", target_os = "macos"))]
 #[test]
 #[ignore]

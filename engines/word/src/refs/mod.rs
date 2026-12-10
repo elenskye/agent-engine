@@ -1,10 +1,11 @@
-//! 题注、书签、交叉引用、超链接（`word_ref`，1.2.0 第 12 期，`decisions/0025`）。
+//! 题注、书签、交叉引用、超链接（`word_ref`，`docs/decisions.md`「脚注和域」）。
 //!
 //! - **题注**：给已有的表格（「表格 N」）、图片（「图片 N」）补一段题注（`caption::build`，照文档已有的写法；`SEQ` 域的
 //!   插完重算后面的号），删一段题注。
 //! - **书签**：包住段里几个字（不写包整段），删书签（只去掉标记，字不动）。
 //! - **交叉引用**：指向题注（照 Word：在「标签+编号」或整段外包隐藏书签 `_Ref…`，已有就用它）、书签、脚注尾注，插 `REF`、
 //!   `NOTEREF`、`PAGEREF` 域；结果先写好现在的，写完 `fields::after_edit` 重算全文，读回来是对的号。页码写「?」。
+//!   同一批前面 add_caption 加的题注也能引用：书签包在要插的题注 XML 里（`Cx::wrap_new_captions`，想好全部各处以后补）。
 //! - **超链接**：把段里几个字变成链接（网址、邮箱或文档里的书签），字套「超链接」字符样式（没有就补）；改目标、改字、
 //!   去掉链接（字留着或连字删）。
 //! - **核对**：`patch::verify_change`（说好的段以外每段一字不差、部件逐字节一样、书签域超链接的个数正好），重算以后再走
@@ -480,6 +481,7 @@ pub fn apply_tampered(
             Err(plan::Fail::All(e)) => return Err(e),
         }
     }
+    cx.wrap_new_captions(&mut plans)?;
     if plans.is_empty() {
         return Ok(RefApplied {
             bytes: Vec::new(),

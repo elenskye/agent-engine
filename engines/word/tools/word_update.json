@@ -136,6 +136,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "借本机 Word（Mac，core 的槽位）。1.2.0 第 13 期。",
   "examples": [
     {

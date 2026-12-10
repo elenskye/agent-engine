@@ -1,5 +1,5 @@
 //! 公式里的引用：认出 `A1`、`$B$2`、`A1:C3`、`3:5`、`A:C`，带不带表名，按规则改写。
-//! 照 Pomelo `youzi/excel.rs` 的 `rewrite`、`translate`；v0.3 增删行时再搬移动的那几个。
+//! 照 Pomelo `youzi/excel.rs` 的 `rewrite`、`translate`。
 
 use crate::addr::{MAX_COL, MAX_ROW, col_name, col_number};
 
@@ -405,7 +405,7 @@ pub(crate) fn no_prefix(formula: &str) -> String {
     formula.replace("_xlfn._xlws.", "").replace("_xlfn.", "")
 }
 
-/// 写进公式的表名要不要加引号（照 Excel 在格子公式里的写法，`0017`）：只有字母（含汉字这类 Unicode 字母）、
+/// 写进公式的表名要不要加引号（照 Excel 在格子公式里的写法，`docs/decisions.md`「复制表和别的程序写的文件」）：只有字母（含汉字这类 Unicode 字母）、
 /// 数字、`_`、`.`，不以数字开头，不像格子地址、R1C1、TRUE/FALSE 的才不加。新图的 `c:f`、改名、透视表的数据源、
 /// 删表格对象改成的普通引用都照它写；读的时候加不加引号都认。
 pub(crate) fn needs_quotes(name: &str) -> bool {

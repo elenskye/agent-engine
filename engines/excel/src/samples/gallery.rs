@@ -1,4 +1,4 @@
-//! 图表补全、图片的样本（feature `samples`，`docs/decisions/0016`）：照 Excel 存的样子手写，不经过本引擎的写入器。
+//! 图表补全、图片的样本（feature `samples`，`docs/decisions.md`「图表」「图片」）：照 Excel 存的样子手写，不经过本引擎的写入器。
 //! 图片的字节也在这里现拼（PNG、JPEG、GIF 各写一个最小的编码器），不下载、不进 Git。
 //!
 //! `gallery.xlsx`：
@@ -7,15 +7,10 @@
 //!   （随格子移动、不随格子缩放，A15:C17）；图片「logo 副本」（`oneCellAnchor`，和 logo 共用一条关系）。
 //! - 「散点」A1:B11（温度、销量），一张散点图。
 
-const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
-const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+use super::charts::{A, C, CT, XDR, months, pos, rels, str_cache, t, two};
+use super::{DECL, MAIN, REL};
+
 const C15: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
-const CT: &str = "application/vnd.openxmlformats-officedocument";
 
 // ---------- 图片 ----------
 
@@ -271,20 +266,6 @@ pub fn other_images() -> Vec<(&'static str, Vec<u8>)> {
 
 // ---------- 工作簿 ----------
 
-fn rels(items: &[(&str, &str, &str)]) -> String {
-    let mut out = format!("{DECL}<Relationships xmlns=\"{PKG}\">");
-    for (id, kind, target) in items {
-        out.push_str(&format!(
-            "<Relationship Id=\"{id}\" Type=\"{REL}/{kind}\" Target=\"{target}\"/>"
-        ));
-    }
-    out + "</Relationships>"
-}
-
-fn t(at: &str, s: &str) -> String {
-    format!("<c r=\"{at}\" t=\"inlineStr\"><is><t>{s}</t></is></c>")
-}
-
 fn n(at: &str, v: f64, style: u32) -> String {
     let s = if style > 0 {
         format!(" s=\"{style}\"")
@@ -292,14 +273,6 @@ fn n(at: &str, v: f64, style: u32) -> String {
         String::new()
     };
     format!("<c r=\"{at}\"{s}><v>{v}</v></c>")
-}
-
-fn str_cache(pts: &[String]) -> String {
-    let mut out = format!("<c:strCache><c:ptCount val=\"{}\"/>", pts.len());
-    for (i, p) in pts.iter().enumerate() {
-        out.push_str(&format!("<c:pt idx=\"{i}\"><c:v>{p}</c:v></c:pt>"));
-    }
-    out + "</c:strCache>"
 }
 
 fn num_ref(f: &str, fmt: &str, pts: &[f64]) -> String {
@@ -322,10 +295,6 @@ fn tx(cell: &str, name: &str) -> String {
 
 fn fill(rgb: &str) -> String {
     format!("<c:spPr><a:solidFill><a:srgbClr val=\"{rgb}\"/></a:solidFill></c:spPr>")
-}
-
-fn months() -> Vec<String> {
-    (1..=12).map(|m| format!("{m}月")).collect()
 }
 
 const SOLD: [f64; 12] = [
@@ -452,12 +421,6 @@ fn scatter_chart() -> String {
     chart("温度和销量", &plots, "")
 }
 
-fn pos(tag: &str, col: u32, row: u32) -> String {
-    format!(
-        "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
-    )
-}
-
 fn xfrm(tag: &str, (x, y): (i64, i64), (cx, cy): (i64, i64)) -> String {
     format!("<{tag}><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></{tag}>")
 }
@@ -473,19 +436,6 @@ fn pic(id: u32, name: &str, rid: &str, at: (i64, i64), size: (i64, i64)) -> Stri
     format!(
         "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"{name}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r=\"{REL}\" r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
         xfrm("a:xfrm", at, size)
-    )
-}
-
-fn two(edit_as: &str, from: (u32, u32), to: (u32, u32), body: &str) -> String {
-    let edit_as = if edit_as.is_empty() {
-        String::new()
-    } else {
-        format!(" editAs=\"{edit_as}\"")
-    };
-    format!(
-        "<xdr:twoCellAnchor{edit_as}>{}{}{body}<xdr:clientData/></xdr:twoCellAnchor>",
-        pos("from", from.0, from.1),
-        pos("to", to.0, to.1)
     )
 }
 

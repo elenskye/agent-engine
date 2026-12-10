@@ -1,6 +1,6 @@
 //! 排版器：按规范改样式、页面设置，清理与样式冲突的直接格式。只碰格式节点，不碰文字。
 //!
-//! 从 Pith docx-engine 搬来（v0.4.0），行为不变：规范里没有结构类要求时排出的文件和 docx-engine 逐字节一样
+//! 从 Pith docx-engine 搬来，行为不变：规范里没有结构类要求时排出的文件和 docx-engine 逐字节一样
 //! （`tests/format_baseline.rs`）。结构类排版（`structure`）在格式排完之后做。
 //!
 //! - 样式按「内置样式名」找（heading 1、caption…），不按 ID（中文版 Word 的 ID 是 1、a5 这类）
@@ -153,7 +153,7 @@ const DEFAULTS_ORDER: &[&str] = &["rPrDefault", "pPrDefault"];
 
 pub const TABLE_TEXT_STYLE: (&str, &str) = ("RLTableText", "RL Table Text");
 pub const FIGURE_STYLE: (&str, &str) = ("RLFigure", "RL Figure");
-/// 表注（v0.4 新加；规范写了 `table_note` 才建）
+/// 表注（规范写了 `table_note` 才建）
 pub const TABLE_NOTE_STYLE: (&str, &str) = ("RLTableNote", "RL Table Note");
 
 #[derive(Debug, Default, Serialize)]
@@ -1696,7 +1696,7 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
     // 结构类要求（页眉、页码、三线表等）在格式排完之后做
     cancel.check()?;
     rep.structure = crate::structure::apply(pkg, spec, plan)?;
-    // 目录插进、删掉了段落（v0.4）：受保护的标记跟着挪（目录不在受保护的分节里）
+    // 目录插进、删掉了段落：受保护的标记跟着挪（目录不在受保护的分节里）
     // 几个目录时从后往前挪（前面的位置不受影响）
     for fe in rep.structure.iter().flat_map(|s| s.flow_edit.iter().rev()) {
         let at = fe.at.min(top_protected.len());

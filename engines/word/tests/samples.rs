@@ -1,4 +1,4 @@
-//! 样本和 Pith docx-engine 的对照（`tests/fixtures/baseline/`，由 `tools/pith-baseline` 用 Pith c723c11 生成）：
+//! 样本和 Pith docx-engine 的对照（`tests/fixtures/baseline/`，用 Pith c723c11 的代码生成）：
 //! 生成的文件、各部件、读进来直接写回的文件都逐字节一样。
 
 #![cfg(feature = "samples")]

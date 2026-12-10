@@ -1,4 +1,4 @@
-//! 转 Markdown 前整理表格（v0.4 Phase 5）。dom_query 的写法：所有 `<th>` 都进表头，每行只数 `<td>`，
+//! 转 Markdown 前整理表格。dom_query 的写法：所有 `<th>` 都进表头，每行只数 `<td>`，
 //! 行里的格子数不一样就不当表、把字连成一串。所以先把表整理成方方正正的：
 //!
 //! - 跨行跨列（`rowspan`、`colspan`）展开成格子：表头里跨列的每格都写一遍（「GDP / 2020」「GDP / 2021」），
@@ -14,6 +14,7 @@
 //! 没有 `<th>` 的表：第一行有跨行的格子，跨到的那几行一起当表头（统计表常这样写）。
 
 use super::name_of;
+use super::sites::text_of;
 use dom_query::{NodeRef, Selection};
 
 /// 跨格的上限：网页写错的大数（`colspan="1000"`）不展开那么多。
@@ -80,10 +81,6 @@ fn span(cell: &NodeRef, name: &str) -> usize {
         .filter(|&n| n >= 1)
         .unwrap_or(1)
         .min(MAX_SPAN)
-}
-
-fn text_of(node: &NodeRef) -> String {
-    node.text().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 整理好的表（连同挪到表前的图和标题）；规整的、或者一行都没有的交 `None`。

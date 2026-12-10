@@ -1,4 +1,4 @@
-//! 切块（v0.4.0，`docs/design.md` §4.4）：单元按原文顺序拼成不超过 N 字的块，块多大由 App 定（知识库、向量、聊天记录）。
+//! 切块（`docs/design.md` §4.4）：单元按原文顺序拼成不超过 N 字的块，块多大由 App 定（知识库、向量、聊天记录）。
 //!
 //! - 字数照 [`Unit::chars`]（不算空白）。
 //! - 标题开一块（标题在块的开头）；换了一节（Markdown、认出章回的 txt 的标题路径，EPUB 的章或书脊项）也开一块。
@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use serde::Serialize;
 
+use crate::loc::lines;
 use crate::{Document, Loc, Unit, UnitKind};
 
 /// 一块：几个相邻的单元拼起来，或者一个太长的单元切出的一截。
@@ -300,14 +301,6 @@ fn span_label(a: &Loc, b: &Loc) -> String {
             )
         }
         _ => a.label(),
-    }
-}
-
-fn lines(first: u32, last: u32) -> String {
-    if first == last {
-        format!("第 {first} 行")
-    } else {
-        format!("第 {first}–{last} 行")
     }
 }
 

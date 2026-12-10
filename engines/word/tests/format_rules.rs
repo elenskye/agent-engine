@@ -1,4 +1,4 @@
-//! 1.2.0 第 14 期的小项（`docs/decisions/0030`）：四线表合计线的粗细（`four_line_rule_pt`）、脚注接续分隔线跟着改、
+//! 排版的小项（`docs/decisions.md`「排版」）：四线表合计线的粗细（`four_line_rule_pt`）、脚注接续分隔线跟着改、
 //! 摘要字数的两种数法（`method`）。排得对不对、独立核对查不查得出改坏的。只用合成文档。
 
 #![cfg(feature = "samples")]

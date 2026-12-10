@@ -180,8 +180,22 @@ pub(crate) struct Cx<'a> {
     deleted_marks: HashSet<String>,
     deleted_caps: BTreeSet<usize>,
     seed: u64,
-    /// 这一批里有 add_caption（引用找不到题注时提示分两次调）
+    /// 这一批前面的 add_caption 加的题注（后面的 add_cross_ref 能引用）
+    new_caps: Vec<NewCap>,
+    /// 这一批加的题注上要包的书签：第几处 add_caption →（第几个字到第几个字，id，名字）
+    cap_wraps: BTreeMap<usize, Vec<(usize, usize, i64, String)>>,
+    /// 这一批里有 add_caption（引用找不到题注时提示 add_caption 要写在前面）
     pub(crate) adds_caption: bool,
+}
+
+/// 这一批里加的一个题注
+#[derive(Clone)]
+struct NewCap {
+    /// 第几处改动
+    op: usize,
+    /// 加在改之前第几段后面
+    at: usize,
+    seen: Seen,
 }
 
 fn w_attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
@@ -438,6 +452,8 @@ impl<'a> Cx<'a> {
             deleted_marks: HashSet::new(),
             deleted_caps: BTreeSet::new(),
             seed,
+            new_caps: Vec::new(),
+            cap_wraps: BTreeMap::new(),
             adds_caption: false,
         })
     }
@@ -712,7 +728,7 @@ impl<'a> Cx<'a> {
                 match hits.as_slice() {
                     [one] => Ok((*one).clone()),
                     [] if self.adds_caption => Err(format!(
-                        "文档里没有「{s}」：这一批加的题注要写好才认得，分两次调：先 add_caption，再 add_cross_ref"
+                        "文档里没有「{s}」：这一批加的题注，add_caption 要写在引用它的 add_cross_ref 前面"
                     )),
                     [] => {
                         let have: Vec<String> = self
@@ -738,6 +754,185 @@ impl<'a> Cx<'a> {
                 }
             }
         }
+    }
+
+    /// 这一批前面的 add_caption 加的题注（只认说法「图 3」）：没有是 `None`
+    fn new_caption(&self, c: &CaptionRef) -> Option<std::result::Result<NewCap, String>> {
+        let CaptionRef::Name(s) = c else {
+            return None;
+        };
+        let s = s.trim();
+        let (label, number) = caption::recognize(s).or_else(|| {
+            self.new_caps.iter().find_map(|x| {
+                let n = s.strip_prefix(x.seen.label.as_str())?.trim();
+                (!n.is_empty()).then(|| (x.seen.label.clone(), n.to_string()))
+            })
+        })?;
+        let kind = caption::kind_of(&label);
+        let hits: Vec<&NewCap> = self
+            .new_caps
+            .iter()
+            .filter(|x| {
+                (match kind {
+                    Kind::Other => x.seen.label == label,
+                    k => x.seen.kind == k,
+                }) && x.seen.number == number
+            })
+            .collect();
+        match hits.as_slice() {
+            [] => None,
+            [one] => Some(Ok((*one).clone())),
+            many => Some(Err(format!(
+                "这一次加了 {} 个「{s}」，引用哪个说不清",
+                many.len()
+            ))),
+        }
+    }
+
+    /// 引用这一批加的题注：在要插的题注里包书签（写的时候补，见 [`Cx::wrap_new_captions`]）。
+    /// 交回（书签名字，引用的字，题注在引用的上方）
+    fn mark_new_caption(
+        &mut self,
+        n: &NewCap,
+        show: Show,
+        para: usize,
+    ) -> R<(String, String, bool)> {
+        let plain: Vec<char> = n.seen.plain.chars().collect();
+        let span = cap_span(&plain, &n.seen).ok_or_else(|| {
+            na(format!(
+                "这一次加的题注「{}」认不出标签和编号在哪，请用户在 Word 里插交叉引用",
+                outline::snippet(&n.seen.plain, 20)
+            ))
+        })?;
+        let (from, to) = match show {
+            Show::Number => (span.num, span.end_num),
+            Show::Text => (span.start, span.end),
+            _ => (span.start, span.end_num),
+        };
+        let text: String = plain[from..to].iter().collect();
+        let have = self
+            .cap_wraps
+            .get(&n.op)
+            .and_then(|l| l.iter().find(|x| x.0 == from && x.1 == to))
+            .map(|x| x.3.clone());
+        let name = match have {
+            Some(name) => name,
+            None => {
+                let name = self.new_name();
+                let id = self.ids.bookmark();
+                self.cap_wraps
+                    .entry(n.op)
+                    .or_default()
+                    .push((from, to, id, name.clone()));
+                name
+            }
+        };
+        Ok((name, text, n.at < para))
+    }
+
+    /// 引用文档里已有的题注：标签和编号外包隐藏书签（已有就用）。交回（书签名字，引用的字，题注在引用的上方，说明）
+    fn mark_caption(
+        &mut self,
+        s: Seen,
+        show: Show,
+        para: usize,
+        plan: &mut Plan,
+    ) -> R<(String, String, bool, String)> {
+        if s.para == para && show == Show::AboveBelow {
+            return Err(br("引用和题注在同一段，上方下方说不清"));
+        }
+        let cp = self.ps[s.para - 1];
+        let cinfo = &self.reading.paras[s.para - 1];
+        let ca = Analyzed::of(self.src, cp);
+        let span = cap_span(&ca.plain, &s).ok_or_else(|| {
+            na(format!(
+                "题注「{}」认不出标签和编号在哪，请用户在 Word 里插交叉引用",
+                outline::snippet(&s.plain, 20)
+            ))
+        })?;
+        let (from, to_) = match show {
+            Show::Number => (span.num, span.end_num),
+            Show::Text => (span.start, span.end),
+            _ => (span.start, span.end_num),
+        };
+        let text: String = ca.plain[from..to_].iter().collect();
+        let have = self
+            .marks
+            .iter()
+            .filter(|b| b.part == self.main && b.para == Some(s.para) && !b.spans && b.text == text)
+            .min_by_key(|b| !b.hidden)
+            .map(|b| b.name.clone());
+        let name = match have.or_else(|| self.cap_marks.get(&(s.para, from, to_)).cloned()) {
+            Some(n) => n,
+            None => {
+                self.editable(cinfo, cp)?;
+                if ca.plain.iter().collect::<String>() != cinfo.plain {
+                    return Err(na(format!(
+                        "题注{}的字和读出来的对不上，没法包书签",
+                        cinfo.label
+                    )));
+                }
+                let name = self.new_name();
+                let id = self.ids.bookmark();
+                let pieces = fields::wrap_bookmark(&ca, self.src, &self.w, from, to_, id, &name)
+                    .map_err(na)?;
+                plan.pieces.extend(pieces);
+                plan.counts.push(("书签", 1));
+                plan.ids.push("书签");
+                self.cap_marks.insert((s.para, from, to_), name.clone());
+                name
+            }
+        };
+        if self.gone(&name) {
+            return Err(Fail::All(Error::BadRange(format!(
+                "题注「{}」的书签「{name}」这一次删了，又引用它：分两次改",
+                outline::snippet(&s.plain, 20)
+            ))));
+        }
+        let target = format!("「{} {}」（第 {} 段）", s.label, s.number, s.para);
+        Ok((name, text, s.para < para, target))
+    }
+
+    /// 这一批加的题注上补后面的交叉引用要的书签：改 add_caption 要插的 XML（个数照新的 XML 数）
+    pub(crate) fn wrap_new_captions(&self, plans: &mut [Plan]) -> Result<()> {
+        for p in plans.iter_mut().filter(|p| p.what == OpKind::Caption) {
+            let (Some(list), Some(added)) = (self.cap_wraps.get(&p.op), p.added.as_mut()) else {
+                continue;
+            };
+            let mut xml = added.2.clone();
+            for (from, to, id, name) in list {
+                xml = self.wrap_in(&xml, *from, *to, *id, name)?;
+            }
+            added.2 = xml.clone();
+            if let Some(piece) = p.pieces.first_mut() {
+                piece.text = xml.clone();
+            }
+            if let Some(t) = p.tally.first_mut() {
+                t.1 = xml;
+            }
+        }
+        Ok(())
+    }
+
+    /// 一段新写的题注 XML 里第 `from` 到第 `to` 个字外包书签
+    fn wrap_in(&self, xml: &str, from: usize, to: usize, id: i64, name: &str) -> Result<String> {
+        let (head, tail) = &self.wrap;
+        let wrapped = format!("{head}{xml}{tail}");
+        let tree = outline::parse(&wrapped)?;
+        let fail = || Error::BadRange("这一次加的题注没法包书签，引用它请分两次调".into());
+        let p = tree.descendants().find(|n| is(n, "p")).ok_or_else(fail)?;
+        let a = Analyzed::of(&wrapped, p);
+        let pieces =
+            fields::wrap_bookmark(&a, &wrapped, &self.w, from, to, id, name).map_err(|_| fail())?;
+        let mut pkg = crate::package::Package::new();
+        pkg.set("x", wrapped.clone().into_bytes());
+        let mut batch = patch::Batch::default();
+        batch.extend("x", 0, pieces);
+        let out = batch.write(&pkg)?.pop().map(|x| x.1).ok_or_else(fail)?;
+        out.strip_prefix(head.as_str())
+            .and_then(|x| x.strip_suffix(tail.as_str()))
+            .map(String::from)
+            .ok_or_else(fail)
     }
 
     // ---------- 每处 ----------
@@ -862,7 +1057,9 @@ impl<'a> Cx<'a> {
                 Error::BadRange(w) => br(w),
                 e => Fail::All(e),
             })?;
-        caption::push_built(&mut self.seen_now, &built, at, &self.w);
+        if let Some(seen) = caption::push_built(&mut self.seen_now, &built, at, &self.w) {
+            self.new_caps.push(NewCap { op: k, at, seen });
+        }
         let side = if pos == Position::Above {
             "上方"
         } else {
@@ -1172,66 +1369,26 @@ impl<'a> Cx<'a> {
         let page = |name: &str| format!(" PAGEREF {name}{} ", if link { " \\h" } else { "" });
         let mut plan = Plan::new(k, OpKind::CrossRef, Want::DeleteCaption, String::new());
         let (name, code, prefill, look, target) = if let Some(c) = &to.caption {
-            let s = self.find_caption(c).map_err(br)?;
-            if s.para == para && show == Show::AboveBelow {
-                return Err(br("引用和题注在同一段，上方下方说不清"));
-            }
-            let cp = self.ps[s.para - 1];
-            let cinfo = &self.reading.paras[s.para - 1];
-            let ca = Analyzed::of(self.src, cp);
-            let span = cap_span(&ca.plain, &s).ok_or_else(|| {
-                na(format!(
-                    "题注「{}」认不出标签和编号在哪，请用户在 Word 里插交叉引用",
-                    outline::snippet(&s.plain, 20)
-                ))
-            })?;
-            let (from, to_) = match show {
-                Show::Number => (span.num, span.end_num),
-                Show::Text => (span.start, span.end),
-                _ => (span.start, span.end_num),
+            let found = self.find_caption(c);
+            let fresh = match &found {
+                Ok(_) => None,
+                Err(_) => self.new_caption(c),
             };
-            let text: String = ca.plain[from..to_].iter().collect();
-            let have = self
-                .marks
-                .iter()
-                .filter(|b| {
-                    b.part == self.main && b.para == Some(s.para) && !b.spans && b.text == text
-                })
-                .min_by_key(|b| !b.hidden)
-                .map(|b| b.name.clone());
-            let name = match have.or_else(|| self.cap_marks.get(&(s.para, from, to_)).cloned()) {
-                Some(n) => n,
-                None => {
-                    self.editable(cinfo, cp)?;
-                    if ca.plain.iter().collect::<String>() != cinfo.plain {
-                        return Err(na(format!(
-                            "题注{}的字和读出来的对不上，没法包书签",
-                            cinfo.label
-                        )));
-                    }
-                    let name = self.new_name();
-                    let id = self.ids.bookmark();
-                    let pieces =
-                        fields::wrap_bookmark(&ca, self.src, &self.w, from, to_, id, &name)
-                            .map_err(na)?;
-                    plan.pieces.extend(pieces);
-                    plan.counts.push(("书签", 1));
+            let (name, text, above, target) = match fresh {
+                Some(n) => {
+                    let n = n.map_err(br)?;
+                    let (name, text, above) = self.mark_new_caption(&n, show, para)?;
                     plan.ids.push("书签");
-                    self.cap_marks.insert((s.para, from, to_), name.clone());
-                    name
+                    let target = format!("「{} {}」（这一次加的）", n.seen.label, n.seen.number);
+                    (name, text, above, target)
                 }
+                None => self.mark_caption(found.map_err(br)?, show, para, &mut plan)?,
             };
-            if self.gone(&name) {
-                return Err(Fail::All(Error::BadRange(format!(
-                    "题注「{}」的书签「{name}」这一次删了，又引用它：分两次改",
-                    outline::snippet(&s.plain, 20)
-                ))));
-            }
             let (code, prefill, look) = match show {
                 Show::Page => (page(&name), "?".to_string(), Look::Free),
                 Show::AboveBelow => (
                     fields::ref_code(&name, None, true, link),
-                    Self::here_word(&a.plain, s.para < para).to_string(),
+                    Self::here_word(&a.plain, above).to_string(),
                     Look::Direction,
                 ),
                 _ => (
@@ -1240,13 +1397,7 @@ impl<'a> Cx<'a> {
                     Look::MarkText,
                 ),
             };
-            (
-                name,
-                code,
-                prefill,
-                look,
-                format!("「{} {}」（第 {} 段）", s.label, s.number, s.para),
-            )
+            (name, code, prefill, look, target)
         } else if let Some(b) = &to.bookmark {
             let b = b.trim().to_string();
             if self.gone(&b) {

@@ -1,4 +1,4 @@
-//! 见字如面的写法和 Pomelo 对照（v0.3 Phase 5，`docs/compare-markdown.md`）：标签、柚子链接。
+//! 见字如面的写法和 Pomelo 对照（`docs/decisions.md`「Pomelo 的 Markdown 写法」）：标签、柚子链接。
 //!
 //! 下面的函数照抄自 Pomelo（只读，`b35b3f6` 2026-11-24 的 `src-tauri/src/modules/tags.rs`、`links.rs`），只换了
 //! `tags::mask_code` 的路径，排版照本仓库的 rustfmt。比的是 engine-txt 交出的 `meta.tags` 和单元里的柚子链接、嵌入。

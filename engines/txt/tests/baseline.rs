@@ -1,11 +1,11 @@
-//! Markdown 改之前的结果（v0.3 Phase 5 开工前存的）：Pomelo 的写法加进来以后，单元、位置、目录、元数据要和改之前逐字一样。
+//! Markdown 改之前的结果（加 Pomelo 的写法之前存的）：Pomelo 的写法加进来以后，单元、位置、目录、元数据要和改之前逐字一样。
 //!
 //! 存：`ENGINE_TXT_LOCAL=$PWD/local ENGINE_TXT_BASELINE=write cargo test --features samples --test baseline`
 //! 比：`ENGINE_TXT_LOCAL=$PWD/local cargo test --features samples --test baseline -- --nocapture`
 //!
 //! 存在 `local/baseline/markdown.json`（不进 Git），每份连原文一起存，以后改了本仓库的文档也照样比。
 //! 文档：生成样本里的 Markdown、本仓库的文档、`local/md/` 下的全部（公开文档和见字如面的笔记）。
-//! 什么能变、什么不能变见 `diff`；结果写在 `docs/compare-markdown.md`。
+//! 什么能变、什么不能变见 `diff`；结论见 `docs/decisions.md`「Pomelo 的 Markdown 写法」。
 
 use std::path::{Path, PathBuf};
 
@@ -128,7 +128,7 @@ fn markdown_reads_the_same_as_before() {
     for (name, entry) in &saved {
         let now = snapshot(entry["source"].as_str().unwrap());
         let pomelo = name.starts_with("md/pomelo/") || name == "samples/pomelo-note.md";
-        // v0.2 的错：文档中间两条 `---` 之间的内容被 pulldown-cmark 当成 front matter 丢掉了（v0.3 Phase 5 修）
+        // 存的结果里有旧的错：文档中间两条 `---` 之间的内容被 pulldown-cmark 当成 front matter 丢掉了
         if entry["read"]["meta"]["front_matter"]["first"]
             .as_u64()
             .is_some_and(|l| l > 1)

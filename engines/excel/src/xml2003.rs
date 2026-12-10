@@ -1,6 +1,6 @@
 //! Excel 2003 的 XML 表格（SpreadsheetML，`<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet">`）。
 //!
-//! 国内不少网站下载的「.xls」其实是它。只读（站主 2026-11-28 定，`docs/decisions/0004`）：值、`ss:Type` 认的
+//! 国内不少网站下载的「.xls」其实是它。只读（站主 2026-11-28 定，`docs/decisions.md`「读」）：值、`ss:Type` 认的
 //! 日期 / 数字 / 文字 / 布尔 / 错误、样式里的百分比和日期格式、R1C1 写的公式（换成 `A1` 写法）、合并、隐藏的行列和表、
 //! 保护。整份读进内存（这种文件不会很大）。
 

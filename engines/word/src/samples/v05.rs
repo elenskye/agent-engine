@@ -5,14 +5,11 @@
 //! 直接交回内容，borderBox 用 `\boxed`，groupChr 用 overbrace/underbrace。
 //! 命令后接字母留空格；普通数学字母默认斜体，文字用 `\text`。
 
-use super::{DECL, W_NS_DECL, cell, p, r, sid, styles_xml};
+use super::{
+    CEX, CID, DECL, REL, RELS_NS, SECT, W_NS_DECL, W15, cell, comment_end, comment_start, p, r,
+    sid, styles_xml,
+};
 use crate::package::Package;
-
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
-const CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
-const CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
 
 fn relationship(id: &str, kind: &str, target: &str, external: bool) -> String {
     let mode = if external {
@@ -23,7 +20,7 @@ fn relationship(id: &str, kind: &str, target: &str, external: bool) -> String {
     format!(r#"<Relationship Id="{id}" Type="{kind}" Target="{target}"{mode}/>"#)
 }
 fn rels(items: &str) -> String {
-    format!(r#"{DECL}<Relationships xmlns="{XMLNS}">{items}</Relationships>"#)
+    format!(r#"{DECL}<Relationships xmlns="{RELS_NS}">{items}</Relationships>"#)
 }
 fn add(pkg: &mut Package, name: &str, data: String, content_type: &str) {
     pkg.set(name, data.into_bytes());
@@ -75,24 +72,15 @@ fn base(body: &str, sect: &str) -> Package {
     pkg.set("word/document.xml", format!(r#"{DECL}<w:document {document_ns} xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body>{body}{sect}</w:body></w:document>"#).into_bytes());
     pkg
 }
-fn standard_section() -> &'static str {
-    r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#
-}
-fn start(id: usize) -> String {
-    format!(r#"<w:commentRangeStart w:id="{id}"/>"#)
-}
-fn end(id: usize) -> String {
-    format!(
-        r#"<w:commentRangeEnd w:id="{id}"/><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:commentReference w:id="{id}"/></w:r>"#,
-        sid::COMMENT_REF
-    )
-}
 fn comment_body(ids: &[usize], text: &str) -> String {
     format!(
         "{}{}{}",
-        ids.iter().map(|i| start(*i)).collect::<String>(),
+        ids.iter().map(|i| comment_start(*i)).collect::<String>(),
         r(text),
-        ids.iter().rev().map(|i| end(*i)).collect::<String>()
+        ids.iter()
+            .rev()
+            .map(|i| comment_end(*i))
+            .collect::<String>()
     )
 }
 fn comment_package(modern: bool) -> Package {
@@ -113,15 +101,15 @@ fn comment_package(modern: bool) -> Package {
         body.push_str(&p(
             None,
             "",
-            &format!("{}{}{}", r("跨段："), start(5), r("第一段")),
+            &format!("{}{}{}", r("跨段："), comment_start(5), r("第一段")),
         ));
         body.push_str(&p(
             None,
             "",
-            &format!("{}{}{}", r("第二段"), end(5), r("结束。")),
+            &format!("{}{}{}", r("第二段"), comment_end(5), r("结束。")),
         ));
     }
-    let mut pkg = base(&body, standard_section());
+    let mut pkg = base(&body, SECT);
     let count = if modern { 6 } else { 1 };
     let authors = ["林青", "周岚", "李禾", "林青", "周岚", "李禾"];
     let texts = [
@@ -327,7 +315,7 @@ pub fn build_tables() -> Package {
         body.push_str(t);
         body.push_str(&p(None, "", &r("表格说明。")));
     }
-    let mut pkg = base(&body, standard_section());
+    let mut pkg = base(&body, SECT);
     let style = r#"<w:style w:type="table" w:styleId="ThreeLine"><w:name w:val="Three Line"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="12" w:color="auto"/><w:bottom w:val="single" w:sz="12" w:color="auto"/></w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="6" w:color="auto"/></w:tcBorders></w:tcPr></w:tblStylePr></w:style>"#;
     let styles = pkg
         .get_str("word/styles.xml")
@@ -771,7 +759,7 @@ pub fn build_math() -> Package {
         }
     }
     body.push_str(&p(None, "", &format!(r##"{}<w:r><w:object><v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/></v:shapetype><v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:72pt;height:24pt" o:ole="t"><v:imagedata r:id="rIdPreview" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Equation.DSMT4" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_123456789" r:id="rIdOle"/></w:object></w:r>"##, r("MathType："))));
-    let mut pkg = base(&body, standard_section());
+    let mut pkg = base(&body, SECT);
     pkg.set("word/media/preview.png", super::png());
     pkg.set(
         "word/embeddings/oleObject1.bin",

@@ -1,4 +1,4 @@
-//! 改文字文件（`txt_edit`，1.2.0；`docs/design.md` §8，`decisions/0011`）。
+//! 改文字文件（`txt_edit`；`docs/design.md` §8，`docs/decisions.md`「txt_edit」）。
 //!
 //! 每处把原文里原样的一段 `old` 换成 `new`，在范围里要正好一处（或 `all`）；整批一起过，有一处不行就一处都不改。
 //! 写回在 `write.rs`（按行重新编码，别的行原字节照搬），核对在 `verify.rs`（另一种办法，不用 `write.rs` 的东西）。
@@ -12,6 +12,7 @@ use engine_core::encoding::{Encoding, Newline};
 use engine_core::find::{Finder, Match, Query};
 use serde::{Deserialize, Serialize};
 
+use crate::error::clip;
 use crate::markdown::Plain;
 use crate::subtitles::{CueRows, cue_rows};
 use crate::{Cancel, Document, Error, Format, Loc, Options, Span};
@@ -695,16 +696,6 @@ fn tail(s: &str, n: usize) -> String {
     } else {
         s[start..].to_string()
     }
-}
-
-/// 太长的只留前 `max` 个字。
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max).collect();
-    out.push('…');
-    out
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! EPUB：生成样本的容器结构（v0.3.0 Phase 1）；读取见下面各节（Phase 2 起）。
+//! EPUB：生成样本的容器结构；读取见下面各节。
 
 use std::io::Read;
 
@@ -151,7 +151,7 @@ fn english_sample_keeps_pith_paragraphing() {
     );
 }
 
-// ---------- 读取（Phase 2） ----------
+// ---------- 读取 ----------
 
 use engine_txt::{Cancel, Document, Error, Loc, Options, OutlineItem, Query, Unit, UnitKind};
 
@@ -626,7 +626,7 @@ fn pages_span_needs_an_epub_with_a_page_list() {
     assert_eq!(md.select(&span).unwrap_err().kind(), "bad_range");
 }
 
-// ---------- Phase 4：按目录、按页读和找，接着读 ----------
+// ---------- 按目录、按页读和找，接着读 ----------
 
 mod common;
 use common::{marks, page_text, plain, read_all};
@@ -954,7 +954,7 @@ fn drm_in_its_several_shapes() {
     assert!(d.meta.warnings.is_empty(), "{:?}", d.meta.warnings);
 }
 
-/// v0.4.0：一本有图、有几个标识、有注释、段落跨页的小书。
+/// 一本有图、有几个标识、有注释、段落跨页的小书。
 fn pictured() -> Vec<u8> {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

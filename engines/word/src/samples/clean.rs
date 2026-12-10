@@ -1,4 +1,4 @@
-//! 清稿用的「脏」样本（1.2.0 第 10 期）：两个作者的修订、带回复的批注（正文、脚注里各有）、隐藏文字（直接设的、
+//! 清稿用的「脏」样本：两个作者的修订、带回复的批注（正文、脚注里各有）、隐藏文字（直接设的、
 //! 整段的、字符样式的、样式链上的、显式不隐藏的、域结果里的、段落标记上的、`specVanish` 的、格子里整段的、脚注里的）、
 //! 作者公司经理模板、自定义属性、`attachedTemplate`。全部为虚构内容，路径也是编的。
 //!
@@ -6,60 +6,24 @@
 //! 8 域结果里隐藏的「1」（留着）、9 段落标记隐藏、10 `specVanish`（不动）、11–12 表格（11 格子里整段隐藏，留空段）、
 //! 13 批注和脚注引用、14 结束。
 
-use super::{DECL, W_NS_DECL, r, sid, styles_xml};
+use super::{
+    CEX, CID, DECL, REL, RELS_NS, REV_DATE, W_NS_DECL, W15, comment_end, comment_start, para, r,
+    r_pr, sid, styles_xml, tc, who,
+};
 use crate::package::Package;
 
 const A: &str = "林青";
 const B: &str = "周岚";
 const C: &str = "李禾";
-const DATE: &str = "2026-12-01T09:00:00Z";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
-const CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
-const CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
 const HIDDEN: &str = "HiddenText";
 const HIDDEN2: &str = "HiddenText2";
 
 fn hidden(text: &str) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:vanish/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        crate::xml::escape_text(text)
-    )
+    r_pr("<w:vanish/>", text)
 }
 
 fn styled(style: &str, extra: &str, text: &str) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:rStyle w:val="{style}"/>{extra}</w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        crate::xml::escape_text(text)
-    )
-}
-
-fn para(ppr: &str, body: &str) -> String {
-    if ppr.is_empty() {
-        format!("<w:p>{body}</w:p>")
-    } else {
-        format!("<w:p><w:pPr>{ppr}</w:pPr>{body}</w:p>")
-    }
-}
-
-fn start(id: usize) -> String {
-    format!(r#"<w:commentRangeStart w:id="{id}"/>"#)
-}
-
-fn end(id: usize) -> String {
-    format!(
-        r#"<w:commentRangeEnd w:id="{id}"/><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:commentReference w:id="{id}"/></w:r>"#,
-        sid::COMMENT_REF
-    )
-}
-
-fn who(id: u32, author: &str) -> String {
-    format!(r#"w:id="{id}" w:author="{author}" w:date="{DATE}""#)
-}
-
-fn cell(body: &str) -> String {
-    format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{body}</w:tc>"#)
+    r_pr(&format!(r#"<w:rStyle w:val="{style}"/>{extra}"#), text)
 }
 
 fn body() -> String {
@@ -85,11 +49,11 @@ fn body() -> String {
             &format!(
                 "{}{}{}{}{}{}{}",
                 r("请看"),
-                start(0),
-                start(1),
+                comment_start(0),
+                comment_start(1),
                 r("这几个字"),
-                end(0),
-                end(1),
+                comment_end(0),
+                comment_end(1),
                 r("。")
             ),
         ),
@@ -124,17 +88,17 @@ fn body() -> String {
         ),
         format!(
             r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
-            cell(&para("", &hidden("格子里隐藏"))),
-            cell(&para("", &r("格子")))
+            tc(3000, &para("", &hidden("格子里隐藏"))),
+            tc(3000, &para("", &r("格子")))
         ),
         para(
             "",
             &format!(
                 r#"{}{}{}{}<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
                 r("带脚注和批注"),
-                start(2),
+                comment_start(2),
                 r("的结尾"),
-                end(2),
+                comment_end(2),
                 sid::FOOTNOTE_REF
             ),
         ),
@@ -194,14 +158,14 @@ pub fn build_dirty() -> Package {
     pkg.set(
         "_rels/.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="{REL}/extended-properties" Target="docProps/app.xml"/><Relationship Id="rId4" Type="{REL}/custom-properties" Target="docProps/custom.xml"/></Relationships>"#
+            r#"{DECL}<Relationships xmlns="{RELS_NS}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="{REL}/extended-properties" Target="docProps/app.xml"/><Relationship Id="rId4" Type="{REL}/custom-properties" Target="docProps/custom.xml"/></Relationships>"#
         )
         .into_bytes(),
     );
     pkg.set(
         "word/_rels/document.xml.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}"><Relationship Id="rIdStyles" Type="{REL}/styles" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL}/settings" Target="settings.xml"/><Relationship Id="rIdFootnotes" Type="{REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rIdComments" Type="{REL}/comments" Target="comments.xml"/><Relationship Id="rIdCx" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/><Relationship Id="rIdCid" Type="http://schemas.microsoft.com/office/2016/09/relationships/commentsIds" Target="commentsIds.xml"/><Relationship Id="rIdCex" Type="http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible" Target="commentsExtensible.xml"/><Relationship Id="rIdPeople" Type="http://schemas.microsoft.com/office/2011/relationships/people" Target="people.xml"/></Relationships>"#
+            r#"{DECL}<Relationships xmlns="{RELS_NS}"><Relationship Id="rIdStyles" Type="{REL}/styles" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL}/settings" Target="settings.xml"/><Relationship Id="rIdFootnotes" Type="{REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rIdComments" Type="{REL}/comments" Target="comments.xml"/><Relationship Id="rIdCx" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/><Relationship Id="rIdCid" Type="http://schemas.microsoft.com/office/2016/09/relationships/commentsIds" Target="commentsIds.xml"/><Relationship Id="rIdCex" Type="http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible" Target="commentsExtensible.xml"/><Relationship Id="rIdPeople" Type="http://schemas.microsoft.com/office/2011/relationships/people" Target="people.xml"/></Relationships>"#
         )
         .into_bytes(),
     );
@@ -222,7 +186,7 @@ pub fn build_dirty() -> Package {
     pkg.set(
         "word/_rels/settings.xml.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}"><Relationship Id="rId1" Type="{REL}/attachedTemplate" Target="file:///C:/Users/linqing/Templates/%E8%AE%BA%E6%96%87%E6%A8%A1%E6%9D%BF.dotm" TargetMode="External"/></Relationships>"#
+            r#"{DECL}<Relationships xmlns="{RELS_NS}"><Relationship Id="rId1" Type="{REL}/attachedTemplate" Target="file:///C:/Users/linqing/Templates/%E8%AE%BA%E6%96%87%E6%A8%A1%E6%9D%BF.dotm" TargetMode="External"/></Relationships>"#
         )
         .into_bytes(),
     );
@@ -242,9 +206,9 @@ pub fn build_dirty() -> Package {
         r(" 脚注"),
         hidden("脚注里藏的"),
         r("，"),
-        start(3),
+        comment_start(3),
         r("脚注批注"),
-        end(3)
+        comment_end(3)
     );
     pkg.set(
         "word/footnotes.xml",
@@ -264,7 +228,7 @@ pub fn build_dirty() -> Package {
         .enumerate()
         .map(|(i, (who, text))| {
             format!(
-                r#"<w:comment w:id="{i}" w:author="{who}" w:initials="{}" w:date="{DATE}"><w:p w14:paraId="{:08X}"><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:annotationRef/></w:r>{}</w:p></w:comment>"#,
+                r#"<w:comment w:id="{i}" w:author="{who}" w:initials="{}" w:date="{REV_DATE}"><w:p w14:paraId="{:08X}"><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:annotationRef/></w:r>{}</w:p></w:comment>"#,
                 who.chars().next().unwrap_or('?'),
                 i + 1,
                 sid::COMMENT_TEXT,
@@ -302,7 +266,7 @@ pub fn build_dirty() -> Package {
     let cex: String = (0..4)
         .map(|i| {
             format!(
-                r#"<w16cex:commentExtensible w16cex:durableId="{:08X}" w16cex:dateUtc="{DATE}"/>"#,
+                r#"<w16cex:commentExtensible w16cex:durableId="{:08X}" w16cex:dateUtc="{REV_DATE}"/>"#,
                 0x200 + i
             )
         })

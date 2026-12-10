@@ -1,4 +1,4 @@
-//! 润色写回 Phase 5（设计稿 §5，`decisions/0006`、`0008`）：带引文的段改引文前后的字，Zotero 的域、Pith 的引文控件
+//! 润色写回（设计稿 §5，`docs/decisions.md`「润色写回」）：带引文的段改引文前后的字，Zotero 的域、Pith 的引文控件
 //! 逐字节不变；改到引文里面的那一处不改、说得清；脚注、尾注、页眉页脚也能改；参考文献表、页码照旧不能改。
 
 #![cfg(feature = "samples")]
@@ -356,12 +356,10 @@ fn tiny(body: &str) -> Vec<u8> {
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body>{body}<w:sectPr/></w:body></w:document>"#
     );
-    let ct = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
-    let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, text) in [
-        ("[Content_Types].xml", ct),
-        ("_rels/.rels", rels),
+        ("[Content_Types].xml", common::MIN_CT),
+        ("_rels/.rels", common::MIN_RELS),
         ("word/document.xml", document.as_str()),
     ] {
         w.start_file(name, zip::write::SimpleFileOptions::default())

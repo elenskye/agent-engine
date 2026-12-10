@@ -1,4 +1,4 @@
-//! 认图片的格式和像素：只看文件头，不看扩展名（`docs/decisions/0016`）。PNG、JPEG、GIF 收；SVG、TIFF、BMP、
+//! 认图片的格式和像素：只看文件头，不看扩展名（`docs/decisions.md`「图片」）。PNG、JPEG、GIF 收；SVG、TIFF、BMP、
 //! WebP、HEIC、PDF、EMF、WMF 点名拒绝；别的都认不出。核对另有一份（`verify/images.rs`）。
 
 /// 认出来的样子。
@@ -53,7 +53,7 @@ fn jpeg(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// JPEG 的拍摄方向（EXIF `Orientation`，0x0112）：在第一个帧头之前的 APP1 `Exif\0\0` 段里，TIFF 的 IFD0
-/// 找；大小端两种都认。没有、读不懂的交回 `None`。只读不转（`docs/decisions/0016`）。
+/// 找；大小端两种都认。没有、读不懂的交回 `None`。只读不转（`docs/decisions.md`「图片」）。
 pub(crate) fn jpeg_orientation(b: &[u8]) -> Option<u16> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;

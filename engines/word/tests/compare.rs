@@ -1,4 +1,4 @@
-//! 1.2.0 第 10 期：`word_compare`（`compare::run`）。每组都用 `word_revise` 全部接受、全部拒绝结果文件，读回每段的字：
+//! `word_compare`（`compare::run`）。每组都用 `word_revise` 全部接受、全部拒绝结果文件，读回每段的字：
 //! 接受 = 新稿，拒绝 = 旧稿；`word_read` 读得出修订。另有改坏的文件，核对要查得出。
 
 #![cfg(feature = "samples")]

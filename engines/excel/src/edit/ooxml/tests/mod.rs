@@ -162,7 +162,7 @@ fn public_edit_matches_pomelo_bytes() {
     let report =
         crate::edit::edit(BASELINE_INPUT, &crate::Open::new("预算.xlsx"), &request).unwrap();
     assert!(report.rejected.is_empty());
-    // 条件格式 B3:B5 停在第 5 行：引擎扩进加的那一行（1.2.0），Pomelo 不扩（见夹具 README）。
+    // 条件格式 B3:B5 停在第 5 行：引擎扩进加的那一行，Pomelo 不扩（见夹具 README）。
     assert_same_as_pomelo(
         &report.bytes.unwrap(),
         include_bytes!("../../../../tests/fixtures/edit/public-edit-output.xlsx"),

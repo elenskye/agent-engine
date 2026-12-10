@@ -16,7 +16,7 @@ impl Ocr {
 }
 
 /// `read` / `read_each` 的选项。默认：不开 OCR；**每页都附 1568px 的 JPEG 页图**（空白页、读失败的页除外），
-/// 看不看图由模型决定（`decisions/0007`）；阈值见各字段。
+/// 看不看图由模型决定（`docs/decisions.md`「读取默认每页附页图」）；阈值见各字段。
 #[derive(Clone, Debug)]
 pub struct ReadOptions {
     pub ocr: Ocr,

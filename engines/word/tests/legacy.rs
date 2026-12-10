@@ -1,5 +1,5 @@
 //! 旧格式只读文字。.doc、.rtf、.odt 由系统的 textutil 在测试时从一份 HTML 生成（macOS）；
-//! Pages 要开 Pages，放在真实副本的核对里（`tests/real.rs`，`local/pages/`）。
+//! Pages 要开 Pages，放在真实副本的核对里（`tests/real.rs`，`local/word/pages/`）。
 
 use engine_word::Cancel;
 use engine_word::legacy::{self, Text};

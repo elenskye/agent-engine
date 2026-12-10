@@ -173,6 +173,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "只交回新文件的字节（附件），不改原文件；写回原处还是另存由调用方定。check_only 时不交文件。",
   "examples": [
     {

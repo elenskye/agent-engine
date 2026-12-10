@@ -1,18 +1,14 @@
 //! 带图的样本（feature `samples`）：照 Excel 存的样子手写，不经过本引擎的写入器。
 
-use super::zipped;
+use super::{DECL, MAIN, PKG_REL, REL, zipped};
 
-const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
-const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
-const CT: &str = "application/vnd.openxmlformats-officedocument";
+pub(super) const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+pub(super) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(super) const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+pub(super) const CT: &str = "application/vnd.openxmlformats-officedocument";
 
-fn rels(items: &[(&str, &str, &str)]) -> String {
-    let mut out = format!("{DECL}<Relationships xmlns=\"{PKG}\">");
+pub(super) fn rels(items: &[(&str, &str, &str)]) -> String {
+    let mut out = format!("{DECL}<Relationships xmlns=\"{PKG_REL}\">");
     for (id, kind, target) in items {
         out.push_str(&format!(
             "<Relationship Id=\"{id}\" Type=\"{REL}/{kind}\" Target=\"{target}\"/>"
@@ -33,7 +29,7 @@ fn types(overrides: &[(&str, &str)]) -> String {
     out + "</Types>"
 }
 
-fn t(at: &str, s: &str) -> String {
+pub(super) fn t(at: &str, s: &str) -> String {
     format!("<c r=\"{at}\" t=\"inlineStr\"><is><t>{s}</t></is></c>")
 }
 
@@ -41,7 +37,7 @@ fn n(at: &str, v: f64) -> String {
     format!("<c r=\"{at}\"><v>{v}</v></c>")
 }
 
-fn str_cache(pts: &[String]) -> String {
+pub(super) fn str_cache(pts: &[String]) -> String {
     let mut out = format!("<c:strCache><c:ptCount val=\"{}\"/>", pts.len());
     for (i, p) in pts.iter().enumerate() {
         out.push_str(&format!("<c:pt idx=\"{i}\"><c:v>{p}</c:v></c:pt>"));
@@ -97,7 +93,7 @@ fn chart(title: &str, plot: &str, axes: bool) -> String {
     )
 }
 
-fn pos(tag: &str, col: u32, row: u32) -> String {
+pub(super) fn pos(tag: &str, col: u32, row: u32) -> String {
     format!(
         "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
     )
@@ -109,7 +105,7 @@ fn frame(id: u32, rid: &str) -> String {
     )
 }
 
-fn two(edit_as: &str, from: (u32, u32), to: (u32, u32), body: &str) -> String {
+pub(super) fn two(edit_as: &str, from: (u32, u32), to: (u32, u32), body: &str) -> String {
     let edit_as = if edit_as.is_empty() {
         String::new()
     } else {
@@ -122,7 +118,7 @@ fn two(edit_as: &str, from: (u32, u32), to: (u32, u32), body: &str) -> String {
     )
 }
 
-fn months() -> Vec<String> {
+pub(super) fn months() -> Vec<String> {
     (1..=12).map(|m| format!("{m}月")).collect()
 }
 

@@ -4,7 +4,7 @@
 //!   Readability 抽正文转 Markdown，太短或像页脚就退回整个 `<body>`，再整理 Markdown（`markdown`）。
 //! - `full`：Pith 的 `html_text`（换成 dom_query）走树取全部文字（`full`）。
 //!
-//! 标题和元数据两种模式共用（`meta`）。和 Peck、Pith 的差别见 `docs/design.md` §4。
+//! 标题和元数据两种模式共用（`meta`）。做法见 `docs/design.md` §4。
 
 mod bot;
 mod clean;
@@ -107,14 +107,14 @@ const JS_SCRIPTS: usize = 5;
 /// 正文不到这么多字（不算空白）而有脚本，也提示可能要开 JavaScript。
 const JS_EMPTY_CHARS: usize = 20;
 
-/// 这个网址有站点规则（arXiv、维基百科……，`decisions/0008`）：抓的时候先要网页，不先要 Markdown（v0.5）。
+/// 这个网址有站点规则（arXiv、维基百科……，`docs/design.md` §4）：抓的时候先要网页，不先要 Markdown。
 pub(crate) fn has_rule(url: &url::Url) -> bool {
     sites::detect(Some(url)).is_some()
 }
 
 pub(crate) fn extract(html: &str, base: Option<&Url>, opts: &ExtractOptions) -> Parts {
     let original = html;
-    // 站点规则（decisions/0008）：两种模式都先做 `fix`，article 模式再选正文的根
+    // 站点规则（`docs/design.md` §4）：两种模式都先做 `fix`，article 模式再选正文的根
     let site = sites::detect(base);
     // 文献信息（两种模式一样）；article 模式顺带去掉参考文献后面的查找链接
     let page = Document::from(html);
@@ -135,7 +135,7 @@ pub(crate) fn extract(html: &str, base: Option<&Url>, opts: &ExtractOptions) -> 
         if p.title.is_some() {
             parts.title.clone_from(&p.title);
         }
-        // 作者那一行用文献里的作者（v0.5：网页 meta 的 author 常只写一位，Nature 写的是通讯作者）
+        // 作者那一行用文献里的作者（网页 meta 的 author 常只写一位，Nature 写的是通讯作者）
         if !p.authors.is_empty() {
             let names: Vec<&str> = p.authors.iter().map(|a| a.name.as_str()).collect();
             parts.byline = Some(names.join("; "));
@@ -211,7 +211,7 @@ fn page_url(html: &str, doc: &Document) -> Option<String> {
         })
 }
 
-/// 网页写的 Markdown 版：`<link rel="alternate" type="text/markdown" href>`（v0.5），http(s) 的绝对网址。
+/// 网页写的 Markdown 版：`<link rel="alternate" type="text/markdown" href>`，http(s) 的绝对网址。
 fn markdown_link(doc: &Document, base: &Url) -> Option<String> {
     doc.select(r#"link[rel~="alternate"][href]"#)
         .nodes()
@@ -234,7 +234,7 @@ fn readability_config() -> dom_smoothie::Config {
 }
 
 fn article(html: &str, base: Option<&Url>, min_chars: usize, site: Option<&sites::Site>) -> Parts {
-    // 写了 TeX 的公式先换成占位的字，转完 Markdown 再换回（v0.5 Phase 6，`math`）
+    // 写了 TeX 的公式先换成占位的字，转完 Markdown 再换回（`math`）
     let held = math::hold(html);
     let (source, formulas) = match &held {
         Some((h, f)) => (h.as_str(), Some(f)),

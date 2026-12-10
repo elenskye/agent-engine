@@ -238,7 +238,7 @@ fn pictures_and_formula_markers() {
         .iter()
         .find(|p| p.plain.starts_with("MathType："))
         .unwrap();
-    // v0.5 Phase 2 起 read 认得出公式的嵌入对象：不算图片
+    // read 认得出公式的嵌入对象：不算图片
     assert!(ole.has.iter().any(|h| h == "公式（MathType 对象，读不出）"));
     assert!(!ole.has.iter().any(|h| h == "图片"));
 }

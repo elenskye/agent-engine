@@ -1,4 +1,4 @@
-//! 生成（v0.3 Phase 2，设计稿 §3）：中性文档写成 .docx，用引擎自己的「读」和 Pith 搬来的 `outline` 读回来，
+//! 生成（设计稿 §3）：中性文档写成 .docx，用引擎自己的「读」和 Pith 搬来的 `outline` 读回来，
 //! 结构都对；素净、App 交的样子、模板三种都写得出；写错的中性文档报 `bad_doc`；中性文档能存成 JSON 再读回。
 
 use std::collections::BTreeMap;
@@ -601,7 +601,7 @@ fn the_schema_matches_the_code() {
     }
     let mut doc = engine_word::samples::neutral_doc();
     doc.look = engine_word::samples::neutral_look();
-    // 公式（1.2.0）不进样本（生成的字节要和 v0.3 的基线一样），这里补上
+    // 公式不进样本（生成的字节要和 v0.3 的基线一样），这里补上
     doc.blocks.push(Block::Math {
         latex: "a^{2}+b^{2}=c^{2}".into(),
         number: Some("(1.1)".into()),

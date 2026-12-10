@@ -1,4 +1,4 @@
-//! 1.2.0 第 7 期修的三条已知问题交给真 Excel（`docs/decisions/0018`「真 Excel 验的三样」）：
+//! 修过的三条已知问题交给真 Excel（`docs/decisions.md`「借本机 Excel」）：
 //! - 带修改权限密码、建议只读的表：`excel_calc`、`excel_pages` 不卡在 Excel 的密码框、只读框上；
 //! - 模拟运算表：在输入格上面加一行、左边加一列以后，Excel 重算出的值照新的输入格算；
 //! - 带拍摄方向的照片：插进去以后 Excel 里是什么样子（页图存下来人看，`samples/out/office-known/photo-page.png`）。

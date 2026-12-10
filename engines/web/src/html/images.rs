@@ -1,4 +1,4 @@
-//! 文中的图（`Article::images`，v0.4 Phase 4）：每张图的网址、替代文字、图注、在第几段后面。
+//! 文中的图（`Article::images`）：每张图的网址、替代文字、图注、在第几段后面。
 //!
 //! - 网址：`srcset`（含 `data-srcset`、`<picture>` 的 `<source>`）取最大的；懒加载的取 `data-src` 这类；
 //!   `src` 是占位图（`data:`、`blank.gif` 这类）时不用。补成绝对网址，只留 http(s)。

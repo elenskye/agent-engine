@@ -1,11 +1,11 @@
-//! 多页的文章（v0.4 Phase 4，`docs/decisions/0008`）：第一页里认出「下一页」就接着抓，合成一篇。
+//! 多页的文章（`docs/design.md` §5）：第一页里认出「下一页」就接着抓，合成一篇。
 //!
 //! - 只跟同一网站、网址像这一页下一页的（`Article::next_page`）；抓过的网址、和上一页一样的正文就停；每页之前查取消。
 //! - 列表页（正文大半是链接的字：首页、目录、搜索结果）不跟：那里的「下一页」是更多条目，不是同一篇。
 //! - 中途哪一页没取到（出错、挡程序的验证页、没有正文），交回前面几页，[`Stopped::Failed`] 写明哪一页为什么。
 //! - 合成：正文每页之间隔一行「第 N 页：网址」；分段、图都记第几页（段号每页各自从 1 数，和单独抓那一页时一样，能逐页核对）；
-//!   链接去重；标题、作者这些用第一页的；`next_page` 是最后一页里的下一页（停在上限时有）；段落编号整篇重新编（v0.5）。
-//! - 每一页都照 [`read_page`]：太薄先换网站的 Markdown 版，还薄再渲染（v0.5）。
+//!   链接去重；标题、作者这些用第一页的；`next_page` 是最后一页里的下一页（停在上限时有）；段落编号整篇重新编。
+//! - 每一页都照 [`read_page`]：太薄先换网站的 Markdown 版，还薄再渲染。
 
 use crate::render::RenderMode;
 use crate::{Article, Error, ExtractOptions, FetchOptions, Fetched, Transport, extract, fetch};
@@ -40,11 +40,11 @@ pub struct FetchedArticle {
     pub first: Fetched,
     pub article: Article,
     pub stopped: Option<Stopped>,
-    /// 第一页渲染了没有（v0.5 Phase 5）：没试过渲染是 `None`。
+    /// 第一页渲染了没有：没试过渲染是 `None`。
     pub rendering: Option<Rendering>,
 }
 
-/// 一页渲染了没有（v0.5 Phase 5，`docs/decisions/0009`）。
+/// 一页渲染了没有（`docs/design.md` §6）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendering {
     /// 谁渲染的（渲染器的名字，`WebKit`）。
@@ -63,7 +63,7 @@ pub struct Rendering {
 ///
 /// - 挡程序的验证页、不是网页的照原样交（不渲染：不绕网站的防护）。
 /// - `RenderMode::Always`：先渲染；没成照 `Auto` 走，`Rendering::failed` 写原因。
-/// - 网页太薄（要开 JavaScript、没读到正文）时先要网站的 Markdown 版（v0.5 Phase 4），还薄、App 交了渲染器就渲染
+/// - 网页太薄（要开 JavaScript、没读到正文）时先要网站的 Markdown 版，还薄、App 交了渲染器就渲染
 ///   （`Auto`）；渲染后字没多出来就留原来的。
 ///
 /// 只有取消算错（第一页的 `extract` 错照原样交）；正文为空时由调用方报 `no_article` 或 `render_failed`。
@@ -199,7 +199,7 @@ pub fn fetch_article(
     })
 }
 
-/// 网页正文太薄（要开 JavaScript、没读到正文）时再要一次网站给的 Markdown 版（v0.5，`docs/decisions/0011`）：
+/// 网页正文太薄（要开 JavaScript、没读到正文）时再要一次网站给的 Markdown 版（`docs/decisions.md`「取正文」）：
 /// 网页写了 Markdown 版的网址（同一网站的）就取它，不然同一个网址用 `Accept: text/markdown` 再要一次。
 /// 拿到的是 Markdown、字比网页多才换；标题、作者、日期、站名、语言、文献信息 Markdown 里没有的照网页补。
 /// 有站点规则的、验证页、App 关了（`markdown_rescue`）的不再要。再要没成就照原样交回网页的（只有取消算错）。

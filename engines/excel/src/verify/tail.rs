@@ -229,7 +229,7 @@ fn after_cells(xml: &[u8]) -> Option<&[u8]> {
 }
 
 /// `sheetData` 后面、根元素结束标签前面的那一段：条件格式、数据验证、超链接、分页符、扩展都只在这里，大表
-/// 不用把格子再扫几遍（`0017`「大表」）。找不到 `sheetData` 的交整份。
+/// 不用把格子再扫几遍（`docs/decisions.md`「大表」）。找不到 `sheetData` 的交整份。
 fn tail_part(xml: &str) -> &str {
     let Some(rest) = after_cells(xml.as_bytes()) else {
         return xml;

@@ -159,6 +159,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "new_bytes"},
+  "revises": "file",
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "plan": {"pages": [{"source": 0, "page": 4}, {"source": 0, "page": 1}]}}, "expect": {"data": {"page_count": 2}}},
     {"args": {"file": "samples/out/mixed.pdf", "plan": {"add": [{"source": 0, "page": 1, "rect": {"x": 54, "y": 724, "width": 66, "height": 16}, "kind": "highlight", "quads": [{"topLeft": {"x": 54, "y": 740}, "topRight": {"x": 120, "y": 740}, "bottomLeft": {"x": 54, "y": 724}, "bottomRight": {"x": 120, "y": 724}}], "color": {"red": 1, "green": 0.9, "blue": 0.2, "alpha": 1}}]}}, "expect": {"data": {"page_count": 10}}},

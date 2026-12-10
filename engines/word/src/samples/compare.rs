@@ -1,11 +1,9 @@
-//! 对比样本（1.2.0 第 10 期，`word_compare`）：一份旧稿、一份新稿。新稿改了中文的几个字、英文的几个词，删了一段、
+//! 对比样本（`word_compare`）：一份旧稿、一份新稿。新稿改了中文的几个字、英文的几个词，删了一段、
 //! 加了一段，引文域换了（整段换写），表格一格改了字、多了一行，一段字一样改成加粗（只记「格式不同」），脚注的字
 //! 改了（只列出）。全部为虚构内容。另给 [`compare_doc`]：拿一段正文 XML 和几条脚注拼成一份文档（测试造样本用）。
 
-use super::{DECL, W_NS_DECL, r, r_pr, sid, styles_xml};
+use super::{DECL, REL, W_NS_DECL, foot_ref, r, r_pr, sid, styles_xml};
 use crate::package::Package;
-
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// 正文 XML（`w:body` 里面、分节以前的部分）和脚注（第 1、2…… 条的字）拼成一份 .docx
 pub fn compare_doc(body: &str, footnotes: &[&str]) -> Package {
@@ -122,13 +120,6 @@ pub fn compare_table(rows: &[&[&str]]) -> String {
     )
 }
 
-fn note_ref(id: u32) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#,
-        sid::FOOTNOTE_REF
-    )
-}
-
 fn h1(text: &str) -> String {
     compare_para(&format!(r#"<w:pStyle w:val="{}"/>"#, sid::H1), &r(text))
 }
@@ -155,7 +146,7 @@ pub fn build_compare_old() -> Package {
         ),
         compare_table(&[&["项目", "数值"], &["甲", "1"]]),
         compare_para("", &r("格式会变的一段。")),
-        compare_para("", &format!("{}{}", r("带脚注的段。"), note_ref(1))),
+        compare_para("", &format!("{}{}", r("带脚注的段。"), foot_ref(1))),
         compare_para("", &r("结束。")),
     ]
     .concat();
@@ -184,7 +175,7 @@ pub fn build_compare_new() -> Package {
         ),
         compare_table(&[&["项目", "数值"], &["甲", "2"], &["乙", "3"]]),
         compare_para("", &r_pr("<w:b/>", "格式会变的一段。")),
-        compare_para("", &format!("{}{}", r("带脚注的段。"), note_ref(1))),
+        compare_para("", &format!("{}{}", r("带脚注的段。"), foot_ref(1))),
         compare_para("", &r("结束。")),
     ]
     .concat();

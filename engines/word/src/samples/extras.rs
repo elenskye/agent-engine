@@ -1,17 +1,10 @@
-//! v0.4 新补几样用的合成论文（引擎自己加的样本，不在 Pith 的对照里）：没有目录（要生成）、
+//! 排版新补几样用的合成论文（引擎自己加的样本，不在 Pith 的对照里）：没有目录（要生成）、
 //! 几种写法的编号公式（Word 公式用空格顶到右边、图片公式带制表符和 SEQ 域编号、全角空格、计划排除的一个、
-//! 前后有字不算的一个；Phase 7 加：编号在下一段的（段落标记隐藏）、表格排的）、带合计行的数据表格和紧跟的
+//! 前后有字不算的一个、编号在下一段的（段落标记隐藏）、表格排的）、带合计行的数据表格和紧跟的
 //! 「注：」、不紧跟表格的「注：」、脚注。全部为虚构内容。
 
-use super::{build, cell, fld, p, r, sid};
+use super::{build, cell, fld, omath, p, r, sid};
 use crate::package::Package;
-
-fn omath(text: &str) -> String {
-    format!(
-        "<m:oMath><m:r><m:t>{}</m:t></m:r></m:oMath>",
-        crate::xml::escape_text(text)
-    )
-}
 
 /// 一个当公式用的小图（和 `build()` 的图片同一个部件）
 const PICTURE: &str = r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="228600"/><wp:docPr id="7" name="公式图片" descr="合成公式图片"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="7" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="228600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;

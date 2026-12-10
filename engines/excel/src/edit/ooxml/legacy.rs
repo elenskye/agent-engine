@@ -3,7 +3,7 @@
 //! 的距离，框的样子不变）。删掉的格子上的备注一起删；一条不剩时去掉 comments 部件、VML（里面没有别的东西时）、
 //! 它们的关系、内容类型的 Override 和表上的 `legacyDrawing`。VML 里有表单控件、读不懂的表不能增删行列
 //! （`inspect_notes` 记进 `fixed`）；新式批注（threadedComment）在 `parse_sheet` 挡。
-//! 第 3 期 part 4 写备注（`notes`）时复用这里的读法：`note_cells`、`vml_kinds`、`note_shapes`。
+//! 写备注（`notes`）时复用这里的 `note_shapes`；`note_cells`、`vml_kinds` 和概况共用（`crate::objects`）。
 use super::*;
 use crate::xml::patch::{El as Node, Patches, parse};
 
@@ -19,7 +19,7 @@ pub(super) struct NoteParts {
 }
 
 // 读法和概况共用（概况据此标「读不懂的备注」）：`crate::objects`。
-pub(super) use crate::objects::{note_cells, vml_kinds};
+use crate::objects::{note_cells, vml_kinds};
 
 /// VML 里的备注框：直接带着 `ObjectType="Note"` 的 `x:ClientData` 的 `v:shape`（照先后）。
 pub(super) fn note_shapes(root: &Node) -> Vec<&Node> {

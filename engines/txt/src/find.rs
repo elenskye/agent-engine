@@ -2,15 +2,15 @@
 //!
 //! 范围（`Span`）先挑单元：按行的两头只看范围里的行，从一行中间起的只看那个字以后。
 //! Markdown 比的是去掉行内标记后的文字（`markdown::Plain`），交回的前后文也是去掉标记的，位置照原文。
-//! 按正则找（`Query.regex`）时在每个单元原样的文字上找，Markdown 也带记号（`decisions/0012`）。
+//! 按正则找（`Query.regex`）时在每个单元原样的文字上找，Markdown 也带记号（`docs/decisions.md`「正则在原样的文字上找」）。
 
 use engine_core::find::{Finder, Found, Query};
 
 use crate::markdown::Plain;
 use crate::{Cancel, Document, Error, Format, Loc, Span};
 
-/// 在 `doc` 里找 `query`；`span` 只在一部分里找。位置是 [`Loc`]（`label()` 是给模型的写法）。测试用（`testing`）。
-#[cfg_attr(not(feature = "samples"), allow(dead_code))]
+/// 在 `doc` 里找 `query`；`span` 只在一部分里找。位置是 [`Loc`]（`label()` 是给模型的写法）。测试用（单元测试和 `testing`）。
+#[cfg(any(test, feature = "samples"))]
 pub fn find(
     doc: &Document,
     query: &Query,
@@ -53,7 +53,7 @@ pub(crate) fn find_by<L>(
     Ok(finder.finish())
 }
 
-/// 按正则找：在单元原样的文字上找（Markdown 带记号，`decisions/0012`）。
+/// 按正则找：在单元原样的文字上找（Markdown 带记号，`docs/decisions.md`「正则在原样的文字上找」）。
 ///
 /// - 一行太长切成的几块连起来找，跨块的也找得到；
 /// - 范围从一行（或 EPUB 一块）中间起时，前面那一个字也交给正则当上文，`^`、`\b` 照原文判断（不会在范围起点算行首）；

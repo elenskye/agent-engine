@@ -1,4 +1,4 @@
-//! 增删行列时跟着走的（1.2.0 第 3 期）：停在加的位置上的条件格式、数据验证、名称扩进新行列；分页符、忽略错误的
+//! 增删行列时跟着走的：停在加的位置上的条件格式、数据验证、名称扩进新行列；分页符、忽略错误的
 //! 设置、允许编辑的区域跟着挪；小写的整列引用跟着挪；旧式备注（comments + VML）跟着格子挪，删掉的一起删，删光了
 //! 部件也去掉。都走公开入口（写入 + 独立核对），再拿写坏的输出试核对拦不拦得住。
 #![cfg(feature = "samples")]
@@ -183,7 +183,7 @@ fn rules_and_names_ending_where_rows_go_grow_into_them() {
 
 #[test]
 fn rows_and_columns_in_one_batch_move_rules_and_names_both_ways() {
-    // 0017：同一批既加行又加列，名称、条件格式、数据验证两个方向都扩；没扩、扩错拦得住
+    // 同一批既加行又加列（`docs/decisions.md`「改与建」），名称、条件格式、数据验证两个方向都扩；没扩、扩错拦得住
     let source = book(
         r#"<conditionalFormatting sqref="B2:C6"><cfRule type="expression" priority="1" dxfId="0"><formula>B2&gt;15</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="whole" sqref="A2:A6"><formula1>0</formula1></dataValidation></dataValidations>"#,
         r#"<definedName name="数">表!$A$2:$C$6</definedName>"#,

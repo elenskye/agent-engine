@@ -1,4 +1,4 @@
-//! `excel_sheet` 复制表带对象（1.2.0 第 6 期，`docs/decisions/0017`）：图表改指新表、图片共用数据、备注的 VML 换块、
+//! `excel_sheet` 复制表带对象（`docs/decisions.md`「复制表和别的程序写的文件」）：图表改指新表、图片共用数据、备注的 VML 换块、
 //! 表格对象改名、背景图；还拒绝的几种；核对拦得住写坏的。
 #![cfg(feature = "samples")]
 
@@ -378,7 +378,7 @@ fn verify_catches_broken_copies() {
     });
 }
 
-/// 真实文件全量核对找出的（1.2.0 第 6 期）：图形上跳到工作簿里某处的超链接（drawing 的关系 `Target="#表!A1"`，
+/// 真实文件全量核对找出的：图形上跳到工作簿里某处的超链接（drawing 的关系 `Target="#表!A1"`，
 /// 不是部件）原来当成认不出的部件，复制报「工作表坏了」。现在照抄，核对也认。
 #[test]
 fn drawing_links_into_the_book_are_kept() {

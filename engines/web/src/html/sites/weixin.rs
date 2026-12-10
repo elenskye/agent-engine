@@ -3,7 +3,7 @@
 //! - 正文 `#js_content` 默认 `visibility: hidden; opacity: 0`，靠脚本显示出来；通用清理会当隐藏元素删掉，`fix` 先放出来
 //!   （两种模式都要）。里面另外藏起来的照旧去掉。
 //! - 标题、公众号名、作者在页头；发布时间只在脚本变量 `ct`（秒）里，按北京时间写成 `2026-02-05T20:26:49+08:00`。
-//! - 图是懒加载的（`data-src`），网址在 `images` 里（Phase 4）；正文照旧只留说明。
+//! - 图是懒加载的（`data-src`），网址在 `images` 里；正文照旧只留说明。
 
 use super::{BLANK, Site, SiteMeta, text_of};
 use dom_query::Document;

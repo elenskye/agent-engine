@@ -1,7 +1,7 @@
 //! 本机的导出（[`Local`]）：借 Word 在 core 的槽位（`engine_core::office`）里打开副本、存成 PDF；没装 Word 时
 //! 用系统的快速查看（`qlmanage -t`）拿第一页缩略图。
 //!
-//! 对话框（`decisions/0026` 实测）：Word 的 `display alerts` 是「全部提示」时，带「打开时更新域」的文档一打开就弹框，
+//! 对话框（实测，见 `docs/decisions.md`「借本机 Word 和 Pages」）：Word 的 `display alerts` 是「全部提示」时，带「打开时更新域」的文档一打开就弹框，
 //! 文档一直不出现、后面的打开也跟着排队。所以副本先去掉 `w:updateFields`（`prepared`），打开前再把 `display alerts`
 //! 设成「不提示」，导完改回原来的值（读到的是固定的三个词之一，不把 Word 的原话拼回脚本）。宏照槽位的规矩强制禁用。
 

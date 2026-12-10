@@ -1,4 +1,4 @@
-//! 页图（`word_pages`，1.2.0 第 13 期，`decisions/0026`）：导出换成假的（`pages::Fake`，代码写的 PDF），不开 Word 也能测
+//! 页图（`word_pages`，`docs/decisions.md`「借本机 Word 和 Pages」）：导出换成假的（`pages::Fake`，代码写的 PDF），不开 Word 也能测
 //! 页码、超出、一次最多 5 页、缓存、快速查看、`max_side`、`format`、交给 Word 的副本。真 Word 的在 `tests/word_app.rs`。
 
 #![cfg(all(feature = "samples", target_os = "macos"))]

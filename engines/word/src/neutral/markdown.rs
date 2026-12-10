@@ -1,4 +1,4 @@
-//! Markdown → 中性文档（v0.3 Phase 3，设计稿 §3）。用 pulldown-cmark 解析（和 engine-txt 同一个），
+//! Markdown → 中性文档（设计稿 §3）。用 pulldown-cmark 解析（和 engine-txt 同一个），
 //! 不搬 Pomelo 手写的解析；和 Pomelo `markdown_to_docx` 的差别见 `tests/fixtures/baseline/v0.3/DIFF.md`。
 //!
 //! - 认：标题 1–6、段落、列表（多层，有序无序，任务框）、表格（第一行作表头）、引用、代码块、分隔线、
@@ -8,8 +8,8 @@
 //! - 链接只收 http、https、mailto，别的（相对路径、`#锚点`）只留字；图片写成「[图：说明]」（中性文档的图要
 //!   App 交字节和尺寸，用 `doc` 写）；HTML 原样当字，`<br>` 当换行。
 //! - `sources` 不空时文末加一节「出处」（标题 1），一条一段（和 Pomelo 一样）。
-//! - 公式（`decisions/0014`）：`$…$` 是行内公式；`$$…$$` 单独成段（一段里只有它们）是独立公式，夹在字中间的照行内；
-//!   `$$…$$` 里的 `\tag{3.1}` 当编号「(3.1)」（`\tag*{X}` 是 X），编号的写法 v0.4 认不出的留在公式里。
+//! - 公式（`docs/decisions.md`「公式」）：`$…$` 是行内公式；`$$…$$` 单独成段（一段里只有它们）是独立公式，夹在字中间的照行内；
+//!   `$$…$$` 里的 `\tag{3.1}` 当编号「(3.1)」（`\tag*{X}` 是 X），编号的写法排版认不出的留在公式里。
 //!   哪是公式先照 pulldown-cmark（GitHub 的规则：`$` 后面紧跟空白、前面紧跟数字的不算），里面没有字母、
 //!   反斜杠、`^ _ = + - < >` 的也不算（「$5 到 $10」）。`math::compile` 写不成的原样留成字（连美元号），
 //!   记一条提醒。列表项、引用、脚注里的独立公式降成行内（编号跟在后面写成字）。
@@ -100,7 +100,7 @@ fn looks_like_math(s: &str) -> bool {
 }
 
 /// `$$…$$` 里唯一的 `\tag{X}` / `\tag*{X}` 拿出来当编号：交回去掉它的 LaTeX 和编号「(X)」（`\tag*` 是 X）。
-/// 编号的写法 v0.4 认不出（`equations::number_re`）或有几个 `\tag` 的，原样留在公式里
+/// 编号的写法排版认不出（`equations::number_re`）或有几个 `\tag` 的，原样留在公式里
 fn split_tag(latex: &str) -> (String, Option<String>) {
     let keep = || (latex.to_string(), None);
     if latex.matches(r"\tag").count() != 1 {

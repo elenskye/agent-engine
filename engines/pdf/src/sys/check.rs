@@ -1,4 +1,4 @@
-//! 改页之后的核对：只许改动的区域变，别处的画面和文字都要和原页一样（`decisions/0019`）。
+//! 改页之后的核对：只许改动的区域变，别处的画面和文字都要和原页一样（`docs/decisions.md`「涂黑」）。
 
 use objc2_core_foundation::CGAffineTransform;
 use objc2_core_graphics::CGRectApplyAffineTransform;

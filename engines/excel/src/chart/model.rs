@@ -39,7 +39,7 @@ pub(crate) struct ChartDoc {
     pub plots: Vec<PlotMeta>,
     /// 隐藏的系列个数。
     pub hidden: usize,
-    /// 能改数据、类型、系列和样子：二维的柱、条、折线、面积、饼、散点和它们的组合（§7.8）。
+    /// 能改数据、类型、系列和样子：二维的柱、条、折线、面积、饼、散点和它们的组合（§8.4）。
     pub editable: bool,
     pub pivot: bool,
     /// 新式图表（chartEx）。

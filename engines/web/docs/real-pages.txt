@@ -1,10 +1,10 @@
-# 真实网页核对用的网址（v0.2：上半是云端从海外抓的，下半是本机补的）。只存网址，网页快照放 local/pages/，不进 Git。
-# 用法：cp docs/real-pages.txt local/pages/urls.txt && ./scripts/snapshot.sh && cargo run --release --example pages
-# GitHub（合并前是 engine-web 自己的仓库和它的 cloud/v0.2 分支，那个仓库不再维护；换成本仓库的）
+# 真实网页核对用的网址（通用）。只存网址，快照放仓库根的 local/web/pages/，不进 Git。行的顺序就是快照的编号，只往后加。
+# 用法（在 engines/web 里）：mkdir -p ../../local/web/pages && cp docs/real-pages.txt ../../local/web/pages/urls.txt && ./scripts/snapshot.sh && cargo run --release --example pages
+# GitHub
 https://github.com/elenskye/agent-engine
 https://github.com/elenskye/agent-engine/blob/main/README.md
 https://github.com/elenskye/agent-engine/blob/main/engines/web/docs/design.md
-https://github.com/elenskye/agent-engine/blob/main/engines/web/docs/decisions/0005-encoding-detection.md
+https://github.com/elenskye/agent-engine/blob/main/engines/web/docs/decisions.md
 https://github.com/elenskye/agent-engine/tree/main/engines/web/docs
 https://github.com/elenskye/agent-engine/commits/main
 https://github.com/elenskye/agent-engine/blob/main/engines/web/src/html/mod.rs

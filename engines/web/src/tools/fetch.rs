@@ -1,6 +1,6 @@
-//! `web_fetch`：网址（或 `urls` 几个网址）→ 正文。默认本机抓（免费），要开 JavaScript 的页在本机渲染（v0.5）；
+//! `web_fetch`：网址（或 `urls` 几个网址）→ 正文。默认本机抓（免费），要开 JavaScript 的页在本机渲染；
 //! `via: tavily` 改用 Tavily 取页（计费）；`via: auto` 先本机（含渲染），取不到正文、被网站挡了（含挡程序的验证页）、
-//! 连不上时，App 给了 Tavily 密钥就改用 Tavily，还不行再交 App 的后备（`Web::fallback`，v0.5）。
+//! 连不上时，App 给了 Tavily 密钥就改用 Tavily，还不行再交 App 的后备（`Web::fallback`）。
 //! PDF、图片这类原件作附件交回。
 
 use super::extract::{
@@ -331,7 +331,7 @@ fn local(
     ctx.cancel.check().map_err(|e| Miss::tool(e.into()))?;
     // PDF、图片这类：不读，原件作附件交回，说明交给哪个工具
     if let Err(what) = sniff(&got.bytes, got.content_type.as_deref(), &got.url) {
-        // 原件截断了就打不开：报错，不交半截（1.2.0，`docs/decisions/0013`）
+        // 原件截断了就打不开：报错，不交半截（`docs/decisions.md`「抓取」）
         if got.truncated {
             let message = format!(
                 "这份文件（{}）超过 {} 的上限，没有交回半截。",
@@ -537,7 +537,7 @@ fn by_tavily(
     Ok((results, used))
 }
 
-/// 一次读几个网址（`urls`，`decisions/0010`）：照顺序一页一节；`max_chars` 按页分，用不完的匀给别的页；
+/// 一次读几个网址（`urls`，`docs/design.md` §10）：照顺序一页一节；`max_chars` 按页分，用不完的匀给别的页；
 /// 取不到的写在那一节，别的照样交回，全都没取到才报错（报第一个的错）。
 fn many(
     web: &Web,

@@ -391,7 +391,7 @@ pub struct Lock {
     pub permissions: Permissions,
 }
 
-/// 将改动应用到新 PDF 字节，原文件不动。写法见 `decisions/0017`：页序不变时在原文件的对象上改，
+/// 将改动应用到新 PDF 字节，原文件不动。写法见 `docs/decisions.md`「写入：一张改动单，lopdf 在原文件的对象上改」：页序不变时在原文件的对象上改，
 /// 其余页内容、页标签、结构树、表单都原样保留；调整页序时把所选页搬进新文件。
 pub fn apply(
     doc: &Document,

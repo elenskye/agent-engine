@@ -38,3 +38,18 @@ pub fn call(name: &str, args: Value) -> Result<Output, ToolError> {
     let cancel = Cancel::new();
     engine_word::tools::call(name, &args, &host.ctx(&cancel))
 }
+
+/// 最小的 `[Content_Types].xml`（只有正文）
+pub const MIN_CT: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+
+/// 最小的 `_rels/.rels`（指向 `word/document.xml`）
+pub const MIN_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+
+/// 只有正文的 .docx：`document` 是整份 `word/document.xml`
+pub fn docx_of(document: &str) -> Vec<u8> {
+    let mut pkg = Package::new();
+    pkg.set("[Content_Types].xml", MIN_CT.as_bytes().to_vec());
+    pkg.set("_rels/.rels", MIN_RELS.as_bytes().to_vec());
+    pkg.set("word/document.xml", document.as_bytes().to_vec());
+    pkg.write().unwrap()
+}

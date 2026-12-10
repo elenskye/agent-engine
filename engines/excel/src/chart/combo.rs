@@ -1,6 +1,6 @@
 //! 组合图：系列按 (类型, 主 / 次坐标轴) 分组，每组一个绘图元素；绘图元素的先后（面积 → 柱或条 → 折线，主在次前）；
 //! 坐标轴的增删和轴号；改已有的图时认出主次两组、挪系列、加删次坐标轴，隐藏的系列（`c15:filtered*Series`）跟着
-//! 换名、搬家。规则见 `docs/decisions/0016`「组合图的写法」「隐藏的系列」。
+//! 换名、搬家。规则见 `docs/decisions.md`「图表」。
 use super::build::{self, AXES, element, merged_ser};
 use super::model::{self, ChartDoc, PlotMeta};
 use super::style;

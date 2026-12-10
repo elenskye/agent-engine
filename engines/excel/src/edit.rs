@@ -182,7 +182,7 @@ pub struct CreateRequest {
     pub sheets: Vec<NewSheet>,
 }
 
-/// 改文件的结果。`preview`、`rejected`、`warnings` 给模型看，`items` 给 App 做确认卡片（`docs/decisions/0017`）。
+/// 改文件的结果。`preview`、`rejected`、`warnings` 给模型看，`items` 给 App 做确认卡片（`docs/decisions.md`「给确认卡片的 `items`」）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditResult {
     pub preview: Vec<String>,

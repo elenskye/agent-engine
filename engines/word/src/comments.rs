@@ -1,4 +1,4 @@
-//! 批注（1.2.0 第 9 期，设计稿 §12.3）：`word_comment` 的实现。加批注、回复、标已解决 / 重新打开、删。列出批注归
+//! 批注（设计稿 §12.3）：`word_comment` 的实现。加批注、回复、标已解决 / 重新打开、删。列出批注归
 //! `word_read`（批注一节带回复和已解决）。
 //!
 //! - **部件**：`comments.xml`（批注的字）、`commentsExtended.xml`（`w15:commentEx`：`paraId`、`paraIdParent` 回复、

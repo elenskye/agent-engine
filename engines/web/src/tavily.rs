@@ -1,5 +1,5 @@
-//! Tavily 的四个接口：搜索 `/search`、取页 `/extract`、爬站 `/crawl`、站内地图 `/map`。规矩见 `docs/design.md` §5，
-//! 参数和计点照官方文档（2026-11-27 核对，`docs/decisions/0007`）。
+//! Tavily 的四个接口：搜索 `/search`、取页 `/extract`、爬站 `/crawl`、站内地图 `/map`。规矩见 `docs/design.md` §11，
+//! 参数和计点照官方文档（2026-11-27 核对）。
 //!
 //! - 每个请求都带 `include_usage: true`，回复里的 `usage.credits` 就是这次花的点数（[`Reply::credits`]）；没有就是 `None`，
 //!   由调用方按报价记、标「估算」。

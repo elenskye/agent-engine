@@ -1,4 +1,4 @@
-//! 修订的接受和拒绝（1.2.0 第 9 期，设计稿 §12.8）：`word_revise` 的实现。只交回新文件的字节。
+//! 修订的接受和拒绝（设计稿 §12.8）：`word_revise` 的实现。只交回新文件的字节。
 //!
 //! - **挑哪几条**：按编号（`accept`、`reject`，「修订 N」的 N，`word_read` 修订一节列的），或 `all` 全部接受 / 拒绝
 //!   （可以只要某个人的、某几段里的）；点名的照点名，其余照 `all`。移动的两头一起处理：点了一头就带上另一头。
@@ -7,7 +7,7 @@
 //!   `*PrChange`、拒绝换回里面存的旧属性；行的插入拒绝、删除接受是删掉这一行（行删光了连表格一起删）。
 //!   删掉的字里夹着的书签、批注起止、批注引用挪到原处留着，不留半截；域的 `fldChar` 不成对的不做。
 //! - **只改该改的**：按 roxmltree 的字节位置重写要动的元素，别的字节原样；没碰的部件原样。
-//! - **核对**（`verify_revised`，另一条路）：`verify_revisions` 的两种看法（全部接受、全部拒绝）——新文件的看法要
+//! - **核对**（`verify_revised`，另一条路）：`verify::revisions` 的两种看法（全部接受、全部拒绝）——新文件的看法要
 //!   等于旧文件「点名的照点名、其余全接受 / 全拒绝」的看法（每段的字，域、公式、图片、脚注引用的个数）；没碰的段
 //!   XML 原样；书签、批注引用不少；别的部件逐字节一样。`revisions::scan` 只用来把编号换成要做的元素：还在的每个修订
 //!   元素另按名字、`w:id`、作者、日期认（做了的不剩、没动的不变），scan 说的作者和种类和元素上写的对过；新文件还剩
@@ -25,7 +25,7 @@ use crate::outline;
 use crate::patch::{self, Shift};
 use crate::read::{Container, Reading};
 use crate::revisions::{self, Fam, Raw, Role, Scan};
-use crate::verify_revisions as vr;
+use crate::verify::revisions as vr;
 use crate::{Error, NS_W, Result};
 
 /// 接受还是拒绝
@@ -1132,7 +1132,7 @@ pub fn verify_revised(
 }
 
 /// 修订元素的「身份」：元素名、`w:id`、作者、日期（另一条路：roxmltree 直接读，不经 `revisions::scan` 的分组）。
-/// `skip` 按 `verify_revisions::rev_elements` 的下标挑掉不算的
+/// `skip` 按 `verify::revisions::rev_elements` 的下标挑掉不算的
 fn identities(
     xml: &str,
     skip: &dyn Fn(usize) -> bool,

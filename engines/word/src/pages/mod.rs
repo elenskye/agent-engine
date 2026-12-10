@@ -1,4 +1,4 @@
-//! 页图（`word_pages`，1.2.0 第 13 期，`docs/decisions/0026`，设计稿 §12.6）：借本机 Word 在 core 的槽位里打开一份副本、
+//! 页图（`word_pages`，`docs/decisions.md`「借本机 Word 和 Pages」，设计稿 §12.6）：借本机 Word 在 core 的槽位里打开一份副本、
 //! 导出 PDF（只读，不存 .docx），交给 engine-pdf 画成页图（只在 Mac 上）。没装 Word 时用系统的快速查看拿第一页缩略图。
 //!
 //! - 收 .docx（也收 .docm、.dotx、.dotm）、.doc、.rtf、.odt：Word 都能开。交给 Word 的副本见 [`prepared`]。
@@ -438,7 +438,7 @@ pub(crate) fn failed(why: &str) -> Error {
     Error::Word(engine_core::office::Error::Script(why.into()))
 }
 
-/// 借 Word 出的错 → 本引擎的错误（种类见 `decisions/0026`）。
+/// 借 Word 出的错 → 本引擎的错误（种类见 `docs/decisions.md`「借本机 Word 和 Pages」）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn from_office(e: engine_core::office::Error) -> Error {
     use engine_core::office::Error as O;

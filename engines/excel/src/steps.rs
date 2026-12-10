@@ -1,4 +1,4 @@
-//! 分步记时（`examples/measure`，`docs/decisions/0017`「大表」）：feature `samples` 打开、环境变量
+//! 分步记时（`examples/measure`，`docs/decisions.md`「大表」）：feature `samples` 打开、环境变量
 //! `ENGINE_EXCEL_STEPS` 设了时，每一步结束把用时打在标准错误上；别的时候什么都不做。
 
 #[cfg(feature = "samples")]

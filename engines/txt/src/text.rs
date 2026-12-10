@@ -76,7 +76,7 @@ pub(crate) fn paragraphs(text: &str, cancel: &Cancel) -> Result<Vec<Unit>, Error
 }
 
 /// 一行一段（RTF 转出来的文字：每个段落一行，段之间不空行）。空行跳过，超长的行照样切。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 pub(crate) fn lines_as_paragraphs(text: &str, cancel: &Cancel) -> Result<Vec<Unit>, Error> {
     let mut units = vec![];
     for (i, line) in text.split('\n').enumerate() {

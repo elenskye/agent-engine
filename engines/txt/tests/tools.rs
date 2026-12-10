@@ -1,4 +1,4 @@
-//! 工具包（v0.2 Phase 5）：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
+//! 工具包：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
 //! 例子里的文件在 `samples/out/`，测试先把生成样本写进去。
 
 use std::sync::Once;
@@ -178,7 +178,7 @@ fn command_line() {
     assert_eq!(code, 2);
 }
 
-// ---------- v0.3.0 Phase 4：EPUB ----------
+// ---------- EPUB ----------
 
 const EN: &str = "samples/out/wealth-en-epub3.epub";
 
@@ -322,7 +322,7 @@ fn epub_info_and_outline() {
     assert_eq!(f.data["total"], 0);
 }
 
-/// v0.3.3：段落的稳定编号只进 data（`txt_read` 的 `keys`、`txt_find` 每处的 `key`），不进给模型的文字。
+/// 段落的稳定编号只进 data（`txt_read` 的 `keys`、`txt_find` 每处的 `key`），不进给模型的文字。
 #[test]
 fn keys_ride_in_data_only() {
     samples();

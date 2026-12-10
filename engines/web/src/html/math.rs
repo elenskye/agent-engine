@@ -1,4 +1,4 @@
-//! 公式（v0.5 Phase 6）：MathML 里写了 TeX 的（`<annotation encoding="application/x-tex">`，LaTeXML 的 `alttext`），
+//! 公式：MathML 里写了 TeX 的（`<annotation encoding="application/x-tex">`，LaTeXML 的 `alttext`），
 //! 正文里只留 TeX：行内 `$…$`，单独一行的 `$$…$$`。不然 MathML 的字和 TeX 会连着写两遍（arXiv 网页版：`dkd_{k}`）。
 //!
 //! - 只在 `article` 模式（`full` 模式照 Pith 的 `html_text`，不读 `<math>`）。
@@ -7,6 +7,7 @@
 //!   「`$$公式$$` (1)」，不出空表头的表。
 //! - 没写 TeX 的 MathML（MDN 的示例这类）照原样。
 
+use super::sites::escape;
 use dom_query::{Document, NodeRef, Selection};
 
 /// 占位的开头、结尾（Unicode 私用区，网页里几乎不会有）。
@@ -156,12 +157,6 @@ fn tex_of(m: &NodeRef) -> Option<String> {
 fn place(found: &mut Vec<(String, bool)>, tex: String, block: bool) -> String {
     found.push((tex, block));
     format!("{OPEN}{}{CLOSE}", found.len() - 1)
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 #[cfg(test)]

@@ -91,7 +91,8 @@ impl Loc {
     }
 }
 
-fn lines(first: u32, last: u32) -> String {
+/// 「第 N 行」「第 N–M 行」。
+pub(crate) fn lines(first: u32, last: u32) -> String {
     if first == last {
         format!("第 {first} 行")
     } else {

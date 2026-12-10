@@ -1,4 +1,4 @@
-//! 改文件（`txt_edit`，1.2.0，`docs/design.md` §8）：照原编码、BOM、换行写回，没改的行逐字节照搬，整批一起过。
+//! 改文件（`txt_edit`，`docs/design.md` §8）：照原编码、BOM、换行写回，没改的行逐字节照搬，整批一起过。
 
 use engine_core::encoding::encoding_rs::{BIG5, Encoding, GBK, SHIFT_JIS};
 use engine_txt::{EditRequest, Edited, Error, Options, RejectKind, TextEdit, edit};

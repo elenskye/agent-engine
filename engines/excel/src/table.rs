@@ -1,8 +1,8 @@
 //! 表格对象和透视表（`excel_table`）：新建、改、删表格对象（「转换为区域」），新建、删透视表。只改 .xlsx、.xlsm，
 //! 只交回核对过的新文件。各部分：`names` 表格名、列名的规矩，`objects` 表格对象部件和表上 `tableParts` 的写法，
-//! `apply` 排一批、按 0015 的先后做、打包，`pivot` 透视表（只写定义，`recalc` 时借 Excel 刷新、读回 `PivotBack`）。公式里的结构化引用怎么认、
-//! 怎么改在 `crate::structured`。独立核对在 `verify::table`（不调用这里的函数）。做法见 `docs/design.md` §7.7、
-//! `docs/decisions/0015-tables-and-pivots.md`。
+//! `apply` 排一批、按 `docs/design.md` §8.6 的先后做、打包，`pivot` 透视表（只写定义，`recalc` 时借 Excel 刷新、读回 `PivotBack`）。公式里的结构化引用怎么认、
+//! 怎么改在 `crate::structured`。独立核对在 `verify::table`（不调用这里的函数）。做法见 `docs/design.md` §8.6、
+//! `docs/decisions.md`「表格对象和透视表」。
 
 mod apply;
 pub(crate) mod names;

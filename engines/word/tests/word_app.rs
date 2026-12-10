@@ -1,4 +1,4 @@
-//! 「Word 认不认」（v0.3 Phase 2，本机、默认不跑）：生成的文件放进一个固定的文件夹，借本机装的 Word
+//! 「Word 认不认」（本机、默认不跑）：生成的文件放进一个固定的文件夹，借本机装的 Word
 //! 逐个打开、导出成 PDF、不存就关。Word 要「修复」的文件会弹对话框，导不出来，算不过。
 //!
 //!   cargo test --features samples --test word_app -- --ignored --nocapture
@@ -206,7 +206,7 @@ fn through_slots_with(files: &[(String, Vec<u8>)], keep: &Path, extra: &str) -> 
 #[test]
 #[ignore = "要本机装的 Word；用已经授权过的五个路径"]
 fn word_opens_the_converted_files() {
-    // Phase 3：三处旧生成的输入换成中性文档、由引擎写出的 12 份
+    // 三处旧生成的输入换成中性文档、由引擎写出的 12 份
     let files: Vec<(String, Vec<u8>)> = convert::pairs()
         .into_iter()
         .map(|p| (p.name, p.new.bytes))
@@ -370,7 +370,7 @@ fn markdown_of(r: &engine_word::Reading) -> String {
     md
 }
 
-/// 真实副本（Phase 6）：几份论文和学校规范读出来的正文（Markdown）交给 `word_create` 生成新的 .docx，
+/// 真实副本：几份论文和学校规范读出来的正文（Markdown）交给 `word_create` 生成新的 .docx，
 /// 引擎读回来标题一个不少、表格个数一样，Word 打得开、导得出 PDF
 ///
 ///   ENGINE_WORD_REAL=local cargo test --features samples --test word_app word_creates_from_real -- --ignored --nocapture
@@ -455,7 +455,7 @@ fn word_creates_from_real_files() {
     assert_eq!(through_slots(&files, &keep), 0);
 }
 
-/// 排好的文件（v0.4.0 Phase 3）：样本里带结构类要求的三份；有 `ENGINE_WORD_REAL` 时再加真实论文按十个用例排好的，
+/// 排好的文件：样本里带结构类要求的三份；有 `ENGINE_WORD_REAL` 时再加真实论文按十个用例排好的，
 /// Word 打得开、导得出 PDF（PDF 在 `local/tmp/word/word-check/`）
 ///
 ///   ENGINE_WORD_REAL=local cargo test --features samples --test word_app word_opens_formatted -- --ignored --nocapture
@@ -488,7 +488,7 @@ fn word_opens_formatted_files() {
     assert_eq!(through_slots(&files, &keep), 0);
 }
 
-/// `word_style` 改好的文件（v0.4.0 Phase 4）：样本按 `format_cases::style_runs` 改三份；`tests/real.rs` 的
+/// `word_style` 改好的文件：样本按 `format_cases::style_runs` 改三份；`tests/real.rs` 的
 /// `real_tools` 跑过的话再加 `local/tmp/word/word-style/` 里真实论文改好的六份。Word 打得开、导得出 PDF
 /// （PDF 在 `local/tmp/word/word-check/style/`）
 ///
@@ -526,7 +526,7 @@ fn word_opens_styled_files() {
     assert_eq!(through_slots(&files, &keep), 0);
 }
 
-/// v0.4 新补的几样（Phase 5 起）：合成样本三份（新生成目录 + 编号公式、更新已有目录、四线表 + 表注 + 分隔线），
+/// 排版新补的几样：合成样本三份（新生成目录 + 编号公式、更新已有目录、四线表 + 表注 + 分隔线），
 /// 加 `tests/real.rs` 的 `real_extras` 存在 `local/tmp/word/extras/` 的真实论文、公开样本。
 /// Word 打开（不弹「更新域」：`display alerts` 关掉）、更新每个目录、导出 PDF 到
 /// `local/tmp/word/word-check/extras/`；目录的字、页码和标题对不对用 `local/word/checks/toc_pages.py` 看 PDF。
@@ -599,7 +599,7 @@ fn word_updates_tocs() {
     assert_eq!(through_slots_with(&files, &keep, update), 0);
 }
 
-/// 写进去的公式（1.2.0 第 8 期）：`word_math_edit` 改过的、`word_create` 从 Markdown 生成的、
+/// 写进去的公式：`word_math_edit` 改过的、`word_create` 从 Markdown 生成的、
 /// LaTeX 用例表里每一条都写成独立公式的一份。
 fn formula_files() -> Vec<(String, Vec<u8>)> {
     use engine_word::math::edit::{self as medit, MathOp};
@@ -789,7 +789,7 @@ fn the_formula_files_for_word_build() {
     }
 }
 
-/// 第 9 期：改过批注的三份文件（新式线程样本上加两条、回复、标解决、删；老式样本上回复和标解决；
+/// 改过批注的三份文件（新式线程样本上加两条、回复、标解决、删；老式样本上回复和标解决；
 /// word_create 生成的、本来没有批注部件的文档上加批注再回复）
 fn commented_files() -> Vec<(String, Vec<u8>)> {
     use engine_word::comments::{self, CommentOp, Stamp};
@@ -885,7 +885,7 @@ fn the_commented_files_for_word_build() {
     }
 }
 
-/// 修订样本的四份：原件、全部接受、全部拒绝、只接受一半（1.2.0 第 9 期）
+/// 修订样本的四份：原件、全部接受、全部拒绝、只接受一半
 fn revision_files() -> Vec<(&'static str, Vec<u8>)> {
     use engine_word::revise::{self, Action, ReviseOps};
     let original = samples::build_revisions().write().unwrap();
@@ -985,7 +985,7 @@ fn cleaned_files() -> Vec<(&'static str, Vec<u8>, usize)> {
     ]
 }
 
-/// 借本机 Word 打开清过的样本（1.2.0 第 10 期，站主手动跑）：不弹修复，Word 数到的批注是 0、修订是该剩的条数
+/// 借本机 Word 打开清过的样本（站主手动跑）：不弹修复，Word 数到的批注是 0、修订是该剩的条数
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_cleaned_files -- --ignored --nocapture
 #[test]
@@ -1065,7 +1065,7 @@ fn the_cleaned_files_for_word_build() {
 /// 名字、旧稿、新稿、对比出的文件
 type Compared = (&'static str, Vec<u8>, Vec<u8>, Vec<u8>);
 
-/// 第 10 期：对比的两对：对比样本；润色样本改字、删段、加段
+/// 对比的两对：对比样本；润色样本改字、删段、加段
 fn compared_files() -> Vec<Compared> {
     use engine_word::compare::{self, Options};
     let opts = Options {
@@ -1202,7 +1202,7 @@ fn word_opens_compared_files() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// 改过图片的几份（1.2.0 第 11 期）：图片样本原样、换了三张（嵌入、浮动、页眉的）、插了两张（一张带图题、
+/// 改过图片的几份：图片样本原样、换了三张（嵌入、浮动、页眉的）、插了两张（一张带图题、
 /// 一张在格子里）、删了三张（整段、留空段、文本框里的）
 fn image_files() -> Vec<(&'static str, Vec<u8>)> {
     use engine_word::images::{self, ImageOp, OpKind};
@@ -1255,7 +1255,7 @@ fn image_files() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// 借本机 Word 打开改过图片的几份、导出 PDF（1.2.0 第 11 期，站主手动跑）：不弹修复，导得出来
+/// 借本机 Word 打开改过图片的几份、导出 PDF（站主手动跑）：不弹修复，导得出来
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_edited_images -- --ignored --nocapture
 #[test]
@@ -1312,7 +1312,7 @@ fn the_compared_files_for_word_build() {
     }
 }
 
-/// 第 11 期：改过表格的几份（名字，字节）：表格样本上每种改动各一份、带 SEQ 表题的新表，
+/// 改过表格的几份（名字，字节）：表格样本上每种改动各一份、带 SEQ 表题的新表，
 /// 再加 `real_tables` 存在 `local/tmp/word/tables/` 的（有就带上）
 fn table_files() -> Vec<(String, Vec<u8>)> {
     use engine_word::table_edit::{self, TableOp};
@@ -1406,7 +1406,7 @@ fn table_rows(bytes: &[u8]) -> Vec<usize> {
         .collect()
 }
 
-/// 借本机 Word 打开改过表格的文件（1.2.0 第 11 期，站主手动跑）：不弹修复，Word 数到的表格数、每张几行和引擎读的一样
+/// 借本机 Word 打开改过表格的文件（站主手动跑）：不弹修复，Word 数到的表格数、每张几行和引擎读的一样
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_edited_tables -- --ignored --nocapture
 #[test]
@@ -1461,7 +1461,7 @@ end run"#;
     assert_eq!(failed, 0);
 }
 
-/// 域重算（1.2.0 第 12 期）要 Word 认的几份：样本重算好的、样本中间插了带表题的表以后的
+/// 域重算要 Word 认的几份：样本重算好的、样本中间插了带表题的表以后的
 fn field_files() -> Vec<(&'static str, Vec<u8>)> {
     use engine_word::fields;
     let doc = Document::open(&samples::build_fields().write().unwrap()).unwrap();
@@ -1534,7 +1534,7 @@ end run"#;
                         continue;
                     }
                     n += 1;
-                    // 书签不在时的错误字照 Word 界面的语言写，引擎不知道：两边都是错误字就算对（decisions/0024）
+                    // 书签不在时的错误字照 Word 界面的语言写，引擎不知道：两边都是错误字就算对（`docs/decisions.md`「脚注和域」）
                     let error = |s: &str| s.starts_with("错误!") || s.starts_with("Error!");
                     if error(before) && error(after) {
                         continue;
@@ -1574,7 +1574,7 @@ fn the_table_files_for_word_build() {
     }
 }
 
-/// 第 12 期：加、改、删过脚注尾注的几份（名字，字节）：脚注样本上加（拆 run、格子里、尾注）一份、改和删一份，
+/// 加、改、删过脚注尾注的几份（名字，字节）：脚注样本上加（拆 run、格子里、尾注）一份、改和删一份，
 /// 没有脚注部件的样本上新建两种部件，带圈编号的样本上加一条；再加 `real_notes` 存在 `local/tmp/word/notes/` 的（有就带上）
 fn note_files() -> Vec<(String, Vec<u8>)> {
     use engine_word::notes::{self, NoteOp};
@@ -1654,7 +1654,7 @@ fn note_counts(bytes: &[u8]) -> (usize, usize) {
     (r.counts.footnotes, r.counts.endnotes)
 }
 
-/// 借本机 Word 打开加、改、删过脚注尾注的文件（1.2.0 第 12 期，站主手动跑）：不弹修复，
+/// 借本机 Word 打开加、改、删过脚注尾注的文件（站主手动跑）：不弹修复，
 /// Word 数到的脚注、尾注条数和引擎读的一样
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_edited_notes -- --ignored --nocapture
@@ -1718,7 +1718,7 @@ fn the_note_files_for_word_build() {
     assert_eq!(counts, [(6, 3), (2, 1), (1, 1), (5, 2)]);
 }
 
-/// 第 12 期：照模板填的几份：简历（区块重复、表格行重复、页眉脚注文本框）、合同（每种内容控件、重复区）、
+/// 照模板填的几份：简历（区块重复、表格行重复、页眉脚注文本框）、合同（每种内容控件、重复区）、
 /// 照第 N 段写的简历
 fn filled_files() -> Vec<(&'static str, Vec<u8>)> {
     use engine_word::fill::{self, FillArgs};
@@ -1775,7 +1775,7 @@ fn filled_files() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// 借本机 Word 打开照模板填的几份、导出 PDF（1.2.0 第 12 期，站主手动跑）：不弹修复，导得出来
+/// 借本机 Word 打开照模板填的几份、导出 PDF（站主手动跑）：不弹修复，导得出来
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_filled_templates -- --ignored --nocapture
 #[test]
@@ -1817,7 +1817,7 @@ fn the_filled_files_for_word_build() {
     }
 }
 
-/// 第 12 期：加删过题注、书签、交叉引用、超链接的几份（`build_refs` 上做）
+/// 加删过题注、书签、交叉引用、超链接的几份（`build_refs` 上做）
 fn ref_files() -> Vec<(&'static str, Vec<u8>)> {
     use engine_word::refs::{self, RefOp};
     let doc = Document::open(&samples::build_refs().write().unwrap()).unwrap();
@@ -1885,7 +1885,7 @@ fn link_count(bytes: &[u8]) -> usize {
         .count()
 }
 
-/// 借本机 Word 打开加删过题注、书签、交叉引用、超链接的文件（1.2.0 第 12 期，站主手动跑）：不弹修复，
+/// 借本机 Word 打开加删过题注、书签、交叉引用、超链接的文件（站主手动跑）：不弹修复，
 /// Word 数到的超链接个数和引擎列的一样
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_edited_refs -- --ignored --nocapture
@@ -1951,7 +1951,7 @@ fn the_ref_files_for_word_build() {
     assert_eq!(links, [2, 2, 2, 1]);
 }
 
-/// 第 13 期：`word_pages` 借本机 Word 出页图（`decisions/0026`）。样本（带目录的、多页的、有图的、有公式的、有域的、
+/// `word_pages` 借本机 Word 出页图（`docs/decisions.md`「借本机 Word 和 Pages」）。样本（带目录的、多页的、有图的、有公式的、有域的、
 /// textutil 转的 .doc）加三份真实副本（`ENGINE_WORD_REAL`：两份论文 .docx、一份 .doc）：不走缓存导一遍，页数要和 Word 自己数的
 /// （`compute statistics … statistic pages`）一样，每页的页图不空；再调一次走缓存、不借 Word。页图存到 `local/tmp/word/word-check/pages/`。
 ///   ENGINE_WORD_REAL=<主目录>/local/word cargo test --features samples --test word_app word_pages_through_word -- --ignored --nocapture
@@ -2132,7 +2132,7 @@ end run"#;
     assert_eq!(failed, 0);
 }
 
-/// 第 13 期：`word_update` 借本机 Word 更新目录、页码和域（`decisions/0027`）。样本（目录、PAGEREF、NUMPAGES 都是旧的，
+/// `word_update` 借本机 Word 更新目录、页码和域（`docs/decisions.md`「借本机 Word 和 Pages」）。样本（目录、PAGEREF、NUMPAGES 都是旧的，
 /// 题注编号插乱了，一级标题段前分页）加五份真实副本（`ENGINE_WORD_REAL`）：更新、搬回、核对都过；再借 Word 更新一遍
 /// 搬好的文件，目录不再变（= 目录的页码和 Word 自己再更新的一样）；PAGEREF 搬回来的是数字；页数是 Word 数的。
 /// 另把两份 .doc 转成 .docx，读得出段落。改好的存到 `local/tmp/word/word-check/update/`。
@@ -2316,7 +2316,7 @@ fn word_updates_fields() {
     assert!(bad.is_empty(), "{} 处不对", bad.len());
 }
 
-// ---------- 1.2.0 第 14 期小项：四线表合计线、脚注接续分隔线（decisions/0030） ----------
+// ---------- 排版小项：四线表合计线、脚注接续分隔线（`docs/decisions.md`「排版」） ----------
 
 /// 排好的两份：合计线 1.5 磅的四线表、长到跨页的脚注（接续分隔线跟着改 / `continuation: false` 不动）
 fn rule_files() -> Vec<(&'static str, Vec<u8>)> {
@@ -2490,7 +2490,7 @@ fn the_rule_files_for_word_build() {
     assert_eq!(rule_files().len(), 3);
 }
 
-/// 第 14 期：排好的编号公式（同一段的、两个公式中间有字的、手打点线的；Word 自己的编号写法原样）交给 Word 导出 PDF，
+/// 排好的编号公式（同一段的、两个公式中间有字的、手打点线的；Word 自己的编号写法原样）交给 Word 导出 PDF，
 /// 量编号和公式的位置：编号的右边贴着版心右边、公式（连中间的字）的中线在版心中线上。导出的 PDF 存在
 /// `local/tmp/word/word-check/equations/`。
 ///   cargo test --features samples --test word_app word_lays_out_numbered_equations -- --ignored --nocapture

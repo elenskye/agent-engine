@@ -3,6 +3,7 @@
 
 use super::clean::pre_text;
 use super::meta::{Meta, title_of};
+use super::sites::collapse;
 use super::{BLOCK, Parts, SKIP, hidden, links_in, name_of, needs_js};
 use crate::BlockKind;
 use crate::blocks::{self, Raw};
@@ -110,10 +111,6 @@ fn walk(node: &NodeRef, out: &mut String, in_pre: bool) {
             }
         }
     }
-}
-
-fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn trim_line(line: &str) -> &str {

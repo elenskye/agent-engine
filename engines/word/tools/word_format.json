@@ -175,6 +175,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "纯 Rust，只交回新文件的字节（附件），不改原文件。和 Pith docx-engine 的排版逐字节一样（规范、计划的 JSON 字段也一样）。从要求文档提炼规范、给论文拟计划是 App 的事。",
   "examples": [
     {

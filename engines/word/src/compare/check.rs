@@ -3,6 +3,7 @@
 //! - **两种看法**（[`view`]）：正文部件「修订全部接受 / 全部拒绝」以后每段的字。插入（`w:ins`）接受了才看得见，
 //!   删除（`w:del`）拒绝了才看得见；段落标记看不见的段并进同一个容器里紧跟的下一段（中间只有书签这类标记、
 //!   这一段没有分节符）；行标记决定整行在不在。字照「读」的纯文字取（`w:t`、删除里的 `w:delText`、制表符、换行）。
+//!   看法和 `word_revise`、清稿的核对是同一套（`verify::revisions::view_with`）。
 //! - **对上**：结果「全部接受」每段的字 = 新稿每段的字（全文，连文本框、内容控件里的）；「全部拒绝」= 旧稿每段的字，
 //!   只除掉说好没写成修订的几处（旧稿没了的表格行、表格，删不成修订的段：按旧稿段的序号给；写不成插入段落标记的
 //!   几处会多出空段：给个数）；文本框、块级内容控件里的段两边都不比（引擎没碰）。
@@ -11,27 +12,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use roxmltree::{Document as Tree, Node, NodeId};
+use roxmltree::{Document as Tree, Node};
 
 use crate::document::Document;
 use crate::dom::{in_fallback, is};
 use crate::package::Package;
+use crate::verify::revisions as vr;
 use crate::{NS_W, outline};
-
-/// 段和段之间可以夹着的标记（不挡并段）
-const MARKERS: &[&str] = &[
-    "bookmarkStart",
-    "bookmarkEnd",
-    "commentRangeStart",
-    "commentRangeEnd",
-    "moveFromRangeStart",
-    "moveFromRangeEnd",
-    "moveToRangeStart",
-    "moveToRangeEnd",
-    "permStart",
-    "permEnd",
-    "proofErr",
-];
 
 /// 写的那一方说好的
 pub(crate) struct Claim<'a> {
@@ -62,115 +49,11 @@ pub(crate) fn ordinals(tree: &Tree) -> HashMap<usize, usize> {
         .collect()
 }
 
-/// 修订的包壳（不是段落标记、行标记上的）
-fn wraps(n: Node) -> bool {
-    (is(&n, "ins") || is(&n, "del"))
-        && n.parent()
-            .is_none_or(|p| !matches!(p.tag_name().name(), "rPr" | "trPr"))
-}
-
-fn shown(n: Node, accept: bool) -> bool {
-    if n.tag_name().name() == "ins" {
-        accept
-    } else {
-        !accept
-    }
-}
-
-/// 段落标记在不在
-fn mark_shown(p: Node, accept: bool) -> bool {
-    p.children()
-        .filter(|c| is(c, "pPr"))
-        .flat_map(|pr| pr.children().filter(|c| is(c, "rPr")))
-        .flat_map(|r| r.children())
-        .filter(|m| is(m, "ins") || is(m, "del"))
-        .all(|m| shown(m, accept))
-}
-
-fn row_shown(p: Node, accept: bool) -> bool {
-    p.ancestors().filter(|a| is(a, "tr")).all(|tr| {
-        tr.children()
-            .filter(|c| is(c, "trPr"))
-            .flat_map(|pr| pr.children())
-            .filter(|m| is(m, "ins") || is(m, "del"))
-            .all(|m| shown(m, accept))
-    })
-}
-
-fn merge_target<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    if p.children()
-        .filter(|c| is(c, "pPr"))
-        .any(|pr| pr.children().any(|c| is(&c, "sectPr")))
-    {
-        return None;
-    }
-    let next = p
-        .next_siblings()
-        .skip(1)
-        .filter(|s| s.is_element())
-        .find(|s| {
-            !(s.tag_name().namespace() == Some(NS_W) && MARKERS.contains(&s.tag_name().name()))
-        })?;
-    is(&next, "p").then_some(next)
-}
-
-/// 一个正文部件全部接受（`accept`）或全部拒绝以后每段的字；`zones` 为假时不列文本框、块级内容控件里的段
+/// 一个正文部件全部接受（`accept`）或全部拒绝以后每段的字；`zones` 为假时不列文本框、块级内容控件里的段。
+/// 看法本身是 `verify::revisions::view_with`（这里比的部件只有插入、删除，没有移动）
 pub(crate) fn view(xml: &str, accept: bool, zones: bool) -> Result<Vec<String>, String> {
-    let tree = outline::parse(xml).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    let mut pending: HashMap<NodeId, String> = HashMap::new();
-    for p in tree
-        .descendants()
-        .filter(|n| is(n, "p") && !in_fallback(*n))
-    {
-        if !row_shown(p, accept) {
-            continue;
-        }
-        let mut text = pending.remove(&p.id()).unwrap_or_default();
-        for d in p.descendants().skip(1) {
-            if !d.is_element() || d.tag_name().namespace() != Some(NS_W) {
-                continue;
-            }
-            // 只算这一段自己的（不算文本框里的段、段落属性、兼容副本）
-            if d.ancestors().skip(1).find(|a| is(a, "p")) != Some(p)
-                || d.ancestors().any(|a| is(&a, "pPr"))
-                || in_fallback(d)
-            {
-                continue;
-            }
-            let hidden = d
-                .ancestors()
-                .skip(1)
-                .take_while(|a| *a != p)
-                .any(|a| wraps(a) && !shown(a, accept));
-            if hidden {
-                continue;
-            }
-            match d.tag_name().name() {
-                "t" => text.push_str(d.text().unwrap_or("")),
-                "delText" if d.ancestors().any(|a| is(&a, "del")) => {
-                    text.push_str(d.text().unwrap_or(""))
-                }
-                "tab" => text.push('\t'),
-                "br" | "cr" => text.push('\n'),
-                "noBreakHyphen" => text.push('-'),
-                _ => {}
-            }
-        }
-        if !mark_shown(p, accept)
-            && let Some(next) = merge_target(p)
-        {
-            pending.insert(next.id(), text);
-            continue;
-        }
-        if zones || !zoned(p) {
-            out.push(text);
-        }
-    }
-    let mut rest: Vec<String> = pending.into_values().collect();
-    rest.sort();
-    out.extend(rest);
-    Ok(out)
+    let skip = |n: Node| !zones && is(&n, "p") && zoned(n);
+    vr::view_with(xml, &|_| accept, &skip).map(|v| v.paras)
 }
 
 fn first_diff(a: &[String], b: &[String]) -> String {
@@ -296,7 +179,7 @@ pub(crate) fn check(
                 if id.is_empty() || !seen.insert(id) || existing.contains(id) {
                     return Err(format!("修订的 w:id「{id}」重了"));
                 }
-                if wraps(n) && name == "del" && n.descendants().any(|d| is(&d, "t")) {
+                if vr::wraps(n) && name == "del" && n.descendants().any(|d| is(&d, "t")) {
                     return Err("删除修订里有没改成 delText 的字".into());
                 }
             }

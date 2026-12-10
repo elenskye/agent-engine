@@ -2,7 +2,7 @@
 //!
 //! calamine 给值、日期（按格式认出的）、合并格（只有 .xls）、表的种类和隐藏；.ods 另给公式（XML 里原样的文字，换成
 //! Excel 的写法）。不给百分比格式、隐藏的行列、保护，这些读出来照普通的写（百分比写成 0.125）；.xls、.xlsb 的公式
-//! calamine 会解错，不给（`docs/decisions/0004`）。
+//! calamine 会解错，不给（`docs/decisions.md`「读」）。
 
 use crate::addr::Area;
 use crate::book::{Row, Sheet, SheetInfo, SheetKind, Visibility};

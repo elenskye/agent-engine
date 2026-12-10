@@ -1,4 +1,4 @@
-//! 1.2.0 第 9 期：`word_edit` 写成 Word 的修订（`track`）。每组都用这里自己写的「全部接受」「全部拒绝」看法
+//! `word_edit` 写成 Word 的修订（`track`）。每组都用这里自己写的「全部接受」「全部拒绝」看法
 //! （第三条路，只用 roxmltree）核对：全部接受 = 不带 track 直接改的结果，全部拒绝 = 原文。
 
 #![cfg(feature = "samples")]
@@ -394,7 +394,7 @@ fn tiny(body: &str, settings: Option<&str>) -> Vec<u8> {
     let mut pkg = Package::new();
     let ct = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>"#;
     pkg.set("[Content_Types].xml", ct.as_bytes().to_vec());
-    pkg.set("_rels/.rels", br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec());
+    pkg.set("_rels/.rels", common::MIN_RELS.as_bytes().to_vec());
     pkg.set(
         "word/document.xml",
         format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{body}<w:sectPr/></w:body></w:document>"#).into_bytes(),

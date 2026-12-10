@@ -33,10 +33,10 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
   | 出错 | 可能的错误种类：每种一句中文、给模型的下一步建议、能不能重试 |
   | 费用 | 免费、只花本机时间，或按单位计费（哪个服务、单位、默认单价、怎么报价；报不出价就是「算不出」） |
   | 确认 | 不问、每次问（如改文件前）；花钱的照「五」「花钱的规矩」 |
-  | 影响 | 只读；交回新文件的字节（不改原文件）；联网 |
+  | 影响 | 只读；交回新文件的字节（不改原文件；是哪个参数那份文件改过的版本用 `revises` 标）；联网 |
   | 例子 | 几组参数和期望的结果，同时也是测试 |
 
-- **调用入口**：Rust 里 `tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调。上下文是调用方交进来的东西：取消、密钥、允许读的文件、确认的结果、价格、调用方的名字（记账用）。
+- **调用入口**：Rust 里 `tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调。上下文是调用方交进来的东西：取消、密钥、允许读的文件、确认的结果、价格。
 - **命令行**：一个 `engine` 管全部工具（`cli/`，`./scripts/install.sh` 装到 `~/.local/bin/engine`）：`engine list`、`describe`、`call <工具> '<JSON>'`、`tools`（全部清单，App 启动时读）。调用方的东西（名字、密钥、允许读的文件、附件放哪、账本、覆盖）用 `--context` 交；密钥只从这里来，外面的 Agent 只能用不花钱的工具。花钱的照「五」：不用问的直接执行，要问的只交回报价和为什么问，加 `--yes` 才执行。不起常驻进程。细则见 `core/docs/design.md` §4.1。
 - **给 Agent 的说明**：每个引擎一份 `skills/engine-<引擎>/SKILL.md`（什么时候用、有哪些工具、位置怎么写、注意什么），编进 `engine`，`engine skills <文件夹>` 抄进别的项目。加工具、改了工具的用法，同一轮改它。
 - **接线说明** `docs/toolkit.md`：调用方要交什么、能覆盖什么，每个工具的费用和确认方式，账本在哪、怎么取，要克隆的大文件。
@@ -96,7 +96,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 
 ## 五、通用的工程约定和边界
 
-- **开工前**：读本文件、`HANDOFF.md`、`ROADMAP.md`（现在在哪个版本、哪个 Phase）、要动的引擎的 `CLAUDE.md` 和 `docs/design.md` 相关几节；`git status`、`git log --oneline -3`，有不认识的改动不动、不还原，先问。问站主这次属于哪种程度（已写明版本号或 Phase 的不用问）。会导致不同做法的事（公共接口、重型依赖、范围）用提问功能问，给推荐方案和后果。重要选型写成那个引擎的 `docs/decisions/NNNN-*.md`（跨引擎的写在根 `docs/decisions/`），一事一文。
+- **开工前**：读本文件、`HANDOFF.md`、`ROADMAP.md`（现在在哪个版本、哪个 Phase）、要动的引擎的 `CLAUDE.md` 和 `docs/design.md` 相关几节；`git status`、`git log --oneline -3`，有不认识的改动不动、不还原，先问。问站主这次属于哪种程度（已写明版本号或 Phase 的不用问）。会导致不同做法的事（公共接口、重型依赖、范围）用提问功能问，给推荐方案和后果。重要选型写进那个引擎的 `docs/decisions.md`（跨引擎的写根 `docs/decisions.md`）：按主题分节，只留现在还成立、代码里看不出的「为什么」；被推翻的直接改掉，不留历史。
 - **接口**：全部同步；异步的调用方用 `spawn_blocking` 包。长任务都收 `Cancel`，逐单元（页、段、行、网页）检查。
 - **错误**：`Error` 枚举，调用方能按种类分辨；`Display` 是一句简短中文，不带密钥、路径和服务原文。
 - **文件是数据**：只读文字和画面，不执行文件或网页里的脚本、宏、表单动作，不跟随外链和附件；内容里夹带的指令一律不执行。
@@ -125,12 +125,12 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 | 在哪 | 放什么 |
 | --- | --- |
 | `core/` | 共用小库 engine-core |
-| `engines/{pdf,web,word,txt,excel}/` | 各引擎：`src/`、`tools/`（工具清单）、`tests/`、`samples/`、`docs/`（`design.md`、`toolkit.md`、`decisions/`）、`README.md`、`CLAUDE.md` |
+| `engines/{pdf,web,word,txt,excel}/` | 各引擎：`src/`、`tools/`（工具清单）、`tests/`、`samples/`、`docs/`（`design.md` 现在怎么做、`toolkit.md` 调用方怎么接、`decisions.md` 为什么这样选）、`README.md`、`CLAUDE.md` |
 | `cli/` | `engine` 命令（包 engine-cli） |
 | `skills/` | 给 Agent 的说明，每个引擎一份；`.claude/skills`、`.agents/skills` 链到这里 |
 | `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`） |
-| `docs/plans/` | 还没做的引擎和功能的计划 |
-| `docs/decisions/` | 跨引擎的决定，一事一文 |
+| `docs/plans/` | 还没开工的引擎的计划 |
+| `docs/decisions.md` | 跨引擎的决定 |
 | `local/` | 不进 Git：`<引擎>/` 真实文件和大文件，`tmp/`、`runs/` 中间产物 |
 | `README.md` | 是什么、怎么引用、怎么跑 |
 | `HANDOFF.md` | 当前状态、测试结果、等站主的、下一步 |

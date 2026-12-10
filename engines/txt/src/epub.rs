@@ -1,8 +1,8 @@
 //! EPUB（`docs/design.md` §3.3）：压缩包（或 Apple Books 存成的文件夹）→ `META-INF/container.xml` → OPF（元数据、清单、书脊）
 //! → 目录（EPUB 3 nav / EPUB 2 ncx）→ 页码表（page-list / ncx pageList / `page-map.xml` / 正文里的分页锚点）→ 每份正文的块 → 单元。
 //!
-//! 读法从 Pith concept-engine 的 `epub.rs` 搬来（v0.3.0 Phase 2），块和 Pith 的一一对应（Phase 3 逐字对照）。和 Pith 不一样的地方
-//! （`docs/compare-epub.md` 记着）：
+//! 读法从 Pith concept-engine 的 `epub.rs` 搬来，块和 Pith 的一一对应（逐字对照过）。和 Pith 不一样的地方
+//! （`docs/decisions.md`「EPUB」记着）：
 //! - 位置按字节（Pith 按字）；
 //! - `pre` 里的空白和换行照留（Pith 合并成一个空格）；
 //! - 正文加了密报 `drm`；解压有上限（`ENTRY_MAX`、`Options::max_bytes`），超了报 `too_large`；逐份正文查取消；
@@ -46,7 +46,7 @@ pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
     Ok(document(book, bytes.len() as u64))
 }
 
-/// 取 EPUB 里的一个文件（v0.4.0，图片这类）：`name` 是压缩包里的完整路径（[`crate::ImageRef::src`]），大小写对不上时不分大小写再找。
+/// 取 EPUB 里的一个文件（图片这类）：`name` 是压缩包里的完整路径（[`crate::ImageRef::src`]），大小写对不上时不分大小写再找。
 /// 最多 [`ENTRY_MAX`] 字节。`epub` 是压缩包的字节。
 pub fn epub_entry(epub: &[u8], name: &str) -> Result<Vec<u8>, Error> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(epub)).map_err(|_| Error::Damaged)?;
@@ -1242,7 +1242,7 @@ impl Walker<'_> {
             return;
         }
         if e.name == "img" {
-            // 图记下位置和路径（v0.4.0）；很短的 alt（「※」「图」这类）照旧当字
+            // 图记下位置和路径；很短的 alt（「※」「图」这类）照旧当字
             if let Some(src) = e
                 .attr("src")
                 .map(str::trim)

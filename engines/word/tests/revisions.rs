@@ -1,8 +1,10 @@
-//! 修订（1.2.0 第 9 期）：读出来的编号、种类、合并规则；`word_read` 的修订一节和段说明；`word_find` 的标注；
+//! 修订：读出来的编号、种类、合并规则；`word_read` 的修订一节和段说明；`word_find` 的标注；
 //! `word_revise` 的接受和拒绝（全部、按编号、按作者、按段、移动的两头、并段、表格行、格式、做不了的几种）；
 //! 核对函数在改坏的文件上查得出。样本是 `samples::build_revisions()`（编号见它开头的说明）。
 
 #![cfg(feature = "samples")]
+
+mod common;
 
 use std::sync::Once;
 
@@ -554,11 +556,9 @@ fn rejecting_format_restores_the_old_properties() {
 
 /// 一份小文档：给正文
 fn tiny(body: &str) -> Vec<u8> {
-    let mut pkg = Package::new();
-    pkg.set("[Content_Types].xml", br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec());
-    pkg.set("_rels/.rels", br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec());
-    pkg.set("word/document.xml", format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}<w:sectPr/></w:body></w:document>"#).into_bytes());
-    pkg.write().unwrap()
+    common::docx_of(&format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+    ))
 }
 
 #[test]
@@ -1040,6 +1040,19 @@ fn revisions_in_comments_are_mentioned() {
     assert_eq!(out.data["in_comments"], 1);
     assert!(out.text.contains("批注里还有 1 处修订"), "{}", out.text);
     assert!(!out.text.contains("新文件里没有修订了"), "{}", out.text);
+}
+
+#[test]
+fn row_text_counts_a_text_box_once() {
+    // 文本框在文件里存两份（`mc:Choice` 和给旧版本的 `mc:Fallback`），行的字只算一份
+    let mc = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+    let inner = "<w:txbxContent><w:p><w:r><w:t>框里</w:t></w:r></w:p></w:txbxContent>";
+    let body = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="1" {JIA}/></w:trPr><w:tc><w:p><w:r><w:t>行里</w:t></w:r><w:r><mc:AlternateContent {mc}><mc:Choice Requires="wps"><w:drawing>{inner}</w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>{inner}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>表后</w:t></w:r></w:p>"#
+    );
+    let r = all(&Document::open(&tiny(&body)).unwrap());
+    let row = r.revisions.iter().find(|x| x.kind == RevKind::Row).unwrap();
+    assert_eq!(row.text, "行里框里");
 }
 
 #[test]

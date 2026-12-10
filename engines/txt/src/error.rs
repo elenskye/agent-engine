@@ -1,6 +1,6 @@
 //! 错误：App 按种类分辨（`kind`），`Display` 是一句简短中文，不带路径和文件内容。
 //!
-//! `kind`、`hint`、`retry` 对应 engine-core 的 `ToolError`（设计稿 §1 的出错表），工具包那一 Phase 直接映射。
+//! `kind`、`hint`、`retry` 对应 engine-core 的 `ToolError`（清单里 `errors` 的三列），工具包直接映射。
 
 use std::fmt;
 
@@ -123,7 +123,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotText => f.write_str("这不是文字文件。"),
             Error::UnknownEncoding => f.write_str("认不出这份文件的编码。"),
-            Error::BadEncodingName(name) => write!(f, "不认识或不支持编码「{}」。", clip(name)),
+            Error::BadEncodingName(name) => write!(f, "不认识或不支持编码「{}」。", clip(name, 40)),
             Error::OtherEngine(of) => write!(f, "这是{}文件，engine-txt 不读。", of.label()),
             Error::Drm => f.write_str("这本 EPUB 有版权保护，读不了。"),
             Error::Damaged => f.write_str("文件坏了，打不开。"),
@@ -136,7 +136,7 @@ impl fmt::Display for Error {
             Error::BadQuery(why) => f.write_str(why),
             Error::ReadOnlyFormat(of) => write!(f, "{} 只能读，不能改。", of.label()),
             Error::ReadOnlyEncoding(name) => {
-                write!(f, "{} 编码的文件只能读，不能照原样写回。", clip(name))
+                write!(f, "{} 编码的文件只能读，不能照原样写回。", clip(name, 40))
             }
             Error::VerifyFailed => f.write_str("改出的文件没有通过核对，没有交出文件。"),
             Error::Io(kind) => f.write_str(match kind {
@@ -212,10 +212,10 @@ impl OtherFormat {
     }
 }
 
-/// 回显调用方的参数时只留前 40 个字。
-fn clip(s: &str) -> String {
-    let mut out: String = s.chars().take(40).collect();
-    if s.chars().count() > 40 {
+/// 太长的只留前 `max` 个字，截了加「…」（回显调用方的参数、原文时用）。
+pub(crate) fn clip(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
         out.push('…');
     }
     out

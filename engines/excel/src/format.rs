@@ -1,6 +1,6 @@
 //! 设格式（`excel_format`）：数字格式、字体、底色、对齐、换行、边框、列宽、行高、冻结窗格，合并格、条件格式、
 //! 数据验证、筛选。只改 .xlsx、.xlsm；值和公式一格不动。写入在 `format::write`，写出后由 `verify::format` 另读一遍核对（不调用写入器的函数）。
-//! 做法见 `docs/design.md` §7.1、`docs/decisions/0010-format.md`。
+//! 做法见 `docs/design.md` §8.1、`docs/decisions.md`「设格式」。
 
 pub(crate) mod write;
 

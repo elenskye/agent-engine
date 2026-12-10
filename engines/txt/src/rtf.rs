@@ -1,7 +1,7 @@
 //! RTF（只在 macOS）：借系统的 `textutil` 转成纯文字，一行一段，位置是转出来的文字的行号（`docs/design.md` §3.5）。
 //!
 //! 字节从标准输入交给 `/usr/bin/textutil`，不写临时文件；一次性子进程，经 `engine_core::process` 起，等的时候查取消，取消就杀掉。
-//! 只交文字，不留粗体、颜色。选 textutil 不选 AppKit 的理由见 `decisions/0004`。
+//! 只交文字，不留粗体、颜色。选 textutil 不选 AppKit 的理由见 `docs/decisions.md`「RTF 用系统的 textutil」。
 
 use crate::{Document, Error, Options};
 

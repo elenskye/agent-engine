@@ -1,6 +1,6 @@
-//! 题注（1.2.0 第 11 期，`docs/decisions/0020`）：新表格、新图片的表题、图题段，`word_table`、`word_image` 共用。
+//! 题注（`docs/decisions.md`「表格、图片、题注」）：新表格、新图片的表题、图题段，`word_table`、`word_image` 共用。
 //!
-//! - **认题注**（`scan`）：照 v0.4 `checks` 的规矩按文字认「图 3-2」「表 1.1」「Figure 2」这类短段（编号后面是空白、
+//! - **认题注**（`scan`）：照 `checks` 的规矩按文字认「图 3-2」「表 1.1」「Figure 2」这类短段（编号后面是空白、
 //!   冒号或结尾，段里没有「，。；」），再认带 `SEQ` 域的段（标签就是域的名字，如 `SEQ 表`、`SEQ Figure`）。
 //! - **写题注**（`build`）：照文档里已有的同类题注（先找前面最近的，再找后面的，都没有再看别类的）写：标签和编号之间、
 //!   编号和题目之间的字，章号和序号之间的「-」「.」，有 `SEQ` 的照抄它的域代码开关，有 `STYLEREF` 的照抄；都是普通字的
@@ -131,7 +131,7 @@ fn caption_re() -> &'static Regex {
     })
 }
 
-/// 按文字认题注：（标签，标签后的字，章号，章号后的分隔，序号，编号后面剩下的字）。认题注的规矩同 v0.4 `checks`：
+/// 按文字认题注：（标签，标签后的字，章号，章号后的分隔，序号，编号后面剩下的字）。认题注的规矩同 `checks`：
 /// 编号后面是空白、冒号或结尾，段不长（60 个字以内）、没有「，。；」；英文标签编号后面还可以是「. 」
 type Parts = (String, String, Option<String>, String, u32, String);
 
@@ -288,20 +288,16 @@ fn seen_of(src: &str, p: Node, para: usize, plain: &str) -> Option<Seen> {
     })
 }
 
-/// 一批里写了几个题注时：刚写好的这个记进 `seen`（当作在改之前第 `at` 段后面），后面的照它接着编号
-pub(crate) fn push_built(seen: &mut Vec<Seen>, built: &Built, at: usize, w: &str) {
+/// 一批里写了几个题注时：刚写好的这个记进 `seen`（当作在改之前第 `at` 段后面），后面的照它接着编号。
+/// 交回记进去的那一个（认不出是 `None`）
+pub(crate) fn push_built(seen: &mut Vec<Seen>, built: &Built, at: usize, w: &str) -> Option<Seen> {
     let wrapped = format!(r#"<{w}:body xmlns:{w}="{NS_W}">{}</{w}:body>"#, built.xml);
-    let Ok(tree) = outline::parse(&wrapped) else {
-        return;
-    };
-    let Some(p) = tree.descendants().find(|n| is(n, "p")) else {
-        return;
-    };
-    let Some(item) = seen_of(&wrapped, p, at, &built.plain) else {
-        return;
-    };
+    let tree = outline::parse(&wrapped).ok()?;
+    let p = tree.descendants().find(|n| is(n, "p"))?;
+    let item = seen_of(&wrapped, p, at, &built.plain)?;
     let pos = seen.iter().position(|s| s.para > at).unwrap_or(seen.len());
-    seen.insert(pos, item);
+    seen.insert(pos, item.clone());
+    Some(item)
 }
 
 /// 中文数字（一到九十九、〇）→ 数

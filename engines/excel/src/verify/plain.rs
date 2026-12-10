@@ -1,7 +1,7 @@
 //! 核对自己的一份前缀改写（写入器的在 `xmlns.rs`，核对不用它）：别的程序写的包里，主命名空间绑在前缀上的部件
 //! （`<x:worksheet>`）calamine 读不全（共享字符串读不到），核对前把新旧两份都改写成默认命名空间再读。
 //! 这里用 quick-xml 的命名空间解析逐个元素换名，和写入器的按字扫描是两种做法。另查写入器改写过的部件里
-//! 没有带前缀的主命名空间元素（`0017`「命名空间前缀」）。
+//! 没有带前缀的主命名空间元素（`docs/decisions.md`「复制表和别的程序写的文件」）。
 
 use crate::error::{Error, Result};
 use quick_xml::events::{BytesEnd, BytesStart, Event};

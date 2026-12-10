@@ -1,7 +1,7 @@
-//! 借本机 Excel（engine-core 的槽位，`core/docs/design.md` §13；本引擎的用法见 `docs/design.md` §11）：
+//! 借本机 Excel（engine-core 的槽位，`core/docs/design.md` §13；本引擎的用法见 `docs/design.md` §10）：
 //! 把一份副本全量重算后另存成 .xlsx（读回算好的值），或按表导出 PDF（出页图）。原文件不改。
 //!
-//! 交给 Excel 的副本先处理过（`docs/decisions/0013`）：.xlsx、.xlsm 去掉 VBA 工程（只要值和版式，宏从不运行）、
+//! 交给 Excel 的副本先处理过（`docs/decisions.md`「借本机 Excel」）：.xlsx、.xlsm 去掉 VBA 工程（只要值和版式，宏从不运行）、
 //! 去掉计算链、要求打开时全量重算（坏了的计算链会让 Excel 弹修复框），外部链接不更新、数据连接不刷新；
 //! .xls、.xlsb、.ods 原样交。有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb 不借。
 //! CSV、Numbers、Excel 2003 XML 不借。
@@ -54,7 +54,7 @@ pub(crate) fn print(
     }
 }
 
-/// 只给验收用（`tests/office_xlsm.rs`、`tests/office_wrap.rs`，`docs/decisions/0017`）：副本原样（不去掉宏、不去计算链）交给
+/// 只给验收用（`tests/office_xlsm.rs`、`tests/office_wrap.rs`，`docs/decisions.md`「借本机 Excel」）：副本原样（不去掉宏、不去计算链）交给
 /// 本机 Excel 打开，在原处存一遍，交回存过的字节。宏照槽位的规矩强制禁用；要修复、弹提示时 Excel 卡在框上，
 /// 到时限（两分钟）报错。
 #[cfg(feature = "samples")]

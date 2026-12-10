@@ -1,5 +1,5 @@
 // engine-web 的渲染（src/render/webkit.rs 用 osascript -l JavaScript 跑）：离屏 WKWebView，交回渲染后的 DOM。
-// 从 Peck 的 web_render.js 搬来（docs/decisions/0009）。参数是一个 JSON：
+// 从 Peck 的 web_render.js 搬来（docs/design.md §6）。参数是一个 JSON：
 // {url, documents, deny, allowPrivate, testOrigin, rulesDir, limit, proxyPort, timeoutMs, quietMs, settleMs, appName}
 ObjC.import('AppKit');
 ObjC.import('WebKit');

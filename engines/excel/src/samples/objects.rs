@@ -1,5 +1,5 @@
 //! 带表上对象的样本（feature `samples`）：筛选、条件格式（含扩展里的）、数据验证、备注、新式批注、超链接、定义的名称。
-//! 照 Excel 存的样子手写，不经过本引擎的写入器。清单第 3 期的例子按这里的行数、条数算（`local/tmp/phase3` 有说明）。
+//! 照 Excel 存的样子手写，不经过本引擎的写入器。清单的例子按这里的行数、条数算。
 
 use super::{CT, DECL, MAIN, REL, Spec, Strings, cf, cn, cs, data, row, sheet, styles, ws};
 

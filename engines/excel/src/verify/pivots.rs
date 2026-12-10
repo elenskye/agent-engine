@@ -3,19 +3,15 @@
 //! （calamine 读）自己算；不调用写入器（`crate::table::pivot`、`crate::edit::ooxml` 都不用）。
 
 use super::charts::{N, dom};
-use super::fail;
 use super::pkg::{Rel, Zip};
 use super::{Contents, Workbook, req, worksheet};
+use super::{fail, same};
 use crate::addr::{Area, parse_cell};
 use crate::error::{Error, Result};
 use crate::table::TableRequest;
 use calamine::{Data, ExcelDateTime, ExcelDateTimeType, Reader as _};
 use std::collections::HashMap;
 use std::io::Cursor;
-
-fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
-}
 
 const PIVOT_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 const CACHE_CT: &str =

@@ -1485,7 +1485,6 @@ fn dv_node(v: &Validation, pfx: &str, date1904: bool) -> Result<Node, String> {
 }
 
 /// 一张表上数据验证的改动（照请求的先后）：交回新的 `dataValidations`（`None` 是去掉）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn validation(
     ops: &[&Validation],
     ex: &Existing,

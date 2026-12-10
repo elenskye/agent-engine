@@ -1,4 +1,4 @@
-//! 公式读成 LaTeX（v0.5 Phase 2，设计稿 §12.2）：合成样本的每个公式和期望的 LaTeX 一样（`samples::math_cases`，
+//! 公式读成 LaTeX（设计稿 §12.2）：合成样本的每个公式和期望的 LaTeX 一样（`samples::math_cases`，
 //! 比的是记号：空白不算），`word_read` 带 LaTeX，嵌入对象列出来。
 #![cfg(feature = "samples")]
 
@@ -78,7 +78,7 @@ fn read_shows_latex_and_ole() {
 
 #[test]
 fn numbered_and_table_formulas() {
-    // v0.4 的编号公式样本：同一段、下一段（段落标记隐藏）、表格排的都带编号
+    // 排版的编号公式样本：同一段、下一段（段落标记隐藏）、表格排的都带编号
     let doc = Document::open(&samples::build_extras().write().unwrap()).unwrap();
     let list = math::list(&doc).unwrap();
     let numbered: Vec<&str> = list.iter().filter_map(|f| f.number.as_deref()).collect();

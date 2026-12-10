@@ -1,4 +1,4 @@
-//! Numbers（.numbers）：借本机装的 Numbers 导出成 .xlsx 再读（`docs/decisions/0004`）。
+//! Numbers（.numbers）：借本机装的 Numbers 导出成 .xlsx 再读（`docs/decisions.md`「读」）。
 //!
 //! 数据在 Apple 自己的压缩格式里（IWA），不自己解析。macOS 上：把字节写进临时目录，`osascript` 让 Numbers 打开、
 //! 导出成 Excel、关掉不存（原来没开着的就退出），读导出的 .xlsx，删掉临时目录。没装 Numbers 报 `numbers_missing`；

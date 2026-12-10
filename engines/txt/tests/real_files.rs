@@ -4,11 +4,11 @@
 //! `local/txt/chardet/<编码>-<语言>/`：chardet 测试集的真实文字（github.com/chardet/test-data，版权归原发布者）。
 //! 目录名就是正确的编码：自己认出来的文字要和按目录名的编码强制解出来的逐字一样。
 //!
-//! v0.2 Phase 6 的公开材料（来源见 `local/SOURCES.md`）：`txt/novels/` 两版《红楼梦》和它们的 GBK、Big5、UTF-16 副本，
+//! 公开材料（来源见 `local/SOURCES.md`）：`txt/novels/` 两版《红楼梦》和它们的 GBK、Big5、UTF-16 副本，
 //! `subtitles/` Blender 开放电影的社区字幕和 web-platform-tests 的 WebVTT，`rtf/` LibreOffice 和 pandoc 的测试文件，
 //! `md/` 几份公开的中英文文档。
 //!
-//! v0.3 站主给的：`md/pomelo/` 见字如面导出的笔记（带附件文件夹），`epub/` 七本电子书、一本 Apple Books 存成文件夹的
+//! 站主给的：`md/pomelo/` 见字如面导出的笔记（带附件文件夹），`epub/` 七本电子书、一本 Apple Books 存成文件夹的
 //! 《全球通史》、Pith 本机的两本《国富论》（`en-penguin-skinner.epub`、`zh-yang-jingnian-2011.epub`）。
 
 use std::path::{Path, PathBuf};
@@ -228,7 +228,7 @@ fn flat(items: &[OutlineItem]) -> Vec<&OutlineItem> {
     out
 }
 
-/// v0.3.2：两版《红楼梦》（五种编码）和四本 Gutenberg 的英文书认出章回目录；书前目录、正文里的句子不算，字一个不丢。
+/// 两版《红楼梦》（五种编码）和四本 Gutenberg 的英文书认出章回目录；书前目录、正文里的句子不算，字一个不丢。
 #[test]
 fn novels_have_chapter_outlines() {
     let Some(root) = root() else {
@@ -397,7 +397,7 @@ fn novels_have_chapter_outlines() {
     );
 }
 
-/// v0.3.3：段落的稳定编号。改一段、插一段、删一段、挪一回，再换编码、换换行，没动过的段编号都不变；
+/// 段落的稳定编号。改一段、插一段、删一段、挪一回，再换编码、换换行，没动过的段编号都不变；
 /// 所有真实文件里数一数撞号的（不同的字、同一个编号）。
 #[test]
 fn stable_keys_survive_edits() {
@@ -918,7 +918,7 @@ fn random_epub_snippets_are_found_where_they_came_from() {
     }
 }
 
-/// v0.3.0 Phase 4：每本书顺着 next 读到底、每一节、（有页码的）每一页单读，都不重不漏。
+/// 每本书顺着 next 读到底、每一节、（有页码的）每一页单读，都不重不漏。
 #[test]
 fn real_epubs_read_by_section_and_page_without_gaps() {
     let Some(root) = root() else {
@@ -973,7 +973,7 @@ fn real_epubs_read_by_section_and_page_without_gaps() {
     }
 }
 
-/// v0.3.0 Phase 6：有页码的书（企鹅版、`paged_epub` 造的两本中文书），每个落在段中间的分页点，前后各截一段去找，
+/// 有页码的书（企鹅版、`paged_epub` 造的两本中文书），每个落在段中间的分页点，前后各截一段去找，
 /// 页码各是各的：前面那段是上一页，后面那段是这一页。
 #[test]
 fn real_epub_page_breaks_are_found_on_both_sides() {
@@ -1040,7 +1040,7 @@ fn real_epub_page_breaks_are_found_on_both_sides() {
     }
 }
 
-/// v0.3.0 Phase 6：`local/md/` 下的 Markdown（站主见字如面的笔记和公开文档），从 find 比的字里随机截一段（模型照着
+/// `local/md/` 下的 Markdown（站主见字如面的笔记和公开文档），从 find 比的字里随机截一段（模型照着
 /// 读到的样子打），要找到原来那一节的那一段。
 #[cfg(feature = "samples")]
 #[test]

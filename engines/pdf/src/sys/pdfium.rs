@@ -1,4 +1,4 @@
-//! PDFium 只读：列页面对象、取字框、解图。改动由 `content` 写在原内容流上（`decisions/0019`）。
+//! PDFium 只读：列页面对象、取字框、解图。改动由 `content` 写在原内容流上（`docs/decisions.md`「PDFium：只补 PDFKit 做不到的，只读」）。
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// 引擎的错误。种类见设计稿 §1。
+/// 引擎的错误。种类见 `tools/*.json` 的 `errors`。
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {

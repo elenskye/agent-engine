@@ -1,4 +1,4 @@
-//! 错误：种类和 `docs/design.md` §1「出错的种类」一一对应。`Display` 是一句简短中文，不带密钥、Cookie 和服务原文。
+//! 错误：工具交给模型的出错种类见 `tools/*.json` 的 `errors`。`Display` 是一句简短中文，不带密钥、Cookie 和服务原文。
 
 use std::fmt;
 
@@ -35,7 +35,7 @@ pub enum Error {
     },
     /// find 的 `under` 指的小标题网页里没有。
     NoHeading,
-    /// 超过大小上限（v0.3 抓取用；交回前面那部分，不算失败）。
+    /// 超过大小上限（抓取用；交回前面那部分，不算失败）。
     TooLarge,
     /// 连不上。
     Network,
@@ -55,31 +55,31 @@ pub enum Error {
     Service,
     /// 已停止。
     Cancelled,
-    /// 模型要取的网址没在对话里出现过（v0.5，App 给了 `SeenUrls` 时，工具层交）。
+    /// 模型要取的网址没在对话里出现过（App 给了 `SeenUrls` 时，工具层交）。
     NotSeen {
         url: String,
     },
-    /// 在 App 的禁止名单里（`rule` 是哪一条），或不在允许名单里（`allowlist`）（v0.5）。`url` 是挡住的那一跳。
+    /// 在 App 的禁止名单里（`rule` 是哪一条），或不在允许名单里（`allowlist`）。`url` 是挡住的那一跳。
     Blocked {
         url: String,
         rule: String,
         allowlist: bool,
     },
-    /// 模型发起的取页，网站的 robots.txt 不让（v0.5）。`rule` 是哪一条（「Disallow: /private/（User-agent: *）」）。
+    /// 模型发起的取页，网站的 robots.txt 不让。`rule` 是哪一条（「Disallow: /private/（User-agent: *）」）。
     RobotsDisallowed {
         rule: String,
     },
-    /// 模型发起的取页，网站的 robots.txt 暂时取不到（5xx、连不上），照 RFC 9309 先不读（v0.5）。
+    /// 模型发起的取页，网站的 robots.txt 暂时取不到（5xx、连不上），照 RFC 9309 先不读。
     RobotsUnreachable {
         why: String,
     },
-    /// 渲染没成（v0.5 Phase 5）：超时、出错、渲染后还是没有正文、跳到了别的网站。`why` 是一句中文原因。
+    /// 渲染没成：超时、出错、渲染后还是没有正文、跳到了别的网站。`why` 是一句中文原因。
     RenderFailed {
         why: String,
     },
-    /// 这台机器、这个配置不能渲染：不在 Mac 上、没开 feature `render`，或 App 没交渲染器（v0.5 Phase 5）。
+    /// 这台机器、这个配置不能渲染：不在 Mac 上、没开 feature `render`，或 App 没交渲染器。
     Unsupported,
-    /// App 交的后备也没取到（v0.5 Phase 5）：`name` 是后备的名字，`why` 是 App 给的原因。
+    /// App 交的后备也没取到：`name` 是后备的名字，`why` 是 App 给的原因。
     FallbackFailed {
         name: String,
         why: String,

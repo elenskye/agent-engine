@@ -1,4 +1,4 @@
-//! 1.2.0 第 12 期域重算的样本（`v12-fields.docx`）：存着的结果故意是旧的，`fields::refresh` 该改成什么写在
+//! 域重算的样本（`v12-fields.docx`）：存着的结果故意是旧的，`fields::refresh` 该改成什么写在
 //! [`fields_expected`]。全部虚构。
 //!
 //! 标题带多级编号（「第%1章」「%1.%2」）；图题 `图 {STYLEREF 1 \s}-{SEQ 图 \s 1}` 按章重编；表题用中文数字和罗马数字；
@@ -6,20 +6,8 @@
 //! 照分节的 `footnotePr`（小写罗马；settings 里另写的大写字母 Word 不管）；没定义的书签；跨段的目录域；代码里套着 `SEQ` 的公式域；脚注里的 `REF`；
 //! `PAGEREF`（要排版，不算）；英文段里的 `\p` 和没定义的书签。
 
-use super::{DECL, W_NS_DECL, esc, p, r, sid, styles_xml};
+use super::{DECL, RELS_NS, W_NS_DECL, fld, foot_ref, p, r, rel, sid, styles_xml};
 use crate::package::Package;
-
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-/// 一个复杂域（结果一个 run）
-fn f(code: &str, result: &str) -> String {
-    format!(
-        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
-        esc(code),
-        r(result)
-    )
-}
 
 fn bm(id: u32, name: &str, inner: &str) -> String {
     format!(r#"<w:bookmarkStart w:id="{id}" w:name="{name}"/>{inner}<w:bookmarkEnd w:id="{id}"/>"#)
@@ -33,20 +21,13 @@ fn head(style: &str, ilvl: u32, body: &str) -> String {
     )
 }
 
-fn note_ref(id: u32) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#,
-        sid::FOOTNOTE_REF
-    )
-}
-
 fn fig(seq_code: &str, stale: &str, chap: &str, title: &str) -> String {
     format!(
         "{}{}{}{}{}",
         r("图 "),
-        f(" STYLEREF 1 \\s ", chap),
+        fld(" STYLEREF 1 \\s ", chap),
         r("-"),
-        f(seq_code, stale),
+        fld(seq_code, stale),
         r(title)
     )
 }
@@ -69,7 +50,7 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}",
             r("本章引言"),
-            bm(11, "_Ref200000001", &note_ref(1)),
+            bm(11, "_Ref200000001", &foot_ref(1)),
             r("。")
         ),
     ));
@@ -80,13 +61,13 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}{}{}{}{}{}",
             r("结构见"),
-            f(&format!(" REF {fig1} \\h "), "图 1-3"),
+            fld(&format!(" REF {fig1} \\h "), "图 1-3"),
             r("，在"),
-            f(&format!(" REF {fig1} \\p \\h "), "上方"),
+            fld(&format!(" REF {fig1} \\p \\h "), "上方"),
             r("；注"),
-            f(" NOTEREF _Ref200000001 \\h ", "3"),
+            fld(" NOTEREF _Ref200000001 \\h ", "3"),
             r("；另见"),
-            f(" REF _RefMissing \\h ", "图 1"),
+            fld(" REF _RefMissing \\h ", "图 1"),
         ),
     ));
     // 4
@@ -112,7 +93,7 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}",
             r("表 "),
-            f(" SEQ 表 \\* CHINESENUM3 ", "1"),
+            fld(" SEQ 表 \\* CHINESENUM3 ", "1"),
             r(" 符号")
         ),
     ));
@@ -125,7 +106,7 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}",
             r("详见第"),
-            f(" REF _Ref300000001 \\r \\h ", "2.1"),
+            fld(" REF _Ref300000001 \\r \\h ", "2.1"),
             r("节。")
         ),
     ));
@@ -141,7 +122,7 @@ pub fn build_fields() -> Package {
     b.push_str(&p(
         Some(CAPTION),
         "",
-        &format!("{}{}{}", r("图 "), f(" SEQ 图 \\r 5 ", "2"), r(" 重设")),
+        &format!("{}{}{}", r("图 "), fld(" SEQ 图 \\r 5 ", "2"), r(" 重设")),
     ));
     // 12
     b.push_str(&p(
@@ -150,16 +131,16 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}{}",
             r("刚才是第"),
-            f(" SEQ 图 \\c ", "1"),
+            fld(" SEQ 图 \\c ", "1"),
             r("张"),
-            f(" SEQ 图 \\h ", "x"),
+            fld(" SEQ 图 \\h ", "x"),
         ),
     ));
     // 13
     b.push_str(&p(
         Some(CAPTION),
         "",
-        &format!("{}{}{}", r("图 "), f(" SEQ 图 \\n ", "1"), r(" 下一个")),
+        &format!("{}{}{}", r("图 "), fld(" SEQ 图 \\n ", "1"), r(" 下一个")),
     ));
     // 14–15：跨段的目录域
     b.push_str(&p(
@@ -182,7 +163,11 @@ pub fn build_fields() -> Package {
     b.push_str(&p(
         None,
         "",
-        &format!("{}{}", r("参数列在"), f(" REF _Ref400000001 \\h ", "表 IV")),
+        &format!(
+            "{}{}",
+            r("参数列在"),
+            fld(" REF _Ref400000001 \\h ", "表 IV")
+        ),
     ));
     // 17
     b.push_str(&p(
@@ -193,7 +178,7 @@ pub fn build_fields() -> Package {
             bm(
                 14,
                 "_Ref400000001",
-                &format!("{}{}", r("表 "), f(" SEQ 表 \\* ROMAN ", "IV"))
+                &format!("{}{}", r("表 "), fld(" SEQ 表 \\* ROMAN ", "IV"))
             ),
             r(" 参数")
         ),
@@ -205,7 +190,7 @@ pub fn build_fields() -> Package {
         &format!(
             r#"{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> = </w:instrText></w:r>{}<w:r><w:instrText xml:space="preserve"> + 1 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
             r("下一张是"),
-            f(" SEQ 图 \\c ", "5"),
+            fld(" SEQ 图 \\c ", "5"),
             r("6")
         ),
     ));
@@ -224,7 +209,7 @@ pub fn build_fields() -> Package {
     b.push_str(&p(
         None,
         "",
-        &format!("{}{}", r("第二个注"), bm(15, "_Ref200000002", &note_ref(2))),
+        &format!("{}{}", r("第二个注"), bm(15, "_Ref200000002", &foot_ref(2))),
     ));
     // 21
     b.push_str(&p(
@@ -233,9 +218,9 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}{}",
             r("同注"),
-            f(" NOTEREF _Ref200000002 \\h ", "9"),
+            fld(" NOTEREF _Ref200000002 \\h ", "9"),
             r("，在第"),
-            f(&format!(" PAGEREF {fig1} \\h "), "3"),
+            fld(&format!(" PAGEREF {fig1} \\h "), "3"),
         ),
     ));
     // 22
@@ -245,16 +230,16 @@ pub fn build_fields() -> Package {
         &format!(
             "{}{}{}{}",
             r("See the figure"),
-            f(&format!(" REF {fig1} \\p \\h "), "below"),
+            fld(&format!(" REF {fig1} \\p \\h "), "below"),
             r("; also "),
-            f(" REF _RefGone \\h ", "Figure 1"),
+            fld(" REF _RefGone \\h ", "Figure 1"),
         ),
     ));
     // 23
     b.push_str(&p(
         None,
         "",
-        &format!("{}{}", r("本章："), f(" STYLEREF 1 ", "绪论")),
+        &format!("{}{}", r("本章："), fld(" STYLEREF 1 ", "绪论")),
     ));
     let sect = r#"<w:sectPr><w:footnotePr><w:numFmt w:val="lowerRoman"/></w:footnotePr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>"#;
 
@@ -276,25 +261,22 @@ pub fn build_fields() -> Package {
         )
         .into_bytes(),
     );
-    let rel = |id: &str, ty: &str, target: &str| {
-        format!(r#"<Relationship Id="{id}" Type="{REL}/{ty}" Target="{target}"/>"#)
-    };
     pkg.set(
         "_rels/.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}</Relationships>"#,
-            rel("rId1", "officeDocument", "word/document.xml")
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}</Relationships>"#,
+            rel("rId1", "officeDocument", "word/document.xml", false)
         )
         .into_bytes(),
     );
     pkg.set(
         "word/_rels/document.xml.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}{}{}{}</Relationships>"#,
-            rel("rIdStyles", "styles", "styles.xml"),
-            rel("rIdSettings", "settings", "settings.xml"),
-            rel("rIdNumbering", "numbering", "numbering.xml"),
-            rel("rIdFootnotes", "footnotes", "footnotes.xml"),
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}{}{}{}</Relationships>"#,
+            rel("rIdStyles", "styles", "styles.xml", false),
+            rel("rIdSettings", "settings", "settings.xml", false),
+            rel("rIdNumbering", "numbering", "numbering.xml", false),
+            rel("rIdFootnotes", "footnotes", "footnotes.xml", false),
         )
         .into_bytes(),
     );
@@ -327,7 +309,7 @@ pub fn build_fields() -> Package {
                 &format!(
                     "{}{}",
                     r(" 虚构的注释，见"),
-                    f(&format!(" REF {fig1} \\h "), "图 7")
+                    fld(&format!(" REF {fig1} \\h "), "图 7")
                 )
             ),
             note(2, &r(" 第二个虚构的注释。")),

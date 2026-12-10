@@ -1,4 +1,4 @@
-//! 1.2.0：磁盘上的缓存、robots.txt、站点间隔跨调用有效（`docs/decisions/0012`）。几份 `PageCache::on_disk` 指同一个
+//! 磁盘上的缓存、robots.txt、站点间隔跨调用有效（`docs/design.md` §8）。几份 `PageCache::on_disk` 指同一个
 //! 临时目录，当作几个 `engine` 进程；模拟服务数请求次数，不连外网，不碰真的缓存目录。
 #![cfg(feature = "fake")]
 

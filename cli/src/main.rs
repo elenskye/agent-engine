@@ -20,7 +20,7 @@ use std::{
     },
 };
 
-/// 给 Agent 的说明，`engine skills` 抄出去的就是这几份（仓库里的 `skills/<引擎>/SKILL.md`）。
+/// 给 Agent 的说明，`engine skills` 抄出去的就是这几份（仓库里的 `skills/engine-<引擎>/SKILL.md`）。
 const SKILLS: &[(&str, &str)] = &[
     #[cfg(target_os = "macos")]
     ("pdf", include_str!("../../skills/engine-pdf/SKILL.md")),

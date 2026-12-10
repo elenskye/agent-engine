@@ -1,4 +1,4 @@
-//! 改样式和页面（v0.4，`word_style`；站主定的范围见 `docs/decisions/0009`）。
+//! 改样式和页面（`word_style`；站主定的范围见 `docs/decisions.md`「排版」）。
 //!
 //! - 样式：按内置名（Normal、heading 1、caption）或 Word 里显示的名字（正文、标题 1、题注）找，也认样式 ID 和别名；
 //!   改字体、字号、粗斜、颜色、对齐、行距、段前段后、首行缩进、段前分页。文档里没有的内置样式按名字新建（和 `format` 一样）。
@@ -801,7 +801,7 @@ fn check(
 ) -> Result<Vec<Check>> {
     // 保真：文字、域、图片、公式、结构一个不差，样式表和正文以外的部件没动，子元素顺序没排错
     let mut problems = verify::compare(&verify::snapshot(before)?, &verify::snapshot(after)?);
-    problems.extend(crate::verify_structure::order_problems(before, after));
+    problems.extend(crate::verify::structure::order_problems(before, after));
     if !problems.is_empty() {
         let detail: Vec<String> = problems
             .iter()

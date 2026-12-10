@@ -1,5 +1,6 @@
 //! 标题、作者、日期、站名、语言：Readability 读 meta 和 JSON-LD 的那一套，两种模式共用；标题另修两种情况。
 
+use super::sites::collapse;
 use super::{Parts, name_of};
 use crate::{Block, Link};
 use dom_query::Document;
@@ -79,7 +80,6 @@ impl Meta {
 /// - 标题是「唯一的 h1 + 分隔符 + 别的」：h1 在正文里（或页面没有 main / article）就用 h1（`配置文件 · Lumen 文档`）；
 ///   h1 在正文外（菜单栏里的书名）就用别的那段。
 pub(super) fn title_of(readability: &str, site: Option<&str>, doc: &Document) -> Option<String> {
-    let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let same = |a: &str, b: &str| collapse(a).to_lowercase() == collapse(b).to_lowercase();
     let raw_title = collapse(&doc.select("title").text());
     let h1s = doc.select("h1");

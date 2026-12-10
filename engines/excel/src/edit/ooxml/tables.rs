@@ -516,7 +516,7 @@ mod tests {
         assert!(why(Shift::Delete(&[5])).contains("汇总行"));
         assert!(why(Shift::Delete(&[2, 3, 4])).contains("删光"));
         assert!(t.allows(Shift::Delete(&[2, 3]), "s").is_ok());
-        // 1.2.0 第 4 期起：表格里增删列放行（0015），删光列拒绝。
+        // 表格里增删列放行（`docs/decisions.md`「表格对象和透视表」），删光列拒绝。
         assert!(
             t.allows(Shift::InsertCols { after: 1, count: 1 }, "s")
                 .is_ok()

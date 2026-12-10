@@ -1,5 +1,5 @@
 //! 模拟服务（feature `fake`）：按网址回写好的回复，记下每个请求。测试和 App 的模拟模式用它，不连外网。
-//! 它也是模拟的渲染器（v0.5 Phase 5，名字叫「WebKit」）：`rendered` 写好渲染后的 HTML，放进 `FetchOptions::renderer`。
+//! 它也是模拟的渲染器（名字叫「WebKit」）：`rendered` 写好渲染后的 HTML，放进 `FetchOptions::renderer`。
 //!
 //! ```ignore
 //! let fake = Arc::new(Fake::new()

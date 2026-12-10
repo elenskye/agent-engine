@@ -1,4 +1,4 @@
-//! 站点规则（`docs/decisions/0008`）：每站一个模块，交一份 [`Site`]。
+//! 站点规则（`docs/design.md` §4，为什么见 `docs/decisions.md`「取正文」）：每站一个模块，交一份 [`Site`]。
 //!
 //! - 认站只看网址（存好的网页要给原来的网址）。
 //! - `fix` 两种模式都做：只改写法、不删正文（把藏起来的正文放出来这类）。
@@ -146,7 +146,12 @@ fn char_count(node: &NodeRef) -> usize {
 
 /// 一个元素里的文字，空白收成一个空格。
 pub(super) fn text_of(node: &NodeRef) -> String {
-    node.text().split_whitespace().collect::<Vec<_>>().join(" ")
+    collapse(&node.text())
+}
+
+/// 连着的空白收成一个空格，去掉首尾空白。
+pub(super) fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 去掉 `node` 里的链接，只留文字（作者名链到搜索页这类）。

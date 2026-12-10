@@ -27,7 +27,7 @@
 | `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
 | `ureq` | `^3.5.1`（web `^3.5.2`，开 `gzip`、`brotli`） | MIT OR Apache-2.0 | pdf、web | 同步 HTTP（Mathpix、抓取、Tavily）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
 | `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
-| `zip` | `^9.4.1`（excel `^9.8.2`）；pdf 的 `fake` 用 `^4.6.1` | MIT | word、txt、excel、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |
+| `zip` | `^9.4.1`（excel `^9.8.2`） | MIT | word、txt、excel、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |
 | `dom_smoothie` | `^0.18.2` | MIT | web | 抽正文（Readability 的移植）、元数据 | [crate](https://crates.io/crates/dom_smoothie) |
 | `dom_query` | `^0.28.0`（`markdown`） | MIT | web | HTML 解析、转 Markdown | [crate](https://crates.io/crates/dom_query) |
 | `psl` | `^2.1.267` | MIT OR Apache-2.0 | web | 公共后缀表（编进库里）：同一可注册域名、cookie 的 `Domain` | [crate](https://crates.io/crates/psl) |

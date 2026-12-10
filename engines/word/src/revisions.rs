@@ -1,4 +1,4 @@
-//! 修订：认出来、编号、列出（1.2.0 第 9 期，设计稿 §12.8）。`word_read` 的「修订」一节、段说明里的「修订 N」、
+//! 修订：认出来、编号、列出（设计稿 §12.8）。`word_read` 的「修订」一节、段说明里的「修订 N」、
 //! `word_find` 的标注和 `word_revise` 都用这里的编号。
 //!
 //! - **认哪些**：正文、脚注尾注、页眉页脚里的插入 `w:ins`、删除 `w:del`、移动 `w:moveFrom` / `w:moveTo`（范围标记
@@ -15,11 +15,11 @@ use std::collections::{BTreeMap, HashMap};
 use roxmltree::{Node, NodeId};
 use serde::Serialize;
 
-use crate::dom::{child, is, on};
+use crate::dom::{NS_MC, child, is, is_ns, on};
 use crate::outline::{self, StyleDef};
 use crate::package::{Package, relationships};
 use crate::read::Container;
-use crate::verify_revisions::{in_fallback, rev_elements};
+use crate::verify::revisions::{self as vr, in_fallback, rev_elements};
 use crate::{NS_M, NS_R, NS_W, Result};
 
 /// 修订的种类
@@ -165,7 +165,7 @@ pub(crate) enum Role {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Piece {
-    /// 在部件的修订元素里是第几个（`verify_revisions::rev_elements` 的下标）
+    /// 在部件的修订元素里是第几个（`verify::revisions::rev_elements` 的下标）
     pub(crate) key: usize,
     /// 元素在部件原文里的开头（字节）
     pub(crate) at: usize,
@@ -374,24 +374,16 @@ fn text_of(n: Node) -> String {
     s
 }
 
-/// 包着字的插入删除（不是段落标记、行上的）
-fn wrapper(n: Node) -> bool {
-    n.is_element()
-        && n.tag_name().namespace() == Some(NS_W)
-        && matches!(n.tag_name().name(), "ins" | "del" | "moveFrom" | "moveTo")
-        && n.parent()
-            .is_none_or(|p| !matches!(p.tag_name().name(), "rPr" | "trPr"))
-}
-
 /// 全部接受（`accepted`）或全部拒绝以后看得见的字：删掉的、移走的字只在拒绝时算，插入的、移来的只在接受时算
+/// （认修订照 `verify::revisions` 的 `wraps`、`shown`）。取的是 `n` 底下的全部字（公式里的、文本框里的也算，不分段；
+/// 兼容副本里的那一份不算），列修订时给一行、一格看的；按段的看法是 `verify::revisions::view`
 fn text_as(n: Node, accepted: bool) -> String {
-    let hidden =
-        |a: Node| wrapper(a) && matches!(a.tag_name().name(), "del" | "moveFrom") == accepted;
+    let hidden = |a: Node| vr::wraps(a) && !vr::shown(a, accepted);
     let mut s = String::new();
     for d in n.descendants().filter(|d| d.is_element()) {
         let mut shown = true;
         for a in d.ancestors() {
-            if hidden(a) {
+            if hidden(a) || is_ns(&a, NS_MC, "Fallback") {
                 shown = false;
                 break;
             }
@@ -560,7 +552,7 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
             Role::Cell
         } else {
             Role::Change(
-                crate::verify_revisions::REV_NAMES
+                crate::verify::revisions::REV_NAMES
                     .iter()
                     .find(|x| **x == name)
                     .copied()

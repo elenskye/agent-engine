@@ -1,5 +1,5 @@
-//! 编码识别和解码（`docs/design.md` §3.1）：v0.3 起用 engine-core 的（feature `encoding`，engine-core 的
-//! `decisions/0008`），规矩、测试都在那边；这里只把它的错误换成本引擎的。
+//! 编码识别和解码（`docs/design.md` §3.1）：用 engine-core 的（feature `encoding`，
+//! `core/docs/decisions.md`「文字编码」），规矩、测试都在那边；这里只把它的错误换成本引擎的。
 //!
 //! 顺序：指定 → BOM → 没有 BOM 的 UTF-16 → 二进制判定 → 合法 UTF-8（含 7 位的 ISO-2022-JP、HZ）
 //! → XML 声明的编码 → chardetng 猜。解完统一换行、去掉开头的 BOM，别的一个字不改。

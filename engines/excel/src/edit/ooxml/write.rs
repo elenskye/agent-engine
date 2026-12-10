@@ -71,7 +71,7 @@ fn line_steps<'a>(
 }
 
 /// 增删的做法和处理顺序无关：先做完所有插入（列再行，各自从后往前），再每张表一次删掉要删的行、列。
-/// 同一张表两个方向都动时（`0017`）：新行的值照改之前的列排，加行时换成加列以后的列号（`spread`）；
+/// 同一张表两个方向都动时（`docs/decisions.md`「改与建」）：新行的值照改之前的列排，加行时换成加列以后的列号（`spread`）；
 /// 新列的值只写原有的行，后面的加行、删行照常挪它们。
 pub(super) fn steps(ops: &[Op]) -> Vec<Step<'_>> {
     let mut row_values: HashMap<(&str, u32), &[Vec<String>]> = HashMap::new();

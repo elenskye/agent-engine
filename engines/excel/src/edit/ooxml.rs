@@ -621,7 +621,7 @@ fn edit_book(
             );
         }
     }
-    // 同一张表既加行又删列（加列又删行）：新行的值落在要删的列上的拒绝（`0017`）。
+    // 同一张表既加行又删列（加列又删行）：新行的值落在要删的列上的拒绝（`docs/decisions.md`「改与建」）。
     for (op, &(op_name, k)) in ops.iter().zip(&origins) {
         if let Op::AddRows { sheet, after, rows } = op {
             for (j, row) in rows.iter().enumerate() {
@@ -694,7 +694,7 @@ fn edit_book(
     if report.is_rejected() || ops.is_empty() {
         return Ok(report.into_result());
     }
-    // 表格对象里的列：定列名、查删列、算改名（0015）
+    // 表格对象里的列：定列名、查删列、算改名（`docs/design.md` §8.6）
     let renames = match table_columns(&mut workbook, &mut ops, bytes, open) {
         Ok((renames, warnings)) => {
             for (at, w) in warnings {

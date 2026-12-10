@@ -1,6 +1,6 @@
 //! 容错的 XML / XHTML 读取：EPUB 里的 OPF、NCX、导航文档和正文都用它。
 //!
-//! 从 Pith concept-engine 的 `markup.rs` 原样搬来（v0.3.0 Phase 1，`docs/design.md` §3.3），只改了排版；改动先在这里改，接 Pith 那一版对照。
+//! 从 Pith concept-engine 的 `markup.rs` 原样搬来（`docs/design.md` §3.3），只改了排版；改动先在这里改，接 Pith 那一版对照。
 //!
 //! 为什么不用现成的：`roxmltree` 遇到 `&nbsp;` 这类 HTML 实体就报错；`scraper`（html5ever）按 HTML 解析，
 //! 会把 XHTML 的自闭合 `<a id="page_110"/>` 当成没关上的 `<a>`，并在后面的段落里重建它（同一个 id 出现很多次）。

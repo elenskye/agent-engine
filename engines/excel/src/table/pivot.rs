@@ -1,6 +1,6 @@
 //! 透视表（`excel_table` 的 `add_pivots`、`delete_pivots`）：读已有的透视表，规划删和建（写不了的在这里拒绝），
 //! 写出部件。引擎只写定义：缓存设成打开时刷新、不带数据，从不汇总；筛选选值、日期分组只读数据源的一列。
-//! 部件的写法见 `docs/design.md` §7.7，选型见 `docs/decisions/0015`。核对在 `verify/pivots.rs`（不调这里）。
+//! 部件的写法见 `docs/design.md` §8.6，选型见 `docs/decisions.md`「表格对象和透视表」。核对在 `verify/pivots.rs`（不调这里）。
 
 use super::apply::item;
 use super::apply::{State, meets, parse_range};
@@ -922,7 +922,6 @@ fn subtotal(f: Option<&str>) -> std::result::Result<(Option<&'static str>, &'sta
 
 type Planned = std::result::Result<(NewPivot, String), String>;
 
-#[allow(clippy::too_many_arguments)]
 fn plan_one(
     st: &mut State<'_>,
     a: &AddPivot,

@@ -1,4 +1,4 @@
-//! 借本机 Word 更新目录、页码和域（1.2.0 第 13 期，`word_update`，`docs/decisions/0027`）。
+//! 借本机 Word 更新目录、页码和域（`word_update`，`docs/decisions.md`「借本机 Word 和 Pages」）。
 //!
 //! 副本放进 core 的槽位（`engine_core::office`），Word 打开、更新、数页数、存回；引擎只把**结果**搬回原件的字节
 //! （`graft`：目录整段、别的域的结果 run），别的部件、段落、run 逐字节不动；对不上的不搬、列出来。搬完用另一条路

@@ -20,7 +20,7 @@ fn engine(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
         .args(args)
         .current_dir(dir)
         .env("ENGINE_LEDGER_DIR", dir.join("ledger"))
-        // 网页缓存、站点间隔也不碰共用的目录（engine-web 1.2.0）
+        // 网页缓存、站点间隔也不碰共用的目录
         .env("ENGINE_CACHE_DIR", dir.join("cache"))
         // 环境变量里的密钥不算：外面的 Agent 只能用不花钱的工具
         .env("ENGINE_KEY_TAVILY", "tvly-not-a-key")
@@ -211,6 +211,55 @@ fn call_prints_text_or_json() {
     assert_eq!(run.code, 2);
     let v: Value = serde_json::from_str(&run.out).unwrap();
     assert_eq!(v["error"]["kind"], "bad_args");
+}
+
+#[test]
+fn a_named_file_is_read_by_its_name() {
+    let dir = temp();
+    let real = notes(dir.path());
+    // 一份都不让读，只按名字给这一份
+    let context = format!(
+        r#"{{"read":[],"names":{{"笔记.md":{}}}}}"#,
+        Value::from(real.to_str().unwrap())
+    );
+    let ok = engine(
+        dir.path(),
+        &[
+            "call",
+            "txt_find",
+            r#"{"file":"笔记.md","query":"绿水长流"}"#,
+            "--context",
+            "-",
+        ],
+        Some(&context),
+    );
+    assert_eq!(ok.code, 0, "{}", ok.out);
+    assert!(ok.out.contains("绿水长流"), "{}", ok.out);
+    // 结果里只有名字，没有真路径
+    assert!(!ok.out.contains(dir.path().to_str().unwrap()), "{}", ok.out);
+
+    // 没给名字的照旧查 `read`：真路径也不让读
+    let refused = engine(
+        dir.path(),
+        &["call", "txt_info", &args(&real, ""), "--context", "-"],
+        Some(&context),
+    );
+    assert_eq!(refused.code, 1);
+    // 名字指的文件没了
+    let context = r#"{"read":[],"names":{"笔记.md":"/没有/这份.md"}}"#;
+    let gone = engine(
+        dir.path(),
+        &[
+            "call",
+            "txt_info",
+            r#"{"file":"笔记.md"}"#,
+            "--context",
+            "-",
+        ],
+        Some(context),
+    );
+    assert_eq!(gone.code, 1);
+    assert!(gone.out.contains("出错（file）"), "{}", gone.out);
 }
 
 #[test]

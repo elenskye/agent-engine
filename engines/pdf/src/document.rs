@@ -65,7 +65,7 @@ impl Document {
     }
 
     /// 列出该页的页面对象（PDFium 读取）。可见的文字和图片可通过 `edit::Plan::objects` 移动或删除；
-    /// 改动只写在这几个对象的指令上，页面其余内容原样保留（`decisions/0019`）。
+    /// 改动只写在这几个对象的指令上，页面其余内容原样保留（`docs/decisions.md`「PDFium：只补 PDFKit 做不到的，只读」）。
     #[cfg(feature = "pdfium")]
     pub fn objects(&self, page: u32) -> Result<Vec<crate::edit::PageObject>, Error> {
         crate::sys::page_objects(&self.0, page)

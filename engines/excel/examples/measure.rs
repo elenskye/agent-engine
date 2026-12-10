@@ -1,4 +1,4 @@
-//! 量大表的时间和内存（`docs/decisions/0003`、`0017`）：
+//! 量大表的时间和内存（`docs/decisions.md`「读」「大表」）：
 //!
 //! ```sh
 //! cargo run --release --features samples --example excel_samples -- --big   # 先写出 samples/out/xlsx/big.xlsx
@@ -8,7 +8,7 @@
 //! 第二个参数是做什么。读：`open`（只打开）、`head`（读前 200 行）、`tail`（读最后 200 行）、`where`（按条件查
 //! 整张表）、`outline`、`grid`（整张表的文字）、`sheet`（整张读进来）。内存看 `/usr/bin/time -l` 的峰值，一种做法跑一次。
 //!
-//! 改（`0017` 的大表目标）：`format-col`（设一整列的数字格式）、`edit-cells`（改 3 格）、`add-row`、`chart`、`table`、
+//! 改（`docs/decisions.md`「大表」的目标）：`format-col`（设一整列的数字格式）、`edit-cells`（改 3 格）、`add-row`、`chart`、`table`、
 //! `pivot`、`image`、`rename`、`all`（前面八种依次）。第三个参数是表名，不写取最大的那张。每种记总时间（写 + 核对）、
 //! 单独再跑一遍核对的时间，和写入器里各步（`ENGINE_EXCEL_STEPS=1` 时打在标准错误上）。
 

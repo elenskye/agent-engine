@@ -1,4 +1,4 @@
-//! `word_update`（1.2.0 第 13 期，`src/update/`，`decisions/0027`）：Word 换成假的（`update::fake`，照 Word 的样子
+//! `word_update`（`src/update/`，`docs/decisions.md`「借本机 Word 和 Pages」）：Word 换成假的（`update::fake`，照 Word 的样子
 //! 改写样式 id、拆域代码、重编书签），测搬回去的那一步：搬目录、搬域结果、对不上的跳过、页眉页脚、`skip`、
 //! `what: []`、`check_only`、核对拦下写坏的、转格式的分支。真 Word 的在 `word_app.rs`，真实副本的在 `real.rs`。
 

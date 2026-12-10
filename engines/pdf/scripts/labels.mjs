@@ -16,8 +16,8 @@ if (!version.startsWith("6.5.")) throw new Error(`需要 PDF.js 6.5.x，当前�
 
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const target = execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd });
-const probe = resolve(JSON.parse(target).target_directory, "debug/examples/probe");
-execFileSync("cargo", ["build", "--quiet", "--example", "probe"], { cwd, stdio: "inherit" });
+const probe = resolve(JSON.parse(target).target_directory, "debug/examples/pdf_probe");
+execFileSync("cargo", ["build", "--quiet", "--example", "pdf_probe"], { cwd, stdio: "inherit" });
 
 let pages = 0;
 let differences = 0;

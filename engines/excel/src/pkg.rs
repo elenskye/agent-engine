@@ -575,7 +575,7 @@ pub(crate) struct Repack {
     pub created: Vec<(String, NewPart)>,
 }
 
-/// 解压后超过它的部件用低的一档（2）压缩（`docs/decisions/0017`「大表」：75 MB 的表默认一档（6）要 0.5 秒，
+/// 解压后超过它的部件用低的一档（2）压缩（`docs/decisions.md`「大表」：75 MB 的表默认一档（6）要 0.5 秒，
 /// 第 2 档 0.13 秒，压出来和 Excel 自己存的一样大；第 1 档再快一点，但大三成）。
 const FAST_OVER: usize = 20 * 1024 * 1024;
 

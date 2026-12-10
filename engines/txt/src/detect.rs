@@ -1,4 +1,4 @@
-//! 认格式：先看扩展名，认不出再看开头（`decisions/0003`）。
+//! 认格式：先看扩展名，认不出再看开头（`docs/decisions.md`「认格式」）。
 
 use crate::{Error, Format, OtherFormat};
 

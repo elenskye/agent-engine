@@ -222,7 +222,7 @@ impl Cols<'_> {
         self.adds.is_empty() && self.gone.is_empty()
     }
 
-    /// 新加的一行（值照改之前的列排）增删列以后的样子：去掉要删的列，新列空着（`0017`）。
+    /// 新加的一行（值照改之前的列排）增删列以后的样子：去掉要删的列，新列空着（`docs/decisions.md`「改与建」）。
     fn spread(&self, row: &[String]) -> Vec<String> {
         if self.is_empty() {
             return row.to_vec();
@@ -673,7 +673,7 @@ fn plan<'r>(
             }
         }
     }
-    // 同一张表两个方向都动（`0017`）：新行的值照改之前的列排，落在要删的列上的拒绝；新列的值落在要删的行上的也拒绝。
+    // 同一张表两个方向都动（`docs/decisions.md`「改与建」）：新行的值照改之前的列排，落在要删的列上的拒绝；新列的值落在要删的行上的也拒绝。
     for (k, add) in request.add_rows.iter().enumerate() {
         for (j, row) in add.rows.iter().enumerate() {
             for (c, v) in row.iter().enumerate() {
@@ -1874,7 +1874,7 @@ mod tests {
             assert!(result.bytes.is_none());
             result.rejected.join("\n")
         };
-        // 同一张表既加列又删行：新列的值落在要删的行上拒绝（0017）
+        // 同一张表既加列又删行：新列的值落在要删的行上拒绝（`docs/decisions.md`「改与建」）
         let mut request = columns("A", 1, &[&["x", "y"]], &[]);
         request.delete_rows.push(DeleteRows {
             sheet: String::new(),

@@ -79,12 +79,12 @@ pub struct Article {
     pub links: Vec<Link>,
     /// 正文很短而脚本很多：内容可能要开 JavaScript 才出来。
     pub needs_js: bool,
-    /// 用上的站点规则（`arxiv`、`plos`……，见 `docs/decisions/0008`）；没有就是通用做法。
+    /// 用上的站点规则（`arxiv`、`plos`……，见 `docs/design.md` §4）；没有就是通用做法。
     pub rule: Option<&'static str>,
     /// 文献信息：网页里有学术元数据（`citation_*`、PRISM、Dublin Core）或站点规则认得出时才有。
     pub paper: Option<Paper>,
     /// 网站挡程序时回的验证页：哪一家（`Cloudflare`、`微信`……，认不出是哪家的是 `unknown`）；正常网页是 `None`。
-    /// 工具见到就报 `bot_check`（`docs/decisions/0008`）。
+    /// 工具见到就报 `bot_check`（`docs/decisions.md`「取正文」）。
     pub bot_check: Option<&'static str>,
     /// 正文里的图（网址、说明、在哪一段）。
     pub images: Vec<Image>,
@@ -96,12 +96,12 @@ pub struct Article {
     pub listing: bool,
     /// 合并了几页时每页的网址（第 1 页在前）；没合并时是空的。
     pub pages: Vec<String>,
-    /// 网页写的 Markdown 版的网址（`<link rel="alternate" type="text/markdown">`，v0.5）。
+    /// 网页写的 Markdown 版的网址（`<link rel="alternate" type="text/markdown">`）。
     pub markdown_link: Option<String>,
-    /// 正文换成了网站给的 Markdown 版（网页太薄时再要的，v0.5，`docs/decisions/0011`）：从哪个网址取的。
+    /// 正文换成了网站给的 Markdown 版（网页太薄时再要的，`docs/decisions.md`「取正文」）：从哪个网址取的。
     /// 标题、作者、日期、站名、文献信息 Markdown 里没有的照网页补上。
     pub markdown_source: Option<String>,
-    /// 网页自己写的网址（v0.6）：浏览器存网页时写的 `<!-- saved from url=(…)… -->`、`<link rel="canonical">`、`og:url`，
+    /// 网页自己写的网址：浏览器存网页时写的 `<!-- saved from url=(…)… -->`、`<link rel="canonical">`、`og:url`，
     /// 按这个顺序取第一个 http(s) 的绝对网址。存下的网页（本机文件）靠它认回原来的网址。
     pub page_url: Option<String>,
 }
@@ -176,7 +176,7 @@ pub struct Block {
     pub text: String,
     /// 合并了几页时在第几页（从 1 起）；只有一页时是 `None`。
     pub page: Option<u32>,
-    /// 段落的稳定编号（v0.5）：按这一段自己的字算的 8 个字母数字（engine-core 的 `stable_id`，和 engine-txt 同一套），
+    /// 段落的稳定编号：按这一段自己的字算的 8 个字母数字（engine-core 的 `stable_id`，和 engine-txt 同一套），
     /// 网页别处改了、重抓以后不变；一篇里同样的字照先后加 `-2`、`-3`。`extract` 填上，合了几页的整篇重新编。
     pub key: String,
 }

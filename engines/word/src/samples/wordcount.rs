@@ -1,23 +1,9 @@
-//! 全文字数的规矩样本（v0.4 Phase 7）：一段一条在 Word 里实测过的规矩，`WORDCOUNT_CASES` 是每段 Word 自己数的字数
+//! 全文字数的规矩样本：一段一条在 Word 里实测过的规矩，`WORDCOUNT_CASES` 是每段 Word 自己数的字数
 //! （2026-12-01 借本机 Word 的「字数统计」逐段数的，`tests/wordcount.rs` 核对）。全部为虚构内容。
 
-use super::{DECL, W_NS_DECL, build};
+use super::{DECL, W_NS_DECL, build, r, r_pr};
 use crate::package::Package;
 use crate::xml::escape_text;
-
-fn r(t: &str) -> String {
-    format!(
-        r#"<w:r><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        escape_text(t)
-    )
-}
-
-fn rp(rpr: &str, t: &str) -> String {
-    format!(
-        r#"<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-        escape_text(t)
-    )
-}
 
 const HINT: &str = r#"<w:rFonts w:hint="eastAsia"/>"#;
 const TNR: &str = r#"<w:rFonts w:eastAsia="Times New Roman"/>"#;
@@ -57,28 +43,28 @@ pub fn wordcount_cases() -> Vec<(&'static str, String, usize)> {
         ("弯引号不带东亚提示：跟着西文", p(r("ab“cd”")), 1),
         (
             "弯引号带东亚提示：一个算一个",
-            p(format!("{}{}{}", r("ab"), rp(HINT, "“"), r("cd"))),
+            p(format!("{}{}{}", r("ab"), r_pr(HINT, "“"), r("cd"))),
             3,
         ),
         (
             "省略号带东亚提示",
-            p(format!("{}{}{}", r("ab"), rp(HINT, "……"), r("cd"))),
+            p(format!("{}{}{}", r("ab"), r_pr(HINT, "……"), r("cd"))),
             4,
         ),
         (
             "ñ 不在提示的范围里",
-            p(format!("{}{}{}", r("ab"), rp(HINT, "ñ"), r("cd"))),
+            p(format!("{}{}{}", r("ab"), r_pr(HINT, "ñ"), r("cd"))),
             1,
         ),
         ("两个以上的 - 后面另起一个词", p(r("--config a-b ab--")), 4),
         (
             "东亚字体是 Times New Roman：中文也连着算",
-            p(rp(TNR, "中文测试，好的。")),
+            p(r_pr(TNR, "中文测试，好的。")),
             1,
         ),
         (
             "东亚字体是别的西文字体：照常",
-            p(rp(r#"<w:rFonts w:eastAsia="Arial"/>"#, "中文测试")),
+            p(r_pr(r#"<w:rFonts w:eastAsia="Arial"/>"#, "中文测试")),
             4,
         ),
         ("编号「第一章」3 个 + 正文", numbered(901, &r("中文")), 5),

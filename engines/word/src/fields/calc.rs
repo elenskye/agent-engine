@@ -1,7 +1,7 @@
 //! 算域的结果：`SEQ`（按文档顺序数，`\s` 遇标题重新数）、题注里的 `STYLEREF`（章号）、`REF`（书签里的字或所在段的
 //! 编号）、`NOTEREF`（脚注尾注的显示号）。要排版才知道的（`PAGEREF`、`PAGE`、`TOC`……）不算，记成「没算的」。
 //!
-//! 规矩（细则见 `docs/decisions/0024`）：
+//! 规矩（细则见 `docs/decisions.md`「脚注和域」）：
 //! - `SEQ 名字`：名字不分大小写各数各的；`\r n` 设成 n、`\c` 重复上一个、`\n`（默认）下一个、`\s n` 遇到 1–n 级标题从 1
 //!   数、`\h` 不显示（带 `\*` 数字格式时照显示）；`\*` 格式 ARABIC、roman、ROMAN、alphabetic、ALPHABETIC、
 //!   CHINESENUM2（壹贰）、CHINESENUM3（一二）、Ordinal，加 Upper、Lower、FirstCap、Caps；`\#` 只认全是 0 和 # 的。
@@ -627,7 +627,7 @@ fn note_numbers(m: &Model) -> HashMap<(StoryKind, i64), Result<String, String>> 
             .filter(|n| n.kind == kind && !n.copy && m.stories[n.story].kind == StoryKind::Body)
         {
             let sect = m.sections.get(n.sect).map(pick).unwrap_or_default();
-            // Word 只认分节里写的编号格式：`settings.xml` 里的 `numFmt` 不管（借 Word 实测，`decisions/0024`）
+            // Word 只认分节里写的编号格式：`settings.xml` 里的 `numFmt` 不管（借 Word 实测，`docs/decisions.md`「脚注和域」）
             let fmt = sect
                 .fmt
                 .clone()

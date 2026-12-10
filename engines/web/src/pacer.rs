@@ -1,6 +1,6 @@
 //! 同一站点两次请求的间隔（[`HostPacer`]）：App 持有一份，几次抓取共用。
 //!
-//! 两种存法（1.2.0，`docs/decisions/0012`）：内存里的（`new`，Pith 隔 1.5 s）；磁盘上的（`on_disk`、`shared`，
+//! 两种存法（`docs/design.md` §8）：内存里的（`new`，Pith 隔 1.5 s）；磁盘上的（`on_disk`、`shared`，
 //! 几次调用、几个进程共用，`engine` 命令隔 1 s）。磁盘上的拿不到锁时退回内存里的，只管这一个进程。
 
 use crate::Error;
@@ -39,7 +39,7 @@ impl HostPacer {
         }
     }
 
-    /// 记在磁盘目录 `dir` 里的（1.2.0）：几次调用、几个进程共用。
+    /// 记在磁盘目录 `dir` 里的：几次调用、几个进程共用。
     pub fn on_disk(dir: impl Into<PathBuf>, gap: Duration) -> Self {
         Self {
             disk: Some(Dir::new(dir.into())),

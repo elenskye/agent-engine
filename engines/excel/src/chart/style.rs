@@ -1,6 +1,6 @@
 //! 样子：图例、坐标轴的标题和数字格式、数据标签、系列颜色。每样一个「给 XML、交回新 XML」的函数（重新解析一遍，
 //! 按位置打补丁，认不出的元素照旧）；数据标签的位置合不合类型、颜色和图例的写法也在这里。规则见
-//! `docs/decisions/0016`、`docs/design.md` §7.8。
+//! `docs/decisions.md`「图表」、`docs/design.md` §8.4。
 use super::build::{self, ser_order};
 use crate::pkg::A_NS;
 use crate::xml::esc_attr;

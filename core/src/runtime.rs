@@ -35,6 +35,8 @@ pub struct Context {
     pub keys: BTreeMap<String, Zeroizing<String>>,
     /// 允许读的文件和文件夹（绝对路径）。
     pub read: Vec<PathBuf>,
+    /// 模型写的名字 → 真路径：参数里写名字的文件照这里找，结果里也只出现名字。
+    pub names: BTreeMap<String, PathBuf>,
     /// 账本：`None` 是所有 App 共用的；`"off"` 不记；别的是账本的底（文件夹）。
     pub ledger: Option<String>,
     pub prices: BTreeMap<String, BTreeMap<String, f64>>,
@@ -56,6 +58,7 @@ impl From<&Context> for command::Context {
             app: c.app.clone(),
             keys: c.keys.clone(),
             read: Some(c.read.clone()),
+            names: c.names.clone(),
             out: None,
             ledger: c.ledger.clone(),
             prices: c.prices.clone(),
@@ -86,6 +89,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "cost",
     "confirm",
     "effects",
+    "revises",
     "note",
     "examples",
     "engine",
@@ -510,6 +514,7 @@ mod tests {
         c.prices
             .insert("Mathpix".into(), BTreeMap::from([("page".into(), 0.005)]));
         c.web.insert("article".into(), Value::Bool(true));
+        c.names.insert("预算.xlsx".into(), "/tmp/b.xlsx".into());
         let mut v = serde_json::to_value(&c).unwrap();
         v["out"] = Value::String("/tmp/out".into());
         let there: crate::command::Context = serde_json::from_value(v).unwrap();
@@ -517,6 +522,10 @@ mod tests {
         assert_eq!(there.read, Some(vec![PathBuf::from("/tmp/a.pdf")]));
         assert_eq!(there.out, Some(PathBuf::from("/tmp/out")));
         assert_eq!(there.ledger.as_deref(), Some("off"));
+        assert_eq!(
+            there.names.get("预算.xlsx"),
+            Some(&PathBuf::from("/tmp/b.xlsx"))
+        );
     }
 
     #[test]

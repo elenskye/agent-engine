@@ -3,7 +3,7 @@
 //! - 表格里用参考文献样式的段落继承了缩进，窄单元格里的字被挤断。
 //! - 正文改成按字符缩进后，参考文献、编号列表自带的悬挂缩进被继承来的字符缩进盖掉；参考文献跟着正文两端对齐。
 //!
-//! 从 Pith docx-engine `tests/` 原样搬来（v0.4.0 Phase 2），只换了路径（`fixture` → `samples`）。
+//! 从 Pith docx-engine `tests/` 原样搬来，只换了路径（`fixture` → `samples`）。
 
 #![cfg(feature = "samples")]
 

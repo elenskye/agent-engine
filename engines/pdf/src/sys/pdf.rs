@@ -198,7 +198,7 @@ impl Pdf {
             .unwrap_or(raw)
     }
 
-    /// PDFKit 取丢的连字按 PDFium 同一页的字补回来；没开 `pdfium` 原样交回（`decisions/0022`）。
+    /// PDFKit 取丢的连字按 PDFium 同一页的字补回来；没开 `pdfium` 原样交回（`docs/decisions.md`「取字以 PDFKit 为准，开了 PDFium 只补连字、收紧中文框」）。
     pub(super) fn repaired(&self, page: u32, raw: String) -> String {
         self.ligature_reference(page, &raw)
             .and_then(|reference| crate::ligatures::repair(&raw, &reference))

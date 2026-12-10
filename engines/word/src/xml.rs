@@ -2,7 +2,7 @@
 //! 没被改过的开始标签、文本、注释按原字节写回；只有被改动的元素才重新生成标签。
 //! 名字按「前缀:本地名」存放，命名空间前缀从根元素的声明解析（OOXML 惯例全部声明在根上）。
 //!
-//! 从 Pith docx-engine 搬来（v0.2.0），行为不变；解析出错报 `Error::Damaged`（部件名由调用方用 `in_part` 补）。
+//! 从 Pith docx-engine 搬来，行为不变；解析出错报 `Error::Damaged`（部件名由调用方用 `in_part` 补）。
 
 use std::collections::HashMap;
 

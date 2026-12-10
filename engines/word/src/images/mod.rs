@@ -1,4 +1,4 @@
-//! 图片（1.2.0 第 11 期，设计稿 §12.5，`decisions/0021`）：列出（`list`，`word_outline` 的 `images`）和改（`edit`：
+//! 图片（设计稿 §12.5，`docs/decisions.md`「表格、图片、题注」）：列出（`list`，`word_outline` 的 `images`）和改（`edit`：
 //! 换、插、删，`word_image`）。核对在 `check`（另一条路：读回列表、包里的关系和内容类型）。
 //!
 //! - **算图片的**：DrawingML 的 `pic:pic`（嵌入式 `wp:inline`、浮动 `wp:anchor`，组合、画布里的也列）和旧式

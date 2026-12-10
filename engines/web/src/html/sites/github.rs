@@ -8,7 +8,7 @@
 //! - 代码文件：数据块里的 `rawLines` 拼成一段代码。
 //! - 标题：「仓库 / 文件」（`BurntSushi/ripgrep / GUIDE.md`）；issue、PR 是「标题 · 仓库#号」，作者、日期是提问的人和时间。
 
-use super::{BLANK, Site, SiteMeta, escape};
+use super::{BLANK, Site, SiteMeta, collapse, escape};
 use crate::html::name_of;
 use dom_query::{Document, NodeRef, Selection};
 use serde_json::Value;
@@ -518,10 +518,6 @@ fn pull_gap(form: &NodeRef, repo: Option<&str>, number: Option<u64>) -> String {
     format!(
         "<p><i>{what} (comments, reviews and events) are not in this page; GitHub loads them on demand.{link}</i></p>"
     )
-}
-
-fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 网页里没放的那几条：写明几条，给出接口的网址（全部回复，不含事件）。

@@ -1,7 +1,7 @@
 //! 图表核对的细处（`charts` 用）：自己读一张图的绘图元素、坐标轴组、每个系列的类型、颜色、数据标签、隐藏的系列、
 //! 图例和轴标题；照请求自己排出预期（系列的类型和主次、数据标签、颜色写在哪、图例、轴）去比；再查 Excel 会修复的
 //! 写法（轴号成对、次坐标轴、条形不混、数据标签的位置、系列编号、散点的 x、前缀都声明了）。规则见
-//! `docs/decisions/0016`；不调用 `chart` 模块的函数，位置表、分组的规矩在这里另写一份。
+//! `docs/decisions.md`「图表」；不调用 `chart` 模块的函数，位置表、分组的规矩在这里另写一份。
 use super::charts::{N, Refs, canon};
 use super::fail;
 use crate::chart::{AddChart, EditChart, Labels, SeriesSet};
@@ -426,7 +426,6 @@ fn pick(s: &SeriesSet, names: &[String]) -> Result<usize> {
 }
 
 /// 系列、样子的参数套到每个系列上，排出图例、坐标轴。
-#[allow(clippy::too_many_arguments)]
 fn shaped(
     wants: &mut [Want],
     names: &[String],
@@ -700,7 +699,7 @@ impl Expect {
         sound(got, xml, self.regrouped)
     }
 
-    /// 绘图区里没点名的地方照旧（`0017`「核对补盲点」）：绘图区自己的布局、底色这些（不是绘图元素、不是轴的）
+    /// 绘图区里没点名的地方照旧（`docs/design.md` §9）：绘图区自己的布局、底色这些（不是绘图元素、不是轴的）
     /// 一直不动；没重排时，每个绘图元素里系列以外的设置（分组、间距、重叠……；改了数据标签的不算 `dLbls`）
     /// 和每根轴除标题、数字格式以外的（刻度、网格线、位置、字体……）也照旧。
     fn rest_of_plot(&self, got: &Full<'_>, old: &Full<'_>) -> Result<()> {

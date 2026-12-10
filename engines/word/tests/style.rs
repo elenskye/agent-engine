@@ -1,4 +1,4 @@
-//! 改样式和页面（v0.4 `style`，`word_style` 的底子）。只用合成文档：样式 ID 仿中文版 Word（正文是 `a`、标题 1 是 `1`）。
+//! 改样式和页面（`style`，`word_style` 的底子）。只用合成文档：样式 ID 仿中文版 Word（正文是 `a`、标题 1 是 `1`）。
 
 #![cfg(feature = "samples")]
 

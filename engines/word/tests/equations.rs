@@ -1,4 +1,4 @@
-//! 1.2.0 第 14 期补的编号公式写法（`docs/decisions/0028`）：两个公式中间有字的、手打点线的照制表位排，
+//! 补的几种编号公式写法（`docs/decisions.md`「排版」）：两个公式中间有字的、手打点线的照制表位排，
 //! Word 自己的编号写法认出来不改；独立核对查得出改坏的。只用合成文档（`samples::build_equations`）。
 
 #![cfg(feature = "samples")]

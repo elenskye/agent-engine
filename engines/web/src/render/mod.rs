@@ -1,4 +1,4 @@
-//! 渲染（v0.5 Phase 5，`docs/decisions/0009`）：要开 JavaScript 才有正文的页，在本机离屏渲染、取渲染后的 HTML，
+//! 渲染（`docs/design.md` §6）：要开 JavaScript 才有正文的页，在本机离屏渲染、取渲染后的 HTML，
 //! 再照同一条路取正文（站点规则、文献信息、图、多页照用）。
 //!
 //! - 渲染器是 [`Renderer`]，App 放进 `FetchOptions::renderer`：Mac 上开了 feature `render` 用 [`webkit`]

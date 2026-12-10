@@ -1,4 +1,4 @@
-//! 改文件的结果里的 `items`（0017「规则」）：七个写工具每个清单例子的结果都照格式规则查一遍，另有几条手写的
+//! 改文件的结果里的 `items`（`docs/design.md` §8.8）：七个写工具每个清单例子的结果都照格式规则查一遍，另有几条手写的
 //! 期望查挂得对不对。
 #![cfg(feature = "samples")]
 
@@ -52,7 +52,7 @@ fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 一份结果照 0017 的格式规则查；交回不对的地方。
+/// 一份结果照 `docs/design.md` §8.8 的格式规则查；交回不对的地方。
 fn problems(tool: &str, groups: &[String], args: &Value, data: &Value) -> Vec<String> {
     let mut out = vec![];
     let preview = strings(&data["preview"]);

@@ -1,4 +1,4 @@
-//! 认出挡程序的验证页（站主 2026-11-28 定，`decisions/0008`）：Cloudflare 的「Just a moment...」、
+//! 认出挡程序的验证页（站主 2026-11-28 定，`docs/decisions.md`「取正文」）：Cloudflare 的「Just a moment...」、
 //! PubMed 的「Cookies must be enabled」、公众号的「环境异常」这类。认出来工具就报 `bot_check`，让模型改用 Tavily，
 //! 不把那几句话当正文交出去。
 //!

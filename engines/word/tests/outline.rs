@@ -1,5 +1,5 @@
 //! 结构摘要、纯文字、快照、计划预览：和 Pith docx-engine 的对照逐字段一样（`tests/fixtures/baseline/`）；
-//! 另搬了 Pith `tests/outline.rs` 里的测试（靠排版器和 `checks` 的三个在 v0.4.0 搬）。只用合成文档。
+//! 另搬了 Pith `tests/outline.rs` 里的测试（含靠排版器和 `checks` 的三个）。只用合成文档。
 
 #![cfg(feature = "samples")]
 
@@ -145,7 +145,7 @@ fn outline_of_real_like_document() {
     );
 }
 
-/// 搬自 Pith `tests/outline.rs::preview_matches_what_the_formatter_does`（v0.4.0）
+/// 搬自 Pith `tests/outline.rs::preview_matches_what_the_formatter_does`
 #[test]
 fn preview_matches_what_the_formatter_does() {
     let plan = Plan::from_json(PLAN).unwrap();
@@ -163,7 +163,7 @@ fn preview_matches_what_the_formatter_does() {
     );
 }
 
-/// 搬自 Pith `tests/outline.rs::page_settings_left_out_are_left_alone`（v0.4.0）
+/// 搬自 Pith `tests/outline.rs::page_settings_left_out_are_left_alone`
 #[test]
 fn page_settings_left_out_are_left_alone() {
     let pkg = read_back(&samples::build_real_like());
@@ -199,7 +199,7 @@ fn page_settings_left_out_are_left_alone() {
     );
 }
 
-/// 搬自 Pith `tests/outline.rs::checks_on_real_like_document`（v0.4.0）
+/// 搬自 Pith `tests/outline.rs::checks_on_real_like_document`
 #[test]
 fn checks_on_real_like_document() {
     let o = outline::read(&read_back(&samples::build_real_like())).unwrap();

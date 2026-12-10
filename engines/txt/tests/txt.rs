@@ -1,4 +1,4 @@
-//! 每份生成样本的格式和编码；纯文本的文字、分段和行号（v0.2 Phase 2）。Markdown、字幕的细节见 `markdown.rs`、`subtitles.rs`。
+//! 每份生成样本的格式和编码；纯文本的文字、分段和行号。Markdown、字幕的细节见 `markdown.rs`、`subtitles.rs`。
 
 use engine_txt::samples::{self, Sample};
 use engine_txt::{Format, Loc, Options};

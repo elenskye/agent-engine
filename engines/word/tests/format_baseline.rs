@@ -1,6 +1,6 @@
-//! 排版和 Pith docx-engine 的对照（样本，v0.4.0）：`tests/fixtures/baseline/v0.4/cases.json` 的每个用例，
-//! 排出的文件、报告、核对结果和对照逐字节一样（只有格式的规范 Phase 2 起，带结构类要求的 Phase 3 起）。
-//! 对照由 `tools/pith-baseline format` 生成。
+//! 排版和 Pith docx-engine 的对照（样本）：`tests/fixtures/baseline/v0.4/cases.json` 的每个用例，
+//! 排出的文件、报告、核对结果和对照逐字节一样。
+//! 对照当初用 Pith docx-engine 的代码生成。
 
 #![cfg(feature = "samples")]
 

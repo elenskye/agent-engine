@@ -1,4 +1,4 @@
-//! 改图片：换（`replace`）、插（`insert`）、删（`delete`）。`word_image` 的实现，规矩见 `decisions/0021`。
+//! 改图片：换（`replace`）、插（`insert`）、删（`delete`）。`word_image` 的实现，规矩见 `docs/decisions.md`「表格、图片、题注」。
 //!
 //! - **定位**：图片用 `index`（`word_outline` 列的全文第几张），插图用段落编号 + 开头几个字；都按改之前的文档算。
 //! - **写法**：照原文改几处字节（`patch::Batch`）：换图只动框的大小、`a:blip`（新关系、新部件）、裁剪、替代文字；插图在

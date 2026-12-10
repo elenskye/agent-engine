@@ -118,7 +118,7 @@ impl Shift<'_> {
 
 /// 平移公式对 `sheet` 的行号（或列号，看 `m`）的引用。`here` 是公式所在表。跨几张表的引用（`一:三!C5`）
 /// 不包含 `sheet` 时原样留着；包含它（两头也算）或认不出两头时交 `Err`：Excel 在其中一张表上增删行列时
-/// 不跟着改这种引用（`docs/decisions/0017`）。
+/// 不跟着改这种引用（`docs/decisions.md`「工作表和名称」）。
 pub(super) fn shift_formula(
     formula: &str,
     here: &str,

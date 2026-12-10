@@ -1,4 +1,4 @@
-//! 字幕：生成样本 `movie.srt`（CRLF）、`talk.vtt`、`gbk.srt` 的每一条（v0.2 Phase 3）。
+//! 字幕：生成样本 `movie.srt`（CRLF）、`talk.vtt`、`gbk.srt` 的每一条。
 
 use engine_txt::samples;
 use engine_txt::{Format, Loc, Options};

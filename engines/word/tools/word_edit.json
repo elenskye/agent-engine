@@ -300,6 +300,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "纯 Rust，只交回新文件的字节（附件），不改原文件；写回原处还是另存由 App 定。默认直接改字；track: true 时写成 Word 的修订（作者默认 Agent，App 可以覆盖默认值），不给前后对比。",
   "examples": [
     {

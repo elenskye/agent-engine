@@ -1,6 +1,6 @@
-//! 自动编号（1.2.0 第 14 期从 `wordcount.rs` 抽出来，`decisions/0029`）：照 Word 的数法按文档顺序数，交回每段编号的字
+//! 自动编号（`docs/decisions.md`「排版」）：照 Word 的数法按文档顺序数，交回每段编号的字
 //! 和后面跟的分隔（制表符、空格、什么都不跟）。字数（`wordcount`）、题注找章号（`caption`）、域重算（`fields`）、
-//! 目录条目（`toc`）共用。数法是 v0.4.0 Phase 7 在本机 Word 里试出来的（`decisions/0010`）：
+//! 目录条目（`toc`）共用。数法是在本机 Word 里试出来的（`docs/decisions.md`「字数」）：
 //!
 //! - 编号实例（`num`）指向 `abstractNum`（跟着 `numStyleLink` 走一层），起始值覆盖第一次碰到时从覆盖的值数；
 //! - 这一级加一，下面几级照 `lvlRestart` 重新数；`isLgl` 时上级都写成阿拉伯数字；
@@ -554,7 +554,7 @@ impl Counter<'_> {
 }
 
 /// 只显示分节符的空段（段落属性里有分节符，没有字、制表符、图、公式）：Word 不给它编号，后面的也不算它
-/// （1.2.0 第 14 期借 Word 更新公开样本的目录时看到：带编号的一级标题样式的空段只放了一个分节符）
+/// （借 Word 更新公开样本的目录时看到：带编号的一级标题样式的空段只放了一个分节符）
 pub(crate) fn section_mark_only(p: Node) -> bool {
     child(p, "pPr").and_then(|pp| child(pp, "sectPr")).is_some()
         && !p.descendants().any(|d| {
@@ -567,7 +567,7 @@ pub(crate) fn section_mark_only(p: Node) -> bool {
         })
 }
 
-/// 一段的自动编号（域重算用，1.2.0 第 12 期 `fields`）
+/// 一段的自动编号（域重算 `fields` 用）
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Number {
     /// 整个编号的字：「第3章」「1.2」「[1]」

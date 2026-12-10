@@ -1,4 +1,4 @@
-//! v0.5 Phase 2：App 持有的缓存（`PageCache`）和段落的稳定编号（`Block::key`）。模拟服务数请求次数，不连外网。
+//! App 持有的缓存（`PageCache`）和段落的稳定编号（`Block::key`）。模拟服务数请求次数，不连外网。
 #![cfg(feature = "fake")]
 
 use engine_web::engine_core::Cancel;

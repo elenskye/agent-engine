@@ -1,6 +1,6 @@
 //! 结构类排版（W4）：每一类都有编辑逻辑和独立核对。只用合成文档。
 //!
-//! 从 Pith docx-engine `tests/` 原样搬来（v0.4.0 Phase 3），只换了路径（`fixture` → `samples`）。
+//! 从 Pith docx-engine `tests/` 原样搬来，只换了路径（`fixture` → `samples`）。
 
 #![cfg(feature = "samples")]
 

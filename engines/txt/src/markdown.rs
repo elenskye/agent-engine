@@ -4,7 +4,7 @@
 //! 列表拆成每个最外层的项。单元的文字是原文里那一段（Markdown 原样，只统一了换行）。
 //! front matter（`---` YAML 或 `+++` TOML）不进单元，放 `meta.front_matter`。
 //!
-//! Pomelo 见字如面的写法（v0.3 Phase 5，`src/pomelo.rs`）：`#标签` 进 `meta.tags`；柚子链接、嵌入、Markdown 链接、图片进
+//! Pomelo 见字如面的写法（`src/pomelo.rs`）：`#标签` 进 `meta.tags`；柚子链接、嵌入、Markdown 链接、图片进
 //! 单元的 `links`；`> [!NOTE]` 这类引用是提示框单元；标题和 find 比的字去掉 Bear 的记号，柚子链接换成显示的字。
 
 use std::ops::Range;
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn only_the_top_block_is_front_matter() {
-        // 中间两条分隔线之间是正文（pulldown-cmark 会当成 front matter，v0.2 丢了这些字）
+        // 中间两条分隔线之间是正文（pulldown-cmark 会当成 front matter）
         let d = doc("# 标题\n\n- 一项\n\n---\n**中间**的一段\n\n### 小节\n\n---\n\n最后\n");
         assert!(d.meta.front_matter.is_none());
         let texts: Vec<_> = d.units.iter().map(|u| u.text.as_str()).collect();

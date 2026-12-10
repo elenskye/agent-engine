@@ -1,7 +1,7 @@
-//! 真实网页的批量核对（v0.2 Phase 3，只在本机）：对 `local/pages/` 里的每份快照跑两种模式，打印、写进 `local/out/`。
+//! 真实网页的批量核对（只在本机）：对 `local/web/pages/` 里的每份快照跑两种模式，打印、写进 `local/tmp/web/out/`。
 //!
 //! ```text
-//! cargo run --example pages                       # 读 local/pages/，写 local/out/
+//! cargo run --example pages                       # 读 local/web/pages/，写 local/tmp/web/out/
 //! cargo run --example pages -- tests/fixtures/html  # 换个目录（比如合成样本）
 //! cargo run --example pages -- <目录> --out <目录>
 //! ```

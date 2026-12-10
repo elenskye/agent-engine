@@ -1,12 +1,12 @@
-//! 缓存（v0.5 Phase 2，`docs/decisions/0010`）：App 持有的 [`PageCache`]，按网址存抓到的 2xx 回复。
+//! 缓存（`docs/design.md` §8，为什么见 `docs/decisions.md`「缓存」）：App 持有的 [`PageCache`]，按网址存抓到的 2xx 回复。
 //!
 //! - App 建一份 `Arc<PageCache>` 放进 `FetchOptions::cache`；`fetch` 先查它，命中就不联网（不解析、不等 `HostPacer`）。
 //! - 按网址（去掉 `#…`）存；跳转过的另用最后的网址存一份，指同一份字节。出错的不存。
 //! - 过期的不用；满了先扔过期的，再扔最久没用的；比总上限还大的一页不存。
 //! - 命中也照这次的规矩：当初放开内网抓的、跳到过别的网站的、比这次的大小上限大的，这次不放开就不用（去重抓）。
 //! - 一份缓存对一套请求头：不按 Cookie、User-Agent 分开存，App 换了就另建一份或 `clear`。
-//! - 存法两种（1.2.0）：内存里的（`new`、`with_limits`，App 持有，Pith 用）；磁盘上的（`on_disk`、`shared`，
-//!   几次调用、几个进程共用，`engine` 命令用，见 [`disk`] 和 `docs/decisions/0012`）。
+//! - 存法两种：内存里的（`new`、`with_limits`，App 持有，Pith 用）；磁盘上的（`on_disk`、`shared`，
+//!   几次调用、几个进程共用，`engine` 命令用，见 [`disk`]）。
 
 mod disk;
 
@@ -29,7 +29,7 @@ enum Store {
     Disk(disk::Disk),
 }
 
-/// 内存里的（v0.5）。
+/// 内存里的。
 struct Memory {
     ttl: Duration,
     max_pages: usize,
@@ -48,7 +48,7 @@ struct Inner {
     bytes: u64,
     /// 用的先后（扔最久没用的）。
     clock: u64,
-    /// 各网站的 robots.txt（v0.5 Phase 4）：网站（`https://host:port`）→ 规矩、存进来的时候、能存多久。
+    /// 各网站的 robots.txt：网站（`https://host:port`）→ 规矩、存进来的时候、能存多久。
     robots: HashMap<String, (Source, Instant, Duration)>,
 }
 
@@ -90,9 +90,9 @@ pub(crate) struct How {
 pub(crate) enum Variant {
     /// 网页原件（默认）。
     Page,
-    /// 要 Markdown 版时网站回的（v0.5 Phase 4）。
+    /// 要 Markdown 版时网站回的。
     Markdown,
-    /// 渲染后的 HTML（v0.5 Phase 5）。
+    /// 渲染后的 HTML。
     Rendered,
 }
 
@@ -128,7 +128,7 @@ impl PageCache {
         }
     }
 
-    /// 存在磁盘目录 `dir` 里的（1.2.0）：几次调用、几个进程共用；默认的时长和上限。
+    /// 存在磁盘目录 `dir` 里的：几次调用、几个进程共用；默认的时长和上限。
     pub fn on_disk(dir: impl Into<PathBuf>) -> Self {
         Self::on_disk_with_limits(dir, Self::TTL, Self::PAGES, Self::BYTES)
     }

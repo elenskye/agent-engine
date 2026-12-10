@@ -1,5 +1,5 @@
-//! 从 App 搬来的测试（design §7）：Peck `harness/tools/web.rs`、Pith `research/content.rs` 里关于 HTML、编码、类型的。
-//! 抓取、内网、跳转的（Peck 的 `check_url`、`is_public`、`same_site`）在 v0.3 搬。
+//! 从 App 搬来的测试：Peck `harness/tools/web.rs`、Pith `research/content.rs` 里关于 HTML、编码、类型的。
+//! 抓取、内网、跳转的（Peck 的 `check_url`、`is_public`、`same_site`）搬在 `tests/fetch.rs`。
 //! 改动处写在各条测试的注释里。
 
 use engine_web::{Binary, Error, ExtractOptions, Kind, Mode, decode, extract, sniff};
@@ -94,7 +94,7 @@ fn peck_text_json_binary_by_type() {
 }
 
 /// Peck 的 `needs_js`：正文不到 500 字而 `<script>` 有 5 个以上。
-/// 引擎多一条（Phase 3，ESS 数据门户、知网跳转页）：正文几乎是空的，有一个脚本也提示；Peck 这时是 false。
+/// 引擎多一条（ESS 数据门户、知网跳转页）：正文几乎是空的，有一个脚本也提示；Peck 这时是 false。
 #[test]
 fn peck_needs_js_when_text_is_short_and_scripts_are_many() {
     let shell = format!(

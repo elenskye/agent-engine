@@ -1,4 +1,4 @@
-//! 脚注、尾注的加、改、删（`word_note`，1.2.0 第 12 期，`decisions/0023`）。
+//! 脚注、尾注的加、改、删（`word_note`，`docs/decisions.md`「脚注和域」）。
 //!
 //! - **编号**：「脚注 N」和 `word_read` 一样，按正文里引用第一次出现的先后数（自定义标记的也占号）；显示出来的号
 //!   （`shown`）照 Word：跳过自定义标记的，按 `footnotePr` 的 `numFmt`、`numStart`、`numRestart` 写（`number.rs`）。

@@ -45,6 +45,10 @@ pub struct Context {
     /// 允许读的文件和文件夹（绝对路径）。不写就不限（终端里的 Agent）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<Vec<PathBuf>>,
+    /// 名字 → 真路径（绝对路径）：参数里的文件写成这里的名字时读映射到的那份，不用另写进 `read`。
+    /// 模型只见名字，结果里的也是名字；名字带上真实的扩展名（引擎按它认格式、给新文件起名）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, PathBuf>,
     /// 附件（页图、新文件、太长的全文）放在哪个文件夹。不写就放一个临时文件夹（`engine-cli-*`，一天后可清）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<PathBuf>,
@@ -504,6 +508,7 @@ struct Host {
     yes: bool,
     keys: BTreeMap<String, Zeroizing<String>>,
     read: Option<Vec<PathBuf>>,
+    names: BTreeMap<String, PathBuf>,
 }
 
 impl Host {
@@ -518,10 +523,15 @@ impl Host {
             yes,
             keys: context.keys.clone(),
             read,
+            names: context.names.clone(),
         }
     }
 
     fn allowed(&self, path: &str) -> Result<PathBuf, ToolError> {
+        // 调用方按名字交的文件：名字就是许可，不再查 `read`
+        if let Some(real) = self.names.get(path) {
+            return fs::canonicalize(real).map_err(|_| ToolError::of("file"));
+        }
         let Some(read) = &self.read else {
             return Ok(PathBuf::from(path));
         };

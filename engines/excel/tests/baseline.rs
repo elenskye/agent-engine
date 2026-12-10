@@ -1,4 +1,4 @@
-//! 旧行为的对照（设计稿 §8）。
+//! 旧行为的对照（设计稿 §11）。
 //!
 //! `tests/baseline/` 里是 Pomelo（b35b3f6）`youzi/excel.rs` 的读、`youzi/office.rs` 的表格部分，和 Pith（7405d78）
 //! `research/content.rs` 的表格和 CSV，原样复制，只在测试里用、不进库。下面几个空模块是垫片，让它们原来的
@@ -7,7 +7,7 @@
 //! - 样本：`cargo test --features samples --test baseline` 把旧代码在每份样本上的输出和
 //!   `tests/fixtures/baseline/` 比；样本改了就 `ENGINE_EXCEL_BLESS=1` 再跑一遍重存。
 //! - 真实副本：`ENGINE_EXCEL_REAL=<目录> cargo test --features samples --test baseline -- --ignored`，
-//!   输出只写进 `local/baseline/`（不进 Git）。
+//!   输出只写进 `local/excel/baseline/`（不进 Git）。
 #![cfg(feature = "samples")]
 
 #[rustfmt::skip]
@@ -212,7 +212,7 @@ fn old_code_on_samples_matches_saved() {
     assert!(stale.is_empty(), "多出来的对照：{stale:?}");
 }
 
-/// 真实副本上的旧输出，写进 `local/baseline/`。
+/// 真实副本上的旧输出，写进 `local/excel/baseline/`。
 #[test]
 #[ignore]
 fn old_code_on_real_copies() {

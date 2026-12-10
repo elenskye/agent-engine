@@ -1,4 +1,4 @@
-//! 一次抓取里临时收的 cookie（v0.5，`docs/decisions/0011`）：网站在跳转里设的（`Set-Cookie`）带给同一可注册域名的下一跳，
+//! 一次抓取里临时收的 cookie（`docs/decisions.md`「抓取」）：网站在跳转里设的（`Set-Cookie`）带给同一可注册域名的下一跳，
 //! 这次抓完就丢：不存、不进缓存、不带给别的网站。只认名字和值，`Domain`、`Path`、`Secure`、`Max-Age`、`Expires` 照规矩
 //! （RFC 6265 的简化：不认 `SameSite`，不认属性以外的东西）。
 

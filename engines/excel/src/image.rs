@@ -2,7 +2,7 @@
 //! 列出每张表上的图片（`list`）给概况（`excel_outline`）。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：
 //! `probe` 认格式和像素，`model` 读图片，`apply` 规划和写出；drawing、锚点、关系在 `crate::drawing`。
 //! 图片文件的字节由调用方（工具层）读好放进请求的 `files`，这里和核对都不读盘。独立核对在
-//! `verify::images`（不调用这里的函数）。做法见 `docs/design.md` §7.8、`docs/decisions/0016`。
+//! `verify::images`（不调用这里的函数）。做法见 `docs/design.md` §8.5、`docs/decisions.md`「图片」。
 
 mod apply;
 pub(crate) mod model;

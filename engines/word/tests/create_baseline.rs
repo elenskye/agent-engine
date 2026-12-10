@@ -1,5 +1,5 @@
-//! v0.3 Phase 3：三处生成换成中性文档（设计稿 §3）。同样的内容走旧代码（`tests/fixtures/baseline/v0.3/gen/`，
-//! Phase 1 存的对照）和引擎（转换函数在 `tests/convert/`），比纯文字和结构；不一样的地方逐条写在
+//! 三处生成换成中性文档（设计稿 §3）。同样的内容走旧代码（`tests/fixtures/baseline/v0.3/gen/`，
+//! 存的对照）和引擎（转换函数在 `tests/convert/`），比纯文字和结构；不一样的地方逐条写在
 //! `tests/fixtures/baseline/v0.3/DIFF.md`。
 
 mod convert;

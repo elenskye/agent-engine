@@ -396,8 +396,8 @@ fn web_pages_named_xls() {
 const NUMBERS_EXPECTED: &[(&str, &str, &str)] = &[];
 
 /// 借本机的 Numbers 导出（手动跑：`ENGINE_EXCEL_NUMBERS=1 cargo test --features samples --test old_formats -- --ignored numbers`）。
-/// 读 `samples/fixed/*.numbers`（`scripts/fixed-samples.sh` 借 Numbers 从样本另存的），值和 .xlsx 原件一样；
-/// 再读 `local/old/numbers/` 里的公开样本。
+/// 读 `samples/fixed/*.numbers`（`scripts/numbers-samples.sh` 借 Numbers 从样本另存的），值和 .xlsx 原件一样；
+/// 再读 `local/excel/old/numbers/` 里的公开样本。
 #[test]
 #[ignore]
 fn numbers_files_through_numbers() {

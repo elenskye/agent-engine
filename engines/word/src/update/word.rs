@@ -1,4 +1,4 @@
-//! 本机的 Word（core 的槽位，只在 Mac）。脚本实测过的写法见 `docs/decisions/0027`：
+//! 本机的 Word（core 的槽位，只在 Mac）。脚本实测过的写法见 `docs/decisions.md`「借本机 Word 和 Pages」：
 //! - 域按「故事」更新：`get story range` 拿正文、脚注、尾注、文本框、各种页眉页脚，`next story range` 接着走；
 //!   每个域只问种类（`field type`，不读域代码）再 `update field`：一个域一次 Apple Event 就要几十毫秒，大论文上读代码、
 //!   一遍遍走会拖到几分钟。次序：题注编号（`SEQ`）→ 目录和图表目录整个 `update` → 别的域（交叉引用拿到的是新编号，
@@ -6,7 +6,7 @@
 //!   `INCLUDE*`、`ADDIN`……）和超链接不更新。
 //! - 页数 `compute statistics … statistic pages`（先 `repaginate`），字数 `statistic words`，每节最后一页
 //!   `get range information (text object of section i) information type active end page number`。
-//! - 打开之前就关掉提示（`display alerts`，和 `word_pages` 同一个做法，`decisions/0026`：打开时的对话框会挡住后面的一切），
+//! - 打开之前就关掉提示（`display alerts`，和 `word_pages` 同一个做法，`docs/decisions.md`「借本机 Word 和 Pages」：打开时的对话框会挡住后面的一切），
 //!   更新时关掉修订（`track revisions`，不然更新会记成修订），做完把提示改回原来的。
 //! - 出错照 `word_pages` 的那一套（`pages::from_office`：`word_busy`、`word_stuck`、`word_failed`）。
 //! - 转格式：先 `save as … format document` 原样存一份（文档随之改名），更新后再存一份。

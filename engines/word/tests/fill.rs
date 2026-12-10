@@ -1,4 +1,4 @@
-//! 照模板填（1.2.0 第 12 期）：`word_fill` 的两种填法（`decisions/0022`）。
+//! 照模板填：`word_fill` 的两种填法（`docs/decisions.md`「照模板填」）。
 //! 样本是 `samples::build_fill_resume`、`build_fill_contract`、`build_fill_sample`（`v12-fill-*.docx`）；
 //! 几种写错的模板在这里拿样本的包换掉正文现做。核对拦不拦得住改坏的包，在 `src/fill/check.rs` 的单元测试里。
 

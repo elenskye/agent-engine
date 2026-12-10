@@ -83,6 +83,21 @@ pub(super) fn rels_name(part: &str) -> String {
     }
 }
 
+/// 关系部件 `a/_rels/b.xml.rels` 是谁的：`a/b.xml`（包的 `_rels/.rels` 是空串）。`rels_name` 反过来。
+pub(super) fn owner_of(rels: &str) -> String {
+    let (dir, file) = rels.rsplit_once('/').unwrap_or(("", rels));
+    let dir = dir
+        .strip_suffix("_rels")
+        .unwrap_or(dir)
+        .trim_end_matches('/');
+    let file = file.strip_suffix(".rels").unwrap_or(file);
+    if dir.is_empty() {
+        file.to_string()
+    } else {
+        format!("{dir}/{file}")
+    }
+}
+
 /// 部件所在的目录（不带结尾的 `/`）。
 fn dir(part: &str) -> &str {
     part.rsplit_once('/').map_or("", |(d, _)| d)
@@ -127,7 +142,7 @@ impl<'a> Zip<'a> {
     }
 
     /// 两份包里这个部件（名字照包里精确的写法）的压缩方法、CRC、大小和压缩后的字节都一样：写入器按原压缩字节
-    /// 复制的，解压出来一定一样，核对不用再解压读它（`docs/decisions/0017`「跳过没动的部件」）。
+    /// 复制的，解压出来一定一样，核对不用再解压读它（`docs/design.md` §9「没动的跳过」）。
     pub(super) fn same_raw(&self, other: &Zip<'_>, name: &str) -> bool {
         match (self.raw(name), other.raw(name)) {
             (Some(a), Some(b)) => a == b,
@@ -237,7 +252,7 @@ impl<'a> Zip<'a> {
     }
 }
 
-/// 新旧两份里读出来一定一样的工作表（`docs/decisions/0017`「跳过没动的部件」）：同名的表指着同一个部件，
+/// 新旧两份里读出来一定一样的工作表（`docs/design.md` §9「没动的跳过」）：同名的表指着同一个部件，
 /// 部件按原压缩字节复制，共享字符串和样式表要么也没动，要么原有的条目（`si`；`numFmt`、`cellXfs` 的 `xf`）
 /// 一条不差地排在前面，工作簿的日期系统也没变。calamine 读一张表的值只看这几处，这样的表核对不用再读；
 /// 别的情况照旧全读。

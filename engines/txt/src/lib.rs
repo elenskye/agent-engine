@@ -45,7 +45,7 @@ pub use edit::{
     Changed, EDIT_MAX, EditRequest, Edited, LineSpan, RejectKind, Rejected, TextEdit, edit,
 };
 pub use encoding::{Decoded, decode};
-/// 取消和文字来源用 engine-core 的（`decisions/0002`）。
+/// 取消和文字来源用 engine-core 的。
 pub use engine_core::find::Source;
 /// find 的问法和答法（engine-core 的）。
 pub use engine_core::find::{Found, Hit, Match, Query};
@@ -70,7 +70,7 @@ pub mod testing {
     pub use crate::epub::ENTRY_MAX;
     pub use crate::find::find;
     pub use crate::loc::timestamp;
-    pub use crate::read::{Excerpt, READ_CHARS, READ_CHARS_MAX, Span};
+    pub use crate::read::{Excerpt, READ_CHARS, Span};
     use crate::{Document, Error};
 
     /// `Document` 的 crate 内部方法。
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(VERSION, "1.2.0");
+        assert_eq!(VERSION, "1.2.1");
     }
 
     #[test]

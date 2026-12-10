@@ -25,7 +25,7 @@ use crate::verify;
 use crate::xml::escape_attr;
 use crate::{Error, NS_M, NS_R, NS_W, Result};
 
-// ---------- 一段拆开（从 edit.rs 挪来，v0.3 的做法不变） ----------
+// ---------- 一段拆开（从 edit.rs 挪来，做法不变） ----------
 
 /// 正文部件的关系：类型 → 包里的部件名
 pub(crate) struct Rels {
@@ -1552,7 +1552,7 @@ pub(crate) struct Ids {
     comment: BTreeSet<i64>,
     doc_pr: BTreeSet<i64>,
     bookmark: BTreeSet<i64>,
-    /// 修订（`w:ins`、`w:del`、`*Change`、`moveFrom…`……，1.2.0）和别的带 `w:id` 的元素：新修订的 id 都避开
+    /// 修订（`w:ins`、`w:del`、`*Change`、`moveFrom…`……）和别的带 `w:id` 的元素：新修订的 id 都避开
     revision: BTreeSet<i64>,
     /// `w14:paraId`、`w14:textId`、`durableId` 共用一个池（都是 8 位十六进制，小于 0x80000000）
     hex: HashSet<u32>,
@@ -1631,7 +1631,7 @@ impl Ids {
         Ids::next(&mut self.bookmark, 0)
     }
 
-    /// 新修订的 `w:id`（1.2.0）：和已有的修订、批注、书签都不重（Word 各算各的，这里稳妥些）
+    /// 新修订的 `w:id`：和已有的修订、批注、书签都不重（Word 各算各的，这里稳妥些）
     pub(crate) fn revision(&mut self) -> i64 {
         let floor = [&self.revision, &self.comment, &self.bookmark]
             .iter()

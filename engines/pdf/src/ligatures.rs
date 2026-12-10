@@ -1,6 +1,6 @@
 //! PDFKit 在部分期刊的字体上把 fi、fl、ff、ffi、ffl 连字取成 `f`、空格或干脆丢掉
 //! （`five` → `fve`，`significant` → `signi cant`，「预览」里也搜不到）。PDFium 取得对。
-//! 这里拿 PDFium 同一页的字当参照，只把这些词换回来，其余一字不动、顺序照 PDFKit（`decisions/0022`）。
+//! 这里拿 PDFium 同一页的字当参照，只把这些词换回来，其余一字不动、顺序照 PDFKit（`docs/decisions.md`「取字以 PDFKit 为准，开了 PDFium 只补连字、收紧中文框」）。
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

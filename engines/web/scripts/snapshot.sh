@@ -1,5 +1,5 @@
 #!/bin/sh
-# 真实网页快照（v0.2 Phase 3，只在本机）：读仓库根的 local/web/pages/urls.txt（一行一个网址，# 开头的跳过），
+# 真实网页快照（只在本机）：读仓库根的 local/web/pages/urls.txt（一行一个网址，# 开头的跳过），
 # 每个网址存成 local/web/pages/NNN-主机.<扩展名>，旁边写 .meta.json（最后的网址、Content-Type、抓取日期）。
 # 快照只放 local/，不进 Git。已经存在的编号跳过；要重抓先删掉那个文件。
 set -eu

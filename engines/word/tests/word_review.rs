@@ -1,4 +1,4 @@
-//! 「Word 的审阅认不认」（1.2.0 第 9 期，本机、默认不跑）：批注、修订交给本机装的 Word，问它数到几条批注、几条修订，
+//! 「Word 的审阅认不认」（本机、默认不跑）：批注、修订交给本机装的 Word，问它数到几条批注、几条修订，
 //! 再让它自己「全部接受」「全部拒绝」，把它得到的字和引擎的结果比。走 core 的槽位（`engine_core::office`），不用授权。
 //!
 //!   cargo test --features samples --test word_review -- --ignored --nocapture --test-threads 1
@@ -219,7 +219,7 @@ fn word_counts_the_comments_we_wrote() {
 }
 
 /// 批注部件在默认路径上、正文的关系和内容类型里都没有它（Word 看不见）：`word_comment` 补上关系以后，Word 数到的批注
-/// 和「读」的一样（1.2.0 第 16 期）
+/// 和「读」的一样
 #[test]
 #[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
 fn word_sees_comments_after_the_relationship_is_added() {

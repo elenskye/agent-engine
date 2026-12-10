@@ -1,4 +1,4 @@
-//! 公式（设计稿 §12.2，v0.5）：读成 LaTeX（Phase 2），LaTeX 写成公式（1.2.0）。
+//! 公式（设计稿 §12.2）：读成 LaTeX，LaTeX 写成公式。
 //!
 //! 读写共用一棵树（`ast`）和一份符号表（`symbols`）：读 OMML → 树（`omml_read`）→ LaTeX（`latex_write`）；
 //! 写 LaTeX → 树（`latex_read`）→ OMML（`omml_write`），`compile` 写完照读的路读回来自查。
@@ -119,7 +119,7 @@ pub(crate) fn own<'a, 'i>(p: X<'a, 'i>) -> Vec<Own<'a, 'i>> {
     out
 }
 
-/// 编号就在公式这一段的末尾：「公式 编号」、两个公式中间有字的、手打点线的（第 14 期排版认的几种，
+/// 编号就在公式这一段的末尾：「公式 编号」、两个公式中间有字的、手打点线的（排版认的几种，
 /// `equation_numbers.rs`）。交回编号和「是不是中间有字的」（那种编号给这一段最后一个公式）
 pub(crate) fn same_para_number(toks: &[equations::Tok]) -> Option<(String, bool)> {
     if let Some(n) = equations::number_of(toks) {
@@ -338,7 +338,7 @@ pub(crate) fn number_nodes(number: &str) -> Result<Row> {
     Err(Error::Internal("编号写不成公式里的一截".into()))
 }
 
-/// 规范化以后比 LaTeX（测试和 Phase 3 的读回比对用）：拆成记号（命令、单个字），去掉空白
+/// 规范化以后比 LaTeX（测试和写公式时的读回比对用）：拆成记号（命令、单个字），去掉空白
 pub fn tokens(latex: &str) -> Vec<String> {
     let cs: Vec<char> = latex.chars().collect();
     let mut out = Vec::new();

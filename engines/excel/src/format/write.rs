@@ -491,6 +491,7 @@ impl Said {
     }
 }
 
+/// 写进属性、报告的数：整数不带 `.0`。
 fn number(x: f64) -> String {
     let s = format!("{x}");
     s.strip_suffix(".0").map_or(s.clone(), String::from)

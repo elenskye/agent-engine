@@ -4,7 +4,7 @@
 //!
 //! 输出目录默认是本仓库的 `samples/out/`（不进 Git）。写出 `sample.docx`、`real-like.docx`、
 //! `thesis-like.docx`、`polish.docx`（润色样本）、`created-*.docx`（中性文档用素净、App 交的样子、两种模板生成的）
-//! `v05-*.docx`（v0.5 专用样本）、`v10-*.docx`（1.2.0 的对比样本）和合成规范 `thesis-sample.spec.json`；同名文件直接覆盖。
+//! `v05-*.docx`（v0.5 专用样本）、`v10-*.docx`（对比样本）和合成规范 `thesis-sample.spec.json`；同名文件直接覆盖。
 
 use std::path::PathBuf;
 
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(&path, pkg.write()?)?;
         println!("{}", path.display());
     }
-    // 清稿用的脏样本（1.2.0 第 10 期）
+    // 清稿用的脏样本
     let path = dir.join("v10-dirty.docx");
     std::fs::write(&path, samples::build_dirty().write()?)?;
     println!("{}", path.display());
@@ -38,23 +38,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(&path, pkg.write()?)?;
         println!("{}", path.display());
     }
-    // 1.2.0 第 11 期：图片
+    // 图片
     for (name, pkg) in samples::v11_images() {
         let path = dir.join(format!("v11-{name}.docx"));
         std::fs::write(&path, pkg.write()?)?;
         println!("{}", path.display());
     }
-    // 1.2.0 第 12 期：脚注、尾注
+    // 脚注、尾注
     for (name, pkg) in samples::v12_notes() {
         let path = dir.join(format!("v12-{name}.docx"));
         std::fs::write(&path, pkg.write()?)?;
         println!("{}", path.display());
     }
-    // 1.2.0 第 12 期：域（存着的是旧结果）
+    // 域（存着的是旧结果）
     let path = dir.join("v12-fields.docx");
     std::fs::write(&path, samples::build_fields().write()?)?;
     println!("{}", path.display());
-    // 生成（v0.3）：同一份中性文档，素净、App 交的样子、两种模板（Pith 的合成论文、润色样本）
+    // 生成：同一份中性文档，素净、App 交的样子、两种模板（Pith 的合成论文、润色样本）
     let doc = samples::neutral_doc();
     let media = samples::neutral_media();
     let made = |look: Option<engine_word::neutral::Look>, template: Option<Vec<u8>>| {

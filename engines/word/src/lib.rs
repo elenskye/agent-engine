@@ -2,20 +2,20 @@
 //!
 //! 设计见 `docs/design.md`，工具包的接线见 `docs/toolkit.md`。各模块：
 //!
-//! - `tools`：工具包（21 个 `word_*` 工具，engine-core 的格式）；外壳一部分在 `tool_*.rs`
+//! - `tools`：工具包（21 个 `word_*` 工具，engine-core 的格式），各工具的外壳在 `tools/` 下
 //! - `document`：`Document::open`（不是 docx、损坏、加了密码分开报）、`sniff`（认格式）；`legacy`：.doc、.rtf、.odt、Pages 只读文字
 //! - `read`：按段落编号读给模型，带格式标记；脚注、页眉页脚、批注分开列
 //! - `find`：统一的 find（engine-core 的 `Finder`），位置是 `WordLoc`
 //! - `outline`：结构摘要（段落、样式用量、分节、表格）、`doc_text`、排版计划的预览
 //! - `neutral`、`create`：中性文档（`neutral::from_markdown` 从 Markdown 来）和把它写成 .docx
-//! - `edit`：改几段的字，只改不同的字，别的原样；能写成修订（`edit_track`，核对在 `verify_track`）
-//! - `comments`：批注；`revisions`、`revise`：列、接受、拒绝修订（核对在 `verify_revisions`）
+//! - `edit`：改几段的字，只改不同的字，别的原样；能写成修订（`edit_track`，核对在 `verify::track`）
+//! - `comments`：批注；`revisions`、`revise`：列、接受、拒绝修订（核对在 `verify::revisions`）
 //! - `compare`：两份 .docx 对比，新稿为底、不同写成修订，另交改动清单
-//! - `clean`：清稿（修订、批注、隐藏文字、作者和元数据），`verify_clean` 是独立核对
+//! - `clean`：清稿（修订、批注、隐藏文字、作者和元数据），`verify::clean` 是独立核对
 //! - `spec`、`plan`：排版规范（可序列化）和这一份文档的排版计划；`format`：按规范和计划排版，只改格式不改字；
 //!   `structure`：结构类排版（页眉、页码、三线表……）；`style`：改样式和页面；`toc`、`numbering`、`equation_numbers`、
 //!   `table_note_style`：排版用的零件
-//! - `verify`、`verify_structure`、`verify_extras`：用另一个解析器抽取文字和结构比对前后，核对排版是否生效
+//! - `verify`、`verify::structure`、`verify::extras`：用另一个解析器抽取文字和结构比对前后，核对排版是否生效
 //! - `checks`、`wordcount`：只检查不改的项（字数、个数、按章编号）；`report`：排版报告（中文 Markdown）
 //! - `math`：公式读成 LaTeX、LaTeX 写成公式，`math::edit` 插入、换、删、改编号
 //! - `caption`：认题注、照文档的写法写新的；`fields`：重算 `SEQ`、`STYLEREF`、`REF`、`NOTEREF`，插域、包书签、列书签
@@ -68,23 +68,10 @@ pub mod style;
 pub mod table_edit;
 pub mod table_note_style;
 pub mod toc;
-mod tool_clean;
-mod tool_compare;
-mod tool_fill;
-mod tool_image;
-mod tool_note;
-mod tool_pages;
-mod tool_ref;
-mod tool_table;
-mod tool_update;
 pub mod tools;
 pub mod update;
 pub mod verify;
-pub(crate) mod verify_clean;
-pub mod verify_extras;
-pub(crate) mod verify_revisions;
-pub mod verify_structure;
-pub(crate) mod verify_track;
+pub use verify::{extras as verify_extras, structure as verify_structure};
 pub mod wordcount;
 pub mod xml;
 
@@ -108,6 +95,6 @@ pub const NS_V: &str = "urn:schemas-microsoft-com:vml";
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.2.0");
+        assert_eq!(super::VERSION, "1.2.1");
     }
 }

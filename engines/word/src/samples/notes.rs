@@ -1,14 +1,15 @@
-//! 1.2.0 第 12 期脚注、尾注的样本（`word_note`，`decisions/0023`）。全部虚构。
+//! 脚注、尾注的样本（`word_note`，`docs/decisions.md`「脚注和域」）。全部虚构。
 //!
 //! - `notes-none`：没有脚注、尾注部件，`settings.xml` 里没有 `footnotePr`，样式里没有「脚注文本」「脚注引用」。
 //! - `notes`：几条脚注（一条带自定义标记、一条被 `NOTEREF` 指着）、两条尾注；表格、文本框、内容控件、修订各一段。
 //! - `notes-circled`：同 `notes`，脚注编号格式改成 ①②③（`decimalEnclosedCircle`），尾注从 3 起、大写罗马数字。
 
-use super::{DECL, W_NS_DECL, p, r, r_pr, sid, styles_xml};
+use super::{
+    DECL, EXTRA_NS, RELS_NS, SECT, W_NS_DECL, foot_ref, p, r, r_pr, rel, sid, styles_xml, text_box,
+    two_cells,
+};
 use crate::package::Package;
 
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT_MAIN: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 const CT_STYLES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
@@ -17,12 +18,6 @@ const CT_SETTINGS: &str =
 const CT_FOOT: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
 const CT_END: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml";
-const EXTRA_NS: &str = r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
-const SECT: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
-
-fn rel(id: &str, kind: &str, target: &str) -> String {
-    format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"/>"#)
-}
 
 fn package(parts: &[(&str, &str, String)], rels: &[(&str, &str, &str)]) -> Package {
     let mut pkg = Package::new();
@@ -37,15 +32,16 @@ fn package(parts: &[(&str, &str, String)], rels: &[(&str, &str, &str)]) -> Packa
     pkg.set(
         "_rels/.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}">{}</Relationships>"#,
-            rel("rId1", "officeDocument", "word/document.xml")
+            r#"{DECL}<Relationships xmlns="{RELS_NS}">{}</Relationships>"#,
+            rel("rId1", "officeDocument", "word/document.xml", false)
         )
         .into_bytes(),
     );
-    let doc_rels: String = rels.iter().map(|(id, k, t)| rel(id, k, t)).collect();
+    let doc_rels: String = rels.iter().map(|(id, k, t)| rel(id, k, t, false)).collect();
     pkg.set(
         "word/_rels/document.xml.rels",
-        format!(r#"{DECL}<Relationships xmlns="{XMLNS}">{doc_rels}</Relationships>"#).into_bytes(),
+        format!(r#"{DECL}<Relationships xmlns="{RELS_NS}">{doc_rels}</Relationships>"#)
+            .into_bytes(),
     );
     for (name, _, xml) in parts {
         pkg.set(name, xml.clone().into_bytes());
@@ -75,11 +71,7 @@ pub fn build_notes_none() -> Package {
             ),
         ),
         p(None, "", &r("第二段。")),
-        format!(
-            r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{}</w:tc><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
-            p(None, "", &r("甲")),
-            p(None, "", &r("乙"))
-        ),
+        two_cells("甲", "乙"),
         p(None, "", &r("结尾。")),
     ]
     .concat();
@@ -102,25 +94,10 @@ pub fn build_notes_none() -> Package {
     )
 }
 
-fn foot_ref(id: u32) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#,
-        sid::FOOTNOTE_REF
-    )
-}
-
 fn end_ref(id: u32) -> String {
     format!(
         r#"<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:endnoteReference w:id="{id}"/></w:r>"#,
         sid::ENDNOTE_REF
-    )
-}
-
-/// 文本框（wps 和兼容的 VML，里面各一段）
-fn text_box(inner: &str) -> String {
-    let content = format!("<w:txbxContent>{inner}</w:txbxContent>");
-    format!(
-        r##"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251660288" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="2160000" cy="720000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="20" name="文本框 20"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2160000" cy="720000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>{content}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape id="文本框 20" o:spid="_x0000_s1026" type="#_x0000_t202" style="position:absolute;width:170pt;height:57pt"><v:textbox>{content}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"##
     )
 }
 
@@ -226,7 +203,12 @@ fn notes_doc(pr: Option<(&str, &str)>) -> Package {
             &format!(
                 "{}{}",
                 r("带文本框的段。"),
-                text_box(&p(None, "", &r("文本框里的字")))
+                text_box(
+                    &p(None, "", &r("文本框里的字")),
+                    0,
+                    (2160000, 720000),
+                    "width:170pt;height:57pt",
+                )
             ),
         ),
         r#"<w:sdt><w:sdtPr><w:tag w:val="fixed"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>内容控件里的段</w:t></w:r></w:p></w:sdtContent></w:sdt>"#.to_string(),
@@ -303,7 +285,7 @@ fn notes_doc(pr: Option<(&str, &str)>) -> Package {
     )
 }
 
-/// 1.2.0 第 12 期脚注的样本（写出时带 `v12-` 前缀）
+/// 脚注的样本（写出时带 `v12-` 前缀）
 pub fn v12_notes() -> Vec<(&'static str, Package)> {
     vec![
         ("notes-none", build_notes_none()),

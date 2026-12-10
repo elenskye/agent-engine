@@ -1,4 +1,4 @@
-//! 磁盘上的共用目录（1.2.0，`docs/decisions/0012`）：缓存和站点间隔跨调用、跨进程有效。
+//! 磁盘上的共用目录（`docs/design.md` §8）：缓存和站点间隔跨调用、跨进程有效。
 //!
 //! - 目录：`<底>/engine-web/`；底是 `ENGINE_CACHE_DIR`，否则 Mac 上 `~/Library/Caches`、别的平台 `$XDG_CACHE_HOME` 或 `~/.cache`。
 //! - 一把锁（目录里的 `lock`，`File::lock`）：读拿共享的、写拿独占的；只在读写索引、挪文件时拿。

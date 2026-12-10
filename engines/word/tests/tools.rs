@@ -1,4 +1,4 @@
-//! 工具包（v0.2 Phase 5）：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
+//! 工具包：清单过 engine-core 的自检，每份清单的例子都跑一遍，命令行 tools / describe / call。
 //! 例子里的文件在 `samples/out/`，测试先把生成样本写进去。
 
 use std::sync::Once;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 fn samples() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // word_pages 的例子不开 Word：假的导出，每份 3 页、不缓存（1.2.0 第 13 期）
+        // word_pages 的例子不开 Word：假的导出，每份 3 页、不缓存
         engine_word::pages::use_for_tools(Box::new(engine_word::pages::Fake::word(3)));
         let dir = std::path::Path::new("samples/out");
         std::fs::create_dir_all(dir).unwrap();
@@ -25,7 +25,7 @@ fn samples() {
         for (name, pkg) in engine_word::samples::v05() {
             std::fs::write(dir.join(format!("v05-{name}.docx")), pkg.write().unwrap()).unwrap();
         }
-        // 清稿的脏样本（1.2.0 第 10 期）
+        // 清稿的脏样本
         std::fs::write(
             dir.join("v10-dirty.docx"),
             engine_word::samples::build_dirty().write().unwrap(),
@@ -46,7 +46,7 @@ fn samples() {
         for (name, pkg) in engine_word::samples::v12_fill() {
             std::fs::write(dir.join(format!("v12-{name}.docx")), pkg.write().unwrap()).unwrap();
         }
-        // word_update 的样本（1.2.0 第 13 期）；工具包里的 Word 换成假的
+        // word_update 的样本；工具包里的 Word 换成假的
         for (name, pkg) in engine_word::samples::v13_update() {
             std::fs::write(
                 dir.join(format!("v13-update-{name}.docx")),
@@ -54,7 +54,7 @@ fn samples() {
             )
             .unwrap();
         }
-        // 第 14 期小项：摘要字数两种数法
+        // 摘要字数两种数法
         for (name, pkg) in engine_word::samples::v14_checks() {
             std::fs::write(dir.join(format!("v14-{name}.docx")), pkg.write().unwrap()).unwrap();
         }
@@ -480,7 +480,7 @@ fn table_needs_ops_and_reports_shapes() {
     assert_eq!(out.attachments.len(), 1);
 }
 
-/// 用户说的「表 5」「图 2」是题注号（1.2.0 第 15 期）：`was` 写表题、图题开头，对不上的拒绝并说现在是什么
+/// 用户说的「表 5」「图 2」是题注号：`was` 写表题、图题开头，对不上的拒绝并说现在是什么
 #[test]
 fn was_catches_caption_numbers_taken_for_table_and_image_numbers() {
     // v05-tables：表格 5 是套在表格 4 里的、没有表题，「表 5」是表格 6

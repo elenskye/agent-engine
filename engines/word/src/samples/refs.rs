@@ -1,47 +1,19 @@
-//! 1.2.0 第 12 期题注、书签、交叉引用、超链接的样本（`word_ref`，`decisions/0025`）。全部虚构。
+//! 题注、书签、交叉引用、超链接的样本（`word_ref`，`docs/decisions.md`「脚注和域」）。全部虚构。
 //!
 //! `refs`：域的题注（带隐藏书签 `_Ref300`）和手写的题注、没题注的表格和图片、书签「重点」、`REF` 和 `NOTEREF` 交叉引用、
 //! 网址和书签两种超链接、两条脚注（第二条的引用包着书签 `_Ref400`），文本框、修订、内容控件各一段。
 
 use super::images::{drawing, png_image};
-use super::{DECL, W_NS_DECL, fld, notes_xml, p, r, sid, styles_xml};
+use super::{
+    DECL, EXTRA_NS, REL, RELS_NS, SECT, W_NS_DECL, fld, foot_ref, notes_xml, p, r, run, sid,
+    styles_xml, text_box, two_cells,
+};
 use crate::package::Package;
-
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const EXTRA_NS: &str = r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
-const SECT: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
-
-fn run(inner: &str) -> String {
-    format!("<w:r>{inner}</w:r>")
-}
-
-fn table(a: &str, b: &str) -> String {
-    format!(
-        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{}</w:tc><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
-        p(None, "", &r(a)),
-        p(None, "", &r(b))
-    )
-}
-
-fn foot_ref(id: u32) -> String {
-    format!(
-        r#"<w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#,
-        sid::FOOTNOTE_REF
-    )
-}
 
 fn link(attr: &str, text: &str) -> String {
     format!(
         r#"<w:hyperlink {attr} w:history="1"><w:r><w:rPr><w:rStyle w:val="{}"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:hyperlink>"#,
         sid::HYPERLINK
-    )
-}
-
-fn text_box(inner: &str) -> String {
-    let content = format!("<w:txbxContent>{inner}</w:txbxContent>");
-    format!(
-        r##"<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251660288" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="2160000" cy="720000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="20" name="文本框 20"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2160000" cy="720000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>{content}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape id="文本框 20" o:spid="_x0000_s1026" type="#_x0000_t202" style="position:absolute;width:170pt;height:57pt"><v:textbox>{content}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"##
     )
 }
 
@@ -112,9 +84,9 @@ pub fn build_refs() -> Package {
                 r(" 数据")
             ),
         ),
-        table("甲", "乙"),
+        two_cells("甲", "乙"),
         p(None, "", &r("下面的表没有表题：")),
-        table("丙", "丁"),
+        two_cells("丙", "丁"),
         img(2),
         p(Some(CAPTION), "", &r("图 2 手写的图题")),
         img(3),
@@ -168,7 +140,12 @@ pub fn build_refs() -> Package {
             &format!(
                 "{}{}",
                 r("带文本框的段。"),
-                text_box(&p(None, "", &r("文本框里的字")))
+                text_box(
+                    &p(None, "", &r("文本框里的字")),
+                    0,
+                    (2160000, 720000),
+                    "width:170pt;height:57pt",
+                )
             ),
         ),
         p(
@@ -204,7 +181,7 @@ pub fn build_refs() -> Package {
     pkg.set(
         "_rels/.rels",
         format!(
-            r#"{DECL}<Relationships xmlns="{XMLNS}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
+            r#"{DECL}<Relationships xmlns="{RELS_NS}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
         )
         .into_bytes(),
     );
@@ -227,7 +204,7 @@ pub fn build_refs() -> Package {
     .collect::<String>();
     pkg.set(
         "word/_rels/document.xml.rels",
-        format!(r#"{DECL}<Relationships xmlns="{XMLNS}">{rels}</Relationships>"#).into_bytes(),
+        format!(r#"{DECL}<Relationships xmlns="{RELS_NS}">{rels}</Relationships>"#).into_bytes(),
     );
     pkg.set(
         "word/document.xml",
@@ -258,7 +235,7 @@ pub fn build_refs() -> Package {
     pkg
 }
 
-/// 1.2.0 第 12 期题注和引用的样本（写出时带 `v12-` 前缀）
+/// 题注和引用的样本（写出时带 `v12-` 前缀）
 pub fn v12_refs() -> Vec<(&'static str, Package)> {
     vec![("refs", build_refs())]
 }

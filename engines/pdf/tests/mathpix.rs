@@ -588,7 +588,7 @@ fn converts_mmd_with_the_fake_and_waits_for_files_not_ready_yet() {
     assert_eq!(requests[4].path, "/v3/converter/conv-1.docx");
 }
 
-/// Mathpix 偶尔报某种格式转不出来（`decisions/0024`）：隔一会儿只把那几种再交一次，第二次转出来就换上；
+/// Mathpix 偶尔报某种格式转不出来（`docs/decisions.md`「Mathpix」）：隔一会儿只把那几种再交一次，第二次转出来就换上；
 /// 第二次还不行，交回第一次的结果；按停马上停。
 #[test]
 fn a_format_mathpix_could_not_convert_is_sent_once_more() {

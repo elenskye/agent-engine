@@ -1,4 +1,4 @@
-//! 图片（1.2.0 第 11 期）：`word_outline` 列出图片、`word_image` 换、插、删（`decisions/0021`）。
+//! 图片：`word_outline` 列出图片、`word_image` 换、插、删（`docs/decisions.md`「表格、图片、题注」）。
 //! 样本是 `samples::build_image_doc`（`v11-images.docx`），新图在 `samples/images/`。
 //! 核对拦不拦得住改坏的包，在 `src/images/edit.rs` 的单元测试里。
 

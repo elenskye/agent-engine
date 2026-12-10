@@ -1,4 +1,4 @@
-//! Word「字数」的算法（v0.4.0 Phase 7，`docs/decisions/0010`）：和 Word「字数统计」不勾「包括文本框、脚注和尾注」
+//! Word「字数」的算法（`docs/decisions.md`「字数」）：和 Word「字数统计」不勾「包括文本框、脚注和尾注」
 //! 时的数一字不差。规矩都是 2026-12-01 在本机 Word 里一格格试出来的：
 //!
 //! - **东亚字**一个算一个词：U+2E80 以上（私用区除外）和谚文字母。中西文共用的字（弯引号、省略号、间隔号、
@@ -417,7 +417,7 @@ pub fn paragraphs(pkg: &Package) -> Result<Vec<ParaCount>> {
 }
 
 /// 每段自动编号的字（段落编号 → 「第3章」「1.2」），照 Word 的数法；文本框里的段不在里面。题注找所在章的章号用
-/// （1.2.0 第 11 期，`caption`）
+/// （`caption`）
 pub(crate) fn labels(pkg: &Package) -> Result<std::collections::BTreeMap<usize, String>> {
     Ok(numbers(pkg)?
         .into_iter()

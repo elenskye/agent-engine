@@ -1,11 +1,11 @@
-//! EPUB 的生成样本（v0.3.0 Phase 1）：现拼，不放二进制。
+//! EPUB 的生成样本：现拼，不放二进制。
 //!
-//! - 前三份照搬 Pith concept-engine 的 `fixture.rs`（v0.3.0 Phase 3 和 Pith 逐字对照用）：
+//! - 前三份照搬 Pith concept-engine 的 `fixture.rs`（和 Pith 逐字对照用）：
 //!   英文《国富论》第一篇第 1–3 章（Project Gutenberg #3300，公有领域，见 `samples/wealth/README.md`），
 //!   EPUB 3（nav 目录 + page-list + `epub:type="pagebreak"`）和 EPUB 2（ncx + `page-map.xml`，页码表写拆分之前的文件名，
 //!   正文拆成 `book1_split_00N.html`，和 calibre 拆过的企鹅版一样）两种拼法；中文是合成的片段（EPUB 2，ncx），带导读、旁注、注释。
 //! - 其余是本仓库写的小书：ncx 的 pageList、正文里的分页锚点、EPUB 3 的脚注和各种块、混淆字体、加密正文、坏文件。
-//! - 版权保护（v0.3.0 Phase 6）：照几种 DRM 在 `META-INF/` 里留下的样子拼（Adobe ADEPT、Readium LCP、Apple FairPlay、
+//! - 版权保护：照几种 DRM 在 `META-INF/` 里留下的样子拼（Adobe ADEPT、Readium LCP、Apple FairPlay、
 //!   Kobo 这类不写 `encryption.xml` 的），密文是假的；外加只加密了图片的、Apple 的 META-INF 杂项加混淆字体的两份对照。
 
 use std::io::Write;

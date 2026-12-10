@@ -1,4 +1,4 @@
-//! 逐段前后对照和 `check_only`（1.2.0 第 10 期，`src/preview.rs`）：每个写工具各一组（改字、加段、删段、改样式、
+//! 逐段前后对照和 `check_only`（`src/preview.rs`）：每个写工具各一组（改字、加段、删段、改样式、
 //! 加批注、接受修订并段、插公式、新建）；`check_only` 不带附件、对照和不带时一样；200 条的上限；表格格子、脚注的容器。
 //! 真实副本上的耗时是 `real_preview_timing`（`#[ignore]`，`ENGINE_WORD_REAL`）。
 
@@ -483,7 +483,7 @@ fn real_preview_timing() {
     }
 }
 
-/// 每条带 op、index：哪一项点名改的就是哪一项，跟着变的标 follow（1.2.0 第 15 期，`src/origin.rs`）
+/// 每条带 op、index：哪一项点名改的就是哪一项，跟着变的标 follow（`src/origin.rs`）
 #[test]
 fn items_name_the_request_item_they_come_from() {
     let refs = {
@@ -664,7 +664,7 @@ fn items_name_the_request_item_they_come_from() {
     );
 }
 
-/// 删了被交叉引用的题注：提醒说清用 word_edit 改掉或删掉（1.2.0 第 16 期；word_edit 本身不删带书签的段）
+/// 删了被交叉引用的题注：提醒说清用 word_edit 改掉或删掉（word_edit 本身不删带书签的段）
 #[test]
 fn deleting_a_referenced_caption_warns_where_the_refs_break() {
     let dir = std::env::temp_dir().join(format!("engine-word-lost-{}", std::process::id()));
@@ -715,7 +715,7 @@ fn deleting_a_referenced_caption_warns_where_the_refs_break() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 只动看不见的地方的项（换图、加书签）也有一条：字一样，`note` 说干了什么，按文档顺序（1.2.0 第 16 期）
+/// 只动看不见的地方的项（换图、加书签）也有一条：字一样，`note` 说干了什么，按文档顺序
 #[test]
 fn invisible_changes_get_an_item_too() {
     let dir = std::env::temp_dir().join(format!("engine-word-unseen-{}", std::process::id()));

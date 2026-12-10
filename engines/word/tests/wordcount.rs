@@ -1,4 +1,4 @@
-//! 全文字数和 Word 一字不差（v0.4 Phase 7，`src/wordcount.rs`）：规矩样本逐段、各个合成样本整份，
+//! 全文字数和 Word 一字不差（`src/wordcount.rs`）：规矩样本逐段、各个合成样本整份，
 //! 和 2026-12-01 借本机 Word「字数统计」数出来的一样。真实副本的核对在 `tests/real.rs` 的 `real_word_count`。
 
 #![cfg(feature = "samples")]

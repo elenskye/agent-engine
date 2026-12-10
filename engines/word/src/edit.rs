@@ -1,6 +1,6 @@
-//! 润色写回（设计稿 §5，v0.3 Phase 4、5）：给几段新的文字，只改不同的字，别的原样。
+//! 润色写回（设计稿 §5）：给几段新的文字，只改不同的字，别的原样。
 //!
-//! 照 Pomelo `edit_docx` 的做法（`tools/old-baseline/src/pomelo_word.rs`），在 Pomelo 的测试用例上逐字节一样：
+//! 照 Pomelo `edit_docx` 的做法，在 Pomelo 的测试用例上逐字节一样：
 //!
 //! - 新旧文字按字求差（前后相同的部分去掉，中间按最长公共子序列），差异映射到 run 上：没改的字留在原来的 run
 //!   里；插入的字跟旁边的字同一个格式；粗、斜、下划线变了的地方才拆 run，别的属性照抄。
@@ -8,24 +8,24 @@
 //!   列表从文档自己的样式和附近的列表段取；空行在这一段后面加段（照抄段落属性，不带分节符）；空文字删段。
 //! - 段内的制表符、换行（它们不在 run 的字里）变了的那一处不改。
 //!
-//! 和 Pomelo 不同的（`docs/decisions/0008`）：
+//! 和 Pomelo 不同的（`docs/decisions.md`「润色写回」）：
 //!
 //! - 编号是「读」的段落编号（表格格子里的段也编），每处改动带 `starts_with`，开头对不上就不改（`para_mismatch`）。
 //! - 一批改动里不行的那几处不改、列出原因，别的照改（站主 2026-11-30 定）；全都不行才不交文件（由调用方定）。
 //!   一段里的一处改到引文、制表符或换行，只这一处不改，这一段别的改动照做。
 //! - 表格格子、脚注尾注、页眉页脚里的段只改字和粗斜下划线：不加段、不删段、不改标题列表，空文字是把字删光
 //!   （站主 2026-11-30 定）。
-//! - 引文、交叉引用这类段内的域，Pith 的引文内容控件，里面的字按原字节不动，碰到就不改那一处（Phase 5）。
+//! - 引文、交叉引用这类段内的域，Pith 的引文内容控件，里面的字按原字节不动，碰到就不改那一处。
 //! - 改标题、列表时段落自己的分节符留着（Pomelo 会把它丢掉）。
 //!
 //! 写法：用 roxmltree（和「读」同一个解析器）找每个字在部件原文里的字节位置，按位置替换，没改的字节原样；
 //! 写出前用「读」把新文件读回来，逐段比对，再用 `verify::story_of` 比域代码、修订、公式、书签、结构数量。
 //! 核对不过不交文件（`verify_failed`）。
 //!
-//! 写成 Word 的修订（1.2.0，`apply_with` 带 `track`）：求差照上面，写法在 `edit_track.rs`，核对在 `verify_track.rs`
+//! 写成 Word 的修订（`apply_with` 带 `track`）：求差照上面，写法在 `edit_track.rs`，核对在 `verify/track.rs`
 //! （「全部接受」「全部拒绝」两种看法）。不带 `track` 时和以前逐字节一样。
 //!
-//! 带行内公式的段（1.2.0）：公式是段里不能动、不占字的一处（`place_formulas`、`retext_with`），删、改、挪公式的
+//! 带行内公式的段：公式是段里不能动、不占字的一处（`place_formulas`、`retext_with`），删、改、挪公式的
 //! 那一处不改，别的照改；核对时另读回每段公式的个数、LaTeX、位置（`check_math`）。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -42,7 +42,7 @@ use crate::patch::{
 };
 use crate::read::{Container, HeaderKind, ListKind, Para, Reading};
 use crate::verify;
-use crate::verify_track::{self, PartWant, Scope, Want};
+use crate::verify::track::{self as verify_track, PartWant, Scope, Want};
 use crate::{Error, NS_R, NS_W, Result};
 
 #[path = "edit_track.rs"]
@@ -105,7 +105,7 @@ impl Edit {
     }
 
     /// 「读」给的一段改成 `text`：位置照它的 `container` 和 `para`，开头照它的前 8 个字（App 接线用）。
-    /// 批注里的段不能改（v0.5），交回的改动会被拒绝。
+    /// 批注里的段不能改，交回的改动会被拒绝。
     pub fn for_para(p: &Para, text: impl Into<String>) -> Edit {
         let mut e = Edit::body(p.para, p.text.chars().take(8).collect::<String>(), text);
         match p.container {
@@ -175,18 +175,18 @@ pub struct Edited {
     pub rejected: Vec<Rejected>,
     /// 改了的部件
     pub parts: Vec<String>,
-    /// 写成了 Word 的修订（1.2.0）
+    /// 写成了 Word 的修订
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tracked: bool,
-    /// 写成修订时写了几处（1.2.0）
+    /// 写成修订时写了几处
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revisions: Option<Revisions>,
-    /// 给模型的提醒（1.2.0）：文档开着修订却直接改了、写成修订以后这几段下次改不了
+    /// 给模型的提醒：文档开着修订却直接改了、写成修订以后这几段下次改不了
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
 
-/// 写成修订时写了几处（1.2.0）
+/// 写成修订时写了几处
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Revisions {
     /// 插入的字（`w:ins`）
@@ -211,7 +211,7 @@ impl Revisions {
     }
 }
 
-/// 怎么改（1.2.0）
+/// 怎么改
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// 写成 Word 的修订（作者、时间）；None 是直接改（和以前一样）
@@ -329,9 +329,9 @@ pub fn apply(doc: &Document, edits: &[Edit]) -> Result<Edited> {
     apply_with(doc, edits, &Options::default())
 }
 
-/// 同 `apply`，`opts.track` 给了就写成 Word 的修订（1.2.0，设计稿 §5「写成修订」）：删掉的字包进 `w:del`、
+/// 同 `apply`，`opts.track` 给了就写成 Word 的修订（设计稿 §5「写成修订」）：删掉的字包进 `w:del`、
 /// 插入的字包进 `w:ins`，格式变了记 `w:rPrChange` / `w:pPrChange`，加段、删段标在段落标记上。写出前用另一条路
-/// 核对「全部接受」是要改成的、「全部拒绝」是原文（`verify_track`）。不带 `track` 时和 `apply` 逐字节一样
+/// 核对「全部接受」是要改成的、「全部拒绝」是原文（`verify::track`）。不带 `track` 时和 `apply` 逐字节一样
 pub fn apply_with(doc: &Document, edits: &[Edit], opts: &Options) -> Result<Edited> {
     apply_cancellable(doc, edits, opts, &Cancel::new())
 }
@@ -1011,7 +1011,7 @@ fn diff(old: &[char], new: &[char]) -> Vec<Op> {
     ops
 }
 
-// ---------- 行内公式（1.2.0） ----------
+// ---------- 行内公式 ----------
 
 /// 段里的一个行内公式：前面有几个字、LaTeX 的记号、`m:oMath` 的字节范围
 #[derive(Clone, Debug)]
@@ -1272,7 +1272,7 @@ struct Retext {
     kept: Vec<Vec<Option<Flags>>>,
     /// 每个 `w:t` 节点里插入的字：（插在第几个字前面，字，格式）；写成修订时用
     inserts: Vec<Vec<(usize, char, Flags)>>,
-    /// 每个公式改完以后前面有几个字（1.2.0）
+    /// 每个公式改完以后前面有几个字
     math_at: Vec<usize>,
 }
 
@@ -1309,8 +1309,8 @@ const UNSURE_WHY: &str = "这一段有公式，改动挨着公式：请照 word_
 
 /// 字差映射到节点。改到制表符、换行、不能动的几处的那一处（连着的一串改动）不改，别的照改。
 ///
-/// 段里有行内公式（`fs`，1.2.0）时，公式在新旧两边都是一个不占字的记号（`new` 里已经放好，见 `place_formulas`），
-/// 按字求差时当成一个字；改动的那一处删了、挪了、换了公式就不改。`fs` 是空的时和 v0.3 的一样
+/// 段里有行内公式（`fs`）时，公式在新旧两边都是一个不占字的记号（`new` 里已经放好，见 `place_formulas`），
+/// 按字求差时当成一个字；改动的那一处删了、挪了、换了公式就不改。`fs` 是空的时和不带公式的一样
 fn retext_with(a: &Analyzed, placed: &Placed, fs: &[Formula]) -> Retext {
     let new = placed.chars.as_slice();
     // 旧的字加上公式的记号
@@ -1660,7 +1660,7 @@ struct Outcome {
     chars: Vec<(char, Flags)>,
     /// 后面加的几段每个字和格式
     added_chars: Vec<Vec<(char, Flags)>>,
-    /// 这一段的行内公式改完以后：（前面有几个字，LaTeX 的记号）（1.2.0）
+    /// 这一段的行内公式改完以后：（前面有几个字，LaTeX 的记号）
     math: Vec<(usize, Vec<String>)>,
 }
 
@@ -2165,7 +2165,7 @@ fn check(
     Ok(())
 }
 
-/// 写成修订的核对：另一条路（`verify_track`，只用 roxmltree）看「全部接受」「全部拒绝」两种看法；正文的标题级别、
+/// 写成修订的核对：另一条路（`verify::track`，只用 roxmltree）看「全部接受」「全部拒绝」两种看法；正文的标题级别、
 /// 列表用「读」读回来比（「读」看的是段落现在的属性，就是「全部接受」的）
 fn check_tracked(
     doc: &Document,
@@ -2231,8 +2231,8 @@ fn check_tracked(
     Ok(())
 }
 
-/// 行内公式（1.2.0）：改了的部件里每一段的公式（个数、LaTeX 的记号、前面有几个字）和说好的一样。另一条路
-/// （`verify_track::formulas`）读新旧两份
+/// 行内公式：改了的部件里每一段的公式（个数、LaTeX 的记号、前面有几个字）和说好的一样。另一条路
+/// （`verify::track::formulas`）读新旧两份
 fn check_math(ex: &Expect, new_src: &str) -> std::result::Result<(), String> {
     if !ex.outcomes.values().any(|o| !o.math.is_empty()) {
         return Ok(());
@@ -2353,7 +2353,7 @@ mod tests {
         assert_eq!(p.chars.iter().map(|c| c.0).collect::<String>(), "标题 粗*");
         assert!(p.chars[3].1.b && !p.chars[4].1.b);
         assert_eq!(parse_para("\\# 不是标题").heading, 0);
-        // 标题开头的分页符留着（v0.4 Phase 7，公开模板里找到的）
+        // 标题开头的分页符留着（公开模板里找到的）
         let p = parse_para("# \nAbstract");
         assert_eq!(p.heading, 1);
         assert_eq!(p.chars.first().map(|c| c.0), Some('\n'));

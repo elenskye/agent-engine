@@ -279,6 +279,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "revises": "file",
   "note": "纯 Rust。1.2.0 第 9 期。",
   "examples": [
     {

@@ -1,6 +1,6 @@
-//! v0.3 的对照（`tests/fixtures/baseline/v0.3/`，`tools/old-baseline` 用旧代码生成，Phase 1）自己对得上：
+//! v0.3 的对照（`tests/fixtures/baseline/v0.3/`，用旧代码生成）自己对得上：
 //! 旧代码生成的每份文件，引擎读出的 `outline`、`doc_text`、各部件和 Pith docx-engine 读的逐字段一样；
-//! 润色用例存下的 `document.xml` 就是那次改出的文件里的那一份。Phase 3、4 拿这些对照比新代码。
+//! 润色用例存下的 `document.xml` 就是那次改出的文件里的那一份。生成和润色的对照测试拿它们比新代码。
 
 use std::path::{Path, PathBuf};
 

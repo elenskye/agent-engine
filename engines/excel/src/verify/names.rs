@@ -5,8 +5,9 @@
 use super::pkg::Zip;
 use crate::error::{Error, Result};
 use crate::sheets::SheetEdit;
+use crate::xml::attr;
 use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::Event;
 use std::collections::{HashMap, HashSet};
 
 /// 一个定义的名称：名字、局部的第几张表、指向（不带 `=`）、备注。
@@ -339,10 +340,6 @@ pub(super) fn parts(zip: &Zip<'_>) -> Result<Vec<(String, Part, Option<usize>)>>
     Ok(out)
 }
 
-fn attr(e: &BytesStart, key: &str) -> Option<String> {
-    crate::xml::attr(e, key)
-}
-
 /// 部件里的公式，照文件里的先后。
 fn formulas(xml: &str, kind: Part) -> Result<Vec<String>> {
     let mut out = vec![];
@@ -428,7 +425,7 @@ pub(super) fn compare_parts(
         if want != got {
             return Err(Error::VerifyFailed);
         }
-        // 图表除了引用一字不变（`0017`「核对补盲点」）。
+        // 图表除了引用一字不变（`docs/design.md` §9）。
         if kind == Part::Chart {
             use super::charts::{dom, same_but_refs};
             match (dom(&a), dom(&b)) {

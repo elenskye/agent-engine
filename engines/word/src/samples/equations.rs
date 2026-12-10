@@ -1,18 +1,11 @@
-//! 1.2.0 第 14 期补的编号公式写法（`docs/decisions/0028`）：在 `build_extras()` 的论文末尾加一章「3 公式的几种写法」——
+//! 补的几种编号公式写法（`docs/decisions.md`「排版」）：在 `build_extras()` 的论文末尾加一章「3 公式的几种写法」——
 //! 两个公式中间有字的（「，」、分开几个 run 的「和」）、中间的字太长 / 带句号的（不算）、手打点线的（「…」「．」、
 //! 半角点和间隔号夹空格、点线和编号在同一个 run 里）、Word 自己的编号写法（引擎写的、Word 打的括号 `m:d`、
 //! 没写 `m:maxDist` 的）。全部为虚构内容。
 
-use super::{p, r, sid::H1};
+use super::{omath, p, r, sid::H1};
 use crate::math::omml_write::{self, Ns};
 use crate::package::Package;
-
-fn omath(text: &str) -> String {
-    format!(
-        "<m:oMath><m:r><m:t>{}</m:t></m:r></m:oMath>",
-        crate::xml::escape_text(text)
-    )
-}
 
 /// Word 自己的编号写法（`word_math_edit` 写的那种）
 fn native(latex: &str, number: &str) -> String {
@@ -26,7 +19,7 @@ fn native(latex: &str, number: &str) -> String {
 }
 
 /// 新加的几段（`build_equations` 插在最后的分节前面）
-pub fn equation_paragraphs() -> Vec<String> {
+fn equation_paragraphs() -> Vec<String> {
     let spread = r#"<m:eqArrPr><m:maxDist m:val="1"/></m:eqArrPr>"#;
     vec![
         p(Some(H1), "", &r("3 公式的几种写法")),

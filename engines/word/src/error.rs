@@ -69,24 +69,24 @@ pub enum Error {
     Timeout(&'static str),
     /// 段落编号超出、范围写法不对；内容是一句中文说明（「没有第 900 段：正文一共 655 段」）
     BadRange(String),
-    /// 中性文档或 Markdown 不合格（v0.3）：引用的图片没给、图片格式认不出、标题级别不对……；内容是一句中文说明
+    /// 中性文档或 Markdown 不合格：引用的图片没给、图片格式认不出、标题级别不对……；内容是一句中文说明
     BadDoc(String),
-    /// 写出的文件独立核对不过，没有交出文件（v0.3）；内容是哪里不对，只进日志
+    /// 写出的文件独立核对不过，没有交出文件；内容是哪里不对，只进日志
     VerifyFailed(String),
-    /// 润色：段落编号处的开头和交来的 `starts_with` 对不上（v0.3）；内容是一句中文说明
+    /// 润色：段落编号处的开头和交来的 `starts_with` 对不上；内容是一句中文说明
     ParaMismatch(String),
-    /// 润色：这一段（或这一处）不能改（v0.3）；内容是一句中文说明，写清原因
+    /// 润色：这一段（或这一处）不能改；内容是一句中文说明，写清原因
     NotEditable(String),
     /// LaTeX 写不成 Word 公式：`at` 是出错处在输入里第几个字（Unicode 字符，从 0 起；自查读回对不上时没有），
     /// `what` 是一句中文
     BadLatex { at: Option<usize>, what: String },
-    /// 参数不对（1.2.0：修订的作者太长、有控制字符，时间写法不对）；内容是一句中文说明
+    /// 参数不对（修订的作者太长、有控制字符，时间写法不对）；内容是一句中文说明
     BadArgs(String),
-    /// 要接受、拒绝修订，可文档里没有修订（1.2.0 第 9 期）
+    /// 要接受、拒绝修订，可文档里没有修订
     NoRevisions,
-    /// 图片格式不收（1.2.0 第 11 期，`word_image`）：只收 PNG、JPEG、GIF，太大、读不出大小也算；内容是一句中文说明
+    /// 图片格式不收（`word_image`）：只收 PNG、JPEG、GIF，太大、读不出大小也算；内容是一句中文说明
     BadImage(String),
-    /// 借本机 Word 没成功（1.2.0 第 13 期，`decisions/0026`）：一直被别的调用占着（`word_busy`）、卡在对话框上没做完
+    /// 借本机 Word 没成功（`docs/decisions.md`「借本机 Word 和 Pages」）：一直被别的调用占着（`word_busy`）、卡在对话框上没做完
     /// （`word_stuck`）、打不开这份副本或没导出来（`word_failed`）。没装、没权限、取消照 `AppMissing`、`AutomationDenied`、`Cancelled` 报
     Word(engine_core::office::Error),
     /// App 取消了

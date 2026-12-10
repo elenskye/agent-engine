@@ -1,4 +1,4 @@
-//! 中性文档（设计稿 §3，v0.3）：App 交内容和样子，引擎写成 Word 认的 .docx（[`crate::create`]）。
+//! 中性文档（设计稿 §3）：App 交内容和样子，引擎写成 Word 认的 .docx（[`crate::create`]）。
 //!
 //! Pith 的报告、Pomelo 的回复、见字如面三处的生成合成这一份。块和行内都是带 `type` 的 JSON 对象
 //! （`{"type": "para", "inlines": [{"type": "text", "text": "…", "bold": true}]}`），完整的写法见
@@ -8,7 +8,7 @@
 //!
 //! 样子（[`Look`]）：引擎自带「素净」（正文宋体 / Times New Roman，标题黑体 / Arial）；App 可以改字体、颜色、
 //! 纸色、页面、页眉页码、目录；也可以交一份 .docx 当模板（`create::Options::template`），用它的样式和页面
-//! （站主 2026-11-30 定，`decisions/0006`）。
+//! （站主 2026-11-30 定，`docs/decisions.md`「生成」）。
 
 use std::collections::BTreeMap;
 

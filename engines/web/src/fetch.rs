@@ -1,13 +1,13 @@
-//! 抓取：网址 → 字节。规矩见 `docs/design.md` §3，从 Peck 的 `web.rs` 和 Pith 的 `download.rs` 搬来。
+//! 抓取：网址 → 字节。规矩见 `docs/design.md` §2，从 Peck 的 `web.rs` 和 Pith 的 `download.rs` 搬来。
 //!
 //! - 网址只认 http(s)，不带用户名密码，要有主机。
 //! - 默认不抓本机和内网：名字是本机的（`localhost`、`*.local`……）、IP 是内网的、解析出来有一个内网地址的，都拒；
 //!   检查过的地址钉住再连（`Request::pinned`）。App 可以放开（`allow_private`）。
-//! - 自己跟跳转，每一跳重新查；默认只跟同一个网站（只差 `www.`、`http` → `https`），跳到别的网站交回新网址；
+//! - 自己跟跳转，每一跳重新查；默认只跟同一个网站（同一可注册域名，`http` → `https` 可以），跳到别的网站交回新网址；
 //!   App 放开时，跳到别的网站不带 App 给的 Cookie 和 Authorization。
 //! - 超时、大小上限 App 可以改，但不超过引擎的上限（[`LIMITS`]）。超了大小按收到的处理，标 `truncated`。
-//! - App 给了缓存（[`PageCache`]）就先查它，命中不联网；`fresh` 绕过（v0.5，`docs/decisions/0010`）。
-//! - 网址的规矩（v0.5，`docs/decisions/0011`）：App 的允许 / 禁止名单（[`UrlRules`]）每一跳都查；模型发起的
+//! - App 给了缓存（[`PageCache`]）就先查它，命中不联网；`fresh` 绕过（`docs/design.md` §8）。
+//! - 网址的规矩（`docs/design.md` §3）：App 的允许 / 禁止名单（[`UrlRules`]）每一跳都查；模型发起的
 //!   （[`Origin::Model`]）先看网站的 robots.txt；同一网站按可注册域名算（公共后缀表）；跳转里网站设的 cookie 只在这一次抓取里带。
 
 use crate::Error;
@@ -62,27 +62,27 @@ pub struct FetchOptions {
     pub proxy: Option<String>,
     /// 同一站点两次请求的间隔（App 持有，几个抓取共用一份）。
     pub pacer: Option<Arc<HostPacer>>,
-    /// 网页缓存（App 持有，几个抓取共用一份；v0.5）。不给就每次都抓。
+    /// 网页缓存（App 持有，几个抓取共用一份）。不给就每次都抓。
     pub cache: Option<Arc<PageCache>>,
     /// 不看缓存、重抓（抓到的换掉缓存里的）。
     pub fresh: bool,
-    /// 谁发起的（v0.5）：默认 [`Origin::User`]；工具包里的调用都是 [`Origin::Model`]，要先看 robots.txt。
+    /// 谁发起的：默认 [`Origin::User`]；工具包里的调用都是 [`Origin::Model`]，要先看 robots.txt。
     pub origin: Origin,
-    /// App 的允许 / 禁止名单（v0.5），两种来源都管、每一跳都查。
+    /// App 的允许 / 禁止名单，两种来源都管、每一跳都查。
     pub rules: UrlRules,
-    /// 这一次先要 Markdown（`Accept: text/markdown,text/html;q=0.9`，v0.5）；缓存里和网页分开存。默认不要。
+    /// 这一次先要 Markdown（`Accept: text/markdown,text/html;q=0.9`）；缓存里和网页分开存。默认不要。
     pub markdown: bool,
-    /// 网页正文太薄（要开 JavaScript、没读到正文）时再要一次网站给的 Markdown 版（v0.5，`docs/decisions/0011`）：
+    /// 网页正文太薄（要开 JavaScript、没读到正文）时再要一次网站给的 Markdown 版（`docs/decisions.md`「取正文」）：
     /// `fetch_article` 和工具包照它做。默认要。
     pub markdown_rescue: bool,
-    /// 什么时候渲染（v0.5 Phase 5，`docs/decisions/0009`）：默认 [`RenderMode::Auto`]，网页太薄、网站也没给 Markdown 版时
+    /// 什么时候渲染（`docs/design.md` §6）：默认 [`RenderMode::Auto`]，网页太薄、网站也没给 Markdown 版时
     /// 渲染；App 交了 `renderer` 才起作用。`fetch_article` 和工具包照它做，`fetch` 本身不渲染。
     pub render: RenderMode,
     /// 渲染器（App 持有）：Mac 上开了 feature `render` 用 [`crate::webkit`]。不给就不渲染。
     pub renderer: Option<Arc<dyn Renderer>>,
 }
 
-/// 谁发起的这次取页（v0.5，`docs/decisions/0011`）：robots.txt 只管模型发起的（工具包里出现过的网址也是）。
+/// 谁发起的这次取页（`docs/design.md` §3）：robots.txt 只管模型发起的（工具包里出现过的网址也是）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Origin {
     /// 用户自己给的网址（App 直接调，比如贴一个网址进知识库）。默认。
@@ -92,7 +92,7 @@ pub enum Origin {
     Model,
 }
 
-/// App 的允许 / 禁止名单（v0.5）：每条是域名（含子域名，`example.com` 管 `a.example.com`）或网址前缀
+/// App 的允许 / 禁止名单：每条是域名（含子域名，`example.com` 管 `a.example.com`）或网址前缀
 /// （`https://example.com/docs/`；不写协议的 `example.com/docs/` 两种协议都算）。禁止优先；允许名单不空就只取名单里的。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UrlRules {
@@ -210,7 +210,7 @@ impl fmt::Debug for FetchOptions {
 /// 默认的 `Accept`：先要网页（日期、站名、文献信息都在网页的 `<head>` 里），再要 Markdown（Peck 的写法）。
 const ACCEPT: &str =
     "text/html,application/xhtml+xml,text/markdown;q=0.9,text/plain;q=0.8,*/*;q=0.5";
-/// 要 Markdown 版时（`FetchOptions::markdown`，v0.5）。
+/// 要 Markdown 版时（`FetchOptions::markdown`）。
 const ACCEPT_MARKDOWN: &str =
     "text/markdown,text/html;q=0.9,application/xhtml+xml;q=0.9,text/plain;q=0.8,*/*;q=0.5";
 
@@ -231,7 +231,7 @@ pub struct Fetched {
     pub truncated: bool,
     /// 跳过的网址（按顺序，不含最后那个）。
     pub redirects: Vec<String>,
-    /// 从缓存里拿的：原来是什么时候取的（v0.5）；现抓的是 `None`。
+    /// 从缓存里拿的：原来是什么时候取的；现抓的是 `None`。
     pub cached_at: Option<SystemTime>,
 }
 
@@ -277,7 +277,7 @@ pub fn fetch(
 }
 
 /// 这次抓取用的页面缓存：磁盘上的（几个调用方共用）不给带 App 请求头的抓取用：`Accept`、`Accept-Language`
-/// 以外的任何一个（Cookie、Authorization、自定义头）都算（1.2.0，`docs/decisions/0012`）。
+/// 以外的任何一个（Cookie、Authorization、自定义头）都算（`docs/design.md` §8）。
 fn page_cache(opts: &FetchOptions) -> Option<&PageCache> {
     let cache = opts.cache.as_deref()?;
     let private = opts.headers.iter().any(|(n, _)| {
@@ -507,7 +507,7 @@ pub fn is_public(ip: IpAddr) -> bool {
 }
 
 /// 同一个网站：同一个可注册域名（按公共后缀表：`idp.nature.com` 和 `www.nature.com` 是，`a.github.io` 和
-/// `b.github.io` 不是；IP 要一样），协议一样或者 http → https（v0.5 起；v0.4 只认「只差 `www.`」）。
+/// `b.github.io` 不是；IP 要一样），协议一样或者 http → https。
 pub fn same_site(from: &Url, to: &Url) -> bool {
     let scheme_ok =
         from.scheme() == to.scheme() || (from.scheme() == "http" && to.scheme() == "https");
@@ -533,7 +533,7 @@ pub(crate) fn is_public_suffix(domain: &str) -> bool {
     psl::suffix_str(&d) == Some(d.as_str())
 }
 
-/// 不抓、只查名单和 robots.txt（交给 Tavily 的网址用；`docs/decisions/0011`）。
+/// 不抓、只查名单和 robots.txt（交给 Tavily 的网址用；`docs/design.md` §3）。
 pub(crate) fn check_for_model(
     url: &Url,
     opts: &FetchOptions,
@@ -544,7 +544,7 @@ pub(crate) fn check_for_model(
     robots_check(url, opts, transport, cancel)
 }
 
-/// 模型发起的取页先看 robots.txt（`docs/decisions/0011`）：存在 App 的缓存里（最多 24 小时），没给缓存就每次取。
+/// 模型发起的取页先看 robots.txt（`docs/design.md` §3）：存在 App 的缓存里（最多 24 小时），没给缓存就每次取。
 pub(crate) fn robots_check(
     url: &Url,
     opts: &FetchOptions,

@@ -1,6 +1,6 @@
 //! 按行读一张表、按条件查大表（设计稿 §5）；整张表的显示文字（`grid`）和纯文字（`text`）。
 //!
-//! 都是从上往下流式读（`docs/decisions/0003`）：按行号读到要的最后一行就停；按条件查时读到范围的尽头，只留符合的行。
+//! 都是从上往下流式读（`docs/decisions.md`「读」）：按行号读到要的最后一行就停；按条件查时读到范围的尽头，只留符合的行。
 
 use crate::addr::{Area, MAX_ROW, col_name, col_number};
 use crate::book::{Book, Frame, Row, SheetKind, Visibility, guess_header, name};

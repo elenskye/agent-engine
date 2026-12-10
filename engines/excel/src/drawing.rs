@@ -508,11 +508,7 @@ pub(crate) fn referenced(
         if !name.ends_with(".rels") || removed.contains(name) {
             continue;
         }
-        let owner = {
-            let (dir, file) = name.rsplit_once('/').unwrap_or(("", name));
-            let dir = dir.strip_suffix("_rels").unwrap_or(dir);
-            format!("{dir}{}", file.strip_suffix(".rels").unwrap_or(file))
-        };
+        let owner = crate::pkg::owner_of(name).unwrap_or_default();
         if removed.contains(&owner) {
             continue;
         }

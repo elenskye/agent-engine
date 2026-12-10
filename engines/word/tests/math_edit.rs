@@ -1,6 +1,6 @@
-//! 公式写回（1.2.0 第 8 期，设计稿 §12.2）：`math::edit::apply` 在合成样本上的每种改动。
+//! 公式写回（设计稿 §12.2）：`math::edit::apply` 在合成样本上的每种改动。
 //! 样本：`build_math`（第 2 段一个独立公式，后面每段「名字：公式。」，最后一个 MathType 对象）、
-//! `build_extras`（v0.4 的编号公式：同一段的、编号在下一段的、表格排的）。
+//! `build_extras`（排版的编号公式：同一段的、编号在下一段的、表格排的）。
 #![cfg(feature = "samples")]
 
 use engine_word::math::edit::{self, MathApplied, MathOp};
@@ -459,7 +459,7 @@ fn a_document_without_the_math_prefix_still_gets_valid_xml() {
     assert_eq!(list[1].number.as_deref(), Some("（1）"));
 }
 
-// ---------- 审核提的几条（1.2.0 第 8 期） ----------
+// ---------- 审核提的几条 ----------
 
 /// 数学样本的 document.xml 改一改再打开
 fn patched(f: impl FnOnce(String) -> String) -> Document {
@@ -851,7 +851,7 @@ fn an_empty_shell_is_not_a_formula() {
     }
 }
 
-// ---------- 1.2.0 第 9 期：编号写在公式里 ----------
+// ---------- 编号写在公式里 ----------
 
 /// 公式里的编号（`#` 后面）能直接改：只换编号那一截，公式别的不动；半角的写成公式里的括号，全角的是正文字
 #[test]
@@ -942,7 +942,7 @@ fn word_written_numbers_inside_the_formula() {
     assert!(main_xml(&new).contains("<m:t>x=1#</m:t>"));
 }
 
-/// 换掉带编号的公式：写在公式里的编号照旧带上；v0.4 排法的换完还是 v0.4 排法（段里的字、编号都不动）
+/// 换掉带编号的公式：写在公式里的编号照旧带上；排版那三种排法的换完还是原来的排法（段里的字、编号都不动）
 #[test]
 fn replace_keeps_the_numbering_layout() {
     let doc = open(&samples::build_extras());
@@ -982,7 +982,7 @@ fn deleting_a_formula_numbered_inside_removes_the_paragraph() {
     );
 }
 
-// ---------- 1.2.0 第 12 期：编号是 SEQ 域的公式 ----------
+// ---------- 编号是 SEQ 域的公式 ----------
 
 /// 删一个编号是 SEQ 域的公式：后面的编号引擎重算，不再提醒没顺延
 #[test]

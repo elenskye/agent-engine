@@ -1,10 +1,10 @@
 //! 文档排版计划（Plan）：针对某一份文档的映射，与学校规范（Spec）分开。
 //!
-//! 从 Pith docx-engine 搬来（v0.2.0，`outline::preview` 要用），字段和 JSON 格式不改；错误改报 `Error::BadSpec`。
+//! 从 Pith docx-engine 搬来（`outline::preview` 要用），字段和 JSON 格式不改；错误改报 `Error::BadSpec`。
 //!
 //! 真实论文里，正文常常不用「正文」样式（网页 / 其他软件粘贴来的 Normal (Web)、p1……），
 //! 题注是手动居中的普通段落，封面靠直接格式排版。Spec 只描述「应该长什么样」，
-//! Plan 描述「这份文档里哪些段落是什么角色、哪些地方不能动」。v0.2 由 Agent 分析文档后生成，用户确认。
+//! Plan 描述「这份文档里哪些段落是什么角色、哪些地方不能动」。由 Agent 分析文档后生成，用户确认。
 
 use std::collections::BTreeMap;
 
@@ -33,7 +33,7 @@ pub struct Anchor {
     pub text: String,
 }
 
-/// 这份文档的分区与结构类排版的取舍（v0.2 W4）：页眉、页码要按「封面 / 前置部分 / 正文 / 正文之后」分别处理。
+/// 这份文档的分区与结构类排版的取舍：页眉、页码要按「封面 / 前置部分 / 正文 / 正文之后」分别处理。
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
@@ -49,13 +49,13 @@ pub struct Layout {
     /// 不排成三线表的表格（文档里第几个表格，从 1 起）
     #[serde(default)]
     pub skip_tables: Vec<usize>,
-    /// 文档里没有目录时，新目录放在这一段之前（v0.4 新加；规范要排目录时才看）
+    /// 文档里没有目录时，新目录放在这一段之前（规范要排目录时才看）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toc_at: Option<Anchor>,
-    /// 不排的编号公式（段落编号；v0.4 新加）
+    /// 不排的编号公式（段落编号）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip_equations: Vec<usize>,
-    /// 认合计行的字（最后一行第一格以它开头，不分大小写；v0.4 新加）。不写用 `TOTAL_LABELS`
+    /// 认合计行的字（最后一行第一格以它开头，不分大小写）。不写用 `TOTAL_LABELS`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub total_labels: Vec<String>,
 }
