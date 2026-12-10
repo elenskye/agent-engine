@@ -180,6 +180,8 @@ pub(crate) struct Cx<'a> {
     deleted_marks: HashSet<String>,
     deleted_caps: BTreeSet<usize>,
     seed: u64,
+    /// 这一批里有 add_caption（引用找不到题注时提示分两次调）
+    pub(crate) adds_caption: bool,
 }
 
 fn w_attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
@@ -436,6 +438,7 @@ impl<'a> Cx<'a> {
             deleted_marks: HashSet::new(),
             deleted_caps: BTreeSet::new(),
             seed,
+            adds_caption: false,
         })
     }
 
@@ -708,6 +711,9 @@ impl<'a> Cx<'a> {
                     .collect();
                 match hits.as_slice() {
                     [one] => Ok((*one).clone()),
+                    [] if self.adds_caption => Err(format!(
+                        "文档里没有「{s}」：这一批加的题注要写好才认得，分两次调：先 add_caption，再 add_cross_ref"
+                    )),
                     [] => {
                         let have: Vec<String> = self
                             .seen

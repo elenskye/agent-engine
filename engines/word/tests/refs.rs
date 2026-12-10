@@ -208,6 +208,37 @@ fn cross_refs_to_captions_in_every_show() {
     assert!(out.warnings.iter().any(|w| w.contains("F9")));
 }
 
+/// 同一批里先加题注再引用它：引用这一项不做，报错说分两次调；题注照加
+#[test]
+fn cross_ref_to_a_caption_added_in_the_same_batch_says_two_calls() {
+    let doc = refs_doc();
+    let out = run(
+        &doc,
+        json!([
+            {"op": "add_caption", "table": 2, "title": "第二张表"},
+            {"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 2"}}
+        ]),
+    );
+    assert!(!out.bytes.is_empty());
+    assert_eq!(out.rejected.len(), 1, "{:#?}", out.rejected);
+    assert_eq!(out.rejected[0].op, 1);
+    assert!(
+        out.rejected[0].why.contains("分两次调"),
+        "{}",
+        out.rejected[0].why
+    );
+    // 没加题注时照旧列出有的
+    let out = run(
+        &doc,
+        json!([{"op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": {"caption": "表 2"}}]),
+    );
+    assert!(
+        out.rejected[0].why.contains("有的是"),
+        "{}",
+        out.rejected[0].why
+    );
+}
+
 #[test]
 fn cross_refs_to_bookmarks_and_notes() {
     let doc = refs_doc();

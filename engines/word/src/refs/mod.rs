@@ -461,6 +461,7 @@ pub fn apply_tampered(
     let src = doc.package().get_str(&main)?;
     let tree = outline::parse(&src).map_err(|e| e.in_part(&main))?;
     let mut cx = plan::Cx::new(doc, &reading, &main, &src, &tree)?;
+    cx.adds_caption = ops.iter().any(|o| o.op == Some(OpKind::Caption));
     cx.conflicts(ops)?;
 
     let mut rejected: Vec<Refused> = Vec::new();
