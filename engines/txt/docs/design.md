@@ -1,6 +1,6 @@
 # engine-txt 设计稿
 
-> 写的是现在的样子（v0.3）。站主定的事见 `decisions/0001`、`0006`，引擎准则见 `CLAUDE.md`「一」；工具清单、调用、命令行、find、编码识别的类型是 engine-core 的（`engine-core/docs/design.md`）。工具的参数和结果见 `docs/toolkit.md`，和三家旧实现的对照见 `docs/compare-*.md`，能做到什么、还缺什么见 `docs/txt-capabilities.md`。
+> 写的是现在的样子。站主定的事见 `decisions/0001`、`0006`，引擎准则见 `CLAUDE.md`「一」；工具清单、调用、命令行、find、编码识别的类型是 engine-core 的（`core/docs/design.md`）。工具的参数和结果见 `docs/toolkit.md`，和三家旧实现的对照见 `docs/compare-*.md`，能做到什么、还缺什么见 `docs/txt-capabilities.md`。
 
 ## 0. 三家原来的读法（接入时对照）
 

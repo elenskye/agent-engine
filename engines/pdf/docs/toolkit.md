@@ -1,6 +1,6 @@
 # 工具包接线说明
 
-适用 engine-pdf v1.0.x。每个工具的参数、结果、错误、费用、确认和例子在 `tools/*.json`，总览见 [design §6](design.md#6-agent-工具包和-pdf_find)。页码一律是原文件的物理页码（从 1 起），页标签另给；坐标单位 pt、左下原点、含 CropBox 偏移。
+每个工具的参数、结果、错误、费用、确认和例子在 `tools/*.json`，总览见 [design §6](design.md#6-agent-工具包和-pdf_find)。页码一律是原文件的物理页码（从 1 起），页标签另给；坐标单位 pt、左下原点、含 CropBox 偏移。
 
 ## Rust
 

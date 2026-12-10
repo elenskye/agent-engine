@@ -13,9 +13,9 @@ engine_core
 ├── office     借本机 Excel、Word 的槽位（1.2.0，只在 Mac，§13）
 ├── find       normalize、Query、Finder、Hit<L>、Found<L>
 ├── cancel     Cancel、Cancelled（根上也导出）
-├── encoding   feature `encoding`：decode、Decoded、Encoding、DetectedBy、Newline、DecodeError、declared（v0.3.0）
-├── spend      花钱的规矩和共用账本（v0.4.0，§9）；clean 是 feature `clean`（§10）
-└── stable_id  段落的稳定编号：normalized、of、assign（v0.5.0，§11）
+├── encoding   feature `encoding`：decode、Decoded、Encoding、DetectedBy、Newline、DecodeError、declared
+├── spend      花钱的规矩和共用账本（§9）；clean 是 feature `clean`（§10）
+└── stable_id  段落的稳定编号：normalized、of、assign（§11）
 ```
 
 引用：`engine-core = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本>" }`（Cargo 在仓库里按包名找）。示范引擎 `examples/demo`（四个工具：免费、本机、查找、计费）把全流程走一遍，接新引擎照它抄。
@@ -79,7 +79,7 @@ toolkit.run(p, &ctx)?;                                  // 用户同意后执行
 
 - **`Ctx`**（每次调用会变的）：`cancel`、`keys`（`get(名字) -> Option<Zeroizing<String>>`）、`files`（`read(路径) -> 字节`；`local_path(路径)` 默认 `None`，要交给系统程序的先问它，App 在这里管权限，不许读就报 `file`）、`approve`（`ask(工具, 报价) -> bool`）、`prices`（App 改过的单价）、`progress`。User-Agent、代理这类每次都一样的设置放各引擎 `Toolkit` 的状态里，不进 `Ctx`。
 - **`prepare`**：查取消 → 按生效的清单校验参数、补默认值（不合格报 `bad_args`）→ 计费工具调本地 `count` 数单位，单价取 `Prices` 里同服务同单位的，否则用清单的 → 定要不要确认：先照花钱的规矩（§9，按 `Toolkit` 的账本），要问就问；再照清单（或 App 的覆盖）：报价为零不问，`always` 每次问（免费工具问时报价为 `None`），`above_usd` 超过才问——清单只能比规矩更严。交回 `Prepared`（工具名、补过默认值的参数、报价、要不要确认、规矩为什么要问；字段只读）。
-- **`run`**：要确认的（`needs_confirm`）没 `approve()` 就报 `denied`、不执行（v0.4.0 起：不同意就一个请求都不发，由引擎保证）→ 查取消 → 执行 → 按 `result_schema` 校验 `data`，不合格报 `internal` 并保留用量。App 先弹自己的卡片的：用户同意后 `prepared.approve()` 再 `run`；`call` 问过 `ctx.approve` 会自己 `approve`。
+- **`run`**：要确认的（`needs_confirm`）没 `approve()` 就报 `denied`、不执行（不同意就一个请求都不发，由引擎保证）→ 查取消 → 执行 → 按 `result_schema` 校验 `data`，不合格报 `internal` 并保留用量。App 先弹自己的卡片的：用户同意后 `prepared.approve()` 再 `run`；`call` 问过 `ctx.approve` 会自己 `approve`。
 - **错误** `ToolError { kind, message, hint, retry, usage }`。通用种类：`bad_args`、`denied`、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`，各带默认的说明、建议和能否重试。实现只交种类时用 `ToolError::of(种类)`，经 Toolkit 交出时照这个工具清单的 `errors`（或通用种类）补齐——说明只写在清单里一处；要具体的说明就用 `ToolError::new`。清单和通用种类里都没有的种类按 `internal` 的说明补。消息不带密钥、路径和服务原文。
 - **用量** `Usage { service, unit, units, usd, estimated }`：花了钱就填。成功随 `Output.usage`，失败随 `ToolError::with_usage`；请求发出后失败按估算记。`Quote::usage(estimated)` 照报价生成。
 - **结果** `Output { text, data, attachments, usage, next }`：`text` 是给模型的 Markdown（位置写清）；`data` 给 App 和界面；附件是 `Attachment { filename, mime_type, content }`，内容为 `Bytes` 或 `TempFile`（所有权随结果转移，释放即删）；`next` 是没交完时接着取的参数。
@@ -103,7 +103,7 @@ pub struct Override { description, defaults, limits, confirm, disabled }
 
 | 命令 | 做什么 |
 | --- | --- |
-| `engine version` | `engine 1.0.0`；加 `--json` 带编进去的能力（`pdf`、`pdfium`、`render`） |
+| `engine version` | `engine <版本>`；加 `--json` 带编进去的能力（`pdf`、`pdfium`、`render`） |
 | `engine list` | 一行一个工具：名字、短名、「只看」或「改」，花钱的注明「要调用方给密钥」（给 Agent 看） |
 | `engine tools` | 全部清单（JSON）：`{name, version, features, tools}`，每个工具是整份清单另加 `engine`（短名）；覆盖过的照覆盖后的（App 启动时读一次）。默认短版，`--full` 长版（§1.1） |
 | `engine describe <工具>` | 一个工具的整份清单（长版） |
@@ -190,7 +190,7 @@ let found: Found<Loc> = finder.finish();   // serde_json::to_value(&found) 就�
 ```
 
 - **先整句**：归一化文字里的子串（不要求词边界，和阅读器的查找一样），不重叠，按单元和原文顺序计数；连字展开后指向同一原文的只算一处。
-- **整句两头的横线**（v0.5.1）：查询开头或结尾是横线、紧挨着拉丁字母时（`-MM`、`self-`），原文里夹在两个字母中间的横线已被去掉，所以整句不带这头的横线去比，比上了再看原文那一侧（隔着空白、软连字符也算）是不是横线：是就连横线一起交回，不是就不算（`-mm` 不中 `comma`）。
+- **整句两头的横线**：查询开头或结尾是横线、紧挨着拉丁字母时（`-MM`、`self-`），原文里夹在两个字母中间的横线已被去掉，所以整句不带这头的横线去比，比上了再看原文那一侧（隔着空白、软连字符也算）是不是横线：是就连横线一起交回，不是就不算（`-mm` 不中 `comma`）。
 - **所有单元都没有整句命中时按词找**：查询按空白和标点切词（`self-attention` 归一化后是一个词）。英文和数字按整词，汉字可以是子串；重复的词要有对应次数的不重叠出现。一个单元里所有词都在，才算找到：取覆盖它们的最短原文范围（按原文字数，一样长取靠前的），其中每个词各算一处，按原文顺序交回。
 - `Hit<L> { location, before, matched, after, how, source }`：`matched` 是原文原样（`text[range]`），前后文按原文的字截取，不切断字；`how` 是 `phrase` / `words` / `regex`；`source` 是 `text` / `ocr`。
 - `Found<L> { hits, total, truncated }`：`total` 是所选方式的全部命中数，`hits` 最多 `max_hits` 处，超过时 `truncated` 为真；`max_hits = 0` 只计数；空查询没有命中。
@@ -206,7 +206,7 @@ let found: Found<Loc> = finder.finish();   // serde_json::to_value(&found) 就�
 - 自动测：清单自检、参数、覆盖、导出、调用流程（`tests/`）；demo 的例子和命令行（`examples/demo/tests.rs`，`run_with` 比对 JSON）；归一化正反例和映射；find 的整句、按词、简繁、断词、中文换行、全角，含 engine-pdf 样本和真实论文的短片段（`tests/fixtures/find/`）。
 - 真实文件批量核对（不进 Git）：用 engine-pdf 取 38 份真实论文和杂志、8 页扫描件（OCR）的每页文字，从原文随机截片段，按原样和「模型照着打」的写法去找，看能否在原处整句命中。结果记在 `HANDOFF.md`。
 
-## 8. 文字编码（feature `encoding`，v0.3.0）
+## 8. 文字编码（feature `encoding`）
 
 engine-txt 的 txt、Markdown、字幕和 engine-excel 的 CSV 都要从字节认编码，一份放在这里（`decisions/0008`）。要用的引擎开 `features = ["encoding"]`，不用的不带 `encoding_rs`、`chardetng`。
 
@@ -222,12 +222,12 @@ engine_core::encoding::declared(&bytes);       // XML 开头、HTML meta 声明�
 
 - **顺序**：指定 → BOM → 没有 BOM 的 UTF-16（看换行、空格、英文、常见中文标点这些「锚点」）→ 二进制（前 16 KB 里 NUL 超过 1%）→ 合法 UTF-8（7 位、带 ESC 的认 ISO-2022-JP，带 `~{` 的认 HZ）→ XML 声明的 → chardetng 猜（喂前 1 MB）。
 - **出错**：`DecodeError::NotText`（二进制）、`UnknownEncoding`（自己认的解出来替换符超过 1% 或含 NUL）、`BadEncodingName`（指定的名字不认识）。指定的编码解不出的字照样交回，`replaced` 记着几个。各引擎映射成自己的错误种类。
-- `Encoding`、`DetectedBy`、`Newline` 的 JSON 和 engine-txt v0.2 的一样（engine-txt 改成再导出这几个类型）。
+- `Encoding`、`DetectedBy`、`Newline` 的 JSON 和原来 engine-txt 自己的一样（engine-txt 改成再导出这几个类型）。
 - 测试：各种编码、没有 BOM 的 UTF-16 两种字节序、GBK / Big5 / Windows-1252 / Shift_JIS 不被当成 UTF-16、二进制、XML 声明、ISO-2022-JP、HZ、换行、给人看的写法（`src/encoding.rs`）；engine-txt 的编码测试照样过。
 
-## 9. 花钱的规矩（`spend`，v0.4.0）
+## 9. 花钱的规矩（`spend`）
 
-站主 2026-11-28 定（引擎家族当时的决定），所有引擎、所有 App 一样。从 engine-pdf v0.8 的 `mathpix/spend.rs` 搬来、按服务分开。
+站主 2026-11-28 定（引擎家族当时的决定），所有引擎、所有 App 一样。从 engine-pdf 的 `mathpix/spend.rs` 搬来、按服务分开。
 
 - **门槛**：`ASK_ABOVE_USD`（$0.5）、`DAY_LIMIT_USD`（$5）、`WINDOW`（往回滚动 24 小时）。`Book::approval(usd)`：算不出（`None`、负数、非有限）→ `Why::UnknownCost`；为零 → 不问；超过单次 → `Why::Over`；这个服务最近 24 小时所有 App 已花的加上这一次超过 $5 → `Why::Day { spent, usd }`。`Why` 的 `Display` 是给人看的一句中文。
 - **账本**：`Ledger`（`Shared` 默认、`At(底)`、`Off`）定放在哪；`ledger.book(引擎短名, 服务)` 交回一个服务的 `Book`，文件 `<底>/engine-<引擎>/<服务>-ledger.jsonl`（名字转小写，别的字换成 `-`）。`Shared` 的底是 `$ENGINE_LEDGER_DIR`，否则 `~/Library/Application Support`。一行一个 `Entry { at, app, service, unit, units, usd, estimated }`，追加整行写（几个 App 同时写不写坏），读时跳过坏行。`record_usage(app, &Usage)` 花了钱才记。`entries(起点)` 给 App 报告用。
@@ -235,18 +235,18 @@ engine_core::encoding::declared(&bytes);       // XML 开头、HTML meta 声明�
 - **`Toolkit`**：`with_ledger(ledger)` 设账本（默认 `Shared`），`prepare` 对计费工具按 `ledger.book(工具名下划线前的短名, 报价的服务)` 判断，`Prepared::why()` 交回原因，`needs_confirm()` 是「规矩要问」或「清单要问」。所以覆盖把确认改成 `never` 也放不宽。
 - **测试**：各引擎 `check.sh` 设 `ENGINE_LEDGER_DIR` 到临时目录；单元测试用 `Ledger::At(临时目录)`。
 
-## 10. 清理（feature `clean`，`engine-clean`，v0.4.0）
+## 10. 清理（feature `clean`，`engine-clean`）
 
 站主 2026-11-28 定（引擎家族当时的决定）。开发用的工具，App 不开这个 feature。
 
 - **`clean::plan(引擎目录, 档, 设置)`** 只列不动：`Plan { root, items, notes }`，每项 `Item { path, kind, action, bytes }`。**`plan_temp`** 列系统临时目录里 `engine-` 开头、超过一天没动的。**`apply`** 照单动手：`Delete` 直接删，`Trash` 改名挪进 `~/.Trash/<引擎目录名>-<路径>-<时间>`。
 - **档**：`Start`（`target/` 超过上限整份，默认 3 GB，`ENGINE_TARGET_LIMIT_GB` 可改）、`Round`（`local/tmp/` 进废纸篓；`local/` 下的 `swift-cache`、`__pycache__`、`.pytest_cache`、`.build` 删）、`Release`（加 `local/runs/v<版本>/` 里有 tag 的进废纸篓，`target/` 里 `debug`、`tmp` 以外的删，`node_modules`、`web/node_modules`、`web/dist`、`samples/out`、`output/playwright`、`.playwright-cli` 删）、`All`（`Release` 加整个 `target/`）。
 - **安全**：`target/` 以外的每一项都要 `git check-ignore` 认是 Git 不收的；`target/` 有程序从里面跑着（`ps` 的命令行里有它的路径）就不清；`local/runs/` 下不是版本号的、没发版的只写进 `notes`。大小按占用的块算，硬链接只算一次。
-- **命令行** `engine-clean [--start|--round|--release|--all] [--yes] [--quiet] [<目录>…]`：不加档按 `--all`，不加 `--yes` 只列；目录省略时是当前目录。各引擎的 `scripts/clean.sh` 按需 `cargo install` 一份到 `~/.cargo/bin`：本机 engine-core 的版本和源码指纹（`Cargo.toml`、`src/` 的 shasum）和 `~/.cargo/engine-clean.stamp` 里记的一样就不装（v0.4.1 起；v0.4.0 只比版本号，同一个版本里改了源码不会重装）。
+- **命令行** `engine-clean [--start|--round|--release|--all] [--yes] [--quiet] [<目录>…]`：不加档按 `--all`，不加 `--yes` 只列；目录省略时是当前目录。仓库根的 `scripts/clean.sh` 按需 `cargo install` 一份到 `~/.cargo/bin`：本机 engine-core 的版本和源码指纹（`Cargo.toml`、`src/` 的 shasum）和 `~/.cargo/engine-clean.stamp` 里记的一样就不装。
 
-## 11. 段落的稳定编号（`stable_id`，v0.5.0）
+## 11. 段落的稳定编号（`stable_id`）
 
-engine-txt v0.3.3 提（站主 2026-11-29 定，计划在 engine-txt 的 `ROADMAP.md`，来由见本库 `decisions/0009`）；engine-web 的候选里是同一件事，以后用同一个。
+站主 2026-11-29 定，来由见本库 `decisions/0009`；engine-txt、engine-web 都用它。
 
 - **`of(字)`**：一段字的编号，8 个字母和数字（Crockford base32 小写 `0123456789abcdefghjkmnpqrstvwxyz`，40 位）。只看这一段自己的字：文件别处增、删、改、挪，编号不变；这一段的字改了，编号就变，App 按内容再去找。
 - **统一字**（`normalized`）：去掉所有空白（`char::is_whitespace`），全角的 ASCII（U+FF01–U+FF5E）换成半角。换编码、换行、段首缩进、重新折行、全角半角不影响编号；大小写、简繁、标点的样子（直引号和弯引号）算不同的字。**不借 find 的归一化**：find 以后还会改，编号一旦给出去就不能变。

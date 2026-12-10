@@ -28,4 +28,4 @@
 
 - 知网、万方、维普的文献页，PubMed：程序拿不到真实页（`engines/web/docs/decisions/0008`）。可以试：站主从浏览器存网页交给 `web_extract`。
 - 渲染接上 App 的上游代理（App 真要给代理时再做）。
-- 排进 1.2.0 第 1 期的（根 `ROADMAP.md`）：经 `engine` 命令调时页面缓存（`PageCache`）、站点间隔（`HostPacer`）跨调用有效（现在只在一次调用里有效，接着读、先抓再找会重抓一次）；`web_fetch` 取到超过上限的原件报错，不交半截。App 的后备（Claude 的 `web_fetch`）接不上，由 App 在 `via: auto` 没取到时自己接着做。
+- 经 `engine` 命令调时 App 的后备（Claude 的 `web_fetch`）接不上（1.2.0 已让缓存、站点间隔跨调用有效，超限的原件报 `file_too_large`），由 App 在 `via: auto` 没取到时自己接着做。

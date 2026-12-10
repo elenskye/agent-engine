@@ -96,14 +96,14 @@ let out = toolkit.call("excel_read", &args, &ctx)?;   // 同步；异步的 App 
 
 ## 两家怎么接
 
-现状（2026-12-09，1.2.0 第 7 期）。两家的工具都来自装好的 `engine`：重装 `engine`（`./scripts/install.sh`）、重开 App 就有新工具。
+1.2.0 起这样接（第 7 期定，Pomelo 改的规矩站主 2026-12-10 定、第 16 期落地）。两家的工具都来自装好的 `engine`：重装 `engine`（`./scripts/install.sh`）、重开 App 就有新工具。
 
 | App | 模型的工具 | 程序自己调的 |
 | --- | --- | --- |
-| Pomelo | 读的三个和改文件的七个（能改 .xlsx、.xlsm、CSV、TSV）；`excel_calc`、`excel_pages` 和 `recalc` 只在正式数据目录的打包版里给，模拟方式不给。认新版 `engine` 看清单里有没有 `result_schema.properties.items`：装着的还是 1.1.1 时，改文件的工具不给。`excel_image` 的 `path` 从这段对话的图片附件里取 | 读附件里的表：编进 App 的 `engine-excel`（钉 tag） |
+| Pomelo | 读的三个和改文件的七个（能改 .xlsx、.xlsm、CSV、TSV）；`excel_calc`、`excel_pages` 和 `recalc` 只在正式数据目录的打包版里给，模拟方式不给。认新版 `engine` 看清单里有没有 `result_schema.properties.items`：装着的还是 1.1.1 时，改文件的工具不给。`excel_image` 的 `path` 从这段对话的图片附件里取。没开着的表柚子直接改、回答下面留一键撤销；开着的那份（同目录有 `~$` 锁文件）先出确认卡片，关了点了才写；新建的默认存桌面，对话里指定了文件夹就存那里 | 读附件里的表：编进 App 的 `engine-excel`（钉 tag） |
 | Pith | `excel_*` 全部（装好的 `engine` 有哪些给哪些）；`excel_pages` 和 `pdf_render` 一样只给看得了图的模型；`excel_image` 的 `path` 当项目里的文件解析；改出的新文件写进项目、能撤销 | 下载到的表格取正文：`Book::text` |
 
-**Pomelo 的确认卡片**：模型每调一次改文件的工具（不是 `check_only`），Pomelo 用暂存的副本真跑一遍，结果的 `items` 成为这一回卡片里的一「步」，同一回后面的调用看到的是暂存的文件。用户逐项勾，点确认时先比原文件的 SHA-256，再从原文件按顺序重放各步（去掉没勾的项）、写回。只有最后一步的项能去勾（前面的步后面可能靠着它）；`delete_rows`、`delete_cols` 拆成一行一项。`excel_create` 出「新建」卡片，后面的步照样重放。
+**Pomelo 的确认卡片**（只给开着的那份）：模型每调一次改文件的工具（不是 `check_only`），Pomelo 用暂存的副本真跑一遍，结果的 `items` 成为这一回卡片里的一「步」，同一回后面的调用看到的是暂存的文件。用户逐项勾，点确认时先比原文件的 SHA-256，再从原文件按顺序重放各步（去掉没勾的项）、写回。只有最后一步的项能去勾（前面的步后面可能靠着它）；`delete_rows`、`delete_cols` 拆成一行一项。`excel_create` 出「新建」卡片，后面的步照样重放。
 
 **别的 Agent**：命令行 `engine`（`engine skills <文件夹>` 抄 SKILL）；不交密钥，只用不花钱的工具（Excel 的工具都不花钱）。
 

@@ -1,6 +1,6 @@
 # 工具包的接线说明
 
-> 格式和骨架是 engine-core 的（`ToolSpec`、`Toolkit`、`Ctx`、`Output`、覆盖和导出、命令行；钉 `v0.4.1`），清单在 `tools/*.json`，实现在 `src/tools.rs`。各格式怎么读见 `docs/design.md` §3。
+> 格式和骨架是 engine-core 的（`ToolSpec`、`Toolkit`、`Ctx`、`Output`、覆盖和导出、命令行），清单在 `tools/*.json`，实现在 `src/tools.rs`。各格式怎么读见 `docs/design.md` §3。
 
 ## 有哪些工具
 

@@ -106,14 +106,14 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 ## 两家怎么接
 
-这一期（1.2.0 第 15 期，2026-12-09 站主定）这样接。给模型的工具两家都走装好的 `engine`（重装、重开 App 就有新工具）；程序自己调的编进 `engine-word`，发版前用 `[patch]` 指本机路径。
+1.2.0 起这样接（第 15 期定，Pomelo 改的规矩站主 2026-12-10 定、第 16 期落地）。给模型的工具两家都走装好的 `engine`（重装、重开 App 就有新工具）；程序自己调的编进 `engine-word`，钉 `v1.2.0`。
 
 | App | 模型的工具 | 程序自己调的 |
 | --- | --- | --- |
-| Pomelo（并进它的 2.1.0） | 读的几个，加七个写工具 `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`，都只出确认卡片；`word_pages`、`word_update` 只在真的运行方式里给；作者名「柚子」。自己的 `word.rs`、`pomelo_word` 退场 | 「保存为 Word」、速查卡走 `create::docx`；Seeker 照模板写简历走 `fill` 的 `lines`；见字如面的导出 Word 这期不换 |
-| Pith（2.0.5） | `word_*` 全部，新工具接状态行；只有 Word 正开着的那份改之前出逐段前后对照的改动卡（点头时 Word 还开着就先不写），其余直接改、留一键撤销；作者名 `Pith` | 调研报告导出 Word 换成 `create::docx`，带图（PNG）加数据表 |
+| Pomelo（2.1.0） | 读的几个，加七个写工具 `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`：没开着的文档柚子直接改、回答下面留一键撤销；开着的那份（同目录有 `~$` 锁文件）先出确认卡片，关了点了才写；新建的默认存桌面，对话里指定了文件夹就存那里；定时任务和对话一样直接改。`word_pages`、`word_update` 只在真的运行方式里给；作者名「柚子」。自己的 `word.rs`、`pomelo_word` 退场 | 「保存为 Word」、速查卡走 `create::docx`；Seeker 照模板写简历走 `fill` 的 `lines`；见字如面的导出 Word 这期不换 |
+| Pith（2.0.5） | `word_*` 全部，新工具接状态行；只有 Word 正开着的那份改之前出逐段前后对照的改动卡（点头时 Word 还开着就先不写），其余直接改、留一键撤销；作者名 `Pith` | 调研报告导出 Word 换成 `create::docx`，带图（PNG）加数据表；界面上的排版 Agent 从自己的 `docx-engine` 换成 `engine-word`（排出来逐字节一样），引文、宏、模板留在 Pith |
 
-**Pomelo 的确认卡片**（照 Excel，见 `engines/excel/docs/toolkit.md`「两家怎么接」）：一回一张卡片、里面分步，模型每调一次写工具（不是 `check_only`），Pomelo 用暂存的副本真跑一遍，结果的 `items` 成为一步；确认时先比原文件的 SHA-256，再从原文件按顺序重放各步（去掉没勾的项）、写回。
+**Pomelo 的确认卡片**（只给开着的那份；照 Excel，见 `engines/excel/docs/toolkit.md`「两家怎么接」）：一回一张卡片、里面分步，模型每调一次写工具（不是 `check_only`），Pomelo 用暂存的副本真跑一遍，结果的 `items` 成为一步；确认时先比原文件的 SHA-256，再从原文件按顺序重放各步（去掉没勾的项）、写回。
 
 **别的 Agent**：命令行 `engine`（`engine skills <文件夹>` 抄 SKILL）；Word 的工具都不花钱、不用 `--yes`。
 
