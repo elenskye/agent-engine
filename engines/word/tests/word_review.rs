@@ -218,6 +218,60 @@ fn word_counts_the_comments_we_wrote() {
     }
 }
 
+/// 批注部件在默认路径上、正文的关系和内容类型里都没有它（Word 看不见）：`word_comment` 补上关系以后，Word 数到的批注
+/// 和「读」的一样（1.2.0 第 16 期）
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_sees_comments_after_the_relationship_is_added() {
+    let mut pkg = samples::build_comments_legacy();
+    let cut = |xml: &str, open: &str, has: &str| -> String {
+        let mut at = 0;
+        while let Some(i) = xml[at..].find(open) {
+            let start = at + i;
+            let end = start + xml[start..].find("/>").expect("自闭合") + 2;
+            if xml[start..end].contains(has) {
+                return format!("{}{}", &xml[..start], &xml[end..]);
+            }
+            at = end;
+        }
+        panic!("没找到 {has}");
+    };
+    let rels = pkg.get_str("word/_rels/document.xml.rels").unwrap();
+    let rels = cut(&rels, "<Relationship ", "relationships/comments\"");
+    pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
+    let ct = pkg.get_str("[Content_Types].xml").unwrap();
+    let ct = cut(&ct, "<Override ", "/word/comments.xml\"");
+    pkg.set("[Content_Types].xml", ct.into_bytes());
+    let bytes = pkg.write().unwrap();
+    let stamp = Stamp {
+        author: "验收".into(),
+        date: DATE.into(),
+    };
+    let out = comments::apply(
+        &Document::open(&bytes).unwrap(),
+        &[CommentOp::add(1, "请检查", None, "补上关系。")],
+        &stamp,
+    )
+    .unwrap();
+    assert!(out.rejected.is_empty(), "{:#?}", out.rejected);
+    let ours = Document::open(&out.bytes)
+        .unwrap()
+        .read(&ReadOptions::ALL)
+        .unwrap()
+        .comments
+        .iter()
+        .filter(|c| c.para == 1)
+        .count();
+    let before = ask_word(&bytes, "none").unwrap();
+    let after = ask_word(&out.bytes, "none").unwrap();
+    println!(
+        "没有关系的批注：Word 数到 {} → {} 条，「读」数到 {ours} 条",
+        before.comments, after.comments
+    );
+    assert_eq!(after.comments, ours);
+    assert_eq!(after.text, before.text, "正文的字变了");
+}
+
 /// 带各种修订的样本：Word 自己全部接受 / 全部拒绝得到的字 = `word_revise` 交回的文件在 Word 里的字
 #[test]
 #[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
