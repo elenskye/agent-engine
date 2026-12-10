@@ -1,6 +1,6 @@
 # HANDOFF
 
-更新于 2026-12-10。**1.2.0 做完、在本机发版了**（第 16 期：Pith 排版迁到引擎、Pomelo 改成直接改、引擎发版前的收尾）：tag `v1.2.0` 打在本机，**没推**；`engine` 已重装成 1.2.0。两家 App 还用 `[patch]` 指本机，等站主推了 tag 再改钉、装正式版。三个仓库都只有 `main`，没有别的分支和 worktree。
+更新于 2026-12-10。**1.2.0 发版了**：`main` 和 tag `v1.2.0` 站主已推；`engine` 重装成 1.2.0；Pith（2.0.5）、Pomelo（2.1.0）都改钉 `v1.2.0`、装了正式版，两家的提交还没推。三个仓库都只有 `main`，没有别的分支和 worktree。
 
 ## 第 16 期做了什么
 
@@ -18,13 +18,14 @@
 - 真实副本全量核对（`ENGINE_WORD_REAL=<主目录的 local/word> cargo test --release -p engine-word --features samples --test real -- --ignored --test-threads 1`）：18 项全过。
 - 借本机 Word（`--test word_app --test word_review --test toc -- --ignored --test-threads 1`，`ENGINE_WORD_CHECK_DIR` 指主目录的 `local/word/word-check/`）：27 项全过（22 + 4 + 1）。新加的一条验了「批注部件补上关系以后 Word 看得到新批注」。这条第一次写的时候拿没挂关系的那份去问 Word，Word 打不开它、停在一个对话框上，后面的测试都问不到文档；结束 Word 进程（里面没有开着的文档）、对照改成原样本后全过。**别拿故意弄坏的文件去问 Word。**
 - Pith：`pnpm check` 全过（Rust 933 个、前端 112 个、Word 插件 29 个），`cargo clippy --workspace --all-targets` 0 警告。Pomelo：`pnpm check` 全过（Rust 823 个）。两家都带 `ENGINE_BIN` 指这次编的 1.2.0 的 `engine`，Excel、Word 卡片的测试真调引擎。
-- 没跑：真 Excel 的验收（这一期 Excel 只改了条件格式补 `<dxf/>`，有生成样本的测试，没借 Excel 打开看）；两家的打包版、真窗口（钉的 tag 没推，不装正式版）。
+- 没跑：真 Excel 的验收（这一期 Excel 只改了条件格式补 `<dxf/>`，有生成样本的测试，没借 Excel 打开看）。
+- **改钉以后**（12-10，两家删掉 `[patch]`、钉推上去的 `v1.2.0`，`ENGINE_BIN` 指装好的 `engine`）：Pith `pnpm check`、clippy 全过（数字不变）；Pomelo `pnpm check` 全过（Rust 821 个；引擎清单换成 1.2.0 后重写了工具快照、模拟窗口调到 64K）。Pomelo 装之前做了升级测试（临时目录里 `youzi.db` 55 → 57，留了升级前备份）；装好的 Pomelo 配临时数据目录、模拟模型，在真窗口里点过「存成 Excel」和卡片上的撤销（文件进了那个目录的「桌面」，撤销后进「废纸篓」）。改已有文件再撤销、Word 开着的卡片没在真窗口点（站主不在，整屏控制没批下来）；Pith 的正式版装完没打开。
 
 ## 等站主
 
-- **推**：本仓库 `main` 和 tag `v1.2.0` 先推（`git push origin main v1.2.0`），再推 Pomelo、Pith 的 `main`。
-- **推完说一声**，本机 Claude 接着做：两家删 `[patch]`、改钉 `v1.2.0`（Pomelo 四个包一起改，跟着改工具快照和模拟窗口的预算；Pith 三处 `Cargo.toml`）、各跑 `pnpm check`、装两家正式版（Pomelo 先做升级测试）。
-- 装了正式版以后亲自看的：`ROADMAP.md`「用户验收清单」第 7、15、16 期三条，和两家 `HANDOFF.md` 里列的。
+- **推两家的 `main`**（本仓库已推）：Pomelo、Pith 各有这一期的提交没推。
+- **打开一次 Pomelo**：安装脚本把自动启动的那个退掉了，新版要你自己开（第一次会给 `youzi.db` 升级、先自动备份）。Pith 重装过，下次打开钥匙串会再问一次，设置 › Word 与引文 点一次「更新」。
+- 亲自看的：`ROADMAP.md`「用户验收清单」第 7、15、16 期三条，和两家 `HANDOFF.md` 里列的（Pomelo「没做完的」第 1 条是没在真窗口点完的那几样）。
 - 过目替站主选的：`engines/word/docs/decisions/0031`、`engines/excel/docs/decisions/0018` 的「替站主选的」「没做的、留给站主定的」；这一期的见两家 `HANDOFF.md`（Pomelo：受保护的地方只出卡片、「开着」要锁文件加 App 在运行、快照 30 天、指定文件夹用「问我」问一次；Pith：只迁移、不开放引擎新补的排版能力）。
 
 ## 已知问题
@@ -38,5 +39,4 @@
 
 ## 下一步
 
-- 站主推了以后：两家改钉、装正式版（见「等站主」）。
-- 下一版候选：上面「已知问题」里的 pdf 识别和代码整理；`docs/plans/` 里还没做的引擎和功能。先问站主属于哪种程度。
+- 下一版候选：「已知问题」里的 pdf 识别和代码整理；工具说明瘦身（两家每次请求带的引擎工具说明都长：Pomelo 带表格的一问整套工具约 2.7 万 token，Pith 约 2.9 万以上）；`docs/plans/` 里还没做的引擎和功能。先问站主属于哪种程度。
