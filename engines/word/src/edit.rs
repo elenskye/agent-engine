@@ -2317,8 +2317,23 @@ mod tests {
     }
 
     #[test]
+    fn dates_from_seconds() {
+        assert_eq!(utc_of(0), "1970-01-01T00:00:00Z");
+        // 闰年的 2 月 29 日、跨年、月末
+        assert_eq!(utc_of(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_of(951_868_799), "2000-02-29T23:59:59Z");
+        assert_eq!(utc_of(951_868_800), "2000-03-01T00:00:00Z");
+        assert_eq!(utc_of(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(utc_of(1_709_251_199), "2024-02-29T23:59:59Z");
+        assert_eq!(utc_of(4_107_542_400), "2100-03-01T00:00:00Z"); // 2100 不是闰年
+        assert_eq!(utc_of(1_798_761_599), "2026-12-31T23:59:59Z");
+        assert_eq!(utc_of(1_798_761_600), "2027-01-01T00:00:00Z");
+        assert_eq!(utc_of(1_801_439_999), "2027-01-31T23:59:59Z");
+        assert_eq!(utc_of(1_796_699_045), "2026-12-08T03:04:05Z");
+    }
+
+    #[test]
     fn utc_now_is_a_valid_date() {
-        // 秒数换日期的例子在 comments::tests::dates_from_seconds（同一个 utc_of）
         let now = utc_now();
         assert!(
             Track {

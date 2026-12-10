@@ -218,11 +218,6 @@ impl Stamp {
     }
 }
 
-/// 1970 年以来的秒数 → `2026-12-08T03:04:05Z`（公历，不用日期库）
-pub fn utc_date(secs: u64) -> String {
-    crate::edit::utc_of(secs)
-}
-
 /// 参数对不对：不行交回一句原因（工具报 `bad_args`）
 pub fn check(ops: &[CommentOp], author: &str) -> std::result::Result<(), String> {
     if ops.is_empty() {
@@ -2181,22 +2176,6 @@ fn model(pkg: &Package, main: &str, linked_only: bool) -> Result<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_from_seconds() {
-        assert_eq!(utc_date(0), "1970-01-01T00:00:00Z");
-        // 闰年的 2 月 29 日、跨年、月末
-        assert_eq!(utc_date(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(utc_date(951_868_799), "2000-02-29T23:59:59Z");
-        assert_eq!(utc_date(951_868_800), "2000-03-01T00:00:00Z");
-        assert_eq!(utc_date(1_709_164_800), "2024-02-29T00:00:00Z");
-        assert_eq!(utc_date(1_709_251_199), "2024-02-29T23:59:59Z");
-        assert_eq!(utc_date(4_107_542_400), "2100-03-01T00:00:00Z"); // 2100 不是闰年
-        assert_eq!(utc_date(1_798_761_599), "2026-12-31T23:59:59Z");
-        assert_eq!(utc_date(1_798_761_600), "2027-01-01T00:00:00Z");
-        assert_eq!(utc_date(1_801_439_999), "2027-01-31T23:59:59Z");
-        assert_eq!(utc_date(1_796_699_045), "2026-12-08T03:04:05Z");
-    }
 
     #[test]
     fn done_is_set_or_added() {
