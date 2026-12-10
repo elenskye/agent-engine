@@ -262,10 +262,11 @@ fn word_sees_comments_after_the_relationship_is_added() {
         .iter()
         .filter(|c| c.para == 1)
         .count();
-    let before = ask_word(&bytes, "none").unwrap();
+    // 拿掉关系的那份 Word 自己打不开（正文里的批注标记指着一个没挂上的部件），正文的字和原样本比
+    let before = ask_word(&samples::build_comments_legacy().write().unwrap(), "none").unwrap();
     let after = ask_word(&out.bytes, "none").unwrap();
     println!(
-        "没有关系的批注：Word 数到 {} → {} 条，「读」数到 {ours} 条",
+        "没有关系的批注：原样本 Word 数到 {} 条，补上关系并加一条后 {} 条，「读」数到 {ours} 条",
         before.comments, after.comments
     );
     assert_eq!(after.comments, ours);

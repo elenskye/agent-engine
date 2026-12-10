@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "engine-cli"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "ctrlc",
  "engine-core",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "engine-core"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "engine-core",
  "log",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "engine-core",
  "engine-pdf",
