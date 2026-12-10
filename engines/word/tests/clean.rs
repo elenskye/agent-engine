@@ -569,5 +569,8 @@ fn hidden_char_and_para_style_cancel_out() {
     assert!(after.iter().any(|p| p == "两个都藏就显示"), "{after:?}");
     assert!(!after.iter().any(|p| p.contains("关掉不算数")), "{after:?}");
     assert!(after.iter().any(|p| p == "看得见的"), "{after:?}");
-    assert!(!after.iter().any(|p| p.contains("字符样式藏的")), "{after:?}");
+    assert!(
+        !after.iter().any(|p| p.contains("字符样式藏的")),
+        "{after:?}"
+    );
 }

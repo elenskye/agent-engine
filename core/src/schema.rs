@@ -222,9 +222,27 @@ pub(crate) fn validate(
     if let Some(values) = schema["enum"].as_array()
         && !values.iter().any(|allowed| equal(allowed, value))
     {
-        return Err(format!("{path} 不是允许的枚举值"));
+        return Err(format!("{path} 不是允许的值，只能是 {}", allowed(values)));
     }
     Ok(())
+}
+
+/// 枚举允许的值，用顿号连起来；超过 12 个只列前 12 个，后面写「等 N 个」
+fn allowed(values: &[Value]) -> String {
+    const SHOWN: usize = 12;
+    let mut out = values
+        .iter()
+        .take(SHOWN)
+        .map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+    if values.len() > SHOWN {
+        out.push_str(&format!(" 等 {} 个", values.len()));
+    }
+    out
 }
 
 fn integer(number: &Number) -> Option<i128> {
@@ -265,5 +283,29 @@ pub(crate) fn equal(left: &Value, right: &Value) -> bool {
                     .all(|(key, value)| right.get(key).is_some_and(|r| equal(value, r)))
         }
         _ => left == right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate;
+    use serde_json::json;
+
+    #[test]
+    fn enum_error_lists_allowed_values() {
+        let schema = json!({ "type": "string", "enum": ["add_caption", "add_cross_ref"] });
+        let e = validate(&schema, &mut json!("caption"), "ops[0].op", false).unwrap_err();
+        assert_eq!(
+            e,
+            "ops[0].op 不是允许的值，只能是 add_caption、add_cross_ref"
+        );
+        let many: Vec<_> = (1..=14).collect();
+        let schema = json!({ "type": "integer", "enum": many });
+        let e = validate(&schema, &mut json!(99), "n", false).unwrap_err();
+        assert_eq!(
+            e,
+            "n 不是允许的值，只能是 1、2、3、4、5、6、7、8、9、10、11、12 等 14 个"
+        );
+        assert!(validate(&schema, &mut json!(3), "n", false).is_ok());
     }
 }
