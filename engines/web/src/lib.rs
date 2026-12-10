@@ -1,4 +1,4 @@
-//! engine-web：Peck、Pith、Pomelo 共用的网页引擎（搜索、抓取、取正文）。设计见 `docs/design.md`。
+//! engine-web：Pith、Pomelo 共用的网页引擎（搜索、抓取、取正文）。设计见 `docs/design.md`。
 //!
 //! - 取正文（`extract`）：网页字节 → 标题、Markdown 正文、分段、链接、元数据；`find` 在里面找字，`focus` 按问题挑段（v0.5）。
 //! - 抓取（`fetch`）：网址 → 字节，跳转、内网、大小、超时的规矩在这里；发请求经 `Transport`（默认 ureq）；

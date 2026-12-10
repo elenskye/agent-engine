@@ -88,7 +88,7 @@ fn slug(name: &str) -> String {
 pub struct Entry {
     /// Unix 秒。
     pub at: u64,
-    /// 哪个 App（Peck、Pith、Pomelo、命令行…）。
+    /// 哪个 App（Pith、Pomelo、命令行…）。
     pub app: String,
     pub service: String,
     pub unit: String,

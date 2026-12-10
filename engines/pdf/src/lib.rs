@@ -1,4 +1,4 @@
-//! engine-pdf：Peck、Pith、Pomelo 共用的 Mac PDF 引擎。
+//! engine-pdf：Pith、Pomelo 共用的 Mac PDF 引擎。
 //!
 //! 设计见 `docs/design.md`，给模型的工具包和接线见 `docs/toolkit.md`。
 

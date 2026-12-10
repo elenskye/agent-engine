@@ -169,7 +169,7 @@ pub struct Options {
     /// 花钱的账本放在哪：默认所有 App 共用的那份；开发版、测试用 `At(底)` 或 `Off`。模拟的传输不记。
     /// 工具包（`tools::toolkit_with_mathpix`）照它定要不要问，`job` 照它记账。
     pub ledger: spend::Ledger,
-    /// 记进账本的 App 名字（Peck、Pith、Pomelo）。
+    /// 记进账本的 App 名字（Pith、Pomelo、命令行…）。
     pub app: String,
     /// 转格式（`convert`）时 Mathpix 报某种格式转不出来，隔多久把这几种再交一次（只一次）；`Duration::ZERO` 不重试。
     pub convert_retry_after: Duration,

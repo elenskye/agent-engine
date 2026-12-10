@@ -4,19 +4,10 @@
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
 //! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
-//! 读的三个工具都收 .docx，也收 .doc、.rtf、.odt（只有文字）和 Pages 文稿（借 Pages 导出成 Word 再读），
-//! 走 `legacy::open`（`docs/decisions/0004`）。`word_create`（v0.3）把 Markdown 或中性文档写成新的 .docx，
-//! `word_edit`（v0.3）润色写回；`word_format`（v0.4）按规范排版，`word_style`（v0.4）改样式和页面；这几个都把新文件
-//! 作附件交回，不写任何文件。`word_check`（v0.4）只检查字数、个数。
-//! `word_math`（v0.5）把公式读成 LaTeX，`word_math_edit`（1.2.0）把 LaTeX 写成 Word 公式。
-//! `word_comment`（1.2.0 第 9 期）加批注、回复、标已解决、删；列批注归 `word_read`。
-//! `word_compare`（1.2.0 第 10 期）对比两份 .docx，不同写成修订（外壳在 `tool_compare.rs`）。
-//! `word_table`（1.2.0 第 11 期）加删行列、改格子、插新表（带表题）、删表（外壳在 `tool_table.rs`）。
-//! `word_note`（1.2.0 第 12 期）加、改、删脚注和尾注（外壳在 `tool_note.rs`）。
-//! `word_ref`（1.2.0 第 12 期）加删题注、书签、交叉引用、超链接（外壳在 `tool_ref.rs`）。
-//! `word_fill`（1.2.0 第 12 期）照模板填：占位、区块、内容控件，或照第 N 段写一串行（外壳在 `tool_fill.rs`）。
-//! `word_pages`（1.2.0 第 13 期）借本机 Word 出页图（外壳在 `tool_pages.rs`）。
-//! `word_update`（1.2.0 第 13 期）借本机 Word 更新目录、页码和域，只把结果搬回原件（外壳在 `tool_update.rs`）。
+//! 读的工具都收 .docx，也收 .doc、.rtf、.odt（只有文字）和 Pages 文稿，走 `legacy::open`（`docs/decisions/0004`）。
+//! 写文件的工具都把新文件作附件交回，不写任何文件，收尾共用 `preview::deliver`。较早的工具的外壳在这个文件里；
+//! `word_clean`、`word_compare`、`word_table`、`word_image`、`word_note`、`word_fill`、`word_ref`、`word_pages`、
+//! `word_update` 的在各自的 `tool_*.rs`。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
