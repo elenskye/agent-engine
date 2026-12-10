@@ -59,6 +59,8 @@ pub(crate) struct Origin {
     /// 结果的 `rejected` 里怎么指它（`op`、`edit` 是下标，`word_revise` 是修订编号）；整次一项的不会被拒
     pub key: usize,
     pub places: Vec<Place>,
+    /// 这一项只动了看不见的地方（字没变）时，补的那一条的 `note`（「换了图片 3」「加了书签「x」」）；空的用默认的说法
+    pub note: String,
 }
 
 impl Origin {
@@ -68,6 +70,7 @@ impl Origin {
             index,
             key: index,
             places,
+            note: String::new(),
         }
     }
 
@@ -259,6 +262,107 @@ pub(crate) fn attribute(items: &mut [Item], origins: &[Origin], skip: &[usize]) 
         } else {
             Vec::new()
         };
+    }
+}
+
+/// 只动了看不见的地方的项（换图、加删书签、只改链接地址这类，对照里一条都没分到）：补一条 `changed`，段是它点着的
+/// 第一段（改之前的），`before` = `after` = 那段的字，`note` 照 [`Origin::note`]；按文档顺序插进去。
+/// 没做的项、整次一项的工具、只点着脚注批注页眉的项不补
+pub(crate) fn unseen(
+    items: &mut Vec<Item>,
+    origins: &[Origin],
+    skip: &[usize],
+    old: &Reading,
+    new: &Reading,
+) {
+    use crate::preview::Kind;
+    let has = |items: &[Item], o: &Origin| {
+        items.iter().any(|it| {
+            (it.op == o.op && it.index == o.index)
+                || it.shared.iter().any(|s| s.op == o.op && s.index == o.index)
+        })
+    };
+    let body = |r: &'_ Reading, n: usize| -> Option<usize> {
+        r.paras.iter().position(|x| {
+            x.para == n
+                && !x.copy
+                && matches!(
+                    x.container,
+                    Container::Body | Container::Table { .. } | Container::TextBox
+                )
+        })
+    };
+    for o in origins {
+        if skip.contains(&o.key) || o.places.contains(&Place::All) || has(items, o) {
+            continue;
+        }
+        let Some(p) = o.places.iter().find_map(|pl| match pl {
+            Place::Body(a, _) | Place::Existing(a, _) | Place::Cell(a, _, _) => Some(*a),
+            Place::After(p) if *p > 0 => Some(*p),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(was) = body(old, p).map(|i| &old.paras[i]) else {
+            continue;
+        };
+        // 新文件里的段号：前面加了几段、删了几段
+        let mut at = p as i64;
+        for it in items.iter().filter(|it| it.spot.group == "body") {
+            match it.kind {
+                Kind::Added => {
+                    if it.spot.range.is_some_and(|(lo, _)| lo < p) {
+                        at += 1;
+                    }
+                }
+                Kind::Deleted => {
+                    if it.old_para.is_some_and(|q| q < p) {
+                        at -= 1;
+                    }
+                }
+                Kind::Changed => {}
+            }
+        }
+        let now = usize::try_from(at)
+            .ok()
+            .and_then(|n| body(new, n))
+            .map(|i| &new.paras[i])
+            .filter(|n| n.text == was.text);
+        let shown = now.unwrap_or(was);
+        let text = crate::preview::clip(&was.text, crate::preview::MAX_CHARS);
+        let item = Item {
+            op: o.op.clone(),
+            index: o.index,
+            follow: false,
+            shared: Vec::new(),
+            kind: Kind::Changed,
+            para: shown.para,
+            old_para: Some(p),
+            container: crate::preview::container_of(shown),
+            label: shown.label.clone(),
+            before: Some(text.clone()),
+            after: Some(text),
+            note: if o.note.is_empty() {
+                "改了看不见的地方，字一样".into()
+            } else {
+                o.note.clone()
+            },
+            spot: Spot {
+                group: "body".into(),
+                body: Some(p),
+                ..Spot::default()
+            },
+        };
+        // 按文档顺序：插在改之前排在它后面的第一条前面
+        let later = |it: &Item| {
+            it.spot.group != "body"
+                || match it.kind {
+                    Kind::Added => it.spot.range.is_some_and(|(lo, _)| lo >= p),
+                    _ => it.old_para.is_some_and(|q| q > p),
+                }
+        };
+        let pos = items.iter().position(later).unwrap_or(items.len());
+        items.insert(pos, item);
     }
 }
 
@@ -527,13 +631,26 @@ fn each<'a, T: 'a>(
     list: &'a [T],
     f: impl Fn(&T, &Document, &Reading) -> (String, Vec<Place>) + 'a,
 ) -> Resolve<'a> {
+    each_noted(list, move |o, doc, r| {
+        let (op, places) = f(o, doc, r);
+        (op, places, String::new())
+    })
+}
+
+/// 同 [`each`]，另说这一项只动看不见的地方时怎么写（[`Origin::note`]）
+fn each_noted<'a, T: 'a>(
+    list: &'a [T],
+    f: impl Fn(&T, &Document, &Reading) -> (String, Vec<Place>, String) + 'a,
+) -> Resolve<'a> {
     Box::new(move |old| {
         list.iter()
             .enumerate()
             .map(|(k, o)| match old {
                 Some((doc, r)) => {
-                    let (op, places) = f(o, doc, r);
-                    Origin::new(op, k, places)
+                    let (op, places, note) = f(o, doc, r);
+                    let mut origin = Origin::new(op, k, places);
+                    origin.note = note;
+                    origin
                 }
                 None => Origin::new(f_name_only(), k, vec![Place::All]),
             })
@@ -658,7 +775,7 @@ pub(crate) fn tables(list: &[crate::table_edit::TableOp]) -> Resolve<'_> {
 /// `word_image`
 pub(crate) fn images(list: &[crate::images::ImageOp]) -> Resolve<'_> {
     use crate::images::OpKind;
-    each(list, |o, doc, r| {
+    each_noted(list, |o, doc, r| {
         let kind = o.op.unwrap_or(OpKind::Delete);
         let places = match (kind, o.index) {
             (OpKind::Insert, _) => o.para.map(para).into_iter().collect(),
@@ -666,7 +783,13 @@ pub(crate) fn images(list: &[crate::images::ImageOp]) -> Resolve<'_> {
             (OpKind::Delete, Some(n)) => image(doc, r, n, o.with_caption != Some(false)),
             _ => Vec::new(),
         };
-        (kind.name().into(), places)
+        let note = match (kind, o.index) {
+            (OpKind::Replace, Some(n)) => format!("换了图片 {n}"),
+            (OpKind::Delete, Some(n)) => format!("删了图片 {n}"),
+            (OpKind::Insert, _) => "插了图片".into(),
+            _ => String::new(),
+        };
+        (kind.name().into(), places, note)
     })
 }
 
@@ -688,7 +811,7 @@ pub(crate) fn notes(list: &[crate::notes::NoteOp]) -> Resolve<'_> {
 /// `word_ref`：补题注是加在表格、图片的上面或下面（照 `refs::plan` 的默认）；别的是那一段
 pub(crate) fn refs(list: &[crate::refs::RefOp]) -> Resolve<'_> {
     use crate::refs::{OpKind, Position};
-    each(list, |o, doc, r| {
+    each_noted(list, |o, doc, r| {
         let kind = o.op.unwrap_or(OpKind::Caption);
         let places = match kind {
             OpKind::Caption => {
@@ -719,7 +842,18 @@ pub(crate) fn refs(list: &[crate::refs::RefOp]) -> Resolve<'_> {
             }
             _ => o.para.map(para).into_iter().collect(),
         };
-        (kind.name().into(), places)
+        let mark = o.bookmark.as_deref().unwrap_or_default();
+        let note = match kind {
+            OpKind::Bookmark => format!("加了书签「{mark}」"),
+            OpKind::DeleteBookmark => format!("去掉了书签「{mark}」"),
+            OpKind::EditLink => format!("改了超链接 {}", o.link.unwrap_or_default()),
+            OpKind::DeleteLink => format!("去掉了超链接 {}", o.link.unwrap_or_default()),
+            OpKind::Link => "加了超链接".into(),
+            OpKind::CrossRef => "插了交叉引用".into(),
+            OpKind::Caption => "加了题注".into(),
+            OpKind::DeleteCaption => "删了题注".into(),
+        };
+        (kind.name().into(), places, note)
     })
 }
 

@@ -714,3 +714,53 @@ fn deleting_a_referenced_caption_warns_where_the_refs_break() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 只动看不见的地方的项（换图、加书签）也有一条：字一样，`note` 说干了什么，按文档顺序（1.2.0 第 16 期）
+#[test]
+fn invisible_changes_get_an_item_too() {
+    let dir = std::env::temp_dir().join(format!("engine-word-unseen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let refs = dir.join("refs.docx");
+    std::fs::write(&refs, engine_word::samples::build_refs().write().unwrap()).unwrap();
+    let refs = refs.to_string_lossy().into_owned();
+    let out = call(
+        "word_ref",
+        json!({ "file": &refs, "check_only": true, "ops": [
+            { "op": "add_link", "para": 25, "starts_with": "结尾", "quote": "结尾", "url": "https://example.com/" },
+            { "op": "add_bookmark", "para": 15, "starts_with": "这里", "bookmark": "结论", "quote": "关键结论" },
+        ] }),
+    )
+    .unwrap();
+    let list = items(&out);
+    let mark: Vec<&Value> = list
+        .iter()
+        .filter(|it| it["op"] == "add_bookmark")
+        .collect();
+    assert_eq!(mark.len(), 1, "{list:#?}");
+    assert_eq!(mark[0]["index"], 1);
+    assert_eq!(mark[0]["kind"], "changed");
+    assert_eq!(mark[0]["para"], 15);
+    assert_eq!(mark[0]["before"], mark[0]["after"]);
+    assert_eq!(mark[0]["before"], "这里有关键结论，后面还有字。");
+    assert_eq!(mark[0]["note"], "加了书签「结论」");
+    assert!(mark[0].get("follow").is_none());
+    // 按文档顺序：第 15 段的在第 25 段的前面
+    let at = |op: &str| list.iter().position(|it| it["op"] == op).unwrap();
+    assert!(at("add_bookmark") < at("add_link"), "{list:#?}");
+    assert!(out.text.contains("加了书签「结论」"), "{}", out.text);
+
+    let out = call(
+        "word_image",
+        json!({ "file": &refs, "check_only": true, "ops": [
+            { "op": "replace", "image": 2, "was": "图 2", "src": "samples/images/wide.png" }
+        ] }),
+    )
+    .unwrap();
+    let list = items(&out);
+    assert_eq!(list.len(), 1, "{list:#?}");
+    assert_eq!(list[0]["op"], "replace");
+    assert_eq!(list[0]["index"], 0);
+    assert_eq!(list[0]["note"], "换了图片 2");
+    assert_eq!(list[0]["before"], list[0]["after"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

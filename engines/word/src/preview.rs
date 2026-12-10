@@ -261,7 +261,7 @@ fn quote(s: &str) -> String {
 }
 
 /// 截到 `max` 个字，截了标「…」
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     if s.chars().nth(max).is_some() {
         out.push('…');
@@ -866,7 +866,7 @@ fn merges(pairs: &[Step], old: &[&Unit], new: &[&Unit], items: &mut [Item]) {
     }
 }
 
-fn container_of(p: &Para) -> Option<Container> {
+pub(crate) fn container_of(p: &Para) -> Option<Container> {
     (p.container != Container::Body).then(|| p.container.clone())
 }
 
@@ -1061,7 +1061,11 @@ pub(crate) fn deliver(
     let mut preview = diff_readings(old_r.as_ref(), &new_r);
     cancel.check()?;
     let origins = resolve(old.zip(old_r.as_ref()));
-    crate::origin::attribute(&mut preview.items, &origins, &crate::origin::skipped(&data));
+    let skip = crate::origin::skipped(&data);
+    crate::origin::attribute(&mut preview.items, &origins, &skip);
+    if let Some(old_r) = old_r.as_ref() {
+        crate::origin::unseen(&mut preview.items, &origins, &skip, old_r, &new_r);
+    }
     preview.put(&mut data);
     let mut text = text;
     if let (Some(old), Some(old_r)) = (old, old_r.as_ref()) {
