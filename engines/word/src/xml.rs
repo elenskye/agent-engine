@@ -215,8 +215,10 @@ fn write_node(n: &Node, out: &mut String) {
     }
 }
 
+/// 转义属性值；XML 1.0 写不进去的字（[`xml_char`]）去掉：工具的参数先拦了，这里给原文件里读出来再写回、App 交来的字兜底
 pub fn escape_attr(v: &str) -> String {
-    v.replace('&', "&amp;")
+    xml_chars(v)
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -270,8 +272,22 @@ pub(crate) fn bad_char(s: &str) -> Option<char> {
     s.chars().find(|c| !xml_char(*c))
 }
 
+/// XML 1.0 写不进去的字（[`xml_char`]）去掉，别的原样
+fn xml_chars(v: &str) -> std::borrow::Cow<'_, str> {
+    if v.chars().all(xml_char) {
+        v.into()
+    } else {
+        v.chars()
+            .filter(|c| xml_char(*c))
+            .collect::<String>()
+            .into()
+    }
+}
+
+/// 转义文字；写不进去的字去掉，同 [`escape_attr`]
 pub fn escape_text(v: &str) -> String {
-    v.replace('&', "&amp;")
+    xml_chars(v)
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
@@ -380,5 +396,28 @@ mod tests {
         assert_eq!(bad_char("a\u{1}b"), Some('\u{1}'));
         assert_eq!(bad_char("a\u{b}"), Some('\u{b}'));
         assert_eq!(bad_char("x\u{fffe}"), Some('\u{fffe}'));
+    }
+
+    /// 转义时去掉写不进去的字（照 Pith 旧排版代码的口径，一个字不差），和参数自查是同一份字符集合
+    #[test]
+    fn escaping_drops_what_xml_does_not_allow() {
+        assert_eq!(
+            escape_text("a\u{1}b\u{8}\u{B}c\td\ne\u{FFFF}<"),
+            "abc\td\ne&lt;"
+        );
+        assert_eq!(escape_attr("x\u{0}\"y"), "x&quot;y");
+        assert_eq!(escape_text("正常的字 & 符号"), "正常的字 &amp; 符号");
+        assert_eq!(escape_text("DEL\u{7f}C1\u{85}\r"), "DEL\u{7f}C1\u{85}\r");
+        assert!(parse(&format!("<w:t>{}</w:t>", escape_text("坏\u{3}字"))).is_ok());
+        // 所有 BMP 里的字：转义去掉的和 bad_char 拦的一样
+        for c in (0u32..=0xFFFF).filter_map(char::from_u32) {
+            let s = c.to_string();
+            assert_eq!(
+                escape_text(&s).is_empty(),
+                bad_char(&s).is_some(),
+                "U+{:04X}",
+                c as u32
+            );
+        }
     }
 }
