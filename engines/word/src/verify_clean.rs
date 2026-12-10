@@ -148,14 +148,16 @@ impl Hide {
                 }
             }
         }
-        if let Some(v) = vanish.or_else(|| self.chain(style)) {
+        if let Some(v) = vanish {
             return v;
         }
-        r.ancestors()
+        // 开关属性：字符样式和段落样式按异或算
+        let para = r
+            .ancestors()
             .skip(1)
             .find(|a| w(a, "p"))
-            .and_then(|p| self.para(p))
-            .unwrap_or(false)
+            .and_then(|p| self.para(p));
+        self.chain(style).unwrap_or(false) ^ para.unwrap_or(false)
     }
 
     /// 这个东西在隐藏的 run 里（往上先碰到 run 而不是段）

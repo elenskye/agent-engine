@@ -538,3 +538,36 @@ fn hidden_paragraph_style_counts_as_hidden() {
     .unwrap_err();
     assert_eq!(e.kind(), "verify_failed", "{e}");
 }
+
+/// 字符样式和段落样式都写隐藏：Word 的开关属性按异或算，两个都开 = 显示，只开一个 = 隐藏；样式里写「关」不改变上一层
+#[test]
+fn hidden_char_and_para_style_cancel_out() {
+    let o = only(|o| o.hidden = true);
+    let mut pkg = samples::build_dirty();
+    let styles = pkg.get_str("word/styles.xml").unwrap().replace(
+        "</w:styles>",
+        &format!(
+            r#"<w:style w:type="paragraph" w:styleId="HiddenPara"><w:name w:val="Hidden Para"/><w:basedOn w:val="{}"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="HiddenChar"><w:name w:val="Hidden Char"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="ShownChar"><w:name w:val="Shown Char"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style></w:styles>"#,
+            samples::sid::NORMAL
+        ),
+    );
+    pkg.set("word/styles.xml", styles.into_bytes());
+    let end = "<w:p><w:r><w:t xml:space=\"preserve\">结束。</w:t></w:r></w:p>";
+    let doc = pkg.get_str("word/document.xml").unwrap();
+    assert!(doc.contains(end));
+    let added = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="HiddenPara"/></w:pPr><w:r><w:rPr><w:rStyle w:val="HiddenChar"/></w:rPr><w:t>两个都藏就显示</w:t></w:r><w:r><w:rPr><w:rStyle w:val="ShownChar"/></w:rPr><w:t>关掉不算数</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t xml:space="preserve">看得见的</w:t></w:r><w:r><w:rPr><w:rStyle w:val="HiddenChar"/></w:rPr><w:t>字符样式藏的</w:t></w:r></w:p>"#,
+    );
+    pkg.set(
+        "word/document.xml",
+        doc.replacen(end, &format!("{added}{end}"), 1).into_bytes(),
+    );
+    let doc = Document::open(&pkg.write().unwrap()).unwrap();
+    let out = run(&doc, &o);
+    let after = plains(&read(&out.bytes));
+    assert!(after.iter().any(|p| p == "两个都藏就显示"), "{after:?}");
+    assert!(!after.iter().any(|p| p.contains("关掉不算数")), "{after:?}");
+    assert!(after.iter().any(|p| p == "看得见的"), "{after:?}");
+    assert!(!after.iter().any(|p| p.contains("字符样式藏的")), "{after:?}");
+}

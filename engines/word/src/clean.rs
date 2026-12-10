@@ -500,8 +500,9 @@ impl HiddenStyles {
         self.lookup(&style)
     }
 
-    /// 这个 run 显示不显示：直接写的 vanish 优先，没写看字符样式，再没写看所在段的段落样式；带 specVanish 的不算
+    /// 这个 run 显示不显示：直接写的 vanish 优先；没写时字符样式和所在段的段落样式按异或算（Word 的开关属性：两个都开 = 显示）；带 specVanish 的不算
     fn run_hidden(&self, r: Node) -> bool {
+        let mut char_style = None;
         if let Some(rpr) = child(r, "rPr") {
             if child(rpr, "specVanish").is_some() {
                 return false;
@@ -509,18 +510,16 @@ impl HiddenStyles {
             if let Some(v) = child(rpr, "vanish") {
                 return patch::on(v);
             }
-            if let Some(v) = child(rpr, "rStyle")
+            char_style = child(rpr, "rStyle")
                 .and_then(patch::wval)
-                .and_then(|s| self.lookup(s))
-            {
-                return v;
-            }
+                .and_then(|s| self.lookup(s));
         }
-        r.ancestors()
+        let para = r
+            .ancestors()
             .skip(1)
             .find(|a| is(a, "p"))
-            .and_then(|p| self.para_hidden(p))
-            .unwrap_or(false)
+            .and_then(|p| self.para_hidden(p));
+        char_style.unwrap_or(false) ^ para.unwrap_or(false)
     }
 
     /// 段落标记只因段落样式隐藏（段落标记上没直接写 vanish、specVanish）
