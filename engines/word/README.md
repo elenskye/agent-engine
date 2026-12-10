@@ -1,6 +1,6 @@
 # engine-word
 
-Word 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）。App 把 .docx 交进来，拿回带编号的正文、找到的位置、生成或改好的新文件；Word 处理只维护这一份，界面、文件权限、业务数据各 App 自己管。
+Word 引擎（Rust 库 + 给 Agent 的工具包，命令行是仓库根的 `engine`）。App 把 .docx 交进来，拿回带编号的正文、找到的位置、生成或改好的新文件；Word 处理只维护这一份，界面、文件权限、业务数据各 App 自己管。
 
 能做的（接口变化见根上的 `CHANGELOG.md`，还没做的见根上的 `ROADMAP.md`）：
 
@@ -10,7 +10,7 @@ Word 引擎（Rust 库 + 给 Agent 的工具包 + 命令行）。App 把 .docx �
 - **批注、修订**：加批注、回复、标已解决、删（`word_comment`）；接受、拒绝修订，按编号、全部、按作者、按段（`word_revise`）；列出都在 `word_read`。
 - **对比、清稿**：两份 .docx 对比，以新稿为底、不同写成修订，另交改动清单（`word_compare`）；交稿前接受或拒绝全部修订、删批注、去隐藏字、清元数据，各项可关（`word_clean`）。
 - **表格、图片**：加删行列、改格子、插新表（默认三线表，可带表题）、删表（`word_table`）；换、插（可带图题）、删图片，列出在 `word_outline`（`word_image`）。新表题、图题写成题注域，插在中间以后引擎重算编号和交叉引用。
-- **排版**：按规范排版（Pith 的排版原样搬来），加目录、编号公式、四线表、表注、脚注分隔线（`word_format`）；改样式和页面（`word_style`）；只检查的项，全文字数和 Word 一字不差（`word_check`）。所有写工具改文件前都用另一个解析器独立核对，都能 `check_only` 先预览、交回逐段前后对照（`data.items`，能对回请求里哪一项）。
+- **排版**：按规范排版（Pith 的排版原样搬来），加目录、编号公式、四线表、表注、脚注分隔线（`word_format`）；改样式和页面（`word_style`）；数数：全文字数（和 Word 一字不差）、摘要字数、各种条数（`word_check`；查格式用 `word_format` 的 `check_only`）。所有写工具改文件前都用另一个解析器独立核对，都能 `check_only` 先预览、交回逐段前后对照（`data.items`，能对回请求里哪一项）。
 - **公式**：读成 LaTeX（`word_math`，`word_read` 的段说明里也带），MathType 这类嵌入对象列出来；LaTeX 写成 Word 公式（`word_math_edit`：独立、行内、带编号的插入（编号是 Word 自己的写法，在公式里、靠右），替换、删、改编号；`word_create` 的 Markdown 里 `$…$`、`$$…$$` 写成真公式），写进去的读回来比过。
 - **脚注、尾注**：在某段某几个字后面加，整条换字，连正文里的引用删；没有脚注部件、样式就补上，结果给 Word 显示的号（`word_note`）。
 - **题注、书签、交叉引用、超链接**：给已有的表格、图片补题注、删题注，加删书签，插指向题注、书签、脚注的交叉引用（照 Word 的隐藏书签 + `REF` / `NOTEREF`，插完重算），加改删超链接；列出在 `word_outline`（`word_ref`）。
@@ -24,7 +24,7 @@ Word 插件和引文留在 Pith。设计见 `docs/design.md`，接线见 `docs/t
 
 ```toml
 [dependencies]
-engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
+engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
 ```
 
 ## 开发

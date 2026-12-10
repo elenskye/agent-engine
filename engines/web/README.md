@@ -6,7 +6,7 @@
 
 - **取正文**：网页字节 → Markdown 正文（表格、链接、代码块、公式的 TeX 不丢）、标题作者日期站名、编码识别（GBK、Big5、Shift_JIS 不乱码）、类型判断（PDF、图片、Office 认出来交回 App）；抽正文和全部文字两种模式；每段带位置（「〈小标题〉第 3 段」）和按内容算的稳定编号（和 engine-txt 同一套）。
 - **站点规则**：文献页的题名、作者、刊名卷期、DOI、PDF 网址（arXiv、PLOS、AEA、Nature 另去噪声）；维基百科、GitHub（README、代码、issue、PR）、公众号；文中的图；多页文章合成一篇；认出挡程序的验证页。
-- **抓取**：自己跟同一个网站里的跳转（跳转里网站设的 cookie 只在这一次里带），超时、大小上限，默认不抓本机和内网（钉住检查过的地址）；App 持有的缓存；网页太薄时换网站给的 Markdown 版，还薄就在本机离屏用 WebKit 渲染（Mac 上，feature `render`）。
+- **抓取**：自己跟同一个网站里的跳转（跳转里网站设的 cookie 只在这一次里带），超时、大小上限，默认不抓本机和内网（钉住检查过的地址），超过上限的原件报 `file_too_large`、不交半截；缓存和站点间隔 App 自己持有，`engine` 命令用磁盘上的、跨调用有效；网页太薄时换网站给的 Markdown 版，还薄就在本机离屏用 WebKit 渲染（Mac 上，feature `render`）。
 - **网址的规矩**：模型只能取对话里出现过的网址，守 robots.txt；App 的允许 / 禁止名单。
 - **Tavily**：搜索、取页、爬站、站内地图，本地报价、按 Tavily 报的点数记进共用账本，过了门槛才问。
 - **给 Agent 的工具包**：`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map`。一份工具清单出 Rust 接口、App 里的工具和命令行（格式来自 engine-core）；`focus` 按问题挑段（本机，免费），`urls` 一次几个网址，`via: auto` 本机 → Tavily → App 的后备。
@@ -17,7 +17,7 @@
 
 ```toml
 [dependencies]
-engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0" }
+engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
 ```
 
 升级改 tag，回退改回上一个 tag。每版接口变化见根上的 `CHANGELOG.md`。

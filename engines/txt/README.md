@@ -5,7 +5,7 @@
 ## 能做什么
 
 ```rust
-use engine_txt::{Options, Span, READ_CHARS};
+use engine_txt::Options;
 
 let doc = engine_txt::open("国富论.epub", &Options::default())?;
 doc.meta.page_source;         // 纸书页码从哪来：EPUB 3 的 page-list、ncx 的 pageList……
@@ -13,7 +13,9 @@ doc.outline;                  // 目录树
 for unit in &doc.units {
     println!("{}：{}", unit.loc.label(), unit.text);   // Book One › CHAPTER I，第 3 段，第 102 页：……
 }
-let e = doc.read(Some(&Span::pages("110-115")?), READ_CHARS)?;   // 读几页；e.next 是接着读的范围
+for chunk in doc.chunks(1500) {   // 切成每块不超过 1500 字的块（知识库分段用）
+    println!("{}", chunk.label());
+}
 let note = engine_txt::open("夜航西飞读后.md", &Options::default())?;
 note.meta.tags;               // ["读书", "读书/小说"]
 note.units[2].links;          // 柚子链接、嵌入、链接、图片
@@ -36,10 +38,10 @@ engine call txt_find '{"file":"国富论.epub","query":"pin-maker","pages":"102"
 
 ```toml
 [dependencies]
-engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0" }
+engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
 ```
 
-升级改 tag，回退改回上一个 tag。要 Rust 1.88 以上。
+升级改 tag，回退改回上一个 tag。按页、按章读一段对外经 `txt_read`（`engine_txt::tools`）。
 
 ## 开发
 

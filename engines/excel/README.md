@@ -1,6 +1,6 @@
 # engine-excel
 
-表格引擎（Rust 库 + 给 Agent 的工具包 + 命令行）。App 把 Excel 或 CSV 交进来，拿回带单元格地址的值和公式、查到的行、找到的位置、改好或新建的文件；表格处理只维护这一份，界面、确认卡片、文件权限、业务数据各 App 自己管。
+表格引擎（Rust 库 + 给 Agent 的工具包，命令行是仓库根的 `engine`）。App 把 Excel 或 CSV 交进来，拿回带单元格地址的值和公式、查到的行、找到的位置、改好或新建的文件；表格处理只维护这一份，界面、确认卡片、文件权限、业务数据各 App 自己管。
 
 ## 能做的
 
@@ -26,7 +26,7 @@
 
 ```toml
 [dependencies]
-engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
+engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
 ```
 
 工具包怎么接、能覆盖什么、两家怎么接见 `docs/toolkit.md`；结果的字段见清单的 `result_schema`（`engine describe`）。

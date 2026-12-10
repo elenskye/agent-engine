@@ -6,14 +6,14 @@
 
 | 包 | 目录 | 做什么 | 工具 |
 | --- | --- | --- | --- |
-| engine-core | `core/` | 共用小库：工具清单的格式和调用、命令行骨架、find 的归一化、取消、花钱的规矩和账本、文字编码识别、段落的稳定编号、清理 | — |
+| engine-core | `core/` | 共用小库：工具清单的格式和调用（短说明、长说明）、`engine` 命令的接线、find 的归一化和正则、取消、花钱的规矩和账本、文字编码识别、段落的稳定编号、起帮手进程、借本机 Office 的槽位、清理 | — |
 | engine-pdf | `engines/pdf/` | 打开、取字、页图、本机 OCR、Mathpix、页面与结构、标注、表单、密码、可搜索扫描件、移动删除文字图片、涂黑（只在 Mac 上） | `pdf_*` |
-| engine-web | `engines/web/` | 搜索（Tavily）、抓取、取正文、离屏渲染脚本页 | `web_*` |
+| engine-web | `engines/web/` | 搜索（Tavily）、抓取（跨调用的缓存和站点间隔）、取正文、离屏渲染脚本页 | `web_*` |
 | engine-word | `engines/word/` | 读、找、生成、润色写回（可写成修订）、批注修订、对比清稿、表格图片、题注交叉引用脚注、照模板填、公式读写、排版；借本机 Word 出页图、更新目录和域 | `word_*` |
 | engine-txt | `engines/txt/` | txt（猜编码）、Markdown、EPUB、RTF、字幕；改几处字（`txt_edit`，照原编码写回）、正则找 | `txt_*` |
-| engine-excel | `engines/excel/` | 读、查、找表格；编辑 .xlsx、.xlsm 和 CSV/TSV，新建 .xlsx；借本机 Excel 算公式、出页图 | `excel_*` |
+| engine-excel | `engines/excel/` | 读、查、找；编辑 .xlsx、.xlsm、CSV、TSV（格子、行列、格式、条件格式、数据验证、筛选排序、工作表、图表、表格对象、透视表、图片），新建 .xlsx；借本机 Excel 算公式、出页图 | `excel_*` |
 
-各引擎能做什么、位置怎么写见它的 `README.md`；正在做的版本在 `ROADMAP.md`，以后的在 `docs/plans/`。
+各引擎能做什么、位置怎么写见它的 `README.md`；各版改了什么在 `CHANGELOG.md`，以后的计划在 `ROADMAP.md`、`docs/plans/`。
 
 ## 怎么引用
 
@@ -21,9 +21,11 @@
 
 ```toml
 [dependencies]
-engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1", features = ["pdfium"] }
-engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1", features = ["render"] }
-engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
+engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0", features = ["pdfium"] }
+engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0", features = ["render"] }
+engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
+engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
+engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.0" }
 ```
 
 Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调；调用方要交什么见各引擎的 `docs/toolkit.md`。
