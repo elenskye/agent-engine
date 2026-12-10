@@ -43,7 +43,7 @@
 
 - **拒未知字段**（`src/op_fields.rs`）：各写工具的 `ops` 每项只收这种 op 用得上的字段；多写的、写错名字的、别的 op 才用的报 `bad_args`，说对的写法（如「replace 不收 caption：图题只在 insert 时写，已有的图补题注用 word_ref」）。清单填进去的默认值不算多写。
 - **`was` 核对**：`word_table` 除 `create` 外各项可写 `was`（表题或第一行某格的开头），`delete` 必写；`word_image` 的 `replace`、`delete` 可写（图题或替代文字的开头）。对不上拒绝并说现在是什么。`word_outline` 的表格行带上表题，方便对上用户说的「表 2」。
-- **`items` 带 `op`、`index`、`follow`**（`src/origin.rs`）：属于请求里哪一项、那一项的下标（从 0 起），跟着变的标 `follow: true`、挂在文档里前一条点名的项上。条目按文档顺序；字没变的改动（换图、只改格式）没有条目。细则见 `docs/design.md` §12.7、`docs/toolkit.md`「确认卡片」。
+- **`items` 带 `op`、`index`、`follow`**（`src/origin.rs`）：属于请求里哪一项、那一项的下标（从 0 起），跟着变的标 `follow: true`、挂在文档里前一条点名的项上。条目按文档顺序；字没变的改动（换图、只改格式）第 15 期没有条目，第 16 期补了（`before`、`after` 一样，`note` 写干了什么）。细则见 `docs/design.md` §12.7、`docs/toolkit.md`「确认卡片」。
 - **几项共有的条 `shared`**：同一张表、同一段上的几项各说到真正动的地方（改格子是那几格、加行是哪一行后面），各认各的条；真分不开的（同一段里一条修订接受一条拒绝、同一段换两个公式）标 `shared: [{op, index}…]`，卡片上一起勾、一起去。Pomelo 接卡片时发现「同一张表给两项，条目都标成第一项」才补的；两家的卡片都照它做了（Pomelo `drafts::link_units`，Pith `chat/opened.rs` 的 `narrow`）。
 - **取消**：早期的十个写入入口各多一个 `*_cancellable`，原入口转调、签名不变；工具都走带取消的。
 - **代码清理**：删死代码和 37 处过期的 `allow(dead_code)`；XML 转义、节点小函数（新 `src/dom.rs`）、`find_nth`、关系路径、新图 id、测试助手各并成一份；`equations.rs`、`table_notes.rs` 改名 `equation_numbers.rs`、`table_note_style.rs`。行为只变一处：`word_image`、`word_note`、`word_ref` 的文字参数不再拒绝 U+007F–U+009F（和 `word_edit`、`word_comment` 同一个口径）。没做（改动面大）：`verify_*` 按模块搬成目录、「全部接受 / 拒绝」三套看法并一套、样本生成器去重、工具入口从 `tools.rs` 搬开。
@@ -72,5 +72,5 @@
 - **`word_check` 不改名**：叫 `word_count` 更清楚，但它是 1.0.0 前就有的旧工具、Pith 排版在用，改名是破坏性的；这期只改说明。
 - **`word_compare` 的 `items` 是例外**：它是改动清单本身，不封顶、没有 `items_more`，`kind` 多 `format`、`unmarked`。大文档上可能几千条；要统一得加封顶。
 - **Excel `0018` 末尾的两个接口缺口**（清单里给改文件的工具一个统一标记；图片像 `file` 一样按名字走调用方的清单）：这期没做，Word 同样没有。
-- **还没修的已知问题**：`word_math_edit` 新公式的编号是字、不进 `SEQ` 计数，和 `SEQ` 编号的混着会重号（只提醒）；段落样式带隐藏、整段删不了的段落标记只提醒；字符样式和段落样式都写隐藏（异或）没处理；旧 op 名说不出新名字；只动看不见的地方的项（换图、只改格式）没有 `items` 条目；删掉被交叉引用的图题、表题后指着它的引用显示「错误!未定义书签」，引擎不改引用，各工具的提醒不全；同一批里先 `add_caption` 再交叉引用它会报找不到（要分两次调）。
+- **还没修的已知问题**：`word_math_edit` 新公式的编号是字、不进 `SEQ` 计数，和 `SEQ` 编号的混着会重号（只提醒）；段落样式带隐藏、整段删不了的段落标记只提醒；同一批里先 `add_caption` 再交叉引用它仍要分两次调（报错说清了）。**第 16 期修了**原来列在这里的四条：清稿按 Word 的异或算隐藏；枚举报错列出允许的值（旧 op 名看得到新名字）；看不见的改动也出 `items` 条目；删掉还被引用的书签时所有写工具统一提醒。
 - 设计层面还没定的（公式编号写成域、对比的格式差别写成修订、`word_update` 搬不了的几样）见 `docs/design.md` §11。

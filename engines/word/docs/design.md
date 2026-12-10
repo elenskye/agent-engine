@@ -297,7 +297,7 @@ Look   = fonts、colors、size_pt、line、title_align、page（纸张、横向�
 1.2.0 第 10 期，细则见 `decisions/0019`；`op`、`index`、`follow` 是第 15 期加的（`decisions/0031`，`src/origin.rs`）。
 
 - **每个写工具都给**：改之前和新文件各整份读一遍，按容器分组、对齐，每个变了的段一条 `preview::Item`（`kind`：changed / added / deleted；`para`、`old_para`、`container`、`label`、`before`、`after`、`note`）。`data.items` 最多 200 条（多了 `items_more`），文字末尾「逐段对照」列前 20 条。样式的定义、页面、字体字号这类不在段里的格式不在对照里。
-- **属于请求里哪一项**：每条带 `op`、`index`（那一项的 op 和下标；整次一项的工具是固定的词、0），跟着变的（重算的题注编号、交叉引用、脚注号）`follow: true`，挂在文档里前一条点名的项上。每项说成改之前文档里的几处（正文第几段到第几段、某条脚注或批注、某种页眉页脚），每条按它在改之前文档里的位置对给第一个点着它的项。条目按文档顺序；字没变的改动（换图、只改格式）没有条目。App 怎么用见 `docs/toolkit.md`「确认卡片」。
+- **属于请求里哪一项**：每条带 `op`、`index`（那一项的 op 和下标；整次一项的工具是固定的词、0），跟着变的（重算的题注编号、交叉引用、脚注号）`follow: true`，挂在文档里前一条点名的项上。每项说成改之前文档里的几处（正文第几段到第几段、某条脚注或批注、某种页眉页脚），每条按它在改之前文档里的位置对给第一个点着它的项。条目按文档顺序；字没变的改动（换图、加删书签、只改格式这类）也有一条：`before`、`after` 一样，`note` 写它干了什么（「换了图片 2」「加了书签「x」」）。App 怎么用见 `docs/toolkit.md`「确认卡片」。
 - **收尾都走 `preview::deliver`**；`word_compare` 例外：它的 `items` 是改动清单本身，不封顶、没有 `items_more`，`kind` 多 `format`、`unmarked`，`op` 是 `compare`。
 - **`check_only: true`**：照样生成、照样核对（不过照样报 `verify_failed`），不交文件；`data` 没有 `bytes`、有 `check_only: true`，文字开头「只预览「x.docx」，没交文件：」。
 

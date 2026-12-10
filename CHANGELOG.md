@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 1.2.0 <!-- 日期：主会话补 -->
+## 1.2.0（2026-12-10）
 
 Excel、Word 完全体。Excel 借本机 Excel 算公式的值、出页图，补齐条件格式、数据验证、筛选排序、备注、超链接、名称、表格对象、透视表、组合图和图片；Word 能写公式、批注和修订、对比和清稿、改表格和图片、照模板填、加脚注题注书签交叉引用，引擎自己重算编号，借本机 Word 更新目录页码、出页图；Pith、Pomelo 改 Excel、Word 都换成引擎的工具。工具 44 → 61。范围见 `docs/decisions/0001-v1.2.0-scope.md`，分 16 期做，下面按期记；两家要改什么见本节末尾「App 升级要改什么」。
 
@@ -220,7 +220,20 @@ Excel、Word 完全体。Excel 借本机 Excel 算公式的值、出页图，补
 - **代码清理**（行为不变，除下面一条）：删死代码和过期的 `allow(dead_code)`；XML 转义、节点小函数、`find_nth`、关系路径、新图 id 各并成一份（新模块 `dom`）；`equations.rs` 改名 `equation_numbers.rs`，`table_notes.rs` 改名 `table_note_style.rs`。**变了的**：`word_image`、`word_note`、`word_ref` 的文字参数不再拒绝 U+007F–U+009F（和 `word_edit`、`word_comment` 同一个口径）。
 - **文档**：`engines/word/docs/toolkit.md` 重写（只写接线要知道的），`design.md` §12 定稿、排版遗留并进 §6.1，SKILL 补「X N 从哪拿」的表。
 
-<!-- 第 16 期：主会话补 -->
+#### 第 16 期：发版前的收尾、Pith 排版迁到引擎、Pomelo 改成直接改
+
+站主定（2026-12-10）：Pomelo 的把关改成 Pith 的模式，没开着的文档柚子直接改、留一键撤销。Pith 界面上的排版 Agent 从自己的 `docx-engine` 换成 `engine-word`（39 份输入新旧逐字节一样），旧排版代码删掉。引擎这一侧是发版前修的几条：
+
+- **报错列出允许的值**（core，所有引擎）：参数不是枚举里的值时说「ops[0].op 不是允许的值，只能是 add_caption、add_cross_ref…」（超过 12 个列前 12 个加「等 N 个」），原来只说「不是允许的枚举值」。写旧的 op 名能看到新名字。
+- **`word_clean` 的隐藏按 Word 的开关属性算**：字符样式和段落样式都写隐藏 = 显示（原来当成隐藏、删掉了看得见的字）；样式里写「不隐藏」不改变上一层；直接写在字上的仍优先。
+- **删掉还被引用的书签时统一提醒**：所有写工具收尾时比一遍，正文里还有 `REF`、`PAGEREF`、`NOTEREF` 指着这次删掉的书签的，说是哪几段、原来是哪段的字；域重算的那句提醒补了「用 word_edit 改掉或删掉」。
+- **`word_ref`**：同一批里先 `add_caption` 再 `add_cross_ref` 引用它，报错说清要分两次调。
+- **`data.items` 也列字没变的改动**：换图、加删书签、只改链接地址这类，各出一条（`kind: changed`，`before`、`after` 一样，`note` 写干了什么：「换了图片 2」「加了书签「x」」），确认卡片上这一项看得见了。
+- **`xml::escape_text` / `escape_attr` 去掉 XML 写不进去的控制字符**（给原文件读出来再写回、App 交来的字兜底；工具对参数照旧是拒绝，两处字符集合是同一份）。
+- **`excel_format`**：条件格式指着样式表里不存在的 `dxfId` 的文件，加条件格式时先补空的 `<dxf/>`（原来核对拦下报 `verify_failed`）。
+- 核实不成立的一条已知问题：新建透视表时新工作表会进 `docProps/app.xml`（加了断言）。
+- 删了没人用的 `engine_word::comments::utc_date`；过期的模块注释改成现状；`THIRD_PARTY.md` 和清单对齐。
+- **文档**：本文件「1.2.0」整理成发版说明；各 README、ROADMAP、各引擎的设计稿和接线说明去掉过期的版本说法。
 
 ### App 升级要改什么
 
@@ -253,6 +266,7 @@ Excel、Word 完全体。Excel 借本机 Excel 算公式的值、出页图，补
 - **第 13 期**：新模块 `pages`、`update`；`Error` 多 `Word(office::Error)`（`word_busy`、`word_stuck`、`word_failed`）。`word_pages`、`word_update` 一调就在用户屏幕后台开 Word：测试、模拟模式里不想开的，开 feature `samples`、启动时调 `pages::use_for_tools(Box::new(pages::Fake::word(n)))` 和 `update::use_fake_word(true)`，或者不给这两个工具（`engines/word/docs/toolkit.md`「借本机 Word」）。
 - **第 14 期**：规范多可选字段 `structure.four_line_rule_pt`、`footnote_separator.continuation`、`abstract_zh_chars_method`（`tools/schemas/format-spec.json` 跟着改）。Rust 结构体 `StructReport` 多 `equations_words`、`equations_leader`、`equations_native`、`more_tocs`、`footnote_continuation`、`four_line_rule_pt`，`toc::TocReport` 多 `converted`、`section_breaks`，`numbered_headings` 现在是「写了编号的条目数」；按 JSON 读报告的，键名是 `equationsWords`、`equationsLeader`、`equationsNative`、`moreTocs`、`footnoteContinuation`、`fourLineRulePt`、`converted`、`sectionBreaks`、`numberedHeadings`。**行为变了**（规范没写新字段也生效）：目录条目写上标题的自动编号（原来要 Word 更新域后才有），有带编号标题的目录排出来和 docx-engine 不再逐字节一样，Pith 迁移排版（第 16 期）对照时要预期到；`\f`、`\b` 目录原来照 `\o` 排，现在不动；简单域的目录换成复杂域；挑条目时 `\o` 不带 `\u` 也收基于标题 N 的样式、`\u` 不收大纲级别 9 的段、目录域首尾段里的标题不再漏、只放分节符的空段不编号；几个目录都更新，「只更新了第一个」的提示去掉。规范写了 `footnote_separator` 的，接续分隔线也跟着改，不想改写 `continuation: false`。
 - **第 15 期**：Word 写工具的参数是 1.2.0 新工具里定下的叫法（见第 15 期「参数」），1.1.1 里没有这些工具，两家的代码里没写死；自己拼 JSON 的照清单写，`ops` 多写字段会报 `bad_args`。确认卡片用 `items` 的 `op`、`index`、`follow`（`engines/word/docs/toolkit.md`「确认卡片」）；`rejected`、`changed` 里的 `op` 仍是下标。作者名覆盖 `word_edit`、`word_comment`、`word_compare` 的 `author`，`word_revise` 的 `only_author` 不覆盖。按 hint 原文认 `ppt_read` 的跟着改。编进去调、又要能取消的改调 `*_cancellable`（原入口照旧能用）。
+- **第 16 期**：按报错原文认「不是允许的枚举值」的改成认「不是允许的值」；`data.items` 里会有 `before`、`after` 一样的条（字没变的改动），确认卡片照常当一项显示（两家已经是这样）。`engine_word::comments::utc_date` 删了（两家没用）。自己先过滤控制字符再调 `xml::escape_*` 的可以不过滤了（Pith 的 `pith-word`）。
 
 ## 1.1.1（2026-12-06）
 
