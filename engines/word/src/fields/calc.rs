@@ -808,7 +808,9 @@ fn reference_now(
         };
         return Calc::Value(
             text.to_string(),
-            Some(format!("{word} 指的书签「{name}」不在了")),
+            Some(format!(
+                "{word} 指的书签「{name}」不在了：用 word_edit 改掉或删掉"
+            )),
         );
     };
     let Some(end) = bm.end else {

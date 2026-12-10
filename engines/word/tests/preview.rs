@@ -663,3 +663,54 @@ fn items_name_the_request_item_they_come_from() {
             .all(|it| it["op"] == "create" && it["index"] == 0 && it.get("follow").is_none())
     );
 }
+
+/// 删了被交叉引用的题注：提醒说清用 word_edit 改掉或删掉（1.2.0 第 16 期；word_edit 本身不删带书签的段）
+#[test]
+fn deleting_a_referenced_caption_warns_where_the_refs_break() {
+    let dir = std::env::temp_dir().join(format!("engine-word-lost-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let refs = dir.join("refs.docx");
+    std::fs::write(&refs, engine_word::samples::build_refs().write().unwrap()).unwrap();
+    let refs = refs.to_string_lossy().into_owned();
+    // word_edit 不删带书签的段（题注的「_Ref…」在里面）
+    let e = call(
+        "word_edit",
+        json!({ "file": &refs, "check_only": true, "edits": [
+            { "para": 4, "starts_with": "图 1", "text": "" },
+        ] }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "not_editable", "{}", e.message);
+    // word_table 删带表题的表：先给「表 1」加交叉引用，再删表格 1
+    let out = call(
+        "word_ref",
+        json!({ "file": &refs, "name": "cited.docx", "ops": [
+            { "op": "add_cross_ref", "para": 25, "starts_with": "结尾", "to": { "caption": "表 1" } },
+        ] }),
+    )
+    .unwrap();
+    let cited = dir.join("cited.docx");
+    match &out.attachments[0].content {
+        engine_core::call::AttachmentContent::Bytes(b) => std::fs::write(&cited, b).unwrap(),
+        _ => panic!("附件不是字节"),
+    }
+    let out = call(
+        "word_table",
+        json!({ "file": cited.to_string_lossy(), "check_only": true, "ops": [
+            { "op": "delete", "table": 1, "was": "表 1" },
+        ] }),
+    )
+    .unwrap();
+    let warnings: Vec<&str> = out.data["warnings"]
+        .as_array()
+        .map(|l| l.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("_Ref") && w.contains("word_edit")),
+        "{warnings:?}\n{}",
+        out.text
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

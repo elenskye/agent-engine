@@ -37,6 +37,7 @@ use crate::package::Package;
 use crate::read::{Parts, ReadOptions, View};
 use crate::{Error, Result};
 
+pub(crate) use calc::tokens;
 use calc::{Calc, Inputs};
 use scan::StoryKind;
 

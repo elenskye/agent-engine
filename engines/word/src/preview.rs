@@ -1056,14 +1056,23 @@ pub(crate) fn deliver(
         .map(read_all)
         .transpose()
         .map_err(crate::tools::tool_error)?;
-    let new_r = Document::open(&bytes)
-        .and_then(|d| read_all(&d))
-        .map_err(crate::tools::tool_error)?;
+    let new_doc = Document::open(&bytes).map_err(crate::tools::tool_error)?;
+    let new_r = read_all(&new_doc).map_err(crate::tools::tool_error)?;
     let mut preview = diff_readings(old_r.as_ref(), &new_r);
     cancel.check()?;
     let origins = resolve(old.zip(old_r.as_ref()));
     crate::origin::attribute(&mut preview.items, &origins, &crate::origin::skipped(&data));
     preview.put(&mut data);
+    let mut text = text;
+    if let (Some(old), Some(old_r)) = (old, old_r.as_ref()) {
+        for w in lost_targets(old, old_r, &new_doc, &data) {
+            text.push_str(&format!("\n提醒：{w}"));
+            match data.get_mut("warnings").and_then(Value::as_array_mut) {
+                Some(list) => list.push(json!(w)),
+                None => data["warnings"] = json!([w]),
+            }
+        }
+    }
     let mut text = text + &preview.section();
     if !check_only {
         data["bytes"] = json!(bytes.len());
@@ -1105,6 +1114,104 @@ pub(crate) fn deliver(
     })
 }
 
+/// 正文里每个书签名（小写）在第几段（下标从 0 起）
+fn body_marks(doc: &Document) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    let main = doc.main_part().to_string();
+    let Ok(src) = doc.package().get_str(&main) else {
+        return out;
+    };
+    let Ok(tree) = crate::outline::parse(&src) else {
+        return out;
+    };
+    for (i, p) in crate::patch::body_paras(&tree).into_iter().enumerate() {
+        for b in p
+            .descendants()
+            .filter(|n| crate::dom::is(n, "bookmarkStart"))
+        {
+            if let Some(name) = b.attribute((crate::NS_W, "name")) {
+                out.entry(name.to_lowercase()).or_insert(i);
+            }
+        }
+    }
+    out
+}
+
+/// 这次删掉了正文里的书签、新文件正文里还有 `REF`/`PAGEREF`/`NOTEREF` 指着它的：每个书签一句提醒。
+/// 工具自己已经提醒过的（提醒里有「未定义书签」，或写了这个书签名）不再说
+fn lost_targets(old: &Document, old_r: &Reading, new: &Document, data: &Value) -> Vec<String> {
+    let said: Vec<&str> = data["warnings"]
+        .as_array()
+        .map(|l| l.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if said.iter().any(|w| w.contains("未定义书签")) {
+        return Vec::new();
+    }
+    let before = body_marks(old);
+    if before.is_empty() {
+        return Vec::new();
+    }
+    let after = body_marks(new);
+    let main = new.main_part().to_string();
+    let Ok(src) = new.package().get_str(&main) else {
+        return Vec::new();
+    };
+    let Ok(tree) = crate::outline::parse(&src) else {
+        return Vec::new();
+    };
+    // 书签名（小写）→（原来在第几段，现在指着它的段）
+    let mut lost: Vec<(String, usize, Vec<usize>)> = Vec::new();
+    for (i, p) in crate::patch::body_paras(&tree).into_iter().enumerate() {
+        for code in crate::fields::codes_in(p) {
+            let tokens = crate::fields::tokens(&code);
+            let word = tokens.first().map(|t| t.text.to_uppercase());
+            if !matches!(word.as_deref(), Some("REF" | "PAGEREF" | "NOTEREF")) {
+                continue;
+            }
+            let Some(name) = tokens.iter().skip(1).find(|t| !t.switch) else {
+                continue;
+            };
+            let key = name.text.to_lowercase();
+            let Some(&was) = before.get(&key) else {
+                continue;
+            };
+            if after.contains_key(&key)
+                || said
+                    .iter()
+                    .any(|w| w.contains(&format!("「{}」", name.text)))
+            {
+                continue;
+            }
+            match lost.iter_mut().find(|l| l.0 == key) {
+                Some(l) => {
+                    if !l.2.contains(&(i + 1)) {
+                        l.2.push(i + 1);
+                    }
+                }
+                None => lost.push((key, was, vec![i + 1])),
+            }
+        }
+    }
+    lost.into_iter()
+        .map(|(_, was, at)| {
+            let what = old_r
+                .paras
+                .get(was)
+                .map(|p| crate::outline::snippet(&p.plain, 20))
+                .unwrap_or_default();
+            let at = at
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("、");
+            format!(
+                "第 {at} 段的交叉引用指着的「{what}」（原第 {} 段）已经删了，现在显示「错误!未定义书签。」：用 word_edit 改掉或删掉",
+                was + 1
+            )
+        })
+        .collect()
+}
+
 /// `check_only` 参数
 pub(crate) fn check_only(args: &Value) -> bool {
     args["check_only"].as_bool().unwrap_or(false)
@@ -1113,6 +1220,36 @@ pub(crate) fn check_only(args: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 新文件里书签「_Ref300」没了、第 5 段的 REF 还指着它：说第 5 段、原来那段的字；工具提醒过的不重说
+    #[cfg(feature = "samples")]
+    #[test]
+    fn lost_bookmarks_are_named_once() {
+        let mut pkg = crate::samples::build_refs();
+        let old = Document::open(&pkg.write().unwrap()).unwrap();
+        let x = pkg.get_str("word/document.xml").unwrap();
+        let start = r#"<w:bookmarkStart w:id="300" w:name="_Ref300"/>"#;
+        assert!(x.contains(start));
+        pkg.set(
+            "word/document.xml",
+            x.replace(start, "")
+                .replace(r#"<w:bookmarkEnd w:id="300"/>"#, "")
+                .into_bytes(),
+        );
+        let new = Document::open(&pkg.write().unwrap()).unwrap();
+        let old_r = read_all(&old).unwrap();
+        let w = lost_targets(&old, &old_r, &new, &json!({}));
+        assert_eq!(
+            w,
+            [
+                "第 5 段的交叉引用指着的「图 1 系统结构」（原第 4 段）已经删了，现在显示「错误!未定义书签。」：用 word_edit 改掉或删掉"
+            ]
+        );
+        let said =
+            json!({ "warnings": ["REF 指的书签「_Ref300」不在了：用 word_edit 改掉或删掉"] });
+        assert!(lost_targets(&old, &old_r, &new, &said).is_empty());
+        assert!(lost_targets(&old, &old_r, &old, &json!({})).is_empty());
+    }
 
     #[test]
     fn lcs_and_greedy_agree_on_small_edits() {
