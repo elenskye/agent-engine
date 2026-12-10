@@ -1,8 +1,17 @@
 # CHANGELOG
 
-## 1.2.0（开发中，没发版）
+## 1.2.0 <!-- 日期：主会话补 -->
 
-Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理成正式的一节；下面按期记。
+Excel、Word 完全体。Excel 借本机 Excel 算公式的值、出页图，补齐条件格式、数据验证、筛选排序、备注、超链接、名称、表格对象、透视表、组合图和图片；Word 能写公式、批注和修订、对比和清稿、改表格和图片、照模板填、加脚注题注书签交叉引用，引擎自己重算编号，借本机 Word 更新目录页码、出页图；Pith、Pomelo 改 Excel、Word 都换成引擎的工具。工具 44 → 61。范围见 `docs/decisions/0001-v1.2.0-scope.md`，分 16 期做，下面按期记；两家要改什么见本节末尾「App 升级要改什么」。
+
+| 包 | 工具数 | 加了什么 | 删掉、改名的公开项 |
+| --- | --- | --- | --- |
+| engine-core | — | 清单分短说明、长说明（`details`），每个工具标「只看」「改」；`process`（起帮手进程）、`office`（借本机 Office 的槽位，只在 Mac）、find 按正则找（feature `regex`）；`rust-version` 1.89 | 删 `cli` 模块（`LocalHost` 挪到 `call`） |
+| engine-pdf | 17 | 出错的建议补全 | — |
+| engine-web | 6 | `engine` 命令的页面缓存、robots.txt、站点间隔跨调用有效；`web_fetch` 新错误 `file_too_large` | `HostPacer` 挪进 `pacer`（根上照旧导出） |
+| engine-txt | 4 → 5 | `txt_edit`；`txt_find` 认正则 | 删几个没人用的公开项（第 1 期） |
+| engine-excel | 8 → 12 | `excel_calc`、`excel_pages`、`excel_table`、`excel_image`；改的工具交 `items`；表上的对象、图表补全 | 删 `chart::list_text`；`Toolkit<Limits>` 改 `Toolkit<Settings>` |
+| engine-word | 9 → 21 | `word_math_edit`、`word_comment`、`word_revise`、`word_compare`、`word_clean`、`word_table`、`word_image`、`word_fill`、`word_note`、`word_ref`、`word_pages`、`word_update`；写工具都有 `check_only`、`items`；域重算；排版遗留 | 模块 `equations` → `equation_numbers`、`table_notes` → `table_note_style` |
 
 ### 共用（第 1 期）
 
@@ -211,10 +220,25 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **代码清理**（行为不变，除下面一条）：删死代码和过期的 `allow(dead_code)`；XML 转义、节点小函数、`find_nth`、关系路径、新图 id 各并成一份（新模块 `dom`）；`equations.rs` 改名 `equation_numbers.rs`，`table_notes.rs` 改名 `table_note_style.rs`。**变了的**：`word_image`、`word_note`、`word_ref` 的文字参数不再拒绝 U+007F–U+009F（和 `word_edit`、`word_comment` 同一个口径）。
 - **文档**：`engines/word/docs/toolkit.md` 重写（只写接线要知道的），`design.md` §12 定稿、排版遗留并进 §6.1，SKILL 补「X N 从哪拿」的表。
 
-### App 升级要改什么（到时）
+<!-- 第 16 期：主会话补 -->
 
-- **发版时**：重装 `engine`（`./scripts/install.sh`），两家重开就有新工具。Pomelo 的 `engine-core`、`engine-pdf`、`engine-excel`、`engine-word` 改钉 `v1.2.0`，重装 `engine` 后柚子才有写表、写 Word 的工具（之前只能读）；Pith 改钉 `v1.2.0`。Word 的工具从 9 个变成 21 个（新的 12 个要接进 Agent 循环），`skills/engine-word/SKILL.md` 改了。
-- **第 1 期**：读 `engine tools` 的不用改代码，重装 `engine` 后拿到的就是短版。把引擎编进去、自己拿清单给模型的（Pith `engines.rs` 的 `built_in_manifest`）：`Toolkit::manifest()` 现在带 `details`，要改用 `manifest_for(Detail::Brief)` 或 `Detail::Full`，别把 `details` 原样发给模型接口。Pith 状态行里 `excel_chart` 只给 `file` 写「看了 x 里的图表」那一支用不上了，删掉；文档里「excel_chart 只给 file 是列出」改成 `excel_outline`。测试、模拟模式不想碰真的网页缓存目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
+### App 升级要改什么
+
+1.1.1 → 1.2.0，两家都要做的（照先后）：
+
+1. **先重装 `engine`**（`./scripts/install.sh`，`engine version` 是 1.2.0），两家重开就有新工具。两家的测试断言装着的 `engine` 不比编进来的 engine-core 旧，所以重装在前、改钉和 `pnpm check` 在后。Pomelo 的柚子重装后才有写表、写 Word 的工具。
+2. **Rust 1.89 以上**（`rust-version` 原来 1.88）。
+3. **改钉**：所有钉 agent-engine 的地方（含 dev 依赖）一起改 `tag = "v1.2.0"`，删掉开发时加的 `[patch."https://github.com/elenskye/agent-engine"]`，再 `cargo update -p <包>`。几个包钉同一个 tag，不然会编进两份 engine-core。
+4. **依赖和大文件**：编进 engine-excel、engine-word 的，在 Mac 上会多编 engine-pdf（不开 PDFium）。没有新的大文件，PDFium 没换。
+5. **删掉、改名的公开项**（两家都没用到，不用改代码）：engine-core 的 `cli` 模块（`cli::run`、`run_with`、`write_attachments`；`LocalHost` 挪到 `call::LocalHost`）；engine-txt 第 1 期删的那几个；engine-excel 的 `chart::list_text`（列出图表并进 `excel_outline`）；engine-word 的模块 `equations`（连 `number_of`）、`table_notes` 改名 `equation_numbers`、`table_note_style`；engine-web 的 `HostPacer` 挪进 `pacer`（根上照旧导出），新加 `PageCache::on_disk`、`PageCache::shared`、`cache_dir`。
+6. **工具清单变了**：`engine tools` 默认交短说明，多了 17 个工具（excel 4、word 12、txt 1）。存了工具快照、按 token 估上下文预算的重新量、更新快照；新工具接进 Agent 循环和界面，接法见 `engines/excel/docs/toolkit.md`、`engines/word/docs/toolkit.md` 的「两家怎么接」「确认卡片」。
+7. **`MIN_VERSION`**（两家要求装着的 `engine` 不低于几）：装着的低于 1.2.0 时 Excel、Word 写工具的结果没有 `items`，确认卡片拼不出；要不要升到 `1.2.0` 由两家定。
+8. **行为变了的**：`web_fetch` 新错误种类 `file_too_large`（按错误种类出状态行的补一句说法）；Markdown 里的 `$…$` 变成公式（第 8 期）；Word 写工具写完全文重算域（第 12 期）；目录条目写上自动编号（第 14 期）；`excel_outline` 的 `area` 改成 `"A1:D5"` 这样的字（第 4 期）。
+9. **测试、模拟模式不碰真东西**：网页缓存目录设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`；不开真 Excel 用 `Office::Fake`（第 2 期）；不开真 Word 用 `pages::Fake`、`update::use_fake_word`（第 13 期）。
+
+按期的细目（把引擎编进去、直接调 Rust 接口的才要逐条看）：
+
+- **第 1 期**：读 `engine tools` 的不用改代码，重装 `engine` 后拿到的就是短版。把引擎编进去、自己拿清单给模型的（Pith `engines.rs` 的 `built_in_manifest`）：`Toolkit::manifest()` 现在带 `details`，要改用 `manifest_for(Detail::Brief)` 或 `Detail::Full`，别把 `details` 原样发给模型接口。Pith 状态行里 `excel_chart` 只给 `file` 写「看了 x 里的图表」那一支用不上了，删掉；文档里「excel_chart 只给 file 是列出」改成 `excel_outline`。
 - **第 2 期**：把 engine-excel 编进去、类型里写了 `Toolkit<Limits>` 的：改成 `Toolkit<engine_excel::tools::Settings>`。工具多了 `excel_calc`、`excel_pages`（会在用户屏幕后台开 Excel、页图是附件）；测试里不想开真 Excel 的用 `toolkit_for(Settings { office: Office::Fake, .. })`（feature `samples`）。
 - **第 3 期**：直接构造 `edit::Edit`、`format::FormatRequest`、`sheets::SheetEdit` 的要补新字段（或写 `..Default::default()`）；`match` 了 `Fixed` 的加 `FormControl`。读 `excel_outline` 的 `fixed` 文字的：备注不再挡增删行列，多了「表单控件」。
 - **第 4 期**：工具多了 `excel_table`；读 `excel_outline` 的 `data.sheets[].tables[].area`、`pivots[].area` 的，从 `{first_col, …}` 改成按 `"A1:D5"` 读；构造 `TableInfo` 的补 `style`，构造 `PivotInfo`、`PivotSource` 的补新字段（`TableRequest`、`PivotSource` 可写 `..Default::default()`）。按「有数据透视表」「只能改格子」认表能不能增删行列的，改看 `fixed`（只剩连着切片器的透视表）。
@@ -226,9 +250,9 @@ Excel、Word 完全体，16 期（`ROADMAP.md`「1.2.0」）。发版时整理�
 - **第 10 期**：新模块 `compare`、`clean`、`preview`。所有写工具多 `check_only` 和 `data.items`，确认卡片用它（见第 15 期）。
 - **第 11 期**：新模块 `table_edit`、`images`、`caption`；`Error` 多 `BadImage`（收到先把图转成 PNG 再调）。`word_image` 的 `src` 经 `Ctx.files` 读，只能是调用方允许读的文件。
 - **第 12 期**：新模块 `fill`、`notes`、`refs`、`fields`；`table_edit::TableApplied`、`images::ImageApplied`、公式的编辑结果、`caption::Built` 多公开字段，直接构造的补。`word_table`、`word_image`、`word_math_edit`（第 8、11 期就有）和 `word_note`、`word_fill`、`word_ref` 写完对全文重算域：会改到说好的段以外的题注编号、交叉引用，手改过的域结果会被改回；确认卡片照 `data.fields`（第 15 期起也在 `items` 里，`follow: true`）一起列。
-- **第 13 期**：新模块 `pages`、`update`；`Error` 多 `Word(office::Error)`（`word_busy`、`word_stuck`、`word_failed`）；macOS 上多依赖 `engine-pdf`（不开 PDFium，不用准备大文件）。`word_pages`、`word_update` 一调就在用户屏幕后台开 Word：测试、模拟模式里不想开的，开 feature `samples`、启动时调 `pages::use_for_tools(Box::new(pages::Fake::word(n)))` 和 `update::use_fake_word(true)`，或者不给这两个工具（`engines/word/docs/toolkit.md`「借本机 Word」）。
+- **第 13 期**：新模块 `pages`、`update`；`Error` 多 `Word(office::Error)`（`word_busy`、`word_stuck`、`word_failed`）。`word_pages`、`word_update` 一调就在用户屏幕后台开 Word：测试、模拟模式里不想开的，开 feature `samples`、启动时调 `pages::use_for_tools(Box::new(pages::Fake::word(n)))` 和 `update::use_fake_word(true)`，或者不给这两个工具（`engines/word/docs/toolkit.md`「借本机 Word」）。
 - **第 14 期**：规范多可选字段 `structure.four_line_rule_pt`、`footnote_separator.continuation`、`abstract_zh_chars_method`（`tools/schemas/format-spec.json` 跟着改）。Rust 结构体 `StructReport` 多 `equations_words`、`equations_leader`、`equations_native`、`more_tocs`、`footnote_continuation`、`four_line_rule_pt`，`toc::TocReport` 多 `converted`、`section_breaks`，`numbered_headings` 现在是「写了编号的条目数」；按 JSON 读报告的，键名是 `equationsWords`、`equationsLeader`、`equationsNative`、`moreTocs`、`footnoteContinuation`、`fourLineRulePt`、`converted`、`sectionBreaks`、`numberedHeadings`。**行为变了**（规范没写新字段也生效）：目录条目写上标题的自动编号（原来要 Word 更新域后才有），有带编号标题的目录排出来和 docx-engine 不再逐字节一样，Pith 迁移排版（第 16 期）对照时要预期到；`\f`、`\b` 目录原来照 `\o` 排，现在不动；简单域的目录换成复杂域；挑条目时 `\o` 不带 `\u` 也收基于标题 N 的样式、`\u` 不收大纲级别 9 的段、目录域首尾段里的标题不再漏、只放分节符的空段不编号；几个目录都更新，「只更新了第一个」的提示去掉。规范写了 `footnote_separator` 的，接续分隔线也跟着改，不想改写 `continuation: false`。
-- **第 15 期**：Word 写工具的参数是 1.2.0 新工具里定下的叫法（见第 15 期「参数」），1.1.1 里没有这些工具，两家的代码里没写死；自己拼 JSON 的照清单写，`ops` 多写字段会报 `bad_args`。确认卡片用 `items` 的 `op`、`index`、`follow`（`engines/word/docs/toolkit.md`「确认卡片」）；`rejected`、`changed` 里的 `op` 仍是下标。作者名覆盖 `word_edit`、`word_comment`、`word_compare` 的 `author`，`word_revise` 的 `only_author` 不覆盖。按 hint 原文认 `ppt_read` 的跟着改。模块 `equations`、`table_notes` 改名 `equation_numbers`、`table_note_style`；编进去调、又要能取消的改调 `*_cancellable`（原入口照旧能用）。
+- **第 15 期**：Word 写工具的参数是 1.2.0 新工具里定下的叫法（见第 15 期「参数」），1.1.1 里没有这些工具，两家的代码里没写死；自己拼 JSON 的照清单写，`ops` 多写字段会报 `bad_args`。确认卡片用 `items` 的 `op`、`index`、`follow`（`engines/word/docs/toolkit.md`「确认卡片」）；`rejected`、`changed` 里的 `op` 仍是下标。作者名覆盖 `word_edit`、`word_comment`、`word_compare` 的 `author`，`word_revise` 的 `only_author` 不覆盖。按 hint 原文认 `ppt_read` 的跟着改。编进去调、又要能取消的改调 `*_cancellable`（原入口照旧能用）。
 
 ## 1.1.1（2026-12-06）
 
