@@ -129,7 +129,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 | `cli/` | `engine` 命令（包 engine-cli） |
 | `skills/` | 给 Agent 的说明，每个引擎一份；`.claude/skills`、`.agents/skills` 链到这里 |
 | `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`） |
-| `docs/plans/` | 还没开工的引擎的计划 |
+| `docs/plans/` | 还没开工的引擎和版本的计划 |
 | `docs/decisions.md` | 跨引擎的决定 |
 | `local/` | 不进 Git：`<引擎>/` 真实文件和大文件，`tmp/`、`runs/` 中间产物 |
 | `README.md` | 是什么、怎么引用、怎么跑 |

@@ -1,6 +1,35 @@
 # ROADMAP
 
-现在：**1.2.1**（2026-12-10，1.2.0 的收尾）。下一版还没定，开工前先问站主属于哪种程度。
+现在：**1.2.1**（2026-12-10，1.2.0 的收尾）。接下来三版 12-12 排好（下面），跟着 Pith 3.x 走，等站主说开工。
+
+## 接下来：1.3.0–1.5.0（2026-12-12 站主定）
+
+范围在 `docs/plans/1.3-1.5.md`（下面写「简报」），这里只排先后。三版各跟 Pith 的一版一起发（Pith 的分期在它的 `ROADMAP.md`）；由 Pith 的会话一起做，本仓库先提交、打 tag，两家再钉。每期做完停下，等站主说进下一期。
+
+### 1.3.0 工具开关和调用日志（跟 Pith 3.1.0）
+
+| Phase | 做什么 | 做完的标志 |
+| --- | --- | --- |
+| 1 设计稿 | `core/docs/design.md` 加一节开关和日志、改 §3 覆盖和 §4.1 命令行，根 `docs/decisions.md` 记为什么。定下：设置文件放哪、叫什么、什么格式（按调用方存 `Overrides`，先只用 `disabled`）；`engine callers` 读、改、恢复默认的写法和输出；调用方怎么分（Pith、Pomelo、各家外部 Agent、「其他」）；关掉的工具报的新错误；调用日志记哪几项、怎么存、留多久；默认值表（把 Pith `engines.rs`、Pomelo `enginekit.rs` 里写死的规矩原样换算，简报第三节） | 设计稿和默认值表站主看过 |
+| 2 实现 | `core`：开关的格式和读写、`engine callers`；`runtime` 读清单时按 `context.app` 套上那一份；不交 context 的调用归「其他」（`list`、`tools`、`describe` 看不到关掉的，`call` 报新错误）；只能关、能把确认改严，不能放宽花钱的门槛、不交密钥；`command::run` 每次记一行调用日志；`engine skills` 拿掉（改已有接口）；`check.sh` 把设置文件和日志指到临时目录 | `./scripts/check.sh` 全过；关一个工具后三种调用方各自看不到、调不了 |
+| 3 两家接上、发版 | Pomelo 读开关（插件库按技能组的开关照旧，两边都开才给）；Pith 这边是它 3.1.0 第 4 期的「引擎工具」页。文档：`CLAUDE.md`「一」第 2、3、4 条、各引擎 `docs/toolkit.md`、`skills/`、`README.md`；`CHANGELOG.md`；tag `v1.3.0` | 两家检查都过；站主看得见的行为不变（默认值就是现在写死的） |
+
+### 1.4.0 `word_readback`（跟 Pith 3.3.0）
+
+| Phase | 做什么 | 做完的标志 |
+| --- | --- | --- |
+| 1 设计稿和清单 | `tools/word_readback.json` 和例子：输入（原样副本、站主改过的那份）、输出的清单和白话摘要；内容指纹并进来还是单做一个只读工具；和 `word_compare` 的分工写进两份清单的说明 | 清单和例子站主看过 |
+| 2 实现 | 先按接受全部修订后的样子比，修订另列一节；文字的改、加、删；格式前后值（`verify.rs` 的 `appearance()`，改了字的段也比）；样式本身和页面设置的改动；批注；按样式汇总、标「全文统一」候选；内容指纹（打开又保存不算改过） | `./scripts/check.sh word` 过；清单的例子各跑一遍 |
+| 3 核对、发版 | 生成样本加真实副本（`local/word/`）核对：只打开再保存、改一个字、改一处字号、带修订的稿子；`skills/engine-word/SKILL.md`、`docs/toolkit.md`；`CHANGELOG.md`；tag `v1.4.0` | 两家检查都过 |
+
+### 1.5.0 新搜索和 OpenAlex（跟 Pith 3.4.0）
+
+| Phase | 做什么 | 做完的标志 |
+| --- | --- | --- |
+| 1 设计稿和清单 | `engines/web/docs/design.md`、清单草案：新 `web_search`（Parallel 英文、DeepSeek 中文、千帆中文后备，怎么选路、怎么报价）、`web_tavily`、`web_fetch` 的两个后备、OpenAlex 那组 `web_` 工具。先实测 Parallel `fast` 认不认中文、DeepSeek 中国站的价钱和地址；价钱以各家价格页为准 | 设计稿和清单站主看过 |
+| 2 改名和新搜索 | Tavily 的搜索改名 `web_tavily`（改已有接口：Pomelo 同一轮改好；Pith 3.0.0 起不用搜索，不受影响）；新 `web_search`；各服务各一份账本 | 模拟服务上测过；Pomelo 检查过 |
+| 3 取回后备和 OpenAlex | `web_fetch` 加 Parallel Extract、DeepSeek Fetch；OpenAlex：按 DOI 取、搜索、引用关系、全文 | 同上 |
+| 4 验收、发版 | 开关默认值加上新工具（`web_tavily` 只给 Pomelo；新搜索和 OpenAlex 给 Pith，Pomelo 默认关，外部 Agent 默认关、可按家授权）；真跑照花钱的门槛、只用样本；文档、`CHANGELOG.md`；tag `v1.5.0` | 两家检查都过 |
 
 ## 以后（没排版本，先后到时问站主）
 
