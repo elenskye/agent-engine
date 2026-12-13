@@ -11,6 +11,7 @@
 
 use crate::{
     call::{Quote, ToolError, Usage, Zeroizing},
+    callers::{CallerReport, UsageReport},
     command,
     overrides::Overrides,
     process,
@@ -31,13 +32,15 @@ use std::{
 pub struct Context {
     /// 记进账本的名字。
     pub app: Option<String>,
+    /// 开关和日志用的调用方编号；不写就按 App 名识别。
+    pub caller: Option<String>,
     /// 密钥：`tavily`、`mathpix_app_id`、`mathpix_app_key`、`pdf_password:<文件>` 等。
     pub keys: BTreeMap<String, Zeroizing<String>>,
     /// 允许读的文件和文件夹（绝对路径）。
     pub read: Vec<PathBuf>,
     /// 模型写的名字 → 真路径：参数里写名字的文件照这里找，结果里也只出现名字。
     pub names: BTreeMap<String, PathBuf>,
-    /// 账本：`None` 是所有 App 共用的；`"off"` 不记；别的是账本的底（文件夹）。
+    /// 账本、开关和调用日志的底；`None` 用共用的，`"off"` 不读写。
     pub ledger: Option<String>,
     pub prices: BTreeMap<String, BTreeMap<String, f64>>,
     pub overrides: Overrides,
@@ -56,6 +59,7 @@ impl From<&Context> for command::Context {
     fn from(c: &Context) -> Self {
         Self {
             app: c.app.clone(),
+            caller: c.caller.clone(),
             keys: c.keys.clone(),
             read: Some(c.read.clone()),
             names: c.names.clone(),
@@ -236,7 +240,7 @@ impl Engine {
         candidates.into_iter().find(|p| runnable(p)).map(Self::at)
     }
 
-    /// `engine tools`：全部清单（`context` 里的覆盖、web 设置照样生效）。
+    /// `engine tools`：这个调用方可用的清单（`context` 里的覆盖、web 设置照样生效）。
     /// 短版清单（`engine tools`，`docs/design.md` §1.1）：给模型的就用它。
     pub fn manifest(&self, context: &Context) -> Result<Manifest, String> {
         self.tools(context, &["tools", "--context", "-"])
@@ -257,6 +261,62 @@ impl Engine {
             ));
         }
         Manifest::parse(&stdout).map_err(|e| format!("engine tools 交回的清单读不懂：{e}"))
+    }
+
+    /// 读取完整开关表。`ledger` 的含义同 [`Context::ledger`]。
+    pub fn callers(&self, ledger: Option<&str>) -> Result<CallerReport, String> {
+        self.management(&["callers"], ledger)
+    }
+
+    /// 设置一个工具、一个引擎或 `all`，交回更新后的开关表。
+    pub fn set_caller(
+        &self,
+        caller: &str,
+        target: &str,
+        on: bool,
+        ledger: Option<&str>,
+    ) -> Result<CallerReport, String> {
+        let state = if on { "on" } else { "off" };
+        self.management(&["callers", "set", caller, target, state], ledger)
+    }
+
+    /// 恢复一个调用方的默认值；调用方不写就恢复全部。
+    pub fn reset_callers(
+        &self,
+        caller: Option<&str>,
+        ledger: Option<&str>,
+    ) -> Result<CallerReport, String> {
+        let mut args = vec!["callers", "reset"];
+        args.extend(caller);
+        self.management(&args, ledger)
+    }
+
+    /// 读取滚动用量和各付费服务的账本合计。
+    pub fn usage(&self, ledger: Option<&str>) -> Result<UsageReport, String> {
+        self.management(&["usage"], ledger)
+    }
+
+    fn management<T: serde::de::DeserializeOwned>(
+        &self,
+        command: &[&str],
+        ledger: Option<&str>,
+    ) -> Result<T, String> {
+        let input = serde_json::to_string(&command::Context {
+            ledger: ledger.map(str::to_owned),
+            ..command::Context::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let mut args = command.to_vec();
+        args.extend(["--json", "--context", "-"]);
+        let (code, stdout, stderr) = self.run_plain(&args, &input)?;
+        let name = command.join(" ");
+        if code != 0 {
+            return Err(format!(
+                "engine {name} 出错（{code}）：{}",
+                first_line(&stderr, &stdout)
+            ));
+        }
+        serde_json::from_str(&stdout).map_err(|e| format!("engine {name} 交回的结果读不懂：{e}"))
     }
 
     /// 调一个工具。`args` 是工具的参数（JSON 对象）。

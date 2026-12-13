@@ -63,6 +63,8 @@ let output = kit.call("pdf_read", &args, &ctx)?;
 
 ## 命令行
 
+站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+
 ```sh
 engine describe pdf_find
 engine call pdf_find '{"file":"samples/out/mixed.pdf","query":"quiet valley"}'

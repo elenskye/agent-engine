@@ -27,6 +27,12 @@ pub(crate) const COMMON_ERRORS: &[(&str, &str, &str, bool)] = &[
         "请先问用户，或换不花钱的做法。",
         false,
     ),
+    (
+        "disabled",
+        "站主在设置里关掉了这个工具。",
+        "别换别的工具或办法去做同一件事；要用就告诉站主，请他在 Pith 设置 › 引擎工具里打开。",
+        false,
+    ),
     ("cancelled", "工具调用已取消。", "需要时可重新调用。", true),
     ("unsupported", "这项操作不受支持。", "请换一种做法。", false),
     (

@@ -80,6 +80,8 @@ let output = toolkit.run(prepared, &ctx)?;
 
 ## 能覆盖的
 
+站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+
 按工具名（engine-core `Overrides`）：改说明；改默认值（`mode`、`max_chars`、`max_hits`、`context`、`via`、`depth`、`max_results`、`limit`……，想默认先本机、不行再 Tavily 就把 `via` 改成 `auto`）；收紧上限；改确认方式（只能改严）；关掉不用的工具。结果的格式不改，要别的样子在调用方里转。
 
 ## 命令行

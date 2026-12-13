@@ -2,6 +2,7 @@
 //! feature `clean` 另有清理开发目录的 `engine-clean`。
 
 pub mod call;
+pub mod callers;
 pub mod cancel;
 #[cfg(feature = "clean")]
 pub mod clean;
@@ -27,6 +28,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.2.1");
+        assert_eq!(super::VERSION, "1.3.0");
     }
 }

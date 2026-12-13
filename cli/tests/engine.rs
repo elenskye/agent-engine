@@ -1,5 +1,5 @@
 //! `engine` 命令：子命令、调用方的 context（允许读的文件、密钥、覆盖、附件放哪）、文字和 JSON 两种输出、长结果落文件、
-//! `engine skills`。每个测试一个临时文件夹，账本也放在里面。
+//! 每个测试一个临时文件夹，账本也放在里面。
 
 use serde_json::Value;
 use std::{
@@ -95,6 +95,11 @@ fn version_list_and_tools() {
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }
+    let run = engine(
+        dir.path(),
+        &["list", "--context", "-"],
+        Some(r#"{"app":"Pomelo"}"#),
+    );
     assert!(
         run.out
             .contains("web_search  搜网页  只看  （用 tavily 时花钱，要调用方给密钥）")
@@ -333,6 +338,13 @@ fn context_limits_what_can_be_read() {
 #[test]
 fn keys_only_come_from_the_context() {
     let dir = temp();
+    // 对终端显式打开计费工具，再检查没有 context 的调用仍然拿不到密钥。
+    let set = engine(
+        dir.path(),
+        &["callers", "set", "other", "web_search", "on"],
+        None,
+    );
+    assert_eq!(set.code, 0, "{}", set.out);
     // 环境变量里有 ENGINE_KEY_TAVILY，也不用：没有密钥，花钱的工具报 auth，一个请求都不发
     let run = engine(
         dir.path(),
@@ -412,26 +424,6 @@ fn long_text_goes_to_a_file() {
     assert!(run.out.chars().count() < 400, "{}", run.out);
 }
 
-#[test]
-fn skills_are_copied_into_a_project() {
-    let dir = temp();
-    // Pith 初始化的项目：.claude/skills 链到 skills/
-    fs::create_dir_all(dir.path().join("skills/mine")).unwrap();
-    fs::create_dir(dir.path().join(".claude")).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("../skills", dir.path().join(".claude/skills")).unwrap();
-    let run = engine(dir.path(), &["skills", dir.path().to_str().unwrap()], None);
-    assert_eq!(run.code, 0, "{}", run.err);
-    let skill = fs::read_to_string(dir.path().join("skills/engine-txt/SKILL.md")).unwrap();
-    assert!(skill.starts_with("---\nname: engine-txt\n"));
-    assert!(dir.path().join("skills/mine").is_dir(), "别的 Skill 不动");
-    // 再抄一次（更新）照样过
-    let again = engine(dir.path(), &["skills", dir.path().to_str().unwrap()], None);
-    assert_eq!(again.code, 0);
-    let missing = engine(dir.path(), &["skills", "/no/such/folder"], None);
-    assert_eq!(missing.code, 2);
-}
-
 #[cfg(target_os = "macos")]
 #[test]
 fn pdf_tools_with_attachments_and_passwords() {
@@ -500,7 +492,7 @@ fn pdf_tools_with_attachments_and_passwords() {
 #[test]
 fn skills_match_the_tools() {
     let dir = temp();
-    let run = engine(dir.path(), &["tools"], None);
+    let run = engine(dir.path(), &["callers", "--json"], None);
     let v: Value = serde_json::from_str(&run.out).unwrap();
     let names: Vec<&str> = v["tools"]
         .as_array()
@@ -532,6 +524,58 @@ fn skills_match_the_tools() {
         seen += 1;
     }
     assert_eq!(seen, 5);
+}
+
+#[test]
+fn calls_without_context_use_the_other_switches() {
+    let dir = temp();
+    let assert_hidden = |tool: &str| {
+        let list = engine(dir.path(), &["list"], None);
+        assert_eq!(list.code, 0, "{}", list.out);
+        assert!(
+            !list
+                .out
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(tool))
+        );
+        let tools = engine(dir.path(), &["tools"], None);
+        assert_eq!(tools.code, 0, "{}", tools.out);
+        let manifest: Value = serde_json::from_str(&tools.out).unwrap();
+        assert!(
+            !manifest["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|spec| spec["name"] == tool)
+        );
+        let disabled = engine(dir.path(), &["call", tool, "{}", "--json"], None);
+        assert_eq!(disabled.code, 1, "{}", disabled.out);
+        let body: Value = serde_json::from_str(&disabled.out).unwrap();
+        assert_eq!(body["error"]["kind"], "disabled");
+    };
+    let tool = if cfg!(target_os = "macos") {
+        "pdf_mathpix"
+    } else {
+        "web_search"
+    };
+    assert_hidden(tool);
+
+    let context = serde_json::json!({"ledger": dir.path().join("ledger")}).to_string();
+    let set = engine(
+        dir.path(),
+        &[
+            "callers",
+            "set",
+            "other",
+            "txt_info",
+            "off",
+            "--context",
+            "-",
+        ],
+        Some(&context),
+    );
+    assert_eq!(set.code, 0, "{}", set.out);
+    assert_hidden("txt_info");
 }
 
 /// App 这一头（`engine_core::runtime`）：读清单、调用、附件在临时文件夹、要先问、限读、取消。

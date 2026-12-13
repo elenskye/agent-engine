@@ -24,6 +24,8 @@
 
 ## 能覆盖什么
 
+站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+
 照 engine-core 的覆盖，按工具名改说明、默认值（如 `txt_read.max_chars`）、上限（只能收紧）、确认方式，或关掉某个工具。结果的格式不改，要别的样子在调用方转。
 
 ## 调用方要知道的契约

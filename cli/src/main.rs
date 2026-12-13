@@ -1,5 +1,7 @@
 //! `engine`：agent-engine 全部引擎的工具。骨架在 engine-core 的 `command`，这里只管造各引擎的工具包、
-//! 收到 Ctrl-C / SIGTERM 时取消，和 `engine skills <文件夹>`。
+//! 收到 Ctrl-C / SIGTERM 时取消，和提供各调用方的默认开关规则。
+
+mod defaults;
 
 use engine_core::{
     Cancel,
@@ -10,9 +12,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     ffi::OsString,
-    fs,
-    io::{self, Write},
-    path::Path,
+    io,
     process::ExitCode,
     sync::{
         Arc,
@@ -20,21 +20,8 @@ use std::{
     },
 };
 
-/// 给 Agent 的说明，`engine skills` 抄出去的就是这几份（仓库里的 `skills/engine-<引擎>/SKILL.md`）。
-const SKILLS: &[(&str, &str)] = &[
-    #[cfg(target_os = "macos")]
-    ("pdf", include_str!("../../skills/engine-pdf/SKILL.md")),
-    ("web", include_str!("../../skills/engine-web/SKILL.md")),
-    ("word", include_str!("../../skills/engine-word/SKILL.md")),
-    ("txt", include_str!("../../skills/engine-txt/SKILL.md")),
-    ("excel", include_str!("../../skills/engine-excel/SKILL.md")),
-];
-
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    if args.first().is_some_and(|a| a == "skills") {
-        return ExitCode::from(skills(&args[1..]));
-    }
     let cancel = Cancel::new();
     let again = Arc::new(AtomicBool::new(false));
     {
@@ -51,6 +38,7 @@ fn main() -> ExitCode {
         version: engine_core::VERSION,
         features: features(),
         kits: &kits,
+        rules: Some(defaults::RULES),
     };
     let code = command::run(
         &program,
@@ -130,31 +118,4 @@ fn push<S: 'static>(
         kit.with_overrides(&overrides).map_err(|e| e.to_string())?,
     ));
     Ok(())
-}
-
-/// `engine skills <文件夹>`：把给 Agent 的说明写进 `<文件夹>/.claude/skills/engine-<引擎>/SKILL.md`。
-/// Pith 初始化的项目里 `.claude/skills` 链到 `skills/`，就写进那里。只动 `engine-*` 这几个文件夹。
-fn skills(args: &[OsString]) -> u8 {
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
-    let [dir] = args else {
-        let _ = writeln!(stderr, "用法：engine skills <文件夹>");
-        return 2;
-    };
-    let root = Path::new(dir);
-    if !root.is_dir() {
-        let _ = writeln!(stderr, "没有这个文件夹：{}", root.display());
-        return 2;
-    }
-    let base = root.join(".claude").join("skills");
-    for (engine, text) in SKILLS {
-        let folder = base.join(format!("engine-{engine}"));
-        let file = folder.join("SKILL.md");
-        if let Err(error) = fs::create_dir_all(&folder).and_then(|()| fs::write(&file, text)) {
-            let _ = writeln!(stderr, "写不进 {}：{error}", file.display());
-            return 1;
-        }
-        let _ = writeln!(stdout, "{}", file.display());
-    }
-    0
 }

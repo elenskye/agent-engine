@@ -55,6 +55,8 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 ## App 能覆盖什么
 
+站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+
 按工具名覆盖：说明、默认值、上限（只能收紧）、确认方式、关掉（engine-core `Overrides`）。结果的格式不改，要别的样子在 App 里转。常见的：
 
 - **作者名**：`word_edit`、`word_comment`、`word_compare` 的 `author` 默认 `Agent`，App 把默认值覆盖成自己的名字（`Ctx` 里没有调用方的名字）。`word_revise` 的 `only_author` 是「只处理这个人的修订」，不覆盖。
@@ -106,7 +108,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 ## 别的 Agent
 
-命令行 `engine`（`engine skills <文件夹>` 抄 SKILL）；Word 的工具都不花钱、不用 `--yes`。
+外部 Agent 经 Pith 的 MCP 拿 Word 的工具（Pith 照「引擎工具」页的开关挑）；终端里直接跑 `engine` 算「其他」。Word 的工具都不花钱、不用 `--yes`。
 
 ## 命令行
 

@@ -13,6 +13,7 @@ use crate::{
         Approve, Attachment, AttachmentContent, Ctx, Files, Keys, Kit, Output, Prices, Progress,
         Quote, ToolError, Zeroizing,
     },
+    callers::{self, CallEntry, Rule, Switches, UsageReport, engine_of},
     cancel::Cancel,
     overrides::Overrides,
     spend::Ledger,
@@ -26,6 +27,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::{Instant, SystemTime},
 };
 
 /// 文字模式下一次最多印多少字，超过的全文写进文件。Claude Code 的命令输出超过 3 万字会被截掉。
@@ -39,6 +41,9 @@ pub struct Context {
     /// 记进账本的名字（Pith、Pomelo）。不写是「命令行」。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// 开关和日志用的调用方编号；不写就按 App 名识别。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     /// 密钥：`tavily`、`mathpix_app_id`、`mathpix_app_key`、`pdf_password:<文件>` 等，见各引擎的 `docs/toolkit.md`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, Zeroizing<String>>,
@@ -52,7 +57,7 @@ pub struct Context {
     /// 附件（页图、新文件、太长的全文）放在哪个文件夹。不写就放一个临时文件夹（`engine-cli-*`，一天后可清）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<PathBuf>,
-    /// 花钱的账本：不写是所有 App 共用的；`"off"` 不记不读；别的是账本的底（文件夹）。
+    /// 账本、开关和调用日志的底；不写用共用的，`"off"` 不读写。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
     /// App 改过的单价：`{"Mathpix": {"page": 0.005}}`。
@@ -100,6 +105,8 @@ pub struct Program<'a> {
     pub features: Value,
     /// 照 context 造各引擎的工具包。覆盖里有未知工具名、或覆盖不合规时交 `Err`（一句中文）。
     pub kits: &'a dyn Fn(&Context) -> Result<Kits<'a>, String>,
+    /// 默认开关规则。`None` 时不启用开关和日志。
+    pub rules: Option<&'a [Rule<'a>]>,
 }
 
 /// 只装一个工具包跑一次命令（各引擎的命令行测试、示范引擎用）：不交 context、不读标准输入、不能取消。
@@ -126,6 +133,7 @@ pub fn run_kit(kit: &dyn Kit, args: &[&str], stdout: &mut dyn Write, stderr: &mu
         version: crate::VERSION,
         features: json!({}),
         kits: &kits,
+        rules: None,
     };
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     run(
@@ -148,13 +156,14 @@ pub fn run(
     stderr: &mut dyn Write,
     cancel: &Cancel,
 ) -> u8 {
+    let started = Instant::now();
     let args: Vec<String> = match args.iter().map(|a| a.clone().into_string()).collect() {
         Ok(args) => args,
-        Err(_) => return usage(stderr, "参数不是有效的 UTF-8。"),
+        Err(_) => return usage(stderr, "参数不是有效的 UTF-8。", program.rules.is_some()),
     };
     let mut parsed = match Parsed::from(&args) {
         Ok(parsed) => parsed,
-        Err(message) => return usage(stderr, &message),
+        Err(message) => return usage(stderr, &message, program.rules.is_some()),
     };
     let context = match parsed.context.take() {
         None => Context::default(),
@@ -175,8 +184,41 @@ pub fn run(
             }
         },
     };
-    match parsed.command.as_slice() {
-        [cmd] if cmd == "help" => help(stderr),
+    let command = parsed.command.as_slice();
+    let ledger = context.ledger();
+    if let Some(rules) = program.rules
+        && let [cmd, rest @ ..] = command
+        && (cmd == "callers" || cmd == "usage")
+    {
+        return manage(program, rules, cmd, rest, &ledger, parsed.json, stdout);
+    }
+    let caller = match callers::identify(context.caller.as_deref(), context.app()) {
+        Ok(caller) => caller,
+        Err(message) => {
+            return finish(
+                stdout,
+                parsed.json,
+                2,
+                &Reply::Error(ToolError::new(
+                    "bad_args",
+                    message,
+                    "检查 context 的 caller 字段。",
+                    false,
+                )),
+            );
+        }
+    };
+    let disabled = |kits: &Kits<'_>| {
+        program.rules.map_or_else(BTreeSet::new, |rules| {
+            Switches::load(&ledger).disabled(
+                caller,
+                kits.iter().flat_map(|kit| kit.manifest()),
+                rules,
+            )
+        })
+    };
+    match command {
+        [cmd] if cmd == "help" => usage(stderr, "", program.rules.is_some()),
         [cmd] if cmd == "version" => {
             let value = json!({"name": "agent-engine", "version": program.version, "features": program.features});
             if parsed.json {
@@ -190,15 +232,18 @@ pub fn run(
                 Ok(kits) => kits,
                 Err(message) => return bad_context(stdout, parsed.json, message),
             };
+            let disabled = disabled(&kits);
+            let specs = kits
+                .iter()
+                .flat_map(|kit| kit.manifest())
+                .filter(|spec| !disabled.contains(spec.name.as_str()));
             if cmd == "tools" {
                 let detail = if parsed.full {
                     Detail::Full
                 } else {
                     Detail::Brief
                 };
-                let tools = kits
-                    .iter()
-                    .flat_map(|kit| kit.manifest())
+                let tools = specs
                     .map(|spec| {
                         let mut value = json!(spec.render(detail));
                         value["engine"] = json!(engine_of(&spec.name));
@@ -211,9 +256,7 @@ pub fn run(
                 });
                 write_line(stdout, &value.to_string())
             } else {
-                let lines = kits
-                    .iter()
-                    .flat_map(|kit| kit.manifest())
+                let lines = specs
                     .map(|spec| {
                         let effect = match spec.effects.writes {
                             Writes::None => "只看",
@@ -234,6 +277,14 @@ pub fn run(
                 Ok(kits) => kits,
                 Err(message) => return bad_context(stdout, parsed.json, message),
             };
+            if disabled(&kits).contains(name.as_str()) {
+                return finish(
+                    stdout,
+                    parsed.json,
+                    1,
+                    &Reply::Error(ToolError::common("disabled")),
+                );
+            }
             match kits
                 .iter()
                 .flat_map(|kit| kit.manifest())
@@ -244,9 +295,13 @@ pub fn run(
             }
         }
         [cmd, name, raw] if cmd == "call" => {
-            let params = match read_args(raw) {
-                Ok(params) => params,
-                Err(error) => return finish(stdout, parsed.json, 2, &Reply::Error(error)),
+            let params = if program.rules.is_none() {
+                match read_args(raw) {
+                    Ok(params) => Some(params),
+                    Err(error) => return finish(stdout, parsed.json, 2, &Reply::Error(error)),
+                }
+            } else {
+                None
             };
             let kits = match (program.kits)(&context) {
                 Ok(kits) => kits,
@@ -260,23 +315,218 @@ pub fn run(
             };
             let out = parsed.out.clone().or_else(|| context.out.clone());
             let max_inline = parsed.max_inline.or((!parsed.json).then_some(MAX_INLINE));
-            let (code, reply) = call(
-                kit.as_ref(),
-                name,
-                &params,
-                &context,
-                &Options {
-                    yes: parsed.yes,
-                    out: out.as_deref(),
-                    max_inline,
-                    progress: parsed.progress,
-                },
-                cancel,
-            );
+            let (code, reply) = if disabled(&kits).contains(name.as_str()) {
+                (1, Reply::Error(ToolError::common("disabled")))
+            } else {
+                match params.map_or_else(|| read_args(raw), Ok) {
+                    Ok(params) => call(
+                        kit.as_ref(),
+                        name,
+                        &params,
+                        &context,
+                        &Options {
+                            yes: parsed.yes,
+                            out: out.as_deref(),
+                            max_inline,
+                            progress: parsed.progress,
+                        },
+                        cancel,
+                    ),
+                    Err(error) => (2, Reply::Error(error)),
+                }
+            };
+            if program.rules.is_some() {
+                let (outcome, usd) = match &reply {
+                    Reply::Done { output, .. } => {
+                        ("ok", output.usage.as_ref().map_or(0.0, |u| u.usd))
+                    }
+                    Reply::Quote { .. } => ("quote", 0.0),
+                    Reply::Error(error) => (
+                        error.kind.as_str(),
+                        error.usage.as_ref().map_or(0.0, |u| u.usd),
+                    ),
+                };
+                let now = SystemTime::now();
+                CallEntry {
+                    t: callers::utc_timestamp(now),
+                    caller: caller.into(),
+                    app: context.app().into(),
+                    tool: name.clone(),
+                    outcome: outcome.into(),
+                    ms: started.elapsed().as_millis() as u64,
+                    usd,
+                }
+                .record(&ledger, now);
+            }
             finish(stdout, parsed.json, code, &reply)
         }
-        _ => usage(stderr, "命令不对。"),
+        _ => usage(stderr, "命令不对。", program.rules.is_some()),
     }
+}
+
+fn manage(
+    program: &Program<'_>,
+    rules: &[Rule<'_>],
+    command: &str,
+    args: &[String],
+    ledger: &Ledger,
+    json: bool,
+    stdout: &mut dyn Write,
+) -> u8 {
+    let bad = |stdout: &mut dyn Write, message: &str| {
+        finish(
+            stdout,
+            json,
+            2,
+            &Reply::Error(ToolError::new(
+                "bad_args",
+                message,
+                "用 engine help 看命令用法。",
+                false,
+            )),
+        )
+    };
+    let kits = match (program.kits)(&Context::default()) {
+        Ok(kits) => kits,
+        Err(message) => return bad(stdout, &message),
+    };
+    let tools = kits.iter().flat_map(|kit| kit.manifest());
+    if command == "usage" {
+        if !args.is_empty() {
+            return bad(stdout, "engine usage 不接位置参数。");
+        }
+        let report = UsageReport::read(ledger, tools, SystemTime::now());
+        if json {
+            return write_line(stdout, &json!(report).to_string());
+        }
+        let mut lines = vec![
+            "对象\t最近 24 小时（次数 / 出错 / 美元）\t最近 30 天（次数 / 出错 / 美元）".into(),
+        ];
+        let mut row = |name: &str, windows: &callers::Windows| {
+            let day = windows.last_24h;
+            let month = windows.last_30d;
+            lines.push(format!(
+                "{name}\t{} / {} / {:.4}\t{} / {} / {:.4}",
+                day.calls, day.errors, day.usd, month.calls, month.errors, month.usd
+            ));
+        };
+        for (caller, windows) in &report.callers {
+            row(caller, windows);
+        }
+        for (name, tool) in &report.tools {
+            row(name, &tool.total);
+            for (caller, windows) in &tool.callers {
+                if windows.last_30d.calls > 0 {
+                    row(&format!("{name} / {caller}"), windows);
+                }
+            }
+        }
+        if !report.services.is_empty() {
+            lines.push("\n引擎 / 服务\t最近 24 小时（美元）\t单次门槛\t24 小时门槛".into());
+            for service in &report.services {
+                lines.push(format!(
+                    "{} / {}\t{:.4}\t{:.2}\t{:.2}",
+                    service.engine,
+                    service.service,
+                    service.last_24h_usd,
+                    service.ask_above_usd,
+                    service.day_limit_usd
+                ));
+            }
+        }
+        return write_line(stdout, &lines.join("\n"));
+    }
+
+    let switches = match args {
+        [] => Ok(Switches::load(ledger)),
+        [verb, id, target, state] if verb == "set" => {
+            let caller = match callers::identify(Some(id), "") {
+                Ok(caller) => caller,
+                Err(message) => return bad(stdout, message),
+            };
+            let on = match state.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return bad(stdout, "开关值要写 on 或 off。"),
+            };
+            let selected: Vec<_> = tools
+                .clone()
+                .filter(|tool| {
+                    target == "all" || target == &tool.name || target == engine_of(&tool.name)
+                })
+                .collect();
+            if selected.is_empty() {
+                return bad(stdout, "不认得这个工具或引擎。");
+            }
+            Switches::update(ledger, |switches| {
+                for tool in selected {
+                    switches.set(caller, tool, on, rules);
+                }
+            })
+        }
+        [verb, caller @ ..] if verb == "reset" && caller.len() <= 1 => {
+            let caller = caller
+                .first()
+                .map(|id| callers::identify(Some(id), ""))
+                .transpose();
+            match caller {
+                Ok(caller) => Switches::update(ledger, |switches| switches.reset(caller)),
+                Err(message) => Err(message),
+            }
+        }
+        _ => Err("engine callers 的参数不对。"),
+    };
+    let report = match switches {
+        Ok(switches) => switches.report(tools, rules),
+        Err(message) => return bad(stdout, message),
+    };
+    if json {
+        return write_line(stdout, &json!(report).to_string());
+    }
+    let mut lines = Vec::new();
+    if let Some(warning) = report.warning {
+        lines.push(warning);
+    }
+    lines.push("带 * 的开关与默认值不同。".into());
+    let mut header = vec!["引擎", "工具", "短名", "操作", "费用", "联网"];
+    header.extend(report.callers.iter().map(|caller| caller.id.as_str()));
+    lines.push(header.join("\t"));
+    for tool in &report.tools {
+        let operation = if tool.writes == Writes::NewBytes {
+            "改"
+        } else {
+            "只看"
+        };
+        let cost = match &tool.cost {
+            Cost::Free => "免费".into(),
+            Cost::Local { .. } => "本机".into(),
+            Cost::Metered {
+                service,
+                unit,
+                usd_per_unit,
+            } => format!("{service} ${usd_per_unit}/{unit}"),
+        };
+        let network = if tool.network { "是" } else { "否" };
+        let mut row = vec![
+            tool.engine.as_str(),
+            &tool.name,
+            &tool.title,
+            operation,
+            &cost,
+            network,
+        ];
+        row.extend(report.callers.iter().map(|caller| {
+            let cell = tool.callers[&caller.id];
+            match (cell.on, cell.default) {
+                (true, true) => "开",
+                (false, false) => "关",
+                (true, false) => "开*",
+                (false, true) => "关*",
+            }
+        }));
+        lines.push(row.join("\t"));
+    }
+    write_line(stdout, &lines.join("\n"))
 }
 
 struct Options<'a> {
@@ -653,10 +903,6 @@ fn read_args(raw: &str) -> Result<Value, ToolError> {
     serde_json::from_str(&text).map_err(|_| bad("参数不是有效的 JSON。".into()))
 }
 
-fn engine_of(tool: &str) -> &str {
-    tool.split_once('_').map_or(tool, |(engine, _)| engine)
-}
-
 fn code_of(error: &ToolError) -> u8 {
     if error.kind == "bad_args" { 2 } else { 1 }
 }
@@ -684,9 +930,14 @@ fn bad_context(stdout: &mut dyn Write, json: bool, message: String) -> u8 {
     )
 }
 
-fn usage(stderr: &mut dyn Write, problem: &str) -> u8 {
+fn usage(stderr: &mut dyn Write, problem: &str, switches: bool) -> u8 {
+    let management = if switches {
+        "\n  engine callers [--json]            查看工具开关\n  engine callers set <调用方> <工具|引擎|all> on|off [--json]\n  engine callers reset [<调用方>] [--json]\n  engine usage [--json]              调用次数、出错和费用\n      callers 和 usage 可带 --context <文件>|- 设置存放目录"
+    } else {
+        ""
+    };
     let text = format!(
-        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine skills <文件夹>            把给 Agent 的说明抄进那个文件夹的 .claude/skills/\n  engine version"
+        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine version{management}"
     );
     let _ = writeln!(stderr, "{text}");
     if problem.is_empty() { 0 } else { 2 }
@@ -701,7 +952,7 @@ fn write_line(stdout: &mut dyn Write, text: &str) -> u8 {
 
 /// `engine help` 的说明（没有问题时退出码 0）。
 pub fn help(stderr: &mut dyn Write) -> u8 {
-    usage(stderr, "")
+    usage(stderr, "", false)
 }
 
 /// 把附件写进 `out`（不给就是一个 `engine-cli-` 开头的临时文件夹，`engine-clean` 一天后清），交回每个的路径和类型。

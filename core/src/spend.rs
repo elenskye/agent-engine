@@ -9,7 +9,7 @@
 //! 真花了钱就由引擎的服务客户端记一行（[`Book::record`]），模拟的服务不记；App 要报告花了多少就读
 //! [`Book::entries`]，不另记一份。
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,9 +40,9 @@ pub enum Ledger {
 }
 
 impl Ledger {
-    /// 一个引擎（短名，如 `pdf`、`web`）的一个服务（如 `Mathpix`、`tavily`）的账。
-    pub fn book(&self, engine: &str, service: &str) -> Book {
-        let base = match self {
+    /// 账本、工具开关和调用日志共用的底；关闭时没有。
+    pub fn base(&self) -> Option<PathBuf> {
+        match self {
             Self::Shared => std::env::var_os(LEDGER_DIR_ENV)
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from)
@@ -52,9 +52,13 @@ impl Ledger {
                 }),
             Self::At(base) => Some(base.clone()),
             Self::Off => None,
-        };
+        }
+    }
+
+    /// 一个引擎（短名，如 `pdf`、`web`）的一个服务（如 `Mathpix`、`tavily`）的账。
+    pub fn book(&self, engine: &str, service: &str) -> Book {
         Book {
-            path: base.map(|base| {
+            path: self.base().map(|base| {
                 base.join(format!("engine-{}", slug(engine)))
                     .join(format!("{}-ledger.jsonl", slug(service)))
             }),
@@ -164,13 +168,8 @@ impl Book {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut line = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
-        line.push(b'\n');
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?
-            .write_all(&line)
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        append_line(file, entry)
     }
 
     /// 照用量记一次：花了钱（`usd > 0`）才记。
@@ -229,6 +228,12 @@ impl Book {
         let spent = self.spent(now);
         (spent + usd > DAY_LIMIT_USD).then_some(Why::Day { spent, usd })
     }
+}
+
+pub(crate) fn append_line(mut file: File, entry: &impl Serialize) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    file.write_all(&line)
 }
 
 pub(crate) fn unix(t: SystemTime) -> u64 {

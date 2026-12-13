@@ -33,6 +33,8 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 
 ## 能覆盖什么
 
+站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+
 按工具名覆盖说明、默认值、上限（只能收紧）、确认方式、关掉（core `Overrides`）。常见的：
 
 - 读的量：`excel_read` 的 `limit`、`max_chars`；`excel_find` 的 `max_hits`、`context`；借 Excel 的 `excel_calc` 的 `limit`，`excel_pages` 的 `limit`、`max_side`。大表交给模型的门槛归调用方。
@@ -71,7 +73,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 
 ## 命令行
 
-见根 `README.md`「命令行」和 core `docs/design.md` §4.1。外面的 Agent 用 `engine` 时 Excel 的工具都能用（都不花钱）。
+见根 `README.md`「命令行」和 core `docs/design.md` §4.1。外部 Agent（经 Pith 的 MCP，或终端里直接跑 `engine`）默认 Excel 的工具都能用（都不花钱），站主可以在 Pith 设置里按家关掉。
 
 ## 大文件
 

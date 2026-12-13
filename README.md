@@ -42,11 +42,11 @@ Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数
 engine list                                                        # 有哪些工具
 engine describe pdf_find                                           # 一个工具的参数和例子
 engine call pdf_find '{"file":"/某处/论文.pdf","query":"随机森林"}'    # 调用
-engine skills ~/某个项目                                            # 把给 Agent 的说明抄进那个项目的 .claude/skills/
+engine callers                                                     # 各调用方开着哪些工具（App 的设置页用）
 ```
 
 - 默认打印给人和 Agent 看的文字；页图、新文件写进临时文件夹（或 `--out`），打印路径；`--json` 打印整个结果。
-- App 用 `--context` 交名字、密钥、允许读的文件、账本和清单的覆盖；不交就只能用不花钱的工具。细则见 `core/docs/design.md` §4.1。
+- `engine` 给本机的 App（Pith、Pomelo）用；外部 Agent 经 Pith 的 MCP 拿工具。App 用 `--context` 交替谁调、名字、密钥、允许读的文件、账本和清单的覆盖；不交算「其他」，只能用不花钱的工具。站主在 Pith 设置里按调用方开关工具（`core/docs/design.md` §14）。细则见 `core/docs/design.md` §4.1。
 - Claude Code 在本仓库里打开就能用：给 Agent 的说明在 `skills/`（`.claude/skills` 链过去）。
 
 ## 开发
