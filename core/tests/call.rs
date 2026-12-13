@@ -97,7 +97,7 @@ fn validation_cancellation_and_denial_prevent_execution() {
     };
 
     let error = toolkit
-        .call("demo_meter", &json!({"units":101}), &ctx)
+        .call("demo_meter", &json!({"units":1001}), &ctx)
         .unwrap_err();
     assert_eq!(error.kind, "bad_args");
     assert_eq!((counts.quotes.get(), counts.runs.get()), (0, 0));
@@ -352,7 +352,7 @@ fn the_spend_rule_decides_and_confirm_can_only_be_stricter() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = Ledger::At(dir.path().into());
     let counts = Counts::default();
-    // 清单写「不问」也照规矩：$0.6 超过单次，问
+    // 清单写「不问」也照规矩：$4 超过单次，问
     let toolkit = meter(Confirm::Never, &counts).with_ledger(ledger.clone());
     let host = Host::default();
     let ctx = Ctx {
@@ -368,12 +368,12 @@ fn the_spend_rule_decides_and_confirm_can_only_be_stricter() {
         .unwrap();
     assert!(!small.needs_confirm() && small.why().is_none());
     let big = toolkit
-        .prepare("demo_meter", &json!({"units": 60}), &ctx)
+        .prepare("demo_meter", &json!({"units": 400}), &ctx)
         .unwrap();
     assert!(big.needs_confirm());
     assert!(matches!(big.why(), Some(Why::Over { .. })));
 
-    // 同一个引擎、同一个服务最近 24 小时快到 $5：小的也问；账本在 engine-demo/demo-ledger.jsonl
+    // 同一个引擎、同一个服务最近 24 小时快到 $20：小的也问；账本在 engine-demo/demo-ledger.jsonl
     let book = ledger.book("demo", "demo");
     assert_eq!(
         book.path().unwrap(),
@@ -388,8 +388,8 @@ fn the_spend_rule_decides_and_confirm_can_only_be_stricter() {
         app: "Pomelo".into(),
         service: "demo".into(),
         unit: "项".into(),
-        units: 490.0,
-        usd: 4.9,
+        units: 1990.0,
+        usd: 19.9,
         estimated: false,
     })
     .unwrap();

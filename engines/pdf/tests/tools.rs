@@ -161,7 +161,7 @@ fn mathpix_preparation_cannot_upload_and_zero_price_is_rejected() {
     let (code, reply) = terminal(&kit);
     assert_eq!((code, &reply["error"]["kind"]), (1, &json!("auth")));
     assert!(fake.requests().is_empty());
-    // the last day near $5 (every app): only the quote and why, exit 3
+    // the last day near $20 (every app): only the quote and why, exit 3
     let dir = std::env::temp_dir().join(format!("engine-pdf-cli-spend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ledger = engine_pdf::mathpix::spend::Ledger::At(dir.clone());
@@ -180,7 +180,7 @@ fn mathpix_preparation_cannot_upload_and_zero_price_is_rejected() {
             service: "Mathpix".into(),
             unit: "page".into(),
             units: 999.0,
-            usd: 4.995,
+            usd: 19.995,
             estimated: false,
         })
         .unwrap();
@@ -528,9 +528,9 @@ fn the_spend_rule_asks_above_half_a_dollar_or_past_five_a_day() {
     assert_eq!(posts(), 1);
     let book = ledger.book("pdf", "Mathpix");
     assert!(book.entries(std::time::UNIX_EPOCH).is_empty());
-    // over $0.5 at once: asked; no means not a single request
+    // over $3 at once: asked; no means not a single request
     let mut dear = Prices::default();
-    dear.set("Mathpix", "page", 0.3);
+    dear.set("Mathpix", "page", 2.0);
     let two = json!({"file":"mixed","pages":[1,2]});
     let quote = kit
         .call("pdf_mathpix_quote", &two, &host.ctx(&cancel, &dear))
@@ -543,7 +543,7 @@ fn the_spend_rule_asks_above_half_a_dollar_or_past_five_a_day() {
         "denied"
     );
     assert_eq!(posts(), 1);
-    // every app's last day near $5: a small one is asked too
+    // every app's last day near $20: a small one is asked too
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -554,7 +554,7 @@ fn the_spend_rule_asks_above_half_a_dollar_or_past_five_a_day() {
         service: "Mathpix".into(),
         unit: "page".into(),
         units: 999.0,
-        usd: 4.998,
+        usd: 19.998,
         estimated: false,
     })
     .unwrap();

@@ -470,7 +470,7 @@ fn cli_asks_for_yes_only_by_the_spend_rule() {
     // $0.008：不用问，直接执行（没交 context，没有 Tavily 密钥，到了 auth；模拟的服务也不记账）
     let (code, reply) = run(&["call", "web_search", r#"{"query":"q"}"#]);
     assert_eq!((code, &reply["error"]["kind"]), (1, &json!("auth")));
-    // Tavily 最近 24 小时（所有 App）快到 $5：只报价、说为什么，退出码 3
+    // Tavily 最近 24 小时（所有 App）快到 $20：只报价、说为什么，退出码 3
     book.record(&Entry {
         at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -480,7 +480,7 @@ fn cli_asks_for_yes_only_by_the_spend_rule() {
         service: "tavily".into(),
         unit: "credit".into(),
         units: 620.0,
-        usd: 4.99,
+        usd: 19.99,
         estimated: false,
     })
     .unwrap();

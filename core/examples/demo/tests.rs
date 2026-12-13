@@ -293,11 +293,11 @@ fn cli_runs_cheap_paid_calls_and_asks_only_by_the_rule() {
     let context = context.to_str().unwrap();
     let (code, reply) = run(2, &["--context", context]);
     assert_eq!((code, &reply["usage"]["usd"]), (0, &json!(0.02)), "{reply}");
-    // $0.6：超过单次，只报价、说明为什么，退出码 3
-    let (code, reply) = run(60, &["--context", context]);
+    // $4：超过单次，只报价、说明为什么，退出码 3
+    let (code, reply) = run(400, &["--context", context]);
     assert_eq!(code, 3);
     assert!(
-        reply["why"].as_str().unwrap().contains("超过 $0.5"),
+        reply["why"].as_str().unwrap().contains("超过 $3"),
         "{reply}"
     );
     assert!(reply["hint"].as_str().unwrap().contains("--yes"));

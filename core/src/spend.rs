@@ -1,7 +1,7 @@
 //! 花钱的规矩（站主 2026-11-28 定，引擎家族当时的决定，所有引擎、所有 App 一样：
 //!
-//! - 一次超过 [`ASK_ABOVE_USD`]（$0.5）或算不出这一次要花多少，先问用户；
-//! - 这个服务最近 24 小时（所有 App 合计）已花的，加上这一次超过 [`DAY_LIMIT_USD`]（$5），也先问；
+//! - 一次超过 [`ASK_ABOVE_USD`]（$3）或算不出这一次要花多少，先问用户；
+//! - 这个服务最近 24 小时（所有 App 合计）已花的，加上这一次超过 [`DAY_LIMIT_USD`]（$20），也先问；
 //! - 别的情况直接调用。一个引擎里几种付费服务各算各的。
 //!
 //! 账本是本机的 JSON Lines，一个服务一份：`<底>/engine-<引擎>/<服务>-ledger.jsonl`。底默认
@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::call::Usage;
 
 /// 一次超过这么多先问。
-pub const ASK_ABOVE_USD: f64 = 0.5;
+pub const ASK_ABOVE_USD: f64 = 3.0;
 /// 最近 24 小时（所有 App 合计）加上这一次超过这么多先问。
-pub const DAY_LIMIT_USD: f64 = 5.0;
+pub const DAY_LIMIT_USD: f64 = 20.0;
 /// 合计的时间窗：往回滚动 24 小时。
 pub const WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// 改共用账本的底（代替 `~/Library/Application Support`）。
@@ -263,12 +263,12 @@ mod tests {
     }
 
     #[test]
-    fn one_call_above_half_a_dollar_or_unknown_asks() {
+    fn one_call_above_three_dollars_or_unknown_asks() {
         let (_dir, ledger) = temp();
         let book = ledger.book("pdf", "Mathpix");
         assert_eq!(book.approval(Some(0.0)), None);
-        assert_eq!(book.approval(Some(0.5)), None);
-        assert_eq!(book.approval(Some(0.505)), Some(Why::Over { usd: 0.505 }));
+        assert_eq!(book.approval(Some(3.0)), None);
+        assert_eq!(book.approval(Some(3.005)), Some(Why::Over { usd: 3.005 }));
         assert_eq!(book.approval(None), Some(Why::UnknownCost));
         assert_eq!(book.approval(Some(f64::NAN)), Some(Why::UnknownCost));
         assert_eq!(book.approval(Some(-1.0)), Some(Why::UnknownCost));
@@ -280,23 +280,23 @@ mod tests {
         let book = ledger.book("pdf", "Mathpix");
         let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
         book.record(&at(now, 25 * 3600, "Peck", 3.0)).unwrap(); // 一天以前的不算
-        book.record(&at(now, 3600, "Pomelo", 2.4)).unwrap();
-        book.record(&at(now, 60, "Pith", 2.4)).unwrap();
+        book.record(&at(now, 3600, "Pomelo", 9.6)).unwrap();
+        book.record(&at(now, 60, "Pith", 9.6)).unwrap();
         OpenOptions::new()
             .append(true)
             .open(book.path().unwrap())
             .unwrap()
             .write_all(b"not json\n")
             .unwrap();
-        assert!((book.spent(now) - 4.8).abs() < 1e-9);
-        assert_eq!(book.approval_at(Some(0.2), now), None);
-        let Some(Why::Day { spent, usd }) = book.approval_at(Some(0.25), now) else {
+        assert!((book.spent(now) - 19.2).abs() < 1e-9);
+        assert_eq!(book.approval_at(Some(0.8), now), None);
+        let Some(Why::Day { spent, usd }) = book.approval_at(Some(0.85), now) else {
             panic!("要问")
         };
-        assert!((spent - 4.8).abs() < 1e-9 && usd == 0.25);
+        assert!((spent - 19.2).abs() < 1e-9 && usd == 0.85);
         // Pomelo 那一笔滚出窗口以后不再算
         let later = now + Duration::from_secs(24 * 3600 - 3600 + 1);
-        assert_eq!(book.approval_at(Some(0.25), later), None);
+        assert_eq!(book.approval_at(Some(0.85), later), None);
         let apps: Vec<String> = book
             .entries(UNIX_EPOCH)
             .into_iter()
@@ -305,11 +305,11 @@ mod tests {
         assert_eq!(apps, ["Peck", "Pomelo", "Pith"]);
         assert!(
             Why::Day {
-                spent: 4.8,
-                usd: 0.25
+                spent: 19.2,
+                usd: 0.85
             }
             .to_string()
-            .contains("最近 24 小时已花 $4.800")
+            .contains("最近 24 小时已花 $19.200")
         );
     }
 
@@ -319,7 +319,7 @@ mod tests {
         let mathpix = ledger.book("pdf", "Mathpix");
         let tavily = ledger.book("web", "tavily");
         let now = SystemTime::now();
-        mathpix.record(&at(now, 0, "Pomelo", 4.9)).unwrap();
+        mathpix.record(&at(now, 0, "Pomelo", 19.9)).unwrap();
         assert_eq!(tavily.approval_at(Some(0.4), now), None);
         assert!(mathpix.approval_at(Some(0.4), now).is_some());
         assert_eq!(

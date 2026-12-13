@@ -58,7 +58,7 @@ fn checks_demo_and_reports_name_and_registration_errors() {
 fn rejects_bad_defaults_unsupported_schema_and_reserved_errors() {
     let specs = specs();
     let mut meter = specs[2].clone();
-    meter.params["properties"]["units"]["default"] = json!(101);
+    meter.params["properties"]["units"]["default"] = json!(1001);
     let failure = check_all(std::slice::from_ref(&meter), &["demo_meter"]).unwrap_err();
     assert!(
         failure
@@ -220,7 +220,7 @@ fn overrides_limits_and_exports_only_effective_tools() {
     );
     for invalid in [
         json!({"missing":{"disabled":true}}),
-        json!({"demo_meter":{"limits":{"units":{"maximum":101}}}}),
+        json!({"demo_meter":{"limits":{"units":{"maximum":1001}}}}),
         json!({"demo_meter":{"limits":{"units":{"minimum":-1}}}}),
         json!({"demo_meter":{"limits":{"modes":{"maxItems":5}}}}),
         json!({"demo_meter":{"limits":{"units":{"minimum":2}}}}),
@@ -228,7 +228,7 @@ fn overrides_limits_and_exports_only_effective_tools() {
     ] {
         assert!(apply(&specs, &serde_json::from_value(invalid).unwrap()).is_err());
     }
-    assert_eq!(specs[2].params["properties"]["units"]["maximum"], 100);
+    assert_eq!(specs[2].params["properties"]["units"]["maximum"], 1000);
 }
 
 #[test]
