@@ -950,11 +950,6 @@ fn write_line(stdout: &mut dyn Write, text: &str) -> u8 {
     }
 }
 
-/// `engine help` 的说明（没有问题时退出码 0）。
-pub fn help(stderr: &mut dyn Write) -> u8 {
-    usage(stderr, "", false)
-}
-
 /// 把附件写进 `out`（不给就是一个 `engine-cli-` 开头的临时文件夹，`engine-clean` 一天后清），交回每个的路径和类型。
 pub fn write_attachments(attachments: &[Attachment], out: Option<&Path>) -> io::Result<Vec<Value>> {
     let mut names = BTreeSet::new();

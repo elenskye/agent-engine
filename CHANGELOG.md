@@ -2,6 +2,25 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
+## 1.3.0（2026-12-14）
+
+工具开关和调用日志：站主在 Pith 设置里按调用方（Pith、Pomelo、Claude、ChatGPT、Gemini、AGY、Muse、其他）开关每个工具，开关存在引擎、所有调用方照同一份；每次调用记一行日志，能看各家用了多少。花钱的门槛改成单次 $3、24 小时 $20。各工具的参数、结果和写出的文件不变。设计在 `core/docs/design.md` §14，为什么这样选在 `docs/decisions.md`「工具开关」。
+
+- **调用方和开关**：context 新项 `caller`（`pith`、`pomelo`、`claude`、`chatgpt`、`gemini`、`agy`、`muse`、`other`）。没写时按 `app` 认（`Pith`、`Pomelo` 开头），都没有算「其他」。开关文件 `<底>/engine/callers.json` 只存和默认值不一样的格子；默认值是两家原来写死的规矩（`cli/src/defaults.rs`）。关掉的工具在 `engine list`、`tools`、`describe` 里看不到，`call` 报新的通用错误种类 `disabled`（退出码 1）。App 的覆盖只能再关，打不开开关关掉的。
+- **新命令**：`engine callers`（看）、`engine callers set <调用方> <工具或引擎> on|off`、`engine callers reset [调用方]`、`engine usage`（各工具、各调用方最近的次数、出错和花费，各付费服务 24 小时已花的）。`engine skills` 拿掉了（给 Agent 的说明在 `skills/`）。
+- **调用日志**：`engine call` 每次在 `<底>/engine/calls/<UTC 日期>.jsonl` 记一行（谁、哪个工具、成没成、用时、花费；不记参数和结果），留 32 天。报价不算出错。
+- **底**：账本、开关、日志共用一个底（`ledger`：不写是共用的，`"off"` 时开关用默认值、不记日志，写路径就都放那里）。
+- **花钱的门槛**：单次超过 $3（原来 $0.5）、这个服务 24 小时合计超过 $20（原来 $5）才问，所有调用方一套；调用方仍然只能改严。
+- **Rust**（engine-core）：新模块 `callers`（`Caller`、`CallerReport`、`ToolSwitches`、`UsageReport` 等）；`runtime::Engine` 多 `callers`、`set_caller`、`reset_callers`、`usage`；`command::Context`、`runtime::Context` 多 `caller`；`spend::Ledger::base`；`spend::ASK_ABOVE_USD`、`DAY_LIMIT_USD` 换了值；没人用的 `command::help` 删了。
+
+### App 升级要改什么
+
+1. **`engine` 和 App 一起换**：读清单、调用都交 `caller`（或 `app` 以 Pith、Pomelo 开头），`MIN_VERSION` 抬到 1.3.0。旧 App 配新 `engine` 会被算成「其他」，花钱的工具从清单里消失；新 App 配旧 `engine` 报 context 不合规。
+2. 重装 `engine`（`engine --version` 是 1.3.0），所有钉 agent-engine 的地方改 `tag = "v1.3.0"`，`cargo update -p <包>`。没有新的大文件，PDFium 没换。
+3. App 里写死的「给不给」拿掉，交给开关；只留 App 自己那一层（在哪给、怎么确认、算不算得了钱）。设置页用 `Engine::callers`、`set_caller`、`reset_callers`、`usage`，不自己读写开关文件。
+4. 提示里写了门槛数字的改成 $3 / $20；自己另有一套门槛的 App 自己定跟不跟。
+5. 用了 `engine skills` 的改读仓库里的 `skills/`。
+
 ## 1.2.1（2026-12-10）
 
 1.2.0 的收尾：修留下的已知问题，补两个给 App 的接口，整理代码和文档。工具还是 61 个，参数、结果和写出的文件不变（下面点名的除外）。

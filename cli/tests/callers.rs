@@ -60,6 +60,20 @@ fn tool_is_listed(manifest: &Value, name: &str) -> bool {
 }
 
 #[test]
+fn help_lists_management_commands() {
+    for flag in ["help", "--help"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_engine"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let help = String::from_utf8(output.stderr).unwrap();
+        assert!(help.contains("engine callers set"));
+        assert!(help.contains("engine usage"));
+    }
+}
+
+#[test]
 fn defaults_match_the_reviewed_table() {
     let dir = tempfile::tempdir().unwrap();
     let report: CallerReport =
