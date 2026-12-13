@@ -6,6 +6,7 @@
 
 - **第 1 期 设计稿**（站主 12-13 看过）：`core/docs/design.md` §14（调用方、默认值表、开关文件、怎么套上、底、调用日志、`engine callers` / `usage`），§2、§3、§4.1 跟着改；根 `docs/decisions.md`「工具开关」。
 - **第 2 期 实现**：`core/src/callers.rs`（八个调用方、默认规则的类型、开关文件读写、调用日志、用量汇总）；`command.rs` 认调用方、藏 / 拒关掉的工具（通用错误种类 `disabled`，退出码 1）、每次 `call` 记一行日志、`engine callers`、`engine usage`；`runtime.rs` 给 App 读写开关、读用量；context 加 `caller`；`spend::Ledger::base` 账本、开关、日志共用一个底。`cli/src/defaults.rs` 是默认值表；`engine skills` 拿掉了。测试在 `cli/tests/callers.rs`。
+- **花钱门槛改成单次 $3、24 小时 $20**（站主 12-13 在 Pith 第 6 期时定，全局、所有调用方一套）：`core/src/spend.rs` 两个常量，`CLAUDE.md`「五」、`pdf_mathpix*`、`web_crawl`、`web_map` 的说明，演示的 `demo_meter` 上限改到 1000 项好测「超过单次」。Pith 经 MCP 替外部 Agent 代调时超门槛直接回绝（Pith 那边的规矩）。
 - **第 3 期 两家接上**：Pith、Pomelo 都用 `[patch]` 指本机路径，读清单和调用都交 `caller`，`MIN_VERSION` 1.3.0。Pomelo 2.1.3 拿掉了写死的「给不给」（站主 12-13 定），还接不了的改文件工具开了只回模型一句「还接不了」。Pith 的「引擎工具」页、把 `engines.rs` 的规矩换成开关是 Pith 第 6 期。文档：`CLAUDE.md`「一」第 1、2、3、4 条，`README.md`，各引擎 `docs/toolkit.md`，`skills/`。
 
 ## 测试
@@ -26,7 +27,7 @@
 
 ## 留给审核看的
 
-- **发版时 App 升级要改什么**（写进 `CHANGELOG.md`）：读清单和调用都要交 `caller`（或 `app` 以 Pith / Pomelo 开头）；不交的算「其他」，花钱的工具从清单里消失。新 context 字段 `caller` 旧 `engine` 不认，所以两家 `MIN_VERSION` 是 1.3.0。`engine skills` 拿掉了。通用错误种类多了 `disabled`。
+- **发版时 App 升级要改什么**（写进 `CHANGELOG.md`）：花钱门槛改成 $3 / $20；读清单和调用都要交 `caller`（或 `app` 以 Pith / Pomelo 开头）；不交的算「其他」，花钱的工具从清单里消失。新 context 字段 `caller` 旧 `engine` 不认，所以两家 `MIN_VERSION` 是 1.3.0。`engine skills` 拿掉了。通用错误种类多了 `disabled`。
 - **装 `engine` 1.3.0 要和两家的新版一起**：现在的正式版 Pith 3.0.0、Pomelo 2.1.2 读清单不交 `caller`，先装新 `engine` 会丢掉 Mathpix、Tavily。
 - 开关不是安全边界：终端里的 Agent 也跑得动 `engine callers set`，只靠说明和 `disabled` 的建议写明别碰（根 `docs/decisions.md`）。
 - Pomelo 的工具快照用的是编进去的全部清单（相当于开关全开），所以快照里多了原来被挡掉的改文件工具；正式版里默认值照旧关着它们。
@@ -47,4 +48,4 @@
 
 ## 下一步
 
-Pith 3.1.0 第 6 期「引擎工具」页（Pith `ROADMAP.md`），之后 7–9 期，第 10 期 Fable 审核两边、打 `v1.3.0`、两家改回钉 tag、装正式版和 `engine`。
+Pith 3.1.0 第 6、7 期做完（引擎工具页、开关接进 Pith 的 Agent 和 MCP、云端 MCP），之后 8–9 期，第 10 期 Fable 审核两边、打 `v1.3.0`、两家改回钉 tag、装正式版和 `engine`。
