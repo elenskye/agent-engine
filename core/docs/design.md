@@ -15,6 +15,7 @@ engine_core
 ├── cancel     取消（根上也导出）
 ├── encoding   feature `encoding`：认文字编码
 ├── spend      花钱的规矩和共用账本
+├── callers    工具开关（按调用方）和调用日志（§14）
 ├── clean      feature `clean`：清理开发目录（`engine-clean`）
 └── stable_id  段落的稳定编号
 ```
@@ -78,13 +79,13 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 - **`Ctx`**（每次调用会变的）：取消、密钥、文件（读字节；要交给系统程序的先问本机路径，App 在这里管权限，不许读报 `file`）、确认、App 改过的单价、进度。每次都一样的设置（User-Agent、代理）放各引擎 `Toolkit` 的状态里。
 - **报价**：查取消 → 按生效的清单校验参数、补默认值（不合格 `bad_args`）→ 计费工具本地数单位，单价先取 `Prices` 里同服务同单位的 → 定要不要确认：先照花钱的规矩（§9），再照清单或覆盖（报价为零不问，`always` 每次问，`above_usd` 超过才问）。清单只能比规矩更严。
 - **执行**：要确认的没同意就报 `denied`、一个请求都不发 → 查取消 → 执行 → 按 `result_schema` 校验 `data`，不合格报 `internal` 并保留用量。
-- **错误** `ToolError { kind, message, hint, retry, usage }`。通用种类：`bad_args`、`denied`、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`。实现只交种类时，Toolkit 照清单的 `errors`（或通用种类，都没有按 `internal`）补齐说明、建议和能否重试；要具体的说明就自己写。消息不带密钥、路径和服务原文。
+- **错误** `ToolError { kind, message, hint, retry, usage }`。通用种类：`bad_args`、`denied`、`disabled`（站主关掉的，§14.4）、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`。实现只交种类时，Toolkit 照清单的 `errors`（或通用种类，都没有按 `internal`）补齐说明、建议和能否重试；要具体的说明就自己写。消息不带密钥、路径和服务原文。
 - **用量** `Usage { service, unit, units, usd, estimated }`：花了钱就填，成功随结果、失败随错误；请求发出后失败按估算记。
 - **结果** `Output { text, data, attachments, usage, next }`：`text` 是给模型的 Markdown（位置写清）；`data` 给 App；附件是字节或临时文件（所有权随结果转移，释放即删）；`next` 是没交完时接着取的参数。
 
 ## 3. 覆盖和导出
 
-覆盖按工具名写：说明、默认值、上限、确认方式、关掉。应用后清单、导出、调用用的是同一份。上限按顶层参数名和关键字写，如 `{"max_hits":{"maximum":50}}`，只能收紧（提高 `minimum`、降低 `maximum` / `maxItems`、新增这几项）。拼错工具或参数名、放宽、默认值越界，整份拒绝。覆盖后只保留参数效果不变的例子。
+覆盖按工具名写：说明、默认值、上限、确认方式、关掉。应用后清单、导出、调用用的是同一份。站主在设置里关掉的工具（§14）也并成 `disabled: true` 走这里；App 交的覆盖只能再关，打不开开关关掉的。上限按顶层参数名和关键字写，如 `{"max_hits":{"maximum":50}}`，只能收紧（提高 `minimum`、降低 `maximum` / `maxItems`、新增这几项）。拼错工具或参数名、放宽、默认值越界，整份拒绝。覆盖后只保留参数效果不变的例子。
 
 导出：Anthropic 的 `{name, description, input_schema}`；OpenAI Chat Completions 的 `{type: "function", function: {name, description, parameters}}`。
 
@@ -92,7 +93,7 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 
 ### 4.1 `engine` 命令
 
-仓库根的 `cli/`（包 `engine-cli`）把各引擎的工具包放在一起，骨架在 `command`；`cli/` 只管照 context 造工具包、Ctrl-C / SIGTERM 时取消、`engine skills`。各工具包的状态类型不同，经对象安全的 `Kit` 放在一起，按工具名找。装法见根 `CLAUDE.md`「一、3」。
+仓库根的 `cli/`（包 `engine-cli`）把各引擎的工具包放在一起，骨架在 `command`；`cli/` 只管照 context 造工具包、Ctrl-C / SIGTERM 时取消、开关的默认值表（§14.2）。`engine` 只给本机的 App（Pith、Pomelo）用；外部 Agent 经 Pith 的 MCP 拿引擎工具，`engine skills` 1.3.0 起拿掉了。终端里直接跑 `engine` 照旧能用，算「其他」（§14.1）。各工具包的状态类型不同，经对象安全的 `Kit` 放在一起，按工具名找。装法见根 `CLAUDE.md`「一、3」。
 
 | 命令 | 做什么 |
 | --- | --- |
@@ -101,24 +102,25 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 | `engine tools` | 全部清单（JSON）：`{name, version, features, tools}`，每个工具另带所属引擎 `engine`；照覆盖后的。默认短版，`--full` 长版 |
 | `engine describe <工具>` | 一个工具的清单（长版） |
 | `engine call <工具> '<JSON>'` | 调用；参数也可以写 `@文件`。默认打印文字，`--json` 打印 `{text, data, usage, next}`，有附件加 `attachments`（路径、类型），全文落了文件加 `text_file` |
-| `engine skills <文件夹>` | 把给 Agent 的说明写进 `<文件夹>/.claude/skills/engine-<引擎>/SKILL.md`（`.claude/skills` 是链接就写进链到的地方） |
+| `engine callers …`、`engine usage` | 工具开关和用量，只给 App 用（§14.7） |
 
 `call` 的选项：`--yes`（同意执行；要问的不加就只报价）；`--out <文件夹>`（附件放哪；已有同名的不覆盖，名字后加 `-2`、`-3`；不给就是新建的 `engine-cli-` 临时文件夹）；`--json`；`--context <文件>` 或 `--context -`（标准输入）；`--progress`（进度一行一个 JSON 写到标准错误）；`--max-inline <字数>`（文字模式默认 25000，因为 Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件，只印开头）。
 
 文字模式：先印 `text`；没读完时一行「接着取（<工具> 的 next）：{…}」；每个附件一行；花了钱一行用量。报价印为什么要问、报价，和「用户同意了再加 --yes 调一次」；出错印种类、说明和建议。
 
-退出码：0 成功；1 工具出错；2 参数、命令或 context 不对；3 要先问用户。第一下 Ctrl-C / SIGTERM 取消（工具在下一个检查点停、交回 `cancelled`），第二下直接退出（130）。
+退出码：0 成功；1 工具出错（含站主关掉的 `disabled`）；2 参数、命令或 context 不对；3 要先问用户。第一下 Ctrl-C / SIGTERM 取消（工具在下一个检查点停、交回 `cancelled`），第二下直接退出（130）。
 
 **context**（都可以不写；多出的字段报错）：
 
 | 字段 | 是什么 | 不写时 |
 | --- | --- | --- |
 | `app` | 记进账本的名字 | 「命令行」 |
+| `caller` | 替谁调：开关和调用日志按它算（§14.1） | 看 `app`，认不出算 `other` |
 | `keys` | 密钥，名字见各引擎 `docs/toolkit.md` | 没有：花钱的工具报 `auth` |
 | `read` | 允许读的文件和文件夹（绝对路径），按真实路径比，`..`、链接绕不出去 | 不限 |
 | `names` | 名字 → 真路径：参数里的文件（`file`、图片的 `path`、模板这些）写成这里的名字时，读映射到的那份，不用另写进 `read`；结果和附件名里也只有名字。名字要带真实的扩展名（引擎按它认格式、给新文件起名） | 没有：参数里写路径 |
 | `out` | 附件放哪（`--out` 优先） | 临时文件夹 |
-| `ledger` | `"off"`，或账本的底（文件夹） | 共用的那份 |
+| `ledger` | `"off"`，或底（文件夹）：账本、开关、调用日志都在它下面（§14.5） | 共用的那份 |
 | `prices` | App 改过的单价：`{"Mathpix":{"page":0.005}}` | 清单里的 |
 | `overrides` | 清单的覆盖（§3）；工具名不认得报错 | 不覆盖 |
 | `web` | 网页引擎的设置，见 engine-web `docs/toolkit.md` | |
@@ -285,3 +287,114 @@ drop(slot);                                                         // 关掉打
 - **Office 自己写的文件**（导出 PDF、另存）：先在槽位里要一个新名字（不建文件），让 Office 另存到那里，随槽位一起删；另存会把打开着的文档改名，记下新名字，出错时也按它关掉。
 - **自动化权限**：第一次由某个程序去控制 Office 时系统会问一次；拒绝过的报 `Script`，建议里写到「系统设置 → 隐私与安全性 → 自动化」打开。
 - **测试**：锁、时限、取消、清旧副本用一段 shell 脚本假装 `open`、`osascript` 自动测；真借 Excel 的在 engine-excel，标 `#[ignore]`，串行跑。
+
+## 14. 工具开关和调用日志（`callers`，1.3.0）
+
+站主在 Pith 设置的「引擎工具」页按调用方逐个开关工具；开关存在引擎自己的一份文件里，`engine` 每次照它挑工具。为什么这样分见根 `docs/decisions.md`「工具开关」。
+
+```text
+ Pith 设置页 ──engine callers set──▶ <底>/engine/callers.json ◀── 每次 engine 都读
+                                         │
+ Pith 的 Agent ─┐                        ▼
+ Pomelo ────────┼─ engine tools / call ─▶ 默认值 ＋ 站主改过的 ＝ 这个调用方关掉哪些
+ 外部 Agent ────┘   （context.caller）     │
+   （经 Pith 的 MCP，或终端里不交 context = 「其他」）
+                                         ▼
+                              list/tools/describe 看不到，call 报 disabled
+                              每次 call 记一行 <底>/engine/calls/<日期>.jsonl
+```
+
+### 14.1 调用方
+
+固定八个，编号写进 context 的 `caller`、开关文件和日志：
+
+| 编号 | 名字 | 是谁 |
+| --- | --- | --- |
+| `pith` | Pith | Pith 自己的 Agent |
+| `pomelo` | Pomelo | 柚子 |
+| `claude`、`chatgpt`、`gemini`、`agy`、`muse` | Claude、ChatGPT、Gemini、AGY、Muse | 外部 Agent，经 Pith 的 MCP 来，Pith 按客户端认是哪家后代调 |
+| `other` | 其他 | 认不出的外部 Agent；终端里直接跑 `engine`、不交 context 的也算这里 |
+
+- **怎么认**：context 写了 `caller` 就照它（不认得的编号报 `bad_args`）；没写时看 `app`：`Pith` 开头的算 `pith`，`Pomelo` 开头的算 `pomelo`（钉旧 tag 的 App 不交 `caller` 也认得出），别的、不交 context 的算 `other`。
+- `app` 照旧只管记账的名字。Pith 替 Claude 代调时交 `app: "Pith"`、`caller: "claude"`：钱记在 Pith 名下，开关和日志算 Claude 的。
+- 加一家外部 Agent 要发一版引擎（编号和 Pith 的 MCP 认家的词表对齐）。
+
+### 14.2 默认值
+
+每个调用方从「全开」起，照下表从上到下套，后面的盖前面的。表写在 `cli/`（只有它认得全部引擎），新工具照规则自动归位。「照现在给的」= 把 Pith `engines.rs`、Pomelo `enginekit.rs` 里写死的「给不给」原样换算过来，站主看到的行为不变。
+
+| 调用方 | 规则（从上到下） | 换算自 |
+| --- | --- | --- |
+| `pith` | 网页引擎全关 | `OFF_ENGINES`：Pith 自己的「联网」插件用 `web_fetch`、`web_find` 这两个名字。简报的表里本机的三个对 Pith 开，1.5.0 Pith 接新搜索时再照它改（站主 12-13 定） |
+| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 | `carded`、`WORD_WRITES` |
+| 外部五家和 `other` | 花钱的全关 → `web_fetch` 开 | 简报「开关默认值」：花钱的默认不给、可按家授权；`web_fetch` 默认在本机取、不花钱，只有调用方交了 Tavily 密钥并写 `via: tavily` 才花 |
+
+照今天的 61 个工具算出来关掉的：
+
+| 调用方 | 默认关掉的 |
+| --- | --- |
+| Pith | `web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map` |
+| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref` |
+| 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_crawl`、`web_map` |
+
+App 自己「在哪给、怎么确认」的规矩不进开关，照旧在 App 里再叠一层，两边都允许才给：Pith 改文件的只在项目主对话、花钱的只在正式版且过月上限、看不了图的模型不给出页图的；Pomelo 插件库按技能组开关、花钱的看有没有钥匙串里的 Key、借本机 Office 的只在正式版。
+
+### 14.3 开关文件
+
+`<底>/engine/callers.json`（底见 §14.5）。只存站主改过、和默认值不一样的格子：
+
+```json
+{ "version": 1, "callers": { "pomelo": { "word_compare": true }, "claude": { "pdf_mathpix": true, "word_edit": false } } }
+```
+
+- 某格改回和默认一样就从文件里删掉；「恢复默认」= 删掉那个调用方（或全部）。没有文件 = 全用默认值。
+- 这样存而不是存整份 `Overrides`：以后加的工具照默认值归位（比如 1.5.0 的新 `web_search` 对 Pomelo 默认关），不会因为文件里没写就成了开着；`Overrides` 也写不出「打开默认关着的」。
+- 文件里有这版没有的工具名（别的平台、以后删掉的）照留、不用；版本号认不得、JSON 坏了：照默认值，`engine callers` 报一句「开关文件读不了，现在用的是默认值」，写的时候整份重写。
+- 只有 `engine callers` 写它：先写临时文件再改名，几个进程同时读不会读到半截。
+- **只能关、不能放宽**：开关只管给不给。花钱的门槛、确认方式只在 `spend` 和清单里；密钥只从 App 交的 context 来，打开外部 Agent 的花钱工具 = 允许 Pith 拿自己的 context 代调，引擎不存密钥。
+
+### 14.4 怎么套上
+
+- `command::run` 照 context 认出调用方、读开关、算出这个调用方关掉的工具，并进 context 的 `overrides`（`disabled: true`），之后走原来覆盖的那一条路（§3）。App 交的覆盖只能再关，不能把开关关掉的打开。
+- `list`、`tools`、`describe` 看不到关掉的；`call` 调关掉的交回新的通用错误种类 **`disabled`**：「站主在设置里关掉了这个工具。」，建议「别换别的工具或办法去做同一件事；要用就告诉站主，请他在 Pith 设置 › 引擎工具里打开。」，不能重试，退出码 1（和别的工具出错一样，App 照常交给模型）。App 自己在 context 里关掉的照旧当不认得的工具。
+- 只有 `engine` 程序套开关、记日志；`run_kit`（各引擎的命令行测试、示范引擎）和 App 直接链进去的 Rust 库不套、不记。
+
+### 14.5 底：账本、开关、日志放一起
+
+三样东西放在同一个底下，跟着同一个设置走：
+
+| context 的 `ledger` | 账本 | 开关 | 调用日志 |
+| --- | --- | --- | --- |
+| 不写（共用） | `<底>/engine-<短名>/` | `<底>/engine/callers.json` | `<底>/engine/calls/` |
+| 一个文件夹 | 在那个文件夹下，同上 | 同上 | 同上 |
+| `"off"` | 不记 | 只用默认值，`engine callers set` 拒绝 | 不记 |
+
+共用的底照旧：`$ENGINE_LEDGER_DIR`，否则 `~/Library/Application Support`。`check.sh` 已经把它指到临时目录，测试碰不到站主的开关和日志。开发版的 App 交 `"off"`（开关用默认值）或自己的开发目录（开关页在开发版里能试）。
+
+### 14.6 调用日志
+
+`engine call` 每次（不管成没成）在 `<底>/engine/calls/<UTC 日期>.jsonl` 追加一行：
+
+```json
+{"t":"2026-12-13T08:01:02Z","caller":"pomelo","app":"Pomelo","tool":"pdf_read","outcome":"ok","ms":312,"usd":0}
+```
+
+- `outcome`：`ok`；`quote`（只交回报价、等问用户）；`disabled`；别的是出错的种类（`file`、`bad_args`……）。不认得的工具名不记。`usd` 是这次的用量（失败也照实），没花钱是 0。
+- 参数、结果、文件名、路径都不记。
+- 整行追加写（几个进程同时写不坏），读时跳过坏行；写不进去不影响这次调用。
+- 留 32 天：写某天第一行时删掉 32 天以前的文件（页上要 30 天的次数）。
+- 次数从这里读；钱照旧以账本为准（页头每个服务的 24 小时合计读账本，所有 App 合计），日志里的 `usd` 只用来按调用方、按工具分。
+
+### 14.7 `engine callers`、`engine usage`
+
+都可以带 `--context`（只用它的 `ledger` 定底）；`--json` 给 App，不带印一张给人看的表。
+
+| 命令 | 做什么 |
+| --- | --- |
+| `engine callers` | 八个调用方（编号、名字、是 App 还是外部 Agent）和全部工具（不管关没关）：名字、所属引擎、中文短名、只看还是改、费用、联不联网，每个调用方一格 `{on, default}` |
+| `engine callers set <调用方> <目标> on\|off` | 改一格或一组。目标是工具名、引擎短名（`pdf`，整组）或 `all`。交回改过以后的全部（同 `engine callers`） |
+| `engine callers reset [<调用方>]` | 恢复默认：一个调用方，或不写就全部。交回同上 |
+| `engine usage` | 每个工具、每个调用方最近 24 小时和 30 天的次数、出错次数、花费（从日志）；每个花钱的服务最近 24 小时所有 App 合计花了多少、单次和 24 小时的门槛（从账本） |
+
+- 退出码：0 成功；2 调用方、目标、`on|off` 写错，或底是 `"off"` 时要改。
+- `engine callers` 只给 App 用（Pith 的设置页）。开关是站主的偏好，不是安全边界：终端里的 Agent 也跑得动这条命令，所以清单说明、`disabled` 的建议、`skills/` 都写明别碰（为什么不做成锁见根 `docs/decisions.md`「工具开关」）。
