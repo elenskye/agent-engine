@@ -1,6 +1,6 @@
 # HANDOFF
 
-更新于 2026-12-14。**1.3.0 发了**（tag `v1.3.0`，Pith 3.1.0 第 10 期的 Fable 会话审核、打 tag）。下一版 1.4.0 `word_readback`，跟 Pith 3.3.0（`ROADMAP.md`）。
+更新于 2026-12-14。**1.3.0 发了**（tag `v1.3.0`，Pith 3.1.0 第 10 期的 Fable 会话审核、打 tag）。`main` 和 tag 站主已推。下一版 1.4.0 `word_readback`：提前到 Pith 3.2.0 期间并行做、随 3.2.0 发（12-14 站主定，`ROADMAP.md`）。
 
 ## 这一轮（审核和发版）做了什么
 
@@ -22,8 +22,8 @@
 
 ## 等站主
 
-- **推本仓库的 `main` 和 tag `v1.3.0`**（先推本仓库，再推 Pith、Pomelo）。推了以后 Pith 才能改回钉 tag、装正式版。
-- **Pomelo 2.1.3 的引擎那一半还没装**：正式版 Pomelo 读清单不交 `caller`，装了 1.3.0 的 `engine` 以后它算「其他」，Mathpix、Tavily 会从它的清单里消失，要等 Pomelo 的会话改回钉 `v1.3.0`、装正式版。`engine` 什么时候换由站主定（Pith 的汇报里问）。
+- **推本仓库的 `main`**：tag `v1.3.0` 已推；之后多了一笔只改计划的提交（1.4.0 提前）。
+- **Pomelo 2.1.3 的引擎那一半还没装**：正式版 Pomelo 读清单不交 `caller`，装了 1.3.0 的 `engine` 以后它算「其他」，Mathpix、Tavily 会从它的清单里消失，要等 Pomelo 的会话改回钉 `v1.3.0`、装正式版。装着的 `engine` 已经是 1.3.0（Pith 3.1.0 收尾时换的）。
 - 总览画布发在原来「agent-engine 架构图」的链接上；旧的「engine-word 示意图」「engine-excel 示意图」删不删。
 - 亲自看的在 `ROADMAP.md`「用户验收清单」。
 
@@ -36,4 +36,4 @@
 
 ## 下一步
 
-1.4.0 第 1 期（`word_readback` 的清单和例子，站主看过再实现），插在 Pith 3.3.0 的哪一期前后见 Pith `ROADMAP.md`。
+1.4.0 第 1 期（`word_readback` 的清单和例子，站主看过再实现）：Opus 会话做，和 Pith 3.2.0 的期并行、随时可开；三期在 Pith 3.2.0 第 9 期之前做完，不打 tag（tag 由那一期的 Fable 会话打）。
