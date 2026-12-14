@@ -25,6 +25,7 @@
 | `word_pages` | §12.6 |
 | `word_revise` | §12.8 |
 | `word_compare` | §12.9 |
+| `word_readback` | §12.17 |
 | `word_clean` | §12.10 |
 | `word_ref` | §12.12 |
 | `word_fill` | §12.14 |
@@ -35,7 +36,7 @@
 
 ## 2. Rust 接口
 
-全部同步，纯 Rust 部分可以跨线程；长任务收 `Cancel`。入口：`Document::open`（`NotDocx` / `Damaged` / `Locked` 分开报，`sniff` 只看文件头），`read`、`find`、`outline`、`text`；`legacy::open`（.doc、.rtf、.odt、Pages）；各写工具一个模块的 `apply` / `run`（`create`、`edit`、`format`、`style`、`checks`、`math::edit`、`comments`、`revise`、`compare`、`clean`、`table_edit`、`images`、`caption`、`fields`、`refs`、`fill`、`notes`、`pages`、`update`），`preview::diff` 单独出对照；`tools::toolkit()` 是工具包。签名见各模块的文档注释。
+全部同步，纯 Rust 部分可以跨线程；长任务收 `Cancel`。入口：`Document::open`（`NotDocx` / `Damaged` / `Locked` 分开报，`sniff` 只看文件头），`read`、`find`、`outline`、`text`；`legacy::open`（.doc、.rtf、.odt、Pages）；`readback::run`、`readback::fingerprint`；各写工具一个模块的 `apply` / `run`（`create`、`edit`、`format`、`style`、`checks`、`math::edit`、`comments`、`revise`、`compare`、`clean`、`table_edit`、`images`、`caption`、`fields`、`refs`、`fill`、`notes`、`pages`、`update`），`preview::diff` 单独出对照；`tools::toolkit()` 是工具包。签名见各模块的文档注释。
 
 - `Error` 枚举，`kind()` 和错误种类同名，`Display` 一句中文（只带部件名，不带路径），解析器原话在 `detail()`，另有 `hint()`、`retry()`。
 - 从 Pith 搬来的模块（`package`、`xml`、`outline`、`plan`、`verify`、`spec`、`format`、`structure`、`verify::structure`、`checks`、`report`）名字和 JSON 字段不改。
@@ -250,3 +251,26 @@ App 交内容和样子（`neutral::Doc`：`title`、`meta`、`blocks`、`look`�
 - **只搬结果**：部件按关系配对，最外层的域按归一化的代码做最长公共子序列配对。目录（和跨段的域）整块换成 Word 的段，别的域只换结果 run；Word 的写法改回原件的（样式按名字对 id、原件没有的样式补上，命名空间前缀照原件，去掉 Word 加的 id、书签、校对标记，`w:sectPr` 换回原件的）；新目录指向的标题在原件里用现成的 `_Toc` 书签或补一个。对不上的不搬，列进 `skipped`。页眉页脚里每页不同的域不搬；`skip`（默认日期时间）不搬。没搬任何东西时交回原件的字节。
 - **核对**：没动的部件逐字节一样；目录块以外的段落、域代码、最外层的域个数不变；结果只在搬的地方变；书签只多不少、多的正好是补的。引擎自己算得了的域和 Word 的比，不一样的写进提醒，照 Word 的搬。
 - **转格式**：.doc、.rtf、.odt 让 Word 先原样存一份 .docx 当底，更新后的搬到底上；带宏的 .doc 报 `unsupported`。.docm 这类交给 Word 的副本去掉宏，搬回去的是原件，宏照样留着。
+
+### 12.17 读回：`word_readback`（`readback`）
+
+只读，给 Pith 的报告用：拿站主改过的那份（`file`）和 Pith 排版时留在 `.pith/` 的原样副本（`original`）比，交回改动清单和白话摘要，不出文件、不调模型。和 `word_compare` 的分工写在两份清单的说明里：`word_compare` 是任意两份对比、写成修订；`word_readback` 只列清单、带格式前后值。
+
+- **先接受修订**：两份都在内存里 `revise` 全部接受再比；站主那份的修订照 `word_read` 编号另列（修订 N、作者、日期、种类、在哪、字），文字改动落在带修订的段上的标 `revisions`。原样副本本来就有修订的进 `warnings`。
+- **段落编号**：`para` 是站主那份照 `word_read` 的编号（全部接受时并掉的段指前一段），`old_para` 是原样副本的；接受后的段和原文件的段靠接受时记下的对应关系连上，不靠字去猜。
+- **文字**：对齐沿用 `compare` 的块求差和配对（门槛同 `compare::SIMILAR`），共用代码从 `compare` 拆出来，`word_compare` 的结果不变。容器：正文和格子一组，每条脚注尾注、每个页眉页脚各一组（页眉页脚按节和种类对上）。行内公式按 LaTeX 比，图片、公式、脚注引用这类东西的增减写在 `note`。改了的段附 `spans`：段内按字（汉字一个、英文一个词）求差的几处，`at` 是原样副本里段内第几个字。
+- **格式**：每段在两份里各算一遍最终的样子，按样式链和文档默认值叠起来（和 `verify` 的 `appearance()` 同一套叠法，属性补全到下表），比的是值，不比 XML 写法（`w:rsid*`、`w14:paraId`、校对标记、`w:lang`、`w:rFonts/@w:hint`、run 拆成几段都不算）。段的属性比整段；字的属性逐字比（改了字的段只比两边对得上的字），连着、改法一样的几个字并成一处，覆盖整段的写成整段（不带 `chars`）。
+
+  | 段 | 字 |
+  | --- | --- |
+  | `style` 样式、`align` 对齐、`line_spacing` 行距、`space_before`、`space_after` 段前段后、`indent_left`、`indent_right`、`indent_first` 缩进（首行或悬挂）、`page_break_before` 段前分页 | `font_east_asia`、`font_latin` 字体、`size` 字号、`bold`、`italic`、`underline`、`strike`、`color`、`highlight`、`vert_align`（上下标） |
+
+  值写成人看的（「12 磅」「1.5 倍」「固定值 20 磅」「2 字符」「0.74 厘米」「宋体」「加粗」「不加粗」），`raw` 另给 OOXML 的原值（`sz=24` 这类），给 Pith 记格式备注用。主题字体写成解析后的字体名。
+- **样式**：`styles.xml` 里的样式按 id 对上（id 变了按名字），比上表的属性和 `basedOn`、名字；加了、删了的样式各一条；`docDefaults` 改了算一个叫「文档默认」的样式。`used` 是站主那份里用到它的段数。某段的某项改动正好等于它样式链上某个样式的同一项改动、段里的直接格式这一项又没变的，算样式带来的，不进格式一节。
+- **页面**：按节比 `w:sectPr`（纸张、方向、四边页边距、装订线、页眉页脚距离、分栏、页码格式和起始、首页不同）和 `settings.xml` 的奇偶页不同（算在第 1 节）。页眉页脚里的字进文字一节。
+- **全文统一候选**：按原样副本里段的样式分组（只算正文和格子），某项改动 `(prop, before, after)` 落在这个样式的全部段上、至少 2 段，记一条；这些段在格式一节照样列。样式定义本身改了的不算候选（已经在样式一节）。
+- **批注**：站主那份的批注照 `word_read` 编号和写法（作者、日期、在第几段、批的字、内容、回复、已解决）；按作者、内容、批的字和原样副本对上，对不上的标 `new`。
+- **封顶**：每节最多 `limit` 条（默认 300），`counts` 照实数，超了 `truncated`。两份段落对上的不到三成时照样列、提醒「多半不是同一份报告的副本」。
+- **内容指纹**（`readback::fingerprint`，结果里的 `data.fingerprint`）：`wfp1:` 加 SHA-256。按顺序喂进去：每个容器里每段的容器标签、字（接受修订前的原样，插入删除的字各带记号）、行内公式的 LaTeX、对象记号、段和每处字的最终格式（同上表，同样的值写法）；每节的页面设置；批注（作者、日期、批的字、内容、回复、已解决）；修订（作者、日期、种类、字）。不进去的：样式定义本身（没段用到的样式改了不算改过）、文件属性（作者、修改时间）、`settings.xml` 里除奇偶页以外的、主题、字体表、缩略图、自定义 XML、`w:rsid*`、`w14:paraId` 这类 id、校对标记、书签 `_GoBack`、zip 里部件的顺序和压缩。算法改了把前缀升成 `wfp2:`，Pith 见到前缀不一样就重算原样副本的。
+- **样本**（`src/samples/readback.rs`，feature `samples`）：`v14-readback-original.docx`：标题、一个「标题 2」、6 段「正文」（12 磅、1.5 倍行距）、一张 2×2 的表、一条脚注，A4、左边距 3.17 厘米。`-resaved`：内容一样，照 Word 另存的样子改字节（换 `w:rsid*`、加 `w14:paraId` 和校对标记、拆 run、改修改时间、换部件顺序）。`-edited`：第 3 段改一个词、第 4 段字号改 14 磅、6 段「正文」的行距都改成 1.25 倍、「标题 2」样式的字号 14 → 15 磅、左边距改 2.5 厘米、正文最后加一段、第 5 段加一条「Elen」的批注。`-tracked`：「导师」的三条修订（第 3 段插入几个字、第 5 段删一句、第 6 段一处加粗的格式修订）。
+- **核对**：只读的工具不出文件，没有写出前的核对；靠样本的例子和测试（每类改动各一份，打开又保存不算改过，改一个字、一处字号读得出前后值），加真实副本的批量核对（`tests/real.rs`：每份只打开再保存一遍，指纹一样、清单是空的；借 Word 另存一遍的在 `tests/word_app.rs`）。

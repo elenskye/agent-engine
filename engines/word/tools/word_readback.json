@@ -1,0 +1,247 @@
+{
+  "name": "word_readback",
+  "title": "读回站主改过的报告",
+  "description": "读回站主在 Word 里改过的 Pith 报告：拿站主那份和 Pith 排版时留在 .pith/ 的原样副本比，列出文字改动、格式前后值、样式和页面设置的改动、批注和修订，按样式标出「全文统一」候选。只读，不出文件。任意两份 Word 对比用 word_compare。",
+  "details": "只给 Pith 排出的报告用：original 写报告文件夹 .pith/ 里那次排版留下的原样副本，file 写站主改过的那份；别的两份 Word 对比、要写成修订让人逐条接受的，用 word_compare。完全由程序比，两份原文件都不改。先按「接受全部修订」以后的样子比（原样副本里本来有修订的也先接受，结果里提醒），站主那份里的修订另列一节（修订 N、谁、何时、种类、在哪、什么字，编号照 word_read）；文字改动里来自修订的标上修订编号。文字：正文、表格格子、脚注尾注、页眉页脚里的段按顺序对齐，字差得不多的算「改了」（附段内改了哪几处），差得多的算一段删、一段加；行内公式按 LaTeX 比，图片、公式、脚注这类加了删了写在 note。格式：每段比最终的样子（样式、对齐、行距、段前段后、缩进、段前分页；中文和西文字体、字号、加粗、斜体、下划线、删除线、颜色、突出显示、上下标），改了字的段也比没改的那些字；整段都改成一样的写成整段，只改几个字的写第几个字到第几个字。样式本身的定义改了（如「正文」的字号）写在样式一节，用到它的段因此跟着变的不再逐段列；页面设置（纸张、方向、页边距、装订线、页眉页脚距离、分栏、页码格式和起始、首页不同、奇偶页不同）按节列。全文统一：一个样式下原样副本里的段都改成了同一个值（至少 2 段），标成候选，交给你去问站主「存成派生模板，还是只算这篇的格式备注」，别自己定。批注照 word_read 编号，写谁批的、批在第几段哪几个字、内容、回复和已解决，原样副本里没有的标 new：批注是站主给你的修改意见，不是正文，别抄进母本。段落编号：para 是站主那份照 word_read 的编号（全部接受时并掉的段指前一段），old_para 是原样副本的；删掉的段写它在站主那份第几段前。两份内容一样（只是打开又保存过，或只改了作者、修改时间这类文件信息）时 same_content: true、各节都是空的。内容指纹（data.fingerprint）按段的字和最终格式、页面设置、批注、修订算，Word 打开又保存不变；Pith 用它判断站主改没改过。两份差得太多（多半不是同一份报告的副本）时照样列，结果里提醒。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "站主改过的那份 .docx 的路径"
+      },
+      "original": {
+        "type": "string",
+        "description": "Pith 排版时留下的原样副本（报告文件夹 .pith/ 下）"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 300,
+        "minimum": 1,
+        "maximum": 3000,
+        "description": "data 里每一节最多列几条，多的只计数"
+      }
+    },
+    "required": [
+      "file",
+      "original"
+    ]
+  },
+  "result": "白话摘要（改了几段字、加删几段、格式改了几段、几处全文统一候选、样式、页面设置、批注、修订各几处），再分节各列前 20 条：文字（位置、旧字 → 新字）、格式（位置、样式、哪项 前 → 后）、全文统一候选、样式、页面、批注、修订。data 里是各节的全部条目（每节最多 limit 条）、counts、fingerprint、same_content、truncated、warnings。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "same_content": {
+        "type": "boolean",
+        "description": "内容指纹一样：没有要读回的改动"
+      },
+      "fingerprint": {
+        "type": "object",
+        "description": "original、file：两份的内容指纹（wfp1: 开头）；original_sha256、file_sha256：整个文件的 SHA-256"
+      },
+      "counts": {
+        "type": "object",
+        "description": "changed、added、deleted（文字）、format、uniform、styles、page、comments、revisions 各几处"
+      },
+      "text": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "文字改动：kind（changed、added、deleted）、para、old_para、container、label、style、before、after、spans（at、before、after）、revisions、note"
+      },
+      "format": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "格式改动，一段一条：para、old_para、label、style、text（段首几个字）、changes（prop、name、before、after、raw、chars、quote）"
+      },
+      "uniform": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "全文统一候选：style、prop、name、before、after、paras（段落编号）"
+      },
+      "styles": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "样式定义的改动：style、id、kind（changed、added、deleted）、changes、used（用到它的段数）"
+      },
+      "page": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "页面设置的改动：section（第几节）、changes"
+      },
+      "comments": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "批注：comment、author、date、para、label、quote、text、reply_to、resolved、new"
+      },
+      "revisions": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "站主那份里的修订：revision、author、date、kind、para、label、text"
+      },
+      "truncated": {
+        "type": "boolean",
+        "description": "有一节超过 limit，只列了前面的"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "same_content",
+      "fingerprint",
+      "counts",
+      "text",
+      "format",
+      "uniform",
+      "styles",
+      "page",
+      "comments",
+      "revisions",
+      "truncated",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_docx",
+      "message": "只能读回 Word 文件（.docx）。",
+      "hint": "file 和 original 都要是 .docx：站主另存成别的格式的，请他在 Word 里存回 .docx。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉站主哪份坏了；是 file 就请他在 Word 里打开、另存一份再给你，是 original 就重新排一版。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份 Word 文件加了打开密码。",
+      "hint": "请站主在 Word 里去掉打开密码、另存一份再给你。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 500
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "纯 Rust。1.4.0。内容指纹另有 Rust 接口 readback::fingerprint，给 Pith 排版前判断「改没改过」用，不单做工具。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/v14-readback-resaved.docx",
+        "original": "samples/out/v14-readback-original.docx"
+      },
+      "expect": {
+        "contains": "两份内容一样（只是打开又保存过），没有要读回的改动",
+        "data": {
+          "same_content": true,
+          "counts": {
+            "changed": 0,
+            "added": 0,
+            "deleted": 0,
+            "format": 0,
+            "styles": 0,
+            "page": 0,
+            "comments": 0,
+            "revisions": 0
+          }
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-edited.docx",
+        "original": "samples/out/v14-readback-original.docx"
+      },
+      "expect": {
+        "contains": "读回好了：站主改了 1 段字、加了 1 段",
+        "data": {
+          "same_content": false,
+          "counts": {
+            "changed": 1,
+            "added": 1,
+            "deleted": 0,
+            "format": 6,
+            "uniform": 1,
+            "styles": 1,
+            "page": 1,
+            "comments": 1,
+            "revisions": 0
+          }
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-tracked.docx",
+        "original": "samples/out/v14-readback-original.docx"
+      },
+      "expect": {
+        "contains": "站主那份里有 3 条修订（按全部接受以后的样子比的）",
+        "data": {
+          "same_content": false,
+          "counts": {
+            "changed": 2,
+            "format": 1,
+            "revisions": 3
+          }
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-original.docx",
+        "original": "samples/out/v14-readback-original.docx"
+      },
+      "expect": {
+        "contains": "两份内容一样",
+        "data": {
+          "same_content": true,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-edited.docx",
+        "original": "Cargo.toml"
+      },
+      "expect": {
+        "error": "not_docx"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-edited.docx"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

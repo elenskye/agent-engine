@@ -1,12 +1,18 @@
 # HANDOFF
 
-更新于 2026-12-14。**1.3.0 发了**（tag `v1.3.0`，Pith 3.1.0 第 10 期的 Fable 会话审核、打 tag）。`main` 和 tag 站主已推。下一版 1.4.0 `word_readback`：提前到 Pith 3.2.0 期间并行做、随 3.2.0 发（12-14 站主定，`ROADMAP.md`）。
+更新于 2026-12-14。发着的是 **1.3.0**（tag `v1.3.0`）。正在做 **1.4.0 `word_readback`**（跟 Pith 3.2.0 并行、随它发，`ROADMAP.md`）：**第 1 期（设计稿和清单）做完，等站主看清单**。
 
-## 这一轮（审核和发版）做了什么
+## 这一轮（1.4.0 第 1 期）做了什么
 
-- 通读 `v1.2.1..HEAD`：开关、调用日志、用量、门槛的实现和设计稿（`core/docs/design.md` §14）对得上，没发现要改的问题。
-- 删掉没人调用的 `command::help`（`core/src/command.rs`），补一条测试守着 `engine help`、`engine --help` 仍列出管理命令（`cli/tests/callers.rs`）。
-- `CHANGELOG.md` 写 1.3.0（含「App 升级要改什么」），`ROADMAP.md` 把 1.3.0 挪到「做完的版本」。
+- 新清单 `engines/word/tools/word_readback.json`（参数 `file`、`original`、`limit`；结果分文字、格式、全文统一、样式、页面、批注、修订七节；六个例子）。还没登记进工具包（第 2 期和实现一起登记）。
+- `word_compare` 的说明加一句「Pith 排出的报告读回用 word_readback」。
+- 设计稿 `engines/word/docs/design.md` §12.17（怎么比、属性表、内容指纹的算法、样本怎么编），决定写进 `engines/word/docs/decisions.md`「读回」。
+
+### 自己定了什么
+
+- 内容指纹不单做工具：结果里给 `data.fingerprint`，另有 Rust 接口 `readback::fingerprint` 给 Pith 排版前用。
+- 参数叫 `file`（站主那份）和 `original`：`file` 照别的工具的叫法，两家现成的「哪个参数是文件」不用改就认得一份。
+- 指纹不算样式定义本身、文件属性和 Word 另存会换的 id；样式带来的改动只在样式一节列。
 
 ## 测试
 
