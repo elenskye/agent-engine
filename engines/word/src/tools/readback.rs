@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{DATA_NOTE, file_label, tool_error_in};
 use crate::Document;
-use crate::readback::{self, Change, Kind, Options};
+use crate::readback::{self, Change, Cursor, Kind, Options, RevisionView, Section};
 use crate::revisions::clip;
 
 const LIST: usize = 20;
@@ -43,18 +43,26 @@ pub(crate) fn word_readback(
             .map(|n| n as usize)
             .ok_or_else(|| bad("limit 要填 1 到 3000 的整数".into()))?,
     };
+    let after = if args["after"].is_null() {
+        None
+    } else {
+        Some(
+            serde_json::from_value::<Cursor>(args["after"].clone())
+                .map_err(|_| bad("after 要填上次 data.next 中的一条续取位置".into()))?,
+        )
+    };
     let (original, original_sha256) = open(original, ctx, "原样副本")?;
     let (file, file_sha256) = open(file, ctx, "站主那份")?;
-    let mut out = readback::run(
-        &original,
-        &file,
-        &Options {
-            limit: limit.max(LIST),
-        },
-        ctx.cancel,
-    )
-    .map_err(|e| tool_error_in("word_readback", e))?;
+    let out = readback::run_after(&original, &file, &Options { limit }, after, ctx.cancel)
+        .map_err(|e| tool_error_in("word_readback", e))?;
     let c = &out.counts;
+    let remaining = |section, total: usize| {
+        total.saturating_sub(
+            after
+                .filter(|p| p.section == section)
+                .map_or(0, |p| p.offset),
+        )
+    };
     let mut text = if out.same_content {
         "两份内容一样（只是打开又保存过），没有要读回的改动".to_string()
     } else {
@@ -97,16 +105,17 @@ pub(crate) fn word_readback(
         }
     };
     if c.revisions > 0 {
-        let _ = write!(
-            text,
-            "\n站主那份里有 {} 条修订（按全部接受以后的样子比的）",
-            c.revisions
-        );
+        let viewing = match out.revision_view {
+            RevisionView::Accepted => "按全部接受以后的样子比的",
+            RevisionView::Partial => "只接受了其中一部分修订",
+            RevisionView::None | RevisionView::Original => "按带修订的原样比的",
+        };
+        let _ = write!(text, "\n站主那份里有 {} 条修订（{viewing}）", c.revisions);
     }
     section(
         &mut text,
         "文字",
-        c.changed + c.added + c.deleted,
+        remaining(Section::Text, c.changed + c.added + c.deleted),
         out.text.iter().map(|it| {
             let before = clip(&it.before, 65);
             let after = clip(&it.after, 65);
@@ -136,7 +145,7 @@ pub(crate) fn word_readback(
     section(
         &mut text,
         "格式",
-        c.format,
+        remaining(Section::Format, c.format),
         out.format.iter().map(|it| {
             format!(
                 "{}（{}）　{}",
@@ -149,7 +158,7 @@ pub(crate) fn word_readback(
     section(
         &mut text,
         "全文统一候选",
-        c.uniform,
+        remaining(Section::Uniform, c.uniform),
         out.uniform.iter().map(|it| {
             format!(
                 "「{}」的 {} 由 {} 改成 {}，共 {} 段",
@@ -161,13 +170,13 @@ pub(crate) fn word_readback(
             )
         }),
     );
-    if c.uniform > 0 {
+    if !out.uniform.is_empty() {
         add_line(&mut text, "问站主存成派生模板，还是只算这篇的格式备注。");
     }
     section(
         &mut text,
         "样式",
-        c.styles,
+        remaining(Section::Styles, c.styles),
         out.styles.iter().map(|it| {
             let what = match it.kind {
                 Kind::Added => "新增",
@@ -185,7 +194,7 @@ pub(crate) fn word_readback(
     section(
         &mut text,
         "页面",
-        c.page,
+        remaining(Section::Page, c.page),
         out.page
             .iter()
             .map(|it| format!("第 {} 节　{}", it.section, show_changes(&it.changes))),
@@ -193,7 +202,7 @@ pub(crate) fn word_readback(
     section(
         &mut text,
         "批注",
-        c.comments,
+        remaining(Section::Comments, c.comments),
         out.comments.iter().map(|c| {
             let mut line = format!("{} · {}", c.label, c.author);
             if let Some(day) = &c.date {
@@ -211,6 +220,17 @@ pub(crate) fn word_readback(
             if c.new {
                 line.push_str(" · 新增");
             }
+            if c.moved {
+                line.push_str(" · 位置变了");
+                if let Some(old) = &c.previous_anchor {
+                    let _ = write!(
+                        line,
+                        "（原在第 {} 段第 {} 字处）",
+                        old.start.para,
+                        old.start.char_index + 1
+                    );
+                }
+            }
             let _ = write!(line, "　{}", clip(&c.text, 100));
             line
         }),
@@ -218,7 +238,7 @@ pub(crate) fn word_readback(
     section(
         &mut text,
         "修订",
-        c.revisions,
+        remaining(Section::Revisions, c.revisions),
         out.revisions.iter().map(|r| {
             let day = r
                 .date
@@ -237,26 +257,11 @@ pub(crate) fn word_readback(
     for warning in &out.warnings {
         add_line(&mut text, &format!("提醒：{warning}"));
     }
-    out.truncated |= [
-        out.text.len(),
-        out.format.len(),
-        out.uniform.len(),
-        out.styles.len(),
-        out.page.len(),
-        out.comments.len(),
-        out.revisions.len(),
-    ]
-    .into_iter()
-    .any(|n| n > limit);
-    out.text.truncate(limit);
-    out.format.truncate(limit);
-    out.uniform.truncate(limit);
-    out.styles.truncate(limit);
-    out.page.truncate(limit);
-    out.comments.truncate(limit);
-    out.revisions.truncate(limit);
     if out.truncated {
-        add_line(&mut text, "有些条目超过 limit，data 中只列了前面的条目。");
+        add_line(
+            &mut text,
+            "有些条目超过 limit，将 data.next 中的一条原样传给 after 可续取该节。",
+        );
     }
     add_line(&mut text, DATA_NOTE);
     let mut data = serde_json::to_value(out).map_err(|_| ToolError::of("internal"))?;
@@ -270,11 +275,27 @@ pub(crate) fn word_readback(
 }
 
 fn open(file: &str, ctx: &Ctx<'_>, which: &str) -> Result<(Document, String), ToolError> {
-    let bytes = ctx.files.read(file)?;
+    let bytes = ctx.files.read(file).map_err(|mut error| {
+        error.message = format!("{which}「{}」读不出来", file_label(file));
+        error
+    })?;
     ctx.cancel.check()?;
     let doc = Document::open(&bytes).map_err(|e| {
-        let mut error = tool_error_in("word_readback", e);
-        error.message = format!("{which}「{}」：{}", file_label(file), error.message);
+        let mut error = if matches!(e, crate::Error::Unsupported(_)) {
+            ToolError::new(
+                "strict_ooxml",
+                "使用 Strict Open XML 格式",
+                super::manifest_hint("word_readback", "strict_ooxml").unwrap_or_default(),
+                false,
+            )
+        } else {
+            tool_error_in("word_readback", e)
+        };
+        if error.kind == "damaged" {
+            error.message = format!("{which}「{}」损坏，读不出来", file_label(file));
+        } else {
+            error.message = format!("{which}「{}」{}", file_label(file), error.message);
+        }
         error
     })?;
     Ok((doc, crate::verify::hex(&Sha256::digest(&bytes))))
@@ -289,7 +310,8 @@ fn add_line(text: &mut String, line: &str) {
 }
 
 fn section(text: &mut String, name: &str, total: usize, lines: impl Iterator<Item = String>) {
-    if total == 0 {
+    let mut lines = lines.peekable();
+    if lines.peek().is_none() {
         return;
     }
     if !text.ends_with('\n') {

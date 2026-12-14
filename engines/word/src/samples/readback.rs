@@ -230,3 +230,194 @@ pub fn simulate_resave(pkg: &mut Package) -> Result<()> {
     pkg.entries.reverse();
     Ok(())
 }
+
+/// 开关层叠写法，每份另做一份显式不加粗的对照。期望值是 Word 实测的（`word_toggle_matches_engine`）。
+pub fn toggle_cases() -> Vec<(&'static str, Package, Package, bool)> {
+    let defaults =
+        r#"<w:docDefaults><w:rPrDefault><w:rPr><w:b/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let styles = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Probe"><w:name w:val="Probe"/><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="ProbeOff"><w:name w:val="Probe Off"/><w:rPr><w:b w:val="0"/></w:rPr></w:style><w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style><w:style w:type="table" w:styleId="ProbeTable"><w:name w:val="Probe Table"/><w:rPr><w:b/></w:rPr></w:style>"#;
+    let strong = r#"<w:rStyle w:val="Strong"/>"#;
+    [
+        ("文档默认和段落样式", defaults, "Probe", "", false, true),
+        ("段落样式和直接格式", "", "Probe", r#"<w:b w:val="0"/>"#, false, false),
+        ("段落样式和字符样式", "", "Probe", strong, false, false),
+        ("表格样式", "", "", "", true, true),
+        ("文档默认和字符样式", defaults, "", strong, false, true),
+        ("文档默认、段落样式关闭和字符样式", defaults, "ProbeOff", strong, false, false),
+        ("表格样式和段落样式", "", "Probe", "", true, false),
+    ]
+    .into_iter()
+    .map(|(name, defaults, style, direct, table, expected)| {
+        let doc = |rpr: &str| {
+            let run = format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>甲乙丙</w:t></w:r>");
+            let ppr = if style.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<w:pStyle w:val="{style}"/>"#)
+            };
+            let para = compare_para(&ppr, &run);
+            let body = if table {
+                format!(r#"<w:tbl><w:tblPr><w:tblStyle w:val="ProbeTable"/><w:tblW w:w="1440" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr>{para}</w:tc></w:tr></w:tbl><w:p/>"#)
+            } else {
+                para
+            };
+            let mut pkg = compare_doc(&body, &[]);
+            pkg.set("word/styles.xml", format!("<w:styles {W_NS_DECL}>{defaults}{styles}</w:styles>").into_bytes());
+            pkg
+        };
+        let control = if direct.contains("Strong") {
+            format!(r#"{direct}<w:b w:val="0"/>"#)
+        } else {
+            r#"<w:b w:val="0"/>"#.into()
+        };
+        (name, doc(direct), doc(&control), expected)
+    })
+    .collect()
+}
+
+pub fn section_headers() -> Package {
+    let section = |id: &str| {
+        format!(r#"<w:sectPr><w:headerReference w:type="default" r:id="{id}"/></w:sectPr>"#)
+    };
+    let mut pkg = compare_doc(
+        &[
+            compare_para(&section("rIdA"), &r("第一节")),
+            compare_para(&section("rIdB"), &r("第二节")),
+            compare_para("", &r("第三节")),
+        ]
+        .concat(),
+        &[],
+    );
+    let doc = pkg.get_str("word/document.xml").unwrap().replace(
+        "<w:sectPr><w:pgSz",
+        r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdA"/><w:pgSz"#,
+    );
+    pkg.set("word/document.xml", doc.into_bytes());
+    let rels = pkg
+        .get_str("word/_rels/document.xml.rels")
+        .unwrap()
+        .replace(
+            "</Relationships>",
+            &format!(
+                "{}{}</Relationships>",
+                rel("rIdA", "header", "header1.xml", false),
+                rel("rIdB", "header", "header2.xml", false)
+            ),
+        );
+    pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
+    for (part, title) in [
+        ("word/header1.xml", "页眉甲"),
+        ("word/header2.xml", "页眉乙"),
+    ] {
+        pkg.set(
+            part,
+            format!("<w:hdr {W_NS_DECL}><w:p>{}</w:p></w:hdr>", r(title)).into_bytes(),
+        );
+    }
+    pkg
+}
+
+/// 同一条批注可以挂在两处相同的文字上。
+pub fn comment_anchor(second: bool) -> Package {
+    let comment = r#"<w:commentRangeStart w:id="0"/><w:r><w:t>待核对</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>"#;
+    let plain = r("待核对");
+    let contents = if second {
+        [&*plain, comment]
+    } else {
+        [comment, &*plain]
+    };
+    let mut doc = compare_doc(&contents.map(|s| compare_para("", s)).concat(), &[]);
+    doc.set("word/comments.xml", format!(r#"<w:comments {W_NS_DECL}><w:comment w:id="0" w:author="Reviewer"><w:p><w:r><w:t>Check</w:t></w:r></w:p></w:comment></w:comments>"#).into_bytes());
+    doc
+}
+
+/// 大块改段和续取共用的报告样本。锚点及单条插入按用例添加。
+pub fn budget_changes(word: &str, count: usize, insert: bool, anchors: bool) -> Package {
+    let para = |text: &str| compare_para("", &r(text));
+    let mut body = String::new();
+    if anchors {
+        body.push_str(&para("开头完全相同"));
+    }
+    for i in 1..=count {
+        if insert && i == 101 {
+            body.push_str(&para("第临时项预算为新值"));
+        }
+        body.push_str(&para(&format!("第{i}项预算为{word}值。")));
+    }
+    if anchors {
+        body.push_str(&para("末尾完全相同"));
+    }
+    compare_doc(&body, &[])
+}
+
+/// 正常的插入与末段段落标记的删除。末段无下一段可并。
+pub fn partly_accepted() -> Package {
+    compare_doc(
+        &[
+            compare_para(
+                "",
+                &format!(
+                    r#"{}<w:ins w:id="1" w:author="审核">{}</w:ins>"#,
+                    r("开头"),
+                    r("新字")
+                ),
+            ),
+            compare_para(
+                r#"<w:rPr><w:del w:id="2" w:author="审核"/></w:rPr>"#,
+                &r("末段"),
+            ),
+        ]
+        .concat(),
+        &[],
+    )
+}
+
+/// 给 Word 原样另存核对用：几种悬挂、首行缩进写法（有悬挂字符数时 Word 重写 left），加一段「重新开始于 1」的编号。
+pub fn indents_and_restart() -> Package {
+    let indents = [
+        r#"<w:ind w:left="643" w:hangingChars="200" w:hanging="643"/>"#,
+        r#"<w:ind w:left="1283" w:hangingChars="200" w:hanging="643"/>"#,
+        r#"<w:ind w:left="1283" w:hangingChars="200" w:hanging="0"/>"#,
+        r#"<w:ind w:left="900" w:hangingChars="100" w:hanging="240"/>"#,
+        r#"<w:ind w:leftChars="200" w:left="400" w:hangingChars="200" w:hanging="400"/>"#,
+        r#"<w:ind w:left="1440" w:hangingChars="100" w:hanging="200"/>"#,
+        r#"<w:ind w:firstLineChars="200" w:firstLine="400"/>"#,
+        r#"<w:ind w:left="720" w:firstLineChars="200" w:firstLine="400"/>"#,
+    ];
+    let mut body: String = indents
+        .iter()
+        .enumerate()
+        .map(|(i, ind)| {
+            compare_para(
+                ind,
+                &r(&format!(
+                    "第{}条参考文献，文字比较长，要换行才看得出悬挂缩进和首行缩进的样子。",
+                    i + 1
+                )),
+            )
+        })
+        .collect();
+    for (i, num) in [1, 1, 1, 2, 2].into_iter().enumerate() {
+        body.push_str(&compare_para(
+            &format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr>"#),
+            &r(&format!("编号的第{}项", i + 1)),
+        ));
+    }
+    let mut pkg = compare_doc(&body, &[]);
+    pkg.set("word/styles.xml", format!(r#"{DECL}<w:styles {W_NS_DECL}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#).into_bytes());
+    pkg.set("word/numbering.xml", format!(r#"{DECL}<w:numbering {W_NS_DECL}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="420" w:hanging="420"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>"#).into_bytes());
+    let rels = pkg
+        .get_str("word/_rels/document.xml.rels")
+        .unwrap()
+        .replace(
+            "</Relationships>",
+            &format!(
+                "{}</Relationships>",
+                rel("rIdNumbering", "numbering", "numbering.xml", false)
+            ),
+        );
+    pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
+    let types = pkg.get_str("[Content_Types].xml").unwrap().replace("</Types>", r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#);
+    pkg.set("[Content_Types].xml", types.into_bytes());
+    pkg
+}

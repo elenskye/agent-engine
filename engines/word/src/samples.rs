@@ -21,7 +21,7 @@ mod images;
 mod neutral;
 mod notes;
 mod polish;
-mod readback;
+pub mod readback;
 mod refs;
 mod revisions;
 mod tocs;

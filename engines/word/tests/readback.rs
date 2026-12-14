@@ -365,9 +365,13 @@ fn dissimilar_documents_warn_and_still_report_additions_and_deletions() {
 fn fingerprint_ignores_simulated_resave_properties_and_unused_style() {
     let a = fixture("readback-original");
     let saved = fixture("readback-resaved");
-    let value = |p: &Package| readback::fingerprint(&open(p)).unwrap().value;
+    let value = |p: &Package| {
+        readback::fingerprint(&open(p), &Cancel::new())
+            .unwrap()
+            .value
+    };
     let original = value(&a);
-    assert!(original.starts_with("wfp1:") && original.len() == 69);
+    assert!(original.starts_with("wfp2:") && original.len() == 69);
     assert_ne!(a.write().unwrap(), saved.write().unwrap());
     assert_eq!(original, value(&saved));
     let modified = change_part(&a, "docProps/core.xml", |s| s.replace("样本", "样本的作者"));
@@ -756,8 +760,8 @@ fn chinese_font_names_written_in_english_are_the_same_font() {
     let out = diff(&a, &saved);
     assert!(out.same_content, "{:?} {:?}", out.format, out.styles);
     assert_eq!(
-        readback::fingerprint(&open(&a)).unwrap(),
-        readback::fingerprint(&open(&saved)).unwrap()
+        readback::fingerprint(&open(&a), &Cancel::new()).unwrap(),
+        readback::fingerprint(&open(&saved), &Cancel::new()).unwrap()
     );
     // 真换了字体，值写中文名
     let changed = change_part(&saved, "word/document.xml", |s| {
@@ -955,9 +959,8 @@ fn hanging_in_characters_compares_left_indent_past_the_hanging() {
     };
     let a = doc("643", "643");
     assert!(diff(&a, &doc("653", "653")).same_content);
-    let out = diff(&a, &doc("900", "653"));
-    assert!(!out.same_content);
-    assert_eq!(out.format[0].changes[0].prop, "indent_left");
+    // 有悬挂字符数时 Word 不用 left 的 twips（实测），改了也看不出来
+    assert!(diff(&a, &doc("900", "653")).same_content);
 }
 
 fn body_with(ppr: &str) -> Package {
@@ -980,4 +983,696 @@ fn hyperlink_field_rewritten_as_element_is_the_same_link() {
         &field.replace("example.com/a", "example.com/b"),
     ));
     assert!(!diff(&a, &other).same_content);
+}
+
+#[test]
+fn audit_01_style_cycle_terminates() {
+    let a = with_styles(
+        &compare_para(r#"<w:pStyle w:val="A"/>"#, &compare_run("循环样式")),
+        r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="A"><w:name w:val="A"/><w:basedOn w:val="B"/></w:style><w:style w:type="paragraph" w:styleId="B"><w:name w:val="B"/><w:basedOn w:val="A"/></w:style>"#,
+    );
+    let b = change_part(&a, "word/styles.xml", |s| {
+        s.replace(r#"w:val="20""#, r#"w:val="24""#)
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(diff(&a, &b)).ok());
+    let out = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    assert!(
+        out.styles
+            .iter()
+            .flat_map(|s| &s.changes)
+            .any(|c| c.prop == "size")
+    );
+}
+
+#[test]
+fn audit_02_toggle_layers() {
+    for (name, doc, off, bold) in engine_word::samples::readback::toggle_cases() {
+        let out = diff(&doc, &off);
+        assert_eq!(!out.same_content, bold, "{name}");
+        if bold {
+            assert!(
+                out.format
+                    .iter()
+                    .flat_map(|f| &f.changes)
+                    .any(|c| c.prop == "bold" && c.before == "加粗" && c.after == "不加粗"),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn audit_03_theme_colour_and_numbering_override() {
+    let a = body(&["核对颜色"]);
+    let color = |attrs: &str| {
+        change_part(&a, "word/document.xml", |s| {
+            s.replace("<w:r>", &format!("<w:r><w:rPr><w:color {attrs}/></w:rPr>"))
+        })
+    };
+    let mut theme = color(r#"w:val="000000" w:themeColor="accent1" w:themeTint="80""#);
+    theme.set("word/theme/theme1.xml", br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Probe"><a:accent1><a:srgbClr val="0000FF"/></a:accent1><a:accent2><a:srgbClr val="FF0000"/></a:accent2></a:clrScheme></a:themeElements></a:theme>"#.to_vec());
+    assert!(diff(&theme, &color(r#"w:val="7F7FFF""#)).same_content);
+    let shade = change_part(&theme, "word/document.xml", |s| {
+        s.replace("themeTint", "themeShade")
+    });
+    assert!(diff(&shade, &color(r#"w:val="000080""#)).same_content);
+    let fallback = |name: &str| color(&format!(r#"w:val="123456" w:themeColor="{name}""#));
+    assert!(!diff(&fallback("accent1"), &fallback("accent2")).same_content);
+
+    let a = rich_doc();
+    let b = change_part(&a, "word/numbering.xml", |s| {
+        s.replace("</w:num>", r#"<w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:lvlOverride></w:num>"#)
+    });
+    let out = diff(&a, &b);
+    let change = &out.format[0].changes[0];
+    assert_eq!(change.prop, "list");
+    assert!(
+        change.after.contains("项目符号")
+            && change.after.contains('5')
+            && change.after.contains('•')
+    );
+}
+
+#[test]
+fn audit_07_effective_hanging_indent() {
+    let doc = |h| {
+        body_with(&format!(
+            r#"<w:ind w:left="1440" w:hangingChars="100" w:hanging="{h}"/>"#
+        ))
+    };
+    assert!(diff(&doc(200), &doc(240)).same_content);
+    let cleared = body_with(r#"<w:ind w:left="1440" w:hangingChars="0" w:hanging="240"/>"#);
+    let out = diff(&doc(240), &cleared);
+    let changes: Vec<_> = out.format[0]
+        .changes
+        .iter()
+        .map(|c| (c.prop, c.before.as_str(), c.after.as_str()))
+        .collect();
+    // 清掉悬挂字符数以后 left 的 twips 才起作用
+    assert_eq!(
+        changes,
+        [
+            ("indent_first", "悬挂 1 字符", "悬挂 0.42 厘米"),
+            ("indent_left", "0 厘米", "2.54 厘米"),
+        ]
+    );
+    let shifted = body_with(r#"<w:ind w:left="1540" w:hangingChars="100" w:hanging="300"/>"#);
+    assert!(diff(&doc(200), &shifted).same_content);
+}
+
+#[test]
+fn audit_09_opposite_toggle_change_is_not_attributed() {
+    let a = toggle_doc("H1", r#"<w:rStyle w:val="Strong"/>"#);
+    let b = change_part(&a, "word/styles.xml", |s| {
+        s.replacen("<w:b/>", r#"<w:b w:val="0"/>"#, 1)
+    });
+    let out = diff(&a, &b);
+    assert!(
+        out.styles
+            .iter()
+            .flat_map(|s| &s.changes)
+            .any(|c| c.prop == "bold" && c.after == "不加粗")
+    );
+    assert!(
+        out.format
+            .iter()
+            .flat_map(|f| &f.changes)
+            .any(|c| c.prop == "bold" && c.after == "加粗")
+    );
+}
+
+#[test]
+fn audit_04_shared_headers_are_compared_per_inheriting_section() {
+    let a = engine_word::samples::readback::section_headers();
+    let b = change_part(&a, "word/document.xml", |s| {
+        s.replace(
+            r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdA"/><w:pgSz"#,
+            "<w:sectPr><w:pgSz",
+        )
+    });
+    let out = diff(&a, &b);
+    assert!(!out.same_content);
+    assert_eq!(out.text.len(), 1, "{:?}", out.text);
+    assert_eq!(
+        (&*out.text[0].before, &*out.text[0].after),
+        ("页眉甲", "页眉乙")
+    );
+    assert!(out.text[0].label.contains("第 3 节"));
+}
+
+#[test]
+fn audit_05_break_geometry_link_range_table_and_list_presentation() {
+    let mk = |fragment: &str| with_parts(&compare_para("", fragment));
+    let a = mk("<w:r><w:t>甲</w:t><w:br/><w:t>乙</w:t></w:r>");
+    for kind in ["page", "column"] {
+        let b = change_part(&a, "word/document.xml", |s| {
+            s.replace("<w:br/>", &format!(r#"<w:br w:type="{kind}"/>"#))
+        });
+        let out = diff(&a, &b);
+        assert!(!out.same_content && out.text[0].note.as_deref().unwrap().contains("断行"));
+    }
+    let picture = rich_doc();
+    let a = change_part(&picture, "word/document.xml", |s| {
+        s.replace(
+            "<wp:inline>",
+            r#"<wp:inline><wp:extent cx="914400" cy="914400"/>"#,
+        )
+        .replace("</pic:blipFill>", r#"<a:srcRect l="0"/></pic:blipFill>"#)
+    });
+    for (before, after) in [
+        (r#"cx="914400""#, r#"cx="1828800""#),
+        (r#"l="0""#, r#"l="10000""#),
+    ] {
+        let b = change_part(&a, "word/document.xml", |s| s.replace(before, after));
+        let out = diff(&a, &b);
+        assert!(!out.same_content && out.text[0].note.as_deref().unwrap().contains("图片"));
+    }
+    let saved = change_part(&a, "word/document.xml", |s| {
+        s.replace(r#"cx="914400""#, r#"cx="914401""#)
+    });
+    assert!(diff(&a, &saved).same_content);
+    let linked = r#"<w:hyperlink r:id="rIdLink"><w:r><w:t>详情</w:t></w:r></w:hyperlink>"#;
+    let plain = compare_run("详情");
+    let out = diff(
+        &mk(&format!("{linked}{plain}")),
+        &mk(&format!("{plain}{linked}")),
+    );
+    assert!(!out.same_content && out.text[0].note.as_deref().unwrap().contains("超链接"));
+
+    let table = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>第一格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let a = compare_doc(table, &[]);
+    for changed in [
+        table.replacen(r#"w:w="1000""#, r#"w:w="1200""#, 1),
+        table.replace("<w:tcPr/>", r#"<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>"#),
+        table.replace(
+            "<w:tcPr/>",
+            r#"<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>"#,
+        ),
+    ] {
+        let out = diff(&a, &compare_doc(&changed, &[]));
+        assert!(!out.same_content && !out.format.is_empty());
+    }
+    let a = rich_doc();
+    for extra in [r#"<w:start w:val="4"/>"#, r#"<w:lvlText w:val="(%1)"/>"#] {
+        let b = change_part(&a, "word/numbering.xml", |s| {
+            s.replace(
+                r#"<w:numFmt w:val="decimal"/>"#,
+                &format!(r#"<w:numFmt w:val="decimal"/>{extra}"#),
+            )
+        });
+        let out = diff(&a, &b);
+        assert!(!out.same_content && out.format[0].changes.iter().any(|c| c.prop == "list"));
+    }
+}
+
+#[test]
+fn audit_06_large_alignment_keeps_anchors_and_compares_nearby_scores() {
+    let make = |new| {
+        engine_word::samples::readback::budget_changes(
+            if new { "新" } else { "旧" },
+            3000,
+            new,
+            true,
+        )
+    };
+    let out = readback::run(
+        &open(&make(false)),
+        &open(&make(true)),
+        &Options { limit: 3000 },
+        &Cancel::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        (out.counts.changed, out.counts.added, out.counts.deleted),
+        (3000, 1, 0)
+    );
+    let inserted = out.text.iter().find(|t| t.kind == Kind::Added).unwrap();
+    assert_eq!(inserted.para, Some(102));
+    assert!(
+        out.text
+            .iter()
+            .filter(|t| t.kind == Kind::Changed)
+            .all(|t| t.spans.len() == 1 && t.spans[0].before == "旧")
+    );
+    let a = vec!["重复项预算为旧值"; 205];
+    let b = vec!["重复项预算为新值"; 206];
+    assert!(
+        diff(&body(&a), &body(&b))
+            .warnings
+            .iter()
+            .any(|w| w.contains("对齐不可靠"))
+    );
+}
+
+#[test]
+fn audit_10_character_diff_limit_keeps_exact_edges() {
+    let (head, tail) = ("前".repeat(2000), "后".repeat(2000));
+    let a = body(&[&format!("{head}{}{tail}", "甲".repeat(3000))]);
+    let b = compare_doc(
+        &compare_para(
+            "",
+            &format!(
+                "<w:r><w:rPr><w:b/></w:rPr><w:t>前前</w:t></w:r>{}<w:r><w:rPr><w:b/></w:rPr><w:t>后后</w:t></w:r>",
+                compare_run(&format!(
+                    "{}{}{}",
+                    "前".repeat(1998),
+                    "乙".repeat(3000),
+                    "后".repeat(1998)
+                )),
+            ),
+        ),
+        &[],
+    );
+    let out = diff(&a, &b);
+    let ranges: Vec<_> = out
+        .format
+        .iter()
+        .flat_map(|f| &f.changes)
+        .filter(|c| c.prop == "bold")
+        .map(|c| c.chars)
+        .collect();
+    assert_eq!(ranges, [Some([0, 2]), Some([6998, 7000])]);
+}
+
+fn audit_tool(
+    a: &Package,
+    b: &Package,
+    extra: Value,
+) -> Result<engine_core::call::Output, engine_core::call::ToolError> {
+    use engine_core::call::{Files, LocalHost, ToolError};
+    struct Inputs([Vec<u8>; 2]);
+    impl Files for Inputs {
+        fn read(&self, path: &str) -> Result<Vec<u8>, ToolError> {
+            Ok(self.0[usize::from(path.ends_with("/file.docx"))].clone())
+        }
+    }
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    let inputs = Inputs([a.write().unwrap(), b.write().unwrap()]);
+    let mut ctx = host.ctx(&cancel);
+    ctx.files = &inputs;
+    let mut args =
+        json!({"original": "/private/input/original.docx", "file": "/private/input/file.docx"});
+    args.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    engine_word::tools::call("word_readback", &args, &ctx)
+}
+
+#[test]
+fn audit_08_format_ranges_use_each_original_paragraph() {
+    let a = body(&["甲乙丙丁"]);
+    let merge = r#"<w:rPr><w:del w:id="1" w:author="审核"/></w:rPr>"#;
+    let bold = |s: &str| format!("<w:r><w:rPr><w:b/></w:rPr><w:t>{s}</w:t></w:r>");
+    let b = compare_doc(
+        &[
+            compare_para(merge, &format!("{}{}", compare_run("甲"), bold("乙"))),
+            compare_para("", &format!("{}{}", bold("丙"), compare_run("丁"))),
+        ]
+        .concat(),
+        &[],
+    );
+    let out = diff(&a, &b);
+    let ranges: Vec<_> = out
+        .format
+        .iter()
+        .flat_map(|f| {
+            f.changes
+                .iter()
+                .map(move |c| (f.para, c.chars, c.quote.as_deref()))
+        })
+        .collect();
+    assert_eq!(
+        ranges,
+        [(1, Some([1, 2]), Some("乙")), (2, Some([0, 1]), Some("丙"))]
+    );
+
+    readback::fail_accept(true);
+    let result = audit_tool(&a, &b, json!({}));
+    readback::fail_accept(false);
+    let out = result.unwrap();
+    assert!(out.text.contains("按带修订的原样比"));
+    assert!(!out.text.contains("按全部接受以后的样子比的"));
+
+    let input = engine_word::samples::readback::partly_accepted();
+    let out = audit_tool(&body(&["开头", "末段"]), &input, json!({})).unwrap();
+    assert_eq!(out.data["revision_view"], "partial");
+    assert!(out.text.contains("只接受了其中一部分修订"));
+    assert!(
+        out.data["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("未能在内存接受"))
+    );
+}
+
+#[test]
+fn audit_11_moving_comment_to_identical_text_changes_anchor() {
+    let make = engine_word::samples::readback::comment_anchor;
+    let out = audit_tool(&make(false), &make(true), json!({})).unwrap();
+    assert_eq!(out.data["same_content"], false);
+    let c = &out.data["comments"][0];
+    assert_eq!(c["new"], false);
+    assert_eq!(c["previous_anchor"]["start"]["para"], 1);
+    assert_eq!(c["anchor"]["start"]["para"], 2);
+    assert_eq!(c["anchor"]["end"]["char"], 3);
+    assert!(out.text.contains("位置变了"));
+}
+
+#[test]
+fn audit_13_continuation_reaches_past_maximum_page_size() {
+    let doc = |word| engine_word::samples::readback::budget_changes(word, 3001, false, false);
+    let (a, b) = (doc("旧"), doc("新"));
+    let first = audit_tool(&a, &b, json!({"limit": 3000})).unwrap();
+    let cursor = &first.data["next"][0];
+    assert_eq!(cursor, &json!({"section": "text", "offset": 3000}));
+    let second = audit_tool(&a, &b, json!({"limit": 3000, "after": cursor})).unwrap();
+    assert_eq!(second.data["counts"]["changed"], 3001);
+    assert_eq!(second.data["text"].as_array().unwrap().len(), 1);
+    assert_eq!(second.data["text"][0]["para"], 3001);
+    assert_eq!(second.data["truncated"], false);
+}
+
+#[test]
+fn audit_unreferenced_footnote_does_not_depend_on_part_order() {
+    let sample = compare_doc(
+        &compare_para(
+            "",
+            r#"<w:r><w:t>脚注在此</w:t><w:footnoteReference w:id="1"/></w:r>"#,
+        ),
+        &["有引用", "无引用"],
+    );
+    let b = change_part(&sample, "word/footnotes.xml", |s| {
+        let begin = |id| s.find(&format!(r#"<w:footnote w:id="{id}""#)).unwrap();
+        let (a, b) = (begin(1), begin(2));
+        let end = s[b..].find("</w:footnote>").unwrap() + b + "</w:footnote>".len();
+        format!("{}{}{}{}", &s[..a], &s[b..end], &s[a..b], &s[end..])
+    });
+    assert!(diff(&sample, &b).same_content);
+}
+
+#[test]
+fn audit_damaged_and_strict_errors_name_the_input() {
+    let a = body(&["文件"]);
+    let mut damaged = a.clone();
+    damaged.set("word/styles.xml", b"<broken".to_vec());
+    for (original, file, role) in [(&damaged, &a, "原样副本"), (&a, &damaged, "站主那份")] {
+        let e = audit_tool(original, file, json!({})).unwrap_err();
+        assert_eq!(e.kind, "damaged");
+        assert!(
+            e.message.contains(role) && !e.message.contains("/private/"),
+            "{}",
+            e.message
+        );
+    }
+    let strict = change_part(&a, "word/document.xml", |s| {
+        s.replace(
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+            "http://purl.oclc.org/ooxml/wordprocessingml/main",
+        )
+    });
+    let e = audit_tool(&a, &strict, json!({})).unwrap_err();
+    assert_eq!(e.kind, "strict_ooxml");
+    assert!(e.message.contains("站主那份") && e.hint.contains("Strict") && e.hint.contains("普通"));
+}
+
+#[test]
+fn audit_12_fingerprint_honours_the_callers_cancel_token() {
+    let doc = open(&fixture("readback-original"));
+    let cancel = Cancel::new();
+    cancel.cancel();
+    assert_eq!(
+        readback::fingerprint(&doc, &cancel).unwrap_err(),
+        Error::Cancelled
+    );
+}
+
+// —— 复核后的修复：Word 另存会抖动的连续量带容差比，不进指纹 ——
+
+fn same_fingerprint(out: &Readback) -> bool {
+    out.fingerprint.original == out.fingerprint.file
+}
+
+#[test]
+fn picture_size_and_crop_compare_with_tolerance_outside_the_fingerprint() {
+    let picture = rich_doc();
+    let a = change_part(&picture, "word/document.xml", |s| {
+        s.replace(
+            "<wp:inline>",
+            r#"<wp:inline><wp:extent cx="914400" cy="914400"/>"#,
+        )
+        .replace(
+            "</pic:blipFill>",
+            r#"<a:srcRect l="10000"/></pic:blipFill>"#,
+        )
+    });
+    let with = |before: &str, after: &str| {
+        change_part(&a, "word/document.xml", |s| s.replace(before, after))
+    };
+    // 72 磅的图：差 0.5 磅、差 1.2 磅（不到 2%）、裁切差 1% 都算没改
+    for b in [
+        with(r#"cx="914400""#, r#"cx="920750""#),
+        with(r#"cy="914400""#, r#"cy="929640""#),
+        with(r#"l="10000""#, r#"l="11000""#),
+    ] {
+        let out = diff(&a, &b);
+        assert!(out.same_content && out.text.is_empty(), "{:?}", out.text);
+    }
+    // 拖大一成、裁切差 3%：指纹不变，清单列出，same_content 为 false
+    for (b, note) in [
+        (
+            with(r#"cx="914400""#, r#"cx="1005840""#),
+            "图片显示尺寸变了",
+        ),
+        (with(r#"l="10000""#, r#"l="13000""#), "图片裁切变了"),
+    ] {
+        let out = diff(&a, &b);
+        assert!(!out.same_content && same_fingerprint(&out));
+        assert_eq!(out.text.len(), 1, "{:?}", out.text);
+        assert_eq!(out.text[0].note.as_deref(), Some(note));
+    }
+    // VML 的尺寸 Word 另存会取整到整磅（实测 148.85pt → 149pt、404.35pt → 405pt）
+    let vml = |w: &str, h: &str| {
+        with_parts(&compare_para(
+            "",
+            &format!(
+                r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:{w};height:{h}"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r>"#
+            ),
+        ))
+    };
+    let original = vml("148.85pt", "18.6pt");
+    assert!(diff(&original, &vml("149pt", "19pt")).same_content);
+    let a = vml("404.35pt", "104.85pt");
+    assert!(diff(&a, &vml("405pt", "105pt")).same_content);
+    let out = diff(&original, &vml("160pt", "20pt"));
+    assert!(!out.same_content && same_fingerprint(&out));
+}
+
+#[test]
+fn table_column_widths_compare_with_tolerance_and_count_changes_the_fingerprint() {
+    let table = |cols: &[u32]| {
+        let grid: String = cols
+            .iter()
+            .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+            .collect();
+        compare_doc(
+            &format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>区域</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+            ),
+            &[],
+        )
+    };
+    let a = table(&[3137, 3137, 3137]);
+    // 实测 Word 另存把 3137 写成 3138
+    assert!(diff(&a, &table(&[3138, 3137, 3137])).same_content);
+    assert!(diff(&a, &table(&[3160, 3137, 3137])).same_content);
+    let out = diff(&a, &table(&[3200, 3137, 3137]));
+    assert!(!out.same_content && same_fingerprint(&out));
+    assert_eq!(out.format.len(), 1);
+    assert_eq!(out.format[0].changes[0].prop, "table_columns");
+    let out = diff(&a, &table(&[3137, 3137, 3137, 3137]));
+    assert!(!out.same_content && !same_fingerprint(&out));
+    assert_eq!(out.format[0].changes[0].prop, "table_columns");
+}
+
+#[test]
+fn comment_that_did_not_move_keeps_its_place_after_edits_before_it() {
+    let a = engine_word::samples::readback::comment_anchor(false);
+    let above = change_part(&a, "word/document.xml", |s| {
+        s.replacen(
+            "<w:body>",
+            "<w:body><w:p><w:r><w:t>新加的一段</w:t></w:r></w:p>",
+            1,
+        )
+    });
+    let prefix = change_part(&a, "word/document.xml", |s| {
+        s.replacen(
+            "<w:commentRangeStart",
+            "<w:r><w:t>前面加字</w:t></w:r><w:commentRangeStart",
+            1,
+        )
+    });
+    for b in [above, prefix] {
+        let out = diff(&a, &b);
+        let c = &out.comments[0];
+        assert!(!c.new && !c.moved, "{c:?}");
+    }
+    // 真挪到另一处相同的字上，照旧算挪了
+    let moved = diff(&a, &engine_word::samples::readback::comment_anchor(true));
+    assert!(moved.comments[0].moved);
+}
+
+#[test]
+fn many_inserted_paragraphs_in_a_large_gap_keep_every_pair() {
+    let make = |word: &str, insert: usize| {
+        let mut v = vec!["开头完全相同".to_string()];
+        for i in 1..=3000 {
+            if i == 101 {
+                for k in 0..insert {
+                    v.push(format!("第临时{k}项预算为新值"));
+                }
+            }
+            v.push(format!("第{i}项预算为{word}值。"));
+        }
+        v.push("末尾完全相同".into());
+        body(&v.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let a = make("旧", 0);
+    for n in [20, 40] {
+        let out = readback::run(
+            &open(&a),
+            &open(&make("新", n)),
+            &Options { limit: 3000 },
+            &Cancel::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            (out.counts.changed, out.counts.added, out.counts.deleted),
+            (3000, n, 0)
+        );
+        let wrong = out
+            .text
+            .iter()
+            .filter(|t| t.kind == Kind::Changed && t.spans.iter().any(|s| s.before != "旧"))
+            .count();
+        assert_eq!(wrong, 0, "插入 {n} 段");
+    }
+}
+
+#[test]
+fn editing_text_before_a_link_does_not_report_its_range() {
+    let link = r#"<w:hyperlink r:id="rIdLink"><w:r><w:t>详情</w:t></w:r></w:hyperlink>"#;
+    let mk = |lead: &str| with_parts(&compare_para("", &format!("{}{link}", compare_run(lead))));
+    let out = diff(&mk("请看"), &mk("请参看"));
+    assert_eq!(out.text.len(), 1);
+    assert_eq!(out.text[0].note, None);
+}
+
+#[test]
+fn table_properties_follow_tables_and_cells_not_their_first_paragraph() {
+    let a = compare_doc(&compare_table(&[&["甲", "乙"], &["丙", "丁"]]), &[]);
+    let top = compare_doc(
+        &compare_table(&[&["新一", "新二"], &["甲", "乙"], &["丙", "丁"]]),
+        &[],
+    );
+    let cell = |t: &str| {
+        t.replacen(
+            "</w:tcPr>",
+            "</w:tcPr><w:p><w:r><w:t>格首新段</w:t></w:r></w:p>",
+            1,
+        )
+    };
+    let first = compare_doc(&cell(&compare_table(&[&["甲", "乙"], &["丙", "丁"]])), &[]);
+    for b in [top, first] {
+        let out = diff(&a, &b);
+        assert!(out.format.is_empty(), "{:?}", out.format);
+    }
+    // 列宽真改了，第一格开头又加了一段：照样列出列宽
+    let wider = compare_doc(
+        &cell(&compare_table(&[&["甲", "乙"], &["丙", "丁"]])).replacen(
+            r#"<w:gridCol w:w="3000"/>"#,
+            r#"<w:gridCol w:w="4000"/>"#,
+            1,
+        ),
+        &[],
+    );
+    let out = diff(&a, &wider);
+    let changes: Vec<_> = out.format.iter().flat_map(|f| &f.changes).collect();
+    assert_eq!(changes.len(), 1, "{:?}", out.format);
+    assert_eq!(changes[0].prop, "table_columns");
+    assert!(!changes[0].after.contains("未设置"));
+}
+
+fn numbered(nums: &str, ids: &[u32]) -> Package {
+    let paras: String = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            compare_para(
+                &format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr>"#),
+                &compare_run(&format!("第{}项", i + 1)),
+            )
+        })
+        .collect();
+    let mut pkg = with_parts(&paras);
+    pkg.set("word/numbering.xml", format!(r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>{nums}</w:numbering>"#).into_bytes());
+    pkg
+}
+
+#[test]
+fn restart_and_continue_numbering_are_read_back() {
+    let one = r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let restart = r#"<w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#;
+    let a = numbered(one, &[1, 1, 1, 1, 1]);
+    let b = numbered(&format!("{one}{restart}"), &[1, 1, 1, 2, 2]);
+    let out = diff(&a, &b);
+    assert!(!out.same_content);
+    let rows: Vec<_> = out
+        .format
+        .iter()
+        .flat_map(|f| f.changes.iter().map(move |c| (f.para, c.prop)))
+        .collect();
+    assert_eq!(rows, [(4, "list")], "{:?}", out.format);
+    // 继续编号：反过来
+    let out = diff(&b, &a);
+    assert_eq!(out.format.len(), 1, "{:?}", out.format);
+    // Word 另存会重编 numId：编号的样子不变就算没改
+    let renumbered = numbered(
+        &format!(
+            "{}{}",
+            one.replace(r#"w:numId="1""#, r#"w:numId="7""#),
+            restart.replace(r#"w:numId="2""#, r#"w:numId="3""#)
+        ),
+        &[7, 7, 7, 3, 3],
+    );
+    assert!(diff(&b, &renumbered).same_content);
+}
+
+#[test]
+fn hanging_in_characters_ignores_left_twips_as_word_does() {
+    // 实测 Word：有悬挂字符数时左缩进 = 左缩进字符数 + 悬挂量，left 的 twips 不管；
+    // 另存写成 left=480 hanging=480（12 磅字、2 字符），左缩进字符数为 200 时 left=960
+    let doc = |ind: &str| body_with(&format!("<w:ind {ind}/>"));
+    let a = doc(r#"w:left="1283" w:hangingChars="200" w:hanging="643""#);
+    for b in [
+        r#"w:left="480" w:hangingChars="200" w:hanging="480""#,
+        r#"w:left="1293" w:hangingChars="200" w:hanging="653""#,
+        r#"w:left="0" w:hangingChars="200" w:hanging="0""#,
+    ] {
+        assert!(diff(&a, &doc(b)).same_content, "{b}");
+    }
+    let out = diff(
+        &a,
+        &doc(r#"w:leftChars="200" w:left="960" w:hangingChars="200" w:hanging="480""#),
+    );
+    assert_eq!(out.format[0].changes[0].prop, "indent_left");
+    assert_eq!(out.format[0].changes[0].after, "2 字符");
+    // 没有悬挂字符数时 left 照比
+    let out = diff(
+        &doc(r#"w:left="720" w:firstLineChars="200" w:firstLine="400""#),
+        &doc(r#"w:left="1440" w:firstLineChars="200" w:firstLine="480""#),
+    );
+    assert_eq!(out.format[0].changes[0].prop, "indent_left");
 }

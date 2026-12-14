@@ -1,6 +1,8 @@
 //! 求差（Myers）：两串记号对齐成「一样、删、加」。先去掉相同的头尾；差得太多（编辑距离超过上限）交 `None`，
 //! 调用方当成整块删、整块加。
 
+use engine_core::Cancel;
+
 /// 对齐的一步，按先后
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -17,6 +19,27 @@ pub(crate) const MAX_D: usize = 2000;
 
 /// 对齐两串；差得太多交 `None`
 pub(crate) fn diff<T: PartialEq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<Op>> {
+    diff_impl(a, b, max_d, None)
+}
+
+/// 给读回用：超出中间的编辑距离时仍交回精确的首尾。
+pub(crate) fn diff_preserving_edges<T: PartialEq>(
+    a: &[T],
+    b: &[T],
+    cancel: &Cancel,
+) -> Result<Vec<Op>, engine_core::Cancelled> {
+    cancel.check()?;
+    let ops = diff_impl(a, b, MAX_D, Some(cancel));
+    cancel.check()?;
+    Ok(ops.unwrap_or_default())
+}
+
+fn diff_impl<T: PartialEq>(
+    a: &[T],
+    b: &[T],
+    max_d: usize,
+    readback: Option<&Cancel>,
+) -> Option<Vec<Op>> {
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = a[head..]
         .iter()
@@ -26,7 +49,12 @@ pub(crate) fn diff<T: PartialEq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<O
         .count();
     let (ma, mb) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
     let mut ops: Vec<Op> = (0..head).map(|i| Op::Same(i, i)).collect();
-    for op in myers(ma, mb, max_d)? {
+    let middle = match myers(ma, mb, max_d, readback) {
+        Some(ops) => ops,
+        None if readback.is_some_and(|c| !c.is_cancelled()) => replace_all(ma.len(), mb.len()),
+        None => return None,
+    };
+    for op in middle {
         ops.push(match op {
             Op::Same(i, j) => Op::Same(i + head, j + head),
             Op::Del(i) => Op::Del(i + head),
@@ -43,7 +71,7 @@ pub(crate) fn replace_all(a: usize, b: usize) -> Vec<Op> {
     (0..a).map(Op::Del).chain((0..b).map(Op::Ins)).collect()
 }
 
-fn myers<T: PartialEq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<Op>> {
+fn myers<T: PartialEq>(a: &[T], b: &[T], max_d: usize, cancel: Option<&Cancel>) -> Option<Vec<Op>> {
     let (n, m) = (a.len() as i64, b.len() as i64);
     if n == 0 || m == 0 {
         return Some(replace_all(a.len(), b.len()));
@@ -55,6 +83,9 @@ fn myers<T: PartialEq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<Op>> {
     let mut trace: Vec<Vec<i64>> = Vec::new();
     let mut found = false;
     'outer: for d in 0..=lim {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return None;
+        }
         let lo = (off - d - 1) as usize;
         let hi = (off + d + 1) as usize;
         trace.push(v[lo..=hi].to_vec());

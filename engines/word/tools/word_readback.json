@@ -1,8 +1,8 @@
 {
   "name": "word_readback",
   "title": "读回站主改过的报告",
-  "description": "读回站主在 Word 里改过的 Pith 报告：拿站主那份和 Pith 排版时留在 .pith/ 的原样副本比，列出文字改动、格式前后值、样式和页面设置的改动、批注和修订，按样式标出「全文统一」候选。只读，不出文件。任意两份 Word 对比用 word_compare。",
-  "details": "只给 Pith 排出的报告用：original 写报告文件夹 .pith/ 里那次排版留下的原样副本，file 写站主改过的那份；别的两份 Word 对比、要写成修订让人逐条接受的，用 word_compare。完全由程序比，两份原文件都不改。先按「接受全部修订」以后的样子比（原样副本里本来有修订的也先接受，结果里提醒），站主那份里的修订另列一节（修订 N、谁、何时、种类、在哪、什么字，编号照 word_read）；文字改动里来自修订的标上修订编号。文字：正文、表格格子、脚注尾注、页眉页脚里的段按顺序对齐，字差得不多的算「改了」（附段内改了哪几处），差得多的算一段删、一段加；行内公式按 LaTeX 比，图片、公式、脚注这类加了删了写在 note，图片换了写「换了图片」；脚注、尾注按正文里引用的先后对齐（label 是「脚注 N」）。格式：每段比最终的样子（样式、对齐、行距、段前段后、缩进、段前分页、列表（编号还是项目符号、第几级）；中文和西文字体、字号、加粗、斜体、下划线、删除线、隐藏、颜色、突出显示、上下标），改了字的段也比没改的那些字；整段都改成一样的写成整段，只改几个字的写第几个字到第几个字。样式本身的定义改了（如「正文」的字号）写在样式一节，用到它的段因此跟着变的不再逐段列；样式按有效值比（Word 另存时改了样式的 id、内置样式的中英文名、把属性挪到文档默认，都不算改动），只列有段或字用到的样式；中文字体的英文名（SimSun）和中文名（宋体）算同一个字体，按字符数写的缩进只比字符数；页面设置（纸张、方向、页边距、装订线、页眉页脚距离、分栏、页码格式和起始、首页不同、奇偶页不同）按节列。全文统一：一个样式下原样副本里的段都改成了同一个值（至少 2 段），标成候选，交给你去问站主「存成派生模板，还是只算这篇的格式备注」，别自己定。批注照 word_read 编号，写谁批的、批在第几段哪几个字、内容、回复和已解决，原样副本里没有的标 new：批注是站主给你的修改意见，不是正文，别抄进母本。段落编号：para 是站主那份照 word_read 的编号（全部接受时几段并成一段的，取第一个接受后还留下字的段的编号），old_para 是原样副本的；删掉的段写它在站主那份第几段前。两份内容一样（只是打开又保存过，或只改了作者、修改时间这类文件信息）时 same_content: true、各节都是空的。内容指纹（data.fingerprint）按段的字和最终格式、图片、超链接目标、域代码、页面设置、批注、修订算，Word 打开又保存不变；Pith 用它判断站主改没改过。指纹变了、各节却都是空的（多半改了超链接地址或域代码），same_content: false，摘要里请你问站主改了什么。修订没能在内存里接受时按带修订的原样比，warnings 里写明。两份差得太多（多半不是同一份报告的副本）时照样列，结果里提醒。",
+  "description": "读回站主改过的 Pith 报告，与排版留下的原样副本比较。列出文字和格式前后值、样式、页面、批注和修订，标出「全文统一」候选。任意两份 Word 对比用 word_compare。",
+  "details": "original 写报告文件夹 .pith/ 里的原样副本，file 写站主稿。工具只读。 能在内存接受的修订先接受再比较，站主稿的修订单独列。摘要说明全部接受、部分接受或按带修订的原样比较，文字条目带相关修订编号。 按段对齐正文、表格、被引用的脚注尾注，以及每节每类按引用和继承得到的页眉页脚。大间隙对齐证据不足时 warnings 标出「对齐不可靠」及范围，引用这些改动前先和站主核对。 同时比较文字和有效格式。文字清单的 note 标出对象增删、换图、图片显示尺寸和裁切、断行类型、超链接字符范围的变化。格式清单还列出表格列宽、横向和纵向合并、列表起始值与显示样式和「重新编号」。 先叠文档默认、表格样式、段落样式、字符样式和直接格式。颜色按可解析的主题色和明暗变化求最终 RGB。样式只列有段或字用到的；与已列样式改动的属性和前后值完全相同、直接格式相同的段或字差异并入样式。原样副本某样式的所有段都改成同一个值、且至少 2 段时标全文统一候选，请站主决定存成派生模板还是只记这篇的格式。 para 是站主稿的原段号，old_para 是原样副本的原段号。并段文字取第一个仍有内容的段号，格式字符范围跨来源段时分条列出。chars 是站主稿原段内 Unicode 字符从 0 起、右端不含。批注是修改意见，原样副本没有的标 new；同一批注换了位置时给 moved 和锚点，前面加段、加字不算换位置。删掉的段写它在站主稿第几段前。 same_content 为 true 表示两份指纹相同，且图片显示尺寸、裁切和表格列宽都在容差内，这时各节为空。指纹包含字、有效格式、表格列数和合并格、图片、超链接目标和范围、域代码、页面、批注和修订，忽略已知等价另存写法、未使用的样式、无引用的脚注尾注和文件属性。图片显示尺寸、裁切和表格列宽不进指纹（Word 原样另存会把它们取整），超过容差才列在清单里：只拖了图片大小或列宽的稿子指纹不变，清单照样列出，same_content 为 false。若指纹不同而清单为空，例如只改了域代码或超链接目标，请站主说明改动。 limit 是每节本次返回的上限。未列完的每节各给一条 data.next。用同一对文件、把其中一条原样传给 after，可续取该节；counts 始终是总数。",
   "params": {
     "type": "object",
     "properties": {
@@ -19,7 +19,34 @@
         "default": 300,
         "minimum": 1,
         "maximum": 3000,
-        "description": "data 里每一节最多列几条，多的只计数"
+        "description": "data 里每一节最多列几条，多的照计数并给续取位置。"
+      },
+      "after": {
+        "type": "object",
+        "description": "续取时原样传回 data.next 里的一条，只取这节。仍用同一对文件。",
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "text",
+              "format",
+              "uniform",
+              "styles",
+              "page",
+              "comments",
+              "revisions"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "该节已读取的条数"
+          }
+        },
+        "required": [
+          "section",
+          "offset"
+        ]
       }
     },
     "required": [
@@ -27,17 +54,17 @@
       "original"
     ]
   },
-  "result": "白话摘要（改了几段字、加删几段、格式改了几段、几处全文统一候选、样式、页面设置、批注、修订各几处），再分节各列前 20 条：文字（位置、旧字 → 新字）、格式（位置、样式、哪项 前 → 后）、全文统一候选、样式、页面、批注、修订。data 里是各节的全部条目（每节最多 limit 条）、counts、fingerprint、same_content、truncated、warnings。",
+  "result": "白话摘要、提醒和每节至多 20 条预览。data 里给各节条目（每节最多 limit）、counts 总数、fingerprint、same_content、revision_view、warnings、truncated 及可直接传给 after 的 next。续取时只返回该节条目。",
   "result_schema": {
     "type": "object",
     "properties": {
       "same_content": {
         "type": "boolean",
-        "description": "内容指纹一样：没有要读回的改动"
+        "description": "内容指纹一样，图片尺寸、裁切和表格列宽也都在容差内：没有要读回的改动"
       },
       "fingerprint": {
         "type": "object",
-        "description": "original、file：两份的内容指纹（wfp1: 开头）；original_sha256、file_sha256：整个文件的 SHA-256"
+        "description": "original、file：两份的内容指纹（wfp2: 开头）；original_sha256、file_sha256：整个文件的 SHA-256"
       },
       "counts": {
         "type": "object",
@@ -48,14 +75,14 @@
         "items": {
           "type": "object"
         },
-        "description": "文字改动：kind（changed、added、deleted）、para、old_para、container、label、style、before、after、spans（at、before、after）、revisions、note"
+        "description": "文字改动：kind（changed、added、deleted）、para、old_para、container、label、style、before、after、spans（at、before、after）、revisions、note（包括断行、图片尺寸和裁切、超链接范围的变化）。"
       },
       "format": {
         "type": "array",
         "items": {
           "type": "object"
         },
-        "description": "格式改动，一段一条：para、old_para、label、style、text（段首几个字）、changes（prop、name、before、after、raw、chars、quote）"
+        "description": "格式改动：para、old_para、label、style、text（原段开头）、changes（prop、name、before、after、raw、chars、quote）；跨来源段的字符差异分条列出。"
       },
       "uniform": {
         "type": "array",
@@ -83,7 +110,7 @@
         "items": {
           "type": "object"
         },
-        "description": "批注：comment、author、date、para、label、quote、text、reply_to、resolved、new"
+        "description": "批注：comment、author、date、para、label、quote、text、reply_to、resolved、new、anchor（start、end 的容器、段号、段内字符位置）、moved，原位置已知时给 previous_anchor。"
       },
       "revisions": {
         "type": "array",
@@ -94,13 +121,53 @@
       },
       "truncated": {
         "type": "boolean",
-        "description": "有一节超过 limit，只列了前面的"
+        "description": "本次所取的节还有条目，续取位置见 next。"
       },
       "warnings": {
         "type": "array",
         "items": {
           "type": "string"
         }
+      },
+      "next": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "section": {
+              "type": "string",
+              "enum": [
+                "text",
+                "format",
+                "uniform",
+                "styles",
+                "page",
+                "comments",
+                "revisions"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "该节已读取的条数"
+            }
+          },
+          "required": [
+            "section",
+            "offset"
+          ]
+        },
+        "description": "超过 limit 的各节，逐条原样传给 after 续取。"
+      },
+      "revision_view": {
+        "type": "string",
+        "enum": [
+          "none",
+          "accepted",
+          "partial",
+          "original"
+        ],
+        "description": "站主稿参与比较的修订状态。"
       }
     },
     "required": [
@@ -115,7 +182,9 @@
       "comments",
       "revisions",
       "truncated",
-      "warnings"
+      "warnings",
+      "next",
+      "revision_view"
     ]
   },
   "errors": [
@@ -136,6 +205,12 @@
       "message": "这份 Word 文件加了打开密码。",
       "hint": "请站主在 Word 里去掉打开密码、另存一份再给你。",
       "retry": false
+    },
+    {
+      "kind": "strict_ooxml",
+      "message": "这份 Word 文件使用 Strict Open XML。",
+      "hint": "请把报错的那份 Strict Open XML 在 Word 里另存为普通的「Word 文档（.docx）」再读回。",
+      "retry": false
     }
   ],
   "cost": {
@@ -149,7 +224,7 @@
     "network": false,
     "writes": "none"
   },
-  "note": "纯 Rust。1.4.0。内容指纹另有 Rust 接口 readback::fingerprint，给 Pith 排版前判断「改没改过」用，不单做工具。",
+  "note": "纯 Rust。1.4.0。内容指纹另有 Rust 接口 readback::fingerprint(doc, cancel)，供 Pith 判断报告改动。",
   "examples": [
     {
       "args": {
@@ -248,6 +323,57 @@
       },
       "expect": {
         "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-edited.docx",
+        "original": "samples/out/v14-readback-original.docx",
+        "limit": 1
+      },
+      "expect": {
+        "data": {
+          "truncated": true,
+          "next": [
+            {
+              "section": "text",
+              "offset": 1
+            },
+            {
+              "section": "format",
+              "offset": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v14-readback-edited.docx",
+        "original": "samples/out/v14-readback-original.docx",
+        "limit": 1,
+        "after": {
+          "section": "text",
+          "offset": 1
+        }
+      },
+      "expect": {
+        "data": {
+          "truncated": false,
+          "next": [],
+          "counts": {
+            "changed": 1,
+            "added": 1,
+            "deleted": 0,
+            "format": 6,
+            "uniform": 1,
+            "styles": 1,
+            "page": 1,
+            "comments": 1,
+            "revisions": 0
+          },
+          "format": []
+        }
       }
     }
   ]

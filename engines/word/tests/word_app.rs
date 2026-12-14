@@ -2660,7 +2660,8 @@ end run"#;
 }
 
 /// 读回：Word 打开、原样另存一遍，内容指纹不变、各节都是空的（设计稿 §12.17「核对」）。
-/// 生成的原样副本、用 `create` 现做的一份报告（标题、正文、列表、表格、脚注、行内公式），加 `ENGINE_WORD_REAL` 下
+/// 生成的原样副本、用 `create` 现做的一份报告（标题、正文、列表、表格、脚注、行内公式）、几种悬挂缩进和
+/// 「重新开始于 1」的编号，加 `ENGINE_WORD_REAL` 下
 /// `public/` 里的几份（有就取）。原样副本和另存的都写到 `local/tmp/word-resave/<名字>/`，方便看 Word 改了什么；
 /// 不一样时打印每节的条数和前 5 条。
 ///   ENGINE_WORD_REAL=local/word cargo test -p engine-word --features samples --test word_app word_resave_reads_back_the_same -- --ignored --nocapture
@@ -2683,6 +2684,10 @@ fn word_resave_reads_back_the_same() {
     );
     let made = create::docx(&report, &Options::default()).unwrap();
     files.push(("created-report".into(), made.bytes));
+    files.push((
+        "indents-and-restart".into(),
+        samples::readback::indents_and_restart().write().unwrap(),
+    ));
     if let Some(root) = std::env::var_os("ENGINE_WORD_REAL") {
         let public = PathBuf::from(root).join("public");
         let mut found: Vec<PathBuf> = std::fs::read_dir(&public)
@@ -2879,4 +2884,66 @@ fn word_edits_read_back() {
     assert_eq!(out.text.len(), 1, "{:?}", out.text);
     assert_eq!(out.text[0].after, "甲组的记录基本完整");
     assert!(!out.text[0].revisions.is_empty());
+}
+
+/// 在装有 Word 的 Mac 上运行：
+/// cargo test -p engine-word --features samples --offline --test word_app word_toggle_matches_engine -- --ignored --exact --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位"]
+fn word_toggle_matches_engine() {
+    use engine_core::{Cancel, office};
+    use engine_word::readback;
+
+    let probe = r#"on run argv
+set docName to item 1 of argv
+with timeout of 45 seconds
+tell application "Microsoft Word"
+  repeat 100 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set storyRange to text object of document docName
+  set flags to ""
+  repeat with i from 1 to 3
+    set ch to character i of storyRange
+    if bold of ch then
+      set flags to flags & "1"
+    else
+      set flags to flags & "0"
+    end if
+  end repeat
+  return flags
+end tell
+end timeout
+end run"#;
+    let cancel = Cancel::new();
+    for (case, pkg, control, expected) in samples::readback::toggle_cases() {
+        let bytes = pkg.write().unwrap();
+        let doc = Document::open(&bytes).unwrap();
+        let control = Document::open(&control.write().unwrap()).unwrap();
+        let out = readback::run(&doc, &control, &readback::Options::default(), &cancel).unwrap();
+        let mut engine = ['0'; 3];
+        for change in out
+            .format
+            .iter()
+            .flat_map(|f| &f.changes)
+            .filter(|c| c.prop == "bold")
+        {
+            assert_eq!(change.after, "不加粗", "{case}");
+            let [start, end] = change.chars.unwrap_or([0, 3]);
+            engine[start..end].fill('1');
+        }
+        let engine: String = engine.into_iter().collect();
+        assert_eq!(engine, if expected { "111" } else { "000" }, "{case}");
+
+        let mut slot = office::Slot::take(office::App::Word, &cancel).unwrap();
+        let path = slot.put("docx", &bytes).unwrap();
+        slot.open(&path).unwrap();
+        let name = office::Slot::name(&path);
+        let word = slot
+            .script(probe, &[&name], Duration::from_secs(50))
+            .unwrap();
+        assert_eq!(word.trim(), engine, "{case}");
+    }
 }

@@ -395,7 +395,7 @@ fn size_of(pic: Node) -> (i64, i64) {
 }
 
 /// VML 的 style 里的长度 → EMU（pt、in、cm、mm、px，没写单位按 px）
-fn vml_len(style: &str, key: &str) -> Option<f64> {
+pub(crate) fn vml_len(style: &str, key: &str) -> Option<f64> {
     let v = style.split(';').find_map(|kv| {
         let (k, v) = kv.split_once(':')?;
         (k.trim().eq_ignore_ascii_case(key)).then(|| v.trim().to_ascii_lowercase())

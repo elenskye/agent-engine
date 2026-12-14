@@ -1,15 +1,15 @@
 //! 用 word_read 的位置还原正文和各故事，另取每个字的格式和对象位置。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_core::Cancel;
 use roxmltree::Node;
 
-use super::format::{Cascade, Definition, Format, Paragraph, Values};
-use super::{Comment, Revision};
+use super::format::{Cascade, Definition, Format, Lists, Paragraph, Value, Values, length};
+use super::{Comment, CommentAnchor, CommentPoint, Revision, RevisionView};
 use crate::compare::{self, Thing};
-use crate::dom::{NS_MC, is, on};
+use crate::dom::{NS_MC, child, is, on, wval};
 use crate::package::Package;
 use crate::package::relationships;
 use crate::read::{self, Container, HeaderKind, Para};
@@ -52,6 +52,7 @@ pub(super) struct Place {
     pub revisions: Vec<usize>,
     /// 全部接受修订后这段还留下字或对象（并段时取第一个留下字的原段的编号）
     kept: bool,
+    pub visible: Arc<str>,
 }
 
 impl From<&Para> for Place {
@@ -62,25 +63,44 @@ impl From<&Para> for Place {
             container: p.container.clone(),
             revisions: p.revisions.clone(),
             kept: true,
+            visible: Arc::from(""),
         }
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Block {
     pub place: Place,
+    pub sources: Vec<(usize, Place)>,
     pub style_id: String,
     pub style: String,
     pub text: String,
     pub format: Format,
     pub empty_format: Option<Arc<Format>>,
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Arc<[Glyph]>,
     pub objects: Vec<Object>,
     /// 脚注、尾注按正文引用先后的序号（从 1 起）；别的容器是 0
     pub note: usize,
     /// 超链接的目标（地址或书签），按先后
-    pub links: Vec<String>,
+    pub links: Vec<([usize; 2], String)>,
+    pub breaks: Vec<(usize, &'static str)>,
     /// 域代码（空白归一），按先后
     pub fields: Vec<String>,
+    /// 有效的编号实例和级别
+    pub list: Option<(String, String)>,
+    /// 在表格里时所在的表和格。表、格的属性按表、按格对上再比，不挂在某一段上。
+    pub cell: Option<Cell>,
+}
+
+#[derive(Clone)]
+pub(super) struct Cell {
+    /// 表、格在这份快照里的序号（只用来认同一张表、同一格）
+    pub table: usize,
+    pub cell: usize,
+    /// `tblGrid` 的列宽。Word 另存会差 1 twip，带容差比，不进指纹；列数进指纹。
+    pub columns: Arc<[Value]>,
+    pub span: String,
+    pub merge: String,
 }
 
 impl Block {
@@ -93,19 +113,25 @@ impl Block {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Glyph {
     pub ch: char,
     pub mark: u8,
+    pub source_char: Option<usize>,
     pub format: Arc<Format>,
     offset: usize,
+    break_kind: Option<&'static str>,
 }
 
+#[derive(Clone)]
 pub(super) struct Object {
     pub at: usize,
     pub key: String,
     pub what: &'static str,
     /// 图片引用的部件字节的 SHA-256（外链的是地址）
     pub image: Option<String>,
+    /// 显示的宽高（EMU）和四边裁切（十万分之一）。Word 另存会取整，带容差比，不进指纹。
+    pub geometry: Option<([Option<i64>; 2], [i64; 4])>,
 }
 
 #[derive(serde::Serialize)]
@@ -153,16 +179,11 @@ impl Snapshot {
         let (revisions, details) = read::readback_details(&pkg, cancel)?;
         let mut out = Self {
             stories: BTreeMap::new(),
-            definitions: cascade.definitions(),
+            definitions: cascade.definitions(cancel)?,
             pages: Vec::new(),
-            comments: details.comments.into_iter().map(Comment::from).collect(),
+            comments: Vec::new(),
             revisions: revisions.into_iter().map(Revision::from).collect(),
-            revision_content: details
-                .scan
-                .revs
-                .into_iter()
-                .map(|r| RevisionContent(r.author, r.date, r.kind, r.text))
-                .collect(),
+            revision_content: Vec::new(),
             places: HashMap::new(),
         };
         let body = pkg.get_str("word/document.xml")?;
@@ -181,6 +202,11 @@ impl Snapshot {
             ));
         }
 
+        let mut headers = HashMap::<String, Vec<Block>>::new();
+        let mut cell_ids = HashMap::<(String, usize), usize>::new();
+        let mut anchors = HashMap::<i64, CommentAnchor>::new();
+        let mut points = HashMap::<i64, CommentPoint>::new();
+        let mut quotes = HashMap::new();
         for (part, locs) in details.places {
             cancel.check()?;
             let real = match part.as_str() {
@@ -189,8 +215,15 @@ impl Snapshot {
                 "word/endnotes.xml" => target("endnotes").unwrap_or_else(|| part.clone()),
                 _ => part.clone(),
             };
-            let src = pkg.get_str(&part)?;
-            let tree = outline::parse(&src).map_err(|e| e.in_part(&part))?;
+            let src;
+            let parsed;
+            let tree = if let Some(header) = details.header_parts.get(&part) {
+                header
+            } else {
+                src = pkg.get_str(&part)?;
+                parsed = outline::parse(&src).map_err(|e| e.in_part(&part))?;
+                &parsed
+            };
             let rels = relationships(&pkg, &patch::rels_path(&part));
             let target_of = |id: &str| {
                 rels.iter()
@@ -226,12 +259,16 @@ impl Snapshot {
                     _ => None,
                 }
                 .unwrap_or(0);
+                if note == 0 && matches!(story, Story::Footnotes | Story::Endnotes) {
+                    continue;
+                }
                 let node = paragraphs[index];
                 let mut place = Place::from(&p);
+                let mut origins = Vec::new();
                 if let Some(old_places) = old_places {
                     let starts =
                         mapped.map_or(std::slice::from_ref(&offset), |m| m[index].as_slice());
-                    let origins: Vec<_> = starts
+                    origins = starts
                         .iter()
                         .filter_map(|old| old_places.get(old))
                         .collect();
@@ -246,11 +283,12 @@ impl Snapshot {
                 } else if !p.copy {
                     place.kept = kept(node);
                 }
-                places.insert(offset, place.clone());
                 if p.copy {
+                    places.insert(offset, place);
                     continue;
                 }
                 let para = cascade.paragraph(node);
+                let cell = cell_of(node, &part, &mut cell_ids);
                 let before_accept = accepted_from.is_none();
                 let mut glyphs = Vec::new();
                 let format = cascade.run(&para, None);
@@ -263,35 +301,196 @@ impl Snapshot {
                     before_accept,
                     &mut glyphs,
                 );
+                let mut visible = String::new();
+                let mut chars = 0;
+                for g in &mut glyphs {
+                    if g.mark & 0b1010 == 0 {
+                        g.source_char = Some(chars);
+                        visible.push(g.ch);
+                        chars += 1;
+                    }
+                }
+                let mut sources = Vec::new();
+                if !origins.is_empty() {
+                    let mut expected = String::new();
+                    let mut end = 0;
+                    for origin in &origins {
+                        end += origin.visible.chars().count();
+                        expected.push_str(&origin.visible);
+                        sources.push((end, (*origin).clone()));
+                    }
+                    if expected != visible {
+                        return Err(Error::Internal("接受修订前后的字符位置对不上".into()));
+                    }
+                }
+                if !before_accept && origins.is_empty() && old_places.is_some() {
+                    return Err(Error::Internal("接受修订前后的段落位置对不上".into()));
+                }
+                if before_accept {
+                    for d in node.descendants().filter(|d| {
+                        matches!(
+                            d.tag_name().name(),
+                            "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                        ) && d.tag_name().namespace() == Some(NS_W)
+                            && d.ancestors().skip(1).find(|p| is(p, "p")) == Some(node)
+                    }) {
+                        let Some(id) = d
+                            .attribute((NS_W, "id"))
+                            .and_then(|s| s.parse::<i64>().ok())
+                        else {
+                            continue;
+                        };
+                        let at = glyphs.partition_point(|g| g.offset < d.range().start);
+                        let char_index = glyphs[..at]
+                            .iter()
+                            .rev()
+                            .find_map(|g| g.source_char)
+                            .map_or(0, |n| n + 1);
+                        let point = CommentPoint {
+                            container: point_container(&place.container, note)?,
+                            para: place.number,
+                            char_index,
+                        };
+                        match d.tag_name().name() {
+                            "commentRangeStart" => {
+                                anchors.entry(id).or_insert(CommentAnchor {
+                                    start: point,
+                                    end: None,
+                                });
+                            }
+                            "commentRangeEnd" => {
+                                if let Some(a) = anchors.get_mut(&id) {
+                                    if a.start.container == point.container
+                                        && a.start.para == point.para
+                                    {
+                                        let quote: String = visible
+                                            .chars()
+                                            .skip(a.start.char_index)
+                                            .take(
+                                                point.char_index.saturating_sub(a.start.char_index),
+                                            )
+                                            .collect();
+                                        quotes.insert(id, quote);
+                                    }
+                                    a.end = Some(point);
+                                }
+                            }
+                            _ => {
+                                points.entry(id).or_insert(point);
+                            }
+                        }
+                    }
+                }
+                place.visible = visible.into();
+                places.insert(offset, place.clone());
                 let things = compare::things_with(node, before_accept);
                 let objects = things
                     .into_iter()
-                    .map(|Thing { start, key, what }| Object {
-                        at: glyphs.partition_point(|g| g.offset < start),
-                        image: (what == "图").then(|| image_digest(node, start, &pkg, &target_of)),
-                        key,
-                        what,
+                    .map(|Thing { start, key, what }| {
+                        let picture = (what == "图")
+                            .then(|| {
+                                node.descendants()
+                                    .find(|d| d.is_element() && d.range().start == start)
+                            })
+                            .flatten();
+                        Object {
+                            at: glyphs.partition_point(|g| g.offset < start),
+                            image: picture.map(|p| image_digest(p, &pkg, &target_of)),
+                            geometry: picture.and_then(image_geometry),
+                            key,
+                            what,
+                        }
                     })
                     .collect();
-                let (links, fields) = links_and_fields(node, &target_of);
+                let (links, fields) = links_and_fields(node, &glyphs, &target_of);
+                let breaks = glyphs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, g)| Some((i, g.break_kind?)))
+                    .collect();
                 let empty_format = glyphs.is_empty().then(|| cascade.mark(&para));
                 let style = para.format.values["style"].shown.clone();
                 blocks.entry(story).or_default().push(Block {
                     place,
+                    sources,
                     style_id: para.style_id,
                     style,
                     text: p.plain,
                     format: para.format,
                     empty_format,
-                    glyphs,
+                    glyphs: glyphs.into(),
                     objects,
                     note,
                     links,
+                    breaks,
                     fields,
+                    list: para.list.clone(),
+                    cell,
                 });
             }
             for (story, paragraphs) in blocks {
-                out.stories.entry(story).or_default().extend(paragraphs);
+                if matches!(story, Story::Header(..) | Story::Footer(..)) {
+                    headers.entry(real.clone()).or_default().extend(paragraphs);
+                } else {
+                    out.stories.entry(story).or_default().extend(paragraphs);
+                }
+            }
+        }
+        let mut effective = BTreeMap::new();
+        for (index, section) in sections.iter().enumerate() {
+            cancel.check()?;
+            for reference in section
+                .children()
+                .filter(|n| is(n, "headerReference") || is(n, "footerReference"))
+            {
+                let footer = is(&reference, "footerReference");
+                let kind = match reference.attribute((NS_W, "type")) {
+                    Some("first") => 1,
+                    Some("even") => 2,
+                    _ => 0,
+                };
+                if let Some((_, _, dest, _)) = reference.attribute((NS_R, "id")).and_then(|id| {
+                    rels.iter()
+                        .find(|(rid, _, _, mode)| rid == id && mode != "External")
+                }) {
+                    effective.insert((footer, kind), patch::resolve_target(doc.main_part(), dest));
+                }
+            }
+            let section = index + 1;
+            for (&(footer, kind), part) in &effective {
+                let Some(blocks) = headers.get(part) else {
+                    continue;
+                };
+                let kind_label = ["", "首页", "偶数页"][kind as usize];
+                let tag = [HeaderKind::Default, HeaderKind::First, HeaderKind::Even][kind as usize];
+                let (story, container, what) = if footer {
+                    (
+                        Story::Footer(section, kind),
+                        Container::Footer { section, kind: tag },
+                        "页脚",
+                    )
+                } else {
+                    (
+                        Story::Header(section, kind),
+                        Container::Header { section, kind: tag },
+                        "页眉",
+                    )
+                };
+                let list = out.stories.entry(story).or_default();
+                for original in blocks {
+                    cancel.check()?;
+                    let mut block = original.clone();
+                    for place in std::iter::once(&mut block.place)
+                        .chain(block.sources.iter_mut().map(|(_, p)| p))
+                    {
+                        place.container = container.clone();
+                        place.label = format!("第 {section} 节{kind_label}{what}");
+                        if blocks.len() > 1 {
+                            place.label.push_str(&format!(" 第 {} 段", place.number));
+                        }
+                    }
+                    list.push(block);
+                }
             }
         }
         for story in [Story::Footnotes, Story::Endnotes] {
@@ -299,6 +498,59 @@ impl Snapshot {
                 blocks.sort_by_key(|b| b.note);
             }
         }
+        // 「重新开始于 1」「继续编号」改的是哪一段另起编号，numId 的值另存会重编
+        let mut started = HashSet::new();
+        for b in out.stories.values_mut().flatten() {
+            cancel.check()?;
+            if let Some((num, level)) = &b.list
+                && cascade.lists.restarts(num, level)
+                && started.insert((num.clone(), level.clone()))
+                && let Some(v) = b.format.values.get_mut("list")
+            {
+                Lists::mark_restart(v);
+            }
+        }
+        let mut referenced_revisions = std::collections::HashSet::new();
+        for r in details.scan.revs {
+            cancel.check()?;
+            if matches!(r.part.as_str(), "word/footnotes.xml" | "word/endnotes.xml")
+                && !out
+                    .places
+                    .get(&r.part)
+                    .is_some_and(|places| r.paras.iter().any(|at| places.contains_key(at)))
+            {
+                continue;
+            }
+            referenced_revisions.insert(r.index);
+            out.revision_content
+                .push(RevisionContent(r.author, r.date, r.kind, r.text));
+        }
+        out.revisions
+            .retain(|r| referenced_revisions.contains(&r.revision));
+        out.comments = details
+            .comments
+            .into_iter()
+            .map(|c| {
+                let anchor = anchors.remove(&c.id).or_else(|| {
+                    points.remove(&c.id).map(|p| CommentAnchor {
+                        start: p.clone(),
+                        end: Some(p),
+                    })
+                });
+                let quote = quotes.remove(&c.id);
+                let mut comment = Comment::from(c);
+                if comment.quote.is_empty()
+                    && let Some(quote) = quote
+                {
+                    comment.quote = quote;
+                }
+                if let Some(a) = &anchor {
+                    comment.para = Some(a.start.para);
+                }
+                comment.anchor = anchor;
+                comment
+            })
+            .collect();
         Ok(out)
     }
 
@@ -308,15 +560,15 @@ impl Snapshot {
         doc: &Document,
         cancel: &Cancel,
         warnings: &mut Vec<String>,
-    ) -> Result<Option<Self>> {
+    ) -> Result<(Option<Self>, RevisionView)> {
         if self.revision_content.is_empty() {
-            return Ok(None);
+            return Ok((None, RevisionView::None));
         }
         let mut notes = Vec::new();
         match self.try_accept(doc, cancel, &mut notes) {
-            Ok(accepted) => {
+            Ok((accepted, view)) => {
                 warnings.extend(notes);
-                Ok(Some(accepted))
+                Ok((accepted, view))
             }
             // 接受核对不过、段落对不上：退回按带修订的原样比，不整次报错。
             Err(Error::VerifyFailed(_) | Error::Internal(_)) => {
@@ -324,7 +576,7 @@ impl Snapshot {
                 if !warnings.iter().any(|w| w == FALLBACK) {
                     warnings.push(FALLBACK.into());
                 }
-                Ok(None)
+                Ok((None, RevisionView::Original))
             }
             Err(e) => Err(e),
         }
@@ -335,12 +587,19 @@ impl Snapshot {
         doc: &Document,
         cancel: &Cancel,
         warnings: &mut Vec<String>,
-    ) -> Result<Self> {
+    ) -> Result<(Option<Self>, RevisionView)> {
         #[cfg(feature = "samples")]
         if FAIL_ACCEPT.with(std::cell::Cell::get) {
             return Err(Error::Internal("接受修订前后的段落对不上".into()));
         }
         let (revised, origins) = crate::revise::accept_mapped(doc, cancel)?;
+        let view = if revised.rejected.is_empty() {
+            RevisionView::Accepted
+        } else if revised.bytes.is_empty() {
+            RevisionView::Original
+        } else {
+            RevisionView::Partial
+        };
         for refused in revised.rejected {
             warnings.push(format!(
                 "修订 {} 未能在内存接受，{}。",
@@ -349,10 +608,13 @@ impl Snapshot {
         }
         warnings.extend(revised.warnings);
         if revised.bytes.is_empty() {
-            return Self::load(doc, Some((self, &origins)), cancel);
+            return Ok((None, view));
         }
         let accepted = Document::open(&revised.bytes)?;
-        Self::load(&accepted, Some((self, &origins)), cancel)
+        Ok((
+            Some(Self::load(&accepted, Some((self, &origins)), cancel)?),
+            view,
+        ))
     }
 }
 
@@ -365,6 +627,57 @@ thread_local! {
 #[cfg(feature = "samples")]
 pub fn fail_accept(on: bool) {
     FAIL_ACCEPT.with(|f| f.set(on));
+}
+
+/// 批注锚点里的容器：脚注、尾注写正文引用的先后序号（XML id 另存会重编）
+pub(super) fn point_container(container: &Container, note: usize) -> Result<serde_json::Value> {
+    Ok(match container {
+        Container::Footnote { .. } => serde_json::json!({"in": "footnote", "note": note}),
+        Container::Endnote { .. } => serde_json::json!({"in": "endnote", "note": note}),
+        other => serde_json::to_value(other).map_err(|e| Error::Internal(e.to_string()))?,
+    })
+}
+
+impl Cell {
+    /// 列数变了，或某列差超过 0.05 厘米（28 twips）。Word 另存会差 1 twip。
+    pub fn columns_changed(&self, other: &Self) -> bool {
+        let twips = |v: &Value| v.key.parse::<i64>().ok();
+        self.columns.len() != other.columns.len()
+            || self.columns.iter().zip(other.columns.iter()).any(|(a, b)| {
+                match (twips(a), twips(b)) {
+                    (Some(x), Some(y)) => (x - y).abs() > 28,
+                    _ => a.key != b.key,
+                }
+            })
+    }
+
+    pub fn columns_value(&self) -> Value {
+        let join =
+            |f: fn(&Value) -> &str, sep| self.columns.iter().map(f).collect::<Vec<_>>().join(sep);
+        Value::new(
+            join(|v| &v.key, ","),
+            join(|v| &v.shown, "、"),
+            join(|v| &v.raw, ","),
+        )
+    }
+
+    pub fn span_value(&self) -> Value {
+        let span = &self.span;
+        Value::new(span, format!("跨 {span} 列"), format!("gridSpan={span}"))
+    }
+
+    pub fn merge_value(&self) -> Value {
+        let merge = &self.merge;
+        Value::new(
+            merge,
+            match merge.as_str() {
+                "restart" => "纵向合并起点",
+                "continue" => "延续纵向合并",
+                _ => "纵向未合并",
+            },
+            format!("vMerge={merge}"),
+        )
+    }
 }
 
 /// 一个关系 id 指向的部件（`Ok`）或外链地址（`Err`）
@@ -396,17 +709,10 @@ fn digest_of(pkg: &Package, target: Target) -> String {
 
 /// 图片对象引用的部件字节摘要：对象里每个关系 id 按先后一条
 fn image_digest(
-    node: Node,
-    start: usize,
+    object: Node,
     pkg: &Package,
     target_of: &impl Fn(&str) -> Option<Target>,
 ) -> String {
-    let Some(object) = node
-        .descendants()
-        .find(|d| d.is_element() && d.range().start == start)
-    else {
-        return String::new();
-    };
     // 有 SVG 的图（`asvg:svgBlip`）只算 SVG：外面那层 `a:blip` 的 PNG 是给旧版 Word 看的预览，
     // Word 另存会重画它（实测 SVG 字节不变、PNG 变了）
     let svg_blips: Vec<Node> = object
@@ -427,16 +733,109 @@ fn image_digest(
         .join(",")
 }
 
+fn image_geometry(object: Node) -> Option<([Option<i64>; 2], [i64; 4])> {
+    const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let frame = object
+        .descendants()
+        .find(|n| n.has_tag_name((WP, "extent")))
+        .or_else(|| {
+            object
+                .descendants()
+                .find(|n| n.has_tag_name((A, "ext")) && n.attribute("cx").is_some())
+        });
+    const VML: &str = "urn:schemas-microsoft-com:vml";
+    let vml = object
+        .descendants()
+        .find(|n| n.has_tag_name((VML, "imagedata")));
+    let style = vml
+        .and_then(|n| n.parent())
+        .and_then(|n| n.attribute("style"));
+    let size = [("cx", "width"), ("cy", "height")].map(|(drawing, vml)| {
+        frame
+            .and_then(|n| n.attribute(drawing))
+            .and_then(|n| n.parse::<f64>().ok())
+            .or_else(|| crate::images::vml_len(style?, vml))
+            .map(|n| n.round() as i64)
+    });
+    let crop = object
+        .descendants()
+        .find(|n| n.has_tag_name((A, "srcRect")));
+    let crop = [
+        ("l", "cropleft"),
+        ("t", "croptop"),
+        ("r", "cropright"),
+        ("b", "cropbottom"),
+    ]
+    .map(|(drawing, legacy)| {
+        if let Some(s) = crop.and_then(|n| n.attribute(drawing)) {
+            return s
+                .strip_suffix('%')
+                .and_then(|v| v.parse::<f64>().ok())
+                .map_or_else(|| s.parse().unwrap_or(0), |v| (v * 1000.0).round() as i64);
+        }
+        vml.and_then(|n| n.attribute(legacy))
+            .and_then(|s| {
+                if let Some(value) = s.strip_suffix('f') {
+                    return Some((value.parse::<f64>().ok()? * 100000.0 / 65536.0).round() as i64);
+                }
+                if let Some(value) = s.strip_suffix('%') {
+                    return Some((value.parse::<f64>().ok()? * 1000.0).round() as i64);
+                }
+                Some((s.parse::<f64>().ok()? * 100000.0).round() as i64)
+            })
+            .unwrap_or(0)
+    });
+    (size.iter().any(Option::is_some) || crop != [0; 4]).then_some((size, crop))
+}
+
+fn cell_of(node: Node, part: &str, ids: &mut HashMap<(String, usize), usize>) -> Option<Cell> {
+    let cell = node.ancestors().find(|n| is(n, "tc"))?;
+    let table = cell.ancestors().find(|n| is(n, "tbl"))?;
+    let mut id = |n: Node| {
+        let next = ids.len();
+        *ids.entry((part.to_string(), n.range().start))
+            .or_insert(next)
+    };
+    let columns = child(table, "tblGrid")
+        .into_iter()
+        .flat_map(|n| n.children())
+        .filter(|n| is(n, "gridCol"))
+        .map(|n| length(n.attribute((NS_W, "w")).unwrap_or("0"), true))
+        .collect();
+    let pr = child(cell, "tcPr");
+    let span = pr
+        .and_then(|n| child(n, "gridSpan"))
+        .and_then(wval)
+        .unwrap_or("1");
+    let merge = pr
+        .and_then(|n| child(n, "vMerge"))
+        .map_or("none", |n| wval(n).unwrap_or("continue"));
+    Some(Cell {
+        table: id(table),
+        cell: id(cell),
+        columns,
+        span: span.into(),
+        merge: merge.into(),
+    })
+}
+
 /// 超链接的目标和域代码，按先后
 fn links_and_fields(
     node: Node,
+    glyphs: &[Glyph],
     target_of: &impl Fn(&str) -> Option<Target>,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<([usize; 2], String)>, Vec<String>) {
     let mut links = Vec::new();
     let mut fields = Vec::new();
-    let mut open: Vec<(String, bool)> = Vec::new();
+    let mut open: Vec<(String, Option<usize>)> = Vec::new();
+    let at = |offset| glyphs.partition_point(|g| g.offset < offset);
+    let range = |n: Node| [at(n.range().start), at(n.range().end)];
     let normal = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    for d in node.descendants().filter(|d| d.is_element()) {
+    for d in node
+        .descendants()
+        .filter(|d| d.is_element() && d.ancestors().skip(1).find(|p| is(p, "p")) == Some(node))
+    {
         let name = d.tag_name().name();
         if d.tag_name().namespace() != Some(NS_W) {
             continue;
@@ -448,51 +847,64 @@ fn links_and_fields(
                         .map_or_else(|| "missing".to_string(), |t| t.unwrap_or_else(|url| url))
                 });
                 let anchor = d.attribute((NS_W, "anchor")).unwrap_or("");
-                links.push(format!("{}#{anchor}", target.unwrap_or_default()));
+                links.push((range(d), format!("{}#{anchor}", target.unwrap_or_default())));
             }
             "fldSimple" => {
                 file_field(
                     &mut links,
                     &mut fields,
                     &normal(d.attribute((NS_W, "instr")).unwrap_or("")),
+                    range(d),
                 );
             }
             "fldChar" => match d.attribute((NS_W, "fldCharType")) {
-                Some("begin") => open.push((String::new(), false)),
+                Some("begin") => open.push((String::new(), None)),
                 Some("separate") => {
-                    if let Some((code, done)) = open.last_mut()
-                        && !*done
-                    {
-                        file_field(&mut links, &mut fields, &normal(code));
-                        *done = true;
+                    if let Some((_, start)) = open.last_mut() {
+                        *start = Some(at(d.range().end));
                     }
                 }
                 Some("end") => {
-                    if let Some((code, false)) = open.pop() {
-                        file_field(&mut links, &mut fields, &normal(&code));
+                    if let Some((code, start)) = open.pop() {
+                        let end = at(d.range().start);
+                        file_field(
+                            &mut links,
+                            &mut fields,
+                            &normal(&code),
+                            [start.unwrap_or(end), end],
+                        );
                     }
                 }
                 _ => {}
             },
             "instrText" | "delInstrText" => {
-                if let Some((code, false)) = open.last_mut() {
+                if let Some((code, None)) = open.last_mut() {
                     code.push_str(d.text().unwrap_or(""));
                 }
             }
             _ => {}
         }
     }
-    for (code, done) in open {
-        if !done {
-            file_field(&mut links, &mut fields, &normal(&code));
-        }
+    for (code, start) in open {
+        file_field(
+            &mut links,
+            &mut fields,
+            &normal(&code),
+            [start.unwrap_or(glyphs.len()), glyphs.len()],
+        );
     }
+    links.sort_by_key(|(range, _)| *range);
     (links, fields)
 }
 
 /// `HYPERLINK` 域算成超链接（网址#锚点，和 `w:hyperlink` 同一种写法），别的域记域代码。
 /// 实测 Word 另存会把 `HYPERLINK` 域改写成 `w:hyperlink` 元素（`\t` 这类开关丢掉），网址不变。
-fn file_field(links: &mut Vec<String>, fields: &mut Vec<String>, code: &str) {
+fn file_field(
+    links: &mut Vec<([usize; 2], String)>,
+    fields: &mut Vec<String>,
+    code: &str,
+    range: [usize; 2],
+) {
     let mut words = code.split_whitespace();
     if !words
         .next()
@@ -544,7 +956,7 @@ fn file_field(links: &mut Vec<String>, fields: &mut Vec<String>, code: &str) {
             i += 1;
         }
     }
-    links.push(format!("{url}#{anchor}"));
+    links.push((range, format!("{url}#{anchor}")));
 }
 
 fn glyphs_of<'a>(
@@ -564,8 +976,18 @@ fn glyphs_of<'a>(
                 out.push(Glyph {
                     ch,
                     mark,
+                    source_char: None,
                     format: format.clone(),
                     offset: c.range().start,
+                    break_kind: match name {
+                        "cr" => Some("line"),
+                        "br" => Some(match c.attribute((NS_W, "type")) {
+                            Some("page") => "page",
+                            Some("column") => "column",
+                            _ => "line",
+                        }),
+                        _ => None,
+                    },
                 })
             };
             match name {
@@ -590,10 +1012,18 @@ fn glyphs_of<'a>(
                     let revision = match name {
                         "ins" => 1,
                         "del" => 2,
-                        "moveTo" => 3,
-                        _ => 4,
+                        "moveTo" => 4,
+                        _ => 8,
                     };
-                    glyphs_of(c, cascade, para, format, revision, include_deleted, out);
+                    glyphs_of(
+                        c,
+                        cascade,
+                        para,
+                        format,
+                        mark | revision,
+                        include_deleted,
+                        out,
+                    );
                 }
                 _ => glyphs_of(c, cascade, para, format, mark, include_deleted, out),
             }

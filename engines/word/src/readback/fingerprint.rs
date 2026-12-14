@@ -1,5 +1,6 @@
-//! wfp1：定长边界或 JSON 序列分隔字段。只喂语义值，相邻同格式、同修订状态的字合起来喂。
+//! wfp2：定长边界或 JSON 序列分隔字段。只喂语义值，相邻同格式、同修订状态的字合起来喂。
 //! 脚注尾注喂正文引用的先后序号，不喂 XML id（Word 插入、另存时会重编）。
+//! Word 另存会抖动的连续量（图片显示尺寸和裁切、表格列宽）不喂，读回时带容差比；表格列数、合并格照喂。
 
 use std::sync::Arc;
 
@@ -51,13 +52,19 @@ pub(super) fn of(doc: &Snapshot, cancel: &Cancel) -> Result<Fingerprint> {
                     .map(|o| (o.at, &o.key, &o.image))
                     .collect::<Vec<_>>(),
             )?;
+            if let Some(c) = &p.cell {
+                feed(&mut hash, ("cell", c.columns.len(), &c.span, &c.merge))?;
+            }
+            if !p.breaks.is_empty() {
+                feed(&mut hash, ("breaks", &p.breaks))?;
+            }
             if !p.links.is_empty() || !p.fields.is_empty() {
                 feed(&mut hash, ("links", &p.links, "fields", &p.fields))?;
             }
             if let Some(f) = &p.empty_format {
                 feed(&mut hash, ("empty", keys(&f.values).collect::<Vec<_>>()))?;
             }
-            let mut group = p.glyphs.as_slice();
+            let mut group = p.glyphs.as_ref();
             while let Some(first) = group.first() {
                 let n = group
                     .iter()
@@ -90,7 +97,7 @@ pub(super) fn of(doc: &Snapshot, cancel: &Cancel) -> Result<Fingerprint> {
         feed(
             &mut hash,
             (
-                "comment", &c.author, &c.date, &c.quote, &c.text, c.reply_to, c.resolved,
+                "comment", &c.author, &c.date, &c.quote, &c.text, c.reply_to, c.resolved, &c.anchor,
             ),
         )?;
     }
@@ -99,6 +106,6 @@ pub(super) fn of(doc: &Snapshot, cancel: &Cancel) -> Result<Fingerprint> {
         feed(&mut hash, ("revision", r))?;
     }
     Ok(Fingerprint {
-        value: format!("wfp1:{}", crate::verify::hex(&hash.finalize())),
+        value: format!("wfp2:{}", crate::verify::hex(&hash.finalize())),
     })
 }

@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use engine_core::Cancel;
 use roxmltree::{Document as Tree, Node};
 use serde::Serialize;
 
 use crate::NS_W;
-use crate::dom::{child, is, on, wval};
+use crate::dom::{child, is, wval};
 use crate::verify::{self, Attrs, Styles};
 
 pub(super) const DEFAULTS: &str = "文档默认";
@@ -24,8 +25,10 @@ const RUN: &[&str] = &[
     "highlight",
     "vertAlign",
 ];
-/// OOXML 的开关属性：同一条 basedOn 链里子样式覆盖父样式，不同种的样式层之间取反，直接格式覆盖。
-const TOGGLES: &[&str] = &["b", "i", "strike", "dstrike", "vanish"];
+/// 开关属性：同类样式沿 basedOn 就近取值；表格、段落、字符三类样式里和文档默认不同的声明各反转一次
+/// （Word 实测，见 `docs/decisions.md`「读回」）；直接格式按绝对值。
+const TOGGLES: [&str; 5] = ["b", "i", "strike", "dstrike", "vanish"];
+type Toggles = [Option<bool>; TOGGLES.len()];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Value {
@@ -142,6 +145,9 @@ fn name(prop: &str) -> &'static str {
         "vert_align" => "上下标",
         "hidden" => "隐藏",
         "list" => "列表",
+        "table_columns" => "表格列宽",
+        "cell_span" => "横向合并",
+        "cell_merge" => "纵向合并",
         "paper_size" => "纸张",
         "orientation" => "方向",
         "margin_top" => "上边距",
@@ -171,7 +177,7 @@ fn layer(acc: &mut Layer, properties: Option<Node>, keys: &[&str], style: bool) 
             continue;
         }
         if style && TOGGLES.contains(&name) {
-            // 样式层的开关由 `toggle_layer` 按整条链求值后再取反。
+            // 样式里的开关由 settle_toggles 按类叠加。
             continue;
         }
         let attrs: Attrs = if name == "numPr" {
@@ -225,32 +231,44 @@ fn layer(acc: &mut Layer, properties: Option<Node>, keys: &[&str], style: bool) 
     verify::layer(acc, Some(properties), &["rFonts"]);
 }
 
-/// 一种样式层（段落样式链或字符样式链）的开关：链内子样式覆盖父样式，求得开着的再和下面的层取反。
-fn toggle_layer<'a>(acc: &mut Layer, chain: impl IntoIterator<Item = Option<Node<'a, 'a>>>) {
-    let mut own = Layer::new();
-    for properties in chain.into_iter().flatten() {
-        for el in properties
-            .children()
-            .filter(|n| n.tag_name().namespace() == Some(NS_W))
-        {
-            let name = el.tag_name().name();
-            if TOGGLES.contains(&name) {
-                let value = if on(el) { "1" } else { "0" };
-                own.insert(
-                    name.to_string(),
-                    Attrs::from([("val".into(), value.into())]),
-                );
+/// 一类样式沿 basedOn 链就近的开关声明（链从最上面的父样式排起）。表格样式连同 wholeTable 的。
+fn declared_toggles(chain: &[Node], table: bool) -> Toggles {
+    let mut out = [None; TOGGLES.len()];
+    for &s in chain {
+        let whole = table
+            .then(|| {
+                s.children().find(|n| {
+                    is(n, "tblStylePr") && n.attribute((NS_W, "type")) == Some("wholeTable")
+                })
+            })
+            .flatten()
+            .and_then(|w| child(w, "rPr"));
+        for rpr in [child(s, "rPr"), whole].into_iter().flatten() {
+            for (slot, name) in out.iter_mut().zip(TOGGLES) {
+                if let Some(el) = child(rpr, name) {
+                    *slot = Some(crate::dom::on(el));
+                }
             }
         }
     }
-    for name in TOGGLES {
-        if toggle(&own, name) {
-            let enabled = !toggle(acc, name);
-            acc.insert(
-                name.to_string(),
-                Attrs::from([("val".into(), if enabled { "1" } else { "0" }.into())]),
-            );
+    out
+}
+
+/// `acc` 里只有文档默认的开关时调用：每类样式的声明和文档默认不同就反转一次，相同的不起作用。
+fn settle_toggles(acc: &mut Layer, layers: &[Toggles]) {
+    for (k, name) in TOGGLES.iter().enumerate() {
+        let default = toggle(acc, name);
+        let declared = layers.iter().filter_map(|l| l[k]).collect::<Vec<_>>();
+        if declared.is_empty() {
+            continue;
         }
+        let on = declared
+            .into_iter()
+            .fold(default, |v, d| if d == default { v } else { !v });
+        acc.insert(
+            (*name).into(),
+            Attrs::from([("val".into(), if on { "1" } else { "0" }.into())]),
+        );
     }
 }
 
@@ -305,45 +323,103 @@ fn switch(on: bool, yes: &str, no: &str, raw: impl Into<String>) -> Value {
     Value::new(if on { "1" } else { "0" }, if on { yes } else { no }, raw)
 }
 
-/// numbering.xml 里每个编号每一级是编号还是项目符号。
+/// 先解析抽象级别，再叠加编号实例的整级覆盖及起始值覆盖。
 #[derive(Default)]
 pub(super) struct Lists {
-    bullets: BTreeMap<(String, String), bool>,
+    levels: BTreeMap<(String, String), ListLevel>,
+    /// 有整级覆盖或起始值覆盖的（编号实例，级别）：Word 从这里另起计数
+    overrides: BTreeSet<(String, String)>,
+}
+
+struct ListLevel {
+    start: String,
+    format: String,
+    text: String,
+    suffix: String,
+    legal: bool,
+}
+
+impl ListLevel {
+    fn new(level: Option<Node>) -> Self {
+        let value = |tag, default: &str| {
+            level
+                .and_then(|l| child(l, tag))
+                .and_then(wval)
+                .unwrap_or(default)
+                .to_string()
+        };
+        Self {
+            start: value("start", "1"),
+            format: value("numFmt", "decimal"),
+            text: value("lvlText", ""),
+            suffix: value("suff", "tab"),
+            legal: level
+                .and_then(|l| child(l, "isLgl"))
+                .is_some_and(crate::dom::on),
+        }
+    }
 }
 
 impl Lists {
     pub(super) fn new(tree: Option<&Tree>) -> Self {
-        let mut bullets = BTreeMap::new();
-        let Some(tree) = tree else {
-            return Self { bullets };
-        };
-        let mut levels = BTreeMap::<&str, Vec<(String, bool)>>::new();
-        for a in tree.descendants().filter(|n| is(n, "abstractNum")) {
-            let Some(id) = a.attribute((NS_W, "abstractNumId")) else {
-                continue;
-            };
-            levels
-                .entry(id)
-                .or_default()
-                .extend(a.children().filter(|l| is(l, "lvl")).map(|l| {
-                    (
-                        l.attribute((NS_W, "ilvl")).unwrap_or("0").to_string(),
-                        child(l, "numFmt").and_then(wval) == Some("bullet"),
-                    )
-                }));
-        }
+        let mut out = Self::default();
+        let Some(tree) = tree else { return out };
+        let abstracts: BTreeMap<_, _> = tree
+            .descendants()
+            .filter(|n| is(n, "abstractNum"))
+            .filter_map(|n| Some((n.attribute((NS_W, "abstractNumId"))?, n)))
+            .collect();
         for num in tree.descendants().filter(|n| is(n, "num")) {
-            let (Some(id), Some(abs)) = (
-                num.attribute((NS_W, "numId")),
-                child(num, "abstractNumId").and_then(wval),
-            ) else {
+            let Some(id) = num.attribute((NS_W, "numId")) else {
                 continue;
             };
-            for (level, bullet) in levels.get(abs).into_iter().flatten() {
-                bullets.insert((id.to_string(), level.clone()), *bullet);
+            let mut levels = BTreeMap::new();
+            if let Some(abs) = child(num, "abstractNumId")
+                .and_then(wval)
+                .and_then(|id| abstracts.get(id))
+            {
+                for l in abs.children().filter(|l| is(l, "lvl")) {
+                    levels.insert(
+                        l.attribute((NS_W, "ilvl")).unwrap_or("0"),
+                        ListLevel::new(Some(l)),
+                    );
+                }
             }
+            for o in num.children().filter(|l| is(l, "lvlOverride")) {
+                let index = o.attribute((NS_W, "ilvl")).unwrap_or("0");
+                if child(o, "lvl").is_some() || child(o, "startOverride").is_some() {
+                    out.overrides.insert((id.into(), index.into()));
+                }
+                if let Some(l) = child(o, "lvl") {
+                    levels.insert(index, ListLevel::new(Some(l)));
+                }
+                if let Some(start) = child(o, "startOverride").and_then(wval) {
+                    levels
+                        .entry(index)
+                        .or_insert_with(|| ListLevel::new(None))
+                        .start = start.into();
+                }
+            }
+            out.levels.extend(
+                levels
+                    .into_iter()
+                    .map(|(level, value)| ((id.into(), level.into()), value)),
+            );
         }
-        Self { bullets }
+        out
+    }
+
+    /// 这个编号实例在这一级有覆盖（整级或起始值）：用到它的第一段另起编号（Word 的「重新开始于 1」）。
+    /// 认的是覆盖，不是 numId 的值（Word 另存会重编）。
+    pub(super) fn restarts(&self, num: &str, level: &str) -> bool {
+        self.overrides
+            .contains(&(num.to_string(), level.to_string()))
+    }
+
+    /// 另起编号的那一段：比较键、显示值都带上
+    pub(super) fn mark_restart(value: &mut Value) {
+        value.key.push_str("+restart");
+        value.shown.push_str("，重新编号");
     }
 
     fn value(&self, p: &Layer) -> Value {
@@ -353,21 +429,42 @@ impl Lists {
         if num == "0" {
             return Value::new("none", "无", raw);
         }
-        let bullet = self
-            .bullets
-            .get(&(num.to_string(), level.to_string()))
-            .copied()
-            .unwrap_or(false);
-        let shown_level = level.parse::<usize>().map_or(1, |n| n + 1);
-        let (kind, name) = if bullet {
-            ("bullet", "项目符号")
+        let fallback = ListLevel::new(None);
+        let l = self
+            .levels
+            .get(&(num.into(), level.into()))
+            .unwrap_or(&fallback);
+        let shown_level = level.parse::<usize>().map_or(1, |n| n.saturating_add(1));
+        let name = if l.format == "bullet" {
+            "项目符号"
         } else {
-            ("number", "编号")
+            "编号"
         };
+        let mut shown = format!("{name} {shown_level} 级");
+        if !matches!(l.format.as_str(), "decimal" | "bullet") {
+            shown.push_str(&format!("，格式 {}", l.format));
+        }
+        if !l.text.is_empty() {
+            shown.push_str(&format!("，显示「{}」", l.text));
+        }
+        if l.start != "1" {
+            shown.push_str(&format!("，从 {} 开始", l.start));
+        }
+        if l.suffix != "tab" {
+            shown.push_str(&format!("，编号后 {}", l.suffix));
+        }
+        if l.legal {
+            shown.push_str("，各级用十进制");
+        }
+        let key = serde_json::json!([shown_level, l.format, l.start, l.text, l.suffix, l.legal])
+            .to_string();
         Value::new(
-            format!("{kind}:{shown_level}"),
-            format!("{name} {shown_level} 级"),
-            raw,
+            key,
+            shown,
+            format!(
+                "{raw}, numFmt={}, start={}, lvlText={}, suff={}, isLgl={}",
+                l.format, l.start, l.text, l.suffix, l.legal
+            ),
         )
     }
 }
@@ -486,14 +583,16 @@ fn paragraph_values(p: &Layer, lists: &Lists, defaults: bool) -> Values {
                 v.key = format!("hanging:{}", v.key);
                 v.shown = format!("悬挂 {}", v.shown);
             }
-            // 写了悬挂的字符数时，Word 照字符数重算悬挂、左缩进跟着加一样多（实测 3611 → 3667，两个一起变），
-            // 所以左缩进只用 twips 时比「左缩进 − 悬挂」
-            if prop == "indent_left" && !a.ends_with("Chars") {
-                let hanging_chars = attr(p, "ind", "hangingChars").is_some_and(raw_nonzero);
-                let hanging = attr(p, "ind", "hanging").and_then(|h| h.parse::<i64>().ok());
-                if let (true, Some(h), Ok(left)) = (hanging_chars, hanging, raw.parse::<i64>()) {
-                    v.key = format!("past-hanging:{}", left - h);
-                }
+            // Word 实测：有悬挂字符数时左缩进 = 左缩进字符数 + 悬挂量，left 的 twips 不用（另存照这个重写）。
+            // 比的是正文左基线：左缩进字符数，没有就是 0。
+            if prop == "indent_left"
+                && !a.ends_with("Chars")
+                && let Some(chars) = attr(p, "ind", "hangingChars").filter(|v| raw_nonzero(v))
+            {
+                let mut zero = length("0", true);
+                zero.raw = format!("{a}={raw}, hangingChars={chars}");
+                out.insert(prop, zero);
+                continue;
             }
             v.raw = format!("{a}={raw}");
             out.insert(prop, v);
@@ -543,6 +642,7 @@ fn fraction(raw: &str, attr: &str, unit: &str) -> Value {
 #[derive(Default)]
 pub(super) struct Theme {
     fonts: BTreeMap<String, String>,
+    colors: BTreeMap<String, u32>,
 }
 
 impl Theme {
@@ -587,7 +687,106 @@ impl Theme {
                 }
             }
         }
-        Self { fonts }
+        let colors = tree
+            .and_then(|t| t.descendants().find(|n| n.has_tag_name((A, "clrScheme"))))
+            .into_iter()
+            .flat_map(|n| n.children().filter(Node::is_element))
+            .filter_map(|n| {
+                let c = n.first_element_child()?;
+                let rgb = match c.tag_name().name() {
+                    "srgbClr" => c.attribute("val"),
+                    "sysClr" => c.attribute("lastClr"),
+                    _ => None,
+                }?;
+                (rgb.len() == 6).then_some(())?;
+                Some((
+                    n.tag_name().name().to_string(),
+                    u32::from_str_radix(rgb, 16).ok()?,
+                ))
+            })
+            .collect();
+        Self { fonts, colors }
+    }
+
+    fn color(&self, p: &Layer, raw: &str) -> Value {
+        let mut original = format!("color={raw}");
+        let hex = |s: &str| {
+            (s.len() == 6)
+                .then(|| u32::from_str_radix(s, 16).ok())
+                .flatten()
+        };
+        let mut fallback = None;
+        let rgb = if let Some(name) = attr(p, "color", "themeColor").filter(|s| *s != "none") {
+            let tint = attr(p, "color", "themeTint");
+            let shade = attr(p, "color", "themeShade");
+            original.push_str(&format!(", themeColor={name}"));
+            for (tag, value) in [("themeTint", tint), ("themeShade", shade)] {
+                if let Some(value) = value {
+                    original.push_str(&format!(", {tag}={value}"));
+                }
+            }
+            let slot = match name {
+                "dark1" | "text1" => "dk1",
+                "dark2" | "text2" => "dk2",
+                "light1" | "background1" => "lt1",
+                "light2" | "background2" => "lt2",
+                "hyperlink" => "hlink",
+                "followedHyperlink" => "folHlink",
+                s => s,
+            };
+            self.colors
+                .get(slot)
+                .and_then(|&rgb| {
+                    let mut parts = [16, 8, 0].map(|shift| f64::from((rgb >> shift) & 255) / 255.0);
+                    let lo = parts.into_iter().fold(1.0, f64::min);
+                    let hi = parts.into_iter().fold(0.0, f64::max);
+                    let light = (hi + lo) / 2.0;
+                    let factor =
+                        |v: &str| u8::from_str_radix(v, 16).ok().map(|n| f64::from(n) / 255.0);
+                    // 两者同时有值时用 tint。保留色相、饱和度，只改 HSL 的亮度。
+                    let adjusted = if let Some(value) = tint {
+                        1.0 - (1.0 - light) * factor(value)?
+                    } else if let Some(value) = shade {
+                        light * factor(value)?
+                    } else {
+                        return Some(rgb);
+                    };
+                    let chroma = light.min(1.0 - light);
+                    let scale = if chroma == 0.0 {
+                        0.0
+                    } else {
+                        adjusted.min(1.0 - adjusted) / chroma
+                    };
+                    for part in &mut parts {
+                        *part = ((*part - light) * scale + adjusted).clamp(0.0, 1.0);
+                    }
+                    Some(
+                        parts
+                            .into_iter()
+                            .fold(0, |rgb, part| (rgb << 8) | (part * 255.0).round() as u32),
+                    )
+                })
+                .or_else(|| {
+                    fallback = Some(name);
+                    hex(raw)
+                })
+        } else {
+            hex(raw)
+        };
+        let mut value = rgb.map_or_else(
+            || label(raw, &[("auto", "自动")], &original),
+            |rgb| Value::new(format!("{rgb:06X}"), format!("#{rgb:06X}"), &original),
+        );
+        if let Some(name) = fallback {
+            value.key = format!(
+                "{}:{name}:{:?}:{:?}",
+                value.key,
+                attr(p, "color", "themeTint"),
+                attr(p, "color", "themeShade")
+            );
+            value.shown = format!("{}（主题 {name}）", value.shown);
+        }
+        value
     }
 
     fn font(&self, p: &Layer, slots: &[&str]) -> Option<Value> {
@@ -696,18 +895,18 @@ fn run_values(p: &Layer, theme: &Theme, defaults: bool) -> Values {
     ] {
         if defaults || p.contains_key(el) {
             let raw = attr(p, el, "val").unwrap_or(if p.contains_key(el) { present } else { auto });
-            let mut v = label(raw, labels, format!("{el}={raw}"));
-            if prop == "color" && raw.len() == 6 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
-                v.key = raw.to_ascii_uppercase();
-                v.shown = format!("#{}", v.key);
-            }
+            let v = if prop == "color" {
+                theme.color(p, raw)
+            } else {
+                label(raw, labels, format!("{el}={raw}"))
+            };
             out.insert(prop, v);
         }
     }
     out
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Format {
     pub values: Values,
     pub inherited: Values,
@@ -716,19 +915,25 @@ pub(super) struct Format {
     pub selected_style: Option<String>,
     /// 所在段的段落样式 id：段落样式换了的不归给样式定义的改动
     pub para_style: String,
+    pub table_style: Option<String>,
 }
 
 pub(super) struct Cascade<'a> {
     styles: Option<Styles<'a>>,
     theme: Theme,
-    lists: Lists,
+    pub lists: Lists,
     default_para: Option<&'a str>,
+    default_table: Option<&'a str>,
 }
 
 pub(super) struct Paragraph<'a> {
     pub style_id: String,
     pub format: Format,
+    /// 有效的编号实例和级别（`numId`、`ilvl`），没有编号是 `None`
+    pub list: Option<(String, String)>,
     run_base: Layer,
+    /// 表格样式、段落样式两类的开关声明，字符样式那类在 `characters` 里加
+    toggles: [Toggles; 2],
     para_chain: Vec<String>,
     mark: Option<Node<'a, 'a>>,
 }
@@ -746,27 +951,42 @@ impl<'a> Cascade<'a> {
         theme: Option<&Tree>,
         numbering: Option<&Tree>,
     ) -> Self {
-        let default_para = styles
-            .and_then(|s| {
-                s.descendants().find(|d| {
-                    is(d, "style")
-                        && d.attribute((NS_W, "type")) == Some("paragraph")
-                        && d.attribute((NS_W, "default")).is_some_and(is_on)
+        let default = |kind| {
+            styles
+                .and_then(|s| {
+                    s.descendants().find(|d| {
+                        is(d, "style")
+                            && d.attribute((NS_W, "type")) == Some(kind)
+                            && d.attribute((NS_W, "default")).is_some_and(is_on)
+                    })
                 })
-            })
-            .and_then(|s| s.attribute((NS_W, "styleId")));
+                .and_then(|s| s.attribute((NS_W, "styleId")))
+        };
         Self {
             styles: styles.map(Styles::new),
             theme: Theme::new(theme),
             lists: Lists::new(numbering),
-            default_para,
+            default_para: default("paragraph"),
+            default_table: default("table"),
         }
     }
 
     fn chain(&self, id: Option<&str>) -> Vec<Node<'a, 'a>> {
-        self.styles
-            .as_ref()
-            .map_or_else(Vec::new, |s| verify::style_chain(s, id))
+        let Some(styles) = &self.styles else {
+            return Vec::new();
+        };
+        let mut chain = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut id = id;
+        while let Some((key, info)) = id.and_then(|id| styles.by_id.get_key_value(id)) {
+            if !seen.insert(key) {
+                break;
+            }
+            chain.push(info.node);
+            id = child(info.node, "basedOn").and_then(wval);
+        }
+        chain.reverse();
+        chain
     }
 
     pub(super) fn paragraph(&self, p: Node<'a, 'a>) -> Paragraph<'a> {
@@ -780,11 +1000,32 @@ impl<'a> Cascade<'a> {
             layer(&mut properties, styles.defaults_ppr, PARAGRAPH, false);
             layer(&mut run_base, styles.defaults_rpr, RUN, false);
         }
+        let table = p.ancestors().find(|n| is(n, "tbl")).and_then(|t| {
+            child(t, "tblPr")
+                .and_then(|pr| child(pr, "tblStyle"))
+                .and_then(wval)
+                .or(self.default_table)
+        });
+        let table_chain = self.chain(table);
+        for &s in &table_chain {
+            layer(&mut properties, child(s, "pPr"), PARAGRAPH, false);
+            layer(&mut run_base, child(s, "rPr"), RUN, true);
+            if let Some(whole) = s
+                .children()
+                .find(|n| is(n, "tblStylePr") && n.attribute((NS_W, "type")) == Some("wholeTable"))
+            {
+                layer(&mut properties, child(whole, "pPr"), PARAGRAPH, false);
+                layer(&mut run_base, child(whole, "rPr"), RUN, true);
+            }
+        }
         for &s in &chain {
             layer(&mut properties, child(s, "pPr"), PARAGRAPH, false);
             layer(&mut run_base, child(s, "rPr"), RUN, true);
         }
-        toggle_layer(&mut run_base, chain.iter().map(|s| child(*s, "rPr")));
+        let toggles = [
+            declared_toggles(&table_chain, true),
+            declared_toggles(&chain, false),
+        ];
         let mut inherited = paragraph_values(&properties, &self.lists, true);
         let style = chain.last().map_or(style_id, |n| style_name(*n));
         // 比的是归一后的名字：Word 另存会把「普通」改成「Normal」、把 a1 这类 id 换成内置的
@@ -796,10 +1037,17 @@ impl<'a> Cascade<'a> {
             direct.insert("style", Value::literal(id));
         }
         layer(&mut properties, ppr, PARAGRAPH, false);
+        let list = attr(&properties, "numPr", "numId")
+            .filter(|n| *n != "0")
+            .map(|n| {
+                let level = attr(&properties, "numPr", "ilvl").unwrap_or("0");
+                (n.to_string(), level.to_string())
+            });
         let mut values = paragraph_values(&properties, &self.lists, true);
         values.insert("style", inherited["style"].clone());
-        let para_chain: Vec<_> = chain
+        let para_chain: Vec<_> = table_chain
             .iter()
+            .chain(&chain)
             .filter_map(|s| s.attribute((NS_W, "styleId")))
             .map(str::to_string)
             .chain([DEFAULTS.into()])
@@ -813,8 +1061,11 @@ impl<'a> Cascade<'a> {
                 chain: para_chain.clone(),
                 selected_style: Some(style_id.into()),
                 para_style: style_id.into(),
+                table_style: table.map(str::to_string),
             },
+            list,
             run_base,
+            toggles,
             para_chain,
             mark: ppr.and_then(|p| child(p, "rPr")),
         }
@@ -840,7 +1091,11 @@ impl<'a> Cascade<'a> {
                 chain.push(id.into());
             }
         }
-        toggle_layer(&mut properties, characters.iter().map(|s| child(*s, "rPr")));
+        let [table, paragraph] = para.toggles;
+        settle_toggles(
+            &mut properties,
+            &[table, paragraph, declared_toggles(&characters, false)],
+        );
         let inherited = run_values(&properties, &self.theme, true);
         let mut direct = Layer::new();
         layer(&mut direct, rpr, RUN, false);
@@ -852,16 +1107,18 @@ impl<'a> Cascade<'a> {
             chain,
             selected_style: rstyle.map(str::to_string),
             para_style: para.style_id.clone(),
+            table_style: para.format.table_style.clone(),
         })
     }
 
-    /// 每个样式的有效值（沿 basedOn 链叠在文档默认上，开关照段落样式那一层取反），另留样式自己写的几项。
-    pub(super) fn definitions(&self) -> Vec<Definition> {
+    /// 每个样式的有效值（沿 basedOn 链叠在文档默认上，开关按样式类型叠加），另留样式自己写的几项。
+    pub(super) fn definitions(&self, cancel: &Cancel) -> crate::Result<Vec<Definition>> {
         let mut out = Vec::new();
         let mut defaults = Values::new();
         let mut declared_defaults = Values::new();
         if let Some(styles) = &self.styles {
             for (id, info) in &styles.by_id {
+                cancel.check()?;
                 let s = info.node;
                 let kind = s
                     .attribute((NS_W, "type"))
@@ -873,7 +1130,7 @@ impl<'a> Cascade<'a> {
                 for &c in &chain {
                     layer(&mut run, child(c, "rPr"), RUN, true);
                 }
-                toggle_layer(&mut run, chain.iter().map(|c| child(*c, "rPr")));
+                settle_toggles(&mut run, &[declared_toggles(&chain, kind == "table")]);
                 let mut values = run_values(&run, &self.theme, true);
                 if kind != "character" {
                     let mut para = Layer::new();
@@ -914,7 +1171,7 @@ impl<'a> Cascade<'a> {
             values: defaults,
             declared: declared_defaults,
         });
-        out
+        Ok(out)
     }
 
     fn declared(&self, ppr: Option<Node>, rpr: Option<Node>) -> Values {

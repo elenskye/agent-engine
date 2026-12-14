@@ -2,6 +2,24 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
+## 1.4.0（2026-12-15）
+
+新工具 `word_readback`：读回站主在 Word 里改过的报告，和排版时留下的原样副本比，列出改了什么。只读、不花钱、不联网。工具 61 → 62；别的工具的参数、结果和写出的文件不变。设计在 `engines/word/docs/design.md` §12.17，为什么这样选在 `engines/word/docs/decisions.md`「读回」。
+
+- **`word_readback`**（参数 `file` 站主改过的那份、`original` 原样副本、`limit`、`after`）：先按接受全部修订后的样子比，修订另列一节。结果分节：文字的改、加、删（`text`）；格式的前后值（`format`，改了字的段也比）；同一种样式上同样的改动汇成「全文统一」候选（`uniform`）；样式定义（`styles`）；页面设置（`page`）；批注（`comments`，带锚点、挪没挪）；修订（`revisions`）。每节超过 `limit` 的给续取位置 `next`，原样传回 `after` 接着取；`counts` 始终是全量。`revision_view` 写明站主稿是按哪种修订状态比的。和 `word_compare` 的分工：任意两份对比、要写成修订的用 `word_compare`。
+- **内容指纹**：`data.fingerprint`（`wfp2:` 开头；`wfp1:` 只在开发期间用过，没发过）。Word 打开再原样保存不改指纹：另存会改的写法（悬挂缩进、主题色、编号实例、字体别名等）都按同一个值算，加粗这类开关属性的叠法照 Word 实测；借本机 Word 另存 9 份、真实副本 44 份核过。进指纹的是离散的量：文字、有效格式、断行类型、链接范围、表格列数和合并格、列表起始值和「重新编号」、按节的页眉页脚、批注锚点。**图片显示尺寸、裁切、表格列宽不进指纹**（Word 另存会抖动：实测图片最多 0.65 磅、列宽 1 twip），只在清单里带容差比：图片宽高差超过 1 磅且超过 2%、裁切差超过 2%、列宽差超过 0.05 厘米才报，列数变了一定报。
+- **`same_content`**：指纹相同，并且图片尺寸、裁切、列宽都在容差内。只拖了图片大小或列宽的稿子：指纹不变、清单列出、`same_content` 为 false。
+- **新错误种类**：`strict_ooxml`（Strict 格式的 .docx 先在 Word 里另存成普通 .docx）；文件坏了的报错写明是哪一份。
+- **开关默认值**：Pomelo 默认关 `word_readback`（`cli/src/defaults.rs`），别的调用方照 Word 那一组。
+- **Rust**（engine-word）：新模块 `readback`：`run`、`run_after`（续取）、`fingerprint(doc, &cancel)`（给 App 在排版前后算指纹；拖图片大小、列宽不改指纹，要知道这些得调读回）、`Options`、`Cursor`、`Section`、`Readback` 等。`compare` 拆出段落对齐给读回共用（新增带取消的 `pair_by_checked`，`word_compare` 行为不变）；`revise` 记接受前后段的对应；`spec::FONT_ALIASES` 补到 24 对中文字体别名。feature `samples` 多了现做样本 `samples::readback`。
+- **做不到的**：只认清单里的那些属性，改了别的（字距、底纹、表格边框、表格条件格式）指纹不变、读回当成没改；「重新编号」只认编号实例上的覆盖；指纹变了、清单又列不出时（只改了超链接地址、域代码）摘要请 Agent 问站主。
+
+### App 升级要改什么
+
+1. 重装 `engine`（`engine --version` 是 1.4.0），所有钉 agent-engine 的地方改 `tag = "v1.4.0"`，`cargo update -p <包>`。没有新的大文件，PDFium 没换。不用改代码，`MIN_VERSION` 不用抬。
+2. 存了工具快照的重写（多了一个工具）。
+3. 要接 `word_readback` 的 App：`file`、`original` 都是要读的文件，两个都交进 context 的 `read`（或 `names`）；排版时留一份原样副本，要「没改就不读回」可以先比 `readback::fingerprint`。
+
 ## 1.3.0（2026-12-14）
 
 工具开关和调用日志：站主在 Pith 设置里按调用方（Pith、Pomelo、Claude、ChatGPT、Gemini、AGY、Muse、其他）开关每个工具，开关存在引擎、所有调用方照同一份；每次调用记一行日志，能看各家用了多少。花钱的门槛改成单次 $3、24 小时 $20。各工具的参数、结果和写出的文件不变。设计在 `core/docs/design.md` §14，为什么这样选在 `docs/decisions.md`「工具开关」。

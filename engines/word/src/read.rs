@@ -1158,16 +1158,18 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
 }
 
 #[derive(Default)]
-pub(crate) struct ReadbackDetails {
+pub(crate) struct ReadbackDetails<'a> {
+    pub header_parts: BTreeMap<String, Tree<'a>>,
     pub places: BTreeMap<String, Vec<(usize, Para)>>,
     pub comments: Vec<CommentDetails>,
     pub scan: Scan,
-    /// (是不是脚注, XML id) → 正文里引用的先后编号（「脚注 N」的 N）；没被引用的排在后面
+    /// (是不是脚注, XML id) → 正文里引用的先后编号（「脚注 N」的 N）
     pub notes: HashMap<(bool, i64), usize>,
 }
 
 pub(crate) struct CommentDetails {
     pub number: usize,
+    pub id: i64,
     pub author: String,
     pub date: Option<String>,
     pub para: Option<usize>,
@@ -1177,7 +1179,7 @@ pub(crate) struct CommentDetails {
     pub resolved: bool,
 }
 
-impl ReadbackDetails {
+impl ReadbackDetails<'_> {
     fn locate(&mut self, part: &str, node: Node, para: &Para) {
         self.places
             .entry(part.to_string())
@@ -1186,19 +1188,19 @@ impl ReadbackDetails {
     }
 }
 
-pub(crate) fn readback_details(
-    pkg: &Package,
+pub(crate) fn readback_details<'a>(
+    pkg: &'a Package,
     cancel: &Cancel,
-) -> Result<(Vec<Revision>, ReadbackDetails)> {
+) -> Result<(Vec<Revision>, ReadbackDetails<'a>)> {
     let mut details = ReadbackDetails::default();
     let reading = read_impl(pkg, &ReadOptions::ALL, Some((&mut details, cancel)))?;
     Ok((reading.revisions, details))
 }
 
-fn read_impl(
-    pkg: &Package,
+fn read_impl<'a>(
+    pkg: &'a Package,
     opts: &ReadOptions,
-    mut special: Option<(&mut ReadbackDetails, &Cancel)>,
+    mut special: Option<(&mut ReadbackDetails<'a>, &Cancel)>,
 ) -> Result<Reading> {
     if let Some((_, cancel)) = &special {
         cancel.check()?;
@@ -1471,12 +1473,12 @@ fn read_impl(
             .flat_map(|n| n.descendants().filter(|d| is(d, "p")))
             .collect();
         let keys = keys_of(&in_notes);
-        let referenced = map.len();
-        for (index, note) in list.into_iter().enumerate() {
+        for note in list {
             let id_s = note.attribute((NS_W, "id")).unwrap_or("");
             let id: i64 = id_s.parse().unwrap_or(0);
-            if let Some((details, _)) = &mut special {
-                let number = map.get(id_s).copied().unwrap_or(referenced + 1 + index);
+            if let Some((details, _)) = &mut special
+                && let Some(&number) = map.get(id_s)
+            {
                 details.notes.insert((foot, id), number);
             }
             let at = note_at.get(&(foot, id_s.to_string())).copied();
@@ -1607,6 +1609,7 @@ fn read_impl(
                     cancel.check()?;
                     details.comments.push(CommentDetails {
                         number: k,
+                        id,
                         author: author.to_string(),
                         date: c.attribute((NS_W, "date")).map(str::to_string),
                         para: at,
@@ -1658,6 +1661,9 @@ fn read_impl(
         rels.iter()
             .find(|r| r.0 == rid && r.3 != "External")
             .map(|r| {
+                if special.is_some() {
+                    return crate::patch::resolve_target("word/document.xml", &r.2);
+                }
                 if let Some(p) = r.2.strip_prefix('/') {
                     p.to_string()
                 } else {
@@ -1665,12 +1671,22 @@ fn read_impl(
                 }
             })
     };
-    let mut sects: Vec<Node> = body
-        .children()
-        .filter(|c| is(c, "p"))
-        .filter_map(|p| child(p, "pPr").and_then(|pp| child(pp, "sectPr")))
-        .collect();
-    sects.extend(child(body, "sectPr"));
+    let sects: Vec<Node> = if special.is_some() {
+        body.descendants()
+            .filter(|n| {
+                is(n, "sectPr")
+                    && n.parent().is_some_and(|p| {
+                        is(&p, "body") || (is(&p, "pPr") && p.parent().is_some_and(|p| is(&p, "p")))
+                    })
+            })
+            .collect()
+    } else {
+        body.children()
+            .filter(|c| is(c, "p"))
+            .filter_map(|p| child(p, "pPr").and_then(|pp| child(pp, "sectPr")))
+            .chain(child(body, "sectPr"))
+            .collect()
+    };
     let mut used: Vec<(String, bool, HeaderKind, Vec<usize>)> = Vec::new();
     for (i, s) in sects.iter().enumerate() {
         for r in s
@@ -1701,9 +1717,16 @@ fn read_impl(
     counts.headers = parts_seen.len();
     let mut headers = Vec::new();
     if (opts.parts.headers || revs_too) && (!opts.parts.body || from == 1) {
+        let mut readback_parts = std::collections::HashSet::new();
         for (part, footer, kind, secs) in &used {
-            let Ok(x) = pkg.get_str(part) else { continue };
-            let d: Tree = outline::parse(&x).map_err(|e| e.in_part(part))?;
+            if special.is_some() && !readback_parts.insert(part) {
+                continue;
+            }
+            let Some(bytes) = pkg.get(part) else { continue };
+            let Ok(xml) = std::str::from_utf8(bytes) else {
+                continue;
+            };
+            let d = outline::parse(xml).map_err(|e| e.in_part(part))?;
             let all: Vec<Node> = d.descendants().filter(|n| is(n, "p")).collect();
             let field = fields(&all);
             let what = match (footer, kind) {
@@ -1759,6 +1782,9 @@ fn read_impl(
                 if opts.parts.headers {
                     headers.push(para);
                 }
+            }
+            if let Some((details, _)) = &mut special {
+                details.header_parts.insert(part.clone(), d);
             }
         }
     }

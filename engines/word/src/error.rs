@@ -89,6 +89,11 @@ pub enum Error {
     /// 借本机 Word 没成功（`docs/decisions.md`「借本机 Word 和 Pages」）：一直被别的调用占着（`word_busy`）、卡在对话框上没做完
     /// （`word_stuck`）、打不开这份副本或没导出来（`word_failed`）。没装、没权限、取消照 `AppMissing`、`AutomationDenied`、`Cancelled` 报
     Word(engine_core::office::Error),
+    /// 读回两份文件时受影响的那一份。
+    ReadbackInput {
+        role: &'static str,
+        source: Box<Error>,
+    },
     /// App 取消了
     Cancelled,
     /// 引擎自己的错（写内存里的压缩包失败之类），不该出现
@@ -122,6 +127,7 @@ impl Error {
                 engine_core::office::Error::Stuck(_) => "word_stuck",
                 _ => "word_failed",
             },
+            Error::ReadbackInput { source, .. } => source.kind(),
             Error::Cancelled => "cancelled",
             Error::Internal(_) => "internal",
         }
@@ -175,6 +181,7 @@ impl Error {
             Error::Word(_) => {
                 "照错误里的原因处理：Word 打不开这份文件时请用户在 Word 里打开看看（可能要修复、要密码）；别的过一会儿再试。"
             }
+            Error::ReadbackInput { source, .. } => source.hint(),
             Error::Cancelled => "用户取消了，不用重试。",
             Error::Internal(_) => "告诉用户引擎出了错，可以再试一次。",
         }
@@ -182,6 +189,9 @@ impl Error {
 
     /// 换个参数、稍后再试有没有用
     pub fn retry(&self) -> bool {
+        if let Error::ReadbackInput { source, .. } = self {
+            return source.retry();
+        }
         matches!(
             self,
             Error::BadRange(_)
@@ -204,6 +214,7 @@ impl Error {
             | Error::Internal(detail)
             | Error::File(detail)
             | Error::VerifyFailed(detail) => Some(detail),
+            Error::ReadbackInput { source, .. } => source.detail(),
             _ => None,
         }
     }
@@ -263,6 +274,10 @@ impl fmt::Display for Error {
             Error::NoRevisions => f.write_str("文档里没有修订"),
             Error::BadImage(why) => f.write_str(why),
             Error::Word(e) => f.write_str(e.to_string().trim_end_matches('。')),
+            Error::ReadbackInput { role, source } => match source.as_ref() {
+                Error::Damaged { .. } | Error::Missing(_) => write!(f, "{role}损坏，读不出来"),
+                _ => write!(f, "{role}读不出来，{source}"),
+            },
             Error::Cancelled => f.write_str("取消了"),
             Error::Internal(_) => f.write_str("引擎内部出错"),
         }

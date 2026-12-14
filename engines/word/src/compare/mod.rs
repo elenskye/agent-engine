@@ -2010,12 +2010,23 @@ pub(crate) fn pair_by(
     m: usize,
     score: impl Fn(usize, usize) -> Option<f64>,
 ) -> Vec<(usize, usize)> {
+    pair_by_checked(n, m, score, &Cancel::new()).unwrap_or_default()
+}
+
+/// 同 [`pair_by`]，每行查一次取消（读回用）
+pub(crate) fn pair_by_checked(
+    n: usize,
+    m: usize,
+    score: impl Fn(usize, usize) -> Option<f64>,
+    cancel: &Cancel,
+) -> Result<Vec<(usize, usize)>> {
     if n == 0 || m == 0 || n * m > PAIR_CELLS {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut dp = vec![vec![0f64; m + 1]; n + 1];
     let mut sc: Vec<Vec<Option<f64>>> = vec![vec![None; m]; n];
     for i in (0..n).rev() {
+        cancel.check()?;
         for j in (0..m).rev() {
             sc[i][j] = score(i, j);
             let mut best = dp[i + 1][j].max(dp[i][j + 1]);
@@ -2040,7 +2051,7 @@ pub(crate) fn pair_by(
             j += 1;
         }
     }
-    out
+    Ok(out)
 }
 
 /// 字一样的两段格式哪里不同
