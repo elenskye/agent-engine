@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
-use engine_core::stable_id;
+use engine_core::{Cancel, stable_id};
 use roxmltree::{Document as Tree, Node, NodeId};
 use serde::Serialize;
 
@@ -1154,6 +1154,55 @@ fn snippet(s: &str, max: usize) -> String {
 
 /// 读一份文档（`Document::read` 用）。
 pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
+    read_impl(pkg, opts, None)
+}
+
+#[derive(Default)]
+pub(crate) struct ReadbackDetails {
+    pub places: BTreeMap<String, Vec<(usize, Para)>>,
+    pub comments: Vec<CommentDetails>,
+    pub scan: Scan,
+    /// (是不是脚注, XML id) → 正文里引用的先后编号（「脚注 N」的 N）；没被引用的排在后面
+    pub notes: HashMap<(bool, i64), usize>,
+}
+
+pub(crate) struct CommentDetails {
+    pub number: usize,
+    pub author: String,
+    pub date: Option<String>,
+    pub para: Option<usize>,
+    pub quote: String,
+    pub text: String,
+    pub reply_to: Option<usize>,
+    pub resolved: bool,
+}
+
+impl ReadbackDetails {
+    fn locate(&mut self, part: &str, node: Node, para: &Para) {
+        self.places
+            .entry(part.to_string())
+            .or_default()
+            .push((node.range().start, para.clone()));
+    }
+}
+
+pub(crate) fn readback_details(
+    pkg: &Package,
+    cancel: &Cancel,
+) -> Result<(Vec<Revision>, ReadbackDetails)> {
+    let mut details = ReadbackDetails::default();
+    let reading = read_impl(pkg, &ReadOptions::ALL, Some((&mut details, cancel)))?;
+    Ok((reading.revisions, details))
+}
+
+fn read_impl(
+    pkg: &Package,
+    opts: &ReadOptions,
+    mut special: Option<(&mut ReadbackDetails, &Cancel)>,
+) -> Result<Reading> {
+    if let Some((_, cancel)) = &special {
+        cancel.check()?;
+    }
     let outline: Outline = outline::read(pkg)?;
     let styles = Styles::load(pkg)?;
     let xml = pkg.get_str("word/document.xml")?;
@@ -1219,7 +1268,7 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             "t" if !open.is_empty() && !d.ancestors().any(|a| is(&a, "del")) => {
                 for o in &open {
                     if let Some(a) = anchors.get_mut(o)
-                        && a.1.chars().count() < 40
+                        && (special.is_some() || a.1.chars().count() < 40)
                     {
                         a.1.push_str(d.text().unwrap_or(""));
                     }
@@ -1353,6 +1402,10 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                 count += 1;
                 used += n;
             }
+            if let Some((details, cancel)) = &mut special {
+                cancel.check()?;
+                details.locate("word/document.xml", *p, &para);
+            }
             paras.push(para);
             end = no;
             if !stopping && (count >= limit || used >= opts.max_chars) {
@@ -1418,9 +1471,14 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
             .flat_map(|n| n.descendants().filter(|d| is(d, "p")))
             .collect();
         let keys = keys_of(&in_notes);
-        for note in list {
+        let referenced = map.len();
+        for (index, note) in list.into_iter().enumerate() {
             let id_s = note.attribute((NS_W, "id")).unwrap_or("");
             let id: i64 = id_s.parse().unwrap_or(0);
+            if let Some((details, _)) = &mut special {
+                let number = map.get(id_s).copied().unwrap_or(referenced + 1 + index);
+                details.notes.insert((foot, id), number);
+            }
             let at = note_at.get(&(foot, id_s.to_string())).copied();
             if !listed(at) {
                 continue;
@@ -1458,6 +1516,10 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                         (part.to_string(), p.range().start),
                         (para.container.clone(), para.para, para.label.clone(), at),
                     );
+                }
+                if let Some((details, cancel)) = &mut special {
+                    cancel.check()?;
+                    details.locate(part, p, &para);
                 }
                 if opts.parts.notes {
                     notes.push(para);
@@ -1541,6 +1603,24 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                     part: &c_part,
                     scan: &scan,
                 };
+                if let Some((details, cancel)) = &mut special {
+                    cancel.check()?;
+                    details.comments.push(CommentDetails {
+                        number: k,
+                        author: author.to_string(),
+                        date: c.attribute((NS_W, "date")).map(str::to_string),
+                        para: at,
+                        quote: anchors.get(id_s).map(|a| a.1.clone()).unwrap_or_default(),
+                        text: c
+                            .descendants()
+                            .filter(|n| is(n, "p"))
+                            .map(plain_text)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        reply_to,
+                        resolved,
+                    });
+                }
                 for (j, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
                     let mut para = paragraph(
                         p,
@@ -1672,6 +1752,10 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
                         .entry((part.to_string(), p.range().start))
                         .or_insert((para.container.clone(), para.para, para.label.clone(), None));
                 }
+                if let Some((details, cancel)) = &mut special {
+                    cancel.check()?;
+                    details.locate(part, p, &para);
+                }
                 if opts.parts.headers {
                     headers.push(para);
                 }
@@ -1684,6 +1768,9 @@ pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
     } else {
         Vec::new()
     };
+    if let Some((details, _)) = special {
+        details.scan = scan;
+    }
     Ok(Reading {
         view: opts.view,
         total,

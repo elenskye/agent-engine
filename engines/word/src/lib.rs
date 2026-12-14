@@ -56,6 +56,7 @@ pub mod patch;
 pub mod plan;
 pub mod preview;
 pub mod read;
+pub mod readback;
 pub mod refs;
 pub mod report;
 pub mod revise;
@@ -95,6 +96,6 @@ pub const NS_V: &str = "urn:schemas-microsoft-com:vml";
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.3.0");
+        assert_eq!(super::VERSION, "1.4.0");
     }
 }

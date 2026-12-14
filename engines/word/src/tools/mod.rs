@@ -8,6 +8,7 @@
 //! 写文件的工具都把新文件作附件交回，不写任何文件，收尾共用 `preview::deliver`。这个文件是清单、注册和共用的小函数；
 //! 各工具的外壳在同目录的文件里（`read.rs` 是 `word_read`、`word_outline`、`word_find`，`format.rs` 是
 //! `word_format`、`word_check`、`word_style`，`math.rs` 是 `word_math`、`word_math_edit`，`refs.rs` 是 `word_ref`，
+//! `readback.rs` 是 `word_readback`，
 //! 别的一个工具一个文件，文件名是工具名去掉 `word_`）。
 
 mod clean;
@@ -22,6 +23,7 @@ mod math;
 mod note;
 mod pages;
 mod read;
+mod readback;
 mod refs;
 mod revise;
 mod table;
@@ -52,6 +54,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/word_revise.json"),
     include_str!("../../tools/word_clean.json"),
     include_str!("../../tools/word_compare.json"),
+    include_str!("../../tools/word_readback.json"),
     include_str!("../../tools/word_table.json"),
     include_str!("../../tools/word_image.json"),
     include_str!("../../tools/word_note.json"),
@@ -85,6 +88,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_revise", Handler::new(revise::word_revise)),
             ("word_clean", Handler::new(clean::word_clean)),
             ("word_compare", Handler::new(compare::word_compare)),
+            ("word_readback", Handler::new(readback::word_readback)),
             ("word_table", Handler::new(table::word_table)),
             ("word_image", Handler::new(image::word_image)),
             ("word_note", Handler::new(note::word_note)),

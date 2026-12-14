@@ -21,6 +21,7 @@ mod images;
 mod neutral;
 mod notes;
 mod polish;
+mod readback;
 mod refs;
 mod revisions;
 mod tocs;
@@ -40,6 +41,7 @@ pub use images::{build_image_doc, png_image, sample_images, v11_images};
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use notes::{build_notes, build_notes_circled, build_notes_none, v12_notes};
 pub use polish::build_polish;
+pub use readback::simulate_resave;
 pub use refs::{build_refs, v12_refs};
 pub use revisions::build_revisions;
 pub use tocs::build_tocs;
@@ -735,6 +737,11 @@ pub fn v10() -> Vec<(&'static str, Package)> {
 /// `word_update` 的样本（写出时带 `v13-update-` 前缀）
 pub fn v13_update() -> Vec<(&'static str, Package)> {
     vec![("fields", build_fields())]
+}
+
+/// 读回报告的四份样本（写出时带 `v14-` 前缀）。
+pub fn v14_readback() -> Vec<(&'static str, Package)> {
+    readback::fixtures()
 }
 
 pub fn more() -> Vec<(&'static str, Package)> {

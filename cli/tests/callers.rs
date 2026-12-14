@@ -111,6 +111,7 @@ fn defaults_match_the_reviewed_table() {
         "word_compare",
         "word_note",
         "word_ref",
+        "word_readback",
     ];
     let external = ["pdf_mathpix", "web_search", "web_crawl", "web_map"];
     for caller in &report.callers {

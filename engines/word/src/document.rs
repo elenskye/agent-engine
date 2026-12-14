@@ -123,7 +123,7 @@ impl Document {
     /// 读用的包。正文部件不叫 `word/document.xml`（极少见）时另拼一份：正文、它的关系，和关系指的样式、编号、
     /// 脚注、尾注、批注放到惯常的名字下（关系的目标改成包内的绝对路径），读、结构摘要、找、快照都照惯常的名字取。
     /// 只给读用，改文件不经过它。
-    fn view(&self) -> Cow<'_, Package> {
+    pub(crate) fn view(&self) -> Cow<'_, Package> {
         if self.main == "word/document.xml" {
             return Cow::Borrowed(&self.pkg);
         }

@@ -20,7 +20,7 @@
 //!   逐字节一样，修订元素的个数、作者、时间、`w:id` 对。不过报 `verify_failed`，不交文件。
 
 mod check;
-mod diff;
+pub(crate) mod diff;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -47,7 +47,7 @@ use crate::dom::NS_MC;
 pub const SIMILAR: f64 = 0.5;
 
 /// 一块没对上的段配对时最多算几格（旧段数 × 新段数），再多就不配、整段加删
-const PAIR_CELLS: usize = 40_000;
+pub(crate) const PAIR_CELLS: usize = 40_000;
 
 /// 清单里每处的前后最多留几个字
 const KEEP: usize = 1000;
@@ -355,10 +355,10 @@ fn body_of<'a, 'i>(t: &'a roxmltree::Document<'i>) -> Result<Node<'a, 'i>> {
 
 /// 不透明的一样东西（不在纯文字里）
 #[derive(Clone, Debug)]
-struct Thing {
-    start: usize,
-    key: String,
-    what: &'static str,
+pub(crate) struct Thing {
+    pub start: usize,
+    pub key: String,
+    pub what: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -401,13 +401,17 @@ fn wide(c: char) -> bool {
 }
 
 /// 连成词的字（拉丁字母、数字……）
-fn word_char(c: char) -> bool {
+pub(crate) fn word_char(c: char) -> bool {
     c.is_alphanumeric() && !wide(c)
 }
 
 /// 段里不在纯文字里的东西：公式、图、对象、脚注尾注引用、符号、兼容结构
 fn things(p: Node) -> Vec<Thing> {
-    fn walk(n: Node, out: &mut Vec<Thing>) {
+    things_with(p, false)
+}
+
+pub(crate) fn things_with(p: Node, deleted: bool) -> Vec<Thing> {
+    fn walk(n: Node, deleted: bool, out: &mut Vec<Thing>) {
         for c in n.children().filter(|c| c.is_element()) {
             let ns = c.tag_name().namespace();
             let name = c.tag_name().name();
@@ -437,7 +441,8 @@ fn things(p: Node) -> Vec<Thing> {
                                 c.attribute((NS_W, "char")).unwrap_or("")
                             ),
                         )),
-                        "pPr" | "rPr" | "p" | "txbxContent" | "del" | "moveFrom" => continue,
+                        "pPr" | "rPr" | "p" | "txbxContent" => continue,
+                        "del" | "moveFrom" if !deleted => continue,
                         _ => None,
                     }
                 } else {
@@ -449,12 +454,12 @@ fn things(p: Node) -> Vec<Thing> {
                     key,
                     what,
                 }),
-                None => walk(c, out),
+                None => walk(c, deleted, out),
             }
         }
     }
     let mut out = Vec::new();
-    walk(p, &mut out);
+    walk(p, deleted, &mut out);
     out
 }
 
@@ -1988,20 +1993,26 @@ impl<'s> Cx<'s> {
 
 /// 没对上的一块里配对：按先后、总分最高（段的字重合度 ≥ SIMILAR；表格配表格、内容控件配内容控件）
 fn pair_up(ob: &[Block], nb: &[Block]) -> Vec<(usize, usize)> {
-    let (n, m) = (ob.len(), nb.len());
+    pair_by(ob.len(), nb.len(), |i, j| match (&ob[i], &nb[j]) {
+        (Block::P(_, a), Block::P(_, b)) => paragraph_score(&a.plain, &b.plain),
+        (Block::T(_), Block::T(_)) | (Block::O(..), Block::O(..)) => Some(1.0),
+        _ => None,
+    })
+}
+
+pub(crate) fn paragraph_score(a: &str, b: &str) -> Option<f64> {
+    let score = similarity(a, b);
+    (score >= SIMILAR).then_some(score)
+}
+
+pub(crate) fn pair_by(
+    n: usize,
+    m: usize,
+    score: impl Fn(usize, usize) -> Option<f64>,
+) -> Vec<(usize, usize)> {
     if n == 0 || m == 0 || n * m > PAIR_CELLS {
         return Vec::new();
     }
-    let score = |i: usize, j: usize| -> Option<f64> {
-        match (&ob[i], &nb[j]) {
-            (Block::P(_, a), Block::P(_, b)) => {
-                let s = similarity(&a.plain, &b.plain);
-                (s >= SIMILAR).then_some(s)
-            }
-            (Block::T(_), Block::T(_)) | (Block::O(..), Block::O(..)) => Some(1.0),
-            _ => None,
-        }
-    };
     let mut dp = vec![vec![0f64; m + 1]; n + 1];
     let mut sc: Vec<Vec<Option<f64>>> = vec![vec![None; m]; n];
     for i in (0..n).rev() {

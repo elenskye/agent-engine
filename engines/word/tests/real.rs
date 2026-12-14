@@ -2643,3 +2643,139 @@ fn real_update_transplant() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 每份真实 .docx 模拟 Word 另存，再单改一个字。两份临时稿都留在内存。
+/// ENGINE_WORD_REAL=../../local/word cargo test --offline -p engine-word --features samples --test real real_readback -- --ignored
+#[cfg(feature = "samples")]
+#[test]
+#[ignore]
+fn real_readback() {
+    use engine_core::call::{Ctx, Files, LocalHost, ToolError};
+    use engine_word::{NS_W, samples, tools};
+    use serde_json::json;
+
+    struct Copies<'a> {
+        original: &'a [u8],
+        edited: &'a [u8],
+    }
+    impl Files for Copies<'_> {
+        fn read(&self, name: &str) -> Result<Vec<u8>, ToolError> {
+            match name {
+                "original.docx" => Ok(self.original.to_vec()),
+                "edited.docx" => Ok(self.edited.to_vec()),
+                _ => Err(ToolError::of("file")),
+            }
+        }
+    }
+
+    let root = std::env::var_os("ENGINE_WORD_REAL")
+        .map(PathBuf::from)
+        .expect("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let mut count = 0;
+    let mut bad = Vec::new();
+    for f in list.iter().filter(|p| {
+        p.extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("docx"))
+    }) {
+        let check = || -> Result<(), Box<dyn std::error::Error>> {
+            let original = std::fs::read(f)?;
+            let document = Document::open(&original)?;
+            let main = document.main_part().to_string();
+            let mut pkg = document.into_package();
+            let args = json!({"original": "original.docx", "file": "edited.docx"});
+            let call = |bytes: &[u8]| {
+                let files = Copies {
+                    original: &original,
+                    edited: bytes,
+                };
+                tools::call(
+                    "word_readback",
+                    &args,
+                    &Ctx {
+                        files: &files,
+                        ..host.ctx(&cancel)
+                    },
+                )
+            };
+            samples::simulate_resave(&mut pkg)?;
+            let out = call(&pkg.write()?)?;
+            let sections = [
+                "text",
+                "format",
+                "uniform",
+                "styles",
+                "page",
+                "comments",
+                "revisions",
+            ];
+            if out.data["same_content"] != true || sections.iter().any(|s| out.data[s] != json!([]))
+            {
+                return Err(format!("模拟另存后还有读回改动 {}", out.data["counts"]).into());
+            }
+
+            let mut src = pkg.get_str(&main)?;
+            let tree = roxmltree::Document::parse(&src)?;
+            let chosen = tree
+                .descendants()
+                .find_map(|n| {
+                    if !n.has_tag_name((NS_W, "t"))
+                        || n.ancestors().any(|a| {
+                            matches!(
+                                a.tag_name().name(),
+                                "del" | "moveFrom" | "Fallback" | "txbxContent" | "tbl"
+                            )
+                        })
+                    {
+                        return None;
+                    }
+                    let text = n.first_child().filter(|c| c.is_text())?;
+                    let raw = text.text()?;
+                    // 找够长的一段，换掉一个可见字符，保证接受修订后段落仍能配对。
+                    if raw.chars().filter(|c| c.is_alphanumeric()).count() < 4 {
+                        return None;
+                    }
+                    let (at, ch) = raw.char_indices().find(|(_, c)| c.is_alphanumeric())?;
+                    let replacement = if ch == '新' { "旧" } else { "新" };
+                    let range = text.range();
+                    Some((
+                        range,
+                        xml::escape_text(&format!(
+                            "{}{replacement}{}",
+                            &raw[..at],
+                            &raw[at + ch.len_utf8()..]
+                        )),
+                    ))
+                })
+                .ok_or("没有可用于单字替换的段")?;
+            src.replace_range(chosen.0, &chosen.1);
+            pkg.set(&main, src.into_bytes());
+            let out = call(&pkg.write()?)?;
+            if out.data["same_content"] != false
+                || out.data["counts"]["changed"] != 1
+                || out.data["counts"]["added"] != 0
+                || out.data["counts"]["deleted"] != 0
+                || out.data["text"].as_array().is_none_or(|t| t.len() != 1)
+            {
+                return Err(format!("只改一个字的读回结果不对 {}", out.data["counts"]).into());
+            }
+            Ok(())
+        };
+        count += 1;
+        if let Err(e) = check() {
+            bad.push(format!("{}：{e}", f.strip_prefix(&root).unwrap().display()));
+        }
+    }
+    for failure in &bad {
+        eprintln!("{failure}");
+    }
+    println!(
+        "核对 {count} 份，通过 {} 份，失败 {} 份",
+        count - bad.len(),
+        bad.len()
+    );
+    assert!(count > 0 && bad.is_empty(), "{} 份不对", bad.len());
+}

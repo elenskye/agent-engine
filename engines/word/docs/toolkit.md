@@ -18,6 +18,7 @@
 | `word_comment` | 批注加、回复、标已解决、删 | 本机 | 不问 | 交回新字节 |
 | `word_revise` | 接受、拒绝修订 | 本机 | 不问 | 交回新字节 |
 | `word_compare` | 旧稿、新稿对比：以新稿为底、不同写成修订，另交改动清单 | 本机 | 不问 | 交回新字节；读两份文件 |
+| `word_readback` | Pith 报告的读回：站主那份和 `.pith/` 的原样副本比，列改动清单和内容指纹 | 本机 | 不问 | 只读；读两份文件 |
 | `word_clean` | 清稿：接受修订、删批注、去隐藏字、清元数据（各项可关） | 本机 | 不问 | 交回新字节 |
 | `word_table` | 表格加删行列、改格子、插新表（默认三线表，可带表题）、删表 | 本机 | 不问 | 交回新字节 |
 | `word_image` | 图片换、插（可带图题）、删 | 本机 | 不问 | 交回新字节；另读新图 |
@@ -40,7 +41,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 | `Ctx` | 用来 |
 | --- | --- |
-| `files` | 读 `file` 指的文件（交回字节），App 在这里管能读哪些路径，不许读的报 `file`。另读：`word_create` 中性文档里图片的 `src` 和 `template`，`word_image` 的 `src`，`word_compare` 的 `old`、`new`。文件夹式的 Pages 包读不成字节，这时问 `local_path`：交回本机路径就从那里导出，交 `None` 报 `file` |
+| `files` | 读 `file` 指的文件（交回字节），App 在这里管能读哪些路径，不许读的报 `file`。另读：`word_create` 中性文档里图片的 `src` 和 `template`，`word_image` 的 `src`，`word_compare` 的 `old`、`new`，`word_readback` 的 `original`。文件夹式的 Pages 包读不成字节，这时问 `local_path`：交回本机路径就从那里导出，交 `None` 报 `file` |
 | `cancel` | 读、找每 256 段查一次；借 textutil、Pages 时取消就杀掉进程；借 Word 时等槽位、跑脚本都看 |
 | `keys`、`approve`、`prices`、`progress` | 不用 |
 
@@ -59,6 +60,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 按工具名覆盖：说明、默认值、上限（只能收紧）、确认方式、关掉（engine-core `Overrides`）。结果的格式不改，要别的样子在 App 里转。常见的：
 
+- **内容指纹**：Pith 排版前判断「站主改没改过」用 Rust 接口 `readback::fingerprint`（`wfp1:` 开头；前缀变了说明算法改了，要重算原样副本的），`word_readback` 的 `data.fingerprint` 是同一个值。默认开关里 Pomelo 不给 `word_readback`（core 设计稿 §14.2）。
 - **作者名**：`word_edit`、`word_comment`、`word_compare` 的 `author` 默认 `Agent`，App 把默认值覆盖成自己的名字（`Ctx` 里没有调用方的名字）。`word_revise` 的 `only_author` 是「只处理这个人的修订」，不覆盖。
 - 读的量：`word_read` 的 `limit`（默认 200，上限 2000）、`max_chars`（默认 20000，上限 100000）；`word_find` 的 `max_hits`（默认 20，上限 100）、`context`（默认 40，上限 200）；`word_pages` 的 `max_side`（默认 1568，上限 4096）。
 - 只给模型读：关掉交回新字节的 15 个。不想在后台开 Word：关掉 `word_pages`、`word_update`。

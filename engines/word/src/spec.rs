@@ -197,17 +197,36 @@ const FONT_ALIASES: &[(&str, &str)] = &[
     ("新宋体", "NSimSun"),
     ("微软雅黑", "Microsoft YaHei"),
     ("等线", "DengXian"),
+    ("楷体_GB2312", "KaiTi_GB2312"),
+    ("仿宋_GB2312", "FangSong_GB2312"),
+    ("隶书", "LiSu"),
+    ("幼圆", "YouYuan"),
+    ("华文中宋", "STZhongsong"),
+    ("华文行楷", "STXingkai"),
+    ("华文细黑", "STXihei"),
+    ("华文楷体", "STKaiti"),
+    ("华文宋体", "STSong"),
+    ("华文仿宋", "STFangsong"),
+    ("华文黑体", "STHeiti"),
+    ("华文彩云", "STCaiyun"),
+    ("华文琥珀", "STHupo"),
+    ("华文隶书", "STLiti"),
+    ("华文新魏", "STXinwei"),
+    ("方正舒体", "FZShuTi"),
+    ("方正姚体", "FZYaoTi"),
 ];
 
+/// 中文字体的中文名（英文名、中文名都认，别的交 `None`）
+pub(crate) fn font_zh(name: &str) -> Option<&'static str> {
+    let x = name.trim();
+    FONT_ALIASES
+        .iter()
+        .find(|(zh, en)| x == *zh || x.eq_ignore_ascii_case(en))
+        .map(|(zh, _)| *zh)
+}
+
 pub fn same_font(a: &str, b: &str) -> bool {
-    let norm = |x: &str| {
-        let x = x.trim();
-        FONT_ALIASES
-            .iter()
-            .find(|(zh, en)| x == *zh || x.eq_ignore_ascii_case(en))
-            .map(|(zh, _)| zh.to_string())
-            .unwrap_or_else(|| x.to_lowercase())
-    };
+    let norm = |x: &str| font_zh(x).map_or_else(|| x.trim().to_lowercase(), str::to_string);
     norm(a) == norm(b)
 }
 

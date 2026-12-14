@@ -155,6 +155,34 @@ pub(crate) fn apply_with(
     strict: bool,
     cancel: &Cancel,
 ) -> Result<Revised> {
+    apply_impl(doc, ops, strict, cancel, None)
+}
+
+/// 按接受后的段落顺序，记每段由原部件中哪些段组成（字节位置）。
+pub(crate) type Origins = BTreeMap<String, Vec<Vec<usize>>>;
+
+pub(crate) fn accept_mapped(doc: &Document, cancel: &Cancel) -> Result<(Revised, Origins)> {
+    let mut origins = Origins::new();
+    let revised = apply_impl(
+        doc,
+        &ReviseOps {
+            all: Some(Action::Accept),
+            ..ReviseOps::default()
+        },
+        false,
+        cancel,
+        Some(&mut origins),
+    )?;
+    Ok((revised, origins))
+}
+
+fn apply_impl(
+    doc: &Document,
+    ops: &ReviseOps,
+    strict: bool,
+    cancel: &Cancel,
+    mut origins: Option<&mut Origins>,
+) -> Result<Revised> {
     cancel.check()?;
     check(ops).map_err(Error::BadRange)?;
     let pkg = doc.package();
@@ -277,7 +305,8 @@ pub(crate) fn apply_with(
                     .map(move |at| (at, r.index))
             })
             .collect();
-        let out = revise_part(&src, list, &owner).map_err(|e| e.in_part(part))?;
+        let out = revise_part(&src, list, &owner, origins.is_some(), cancel)
+            .map_err(|e| e.in_part(part))?;
         for (n, kind, why) in out.refused {
             rejected.push(RevRefused {
                 revision: n,
@@ -313,6 +342,9 @@ pub(crate) fn apply_with(
                     });
                 }
             }
+        }
+        if let Some(origins) = &mut origins {
+            origins.insert(part.clone(), out.origins);
         }
         warnings.extend(out.warnings);
         new_pkg.set(part, out.xml.into_bytes());
@@ -393,6 +425,7 @@ struct PartOut {
     refused: Vec<(usize, &'static str, String)>,
     /// 没了的段（原文开头，是不是并进下一段的）
     gone: Vec<(usize, bool)>,
+    origins: Vec<Vec<usize>>,
     warnings: Vec<String>,
 }
 
@@ -476,6 +509,8 @@ fn revise_part(
     src: &str,
     list: &[(&Raw, Action)],
     owner: &HashMap<usize, usize>,
+    mapped: bool,
+    cancel: &Cancel,
 ) -> Result<PartOut> {
     let tree = outline::parse(src)?;
     let at: HashMap<usize, Node> = tree
@@ -561,6 +596,33 @@ fn revise_part(
         out.xml = src.to_string();
         return Ok(out);
     }
+    if mapped {
+        let removed: HashSet<_> = planned
+            .iter()
+            .flat_map(|p| &p.removed)
+            .map(Node::id)
+            .collect();
+        let mut merged = HashMap::new();
+        for p in tree.descendants().filter(|d| is(d, "p")) {
+            cancel.check()?;
+            if p.ancestors().any(|a| {
+                removed.contains(&a.id())
+                    || em.drop_rows.contains(&a.id())
+                    || em.drop_tables.contains(&a.id())
+            }) {
+                continue;
+            }
+            let slot = merged.remove(&p.id()).unwrap_or(out.origins.len());
+            if slot == out.origins.len() {
+                out.origins.push(Vec::new());
+            }
+            out.origins[slot].push(p.range().start);
+            if em.merge.contains(&p.id()) {
+                let next = merge_next(p).map_err(|why| Error::Internal(why.into()))?;
+                merged.insert(next.id(), slot);
+            }
+        }
+    }
     let root = tree.root_element();
     let mut xml = String::with_capacity(src.len());
     xml.push_str(&src[..root.range().start]);
@@ -587,6 +649,7 @@ fn plan<'a, 'i>(
         done: Vec::new(),
         refused: Vec::new(),
         gone: Vec::new(),
+        origins: Vec::new(),
         warnings: Vec::new(),
     };
     let mut planned = Vec::new();

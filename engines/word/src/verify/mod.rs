@@ -277,7 +277,7 @@ pub fn snapshot(pkg: &Package) -> Result<Snapshot> {
     Ok(snap)
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -401,16 +401,16 @@ pub struct Check {
     pub detail: String,
 }
 
-struct StyleInfo<'a> {
+pub(crate) struct StyleInfo<'a> {
     name: String,
     based_on: Option<String>,
-    node: Node<'a, 'a>,
+    pub(crate) node: Node<'a, 'a>,
 }
 
 pub(crate) struct Styles<'a> {
-    by_id: BTreeMap<String, StyleInfo<'a>>,
-    defaults_rpr: Option<Node<'a, 'a>>,
-    defaults_ppr: Option<Node<'a, 'a>>,
+    pub(crate) by_id: BTreeMap<String, StyleInfo<'a>>,
+    pub(crate) defaults_rpr: Option<Node<'a, 'a>>,
+    pub(crate) defaults_ppr: Option<Node<'a, 'a>>,
 }
 
 impl<'a> Styles<'a> {
@@ -893,7 +893,7 @@ fn section_of(n: &Node, map: &std::collections::HashMap<roxmltree::NodeId, usize
 
 // ---------- 受保护分节的外观核对（与排版器的冻结逻辑分开实现） ----------
 
-type Attrs = BTreeMap<String, String>;
+pub(crate) type Attrs = BTreeMap<String, String>;
 
 /// 默认值：缺省与写成默认值视为相同
 fn default_of(el: &str, attr: &str) -> &'static str {
@@ -929,7 +929,7 @@ fn normalized(el: &str, attrs: Option<&Attrs>) -> String {
 }
 
 /// 一层属性叠到 acc 上；字体按槽位（ascii / hAnsi / eastAsia / cs）合并，主题字体与显式字体互相覆盖。
-fn layer(acc: &mut BTreeMap<String, Attrs>, container: Option<Node>, keys: &[&str]) {
+pub(crate) fn layer(acc: &mut BTreeMap<String, Attrs>, container: Option<Node>, keys: &[&str]) {
     let Some(c) = container else { return };
     for e in c.children().filter(|e| {
         e.is_element()
@@ -965,7 +965,7 @@ fn layer(acc: &mut BTreeMap<String, Attrs>, container: Option<Node>, keys: &[&st
     }
 }
 
-fn style_chain<'a>(styles: &Styles<'a>, id: Option<&str>) -> Vec<Node<'a, 'a>> {
+pub(crate) fn style_chain<'a>(styles: &Styles<'a>, id: Option<&str>) -> Vec<Node<'a, 'a>> {
     let mut out = Vec::new();
     let mut cur = id.map(String::from);
     while let Some(i) = cur {

@@ -38,6 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(&path, pkg.write()?)?;
         println!("{}", path.display());
     }
+    for (name, pkg) in samples::v14_readback() {
+        let path = dir.join(format!("v14-{name}.docx"));
+        std::fs::write(&path, pkg.write()?)?;
+        println!("{}", path.display());
+    }
     // 图片
     for (name, pkg) in samples::v11_images() {
         let path = dir.join(format!("v11-{name}.docx"));

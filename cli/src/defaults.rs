@@ -34,6 +34,12 @@ pub const RULES: &[Rule<'static>] = &[
         ]),
         on: true,
     },
+    // 读回只给 Pith 排出的报告用（站主 2026-12-14 定：Pomelo 默认不给）
+    Rule {
+        callers: &["pomelo"],
+        target: Target::Tools(&["word_readback"]),
+        on: false,
+    },
     Rule {
         callers: EXTERNAL,
         target: Target::Metered,

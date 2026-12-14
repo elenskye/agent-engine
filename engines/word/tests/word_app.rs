@@ -2591,3 +2591,292 @@ fn word_lays_out_numbered_equations() {
     );
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// 经 core 的槽位交给 Word 打开、原样另存成 .docx，交回另存的字节。打开之前先关掉提示，做完改回原来的。
+fn resave_through_word(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use engine_core::{Cancel, office};
+    const QUIET: &str = r#"tell application "Microsoft Word"
+with timeout of 30 seconds
+set a to display alerts
+set display alerts to alerts none
+if a is alerts all then return "all"
+if a is alerts message box then return "message box"
+return "none"
+end timeout
+end tell"#;
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+set outPath to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  save as document docName file name outPath file format format document
+  return "ok"
+end tell
+end timeout
+end run"#;
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+    let was = slot
+        .script(QUIET, &[], Duration::from_secs(45))
+        .map_err(|e| e.to_string())?;
+    let out = (|| {
+        let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+        let saved = slot.reserve("docx");
+        slot.renamed(&saved);
+        slot.open(&path).map_err(|e| e.to_string())?;
+        let name = office::Slot::name(&path);
+        let said = slot
+            .script(
+                SCRIPT,
+                &[name.as_str(), &saved.to_string_lossy()],
+                Duration::from_secs(300),
+            )
+            .map_err(|e| e.to_string())?;
+        if said != "ok" {
+            return Err(format!("Word 里没有这份文档（{said}）"));
+        }
+        slot.read(&saved).map_err(|e| e.to_string())
+    })();
+    let level = match was.as_str() {
+        "all" => "alerts all",
+        "message box" => "alerts message box",
+        _ => "alerts none",
+    };
+    if level != "alerts none" {
+        let _ = slot.script(
+            &format!(
+                "tell application \"Microsoft Word\"\nwith timeout of 10 seconds\nset display alerts to {level}\nend timeout\nend tell"
+            ),
+            &[],
+            Duration::from_secs(15),
+        );
+    }
+    out
+}
+
+/// 读回：Word 打开、原样另存一遍，内容指纹不变、各节都是空的（设计稿 §12.17「核对」）。
+/// 生成的原样副本、用 `create` 现做的一份报告（标题、正文、列表、表格、脚注、行内公式），加 `ENGINE_WORD_REAL` 下
+/// `public/` 里的几份（有就取）。原样副本和另存的都写到 `local/tmp/word-resave/<名字>/`，方便看 Word 改了什么；
+/// 不一样时打印每节的条数和前 5 条。
+///   ENGINE_WORD_REAL=local/word cargo test -p engine-word --features samples --test word_app word_resave_reads_back_the_same -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_resave_reads_back_the_same() {
+    use engine_word::readback;
+    let mut files: Vec<(String, Vec<u8>)> = samples::v14_readback()
+        .into_iter()
+        .filter(|(name, _)| *name == "readback-original")
+        .map(|(name, pkg)| (name.to_string(), pkg.write().unwrap()))
+        .collect();
+    let report = engine_word::neutral::from_markdown(
+        "# 资料核对报告\n\n## 一、背景\n\n这份报告汇总了调查中收集的全部公开资料，计算口径见脚注。[^1]\n\n\
+         样本的平均值记为 $\\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i$，标准差另列。\n\n\
+         ## 二、结果\n\n- 甲组的记录完整\n- 乙组缺两期\n\n1. 先核对来源\n2. 再复算结果\n\n\
+         | 区域 | 资料 | 份数 |\n| --- | --- | --- |\n| 甲组 | 公开记录 | 12 |\n| 乙组 | 访谈 | 7 |\n\n\
+         最后一轮复查确认计算过程可以复现。\n\n[^1]: 口径照第三版统计手册。",
+        &[],
+    );
+    let made = create::docx(&report, &Options::default()).unwrap();
+    files.push(("created-report".into(), made.bytes));
+    if let Some(root) = std::env::var_os("ENGINE_WORD_REAL") {
+        let public = PathBuf::from(root).join("public");
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&public)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+            .collect();
+        found.sort();
+        for path in found.into_iter().take(6) {
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            files.push((name, std::fs::read(&path).unwrap()));
+        }
+    }
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word-resave");
+    let mut failed = 0;
+    for (name, bytes) in &files {
+        let dir = keep.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("original.docx"), bytes).unwrap();
+        let saved = match resave_through_word(bytes) {
+            Ok(b) => b,
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+                continue;
+            }
+        };
+        std::fs::write(dir.join("resaved.docx"), &saved).unwrap();
+        let out = readback::run(
+            &Document::open(bytes).unwrap(),
+            &Document::open(&saved).unwrap(),
+            &readback::Options::default(),
+            &engine_word::Cancel::new(),
+        )
+        .unwrap();
+        let empty = out.text.is_empty()
+            && out.format.is_empty()
+            && out.uniform.is_empty()
+            && out.styles.is_empty()
+            && out.page.is_empty()
+            && out.revisions.is_empty()
+            && out.comments.iter().all(|c| !c.new);
+        if out.same_content && empty {
+            println!("✓ {name}（{}）", dir.display());
+            continue;
+        }
+        failed += 1;
+        println!(
+            "✗ {name}：same_content = {}（{}）",
+            out.same_content,
+            dir.display()
+        );
+        fn head<T: serde::Serialize>(name: &str, total: usize, items: &[T]) {
+            if total == 0 {
+                return;
+            }
+            println!("  {name}：{total} 条");
+            for item in items.iter().take(5) {
+                println!("    {}", serde_json::to_string(item).unwrap());
+            }
+        }
+        let c = &out.counts;
+        head("text", c.changed + c.added + c.deleted, &out.text);
+        head("format", c.format, &out.format);
+        head("uniform", c.uniform, &out.uniform);
+        head("styles", c.styles, &out.styles);
+        head("page", c.page, &out.page);
+        let new: Vec<_> = out.comments.iter().filter(|c| c.new).collect();
+        head("comments（new）", new.len(), &new);
+        head("revisions", c.revisions, &out.revisions);
+        head("warnings", out.warnings.len(), &out.warnings);
+    }
+    println!("共 {} 份，不过 {failed} 份", files.len());
+    assert_eq!(failed, 0);
+}
+
+/// 经 core 的槽位让 Word 打开、照 `actions`（AppleScript，文档是变量 `d`）改、另存成 .docx，交回另存的字节
+fn word_edits(bytes: &[u8], actions: &str) -> Result<Vec<u8>, String> {
+    use engine_core::{Cancel, office};
+    let script = format!(
+        r#"on run argv
+set docName to item 1 of argv
+set outPath to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  set d to document docName
+{actions}
+  save as d file name outPath file format format document
+  return "ok"
+end tell
+end timeout
+end run"#
+    );
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+    let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+    slot.open(&path).map_err(|e| e.to_string())?;
+    let name = office::Slot::name(&path);
+    let out = slot.reserve("docx");
+    slot.renamed(&out);
+    let said = slot
+        .script(
+            &script,
+            &[name.as_str(), &out.to_string_lossy()],
+            Duration::from_secs(300),
+        )
+        .map_err(|e| e.to_string())?;
+    if said != "ok" {
+        return Err(format!("Word 没改成（{said}）"));
+    }
+    slot.read(&out).map_err(|e| e.to_string())
+}
+
+/// 借本机 Word 真改：替换一个词、改几个字的字号（Pith 的验收「改一个字、改一处字号」），再开着修订改一处；
+/// 读回要列出那个词、字号的前后值，修订另列、文字改动带修订编号。另存的文件在 `local/tmp/word-edit/`。
+///   cargo test --features samples --test word_app word_edits_read_back -- --ignored --nocapture
+#[test]
+#[ignore]
+fn word_edits_read_back() {
+    use engine_word::readback;
+    let report = engine_word::neutral::from_markdown(
+        "# 资料核对报告\n\n## 一、背景\n\n这份报告汇总了调查中收集的全部公开资料。\n\n\
+         - 甲组的记录完整\n- 乙组缺两期\n\n最后一轮复查确认计算过程可以复现。",
+        &[],
+    );
+    let original = create::docx(&report, &Options::default()).unwrap().bytes;
+    let find = |what: &str, with: &str| {
+        format!(
+            "  set f to find object of text object of d\n  execute find f find text \"{what}\" replace with \"{with}\" replace replace one"
+        )
+    };
+    let size = "  set f to find object of selection\n  execute find f find text \"最后一轮复查\"\n  set font size of font object of selection to 14";
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word-edit");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("original.docx"), &original).unwrap();
+    let open = |b: &[u8]| Document::open(b).unwrap();
+    let run = |b: &[u8]| {
+        readback::run(
+            &open(&original),
+            &open(b),
+            &readback::Options::default(),
+            &engine_word::Cancel::new(),
+        )
+        .unwrap()
+    };
+
+    let edited = word_edits(
+        &original,
+        &format!("{}\n{size}", find("公开资料", "参考资料")),
+    )
+    .unwrap();
+    std::fs::write(dir.join("edited.docx"), &edited).unwrap();
+    let out = run(&edited);
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    assert!(!out.same_content);
+    assert_eq!(out.text.len(), 1, "{:?}", out.text);
+    let span = &out.text[0].spans[0];
+    assert_eq!((&*span.before, &*span.after), ("公开", "参考"));
+    let sizes: Vec<_> = out
+        .format
+        .iter()
+        .flat_map(|f| &f.changes)
+        .filter(|c| c.prop == "size")
+        .collect();
+    assert_eq!(sizes.len(), 1, "{:?}", out.format);
+    assert_eq!(&*sizes[0].after, "14 磅");
+    assert_eq!(sizes[0].quote.as_deref(), Some("最后一轮复查"));
+    assert!(
+        out.styles.is_empty() && out.page.is_empty(),
+        "{:?} {:?}",
+        out.styles,
+        out.page
+    );
+
+    let tracked = word_edits(
+        &original,
+        &format!(
+            "  set track revisions of d to true\n{}",
+            find("记录完整", "记录基本完整")
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("tracked.docx"), &tracked).unwrap();
+    let out = run(&tracked);
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    assert!(!out.revisions.is_empty());
+    assert_eq!(out.text.len(), 1, "{:?}", out.text);
+    assert_eq!(out.text[0].after, "甲组的记录基本完整");
+    assert!(!out.text[0].revisions.is_empty());
+}

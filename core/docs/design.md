@@ -326,15 +326,15 @@ drop(slot);                                                         // 关掉打
 | 调用方 | 规则（从上到下） | 换算自 |
 | --- | --- | --- |
 | `pith` | 网页引擎全关 | `OFF_ENGINES`：Pith 自己的「联网」插件用 `web_fetch`、`web_find` 这两个名字。简报的表里本机的三个对 Pith 开，1.5.0 Pith 接新搜索时再照它改（站主 12-13 定） |
-| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 | `carded`、`WORD_WRITES` |
+| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 → `word_readback` 关 | `carded`、`WORD_WRITES`；`word_readback` 只给 Pith 的报告用（站主 2026-12-14 定） |
 | 外部五家和 `other` | 花钱的全关 → `web_fetch` 开 | 简报「开关默认值」：花钱的默认不给、可按家授权；`web_fetch` 默认在本机取、不花钱，只有调用方交了 Tavily 密钥并写 `via: tavily` 才花 |
 
-照今天的 61 个工具算出来关掉的：
+照今天的 62 个工具算出来关掉的：
 
 | 调用方 | 默认关掉的 |
 | --- | --- |
 | Pith | `web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map` |
-| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref` |
+| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback` |
 | 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_crawl`、`web_map` |
 
 App 自己「在哪给、怎么确认」的规矩不进开关，照旧在 App 里再叠一层，两边都允许才给：Pith 改文件的只在项目主对话、花钱的只在正式版且过月上限、看不了图的模型不给出页图的；Pomelo 插件库按技能组开关、花钱的看有没有钥匙串里的 Key、借本机 Office 的只在正式版。
