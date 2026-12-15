@@ -696,7 +696,9 @@ fn parse_work(value: &Value) -> Result<Work, Error> {
                     .unwrap_or(w)
                     .to_owned()
             })
-            .filter(|w| w.starts_with('W') && w.len() > 1)
+            .filter(|w| {
+                w.len() > 1 && w.starts_with('W') && w[1..].bytes().all(|b| b.is_ascii_digit())
+            })
             .fold(Vec::new(), |mut all, w| {
                 if !all.contains(&w) {
                     all.push(w);
