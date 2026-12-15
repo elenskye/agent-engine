@@ -13,6 +13,7 @@
   - 默认开关（`cli/src/defaults.rs`、`core/docs/design.md` §14.2）：Pith 原来整个网页引擎关，改成只关 `web_tavily`、`web_crawl`、`web_map`；Pomelo 再关 OpenAlex 四个；外部 Agent 照「花钱的全关」。
   - Word 九处（Pith「留给后面的」那一行，站主 12-15 定并进）：Strict Open XML 能读，简单的改完交回常规写法、复杂的报 `unsupported`；`word_compare` 在重庆大学那对真稿上出文件（862 条修订，接受、拒绝两头都核对过）；修订清单带前后各 8 字、空白显示成 ␣ ⇥ ↵；`word_read` 批注按编号排；`word_comment` 一批有失败就整批不出文件（同名能重试）、批注能落在插入修订的字上；`word_edit` 一处插入不再被原文空格拆成两条；`word_readback` 两份一样时不再猜「打开又保存过」。
   - **改已有行为**：core 的参数校验遇到清单外的键报 `bad_args`、列出能用的参数（所有工具；写了 `additionalProperties: true` 的对象放行）。两家塞进参数的键都在清单里，检查都过。
+  - Pith（提交 `ebf8f8c`）：一条开关测试跟着新默认值改（见「测试」）。
   - Pomelo（提交 `7a7d423`，算进它还没装的 2.1.3）：工具快照 `real_keys.txt`（多了四个 OpenAlex 工具、`web_fetch` 的两个 `via`）、`Cargo.lock`、它的交接一句。
 - 实现由 Codex（Sol 6.2 High）照任务书写，第 3 期另请 Codex Astra 6.3 Medium 做了一次架构审查（必须修 6、建议 5、小毛病 2，全修了、都补了测试）；我审、改、跑检查和验收。
 
@@ -40,7 +41,7 @@
 - `./scripts/check.sh`（全部引擎，沙箱外，带 PDFium）：第 3 期提交前、Word 修复后各跑一遍，**全部通过**。默认开关改后 `cargo test -p engine-cli`、`cargo clippy -p engine-cli --all-targets -- -D warnings` 过。
 - 真跑（release 的 `engine` 1.5.0，临时底，`caller: pith`）：`web_fetch` 指定 Parallel（两个网址一个连不上，只收 1 个 $0.001）、指定 DeepSeek（$0.00075）；`web_paper` 单篇 $0、三篇混着给（一篇没找到，列在最后）$0.0002；`web_papers` $0.001；`web_citations` 两个方向各 $0.0001；`web_paper_pdf` 686 KB $0.01。账本合计和 `engine usage` 一致。另：抓接口回复样子直接调了一次（$0.003）。**这一轮合计约 $0.016**，已记进共用账本。
 - Pomelo `pnpm check`（`ENGINE_BIN=<本仓库>/target/release/engine`）：全过，Rust 831 条。
-- Pith `pnpm check`（同上 `ENGINE_BIN`；Pith 还钉 `v1.4.0`，只有经 `engine` 命令的测试用到新版）：见下一节。
+- Pith `pnpm check`、`cargo clippy --workspace --all-targets -- -D warnings`（同上 `ENGINE_BIN`；Pith 还钉 `v1.4.0`，只有经 `engine` 命令的测试用到新版）：全过，Rust 826 条。先挂了一条 `engine_defaults_match_pith_3_0`（还按「网页全关」写），改成照引擎报的 Pith 默认开关叠 `app_allows` 算，新旧 `engine` 都过（Pith 提交 `ebf8f8c`，算进 3.4.0；Pith 的 `HANDOFF.md`、`ROADMAP.md` 有别人没提交的改动，没动，这一条没写进 Pith 的交接）。
 
 ## 已知问题
 
