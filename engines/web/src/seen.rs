@@ -61,7 +61,7 @@ impl SeenUrls {
 }
 
 /// 比较用的写法：`url` 规范化、去掉 `#…`。不是 http(s) 的交 `None`。
-fn key(raw: &str) -> Option<String> {
+pub(crate) fn key(raw: &str) -> Option<String> {
     let mut url = Url::parse(raw.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return None;

@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "count": 108872,
+    "page": 1,
+    "per_page": 3,
+    "cost_usd": 0.0001
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W2899283552",
+      "doi": "https://doi.org/10.1016/j.jcp.2018.10.045",
+      "title": "Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations",
+      "publication_year": 2018,
+      "biblio": {
+        "volume": "378",
+        "issue": null,
+        "first_page": "686",
+        "last_page": "707"
+      },
+      "type": "article",
+      "language": "en",
+      "cited_by_count": 29879,
+      "referenced_works_count": 38,
+      "primary_location": {
+        "source": {
+          "display_name": "Journal of Computational Physics"
+        }
+      },
+      "authorships": [
+        {
+          "author": {
+            "display_name": "Maziar Raissi"
+          },
+          "institutions": [
+            {
+              "display_name": "Brown University"
+            }
+          ]
+        },
+        {
+          "author": {
+            "display_name": "Paris G. Perdikaris"
+          },
+          "institutions": [
+            {
+              "display_name": "University of Pennsylvania"
+            }
+          ]
+        }
+      ],
+      "open_access": {
+        "oa_url": "https://www.sciencedirect.com/science/article/am/pii/S0021999118307125"
+      },
+      "has_content": {
+        "pdf": true
+      },
+      "content_urls": {
+        "pdf": "https://content.openalex.org/works/W2899283552.pdf"
+      },
+      "ids": {
+        "pmid": null
+      },
+      "primary_topic": {
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    }
+  ]
+}

@@ -39,7 +39,7 @@ pub(crate) fn search(
         ("Authorization", format!("Bearer {}", client.key)),
         body,
         cancel,
-        body_error,
+        |_, body| body_error(body),
         false,
     )?;
     let request_id = text(&response["request_id"]);

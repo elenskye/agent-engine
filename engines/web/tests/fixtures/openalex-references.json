@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "count": 90,
+    "page": 1,
+    "per_page": 3,
+    "cost_usd": 0.0001
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W2064675550",
+      "doi": "https://doi.org/10.1162/neco.1997.9.8.1735",
+      "title": "Long Short-Term Memory",
+      "publication_year": 1997,
+      "biblio": {
+        "volume": "9",
+        "issue": "8",
+        "first_page": "1735",
+        "last_page": "1780"
+      },
+      "type": "article",
+      "language": "en",
+      "cited_by_count": 138380,
+      "referenced_works_count": 18,
+      "primary_location": {
+        "source": {
+          "display_name": "Neural Computation"
+        }
+      },
+      "authorships": [
+        {
+          "author": {
+            "display_name": "Sepp Hochreiter"
+          },
+          "institutions": [
+            {
+              "display_name": "Technical University of Munich"
+            }
+          ]
+        },
+        {
+          "author": {
+            "display_name": "Jürgen Schmidhuber"
+          },
+          "institutions": [
+            {
+              "display_name": "Dalle Molle Institute for Artificial Intelligence Research"
+            }
+          ]
+        }
+      ],
+      "open_access": {
+        "oa_url": null
+      },
+      "has_content": {
+        "pdf": false
+      },
+      "content_urls": {
+        "pdf": null
+      },
+      "ids": {
+        "pmid": "https://pubmed.ncbi.nlm.nih.gov/9377276"
+      },
+      "primary_topic": {
+        "display_name": "Neural Networks and Applications"
+      }
+    }
+  ]
+}

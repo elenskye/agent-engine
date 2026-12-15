@@ -1,19 +1,18 @@
 {
   "name": "web_paper",
   "title": "取论文信息",
-  "description": "按 DOI 或 OpenAlex 编号取一篇或几篇论文的信息：标题、作者机构、年、刊卷期页、摘要、被引数、开放获取链接；取一篇免费（OpenAlex）。",
-  "details": "ids 写 DOI（10.… 或 https://doi.org/…）、OpenAlex 编号（W…）或 pmid:…，最多 50 个；只一篇时免费，几篇一起约 $0.0001。摘要是 OpenAlex 从出版方拿的，有的没有。有缓存 PDF 时 has_pdf 为真，用 web_paper_pdf 取；没有时 oa_url 是开放获取的网址，用 web_fetch 读。要找引用关系用 web_citations。",
+  "description": "按 DOI、OpenAlex 编号或 PMID取一篇或几篇论文的信息：标题、作者机构、年、刊卷期页、摘要、被引数、开放获取链接；取一篇免费（OpenAlex）。",
+  "details": "ids 写 DOI（10.… 或 https://doi.org/…）、OpenAlex 编号（W…）或 pmid:…，最多 50 个。单篇免费；批量按类别查，每发一组列表请求约 $0.0001，含逗号或竖线的 DOI 单查，免费。摘要是 OpenAlex 从出版方拿的，有的没有。有缓存 PDF 时 has_pdf 为真，用 web_paper_pdf 取；没有时 oa_url 是开放获取的网址，用 web_fetch 读。要找引用关系用 web_citations。",
   "params": {
     "type": "object",
     "properties": {
       "ids": {
         "type": "array",
-        "minItems": 1,
         "maxItems": 50,
         "items": {
           "type": "string"
         },
-        "description": "DOI、OpenAlex 编号（W…）或 pmid:…"
+        "description": "1–50 个 DOI、OpenAlex 编号（W…）或 pmid:…"
       }
     },
     "required": [
@@ -94,6 +93,12 @@
             },
             "has_pdf": {
               "type": "boolean"
+            },
+            "pmid": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
             }
           },
           "required": [
@@ -113,14 +118,7 @@
       "works"
     ]
   },
-  "errors": [
-    {
-      "kind": "not_found",
-      "message": "OpenAlex 里没有这篇。",
-      "hint": "核对 DOI；新近的、非正式发表的可能还没收录，用 web_papers 按标题搜，或用 web_search。",
-      "retry": false
-    }
-  ],
+  "errors": [],
   "cost": {
     "kind": "metered",
     "service": "openalex",
@@ -134,23 +132,16 @@
     "network": true,
     "writes": "none"
   },
-  "note": "报价：一篇 0；几篇 $0.0001。实际按回复头 X-RateLimit-Cost-USD 记。密钥 keys.openalex。",
+  "note": "批量报价按实际会发的列表请求数，每组 $0.0001。单篇及批量中的单查均报 $0。实际按回复头 X-RateLimit-Cost-USD 记，缺头时标估算。密钥 keys.openalex。",
   "examples": [
     {
       "args": {
         "ids": [
-          "10.5555/example.2026.001"
+          "10.1038/nature14539"
         ]
       },
       "expect": {
-        "contains": "OpenAlex W",
-        "data": {
-          "works": [
-            {
-              "doi": "https://doi.org/10.5555/example.2026.001"
-            }
-          ]
-        }
+        "contains": "OpenAlex W2919115771"
       }
     }
   ]

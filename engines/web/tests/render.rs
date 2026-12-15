@@ -188,7 +188,7 @@ fn failed_renders_keep_the_page_or_report_render_failed() {
         .unwrap_err();
     assert_eq!(err.kind, "render_failed");
     assert!(err.message.contains("没在限时内渲染完"), "{}", err.message);
-    assert!(err.hint.contains("via: tavily"));
+    assert!(err.hint.contains("via: auto"));
     // 有正文的页要渲染没成：交回没渲染的，写明
     let out = tk
         .call("web_fetch", &json!({"url": ARTICLE, "render": true}), &c)

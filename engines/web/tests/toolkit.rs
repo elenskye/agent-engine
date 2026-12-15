@@ -17,6 +17,10 @@ fn manifest_passes_the_self_check() {
             "web_tavily",
             "web_crawl",
             "web_map",
+            "web_paper",
+            "web_papers",
+            "web_citations",
+            "web_paper_pdf",
             "web_search"
         ]
     );
@@ -181,6 +185,8 @@ fn cli_lists_describes_and_calls() {
         .collect();
     let tavily =
         json!({"kind": "metered", "service": "tavily", "unit": "credit", "usd_per_unit": 0.008});
+    let openalex =
+        json!({"kind": "metered", "service": "openalex", "unit": "usd", "usd_per_unit": 1.0});
     assert_eq!(
         json!(list),
         json!([
@@ -190,6 +196,10 @@ fn cli_lists_describes_and_calls() {
             {"name": "web_tavily", "title": "用 Tavily 搜", "cost": tavily, "confirm": {"kind": "never"}},
             {"name": "web_crawl", "title": "爬一个网站", "cost": tavily, "confirm": {"kind": "never"}},
             {"name": "web_map", "title": "列出网站里的网址", "cost": tavily, "confirm": {"kind": "never"}},
+            {"name": "web_paper", "title": "取论文信息", "cost": openalex, "confirm": {"kind": "never"}},
+            {"name": "web_papers", "title": "搜论文", "cost": openalex, "confirm": {"kind": "never"}},
+            {"name": "web_citations", "title": "查引用关系", "cost": openalex, "confirm": {"kind": "never"}},
+            {"name": "web_paper_pdf", "title": "取论文全文", "cost": openalex, "confirm": {"kind": "never"}},
             {"name": "web_search", "title": "搜网页", "cost": {"kind":"metered","service":"parallel","unit":"search_fast","usd_per_unit":0.001}, "confirm": {"kind": "never"}}
         ])
     );
@@ -270,7 +280,11 @@ fn apps_can_override_and_export() {
         "web_tavily": {"disabled": true},
         "web_crawl": {"disabled": true},
         "web_map": {"disabled": true},
-        "web_search": {"disabled": true}
+        "web_search": {"disabled": true},
+        "web_paper": {"disabled": true},
+        "web_papers": {"disabled": true},
+        "web_citations": {"disabled": true},
+        "web_paper_pdf": {"disabled": true}
     }))
     .unwrap();
     let toolkit = tools::toolkit().with_overrides(&overrides).unwrap();

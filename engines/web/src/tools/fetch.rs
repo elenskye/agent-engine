@@ -1,34 +1,68 @@
-//! `web_fetch`：网址（或 `urls` 几个网址）→ 正文。默认本机抓（免费），要开 JavaScript 的页在本机渲染；
-//! `via: tavily` 改用 Tavily 取页（计费）；`via: auto` 先本机（含渲染），取不到正文、被网站挡了（含挡程序的验证页）、
-//! 连不上时，App 给了 Tavily 密钥就改用 Tavily，还不行再交 App 的后备（`Web::fallback`）。
-//! PDF、图片这类原件作附件交回。
+//! `web_fetch`：本机抓网页，取不到时可用付费服务或 App 后备。PDF、图片这类原件作附件交回。
 
 use super::extract::{
     Shape, article_json, article_of, fetched_article, follow_pages, mode_of, page_lines, render_as,
     render_line, stopped_json, wanted,
 };
-use super::{
-    DATA_NOTE, Web, cache_line, fetch_opts, seen_check, tavily_check, tavily_key, tool_error, usage,
-};
-use crate::tavily::{self, Client, Depth};
+use super::{DATA_NOTE, Web, cache_line, fetch_opts, seen_check, tool_error};
+use crate::search_service::{Client, Page};
+use crate::tavily::{self, Depth};
 use crate::{Article, Error, Fallback, FetchOptions, Mode, check_url, fetch, sniff};
-use engine_core::Cancel;
-use engine_core::call::{Attachment, AttachmentContent, Ctx, Files, Output, Quote, ToolError};
+use crate::{deepseek, parallel};
+use engine_core::call::{
+    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Units, Usage,
+};
+use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
 /// 一次最多读几个网址（`urls`）。
 const MAX_URLS: usize = 10;
 /// 几个网址分 `max_chars` 时，每页至少给这么多字（页多、`max_chars` 小时总数会略超）。
 const MIN_SECTION: usize = 300;
 
-/// 报价：本机抓不花钱；`tavily`、`auto` 按取这几页的最坏情况报（每 5 个网址 basic 1 点、advanced 2 点）。
-pub(super) fn quote(_: &Web, args: &Value, _: &dyn Files, _: &Cancel) -> Result<f64, ToolError> {
-    let n = args["urls"]
-        .as_array()
-        .map_or(1, |u| u.len().clamp(1, MAX_URLS));
-    Ok(match args["via"].as_str() {
-        Some("tavily") | Some("auto") => tavily::quote::extract(n, depth(args)),
-        _ => 0.0,
+pub(super) const MANIFEST: &str = include_str!("../../tools/web_fetch.json");
+
+static SPEC: LazyLock<ToolSpec> =
+    LazyLock::new(|| serde_json::from_str(MANIFEST).expect("web_fetch 清单合法"));
+
+fn services<'a>(via: &'a str, ctx: &Ctx<'_>) -> Vec<&'a str> {
+    match via {
+        "local" => vec![],
+        "auto" if ctx.keys.contains("tavily") => vec!["tavily"],
+        "auto" => ["parallel", "deepseek"]
+            .into_iter()
+            .filter(|service| ctx.keys.contains(service))
+            .collect(),
+        service => vec![service],
+    }
+}
+
+fn paid_units(service: &str, n: usize, args: &Value) -> (&'static str, f64) {
+    match service {
+        "parallel" => ("url", n as f64),
+        "deepseek" => ("request", n as f64),
+        _ => ("credit", tavily::quote::extract(n, depth(args))),
+    }
+}
+
+pub(super) fn route(_: &Web, args: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+    let n = match targets(args)? {
+        Targets::One(_) => 1,
+        Targets::Many(list) => list.len(),
+    };
+    let providers = services(args["via"].as_str().unwrap_or("local"), ctx);
+    let (service, unit, units) = match providers.first() {
+        Some(&service) => {
+            let (unit, units) = paid_units(service, n, args);
+            (service, unit, units)
+        }
+        None => ("tavily", "credit", 0.0),
+    };
+    Ok(Units {
+        service: service.into(),
+        unit: unit.into(),
+        units,
     })
 }
 
@@ -42,9 +76,40 @@ pub(super) fn web_fetch(
     ctx: &Ctx<'_>,
     quote: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    match targets(args)? {
-        Targets::One(raw) => one(web, raw, args, ctx, quote),
-        Targets::Many(list) => many(web, list, args, ctx, quote),
+    let (list, batch) = match targets(args)? {
+        Targets::One(raw) => (vec![raw.into()], false),
+        Targets::Many(list) => (list, true),
+    };
+    let shape = Shape::of(args)?;
+    let mode = mode_of(args);
+    let mut extra_usage: Vec<Usage> = Vec::new();
+    let result =
+        read_pages(web, &list, args, ctx, quote, &mut extra_usage).and_then(|mut pages| {
+            if batch {
+                many(&list, pages, args, &shape)
+            } else {
+                pages
+                    .pop()
+                    .expect("一个网址一项")?
+                    .output(web.app_article, mode, &shape, args)
+            }
+        });
+    let used = extra_usage
+        .iter()
+        .position(|u| u.units > 0.0)
+        .or_else(|| extra_usage.len().checked_sub(1))
+        .map(|index| extra_usage.remove(index));
+    match result {
+        Ok(mut out) => {
+            out.usage = used;
+            out.extra_usage = extra_usage;
+            Ok(out)
+        }
+        Err(e) => {
+            let mut error = e.with_usage(used);
+            error.extra_usage = extra_usage;
+            Err(error)
+        }
     }
 }
 
@@ -101,73 +166,11 @@ fn bad_args(message: &str, hint: &str) -> ToolError {
     ToolError::new("bad_args", message, hint, false)
 }
 
-/// 读一个网址。
-fn one(
-    web: &Web,
-    raw: &str,
-    args: &Value,
-    ctx: &Ctx<'_>,
-    quote: Option<&Quote>,
-) -> Result<Output, ToolError> {
-    let url = check_url(raw).map_err(tool_error)?.to_string();
-    seen_check(web, &url)?;
-    let mode = mode_of(args);
-    let shape = Shape::of(args)?;
-    let via = args["via"].as_str().unwrap_or("local");
-    if via == "tavily" {
-        tavily_check(web, &url, ctx)?;
-        return tavily_one(web, &url, args, ctx, quote, None, &shape);
-    }
-    let miss = match local(web, &fetch_opts(web, args), &url, mode, args, ctx) {
-        Ok(got) => return got.output(web.app_article, mode, &shape, args),
-        Err(miss) if via == "auto" && miss.fallback => miss,
-        Err(miss) => return Err(miss.error),
-    };
-    // via: auto 本机没成：Tavily（App 给了密钥），再 App 的后备
-    let mut why = miss.why.clone();
-    let mut used = None;
-    if ctx.keys.get("tavily").is_some() {
-        match tavily_one(web, &url, args, ctx, quote, Some(miss.why.clone()), &shape) {
-            Ok(out) => return Ok(out),
-            Err(e) if e.kind == "cancelled" || web.fallback.is_none() => return Err(e),
-            Err(e) => {
-                why = format!("{why}；Tavily 也没取到：{}", e.message);
-                used = e.usage.map(|u| *u);
-            }
-        }
-    }
-    let Some(fallback) = &web.fallback else {
-        return Err(miss.error);
-    };
-    let got = by_app(fallback.as_ref(), &url, &why, mode, ctx).map_err(|e| {
-        let e = if e.kind == "cancelled" {
-            e
-        } else {
-            with_fallback(miss.error.clone(), &e.message)
-        };
-        e.with_usage(used.clone())
-    })?;
-    let mut out = got
-        .output(web.app_article, mode, &shape, args)
-        .map_err(|e| e.with_usage(used.clone()))?;
-    out.usage = used;
-    Ok(out)
-}
-
-/// 后备也没成：本机抓的错，说明后面接上后备为什么没成。
-fn with_fallback(local: ToolError, fallback_why: &str) -> ToolError {
-    ToolError::new(
-        local.kind,
-        format!("{}{fallback_why}", local.message),
-        local.hint,
-        local.retry,
-    )
-}
-
 /// 交给 App 的后备取一页（`via: auto` 最后一步）：交回的照同一条路取正文；`from` 是前面为什么没成。
 fn by_app(
     fallback: &dyn Fallback,
     url: &str,
+    requested: &str,
     from: &str,
     mode: Mode,
     ctx: &Ctx<'_>,
@@ -182,8 +185,8 @@ fn by_app(
         }),
     })?;
     ctx.cancel.check()?;
-    let page_url = if fallen.url.trim().is_empty() {
-        url.to_string()
+    let page_url = if fallen.url.trim().is_empty() || same_url(&fallen.url, url) {
+        requested.to_string()
     } else {
         fallen.url.clone()
     };
@@ -200,7 +203,7 @@ fn by_app(
         })
     })?;
     let head = vec![
-        format!("网址：{page_url}"),
+        format!("网址：{requested}"),
         format!("来自：App 的后备（{name}；本机没有直接抓到）"),
         format!("本机抓没成：{from}"),
     ];
@@ -273,15 +276,15 @@ impl Got {
 /// 原件超过上限时给模型的下一步（和清单里 `file_too_large` 的一样）。
 const FILE_TOO_LARGE_HINT: &str = "说明里写了是什么文件、上限多大：把网址给用户，请用户在浏览器里下载、存到本机后交给对应的工具读（PDF 用 PDF 工具）；不要换办法分段下载。";
 
-/// 本机抓没成：错误、能不能改用 Tavily、给人看的原因。
+/// 本机抓没成：错误、能不能使用后备、给人看的原因。
 struct Miss {
-    error: ToolError,
+    error: Box<ToolError>,
     fallback: bool,
     why: String,
 }
 
 impl Miss {
-    /// 能改用 Tavily 的：取不到正文、被网站挡了（401、403、429）、连不上、超时、robots.txt 暂时取不到。
+    /// 能使用后备的：取不到正文、被网站挡了（401、403、429）、连不上、超时、robots.txt 暂时取不到。
     /// 内网、网址不对、跳到别的网站、名单、robots.txt 不让的不换（不换办法绕过）。
     fn of(e: Error) -> Self {
         let fallback = matches!(
@@ -296,7 +299,7 @@ impl Miss {
         );
         Self {
             why: e.to_string(),
-            error: tool_error(e),
+            error: Box::new(tool_error(e)),
             fallback,
         }
     }
@@ -313,7 +316,7 @@ impl Miss {
                 "no_article" | "bot_check" | "render_failed"
             ),
             why,
-            error,
+            error: Box::new(error),
         }
     }
 }
@@ -340,7 +343,12 @@ fn local(
             );
             return Err(Miss {
                 why: message.clone(),
-                error: ToolError::new("file_too_large", message, FILE_TOO_LARGE_HINT, false),
+                error: Box::new(ToolError::new(
+                    "file_too_large",
+                    message,
+                    FILE_TOO_LARGE_HINT,
+                    false,
+                )),
                 fallback: false,
             });
         }
@@ -422,7 +430,7 @@ fn local(
     })
 }
 
-/// 本机抓到了但正文是空的：说明里提一句可以换 Tavily。
+/// 本机抓到了但正文是空的：说明里提示可用的后备。
 fn fill_no_article(e: ToolError) -> ToolError {
     if e.kind != "no_article" {
         return e;
@@ -430,231 +438,409 @@ fn fill_no_article(e: ToolError) -> ToolError {
     ToolError::new(
         "no_article",
         "这个网页里没读到正文。",
-        "多半要开 JavaScript 才有正文：可以加 render: true 在本机渲染，或换 via: tavily（花 Tavily 点数）再试，不行就告诉用户。",
+        "多半要开 JavaScript 才有正文：可以加 render: true 在本机渲染，或有对应密钥时换 via: tavily / parallel / deepseek（付费）再试，不行就告诉用户。",
         false,
     )
 }
 
-/// 用 Tavily 取一页。`from` 是本机抓为什么没成（`auto` 时）。
-fn tavily_one(
-    web: &Web,
-    url: &str,
-    args: &Value,
-    ctx: &Ctx<'_>,
-    quote: Option<&Quote>,
-    from: Option<String>,
-    shape: &Shape<'_>,
-) -> Result<Output, ToolError> {
-    let (mut got, used) = by_tavily(web, &[(url.to_string(), from)], args, ctx, quote)?;
-    let with_usage = |e: ToolError| e.with_usage(Some(used.clone()));
-    let got = got.pop().expect("一个网址一项").map_err(with_usage)?;
-    let mut out = got
-        .output(web.app_article, mode_of(args), shape, args)
-        .map_err(with_usage)?;
-    out.usage = Some(used);
-    Ok(out)
+struct Pending {
+    index: usize,
+    url: url::Url,
+    miss: Option<Miss>,
+    reasons: Vec<String>,
 }
 
-/// 用 Tavily 一次取几页（每项是网址和本机抓为什么没成）。交回每个网址一项，和这次的用量。
-fn by_tavily(
+fn read_pages(
     web: &Web,
-    asks: &[(String, Option<String>)],
+    list: &[String],
     args: &Value,
     ctx: &Ctx<'_>,
     quote: Option<&Quote>,
-) -> Result<(Vec<Result<Got, ToolError>>, engine_core::call::Usage), ToolError> {
-    let key = tavily_key(ctx)?;
-    let client = Client {
-        key: key.as_str(),
-        base: &web.tavily_base,
-        transport: web.transport.as_ref(),
-    };
-    let urls: Vec<String> = asks.iter().map(|(u, _)| u.clone()).collect();
-    let reply = client
-        .extract(&urls, depth(args), ctx.cancel)
-        .map_err(tool_error)?;
-    let used = usage(web, reply.credits, quote, ctx);
-    let mode = mode_of(args);
-    let mut pages: Vec<Option<tavily::Page>> = reply
-        .value
-        .pages
-        .into_iter()
-        .filter(|p| !p.content.trim().is_empty())
-        .map(Some)
-        .collect();
-    let same = |a: &str, b: &str| {
-        a == b
-            || match (check_url(a), check_url(b)) {
-                (Ok(x), Ok(y)) => x == y,
-                _ => false,
-            }
-    };
-    let results = asks
-        .iter()
-        .map(|(url, from)| {
-            // 一个网址时 Tavily 交回的那页就是它；几个时按网址对
-            let slot = if asks.len() == 1 {
-                pages.iter_mut().find(|p| p.is_some())
-            } else {
-                pages
-                    .iter_mut()
-                    .find(|p| p.as_ref().is_some_and(|p| same(&p.url, url)))
-            };
-            let Some(page) = slot.and_then(Option::take) else {
-                return Err(ToolError::new(
-                    "no_article",
-                    "Tavily 也没取到这个网页的正文。",
-                    "网页可能要登录、有验证码，或正文是图片：告诉用户这一页读不到。",
-                    false,
-                ));
-            };
-            let article = article_of(
-                page.content.as_bytes(),
-                Some("text/markdown"),
-                &page.url,
-                mode,
-            )?;
-            let mut head = vec![
-                format!("网址：{}", page.url),
-                "来自：Tavily 取页（本机没有直接抓）".to_string(),
-            ];
-            if let Some(why) = from {
-                head.push(format!("本机抓没成：{why}"));
-            }
-            let mut more = json!({"via": "tavily"});
-            if let Some(why) = from {
-                more["fallback_from"] = json!(why);
-            }
-            Ok(Got::Page {
-                article: Box::new(article),
-                url: page.url,
-                head,
-                more,
-                original: (page.content.into_bytes(), Some("text/markdown".into())),
-            })
-        })
-        .collect();
-    Ok((results, used))
-}
-
-/// 一次读几个网址（`urls`，`docs/design.md` §10）：照顺序一页一节；`max_chars` 按页分，用不完的匀给别的页；
-/// 取不到的写在那一节，别的照样交回，全都没取到才报错（报第一个的错）。
-fn many(
-    web: &Web,
-    list: Vec<String>,
-    args: &Value,
-    ctx: &Ctx<'_>,
-    quote: Option<&Quote>,
-) -> Result<Output, ToolError> {
-    let mode = mode_of(args);
-    let base = Shape::of(args)?;
+    used: &mut Vec<Usage>,
+) -> Result<Vec<Result<Got, ToolError>>, ToolError> {
     let via = args["via"].as_str().unwrap_or("local");
-    let has_key = ctx.keys.get("tavily").is_some();
     let opts = fetch_opts(web, args);
-    let mut slots: Vec<Option<Result<Got, ToolError>>> = Vec::with_capacity(list.len());
-    // 要交给 Tavily 的：第几个、网址、本机抓为什么没成
-    let mut to_tavily: Vec<(usize, String, Option<String>)> = Vec::new();
-    // 要交给 App 的后备的（没有 Tavily 密钥，或 Tavily 也没成）；本机抓的错留着，后备也没成时报它
-    let mut to_app: Vec<(usize, String, String)> = Vec::new();
-    let mut misses: Vec<(usize, ToolError)> = Vec::new();
-    for (i, raw) in list.iter().enumerate() {
+    let mode = mode_of(args);
+    let mut slots: Vec<_> = (0..list.len()).map(|_| None).collect();
+    let mut pending = Vec::new();
+    for (index, raw) in list.iter().enumerate() {
         ctx.cancel.check()?;
-        let url = match check_url(raw) {
-            Ok(u) => u.to_string(),
+        let mut url = match check_url(raw).map_err(tool_error).and_then(|url| {
+            seen_check(web, url.as_str())?;
+            Ok(url)
+        }) {
+            Ok(url) => url,
             Err(e) => {
-                slots.push(Some(Err(tool_error(e))));
+                slots[index] = Some(Err(e));
                 continue;
             }
         };
-        if let Err(e) = seen_check(web, &url) {
-            slots.push(Some(Err(e)));
-            continue;
-        }
-        if via == "tavily" {
-            match tavily_check(web, &url, ctx) {
-                Ok(()) => {
-                    to_tavily.push((i, url, None));
-                    slots.push(None);
+        let miss = if matches!(via, "local" | "auto") {
+            match local(web, &opts, url.as_str(), mode, args, ctx) {
+                Ok(got) => {
+                    slots[index] = Some(Ok(got));
+                    continue;
                 }
+                Err(miss) if miss.error.kind == "cancelled" => return Err(*miss.error),
+                Err(miss) if via == "auto" && miss.fallback => Some(miss),
+                Err(miss) => {
+                    slots[index] = Some(Err(*miss.error));
+                    continue;
+                }
+            }
+        } else {
+            match super::remote_check(web, &url, &opts, ctx) {
+                Ok(()) => None,
                 Err(e) if e.kind == "cancelled" => return Err(e),
-                Err(e) => slots.push(Some(Err(e))),
+                Err(e) => {
+                    slots[index] = Some(Err(e));
+                    continue;
+                }
             }
-            continue;
-        }
-        match local(web, &opts, &url, mode, args, ctx) {
-            Ok(got) => slots.push(Some(Ok(got))),
-            Err(miss) if miss.error.kind == "cancelled" => return Err(miss.error),
-            Err(miss) if via == "auto" && miss.fallback && has_key => {
-                misses.push((i, miss.error.clone()));
-                to_tavily.push((i, url, Some(miss.why)));
-                slots.push(None);
-            }
-            Err(miss) if via == "auto" && miss.fallback && web.fallback.is_some() => {
-                misses.push((i, miss.error.clone()));
-                to_app.push((i, url, miss.why));
-                slots.push(None);
-            }
-            Err(miss) => slots.push(Some(Err(miss.error))),
-        }
-    }
-    let mut used = None;
-    if !to_tavily.is_empty() {
-        let asks: Vec<(String, Option<String>)> = to_tavily
-            .iter()
-            .map(|(_, u, why)| (u.clone(), why.clone()))
-            .collect();
-        let results = match by_tavily(web, &asks, args, ctx, quote) {
-            Ok((results, u)) => {
-                used = Some(u);
-                results
-            }
-            Err(e) if e.kind == "cancelled" => return Err(e),
-            Err(e) => to_tavily.iter().map(|_| Err(e.clone())).collect(),
         };
-        for ((i, url, why), r) in to_tavily.into_iter().zip(results) {
-            match r {
-                Err(e) if web.fallback.is_some() => {
-                    let why = format!(
-                        "{}；Tavily 也没取到：{}",
-                        why.unwrap_or_default(),
-                        e.message
-                    );
-                    to_app.push((i, url, why));
-                }
-                r => slots[i] = Some(r),
-            }
-        }
+        url.set_fragment(None);
+        pending.push(Pending {
+            index,
+            url,
+            miss,
+            reasons: Vec::new(),
+        });
     }
-    // 本机、Tavily 都没成的交 App 的后备（一个一个来）
-    if let Some(fallback) = &web.fallback {
-        to_app.sort_by_key(|(i, _, _)| *i);
-        for (i, url, why) in to_app {
-            ctx.cancel.check()?;
-            let local_error = misses
-                .iter()
-                .find(|(j, _)| *j == i)
-                .map(|(_, e)| e.clone())
-                .unwrap_or_else(|| ToolError::of("no_article"));
-            slots[i] = Some(match by_app(fallback.as_ref(), &url, &why, mode, ctx) {
-                Ok(got) => Ok(got),
-                Err(e) if e.kind == "cancelled" => return Err(e),
-                Err(e) => Err(with_fallback(local_error, &e.message)),
+
+    for service in services(via, ctx) {
+        ctx.cancel.check()?;
+        if via == "auto" {
+            pending.retain(|ask| match super::remote_host_check(web, &ask.url, &opts) {
+                Ok(()) => true,
+                Err(e) => {
+                    slots[ask.index] = Some(Err(e));
+                    false
+                }
             });
         }
+        if pending.is_empty() {
+            break;
+        }
+        let (unit, units) = paid_units(service, pending.len(), args);
+        let price = match service {
+            "tavily" => tavily::USD_PER_CREDIT,
+            _ => {
+                SPEC.rates
+                    .iter()
+                    .find(|r| r.service == service && r.unit == unit)
+                    .expect("清单有付费取页档")
+                    .usd_per_unit
+            }
+        };
+        let price = ctx.prices.get(service, unit).unwrap_or(price);
+        let usd = units * price;
+        if quote.is_none_or(|q| q.service != service || q.usd < usd)
+            && let Some(reason) = web.book_for(service).approval(Some(usd))
+        {
+            for ask in &mut pending {
+                ask.reasons.push(format!(
+                    "改用 {} 需先确认费用：{reason}",
+                    service_label(service)
+                ));
+            }
+            continue;
+        }
+        let replies = paid_pages(web, service, &pending, args, ctx, price, used);
+        let replies = match replies {
+            Ok(replies) => replies,
+            Err(e) if e.kind == "cancelled" => return Err(e),
+            Err(e) => pending.iter().map(|_| Err(e.clone())).collect(),
+        };
+        let mut failed = Vec::new();
+        for (mut ask, reply) in pending.into_iter().zip(replies) {
+            let got = reply
+                .and_then(|page| {
+                    paid_page(service, page, &list[ask.index], ask.miss.as_ref(), mode)
+                })
+                .map_err(|e| e.with_defaults(&SPEC));
+            match got {
+                Err(e) if ask.miss.is_some() => {
+                    let detail = &e.message;
+                    ask.reasons
+                        .push(format!("{} 也没取到：{detail}", service_label(service)));
+                    failed.push(ask);
+                }
+                result => slots[ask.index] = Some(result),
+            }
+        }
+        pending = failed;
     }
-    let slots: Vec<Result<Got, ToolError>> = slots
+
+    for ask in pending {
+        ctx.cancel.check()?;
+        let Some(mut miss) = ask.miss else {
+            slots[ask.index] = Some(Err(ToolError::of("auth")));
+            continue;
+        };
+        let mut why = miss.why.clone();
+        for reason in ask.reasons {
+            why.push('；');
+            why.push_str(&reason);
+        }
+        if let Some(fallback) = &web.fallback {
+            if let Err(e) = super::remote_host_check(web, &ask.url, &opts) {
+                slots[ask.index] = Some(Err(e));
+                continue;
+            }
+            match by_app(
+                fallback.as_ref(),
+                ask.url.as_str(),
+                &list[ask.index],
+                &why,
+                mode,
+                ctx,
+            ) {
+                Ok(got) => {
+                    slots[ask.index] = Some(Ok(got));
+                    continue;
+                }
+                Err(e) if e.kind == "cancelled" => return Err(e),
+                Err(e) => {
+                    why.push('；');
+                    why.push_str(&e.message);
+                }
+            }
+        }
+        if why != miss.why {
+            miss.error.message = why;
+        }
+        slots[ask.index] = Some(Err(*miss.error));
+    }
+    ctx.cancel.check()?;
+    Ok(slots
         .into_iter()
-        .map(|s| s.expect("每个网址都有结果"))
-        .collect();
+        .map(|slot| slot.expect("每个网址都有结果"))
+        .collect())
+}
+
+fn service_label(service: &str) -> &'static str {
+    match service {
+        "parallel" => "Parallel",
+        "deepseek" => "DeepSeek",
+        _ => "Tavily",
+    }
+}
+
+fn paid_pages(
+    web: &Web,
+    service: &str,
+    asks: &[Pending],
+    args: &Value,
+    ctx: &Ctx<'_>,
+    price: f64,
+    used: &mut Vec<Usage>,
+) -> Result<Vec<Result<Page, ToolError>>, ToolError> {
+    let label = service_label(service);
+    let key = if service == "tavily" {
+        super::tavily_key(ctx)?
+    } else {
+        ctx.keys
+            .get(service)
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| {
+                ToolError::new(
+                    "auth",
+                    format!("没有 {label} 密钥。"),
+                    format!("请检查 keys.{service}，或用 via: local。"),
+                    false,
+                )
+            })?
+    };
+    let to_error = |e: Error| match e {
+        Error::Cancelled => ToolError::of("cancelled"),
+        Error::HttpStatus { status: 403 } if service == "deepseek" => ToolError::new(
+            "fetch_denied",
+            "DeepSeek 的安全策略拒绝了这个网址。",
+            "核对网址，或告诉用户这一页读不到。",
+            false,
+        ),
+        _ => ToolError::new(
+            e.kind(),
+            format!("{label} 取页失败。{}", e),
+            "",
+            matches!(
+                e,
+                Error::RateLimited | Error::Service | Error::Network | Error::Timeout
+            ),
+        ),
+    };
+    let mut record = |units: f64, estimated: bool| {
+        let (unit, _) = paid_units(service, asks.len(), args);
+        let usage = Usage {
+            service: service.into(),
+            unit: unit.into(),
+            units,
+            usd: units * price,
+            estimated,
+        };
+        if !web.transport.simulated() {
+            let _ = web.book_for(service).record_usage(&web.app, &usage);
+        }
+        match used.last_mut() {
+            Some(total) if total.service == service => {
+                total.units += usage.units;
+                total.usd += usage.usd;
+                total.estimated |= usage.estimated;
+            }
+            _ => used.push(usage),
+        }
+    };
+    let urls: Vec<_> = asks.iter().map(|ask| ask.url.as_str()).collect();
+    let none = || {
+        ToolError::new(
+            "no_article",
+            format!("{label} 没取到这个网页的正文。"),
+            "网页可能要登录、有验证码，或正文是图片：告诉用户这一页读不到。",
+            false,
+        )
+    };
+    let (pages, errors) = match service {
+        "tavily" => {
+            let client = tavily::Client {
+                key: key.as_str(),
+                base: &web.tavily_base,
+                transport: web.transport.as_ref(),
+            };
+            let urls: Vec<_> = urls.iter().map(|url| (*url).to_owned()).collect();
+            let reply = client
+                .extract(&urls, depth(args), ctx.cancel)
+                .map_err(to_error)?;
+            let quoted = paid_units(service, urls.len(), args).1;
+            record(reply.credits.unwrap_or(quoted), reply.credits.is_none());
+            let pages = reply
+                .value
+                .pages
+                .into_iter()
+                .filter(|p| !p.content.trim().is_empty())
+                .map(|p| Page {
+                    url: p.url,
+                    title: None,
+                    content: p.content,
+                })
+                .collect::<Vec<_>>();
+            (pages, Vec::new())
+        }
+        "parallel" => {
+            let client = Client {
+                key: key.trim(),
+                base: &web.parallel_base,
+                transport: web.transport.as_ref(),
+            };
+            let reply = parallel::extract(&client, &urls, ctx.cancel, record).map_err(to_error)?;
+            (reply.pages, reply.errors)
+        }
+        _ => {
+            let client = Client {
+                key: key.trim(),
+                base: &web.deepseek_base,
+                transport: web.transport.as_ref(),
+            };
+            let mut replies = Vec::with_capacity(urls.len());
+            for url in urls {
+                ctx.cancel.check()?;
+                match deepseek::fetch(&client, url, ctx.cancel) {
+                    Ok(page) => {
+                        record(1.0, false);
+                        replies.push(Ok(page));
+                    }
+                    Err(Error::Cancelled) => return Err(ToolError::of("cancelled")),
+                    Err(Error::NoArticle) => replies.push(Err(none())),
+                    Err(e) => replies.push(Err(to_error(e))),
+                }
+            }
+            return Ok(replies);
+        }
+    };
+    Ok(urls
+        .into_iter()
+        .map(|url| {
+            if let Some(error) = errors.iter().find(|e| same_url(&e.url, url)) {
+                let mut e = none();
+                let status = error
+                    .status
+                    .map(|status| format!("，HTTP {status}"))
+                    .unwrap_or_default();
+                e.message = format!("{label} 没取到这个网页的正文（{}{status}）。", error.kind);
+                return Err(e);
+            }
+            // Tavily 单页可能交回跳转后的网址。
+            let only = service == "tavily" && asks.len() == 1;
+            pages
+                .iter()
+                .find(|p| only || same_url(&p.url, url))
+                .cloned()
+                .ok_or_else(none)
+        })
+        .collect())
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    a == b || matches!((crate::seen::key(a), crate::seen::key(b)), (Some(a), Some(b)) if a == b)
+}
+
+fn paid_page(
+    service: &str,
+    page: Page,
+    requested: &str,
+    miss: Option<&Miss>,
+    mode: Mode,
+) -> Result<Got, ToolError> {
+    let mut article = article_of(
+        page.content.as_bytes(),
+        Some("text/markdown"),
+        &page.url,
+        mode,
+    )?;
+    if service != "tavily" {
+        article.byline = None;
+        article.published = None;
+    }
+    if page.title.is_some() {
+        article.title = page.title;
+    }
+    let mut head = vec![
+        format!("网址：{requested}"),
+        format!("来自：{} 取页（本机没有直接抓）", service_label(service)),
+    ];
+    let mut more = json!({"via": service});
+    if let Some(miss) = miss {
+        head.push(format!("本机抓没成：{}", miss.why));
+        more["fallback_from"] = json!(miss.why);
+    }
+    Ok(Got::Page {
+        article: Box::new(article),
+        url: if same_url(&page.url, requested) {
+            requested.into()
+        } else {
+            page.url
+        },
+        head,
+        more,
+        original: (page.content.into_bytes(), Some("text/markdown".into())),
+    })
+}
+
+/// 多个网址照顺序一页一节；全都没取到时交回第一个错误。
+fn many(
+    list: &[String],
+    slots: Vec<Result<Got, ToolError>>,
+    args: &Value,
+    base: &Shape<'_>,
+) -> Result<Output, ToolError> {
+    let mode = mode_of(args);
     let ok = slots.iter().filter(|s| s.is_ok()).count();
     if ok == 0 {
         let first = slots
             .into_iter()
             .find_map(Result::err)
             .expect("至少一个网址");
-        return Err(first.with_usage(used));
+        return Err(first);
     }
-    ctx.cancel.check()?;
 
     // 分字数：每页要多少（挑段时是挑出的几段），平分，用不完的匀给别的页
     let wants: Vec<usize> = slots
@@ -703,9 +889,10 @@ fn many(
                 attachments.extend(out.attachments);
             }
             Err(e) => {
+                let e = e.with_defaults(&SPEC);
                 text += &format!("没取到（{}）：{}{}", e.kind, e.message, e.hint);
                 results.push(
-                    json!({"url": requested, "ok": false, "error": e.kind, "message": e.message}),
+                    json!({"url": requested, "ok": false, "error": e.kind, "message": e.message, "hint": e.hint, "retry": e.retry}),
                 );
             }
         }
@@ -719,7 +906,6 @@ fn many(
             "results": results,
         }),
         attachments,
-        usage: used,
         ..Output::default()
     })
 }

@@ -39,7 +39,7 @@ pub(crate) fn search(
         ("Authorization", format!("Bearer {}", client.key)),
         body,
         cancel,
-        |_| None,
+        |_, _| None,
         false,
     )?;
     let results = response["results"].as_array().ok_or(Error::Service)?;
@@ -64,4 +64,28 @@ pub(crate) fn search(
         reply.truncation = Some("DeepSeek 查询已截短，含筛选条件最多 128 字。");
     }
     Ok((reply, !results.is_empty()))
+}
+
+pub(crate) fn fetch(
+    client: &Client<'_>,
+    url: &str,
+    cancel: &Cancel,
+) -> Result<crate::search_service::Page, Error> {
+    let response = client.post(
+        "/v1/tools/fetch",
+        ("Authorization", format!("Bearer {}", client.key)),
+        json!({"url": url}),
+        cancel,
+        |status, _| match status {
+            404 => Some(Error::NoArticle),
+            403 => Some(Error::HttpStatus { status }),
+            _ => None,
+        },
+        false,
+    )?;
+    Ok(crate::search_service::Page {
+        url: url.into(),
+        title: text(&response["title"]).map(str::to_owned),
+        content: text(&response["content"]).ok_or(Error::NoArticle)?.into(),
+    })
 }

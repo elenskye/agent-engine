@@ -1,6 +1,6 @@
 # 工具包接线说明
 
-七个工具：`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map`。参数、默认值、上限、结果字段（`result_schema`）、出错（`errors`）、费用和例子都在 `tools/<名字>.json`，这里只写调用方要交什么、能覆盖什么。格式照 engine-core（`Toolkit`、`Ctx`、`Overrides`、`to_anthropic` / `to_openai`）。
+网页引擎提供 11 个工具，见下表。参数、默认值、上限、结果字段（`result_schema`）、出错（`errors`）、费用和例子都在 `tools/<名字>.json`，这里只写调用方要交什么、能覆盖什么。格式照 engine-core（`Toolkit`、`Ctx`、`Overrides`、`to_anthropic` / `to_openai`）。
 
 ## 费用和确认
 
@@ -8,9 +8,13 @@
 | --- | --- | --- | --- |
 | `web_extract` | 本机 | 不问 | 只读、不联网 |
 | `web_find` | 本机 | 不问 | 只给 `url` 时联网（本机抓，免费） |
-| `web_fetch` | `via: local`（默认）报价 0；`tavily`、`auto` 按 Tavily 取页报价 | 照花钱的规矩 | 联网；PDF 这类原件作附件交回，不写文件 |
+| `web_fetch` | `via: local` 报价 0；`auto` 报第一家有密钥的服务；Tavily 按点数、Parallel $0.001/网址、DeepSeek $0.00075/次 | 照花钱的规矩 | 联网；PDF 这类原件作附件交回，不写文件 |
 | `web_tavily`、`web_crawl`、`web_map` | Tavily 点数 | 照花钱的规矩 | 联网 |
 | `web_search` | Parallel fast $0.001，basic / advanced $0.005，超 10 条每条加 $0.001；DeepSeek $0.00075/次；千帆 $0.005/次 | 按所选服务和档位确认，换千帆前再判断 | 联网 |
+| `web_paper` | OpenAlex 单查免费，批量每组列表请求 $0.0001 | 照花钱的规矩 | 联网 |
+| `web_papers` | OpenAlex：$0.001/页 | 照花钱的规矩 | 联网 |
+| `web_citations` | OpenAlex：$0.0001/页 | 照花钱的规矩 | 联网 |
+| `web_paper_pdf` | OpenAlex：$0.01/篇 | 照花钱的规矩 | 联网，PDF 作附件 |
 
 - Tavily 的计点和报价见 `docs/design.md` §11；每点默认 $0.008，`Ctx::prices` 的 `("tavily", "credit")` 改。
 - **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
@@ -44,7 +48,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
   - `markdown_rescue`：网页太薄时再要 Markdown 版，默认开。
   - `render`（`Auto` 默认、`Always`、`Off`）、`renderer`：要渲染得开 feature `render`（只在 Mac 上）并交渲染器，不交就不渲染。一次一个 WebKit 子进程，最多 30 s。
 - **`seen: Option<Arc<SeenUrls>>`**：给了就只取对话里出现过的网址（`url_not_seen`）。用户每发一句话调 `seen.add_text(&那句话)`；工具交回的网址自动放进去。所以一个对话建一份工具包（`toolkit_with` 只读清单，很快）。不给就不查。
-- **`fallback: Option<Arc<dyn Fallback>>`**：`web_fetch` 的 `via: auto` 本机、Tavily 都没成时交给它，交回网址、类型、字节。网址已经照名单、出现过的、robots.txt 查过。
+- **`fallback: Option<Arc<dyn Fallback>>`**：`web_fetch` 的 `via: auto` 本机和付费服务都没成时交给它，交回网址、类型、字节。网址已经照名单、出现过的、robots.txt 查过。
 - **`app_article`**：调用方要自己存网页（快照、切块、引用回跳）时打开：`web_fetch` 取一页时 `data.article` 另带整篇的分段、图、文献信息，附件里带原件；给模型的文字不变。`urls` 时不带。
 - **`transport`**：默认 `Ureq`；模拟模式交 feature `fake` 的 `Fake`（也能当渲染器）。自己写的模拟 `Transport` 让 `simulated()` 交 `true`（不记账）。
 - **`tavily_base`**：默认 `https://api.tavily.com`。
@@ -58,8 +62,8 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 | 上下文 | 拿来做什么 |
 | --- | --- |
 | `files` | `web_extract`、给了 `file` 的 `web_find` 读网页原件；不许读的报 `file` |
-| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`。搜索报价用 `Keys::contains` 查密钥名；调用方可直接实现该方法以避免取值。执行时缺少所需密钥报 `auth`。取页 `via: auto` 时缺 Tavily 密钥会跳过该步 |
-| `prices` | `("tavily", "credit")`、`("parallel", "search_fast")`、`("parallel", "search")`、`("deepseek", "request")`、`("qianfan", "request")` |
+| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`、`openalex`。`parallel`、`deepseek` 也给 `web_fetch` 用。四个论文工具用 `openalex`。搜索和取页报价用 `Keys::contains` 查密钥名。执行时缺少所需密钥报 `auth` |
+| `prices` | `("tavily", "credit")`、`("parallel", "search_fast")`、`("parallel", "search")`、`("parallel", "url")`、`("deepseek", "request")`、`("qianfan", "request")`。OpenAlex 的 `("openalex", "usd")` 固定为 1，覆盖成其他值时准备阶段报 `bad_args` |
 | `approve` | 照花钱的规矩要问时问，带报价；先弹卡片的用 `prepare` 的 `needs_confirm()`、`why()` |
 | `cancel` | 抓取每一跳、每读 64 KB、每页、等着重试时都查 |
 
@@ -71,12 +75,13 @@ use engine_web::engine_core::overrides::to_anthropic;
 let tools_for_model = to_anthropic(toolkit.manifest());   // 或 to_openai
 let prepared = toolkit.prepare(name, &args, &ctx)?;       // 先报价、看要不要问
 let output = toolkit.run(prepared, &ctx)?;
-// output.text 给模型；output.data 给界面；output.usage 记账；output.attachments 是 web_fetch 交回的原件；
+// output.text 给模型；output.data 给界面；output.usage 是用量；output.attachments 是 web_fetch 或 web_paper_pdf 交回的原件；
 // output.next 不为空时没交完，是接着取的参数
 ```
 
 - 全部同步；异步的调用方用 `spawn_blocking` 包。用 `engine_web::engine_core`，不会和引擎钉的版本对不上。
 - 不经工具也行：`fetch`（网址 → 字节）、`extract`（字节 → `Article`）、`fetch_article`（抓取 + 取正文 + 多页）、`follow`（自己抓第一页、交取页的函数接着合）、`render`、`focus`、`find`、`sniff`、`decode`、`tavily::Client`、`tavily::quote`。
+- 文献库可以直接用 `engine_web::openalex::Client::new(key, transport)`，调用 `work`、`works`、`search`、`citations`、`pdf`，各方法都接 `&Cancel`。成功带 `Spent { usd, estimated }`，失败由 `Failure` 带回已经产生的费用。工具调用已写入 `web.book_for("openalex")`，直接用 Rust 的调用方自行决定是否记账。
 - 直接用 `extract` 时自己看 `Article::bot_check`（有值就是验证页，别当正文）和 `Article::listing`（列表页，`follow` 不合并）；`fetch` 截断了看 `Fetched::truncated`。
 - 段落的稳定编号 `Article::blocks[].key` 和 engine-txt 同一套；存库、引用回跳用它，重抓后按它对回同一段。
 
@@ -84,7 +89,7 @@ let output = toolkit.run(prepared, &ctx)?;
 
 站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
 
-按工具名（engine-core `Overrides`）：改说明；改默认值（`mode`、`max_chars`、`max_hits`、`context`、`via`、`depth`、`max_results`、`limit`……，想默认先本机、不行再 Tavily 就把 `via` 改成 `auto`）；收紧上限；改确认方式（只能改严）；关掉不用的工具。结果的格式不改，要别的样子在调用方里转。
+按工具名（engine-core `Overrides`）：改说明；改默认值（`mode`、`max_chars`、`max_hits`、`context`、`via`、`depth`、`max_results`、`limit`……，想默认先本机、不行再用后备 就把 `via` 改成 `auto`）；收紧上限；改确认方式（只能改严）；关掉不用的工具。结果的格式不改，要别的样子在调用方里转。
 
 ## 命令行
 
@@ -94,8 +99,8 @@ engine call web_tavily '{"query":"Rust","topic":"news"}' --context tavily-contex
 engine call web_search '{"query":"示例市 地铁五号线 开通"}' --context search-context.json
 ```
 
-- 命令行用 `tools::Web::from_context` 建工具包（别的程序要照它的样子建也可以用）。密钥由 context 的 `keys` 提供。普通终端调用默认关闭付费搜索，须由站主授权后才能运行这两个命令。
+- 命令行用 `tools::Web::from_context` 建工具包（别的程序要照它的样子建也可以用）。密钥由 context 的 `keys` 提供。付费工具可用性由站主按调用方设置。
 - context 的 `web` 一段：`seen_urls`（网址数组，只取出现过的）、`article`（同 `app_article`）、`cache`（默认 `true`：用磁盘上的网页缓存；`false` 时 robots.txt 只在这一次调用里存）。不认得的字段报错、退出码 2。
 - 同一网站两次请求至少隔 1 秒，跨调用、跨进程，不跟着 `cache` 关。测试、模拟模式要不碰真目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
-- 调用方的后备经命令行接不上：`via: auto` 本机、Tavily 都没取到时调用方自己接着做。
-- 照花钱的规矩要问的，不加 `--yes` 只交回报价和原因（退出码 3）；`web_fetch` 交回的原件用 `--out <目录>` 存下来。退出码照 `core/docs/design.md` §4.1。
+- 调用方的后备经命令行接不上：`via: auto` 本机和付费服务都没取到时调用方自己接着做。
+- 照花钱的规矩要问的，不加 `--yes` 只交回报价和原因（退出码 3）；`web_fetch`、`web_paper_pdf` 交回的原件用 `--out <目录>` 存下来。退出码照 `core/docs/design.md` §4.1。

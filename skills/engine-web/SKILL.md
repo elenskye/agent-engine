@@ -1,6 +1,6 @@
 ---
 name: engine-web
-description: 读网页、在网页里找原话、读存在本机的 HTML 时用本机命令 `engine` 的 web_* 工具：本机抓取（不花钱，要 JavaScript 的页在本机渲染）、抽正文成 Markdown、按相关度只取几段、在网页里找一句话、读本机存的网页原件。付费搜索工具默认关闭。
+description: 读网页、在网页里找原话、读存在本机的 HTML、查论文时用本机命令 `engine` 的 web_* 工具：本机抓取（不花钱，要 JavaScript 的页在本机渲染）、抽正文成 Markdown、按相关度只取几段、在网页里找一句话、读本机存的网页原件。也能用 OpenAlex 查论文、引用和 PDF。
 ---
 
 # 网页：engine 的 web_* 工具
@@ -12,12 +12,19 @@ description: 读网页、在网页里找原话、读存在本机的 HTML 时用�
 | 读一个网址（或几个） | `web_fetch` | `url`（或 `urls`，最多 10 个）、`focus`（只要和这句话最相关的几段）、`max_chars`、`offset`（接着读） |
 | 在一个网页里找一句话 | `web_find` | `url` 或 `file`、`query` |
 | 读本机存好的网页原件（HTML、Markdown、JSON、XML） | `web_extract` | `file`、`url`（原来的网址，用来补全链接） |
+| 按标识符查论文 | `web_paper` | `ids`（DOI、OpenAlex W 编号或 PMID，最多 50 个） |
+| 按关键词搜论文 | `web_papers` | `query`、`year_from`、`year_to`、`open_access`、`type`、`page` |
+| 查引用关系 | `web_citations` | `id`、`direction`（`references` 查它引了谁，`cited_by` 查谁引了它）、`page` |
+| 下载论文 PDF | `web_paper_pdf` | `id` |
+
+查论文的四个工具都要 OpenAlex 密钥。单查论文信息免费，批量每组列表请求约 $0.0001，搜索、引用和 PDF 也可能计费。PDF 作附件交回，用 `pdf_*` 读。有 `no_pdf` 时可以用 `web_fetch` 取提示里的开放获取网址。
 
 `web_search` 按语言用 Parallel、DeepSeek 或千帆；原 Tavily 搜索改名 `web_tavily`。这两个搜索工具和 `web_crawl`、`web_map` 都计费，普通终端调用默认关闭。用你自己的搜索工具找到网址，再用 `web_fetch` 的默认 `via: local` 免费读。
 
 ## 注意
 
 - 结果是正文的 Markdown：表格、链接、代码块都留着，链接是绝对网址；开头写标题、作者、日期、站名。
+- `web_fetch` 默认本机免费。`via: auto` 允许付费后备，有 Tavily 密钥时只试 Tavily；否则依次试有密钥的 Parallel、DeepSeek。也可以用 `via: tavily`、`parallel` 或 `deepseek` 指定一家。
 - 跳到别的网站时不会自己跟：结果里写着新网址，确认是你要的再用新网址调一次。
 - 论文、工作论文页常给 PDF 链接：用 `web_fetch` 取它，原件作附件交回，再用 pdf_* 工具读附件。原件超过大小上限会报 `file_too_large`（不交半截）：告诉用户，请用户在浏览器里下载。
 - 15 分钟内读过的网址不重抓（几次调用之间也算）：接着读（`offset`）、`web_find` 同一页都很快，结果里写着是几分钟前取的；要最新的加 `fresh: true`。

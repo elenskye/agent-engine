@@ -2,13 +2,13 @@
   "name": "web_paper_pdf",
   "title": "取论文全文",
   "description": "取 OpenAlex 存好的开放获取论文 PDF，作附件交回，再用 pdf_* 工具读；一篇约 $0.01。",
-  "details": "id 写 DOI 或 OpenAlex 编号。先免费看 OpenAlex 有没有存这一篇的 PDF（约 7000 万篇开放获取的有），没有就报 no_pdf、不收钱，并给出开放获取的网址（用 web_fetch 读）。PDF 是出版方原版，页码照原件。",
+  "details": "id 写 DOI、OpenAlex 编号或 pmid:…。先免费看论文记录有没有 PDF，有的话按记录中的内容网址下载。没有就报 no_pdf，并给出可用的开放获取网址，用 web_fetch 读。",
   "params": {
     "type": "object",
     "properties": {
       "id": {
         "type": "string",
-        "description": "DOI 或 OpenAlex 编号（W…）"
+        "description": "DOI、OpenAlex 编号（W…）或 pmid:…"
       }
     },
     "required": [
@@ -87,6 +87,12 @@
           },
           "has_pdf": {
             "type": "boolean"
+          },
+          "pmid": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
           }
         },
         "required": [
@@ -115,7 +121,13 @@
     {
       "kind": "no_pdf",
       "message": "OpenAlex 没有存这一篇的 PDF。",
-      "hint": "说明里给了开放获取的网址时用 web_fetch 读；没有就告诉用户这篇没有免费全文。",
+      "hint": "说明里给了开放获取的网址时用 web_fetch 读；没有网址时说明 OpenAlex 没有提供免费全文。",
+      "retry": false
+    },
+    {
+      "kind": "file_too_large",
+      "message": "PDF 超过 50 MB，未交回附件。",
+      "hint": "可以请用户自行下载开放获取 PDF。",
       "retry": false
     }
   ],
@@ -136,12 +148,12 @@
   "examples": [
     {
       "args": {
-        "id": "10.5555/example.2026.001"
+        "id": "10.1038/nature14539"
       },
       "expect": {
         "contains": "PDF",
         "data": {
-          "filename": "W1000000001.pdf"
+          "filename": "W2919115771.pdf"
         }
       }
     }

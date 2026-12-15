@@ -35,7 +35,7 @@ pub(crate) fn search(
         ("x-api-key", client.key.into()),
         body,
         cancel,
-        |_| None,
+        |_, _| None,
         true,
     )?;
     let hits = items(&response["results"])?
@@ -61,4 +61,72 @@ pub(crate) fn search(
         .as_object_mut()
         .and_then(|body| body.remove("usage"));
     Ok((reply, usage))
+}
+
+pub(crate) struct Extract {
+    pub pages: Vec<crate::search_service::Page>,
+    pub errors: Vec<PageError>,
+}
+
+pub(crate) struct PageError {
+    pub url: String,
+    pub kind: &'static str,
+    pub status: Option<u64>,
+}
+
+pub(crate) fn extract(
+    client: &Client<'_>,
+    urls: &[&str],
+    cancel: &Cancel,
+    mut record: impl FnMut(f64, bool),
+) -> Result<Extract, Error> {
+    let response = client.post(
+        "/v1/extract",
+        ("x-api-key", client.key.into()),
+        json!({"urls": urls, "advanced_settings": {"full_content": true}}),
+        cancel,
+        |_, _| None,
+        true,
+    )?;
+    let units: Option<f64> = response["usage"].as_array().and_then(|usage| {
+        usage
+            .iter()
+            .map(|u| u["count"].as_u64().map(|n| n as f64))
+            .sum()
+    });
+    if let Some(units) = units {
+        record(units, false);
+    }
+    let pages: Vec<_> = items(&response["results"])?
+        .filter_map(|page| {
+            Some(crate::search_service::Page {
+                url: text(&page["url"])?.into(),
+                title: text(&page["title"])
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+                content: text(&page["full_content"])?.into(),
+            })
+        })
+        .collect();
+    if units.is_none() {
+        record(pages.len() as f64, true);
+    }
+    let errors = response["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|error| {
+            Some(PageError {
+                url: text(&error["url"])?.into(),
+                kind: match error["error_type"].as_str() {
+                    Some("connect_error") => "connect_error",
+                    Some("timeout" | "timeout_error") => "超时",
+                    Some("http_error") => "http_error",
+                    Some("access_denied" | "blocked" | "forbidden") => "被拒",
+                    _ => "unknown",
+                },
+                status: error["http_status_code"].as_u64(),
+            })
+        })
+        .collect();
+    Ok(Extract { pages, errors })
 }

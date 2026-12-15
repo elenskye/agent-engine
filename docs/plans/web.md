@@ -1,6 +1,6 @@
 # 1.5.0 网页引擎：新搜索和 OpenAlex（设计稿）
 
-> 1.5.0 第 1 期的设计稿。范围是站主的简报（`docs/plans/1.3-1.5.md`「三」），分期在根 `ROADMAP.md`。做完一期，把这里定下的并进 `engines/web/docs/design.md`、`toolkit.md`、`decisions.md` 和 `core/docs/design.md`，全部做完删掉本文件。清单草案在 `docs/plans/web-tools/`（第 2、3 期搬进 `engines/web/tools/`）。**第 2 期（第三、四、五节）已并进**引擎的 `docs/design.md` §11、§15、`toolkit.md`、`decisions.md` 和 `core/docs/design.md`，以那几处为准；下面只为第 3、4 期留着。站主 2026-12-15 看过，定了四处：多家计费走 core 的 `rates`、搜索按语言自动选路可覆盖、OpenAlex 分四个工具、`web_fetch` 有 Tavily 密钥只用 Tavily。
+> 1.5.0 第 1 期的设计稿。范围见 `docs/plans/1.3-1.5.md`「三」，分期见根 `ROADMAP.md`。第 2 期已并进引擎的 `docs/design.md` §11、§15 和 `core/docs/design.md`。**第 3 期已并进**引擎的 `docs/design.md` §7、§16、`toolkit.md`、`decisions.md`，OpenAlex 清单已移到 `engines/web/tools/`。第 4 期收尾后删掉本稿。
 
 ## 〇、一张图
 
@@ -60,7 +60,7 @@
 
 ## 四、`web_search`（新，第 2 期）
 
-清单草案 `docs/plans/web-tools/web_search.json`。
+清单见 `engines/web/tools/web_search.json`。
 
 - **参数**：`query`（必填，最多 200 字，关键词）、`objective`（可选，一句话说要找什么，最多 500 字；交给 Parallel 的 `objective`、DeepSeek 的 `ori_question`）、`max_results`（默认 10，1–20）、`depth`（`fast` 默认 / `basic` / `advanced`，只对 Parallel）、`source`（`auto` 默认 / `parallel` / `deepseek` / `qianfan`）、`recency`（`day` / `week` / `month` / `year`）、`domains`、`exclude_domains`（各最多 20 个）。没有 Tavily 的 `topic: news`：三家都没有这一档，要新闻就写 `recency`。
 - **选路**（`source: auto`）：`query` 里有汉字（CJK 统一汉字，至少两个）且没有日文假名 → 中文；别的 → Parallel。中文先 DeepSeek，DeepSeek 出错（除了参数错）或一条没搜到 → 千帆；千帆也没成就报 DeepSeek 的错、说明里接上千帆的原因。没交 DeepSeek 密钥时中文直接走千帆；两家都没密钥、有 Parallel 的走 Parallel。指定了 `source` 就只走那一家、不换。
@@ -84,30 +84,17 @@
 
 ## 五、`web_tavily`（改名，第 2 期）
 
-今天的 `web_search` 原样改名，参数、结果、计点都不变（草案 `docs/plans/web-tools/web_tavily.json` 只改名字、短名和说明里的提法）。`web_crawl`、`web_map`、`web_fetch` 说明里「先用 web_search 搜到它」照旧（新 `web_search` 也交网址）。
+今天的 `web_search` 原样改名，参数、结果、计点都不变（清单见 `engines/web/tools/web_tavily.json`）。`web_crawl`、`web_map`、`web_fetch` 说明里「先用 web_search 搜到它」照旧（新 `web_search` 也交网址）。
 
 改已有接口：Pomelo 同一轮改（`enginekit.rs` 的测试快照、注释里的 Tavily 提法；柚子自己的 `pomelo_web_search` 不动）；Pith 3.0.0 起网页引擎整个关着，不受影响。开关文件里站主改过的 `web_search` 格子会落到新的 `web_search` 上：今天的文件只有 `other` 开过它（`engine callers`），第 2 期照实写进 `HANDOFF.md`，不自动搬。
 
 ## 六、`web_fetch` 的两个后备（第 3 期）
 
-- `via` 加 `parallel`、`deepseek`；`auto` 先本机（含 Markdown 版、渲染），没成再换付费的后备（站主 2026-12-15 定）：**交了 Tavily 密钥就只用 Tavily**；没交时先 Parallel Extract、再 DeepSeek Fetch（各自要交了密钥）；最后是 App 的后备。今天 Pomelo 交 Tavily，Pith 交 Parallel、DeepSeek。往下换的条件照旧（`docs/design.md` §7）。
-- 报价（`route`）：指定了哪家就报哪家；`auto` 报 context 里第一家后备的价（本机成了不花钱，记 0）。
-- Parallel Extract：`full_content: true`，一次最多 20 个网址（`urls` 最多 10，够）；`errors` 里的网址写进那一节，不收钱。DeepSeek Fetch 一次一个网址，`urls` 时逐个取；404 是「没有正文」，不收钱。
-- 两家交回的都是 Markdown 正文、只有标题，照 Tavily 取页那样处理（没有元数据、不进缓存、`via` 写哪家）。
+已并进 `engines/web/docs/design.md` §7。
 
 ## 七、OpenAlex（第 3 期）
 
-都走 `https://api.openalex.org`，`Authorization: Bearer <keys.openalex>`；没有 Key 报 `auth`（无 Key 每个网络每天只有 $0.10，不值得）。花了多少按回复头 `X-RateLimit-Cost-USD` 记进 `openalex-ledger.jsonl`（单位 `usd`），没有这个头按报价记、标估算。429 带 `reason: daily_budget` → `quota`（「今天 OpenAlex 的 $1 用完了，UTC 零点重置」）；别的 429 → `rate_limited`。
-
-| 工具 | 做什么 | 怎么调 | 报价 |
-| --- | --- | --- | --- |
-| `web_paper` | 按 DOI、OpenAlex 编号（`W…`）、PMID 取一篇或几篇（最多 50）：标题、作者和机构、年、刊、卷期页、DOI、摘要（倒排索引还原成文字）、类型、语言、被引数、参考文献数、开放获取（`oa_url`、有没有缓存 PDF）、主题 | 一篇 `/works/doi:…`；几篇 `/works?filter=doi:a\|b` | 一篇 0，几篇 $0.0001 |
-| `web_papers` | 搜论文：`query`（标题、摘要、全文）、`year_from` / `year_to`、`open_access`、`type`、`sort`（相关度 / 被引多 / 新），`max_results` 默认 10、最多 50，`page` 翻页 | `/works?search=…&filter=…` | 一页 $0.001 |
-| `web_citations` | 一篇的引用关系：`direction: references`（它引了谁）/ `cited_by`（谁引了它），`max_results` 默认 25、最多 100，`page` | `cited_by` 用 `filter=cites:W…`；`references` 用 `filter=cited_by:W…` | 一页 $0.0001（先按 DOI 换编号的那一次免费） |
-| `web_paper_pdf` | 取 OpenAlex 存的全文 PDF，作附件交回（交给 `pdf_*` 读）；没有就报 `no_pdf` 并给 `oa_url` | 先免费的 `HEAD content.openalex.org/works/W….pdf` 看有没有，再取 | 一篇 $0.01 |
-
-- 交回的论文写法统一（`data.works[]`）：`id`、`doi`、`title`、`authors[]`、`year`、`venue`、`volume`、`issue`、`pages`、`abstract`、`type`、`language`、`cited_by`、`references`、`oa_url`、`has_pdf`。给模型的文字一篇一段，带「OpenAlex W…」和 DOI 网址；DOI 网址、`oa_url` 放进「出现过的网址」。
-- Pith 的「文献库联网补全」「脉上论文间引用的线」直接链 Rust 库用这几个函数（`openalex::Client`），不经工具。
+已并进 `engines/web/docs/design.md` §16。
 
 ## 八、默认开关（第 4 期）
 

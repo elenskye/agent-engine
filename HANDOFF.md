@@ -1,38 +1,26 @@
 # HANDOFF
 
-更新于 2026-12-15。发着的是 **1.4.0**（tag `v1.4.0`）；`main` 上在做 **1.5.0**（新搜索和 OpenAlex，跟 Pith 3.4.0），第 1、2 期做完，版本号已改成 1.5.0，**不打 tag**（留给 Pith 3.4.0 的「审核和收尾」）。
+更新于 2026-12-15。发着的是 **1.4.0**（tag `v1.4.0`）。`main` 上的 **1.5.0 第 3 期**已按审查报告修复，工作区改动待复核。工具总数 67，其中网页工具 11 个。
 
-## 这一轮（1.5.0 第 1、2 期）做了什么
+## 这一轮做了什么
 
-- **第 1 期 设计稿和清单**（站主看过）：`docs/plans/web.md`、OpenAlex 四个工具的清单草案 `docs/plans/web-tools/`。实测：Parallel `fast` 认中文（两条中文问题前几条都是原始出处）；DeepSeek 中英文站同一个地址 `api.deepseek.com`，中文站 ¥5 / 千次成功请求。站主定了四处：多家计费走 core 的 `rates`、搜索按语言自动选路可覆盖、OpenAlex 分四个工具、`web_fetch` 有 Tavily 密钥只用 Tavily（没有时 Parallel → DeepSeek）。
-- **第 2 期 改名和新搜索**（工具 62 → 63）：
-  - core：清单顶层加 `rates`（一个工具对几家付费服务），`Handler::routed`（报价时按参数和密钥名选档），`Keys::contains`；`engine list`、用量报告认 `rates` 里的服务。`core/docs/design.md` §1、§2、§9、§14.2。
-  - web：Tavily 的搜索改名 `web_tavily`（参数、计点不变）；新 `web_search`：中文先 DeepSeek、没成或没搜到换千帆，别的走 Parallel（`fast` / `basic` / `advanced`），`source` 能指定；去重、日期统一、各家各一份账本。新文件 `src/{parallel,deepseek,qianfan,search_service}.rs`、`src/tools/search_net.rs`、`tests/search_route.rs`、`tools/web_tavily.json`。文档 `engines/web/docs/design.md` §11、§15、`toolkit.md`、`decisions.md`、`README.md`、`CLAUDE.md`、`skills/engine-web/SKILL.md`。
-  - cli：默认开关加一条「Pomelo 不给新 `web_search`」（Pomelo 用 `web_tavily`）；测试跟着改名。
-  - Pomelo（同一轮改好，提交 `8366c6f`，算进它的 2.1.3）：引擎工具的快照 `real_keys.txt` 重写（`web_search` → `web_tavily`，多了新 `web_search`：快照按开关全开算）、`Cargo.lock` 跟着本机引擎 1.5.0；顺手改了它交接里挂着的 `pub2md` 那条测试（还按旧的 $5 日门槛写，改成 $20）。
-- 实现由 Codex（Sol High）照任务书写，我审、改、跑检查。
+- `web_fetch` 加 Parallel Extract 和 DeepSeek Fetch。Tavily 有密钥时是唯一的付费后备。其余情况下依次试有密钥的 Parallel 和 DeepSeek，最后可交 App。批量保留逐页结果，分别按服务记账。实现和清单在 `engines/web/src/tools/fetch.rs`、`src/{parallel,deepseek,search_service}.rs` 和 `tools/web_fetch.json`。
+- OpenAlex 四个工具支持查论文、搜索、引用和 PDF 附件。`engines/web/src/openalex.rs` 公开同步的 `Client`，工具层在 `src/tools/openalex.rs`，四份草案已移入正式清单。实际费用走 `openalex-ledger.jsonl`。文档见网页引擎设计 §7、§16 和接线说明。
+- 审查修复涵盖报价门槛、多服务费用合计、后备网址和私网检查、取页失败说明、OpenAlex 分页、年份及 PDF 中断计费。改动和逐项测试见 `local/tmp/p3-fix-report.md`。
+- Phase 2 已完成搜索改名和按语言选路，提交为 `c5869d1`。这轮按任务书留在工作区。
 
 ### 自己定了什么
 
-- 新 `web_search` 对 Pomelo 默认关提前到这一期做（原排第 4 期）：Pomelo 只交 Tavily 密钥，不关的话模型看得到却用不了。
-- `max_results` 超过 10 条的 Parallel 加价折进同一档（fast 每条 +1 单位，basic / advanced 每条 +0.2 单位），没有单独的 `result` 档。
-- 千帆没有用量字段：按目录价记、标估算（不知道这一次是否抵了免费次数，宁可多记）。
-- DeepSeek 搜索结果的日期是 UTC，照原样取前 10 位（记进 `docs/design.md` §14）。
-- 搜索一节编为 §15（不插在 §11 后面重编号：别处引用 §12–14）。
-
-### 留给审核看的
-
-- `search_net.rs` 里 DeepSeek 没结果、千帆也没成时交回 DeepSeek 的空结果加原因；千帆要问时不换、照实写。
-- Parallel 的 `usage` 只认 `sku_search`，别的 SKU 按报价估算、取较大值。
-- `rates` 放清单顶层（钉旧 tag 的 App 读新清单不丢工具），`cost` 是默认那一档（Parallel fast）。
+- 跨服务取页仍按服务分别记账。首条用量沿用 `usage`，其余放在 `extra_usage`，调用日志和统计加总费用。OpenAlex 每组列表请求报 $0.0001，单查免费，美元单价固定为 1。
+- Parallel 有计量数据就记账，缺少用量时按成功交回正文的页数估算。OpenAlex 收头后读体失败也保留已收到的费用。外部后备独立解析目标主机，本机抓取的代理设置继续用于本机抓取。
+- PDF 按论文记录判断是否可取，下载用记录里的 OpenAlex 内容网址，沿用网页引擎 50 MB 的硬上限。单篇查询未命中时在结果末尾列出标识符，引用查询缺中心论文时报告 `not_found`。
 
 ## 测试
 
-2026-12-15：
-
-- `./scripts/check.sh core web cli`（沙箱外，带 PDFium）：全部通过。之后改了默认开关和一条测试，`cargo test -p engine-cli --test callers`、`cargo fmt --check`、`cargo clippy -p engine-cli` 过。
-- 真跑（经 release 的 `engine` 1.5.0，临时底里打开开关，花费抄进共用账本）：中文问题走 DeepSeek（$0.00075）、英文走 Parallel fast（$0.001）、指定千帆（估 $0.005）、`web_tavily`（1 点 $0.008），四个都对。第 1 期直接调接口的实测另花约 $0.012。**这一轮合计约 $0.026**（Parallel $0.010、Tavily $0.008、千帆估 $0.005、DeepSeek $0.0023、OpenAlex $0.001），上限 $1。
-- Pomelo `pnpm check`（`ENGINE_BIN=<本仓库>/target/release/engine`）：样式、类型、模拟都过；Rust 831 过、0 失败（第一遍只挂了上面那条旧测试，改后整套重跑）。
+- `cargo test -p engine-web --all-features` 跳过 10 条依赖本机端口的用例后，231 条通过，另有 6 条原本忽略。新增取页和 OpenAlex 用例使用模拟服务。
+- `cargo test -p engine-cli` 跳过沙箱内报 `ocr_failed` 的现有 OCR 用例后，20 条通过。`cargo test -p engine-core` 的 76 条通过。
+- `cargo test --workspace --exclude engine-pdf` 另遇三个 Word 旧格式用例因沙箱限制无法借 `textutil` 生成样本，沙箱外复跑未获执行批准。过滤这些用例及上述端口和 OCR 用例后，工作区 768 条通过。
+- PDF fake 测试编译通过。`cargo clippy --workspace --all-targets -- -D warnings`、网页全特性 Clippy、`cargo fmt --check`、`git diff --check` 通过。完整命令及过滤项见 `local/tmp/p3-fix-report.md`。全量 `./scripts/check.sh` 和真实服务验收留给沙箱外。
 
 ## 已知问题
 
@@ -57,4 +45,4 @@
 
 ## 下一步
 
-- **第 3 期**：`web_fetch` 加 Parallel Extract、DeepSeek Fetch（有 Tavily 密钥只用 Tavily）；OpenAlex 四个工具（清单草案在 `docs/plans/web-tools/`，设计在 `docs/plans/web.md` 第六、七节）。等站主说进下一期。
+- **第 4 期**按 `ROADMAP.md` 调整工具默认开关、实测和发版。等站主审核第 3 期后开始。

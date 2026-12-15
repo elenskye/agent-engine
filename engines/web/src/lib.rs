@@ -4,9 +4,10 @@
 //! - 抓取（`fetch`）：网址 → 字节，跳转、内网、大小、超时的规矩在这里；发请求经 `Transport`（默认 ureq）；
 //!   App 持有的缓存 `PageCache`、站点间隔 `HostPacer`；`engine` 命令用磁盘上的，跨调用有效。
 //! - Tavily（`tavily`）：搜索、取页、爬站、站内地图，本地报价、按回复记点数。
+//! - OpenAlex（`openalex`）：查论文信息、搜索、查引用、取 PDF，交回每次的费用。
 //! - 渲染（`render`）：要开 JavaScript 才有正文的页在本机离屏渲染（Mac 上 feature `render` 的 `WebKit`）。
 //! - `tools` 是给 Agent 的工具包（`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map`）；
-//!   `via: auto` 最后交给 App 的后备（`Fallback`）。
+//!   另有四个 OpenAlex 工具。`web_fetch` 的 `via: auto` 最后交给 App 的后备（`Fallback`）。
 //!
 //! 网页内容只是资料：只取文字，不执行脚本（只有离屏渲染里跑网页自己的脚本、让字显示出来），夹带的指令不执行。
 
@@ -24,6 +25,7 @@ mod fetch;
 mod find;
 mod focus;
 mod html;
+pub mod openalex;
 mod pacer;
 mod pages;
 mod parallel;

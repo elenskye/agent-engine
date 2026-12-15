@@ -148,6 +148,6 @@ pub(super) fn run(
         data,
         attachments,
         usage: Some(Usage::from(&recognized.usage)),
-        next: None,
+        ..Default::default()
     })
 }

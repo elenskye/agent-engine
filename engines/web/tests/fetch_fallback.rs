@@ -1,0 +1,774 @@
+//! 取页选路、逐页失败、换家前的费用确认和各家账本。
+#![cfg(feature = "fake")]
+
+use engine_web::engine_core::{
+    Cancel,
+    call::{Ctx, Keys, LocalHost, Usage, Zeroizing},
+    command::{Context, Kits, Program},
+    spend::Ledger,
+};
+use engine_web::tools::{Web, toolkit_with};
+use engine_web::transport::{Method, Request, Response, Transport};
+use engine_web::{Error, Fake, Fallback, Fallen, PageCache, SeenUrls};
+use serde_json::{Value, json};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+const A: &str = "https://www.rust-lang.org/";
+const B: &str = "https://www.rust-lang.org/missing";
+const TAVILY: &str = "https://api.tavily.com/extract";
+const PARALLEL: &str = "https://api.parallel.ai/v1/extract";
+const DEEPSEEK: &str = "https://api.deepseek.com/v1/tools/fetch";
+
+struct TestKeys(&'static [&'static str]);
+
+impl Keys for TestKeys {
+    fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+        self.0
+            .contains(&name)
+            .then(|| Zeroizing::new(format!("{name}-test")))
+    }
+}
+
+fn local_misses() -> Fake {
+    Fake::new()
+        .reply(Method::Get, A, Response::new(403))
+        .reply(Method::Get, B, Response::new(403))
+}
+
+fn json_reply(status: u16, body: &str) -> Response {
+    Response::with(status, "application/json", body)
+}
+
+fn parallel_error() -> Response {
+    json_reply(
+        200,
+        &json!({
+            "results": [],
+            "errors": [{"url": A, "error_type": "http_error", "http_status_code": 404}],
+            "usage": [],
+        })
+        .to_string(),
+    )
+}
+
+fn deepseek_page() -> Response {
+    json_reply(200, include_str!("fixtures/deepseek-fetch.json"))
+}
+
+fn deepseek_missing() -> Response {
+    json_reply(404, include_str!("fixtures/deepseek-fetch-missing.json"))
+}
+
+fn run(
+    web: Web,
+    keys: TestKeys,
+    args: Value,
+) -> Result<engine_web::engine_core::call::Output, engine_web::engine_core::call::ToolError> {
+    let cancel = Cancel::new();
+    let host = LocalHost::default();
+    toolkit_with(web).call(
+        "web_fetch",
+        &args,
+        &Ctx {
+            keys: &keys,
+            ..host.ctx(&cancel)
+        },
+    )
+}
+
+struct AppFallback(bool);
+
+impl Fallback for AppFallback {
+    fn name(&self) -> &str {
+        "模拟 App"
+    }
+
+    fn fetch(&self, url: &str, _: &Cancel) -> Result<Fallen, Error> {
+        if self.0 {
+            Ok(Fallen {
+                url: url.into(),
+                content_type: Some("text/markdown".into()),
+                body: b"# App\n\nFrom the app.".to_vec(),
+            })
+        } else {
+            Err(Error::Network)
+        }
+    }
+}
+
+#[test]
+fn tavily_key_keeps_the_old_route_even_if_tavily_fails() {
+    let fake = Arc::new(
+        local_misses()
+            .reply(
+                Method::Post,
+                TAVILY,
+                json_reply(
+                    200,
+                    r#"{"results":[],"failed_results":[],"usage":{"credits":0}}"#,
+                ),
+            )
+            .reply(Method::Post, DEEPSEEK, deepseek_page()),
+    );
+    let web = Web {
+        fallback: Some(Arc::new(AppFallback(true))),
+        ..Web::new(fake.clone())
+    };
+    let out = run(
+        web,
+        TestKeys(&["tavily", "parallel", "deepseek"]),
+        json!({"url": A, "via": "auto"}),
+    )
+    .unwrap();
+    assert_eq!(out.data["via"], "app");
+    assert!(
+        out.data["fallback_from"]
+            .as_str()
+            .unwrap()
+            .contains("Tavily 也没取到")
+    );
+    assert_eq!(
+        fake.requests()
+            .iter()
+            .filter(|r| r.method == Method::Post)
+            .map(|r| r.url.as_str())
+            .collect::<Vec<_>>(),
+        [TAVILY]
+    );
+}
+
+#[test]
+fn uses_parallel_to_extract_markdown_after_the_local_attempt() {
+    let fake = Arc::new(local_misses().reply(
+        Method::Post,
+        PARALLEL,
+        json_reply(200, include_str!("fixtures/parallel-extract.json")),
+    ));
+    let out = run(
+        Web::new(fake.clone()),
+        TestKeys(&["parallel", "deepseek"]),
+        json!({"url": A, "via": "auto"}),
+    )
+    .unwrap();
+    assert_eq!(out.data["via"], "parallel");
+    assert_eq!(out.data["fallback_from"], "网站回了 HTTP 403。");
+    assert_eq!(out.data["title"], "Rust Programming Language");
+    assert_eq!(out.usage.unwrap().usd, 0.001);
+    let requests = fake.requests();
+    let request = requests.iter().find(|r| r.url == PARALLEL).unwrap();
+    assert_eq!(request.header("x-api-key"), Some("parallel-test"));
+    assert_eq!(
+        request.json(),
+        json!({"urls": [A], "advanced_settings": {"full_content": true}})
+    );
+    assert!(!requests.iter().any(|r| r.url == DEEPSEEK));
+}
+
+#[test]
+fn parallel_errors_fall_through_to_deepseek_but_explicit_parallel_stops() {
+    for response in [Response::new(401), parallel_error()] {
+        let fake = Arc::new(
+            local_misses()
+                .reply(Method::Post, PARALLEL, response)
+                .reply(Method::Post, DEEPSEEK, deepseek_page()),
+        );
+        let keys = || TestKeys(&["parallel", "deepseek"]);
+        let explicit = run(
+            Web::new(fake.clone()),
+            keys(),
+            json!({"url": A, "via": "parallel"}),
+        )
+        .unwrap_err();
+        assert!(matches!(explicit.kind.as_str(), "auth" | "no_article"));
+        assert!(
+            !fake
+                .requests()
+                .iter()
+                .any(|r| r.url == A || r.url == DEEPSEEK)
+        );
+        let out = run(
+            Web::new(fake.clone()),
+            keys(),
+            json!({"url": A, "via": "auto"}),
+        )
+        .unwrap();
+        assert_eq!(out.data["via"], "deepseek");
+        assert_eq!(out.data["fallback_from"], "网站回了 HTTP 403。");
+        assert_eq!(out.usage.unwrap().usd, 0.00075);
+        let requests = fake.requests();
+        let request = requests.iter().find(|r| r.url == DEEPSEEK).unwrap();
+        assert_eq!(
+            request.header("authorization"),
+            Some("Bearer deepseek-test")
+        );
+        assert_eq!(request.json(), json!({"url": A}));
+    }
+}
+
+#[test]
+fn deepseek_404_goes_to_app_and_all_failures_keep_the_local_error() {
+    let fake = Arc::new(
+        local_misses()
+            .reply(Method::Post, PARALLEL, parallel_error())
+            .reply(Method::Post, DEEPSEEK, deepseek_missing()),
+    );
+    for success in [true, false] {
+        let web = Web {
+            fallback: Some(Arc::new(AppFallback(success))),
+            ..Web::new(fake.clone())
+        };
+        let result = run(
+            web,
+            TestKeys(&["parallel", "deepseek"]),
+            json!({"url": A, "via": "auto"}),
+        );
+        let why = if success {
+            let out = result.unwrap();
+            assert_eq!(out.data["via"], "app");
+            out.data["fallback_from"].as_str().unwrap().to_owned()
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, "http_status");
+            assert!(error.message.contains("模拟 App"));
+            error.message
+        };
+        assert!(why.starts_with("网站回了 HTTP 403。"));
+        assert!(why.contains("Parallel 也没取到") && why.contains("http_error，HTTP 404"));
+        assert!(why.contains("DeepSeek 也没取到"));
+    }
+}
+
+#[test]
+fn quotes_follow_keys_and_a_second_service_needs_its_own_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(local_misses().reply(Method::Post, PARALLEL, parallel_error()));
+    let web = Web {
+        ledger: Ledger::At(dir.path().into()),
+        ..Web::new(fake.clone())
+    };
+    web.book_for("deepseek")
+        .record_usage(
+            "模拟",
+            &Usage {
+                service: "deepseek".into(),
+                unit: "request".into(),
+                units: 1.0,
+                usd: 20.0,
+                estimated: false,
+            },
+        )
+        .unwrap();
+    let kit = toolkit_with(web);
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    for (names, via, service, units) in [
+        (
+            &["tavily", "parallel", "deepseek"][..],
+            "auto",
+            "tavily",
+            1.0,
+        ),
+        (&["parallel", "deepseek"], "auto", "parallel", 2.0),
+        (&["deepseek"], "auto", "deepseek", 2.0),
+        (&[][..], "auto", "tavily", 0.0),
+        (&["parallel"], "local", "tavily", 0.0),
+        (&["tavily"], "parallel", "parallel", 2.0),
+        (&[][..], "deepseek", "deepseek", 2.0),
+    ] {
+        let ctx = Ctx {
+            keys: &TestKeys(names),
+            ..host.ctx(&cancel)
+        };
+        let prepared = kit
+            .prepare("web_fetch", &json!({"urls": [A, B], "via": via}), &ctx)
+            .unwrap();
+        let quote = prepared.quote().unwrap();
+        assert_eq!((&*quote.service, quote.units), (service, units));
+        assert_eq!(prepared.needs_confirm(), service == "deepseek");
+    }
+    let ctx = Ctx {
+        keys: &TestKeys(&["parallel", "deepseek"]),
+        ..host.ctx(&cancel)
+    };
+    let err = kit
+        .call("web_fetch", &json!({"url": A, "via": "auto"}), &ctx)
+        .unwrap_err();
+    assert!(err.message.contains("改用 DeepSeek 需先确认费用"));
+    assert!(!fake.requests().iter().any(|r| r.url == DEEPSEEK));
+}
+
+// 仍用模拟回复，允许向测试的临时账本记账；可在第一笔 DeepSeek 请求完成时取消。
+struct Metered(Fake, bool);
+
+impl Transport for Metered {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, Error> {
+        self.0.resolve(host, port)
+    }
+
+    fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error> {
+        let response = self.0.send(req, cancel)?;
+        if self.1 && req.url == DEEPSEEK {
+            cancel.cancel();
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn batches_parallel_keeps_partial_results_and_accounts_for_each_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    for (via, expected_ok, deepseek_requests) in [("parallel", 1, 0), ("auto", 2, 1)] {
+        let fake = Metered(
+            local_misses()
+                .reply(
+                    Method::Post,
+                    PARALLEL,
+                    json_reply(200, include_str!("fixtures/parallel-extract.json")),
+                )
+                .reply(Method::Post, DEEPSEEK, deepseek_page()),
+            false,
+        );
+        let transport = Arc::new(fake);
+        let web = Web {
+            ledger: Ledger::At(dir.path().join(via)),
+            ..Web::new(transport.clone())
+        };
+        let (parallel, deepseek) = (web.book_for("parallel"), web.book_for("deepseek"));
+        let out = run(
+            web,
+            TestKeys(&["parallel", "deepseek"]),
+            json!({"urls": [A, B], "via": via}),
+        )
+        .unwrap();
+        assert_eq!(out.data["ok"], expected_ok);
+        assert_eq!(out.data["results"][0]["via"], "parallel");
+        if via == "parallel" {
+            assert_eq!(out.data["results"][1]["ok"], false);
+            assert!(
+                out.data["results"][1]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unknown，HTTP 404")
+            );
+        } else {
+            assert_eq!(out.data["results"][1]["via"], "deepseek");
+            assert_eq!(out.extra_usage.len(), 1);
+            assert_eq!(
+                (&*out.extra_usage[0].service, out.extra_usage[0].usd),
+                ("deepseek", 0.00075)
+            );
+        }
+        assert_eq!(out.usage.unwrap().usd, 0.001);
+        let entries = parallel.entries(UNIX_EPOCH);
+        assert_eq!(
+            (entries.len(), entries[0].units, entries[0].usd),
+            (1, 1.0, 0.001)
+        );
+        assert_eq!(deepseek.entries(UNIX_EPOCH).len(), deepseek_requests);
+        if deepseek_requests == 1 {
+            assert_eq!(deepseek.entries(UNIX_EPOCH)[0].usd, 0.00075);
+        }
+        let requests = transport.0.requests();
+        let extract: Vec<_> = requests.iter().filter(|r| r.url == PARALLEL).collect();
+        assert_eq!(extract.len(), 1);
+        assert_eq!(extract[0].json()["urls"], json!([A, B]));
+        assert_eq!(
+            requests.iter().filter(|r| r.url == DEEPSEEK).count(),
+            deepseek_requests
+        );
+    }
+}
+
+#[test]
+fn cli_ignores_blank_tavily_and_totals_both_services_on_success_and_error() {
+    for cancelled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = Arc::new(Metered(
+            local_misses()
+                .reply(
+                    Method::Post,
+                    PARALLEL,
+                    json_reply(200, include_str!("fixtures/parallel-extract.json")),
+                )
+                .reply(Method::Post, DEEPSEEK, deepseek_page()),
+            cancelled,
+        ));
+        let kits = |context: &Context| -> Result<Kits<'_>, String> {
+            let web = Web {
+                app: context.app().into(),
+                ledger: context.ledger(),
+                ..Web::new(transport.clone())
+            };
+            let kit = toolkit_with(web);
+            let overrides = context.overrides_for(kit.manifest());
+            Ok(vec![Box::new(kit.with_overrides(&overrides).unwrap())])
+        };
+        let program = Program {
+            version: engine_web::VERSION,
+            features: json!({}),
+            kits: &kits,
+            rules: Some(&[]),
+        };
+        let invoke = |args: &[&str], confirmed: bool, expected_code| {
+            let mut context = json!({
+                "caller":"pith", "ledger":dir.path(),
+                "keys":{"tavily":"  \t\n", "parallel":"parallel-test", "deepseek":"deepseek-test"},
+            });
+            if confirmed {
+                context["overrides"] = json!({"web_fetch":{"confirm":{"kind":"always"}}});
+            }
+            let input = context.to_string();
+            let args: Vec<_> = args
+                .iter()
+                .copied()
+                .chain(["--json", "--context", "-"])
+                .map(Into::into)
+                .collect();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = engine_web::engine_core::command::run(
+                &program,
+                &args,
+                &mut input.as_bytes(),
+                &mut out,
+                &mut err,
+                &Cancel::new(),
+            );
+            assert_eq!(code, expected_code, "{}", String::from_utf8_lossy(&err));
+            serde_json::from_slice::<Value>(&out).unwrap()
+        };
+        let args = json!({"urls":[A,B], "via":"auto"}).to_string();
+        let invocation = ["call", "web_fetch", &args];
+        let reply = invoke(&invocation, false, if cancelled { 1 } else { 0 });
+        let result = if cancelled {
+            assert_eq!(reply["error"]["kind"], "cancelled");
+            &reply["error"]
+        } else {
+            &reply
+        };
+        assert_eq!(result["usage"]["service"], "parallel");
+        assert_eq!(result["extra_usage"][0]["service"], "deepseek");
+
+        let report = invoke(&["usage"], false, 0);
+        for counts in [
+            &report["tools"]["web_fetch"]["total"]["last_24h"],
+            &report["tools"]["web_fetch"]["callers"]["pith"]["last_24h"],
+            &report["callers"]["pith"]["last_24h"],
+        ] {
+            assert_eq!(counts["calls"], 1);
+            assert_eq!(counts["errors"], u64::from(cancelled));
+            assert!((counts["usd"].as_f64().unwrap() - 0.00175).abs() < 1e-12);
+        }
+        let ledger = Ledger::At(dir.path().into());
+        for (service, usd) in [("parallel", 0.001), ("deepseek", 0.00075)] {
+            let entries = ledger.book("web", service).entries(UNIX_EPOCH);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].usd, usd);
+        }
+        let logs: Vec<_> = std::fs::read_dir(dir.path().join("engine/calls"))
+            .unwrap()
+            .collect();
+        assert_eq!(logs.len(), 1);
+        let log = std::fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
+        let row: Value = serde_json::from_str(&log).unwrap();
+        assert!((row["usd"].as_f64().unwrap() - 0.00175).abs() < 1e-12);
+        let before = transport.0.requests();
+        let posts: Vec<_> = before
+            .iter()
+            .filter(|r| r.method == Method::Post)
+            .map(|r| r.url.as_str())
+            .collect();
+        assert_eq!(posts, [PARALLEL, DEEPSEEK]);
+        let quote = invoke(&invocation, true, 3);
+        assert_eq!(quote["quote"]["service"], "parallel");
+        assert_eq!(quote["quote"]["usd"], 0.002);
+        assert_eq!(transport.0.requests().len(), before.len());
+    }
+}
+
+#[test]
+fn fallback_requests_strip_fragments_and_keep_the_requested_url_for_display() {
+    let raw = format!("{A}#local-fragment");
+    let seen = Arc::new(SeenUrls::new());
+    seen.add(A);
+    for (via, service, endpoint, response) in [
+        ("parallel", "parallel", PARALLEL, json_reply(200, include_str!("fixtures/parallel-extract.json"))),
+        ("auto", "parallel", PARALLEL, json_reply(200, include_str!("fixtures/parallel-extract.json"))),
+        ("deepseek", "deepseek", DEEPSEEK, deepseek_page()),
+        ("auto", "deepseek", DEEPSEEK, deepseek_page()),
+        ("tavily", "tavily", TAVILY, json_reply(200, &json!({"results":[{"url":A,"raw_content":"# Tavily\nReturned content"}],"usage":{"credits":1}}).to_string())),
+    ] {
+        let fake = Arc::new(local_misses()
+            .reply(Method::Get, &raw, Response::new(403))
+            .reply(Method::Post, endpoint, response));
+        let names = match service {
+            "parallel" => TestKeys(&["parallel"]),
+            "deepseek" => TestKeys(&["deepseek"]),
+            _ => TestKeys(&["tavily"]),
+        };
+        let web = Web { seen: Some(seen.clone()), ..Web::new(fake.clone()) };
+        let out = run(web, names, json!({"url":raw,"via":via})).unwrap();
+        assert_eq!(out.data["via"], service);
+        assert_eq!(out.data["url"], raw);
+        assert!(out.text.contains(&raw));
+        let requests = fake.requests();
+        let body = requests.iter().find(|r| r.url == endpoint).unwrap().json();
+        if service == "deepseek" {
+            assert_eq!(body["url"], A);
+        } else {
+            assert_eq!(body["urls"], json!([A]));
+        }
+    }
+
+    struct Capture(Mutex<Vec<String>>);
+    impl Fallback for Capture {
+        fn name(&self) -> &str {
+            "App"
+        }
+        fn fetch(&self, url: &str, cancel: &Cancel) -> Result<Fallen, Error> {
+            self.0.lock().unwrap().push(url.into());
+            AppFallback(true).fetch(url, cancel)
+        }
+    }
+    let capture = Arc::new(Capture(Mutex::new(Vec::new())));
+    let web = Web {
+        seen: Some(seen),
+        fallback: Some(capture.clone()),
+        ..Web::new(Arc::new(local_misses().reply(
+            Method::Get,
+            &raw,
+            Response::new(403),
+        )))
+    };
+    let out = run(web, TestKeys(&[]), json!({"url":raw,"via":"auto"})).unwrap();
+    assert_eq!(&*capture.0.lock().unwrap(), &[A]);
+    assert_eq!(out.data["url"], raw);
+    assert!(out.text.contains(&raw));
+}
+
+#[test]
+fn cached_robots_do_not_skip_the_current_private_address_check() {
+    let url = "https://changing.example/page";
+    let robots = "https://changing.example/robots.txt";
+    for status in [404, 429] {
+        let fake = Arc::new(
+            Fake::new()
+                .host("changing.example", "10.0.0.2")
+                .reply(Method::Get, robots, Response::new(status))
+                .reply(Method::Get, url, Response::new(403)),
+        );
+        let mut web = Web::new(fake.clone());
+        web.fetch.cache = Some(Arc::new(PageCache::default()));
+        web.fetch.allow_private = true;
+        let err = run(web.clone(), TestKeys(&[]), json!({"url":url})).unwrap_err();
+        assert_eq!(
+            err.kind,
+            if status == 404 {
+                "http_status"
+            } else {
+                "robots_disallowed"
+            }
+        );
+        web.fetch.allow_private = false;
+        web.fetch.proxy = Some("http://proxy.example:8080".into());
+        for via in ["auto", "tavily", "parallel", "deepseek"] {
+            let error = run(
+                web.clone(),
+                TestKeys(&["tavily", "parallel", "deepseek"]),
+                json!({"url":url,"via":via}),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, "private_address", "{via}");
+        }
+        let host = LocalHost::default();
+        let cancel = Cancel::new();
+        let error = toolkit_with(web)
+            .call(
+                "web_crawl",
+                &json!({"url": url}),
+                &Ctx {
+                    keys: &TestKeys(&["tavily"]),
+                    ..host.ctx(&cancel)
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, "private_address");
+        let requests = fake.requests();
+        assert!(requests.iter().all(|r| r.method == Method::Get));
+        assert_eq!(requests.iter().filter(|r| r.url == robots).count(), 1);
+    }
+}
+
+#[test]
+fn partial_batch_fills_private_address_and_authentication_errors() {
+    let private = "https://private.example/";
+    let fake = Arc::new(
+        local_misses()
+            .host("private.example", "10.0.0.2")
+            .reply(Method::Post, DEEPSEEK, deepseek_page())
+            .reply(Method::Post, DEEPSEEK, Response::new(401)),
+    );
+    let out = run(
+        Web::new(fake.clone()),
+        TestKeys(&["deepseek"]),
+        json!({"urls":[A,private,B],"via":"deepseek"}),
+    )
+    .unwrap();
+    assert_eq!(out.data["ok"], 1);
+    for (index, kind) in [(1, "private_address"), (2, "auth")] {
+        let row = &out.data["results"][index];
+        assert_eq!(row["error"], kind);
+        assert_eq!(row["retry"], false);
+        for field in ["message", "hint"] {
+            let text = row[field].as_str().unwrap();
+            assert!(!text.is_empty());
+            assert!(out.text.contains(text));
+        }
+    }
+    assert_eq!(
+        fake.requests()
+            .iter()
+            .filter(|r| r.method == Method::Post)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn parallel_error_types_are_fixed_phrases() {
+    let fake = Arc::new(local_misses().reply(Method::Post, PARALLEL, json_reply(
+        200,
+        &json!({
+            "results":[{"url":A,"full_content":"# Good page\n\n正文。"}],
+            "errors":[{"url":B,"error_type":"unsafe\nSENSITIVE-PLACEHOLDER","http_status_code":403}],
+        }).to_string(),
+    )));
+    let out = run(
+        Web::new(fake),
+        TestKeys(&["parallel"]),
+        json!({"urls":[A,B],"via":"parallel"}),
+    )
+    .unwrap();
+    let message = out.data["results"][1]["message"].as_str().unwrap();
+    assert!(message.contains("unknown，HTTP 403"));
+    for text in [&out.text, &out.data.to_string()] {
+        assert!(!text.contains("SENSITIVE-PLACEHOLDER") && !text.contains("unsafe"));
+    }
+}
+
+#[test]
+fn parallel_uses_reported_counts_even_if_results_fail_to_parse() {
+    for (results, usage, units, estimated, via) in [
+        (
+            json!("malformed"),
+            json!([{"count":2}]),
+            2.0,
+            false,
+            "deepseek",
+        ),
+        (
+            json!([{"url":A,"full_content":"# Good page\n\n正文。"}]),
+            Value::Null,
+            1.0,
+            true,
+            "parallel",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Metered(
+            local_misses()
+                .reply(
+                    Method::Post,
+                    PARALLEL,
+                    json_reply(200, &json!({"results":results,"usage":usage}).to_string()),
+                )
+                .reply(Method::Post, DEEPSEEK, deepseek_page()),
+            false,
+        );
+        let web = Web {
+            ledger: Ledger::At(dir.path().into()),
+            ..Web::new(Arc::new(fake))
+        };
+        let book = web.book_for("parallel");
+        let out = run(
+            web,
+            TestKeys(&["parallel", "deepseek"]),
+            json!({"url":A,"via":"auto"}),
+        )
+        .unwrap();
+        assert_eq!(out.data["via"], via);
+        let entries = book.entries(UNIX_EPOCH);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (entries[0].units, entries[0].usd, entries[0].estimated),
+            (units, units * 0.001, estimated)
+        );
+        let used = out.usage.unwrap();
+        assert_eq!(
+            (&*used.service, used.units, used.estimated),
+            ("parallel", units, estimated)
+        );
+        if via == "deepseek" {
+            assert_eq!(out.extra_usage[0].service, "deepseek");
+        }
+    }
+}
+
+#[test]
+fn explicit_services_obey_seen_urls_and_robots() {
+    let fake = Arc::new(local_misses().page(
+        "https://www.rust-lang.org/robots.txt",
+        "text/plain",
+        "User-agent: *\nDisallow: /missing\n",
+    ));
+    let web = Web {
+        seen: Some(Arc::new(SeenUrls::new())),
+        ..Web::new(fake.clone())
+    };
+    let err = run(
+        web.clone(),
+        TestKeys(&["parallel"]),
+        json!({"url": A, "via": "parallel"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "url_not_seen");
+    web.seen.as_ref().unwrap().add(B);
+    let err = run(
+        web,
+        TestKeys(&["deepseek"]),
+        json!({"url": B, "via": "deepseek"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "robots_disallowed");
+    assert!(fake.requests().iter().all(|r| r.method != Method::Post));
+}
+
+#[test]
+fn cancellation_stops_deepseek_between_urls_and_keeps_completed_usage() {
+    let fake = Arc::new(Metered(
+        local_misses().reply(Method::Post, DEEPSEEK, deepseek_page()),
+        true,
+    ));
+    let web = Web {
+        ledger: Ledger::Off,
+        ..Web::new(fake.clone())
+    };
+    let err = run(
+        web,
+        TestKeys(&["deepseek"]),
+        json!({"urls": [A, B], "via": "deepseek"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "cancelled");
+    assert_eq!(err.usage.unwrap().units, 1.0);
+    assert_eq!(
+        fake.0
+            .requests()
+            .iter()
+            .filter(|r| r.url == DEEPSEEK)
+            .count(),
+        1
+    );
+}

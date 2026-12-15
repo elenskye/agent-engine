@@ -163,8 +163,8 @@ impl<S> Toolkit<S> {
                 usd_per_unit,
             } => {
                 let (service, unit, units, rate) = if let Some(route) = handler.route {
-                    let selected =
-                        route(&self.state, &args, ctx).map_err(|error| fill(spec, error))?;
+                    let selected = route(&self.state, &args, ctx)
+                        .map_err(|error| error.with_defaults(spec))?;
                     let rate = if selected.service == *service && selected.unit == *unit {
                         *usd_per_unit
                     } else {
@@ -185,7 +185,7 @@ impl<S> Toolkit<S> {
                 } else {
                     let count = handler.quote.expect("计费工具需要报价函数");
                     let units = count(&self.state, &args, ctx.files, ctx.cancel)
-                        .map_err(|error| fill(spec, error))?;
+                        .map_err(|error| error.with_defaults(spec))?;
                     (service.clone(), unit.clone(), units, *usd_per_unit)
                 };
                 let price = ctx.prices.get(&service, &unit).unwrap_or(rate);
@@ -247,11 +247,12 @@ impl<S> Toolkit<S> {
         let spec = self.spec(&prepared.tool)?;
         let run = self.handlers[&prepared.tool].run;
         let mut output = run(&self.state, &prepared.args, ctx, prepared.quote.as_ref())
-            .map_err(|error| fill(spec, error))?;
+            .map_err(|error| error.with_defaults(spec))?;
         if let Err(detail) = schema::validate(&spec.result_schema, &mut output.data, "结果", false)
         {
             let mut error = ToolError::new("internal", "工具结果不符合清单。", detail, false);
             error.usage = output.usage.map(Box::new);
+            error.extra_usage = output.extra_usage;
             return Err(error);
         }
         Ok(output)
@@ -376,30 +377,6 @@ fn unmet(expect: &Expect, result: Result<Output, ToolError>) -> Option<String> {
             })
         }
     }
-}
-
-/// 只给了种类的错误，照工具清单或通用种类补上说明、建议和能否重试。
-fn fill(spec: &ToolSpec, mut error: ToolError) -> ToolError {
-    if !error.message.is_empty() {
-        return error;
-    }
-    let (message, hint, retry) = spec
-        .errors
-        .iter()
-        .find(|declared| declared.kind == error.kind)
-        .map(|declared| {
-            (
-                declared.message.as_str(),
-                declared.hint.as_str(),
-                declared.retry,
-            )
-        })
-        .or_else(|| common(&error.kind))
-        .unwrap_or_else(|| common("internal").unwrap());
-    error.message = message.into();
-    error.hint = hint.into();
-    error.retry = retry;
-    error
 }
 
 fn common(kind: &str) -> Option<(&'static str, &'static str, bool)> {
@@ -550,6 +527,7 @@ pub struct Output {
     pub data: Value,
     pub attachments: Vec<Attachment>,
     pub usage: Option<Usage>,
+    pub extra_usage: Vec<Usage>,
     pub next: Option<Value>,
 }
 
@@ -566,7 +544,7 @@ pub enum AttachmentContent {
     TempFile(NamedTempFile),
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct ToolError {
     pub kind: String,
     pub message: String,
@@ -574,6 +552,8 @@ pub struct ToolError {
     pub retry: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Box<Usage>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_usage: Vec<Usage>,
 }
 
 impl ToolError {
@@ -588,7 +568,7 @@ impl ToolError {
             message: message.into(),
             hint: hint.into(),
             retry,
-            usage: None,
+            ..Default::default()
         }
     }
 
@@ -600,6 +580,34 @@ impl ToolError {
     /// 附上这次已经产生的用量（请求发出后失败也要记）。
     pub fn with_usage(mut self, usage: Option<Usage>) -> Self {
         self.usage = usage.map(Box::new);
+        self
+    }
+
+    /// 照工具清单或通用种类补齐说明和建议。只给种类时同时补上能否重试。
+    pub fn with_defaults(mut self, spec: &ToolSpec) -> Self {
+        if !self.message.is_empty() && !self.hint.is_empty() {
+            return self;
+        }
+        let (message, hint, retry) = spec
+            .errors
+            .iter()
+            .find(|declared| declared.kind == self.kind)
+            .map(|declared| {
+                (
+                    declared.message.as_str(),
+                    declared.hint.as_str(),
+                    declared.retry,
+                )
+            })
+            .or_else(|| common(&self.kind))
+            .unwrap_or_else(|| common("internal").unwrap());
+        if self.message.is_empty() {
+            self.message = message.into();
+            self.retry = retry;
+        }
+        if self.hint.is_empty() {
+            self.hint = hint.into();
+        }
         self
     }
 

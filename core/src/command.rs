@@ -344,13 +344,25 @@ pub fn run(
             };
             if program.rules.is_some() {
                 let (outcome, usd) = match &reply {
-                    Reply::Done { output, .. } => {
-                        ("ok", output.usage.as_ref().map_or(0.0, |u| u.usd))
-                    }
+                    Reply::Done { output, .. } => (
+                        "ok",
+                        output
+                            .usage
+                            .iter()
+                            .chain(&output.extra_usage)
+                            .map(|u| u.usd)
+                            .sum(),
+                    ),
                     Reply::Quote { .. } => ("quote", 0.0),
                     Reply::Error(error) => (
                         error.kind.as_str(),
-                        error.usage.as_ref().map_or(0.0, |u| u.usd),
+                        error
+                            .usage
+                            .as_deref()
+                            .into_iter()
+                            .chain(&error.extra_usage)
+                            .map(|u| u.usd)
+                            .sum(),
                     ),
                 };
                 let now = SystemTime::now();
@@ -631,13 +643,14 @@ fn call(
         match write_attachments(&output.attachments, options.out) {
             Ok(saved) => saved,
             Err(_) => {
-                let error = ToolError::new(
+                let mut error = ToolError::new(
                     "file",
                     "附件写不出去。",
                     "检查附件文件夹（--out 或 context 的 out）能不能写、有没有同名文件。",
                     false,
                 )
-                .with_usage(output.usage.clone());
+                .with_usage(output.usage);
+                error.extra_usage = output.extra_usage;
                 return (1, Reply::Error(error));
             }
         }
@@ -683,6 +696,9 @@ fn reply_json(reply: &Reply) -> Value {
             let mut value = json!({
                 "text": output.text, "data": output.data, "usage": output.usage, "next": output.next,
             });
+            if !output.extra_usage.is_empty() {
+                value["extra_usage"] = json!(output.extra_usage);
+            }
             if !attachments.is_empty() {
                 value["attachments"] = json!(attachments);
             }
@@ -778,7 +794,12 @@ impl Host {
         });
         Self {
             yes,
-            keys: context.keys.clone(),
+            keys: context
+                .keys
+                .iter()
+                .filter(|(_, value)| !value.trim().is_empty())
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
             read,
             names: context.names.clone(),
         }

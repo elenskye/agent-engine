@@ -9,6 +9,7 @@
 
 mod extract;
 mod fetch;
+mod openalex;
 mod search;
 mod search_net;
 
@@ -26,10 +27,14 @@ use std::time::Duration;
 const MANIFEST: &[&str] = &[
     include_str!("../../tools/web_extract.json"),
     include_str!("../../tools/web_find.json"),
-    include_str!("../../tools/web_fetch.json"),
+    fetch::MANIFEST,
     include_str!("../../tools/web_tavily.json"),
     include_str!("../../tools/web_crawl.json"),
     include_str!("../../tools/web_map.json"),
+    include_str!("../../tools/web_paper.json"),
+    include_str!("../../tools/web_papers.json"),
+    include_str!("../../tools/web_citations.json"),
+    include_str!("../../tools/web_paper_pdf.json"),
 ];
 
 /// 工具包的设置：App 交进来，所有工具共用。
@@ -41,7 +46,7 @@ pub struct Web {
     pub transport: Arc<dyn Transport>,
     /// Tavily 的网址，默认 [`crate::tavily::BASE`]。
     pub tavily_base: String,
-    /// 搜索服务的网址，默认为 Parallel、DeepSeek、千帆的官方端点所在主机。
+    /// 搜索和取页服务的网址，默认为 Parallel、DeepSeek、千帆的官方端点所在主机。
     pub parallel_base: String,
     pub deepseek_base: String,
     pub qianfan_base: String,
@@ -53,11 +58,11 @@ pub struct Web {
     /// 对话里出现过的网址（`docs/design.md` §3）：App 一个对话一份；给了就只取里面的（`url_not_seen`），
     /// 工具交回的网址自动放进去。不给就不查。
     pub seen: Option<Arc<SeenUrls>>,
-    /// App 的后备（`docs/design.md` §7）：`web_fetch` 的 `via: auto` 本机（含渲染）、Tavily 都没取到时
+    /// App 的后备（`docs/design.md` §7）：`web_fetch` 的 `via: auto` 本机（含渲染）和付费服务都没取到时
     /// 交给它（Pith 交 Claude 的 `web_fetch`）。不给就没有这一步。
     pub fallback: Option<Arc<dyn Fallback>>,
     /// App 自己存网页时打开（Pith）：`web_fetch` 取到一页时，`data.article` 另带整篇的正文（每段的编号、小标题路径、
-    /// 段号、页、种类、字，图、文献信息），附件里带原件（本机抓到的字节；Tavily 取页、后备交回的是它们给的正文）。
+    /// 段号、页、种类、字，图、文献信息），附件里带原件（本机抓到的字节；付费服务、App 后备交回的是它们给的正文）。
     /// 给模型的文字不变。默认关；几个网址一起取（`urls`）时不带。
     pub app_article: bool,
 }
@@ -165,7 +170,7 @@ pub fn toolkit_with(web: Web) -> Toolkit<Web> {
         [
             ("web_extract", Handler::new(run_extract)),
             ("web_find", Handler::new(run_find)),
-            ("web_fetch", Handler::metered(run_fetch, fetch::quote)),
+            ("web_fetch", Handler::routed(run_fetch, fetch::route)),
             (
                 "web_tavily",
                 Handler::metered(run_tavily, search::quote_tavily),
@@ -176,6 +181,22 @@ pub fn toolkit_with(web: Web) -> Toolkit<Web> {
                 Handler::metered(run_crawl, search::quote_crawl),
             ),
             ("web_map", Handler::metered(run_map, search::quote_map)),
+            (
+                "web_paper",
+                Handler::routed(openalex::web_paper, openalex::quote_paper),
+            ),
+            (
+                "web_papers",
+                Handler::routed(openalex::web_papers, openalex::quote_search),
+            ),
+            (
+                "web_citations",
+                Handler::routed(openalex::web_citations, openalex::quote_citations),
+            ),
+            (
+                "web_paper_pdf",
+                Handler::routed(openalex::web_paper_pdf, openalex::quote_pdf),
+            ),
         ],
     )
     .expect("清单和实现一一对应")
@@ -314,15 +335,30 @@ fn fetch_opts(web: &Web, args: &Value) -> FetchOptions {
     opts
 }
 
-/// 交给 Tavily 的网址（`via: tavily`、`web_crawl`、`web_map`）也照名单、robots.txt 查；robots.txt 暂时取不到
-/// （本机连不上这个网站常是这样）不挡，让 Tavily 去取。
-fn tavily_check(web: &Web, url: &str, ctx: &Ctx<'_>) -> Result<(), ToolError> {
-    let opts = fetch_opts(web, &Value::Null);
-    let url = crate::check_url(url).map_err(tool_error)?;
-    match crate::fetch::check_for_model(&url, &opts, web.transport.as_ref(), ctx.cancel) {
-        Ok(()) | Err(Error::RobotsUnreachable { .. }) => Ok(()),
+/// 付费服务也照名单、内网和 robots.txt 的规矩查。robots.txt 暂时取不到时可以改交付费服务。
+fn remote_check(
+    web: &Web,
+    url: &url::Url,
+    opts: &FetchOptions,
+    ctx: &Ctx<'_>,
+) -> Result<(), ToolError> {
+    match crate::fetch::check_for_model(url, opts, web.transport.as_ref(), ctx.cancel) {
+        Ok(()) | Err(Error::RobotsUnreachable { .. }) => remote_host_check(web, url, opts),
         Err(e) => Err(tool_error(e)),
     }
+}
+
+fn remote_host_check(web: &Web, url: &url::Url, opts: &FetchOptions) -> Result<(), ToolError> {
+    if !opts.allow_private {
+        // 本机抓取的代理不负责外部服务的连接。
+        crate::fetch::check_host(url, false, web.transport.as_ref()).map_err(tool_error)?;
+    }
+    Ok(())
+}
+
+fn tavily_check(web: &Web, url: &str, ctx: &Ctx<'_>) -> Result<(), ToolError> {
+    let url = crate::check_url(url).map_err(tool_error)?;
+    remote_check(web, &url, &fetch_opts(web, &Value::Null), ctx)
 }
 
 /// 从缓存里拿的：给模型的一行。
@@ -356,7 +392,7 @@ fn tool_error(e: Error) -> ToolError {
         Error::HttpStatus { status } => {
             let (hint, retry) = match status {
                 401 | 403 => (
-                    "网站不让程序读（要登录或挡了机器）：可以试 via: tavily，或告诉用户。",
+                    "网站不让程序读（要登录或挡了机器）：有对应密钥时可以试 via: auto，或告诉用户。",
                     false,
                 ),
                 404 | 410 => (
@@ -372,7 +408,7 @@ fn tool_error(e: Error) -> ToolError {
         Error::BotCheck { .. } => ToolError::new(
             "bot_check",
             e.to_string(),
-            "网站挡了程序：可以用 web_fetch 加 via: tavily（花 Tavily 点数）再取；不行就告诉用户这一页要在浏览器里打开。",
+            "网站挡了程序：可以用 web_fetch 加 via: auto（可能付费）再取；不行就告诉用户这一页要在浏览器里打开。",
             false,
         ),
         Error::NotSeen { .. } => ToolError::new(
@@ -396,7 +432,7 @@ fn tool_error(e: Error) -> ToolError {
         Error::RobotsUnreachable { .. } => ToolError::new(
             "robots_disallowed",
             e.to_string(),
-            "网站的 robots.txt 取不到时照规矩不读：等一会儿再试，或换 via: tavily，不行就请用户自己打开。",
+            "网站的 robots.txt 取不到时照规矩不读：等一会儿再试，或试 via: auto，不行就请用户自己打开。",
             true,
         ),
         Error::FallbackFailed { .. } => ToolError::new(
@@ -408,7 +444,7 @@ fn tool_error(e: Error) -> ToolError {
         Error::RenderFailed { .. } | Error::Unsupported => ToolError::new(
             "render_failed",
             e.to_string(),
-            "可以换 via: tavily（花 Tavily 点数）再试，或 via: auto；不行就告诉用户这一页要在浏览器里打开。",
+            "可以换 via: auto（可能付费）再试；不行就告诉用户这一页要在浏览器里打开。",
             false,
         ),
         other => ToolError::of(other.kind()),

@@ -1,0 +1,22 @@
+{
+  "results": [
+    {
+      "url": "https://www.rust-lang.org/",
+      "title": "\n            Rust Programming Language\n        ",
+      "full_content": "Language English (en-US) Español (es) Français (fr) Italiano (it) 日本語 (ja) Português (pt-BR) Русский (ru) Türkçe (tr) 简体中文 (zh-CN) 正體中文 (zh-TW)\n\nA language for building reliable software."
+    }
+  ],
+  "errors": [
+    {
+      "url": "https://www.rust-lang.org/missing",
+      "error_type": "fetch_error",
+      "http_status_code": 404
+    }
+  ],
+  "usage": [
+    {
+      "name": "sku_extract_excerpts",
+      "count": 1
+    }
+  ]
+}

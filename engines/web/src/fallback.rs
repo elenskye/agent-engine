@@ -1,8 +1,8 @@
-//! App 交的后备（`docs/design.md` §7）：`web_fetch` 的 `via: auto` 本机（含渲染）、Tavily 都没取到时，
+//! App 交的后备（`docs/design.md` §7）：`web_fetch` 的 `via: auto` 本机（含渲染）和付费服务都没取到时，
 //! 最后交给 App 自己的办法取（Pith 交 Claude 的 `web_fetch`）。放进 `tools::Web::fallback`。
 //!
 //! - 交过去的网址已经照名单、出现过的网址、robots.txt 查过；交回的照同一条路取正文（不是验证页、有正文才算）。
-//! - 后备花不花钱、要不要问站主、记不记账由 App 定（那是 App 自己的模型调用）；引擎的报价只算 Tavily。
+//! - 后备花不花钱、要不要问站主、记不记账由 App 定（那是 App 自己的模型调用）；引擎按 §7 选定的付费服务报价。
 
 use crate::Error;
 use engine_core::Cancel;

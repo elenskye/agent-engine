@@ -1,0 +1,75 @@
+{
+  "id": "https://openalex.org/W2919115771",
+  "doi": "https://doi.org/10.1038/nature14539",
+  "title": "Deep learning",
+  "publication_year": 2015,
+  "biblio": {
+    "volume": "521",
+    "issue": "7553",
+    "first_page": "436",
+    "last_page": "444"
+  },
+  "type": "review",
+  "language": "en",
+  "cited_by_count": 114058,
+  "referenced_works_count": 91,
+  "primary_location": {
+    "source": {
+      "display_name": "Nature"
+    }
+  },
+  "authorships": [
+    {
+      "author": {
+        "display_name": "Yann LeCun"
+      },
+      "institutions": [
+        {
+          "display_name": "Meta (United States)"
+        }
+      ]
+    },
+    {
+      "author": {
+        "display_name": "Yoshua Bengio"
+      },
+      "institutions": [
+        {
+          "display_name": "Université de Montréal"
+        }
+      ]
+    }
+  ],
+  "open_access": {
+    "oa_url": "https://hal.science/hal-04206682v1/file/Lecun2015.pdf"
+  },
+  "has_content": {
+    "pdf": true
+  },
+  "content_urls": {
+    "pdf": "https://content.openalex.org/works/W2919115771.pdf"
+  },
+  "ids": {
+    "pmid": "https://pubmed.ncbi.nlm.nih.gov/26017442"
+  },
+  "primary_topic": {
+    "display_name": "Neural Networks and Applications"
+  },
+  "abstract_inverted_index": {
+    "and": [
+      1
+    ],
+    "Learning": [
+      0
+    ],
+    "learning.": [
+      4
+    ],
+    "deep": [
+      3
+    ],
+    "more": [
+      2
+    ]
+  }
+}

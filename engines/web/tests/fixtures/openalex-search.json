@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "count": 22550,
+    "page": 1,
+    "per_page": 3,
+    "cost_usd": 0.001
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W2626778328",
+      "doi": "https://doi.org/10.48550/arxiv.1706.03762",
+      "title": "Attention Is All You Need",
+      "publication_year": 2017,
+      "biblio": {
+        "volume": "30",
+        "issue": null,
+        "first_page": "5998",
+        "last_page": "6008"
+      },
+      "type": "conference-paper",
+      "language": "en",
+      "cited_by_count": 132350,
+      "referenced_works_count": 94,
+      "primary_location": {
+        "source": {
+          "display_name": "neural information processing systems"
+        }
+      },
+      "authorships": [
+        {
+          "author": {
+            "display_name": "Ashish Vaswani"
+          },
+          "institutions": [
+            {
+              "display_name": "Google (United States)"
+            }
+          ]
+        },
+        {
+          "author": {
+            "display_name": "Noam Shazeer"
+          },
+          "institutions": [
+            {
+              "display_name": "Google (United States)"
+            }
+          ]
+        }
+      ],
+      "open_access": {
+        "oa_url": "https://proceedings.neurips.cc/paper_files/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html"
+      },
+      "has_content": {
+        "pdf": true
+      },
+      "content_urls": {
+        "pdf": "https://content.openalex.org/works/W2626778328.pdf"
+      },
+      "ids": {
+        "pmid": null
+      },
+      "primary_topic": {
+        "display_name": "Natural Language Processing Techniques"
+      }
+    }
+  ]
+}

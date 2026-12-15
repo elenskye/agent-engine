@@ -2,13 +2,13 @@
   "name": "web_citations",
   "title": "查引用关系",
   "description": "查一篇论文引了哪些（references）或被哪些引了（cited_by），交回每篇的标题、年、刊、被引数和 DOI；一页约 $0.0001（OpenAlex）。",
-  "details": "id 写 DOI 或 OpenAlex 编号；direction 默认 cited_by。cited_by 默认按被引数排，references 按 OpenAlex 的顺序；每页最多 100 条，page 翻页。OpenAlex 的被引数含预印本和撤稿，比列出来的多几篇是正常的。",
+  "details": "id 写 DOI、OpenAlex 编号或 pmid:…；direction 默认 cited_by。sort 默认 cited（按被引数排），newest 按发表日期排；每页最多 100 条，page 翻页。OpenAlex 的被引数含预印本和撤稿，比列出来的多几篇是正常的。",
   "params": {
     "type": "object",
     "properties": {
       "id": {
         "type": "string",
-        "description": "DOI 或 OpenAlex 编号（W…）"
+        "description": "DOI、OpenAlex 编号（W…）或 pmid:…"
       },
       "direction": {
         "type": "string",
@@ -47,7 +47,7 @@
       "id"
     ]
   },
-  "result": "「《标题》被 N 篇引用（OpenAlex）」或「引了 N 篇」，下面每篇一行；有下一页时写怎么接着翻。data 另给这一篇和列出来的每篇。",
+  "result": "开头写总篇数和当前页，之后每篇一段，给出 OpenAlex 编号、DOI 网址、前 10 位作者、年和刊卷期页、被引数、开放获取链接和摘要节选。data 给完整摘要及分页字段 next_page。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -119,6 +119,12 @@
           },
           "has_pdf": {
             "type": "boolean"
+          },
+          "pmid": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
           }
         },
         "required": [
@@ -202,6 +208,12 @@
             },
             "has_pdf": {
               "type": "boolean"
+            },
+            "pmid": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
             }
           },
           "required": [
@@ -209,6 +221,15 @@
             "title"
           ]
         }
+      },
+      "page": {
+        "type": "integer"
+      },
+      "per_page": {
+        "type": "integer"
+      },
+      "next_page": {
+        "type": "integer"
       }
     },
     "required": [
@@ -236,11 +257,11 @@
     "network": true,
     "writes": "none"
   },
-  "note": "报价：一页 $0.0001；给 DOI 时先换编号的那一次免费。",
+  "note": "报价为每页 $0.0001。查中心论文信息免费。",
   "examples": [
     {
       "args": {
-        "id": "10.5555/example.2026.001",
+        "id": "10.1038/nature14539",
         "direction": "references"
       },
       "expect": {

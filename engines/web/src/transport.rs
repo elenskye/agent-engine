@@ -144,6 +144,17 @@ pub trait Transport: Send + Sync {
     fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, Error>;
     /// 发一个请求，不跟跳转。连不上、超时交 [`Error::Network`]、[`Error::Timeout`]；HTTP 状态码不算错，照实交回。
     fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error>;
+    /// 默认从完整回复通知一次；支持流式读取的实现收到状态和回复头就通知，正文读失败也会通知。
+    fn send_with_head(
+        &self,
+        req: &Request,
+        cancel: &Cancel,
+        on_head: &mut dyn FnMut(&Response),
+    ) -> Result<Response, Error> {
+        let response = self.send(req, cancel)?;
+        on_head(&response);
+        Ok(response)
+    }
     /// 模拟的服务（不花真钱，不记账）。默认不是。
     fn simulated(&self) -> bool {
         false
@@ -168,6 +179,15 @@ impl Transport for Ureq {
     }
 
     fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error> {
+        self.send_with_head(req, cancel, &mut |_| {})
+    }
+
+    fn send_with_head(
+        &self,
+        req: &Request,
+        cancel: &Cancel,
+        on_head: &mut dyn FnMut(&Response),
+    ) -> Result<Response, Error> {
         cancel.check().map_err(|_| Error::Cancelled)?;
         let proxy = match req
             .proxy
@@ -225,14 +245,14 @@ impl Transport for Ureq {
                     .map(|v| (n.as_str().to_ascii_lowercase(), v.to_string()))
             })
             .collect();
-        let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
-        let (body, truncated) = read_capped(&mut reader, req.max_bytes, cancel)?;
-        Ok(Response {
-            status,
+        let mut response = Response {
             headers,
-            body,
-            truncated,
-        })
+            ..Response::new(status)
+        };
+        on_head(&response);
+        let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
+        (response.body, response.truncated) = read_capped(&mut reader, req.max_bytes, cancel)?;
+        Ok(response)
     }
 }
 
@@ -250,10 +270,7 @@ fn read_capped(
             Ok(0) => return Ok((body, false)),
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err(Error::Timeout),
-            // 收了一部分就断了：有字就当不全交回，一个字都没有算连不上
-            Err(_) if !body.is_empty() => return Ok((body, true)),
-            Err(_) => return Err(Error::Network),
+            Err(e) => return Err(error_of(e.into())),
         };
         let room = max.saturating_sub(body.len() as u64) as usize;
         if n > room {
@@ -327,6 +344,31 @@ mod tests {
             read_capped(&mut data.as_slice(), 10, &cancel).unwrap_err(),
             Error::Cancelled
         );
+    }
+
+    #[test]
+    fn an_interrupted_body_returns_the_read_error_even_after_pdf_bytes() {
+        use std::io::{Cursor, ErrorKind};
+
+        struct Fail(Option<std::io::Error>);
+        impl Read for Fail {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(self.0.take().unwrap())
+            }
+        }
+        for (input_error, expected) in [
+            (ErrorKind::UnexpectedEof.into(), Error::Network),
+            (
+                ureq::Error::Timeout(ureq::Timeout::Global).into_io(),
+                Error::Timeout,
+            ),
+        ] {
+            let mut reader = Cursor::new(b"%PDF-1.5\n").chain(Fail(Some(input_error)));
+            assert_eq!(
+                read_capped(&mut reader, 1024, &Cancel::new()),
+                Err(expected)
+            );
+        }
     }
 
     #[test]

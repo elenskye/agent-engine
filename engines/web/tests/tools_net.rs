@@ -2,6 +2,9 @@
 //! 再核对报价、确认、用量、没有密钥、命令行。不连外网、不花钱。
 #![cfg(feature = "fake")]
 
+#[path = "support/openalex.rs"]
+mod openalex_examples;
+
 use engine_web::Fake;
 use engine_web::engine_core::Cancel;
 use engine_web::engine_core::call::{Ctx, Keys, Prices, Zeroizing};
@@ -109,17 +112,38 @@ fn fake() -> Fake {
     ] {
         fake = fake.reply(Method::Post, &url, resp);
     }
-    fake
+    openalex_examples::examples(fake)
+        .reply(
+            Method::Post,
+            "https://api.parallel.ai/v1/extract",
+            Response::with(
+                200,
+                "application/json",
+                include_str!("fixtures/parallel-extract.json"),
+            ),
+        )
+        .reply(
+            Method::Post,
+            "https://api.deepseek.com/v1/tools/fetch",
+            Response::with(
+                200,
+                "application/json",
+                include_str!("fixtures/deepseek-fetch.json"),
+            ),
+        )
 }
 
 struct TestKeys(Option<&'static str>);
 
 impl Keys for TestKeys {
     fn get(&self, name: &str) -> Option<Zeroizing<String>> {
-        matches!(name, "tavily" | "parallel" | "deepseek" | "qianfan")
-            .then_some(self.0)
-            .flatten()
-            .map(|k| Zeroizing::new(k.to_string()))
+        matches!(
+            name,
+            "tavily" | "parallel" | "deepseek" | "qianfan" | "openalex"
+        )
+        .then_some(self.0)
+        .flatten()
+        .map(|k| Zeroizing::new(k.to_string()))
     }
 }
 
@@ -598,7 +622,7 @@ fn bot_check_pages_are_errors_and_auto_falls_back_to_tavily() {
         .unwrap_err();
     assert_eq!(err.kind, "bot_check");
     assert!(err.message.contains("Cloudflare"), "{}", err.message);
-    assert!(err.hint.contains("via: tavily"));
+    assert!(err.hint.contains("via: auto"));
     let out = tk
         .call(
             "web_fetch",

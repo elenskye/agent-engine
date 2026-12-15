@@ -104,9 +104,23 @@ fn version_list_and_tools() {
         run.out
             .contains("web_tavily  用 Tavily 搜  只看  （用 tavily 时花钱，要调用方给密钥）")
     );
+    assert!(!run.out.lines().any(|line| line.starts_with("web_search  ")));
+    for tool in ["web_paper", "web_papers", "web_citations", "web_paper_pdf"] {
+        assert!(
+            run.out
+                .lines()
+                .any(|line| line.starts_with(&format!("{tool}  ")))
+        );
+    }
     assert!(run.out.contains(
-        "web_search  搜网页  只看  （用 parallel、deepseek、qianfan 时花钱，要调用方给密钥）"
+        "web_fetch  读一个网页  只看  （用 tavily、parallel、deepseek 时花钱，要调用方给密钥）"
     ));
+    let enabled = engine(
+        dir.path(),
+        &["callers", "set", "pomelo", "web_search", "on"],
+        None,
+    );
+    assert_eq!(enabled.code, 0, "{}", enabled.out);
     let search = engine(
         dir.path(),
         &["describe", "web_search", "--context", "-"],

@@ -37,6 +37,8 @@ pub enum Error {
     NoHeading,
     /// 超过大小上限（抓取用；交回前面那部分，不算失败）。
     TooLarge,
+    /// 原件超过大小上限，无法作为附件交回。
+    FileTooLarge,
     /// 连不上。
     Network,
     /// 超时。
@@ -51,6 +53,8 @@ pub enum Error {
     UnsupportedSite,
     /// 余额、额度或套餐用量已达上限。
     Quota,
+    /// OpenAlex 的每日额度已用完。
+    OpenAlexDailyBudget,
     /// 服务限流。
     RateLimited,
     /// 服务出错。
@@ -104,12 +108,13 @@ impl Error {
             Self::BotCheck { .. } => "bot_check",
             Self::NoHeading => "no_heading",
             Self::TooLarge => "too_large",
+            Self::FileTooLarge => "file_too_large",
             Self::Network => "network",
             Self::Timeout => "timeout",
             Self::Auth => "auth",
             Self::BadRequest | Self::SearchFiltersTooLong => "bad_args",
             Self::UnsupportedSite => "unsupported_site",
-            Self::Quota => "quota",
+            Self::Quota | Self::OpenAlexDailyBudget => "quota",
             Self::RateLimited => "rate_limited",
             Self::Service => "service",
             Self::Cancelled => "cancelled",
@@ -153,6 +158,7 @@ impl fmt::Display for Error {
             Self::BotCheck { by } => write!(f, "网站回的是挡程序的验证页（{by}），不是正文。"),
             Self::NoHeading => f.write_str("网页里没有这个小标题。"),
             Self::TooLarge => f.write_str("网页太大，只收了前面一部分。"),
+            Self::FileTooLarge => f.write_str("文件超过大小上限。"),
             Self::Network => f.write_str("连不上这个网站。"),
             Self::Timeout => f.write_str("读网页超时了。"),
             Self::Auth => f.write_str("搜索服务的密钥不对、没给或没有权限。"),
@@ -160,6 +166,7 @@ impl fmt::Display for Error {
             Self::SearchFiltersTooLong => f.write_str("DeepSeek 的筛选条件太长，查询最多 128 字。"),
             Self::UnsupportedSite => f.write_str("搜索服务不支持这个网站。"),
             Self::Quota => f.write_str("搜索服务的额度用完了。"),
+            Self::OpenAlexDailyBudget => f.write_str("今天 OpenAlex 的 $1 用完了，UTC 零点重置。"),
             Self::RateLimited => f.write_str("搜索服务限流了，等一会儿再试。"),
             Self::Service => f.write_str("搜索服务出错了。"),
             Self::Cancelled => f.write_str("已停止。"),

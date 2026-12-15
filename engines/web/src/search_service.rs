@@ -1,6 +1,6 @@
 //! 三家搜索服务共用的请求、结果和重试。
 
-use crate::transport::{Request, Transport};
+use crate::transport::{Request, Response, Transport};
 use crate::{Error, cache, tavily};
 use engine_core::Cancel;
 use serde::Serialize;
@@ -73,7 +73,7 @@ impl Client<'_> {
         auth: (&str, String),
         body: Value,
         cancel: &Cancel,
-        body_error: impl Fn(&Value) -> Option<Error>,
+        body_error: impl Fn(u16, &Value) -> Option<Error>,
         forbidden_is_quota: bool,
     ) -> Result<Value, Error> {
         let mut request = Request::post(
@@ -84,18 +84,23 @@ impl Client<'_> {
         .header(auth.0, auth.1);
         request.timeout = Duration::from_secs(60);
         request.max_bytes = 20 * 1024 * 1024;
-        let mut waits = tavily::WAITS.into_iter();
-        loop {
-            cancel.check().map_err(|_| Error::Cancelled)?;
-            let response = self.transport.send(&request, cancel)?;
-            let body = serde_json::from_slice(&response.body).ok();
-            let (error, retry) = match body.as_ref().and_then(&body_error) {
-                Some(error) => {
+        retry(
+            cancel,
+            || self.transport.send(&request, cancel),
+            |response| {
+                let body = serde_json::from_slice(&response.body).ok();
+                if let Some(error) =
+                    body_error(response.status, body.as_ref().unwrap_or(&Value::Null))
+                {
                     let retry = matches!(error, Error::RateLimited | Error::Service);
-                    (error, retry)
+                    return Err((error, retry));
                 }
-                None => match response.status {
-                    200 => return body.filter(|_| !response.truncated).ok_or(Error::Service),
+                Err(match response.status {
+                    200 => {
+                        return body
+                            .filter(|_| !response.truncated)
+                            .ok_or((Error::Service, false));
+                    }
                     401 => (Error::Auth, false),
                     402 => (Error::Quota, false),
                     403 if forbidden_is_quota => (Error::Quota, false),
@@ -103,19 +108,43 @@ impl Client<'_> {
                     429 => (Error::RateLimited, true),
                     408 | 500..=599 => (Error::Service, true),
                     _ => (Error::Service, false),
-                },
-            };
-            let Some(default_wait) = waits.next().filter(|_| retry) else {
-                return Err(error);
-            };
-            let wait = response
-                .header_value("retry-after")
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|s| Duration::from_secs(s).min(tavily::MAX_WAIT))
-                .unwrap_or(default_wait);
-            tavily::sleep(wait, cancel)?;
+                })
+            },
+        )
+    }
+}
+
+/// 状态码由各服务解释；重试次数、Retry-After 和等待时的取消共用。
+pub(crate) fn retry<T>(
+    cancel: &Cancel,
+    mut send: impl FnMut() -> Result<Response, Error>,
+    mut read: impl FnMut(Response) -> Result<T, (Error, bool)>,
+) -> Result<T, Error> {
+    let mut waits = tavily::WAITS.into_iter();
+    loop {
+        cancel.check().map_err(|_| Error::Cancelled)?;
+        let response = send()?;
+        let retry_after = response
+            .header_value("retry-after")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|s| Duration::from_secs(s).min(tavily::MAX_WAIT));
+        match read(response) {
+            Ok(value) => return Ok(value),
+            Err((error, retry)) => {
+                let Some(wait) = waits.next().filter(|_| retry) else {
+                    return Err(error);
+                };
+                tavily::sleep(retry_after.unwrap_or(wait), cancel)?;
+            }
         }
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct Page {
+    pub url: String,
+    pub title: Option<String>,
+    pub content: String,
 }
 
 pub(crate) fn items(value: &Value) -> Result<impl Iterator<Item = &Value>, Error> {

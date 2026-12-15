@@ -2,7 +2,7 @@
   "name": "web_papers",
   "title": "搜论文",
   "description": "在 OpenAlex（约 3 亿篇）里按关键词搜论文，可限年份、开放获取、类型，按相关度、被引数或时间排；一页约 $0.001。",
-  "details": "query 在标题、摘要和全文里找（最多 500 字）；year_from、year_to 限年份；open_access 只要能免费读的；type 限文章、综述、书、学位论文等；sort 默认 relevance，cited 按被引数，newest 按时间。每页最多 50 条，page 翻页。每篇交回标题、作者、年、刊、被引数和 DOI；要一篇的全部信息用 web_paper，要它引了谁、谁引了它用 web_citations。搜不到就换英文关键词、少几个词。",
+  "details": "query 在标题、摘要和全文里找（最多 500 字）；year_from、year_to 限年份；open_access 只要能免费读的；type 限文章、综述、书、学位论文等；sort 默认 relevance，cited 按被引数，newest 按时间。每页最多 50 条，page 翻页。已知编号时用 web_paper 直接取，要它引了谁、谁引了它用 web_citations。搜不到就换英文关键词、少几个词。",
   "params": {
     "type": "object",
     "properties": {
@@ -68,7 +68,7 @@
       "query"
     ]
   },
-  "result": "「搜到 N 篇（OpenAlex，共 M 篇）」，每篇一行：序号、标题、作者（前 3 位）、年、刊、被引数、DOI；有下一页时结尾写怎么接着翻。data 另给每篇的字段和总数。",
+  "result": "开头写总篇数和当前页，之后每篇一段，给出 OpenAlex 编号、DOI 网址、前 10 位作者、年和刊卷期页、被引数、开放获取链接和摘要节选。data 给完整摘要及分页字段 next_page。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -148,6 +148,12 @@
             },
             "has_pdf": {
               "type": "boolean"
+            },
+            "pmid": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
             }
           },
           "required": [
@@ -155,6 +161,15 @@
             "title"
           ]
         }
+      },
+      "page": {
+        "type": "integer"
+      },
+      "per_page": {
+        "type": "integer"
+      },
+      "next_page": {
+        "type": "integer"
       }
     },
     "required": [
@@ -179,13 +194,18 @@
   "examples": [
     {
       "args": {
-        "query": "open access citation advantage",
-        "sort": "cited"
+        "query": "transformer attention",
+        "sort": "cited",
+        "year_from": 2017,
+        "year_to": 2018,
+        "open_access": true,
+        "max_results": 3
       },
       "expect": {
         "contains": "搜到",
         "data": {
-          "query": "open access citation advantage"
+          "query": "transformer attention",
+          "page": 1
         }
       }
     }

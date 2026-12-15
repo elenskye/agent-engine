@@ -121,7 +121,10 @@ fn urls_come_back_in_order_with_failures_in_their_own_section() {
     assert_eq!(r[0]["keys"].as_array().unwrap().len(), 13);
     assert_eq!(
         r[1],
-        json!({"url": MISSING, "ok": false, "error": "http_status", "message": "网站回了 HTTP 404。"})
+        json!({
+            "url": MISSING, "ok": false, "error": "http_status", "message": "网站回了 HTTP 404。",
+            "hint": "网址可能错了或页面已删：换个网址，或先用 web_search 找。", "retry": false
+        })
     );
     assert_eq!(r[2]["ok"], true);
     assert!(r[2].get("final_url").is_none());
@@ -241,7 +244,10 @@ fn quotes_count_the_urls() {
     let tk = tools::toolkit_with(Web::new(Arc::new(fake())));
     let host = LocalHost::default();
     let cancel = Cancel::new();
-    let ctx = host.ctx(&cancel);
+    let ctx = Ctx {
+        keys: &TestKeys(true),
+        ..host.ctx(&cancel)
+    };
     let price = |args: Value| {
         tk.prepare("web_fetch", &args, &ctx)
             .unwrap()

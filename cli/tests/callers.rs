@@ -78,6 +78,8 @@ fn defaults_match_the_reviewed_table() {
     let dir = tempfile::tempdir().unwrap();
     let report: CallerReport =
         serde_json::from_value(json_output(dir.path(), &["callers"], json!({}), 0)).unwrap();
+    let total = if cfg!(target_os = "macos") { 67 } else { 50 };
+    assert_eq!(report.tools.len(), total);
     assert_eq!(
         report
             .callers
@@ -96,6 +98,10 @@ fn defaults_match_the_reviewed_table() {
         "web_search",
         "web_crawl",
         "web_map",
+        "web_paper",
+        "web_papers",
+        "web_citations",
+        "web_paper_pdf",
     ];
     let pomelo = [
         "pdf_edit",
@@ -121,6 +127,10 @@ fn defaults_match_the_reviewed_table() {
         "web_search",
         "web_crawl",
         "web_map",
+        "web_paper",
+        "web_papers",
+        "web_citations",
+        "web_paper_pdf",
     ];
     for caller in &report.callers {
         let (kind, names): (_, &[_]) = match caller.id.as_str() {
