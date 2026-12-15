@@ -1,0 +1,149 @@
+{
+  "name": "web_paper_pdf",
+  "title": "取论文全文",
+  "description": "取 OpenAlex 存好的开放获取论文 PDF，作附件交回，再用 pdf_* 工具读；一篇约 $0.01。",
+  "details": "id 写 DOI 或 OpenAlex 编号。先免费看 OpenAlex 有没有存这一篇的 PDF（约 7000 万篇开放获取的有），没有就报 no_pdf、不收钱，并给出开放获取的网址（用 web_fetch 读）。PDF 是出版方原版，页码照原件。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "DOI 或 OpenAlex 编号（W…）"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "result": "一行：取到《标题》的 PDF（多大），附在结果里，用 pdf_read 读。data 另给这一篇的信息和附件名。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "work": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "OpenAlex 编号，如 W2741809807"
+          },
+          "doi": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "institutions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "year": {
+            "type": "integer"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string"
+          },
+          "abstract": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "cited_by": {
+            "type": "integer"
+          },
+          "references": {
+            "type": "integer"
+          },
+          "oa_url": {
+            "type": "string"
+          },
+          "has_pdf": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ]
+      },
+      "filename": {
+        "type": "string"
+      },
+      "bytes": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "work"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_found",
+      "message": "OpenAlex 里没有这篇。",
+      "hint": "核对 DOI；新近的、非正式发表的可能还没收录，用 web_papers 按标题搜，或用 web_search。",
+      "retry": false
+    },
+    {
+      "kind": "no_pdf",
+      "message": "OpenAlex 没有存这一篇的 PDF。",
+      "hint": "说明里给了开放获取的网址时用 web_fetch 读；没有就告诉用户这篇没有免费全文。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "openalex",
+    "unit": "usd",
+    "usd_per_unit": 1.0
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "note": "报价：一篇 $0.01；没有 PDF 时不收。",
+  "examples": [
+    {
+      "args": {
+        "id": "10.5555/example.2026.001"
+      },
+      "expect": {
+        "contains": "PDF",
+        "data": {
+          "filename": "W1000000001.pdf"
+        }
+      }
+    }
+  ]
+}

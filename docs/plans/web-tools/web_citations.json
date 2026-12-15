@@ -1,0 +1,254 @@
+{
+  "name": "web_citations",
+  "title": "查引用关系",
+  "description": "查一篇论文引了哪些（references）或被哪些引了（cited_by），交回每篇的标题、年、刊、被引数和 DOI；一页约 $0.0001（OpenAlex）。",
+  "details": "id 写 DOI 或 OpenAlex 编号；direction 默认 cited_by。cited_by 默认按被引数排，references 按 OpenAlex 的顺序；每页最多 100 条，page 翻页。OpenAlex 的被引数含预印本和撤稿，比列出来的多几篇是正常的。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "DOI 或 OpenAlex 编号（W…）"
+      },
+      "direction": {
+        "type": "string",
+        "enum": [
+          "cited_by",
+          "references"
+        ],
+        "default": "cited_by",
+        "description": "cited_by 谁引了它；references 它引了谁"
+      },
+      "sort": {
+        "type": "string",
+        "enum": [
+          "cited",
+          "newest"
+        ],
+        "default": "cited",
+        "description": "怎么排"
+      },
+      "max_results": {
+        "type": "integer",
+        "default": 25,
+        "minimum": 1,
+        "maximum": 100,
+        "description": "每页几条"
+      },
+      "page": {
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 100,
+        "description": "第几页"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "result": "「《标题》被 N 篇引用（OpenAlex）」或「引了 N 篇」，下面每篇一行；有下一页时写怎么接着翻。data 另给这一篇和列出来的每篇。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "work": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "OpenAlex 编号，如 W2741809807"
+          },
+          "doi": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "institutions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "year": {
+            "type": "integer"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string"
+          },
+          "abstract": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "cited_by": {
+            "type": "integer"
+          },
+          "references": {
+            "type": "integer"
+          },
+          "oa_url": {
+            "type": "string"
+          },
+          "has_pdf": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ]
+      },
+      "direction": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer"
+      },
+      "works": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "OpenAlex 编号，如 W2741809807"
+            },
+            "doi": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "authors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "institutions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "year": {
+              "type": "integer"
+            },
+            "venue": {
+              "type": "string"
+            },
+            "volume": {
+              "type": "string"
+            },
+            "issue": {
+              "type": "string"
+            },
+            "pages": {
+              "type": "string"
+            },
+            "abstract": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "cited_by": {
+              "type": "integer"
+            },
+            "references": {
+              "type": "integer"
+            },
+            "oa_url": {
+              "type": "string"
+            },
+            "has_pdf": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ]
+        }
+      }
+    },
+    "required": [
+      "work"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_found",
+      "message": "OpenAlex 里没有这篇。",
+      "hint": "核对 DOI；新近的、非正式发表的可能还没收录，用 web_papers 按标题搜，或用 web_search。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "openalex",
+    "unit": "usd",
+    "usd_per_unit": 1.0
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "note": "报价：一页 $0.0001；给 DOI 时先换编号的那一次免费。",
+  "examples": [
+    {
+      "args": {
+        "id": "10.5555/example.2026.001",
+        "direction": "references"
+      },
+      "expect": {
+        "contains": "引了",
+        "data": {
+          "direction": "references"
+        }
+      }
+    }
+  ]
+}

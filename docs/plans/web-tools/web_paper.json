@@ -1,0 +1,157 @@
+{
+  "name": "web_paper",
+  "title": "取论文信息",
+  "description": "按 DOI 或 OpenAlex 编号取一篇或几篇论文的信息：标题、作者机构、年、刊卷期页、摘要、被引数、开放获取链接；取一篇免费（OpenAlex）。",
+  "details": "ids 写 DOI（10.… 或 https://doi.org/…）、OpenAlex 编号（W…）或 pmid:…，最多 50 个；只一篇时免费，几篇一起约 $0.0001。摘要是 OpenAlex 从出版方拿的，有的没有。有缓存 PDF 时 has_pdf 为真，用 web_paper_pdf 取；没有时 oa_url 是开放获取的网址，用 web_fetch 读。要找引用关系用 web_citations。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "ids": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+          "type": "string"
+        },
+        "description": "DOI、OpenAlex 编号（W…）或 pmid:…"
+      }
+    },
+    "required": [
+      "ids"
+    ]
+  },
+  "result": "每篇一段：标题、作者（前 10 位）、年和刊卷期页、DOI 网址和「OpenAlex W…」、被引数、开放获取链接、摘要；没找到的列在最后。data 另给每篇的全部字段。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "works": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "OpenAlex 编号，如 W2741809807"
+            },
+            "doi": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "authors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "institutions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "year": {
+              "type": "integer"
+            },
+            "venue": {
+              "type": "string"
+            },
+            "volume": {
+              "type": "string"
+            },
+            "issue": {
+              "type": "string"
+            },
+            "pages": {
+              "type": "string"
+            },
+            "abstract": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "cited_by": {
+              "type": "integer"
+            },
+            "references": {
+              "type": "integer"
+            },
+            "oa_url": {
+              "type": "string"
+            },
+            "has_pdf": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ]
+        }
+      },
+      "missing": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "works"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_found",
+      "message": "OpenAlex 里没有这篇。",
+      "hint": "核对 DOI；新近的、非正式发表的可能还没收录，用 web_papers 按标题搜，或用 web_search。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "openalex",
+    "unit": "usd",
+    "usd_per_unit": 1.0
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "note": "报价：一篇 0；几篇 $0.0001。实际按回复头 X-RateLimit-Cost-USD 记。密钥 keys.openalex。",
+  "examples": [
+    {
+      "args": {
+        "ids": [
+          "10.5555/example.2026.001"
+        ]
+      },
+      "expect": {
+        "contains": "OpenAlex W",
+        "data": {
+          "works": [
+            {
+              "doi": "https://doi.org/10.5555/example.2026.001"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+{
+  "name": "web_papers",
+  "title": "搜论文",
+  "description": "在 OpenAlex（约 3 亿篇）里按关键词搜论文，可限年份、开放获取、类型，按相关度、被引数或时间排；一页约 $0.001。",
+  "details": "query 在标题、摘要和全文里找（最多 500 字）；year_from、year_to 限年份；open_access 只要能免费读的；type 限文章、综述、书、学位论文等；sort 默认 relevance，cited 按被引数，newest 按时间。每页最多 50 条，page 翻页。每篇交回标题、作者、年、刊、被引数和 DOI；要一篇的全部信息用 web_paper，要它引了谁、谁引了它用 web_citations。搜不到就换英文关键词、少几个词。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "关键词（最多 500 字）"
+      },
+      "year_from": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 2100,
+        "description": "从哪年起"
+      },
+      "year_to": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 2100,
+        "description": "到哪年"
+      },
+      "open_access": {
+        "type": "boolean",
+        "default": false,
+        "description": "只要能免费读的"
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "article",
+          "review",
+          "book",
+          "book-chapter",
+          "dissertation",
+          "preprint"
+        ],
+        "description": "只要这一类"
+      },
+      "sort": {
+        "type": "string",
+        "enum": [
+          "relevance",
+          "cited",
+          "newest"
+        ],
+        "default": "relevance",
+        "description": "怎么排"
+      },
+      "max_results": {
+        "type": "integer",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 50,
+        "description": "每页几条"
+      },
+      "page": {
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 200,
+        "description": "第几页"
+      }
+    },
+    "required": [
+      "query"
+    ]
+  },
+  "result": "「搜到 N 篇（OpenAlex，共 M 篇）」，每篇一行：序号、标题、作者（前 3 位）、年、刊、被引数、DOI；有下一页时结尾写怎么接着翻。data 另给每篇的字段和总数。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer"
+      },
+      "works": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "OpenAlex 编号，如 W2741809807"
+            },
+            "doi": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "authors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "institutions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "year": {
+              "type": "integer"
+            },
+            "venue": {
+              "type": "string"
+            },
+            "volume": {
+              "type": "string"
+            },
+            "issue": {
+              "type": "string"
+            },
+            "pages": {
+              "type": "string"
+            },
+            "abstract": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "cited_by": {
+              "type": "integer"
+            },
+            "references": {
+              "type": "integer"
+            },
+            "oa_url": {
+              "type": "string"
+            },
+            "has_pdf": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ]
+        }
+      }
+    },
+    "required": [
+      "query"
+    ]
+  },
+  "errors": [],
+  "cost": {
+    "kind": "metered",
+    "service": "openalex",
+    "unit": "usd",
+    "usd_per_unit": 1.0
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "note": "报价：一页 $0.001（OpenAlex 的搜索价）。实际按回复头记。",
+  "examples": [
+    {
+      "args": {
+        "query": "open access citation advantage",
+        "sort": "cited"
+      },
+      "expect": {
+        "contains": "搜到",
+        "data": {
+          "query": "open access citation advantage"
+        }
+      }
+    }
+  ]
+}
