@@ -667,3 +667,68 @@ fn whole_sample_round_trips_both_ways() {
     let (d, t) = both(&b, &edits);
     assert_eq!(d.changed.len(), t.changed.len());
 }
+
+#[test]
+fn one_contiguous_insertion_does_not_borrow_an_existing_space() {
+    let b = common::docx_of(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>A B</w:t></w:r></w:p></w:body></w:document>"#,
+    );
+    let (_, t) = both(&b, &[Edit::body(1, "A", "A word with spaces B")]);
+    let xml = part(&t.bytes, "word/document.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let ins: Vec<_> = tree
+        .descendants()
+        .filter(|n| w(*n, "r").is_some() && n.has_tag_name("ins"))
+        .collect();
+    assert_eq!(ins.len(), 1);
+    assert_eq!(
+        ins[0]
+            .descendants()
+            .find(|n| n.has_tag_name("t"))
+            .unwrap()
+            .text(),
+        Some("word with spaces ")
+    );
+    assert!(!tree.descendants().any(|n| n.has_tag_name("del")));
+}
+
+#[test]
+fn tracked_insertion_keeps_the_original_space_at_the_edge() {
+    let b = tiny("<w:p><w:r><w:t>A B</w:t></w:r></w:p>", None);
+    let (_, t) = both(&b, &[Edit::body(1, "A", "Anew word B!")]);
+    let xml = part(&t.bytes, "word/document.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let insertions: Vec<_> = tree
+        .descendants()
+        .filter(|n| n.has_tag_name("ins"))
+        .map(|n| {
+            n.descendants()
+                .find(|n| n.has_tag_name("t"))
+                .unwrap()
+                .text()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(insertions, ["new word", "!"]);
+    assert!(!tree.descendants().any(|n| n.has_tag_name("del")));
+}
+
+#[test]
+fn one_insertion_can_contain_several_formats() {
+    let b = tiny("<w:p><w:r><w:t>A B</w:t></w:r></w:p>", None);
+    let (_, t) = both(&b, &[Edit::body(1, "A", "A **new** word B")]);
+    let xml = part(&t.bytes, "word/document.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let insertions: Vec<_> = tree
+        .descendants()
+        .filter(|n| n.has_tag_name("ins"))
+        .collect();
+    assert_eq!(insertions.len(), 1);
+    assert_eq!(
+        insertions[0]
+            .children()
+            .filter(|n| n.has_tag_name("r"))
+            .count(),
+        2
+    );
+}

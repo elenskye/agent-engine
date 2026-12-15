@@ -1087,36 +1087,6 @@ fn threads_of(pkg: &Package, part: &str, list: &[Node]) -> Result<Option<Threads
     Ok(Some(t))
 }
 
-/// 列的先后：原批注按文件里的先后，它的回复（回复的回复也算）按文件里的先后紧跟在它后面
-fn thread_order(threads: Option<&Threads>, n: usize) -> Vec<usize> {
-    let Some(t) = threads else {
-        return (0..n).collect();
-    };
-    // 顺着 parent 找到原批注；绕成圈的当原批注
-    let root = |i: usize| {
-        let mut at = i;
-        let mut seen = vec![at];
-        while let Some(p) = t.parent[at] {
-            if seen.contains(&p) {
-                return i;
-            }
-            seen.push(p);
-            at = p;
-        }
-        at
-    };
-    let roots: Vec<usize> = (0..n).map(root).collect();
-    let mut out = Vec::with_capacity(n);
-    for r in 0..n {
-        if roots[r] != r {
-            continue;
-        }
-        out.push(r);
-        out.extend((0..n).filter(|&i| i != r && roots[i] == r));
-    }
-    out
-}
-
 /// `w:date` 的年月日（`2026-11-07T00:00:00Z` → `2026-11-07`）；认不出的交 None
 fn day_of(date: &str) -> Option<String> {
     let d = date.trim().get(..10)?;
@@ -1556,7 +1526,9 @@ fn read_impl<'a>(
             // 先后接着正文的最大编号往后编，不和正文里的重
             let number = comment_numbers(&ids, &refs.comments);
             let threads = threads_of(pkg, &ex_part, &list)?;
-            for i in thread_order(threads.as_ref(), list.len()) {
+            let mut order: Vec<usize> = (0..list.len()).collect();
+            order.sort_by_key(|&i| number[i]);
+            for i in order {
                 let c = list[i];
                 let id_s = ids[i];
                 let id: i64 = id_s.parse().unwrap_or(0);
@@ -1850,6 +1822,7 @@ fn listed_revisions(scan: &Scan, places: &Places) -> Vec<Revision> {
             container: container.clone(),
             label: label.clone(),
             text: revisions::clip(&r.text, 60),
+            context: r.context.clone(),
             detail,
         });
     }

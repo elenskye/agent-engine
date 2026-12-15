@@ -31,34 +31,37 @@ pub(super) fn word_comment(
     let author = args["author"].as_str().unwrap_or("Agent");
     comments::check(&ops, author).map_err(|why| ToolError::new("bad_args", why, HINT, true))?;
     let (doc, file) = open_docx(args, ctx, "改")?;
-    let out = comments::apply_cancellable(&doc, &ops, &Stamp::now(author), ctx.cancel)
+    let out = comments::apply_batch(&doc, &ops, &Stamp::now(author), ctx.cancel, true)
         .map_err(|e| tool_error_in("word_comment", e))?;
     ctx.cancel.check()?;
-    let mut rejected_lines = String::new();
-    for r in out.rejected.iter().take(30) {
-        let _ = write!(
-            rejected_lines,
-            "\n- 第 {} 处（{}）：{}",
-            r.op + 1,
-            r.what,
-            r.why
-        );
-    }
-    if out.rejected.len() > 30 {
-        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
-    }
-    if out.changed.is_empty() {
-        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = manifest_hint("word_comment", kind).unwrap_or_default();
-        return Err(ToolError::new(
-            kind,
-            format!(
-                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
-                out.rejected.len()
-            ),
-            hint,
-            kind != "not_editable",
-        ));
+    if !out.rejected.is_empty() {
+        let rolled_back = out.rejected.iter().any(|r| r.kind == "batch_not_applied");
+        let mut text = String::from("有批注操作失败，整批未应用。请修正后从原文件重试整批。");
+        let shown = if rolled_back { 30 } else { out.rejected.len() };
+        for r in out.rejected.iter().take(shown) {
+            let _ = write!(text, "\n- 第 {} 处（{}）：{}", r.op + 1, r.what, r.why);
+        }
+        if !rolled_back {
+            let kind = out.rejected[0].kind;
+            let hint = manifest_hint("word_comment", kind).unwrap_or_default();
+            return Err(ToolError::new(kind, text, hint, kind != "not_editable"));
+        }
+        if out.rejected.len() > shown {
+            let _ = write!(
+                text,
+                "\n其余 {} 项的结果见 data.rejected。",
+                out.rejected.len() - shown
+            );
+        }
+        let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+        if crate::preview::check_only(args) {
+            data["check_only"] = json!(true);
+        }
+        return Ok(Output {
+            text,
+            data,
+            ..Output::default()
+        });
     }
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let count = |what: &str| out.changed.iter().filter(|c| c.what == what).count();
@@ -78,13 +81,6 @@ pub(super) fn word_comment(
     }
     if out.changed.len() > 40 {
         let _ = write!(text, "\n……还有 {} 处", out.changed.len() - 40);
-    }
-    if !out.rejected.is_empty() {
-        let _ = write!(
-            text,
-            "\n没做的 {} 处（别的照做了）：{rejected_lines}",
-            out.rejected.len()
-        );
     }
     for w in &out.warnings {
         let _ = write!(text, "\n提醒：{w}");

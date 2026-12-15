@@ -604,7 +604,6 @@ fn refusals_say_why() {
         [
             (0, "para_mismatch"),
             (1, "para_mismatch"),
-            (2, "not_editable"),
             (3, "not_editable"),
             (4, "not_editable"),
             (5, "not_editable"),
@@ -616,8 +615,7 @@ fn refusals_say_why() {
         out.rejected
     );
     assert!(out.rejected[1].why.contains("没有这几个字"));
-    assert!(out.rejected[2].why.contains("修订"));
-    assert_eq!(out.changed.len(), 1);
+    assert_eq!(out.changed.len(), 2);
     // 全不行报第一处的种类（工具那边）；冲突的整次不做
     let err = comments::apply(
         &doc,
@@ -732,7 +730,7 @@ fn comments_not_referenced_in_the_body_get_their_own_numbers() {
     // 正文里的照出现的先后编 1–5，没引用的接着往后编；不重号
     assert_eq!(
         labels,
-        ["批注 6", "批注 1", "批注 2", "批注 3", "批注 4", "批注 5"]
+        ["批注 1", "批注 2", "批注 3", "批注 4", "批注 5", "批注 6"]
     );
     assert_eq!(comment(&r, 6).plain, "请核对表述。");
     assert_eq!(comment(&r, 1).reply_to, Some(6));
@@ -921,4 +919,111 @@ fn comment_parts_with_other_names_are_found_through_the_relationships() {
     assert!(out.parts.iter().any(|p| p == "word/notes1.xml"));
     assert!(new.package().get("word/comments.xml").is_none());
     assert!(comment(&read(&new), 1).resolved);
+}
+
+#[test]
+fn comment_tool_returns_no_file_for_a_partially_valid_batch() {
+    use serde_json::json;
+
+    let bytes = special().write().unwrap();
+    let mut args = json!({"file": "comments.docx", "name": "批注稿", "ops": [
+        {"op": "add", "para": 2, "starts_with": "甲乙", "quote": "甲乙", "text": "第一条"},
+        {"op": "add", "para": 2, "starts_with": "甲乙", "quote": "没有", "text": "第二条"}
+    ]});
+    let out = common::call_docx("word_comment", args.clone(), &bytes).unwrap();
+    assert!(out.attachments.is_empty());
+    assert_eq!(out.data["changed"], json!([]));
+    assert_eq!(out.data["rejected"][0]["kind"], "batch_not_applied");
+    assert_eq!(out.data["rejected"][1]["kind"], "para_mismatch");
+    assert!(out.text.contains("第 1 处") && out.text.contains("第 2 处"));
+    let mut preview = args.clone();
+    preview["check_only"] = json!(true);
+    let preview = common::call_docx("word_comment", preview, &bytes).unwrap();
+    assert_eq!(preview.data["check_only"], true);
+    assert!(preview.attachments.is_empty());
+    args["ops"][1]["quote"] = json!("丙");
+    let out = common::call_docx("word_comment", args, &bytes).unwrap();
+    assert_eq!(out.attachments[0].filename, "批注稿.docx");
+}
+
+#[test]
+fn anchors_inside_and_across_tracked_insertions() {
+    let mut pkg = special();
+    let xml = pkg.get_str("word/document.xml").unwrap().replace(
+        "<w:r><w:t>后面</w:t></w:r>",
+        r#"<w:del w:id="91" w:author="X"><w:r><w:delText>删除的</w:delText></w:r></w:del><w:r><w:t>后面</w:t></w:r>"#,
+    );
+    pkg.set("word/document.xml", xml.into_bytes());
+    let doc = open(&pkg);
+    let (out, new) = run(
+        &doc,
+        &[
+            CommentOp::add(3, "改前", Some("入"), "修订里"),
+            CommentOp::add(3, "改前", Some("前插入"), "跨修订"),
+            CommentOp::add(3, "改前", Some("的后"), "跨删除修订"),
+            CommentOp::add(3, "改前", Some("删除的"), "删除的字"),
+        ],
+    );
+    assert_eq!(out.changed.len(), 3);
+    assert_eq!(out.rejected[0].kind, "not_editable");
+    assert!(out.rejected[0].why.contains("删除修订"));
+    let xml = part(&new, "word/document.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let ins = tree
+        .descendants()
+        .find(|n| n.has_tag_name("ins") && n.attribute((engine_word::NS_W, "id")) == Some("90"))
+        .unwrap();
+    assert_eq!(
+        ins.children()
+            .filter(|n| n.has_tag_name("commentRangeStart"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        ins.children()
+            .filter(|n| n.has_tag_name("commentRangeEnd"))
+            .count(),
+        2
+    );
+    assert!(!ins.descendants().any(|n| {
+        n.has_tag_name("r")
+            && n.children()
+                .any(|x| x.has_tag_name("commentRangeStart") || x.has_tag_name("commentRangeEnd"))
+    }));
+    assert_eq!(read(&new).revisions.len(), read(&doc).revisions.len());
+}
+
+#[test]
+fn body_comment_numbers_determine_listing_order() {
+    let mut pkg = samples::build_comments();
+    let xml = pkg.get_str("word/comments.xml").unwrap();
+    let first = xml.find(r#"<w:comment w:id="0""#).unwrap();
+    let after_replies = xml.find(r#"<w:comment w:id="3""#).unwrap();
+    let close = xml.rfind("</w:comments>").unwrap();
+    let shuffled = format!(
+        "{}{}{}{}",
+        &xml[..first],
+        &xml[after_replies..close],
+        &xml[first..after_replies],
+        &xml[close..]
+    );
+    pkg.set("word/comments.xml", shuffled.into_bytes());
+    let r = read(&open(&pkg));
+    let order: Vec<_> = r.comments.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        order,
+        ["批注 1", "批注 2", "批注 3", "批注 4", "批注 5", "批注 6"]
+    );
+}
+
+#[test]
+fn first_comment_on_a_document_without_main_relationships() {
+    let bytes = common::docx_of(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>设计方案</w:t></w:r></w:p></w:body></w:document>"#,
+    );
+    let doc = Document::open(&bytes).unwrap();
+    let (_, new) = run(&doc, &[CommentOp::add(1, "设计", Some("方案"), "请核对")]);
+    assert!(about(&read(&new), 1).contains("「方案」"));
+    let rels = engine_word::package::relationships(new.package(), "word/_rels/document.xml.rels");
+    assert!(rels.iter().any(|r| r.1.ends_with("/comments")));
 }

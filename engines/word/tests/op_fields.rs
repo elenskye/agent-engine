@@ -10,12 +10,9 @@ use common::call;
 fn refused(name: &str, ops: Value, has: &[&str]) {
     let e = call(name, json!({ "file": "没有这个文件.docx", "ops": ops })).unwrap_err();
     assert_eq!(e.kind, "bad_args", "{name}：{}", e.message);
+    let detail = format!("{} {}", e.message, e.hint);
     for h in has {
-        assert!(
-            e.message.contains(h),
-            "{name}：「{}」里没有「{h}」",
-            e.message
-        );
+        assert!(detail.contains(h), "{name}：「{detail}」里没有「{h}」");
     }
 }
 
@@ -29,12 +26,12 @@ fn fields_an_op_does_not_use_are_refused_with_the_right_way() {
     refused(
         "word_comment",
         json!([{ "op": "add", "para": 1, "starts_with": "", "text": "x", "author": "导师" }]),
-        &["不收 author", "顶层"],
+        &["参数.ops[0]", "不认识的参数：author"],
     );
     refused(
         "word_table",
         json!([{ "op": "create", "para": 1, "starts_with": "", "head": ["a"], "style": "网格" }]),
-        &["create", "不收 style", "look"],
+        &["不认识的参数：style", "look"],
     );
     refused(
         "word_table",
@@ -44,7 +41,7 @@ fn fields_an_op_does_not_use_are_refused_with_the_right_way() {
     refused(
         "word_note",
         json!([{ "op": "add", "kind": "endnote", "para": 1, "starts_with": "", "text": "x" }]),
-        &["不收 kind", "in"],
+        &["不认识的参数：kind", "in"],
     );
     refused(
         "word_math_edit",
@@ -59,7 +56,7 @@ fn fields_an_op_does_not_use_are_refused_with_the_right_way() {
     refused(
         "word_ref",
         json!([{ "op": "add_link", "para": 1, "starts_with": "", "quote": "x", "url": "https://example.com/", "zzz": 1 }]),
-        &["不认识字段 zzz"],
+        &["不认识的参数：zzz"],
     );
 }
 
@@ -76,32 +73,32 @@ fn old_names_point_to_the_new_ones() {
     refused(
         "word_ref",
         json!([{ "op": "add_caption", "table": 1, "style": "题注" }]),
-        &["style 改名叫 caption_style"],
+        &["不认识的参数：style", "caption_style"],
     );
     refused(
         "word_ref",
         json!([{ "op": "add_bookmark", "para": 1, "starts_with": "", "name": "甲" }]),
-        &["书签名改叫 bookmark"],
+        &["不认识的参数：name", "bookmark"],
     );
     refused(
         "word_ref",
         json!([{ "op": "add_link", "para": 1, "starts_with": "", "text": "网址", "url": "https://example.com/" }]),
-        &["改叫 quote"],
+        &["不收 text", "改叫 quote"],
     );
     refused(
         "word_ref",
         json!([{ "op": "delete_caption", "para": 3, "was": "表 1" }]),
-        &["改叫 starts_with"],
+        &["不认识的参数：was", "starts_with"],
     );
     refused(
         "word_image",
         json!([{ "op": "delete", "index": 2 }]),
-        &["index 改名叫 image"],
+        &["不认识的参数：index", "image"],
     );
     refused(
         "word_math_edit",
         json!([{ "op": "delete", "index": 2, "was": "x" }]),
-        &["index 改名叫 math"],
+        &["不认识的参数：index", "math"],
     );
     refused(
         "word_table",
@@ -119,7 +116,7 @@ fn old_names_point_to_the_new_ones() {
     )
     .unwrap_err();
     assert_eq!(e.kind, "bad_args");
-    assert!(e.message.contains("only_author"), "{}", e.message);
+    assert!(e.hint.contains("only_author"), "{}", e.hint);
 }
 
 #[test]

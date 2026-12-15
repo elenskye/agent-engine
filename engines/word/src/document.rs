@@ -36,7 +36,7 @@ pub struct Document {
 
 impl Document {
     /// 打开 .docx（.docm、.dotx、.dotm 也行）。不是 Word、坏了、加了密码分开报：
-    /// `NotDocx { found }`（旧格式只能读文字）、`Damaged`、`Locked`；Strict Open XML 报 `Unsupported`。
+    /// `NotDocx { found }`（旧格式只能读文字）、`Damaged`、`Locked`；Strict Open XML 在内存里映射为常规写法。
     pub fn open(bytes: &[u8]) -> Result<Self> {
         match container(bytes) {
             Container::Zip => {}
@@ -48,7 +48,7 @@ impl Document {
                 });
             }
         }
-        let pkg = Package::read(bytes)?;
+        let mut pkg = Package::read(bytes)?;
         let names = pkg.names();
         match zip_format(&names, |n| pkg.get(n).map(<[u8]>::to_vec)) {
             Format::Docx => {}
@@ -65,13 +65,17 @@ impl Document {
             std::str::from_utf8(raw).map_err(|_| Error::damaged("不是 UTF-8").in_part(&main))?;
         let tree = xml::parse(text).map_err(|e| e.in_part(&main))?;
         let root_ns = tree.ns.get(tree.root.prefix()).map(String::as_str);
-        if root_ns == Some(NS_W_STRICT) {
-            return Err(strict());
-        }
-        if tree.root.local() != "document" || root_ns != Some(NS_W) {
+        if tree.root.local() != "document" || !matches!(root_ns, Some(NS_W | NS_W_STRICT)) {
             return Err(Error::NotDocx {
                 found: Format::OtherZip,
             });
+        }
+        if root_ns == Some(NS_W_STRICT)
+            || relationships(&pkg, "_rels/.rels")
+                .iter()
+                .any(|r| r.1 == REL_OFFICE_DOCUMENT_STRICT)
+        {
+            pkg.normalize_strict(&main)?;
         }
         Ok(Document { pkg, main })
     }
@@ -257,25 +261,24 @@ fn zip_format(names: &[&str], mut head: impl FnMut(&str) -> Option<Vec<u8>>) -> 
     }
 }
 
-fn strict() -> Error {
+pub(crate) const STRICT_NOTICE: &str = "原文件是 Strict Open XML，交回的是常规写法。";
+
+pub(crate) fn unsupported_strict_write() -> Error {
     Error::Unsupported(
-        "这是 Strict Open XML 格式的 Word 文件，请在 Word 里另存为普通的 .docx".into(),
+        "这份 Strict Open XML 文件不能可靠地转换为常规写法，请在 Word 里另存为普通的 .docx 再试。"
+            .into(),
     )
 }
 
 /// 正文部件：`_rels/.rels` 里 officeDocument 关系指的部件；没有这份关系时退回 `word/document.xml`。
 pub(crate) fn main_part(pkg: &Package) -> Result<String> {
     let rels = relationships(pkg, "_rels/.rels");
-    if rels
-        .iter()
-        .any(|(_, ty, _, _)| ty == REL_OFFICE_DOCUMENT_STRICT)
-    {
-        return Err(strict());
-    }
-    match rels
-        .iter()
-        .find(|(_, ty, _, mode)| ty == REL_OFFICE_DOCUMENT && mode != "External")
-    {
+    match rels.iter().find(|(_, ty, _, mode)| {
+        matches!(
+            ty.as_str(),
+            REL_OFFICE_DOCUMENT | REL_OFFICE_DOCUMENT_STRICT
+        ) && mode != "External"
+    }) {
         Some((_, _, target, _)) => Ok(target
             .trim_start_matches('/')
             .trim_start_matches("./")

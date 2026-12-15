@@ -10,7 +10,7 @@
 //! - **正文里**：`commentRangeStart`、`commentRangeEnd` 包住批的那几个字（落在 run 中间用 `patch::put_at` 切开），
 //!   后面跟一个带 `commentReference` 的 run。回复的起点紧跟原批注的起点，终点和引用 run 紧跟原批注的引用 run。
 //! - **位置都按改之前的文档算**：段落用「编号 + 开头几个字」，批注用「批注 N」（`word_read` 的编号）加可选的 `was`。
-//!   一处不行别的照做；同一条批注上打架的（删了又回复、标两次）整次报 `bad_range`。
+//!   工具调用整批生效；同一条批注上打架的（删了又回复、标两次）报 `bad_range`。
 //! - **核对**（另一条路）：`patch::verify_change`（正文每段的字一字不差、没碰的部件逐字节一样、元素个数正好是
 //!   说好的增减）；再用 roxmltree 把几个批注部件和正文里的起止独立读成一张表（作者、日期、字、批的字、在第几段、
 //!   回复谁、已解决），和说好的比；几个部件之间的 `paraId` / `durableId` 对得上、没有孤儿（原来就有的问题不算）；
@@ -475,22 +475,6 @@ fn anchor_ok(info: &Para) -> std::result::Result<(), String> {
     }
 }
 
-/// 修订的元素（插入、删除、移动，带格式修订的 run）：字节范围
-fn revisions(p: Node) -> Vec<(usize, usize)> {
-    p.descendants()
-        .filter(|d| {
-            ["ins", "del", "moveFrom", "moveTo"]
-                .iter()
-                .any(|r| patch::is(d, r))
-                || (patch::is(d, "r")
-                    && patch::child(*d, "rPr")
-                        .is_some_and(|x| patch::child(x, "rPrChange").is_some()))
-        })
-        .filter(|d| !d.ancestors().skip(1).any(|a| patch::is(&a, "pPr")))
-        .map(|d| (d.range().start, d.range().end))
-        .collect()
-}
-
 /// 改之前的样子：一份文档里要用到的都在这
 struct Cx<'a, 'i> {
     main: &'a str,
@@ -643,12 +627,23 @@ pub fn apply(doc: &Document, ops: &[CommentOp], stamp: &Stamp) -> Result<Comment
     apply_cancellable(doc, ops, stamp, &Cancel::new())
 }
 
-/// 同 [`apply`]，逐处查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
+/// 同 [`apply`]，逐处查 `cancel`。取消了报 `Cancelled`。
 pub fn apply_cancellable(
     doc: &Document,
     ops: &[CommentOp],
     stamp: &Stamp,
     cancel: &Cancel,
+) -> Result<CommentApplied> {
+    apply_batch(doc, ops, stamp, cancel, false)
+}
+
+/// `atomic` 为真时，只有每项都能执行才写出文件。
+pub(crate) fn apply_batch(
+    doc: &Document,
+    ops: &[CommentOp],
+    stamp: &Stamp,
+    cancel: &Cancel,
+    atomic: bool,
 ) -> Result<CommentApplied> {
     cancel.check()?;
     check(ops, &stamp.author).map_err(Error::BadRange)?;
@@ -871,7 +866,16 @@ pub fn apply_cancellable(
             Err((kind, why)) => rejected.push(cx.refuse(k, o.op, kind, why)),
         }
     }
-    if plans.is_empty() {
+    if plans.is_empty() || (atomic && !rejected.is_empty()) {
+        rejected.extend(plans.iter().map(|(k, _)| {
+            cx.refuse(
+                *k,
+                ops[*k].op,
+                "batch_not_applied",
+                "此项可以执行，因同批有失败项而未应用".into(),
+            )
+        }));
+        rejected.sort_by_key(|r| r.op);
         return Ok(CommentApplied {
             bytes: Vec::new(),
             changed: Vec::new(),
@@ -937,6 +941,18 @@ fn plan(
                 let with_math = math_ok && q.contains('$');
                 let hay = if with_math { &shown.chars } else { &a.plain };
                 let at = find_nth(hay, q, nth).map_err(|seen| {
+                    if seen == 0 && p.descendants().filter(|n| patch::is(n, "del")).any(|del| {
+                        let deleted: String = del.descendants()
+                            .filter(|n| patch::is(n, "delText"))
+                            .filter_map(|n| n.text())
+                            .collect();
+                        deleted.contains(q)
+                    }) {
+                        return ("not_editable", format!(
+                            "{}的 quote 落在删除修订里，请在 Word 里批注",
+                            info.label
+                        ));
+                    }
                     let tip = if math_ok {
                         "（这一段有行内公式：照 word_read 抄，公式连 $…$ 一起；或者只写公式以外的字）"
                     } else if !info.math.is_empty() {
@@ -1040,12 +1056,22 @@ fn plan(
                 )
             }
         };
-        let (s, e) = (start[0].range.0, end[0].range.0);
-        if revisions(p).iter().any(|(r0, r1)| *r0 < e && s < *r1) {
+        // 切开带格式修订的 run 会复制 rPrChange 和修订 ID。
+        let cuts = start.iter().chain(&end).filter(|p| p.wrap.is_some());
+        let formatted = p.descendants().filter(|n| {
+            patch::is(n, "r")
+                && patch::child(*n, "rPr")
+                    .and_then(|pr| patch::child(pr, "rPrChange"))
+                    .is_some()
+        });
+        if formatted
+            .into_iter()
+            .any(|r| cuts.clone().any(|cut| r.range().contains(&cut.range.0)))
+        {
             return Err((
                 "not_editable",
                 format!(
-                    "{}里要批的字落在修订里，请用户先在 Word 里接受或拒绝修订",
+                    "{}的批注边界在带格式修订的文字中间，请先接受或拒绝那条格式修订",
                     info.label
                 ),
             ));
@@ -1674,6 +1700,8 @@ fn write(
     for p in &parts_changed {
         if pkg.get(p).is_some() {
             ex.part(p);
+        } else {
+            ex.new_parts.insert(p.clone());
         }
     }
     for p in &created {

@@ -144,7 +144,10 @@ pub fn run_tampered(
     let format = crate::sniff(bytes);
     let (ext, copy, converted) = match format {
         Format::Docx => {
-            Document::open(bytes)?;
+            let doc = Document::open(bytes)?;
+            if (opts.toc || opts.fields) && doc.package().is_strict() {
+                return Err(crate::document::unsupported_strict_write());
+            }
             ("docx", for_word(bytes)?, None)
         }
         Format::Doc => {

@@ -189,7 +189,8 @@ impl El {
                     out.push(' ');
                     out.push_str(k);
                     out.push_str("=\"");
-                    out.push_str(v);
+                    // 原来用单引号包住的属性值可能含字面的双引号。
+                    out.push_str(&v.replace('"', "&quot;"));
                     out.push('"');
                 }
                 if empty_now {

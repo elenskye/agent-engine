@@ -137,10 +137,11 @@ fn validates_nested_values_and_preserves_extra_fields() {
     let mut spec = specs().remove(0);
     spec.params = json!({
         "type": "object",
+        "additionalProperties": true,
         "properties": {
             "rows": {
                 "type": "array", "maxItems": 1,
-                "items": {"type": "object", "properties": {
+                "items": {"type": "object", "additionalProperties": true, "properties": {
                     "count": {"type": "integer", "maximum": 9_007_199_254_740_993_u64},
                     "ratio": {"type": "number", "minimum": -0.5, "maximum": 0.5, "default": 0.25},
                     "active": {"type": "boolean", "default": false},

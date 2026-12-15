@@ -201,24 +201,37 @@ fn comments_go_on_tracked_documents_and_survive_accepting() {
         &[
             // 没碰修订的段：能批
             CommentOp::add(5, "数据来源", Some("数据来源"), "来源要写全。"),
-            // 批的字落在修订里：这一处不做
+            // 批插入修订中的字
             CommentOp::add(4, "详见", Some("门户"), "这个词对吗？"),
         ],
         &stamp,
     )
     .unwrap();
-    assert_eq!(out.changed.len(), 1, "{:#?}", out.rejected);
-    assert_eq!(out.rejected.len(), 1);
-    assert_eq!(out.rejected[0].kind, "not_editable");
+    assert_eq!(out.changed.len(), 2, "{:#?}", out.rejected);
+    assert!(out.rejected.is_empty());
     let with = read(&out.bytes);
     let n = with.comments.iter().filter(|c| c.para == 1).count();
-    assert_eq!(n, 2);
+    assert_eq!(n, 3);
     assert_eq!(with.counts.revisions, read(&tracked.bytes).counts.revisions);
 
     // 接受修订以后批注还在，字是改好的
     let accepted = revise_all(&out.bytes, Action::Accept);
     let after = read(&accepted);
-    assert_eq!(after.comments.iter().filter(|c| c.para == 1).count(), 2);
+    assert_eq!(after.comments.iter().filter(|c| c.para == 1).count(), 3);
+    assert!(after.comments.iter().any(|c| {
+        c.about
+            .as_deref()
+            .is_some_and(|text| text.contains("「门户」"))
+    }));
+    let rejected = revise_all(&out.bytes, Action::Reject);
+    assert_eq!(
+        read(&rejected)
+            .comments
+            .iter()
+            .filter(|c| c.para == 1)
+            .count(),
+        3
+    );
     assert_eq!(after.paras[3].plain, "详见国家统计局门户的数据。");
 }
 

@@ -339,12 +339,16 @@ fn host_passwords_and_read_continuation_are_scoped_to_the_call() {
     let ctx = host.ctx(&cancel, &prices);
     let info = tools::call("pdf_info", &json!({"file":"sealed"}), &ctx).unwrap();
     assert_eq!(info.data["info"]["encrypted"], true);
-    let first = tools::call(
+    let error = tools::call(
         "pdf_read",
         &json!({"file":"multi","images":false,"password":"never reflect"}),
         &ctx,
     )
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(error.kind, "bad_args");
+    assert!(error.hint.contains("不认识的参数：password"));
+    assert!(!error.hint.contains("never reflect"));
+    let first = tools::call("pdf_read", &json!({"file":"multi","images":false}), &ctx).unwrap();
     let next = first.next.unwrap();
     assert_eq!(next["start_page"], 6);
     assert!(next.get("password").is_none());

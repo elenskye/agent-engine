@@ -1374,7 +1374,7 @@ fn audit_unreferenced_footnote_does_not_depend_on_part_order() {
 }
 
 #[test]
-fn audit_damaged_and_strict_errors_name_the_input() {
+fn audit_damaged_errors_name_the_input_and_equal_content_is_reported() {
     let a = body(&["文件"]);
     let mut damaged = a.clone();
     damaged.set("word/styles.xml", b"<broken".to_vec());
@@ -1393,9 +1393,10 @@ fn audit_damaged_and_strict_errors_name_the_input() {
             "http://purl.oclc.org/ooxml/wordprocessingml/main",
         )
     });
-    let e = audit_tool(&a, &strict, json!({})).unwrap_err();
-    assert_eq!(e.kind, "strict_ooxml");
-    assert!(e.message.contains("站主那份") && e.hint.contains("Strict") && e.hint.contains("普通"));
+    let out = audit_tool(&a, &strict, json!({})).unwrap();
+    assert_eq!(out.data["same_content"], true);
+    let out = audit_tool(&a, &a, json!({})).unwrap();
+    assert!(out.text.contains("两份内容一样，没有要读回的改动"));
 }
 
 #[test]

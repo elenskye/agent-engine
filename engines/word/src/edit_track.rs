@@ -62,7 +62,7 @@ enum Group {
     /// 没改的：原来的元素（`Raw`）和留下的字（第几个 `w:t`、字）
     Normal(Vec<Seg>),
     Del(String),
-    Ins(Flags, String),
+    Ins(Vec<(char, Flags)>),
     /// 只改了粗斜下划线
     Fmt(Flags, String),
 }
@@ -76,7 +76,7 @@ enum Seg {
 fn add(groups: &mut Vec<Group>, g: Group) {
     match (groups.last_mut(), g) {
         (Some(Group::Del(s)), Group::Del(t)) => s.push_str(&t),
-        (Some(Group::Ins(f, s)), Group::Ins(g, t)) if *f == g => s.push_str(&t),
+        (Some(Group::Ins(s)), Group::Ins(t)) => s.extend(t),
         (Some(Group::Fmt(f, s)), Group::Fmt(g, t)) if *f == g => s.push_str(&t),
         (Some(Group::Normal(segs)), Group::Normal(more)) => {
             for m in more {
@@ -337,7 +337,7 @@ pub(super) fn plan(
     }
     // 这一段自己的字：改了的 run 整个重写（行内公式不动，当成不占字的记号）
     check_added_math(label, &fs, &paras)?;
-    let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs);
+    let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs, true);
     out.outcome.math = math_outcome(&fs, &rt);
     out.skipped = rt.skipped.clone();
     let mut touched: BTreeSet<usize> = BTreeSet::new();
@@ -384,7 +384,7 @@ pub(super) fn plan(
             let chars: Vec<char> = a.nodes[n].text.chars().collect();
             for k in 0..=chars.len() {
                 for x in rt.inserts[n].iter().filter(|x| x.0 == k) {
-                    add(&mut groups, Group::Ins(x.2, x.1.to_string()));
+                    add(&mut groups, Group::Ins(vec![(x.1, x.2)]));
                 }
                 if k == chars.len() {
                     break;
@@ -445,13 +445,12 @@ pub(super) fn plan(
                         esc(&t)
                     ));
                 }
-                Group::Ins(f, t) => {
+                Group::Ins(chars) => {
                     out.revs.inserted += 1;
-                    let chars: Vec<char> = t.chars().collect();
                     xml.push_str(&format!(
                         "<{w}:ins {}>{}</{w}:ins>",
                         wr.attrs(),
-                        new_run(w, &run_props(w, &run.rpr, run.flags, f), &chars)
+                        runs_for(w, &run.rpr, run.flags, &chars)
                     ));
                 }
                 Group::Fmt(f, t) => {

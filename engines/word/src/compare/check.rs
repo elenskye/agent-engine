@@ -149,7 +149,7 @@ pub(crate) fn check(
         } else {
             return Err(format!(
                 "全部拒绝以后和旧稿不一样（{}）",
-                first_diff(&want[j.min(want.len())..], &got[i.min(got.len())..])
+                first_diff(&want, &got)
             ));
         }
     }

@@ -235,6 +235,8 @@ pub struct Revision {
     pub para: usize,
     pub label: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<[String; 2]>,
 }
 
 impl From<revisions::Revision> for Revision {
@@ -247,6 +249,7 @@ impl From<revisions::Revision> for Revision {
             para: r.para,
             label: r.label,
             text: r.text,
+            context: r.context,
         }
     }
 }

@@ -478,3 +478,27 @@ fn tampered_files_are_caught() {
     let e = compare::verify(&new_doc, &out, &p.write().unwrap()).unwrap_err();
     assert!(e.contains("不该变"), "{e}");
 }
+
+#[test]
+fn inserted_paragraphs_with_section_breaks_are_accounted_for_when_rejected() {
+    let tail = para("", &r("existing paragraph"));
+    let before = doc(&tail, &[]);
+    let after = doc(
+        &format!(
+            "{}{}{tail}",
+            para("<w:sectPr/>", &r("inserted section")),
+            para("", &r("inserted paragraph")),
+        ),
+        &[],
+    );
+    let old = Document::open(&bytes(&before)).unwrap();
+    let new = Document::open(&bytes(&after)).unwrap();
+    let out = compare::run(&old, &new, &opts()).unwrap();
+    assert!(!out.bytes.is_empty());
+    compare::verify(&new, &out, &out.bytes).unwrap();
+    assert!(out.items.iter().any(|item| {
+        item.note
+            .as_deref()
+            .is_some_and(|note| note.contains("分节符") && note.contains("空段"))
+    }));
+}

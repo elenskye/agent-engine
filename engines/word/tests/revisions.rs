@@ -232,7 +232,7 @@ fn word_read_lists_revisions() {
         "〔Word 文档 · 正文 23 段 · 脚注 1 条 · 批注 1 条 · 修订 17 条〕",
         "[4]（不能改：修订（修订 3、4，先用 word_revise 接受或拒绝））价格下跌了。",
         "[22]（修订 15–16；不能改：域（页码））页码：1，日期。",
-        "\n修订：\n修订 1 · 林青 · 2026-12-01 · 插入 —— 第 2 段「新加的」\n",
+        "\n修订：\n修订 1 · 林青 · 2026-12-01 · 插入 —— 第 2 段「新加的」（这一段【新加的】字。）\n",
         "修订 6 · 林青 · 2026-12-01 · 移动（移到修订 7，第 7 段） —— 第 6 段「要挪走的句子。」",
         "修订 11 · 林青 · 2026-12-01 · 格式（样式 Normal → heading 2） —— 第 13 段「改了样式的段」",
         "修订 17 · 周岚 · 2026-12-01 · 插入 —— 脚注 1「补充」",
@@ -1069,4 +1069,24 @@ fn row_and_paragraph_format_text_is_the_accepted_text() {
         .find(|x| x.kind == RevKind::Format)
         .unwrap();
     assert_eq!(fmt.text, "详见");
+}
+
+#[test]
+fn revision_list_locates_spaces_and_punctuation_in_context() {
+    let bytes = common::docx_of(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:r><w:t>设计</w:t></w:r><w:ins w:id="1" w:author="A"><w:r><w:t xml:space="preserve"> </w:t></w:r></w:ins><w:r><w:t>方案</w:t></w:r></w:p>
+        <w:p><w:r><w:t>甲方</w:t></w:r><w:del w:id="2" w:author="A"><w:r><w:delText>，</w:delText></w:r></w:del><w:r><w:t>乙方</w:t></w:r></w:p>
+        </w:body></w:document>"#,
+    );
+    let out = common::call_docx(
+        "word_read",
+        serde_json::json!({"file": "revisions.docx"}),
+        &bytes,
+    )
+    .unwrap();
+    assert!(out.text.contains("「␣」（设计【␣】方案）"));
+    assert!(out.text.contains("「，」（甲方【，】乙方）"));
+    assert_eq!(out.data["revisions"][0]["text"], " ");
+    assert_eq!(out.data["revisions"][1]["text"], "，");
 }

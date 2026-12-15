@@ -1079,6 +1079,9 @@ pub(crate) fn deliver(
     }
     let mut text = text + &preview.section();
     if !check_only {
+        if old.is_some_and(|doc| doc.package().is_strict()) && !new_doc.package().is_strict() {
+            let _ = write!(text, "\n{}", crate::document::STRICT_NOTICE);
+        }
         data["bytes"] = json!(bytes.len());
         return Ok(Output {
             text,

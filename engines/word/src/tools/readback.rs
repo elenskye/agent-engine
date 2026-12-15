@@ -64,7 +64,7 @@ pub(crate) fn word_readback(
         )
     };
     let mut text = if out.same_content {
-        "两份内容一样（只是打开又保存过），没有要读回的改动".to_string()
+        "两份内容一样，没有要读回的改动".to_string()
     } else {
         // 只写有的几样
         let mut parts = Vec::new();
@@ -245,12 +245,12 @@ pub(crate) fn word_readback(
                 .as_deref()
                 .map_or(String::new(), |d| format!(" · {d}"));
             format!(
-                "修订 {} · {}{day} · {}　{}「{}」",
+                "修订 {} · {}{day} · {}　{}{}",
                 r.revision,
                 r.author,
                 r.kind.label(),
                 r.label,
-                r.text
+                crate::revisions::display_text(&r.text, r.context.as_ref())
             )
         }),
     );

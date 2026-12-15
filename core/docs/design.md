@@ -44,7 +44,7 @@ engine_core
 
 **自检**（建 `Toolkit` 时跑）：名字合法、不重名；清单和实现一一对应；Schema 在子集内，默认值、枚举值合自己的约束；`revises` 指的参数在；错误种类不和通用种类冲突；每个例子有可核对的期望，非 `bad_args` 的例子参数能过校验。`<短名>_find` 另查问法和答法一致：必填 `query`、`max_hits`（默认 20）、`context`（默认 40）；结果必填 `hits`、`total`、`truncated`。
 
-**参数校验**按 `properties` 递归，只给缺的字段补默认值；清单外的字段原样保留；显式的 `null` 照字段类型校验；`2.0` 这样的整数值转成 `2`。
+**参数校验**按 `properties` 递归，只给缺的字段补默认值；声明了 `properties` 的各层对象遇到未声明字段报 `bad_args` 并列出可用名称，显式写了 `additionalProperties: true` 的对象允许额外字段。这条只用于参数，结果仍允许额外字段；显式的 `null` 照字段类型校验；`2.0` 这样的整数值转成 `2`。
 
 ### 1.1 短说明和长说明
 
@@ -330,17 +330,17 @@ drop(slot);                                                         // 关掉打
 
 | 调用方 | 规则（从上到下） | 换算自 |
 | --- | --- | --- |
-| `pith` | 网页引擎全关 | `OFF_ENGINES`：Pith 自己的「联网」插件用 `web_fetch`、`web_find` 这两个名字。简报的表里本机的三个对 Pith 开，1.5.0 Pith 接新搜索时再照它改（站主 12-13 定） |
-| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 → `word_readback`、`web_search` 关 | `carded`、`WORD_WRITES`；`word_readback` 只给 Pith 的报告用（站主 2026-12-14 定）；新搜索 Pomelo 默认不用、用 `web_tavily`（站主 2026-12-12 定） |
-| 外部五家和 `other` | 花钱的全关 → `web_fetch` 开 | 简报「开关默认值」：花钱的默认不给、可按家授权；`web_fetch` 默认在本机取、不花钱，只有调用方交了 Tavily 密钥并写 `via: tavily` 才花 |
+| `pith` | `web_tavily`、`web_crawl`、`web_map` 关 | 简报「开关默认值」：Tavily 那几个只给 Pomelo；新搜索、OpenAlex、本机取页给 Pith（1.5.0 起，站主 12-12、12-13 定） |
+| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 → `word_readback`、`web_search`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf` 关 | `carded`、`WORD_WRITES`；`word_readback` 只给 Pith 的报告用（站主 2026-12-14 定）；新搜索、OpenAlex Pomelo 默认不用、用 `web_tavily`（站主 2026-12-12 定） |
+| 外部五家和 `other` | 花钱的全关 → `web_fetch` 开 | 简报「开关默认值」：花钱的默认不给、可按家授权；`web_fetch` 默认在本机取、不花钱，只有调用方交了付费取页的密钥（Tavily、Parallel、DeepSeek）、写了别的 `via` 才花 |
 
 照当前清单算出来默认关掉的工具：
 
 | 调用方 | 默认关掉的 |
 | --- | --- |
-| Pith | `web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map` |
-| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback`、`web_search` |
-| 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_tavily`、`web_crawl`、`web_map` |
+| Pith | `web_tavily`、`web_crawl`、`web_map` |
+| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback`、`web_search`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf` |
+| 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_tavily`、`web_crawl`、`web_map`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf` |
 
 App 自己「在哪给、怎么确认」的规矩不进开关，照旧在 App 里再叠一层，两边都允许才给：Pith 改文件的只在项目主对话、花钱的只在正式版且过月上限、看不了图的模型不给出页图的；Pomelo 插件库按技能组开关、花钱的看有没有钥匙串里的 Key、借本机 Office 的只在正式版。
 

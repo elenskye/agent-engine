@@ -202,23 +202,82 @@ fn main_part_that_is_not_word() {
 }
 
 #[test]
-fn strict_open_xml_is_unsupported() {
-    let strict_doc = DOC.replace(
-        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-        "http://purl.oclc.org/ooxml/wordprocessingml/main",
-    );
-    let e = err(&docx(&strict_doc));
-    assert_eq!(e.kind(), "unsupported");
-    assert!(e.to_string().contains("Strict Open XML"));
+fn strict_open_xml_reads_and_returns_transitional_edits() {
+    use engine_core::call::AttachmentContent;
+    use serde_json::json;
 
-    let strict_rels = MIN_RELS.replace(
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
-        "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+    let strict = DOC
+        .replace(
+            engine_word::NS_W,
+            "http://purl.oclc.org/ooxml/wordprocessingml/main",
+        )
+        .replace(
+            "你好",
+            "你好 http://purl.oclc.org/ooxml/wordprocessingml/main",
+        );
+    let rels = MIN_RELS.replace(
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/",
     );
     let bytes = zip_of(&[
         ("[Content_Types].xml", MIN_CT.as_bytes()),
-        ("_rels/.rels", strict_rels.as_bytes()),
-        ("word/document.xml", strict_doc.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("word/document.xml", strict.as_bytes()),
     ]);
-    assert_eq!(err(&bytes).kind(), "unsupported");
+    for (tool, args) in [
+        ("word_read", json!({"file": "strict.docx"})),
+        ("word_find", json!({"file": "strict.docx", "query": "你好"})),
+        ("word_outline", json!({"file": "strict.docx"})),
+    ] {
+        let out = common::call_docx(tool, args, &bytes).unwrap();
+        match tool {
+            "word_read" => assert!(
+                out.text
+                    .contains("你好 http://purl.oclc.org/ooxml/wordprocessingml/main")
+            ),
+            "word_find" => assert_eq!(out.data["total"], 1),
+            _ => {}
+        }
+    }
+    let args = json!({"file": "strict.docx", "edits": [
+        {"para": 1, "starts_with": "你好", "text": "新文字"}
+    ]});
+    let out = common::call_docx("word_edit", args.clone(), &bytes).unwrap();
+    assert!(
+        out.text
+            .contains("原文件是 Strict Open XML，交回的是常规写法")
+    );
+    let AttachmentContent::Bytes(output) = &out.attachments[0].content else {
+        panic!("缺少 Word 附件");
+    };
+    let doc = Document::open(output).unwrap();
+    assert!(doc.text().unwrap().contains("新文字"));
+    assert!(common::main_xml(&doc).contains(engine_word::NS_W));
+    assert!(!common::doc_part(&doc, "_rels/.rels").contains("purl.oclc.org"));
+
+    let strict = strict.replace(
+        "</w:body>",
+        r#"<w:sectPr><w:headerReference xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships" w:type="default" r:id="rId2"/><w:pgSz w:w="21cm" w:h="29.7cm"/></w:sectPr></w:body>"#,
+    );
+    let header = r#"<w:hdr xmlns:w='http://purl.oclc.org/ooxml/wordprocessingml/main'><w:p><w:r><w:t>Strict 页眉</w:t></w:r></w:p></w:hdr>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/header" Target="header1.xml"/><Relationship Id="rId3" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" TargetMode="External" Target='https://example.org/?q="a"'/></Relationships>"#;
+    let bytes = zip_of(&[
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
+        ("_rels/.rels", MIN_RELS.as_bytes()),
+        ("word/document.xml", strict.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/header1.xml", header.as_bytes()),
+    ]);
+    let doc = Document::open(&bytes).unwrap();
+    let rels = engine_word::package::relationships(doc.package(), "word/_rels/document.xml.rels");
+    assert_eq!(
+        rels[0].1,
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+    );
+    assert_eq!(rels[1].2, r#"https://example.org/?q="a""#);
+    let out = common::call_docx("word_read", json!({"file": "strict.docx"}), &bytes).unwrap();
+    assert!(out.text.contains("Strict 页眉"));
+    let e = common::call_docx("word_edit", args, &bytes).unwrap_err();
+    assert_eq!(e.kind, "unsupported");
+    assert!(e.hint.contains("另存"));
 }

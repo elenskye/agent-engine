@@ -53,3 +53,19 @@ pub fn docx_of(document: &str) -> Vec<u8> {
     pkg.set("word/document.xml", document.as_bytes().to_vec());
     pkg.write().unwrap()
 }
+
+/// 把代码生成的文档交给工具，沿用调用方的文件接口。
+pub fn call_docx(name: &str, args: Value, bytes: &[u8]) -> Result<Output, ToolError> {
+    struct Input<'a>(&'a [u8]);
+    impl engine_core::call::Files for Input<'_> {
+        fn read(&self, _: &str) -> Result<Vec<u8>, ToolError> {
+            Ok(self.0.to_vec())
+        }
+    }
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    let mut ctx = host.ctx(&cancel);
+    let input = Input(bytes);
+    ctx.files = &input;
+    engine_word::tools::call(name, &args, &ctx)
+}

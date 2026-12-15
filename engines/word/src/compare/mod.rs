@@ -284,7 +284,7 @@ pub fn run_with(
         marked: HashSet::new(),
         items: Vec::new(),
         dropped: BTreeSet::new(),
-        extra_empty: 0,
+        extra_empty: Vec::new(),
         cancel,
     };
     let (ob, nb) = (body_of(&otree)?, body_of(&ntree)?);
@@ -308,11 +308,18 @@ pub fn run_with(
     let mut said = Said {
         old_xml: String::new(),
         dropped: std::mem::take(&mut cx.dropped),
-        extra_empty: cx.extra_empty,
+        extra_empty: cx.extra_empty.len(),
         marks: cx.marks,
         author: opts.author.clone(),
         date: opts.date.clone(),
     };
+    if !cx.extra_empty.is_empty() {
+        warnings.push(format!(
+            "全部拒绝后会保留 {} 处空段：{}。原因见改动清单。",
+            cx.extra_empty.len(),
+            cx.extra_empty.join("、")
+        ));
+    }
     if cx.marks == 0 {
         return Ok(Compared {
             bytes: Vec::new(),
@@ -820,7 +827,7 @@ struct Cx<'s> {
     items: Vec<(usize, usize, Item)>,
     /// 旧稿里没写成修订的段（核对的序号）
     dropped: BTreeSet<usize>,
-    extra_empty: usize,
+    extra_empty: Vec<String>,
     cancel: &'s Cancel,
 }
 
@@ -1408,37 +1415,27 @@ impl<'s> Cx<'s> {
             return;
         };
         let last = run[run.len() - 1].0;
-        let mut note = None;
-        if next_p(last).is_some() {
-            for (p, _) in run {
-                self.mark(*p, true);
-            }
-        } else if let Some(pv) =
-            prev_p(first).filter(|pv| !after_copies && !self.marked.contains(&pv.range().start))
-        {
-            self.mark(pv, true);
-            for (p, _) in &run[..run.len() - 1] {
-                self.mark(*p, true);
-            }
-            note = Some("后面不是段落：前一段的段落标记一起标了插入".to_string());
-        } else {
-            for (p, _) in &run[..run.len() - 1] {
-                self.mark(*p, true);
-            }
-            self.extra_empty += 1;
-            note = Some(
-                "前后都不是能并的段落（表格、格子的边上），段落标记标不成插入：全部拒绝以后这里会剩一个空段"
-                    .to_string(),
-            );
-        }
+        let last_has_follower = next_p(last).is_some();
+        let borrow_previous = !last_has_follower
+            && !after_copies
+            && !run.iter().any(|(p, _)| has_sect(*p))
+            && prev_p(first).is_some_and(|p| self.mark(p, true));
         for (k, (p, info)) in run.iter().enumerate() {
-            self.wrap_runs(*p, true);
+            let has_follower = k + 1 < run.len() || last_has_follower;
             let (para, container, label) = self.place(*p);
-            let mut n = if k + 1 == run.len() {
-                note.clone()
-            } else {
+            let mut n = if has_sect(*p) {
+                self.extra_empty.push(label.clone());
+                Some("保留分节符，全部拒绝后这里会剩一个空段".to_string())
+            } else if has_follower {
+                self.mark(*p, true);
                 None
+            } else if borrow_previous {
+                Some("后面不是段落：前一段的段落标记一起标了插入".to_string())
+            } else {
+                self.extra_empty.push(label.clone());
+                Some("后面没有能并的段落，全部拒绝后这里会剩一个空段".to_string())
             };
+            self.wrap_runs(*p, true);
             if info
                 .toks
                 .iter()

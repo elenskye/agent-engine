@@ -119,7 +119,7 @@ pub(crate) fn word_compare(
     }
     let mut attachments = Vec::new();
     if !out.bytes.is_empty() {
-        text.push_str("\n核对过了：新文件全部接受和新稿一样，全部拒绝和旧稿一样（上面列的没写成修订的除外），别的部件原样。");
+        text.push_str("\n核对过了：新文件全部接受和新稿一样，全部拒绝和旧稿一样（清单里列出的例外除外），别的部件原样。");
         let given = args["name"]
             .as_str()
             .map(str::trim)
@@ -136,6 +136,9 @@ pub(crate) fn word_compare(
             text.push_str(&format!(
                 "\n新文件「{name}」在附件里，以新稿为底；存到哪由用户定。"
             ));
+            if new.package().is_strict() {
+                let _ = write!(text, "\n{}", crate::document::STRICT_NOTICE);
+            }
             data["name"] = json!(name);
             data["bytes"] = json!(out.bytes.len());
             attachments.push(Attachment {

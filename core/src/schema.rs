@@ -7,7 +7,7 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
         .as_str()
         .ok_or_else(|| format!("{path} 缺少有效的 type"))?;
     let applicable = match kind {
-        "object" => &["properties", "required"][..],
+        "object" => &["properties", "required", "additionalProperties"][..],
         "array" => &["items", "maxItems"],
         "integer" | "number" => &["minimum", "maximum"],
         "string" | "boolean" | "null" => &[],
@@ -36,6 +36,12 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
         {
             check(child, &format!("{path}.{name}"))?;
         }
+    }
+    if schema
+        .get("additionalProperties")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(format!("{path}.additionalProperties 必须是布尔值"));
     }
     if let Some(required) = schema.get("required") {
         let mut seen = BTreeSet::new();
@@ -172,6 +178,31 @@ pub(crate) fn validate(
     }
     if let Some(object) = value.as_object_mut() {
         if let Some(properties) = schema["properties"].as_object() {
+            // 只有准备调用参数时启用，结果和清单的值仍按原规则校验。
+            if fill_defaults
+                && schema["additionalProperties"] != true
+                && let Some(name) = object.keys().find(|name| !properties.contains_key(*name))
+            {
+                let (location, owner) = if path == "参数" {
+                    ("", "这个工具")
+                } else {
+                    (path, "这个对象")
+                };
+                let location = if location.is_empty() {
+                    String::new()
+                } else {
+                    format!("{location} ")
+                };
+                let names = properties.keys().map(String::as_str).collect::<Vec<_>>();
+                let allowed = if names.is_empty() {
+                    "无".into()
+                } else {
+                    names.join("、")
+                };
+                return Err(format!(
+                    "{location}不认识的参数：{name}。{owner}的参数有：{allowed}"
+                ));
+            }
             for (name, child) in properties {
                 if fill_defaults
                     && !object.contains_key(name)
@@ -290,6 +321,35 @@ pub(crate) fn equal(left: &Value, right: &Value) -> bool {
 mod tests {
     use super::validate;
     use serde_json::json;
+
+    #[test]
+    fn unknown_keys_are_checked_only_for_declared_argument_objects() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "ops": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": {"type": "string"}
+                }}},
+                "open": {"type": "object", "properties": {}, "additionalProperties": true},
+                "map": {"type": "object"}
+            }
+        });
+        let mut args =
+            json!({"ops": [{"name": "a", "to": "b"}], "open": {"x": 1}, "map": {"y": 2}});
+        assert_eq!(
+            validate(&schema, &mut args, "参数", true).unwrap_err(),
+            "参数.ops[0] 不认识的参数：to。这个对象的参数有：name"
+        );
+        assert!(validate(&schema, &mut args, "结果", false).is_ok());
+        args["ops"][0].as_object_mut().unwrap().remove("to");
+        assert!(validate(&schema, &mut args, "参数", true).is_ok());
+        args["overwrite"] = json!(true);
+        assert_eq!(
+            validate(&schema, &mut args, "参数", true).unwrap_err(),
+            "不认识的参数：overwrite。这个工具的参数有：map、open、ops"
+        );
+        assert!(super::check(&schema, "params").is_ok());
+    }
 
     #[test]
     fn enum_error_lists_allowed_values() {

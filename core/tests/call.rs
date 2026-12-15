@@ -431,6 +431,7 @@ fn routed_quotes_use_the_selected_rate_and_ledger() {
     let mut spec: ToolSpec =
         serde_json::from_str(include_str!("../examples/demo/tools/demo_meter.json")).unwrap();
     spec.confirm = Confirm::Never;
+    spec.params["properties"]["use"] = json!({"type": "string"});
     spec.rates.push(Rate {
         service: "other".into(),
         unit: "request".into(),

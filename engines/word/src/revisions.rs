@@ -73,6 +73,9 @@ pub struct Revision {
     pub label: String,
     /// 插入或删掉的字（格式修订是改了格式的字）
     pub text: String,
+    /// 插入、删除的位置前后各几个字。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<[String; 2]>,
     /// 说明：格式改了什么、移动的另一头在哪、行是插入还是删除……
     pub detail: String,
 }
@@ -94,12 +97,31 @@ impl Revision {
         }
         out.push_str(" —— ");
         out.push_str(&self.label);
-        if !self.text.trim().is_empty() {
-            out.push('「');
-            out.push_str(&clip(&self.text, 60).replace(['\n', '\t'], " "));
-            out.push('」');
-        }
+        out.push_str(&display_text(&self.text, self.context.as_ref()));
         out
+    }
+}
+
+/// 各处的修订清单共用一套上下文和空白写法。
+pub(crate) fn display_text(text: &str, context: Option<&[String; 2]>) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let visible = |text: &str| {
+        text.replace(' ', "␣")
+            .replace('\t', "⇥")
+            .replace(['\r', '\n'], "↵")
+            .replace('\u{a0}', "⍽")
+            .replace('\u{3000}', "□")
+    };
+    let text = visible(&clip(text, 60));
+    match context {
+        Some([before, after]) => format!(
+            "「{text}」（{}【{text}】{}）",
+            visible(before),
+            visible(after)
+        ),
+        None => format!("「{text}」"),
     }
 }
 
@@ -183,6 +205,7 @@ pub(crate) struct Raw {
     /// 所在段（第一段）在部件原文里的开头（字节）
     pub(crate) para_at: Option<usize>,
     pub(crate) text: String,
+    pub(crate) context: Option<[String; 2]>,
     pub(crate) detail: String,
     pub(crate) pieces: Vec<Piece>,
     /// 移动的另一头（编号）
@@ -926,6 +949,60 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
                     .map(|p| p.range().end)
             })
             .unwrap_or(p0.at);
+        let context =
+            if matches!(kind, RevKind::Insert | RevKind::Delete) && has_run && !text.is_empty() {
+                let mut runs = idx
+                    .iter()
+                    .filter(|&&i| matches!(pieces[i].1.role, Role::Run(_)));
+                let head = pieces[*runs.next().unwrap()].0;
+                let tail = runs.next_back().map_or(head, |&i| pieces[i].0);
+                para_of(head, None).and_then(|p| {
+                    if para_of(tail, None) != Some(p) {
+                        return None;
+                    }
+                    let mut before = String::new();
+                    let mut after = String::new();
+                    for d in p
+                        .descendants()
+                        .filter(|n| n.is_element() && n.tag_name().namespace() == Some(NS_W))
+                    {
+                        let mut ancestors = d.ancestors().skip(1);
+                        if !ancestors.by_ref().take_while(|n| *n != p).all(|n| {
+                            !is(&n, "p")
+                                && !is_ns(&n, NS_MC, "Fallback")
+                                && (!vr::wraps(n) || vr::shown(n, kind == RevKind::Insert))
+                        }) {
+                            continue;
+                        }
+                        let target = if d.range().end <= head.range().start {
+                            &mut before
+                        } else if d.range().start >= tail.range().end {
+                            &mut after
+                        } else {
+                            continue;
+                        };
+                        match d.tag_name().name() {
+                            "t" | "delText" => target.push_str(d.text().unwrap_or("")),
+                            "tab" => target.push('\t'),
+                            "br" | "cr" => target.push('\n'),
+                            "noBreakHyphen" => target.push('-'),
+                            _ => {}
+                        }
+                    }
+                    let before: String = before
+                        .chars()
+                        .rev()
+                        .take(8)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let after: String = after.chars().take(8).collect();
+                    (!before.is_empty() || !after.is_empty()).then_some([before, after])
+                })
+            } else {
+                None
+            };
         list.push((
             (order, p0.key),
             Raw {
@@ -936,6 +1013,7 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
                 part: part.to_string(),
                 para_at: para_of(*n0, last).map(|p| p.range().start),
                 text,
+                context,
                 detail,
                 pieces: idx.iter().map(|&i| pieces[i].1.clone()).collect(),
                 partner: None,

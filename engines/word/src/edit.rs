@@ -1011,6 +1011,67 @@ fn diff(old: &[char], new: &[char]) -> Vec<Op> {
     ops
 }
 
+/// 同一处插入的两截借用了原文的空格时，把原空格移到差异的边缘。
+/// 只有边缘正好有同样的空格才重排，接受和拒绝看到的字都不变。
+fn align_insertions(old: &[char], ops: &mut [Op], editable: impl Fn(usize) -> bool) {
+    let is_insert = |op: &Op| matches!(op, Op::Ins(..));
+    let mut i = 0;
+    while i < ops.len() {
+        let left_end = i + ops[i..].iter().take_while(|op| is_insert(op)).count();
+        if left_end == i {
+            i += 1;
+            continue;
+        }
+        let spaces_end = left_end + ops[left_end..].iter().take_while(|op| {
+            matches!(op, Op::Keep(k) if editable(*k) && old[*k].is_whitespace() && !old[*k].is_control())
+        }).count();
+        let right_end = spaces_end
+            + ops[spaces_end..]
+                .iter()
+                .take_while(|op| is_insert(op))
+                .count();
+        if left_end == spaces_end || spaces_end == right_end {
+            i = left_end;
+            continue;
+        }
+        let start = match ops[left_end] {
+            Op::Keep(k) => k,
+            _ => unreachable!(),
+        };
+        let end = start + spaces_end - left_end;
+        let spaces = &old[start..end];
+        let chars: Vec<_> = ops[i..right_end]
+            .iter()
+            .map(|op| match *op {
+                Op::Ins(_, ch) => ch,
+                Op::Keep(k) => old[k],
+                Op::Del(_) => unreachable!(),
+            })
+            .collect();
+        if chars.starts_with(spaces) {
+            ops[i..i + spaces.len()]
+                .iter_mut()
+                .zip(start..end)
+                .for_each(|(op, k)| *op = Op::Keep(k));
+            ops[i + spaces.len()..right_end]
+                .iter_mut()
+                .zip(&chars[spaces.len()..])
+                .for_each(|(op, &ch)| *op = Op::Ins(end, ch));
+        } else if chars.ends_with(spaces) {
+            let split = right_end - spaces.len();
+            ops[i..split]
+                .iter_mut()
+                .zip(&chars)
+                .for_each(|(op, &ch)| *op = Op::Ins(start, ch));
+            ops[split..right_end]
+                .iter_mut()
+                .zip(start..end)
+                .for_each(|(op, k)| *op = Op::Keep(k));
+        }
+        i = right_end;
+    }
+}
+
 // ---------- 行内公式 ----------
 
 /// 段里的一个行内公式：前面有几个字、LaTeX 的记号、`m:oMath` 的字节范围
@@ -1311,7 +1372,7 @@ const UNSURE_WHY: &str = "这一段有公式，改动挨着公式：请照 word_
 ///
 /// 段里有行内公式（`fs`）时，公式在新旧两边都是一个不占字的记号（`new` 里已经放好，见 `place_formulas`），
 /// 按字求差时当成一个字；改动的那一处删了、挪了、换了公式就不改。`fs` 是空的时和不带公式的一样
-fn retext_with(a: &Analyzed, placed: &Placed, fs: &[Formula]) -> Retext {
+fn retext_with(a: &Analyzed, placed: &Placed, fs: &[Formula], track: bool) -> Retext {
     let new = placed.chars.as_slice();
     // 旧的字加上公式的记号
     let mut old: Vec<char> = Vec::new();
@@ -1334,7 +1395,13 @@ fn retext_with(a: &Analyzed, placed: &Placed, fs: &[Formula]) -> Retext {
     for (i, r) in real.iter().enumerate() {
         before[i + 1] = before[i] + usize::from(r.is_some());
     }
-    let ops: Vec<Step> = diff(&old, &plain)
+    let mut ops = diff(&old, &plain);
+    if track {
+        align_insertions(&old, &mut ops, |i| {
+            real[i].is_some_and(|k| a.guard[k].is_none() && matches!(a.slots[k], Slot::Text(..)))
+        });
+    }
+    let ops: Vec<Step> = ops
         .into_iter()
         .map(|op| match op {
             Op::Keep(i) => match real[i] {
@@ -1845,7 +1912,7 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
 
     // 这一段自己的字（行内公式当成不占字的记号）
     check_added_math(label, &fs, &paras)?;
-    let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs);
+    let rt = retext_with(&a, &place_formulas(&a.plain, &fs, &first.chars), &fs, false);
     out.outcome.math = math_outcome(&fs, &rt);
     out.skipped = rt.skipped.clone();
     let which = label.as_str();
