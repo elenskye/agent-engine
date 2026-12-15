@@ -34,10 +34,11 @@ pub const RULES: &[Rule<'static>] = &[
         ]),
         on: true,
     },
-    // 读回只给 Pith 排出的报告用（站主 2026-12-14 定：Pomelo 默认不给）
+    // 读回只给 Pith 排出的报告用（站主 2026-12-14 定：Pomelo 默认不给）；
+    // 新搜索 Pomelo 默认不用，它用 web_tavily（站主 2026-12-12 定）
     Rule {
         callers: &["pomelo"],
-        target: Target::Tools(&["word_readback"]),
+        target: Target::Tools(&["word_readback", "web_search"]),
         on: false,
     },
     Rule {

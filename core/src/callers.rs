@@ -388,6 +388,9 @@ impl UsageReport {
                     if let Cost::Metered { service, .. } = &tool.cost {
                         services.insert((engine_of(&tool.name), service.as_str()));
                     }
+                    for rate in &tool.rates {
+                        services.insert((engine_of(&tool.name), rate.service.as_str()));
+                    }
                     (
                         tool.name.clone(),
                         ToolUsage {

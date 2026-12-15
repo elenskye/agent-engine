@@ -14,9 +14,10 @@ fn manifest_passes_the_self_check() {
             "web_extract",
             "web_find",
             "web_fetch",
-            "web_search",
+            "web_tavily",
             "web_crawl",
-            "web_map"
+            "web_map",
+            "web_search"
         ]
     );
     check_all(&manifest, &names).unwrap();
@@ -186,9 +187,10 @@ fn cli_lists_describes_and_calls() {
             {"name": "web_extract", "title": "取网页正文", "cost": {"kind": "local", "typical_ms": 50}, "confirm": {"kind": "never"}},
             {"name": "web_find", "title": "在网页里找字", "cost": {"kind": "local", "typical_ms": 50}, "confirm": {"kind": "never"}},
             {"name": "web_fetch", "title": "读一个网页", "cost": tavily, "confirm": {"kind": "never"}},
-            {"name": "web_search", "title": "搜网页", "cost": tavily, "confirm": {"kind": "never"}},
+            {"name": "web_tavily", "title": "用 Tavily 搜", "cost": tavily, "confirm": {"kind": "never"}},
             {"name": "web_crawl", "title": "爬一个网站", "cost": tavily, "confirm": {"kind": "never"}},
-            {"name": "web_map", "title": "列出网站里的网址", "cost": tavily, "confirm": {"kind": "never"}}
+            {"name": "web_map", "title": "列出网站里的网址", "cost": tavily, "confirm": {"kind": "never"}},
+            {"name": "web_search", "title": "搜网页", "cost": {"kind":"metered","service":"parallel","unit":"search_fast","usd_per_unit":0.001}, "confirm": {"kind": "never"}}
         ])
     );
     let (code, spec) = cli(&["describe", "web_find"]);
@@ -265,9 +267,10 @@ fn apps_can_override_and_export() {
         "web_extract": {"description": "Read a saved web page.", "defaults": {"max_chars": 8000}, "limits": {"max_chars": {"maximum": 10000}}},
         "web_find": {"disabled": true},
         "web_fetch": {"disabled": true},
-        "web_search": {"disabled": true},
+        "web_tavily": {"disabled": true},
         "web_crawl": {"disabled": true},
-        "web_map": {"disabled": true}
+        "web_map": {"disabled": true},
+        "web_search": {"disabled": true}
     }))
     .unwrap();
     let toolkit = tools::toolkit().with_overrides(&overrides).unwrap();

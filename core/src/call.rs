@@ -89,7 +89,11 @@ impl<S> Toolkit<S> {
             .map(|(name, handler)| (name.to_owned(), handler))
             .collect();
         for spec in &manifest {
-            if matches!(spec.cost, Cost::Metered { .. }) != handlers[&spec.name].quote.is_some() {
+            let handler = &handlers[&spec.name];
+            if matches!(spec.cost, Cost::Metered { .. })
+                != (handler.quote.is_some() || handler.route.is_some())
+                || (handler.quote.is_some() && handler.route.is_some())
+            {
                 return Err(spec.invalid("计费工具必须注册本地报价函数，其他工具不注册"));
             }
         }
@@ -151,18 +155,40 @@ impl<S> Toolkit<S> {
         let args = spec
             .prepare_checked_args(args)
             .map_err(|detail| ToolError::new("bad_args", "工具参数不合规。", detail, false))?;
-        let quote = match (&spec.cost, self.handlers[name].quote) {
-            (
-                Cost::Metered {
-                    service,
-                    unit,
-                    usd_per_unit,
-                },
-                Some(count_units),
-            ) => {
-                let units = count_units(&self.state, &args, ctx.files, ctx.cancel)
-                    .map_err(|error| fill(spec, error))?;
-                let price = ctx.prices.get(service, unit).unwrap_or(*usd_per_unit);
+        let handler = &self.handlers[name];
+        let quote = match &spec.cost {
+            Cost::Metered {
+                service,
+                unit,
+                usd_per_unit,
+            } => {
+                let (service, unit, units, rate) = if let Some(route) = handler.route {
+                    let selected =
+                        route(&self.state, &args, ctx).map_err(|error| fill(spec, error))?;
+                    let rate = if selected.service == *service && selected.unit == *unit {
+                        *usd_per_unit
+                    } else {
+                        spec.rates
+                            .iter()
+                            .find(|r| r.service == selected.service && r.unit == selected.unit)
+                            .ok_or_else(|| {
+                                ToolError::new(
+                                    "internal",
+                                    "报价选了清单里没有的档位。",
+                                    "请检查工具清单和报价函数。",
+                                    false,
+                                )
+                            })?
+                            .usd_per_unit
+                    };
+                    (selected.service, selected.unit, selected.units, rate)
+                } else {
+                    let count = handler.quote.expect("计费工具需要报价函数");
+                    let units = count(&self.state, &args, ctx.files, ctx.cancel)
+                        .map_err(|error| fill(spec, error))?;
+                    (service.clone(), unit.clone(), units, *usd_per_unit)
+                };
+                let price = ctx.prices.get(&service, &unit).unwrap_or(rate);
                 let usd = units * price;
                 if !units.is_finite()
                     || units < 0.0
@@ -178,8 +204,8 @@ impl<S> Toolkit<S> {
                     ));
                 }
                 Some(Quote {
-                    service: service.clone(),
-                    unit: unit.clone(),
+                    service,
+                    unit,
                     units,
                     usd,
                 })
@@ -385,17 +411,30 @@ fn common(kind: &str) -> Option<(&'static str, &'static str, bool)> {
 
 type Run<S> = fn(&S, &Value, &Ctx<'_>, Option<&Quote>) -> Result<Output, ToolError>;
 type CountUnits<S> = fn(&S, &Value, &dyn Files, &Cancel) -> Result<f64, ToolError>;
+pub type Route<S> = fn(&S, &Value, &Ctx<'_>) -> Result<Units, ToolError>;
+
+pub struct Units {
+    pub service: String,
+    pub unit: String,
+    pub units: f64,
+}
 
 pub struct Handler<S> {
     pub run: Run<S>,
-    /// 只做本地核算，计费工具必填。返回本次预计使用量。
+    /// 只做本地核算。返回本次预计使用量。
     pub quote: Option<CountUnits<S>>,
+    /// 按参数和密钥名选档，本地核算用量。
+    pub route: Option<Route<S>>,
 }
 
 impl<S> Handler<S> {
     /// 免费或只花本机时间的工具。
     pub fn new(run: Run<S>) -> Self {
-        Self { run, quote: None }
+        Self {
+            run,
+            quote: None,
+            route: None,
+        }
     }
 
     /// 计费工具：`quote` 在本地数出这次要用多少单位，Toolkit 照单价算钱。
@@ -403,6 +442,15 @@ impl<S> Handler<S> {
         Self {
             run,
             quote: Some(quote),
+            route: None,
+        }
+    }
+
+    pub fn routed(run: Run<S>, route: Route<S>) -> Self {
+        Self {
+            run,
+            quote: None,
+            route: Some(route),
         }
     }
 }
@@ -418,6 +466,11 @@ pub struct Ctx<'a> {
 
 pub trait Keys {
     fn get(&self, name: &str) -> Option<Zeroizing<String>>;
+
+    /// 报价只查密钥名。能直接查名的调用方可覆盖此方法，省去读取密钥值。
+    fn contains(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
 }
 
 pub trait Files {
@@ -614,5 +667,9 @@ impl Keys for LocalHost {
         env::var(format!("ENGINE_KEY_{}", name.to_ascii_uppercase()))
             .ok()
             .map(Zeroizing::new)
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        env::var_os(format!("ENGINE_KEY_{}", name.to_ascii_uppercase())).is_some()
     }
 }

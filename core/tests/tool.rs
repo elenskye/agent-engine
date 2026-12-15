@@ -266,3 +266,69 @@ fn find_tools_share_the_query_and_result_shape() {
         );
     }
 }
+
+#[test]
+fn rates_validate_and_survive_manifest_rendering() {
+    use engine_core::tool::{Detail, Rate};
+    let mut spec = specs().remove(2);
+    assert!(serde_json::to_value(&spec).unwrap().get("rates").is_none());
+    let rate = Rate {
+        service: "other".into(),
+        unit: "request".into(),
+        usd_per_unit: 0.125,
+    };
+    spec.rates.push(rate.clone());
+    check_all(&[spec.clone()], &["demo_meter"]).unwrap();
+    for detail in [Detail::Brief, Detail::Full] {
+        let encoded = serde_json::to_value(spec.render(detail)).unwrap();
+        assert_eq!(encoded["rates"][0]["service"], "other");
+    }
+    let changed = apply(
+        &[spec.clone()],
+        &serde_json::from_value(json!({"demo_meter":{"description":"新说明"}})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(changed[0].rates, spec.rates);
+
+    assert!(
+        serde_json::from_value::<Rate>(json!({
+            "service": "other", "unit": "request", "usd_per_unit": 0.1, "extra": true
+        }))
+        .is_err()
+    );
+    let mut free = specs().remove(0);
+    free.rates = vec![rate.clone()];
+    assert!(check_all(&[free], &["demo_echo"]).is_err());
+
+    for rates in [
+        vec![rate.clone(), rate.clone()],
+        vec![Rate {
+            service: "demo".into(),
+            unit: "项".into(),
+            ..rate.clone()
+        }],
+        vec![Rate {
+            service: " ".into(),
+            ..rate.clone()
+        }],
+        vec![Rate {
+            unit: "".into(),
+            ..rate.clone()
+        }],
+        vec![Rate {
+            usd_per_unit: -0.1,
+            ..rate.clone()
+        }],
+        vec![Rate {
+            usd_per_unit: f64::INFINITY,
+            ..rate
+        }],
+    ] {
+        spec.rates = rates;
+        assert!(
+            check_all(&[spec.clone()], &["demo_meter"]).is_err(),
+            "{:?}",
+            spec.rates
+        );
+    }
+}

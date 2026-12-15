@@ -28,6 +28,8 @@ pub struct ToolSpec {
     pub result_schema: Value,
     pub errors: Vec<ErrorSpec>,
     pub cost: Cost,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rates: Vec<Rate>,
     pub confirm: Confirm,
     pub effects: Effects,
     /// 交回的新文件是哪个参数那份文件改过的版本（参数名，如 `file`）；新建的、拼出来的不写（`docs/design.md` §1.2）。
@@ -111,6 +113,14 @@ pub enum Cost {
         unit: String,
         usd_per_unit: f64,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Rate {
+    pub service: String,
+    pub unit: String,
+    pub usd_per_unit: f64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -255,12 +265,24 @@ fn check_spec(spec: &ToolSpec) -> Result<(), String> {
         usd_per_unit,
     } = &spec.cost
     {
-        if service.trim().is_empty() || unit.trim().is_empty() {
-            return Err("计费服务名和单位不能为空".into());
+        let mut pairs = BTreeSet::new();
+        for (service, unit, price) in std::iter::once((service, unit, *usd_per_unit)).chain(
+            spec.rates
+                .iter()
+                .map(|rate| (&rate.service, &rate.unit, rate.usd_per_unit)),
+        ) {
+            if service.trim().is_empty() || unit.trim().is_empty() {
+                return Err("计费服务名和单位不能为空".into());
+            }
+            if !price.is_finite() || price < 0.0 {
+                return Err("单价必须是有限的非负金额".into());
+            }
+            if !pairs.insert((service, unit)) {
+                return Err("计费服务和单位的组合不能重复".into());
+            }
         }
-        if !usd_per_unit.is_finite() || *usd_per_unit < 0.0 {
-            return Err("单价必须是有限的非负金额".into());
-        }
+    } else if !spec.rates.is_empty() {
+        return Err("rates 只给计费工具写".into());
     }
 
     if spec.name.ends_with("_find") {

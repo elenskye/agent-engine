@@ -1,4 +1,4 @@
-//! Tavily 的三个工具：`web_search`（搜索）、`web_crawl`（爬站，先报价、每次确认）、`web_map`（站内地图，同上）。
+//! Tavily 的三个工具：`web_tavily`（搜索）、`web_crawl`（爬站，先报价、每次确认）、`web_map`（站内地图，同上）。
 
 use super::{DATA_NOTE, Web, seen_check, tavily_check, tavily_key, tool_error, usage, wrap};
 use crate::check_url;
@@ -7,7 +7,7 @@ use engine_core::Cancel;
 use engine_core::call::{Ctx, Files, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-fn strings(v: &Value) -> Vec<String> {
+pub(super) fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -31,7 +31,7 @@ fn client<'a>(web: &'a Web, key: &'a str) -> Client<'a> {
 }
 
 /// 截到 `max` 个字，截了就加「……」。
-fn clip(s: &str, max: usize) -> String {
+pub(super) fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -39,9 +39,9 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-// ---------- web_search ----------
+// ---------- web_tavily ----------
 
-pub(super) fn quote_search(
+pub(super) fn quote_tavily(
     _: &Web,
     args: &Value,
     _: &dyn Files,
@@ -50,7 +50,7 @@ pub(super) fn quote_search(
     Ok(tavily::quote::search(depth(&args["depth"])))
 }
 
-pub(super) fn web_search(
+pub(super) fn web_tavily(
     web: &Web,
     args: &Value,
     ctx: &Ctx<'_>,

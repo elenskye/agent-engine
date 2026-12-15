@@ -1,6 +1,6 @@
 ---
 name: engine-web
-description: 读网页、在网页里找原话、读存在本机的 HTML 时用本机命令 `engine` 的 web_* 工具：本机抓取（不花钱，要 JavaScript 的页在本机渲染）、抽正文成 Markdown、按相关度只取几段、在网页里找一句话、读本机存的网页原件。不能搜索（web_search 花钱，这里没有）。
+description: 读网页、在网页里找原话、读存在本机的 HTML 时用本机命令 `engine` 的 web_* 工具：本机抓取（不花钱，要 JavaScript 的页在本机渲染）、抽正文成 Markdown、按相关度只取几段、在网页里找一句话、读本机存的网页原件。付费搜索工具默认关闭。
 ---
 
 # 网页：engine 的 web_* 工具
@@ -13,7 +13,7 @@ description: 读网页、在网页里找原话、读存在本机的 HTML 时用�
 | 在一个网页里找一句话 | `web_find` | `url` 或 `file`、`query` |
 | 读本机存好的网页原件（HTML、Markdown、JSON、XML） | `web_extract` | `file`、`url`（原来的网址，用来补全链接） |
 
-`web_search`、`web_crawl`、`web_map` 花钱（Tavily），这里看不到；`web_fetch` 只用默认的 `via: local`（本机抓，不花钱）。要搜索就用你自己的搜索工具，找到网址再用 `web_fetch` 读。
+`web_search` 按语言用 Parallel、DeepSeek 或千帆；原 Tavily 搜索改名 `web_tavily`。这两个搜索工具和 `web_crawl`、`web_map` 都计费，普通终端调用默认关闭。用你自己的搜索工具找到网址，再用 `web_fetch` 的默认 `via: local` 免费读。
 
 ## 注意
 
@@ -35,5 +35,5 @@ engine call <工具> @/某处/args.json            # 参数长（几百字以上
 - 结果太长只印开头，最后一行写着全文在哪个文件。没读完时打印「接着取（… 的 next）：{…}」：把这几项并进这次的参数再调一次。
 - 退出码：0 成功；1 工具出错（「出错（种类）：…」加一行建议，照建议改）；2 参数或命令写错；3 要先问用户（只报价，用户同意了加 `--yes` 再调一次）。
 - 改文件的工具从不动原文件：交回新文件（附件）。要不要覆盖原文件、存到哪，问用户。
-- 花钱的工具（Mathpix、Tavily）在这里看不到，调了报 `disabled`（站主在 Pith 设置里按调用方开关工具）。不要找密钥、不要设环境变量、不要跑 `engine callers` 去打开，换不花钱的做法或告诉用户；别的工具报 `disabled` 也一样。
+- 花钱的工具默认关闭，调了报 `disabled`（站主在 Pith 设置里按调用方开关工具）。不要找密钥、不要设环境变量、不要跑 `engine callers` 去打开，换不花钱的做法或告诉用户；别的工具报 `disabled` 也一样。
 - 命令找不到（`command -v engine` 没有结果）：告诉用户在 agent-engine 仓库里跑 `./scripts/install.sh` 装上。

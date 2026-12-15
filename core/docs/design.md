@@ -35,6 +35,7 @@ engine_core
 | `result` / `result_schema` | 交回什么（一两句）；`Output.data` 的 Schema（必填，同一个子集） |
 | `errors` | 本工具特有的错误种类：`kind`、`message`（一句中文）、`hint`（给模型的下一步）、`retry`。通用种类（§2）不用列，也不能重名 |
 | `cost` | `free`；`local`（可写 `typical_ms`）；`metered`（`service`、`unit`、`usd_per_unit`） |
+| `rates` | 可选，计费工具的其他档位。每档写 `service`、`unit`、`usd_per_unit`；服务和单位非空，单价有限且非负，（服务、单位）在 `cost` 和 `rates` 中不重复 |
 | `confirm` | `never`；`always`；`above_usd` |
 | `effects` | `network`；`writes`：`none`（只看）或 `new_bytes`（改，§1.2） |
 | `revises` | 可选，只给 `new_bytes` 的工具：交回的新文件是哪个参数那份文件改过的版本（参数名，要是 `string`，如 `"file"`）；新建的、拼出来的不写（§1.2） |
@@ -78,6 +79,7 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 
 - **`Ctx`**（每次调用会变的）：取消、密钥、文件（读字节；要交给系统程序的先问本机路径，App 在这里管权限，不许读报 `file`）、确认、App 改过的单价、进度。每次都一样的设置（User-Agent、代理）放各引擎 `Toolkit` 的状态里。
 - **报价**：查取消 → 按生效的清单校验参数、补默认值（不合格 `bad_args`）→ 计费工具本地数单位，单价先取 `Prices` 里同服务同单位的 → 定要不要确认：先照花钱的规矩（§9），再照清单或覆盖（报价为零不问，`always` 每次问，`above_usd` 超过才问）。清单只能比规矩更严。
+- **按服务报价**：`Handler::routed(run, route)` 的 `route` 根据参数和密钥名返回 `Units { service, unit, units }`，用 `Keys::contains` 查名。档位必须在 `cost` 或 `rates` 里，否则报 `internal`。报价按该档的单价或 `Prices` 覆盖计算。
 - **执行**：要确认的没同意就报 `denied`、一个请求都不发 → 查取消 → 执行 → 按 `result_schema` 校验 `data`，不合格报 `internal` 并保留用量。
 - **错误** `ToolError { kind, message, hint, retry, usage }`。通用种类：`bad_args`、`denied`、`disabled`（站主关掉的，§14.4）、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`。实现只交种类时，Toolkit 照清单的 `errors`（或通用种类，都没有按 `internal`）补齐说明、建议和能否重试；要具体的说明就自己写。消息不带密钥、路径和服务原文。
 - **用量** `Usage { service, unit, units, usd, estimated }`：花了钱就填，成功随结果、失败随错误；请求发出后失败按估算记。
@@ -224,6 +226,7 @@ engine_core::encoding::declared(&bytes);       // XML 开头、HTML meta 声明�
 - **判断**：一个服务一本账（`Book`）。算不出（没有、负数、非有限）→ 要问，原因「算不出」；为零 → 不问；超过单次门槛 → 要问；这个服务最近 24 小时所有 App 已花的加这一次超过日门槛 → 要问，带已花多少。原因的 `Display` 是给人看的一句中文。
 - **账本**：`Ledger` 是共用（默认）、指定的底或关掉。文件名里的引擎短名和服务名转小写，别的字换成 `-`。共用的底先看 `ENGINE_LEDGER_DIR`。一行一个记录（时间、App、服务、单位、数量、美元、是否估算），追加整行写（几个 App 同时写不写坏），读时跳过坏行；花了钱才记。
 - **`Toolkit` 只判断不记账**：计费工具按「工具名下划线前的短名 + 报价的服务」找账本判断；要确认是「规矩要问」或「清单要问」，所以覆盖把确认改成 `never` 也放不宽。
+- **运行中换服务**：发请求前按后备服务的报价和账本再判断一次。需要确认时停在前一个服务的结果，说明原因。用量记到实际花钱的服务。
 
 ## 10. 清理（feature `clean`，`engine-clean`）
 
@@ -326,16 +329,16 @@ drop(slot);                                                         // 关掉打
 | 调用方 | 规则（从上到下） | 换算自 |
 | --- | --- | --- |
 | `pith` | 网页引擎全关 | `OFF_ENGINES`：Pith 自己的「联网」插件用 `web_fetch`、`web_find` 这两个名字。简报的表里本机的三个对 Pith 开，1.5.0 Pith 接新搜索时再照它改（站主 12-13 定） |
-| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 → `word_readback` 关 | `carded`、`WORD_WRITES`；`word_readback` 只给 Pith 的报告用（站主 2026-12-14 定） |
+| `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 → `word_readback`、`web_search` 关 | `carded`、`WORD_WRITES`；`word_readback` 只给 Pith 的报告用（站主 2026-12-14 定）；新搜索 Pomelo 默认不用、用 `web_tavily`（站主 2026-12-12 定） |
 | 外部五家和 `other` | 花钱的全关 → `web_fetch` 开 | 简报「开关默认值」：花钱的默认不给、可按家授权；`web_fetch` 默认在本机取、不花钱，只有调用方交了 Tavily 密钥并写 `via: tavily` 才花 |
 
-照今天的 62 个工具算出来关掉的：
+照当前清单算出来默认关掉的工具：
 
 | 调用方 | 默认关掉的 |
 | --- | --- |
-| Pith | `web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map` |
-| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback` |
-| 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_crawl`、`web_map` |
+| Pith | `web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map` |
+| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback`、`web_search` |
+| 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_tavily`、`web_crawl`、`web_map` |
 
 App 自己「在哪给、怎么确认」的规矩不进开关，照旧在 App 里再叠一层，两边都允许才给：Pith 改文件的只在项目主对话、花钱的只在正式版且过月上限、看不了图的模型不给出页图的；Pomelo 插件库按技能组开关、花钱的看有没有钥匙串里的 Key、借本机 Office 的只在正式版。
 

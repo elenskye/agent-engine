@@ -5,11 +5,12 @@
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
 //! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
-//! 分工：`extract`（`web_extract`、`web_find`、正文分段交回）、`fetch`（`web_fetch`）、`search`（`web_search`、`web_crawl`、`web_map`）。
+//! 分工：`extract` 取正文和找原话，`fetch` 取页，`search_net` 按语言搜索，`search` 接 Tavily 搜索、爬站和地图。
 
 mod extract;
 mod fetch;
 mod search;
+mod search_net;
 
 use crate::transport::{Transport, Ureq};
 use crate::{
@@ -26,7 +27,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/web_extract.json"),
     include_str!("../../tools/web_find.json"),
     include_str!("../../tools/web_fetch.json"),
-    include_str!("../../tools/web_search.json"),
+    include_str!("../../tools/web_tavily.json"),
     include_str!("../../tools/web_crawl.json"),
     include_str!("../../tools/web_map.json"),
 ];
@@ -40,8 +41,12 @@ pub struct Web {
     pub transport: Arc<dyn Transport>,
     /// Tavily 的网址，默认 [`crate::tavily::BASE`]。
     pub tavily_base: String,
+    /// 搜索服务的网址，默认为 Parallel、DeepSeek、千帆的官方端点所在主机。
+    pub parallel_base: String,
+    pub deepseek_base: String,
+    pub qianfan_base: String,
     /// 花钱的账本放在哪（engine-core `spend`）：默认所有 App 共用的；App 的开发版、测试用 `At(底)` 或 `Off`。
-    /// 工具包照它定要不要问，真花了钱（模拟的服务不算）记进 `<底>/engine-web/tavily-ledger.jsonl`。
+    /// 工具包照它定要不要问，真花了钱（模拟的服务不算）记进 `<底>/engine-web/<服务>-ledger.jsonl`。
     pub ledger: Ledger,
     /// 记进账本的 App 名字（Pith、Pomelo、命令行）。
     pub app: String,
@@ -73,6 +78,9 @@ impl Web {
             fetch: FetchOptions::default(),
             transport,
             tavily_base: crate::tavily::BASE.to_string(),
+            parallel_base: crate::parallel::BASE.to_string(),
+            deepseek_base: crate::deepseek::BASE.to_string(),
+            qianfan_base: crate::qianfan::BASE.to_string(),
             ledger: Ledger::Shared,
             app: String::new(),
             seen: None,
@@ -126,7 +134,12 @@ impl Web {
 
     /// Tavily 这一份账：问不问、记一笔、App 报告花了多少（`entries`）都用它。
     pub fn book(&self) -> Book {
-        self.ledger.book("web", "tavily")
+        self.book_for("tavily")
+    }
+
+    /// 取指定付费服务的账本。
+    pub fn book_for(&self, service: &str) -> Book {
+        self.ledger.book("web", service)
     }
 }
 
@@ -143,6 +156,7 @@ pub fn toolkit_with(web: Web) -> Toolkit<Web> {
     let manifest = MANIFEST
         .iter()
         .map(|s| serde_json::from_str(s).expect("tools/*.json 是合法的清单"))
+        .chain(std::iter::once(search_net::SPEC.clone()))
         .collect();
     let ledger = web.ledger.clone();
     Toolkit::new(
@@ -153,9 +167,10 @@ pub fn toolkit_with(web: Web) -> Toolkit<Web> {
             ("web_find", Handler::new(run_find)),
             ("web_fetch", Handler::metered(run_fetch, fetch::quote)),
             (
-                "web_search",
-                Handler::metered(run_search, search::quote_search),
+                "web_tavily",
+                Handler::metered(run_tavily, search::quote_tavily),
             ),
+            ("web_search", Handler::routed(run_search, search_net::route)),
             (
                 "web_crawl",
                 Handler::metered(run_crawl, search::quote_crawl),
@@ -202,7 +217,8 @@ remembering! {
     run_extract => extract::web_extract,
     run_find => extract::web_find,
     run_fetch => fetch::web_fetch,
-    run_search => search::web_search,
+    run_search => search_net::web_search,
+    run_tavily => search::web_tavily,
     run_crawl => search::web_crawl,
     run_map => search::web_map,
 }

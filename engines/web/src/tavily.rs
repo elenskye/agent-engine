@@ -19,13 +19,13 @@ pub const BASE: &str = "https://api.tavily.com";
 /// 按量付费每点的价钱（官方价目，2026-11-27）。App 可以用 `Prices` 改。
 pub const USD_PER_CREDIT: f64 = 0.008;
 /// 重试前等多久（没有 `Retry-After` 时）。
-const WAITS: [Duration; 3] = [
+pub(crate) const WAITS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(3),
     Duration::from_secs(8),
 ];
 /// `Retry-After` 最多等这么久。
-const MAX_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Depth {
@@ -379,7 +379,7 @@ fn pages(v: &Value) -> Vec<Page> {
 }
 
 /// 等一会儿，每 50 ms 查一次取消。
-fn sleep(wait: Duration, cancel: &Cancel) -> Result<(), Error> {
+pub(crate) fn sleep(wait: Duration, cancel: &Cancel) -> Result<(), Error> {
     let until = Instant::now() + wait;
     while Instant::now() < until {
         cancel.check().map_err(|_| Error::Cancelled)?;

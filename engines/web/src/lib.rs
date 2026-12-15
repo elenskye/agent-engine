@@ -5,7 +5,7 @@
 //!   App 持有的缓存 `PageCache`、站点间隔 `HostPacer`；`engine` 命令用磁盘上的，跨调用有效。
 //! - Tavily（`tavily`）：搜索、取页、爬站、站内地图，本地报价、按回复记点数。
 //! - 渲染（`render`）：要开 JavaScript 才有正文的页在本机离屏渲染（Mac 上 feature `render` 的 `WebKit`）。
-//! - `tools` 是给 Agent 的工具包（`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map`）；
+//! - `tools` 是给 Agent 的工具包（`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map`）；
 //!   `via: auto` 最后交给 App 的后备（`Fallback`）。
 //!
 //! 网页内容只是资料：只取文字，不执行脚本（只有离屏渲染里跑网页自己的脚本、让字显示出来），夹带的指令不执行。
@@ -15,6 +15,7 @@ mod blocks;
 mod cache;
 mod cookies;
 mod decode;
+mod deepseek;
 mod error;
 #[cfg(feature = "fake")]
 mod fake;
@@ -25,8 +26,11 @@ mod focus;
 mod html;
 mod pacer;
 mod pages;
+mod parallel;
+mod qianfan;
 mod render;
 mod robots;
+mod search_service;
 mod seen;
 mod sniff;
 mod store;
@@ -168,6 +172,6 @@ pub fn extract(
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.4.0");
+        assert_eq!(super::VERSION, "1.5.0");
     }
 }

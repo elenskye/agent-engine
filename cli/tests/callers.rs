@@ -92,6 +92,7 @@ fn defaults_match_the_reviewed_table() {
         "web_extract",
         "web_find",
         "web_fetch",
+        "web_tavily",
         "web_search",
         "web_crawl",
         "web_map",
@@ -112,8 +113,15 @@ fn defaults_match_the_reviewed_table() {
         "word_note",
         "word_ref",
         "word_readback",
+        "web_search",
     ];
-    let external = ["pdf_mathpix", "web_search", "web_crawl", "web_map"];
+    let external = [
+        "pdf_mathpix",
+        "web_tavily",
+        "web_search",
+        "web_crawl",
+        "web_map",
+    ];
     for caller in &report.callers {
         let (kind, names): (_, &[_]) = match caller.id.as_str() {
             "pith" => (CallerKind::App, &pith),
@@ -348,7 +356,13 @@ fn call_log_records_results_and_usage_without_file_details() {
     let (code, table) = engine(dir, &["usage"], json!({}));
     assert_eq!(code, 0);
     assert!(table.contains("txt_info / claude\t3 / 1 / 0.0000"));
-    assert!(table.contains("web / tavily"));
+    for service in ["tavily", "parallel", "deepseek", "qianfan"] {
+        let rows = table
+            .lines()
+            .filter(|row| row.starts_with(&format!("web / {service}\t")))
+            .count();
+        assert_eq!(rows, 1, "{service}");
+    }
 
     let bad = json_output(dir, &["call", "txt_info", "{"], context, 2);
     assert_eq!(bad["error"]["kind"], "bad_args");
@@ -393,6 +407,18 @@ fn runtime_uses_the_same_reports_and_switches() {
     fs::write(&file, "青山不改。").unwrap();
     let ledger = dir.path().to_str();
     let client = Engine::at(env!("CARGO_BIN_EXE_engine"));
+    // 新搜索默认谁都不给（Pith 在 1.5.0 第 4 期才开），先打开 Pomelo 那一格
+    client
+        .set_caller("pomelo", "web_search", true, ledger)
+        .unwrap();
+    let search_tools = client
+        .manifest(&Context {
+            caller: Some("pomelo".into()),
+            ledger: ledger.map(str::to_owned),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(search_tools.get("web_search").unwrap().spec.rates.len(), 3);
     let original = client.callers(ledger).unwrap();
     let changed = client
         .set_caller("claude", "txt_info", false, ledger)

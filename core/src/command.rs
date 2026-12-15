@@ -264,7 +264,14 @@ pub fn run(
                         };
                         let mut line = format!("{}  {}  {effect}", spec.name, spec.title);
                         if let Cost::Metered { service, .. } = &spec.cost {
-                            line += &format!("  （用 {service} 时花钱，要调用方给密钥）");
+                            let mut services = vec![service.as_str()];
+                            for rate in &spec.rates {
+                                if !services.contains(&rate.service.as_str()) {
+                                    services.push(&rate.service);
+                                }
+                            }
+                            line +=
+                                &format!("  （用 {} 时花钱，要调用方给密钥）", services.join("、"));
                         }
                         line
                     })
@@ -813,6 +820,10 @@ impl Files for Host {
 impl Keys for Host {
     fn get(&self, name: &str) -> Option<Zeroizing<String>> {
         self.keys.get(name).cloned()
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.keys.contains_key(name)
     }
 }
 

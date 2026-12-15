@@ -8,8 +8,8 @@
 - **站点规则**：文献页的题名、作者、刊名卷期、DOI、PDF 网址；arXiv、PLOS、AEA、Nature、维基百科、GitHub、公众号；文中的图；多页文章合成一篇；认出挡程序的验证页。
 - **抓取**：同一网站里的跳转、超时、大小上限，默认不抓本机和内网；缓存和站点间隔由调用方持有（`engine` 命令用磁盘上的、跨调用有效）；网页太薄时换网站给的 Markdown 版，还薄就在 Mac 上离屏用 WebKit 渲染（feature `render`）。
 - **网址的规矩**：模型只能取对话里出现过的网址、守 robots.txt；调用方的允许 / 禁止名单。
-- **Tavily**：搜索、取页、爬站、站内地图，本地报价、记进共用账本。
-- **工具包**：`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map`，清单在 `tools/`。
+- **搜索**：`web_search` 按语言选 Parallel、DeepSeek 或千帆。原 Tavily 搜索改名 `web_tavily`。付费请求先在本地报价，实际用量按服务记账。
+- **工具包**：`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map`，清单在 `tools/`。
 
 ## 引用
 
@@ -37,7 +37,7 @@ engine call web_fetch '{"url":"https://www.rust-lang.org/"}'
 engine call web_find '{"file":"tests/fixtures/html/zh-news.html","query":"起步 2 元"}'
 ```
 
-Tavily 的工具要调用方在 context 的 `keys.tavily` 交密钥，不交报 `auth`。
+付费工具需要调用方授权，并在 context 的 `keys` 交对应密钥（`tavily`、`parallel`、`deepseek`、`qianfan`）。
 
 ## 开发
 

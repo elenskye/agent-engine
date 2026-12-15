@@ -1,66 +1,60 @@
 # HANDOFF
 
-更新于 2026-12-15。发着的是 **1.4.0**（tag `v1.4.0`，由 Pith 3.2.0 第 9 期「审核和收尾」的 Fable 会话打；`main` 和 tag 等站主推）。
+更新于 2026-12-15。发着的是 **1.4.0**（tag `v1.4.0`）；`main` 上在做 **1.5.0**（新搜索和 OpenAlex，跟 Pith 3.4.0），第 1、2 期做完，版本号已改成 1.5.0，**不打 tag**（留给 Pith 3.4.0 的「审核和收尾」）。
 
-## 这一轮（1.4.0 审核和发版）做了什么
+## 这一轮（1.5.0 第 1、2 期）做了什么
 
-通读 `v1.3.0..HEAD`，对 `word_readback` 做了一轮审核、两轮修复、一轮独立复核，然后发版。
-
-- **审核查出并修掉的**（`engines/word/src/readback/`、`compare/`、`tools/readback.rs`、清单和文档）：
-  - 开关属性（加粗这类）的叠法：借 Word 逐字核了 54 种组合，规则是「表格、段落、字符三类样式各取链上最近的声明，和文档默认不同的各反转一次；直接格式按绝对值」。原实现在三种组合上和 Word 不一样。
-  - 悬挂缩进：有悬挂字符数时 Word 不用 `left` 的 twips，只比左缩进字符数（借 Word 实测 8 种写法）。
-  - 主题色按 tint / shade 求 RGB；编号实例的覆盖生效；样式循环能结束；修订后的格式范围按原稿各来源段拆条。
-  - 每节超过 `limit` 能续取（参数 `after`、结果 `next`，`counts` 始终是全量）；结果写明按哪种修订状态比的（`revision_view`）；批注带锚点和挪没挪。
-  - 相似段大块插入不再整片错位（配对的带围着主对角线开）；前面加段、加字时批注不再误报「位置变了」、链接不再误报「范围变了」；表格属性按表、按格配对，加行、格首加段不再报假的列宽、合并。
-  - 列表「重新编号」能读出来（认编号实例上的覆盖）。
-  - Strict 格式的 .docx 报 `strict_ooxml`；文件坏了写明是哪一份。
-- **指纹**：前缀 `wfp2:`（`wfp1:` 只在开发期间用过，没发过）。图片显示尺寸、裁切、表格列宽不进指纹（Word 另存会抖动：实测图片最多 0.65 磅、列宽 1 twip），只在清单里带容差比；`same_content` = 指纹相同且这几项在容差内。决定和实测记在 `engines/word/docs/decisions.md`「读回」。
-- **发版**：`CHANGELOG.md` 1.4.0、`ROADMAP.md`、本文件；tag `v1.4.0`；重装了 `engine`（1.4.0）。
+- **第 1 期 设计稿和清单**（站主看过）：`docs/plans/web.md`、OpenAlex 四个工具的清单草案 `docs/plans/web-tools/`。实测：Parallel `fast` 认中文（两条中文问题前几条都是原始出处）；DeepSeek 中英文站同一个地址 `api.deepseek.com`，中文站 ¥5 / 千次成功请求。站主定了四处：多家计费走 core 的 `rates`、搜索按语言自动选路可覆盖、OpenAlex 分四个工具、`web_fetch` 有 Tavily 密钥只用 Tavily（没有时 Parallel → DeepSeek）。
+- **第 2 期 改名和新搜索**（工具 62 → 63）：
+  - core：清单顶层加 `rates`（一个工具对几家付费服务），`Handler::routed`（报价时按参数和密钥名选档），`Keys::contains`；`engine list`、用量报告认 `rates` 里的服务。`core/docs/design.md` §1、§2、§9、§14.2。
+  - web：Tavily 的搜索改名 `web_tavily`（参数、计点不变）；新 `web_search`：中文先 DeepSeek、没成或没搜到换千帆，别的走 Parallel（`fast` / `basic` / `advanced`），`source` 能指定；去重、日期统一、各家各一份账本。新文件 `src/{parallel,deepseek,qianfan,search_service}.rs`、`src/tools/search_net.rs`、`tests/search_route.rs`、`tools/web_tavily.json`。文档 `engines/web/docs/design.md` §11、§15、`toolkit.md`、`decisions.md`、`README.md`、`CLAUDE.md`、`skills/engine-web/SKILL.md`。
+  - cli：默认开关加一条「Pomelo 不给新 `web_search`」（Pomelo 用 `web_tavily`）；测试跟着改名。
+  - Pomelo（同一轮改好，提交 `8366c6f`，算进它的 2.1.3）：引擎工具的快照 `real_keys.txt` 重写（`web_search` → `web_tavily`，多了新 `web_search`：快照按开关全开算）、`Cargo.lock` 跟着本机引擎 1.5.0；顺手改了它交接里挂着的 `pub2md` 那条测试（还按旧的 $5 日门槛写，改成 $20）。
+- 实现由 Codex（Sol High）照任务书写，我审、改、跑检查。
 
 ### 自己定了什么
 
-- 「Word 另存会抖动的连续量不进指纹、带容差比」这条规矩和三个容差（图片 1 磅且 2%、裁切 2%、列宽 0.05 厘米）。
-- 指纹前缀不再升（`wfp2:` 是第一个发出去的）。
-- 「重新编号」只认覆盖，不算每段显示的号码（那样中间加一项，后面每项都会报）。
+- 新 `web_search` 对 Pomelo 默认关提前到这一期做（原排第 4 期）：Pomelo 只交 Tavily 密钥，不关的话模型看得到却用不了。
+- `max_results` 超过 10 条的 Parallel 加价折进同一档（fast 每条 +1 单位，basic / advanced 每条 +0.2 单位），没有单独的 `result` 档。
+- 千帆没有用量字段：按目录价记、标估算（不知道这一次是否抵了免费次数，宁可多记）。
+- DeepSeek 搜索结果的日期是 UTC，照原样取前 10 位（记进 `docs/design.md` §14）。
+- 搜索一节编为 §15（不插在 §11 后面重编号：别处引用 §12–14）。
+
+### 留给审核看的
+
+- `search_net.rs` 里 DeepSeek 没结果、千帆也没成时交回 DeepSeek 的空结果加原因；千帆要问时不换、照实写。
+- Parallel 的 `usage` 只认 `sku_search`，别的 SKU 按报价估算、取较大值。
+- `rates` 放清单顶层（钉旧 tag 的 App 读新清单不丢工具），`cost` 是默认那一档（Parallel fast）。
 
 ## 测试
 
-2026-12-15，都在最终代码上跑的：
+2026-12-15：
 
-- `./scripts/check.sh`：全部通过（合计 3204 过、0 失败、137 忽略；clippy、fmt 过）。
-- 真实副本：`ENGINE_WORD_REAL=$PWD/local/word cargo test -p engine-word --features samples --test real real_readback -- --ignored --exact`：44 份全过。
-- 借本机 Word（`cargo test -p engine-word --features samples --test word_app <名字> -- --ignored --exact`）：
-  - `word_resave_reads_back_the_same`（要 `ENGINE_WORD_REAL`）：9 份（样本、现做的报告、缩进和重新编号的现做样本、6 份论文）Word 原样另存后都是 `same_content`。
-  - `word_toggle_matches_engine`：7 组开关属性的叠法和 Word 显示的一致。
-  - `word_edits_read_back`：Word 里替换一个词、改字号、开着修订再改一处，读回都列得出。
-- 没跑：Pith、Pomelo 的检查（改钉 `v1.4.0` 时跑；这一版对两家没有接口变化）。
+- `./scripts/check.sh core web cli`（沙箱外，带 PDFium）：全部通过。之后改了默认开关和一条测试，`cargo test -p engine-cli --test callers`、`cargo fmt --check`、`cargo clippy -p engine-cli` 过。
+- 真跑（经 release 的 `engine` 1.5.0，临时底里打开开关，花费抄进共用账本）：中文问题走 DeepSeek（$0.00075）、英文走 Parallel fast（$0.001）、指定千帆（估 $0.005）、`web_tavily`（1 点 $0.008），四个都对。第 1 期直接调接口的实测另花约 $0.012。**这一轮合计约 $0.026**（Parallel $0.010、Tavily $0.008、千帆估 $0.005、DeepSeek $0.0023、OpenAlex $0.001），上限 $1。
+- Pomelo `pnpm check`（`ENGINE_BIN=<本仓库>/target/release/engine`）：样式、类型、模拟都过；Rust 831 过、0 失败（第一遍只挂了上面那条旧测试，改后整套重跑）。
 
 ## 已知问题
 
 - 读回只认清单里的那些属性；改了别的（字距、底纹、表格边框、表格条件格式）指纹不变，读回当成没改。
 - 指纹变了、清单又列不出（只改了超链接地址、域代码）时，摘要请 Agent 问站主改了什么。
-- 「重新编号」只验了带 `startOverride` 的写法另存后保留，没在 Word 界面里点过「重新开始于 1」（记在 `ROADMAP.md`「用户验收清单」）；某个版本的 Word 要是用「复制一份抽象编号」的办法重新编号，认不出来。
-- 开关属性「同一类样式沿 basedOn 就近取」只验了每类各一层，同类链上开、关叠加的没借 Word 核。
-- 清单的 `details` 很长（读回规则多）；Pith 3.3.0 接的时候看要不要压。
-- 开关不是安全边界：终端里的 Agent 也跑得动 `engine callers set`（根 `docs/decisions.md`「工具开关」）。
-- 几个进程同时调同一个付费服务时各自按调用前的账本算门槛，没有预占。
+- 「重新编号」只验了带 `startOverride` 的写法，没在 Word 界面里点过（`ROADMAP.md`「用户验收清单」）。
+- Parallel `fast` 的摘录开头常带网页的导航字（`basic` 干净些）。
+- 开关不是安全边界；几个进程同时调同一个付费服务时各自按调用前的账本算门槛，没有预占。
 
 ## 等站主
 
-- **推本仓库的 `main` 和 tag `v1.4.0`**（先推本仓库，Pith 再推）。推了以后 Pith 才能改钉 `v1.4.0`、装正式版。
-- **Pomelo 2.1.3 的引擎那一半还没装**：要等 Pomelo 的会话改回钉 tag、装正式版（正式版 Pomelo 读清单不交 `caller`，算「其他」）。Pomelo 改钉 `v1.4.0` 不用改代码。
-- 总览画布发在原来「agent-engine 架构图」的链接上；旧的「engine-word 示意图」「engine-excel 示意图」删不删。
-- 亲自看的在 `ROADMAP.md`「用户验收清单」（1.4.0 一条）。
+- **推本仓库的 `main` 和 tag `v1.4.0`**（还没推的话；先推本仓库，Pith 再推）。
+- 开关文件里站主若给某个调用方开过旧的 `web_search`（Tavily），现在落到新 `web_search` 上；要 Tavily 的话在 Pith「引擎工具」页给那一家打开 `web_tavily`。
+- 亲自看的在 `ROADMAP.md`「用户验收清单」。
 
 ## 要留意的
 
-- 编 release 的 `engine` 要 `PDFIUM_STATIC_LIB_PATH=local/pdf/pdfium/pdfium-mac-arm64/lib`（`install.sh` 会自己找；直接 `cargo build --features pdfium` 不设就链接失败）。
-- Codex 在沙箱里跑 `pnpm` 会因为没网把 `node_modules` 清空；给它的任务书里写明别跑 `pnpm install`，`pnpm check` 留在沙箱外跑。沙箱里 `textutil` 不通，旧格式转换的 4 个测试会挂，沙箱外过。
-- 借本机 Word 的测试（`word_app`）必须在沙箱外跑；改了读回的格式规则以后一定重跑 `word_resave_reads_back_the_same`：合成样本测不出「Word 另存会改写法」这类问题。
-- 全量检查、两家的检查别和别的大编译挤在一起跑：内存吃紧时测试进程会被系统杀掉，不是断言失败。
+- 编 release 的 `engine` 要 `PDFIUM_STATIC_LIB_PATH=local/pdf/pdfium/pdfium-mac-arm64/lib`（`install.sh` 会自己找）。**装着的 `engine` 还是 1.4.0**，这一轮没重装（Pith、Pomelo 的正式版都还读它）。
+- Codex 沙箱里绑不了本机端口（`tests/ureq.rs` 四条）、本机识别会 `ocr_failed`：这几条在沙箱外跑。
 - 两家的锁文件换本机包后要 `cargo update -p engine-core …` 才真的用上本机的包。
+- 全量检查、两家的检查别和别的大编译挤在一起跑。
 
 ## 下一步
 
-- Pith 3.3.0 第 4 期接「读回」工具：参数 `file`、`original` 都是文件，Pith 的 `engines.rs` 要把 `original` 加进读文件的参数表；排版时留原样副本、先比 `readback::fingerprint`。
-- 1.5.0（新搜索和 OpenAlex）跟 Pith 3.4.0，计划在 `ROADMAP.md`。
+- **第 3 期**：`web_fetch` 加 Parallel Extract、DeepSeek Fetch（有 Tavily 密钥只用 Tavily）；OpenAlex 四个工具（清单草案在 `docs/plans/web-tools/`，设计在 `docs/plans/web.md` 第六、七节）。等站主说进下一期。

@@ -160,7 +160,7 @@ fn redirect_targets_search_results_and_dois_become_seen() {
         "跳转去的新网址在错误里给了模型，算出现过"
     );
     assert!(call(web(), "web_fetch", json!({"url": PARTNER}), false).is_ok());
-    call(web(), "web_search", json!({"query": "q"}), true).unwrap();
+    call(web(), "web_tavily", json!({"query": "q"}), true).unwrap();
     assert!(seen.contains("https://journal.example.org/articles/jee-0412"));
     let out = call(
         web(),

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// 引擎的错误。取正文只会交 [`Error::NotWeb`]；别的是抓取（`fetch`）和 Tavily 的。
+/// 引擎的错误。取正文只会交 [`Error::NotWeb`]；别的是抓取（`fetch`）和付费服务的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// 不是 http(s)、带用户名密码、没有主机。
@@ -41,17 +41,19 @@ pub enum Error {
     Network,
     /// 超时。
     Timeout,
-    /// Tavily 的 401、403，或 App 没给 Tavily 密钥。
+    /// 服务拒绝鉴权或 App 没给密钥。
     Auth,
-    /// Tavily 的 400、422：参数不合它的规矩。
+    /// 服务不接受这些参数。
     BadRequest,
+    /// DeepSeek 查询的筛选条件已用完字数上限。
+    SearchFiltersTooLong,
     /// Tavily 爬站、地图的 403：这个网站它不支持。
     UnsupportedSite,
-    /// Tavily 的 432、433（额度或套餐上限）。
+    /// 余额、额度或套餐用量已达上限。
     Quota,
-    /// Tavily 的 429、434。
+    /// 服务限流。
     RateLimited,
-    /// Tavily 的 5xx。
+    /// 服务出错。
     Service,
     /// 已停止。
     Cancelled,
@@ -105,7 +107,7 @@ impl Error {
             Self::Network => "network",
             Self::Timeout => "timeout",
             Self::Auth => "auth",
-            Self::BadRequest => "bad_args",
+            Self::BadRequest | Self::SearchFiltersTooLong => "bad_args",
             Self::UnsupportedSite => "unsupported_site",
             Self::Quota => "quota",
             Self::RateLimited => "rate_limited",
@@ -155,6 +157,7 @@ impl fmt::Display for Error {
             Self::Timeout => f.write_str("读网页超时了。"),
             Self::Auth => f.write_str("搜索服务的密钥不对、没给或没有权限。"),
             Self::BadRequest => f.write_str("搜索服务不接受这些参数。"),
+            Self::SearchFiltersTooLong => f.write_str("DeepSeek 的筛选条件太长，查询最多 128 字。"),
             Self::UnsupportedSite => f.write_str("搜索服务不支持这个网站。"),
             Self::Quota => f.write_str("搜索服务的额度用完了。"),
             Self::RateLimited => f.write_str("搜索服务限流了，等一会儿再试。"),

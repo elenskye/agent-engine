@@ -1,6 +1,6 @@
 # 工具包接线说明
 
-六个工具：`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_crawl`、`web_map`。参数、默认值、上限、结果字段（`result_schema`）、出错（`errors`）、费用和例子都在 `tools/<名字>.json`，这里只写调用方要交什么、能覆盖什么。格式照 engine-core（`Toolkit`、`Ctx`、`Overrides`、`to_anthropic` / `to_openai`）。
+七个工具：`web_extract`、`web_find`、`web_fetch`、`web_search`、`web_tavily`、`web_crawl`、`web_map`。参数、默认值、上限、结果字段（`result_schema`）、出错（`errors`）、费用和例子都在 `tools/<名字>.json`，这里只写调用方要交什么、能覆盖什么。格式照 engine-core（`Toolkit`、`Ctx`、`Overrides`、`to_anthropic` / `to_openai`）。
 
 ## 费用和确认
 
@@ -9,10 +9,11 @@
 | `web_extract` | 本机 | 不问 | 只读、不联网 |
 | `web_find` | 本机 | 不问 | 只给 `url` 时联网（本机抓，免费） |
 | `web_fetch` | `via: local`（默认）报价 0；`tavily`、`auto` 按 Tavily 取页报价 | 照花钱的规矩 | 联网；PDF 这类原件作附件交回，不写文件 |
-| `web_search`、`web_crawl`、`web_map` | Tavily 点数 | 照花钱的规矩 | 联网 |
+| `web_tavily`、`web_crawl`、`web_map` | Tavily 点数 | 照花钱的规矩 | 联网 |
+| `web_search` | Parallel fast $0.001，basic / advanced $0.005，超 10 条每条加 $0.001；DeepSeek $0.00075/次；千帆 $0.005/次 | 按所选服务和档位确认，换千帆前再判断 | 联网 |
 
 - Tavily 的计点和报价见 `docs/design.md` §11；每点默认 $0.008，`Ctx::prices` 的 `("tavily", "credit")` 改。
-- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。真花了钱（模拟服务不算）记进共用账本 `<底>/engine-web/tavily-ledger.jsonl`；要报告花了多少读 `web.book().entries(起点)`。
+- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
 - 调用方交的后备（下面 `fallback`）花的钱、要不要问、记不记账由调用方管，不进 `web_fetch` 的报价。
 
 ## 建工具包时交的（`tools::Web`）
@@ -47,6 +48,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 - **`app_article`**：调用方要自己存网页（快照、切块、引用回跳）时打开：`web_fetch` 取一页时 `data.article` 另带整篇的分段、图、文献信息，附件里带原件；给模型的文字不变。`urls` 时不带。
 - **`transport`**：默认 `Ureq`；模拟模式交 feature `fake` 的 `Fake`（也能当渲染器）。自己写的模拟 `Transport` 让 `simulated()` 交 `true`（不记账）。
 - **`tavily_base`**：默认 `https://api.tavily.com`。
+- **`parallel_base`、`deepseek_base`、`qianfan_base`**：默认分别是 `https://api.parallel.ai`、`https://api.deepseek.com`、`https://qianfan.baidubce.com`。
 - **`ledger`**：默认 `Ledger::Shared`；开发版、测试用 `Ledger::At(底)` 或 `Ledger::Off`。
 
 工具包里的调用都算模型发起的（守出现过的网址和 robots.txt）；直接调 Rust 接口默认算用户（`FetchOptions::origin`）。
@@ -56,8 +58,8 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 | 上下文 | 拿来做什么 |
 | --- | --- |
 | `files` | `web_extract`、给了 `file` 的 `web_find` 读网页原件；不许读的报 `file` |
-| `keys` | `tavily`：Tavily 密钥。没有就报 `auth`；`via: auto` 没有密钥就跳过 Tavily |
-| `prices` | `("tavily", "credit")` |
+| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`。搜索报价用 `Keys::contains` 查密钥名；调用方可直接实现该方法以避免取值。执行时缺少所需密钥报 `auth`。取页 `via: auto` 时缺 Tavily 密钥会跳过该步 |
+| `prices` | `("tavily", "credit")`、`("parallel", "search_fast")`、`("parallel", "search")`、`("deepseek", "request")`、`("qianfan", "request")` |
 | `approve` | 照花钱的规矩要问时问，带报价；先弹卡片的用 `prepare` 的 `needs_confirm()`、`why()` |
 | `cancel` | 抓取每一跳、每读 64 KB、每页、等着重试时都查 |
 
@@ -88,10 +90,11 @@ let output = toolkit.run(prepared, &ctx)?;
 
 ```bash
 engine call web_fetch '{"url":"https://www.rust-lang.org/"}'
-printf '{"keys":{"tavily":"%s"}}' "$(cat <密钥文件>)" | engine call web_search '{"query":"Rust"}' --context - --yes
+engine call web_tavily '{"query":"Rust","topic":"news"}' --context tavily-context.json
+engine call web_search '{"query":"示例市 地铁五号线 开通"}' --context search-context.json
 ```
 
-- 命令行用 `tools::Web::from_context` 建工具包（别的程序要照它的样子建也可以用）。Tavily 密钥只从 context 的 `keys.tavily` 来，不读环境变量。
+- 命令行用 `tools::Web::from_context` 建工具包（别的程序要照它的样子建也可以用）。密钥由 context 的 `keys` 提供。普通终端调用默认关闭付费搜索，须由站主授权后才能运行这两个命令。
 - context 的 `web` 一段：`seen_urls`（网址数组，只取出现过的）、`article`（同 `app_article`）、`cache`（默认 `true`：用磁盘上的网页缓存；`false` 时 robots.txt 只在这一次调用里存）。不认得的字段报错、退出码 2。
 - 同一网站两次请求至少隔 1 秒，跨调用、跨进程，不跟着 `cache` 关。测试、模拟模式要不碰真目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
 - 调用方的后备经命令行接不上：`via: auto` 本机、Tavily 都没取到时调用方自己接着做。

@@ -91,6 +91,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "result_schema",
     "errors",
     "cost",
+    "rates",
     "confirm",
     "effects",
     "revises",

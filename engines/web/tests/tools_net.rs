@@ -1,4 +1,4 @@
-//! 联网的工具（`web_fetch`、只给网址的 `web_find`、`web_search`、`web_crawl`、`web_map`）：模拟服务上跑清单里的每个例子，
+//! 联网的工具（`web_fetch`、只给网址的 `web_find`、`web_tavily`、`web_crawl`、`web_map`）：模拟服务上跑清单里的每个例子，
 //! 再核对报价、确认、用量、没有密钥、命令行。不连外网、不花钱。
 #![cfg(feature = "fake")]
 
@@ -43,6 +43,7 @@ fn story(n: u32) -> String {
 /// 清单例子用到的网址都在这里。
 fn fake() -> Fake {
     let mut fake = Fake::new()
+        .with_search_examples()
         .page(ARTICLE, "text/html; charset=utf-8", fixture("zh-news.html"))
         .reply(
             Method::Get,
@@ -115,7 +116,7 @@ struct TestKeys(Option<&'static str>);
 
 impl Keys for TestKeys {
     fn get(&self, name: &str) -> Option<Zeroizing<String>> {
-        (name == "tavily")
+        matches!(name, "tavily" | "parallel" | "deepseek" | "qianfan")
             .then_some(self.0)
             .flatten()
             .map(|k| Zeroizing::new(k.to_string()))
@@ -172,11 +173,11 @@ fn quotes_and_confirmation_follow_the_manifest() {
         (Some(2.0), false)
     );
     assert_eq!(
-        quote("web_search", json!({"query": "q"})),
+        quote("web_tavily", json!({"query": "q"})),
         (Some(1.0), false)
     );
     assert_eq!(
-        quote("web_search", json!({"query": "q", "depth": "advanced"})),
+        quote("web_tavily", json!({"query": "q", "depth": "advanced"})),
         (Some(2.0), false)
     );
     assert_eq!(
@@ -261,7 +262,7 @@ fn usage_follows_the_credits_tavily_reports() {
     );
     let out = toolkit(Arc::new(fake))
         .call(
-            "web_search",
+            "web_tavily",
             &json!({"query": "q", "depth": "advanced"}),
             &ctx,
         )
@@ -278,7 +279,7 @@ fn search_results_are_listed_with_urls() {
     let host = LocalHost::default();
     let cancel = Cancel::new();
     let out = tk
-        .call("web_search", &json!({"query": "地铁五号线", "topic": "news", "recency": "week", "exclude_domains": ["spam.example"]}), &with_keys(&host, &cancel, &KEY))
+        .call("web_tavily", &json!({"query": "地铁五号线", "topic": "news", "recency": "week", "exclude_domains": ["spam.example"]}), &with_keys(&host, &cancel, &KEY))
         .unwrap();
     assert!(
         out.text.contains(&format!(
@@ -305,7 +306,7 @@ fn search_results_are_listed_with_urls() {
     let long = "很长".repeat(201);
     let e = tk
         .call(
-            "web_search",
+            "web_tavily",
             &json!({"query": long}),
             &with_keys(&host, &cancel, &KEY),
         )
@@ -321,7 +322,7 @@ fn tavily_tools_need_a_key_and_auto_stays_local_without_one() {
     let cancel = Cancel::new();
     let ctx = with_keys(&host, &cancel, &NO_KEY);
     for (name, args) in [
-        ("web_search", json!({"query": "q"})),
+        ("web_tavily", json!({"query": "q"})),
         ("web_crawl", json!({"url": "https://docs.example.org/"})),
         ("web_map", json!({"url": "https://docs.example.org/"})),
         (
@@ -468,7 +469,7 @@ fn cli_asks_for_yes_only_by_the_spend_rule() {
         )
     };
     // $0.008：不用问，直接执行（没交 context，没有 Tavily 密钥，到了 auth；模拟的服务也不记账）
-    let (code, reply) = run(&["call", "web_search", r#"{"query":"q"}"#]);
+    let (code, reply) = run(&["call", "web_tavily", r#"{"query":"q"}"#]);
     assert_eq!((code, &reply["error"]["kind"]), (1, &json!("auth")));
     // Tavily 最近 24 小时（所有 App）快到 $20：只报价、说为什么，退出码 3
     book.record(&Entry {
@@ -647,7 +648,7 @@ fn real_tavily_calls_go_into_the_shared_ledger_and_simulated_ones_do_not() {
         dir.join("engine-web/tavily-ledger.jsonl")
     );
     tools::toolkit_with(real)
-        .call("web_search", &json!({"query": "q"}), &ctx)
+        .call("web_tavily", &json!({"query": "q"}), &ctx)
         .unwrap();
     let entries = book.entries(std::time::UNIX_EPOCH);
     assert_eq!(entries.len(), 1);
@@ -675,7 +676,7 @@ fn real_tavily_calls_go_into_the_shared_ledger_and_simulated_ones_do_not() {
         ..Web::new(Arc::new(fake()))
     };
     tools::toolkit_with(simulated)
-        .call("web_search", &json!({"query": "q"}), &ctx)
+        .call("web_tavily", &json!({"query": "q"}), &ctx)
         .unwrap();
     assert_eq!(book.entries(std::time::UNIX_EPOCH).len(), 1);
 }

@@ -58,11 +58,18 @@ pub struct Fake {
     /// 渲染：网址 → 渲染后的页面（或错）。
     renders: HashMap<String, Result<RenderedPage, Error>>,
     rendered_urls: Mutex<Vec<String>>,
+    search_examples: bool,
 }
 
 impl Fake {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 用清单里的三家搜索服务样本。可以用 `reply` 为某个端点另配回复。
+    pub fn with_search_examples(mut self) -> Self {
+        self.search_examples = true;
+        self
     }
 
     /// 一个 200 的页面。
@@ -197,7 +204,9 @@ impl Transport for Fake {
         let reply = match routes.get_mut(&(req.method, req.url.clone())) {
             Some(queue) if queue.len() > 1 => queue.pop_front().unwrap(),
             Some(queue) => queue.front().cloned().unwrap(),
-            None => Ok(Response::with(404, "text/html", "<h1>404</h1>")),
+            None => Ok(self
+                .search_example(req)
+                .unwrap_or_else(|| Response::with(404, "text/html", "<h1>404</h1>"))),
         };
         let mut resp = reply?;
         if resp.body.len() as u64 > req.max_bytes {
@@ -205,5 +214,46 @@ impl Transport for Fake {
             resp.truncated = true;
         }
         Ok(resp)
+    }
+}
+
+impl Fake {
+    fn search_example(&self, req: &Request) -> Option<Response> {
+        if !self.search_examples || req.method != Method::Post {
+            return None;
+        }
+        let body = match req.url.as_str() {
+            "https://api.parallel.ai/v1/search" => {
+                r#"{
+                "search_id":"search_demo",
+                "results":[{"url":"https://news.example.com/city/2026/line5-south.html",
+                    "title":"Example City opens Line 5 extension","publish_date":"2026-11-20",
+                    "excerpts":["Six new stations opened on Friday."]}],
+                "warnings":null,"usage":[{"name":"sku_search","count":1}]
+            }"#
+            }
+            "https://api.deepseek.com/v1/tools/search" => {
+                let body: serde_json::Value = serde_json::from_slice(req.body.as_deref()?).ok()?;
+                if body["query"].as_str()?.contains("冷门") {
+                    r#"{"results":[]}"#
+                } else {
+                    r#"{"results":[{"url":"https://news.example.com/city/2026/line5-south.html",
+                        "title":"示例市五号线新站开放","date":"2026-11-20T00:00:00Z",
+                        "summary":"新增六座车站，首班车六点发车。","snippet":"五号线南延段",
+                        "site_name":"示例市新闻","rerank_score":2.3,"authority":3}]}"#
+                }
+            }
+            "https://qianfan.baidubce.com/v2/ai_search/web_search" => {
+                r#"{
+                "request_id":"demo-request",
+                "references":[{"id":1,"url":"https://archive.example/metro/line5",
+                    "title":"五号线老站改造简报","date":"2026-11-19 09:30:00",
+                    "content":"南延前，老站增设了换乘通道。","snippet":"老站新增通道",
+                    "website":"示例市档案","rerank_score":1}]
+            }"#
+            }
+            _ => return None,
+        };
+        Some(Response::with(200, "application/json", body))
     }
 }

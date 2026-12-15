@@ -102,8 +102,21 @@ fn version_list_and_tools() {
     );
     assert!(
         run.out
-            .contains("web_search  搜网页  只看  （用 tavily 时花钱，要调用方给密钥）")
+            .contains("web_tavily  用 Tavily 搜  只看  （用 tavily 时花钱，要调用方给密钥）")
     );
+    assert!(run.out.contains(
+        "web_search  搜网页  只看  （用 parallel、deepseek、qianfan 时花钱，要调用方给密钥）"
+    ));
+    let search = engine(
+        dir.path(),
+        &["describe", "web_search", "--context", "-"],
+        Some(r#"{"app":"Pomelo"}"#),
+    );
+    assert_eq!(search.code, 0);
+    let spec: Value = serde_json::from_str(&search.out).unwrap();
+    assert_eq!(spec["cost"]["unit"], "search_fast");
+    assert_eq!(spec["rates"].as_array().unwrap().len(), 3);
+    assert_eq!(spec["rates"][2]["service"], "qianfan");
     #[cfg(target_os = "macos")]
     assert!(run.out.contains("pdf_find"));
 
@@ -341,14 +354,14 @@ fn keys_only_come_from_the_context() {
     // 对终端显式打开计费工具，再检查没有 context 的调用仍然拿不到密钥。
     let set = engine(
         dir.path(),
-        &["callers", "set", "other", "web_search", "on"],
+        &["callers", "set", "other", "web_tavily", "on"],
         None,
     );
     assert_eq!(set.code, 0, "{}", set.out);
     // 环境变量里有 ENGINE_KEY_TAVILY，也不用：没有密钥，花钱的工具报 auth，一个请求都不发
     let run = engine(
         dir.path(),
-        &["call", "web_search", r#"{"query":"rust"}"#, "--json"],
+        &["call", "web_tavily", r#"{"query":"rust"}"#, "--json"],
         None,
     );
     assert_eq!(run.code, 1, "{}", run.out);
@@ -556,7 +569,7 @@ fn calls_without_context_use_the_other_switches() {
     let tool = if cfg!(target_os = "macos") {
         "pdf_mathpix"
     } else {
-        "web_search"
+        "web_tavily"
     };
     assert_hidden(tool);
 

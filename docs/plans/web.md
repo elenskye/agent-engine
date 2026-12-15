@@ -1,6 +1,6 @@
 # 1.5.0 网页引擎：新搜索和 OpenAlex（设计稿）
 
-> 1.5.0 第 1 期的设计稿。范围是站主的简报（`docs/plans/1.3-1.5.md`「三」），分期在根 `ROADMAP.md`。做完一期，把这里定下的并进 `engines/web/docs/design.md`、`toolkit.md`、`decisions.md` 和 `core/docs/design.md`，全部做完删掉本文件。清单草案在 `docs/plans/web-tools/`（第 2、3 期搬进 `engines/web/tools/`）。站主 2026-12-15 看过，定了四处：多家计费走 core 的 `rates`、搜索按语言自动选路可覆盖、OpenAlex 分四个工具、`web_fetch` 有 Tavily 密钥只用 Tavily。
+> 1.5.0 第 1 期的设计稿。范围是站主的简报（`docs/plans/1.3-1.5.md`「三」），分期在根 `ROADMAP.md`。做完一期，把这里定下的并进 `engines/web/docs/design.md`、`toolkit.md`、`decisions.md` 和 `core/docs/design.md`，全部做完删掉本文件。清单草案在 `docs/plans/web-tools/`（第 2、3 期搬进 `engines/web/tools/`）。**第 2 期（第三、四、五节）已并进**引擎的 `docs/design.md` §11、§15、`toolkit.md`、`decisions.md` 和 `core/docs/design.md`，以那几处为准；下面只为第 3、4 期留着。站主 2026-12-15 看过，定了四处：多家计费走 core 的 `rates`、搜索按语言自动选路可覆盖、OpenAlex 分四个工具、`web_fetch` 有 Tavily 密钥只用 Tavily。
 
 ## 〇、一张图
 
@@ -77,7 +77,7 @@
   | `exclude_domains` | `source_policy.exclude_domains` | 查询后加 `-site:a` | `block_websites` |
 
 - **结果**：给模型「搜到 N 条（DeepSeek）」，每条序号、标题（去掉首尾空白和换行）、网址和日期、摘录（截到 300 字：Parallel 取 `excerpts` 头一段，DeepSeek 取 `summary`，千帆取 `content`）。网址规范化后去重（去 `#…`；同一页的 `?kuid=` 这类不去，不猜）。`data` 带 `query`、`source`（实际哪家）、`fallback_from`（换过家时前面为什么没成）、`results[]`（`title`、`url`、`content` 全文摘录、`published` 统一成 `YYYY-MM-DD`、`score` 各家原样，`site`）、`request_id`。交回的网址照旧放进「出现过的网址」。
-- **报价**（`route`）：Parallel fast 1 × $0.001，basic、advanced 1 × $0.005，`max_results` 超过 10 的每条另加 $0.001（单位 `result`，再加一档 `rates`）；DeepSeek 1 次；千帆 1 次。
+- **报价**（`route`）：Parallel fast 1 × $0.001，basic、advanced 1 × $0.005，`max_results` 超过 10 的每条另加 $0.001（一次报价只能是一档，所以折进同一档：fast 每条 +1 单位，basic / advanced 每条 +0.2 单位；没有单独的 `result` 档）；DeepSeek 1 次；千帆 1 次。
 - **记账**：Parallel 按回复的 `usage`（`sku_search` 等）记；DeepSeek 没结果不收、有结果记 1 次；千帆没有用量字段，按目录价记、标估算（不知道这一次是不是抵了免费次数，宁可多记）。账本各一份：`parallel-ledger.jsonl`、`deepseek-ledger.jsonl`、`qianfan-ledger.jsonl`。
 - **出错**：401 → `auth`；402、Parallel 403、千帆 `QUOTA_USER_DAILY_FREE` / `BILLING_INSUFFICIENT_BALANCE` → `quota`；400、422 → `bad_args`；408、429、5xx、529 → 等了再试（照 Tavily：`Retry-After` 或 1、3、8 秒，最多 3 次，能取消）后 `rate_limited` / `service`；千帆 HTTP 200 带 `code` 的照 `code` 分。服务原文不交出去。
 - **密钥**：context 的 `keys.parallel`、`keys.deepseek`、`keys.qianfan`（千帆的是 `bce-v3/…` 那种通用 Key）。一个都没有报 `auth`。

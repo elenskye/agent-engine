@@ -50,6 +50,7 @@ fn meter(confirm: Confirm, counts: &Counts) -> Toolkit<&Counts> {
         [(
             "demo_meter",
             Handler::<&Counts> {
+                route: None,
                 quote: Some(|state, args, _, _| {
                     state.quotes.set(state.quotes.get() + 1);
                     Ok(args["units"].as_u64().unwrap() as f64)
@@ -173,6 +174,7 @@ fn overrides_drive_the_same_manifest_and_dispatch() {
             "demo_echo",
             Handler {
                 quote: None,
+                route: None,
                 run: |_, _: &Value, _, _| unreachable!(),
             },
         )],
@@ -421,4 +423,98 @@ fn the_spend_rule_decides_and_confirm_can_only_be_stricter() {
         .prepare("demo_meter", &json!({"units": 30}), &ctx)
         .unwrap();
     assert!(p.needs_confirm() && p.why().is_none());
+}
+
+#[test]
+fn routed_quotes_use_the_selected_rate_and_ledger() {
+    use engine_core::{call::Units, spend::Ledger, tool::Rate};
+    let mut spec: ToolSpec =
+        serde_json::from_str(include_str!("../examples/demo/tools/demo_meter.json")).unwrap();
+    spec.confirm = Confirm::Never;
+    spec.rates.push(Rate {
+        service: "other".into(),
+        unit: "request".into(),
+        usd_per_unit: 0.25,
+    });
+
+    let folder = tempfile::tempdir().unwrap();
+    let ledger = Ledger::At(folder.path().into());
+    ledger
+        .book("demo", "other")
+        .record_usage(
+            "test",
+            &Usage {
+                service: "other".into(),
+                unit: "request".into(),
+                units: 79.5,
+                usd: 19.875,
+                estimated: false,
+            },
+        )
+        .unwrap();
+    let kit = Toolkit::new(
+        (),
+        vec![spec],
+        [(
+            "demo_meter",
+            Handler::routed(
+                |_, _, _, _| unreachable!("报价不运行工具"),
+                |_, args, _| {
+                    let (service, unit) = match args["use"].as_str() {
+                        Some("other") => ("other", "request"),
+                        Some("wrong") => ("other", "项"),
+                        _ => ("demo", "项"),
+                    };
+                    Ok(Units {
+                        service: service.into(),
+                        unit: unit.into(),
+                        units: args["units"].as_f64().unwrap(),
+                    })
+                },
+            ),
+        )],
+    )
+    .unwrap()
+    .with_ledger(ledger);
+    let host = Host::default();
+    let cancel = Cancel::new();
+    let ctx = Ctx {
+        cancel: &cancel,
+        keys: &host,
+        files: &host,
+        approve: &host,
+        prices: &Prices::new(),
+        progress: &|_| {},
+    };
+    let first = kit.prepare("demo_meter", &json!({}), &ctx).unwrap();
+    assert_eq!(first.quote().unwrap().usd, 0.01);
+    assert!(!first.needs_confirm());
+    let args = json!({"use":"other"});
+    let routed = kit.prepare("demo_meter", &args, &ctx).unwrap();
+    assert_eq!(
+        routed.quote().unwrap(),
+        &Quote {
+            service: "other".into(),
+            unit: "request".into(),
+            units: 1.0,
+            usd: 0.25
+        }
+    );
+    assert!(routed.needs_confirm());
+    assert_eq!(
+        kit.prepare("demo_meter", &json!({"use":"wrong"}), &ctx)
+            .unwrap_err()
+            .kind,
+        "internal"
+    );
+
+    let mut prices = Prices::new();
+    prices.set("other", "request", 0.10);
+    let ctx = Ctx {
+        prices: &prices,
+        ..ctx
+    };
+    let cheaper = kit.prepare("demo_meter", &args, &ctx).unwrap();
+    assert_eq!(cheaper.quote().unwrap().usd, 0.10);
+    assert!(!cheaper.needs_confirm());
 }

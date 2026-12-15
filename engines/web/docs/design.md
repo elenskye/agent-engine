@@ -10,8 +10,9 @@
 | 取正文 | 字节 → `Article`：类型、编码、标题元数据、Markdown 正文或全部文字、分段、链接、图、文献信息、下一页、验证页 | `src/html/`，站点规则在 `src/html/sites/` |
 | 渲染 | 要开 JavaScript 的页在 Mac 上离屏用 WebKit 渲染，交回 HTML 再走取正文 | `src/render/`（feature `render`） |
 | 多页 | 抓第一页 → 认下一页 → 接着抓、合成一篇 | `src/` |
-| Tavily | 搜索、取页、爬站、站内地图；本地报价 | `src/` |
-| 工具层 | 六个工具：参数、报价、确认、给模型的文字和 `data`、出现过的网址 | `src/tools/` |
+| 搜索 | Parallel、DeepSeek、千帆，按语言选路，统一结果和报价 | `src/{parallel,deepseek,qianfan,search_service}.rs` |
+| Tavily | 搜索、取页、爬站、站内地图；本地报价 | `src/tavily.rs` |
+| 工具层 | 七个工具：参数、报价、确认、给模型的文字和 `data`、出现过的网址 | `src/tools/` |
 
 全部同步；长任务逐页查取消，抓取每一跳、每读 64 KB 也查。Mac 专属的只有渲染，别的平台报 `Unsupported`（工具报 `render_failed`）。
 
@@ -91,8 +92,9 @@
 - **`focus`**：一篇里的段当文档集，BM25 打分；分词前照 find 归一化，拉丁字母和数字按词（去掉几个常见词尾），中日韩两字一组；问法的词（「多少」「what」）不算，全是问法的词时才算。小标题的分数减半算给它下面的段，自己不挑；参考文献这类小标题下的段打折。最多 8 段，不到最高分 30% 的不挑。照原文顺序交回，前后各带一段，挑中表格的一行带上表头；放不下 `max_chars` 先扔分数最低的。一段都对不上就照常交开头。不给 `focus` 时结果一字不变。
 - **`urls`**：照顺序一页一节，先平分 `max_chars`，要得少的页照它要的给，省下的再平分；每页至少 300 字。某一页没取到只写在那一节，全都没取到才报错。`focus` 每页各挑各的；`via: tavily` 的几个网址一次交给 Tavily，`auto` 先每页本机抓、没成的再一次交 Tavily。
 
-## 11. Tavily
+## 11. Tavily（`web_tavily`、取页、爬站、地图）
 
+- 原来的 Tavily 搜索工具现名 `web_tavily`，参数和计点照旧。
 - 四个接口：`/search`、`/extract`、`/crawl`、`/map`，`Authorization: Bearer <密钥>`；工具参数翻成 Tavily 的字段。每个请求带 `include_usage: true`，按回复的点数记；没有点数时按报价记、标估算。不足一组时 Tavily 可能报 0 点（攒着下次算），照实记。
 - **计点**（官方文档，2026-11-27 核对）：搜索 basic 1、advanced 2；取页每 5 个成功的网址 1 点（advanced 2），失败的不收；地图每 10 页 1 点（写了 `instructions` 2）；爬站 = 地图 + 取页。每点默认 $0.008，调用方用价格表改。
 - **报价**：只在本地算、不联网，按最坏情况（不足一组按一组，爬站、地图按 `limit`）。要不要问照 core 的花钱规矩。爬站、地图不出这个网站（`allow_external: false`，Tavily 默认是 true）。
@@ -107,7 +109,7 @@
 ## 13. 核对
 
 - **合成样本**（进 Git）：`tests/fixtures/html/`，每份配 `.expect.json`（写法见那里的 `README.md`），两种模式各跑一遍；非 UTF-8 的和二进制的由 `cargo run --example web_samples` 生成。网址用保留域名，文字自己写；站点规则的样本用那个站的网址、照它的结构。
-- **模拟服务**：抓取、Tavily、渲染都走抽象，feature `fake` 的 `Fake` 按网址回写好的回复、记下请求，也能当渲染器；测试不连外网。
+- **模拟服务**：抓取、付费服务、渲染都走抽象。feature `fake` 的 `Fake` 按网址回放回复、记录请求，也能当渲染器。`with_search_examples` 为 Parallel、DeepSeek、千帆提供清单示例的回复。
 - **真实网页**（只在本机、不进 Git）：网址清单在 `docs/real-pages.txt`（通用）、`docs/real-pages-sites.txt`（站点规则，行序就是快照编号，只往后加）。复制成 `local/web/pages/urls.txt`（或子目录里的 `urls.txt`），`scripts/snapshot.sh [清单]` 存快照和 `.meta.json`，`cargo run --release --example pages [-- 目录]` 两种模式各跑一遍、打印标题字数段数开头几行，结果写进 `local/tmp/web/out/`，人看有没有把导航当正文、丢表格和链接。改了通用的取正文，在同一批快照上比改之前和改之后。
 - **真跑**：`tests/real.rs`，标 `#[ignore]`；Tavily 的照根 `CLAUDE.md`「五」「花钱的规矩」，渲染的现网测试不花钱。
 
@@ -134,3 +136,13 @@
 | 缓存不按 Cookie、User-Agent 分开存 | 一份缓存对一套请求头 | App 换了请求头另建一份或 `clear()` |
 | robots.txt 不认 `Crawl-delay` | RFC 9309 没有它 | 间隔由 App 的 `HostPacer` 管 |
 | 模型可能把资料写进搜索词 | 已出现的网址限制只管网页抓取 | 站主接受此局限 |
+| DeepSeek 搜索结果的日期是 UTC，北京时间凌晨发的页会早一天 | DeepSeek 只给 UTC 时间，不知道网页本来的时区 | 日期只作参考；要准的读原页 |
+
+## 15. 搜索（`web_search`）
+
+- 自动选路看 `query`。至少两个 CJK 统一汉字且无日文假名时，按已有密钥依次选 DeepSeek、千帆、Parallel。其他查询走 Parallel。指定 `source` 时只用该服务。
+- Parallel 用 `search_queries`、`objective`、`mode` 和 `advanced_settings`，筛选条件放 `source_policy`。DeepSeek 把日期和域名筛选追加成查询操作符，预留操作符空间后截关键词，使整串不超 128 字。筛选条件放不下时交 `bad_args`。`objective` 作为 `ori_question` 也限 128 字。千帆把查询放进 `messages`，在字符边界截到 72 字节；一天用 `search_filter.range.page_time`，其他时效用 `search_recency_filter`，域名用 `search_filter.match.site` 和 `block_websites`。按天数算日期（1、7、30、365 天）。
+- 结果保留原网址，去掉片段后按网址去重。日期统一成 `YYYY-MM-DD`，摘录文字最多显示 300 字，`data` 保留全文。结果顶部说明查询截断和换服务的原因。
+- DeepSeek 在自动模式下出错（参数错、取消除外）或没有结果时可换千帆。先用千帆的报价和账本判断；需要确认时交回 DeepSeek 原结果并注明原因。千帆也失败时保留 DeepSeek 的错误或空结果，加上千帆的原因。
+- Parallel 的报价按模式分档，超出 10 条的部分折进同档单位。实际按回复的 `sku_search` 数量记，遇到其他 SKU 或缺用量时按报价估算。DeepSeek 回复有结果才记一次。千帆成功返回就按目录价记一次并标估算。各家有各自的账本。
+- HTTP 401 报 `auth`，402 和 Parallel 403 报 `quota`，400、422 报 `bad_args`。408、429、5xx 最多重试三次，按 `Retry-After` 或 1、3、8 秒等待，等待可取消。最终 429 报 `rate_limited`，408、5xx 报 `service`。千帆的响应体代码可分别表示额度用尽、限流、鉴权、参数错和服务故障，即使 HTTP 返回 200。错误消息只交中文原因。
