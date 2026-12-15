@@ -5,9 +5,10 @@ use engine_core::callers::{Rule, Target};
 const EXTERNAL: &[&str] = &["claude", "chatgpt", "gemini", "agy", "muse", "other"];
 
 pub const RULES: &[Rule<'static>] = &[
+    // Pith 只关 Tavily 那几个（站主 2026-12-12 定）：新搜索、OpenAlex、本机取页都给
     Rule {
         callers: &["pith"],
-        target: Target::Engine("web"),
+        target: Target::Tools(&["web_tavily", "web_crawl", "web_map"]),
         on: false,
     },
     Rule {
@@ -35,10 +36,17 @@ pub const RULES: &[Rule<'static>] = &[
         on: true,
     },
     // 读回只给 Pith 排出的报告用（站主 2026-12-14 定：Pomelo 默认不给）；
-    // 新搜索 Pomelo 默认不用，它用 web_tavily（站主 2026-12-12 定）
+    // 新搜索、OpenAlex Pomelo 默认不用，它用 web_tavily（站主 2026-12-12 定）
     Rule {
         callers: &["pomelo"],
-        target: Target::Tools(&["word_readback", "web_search"]),
+        target: Target::Tools(&[
+            "word_readback",
+            "web_search",
+            "web_paper",
+            "web_papers",
+            "web_citations",
+            "web_paper_pdf",
+        ]),
         on: false,
     },
     Rule {

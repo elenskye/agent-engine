@@ -107,9 +107,10 @@ fn version_list_and_tools() {
     assert!(!run.out.lines().any(|line| line.starts_with("web_search  ")));
     for tool in ["web_paper", "web_papers", "web_citations", "web_paper_pdf"] {
         assert!(
-            run.out
+            !run.out
                 .lines()
-                .any(|line| line.starts_with(&format!("{tool}  ")))
+                .any(|line| line.starts_with(&format!("{tool}  "))),
+            "Pomelo 默认不给 {tool}"
         );
     }
     assert!(run.out.contains(

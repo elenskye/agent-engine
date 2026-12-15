@@ -90,19 +90,7 @@ fn defaults_match_the_reviewed_table() {
             "pith", "pomelo", "claude", "chatgpt", "gemini", "agy", "muse", "other"
         ]
     );
-    let pith = [
-        "web_extract",
-        "web_find",
-        "web_fetch",
-        "web_tavily",
-        "web_search",
-        "web_crawl",
-        "web_map",
-        "web_paper",
-        "web_papers",
-        "web_citations",
-        "web_paper_pdf",
-    ];
+    let pith = ["web_tavily", "web_crawl", "web_map"];
     let pomelo = [
         "pdf_edit",
         "pdf_redact",
@@ -120,6 +108,10 @@ fn defaults_match_the_reviewed_table() {
         "word_ref",
         "word_readback",
         "web_search",
+        "web_paper",
+        "web_papers",
+        "web_citations",
+        "web_paper_pdf",
     ];
     let external = [
         "pdf_mathpix",
@@ -399,7 +391,8 @@ fn corrupt_settings_use_defaults_and_report_a_warning() {
     assert_eq!(report["warning"], "开关文件读不了，现在用的是默认值。");
     let tools = json_output(dir, &["tools"], json!({"caller":"pith"}), 0);
     assert!(tool_is_listed(&tools, "txt_info"));
-    assert!(!tool_is_listed(&tools, "web_find"));
+    assert!(tool_is_listed(&tools, "web_find"));
+    assert!(!tool_is_listed(&tools, "web_tavily"));
     let changed = json_output(
         dir,
         &["callers", "set", "pith", "txt_info", "off"],
