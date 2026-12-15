@@ -13,6 +13,7 @@
   "language": "en",
   "cited_by_count": 114058,
   "referenced_works_count": 91,
+  "referenced_works": ["https://openalex.org/W1", "https://openalex.org/W2", "https://openalex.org/W1"],
   "primary_location": {
     "source": {
       "display_name": "Nature"

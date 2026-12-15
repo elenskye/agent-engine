@@ -17,6 +17,8 @@
   - Pomelo（提交 `7a7d423`，算进它还没装的 2.1.3）：工具快照 `real_keys.txt`（多了四个 OpenAlex 工具、`web_fetch` 的两个 `via`）、`Cargo.lock`、它的交接一句。
 - 实现由 Codex（Sol 6.2 High）照任务书写，第 3 期另请 Codex Astra 6.3 Medium 做了一次架构审查（必须修 6、建议 5、小毛病 2，全修了、都补了测试）；我审、改、跑检查和验收。
 
+- **Pith 3.4.0 第 1 期顺手加的**（12-15）：`engine_web::openalex::Work` 加 `referenced_works`（参考文献的 `W…` 编号，去前缀、去重，`#[serde(skip)]` 不进工具结果），Pith 画论文间引用的线用；`./scripts/check.sh web` 过。
+
 ### 自己定了什么
 
 - Parallel Extract 用 v1 接口（`full_content` 放 `advanced_settings` 里，顶层会 422），单价 $0.001 / 网址；DeepSeek Fetch $0.00075 / 次，404 当「没有正文」、不收钱。

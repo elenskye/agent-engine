@@ -73,6 +73,11 @@ fn rust_client_accepts_doi_prefix_case_openalex_and_pmid_and_restores_abstract()
         );
         assert_eq!(work.venue.as_deref(), Some("Nature"));
         assert_eq!(work.pages.as_deref(), Some("436-444"));
+        assert_eq!(
+            work.referenced_works,
+            ["W1", "W2"],
+            "参考文献去掉网址前缀、去重"
+        );
         assert!(!work.authors[0].institutions.is_empty());
         assert!(work.has_pdf);
         assert_eq!(spent.usd, 0.0);

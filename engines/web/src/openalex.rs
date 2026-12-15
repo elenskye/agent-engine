@@ -79,6 +79,9 @@ pub struct Work {
     pub language: Option<String>,
     pub cited_by: u64,
     pub references: u64,
+    /// 参考文献的 OpenAlex 编号（`W…`，去掉网址前缀）。只给 Rust 调用方（App 画论文间引用的线），不进工具结果
+    #[serde(skip)]
+    pub referenced_works: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oa_url: Option<String>,
     pub has_pdf: bool,
@@ -681,6 +684,25 @@ fn parse_work(value: &Value) -> Result<Work, Error> {
         language: field(&value["language"]),
         cited_by: value["cited_by_count"].as_u64().unwrap_or_default(),
         references: value["referenced_works_count"].as_u64().unwrap_or_default(),
+        referenced_works: value["referenced_works"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| text(w))
+            .map(|w| {
+                w.trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(w)
+                    .to_owned()
+            })
+            .filter(|w| w.starts_with('W') && w.len() > 1)
+            .fold(Vec::new(), |mut all, w| {
+                if !all.contains(&w) {
+                    all.push(w);
+                }
+                all
+            }),
         oa_url: field(&value["open_access"]["oa_url"]),
         has_pdf: value["has_content"]["pdf"] == true,
         pmid,
