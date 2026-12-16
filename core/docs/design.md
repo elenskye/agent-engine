@@ -31,7 +31,7 @@ engine_core
 | `name` | `<引擎短名>_<动作>`：小写字母开头，小写字母、数字、下划线，最多 64 字符，全家不重名 |
 | `title` | 给人看的中文短名 |
 | `description` / `details` | 短说明和其余细节（§1.1） |
-| `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`description`、`details` |
+| `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`additionalProperties`、`description`、`details` |
 | `result` / `result_schema` | 交回什么（一两句）；`Output.data` 的 Schema（必填，同一个子集） |
 | `errors` | 本工具特有的错误种类：`kind`、`message`（一句中文）、`hint`（给模型的下一步）、`retry`。通用种类（§2）不用列，也不能重名 |
 | `cost` | `free`；`local`（可写 `typical_ms`）；`metered`（`service`、`unit`、`usd_per_unit`） |
@@ -81,9 +81,9 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 - **报价**：查取消 → 按生效的清单校验参数、补默认值（不合格 `bad_args`）→ 计费工具本地数单位，单价先取 `Prices` 里同服务同单位的 → 定要不要确认：先照花钱的规矩（§9），再照清单或覆盖（报价为零不问，`always` 每次问，`above_usd` 超过才问）。清单只能比规矩更严。
 - **按服务报价**：`Handler::routed(run, route)` 的 `route` 根据参数和密钥名返回 `Units { service, unit, units }`，用 `Keys::contains` 查名。档位必须在 `cost` 或 `rates` 里，否则报 `internal`。报价按该档的单价或 `Prices` 覆盖计算。
 - **执行**：要确认的没同意就报 `denied`、一个请求都不发 → 查取消 → 执行 → 按 `result_schema` 校验 `data`，不合格报 `internal` 并保留用量。
-- **错误** `ToolError { kind, message, hint, retry, usage }`。通用种类：`bad_args`、`denied`、`disabled`（站主关掉的，§14.4）、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`。实现只交种类时，Toolkit 照清单的 `errors`（或通用种类，都没有按 `internal`）补齐说明、建议和能否重试；要具体的说明就自己写。消息不带密钥、路径和服务原文。
-- **用量** `Usage { service, unit, units, usd, estimated }`：花了钱就填，成功随结果、失败随错误；请求发出后失败按估算记。
-- **结果** `Output { text, data, attachments, usage, next }`：`text` 是给模型的 Markdown（位置写清）；`data` 给 App；附件是字节或临时文件（所有权随结果转移，释放即删）；`next` 是没交完时接着取的参数。
+- **错误** `ToolError { kind, message, hint, retry, usage, extra_usage }`。通用种类：`bad_args`、`denied`、`disabled`（站主关掉的，§14.4）、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`。实现只交种类时，Toolkit 照清单的 `errors`（或通用种类，都没有按 `internal`）补齐说明、建议和能否重试；要具体的说明就自己写。消息不带密钥、路径和服务原文。
+- **用量** `Usage { service, unit, units, usd, estimated }`：花了钱就填，成功随结果、失败随错误；请求发出后失败按估算记。一次调用跨多家付费服务时，首条放在 `usage`，其余放在 `extra_usage`。
+- **结果** `Output { text, data, attachments, usage, extra_usage, next }`：`text` 是给模型的 Markdown（位置写清）；`data` 给 App；附件是字节或临时文件（所有权随结果转移，释放即删）；`next` 是没交完时接着取的参数。
 
 ## 3. 覆盖和导出
 
@@ -333,6 +333,8 @@ drop(slot);                                                         // 关掉打
 | `pith` | `web_tavily`、`web_crawl`、`web_map` 关 | 简报「开关默认值」：Tavily 那几个只给 Pomelo；新搜索、OpenAlex、本机取页给 Pith（1.5.0 起，站主 12-12、12-13 定） |
 | `pomelo` | 改文件的（`writes = new_bytes`）全关 → Excel 的全开 → `word_edit`、`word_create`、`word_table`、`word_comment`、`word_revise`、`word_fill`、`word_image`、`word_update` 开 → `word_readback`、`web_search`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf` 关 | `carded`、`WORD_WRITES`；`word_readback` 只给 Pith 的报告用（站主 2026-12-14 定）；新搜索、OpenAlex Pomelo 默认不用、用 `web_tavily`（站主 2026-12-12 定） |
 | 外部五家和 `other` | 花钱的全关 → `web_fetch` 开 | 简报「开关默认值」：花钱的默认不给、可按家授权；`web_fetch` 默认在本机取、不花钱，只有调用方交了付费取页的密钥（Tavily、Parallel、DeepSeek）、写了别的 `via` 才花 |
+
+> **代调方的密钥隔离**：替外部 Agent 代调时（如 Pith MCP），应按**本次调用的具体工具**决定交不交付费密钥，不要把整组付费密钥无差别塞进 `context.keys`。例如站主只给某家外部 Agent 开了 `web_search` 而没授权付费取页时，调用默认开着的 `web_fetch` 不应传入 `parallel`/`deepseek`/`tavily` 密钥（或把 `via` 收紧为 `local`），免得借 `web_fetch` 触发付费取页。
 
 照当前清单算出来默认关掉的工具：
 

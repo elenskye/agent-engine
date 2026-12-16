@@ -772,3 +772,126 @@ fn cancellation_stops_deepseek_between_urls_and_keeps_completed_usage() {
         1
     );
 }
+
+#[test]
+fn parallel_single_page_accepts_redirected_url() {
+    let doi = "https://doi.org/10.1038/nature14539";
+    let final_url = "https://www.nature.com/articles/nature14539";
+    let fake = Arc::new(
+        local_misses()
+            .reply(
+                Method::Get,
+                "https://doi.org/robots.txt",
+                Response::new(404),
+            )
+            .reply(Method::Get, doi, Response::new(403))
+            .reply(
+                Method::Post,
+                PARALLEL,
+                json_reply(
+                    200,
+                    &json!({
+                        "results": [{
+                            "url": final_url,
+                            "title": "Deep learning",
+                            "full_content": "# Deep learning\n\n跳转后的论文正文。"
+                        }],
+                        "usage": [{"count": 1}]
+                    })
+                    .to_string(),
+                ),
+            ),
+    );
+    let out = run(
+        Web::new(fake),
+        TestKeys(&["parallel"]),
+        json!({"url": doi, "via": "parallel"}),
+    )
+    .unwrap();
+    assert_eq!(out.data["via"], "parallel");
+    assert!(out.text.contains("跳转后的论文正文"), "{}", out.text);
+    assert_eq!(out.usage.unwrap().usd, 0.001);
+}
+
+#[test]
+fn zero_parallel_usage_is_omitted_from_extra_usage() {
+    let fake = Arc::new(
+        local_misses()
+            .reply(
+                Method::Post,
+                PARALLEL,
+                json_reply(
+                    200,
+                    &json!({
+                        "results": [],
+                        "errors": [{"url": A, "error_type": "connect_error"}],
+                        "usage": []
+                    })
+                    .to_string(),
+                ),
+            )
+            .reply(Method::Post, DEEPSEEK, deepseek_page()),
+    );
+    let out = run(
+        Web::new(fake),
+        TestKeys(&["parallel", "deepseek"]),
+        json!({"url": A, "via": "auto"}),
+    )
+    .unwrap();
+    assert_eq!(out.data["via"], "deepseek");
+    assert_eq!(out.usage.as_ref().unwrap().service, "deepseek");
+    assert!(out.extra_usage.is_empty(), "{:?}", out.extra_usage);
+}
+
+#[test]
+fn overridden_confirm_blocks_fallback_to_second_fetch_service() {
+    use engine_web::engine_core::overrides::{Override, Overrides};
+    use engine_web::engine_core::tool::Confirm;
+    use std::collections::BTreeMap;
+
+    let fake = Arc::new(
+        local_misses()
+            .reply(
+                Method::Post,
+                PARALLEL,
+                json_reply(
+                    200,
+                    &json!({
+                        "results": [],
+                        "errors": [{"url": A, "error_type": "connect_error"}],
+                        "usage": []
+                    })
+                    .to_string(),
+                ),
+            )
+            .reply(Method::Post, DEEPSEEK, deepseek_page()),
+    );
+    let overrides: Overrides = BTreeMap::from([(
+        "web_fetch".into(),
+        Override {
+            confirm: Some(Confirm::Always),
+            ..Default::default()
+        },
+    )]);
+    let kit = toolkit_with(Web::new(fake.clone()))
+        .with_overrides(&overrides)
+        .unwrap();
+    let cancel = Cancel::new();
+    let host = LocalHost { yes: true };
+    let ctx = Ctx {
+        keys: &TestKeys(&["parallel", "deepseek"]),
+        ..host.ctx(&cancel)
+    };
+    let err = kit
+        .call("web_fetch", &json!({"url": A, "via": "auto"}), &ctx)
+        .unwrap_err();
+    assert!(
+        err.message.contains("改用 DeepSeek 需先确认费用"),
+        "{}",
+        err.message
+    );
+    assert!(
+        fake.requests().iter().all(|r| r.url != DEEPSEEK),
+        "覆盖了 confirm=always 后不得静默切到第二家付费取页服务"
+    );
+}

@@ -184,6 +184,7 @@ pub struct Done {
     pub text: String,
     pub data: Value,
     pub usage: Option<Usage>,
+    pub extra_usage: Vec<Usage>,
     /// 没读完时接着取的参数（合并进原来的参数再调一次）。
     pub next: Option<Value>,
     pub attachments: Vec<Attachment>,
@@ -427,6 +428,10 @@ impl Engine {
             usage: serde_json::from_value(reply["usage"].clone())
                 .ok()
                 .flatten(),
+            extra_usage: reply
+                .get("extra_usage")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             next: reply.get("next").filter(|v| !v.is_null()).cloned(),
             attachments,
             _out: Some(out),
@@ -643,5 +648,59 @@ mod tests {
         let back = serde_json::to_value(tool).unwrap();
         assert!(back.get("future_field").is_none(), "{back}");
         assert!(back.get("future_list").is_none(), "{back}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn done_keeps_extra_usage_from_json_reply() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-engine");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"text\":\"好了\",\"data\":{\"ok\":true},\"usage\":{\"service\":\"parallel\",\"unit\":\"url\",\"units\":1.0,\"usd\":0.001,\"estimated\":false},\"extra_usage\":[{\"service\":\"deepseek\",\"unit\":\"request\",\"units\":1.0,\"usd\":0.00075,\"estimated\":false}]}'\n",
+        )
+        .unwrap();
+        let mut perm = std::fs::metadata(&script).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&script, perm.clone()).unwrap();
+
+        let called = Engine::at(&script)
+            .call(
+                "web_fetch",
+                &serde_json::json!({"url": "https://example.com"}),
+                &Context::default(),
+                &Options::default(),
+            )
+            .unwrap();
+        let Called::Done(done) = called else {
+            panic!("预期 Called::Done");
+        };
+        assert_eq!(done.usage.as_ref().unwrap().service, "parallel");
+        assert_eq!(done.extra_usage.len(), 1);
+        assert_eq!(done.extra_usage[0].service, "deepseek");
+        assert_eq!(done.extra_usage[0].usd, 0.00075);
+
+        let plain = dir.path().join("fake-engine-plain");
+        std::fs::write(
+            &plain,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"text\":\"ok\",\"data\":{}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&plain, perm).unwrap();
+        let called = Engine::at(&plain)
+            .call(
+                "web_fetch",
+                &serde_json::json!({"url": "https://example.com"}),
+                &Context::default(),
+                &Options::default(),
+            )
+            .unwrap();
+        let Called::Done(done) = called else {
+            panic!("预期 Called::Done");
+        };
+        assert!(done.usage.is_none());
+        assert!(done.extra_usage.is_empty());
     }
 }

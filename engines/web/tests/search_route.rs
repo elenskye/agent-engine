@@ -709,3 +709,148 @@ fn records_only_actual_service_usage_and_marks_estimates() {
     assert_eq!(web.book_for("qianfan").entries(UNIX_EPOCH).len(), 1);
     assert!(web.book().entries(UNIX_EPOCH).is_empty());
 }
+
+#[test]
+fn parse_failure_still_records_parallel_and_qianfan_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Billable(
+        Fake::new()
+            .reply(
+                Method::Post,
+                PARALLEL,
+                reply(json!({"usage": [{"name": "sku_search", "count": 1}], "results": null})),
+            )
+            .reply(
+                Method::Post,
+                QIANFAN,
+                reply(json!({"request_id": "qf-1", "references": "malformed"})),
+            ),
+    );
+    let web = Web {
+        ledger: Ledger::At(dir.path().to_owned()),
+        app: "test-app".into(),
+        ..Web::new(Arc::new(fake))
+    };
+    let kit = toolkit_with(web.clone());
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    let ctx = Ctx {
+        keys: &ALL,
+        ..host.ctx(&cancel)
+    };
+
+    let err = kit
+        .call("web_search", &json!({"query": "metro"}), &ctx)
+        .unwrap_err();
+    assert_eq!(err.kind, "service");
+    let usage = err.usage.unwrap();
+    assert_eq!(
+        (&*usage.service, usage.units, usage.usd, usage.estimated),
+        ("parallel", 1.0, 0.001, false)
+    );
+    assert_eq!(web.book_for("parallel").entries(UNIX_EPOCH).len(), 1);
+
+    let err = kit
+        .call(
+            "web_search",
+            &json!({"query": "轨道交通", "source": "qianfan"}),
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, "service");
+    let usage = err.usage.unwrap();
+    assert_eq!(
+        (&*usage.service, usage.units, usage.usd, usage.estimated),
+        ("qianfan", 1.0, 0.005, true)
+    );
+    assert_eq!(web.book_for("qianfan").entries(UNIX_EPOCH).len(), 1);
+}
+
+#[test]
+fn chinese_auto_without_keys_reports_chinese_candidates_and_skips_blank_keys() {
+    struct BlankDeepSeek;
+    impl Keys for BlankDeepSeek {
+        fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+            match name {
+                "deepseek" => Some(Zeroizing::new("   ".into())),
+                "parallel" => Some(Zeroizing::new("parallel-test".into())),
+                _ => None,
+            }
+        }
+    }
+
+    let fake = Arc::new(Fake::new());
+    let kit = toolkit_with(web(fake));
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    let empty_ctx = Ctx {
+        keys: &TestKeys(&[]),
+        ..host.ctx(&cancel)
+    };
+    let err = kit
+        .prepare("web_search", &json!({"query": "轨道交通"}), &empty_ctx)
+        .unwrap_err();
+    assert_eq!(err.kind, "auth");
+    assert!(
+        err.message.contains("deepseek")
+            && err.message.contains("qianfan")
+            && err.message.contains("parallel"),
+        "{}",
+        err.message
+    );
+
+    let blank_ctx = Ctx {
+        keys: &BlankDeepSeek,
+        ..host.ctx(&cancel)
+    };
+    let prepared = kit
+        .prepare("web_search", &json!({"query": "轨道交通"}), &blank_ctx)
+        .unwrap();
+    assert_eq!(prepared.quote().unwrap().service, "parallel");
+}
+
+#[test]
+fn overridden_confirm_blocks_qianfan_fallback() {
+    use engine_web::engine_core::overrides::{Override, Overrides};
+    use engine_web::engine_core::tool::Confirm;
+    use std::collections::BTreeMap;
+
+    let fake = Arc::new(
+        Fake::new()
+            .reply(Method::Post, DEEPSEEK, reply(json!({"results": []})))
+            .reply(
+                Method::Post,
+                QIANFAN,
+                reply(json!({
+                    "request_id": "qf-blocked",
+                    "references": [{"title": "千帆", "url": "https://qf.example/1", "content": "不应触发"}]
+                })),
+            ),
+    );
+    let overrides: Overrides = BTreeMap::from([(
+        "web_search".into(),
+        Override {
+            confirm: Some(Confirm::AboveUsd { usd: 0.002 }),
+            ..Default::default()
+        },
+    )]);
+    let kit = toolkit_with(web(fake.clone()))
+        .with_overrides(&overrides)
+        .unwrap();
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    let ctx = Ctx {
+        keys: &ALL,
+        ..host.ctx(&cancel)
+    };
+    let out = kit
+        .call("web_search", &json!({"query": "轨道交通"}), &ctx)
+        .unwrap();
+    assert_eq!(out.data["source"], "deepseek");
+    assert!(out.text.contains("改用千帆需先确认费用"), "{}", out.text);
+    assert!(out.text.contains("0.002"), "{}", out.text);
+    assert!(
+        fake.requests().iter().all(|r| r.url != QIANFAN),
+        "超过覆盖的 above_usd 门槛时不得自动切到千帆"
+    );
+}

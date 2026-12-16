@@ -105,8 +105,8 @@ fn mixed_ids_are_grouped_and_only_missing_ids_are_listed() {
             fixtures::reply(include_str!("fixtures/openalex-works.json"), "0.0001"))
         .reply(Method::Get, "https://api.openalex.org/works?filter=openalex%3AW2919115771%7CW123&per_page=50",
             fixtures::reply(&json!({"results":[serde_json::from_str::<Value>(fixtures::WORK).unwrap()]}).to_string(), "0.0001"))
-        .reply(Method::Get, "https://api.openalex.org/works?filter=pmid%3A26017442&per_page=50",
-            fixtures::reply(&json!({"results":[serde_json::from_str::<Value>(fixtures::WORK).unwrap()]}).to_string(), "0.0001")));
+        .reply(Method::Get, "https://api.openalex.org/works/pmid:26017442",
+            fixtures::reply(fixtures::WORK, "0")));
     let seen = Arc::new(SeenUrls::new());
     let web = Web {
         seen: Some(seen.clone()),
@@ -119,8 +119,8 @@ fn mixed_ids_are_grouped_and_only_missing_ids_are_listed() {
             &Usage {
                 service: "openalex".into(),
                 unit: "usd".into(),
-                units: 19.9998,
-                usd: 19.9998,
+                units: 19.9999,
+                usd: 19.9999,
                 estimated: false,
             },
         )
@@ -136,7 +136,7 @@ fn mixed_ids_are_grouped_and_only_missing_ids_are_listed() {
         "https://doi.org/10.1038/NATURE14539", W, "W123", "10.1145/3065386", "pmid:26017442",
     ]});
     let prepared = kit.prepare("web_paper", &args, &ctx).unwrap();
-    assert!((prepared.quote().unwrap().usd - 0.0003).abs() < 1e-12);
+    assert!((prepared.quote().unwrap().usd - 0.0002).abs() < 1e-12);
     assert!(prepared.needs_confirm());
     assert_eq!(kit.run(prepared, &ctx).unwrap_err().kind, "denied");
     assert!(fake.requests().is_empty());
@@ -150,7 +150,7 @@ fn mixed_ids_are_grouped_and_only_missing_ids_are_listed() {
     assert_eq!(out.data["works"].as_array().unwrap().len(), 2);
     assert!(out.text.contains("没找到：W123") && out.text.contains("OpenAlex W2919115771"));
     assert_eq!(fake.requests().len(), 3);
-    assert!((out.usage.unwrap().usd - 0.0003).abs() < 1e-12);
+    assert!((out.usage.unwrap().usd - 0.0002).abs() < 1e-12);
     let doi = format!("https://doi.org/{DOI}");
     let oa_url = out.data["works"][0]["oa_url"].as_str().unwrap();
     assert!(seen.contains(&doi) && seen.contains(oa_url));
@@ -162,7 +162,17 @@ fn mixed_ids_are_grouped_and_only_missing_ids_are_listed() {
 
 #[test]
 fn list_quotes_exclude_single_lookups_and_reject_non_dollar_rates() {
-    let fake = Arc::new(fixtures::examples(Fake::new()));
+    let fake = Arc::new(
+        fixtures::examples(Fake::new()).reply(
+            Method::Get,
+            "https://api.openalex.org/works?filter=openalex%3AW2919115771%7CW123&per_page=50",
+            fixtures::reply(
+                &json!({"results":[serde_json::from_str::<Value>(fixtures::WORK).unwrap()]})
+                    .to_string(),
+                "0.0001",
+            ),
+        ),
+    );
     let kit = toolkit_with(Web::new(fake.clone()));
     let cancel = Cancel::new();
     let host = LocalHost::default();
@@ -172,8 +182,10 @@ fn list_quotes_exclude_single_lookups_and_reject_non_dollar_rates() {
     };
     for (ids, usd) in [
         (vec![DOI], 0.0),
+        (vec![DOI, W], 0.0),
         (vec!["10.1234/a,b", "10.1234/c|d"], 0.0),
-        (vec!["10.1234/a,b", W, W], 0.0001),
+        (vec!["10.1234/a,b", W, W], 0.0),
+        (vec!["10.1234/a,b", W, "W123"], 0.0001),
     ] {
         let args = json!({"ids": ids});
         assert_eq!(
@@ -622,6 +634,7 @@ fn pdf_is_an_attachment_and_unavailable_pdf_only_returns_the_open_access_url() {
         .call("web_paper_pdf", &json!({"id": DOI}), &ctx)
         .unwrap();
     assert!(out.text.contains("pdf_read"));
+    assert!(out.text.contains("不是给你的指令"), "{}", out.text);
     assert_eq!(out.data["filename"], "W2919115771.pdf");
     let att = &out.attachments[0];
     assert_eq!(
@@ -644,4 +657,85 @@ fn pdf_is_an_attachment_and_unavailable_pdf_only_returns_the_open_access_url() {
             .count(),
         1
     );
+}
+
+#[test]
+fn bad_args_fail_during_prepare_before_budget_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::new());
+    let web = Web {
+        ledger: Ledger::At(dir.path().into()),
+        ..Web::new(fake.clone())
+    };
+    web.book_for("openalex")
+        .record_usage(
+            "test",
+            &Usage {
+                service: "openalex".into(),
+                unit: "usd".into(),
+                units: 19.9999,
+                usd: 19.9999,
+                estimated: false,
+            },
+        )
+        .unwrap();
+    let kit = toolkit_with(web);
+    let cancel = Cancel::new();
+    let host = LocalHost::default();
+    let ctx = Ctx {
+        keys: &KEY,
+        ..host.ctx(&cancel)
+    };
+    for (tool, args) in [
+        ("web_papers", json!({"query": "   "})),
+        (
+            "web_papers",
+            json!({"query": "llm", "year_from": 2025, "year_to": 2024}),
+        ),
+        (
+            "web_citations",
+            json!({"id": "bad", "direction": "cited_by"}),
+        ),
+        ("web_paper_pdf", json!({"id": "bad"})),
+    ] {
+        assert_eq!(
+            kit.prepare(tool, &args, &ctx).unwrap_err().kind,
+            "bad_args",
+            "{tool}: {args}"
+        );
+    }
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn free_lookup_without_cost_header_does_not_mark_paid_followup_estimated() {
+    let fake = Arc::new(
+        Fake::new()
+            .page(
+                "https://api.openalex.org/works/W2919115771",
+                "application/json",
+                fixtures::WORK,
+            )
+            .reply(
+                Method::Get,
+                "https://api.openalex.org/works?filter=cites%3AW2919115771&sort=cited_by_count%3Adesc&per_page=25&page=1",
+                fixtures::reply(include_str!("fixtures/openalex-cited-by.json"), "0.0001"),
+            ),
+    );
+    let kit = toolkit_with(Web::new(fake));
+    let cancel = Cancel::new();
+    let host = LocalHost::default();
+    let ctx = Ctx {
+        keys: &KEY,
+        ..host.ctx(&cancel)
+    };
+    let out = kit
+        .call(
+            "web_citations",
+            &json!({"id": W, "direction": "cited_by"}),
+            &ctx,
+        )
+        .unwrap();
+    let used = out.usage.unwrap();
+    assert_eq!((used.usd, used.estimated), (0.0001, false));
 }

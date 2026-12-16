@@ -740,13 +740,13 @@ fn reply_text(reply: &Reply) -> String {
                     ));
                 }
             }
-            if let Some(usage) = &output.usage
-                && usage.usd > 0.0
-            {
-                tail.push(format!(
-                    "花了 ${:.4}（{} {} {}）",
-                    usage.usd, usage.service, usage.units, usage.unit
-                ));
+            for usage in output.usage.iter().chain(&output.extra_usage) {
+                if usage.usd > 0.0 {
+                    tail.push(format!(
+                        "花了 ${:.4}（{} {} {}）",
+                        usage.usd, usage.service, usage.units, usage.unit
+                    ));
+                }
             }
             if !tail.is_empty() {
                 text += "\n\n";
@@ -1071,4 +1071,56 @@ fn numbered(path: &Path, n: u32) -> std::path::PathBuf {
         None => format!("{stem}-{n}"),
     };
     path.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::Usage;
+
+    #[test]
+    fn reply_text_prints_primary_and_extra_usage() {
+        let output = Output {
+            text: "正文内容".into(),
+            usage: Some(Usage {
+                service: "parallel".into(),
+                unit: "url".into(),
+                units: 1.0,
+                usd: 0.001,
+                estimated: false,
+            }),
+            extra_usage: vec![
+                Usage {
+                    service: "noop".into(),
+                    unit: "request".into(),
+                    units: 0.0,
+                    usd: 0.0,
+                    estimated: false,
+                },
+                Usage {
+                    service: "deepseek".into(),
+                    unit: "request".into(),
+                    units: 1.0,
+                    usd: 0.00075,
+                    estimated: false,
+                },
+            ],
+            ..Output::default()
+        };
+        let rendered = reply_text(&Reply::Done {
+            tool: "web_fetch".into(),
+            output,
+            attachments: Vec::new(),
+            full_text: None,
+        });
+        assert!(
+            rendered.contains("花了 $0.0010（parallel 1 url）"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("花了 $0.0008（deepseek 1 request）"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("noop"), "{rendered}");
+    }
 }

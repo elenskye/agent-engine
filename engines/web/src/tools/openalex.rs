@@ -25,15 +25,39 @@ pub(super) fn quote_paper(_: &Web, args: &Value, ctx: &Ctx<'_>) -> Result<Units,
     usd_quote(ctx, groups as f64 * openalex::LIST_USD)
 }
 
-pub(super) fn quote_search(_: &Web, _: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+pub(super) fn quote_search(_: &Web, args: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+    let query = args["query"].as_str().unwrap_or_default().trim();
+    if query.is_empty() || query.chars().count() > 500 {
+        return Err(ToolError::new(
+            "bad_args",
+            "query 要有 1–500 字。",
+            "写要搜的关键词后再试。",
+            false,
+        ));
+    }
+    let year_from = args["year_from"].as_u64();
+    let year_to = args["year_to"].as_u64();
+    if year_from.is_some_and(|y| !(1000..=2100).contains(&y))
+        || year_to.is_some_and(|y| !(1000..=2100).contains(&y))
+        || matches!((year_from, year_to), (Some(from), Some(to)) if from > to)
+    {
+        return Err(ToolError::new(
+            "bad_args",
+            "year_from 不能大于 year_to，且须在 1000–2100 之间。",
+            "检查年份范围后再试。",
+            false,
+        ));
+    }
     usd_quote(ctx, openalex::SEARCH_USD)
 }
 
-pub(super) fn quote_citations(_: &Web, _: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+pub(super) fn quote_citations(_: &Web, args: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+    Id::parse(args["id"].as_str().unwrap_or_default()).map_err(super::tool_error)?;
     usd_quote(ctx, openalex::LIST_USD)
 }
 
-pub(super) fn quote_pdf(_: &Web, _: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+pub(super) fn quote_pdf(_: &Web, args: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+    Id::parse(args["id"].as_str().unwrap_or_default()).map_err(super::tool_error)?;
     usd_quote(ctx, openalex::PDF_USD)
 }
 
@@ -246,7 +270,7 @@ pub(super) fn web_paper_pdf(
     let filename = format!("{}.pdf", work.id);
     Ok(Output {
         text: format!(
-            "取到《{}》的 PDF（OpenAlex {}，{}）。用 pdf_* 工具（例如 pdf_read）读附件。",
+            "取到《{}》的 PDF（OpenAlex {}，{}）。用 pdf_* 工具（例如 pdf_read）读附件。\n{DATA_NOTE}",
             work.title,
             work.id,
             size(bytes.len())

@@ -18,12 +18,6 @@ pub(super) fn word_revise(
     use crate::revise::{self, Action, ReviseOps};
     const HINT: &str = "accept、reject 写修订编号（word_read 修订一节的「修订 N」），all 写 accept 或 reject；only_author、paras 要和 all 一起用，only_author 照 word_read 修订一节列的作者名原样抄。";
     let bad = |why: String| ToolError::new("bad_args", why, HINT, true);
-    if !args["author"].is_null() {
-        return Err(bad(
-            "author 改名叫 only_author 了：只动这个人的修订，照 word_read 修订一节列的作者名原样抄"
-                .into(),
-        ));
-    }
     let numbers = |key: &str| -> Result<Vec<usize>, ToolError> {
         match &args[key] {
             Value::Null => Ok(Vec::new()),

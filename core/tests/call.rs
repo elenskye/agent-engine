@@ -519,3 +519,127 @@ fn routed_quotes_use_the_selected_rate_and_ledger() {
     assert_eq!(cheaper.quote().unwrap().usd, 0.10);
     assert!(!cheaper.needs_confirm());
 }
+
+#[test]
+fn keys_contains_ignores_blank_values() {
+    use std::collections::BTreeMap;
+
+    struct MapKeys(BTreeMap<&'static str, &'static str>);
+    impl Keys for MapKeys {
+        fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+            self.0.get(name).map(|v| Zeroizing::new((*v).into()))
+        }
+    }
+    let keys = MapKeys(BTreeMap::from([("blank", "   \t\n"), ("ok", " secret ")]));
+    assert!(!keys.contains("blank"));
+    assert!(keys.contains("ok"));
+    assert!(!keys.contains("missing"));
+}
+
+#[test]
+fn fallback_approval_respects_overridden_confirm() {
+    use engine_core::call::{effective_confirm, fallback_approval};
+    use engine_core::overrides::{Override, Overrides};
+    use engine_core::spend::Ledger;
+    use engine_core::tool::Confirm;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::At(dir.path().to_path_buf());
+    let book = ledger.book("web", "qianfan");
+    let mut spec: ToolSpec = serde_json::from_value(json!({
+        "name": "demo_switch",
+        "title": "切换",
+        "description": "检查换家确认方式。",
+        "params": {"type": "object", "properties": {}},
+        "result": "确认检查结果。",
+        "result_schema": {"type": "object"},
+        "errors": [],
+        "cost": {"kind": "metered", "service": "deepseek", "unit": "request", "usd_per_unit": 0.00075},
+        "confirm": {"kind": "never"},
+        "effects": {"network": false, "writes": "none"},
+        "examples": [{"args": {}, "expect": {"contains": "ok"}}]
+    }))
+    .unwrap();
+    let base_kit = Toolkit::new(
+        book.clone(),
+        vec![spec.clone()],
+        [(
+            "demo_switch",
+            Handler::metered(
+                |book, _, _, _| {
+                    let blocked = fallback_approval(book, 0.005);
+                    Ok(Output {
+                        text: "ok".into(),
+                        data: json!({"blocked": blocked, "confirm": effective_confirm()}),
+                        ..Output::default()
+                    })
+                },
+                |_, _, _, _| Ok(1.0),
+            ),
+        )],
+    )
+    .unwrap()
+    .with_ledger(ledger.clone());
+
+    let overrides: Overrides = BTreeMap::from([(
+        "demo_switch".into(),
+        Override {
+            confirm: Some(Confirm::AboveUsd { usd: 0.002 }),
+            ..Default::default()
+        },
+    )]);
+    let strict_kit = base_kit.with_overrides(&overrides).unwrap();
+    let host = Host {
+        accept: true,
+        ..Default::default()
+    };
+    let cancel = Cancel::new();
+    let ctx = Ctx {
+        cancel: &cancel,
+        keys: &host,
+        files: &host,
+        approve: &host,
+        prices: &Prices::new(),
+        progress: &|_| {},
+    };
+    let out = strict_kit.call("demo_switch", &json!({}), &ctx).unwrap();
+    assert!(
+        out.data["blocked"]
+            .as_str()
+            .is_some_and(|s| s.contains("0.002")),
+        "{}",
+        out.data
+    );
+    assert_eq!(effective_confirm(), Confirm::Never);
+
+    spec.confirm = Confirm::Always;
+    let always_kit = Toolkit::new(
+        book,
+        vec![spec],
+        [(
+            "demo_switch",
+            Handler::metered(
+                |book, _, _, _| {
+                    Ok(Output {
+                        text: "ok".into(),
+                        data: json!({"blocked": fallback_approval(book, 0.001)}),
+                        ..Output::default()
+                    })
+                },
+                |_, _, _, _| Ok(1.0),
+            ),
+        )],
+    )
+    .unwrap()
+    .with_ledger(ledger);
+    let out = always_kit.call("demo_switch", &json!({}), &ctx).unwrap();
+    assert!(
+        out.data["blocked"]
+            .as_str()
+            .is_some_and(|s| s.contains("每次花钱")),
+        "{}",
+        out.data
+    );
+    assert_eq!(effective_confirm(), Confirm::Never);
+}

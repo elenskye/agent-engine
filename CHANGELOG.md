@@ -2,6 +2,43 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
+## 1.5.0（2026-12-16）
+
+网页引擎升级为多源搜索与多级取页后备，新增 OpenAlex 学术论文工具组与公开 Rust 客户端；`core` 支持多档位报价、多服务用量（`extra_usage`）及严格参数校验；Word 修复实测问题并明晰 Strict Open XML 边界。工具 62 → 67（网页 7 → 11）。设计在 `engines/web/docs/design.md` §7、§15、§16 和 `core/docs/design.md` §1、§14，接线说明见各引擎 `docs/toolkit.md`。
+
+### 网页（engine-web）
+
+- **搜索拆分与新工具**：
+  - 原 Tavily 搜索改名 `web_tavily`（参数、计点、结果不变；`result_schema` 补可选 `request_id`）。
+  - 新 `web_search`：按语言自动选路（至少两个汉字且无日文假名依次选 DeepSeek → 千帆 → Parallel；三家密钥均缺失时返回含三家候选名的 `auth`；其他走 Parallel），支持 `source` 指定、`objective`、`depth`（Parallel `fast` / `basic` / `advanced`）、`recency`、`domains`、`exclude_domains`；DeepSeek 失败（参数错、取消除外）或无结果时自动回落千帆（换家前按千帆账本与调用方覆盖后的确认方式重判）；HTTP 200 解析失败时 Parallel、千帆仍记已产生用量并带回 `ToolError.usage`。
+- **取页后备扩展**：`web_fetch` 的 `via` 新增 `parallel`、`deepseek`；`via: auto` 本机未成时，有 Tavily 密钥沿用 Tavily，无 Tavily 密钥依次试 Parallel Extract（$0.001/网址，单页跳转同样匹配）→ DeepSeek Fetch（$0.00075/次，404 算无正文不计费）→ App 后备；换家前按该家账本与调用方覆盖后的确认方式重判；交付费服务和 App 后备前独立去 `#片段` 并重查内网；`extra_usage` 过滤零花费项；新增错误种类 `fetch_denied`。
+- **OpenAlex 四个工具**：`web_paper`（按 DOI / W 编号 / PMID 单查或最多 50 篇分组批量查，单查与组内仅 1 个唯一标识符均走免费单查，2 个及以上同类型合并批量每组 $0.0001）、`web_papers`（关键词搜索，$0.001/页）、`web_citations`（查 `references` / `cited_by`，$0.0001/页）、`web_paper_pdf`（先免费查 `has_content.pdf`，有再下最多 50 MB PDF 附件，$0.01/篇，文本附防提示注入声明）；准备阶段先校验 `id`、`query` 和年份区间；新增错误种类 `not_found`、`no_pdf`；按回复头 `X-RateLimit-Cost-USD` 记入 `openalex-ledger.jsonl`（收费请求缺头按报价估算，免费单查缺头不标 `estimated`），`prices.openalex.usd` 固定为 1；返回的 DOI 和 OA 网址自动登记进 `SeenUrls`。
+- **多账本与私网收紧**：Parallel、DeepSeek、千帆、Tavily、OpenAlex 五家独立记账（`Web::book_for`）。`is_public` 补拦 `::/96`（按低 32 位 IPv4 查）、`64:ff9b::/96`、`fec0::/10`、`198.18.0.0/15`、`240.0.0.0/4`。
+- **Rust 公开接口**：新增 `engine_web::openalex` 模块（`Client`、`Work`（含仅 Rust 可见的 `referenced_works`）、`Author`、`Search`、`Sort`、`Direction`、`Page`、`Spent`、`Failure`、`Call`、`BASE`）；`tools::Web` 新增 `parallel_base`、`deepseek_base`、`qianfan_base` 与 `book_for`；`Transport` 新增默认方法 `send_with_head`；`Error` 新增 `SearchFiltersTooLong`、`OpenAlexDailyBudget`；`Fake::with_search_examples`（feature `fake`）。
+
+### 共用与命令行（engine-core、engine-cli）
+
+- **多档位与多服务用量**：清单顶层新增可选 `rates`（`tool::Rate`）；`Handler::routed` 与 `Units` 支持按参数和密钥名选档报价；`Keys::contains` 默认实现与 `LocalHost::contains` 跳过纯空白值；`Output`、`ToolError` 与 `runtime::Done` 新增 `extra_usage: Vec<Usage>`；`engine call --json` 非空时输出 `extra_usage`，文字模式同时打印 `usage` 与 `extra_usage`，调用日志与 `engine usage` 合计所有服务花费并覆盖 `rates` 中的服务；`engine list` 列出多服务名。
+- **换家确认透传**：`core::call` 新增 `effective_confirm` 与 `fallback_approval`，工具执行期间换用另一付费服务前自动叠加调用方覆盖后的 `Confirm`。
+- **参数校验变严（已有行为变化）**：`params` 中所有声明了 `properties` 且未设 `"additionalProperties": true` 的对象，遇到清单外参数键即报 `bad_args` 并列出可用参数（仅作用于入参，不限制返回 `data`）；Schema 子集新增布尔关键字 `additionalProperties`。`pdf_edit` 的 `plan.fill[]` 补 `"additionalProperties": true` 且 `edit::Fill` 加 `#[serde(deny_unknown_fields)]`。
+- **CLI 与默认开关**：`cli/src/defaults.rs` 调整：Pith 从「网页全关」改为仅默认关 `web_tavily`、`web_crawl`、`web_map`（开放新 `web_search`、OpenAlex 四个工具和 `web_fetch`）；Pomelo 新增默认关 `web_search`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf`（继续用 `web_tavily`）；外部 Agent 照「花钱的全关，保留 `web_fetch`」（代调方按本次调用的工具决定是否传入付费密钥，见 `core/docs/design.md` §14.2）。CLI 装 `context.keys` 时自动跳过纯空白密钥。
+- **Rust 公开接口**：`ToolSpec` 多 `rates`；`Output`、`ToolError`、`runtime::Done` 多 `extra_usage`；`ToolError` 实现 `Default`、新增 `with_defaults`；新增 `Handler::routed`、`Route`、`Units`、`Keys::contains`、`effective_confirm`、`fallback_approval`；`runtime::KNOWN_FIELDS` 补 `rates`。
+
+### Word（engine-word）
+
+- **Strict Open XML**：`Document::open` 支持读取 Strict Open XML（内存映射命名空间与关系类型），所有只读工具（`word_read`、`word_find`、`word_outline`、`word_readback` 等）直接可用，清理 `word_readback` 不可达的 `strict_ooxml` 错误；写回仅支持不含样式/设置等附属部件的最简形态（转常规写法交回），Word 另存出的常见 Strict `.docx` 写回报 `unsupported` 并提示在 Word 里另存为普通 `.docx` 再改；`xml::El` 写回时转义属性值中的双引号。
+- **`word_compare`**：新增段带分节符时保留分节符、在警告和条目中标明拒绝后保留的空段并纳入核对；修正 `compare::check` 失败时的差异定位切片。
+- **修订与批注**：`word_read` 与 `word_readback` 的修订清单对插入/删除附前后各 8 字上下文（`Revision.context`），空白显示为 `␣ ⇥ ↵ ⍽ □`；`word_read` 批注按「批注 N」数字升序；`word_comment` 工具层改为整批原子生效（Rust `comments::apply` 仍逐条），任一项失败时非 `check_only` 统一返回 `Err(ToolError)`（`kind`、`retry` 取首条真失败项，消息先列全部真失败项再写「另有 N 项本可执行，随整批取消」），`check_only` 预览仍返回 `Ok` 并将真失败项排在 `data.rejected` 最前；允许批注落在插入修订上或跨过修订、拒绝落在删除修订或格式修订 run 中间；`word_edit` 修订模式不再被原文空格拆成两条插入（含连续借用多处原空格的链式合并）、相邻不同格式插入合并进同一 `w:ins`；`word_readback` 两份内容一致时文案改为「两份内容一样，没有要读回的改动」。
+
+### App 升级要改什么
+
+1. 重装 `engine`（`engine version` 为 1.5.0），将钉 `agent-engine` 的位置改为 `tag = "v1.5.0"` 并 `cargo update`；无新增大文件，PDFium 未换。
+2. 更新工具快照（工具数 `62 → 67`，网页多了 4 个 OpenAlex 工具、原 `web_search` 改名 `web_tavily` 并有新 `web_search`、`web_fetch` 增 `via` 枚举、`word_readback` 移除 `strict_ooxml`、`pdf_edit` 的 `plan.fill` 放行 `value`）。
+3. **旧 `web_search` 迁移与开关提醒**：仍用 Tavily 搜索的调用方（如 Pomelo）改调 `web_tavily`；站主此前在开关文件里开过旧 `web_search` 的，升级后对应新 `web_search`，如需 Tavily 需在设置页另开 `web_tavily`。代外部 Agent 调用时（如 Pith MCP）按本次调用的工具决定是否传入付费密钥，避免借默认开启的 `web_fetch` 触发付费取页。
+4. **参数校验变严与 `word_comment` 部分失败行为**：检查构造工具参数的代码路径，去掉不在清单 `properties` 里的键（否则报 `bad_args`）；`word_comment` 非 `check_only` 部分失败现在直接返回 `Err(ToolError)`（不再交回 `Ok` 读 `data.rejected`），依赖旧返回形态的测试（如 Pomelo `drafts::tests::a_word_comment_is_signed_and_a_rejected_one_never_reaches_the_card`）需同步改断言。
+5. **新密钥与单价**：接新搜索/取页/OpenAlex 的 App 在 `context.keys` 中传入 `parallel`、`deepseek`、`qianfan`、`openalex`；勿将 `prices.openalex.usd` 设为非 1。
+6. **Rust 编译适配与多服务花费**：构造 `Output`、`ToolError`、`tools::Web`、`readback::Revision`、`revisions::Revision` 字面量的代码补新字段或 `..Default::default()`（`runtime::Done` 新增 `pub extra_usage: Vec<Usage>`，按字段解构的同步补上）；穷举匹配 `engine_web::Error` 的补新变体；展示或记账工具花费的代码（如 Pomelo `enginekit.rs`）按需将 `usage` 与 `extra_usage` 合计。
+
 ## 1.4.0（2026-12-15）
 
 新工具 `word_readback`：读回站主在 Word 里改过的报告，和排版时留下的原样副本比，列出改了什么。只读、不花钱、不联网。工具 61 → 62；别的工具的参数、结果和写出的文件不变。设计在 `engines/word/docs/design.md` §12.17，为什么这样选在 `engines/word/docs/decisions.md`「读回」。

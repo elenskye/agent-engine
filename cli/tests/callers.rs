@@ -410,7 +410,7 @@ fn runtime_uses_the_same_reports_and_switches() {
     fs::write(&file, "青山不改。").unwrap();
     let ledger = dir.path().to_str();
     let client = Engine::at(env!("CARGO_BIN_EXE_engine"));
-    // 新搜索默认谁都不给（Pith 在 1.5.0 第 4 期才开），先打开 Pomelo 那一格
+    // Pith 默认已开新搜索，Pomelo 默认关；这里打开 Pomelo 那一格测试开关生效
     client
         .set_caller("pomelo", "web_search", true, ledger)
         .unwrap();

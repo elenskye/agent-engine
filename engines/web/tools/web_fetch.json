@@ -227,7 +227,7 @@
     {
       "kind": "render_failed",
       "message": "用 WebKit 渲染这个网页没成。",
-      "hint": "渲染超时、出错、渲染后还是没有正文，或这里不能渲染（只有 Mac 上有、App 也要打开）：有对应密钥时可以换 via: auto 或指定付费来源 再试，不行就告诉用户这一页要在浏览器里打开。",
+      "hint": "渲染超时、出错、渲染后还是没有正文，或这里不能渲染（只有 Mac 上有、App 也要打开）：有对应密钥时可以换 via: auto 或指定付费来源再试，不行就告诉用户这一页要在浏览器里打开。",
       "retry": false
     },
     {"kind": "fetch_denied", "message": "DeepSeek 的安全策略拒绝了这个网址。", "hint": "核对网址，或告诉用户这一页读不到。", "retry": false},

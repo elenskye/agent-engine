@@ -265,8 +265,7 @@ pub(crate) const STRICT_NOTICE: &str = "原文件是 Strict Open XML，交回的
 
 pub(crate) fn unsupported_strict_write() -> Error {
     Error::Unsupported(
-        "这份 Strict Open XML 文件不能可靠地转换为常规写法，请在 Word 里另存为普通的 .docx 再试。"
-            .into(),
+        "这份 Strict Open XML 文件不支持直接写回，请在 Word 里另存为普通 .docx 再改。".into(),
     )
 }
 

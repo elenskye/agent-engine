@@ -279,5 +279,14 @@ fn strict_open_xml_reads_and_returns_transitional_edits() {
     assert!(out.text.contains("Strict 页眉"));
     let e = common::call_docx("word_edit", args, &bytes).unwrap_err();
     assert_eq!(e.kind, "unsupported");
-    assert!(e.hint.contains("另存"));
+    assert!(
+        e.message.contains("在 Word 里另存为普通 .docx 再改"),
+        "{}",
+        e.message
+    );
+    assert!(
+        e.hint.contains("在 Word 里另存为普通 .docx 再改"),
+        "{}",
+        e.hint
+    );
 }

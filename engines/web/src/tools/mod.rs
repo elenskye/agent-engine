@@ -5,7 +5,7 @@
 //! - [`manifest`]、[`call`]：默认清单、按名字调。
 //! - 命令行 `engine tools | describe | call` 用的也是它（仓库根的 `cli/`）。
 //!
-//! 分工：`extract` 取正文和找原话，`fetch` 取页，`search_net` 按语言搜索，`search` 接 Tavily 搜索、爬站和地图。
+//! 分工：`extract` 取正文和找原话，`fetch` 取页，`search_net` 按语言搜索，`search` 接 Tavily 搜索、爬站和地图，`openalex` 查论文、引用和 PDF。
 
 mod extract;
 mod fetch;

@@ -117,7 +117,7 @@
         "items": {
           "type": "object"
         },
-        "description": "站主那份里的修订：revision、author、date、kind、para、label、text"
+        "description": "站主那份里的修订：revision、author、date、kind、para、label、text、context（插入/删除的前后各 8 字上下文）"
       },
       "truncated": {
         "type": "boolean",
@@ -204,12 +204,6 @@
       "kind": "locked",
       "message": "这份 Word 文件加了打开密码。",
       "hint": "请站主在 Word 里去掉打开密码、另存一份再给你。",
-      "retry": false
-    },
-    {
-      "kind": "strict_ooxml",
-      "message": "这份 Word 文件使用 Strict Open XML。",
-      "hint": "请把报错的那份 Strict Open XML 在 Word 里另存为普通的「Word 文档（.docx）」再读回。",
       "retry": false
     }
   ],

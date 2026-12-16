@@ -80,9 +80,6 @@ pub(super) fn edit(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let plan = plan(&args["plan"])?;
-    if !plan.redact.is_empty() {
-        return Err(bad_args("永久涂黑请单独使用 pdf_redact，并请用户确认。"));
-    }
     let main = open_main(args, ctx)?;
     let sources = args["sources"].as_array().expect("清单校验过的附加文件");
     let others = sources

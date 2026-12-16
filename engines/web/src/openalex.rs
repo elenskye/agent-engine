@@ -495,7 +495,7 @@ impl<'a> Client<'a> {
                             .filter(|cost| cost.is_finite() && *cost >= 0.0);
                         if let Some(usd) = reported {
                             spent.usd += usd;
-                        } else if response.status == 200 {
+                        } else if response.status == 200 && estimate > 0.0 {
                             spent.usd += estimate;
                             spent.estimated = true;
                         }
@@ -561,16 +561,21 @@ impl Id {
         }
         let mut queries = Vec::new();
         for kind in ["doi", "openalex", "pmid"] {
-            let mut values = Vec::new();
+            let mut grouped: Vec<&Self> = Vec::new();
             for id in ids.iter().filter(|id| id.kind == kind) {
                 if id.value.contains([',', '|']) {
                     queries.push(Lookup::One(id));
-                } else if !values.contains(&id.value.as_str()) {
-                    values.push(id.value.as_str());
+                } else if !grouped.iter().any(|seen| seen.value == id.value) {
+                    grouped.push(id);
                 }
             }
-            if !values.is_empty() {
-                queries.push(Lookup::List(kind, values));
+            match grouped.as_slice() {
+                [] => {}
+                [only] => queries.push(Lookup::One(only)),
+                _ => queries.push(Lookup::List(
+                    kind,
+                    grouped.into_iter().map(|id| id.value.as_str()).collect(),
+                )),
             }
         }
         queries

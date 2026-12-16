@@ -585,3 +585,60 @@ fn the_spend_rule_asks_above_half_a_dollar_or_past_five_a_day() {
         .unwrap();
     assert_eq!(posts(), 2);
 }
+
+#[test]
+fn pdf_edit_fills_text_and_checkbox_fields_and_rejects_unknown_fill_keys() {
+    use engine_pdf::Document;
+    use engine_pdf::edit::FieldValue;
+
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let host = Host {
+        files: [("form".into(), Sample::Form.generate().unwrap())].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let ctx = host.ctx(&cancel, &prices);
+    let out = tools::call(
+        "pdf_edit",
+        &json!({
+            "file": "form",
+            "plan": {
+                "fill": [
+                    {"name": "name", "value": "张三"},
+                    {"name": "agree", "value": true}
+                ]
+            }
+        }),
+        &ctx,
+    )
+    .unwrap();
+    let AttachmentContent::Bytes(bytes) = &out.attachments[0].content else {
+        panic!("期望返回 PDF 字节附件");
+    };
+    let fields = Document::from_bytes(bytes)
+        .unwrap()
+        .fields(&cancel)
+        .unwrap();
+    assert_eq!(
+        fields.iter().find(|f| f.name == "name").unwrap().value,
+        Some(FieldValue::Text("张三".into()))
+    );
+    assert_eq!(
+        fields.iter().find(|f| f.name == "agree").unwrap().value,
+        Some(FieldValue::Checked(true))
+    );
+
+    let err = tools::call(
+        "pdf_edit",
+        &json!({
+            "file": "form",
+            "plan": {
+                "fill": [{"name": "agree", "value": true, "extra": 1}]
+            }
+        }),
+        &ctx,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+}

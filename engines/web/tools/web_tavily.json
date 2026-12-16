@@ -73,6 +73,9 @@
       "query": {
         "type": "string"
       },
+      "request_id": {
+        "type": "string"
+      },
       "results": {
         "type": "array",
         "items": {

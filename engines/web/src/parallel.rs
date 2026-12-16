@@ -11,7 +11,8 @@ pub(crate) fn search(
     client: &Client<'_>,
     search: &Search<'_>,
     cancel: &Cancel,
-) -> Result<(Reply, Option<Value>), Error> {
+    mut on_usage: impl FnMut(Option<&Value>),
+) -> Result<Reply, Error> {
     let mut policy = json!({});
     if !search.domains.is_empty() {
         policy["include_domains"] = json!(search.domains);
@@ -30,7 +31,7 @@ pub(crate) fn search(
     if let Some(objective) = search.objective {
         body["objective"] = json!(objective);
     }
-    let mut response = client.post(
+    let response = client.post(
         "/v1/search",
         ("x-api-key", client.key.into()),
         body,
@@ -38,6 +39,7 @@ pub(crate) fn search(
         |_, _| None,
         true,
     )?;
+    on_usage(response.get("usage"));
     let hits = items(&response["results"])?
         .filter_map(|r| {
             Some(Hit {
@@ -56,11 +58,10 @@ pub(crate) fn search(
             })
         })
         .collect();
-    let reply = Reply::new(hits, text(&response["search_id"]).map(str::to_owned));
-    let usage = response
-        .as_object_mut()
-        .and_then(|body| body.remove("usage"));
-    Ok((reply, usage))
+    Ok(Reply::new(
+        hits,
+        text(&response["search_id"]).map(str::to_owned),
+    ))
 }
 
 pub(crate) struct Extract {

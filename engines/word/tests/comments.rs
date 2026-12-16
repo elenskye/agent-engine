@@ -930,17 +930,73 @@ fn comment_tool_returns_no_file_for_a_partially_valid_batch() {
         {"op": "add", "para": 2, "starts_with": "甲乙", "quote": "甲乙", "text": "第一条"},
         {"op": "add", "para": 2, "starts_with": "甲乙", "quote": "没有", "text": "第二条"}
     ]});
-    let out = common::call_docx("word_comment", args.clone(), &bytes).unwrap();
-    assert!(out.attachments.is_empty());
-    assert_eq!(out.data["changed"], json!([]));
-    assert_eq!(out.data["rejected"][0]["kind"], "batch_not_applied");
-    assert_eq!(out.data["rejected"][1]["kind"], "para_mismatch");
-    assert!(out.text.contains("第 1 处") && out.text.contains("第 2 处"));
+    let err = common::call_docx("word_comment", args.clone(), &bytes).unwrap_err();
+    assert_eq!(err.kind, "para_mismatch");
+    assert!(err.retry);
+    assert!(err.message.contains("第 2 处（add）"), "{}", err.message);
+    assert!(
+        err.message.contains("另有 1 项本可执行，随整批取消"),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("第 1 处"), "{}", err.message);
+
     let mut preview = args.clone();
     preview["check_only"] = json!(true);
     let preview = common::call_docx("word_comment", preview, &bytes).unwrap();
     assert_eq!(preview.data["check_only"], true);
     assert!(preview.attachments.is_empty());
+    assert_eq!(preview.data["changed"], json!([]));
+    assert_eq!(preview.data["rejected"][0]["kind"], "para_mismatch");
+    assert_eq!(preview.data["rejected"][0]["op"], 1);
+    assert_eq!(preview.data["rejected"][1]["kind"], "batch_not_applied");
+    assert_eq!(preview.data["rejected"][1]["op"], 0);
+    assert!(preview.text.contains("第 2 处（add）"), "{}", preview.text);
+    assert!(
+        preview.text.contains("另有 1 项本可执行，随整批取消"),
+        "{}",
+        preview.text
+    );
+
+    // 超过 30 条合法项在前时，真失败项依然排在最前，不被截断吞掉
+    let mut many_ops: Vec<_> = (0..30)
+        .map(|i| json!({"op": "add", "para": 2, "starts_with": "甲乙", "quote": "甲乙", "text": format!("第 {i} 条")}))
+        .collect();
+    many_ops.push(
+        json!({"op": "add", "para": 2, "starts_with": "甲乙", "quote": "没有", "text": "失败项"}),
+    );
+    let many_err = common::call_docx(
+        "word_comment",
+        json!({"file": "comments.docx", "ops": many_ops}),
+        &bytes,
+    )
+    .unwrap_err();
+    assert_eq!(many_err.kind, "para_mismatch");
+    assert!(
+        many_err.message.contains("第 31 处（add）"),
+        "{}",
+        many_err.message
+    );
+    assert!(
+        many_err.message.contains("另有 30 项本可执行，随整批取消"),
+        "{}",
+        many_err.message
+    );
+    let many_preview = common::call_docx(
+        "word_comment",
+        json!({"file": "comments.docx", "ops": many_ops, "check_only": true}),
+        &bytes,
+    )
+    .unwrap();
+    assert_eq!(many_preview.data["rejected"][0]["kind"], "para_mismatch");
+    assert_eq!(many_preview.data["rejected"][0]["op"], 30);
+    assert!(
+        many_preview.text.contains("第 31 处（add）")
+            && many_preview.text.contains("另有 30 项本可执行，随整批取消"),
+        "{}",
+        many_preview.text
+    );
+
     args["ops"][1]["quote"] = json!("丙");
     let out = common::call_docx("word_comment", args, &bytes).unwrap();
     assert_eq!(out.attachments[0].filename, "批注稿.docx");

@@ -711,6 +711,25 @@ fn tracked_insertion_keeps_the_original_space_at_the_edge() {
         .collect();
     assert_eq!(insertions, ["new word", "!"]);
     assert!(!tree.descendants().any(|n| n.has_tag_name("del")));
+
+    // 连续借用两处原文空格时应链式合并为一条插入
+    let b2 = tiny("<w:p><w:r><w:t>A  B</w:t></w:r></w:p>", None);
+    let (_, t2) = both(&b2, &[Edit::body(1, "A", "A foo bar baz B")]);
+    let xml2 = part(&t2.bytes, "word/document.xml");
+    let tree2 = roxmltree::Document::parse(&xml2).unwrap();
+    let insertions2: Vec<_> = tree2
+        .descendants()
+        .filter(|n| n.has_tag_name("ins"))
+        .map(|n| {
+            n.descendants()
+                .find(|n| n.has_tag_name("t"))
+                .unwrap()
+                .text()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(insertions2, ["foo bar baz"]);
+    assert!(!tree2.descendants().any(|n| n.has_tag_name("del")));
 }
 
 #[test]

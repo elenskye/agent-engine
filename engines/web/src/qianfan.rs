@@ -11,6 +11,7 @@ pub(crate) fn search(
     client: &Client<'_>,
     search: &Search<'_>,
     cancel: &Cancel,
+    mut on_billed: impl FnMut(),
 ) -> Result<Reply, Error> {
     let end = (0..=search.query.len().min(72))
         .rfind(|&i| search.query.is_char_boundary(i))
@@ -42,6 +43,7 @@ pub(crate) fn search(
         |_, body| body_error(body),
         false,
     )?;
+    on_billed();
     let request_id = text(&response["request_id"]);
     let references = match &response["references"] {
         Value::Array(results) => results.as_slice(),

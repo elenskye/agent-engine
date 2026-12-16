@@ -121,7 +121,7 @@
     {
       "kind": "no_pdf",
       "message": "OpenAlex 没有存这一篇的 PDF。",
-      "hint": "说明里给了开放获取的网址时用 web_fetch 读；没有网址时说明 OpenAlex 没有提供免费全文。",
+      "hint": "建议里给了开放获取的网址时用 web_fetch 读；没有网址时说明 OpenAlex 没有提供免费全文。",
       "retry": false
     },
     {

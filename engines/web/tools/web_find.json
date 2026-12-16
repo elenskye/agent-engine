@@ -175,7 +175,7 @@
     {
       "kind": "bot_check",
       "message": "网站回的是挡程序的验证页，不是正文。",
-      "hint": "网站挡了程序：可以用 web_fetch 加 via: tavily（花 Tavily 点数）再取；不行就告诉用户这一页要在浏览器里打开。",
+      "hint": "网站挡了程序：有对应密钥时可以用 web_fetch 加 via: auto 或指定付费来源（tavily、parallel、deepseek）再取；不行就告诉用户这一页要在浏览器里打开。",
       "retry": false
     },
     {
@@ -223,7 +223,7 @@
     {
       "kind": "http_status",
       "message": "网站回了错误的状态码。",
-      "hint": "404 是网址错了或页面已删；401、403 是网站不让程序读，可以试 via: tavily；5xx 等一会儿再试。",
+      "hint": "404 是网址错了或页面已删；401、403 是网站不让程序读，有对应密钥时可用 web_fetch 加 via: auto 或指定付费来源；5xx 等一会儿再试。",
       "retry": false
     },
     {
@@ -247,7 +247,7 @@
     {
       "kind": "render_failed",
       "message": "用 WebKit 渲染这个网页没成。",
-      "hint": "网页要开 JavaScript 才有正文、渲染又没成：可以先用 web_fetch 加 via: tavily 取正文再找，不行就告诉用户。",
+      "hint": "网页要开 JavaScript 才有正文、渲染又没成：有对应密钥时可以先用 web_fetch 加 via: auto 或指定付费来源取正文再找，不行就告诉用户。",
       "retry": false
     }
   ],

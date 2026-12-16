@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, env, fmt, fs, path::PathBuf};
+use std::{cell::Cell, collections::BTreeMap, env, fmt, fs, path::PathBuf};
 pub use tempfile::NamedTempFile;
 pub use zeroize::Zeroizing;
 
@@ -246,6 +246,7 @@ impl<S> Toolkit<S> {
         ctx.cancel.check()?;
         let spec = self.spec(&prepared.tool)?;
         let run = self.handlers[&prepared.tool].run;
+        let _confirm = ConfirmGuard::set(spec.confirm);
         let mut output = run(&self.state, &prepared.args, ctx, prepared.quote.as_ref())
             .map_err(|error| error.with_defaults(spec))?;
         if let Err(detail) = schema::validate(&spec.result_schema, &mut output.data, "结果", false)
@@ -441,12 +442,54 @@ pub struct Ctx<'a> {
     pub progress: &'a dyn Fn(Progress),
 }
 
+thread_local! {
+    static EFFECTIVE_CONFIRM: Cell<Confirm> = const { Cell::new(Confirm::Never) };
+}
+
+struct ConfirmGuard(Confirm);
+
+impl ConfirmGuard {
+    fn set(confirm: Confirm) -> Self {
+        Self(EFFECTIVE_CONFIRM.replace(confirm))
+    }
+}
+
+impl Drop for ConfirmGuard {
+    fn drop(&mut self) {
+        EFFECTIVE_CONFIRM.set(self.0);
+    }
+}
+
+/// 当前正在执行的工具生效的确认方式（含调用方覆盖）；不在 [`Toolkit::run`] 内时为 [`Confirm::Never`]。
+pub fn effective_confirm() -> Confirm {
+    EFFECTIVE_CONFIRM.get()
+}
+
+/// 换用另一付费服务前的确认检查：先查共用账本的 $3 / $20 门槛，再叠当前工具生效的确认方式（含调用方覆盖）。
+/// 不需要问时返回 `None`，需要问时返回一句中文原因。
+pub fn fallback_approval(book: &crate::spend::Book, usd: f64) -> Option<String> {
+    if let Some(why) = book.approval(Some(usd)) {
+        return Some(why.to_string());
+    }
+    if usd <= 0.0 {
+        return None;
+    }
+    match EFFECTIVE_CONFIRM.get() {
+        Confirm::Never => None,
+        Confirm::Always => Some("调用方要求每次花钱前都先问用户。".into()),
+        Confirm::AboveUsd { usd: limit } if usd > limit => Some(format!(
+            "这一次预计 ${usd:.4}，超过调用方设定的 ${limit} 确认门槛。"
+        )),
+        Confirm::AboveUsd { .. } => None,
+    }
+}
+
 pub trait Keys {
     fn get(&self, name: &str) -> Option<Zeroizing<String>>;
 
     /// 报价只查密钥名。能直接查名的调用方可覆盖此方法，省去读取密钥值。
     fn contains(&self, name: &str) -> bool {
-        self.get(name).is_some()
+        self.get(name).is_some_and(|k| !k.trim().is_empty())
     }
 }
 
@@ -678,6 +721,7 @@ impl Keys for LocalHost {
     }
 
     fn contains(&self, name: &str) -> bool {
-        env::var_os(format!("ENGINE_KEY_{}", name.to_ascii_uppercase())).is_some()
+        env::var(format!("ENGINE_KEY_{}", name.to_ascii_uppercase()))
+            .is_ok_and(|value| !value.trim().is_empty())
     }
 }

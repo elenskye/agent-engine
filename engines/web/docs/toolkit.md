@@ -17,7 +17,7 @@
 | `web_paper_pdf` | OpenAlex：$0.01/篇 | 照花钱的规矩 | 联网，PDF 作附件 |
 
 - Tavily 的计点和报价见 `docs/design.md` §11；每点默认 $0.008，`Ctx::prices` 的 `("tavily", "credit")` 改。
-- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
+- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。换到第二家付费服务前（`web_search` 的 DeepSeek → 千帆、`web_fetch` 的 Parallel → DeepSeek）会用那家的账本和调用方覆盖后的 `confirm` 重新判断，需要确认时跳过该后备并说明原因。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
 - 调用方交的后备（下面 `fallback`）花的钱、要不要问、记不记账由调用方管，不进 `web_fetch` 的报价。
 
 ## 建工具包时交的（`tools::Web`）
@@ -62,7 +62,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 | 上下文 | 拿来做什么 |
 | --- | --- |
 | `files` | `web_extract`、给了 `file` 的 `web_find` 读网页原件；不许读的报 `file` |
-| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`、`openalex`。`parallel`、`deepseek` 也给 `web_fetch` 用。四个论文工具用 `openalex`。搜索和取页报价用 `Keys::contains` 查密钥名。执行时缺少所需密钥报 `auth` |
+| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`、`openalex`。`parallel`、`deepseek` 也给 `web_fetch` 用。四个论文工具用 `openalex`。搜索和取页报价用 `Keys::contains` 查密钥名。执行时缺少所需密钥报 `auth`。**代调方（如 Pith MCP）应按本次调用的工具决定是否传入付费密钥**：不要因为外部 Agent 开了 `web_search` 就顺带在 `web_fetch` 里传入 `parallel`/`deepseek` 密钥，免得借默认开着的 `web_fetch` 触发付费取页 |
 | `prices` | `("tavily", "credit")`、`("parallel", "search_fast")`、`("parallel", "search")`、`("parallel", "url")`、`("deepseek", "request")`、`("qianfan", "request")`。OpenAlex 的 `("openalex", "usd")` 固定为 1，覆盖成其他值时准备阶段报 `bad_args` |
 | `approve` | 照花钱的规矩要问时问，带报价；先弹卡片的用 `prepare` 的 `needs_confirm()`、`why()` |
 | `cancel` | 抓取每一跳、每读 64 KB、每页、等着重试时都查 |

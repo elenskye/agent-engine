@@ -147,7 +147,7 @@ impl Error {
             Error::BadSpec(_) => {
                 "照出错处改规范、计划或样式；字段表见 engine describe word_format（或 word_style），段落编号对不上就重新 word_read 那一段。"
             }
-            Error::Unsupported(_) => "请用户在 Word 里另存为普通的 .docx 再给你。",
+            Error::Unsupported(_) => "请在 Word 里另存为普通 .docx 再改。",
             Error::AppMissing(_) => "请用户在 Pages 里把文稿导出成 Word（.docx）再给你。",
             Error::AutomationDenied(_) => {
                 "请用户在「系统设置 → 隐私与安全性 → 自动化」里允许，再试一次。"

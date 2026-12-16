@@ -281,16 +281,7 @@ fn open(file: &str, ctx: &Ctx<'_>, which: &str) -> Result<(Document, String), To
     })?;
     ctx.cancel.check()?;
     let doc = Document::open(&bytes).map_err(|e| {
-        let mut error = if matches!(e, crate::Error::Unsupported(_)) {
-            ToolError::new(
-                "strict_ooxml",
-                "使用 Strict Open XML 格式",
-                super::manifest_hint("word_readback", "strict_ooxml").unwrap_or_default(),
-                false,
-            )
-        } else {
-            tool_error_in("word_readback", e)
-        };
+        let mut error = tool_error_in("word_readback", e);
         if error.kind == "damaged" {
             error.message = format!("{which}「{}」损坏，读不出来", file_label(file));
         } else {

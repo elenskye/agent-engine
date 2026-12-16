@@ -256,6 +256,7 @@ pub enum AnnotationKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Fill {
     pub name: String,
     pub value: FieldValue,

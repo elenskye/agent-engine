@@ -1,22 +1,6 @@
 # ROADMAP
 
-现在：**发着的是 1.4.0**（2026-12-15，tag `v1.4.0`，由 Pith 3.2.0 的「审核和收尾」打）。下一版 1.5.0 跟 Pith 3.4.0。
-
-## 接下来：1.5.0（2026-12-12 站主定，12-14 改先后）
-
-范围在 `docs/plans/1.3-1.5.md`（下面写「简报」），这里只排先后。1.5.0 跟 Pith 3.4.0 一起发；每期插在 Pith 的哪一期前后写在 Pith `ROADMAP.md` 那一版的「先后」里。每期做完停下，等站主说进下一期。
-
-谁做（2026-12-12 站主定，和 Pith 同一套）：每期由 Opus 会话做，照本仓库的规矩检查、提交，**不打 tag**；两家先用本机路径接着开发（`CLAUDE.md`「二」）。最后的发版（下表最后一期里的 `CHANGELOG.md`、tag）留给 Pith 那一版的「审核和收尾」：Fable 会话通读两边的改动、`./scripts/check.sh` 全过后打 tag，站主推了两家再改回钉 tag。每期的 `HANDOFF.md` 写清「自己定了什么」「留给审核看的」。
-
-### 1.5.0 新搜索和 OpenAlex（跟 Pith 3.4.0）
-
-| Phase | 做什么 | 做完的标志 |
-| --- | --- | --- |
-| 1 设计稿和清单 | `engines/web/docs/design.md`、清单草案：新 `web_search`（Parallel 英文、DeepSeek 中文、千帆中文后备，怎么选路、怎么报价）、`web_tavily`、`web_fetch` 的两个后备、OpenAlex 那组 `web_` 工具。先实测 Parallel `fast` 认不认中文、DeepSeek 中国站的价钱和地址；价钱以各家价格页为准 | 设计稿和清单站主看过 |
-| 2 改名和新搜索 | Tavily 的搜索改名 `web_tavily`（改已有接口：Pomelo 同一轮改好；Pith 3.0.0 起不用搜索，不受影响）；新 `web_search`；各服务各一份账本 | 模拟服务上测过；Pomelo 检查过 |
-| 3 取回后备和 OpenAlex | `web_fetch` 加 Parallel Extract、DeepSeek Fetch；OpenAlex：按 DOI 取、搜索、引用关系、全文 | 同上 |
-| 4 验收 | 开关默认值加上新工具（`web_tavily` 只给 Pomelo；新搜索和 OpenAlex 给 Pith，Pomelo 默认关，外部 Agent 默认关、可按家授权）；Pith「留给后面的」里引擎 Word 的九处（站主 12-15 定并进）；真跑照花钱的门槛、只用样本；文档 | 两家检查都过 |
-| 发版 | `CHANGELOG.md`、tag `v1.5.0`：在 Pith 3.4.0 第 8 期「审核和收尾」里做（见上面「谁做」） | tag 打好 |
+现在：**发着的是 1.5.0**（2026-12-16，tag `v1.5.0`，由 Pith 3.4.0 的「审核和收尾」打）。没有排着的下一版。
 
 ## 以后（没排版本，先后到时问站主）
 
@@ -47,7 +31,7 @@
 
 - [ ] 1.4.0 读回（装了 1.4.0 的 `engine` 以后；Pith 3.3.0 接上「读回」之前，可以在本仓库里让 Claude Code 用 `engine call word_readback` 做）：拿一份 Pith 排出来的报告（或任一份 .docx）先复制一份当原样副本，在 Word 里打开另一份、什么都不改存一下，读回说「两份内容一样」；再改一个词、把一段的字号改大、加一条批注、开着修订删一句，读回列出那个词的前后、字号的前后值、批注（标成修改意见）和修订。 再在一个编号列表中间右键「重新开始于 1」，读回在那一段写「重新编号」。
 
-- [ ] 1.5.0 Word 遗留（装了 1.5.0 的 `engine` 以后；之前可以在本仓库里让 Claude Code 用 `engine call` 做）：拿一份 Word 里「另存为 → Strict Open XML 文档」存的 .docx 副本，让 Agent 读一段、改一个词，交回的那份 Word 打开不弹「修复」；拿一份开着修订、插过一句话的副本，让 Agent 在插入的那几个字上加一条批注，Word 里批注挂在那几个字上，接受、拒绝修订后批注还在；拿论文的两版副本让 Agent 对比，Word 打开不弹「修复」，「审阅」里逐条接受、拒绝都正常。
+- [ ] 1.5.0 Word 遗留（装了 1.5.0 的 `engine` 以后；之前可以在本仓库里让 Claude Code 用 `engine call` 做）：拿一份 Word 里「另存为 → Strict Open XML 文档」存的 .docx 副本，让 Agent 读一段、找一句话、读回（都读得出内容），再让它改一个词：明确报 `unsupported`、提示在 Word 里另存为普通 .docx 再改；拿一份开着修订、插过一句话的副本，让 Agent 在插入的那几个字上加一条批注，Word 里批注挂在那几个字上，接受、拒绝修订后批注还在；拿论文的两版副本让 Agent 对比，Word 打开不弹「修复」，「审阅」里逐条接受、拒绝都正常。
 - [ ] 1.5.0 OpenAlex（装了 1.5.0 的 `engine`、Pith 3.4.0 接上以后）：问 Pith 的 Agent「找三篇近两年讲大模型幻觉的综述，取第一篇的 PDF 读一下摘要」，它用 `web_papers`、`web_paper_pdf`、`pdf_read`，Pith「引擎工具」页头 OpenAlex 那一条有花费。
 
 以下 1.2.0 的（`engine` 已重装，现在就能做）：

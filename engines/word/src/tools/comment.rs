@@ -35,28 +35,51 @@ pub(super) fn word_comment(
         .map_err(|e| tool_error_in("word_comment", e))?;
     ctx.cancel.check()?;
     if !out.rejected.is_empty() {
-        let rolled_back = out.rejected.iter().any(|r| r.kind == "batch_not_applied");
-        let mut text = String::from("有批注操作失败，整批未应用。请修正后从原文件重试整批。");
-        let shown = if rolled_back { 30 } else { out.rejected.len() };
-        for r in out.rejected.iter().take(shown) {
-            let _ = write!(text, "\n- 第 {} 处（{}）：{}", r.op + 1, r.what, r.why);
-        }
-        if !rolled_back {
-            let kind = out.rejected[0].kind;
+        let failed: Vec<_> = out
+            .rejected
+            .iter()
+            .filter(|r| r.kind != "batch_not_applied")
+            .cloned()
+            .collect();
+        let skipped: Vec<_> = out
+            .rejected
+            .iter()
+            .filter(|r| r.kind == "batch_not_applied")
+            .cloned()
+            .collect();
+        let first = failed.first().unwrap_or(&out.rejected[0]);
+        let check_only = crate::preview::check_only(args);
+        if !check_only {
+            let mut text = String::from("有批注操作失败，整批未应用。请修正后从原文件重试整批。");
+            for r in &failed {
+                let _ = write!(text, "\n- 第 {} 处（{}）：{}", r.op + 1, r.what, r.why);
+            }
+            if !skipped.is_empty() {
+                let _ = write!(text, "\n另有 {} 项本可执行，随整批取消。", skipped.len());
+            }
+            let kind = first.kind;
             let hint = manifest_hint("word_comment", kind).unwrap_or_default();
             return Err(ToolError::new(kind, text, hint, kind != "not_editable"));
         }
-        if out.rejected.len() > shown {
+        let mut text = String::from("有批注操作失败，整批未应用。请修正后从原文件重试整批。");
+        let shown = failed.len().min(30);
+        for r in failed.iter().take(shown) {
+            let _ = write!(text, "\n- 第 {} 处（{}）：{}", r.op + 1, r.what, r.why);
+        }
+        if failed.len() > shown {
             let _ = write!(
                 text,
-                "\n其余 {} 项的结果见 data.rejected。",
-                out.rejected.len() - shown
+                "\n其余 {} 项失败原因见 data.rejected。",
+                failed.len() - shown
             );
         }
-        let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
-        if crate::preview::check_only(args) {
-            data["check_only"] = json!(true);
+        if !skipped.is_empty() {
+            let _ = write!(text, "\n另有 {} 项本可执行，随整批取消。", skipped.len());
         }
+        let mut out = out;
+        out.rejected = failed.into_iter().chain(skipped).collect();
+        let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+        data["check_only"] = json!(true);
         return Ok(Output {
             text,
             data,

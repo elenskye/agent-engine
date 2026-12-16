@@ -116,7 +116,7 @@ pub(super) fn web_tavily(
     if !reply.value.is_empty() {
         text += &format!("\n\n摘录是搜索服务给的，要读全文用 web_fetch。{DATA_NOTE}");
     }
-    let data = json!({
+    let mut data = json!({
         "query": s.query,
         "results": reply.value.iter().map(|h| {
             let mut r = json!({"title": h.title, "url": h.url, "content": h.content, "score": h.score});
@@ -125,8 +125,10 @@ pub(super) fn web_tavily(
             }
             r
         }).collect::<Vec<_>>(),
-        "request_id": reply.request_id,
     });
+    if let Some(id) = reply.request_id {
+        data["request_id"] = json!(id);
+    }
     Ok(Output {
         text,
         data,

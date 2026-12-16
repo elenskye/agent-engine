@@ -74,6 +74,7 @@
             "items": {
               "type": "object",
               "properties": {"name": {"type": "string", "description": "pdf_fields 列出的字段名。"}},
+              "additionalProperties": true,
               "required": ["name"],
               "description": "另给 value：复选框填 true 或 false，别的填字符串。",
               "details": "文本框、下拉框、单选按钮填字符串，选项用 pdf_fields 列出的 value。"
@@ -124,8 +125,8 @@
             "description": "改元数据，只写要改的项。"
           }
         },
-        "description": "改动单：页序、标注、填表、对象、目录、元数据，各项可省。",
-        "details": "和 Web 套件、Rust 的 Plan 同一份格式（camelCase）。省略 pages 保留页序。永久涂黑请用 pdf_redact。"
+        "description": "改动单：页序、标注、填表、对象、目录、元数据，各项可省；永久涂黑请单独用 pdf_redact。",
+        "details": "和 Web 套件、Rust 的 Plan 同一份格式（camelCase）。省略 pages 保留页序。永久涂黑请单独用 pdf_redact。"
       },
       "flatten": {"type": "boolean", "default": false},
       "password_action": {"type": "string", "enum": ["none", "set", "remove"], "default": "none", "description": "输出的密码：不加、重新设、明确去掉已有的。", "details": "新密码由宿主提供。"},

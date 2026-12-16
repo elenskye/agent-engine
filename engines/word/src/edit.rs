@@ -1057,6 +1057,8 @@ fn align_insertions(old: &[char], ops: &mut [Op], editable: impl Fn(usize) -> bo
                 .iter_mut()
                 .zip(&chars[spaces.len()..])
                 .for_each(|(op, &ch)| *op = Op::Ins(end, ch));
+            i += spaces.len();
+            continue;
         } else if chars.ends_with(spaces) {
             let split = right_end - spaces.len();
             ops[i..split]

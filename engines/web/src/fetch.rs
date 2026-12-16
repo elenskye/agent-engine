@@ -477,7 +477,8 @@ pub fn local_name(host: &str) -> bool {
 }
 
 /// 公网地址：不是回环、私有网段、链路本地、100.64/10（运营商 NAT）、未指定、广播、组播、192.0.0/24、
-/// IPv6 的 ULA / 链路本地；IPv4 映射的 IPv6 照 IPv4 看（Peck 的 `is_public`）。
+/// 198.18/15、240/4、IPv6 的 ULA / 链路本地 / 站点本地 / NAT64（64:ff9b::/96）；IPv4 映射和 IPv4 兼容（::/96）
+/// 的 IPv6 照低 32 位 IPv4 看（Peck 的 `is_public`）。
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -490,18 +491,26 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || v4.is_multicast()
                 || o[0] == 0
                 || (o[0] == 100 && (64..128).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0))
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                || o[0] >= 240)
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
             let seg = v6.segments();
+            if seg[0..6] == [0, 0, 0, 0, 0, 0] {
+                let v4 = std::net::Ipv4Addr::from(((seg[6] as u32) << 16) | (seg[7] as u32));
+                return is_public(IpAddr::V4(v4));
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80)
+                || (seg[0] & 0xffc0) == 0xfe80
+                || (seg[0] & 0xffc0) == 0xfec0
+                || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0]))
         }
     }
 }
@@ -684,8 +693,19 @@ mod tests {
             "255.255.255.255",
             "224.0.0.1",
             "192.0.0.8",
+            "198.18.0.1",
+            "198.19.255.254",
+            "240.0.0.1",
+            "250.1.2.3",
             "::1",
             "::",
+            "::127.0.0.1",
+            "::10.0.0.1",
+            "::192.168.1.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::93.184.216.34",
+            "fec0::1",
+            "feff::1",
             "fd00::1",
             "fe80::1",
             "ff02::1",
@@ -694,7 +714,15 @@ mod tests {
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["93.184.216.34", "2606:4700::1111", "1.1.1.1", "100.128.0.1"] {
+        for ip in [
+            "93.184.216.34",
+            "2606:4700::1111",
+            "1.1.1.1",
+            "100.128.0.1",
+            "198.17.255.254",
+            "198.20.0.1",
+            "::93.184.216.34",
+        ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
         for host in ["localhost", "dev.localhost", "printer.local", "db.internal"] {

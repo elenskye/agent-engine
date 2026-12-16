@@ -3,7 +3,7 @@
 use super::{DATA_NOTE, Web, search, tool_error};
 use crate::search_service::{Client, Reply, Search};
 use crate::{deepseek, parallel, qianfan};
-use engine_core::call::{Ctx, Output, Quote, ToolError, Units, Usage};
+use engine_core::call::{Ctx, Output, Quote, ToolError, Units, Usage, fallback_approval};
 use engine_core::tool::ToolSpec;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -47,7 +47,14 @@ pub(super) fn route(_: &Web, args: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolE
         "auto" if is_chinese(query) => ["deepseek", "qianfan", "parallel"]
             .into_iter()
             .find(|name| ctx.keys.contains(name))
-            .unwrap_or("parallel"),
+            .ok_or_else(|| {
+                ToolError::new(
+                    "auth",
+                    "没有可用的搜索密钥（中文查询依次需要 deepseek、qianfan 或 parallel）。",
+                    "请按搜索来源配置 keys.deepseek、keys.qianfan 或 keys.parallel。",
+                    false,
+                )
+            })?,
         "auto" => "parallel",
         source => source,
     };
@@ -126,7 +133,7 @@ pub(super) fn web_search(
     let mut fallback_usage = None;
     let reason = if !ctx.keys.contains("qianfan") {
         "缺少千帆密钥。".into()
-    } else if let Some(reason) = web.book_for("qianfan").approval(Some(fallback_quote.usd)) {
+    } else if let Some(reason) = fallback_approval(&web.book_for("qianfan"), fallback_quote.usd) {
         format!(
             "改用千帆需先确认费用（每次预计 ${}）。{reason}",
             fallback_quote.usd
@@ -144,7 +151,12 @@ pub(super) fn web_search(
                 )
             }
             Err(error) if error.kind == "cancelled" => return Err(error),
-            Err(error) => format!("千帆未完成搜索。{}", error.message),
+            Err(error) => {
+                if let Some(usage) = error.usage {
+                    fallback_usage = Some(*usage);
+                }
+                format!("千帆未完成搜索。{}", error.message)
+            }
         }
     };
 
@@ -225,14 +237,25 @@ fn search_once(
             err
         }
     };
-    let (reply, measured) = match quote.service.as_str() {
-        "parallel" => {
-            let (reply, usage) =
-                parallel::search(&client, request, ctx.cancel).map_err(to_error)?;
+    let mut recorded_usage: Option<Usage> = None;
+    let mut record = |units: f64, estimated: bool| {
+        let usage = Usage {
+            service: quote.service.clone(),
+            unit: quote.unit.clone(),
+            units,
+            usd: quote.usd / quote.units * units,
+            estimated,
+        };
+        if !web.transport.simulated() {
+            let _ = web.book_for(&usage.service).record_usage(&web.app, &usage);
+        }
+        recorded_usage = Some(usage);
+    };
+    let reply = match quote.service.as_str() {
+        "parallel" => parallel::search(&client, request, ctx.cancel, |usage| {
             let mut total = 0.0;
             // 只认实测有的 SKU。其他项或没有 usage 时用报价估算整次。
             let skus = usage
-                .as_ref()
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
@@ -246,32 +269,22 @@ fn search_once(
             if estimated {
                 total = total.max(quote.units);
             }
-            (reply, Some((total, estimated)))
-        }
+            record(total, estimated);
+        })
+        .map_err(|error| to_error(error).with_usage(recorded_usage.clone()))?,
         "deepseek" => {
             let (reply, charged) =
                 deepseek::search(&client, request, ctx.cancel).map_err(to_error)?;
-            (reply, charged.then_some((1.0, false)))
+            if charged {
+                record(1.0, false);
+            }
+            reply
         }
-        "qianfan" => (
-            qianfan::search(&client, request, ctx.cancel).map_err(to_error)?,
-            Some((1.0, true)),
-        ),
+        "qianfan" => qianfan::search(&client, request, ctx.cancel, || record(1.0, true))
+            .map_err(|error| to_error(error).with_usage(recorded_usage.clone()))?,
         _ => unreachable!(),
     };
-    let usage = measured.map(|(units, estimated)| Usage {
-        service: quote.service.clone(),
-        unit: quote.unit.clone(),
-        units,
-        usd: quote.usd / quote.units * units,
-        estimated,
-    });
-    if !web.transport.simulated()
-        && let Some(usage) = &usage
-    {
-        let _ = web.book_for(&usage.service).record_usage(&web.app, usage);
-    }
-    Ok((reply, usage))
+    Ok((reply, recorded_usage))
 }
 
 fn render(

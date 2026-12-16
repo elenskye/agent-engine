@@ -10,7 +10,7 @@ use crate::tavily::{self, Depth};
 use crate::{Article, Error, Fallback, FetchOptions, Mode, check_url, fetch, sniff};
 use crate::{deepseek, parallel};
 use engine_core::call::{
-    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Units, Usage,
+    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Units, Usage, fallback_approval,
 };
 use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
@@ -99,6 +99,7 @@ pub(super) fn web_fetch(
         .position(|u| u.units > 0.0)
         .or_else(|| extra_usage.len().checked_sub(1))
         .map(|index| extra_usage.remove(index));
+    extra_usage.retain(|u| u.units > 0.0 || u.usd > 0.0);
     match result {
         Ok(mut out) => {
             out.usage = used;
@@ -535,7 +536,7 @@ fn read_pages(
         let price = ctx.prices.get(service, unit).unwrap_or(price);
         let usd = units * price;
         if quote.is_none_or(|q| q.service != service || q.usd < usd)
-            && let Some(reason) = web.book_for(service).approval(Some(usd))
+            && let Some(reason) = fallback_approval(&web.book_for(service), usd)
         {
             for ask in &mut pending {
                 ask.reasons.push(format!(
@@ -768,8 +769,9 @@ fn paid_pages(
                 e.message = format!("{label} 没取到这个网页的正文（{}{status}）。", error.kind);
                 return Err(e);
             }
-            // Tavily 单页可能交回跳转后的网址。
-            let only = service == "tavily" && asks.len() == 1;
+            // Tavily、Parallel 单页可能交回跳转后的网址。
+            let only =
+                matches!(service, "tavily" | "parallel") && asks.len() == 1 && pages.len() == 1;
             pages
                 .iter()
                 .find(|p| only || same_url(&p.url, url))
