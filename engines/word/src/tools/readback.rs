@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::{DATA_NOTE, file_label, tool_error_in};
 use crate::Document;
 use crate::readback::{self, Change, Cursor, Kind, Options, RevisionView, Section};
-use crate::revisions::clip;
+use crate::revisions::{clip, clip_change};
 
 const LIST: usize = 20;
 
@@ -117,8 +117,10 @@ pub(crate) fn word_readback(
         "文字",
         remaining(Section::Text, c.changed + c.added + c.deleted),
         out.text.iter().map(|it| {
-            let before = clip(&it.before, 65);
-            let after = clip(&it.after, 65);
+            let (before, after) = match it.kind {
+                Kind::Changed => clip_change(&it.before, &it.after, 65),
+                _ => (clip(&it.before, 65), clip(&it.after, 65)),
+            };
             let change = match it.kind {
                 Kind::Changed => format!("「{before}」→「{after}」"),
                 Kind::Added => format!("新增「{after}」"),

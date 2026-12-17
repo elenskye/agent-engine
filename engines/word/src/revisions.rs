@@ -142,6 +142,38 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
     out
 }
 
+/// 改前、改后各留一小段给人看：两边都不超过 `max` 个字就原样；长的只留不一样的那一截，
+/// 前后各带几个一样的字，截掉的地方写「…」（只从头截的话，改在段尾就看不出改了什么）
+pub(crate) fn clip_change(before: &str, after: &str, max: usize) -> (String, String) {
+    const CONTEXT: usize = 12;
+    let b: Vec<char> = before.chars().collect();
+    let a: Vec<char> = after.chars().collect();
+    let head = b.iter().zip(&a).take_while(|(x, y)| x == y).count();
+    if (b.len() <= max && a.len() <= max) || (head == b.len() && head == a.len()) {
+        return (clip(before, max), clip(after, max));
+    }
+    let tail = b[head..]
+        .iter()
+        .rev()
+        .zip(a[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let start = head.saturating_sub(CONTEXT);
+    let cut = |s: &[char]| {
+        let end = (s.len() - tail + CONTEXT).min(s.len()).min(start + max);
+        let mut out = String::new();
+        if start > 0 {
+            out.push('…');
+        }
+        out.extend(&s[start..end]);
+        if end < s.len() {
+            out.push('…');
+        }
+        out
+    };
+    (cut(&b), cut(&a))
+}
+
 /// 修订元素的家族：插入、删除、移走、移到
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Fam {
@@ -1067,4 +1099,58 @@ fn scan_part(part: &str, xml: &str, names: &Names) -> Result<Vec<Raw>> {
         r.paras = t;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_change;
+
+    #[test]
+    fn short_changes_stay_whole() {
+        let (b, a) = clip_change("今天天气很好。", "今天天气不错。", 65);
+        assert_eq!(
+            (b.as_str(), a.as_str()),
+            ("今天天气很好。", "今天天气不错。")
+        );
+    }
+
+    #[test]
+    fn long_paragraph_shows_the_changed_part() {
+        let head = "甲".repeat(100);
+        let (b, a) = clip_change(
+            &format!("{head}见下一章。"),
+            &format!("{head}见下一章。新加的一句话。"),
+            65,
+        );
+        // 改在段尾：两边都从改动前十来个字起，看得出加了什么
+        assert!(b.starts_with('…') && b.ends_with("见下一章。"), "{b}");
+        assert!(a.ends_with("见下一章。新加的一句话。"), "{a}");
+        assert!(a.chars().count() <= 67, "{a}");
+        // 改在中间：前后各带一点没改的字
+        let tail = "乙".repeat(100);
+        let (b, a) = clip_change(
+            &format!("{head}一九八零{tail}"),
+            &format!("{head}一九七零{tail}"),
+            65,
+        );
+        assert!(
+            b.contains("一九八零") && a.contains("一九七零"),
+            "{b} / {a}"
+        );
+        assert!(
+            b.starts_with('…') && b.ends_with('…') && b.chars().count() < 40,
+            "{b}"
+        );
+        // 改得很长：照上限截
+        let (_, a) = clip_change(&head, &format!("{}{}", "丙".repeat(200), head), 65);
+        assert_eq!(a.chars().count(), 66, "{a}");
+    }
+
+    #[test]
+    fn same_text_is_clipped_from_the_start() {
+        let s = "丁".repeat(80);
+        let (b, a) = clip_change(&s, &s, 65);
+        assert_eq!(b, a);
+        assert!(b.starts_with('丁') && b.ends_with('…'));
+    }
 }

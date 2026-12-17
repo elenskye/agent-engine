@@ -177,7 +177,11 @@ fn open(file: &str, ctx: &Ctx<'_>, which: &str) -> Result<Document, ToolError> {
 
 /// 报告里的一行
 fn line(it: &Item) -> String {
-    let (b, a) = (clip(&it.before, 50), clip(&it.after, 50));
+    let (b, a) = if it.before.is_empty() || it.after.is_empty() {
+        (clip(&it.before, 50), clip(&it.after, 50))
+    } else {
+        crate::revisions::clip_change(&it.before, &it.after, 50)
+    };
     let note = it
         .note
         .as_deref()

@@ -1,6 +1,6 @@
 # HANDOFF
 
-更新于 2026-12-16。发着的是 **1.5.0**（tag `v1.5.0`，由 Pith 3.4.0 第 8 期「审核和收尾」打）：新搜索、取页后备、OpenAlex，Word 遗留九处。工具 67 个（网页 11 个）。变了什么、App 升级要改什么在 `CHANGELOG.md`。
+更新于 2026-12-17。发着的是 **1.5.1**（tag `v1.5.1`）：1.5.0（新搜索、取页后备、OpenAlex，Word 遗留九处；12-16 由 Pith 3.4.0 第 8 期「审核和收尾」打）之上修了一处，`word_readback`、`word_compare` 的改动文字只留改动那一截（原来只给段落开头，改在段尾时看不出改了什么；Pith 3.4.0 正式版验收里发现的）。工具 67 个（网页 11 个）。变了什么、App 升级要改什么在 `CHANGELOG.md`。
 
 ## 这一轮（1.5.0 发版前的终审和修复）做了什么
 
@@ -25,7 +25,9 @@
 
 ## 测试
 
-2026-12-16：
+2026-12-17（1.5.1）：`./scripts/check.sh`（全部引擎，带 PDFium）**全部通过**；`clip_change` 新加三条测试。在 Pith 正式版里用真模型走过读回、对比（1.5.0 上发现的毛病，1.5.1 修）。
+
+2026-12-16（1.5.0）：
 
 - `./scripts/check.sh`（全部引擎，沙箱外，带 PDFium）：修复后**全部通过**。借本机 Word 的 `#[ignore]` 测试这一轮没重跑（改的是批注的工具层和一处插入对齐，各有不借 Word 的测试）。
 - 花钱的真跑这一轮没有新跑；1.5.0 第 4 期真跑合计约 $0.016（12-15，已记进共用账本）。Pith 3.4.0 第 8 期在真窗口里经 `engine` 1.5.0 走过中文（DeepSeek）、英文（Parallel）、学术（OpenAlex）三路搜索和取页。
@@ -43,8 +45,8 @@
 
 ## 等站主
 
-- **推本仓库的 `main` 和 tag `v1.5.0`**（先推本仓库，再推 Pith）。
-- **Pomelo 要跟着改**（它的会话做）：钉 `v1.5.0`；仍用 Tavily 搜索的地方改调 `web_tavily`；`word_comment` 部分失败现在是报错，`drafts::tests::a_word_comment_is_signed_and_a_rejected_one_never_reaches_the_card` 的断言要改；想显示跨两家的花费就把 `extra_usage` 合进去。装着的 Pomelo 在新 `engine` 下：旧 `web_search` 落到新搜索上且对 Pomelo 默认关，要 Tavily 在 Pith「引擎工具」页给它打开 `web_tavily`。
+- **推本仓库的 `main` 和 tag `v1.5.1`**（`v1.5.0` 已推；先推本仓库，再推 Pith）。
+- **Pomelo 要跟着改**（它的会话做）：钉 `v1.5.1`；仍用 Tavily 搜索的地方改调 `web_tavily`；`word_comment` 部分失败现在是报错，`drafts::tests::a_word_comment_is_signed_and_a_rejected_one_never_reaches_the_card` 的断言要改；想显示跨两家的花费就把 `extra_usage` 合进去。装着的 Pomelo 在新 `engine` 下：旧 `web_search` 落到新搜索上且对 Pomelo 默认关，要 Tavily 在 Pith「引擎工具」页给它打开 `web_tavily`。
 - 亲自看的在 `ROADMAP.md`「用户验收清单」。
 
 ## 要留意的
@@ -56,4 +58,4 @@
 
 ## 下一步
 
-- 1.5.0 发完。没有排着的版本；「以后」那几项先后到时问站主（`ROADMAP.md`）。
+- 1.5.1 发完。没有排着的版本；「以后」那几项先后到时问站主（`ROADMAP.md`）。
