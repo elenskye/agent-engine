@@ -18,6 +18,9 @@ fn is_common_error(kind: &str) -> bool {
 pub struct ToolSpec {
     pub name: String,
     pub title: String,
+    /// 目录里的一行，写什么时候用这件工具。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// 短说明：一两句，一定发给模型（`docs/design.md` §1.1）。
     pub description: String,
     /// 长说明的其余部分：只在要长版时拼在 `description` 后面。
@@ -50,6 +53,8 @@ pub enum Detail {
     Full,
 }
 
+/// 目录行的 summary 最多几个字（按字符数）。
+pub const MAX_SUMMARY: usize = 30;
 /// 工具 `description` 最多几个字（按字符数）。
 pub const MAX_DESCRIPTION: usize = 150;
 /// 参数 `description` 最多几个字。
@@ -89,6 +94,39 @@ impl ToolSpec {
             detail: detail.into(),
         }
     }
+}
+
+/// 按传入顺序列目录，每件一行；旧清单用 title。
+pub fn index<'a>(specs: impl IntoIterator<Item = &'a ToolSpec>) -> String {
+    specs
+        .into_iter()
+        .map(|spec| {
+            format!(
+                "{}：{}",
+                spec.name,
+                spec.summary.as_deref().unwrap_or(&spec.title)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 三家共用的 token 估算口径：非 ASCII 字符每个 1，ASCII 每 3 个 1（向上取整）；粗估，不做真实分词。
+pub fn estimate(text: &str) -> usize {
+    let ascii = text.bytes().filter(u8::is_ascii).count();
+    text.chars().count() - ascii + ascii.div_ceil(3)
+}
+
+/// 估算已经拼好说明、压过参数的工具定义。
+pub fn definition_estimate(spec: &ToolSpec) -> usize {
+    estimate(
+        &serde_json::json!({
+            "name": spec.name,
+            "description": spec.description,
+            "parameters": spec.params,
+        })
+        .to_string(),
+    )
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -233,6 +271,13 @@ fn check_spec(spec: &ToolSpec) -> Result<(), String> {
         if value.trim().is_empty() {
             return Err(format!("{key} 不能为空"));
         }
+    }
+    if let Some(summary) = &spec.summary
+        && (summary.trim().is_empty()
+            || summary.contains(['\r', '\n'])
+            || summary.chars().count() > MAX_SUMMARY)
+    {
+        return Err(format!("summary 必须是非空单行，不超过 {MAX_SUMMARY} 字"));
     }
     if spec.description.chars().count() > MAX_DESCRIPTION {
         return Err(format!(

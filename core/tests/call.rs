@@ -643,3 +643,50 @@ fn fallback_approval_respects_overridden_confirm() {
     );
     assert_eq!(effective_confirm(), Confirm::Never);
 }
+
+#[test]
+fn exporting_does_not_change_argument_validation_or_defaults() {
+    let mut spec: ToolSpec =
+        serde_json::from_str(include_str!("../examples/demo/tools/demo_echo.json")).unwrap();
+    spec.params["properties"]["suffix"] = json!({"type":"string","default":""});
+    spec.params["properties"]["items"] =
+        json!({"type":"array","default":[],"maxItems":16384,"items":{"type":"string"}});
+    spec.params["properties"]["n"] = json!({"type":"integer","maximum":16384,"default":0});
+    let example = spec.examples[0].args.clone();
+    let toolkit = Toolkit::new(
+        (),
+        vec![spec],
+        [(
+            "demo_echo",
+            Handler::new(|_, args, _, _| {
+                assert_eq!(args["suffix"], "");
+                assert_eq!(args["items"], json!([]));
+                assert_eq!(args["n"], 0);
+                Ok(Output {
+                    data: json!({"text": args["text"]}),
+                    ..Output::default()
+                })
+            }),
+        )],
+    )
+    .unwrap();
+    let exported = engine_core::overrides::to_openai(toolkit.manifest());
+    let props = &exported[0]["function"]["parameters"]["properties"];
+    assert!(props["suffix"].get("default").is_none());
+    assert!(props["items"].get("default").is_none());
+    assert!(props["n"].get("maximum").is_none());
+    let host = engine_core::call::LocalHost::default();
+    let cancel = Cancel::new();
+    let ctx = host.ctx(&cancel);
+    assert_eq!(
+        toolkit.call("demo_echo", &example, &ctx).unwrap().data["text"],
+        "Hello"
+    );
+    assert_eq!(
+        toolkit
+            .call("demo_echo", &json!({"text":"Hello","n":16385}), &ctx)
+            .unwrap_err()
+            .kind,
+        "bad_args"
+    );
+}

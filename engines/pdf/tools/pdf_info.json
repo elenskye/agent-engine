@@ -1,6 +1,7 @@
 {
   "name": "pdf_info",
   "title": "读取 PDF 信息",
+  "summary": "核对页数、标题、作者、日期、加密权限",
   "description": "先核对 PDF 的页数、标题、作者、日期和权限。查印刷页码用 pdf_read，读目录用 pdf_outline。",
   "params": {
     "type": "object",

@@ -1,6 +1,7 @@
 {
   "name": "pdf_read",
   "title": "读取 PDF 页面",
+  "summary": "按物理页取文字、页图，可开启本机识别",
   "description": "按原文件物理页读取文字和页图。图、公式、扫描页可看图片，或打开本机 OCR。要精确找一句话用 pdf_find。",
   "params": {
     "type": "object",

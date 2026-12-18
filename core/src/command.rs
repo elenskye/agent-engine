@@ -233,17 +233,31 @@ pub fn run(
                 Err(message) => return bad_context(stdout, parsed.json, message),
             };
             let disabled = disabled(&kits);
-            let specs = kits
+            let specs: Vec<_> = kits
                 .iter()
                 .flat_map(|kit| kit.manifest())
-                .filter(|spec| !disabled.contains(spec.name.as_str()));
-            if cmd == "tools" {
+                .filter(|spec| !disabled.contains(spec.name.as_str()))
+                .collect();
+            if cmd == "tools" && parsed.index {
+                let sections = specs
+                    .chunk_by(|a, b| engine_of(&a.name) == engine_of(&b.name))
+                    .map(|group| {
+                        format!(
+                            "{}\n{}",
+                            engine_of(&group[0].name),
+                            crate::tool::index(group.iter().copied())
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                write_line(stdout, &sections.join("\n\n"))
+            } else if cmd == "tools" {
                 let detail = if parsed.full {
                     Detail::Full
                 } else {
                     Detail::Brief
                 };
                 let tools = specs
+                    .into_iter()
                     .map(|spec| {
                         let mut value = json!(spec.render(detail));
                         value["engine"] = json!(engine_of(&spec.name));
@@ -257,6 +271,7 @@ pub fn run(
                 write_line(stdout, &value.to_string())
             } else {
                 let lines = specs
+                    .into_iter()
                     .map(|spec| {
                         let effect = match spec.effects.writes {
                             Writes::None => "只看",
@@ -866,6 +881,7 @@ struct Parsed {
     max_inline: Option<usize>,
     /// `engine tools --full`：交长版说明（§1.1）。
     full: bool,
+    index: bool,
 }
 
 impl Parsed {
@@ -885,6 +901,7 @@ impl Parsed {
                 "--json" => parsed.json = true,
                 "--progress" => parsed.progress = true,
                 "--full" => parsed.full = true,
+                "--index" => parsed.index = true,
                 "--context" => parsed.context = Some(value("--context")?),
                 "--out" => parsed.out = Some(PathBuf::from(value("--out")?)),
                 "--max-inline" => {
@@ -898,6 +915,9 @@ impl Parsed {
                 flag if flag.starts_with("--") => return Err(format!("不认得 {flag}。")),
                 _ => parsed.command.push(arg.clone()),
             }
+        }
+        if parsed.index && (parsed.full || parsed.command != ["tools"]) {
+            return Err("--index 只用于 engine tools，不能和 --full 一起用。".into());
         }
         Ok(parsed)
     }
@@ -969,7 +989,7 @@ fn usage(stderr: &mut dyn Write, problem: &str, switches: bool) -> u8 {
         ""
     };
     let text = format!(
-        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine version{management}"
+        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine tools --index             按引擎列可用工具目录\n  engine version{management}"
     );
     let _ = writeln!(stderr, "{text}");
     if problem.is_empty() { 0 } else { 2 }

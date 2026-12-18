@@ -30,6 +30,7 @@ engine_core
 | --- | --- |
 | `name` | `<引擎短名>_<动作>`：小写字母开头，小写字母、数字、下划线，最多 64 字符，全家不重名 |
 | `title` | 给人看的中文短名 |
+| `summary` | 可选，目录说明，非空单行，最多 30 字 |
 | `description` / `details` | 短说明和其余细节（§1.1） |
 | `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`additionalProperties`、`description`、`details` |
 | `result` / `result_schema` | 交回什么（一两句）；`Output.data` 的 Schema（必填，同一个子集） |
@@ -53,6 +54,9 @@ engine_core
 - **怎么写**：短说明只写能做什么、什么时候用、和哪个工具分工；参数说明一句话说清是什么、怎么写，枚举、默认值、上限由 Schema 表达，不在字里重复；短版里看不到的规矩靠出错的 `hint` 说清。
 - **覆盖**：App 覆盖了 `description` 就只用它那句，不再拼 `details`。
 - **自检**：工具的 `description` 不超过 150 字、参数的不超过 60 字（按字符）；`details` 不能是空字符串。`engine` 的测试另算全家的总字数，短版不超过长版的 45%。
+
+目录行写什么时候用这件工具，约 20 字，不超过 30 字。
+`tool::index` 按传入顺序逐行输出「名字：summary」，旧清单用 title，分组由调用方决定。三家用 `tool::estimate` 粗估 token（非 ASCII 每字 1，ASCII 每 3 字 1，向上取整）。
 
 ### 1.2 只看和改
 
@@ -91,6 +95,14 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 
 导出：Anthropic 的 `{name, description, input_schema}`；OpenAI Chat Completions 的 `{type: "function", function: {name, description, parameters}}`。
 
+只在导出给模型时用 `overrides::slim_params` 压 Schema（上述两个导出函数自动调用）：
+
+- 去掉空数组、空字符串的 default。
+- 去掉值 ≥ 16384 的 maximum、maxItems。
+- 深度优先、属性名字典序遍历，每对属性名及相同 description 只留首次出现的说明。
+
+清单、参数校验、示例仍用原 Schema。
+
 ## 4. 命令行
 
 ### 4.1 `engine` 命令
@@ -102,6 +114,7 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 | `engine version` | `engine <版本>`；`--json` 带编进去的能力（`pdf`、`pdfium`、`render`） |
 | `engine list` | 一行一个工具：名字、中文短名、「只看」或「改」，花钱的注明「要调用方给密钥」 |
 | `engine tools` | 全部清单（JSON）：`{name, version, features, tools}`，每个工具另带所属引擎 `engine`；照覆盖后的。默认短版，`--full` 长版 |
+| `engine tools --index` | 依调用方开关和覆盖，按引擎分段列目录；不可与 `--full` 同用 |
 | `engine describe <工具>` | 一个工具的清单（长版） |
 | `engine call <工具> '<JSON>'` | 调用；参数也可以写 `@文件`。默认打印文字，`--json` 打印 `{text, data, usage, next}`，有附件加 `attachments`（路径、类型），全文落了文件加 `text_file` |
 | `engine callers …`、`engine usage` | 工具开关和用量，只给 App 用（§14.7） |

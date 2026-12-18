@@ -1,6 +1,7 @@
 {
   "name": "web_paper_pdf",
   "title": "取论文全文",
+  "summary": "付费下载 OpenAlex 开放获取论文附件",
   "description": "取 OpenAlex 存好的开放获取论文 PDF，作附件交回，再用 pdf_* 工具读；一篇约 $0.01。",
   "details": "id 写 DOI、OpenAlex 编号或 pmid:…。先免费看论文记录有没有 PDF，有的话按记录中的内容网址下载。没有就报 no_pdf，并给出可用的开放获取网址，用 web_fetch 读。",
   "params": {

@@ -1,6 +1,7 @@
 {
   "name": "pdf_compose_images",
   "title": "把图片打包为 PDF",
+  "summary": "把照片、扫描图逐张合成页面",
   "description": "按输入顺序把照片、扫描图组装成 PDF，每张一页。扫描图需要搜索时，可再用 pdf_searchable。",
   "details": "多帧 TIFF 按帧排页。",
   "params": {

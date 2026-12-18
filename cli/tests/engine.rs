@@ -626,6 +626,7 @@ fn apps_call_through_the_runtime_client() {
     let manifest = engine.manifest(&context).unwrap();
     assert_eq!(manifest.version, version);
     assert_eq!(manifest.get("txt_find").unwrap().engine, "txt");
+    assert!(manifest.get("txt_find").unwrap().spec.summary.is_some());
 
     let found = engine
         .call(
@@ -775,4 +776,94 @@ fn tools_are_brief_by_default() {
         .unwrap();
     assert_eq!(spec["description"], long["description"]);
     eprintln!("短版 {b} 字，长版 {f} 字");
+}
+
+/// 全家预算直接读原清单，包含未编入当前平台或被调用方关闭的工具。
+#[test]
+fn tool_definition_budgets() {
+    use engine_core::{
+        overrides::to_openai,
+        tool::{Detail, ToolSpec, definition_estimate, estimate, index},
+    };
+    // 豁免名单只许减，新工具不许进。
+    const EXEMPT: &[&str] = &[
+        "excel_chart",
+        "excel_edit",
+        "excel_format",
+        "excel_table",
+        "pdf_edit",
+        "word_ref",
+        "word_table",
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engines");
+    let mut specs = Vec::<ToolSpec>::new();
+    for engine in ["excel", "pdf", "txt", "web", "word"] {
+        for entry in fs::read_dir(root.join(engine).join("tools")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                specs.push(serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap());
+            }
+        }
+    }
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(specs.len(), 67);
+    assert!(specs.iter().all(|spec| spec.summary.is_some()));
+    let directory = estimate(&index(&specs));
+    assert!(directory <= 2200, "目录 {directory}");
+    // 每件定义按 OpenAI 的 function 对象紧凑 JSON 估算，去掉外层 type。
+    let before: usize = specs
+        .iter()
+        .map(|spec| definition_estimate(&spec.render(Detail::Brief)))
+        .sum();
+    let exported = to_openai(&specs);
+    let mut after = 0;
+    let mut over = Vec::new();
+    for (spec, value) in specs.iter().zip(&exported) {
+        let size = estimate(&value["function"].to_string());
+        after += size;
+        if size > 1000 {
+            eprintln!("{} {size}", spec.name);
+            over.push(spec.name.as_str());
+        }
+    }
+    assert_eq!(over, EXEMPT);
+    assert!(after < before, "导出压缩前 {before}，压缩后 {after}");
+    eprintln!("目录 {directory}，导出压缩前 {before}，压缩后 {after}");
+}
+
+#[test]
+fn tools_index_matches_filtered_manifest() {
+    let dir = temp();
+    let context = r#"{"app":"Pomelo","overrides":{"txt_read":{"disabled":true}}}"#;
+    let manifest = engine(dir.path(), &["tools", "--context", "-"], Some(context));
+    let listing = engine(
+        dir.path(),
+        &["tools", "--index", "--context", "-"],
+        Some(context),
+    );
+    assert_eq!((manifest.code, listing.code), (0, 0));
+    let json: Value = serde_json::from_str(&manifest.out).unwrap();
+    let tools = json["tools"].as_array().unwrap();
+    let mut expected = Vec::new();
+    let mut previous = "";
+    for tool in tools {
+        let engine = tool["engine"].as_str().unwrap();
+        if engine != previous {
+            if !expected.is_empty() {
+                expected.push(String::new());
+            }
+            expected.push(engine.into());
+            previous = engine;
+        }
+        expected.push(format!(
+            "{}：{}",
+            tool["name"].as_str().unwrap(),
+            tool["summary"].as_str().unwrap()
+        ));
+    }
+    assert_eq!(listing.out, expected.join("\n") + "\n");
+    assert!(!listing.out.contains("txt_read："));
+    let conflict = engine(dir.path(), &["tools", "--index", "--full"], None);
+    assert_eq!(conflict.code, 2);
+    assert!(conflict.err.contains("--index"));
 }

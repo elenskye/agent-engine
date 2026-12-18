@@ -112,12 +112,16 @@ fn apply_one(spec: &mut ToolSpec, change: &Override) -> Result<(), String> {
     schema::check(&spec.params, "params")
 }
 
+/// 给自行导出模型工具的调用方压缩参数 Schema。
+pub use crate::schema::slim as slim_params;
+
 /// 导出成 Anthropic 的工具格式。交进来的是 [`ToolSpec::render`] 拼好的就照它；还带 `details` 的当短版导。
 pub fn to_anthropic(tools: &[ToolSpec]) -> Vec<Value> {
     tools
         .iter()
         .map(|spec| spec.render(Detail::Brief))
-        .map(|spec| {
+        .map(|mut spec| {
+            slim_params(&mut spec.params);
             json!({
                 "name": spec.name,
                 "description": spec.description,
@@ -132,7 +136,8 @@ pub fn to_openai(tools: &[ToolSpec]) -> Vec<Value> {
     tools
         .iter()
         .map(|spec| spec.render(Detail::Brief))
-        .map(|spec| {
+        .map(|mut spec| {
+            slim_params(&mut spec.params);
             json!({
                 "type": "function",
                 "function": {

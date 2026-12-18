@@ -1,6 +1,7 @@
 {
   "name": "txt_read",
   "title": "读文字文件的一段",
+  "summary": "按行、章节、纸书页码或字幕条取原文",
   "description": "读文字文件（txt、Markdown、EPUB、字幕、RTF、.log、代码）的一段，带位置标记；按行号、章节、纸书页码或字幕条读，没读完照 next 接着读。",
   "params": {
     "type": "object",

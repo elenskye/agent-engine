@@ -140,6 +140,43 @@ pub(crate) fn render(schema: &mut Value, detail: crate::tool::Detail) {
     }
 }
 
+/// 只给模型的 Schema 去掉冗余；校验仍用原清单。
+pub fn slim(params: &mut Value) {
+    fn walk(schema: &mut Value, seen: &mut BTreeSet<(String, String)>) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        if object.get("default").is_some_and(|value| {
+            value.as_array().is_some_and(Vec::is_empty) || value.as_str() == Some("")
+        }) {
+            object.remove("default");
+        }
+        for key in ["maximum", "maxItems"] {
+            if object
+                .get(key)
+                .and_then(Value::as_f64)
+                .is_some_and(|value| value >= 16384.0)
+            {
+                object.remove(key);
+            }
+        }
+        if let Some(Value::Object(properties)) = object.get_mut("properties") {
+            for (name, child) in properties {
+                if let Some(description) = child["description"].as_str()
+                    && !seen.insert((name.clone(), description.to_owned()))
+                {
+                    child.as_object_mut().unwrap().remove("description");
+                }
+                walk(child, seen);
+            }
+        }
+        if let Some(items) = object.get_mut("items") {
+            walk(items, seen);
+        }
+    }
+    walk(params, &mut BTreeSet::new());
+}
+
 // schema 已由 check 校验，validate 只检查传入数据。
 pub(crate) fn validate(
     schema: &Value,
@@ -367,5 +404,69 @@ mod tests {
             "n 不是允许的值，只能是 1、2、3、4、5、6、7、8、9、10、11、12 等 14 个"
         );
         assert!(validate(&schema, &mut json!(3), "n", false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod slim_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn slim_defaults_limits_and_repeated_descriptions() {
+        let mut schema = json!({
+            "type":"object",
+            "properties":{
+                "a":{"type":"array","default":[],"maxItems":16384,"items":{
+                    "type":"object","properties":{
+                        "same":{"type":"string","description":"重复","default":""},
+                        "other":{"type":"string","description":"重复"}
+                    }
+                }},
+                "b":{"type":"object","properties":{
+                    "same":{"type":"string","description":"重复","default":"保留"},
+                    "different":{"type":"integer","minimum":16384,"maximum":16385,"default":16384}
+                }},
+                "c":{"type":"object","properties":{
+                    "same":{"type":"string","description":"另一句"}
+                }},
+                "d":{"type":"object","properties":{
+                    "same":{"type":"string","description":"另一句"}
+                }},
+                "e":{"type":"array","maxItems":16383,"default":[1],"items":{"type":"integer","maximum":16383}},
+                "f":{"type":"boolean","default":false},
+                "g":{"type":"null","default":null}
+            }
+        });
+        check(&schema, "params").unwrap();
+        slim(&mut schema);
+        let props = &schema["properties"];
+        assert!(props["a"].get("default").is_none());
+        assert!(props["a"].get("maxItems").is_none());
+        let first = &props["a"]["items"]["properties"];
+        assert!(first["same"].get("default").is_none());
+        assert_eq!(first["same"]["description"], "重复");
+        assert_eq!(first["other"]["description"], "重复");
+        let second = &props["b"]["properties"];
+        assert!(second["same"].get("description").is_none());
+        assert_eq!(second["same"]["default"], "保留");
+        assert!(second["different"].get("maximum").is_none());
+        assert_eq!(second["different"]["minimum"], 16384);
+        assert_eq!(second["different"]["default"], 16384);
+        assert_eq!(props["c"]["properties"]["same"]["description"], "另一句");
+        assert!(
+            props["d"]["properties"]["same"]
+                .get("description")
+                .is_none()
+        );
+        assert_eq!(props["e"]["maxItems"], 16383);
+        assert_eq!(props["e"]["items"]["maximum"], 16383);
+        assert_eq!(props["e"]["default"], json!([1]));
+        assert_eq!(props["f"]["default"], false);
+        assert_eq!(props["g"].get("default"), Some(&Value::Null));
+        check(&schema, "params").unwrap();
+        let once = schema.clone();
+        slim(&mut schema);
+        assert_eq!(schema, once);
     }
 }

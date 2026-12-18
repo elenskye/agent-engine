@@ -1,6 +1,7 @@
 {
   "name": "txt_outline",
   "title": "看文字文件的目录",
+  "summary": "列标题、书籍目录或小说章回及所在位置",
   "description": "列出 Markdown 的标题、EPUB 的目录或纯文本小说认出来的章回，带目录序号和行号（EPUB 是页码）；之后用 txt_read 的 section 按节读。",
   "params": {
     "type": "object",

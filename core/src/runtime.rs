@@ -84,6 +84,7 @@ pub struct RemoteSpec {
 const KNOWN_FIELDS: &[&str] = &[
     "name",
     "title",
+    "summary",
     "description",
     "details",
     "params",

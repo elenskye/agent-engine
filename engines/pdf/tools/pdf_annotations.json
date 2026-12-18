@@ -1,6 +1,7 @@
 {
   "name": "pdf_annotations",
   "title": "列出 PDF 页内标注",
+  "summary": "列出高亮、便签、绘图等标注及位置",
   "description": "列出物理页上的高亮、便签、绘图等标注，供定位或编辑。表单控件用 pdf_fields 查看。",
   "params": {
     "type": "object",

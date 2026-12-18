@@ -1,6 +1,7 @@
 {
   "name": "pdf_edit",
   "title": "编辑 PDF",
+  "summary": "批量改页面、标注、目录、表单、元数据和对象",
   "description": "用改动单批量调整页面、标注、目录、表单和元数据，或移动、删除对象。需要永久涂黑时调用 pdf_redact。",
   "params": {
     "type": "object",

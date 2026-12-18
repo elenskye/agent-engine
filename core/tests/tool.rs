@@ -333,3 +333,81 @@ fn rates_validate_and_survive_manifest_rendering() {
         );
     }
 }
+
+#[test]
+fn summary_is_optional_and_renders_as_one_line() {
+    use engine_core::tool::{Detail, MAX_SUMMARY, estimate, index};
+    let mut specs = specs();
+    assert!(
+        serde_json::to_value(&specs[0])
+            .unwrap()
+            .get("summary")
+            .is_none()
+    );
+    let title = specs[1].title.clone();
+    specs[0].summary = Some("回显文字".into());
+    for detail in [Detail::Brief, Detail::Full] {
+        assert_eq!(specs[0].render(detail).summary, specs[0].summary);
+    }
+    assert_eq!(
+        index([&specs[1], &specs[0]]),
+        format!("demo_read：{title}\ndemo_echo：回显文字")
+    );
+    assert_eq!(index([]), "");
+    assert_eq!(estimate(""), 0);
+    assert_eq!(estimate("abc中文d"), 4);
+    assert_eq!(estimate("abc"), 1);
+    assert_eq!(estimate("😀"), 1);
+    for summary in [
+        "".into(),
+        " ".into(),
+        "甲\n乙".into(),
+        "甲\r乙".into(),
+        "字".repeat(MAX_SUMMARY + 1),
+    ] {
+        specs[0].summary = Some(summary);
+        assert!(
+            check_all(&specs[..1], &["demo_echo"])
+                .unwrap_err()
+                .to_string()
+                .contains("summary")
+        );
+    }
+    specs[0].summary = Some("字".repeat(MAX_SUMMARY));
+    check_all(&specs[..1], &["demo_echo"]).unwrap();
+}
+
+#[test]
+fn model_exports_slim_brief_and_already_rendered_full_schema() {
+    use engine_core::{
+        overrides::slim_params,
+        tool::{Detail, definition_estimate, estimate},
+    };
+    let mut spec = specs().remove(0);
+    spec.params["properties"]["extra"] = json!({"type":"string", "default":""});
+    spec.params["properties"]["n"] = json!({"type":"integer","maximum":16384,"default":3});
+    spec.details = Some("长说明".into());
+    let original = spec.clone();
+    for detail in [Detail::Brief, Detail::Full] {
+        let rendered = spec.render(detail);
+        assert_eq!(rendered.params["properties"]["extra"]["default"], "");
+        let mut expected = rendered.clone();
+        slim_params(&mut expected.params);
+        let openai = to_openai(std::slice::from_ref(&rendered));
+        let anthropic = to_anthropic(std::slice::from_ref(&rendered));
+        assert_eq!(openai[0]["function"]["parameters"], expected.params);
+        assert_eq!(anthropic[0]["input_schema"], expected.params);
+        assert_eq!(openai[0]["function"]["description"], rendered.description);
+        assert_eq!(anthropic[0]["description"], rendered.description);
+        assert!(
+            expected.params["properties"]["extra"]
+                .get("default")
+                .is_none()
+        );
+        assert_eq!(
+            definition_estimate(&expected),
+            estimate(&openai[0]["function"].to_string())
+        );
+    }
+    assert_eq!(spec, original);
+}

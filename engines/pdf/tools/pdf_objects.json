@@ -1,6 +1,7 @@
 {
   "name": "pdf_objects",
   "title": "列出 PDF 页面对象（需 PDFium）",
+  "summary": "列出页面文字、图片、路径对象及编辑编号",
   "description": "列出指定物理页上的文字、图片、路径等对象，返回编辑会用到的对象编号。",
   "details": "修改后的 PDF 要重新列编号。需要启用 PDFium。",
   "params": {

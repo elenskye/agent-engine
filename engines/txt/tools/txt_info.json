@@ -1,6 +1,7 @@
 {
   "name": "txt_info",
   "title": "看文字文件的概况",
+  "summary": "查看格式、编码、行字数、书籍和字幕概况",
   "description": "看文字文件的概况：格式、编码、换行、大小、行数、字数，以及书名作者、Markdown 的标签和链接、EPUB 的纸书页码、字幕条数。读之前先用它看范围。",
   "params": {
     "type": "object",

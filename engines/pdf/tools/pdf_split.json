@@ -1,6 +1,7 @@
 {
   "name": "pdf_split",
   "title": "提取 PDF 页面",
+  "summary": "按指定顺序抽取页面生成新文件",
   "description": "按给定顺序复制物理页到新 PDF，允许重复。",
   "details": "任意一页越界时报告错误并停止。",
   "params": {

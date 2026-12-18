@@ -1,6 +1,7 @@
 {
   "name": "pdf_ocr",
   "title": "本机识别 PDF 页面",
+  "summary": "借本机 Vision 识别扫描页印刷文字",
   "description": "指定物理页用 Vision 识别印刷文字，适合扫描图。公式、表格结构需要 Mathpix 时，先取得用户同意。",
   "params": {
     "type": "object",

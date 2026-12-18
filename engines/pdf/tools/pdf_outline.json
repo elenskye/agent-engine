@@ -1,6 +1,7 @@
 {
   "name": "pdf_outline",
   "title": "读取 PDF 目录",
+  "summary": "读内嵌书签，确定章节对应物理页",
   "description": "读 PDF 内嵌书签。按原目录顺序返回，帮助判断章节落在哪一页。无内嵌目录时，可用 pdf_find 找章节标题。",
   "params": {
     "type": "object",

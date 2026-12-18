@@ -260,6 +260,9 @@ fn switches_hide_tools_and_app_overrides_cannot_enable_them() {
         assert!(!list.contains("txt_info"));
         let manifest = json_output(dir, &["tools"], context.clone(), 0);
         assert!(!tool_is_listed(&manifest, "txt_info"));
+        let (code, index) = engine(dir, &["tools", "--index"], context.clone());
+        assert_eq!(code, 0);
+        assert!(!index.contains("txt_info："));
         for args in [
             &["describe", "txt_info"][..],
             &["call", "txt_info", "{}"][..],

@@ -1,6 +1,7 @@
 {
   "name": "web_paper",
   "title": "取论文信息",
+  "summary": "按 DOI、PMID 等标识取论文元数据和摘要",
   "description": "按 DOI、OpenAlex 编号或 PMID 取一篇或几篇论文的信息：标题、作者机构、年、刊卷期页、摘要、被引数、开放获取链接；取一篇免费（OpenAlex）。",
   "details": "ids 写 DOI（10.… 或 https://doi.org/…）、OpenAlex 编号（W…）或 pmid:…，最多 50 个。单篇免费；批量按类别查，每发一组列表请求约 $0.0001，含逗号或竖线的 DOI 单查，免费。摘要是 OpenAlex 从出版方拿的，有的没有。有缓存 PDF 时 has_pdf 为真，用 web_paper_pdf 取；没有时 oa_url 是开放获取的网址，用 web_fetch 读。要找引用关系用 web_citations。",
   "params": {

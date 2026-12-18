@@ -1,6 +1,7 @@
 {
   "name": "web_papers",
   "title": "搜论文",
+  "summary": "按关键词和年份等条件检索学术论文",
   "description": "在 OpenAlex（约 3 亿篇）里按关键词搜论文，可限年份、开放获取、类型，按相关度、被引数或时间排；一页约 $0.001。",
   "details": "query 在标题、摘要和全文里找（最多 500 字）；year_from、year_to 限年份；open_access 只要能免费读的；type 限文章、综述、书、学位论文等；sort 默认 relevance，cited 按被引数，newest 按时间。每页最多 50 条，page 翻页。已知编号时用 web_paper 直接取，要它引了谁、谁引了它用 web_citations。搜不到就换英文关键词、少几个词。",
   "params": {

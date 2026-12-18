@@ -2,6 +2,15 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
+## 1.5.2（2026-12-18）
+
+工具清单新增可选 `summary`，67 件各有一句目录说明；新增 `tool::index`、`engine tools --index`、`tool::estimate` 和 `tool::definition_estimate`，供按需加载和预算估算。导出给模型时用 `overrides::slim_params` 机械压缩 Schema，清单及参数校验照旧。CLI 自检单件定义预算、豁免名单、目录预算和全量压缩前后的体积。
+
+### App 升级要改什么
+
+1. 钉 `tag = "v1.5.2"`、重装 `engine`。
+2. 自行导出 Schema 的 Pith `for_model`、MCP 调用 `overrides::slim_params`；使用 `to_openai`、`to_anthropic` 的自动变短。更新工具快照。
+
 ## 1.5.1（2026-12-17）
 
 修一处：读回、对比的结果文字里，长段落的改动只给开头几十个字，改在段尾时看不出改了什么。

@@ -1,6 +1,7 @@
 {
   "name": "pdf_assemble",
   "title": "拼装多份 PDF",
+  "summary": "按顺序拼接多份文件的全部页面及目录链接",
   "description": "按给定顺序拼接各份未加密 PDF 的全部页面，可同时指定输出链接、目录和部分元数据。只挑来源中的部分页或改旋转时用 pdf_edit。",
   "params": {
     "type": "object",

@@ -1,6 +1,7 @@
 {
   "name": "txt_find",
   "title": "在文字文件里找字",
+  "summary": "按词句或正则定位文字、章节和字幕上下文",
   "description": "在文字文件（txt、Markdown、EPUB、字幕、RTF）里找一个词、一句话或正则，交回每处的位置和前后文；简繁、全半角、断行都对得上。",
   "params": {
     "type": "object",

@@ -1,6 +1,7 @@
 {
   "name": "pdf_redact",
   "title": "永久涂黑 PDF（需 PDFium）",
+  "summary": "永久涂黑，删掉底下的内容",
   "description": "把框内的内容从输出 PDF 中永久移除，并覆盖为黑色。调用前向用户说明物理页和区域。只要外观盖住时，用 pdf_edit 添加标注。",
   "params": {
     "type": "object",

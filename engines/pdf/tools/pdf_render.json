@@ -1,6 +1,7 @@
 {
   "name": "pdf_render",
   "title": "渲染 PDF 页图",
+  "summary": "按原方向将指定页面画成 PNG 或 JPEG",
   "description": "把指定物理页按原方向画成白底 PNG 或 JPEG。图取阅读器显示的 CropBox，含页面旋转。",
   "params": {
     "type": "object",

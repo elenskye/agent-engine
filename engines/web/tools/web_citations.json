@@ -1,6 +1,7 @@
 {
   "name": "web_citations",
   "title": "查引用关系",
+  "summary": "查论文的参考文献或引用它的其他论文",
   "description": "查一篇论文引了哪些（references）或被哪些引了（cited_by），交回每篇的标题、年、刊、被引数和 DOI；一页约 $0.0001（OpenAlex）。",
   "details": "id 写 DOI、OpenAlex 编号或 pmid:…；direction 默认 cited_by。sort 默认 cited（按被引数排），newest 按发表日期排；每页最多 100 条，page 翻页。OpenAlex 的被引数含预印本和撤稿，比列出来的多几篇是正常的。",
   "params": {

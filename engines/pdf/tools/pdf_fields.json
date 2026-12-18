@@ -1,6 +1,7 @@
 {
   "name": "pdf_fields",
   "title": "读取 PDF 表单字段",
+  "summary": "检查表单字段、当前值、选项和控件位置",
   "description": "读取 AcroForm 的逻辑字段、当前值、选项、只读状态和控件位置。填写请用 pdf_edit。",
   "params": {
     "type": "object",
