@@ -174,7 +174,7 @@ pub fn report() -> Vec<u8> {
     d.slide(5, &(title("潮位与含水率") + &chart1), "", OVR, "");
     let chart2 = chart(&mut d.pkg, "ppt/slides/slide6.xml", 2, true);
     d.slide(5, &(title("颗粒组成") + &chart2), "", OVR, "");
-    d.pkg.binary("ppt/media/tidal.png", "image/png", png());
+    d.pkg.binary("ppt/media/tidal.png", "image/png", tide());
     d.pkg.rel(
         "ppt/slides/slide7.xml",
         "image",

@@ -7,7 +7,8 @@
 ### 演示文稿（engine-ppt，新引擎）
 
 - 新增 `ppt_read`、`ppt_find`，读取 OOXML 演示文稿的页面、元素、表格、图表缓存、图片、备注和批注，支持分页续取和统一全文查找。位置、字号、字体、颜色、填充、背景按 PowerPoint 的规则逐层求值。
-- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；独立的结构核对 `verify::package`；命令行工具 67 → 69。
+- 新增 `ppt_template_info`（模板的版式、占位符、主题色、字体、每个版式什么时候用）、`ppt_create`（照模板新建整份：占位符里的字、表格、图片、形状、连接线、备注；写完独立核对、读回来比、体检）。不写模板用自带的默认模板（十二个版式，深蓝）。图片收 PNG、JPEG、GIF，不收 SVG。
+- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；`template::{builtin, info}`、`edit::create`、`check::check`；独立的结构核对 `verify::package`；命令行工具 67 → 71。Pomelo 默认关 `ppt_template_info`、`ppt_create`。
 
 ### core
 

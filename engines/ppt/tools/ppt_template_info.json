@@ -1,0 +1,287 @@
+{
+  "name": "ppt_template_info",
+  "title": "看模板有什么版式",
+  "summary": "看 PPT 模板的版式、占位符、配色字体和用途说明",
+  "description": "看一份模板（.pptx、.potx）有哪些版式、每个版式的占位符叫什么、大约放多少字、什么时候用，以及主题色和字体。照模板生成（ppt_create）之前先看。",
+  "details": "版式按名字用；几套母版里重名时用 ref（「M2/L3」）。占位符也按名字用，同一个版式里重名时用 #idx（「#13」）。大约放多少字是按占位符大小、字号、行距估的，照中文算，英文约两倍。用途来自示例页的备注（一行「用途：…」），模板没有示例页就没有。没人用的版式也列。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "模板的路径；不写看自带的默认模板"
+      },
+      "layout": {
+        "type": "string",
+        "description": "只看这个版式，给每个占位符的位置和字号"
+      }
+    }
+  },
+  "result": "先给页面比例、主题色（颜色参数能用的名字和颜色）、标题和正文的字体、要注意的；再一个版式一节：名字、示例在第几页、用途（示例页备注里写的，没有就标「没写」）、占位符的名字、种类、大约放多少字。重名、没名字的给引用。写了 layout 的，另给每个占位符的位置和字号、页脚页码的 #idx。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "size": {
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        },
+        "description": "页的宽、高，EMU"
+      },
+      "theme": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "colors": {
+            "type": "object",
+            "description": "颜色参数能用的名字（text1、bg1、accent1……）到 #RRGGBB"
+          },
+          "title_font": {
+            "type": "object",
+            "properties": {
+              "latin": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "空的是没写，用 PowerPoint 的默认"
+                  },
+                  "replaced": {
+                    "type": "string",
+                    "description": "PowerPoint 不认得时会换成的；认得的没有这一项"
+                  }
+                }
+              },
+              "ea": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "空的是没写，用 PowerPoint 的默认"
+                  },
+                  "replaced": {
+                    "type": "string",
+                    "description": "PowerPoint 不认得时会换成的；认得的没有这一项"
+                  }
+                }
+              }
+            },
+            "description": "标题的西文、中文字体"
+          },
+          "body_font": {
+            "type": "object",
+            "properties": {
+              "latin": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "空的是没写，用 PowerPoint 的默认"
+                  },
+                  "replaced": {
+                    "type": "string",
+                    "description": "PowerPoint 不认得时会换成的；认得的没有这一项"
+                  }
+                }
+              },
+              "ea": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "空的是没写，用 PowerPoint 的默认"
+                  },
+                  "replaced": {
+                    "type": "string",
+                    "description": "PowerPoint 不认得时会换成的；认得的没有这一项"
+                  }
+                }
+              }
+            },
+            "description": "正文的"
+          }
+        },
+        "description": "第一套母版的主题"
+      },
+      "layouts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string",
+              "description": "M1/L3"
+            },
+            "key": {
+              "type": "string",
+              "description": "写进参数的：名字，或重名时的引用"
+            },
+            "purpose": {
+              "type": "string",
+              "description": "用途；没写的没有这一项"
+            },
+            "sample_page": {
+              "type": "integer",
+              "description": "第一个用它的页；没人用的没有这一项"
+            },
+            "slots": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "ref": {
+                    "type": "string",
+                    "description": "#13"
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "写进参数的"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "description": "标题、副标题、文字、内容、图片、图表、表格……"
+                  },
+                  "box": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "description": "左、上、宽、高，页面的百分比；没写位置的没有这一项"
+                  },
+                  "font_size": {
+                    "type": "number",
+                    "description": "第一级的字号，磅"
+                  },
+                  "about_chars": {
+                    "type": "integer",
+                    "description": "大约放多少个中文字；图片、图表、表格没有这一项"
+                  }
+                },
+                "required": [
+                  "name",
+                  "ref",
+                  "key",
+                  "kind",
+                  "font_size"
+                ]
+              },
+              "description": "占位符；页脚、页码、日期不列"
+            }
+          },
+          "required": [
+            "name",
+            "ref",
+            "key",
+            "slots"
+          ]
+        },
+        "description": "照母版、版式的先后；写了 layout 的只有那一个"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "字体会换成什么、模板能不能用来生成、别的母版哪里不一样"
+      }
+    },
+    "required": [
+      "size",
+      "theme",
+      "layouts",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_pptx",
+      "message": "这不是能读的演示文稿。",
+      "hint": "认 .pptx、.pptm、.potx、.ppsx；别的文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 PowerPoint 里打开、让它修复后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份文稿加了打开密码。",
+      "hint": "请用户去掉密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "no_layout",
+      "message": "模板里没有这个版式。",
+      "hint": "照错误里列出的版式名重写；重名的写「M2/L3」这样的引用。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {},
+      "expect": {
+        "contains": "标题和内容",
+        "data": {
+          "warnings": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/masters.pptx"
+      },
+      "expect": {
+        "contains": "M2/L3"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/template.potx"
+      },
+      "expect": {
+        "contains": "4:3"
+      }
+    },
+    {
+      "args": {
+        "layout": "图表"
+      },
+      "expect": {
+        "contains": "来源"
+      }
+    },
+    {
+      "args": {
+        "layout": "没有的"
+      },
+      "expect": {
+        "error": "no_layout"
+      }
+    }
+  ]
+}

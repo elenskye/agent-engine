@@ -1,6 +1,10 @@
 #![cfg(feature = "samples")]
 
-use engine_core::{Cancel, call::LocalHost, tool::check_all};
+use engine_core::{
+    Cancel,
+    call::LocalHost,
+    tool::{Detail, check_all, definition_estimate},
+};
 use engine_ppt::tools;
 use serde_json::json;
 
@@ -12,9 +16,14 @@ fn manifest_and_examples() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
     let toolkit = tools::toolkit();
-    check_all(toolkit.manifest(), &["ppt_read", "ppt_find"]).unwrap();
-    for spec in toolkit.manifest() {
-        assert!(engine_core::tool::definition_estimate(spec) <= 1000);
+    check_all(
+        toolkit.manifest(),
+        &["ppt_read", "ppt_find", "ppt_template_info", "ppt_create"],
+    )
+    .unwrap();
+    for spec in toolkit.manifest_for(Detail::Brief) {
+        let tokens = definition_estimate(&spec);
+        assert!(tokens <= 1000, "{} {tokens}", spec.name);
     }
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();
@@ -70,4 +79,96 @@ fn manifest_and_examples() {
         }
     }
     assert_eq!(stitched, complete);
+}
+
+#[test]
+fn create_hands_back_a_file() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (template, png, svg) = (
+        dir.join("create.pptx"),
+        dir.join("create.png"),
+        dir.join("create.svg"),
+    );
+    std::fs::write(&template, engine_ppt::samples::report()).unwrap();
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    bytes.extend([0, 0, 0, 40, 0, 0, 0, 30, 8, 2, 0, 0, 0]);
+    std::fs::write(&png, bytes).unwrap();
+    std::fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    let toolkit = tools::toolkit();
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let mut args = json!({
+        "name": "夹/稿子",
+        "template": template,
+        "pages": [{
+            "layout": "标题和内容",
+            "fill": [{"slot": "标题", "text": "题"}],
+            "objects": [{"name": "照片", "area": "内容", "picture": {"src": png, "alt": "现场"}}],
+            "notes": "讲稿"
+        }, {"layout": "仅标题"}]
+    });
+    let made = toolkit
+        .call("ppt_create", &args, &host.ctx(&cancel))
+        .unwrap();
+    assert_eq!(made.attachments.len(), 1);
+    assert_eq!(made.attachments[0].filename, "稿子.pptx");
+    assert!(
+        made.text
+            .contains("- 第 1 页，标题和内容：标题（题）；照片（图片）；备注"),
+        "{}",
+        made.text
+    );
+    assert!(made.text.contains("- 第 2 页，仅标题：没放东西\n提醒："));
+    assert_eq!(made.data["items"][1]["after"], "图片");
+    assert_eq!(made.data["items"][1]["index"], 0);
+
+    args["check_only"] = json!(true);
+    let preview = toolkit
+        .call("ppt_create", &args, &host.ctx(&cancel))
+        .unwrap();
+    assert!(preview.attachments.is_empty());
+    assert_eq!(preview.data["check_only"], true);
+    assert_eq!(preview.data["items"], made.data["items"]);
+
+    for (src, says) in [(svg, "SVG"), (dir.join("没有.png"), "「没有.png」读不了")] {
+        args["pages"][0]["objects"][0]["picture"]["src"] = json!(src);
+        let e = toolkit
+            .call("ppt_create", &args, &host.ctx(&cancel))
+            .unwrap_err();
+        assert_eq!(e.kind, "bad_image");
+        assert!(e.message.contains(says), "{}", e.message);
+        assert!(!e.hint.is_empty());
+    }
+    args["pages"][0]["layout"] = json!("没有");
+    let e = toolkit
+        .call("ppt_create", &args, &host.ctx(&cancel))
+        .unwrap_err();
+    assert!(
+        e.kind == "no_layout" && e.message.contains("封面"),
+        "{}",
+        e.message
+    );
+}
+
+/// 两件工具里「一个对象」的写法只有一份：改了一边忘了另一边，模型学到的就不一样。
+#[test]
+fn objects_are_written_the_same_way() {
+    let load = |path: &str, at: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        let spec: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut object = spec["params"].pointer(at).unwrap().clone();
+        object.as_object_mut().unwrap().remove("description");
+        object
+    };
+    assert_eq!(
+        load(
+            "tools/ppt_create.json",
+            "/properties/pages/items/properties/objects/items"
+        ),
+        load(
+            "docs/drafts/ppt_object.json",
+            "/properties/edits/items/properties/object"
+        )
+    );
 }

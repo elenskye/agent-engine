@@ -67,7 +67,7 @@
                       "type": "integer"
                     },
                     "description": "[几列, 几行, 第几列, 第几行, 占几列, 占几行]",
-                    "details": "正文区从版式算：标题占位符以下、页脚占位符以上，左右跟正文占位符对齐。格子之间的缝是页宽的 1.5%。最后两个数能一起省掉，各占 1。"
+                    "details": "正文区从版式算：标题占位符以下、页脚占位符以上，不出母版正文的上下，左右跟正文占位符对齐。格子之间的缝是页宽的 2.5%。最后两个数能一起省掉，各占 1。"
                   },
                   "box": {
                     "type": "array",
@@ -188,7 +188,7 @@
                     "properties": {
                       "src": {
                         "type": "string",
-                        "details": "图片的路径，.png、.jpg、.gif、.svg；新建必填。"
+                        "details": "图片的路径，.png、.jpg、.gif；新建必填。"
                       },
                       "alt": {
                         "type": "string",
@@ -239,6 +239,10 @@
   "result_schema": {
     "type": "object",
     "properties": {
+      "name": {
+        "type": "string",
+        "description": "交回的文件名"
+      },
       "pages_total": {
         "type": "integer"
       },
@@ -289,6 +293,9 @@
             "id": {
               "type": "string"
             },
+            "name": {
+              "type": "string"
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -313,11 +320,16 @@
           "type": "string"
         }
       },
-      "fingerprint": {
-        "type": "string"
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "check_only": {
+        "type": "boolean"
       }
     },
     "required": [
+      "name",
       "pages_total",
       "items",
       "checks"
@@ -349,6 +361,12 @@
       "retry": true
     },
     {
+      "kind": "verify_failed",
+      "message": "写出的文件核对不过，没有交出文件。",
+      "hint": "告诉用户这次没能生成文件；可以换个写法再试。",
+      "retry": false
+    },
+    {
       "kind": "damaged",
       "message": "文件坏了，读不出来。",
       "hint": "告诉用户文件坏了，请在 PowerPoint 里打开、让它修复后另存一份。",
@@ -370,7 +388,7 @@
     {
       "args": {
         "name": "碳汇.pptx",
-        "template": "samples/out/academic.pptx",
+        "template": "samples/out/report.pptx",
         "pages": [
           {
             "layout": "封面",
@@ -382,11 +400,15 @@
             ]
           },
           {
-            "layout": "图表",
+            "layout": "标题和内容",
             "fill": [
               {
                 "slot": "标题",
                 "text": "高潮位的有机碳最低"
+              },
+              {
+                "slot": "内容",
+                "text": "低潮位最高\n  **两倍**于高潮位"
               }
             ],
             "notes": "先讲趋势，再讲误差。"
@@ -397,6 +419,31 @@
         "contains": "2 页",
         "data": {
           "pages_total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "name": "英文模板",
+        "template": "samples/out/template.potx",
+        "pages": [
+          {
+            "layout": "仅标题",
+            "fill": [
+              {
+                "slot": "标题",
+                "text": "Sampling"
+              }
+            ]
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "1 页",
+        "data": {
+          "pages_total": 1,
+          "check_only": true
         }
       }
     },

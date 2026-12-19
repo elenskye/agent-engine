@@ -8,7 +8,7 @@ use std::{
     io::{Cursor, Read},
     sync::Arc,
 };
-use zip::{ZipArchive, result::ZipError};
+use zip::{ZipArchive, read::ZipFile, result::ZipError};
 
 #[derive(Debug)]
 pub(crate) struct Package {
@@ -75,12 +75,19 @@ impl Package {
         }
         name
     }
-    fn read(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
+    /// 包里实际的条目名：不分大小写，也认百分号转义。
+    pub fn actual(&self, name: &str) -> Option<String> {
+        let index = |name: &str| self.names.get(&name.to_ascii_lowercase()).copied();
+        let index = index(name).or_else(|| index(&unescape(name)?))?;
+        Some(self.zip.name_for_index(index)?.ok()?.into())
+    }
+    /// 压缩着的条目，给原样拷用。
+    pub fn raw(&mut self, name: &str) -> Result<ZipFile<'_, Cursor<Arc<[u8]>>>> {
         let index = *self
             .names
             .get(&name.to_ascii_lowercase())
             .ok_or_else(|| Error::Damaged("缺少部件".into()))?;
-        let file = self.zip.by_index(index).map_err(zip_error)?;
+        let file = self.zip.by_index_raw(index).map_err(zip_error)?;
         if file.encrypted() {
             return Err(Error::Locked);
         }
@@ -90,6 +97,16 @@ impl Package {
         ) {
             return Err(Error::UnsupportedCompression);
         }
+        Ok(file)
+    }
+    /// 一个 XML 部件原来的字节。
+    pub fn part(&mut self, name: &str) -> Result<Vec<u8>> {
+        self.read(name, self.limits.part)
+    }
+    fn read(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
+        self.raw(name)?;
+        let index = self.names[&name.to_ascii_lowercase()];
+        let file = self.zip.by_index(index).map_err(zip_error)?;
         if file.size() > limit {
             return Err(Error::TooLarge);
         }
@@ -122,10 +139,7 @@ impl Package {
         Ok(())
     }
     pub fn rels(&mut self, owner: &str) -> Result<Vec<Rel>> {
-        let part = match owner.rsplit_once('/') {
-            Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
-            None => format!("_rels/{owner}.rels"),
-        };
+        let part = rels_part(owner);
         if !self.has(&part) {
             return Ok(vec![]);
         }
@@ -150,6 +164,13 @@ impl Package {
                 })
             })
             .collect())
+    }
+}
+/// 部件的关系写在哪个部件里；空串是整个包的。
+pub(crate) fn rels_part(owner: &str) -> String {
+    match owner.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
+        None => format!("_rels/{owner}.rels"),
     }
 }
 /// 解开百分号转义；写法不对、不是 UTF-8 的照原样。

@@ -1,6 +1,6 @@
 # ROADMAP
 
-现在：**发着的是 1.5.2**（2026-12-18，tag `v1.5.2`：工具规范、目录行、导出给模型时的 Schema 压缩；两家 App 同一轮改成按需加载）。**在做 1.6.0：PPT 引擎**，第 1、2 期做完，等站主说第 3 期。
+现在：**发着的是 1.5.2**（2026-12-18，tag `v1.5.2`：工具规范、目录行、导出给模型时的 Schema 压缩；两家 App 同一轮改成按需加载）。**在做 1.6.0：PPT 引擎**，第 1–3 期做完，等站主说第 4 期。
 
 ## 在做：1.6.0 PPT 引擎
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | 1 | **做完**：设计稿（支持边界、指纹初版）、九份工具清单草案、借真 PowerPoint 的实测；顺手修了 Word、Excel 借软件时去取外链图的口子 |
 | 2 | **做完**：底座和读：包和 XML、语义模型、`ppt_read`、`ppt_find`、独立核对、生成样本 |
-| 3 | 模板和生成：`ppt_template_info`、内置默认母版、`ppt_create`、体检 |
+| 3 | **做完**：模板和生成：`ppt_template_info`、内置默认母版、`ppt_create`、体检 |
 | 4 | 页、文字、对象的编辑：`ppt_edit`、`ppt_object` |
 | 5 | 原生图表 `ppt_chart`：Excel 的公开图表接口、内嵌工作簿 |
 | 6 | 页图和老格式：`ppt_pages`、.ppt 和 Keynote 借本机软件读 |
@@ -22,6 +22,7 @@
 - **柚子接上全部引擎工具**（1.5.0 之后，站主 2026-12-13 定）：1.3.0 起给不给只看开关，柚子代码里不再挡；还接不了的改文件工具（PDF、`txt_edit`、Word 不出卡片流的几个）开了也只回模型一句「还接不了」，到时候 Pomelo 一起接、一起改。
 - **重排 `excel_chart`**：1.6.0 发版后照 `ppt_chart` 那套写法重排（一份图表结构、`axes` 写成列表、整图和单系列的数据标签一种写法、「改数据」和「整张换」分开）；是改已有接口，两家 App 同一轮改。理由在 `engines/ppt/docs/decisions.md`。
 - **新引擎**：图片（`docs/plans/image.md`）。
+- **PPT、Word 收 SVG**：等做 engine-image 时补：SVG 要配一张光栅图给老版本看，栅格化归图片引擎；现在请调用方先转 PNG。
 - **三家的 OPC 层并进 `core`**：Word、Excel、PPT 各有一套包读写和关系处理；PPT 那套写的时候不带专属类型，等它稳了再把三家并成一份。
 - **重工具再瘦**：七件按需工具单件仍超 1000 token（`pdf_edit`、`excel_format`、`excel_chart`、`excel_table`、`excel_edit`、`word_ref`、`word_table`，在 `docs/tool-spec.md` 的豁免名单里）。要再省只能拆工具或重排参数，是改已有接口，站主 2026-12-18 定先不拆。
 - **各家原生的延迟加载**（Anthropic、OpenAI、Gemini 各有一套）：加载时不让缓存重算。两家 App 现在用的是通用的「目录 + 按名加载」，够用以后再看。
@@ -45,6 +46,7 @@
 要站主亲自看、亲自做的，不挡开发：
 
 - [ ] 1.6.0 三份内置母版：在 PowerPoint 里打开 `local/ppt/masters/` 下三份，翻一遍版式、换一页版式、打几个字，看样子和字体对不对。
+- [ ] 1.6.0 自带的默认模板：在 PowerPoint 里打开 `engines/ppt/samples/out/default.pptx`，翻一遍十二页、换一页版式、打几个字。
 - [ ] 1.6.0 修复框：随便拿一份坏的 .pptx 在 PowerPoint 里点「修复」，看它说了什么（引擎看不到这个框里的字，第 3 期起用得上）。
 
 - [ ] 1.0.0（12-02 起挂着，做过就删）：在仓库根跑 `./scripts/check.sh`，最后一行是「全部通过」；在本仓库里打开 Claude Code，说「读一下 <某份 PDF 的路径> 第 3 页，再找一下 <一句话> 在哪页」，它用 `engine` 读和找、不写代码，`engine list` 列出全部工具；GitHub 上 `elenskye/agent-engine` 是公开的、首页认出 MIT；Pith「设置 → API 接口 → 其他」里 engine 那行是绿点、写着版本和工具数；Pomelo 里带一份 Word 问柚子，「查了」里有 `word_*`。

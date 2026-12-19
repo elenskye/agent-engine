@@ -1,7 +1,10 @@
 //! engine-ppt：演示文稿引擎。[`Document::open`] 读一份 .pptx（.pptm、.potx、Strict 也读），[`Deck`] 是求值后的
 //! 语义模型。设计见 `docs/design.md`，决定见 `docs/decisions.md`。
 
+mod build;
+pub mod check;
 mod document;
+pub mod edit;
 mod error;
 pub mod find;
 mod mce;
@@ -11,6 +14,8 @@ pub mod read;
 #[cfg(feature = "samples")]
 pub mod samples;
 mod sniff;
+mod sys;
+pub mod template;
 pub mod tools;
 pub mod verify;
 mod xml;

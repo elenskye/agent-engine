@@ -59,8 +59,8 @@ pub(super) fn connector() -> String {
     )
 }
 
-// 小型 RGB PNG：逐行画出潮水和泥沙条带，使用 zlib 的无压缩块。
-pub(super) fn png() -> Vec<u8> {
+// 小型 RGB PNG：逐行画出潮水和泥沙条带。
+pub(super) fn tide() -> Vec<u8> {
     let mut raw = Vec::new();
     for y in 0..32 {
         raw.push(0);
@@ -74,40 +74,7 @@ pub(super) fn png() -> Vec<u8> {
             });
         }
     }
-    let mut zlib = vec![0x78, 0x01, 0x01];
-    let len = raw.len() as u16;
-    zlib.extend(len.to_le_bytes());
-    zlib.extend((!len).to_le_bytes());
-    zlib.extend(&raw);
-    let (mut a, mut b) = (1u32, 0u32);
-    for byte in raw {
-        a = (a + u32::from(byte)) % 65521;
-        b = (b + a) % 65521;
-    }
-    zlib.extend(((b << 16) | a).to_be_bytes());
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut header = Vec::new();
-    header.extend(64u32.to_be_bytes());
-    header.extend(32u32.to_be_bytes());
-    header.extend([8, 2, 0, 0, 0]);
-    for (kind, data) in [
-        (b"IHDR", header.as_slice()),
-        (b"IDAT", zlib.as_slice()),
-        (b"IEND", &[][..]),
-    ] {
-        out.extend((data.len() as u32).to_be_bytes());
-        out.extend(kind);
-        out.extend(data);
-        let mut crc = !0u32;
-        for byte in kind.iter().chain(data) {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
-            }
-        }
-        out.extend((!crc).to_be_bytes());
-    }
-    out
+    crate::build::png([64, 32], [8, 2], &[], &raw)
 }
 
 pub(super) fn picture(id: u32, rid: &str, rect: Rect) -> String {

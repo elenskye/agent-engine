@@ -1,0 +1,168 @@
+//! 写完再用读的那一套读回来，逐页和要写的比。
+use super::{
+    create::{MediaFile, Page, note_lines},
+    object::{Element, What},
+    text::Line,
+};
+use crate::{
+    Document,
+    model::{self, Joint, Kind, Layer, SpanKind, TextBody},
+};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+/// 不一样的交回一句在哪、什么不一样。
+pub(super) fn compare(
+    made: &Document,
+    pages: &[Page<'_>],
+    media: &BTreeMap<String, MediaFile>,
+) -> Result<(), String> {
+    for (part, file) in media {
+        let bytes = made.media(part).map_err(|e| e.to_string())?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != file.sha {
+            return Err(format!("图片 {part} 读回来不一样"));
+        }
+    }
+    let deck = made.deck();
+    if deck.pages.len() != pages.len() {
+        return Err(format!(
+            "写了 {} 页，读回来 {} 页",
+            pages.len(),
+            deck.pages.len()
+        ));
+    }
+    for (want, got) in pages.iter().zip(&deck.pages) {
+        let at = format!("第 {} 页", got.number);
+        if want.layout != got.layout {
+            return Err(format!("{at}的版式读回来不一样"));
+        }
+        if want.board.elements.len() != got.elements.len() {
+            return Err(format!("{at}的元素个数读回来不一样"));
+        }
+        for (e, m) in want.board.elements.iter().zip(&got.elements) {
+            if let Some(what) = differs(e, m, want) {
+                return Err(format!("{at}「{}」的{what}读回来不一样", e.name));
+            }
+        }
+        let same = match (want.notes, &got.notes) {
+            (None, None) => true,
+            (Some(text), Some(notes)) => same_text(&note_lines(text), &notes.text),
+            _ => false,
+        };
+        if !same {
+            return Err(format!("{at}的备注读回来不一样"));
+        }
+    }
+    Ok(())
+}
+
+fn differs(e: &Element, m: &model::Element, page: &Page<'_>) -> Option<&'static str> {
+    if m.id.0 != [e.id] || m.name != e.name {
+        return Some("编号和名字");
+    }
+    let slot = e.slot.map(|i| &page.canvas.slots[i]);
+    let same = match (slot, &m.slot) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.idx == b.idx && a.kind == b.kind && b.layout_name.is_some(),
+        _ => false,
+    };
+    if !same {
+        return Some("占位符");
+    }
+    if m.frame.as_ref().map(|f| f.value) != Some(e.frame) {
+        return Some("位置");
+    }
+    let text = |lines: &[Line]| m.text.as_ref().is_some_and(|t| same_text(lines, t));
+    match (&e.what, &m.kind) {
+        (What::Text(lines, _), Kind::Shape { .. }) => (!text(lines)).then_some("字"),
+        (What::Number(n), Kind::Shape { .. }) => {
+            let spans = m.text.iter().flat_map(|t| &t.paras).flat_map(|p| &p.spans);
+            let found: Vec<_> = spans.map(|s| (&s.what, &s.text)).collect();
+            (found != [(&SpanKind::Field("slidenum".into()), n)]).then_some("页码")
+        }
+        (
+            What::Shape {
+                lines,
+                text_box: true,
+                ..
+            },
+            Kind::TextBox,
+        ) => (!text(lines)).then_some("字"),
+        (
+            What::Shape {
+                geometry,
+                lines,
+                text_box: false,
+                ..
+            },
+            Kind::Shape { geometry: got },
+        ) => {
+            if got.value != *geometry {
+                Some("形状")
+            } else {
+                (!text(lines)).then_some("字")
+            }
+        }
+        (What::Line { joints, .. }, Kind::Connector { start, end, .. }) => {
+            let joint = |i: usize| {
+                joints.map(|j| Joint {
+                    id: j[i].0,
+                    site: j[i].1,
+                })
+            };
+            ((joint(0), joint(1)) != (*start, *end)).then_some("连线")
+        }
+        (What::Table(grid, _), Kind::Table(t)) => {
+            let heights = t.rows.iter().map(|r| r.height);
+            let cells = || {
+                grid.cells
+                    .iter()
+                    .flatten()
+                    .zip(t.rows.iter().flat_map(|r| &r.cells))
+            };
+            if t.columns != grid.columns
+                || !heights.eq(grid.heights.iter().copied())
+                || t.rows.iter().any(|r| r.cells.len() != grid.columns.len())
+                || cells().any(|(a, b)| {
+                    let covered = a.covered != (false, false);
+                    covered != b.covered
+                        || !covered && a.span != (b.col_span as usize, b.row_span as usize)
+                })
+            {
+                Some("行列")
+            } else {
+                cells()
+                    .any(|(a, b)| !same_text(&a.text, &b.text))
+                    .then_some("格子")
+            }
+        }
+        (
+            What::Picture {
+                part, alt, crop, ..
+            },
+            Kind::Picture(p),
+        ) => {
+            if p.part.as_ref() != Some(part) || p.crop != *crop {
+                Some("图")
+            } else {
+                (m.alt.as_ref() != Some(alt)).then_some("替代文字")
+            }
+        }
+        _ => Some("种类"),
+    }
+}
+
+fn same_text(lines: &[Line], body: &TextBody) -> bool {
+    lines.len() == body.paras.len()
+        && lines.iter().zip(&body.paras).all(|(line, para)| {
+            let bold = para
+                .spans
+                .iter()
+                .filter(|s| s.props.bold.value && s.props.bold.from == Layer::Direct)
+                .map(|s| s.text.as_str());
+            let want = line.runs.iter().filter(|(_, b)| *b);
+            line.level == para.level
+                && line.plain() == para.plain()
+                && want.map(|(s, _)| s.as_str()).collect::<String>() == bold.collect::<String>()
+        })
+}

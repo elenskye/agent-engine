@@ -1,6 +1,8 @@
-//! 给 Agent 的只读工具包。
+//! 给 Agent 的工具包。
+mod create;
 mod find;
 mod read;
+mod template_info;
 
 use crate::{
     Document, Error, Limits, Open,
@@ -14,6 +16,8 @@ use std::sync::OnceLock;
 const MANIFEST: &[&str] = &[
     include_str!("../../tools/ppt_read.json"),
     include_str!("../../tools/ppt_find.json"),
+    include_str!("../../tools/ppt_template_info.json"),
+    include_str!("../../tools/ppt_create.json"),
 ];
 
 const DATA_NOTE: &str =
@@ -36,6 +40,11 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
         [
             ("ppt_read", handler!("ppt_read", read::run)),
             ("ppt_find", handler!("ppt_find", find::run)),
+            (
+                "ppt_template_info",
+                handler!("ppt_template_info", template_info::run),
+            ),
+            ("ppt_create", handler!("ppt_create", create::run)),
         ],
     )
     .expect("清单和实现一一对应")

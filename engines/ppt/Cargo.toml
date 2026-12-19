@@ -1,6 +1,6 @@
 [package]
 name = "engine-ppt"
-description = "演示文稿引擎：读、找 .pptx，求值后的语义模型"
+description = "演示文稿引擎：读、找、照模板新建 .pptx，求值后的语义模型"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -243,7 +243,7 @@ pub fn alternate() -> Vec<u8> {
         "package",
         "../embeddings/waterfall.xlsx",
     );
-    d.pkg.binary("ppt/media/fallback.png", "image/png", png());
+    d.pkg.binary("ppt/media/fallback.png", "image/png", tide());
     d.pkg.rel(slide, "img", "image", "../media/fallback.png");
     d.slide(
         5,

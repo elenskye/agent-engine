@@ -2,7 +2,7 @@
 
 演示文稿引擎：读、找、看模板、照模板生成、改页和文字、改元素和图表、借本机 PowerPoint 出页图、体检、读回站主改过什么。.pptx 可改；.potx 当模板；.pptm、.ppt、.key、Strict Open XML 只读。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-**现在做到**（1.6.0 第 2 期）：底座、语义模型、`ppt_read`、`ppt_find`、独立核对、生成样本。其余还是设计：`docs/design.md`、`docs/decisions.md`、清单草案 `docs/drafts/*.json`，分期见根 `docs/plans/ppt.md`。哪一期做出来的工具，从 `drafts/` 挪进 `tools/` 再注册，字段要改先改设计稿。
+**现在做到**（1.6.0 第 3 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检、独立核对、生成样本。其余还是设计：`docs/design.md`、`docs/decisions.md`、清单草案 `docs/drafts/*.json`，分期见根 `docs/plans/ppt.md`。哪一期做出来的工具，从 `drafts/` 挪进 `tools/` 再注册，字段要改先改设计稿。
 
 - **位置约定**（读、find、改、读回共用）：
   - **页**：物理页码，从 1 起，隐藏的页也算。页内自动填的页码数字不当位置。
@@ -17,5 +17,7 @@
 - **借 PowerPoint、Keynote**：走 `core::office` 的槽位；副本用随机名；输出先建空文件；打开前设强制禁用宏；副本里的外部关系（超链接除外）先换掉，它打开就会去取；只按名字关自己的；不点任何框。真机的表现都在 `docs/design.md` §4.6。
 - **求值的规则只认 PowerPoint**：规范没写清的先拿它测，记进 `design.md` §4.3，夹具加一例。改了求值，先跑 `tests/{inherit,eval}`，再照 `tests/live.rs` 开头的说明拿真实文稿逐个比。
 - **生成样本**：`cargo run -p engine-ppt --features samples --example ppt_samples`；改了写出器，每份都要过 `verify`，再在 PowerPoint 里打开、另存一遍。
+- **生成**：改了 `src/edit/`、`src/template/builtin.rs`，编开发版 `engine`，跑 `local/ppt/checks/t14_create.py`（每个版式一页，PowerPoint 另存前后比读出来的，出总览图）和 `t15_residue.py`（示例页残留、写死的颜色字体、原生表格）、`t16_create_edges.py`（连接点、照片方向、怪字符、两百页），自带的和 `local/ppt/masters/`、`samples/poi/` 的真实模板各跑一遍，看页图。
+- **量字**：改了 `src/check/measure.rs`，`tests/fixtures/measure` 的 180 处要全对。
 - **真机测试**标 `#[ignore]`，在沙箱外串行跑，只开临时副本，跑之前先问站主（修复框会弹在屏幕上）。
 - **真实文件**：`local/ppt/`（来源见 `local/ppt/SOURCES.md`）。实测脚本在 `local/ppt/checks/`，说明在各文件开头：`pp.py` 开、存、导；`pdiff.py`、`shapediff.py` 比两份；`t0*.py` 是设计稿 §4 各条；`drafts.py` 生成清单草案，`measure/` 量大小、过自检。

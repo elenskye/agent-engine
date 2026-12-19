@@ -19,5 +19,6 @@ pub fn all() -> Vec<(&'static str, Vec<u8>)> {
         ("long.pptx", long()),
         ("wide43.pptx", wide43()),
         ("template.potx", template()),
+        ("default.pptx", crate::template::builtin().to_vec()),
     ]
 }

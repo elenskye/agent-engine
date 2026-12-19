@@ -13,5 +13,6 @@
 | long.pptx | 六十页、两万字文本框、40×8 表格 |
 | wide43.pptx | 4:3、英文正文、继承母版项目符号 |
 | template.potx | 4:3 模板主部件类型 |
+| default.pptx | 自带的默认模板（`template::builtin()`），十二个版式各一页示例 |
 
 样本全部由 Rust 生成，ZIP 顺序和时间固定。真 PowerPoint 打开及另存核对需在沙箱外完成。
