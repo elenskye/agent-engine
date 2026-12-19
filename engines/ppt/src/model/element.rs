@@ -86,66 +86,58 @@ fn frame(e: &El, warnings: &mut Vec<String>) -> Option<Frame> {
         flip_v: t.flag("flipV"),
     })
 }
-pub(crate) fn apply_group(child: &mut Element, g: Frame, t: &El) {
-    if let Some(f) = &mut child.frame {
-        let f = &mut f.value;
-        let (ox, oy) = t
-            .child("a:chOff")
-            .map(|n| {
-                (
-                    n.val::<f64>("x").unwrap_or(0.0),
-                    n.val::<f64>("y").unwrap_or(0.0),
-                )
+/// 组合里面的坐标系：`a:chOff` 和 `a:chExt`。
+#[derive(Clone, Copy)]
+pub(crate) struct Inner {
+    pub origin: (f64, f64),
+    pub extent: (f64, f64),
+}
+impl Inner {
+    fn of(t: &El) -> Self {
+        let pair = |name, x, y| {
+            t.child(name).map_or((0., 0.), |n| {
+                (n.val(x).unwrap_or(0.), n.val(y).unwrap_or(0.))
             })
-            .unwrap_or_default();
-        let (ex, ey) = t
-            .child("a:chExt")
-            .map(|n| {
-                (
-                    n.val::<f64>("cx").unwrap_or(0.0),
-                    n.val::<f64>("cy").unwrap_or(0.0),
-                )
-            })
-            .unwrap_or_default();
-        let sx = if ex <= 0.0 { 1.0 } else { g.width as f64 / ex };
-        let sy = if ey <= 0.0 { 1.0 } else { g.height as f64 / ey };
-        // 元素自己转得接近竖过来（45°–135°、225°–315°，含头不含尾）时，宽照竖向缩、高照横向缩；
-        // 中心点照常换算。真 PowerPoint 就是这样算的（`tests/fixtures/eval`）。
-        let (wx, hy) = if (2_700_000..8_100_000).contains(&(f.rotation % 10_800_000)) {
-            (sy, sx)
-        } else {
-            (sx, sy)
         };
-        let w = f.width as f64 * wx;
-        let h = f.height as f64 * hy;
-        let mut x = (f.x as f64 + f.width as f64 / 2.0 - ox) * sx - g.width as f64 / 2.0;
-        let mut y = (f.y as f64 + f.height as f64 / 2.0 - oy) * sy - g.height as f64 / 2.0;
-        if g.flip_h {
-            x = -x;
+        Self {
+            origin: pair("a:chOff", "x", "y"),
+            extent: pair("a:chExt", "cx", "cy"),
         }
-        if g.flip_v {
-            y = -y;
-        }
-        let rad = (g.rotation as f64 / 60000.0).to_radians();
-        let (sin, cos) = rad.sin_cos();
-        f.x = (g.x as f64 + g.width as f64 / 2.0 + x * cos - y * sin - w / 2.0).round() as i64;
-        f.y = (g.y as f64 + g.height as f64 / 2.0 + x * sin + y * cos - h / 2.0).round() as i64;
-        f.width = w.round() as i64;
-        f.height = h.round() as i64;
-        f.rotation = (g.rotation
-            + if g.flip_h ^ g.flip_v {
-                -f.rotation
-            } else {
-                f.rotation
-            })
-        .rem_euclid(21600000);
-        f.flip_h ^= g.flip_h;
-        f.flip_v ^= g.flip_v;
     }
-    if let Kind::Group(children) = &mut child.kind {
-        for c in children {
-            apply_group(c, g, t);
-        }
+}
+/// 组合里的框换到页上，`g` 是这个组合在页上的框。几层组合从外往里一层层算，不能先把里面的合起来再套外层：
+/// 中间一层转了斜角、外层横竖缩放不一样时两种算法差得出来，PowerPoint 画的是前一种。
+pub(crate) fn onto_page(f: Frame, g: Frame, inner: Inner) -> Frame {
+    let ((ox, oy), (ex, ey)) = (inner.origin, inner.extent);
+    let sx = if ex <= 0.0 { 1.0 } else { g.width as f64 / ex };
+    let sy = if ey <= 0.0 { 1.0 } else { g.height as f64 / ey };
+    // 元素自己转得接近竖过来（45°–135°、225°–315°，含头不含尾）时，宽照竖向缩、高照横向缩；
+    // 中心点照常换算。真 PowerPoint 就是这样算的（`tests/fixtures/eval`）。
+    let (wx, hy) = if (2_700_000..8_100_000).contains(&(f.rotation % 10_800_000)) {
+        (sy, sx)
+    } else {
+        (sx, sy)
+    };
+    let w = f.width as f64 * wx;
+    let h = f.height as f64 * hy;
+    let mut x = (f.x as f64 + f.width as f64 / 2.0 - ox) * sx - g.width as f64 / 2.0;
+    let mut y = (f.y as f64 + f.height as f64 / 2.0 - oy) * sy - g.height as f64 / 2.0;
+    if g.flip_h {
+        x = -x;
+    }
+    if g.flip_v {
+        y = -y;
+    }
+    let (sin, cos) = (g.rotation as f64 / 60000.0).to_radians().sin_cos();
+    let turn = if g.flip_h ^ g.flip_v { -1 } else { 1 };
+    Frame {
+        x: (g.x as f64 + g.width as f64 / 2.0 + x * cos - y * sin - w / 2.0).round() as i64,
+        y: (g.y as f64 + g.height as f64 / 2.0 + x * sin + y * cos - h / 2.0).round() as i64,
+        width: w.round() as i64,
+        height: h.round() as i64,
+        rotation: (g.rotation + turn * f.rotation).rem_euclid(21600000),
+        flip_h: f.flip_h ^ g.flip_h,
+        flip_v: f.flip_v ^ g.flip_v,
     }
 }
 pub(crate) struct Eval<'a> {
@@ -220,7 +212,7 @@ pub(crate) fn elements(
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Element>> {
     Ok(tree(root)
-        .map(|t| children(t, eval, pkg, warnings, &[], &mut HashSet::new(), None))
+        .map(|t| children(t, eval, pkg, warnings, &[], &mut HashSet::new(), None, None))
         .transpose()?
         .unwrap_or_default())
 }
@@ -233,6 +225,7 @@ fn children(
     parent: &[u32],
     ids: &mut HashSet<u32>,
     group_fill: Option<&Sourced<Fill>>,
+    outer: Option<(Frame, Inner)>,
 ) -> Result<Vec<Element>> {
     if parent.len() >= 64 {
         warnings.push("组合层次过深".into());
@@ -302,7 +295,7 @@ fn children(
                 } else {
                     self::frame(n, warnings)
                 }
-                .map(|f| sourced(f, *l))
+                .map(|f| sourced(outer.map_or(f, |(g, inner)| onto_page(f, g, inner)), *l))
             });
             let ctx = eval.text_context();
             let mut bodies = Vec::new();
@@ -408,7 +401,17 @@ fn children(
                     }
                 }
                 "p:grpSp" => {
-                    let mut kids = children(
+                    let mut around = outer;
+                    if let (Some(_), Some(g), Some(t)) = (own, &frame, transform(e)) {
+                        if t.child("a:chExt").is_some_and(|n| {
+                            n.val::<i64>("cx").unwrap_or(0) < 0
+                                || n.val::<i64>("cy").unwrap_or(0) < 0
+                        }) {
+                            warnings.push("组合内部宽高为负".into());
+                        }
+                        around = Some((g.value, Inner::of(t)));
+                    }
+                    let kids = children(
                         e,
                         eval,
                         pkg,
@@ -416,18 +419,8 @@ fn children(
                         &path,
                         ids,
                         fill.as_ref().or(group_fill),
+                        around,
                     )?;
-                    if let (Some(g), Some(t)) = (own, transform(e)) {
-                        if t.child("a:chExt").is_some_and(|n| {
-                            n.val::<i64>("cx").unwrap_or(0) < 0
-                                || n.val::<i64>("cy").unwrap_or(0) < 0
-                        }) {
-                            warnings.push("组合内部宽高为负".into());
-                        }
-                        for c in &mut kids {
-                            apply_group(c, g, t);
-                        }
-                    }
                     Kind::Group(kids)
                 }
                 "p:pic" => picture(e, eval.rels),

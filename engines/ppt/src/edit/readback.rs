@@ -121,12 +121,7 @@ pub(super) fn differs(
             }
         }
         (What::Line { joints, .. }, Kind::Connector { start, end, .. }) => {
-            let joint = |i: usize| {
-                joints.map(|j| Joint {
-                    id: j[i].0,
-                    site: j[i].1,
-                })
-            };
+            let joint = |i: usize| joints[i].map(|(id, site)| Joint { id, site });
             ((joint(0), joint(1)) != (*start, *end)).then_some("连线")
         }
         (What::Table(grid, _), Kind::Table(t)) => {
@@ -140,10 +135,23 @@ pub(super) fn differs(
             if t.columns != grid.columns
                 || !heights.eq(grid.heights.iter().copied())
                 || t.rows.iter().any(|r| r.cells.len() != grid.columns.len())
-                || cells().any(|(a, b)| {
+                || cells().enumerate().any(|(i, (a, b))| {
                     let covered = a.covered != (false, false);
-                    covered != b.covered
-                        || !covered && a.span != (b.col_span as usize, b.row_span as usize)
+                    let span = match a.covered {
+                        (false, false) => a.span,
+                        (true, false) => (
+                            1,
+                            grid.origin(i / grid.columns.len(), i % grid.columns.len())
+                                .1,
+                        ),
+                        (false, true) => (
+                            grid.origin(i / grid.columns.len(), i % grid.columns.len())
+                                .0,
+                            1,
+                        ),
+                        (true, true) => (1, 1),
+                    };
+                    covered != b.covered || span != (b.col_span as usize, b.row_span as usize)
                 })
             {
                 Some("行列")

@@ -11,7 +11,7 @@ use super::{
     kept,
     notes::{add_master, note_lines, notes_rels, notes_xml},
     package::{Ids, Package, Rel},
-    patch::{Patch, kid, kids, patch, qualify},
+    patch::{Patch, declare, kid, kids, patch},
     retext::{Retext, Want},
 };
 use crate::{
@@ -120,6 +120,7 @@ pub(super) struct Session {
     patches: BTreeMap<String, Vec<(usize, Patch)>>,
     moves: BTreeMap<String, Vec<Move>>,
     touched: Vec<Vec<Touch>>,
+    comment_starts: Vec<BTreeMap<usize, Option<usize>>>,
     wants: Vec<(usize, Touch, Vec<Want>)>,
     checks: Vec<Check>,
     last_ids: BTreeMap<usize, u32>,
@@ -178,6 +179,7 @@ impl Session {
             patches: BTreeMap::new(),
             moves: BTreeMap::new(),
             touched: vec![vec![]; count],
+            comment_starts: vec![BTreeMap::new(); count],
             wants: vec![],
             checks: vec![],
             last_ids: BTreeMap::new(),
@@ -324,6 +326,22 @@ impl Session {
                 }
                 _ => (None, None),
             };
+            for (index, comment) in this.comments.iter().enumerate() {
+                if let Anchor::Text {
+                    id: at,
+                    cell: old_cell,
+                    start,
+                    len,
+                    ..
+                } = &comment.anchor
+                    && *len > 0
+                    && at == id
+                    && old_cell == &address
+                {
+                    self.comment_starts[page]
+                        .insert(index, anchors::shift(&new.edits, *start, *len));
+                }
+            }
             let paras = element.text.as_ref().map_or(0, |t| t.paras.len());
             if cell.is_none() && paras != new.want.len() {
                 self.warn_steps(page, id)?;
@@ -474,9 +492,12 @@ impl Session {
                 &part,
             ));
             self.package.set_rels(&main, rels);
-            let ((p, p_decl), (r, r_decl)) = (qualify(root, P, "p"), qualify(root, R, "r"));
-            let xml = format!(
-                r#"<{p}notesMasterIdLst{p_decl}{r_decl}><{p}notesMasterId {r}id="{id}"/></{p}notesMasterIdLst>"#
+            let xml = declare(
+                root,
+                &[("p", P), ("r", R)],
+                &format!(
+                    r#"<p:notesMasterIdLst><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#
+                ),
             );
             let at = after.range().end;
             self.patch(&main, edit, [(at..at, xml)]);
@@ -699,7 +720,15 @@ impl Session {
             }
         }
         let (old, new) = (self.source.deck(), made.deck());
-        kept::compare(old, new, &self.pages, &self.touched, self.relisted).map_err(failed)?;
+        kept::compare(
+            old,
+            new,
+            &self.pages,
+            &self.touched,
+            &self.comment_starts,
+            self.relisted,
+        )
+        .map_err(failed)?;
         let place = |page: usize| self.pages.iter().position(|o| *o == Origin::Kept(page));
         for (page, spot, want) in &self.wants {
             // 改了字又删掉的页不用看。
@@ -748,8 +777,8 @@ impl Session {
         let mut found = BTreeSet::new();
         for (part, patches) in &mut self.patches {
             patches.sort_by_key(|(_, (range, _))| (range.start, range.end));
-            // 一条改动里同一处删两次，算一次。
-            patches.dedup();
+            // 插入即使内容一样也是两次；同一条改动里重复替换原文才去重。
+            patches.dedup_by(|a, b| !a.1.0.is_empty() && a == b);
             let moves = self.moves.get(part).into_iter().flatten();
             let whole = moves.map(|m| (m.edit, &m.range));
             for (edit, range) in whole {

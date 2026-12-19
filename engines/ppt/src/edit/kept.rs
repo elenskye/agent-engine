@@ -3,10 +3,7 @@ use super::{
     retext::Want,
     session::{Origin, Touch},
 };
-use crate::{
-    model::{Anchor, Comment, Deck, ElementId, Page, SpanKind, TextBody},
-    read::render::cell_address,
-};
+use crate::model::{Anchor, Comment, Deck, ElementId, Page, SpanKind, TextBody};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -16,6 +13,7 @@ pub(super) fn compare(
     new: &Deck,
     pages: &[Origin],
     touched: &[Vec<Touch>],
+    comment_starts: &[BTreeMap<usize, Option<usize>>],
     relisted: bool,
 ) -> Result<(), String> {
     if new.pages.len() != pages.len() {
@@ -61,7 +59,8 @@ pub(super) fn compare(
                 .comments
                 .iter()
                 .zip(&now.comments)
-                .all(|(a, b)| same_comment(a, b, touched));
+                .enumerate()
+                .all(|(j, (a, b))| same_comment(a, b, touched, comment_starts[i].get(&j).copied()));
         if !same {
             return Err(format!("{at}的批注变了"));
         }
@@ -269,7 +268,12 @@ fn first_change(a: &Value, b: &Value) -> String {
     }
 }
 
-fn same_comment(old: &Comment, new: &Comment, touched: &[Touch]) -> bool {
+fn same_comment(
+    old: &Comment,
+    new: &Comment,
+    touched: &[Touch],
+    moved: Option<Option<usize>>,
+) -> bool {
     let words = |c: &Comment| json!([c.id, c.author, c.time, c.text, c.resolved, c.replies]);
     if words(old) != words(new) {
         return false;
@@ -284,31 +288,32 @@ fn same_comment(old: &Comment, new: &Comment, touched: &[Touch]) -> bool {
         Touch::Element(e) => id.0.starts_with(&e.0),
         _ => false,
     });
-    if loose || old.anchor == new.anchor {
-        return true;
-    }
-    let retexted = touched.iter().any(|t| match t {
-        Touch::Text { id: e, cell: c } => {
-            let address = c.map(|(row, col)| cell_address(row + 1, col));
-            e == id && address.as_deref() == cell
-        }
-        _ => false,
-    });
-    // 改了字的框：选中的还是那几个字，或者挂到了整个框上。
-    retexted
-        && match (&old.anchor, &new.anchor) {
-            (
-                Anchor::Text { quote, cell, .. },
-                Anchor::Text {
-                    id: e,
-                    quote: q,
-                    cell: c,
-                    ..
-                },
-            ) => e == id && q == quote && c == cell,
-            (Anchor::Text { .. }, Anchor::Element(e)) => e == id,
+    // 预期的起点由原来的批注和文字改动算出，读回不能只比选中的字。
+    if let Anchor::Text {
+        start, len, quote, ..
+    } = &old.anchor
+    {
+        let expected = moved.unwrap_or(Some(*start));
+        return match &new.anchor {
+            Anchor::Text {
+                id: e,
+                cell: c,
+                start: at,
+                len: size,
+                quote: q,
+            } => {
+                expected == Some(*at)
+                    && e == id
+                    && size == len
+                    && q == quote
+                    && (c.as_deref() == cell || loose && c.is_some() && cell.is_some())
+            }
+            Anchor::Element(e) => expected.is_none() && e == id,
+            Anchor::Gone | Anchor::Lost(_) => loose && moved.is_none(),
             _ => false,
-        }
+        };
+    }
+    loose || old.anchor == new.anchor
 }
 
 /// 换了字的地方读回来正是要的：每段的字、级别、写了 `**` 的粗体；说没动的段整段一样。
@@ -387,5 +392,38 @@ pub(super) fn body<'p>(page: &'p Page, spot: &Touch) -> Option<&'p TextBody> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(all(test, feature = "samples"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p1_repeated_quote_position() {
+        let doc = crate::Document::open(crate::samples::report(), &crate::Open::default()).unwrap();
+        let old = &doc.deck().pages[2].comments[1];
+        let mut new = old.clone();
+        let Anchor::Text { start, .. } = &mut new.anchor else {
+            panic!()
+        };
+        *start += 2;
+        assert!(!same_comment(
+            old,
+            &new,
+            &[Touch::Element(ElementId(vec![3]))],
+            None
+        ));
+        let touch = Touch::Text {
+            id: ElementId(vec![3]),
+            cell: None,
+        };
+        assert!(same_comment(
+            old,
+            &new,
+            std::slice::from_ref(&touch),
+            Some(Some(2))
+        ));
+        assert!(!same_comment(old, old, &[touch], Some(Some(2))));
     }
 }

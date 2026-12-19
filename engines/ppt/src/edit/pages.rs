@@ -809,7 +809,7 @@ fn elsewhere(
     gone: &BTreeSet<String>,
 ) -> Result<(), Reason> {
     let page_of = |value: &str| {
-        let id = value.parse::<u32>().ok()?;
+        let id = value.trim().parse::<u32>().ok()?;
         deleted
             .keys()
             .copied()
@@ -844,17 +844,14 @@ fn elsewhere(
         if deleted.contains_key(&i) {
             continue;
         }
-        let Ok(text) = String::from_utf8(s.package.bytes(&page.part)?) else {
-            continue;
-        };
-        if !text.contains("sldId=") {
-            continue;
-        }
+        let bytes = s.package.bytes(&page.part)?;
+        let text = crate::xml::decode(&bytes)?;
         let doc = parse(&text)?;
         let target = doc
             .descendants()
-            .filter_map(|n| n.attribute("sldId"))
-            .find_map(page_of);
+            .flat_map(|n| n.attributes())
+            .filter(|a| a.name() == "sldId")
+            .find_map(|a| page_of(a.value()));
         if let Some(target) = target {
             let why = format!(
                 "第 {} 页不能删：第 {} 页里有缩放到它的链接，请用户先在 PowerPoint 里去掉。",
@@ -957,11 +954,16 @@ fn range(
         };
         patches.extend(set_attr(&text, n, "st", Some(&first.to_string())));
         patches.extend(set_attr(&text, n, "end", Some(&last.to_string())));
-        let others = &rows[first - 1..*last];
-        let stranger = |row: &Row| matches!(row.who, Who::Old(_)) && !within(row);
-        if others.iter().any(stranger) {
+        let others: Vec<_> = rows[first - 1..*last]
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !within(row))
+            .map(|(i, _)| (first + i).to_string())
+            .collect();
+        if !others.is_empty() {
             s.warnings.push(format!(
-                "放映设置里只放第 {from} 到第 {to} 页，挪页以后不连着了，改成第 {first} 到第 {last} 页，中间多了别的页；不对请用户在「设置幻灯片放映」里改。"
+                "放映设置里只放第 {from} 到第 {to} 页，调整页序以后不连着了，改成第 {first} 到第 {last} 页，中间多了第 {} 页；不对请用户在「设置幻灯片放映」里改。",
+                others.join("、")
             ));
         }
     }

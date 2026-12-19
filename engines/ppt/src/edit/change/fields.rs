@@ -8,20 +8,21 @@ use crate::edit::{
     retext::{Ask, Style, retext},
     text::{Align, Paint},
 };
-use crate::model::SlotKind;
-use std::ops::Range;
+use crate::model::{Inner, SlotKind};
 
 pub(in crate::edit) struct Xml<'a> {
     pub text: &'a str,
     pub patches: Vec<Patch>,
-    empty: BTreeMap<usize, (Range<usize>, String, String)>,
+    children: BTreeMap<(usize, usize), Vec<(usize, String)>>,
+    empty_names: BTreeMap<usize, String>,
 }
 impl<'a> Xml<'a> {
     pub fn new(text: &'a str) -> Self {
         Self {
             text,
             patches: vec![],
-            empty: BTreeMap::new(),
+            children: BTreeMap::new(),
+            empty_names: BTreeMap::new(),
         }
     }
     pub fn attr(&mut self, n: Node<'_, '_>, key: &str, value: Option<&str>) {
@@ -37,27 +38,138 @@ impl<'a> Xml<'a> {
             return;
         }
         let t = tag(self.text, parent);
-        if t.empty {
-            let entry = self
-                .empty
-                .entry(t.end)
-                .or_insert_with(|| (t.end - 2..t.end, String::new(), self.text[t.name].into()));
-            if xml.starts_with("<a:xfrm") {
-                entry.1.insert_str(0, &xml);
-            } else {
-                entry.1.push_str(&xml);
-            }
+        let name = xml[1..].split([' ', '/', '>']).next().unwrap_or_default();
+        let rank = child_rank(parent, name.rsplit(':').next().unwrap_or_default());
+        let range = if t.empty {
+            self.empty_names.insert(t.end, self.text[t.name].into());
+            t.end - 2..t.end
         } else {
+            let before = if let Some(rank) = rank {
+                let next = parent.children().find(|n| {
+                    matches!(n.tag_name().namespace(), Some(A | P))
+                        && child_rank(parent, n.tag_name().name()).is_some_and(|v| v > rank)
+                });
+                // 重复元素（表格的行等）可以指定插在同一等级的哪一个前面。
+                before
+                    .filter(|n| child_rank(parent, n.tag_name().name()) == Some(rank))
+                    .or(next)
+            } else {
+                before
+            };
             let at = before.map_or_else(|| close(self.text, parent), |n| n.range().start);
-            self.patches.push((at..at, xml));
-        }
+            at..at
+        };
+        self.children
+            .entry((range.start, range.end))
+            .or_default()
+            .push((rank.unwrap_or(0), xml));
     }
     pub fn finish(mut self) -> Vec<Patch> {
-        for (_, (r, child, name)) in self.empty {
-            self.patches.push((r, format!(">{child}</{name}>")));
+        for ((start, end), mut children) in self.children {
+            children.sort_by_key(|(rank, _)| *rank);
+            let xml: String = children.into_iter().map(|(_, xml)| xml).collect();
+            let xml = if let Some(name) = self.empty_names.get(&end).filter(|_| start != end) {
+                format!(">{xml}</{name}>")
+            } else {
+                xml
+            };
+            self.patches.push((start..end, xml));
         }
         self.patches
     }
+}
+
+// 选择组里的各项占同一个位置，新增节点在同一个插入点也得按 Schema 排。
+fn child_rank(parent: Node<'_, '_>, name: &str) -> Option<usize> {
+    let order: &[&[&str]] = match (parent.tag_name().namespace(), parent.tag_name().name()) {
+        (Some(P), "spPr") => &[
+            &["xfrm"],
+            &["prstGeom", "custGeom"],
+            FILLS,
+            &["ln"],
+            &["effectLst", "effectDag"],
+            &["scene3d"],
+            &["sp3d"],
+            &["extLst"],
+        ],
+        (Some(P), "grpSpPr") => &[
+            &["xfrm"],
+            FILLS,
+            &["effectLst", "effectDag"],
+            &["scene3d"],
+            &["extLst"],
+        ],
+        (Some(P), "nvPr") => &[
+            &["ph"],
+            &[
+                "audioCd",
+                "wavAudioFile",
+                "audioFile",
+                "videoFile",
+                "quickTimeFile",
+            ],
+            &["custDataLst"],
+            &["extLst"],
+        ],
+        (Some(A), "tblPr") => &[
+            FILLS,
+            &["effectLst", "effectDag"],
+            &["tableStyle", "tableStyleId"],
+            &["extLst"],
+        ],
+        (Some(A), "tcPr") => &[
+            &["lnL"],
+            &["lnR"],
+            &["lnT"],
+            &["lnB"],
+            &["lnTlToBr"],
+            &["lnBlToTr"],
+            &["cell3D"],
+            FILLS,
+            &["extLst"],
+        ],
+        (Some(A), "bodyPr") => &[
+            &["prstTxWarp"],
+            &["noAutofit", "normAutofit", "spAutoFit"],
+            &["scene3d"],
+            &["sp3d", "flatTx"],
+            &["extLst"],
+        ],
+        (Some(A), "rPr" | "defRPr" | "endParaRPr") => &[
+            &["ln"],
+            FILLS,
+            &["effectLst", "effectDag"],
+            &["highlight"],
+            &["uLnTx", "uLn"],
+            &["uFillTx", "uFill"],
+            &["latin"],
+            &["ea"],
+            &["cs"],
+            &["sym"],
+            &["hlinkClick"],
+            &["hlinkMouseOver"],
+            &["rtl"],
+            &["extLst"],
+        ],
+        (Some(A), "ln") => &[
+            FILLS,
+            &["prstDash", "custDash"],
+            &["round", "bevel", "miter"],
+            &["headEnd"],
+            &["tailEnd"],
+            &["extLst"],
+        ],
+        (Some(P | A), "blipFill") => &[&["blip"], &["srcRect"], &["tile", "stretch"]],
+        (Some(A), "p") => &[&["pPr"], &["r", "br", "fld"], &["endParaRPr"]],
+        (Some(A), "r" | "br") => &[&["rPr"], &["t"]],
+        (Some(A), "fld") => &[&["rPr"], &["pPr"], &["t"]],
+        (Some(A), "tbl") => &[&["tblPr"], &["tblGrid"], &["tr"], &["extLst"]],
+        (Some(A), "tblGrid") => &[&["gridCol"], &["extLst"]],
+        (Some(A), "tr") => &[&["tc"], &["extLst"]],
+        (Some(A), "tc") => &[&["txBody"], &["tcPr"], &["extLst"]],
+        _ => return None,
+    };
+    order.iter().position(|group| group.contains(&name))
 }
 
 fn axml(xml: &str) -> String {
@@ -85,52 +197,78 @@ pub(super) fn geom(e: &Element) -> &str {
     }
 }
 
+/// 组合里面的坐标系，从原文取；没有的当 0，和读取一样。
+fn inner(doc: &roxmltree::Document<'_>, group: &ElementId) -> Result<Inner, Reason> {
+    let t = transform(node(doc, group)?).ok_or_else(missing)?;
+    let pair = |name, keys: [&str; 2]| {
+        let [a, b] = keys.map(|k| {
+            kid(t, A, name)
+                .and_then(|n| n.attribute(k)?.trim().parse().ok())
+                .unwrap_or(0.)
+        });
+        (a, b)
+    };
+    Ok(Inner {
+        origin: pair("chOff", ["x", "y"]),
+        extent: pair("chExt", ["cx", "cy"]),
+    })
+}
+
+/// 页上的框换回写在文件里的局部框。元素在页上的位置只看它所在的组合在页上的框，退一层就够。
 pub(in crate::edit) fn local_frame(
     page: &Page,
     doc: &roxmltree::Document<'_>,
     id: &ElementId,
-    mut f: Frame,
+    f: Frame,
 ) -> Result<Frame, Reason> {
-    for depth in 1..id.0.len() {
-        let parent = ElementId(id.0[..depth].to_vec());
-        let g = page.find(&parent).ok_or_else(missing)?;
-        let outer = g
-            .own_frame
-            .or_else(|| g.frame.as_ref().map(|f| f.value))
-            .ok_or_else(missing)?;
-        if outer.rotation != 0 || outer.flip_h || outer.flip_v {
-            return Err(refused(format!(
-                "外层组合 [{parent}] 转过或翻过，不能改里面元素的位置"
-            )));
-        }
-        let t = transform(node(doc, &parent)?).ok_or_else(missing)?;
-        let off = kid(t, A, "chOff").ok_or_else(missing)?;
-        let ext = kid(t, A, "chExt").ok_or_else(missing)?;
-        let value = |n: Node<'_, '_>, k: &str| {
-            n.attribute(k)
-                .and_then(|v| v.parse::<f64>().ok())
-                .ok_or_else(missing)
-        };
-        let sx = value(ext, "cx")? / outer.width as f64;
-        let sy = value(ext, "cy")? / outer.height as f64;
-        if !sx.is_finite() || !sy.is_finite() || sx <= 0. || sy <= 0. {
-            return Err(refused("组合没有有效的坐标范围"));
-        }
-        let (wx, hy) = if (2_700_000..8_100_000).contains(&(f.rotation % 10_800_000)) {
-            (sy, sx)
-        } else {
-            (sx, sy)
-        };
-        let w = f.width as f64 * wx;
-        let h = f.height as f64 * hy;
-        f.x = (((f.x - outer.x) as f64 + f.width as f64 / 2.) * sx + value(off, "x")? - w / 2.)
-            .round() as i64;
-        f.y = (((f.y - outer.y) as f64 + f.height as f64 / 2.) * sy + value(off, "y")? - h / 2.)
-            .round() as i64;
-        f.width = w.round() as i64;
-        f.height = h.round() as i64;
+    Ok(local_frame_scale(page, doc, id, f)?.0)
+}
+
+/// 另交回高度的换算比例：页上的高乘它是局部的高。
+pub(super) fn local_frame_scale(
+    page: &Page,
+    doc: &roxmltree::Document<'_>,
+    id: &ElementId,
+    f: Frame,
+) -> Result<(Frame, f64), Reason> {
+    let Some(depth) = id.0.len().checked_sub(1).filter(|n| *n > 0) else {
+        return Ok((f, 1.));
+    };
+    let group = ElementId(id.0[..depth].to_vec());
+    let g = page
+        .find(&group)
+        .and_then(|g| g.frame.as_ref())
+        .ok_or_else(missing)?
+        .value;
+    let Inner { origin, extent } = inner(doc, &group)?;
+    let (sx, sy) = (extent.0 / g.width as f64, extent.1 / g.height as f64);
+    if !sx.is_finite() || !sy.is_finite() || sx <= 0. || sy <= 0. {
+        return Err(refused("组合没有有效的坐标范围"));
     }
-    Ok(f)
+    let (sin, cos) = (g.rotation as f64 / 60000.).to_radians().sin_cos();
+    let dx = f.x as f64 + f.width as f64 / 2. - g.x as f64 - g.width as f64 / 2.;
+    let dy = f.y as f64 + f.height as f64 / 2. - g.y as f64 - g.height as f64 / 2.;
+    let x = (dx * cos + dy * sin) * if g.flip_h { -1. } else { 1. };
+    let y = (-dx * sin + dy * cos) * if g.flip_v { -1. } else { 1. };
+    let turn = if g.flip_h ^ g.flip_v { -1 } else { 1 };
+    let rotation = ((f.rotation - g.rotation) * turn).rem_euclid(21600000);
+    let (wx, hy) = if (2_700_000..8_100_000).contains(&(rotation % 10_800_000)) {
+        (sy, sx)
+    } else {
+        (sx, sy)
+    };
+    let w = f.width as f64 * wx;
+    let h = f.height as f64 * hy;
+    let local = Frame {
+        x: ((x + g.width as f64 / 2.) * sx + origin.0 - w / 2.).round() as i64,
+        y: ((y + g.height as f64 / 2.) * sy + origin.1 - h / 2.).round() as i64,
+        width: w.round() as i64,
+        height: h.round() as i64,
+        rotation,
+        flip_h: f.flip_h ^ g.flip_h,
+        flip_v: f.flip_v ^ g.flip_v,
+    };
+    Ok((local, hy))
 }
 
 pub(in crate::edit) fn frame_patch(
@@ -681,11 +819,17 @@ pub(super) fn apply(
     } else if formatting && let Some(b) = kid(n, P, "txBody") {
         format_text(&mut x, b, o)?;
     }
-    if let Kind::Table(t) = &e.kind {
-        frame_changed |= super::tables::apply(s, page, i, e, n, t, o, raw, &mut x, &mut frame)?;
-    }
+    let table_local = if let Kind::Table(t) = &e.kind {
+        super::tables::apply(s, page, i, e, n, t, o, raw, &mut x, &mut frame)?
+    } else {
+        None
+    };
+    frame_changed |= table_local.is_some();
     let local = if frame_changed {
-        let f = local_frame(old, n.document(), &e.id, frame)?;
+        let f = match table_local {
+            Some(f) => f,
+            None => local_frame(old, n.document(), &e.id, frame)?,
+        };
         frame_patch(&mut x, n, f, reset)?;
         Some(f)
     } else {
@@ -758,6 +902,16 @@ pub(super) fn apply(
     };
     let geometry = o.shape.map(ShapeKind::geometry);
     let nested = e.id.0.len() > 1;
+    let checked = local
+        .filter(|_| nested)
+        .map(|local| super::position_check::position(n.document(), &e.id, local, None))
+        .transpose()?;
+    if checked
+        .as_ref()
+        .is_some_and(|want| !want.matches_request(frame))
+    {
+        return Err(refused("组内位置换算与指定的页面位置对不上"));
+    }
     let old_text = e.text.as_ref().map(|t| t.plain());
     let preserve_text = o.text.is_none();
     let reset_size = o.font_size == Some(0.);
@@ -776,6 +930,9 @@ pub(super) fn apply(
         if let Some(f) = expected
             && (if nested {
                 made.own_frame != local
+                    || checked.as_ref().is_some_and(|want| {
+                        made.frame.as_ref().is_none_or(|v| !want.matches(v.value))
+                    })
             } else {
                 made.frame.as_ref().is_none_or(|v| v.value != f)
             })
@@ -932,80 +1089,24 @@ fn same_other(old: &Element, new: &Element, o: &Object, frame_changed: bool) -> 
 }
 
 // 组自己的变换改了，孩子 XML 不动。用读模型的正向换算求孩子的新页面位置。
+/// 组合换了位置，里面的元素（连几层的）各到页上的哪里。
 pub(super) fn group_positions(
-    old: &Page,
     doc: &roxmltree::Document<'_>,
     group: &Element,
     frame: Frame,
 ) -> Result<Vec<(ElementId, Frame, String)>, Reason> {
-    fn transform_xml(
-        doc: &roxmltree::Document<'_>,
-        id: &ElementId,
-    ) -> Result<crate::xml::El, Reason> {
-        let t = transform(node(doc, id)?).ok_or_else(missing)?;
-        let mut xml = format!("<a:xfrm xmlns:a=\"{A}\">");
-        for (name, keys) in [("chOff", ["x", "y"]), ("chExt", ["cx", "cy"])] {
-            if let Some(n) = kid(t, A, name) {
-                let a = n
-                    .attribute(keys[0])
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                let b = n
-                    .attribute(keys[1])
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                xml.push_str(&format!(
-                    "<a:{name} {}=\"{a}\" {}=\"{b}\"/>",
-                    keys[0], keys[1]
-                ));
-            }
-        }
-        xml.push_str("</a:xfrm>");
-        crate::xml::parse(xml.as_bytes(), &mut 16).map_err(Reason::from)
-    }
-    fn restore(doc: &roxmltree::Document<'_>, e: &mut Element) -> Result<(), Reason> {
-        if let Some(f) = &mut e.frame
-            && let Some(own) = e.own_frame
-        {
-            f.value = own;
-        }
-        if let Kind::Group(children) = &mut e.kind {
-            let t = transform_xml(doc, &e.id)?;
-            let frame = e.own_frame.ok_or_else(missing)?;
-            for child in children {
-                restore(doc, child)?;
-                crate::model::apply_group(child, frame, &t);
-            }
-        }
-        Ok(())
-    }
-    let Kind::Group(children) = &group.kind else {
-        return Ok(vec![]);
-    };
-    let mut children = children.clone();
-    let local = local_frame(old, doc, &group.id, frame)?;
-    let t = transform_xml(doc, &group.id)?;
-    for child in &mut children {
-        restore(doc, child)?;
-        crate::model::apply_group(child, local, &t);
-        for depth in (1..group.id.0.len()).rev() {
-            let id = ElementId(group.id.0[..depth].to_vec());
-            let g = old.find(&id).ok_or_else(missing)?;
-            let f = g
-                .own_frame
-                .or_else(|| g.frame.as_ref().map(|f| f.value))
-                .ok_or_else(missing)?;
-            crate::model::apply_group(child, f, &transform_xml(doc, &id)?);
-        }
-    }
-    let mut todo: Vec<_> = children.iter().collect();
+    let mut todo = vec![(group, frame)];
     let mut positions = Vec::new();
-    while let Some(e) = todo.pop() {
-        if let Some(f) = &e.frame {
-            positions.push((e.id.clone(), f.value, geom(e).into()));
-        }
-        if let Kind::Group(children) = &e.kind {
-            todo.extend(children);
+    while let Some((g, frame)) = todo.pop() {
+        let Kind::Group(children) = &g.kind else {
+            continue;
+        };
+        let inner = inner(doc, &g.id)?;
+        for child in children {
+            let Some(own) = child.own_frame else { continue };
+            let f = crate::model::onto_page(own, frame, inner);
+            positions.push((child.id.clone(), f, geom(child).into()));
+            todo.push((child, f));
         }
     }
     Ok(positions)
@@ -1022,7 +1123,12 @@ fn site(f: &Frame, g: &str, id: u32) -> Option<(f64, f64)> {
     if !known_sites(g) {
         return None;
     }
-    let unrotated = Frame { rotation: 0, ..*f };
+    let unrotated = Frame {
+        rotation: 0,
+        flip_h: false,
+        flip_v: false,
+        ..*f
+    };
     let cx = f.x as f64 + f.width as f64 / 2.;
     let cy = f.y as f64 + f.height as f64 / 2.;
     let (x, y) = if g == "ellipse" && matches!(id, 1 | 3 | 5 | 7) {
@@ -1038,10 +1144,7 @@ fn site(f: &Frame, g: &str, id: u32) -> Option<(f64, f64)> {
             .find(|(i, _, _)| *i == id)?;
         (x, y)
     };
-    let dx = (x - cx) * if f.flip_h { -1. } else { 1. };
-    let dy = (y - cy) * if f.flip_v { -1. } else { 1. };
-    let (sin, cos) = (f.rotation as f64 / 60000.).to_radians().sin_cos();
-    Some((cx + dx * cos - dy * sin, cy + dx * sin + dy * cos))
+    Some(place::point(f, x - f.x as f64, y - f.y as f64))
 }
 
 /// 四个正方向的编号按位对应；椭圆斜接点换成其他几何时取新框上最近的点。
@@ -1139,16 +1242,7 @@ pub(in crate::edit) fn connections(
         let Some(f) = e.frame.as_ref().map(|f| f.value) else {
             continue;
         };
-        let (mut a, mut b) = (
-            (
-                f.x + if f.flip_h { f.width } else { 0 },
-                f.y + if f.flip_v { f.height } else { 0 },
-            ),
-            (
-                f.x + if f.flip_h { 0 } else { f.width },
-                f.y + if f.flip_v { 0 } else { f.height },
-            ),
-        );
+        let [mut a, mut b] = place::endpoints(&f);
         let mut follow = false;
         for (joint, name, point) in [(&mut start, "stCxn", &mut a), (&mut end, "endCxn", &mut b)] {
             let Some(j) = *joint else { continue };
@@ -1162,8 +1256,30 @@ pub(in crate::edit) fn connections(
                 *joint = None;
                 detached.insert(e.id.clone());
             } else if let Some((f, g)) = moved.get(&target.id) {
-                let hit = remap_site(f, geom(target), g, j.site)
-                    .and_then(|idx| site(f, g, idx).map(|(x, y)| (idx, x, y)));
+                let hit = if g == "custom" && geom(target) == "custom" {
+                    let geometry = node(doc, &target.id)
+                        .ok()
+                        .and_then(props)
+                        .and_then(|p| kid(p, A, "custGeom"));
+                    let own = if target.id.0.len() == 1 {
+                        *f
+                    } else if plans.iter().any(|p| {
+                        p.id.as_ref() == Some(&target.id)
+                            && p.owners
+                                .keys()
+                                .any(|k| matches!(k.as_str(), "位置" | "rotate"))
+                    }) {
+                        local_frame(old, doc, &target.id, *f)?
+                    } else {
+                        target.own_frame.unwrap_or(*f)
+                    };
+                    geometry
+                        .and_then(|g| place::custom_sites(f, own, g))
+                        .and_then(|points| points.into_iter().find(|(idx, _, _)| *idx == j.site))
+                } else {
+                    remap_site(f, geom(target), g, j.site)
+                        .and_then(|idx| site(f, g, idx).map(|(x, y)| (idx, x, y)))
+                };
                 if let Some((idx, sx, sy)) = hit {
                     if idx != j.site {
                         let el = n
@@ -1199,8 +1315,13 @@ pub(in crate::edit) fn connections(
                 flip_v: a.1 > b.1,
                 rotation: 0,
             };
-            frame_patch(&mut x, n, local_frame(old, doc, &e.id, frame)?, false)?;
-            expected = Some(frame);
+            let local = local_frame(old, doc, &e.id, frame)?;
+            let want = super::position_check::position(doc, &e.id, local, None)?;
+            if !want.matches_request(frame) {
+                return Err(refused("连线端点换算与页面位置对不上"));
+            }
+            frame_patch(&mut x, n, local, false)?;
+            expected = Some(([a, b], want.endpoint_tolerance()));
             followed.insert(e.id.clone());
         }
         let patches = x.finish();
@@ -1214,7 +1335,16 @@ pub(in crate::edit) fn connections(
                     .find(&id)
                     .ok_or_else(|| format!("连线 [{id}] 不见了"))?;
                 if !matches!(&made.kind,Kind::Connector{start,end,..} if (*start,*end)==joints)
-                    || expected.is_some_and(|f| made.frame.as_ref().is_none_or(|v| v.value != f))
+                    || expected.is_some_and(|(points, tolerance)| {
+                        made.frame.as_ref().is_none_or(|v| {
+                            place::endpoints(&v.value).into_iter().zip(points).any(
+                                |(actual, expected)| {
+                                    actual.0.abs_diff(expected.0) > tolerance
+                                        || actual.1.abs_diff(expected.1) > tolerance
+                                },
+                            )
+                        })
+                    })
                 {
                     return Err(format!("连线 [{id}] 的接点或位置不对"));
                 }
@@ -1238,4 +1368,82 @@ pub(in crate::edit) fn connections(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_children_follow_schema_for_every_property_parent() {
+        for (parent, names) in [
+            (
+                "p:spPr",
+                &["a:xfrm", "a:custGeom", "a:solidFill", "a:ln", "a:extLst"][..],
+            ),
+            (
+                "a:tblPr",
+                &["a:solidFill", "a:tableStyleId", "a:extLst"][..],
+            ),
+            (
+                "a:tcPr",
+                &["a:lnL", "a:lnR", "a:cell3D", "a:solidFill", "a:extLst"][..],
+            ),
+            (
+                "a:bodyPr",
+                &[
+                    "a:prstTxWarp",
+                    "a:normAutofit",
+                    "a:scene3d",
+                    "a:flatTx",
+                    "a:extLst",
+                ][..],
+            ),
+            (
+                "a:rPr",
+                &["a:ln", "a:solidFill", "a:highlight", "a:latin", "a:extLst"][..],
+            ),
+            (
+                "p:nvPr",
+                &["p:ph", "a:videoFile", "p:custDataLst", "p:extLst"][..],
+            ),
+            (
+                "a:ln",
+                &[
+                    "a:solidFill",
+                    "a:prstDash",
+                    "a:headEnd",
+                    "a:tailEnd",
+                    "a:extLst",
+                ][..],
+            ),
+        ] {
+            for mode in 0..3 {
+                let attrs = format!(r#"xmlns:a="{A}" xmlns:p="{P}""#);
+                let text = match mode {
+                    0 => format!("<{parent} {attrs}/>"),
+                    1 => format!("<{parent} {attrs}></{parent}>"),
+                    _ => format!("<{parent} {attrs}><{}/></{parent}>", names[1]),
+                };
+                let doc = roxmltree::Document::parse(&text).unwrap();
+                let p = doc.root_element();
+                let mut x = Xml::new(&text);
+                for name in names.iter().rev() {
+                    if mode != 2 || *name != names[1] {
+                        x.child(p, None, format!("<{name}/>"));
+                    }
+                }
+                let result = patch(&text, x.finish());
+                let doc = roxmltree::Document::parse(&result).unwrap();
+                let actual: Vec<_> = doc
+                    .root_element()
+                    .children()
+                    .filter(|n| n.is_element())
+                    .map(|n| n.tag_name().name())
+                    .collect();
+                let expected: Vec<_> = names.iter().map(|n| n.split_once(':').unwrap().1).collect();
+                assert_eq!(actual, expected, "{parent} mode {mode}: {result}");
+            }
+        }
+    }
 }

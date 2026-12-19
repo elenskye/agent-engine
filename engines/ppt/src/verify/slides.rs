@@ -79,6 +79,24 @@ fn expected_ref(n: Node<'_, '_>, attr: &str) -> Option<&'static str> {
 
 fn reference_check(part: &str, doc: &Document<'_>, rels: &Rels, problems: &mut Problems) {
     for n in doc.descendants().filter(|n| n.is_element()) {
+        if [
+            "notesMasterId",
+            "sldMasterId",
+            "sldLayoutId",
+            "sldId",
+            "handoutMasterId",
+        ]
+        .iter()
+        .any(|name| p(n, name))
+            && rid(n).is_none()
+        {
+            issue(
+                problems,
+                ProblemKind::RelationshipReference,
+                part,
+                "页、母版或版式缺少关系编号",
+            );
+        }
         for attr in n
             .attributes()
             .filter(|attr| matches!(attr.namespace(), Some(R | STRICT_R)))
@@ -246,6 +264,27 @@ fn check_shapes(
             );
         }
     }
+    for timing in doc.descendants().filter(|n| p(*n, "timing") && active(*n)) {
+        let ids: BTreeSet<_> = timing
+            .descendants()
+            .filter(|n| p(*n, "cTn") && active(*n))
+            .filter_map(|n| n.attribute("id")?.trim().parse::<u32>().ok())
+            .collect();
+        for n in timing.descendants().filter(|n| p(*n, "tn") && active(*n)) {
+            if !n
+                .attribute("val")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .is_some_and(|id| ids.contains(&id))
+            {
+                issue(
+                    problems,
+                    ProblemKind::TimingReference,
+                    part,
+                    "动画时间条件指向不存在的时间节点",
+                );
+            }
+        }
+    }
     for n in doc.descendants().filter(|n| active(*n)) {
         if (p(n, "childTnLst") || p(n, "bldLst"))
             && n.ancestors().any(|a| p(a, "timing"))
@@ -267,7 +306,7 @@ fn check_shapes(
         };
         if !n
             .attribute(key)
-            .and_then(|v| v.parse::<u32>().ok())
+            .and_then(|v| v.trim().parse::<u32>().ok())
             .is_some_and(|id| seen.contains(&id))
         {
             issue(
@@ -295,7 +334,7 @@ fn check_tables(part: &str, doc: &Document<'_>, problems: &mut Problems) {
             continue;
         }
         // 每个合并矩形只从左上角登记一次，其余格子必须被覆盖并带对应方向标志。
-        let mut covered = vec![vec![(false, false); cols]; rows.len()];
+        let mut covered = vec![vec![(false, false, 1, 1); cols]; rows.len()];
         let mut invalid = false;
         'cells: for (r, row) in rows.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {
@@ -308,7 +347,8 @@ fn check_tables(part: &str, doc: &Document<'_>, problems: &mut Problems) {
                     invalid = true;
                     break 'cells;
                 };
-                if covered[r][c] != (h, v) {
+                let (expected_h, expected_v, expected_w, expected_height) = covered[r][c];
+                if (expected_h, expected_v) != (h, v) {
                     invalid = true;
                     break 'cells;
                 }
@@ -328,15 +368,25 @@ fn check_tables(part: &str, doc: &Document<'_>, problems: &mut Problems) {
                     break 'cells;
                 }
                 if h || v {
+                    // PowerPoint 在合并块首行的 hMerge 格子写 rowSpan，首列的 vMerge 格子写 gridSpan。
+                    if (w > 1 && w != expected_w) || (height > 1 && height != expected_height) {
+                        invalid = true;
+                        break 'cells;
+                    }
                     continue;
                 }
                 for (dy, line) in covered[r..r + height].iter_mut().enumerate() {
                     for (dx, slot) in line[c..c + w].iter_mut().enumerate() {
-                        if *slot != (false, false) {
+                        if slot.0 || slot.1 {
                             invalid = true;
                             break 'cells;
                         }
-                        *slot = (dx > 0, dy > 0);
+                        *slot = (
+                            dx > 0,
+                            dy > 0,
+                            if dx == 0 { w } else { 1 },
+                            if dy == 0 { height } else { 1 },
+                        );
                     }
                 }
             }
@@ -518,6 +568,28 @@ fn links(
             };
             issue(problems, ProblemKind::SlideLink, part, detail);
         }
+        if p(root, "sld") {
+            for attr in doc
+                .descendants()
+                .flat_map(|n| n.attributes())
+                .filter(|a| a.name() == "sldId")
+            {
+                if !attr
+                    .value()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .is_some_and(|id| slides.contains_key(&id))
+                {
+                    issue(
+                        problems,
+                        ProblemKind::SlideLink,
+                        part,
+                        "页内扩展指向不存在的页",
+                    );
+                }
+            }
+        }
         let plays = |n: Node<'_, '_>| {
             let action = n.attribute("action")?;
             let query = action.strip_prefix("ppaction://customshow?")?;
@@ -656,14 +728,6 @@ pub(super) fn check(docs: &Docs<'_>, rels: &Rels, types: &Types, problems: &mut 
             .descendants()
             .filter(|n| p(*n, "sldMasterId") || p(*n, "sldLayoutId"))
         {
-            if rid(n).is_none() {
-                issue(
-                    problems,
-                    ProblemKind::RelationshipReference,
-                    part,
-                    "母版或版式缺少关系编号",
-                );
-            }
             if !n
                 .attribute("id")
                 .and_then(|v| v.parse::<u32>().ok())
@@ -712,13 +776,6 @@ pub(super) fn check(docs: &Docs<'_>, rels: &Rels, types: &Types, problems: &mut 
                             );
                         }
                     }
-                } else {
-                    issue(
-                        problems,
-                        ProblemKind::RelationshipReference,
-                        part,
-                        "页缺少关系编号",
-                    );
                 }
             }
             // 节要照页清单的先后把每一页列一次。

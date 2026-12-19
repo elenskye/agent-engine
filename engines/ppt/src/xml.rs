@@ -315,10 +315,9 @@ fn convert<'a, 'input: 'a>(
             .is_some_and(|s| s.starts_with("http://purl.oclc.org/ooxml/")),
     }])
 }
-pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
     let damaged = || Error::Damaged("XML 无法解析".into());
-    let decoded;
-    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         if !bytes.len().is_multiple_of(2) {
             return Err(damaged());
         }
@@ -335,13 +334,19 @@ pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
                 }
             })
             .collect();
-        decoded = String::from_utf16(&units).map_err(|_| damaged())?;
-        &decoded
+        String::from_utf16(&units)
+            .map(Into::into)
+            .map_err(|_| damaged())
     } else {
         std::str::from_utf8(bytes)
-            .map_err(|_| damaged())?
-            .trim_start_matches('\u{feff}')
-    };
+            .map(|s| s.trim_start_matches('\u{feff}').into())
+            .map_err(|_| damaged())
+    }
+}
+pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
+    let damaged = || Error::Damaged("XML 无法解析".into());
+    let text = decode(bytes)?;
+    let text = text.as_ref();
     // 先流式检查所有分支的深度和节点数，包括未选择的兼容性分支。
     let mut reader = quick_xml::Reader::from_str(text);
     reader.config_mut().expand_empty_elements = true;

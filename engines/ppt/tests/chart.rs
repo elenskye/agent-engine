@@ -639,11 +639,13 @@ fn rejects_bad_fields_and_unsupported_targets() {
         json!([{"action":"edit","page":5,"id":"3","expect":"统计图","chart":{"title":"原标题"}}]),
     )
     .unwrap();
-    let cleared = run(
-        &titled.bytes,
-        json!([{"action":"edit","page":5,"id":"3","expect":"原标题的错误开头","chart":{"title":""}}]),
-    );
-    assert_eq!(cleared.unwrap_err().kind, "mismatch");
+    for expect in ["原标题的错误开头", "", "（空）"] {
+        let cleared = run(
+            &titled.bytes,
+            json!([{"action":"edit","page":5,"id":"3","expect":expect,"chart":{"title":""}}]),
+        );
+        assert_eq!(cleared.unwrap_err().kind, "mismatch");
+    }
     let cleared=run(&titled.bytes,json!([{"action":"edit","page":5,"id":"3","expect":"原标","chart":{"title":"","legend":"none","axes":[{"axis":"value","title":"","number_format":""}],"labels":[{"show":[]}]}}])).unwrap();
     let d = read(&cleared.bytes);
     let (_, c) = graph(&d, 5);

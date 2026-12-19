@@ -1,5 +1,5 @@
 //! 表格的字段和数据：同位置的格子保留原格式，新增的沿用邻近行列。
-use super::fields::{Xml, format_text};
+use super::fields::{Xml, format_text, local_frame, local_frame_scale};
 use super::*;
 use crate::edit::{
     patch::{copy, kids},
@@ -80,7 +80,7 @@ pub(super) fn apply(
     raw: &Map<String, Value>,
     x: &mut Xml<'_>,
     frame: &mut Frame,
-) -> Result<bool, Reason> {
+) -> Result<Option<Frame>, Reason> {
     if o.table.is_none()
         && o.font_size.is_none()
         && o.color.is_none()
@@ -88,8 +88,9 @@ pub(super) fn apply(
         && o.area.is_none()
         && o.grid.is_none()
         && o.box_.is_none()
+        && (o.rotate.is_none() || e.id.0.len() == 1)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let tbl = table_node(n).ok_or_else(missing)?;
     let pr = kid(tbl, A, "tblPr").ok_or_else(missing)?;
@@ -139,13 +140,14 @@ pub(super) fn apply(
         && o.area.is_none()
         && o.grid.is_none()
         && o.font_size.is_none()
+        && (o.rotate.is_none() || e.id.0.len() == 1)
     {
         if format {
             for cell in rows.iter().flat_map(|r| kids(*r, A, "tc")) {
                 format_text(x, kid(cell, A, "txBody").ok_or_else(missing)?, o)?;
             }
         }
-        return Ok(false);
+        return Ok(None);
     }
     let mut given = if data {
         spec.unwrap().rows.clone()
@@ -202,13 +204,48 @@ pub(super) fn apply(
         }
         shares = widths.clone();
     }
-    let width_changed = newc != nc
+    let mut width_changed = newc != nc
         || spec.is_some_and(|t| t.widths.is_some())
         || o.area.is_some()
         || o.grid.is_some()
         || o.box_.is_some();
+    let source = s.source.clone();
+    let page_model = &source.deck().pages[page];
+    let (mut local, height_scale) = local_frame_scale(page_model, n.document(), &e.id, *frame)?;
+    let old_local = e
+        .own_frame
+        .or_else(|| e.frame.as_ref().map(|f| f.value))
+        .ok_or_else(missing)?;
+    let ratio = |total: i64, extent: i64| {
+        if extent > 0 && total > 0 {
+            total as f64 / extent as f64
+        } else {
+            1.
+        }
+    };
+    let width_ratio = ratio(t.columns.iter().sum(), old_local.width);
+    let height_ratio = ratio(t.rows.iter().map(|r| r.height).sum(), old_local.height);
+    let positioned = o.area.is_some() || o.grid.is_some() || o.box_.is_some();
+    let rotated = o.rotate.is_some() && e.id.0.len() > 1;
+    width_changed |= rotated && local.width != old_local.width;
+    let height_changed = positioned || rotated && local.height != old_local.height;
+    if !width_changed {
+        local.width = old_local.width;
+    }
+    if !height_changed {
+        local.height = old_local.height;
+    }
+    // PowerPoint 画表格只看列宽、行高之和，不看外框：说好了多大，列宽之和就得是多大。
+    let total = |extent: i64, ratio: f64| {
+        if positioned {
+            extent
+        } else {
+            (extent as f64 * ratio).round() as i64
+        }
+    };
+    let grid_width = total(local.width, width_ratio);
     let columns = if width_changed {
-        split(frame.width, &shares)
+        split(grid_width, &shares)
     } else {
         t.columns.clone()
     };
@@ -236,8 +273,6 @@ pub(super) fn apply(
         }
     }
     // 用新建的同一套合并校验和量字逻辑算新尺寸。
-    let source = s.source.clone();
-    let page_model = &source.deck().pages[page];
     let master = &source.deck().masters[page_model.layout.master];
     let font = o.font_size.filter(|f| *f > 0.).unwrap_or_else(|| {
         t.rows
@@ -248,7 +283,8 @@ pub(super) fn apply(
             .map(|s| f64::from(s.props.size.value) / 100.)
             .fold(1., f64::max)
     });
-    let resize_height = data || width_changed || o.font_size.is_some() || merge_set;
+    let resize_height =
+        data || width_changed || height_changed || o.font_size.is_some() || merge_set;
     let plan = Grid::plan(
         &TableSpec {
             rows: given.clone(),
@@ -256,7 +292,7 @@ pub(super) fn apply(
             widths: Some(columns.iter().map(|w| *w as f64).collect()),
             merge: merges,
         },
-        (frame.width, 0),
+        (columns.iter().sum(), 0),
         font,
         &master.theme.minor,
     )
@@ -302,9 +338,9 @@ pub(super) fn apply(
     };
     let mut heights = Vec::new();
     let original_heights: Vec<_> = (0..newr).map(|r| t.rows[row_for(r)].height).collect();
-    let scaled = if o.area.is_some() || o.grid.is_some() || o.box_.is_some() {
+    let scaled = if height_changed {
         split(
-            frame.height,
+            total(local.height, height_ratio),
             &original_heights
                 .iter()
                 .map(|h| *h as f64)
@@ -482,15 +518,34 @@ pub(super) fn apply(
         }
     }
     if resize_height {
-        frame.height = heights.iter().sum();
+        let h = heights.iter().sum::<i64>();
+        frame.height = (h as f64 / height_scale).round() as i64;
+        let w = local.width;
+        local = local_frame(page_model, n.document(), &e.id, *frame)?;
+        local.width = w;
+        local.height = h;
     }
     let id = e.id.clone();
     s.check(Box::new(move |deck, place| {
-        let Some(Kind::Table(t)) = deck.pages[place(page).unwrap()].find(&id).map(|e| &e.kind)
-        else {
+        let Some(e) = deck.pages[place(page).unwrap()].find(&id) else {
             return Err(format!("[{id}] 表格不见了"));
         };
-        if t.columns != columns
+        let Kind::Table(t) = &e.kind else {
+            return Err(format!("[{id}] 表格不见了"));
+        };
+        let f = e
+            .own_frame
+            .or_else(|| e.frame.as_ref().map(|f| f.value))
+            .ok_or_else(|| format!("[{id}] 表格没有位置"))?;
+        if positioned && t.columns.iter().sum::<i64>().abs_diff(f.width) > 1
+            || resize_height
+                && t.rows
+                    .iter()
+                    .map(|r| r.height)
+                    .sum::<i64>()
+                    .abs_diff(f.height)
+                    > 1
+            || t.columns != columns
             || t.rows.len() != newr
             || t.rows.iter().map(|r| r.height).ne(heights)
         {
@@ -512,5 +567,5 @@ pub(super) fn apply(
         }
         Ok(())
     }));
-    Ok(resize_height)
+    Ok(resize_height.then_some(local))
 }

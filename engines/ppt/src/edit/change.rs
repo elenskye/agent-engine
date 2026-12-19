@@ -1,5 +1,6 @@
 //! ppt_object：认原稿里的编号，按字段合并一批改动，再给 Session 原文字节补丁。
 pub(super) mod fields;
+mod position_check;
 mod tables;
 
 use super::{
@@ -319,11 +320,12 @@ pub(super) fn target<'d>(
     );
     let old = find(deck, page, &id)?;
     let exp = exp.ok_or_else(|| bad("缺 expect"))?;
-    let title_agrees = chart_title
-        && matches!(&old.kind, Kind::Chart(c) if c.title.as_deref().is_some_and(|t|expect::plain_prefix(exp,t)));
-    if !title_agrees
-        && ((old.text.is_none() && exp.trim().is_empty())
-            || !expect::agrees(exp, Some(&old.name), old.text.as_ref()))
+    let title_agrees = || {
+        chart_title
+            && matches!(&old.kind, Kind::Chart(c) if c.title.as_deref().is_some_and(|t| expect::plain_prefix(exp, t)))
+    };
+    if (old.text.is_none() && matches!(exp.trim(), "" | "（空）"))
+        || !(expect::agrees(exp, Some(&old.name), old.text.as_ref()) || title_agrees())
     {
         return Err(Reason::new(
             "mismatch",
@@ -484,7 +486,7 @@ fn apply(
                                     f.width as f64 / deck.size.width as f64 * 100.,
                                     f.height as f64 / deck.size.height as f64 * 100.,
                                 ]);
-                                if o.rotate.is_none() {
+                                if o.rotate.is_none() && o.table.is_none() {
                                     o.rotate = Some(f.rotation as f64 / 60000.);
                                 }
                             }
@@ -621,7 +623,7 @@ fn apply(
                                 ),
                             ),
                         );
-                        let positions = fields::group_positions(old, &doc, e, f)?;
+                        let positions = fields::group_positions(&doc, e, f)?;
                         let mut wants = Vec::new();
                         for (id, frame, geometry) in positions {
                             moved.insert(id.clone(), (frame, geometry));
@@ -636,13 +638,25 @@ fn apply(
                             }) && let Some(child) = old.find(&id)
                                 && !matches!(child.kind, Kind::Connector { .. })
                             {
-                                wants.push((child.clone(), frame));
+                                let want = child
+                                    .own_frame
+                                    .map(|local| {
+                                        let group_local = fields::local_frame(old, &doc, &e.id, f)?;
+                                        position_check::position(
+                                            &doc,
+                                            &id,
+                                            local,
+                                            Some((&e.id, group_local)),
+                                        )
+                                    })
+                                    .transpose()?;
+                                wants.push((child.clone(), frame, want));
                             }
                         }
                         if !wants.is_empty() {
                             s.check(Box::new(move |deck, place| {
                                 let page = &deck.pages[place(page).unwrap()];
-                                for (before, frame) in wants {
+                                for (before, frame, checked) in wants {
                                     let Some(after) = page.find(&before.id) else {
                                         return Err(format!("[{}] 不见了", before.id));
                                     };
@@ -655,7 +669,12 @@ fn apply(
                                         b["kind"] = Value::Null;
                                     }
                                     if a != b
-                                        || after.frame.as_ref().is_none_or(|v| v.value != frame)
+                                        || after.frame.as_ref().is_none_or(|v| {
+                                            v.value != frame
+                                                || checked
+                                                    .as_ref()
+                                                    .is_some_and(|want| !want.matches(v.value))
+                                        })
                                     {
                                         return Err(format!(
                                             "[{}] 的组内属性或位置不对",
@@ -671,6 +690,11 @@ fn apply(
                                 value: f,
                                 from: crate::model::Layer::Direct,
                             });
+                            if e.id.0.len() > 1
+                                && (o.box_.is_some() || o.grid.is_some() || o.rotate.is_some())
+                            {
+                                other.own_frame = Some(fields::local_frame(old, &doc, &e.id, f)?);
+                            }
                             if let Some(g) = o.shape
                                 && let Kind::Shape { geometry } = &mut other.kind
                             {
@@ -707,9 +731,11 @@ fn apply(
             s.refuse(i, located(page + 1, id.as_deref(), why));
         }
     }
-    board.settle_with(&existing.iter().collect::<Vec<_>>(), &mut |i, kind, why| {
-        s.refuse(i, Reason::new(kind, why))
-    });
+    board.settle_with(
+        &existing.iter().collect::<Vec<_>>(),
+        Some(&doc),
+        &mut |i, kind, why| s.refuse(i, Reason::new(kind, why)),
+    );
     s.warnings.extend(board.warnings.clone());
     for mut e in std::mem::take(&mut board.elements) {
         let i = e.order.1;
@@ -720,6 +746,25 @@ fn apply(
         let page_frame = e.frame;
         if id.0.len() > 1 {
             e.frame = fields::local_frame(old, &doc, &id, e.frame)?;
+            if let super::object::What::Table(grid, _) = &mut e.what {
+                grid.columns = super::table::split(
+                    e.frame.width,
+                    &grid.columns.iter().map(|w| *w as f64).collect::<Vec<_>>(),
+                );
+                grid.heights = super::table::split(
+                    e.frame.height,
+                    &grid.heights.iter().map(|h| *h as f64).collect::<Vec<_>>(),
+                );
+            }
+        }
+        let checked = (id.0.len() > 1)
+            .then(|| position_check::position(&doc, &id, e.frame, None))
+            .transpose()?;
+        if checked
+            .as_ref()
+            .is_some_and(|want| !want.matches_request(page_frame))
+        {
+            return Err(refused("组内位置换算与指定的页面位置对不上"));
         }
         let seed = s.seed(i);
         let mut error = None;
@@ -774,6 +819,12 @@ fn apply(
             let made = deck.pages[place(page).unwrap()]
                 .find(&id_check)
                 .ok_or_else(|| format!("没有新元素 [{id_check}]"))?;
+            if checked
+                .as_ref()
+                .is_some_and(|want| made.frame.as_ref().is_none_or(|v| !want.matches(v.value)))
+            {
+                return Err(format!("[{id_check}] 的组内位置不对"));
+            }
             if let Some(what) = super::readback::differs(&e, made, slot, nested) {
                 return Err(format!("[{id_check}] 的{what}不对"));
             }
@@ -936,7 +987,10 @@ fn remove_timing(
     let Some(timing) = kid(doc.root_element(), P, "timing") else {
         return Ok(());
     };
-    let target = |n: Node<'_, '_>| n.attribute("spid").and_then(|v| v.parse::<u32>().ok());
+    let target = |n: Node<'_, '_>| {
+        n.attribute("spid")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    };
     if timing
         .descendants()
         .any(|n| n.tag_name().name() == "AlternateContent")
@@ -1054,11 +1108,13 @@ fn remove_timing(
     let removed_ids: BTreeSet<_> = nodes
         .iter()
         .filter(|n| n.has_tag_name((P, "cTn")) && inside(**n, &cut))
-        .filter_map(|n| n.attribute("id"))
+        .filter_map(|n| n.attribute("id")?.trim().parse::<u32>().ok())
         .collect();
     if doc.descendants().any(|n| {
         n.has_tag_name((P, "tn"))
-            && n.attribute("val").is_some_and(|v| removed_ids.contains(v))
+            && n.attribute("val")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .is_some_and(|v| removed_ids.contains(&v))
             && !inside(n, &cut)
     }) {
         return Err(refused(format!(

@@ -884,10 +884,18 @@ pub(super) fn blocks<'a>(
             let anchor = match &c.anchor {
                 Anchor::Element(id) => format!("，[{id}]"),
                 Anchor::Text {
-                    id, cell, quote, ..
+                    id,
+                    cell,
+                    quote,
+                    len,
+                    ..
                 } => {
                     let cell = cell.as_ref().map_or(String::new(), |c| format!(" {c}"));
-                    format!("，[{id}]{cell}「{}」", flat(quote))
+                    if *len == 0 {
+                        format!("，[{id}]{cell}")
+                    } else {
+                        format!("，[{id}]{cell}「{}」", flat(quote))
+                    }
                 }
                 Anchor::Point { x, y } => format!("，坐标 {x},{y}"),
                 Anchor::Lost(id) => format!("，[{id}] 里的字（已改过，对不上原来那几个字）"),

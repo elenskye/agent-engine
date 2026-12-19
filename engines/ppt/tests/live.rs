@@ -10,6 +10,9 @@ fn live() {
     let dir = std::env::var("ENGINE_PPT_LIVE").unwrap_or("../../local/ppt/live".into());
     let (mut shapes, mut fonts, mut wrong) = (0, 0, 0);
     for entry in fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().extension().is_none_or(|e| e != "tsv") {
+            continue;
+        }
         let tsv = fs::read_to_string(entry.path()).unwrap();
         let mut lines = tsv.lines();
         let path = lines.next().unwrap();

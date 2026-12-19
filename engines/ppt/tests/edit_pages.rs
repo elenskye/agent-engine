@@ -474,6 +474,18 @@ fn show_settings_follow() {
     let made = good(&bytes, json!([{"action": "move_page", "page": 4, "to": 8}]));
     assert_eq!(range(&made), r#"<p:sldRg st="4" end="8"/>"#);
     assert!(made.warnings[0].contains("不连着了"), "{:?}", made.warnings);
+    for what in [
+        json!({"action":"copy_page","page":1,"to":4}),
+        json!({"action":"add_page","layout":"空白","to":4}),
+    ] {
+        let made = good(&bytes, json!([what]));
+        assert_eq!(range(&made), r#"<p:sldRg st="4" end="6"/>"#);
+        assert!(
+            made.warnings.iter().any(|w| w.contains("第 5 页")),
+            "{:?}",
+            made.warnings
+        );
+    }
     // 只换字的不碰它。
     let made = good(&bytes, json!([{"action": "hide_page", "page": 1}]));
     assert_eq!(changed(&bytes, &made.bytes), ["ppt/slides/slide1.xml"]);
@@ -1707,4 +1719,42 @@ fn random_batches_match_a_simple_list() {
         done += 1;
     }
     assert!(done > 60 && linked > 5, "{done} {linked}");
+}
+
+#[test]
+fn p1_slide_id_with_whitespace_and_utf16() {
+    for utf16 in [false, true] {
+        let bytes = with(
+            &samples::shows(),
+            &[(
+                "ppt/slides/slide1.xml",
+                "<p:extLst>",
+                r#"<p:extLst><p:ext uri="{1}"><x:zoom xmlns:x="urn:x" sldId = "259"/></p:ext>"#,
+            )],
+        );
+        let mut parts = unpack(&bytes);
+        let part = "ppt/slides/slide1.xml";
+        if utf16 {
+            let xml = text(&parts, part)
+                .replace("UTF-8", "UTF-16")
+                .replace("utf-8", "utf-16");
+            let data = [0xff, 0xfe]
+                .into_iter()
+                .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect();
+            parts.insert(part.into(), data);
+        }
+        let source = pack(&parts);
+        assert!(verify::package(&source).unwrap().is_empty());
+        let (_, why) = fails(&source, json!([{"action":"delete_page","page":4}]));
+        assert!(why.contains("第 1 页里有缩放到它的链接"), "{why}");
+        // 已经悬空的扩展，独立核对也认得到。
+        let dangling = with(&bytes, &[(part, "sldId = \"259\"", "sldId = \"999\"")]);
+        assert!(
+            verify::package(&dangling)
+                .unwrap()
+                .iter()
+                .any(|p| p.kind == verify::ProblemKind::SlideLink && p.part == part)
+        );
+    }
 }

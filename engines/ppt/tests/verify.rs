@@ -851,3 +851,103 @@ fn charts_do_not_share_a_workbook() {
             .any(|p| p.kind == ProblemKind::SharedWorkbook)
     );
 }
+
+#[test]
+fn p1_covered_cell_span_matches_origin() {
+    let mut parts = unpack(&samples::report());
+    let path = "ppt/slides/slide8.xml";
+    let source = String::from_utf8(parts[path].clone()).unwrap();
+    let doc = Document::parse(&source).unwrap();
+    let table = doc.descendants().find(|n| n.has_tag_name("tbl")).unwrap();
+    let rows: Vec<Vec<_>> = table
+        .children()
+        .filter(|n| n.has_tag_name("tr"))
+        .map(|r| r.children().filter(|n| n.has_tag_name("tc")).collect())
+        .collect();
+    let mut xml = source.clone();
+    for (r, c, attrs) in [
+        (1, 1, r#" vMerge="1" hMerge="1""#),
+        (1, 0, r#" vMerge="1" gridSpan="2""#),
+        (0, 1, r#" hMerge="1" rowSpan="2""#),
+        (0, 0, r#" gridSpan="2" rowSpan="2""#),
+    ] {
+        let at = rows[r][c].range().start;
+        let end = at + xml[at..].find('>').unwrap();
+        xml.replace_range(at..end, &format!("<a:tc{attrs}"));
+    }
+    parts.insert(path.to_owned(), xml.into_bytes());
+    assert!(verify::package(&pack(parts.clone())).unwrap().is_empty());
+    let mut no_extra = parts.clone();
+    change(
+        &mut no_extra,
+        path,
+        r#"hMerge="1" rowSpan="2""#,
+        r#"hMerge="1""#,
+    );
+    change(
+        &mut no_extra,
+        path,
+        r#"vMerge="1" gridSpan="2""#,
+        r#"vMerge="1""#,
+    );
+    assert!(verify::package(&pack(no_extra)).unwrap().is_empty());
+    let mut default_span = parts.clone();
+    change(
+        &mut default_span,
+        path,
+        r#"hMerge="1" rowSpan="2""#,
+        r#"hMerge="1" rowSpan="1""#,
+    );
+    change(
+        &mut default_span,
+        path,
+        r#"vMerge="1" gridSpan="2""#,
+        r#"vMerge="1" gridSpan="1""#,
+    );
+    assert!(verify::package(&pack(default_span)).unwrap().is_empty());
+    for (from, to) in [
+        (r#"hMerge="1" rowSpan="2""#, r#"hMerge="1" rowSpan="3""#),
+        (r#"vMerge="1" gridSpan="2""#, r#"vMerge="1" gridSpan="3""#),
+    ] {
+        let mut broken = parts.clone();
+        change(&mut broken, path, from, to);
+        bad(pack(broken), ProblemKind::TableMerge);
+    }
+}
+
+#[test]
+fn p1_required_presentation_relationship_ids() {
+    let sample = samples::report();
+    let parts = unpack(&sample);
+    let pres = xml(&parts, PRES);
+    for name in ["notesMasterId", "sldMasterId", "sldId", "handoutMasterId"] {
+        let mut parts = parts.clone();
+        if let Some(node) = pres.descendants().find(|n| n.has_tag_name(name)) {
+            let text = std::str::from_utf8(&parts[PRES]).unwrap().to_owned();
+            let old = &text[node.range()];
+            let rid = node
+                .attribute((
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                    "id",
+                ))
+                .unwrap();
+            let bad = old.replace(&format!(" r:id=\"{rid}\""), "");
+            change(&mut parts, PRES, old, &bad);
+        } else {
+            assert_eq!(name, "handoutMasterId");
+            change(
+                &mut parts,
+                PRES,
+                "</p:sldMasterIdLst>",
+                "</p:sldMasterIdLst><p:handoutMasterIdLst><p:handoutMasterId/></p:handoutMasterIdLst>",
+            );
+        }
+        assert!(
+            verify::package(&pack(parts))
+                .unwrap()
+                .iter()
+                .any(|p| p.kind == ProblemKind::RelationshipReference && p.part == PRES),
+            "{name}"
+        );
+    }
+}

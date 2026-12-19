@@ -232,12 +232,23 @@ fn groups_and_empty_placeholder() {
             .find(&ElementId(vec![6]))
             .is_none()
     );
-    let err = run(
+    let made = run(
         &engine_ppt::samples::groups(),
         json!([{"action":"edit","page":3,"id":"6/4","expect":"样品","object":{"box":[1,1,10,10]}}]),
     )
-    .unwrap_err();
-    assert!(err.to_string().contains("外层组合"));
+    .unwrap();
+    let doc = read(made.bytes);
+    let f = doc.deck().pages[2]
+        .find(&ElementId(vec![6, 4]))
+        .unwrap()
+        .frame
+        .as_ref()
+        .unwrap()
+        .value;
+    assert!(f.x.abs_diff((size.width as f64 * 0.01).round() as i64) <= 1);
+    assert!(f.y.abs_diff((size.height as f64 * 0.01).round() as i64) <= 1);
+    assert_eq!(f.rotation, 2700000);
+    assert!(f.flip_v);
     let made = run(
         &report(),
         json!([{"action":"add","page":11,"object":{"area":"#2","text":"新的内容"}}]),
@@ -655,6 +666,45 @@ fn delete_powerpoint_animation_shells() {
 }
 
 #[test]
+fn p1_numeric_timing_reference() {
+    let first = appearance(10, 3, "clickEffect");
+    let second = appearance(20, 4, "clickEffect").replace(
+        r#"<p:cond delay="0"/>"#,
+        r#"<p:cond delay="0"><p:tn val=" 030 "/></p:cond>"#,
+    );
+    let clicks = click(30, &first) + &click(40, &second);
+    let source = rewrite(&report(), "ppt/slides/slide9.xml", |s| {
+        s.replace(
+            "</p:sld>",
+            &(timing(&clicks, r#"<p:bldP spid="3" grpId="0"/>"#) + "</p:sld>"),
+        )
+    });
+    assert!(engine_ppt::verify::package(&source).unwrap().is_empty());
+    let err = run(
+        &source,
+        json!([{"action":"delete","page":9,"id":"3","expect":"采样"}]),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("其他动画依赖被删效果"));
+    let broken = rewrite(&source, "ppt/slides/slide9.xml", |s| {
+        s.replace(" 030 ", "999")
+    });
+    let before = engine_ppt::verify::package(&broken).unwrap();
+    assert!(!before.is_empty());
+    assert!(
+        before
+            .iter()
+            .all(|p| p.kind == engine_ppt::verify::ProblemKind::TimingReference)
+    );
+    let made = run(
+        &broken,
+        json!([{"action":"edit","page":9,"id":"3","expect":"采样","object":{"name":"新名字"}}]),
+    )
+    .unwrap();
+    assert_eq!(engine_ppt::verify::package(&made.bytes).unwrap(), before);
+}
+
+#[test]
 fn original_empty_timing_list_is_retained() {
     let source = rewrite(&report(), "ppt/slides/slide9.xml", |s| {
         s.replace("</p:sld>", r#"<p:timing><p:bldLst/></p:timing></p:sld>"#)
@@ -1024,4 +1074,328 @@ fn real_files() {
         println!("{n:6} {key}");
     }
     assert!(counts.keys().all(|k| !k.contains("_failed")));
+}
+
+#[test]
+fn added_shape_children_follow_schema() {
+    for empty in ["<p:spPr/>", "<p:spPr></p:spPr>"] {
+        let source = rewrite(&report(), "ppt/slides/slide4.xml", |s| {
+            s.replacen("<p:spPr/>", empty, 2)
+        });
+        let made = run(
+            &source,
+            json!([
+                {"action":"edit","page":4,"id":"3","expect":"内容","object":{"outline":"#112233"}},
+                {"action":"edit","page":4,"id":"3","expect":"内容","object":{"fill":"#445566"}},
+                {"action":"edit","page":4,"id":"3","expect":"内容","object":{"box":[15,20,50,40]}}
+            ]),
+        )
+        .unwrap();
+        let xml = slide_xml(&made.bytes, 4);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let p = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("spPr"))
+            .nth(1)
+            .unwrap();
+        let names: Vec<_> = p
+            .children()
+            .filter(|n| n.is_element())
+            .map(|n| n.tag_name().name())
+            .collect();
+        assert_eq!(names, ["xfrm", "solidFill", "ln"]);
+    }
+}
+
+#[test]
+fn no_text_requires_name() {
+    for (page, id, name) in [
+        (7, "3", "潮滩剖面图"),
+        (5, "3", "统计图"),
+        (9, "5", "采样连线"),
+    ] {
+        for expect in ["", "（空）"] {
+            assert!(
+                run(
+                    &report(),
+                    json!([{"action":"delete","page":page,"id":id,"expect":expect}])
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            run(
+                &report(),
+                json!([{"action":"delete","page":page,"id":id,"expect":name}])
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn flipped_and_custom_connection_sites() {
+    for (geometry, expected) in [
+        ("", Some(1)),
+        (
+            r#"<a:custGeom><a:avLst/><a:gdLst><a:gd name="px" fmla="*/ w 1 4"/></a:gdLst><a:cxnLst><a:cxn ang="0"><a:pos x="px" y="vc"/></a:cxn></a:cxnLst><a:rect l="l" t="t" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+            Some(0),
+        ),
+        (
+            r#"<a:custGeom><a:gdLst><a:gd name="px" fmla="unknown w"/></a:gdLst><a:cxnLst><a:cxn ang="0"><a:pos x="px" y="vc"/></a:cxn></a:cxnLst><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+            None,
+        ),
+    ] {
+        let source = rewrite(&report(), "ppt/slides/slide9.xml", |s| {
+            let doc = roxmltree::Document::parse(&s).unwrap();
+            let shape = doc
+                .descendants()
+                .find(|n| n.has_tag_name("cNvPr") && n.attribute("id") == Some("3"))
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap();
+            let props = shape.children().find(|n| n.has_tag_name("spPr")).unwrap();
+            let old = &s[props.range()];
+            let mut changed = old.replacen("<a:xfrm", "<a:xfrm flipH=\"1\"", 1);
+            if !geometry.is_empty() {
+                let geom = props
+                    .children()
+                    .find(|n| n.has_tag_name("prstGeom"))
+                    .unwrap();
+                changed = changed.replace(&s[geom.range()], geometry);
+            }
+            s.replace(old, &changed)
+        });
+        let made = run(&source, json!([{"action":"add","page":9,"object":{"name":"新连线","shape":"line","link":["采样","分析"]}}])).unwrap();
+        assert_eq!(
+            made.warnings.iter().any(|w| w.contains("连接点算不出来")),
+            expected.is_none()
+        );
+        let doc = read(made.bytes);
+        let page = &doc.deck().pages[8];
+        let e = page.walk().find(|e| e.name == "新连线").unwrap();
+        let Kind::Connector { start, end, .. } = e.kind else {
+            panic!()
+        };
+        assert_eq!(start.map(|j| j.site), expected);
+        assert!(end.is_some());
+        let target = page
+            .find(&ElementId(vec![3]))
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .value;
+        let line = e.frame.as_ref().unwrap().value;
+        let x = line.x + if line.flip_h { line.width } else { 0 };
+        let y = line.y + if line.flip_v { line.height } else { 0 };
+        let expected_x = target.x
+            + match expected {
+                Some(1) => target.width,
+                Some(0) => (target.width as f64 * 0.75).round() as i64,
+                _ => target.width / 2,
+            };
+        assert!(x.abs_diff(expected_x) <= 1);
+        assert!(y.abs_diff(target.y + target.height / 2) <= 1);
+    }
+}
+
+#[test]
+fn rotated_connector_keeps_free_end() {
+    for (rot, flips, free) in [
+        (5400000, "", (1500000, 1500000)),
+        (5400000, " flipH=\"1\"", (1500000, 500000)),
+        (16200000, "", (1500000, 500000)),
+        (16200000, " flipH=\"1\"", (1500000, 1500000)),
+        (5400000, " flipV=\"1\"", (2000000, 2000000)),
+        (1800000, " flipH=\"1\" flipV=\"1\"", (1316987, 816987)),
+    ] {
+        let h = if flips.contains("flipV") { 1000000 } else { 0 };
+        let source = rewrite(&report(), "ppt/slides/slide9.xml", |s| {
+            let doc = roxmltree::Document::parse(&s).unwrap();
+            let line = doc.descendants().find(|n| n.has_tag_name("cxnSp")).unwrap();
+            let transform = line.descendants().find(|n| n.has_tag_name("xfrm")).unwrap();
+            s.replace(&s[transform.range()], &format!(r#"<a:xfrm rot="{rot}"{flips}><a:off x="1000000" y="1000000"/><a:ext cx="1000000" cy="{h}"/></a:xfrm>"#))
+                .replace(r#"<a:endCxn id="4" idx="1"/>"#, "")
+        });
+        let made = run(&source, json!([{"action":"edit","page":9,"id":"3","expect":"采样","object":{"box":[10,15,20,15]}}])).unwrap();
+        let doc = read(made.bytes);
+        let f = doc.deck().pages[8]
+            .find(&ElementId(vec![5]))
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .value;
+        assert_eq!(
+            (
+                f.x + if f.flip_h { 0 } else { f.width },
+                f.y + if f.flip_v { 0 } else { f.height }
+            ),
+            free
+        );
+    }
+}
+
+#[test]
+fn grouped_table_local_dimensions() {
+    for (angles, flips, mismatch) in [
+        (vec![0], vec![""], false),
+        (vec![30], vec![" flipH=\"1\""], false),
+        (vec![0, 90], vec!["", " flipV=\"1\""], false),
+        (
+            vec![270, 30, 90],
+            vec![" flipH=\"1\"", " flipV=\"1\"", " flipH=\"1\" flipV=\"1\""],
+            false,
+        ),
+        (vec![90, 270], vec![" flipV=\"1\"", " flipH=\"1\""], true),
+    ] {
+        let source = rewrite(&report(), "ppt/slides/slide8.xml", |s| {
+            let doc = roxmltree::Document::parse(&s).unwrap();
+            let table = doc
+                .descendants()
+                .find(|n| n.has_tag_name("graphicFrame"))
+                .unwrap();
+            let mut group = s[table.range()].to_owned();
+            if mismatch {
+                let ext = table
+                    .descendants()
+                    .find(|n| n.has_tag_name("ext") && n.attribute("cx").is_some())
+                    .unwrap();
+                let cx = ext.attribute("cx").unwrap();
+                group = group.replace(
+                    &format!(r#"cx="{cx}""#),
+                    &format!(r#"cx="{}""#, cx.parse::<i64>().unwrap() * 2),
+                );
+            }
+            for (i, (&angle, flip)) in angles.iter().zip(&flips).enumerate().rev() {
+                let id = 10 + i;
+                group = format!(
+                    r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{id}" name="组合 {id}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm rot="{}"{flip}><a:off x="100000" y="200000"/><a:ext cx="8000000" cy="6000000"/><a:chOff x="50000" y="100000"/><a:chExt cx="4000000" cy="4000000"/></a:xfrm></p:grpSpPr>{group}</p:grpSp>"#,
+                    angle * 60000
+                );
+            }
+            s.replace(&s[table.range()], &group)
+        });
+        let id = ElementId((10..10 + angles.len() as u32).chain([3]).collect());
+        let made = run(&source, json!([{"action":"edit","page":8,"id":id.to_string(),"expect":"沉积物记录","object":{"box":[10,10,50,50]}}])).unwrap();
+        let doc = read(made.bytes.clone());
+        let e = doc.deck().pages[7].find(&id).unwrap();
+        let Kind::Table(t) = &e.kind else { panic!() };
+        let f = e.own_frame.unwrap();
+        // 外框和列宽原来对不上的也一样：PowerPoint 只看列宽之和。
+        assert_eq!(t.columns.iter().sum::<i64>(), f.width);
+        assert_eq!(t.rows.iter().map(|r| r.height).sum::<i64>(), f.height);
+        let page_frame = e.frame.as_ref().unwrap().value;
+        assert!(
+            page_frame.width.abs_diff(doc.deck().size.width / 2) <= 8,
+            "{angles:?} {page_frame:?}"
+        );
+        assert!(page_frame.height >= doc.deck().size.height / 2 - 8);
+        let mut object = json!({"table":{"rows":[["甲","乙"],["丙","丁"]]}});
+        if page_frame.height > doc.deck().size.height * 3 / 2 {
+            object["box"] = json!([10, 10, 50, 50]);
+        }
+        let replaced = run(&made.bytes, json!([{"action":"replace","page":8,"id":id.to_string(),"expect":"沉积物记录","object":object}])).unwrap();
+        let doc = read(replaced.bytes);
+        let e = doc.deck().pages[7].find(&id).unwrap();
+        let Kind::Table(t) = &e.kind else { panic!() };
+        let f = e.own_frame.unwrap();
+        assert_eq!(t.columns.iter().sum::<i64>(), f.width);
+        assert_eq!(t.rows.iter().map(|r| r.height).sum::<i64>(), f.height);
+    }
+}
+
+#[test]
+fn merged_table_xml_overflow() {
+    let source = rewrite(&report(), "ppt/slides/slide8.xml", |s| {
+        let doc = roxmltree::Document::parse(&s).unwrap();
+        let table = doc.descendants().find(|n| n.has_tag_name("tbl")).unwrap();
+        let frame = table
+            .ancestors()
+            .find(|n| n.has_tag_name("graphicFrame"))
+            .unwrap();
+        let ext = frame
+            .descendants()
+            .find(|n| n.has_tag_name("ext") && n.attribute("cy").is_some())
+            .unwrap();
+        let text = "甲乙丙丁戊己庚辛壬癸"
+            .chars()
+            .map(|ch| format!(r#"<a:p><a:r><a:rPr sz="1800"/><a:t>{ch}</a:t></a:r></a:p>"#))
+            .collect::<String>();
+        let new = format!(
+            r#"<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/></a:tblGrid><a:tr h="190500"><a:tc rowSpan="2"><a:txBody><a:bodyPr/><a:lstStyle/>{text}</a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="190500"><a:tc vMerge="1"><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl>"#
+        );
+        let resized = s[ext.range()].replace(
+            &format!(r#"cy="{}""#, ext.attribute("cy").unwrap()),
+            r#"cy="381000""#,
+        );
+        s.replace(&s[table.range()], &new)
+            .replace(&s[ext.range()], &resized)
+    });
+    let doc = read(source);
+    let findings = engine_ppt::check::check(doc.deck(), Some(&[8]), &Cancel::new()).unwrap();
+    assert!(
+        findings.iter().any(|f| f.id == "3"
+            && f.kind == engine_ppt::check::FindingKind::Overflow
+            && f.detail.contains("第 2 行")),
+        "{findings:?}"
+    );
+}
+
+/// 三层组合，中间一层斜着、每层横竖缩放都不一样：值是 PowerPoint 拆组以后报的（磅），画出来的也在那里。
+#[test]
+fn nested_groups_resolve_from_outside_in() {
+    const GROUPS: &str = include_str!("fixtures/nested_groups.xml");
+    let source = rewrite(&report(), "ppt/slides/slide3.xml", |s| {
+        s.replace("</p:spTree>", &format!("{GROUPS}</p:spTree>"))
+    });
+    let doc = read(source.clone());
+    let page = &doc.deck().pages[2];
+    let mut todo: Vec<_> = page.elements.iter().collect();
+    let mut seen = vec![];
+    while let Some(e) = todo.pop() {
+        if let Kind::Group(children) = &e.kind {
+            todo.extend(children);
+        }
+        let want = match e.name.as_str() {
+            "three-30-1" => ([-276.8587, 417.4803, 177.1654, 255.1181], 0, true),
+            "three-60-0" => ([-443.3941, 500.7480, 510.2362, 88.5827], 30, false),
+            _ => continue,
+        };
+        let f = e.frame.as_ref().unwrap().value;
+        for (got, want) in [f.x, f.y, f.width, f.height].into_iter().zip(want.0) {
+            assert!(
+                (got as f64 / 12700. - want).abs() < 0.01,
+                "{} {f:?}",
+                e.name
+            );
+        }
+        assert_eq!(
+            (f.rotation, f.flip_h, f.flip_v),
+            (want.1 * 60000, want.2, false)
+        );
+        seen.push(e.id.clone());
+    }
+    assert_eq!(seen.len(), 2);
+    // 换到页上指定的位置，逆算回局部再读出来还在那里。
+    let made = run(&source, json!([{"action":"edit","page":3,"id":seen[0].to_string(),"expect":page.find(&seen[0]).unwrap().name,"object":{"box":[20,30,10,15]}}])).unwrap();
+    let doc = read(made.bytes);
+    let f = doc.deck().pages[2]
+        .find(&seen[0])
+        .unwrap()
+        .frame
+        .as_ref()
+        .unwrap()
+        .value;
+    let size = doc.deck().size;
+    for (got, want) in [
+        (f.x, size.width / 5),
+        (f.y, size.height * 3 / 10),
+        (f.width, size.width / 10),
+    ] {
+        assert!(got.abs_diff(want) <= 8, "{f:?}");
+    }
 }

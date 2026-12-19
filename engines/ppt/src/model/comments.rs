@@ -91,18 +91,21 @@ fn anchor(n: &El, page: &Page) -> Anchor {
         return Anchor::Gone;
     };
     let find = |name| anchor.and_then(|a| a.descendants().find(|e| e.name == name));
-    let Some(tx) = find("ac:txMk") else {
+    let cell = find("ac:tcMk");
+    let tx = find("ac:txMk");
+    if cell.is_none() && tx.is_none() {
         return Anchor::Element(e.id.clone());
-    };
-    text_anchor(e, tx, find("ac:tcMk")).unwrap_or_else(|| Anchor::Lost(e.id.clone()))
+    }
+    text_anchor(e, tx, cell).unwrap_or_else(|| Anchor::Lost(e.id.clone()))
 }
-/// 选中的那几个字；对不上是 `None`。
-fn text_anchor(e: &Element, tx: &El, cell: Option<&El>) -> Option<Anchor> {
-    let len = tx.attr("len").unwrap_or("0").parse::<usize>().ok()?;
-    if len == 0 {
+/// 选中的那几个字，或没有文字标记的整格；对不上是 `None`。
+fn text_anchor(e: &Element, tx: Option<&El>, cell: Option<&El>) -> Option<Anchor> {
+    let len = tx.map_or(Some(0), |n| {
+        n.attr("len").unwrap_or("0").parse::<usize>().ok()
+    })?;
+    if len == 0 && cell.is_none() {
         return Some(Anchor::Element(e.id.clone()));
     }
-    let start = tx.val::<usize>("cp")?;
     let (body, cell) = match cell {
         None => (e.text.as_ref()?, None),
         Some(mark) => {
@@ -114,6 +117,20 @@ fn text_anchor(e: &Element, tx: &El, cell: Option<&El>) -> Option<Anchor> {
             (body, Some(cell_address(row + 1, col)))
         }
     };
+    let Some(tx) = tx else {
+        // 保留整格的地址，增删行列时才能知道有没有删掉它。
+        return Some(Anchor::Text {
+            id: e.id.clone(),
+            cell,
+            start: 0,
+            len: 0,
+            quote: String::new(),
+        });
+    };
+    if len == 0 {
+        return Some(Anchor::Element(e.id.clone()));
+    }
+    let start = tx.val::<usize>("cp")?;
     let units = anchor_units(body);
     let context = tx.child("ac:context").filter(|n| n.attr("hash").is_some());
     if context.is_some_and(|n| {

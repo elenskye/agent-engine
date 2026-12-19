@@ -285,7 +285,7 @@ pub(crate) enum What {
         arrow: bool,
         link: Option<[String; 2]>,
         /// 两头接在几号元素的第几个点。
-        joints: Option<[(u32, u32); 2]>,
+        joints: [Option<(u32, u32)>; 2],
     },
     Table(Grid, Look),
     Picture {
@@ -813,7 +813,7 @@ impl<'a> Board<'a> {
             What::Line {
                 arrow: o.shape == Some(ShapeKind::Arrow),
                 link,
-                joints: None,
+                joints: [None; 2],
             }
         } else {
             let text_box = o.shape.is_none();
@@ -956,12 +956,13 @@ impl<'a> Board<'a> {
 
     /// 东西放齐了：定名字、先后、编号，接好连线。
     pub fn settle(&mut self, problems: &mut Problems) {
-        self.settle_with(&[], &mut |_, kind, why| problems.add(kind, why));
+        self.settle_with(&[], None, &mut |_, kind, why| problems.add(kind, why));
     }
 
     pub(super) fn settle_with(
         &mut self,
         existing: &[&model::Element],
+        doc: Option<&roxmltree::Document<'_>>,
         report: &mut dyn FnMut(usize, &'static str, String),
     ) {
         let canvas = self.canvas;
@@ -1051,7 +1052,40 @@ impl<'a> Board<'a> {
                     _ => None,
                 };
                 match endpoint {
-                    Some(end) => ends.push(end),
+                    Some((id, f, geometry)) => {
+                        let points = if geometry == "custom" {
+                            old.and_then(|e| {
+                                let node = super::session::node(doc?, &e.id).ok()?;
+                                let props = super::patch::kid(node, super::P, "spPr")?;
+                                let geom = super::patch::kid(props, super::A, "custGeom")?;
+                                let own = if e.id.0.len() == 1 {
+                                    f
+                                } else {
+                                    e.own_frame.unwrap_or(f)
+                                };
+                                place::custom_sites(&f, own, geom)
+                            })
+                        } else {
+                            Some(place::sites(&f, geometry).into())
+                        };
+                        let points: Vec<_> = if let Some(points) = points {
+                            points
+                                .into_iter()
+                                .map(|(i, x, y)| (Some(i), x, y))
+                                .collect()
+                        } else {
+                            self.warnings.push(format!(
+                                "{}：「{name}」的自定义几何连接点算不出来，连线只放自由端点。",
+                                self.at
+                            ));
+                            vec![(
+                                None,
+                                f.x as f64 + f.width as f64 / 2.,
+                                f.y as f64 + f.height as f64 / 2.,
+                            )]
+                        };
+                        ends.push((id, points));
+                    }
                     None if new.is_some() || old.is_some() => report(
                         self.elements[i].order.1,
                         "bad_args",
@@ -1082,12 +1116,12 @@ impl<'a> Board<'a> {
                     }
                 }
             }
-            let [a, b] = ends[..] else { continue };
-            let (from, to, frame) = place::join((&a.1, a.2), (&b.1, b.2));
-            let ends = [(a.0, from), (b.0, to)];
+            let [a, b] = ends.as_slice() else { continue };
+            let (from, to, frame) = place::join(&a.1, &b.1);
+            let ends = [from.map(|i| (a.0, i)), to.map(|i| (b.0, i))];
             self.elements[i].frame = frame;
             if let What::Line { joints, .. } = &mut self.elements[i].what {
-                *joints = Some(ends);
+                *joints = ends;
             }
         }
     }
@@ -1142,9 +1176,13 @@ impl<'a> Board<'a> {
                 )
             }
             What::Line { arrow, joints, .. } => {
-                let ends = joints.map_or(String::new(), |[(a, i), (b, j)]| {
-                    format!(r#"<a:stCxn id="{a}" idx="{i}"/><a:endCxn id="{b}" idx="{j}"/>"#)
-                });
+                let ends: String = ["stCxn", "endCxn"]
+                    .into_iter()
+                    .zip(joints)
+                    .filter_map(|(name, joint)| {
+                        joint.map(|(id, idx)| format!(r#"<a:{name} id="{id}" idx="{idx}"/>"#))
+                    })
+                    .collect();
                 let tail = if *arrow {
                     r#"<a:tailEnd type="triangle"/>"#
                 } else {

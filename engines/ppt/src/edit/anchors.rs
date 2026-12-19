@@ -86,7 +86,7 @@ fn hangs(list: Node<'_, '_>, place: &Place<'_>) -> bool {
 }
 
 /// 选中的字挪到哪；改动碰到了选中的字是 `None`。紧挨着前面插的往后推，紧挨着后面插的不动。
-fn shift(edits: &[TextEdit], start: usize, len: usize) -> Option<usize> {
+pub(super) fn shift(edits: &[TextEdit], start: usize, len: usize) -> Option<usize> {
     let mut moved = start;
     for e in edits {
         if e.at + e.old <= start {

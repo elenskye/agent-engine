@@ -37,9 +37,13 @@ impl Context {
         {
             for node in para.descendants().filter(|n| active(*n)) {
                 if a(node, "t") {
-                    node.text()
-                        .iter()
-                        .for_each(|t| t.encode_utf16().for_each(|u| c.add(u)));
+                    for t in node
+                        .children()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                    {
+                        t.encode_utf16().for_each(|u| c.add(u));
+                    }
                 } else if a(node, "br") {
                     c.add(11);
                 }
@@ -191,16 +195,16 @@ pub(super) fn check(
                     anchor.cells.get(&(id("rowId"), id("colId"))).copied()
                 }
             };
+            let Some(text) = text else {
+                issue(
+                    problems,
+                    ProblemKind::CommentAnchor,
+                    part,
+                    "批注指向的格子不存在",
+                );
+                continue;
+            };
             for tx in parent.children().filter(|n| n.has_tag_name((AC, "txMk"))) {
-                let Some(text) = text else {
-                    issue(
-                        problems,
-                        ProblemKind::CommentAnchor,
-                        part,
-                        "批注指向的格子不存在",
-                    );
-                    continue;
-                };
                 let pos = tx.attribute("cp").and_then(|v| v.parse::<usize>().ok());
                 let len = tx.attribute("len").unwrap_or("0").parse::<usize>().ok();
                 let context = tx.children().find(|n| n.has_tag_name((AC, "context")));

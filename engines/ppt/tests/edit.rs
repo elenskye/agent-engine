@@ -969,3 +969,219 @@ fn real_files() {
     println!("试了 {tried} 处，不对 {bad}；拒绝：{reasons:#?}");
     assert_eq!(bad, 0);
 }
+
+#[test]
+fn p1_hidden_xml_text() {
+    let mut parts = unpack(&samples::report());
+    swap(
+        &mut parts,
+        "ppt/slides/slide4.xml",
+        "潮滩过程</a:t>",
+        "潮<!--内部底价50万--><?hidden text?>滩过程</a:t>",
+    );
+    let made = run(
+        &pack(&parts),
+        json!([{"action":"replace_text","expect":"潮","text":"新"}]),
+    )
+    .unwrap();
+    assert_eq!(plain(&made.bytes, 4, "2"), "新滩过程");
+}
+
+#[test]
+fn p1_repeated_insertions() {
+    let made = run(
+        &samples::report(),
+        json!([set(4, "2", "潮滩", "潮滩过程\n乙\n乙")]),
+    )
+    .unwrap();
+    assert_eq!(plain(&made.bytes, 4, "2"), "潮滩过程\n乙\n乙");
+}
+
+#[test]
+fn p1_repeated_comment_words_follow_second_occurrence() {
+    let mut parts = unpack(&samples::report());
+    let slide = "ppt/slides/slide3.xml";
+    let text = "潮汐决定潮汐暴露时间";
+    swap(
+        &mut parts,
+        slide,
+        "潮汐决定暴露时间</a:t>",
+        &format!("{text}</a:t>"),
+    );
+    let comment = "ppt/comments/modernComment_3_0.xml";
+    let xml = self::text(&parts, comment);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let tx = doc.descendants().find(|n| n.has_tag_name("txMk")).unwrap();
+    let context = format!("{text}\r水动力改变颗粒分布\r")
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    let hash = context
+        .iter()
+        .fold(0u32, |h, &c| h.wrapping_mul(33).wrapping_add(u32::from(c)));
+    swap(
+        &mut parts,
+        comment,
+        &xml[tx.range()],
+        &format!(
+            r#"<ac:txMk cp="4" len="2"><ac:context len="{}" hash="{hash}"/></ac:txMk>"#,
+            context.len()
+        ),
+    );
+    let source = pack(&parts);
+    assert!(verify::package(&source).unwrap().is_empty());
+    let made = run(
+        &source,
+        json!([{"action":"replace_text","expect":"决定","text":"共同决定"}]),
+    )
+    .unwrap();
+    assert!(
+        matches!(&open(&made.bytes).deck().pages[2].comments[1].anchor, Anchor::Text { start: 6, len: 2, quote, .. } if quote == "潮汐")
+    );
+}
+
+#[test]
+fn p1_notes_master_relationship_namespace() {
+    let mut parts = unpack(&samples::groups());
+    let ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let part = "ppt/presentation.xml";
+    swap(
+        &mut parts,
+        part,
+        &format!("xmlns:r=\"{ns}\""),
+        &format!("xmlns=\"{ns}\""),
+    );
+    let xml = text(&parts, part).replace(" r:id=", &format!(" xmlns:r=\"{ns}\" r:id="));
+    parts.insert(part.into(), xml.into_bytes());
+    let made = run(
+        &pack(&parts),
+        json!([{"action":"set_notes","page":1,"text":"备注"}]),
+    )
+    .unwrap();
+    let parts = unpack(&made.bytes);
+    let xml = text(&parts, part);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    assert!(
+        doc.descendants()
+            .find(|n| n.has_tag_name("notesMasterId"))
+            .unwrap()
+            .attribute((ns, "id"))
+            .is_some()
+    );
+}
+
+#[test]
+fn p1_notes_without_slide_master() {
+    let mut parts = unpack(&samples::groups());
+    let part = "ppt/presentation.xml";
+    let xml = text(&parts, part);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let list = doc
+        .descendants()
+        .find(|n| n.has_tag_name("sldMasterIdLst"))
+        .unwrap();
+    swap(&mut parts, part, &xml[list.range()], "<p:sldMasterIdLst/>");
+    let bytes = pack(&parts);
+    assert!(open(&bytes).deck().masters.is_empty());
+    assert!(
+        run(
+            &bytes,
+            json!([{"action":"set_notes","page":1,"text":"备注"}])
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn p1_cell_anchor_without_text_mark() {
+    let mut parts = unpack(&marked());
+    let path = "ppt/comments/modernComment_8_0.xml";
+    let xml = text(&parts, path);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let tx = doc.descendants().find(|n| n.has_tag_name("txMk")).unwrap();
+    swap(&mut parts, path, &xml[tx.range()], "");
+    let valid = pack(&parts);
+    assert!(verify::package(&valid).unwrap().is_empty());
+    assert!(matches!(&open(&valid).deck().pages[7].comments[0].anchor,
+        Anchor::Text { cell: Some(c), len: 0, .. } if c == "A3"));
+    let made = run(&valid, json!([{"action":"set_text","page":8,"id":"3","cell":"A3","expect":"高","text":"最高潮位"}])).unwrap();
+    assert_eq!(
+        open(&made.bytes).deck().pages[7].comments[0].anchor,
+        open(&valid).deck().pages[7].comments[0].anchor
+    );
+    // 第三行真的被删时，批注仍保留，和有选中文字的格子一样。
+    let spec: engine_ppt::edit::ObjectEdits = serde_json::from_value(json!({"edits":[{"action":"set_data","page":8,"id":"3","expect":"沉积物记录","object":{"table":{"rows":[["采样位置","","浓度"],["潮位","有机碳","含氮量"]]}}}]})).unwrap();
+    let made = engine_ppt::edit::change(
+        &valid,
+        &spec,
+        &|_| Err("没有图".into()),
+        Limits::default(),
+        &Cancel::new(),
+    )
+    .unwrap();
+    assert!(matches!(
+        open(&made.bytes).deck().pages[7].comments[0].anchor,
+        Anchor::Lost(_)
+    ));
+    assert!(made.warnings.iter().any(|w| w.contains("被删格子上的批注")));
+    swap(&mut parts, path, "10002", "10009");
+    let bytes = pack(&parts);
+    assert!(
+        verify::package(&bytes)
+            .unwrap()
+            .iter()
+            .any(|p| p.kind == ProblemKind::CommentAnchor)
+    );
+    assert!(matches!(
+        open(&bytes).deck().pages[7].comments[0].anchor,
+        Anchor::Lost(_)
+    ));
+}
+
+#[test]
+fn p1_notes_and_comment_xml_text_nodes() {
+    let mut parts = unpack(&samples::report());
+    let slide = "ppt/slides/slide3.xml";
+    swap(
+        &mut parts,
+        slide,
+        "潮汐决定暴露时间</a:t>",
+        "潮<!--内部字--><?hidden text?>汐决定暴露时间</a:t>",
+    );
+    let notes_part = "ppt/notesSlides/notesSlide1.xml";
+    let before = notes(&pack(&parts), 1).unwrap();
+    let first = before.chars().next().unwrap();
+    swap(
+        &mut parts,
+        notes_part,
+        &format!("<a:t>{first}"),
+        &format!("<a:t>{first}<!--内部备注--><?hidden note?>"),
+    );
+    let comment = "ppt/comments/modernComment_3_0.xml";
+    let old = open(&pack(&parts)).deck().pages[2].comments[1].text.clone();
+    let xml = text(&parts, comment);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let node = doc.descendants().rfind(|n| n.has_tag_name("t")).unwrap();
+    let at = node.range().start + xml[node.range()].find('>').unwrap() + 1;
+    let mut changed = xml.clone();
+    changed.insert_str(at, "<!--内部批注--><?hidden comment?>");
+    parts.insert(comment.into(), changed.into_bytes());
+    let bytes = pack(&parts);
+    assert_eq!(notes(&bytes, 1).unwrap(), before);
+    assert_eq!(open(&bytes).deck().pages[2].comments[1].text, old);
+    assert!(verify::package(&bytes).unwrap().is_empty());
+    let made = run(
+        &bytes,
+        json!([
+            {"action":"set_notes","page":1,"expect":before,"text":"新的备注"},
+            set(3, "3", "潮汐", "最最潮汐决定暴露时间\n  水动力改变颗粒分布")
+        ]),
+    )
+    .unwrap();
+    assert_eq!(notes(&made.bytes, 1).unwrap(), "新的备注");
+    assert_eq!(open(&made.bytes).deck().pages[2].comments[1].text, old);
+    assert!(matches!(
+        open(&made.bytes).deck().pages[2].comments[1].anchor,
+        Anchor::Text { start: 2, .. }
+    ));
+    assert!(verify::package(&made.bytes).unwrap().is_empty());
+}

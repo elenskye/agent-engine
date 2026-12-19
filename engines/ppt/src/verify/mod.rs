@@ -43,6 +43,7 @@ pub enum ProblemKind {
     RelationshipReference,
     ShapeReference,
     TimingList,
+    TimingReference,
     LayoutChain,
     LayoutIds,
     /// 两套母版（幻灯片、备注、讲义）共用一份主题：PowerPoint 要修复才打得开。

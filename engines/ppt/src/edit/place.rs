@@ -143,22 +143,142 @@ pub(crate) fn sites(f: &Frame, geometry: &str) -> [(u32, f64, f64); 4] {
             (3, w, h / 2.0),
         ],
     };
-    let (sin, cos) = (f.rotation as f64 / 60_000.0).to_radians().sin_cos();
     points.map(|(n, x, y)| {
-        let (dx, dy) = (x - w / 2.0, y - h / 2.0);
-        (
-            n,
-            f.x as f64 + w / 2.0 + dx * cos - dy * sin,
-            f.y as f64 + h / 2.0 + dx * sin + dy * cos,
-        )
+        let (x, y) = point(f, x, y);
+        (n, x, y)
     })
 }
 
+/// 局部框上的坐标先翻转，再绕中心转。
+pub(super) fn point(f: &Frame, x: f64, y: f64) -> (f64, f64) {
+    let (w, h) = (f.width as f64, f.height as f64);
+    let (sin, cos) = (f.rotation as f64 / 60_000.0).to_radians().sin_cos();
+    let dx = (x - w / 2.0) * if f.flip_h { -1.0 } else { 1.0 };
+    let dy = (y - h / 2.0) * if f.flip_v { -1.0 } else { 1.0 };
+    (
+        f.x as f64 + w / 2.0 + dx * cos - dy * sin,
+        f.y as f64 + h / 2.0 + dx * sin + dy * cos,
+    )
+}
+
+pub(super) fn endpoints(f: &Frame) -> [(i64, i64); 2] {
+    [(0., 0.), (f.width as f64, f.height as f64)].map(|(x, y)| {
+        let (x, y) = point(f, x, y);
+        (x.round() as i64, y.round() as i64)
+    })
+}
+
+/// 自定义几何的连接点用实际的 guide 定义。任何坐标无法求值时，不猜连接点编号。
+pub(super) fn custom_sites(
+    f: &Frame,
+    own: Frame,
+    geom: roxmltree::Node<'_, '_>,
+) -> Option<Vec<(u32, f64, f64)>> {
+    use super::{A, patch::kid};
+    use std::collections::BTreeMap;
+    let (w, h) = (own.width as f64, own.height as f64);
+    if w <= 0. || h <= 0. {
+        return None;
+    }
+    let ss = w.min(h);
+    let mut values: BTreeMap<&str, f64> = [
+        ("l", 0.),
+        ("t", 0.),
+        ("r", w),
+        ("b", h),
+        ("w", w),
+        ("h", h),
+        ("hc", w / 2.),
+        ("vc", h / 2.),
+        ("ss", ss),
+        ("ls", w.max(h)),
+        ("cd2", 10800000.),
+        ("cd4", 5400000.),
+        ("cd8", 2700000.),
+        ("3cd4", 16200000.),
+        ("3cd8", 8100000.),
+        ("5cd8", 13500000.),
+        ("7cd8", 18900000.),
+    ]
+    .into_iter()
+    .collect();
+    let value = |s: &str, values: &BTreeMap<&str, f64>| {
+        s.parse::<f64>()
+            .ok()
+            .or_else(|| values.get(s).copied())
+            .or_else(|| {
+                let (prefix, dim) = [("wd", w), ("hd", h), ("ssd", ss), ("cd", 21600000.)]
+                    .into_iter()
+                    .find(|(p, _)| s.starts_with(p))?;
+                let divisor = s.strip_prefix(prefix)?.parse::<f64>().ok()?;
+                (divisor > 0.).then_some(dim / divisor)
+            })
+    };
+    for list in ["avLst", "gdLst"] {
+        if let Some(list) = kid(geom, A, list) {
+            for gd in list.children().filter(|n| n.has_tag_name((A, "gd"))) {
+                let mut formula = gd.attribute("fmla")?.split_whitespace();
+                let op = formula.next()?;
+                let args = formula
+                    .map(|s| value(s, &values))
+                    .collect::<Option<Vec<_>>>();
+                let Some(args) = args else { continue };
+                let radians = |a: f64| (a / 60000.).to_radians();
+                let result = match (op, args.as_slice()) {
+                    ("val", [a]) => *a,
+                    ("+-", [a, b, c]) => a + b - c,
+                    ("*/", [a, b, c]) => a * b / c,
+                    ("+/", [a, b, c]) => (a + b) / c,
+                    ("?:", [a, b, c]) => {
+                        if *a > 0. {
+                            *b
+                        } else {
+                            *c
+                        }
+                    }
+                    ("abs", [a]) => a.abs(),
+                    ("sqrt", [a]) => a.sqrt(),
+                    ("max", [a, b]) => a.max(*b),
+                    ("min", [a, b]) => a.min(*b),
+                    ("mod", [a, b, c]) => a.hypot(*b).hypot(*c),
+                    ("pin", [a, b, c]) => b.max(*a).min(*c),
+                    ("sin", [a, b]) => a * radians(*b).sin(),
+                    ("cos", [a, b]) => a * radians(*b).cos(),
+                    ("tan", [a, b]) => a * radians(*b).tan(),
+                    ("at2", [a, b]) => b.atan2(*a).to_degrees() * 60000.,
+                    ("cat2", [a, b, c]) => a * c.atan2(*b).cos(),
+                    ("sat2", [a, b, c]) => a * c.atan2(*b).sin(),
+                    _ => continue,
+                };
+                if result.is_finite() {
+                    values.insert(gd.attribute("name")?, result);
+                }
+            }
+        }
+    }
+    let list = kid(geom, A, "cxnLst")?;
+    let points = list
+        .children()
+        .filter(|n| n.has_tag_name((A, "cxn")))
+        .enumerate()
+        .map(|(i, n)| {
+            let pos = kid(n, A, "pos")?;
+            let x = value(pos.attribute("x")?, &values)? * f.width as f64 / w;
+            let y = value(pos.attribute("y")?, &values)? * f.height as f64 / h;
+            let (x, y) = point(f, x, y);
+            (x.is_finite() && y.is_finite()).then_some((i as u32, x, y))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!points.is_empty()).then_some(points)
+}
+
+pub(super) type Site = (Option<u32>, f64, f64);
+
 /// 两个元素之间最近的一对点：两头的编号，和线的框。
-pub(crate) fn join(a: (&Frame, &str), b: (&Frame, &str)) -> (u32, u32, Frame) {
-    let mut best = (f64::INFINITY, 0, 0, Frame::default());
-    for (i, x1, y1) in sites(a.0, a.1) {
-        for (j, x2, y2) in sites(b.0, b.1) {
+pub(super) fn join(a: &[Site], b: &[Site]) -> (Option<u32>, Option<u32>, Frame) {
+    let mut best = (f64::INFINITY, None, None, Frame::default());
+    for &(i, x1, y1) in a {
+        for &(j, x2, y2) in b {
             let far = (x2 - x1).hypot(y2 - y1);
             // 差不到一个 EMU 当一样远，取编号在前的：不让浮点误差定先后。
             if far + 1.0 < best.0 {

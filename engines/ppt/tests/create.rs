@@ -1432,3 +1432,19 @@ fn pale_accents_get_dark_text() {
     assert_ne!(usual.1, pale.1);
     assert_eq!(usual.2, pale.2);
 }
+
+#[test]
+fn p1_presprops_external_relationship_without_xml_changes() {
+    let mut parts = unpack(&samples::shows());
+    let path = "ppt/presProps.xml";
+    let xml = br#"<p:presentationPr xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.to_vec();
+    parts.insert(path.into(), xml);
+    let rels = "ppt/_rels/presProps.xml.rels";
+    parts.insert(rels.into(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.invalid" TargetMode="External"/></Relationships>"#.to_vec());
+    let (made, _) = make(&pack(&parts), json!([{"layout":"M1/L5"}]));
+    let new = unpack(&made.bytes);
+    assert!(
+        !new.get(rels)
+            .is_some_and(|b| String::from_utf8_lossy(b).contains("External"))
+    );
+}

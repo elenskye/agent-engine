@@ -561,18 +561,20 @@ fn write(
         .find(|r| r.kind() == "presProps")
         .and_then(|r| r.part.clone())
     {
-        // 放映设置里指着自定义放映、示例页范围的去掉；没有就整份不动。
+        // 放映设置里指着自定义放映、示例页范围的去掉。
         let text = String::from_utf8(package.bytes(&part)?).unwrap_or_default();
         if let Some(xml) = strip(&text, |n| {
             n.tag_name().namespace() == Some(P)
                 && matches!(n.tag_name().name(), "custShow" | "sldRg" | "htmlPubPr")
         }) {
-            let own = package.rels(&part)?;
             package.put(
                 &part,
                 &format!("{CT}.presentationml.presProps+xml"),
                 xml.into_bytes(),
             );
+        }
+        let own = package.rels(&part)?;
+        if own.iter().any(|r| r.external) {
             package.set_rels(&part, own.into_iter().filter(|r| !r.external).collect());
         }
     }

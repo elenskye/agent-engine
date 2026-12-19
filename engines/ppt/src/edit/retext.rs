@@ -145,7 +145,10 @@ impl<'a, 'i> Old<'a, 'i> {
             let raw = || -> String {
                 let t = kid(child, A, "t");
                 let texts = t.iter().flat_map(|t| t.children());
-                texts.filter_map(|t| t.text()).collect()
+                texts
+                    .filter(|t| t.is_text())
+                    .filter_map(|t| t.text())
+                    .collect()
             };
             // 种类、存着的字、显示出来的字。
             let (kind, stored, shown) = if is("pPr") || is("endParaRPr") {

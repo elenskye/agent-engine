@@ -47,7 +47,11 @@ pub(super) fn note_lines(text: &str) -> Vec<Line> {
 
 /// 模板没有备注母版：新建一个，主题另存一份（和幻灯片母版共用，PowerPoint 会要修复）。
 pub(super) fn add_master(package: &mut Package, deck: &Deck) -> Result<String, Refused> {
-    let source = package.actual(&deck.masters[0].theme.part);
+    let master = deck
+        .masters
+        .first()
+        .ok_or_else(|| Refused::one("damaged", "没有可读取的幻灯片母版，备注写不进去。"))?;
+    let source = package.actual(&master.theme.part);
     let theme = package.free("ppt/theme/theme", "xml");
     let bytes = package
         .bytes(&source)

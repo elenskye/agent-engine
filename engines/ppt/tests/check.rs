@@ -631,3 +631,16 @@ fn real() {
         }
     }
 }
+
+#[test]
+fn vertical_merge_grows_last_row() {
+    let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛\n壬\n癸";
+    let mut e = table(2, &[&[long], &[""]], 15, [50, 50, 400, 30]);
+    let Kind::Table(t) = &mut e.kind else {
+        panic!()
+    };
+    t.rows[0].cells[0].row_span = 2;
+    t.rows[1].cells[0].covered = true;
+    let found = one(vec![e], FindingKind::Overflow);
+    assert!(found.detail.contains("第 2 行"), "{}", found.detail);
+}

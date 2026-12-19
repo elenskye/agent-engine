@@ -5,10 +5,13 @@ use crate::{
 };
 
 /// 抄的是这段字的开头，或者（给了 `name`）元素的名字。只比字：空白压成一个、去头尾；`ppt_read` 显示时加的
-/// 转义、粗体记号、链接后缀，抄没抄都算。原来没有字的，抄的也要是空的。
+/// 转义、粗体记号、链接后缀，抄没抄都算。空文本框可抄空；没有文字容器的元素只认名字。
 pub(super) fn agrees(expect: &str, name: Option<&str>, body: Option<&TextBody>) -> bool {
     if name.is_some_and(|n| !n.trim().is_empty() && squeeze(n) == squeeze(expect)) {
         return true;
+    }
+    if body.is_none() && name.is_some() {
+        return false;
     }
     let shown: Vec<String> = body.iter().flat_map(|b| shown(b)).collect();
     if shown.iter().all(String::is_empty) {
