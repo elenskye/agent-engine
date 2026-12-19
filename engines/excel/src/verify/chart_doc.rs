@@ -7,7 +7,7 @@ use super::fail;
 use crate::chart::{AddChart, EditChart, Labels, SeriesSet};
 use crate::error::{Error, Result};
 use quick_xml::events::Event;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// 元素拍平成一行字（比两份一样不一样；前缀和命名空间声明不算，字去掉首尾空白）。
 pub(super) fn flat(n: &N) -> String {
@@ -30,6 +30,22 @@ fn val(n: Option<&N>) -> Option<&str> {
 
 fn num(n: Option<&N>) -> Option<u32> {
     val(n)?.trim().parse().ok()
+}
+
+/// 读旧文件的轴号，两种 32 位整数写法认成同一根轴。
+fn axis_num(n: Option<&N>) -> Option<u32> {
+    let v = val(n)?.trim();
+    v.parse()
+        .ok()
+        .or_else(|| v.parse::<i32>().ok().map(|i| i as u32))
+}
+
+fn axis_ids(plot: &N) -> Vec<u32> {
+    plot.kids
+        .iter()
+        .filter(|n| n.tag == "axId")
+        .filter_map(|n| axis_num(Some(n)))
+        .collect()
 }
 
 /// 绘图元素的类型：这期能改的几种，别的绘图元素写 `other`，不是绘图元素交 `None`。
@@ -63,7 +79,7 @@ pub(super) fn refs_of(s: &N) -> Refs {
 }
 
 /// 系列名的缓存（第一个 `v`）。
-fn cached_name(s: &N) -> String {
+pub(super) fn cached_name(s: &N) -> String {
     let mut vs = vec![];
     if let Some(tx) = s.get("tx") {
         tx.every("v", &mut vs);
@@ -131,12 +147,7 @@ pub(super) fn full(root: &N) -> Result<Full<'_>> {
     let mut plots: Vec<Plot<'_>> = vec![];
     for p in &area.kids {
         let Some(kind) = plot_kind(p) else { continue };
-        let ids: Vec<u32> = p
-            .kids
-            .iter()
-            .filter(|k| k.tag == "axId")
-            .filter_map(|k| num(Some(k)))
-            .collect();
+        let ids = axis_ids(p);
         plots.push(Plot {
             n: p,
             kind,
@@ -179,7 +190,7 @@ pub(super) fn full(root: &N) -> Result<Full<'_>> {
         .kids
         .iter()
         .filter(|a| a.tag.ends_with("Ax"))
-        .filter_map(|a| Some((num(a.get("axId"))?, a)))
+        .filter_map(|a| Some((axis_num(a.get("axId"))?, a)))
         .collect();
     Ok(Full {
         root,
@@ -351,6 +362,176 @@ fn color_ok(s: &N, kind: &str, hex: &str) -> bool {
         }
         _ => solid(sp) == hex,
     }
+}
+
+/// 用绘图类型实际显示的纯色核对迁移（RGB 或主题色及深浅）。
+type ChartPaint = (String, String, Vec<(String, u32)>);
+
+fn series_paint(s: &N, kind: &str) -> Option<ChartPaint> {
+    let fill = match kind {
+        "line" => s.at(&["spPr", "ln", "solidFill"]),
+        _ => s.at(&["spPr", "solidFill"]),
+    }?;
+    let c = fill.kids.first()?;
+    let v = c.attr("val")?;
+    let mut shade = vec![];
+    match c.tag.as_str() {
+        "srgbClr" if c.kids.is_empty() => {}
+        "schemeClr"
+            if [
+                "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "tx1", "tx2",
+                "bg1", "bg2", "dk1", "dk2", "lt1", "lt2",
+            ]
+            .contains(&v) =>
+        {
+            for child in &c.kids {
+                if !matches!(child.tag.as_str(), "lumMod" | "lumOff") {
+                    return None;
+                }
+                shade.push((child.tag.clone(), num(Some(child))?));
+            }
+            shade.sort();
+            if shade.len() > 2
+                || (!shade.is_empty() && shade[0].0 != "lumMod")
+                || (shade.len() == 2 && shade[1].0 != "lumOff")
+            {
+                return None;
+            }
+            shade.retain(|(k, v)| k != "lumOff" || *v != 0);
+        }
+        _ => return None,
+    }
+    Some((c.tag.clone(), v.to_ascii_uppercase(), shade))
+}
+
+/// 换成折线的新标记必须明确关闭；原折线、散点没有要求换色时，标记整个沿用。
+pub(super) fn markers_match(was: &N, from: &str, got: &N, to: &str, recolored: bool) -> bool {
+    if to == "line" && matches!(from, "column" | "bar" | "area" | "pie") {
+        let markers: Vec<_> = got.kids.iter().filter(|n| n.tag == "marker").collect();
+        return matches!(markers.as_slice(), [m] if m.kids.len() == 1 && val(m.get("symbol")) == Some("none"));
+    }
+    if from == to && matches!(from, "line" | "scatter") && !recolored {
+        let markers = |n: &N| {
+            n.kids
+                .iter()
+                .filter(|n| n.tag == "marker")
+                .map(flat)
+                .collect::<Vec<_>>()
+        };
+        return markers(was) == markers(got);
+    }
+    true
+}
+
+/// 换图型前后的颜色、单点设置。饼图逐块用主题色，离开饼图时不把逐块颜色带进普通系列。
+fn converted_colors(was: &N, from: &str, got: &N, to: &str, explicit: bool) -> bool {
+    let filled = |k: &str| matches!(k, "column" | "bar" | "area");
+    let points = |s: &N| {
+        s.kids
+            .iter()
+            .filter(|p| p.tag == "dPt")
+            .map(flat)
+            .collect::<Vec<_>>()
+    };
+    if to == "pie" {
+        let count = num(got
+            .at(&["val", "numRef", "numCache", "ptCount"])
+            .or_else(|| got.at(&["val", "numLit", "ptCount"])))
+        .unwrap_or(0)
+        .min(32_000);
+        let slices: Vec<_> = got.kids.iter().filter(|p| p.tag == "dPt").collect();
+        return got.get("spPr").is_none()
+            && slices.len() == count as usize
+            && slices.iter().enumerate().all(|(i, p)| {
+                let shade = [
+                    (None, None),
+                    (Some(60_000), None),
+                    (Some(80_000), Some(20_000)),
+                    (Some(80_000), None),
+                    (Some(60_000), Some(40_000)),
+                    (Some(50_000), None),
+                    (Some(70_000), Some(30_000)),
+                    (Some(70_000), None),
+                    (Some(50_000), Some(50_000)),
+                ][i / 6 % 9];
+                num(p.get("idx")) == Some(i as u32)
+                    && p.at(&["spPr", "solidFill", "schemeClr"]).is_some_and(|c| {
+                        c.attr("val") == Some(format!("accent{}", i % 6 + 1).as_str())
+                            && (num(c.get("lumMod")), num(c.get("lumOff"))) == shade
+                    })
+            });
+    }
+    let point_ok = if filled(from) && filled(to) {
+        points(was) == points(got)
+    } else {
+        points(got).is_empty()
+    };
+    let color_ok = explicit
+        || if (from == "line") != (to == "line") {
+            series_paint(was, from) == series_paint(got, to)
+        } else {
+            was.get("spPr").map(flat) == got.get("spPr").map(flat)
+        };
+    point_ok && color_ok
+}
+
+fn on(n: &N, tag: &str) -> bool {
+    n.get(tag)
+        .is_some_and(|k| !matches!(k.attr("val"), Some("0" | "false")))
+}
+
+/// 标签搬家后的预期：逐点和系列的显示内容都保留，饼图百分比和引导线例外。
+fn retained_labels(was: Option<&N>, got: Option<&N>, from_pie: bool) -> bool {
+    let strip = |n: Option<&N>, old: bool| {
+        n.map(|d| {
+            let mut d = d.clone();
+            fn strip_one(n: &mut N, from_pie: bool, old: bool) {
+                n.kids.retain(|k| k.tag != "dLblPos");
+                if from_pie && old && !on(n, "delete") {
+                    n.kids
+                        .retain(|k| !matches!(k.tag.as_str(), "showLeaderLines" | "leaderLines"));
+                    if on(n, "showPercent") {
+                        let value = on(n, "showVal");
+                        let other = on(n, "showCatName") || on(n, "showSerName");
+                        n.kids.retain(|k| k.tag != "showPercent");
+                        n.kids.push(N {
+                            tag: "showPercent".into(),
+                            attrs: vec![("val".into(), "0".into())],
+                            ..N::default()
+                        });
+                        if !value {
+                            n.kids.retain(|k| k.tag != "numFmt");
+                            n.kids.push(N {
+                                tag: "numFmt".into(),
+                                attrs: vec![
+                                    ("formatCode".into(), "General".into()),
+                                    ("sourceLinked".into(), "1".into()),
+                                ],
+                                ..N::default()
+                            });
+                            if !other {
+                                n.kids.retain(|k| k.tag != "showVal");
+                                n.kids.push(N {
+                                    tag: "showVal".into(),
+                                    attrs: vec![("val".into(), "1".into())],
+                                    ..N::default()
+                                });
+                            }
+                        }
+                    }
+                }
+                for child in n.kids.iter_mut().filter(|k| k.tag == "dLbl") {
+                    strip_one(child, from_pie, old);
+                }
+                if from_pie {
+                    n.kids.sort_by(|a, b| a.tag.cmp(&b.tag));
+                }
+            }
+            strip_one(&mut d, from_pie, old);
+            flat(&d)
+        })
+    };
+    strip(was, true) == strip(got, false)
 }
 
 // ---------- 照请求排出的预期 ----------
@@ -612,6 +793,75 @@ impl Expect {
         })
     }
 
+    /// 轴号改名按绘图元素和轴在元素里的位置对上。重排时按主次两组对应。
+    /// 只允许旧的超范围编号换名，旧的正常编号仍占着原号。
+    pub(super) fn align_old_axes(&self, old: &mut N, new: &N) -> Result<()> {
+        let before = full(old)?;
+        let after = full(new)?;
+        let mut all = vec![];
+        old.every("axId", &mut all);
+        old.every("crossAx", &mut all);
+        let used: HashSet<_> = all
+            .iter()
+            .filter_map(|n| axis_num(Some(n)))
+            .filter(|id| *id <= i32::MAX as u32)
+            .collect();
+        let mut mapping = HashMap::new();
+        let mut mapped = HashSet::new();
+        let pairs: Vec<(u32, u32)> = if self.regrouped {
+            let (a, b) = before.pairs();
+            let (c, d) = after.pairs();
+            [(a, c), (b, d)]
+                .into_iter()
+                .filter_map(|(x, y)| x.zip(y))
+                .flat_map(|((x, y), (a, b))| [(x, a), (y, b)])
+                .collect()
+        } else {
+            if before.plots.len() != after.plots.len() {
+                return fail();
+            }
+            let mut pairs = vec![];
+            for (a, b) in before.plots.iter().zip(&after.plots) {
+                let a = axis_ids(a.n);
+                let b = axis_ids(b.n);
+                if a.len() != b.len() {
+                    return fail();
+                }
+                pairs.extend(a.into_iter().zip(b));
+            }
+            pairs
+        };
+        for (a, b) in pairs {
+            if a <= i32::MAX as u32 {
+                if a != b {
+                    return fail();
+                }
+            } else if let Some(&id) = mapping.get(&a) {
+                if id != b {
+                    return fail();
+                }
+            } else {
+                if used.contains(&b) || !mapped.insert(b) {
+                    return fail();
+                }
+                mapping.insert(a, b);
+            }
+        }
+        fn rename(n: &mut N, mapping: &HashMap<u32, u32>) {
+            if matches!(n.tag.as_str(), "axId" | "crossAx")
+                && let Some(id) = axis_num(Some(n)).and_then(|id| mapping.get(&id))
+                && let Some((_, v)) = n.attrs.iter_mut().find(|(k, _)| k == "val")
+            {
+                *v = id.to_string();
+            }
+            for k in &mut n.kids {
+                rename(k, mapping);
+            }
+        }
+        rename(old, &mapping);
+        Ok(())
+    }
+
     /// 新文件里的这张图（`xml` 是原文，查前缀）和预期、改之前的（新建的没有）比。
     pub(super) fn check(&self, got: &Full<'_>, xml: &str, old: Option<&Full<'_>>) -> Result<()> {
         if title_of(got.chart) != self.title {
@@ -637,16 +887,27 @@ impl Expect {
                 return fail();
             }
             if self.title_only {
-                return Ok(());
+                return axis_sound(got);
             }
             self.rest_of_plot(got, o)?;
         }
         if got.series.len() != self.series.len() {
             return fail();
         }
+        let retyped = old.is_some_and(|o| {
+            self.series
+                .iter()
+                .any(|w| w.old.is_some_and(|j| o.kind_of(j) != w.kind))
+        });
         for (k, w) in self.series.iter().enumerate() {
             let s = got.series[k].n;
             let kind = got.kind_of(k);
+            if kind == "pie"
+                && old.is_some_and(|o| w.old.is_some_and(|j| o.kind_of(j) != "pie"))
+                && !on(got.plots[got.series[k].plot].n, "varyColors")
+            {
+                return fail();
+            }
             if refs_of(s) != w.refs || kind != w.kind || got.secondary_of(k) != w.secondary {
                 return fail();
             }
@@ -666,34 +927,44 @@ impl Expect {
             if !keep("idx") || !keep("order") {
                 return fail();
             }
-            if w.color.is_none() && !keep("spPr") {
+            let old_kind = o.kind_of(j);
+            if !markers_match(was, old_kind, s, kind, w.color.is_some()) {
                 return fail();
             }
-            if w.lab.is_none() {
-                // 没改的数据标签照旧；换了类型时不合新类型的位置可以去掉。
-                let strip = |n: Option<&N>| {
-                    n.map(|d| {
-                        let mut d = d.clone();
-                        d.kids.retain(|x| x.tag != "dLblPos");
-                        for x in &mut d.kids {
-                            x.kids.retain(|y| y.tag != "dLblPos");
-                        }
-                        flat(&d)
-                    })
-                };
-                if !keep("dLbls") && strip(was.get("dLbls")) != strip(s.get("dLbls")) {
+            if old_kind != kind {
+                if !converted_colors(was, old_kind, s, kind, w.color.is_some()) {
                     return fail();
                 }
+            } else if w.color.is_none() && !keep("spPr") {
+                return fail();
             }
-            let same_place = o.kind_of(j) == kind && o.secondary_of(j) == w.secondary;
+            let inherited = retyped
+                .then(|| o.plots[o.series[j].plot].n.get("dLbls"))
+                .flatten();
+            if w.lab.is_none()
+                && !retained_labels(
+                    was.get("dLbls").or(inherited),
+                    s.get("dLbls"),
+                    old_kind == "pie" && kind != "pie",
+                )
+            {
+                return fail();
+            }
+            let same_place = old_kind == kind && o.secondary_of(j) == w.secondary;
             if same_place && !self.data && w.color.is_none() && w.lab.is_none() {
-                // 没点名、没挪的系列原样。
-                if flat(was) != flat(s) {
+                // 没点名、没挪的系列原样（换图型时继承绘图元素上的标签）。
+                let mut before = was.clone();
+                let mut after = s.clone();
+                if retyped && inherited.is_some() && was.get("dLbls").is_none() {
+                    before.kids.retain(|n| n.tag != "dLbls");
+                    after.kids.retain(|n| n.tag != "dLbls");
+                }
+                if flat(&before) != flat(&after) {
                     return fail();
                 }
             }
         }
-        self.hidden_match(got, old)?;
+        self.hidden_match(got, old, retyped)?;
         self.legend_match(got, old)?;
         self.axes_match(got, old)?;
         sound(got, xml, self.regrouped)
@@ -765,7 +1036,7 @@ impl Expect {
     }
 
     /// 隐藏的系列：个数、引用和改之前一样，包的名字照它所在的绘图元素；换了类型的跟着是新类型。
-    fn hidden_match(&self, got: &Full<'_>, old: Option<&Full<'_>>) -> Result<()> {
+    fn hidden_match(&self, got: &Full<'_>, old: Option<&Full<'_>>, retyped: bool) -> Result<()> {
         let mut want: Vec<String> = old
             .map(|o| {
                 o.hidden
@@ -788,6 +1059,31 @@ impl Expect {
             let kind = got.plots[h.plot].kind;
             if h.wrapper != wrapper(kind) || self.kind.as_deref().is_some_and(|k| k != kind) {
                 return fail();
+            }
+            if let Some(o) = old {
+                let was = o
+                    .hidden
+                    .iter()
+                    .find(|s| {
+                        num(s.n.get("idx")) == num(h.n.get("idx")) && refs_of(s.n) == refs_of(h.n)
+                    })
+                    .ok_or(Error::VerifyFailed)?;
+                let from = o.plots[was.plot].kind;
+                if !markers_match(was.n, from, h.n, kind, false) {
+                    return fail();
+                }
+                if retyped
+                    && ((from != kind && !converted_colors(was.n, from, h.n, kind, false))
+                        || !retained_labels(
+                            was.n
+                                .get("dLbls")
+                                .or_else(|| o.plots[was.plot].n.get("dLbls")),
+                            h.n.get("dLbls"),
+                            from == "pie" && kind != "pie",
+                        ))
+                {
+                    return fail();
+                }
             }
         }
         Ok(())
@@ -846,17 +1142,24 @@ impl Expect {
                 }
             }
         }
-        // 没点名的、前后都在的轴：标题、格式照旧。
+        // 没点名的、前后都在的轴：按主次组里的第几根对应，标题、格式照旧。
         if let Some(o) = old {
-            for (id, a) in &got.axes {
-                if asked.contains(id) {
+            let (a, b) = o.pairs();
+            for (before, after) in [(a, primary), (b, second)] {
+                let Some(((x, y), (u, v))) = before.zip(after) else {
                     continue;
-                }
-                if let Some(b) = o.axis(*id)
-                    && (title_of(a) != title_of(b)
-                        || a.get("numFmt").map(flat) != b.get("numFmt").map(flat))
-                {
-                    return fail();
+                };
+                for (was, id) in [(x, u), (y, v)] {
+                    if asked.contains(&id) {
+                        continue;
+                    }
+                    let b = o.axis(was).ok_or(Error::VerifyFailed)?;
+                    let a = got.axis(id).ok_or(Error::VerifyFailed)?;
+                    if title_of(a) != title_of(b)
+                        || a.get("numFmt").map(flat) != b.get("numFmt").map(flat)
+                    {
+                        return fail();
+                    }
                 }
             }
         }
@@ -886,6 +1189,62 @@ fn rank(kind: &str) -> u8 {
     }
 }
 
+/// 写出的轴号都在 Office 能识别的范围内，每根轴只定义一次，引用成对且都存在。
+/// 三维图等非二维图只改标题，其中第三根系列轴不属于二维轴对。
+pub(super) fn axis_sound(got: &Full<'_>) -> Result<()> {
+    let valid = |n: &N| num(Some(n)).is_some_and(|id| (1..=i32::MAX as u32).contains(&id));
+    let mut all = vec![];
+    got.root.every("axId", &mut all);
+    got.root.every("crossAx", &mut all);
+    if !all.into_iter().all(valid) {
+        return fail();
+    }
+    let mut defined = HashSet::new();
+    for (id, a) in &got.axes {
+        if !defined.insert(*id)
+            || a.kids.iter().filter(|n| n.tag == "axId").count() != 1
+            || a.kids.iter().filter(|n| n.tag == "crossAx").count() != 1
+        {
+            return fail();
+        }
+    }
+    let area = got.chart.get("plotArea").ok_or(Error::VerifyFailed)?;
+    if area.kids.iter().filter(|n| n.tag.ends_with("Ax")).count() != defined.len() {
+        return fail();
+    }
+    for (id, a) in &got.axes {
+        let cross = num(a.get("crossAx")).ok_or(Error::VerifyFailed)?;
+        if cross == *id || !defined.contains(&cross) {
+            return fail();
+        }
+    }
+    let mut used = HashSet::new();
+    for p in &got.plots {
+        let ids = axis_ids(p.n);
+        let unique: HashSet<_> = ids.iter().copied().collect();
+        if ids.len() != unique.len() || !unique.is_subset(&defined) {
+            return fail();
+        }
+        match (p.kind, ids.as_slice()) {
+            ("pie", []) => {}
+            ("pie", _) => return fail(),
+            (_, [a, b]) => {
+                let cross = |id| got.axis(id).and_then(|n| num(n.get("crossAx")));
+                if cross(*a) != Some(*b) || cross(*b) != Some(*a) {
+                    return fail();
+                }
+            }
+            ("other", _) => {}
+            _ => return fail(),
+        }
+        used.extend(unique);
+    }
+    if got.plots.iter().all(|p| p.kind != "other") && used != defined {
+        return fail();
+    }
+    Ok(())
+}
+
 /// Excel 会修复的写法都没有（只查改过的、新建的图）：
 /// - 每个绘图元素的两个轴号都在绘图区里，那两根轴互相 `crossAx`；最多两组坐标轴；没人用的轴没有。
 /// - 次坐标轴那组：数值轴 `crosses="max"`，分类轴 `delete="1"`。
@@ -895,6 +1254,7 @@ fn rank(kind: &str) -> u8 {
 /// - `regrouped` 时绘图元素照 面积 → 柱 → 折线、先主后次排。
 /// - 元素、属性用到的前缀都声明了。
 pub(super) fn sound(got: &Full<'_>, xml: &str, regrouped: bool) -> Result<()> {
+    axis_sound(got)?;
     let mut pairs: Vec<(u32, u32)> = vec![];
     for p in &got.plots {
         let Some((a, b)) = p.ax else {
@@ -903,10 +1263,6 @@ pub(super) fn sound(got: &Full<'_>, xml: &str, regrouped: bool) -> Result<()> {
             }
             continue;
         };
-        let cross = |x: u32| got.axis(x).and_then(|n| num(n.get("crossAx")));
-        if cross(a) != Some(b) || cross(b) != Some(a) {
-            return fail();
-        }
         if !pairs.contains(&(a, b)) {
             pairs.push((a, b));
         }

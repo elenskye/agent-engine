@@ -3,7 +3,8 @@
 //! 换名、搬家。规则见 `docs/decisions.md`「图表」。
 use super::build::{self, AXES, element, merged_ser};
 use super::model::{self, ChartDoc, PlotMeta};
-use super::style;
+use super::rework;
+use super::style::{self, Ap};
 use crate::xml::patch::{El, Patches, parse};
 
 /// 隐藏的系列所在的 `c:ext`。
@@ -229,6 +230,7 @@ pub(super) fn rebuild(
     xml: &str,
     sers: &[String],
     targets: &[Target],
+    migrate_hidden: bool,
 ) -> Result<(String, Vec<&'static str>), String> {
     let bad = || "图的 XML 认不出，不能改".to_string();
     let root = parse(xml).ok_or_else(bad)?;
@@ -263,12 +265,12 @@ pub(super) fn rebuild(
         );
     }
     let mut fresh = || {
-        let mut a = AXES.0;
-        while used.contains(&a) || used.contains(&(a + 1)) {
-            a += 2;
-        }
+        let a = (AXES.0..i32::MAX as u32)
+            .step_by(2)
+            .find(|a| !used.contains(a) && !used.contains(&(a + 1)))
+            .ok_or_else(bad)?;
         used.extend([a, a + 1]);
-        (a, a + 1)
+        Ok::<_, String>((a, a + 1))
     };
     let kinds_of = |sec: bool| -> Vec<&str> {
         slots
@@ -288,7 +290,7 @@ pub(super) fn rebuild(
         match primary {
             Some(p) => Some(p),
             None => {
-                let p = fresh();
+                let p = fresh()?;
                 let k = kinds_of(false);
                 new_axes.push_str(&build::axes_xml(
                     &cp,
@@ -303,7 +305,7 @@ pub(super) fn rebuild(
     let second = match (need_second, second) {
         (true, Some(s)) => Some(s),
         (true, None) => {
-            let s = fresh();
+            let s = fresh()?;
             let k = kinds_of(true);
             new_axes.push_str(&build::secondary_axes_xml(
                 &cp,
@@ -326,6 +328,8 @@ pub(super) fn rebuild(
         .flat_map(|p| model::hidden_of(p))
         .next()
         .map_or("c15:".to_string(), |s| s.prefix().to_string());
+    let (ap, declare) = style::drawing_prefix(&root);
+    let a = Ap { ap: &ap, declare };
     let mut hidden: Vec<Vec<String>> = vec![vec![]; slots.len()];
     let mut moved_in = vec![false; slots.len()];
     for (j, p) in olds.iter().enumerate() {
@@ -346,7 +350,13 @@ pub(super) fn rebuild(
             if element(&to.kind) == p.local() {
                 hidden[dest].push(h.raw(xml).to_string());
             } else {
-                let (x, d) = merged_ser(&cp, h, xml, &to.kind, None, true);
+                let (x, d) =
+                    merged_ser(&cp, h, xml, &to.kind, None, &metas[j].kind, migrate_hidden);
+                let x = if migrate_hidden {
+                    rework::converted_color(&x, h, &metas[j].kind, &to.kind, &cp, &a)?.0
+                } else {
+                    x
+                };
                 let (x, _) = style::strip_position(&x, &to.kind, to.stacked())?;
                 hidden[dest].push(x);
                 dropped.extend(d);

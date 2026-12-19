@@ -106,6 +106,11 @@ fn data_tags(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// 新的折线系列明确关闭标记，避免 Office 自动选择形状和颜色。
+fn line_marker(cp: &str) -> String {
+    format!("<{cp}marker><{cp}symbol val=\"none\"/></{cp}marker>")
+}
+
 /// 一个新系列。
 pub(crate) fn ser_xml(cp: &str, kind: &str, idx: u32, order: u32, s: &Series) -> String {
     let head = format!(
@@ -114,7 +119,7 @@ pub(crate) fn ser_xml(cp: &str, kind: &str, idx: u32, order: u32, s: &Series) ->
     );
     let mid = match kind {
         "column" | "bar" => format!("<{cp}invertIfNegative val=\"0\"/>"),
-        "line" => format!("<{cp}marker><{cp}symbol val=\"none\"/></{cp}marker>"),
+        "line" => line_marker(cp),
         // 散点图只有标记：线是 noFill。
         "scatter" => format!(
             "<{cp}spPr><a:ln w=\"19050\" cap=\"rnd\" xmlns:a=\"{A_NS}\"><a:noFill/><a:round/></a:ln></{cp}spPr><{cp}marker><{cp}symbol val=\"circle\"/><{cp}size val=\"5\"/></{cp}marker>"
@@ -213,7 +218,7 @@ pub(crate) fn ser_order(kind: &str) -> &'static [&'static str] {
 }
 
 /// 一个已有的系列换上新数据：留着原来的格式（颜色、标记、数据标签……），换掉 tx、cat、val（散点图 xVal、yVal）。
-/// `keep_only` 时（换了绘图元素）只留 idx、order、tx、spPr、dLbls、cat、val，再按新类型补上必要的元素（数据
+/// `keep_only` 时（换了绘图元素）只留通用元素（柱、条、面积之间换时也留逐点设置），再按新类型补上必要的元素（数据
 /// 标签的位置合不合新类型由 `combo` 再看）。交回新 XML 和丢掉了什么。
 pub(crate) fn merged_ser(
     cp: &str,
@@ -221,8 +226,13 @@ pub(crate) fn merged_ser(
     xml: &str,
     kind: &str,
     new: Option<&Series>,
-    keep_only: bool,
+    old_kind: &str,
+    preserve_points: bool,
 ) -> (String, Vec<&'static str>) {
+    let keep_only = element(old_kind) != element(kind);
+    let keep_points = preserve_points
+        && matches!(old_kind, "column" | "bar" | "area")
+        && matches!(kind, "column" | "bar" | "area");
     let order = ser_order(kind);
     let mut parts: Vec<(usize, String)> = vec![];
     let mut dropped = vec![];
@@ -232,7 +242,10 @@ pub(crate) fn merged_ser(
         if new.is_some() && matches!(l, "tx" | "cat" | "val" | "xVal" | "yVal") {
             continue;
         }
-        if keep_only && !matches!(l, "idx" | "order" | "tx" | "spPr" | "dLbls" | "cat" | "val") {
+        if keep_only
+            && !(matches!(l, "idx" | "order" | "tx" | "spPr" | "dLbls" | "cat" | "val")
+                || (l == "dPt" && keep_points))
+        {
             match l {
                 "dPt" => dropped.push("单个点的格式"),
                 "trendline" => dropped.push("趋势线"),
@@ -263,7 +276,12 @@ pub(crate) fn merged_ser(
                 rank("invertIfNegative").unwrap(),
                 format!("<{cp}invertIfNegative val=\"0\"/>"),
             )),
-            "line" => parts.push((rank("smooth").unwrap(), format!("<{cp}smooth val=\"0\"/>"))),
+            "line" => {
+                if matches!(old_kind, "column" | "bar" | "area" | "pie") {
+                    parts.push((rank("marker").unwrap(), line_marker(cp)));
+                }
+                parts.push((rank("smooth").unwrap(), format!("<{cp}smooth val=\"0\"/>")));
+            }
             _ => {}
         }
     }

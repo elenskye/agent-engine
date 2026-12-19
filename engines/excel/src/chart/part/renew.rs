@@ -3,7 +3,7 @@
 use super::data::{Data, number};
 use super::info::{Cache, cache, category, on};
 use super::sheet::{self, CatNumbers, Grid, REPLACE, Refs};
-use super::{Done, LABEL, Part, Stop, checked, dress, editable, labels, look};
+use super::{Done, LABEL, Part, Stop, checked, editable, labels, look};
 use crate::Cancel;
 use crate::chart::combo::{self, Target};
 use crate::chart::model::{self, ChartDoc};
@@ -147,7 +147,7 @@ pub fn set_data(
     );
     let to = |i: u32| moved.get(i as usize).copied().flatten();
 
-    let (cp, (ap, declare)) = (root.prefix().to_string(), dress::drawing_prefix(&root));
+    let (cp, (ap, declare)) = (root.prefix().to_string(), style::drawing_prefix(&root));
     let a = Ap { ap: &ap, declare };
     let metas = &doc.plots;
     let idx_of = |s: &El| -> Option<u32> { s.child("idx")?.attr("val")?.trim().parse().ok() };
@@ -165,7 +165,7 @@ pub fn set_data(
             let (p, s) = olds[*o];
             style::own_color(s, &metas[p].kind)
                 // 自己没写颜色的，PowerPoint 按编号给。
-                .unwrap_or_else(|| dress::accent(idx_of(s).unwrap_or(0) as usize))
+                .unwrap_or_else(|| style::accent(idx_of(s).unwrap_or(0) as usize))
         })
         .collect();
     let mut gone: Vec<u32> = vec![];
@@ -174,7 +174,7 @@ pub fn set_data(
         let kind = targets[k].0.as_str();
         let x = match from {
             Some(o) => {
-                let (x, _) = build::merged_ser(&cp, olds[*o].1, &plain, kind, Some(s), false);
+                let (x, _) = build::merged_ser(&cp, olds[*o].1, &plain, kind, Some(s), kind, false);
                 let (x, lost) = labels::moved_points(&x, &to)?;
                 gone.extend(lost);
                 let (x, lost) = points(&x, &to, kind, data.points() as u32, &cp, &a)?;
@@ -187,10 +187,10 @@ pub fn set_data(
                 let n = (0..).find(|i| !idx.contains(i)).unwrap_or(0);
                 idx.insert(n);
                 let paint = (0..)
-                    .map(dress::accent)
+                    .map(style::accent)
                     .take(54)
                     .find(|c| !colors.contains(c))
-                    .unwrap_or_else(|| dress::accent(n as usize));
+                    .unwrap_or_else(|| style::accent(n as usize));
                 colors.push(paint.clone());
                 let like: Vec<&El> = olds
                     .iter()
@@ -199,7 +199,8 @@ pub fn set_data(
                     .collect();
                 let x = match like.first() {
                     Some(sib) => {
-                        let (x, _) = build::merged_ser(&cp, sib, &plain, kind, Some(s), false);
+                        let (x, _) =
+                            build::merged_ser(&cp, sib, &plain, kind, Some(s), kind, false);
                         alike(&x, n, &like, &plain)?
                     }
                     None => build::ser_xml(&cp, kind, n, 0, s),
@@ -223,7 +224,7 @@ pub fn set_data(
         ));
     }
 
-    let (mut out, dropped) = combo::rebuild(&plain, &sers, &targets)?;
+    let (mut out, dropped) = combo::rebuild(&plain, &sers, &targets, false)?;
     if !dropped.is_empty() {
         notes.push(format!("原来的{}没有带过去", dropped.join("、")));
     }
@@ -473,11 +474,11 @@ fn points(
                 continue;
             }
             let paint = (i as usize..)
-                .map(dress::accent)
+                .map(style::accent)
                 .take(54)
                 .find(|c| !colors.contains(c))
-                .unwrap_or_else(|| dress::accent(i as usize));
-            kept.push((i, dress::slice(cp, a, i, &paint)));
+                .unwrap_or_else(|| style::accent(i as usize));
+            kept.push((i, style::slice(cp, a, i, &paint)));
             colors.push(paint);
         }
     }

@@ -2,11 +2,10 @@
 //! 只留浅的横向网格线、轴线淡、没有刻度线。改图时新冒出来的绘图元素、坐标轴也用这里的。
 use super::data::Data;
 use super::{LABEL, Style};
-use crate::chart::build;
 use crate::chart::combo::Target;
 use crate::chart::model;
 use crate::chart::rework::{Plain, bad};
-use crate::chart::style::{self, Ap, Paint};
+use crate::chart::style::{self, Ap, accent, drawing_prefix, sp, with_points};
 use crate::pkg::A_NS;
 use crate::xml::patch::{El, Patches, parse};
 
@@ -29,47 +28,11 @@ const SPACE_ORDER: &[&str] = &[
     "extLst",
 ];
 
-/// 第 `k` 个系列（或饼图的一块）的颜色：`accent1`–`accent6`，再多照 Office 的办法调深浅接着用。
-pub(super) fn accent(k: usize) -> Paint {
-    const NAMES: [&str; 6] = [
-        "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
-    ];
-    const SHADES: [Option<(u32, u32)>; 9] = [
-        None,
-        Some((60_000, 0)),
-        Some((80_000, 20_000)),
-        Some((80_000, 0)),
-        Some((60_000, 40_000)),
-        Some((50_000, 0)),
-        Some((70_000, 30_000)),
-        Some((70_000, 0)),
-        Some((50_000, 50_000)),
-    ];
-    Paint::Scheme(NAMES[k % 6], SHADES[k / 6 % 9])
-}
-
-/// DrawingML 的前缀，和要不要声明。
-pub(super) fn drawing_prefix(root: &El) -> (String, bool) {
-    match root.prefix_for(A_NS) {
-        Some(p) if !p.is_empty() => (p, false),
-        _ => ("a:".to_string(), true),
-    }
-}
-
 /// 淡的线：`tx1` 的中间灰再透一点。只调深浅的话，深色底的主题（`tx1` 是白）上会是纯白的线；带上透明度两边都淡。
 fn faint(ap: &str, alpha: u32) -> String {
     format!(
         "<{ap}ln w=\"9525\" cap=\"flat\"><{ap}solidFill><{ap}schemeClr val=\"tx1\"><{ap}lumMod val=\"50000\"/><{ap}lumOff val=\"50000\"/><{ap}alpha val=\"{alpha}\"/></{ap}schemeClr></{ap}solidFill><{ap}round/></{ap}ln>"
     )
-}
-
-fn sp(cp: &str, ap: &str, declare: bool, inside: &str) -> String {
-    let ns = if declare {
-        format!(" xmlns:{}=\"{A_NS}\"", ap.trim_end_matches(':'))
-    } else {
-        String::new()
-    };
-    format!("<{cp}spPr{ns}>{inside}</{cp}spPr>")
 }
 
 /// 一张刚按 `build` 写出来的图：补上绘图元素、坐标轴、系列颜色和整张图的字。
@@ -237,44 +200,6 @@ fn alone(ser: &El) -> bool {
         .collect();
     have.iter()
         .any(|i| !have.contains(&(i + 1)) && (*i == 0 || !have.contains(&(i - 1))))
-}
-
-/// 饼图的一块：颜色加一圈底色的细边，把相邻的分开。
-pub(super) fn slice(cp: &str, a: &Ap<'_>, idx: u32, paint: &Paint) -> String {
-    let ap = a.ap;
-    format!(
-        "<{cp}dPt><{cp}idx val=\"{idx}\"/><{cp}bubble3D val=\"0\"/>{}</{cp}dPt>",
-        sp(
-            cp,
-            ap,
-            a.declare,
-            &format!(
-                "<{ap}solidFill>{}</{ap}solidFill><{ap}ln w=\"19050\"><{ap}solidFill><{ap}schemeClr val=\"bg1\"/></{ap}solidFill></{ap}ln>",
-                paint.xml(ap)
-            )
-        )
-    )
-}
-
-/// 饼图的系列：每块写明颜色，系列自己的颜色去掉（留着会把每块染成一个颜色）。已经有的逐块设置换掉。
-pub(super) fn with_points(ser: &str, cp: &str, a: &Ap<'_>) -> Plain<String> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
-    let n = root
-        .path(&["val", "numRef", "numCache", "ptCount"])
-        .or_else(|| root.path(&["val", "numLit", "ptCount"]))
-        .and_then(|c| c.attr("val")?.trim().parse::<u32>().ok())
-        .unwrap_or(0)
-        .min(super::MAX_ROWS as u32);
-    let points: String = (0..n)
-        .map(|i| slice(cp, a, i, &accent(i as usize)))
-        .collect();
-    let mut p = Patches::default();
-    for old in root.kids("spPr").chain(root.kids("dPt")) {
-        p.put(old.start, old.end, "");
-    }
-    let at = root.place("dPt", build::ser_order("pie"));
-    p.put(at, at, points);
-    p.apply(ser).ok_or_else(|| bad(LABEL))
 }
 
 /// 画出来可能和想的不一样的，提醒一句。

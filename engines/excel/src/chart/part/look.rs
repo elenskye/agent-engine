@@ -1,7 +1,7 @@
 //! 照写的样子排好要改什么（毛病一次列全），再一样一样改进 XML。新建和改已有的走同一条路，规矩只有一份。
-use super::labels::{self, Want};
 use super::{KINDS, LABEL, Look, dress, unknown_kind};
 use crate::chart::combo::{self, Target};
+use crate::chart::labels::{self, Want};
 use crate::chart::model::{self, ChartDoc};
 use crate::chart::rework::{self, Plain, Styles, Which, bad};
 use crate::chart::style::{self, Ap, Font, Paint};
@@ -417,7 +417,7 @@ pub(super) fn literal_titles(
 ) -> Plain<String> {
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
-    let (cp, (ap, declare)) = (root.prefix().to_string(), dress::drawing_prefix(&root));
+    let (cp, (ap, declare)) = (root.prefix().to_string(), style::drawing_prefix(&root));
     let axes = chart.child("plotArea").into_iter().flat_map(|a| {
         a.children
             .iter()
@@ -487,7 +487,7 @@ fn colored(xml: &str, colors: &[(usize, Option<Paint>)]) -> Plain<String> {
         return Ok(xml.to_string());
     }
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
-    let (cp, (ap, declare)) = (root.prefix().to_string(), dress::drawing_prefix(&root));
+    let (cp, (ap, declare)) = (root.prefix().to_string(), style::drawing_prefix(&root));
     let a = Ap { ap: &ap, declare };
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
@@ -506,28 +506,12 @@ fn colored(xml: &str, colors: &[(usize, Option<Paint>)]) -> Plain<String> {
     p.apply(xml).ok_or_else(|| bad(LABEL))
 }
 
-/// 柱、条、面积一类，折线一类：颜色写在不同的地方（填充、线）。
-fn by_line(kind: &str) -> bool {
-    matches!(kind, "line" | "scatter")
-}
-
-/// 换图型、主次坐标轴。比 `excel_chart` 多做几步，不然换完就变样：系列自己的颜色搬到新图型画颜色的地方；换成
-/// 饼图的每块给颜色；新冒出来的绘图元素、坐标轴照新图收拾；从饼图换走的百分比标签改成值。
+/// 换图型、主次坐标轴。共同的系列重排在 rework，新绘图元素、坐标轴照内嵌图的默认样子收拾。
 pub(super) fn retyped(xml: &str, targets: &[Target], notes: &mut Vec<String>) -> Plain<String> {
-    let sunk = labels::sunk(xml)?;
-    let xml = sunk.as_str();
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
     let metas = model::metas(&plots);
-    let was: Vec<(String, Option<Paint>)> = model::ordered(&plots)
-        .iter()
-        .map(|(i, s)| {
-            let kind = metas[*i].kind.clone();
-            let own = style::own_color(s, &kind);
-            (kind, own)
-        })
-        .collect();
     let old_axes: Vec<u32> = metas
         .iter()
         .filter_map(|m| m.ax)
@@ -537,11 +521,11 @@ pub(super) fn retyped(xml: &str, targets: &[Target], notes: &mut Vec<String>) ->
         .iter()
         .map(|m| (build::element(&m.kind), m.secondary))
         .collect();
-    let done = rework::regrouped(xml, targets, None, LABEL)?;
+    let done = rework::regrouped(xml, targets, None, true, LABEL)?;
     let mut lost = done.dropped;
     let to_pie = targets.iter().any(|t| t.0 == "pie");
     // 换成饼图、从饼图换走，逐块的颜色本来就要重新给，不算丢了什么。
-    if to_pie || was.iter().any(|w| w.0 == "pie") {
+    if to_pie || metas.iter().any(|m| m.kind == "pie") {
         lost.retain(|d| *d != "单个点的格式");
     }
     if !lost.is_empty() {
@@ -557,40 +541,14 @@ pub(super) fn retyped(xml: &str, targets: &[Target], notes: &mut Vec<String>) ->
     xml = dress::axes(&xml, &old_axes, false)?;
 
     let root = parse(&xml).ok_or_else(|| bad(LABEL))?;
-    let (cp, (ap, declare)) = (root.prefix().to_string(), dress::drawing_prefix(&root));
-    let a = Ap { ap: &ap, declare };
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
-    let plots = model::plots(chart);
-    let metas = model::metas(&plots);
-    let mut p = Patches::default();
-    for ((plot, ser), (old, color)) in model::ordered(&plots).into_iter().zip(&was) {
-        let kind = metas[plot].kind.as_str();
-        if kind == old {
-            continue;
-        }
-        let mut x = ser.raw(&xml).to_string();
-        if kind == "pie" {
-            x = dress::with_points(&x, &cp, &a)?;
-        } else if by_line(kind) != by_line(old) {
-            x = style::without_shape(&x)?;
-            if let Some(c) = color {
-                x = style::with_color(&x, &cp, &a, kind, c)?;
-            }
-        }
-        if old == "pie" {
-            let (y, changed) = labels::from_pie(&x)?;
-            x = y;
-            if changed {
-                notes.push("百分比标签只有饼图能显示，改成了显示值".into());
-            }
-        }
-        p.put(ser.start, ser.end, x);
+    if done.percent {
+        notes.push("百分比标签只有饼图能显示，改成了显示值".into());
     }
     if to_pie && chart.child("legend").is_none() {
         notes.push(
             "饼图现在没有图例，标签里也没写分类名的话看不出哪块是哪个：要图例写 legend".into(),
         );
     }
-    let xml = p.apply(&xml).ok_or_else(|| bad(LABEL))?;
     Ok(xml)
 }

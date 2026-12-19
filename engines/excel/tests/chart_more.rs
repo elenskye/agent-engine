@@ -288,6 +288,12 @@ fn styles_are_written_where_excel_expects_them() {
 #[test]
 fn type_changes_carry_the_hidden_series_along() {
     let source = gallery();
+    let name = "xl/charts/chart1.xml";
+    let xml = part(&source, name).unwrap();
+    let none = r#"<c:marker><c:symbol val="none"/></c:marker>"#;
+    // 用非规范空白和引号写已有的折线标记，检查原字节也保留。
+    let custom = "<c:marker> <c:symbol val='diamond'/> <c:size val='8'/> </c:marker>";
+    let source = with_part(&source, name, &xml.replace(none, custom));
     let (out, result) = ok(
         &source,
         &req(json!({ "edit": [{ "sheet": "月度", "chart": 1, "type": "line" }] })),
@@ -305,6 +311,42 @@ fn type_changes_carry_the_hidden_series_along() {
     let xml = part(&out, "xl/charts/chart1.xml").unwrap();
     assert!(xml.contains("c15:filteredLineSeries") && !xml.contains("c15:filteredBarSeries"));
     assert!(xml.contains("'月度'!$B$2:$B$13"), "隐藏系列的引用不变");
+    let hidden = xml
+        .split("<c15:ser>")
+        .nth(1)
+        .unwrap()
+        .split("</c15:ser>")
+        .next()
+        .unwrap();
+    assert!(
+        hidden.contains("<a:ln") && hidden.contains("A5A5A5"),
+        "{hidden}"
+    );
+    assert!(hidden.contains(none), "{hidden}");
+    assert_eq!(xml.matches(none).count(), 2);
+    assert!(xml.contains(custom));
+    let request = req(json!({"edit":[{"sheet":"月度","chart":1,"type":"line"}]}));
+    for bad in [
+        xml.replace(hidden, &hidden.replace(none, "")),
+        xml.replace(custom, none),
+    ] {
+        assert_ne!(bad, xml);
+        assert!(verify::charts(&source, &with_part(&out, name, &bad), &request, &open()).is_err());
+    }
+    let broken = with_part(
+        &out,
+        "xl/charts/chart1.xml",
+        &xml.replace("A5A5A5", "010203"),
+    );
+    assert!(
+        verify::charts(
+            &source,
+            &broken,
+            &req(json!({"edit":[{"sheet":"月度","chart":1,"type":"line"}]})),
+            &open()
+        )
+        .is_err()
+    );
     assert!(!xml.contains("<c:invertIfNegative"), "柱形才有的去掉");
 
     // 换回柱形：隐藏的照旧在、照旧藏着
@@ -553,4 +595,271 @@ fn verify_catches_broken_styles_and_axes() {
         verify::charts(&source, &tampered, &r, &open()).is_err(),
         "没查出隐藏的系列没了"
     );
+}
+
+#[test]
+fn signed_axis_ids_work_for_every_edit() {
+    let source = gallery();
+    let (source, _) = ok(
+        &source,
+        &req(json!({"add":[{
+            "sheet":"月度","type":"column","data":"A1:C13",
+            "series":[{"index":2,"type":"line","secondary":true}]
+        }]})),
+    );
+    let name = "xl/charts/chart5.xml";
+    let xml = part(&source, name).unwrap();
+    // 主轴写负数和大号，次分类轴占用起始号；同一根轴的 crossAx 用另一种写法。
+    let signed = xml
+        .replace("val=\"500000001\"", "val=\"-2068027336\"")
+        .replace("val=\"500000002\"", "val=\"2180972856\"")
+        .replace("val=\"500000003\"", "val=\"500000001\"")
+        .replace("val=\"500000004\"", "val=\"-2113994439\"")
+        .replace("crossAx val=\"-2068027336\"", "crossAx val=\"2226939960\"");
+    assert_ne!(signed, xml);
+    let source = with_part(&source, name, &signed);
+    assert!(charts(&source, "月度").last().unwrap().editable);
+    for change in [
+        json!({"title":"标题"}),
+        json!({"legend":"bottom"}),
+        json!({"data":"A1:D11"}),
+        json!({"series":[{"index":2,"secondary":false}]}),
+        json!({"type":"area"}),
+        json!({"axes":{"category":{"title":"分类"},"value":{"number_format":"0.0"},"secondary":{"title":"次轴"}}}),
+        json!({"series":[{"index":2,"color":"#123456","data_labels":{"show":["value"],"position":"above"}}]}),
+    ] {
+        let mut change = change;
+        change["sheet"] = json!("月度");
+        change["chart"] = json!(4);
+        let request = req(json!({"edit":[change]}));
+        let (out, _) = ok(&source, &request);
+        let result = part(&out, name).unwrap();
+        for old in ["-2068027336", "2226939960", "2180972856", "-2113994439"] {
+            assert!(!result.contains(old), "{change}");
+        }
+        assert!(
+            result.contains("axId val=\"500000002\"") && result.contains("axId val=\"500000003\"")
+        );
+        for bad in [
+            result.replace("500000002", "2226939960"),
+            result.replace("500000002", "-2068027336"),
+            result.replace("500000002", "0"),
+            result.replace("500000002", "500000003"),
+            result.replacen("crossAx val=\"500000002\"", "crossAx val=\"500000003\"", 1),
+        ] {
+            assert_ne!(bad, result);
+            let bad = with_part(&out, name, &bad);
+            assert!(
+                verify::charts(&source, &bad, &request, &open()).is_err(),
+                "{change}"
+            );
+        }
+        if change.get("title").is_some() {
+            assert!(
+                result.contains("axId val=\"500000001\"")
+                    && result.contains("axId val=\"500000004\"")
+            );
+            // 把两条轴整体换号、引用仍配对，正常旧号也不允许换掉。
+            let bad = result.replace("500000001", "500000099");
+            assert!(
+                verify::charts(&source, &with_part(&out, name, &bad), &request, &open()).is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn newly_allocated_secondary_axes_avoid_renamed_axes() {
+    let (source, _) = ok(
+        &gallery(),
+        &req(json!({"add":[{"sheet":"月度","type":"column","data":"A1:C13"}]})),
+    );
+    let name = "xl/charts/chart5.xml";
+    let xml = part(&source, name)
+        .unwrap()
+        .replace("500000002", "2226939960");
+    let source = with_part(&source, name, &xml);
+    let (out, _) = ok(
+        &source,
+        &req(json!({"edit":[{"sheet":"月度","chart":4,
+        "series":[{"index":2,"secondary":true}]}]})),
+    );
+    let xml = part(&out, name).unwrap();
+    for id in 500000001..=500000004 {
+        assert!(xml.contains(&format!("axId val=\"{id}\"")), "{xml}");
+    }
+    assert!(!xml.contains("2226939960"));
+}
+
+#[test]
+fn every_allowed_retype_keeps_colors_and_labels() {
+    let source = gallery();
+    let name = "xl/charts/chart5.xml";
+    let kinds = ["column", "bar", "line", "area", "pie"];
+    for from in kinds {
+        let mut add = json!({"sheet":"月度","type":from,"data":"A1:B13",
+            "data_labels":{"show":["value"],"number_format":"0.0"}});
+        if from != "pie" {
+            add["series"] = json!([{"index":1,"color":"#123456"}]);
+        }
+        let (one, _) = ok(&source, &req(json!({"add":[add]})));
+        let xml = part(&one, name).unwrap();
+        // 有些程序把标签写在绘图元素上。
+        let start = xml.find("<c:dLbls>").unwrap();
+        let end = xml.find("</c:dLbls>").unwrap() + "</c:dLbls>".len();
+        let d = xml[start..end].to_string();
+        let mut xml = xml;
+        xml.replace_range(start..end, "");
+        let at = xml.find("</c:ser>").unwrap() + "</c:ser>".len();
+        xml.insert_str(at, &d);
+        let one = with_part(&one, name, &xml);
+        for to in kinds {
+            if from == to {
+                continue;
+            }
+            let r = req(json!({"edit":[{"sheet":"月度","chart":4,"type":to}]}));
+            let (out, _) = ok(&one, &r);
+            let xml = part(&out, name).unwrap();
+            let info = engine_excel::chart::part::read(&xml).unwrap();
+            assert_eq!(info.kind, to);
+            assert_eq!(info.series[0].labels.show, ["value"]);
+            assert_eq!(info.series[0].labels.number_format.as_deref(), Some("0.0"));
+            if to == "line" {
+                let marker = r#"<c:marker><c:symbol val="none"/></c:marker>"#;
+                assert_eq!(xml.matches(marker).count(), 1, "{from} -> {to}");
+                for broken in [
+                    xml.replace(marker, ""),
+                    xml.replace(marker, r#"<c:marker><c:symbol val="auto"/></c:marker>"#),
+                ] {
+                    assert!(
+                        verify::charts(&one, &with_part(&out, name, &broken), &r, &open()).is_err()
+                    );
+                }
+            }
+            let broken = if to == "pie" {
+                assert_eq!(xml.matches("<c:dPt>").count(), 12);
+                assert_eq!(info.series[0].color, None);
+                assert!(
+                    xml.contains("schemeClr val=\"accent1\"")
+                        && xml.contains("schemeClr val=\"accent6\"")
+                );
+                xml.replacen("schemeClr val=\"accent1\"", "schemeClr val=\"accent2\"", 1)
+            } else if from != "pie" {
+                assert_eq!(
+                    info.series[0].color.as_deref(),
+                    Some("#123456"),
+                    "{from} -> {to}"
+                );
+                xml.replace("123456", "ABCDEF")
+            } else {
+                assert_eq!(info.series[0].color, None);
+                assert!(!xml.contains("<c:dPt>"));
+                xml.replace("showVal val=\"1\"", "showVal val=\"0\"")
+            };
+            assert_ne!(broken, xml);
+            assert!(
+                verify::charts(&one, &with_part(&out, name, &broken), &r, &open()).is_err(),
+                "{from} -> {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn points_and_plot_labels_follow_compatible_series() {
+    let source = gallery();
+    let name = "xl/charts/chart5.xml";
+    let (source, _) = ok(
+        &source,
+        &req(json!({"add":[{
+            "sheet":"月度","data":"A1:C13","type":"column","series":[{"index":1,"color":"#102030"},{"index":2,"color":"#456789"}],
+            "data_labels":{"show":["value"]}
+        }]})),
+    );
+    let xml = part(&source, name).unwrap();
+    let point = r#"<c:dPt><c:idx val="2"/><c:spPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></c:spPr></c:dPt>"#;
+    let xml = xml.replacen("<c:dLbls>", &format!("{point}<c:dLbls>"), 1);
+    let start = xml.find("<c:dLbls>").unwrap();
+    let end = xml.find("</c:dLbls>").unwrap() + "</c:dLbls>".len();
+    let labels = xml[start..end].to_string();
+    let mut xml = xml;
+    xml.replace_range(start..end, "");
+    let at = xml.rfind("</c:ser>").unwrap() + "</c:ser>".len();
+    xml.insert_str(at, &labels);
+    let source = with_part(&source, name, &xml);
+    for kind in ["area", "bar", "line", "pie"] {
+        let r = req(json!({"edit":[{"sheet":"月度","chart":4,"type":kind}]}));
+        let (out, _) = ok(&source, &r);
+        let xml = part(&out, name).unwrap();
+        assert_eq!(
+            xml.contains(point),
+            matches!(kind, "area" | "bar"),
+            "{kind}"
+        );
+    }
+    let r = req(
+        json!({"edit":[{"sheet":"月度","chart":4,"series":[{"index":1,"type":"line","secondary":true}]}]}),
+    );
+    let (out, _) = ok(&source, &r);
+    let xml = part(&out, name).unwrap();
+    let info = engine_excel::chart::part::read(&xml).unwrap();
+    assert_eq!(info.series[0].color.as_deref(), Some("#102030"));
+    assert_eq!(info.series[1].color.as_deref(), Some("#456789"));
+    assert!(info.series[0].secondary);
+    assert!(info.series.iter().all(|s| s.labels.show == ["value"]));
+    assert_eq!(
+        xml.matches(r#"<c:marker><c:symbol val="none"/></c:marker>"#)
+            .count(),
+        1
+    );
+    assert!(!xml.contains(point));
+}
+
+#[test]
+fn pie_slices_and_percent_labels_are_converted_back() {
+    let source = gallery();
+    let name = "xl/charts/chart5.xml";
+    let (source, _) = ok(
+        &source,
+        &req(json!({"add":[{
+            "sheet":"月度","data":"A1:B13","type":"column","series":[{"index":1,"color":"#123456"}]
+        }]})),
+    );
+    let (pie, _) = ok(
+        &source,
+        &req(json!({"edit":[{"sheet":"月度","chart":4,"type":"pie",
+        "data_labels":{"show":["percent"],"number_format":"0%","position":"best_fit"}}]})),
+    );
+    let xml = part(&pie, name).unwrap();
+    assert_eq!(xml.matches("<c:dPt>").count(), 12);
+    for to in ["column", "bar", "line", "area"] {
+        let r = req(json!({"edit":[{"sheet":"月度","chart":4,"type":to}]}));
+        let (out, result) = ok(&pie, &r);
+        let xml = part(&out, name).unwrap();
+        assert!(!xml.contains("<c:dPt>") && !xml.contains("<c:showLeaderLines"));
+        let info = engine_excel::chart::part::read(&xml).unwrap();
+        assert_eq!(info.series[0].labels.show, ["value"]);
+        assert_eq!(info.series[0].labels.number_format, None);
+        assert!(result.warnings.iter().any(|w| w.contains("百分比")));
+    }
+}
+
+#[test]
+fn scatter_markers_keep_their_original_bytes() {
+    let (source, _) = ok(
+        &gallery(),
+        &req(json!({"add":[{"sheet":"散点","type":"scatter","data":"A1:B11"}]})),
+    );
+    let name = "xl/charts/chart5.xml";
+    let xml = part(&source, name).unwrap();
+    let original = r#"<c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>"#;
+    let custom = "<c:marker> <c:symbol val='diamond'/> <c:size val='8'/> </c:marker>";
+    assert!(xml.contains(original));
+    let source = with_part(&source, name, &xml.replace(original, custom));
+    let r = req(json!({"edit":[{"sheet":"散点","chart":2,"type":"scatter","data":"A1:B9"}]}));
+    let (out, _) = ok(&source, &r);
+    let xml = part(&out, name).unwrap();
+    assert!(xml.contains(custom));
+    let broken = with_part(&out, name, &xml.replace(custom, original));
+    assert!(verify::charts(&source, &broken, &r, &open()).is_err());
 }

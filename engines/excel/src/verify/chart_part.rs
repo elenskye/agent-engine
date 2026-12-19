@@ -1,6 +1,8 @@
 //! 一份图表部件加内嵌工作簿（`crate::chart::part`、engine-ppt）的核对：系列的引用、缓存和工作簿里的格子是同一份
 //! 数据；结构没有 PowerPoint 会修复的写法；换数据时工作簿里别的东西一样没动。自己读一遍，不用写的那边的代码。
-use super::chart_doc::{flat, full, prefixes_declared, sound};
+use super::chart_doc::{
+    axis_sound, cached_name, flat, full, markers_match, prefixes_declared, refs_of, sound,
+};
 use super::charts::{N, dom};
 use super::pkg::Zip;
 use super::{Contents, Workbook, close, fail, worksheet};
@@ -25,28 +27,83 @@ pub(crate) fn chart_xml(xml: &str, ordered: bool) -> Result<()> {
     sound(&got, xml, ordered)
 }
 
-/// 只改样子的改动没碰数据：每个系列的名字、分类、值（引用和缓存）一样不少。
-pub(crate) fn chart_data_kept(before: &str, after: &str) -> Result<()> {
-    let data = |xml: &str| -> Result<Vec<String>> {
-        let root = dom(xml).ok_or(Error::VerifyFailed)?;
-        let got = full(&root)?;
-        Ok(got
-            .series
-            .iter()
-            .map(|s| {
-                ["idx", "order", "tx", "cat", "val", "xVal", "yVal"]
-                    .iter()
-                    .filter_map(|t| s.n.get(t))
-                    .map(flat)
-                    .collect()
-            })
-            .collect())
-    };
-    if data(before)? == data(after)? {
-        Ok(())
-    } else {
-        fail()
+/// 即使旧图有别的结构毛病，写出的轴号也要能用。
+pub(crate) fn chart_axes(xml: &str) -> Result<()> {
+    let root = dom(xml).ok_or(Error::VerifyFailed)?;
+    axis_sound(&full(&root)?)
+}
+
+/// 只改样子的改动没碰数据：逐个核对名字、分类、值（引用和缓存），并核对换图型前后的标记。
+pub(crate) fn chart_data_kept(before: &str, after: &str, color_names: &[&str]) -> Result<()> {
+    let before = dom(before).ok_or(Error::VerifyFailed)?;
+    let after = dom(after).ok_or(Error::VerifyFailed)?;
+    let old = full(&before)?;
+    let new = full(&after)?;
+    if old.series.len() != new.series.len() || old.hidden.len() != new.hidden.len() {
+        return fail();
     }
+    // 按原始请求的点名认出明确要求换色的系列；它的标记颜色也可以跟着改。
+    let names: Vec<_> = old.series.iter().map(|s| cached_name(s.n)).collect();
+    let mut recolored = HashSet::new();
+    for name in color_names {
+        let name = name.trim();
+        let mut hits = names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !name.is_empty() && n.trim() == name);
+        let k = if let Some((k, _)) = hits.next() {
+            if hits.next().is_some() {
+                return fail();
+            }
+            k
+        } else {
+            name.strip_prefix('#')
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .filter(|n| (1..=names.len()).contains(n))
+                .ok_or(Error::VerifyFailed)?
+                - 1
+        };
+        recolored.insert(k);
+    }
+    let data = |s: &N| {
+        ["idx", "order", "tx", "cat", "val", "xVal", "yVal"]
+            .iter()
+            .filter_map(|t| s.get(t))
+            .map(flat)
+            .collect::<Vec<_>>()
+    };
+    for (k, (a, b)) in old.series.iter().zip(&new.series).enumerate() {
+        if data(a.n) != data(b.n)
+            || !markers_match(
+                a.n,
+                old.plots[a.plot].kind,
+                b.n,
+                new.plots[b.plot].kind,
+                recolored.contains(&k),
+            )
+        {
+            return fail();
+        }
+    }
+    for a in &old.hidden {
+        let b = new
+            .hidden
+            .iter()
+            .find(|b| {
+                a.n.get("idx").map(flat) == b.n.get("idx").map(flat) && refs_of(a.n) == refs_of(b.n)
+            })
+            .ok_or(Error::VerifyFailed)?;
+        if !markers_match(
+            a.n,
+            old.plots[a.plot].kind,
+            b.n,
+            new.plots[b.plot].kind,
+            false,
+        ) {
+            return fail();
+        }
+    }
+    Ok(())
 }
 
 /// `表!区域`（引号、`$` 都认）。
@@ -201,6 +258,7 @@ pub(crate) fn chart_series(xml: &str, workbook: Option<&[u8]>) -> std::result::R
 fn parts(xml: &str, workbook: Option<&[u8]>, with_titles: bool) -> std::result::Result<(), String> {
     let root = dom(xml).ok_or("图表的 XML 读不懂")?;
     let got = full(&root).map_err(|_| "图表的 XML 读不懂")?;
+    axis_sound(&got).map_err(|_| "图表的坐标轴编号超范围、重复或配对不正确")?;
     let mut book = match workbook {
         None => None,
         Some(bytes) => Some(Cells {
@@ -429,14 +487,26 @@ mod tests {
     #[test]
     fn looks_may_not_touch_the_data() {
         let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:order val="0"/><c:spPr/><c:val><c:numRef><c:f>S!$B$2</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
-        assert!(chart_data_kept(xml, &xml.replace("<c:spPr/>", "")).is_ok());
+        assert!(chart_data_kept(xml, &xml.replace("<c:spPr/>", ""), &[]).is_ok());
+        let line = xml.replace("barChart", "lineChart").replace(
+            "<c:spPr/>",
+            r#"<c:marker><c:symbol val="none"/></c:marker>"#,
+        );
+        assert!(chart_data_kept(xml, &line, &[]).is_ok());
+        for broken in [
+            line.replace(r#"<c:marker><c:symbol val="none"/></c:marker>"#, ""),
+            line.replace("none", "auto"),
+        ] {
+            assert!(chart_data_kept(xml, &broken, &[]).is_err());
+            assert!(chart_data_kept(&line, &broken, &[]).is_err());
+        }
         for (from, to) in [
             ("$B$2", "$B$3"),
             ("<c:v>1<", "<c:v>2<"),
             ("idx val=\"0\"", "idx val=\"1\""),
         ] {
             assert!(
-                chart_data_kept(xml, &xml.replace(from, to)).is_err(),
+                chart_data_kept(xml, &xml.replace(from, to), &[]).is_err(),
                 "{from}"
             );
         }

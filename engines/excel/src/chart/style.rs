@@ -730,6 +730,80 @@ pub(crate) fn with_axis(
     applied(p, xml)
 }
 
+/// 第 `k` 个系列（或饼图的一块）的颜色：`accent1`–`accent6`，再多照 Office 的办法调深浅接着用。
+pub(super) fn accent(k: usize) -> Paint {
+    const NAMES: [&str; 6] = [
+        "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+    ];
+    const SHADES: [Option<(u32, u32)>; 9] = [
+        None,
+        Some((60_000, 0)),
+        Some((80_000, 20_000)),
+        Some((80_000, 0)),
+        Some((60_000, 40_000)),
+        Some((50_000, 0)),
+        Some((70_000, 30_000)),
+        Some((70_000, 0)),
+        Some((50_000, 50_000)),
+    ];
+    Paint::Scheme(NAMES[k % 6], SHADES[k / 6 % 9])
+}
+
+/// DrawingML 的前缀，和要不要声明。
+pub(super) fn drawing_prefix(root: &El) -> (String, bool) {
+    match root.prefix_for(A_NS) {
+        Some(p) if !p.is_empty() => (p, false),
+        _ => ("a:".to_string(), true),
+    }
+}
+
+pub(super) fn sp(cp: &str, ap: &str, declare: bool, inside: &str) -> String {
+    let ns = if declare {
+        format!(" xmlns:{}=\"{A_NS}\"", ap.trim_end_matches(':'))
+    } else {
+        String::new()
+    };
+    format!("<{cp}spPr{ns}>{inside}</{cp}spPr>")
+}
+
+/// 饼图的一块：颜色加一圈底色的细边，把相邻的分开。
+pub(super) fn slice(cp: &str, a: &Ap<'_>, idx: u32, paint: &Paint) -> String {
+    let ap = a.ap;
+    format!(
+        "<{cp}dPt><{cp}idx val=\"{idx}\"/><{cp}bubble3D val=\"0\"/>{}</{cp}dPt>",
+        sp(
+            cp,
+            ap,
+            a.declare,
+            &format!(
+                "<{ap}solidFill>{}</{ap}solidFill><{ap}ln w=\"19050\"><{ap}solidFill><{ap}schemeClr val=\"bg1\"/></{ap}solidFill></{ap}ln>",
+                paint.xml(ap)
+            )
+        )
+    )
+}
+
+/// 饼图的系列：每块写明颜色，系列自己的颜色去掉（留着会把每块染成一个颜色）。已经有的逐块设置换掉。
+pub(super) fn with_points(ser: &str, cp: &str, a: &Ap<'_>) -> Result<String, String> {
+    let root = ser_of(ser)?;
+    let n = root
+        .path(&["val", "numRef", "numCache", "ptCount"])
+        .or_else(|| root.path(&["val", "numLit", "ptCount"]))
+        .and_then(|c| c.attr("val")?.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(super::MAX_POINTS);
+    let points: String = (0..n)
+        .map(|i| slice(cp, a, i, &accent(i as usize)))
+        .collect();
+    let mut p = Patches::default();
+    for old in root.kids("spPr").chain(root.kids("dPt")) {
+        p.put(old.start, old.end, "");
+    }
+    let at = root.place("dPt", build::ser_order("pie"));
+    p.put(at, at, points);
+    applied(p, ser)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

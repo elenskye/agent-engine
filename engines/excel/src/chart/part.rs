@@ -13,7 +13,6 @@
 mod data;
 mod dress;
 mod info;
-mod labels;
 mod look;
 mod renew;
 mod sheet;
@@ -22,12 +21,12 @@ pub use data::Data;
 pub use info::{AxisInfo, Info, LabelInfo, SeriesInfo, read};
 pub use renew::set_data;
 
-use super::combo;
 use super::model::{self, ChartDoc, kind_label};
-use super::rework::{self, bad};
+use super::rework::{self, LABEL, bad, plain_ids};
 use super::{build, style};
+use super::{combo, labels};
 use crate::pkg::C_NS;
-use crate::xml::patch::{El, Patches, parse};
+use crate::xml::patch::{El, parse};
 use crate::{Cancel, Error, verify};
 use serde::Deserialize;
 
@@ -40,9 +39,6 @@ pub const MAX_COLS: usize = 64;
 
 /// 新建的内嵌工作簿里那张表的名字，引用写 `Sheet1!$B$2:$B$5`。
 pub const SHEET: &str = "Sheet1";
-
-/// 出错时图的叫法（错误的句子里用）。
-const LABEL: &str = "图表";
 
 /// 要的样子；哪样没写，新建时照默认，改时不动。字段和 `ppt_chart` 的 `chart` 一样（去掉 `type`、`data`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -202,7 +198,7 @@ pub fn create(
             .enumerate()
             .map(|(k, ((t, _), s))| build::ser_xml("c:", t, k as u32, k as u32, s))
             .collect();
-        xml = combo::rebuild(&xml, &sers, &plan.targets)?.0;
+        xml = combo::rebuild(&xml, &sers, &plan.targets, false)?.0;
     }
     xml = dress::new_chart(&xml, style, data)?;
     // 不写标题就不要：留着 `autoTitleDeleted` 0，单系列的图 PowerPoint 会拿系列名自己编一个。
@@ -243,12 +239,18 @@ pub fn edit(xml: &str, kind: Option<&str>, look: &Look) -> Done<(String, Vec<Str
         out = look::retyped(&out, &plan.targets, &mut notes)?;
     }
     out = look::applied(&out, &plan, &names, size, &mut notes)?;
-    if out == plain {
-        // 什么都没改成：原样交回，轴号也不规整。
+    if out == plain && plain == xml {
+        // 什么都没改成：原样交回。
         return Ok((xml.to_string(), notes));
     }
     checked(Some(&plain), &out, None, true)?;
-    verify::chart_data_kept(&plain, &out)?;
+    let color_names: Vec<_> = look
+        .series
+        .iter()
+        .filter(|s| s.color.is_some())
+        .map(|s| s.name.as_str())
+        .collect();
+    verify::chart_data_kept(&plain, &out, &color_names)?;
     Ok((out, notes))
 }
 
@@ -314,36 +316,14 @@ fn why_not(root: &El, doc: &ChartDoc, xml: &str) -> Option<String> {
     None
 }
 
-/// 轴号写成负数的（有的 PowerPoint 存成有符号的 32 位）换成对应的无符号数：规范就是无符号的，别处也都这样认。
-/// 认不出 XML 交 `None`。
-fn plain_ids(xml: &str) -> Option<String> {
-    let root = parse(xml)?;
-    let mut ids = vec![];
-    root.all("axId", &mut ids);
-    root.all("crossAx", &mut ids);
-    let mut p = Patches::default();
-    for e in ids {
-        if let Some(n) = e
-            .attr("val")
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .filter(|n| *n < 0)
-        {
-            p.put(
-                e.start,
-                e.end,
-                format!("<{} val=\"{}\"/>", e.name, n as u32),
-            );
-        }
-    }
-    p.apply(xml)
-}
-
 /// 交出去之前的核对：新图的结构没有会让 PowerPoint 修复的写法（原来就不合的，别怪这次改动），缓存和工作簿一致。
 fn checked(before: Option<&str>, xml: &str, workbook: Option<&[u8]>, regrouped: bool) -> Done<()> {
     let was_sound = before.is_none_or(|b| verify::chart_xml(b, false).is_ok());
     if was_sound {
         let ordered = regrouped && before.is_none_or(|b| verify::chart_xml(b, true).is_ok());
         verify::chart_xml(xml, ordered)?;
+    } else {
+        verify::chart_axes(xml)?;
     }
     if workbook.is_some() && verify::chart_series(xml, workbook).is_err() {
         return Err(Error::VerifyFailed.into());

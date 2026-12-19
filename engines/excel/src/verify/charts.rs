@@ -894,8 +894,9 @@ impl Expected {
                             }
                             match docs.get(&k) {
                                 Some(want) => {
-                                    let (_, oroot) = tree_at(old, oc)?;
+                                    let (_, mut oroot) = tree_at(old, oc)?;
                                     let (nx, nroot) = tree_at(new, gc)?;
+                                    want.align_old_axes(&mut oroot, &nroot)?;
                                     want.check(
                                         &chart_doc::full(&nroot)?,
                                         &nx,

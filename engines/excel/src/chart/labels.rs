@@ -1,5 +1,6 @@
 //! 数据标签：只改写了的字段，没写的（显示什么、位置、字体、底色、逐点的设置）照旧。
-use super::{LABEL, LabelLook};
+use super::part::LabelLook;
+use super::rework::LABEL;
 use crate::chart::build::ser_order;
 use crate::chart::model::{self, kind_label};
 use crate::chart::rework::{Plain, bad};
@@ -333,11 +334,13 @@ pub(super) fn sunk(xml: &str) -> Plain<String> {
         let Some(d) = plot.child("dLbls") else {
             continue;
         };
-        if visible(d) {
-            for ser in plot.kids("ser").filter(|s| s.child("dLbls").is_none()) {
-                let at = ser.place("dLbls", ser_order(&meta.kind));
-                p.put(at, at, d.raw(xml));
-            }
+        for ser in plot
+            .kids("ser")
+            .chain(model::hidden_of(plot))
+            .filter(|s| s.child("dLbls").is_none())
+        {
+            let at = ser.place("dLbls", ser_order(&meta.kind));
+            p.put(at, at, d.raw(xml));
         }
         p.put(d.start, d.end, "");
     }

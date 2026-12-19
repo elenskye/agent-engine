@@ -493,6 +493,52 @@ fn edit_retypes_within_the_rules() {
 }
 
 #[test]
+fn retyped_lines_use_explicit_markers_and_existing_markers_stay() {
+    let marker = r#"<c:marker><c:symbol val="none"/></c:marker>"#;
+    for from in ["column", "bar", "area", "pie"] {
+        let p = made(from, ONE, json!({}));
+        let (x, _) = edited(&p.xml, Some("line"), json!({}));
+        assert_eq!(x.matches(marker).count(), 1, "{from}");
+    }
+    let p = made(
+        "column",
+        TWO,
+        json!({"series":[{"name":"成本","type":"line","secondary":true}]}),
+    );
+    let custom = "<c:marker> <c:symbol val='diamond'/> <c:size val='8'/> </c:marker>";
+    assert!(p.xml.contains(marker));
+    let xml = p.xml.replace(marker, custom);
+    let (x, _) = edited(
+        &xml,
+        None,
+        json!({"series":[{"name":"收入","type":"line"},{"name":"成本","secondary":false}]}),
+    );
+    assert!(x.contains(custom));
+    assert_eq!(x.matches(marker).count(), 1);
+    let gallery = engine_excel::samples::gallery_xlsx();
+    let xml = part(&gallery, "xl/charts/chart1.xml")
+        .unwrap()
+        .replace(marker, custom);
+    let (x, _) = edited(&xml, Some("line"), json!({}));
+    assert_eq!(x.matches(marker).count(), 2);
+    assert!(x.contains(custom));
+    let hidden = x
+        .split("<c15:ser>")
+        .nth(1)
+        .unwrap()
+        .split("</c15:ser>")
+        .next()
+        .unwrap();
+    assert!(hidden.contains(marker));
+    let dots = made("scatter", DOTS, json!({}));
+    let start = dots.xml.find("<c:marker>").unwrap();
+    let end = start + dots.xml[start..].find("</c:marker>").unwrap() + "</c:marker>".len();
+    let original = &dots.xml[start..end];
+    let (x, _) = edited(&dots.xml, Some("scatter"), json!({"legend":"bottom"}));
+    assert!(x.contains(original));
+}
+
+#[test]
 fn label_positions_are_checked_against_the_final_type() {
     let p = made(
         "column",
@@ -1306,15 +1352,45 @@ fn the_check_finds_every_mismatch() {
     assert!(bad(&zero, Some(book)).contains("C4"));
 }
 
-/// 别的程序写的图：轴号是负数（PowerPoint 常见）的照样能改。
+/// 有符号和无符号的异常轴号混合写，保留正常旧号并避开它。
 #[test]
 fn negative_axis_numbers_are_accepted() {
-    let p = made("column", TWO, json!({}));
+    let p = made(
+        "column",
+        TWO,
+        json!({"series":[{"name":"成本","type":"line","secondary":true}]}),
+    );
     let xml = p
         .xml
-        .replace("500000001", "-2068027336")
-        .replace("500000002", "-2113994440");
+        .replace("val=\"500000001\"", "val=\"-2068027336\"")
+        .replace("val=\"500000002\"", "val=\"2180972856\"")
+        .replace("val=\"500000003\"", "val=\"500000001\"")
+        .replace("val=\"500000004\"", "val=\"-2113994439\"")
+        .replace("crossAx val=\"-2068027336\"", "crossAx val=\"2226939960\"");
     assert!(read(&xml).unwrap().editable);
-    edited(&xml, Some("line"), json!({"title": "x"}));
-    renewed(&xml, p.workbook.as_deref(), MORE);
+    assert!(verify::chart_part(&xml, p.workbook.as_deref()).is_err());
+    let (out, _) = edited(&xml, None, json!({"title":"x","legend":"bottom"}));
+    let renewed = renewed(&xml, p.workbook.as_deref(), MORE);
+    assert_eq!(read(&renewed.xml).unwrap().series.len(), 3);
+    for (x, book) in [
+        (&out, p.workbook.as_deref()),
+        (&renewed.xml, renewed.workbook.as_deref()),
+    ] {
+        for old in ["-2068027336", "2226939960", "2180972856", "-2113994439"] {
+            assert!(!x.contains(old), "{x}");
+        }
+        for id in 500000001..=500000004 {
+            assert!(x.contains(&format!("axId val=\"{id}\"")), "{x}");
+        }
+        for bad in [
+            x.replace("500000002", "2226939960"),
+            x.replace("500000002", "0"),
+            x.replace("500000002", "500000003"),
+            x.replacen("crossAx val=\"500000002\"", "crossAx val=\"500000003\"", 1),
+        ] {
+            assert_ne!(&bad, x);
+            assert!(verify::chart_part(&bad, None).is_err());
+        }
+        assert!(verify::chart_part(x, book).is_ok());
+    }
 }

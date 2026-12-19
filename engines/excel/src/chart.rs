@@ -10,6 +10,7 @@
 mod apply;
 mod build;
 mod combo;
+mod labels;
 mod model;
 pub mod part;
 mod rework;

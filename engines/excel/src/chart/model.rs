@@ -144,11 +144,19 @@ fn series_of(ser: &El, xml: &str) -> SeriesInfo {
     }
 }
 
+/// 轴号有时被存成有符号的 32 位整数。
+pub(super) fn axis_id(v: &str) -> Option<u32> {
+    let v = v.trim();
+    v.parse()
+        .ok()
+        .or_else(|| v.parse::<i32>().ok().map(|n| n as u32))
+}
+
 /// 绘图元素的两个 `axId`。
 pub(crate) fn ax_of(plot: &El) -> Option<(u32, u32)> {
     let ids: Vec<u32> = plot
         .kids("axId")
-        .filter_map(|a| a.attr("val").and_then(|v| v.trim().parse().ok()))
+        .filter_map(|a| a.attr("val").and_then(axis_id))
         .collect();
     match ids.as_slice() {
         [a, b, ..] => Some((*a, *b)),
@@ -232,7 +240,7 @@ fn can_edit(chart: &El, plots: &[&El], metas: &[PlotMeta]) -> bool {
             a.children
                 .iter()
                 .filter(|x| x.local().ends_with("Ax"))
-                .filter_map(|x| x.child("axId")?.attr("val")?.trim().parse().ok())
+                .filter_map(|x| axis_id(x.child("axId")?.attr("val")?))
                 .collect()
         })
         .unwrap_or_default();

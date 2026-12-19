@@ -939,7 +939,8 @@ fn plan_edit(
     };
     what.extend(shaped.what.iter().cloned());
     // 写出这张图的新 XML。
-    let mut xml = plan.pkg.read(&placed.part)?.ok_or_else(damaged)?;
+    let original = plan.pkg.read(&placed.part)?.ok_or_else(damaged)?;
+    let mut xml = rework::plain_ids(&original).ok_or_else(damaged)?;
     let short_label = format!("表「{}」第 {} 张图", on.sheet.name, n + 1);
     let edited = (|| -> Plain<(String, Vec<String>)> {
         let mut w = vec![];
@@ -948,12 +949,18 @@ fn plan_edit(
         }
         let rebuild = restructure || (styling && shaped.targets != combo::current(doc));
         if rebuild {
-            let done = rework::regrouped(&xml, &shaped.targets, data.as_deref(), &short_label)?;
+            let done =
+                rework::regrouped(&xml, &shaped.targets, data.as_deref(), false, &short_label)?;
             xml = done.xml;
             if !done.dropped.is_empty() {
                 w.push(format!(
                     "{short_label}：换了类型，原来的{}没有带过去",
                     done.dropped.join("、")
+                ));
+            }
+            if done.percent {
+                w.push(format!(
+                    "{short_label}：百分比标签只有饼图能显示，改成了显示值"
                 ));
             }
             if done.stripped {
@@ -1073,7 +1080,7 @@ fn plan_add(
                 .enumerate()
                 .map(|(k, ((t, _), s))| build::ser_xml("c:", t, k as u32, k as u32, s))
                 .collect();
-            xml = combo::rebuild(&xml, &sers, &shaped.targets)?.0;
+            xml = combo::rebuild(&xml, &sers, &shaped.targets, false)?.0;
         }
         if shaped.styles.is_empty() {
             Ok((xml, vec![]))

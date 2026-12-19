@@ -2,11 +2,49 @@
 //! `excel_chart`（`apply`）和只管一份图表部件的公开接口（`part`）共用。
 use super::build::{self, Series};
 use super::combo::{self, Target};
+use super::labels;
 use super::model::{self, kind_label};
 use super::style::{self, Ap, Font, Lab, Paint};
 use crate::formula::quote_sheet;
-use crate::pkg::A_NS;
 use crate::xml::patch::{El, Patches, parse};
+
+/// 部件接口里的通用叫法。
+pub(super) const LABEL: &str = "图表";
+
+/// 有的程序把轴号写成负数或大于 i32::MAX 的无符号数。Office 可能不认这两种写法。
+/// 按第一次出现的先后分配未使用的小正数；有符号和无符号的同一轴用同一个新号。
+pub(super) fn plain_ids(xml: &str) -> Option<String> {
+    let root = parse(xml)?;
+    let mut ids = vec![];
+    root.all("axId", &mut ids);
+    root.all("crossAx", &mut ids);
+    ids.sort_by_key(|e| e.start);
+    let mut used: std::collections::HashSet<u32> = ids
+        .iter()
+        .filter_map(|e| model::axis_id(e.attr("val")?))
+        .collect();
+    let mut assigned = std::collections::HashMap::new();
+    let mut next = build::AXES.0..=i32::MAX as u32;
+    let mut p = Patches::default();
+    for e in ids {
+        let Some(id) = e.attr("val").and_then(model::axis_id) else {
+            continue;
+        };
+        if id > i32::MAX as u32 {
+            let id = match assigned.get(&id) {
+                Some(&n) => n,
+                None => {
+                    let n = next.find(|n| !used.contains(n))?;
+                    used.insert(n);
+                    assigned.insert(id, n);
+                    n
+                }
+            };
+            p.put(e.start, e.end, format!("<{} val=\"{id}\"/>", e.name));
+        }
+    }
+    p.apply(xml)
+}
 
 pub(super) type Plain<T> = std::result::Result<T, String>;
 
@@ -57,10 +95,7 @@ pub(super) fn bad(label: &str) -> String {
 pub(super) fn titled(xml: &str, t: &str, font: Option<Font>, label: &str) -> Plain<String> {
     let root = parse(xml).ok_or_else(|| bad(label))?;
     let cp = root.prefix().to_string();
-    let (ap, declare) = match root.prefix_for(A_NS) {
-        Some(p) if !p.is_empty() => (p, false),
-        _ => ("a:".to_string(), true),
-    };
+    let (ap, declare) = style::drawing_prefix(&root);
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
     let mut p = Patches::default();
     let title = chart.child("title");
@@ -108,16 +143,33 @@ pub(super) struct Regrouped {
     pub xml: String,
     pub dropped: Vec<&'static str>,
     pub stripped: bool,
+    pub percent: bool,
 }
 
 /// 换了类型、分组或数据：排出每个系列改完的 XML，交给 `combo::rebuild` 重排绘图区。交回新 XML 和没带过去的。
+/// 部件接口的主次轴搬家也下沉标签；工作簿只在实际换图型时下沉，沿用原来其他请求的输出。
 pub(super) fn regrouped(
     xml: &str,
     targets: &[Target],
     data: Option<&[Series]>,
+    sink_labels: bool,
     label: &str,
 ) -> Plain<Regrouped> {
     let root = parse(xml).ok_or_else(|| bad(label))?;
+    let chart = root.child("chart").ok_or_else(|| bad(label))?;
+    let plots = model::plots(chart);
+    let metas = model::metas(&plots);
+    let changes_type = model::ordered(&plots)
+        .iter()
+        .zip(targets)
+        .any(|((i, _), t)| metas[*i].kind != t.0);
+    let sunk;
+    let (xml, root) = if sink_labels || changes_type {
+        sunk = labels::sunk(xml)?;
+        (sunk.as_str(), parse(&sunk).ok_or_else(|| bad(label))?)
+    } else {
+        (xml, root)
+    };
     let cp = root.prefix().to_string();
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
     let plots = model::plots(chart);
@@ -138,6 +190,9 @@ pub(super) fn regrouped(
     let mut sers: Vec<String> = vec![];
     let mut dropped: Vec<&'static str> = vec![];
     let mut stripped = false;
+    let mut percent = false;
+    let (ap, declare) = style::drawing_prefix(&root);
+    let a = Ap { ap: &ap, declare };
     for (k, (kind, _)) in targets.iter().enumerate() {
         let new = data.map(|d| &d[k]);
         let stacked = slots
@@ -151,8 +206,11 @@ pub(super) fn regrouped(
                     sers.push(old.raw(xml).to_string());
                     continue;
                 }
-                let (x, d) = build::merged_ser(&cp, old, xml, kind, new, moved);
+                let old_kind = &metas[*pi].kind;
+                let (x, d) = build::merged_ser(&cp, old, xml, kind, new, old_kind, true);
                 dropped.extend(d);
+                let (x, changed) = converted_color(&x, old, old_kind, kind, &cp, &a)?;
+                percent |= changed;
                 if moved || metas[*pi].stacked() != stacked {
                     let (x, s) = style::strip_position(&x, kind, stacked)?;
                     stripped |= s;
@@ -169,7 +227,7 @@ pub(super) fn regrouped(
             }
         }
     }
-    let (out, more) = combo::rebuild(xml, &sers, targets)?;
+    let (out, more) = combo::rebuild(xml, &sers, targets, changes_type)?;
     dropped.extend(more);
     dropped.sort_unstable();
     dropped.dedup();
@@ -177,7 +235,35 @@ pub(super) fn regrouped(
         xml: out,
         dropped,
         stripped,
+        percent,
     })
+}
+
+/// 换图型时迁移系列颜色，饼图逐块用主题色；从饼图换走时去掉百分比标签。
+pub(super) fn converted_color(
+    ser: &str,
+    old: &El,
+    old_kind: &str,
+    kind: &str,
+    cp: &str,
+    a: &Ap<'_>,
+) -> Plain<(String, bool)> {
+    let by_line = |k: &str| matches!(k, "line" | "scatter");
+    let mut x = ser.to_string();
+    if kind != old_kind {
+        if kind == "pie" {
+            x = style::with_points(&x, cp, a)?;
+        } else if by_line(kind) != by_line(old_kind) {
+            x = style::without_shape(&x)?;
+            if let Some(color) = style::own_color(old, old_kind) {
+                x = style::with_color(&x, cp, a, kind, &color)?;
+            }
+        }
+        if old_kind == "pie" {
+            return labels::from_pie(&x);
+        }
+    }
+    Ok((x, false))
 }
 
 /// 样子：每个系列的颜色和数据标签、坐标轴的标题和格式、图例。交回新 XML 和提醒。
@@ -192,10 +278,7 @@ pub(super) fn styled(
     if !s.looks.is_empty() {
         let root = parse(&xml).ok_or_else(|| bad(label))?;
         let cp = root.prefix().to_string();
-        let (ap, declare) = match root.prefix_for(A_NS) {
-            Some(p) if !p.is_empty() => (p, false),
-            _ => ("a:".to_string(), true),
-        };
+        let (ap, declare) = style::drawing_prefix(&root);
         let a = Ap { ap: &ap, declare };
         let chart = root.child("chart").ok_or_else(|| bad(label))?;
         let plots = model::plots(chart);
