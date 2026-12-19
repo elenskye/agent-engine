@@ -5,7 +5,7 @@
 ## 排着的：1.6.0 PPT 引擎（2026-12-19，只出了计划，没写代码）
 
 - 计划在 `docs/plans/ppt.md`（简报、架构上定的十三条、八件工具的草案、8 期和每期做完的标志、第 1 期的实测清单、风险），`ROADMAP.md`「排着」有期表。Pith 那一半（3.5.0，6 期）在 `../pith/docs/brief-3.5.0.md`。
-- 怎么来的：站主的简报 → 五路调研（Codex Sol High / Terra High：OOXML、借 PowerPoint 和老格式、各家 Agent 做 PPT 的做法、本仓库能复用的、Pith 要动的）→ 和站主对了三轮决策 → Codex Astra High 审了一轮，十四条「必须改」都并进了计划。调研和审核的原文在 `local/runs/v1.6.0/plan/out/`（不进 Git，第 1 期要看；用完照清理规矩处理）。
+- 怎么来的：站主的简报 → 五路调研（Codex Sol High / Terra High：OOXML、借 PowerPoint 和老格式、各家 Agent 做 PPT 的做法、本仓库能复用的、Pith 要动的）→ 和站主对了四轮决策 → Codex Astra High 审了一轮，十四条「必须改」都并进了计划。调研和审核的原文在 `local/runs/v1.6.0/plan/out/`（不进 Git，第 1 期要看；用完照清理规矩处理）。
 - 站主定的都写在两份计划的「站主定的」里。开发照 Pith「每版怎么做」：一期一个 Opus 会话，最后 Fable 收尾。
 - **改的文件**：`docs/plans/ppt.md`（重写）、`ROADMAP.md`、本文件。没动代码，`./scripts/check.sh` 这一轮**未跑**。
 
