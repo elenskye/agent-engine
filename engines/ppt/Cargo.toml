@@ -1,0 +1,27 @@
+[package]
+name = "engine-ppt"
+description = "演示文稿引擎：读、找 .pptx，求值后的语义模型"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+exclude = ["samples/out/"]
+
+[features]
+# 代码生成的样本（src/samples/），测试和 examples/ppt_samples 用
+samples = []
+
+[dependencies]
+engine-core = { path = "../../core" }
+quick-xml = "^0.42.0"
+roxmltree = "^0.21.2"
+serde = { version = "^1.0.229", features = ["derive"] }
+serde_json = "^1.0.154"
+sha2 = "^0.11.1"
+zip = { version = "^9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[[example]]
+name = "ppt_samples"
+required-features = ["samples"]

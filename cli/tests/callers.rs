@@ -78,7 +78,7 @@ fn defaults_match_the_reviewed_table() {
     let dir = tempfile::tempdir().unwrap();
     let report: CallerReport =
         serde_json::from_value(json_output(dir.path(), &["callers"], json!({}), 0)).unwrap();
-    let total = if cfg!(target_os = "macos") { 67 } else { 50 };
+    let total = if cfg!(target_os = "macos") { 69 } else { 52 };
     assert_eq!(report.tools.len(), total);
     assert_eq!(
         report
@@ -147,6 +147,10 @@ fn defaults_match_the_reviewed_table() {
             let cell = tool.callers[&caller.id];
             assert_eq!(cell.on, cell.default);
         }
+    }
+    for name in ["ppt_read", "ppt_find"] {
+        let tool = report.tools.iter().find(|t| t.name == name).unwrap();
+        assert!(tool.callers["pomelo"].on);
     }
     assert!(report.warning.is_none());
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "engines/pdf", "engines/web", "engines/word", "engines/txt", "engines/excel"]
+members = ["core", "cli", "engines/pdf", "engines/web", "engines/word", "engines/txt", "engines/excel", "engines/ppt"]
 
 [workspace.package]
 version = "1.5.2"

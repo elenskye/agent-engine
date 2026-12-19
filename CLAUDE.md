@@ -1,6 +1,6 @@
 # CLAUDE.md — agent-engine 开发准则
 
-agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、纯文本、Excel 各一个 Rust 包，共用一个小库 `core`。每个引擎把能力做成**给模型用的工具**（清单、调用、结果），App 编译进去直接调，App 里的模型经命令行 `engine` 调；外部 Agent 经 Pith 的 MCP 拿工具。用到它的 App：Pith、Pomelo。
+agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、纯文本、Excel、PPT 各一个 Rust 包，共用一个小库 `core`。每个引擎把能力做成**给模型用的工具**（清单、调用、结果），App 编译进去直接调，App 里的模型经命令行 `engine` 调；外部 Agent 经 Pith 的 MCP 拿工具。用到它的 App：Pith、Pomelo。
 
 本文件是所有开发会话必读的规矩。各引擎自己的（框架、位置约定、边界、真实文件放哪）写在 `core/CLAUDE.md`、`engines/<名>/CLAUDE.md`，进那个目录干活时一起守。**只用 Claude Code 开发**；`AGENTS.md` 是本文件的软链接，给打开本仓库的别家 Agent 看。
 
@@ -128,7 +128,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 | 在哪 | 放什么 |
 | --- | --- |
 | `core/` | 共用小库 engine-core |
-| `engines/{pdf,web,word,txt,excel}/` | 各引擎：`src/`、`tools/`（工具清单）、`tests/`、`samples/`、`docs/`（`design.md` 现在怎么做、`toolkit.md` 调用方怎么接、`decisions.md` 为什么这样选）、`README.md`、`CLAUDE.md` |
+| `engines/{pdf,web,word,txt,excel,ppt}/` | 各引擎：`src/`、`tools/`（工具清单）、`tests/`、`samples/`、`docs/`（`design.md` 现在怎么做、`toolkit.md` 调用方怎么接、`decisions.md` 为什么这样选）、`README.md`、`CLAUDE.md` |
 | `cli/` | `engine` 命令（包 engine-cli） |
 | `skills/` | 给 Agent 的说明，每个引擎一份；`.claude/skills`、`.agents/skills` 链到这里 |
 | `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`） |

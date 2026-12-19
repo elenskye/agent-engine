@@ -2,8 +2,8 @@
   "name": "ppt_find",
   "title": "在演示文稿里找字",
   "summary": "按词句在演示文稿里找，给出第几页哪个元素",
-  "description": "在演示文稿（.pptx、.ppt、Keynote）里找一个词或一句话，交回每处的页码、元素、原文和前后文；简繁、全角半角、大小写都认。",
-  "details": "找的单元是一个元素（表格是一行），整句只在一个元素里找，整句找不到时按词找、几个词在同一个元素就算。自动换行不影响，手动换行当空白。页码、日期这类自动填的字不找。图表里的系列名、分类名、标题也找。",
+  "description": "在演示文稿（.pptx、.pptm、.potx、.ppsx（含 Strict））里找一个词或一句话，交回每处的页码、元素、原文和前后文；简繁、全角半角、大小写都认。",
+  "details": "按元素（表格按行）找整句，找不到才按词。自动填字用‹页码›、‹日期›等标记。也找替代文字、图表标签和缓存数字、链接地址；不指定 pages 时还找节名和自定义放映名。老格式请用户另存成 .pptx。",
   "params": {
     "type": "object",
     "properties": {
@@ -57,7 +57,7 @@
       "query"
     ]
   },
-  "result": "每处命中：第几页、哪个元素（编号、名字、第几段或哪个格子）或备注、批注，命中处的文字、前后各若干字、整句还是按词；另给一共几处、是不是只列了前几处。",
+  "result": "每处给页码、元素、段或格子（可跨格），备注、批注位置，命中文字与前后文、整句或按词；替代文字、缓存数字、链接、节和放映标 source_kind。另给总数和截断标记。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -85,7 +85,7 @@
     {
       "kind": "not_pptx",
       "message": "这不是能读的演示文稿。",
-      "hint": "认 .pptx、.pptm、.potx、.ppt、.key；别的文件用对应的工具读。",
+      "hint": "认 .pptx、.pptm、.potx、.ppsx；别的文件用对应的工具读。",
       "retry": false
     },
     {
@@ -104,18 +104,6 @@
       "kind": "bad_page",
       "message": "没有这一页。",
       "hint": "先用 ppt_read 看一共几页；页码从 1 起，隐藏的页也算。",
-      "retry": true
-    },
-    {
-      "kind": "no_powerpoint",
-      "message": "这台机器借不了 PowerPoint（或 Keynote）。",
-      "hint": "只在装了它的 Mac 上能用。要体检的话 show 只写 check，不用 PowerPoint。",
-      "retry": false
-    },
-    {
-      "kind": "powerpoint_stuck",
-      "message": "PowerPoint 没有响应，可能停在一个提示框上。",
-      "hint": "请用户看一眼 PowerPoint 有没有弹框（要修复、要密码），处理完再试。",
       "retry": true
     }
   ],

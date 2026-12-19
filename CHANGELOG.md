@@ -4,6 +4,11 @@
 
 ## 1.6.0（开发中，没发）
 
+### 演示文稿（engine-ppt，新引擎）
+
+- 新增 `ppt_read`、`ppt_find`，读取 OOXML 演示文稿的页面、元素、表格、图表缓存、图片、备注和批注，支持分页续取和统一全文查找。位置、字号、字体、颜色、填充、背景按 PowerPoint 的规则逐层求值。
+- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；独立的结构核对 `verify::package`；命令行工具 67 → 69。
+
 ### core
 
 - 新 `office::without_remote(rels) -> Option<String>`、`office::NOWHERE`：交给 Office 的副本不去取外链的图片、远程模板。

@@ -11,6 +11,7 @@ pub const RULES: &[Rule<'static>] = &[
         target: Target::Tools(&["web_tavily", "web_crawl", "web_map"]),
         on: false,
     },
+    // PPT 的 read、find 都是只读，沿用默认开启。
     Rule {
         callers: &["pomelo"],
         target: Target::Writes,

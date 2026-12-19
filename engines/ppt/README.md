@@ -1,0 +1,22 @@
+# engine-ppt
+
+给 Agent 用的演示文稿引擎。读 .pptx、.pptm、.potx、.ppsx（含 Strict），给全篇概览、按页正文、表格、图表缓存、图片、备注和批注；统一按词句查找，含替代文字、图表缓存、超链接地址、节名和自定义放映名。隐藏页计入物理页码，元素用文件里的编号定位。全部在本机只读，不执行宏、不取外链。
+
+## 引用
+
+开发中用工作区路径；1.6.0 发版后可钉 tag。
+
+```toml
+engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
+```
+
+给 Agent 的工具见 `docs/toolkit.md`，Rust 入口是 `Document::open`、`Document::read`、`Document::find`。
+
+## 样本
+
+```sh
+cargo run -p engine-ppt --features samples --example ppt_samples
+cargo test -p engine-ppt --features samples
+```
+
+代码生成样本在 `samples/out/`，真实文稿副本在仓库根的 `local/ppt/`。

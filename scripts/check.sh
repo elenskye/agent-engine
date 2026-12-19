@@ -66,6 +66,13 @@ check() {
       run engine-excel ""
       run engine-excel samples
       ;;
+    ppt)
+      run engine-ppt ""
+      run engine-ppt samples
+      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
+        cargo clippy -q -p engine-ppt --target aarch64-unknown-linux-gnu --all-targets --features samples -- -D warnings
+      fi
+      ;;
     cli)
       run engine-cli ""
       if $mac; then
@@ -83,7 +90,7 @@ check() {
 
 cargo fmt --all --check
 if [ $# -eq 0 ]; then
-  set -- core pdf web word txt excel cli
+  set -- core pdf web word txt excel ppt cli
 fi
 for e in "$@"; do
   check "$e"

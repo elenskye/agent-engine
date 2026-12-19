@@ -1,0 +1,535 @@
+[
+ {
+  "case": "color lumMod75",
+  "rgb": "056776"
+ },
+ {
+  "case": "color lumMod20 lumOff80",
+  "rgb": "BCF4FC"
+ },
+ {
+  "case": "color lumMod25 lumOff65 tx1",
+  "rgb": "B4B4B2"
+ },
+ {
+  "case": "color lumMod50",
+  "rgb": "551B03"
+ },
+ {
+  "case": "color tint50",
+  "rgb": "BCCFD5"
+ },
+ {
+  "case": "color tint 20",
+  "rgb": "E9E9F1"
+ },
+ {
+  "case": "color shade50",
+  "rgb": "036372"
+ },
+ {
+  "case": "color shade 80",
+  "rgb": "3B4D96"
+ },
+ {
+  "case": "color satMod150",
+  "rgb": "00A5C3"
+ },
+ {
+  "case": "color satMod 40 lumMod 110",
+  "rgb": "85523D"
+ },
+ {
+  "case": "color hueOff 60deg",
+  "rgb": "1A069D"
+ },
+ {
+  "case": "color comp",
+  "rgb": "9D1A06"
+ },
+ {
+  "case": "color inv",
+  "rgb": "FFE1D5"
+ },
+ {
+  "case": "color gray",
+  "rgb": "6F6F6F"
+ },
+ {
+  "case": "color gamma",
+  "rgb": "2AC2CE"
+ },
+ {
+  "case": "color bg2",
+  "rgb": "EBE8E3"
+ },
+ {
+  "case": "color lumOff -10",
+  "rgb": "045E6C"
+ },
+ {
+  "case": "color red 100",
+  "rgb": "FF899D"
+ },
+ {
+  "case": "color satOff 20",
+  "rgb": "2B48BD"
+ },
+ {
+  "case": "color lum 50",
+  "rgb": "495FB6"
+ },
+ {
+  "case": "color hsl",
+  "rgb": "29A329"
+ },
+ {
+  "case": "color scrgb 50 25 0",
+  "rgb": "BC8900"
+ },
+ {
+  "case": "color prst teal",
+  "rgb": "008080"
+ },
+ {
+  "case": "color prst dkGoldenrod",
+  "rgb": "B8860B"
+ },
+ {
+  "case": "color sys window",
+  "rgb": "FAFAFA"
+ },
+ {
+  "case": "color srgb lumMod",
+  "rgb": "4D2674"
+ },
+ {
+  "case": "color srgb shade",
+  "rgb": "653199"
+ },
+ {
+  "case": "color srgb tint",
+  "rgb": "C0AFDC"
+ },
+ {
+  "case": "group scale 2x3",
+  "name": "r5",
+  "box_pt": [
+   140.0,
+   130.0,
+   80.0,
+   60.0
+  ],
+  "rot": 0.0
+ },
+ {
+  "case": "group nested",
+  "name": "r5",
+  "box_pt": [
+   140.0,
+   130.0,
+   40.0,
+   20.0
+  ],
+  "rot": 0.0
+ },
+ {
+  "case": "group rot 90",
+  "name": "r5",
+  "box_pt": [
+   210.0,
+   80.0,
+   40.0,
+   20.0
+  ],
+  "rot": 90.0
+ },
+ {
+  "case": "group rot 30 kid rot 30",
+  "name": "r5",
+  "box_pt": [
+   143.038497924805,
+   84.01921081543,
+   40.0,
+   20.0
+  ],
+  "rot": 60.0
+ },
+ {
+  "case": "group flipH",
+  "name": "r5",
+  "box_pt": [
+   240.0,
+   110.0,
+   40.0,
+   20.0
+  ],
+  "rot": 0.0
+ },
+ {
+  "case": "group flipH kid rot 30",
+  "name": "r5",
+  "box_pt": [
+   240.0,
+   110.0,
+   40.0,
+   20.0
+  ],
+  "rot": 330.0
+ },
+ {
+  "case": "group flipV rot 90",
+  "name": "r5",
+  "box_pt": [
+   150.0,
+   80.0,
+   40.0,
+   20.0
+  ],
+  "rot": 90.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 44",
+  "name": "r5",
+  "box_pt": [
+   140.0,
+   130.0,
+   80.0,
+   60.0
+  ],
+  "rot": 44.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 45",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   140.0,
+   120.0,
+   40.0
+  ],
+  "rot": 45.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 90",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   140.0,
+   120.0,
+   40.0
+  ],
+  "rot": 90.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 134",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   140.0,
+   120.0,
+   40.0
+  ],
+  "rot": 134.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 135",
+  "name": "r5",
+  "box_pt": [
+   140.0,
+   130.0,
+   80.0,
+   60.0
+  ],
+  "rot": 135.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 180",
+  "name": "r5",
+  "box_pt": [
+   140.0,
+   130.0,
+   80.0,
+   60.0
+  ],
+  "rot": 180.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 225",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   140.0,
+   120.0,
+   40.0
+  ],
+  "rot": 225.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 270",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   140.0,
+   120.0,
+   40.0
+  ],
+  "rot": 270.0
+ },
+ {
+  "case": "group scale 2x3 kid rot 315",
+  "name": "r5",
+  "box_pt": [
+   140.0,
+   130.0,
+   80.0,
+   60.0
+  ],
+  "rot": 315.0
+ },
+ {
+  "case": "group scale 2x3 flipV kid rot 90",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   320.0,
+   120.0,
+   40.0
+  ],
+  "rot": 270.0
+ },
+ {
+  "case": "group flipV kid rot 30",
+  "name": "r5",
+  "box_pt": [
+   120.0,
+   170.0,
+   40.0,
+   20.0
+  ],
+  "rot": 330.0
+ },
+ {
+  "case": "group scale 2x3 nested rot 90",
+  "name": "r5",
+  "box_pt": [
+   110.0,
+   215.0,
+   120.0,
+   40.0
+  ],
+  "rot": 90.0
+ },
+ {
+  "case": "table own style, all flags",
+  "cells": [
+   {
+    "cell": "r1c1",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": true,
+    "italic": true,
+    "rgb": "770A4D"
+   },
+   {
+    "cell": "r1c2",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": true,
+    "italic": true,
+    "rgb": "770A4D"
+   },
+   {
+    "cell": "r2c1",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": true,
+    "italic": true,
+    "rgb": "A77612"
+   },
+   {
+    "cell": "r2c2",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "F4806B"
+   },
+   {
+    "cell": "r3c1",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": true,
+    "italic": true,
+    "rgb": "A77612"
+   },
+   {
+    "cell": "r3c2",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   }
+  ]
+ },
+ {
+  "case": "table own style, no flags",
+  "cells": [
+   {
+    "cell": "r1c1",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   },
+   {
+    "cell": "r1c2",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   },
+   {
+    "cell": "r2c1",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   },
+   {
+    "cell": "r2c2",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   },
+   {
+    "cell": "r3c1",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   },
+   {
+    "cell": "r3c2",
+    "size_pt": 17.0,
+    "font": "Georgia",
+    "bold": false,
+    "italic": true,
+    "rgb": "4256A6"
+   }
+  ]
+ },
+ {
+  "case": "table built-in medium 2 accent 1",
+  "cells": [
+   {
+    "cell": "r1c1",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": true,
+    "italic": false,
+    "rgb": "F6F5F1"
+   },
+   {
+    "cell": "r1c2",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": true,
+    "italic": false,
+    "rgb": "F6F5F1"
+   },
+   {
+    "cell": "r2c1",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r2c2",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r3c1",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r3c2",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   }
+  ]
+ },
+ {
+  "case": "table no style",
+  "cells": [
+   {
+    "cell": "r1c1",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r1c2",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r2c1",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r2c2",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r3c1",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   },
+   {
+    "cell": "r3c2",
+    "size_pt": 17.0,
+    "font": "Helvetica Neue",
+    "bold": false,
+    "italic": false,
+    "rgb": "353534"
+   }
+  ]
+ }
+]

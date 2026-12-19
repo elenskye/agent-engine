@@ -1,45 +1,41 @@
 # HANDOFF
 
-更新于 2026-12-19。发着的是 **1.5.2**（tag `v1.5.2`，工具 67 个）。**在做 1.6.0（PPT 引擎），第 1 期做完**：设计和实测，没写 PPT 的实现。版本号没升、没打 tag、没重装 `engine`。
+更新于 2026-12-19。发着的是 **1.5.2**（tag `v1.5.2`，工具 67 个）。**在做 1.6.0（PPT 引擎），第 1、2 期做完**：读得了、找得到，还不能写。版本号没升、没打 tag、没重装 `engine`。
 
-## 这一轮（1.6.0 第 1 期）做了什么
+## 这一轮（1.6.0 第 2 期）做了什么
 
-**PPT 的设计**（`engines/ppt/`，新）
+新包 `engine-ppt`（`engines/ppt/`），工具 67 → 69：
 
-- `docs/design.md`：两层模型、支持边界表、十一条「开工前实测」的结论（§4）、指纹初版（§5）、差异的结构、生成和核对的规矩、九件工具的大小和按动作列的检查表（§11）。
-- `docs/decisions.md`：为什么这样定；「图表参数：以后各引擎照这套」是 1.6.0 发版后重排 `excel_chart` 的底稿。
-- `docs/drafts/*.json`：九份清单草案，各四到六个例子，过了 `core` 的自检。**最大的 `ppt_chart` 996**，`ppt_create` 965、`ppt_object` 952、`ppt_edit` 620，其余 161–328；目录 1510 → 1739（线是 2200）。
-- `CLAUDE.md`：这个引擎的规矩。`docs/plans/ppt.md` 跟着改：八件变九件，第 4、5、6 期补了实测带出来的事。
-- 本机的（不进 Git，来源见 `local/ppt/SOURCES.md`）：三份内置母版的样子（Pith 学术、Pomelo 分享、Peck 技术）、公开样本 22 份、实测脚本 `local/ppt/checks/`。
-
-**修了两处已有的毛病**（站主当场定随 1.6.0 发，`CHANGELOG.md`「1.6.0（开发中）」）
-
-- **借 Word、Excel 时会往外发请求**：文件里外链的图片、远程模板，Office 打开就去取、不问，对方能知道文件被打开了；清单却写着不联网。`core` 加 `office::without_remote`，交出去的副本先换掉。真机前后对比：Word 12 次 → 0，Excel 8 次 → 0。
-- **`word_pages`、`word_update` 遇到带 `w:dirty` 的域会弹框卡住**：和 `updateFields` 一样从副本里去掉。原来要等人点掉才走，现在 8 秒、4 秒做完。
-- 改的文件：`core/src/office.rs`、`engines/word/src/pages/mod.rs`、`engines/word/src/update/mod.rs`、`engines/excel/src/office.rs`、三份清单的 `details`、对应的设计文档。
+- **`ppt_read`**：不写页给全篇概览；写了给那几页的文字、表格、图表的数、备注、两种批注、元素编号，图片可以附上。没读完用 `next` 接着取，拼起来一字不差。
+- **`ppt_find`**：正文、表格、图表、备注、批注、替代文字、链接、节名都找得到，给页码、元素和第几段或哪一格。
+- **语义模型**（`src/model/`）：位置、字号、字体、颜色、填充、背景、项目符号照 PowerPoint 的规则一层层求出来，记着来自哪一层。规则有些规范没写或和规范不同，是拿真 PowerPoint 一条条试的，在 `docs/design.md` §4.3。
+- **独立核对** `src/verify/`（另一套读法）和**代码生成的样本** `samples/out/`（九份，PowerPoint 都打得开）。
+- 接线：`cli/`、`scripts/check.sh`、`skills/engine-ppt/`、`docs/toolkit.md`、`README.md`、`THIRD_PARTY.md`、`CHANGELOG.md`；两份清单从 `docs/drafts/` 挪进 `tools/`。
+- 顺手清了 Pith 开发留下的磁盘占用：开发数据挪进 `~/Documents/Sandbox/`，编译缓存清掉（Pith 那边有一笔提交）。
 
 ## 自己定了什么
 
-- **图表单拆成第九件 `ppt_chart`**（照站主写的退路，问过、站主点了头）：放进 `ppt_create`、`ppt_object` 两件都要 1370 上下。做带图表的稿子要两步。
-- 元素不写 `kind`，写了哪种内容就是哪种；位置三种写法共用一份；`data` 首行系列名、首列分类，数用字符串、缺值写空字符串。
-- 母版的中文字体由苹方换成微软雅黑：PowerPoint 认不到苹方，本来就画成微软雅黑，样子不变。
-- 批注的锚点由引擎跟着字改（PowerPoint 不会替我们修）；摘要的算法试出来了，第 4 期做。
-- 外部工作簿的链接不换（Excel 早已设成不更新，改了地址会改公式的字）。
+- 清单比草案少了 .ppt、.key 那几样（第 6 期才做得到），现在遇到就报 `unsupported`、请用户另存成 .pptx；`ppt_read` 多了 `after`（续取）。
+- 文件里的字以 `#`、`[`、`备注：` 这类开头时，前面加 `\`，冒充不了引擎写的行；`data` 里是原文。
+- 批注选中的字和记着的摘要对不上时，只说挂在哪个元素，不猜是哪几个字。
+- 图表每组最多读 100000 个点，超了截断并写明。
+- 新式图表（瀑布、漏斗）只读，图型写中文名。
 
 ## 留给审核看的
 
-- `ppt_chart` 离 1000 只差 4，以后加参数要先腾地方。
-- 没测到的：包目录的 .key（没有公开样本，第 6 期）；一段里有表情符号、软换行时批注锚点怎么数（第 4 期写之前）；修复框里写了什么（引擎看不到，进了用户验收清单）。
-- .doc、.xls、.ppt、.rtf 是旧格式，副本里的外链换不了，原样交；没测它们会不会去取。
+- Astra High 审过一轮（站主同意的），17 条：15 条照改；第 7 条有一半没采纳（实测证明现在对：版式的颜色覆盖在页上仍然有效）；第 9 条先改一部分，文字合并的比较口径归第 7 期。**修完没再请 Astra 看**，是我对着复现样本和真 PowerPoint 验的。
+- 留给后几期的写在 `docs/plans/ppt.md` 分期表下面。
+- 颜色的 `gray` 变换没推出准确公式，用近似。
 
 ## 测试
 
 2026-12-19：
 
-- `./scripts/check.sh`：全部通过（3357 过、0 败、137 条手动跑的跳过）。分两次跑的：core、PDF、网页一次，Word、文字、Excel、命令行在改好一条测试的开关以后又一次；core、PDF、网页在那之后没动过。
-- 新加的自动测试三条：关系部件怎么换、交给 Word 的副本安静又不联网、交给 Excel 的副本不去取。
-- 真机：`local/ppt/checks/t06d`、`t06e`、`t06f`（Word、Excel、.odt、网上的外部工作簿、`IMAGE()`、图片域），都是 0 次连接；PowerPoint、Keynote 的实测在设计稿 §4。
-- 设计稿经 Codex Astra Medium 审过一轮（问过站主）：十六条全部处理。没有花钱的真跑。
+- `./scripts/check.sh`：全部通过（3436 过、0 败、142 条手动跑的跳过）。`ppt_read` 360、`ppt_find` 314 token，目录 1560（线是 2200）。
+- 和真 PowerPoint 逐个比（`tests/live.rs`，手动跑）：13 份文稿 343 个元素的位置、296 处字的字号字体颜色，0 处不一样；另有 74 例专门测规则的夹具进了自动测试。
+- 真实文件（手动跑）：18 份全打得开，文字 996/996 段都读得出；三份内置母版核对零问题。
+- 生成样本在 PowerPoint 里打开、另存、导 PDF 都成功；另存前后引擎读出来的一样，只差自动日期和公式里的字形（PowerPoint 自己改写的）。
+- 没花钱。
 
 ## 已知问题
 
@@ -54,10 +50,9 @@
 
 ## 等站主
 
-- **看设计稿和九份清单草案**：`engines/ppt/docs/design.md`（先看支持边界和 §11）、`engines/ppt/docs/drafts/`。点头了才开第 2 期。
-- 推本仓库 `main`（没有新 tag）。Pomelo 2.1.5、Pith 3.4.4 都钉 `v1.5.2`，不受影响。
-- 亲自看的在 `ROADMAP.md`「用户验收清单」（新加两条：三份母版、修复框）。
-- PowerPoint 自己的临时目录里留下一份测试 PDF（`~/Library/Containers/com.microsoft.Powerpoint/Data/tmp/engine-a.pdf`，示例母版，1.4 MB），程序删不掉，想清就自己删。
+- 说「进入第 3 期」就开。
+- 推本仓库 `main` 和 Pith 的 `main`（都没有新 tag）。Pomelo 2.1.5、Pith 3.4.4 都钉 `v1.5.2`，不受影响。
+- 亲自看的在 `ROADMAP.md`「用户验收清单」。
 
 ## 要留意的
 
@@ -67,8 +62,10 @@
 - 两家的锁文件换本机包后要 `cargo update -p engine-core …` 才真的用上本机的包。
 - 全量检查、两家的检查别和别的大编译挤在一起跑。
 - Codex 沙箱里别跑 `pnpm install`、`pnpm exec`、`npx`（会去下载、把 App 的 `node_modules` 弄空）；任务书里写明用 `node_modules/.bin/` 下的命令。
+- 用 Codex 派活要看它日志的末尾：额度用完也是正常退出，回报是空的。
+- `tests/live.rs` 比的数在 `local/ppt/live/`（不进 Git）；换了样本用 `local/ppt/checks/t11_live.py` 从 PowerPoint 重取。
 
 ## 下一步
 
-- 站主看过设计稿 → 开 1.6.0 第 2 期（底座和读，一个 Opus 会话）：先读 `engines/ppt/CLAUDE.md`、`docs/design.md` §1–§5、§10，`docs/plans/ppt.md` 第 2 期那一行；清单从 `drafts/` 挪进 `tools/` 再注册。
-- Pith 3.5.0 第 1 期（对话附件）同一个会话做完了；它的第 2 期等本仓库第 6 期。
+- 1.6.0 第 3 期（模板和生成，一个 Opus 会话）：先读 `engines/ppt/CLAUDE.md`、`docs/design.md` §4、§7、§8、§10、§11，`docs/plans/ppt.md` 第 3 期那一行和下面「第 2 期留给后面的」。做 `ppt_template_info`、内置默认母版、`ppt_create`、体检。
+- Pith 3.5.0 第 2 期等本仓库第 6 期。

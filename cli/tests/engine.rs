@@ -83,6 +83,8 @@ fn version_list_and_tools() {
         "word_read",
         "txt_find",
         "excel_read",
+        "ppt_read",
+        "ppt_find",
         "excel_edit",
         "excel_create",
         "excel_sheet",
@@ -551,7 +553,7 @@ fn skills_match_the_tools() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 5);
+    assert_eq!(seen, 6);
 }
 
 #[test]
@@ -797,7 +799,7 @@ fn tool_definition_budgets() {
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engines");
     let mut specs = Vec::<ToolSpec>::new();
-    for engine in ["excel", "pdf", "txt", "web", "word"] {
+    for engine in ["excel", "pdf", "ppt", "txt", "web", "word"] {
         for entry in fs::read_dir(root.join(engine).join("tools")).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "json") {
@@ -806,7 +808,7 @@ fn tool_definition_budgets() {
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 67);
+    assert_eq!(specs.len(), 69);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");

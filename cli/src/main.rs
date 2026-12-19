@@ -99,6 +99,8 @@ fn kits(context: &Context) -> Result<Kits<'static>, String> {
         engine_excel::tools::toolkit(),
     )?;
 
+    push(&mut kits, &mut known, context, engine_ppt::tools::toolkit())?;
+
     if let Some(name) = context.overrides.keys().find(|name| !known.contains(name)) {
         return Err(format!("context 的 overrides 里有不认得的工具「{name}」。"));
     }

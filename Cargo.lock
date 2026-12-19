@@ -577,6 +577,7 @@ dependencies = [
  "engine-core",
  "engine-excel",
  "engine-pdf",
+ "engine-ppt",
  "engine-txt",
  "engine-web",
  "engine-word",
@@ -635,6 +636,19 @@ dependencies = [
  "serde_json",
  "ureq",
  "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "engine-ppt"
+version = "1.5.2"
+dependencies = [
+ "engine-core",
+ "quick-xml",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "zip",
 ]
 
