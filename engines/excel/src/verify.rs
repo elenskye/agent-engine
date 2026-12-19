@@ -13,6 +13,7 @@ use std::io::Cursor;
 
 mod bulk;
 mod chart_doc;
+mod chart_part;
 mod charts;
 mod columns;
 mod copy;
@@ -43,6 +44,8 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+pub use chart_part::chart_part;
+pub(crate) use chart_part::{chart_data_kept, chart_series, chart_workbook, chart_xml};
 pub use charts::charts;
 pub use format::compare as compare_format;
 pub use images::images;

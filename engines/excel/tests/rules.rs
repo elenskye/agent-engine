@@ -18,6 +18,8 @@ const WRITERS: &[&str] = &[
     "chart::model",
     "chart::combo",
     "chart::style",
+    "chart::rework",
+    "chart::part",
     // 图表和图片共用的锚点、组合、drawing 部件
     "drawing",
     // 图片（`excel_image`）

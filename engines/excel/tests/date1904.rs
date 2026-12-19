@@ -78,7 +78,13 @@ fn parts_like(out: &Output, like: &str) -> String {
 
 /// 两份交回的文件各读一遍（整张「流水」），读到的一样。
 fn read_back(x: &Output, y: &Output) -> String {
-    let root = std::env::temp_dir().join(format!("engine-excel-1904-out-{}", std::process::id()));
+    // 两个测试同时跑、同一个进程号：各用各的文件夹，不然会读到对方写的。
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "engine-excel-1904-out-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let (a, b) = (
         root.join("a").join("账.xlsx"),
         root.join("b").join("账.xlsx"),

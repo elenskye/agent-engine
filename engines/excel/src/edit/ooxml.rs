@@ -1,9 +1,10 @@
 //! OOXML 保真编辑：改格子、增删行列（`edit`）和新建工作簿（`create`）。由 Pomelo Excel 工具箱移植，
 //! 读取模型在 xlsx.rs。各部分：`refs` 引用的移动（行、列两个方向），`model` 工作表模型和解析，`legacy` 备注跟着增删行列，`styles` 样式，
 //! `values` 值的认法和公式写法，`plan` 规划和拒绝，`notes` 不拒只提醒的（新冒出的 `#REF!`、没扩进新行列的），`rows` 表内写入，`tail` 尾部、名称、重算，
-//! `write` 写出，`create` 新建，`util` 小工具。
+//! `write` 写出，`create` 新建，`block` 图表内嵌工作簿的那一块，`util` 小工具。
 
 mod batch;
+mod block;
 mod cells;
 mod charts;
 mod columns;
@@ -52,6 +53,7 @@ use crate::addr::{
     Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number, parse_cell as parse_addr,
 };
 pub(crate) use batch::{MAX_REPLACED, replaced_text};
+pub(crate) use block::{Block, BlockCell, write_block};
 pub(crate) use fresh::{NewCells, recalc};
 pub(crate) use values::formula_for_file;
 
@@ -807,15 +809,13 @@ pub(crate) fn create(
     }
 }
 
-// ---------- 给表格对象的写入器（`crate::table`）用 ----------
+// ---------- 给表格对象的写入器（`crate::table`）、图表的内嵌工作簿（`crate::chart::part`）用 ----------
 
 /// 直接写进一格的东西。
 pub(crate) enum Put {
     Text(String),
     /// 公式（不带 `=`），不存结果。
     Formula(String),
-    /// 只有假 Excel（`office/fake.rs`）写。
-    #[cfg_attr(not(feature = "samples"), allow(dead_code))]
     Number(f64),
     Empty,
     /// 去掉从这一格到 (列, 行) 那一块的格子（值和样式）。

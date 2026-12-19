@@ -1,5 +1,6 @@
 //! 写新图的 XML：整张 chart 部件、一个系列、绘图区里的一种图、坐标轴、标题、drawing 里的锚点。
 //! `cp`、`ap` 是 chart 和 DrawingML 命名空间在那份 XML 里的前缀（带冒号）。
+use super::style::Font;
 use crate::pkg::{A_NS, C_NS, REL_NS};
 use crate::xml::patch::El;
 use crate::xml::{esc, esc_attr};
@@ -11,6 +12,8 @@ pub(crate) struct Cat {
     /// 都是数时给数，否则给字。
     pub nums: Option<Vec<Option<f64>>>,
     pub texts: Vec<Option<String>>,
+    /// 数的格式码，写进缓存；没给是 `General`。
+    pub format: Option<String>,
 }
 
 /// 一个系列：名字、分类、值的引用和当前的值。
@@ -21,15 +24,18 @@ pub(crate) struct Series {
     pub cat: Option<Cat>,
     pub val_ref: String,
     pub vals: Vec<Option<f64>>,
+    /// 值的格式码，写进缓存；没给是 `General`。
+    pub format: Option<String>,
 }
 
 fn num(x: f64) -> String {
     format!("{x}")
 }
 
-fn pts_num(cp: &str, vals: &[Option<f64>]) -> String {
+fn pts_num(cp: &str, vals: &[Option<f64>], format: Option<&str>) -> String {
     let mut out = format!(
-        "<{cp}formatCode>General</{cp}formatCode><{cp}ptCount val=\"{}\"/>",
+        "<{cp}formatCode>{}</{cp}formatCode><{cp}ptCount val=\"{}\"/>",
+        esc(format.unwrap_or("General")),
         vals.len()
     );
     for (i, v) in vals.iter().enumerate() {
@@ -73,7 +79,7 @@ fn cat_as(cp: &str, s: &Series, tag: &str) -> String {
         Some(nums) => format!(
             "<{cp}{tag}><{cp}numRef><{cp}f>{}</{cp}f><{cp}numCache>{}</{cp}numCache></{cp}numRef></{cp}{tag}>",
             esc(&c.reference),
-            pts_num(cp, nums)
+            pts_num(cp, nums, c.format.as_deref())
         ),
         None => format!(
             "<{cp}{tag}><{cp}strRef><{cp}f>{}</{cp}f><{cp}strCache>{}</{cp}strCache></{cp}strRef></{cp}{tag}>",
@@ -87,7 +93,7 @@ fn val_as(cp: &str, s: &Series, tag: &str) -> String {
     format!(
         "<{cp}{tag}><{cp}numRef><{cp}f>{}</{cp}f><{cp}numCache>{}</{cp}numCache></{cp}numRef></{cp}{tag}>",
         esc(&s.val_ref),
-        pts_num(cp, &s.vals)
+        pts_num(cp, &s.vals, s.format.as_deref())
     )
 }
 
@@ -403,22 +409,43 @@ pub(crate) fn secondary_axes_xml(
 }
 
 /// 标题。`ap` 是 DrawingML 的前缀；`declare` 时在 `rich` 上声明它。
-pub(crate) fn title_xml(cp: &str, ap: &str, declare: bool, text: &str) -> String {
-    titled(cp, ap, declare, text, false)
+pub(crate) fn title_xml(
+    cp: &str,
+    ap: &str,
+    declare: bool,
+    text: &str,
+    font: Option<Font>,
+) -> String {
+    titled(cp, ap, declare, text, false, font)
 }
 
 /// 标题（坐标轴的也用）：`vertical` 时字转 90°（竖着的轴），照 Excel 写 `bodyPr rot="-5400000" vert="horz"`。
-pub(crate) fn titled(cp: &str, ap: &str, declare: bool, text: &str, vertical: bool) -> String {
+/// `font` 没给就照 Excel 默认的大小和粗细。
+pub(crate) fn titled(
+    cp: &str,
+    ap: &str,
+    declare: bool,
+    text: &str,
+    vertical: bool,
+    font: Option<Font>,
+) -> String {
     let ns = if declare {
         format!(" xmlns:{}=\"{A_NS}\"", ap.trim_end_matches(':'))
     } else {
         String::new()
     };
+    let (ppr, rpr) = match font {
+        None => (String::new(), String::new()),
+        Some(f) => (
+            format!(" sz=\"{}\" b=\"0\"", f.size),
+            format!("<{ap}rPr lang=\"zh-CN\" sz=\"{}\" b=\"0\"/>", f.size),
+        ),
+    };
     let paras: String = text
         .split('\n')
         .map(|line| {
             format!(
-                "<{ap}p><{ap}pPr><{ap}defRPr/></{ap}pPr><{ap}r><{ap}t>{}</{ap}t></{ap}r></{ap}p>",
+                "<{ap}p><{ap}pPr><{ap}defRPr{ppr}/></{ap}pPr><{ap}r>{rpr}<{ap}t>{}</{ap}t></{ap}r></{ap}p>",
                 esc(line)
             )
         })
@@ -515,7 +542,7 @@ pub(crate) fn chart_xml(kind: &str, title: Option<&str>, series: &[Series]) -> S
         axes_xml(cp, kind, a, cross_between(&[kind]))
     });
     let (title, deleted) = match title.filter(|t| !t.is_empty()) {
-        Some(t) => (title_xml(cp, "a:", false, t), "0"),
+        Some(t) => (title_xml(cp, "a:", false, t, None), "0"),
         None => (String::new(), if series.len() == 1 { "0" } else { "1" }),
     };
     let legend = if series.len() > 1 || pie {
@@ -556,9 +583,11 @@ mod tests {
                 reference: "'销售'!$A$2:$A$3".into(),
                 nums: None,
                 texts: vec![Some("一月".into()), None],
+                format: None,
             }),
             val_ref: "'销售'!$B$2:$B$3".into(),
             vals: vec![Some(3.5), None],
+            format: None,
         }]
     }
 

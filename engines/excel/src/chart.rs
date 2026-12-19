@@ -1,7 +1,8 @@
 //! 图表（`excel_chart`）：新建嵌在表上的柱、条、折线、面积、饼、散点和组合图；改标题、数据、类型、系列和样子
 //! （图例、轴标题、数据标签、颜色、数字格式）；删图（组合里的也能删）。列出每张表上的图和它用的数据（`list`）给
 //! 概况（`excel_outline`）和增删行列用。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：
-//! `model` 读图，`build` 写新图的 XML，`combo` 组合图的分组和坐标轴，`style` 样子，`apply` 规划和写出；
+//! `model` 读图，`build` 写新图的 XML，`combo` 组合图的分组和坐标轴，`style` 样子，`rework` 改一份图表 XML 的几步，
+//! `apply` 规划和写出；`part` 是给 engine-ppt 的公开接口：一份图表部件的 XML 加一份内嵌工作簿，不碰表和包。
 //! drawing、锚点、关系在 `crate::drawing`，小元素树用 `crate::xml::patch`。独立核对在 `verify::charts`（不调用
 //! 这里的函数）。增删行列时图跟着移在 `edit::ooxml::charts`。做法见 `docs/design.md` §8.4，
 //! `docs/decisions.md`「图表」。
@@ -10,6 +11,8 @@ mod apply;
 mod build;
 mod combo;
 mod model;
+pub mod part;
+mod rework;
 mod style;
 
 pub(crate) use model::protected;

@@ -34,7 +34,7 @@ pub(crate) fn position_code(p: &str) -> Option<&'static str> {
     POSITIONS.iter().find(|x| x.0 == p).map(|x| x.1)
 }
 
-fn position_of_code(c: &str) -> Option<&'static str> {
+pub(crate) fn position_of_code(c: &str) -> Option<&'static str> {
     POSITIONS.iter().find(|x| x.1 == c).map(|x| x.0)
 }
 
@@ -258,6 +258,39 @@ const LN_ORDER: &[&str] = &[
 ];
 const MARKER_ORDER: &[&str] = &["symbol", "size", "spPr", "extLst"];
 
+/// 一种纯色：`Rgb` 是六位十六进制；`Scheme` 是 DrawingML 的主题色名（`accent1`、`tx1`），带上深浅的百分比
+/// （`lumMod`、`lumOff`，千分之一），换主题时跟着变。`excel_chart` 只用前一种。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Paint {
+    Rgb(String),
+    Scheme(&'static str, Option<(u32, u32)>),
+}
+
+impl Paint {
+    pub fn xml(&self, ap: &str) -> String {
+        match self {
+            Paint::Rgb(hex) => format!("<{ap}srgbClr val=\"{hex}\"/>"),
+            Paint::Scheme(name, None) => format!("<{ap}schemeClr val=\"{name}\"/>"),
+            Paint::Scheme(name, Some((m, o))) => {
+                let off = if *o > 0 {
+                    format!("<{ap}lumOff val=\"{o}\"/>")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "<{ap}schemeClr val=\"{name}\"><{ap}lumMod val=\"{m}\"/>{off}</{ap}schemeClr>"
+                )
+            }
+        }
+    }
+}
+
+/// 新加的标题的字：字号（百分之一磅），不加粗；颜色、字体跟着整张图。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Font {
+    pub size: u32,
+}
+
 /// DrawingML 的前缀和要不要在新元素上声明它。
 pub(crate) struct Ap<'a> {
     pub ap: &'a str,
@@ -273,19 +306,21 @@ impl Ap<'_> {
         }
     }
 
-    fn solid(&self, hex: &str) -> String {
+    pub fn solid(&self, paint: &Paint) -> String {
         let ap = self.ap;
         format!(
-            "<{ap}solidFill{}><{ap}srgbClr val=\"{hex}\"/></{ap}solidFill>",
-            self.ns()
+            "<{ap}solidFill{}>{}</{ap}solidFill>",
+            self.ns(),
+            paint.xml(ap)
         )
     }
 
-    fn line(&self, hex: &str, w: &str) -> String {
+    pub fn line(&self, paint: &Paint, w: &str) -> String {
         let ap = self.ap;
         format!(
-            "<{ap}ln w=\"{w}\" cap=\"rnd\"{}><{ap}solidFill><{ap}srgbClr val=\"{hex}\"/></{ap}solidFill><{ap}round/></{ap}ln>",
-            self.ns()
+            "<{ap}ln w=\"{w}\" cap=\"rnd\"{}><{ap}solidFill>{}</{ap}solidFill><{ap}round/></{ap}ln>",
+            self.ns(),
+            paint.xml(ap)
         )
     }
 }
@@ -317,30 +352,30 @@ fn insert(p: &mut Patches, el: &El, xml: &str, at: usize, text: &str) {
 }
 
 /// 形状属性里的线换颜色（没有线就加一条 `w` 粗的）。
-fn line_color(p: &mut Patches, sp: &El, xml: &str, a: &Ap<'_>, hex: &str, w: &str) {
+fn line_color(p: &mut Patches, sp: &El, xml: &str, a: &Ap<'_>, paint: &Paint, w: &str) {
     match sp.child("ln") {
-        Some(ln) => fill(p, ln, xml, &a.solid(hex), LN_ORDER),
+        Some(ln) => fill(p, ln, xml, &a.solid(paint), LN_ORDER),
         None => {
             let at = sp.place("ln", SP_ORDER);
-            insert(p, sp, xml, at, &a.line(hex, w));
+            insert(p, sp, xml, at, &a.line(paint, w));
         }
     }
 }
 
 /// 标记换颜色：填充和边线。没有 `c:spPr` 的加一个。
-fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, hex: &str) {
+fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, paint: &Paint) {
     match m.child("spPr") {
         Some(sp) if !sp.empty => {
-            fill(p, sp, xml, &a.solid(hex), SP_ORDER);
-            line_color(p, sp, xml, a, hex, "9525");
+            fill(p, sp, xml, &a.solid(paint), SP_ORDER);
+            line_color(p, sp, xml, a, paint, "9525");
         }
         Some(sp) => p.put(
             sp.start,
             sp.end,
             format!(
                 "<{cp}spPr>{}{}</{cp}spPr>",
-                a.solid(hex),
-                a.line(hex, "9525")
+                a.solid(paint),
+                a.line(paint, "9525")
             ),
         ),
         None => {
@@ -352,8 +387,8 @@ fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, hex: &
                 at,
                 &format!(
                     "<{cp}spPr>{}{}</{cp}spPr>",
-                    a.solid(hex),
-                    a.line(hex, "9525")
+                    a.solid(paint),
+                    a.line(paint, "9525")
                 ),
             );
         }
@@ -367,7 +402,7 @@ pub(crate) fn with_color(
     cp: &str,
     a: &Ap<'_>,
     kind: &str,
-    hex: &str,
+    paint: &Paint,
 ) -> Result<String, String> {
     let root = ser_of(ser)?;
     let mut p = Patches::default();
@@ -380,18 +415,18 @@ pub(crate) fn with_color(
                 .is_some_and(|l| l.child("noFill").is_some());
             if kind == "line" || (sp.is_some_and(|s| s.child("ln").is_some()) && !line_hidden) {
                 match sp {
-                    Some(s) if !s.empty => line_color(&mut p, s, ser, a, hex, "28575"),
+                    Some(s) if !s.empty => line_color(&mut p, s, ser, a, paint, "28575"),
                     Some(s) => p.put(
                         s.start,
                         s.end,
-                        format!("<{cp}spPr>{}</{cp}spPr>", a.line(hex, "28575")),
+                        format!("<{cp}spPr>{}</{cp}spPr>", a.line(paint, "28575")),
                     ),
                     None => {
                         let at = root.place("spPr", order);
                         p.put(
                             at,
                             at,
-                            format!("<{cp}spPr>{}</{cp}spPr>", a.line(hex, "28575")),
+                            format!("<{cp}spPr>{}</{cp}spPr>", a.line(paint, "28575")),
                         );
                     }
                 }
@@ -402,7 +437,7 @@ pub(crate) fn with_color(
                         .child("symbol")
                         .is_some_and(|s| s.attr("val") == Some("none"));
                     if !none || kind == "scatter" {
-                        marker_color(&mut p, m, ser, cp, a, hex);
+                        marker_color(&mut p, m, ser, cp, a, paint);
                     }
                 }
                 None if kind == "scatter" => {
@@ -412,8 +447,8 @@ pub(crate) fn with_color(
                         at,
                         format!(
                             "<{cp}marker><{cp}symbol val=\"circle\"/><{cp}size val=\"5\"/><{cp}spPr>{}{}</{cp}spPr></{cp}marker>",
-                            a.solid(hex),
-                            a.line(hex, "9525")
+                            a.solid(paint),
+                            a.line(paint, "9525")
                         ),
                     );
                 }
@@ -421,12 +456,89 @@ pub(crate) fn with_color(
             }
         }
         _ => match sp {
-            Some(s) => fill(&mut p, s, ser, &a.solid(hex), SP_ORDER),
+            Some(s) => fill(&mut p, s, ser, &a.solid(paint), SP_ORDER),
             None => {
                 let at = root.place("spPr", order);
-                p.put(at, at, format!("<{cp}spPr>{}</{cp}spPr>", a.solid(hex)));
+                p.put(at, at, format!("<{cp}spPr>{}</{cp}spPr>", a.solid(paint)));
             }
         },
+    }
+    applied(p, ser)
+}
+
+/// 系列自己写的颜色（只认一种纯色）：柱、条、面积、饼看填充，折线看线，散点看标记、没有再看线。
+pub(crate) fn own_color(ser: &El, kind: &str) -> Option<Paint> {
+    let solid = |e: &El| e.path(&["spPr", "solidFill"]).and_then(paint_of);
+    let line = |e: &El| e.path(&["spPr", "ln", "solidFill"]).and_then(paint_of);
+    match kind {
+        "line" => line(ser),
+        "scatter" => ser.child("marker").and_then(solid).or_else(|| line(ser)),
+        _ => solid(ser),
+    }
+}
+
+/// 一段 `a:solidFill` 里的颜色；除了 `lumMod`、`lumOff` 还有别的调整（透明度、色调）的不认。
+fn paint_of(fill: &El) -> Option<Paint> {
+    let c = fill.children.first()?;
+    let val = c.attr("val")?;
+    match c.local() {
+        "srgbClr" if c.children.is_empty() => Some(Paint::Rgb(val.to_ascii_uppercase())),
+        "schemeClr" => {
+            let name = SCHEME.iter().find(|n| **n == val)?;
+            let num = |l: &str| c.child(l).and_then(|x| x.attr("val")?.parse::<u32>().ok());
+            let shade = match c.children.len() {
+                0 => None,
+                1 => Some((num("lumMod")?, 0)),
+                2 => Some((num("lumMod")?, num("lumOff")?)),
+                _ => return None,
+            };
+            Some(Paint::Scheme(name, shade))
+        }
+        _ => None,
+    }
+}
+
+/// DrawingML 的主题色名。
+const SCHEME: &[&str] = &[
+    "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "tx1", "tx2", "bg1", "bg2",
+    "dk1", "dk2", "lt1", "lt2",
+];
+
+/// 去掉系列自己的颜色，让它跟着主题的默认：柱、条、面积去掉填充；折线、散点去掉线和标记的颜色（不画线的
+/// `noFill` 留着，不然散点会连起线来）。线的粗细、虚实不动。
+pub(crate) fn without_color(ser: &str, kind: &str) -> Result<String, String> {
+    let root = ser_of(ser)?;
+    let mut p = Patches::default();
+    let mut clear = |e: &El| {
+        for f in &e.children {
+            if FILLS.contains(&f.local()) && f.local() != "noFill" {
+                p.put(f.start, f.end, "");
+            }
+        }
+    };
+    let sp = root.child("spPr");
+    if matches!(kind, "line" | "scatter") {
+        if let Some(ln) = sp.and_then(|s| s.child("ln")) {
+            clear(ln);
+        }
+        if let Some(m) = root.path(&["marker", "spPr"]) {
+            clear(m);
+            if let Some(ln) = m.child("ln") {
+                clear(ln);
+            }
+        }
+    } else if let Some(s) = sp {
+        clear(s);
+    }
+    applied(p, ser)
+}
+
+/// 去掉系列的形状属性（填充和线）：换到画法不同的图型时用，留着的填充、线在新图型里是另一个意思。
+pub(crate) fn without_shape(ser: &str) -> Result<String, String> {
+    let root = ser_of(ser)?;
+    let mut p = Patches::default();
+    if let Some(s) = root.child("spPr") {
+        p.put(s.start, s.end, "");
     }
     applied(p, ser)
 }
@@ -538,12 +650,13 @@ const AX_ORDER: &[&str] = &[
 ];
 
 /// 一根坐标轴的标题和数字格式（`axId` 是 `id` 的那根）。标题 `Some("")` 去掉，改已有的只换字（格式留着），
-/// 新加的竖着的轴（在左右两边）转 90°；格式 `Some("")` 写 `General` + `sourceLinked="1"`。
+/// 新加的（字照 `font`）竖着的轴（在左右两边）转 90°；格式 `Some("")` 写 `General` + `sourceLinked="1"`。
 pub(crate) fn with_axis(
     xml: &str,
     id: u32,
     title: Option<&str>,
     format: Option<&str>,
+    font: Option<Font>,
 ) -> Result<String, String> {
     let bad = || "图的 XML 认不出，不能改".to_string();
     let root = parse(xml).ok_or_else(bad)?;
@@ -585,7 +698,7 @@ pub(crate) fn with_axis(
                         .child("axPos")
                         .and_then(|x| x.attr("val"))
                         .is_some_and(|v| matches!(v, "l" | "r"));
-                    let new = build::titled(&cp, &ap, declare, t, vertical);
+                    let new = build::titled(&cp, &ap, declare, t, vertical, font);
                     match old {
                         Some(o) => p.put(o.start, o.end, new),
                         None => {
@@ -644,9 +757,9 @@ mod tests {
             ap: "a:",
             declare: false,
         };
-        let bar = with_color(SER, "c:", &a, "column", "ED7D31").unwrap();
+        let bar = with_color(SER, "c:", &a, "column", &Paint::Rgb("ED7D31".into())).unwrap();
         assert!(bar.contains("<c:spPr><a:solidFill><a:srgbClr val=\"ED7D31\"/></a:solidFill><a:ln w=\"9\"><a:noFill/></a:ln></c:spPr>"), "{bar}");
-        let line = with_color(SER, "c:", &a, "line", "ED7D31").unwrap();
+        let line = with_color(SER, "c:", &a, "line", &Paint::Rgb("ED7D31".into())).unwrap();
         assert!(
             line.contains(
                 "<a:ln w=\"9\"><a:solidFill><a:srgbClr val=\"ED7D31\"/></a:solidFill></a:ln>"

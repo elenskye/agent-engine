@@ -1,0 +1,444 @@
+//! 一份图表部件加内嵌工作簿（`crate::chart::part`、engine-ppt）的核对：系列的引用、缓存和工作簿里的格子是同一份
+//! 数据；结构没有 PowerPoint 会修复的写法；换数据时工作簿里别的东西一样没动。自己读一遍，不用写的那边的代码。
+use super::chart_doc::{flat, full, prefixes_declared, sound};
+use super::charts::{N, dom};
+use super::pkg::Zip;
+use super::{Contents, Workbook, close, fail, worksheet};
+use crate::Cancel;
+use crate::addr::{Area, cell_name};
+use crate::error::{Error, Result};
+use calamine::{Data, Reader};
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
+
+/// 内嵌工作簿一个部件最多这么大。
+const MAX_PART: u64 = 500 * 1024 * 1024;
+
+/// 一份图表部件的结构：轴号成对、系列编号不重、标签位置合图型、前缀都声明了（和 `excel_chart` 同一份规矩）。
+/// `ordered` 时再查绘图元素的先后。
+pub(crate) fn chart_xml(xml: &str, ordered: bool) -> Result<()> {
+    let root = dom(xml).ok_or(Error::VerifyFailed)?;
+    let got = full(&root)?;
+    if !prefixes_declared(xml) {
+        return fail();
+    }
+    sound(&got, xml, ordered)
+}
+
+/// 只改样子的改动没碰数据：每个系列的名字、分类、值（引用和缓存）一样不少。
+pub(crate) fn chart_data_kept(before: &str, after: &str) -> Result<()> {
+    let data = |xml: &str| -> Result<Vec<String>> {
+        let root = dom(xml).ok_or(Error::VerifyFailed)?;
+        let got = full(&root)?;
+        Ok(got
+            .series
+            .iter()
+            .map(|s| {
+                ["idx", "order", "tx", "cat", "val", "xVal", "yVal"]
+                    .iter()
+                    .filter_map(|t| s.n.get(t))
+                    .map(flat)
+                    .collect()
+            })
+            .collect())
+    };
+    if data(before)? == data(after)? {
+        Ok(())
+    } else {
+        fail()
+    }
+}
+
+/// `表!区域`（引号、`$` 都认）。
+fn target(text: &str) -> Option<(String, Area)> {
+    let (sheet, range) = text.trim().rsplit_once('!')?;
+    let sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(q) => q.replace("''", "'"),
+        None => sheet.to_string(),
+    };
+    Some((sheet, Area::parse(&range.replace('$', ""))?))
+}
+
+/// 引用里的格子，照先行后列排成一串（图的引用只有一行或一列）。
+fn cells_of(a: &Area) -> Vec<(u32, u32)> {
+    (a.first_row..=a.last_row)
+        .flat_map(|r| (a.first_col..=a.last_col).map(move |c| (r, c)))
+        .collect()
+}
+
+/// 一份缓存：几个点、有哪几个。
+fn cached(holder: &N) -> std::result::Result<(usize, HashMap<usize, String>), String> {
+    let count = holder
+        .get("ptCount")
+        .and_then(|c| c.attr("val")?.trim().parse::<usize>().ok())
+        .ok_or("缓存没写有几个点")?;
+    let mut pts = HashMap::new();
+    for p in holder.kids.iter().filter(|k| k.tag == "pt") {
+        let i = p
+            .attr("idx")
+            .and_then(|i| i.trim().parse::<usize>().ok())
+            .filter(|i| *i < count)
+            .ok_or("缓存里点的编号超出了点数")?;
+        let v = p.get("v").map_or(String::new(), |v| v.text.clone());
+        if pts.insert(i, v).is_some() {
+            return Err("缓存里有两个编号一样的点".into());
+        }
+    }
+    Ok((count, pts))
+}
+
+struct Cells<'a> {
+    book: Workbook<'a>,
+    read: HashMap<String, Contents>,
+}
+
+impl Cells<'_> {
+    fn sheet(&mut self, want: &str) -> std::result::Result<&Contents, String> {
+        let name = self
+            .book
+            .sheet_names()
+            .into_iter()
+            .find(|n| n.to_lowercase() == want.to_lowercase())
+            .ok_or_else(|| format!("工作簿里没有表「{want}」"))?;
+        if !self.read.contains_key(&name) {
+            let got =
+                worksheet(&mut self.book, &name, None).map_err(|_| "工作簿读不出来".to_string())?;
+            self.read.insert(name.clone(), got);
+        }
+        Ok(&self.read[&name])
+    }
+}
+
+fn shown(d: &Data) -> String {
+    match d {
+        Data::Empty => "空的".into(),
+        Data::DateTime(x) => x.as_f64().to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 缓存里的一个点和格子对不对得上。`numeric` 是数的缓存。
+fn same_point(cache: Option<&String>, cell: &Data, numeric: bool) -> bool {
+    let number = match cell {
+        Data::Float(x) => Some(*x),
+        Data::Int(i) => Some(*i as f64),
+        Data::DateTime(x) => Some(x.as_f64()),
+        Data::Bool(b) => Some(f64::from(u8::from(*b))),
+        _ => None,
+    };
+    let text = cache.map(|c| c.trim()).filter(|c| !c.is_empty());
+    match (text, cell) {
+        (None, Data::Empty) => true,
+        // 值那一列里的字，Excel 当 0 或缺值画。
+        (None, Data::String(_)) if numeric => true,
+        (Some(t), Data::String(_)) if numeric => t.parse::<f64>().is_ok_and(|x| x == 0.0),
+        // 出错的格子缓存里是 `#N/A` 这类。
+        (_, Data::Error(_)) => true,
+        (None, _) | (_, Data::Empty) => cache.is_some_and(|c| *c == shown(cell)),
+        (Some(t), _) => match (number, t.parse::<f64>()) {
+            (Some(x), Ok(y)) => close(x, y),
+            // 数当文字缓存时是显示的样子（`2024年`），照格式排的，这里不排。
+            (Some(_), Err(_)) => !numeric,
+            (None, _) => cache.is_some_and(|c| c.trim() == shown(cell).trim()),
+        },
+    }
+}
+
+/// 一处 `strRef`、`numRef`：引用多大就有多少个点，每个点和格子一样。
+fn agrees(
+    source: &N,
+    what: &str,
+    book: &mut Option<Cells<'_>>,
+) -> std::result::Result<Option<usize>, String> {
+    let (holder, numeric) = match source.tag.as_str() {
+        "strRef" => (source.get("strCache"), false),
+        "numRef" => (source.get("numCache"), true),
+        // 几级的分类、写死的值：没有一格对一格的引用。
+        _ => return Ok(None),
+    };
+    let text = source.get("f").map_or("", |f| f.text.as_str());
+    let holder = holder.ok_or_else(|| format!("{what}没有缓存"))?;
+    let (count, pts) = cached(holder).map_err(|why| format!("{what}：{why}"))?;
+    let Some(book) = book else {
+        return Ok(Some(count));
+    };
+    let (sheet, area) =
+        target(text).ok_or_else(|| format!("{what}的引用「{}」认不出", text.trim()))?;
+    let cells = cells_of(&area);
+    if cells.len() != count {
+        return Err(format!(
+            "{what}：图里有 {count} 个点，工作簿里的 {area} 是 {} 格",
+            cells.len()
+        ));
+    }
+    let sheet = book.sheet(&sheet)?;
+    for (i, at) in cells.iter().enumerate() {
+        let cell = sheet.get(at).map_or(&Data::Empty, |c| &c.0);
+        if !same_point(pts.get(&i), cell, numeric) {
+            return Err(format!(
+                "{what}第 {} 个：图里是 {}，工作簿的 {} 是 {}",
+                i + 1,
+                pts.get(&i).map_or("空的", |t| t.as_str()),
+                cell_name(at.1, at.0),
+                shown(cell)
+            ));
+        }
+    }
+    Ok(Some(count))
+}
+
+/// 图表的引用、缓存和内嵌工作簿是不是同一份数据：PowerPoint 画面照缓存，一点「编辑数据」就照工作簿，对不上图会
+/// 当场变样。没给工作簿时只查缓存自己（点数、编号、分类和值一样多）。对不上交一句说哪里的话。
+pub fn chart_part(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
+    parts(xml, workbook, true)
+}
+
+/// 同 [`chart_part`]，不看跟着格子走的标题：换数据不碰那一块以外的格子，标题原来就旧了的不怪这次改动。
+pub(crate) fn chart_series(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
+    parts(xml, workbook, false)
+}
+
+fn parts(xml: &str, workbook: Option<&[u8]>, with_titles: bool) -> std::result::Result<(), String> {
+    let root = dom(xml).ok_or("图表的 XML 读不懂")?;
+    let got = full(&root).map_err(|_| "图表的 XML 读不懂")?;
+    let mut book = match workbook {
+        None => None,
+        Some(bytes) => Some(Cells {
+            book: Workbook::new(Cursor::new(bytes)).map_err(|_| "内嵌工作簿读不出来")?,
+            read: HashMap::new(),
+        }),
+    };
+    let mut titles: Vec<&N> = vec![];
+    if with_titles {
+        got.root.every("title", &mut titles);
+    }
+    for t in titles {
+        if let Some(r) = t.at(&["tx", "strRef"]) {
+            agrees(r, "标题", &mut book)?;
+        }
+    }
+    for (k, s) in got.series.iter().enumerate() {
+        let name = s.n.at(&["tx", "strRef", "strCache", "pt", "v"]);
+        let what = match name {
+            Some(n) => format!("系列 {}「{}」", k + 1, n.text.trim()),
+            None => format!("系列 {}", k + 1),
+        };
+        if let Some(r) = s.n.at(&["tx", "strRef"]) {
+            agrees(r, &format!("{what}的名字"), &mut book)?;
+        }
+        let mut counts = vec![];
+        for (tag, part) in [
+            ("cat", "分类"),
+            ("xVal", "x 值"),
+            ("val", "值"),
+            ("yVal", "值"),
+        ] {
+            if let Some(source) = s.n.get(tag).and_then(|d| d.kids.first()) {
+                counts.extend(agrees(source, &format!("{what}的{part}"), &mut book)?);
+            }
+        }
+        if let [a, b] = counts.as_slice()
+            && a != b
+        {
+            return Err(format!("{what}：分类有 {a} 个，值有 {b} 个"));
+        }
+    }
+    Ok(())
+}
+
+/// 换数据以后的内嵌工作簿：`sheet` 上 `areas` 之外的格子（值、公式、样式）、别的表、别的部件和原来一样；
+/// `tables` 里的表格对象可以改，列数、列名要和表头的格子对得上（对不上 Excel 会修复）。
+pub(crate) fn chart_workbook(
+    before: &[u8],
+    after: &[u8],
+    sheet: &str,
+    areas: &[Area],
+    tables: &HashSet<String>,
+    cancel: Option<&Cancel>,
+) -> Result<()> {
+    let (old, new) = (Zip::open(before, MAX_PART)?, Zip::open(after, MAX_PART)?);
+    if old.names != new.names {
+        return fail();
+    }
+    let book = old.workbook()?;
+    let part = old
+        .sheets()?
+        .into_iter()
+        .find(|(n, _)| n.to_lowercase() == sheet.to_lowercase())
+        .and_then(|(_, r)| r)
+        .ok_or(Error::VerifyFailed)?
+        .target;
+    let read = |z: &Zip<'_>, name: &str| -> Result<N> {
+        let text = z.text(name)?.ok_or(Error::VerifyFailed)?;
+        dom(&text).ok_or(Error::VerifyFailed)
+    };
+    for name in &old.names {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        if old.same_raw(&new, name) {
+            continue;
+        }
+        let same = |a: &str| a.to_lowercase() == name.to_lowercase();
+        if same(&part) {
+            let (a, b) = (read(&old, name)?, read(&new, name)?);
+            if outside(&a, areas)? != outside(&b, areas)? {
+                return fail();
+            }
+        } else if same(&book) {
+            // 只许让 Excel 打开时重算。
+            let rest = |n: &N| -> Vec<String> {
+                n.kids
+                    .iter()
+                    .filter(|k| k.tag != "calcPr")
+                    .map(flat)
+                    .collect()
+            };
+            if rest(&read(&old, name)?) != rest(&read(&new, name)?) {
+                return fail();
+            }
+        } else if !tables.iter().any(|t| same(t)) {
+            return fail();
+        }
+    }
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let mut wb = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
+    let cells = worksheet(&mut wb, sheet, cancel)?;
+    for t in tables {
+        let root = read(&new, t)?;
+        let area = root
+            .attr("ref")
+            .and_then(Area::parse)
+            .ok_or(Error::VerifyFailed)?;
+        if root
+            .get("autoFilter")
+            .is_some_and(|f| f.attr("ref") != root.attr("ref"))
+        {
+            return fail();
+        }
+        let cols = root.get("tableColumns").ok_or(Error::VerifyFailed)?;
+        let names: Vec<&str> = cols
+            .kids
+            .iter()
+            .filter(|c| c.tag == "tableColumn")
+            .filter_map(|c| c.attr("name"))
+            .collect();
+        let ids: HashSet<&str> = cols.kids.iter().filter_map(|c| c.attr("id")).collect();
+        if names.len() as u32 != area.last_col - area.first_col + 1
+            || ids.len() != names.len()
+            || cols.attr("count") != Some(names.len().to_string().as_str())
+        {
+            return fail();
+        }
+        for (k, name) in names.iter().enumerate() {
+            let name = crate::xml::ooxml_unescape(name);
+            match cells.get(&(area.first_row, area.first_col + k as u32)) {
+                Some((Data::String(s), _)) if *s == name => {}
+                // 左上角空着的表格，列名是「列1」这类。
+                None if k == 0 => {}
+                _ => return fail(),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 一张表里 `areas` 之外的东西，每样一行字。
+fn outside(root: &N, areas: &[Area]) -> Result<Vec<String>> {
+    let mut out = vec![];
+    for k in &root.kids {
+        match k.tag.as_str() {
+            "dimension" => {}
+            "sheetData" => {
+                for row in &k.kids {
+                    let mut seen = false;
+                    for c in &row.kids {
+                        let at = c
+                            .attr("r")
+                            .and_then(crate::addr::parse_cell)
+                            .ok_or(Error::VerifyFailed)?;
+                        if !areas.iter().any(|a| a.contains(at.0, at.1)) {
+                            out.push(flat(c));
+                            seen = true;
+                        }
+                    }
+                    // `spans` 只是提示，写的时候去掉。
+                    let attrs: Vec<_> = row.attrs.iter().filter(|(k, _)| k != "spans").collect();
+                    if seen || attrs.len() > 1 {
+                        out.push(format!("{attrs:?}"));
+                    }
+                }
+            }
+            _ => out.push(flat(k)),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Open;
+    use crate::edit::{Change, Edit, NewSheet, create, edit};
+
+    fn book() -> Vec<u8> {
+        let rows = |r: &[[&str; 3]]| -> Vec<Vec<String>> {
+            r.iter()
+                .map(|r| r.iter().map(|c| c.to_string()).collect())
+                .collect()
+        };
+        let sheet = |name: &str| NewSheet {
+            name: name.into(),
+            rows: rows(&[["", "a", "旁边"], ["x", "1", "2"]]),
+        };
+        create(&[sheet("Sheet1"), sheet("别的")], None)
+            .unwrap()
+            .bytes
+            .unwrap()
+    }
+
+    fn with(bytes: &[u8], sheet: &str, cell: &str, value: &str) -> Vec<u8> {
+        let request = Edit {
+            changes: vec![Change {
+                sheet: sheet.into(),
+                cell: cell.into(),
+                value: value.into(),
+            }],
+            ..Edit::default()
+        };
+        let r = edit(bytes, &Open::new("图.xlsx"), &request).unwrap();
+        r.bytes.unwrap_or_else(|| panic!("{:?}", r.rejected))
+    }
+
+    #[test]
+    fn only_the_block_may_change() {
+        let before = book();
+        let block = [Area::parse("A1:B2").unwrap()];
+        let check =
+            |after: &[u8]| chart_workbook(&before, after, "Sheet1", &block, &HashSet::new(), None);
+        assert!(check(&before).is_ok());
+        assert!(check(&with(&before, "Sheet1", "B2", "9")).is_ok());
+        assert!(check(&with(&before, "Sheet1", "C2", "9")).is_err());
+        assert!(check(&with(&before, "Sheet1", "A5", "多的")).is_err());
+        assert!(check(&with(&before, "别的", "B2", "9")).is_err());
+        assert!(check(b"junk").is_err());
+    }
+
+    #[test]
+    fn looks_may_not_touch_the_data() {
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:order val="0"/><c:spPr/><c:val><c:numRef><c:f>S!$B$2</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        assert!(chart_data_kept(xml, &xml.replace("<c:spPr/>", "")).is_ok());
+        for (from, to) in [
+            ("$B$2", "$B$3"),
+            ("<c:v>1<", "<c:v>2<"),
+            ("idx val=\"0\"", "idx val=\"1\""),
+        ] {
+            assert!(
+                chart_data_kept(xml, &xml.replace(from, to)).is_err(),
+                "{from}"
+            );
+        }
+    }
+}

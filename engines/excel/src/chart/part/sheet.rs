@@ -1,0 +1,582 @@
+//! 内嵌工作簿：新建一份只有这些数据的；或者在原来那份里只换图用的那一块，别的表、公式、说明原样留着。
+use super::data::Data;
+use super::{Done, SHEET, Stop};
+use crate::addr::Area;
+use crate::chart::model;
+use crate::chart::rework::abs_ref;
+use crate::edit::ooxml::{Block, BlockCell, Put, put_cells, recalc_on_open, write_block};
+use crate::edit::{self, NewSheet};
+use crate::format::{self, CellFormat, FormatRequest};
+use crate::pkg::{Package, Repack, SheetKind, damaged, repack};
+use crate::table::objects;
+use crate::tables::parse_table;
+use crate::xml::ooxml_escape;
+use crate::{Cancel, Error, Format, Limits, Open, sniff, verify};
+use std::collections::{HashMap, HashSet};
+
+/// 内嵌工作簿换不了时的出路。
+pub(super) const REPLACE: &str = "可以用 replace 整张重做（换成只有这份数据的新工作簿）";
+
+/// 图用的那一块：系列名在第 `head` 行、分类在第 `cat` 列，系列挨着分类往右排，点挨着系列名往下排；
+/// `by_rows` 是横过来的（系列名在第 `cat` 列、分类在第 `head` 行）。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Grid {
+    pub sheet: String,
+    pub by_rows: bool,
+    /// 左上角那格的行、列。
+    pub head: u32,
+    pub cat: u32,
+}
+
+impl Grid {
+    pub(super) fn fresh() -> Grid {
+        Grid {
+            sheet: SHEET.into(),
+            by_rows: false,
+            head: 1,
+            cat: 1,
+        }
+    }
+
+    /// 第 `line` 条（0 是分类，系列从 1 起）、第 `pos` 个（0 是名字，点从 1 起）是哪一格：(列, 行)。
+    fn at(&self, line: u32, pos: u32) -> (u32, u32) {
+        if self.by_rows {
+            (self.cat + pos, self.head + line)
+        } else {
+            (self.cat + line, self.head + pos)
+        }
+    }
+
+    fn span(&self, line: u32, from: u32, to: u32) -> String {
+        let ((c1, r1), (c2, r2)) = (self.at(line, from), self.at(line, to));
+        abs_ref(&self.sheet, c1, r1, c2, r2)
+    }
+
+    pub(super) fn name(&self, k: u32) -> String {
+        self.span(k + 1, 0, 0)
+    }
+
+    pub(super) fn cats(&self, n: u32) -> String {
+        self.span(0, 1, n)
+    }
+
+    pub(super) fn values(&self, k: u32, n: u32) -> String {
+        self.span(k + 1, 1, n)
+    }
+
+    pub(super) fn area(&self, series: usize, points: usize) -> Area {
+        let (c, r) = self.at(series as u32, points as u32);
+        Area {
+            first_col: self.cat,
+            first_row: self.head,
+            last_col: c,
+            last_row: r,
+        }
+    }
+}
+
+/// 一个系列原来的引用。
+pub(super) struct Refs {
+    pub name: Option<String>,
+    pub cats: Option<String>,
+    pub values: Option<String>,
+}
+
+/// 原来那一块：排法、几个系列、几个点、每个系列在第几条。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Place {
+    pub grid: Grid,
+    pub points: usize,
+    /// 图上第 k 个系列在这一块的第几条（从 0 数）。
+    pub lines: Vec<u32>,
+}
+
+/// `表!区域`：表名和区域；别的写法（几块、名称、函数）交 `None`。
+fn reference(text: &str) -> Option<(String, Area)> {
+    let (sheet, range) = crate::formula::split_sheet(text.trim())?;
+    Some((sheet, Area::parse(range)?)).filter(|(s, _)| !s.is_empty())
+}
+
+/// 这格、这块引用是不是在 `sheet` 的 `area` 里。
+pub(super) fn inside(text: &str, sheet: &str, area: &Area) -> bool {
+    reference(text).is_some_and(|(s, a)| {
+        s.to_lowercase() == sheet.to_lowercase() && area.contains(a.first_col, a.first_row)
+    })
+}
+
+/// 从系列的引用认出那一块。要连成一片：系列名一行、分类一列（或者横过来），系列一条挨一条。
+pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
+    let odd = || format!("图表的数据引用不是连成一块的，内嵌工作簿改不了：{REPLACE}");
+    let mut found: Vec<(Area, Area, Area)> = vec![];
+    let mut sheet: Option<String> = None;
+    for r in all {
+        let mut one = |t: &Option<String>| -> Result<Area, String> {
+            let t = t.as_deref().ok_or_else(|| {
+                format!("图表里有写死的值或缺了引用，内嵌工作簿改不了：{REPLACE}")
+            })?;
+            let (s, a) = reference(t)
+                .ok_or_else(|| format!("图表的数据引用认不出，内嵌工作簿改不了：{REPLACE}"))?;
+            match &sheet {
+                Some(x) if x.to_lowercase() != s.to_lowercase() => {
+                    Err(format!("图表的数据在几张表上，内嵌工作簿改不了：{REPLACE}"))
+                }
+                Some(_) => Ok(a),
+                None => {
+                    sheet = Some(s);
+                    Ok(a)
+                }
+            }
+        };
+        found.push((one(&r.name)?, one(&r.cats)?, one(&r.values)?));
+    }
+    let (Some((name, cats, vals)), Some(sheet)) = (found.first().copied(), sheet) else {
+        return Err(odd());
+    };
+    let by_rows = if name.first_col == vals.first_col && name.first_row + 1 == vals.first_row {
+        false
+    } else if name.first_row == vals.first_row && name.first_col + 1 == vals.first_col {
+        true
+    } else {
+        return Err(odd());
+    };
+    // 横过来的先转正，下面只想竖着的一种。
+    let turn = |a: Area| {
+        if by_rows {
+            (a.first_row, a.first_col, a.last_row, a.last_col)
+        } else {
+            a.bounds()
+        }
+    };
+    let (cat, first, _, last) = turn(cats);
+    let head = first - 1;
+    let mut lines = vec![];
+    for (n, c, v) in &found {
+        let (n, c, v) = (turn(*n), turn(*c), turn(*v));
+        let fits = n == (v.0, head, v.0, head)
+            && c == (cat, first, cat, last)
+            && v == (v.0, first, v.0, last)
+            && v.0 > cat;
+        if !fits {
+            return Err(odd());
+        }
+        lines.push(v.0 - cat - 1);
+    }
+    let mut sorted = lines.clone();
+    sorted.sort_unstable();
+    if sorted.iter().enumerate().any(|(i, l)| i as u32 != *l) {
+        return Err(odd());
+    }
+    Ok(Place {
+        grid: if by_rows {
+            Grid {
+                sheet,
+                by_rows,
+                head: cat,
+                cat: head,
+            }
+        } else {
+            Grid {
+                sheet,
+                by_rows,
+                head,
+                cat,
+            }
+        },
+        points: (last - first + 1) as usize,
+        lines,
+    })
+}
+
+/// 分类当数写时的 (每个数, 格式码)。
+pub(super) type CatNumbers = (Vec<Option<f64>>, Option<String>);
+
+fn limits() -> Limits {
+    Limits::default()
+}
+
+/// 新工作簿：一张 `Sheet1`，从 A1 起。`cats` 是分类当数写的（散点图的 x、日期轴），别的一律是字；`formats` 是每个系列
+/// 的格式码，要和图里缓存的一样，不然点一下「编辑数据」标签和坐标轴的数字就换了样子。
+pub(super) fn new_workbook(
+    data: &Data,
+    cats: Option<&CatNumbers>,
+    formats: &[Option<String>],
+    cancel: Option<&Cancel>,
+) -> Done<Vec<u8>> {
+    // 字前面加 `'`：分类里看着像数、日期、公式的也原样存成字，和图里的 `strRef` 一致。
+    let text = |t: &str| {
+        if t.is_empty() {
+            String::new()
+        } else {
+            format!("'{t}")
+        }
+    };
+    let mut rows = vec![
+        std::iter::once(text(&data.corner))
+            .chain(data.names.iter().map(|n| text(n)))
+            .collect::<Vec<_>>(),
+    ];
+    let mut numbers = vec![];
+    for (i, c) in data.cats.iter().enumerate() {
+        let row = i as u32 + 2;
+        let mut line = vec![String::new(); data.names.len() + 1];
+        match cats {
+            Some((xs, _)) => {
+                if let Some(x) = xs[i] {
+                    numbers.push((SHEET.to_string(), 1, row, Put::Number(x)));
+                }
+            }
+            None => line[0] = text(c),
+        }
+        for (k, vals) in data.vals.iter().enumerate() {
+            if let Some(x) = vals[i] {
+                numbers.push((SHEET.to_string(), k as u32 + 2, row, Put::Number(x)));
+            }
+        }
+        rows.push(line);
+    }
+    let lim = limits();
+    let made = edit::ooxml::create(
+        &[NewSheet {
+            name: SHEET.into(),
+            rows,
+        }],
+        &lim,
+        cancel,
+    )?;
+    let Some(bytes) = made.bytes else {
+        return Err(Stop::Refused(
+            made.rejected.iter().map(|r| r.to_string()).collect(),
+        ));
+    };
+    let parts = put_cells(&bytes, lim.max_part, cancel, numbers)?;
+    let bytes = repack(
+        &bytes,
+        Repack {
+            replaced: parts,
+            ..Repack::default()
+        },
+        cancel,
+    )?;
+    let last = data.points() + 1;
+    let one = |col: usize, code: &Option<String>| {
+        let code = code
+            .as_deref()
+            .filter(|c| !c.is_empty() && *c != "General")?;
+        let c = crate::addr::col_name(col as u32);
+        Some(CellFormat {
+            sheet: SHEET.into(),
+            range: format!("{c}2:{c}{last}"),
+            number_format: Some(code.into()),
+            ..CellFormat::default()
+        })
+    };
+    let cells: Vec<CellFormat> = std::iter::once(one(1, &cats.and_then(|c| c.1.clone())))
+        .chain(formats.iter().enumerate().map(|(k, f)| one(k + 2, f)))
+        .flatten()
+        .collect();
+    if cells.is_empty() {
+        return Ok(bytes);
+    }
+    let mut open = Open::new("图表.xlsx");
+    open.cancel = cancel;
+    let done = format::format(
+        &bytes,
+        &open,
+        &FormatRequest {
+            cells,
+            ..FormatRequest::default()
+        },
+    )?;
+    // 格式码是原来的图里的，设不上（写法太怪）就让格子照常规，值照样对。
+    Ok(done.bytes.unwrap_or(bytes))
+}
+
+/// 在原来的工作簿里换这一块。`from` 是新的第几个系列照原来的第几个（`None` 是新加的，照 `sibling` 那个的样式）。
+pub(super) fn rewrite(
+    bytes: &[u8],
+    place: &Place,
+    data: &Data,
+    cats: Option<&CatNumbers>,
+    from: &[Option<usize>],
+    cancel: Option<&Cancel>,
+) -> Done<Vec<u8>> {
+    let no = |why: String| Stop::from(format!("内嵌工作簿改不了：{why}；{REPLACE}"));
+    let lim = limits();
+    if bytes.len() as u64 > lim.max_file {
+        return Err(Error::too_large(lim.max_file).into());
+    }
+    match sniff(bytes, "图表.xlsx") {
+        Ok(Format::Xlsx | Format::Xlsm) => {}
+        Ok(_) => return Err(no("它是旧格式（.xls、.xlsb 这类）".into())),
+        Err(Error::Locked) => return Err(no("它加了打开密码".into())),
+        Err(_) => return Err(no("读不懂它".into())),
+    }
+    // 包坏了、读不懂也是拒绝，不是引擎的错；取消、超过上限照实交上去。
+    let sort = |e: Error| match e {
+        Error::Cancelled | Error::TooLarge { .. } | Error::VerifyFailed => Stop::Engine(e),
+        _ => no("读不懂它".into()),
+    };
+    let pkg = Package::open(bytes, lim.max_part).map_err(sort)?.cached();
+    let sheets = pkg.sheets(cancel).map_err(sort)?;
+    let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
+    let grid = &place.grid;
+    let Some(i) = crate::book::pick_sheet(names.iter().copied(), &grid.sheet)
+        .filter(|&i| sheets[i].kind == SheetKind::Work && sheets[i].part.is_some())
+    else {
+        return Err(no(format!("里面没有图表用的表「{}」", grid.sheet)));
+    };
+    let part = sheets[i].part.clone().ok_or_else(damaged)?;
+    let old = grid.area(place.lines.len(), place.points);
+    let new = grid.area(data.names.len(), data.points());
+    if new.last_col > crate::addr::MAX_COL || new.last_row > crate::addr::MAX_ROW {
+        return Err(no("放不下，会超出最后一行或最后一列".into()));
+    }
+    let shared = |text: &str| {
+        crate::formula::split_sheet(text.trim()).is_some_and(|(s, range)| {
+            s.to_lowercase() == grid.sheet.to_lowercase()
+                && Area::parse(range).is_none_or(|a| [old, new].iter().any(|b| meets(&a, b)))
+        })
+    };
+    for on in model::read_all(&pkg, cancel).map_err(sort)? {
+        for c in &on.charts {
+            let refs = c.doc.series.iter().flat_map(|s| {
+                [&s.name_ref, &s.categories, &s.values]
+                    .into_iter()
+                    .flatten()
+            });
+            if refs.into_iter().any(|r| shared(r)) {
+                return Err(no("那一块也是工作簿里另一张图表的数据".into()));
+            }
+        }
+    }
+    for name in pkg
+        .names
+        .iter()
+        .filter(|n| n.to_lowercase().contains("pivotcachedefinition"))
+    {
+        let xml = pkg.read(name).map_err(sort)?.unwrap_or_default();
+        let source = crate::tables::parse_cache(&xml).source;
+        if source
+            .sheet
+            .is_some_and(|s| s.to_lowercase() == grid.sheet.to_lowercase())
+        {
+            return Err(no("那张表也是透视表的数据源".into()));
+        }
+    }
+
+    // 要写的格子：先把原来的清空，再写新的。
+    let mut cells: Vec<BlockCell> = vec![];
+    let mut texts: HashMap<(u32, u32), String> = HashMap::new();
+    let (lines, points) = (
+        place.lines.len().max(data.names.len()) as u32,
+        place.points.max(data.points()) as u32,
+    );
+    for line in 0..=lines {
+        for pos in 0..=points {
+            let at = grid.at(line, pos);
+            if (line, pos) == (0, 0) {
+                // 左上角没写就照旧（PowerPoint 自己建的是一个空格）。
+                if !data.corner.is_empty() {
+                    texts.insert(at, data.corner.clone());
+                    cells.push(BlockCell {
+                        at,
+                        put: Put::Text(data.corner.clone()),
+                        like: None,
+                    });
+                }
+                continue;
+            }
+            let live = line as usize <= data.names.len() && pos as usize <= data.points();
+            if !live {
+                if old.contains(at.0, at.1) {
+                    cells.push(BlockCell {
+                        at,
+                        put: Put::Empty,
+                        like: None,
+                    });
+                }
+                continue;
+            }
+            let put = match (line as usize, pos as usize) {
+                (0, p) => match cats {
+                    Some((xs, _)) => xs[p - 1].map_or(Put::Empty, Put::Number),
+                    None => words(&data.cats[p - 1]),
+                },
+                (l, 0) => words(&data.names[l - 1]),
+                (l, p) => data.vals[l - 1][p - 1].map_or(Put::Empty, Put::Number),
+            };
+            if let Put::Text(t) = &put {
+                texts.insert(at, t.clone());
+            }
+            // 样式照原来同一个系列、同一个（再往后就照最后一个）点的格子。
+            let src_line = match line {
+                0 => 0,
+                l => from[l as usize - 1]
+                    .or_else(|| from.iter().flatten().next().copied())
+                    .map_or(1, |k| place.lines[k] + 1),
+            };
+            cells.push(BlockCell {
+                at,
+                put,
+                like: Some(grid.at(src_line, pos.min(place.points as u32))),
+            });
+        }
+    }
+    let written = write_block(
+        bytes,
+        lim.max_part,
+        cancel,
+        Block {
+            sheet: &sheets[i].name,
+            old,
+            new,
+            cells,
+        },
+    )
+    .map_err(sort)?
+    .map_err(no)?;
+    let mut replaced: HashMap<String, String> = HashMap::new();
+    let mut tables: HashSet<String> = HashSet::new();
+    for rel in pkg.rels(&part).map_err(sort)? {
+        if rel.external || !rel.is("table") {
+            continue;
+        }
+        let xml = pkg
+            .read(&rel.target)
+            .map_err(sort)?
+            .ok_or_else(|| no("读不懂它".into()))?;
+        if let Some(x) = table(&pkg, &xml, old, new, &texts).map_err(no)? {
+            tables.insert(rel.target.clone());
+            replaced.insert(rel.target.clone(), x);
+        }
+    }
+    replaced.insert(written.part, written.xml);
+    if written.formulas {
+        // 别处的公式可能引用这一块：存着的结果旧了，让 Excel 打开时重算。
+        let book = pkg.workbook_path().map_err(sort)?;
+        let xml = pkg.read(&book).map_err(sort)?.ok_or_else(damaged)?;
+        replaced.insert(book, recalc_on_open(&xml));
+    }
+    let out = repack(
+        bytes,
+        Repack {
+            replaced,
+            ..Repack::default()
+        },
+        cancel,
+    )?;
+    verify::chart_workbook(bytes, &out, &sheets[i].name, &[old, new], &tables, cancel)?;
+    Ok(out)
+}
+
+fn words(t: &str) -> Put {
+    if t.is_empty() {
+        Put::Empty
+    } else {
+        Put::Text(t.to_string())
+    }
+}
+
+fn meets(a: &Area, b: &Area) -> bool {
+    a.first_col <= b.last_col
+        && b.first_col <= a.last_col
+        && a.first_row <= b.last_row
+        && b.first_row <= a.last_row
+}
+
+/// 这一块套着的表格对象（PowerPoint 自己建的工作簿都有一个）：和这一块一样大的跟着变大变小，列名跟着表头。
+/// 交回改好的部件；没碰到的交 `None`。
+fn table(
+    pkg: &Package<'_>,
+    xml: &str,
+    old: Area,
+    new: Area,
+    texts: &HashMap<(u32, u32), String>,
+) -> Result<Option<String>, String> {
+    let odd = || "那一块上的表格对象认不出".to_string();
+    let t = parse_table(xml).ok_or_else(odd)?;
+    if !meets(&t.area, &old) && !meets(&t.area, &new) {
+        return Ok(None);
+    }
+    let area = if t.area == old {
+        new
+    } else if [old, new].iter().all(|a| {
+        t.area.contains(a.first_col, a.first_row) && t.area.contains(a.last_col, a.last_row)
+    }) {
+        t.area
+    } else {
+        return Err("那一块和一个表格对象只重叠一部分".into());
+    };
+    if t.header != 1
+        || t.totals != 0
+        || t.kind != "worksheet"
+        || t.columns.iter().any(|c| c.formula.is_some())
+        || !objects::filter_columns(xml).is_empty()
+    {
+        return Err("那一块上的表格对象有汇总行、计算列、筛选，或者没有表头".into());
+    }
+    let olds = objects::column_xmls(xml).ok_or_else(odd)?;
+    let mut next = objects::max_column_id(xml);
+    let prefix = objects::prefix_of(xml);
+    let mut cols = vec![];
+    let mut seen = HashSet::new();
+    let mut renamed = area != t.area;
+    for (k, col) in (area.first_col..=area.last_col).enumerate() {
+        let before = t.columns.get(k).map(|c| c.name.as_str());
+        let at = (col, area.first_row);
+        let name = match (texts.get(&at), before) {
+            (Some(x), _) => ooxml_escape(x),
+            // 左上角没写、这一块外面的列：照旧。表头里别的格子必须是字，不然 Excel 要修复。
+            (None, Some(b))
+                if at == (old.first_col, old.first_row) || !new.contains(at.0, at.1) =>
+            {
+                b.to_string()
+            }
+            _ => {
+                return Err("那一块是表格对象，表头要每格都有字、不能是数".into());
+            }
+        };
+        if name.chars().count() > 255 {
+            return Err("那一块是表格对象，列名最多 255 个字".into());
+        }
+        if !seen.insert(name.to_lowercase()) {
+            return Err(format!(
+                "那一块是表格对象，列名不能重复（「{}」）",
+                name.replace('\n', " ")
+            ));
+        }
+        renamed |= before != Some(name.as_str());
+        cols.push(match olds.get(k) {
+            Some(c) if before == Some(name.as_str()) => c.clone(),
+            Some(c) => objects::column_with(c, &[("name", Some(name))]),
+            None => {
+                next += 1;
+                objects::new_column(&prefix, next, texts.get(&at).map_or("", |x| x.as_str()))
+            }
+        });
+    }
+    if !renamed {
+        return Ok(None);
+    }
+    // 公式里按列名引用这个表格的（`表1[收入]`）改起来牵连别的格子，不动。
+    let used = format!("{}[", t.name.to_lowercase());
+    for n in &pkg.names {
+        let low = n.to_lowercase();
+        if !(low.contains("worksheets/") || low.ends_with("workbook.xml")) || !low.ends_with(".xml")
+        {
+            continue;
+        }
+        let text = pkg.read(n).map_err(|_| odd())?.unwrap_or_default();
+        if text.to_lowercase().contains(&used) {
+            return Err(format!("有公式按列名用着那一块的表格对象「{}」", t.name));
+        }
+    }
+    let to = Some(area.to_string());
+    let xml = objects::with_columns(xml, &cols).ok_or_else(odd)?;
+    let xml = objects::root_attrs(&xml, &[("ref", to.clone())]).ok_or_else(odd)?;
+    let xml = objects::child_attrs(&xml, "autoFilter", &[("ref", to)]).ok_or_else(odd)?;
+    // 排序记的是旧范围，数据整个换了也不再是排好的。
+    objects::without_child(&xml, "sortState")
+        .map(Some)
+        .ok_or_else(odd)
+}

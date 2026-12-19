@@ -4,7 +4,8 @@
 use super::build::{self, Cat, Series};
 use super::combo::{self, Target};
 use super::model::{self, ChartDoc, OnSheet, kind_label};
-use super::style::{self, Ap, Lab};
+use super::rework::{self, Plain, Styles, Which, abs_ref, short, styled, titled};
+use super::style::{self, Lab, Paint};
 use super::{
     AddChart, Axes, AxisSet, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditChart, Labels,
     MAX_POINTS, MAX_SERIES, SeriesSet,
@@ -14,12 +15,9 @@ use crate::cancel::check;
 use crate::drawing::{Batch, CHART_TYPE};
 use crate::edit::{EditResult, Item, Kind, Report};
 use crate::formula::quote_sheet;
-use crate::pkg::{A_NS, CHART_CT, NewPart, Package, SheetKind, damaged};
-use crate::xml::patch::{El, Patches, parse};
+use crate::pkg::{CHART_CT, NewPart, Package, SheetKind, damaged};
 use crate::{Book, Cancel, Open, Result, Value};
 use std::collections::{BTreeMap, HashMap};
-
-type Plain<T> = std::result::Result<T, String>;
 
 const KINDS: &[&str] = &["column", "bar", "line", "area", "pie", "scatter"];
 
@@ -81,15 +79,6 @@ fn number(v: &Value) -> Option<f64> {
         Value::Number(x) | Value::Percent(x) => Some(*x),
         Value::Date { serial, .. } => Some(*serial),
         _ => None,
-    }
-}
-
-fn abs_ref(sheet: &str, c1: u32, r1: u32, c2: u32, r2: u32) -> String {
-    let one = |c: u32, r: u32| format!("${}${r}", crate::addr::col_name(c));
-    if (c1, r1) == (c2, r2) {
-        format!("{}!{}", quote_sheet(sheet), one(c1, r1))
-    } else {
-        format!("{}!{}:{}", quote_sheet(sheet), one(c1, r1), one(c2, r2))
     }
 }
 
@@ -159,6 +148,7 @@ fn series_of(cells: &mut Cells<'_>, d: &Data, scatter: bool) -> Result<Plain<Vec
         reference: span(&cats),
         nums: all_numbers.then(|| cats.iter().map(|&(c, r)| value(c, r)).collect()),
         texts: cats.iter().map(|&(c, r)| text(c, r)).collect(),
+        format: None,
     };
     Ok(Ok(lines
         .iter()
@@ -168,6 +158,7 @@ fn series_of(cells: &mut Cells<'_>, d: &Data, scatter: bool) -> Result<Plain<Vec
             cat: Some(cat.clone()),
             val_ref: span(l),
             vals: l.iter().map(|&(c, r)| value(c, r)).collect(),
+            format: None,
         })
         .collect()))
 }
@@ -330,11 +321,6 @@ fn describe(doc: &ChartDoc) -> String {
     format!("{}{title}", kind_text(doc))
 }
 
-/// 类型的简称（「折线」）。
-fn short(kind: &str) -> String {
-    kind_label(kind).trim_end_matches('图').to_string()
-}
-
 /// 表上已有东西占的格子：[列起, 列止) × [行起, 行止)，从 0 数。
 fn rects(on: &OnSheet) -> Vec<(u32, u32, u32, u32)> {
     on.drawing
@@ -357,29 +343,6 @@ fn last_used_col(s: &crate::Sheet) -> u32 {
 }
 
 // ---------- 系列和样子的参数 ----------
-
-/// 哪根坐标轴：分类轴（散点图的 x 轴）、数值轴、次数值轴。
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Which {
-    Category,
-    Value,
-    Secondary,
-}
-
-/// 排好的样子：图例（`Some(None)` 去掉）、坐标轴、每个系列的颜色和数据标签。
-#[derive(Debug, Default)]
-struct Styles {
-    legend: Option<Option<&'static str>>,
-    axes: Vec<(Which, Option<String>, Option<String>)>,
-    /// (第几个系列, 颜色, 数据标签)。
-    looks: Vec<(usize, Option<String>, Option<Lab>)>,
-}
-
-impl Styles {
-    fn is_empty(&self) -> bool {
-        self.legend.is_none() && self.axes.is_empty() && self.looks.is_empty()
-    }
-}
 
 /// 校验数据标签的写法，交回解析好的。
 fn lab_of(l: &Labels, kind: &str, stacked: bool) -> Plain<Lab> {
@@ -599,7 +562,7 @@ fn shape(
             None => whole.as_ref().map(|w| w[k].clone()),
         };
         if color.is_some() || lab.is_some() {
-            styles.looks.push((k, color, lab));
+            styles.looks.push((k, color.map(Paint::Rgb), lab));
         }
         if !parts.is_empty() {
             let name = if names[k].is_empty() {
@@ -688,204 +651,6 @@ fn shape(
         styles,
         what: notes,
     })
-}
-
-// ---------- 改图的 XML ----------
-
-fn bad(label: &str) -> String {
-    format!("{label}的 XML 认不出，不能改")
-}
-
-/// 换标题：只换字，标题的版式、位置、底色、字体照旧；空的去掉（`autoTitleDeleted` 1）。
-fn titled(xml: &str, t: &str, label: &str) -> Plain<String> {
-    let root = parse(xml).ok_or_else(|| bad(label))?;
-    let cp = root.prefix().to_string();
-    let (ap, declare) = match root.prefix_for(A_NS) {
-        Some(p) if !p.is_empty() => (p, false),
-        _ => ("a:".to_string(), true),
-    };
-    let chart = root.child("chart").ok_or_else(|| bad(label))?;
-    let mut p = Patches::default();
-    let title = chart.child("title");
-    let deleted = chart.child("autoTitleDeleted");
-    if t.is_empty() {
-        let flag = format!("<{cp}autoTitleDeleted val=\"1\"/>");
-        match (title, deleted) {
-            (Some(ti), Some(d)) => {
-                p.put(ti.start, ti.end, "");
-                p.put(d.start, d.end, flag);
-            }
-            (Some(ti), None) => p.put(ti.start, ti.end, flag),
-            (None, Some(d)) => p.put(d.start, d.end, flag),
-            (None, None) => p.put(chart.inner, chart.inner, flag),
-        }
-    } else {
-        match title {
-            Some(ti) if !ti.empty => {
-                let tx = build::title_tx(&cp, &ap, declare, t, ti.path(&["tx", "rich"]), xml);
-                match ti.child("tx") {
-                    Some(old) => p.put(old.start, old.end, tx),
-                    None => p.put(ti.inner, ti.inner, tx),
-                }
-            }
-            Some(ti) => p.put(ti.start, ti.end, build::title_xml(&cp, &ap, declare, t)),
-            None => p.put(
-                chart.inner,
-                chart.inner,
-                build::title_xml(&cp, &ap, declare, t),
-            ),
-        }
-        if let Some(d) = deleted.filter(|d| d.attr("val") != Some("0")) {
-            p.put(d.start, d.end, format!("<{cp}autoTitleDeleted val=\"0\"/>"));
-        }
-    }
-    p.apply(xml).ok_or_else(|| bad(label))
-}
-
-/// 换了类型、分组或数据：排出每个系列改完的 XML，交给 `combo::rebuild` 重排绘图区。交回新 XML 和提醒。
-fn regrouped(
-    xml: &str,
-    targets: &[Target],
-    data: Option<&[Series]>,
-    label: &str,
-) -> Plain<(String, Vec<String>)> {
-    let root = parse(xml).ok_or_else(|| bad(label))?;
-    let cp = root.prefix().to_string();
-    let chart = root.child("chart").ok_or_else(|| bad(label))?;
-    let plots = model::plots(chart);
-    let metas = model::metas(&plots);
-    let olds = model::ordered(&plots);
-    let slots = combo::layout(&metas, targets);
-    // 新系列的编号避开整张图里用过的（隐藏的也算）。
-    let mut every: Vec<&El> = vec![];
-    root.all("ser", &mut every);
-    let next_of = |tag: &str| {
-        every
-            .iter()
-            .filter_map(|s| s.child(tag)?.attr("val")?.trim().parse::<u32>().ok())
-            .max()
-            .map_or(0, |m| m + 1)
-    };
-    let (mut next_idx, mut next_order) = (next_of("idx"), next_of("order"));
-    let mut sers: Vec<String> = vec![];
-    let mut dropped: Vec<&'static str> = vec![];
-    let mut stripped = false;
-    for (k, (kind, _)) in targets.iter().enumerate() {
-        let new = data.map(|d| &d[k]);
-        let stacked = slots
-            .iter()
-            .find(|s| s.members.contains(&k))
-            .is_some_and(combo::Slot::stacked);
-        match olds.get(k) {
-            Some((pi, old)) => {
-                let moved = build::element(&metas[*pi].kind) != build::element(kind);
-                if new.is_none() && !moved {
-                    sers.push(old.raw(xml).to_string());
-                    continue;
-                }
-                let (x, d) = build::merged_ser(&cp, old, xml, kind, new, moved);
-                dropped.extend(d);
-                if moved || metas[*pi].stacked() != stacked {
-                    let (x, s) = style::strip_position(&x, kind, stacked)?;
-                    stripped |= s;
-                    sers.push(x);
-                } else {
-                    sers.push(x);
-                }
-            }
-            None => {
-                let s = new.ok_or_else(|| bad(label))?;
-                sers.push(build::ser_xml(&cp, kind, next_idx, next_order, s));
-                next_idx += 1;
-                next_order += 1;
-            }
-        }
-    }
-    let (out, more) = combo::rebuild(xml, &sers, targets)?;
-    dropped.extend(more);
-    dropped.sort_unstable();
-    dropped.dedup();
-    let mut warnings = vec![];
-    if !dropped.is_empty() {
-        warnings.push(format!(
-            "{label}：换了类型，原来的{}没有带过去",
-            dropped.join("、")
-        ));
-    }
-    if stripped {
-        warnings.push(format!(
-            "{label}：原来的数据标签位置新类型不支持，去掉了（Excel 照默认的放）"
-        ));
-    }
-    Ok((out, warnings))
-}
-
-/// 样子：每个系列的颜色和数据标签、坐标轴的标题和格式、图例。交回新 XML 和提醒。
-fn styled(xml: &str, s: &Styles, names: &[String], label: &str) -> Plain<(String, Vec<String>)> {
-    let mut xml = xml.to_string();
-    let mut warnings = vec![];
-    if !s.looks.is_empty() {
-        let root = parse(&xml).ok_or_else(|| bad(label))?;
-        let cp = root.prefix().to_string();
-        let (ap, declare) = match root.prefix_for(A_NS) {
-            Some(p) if !p.is_empty() => (p, false),
-            _ => ("a:".to_string(), true),
-        };
-        let a = Ap { ap: &ap, declare };
-        let chart = root.child("chart").ok_or_else(|| bad(label))?;
-        let plots = model::plots(chart);
-        let metas = model::metas(&plots);
-        let sers = model::ordered(&plots);
-        let mut p = Patches::default();
-        for (k, color, lab) in &s.looks {
-            let (pi, ser) = sers.get(*k).ok_or_else(|| bad(label))?;
-            let kind = metas[*pi].kind.as_str();
-            let mut x = ser.raw(&xml).to_string();
-            if let Some(hex) = color {
-                x = style::with_color(&x, &cp, &a, kind, hex)?;
-            }
-            if let Some(lab) = lab {
-                let (y, points) = style::with_labels(&x, &cp, kind, lab)?;
-                x = y;
-                if points {
-                    let name = names.get(*k).filter(|n| !n.is_empty());
-                    warnings.push(format!(
-                        "{label}：系列 {}{} 单个点的数据标签设置去掉了",
-                        k + 1,
-                        name.map_or(String::new(), |n| format!("「{n}」"))
-                    ));
-                }
-            }
-            p.put(ser.start, ser.end, x);
-        }
-        xml = p.apply(&xml).ok_or_else(|| bad(label))?;
-    }
-    if !s.axes.is_empty() {
-        let root = parse(&xml).ok_or_else(|| bad(label))?;
-        let chart = root.child("chart").ok_or_else(|| bad(label))?;
-        let metas = model::metas(&model::plots(chart));
-        let primary = metas.iter().find(|m| !m.secondary).and_then(|m| m.ax);
-        let second = metas.iter().find(|m| m.secondary).and_then(|m| m.ax);
-        let ids: Vec<(u32, &Option<String>, &Option<String>)> = s
-            .axes
-            .iter()
-            .map(|(w, t, f)| {
-                let id = match w {
-                    Which::Category => primary.map(|p| p.0),
-                    Which::Value => primary.map(|p| p.1),
-                    Which::Secondary => second.map(|p| p.1),
-                };
-                id.map(|id| (id, t, f)).ok_or_else(|| bad(label))
-            })
-            .collect::<Plain<_>>()?;
-        for (id, t, f) in ids {
-            xml = style::with_axis(&xml, id, t.as_deref(), f.as_deref())?;
-        }
-    }
-    if let Some(code) = s.legend {
-        xml = style::with_legend(&xml, code)?;
-    }
-    Ok((xml, warnings))
 }
 
 // ---------- 规划 ----------
@@ -1179,13 +944,23 @@ fn plan_edit(
     let edited = (|| -> Plain<(String, Vec<String>)> {
         let mut w = vec![];
         if let Some(t) = &e.title {
-            xml = titled(&xml, t.trim(), &short_label)?;
+            xml = titled(&xml, t.trim(), None, &short_label)?;
         }
         let rebuild = restructure || (styling && shaped.targets != combo::current(doc));
         if rebuild {
-            let (x, more) = regrouped(&xml, &shaped.targets, data.as_deref(), &short_label)?;
-            xml = x;
-            w.extend(more);
+            let done = rework::regrouped(&xml, &shaped.targets, data.as_deref(), &short_label)?;
+            xml = done.xml;
+            if !done.dropped.is_empty() {
+                w.push(format!(
+                    "{short_label}：换了类型，原来的{}没有带过去",
+                    done.dropped.join("、")
+                ));
+            }
+            if done.stripped {
+                w.push(format!(
+                    "{short_label}：原来的数据标签位置新类型不支持，去掉了（Excel 照默认的放）"
+                ));
+            }
         }
         if !shaped.styles.is_empty() {
             let (x, more) = styled(&xml, &shaped.styles, &names, &short_label)?;

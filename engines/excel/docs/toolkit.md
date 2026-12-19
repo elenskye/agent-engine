@@ -71,6 +71,8 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 
 见 `docs/design.md` §2。工具包建在同一套接口上，结果一样；程序自己读表（如取正文、知识库分段）用 `Book::text`、`Book::grid`。
 
+在别的文件（.pptx）里放图表用 `chart::part`：`Data::parse` 认数据，`create`、`edit`、`set_data`、`read` 只收发图表部件的 XML 和内嵌工作簿的字节；挂部件、关系、内容类型、`c:externalData` 归调用方。没做成交 `Stop`：`Refused` 是给模型看的几句原因，`Engine` 是取消、太大、核对没过。`verify::chart_part(xml, workbook)` 单独查引用、缓存和工作簿是不是同一份数据。规矩见 `docs/design.md` §8.4 最后。
+
 ## 命令行
 
 见根 `README.md`「命令行」和 core `docs/design.md` §4.1。外部 Agent（经 Pith 的 MCP，或终端里直接跑 `engine`）默认 Excel 的工具都能用（都不花钱），站主可以在 Pith 设置里按家关掉。

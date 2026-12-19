@@ -98,6 +98,12 @@ impl Sheet {
         self.changed = true;
     }
 
+    /// 换一格的样式号（这一格已经在）。
+    pub(super) fn restyle(&mut self, (col, row): (u32, u32), style: Option<u32>) {
+        let (at, ci) = self.slot((col, row));
+        self.rows[at].cells[ci].s = style;
+    }
+
     /// 要写的那一格的位置（行、格的下标）：没有就建（新格子照行、列的样式）；共享公式的主格先展开子格。
     fn slot(&mut self, (col, row): (u32, u32)) -> (usize, usize) {
         let master_si = self
