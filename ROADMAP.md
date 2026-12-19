@@ -1,11 +1,27 @@
 # ROADMAP
 
-现在：**发着的是 1.5.2**（2026-12-18，tag `v1.5.2`：工具规范、目录行、导出给模型时的 Schema 压缩；两家 App 同一轮改成按需加载）。没有排着的下一版。
+现在：**发着的是 1.5.2**（2026-12-18，tag `v1.5.2`：工具规范、目录行、导出给模型时的 Schema 压缩；两家 App 同一轮改成按需加载）。**排着 1.6.0：PPT 引擎**，计划写好了，等站主看过开工。
+
+## 排着：1.6.0 PPT 引擎
+
+简报、架构上定的、工具清单草案、每期做完的标志、开工前实测都在 `docs/plans/ppt.md`（Pith 3.5.0 那一半在 `../pith/docs/brief-3.5.0.md`）。一期一个 Opus 会话，做完停下等站主说下一期；最后一期 Fable 会话审核和收尾。计划经 Codex Astra High 审过一轮（2026-12-19）。
+
+| 期 | 做什么 |
+| --- | --- |
+| 1 | 设计稿（支持边界、指纹初版）、八份工具清单草案、借真 PowerPoint 的实测（不写实现；站主看过再往下） |
+| 2 | 底座和读：包和 XML、语义模型、`ppt_read`、`ppt_find` |
+| 3 | 模板和生成：`ppt_template_info`、内置默认母版、`ppt_create`、体检 |
+| 4 | 页、文字、对象的编辑：`ppt_edit`、`ppt_object` |
+| 5 | 原生图表：Excel 的公开图表接口、内嵌工作簿 |
+| 6 | 页图和老格式：`ppt_pages`、.ppt 和 Keynote 借本机软件读 |
+| 7 | 读回和指纹：`ppt_readback`、`readback::fingerprint`；`word_readback` 的分页缺口一起修 |
+| 8 | 审核和收尾：发版打 tag，Pomelo 改钉；和 Pith 3.5.0 的收尾同一个会话 |
 
 ## 以后（没排版本，先后到时问站主）
 
 - **柚子接上全部引擎工具**（1.5.0 之后，站主 2026-12-13 定）：1.3.0 起给不给只看开关，柚子代码里不再挡；还接不了的改文件工具（PDF、`txt_edit`、Word 不出卡片流的几个）开了也只回模型一句「还接不了」，到时候 Pomelo 一起接、一起改。
-- **新引擎**：PPT（`docs/plans/ppt.md`）、图片（`docs/plans/image.md`）。
+- **新引擎**：图片（`docs/plans/image.md`）。
+- **三家的 OPC 层并进 `core`**：Word、Excel、PPT 各有一套包读写和关系处理；PPT 那套写的时候不带专属类型，等它稳了再把三家并成一份。
 - **重工具再瘦**：七件按需工具单件仍超 1000 token（`pdf_edit`、`excel_format`、`excel_chart`、`excel_table`、`excel_edit`、`word_ref`、`word_table`，在 `docs/tool-spec.md` 的豁免名单里）。要再省只能拆工具或重排参数，是改已有接口，站主 2026-12-18 定先不拆。
 - **各家原生的延迟加载**（Anthropic、OpenAI、Gemini 各有一套）：加载时不让缓存重算。两家 App 现在用的是通用的「目录 + 按名加载」，够用以后再看。
 - **两家用上 1.2.1 的两个接口**（可选，要把 `MIN_VERSION` 抬到 1.2.1）：按清单的 `revises` 认「改的是哪份文件」，不再按工具名记；文件按名字交（context 的 `names`），不再自己换路径。
