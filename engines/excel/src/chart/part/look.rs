@@ -415,6 +415,18 @@ pub(super) fn literal_titles(
     xml: &str,
     wanted: &dyn Fn(Option<u32>, Option<&str>) -> bool,
 ) -> Plain<String> {
+    let original = xml;
+    let root = parse(xml).ok_or_else(|| bad(LABEL))?;
+    let mut titles = vec![];
+    root.all("title", &mut titles);
+    if !titles
+        .iter()
+        .any(|t| !t.empty && t.path(&["tx", "rich"]).is_none())
+    {
+        return Ok(xml.to_string());
+    }
+    let normalized = rework::stable_prefixes(xml).ok_or_else(|| bad(LABEL))?;
+    let xml = normalized.as_str();
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let (cp, (ap, declare)) = (root.prefix().to_string(), style::drawing_prefix(&root));
@@ -478,6 +490,9 @@ pub(super) fn literal_titles(
             None => p.put(t.inner, t.inner, tx),
         }
     }
+    if p.is_empty() {
+        return Ok(original.to_string());
+    }
     p.apply(xml).ok_or_else(|| bad(LABEL))
 }
 
@@ -486,6 +501,8 @@ fn colored(xml: &str, colors: &[(usize, Option<Paint>)]) -> Plain<String> {
     if colors.is_empty() {
         return Ok(xml.to_string());
     }
+    let input = rework::stable_prefixes(xml).ok_or_else(|| bad(LABEL))?;
+    let xml = input.as_str();
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let (cp, (ap, declare)) = (root.prefix().to_string(), style::drawing_prefix(&root));
     let a = Ap { ap: &ap, declare };
@@ -498,8 +515,8 @@ fn colored(xml: &str, colors: &[(usize, Option<Paint>)]) -> Plain<String> {
         let (plot, ser) = sers.get(*k).ok_or_else(|| bad(LABEL))?;
         let (kind, raw) = (metas[*plot].kind.as_str(), ser.raw(xml));
         let x = match color {
-            Some(c) => style::with_color(raw, &cp, &a, kind, c)?,
-            None => style::without_color(raw, kind)?,
+            Some(c) => style::with_color(raw, ser, &cp, &a, kind, c)?,
+            None => style::without_color(raw, ser, kind)?,
         };
         p.put(ser.start, ser.end, x);
     }

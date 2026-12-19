@@ -760,7 +760,7 @@ pub(crate) fn sweep(
     let kinds = graph.kinds();
     let mut others: Vec<(&String, &String)> = kinds
         .iter()
-        .filter(|(_, k)| matches!(k.as_str(), "table" | "chart"))
+        .filter(|(_, k)| matches!(k.as_str(), "table" | "chart" | "chartEx"))
         .collect();
     others.sort();
     for (part, kind) in others {

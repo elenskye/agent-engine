@@ -84,8 +84,20 @@ fn number(v: &Value) -> Option<f64> {
 
 /// 按数据区域排出系列（第一行 / 第一列是系列名，另一边的第一格起是分类；散点图的分类是 x 值，要全是数）。
 fn series_of(cells: &mut Cells<'_>, d: &Data, scatter: bool) -> Result<Plain<Vec<Series>>> {
-    let s = cells.sheet(&d.sheet)?;
     let a = d.area;
+    let (rows, cols) = (a.last_row - a.first_row, a.last_col - a.first_col);
+    let (series, points) = if d.by_rows {
+        (rows, cols)
+    } else {
+        (cols, rows)
+    };
+    if series > MAX_SERIES {
+        return Ok(Err(format!("系列太多（最多 {MAX_SERIES} 个）")));
+    }
+    if points > MAX_POINTS {
+        return Ok(Err(format!("每个系列的点太多（最多 {MAX_POINTS} 个）")));
+    }
+    let s = cells.sheet(&d.sheet)?;
     let text = |c: u32, r: u32| s.cell(c, r).map(|x| x.display()).filter(|t| !t.is_empty());
     let value = |c: u32, r: u32| s.cell(c, r).and_then(|x| number(&x.value));
     // (名字那格, 分类那一串, 值那一串)，每串是 (列, 行)。
@@ -112,12 +124,6 @@ fn series_of(cells: &mut Cells<'_>, d: &Data, scatter: bool) -> Result<Plain<Vec
                 (a.first_row + 1..=a.last_row).map(|r| (c, r)).collect(),
             ));
         }
-    }
-    if lines.len() as u32 > MAX_SERIES {
-        return Ok(Err(format!("系列太多（最多 {MAX_SERIES} 个）")));
-    }
-    if cats.len() as u32 > MAX_POINTS {
-        return Ok(Err(format!("每个系列的点太多（最多 {MAX_POINTS} 个）")));
     }
     if scatter {
         for (n, &(c, r)) in cats.iter().enumerate() {

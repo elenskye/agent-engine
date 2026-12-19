@@ -11,7 +11,7 @@ use crate::chart::rework::{self, Plain, bad};
 use crate::chart::style::{self, Ap, Paint};
 use crate::chart::{build, combo::current};
 use crate::value::{NumKind, OFFSET_1904, code_kind, number_text, parse_date};
-use crate::xml::patch::{El, Patches, parse};
+use crate::xml::patch::{El, Patches, chart_fragment, parse};
 use std::collections::{HashMap, HashSet};
 
 /// 新旧系列怎么对上：新的第几个照原来的第几个。
@@ -64,6 +64,7 @@ pub fn set_data(
 ) -> Done<Part> {
     crate::cancel::check(cancel)?;
     let (plain, doc) = editable(xml)?;
+    let plain = rework::stable_prefixes(&plain).ok_or_else(|| bad(LABEL))?;
     let root = parse(&plain).ok_or_else(|| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
@@ -132,7 +133,6 @@ pub fn set_data(
     let formats: Vec<Option<String>> = series.iter().map(|s| s.format.clone()).collect();
 
     // 单个点跟着分类名走：同名的照第几次出现对。
-    let key = |t: &str| number(t).map_or_else(|| t.to_string(), number_text);
     let old_cats: Vec<String> = first
         .points
         .iter()
@@ -141,11 +141,6 @@ pub fn set_data(
                 .map_or(String::new(), |t| category(t, first, shift))
         })
         .collect();
-    let moved = follow(
-        &old_cats.iter().map(|t| key(t)).collect::<Vec<_>>(),
-        &data.cats.iter().map(|t| key(t)).collect::<Vec<_>>(),
-    );
-    let to = |i: u32| moved.get(i as usize).copied().flatten();
 
     let (cp, (ap, declare)) = (root.prefix().to_string(), style::drawing_prefix(&root));
     let a = Ap { ap: &ap, declare };
@@ -174,10 +169,35 @@ pub fn set_data(
         let kind = targets[k].0.as_str();
         let x = match from {
             Some(o) => {
+                let old = &cats[*o];
+                let moved = if let Some((nums, _)) = &numbers
+                    && old.numeric
+                {
+                    let key = |n: Option<f64>| {
+                        n.map_or(String::new(), |n| {
+                            if n == 0.0 { "0".into() } else { n.to_string() }
+                        })
+                    };
+                    follow(
+                        &old.points
+                            .iter()
+                            .map(|p| key(p.as_deref().and_then(|t| number(t.trim()))))
+                            .collect::<Vec<_>>(),
+                        &nums.iter().map(|&n| key(n)).collect::<Vec<_>>(),
+                    )
+                } else {
+                    let original: Vec<String> = old
+                        .points
+                        .iter()
+                        .map(|p| p.clone().unwrap_or_default())
+                        .collect();
+                    follow(&original, &data.cats)
+                };
+                let to = |i: u32| moved.get(i as usize).copied().flatten();
                 let (x, _) = build::merged_ser(&cp, olds[*o].1, &plain, kind, Some(s), kind, false);
-                let (x, lost) = labels::moved_points(&x, &to)?;
+                let (x, lost) = labels::moved_points(&x, olds[*o].1, &to)?;
                 gone.extend(lost);
-                let (x, lost) = points(&x, &to, kind, data.points() as u32, &cp, &a)?;
+                let (x, lost) = points(&x, olds[*o].1, &to, kind, data.points() as u32, &cp, &a)?;
                 if kind != "pie" {
                     gone.extend(lost);
                 }
@@ -201,14 +221,14 @@ pub fn set_data(
                     Some(sib) => {
                         let (x, _) =
                             build::merged_ser(&cp, sib, &plain, kind, Some(s), kind, false);
-                        alike(&x, n, &like, &plain)?
+                        alike(&x, sib, n, &like, &plain)?
                     }
                     None => build::ser_xml(&cp, kind, n, 0, s),
                 };
-                style::with_color(&x, &cp, &a, kind, &paint)?
+                style::with_color(&x, &root, &cp, &a, kind, &paint)?
             }
         };
-        sers.push(with_val(&x, "order", k as u32)?);
+        sers.push(with_val(&x, &root, "order", k as u32)?);
     }
     gone.sort_unstable();
     gone.dedup();
@@ -255,7 +275,7 @@ pub fn set_data(
         }
         _ => sheet::new_workbook(data, numbers.as_ref(), &formats, cancel)?,
     };
-    checked(Some(&plain), &out, Some(&book), false)?;
+    checked(Some(xml), &out, Some(&book), false)?;
     Ok(Part {
         xml: out,
         workbook: Some(book),
@@ -289,7 +309,10 @@ fn blocked(
     if has("fullRef") {
         return Some("图里有筛选掉的分类");
     }
-    if has("datalabelsRange") {
+    let mut labels = vec![];
+    root.all("dLbl", &mut labels);
+    root.all("dLbls", &mut labels);
+    if has("datalabelsRange") || labels.iter().any(|l| l.path(&["tx", "strRef"]).is_some()) {
         return Some("标签的字来自另外的格子");
     }
     if sers
@@ -417,11 +440,15 @@ fn follow(old: &[String], new: &[String]) -> Vec<Option<u32>> {
 }
 
 /// 直属元素 `local` 的 `val` 换成 `n`。
-fn with_val(ser: &str, local: &str, n: u32) -> Plain<String> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
+fn with_val(ser: &str, scope: &El, local: &str, n: u32) -> Plain<String> {
+    let root = chart_fragment(ser, scope).ok_or_else(|| bad(LABEL))?;
     let e = root.child(local).ok_or_else(|| bad(LABEL))?;
     let mut p = Patches::default();
-    p.put(e.start, e.end, format!("<{} val=\"{n}\"/>", e.name));
+    p.put(
+        e.start,
+        e.start + e.tag(ser).len(),
+        crate::xml::with_attr(e.tag(ser), "val", Some(&n.to_string())),
+    );
     p.apply(ser).ok_or_else(|| bad(LABEL))
 }
 
@@ -429,13 +456,14 @@ fn with_val(ser: &str, local: &str, n: u32) -> Plain<String> {
 /// 交回新 XML 和去掉了哪几个点的。
 fn points(
     ser: &str,
+    scope: &El,
     to: &dyn Fn(u32) -> Option<u32>,
     kind: &str,
     count: u32,
     cp: &str,
     a: &Ap<'_>,
 ) -> Plain<(String, Vec<u32>)> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
+    let root = chart_fragment(ser, scope).ok_or_else(|| bad(LABEL))?;
     let olds: Vec<&El> = root.kids("dPt").collect();
     let Some(first) = olds.first() else {
         return Ok((ser.to_string(), vec![]));
@@ -461,7 +489,12 @@ fn points(
                 let (s, e) = (i.start - d.start, i.end - d.start);
                 kept.push((
                     new,
-                    format!("{}<{} val=\"{new}\"/>{}", &raw[..s], i.name, &raw[e..]),
+                    format!(
+                        "{}{}{}",
+                        &raw[..s],
+                        crate::xml::with_attr(i.raw(ser), "val", Some(&new.to_string())),
+                        &raw[e..]
+                    ),
                 ));
                 colors.extend(color);
             }
@@ -490,8 +523,8 @@ fn points(
 
 /// 新系列照旁边一个的样子：线的粗细、标记、平滑这些留着；单个点的、趋势线、误差线、扩展（里面有不能重复的编号）
 /// 不要；标签只有原来每个系列都一样时才照着来。
-fn alike(ser: &str, idx: u32, like: &[&El], xml: &str) -> Plain<String> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
+fn alike(ser: &str, scope: &El, idx: u32, like: &[&El], xml: &str) -> Plain<String> {
+    let root = chart_fragment(ser, scope).ok_or_else(|| bad(LABEL))?;
     let labels: Vec<Option<&str>> = like
         .iter()
         .map(|s| s.child("dLbls").map(|d| d.raw(xml)))
@@ -509,8 +542,8 @@ fn alike(ser: &str, idx: u32, like: &[&El], xml: &str) -> Plain<String> {
         }
     }
     let x = p.apply(ser).ok_or_else(|| bad(LABEL))?;
-    let (x, _) = labels::moved_points(&x, &|_| None)?;
-    with_val(&x, "idx", idx)
+    let (x, _) = labels::moved_points(&x, scope, &|_| None)?;
+    with_val(&x, scope, "idx", idx)
 }
 
 /// 日期轴换成普通的分类轴：分类成了字，日期轴会把它们都堆在一头。日期轴才有的几样和写死的起止日期去掉。

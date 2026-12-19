@@ -229,6 +229,14 @@ pub(super) fn mentions(formula: &str, table: &str) -> bool {
             .any(|(a, b)| same(&chars[*a..*b].iter().collect::<String>(), table))
 }
 
+/// 按列名（含不带列名的结构化项）引用表格；单写表格名仍可跟着表格变化。
+pub(super) fn structured_mentions(formula: &str, table: &str, own: Option<&str>) -> bool {
+    find(formula)
+        .0
+        .iter()
+        .any(|r| r.table.as_deref().or(own).is_some_and(|t| same(t, table)))
+}
+
 /// 表格改名以后的公式。
 pub(super) fn renamed_table(formula: &str, old: &str, new: &str) -> String {
     let (refs, words) = find(formula);

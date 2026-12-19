@@ -142,6 +142,9 @@ pub(super) struct Full<'a> {
 }
 
 pub(super) fn full(root: &N) -> Result<Full<'_>> {
+    if root.tag != "chartSpace" {
+        return fail();
+    }
     let chart = root.get("chart").ok_or(Error::VerifyFailed)?;
     let area = chart.get("plotArea").ok_or(Error::VerifyFailed)?;
     let mut plots: Vec<Plot<'_>> = vec![];
@@ -175,7 +178,11 @@ pub(super) fn full(root: &N) -> Result<Full<'_>> {
                 .iter()
                 .filter(|w| w.tag.starts_with("filtered") && w.tag.ends_with("Series"))
             {
-                for s in w.kids.iter().filter(|k| k.tag == "ser") {
+                for s in w
+                    .kids
+                    .iter()
+                    .filter(|k| matches!(k.tag.as_str(), "filteredSer" | "ser"))
+                {
                     hidden.push(Hidden {
                         n: s,
                         wrapper: w.tag.clone(),
@@ -799,8 +806,19 @@ impl Expect {
         let before = full(old)?;
         let after = full(new)?;
         let mut all = vec![];
-        old.every("axId", &mut all);
-        old.every("crossAx", &mut all);
+        if let Some(area) = old.at(&["chart", "plotArea"]) {
+            for plot in area
+                .kids
+                .iter()
+                .filter(|p| plot_kind(p).is_some() || p.tag.ends_with("Ax"))
+            {
+                all.extend(
+                    plot.kids
+                        .iter()
+                        .filter(|k| matches!(k.tag.as_str(), "axId" | "crossAx")),
+                );
+            }
+        }
         let used: HashSet<_> = all
             .iter()
             .filter_map(|n| axis_num(Some(n)))
@@ -847,18 +865,29 @@ impl Expect {
                 mapping.insert(a, b);
             }
         }
-        fn rename(n: &mut N, mapping: &HashMap<u32, u32>) {
-            if matches!(n.tag.as_str(), "axId" | "crossAx")
-                && let Some(id) = axis_num(Some(n)).and_then(|id| mapping.get(&id))
-                && let Some((_, v)) = n.attrs.iter_mut().find(|(k, _)| k == "val")
+        let area = old
+            .kids
+            .iter_mut()
+            .find(|n| n.tag == "chart")
+            .and_then(|n| n.kids.iter_mut().find(|n| n.tag == "plotArea"))
+            .ok_or(Error::VerifyFailed)?;
+        for plot in area
+            .kids
+            .iter_mut()
+            .filter(|p| plot_kind(p).is_some() || p.tag.ends_with("Ax"))
+        {
+            for n in plot
+                .kids
+                .iter_mut()
+                .filter(|k| matches!(k.tag.as_str(), "axId" | "crossAx"))
             {
-                *v = id.to_string();
-            }
-            for k in &mut n.kids {
-                rename(k, mapping);
+                if let Some(id) = axis_num(Some(n)).and_then(|id| mapping.get(&id))
+                    && let Some((_, v)) = n.attrs.iter_mut().find(|(k, _)| k == "val")
+                {
+                    *v = id.to_string();
+                }
             }
         }
-        rename(old, &mapping);
         Ok(())
     }
 

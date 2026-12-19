@@ -243,14 +243,14 @@ pub fn edit(xml: &str, kind: Option<&str>, look: &Look) -> Done<(String, Vec<Str
         // 什么都没改成：原样交回。
         return Ok((xml.to_string(), notes));
     }
-    checked(Some(&plain), &out, None, true)?;
+    checked(Some(xml), &out, None, true)?;
     let color_names: Vec<_> = look
         .series
         .iter()
         .filter(|s| s.color.is_some())
         .map(|s| s.name.as_str())
         .collect();
-    verify::chart_data_kept(&plain, &out, &color_names)?;
+    verify::chart_data_kept(xml, &out, &color_names)?;
     Ok((out, notes))
 }
 

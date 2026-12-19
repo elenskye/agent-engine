@@ -1458,6 +1458,40 @@ fn open_sheet<'a>(
     Ok((book, i))
 }
 
+/// 图表的字符串缓存可能是按格子的数字格式显示的。一次读出有非 General 格式的格子。
+pub(super) fn non_general_cells(bytes: &[u8], sheet: &str) -> Result<HashSet<(u32, u32)>> {
+    let book = Book::open(bytes, 500 * 1024 * 1024)?;
+    let i = book.find(sheet).ok_or(Error::VerifyFailed)?;
+    let s = book.sheet(i)?;
+    let Some(styles) = book.styles()? else {
+        return Ok(HashSet::new());
+    };
+    Ok(s.cells
+        .iter()
+        .filter_map(|(&at, &id)| {
+            let id = if id == 0 {
+                s.rows
+                    .get(&at.0)
+                    .and_then(|r| r.style)
+                    .or_else(|| s.col_at(at.1).map(|c| c.style))
+                    .unwrap_or(0)
+            } else {
+                id
+            };
+            let (xf, _, _) = styles.xfs.get(id as usize).or_else(|| styles.xfs.first())?;
+            let id = xf
+                .get("numFmtId")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            let general = styles
+                .fmts
+                .get(&id)
+                .map_or(id == 0, |f| f.eq_ignore_ascii_case("General"));
+            (!general).then_some(at)
+        })
+        .collect())
+}
+
 pub(crate) fn look(
     bytes: &[u8],
     open: &crate::Open<'_>,

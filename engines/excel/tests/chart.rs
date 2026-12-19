@@ -1107,3 +1107,10 @@ fn outline_still_works_when_a_chart_part_is_broken() {
     assert!(o.charts.is_empty());
     assert!(o.text().contains("图表读不出（部件坏了）"), "{}", o.text());
 }
+
+#[test]
+fn excessive_chart_area_is_rejected_before_expansion() {
+    let source = samples::gallery_xlsx();
+    let r = req(json!({"add":[{"sheet":"月度","type":"column","data":"A1:XFD1048576"}]}));
+    assert!(rejected(&source, &r).contains("系列太多"));
+}

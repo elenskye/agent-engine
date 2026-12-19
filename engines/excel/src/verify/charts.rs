@@ -34,9 +34,95 @@ fn local(name: &str) -> String {
     name.rsplit(':').next().unwrap_or(name).to_string()
 }
 
-fn node(e: &quick_xml::events::BytesStart) -> N {
+fn node(
+    e: &quick_xml::events::BytesStart,
+    resolver: &quick_xml::name::NamespaceResolver,
+    chart: bool,
+) -> N {
+    use quick_xml::name::ResolveResult;
+    let qualified = |name: &str, ns: ResolveResult<'_>| match ns {
+        ResolveResult::Bound(uri) => format!("{name}{{{}}}", uri.0),
+        ResolveResult::Unbound => format!("{name}{{}}"),
+        ResolveResult::Unknown(prefix) => format!("{name}{{?{prefix}}}"),
+    };
+    let (ns, tag) = resolver.resolve_element(e.name());
+    let tag = tag.as_ref();
+    // 只把图表模型里相应 URI 的元素认成图表名称。扩展元素保留 URI，参与原样核对。
+    let drawing = matches!(
+        tag,
+        "bodyPr"
+            | "lstStyle"
+            | "p"
+            | "pPr"
+            | "r"
+            | "rPr"
+            | "t"
+            | "defRPr"
+            | "endParaRPr"
+            | "latin"
+            | "ea"
+            | "cs"
+            | "ln"
+            | "noFill"
+            | "solidFill"
+            | "gradFill"
+            | "blipFill"
+            | "pattFill"
+            | "grpFill"
+            | "srgbClr"
+            | "schemeClr"
+            | "lumMod"
+            | "lumOff"
+            | "xfrm"
+            | "custGeom"
+            | "prstGeom"
+            | "effectLst"
+            | "effectDag"
+            | "scene3d"
+            | "sp3d"
+            | "prstDash"
+            | "custDash"
+            | "round"
+            | "bevel"
+            | "miter"
+            | "headEnd"
+            | "tailEnd"
+    );
+    let extension = tag == "fullRef"
+        || tag == "datalabelsRange"
+        || (tag.starts_with("filtered") && tag.ends_with("Series"));
+    let tag = if chart
+        && matches!(&ns, ResolveResult::Bound(uri) if uri.0 == "http://schemas.microsoft.com/office/drawing/2012/chart")
+        && tag == "ser"
+    {
+        "filteredSer".into()
+    } else if !chart
+        || match &ns {
+            ResolveResult::Bound(uri)
+                if uri.0 == "http://schemas.openxmlformats.org/drawingml/2006/chart" =>
+            {
+                !drawing && !extension
+            }
+            ResolveResult::Bound(uri)
+                if uri.0 == "http://schemas.openxmlformats.org/drawingml/2006/main" =>
+            {
+                drawing
+            }
+            ResolveResult::Bound(uri)
+                if uri.0 == "http://schemas.microsoft.com/office/drawing/2012/chart" =>
+            {
+                extension || tag == "f"
+            }
+            _ => false,
+        }
+    {
+        tag.to_string()
+    } else {
+        qualified(tag, ns)
+    };
+
     N {
-        tag: local(e.name().as_ref()),
+        tag,
         attrs: e
             .attributes()
             .flatten()
@@ -44,7 +130,13 @@ fn node(e: &quick_xml::events::BytesStart) -> N {
             .map(|a| {
                 let v = quick_xml::escape::unescape(&a.value)
                     .map_or_else(|_| a.value.to_string(), |c| c.into_owned());
-                (local(a.key.as_ref()), v)
+                let (ns, key) = resolver.resolve_attribute(a.key);
+                let key = if chart && !matches!(ns, ResolveResult::Unbound) {
+                    qualified(key.as_ref(), ns)
+                } else {
+                    local(a.key.as_ref())
+                };
+                (key, v)
             })
             .collect(),
         ..N::default()
@@ -52,13 +144,21 @@ fn node(e: &quick_xml::events::BytesStart) -> N {
 }
 
 pub(super) fn dom(xml: &str) -> Option<N> {
-    let mut r = quick_xml::Reader::from_str(xml);
+    let mut r = quick_xml::reader::NsReader::from_str(xml);
     let mut stack: Vec<N> = vec![];
+    let mut chart = false;
     loop {
         match r.read_event().ok()? {
-            Event::Start(e) => stack.push(node(&e)),
+            Event::Start(e) => {
+                if stack.is_empty() {
+                    chart = e.local_name().as_ref() == "chartSpace"
+                        && matches!(r.resolver().resolve_element(e.name()).0,
+                            quick_xml::name::ResolveResult::Bound(uri) if uri.0 == "http://schemas.openxmlformats.org/drawingml/2006/chart");
+                }
+                stack.push(node(&e, r.resolver(), chart));
+            }
             Event::Empty(e) => {
-                let n = node(&e);
+                let n = node(&e, r.resolver(), chart);
                 match stack.last_mut() {
                     Some(p) => p.kids.push(n),
                     None => return Some(n),
@@ -493,6 +593,19 @@ fn expected_series(
     let (c1, r1) = cell(a).ok_or(Error::VerifyFailed)?;
     let (c2, r2) = cell(b).ok_or(Error::VerifyFailed)?;
     let (c1, c2, r1, r2) = (c1.min(c2), c1.max(c2), r1.min(r2), r1.max(r2));
+    let (rows, cols) = (r2 - r1, c2 - c1);
+    let (series, pts) = if series_in == Some("rows") {
+        (rows, cols)
+    } else {
+        (cols, rows)
+    };
+    if series == 0
+        || pts == 0
+        || series > crate::chart::MAX_SERIES
+        || pts > crate::chart::MAX_POINTS
+    {
+        return fail();
+    }
     let name = |c: u32, r: u32| {
         canon(&format!(
             "'{}'!{}{r}",

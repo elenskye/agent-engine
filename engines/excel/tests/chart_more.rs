@@ -312,7 +312,7 @@ fn type_changes_carry_the_hidden_series_along() {
     assert!(xml.contains("c15:filteredLineSeries") && !xml.contains("c15:filteredBarSeries"));
     assert!(xml.contains("'月度'!$B$2:$B$13"), "隐藏系列的引用不变");
     let hidden = xml
-        .split("<c15:ser>")
+        .split("<c15:ser")
         .nth(1)
         .unwrap()
         .split("</c15:ser>")

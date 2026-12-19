@@ -42,6 +42,34 @@ pub(crate) fn chart_data_kept(before: &str, after: &str, color_names: &[&str]) -
     if old.series.len() != new.series.len() || old.hidden.len() != new.hidden.len() {
         return fail();
     }
+    let rest = |n: &N| {
+        n.kids
+            .iter()
+            .filter(|k| k.tag != "chart")
+            .map(flat)
+            .collect::<Vec<_>>()
+    };
+    if rest(&before) != rest(&after) {
+        return fail();
+    }
+    for (a, b) in [
+        (old.chart, new.chart),
+        (
+            old.chart.get("plotArea").ok_or(Error::VerifyFailed)?,
+            new.chart.get("plotArea").ok_or(Error::VerifyFailed)?,
+        ),
+    ] {
+        let extensions = |n: &N| {
+            n.kids
+                .iter()
+                .filter(|k| k.tag == "extLst" || k.tag.ends_with('}'))
+                .map(flat)
+                .collect::<Vec<_>>()
+        };
+        if extensions(a) != extensions(b) {
+            return fail();
+        }
+    }
     // 按原始请求的点名认出明确要求换色的系列；它的标记颜色也可以跟着改。
     let names: Vec<_> = old.series.iter().map(|s| cached_name(s.n)).collect();
     let mut recolored = HashSet::new();
@@ -116,13 +144,6 @@ fn target(text: &str) -> Option<(String, Area)> {
     Some((sheet, Area::parse(&range.replace('$', ""))?))
 }
 
-/// 引用里的格子，照先行后列排成一串（图的引用只有一行或一列）。
-fn cells_of(a: &Area) -> Vec<(u32, u32)> {
-    (a.first_row..=a.last_row)
-        .flat_map(|r| (a.first_col..=a.last_col).map(move |c| (r, c)))
-        .collect()
-}
-
 /// 一份缓存：几个点、有哪几个。
 fn cached(holder: &N) -> std::result::Result<(usize, HashMap<usize, String>), String> {
     let count = holder
@@ -144,13 +165,19 @@ fn cached(holder: &N) -> std::result::Result<(usize, HashMap<usize, String>), St
     Ok((count, pts))
 }
 
+struct SheetCells {
+    contents: Contents,
+    formatted: Option<HashSet<(u32, u32)>>,
+}
+
 struct Cells<'a> {
     book: Workbook<'a>,
-    read: HashMap<String, Contents>,
+    read: HashMap<String, SheetCells>,
+    bytes: &'a [u8],
 }
 
 impl Cells<'_> {
-    fn sheet(&mut self, want: &str) -> std::result::Result<&Contents, String> {
+    fn sheet(&mut self, want: &str) -> std::result::Result<&SheetCells, String> {
         let name = self
             .book
             .sheet_names()
@@ -160,7 +187,15 @@ impl Cells<'_> {
         if !self.read.contains_key(&name) {
             let got =
                 worksheet(&mut self.book, &name, None).map_err(|_| "工作簿读不出来".to_string())?;
-            self.read.insert(name.clone(), got);
+            // 未能读取格式时，保守地接受 Office 的显示文字。
+            let formatted = super::format::non_general_cells(self.bytes, &name).ok();
+            self.read.insert(
+                name.clone(),
+                SheetCells {
+                    contents: got,
+                    formatted,
+                },
+            );
         }
         Ok(&self.read[&name])
     }
@@ -175,7 +210,7 @@ fn shown(d: &Data) -> String {
 }
 
 /// 缓存里的一个点和格子对不对得上。`numeric` 是数的缓存。
-fn same_point(cache: Option<&String>, cell: &Data, numeric: bool) -> bool {
+fn same_point(cache: Option<&String>, cell: &Data, numeric: bool, formatted: bool) -> bool {
     let number = match cell {
         Data::Float(x) => Some(*x),
         Data::Int(i) => Some(*i as f64),
@@ -190,12 +225,21 @@ fn same_point(cache: Option<&String>, cell: &Data, numeric: bool) -> bool {
         (None, Data::String(_)) if numeric => true,
         (Some(t), Data::String(_)) if numeric => t.parse::<f64>().is_ok_and(|x| x == 0.0),
         // 出错的格子缓存里是 `#N/A` 这类。
-        (_, Data::Error(_)) => true,
+        (None, Data::Error(_)) => true,
+        (Some(t), Data::Error(e)) => {
+            t == e.to_string()
+                || (numeric && (t == "#N/A" || t.parse::<f64>().is_ok_and(|x| x == 0.0)))
+        }
         (None, _) | (_, Data::Empty) => cache.is_some_and(|c| *c == shown(cell)),
         (Some(t), _) => match (number, t.parse::<f64>()) {
-            (Some(x), Ok(y)) => close(x, y),
+            // 数当文字存时是照格式显示的：常规格式只留十来位，长的写成 `1.23457E+12`。
+            (Some(x), Ok(y)) => {
+                close(x, y) || !numeric && (formatted || (x - y).abs() <= x.abs() * 1e-5)
+            }
             // 数当文字缓存时是显示的样子（`2024年`），照格式排的，这里不排。
-            (Some(_), Err(_)) => !numeric,
+            (Some(_), Err(_)) => {
+                !numeric && (formatted || matches!(cell, Data::DateTime(_) | Data::Bool(_)))
+            }
             (None, _) => cache.is_some_and(|c| c.trim() == shown(cell).trim()),
         },
     }
@@ -221,17 +265,31 @@ fn agrees(
     };
     let (sheet, area) =
         target(text).ok_or_else(|| format!("{what}的引用「{}」认不出", text.trim()))?;
-    let cells = cells_of(&area);
-    if cells.len() != count {
+    let rows = area.last_row - area.first_row + 1;
+    let cols = area.last_col - area.first_col + 1;
+    if (rows > 1 && cols > 1) || rows.max(cols) > 100_000 {
+        return Err(format!(
+            "{what}的引用 {area} 读不了：只认单行或单列，最多 100000 个点"
+        ));
+    }
+    let len = rows.max(cols) as usize;
+    if len != count {
         return Err(format!(
             "{what}：图里有 {count} 个点，工作簿里的 {area} 是 {} 格",
-            cells.len()
+            len
         ));
     }
     let sheet = book.sheet(&sheet)?;
-    for (i, at) in cells.iter().enumerate() {
-        let cell = sheet.get(at).map_or(&Data::Empty, |c| &c.0);
-        if !same_point(pts.get(&i), cell, numeric) {
+    let cells = (area.first_row..=area.last_row)
+        .flat_map(|r| (area.first_col..=area.last_col).map(move |c| (r, c)));
+    for (i, at) in cells.enumerate() {
+        let cell = sheet.contents.get(&at).map_or(&Data::Empty, |c| &c.0);
+        if !same_point(
+            pts.get(&i),
+            cell,
+            numeric,
+            sheet.formatted.as_ref().is_none_or(|f| f.contains(&at)),
+        ) {
             return Err(format!(
                 "{what}第 {} 个：图里是 {}，工作簿的 {} 是 {}",
                 i + 1,
@@ -276,6 +334,7 @@ fn parts(
         Some(bytes) => Some(Cells {
             book: Workbook::new(Cursor::new(bytes)).map_err(|_| "内嵌工作簿读不出来")?,
             read: HashMap::new(),
+            bytes,
         }),
     };
     let mut titles: Vec<&N> = vec![];
@@ -285,6 +344,14 @@ fn parts(
     for t in titles {
         if let Some(r) = t.at(&["tx", "strRef"]) {
             agrees(r, "标题", &mut book)?;
+        }
+    }
+    let mut labels = vec![];
+    got.root.every("dLbl", &mut labels);
+    got.root.every("dLbls", &mut labels);
+    for l in labels {
+        if let Some(r) = l.at(&["tx", "strRef"]) {
+            agrees(r, "数据标签", &mut book)?;
         }
     }
     for (k, s) in got.series.iter().enumerate() {
@@ -303,7 +370,11 @@ fn parts(
             ("val", "值"),
             ("yVal", "值"),
         ] {
-            if let Some(source) = s.n.get(tag).and_then(|d| d.kids.first()) {
+            if let Some(source) = s.n.get(tag).and_then(|d| {
+                ["numRef", "strRef", "multiLvlStrRef", "numLit", "strLit"]
+                    .iter()
+                    .find_map(|t| d.get(t))
+            }) {
                 counts.extend(agrees(source, &format!("{what}的{part}"), &mut book)?);
             }
         }
@@ -374,10 +445,41 @@ pub(crate) fn chart_workbook(
     if tables.is_empty() {
         return Ok(());
     }
+    // 复制的工作表、规则和图表也可能引用已改过的列名，不能因为部件字节没变就略过。
+    let mut formulas = vec![];
+    for (path, kind, _) in super::names::parts(&new)? {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        if kind != super::names::Part::Pivot {
+            formulas.extend(super::names::formulas(
+                &new.text(&path)?.ok_or(Error::VerifyFailed)?,
+                kind,
+            )?);
+        }
+    }
+    if let Some(list) = read(&new, &book)?.get("definedNames") {
+        formulas.extend(
+            list.kids
+                .iter()
+                .filter(|k| k.tag == "definedName")
+                .map(|k| k.text.clone()),
+        );
+    }
     let mut wb = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     let cells = worksheet(&mut wb, sheet, cancel)?;
     for t in tables {
         let root = read(&new, t)?;
+        let table = root
+            .attr("displayName")
+            .or_else(|| root.attr("name"))
+            .ok_or(Error::VerifyFailed)?;
+        if formulas
+            .iter()
+            .any(|f| super::structured::structured_mentions(f, table, None))
+        {
+            return fail();
+        }
         let area = root
             .attr("ref")
             .and_then(Area::parse)
@@ -386,6 +488,13 @@ pub(crate) fn chart_workbook(
             .get("autoFilter")
             .is_some_and(|f| f.attr("ref") != root.attr("ref"))
         {
+            return fail();
+        }
+        if cells.iter().any(|(&(r, c), (_, f))| {
+            area.contains(c, r)
+                && f.as_ref()
+                    .is_some_and(|f| super::structured::structured_mentions(f, table, Some(table)))
+        }) {
             return fail();
         }
         let cols = root.get("tableColumns").ok_or(Error::VerifyFailed)?;
@@ -500,6 +609,19 @@ mod tests {
     fn looks_may_not_touch_the_data() {
         let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:order val="0"/><c:spPr/><c:val><c:numRef><c:f>S!$B$2</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
         assert!(chart_data_kept(xml, &xml.replace("<c:spPr/>", ""), &[]).is_ok());
+        let ext = r#"<c:extLst><c:ext uri="vendor"><v:axId xmlns:v="urn:vendor" val="3000000000" keep="yes"><v:payload>数据</v:payload></v:axId></c:ext></c:extLst>"#;
+        let original = xml.replace("</c:chartSpace>", &format!("{ext}</c:chartSpace>"));
+        assert!(
+            chart_data_kept(
+                &original,
+                &original.replace("keep=\"yes\"", "keep=\"no\""),
+                &[]
+            )
+            .is_err()
+        );
+        let bad_title = xml.replace("<c:chart>", "<c:chart><v:title xmlns:v=\"urn:vendor\"/>");
+        assert!(chart_data_kept(xml, &bad_title, &[]).is_err());
+
         let line = xml.replace("barChart", "lineChart").replace(
             "<c:spPr/>",
             r#"<c:marker><c:symbol val="none"/></c:marker>"#,

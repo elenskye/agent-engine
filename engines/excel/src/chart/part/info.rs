@@ -118,7 +118,9 @@ pub(super) fn cache(e: Option<&El>, xml: &str) -> Cache {
         whole: true,
     };
     let Some(e) = e else { return out };
-    let source = e.children.first();
+    let source = ["numRef", "strRef", "multiLvlStrRef", "numLit", "strLit"]
+        .iter()
+        .find_map(|tag| e.child(tag));
     out.reference = source.and_then(|s| s.child("f")).map(|f| f.text(xml));
     let Some(holder) = source.and_then(|s| match s.local() {
         "numRef" => s.child("numCache"),
@@ -144,7 +146,12 @@ pub(super) fn cache(e: Option<&El>, xml: &str) -> Cache {
             ))
         })
         .collect();
-    let n = said.unwrap_or_else(|| pts.iter().map(|(i, _)| i + 1).max().unwrap_or(0));
+    let n = said.unwrap_or_else(|| {
+        pts.iter()
+            .map(|(i, _)| i.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    });
     out.whole = n <= MAX_POINTS;
     out.points = vec![None; n.min(MAX_POINTS) as usize];
     for (i, v) in pts {

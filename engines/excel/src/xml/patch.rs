@@ -2,6 +2,7 @@
 use super::unescape_raw;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(crate) struct El {
@@ -15,6 +16,10 @@ pub(crate) struct El {
     pub end: usize,
     pub empty: bool,
     pub children: Vec<El>,
+    /// 图表解析时的命名空间和在此处生效的声明；别的 XML 不用这两项。没有新声明的和父节点共用一份：
+    /// 十万个点的图一个点就是两个节点。
+    pub namespace: Option<Arc<str>>,
+    pub bindings: Arc<Vec<(String, String)>>,
 }
 
 fn local_of(name: &str) -> &str {
@@ -23,19 +28,39 @@ fn local_of(name: &str) -> &str {
 
 impl El {
     pub fn local(&self) -> &str {
-        local_of(&self.name)
+        let local = local_of(&self.name);
+        match self.namespace.as_deref() {
+            None => local,
+            Some(crate::pkg::C_NS) if !drawing_name(local) && !chart_extension_name(local) => local,
+            Some(crate::pkg::A_NS) if drawing_name(local) => local,
+            Some("http://schemas.microsoft.com/office/drawing/2012/chart") if local == "ser" => {
+                "filteredSer"
+            }
+            Some("http://schemas.microsoft.com/office/drawing/2012/chart")
+                if chart_extension_name(local) || local == "f" =>
+            {
+                local
+            }
+            _ => "",
+        }
     }
 
     /// 前缀（带冒号，没有是空串）。
     pub fn prefix(&self) -> &str {
-        &self.name[..self.name.len() - self.local().len()]
+        &self.name[..self.name.len() - local_of(&self.name).len()]
     }
 
     /// 属性（按本地名）。
     pub fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
-            .find(|(k, _)| local_of(k) == key && !k.starts_with("xmlns"))
+            .find(|(k, _)| {
+                if self.namespace.is_some() {
+                    k == key
+                } else {
+                    local_of(k) == key && !k.starts_with("xmlns")
+                }
+            })
             .map(|(_, v)| v.as_str())
     }
 
@@ -71,18 +96,17 @@ impl El {
         if self.empty {
             return String::new();
         }
-        let raw = &xml[self.inner..self.inner_end];
-        if self.children.is_empty() {
-            return unescape_raw(raw);
-        }
+        let mut r = Reader::from_str(&xml[self.inner..self.inner_end]);
         let mut out = String::new();
-        let mut at = self.inner;
-        for c in &self.children {
-            out.push_str(&unescape_raw(&xml[at..c.start]));
-            out.push_str(&c.text(xml));
-            at = c.end;
+        loop {
+            match r.read_event() {
+                Ok(Event::Text(t)) => out.push_str(&unescape_raw(&t)),
+                Ok(Event::GeneralRef(t)) => out.push_str(&unescape_raw(&format!("&{};", &*t))),
+                Ok(Event::CData(t)) => out.push_str(&t),
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
         }
-        out.push_str(&unescape_raw(&xml[at..self.inner_end]));
         out
     }
 
@@ -117,7 +141,12 @@ impl El {
 
     /// 命名空间 `uri` 在这个元素上声明的前缀（带冒号；默认命名空间是空串）。
     pub fn prefix_for(&self, uri: &str) -> Option<String> {
-        self.attrs.iter().find_map(|(k, v)| {
+        let attrs = if self.namespace.is_some() {
+            &*self.bindings
+        } else {
+            &self.attrs
+        };
+        attrs.iter().find_map(|(k, v)| {
             (v == uri).then(|| {
                 k.strip_prefix("xmlns:")
                     .map(|p| format!("{p}:"))
@@ -157,6 +186,8 @@ pub(crate) fn parse(xml: &str) -> Option<El> {
                     end: pos,
                     empty: false,
                     children: vec![],
+                    namespace: None,
+                    bindings: Arc::default(),
                 });
             }
             Event::Empty(e) => {
@@ -170,6 +201,8 @@ pub(crate) fn parse(xml: &str) -> Option<El> {
                     end: pos,
                     empty: true,
                     children: vec![],
+                    namespace: None,
+                    bindings: Arc::default(),
                 };
                 match stack.last_mut() {
                     Some(p) => p.children.push(el),
@@ -192,7 +225,94 @@ pub(crate) fn parse(xml: &str) -> Option<El> {
     if !stack.is_empty() {
         return None;
     }
-    root
+    let mut root = root?;
+    if local_of(&root.name) == "chartSpace" && root.prefix_for(crate::pkg::C_NS).is_some() {
+        resolve_chart(&mut root, &Arc::default());
+    }
+    Some(root)
+}
+
+/// 图表的一段仍在原图的命名空间作用域里。
+pub(crate) fn chart_fragment(xml: &str, scope: &El) -> Option<El> {
+    let mut root = parse(xml)?;
+    if scope.namespace.is_some() {
+        resolve_chart(&mut root, &scope.bindings);
+    }
+    Some(root)
+}
+
+fn resolve_chart(el: &mut El, inherited: &Arc<Vec<(String, String)>>) {
+    let mut bindings = inherited.clone();
+    for (k, v) in &el.attrs {
+        if k == "xmlns" || k.starts_with("xmlns:") {
+            let bindings = Arc::make_mut(&mut bindings);
+            bindings.retain(|(n, _)| n != k);
+            bindings.insert(0, (k.clone(), v.clone()));
+        }
+    }
+    let key = el
+        .name
+        .split_once(':')
+        .map_or("xmlns".into(), |(p, _)| format!("xmlns:{p}"));
+    el.namespace = Some(
+        bindings
+            .iter()
+            .find(|(k, _)| k == &key)
+            .map_or("".into(), |(_, v)| v.as_str().into()),
+    );
+    for child in &mut el.children {
+        resolve_chart(child, &bindings);
+    }
+    el.bindings = bindings;
+}
+
+fn chart_extension_name(local: &str) -> bool {
+    matches!(local, "fullRef" | "datalabelsRange")
+        || (local.starts_with("filtered") && local.ends_with("Series"))
+}
+
+// 图表里会读写的 DrawingML 名称；其余图表名称属于 chart URI。
+fn drawing_name(local: &str) -> bool {
+    matches!(
+        local,
+        "bodyPr"
+            | "lstStyle"
+            | "p"
+            | "pPr"
+            | "r"
+            | "rPr"
+            | "t"
+            | "defRPr"
+            | "endParaRPr"
+            | "latin"
+            | "ea"
+            | "cs"
+            | "ln"
+            | "noFill"
+            | "solidFill"
+            | "gradFill"
+            | "blipFill"
+            | "pattFill"
+            | "grpFill"
+            | "srgbClr"
+            | "schemeClr"
+            | "lumMod"
+            | "lumOff"
+            | "xfrm"
+            | "custGeom"
+            | "prstGeom"
+            | "effectLst"
+            | "effectDag"
+            | "scene3d"
+            | "sp3d"
+            | "prstDash"
+            | "custDash"
+            | "round"
+            | "bevel"
+            | "miter"
+            | "headEnd"
+            | "tailEnd"
+    )
 }
 
 /// 只解析根元素和它的直接子元素（子元素里面跳过不看），给很大的表 XML 用。
@@ -213,6 +333,8 @@ pub(crate) fn shallow(xml: &str) -> Option<El> {
                     end: pos,
                     empty: false,
                     children: vec![],
+                    namespace: None,
+                    bindings: Arc::default(),
                 };
                 match root.as_mut() {
                     None => root = Some(el),
@@ -236,6 +358,8 @@ pub(crate) fn shallow(xml: &str) -> Option<El> {
                     end: pos,
                     empty: true,
                     children: vec![],
+                    namespace: None,
+                    bindings: Arc::default(),
                 };
                 match root.as_mut() {
                     None => return Some(el),

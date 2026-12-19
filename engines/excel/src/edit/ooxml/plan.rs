@@ -154,20 +154,10 @@ pub(crate) fn self_loop(addr: &str) -> String {
 
 /// 一段 XML 里所有叫 `local` 的元素的文字。
 pub(super) fn texts_of(xml: &str, local: &str) -> Result<Vec<String>, String> {
-    let mut r = Reader::from_str(xml);
-    let mut out = vec![];
-    loop {
-        match r.read_event() {
-            Ok(Event::Start(e)) if e.local_name().as_ref() == local => {
-                let end = e.to_end().into_owned();
-                let span = r.read_to_end(end.name()).map_err(|_| bad())?;
-                out.push(unescape_raw(&xml[span.start as usize..span.end as usize]));
-            }
-            Ok(Event::Eof) => return Ok(out),
-            Err(_) => return Err(bad()),
-            _ => {}
-        }
-    }
+    let root = crate::xml::patch::parse(xml).ok_or_else(bad)?;
+    let mut nodes = vec![];
+    root.all(local, &mut nodes);
+    Ok(nodes.iter().map(|n| n.text(xml)).collect())
 }
 
 impl Workbook {

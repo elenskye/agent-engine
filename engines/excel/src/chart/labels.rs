@@ -6,7 +6,7 @@ use crate::chart::model::{self, kind_label};
 use crate::chart::rework::{Plain, bad};
 use crate::chart::style::{self, Lab};
 use crate::xml::esc_attr;
-use crate::xml::patch::{El, Patches, parse};
+use crate::xml::patch::{El, Patches, chart_fragment, parse};
 
 /// 校验过的写法；`None` 是没写。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -216,8 +216,15 @@ struct Labelled {
     points_gone: bool,
 }
 
-fn one(ser: &str, cp: &str, kind: &str, whole: Option<&str>, want: &Want) -> Plain<Labelled> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
+fn one(
+    ser: &str,
+    scope: &El,
+    cp: &str,
+    kind: &str,
+    whole: Option<&str>,
+    want: &Want,
+) -> Plain<Labelled> {
+    let root = chart_fragment(ser, scope).ok_or_else(|| bad(LABEL))?;
     let own = root.child("dLbls");
     let mut p = Patches::default();
     let mut out = Labelled {
@@ -246,7 +253,7 @@ fn one(ser: &str, cp: &str, kind: &str, whole: Option<&str>, want: &Want) -> Pla
     } else {
         // 系列自己没写的，画面上照绘图元素那一份。
         let base: Option<&str> = own.map(|d| d.raw(ser)).or(whole);
-        let block = base.and_then(parse);
+        let block = base.and_then(|text| chart_fragment(text, &root));
         let shown = block
             .as_ref()
             .is_some_and(|b| visible(b) || b.kids("dLbl").any(visible));
@@ -261,7 +268,7 @@ fn one(ser: &str, cp: &str, kind: &str, whole: Option<&str>, want: &Want) -> Pla
                     inner.put(d.start, d.end, changed(text, d, cp, want));
                 }
                 let text = inner.apply(text).ok_or_else(|| bad(LABEL))?;
-                let b = parse(&text).ok_or_else(|| bad(LABEL))?;
+                let b = chart_fragment(&text, &root).ok_or_else(|| bad(LABEL))?;
                 // 只有几个点有标签、又没说要显示什么：整个系列的还是关着。
                 let mine = if visible(&b) || want.show.is_some() {
                     changed(&text, &b, cp, want)
@@ -295,6 +302,8 @@ pub(super) fn labelled(
     if all.is_empty() {
         return Ok(xml.to_string());
     }
+    let normalized = super::rework::stable_prefixes(xml).ok_or_else(|| bad(LABEL))?;
+    let xml = normalized.as_str();
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let cp = root.prefix().to_string();
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
@@ -306,7 +315,7 @@ pub(super) fn labelled(
     for (k, want) in all {
         let (plot, ser) = sers.get(*k).ok_or_else(|| bad(LABEL))?;
         let whole = plots[*plot].child("dLbls").map(|d| d.raw(xml));
-        let done = one(ser.raw(xml), &cp, &metas[*plot].kind, whole, want)?;
+        let done = one(ser.raw(xml), ser, &cp, &metas[*plot].kind, whole, want)?;
         assumed |= done.assumed;
         if done.points_gone {
             gone.push(format!("「{}」", names[*k]));
@@ -349,8 +358,8 @@ pub(super) fn sunk(xml: &str) -> Plain<String> {
 
 /// 从饼图换走的系列：百分比别的图显示不了，改成显示值（数字格式跟着数据，`0%` 套在值上会大一百倍）；引导线是
 /// 饼图的。交回有没有改成值。
-pub(super) fn from_pie(ser: &str) -> Plain<(String, bool)> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
+pub(super) fn from_pie(ser: &str, scope: &El) -> Plain<(String, bool)> {
+    let root = chart_fragment(ser, scope).ok_or_else(|| bad(LABEL))?;
     let Some(d) = root.child("dLbls") else {
         return Ok((ser.to_string(), false));
     };
@@ -372,13 +381,13 @@ pub(super) fn from_pie(ser: &str) -> Plain<(String, bool)> {
         with_kids(text, e, &set)
     };
     let text = d.raw(ser);
-    let block = parse(text).ok_or_else(|| bad(LABEL))?;
+    let block = chart_fragment(text, &root).ok_or_else(|| bad(LABEL))?;
     let mut p = Patches::default();
     for one in block.kids("dLbl").filter(|x| !on(x, "delete")) {
         p.put(one.start, one.end, fix(text, one));
     }
     let text = p.apply(text).ok_or_else(|| bad(LABEL))?;
-    let block = parse(&text).ok_or_else(|| bad(LABEL))?;
+    let block = chart_fragment(&text, &root).ok_or_else(|| bad(LABEL))?;
     let new = if on(&block, "delete") {
         text.clone()
     } else {
@@ -392,9 +401,10 @@ pub(super) fn from_pie(ser: &str) -> Plain<(String, bool)> {
 /// 把标签里逐点的设置按 `to(旧的第几个点) → 新的第几个点` 搬家，没去处的去掉。交回新 XML 和去掉了哪几个点的。
 pub(super) fn moved_points(
     ser: &str,
+    scope: &El,
     to: &dyn Fn(u32) -> Option<u32>,
 ) -> Plain<(String, Vec<u32>)> {
-    let root = parse(ser).ok_or_else(|| bad(LABEL))?;
+    let root = chart_fragment(ser, scope).ok_or_else(|| bad(LABEL))?;
     let Some(d) = root.child("dLbls") else {
         return Ok((ser.to_string(), vec![]));
     };
@@ -415,7 +425,12 @@ pub(super) fn moved_points(
                 let (s, e) = (i.start - one.start, i.end - one.start);
                 kept.push((
                     new,
-                    format!("{}<{} val=\"{new}\"/>{}", &raw[..s], i.name, &raw[e..]),
+                    format!(
+                        "{}{}{}",
+                        &raw[..s],
+                        crate::xml::with_attr(i.raw(ser), "val", Some(&new.to_string())),
+                        &raw[e..]
+                    ),
                 ));
             }
             None => gone.push(at),

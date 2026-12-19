@@ -4,7 +4,7 @@
 use super::build::{self, ser_order};
 use crate::pkg::A_NS;
 use crate::xml::esc_attr;
-use crate::xml::patch::{El, Patches, parse};
+use crate::xml::patch::{El, Patches, chart_fragment, parse};
 
 /// 数据标签的位置：(参数里的写法, XML 里的, 中文)。
 const POSITIONS: &[(&str, &str, &str)] = &[
@@ -155,8 +155,8 @@ pub(crate) fn labels_xml(cp: &str, kind: &str, lab: &Lab) -> String {
     out
 }
 
-fn ser_of(ser: &str) -> Result<El, String> {
-    parse(ser).ok_or_else(|| "系列的 XML 认不出，不能改".to_string())
+fn ser_of(ser: &str, scope: &El) -> Result<El, String> {
+    chart_fragment(ser, scope).ok_or_else(|| "系列的 XML 认不出，不能改".to_string())
 }
 
 fn applied(p: Patches, xml: &str) -> Result<String, String> {
@@ -167,11 +167,12 @@ fn applied(p: Patches, xml: &str) -> Result<String, String> {
 /// 系列换上新的数据标签（整份换掉，单个点的去掉）。交回新 XML 和原来有没有单个点的标签。
 pub(crate) fn with_labels(
     ser: &str,
+    scope: &El,
     cp: &str,
     kind: &str,
     lab: &Lab,
 ) -> Result<(String, bool), String> {
-    let root = ser_of(ser)?;
+    let root = ser_of(ser, scope)?;
     let mut p = Patches::default();
     let mut points = false;
     let new = labels_xml(cp, kind, lab);
@@ -191,10 +192,11 @@ pub(crate) fn with_labels(
 /// 换了类型以后，系列（和单个点）的数据标签位置不合新类型的去掉。交回新 XML 和去掉了没有。
 pub(crate) fn strip_position(
     ser: &str,
+    scope: &El,
     kind: &str,
     stacked: bool,
 ) -> Result<(String, bool), String> {
-    let root = ser_of(ser)?;
+    let root = ser_of(ser, scope)?;
     let Some(d) = root.child("dLbls") else {
         return Ok((ser.to_string(), false));
     };
@@ -399,12 +401,13 @@ fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, paint:
 /// 系列的线不是 `noFill` 的线也换。
 pub(crate) fn with_color(
     ser: &str,
+    scope: &El,
     cp: &str,
     a: &Ap<'_>,
     kind: &str,
     paint: &Paint,
 ) -> Result<String, String> {
-    let root = ser_of(ser)?;
+    let root = ser_of(ser, scope)?;
     let mut p = Patches::default();
     let order = ser_order(kind);
     let sp = root.child("spPr");
@@ -506,8 +509,8 @@ const SCHEME: &[&str] = &[
 
 /// 去掉系列自己的颜色，让它跟着主题的默认：柱、条、面积去掉填充；折线、散点去掉线和标记的颜色（不画线的
 /// `noFill` 留着，不然散点会连起线来）。线的粗细、虚实不动。
-pub(crate) fn without_color(ser: &str, kind: &str) -> Result<String, String> {
-    let root = ser_of(ser)?;
+pub(crate) fn without_color(ser: &str, scope: &El, kind: &str) -> Result<String, String> {
+    let root = ser_of(ser, scope)?;
     let mut p = Patches::default();
     let mut clear = |e: &El| {
         for f in &e.children {
@@ -534,8 +537,8 @@ pub(crate) fn without_color(ser: &str, kind: &str) -> Result<String, String> {
 }
 
 /// 去掉系列的形状属性（填充和线）：换到画法不同的图型时用，留着的填充、线在新图型里是另一个意思。
-pub(crate) fn without_shape(ser: &str) -> Result<String, String> {
-    let root = ser_of(ser)?;
+pub(crate) fn without_shape(ser: &str, scope: &El) -> Result<String, String> {
+    let root = ser_of(ser, scope)?;
     let mut p = Patches::default();
     if let Some(s) = root.child("spPr") {
         p.put(s.start, s.end, "");
@@ -573,14 +576,16 @@ const LEGEND_ORDER: &[&str] = &[
 pub(crate) fn with_legend(xml: &str, code: Option<&str>) -> Result<String, String> {
     let bad = || "图的 XML 认不出，不能改".to_string();
     let root = parse(xml).ok_or_else(bad)?;
-    let cp = root.prefix().to_string();
     let chart = root.child("chart").ok_or_else(bad)?;
+    let cp = chart.prefix();
     let mut p = Patches::default();
     let pos = |c: &str| format!("<{cp}legendPos val=\"{c}\"/>");
     match (chart.child("legend"), code) {
         (Some(l), None) => p.put(l.start, l.end, ""),
         (None, None) => return Ok(xml.to_string()),
         (Some(l), Some(c)) if !l.empty => {
+            let cp = l.prefix();
+            let pos = |c: &str| format!("<{cp}legendPos val=\"{c}\"/>");
             match l.child("legendPos") {
                 Some(lp) => p.put(lp.start, lp.end, pos(c)),
                 None => {
@@ -659,12 +664,14 @@ pub(crate) fn with_axis(
     font: Option<Font>,
 ) -> Result<String, String> {
     let bad = || "图的 XML 认不出，不能改".to_string();
-    let root = parse(xml).ok_or_else(bad)?;
-    let cp = root.prefix().to_string();
-    let (ap, declare) = match root.prefix_for(A_NS) {
-        Some(p) if !p.is_empty() => (p, false),
-        _ => ("a:".to_string(), true),
+    let normalized;
+    let xml = if title.is_some_and(|t| !t.is_empty()) {
+        normalized = super::rework::stable_prefixes(xml).ok_or_else(bad)?;
+        normalized.as_str()
+    } else {
+        xml
     };
+    let root = parse(xml).ok_or_else(bad)?;
     let area = root.path(&["chart", "plotArea"]).ok_or_else(bad)?;
     let ax = area
         .children
@@ -677,6 +684,8 @@ pub(crate) fn with_axis(
                 == Some(id)
         })
         .ok_or_else(bad)?;
+    let cp = ax.prefix();
+    let (ap, declare) = drawing_prefix(ax);
     let mut p = Patches::default();
     if let Some(t) = title {
         let old = ax.child("title");
@@ -687,7 +696,9 @@ pub(crate) fn with_axis(
         } else {
             match old {
                 Some(o) if !o.empty => {
-                    let tx = build::title_tx(&cp, &ap, declare, t, o.path(&["tx", "rich"]), xml);
+                    let (ap, declare) = drawing_prefix(o);
+                    let tx =
+                        build::title_tx(o.prefix(), &ap, declare, t, o.path(&["tx", "rich"]), xml);
                     match o.child("tx") {
                         Some(x) => p.put(x.start, x.end, tx),
                         None => p.put(o.inner, o.inner, tx),
@@ -698,7 +709,7 @@ pub(crate) fn with_axis(
                         .child("axPos")
                         .and_then(|x| x.attr("val"))
                         .is_some_and(|v| matches!(v, "l" | "r"));
-                    let new = build::titled(&cp, &ap, declare, t, vertical, font);
+                    let new = build::titled(cp, &ap, declare, t, vertical, font);
                     match old {
                         Some(o) => p.put(o.start, o.end, new),
                         None => {
@@ -751,10 +762,19 @@ pub(super) fn accent(k: usize) -> Paint {
 
 /// DrawingML 的前缀，和要不要声明。
 pub(super) fn drawing_prefix(root: &El) -> (String, bool) {
-    match root.prefix_for(A_NS) {
-        Some(p) if !p.is_empty() => (p, false),
-        _ => ("a:".to_string(), true),
+    if let Some(p) = root.prefix_for(A_NS) {
+        return (p, false);
     }
+    let prefix = (0..)
+        .map(|i| if i == 0 { "a".into() } else { format!("a{i}") })
+        .find(|p| {
+            !root
+                .bindings
+                .iter()
+                .any(|(k, _)| k == &format!("xmlns:{p}"))
+        })
+        .unwrap();
+    (format!("{prefix}:"), true)
 }
 
 pub(super) fn sp(cp: &str, ap: &str, declare: bool, inside: &str) -> String {
@@ -784,8 +804,8 @@ pub(super) fn slice(cp: &str, a: &Ap<'_>, idx: u32, paint: &Paint) -> String {
 }
 
 /// 饼图的系列：每块写明颜色，系列自己的颜色去掉（留着会把每块染成一个颜色）。已经有的逐块设置换掉。
-pub(super) fn with_points(ser: &str, cp: &str, a: &Ap<'_>) -> Result<String, String> {
-    let root = ser_of(ser)?;
+pub(super) fn with_points(ser: &str, scope: &El, cp: &str, a: &Ap<'_>) -> Result<String, String> {
+    let root = ser_of(ser, scope)?;
     let n = root
         .path(&["val", "numRef", "numCache", "ptCount"])
         .or_else(|| root.path(&["val", "numLit", "ptCount"]))
@@ -808,7 +828,7 @@ pub(super) fn with_points(ser: &str, cp: &str, a: &Ap<'_>) -> Result<String, Str
 mod tests {
     use super::*;
 
-    const SER: &str = "<c:ser xmlns:c=\"c\" xmlns:a=\"a\"><c:idx val=\"0\"/><c:order val=\"0\"/><c:spPr><a:ln w=\"9\"><a:noFill/></a:ln></c:spPr><c:invertIfNegative val=\"0\"/><c:dLbls><c:dLbl/><c:showVal val=\"1\"/></c:dLbls><c:cat/><c:val/></c:ser>";
+    const SER: &str = "<c:ser xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:idx val=\"0\"/><c:order val=\"0\"/><c:spPr><a:ln w=\"9\"><a:noFill/></a:ln></c:spPr><c:invertIfNegative val=\"0\"/><c:dLbls><c:dLbl/><c:showVal val=\"1\"/></c:dLbls><c:cat/><c:val/></c:ser>";
 
     #[test]
     fn labels_replace_the_whole_block_and_write_every_flag() {
@@ -817,11 +837,12 @@ mod tests {
             pos: Some("outside_end".into()),
             fmt: Some("#,##0".into()),
         };
-        let (x, points) = with_labels(SER, "c:", "column", &lab).unwrap();
+        let scope = parse(SER).unwrap();
+        let (x, points) = with_labels(SER, &scope, "c:", "column", &lab).unwrap();
         assert!(points);
         assert!(x.contains("<c:dLbls><c:numFmt formatCode=\"#,##0\" sourceLinked=\"0\"/><c:dLblPos val=\"outEnd\"/><c:showLegendKey val=\"0\"/><c:showVal val=\"1\"/><c:showCatName val=\"1\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/><c:separator>, </c:separator></c:dLbls><c:cat/>"), "{x}");
         assert_eq!(lab.text(), "值、分类名，外侧，#,##0");
-        let (y, gone) = strip_position(&x, "line", false).unwrap();
+        let (y, gone) = strip_position(&x, &scope, "line", false).unwrap();
         assert!(gone && !y.contains("dLblPos"));
     }
 
@@ -831,9 +852,18 @@ mod tests {
             ap: "a:",
             declare: false,
         };
-        let bar = with_color(SER, "c:", &a, "column", &Paint::Rgb("ED7D31".into())).unwrap();
+        let scope = parse(SER).unwrap();
+        let bar = with_color(
+            SER,
+            &scope,
+            "c:",
+            &a,
+            "column",
+            &Paint::Rgb("ED7D31".into()),
+        )
+        .unwrap();
         assert!(bar.contains("<c:spPr><a:solidFill><a:srgbClr val=\"ED7D31\"/></a:solidFill><a:ln w=\"9\"><a:noFill/></a:ln></c:spPr>"), "{bar}");
-        let line = with_color(SER, "c:", &a, "line", &Paint::Rgb("ED7D31".into())).unwrap();
+        let line = with_color(SER, &scope, "c:", &a, "line", &Paint::Rgb("ED7D31".into())).unwrap();
         assert!(
             line.contains(
                 "<a:ln w=\"9\"><a:solidFill><a:srgbClr val=\"ED7D31\"/></a:solidFill></a:ln>"

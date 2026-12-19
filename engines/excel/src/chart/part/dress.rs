@@ -167,14 +167,14 @@ fn series(xml: &str) -> Plain<String> {
         let kind = metas[plot].kind.as_str();
         let mut x = ser.raw(xml).to_string();
         match kind {
-            "pie" => x = with_points(&x, &cp, &a)?,
+            "pie" => x = with_points(&x, ser, &cp, &a)?,
             "line" if alone(ser) => {
                 x = x.replacen(
                     &format!("<{cp}symbol val=\"none\"/>"),
                     &format!("<{cp}symbol val=\"circle\"/><{cp}size val=\"7\"/>"),
                     1,
                 );
-                x = style::with_color(&x, &cp, &a, kind, &accent(k))?;
+                x = style::with_color(&x, ser, &cp, &a, kind, &accent(k))?;
             }
             _ => {
                 x = x.replacen(
@@ -182,7 +182,7 @@ fn series(xml: &str) -> Plain<String> {
                     &format!("<{cp}size val=\"7\"/>"),
                     1,
                 );
-                x = style::with_color(&x, &cp, &a, kind, &accent(k))?;
+                x = style::with_color(&x, ser, &cp, &a, kind, &accent(k))?;
             }
         }
         p.put(ser.start, ser.end, x);

@@ -323,12 +323,20 @@ pub(super) fn rebuild(
     };
 
     // 隐藏的系列：每个原来的绘图元素的搬到哪个新的里去。
+    let (ap, declare) = style::drawing_prefix(&root);
     let xp = olds
         .iter()
         .flat_map(|p| model::hidden_of(p))
         .next()
-        .map_or("c15:".to_string(), |s| s.prefix().to_string());
-    let (ap, declare) = style::drawing_prefix(&root);
+        .map(|s| s.prefix())
+        .filter(|p| !p.is_empty() && *p != cp && *p != ap)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            (0..)
+                .map(|n| format!("c15{n}:"))
+                .find(|p| p != &cp && p != &ap)
+                .unwrap()
+        });
     let a = Ap { ap: &ap, declare };
     let mut hidden: Vec<Vec<String>> = vec![vec![]; slots.len()];
     let mut moved_in = vec![false; slots.len()];
@@ -357,7 +365,7 @@ pub(super) fn rebuild(
                 } else {
                     x
                 };
-                let (x, _) = style::strip_position(&x, &to.kind, to.stacked())?;
+                let (x, _) = style::strip_position(&x, h, &to.kind, to.stacked())?;
                 hidden[dest].push(x);
                 dropped.extend(d);
             }
@@ -381,7 +389,15 @@ pub(super) fn rebuild(
                 let mut edits: Vec<(usize, usize, String)> = vec![];
                 let old_sers: Vec<&El> = p.kids("ser").collect();
                 match (old_sers.first(), old_sers.last()) {
-                    (Some(a), Some(b)) => edits.push((a.start, b.end, body)),
+                    (Some(a), Some(_)) => {
+                        edits.push((a.start, a.end, body));
+                        edits.extend(
+                            old_sers
+                                .iter()
+                                .skip(1)
+                                .map(|s| (s.start, s.end, String::new())),
+                        );
+                    }
                     _ => {
                         let at = p
                             .children

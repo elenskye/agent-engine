@@ -59,9 +59,10 @@ pub(crate) fn visit(
     f: &mut dyn FnMut(&Site, &str) -> Option<String>,
 ) -> Result<Option<String>, ()> {
     let mut patches: Vec<(usize, usize, String)> = vec![];
-    let mut r = Reader::from_str(xml);
+    let mut r = quick_xml::reader::NsReader::from_str(xml);
     r.config_mut().check_end_names = false;
     let mut cell: Option<String> = None;
+    let mut chart_uri = None;
     loop {
         let at = r.buffer_position() as usize;
         let event = r.read_event().map_err(|_| ())?;
@@ -80,6 +81,14 @@ pub(crate) fn visit(
         let end = r.buffer_position() as usize;
         let local = e.local_name();
         let local = local.as_ref();
+        let ns = r.resolver().resolve_element(e.name()).0;
+        if kind == Kind::Chart
+            && local == "chartSpace"
+            && chart_uri.is_none()
+            && let quick_xml::name::ResolveResult::Bound(uri) = &ns
+        {
+            chart_uri = Some(uri.0.to_string());
+        }
         // 元素里的文字是公式的
         let text_site = match (kind, local) {
             (Kind::Worksheet, "c") => {
@@ -94,7 +103,10 @@ pub(crate) fn visit(
                 None => Site::Rule,
             }),
             (Kind::Worksheet, "formula" | "formula1" | "formula2") => Some(Site::Rule),
-            (Kind::Chart, "f") => Some(Site::Chart),
+            (Kind::Chart, "f") if chart_uri.as_deref().is_none_or(|uri|
+                matches!(&ns, quick_xml::name::ResolveResult::Bound(bound)
+                    if bound.0 == uri || bound.0 == "http://schemas.microsoft.com/office/drawing/2012/chart")
+            ) => Some(Site::Chart),
             (Kind::Table, "calculatedColumnFormula" | "totalsRowFormula") => {
                 Some(Site::TableFormula)
             }
@@ -104,16 +116,30 @@ pub(crate) fn visit(
             if empty {
                 continue;
             }
-            // 只认里面只有文字的（`<x14:formula1><xm:f>…` 这种由里面的 `f` 认）。
-            let Some(k) = xml[end..].find('<') else {
-                return Err(());
+            // 外层有子元素的（如 x14:formula1/xm:f）交给里面的公式；
+            // 文本、字符引用、CDATA 和注释则一起读成公式原文。
+            let mut peek = Reader::from_str(&xml[end..]);
+            peek.config_mut().allow_unmatched_ends = true;
+            let mut old = String::new();
+            let stop = loop {
+                let at = peek.buffer_position() as usize;
+                match peek.read_event().map_err(|_| ())? {
+                    Event::Text(t) => {
+                        old.push_str(&quick_xml::escape::unescape(&t).map_err(|_| ())?)
+                    }
+                    Event::GeneralRef(t) => old.push_str(
+                        &quick_xml::escape::unescape(&format!("&{};", &*t)).map_err(|_| ())?,
+                    ),
+                    Event::CData(t) => old.push_str(&t),
+                    Event::Comment(_) | Event::PI(_) => {}
+                    Event::End(_) => break Some(at),
+                    Event::Start(_) | Event::Empty(_) => break None,
+                    Event::Eof => return Err(()),
+                    _ => break None,
+                }
             };
-            if !xml[end + k..].starts_with("</") {
-                continue;
-            }
-            let raw = &xml[end..end + k];
-            let old = quick_xml::escape::unescape(raw).map_err(|_| ())?;
-            if let Some(new) = f(&site, &old)
+            if let Some(k) = stop
+                && let Some(new) = f(&site, &old)
                 && new != old
             {
                 patches.push((end, end + k, esc(&new)));

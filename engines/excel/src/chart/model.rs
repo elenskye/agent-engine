@@ -171,7 +171,7 @@ pub(crate) fn hidden_of(plot: &El) -> Vec<&El> {
         for w in &ext.children {
             let l = w.local();
             if l.starts_with("filtered") && l.ends_with("Series") {
-                out.extend(w.kids("ser"));
+                out.extend(w.kids("filteredSer").chain(w.kids("ser")));
             }
         }
     }

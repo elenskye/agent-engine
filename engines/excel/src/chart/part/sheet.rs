@@ -127,7 +127,15 @@ pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
                 }
             }
         };
-        found.push((one(&r.name)?, one(&r.cats)?, one(&r.values)?));
+        let refs = (one(&r.name)?, one(&r.cats)?, one(&r.values)?);
+        if [refs.0, refs.1, refs.2].iter().any(|a| {
+            let rows = a.last_row - a.first_row + 1;
+            let cols = a.last_col - a.first_col + 1;
+            (rows > 1 && cols > 1) || rows.max(cols) > 100_000
+        }) {
+            return Err(odd());
+        }
+        found.push(refs);
     }
     let (Some((name, cats, vals)), Some(sheet)) = (found.first().copied(), sheet) else {
         return Err(odd());
@@ -352,14 +360,42 @@ pub(super) fn rewrite(
     for name in pkg
         .names
         .iter()
-        .filter(|n| n.to_lowercase().contains("pivotcachedefinition"))
+        .filter(|n| n.to_lowercase().contains("pivotcachedefinition") && n.ends_with(".xml"))
     {
         let xml = pkg.read(name).map_err(sort)?.unwrap_or_default();
         let source = crate::tables::parse_cache(&xml).source;
-        if source
-            .sheet
-            .is_some_and(|s| s.to_lowercase() == grid.sheet.to_lowercase())
-        {
+        let same_sheet = |s: &str| s.to_lowercase() == grid.sheet.to_lowercase();
+        let mut uses = source.sheet.as_deref().is_some_and(same_sheet);
+        if let Some(name) = source.name {
+            // 名字可能是表格对象，也可能是定义名称。无法确定其范围时不能安全地换数据。
+            let book = crate::Book::open(bytes, &Open::new("图.xlsx")).map_err(sort)?;
+            let tables = book.tables();
+            let table_sheet = |n: &str| {
+                tables
+                    .iter()
+                    .find(|t| t.name.to_lowercase() == n.to_lowercase())
+                    .map(|t| t.sheet.as_str())
+            };
+            let named = book
+                .defined_names()
+                .iter()
+                .filter(|d| d.name.to_lowercase() == name.to_lowercase());
+            if let Some(s) = table_sheet(&name) {
+                uses |= same_sheet(s);
+            } else {
+                let mut found = false;
+                for d in named {
+                    found = true;
+                    let f = d.refers_to.trim().trim_start_matches('=');
+                    uses |= reference(f)
+                        .map(|(s, _)| same_sheet(&s))
+                        .or_else(|| table_sheet(f).map(same_sheet))
+                        .unwrap_or(true);
+                }
+                uses |= !found;
+            }
+        }
+        if uses {
             return Err(no("那张表也是透视表的数据源".into()));
         }
     }
@@ -371,6 +407,9 @@ pub(super) fn rewrite(
         place.lines.len().max(data.names.len()) as u32,
         place.points.max(data.points()) as u32,
     );
+    if u64::from(lines + 1) * u64::from(points + 1) > 100_000 {
+        return Err(no("图表的数据区域太大（最多 100000 格）".into()));
+    }
     for line in 0..=lines {
         for pos in 0..=points {
             let at = grid.at(line, pos);
@@ -445,7 +484,9 @@ pub(super) fn rewrite(
             .read(&rel.target)
             .map_err(sort)?
             .ok_or_else(|| no("读不懂它".into()))?;
-        if let Some(x) = table(&pkg, &xml, old, new, &texts).map_err(no)? {
+        let table = table(&pkg, &xml, old, new, &texts, cancel);
+        crate::cancel::check(cancel)?;
+        if let Some(x) = table.map_err(no)? {
             tables.insert(rel.target.clone());
             replaced.insert(rel.target.clone(), x);
         }
@@ -492,6 +533,7 @@ fn table(
     old: Area,
     new: Area,
     texts: &HashMap<(u32, u32), String>,
+    cancel: Option<&Cancel>,
 ) -> Result<Option<String>, String> {
     let odd = || "那一块上的表格对象认不出".to_string();
     let t = parse_table(xml).ok_or_else(odd)?;
@@ -550,7 +592,7 @@ fn table(
             Some(c) if before == Some(name.as_str()) => c.clone(),
             Some(c) => objects::column_with(c, &[("name", Some(name))]),
             None => {
-                next += 1;
+                next = next.checked_add(1).ok_or("表格对象的列编号已用完")?;
                 objects::new_column(&prefix, next, texts.get(&at).map_or("", |x| x.as_str()))
             }
         });
@@ -559,17 +601,20 @@ fn table(
         return Ok(None);
     }
     // 公式里按列名引用这个表格的（`表1[收入]`）改起来牵连别的格子，不动。
-    let used = format!("{}[", t.name.to_lowercase());
-    for n in &pkg.names {
-        let low = n.to_lowercase();
-        if !(low.contains("worksheets/") || low.ends_with("workbook.xml")) || !low.ends_with(".xml")
-        {
-            continue;
-        }
-        let text = pkg.read(n).map_err(|_| odd())?.unwrap_or_default();
-        if text.to_lowercase().contains(&used) {
-            return Err(format!("有公式按列名用着那一块的表格对象「{}」", t.name));
-        }
+    let mut used = false;
+    crate::structured::sweep(pkg, &HashMap::new(), cancel, &mut |spot, formula| {
+        used |= crate::structured::scan(formula).iter().any(|r| {
+            r.table
+                .as_ref()
+                .map(|(_, name)| name.as_str())
+                .or(spot.own.as_deref())
+                .is_some_and(|name| name.to_lowercase() == t.name.to_lowercase())
+        });
+        None
+    })
+    .map_err(|e| e.to_string())?;
+    if used {
+        return Err(format!("有公式按列名用着那一块的表格对象「{}」", t.name));
     }
     let to = Some(area.to_string());
     let xml = objects::with_columns(xml, &cols).ok_or_else(odd)?;

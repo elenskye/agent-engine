@@ -237,8 +237,13 @@ pub(crate) fn merged_ser(
     let mut parts: Vec<(usize, String)> = vec![];
     let mut dropped = vec![];
     let rank = |l: &str| order.iter().position(|o| *o == l);
+    let mut last = 0;
     for c in &old.children {
         let l = c.local();
+        if l.is_empty() {
+            parts.push((last, c.raw(xml).to_string()));
+            continue;
+        }
         if new.is_some() && matches!(l, "tx" | "cat" | "val" | "xVal" | "yVal") {
             continue;
         }
@@ -255,7 +260,10 @@ pub(crate) fn merged_ser(
             continue;
         }
         match rank(l) {
-            Some(r) => parts.push((r, c.raw(xml).to_string())),
+            Some(r) => {
+                last = r;
+                parts.push((r, c.raw(xml).to_string()));
+            }
             None => {
                 dropped.push("认不出的系列设置");
             }

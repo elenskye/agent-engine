@@ -6,7 +6,6 @@ use super::pkg::Zip;
 use crate::error::{Error, Result};
 use crate::sheets::SheetEdit;
 use crate::xml::attr;
-use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{HashMap, HashSet};
 
@@ -341,9 +340,10 @@ pub(super) fn parts(zip: &Zip<'_>) -> Result<Vec<(String, Part, Option<usize>)>>
 }
 
 /// 部件里的公式，照文件里的先后。
-fn formulas(xml: &str, kind: Part) -> Result<Vec<String>> {
+pub(super) fn formulas(xml: &str, kind: Part) -> Result<Vec<String>> {
     let mut out = vec![];
-    let mut r = Reader::from_str(xml);
+    let mut r = quick_xml::reader::NsReader::from_str(xml);
+    let mut chart_uri = None;
     r.config_mut().check_end_names = false;
     loop {
         let event = r.read_event().map_err(|_| Error::VerifyFailed)?;
@@ -356,9 +356,20 @@ fn formulas(xml: &str, kind: Part) -> Result<Vec<String>> {
         let local = e.local_name();
         let local: &str = local.as_ref();
         let local = local.to_string();
+        let ns = r.resolver().resolve_element(e.name()).0;
+        if kind == Part::Chart
+            && local == "chartSpace"
+            && chart_uri.is_none()
+            && let quick_xml::name::ResolveResult::Bound(uri) = &ns
+        {
+            chart_uri = Some(uri.0.to_string());
+        }
         let texty = match kind {
             Part::Sheet => matches!(local.as_str(), "f" | "formula" | "formula1" | "formula2"),
-            Part::Chart => local == "f",
+            Part::Chart => local == "f" && chart_uri.as_deref().is_none_or(|uri|
+                matches!(&ns, quick_xml::name::ResolveResult::Bound(bound)
+                    if bound.0 == uri || bound.0 == "http://schemas.microsoft.com/office/drawing/2012/chart")
+            ),
             Part::Table => matches!(
                 local.as_str(),
                 "calculatedColumnFormula" | "totalsRowFormula"
@@ -375,8 +386,14 @@ fn formulas(xml: &str, kind: Part) -> Result<Vec<String>> {
                 .map_err(|_| Error::VerifyFailed)?;
             let raw = &xml[span.start as usize..span.end as usize];
             if raw.contains('<') {
-                // `<x14:formula1><xm:f>…` 由里面的 `f` 算：再读一遍里面
-                out.extend(formulas(raw, kind)?);
+                let node = super::charts::dom(&format!("<formula>{raw}</formula>"))
+                    .ok_or(Error::VerifyFailed)?;
+                if node.kids.is_empty() {
+                    out.push(node.text);
+                } else {
+                    // x14:formula1/xm:f 交给里面的 f。
+                    out.extend(formulas(raw, kind)?);
+                }
                 continue;
             }
             out.push(

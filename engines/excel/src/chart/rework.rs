@@ -6,6 +6,7 @@ use super::labels;
 use super::model::{self, kind_label};
 use super::style::{self, Ap, Font, Lab, Paint};
 use crate::formula::quote_sheet;
+use crate::pkg::{A_NS, C_NS};
 use crate::xml::patch::{El, Patches, parse};
 
 /// 部件接口里的通用叫法。
@@ -16,8 +17,16 @@ pub(super) const LABEL: &str = "图表";
 pub(super) fn plain_ids(xml: &str) -> Option<String> {
     let root = parse(xml)?;
     let mut ids = vec![];
-    root.all("axId", &mut ids);
-    root.all("crossAx", &mut ids);
+    if let Some(area) = root.path(&["chart", "plotArea"]) {
+        for plot in &area.children {
+            if plot.namespace.as_deref() == Some(C_NS)
+                && (plot.local().ends_with("Chart") || plot.local().ends_with("Ax"))
+            {
+                ids.extend(plot.kids("axId"));
+                ids.extend(plot.kids("crossAx"));
+            }
+        }
+    }
     ids.sort_by_key(|e| e.start);
     let mut used: std::collections::HashSet<u32> = ids
         .iter()
@@ -40,8 +49,120 @@ pub(super) fn plain_ids(xml: &str) -> Option<String> {
                     n
                 }
             };
-            p.put(e.start, e.end, format!("<{} val=\"{id}\"/>", e.name));
+            let tag = e.tag(xml);
+            let tag = crate::xml::with_attr(tag, "val", Some(&id.to_string()));
+            p.put(e.start, e.start + e.tag(xml).len(), tag);
         }
+    }
+    p.apply(xml)
+}
+
+/// 重排会把系列、标签从一个作用域搬到另一个。为图表和 DrawingML 选整份都有效的别名，
+/// 只有需要时才在根上补声明、换元素名。原来的声明（包括扩展、QName 属性用的）全部保留。
+pub(super) fn stable_prefixes(xml: &str) -> Option<String> {
+    let root = parse(xml)?;
+    if root.namespace.as_deref() != Some(C_NS) {
+        return Some(xml.to_string());
+    }
+    fn elements<'a>(el: &'a El, out: &mut Vec<&'a El>) {
+        out.push(el);
+        for child in &el.children {
+            elements(child, out);
+        }
+    }
+    let mut all = vec![];
+    elements(&root, &mut all);
+    let key = |prefix: &str| {
+        prefix
+            .strip_suffix(':')
+            .map_or("xmlns".into(), |p| format!("xmlns:{p}"))
+    };
+    let mut declared: std::collections::HashMap<&str, std::collections::HashSet<&str>> =
+        std::collections::HashMap::new();
+    for e in &all {
+        for (k, v) in &e.attrs {
+            if k == "xmlns" || k.starts_with("xmlns:") {
+                declared.entry(k).or_default().insert(v);
+            }
+        }
+    }
+    let safe = |prefix: &str, uri: &str| {
+        declared
+            .get(key(prefix).as_str())
+            .is_none_or(|uris| uris.len() == 1 && uris.contains(uri))
+    };
+    let mut p = Patches::default();
+    let mut declarations = String::new();
+    for (uri, preferred) in [(C_NS, "c"), (A_NS, "a")] {
+        let old = if uri == C_NS {
+            Some(root.prefix().to_string())
+        } else {
+            root.prefix_for(uri)
+        };
+        let usable = |prefix: &str| (uri == C_NS || !prefix.is_empty()) && safe(prefix, uri);
+        let prefix = old
+            .filter(|p| usable(p))
+            .or_else(|| {
+                all.iter()
+                    .filter(|e| e.namespace.as_deref() == Some(uri))
+                    .map(|e| e.prefix())
+                    .find(|p| !p.is_empty() && usable(p))
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                (0..)
+                    .map(|i| {
+                        if i == 0 {
+                            format!("{preferred}:")
+                        } else {
+                            format!("{preferred}{i}:")
+                        }
+                    })
+                    .find(|p| usable(p) && !declarations.contains(&key(p)))
+            });
+        let prefix = prefix?;
+        let k = key(&prefix);
+        if !root.bindings.iter().any(|(n, v)| n == &k && v == uri) {
+            declarations.push_str(&format!(" {k}=\"{uri}\""));
+        }
+        for e in all
+            .iter()
+            .filter(|e| e.namespace.as_deref() == Some(uri) && e.prefix() != prefix)
+        {
+            let local = e.name.rsplit(':').next()?;
+            let name = format!("{prefix}{local}");
+            p.put(e.start + 1, e.start + 1 + e.name.len(), &name);
+            if !e.empty {
+                p.put(e.inner_end + 2, e.inner_end + 2 + e.name.len(), &name);
+            }
+        }
+    }
+    for e in all.iter().filter(|e| {
+        matches!(
+            e.local(),
+            "ser" | "filteredSer" | "dLbls" | "txPr" | "rich" | "pPr" | "rPr" | "bodyPr"
+        )
+    }) {
+        let mut local = String::new();
+        for (k, v) in e.bindings.iter() {
+            if !e.attrs.iter().any(|(n, _)| n == k)
+                && (!root.bindings.iter().any(|(n, value)| n == k && value == v)
+                    || declared.get(k.as_str()).is_some_and(|uris| uris.len() > 1))
+            {
+                local.push_str(&format!(" {k}=\"{}\"", crate::xml::esc_attr(v)));
+            }
+        }
+        if !e.bindings.iter().any(|(k, _)| k == "xmlns") && declared.contains_key("xmlns") {
+            local.push_str(" xmlns=\"\"");
+        }
+        if !local.is_empty() {
+            let at = e.inner - if e.empty { 2 } else { 1 };
+            p.put(at, at, local);
+        }
+    }
+    if !declarations.is_empty() {
+        let at = root.inner - if root.empty { 2 } else { 1 };
+        p.put(at, at, declarations);
     }
     p.apply(xml)
 }
@@ -94,9 +215,20 @@ pub(super) fn bad(label: &str) -> String {
 /// 换标题：只换字，标题的版式、位置、底色、字体照旧；空的去掉（`autoTitleDeleted` 1）。`font` 是新加的标题的字。
 pub(super) fn titled(xml: &str, t: &str, font: Option<Font>, label: &str) -> Plain<String> {
     let root = parse(xml).ok_or_else(|| bad(label))?;
-    let cp = root.prefix().to_string();
-    let (ap, declare) = style::drawing_prefix(&root);
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
+    let normalized;
+    let (xml, root) = if !t.is_empty() && chart.path(&["title", "tx", "rich"]).is_some() {
+        normalized = stable_prefixes(xml).ok_or_else(|| bad(label))?;
+        (
+            normalized.as_str(),
+            parse(&normalized).ok_or_else(|| bad(label))?,
+        )
+    } else {
+        (xml, root)
+    };
+    let chart = root.child("chart").ok_or_else(|| bad(label))?;
+    let cp = chart.prefix().to_string();
+    let (ap, declare) = style::drawing_prefix(chart);
     let mut p = Patches::default();
     let title = chart.child("title");
     let deleted = chart.child("autoTitleDeleted");
@@ -114,7 +246,9 @@ pub(super) fn titled(xml: &str, t: &str, font: Option<Font>, label: &str) -> Pla
     } else {
         match title {
             Some(ti) if !ti.empty => {
-                let tx = build::title_tx(&cp, &ap, declare, t, ti.path(&["tx", "rich"]), xml);
+                let (ap, declare) = style::drawing_prefix(ti);
+                let tx =
+                    build::title_tx(ti.prefix(), &ap, declare, t, ti.path(&["tx", "rich"]), xml);
                 match ti.child("tx") {
                     Some(old) => p.put(old.start, old.end, tx),
                     None => p.put(ti.inner, ti.inner, tx),
@@ -155,6 +289,8 @@ pub(super) fn regrouped(
     sink_labels: bool,
     label: &str,
 ) -> Plain<Regrouped> {
+    let normalized = stable_prefixes(xml).ok_or_else(|| bad(label))?;
+    let xml = normalized.as_str();
     let root = parse(xml).ok_or_else(|| bad(label))?;
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
     let plots = model::plots(chart);
@@ -179,6 +315,7 @@ pub(super) fn regrouped(
     // 新系列的编号避开整张图里用过的（隐藏的也算）。
     let mut every: Vec<&El> = vec![];
     root.all("ser", &mut every);
+    root.all("filteredSer", &mut every);
     let next_of = |tag: &str| {
         every
             .iter()
@@ -212,7 +349,7 @@ pub(super) fn regrouped(
                 let (x, changed) = converted_color(&x, old, old_kind, kind, &cp, &a)?;
                 percent |= changed;
                 if moved || metas[*pi].stacked() != stacked {
-                    let (x, s) = style::strip_position(&x, kind, stacked)?;
+                    let (x, s) = style::strip_position(&x, old, kind, stacked)?;
                     stripped |= s;
                     sers.push(x);
                 } else {
@@ -252,15 +389,15 @@ pub(super) fn converted_color(
     let mut x = ser.to_string();
     if kind != old_kind {
         if kind == "pie" {
-            x = style::with_points(&x, cp, a)?;
+            x = style::with_points(&x, old, cp, a)?;
         } else if by_line(kind) != by_line(old_kind) {
-            x = style::without_shape(&x)?;
+            x = style::without_shape(&x, old)?;
             if let Some(color) = style::own_color(old, old_kind) {
-                x = style::with_color(&x, cp, a, kind, &color)?;
+                x = style::with_color(&x, old, cp, a, kind, &color)?;
             }
         }
         if old_kind == "pie" {
-            return labels::from_pie(&x);
+            return labels::from_pie(&x, old);
         }
     }
     Ok((x, false))
@@ -276,6 +413,7 @@ pub(super) fn styled(
     let mut xml = xml.to_string();
     let mut warnings = vec![];
     if !s.looks.is_empty() {
+        xml = stable_prefixes(&xml).ok_or_else(|| bad(label))?;
         let root = parse(&xml).ok_or_else(|| bad(label))?;
         let cp = root.prefix().to_string();
         let (ap, declare) = style::drawing_prefix(&root);
@@ -290,10 +428,10 @@ pub(super) fn styled(
             let kind = metas[*pi].kind.as_str();
             let mut x = ser.raw(&xml).to_string();
             if let Some(paint) = color {
-                x = style::with_color(&x, &cp, &a, kind, paint)?;
+                x = style::with_color(&x, ser, &cp, &a, kind, paint)?;
             }
             if let Some(lab) = lab {
-                let (y, points) = style::with_labels(&x, &cp, kind, lab)?;
+                let (y, points) = style::with_labels(&x, ser, &cp, kind, lab)?;
                 x = y;
                 if points {
                     let name = names.get(*k).filter(|n| !n.is_empty());

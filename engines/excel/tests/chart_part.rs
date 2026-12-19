@@ -523,7 +523,7 @@ fn retyped_lines_use_explicit_markers_and_existing_markers_stay() {
     assert_eq!(x.matches(marker).count(), 2);
     assert!(x.contains(custom));
     let hidden = x
-        .split("<c15:ser>")
+        .split("<c15:ser")
         .nth(1)
         .unwrap()
         .split("</c15:ser>")
@@ -1392,5 +1392,397 @@ fn negative_axis_numbers_are_accepted() {
             assert!(verify::chart_part(&bad, None).is_err());
         }
         assert!(verify::chart_part(x, book).is_ok());
+    }
+}
+
+#[test]
+fn encoded_table_reference_blocks_header_change() {
+    let p = made("column", TWO, json!({}));
+    let sheets = [
+        engine_excel::edit::NewSheet {
+            name: "Sheet1".into(),
+            rows: strings(TWO),
+        },
+        engine_excel::edit::NewSheet {
+            name: "Other".into(),
+            rows: strings(TWO),
+        },
+    ];
+    let book = engine_excel::edit::create(&sheets, None)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let req: TableRequest = serde_json::from_value(
+        json!({"add_tables":[{"sheet":"Sheet1","range":"A1:C4","name":"Table1"}]}),
+    )
+    .unwrap();
+    let book = table(&book, &Open::new("图.xlsx"), &req)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let other = "xl/worksheets/sheet2.xml";
+    let formulas = changed(
+        &book,
+        json!({"changes":[{"sheet":"Other","cell":"H1","value":"=SUM(Table1[收入])"}]}),
+    );
+    let renamed = &[&["地区", "净额", "成本"][..], &["甲", "1", "2"][..]];
+    let named = swapped(
+        &book,
+        "xl/workbook.xml",
+        "</sheets>",
+        "</sheets><definedNames><definedName name=\"Amount\">SUM(Table1&#91;收入])</definedName></definedNames>",
+    );
+    let cf = swapped(
+        &book,
+        other,
+        "</worksheet>",
+        r#"<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>SUM(Table1&#91;收入])&gt;0</formula></cfRule></conditionalFormatting></worksheet>"#,
+    );
+    let dv = swapped(
+        &book,
+        other,
+        "</worksheet>",
+        r#"<dataValidations count="1"><dataValidation type="custom" sqref="A1"><formula1>SUM(Table1&#91;收入])&gt;0</formula1></dataValidation></dataValidations></worksheet>"#,
+    );
+    let chart_req: engine_excel::chart::ChartRequest =
+        serde_json::from_value(json!({"add":[{"sheet":"Other","type":"column","data":"A1:C4"}]}))
+            .unwrap();
+    let chart_book = engine_excel::chart::chart(&book, &Open::new("图.xlsx"), &chart_req)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let chart_book = swapped(
+        &chart_book,
+        "xl/charts/chart1.xml",
+        "Other!$B$2:$B$4",
+        "Table1&#91;收入]",
+    );
+    for formula in [
+        "TABLE1&#91;收入]",
+        "TABLE1<!--注释-->[收入]",
+        "TABLE1<![CDATA[[收入]]]>",
+    ] {
+        let changed = swapped(&formulas, other, "TABLE1[收入]", formula);
+        let why = not_renewed(&p.xml, Some(&changed), renamed);
+        assert!(why.contains("按列名用着"), "{why}");
+    }
+    for book in [named, cf, dv, chart_book] {
+        let why = not_renewed(&p.xml, Some(&book), renamed);
+        assert!(why.contains("按列名用着"), "{why}");
+    }
+    let literal = swapped(
+        &formulas,
+        other,
+        "SUM(TABLE1[收入])",
+        "&quot;Table1[收入]&quot;",
+    );
+    renewed(&p.xml, Some(&literal), renamed);
+}
+
+#[test]
+fn label_cell_reference_is_checked_and_blocks_data_change() {
+    let p = made("pie", ONE, json!({}));
+    let label = r#"<c:dLbls><c:dLbl><c:idx val="0"/><c:tx><c:strRef><c:f>Sheet1!$A$2</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>甲</c:v></c:pt></c:strCache></c:strRef></c:tx></c:dLbl></c:dLbls>"#;
+    let xml = p.xml.replacen("<c:cat>", &format!("{label}<c:cat>"), 1);
+    assert!(verify::chart_part(&xml, p.workbook.as_deref()).is_ok());
+    assert!(
+        verify::chart_part(
+            &xml.replace("Sheet1!$A$2</c:f>", "Sheet1!$A$3</c:f>"),
+            p.workbook.as_deref()
+        )
+        .is_err()
+    );
+    assert!(not_renewed(&xml, p.workbook.as_deref(), ONE).contains("标签"));
+    let group = xml
+        .replace("<c:dLbl><c:idx val=\"0\"/>", "")
+        .replace("</c:dLbl>", "");
+    assert!(not_renewed(&group, p.workbook.as_deref(), ONE).contains("标签"));
+    // 自己写死的标签，或扩展里恰好同名的节点，都可以跟着点搬。
+    let literal = xml.replace("<c:tx><c:strRef><c:f>Sheet1!$A$2</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>甲</c:v></c:pt></c:strCache></c:strRef></c:tx>", "<c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>甲</a:t></a:r></a:p></c:rich></c:tx>");
+    renewed(&literal, p.workbook.as_deref(), ONE);
+    let extension = p.xml.replace("</c:chartSpace>", r#"<c:extLst><c:ext uri="vendor"><v:dLbl xmlns:v="urn:vendor"><v:tx><v:strRef/></v:tx></v:dLbl></c:ext></c:extLst></c:chartSpace>"#);
+    renewed(&extension, p.workbook.as_deref(), ONE);
+}
+
+#[test]
+fn text_number_categories_keep_distinct_point_colors() {
+    let p = made(
+        "pie",
+        &[&["", "占比"], &["01", "1"], &["1", "2"]],
+        json!({}),
+    );
+    let xml = p.xml.replacen(
+        "<a:schemeClr val=\"accent1\"/>",
+        "<a:srgbClr val=\"FF0000\"/>",
+        1,
+    );
+    let new = renewed(
+        &xml,
+        p.workbook.as_deref(),
+        &[&["", "占比"], &["1", "2"], &["01", "1"]],
+    );
+    let (_, point) = new.xml.split_once("<c:dPt><c:idx val=\"1\"/>").unwrap();
+    assert!(point.split_once("</c:dPt>").unwrap().0.contains("FF0000"));
+}
+
+#[test]
+fn vendor_axis_id_is_untouched() {
+    let p = made("column", TWO, json!({}));
+    let ext = r#"<c:extLst><c:ext uri="vendor"><v:axId xmlns:v="urn:vendor" val="3000000000" keep="yes"><v:payload>供应商数据</v:payload></v:axId></c:ext></c:extLst>"#;
+    let xml = p
+        .xml
+        .replace("</c:chartSpace>", &format!("{ext}</c:chartSpace>"));
+    let (out, _) = edited(&xml, None, json!({"title":"Q4"}));
+    assert!(out.contains(ext));
+}
+
+#[test]
+fn title_uses_namespace_in_scope() {
+    let p = made("column", TWO, json!({}));
+    let xml = p.xml.replace("<c:chart>", "<k:chart xmlns:k=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:c=\"urn:vendor\" xmlns:a=\"urn:vendor2\" xmlns:d=\"http://schemas.openxmlformats.org/drawingml/2006/main\">")
+        .replace("</c:chart>", "</k:chart>");
+    let start = xml.find("<k:chart").unwrap();
+    let end = xml.find("</k:chart>").unwrap();
+    let xml = format!(
+        "{}{}{}",
+        &xml[..start],
+        xml[start..end]
+            .replace("<c:", "<k:")
+            .replace("</c:", "</k:")
+            .replace("<a:", "<d:")
+            .replace("</a:", "</d:"),
+        &xml[end..]
+    );
+    let (out, _) = edited(&xml, None, json!({"title":"Q4"}));
+    assert!(out.contains("<k:title>") && out.contains("<d:t>Q4</d:t>"));
+    assert!(out.contains("<c:chartSpace "));
+}
+
+#[test]
+fn scoped_series_edits_preserve_vendor_nodes() {
+    let p = made("column", TWO, json!({}));
+    let start = p.xml.find("<c:ser>").unwrap();
+    let end = start + p.xml[start..].find("</c:ser>").unwrap() + "</c:ser>".len();
+    let vendor = r#"<v:spPr xmlns:v="urn:vendor" keep="yes"><v:payload>内容</v:payload></v:spPr>"#;
+    let ser = p.xml[start..end].replace("<c:", "<k:").replace("</c:", "</k:").replace("<a:", "<d:").replace("</a:", "</d:")
+        .replace("<k:ser>", r#"<k:ser xmlns:k="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="urn:vendor" xmlns:a="urn:vendor2">"#)
+        .replace("<k:spPr>", &format!("{vendor}<k:spPr>"));
+    let xml = format!("{}{}{}", &p.xml[..start], ser, &p.xml[end..]);
+    assert!(xml.contains(vendor));
+    let (out, _) = edited(
+        &xml,
+        None,
+        json!({"series":[{"name":"收入","color":"#FF0000"}]}),
+    );
+    assert!(out.contains(vendor));
+    assert_eq!(
+        read(&out).unwrap().series[0].color.as_deref(),
+        Some("#FF0000")
+    );
+    let new = renewed(&out, p.workbook.as_deref(), MORE);
+    assert!(new.xml.contains(vendor));
+    assert_eq!(
+        read(&new.xml).unwrap().series[0].color.as_deref(),
+        Some("#FF0000")
+    );
+}
+
+#[test]
+fn cache_does_not_hide_error_or_general_number_mismatch() {
+    let p = made("column", TWO, json!({}));
+    let book = p.workbook.as_deref().unwrap();
+    let xml = part_text(book, "xl/worksheets/sheet1.xml");
+    let start = xml.find("<c r=\"B2\"").unwrap();
+    let end = start + xml[start..].find("</c>").unwrap() + 4;
+    let err = common::zip::with_part(
+        book,
+        "xl/worksheets/sheet1.xml",
+        &format!(
+            "{}<c r=\"B2\" t=\"e\"><v>#N/A</v></c>{}",
+            &xml[..start],
+            &xml[end..]
+        ),
+    );
+    assert!(verify::chart_part(&p.xml, Some(&err)).is_err());
+    for value in ["#N/A", "0", ""] {
+        verify::chart_part(
+            &p.xml
+                .replace("<c:v>12.5</c:v>", &format!("<c:v>{value}</c:v>")),
+            Some(&err),
+        )
+        .unwrap();
+    }
+    let num = common::zip::with_part(
+        book,
+        "xl/worksheets/sheet1.xml",
+        &xml.replace(
+            "<c r=\"A2\" t=\"inlineStr\"><is><t>华北</t></is></c>",
+            "<c r=\"A2\"><v>5</v></c>",
+        ),
+    );
+    assert_ne!(num, book);
+    assert!(verify::chart_part(&p.xml, Some(&num)).is_err());
+    verify::chart_part(
+        &p.xml.replace("<c:v>华北</c:v>", "<c:v>5</c:v>"),
+        Some(&num),
+    )
+    .unwrap();
+    // 常规格式显示出来只有十来位。
+    for (cell, shown) in [
+        ("3.14159265358979", "3.141592654"),
+        ("1234567890123", "1.23457E+12"),
+    ] {
+        let num = common::zip::with_part(
+            book,
+            "xl/worksheets/sheet1.xml",
+            &xml.replace(
+                "<c r=\"A2\" t=\"inlineStr\"><is><t>华北</t></is></c>",
+                &format!("<c r=\"A2\"><v>{cell}</v></c>"),
+            ),
+        );
+        let drawn = p
+            .xml
+            .replace("<c:v>华北</c:v>", &format!("<c:v>{shown}</c:v>"));
+        verify::chart_part(&drawn, Some(&num)).unwrap();
+        let off = p.xml.replace("<c:v>华北</c:v>", "<c:v>3.2</c:v>");
+        assert!(verify::chart_part(&off, Some(&num)).is_err());
+    }
+}
+
+#[test]
+fn chart_reference_must_be_one_dimensional_and_bounded() {
+    let p = made("column", TWO, json!({}));
+    for range in ["$A$2:$B$3", "$A$1:$XFD$1048576", "$A$1:$A$100001"] {
+        let xml = p.xml.replace("$A$2:$A$4", range);
+        assert!(
+            verify::chart_part(&xml, p.workbook.as_deref())
+                .unwrap_err()
+                .contains("单行")
+        );
+    }
+}
+
+#[test]
+fn named_pivot_sources_block_chart_data_change() {
+    let p = made("column", TWO, json!({}));
+    let req: TableRequest = serde_json::from_value(
+        json!({"add_tables":[{"sheet":"Sheet1","range":"A1:C4","name":"Table1"}]}),
+    )
+    .unwrap();
+    let book = table(p.workbook.as_deref().unwrap(), &Open::new("图.xlsx"), &req)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let req: TableRequest = serde_json::from_value(
+        json!({"add_pivots":[{"source":"Table1","rows":["地区"],"values":[{"field":"收入"}]}]}),
+    )
+    .unwrap();
+    let book = table(&book, &Open::new("图.xlsx"), &req)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let name = names(&book)
+        .into_iter()
+        .find(|n| n.contains("pivotCacheDefinition") && n.ends_with(".xml"))
+        .unwrap();
+    let text = part_text(&book, &name);
+    let start = text.find("<worksheetSource").unwrap();
+    let end = start + text[start..].find("/>").unwrap() + 2;
+    for source in ["Table1", "SourceName"] {
+        let named = if source == "SourceName" {
+            swapped(
+                &book,
+                "xl/workbook.xml",
+                "</sheets>",
+                "</sheets><definedNames><definedName name=\"SourceName\">Sheet1!$A$1:$C$4</definedName></definedNames>",
+            )
+        } else {
+            book.clone()
+        };
+        let named = common::zip::with_part(
+            &named,
+            &name,
+            &format!(
+                "{}<worksheetSource name=\"{source}\"/>{}",
+                &text[..start],
+                &text[end..]
+            ),
+        );
+        assert!(not_renewed(&p.xml, Some(&named), TWO).contains("透视表"));
+    }
+}
+
+#[test]
+fn exhausted_table_column_ids_are_refused() {
+    let p = made("column", TWO, json!({}));
+    let req: TableRequest =
+        serde_json::from_value(json!({"add_tables":[{"sheet":"Sheet1","range":"A1:C4"}]})).unwrap();
+    let book = table(p.workbook.as_deref().unwrap(), &Open::new("图.xlsx"), &req)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let book = swapped(
+        &book,
+        "xl/tables/table1.xml",
+        "tableColumn id=\"3\"",
+        "tableColumn id=\"4294967295\"",
+    );
+    assert!(not_renewed(&p.xml, Some(&book), MORE).contains("编号"));
+    let name = Book::open(&book, &Open::new("图.xlsx")).unwrap().tables()[0]
+        .name
+        .clone();
+    let req =
+        serde_json::from_value(json!({"edit_tables":[{"table":name,"range":"A1:D4"}]})).unwrap();
+    let result = table(&book, &Open::new("图.xlsx"), &req).unwrap();
+    assert!(result.rejected.join("\n").contains("编号"));
+    let req = serde_json::from_value(
+        json!({"add_cols":[{"sheet":"Sheet1","after":"B","from_row":1,"cols":[["净额"]]}]}),
+    )
+    .unwrap();
+    let result = engine_excel::edit::edit(&book, &Open::new("图.xlsx"), &req).unwrap();
+    assert!(result.rejected.join("\n").contains("编号"));
+}
+
+#[test]
+fn formatted_numeric_categories_can_have_office_display_text() {
+    let p = made(
+        "column",
+        &[
+            &["", "量"],
+            &["2026/10/1", "1"],
+            &["5 kg", "2"],
+            &["12.5%", "3"],
+        ],
+        json!({}),
+    );
+    let b = engine_excel::edit::create(
+        &[engine_excel::edit::NewSheet {
+            name: "Sheet1".into(),
+            rows: strings(&[&["", "量"], &["46296", "1"], &["5", "2"], &["0.125", "3"]]),
+        }],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let req = serde_json::from_value(json!({"cells":[
+        {"sheet":"Sheet1","range":"A2","number_format":"yyyy/m/d"},
+        {"sheet":"Sheet1","range":"A3","number_format":"0\" kg\""},
+        {"sheet":"Sheet1","range":"A4","number_format":"0.0%"}
+    ]}))
+    .unwrap();
+    let b = engine_excel::format::format(&b, &Open::new("图.xlsx"), &req)
+        .unwrap()
+        .bytes
+        .unwrap();
+    verify::chart_part(&p.xml, Some(&b)).unwrap();
+}
+
+#[test]
+fn office_saved_gallery_caches_match_the_workbook() {
+    let book = include_bytes!("../samples/fixed/gallery.xlsx");
+    for n in 1..=4 {
+        let xml = part_text(book, &format!("xl/charts/chart{n}.xml"));
+        verify::chart_data(&xml, Some(book)).unwrap();
     }
 }

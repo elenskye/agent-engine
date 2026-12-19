@@ -131,6 +131,9 @@ impl Table {
                 let mut cols = objects::column_xmls(&self.xml).ok_or_else(bad)?;
                 let prefix = objects::prefix_of(&self.xml);
                 let mut id = objects::max_column_id(&self.xml);
+                if id.checked_add(count).is_none() {
+                    return Err("表格对象的列编号已用完".into());
+                }
                 let fresh: Vec<String> = new
                     .iter()
                     .map(|n| {

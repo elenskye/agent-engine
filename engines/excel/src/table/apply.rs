@@ -872,7 +872,10 @@ fn edit_one(
             } else {
                 let j = fresh_cols.iter().position(|x| *x == c).unwrap_or(0);
                 let (n, rewrite) = &fresh[j];
-                id += 1;
+                let Some(next) = id.checked_add(1) else {
+                    return fail("列编号已用完".into());
+                };
+                id = next;
                 out_cols.push(objects::new_column(&pfx, id, n));
                 out_names.push(n.clone());
                 if header && *rewrite {
