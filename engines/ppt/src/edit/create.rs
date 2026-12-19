@@ -1,11 +1,12 @@
 //! 照模板新建整份：母版、版式、主题整套带上，示例页和它们的东西都不带。
 use super::{
-    Problems, Refused, Seed, esc,
+    CT, P, Problems, R, Refused, Seed, esc,
+    notes::{add_master, notes_rels, notes_xml, page_xml},
     object::{Board, Canvas, Object, What, missing},
-    package::{DECL, Package, Rel},
+    package::{DECL, Ids, Package, Rel},
+    patch::{Patch, patch, select, strip},
     picture::{Probe, probe},
     readback,
-    text::{Look, paragraphs, parse},
 };
 use crate::{
     Document, Format, Limits, Open, check,
@@ -19,14 +20,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
-    ops::Range,
 };
 
-const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
-const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
-const CT: &str = "application/vnd.openxmlformats-officedocument";
 const MAX_PAGES: usize = 200;
 const MAX_OBJECTS: usize = 60;
 
@@ -427,7 +423,7 @@ fn write(
             None => {
                 new_notes = true;
                 rels.retain(|r| r.kind() != "notesMaster");
-                let part = add_notes_master(package, deck)?;
+                let part = add_master(package, deck)?;
                 let rel = Rel::to(&main, ids.next(), format!("{R}/notesMaster"), &part);
                 rels.push(rel.clone());
                 rel
@@ -479,18 +475,7 @@ fn write(
             let note = format!("ppt/notesSlides/notesSlide{}.xml", i + 1);
             let id = format!("rId{}", own.len() + 1);
             own.push(Rel::to(&part, id, format!("{R}/notesSlide"), &note));
-            package.set_rels(
-                &note,
-                vec![
-                    Rel::to(
-                        &note,
-                        "rId1".into(),
-                        format!("{R}/notesMaster"),
-                        &notes_master,
-                    ),
-                    Rel::to(&note, "rId2".into(), format!("{R}/slide"), &part),
-                ],
-            );
+            package.set_rels(&note, notes_rels(&note, &notes_master, &part));
             package.put(
                 &note,
                 &format!("{CT}.presentationml.notesSlide+xml"),
@@ -548,110 +533,6 @@ fn write(
     Ok(relinked)
 }
 
-/// 没用过的关系编号。
-struct Ids {
-    used: BTreeSet<String>,
-    last: usize,
-}
-impl Ids {
-    fn new(rels: &[Rel]) -> Self {
-        Self {
-            used: rels.iter().map(|r| r.id.clone()).collect(),
-            last: 0,
-        }
-    }
-    fn next(&mut self) -> String {
-        loop {
-            self.last += 1;
-            let id = format!("rId{}", self.last);
-            if !self.used.contains(&id) {
-                return id;
-            }
-        }
-    }
-}
-
-/// 一页的外壳：`sld`、`notes`、`notesMaster` 都是这个样子。
-fn page_xml(tag: &str, shapes: &str, extra: &str, tail: &str) -> Vec<u8> {
-    format!(
-        r#"{DECL}<p:{tag} xmlns:a="{A}" xmlns:r="{R}" xmlns:p="{P}"><p:cSld>{}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree>{extra}</p:cSld>{tail}</p:{tag}>"#,
-        if tag == "notesMaster" {
-            r#"<p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>"#
-        } else {
-            ""
-        }
-    )
-    .into_bytes()
-}
-
-fn notes_xml(text: &str) -> Vec<u8> {
-    let shapes = format!(
-        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="幻灯片"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="备注"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{}</p:txBody></p:sp>"#,
-        paragraphs(&note_lines(text), &Look::default())
-    );
-    page_xml(
-        "notes",
-        &shapes,
-        "",
-        "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>",
-    )
-}
-
-pub(super) fn note_lines(text: &str) -> Vec<super::text::Line> {
-    parse(text, true)
-}
-
-/// 模板没有备注母版：新建一个，主题另存一份（和幻灯片母版共用，PowerPoint 会要修复）。
-fn add_notes_master(package: &mut Package, deck: &Deck) -> Result<String, Refused> {
-    let source = package.actual(&deck.masters[0].theme.part);
-    let theme = package.free("ppt/theme/theme", "xml");
-    let bytes = package
-        .bytes(&source)
-        .map_err(|_| Refused::one("damaged", "模板的主题读不出来，备注写不进去。"))?;
-    let rels = package.rels(&source)?;
-    let rels = rels
-        .into_iter()
-        .map(|r| match &r.part {
-            Some(part) => Rel::to(&theme, r.id, r.ty, part),
-            None => r,
-        })
-        .collect();
-    package.put(&theme, &format!("{CT}.theme+xml"), bytes);
-    package.set_rels(&theme, rels);
-    let part = package.free("ppt/notesMasters/notesMaster", "xml");
-    let frame = |x, y, w, h| {
-        format!(
-            r#"<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#
-        )
-    };
-    let shapes = format!(
-        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="幻灯片"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr><p:spPr>{}<a:noFill/><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="备注"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr><p:spPr>{}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" altLang="en-US"/><a:t>备注</a:t></a:r></a:p></p:txBody></p:sp>"#,
-        frame(685_800, 1_143_000, 5_486_400, 3_086_100),
-        frame(685_800, 4_400_550, 5_486_400, 3_600_450)
-    );
-    let mut tail = String::from(
-        r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle>"#,
-    );
-    for level in 1..=9 {
-        let _ = write!(
-            tail,
-            r#"<a:lvl{level}pPr marL="{}" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl{level}pPr>"#,
-            (level - 1) * 457_200
-        );
-    }
-    tail.push_str("</p:notesStyle>");
-    package.put(
-        &part,
-        &format!("{CT}.presentationml.notesMaster+xml"),
-        page_xml("notesMaster", &shapes, "", &tail),
-    );
-    package.set_rels(
-        &part,
-        vec![Rel::to(&part, "rId1".into(), format!("{R}/theme"), &theme)],
-    );
-    Ok(part)
-}
-
 /// 文件属性重写：不带模板作者、公司、时间。
 fn properties(package: &mut Package, pages: &[Page<'_>]) -> Result<(), Refused> {
     let title = pages[0]
@@ -701,47 +582,6 @@ fn properties(package: &mut Package, pages: &[Page<'_>]) -> Result<(), Refused> 
     }
     package.set_rels("", rels);
     Ok(())
-}
-
-type Patch = (Range<usize>, String);
-
-/// 按原文的范围换掉几截，别的字节不动。
-fn patch(text: &str, mut patches: Vec<Patch>) -> String {
-    // 稳定排序：插在同一处的照加进来的先后。
-    patches.sort_by_key(|(range, _)| range.start);
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (range, new) in patches {
-        out.push_str(&text[at..range.start]);
-        out.push_str(&new);
-        at = range.end;
-    }
-    out.push_str(&text[at..]);
-    out
-}
-
-/// 最外层符合 `gone` 的元素。
-fn select<'a, 'i>(
-    node: roxmltree::Node<'a, 'i>,
-    gone: &dyn Fn(roxmltree::Node<'a, 'i>) -> bool,
-    out: &mut Vec<roxmltree::Node<'a, 'i>>,
-) {
-    for child in node.children().filter(|n| n.is_element()) {
-        if gone(child) {
-            out.push(child);
-        } else {
-            select(child, gone, out);
-        }
-    }
-}
-
-/// 去掉符合的元素；一个都没有（或读不出来）是 `None`。
-fn strip(text: &str, gone: impl Fn(roxmltree::Node<'_, '_>) -> bool) -> Option<String> {
-    let doc = roxmltree::Document::parse(text).ok()?;
-    let mut found = Vec::new();
-    select(doc.root_element(), &|n| gone(n), &mut found);
-    let patches: Vec<Patch> = found.iter().map(|n| (n.range(), String::new())).collect();
-    (!patches.is_empty()).then(|| patch(text, patches))
 }
 
 /// 主部件：换页清单，去掉节、自定义放映、写保护和指着没带的部件的元素。

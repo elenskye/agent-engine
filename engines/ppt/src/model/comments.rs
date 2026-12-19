@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     Result,
     pkg::{Package, Rel},
+    read::render::cell_address,
     xml::El,
 };
 use std::collections::HashMap;
@@ -65,77 +66,85 @@ fn anchor(n: &El, page: &Page) -> Anchor {
     }) {
         return Anchor::Gone;
     }
-    if let Some(sp) = anchor.and_then(|a| a.descendants().find(|e| e.name == "ac:spMk")) {
-        let id = sp.val::<u32>("id");
-        let creation = sp
-            .attr("creationId")
-            .filter(|s| s.chars().any(|c| c.is_ascii_hexdigit() && c != '0'));
-        let Some(e) = page.walk().find(|e| {
-            e.id.0.last().copied() == id
-                && creation.is_none_or(|id| {
-                    e.creation_id
-                        .as_ref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(id))
-                })
-        }) else {
-            return Anchor::Gone;
-        };
-        if let Some(tx) = anchor.and_then(|a| a.descendants().find(|e| e.name == "ac:txMk")) {
-            let Some(len) = tx.attr("len").unwrap_or("0").parse::<usize>().ok() else {
-                return Anchor::Lost(e.id.clone());
-            };
-            if len == 0 {
-                return Anchor::Element(e.id.clone());
-            }
-            let Some(start) = tx.val::<usize>("cp") else {
-                return Anchor::Lost(e.id.clone());
-            };
-            if let Some(body) = &e.text {
-                let utf: Vec<_> = body
-                    .paras
-                    .iter()
-                    .flat_map(|p| {
-                        p.spans
-                            .iter()
-                            .flat_map(|s| {
-                                let text = if s.what == SpanKind::Break {
-                                    "\u{b}"
-                                } else {
-                                    &s.text
-                                };
-                                text.encode_utf16()
-                            })
-                            .chain(std::iter::once(13u16))
-                    })
-                    .collect();
-                if tx
-                    .child("ac:context")
-                    .filter(|n| n.attr("hash").is_some())
-                    .is_some_and(|n| {
-                        n.val::<usize>("len") != Some(utf.len())
-                            || n.val::<u32>("hash")
-                                != Some(utf.iter().fold(0u32, |h, &c| {
-                                    h.wrapping_mul(33).wrapping_add(u32::from(c))
-                                }))
-                    })
-                {
-                    return Anchor::Lost(e.id.clone());
-                }
-                if let Some(quote) = start.checked_add(len).and_then(|end| utf.get(start..end)) {
-                    return Anchor::Text {
-                        id: e.id.clone(),
-                        start,
-                        len,
-                        quote: String::from_utf16_lossy(quote),
-                    };
-                }
-            }
-            return Anchor::Lost(e.id.clone());
-        }
-        Anchor::Element(e.id.clone())
-    } else {
-        Anchor::Page
+    // 挂在哪个元素：文本框、表格、图片、连线、组合各有各的标记，组合里的外面还套着组合的。
+    let Some(mark) = anchor.and_then(|a| {
+        a.descendants()
+            .filter(|e| {
+                e.name.starts_with("ac:") && e.name.ends_with("Mk") && e.attr("id").is_some()
+            })
+            .last()
+    }) else {
+        return Anchor::Page;
+    };
+    let id = mark.val::<u32>("id");
+    let creation = mark
+        .attr("creationId")
+        .filter(|s| s.chars().any(|c| c.is_ascii_hexdigit() && c != '0'));
+    let Some(e) = page.walk().find(|e| {
+        e.id.0.last().copied() == id
+            && creation.is_none_or(|id| {
+                e.creation_id
+                    .as_ref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(id))
+            })
+    }) else {
+        return Anchor::Gone;
+    };
+    let find = |name| anchor.and_then(|a| a.descendants().find(|e| e.name == name));
+    let Some(tx) = find("ac:txMk") else {
+        return Anchor::Element(e.id.clone());
+    };
+    text_anchor(e, tx, find("ac:tcMk")).unwrap_or_else(|| Anchor::Lost(e.id.clone()))
+}
+/// 选中的那几个字；对不上是 `None`。
+fn text_anchor(e: &Element, tx: &El, cell: Option<&El>) -> Option<Anchor> {
+    let len = tx.attr("len").unwrap_or("0").parse::<usize>().ok()?;
+    if len == 0 {
+        return Some(Anchor::Element(e.id.clone()));
     }
+    let start = tx.val::<usize>("cp")?;
+    let (body, cell) = match cell {
+        None => (e.text.as_ref()?, None),
+        Some(mark) => {
+            let Kind::Table(table) = &e.kind else {
+                return None;
+            };
+            let (row, col) = table.cell_at(mark.attr("rowId")?, mark.attr("colId")?)?;
+            let body = &table.rows[row].cells.get(col)?.text;
+            (body, Some(cell_address(row + 1, col)))
+        }
+    };
+    let units = anchor_units(body);
+    let context = tx.child("ac:context").filter(|n| n.attr("hash").is_some());
+    if context.is_some_and(|n| {
+        n.val::<usize>("len") != Some(units.len()) || n.val::<u32>("hash") != Some(digest(&units))
+    }) {
+        return None;
+    }
+    let quote = units.get(start..start.checked_add(len)?)?;
+    Some(Anchor::Text {
+        id: e.id.clone(),
+        cell,
+        start,
+        len,
+        quote: String::from_utf16_lossy(quote),
+    })
+}
+/// 锚点数字用的那一串：逐个 UTF-16 单元，软换行算一个 `\u{b}`，每段末尾一个 `\r`
+/// （真 PowerPoint 上测过表情、组合符、软换行，`docs/design.md` §4.7）。
+pub(crate) fn anchor_units(body: &TextBody) -> Vec<u16> {
+    let mut units = Vec::new();
+    for para in &body.paras {
+        units.extend(para.plain().encode_utf16());
+        units.push(13);
+    }
+    units
+}
+/// 锚点里上下文的摘要。
+pub(crate) fn digest(units: &[u16]) -> u32 {
+    units.iter().fold(0, |h: u32, &c| {
+        h.wrapping_mul(33).wrapping_add(u32::from(c))
+    })
 }
 pub(crate) fn read(
     pkg: &mut Package,

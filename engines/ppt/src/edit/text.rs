@@ -106,7 +106,7 @@ pub(crate) fn parse(text: &str, levels: bool) -> Vec<Line> {
 }
 
 /// 拆出两边各两个星号的粗体；配不成对的、里面两头是空格的照原样。
-fn bold(mut rest: &str) -> Vec<(String, bool)> {
+pub(super) fn bold(mut rest: &str) -> Vec<(String, bool)> {
     let mut runs: Vec<(String, bool)> = Vec::new();
     let mut plain = String::new();
     while let Some(at) = rest.find("**") {

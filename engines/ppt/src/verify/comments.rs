@@ -4,16 +4,82 @@ use super::{
     slides::{a, active, p},
     *,
 };
+use roxmltree::Node;
 
 const PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
 const AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
 const CREATION: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
 const ZERO: &str = "{00000000-0000-0000-0000-000000000000}";
 
+/// 挂得了批注的几种元素各自的标记。
+const MARKS: [&str; 5] = ["spMk", "graphicFrameMk", "picMk", "cxnSpMk", "grpSpMk"];
+
 struct Anchor {
     creation: Option<String>,
+    text: Context,
+    /// 表格的每一格，按行列的编号。
+    cells: BTreeMap<(String, String), Context>,
+}
+
+/// 一段上下文的长度和摘要。
+#[derive(Default, Clone, Copy)]
+struct Context {
     len: usize,
     hash: u32,
+}
+impl Context {
+    fn of(body: Option<Node<'_, '_>>) -> Self {
+        let mut c = Self::default();
+        for para in body
+            .iter()
+            .flat_map(|b| b.children())
+            .filter(|n| a(*n, "p"))
+        {
+            for node in para.descendants().filter(|n| active(*n)) {
+                if a(node, "t") {
+                    node.text()
+                        .iter()
+                        .for_each(|t| t.encode_utf16().for_each(|u| c.add(u)));
+                } else if a(node, "br") {
+                    c.add(11);
+                }
+            }
+            c.add(13);
+        }
+        c
+    }
+    fn add(&mut self, unit: u16) {
+        self.len += 1;
+        self.hash = self.hash.wrapping_mul(33).wrapping_add(u32::from(unit));
+    }
+}
+
+fn cells(table: Node<'_, '_>) -> BTreeMap<(String, String), Context> {
+    let id = |n: Node<'_, '_>, name: &str| {
+        n.descendants()
+            .find(|c| c.has_tag_name((CREATION, name)))
+            .and_then(|c| c.attribute("val"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let grid = table.children().find(|n| a(*n, "tblGrid"));
+    let columns: Vec<_> = grid
+        .iter()
+        .flat_map(|g| g.children())
+        .filter(|n| a(*n, "gridCol"))
+        .map(|n| id(n, "colId"))
+        .collect();
+    let mut out = BTreeMap::new();
+    for row in table.children().filter(|n| a(*n, "tr")) {
+        let row_id = id(row, "rowId");
+        for (cell, column) in row.children().filter(|n| a(*n, "tc")).zip(&columns) {
+            let body = cell.children().find(|n| a(*n, "txBody"));
+            // 编号重复时和读入一样，认前面那个。
+            out.entry((row_id.clone(), column.clone()))
+                .or_insert_with(|| Context::of(body));
+        }
+    }
+    out
 }
 
 fn anchors(doc: &Document<'_>) -> BTreeMap<u32, Anchor> {
@@ -27,38 +93,17 @@ fn anchors(doc: &Document<'_>) -> BTreeMap<u32, Anchor> {
             .find(|c| c.has_tag_name((CREATION, "creationId")))
             .and_then(|n| n.attribute("id"))
             .map(str::to_owned);
-        let text = n
-            .parent()
-            .and_then(|n| n.parent())
-            .and_then(|shape| shape.children().find(|c| p(*c, "txBody")));
-        let mut len = 0usize;
-        let mut hash = 0u32;
-        let mut add = |c: u16| {
-            len += 1;
-            hash = hash.wrapping_mul(33).wrapping_add(u32::from(c));
-        };
-        if let Some(text) = text {
-            for para in text.children().filter(|n| a(*n, "p")) {
-                for node in para.descendants().filter(|n| active(*n)) {
-                    if a(node, "t") {
-                        if let Some(text) = node.text() {
-                            for c in text.encode_utf16() {
-                                add(c);
-                            }
-                        }
-                    } else if a(node, "br") {
-                        add(11);
-                    }
-                }
-                add(13);
-            }
-        }
+        let shape = n.parent().and_then(|n| n.parent());
+        let text = shape.and_then(|s| s.children().find(|c| p(*c, "txBody")));
+        let table = shape
+            .filter(|s| p(*s, "graphicFrame"))
+            .and_then(|s| s.descendants().find(|c| a(*c, "tbl")));
         out.insert(
             id,
             Anchor {
                 creation,
-                len,
-                hash,
+                text: Context::of(text),
+                cells: table.map(cells).unwrap_or_default(),
             },
         );
     }
@@ -100,7 +145,13 @@ pub(super) fn check(
             continue;
         };
         let shapes = cache.entry(slide).or_insert_with(|| anchors(slide_doc));
-        for sp in parent.children().filter(|n| n.has_tag_name((AC, "spMk"))) {
+        let marks: Vec<_> = parent
+            .children()
+            .filter(|n| {
+                n.tag_name().namespace() == Some(AC) && MARKS.contains(&n.tag_name().name())
+            })
+            .collect();
+        for sp in &marks {
             let anchor = sp
                 .attribute("id")
                 .and_then(|id| id.parse::<u32>().ok())
@@ -128,18 +179,39 @@ pub(super) fn check(
                     "批注指向的元素身份号不一致",
                 );
             }
+            // 选中的字在最里面那个元素里；外面的是它所在的组合。
+            if Some(sp) != marks.last() {
+                continue;
+            }
+            let cell = parent.children().find(|n| n.has_tag_name((AC, "tcMk")));
+            let text = match cell {
+                None => Some(anchor.text),
+                Some(n) => {
+                    let id = |name| n.attribute(name).unwrap_or_default().to_owned();
+                    anchor.cells.get(&(id("rowId"), id("colId"))).copied()
+                }
+            };
             for tx in parent.children().filter(|n| n.has_tag_name((AC, "txMk"))) {
+                let Some(text) = text else {
+                    issue(
+                        problems,
+                        ProblemKind::CommentAnchor,
+                        part,
+                        "批注指向的格子不存在",
+                    );
+                    continue;
+                };
                 let pos = tx.attribute("cp").and_then(|v| v.parse::<usize>().ok());
                 let len = tx.attribute("len").unwrap_or("0").parse::<usize>().ok();
                 let context = tx.children().find(|n| n.has_tag_name((AC, "context")));
                 let valid_range = pos
                     .zip(len)
                     .and_then(|(p, n)| p.checked_add(n))
-                    .is_some_and(|end| end <= anchor.len);
+                    .is_some_and(|end| end <= text.len);
                 let valid_context = context.is_none_or(|n| {
-                    n.attribute("len").and_then(|v| v.parse::<usize>().ok()) == Some(anchor.len)
+                    n.attribute("len").and_then(|v| v.parse::<usize>().ok()) == Some(text.len)
                         && n.attribute("hash").and_then(|v| v.parse::<u32>().ok())
-                            == Some(anchor.hash)
+                            == Some(text.hash)
                 });
                 if !valid_range || !valid_context {
                     issue(

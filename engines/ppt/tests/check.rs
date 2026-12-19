@@ -139,6 +139,7 @@ fn table(id: u32, rows: &[&[&str]], heights: i64, rect: [i64; 4]) -> Element {
     };
     let table = Table {
         columns: vec![rect[2] * 12700 / columns as i64; columns],
+        column_ids: vec![None; columns],
         rows: rows
             .iter()
             .map(|r| Row {

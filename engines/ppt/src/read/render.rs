@@ -288,7 +288,7 @@ pub(super) fn percent(size: Size, element: &Element) -> Option<[f64; 4]> {
     Some([x(frame.x), y(frame.y), x(frame.width), y(frame.height)])
 }
 
-fn link(link: &Link) -> String {
+pub(crate) fn link(link: &Link) -> String {
     match link {
         Link::Url(url) => format!("（→ {}）", flat(url)),
         Link::Page(page) => format!("（→ 第 {page} 页）"),
@@ -305,7 +305,7 @@ pub(crate) fn field(kind: &str) -> &'static str {
     }
 }
 
-fn paragraph(para: &Para, line_break: &str) -> String {
+pub(crate) fn paragraph(para: &Para, line_break: &str) -> String {
     let mut text = String::new();
     for span in &para.spans {
         match &span.what {
@@ -325,7 +325,7 @@ fn paragraph(para: &Para, line_break: &str) -> String {
     text
 }
 
-fn body(text: &TextBody) -> String {
+pub(crate) fn body(text: &TextBody) -> String {
     paragraphs(text, "\n")
 }
 
@@ -594,23 +594,34 @@ pub(super) fn repeat_header(element: &Element) -> Result<String> {
     Ok(header.chars().take(1000).collect())
 }
 
+/// 这一行会被当成引擎自己的行，前面要加 `\`。
+fn disguised(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    [
+        "#",
+        "[",
+        "|",
+        "\\",
+        "备注：",
+        "批注：",
+        "合并：",
+        "图表标题：",
+    ]
+    .iter()
+    .any(|prefix| trimmed.starts_with(prefix))
+}
+
+/// 照读出来的样子抄回来的一行，去掉读的时候加的 `\`。
+pub(crate) fn unescape_line(line: &str) -> &str {
+    line.strip_prefix('\\')
+        .filter(|rest| disguised(rest))
+        .unwrap_or(line)
+}
+
 fn escaped_lines(text: &str) -> String {
     text.split('\n')
         .map(|line| {
-            let trimmed = line.trim_start();
-            if [
-                "#",
-                "[",
-                "|",
-                "\\",
-                "备注：",
-                "批注：",
-                "合并：",
-                "图表标题：",
-            ]
-            .iter()
-            .any(|prefix| trimmed.starts_with(prefix))
-            {
+            if disguised(line) {
                 format!("\\{line}")
             } else {
                 line.to_owned()
@@ -836,7 +847,12 @@ pub(super) fn blocks<'a>(
         Item::Comment(c) => {
             let anchor = match &c.anchor {
                 Anchor::Element(id) => format!("，[{id}]"),
-                Anchor::Text { id, quote, .. } => format!("，[{id}]「{}」", flat(quote)),
+                Anchor::Text {
+                    id, cell, quote, ..
+                } => {
+                    let cell = cell.as_ref().map_or(String::new(), |c| format!(" {c}"));
+                    format!("，[{id}]{cell}「{}」", flat(quote))
+                }
                 Anchor::Point { x, y } => format!("，坐标 {x},{y}"),
                 Anchor::Lost(id) => format!("，[{id}] 里的字（已改过，对不上原来那几个字）"),
                 Anchor::Gone => "，元素已不在".into(),

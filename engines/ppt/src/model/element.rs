@@ -610,12 +610,24 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
                 .collect()
         })
         .unwrap_or_default();
+    let column_ids: Vec<Option<String>> = t
+        .child("a:tblGrid")
+        .map(|g| {
+            let id = |n: &El| {
+                let id = n.descendants().find(|n| n.name == "a16:colId")?;
+                id.attr("val").map(str::to_owned)
+            };
+            g.kids("a:gridCol").map(id).collect()
+        })
+        .unwrap_or_default();
     let rows: Vec<_> = t.kids("a:tr").collect();
     let flag = |k| pr.is_some_and(|n| n.flag(k));
     let ctx = eval.text_context();
     let row_count = rows.len();
     ctx.reserve(
-        style_id.as_ref().map_or(0, String::len) + columns.len() * std::mem::size_of::<i64>(),
+        style_id.as_ref().map_or(0, String::len)
+            + columns.len() * std::mem::size_of::<(i64, Option<String>)>()
+            + column_ids.iter().flatten().map(String::len).sum::<usize>(),
     )?;
     let rows = rows
         .into_iter()
@@ -789,6 +801,7 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
         .collect::<Result<Vec<_>>>()?;
     Ok(Table {
         columns,
+        column_ids,
         rows,
         style_known: style_id.is_none() || own.is_some() || builtin,
         style_id,

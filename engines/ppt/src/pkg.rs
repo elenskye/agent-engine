@@ -81,6 +81,10 @@ impl Package {
         let index = index(name).or_else(|| index(&unescape(name)?))?;
         Some(self.zip.name_for_index(index)?.ok()?.into())
     }
+    /// 全部条目的名字，照包里的先后。
+    pub fn entries(&self) -> impl Iterator<Item = String> {
+        (0..self.zip.len()).filter_map(|i| Some(self.zip.name_for_index(i)?.ok()?.into()))
+    }
     /// 压缩着的条目，给原样拷用。
     pub fn raw(&mut self, name: &str) -> Result<ZipFile<'_, Cursor<Arc<[u8]>>>> {
         let index = *self

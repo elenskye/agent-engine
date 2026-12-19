@@ -1,9 +1,9 @@
 mod chart;
 mod color;
-mod comments;
+pub(crate) mod comments;
 mod deck;
 mod element;
-mod text;
+pub(crate) mod text;
 mod types;
 pub(crate) use deck::read;
 pub use types::*;
@@ -91,6 +91,19 @@ impl Page {
             .text
             .as_ref()
             .map(|t| t.plain().split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+impl Table {
+    /// 按 `a16:rowId`、`a16:colId` 找第几行第几列（下标）。
+    pub(crate) fn cell_at(&self, row: &str, col: &str) -> Option<(usize, usize)> {
+        Some((
+            self.rows
+                .iter()
+                .position(|r| r.id.as_deref() == Some(row))?,
+            self.column_ids
+                .iter()
+                .position(|id| id.as_deref() == Some(col))?,
+        ))
     }
 }
 impl TextBody {

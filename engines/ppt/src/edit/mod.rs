@@ -1,23 +1,39 @@
 //! 写：计划 → 写部件 → 核对 → 交字节。[`create`] 照模板生成整份；页内的东西（位置、字、表格、图片、形状）在
 //! [`object`]，不管是哪个工具要写它。
+mod anchors;
 mod create;
+mod expect;
+mod kept;
+mod notes;
 mod object;
 mod package;
+mod pages;
+mod patch;
 mod picture;
 mod place;
 mod readback;
+mod retext;
+mod revise;
+mod session;
 mod table;
 mod text;
 
 pub use create::{Created, Item, PageSpec, SlotText, Spec, create};
 pub use object::{Fit, Object, PictureSpec, ShapeKind, Stack};
 pub(crate) use picture::MAX_BYTES as MAX_IMAGE;
+pub use revise::{Action, Edit, EditSpec, edit};
+pub use session::{EditItem, Edited};
 pub use table::TableSpec;
 pub use text::Align;
 
 use crate::Error;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+
+const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const CT: &str = "application/vnd.openxmlformats-officedocument";
 
 /// 一次最多列几条原因。
 const MAX_REASONS: usize = 20;
@@ -37,6 +53,29 @@ pub struct Reason {
     pub kind: &'static str,
     /// 一句中文：第几页、哪个、该怎么改。
     pub detail: String,
+}
+
+impl Reason {
+    fn new(kind: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
+/// 只剩第一条：一条改动里的一步做不了时用。
+impl From<Refused> for Reason {
+    fn from(e: Refused) -> Self {
+        e.reasons
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Self::new(e.kind, ""))
+    }
+}
+impl From<Error> for Reason {
+    fn from(e: Error) -> Self {
+        Refused::from(e).into()
+    }
 }
 
 impl Refused {

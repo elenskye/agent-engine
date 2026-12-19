@@ -1,8 +1,10 @@
 //! 给 Agent 的工具包。
 mod create;
+mod edit;
 mod find;
 mod read;
 mod template_info;
+mod written;
 
 use crate::{
     Document, Error, Limits, Open,
@@ -18,6 +20,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/ppt_find.json"),
     include_str!("../../tools/ppt_template_info.json"),
     include_str!("../../tools/ppt_create.json"),
+    include_str!("../../tools/ppt_edit.json"),
 ];
 
 const DATA_NOTE: &str =
@@ -45,6 +48,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
                 handler!("ppt_template_info", template_info::run),
             ),
             ("ppt_create", handler!("ppt_create", create::run)),
+            ("ppt_edit", handler!("ppt_edit", edit::run)),
         ],
     )
     .expect("清单和实现一一对应")

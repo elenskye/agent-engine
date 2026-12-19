@@ -3,7 +3,7 @@
   "title": "改页和文字",
   "summary": "改演示文稿的文字、备注，增删、调序、复制页，换版式",
   "description": "改 .pptx 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。",
-  "details": "换字只动不同的那几个字，前后的粗体、颜色、链接留着；新加的字跟前一个字的格式。没动的页的部件逐字节不变。复制页时备注、图表和内嵌工作簿各复制一份，批注不带。删页、挪页时节和自定义放映跟着改；别的页里有跳到被删页的链接时拒绝并说是哪几页。.potx 当模板用，不在这里改。改字号、颜色、位置用 ppt_object 的 edit。",
+  "details": "换字只动不同的那几个字，前后的粗体、颜色、链接留着；新加的字跟前一个字的格式，写了 ** 的加粗；‹页码›、‹日期› 和公式照 ppt_read 原样留着。批注跟着它选中的字走。没动的页的部件逐字节不变。复制页时备注、图表和内嵌工作簿各复制一份，批注不带。删页、挪页时节和自定义放映跟着改；别的页里有跳到被删页的链接时拒绝并说是哪几页。.potx 当模板用，不在这里改。改字号、颜色、位置用 ppt_object 的 edit。",
   "params": {
     "type": "object",
     "properties": {
@@ -31,7 +31,7 @@
                 "replace_text",
                 "set_notes"
               ],
-              "details": "add_page 加页（layout、to，可带 fill）；move_page、copy_page 挪、复制（page、to）；set_layout 换版式（page、layout，字按占位符的种类接过去，接不上的在 fill 里写）；set_text 换一个元素里的字（page、id、expect、text；写 para 只换那一段，写 cell 只换那一格）；replace_text 按原话换（expect 是要换掉的原话、text；写 page、id 缩小范围，都不写换全稿每一处）；set_notes 换备注（page、text；原来有备注的要 expect，空字符串清掉）。"
+              "details": "add_page 加页（layout、to，可带 fill）；move_page、copy_page 挪、复制（page、to）；set_layout 换版式（page、layout，字按占位符的种类接过去，接不上的在 fill 里写）；set_text 换一个元素里的字（page、id、expect、text；写 para 只换那一段，写 cell 只换那一格）；replace_text 按原话换（expect 是要换掉的原话、text；一字不差、不能带换行；写 page、id 缩小范围，都不写换全稿每一处，连备注）；set_notes 换备注（page、text；原来有备注的要 expect，空字符串清掉）。"
             },
             "page": {
               "type": "integer",
@@ -101,7 +101,7 @@
       "name": {
         "type": "string",
         "description": "交回的文件名",
-        "details": "不带目录；没写 .pptx 会补上。"
+        "details": "不带目录；没写 .pptx 会补上，不写就用原来的名字。"
       },
       "check_only": {
         "type": "boolean",
@@ -118,6 +118,10 @@
   "result_schema": {
     "type": "object",
     "properties": {
+      "name": {
+        "type": "string",
+        "description": "交回的文件名"
+      },
       "pages_total": {
         "type": "integer"
       },
@@ -135,6 +139,10 @@
             },
             "id": {
               "type": "string"
+            },
+            "cell": {
+              "type": "string",
+              "description": "表格里的哪一格"
             },
             "before": {
               "type": "string"
@@ -168,6 +176,9 @@
             "id": {
               "type": "string"
             },
+            "name": {
+              "type": "string"
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -192,11 +203,16 @@
           "type": "string"
         }
       },
-      "fingerprint": {
-        "type": "string"
+      "bytes": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "check_only": {
+        "type": "boolean"
       }
     },
     "required": [
+      "name",
       "pages_total",
       "items",
       "checks"
@@ -273,8 +289,8 @@
             "action": "set_text",
             "page": 4,
             "id": "2",
-            "expect": "海草床面积小",
-            "text": "海草床很小，却存下了不成比例的碳"
+            "expect": "潮滩过程",
+            "text": "潮滩过程与沉积"
           }
         ]
       },
@@ -290,19 +306,17 @@
         "file": "samples/out/report.pptx",
         "edits": [
           {
-            "action": "copy_page",
+            "action": "set_text",
             "page": 8,
-            "to": 8
-          },
-          {
-            "action": "move_page",
-            "page": 12,
-            "to": 1
+            "id": "3",
+            "cell": "C4",
+            "expect": "2.1",
+            "text": "2.3"
           }
         ]
       },
       "expect": {
-        "contains": "13 页"
+        "contains": "[3] C4：「2.1」→「2.3」"
       }
     },
     {
@@ -310,17 +324,30 @@
         "file": "samples/out/report.pptx",
         "edits": [
           {
-            "action": "set_text",
-            "page": 9,
-            "id": "3",
-            "cell": "C2",
-            "expect": "6.3",
-            "text": "6.4 ± 0.4"
+            "action": "replace_text",
+            "expect": "潮滩",
+            "text": "滩涂"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "滩涂"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "set_notes",
+            "page": 2,
+            "text": "先问大家去没去过海边"
           }
         ]
       },
       "expect": {
-        "contains": "C2"
+        "contains": "第 2 页备注"
       }
     },
     {
@@ -338,20 +365,6 @@
       },
       "expect": {
         "error": "mismatch"
-      }
-    },
-    {
-      "args": {
-        "file": "samples/out/shows.pptx",
-        "edits": [
-          {
-            "action": "delete_page",
-            "page": 2
-          }
-        ]
-      },
-      "expect": {
-        "error": "refused"
       }
     }
   ]

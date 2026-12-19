@@ -1,5 +1,9 @@
-//! 以一份源包为底写新包：没动的部件原样拷压缩字节，从根关系够不着的不带。不带 PPT 专属的类型。
-use super::esc;
+//! 以一份源包为底写新包：没动的部件原样拷压缩字节。[`Package::finish`] 只带从根关系够得着的（新建），
+//! [`Package::finish_kept`] 把没点名的都留下（改已有的）。不带 PPT 专属的类型。
+use super::{
+    esc,
+    patch::{Patch, kids, patch, qualify, set_attr, tag},
+};
 use crate::{Error, Limits, Result, pkg};
 use engine_core::Cancel;
 use std::{
@@ -11,6 +15,8 @@ use std::{
 
 const TYPES: &str = "[Content_Types].xml";
 const NS: &str = "http://schemas.openxmlformats.org/package/2006";
+const TYPES_NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 pub(crate) const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 
 #[derive(Debug, Clone)]
@@ -52,6 +58,8 @@ pub(crate) struct Package {
     limits: Limits,
     /// 新写的、换掉的部件：内容类型和字节。
     written: BTreeMap<String, (String, Vec<u8>)>,
+    /// 改过几处的部件：类型、关系照旧。
+    patched: BTreeMap<String, Vec<u8>>,
     /// 重写过的关系，按所属的部件。
     rels: BTreeMap<String, Vec<Rel>>,
 }
@@ -62,6 +70,7 @@ impl Package {
             source: pkg::Package::new(bytes, limits)?,
             limits,
             written: BTreeMap::new(),
+            patched: BTreeMap::new(),
             rels: BTreeMap::new(),
         })
     }
@@ -77,6 +86,11 @@ impl Package {
 
     pub fn put(&mut self, part: &str, ty: &str, bytes: Vec<u8>) {
         self.written.insert(part.into(), (ty.into(), bytes));
+    }
+
+    /// 源包里的部件改了几处；类型和关系照旧。
+    pub fn rewrite(&mut self, part: &str, bytes: Vec<u8>) {
+        self.patched.insert(part.into(), bytes);
     }
 
     /// 新写的、换掉的部件。
@@ -109,9 +123,16 @@ impl Package {
         if let Some(rels) = self.rels.get(owner) {
             return Ok(rels.clone());
         }
-        let part = pkg::rels_part(owner);
         // 换掉的部件不沿用原来的关系：调用方没写就是没有。
-        if self.wrote(owner) || self.source.actual(&part).is_none() {
+        if self.wrote(owner) {
+            return Ok(vec![]);
+        }
+        self.source_rels(owner)
+    }
+
+    fn source_rels(&mut self, owner: &str) -> Result<Vec<Rel>> {
+        let part = pkg::rels_part(owner);
+        if self.source.actual(&part).is_none() {
             return Ok(vec![]);
         }
         let root = self.source.xml(&part)?;
@@ -141,10 +162,14 @@ impl Package {
 
     /// 从根关系起够得着的部件。
     pub fn reachable(&mut self) -> Result<BTreeSet<String>> {
+        self.walk(Self::rels)
+    }
+
+    fn walk(&mut self, rels: fn(&mut Self, &str) -> Result<Vec<Rel>>) -> Result<BTreeSet<String>> {
         let mut found = BTreeSet::new();
         let mut queue = vec![String::new()];
         while let Some(owner) = queue.pop() {
-            for part in self.rels(&owner)?.into_iter().filter_map(|r| r.part) {
+            for part in rels(self, &owner)?.into_iter().filter_map(|r| r.part) {
                 if found.insert(part.clone()) {
                     queue.push(part);
                 }
@@ -173,11 +198,171 @@ impl Package {
             let bytes = self.written.remove(&part).map(|(_, bytes)| bytes);
             entries.insert(part, bytes);
         }
-        if entries.len() >= self.limits.entries {
+        let entries = std::iter::once((TYPES.to_owned(), types)).chain(entries);
+        self.zip(entries.collect(), cancel)
+    }
+
+    /// 没点名的都留（原来就够不着的也留），只去掉因为这一批才够不着的。
+    /// 交回字节，和动过的条目：新写的、改过的、去掉的。
+    pub fn finish_kept(mut self, cancel: &Cancel) -> Result<(Vec<u8>, BTreeSet<String>)> {
+        let before = self.walk(Self::source_rels)?;
+        let after = self.reachable()?;
+        let gone: BTreeSet<String> = before
+            .difference(&after)
+            .filter(|part| !self.wrote(part))
+            .cloned()
+            .collect();
+        let mut edited: BTreeMap<String, Vec<u8>> = std::mem::take(&mut self.patched);
+        edited.retain(|part, _| !gone.contains(part));
+        for (owner, new) in std::mem::take(&mut self.rels) {
+            if !gone.contains(&owner)
+                && let Some(bytes) = self.kept_rels(&owner, &new)?
+            {
+                let name = pkg::rels_part(&owner);
+                edited.insert(self.source.actual(&name).unwrap_or(name), bytes);
+            }
+        }
+        let gone: BTreeSet<String> = gone
+            .iter()
+            .flat_map(|part| {
+                [
+                    self.source.actual(&pkg::rels_part(part)),
+                    Some(part.clone()),
+                ]
+            })
+            .flatten()
+            .collect();
+        let types = self.kept_types(&gone)?;
+        edited.extend(types.map(|t| (self.actual(TYPES), t)));
+        edited.extend(
+            std::mem::take(&mut self.written)
+                .into_iter()
+                .map(|(part, (_, bytes))| (part, bytes)),
+        );
+        let mut changed: BTreeSet<String> = gone.clone();
+        changed.extend(edited.keys().cloned());
+        // 留下的照原来的先后，新加的放后面。
+        let mut entries: Vec<_> = self
+            .source
+            .entries()
+            .filter(|name| !gone.contains(name))
+            .map(|name| {
+                let bytes = edited.remove(&name);
+                (name, bytes)
+            })
+            .collect();
+        entries.extend(edited.into_iter().map(|(name, bytes)| (name, Some(bytes))));
+        Ok((self.zip(entries, cancel)?, changed))
+    }
+
+    /// 源包里一个部件的原文；不是 UTF-8 的是 `None`。
+    fn text(&mut self, part: &str) -> Result<Option<String>> {
+        Ok(String::from_utf8(self.source.part(part)?).ok())
+    }
+
+    /// 关系部件只改增减的那几条；没变是 `None`。
+    fn kept_rels(&mut self, owner: &str, new: &[Rel]) -> Result<Option<Vec<u8>>> {
+        let old = if self.wrote(owner) {
+            vec![]
+        } else {
+            self.source_rels(owner)?
+        };
+        let key = |r: &Rel| (r.id.clone(), r.ty.clone(), r.target.clone(), r.external);
+        let (was, now): (Vec<_>, Vec<_>) =
+            (old.iter().map(key).collect(), new.iter().map(key).collect());
+        if was == now {
+            return Ok(None);
+        }
+        let name = pkg::rels_part(owner);
+        let text = match self.source.actual(&name).filter(|_| !self.wrote(owner)) {
+            Some(name) => self.text(&name)?,
+            None => None,
+        };
+        let Some(text) = text else {
+            return Ok(Some(rels_xml(new)));
+        };
+        let doc =
+            roxmltree::Document::parse(&text).map_err(|_| Error::Damaged("关系部件无效".into()))?;
+        let root = doc.root_element();
+        let mut patches: Vec<Patch> = kids(root, RELS_NS, "Relationship")
+            .filter(|n| {
+                let get = |name| n.attribute(name).unwrap_or_default().to_owned();
+                let this = (
+                    get("Id"),
+                    get("Type"),
+                    get("Target"),
+                    n.attribute("TargetMode") == Some("External"),
+                );
+                was.contains(&this) && !now.contains(&this)
+            })
+            .map(|n| (n.range(), String::new()))
+            .collect();
+        let (prefix, decl) = qualify(root, RELS_NS, "r");
+        let added: String = new
+            .iter()
+            .filter(|r| !was.contains(&key(r)))
+            .map(|r| rel_xml(r, &prefix, &decl))
+            .collect();
+        append(&text, root, added, &mut patches);
+        Ok(Some(patch(&text, patches).into_bytes()))
+    }
+
+    /// 内容类型只改增减的那几条；没变是 `None`。
+    fn kept_types(&mut self, gone: &BTreeSet<String>) -> Result<Option<Vec<u8>>> {
+        let Some(text) = self.text(TYPES)? else {
+            let parts = self
+                .source
+                .entries()
+                .chain(self.written.keys().cloned())
+                .filter(|p| p != TYPES && !p.ends_with(".rels") && !gone.contains(p))
+                .collect();
+            return self.types(&parts);
+        };
+        let doc = roxmltree::Document::parse(&text)
+            .map_err(|_| Error::Damaged("内容类型部件无效".into()))?;
+        let root = doc.root_element();
+        let mut patches = Vec::new();
+        let mut known = BTreeSet::new();
+        for n in kids(root, TYPES_NS, "Override") {
+            let name = n.attribute("PartName").unwrap_or_default();
+            let name = self.actual(name.trim_start_matches('/'));
+            if let Some((ty, _)) = self.written.get(&name) {
+                patches.extend(set_attr(&text, n, "ContentType", Some(ty)));
+                known.insert(name);
+            } else if gone.contains(&name) {
+                patches.push((n.range(), String::new()));
+            }
+        }
+        let (prefix, decl) = qualify(root, TYPES_NS, "ct");
+        let mut added = String::new();
+        for (part, (ty, _)) in &self.written {
+            let ext = part.rsplit_once('.').map_or("", |(_, ext)| ext);
+            let default = kids(root, TYPES_NS, "Default")
+                .find(|n| {
+                    n.attribute("Extension")
+                        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+                })
+                .and_then(|n| n.attribute("ContentType"));
+            if !known.contains(part) && default != Some(ty) {
+                let _ = write!(
+                    added,
+                    r#"<{prefix}Override{decl} PartName="/{}" ContentType="{}"/>"#,
+                    esc(part),
+                    esc(ty)
+                );
+            }
+        }
+        append(&text, root, added, &mut patches);
+        Ok((!patches.is_empty()).then(|| patch(&text, patches).into_bytes()))
+    }
+
+    /// 照先后写进新的 ZIP；没有字节的从源包原样拷。
+    fn zip(&mut self, entries: Vec<(String, Option<Vec<u8>>)>, cancel: &Cancel) -> Result<Vec<u8>> {
+        if entries.len() > self.limits.entries {
             return Err(Error::TooLarge);
         }
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in std::iter::once((TYPES.to_owned(), types)).chain(entries) {
+        for (name, bytes) in entries {
             cancel.check()?;
             let full = |_| Error::TooLarge;
             match bytes {
@@ -270,22 +455,60 @@ impl Package {
     }
 }
 
-fn rels_xml(rels: &[Rel]) -> Vec<u8> {
-    let mut xml = format!("{DECL}<Relationships xmlns=\"{NS}/relationships\">");
-    for r in rels {
-        let _ = write!(
-            xml,
-            r#"<Relationship Id="{}" Type="{}" Target="{}"{}/>"#,
-            esc(&r.id),
-            esc(&r.ty),
-            esc(&r.target),
-            if r.external {
-                r#" TargetMode="External""#
-            } else {
-                ""
-            }
-        );
+/// 没用过的关系编号。
+pub(crate) struct Ids {
+    used: BTreeSet<String>,
+    last: usize,
+}
+impl Ids {
+    pub fn new(rels: &[Rel]) -> Self {
+        Self {
+            used: rels.iter().map(|r| r.id.clone()).collect(),
+            last: 0,
+        }
     }
-    xml.push_str("</Relationships>");
-    xml.into_bytes()
+    pub fn next(&mut self) -> String {
+        loop {
+            self.last += 1;
+            let id = format!("rId{}", self.last);
+            if !self.used.contains(&id) {
+                return id;
+            }
+        }
+    }
+}
+
+/// 加在根元素的最后；根是 `<a/>` 的拆开。
+fn append(text: &str, root: roxmltree::Node<'_, '_>, added: String, patches: &mut Vec<Patch>) {
+    if added.is_empty() {
+        return;
+    }
+    let open = tag(text, root);
+    if open.empty {
+        let name = &text[open.name];
+        patches.push((open.end - 2..open.end, format!(">{added}</{name}>")));
+    } else {
+        let range = root.range();
+        let at = range.start + text[range].rfind("</").unwrap_or_default();
+        patches.push((at..at, added));
+    }
+}
+
+fn rel_xml(r: &Rel, prefix: &str, decl: &str) -> String {
+    format!(
+        r#"<{prefix}Relationship{decl} Id="{}" Type="{}" Target="{}"{}/>"#,
+        esc(&r.id),
+        esc(&r.ty),
+        esc(&r.target),
+        if r.external {
+            r#" TargetMode="External""#
+        } else {
+            ""
+        }
+    )
+}
+
+fn rels_xml(rels: &[Rel]) -> Vec<u8> {
+    let rels: String = rels.iter().map(|r| rel_xml(r, "", "")).collect();
+    format!("{DECL}<Relationships xmlns=\"{NS}/relationships\">{rels}</Relationships>").into_bytes()
 }

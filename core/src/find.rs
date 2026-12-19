@@ -13,6 +13,11 @@ use std::{
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::char::is_combining_mark;
 
+/// 附在前一个字上的组合符：切字、插字都不能落在它前面。
+pub fn combining(ch: char) -> bool {
+    is_combining_mark(ch)
+}
+
 /// 默认最多交回几处。
 pub const DEFAULT_MAX_HITS: usize = 20;
 /// 默认前后各留多少字。

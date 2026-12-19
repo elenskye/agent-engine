@@ -78,7 +78,7 @@ fn defaults_match_the_reviewed_table() {
     let dir = tempfile::tempdir().unwrap();
     let report: CallerReport =
         serde_json::from_value(json_output(dir.path(), &["callers"], json!({}), 0)).unwrap();
-    let total = if cfg!(target_os = "macos") { 71 } else { 54 };
+    let total = if cfg!(target_os = "macos") { 72 } else { 55 };
     assert_eq!(report.tools.len(), total);
     assert_eq!(
         report
@@ -109,6 +109,7 @@ fn defaults_match_the_reviewed_table() {
         "word_readback",
         "ppt_template_info",
         "ppt_create",
+        "ppt_edit",
         "web_search",
         "web_paper",
         "web_papers",

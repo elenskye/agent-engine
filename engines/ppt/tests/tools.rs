@@ -18,7 +18,13 @@ fn manifest_and_examples() {
     let toolkit = tools::toolkit();
     check_all(
         toolkit.manifest(),
-        &["ppt_read", "ppt_find", "ppt_template_info", "ppt_create"],
+        &[
+            "ppt_read",
+            "ppt_find",
+            "ppt_template_info",
+            "ppt_create",
+            "ppt_edit",
+        ],
     )
     .unwrap();
     for spec in toolkit.manifest_for(Detail::Brief) {

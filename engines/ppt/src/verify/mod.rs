@@ -121,6 +121,41 @@ fn parse(text: &str) -> Result<Document<'_>, ()> {
     Ok(doc)
 }
 
+/// 除了 `changed` 里的，两个包的条目一样多、压缩着的字节也一样。
+pub(crate) fn same_parts(
+    before: &[u8],
+    after: &[u8],
+    changed: &BTreeSet<String>,
+) -> Result<(), String> {
+    let entries = |bytes| -> Result<BTreeMap<String, Vec<u8>>, String> {
+        let unreadable = |_| "压缩包读不出来".to_owned();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(unreadable)?;
+        let mut out = BTreeMap::new();
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index_raw(i).map_err(unreadable)?;
+            let name = entry.name().map_err(unreadable)?.into_owned();
+            if !changed.contains(&name) {
+                let mut data = entry.crc32().to_le_bytes().to_vec();
+                entry
+                    .read_to_end(&mut data)
+                    .map_err(|_| "压缩包读不出来".to_owned())?;
+                out.insert(name, data);
+            }
+        }
+        Ok(out)
+    };
+    let (a, b) = (entries(before)?, entries(after)?);
+    let moved = a
+        .iter()
+        .find(|(name, data)| b.get(*name) != Some(data))
+        .map(|(name, _)| name)
+        .or_else(|| b.keys().find(|name| !a.contains_key(*name)));
+    match moved {
+        Some(name) => Err(format!("没点到的部件 {name} 变了")),
+        None => Ok(()),
+    }
+}
+
 /// 核对结构。无法打开 ZIP 或超过展开大小限制时返回简短中文错误。
 /// 不访问外部关系，不执行嵌入的任何内容。
 pub fn package(bytes: &[u8]) -> Result<Vec<Problem>, String> {

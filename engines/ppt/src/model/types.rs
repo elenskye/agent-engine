@@ -317,6 +317,8 @@ pub struct Picture {
 pub struct Table {
     /// 列宽。
     pub columns: Vec<i64>,
+    /// `a16:colId`，和 `columns` 一样多。
+    pub column_ids: Vec<Option<String>>,
     pub rows: Vec<Row>,
     pub style_id: Option<String>,
     /// 样式在文件里写着，或是引擎认识的内置样式；不是的话，从样式来的粗体、颜色求不准。
@@ -571,6 +573,8 @@ pub enum Anchor {
     /// 元素里的几个字：从第几个 UTF-16 单元起、多长（段落之间算一个），和那几个字。
     Text {
         id: ElementId,
+        /// 在表格的哪一格（`B2`）；起点从这一格的开头数。
+        cell: Option<String>,
         start: usize,
         len: usize,
         quote: String,

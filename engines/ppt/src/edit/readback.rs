@@ -1,6 +1,7 @@
 //! 写完再用读的那一套读回来，逐页和要写的比。
 use super::{
-    create::{MediaFile, Page, note_lines},
+    create::{MediaFile, Page},
+    notes::note_lines,
     object::{Element, What},
     text::Line,
 };

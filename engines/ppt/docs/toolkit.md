@@ -8,6 +8,7 @@
 | ppt_find | 按词句找原文和位置 | 本机免费 | 不问 |
 | ppt_template_info | 模板有哪些版式、占位符、主题色、字体；不写 file 看自带的 | 本机免费 | 不问 |
 | ppt_create | 照模板（不写用自带的）新建整份，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动模板 |
+| ppt_edit | 改已有文稿的字、格子、备注，一个 .pptx 附件；页的动作还没做 | 本机免费 | 不问：只交回新文件，不动原文件 |
 
 页码从 1 起，含隐藏页。组合元素编号用 `6/4`；表格格子用 A1；段从 1 起。
 
@@ -15,6 +16,8 @@
 
 `ppt_create`：`template` 和图片的 `src` 都经 `Ctx::files` 读，调用方允许读才读得到；一张图最多 20 MB。整份核对、读回来比过才交；有一处要改就一个字节都不交，原因一次列全。`check_only` 只核对、不交文件。`data.checks` 是体检（估的），`data.warnings` 要给用户看的提醒（空着的占位符、页脚写的是什么）。同样的输入交回逐字节一样的文件。
 
-Rust 里直接调：`template::builtin()`（自带模板的字节，Pith 拿它种进技能）、`template::info(&deck)`、`edit::create(模板, &Spec, 取图, Limits, &Cancel)`、`check::check(&deck, 页, &Cancel)`。
+`ppt_edit`：只收 .pptx。一批一起过：有一条做不了就一个字节都不交，逐条写原因。没点到的部件连压缩字节都不变，没点到的元素、备注、批注读回来比过。`data.items` 一处一条（`index` 是第几条改动、从 0 起，`page` 是改之前的页码，`before`、`after` 太长时只列不一样的地方附近），给调用方做确认卡片；批注挂不住、链接跟着字没了、整稿替换换不到的地方写在 `data.warnings`。
+
+Rust 里直接调：`template::builtin()`（自带模板的字节，Pith 拿它种进技能）、`template::info(&deck)`、`edit::create(模板, &Spec, 取图, Limits, &Cancel)`、`edit::edit(字节, &EditSpec, Limits, &Cancel)`、`check::check(&deck, 页, &Cancel)`。
 
 出错按清单的种类和建议处理，取消、权限和大小上限沿用 core；旧格式报 unsupported，游标不匹配报 stale_cursor。

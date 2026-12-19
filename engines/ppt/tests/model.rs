@@ -252,6 +252,7 @@ fn chart_table_comments() {
         page.comments[0].anchor,
         Anchor::Text {
             id: ElementId(vec![4]),
+            cell: None,
             start: 1,
             len: 2,
             quote: "😀".into()
@@ -598,6 +599,7 @@ fn comment_anchors_and_notes_relationships() {
         p.comments[4].anchor,
         Anchor::Text {
             id,
+            cell: None,
             start: 1,
             len: 1,
             quote: "b".into()
