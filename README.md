@@ -34,7 +34,7 @@ Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数
 
 ## 命令行
 
-一个 `engine` 命令管全部 71 个工具（1.6.0 开发中，含 macOS 的 PDF 工具）。在仓库根装一次（发新版后再装一次），装到 `~/.local/bin/engine`：
+一个 `engine` 命令管全部 74 个工具（1.6.0 开发中，含 macOS 的 PDF 工具）。在仓库根装一次（发新版后再装一次），装到 `~/.local/bin/engine`：
 
 ```sh
 ./scripts/install.sh

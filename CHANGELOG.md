@@ -8,7 +8,17 @@
 
 - 新增 `ppt_read`、`ppt_find`，读取 OOXML 演示文稿的页面、元素、表格、图表缓存、图片、备注和批注，支持分页续取和统一全文查找。位置、字号、字体、颜色、填充、背景按 PowerPoint 的规则逐层求值。
 - 新增 `ppt_template_info`（模板的版式、占位符、主题色、字体、每个版式什么时候用）、`ppt_create`（照模板新建整份：占位符里的字、表格、图片、形状、连接线、备注；写完独立核对、读回来比、体检）。不写模板用自带的默认模板（十二个版式，深蓝）。图片收 PNG、JPEG、GIF，不收 SVG。
-- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；`template::{builtin, info}`、`edit::create`、`check::check`；独立的结构核对 `verify::package`；命令行工具 67 → 71。Pomelo 默认关 `ppt_template_info`、`ppt_create`。
+- 新增改已有 .pptx 的三件，一批一起过、有一处做不了就整批不改，没点到的部件逐字节不变：
+  - `ppt_edit`：换一个元素、一段、一格的字，全稿换一个说法（连备注），换备注；加、复制、挪、删、隐藏页，换版式（谁接上谁和 PowerPoint 一样）。批注选中的位置跟着字改。
+  - `ppt_object`：加、改、换、删表格、图片、形状、文本框、连接线，换整张表的数据；连接线跟着挪，删掉的元素连动画一起清。
+  - `ppt_chart`：加、改样子、换数据、整张换原生图表（柱、条、折线、面积、饼、散点、组合加次轴），图表、缓存、内嵌工作簿同一份数据；外链数据的和新式图表只读。
+- `ppt_read` 的图表多写图例、坐标轴标题和数字格式，缓存和内嵌工作簿对不上时提醒。
+- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；`template::{builtin, info}`、`edit::{create, edit, change, chart}`、`check::check`；独立的结构核对 `verify::package`；命令行工具 67 → 74。Pomelo 默认关 `ppt_template_info` 和四件写的。
+
+### Excel（engine-excel）
+
+- 新 Rust 接口 `chart::part`：不经过 .xlsx，直接建、改、读一个图表部件和它的内嵌工作簿（给演示文稿用）；`verify::{chart_part, chart_data}` 核对引用、缓存、工作簿是不是同一份数。
+- `excel_chart`（已有行为变化）：负数轴号的普通二维图表现在支持完整编辑；换图型时系列颜色和数据标签跟着走，饼图按块用主题色；新写的轴号不再超过 Excel 认得的范围（以前超了 Excel 打开会要求修复）。
 
 ### core
 
