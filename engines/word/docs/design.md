@@ -176,7 +176,7 @@ App 交内容和样子（`neutral::Doc`：`title`、`meta`、`blocks`、`look`�
 ### 12.6 页图：`word_pages`（`pages`，Mac）
 
 - **借 Word**：照 Excel 的 `excel_pages`，走 engine-core 的槽位（core 设计稿 §13）：副本放进槽位、经系统「打开文件」交给 Word、存成 PDF、用完不保存关掉；锁排队，不退出 Word。PDF 交 engine-pdf 画。
-- **交给 Word 的副本**（`pages::prepared`）：.docx 去掉 `w:updateFields`，模板的主部件类型改成普通文档（带宏的存 .docm，宏照槽位强制禁用），别的部件逐字节不动；旧格式原样交。打开前把 Word 的 `display alerts` 设成不提示，做完改回原值。
+- **交给 Word 的副本**（`pages::prepared`）：.docx 去掉 `w:updateFields` 和域上的 `w:dirty`（两样都会弹框问要不要更新域，框不关就导不出、还挡住后面的），外链图片和远程模板改指不存在的文件（core `docs/design.md` §13），模板的主部件类型改成普通文档（带宏的存 .docm，宏照槽位强制禁用），别的部件逐字节不动；旧格式原样交。打开前把 Word 的 `display alerts` 设成不提示，做完改回原值。
 - **缓存**：同一份字节（SHA-256 前 16 位）导出的 PDF 放系统临时目录 `engine-word-pages-<前 16 位>.pdf`，命中不借 Word、修改时间改成现在，坏了删掉重借；`clean.sh --round` 清一天没动的。
 - **页码**是 PDF 的物理页（Word 状态栏的「第 N 页」）；一次最多 5 页。
 - **没装 Word**：`qlmanage -t` 拿第一页缩略图，用系统的 JavaScript for Automation 铺白底、缩放、转格式，不引图像库；不知道一共几页。
@@ -250,7 +250,7 @@ App 交内容和样子（`neutral::Doc`：`title`、`meta`、`blocks`、`look`�
 
 ### 12.16 借 Word 更新：`word_update`（`update`，Mac）
 
-- **借 Word**：和 `word_pages` 同一套（槽位、打开前关提示、去掉 `w:updateFields`、错误种类），文档里关掉修订。Word 按「故事」更新正文、脚注尾注、文本框、页眉页脚里的域，次序：题注编号 → 目录和图表目录 → 别的域 → 目录页码；每个域只问种类再更新。会弹框、读别的文件、联网、引文插件的域和超链接不更新。数页数、字数、每节最后一页，存成 .docx。`update::Word` 可换（测试用 `FakeWord`）。
+- **借 Word**：和 `word_pages` 同一套（槽位、打开前关提示、去掉 `w:updateFields` 和 `w:dirty`、外链不去取、错误种类），文档里关掉修订。Word 按「故事」更新正文、脚注尾注、文本框、页眉页脚里的域，次序：题注编号 → 目录和图表目录 → 别的域 → 目录页码；每个域只问种类再更新。会弹框、读别的文件、联网、引文插件的域和超链接不更新。数页数、字数、每节最后一页，存成 .docx。`update::Word` 可换（测试用 `FakeWord`）。
 - **只搬结果**：部件按关系配对，最外层的域按归一化的代码做最长公共子序列配对。目录（和跨段的域）整块换成 Word 的段，别的域只换结果 run；Word 的写法改回原件的（样式按名字对 id、原件没有的样式补上，命名空间前缀照原件，去掉 Word 加的 id、书签、校对标记，`w:sectPr` 换回原件的）；新目录指向的标题在原件里用现成的 `_Toc` 书签或补一个。对不上的不搬，列进 `skipped`。页眉页脚里每页不同的域不搬；`skip`（默认日期时间）不搬。没搬任何东西时交回原件的字节。
 - **核对**：没动的部件逐字节一样；目录块以外的段落、域代码、最外层的域个数不变；结果只在搬的地方变；书签只多不少、多的正好是补的。引擎自己算得了的域和 Word 的比，不一样的写进提醒，照 Word 的搬。
 - **转格式**：.doc、.rtf、.odt 让 Word 先原样存一份 .docx 当底，更新后的搬到底上；带宏的 .doc 报 `unsupported`。.docm 这类交给 Word 的副本去掉宏，搬回去的是原件，宏照样留着。

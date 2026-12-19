@@ -262,11 +262,12 @@ fn sections(ends: &[usize]) -> Vec<Section> {
         .collect()
 }
 
-/// 交给 Word 的副本：去掉「打开时更新域」（会弹框）、宏（`open -g` 打开的不受「强制禁用宏」管）、
-/// 模板的类型（模板会被当成新文档打开，名字对不上）。原件不动，搬回去的是原件的字节，宏照样留着
+/// 交给 Word 的副本：去掉「打开时更新域」（`updateFields`、`dirty`，会弹框）、宏（`open -g` 打开的不受「强制禁用宏」管）、
+/// 模板的类型（模板会被当成新文档打开，名字对不上）；外链图片、远程模板改指不存在的文件（不然 Word 打开就去取）。原件不动，搬回去的是原件的字节，宏照样留着
 fn for_word(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut pkg = Package::read(bytes)?;
-    let mut changed = false;
+    let mut changed = crate::pages::without_dirty(&mut pkg)?;
+    changed |= crate::pages::without_remote(&mut pkg)?;
     let names: Vec<String> = pkg.names().iter().map(|s| s.to_string()).collect();
     let re = regex::Regex::new(r"<(?:\w+:)?updateFields\b[^>]*/>").expect("正则");
     for name in &names {
@@ -454,6 +455,40 @@ mod tests {
         assert_eq!(docx_name(None, "/a/规范.doc"), "规范.docx");
         assert_eq!(docx_name(Some("新.RTF"), "x.rtf"), "新.docx");
         assert_eq!(docx_name(None, "b.odt"), "b.docx");
+    }
+
+    /// 交给 Word 更新的副本：不弹「要不要更新域」，不去取外面的图和模板；超链接照旧
+    #[cfg(feature = "samples")]
+    #[test]
+    fn the_copy_stays_quiet_and_offline() {
+        let remote = r#"TargetMode="External""#;
+        let (doc, rels) = ("word/document.xml", "word/_rels/document.xml.rels");
+        let mut pkg = Package::read(&crate::samples::build_images().write().unwrap()).unwrap();
+        let xml = pkg.get_str(doc).unwrap().replacen(
+            "<w:body>",
+            r#"<w:body><w:p><w:fldSimple w:instr=" PAGE " w:dirty="true"><w:r><w:t>w:dirty="1"</w:t></w:r></w:fldSimple></w:p>"#,
+            1,
+        );
+        pkg.set(doc, xml.into_bytes());
+        let with = pkg.get_str(rels).unwrap().replace(
+            "</Relationships>",
+            &format!(r#"<Relationship Id="rIdWeb" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/a" {remote}/></Relationships>"#),
+        );
+        assert!(with.contains("fictional-image.png"));
+        pkg.set(rels, with.into_bytes());
+        let bytes = pkg.write().unwrap();
+        for copy in [
+            for_word(&bytes).unwrap(),
+            crate::pages::prepared(&bytes).unwrap().1,
+        ] {
+            let copy = Package::read(&copy).unwrap();
+            let xml = copy.get_str(doc).unwrap();
+            assert!(xml.contains(r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>w:dirty="1"</w:t>"#));
+            let after = copy.get_str(rels).unwrap();
+            assert!(!after.contains("fictional-image.png"));
+            assert!(after.contains(engine_core::office::NOWHERE));
+            assert!(after.contains("https://example.org/a"));
+        }
     }
 
     #[test]

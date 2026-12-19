@@ -2,6 +2,17 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
+## 1.6.0（开发中，没发）
+
+### core
+
+- 新 `office::without_remote(rels) -> Option<String>`、`office::NOWHERE`：交给 Office 的副本不去取外链的图片、远程模板。
+
+### Word、Excel（已有行为变化）
+
+- `word_pages`、`word_update`、`excel_pages`、`excel_calc` 和 `recalc`：外链的图片、远程模板不再去取（以前 Word、Excel 会自己去取，不问），页图里那张图的位置是空的；原文件不变。
+- `word_pages`、`word_update`：域上带 `w:dirty` 的文件不再弹「要不要更新域」的框、不再卡住。
+
 ## 1.5.2（2026-12-18）
 
 工具清单新增可选 `summary`，67 件各有一句目录说明；新增 `tool::index`、`engine tools --index`、`tool::estimate` 和 `tool::definition_estimate`，供按需加载和预算估算。导出给模型时用 `overrides::slim_params` 机械压缩 Schema，清单及参数校验照旧。CLI 自检单件定义预算、豁免名单、目录预算和全量压缩前后的体积。

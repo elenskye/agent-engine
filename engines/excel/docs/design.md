@@ -232,7 +232,7 @@
 
 走 core 的槽位（core `docs/design.md` §13），交副本、跑脚本在 `src/office/`，重算后比对、页图各一个模块。只在 Mac；engine-pdf 只在 Mac 上依赖，别的全是纯 Rust，Linux 上能编译、能测。
 
-- **交给 Excel 的副本**：.xlsx、.xlsm 去掉 `calcChain.xml` 和宏部件、要求打开时全量重算、主部件类型改成普通工作簿，存成 .xlsx；外部链接不更新，数据连接、查询表、透视缓存不刷新（这一批新建、改过、数据源在本工作簿的透视缓存除外），去掉 `fileSharing`。.xls、.xlsb、.ods 原样交。不交：CSV、TSV、Numbers、Excel 2003 XML，有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb（报 `cannot_recalc_format`、`cannot_print_format`；`recalc` 照常交存的值）。
+- **交给 Excel 的副本**：.xlsx、.xlsm 去掉 `calcChain.xml` 和宏部件、要求打开时全量重算、主部件类型改成普通工作簿，存成 .xlsx；外链图片改指不存在的文件（core `docs/design.md` §13，.xlsb 也做），外部链接不更新，数据连接、查询表、透视缓存不刷新（这一批新建、改过、数据源在本工作簿的透视缓存除外），去掉 `fileSharing`。.xls、.xlsb、.ods 原样交。不交：CSV、TSV、Numbers、Excel 2003 XML，有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb（报 `cannot_recalc_format`、`cannot_print_format`；`recalc` 照常交存的值）。
 - **重算**：等这份打开（最多 60 秒），每张表算两遍，另存到槽位里读回。要刷新的透视表脚本逐张刷新（不用「全部刷新」，会连外部数据）。
 - **比对**：重算后每个公式格和文件里存的结果按写出来的样子比；没存结果的算变了；出错的排最前，其次是变了的。
 - **读、找**（`recalc`）：在重算后的那份上读、找。借不到不报错，文字开头写「没重算：原因」，`data.recalc` 是 `{status: "skipped", reason}`。

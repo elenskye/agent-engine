@@ -128,9 +128,60 @@ const DOT_MAIN: &str =
 const DOCM_MAIN: &str = "application/vnd.ms-word.document.macroEnabled.main+xml";
 const DOTM_MAIN: &str = "application/vnd.ms-word.template.macroEnabledTemplate.main+xml";
 
-/// 交给 Word 的扩展名和字节。.doc、.rtf、.odt 原样交；.docx 这一类：去掉「打开时更新域」（`w:updateFields`，
-/// 打开时会问、挡住导出），模板的主部件类型改成普通文档的（模板交给 Word 会新建一份文档，名字对不上）；
-/// 带宏的存成 .docm（宏照槽位的规矩强制禁用）。别的部件原样。加了密码的报 `locked`，认不出的报 `not_docx`。
+/// 交给 Word 的副本去掉域上的 `w:dirty`（打开时更新这个域）：和 `updateFields` 一样会弹框问，卡住导出和更新。
+/// 交回改没改。
+pub(crate) fn without_dirty(pkg: &mut Package) -> Result<bool> {
+    let dirty = regex::Regex::new(
+        r#"(<(?:\w+:)?(?:fldChar|fldSimple)\b[^>]*?)\s+\w+:dirty\s*=\s*(?:"[^"]*"|'[^']*')"#,
+    )
+    .map_err(|e| Error::Internal(e.to_string()))?;
+    let parts: Vec<String> = pkg
+        .names()
+        .into_iter()
+        .filter(|n| n.starts_with("word/") && n.ends_with(".xml"))
+        .map(str::to_owned)
+        .collect();
+    let mut changed = false;
+    for name in parts {
+        // 先按字节找：没有的部件不解码、不动
+        if !pkg
+            .get(&name)
+            .is_some_and(|b| b.windows(7).any(|w| w == b":dirty=" || w == b":dirty "))
+        {
+            continue;
+        }
+        let xml = pkg.get_str(&name)?;
+        let quiet = dirty.replace_all(&xml, "$1").into_owned();
+        if quiet != xml {
+            pkg.set(&name, quiet.into_bytes());
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// 交给 Word 的副本不去取外面的东西（`engine_core::office::without_remote`）。交回改没改。
+pub(crate) fn without_remote(pkg: &mut Package) -> Result<bool> {
+    let rels: Vec<String> = pkg
+        .names()
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".rels"))
+        .map(str::to_owned)
+        .collect();
+    let mut changed = false;
+    for name in rels {
+        if let Some(xml) = engine_core::office::without_remote(&pkg.get_str(&name)?) {
+            pkg.set(&name, xml.into_bytes());
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// 交给 Word 的扩展名和字节。.doc、.rtf、.odt 原样交；.docx 这一类：去掉「打开时更新域」（`w:updateFields` 和域上的
+/// `w:dirty`，打开时会问、挡住导出），模板的主部件类型改成普通文档的（模板交给 Word 会新建一份文档，名字对不上）；
+/// 带宏的存成 .docm（宏照槽位的规矩强制禁用）；外链图片、远程模板这类改指不存在的文件（不然 Word 打开就去取）。
+/// 别的部件原样。加了密码的报 `locked`，认不出的报 `not_docx`。
 pub fn prepared(bytes: &[u8]) -> Result<(&'static str, Vec<u8>)> {
     match crate::sniff(bytes) {
         Format::Docx => {}
@@ -170,6 +221,8 @@ pub fn prepared(bytes: &[u8]) -> Result<(&'static str, Vec<u8>)> {
             );
         }
     }
+    without_dirty(&mut pkg)?;
+    without_remote(&mut pkg)?;
     if pkg.changed_parts().is_empty() {
         return Ok((ext, bytes.to_vec()));
     }

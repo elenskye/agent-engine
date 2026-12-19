@@ -119,6 +119,89 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// 换掉的外部关系指向的地方：本机一个不存在的文件（Word、Excel、PowerPoint 实测都不弹框，图的位置是空框）。
+pub const NOWHERE: &str = "file:///engine-removed-link";
+
+/// 交给 Office 的副本里，一份关系部件（`*.rels` 的文字）去掉会让 Office 自己去取东西的外部关系：外链图片、
+/// 远程模板、链接的对象这类，打开、导出时 Office 不问就去取（等于告诉对方文件被打开了）。目标改指 [`NOWHERE`]，
+/// 关系和编号留着，版式照旧、取不到的地方是空框。留着不动的：超链接（点了才去），Excel 的外部工作簿
+/// （引擎另设了不更新；改了地址会改公式的字）。没有要换的交 `None`。
+pub fn without_remote(rels: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut done = 0;
+    let mut at = 0;
+    while let Some(lt) = rels[at..].find('<').map(|i| at + i) {
+        if let Some(skip) = [("<!--", "-->"), ("<?", "?>")]
+            .iter()
+            .find_map(|(open, close)| rels[lt..].starts_with(open).then_some(*close))
+        {
+            let Some(end) = rels[lt..].find(skip) else {
+                break;
+            };
+            at = lt + end + skip.len();
+            continue;
+        }
+        // 标签的结尾：引号里的 > 不算
+        let mut quote = None;
+        let Some(end) = rels[lt..].char_indices().find_map(|(i, c)| {
+            match (quote, c) {
+                (None, '"' | '\'') => quote = Some(c),
+                (Some(q), c) if q == c => quote = None,
+                (None, '>') => return Some(lt + i + 1),
+                _ => {}
+            }
+            None
+        }) else {
+            break;
+        };
+        at = end;
+        let tag = &rels[lt..end];
+        let name = tag[1..]
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or_default();
+        if name.rsplit(':').next() != Some("Relationship") {
+            continue;
+        }
+        let value = |attr: &str| attribute(tag, attr).map(|r| &tag[r]);
+        let external =
+            value("TargetMode").is_some_and(|m| m.trim().eq_ignore_ascii_case("external"));
+        let kind = value("Type")
+            .and_then(|t| t.trim().rsplit('/').next())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !external || kind == "hyperlink" || kind.ends_with("externallinkpath") {
+            continue;
+        }
+        if let Some(r) = attribute(tag, "Target") {
+            out.push_str(&rels[done..lt + r.start]);
+            out.push_str(NOWHERE);
+            done = lt + r.end;
+        }
+    }
+    (done > 0).then(|| out + &rels[done..])
+}
+
+/// 开始标签里一个属性的值在哪（不含引号）。
+fn attribute(tag: &str, name: &str) -> Option<std::ops::Range<usize>> {
+    // 元素名到第一个空白为止
+    let mut at = tag.find(char::is_whitespace)?;
+    loop {
+        let key = at + tag[at..].find(|c: char| !c.is_whitespace())?;
+        let eq = key + tag[key..].find('=')?;
+        let open = eq + 1 + tag[eq + 1..].find(|c: char| !c.is_whitespace())?;
+        let quote = tag[open..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))?;
+        let end = open + 1 + tag[open + 1..].find(quote)?;
+        if tag[key..eq].trim_end() == name {
+            return Some(open + 1..end);
+        }
+        at = end + 1;
+    }
+}
+
 /// 这台 Mac 装没装（`/Applications`、`~/Applications` 里有没有 `Microsoft Excel.app` 这类）。
 pub fn installed(app: App) -> bool {
     cfg!(target_os = "macos") && app_path(app).is_some()
@@ -562,6 +645,41 @@ mod tests {
 
     fn log(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn remote_relationships_point_nowhere() {
+        let t = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let link = format!(
+            r#"<Relationship Id="rId1" Type="{t}/hyperlink" Target="https://a.b/c" TargetMode="External"/>"#
+        );
+        let book = format!(
+            r#"<Relationship Id="rId2" Type="{t}/externalLinkPath" Target="https://a.b/x.xlsx" TargetMode="External"/>"#
+        );
+        let inside = format!(r#"<Relationship Id="rId3" Type="{t}/image" Target="media/a.png"/>"#);
+        let kept =
+            format!("<?xml version=\"1.0\"?><Relationships>{link}{book}{inside}</Relationships>");
+        assert_eq!(without_remote(&kept), None);
+        // 写法不同也认得出：前缀、单引号、引号里的 >、大小写、空格、注释、带结束标签的
+        let remote = format!(
+            "<Relationships><!-- <a> --><p:Relationship TargetMode = 'external' Target='http://a.b/x?1>2' Id='rId4' Type='{t}/image'></p:Relationship>\
+             {link}<Relationship Id=\"rId5\" Type=\"{t}/attachedTemplate\" Target=\"\\\\host\\t.dotm\" TargetMode=\"External\"/></Relationships>"
+        );
+        let out = without_remote(&remote).unwrap();
+        assert_eq!(out.matches(NOWHERE).count(), 2);
+        assert!(!out.contains("x?1>2") && !out.contains("t.dotm"), "{out}");
+        assert!(out.contains(&link) && out.contains("Id='rId4'") && out.contains("Id=\"rId5\""));
+        assert_eq!(without_remote(&out).as_deref(), Some(out.as_str()));
+        // 坏掉的 XML 不崩
+        for bad in [
+            "<",
+            "<Relationship",
+            "<!-- ",
+            "<Relationship Target=\"x",
+            "<Relationship a b='",
+        ] {
+            assert_eq!(without_remote(bad), None);
+        }
     }
 
     #[test]

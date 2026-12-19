@@ -3,7 +3,7 @@
 //!
 //! 交给 Excel 的副本先处理过（`docs/decisions.md`「借本机 Excel」）：.xlsx、.xlsm 去掉 VBA 工程（只要值和版式，宏从不运行）、
 //! 去掉计算链、要求打开时全量重算（坏了的计算链会让 Excel 弹修复框），外部链接不更新、数据连接不刷新；
-//! .xls、.xlsb、.ods 原样交。有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb 不借。
+//! 外链图片这类改指不存在的文件（`office::without_remote`，.xlsb 也做）；.xls、.ods 原样交。有 Excel 4.0 宏表、对话框表的，带 VBA 的 .xls、.xlsb 不借。
 //! CSV、Numbers、Excel 2003 XML 不借。
 
 #[cfg(feature = "samples")]
@@ -95,7 +95,32 @@ fn prepared<'a>(
     if old_macros(bytes, format, open)? {
         return Err(Error::Macros { pages });
     }
+    if format == Format::Xlsb {
+        let pkg = Package::open(bytes, open.limits.max_part)?;
+        let mut job = Repack::default();
+        without_remote(&pkg, &mut job)?;
+        if !job.replaced.is_empty() {
+            return Ok((ext, Cow::Owned(repack(bytes, job, open.cancel)?)));
+        }
+    }
     Ok((ext, Cow::Borrowed(bytes)))
+}
+
+/// 交给 Excel 的副本不去取外面的东西：各份关系部件里的外链图片这类改指不存在的文件。
+fn without_remote(pkg: &Package<'_>, job: &mut Repack) -> Result<()> {
+    for name in &pkg.names {
+        if !name.to_ascii_lowercase().ends_with(".rels") {
+            continue;
+        }
+        let xml = match job.replaced.get(name) {
+            Some(xml) => xml.clone(),
+            None => pkg.read(name)?.ok_or_else(crate::pkg::damaged)?,
+        };
+        if let Some(xml) = engine_core::office::without_remote(&xml) {
+            job.replaced.insert(name.clone(), xml);
+        }
+    }
+    Ok(())
 }
 
 /// .xls、.xlsb 里有没有宏：VBA 工程，或 Excel 4.0 宏表、对话框表。
@@ -203,6 +228,7 @@ fn for_excel(bytes: &[u8], open: &Open<'_>, pages: bool, fresh: &[String]) -> Re
             }
         }
     }
+    without_remote(&pkg, &mut job)?;
     let mut types = pkg.content_types()?;
     for main in OTHER_MAINS {
         types = types.replace(main, PLAIN_MAIN);
@@ -899,6 +925,34 @@ mod tests {
                     .contains("fileSharing")
             );
         }
+    }
+
+    /// 外链图片改指不存在的文件；超链接、外部工作簿的地址不动
+    #[test]
+    fn the_copy_fetches_nothing() {
+        let base = std::fs::read("samples/fixed/gallery.xlsx").unwrap();
+        let t = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rel = |id: &str, kind: &str, to: &str| {
+            format!(
+                r#"<Relationship Id="{id}" Type="{t}/{kind}" Target="{to}" TargetMode="External"/>"#
+            )
+        };
+        let part = "xl/drawings/_rels/far.xml.rels";
+        let mut job = Repack::default();
+        let rels = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}{}{}</Relationships>"#,
+            rel("a", "image", "https://example.org/far.png"),
+            rel("b", "hyperlink", "https://example.org/page"),
+            rel("c", "externalLinkPath", "https://example.org/book.xlsx"),
+        );
+        job.created
+            .push((part.into(), crate::pkg::NewPart::Text(rels)));
+        let bytes = repack(&base, job, None).unwrap();
+        let out = for_excel(&bytes, &Open::new("b.xlsx"), true, &[]).unwrap();
+        let pkg = Package::open(&out, u64::MAX).unwrap();
+        let after = pkg.read(part).unwrap().unwrap();
+        assert!(!after.contains("far.png") && after.contains(engine_core::office::NOWHERE));
+        assert!(after.contains("example.org/page") && after.contains("example.org/book.xlsx"));
     }
 
     #[test]

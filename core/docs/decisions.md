@@ -45,5 +45,6 @@ engine-txt 读文字、engine-excel 读 CSV 都要认编码（2026-11-28 站主�
 ## 借本机 Office
 
 - **只让 Office 打开引擎自己目录里的副本**：Office 是沙盒程序，打开用户原路径会弹「授予访问权限」，还会改那份文件的最近打开记录。经系统的「打开文件」交过去，沙盒自然放行这一份。
+- **副本里的外链先换掉**（1.6.0）：实测一份外链图加远程模板的 .docx，Word 出页图时往外发了 12 次请求，Excel 的外链图 8 次，都不弹框；清单写的是不联网，就得真不联。改指不存在的本机路径三家都不弹框。`IMAGE()`、`WEBSERVICE()`、网上的外部工作簿、`INCLUDEPICTURE` 域、.odt 的外链图都试过，不去取。
 - **对话框留给用户**：不借辅助功能权限去点；超时后只试一次不保存关掉，再如实报。
 - **真 Excel 验过的**（2026-12）：沙盒里的 Excel 能往槽位目录写（POSIX 路径直接用）；`open -g` 打开的文件不受「强制禁用宏」管，假的 VBA 部件会让 Excel 卡住，所以带宏的副本由引擎先去掉宏部件再交；Excel 启动时宏设置默认是「低」。AppleScript 里另存 .xlsx 的常量是 `workbook normal file format`；表要按序号取（`worksheet i of b`），`repeat with s in …` 拿到的引用在 `calculate`、设 `visible` 时报 -50；`visible` 是枚举（`sheet visible` / `sheet hidden`）。几个测试同时开 Excel 会互相卡住，真借 Excel 的测试串行跑。
