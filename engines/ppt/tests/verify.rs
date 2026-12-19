@@ -812,3 +812,42 @@ fn show_settings_stay_in_range() {
         bad(set(wrong), ProblemKind::ShowSettings);
     }
 }
+
+/// 工作簿的名字里有空格，PowerPoint 打开要求修复（真机试过，只差这个空格）。
+#[test]
+fn part_names_have_no_spaces() {
+    let mut parts = unpack(&samples::report());
+    let old = parts.keys().find(|n| n.ends_with(".xlsx")).unwrap().clone();
+    let (_, file) = old.rsplit_once('/').unwrap();
+    let data = parts.remove(&old).unwrap();
+    parts.insert("ppt/embeddings/Sheet 1.xlsx".into(), data);
+    change(
+        &mut parts,
+        "ppt/charts/_rels/chart1.xml.rels",
+        file,
+        "Sheet%201.xlsx",
+    );
+    change(
+        &mut parts,
+        "[Content_Types].xml",
+        &format!("/ppt/embeddings/{file}"),
+        "/ppt/embeddings/Sheet%201.xlsx",
+    );
+    bad(pack(parts), ProblemKind::PartName);
+}
+
+#[test]
+fn charts_do_not_share_a_workbook() {
+    let mut parts = unpack(&samples::report());
+    let (one, two) = (
+        "ppt/charts/_rels/chart1.xml.rels",
+        "ppt/charts/_rels/chart2.xml.rels",
+    );
+    parts.insert(two.into(), parts[one].clone());
+    let problems = verify::package(&pack(parts)).unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::SharedWorkbook)
+    );
+}

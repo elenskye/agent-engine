@@ -23,6 +23,8 @@ const STRICT_A: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 /// 核对发现的毛病种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProblemKind {
+    PartName,
+    SharedWorkbook,
     DuplicateEntry,
     ContentType,
     Xml,
@@ -252,6 +254,20 @@ pub fn package(bytes: &[u8]) -> Result<Vec<Problem>, String> {
             return Ok(problems);
         }
         parts.insert(name, data);
+    }
+    // 包里的名字要照 URI 写：工作簿叫「Sheet 1.xlsx」，PowerPoint 打开就要求修复。
+    for part in parts.keys() {
+        if !part
+            .bytes()
+            .all(|c| c.is_ascii_graphic() && !br#""<>\^`{|}"#.contains(&c))
+        {
+            issue(
+                &mut problems,
+                ProblemKind::PartName,
+                part,
+                "部件名里有空格或非 ASCII 字符",
+            );
+        }
     }
     let mut decoded = BTreeMap::new();
     for (part, data) in &parts {

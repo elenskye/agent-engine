@@ -213,8 +213,11 @@ pub(crate) fn content_type<'a>(types: &'a El, part: &str) -> Option<&'a str> {
     types
         .kids("ct:Override")
         .find(|e| {
-            e.attr("PartName")
-                .is_some_and(|n| n.trim_start_matches('/').eq_ignore_ascii_case(part))
+            e.attr("PartName").is_some_and(|n| {
+                let name = n.trim_start_matches('/');
+                name.eq_ignore_ascii_case(part)
+                    || unescape(name).is_some_and(|name| name.eq_ignore_ascii_case(part))
+            })
         })
         .or_else(|| {
             let ext = part.rsplit_once('.')?.1;

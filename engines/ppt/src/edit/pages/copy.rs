@@ -93,6 +93,16 @@ pub(super) fn copy(
     Ok(part)
 }
 
+/// 复制一张图表和它自己的工作簿、样式、颜色：两张图共用一份工作簿，PowerPoint 会要求修复。
+pub(in crate::edit) fn chart(s: &mut Session, part: &str) -> Result<String, Reason> {
+    let mut copier = Copier {
+        seed: s.seed(0),
+        from: String::new(),
+        renamed: BTreeMap::new(),
+    };
+    copier.part(s, part)
+}
+
 struct Copier {
     seed: Seed,
     /// 原来那一页的部件。

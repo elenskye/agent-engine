@@ -14,6 +14,15 @@ pub(super) fn agrees(expect: &str, name: Option<&str>, body: Option<&TextBody>) 
     if shown.iter().all(String::is_empty) {
         return ["", "（空）"].contains(&squeeze(expect).as_str());
     }
+    starts(expect, &shown)
+}
+
+/// 图表标题是缓存里的字，没有 TextBody；照普通文字的抄法认开头。
+pub(super) fn plain_prefix(expect: &str, text: &str) -> bool {
+    starts(expect, &[squeeze(text)])
+}
+
+fn starts(expect: &str, shown: &[String]) -> bool {
     copied(expect)
         .iter()
         .any(|e| !e.is_empty() && shown.iter().any(|s| s.starts_with(e)))

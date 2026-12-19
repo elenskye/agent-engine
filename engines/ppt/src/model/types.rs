@@ -360,6 +360,11 @@ pub struct Chart {
     pub title: Option<String>,
     pub categories: Vec<String>,
     pub series: Vec<Series>,
+    /// 普通图表的图例、坐标轴和数字格式。
+    pub legend: Option<String>,
+    pub axes: Vec<engine_excel::chart::part::AxisInfo>,
+    /// 缓存与内嵌工作簿核对的提醒。
+    pub data_warning: Option<String>,
     /// 内嵌的工作簿。
     pub workbook: Option<String>,
     /// 数据在别的文件里。
@@ -375,6 +380,11 @@ pub struct Series {
     pub kind: String,
     /// 走次坐标轴。
     pub secondary: bool,
+    pub color: Option<String>,
+    pub shaded: bool,
+    pub grouping: Option<String>,
+    pub labels: Option<engine_excel::chart::part::LabelInfo>,
+    pub value_format: Option<String>,
     /// 自己的分类，和图表的（`Chart::categories`）不一样时才有。
     pub categories: Option<Vec<String>>,
     /// 散点、气泡图的 x；别的图型是空的。

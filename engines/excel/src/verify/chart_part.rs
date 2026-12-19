@@ -247,18 +247,30 @@ fn agrees(
 /// 图表的引用、缓存和内嵌工作簿是不是同一份数据：PowerPoint 画面照缓存，一点「编辑数据」就照工作簿，对不上图会
 /// 当场变样。没给工作簿时只查缓存自己（点数、编号、分类和值一样多）。对不上交一句说哪里的话。
 pub fn chart_part(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
-    parts(xml, workbook, true)
+    parts(xml, workbook, true, true)
+}
+
+/// 同 [`chart_part`]，不管坐标轴的编号。读别人的文件时用：编号是负数的图在 PowerPoint 里照样好好的，不能说成数对不上。
+pub fn chart_data(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
+    parts(xml, workbook, true, false)
 }
 
 /// 同 [`chart_part`]，不看跟着格子走的标题：换数据不碰那一块以外的格子，标题原来就旧了的不怪这次改动。
 pub(crate) fn chart_series(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
-    parts(xml, workbook, false)
+    parts(xml, workbook, false, true)
 }
 
-fn parts(xml: &str, workbook: Option<&[u8]>, with_titles: bool) -> std::result::Result<(), String> {
+fn parts(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    with_titles: bool,
+    with_axes: bool,
+) -> std::result::Result<(), String> {
     let root = dom(xml).ok_or("图表的 XML 读不懂")?;
     let got = full(&root).map_err(|_| "图表的 XML 读不懂")?;
-    axis_sound(&got).map_err(|_| "图表的坐标轴编号超范围、重复或配对不正确")?;
+    if with_axes {
+        axis_sound(&got).map_err(|_| "图表的坐标轴编号超范围、重复或配对不正确")?;
+    }
     let mut book = match workbook {
         None => None,
         Some(bytes) => Some(Cells {

@@ -11,7 +11,7 @@ use crate::edit::{
 use crate::model::SlotKind;
 use std::ops::Range;
 
-pub(super) struct Xml<'a> {
+pub(in crate::edit) struct Xml<'a> {
     pub text: &'a str,
     pub patches: Vec<Patch>,
     empty: BTreeMap<usize, (Range<usize>, String, String)>,
@@ -85,7 +85,7 @@ pub(super) fn geom(e: &Element) -> &str {
     }
 }
 
-pub(super) fn local_frame(
+pub(in crate::edit) fn local_frame(
     page: &Page,
     doc: &roxmltree::Document<'_>,
     id: &ElementId,
@@ -133,7 +133,7 @@ pub(super) fn local_frame(
     Ok(f)
 }
 
-pub(super) fn frame_patch(
+pub(in crate::edit) fn frame_patch(
     x: &mut Xml<'_>,
     n: Node<'_, '_>,
     f: Frame,
@@ -1074,14 +1074,14 @@ fn remap_site(f: &Frame, old: &str, new: &str, id: u32) -> Option<u32> {
     })
 }
 
-pub(super) fn connections(
+pub(in crate::edit) fn connections(
     s: &mut Session,
     page: usize,
     doc: &roxmltree::Document<'_>,
     text: &str,
     removed: &BTreeSet<ElementId>,
     moved: &BTreeMap<ElementId, (Frame, String)>,
-    plans: &[Change],
+    (plans, first_edit): (&[Change], usize),
 ) -> Result<(), Reason> {
     let source = s.source.clone();
     let old = &source.deck().pages[page];
@@ -1205,8 +1205,7 @@ pub(super) fn connections(
         }
         let patches = x.finish();
         if !patches.is_empty() {
-            let i = plans.first().map_or(0, |p| p.edits[0]);
-            s.patch(&old.part, i, patches);
+            s.patch(&old.part, first_edit, patches);
             s.touch(page, Touch::Element(e.id.clone()));
             let id = e.id.clone();
             let joints = (start, end);

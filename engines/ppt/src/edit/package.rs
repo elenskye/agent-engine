@@ -46,7 +46,7 @@ impl Rel {
         Self {
             id,
             ty,
-            target: "../".repeat(from.len() - 1 - same) + &to[same..].join("/"),
+            target: "../".repeat(from.len() - 1 - same) + &to[same..].join("/").replace(' ', "%20"),
             external: false,
             part: Some(part.into()),
         }
@@ -384,7 +384,7 @@ impl Package {
                 let _ = write!(
                     added,
                     r#"<{prefix}Override{decl} PartName="/{}" ContentType="{}"/>"#,
-                    esc(part),
+                    esc(&part.replace(' ', "%20")),
                     esc(ty)
                 );
             }

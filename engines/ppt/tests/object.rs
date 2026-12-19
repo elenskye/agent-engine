@@ -880,6 +880,25 @@ fn connection_warnings_and_error_locations() {
     }
 }
 
+/// 占位符只能直接放在页上。
+#[test]
+fn grouped_elements_stay_out_of_placeholders() {
+    let bytes = engine_ppt::samples::groups();
+    let d = read(bytes.clone());
+    let (page, inner) = d
+        .deck()
+        .pages
+        .iter()
+        .find_map(|p| p.walk().find(|e| e.id.0.len() > 1).map(|e| (p.number, e)))
+        .unwrap();
+    for action in ["edit", "replace"] {
+        let edit = json!({"action": action, "page": page, "id": inner.id.to_string(), "expect": inner.name,
+            "object": {"area": "标题", "text": "字"}});
+        let why = run(&bytes, json!([edit])).unwrap_err().to_string();
+        assert!(why.contains("grid 或 box"), "{why}");
+    }
+}
+
 /// 真实文稿的副本：每个元素挪一下、改名、换层叠、改替代文字、改字号，换一个、删掉，表格抄回去再加一行。
 /// `cargo test --release -p engine-ppt --features samples --test object -- --ignored --nocapture real_files`
 #[test]

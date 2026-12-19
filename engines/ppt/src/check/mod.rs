@@ -258,6 +258,9 @@ fn out_of_page(item: &Item<'_>, paper: &Paper<'_>) -> Option<String> {
 
 /// 装不下：按没缩过的字号排。
 fn overflow(item: &Item<'_>, paper: &Paper<'_>) -> Option<String> {
+    if matches!(item.element.kind, Kind::Chart(_)) {
+        return None;
+    }
     if let Kind::Table(table) = &item.element.kind {
         return table_overflow(table, item, paper);
     }

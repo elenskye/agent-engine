@@ -25,6 +25,7 @@ fn manifest_and_examples() {
             "ppt_create",
             "ppt_edit",
             "ppt_object",
+            "ppt_chart",
         ],
     )
     .unwrap();

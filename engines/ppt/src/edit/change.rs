@@ -1,5 +1,5 @@
 //! ppt_object：认原稿里的编号，按字段合并一批改动，再给 Session 原文字节补丁。
-mod fields;
+pub(super) mod fields;
 mod tables;
 
 use super::{
@@ -48,17 +48,17 @@ pub enum ObjectAction {
     Delete,
 }
 
-fn bad(why: impl Into<String>) -> Reason {
+pub(super) fn bad(why: impl Into<String>) -> Reason {
     Reason::new("bad_args", why)
 }
-fn refused(why: impl Into<String>) -> Reason {
+pub(super) fn refused(why: impl Into<String>) -> Reason {
     Reason::new("refused", why)
 }
-fn missing() -> Reason {
+pub(super) fn missing() -> Reason {
     refused("认不准元素里的 XML，改不了。")
 }
 
-fn located(page: usize, id: Option<&str>, why: Reason) -> Reason {
+pub(super) fn located(page: usize, id: Option<&str>, why: Reason) -> Reason {
     let at = format!("第 {page} 页");
     if why.detail.contains(&at) {
         return why;
@@ -72,7 +72,7 @@ fn located(page: usize, id: Option<&str>, why: Reason) -> Reason {
 }
 
 #[derive(Default)]
-struct Change {
+pub(super) struct Change {
     id: Option<ElementId>,
     action: Option<ObjectAction>,
     fields: Map<String, Value>,
@@ -135,27 +135,23 @@ pub fn change(
                 }
                 None
             } else {
-                let given = e.id.as_deref().ok_or_else(|| bad("缺 id"))?;
-                let id = ElementId(
-                    given
-                        .split('/')
-                        .map(str::parse)
-                        .collect::<Result<Vec<u32>, _>>()
-                        .map_err(|_| bad("id 要照 ppt_read 的编号"))?,
-                );
-                let old = find(source.deck(), page, &id)?;
-                let exp = e.expect.as_deref().ok_or_else(|| bad("缺 expect"))?;
-                if (old.text.is_none() && exp.trim().is_empty())
-                    || !expect::agrees(exp, Some(&old.name), old.text.as_ref())
-                {
-                    return Err(Reason::new(
-                        "mismatch",
-                        format!("[{id}] 和 expect 对不上，请重新 ppt_read"),
-                    ));
-                }
+                let id = target(
+                    source.deck(),
+                    page,
+                    e.id.as_deref(),
+                    e.expect.as_deref(),
+                    false,
+                )?
+                .id
+                .clone();
                 Some(id)
             };
             let empty = Map::new();
+            if id.as_ref().is_some_and(|id| id.0.len() > 1)
+                && e.object.as_ref().is_some_and(|o| o.get("area").is_some())
+            {
+                return Err(bad("组合里的元素放不进占位符，位置请写 grid 或 box"));
+            }
             let map = match (&e.object, e.action) {
                 (None, ObjectAction::Delete) => &empty,
                 (Some(_), ObjectAction::Delete) => return Err(bad("delete 不收 object")),
@@ -273,14 +269,14 @@ fn kind_name(e: &Element) -> &'static str {
         _ => "其他元素",
     }
 }
-fn meta<'a, 'i>(n: Node<'a, 'i>) -> Result<Node<'a, 'i>, Reason> {
+pub(super) fn meta<'a, 'i>(n: Node<'a, 'i>) -> Result<Node<'a, 'i>, Reason> {
     n.children()
         .find_map(|c| kid(c, P, "cNvPr"))
         .ok_or_else(missing)
 }
 
 // 新 XML 自己声明前缀，原来的节点仍照自己的命名空间。
-fn declared(xml: &str) -> String {
+pub(super) fn declared(xml: &str) -> String {
     let at = xml.find([' ', '>', '/']).unwrap_or(xml.len());
     format!(
         "{} xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\"{}",
@@ -288,7 +284,7 @@ fn declared(xml: &str) -> String {
         &xml[at..]
     )
 }
-fn close(text: &str, n: Node<'_, '_>) -> usize {
+pub(super) fn close(text: &str, n: Node<'_, '_>) -> usize {
     n.range().start + text[n.range()].rfind("</").unwrap_or_default()
 }
 fn relation(s: &mut Session, part: &str, image: &str) -> Result<String, Reason> {
@@ -304,6 +300,63 @@ fn relation(s: &mut Session, part: &str, image: &str) -> Result<String, Reason> 
     rels.push(Rel::to(&part, id.clone(), format!("{R}/image"), image));
     s.package.set_rels(&part, rels);
     Ok(id)
+}
+
+pub(super) fn target<'d>(
+    deck: &'d crate::model::Deck,
+    page: usize,
+    id: Option<&str>,
+    exp: Option<&str>,
+    chart_title: bool,
+) -> Result<&'d Element, Reason> {
+    let given = id.ok_or_else(|| bad("缺 id"))?;
+    let id = ElementId(
+        given
+            .split('/')
+            .map(str::parse)
+            .collect::<Result<Vec<u32>, _>>()
+            .map_err(|_| bad("id 要照 ppt_read 的编号"))?,
+    );
+    let old = find(deck, page, &id)?;
+    let exp = exp.ok_or_else(|| bad("缺 expect"))?;
+    let title_agrees = chart_title
+        && matches!(&old.kind, Kind::Chart(c) if c.title.as_deref().is_some_and(|t|expect::plain_prefix(exp,t)));
+    if !title_agrees
+        && ((old.text.is_none() && exp.trim().is_empty())
+            || !expect::agrees(exp, Some(&old.name), old.text.as_ref()))
+    {
+        return Err(Reason::new(
+            "mismatch",
+            format!("[{id}] 和 expect 对不上，请重新 ppt_read"),
+        ));
+    }
+    Ok(old)
+}
+
+pub(super) fn empty_slot(
+    occupied: &Element,
+    replacing: bool,
+    edited: bool,
+    idx: u32,
+) -> Result<(), Reason> {
+    if replacing
+        || !matches!(occupied.kind, Kind::Shape { .. } | Kind::TextBox)
+        || occupied
+            .text
+            .as_ref()
+            .is_some_and(|t| !t.plain().trim().is_empty())
+    {
+        return Err(bad(format!(
+            "占位符 #{idx} 已有 [{}]，请用 replace 或 edit",
+            occupied.id
+        )));
+    }
+    if occupied.alternate || edited {
+        return Err(refused(
+            "空占位符也在这批改动里或在 AlternateContent，不能占用",
+        ));
+    }
+    Ok(())
 }
 
 fn apply(
@@ -448,25 +501,12 @@ fn apply(
                             e.slot.as_ref().is_some_and(|slot| slot.idx == idx)
                                 && target.is_none_or(|t| t.id != e.id)
                         }) {
-                            if target.is_some()
-                                || !matches!(occupied.kind, Kind::Shape { .. } | Kind::TextBox)
-                                || occupied
-                                    .text
-                                    .as_ref()
-                                    .is_some_and(|t| !t.plain().trim().is_empty())
-                            {
-                                return Err(bad(format!(
-                                    "占位符 #{idx} 已有 [{}]，请用 replace 或 edit",
-                                    occupied.id
-                                )));
-                            }
-                            if occupied.alternate
-                                || plans.iter().any(|p| p.id.as_ref() == Some(&occupied.id))
-                            {
-                                return Err(refused(
-                                    "空占位符也在这批改动里或在 AlternateContent，不能占用",
-                                ));
-                            }
+                            empty_slot(
+                                occupied,
+                                target.is_some(),
+                                plans.iter().any(|p| p.id.as_ref() == Some(&occupied.id)),
+                                idx,
+                            )?;
                             use_old = Some(occupied);
                         }
                     }
@@ -836,11 +876,19 @@ fn apply(
             .edits[0];
         remove_timing(s, page, i, &doc, &deleted)?;
     }
-    fields::connections(s, page, &doc, &text, &removed, &moved, plans)?;
+    fields::connections(
+        s,
+        page,
+        &doc,
+        &text,
+        &removed,
+        &moved,
+        (plans, plans[0].edits[0]),
+    )?;
     Ok(())
 }
 
-fn insert_at(text: &str, parent: Node<'_, '_>, layer: Option<Stack>) -> usize {
+pub(super) fn insert_at(text: &str, parent: Node<'_, '_>, layer: Option<Stack>) -> usize {
     let is_element = |n: Node<'_, '_>| meta(n).is_ok();
     if layer == Some(Stack::Back)
         && let Some(n) = parent.children().find(|n| is_element(*n))
@@ -855,7 +903,7 @@ fn stack(s: &mut Session, part: &str, i: usize, text: &str, n: Node<'_, '_>, lay
         s.move_node(part, i, n.range(), at);
     }
 }
-fn warn_comments(s: &mut Session, page: &Page, id: &ElementId) -> Result<(), Reason> {
+pub(super) fn warn_comments(s: &mut Session, page: &Page, id: &ElementId) -> Result<(), Reason> {
     use crate::model::Anchor;
     let ids: Vec<_> = page
         .comments

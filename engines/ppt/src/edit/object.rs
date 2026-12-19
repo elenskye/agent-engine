@@ -383,6 +383,13 @@ pub(crate) struct Board<'a> {
     pub footers: Vec<(String, String)>,
 }
 
+pub(super) fn numbered(names: &[String], stem: &str, from: usize) -> String {
+    (from..)
+        .map(|n| format!("{stem} {n}"))
+        .find(|name| !names.contains(name))
+        .unwrap_or_default()
+}
+
 impl<'a> Board<'a> {
     pub fn new(canvas: &'a Canvas<'a>, page: usize) -> Self {
         Self {
@@ -484,7 +491,7 @@ impl<'a> Board<'a> {
                 SlotKind::Date | SlotKind::Header | SlotKind::SlideImage => {}
                 kind => {
                     let key = crate::template::slot_key(canvas.layout, slot.element);
-                    if kind == SlotKind::Chart {
+                    if kind == SlotKind::Chart || (kind == SlotKind::Object && key == "图表") {
                         self.warnings.push(format!(
                             "{}的图表占位符「{key}」空着，没写进页里；交回文件以后用 ppt_chart 写 area「{key}」放图表。",
                             self.at
@@ -959,12 +966,6 @@ impl<'a> Board<'a> {
     ) {
         let canvas = self.canvas;
         let mut names: Vec<String> = existing.iter().map(|e| e.name.clone()).collect();
-        let numbered = |names: &[String], stem: &str, from: usize| {
-            (from..)
-                .map(|n| format!("{stem} {n}"))
-                .find(|name| !names.contains(name))
-                .unwrap_or_default()
-        };
         // 填过的占位符先占名字，再是写明的，然后是引擎补的页码、页脚，最后给没名字的起。
         let turns: Vec<_> = self
             .elements
@@ -1098,22 +1099,8 @@ impl<'a> Board<'a> {
             What::Picture { alt, .. } => format!(r#" descr="{}""#, esc(alt)),
             _ => String::new(),
         };
-        let meta = format!(
-            r#"<p:cNvPr id="{}" name="{}"{alt}><a:extLst><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{}"/></a:ext></a:extLst></p:cNvPr>"#,
-            e.id,
-            esc(&e.name),
-            seed.guid()
-        );
-        let ph = match e.slot {
-            Some(i) => {
-                let mark = self.canvas.slots[i].mark.iter();
-                let mark: String = mark
-                    .map(|(key, v)| format!(r#" {key}="{}""#, esc(v)))
-                    .collect();
-                format!("<p:nvPr><p:ph{mark}/></p:nvPr>")
-            }
-            None => "<p:nvPr/>".into(),
-        };
+        let meta = metadata(e.id, &e.name, &alt, &seed);
+        let ph = placeholder(e.slot.map(|i| &self.canvas.slots[i]));
         let xfrm = if e.placed {
             xfrm("a", &e.frame)
         } else {
@@ -1220,6 +1207,30 @@ fn ln(width: u32, inner: &str) -> String {
 fn paint_xml(fill: Option<String>, line: Option<String>) -> String {
     fill.unwrap_or_default() + &line.unwrap_or_default()
 }
+pub(super) fn metadata(id: u32, name: &str, alt: &str, seed: &Seed) -> String {
+    format!(
+        r#"<p:cNvPr id="{id}" name="{}"{alt}><a:extLst><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{}"/></a:ext></a:extLst></p:cNvPr>"#,
+        esc(name),
+        seed.guid()
+    )
+}
+
+pub(super) fn slot_marker(slot: &LayoutSlot<'_>) -> String {
+    let mark: String = slot
+        .mark
+        .iter()
+        .map(|(key, v)| format!(r#" {key}="{}""#, esc(v)))
+        .collect();
+    format!("<p:ph{mark}/>")
+}
+
+pub(super) fn placeholder(slot: Option<&LayoutSlot<'_>>) -> String {
+    match slot {
+        Some(slot) => format!("<p:nvPr>{}</p:nvPr>", slot_marker(slot)),
+        None => "<p:nvPr/>".into(),
+    }
+}
+
 pub(super) fn xfrm(prefix: &str, f: &Frame) -> String {
     let mut attrs = String::new();
     if f.rotation != 0 {

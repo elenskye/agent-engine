@@ -1,4 +1,5 @@
 //! 给 Agent 的工具包。
+mod chart;
 mod create;
 mod edit;
 mod find;
@@ -23,6 +24,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/ppt_create.json"),
     include_str!("../../tools/ppt_edit.json"),
     include_str!("../../tools/ppt_object.json"),
+    include_str!("../../tools/ppt_chart.json"),
 ];
 
 const DATA_NOTE: &str =
@@ -52,6 +54,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("ppt_create", handler!("ppt_create", create::run)),
             ("ppt_edit", handler!("ppt_edit", edit::run)),
             ("ppt_object", handler!("ppt_object", object::run)),
+            ("ppt_chart", handler!("ppt_chart", chart::run)),
         ],
     )
     .expect("清单和实现一一对应")

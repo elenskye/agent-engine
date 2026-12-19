@@ -531,14 +531,48 @@ impl<'a> ChartRows<'a> {
                     )
                 },
             ),
-            1 => block(
+            1 => {
+                let mut detail = String::new();
                 if chart.external || chart.types.iter().any(|t| t.starts_with("cx:")) {
-                    "数据是文件里存的缓存，这种图表改不了。\n".into()
-                } else {
-                    String::new()
-                },
-                Some(element),
-            ),
+                    detail.push_str("数据是文件里存的缓存，这种图表改不了。\n");
+                }
+                if let Some(legend) = &chart.legend {
+                    let pos = match legend.as_str() {
+                        "left" => "左侧",
+                        "right" => "右侧",
+                        "top" => "上方",
+                        "bottom" => "下方",
+                        "top_right" => "右上角",
+                        _ => "无",
+                    };
+                    let _ = write!(detail, "图例：{pos}");
+                    for axis in &chart.axes {
+                        let label = match axis.axis.as_str() {
+                            "category" => {
+                                if chart.types.iter().any(|t| t == "scatter") {
+                                    "横轴"
+                                } else {
+                                    "分类轴"
+                                }
+                            }
+                            "secondary" => "次坐标轴",
+                            _ => "数值轴",
+                        };
+                        let _ = write!(detail, "；{label}");
+                        if let Some(title) = &axis.title {
+                            let _ = write!(detail, "「{}」", flat(title));
+                        }
+                        if let Some(format) = &axis.number_format {
+                            let _ = write!(detail, "（格式 {}）", flat(format));
+                        }
+                    }
+                    detail.push('\n');
+                }
+                if let Some(warning) = &chart.data_warning {
+                    let _ = writeln!(detail, "{}", flat(warning));
+                }
+                block(detail, Some(element))
+            }
             2 => {
                 if chart.series.is_empty() {
                     block(String::new(), Some(element))
@@ -606,6 +640,8 @@ fn disguised(line: &str) -> bool {
         "批注：",
         "合并：",
         "图表标题：",
+        "图例：",
+        "图表缓存与工作簿核对有问题：",
     ]
     .iter()
     .any(|prefix| trimmed.starts_with(prefix))

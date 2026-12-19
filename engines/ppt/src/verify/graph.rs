@@ -44,7 +44,14 @@ pub(super) fn content_types(
             n.attribute("PartName")
                 .and_then(|s| s.strip_prefix('/'))
                 .filter(|s| !s.is_empty())
-                .map(|s| (&mut overrides, s.to_owned()))
+                .map(|s| {
+                    let name = if parts.contains_key(s) {
+                        s.to_owned()
+                    } else {
+                        resolve("", s).unwrap_or_else(|| s.to_owned())
+                    };
+                    (&mut overrides, name)
+                })
         } else {
             None
         };
@@ -324,6 +331,18 @@ pub(super) fn relationships(
             "_rels/.rels",
             "根关系须有一个演示文稿",
         );
+    }
+    // 两张图共用一份内嵌工作簿，PowerPoint 打开就要求修复。
+    let mut books = BTreeSet::new();
+    for r in out.values().flat_map(BTreeMap::values) {
+        if r.kind == "package" && !r.external && !books.insert(&r.target) {
+            issue(
+                problems,
+                ProblemKind::SharedWorkbook,
+                &r.target,
+                "两处共用一份内嵌工作簿",
+            );
+        }
     }
     let mut reachable = BTreeSet::new();
     let mut pending = vec![String::new()];

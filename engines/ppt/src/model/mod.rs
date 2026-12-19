@@ -1,4 +1,4 @@
-mod chart;
+pub(crate) mod chart;
 mod color;
 pub(crate) mod comments;
 mod deck;

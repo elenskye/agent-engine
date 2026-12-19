@@ -5,6 +5,27 @@ use crate::{
     xml::El,
 };
 
+/// Office 画面上只显示 15 位有效数字，文件里却写满 17 位（2.2 写成 2.2000000000000002）。照看得见的读。
+pub(crate) fn shown(v: f64) -> f64 {
+    format!("{v:.14e}").parse().unwrap_or(v)
+}
+
+fn number(text: &str) -> String {
+    let digits = text.split(['e', 'E']).next().unwrap_or_default();
+    let digits = digits.bytes().filter(u8::is_ascii_digit).count();
+    match text.trim().parse::<f64>() {
+        Ok(v) if digits > 15 && v.is_finite() => {
+            let v = shown(v);
+            if v == 0.0 || (1e-5..1e15).contains(&v.abs()) {
+                v.to_string()
+            } else {
+                format!("{v:E}")
+            }
+        }
+        _ => text.to_owned(),
+    }
+}
+
 fn cache(root: &El, pkg: &mut Package, complete: &mut bool) -> Result<Vec<Option<String>>> {
     let Some(c) = root.descendants().find(|n| {
         matches!(
@@ -38,7 +59,11 @@ fn cache(root: &El, pkg: &mut Package, complete: &mut bool) -> Result<Vec<Option
                 && let Some(n) = pt.child("c:v")
             {
                 pkg.chart_budget(n.text.len())?;
-                *v = Some(n.text.clone());
+                *v = Some(if c.name.starts_with("c:num") {
+                    number(&n.text)
+                } else {
+                    n.text.clone()
+                });
             }
         }
     } else {
@@ -135,6 +160,9 @@ pub(crate) fn read(
         complete: true,
         categories: vec![],
         series: vec![],
+        legend: None,
+        axes: vec![],
+        data_warning: None,
         workbook: None,
         external: rel.is_some_and(|r| r.external),
     };
@@ -163,6 +191,60 @@ pub(crate) fn read(
             return Ok(chart);
         }
     }
+    if root.name == "c:chartSpace"
+        && let Ok(bytes) = pkg.part(&rel.target)
+        && let Ok(xml) = std::str::from_utf8(&bytes)
+        && let Ok(info) = engine_excel::chart::part::read(xml)
+    {
+        if info.kind != "other" {
+            chart.title = info.title;
+        }
+        chart.legend = Some(info.legend);
+        chart.axes = info.axes;
+        // 系列的顺序照图上的 order；同一个绘图区的 XML 会把同图型的系列集中写。
+        // 原先的读法保留了原始缓存的数字文本、多级分类和未识别图型。
+        let mut remaining = std::mem::take(&mut chart.series);
+        for style in info.series {
+            let same = |s: &Series| s.name == style.name && s.kind == style.kind;
+            let at = remaining
+                .iter()
+                .position(|s| {
+                    same(s)
+                        && s.values
+                            .iter()
+                            .map(|v| v.as_deref().and_then(|v| v.trim().parse::<f64>().ok()))
+                            .eq(style.values.iter().map(|v| v.map(shown)))
+                })
+                .or_else(|| {
+                    remaining
+                        .iter()
+                        .position(|s| same(s) && s.secondary == style.secondary)
+                })
+                .or_else(|| remaining.iter().position(same));
+            if let Some(at) = at {
+                let mut s = remaining.remove(at);
+                s.secondary = style.secondary;
+                s.color = style.color;
+                s.shaded = style.shaded;
+                s.grouping = style.grouping;
+                s.labels = Some(style.labels);
+                s.value_format = style.value_format;
+                chart.series.push(s);
+            }
+        }
+        chart.series.extend(remaining);
+        if let Some(book) = &chart.workbook {
+            let result = match pkg.part(book) {
+                Ok(book) => engine_excel::verify::chart_data(xml, Some(&book)),
+                Err(_) => Err("内嵌工作簿读不出来".into()),
+            };
+            if let Err(why) = result {
+                chart.data_warning = Some(format!(
+                    "图表缓存与工作簿核对有问题：{why}。画面是缓存，点击编辑数据后可能变样。"
+                ));
+            }
+        }
+    }
     if !chart.complete {
         warnings.push(format!(
             "图表部件 {} 的缓存只读了前 100000 个点",
@@ -183,6 +265,18 @@ pub(crate) fn read(
         chart.part.as_ref().map_or(0, String::len)
             + chart.title.as_ref().map_or(0, String::len)
             + chart.workbook.as_ref().map_or(0, String::len)
+            + chart.legend.as_ref().map_or(0, String::len)
+            + chart.data_warning.as_ref().map_or(0, String::len)
+            + chart
+                .axes
+                .iter()
+                .map(|a| {
+                    std::mem::size_of_val(a)
+                        + a.axis.len()
+                        + a.title.as_ref().map_or(0, String::len)
+                        + a.number_format.as_ref().map_or(0, String::len)
+                })
+                .sum::<usize>()
             + categories(&chart.types)
             + categories(&chart.categories)
             + chart
@@ -192,6 +286,14 @@ pub(crate) fn read(
                     std::mem::size_of::<Series>()
                         + s.name.len()
                         + s.kind.len()
+                        + s.color.as_ref().map_or(0, String::len)
+                        + s.grouping.as_ref().map_or(0, String::len)
+                        + s.value_format.as_ref().map_or(0, String::len)
+                        + s.labels.as_ref().map_or(0, |l| {
+                            categories(&l.show)
+                                + l.position.as_ref().map_or(0, String::len)
+                                + l.number_format.as_ref().map_or(0, String::len)
+                        })
                         + s.categories.as_ref().map_or(0, |v| categories(v))
                         + strings(&s.x)
                         + strings(&s.values)
@@ -215,13 +317,18 @@ fn decode(
         complete: true,
         categories: vec![],
         series: vec![],
+        legend: None,
+        axes: vec![],
+        data_warning: None,
         workbook: None,
         external: false,
     };
+    let external_id = root
+        .descendants()
+        .find(|n| matches!(n.name.as_str(), "c:externalData" | "cx:externalData"))
+        .and_then(|n| n.attr("r:id"));
     if let Ok(rels) = pkg.rels(&rel.target)
-        && let Some(r) = rels
-            .iter()
-            .find(|r| matches!(r.kind.as_str(), "package" | "oleObject" | "externalLink"))
+        && let Some(r) = rels.iter().find(|r| external_id == Some(r.id.as_str()))
     {
         chart.external = r.external;
         if !r.external {
@@ -229,6 +336,7 @@ fn decode(
                 chart.workbook = Some(r.target.clone());
             } else {
                 warnings.push("图表缺内嵌工作簿".into());
+                chart.data_warning = Some("图表缺内嵌工作簿，画面只显示缓存；请在 PowerPoint 里修复，或用 ppt_chart replace 重建。".into());
             }
         }
     }
@@ -307,6 +415,11 @@ fn decode(
                 name,
                 kind,
                 secondary: false,
+                color: None,
+                shaded: false,
+                grouping: None,
+                labels: None,
+                value_format: None,
                 categories,
                 x: vec![],
                 values,
@@ -419,6 +532,11 @@ fn decode(
                 name,
                 kind: kind.into(),
                 secondary: sec,
+                color: None,
+                shaded: false,
+                grouping: None,
+                labels: None,
+                value_format: None,
                 categories,
                 x: s.child("c:xVal")
                     .map(|n| cache(n, pkg, &mut chart.complete))
@@ -444,5 +562,26 @@ fn series_categories(shared: &mut Vec<String>, categories: Vec<String>) -> Optio
         None
     } else {
         Some(categories)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number;
+
+    #[test]
+    fn numbers_read_as_office_shows_them() {
+        for (text, want) in [
+            ("2.2000000000000002", "2.2"),
+            ("8.200000000000001", "8.2"),
+            ("-0.30000000000000004", "-0.3"),
+            ("1.1000000000000001E-7", "1.1E-7"),
+            ("12345678901234567", "1.23456789012346E16"),
+            ("0.333333333333333", "0.333333333333333"),
+            ("4.50", "4.50"),
+            ("#N/A", "#N/A"),
+        ] {
+            assert_eq!(number(text), want);
+        }
     }
 }

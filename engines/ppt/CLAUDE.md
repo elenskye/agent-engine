@@ -2,7 +2,7 @@
 
 演示文稿引擎：读、找、看模板、照模板生成、改页和文字、改元素和图表、借本机 PowerPoint 出页图、体检、读回站主改过什么。.pptx 可改；.potx 当模板；.pptm、.ppt、.key、Strict Open XML 只读。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-**现在做到**（1.6.0 第 4 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检、独立核对、生成样本；`ppt_edit`（页、换字、换备注）、`ppt_object`（元素）。其余还是设计：`docs/design.md`、`docs/decisions.md`、清单草案 `docs/drafts/*.json`，分期见根 `docs/plans/ppt.md`。哪一期做出来的工具，从 `drafts/` 挪进 `tools/` 再注册，字段要改先改设计稿。
+**现在做到**（1.6.0 第 5 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检、独立核对、生成样本；`ppt_edit`（页、换字、换备注）、`ppt_object`（元素）、`ppt_chart`（图表）。其余还是设计：`docs/design.md`、`docs/decisions.md`、清单草案 `docs/drafts/*.json`，分期见根 `docs/plans/ppt.md`。哪一期做出来的工具，从 `drafts/` 挪进 `tools/` 再注册，字段要改先改设计稿。
 
 - **位置约定**（读、find、改、读回共用）：
   - **页**：物理页码，从 1 起，隐藏的页也算。页内自动填的页码数字不当位置。
@@ -13,7 +13,7 @@
 - **三样值分开**：写在文件里的、求值后的、自动排版的。比较、指纹只用求值后的；缩字比例从不当手改，`spAutoFit` 的框高跟着字变的才不当手改。
 - **该跟主题的不写死**：填进占位符的字不写字号、颜色、字体、位置；新元素用主题色和主题字体。有测试守着。
 - **改字要连批注一起改**：锚点的起点和上下文摘要照 `docs/design.md` §4.7、§7 重算。
-- **改已有文稿都走 `src/edit/session.rs`**：只在原文上打补丁，动了哪里要 `touch`，没说的地方读回来有一处不一样就不交。改了 `src/edit/{session,retext,anchors}.rs`，拿真实文稿跑 `cargo test --release -p engine-ppt --features samples --test edit -- --ignored --nocapture real_files`；改了 `src/edit/pages*`，`--test edit_pages` 也这样跑；改了 `src/edit/change*`，`--test object` 也这样跑。改了换版式的配对，用 `local/ppt/checks/t23_layout_match.py` 和真 PowerPoint 比。
+- **改已有文稿都走 `src/edit/session.rs`**：只在原文上打补丁，动了哪里要 `touch`，没说的地方读回来有一处不一样就不交。改了 `src/edit/{session,retext,anchors}.rs`，拿真实文稿跑 `cargo test --release -p engine-ppt --features samples --test edit -- --ignored --nocapture real_files`；改了 `src/edit/pages*`，`--test edit_pages` 也这样跑；改了 `src/edit/change*`，`--test object` 也这样跑。改了 `src/edit/chart.rs`，`--test chart` 也这样跑；改了换版式的配对，用 `local/ppt/checks/t23_layout_match.py` 和真 PowerPoint 比。
 - **改文件**：只交回新文件的字节；一批一起过，有一处被拒绝就不交。没动到的部件逐字节不变。核对在 `src/verify/`，用另一套读法，不许调写入器。
 - **借 PowerPoint、Keynote**：走 `core::office` 的槽位；副本用随机名；输出先建空文件；打开前设强制禁用宏；副本里的外部关系（超链接除外）先换掉，它打开就会去取；只按名字关自己的；不点任何框。真机的表现都在 `docs/design.md` §4.6。
 - **求值的规则只认 PowerPoint**：规范没写清的先拿它测，记进 `design.md` §4.3，夹具加一例。改了求值，先跑 `tests/{inherit,eval}`，再照 `tests/live.rs` 开头的说明拿真实文稿逐个比。

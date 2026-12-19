@@ -2,6 +2,7 @@
 //! [`object`]，不管是哪个工具要写它。
 mod anchors;
 mod change;
+mod chart;
 mod create;
 mod expect;
 mod kept;
@@ -20,6 +21,7 @@ mod table;
 mod text;
 
 pub use change::{ObjectAction, ObjectEdit, ObjectEdits, change};
+pub use chart::{ChartAction, ChartEdit, ChartEdits, chart};
 pub use create::{Created, Item, PageSpec, SlotText, Spec, create};
 pub use object::{Fit, Object, PictureSpec, ShapeKind, Stack};
 pub(crate) use picture::MAX_BYTES as MAX_IMAGE;

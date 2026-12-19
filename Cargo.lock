@@ -644,6 +644,7 @@ name = "engine-ppt"
 version = "1.5.2"
 dependencies = [
  "engine-core",
+ "engine-excel",
  "quick-xml",
  "roxmltree",
  "serde",

@@ -2,7 +2,7 @@
   "name": "ppt_chart",
   "title": "加和改图表",
   "summary": "在演示文稿里加原生图表，改数据、图型和样子",
-  "description": "在 .pptx 里加、改、换原生图表（含组合图），在 PowerPoint 里能接着编辑数据。挪位置、删图表用 ppt_object。",
+  "description": "加、改、换 .pptx 原生图表（含组合图），可编辑数据。挪、删图表用 ppt_object。",
   "details": "图表是原生的：部件、缓存和内嵌工作簿从同一份数据出，三处一致。原来没有内嵌工作簿的图，改数据时补一份。缓存和工作簿不一致的图，读出来的是画面上看到的（缓存），改数据后两处都是新的。外链数据的图、新式图表（瀑布、树状、直方这些）只读，改它拒绝。复制页时图表和工作簿各复制一份，改副本不动原页。换图型：column、bar、line、area、pie 之间互换，scatter 只和 scatter 换，组合图不能直接换成饼图。",
   "params": {
     "type": "object",
@@ -18,14 +18,14 @@
           "properties": {
             "action": {
               "type": "string",
-              "description": "add 要写位置；set_data 只换数据；replace 整张重做",
+              "description": "add 新建；edit 改样子；set_data 换数据；replace 重做",
               "enum": [
                 "add",
                 "edit",
                 "set_data",
                 "replace"
               ],
-              "details": "add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字对上（两边重名的个数一样时按先后对）；名字对不上的，两边又各只剩一个时当改名沿用，剩得更多就都算新系列、用主题色；标题、图例、坐标轴不动。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
+              "details": "add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字对上（只认唯一的名字）；名字对不上的，两边又各只剩一个时当改名沿用，剩得更多就都算新系列、用主题色；标题、图例、坐标轴不动。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
             },
             "page": {
               "type": "integer",
@@ -37,7 +37,7 @@
             },
             "expect": {
               "type": "string",
-              "description": "元素名或原文开头；对不上就不改",
+              "description": "元素名或原文开头",
               "details": "add 以外必填，照 ppt_read 抄。"
             },
             "name": {
@@ -46,8 +46,8 @@
             },
             "area": {
               "type": "string",
-              "description": "放进占位符；和 grid、box 三选一",
-              "details": "占位符的名字，照 ppt_template_info。位置大小跟着版式走，换模板也跟着变；优先用它。area、grid、box 三选一，新建必填（连接线写了 link 的除外），写了两种以上拒绝。"
+              "description": "占位符；和 grid、box 三选一",
+              "details": "占位符的名字，照 ppt_template_info。位置大小跟着版式走，换模板也跟着变；支持图表、内容、图片占位符。area、grid、box 三选一，新建必填，写了两种以上拒绝。"
             },
             "grid": {
               "type": "array",
@@ -55,7 +55,7 @@
                 "type": "integer"
               },
               "description": "[几列, 几行, 第几列, 第几行, 占几列, 占几行]",
-              "details": "正文区从版式算：标题占位符以下、页脚占位符以上，左右跟正文占位符对齐。格子之间的缝是页宽的 1.5%。最后两个数能一起省掉，各占 1。"
+              "details": "正文区从版式算：标题占位符以下、页脚占位符以上，左右跟正文占位符对齐。格子之间的缝是页宽的 2.5%。最后两个数能一起省掉，各占 1。"
             },
             "box": {
               "type": "array",
@@ -89,7 +89,7 @@
                       "type": "string"
                     }
                   },
-                  "description": "首行系列名，首列分类或散点的 x；数用字符串，缺值写空字符串",
+                  "description": "首行系列名，首列分类或 x；数用字符串，缺值写空串",
                   "details": "新建必填；改数据（set_data）时给的是改完以后的整份。第一行第一格留空或写分类的名字。散点图首列是 x，要全是数。数字写 1234.5，不带千分位和单位（单位写进轴标题，样子写 number_format）。空字符串是缺值，不当 0。饼图只能有一个系列。最多 500 行、64 列。"
                 },
                 "title": {
@@ -162,7 +162,7 @@
                       },
                       "color": {
                         "type": "string",
-                        "description": "主题色名（如 accent1）或 #RRGGBB",
+                        "description": "主题色（accent1 等）或 #RRGGBB",
                         "details": "主题色名：accent1–6、text1、text2、bg1、bg2。优先用主题色，换模板会跟着变。空字符串恢复默认。饼图不能设（每块一种颜色）。"
                       }
                     },
@@ -170,7 +170,7 @@
                       "name"
                     ]
                   },
-                  "description": "要单独设的系列",
+                  "description": "单独设置的系列",
                   "details": "不写的系列按顺序用主题的 accent1–6。最多 64 条。"
                 },
                 "labels": {
@@ -216,11 +216,11 @@
                       }
                     }
                   },
-                  "description": "整张图一条，个别系列可另写；show 空数组关掉",
+                  "description": "整图一条，个别系列可另写；show 空数组关闭",
                   "details": "整张图那条不写 series。"
                 }
               },
-              "description": "add、replace 要 type 和 data；edit 只写要改的，不收 data",
+              "description": "add、replace 必须有 type 和 data；edit 不收 data",
               "details": "新建和改已有的图是同一份结构。必填不写在 Schema 里（改的时候不必填），由引擎检查：新建缺 type 或 data 报 bad_args，错误里写明缺哪一样。"
             }
           },
@@ -326,9 +326,6 @@
         "items": {
           "type": "string"
         }
-      },
-      "fingerprint": {
-        "type": "string"
       }
     },
     "required": [
@@ -377,8 +374,14 @@
     {
       "kind": "refused",
       "message": "有几处做不了，整批没改。",
-      "hint": "照错误里逐条写的原因改：嵌入对象、动画、SmartArt 这些引擎只保留、不改，请用户在 PowerPoint 里改。",
+      "hint": "照逐条原因改参数；外链数据、新式图表和其他不支持的图型请用户在 PowerPoint 里改。",
       "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改好的图表核对不过。",
+      "hint": "照错误里的位置检查原稿，必要时请用户在 PowerPoint 里改。",
+      "retry": false
     }
   ],
   "cost": {
@@ -401,7 +404,6 @@
           {
             "action": "add",
             "page": 4,
-            "area": "图表",
             "chart": {
               "type": "column",
               "data": [
@@ -433,7 +435,13 @@
                   "number_format": "0.0"
                 }
               ]
-            }
+            },
+            "box": [
+              10,
+              20,
+              80,
+              70
+            ]
           }
         ]
       },
@@ -450,25 +458,25 @@
         "edits": [
           {
             "action": "set_data",
-            "page": 8,
+            "page": 5,
             "id": "3",
-            "expect": "有机碳图表",
+            "expect": "统计图",
             "chart": {
               "data": [
                 [
-                  "",
-                  "海草来源",
-                  "其他来源"
-                ],
-                [
-                  "低潮位",
-                  "4.4",
-                  "2.1"
+                  "样点",
+                  "含水率",
+                  "盐度"
                 ],
                 [
                   "高潮位",
-                  "1.9",
-                  "2.2"
+                  "24",
+                  "11"
+                ],
+                [
+                  "低潮位",
+                  "51",
+                  "27"
                 ]
               ]
             }
@@ -476,7 +484,7 @@
         ]
       },
       "expect": {
-        "contains": "第 8 页"
+        "contains": "第 5 页"
       }
     },
     {
@@ -485,9 +493,9 @@
         "edits": [
           {
             "action": "edit",
-            "page": 8,
+            "page": 5,
             "id": "3",
-            "expect": "有机碳图表",
+            "expect": "统计图",
             "chart": {
               "legend": "bottom",
               "axes": [
@@ -499,7 +507,7 @@
               ],
               "series": [
                 {
-                  "name": "其他来源",
+                  "name": "盐度",
                   "color": "accent3"
                 }
               ],
@@ -510,7 +518,7 @@
                   ]
                 },
                 {
-                  "series": "其他来源",
+                  "series": "盐度",
                   "show": []
                 }
               ]
@@ -581,9 +589,9 @@
         "edits": [
           {
             "action": "edit",
-            "page": 8,
+            "page": 5,
             "id": "3",
-            "expect": "有机碳图表",
+            "expect": "统计图",
             "chart": {
               "data": [
                 [

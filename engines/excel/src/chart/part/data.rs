@@ -124,6 +124,20 @@ impl Data {
         self.cats.len()
     }
 
+    /// 核对写出来的系列名、数值和分类个数与这份已校验的数据一致。
+    /// 分类可能按原图的日期或数字格式显示，其实际引用、缓存和工作簿另用 chart_part 核对。
+    pub fn matches_series(&self, info: &super::Info) -> bool {
+        info.complete
+            && info.series.len() == self.series_count()
+            && info
+                .series
+                .iter()
+                .zip(self.names.iter().zip(&self.vals))
+                .all(|(s, (name, values))| {
+                    &s.name == name && &s.values == values && s.categories.len() == self.points()
+                })
+    }
+
     /// 能画成这种图吗。
     pub(super) fn fits(&self, kind: &str) -> Result<(), Vec<String>> {
         let mut bad = vec![];
