@@ -227,7 +227,7 @@ fn layouts(pkg: &mut Package, master: usize, width: i32) {
 
 pub(super) struct Deck {
     pub pkg: Package,
-    slides: usize,
+    pub slides: usize,
     masters: usize,
     width: i32,
 }

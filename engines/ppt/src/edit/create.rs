@@ -200,13 +200,7 @@ pub fn create(
         });
     }
     problems.finish()?;
-    for (slot, text) in footers.iter().take(3) {
-        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let text: String = text.chars().take(60).collect();
-        warnings.push(format!(
-            "页脚照模板写的是「{text}」；不对就在每页的 fill 里写 slot「{slot}」，留空串就不要页脚。"
-        ));
-    }
+    warnings.extend(about_footers(&footers));
     if matches!(source.format(), Format::Pptm | Format::Potm | Format::Ppsm) {
         warnings.push("模板里的宏没有带进成品。".into());
     }
@@ -278,8 +272,19 @@ pub fn create(
     })
 }
 
+/// 照抄了版式上的页脚（占位符的名字和字）：说一声写的是什么、怎么换。
+pub(super) fn about_footers(footers: &BTreeSet<(String, String)>) -> impl Iterator<Item = String> {
+    footers.iter().take(3).map(|(slot, text)| {
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text: String = text.chars().take(60).collect();
+        format!(
+            "页脚照模板写的是「{text}」；不对就在每页的 fill 里写 slot「{slot}」，留空串就不要页脚。"
+        )
+    })
+}
+
 /// 用这个版式的页要不要写页码：标题页不写；模板的示例页都没写的照它。
-fn numbered(deck: &Deck, at: LayoutRef) -> bool {
+pub(super) fn numbered(deck: &Deck, at: LayoutRef) -> bool {
     if deck.layout(at).and_then(|l| l.kind.as_deref()) == Some("title") {
         return false;
     }
@@ -291,7 +296,7 @@ fn numbered(deck: &Deck, at: LayoutRef) -> bool {
         })
 }
 
-fn first_number(presentation: &str) -> i64 {
+pub(super) fn first_number(presentation: &str) -> i64 {
     roxmltree::Document::parse(presentation)
         .ok()
         .and_then(|doc| {
@@ -308,7 +313,7 @@ pub(super) struct MediaFile {
     pub sha: [u8; 32],
     probe: Probe,
 }
-struct Media<'a> {
+pub(super) struct Media<'a> {
     load: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
     limits: Limits,
     /// `src` → 部件，或读不了的原因。
@@ -316,8 +321,70 @@ struct Media<'a> {
     parts: BTreeMap<String, MediaFile>,
     total: u64,
 }
-impl Media<'_> {
-    fn get(&mut self, src: &str, package: &mut Package) -> Result<(String, Probe), String> {
+impl<'a> Media<'a> {
+    pub(super) fn for_edit(
+        load: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
+        limits: Limits,
+        bytes: Option<&[u8]>,
+    ) -> Self {
+        let mut media = Self {
+            load,
+            limits,
+            known: BTreeMap::new(),
+            parts: BTreeMap::new(),
+            total: 0,
+        };
+        if let Some(bytes) = bytes
+            && let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        {
+            use std::io::Read;
+            for i in 0..zip.len() {
+                let Ok(mut file) = zip.by_index(i) else {
+                    continue;
+                };
+                let Ok(name) = file.name().map(|n| n.into_owned()) else {
+                    continue;
+                };
+                if !(name.starts_with("ppt/media/")
+                    || name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "gif"
+                        )
+                    }))
+                    || file.size() > super::picture::MAX_BYTES as u64
+                {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                if file.read_to_end(&mut bytes).is_ok()
+                    && let Ok(probe) = probe(&bytes)
+                {
+                    media.parts.insert(
+                        name,
+                        MediaFile {
+                            sha: Sha256::digest(&bytes).into(),
+                            probe,
+                        },
+                    );
+                }
+            }
+        }
+        media
+    }
+
+    pub(super) fn used(&self) -> BTreeMap<String, [u8; 32]> {
+        self.known
+            .values()
+            .filter_map(|v| v.as_ref().ok())
+            .map(|part| (part.clone(), self.parts[part].sha))
+            .collect()
+    }
+    pub(super) fn get(
+        &mut self,
+        src: &str,
+        package: &mut Package,
+    ) -> Result<(String, Probe), String> {
         if !self.known.contains_key(src) {
             let part = self.add(src, package);
             self.known.insert(src.into(), part);
@@ -460,17 +527,7 @@ fn write(
             &layout,
         )];
         let seed = seed.with(&format!("第 {} 页", i + 1));
-        let mut shapes = String::new();
-        for e in &page.board.elements {
-            shapes.push_str(&page.board.xml(e, &seed, &mut |image| {
-                if let Some(r) = own.iter().find(|r| r.part.as_deref() == Some(image)) {
-                    return r.id.clone();
-                }
-                let id = format!("rId{}", own.len() + 1);
-                own.push(Rel::to(&part, id.clone(), format!("{R}/image"), image));
-                id
-            }));
-        }
+        let xml = slide_xml(&page.board, &part, &seed, &mut own);
         if let Some(notes) = page.notes {
             let note = format!("ppt/notesSlides/notesSlide{}.xml", i + 1);
             let id = format!("rId{}", own.len() + 1);
@@ -483,15 +540,6 @@ fn write(
             );
         }
         package.set_rels(&part, own);
-        let xml = page_xml(
-            "sld",
-            &shapes,
-            &format!(
-                r#"<p:extLst><p:ext uri="{{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}}"><p14:creationId xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" val="{}"/></p:ext></p:extLst>"#,
-                seed.number()
-            ),
-            "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>",
-        );
         package.put(&part, &format!("{CT}.presentationml.slide+xml"), xml);
     }
 
@@ -531,6 +579,35 @@ fn write(
     package.set_rels(&main, rels);
     properties(package, pages)?;
     Ok(relinked)
+}
+
+/// 排好的一页写成 XML；用到的图接在它的关系 `rels` 后面。
+pub(super) fn slide_xml(
+    board: &Board<'_>,
+    part: &str,
+    seed: &Seed,
+    rels: &mut Vec<Rel>,
+) -> Vec<u8> {
+    let mut shapes = String::new();
+    for e in &board.elements {
+        shapes.push_str(&board.xml(e, seed, &mut |image| {
+            if let Some(r) = rels.iter().find(|r| r.part.as_deref() == Some(image)) {
+                return r.id.clone();
+            }
+            let id = format!("rId{}", rels.len() + 1);
+            rels.push(Rel::to(part, id.clone(), format!("{R}/image"), image));
+            id
+        }));
+    }
+    page_xml(
+        "sld",
+        &shapes,
+        &format!(
+            r#"<p:extLst><p:ext uri="{{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}}"><p14:creationId xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" val="{}"/></p:ext></p:extLst>"#,
+            seed.number()
+        ),
+        "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>",
+    )
 }
 
 /// 文件属性重写：不带模板作者、公司、时间。

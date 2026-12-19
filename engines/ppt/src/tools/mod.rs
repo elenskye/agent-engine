@@ -2,6 +2,7 @@
 mod create;
 mod edit;
 mod find;
+mod object;
 mod read;
 mod template_info;
 mod written;
@@ -21,6 +22,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/ppt_template_info.json"),
     include_str!("../../tools/ppt_create.json"),
     include_str!("../../tools/ppt_edit.json"),
+    include_str!("../../tools/ppt_object.json"),
 ];
 
 const DATA_NOTE: &str =
@@ -49,6 +51,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ),
             ("ppt_create", handler!("ppt_create", create::run)),
             ("ppt_edit", handler!("ppt_edit", edit::run)),
+            ("ppt_object", handler!("ppt_object", object::run)),
         ],
     )
     .expect("清单和实现一一对应")

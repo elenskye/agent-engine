@@ -604,11 +604,6 @@ fn what_cannot_be_changed_says_why() {
             "mismatch",
             "一共 1 段",
         ),
-        (
-            json!({"action": "hide_page", "page": 2}),
-            "refused",
-            "还没做",
-        ),
     ] {
         let (got, why) = fails(&report, json!([edit]));
         assert_eq!(got, kind, "{why}");
@@ -771,6 +766,30 @@ fn odd_files_are_handled_or_refused() {
 }
 
 /// 原来就没人用的部件、原来就有的毛病都留着，不归我们管。
+#[test]
+fn step_animations_are_mentioned() {
+    let mut parts = unpack(&samples::report());
+    let part = "ppt/slides/slide3.xml";
+    let slide = text(&parts, part);
+    let doc = roxmltree::Document::parse(&slide).unwrap();
+    let id = open(&samples::report()).deck().pages[2].elements[1]
+        .id
+        .to_string();
+    assert!(doc.descendants().all(|n| n.tag_name().name() != "timing"));
+    let steps = format!(
+        r#"<p:timing><p:tnLst><p:par><p:cTn id="1"><p:childTnLst><p:set><p:cBhvr><p:cTn id="2"/><p:tgtEl><p:spTgt spid="{id}"><p:txEl><p:pRg st="0" end="0"/></p:txEl></p:spTgt></p:tgtEl></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>"#
+    );
+    swap(&mut parts, part, "</p:sld>", &steps);
+    let bytes = pack(&parts);
+    let said = |text: &str| {
+        let made = run(&bytes, json!([set(3, &id, &plain(&bytes, 3, &id), text)])).unwrap();
+        made.warnings.iter().any(|w| w.contains("逐段播放"))
+    };
+    let now = plain(&bytes, 3, &id);
+    assert!(said("只剩一段"));
+    assert!(!said(&now.replacen(char::is_alphabetic, "甲", 1)));
+}
+
 #[test]
 fn leftovers_stay() {
     let mut parts = unpack(&samples::report());

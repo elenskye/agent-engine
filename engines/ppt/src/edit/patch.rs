@@ -129,6 +129,33 @@ pub(super) fn set_attr(
     }
 }
 
+/// 加在一个元素里面的最前（`first`）或最后；是 `<a/>` 的拆开。
+pub(super) fn inside(text: &str, node: Node<'_, '_>, first: bool, xml: String) -> Patch {
+    let open = tag(text, node);
+    if open.empty {
+        let name = &text[open.name];
+        return (open.end - 2..open.end, format!(">{xml}</{name}>"));
+    }
+    let at = if first {
+        open.end
+    } else {
+        let range = node.range();
+        range.start + text[range].rfind("</").unwrap_or_default()
+    };
+    (at..at, xml)
+}
+
+/// 写好的一个元素放进 `at` 里面：那里没有（或另有所指）的前缀，声明补在它自己身上。
+pub(super) fn declare(at: Node<'_, '_>, spaces: &[(&str, &str)], xml: &str) -> String {
+    let decl: String = spaces
+        .iter()
+        .filter(|(prefix, uri)| at.lookup_namespace_uri(Some(prefix)) != Some(uri))
+        .map(|(prefix, uri)| format!(r#" xmlns:{prefix}="{}""#, esc(uri)))
+        .collect();
+    let end = xml.find([' ', '>', '/']).unwrap_or(xml.len());
+    format!("{}{decl}{}", &xml[..end], &xml[end..])
+}
+
 /// 把一个元素抄到 `dest` 里面：改几处（`patches` 是全文里的位置），可以改名；
 /// 外面几层声明、`dest` 那里没有的前缀补在它自己身上。
 pub(super) fn copy(

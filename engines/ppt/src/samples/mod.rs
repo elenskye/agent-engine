@@ -2,15 +2,18 @@
 mod base;
 mod objects;
 mod report;
+mod shows;
 mod variants;
 
 pub use report::report;
+pub use shows::shows;
 pub use variants::{alternate, groups, legacy_comments, long, masters, strict, template, wide43};
 
 /// 全部样本，文件名相对于 samples/out。
 pub fn all() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("report.pptx", report()),
+        ("shows.pptx", shows()),
         ("groups.pptx", groups()),
         ("masters.pptx", masters()),
         ("legacy-comments.pptx", legacy_comments()),

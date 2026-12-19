@@ -54,7 +54,7 @@ fn mutate(sample: Vec<u8>, part: &str, from: &str, to: &str, kind: ProblemKind) 
 #[test]
 fn samples_valid_and_deterministic() {
     let first = samples::all();
-    assert_eq!(first.len(), 10);
+    assert_eq!(first.len(), 11);
     assert_eq!(first, samples::all());
     for (name, bytes) in first {
         let problems = verify::package(&bytes).unwrap();
@@ -415,6 +415,22 @@ fn animation_reference() {
 }
 
 #[test]
+fn empty_animation_lists() {
+    for list in [
+        r#"<p:tnLst><p:par><p:cTn id="1"><p:childTnLst></p:childTnLst></p:cTn></p:par></p:tnLst>"#,
+        r#"<p:bldLst/>"#,
+    ] {
+        mutate(
+            samples::groups(),
+            S1,
+            "</p:sld>",
+            &format!("<p:timing>{list}</p:timing></p:sld>"),
+            ProblemKind::TimingList,
+        );
+    }
+}
+
+#[test]
 fn layout_chain() {
     mutate(
         samples::groups(),
@@ -729,4 +745,70 @@ fn utf16_and_part_size_limits() {
     let size = (engine_ppt::Limits::default().part + 1) as u32;
     bytes[header + 24..header + 28].copy_from_slice(&size.to_le_bytes());
     bad(bytes, ProblemKind::TooLarge);
+}
+
+#[test]
+fn sections_follow_the_page_list() {
+    let shows = samples::shows();
+    let (a, b) = (r#"<p14:sldId id="257"/>"#, r#"<p14:sldId id="258"/>"#);
+    // 次序反了、漏了一页、列了两次。
+    for to in [format!("{b}{a}"), a.into(), format!("{a}{a}{b}")] {
+        let from = format!("{a}{b}");
+        let kind = ProblemKind::Section;
+        mutate(shows.clone(), PRES, &from, &to, kind);
+    }
+}
+
+#[test]
+fn shows_need_pages_and_links_need_shows() {
+    let shows = samples::shows();
+    let pages = r#"<p:sld r:id="s4"/><p:sld r:id="s7"/>"#;
+    mutate(shows.clone(), PRES, pages, "", ProblemKind::CustomShow);
+    let jump = r#"r:id="profile" action="ppaction://hlinksldjump""#;
+    let play = |id| format!(r#"r:id="" action="ppaction://customshow?id={id}&amp;return=true""#);
+    let mut parts = unpack(&shows);
+    change(&mut parts, "ppt/slides/slide2.xml", jump, &play(0));
+    assert_eq!(verify::package(&pack(parts)).unwrap(), []);
+    let kind = ProblemKind::CustomShow;
+    mutate(shows, "ppt/slides/slide2.xml", jump, &play(7), kind);
+}
+
+#[test]
+fn links_reach_listed_pages() {
+    let mut parts = unpack(&samples::shows());
+    // 第 3 页从页清单、节里拿掉，第 2 页还跳到它。
+    change(&mut parts, PRES, r#"<p:sldId id="258" r:id="s3"/>"#, "");
+    change(&mut parts, PRES, r#"<p14:sldId id="258"/>"#, "");
+    let rels = "ppt/_rels/presentation.xml.rels";
+    let text = String::from_utf8(parts[rels].clone()).unwrap();
+    let doc = Document::parse(&text).unwrap();
+    let rel = doc.descendants().find(|n| n.attribute("Id") == Some("s3"));
+    let gone = text[rel.unwrap().range()].to_owned();
+    change(&mut parts, rels, &gone, "");
+    bad(pack(parts), ProblemKind::SlideLink);
+}
+
+#[test]
+fn show_settings_stay_in_range() {
+    let set = |what: &str| {
+        let mut parts = unpack(&samples::shows());
+        let name = "ppt/presProps.xml";
+        let text = String::from_utf8(parts[name].clone()).unwrap();
+        let at = text.find("<p:presentationPr").unwrap();
+        let end = at + text[at..].find('>').unwrap();
+        let tag = text[at..end].trim_end_matches('/');
+        let new = format!("{tag}><p:showPr>{what}</p:showPr></p:presentationPr>");
+        parts.insert(name.into(), (text[..at].to_owned() + &new).into_bytes());
+        pack(parts)
+    };
+    for good in [
+        r#"<p:sldRg st="2" end="8"/>"#,
+        r#"<p:custShow id="0"/>"#,
+        "<p:sldAll/>",
+    ] {
+        assert_eq!(verify::package(&set(good)).unwrap(), [], "{good}");
+    }
+    for wrong in [r#"<p:sldRg st="2" end="9"/>"#, r#"<p:custShow id="3"/>"#] {
+        bad(set(wrong), ProblemKind::ShowSettings);
+    }
 }

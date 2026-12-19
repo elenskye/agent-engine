@@ -86,7 +86,7 @@ fn frame(e: &El, warnings: &mut Vec<String>) -> Option<Frame> {
         flip_v: t.flag("flipV"),
     })
 }
-fn apply_group(child: &mut Element, g: Frame, t: &El) {
+pub(crate) fn apply_group(child: &mut Element, g: Frame, t: &El) {
     if let Some(f) = &mut child.frame {
         let f = &mut f.value;
         let (ox, oy) = t

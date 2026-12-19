@@ -31,7 +31,7 @@
                 "replace_text",
                 "set_notes"
               ],
-              "details": "add_page 加页（layout、to，可带 fill）；move_page、copy_page 挪、复制（page、to）；set_layout 换版式（page、layout，字按占位符的种类接过去，接不上的在 fill 里写）；set_text 换一个元素里的字（page、id、expect、text；写 para 只换那一段，写 cell 只换那一格）；replace_text 按原话换（expect 是要换掉的原话、text；一字不差、不能带换行；写 page、id 缩小范围，都不写换全稿每一处，连备注）；set_notes 换备注（page、text；原来有备注的要 expect，空字符串清掉）。"
+              "details": "add_page 加页（layout、to，可带 fill）；move_page、copy_page 挪、复制（page、to；几条放在同一页后面的照写的先后排）；set_layout 换版式（page、layout；占位符按种类接过去，接不上的留在原处；新版式里空着的用 fill 写）；set_text 换一个元素里的字（page、id、expect、text；写 para 只换那一段，写 cell 只换那一格）；replace_text 按原话换（expect 是要换掉的原话、text；一字不差、不能带换行；写 page、id 缩小范围，都不写换全稿每一处，连备注）；set_notes 换备注（page、text；原来有备注的要 expect，空字符串清掉）。"
             },
             "page": {
               "type": "integer",
@@ -348,6 +348,76 @@
       },
       "expect": {
         "contains": "第 2 页备注"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "add_page",
+            "layout": "标题和内容",
+            "to": 4,
+            "fill": [
+              {
+                "slot": "标题",
+                "text": "取样方法"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "加了第 5 页，版式「标题和内容」",
+        "data": {
+          "pages_total": 13
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/shows.pptx",
+        "edits": [
+          {
+            "action": "move_page",
+            "page": 8,
+            "to": 1
+          },
+          {
+            "action": "copy_page",
+            "page": 4
+          },
+          {
+            "action": "delete_page",
+            "page": 7
+          },
+          {
+            "action": "set_layout",
+            "page": 5,
+            "layout": "标题和内容"
+          }
+        ],
+        "check_only": true
+      },
+      "expect": {
+        "contains": "第 8 页 → 第 2 页",
+        "data": {
+          "pages_total": 8
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/shows.pptx",
+        "edits": [
+          {
+            "action": "delete_page",
+            "page": 3
+          }
+        ]
+      },
+      "expect": {
+        "error": "refused"
       }
     },
     {

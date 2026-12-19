@@ -2,7 +2,7 @@
 //! [`Package::finish_kept`] 把没点名的都留下（改已有的）。不带 PPT 专属的类型。
 use super::{
     esc,
-    patch::{Patch, kids, patch, qualify, set_attr, tag},
+    patch::{Patch, inside, kids, patch, qualify, set_attr},
 };
 use crate::{Error, Limits, Result, pkg};
 use engine_core::Cancel;
@@ -62,6 +62,8 @@ pub(crate) struct Package {
     patched: BTreeMap<String, Vec<u8>>,
     /// 重写过的关系，按所属的部件。
     rels: BTreeMap<String, Vec<Rel>>,
+    /// 源包的内容类型，用到才读。
+    types: Option<crate::xml::El>,
 }
 
 impl Package {
@@ -72,6 +74,7 @@ impl Package {
             written: BTreeMap::new(),
             patched: BTreeMap::new(),
             rels: BTreeMap::new(),
+            types: None,
         })
     }
 
@@ -86,6 +89,40 @@ impl Package {
 
     pub fn put(&mut self, part: &str, ty: &str, bytes: Vec<u8>) {
         self.written.insert(part.into(), (ty.into(), bytes));
+    }
+
+    /// 源包里一个部件的内容类型。
+    pub fn content_type(&mut self, part: &str) -> Result<String> {
+        if self.types.is_none() {
+            self.types = Some(self.source.xml(TYPES)?);
+        }
+        let types = self.types.as_ref();
+        types
+            .and_then(|types| pkg::content_type(types, part))
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Damaged("部件没有内容类型".into()))
+    }
+
+    /// 源包里的一个部件另存一份，交回新名字；`bytes` 是改过的内容。关系不带，由调用方写。
+    pub fn duplicate(&mut self, part: &str, bytes: Option<Vec<u8>>) -> Result<String> {
+        let ty = self.content_type(part)?;
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => self.source.media(part)?,
+        };
+        let (dir, file) = part.rsplit_once('/').unwrap_or(("ppt", part));
+        let (stem, ext) = file.rsplit_once('.').unwrap_or((file, "bin"));
+        let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        // 名字里有空格、中文的，关系里要转义：换个简单的。
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        let stem = if !stem.is_empty() && stem.chars().all(plain) {
+            stem
+        } else {
+            "part"
+        };
+        let name = self.free(&format!("{dir}/{stem}"), ext);
+        self.put(&name, &ty, bytes);
+        Ok(name)
     }
 
     /// 源包里的部件改了几处；类型和关系照旧。
@@ -478,19 +515,9 @@ impl Ids {
     }
 }
 
-/// 加在根元素的最后；根是 `<a/>` 的拆开。
 fn append(text: &str, root: roxmltree::Node<'_, '_>, added: String, patches: &mut Vec<Patch>) {
-    if added.is_empty() {
-        return;
-    }
-    let open = tag(text, root);
-    if open.empty {
-        let name = &text[open.name];
-        patches.push((open.end - 2..open.end, format!(">{added}</{name}>")));
-    } else {
-        let range = root.range();
-        let at = range.start + text[range].rfind("</").unwrap_or_default();
-        patches.push((at..at, added));
+    if !added.is_empty() {
+        patches.push(inside(text, root, false, added));
     }
 }
 

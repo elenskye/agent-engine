@@ -88,6 +88,7 @@ fn version_list_and_tools() {
         "ppt_template_info",
         "ppt_create",
         "ppt_edit",
+        "ppt_object",
         "excel_edit",
         "excel_create",
         "excel_sheet",
@@ -811,7 +812,7 @@ fn tool_definition_budgets() {
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 72);
+    assert_eq!(specs.len(), 73);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");

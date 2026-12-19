@@ -58,10 +58,10 @@ pub enum ShapeKind {
     Arrow,
 }
 impl ShapeKind {
-    fn is_line(self) -> bool {
+    pub(super) fn is_line(self) -> bool {
         matches!(self, Self::Line | Self::Arrow)
     }
-    fn geometry(self) -> &'static str {
+    pub(super) fn geometry(self) -> &'static str {
         match self {
             Self::Rect => "rect",
             Self::RoundRect => "roundRect",
@@ -89,16 +89,27 @@ pub enum Fit {
     Cover,
 }
 
-/// 版式上的一个占位符，和页上要照抄的 `p:ph`。
+/// 版式上的一个占位符。
 pub(crate) struct LayoutSlot<'a> {
     pub element: &'a model::Element,
     pub kind: SlotKind,
     pub idx: u32,
-    ph: String,
+    /// 版式上 `p:ph` 的属性，页上照抄这几个。
+    pub mark: Vec<(&'static str, String)>,
     /// 里面的字是提示，不是内容。
     prompt: bool,
     /// 页上照编号认得到它：编号重复时只有第一个认得到。
-    reachable: bool,
+    pub reachable: bool,
+}
+
+/// 版式上的 `p:ph` 有这几个属性要抄到页上。
+pub(crate) const MARKS: [&str; 4] = ["type", "orient", "sz", "idx"];
+
+impl LayoutSlot<'_> {
+    /// 页上认它的两样：`idx` 和种类。
+    pub fn key(&self) -> (u32, SlotKind) {
+        (self.idx, self.kind)
+    }
 }
 
 /// 一个版式上能用的东西。
@@ -126,18 +137,14 @@ impl<'a> Canvas<'a> {
             .filter_map(|e| e.children.iter().find_map(|n| n.path(&["p:nvPr", "p:ph"])));
         let mut slots: Vec<LayoutSlot<'_>> = Vec::new();
         for ((element, slot), mark) in elements.zip(marks) {
-            let mut ph = String::from("<p:ph");
-            for key in ["type", "orient", "sz", "idx"] {
-                if let Some(v) = mark.attr(key) {
-                    let _ = write!(ph, r#" {key}="{}""#, esc(v));
-                }
-            }
-            ph.push_str("/>");
             slots.push(LayoutSlot {
                 element,
                 kind: slot.kind,
                 idx: slot.idx,
-                ph,
+                mark: MARKS
+                    .iter()
+                    .filter_map(|key| Some((*key, mark.attr(key)?.to_owned())))
+                    .collect(),
                 prompt: mark.flag("hasCustomPrompt"),
                 reachable: slots.iter().all(|s| s.idx != slot.idx),
             });
@@ -165,7 +172,11 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn slot(&self, key: &str) -> Result<usize, (&'static str, String)> {
+    pub fn layout(&self) -> &'a Layout {
+        self.layout
+    }
+
+    pub fn slot(&self, key: &str) -> Result<usize, (&'static str, String)> {
         let found = find_slot(self.layout, key).map_err(|miss| {
             (
                 "no_slot",
@@ -296,13 +307,13 @@ pub(crate) struct Element {
     /// 求值后的位置。
     pub frame: Frame,
     /// 位置要写在页上。
-    placed: bool,
+    pub(super) placed: bool,
     /// 填充和边线。
     paint: String,
     pub what: What,
     /// 是清单里写的，不是引擎补的页码、页脚。
     pub given: bool,
-    order: (i8, usize),
+    pub(super) order: (i8, usize),
 }
 
 impl Element {
@@ -337,7 +348,7 @@ impl Element {
             What::Picture { .. } => "图片",
         }
     }
-    fn geometry(&self) -> &'static str {
+    pub(super) fn geometry(&self) -> &'static str {
         match self.what {
             What::Shape { geometry, .. } => geometry,
             _ => "rect",
@@ -345,10 +356,10 @@ impl Element {
     }
 }
 
-struct Place {
-    rect: Rect,
-    rotation: i64,
-    slot: Option<usize>,
+pub(super) struct Place {
+    pub rect: Rect,
+    pub rotation: i64,
+    pub slot: Option<usize>,
 }
 
 type Wrong = (&'static str, String);
@@ -860,7 +871,7 @@ impl<'a> Board<'a> {
         }
     }
 
-    fn place(&mut self, o: &Object, line: bool) -> Result<Place, Wrong> {
+    pub(super) fn place(&mut self, o: &Object, line: bool) -> Result<Place, Wrong> {
         let rotation = self.rotation(o)?;
         let size = self.canvas.size;
         let free = |rect| {
@@ -938,8 +949,16 @@ impl<'a> Board<'a> {
 
     /// 东西放齐了：定名字、先后、编号，接好连线。
     pub fn settle(&mut self, problems: &mut Problems) {
+        self.settle_with(&[], &mut |_, kind, why| problems.add(kind, why));
+    }
+
+    pub(super) fn settle_with(
+        &mut self,
+        existing: &[&model::Element],
+        report: &mut dyn FnMut(usize, &'static str, String),
+    ) {
         let canvas = self.canvas;
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<String> = existing.iter().map(|e| e.name.clone()).collect();
         let numbered = |names: &[String], stem: &str, from: usize| {
             (from..)
                 .map(|n| format!("{stem} {n}"))
@@ -965,7 +984,8 @@ impl<'a> Board<'a> {
             {
                 if turn == 1 {
                     if names.contains(&e.name) {
-                        problems.add(
+                        report(
+                            e.order.1,
                             "bad_args",
                             format!("{}有两个「{}」：名字同一页里不能重。", self.at, e.name),
                         );
@@ -987,7 +1007,9 @@ impl<'a> Board<'a> {
         }
         self.elements.sort_by_key(|e| e.order);
         for (i, e) in self.elements.iter_mut().enumerate() {
-            e.id = i as u32 + 2;
+            if e.id == 0 {
+                e.id = i as u32 + 2;
+            }
         }
         for i in 0..self.elements.len() {
             let What::Line {
@@ -998,9 +1020,39 @@ impl<'a> Board<'a> {
             };
             let mut ends = Vec::new();
             for name in link {
-                match self.elements.iter().find(|e| e.name == *name) {
-                    Some(e) if !matches!(e.what, What::Line { .. }) => ends.push(e),
-                    Some(_) => problems.add(
+                let new = self.elements.iter().find(|e| e.name == *name);
+                let mut found = existing.iter().filter(|e| e.name == *name);
+                let old = found.next();
+                if found.next().is_some() {
+                    report(
+                        self.elements[i].order.1,
+                        "bad_args",
+                        format!("{}：连线要接的「{name}」重名，请先改名字。", self.at),
+                    );
+                    continue;
+                }
+                let endpoint = match (new, old) {
+                    (Some(e), _) if !matches!(e.what, What::Line { .. }) => {
+                        Some((e.id, e.frame, e.geometry()))
+                    }
+                    (None, Some(e)) if !matches!(e.kind, Kind::Connector { .. }) => {
+                        e.frame.as_ref().map(|f| {
+                            (
+                                e.id.0[e.id.0.len() - 1],
+                                f.value,
+                                match &e.kind {
+                                    Kind::Shape { geometry } => geometry.value.as_str(),
+                                    _ => "rect",
+                                },
+                            )
+                        })
+                    }
+                    _ => None,
+                };
+                match endpoint {
+                    Some(end) => ends.push(end),
+                    None if new.is_some() || old.is_some() => report(
+                        self.elements[i].order.1,
                         "bad_args",
                         format!("{}：连线不能接在另一条线「{name}」上。", self.at),
                     ),
@@ -1010,8 +1062,15 @@ impl<'a> Board<'a> {
                             .iter()
                             .filter(|e| !matches!(e.what, What::Line { .. }))
                             .map(|e| format!("「{}」", e.name))
+                            .chain(
+                                existing
+                                    .iter()
+                                    .filter(|e| !matches!(e.kind, Kind::Connector { .. }))
+                                    .map(|e| format!("「{}」", e.name)),
+                            )
                             .collect();
-                        problems.add(
+                        report(
+                            self.elements[i].order.1,
                             "bad_args",
                             format!(
                                 "{}：连线要接的「{name}」不在这一页，这一页有：{}。",
@@ -1023,8 +1082,8 @@ impl<'a> Board<'a> {
                 }
             }
             let [a, b] = ends[..] else { continue };
-            let (from, to, frame) = place::join((&a.frame, a.geometry()), (&b.frame, b.geometry()));
-            let ends = [(a.id, from), (b.id, to)];
+            let (from, to, frame) = place::join((&a.1, a.2), (&b.1, b.2));
+            let ends = [(a.0, from), (b.0, to)];
             self.elements[i].frame = frame;
             if let What::Line { joints, .. } = &mut self.elements[i].what {
                 *joints = Some(ends);
@@ -1046,7 +1105,13 @@ impl<'a> Board<'a> {
             seed.guid()
         );
         let ph = match e.slot {
-            Some(i) => format!("<p:nvPr>{}</p:nvPr>", self.canvas.slots[i].ph),
+            Some(i) => {
+                let mark = self.canvas.slots[i].mark.iter();
+                let mark: String = mark
+                    .map(|(key, v)| format!(r#" {key}="{}""#, esc(v)))
+                    .collect();
+                format!("<p:nvPr><p:ph{mark}/></p:nvPr>")
+            }
             None => "<p:nvPr/>".into(),
         };
         let xfrm = if e.placed {
@@ -1155,7 +1220,7 @@ fn ln(width: u32, inner: &str) -> String {
 fn paint_xml(fill: Option<String>, line: Option<String>) -> String {
     fill.unwrap_or_default() + &line.unwrap_or_default()
 }
-fn xfrm(prefix: &str, f: &Frame) -> String {
+pub(super) fn xfrm(prefix: &str, f: &Frame) -> String {
     let mut attrs = String::new();
     if f.rotation != 0 {
         let _ = write!(attrs, r#" rot="{}""#, f.rotation);

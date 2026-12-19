@@ -40,6 +40,7 @@ pub enum ProblemKind {
     ShapeId,
     RelationshipReference,
     ShapeReference,
+    TimingList,
     LayoutChain,
     LayoutIds,
     /// 两套母版（幻灯片、备注、讲义）共用一份主题：PowerPoint 要修复才打得开。
@@ -49,6 +50,10 @@ pub enum ProblemKind {
     PictureGeometry,
     Section,
     CustomShow,
+    /// 链接跳到页清单里没有的页。
+    SlideLink,
+    /// 放映设置选的页或自定义放映不存在。
+    ShowSettings,
     CommentAnchor,
     TableGrid,
     TableMerge,
@@ -152,6 +157,16 @@ pub(crate) fn same_parts(
         .or_else(|| b.keys().find(|name| !a.contains_key(*name)));
     match moved {
         Some(name) => Err(format!("没点到的部件 {name} 变了")),
+        None => Ok(()),
+    }
+}
+
+/// 去掉的部件真的不在包里了；连不连得上由 [`package`] 查。
+pub(crate) fn gone(bytes: &[u8], parts: &[&str]) -> Result<(), String> {
+    let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "压缩包读不出来".to_owned())?;
+    let mut names = zip.file_names().flatten();
+    match names.find(|name| parts.iter().any(|part| part.eq_ignore_ascii_case(name))) {
+        Some(name) => Err(format!("去掉的部件 {name} 还在")),
         None => Ok(()),
     }
 }

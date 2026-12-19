@@ -39,6 +39,8 @@ pub struct Edited {
     pub checks: Vec<check::Finding>,
     pub warnings: Vec<String>,
     pub pages_total: usize,
+    /// 有的页换了页码：体检里的页码是改完以后的。
+    pub renumbered: bool,
 }
 
 /// 改了一处。
@@ -55,6 +57,9 @@ pub struct EditItem {
     pub before: String,
     pub after: String,
     pub status: &'static str,
+    /// 页的动作给人看的一句话；换字的是空的，照前后的字写。
+    #[serde(skip)]
+    pub says: String,
 }
 
 /// 改完的一页从哪来。
@@ -63,7 +68,6 @@ pub(super) enum Origin {
     /// 原来的第几页（下标）。
     Kept(usize),
     /// 新加的、复制出来的：加它的那条改动自己核对。
-    #[allow(dead_code, reason = "页的动作要用，还没做")]
     New,
 }
 
@@ -76,18 +80,17 @@ pub(super) enum Touch {
         cell: Option<(usize, usize)>,
     },
     Notes,
+    Timing,
     /// 整个元素：改了样子、新加的、删掉的、挪了上下的。
-    #[allow(dead_code, reason = "ppt_object 要用，还没做")]
     Element(ElementId),
-    /// 除了备注、批注和身份号，都可能变（换版式）。
-    #[allow(dead_code, reason = "页的动作要用，还没做")]
+    /// 换了版式：从版式、母版来的都可能变，写在页上的照比；占位符的位置由换版式那条自己核对。
     Page,
-    #[allow(dead_code, reason = "页的动作要用，还没做")]
     Hidden,
 }
 
 /// 读回来以后再核对一件事：拿到新的稿子，和旧的第几页现在是第几页（下标）；不对的交回一句哪里不对。
 type Check = Box<dyn FnOnce(&Deck, &dyn Fn(usize) -> Option<usize>) -> Result<(), String>>;
+type XmlCheck = Box<dyn FnOnce(&str) -> Result<(), String>>;
 
 /// 把一截原样挪到别处（里面照样可以打补丁）。
 struct Move {
@@ -105,6 +108,8 @@ pub(super) struct Session {
     pub main: String,
     /// 改完以后的各页，照先后。不动页的不用管。
     pub pages: Vec<Origin>,
+    /// 动了页的先后、个数或节：节、放映由那条改动自己核对。
+    pub relisted: bool,
     pub items: Vec<EditItem>,
     pub warnings: Vec<String>,
     bytes: Arc<[u8]>,
@@ -119,6 +124,10 @@ pub(super) struct Session {
     checks: Vec<Check>,
     last_ids: BTreeMap<usize, u32>,
     notes_master: Option<String>,
+    object_rels: BTreeSet<String>,
+    detached_comments: BTreeMap<String, usize>,
+    pub object_images: BTreeMap<String, [u8; 32]>,
+    object_xml: BTreeMap<String, Vec<XmlCheck>>,
 }
 
 impl Session {
@@ -158,6 +167,7 @@ impl Session {
             package,
             main,
             pages: (0..count).map(Origin::Kept).collect(),
+            relisted: false,
             items: vec![],
             warnings: vec![],
             bytes,
@@ -172,6 +182,10 @@ impl Session {
             checks: vec![],
             last_ids: BTreeMap::new(),
             notes_master: None,
+            object_rels: BTreeSet::new(),
+            detached_comments: BTreeMap::new(),
+            object_images: BTreeMap::new(),
+            object_xml: BTreeMap::new(),
         })
     }
 
@@ -214,7 +228,6 @@ impl Session {
     }
 
     /// 把一截挪到 `to` 前面：要在同一层，命名空间的前缀才还管用。
-    #[allow(dead_code, reason = "换版式、改上下次序要用，还没做")]
     pub fn move_node(&mut self, part: &str, edit: usize, range: Range<usize>, to: usize) {
         let part = self.package.actual(part);
         let moves = self.moves.entry(part).or_default();
@@ -229,19 +242,16 @@ impl Session {
     }
 
     /// 读回来以后再核对一件事。
-    #[allow(dead_code, reason = "页、对象的改动要用，还没做")]
     pub fn check(&mut self, check: Check) {
         self.checks.push(check);
     }
 
     /// 这条改动新写的身份号从哪推。
-    #[allow(dead_code, reason = "页、对象的改动要用，还没做")]
     pub fn seed(&self, edit: usize) -> Seed {
         Seed::new(self.source.fingerprint_source()).with(&edit.to_string())
     }
 
     /// 这一页新元素的编号：用过的最大的加一，不补空号。
-    #[allow(dead_code, reason = "页、对象的改动要用，还没做")]
     pub fn next_id(&mut self, page: usize) -> Result<u32, Reason> {
         let last = match self.last_ids.get(&page) {
             Some(last) => *last,
@@ -270,6 +280,28 @@ impl Session {
         spot: Touch,
         new: Retext,
     ) -> Result<(), Reason> {
+        self.put_text_inner(edit, page, spot, new, true)
+    }
+
+    /// 表尾换到新的行号时，批注仍按原来的行列身份号挪；表格动作自己核对新位置的字。
+    pub fn put_moved_cell_text(
+        &mut self,
+        edit: usize,
+        page: usize,
+        spot: Touch,
+        new: Retext,
+    ) -> Result<(), Reason> {
+        self.put_text_inner(edit, page, spot, new, false)
+    }
+
+    fn put_text_inner(
+        &mut self,
+        edit: usize,
+        page: usize,
+        spot: Touch,
+        new: Retext,
+        want: bool,
+    ) -> Result<(), Reason> {
         let source = self.source.clone();
         let this = &source.deck().pages[page];
         let part = match &spot {
@@ -292,6 +324,10 @@ impl Session {
                 }
                 _ => (None, None),
             };
+            let paras = element.text.as_ref().map_or(0, |t| t.paras.len());
+            if cell.is_none() && paras != new.want.len() {
+                self.warn_steps(page, id)?;
+            }
             // 没有行列编号的格子，批注指不到它。
             if !new.edits.is_empty() && (cell.is_none() || ids.is_some()) {
                 let place = Place {
@@ -321,7 +357,32 @@ impl Session {
             }
         }
         self.touch(page, spot.clone());
-        self.wants.push((page, spot, new.want));
+        if want {
+            self.wants.push((page, spot, new.want));
+        }
+        Ok(())
+    }
+
+    /// 逐段播放的动画按段号指着字，段数变了还按旧的段号播。
+    fn warn_steps(&mut self, page: usize, id: &ElementId) -> Result<(), Reason> {
+        let this = &self.source.deck().pages[page];
+        if !this.animated {
+            return Ok(());
+        }
+        let text = self.text(&this.part.clone())?;
+        let shape = id.0.last().map(u32::to_string);
+        let steps = parse(&text)?.descendants().any(|n| {
+            n.has_tag_name((P, "pRg"))
+                && n.ancestors()
+                    .find(|n| n.has_tag_name((P, "spTgt")))
+                    .is_some_and(|n| n.attribute("spid") == shape.as_deref())
+        });
+        if steps {
+            self.warnings.push(format!(
+                "第 {} 页 [{id}] 有逐段播放的动画，段数变了，动画还按原来的段号播：请用户在 PowerPoint 的动画窗格里看一眼。",
+                page + 1
+            ));
+        }
         Ok(())
     }
 
@@ -425,6 +486,65 @@ impl Session {
         Ok(part)
     }
 
+    /// 模型里没有的属性（如边线、表头）直接独立读 XML 核对。
+    pub fn check_object_xml(&mut self, part: &str, check: XmlCheck) {
+        self.object_xml
+            .entry(self.package.actual(part))
+            .or_default()
+            .push(check);
+    }
+
+    /// ppt_object 只清这批改动才不再引用的关系。
+    pub fn prune_object_rels(&mut self, part: &str) {
+        self.object_rels.insert(self.package.actual(part));
+    }
+
+    /// 保留被删元素、格子上的批注。只放过这些明确失去锚点的批注。
+    pub fn detached_comments(&mut self, page: usize, ids: &[String]) -> Result<(), Reason> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let owner = self.package.actual(&self.source.deck().pages[page].part);
+        for rel in self
+            .package
+            .rels(&owner)?
+            .into_iter()
+            .filter(|r| r.kind() == "comments")
+        {
+            let Some(part) = rel.part else { continue };
+            let text = self.text(&part)?;
+            let doc = parse(&text)?;
+            let count = doc
+                .descendants()
+                .filter(|n| {
+                    n.tag_name().name() == "cm"
+                        && n.attribute("id")
+                            .is_some_and(|id| ids.iter().any(|v| v == id))
+                })
+                .count();
+            *self.detached_comments.entry(part).or_default() += count;
+        }
+        let anchors: Vec<_> = self.source.deck().pages[page]
+            .comments
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .map(|c| (c.id.clone(), c.anchor.clone()))
+            .collect();
+        self.check(Box::new(move |deck, place| {
+            let comments = &deck.pages[place(page).unwrap()].comments;
+            for (id, old) in anchors {
+                if !comments.iter().any(|c| {
+                    c.id == id
+                        && (c.anchor == old || matches!(c.anchor, Anchor::Gone | Anchor::Lost(_)))
+                }) {
+                    return Err(format!("批注 {id} 没有按预期保留"));
+                }
+            }
+            Ok(())
+        }));
+        Ok(())
+    }
+
     pub fn finish(mut self) -> Result<Edited, Refused> {
         self.conflicts();
         std::mem::take(&mut self.problems).finish()?;
@@ -439,7 +559,14 @@ impl Session {
             let text = self.texts[&part].clone();
             let mut patches = self.patches.remove(&part).unwrap_or_default();
             for m in self.moves.remove(&part).unwrap_or_default() {
-                let inside = |p: &Patch| m.range.start <= p.0.start && p.0.end <= m.range.end;
+                let inside = |p: &Patch| {
+                    // 边界上的插入属于同层的其他元素，不跟着这截挪。
+                    m.range.start <= p.0.start
+                        && p.0.end <= m.range.end
+                        && (!self.object_rels.contains(&part)
+                            || !p.0.is_empty()
+                            || (m.range.start < p.0.start && p.0.start < m.range.end))
+                };
                 let (moved, rest): (Vec<_>, Vec<_>) =
                     patches.into_iter().partition(|(_, p)| inside(p));
                 let shift = |(r, new): Patch| (r.start - m.range.start..r.end - m.range.start, new);
@@ -451,6 +578,54 @@ impl Session {
             }
             let new = patch(&text, patches.into_iter().map(|(_, p)| p).collect());
             if *new != *text {
+                if self.object_rels.contains(&part) {
+                    let before = parse(&text).map_err(|e| Refused::one(e.kind, e.detail))?;
+                    let after = parse(&new).map_err(|e| Refused::one(e.kind, e.detail))?;
+                    let refs = |doc: &roxmltree::Document<'_>| -> BTreeSet<String> {
+                        doc.descendants()
+                            .flat_map(|n| n.attributes())
+                            .filter(|a| a.namespace() == Some(R))
+                            .map(|a| a.value().to_owned())
+                            .collect()
+                    };
+                    let (before, after) = (refs(&before), refs(&after));
+                    let mut rels = self.package.rels(&part)?;
+                    let count = rels.len();
+                    // SmartArt 的 drawing 关系编号在 diagramData 里，并不写在页 XML 上。
+                    let mut lost_draw = BTreeSet::new();
+                    let mut kept_draw = BTreeSet::new();
+                    if rels.iter().any(|r| {
+                        r.kind() == "diagramData"
+                            && before.contains(&r.id)
+                            && !after.contains(&r.id)
+                    }) {
+                        for r in rels.iter().filter(|r| r.kind() == "diagramData") {
+                            if let Some(part) = &r.part {
+                                let data = self.package.xml(part)?;
+                                let into = if before.contains(&r.id) && !after.contains(&r.id) {
+                                    &mut lost_draw
+                                } else {
+                                    &mut kept_draw
+                                };
+                                into.extend(
+                                    data.descendants()
+                                        .filter(|n| n.name.ends_with(":dataModelExt"))
+                                        .filter_map(|n| n.attr("relId").map(str::to_owned)),
+                                );
+                            }
+                        }
+                    }
+                    rels.retain(|r| {
+                        (!before.contains(&r.id) || after.contains(&r.id))
+                            && !(r.kind() == "diagramDrawing"
+                                && lost_draw.contains(&r.id)
+                                && !kept_draw.contains(&r.id))
+                    });
+
+                    if rels.len() != count {
+                        self.package.set_rels(&part, rels);
+                    }
+                }
                 self.package.rewrite(&part, new.into_bytes());
             }
         }
@@ -469,10 +644,36 @@ impl Session {
         for p in &after {
             match known.get_mut(&(p.part.as_str(), p.kind)) {
                 Some(left) if *left > 0 => *left -= 1,
+                _ if p.kind == verify::ProblemKind::CommentAnchor
+                    && matches!(
+                        p.detail.as_str(),
+                        "批注指向的元素不存在"
+                            | "批注指向的格子不存在"
+                            | "批注指向的元素身份号不一致"
+                            | "批注的文字起点、长度或上下文摘要不一致"
+                    )
+                    && self.detached_comments.get_mut(&p.part).is_some_and(|n| {
+                        if *n == 0 {
+                            false
+                        } else {
+                            *n -= 1;
+                            true
+                        }
+                    }) => {}
                 _ => return Err(failed(format!("{}（{}）", p.detail, p.part))),
             }
         }
         verify::same_parts(&self.bytes, &bytes, &changed).map_err(failed)?;
+        let mut dropped = Vec::new();
+        for (i, page) in self.source.deck().pages.iter().enumerate() {
+            let part = page.part.as_str();
+            if !self.pages.contains(&Origin::Kept(i)) {
+                dropped.push(part);
+            } else if self.touched[i].is_empty() && changed.contains(part) {
+                return Err(failed(format!("没点到的第 {} 页变了", page.number)));
+            }
+        }
+        verify::gone(&bytes, &dropped).map_err(failed)?;
 
         let options = Open {
             limits: self.limits,
@@ -480,13 +681,31 @@ impl Session {
             name: None,
         };
         let made = Document::open(bytes.clone(), &options).map_err(|e| failed(e.to_string()))?;
+        if !self.object_xml.is_empty() {
+            let mut package = Package::open(bytes.clone().into(), self.limits)?;
+            for (part, checks) in self.object_xml {
+                let text = String::from_utf8(package.bytes(&part)?)
+                    .map_err(|_| failed("XML 编码不对".into()))?;
+                for check in checks {
+                    check(&text).map_err(failed)?;
+                }
+            }
+        }
+        for (part, want) in self.object_images {
+            use sha2::{Digest, Sha256};
+            let data = made.media(&part).map_err(|e| failed(e.to_string()))?;
+            if <[u8; 32]>::from(Sha256::digest(&data)) != want {
+                return Err(failed(format!("图片 {part} 读回来不一样")));
+            }
+        }
         let (old, new) = (self.source.deck(), made.deck());
-        kept::compare(old, new, &self.pages, &self.touched).map_err(failed)?;
+        kept::compare(old, new, &self.pages, &self.touched, self.relisted).map_err(failed)?;
         let place = |page: usize| self.pages.iter().position(|o| *o == Origin::Kept(page));
         for (page, spot, want) in &self.wants {
             // 改了字又删掉的页不用看。
             if let Some(now) = place(*page) {
-                kept::text(&old.pages[*page], &new.pages[now], spot, want)
+                let restyled = self.touched[*page].contains(&Touch::Page);
+                kept::text(&old.pages[*page], &new.pages[now], spot, want, restyled)
                     .map_err(|why| failed(format!("第 {} 页{why}", page + 1)))?;
             }
         }
@@ -498,7 +717,10 @@ impl Session {
             .iter()
             .zip(1..)
             .filter(|(origin, _)| match origin {
-                Origin::Kept(i) => self.touched[*i].iter().any(|t| *t != Touch::Notes),
+                Origin::Kept(i) => {
+                    let touched = &mut self.touched[*i].iter();
+                    touched.any(|t| !matches!(t, Touch::Notes | Touch::Hidden))
+                }
                 Origin::New => true,
             })
             .map(|(_, number)| number)
@@ -516,6 +738,8 @@ impl Session {
             checks,
             warnings: self.warnings,
             pages_total: new.pages.len(),
+            renumbered: (self.pages.iter().enumerate())
+                .any(|(i, origin)| matches!(origin, Origin::Kept(was) if *was != i)),
         })
     }
 
@@ -627,7 +851,7 @@ pub(super) fn node<'a, 'i>(
     at.ok_or_else(|| Reason::new("refused", format!("在文件里认不准 [{id}]，改不了。")))
 }
 
-fn tree<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> Option<Node<'a, 'i>> {
+pub(super) fn tree<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> Option<Node<'a, 'i>> {
     kid(doc.root_element(), P, "cSld").and_then(|n| kid(n, P, "spTree"))
 }
 
@@ -717,6 +941,7 @@ mod tests {
         rels.retain(|r| r.id != rid);
         s.package.set_rels(&main, rels);
         s.pages.remove(4);
+        s.relisted = true;
         let made = s.finish().unwrap();
         assert_eq!(made.pages_total, 11);
         let (before, after) = (names(&report), names(&made.bytes));
@@ -763,6 +988,8 @@ mod tests {
             .unwrap();
         let inner = words.first_child().unwrap().range();
         s.patch(&page.part, 1, [(inner, "新标题".to_owned())]);
+        let id = ElementId(vec![2]);
+        s.touch(3, Touch::Text { id, cell: None });
         let want = other.layout;
         s.check(Box::new(move |new, place| {
             let page = &new.pages[place(3).unwrap()];
@@ -791,14 +1018,16 @@ mod tests {
             }
             s.finish()
         };
-        let e = sneak(None).unwrap_err();
-        assert_eq!(e.kind, "verify_failed");
-        assert!(
-            e.to_string()
-                .contains("原来的第 4 页没点到的地方变了（[2]）"),
-            "{e}"
-        );
-        assert!(sneak(Some(Touch::Element(ElementId(vec![3])))).is_err());
+        let other = Touch::Element(ElementId(vec![3]));
+        for (touch, word) in [
+            (None, "没点到的第 4 页变了"),
+            (Some(other), "原来的第 4 页没点到的地方变了（[2]）"),
+            (Some(Touch::Page), "原来的第 4 页没点到的地方变了（[2]）"),
+        ] {
+            let e = sneak(touch).unwrap_err();
+            assert_eq!(e.kind, "verify_failed");
+            assert!(e.to_string().contains(word), "{e}");
+        }
         sneak(Some(Touch::Element(ElementId(vec![2])))).unwrap();
         // 打在同一处的两条补丁。
         let mut s = open(&report);

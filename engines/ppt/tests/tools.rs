@@ -24,6 +24,7 @@ fn manifest_and_examples() {
             "ppt_template_info",
             "ppt_create",
             "ppt_edit",
+            "ppt_object",
         ],
     )
     .unwrap();
@@ -173,7 +174,7 @@ fn objects_are_written_the_same_way() {
             "/properties/pages/items/properties/objects/items"
         ),
         load(
-            "docs/drafts/ppt_object.json",
+            "tools/ppt_object.json",
             "/properties/edits/items/properties/object"
         )
     );

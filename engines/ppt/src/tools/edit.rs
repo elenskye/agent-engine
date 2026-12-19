@@ -41,6 +41,12 @@ pub(super) fn run(
     for item in &made.items {
         let _ = write!(text, "\n- {}", line(item));
     }
+    if made.items.iter().any(|item| !item.says.is_empty()) {
+        let _ = write!(text, "\n现在一共 {total} 页。");
+        if made.renumbered {
+            text.push_str("上面没写新页码的，是改之前的页码；体检里的是改完以后的。");
+        }
+    }
     Ok(Written {
         name,
         check_only,
@@ -54,6 +60,9 @@ pub(super) fn run(
 }
 
 fn line(item: &EditItem) -> String {
+    if !item.says.is_empty() {
+        return item.says.clone();
+    }
     let mut at = format!("第 {} 页", item.page);
     match &item.id {
         Some(id) => {

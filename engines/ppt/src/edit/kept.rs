@@ -8,6 +8,7 @@ use crate::{
     read::render::cell_address,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// 不一样的交回一句在哪。
 pub(super) fn compare(
@@ -15,6 +16,7 @@ pub(super) fn compare(
     new: &Deck,
     pages: &[Origin],
     touched: &[Vec<Touch>],
+    relisted: bool,
 ) -> Result<(), String> {
     if new.pages.len() != pages.len() {
         return Err(format!(
@@ -28,11 +30,7 @@ pub(super) fn compare(
         return Err("母版或页面大小变了".into());
     }
     // 页没动的，节、放映、读的时候的提醒也不该变；动了页的由那条改动自己核对。
-    let still = pages
-        .iter()
-        .copied()
-        .eq((0..old.pages.len()).map(Origin::Kept));
-    if still {
+    if !relisted {
         if json!([old.sections, old.shows]) != json!([new.sections, new.shows]) {
             return Err("节或自定义放映变了".into());
         }
@@ -49,7 +47,9 @@ pub(super) fn compare(
         let (mut a, mut b) = (view(was), view(now));
         relink(&mut a, &|n| place(n - 1).map(|i| i + 1));
         relink(&mut b, &Some);
-        for touch in touched {
+        // 换版式的先抹掉从版式来的，别的改动再在剩下的里面找自己那一处。
+        let (whole, parts): (Vec<_>, Vec<_>) = touched.iter().partition(|t| **t == Touch::Page);
+        for touch in whole.into_iter().chain(parts) {
             mask(&mut a, touch);
             mask(&mut b, touch);
         }
@@ -105,11 +105,30 @@ fn relink(value: &mut Value, place: &dyn Fn(usize) -> Option<usize>) {
 fn mask(page: &mut Value, touch: &Touch) {
     match touch {
         Touch::Notes => page["notes"] = Value::Null,
+        Touch::Timing => page["animated"] = Value::Null,
         Touch::Hidden => page["hidden"] = Value::Null,
         Touch::Page => {
-            for key in ["layout", "background", "elements", "animated", "transition"] {
-                page[key] = Value::Null;
+            page["layout"] = Value::Null;
+            own(page);
+            let Some(elements) = page["elements"].as_array_mut() else {
+                return;
+            };
+            // 占位符在哪、接的哪个、图怎么裁、表多宽，由换版式那条自己核对。
+            for e in elements.iter_mut().filter(|e| !e["slot"].is_null()) {
+                for key in ["slot", "frame"] {
+                    e[key] = Value::Null;
+                }
+                for (kind, key) in [
+                    ("shape", "geometry"),
+                    ("picture", "crop"),
+                    ("table", "columns"),
+                ] {
+                    if let Some(kind) = e["kind"].get_mut(kind) {
+                        kind[key] = Value::Null;
+                    }
+                }
             }
+            elements.sort_by_key(|e| e["id"].to_string());
         }
         Touch::Element(id) => {
             if let Some((list, i)) = locate(&mut page["elements"], &id.to_string()) {
@@ -132,6 +151,92 @@ fn mask(page: &mut Value, touch: &Touch) {
                 text["autofit"] = Value::Null;
             }
         }
+    }
+}
+
+/// 只留写在页上的：从版式、母版、主题来的值换了版式就会变。
+fn own(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.len() == 2 && map.contains_key("value") && map.contains_key("from") {
+                if map["from"] != "direct" && map["from"] != "shape" {
+                    *value = Value::Null;
+                    return;
+                }
+            } else if map.get("role").is_some_and(|r| !r.is_null()) {
+                // 写的是主题里的角色：颜色、字体的实际值跟着主题变。
+                map.remove("rgb");
+                map.remove("name");
+            }
+            map.values_mut().for_each(own);
+        }
+        Value::Array(list) => list.iter_mut().for_each(own),
+        _ => {}
+    }
+}
+
+/// 复制出来的一页和原来那页求值后一样：只有身份号、部件名（`renamed`）、批注可以不同，链接照 `place` 换。
+pub(super) fn copied(
+    old: &Page,
+    new: &Page,
+    renamed: &BTreeMap<String, String>,
+    place: &dyn Fn(usize) -> Option<usize>,
+) -> Result<(), String> {
+    let (mut a, mut b) = (view(old), view(new));
+    relink(&mut a, &|n| {
+        if n == old.number {
+            Some(new.number)
+        } else {
+            place(n - 1).map(|i| i + 1)
+        }
+    });
+    relink(&mut b, &Some);
+    for (page, names) in [(&mut a, Some(renamed)), (&mut b, None)] {
+        page["slide_id"] = Value::Null;
+        anonymous(page, names);
+    }
+    if a != b {
+        return Err(format!(
+            "复制出来的第 {} 页和原来的不一样（{}）",
+            new.number,
+            first_change(&a, &b)
+        ));
+    }
+    let (was, now): (Vec<_>, Vec<_>) = (
+        old.walk().filter_map(|e| e.creation_id.as_ref()).collect(),
+        new.walk().filter_map(|e| e.creation_id.as_ref()).collect(),
+    );
+    let reused = now.iter().any(|id| was.contains(id))
+        || old.creation_id.is_some() && old.creation_id == new.creation_id;
+    if reused || !new.comments.is_empty() {
+        return Err(format!(
+            "复制出来的第 {} 页还带着原来的身份号或批注",
+            new.number
+        ));
+    }
+    Ok(())
+}
+
+/// 身份号抹掉，部件名换成新的。
+fn anonymous(value: &mut Value, renamed: Option<&BTreeMap<String, String>>) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "creation_id" {
+                    *value = json!(value.is_null());
+                } else {
+                    anonymous(value, renamed);
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| anonymous(v, renamed)),
+        Value::String(s) => {
+            let mut names = renamed.into_iter().flatten();
+            if let Some((_, new)) = names.find(|(old, _)| old.eq_ignore_ascii_case(s)) {
+                s.clone_from(new);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -207,7 +312,14 @@ fn same_comment(old: &Comment, new: &Comment, touched: &[Touch]) -> bool {
 }
 
 /// 换了字的地方读回来正是要的：每段的字、级别、写了 `**` 的粗体；说没动的段整段一样。
-pub(super) fn text(old: &Page, new: &Page, spot: &Touch, want: &[Want]) -> Result<(), String> {
+/// `restyled` 是这一页同时换了版式：没动的段只比写在页上的。
+pub(super) fn text(
+    old: &Page,
+    new: &Page,
+    spot: &Touch,
+    want: &[Want],
+    restyled: bool,
+) -> Result<(), String> {
     let bad = |what: &str| {
         let at = match spot {
             Touch::Text { id, .. } => format!(" [{id}]"),
@@ -218,7 +330,7 @@ pub(super) fn text(old: &Page, new: &Page, spot: &Touch, want: &[Want]) -> Resul
     let was = body(old, spot);
     let now = body(new, spot).ok_or_else(|| bad("字"))?;
     let fit = |b: &TextBody| std::mem::discriminant(&b.autofit.value);
-    if was.is_some_and(|was| fit(was) != fit(now)) {
+    if !restyled && was.is_some_and(|was| fit(was) != fit(now)) {
         return Err(bad("自动缩字"));
     }
     if now.paras.len() != want.len() {
@@ -248,6 +360,9 @@ pub(super) fn text(old: &Page, new: &Page, spot: &Touch, want: &[Want]) -> Resul
             let view = |p| {
                 let mut v = json!(p);
                 relink(&mut v, &|_| None);
+                if restyled {
+                    own(&mut v);
+                }
                 v
             };
             if was.map(|was| view(&was.paras[i])) != Some(view(para)) {

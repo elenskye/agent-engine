@@ -1,6 +1,7 @@
 //! 写：计划 → 写部件 → 核对 → 交字节。[`create`] 照模板生成整份；页内的东西（位置、字、表格、图片、形状）在
 //! [`object`]，不管是哪个工具要写它。
 mod anchors;
+mod change;
 mod create;
 mod expect;
 mod kept;
@@ -18,6 +19,7 @@ mod session;
 mod table;
 mod text;
 
+pub use change::{ObjectAction, ObjectEdit, ObjectEdits, change};
 pub use create::{Created, Item, PageSpec, SlotText, Spec, create};
 pub use object::{Fit, Object, PictureSpec, ShapeKind, Stack};
 pub(crate) use picture::MAX_BYTES as MAX_IMAGE;

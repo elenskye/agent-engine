@@ -82,7 +82,7 @@ fn is_number(s: &str) -> bool {
 }
 
 /// 把宽分给各列，加起来正好是 `total`。
-fn split(total: i64, shares: &[f64]) -> Vec<i64> {
+pub(super) fn split(total: i64, shares: &[f64]) -> Vec<i64> {
     let sum: f64 = shares.iter().sum();
     let mut done = 0.0;
     let mut edge = 0;
@@ -348,7 +348,7 @@ impl Grid {
     }
 
     /// 盖住这一格的合并块跨几列、几行。
-    fn origin(&self, mut r: usize, mut c: usize) -> (usize, usize) {
+    pub(super) fn origin(&self, mut r: usize, mut c: usize) -> (usize, usize) {
         while self.cells[r][c].covered.1 {
             r -= 1;
         }

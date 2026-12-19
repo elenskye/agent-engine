@@ -6,6 +6,7 @@ mod element;
 pub(crate) mod text;
 mod types;
 pub(crate) use deck::read;
+pub(crate) use element::apply_group;
 pub use types::*;
 
 use serde::{Serialize, Serializer};

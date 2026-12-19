@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Document,
-    model::{self, Joint, Kind, Layer, SpanKind, TextBody},
+    model::{self, Joint, Kind, Layer, SlotKind, SpanKind, TextBody},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -41,7 +41,8 @@ pub(super) fn compare(
             return Err(format!("{at}的元素个数读回来不一样"));
         }
         for (e, m) in want.board.elements.iter().zip(&got.elements) {
-            if let Some(what) = differs(e, m, want) {
+            let slot = e.slot.map(|i| want.canvas.slots[i].key());
+            if let Some(what) = differs(e, m, slot, false) {
                 return Err(format!("{at}「{}」的{what}读回来不一样", e.name));
             }
         }
@@ -57,20 +58,35 @@ pub(super) fn compare(
     Ok(())
 }
 
-fn differs(e: &Element, m: &model::Element, page: &Page<'_>) -> Option<&'static str> {
-    if m.id.0 != [e.id] || m.name != e.name {
+/// 写的和读回来的哪里不一样；`slot` 是它在版式上那个占位符的 `idx` 和种类。
+pub(super) fn differs(
+    e: &Element,
+    m: &model::Element,
+    slot: Option<(u32, SlotKind)>,
+    nested: bool,
+) -> Option<&'static str> {
+    if (if nested {
+        m.id.0.last() != Some(&e.id)
+    } else {
+        m.id.0 != [e.id]
+    }) || m.name != e.name
+    {
         return Some("编号和名字");
     }
-    let slot = e.slot.map(|i| &page.canvas.slots[i]);
     let same = match (slot, &m.slot) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.idx == b.idx && a.kind == b.kind && b.layout_name.is_some(),
+        (Some(a), Some(b)) => a == (b.idx, b.kind) && b.layout_name.is_some(),
         _ => false,
     };
     if !same {
         return Some("占位符");
     }
-    if m.frame.as_ref().map(|f| f.value) != Some(e.frame) {
+    if (if nested {
+        m.own_frame
+    } else {
+        m.frame.as_ref().map(|f| f.value)
+    }) != Some(e.frame)
+    {
         return Some("位置");
     }
     let text = |lines: &[Line]| m.text.as_ref().is_some_and(|t| same_text(lines, t));

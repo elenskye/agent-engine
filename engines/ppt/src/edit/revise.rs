@@ -207,6 +207,14 @@ pub fn edit(
     // 有了结果的（换成了，或报过为什么不行）；`replace_text` 到最后还没有的，就是一处都没找到。
     let mut told = vec![false; count];
     for (i, edit) in all() {
+        let gone = all().find(|(_, e)| e.action == Action::DeletePage && e.page == edit.page);
+        if let Some((other, _)) = gone.filter(|_| edit.action.on_text()) {
+            let (other, page) = (other + 1, edit.page.unwrap_or_default());
+            let why = format!("和第 {other} 条打架：第 {page} 页又要删又要改，只留一条。");
+            s.refuse(i, Reason::new("refused", why));
+            told[i] = true;
+            continue;
+        }
         let done = match edit.action {
             Action::SetText => set_text(&s, i, edit, &mut targets),
             Action::ReplaceText => replace_text(&mut s, i, edit, &mut targets),
@@ -239,15 +247,6 @@ pub fn edit(
     s.finish()
 }
 
-/// 这一页还在不在这一批改完的稿子里。
-fn alive(s: &Session, page: usize) -> Result<(), Reason> {
-    if s.pages.contains(&Origin::Kept(page)) {
-        return Ok(());
-    }
-    let why = format!("第 {} 页在这一批里删掉了，不能又改它。", page + 1);
-    Err(Reason::new("refused", why))
-}
-
 fn add<'s>(targets: &mut Vec<Target<'s>>, page: usize, spot: Touch, edit: usize, ask: Ask<'s>) {
     let found = targets
         .iter_mut()
@@ -269,7 +268,6 @@ fn set_text<'s>(
     targets: &mut Vec<Target<'s>>,
 ) -> Result<(), Reason> {
     let page = s.page(edit.page.unwrap_or_default())?;
-    alive(s, page)?;
     let id = element_id(edit.id.as_deref().unwrap_or_default())?;
     let deck = s.source.deck();
     let element = find(deck, page, &id)?;
@@ -397,9 +395,6 @@ fn replace_text<'s>(
     let source = s.source.clone();
     let deck = source.deck();
     let only = edit.page.map(|n| s.page(n)).transpose()?;
-    if let Some(page) = only {
-        alive(s, page)?;
-    }
     let inside = edit.id.as_deref().map(element_id).transpose()?;
     if let (Some(page), Some(id)) = (only, &inside) {
         find(deck, page, id)?;
@@ -408,7 +403,8 @@ fn replace_text<'s>(
     let has = |body: &TextBody| body.paras.iter().any(|p| p.plain().contains(find_text));
     let mut elsewhere = Vec::new();
     for (n, page) in deck.pages.iter().enumerate() {
-        if only.is_some_and(|o| o != n) || alive(s, n).is_err() {
+        // 这一批里删掉的页不用换。
+        if only.is_some_and(|o| o != n) || !s.pages.contains(&Origin::Kept(n)) {
             continue;
         }
         for e in page.walk() {
@@ -535,7 +531,6 @@ fn set_notes<'s>(
     targets: &mut Vec<Target<'s>>,
 ) -> Result<(), Reason> {
     let page = s.page(edit.page.unwrap_or_default())?;
-    alive(s, page)?;
     let source = s.source.clone();
     let at = format!("第 {} 页的备注", page + 1);
     let notes = source.deck().pages[page].notes.as_ref();
@@ -556,7 +551,7 @@ fn set_notes<'s>(
         if let Some(other) = s
             .items
             .iter()
-            .find(|x| x.page == page + 1 && x.id.is_none())
+            .find(|x| x.page == page + 1 && x.id.is_none() && x.says.is_empty())
         {
             let why = format!(
                 "和第 {} 条写的是同一页的备注，请合成一条。",
@@ -575,6 +570,7 @@ fn set_notes<'s>(
             before: String::new(),
             after: clip(edit.new_text().trim(), SHOWN),
             status: "ok",
+            says: String::new(),
         });
         return Ok(());
     };
@@ -656,6 +652,7 @@ fn change(s: &mut Session, target: &Target<'_>) -> Result<(), Vec<(usize, Reason
             before,
             after,
             status: "ok",
+            says: String::new(),
         });
     }
     for link in &new.lost {

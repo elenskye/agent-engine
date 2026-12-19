@@ -247,6 +247,17 @@ fn check_shapes(
         }
     }
     for n in doc.descendants().filter(|n| active(*n)) {
+        if (p(n, "childTnLst") || p(n, "bldLst"))
+            && n.ancestors().any(|a| p(a, "timing"))
+            && !n.children().any(|c| c.is_element() && active(c))
+        {
+            issue(
+                problems,
+                ProblemKind::TimingList,
+                part,
+                &format!("动画里的 {} 不能为空", n.tag_name().name()),
+            );
+        }
         let key = if a(n, "stCxn") || a(n, "endCxn") {
             "id"
         } else if p(n, "spTgt") {
@@ -485,11 +496,72 @@ fn root_matches(root: Node<'_, '_>, ty: &str) -> bool {
     }
 }
 
+/// 指着页和自定义放映的：链接、放映设置。
+fn links(
+    docs: &Docs<'_>,
+    rels: &Rels,
+    slides: &BTreeMap<u32, String>,
+    shows: &BTreeSet<&str>,
+    problems: &mut Problems,
+) {
+    let pages: BTreeSet<&String> = slides.values().collect();
+    for (part, doc) in docs {
+        let root = doc.root_element();
+        let from_notes = p(root, "notes");
+        if !p(root, "presentation")
+            && graph::targets(rels, part, "slide").any(|r| !pages.contains(&r.target))
+        {
+            let detail = if from_notes {
+                "备注页所属的页不在页清单里"
+            } else {
+                "有跳到页清单里没有的页的链接"
+            };
+            issue(problems, ProblemKind::SlideLink, part, detail);
+        }
+        let plays = |n: Node<'_, '_>| {
+            let action = n.attribute("action")?;
+            let query = action.strip_prefix("ppaction://customshow?")?;
+            let id = query.split('&').find_map(|q| q.strip_prefix("id="))?;
+            Some(!shows.contains(id))
+        };
+        if doc.descendants().filter_map(plays).any(|missing| missing) {
+            issue(
+                problems,
+                ProblemKind::CustomShow,
+                part,
+                "链接要播放的自定义放映不存在",
+            );
+        }
+        if !p(root, "presentationPr") {
+            continue;
+        }
+        for n in doc.descendants() {
+            let number = |key| n.attribute(key).and_then(|v| v.parse::<usize>().ok());
+            let wrong = if p(n, "sldRg") {
+                !number("st")
+                    .zip(number("end"))
+                    .is_some_and(|(from, to)| 1 <= from && from <= to && to <= slides.len())
+            } else {
+                p(n, "custShow") && !n.attribute("id").is_some_and(|id| shows.contains(id))
+            };
+            if wrong {
+                issue(
+                    problems,
+                    ProblemKind::ShowSettings,
+                    part,
+                    "放映设置选的页或自定义放映不存在",
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn check(docs: &Docs<'_>, rels: &Rels, types: &Types, problems: &mut Problems) {
     shared_themes(docs, rels, problems);
     let mut master_ids = BTreeSet::new();
     let mut slide_ids = BTreeMap::new();
     let mut notes_owners = BTreeSet::new();
+    let mut show_ids = BTreeSet::new();
     for (part, doc) in docs {
         let root = doc.root_element();
         if types.get(part).is_some_and(|ty| !root_matches(root, ty)) {
@@ -649,6 +721,23 @@ pub(super) fn check(docs: &Docs<'_>, rels: &Rels, types: &Types, problems: &mut 
                     );
                 }
             }
+            // 节要照页清单的先后把每一页列一次。
+            let listed = doc.descendants().filter(|n| n.has_tag_name((P14, "sldId")));
+            let order = doc.descendants().filter(|n| p(*n, "sldId"));
+            if doc
+                .descendants()
+                .any(|n| n.has_tag_name((P14, "sectionLst")))
+                && !listed
+                    .map(|n| n.attribute("id"))
+                    .eq(order.map(|n| n.attribute("id")))
+            {
+                issue(
+                    problems,
+                    ProblemKind::Section,
+                    part,
+                    "节里的页和页清单对不上",
+                );
+            }
             for n in doc.descendants().filter(|n| n.has_tag_name((P14, "sldId"))) {
                 if !n
                     .attribute("id")
@@ -656,6 +745,17 @@ pub(super) fn check(docs: &Docs<'_>, rels: &Rels, types: &Types, problems: &mut 
                     .is_some_and(|id| seen.contains(&id))
                 {
                     issue(problems, ProblemKind::Section, part, "节引用的页不存在");
+                }
+            }
+            for show in doc.descendants().filter(|n| p(*n, "custShow")) {
+                show_ids.extend(show.attribute("id"));
+                if !show.descendants().any(|n| p(n, "sld")) {
+                    issue(
+                        problems,
+                        ProblemKind::CustomShow,
+                        part,
+                        "自定义放映里一页都没有",
+                    );
                 }
             }
             for n in doc
@@ -713,6 +813,7 @@ pub(super) fn check(docs: &Docs<'_>, rels: &Rels, types: &Types, problems: &mut 
             }
         }
     }
+    links(docs, rels, &slide_ids, &show_ids, problems);
     for (part, doc) in docs {
         if types
             .get(part)

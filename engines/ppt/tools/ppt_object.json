@@ -2,8 +2,8 @@
   "name": "ppt_object",
   "title": "改页里的元素",
   "summary": "在演示文稿里加、改、换、删表格、图片、形状",
-  "description": "在 .pptx 的一页里加、改、换、删元素：表格、图片、形状、文本框；也改任何元素的位置、大小、字号、颜色，删图表也用它。只改字用 ppt_edit，图表的内容用 ppt_chart。",
-  "details": "object 和 ppt_create 的 objects 是同一份结构。expect 对元素的名字，也对它开头的字。占位符能改字号、颜色、位置，删掉就是把它从这页拿走。组合里的元素能改，编号写成「6/4」；整组能挪、能删。嵌入对象、SmartArt、音视频、图表在这里只能挪、改大小、删。",
+  "description": "在 .pptx 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。",
+  "details": "object 和 ppt_create 的 objects 同结构。expect 对名字或开头的字。组合里的编号写成「6/4」。图表、SmartArt、嵌入对象、音视频只能改位置、名字、层叠、替代文字或删除。edit 的 picture.alt 也能改其他元素的替代文字。",
   "params": {
     "type": "object",
     "properties": {
@@ -26,7 +26,7 @@
                 "replace",
                 "delete"
               ],
-              "details": "add：page、object。edit：没写的不动；不收 table.rows（要用 set_data）。set_data：只收 table.rows，是改完以后的整份，行列按位置沿用原来的格式。replace：按 object 重做一个，位置、层叠、名字不写就沿用，旧的样式不留。delete：不用 object。又改样子又改数据，写成两条。"
+              "details": "add：page、object。edit：没写的不动；不收 table.rows（要用 set_data）。set_data：只收改完的整份 table.rows，按位置留格式，增减行保留表尾。replace：按 object 重做一个，位置、层叠、名字不写就沿用，旧的样式不留。delete：不用 object。又改样子又改数据，写成两条。"
             },
             "page": {
               "type": "integer",
@@ -149,7 +149,7 @@
                           "type": "string"
                         }
                       },
-                      "details": "每行的字，按行按列；新建必填。改数据（set_data）时给的是改完以后的整份，行列按位置沿用原来的格式。最多 100 行、30 列。"
+                      "details": "新建必填。set_data 给改完以后的整份，行列按位置沿用原来的格式；增减行时，最后的合计行（开了汇总行，或第一格的字没变）仍留在最后。最多 100 行、30 列。"
                     },
                     "header": {
                       "type": "boolean",
@@ -304,9 +304,6 @@
         "items": {
           "type": "string"
         }
-      },
-      "fingerprint": {
-        "type": "string"
       }
     },
     "required": [
@@ -363,6 +360,12 @@
       "message": "有几处做不了，整批没改。",
       "hint": "照错误里逐条写的原因改：嵌入对象、动画、SmartArt 这些引擎只保留、不改，请用户在 PowerPoint 里改。",
       "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改好的文稿核对不过。",
+      "hint": "照错误里的位置检查原稿，必要时请用户在 PowerPoint 里改。",
+      "retry": false
     }
   ],
   "cost": {
@@ -392,10 +395,8 @@
                 2,
                 1
               ],
-              "picture": {
-                "src": "samples/out/photo.png",
-                "alt": "采样点"
-              }
+              "shape": "rect",
+              "text": "采样点"
             }
           },
           {
@@ -419,23 +420,31 @@
         "edits": [
           {
             "action": "set_data",
-            "page": 9,
+            "page": 8,
             "id": "3",
-            "expect": "三线表",
+            "expect": "沉积物记录",
             "object": {
               "table": {
                 "rows": [
                   [
+                    "采样位置",
+                    "",
+                    "浓度"
+                  ],
+                  [
                     "潮位",
-                    "样方数"
+                    "有机碳",
+                    "含氮量"
                   ],
                   [
-                    "低",
-                    "6"
+                    "高潮位",
+                    "3.1",
+                    "1.2"
                   ],
                   [
-                    "中",
-                    "5"
+                    "低潮位",
+                    "4.2",
+                    "2.1"
                   ]
                 ]
               }
@@ -444,7 +453,7 @@
         ]
       },
       "expect": {
-        "contains": "第 9 页"
+        "contains": "第 8 页"
       }
     },
     {
@@ -453,9 +462,9 @@
         "edits": [
           {
             "action": "edit",
-            "page": 8,
+            "page": 7,
             "id": "3",
-            "expect": "有机碳图表",
+            "expect": "潮滩剖面图",
             "object": {
               "box": [
                 7,
@@ -468,7 +477,7 @@
         ]
       },
       "expect": {
-        "contains": "位置"
+        "contains": "第 7 页"
       }
     },
     {
@@ -477,9 +486,9 @@
         "edits": [
           {
             "action": "edit",
-            "page": 9,
+            "page": 8,
             "id": "3",
-            "expect": "三线表",
+            "expect": "沉积物记录",
             "object": {
               "table": {
                 "rows": [

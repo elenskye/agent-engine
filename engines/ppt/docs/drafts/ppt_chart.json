@@ -25,7 +25,7 @@
                 "set_data",
                 "replace"
               ],
-              "details": "add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字、再按先后沿用原来的颜色和格式，多出来的用主题色，少了的去掉；标题、图例、坐标轴不动。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
+              "details": "add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字对上（两边重名的个数一样时按先后对）；名字对不上的，两边又各只剩一个时当改名沿用，剩得更多就都算新系列、用主题色；标题、图例、坐标轴不动。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
             },
             "page": {
               "type": "integer",
