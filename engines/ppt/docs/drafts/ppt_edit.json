@@ -1,0 +1,358 @@
+{
+  "name": "ppt_edit",
+  "title": "改页和文字",
+  "summary": "改演示文稿的文字、备注，增删、调序、复制页，换版式",
+  "description": "改 .pptx 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。",
+  "details": "换字只动不同的那几个字，前后的粗体、颜色、链接留着；新加的字跟前一个字的格式。没动的页的部件逐字节不变。复制页时备注、图表和内嵌工作簿各复制一份，批注不带。删页、挪页时节和自定义放映跟着改；别的页里有跳到被删页的链接时拒绝并说是哪几页。.potx 当模板用，不在这里改。改字号、颜色、位置用 ppt_object 的 edit。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": ".pptx 的路径"
+      },
+      "edits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "做什么；页码都按改之前的算",
+              "enum": [
+                "add_page",
+                "delete_page",
+                "move_page",
+                "copy_page",
+                "set_layout",
+                "hide_page",
+                "show_page",
+                "set_text",
+                "replace_text",
+                "set_notes"
+              ],
+              "details": "add_page 加页（layout、to，可带 fill）；move_page、copy_page 挪、复制（page、to）；set_layout 换版式（page、layout，字按占位符的种类接过去，接不上的在 fill 里写）；set_text 换一个元素里的字（page、id、expect、text；写 para 只换那一段，写 cell 只换那一格）；replace_text 按原话换（expect 是要换掉的原话、text；写 page、id 缩小范围，都不写换全稿每一处）；set_notes 换备注（page、text；原来有备注的要 expect，空字符串清掉）。"
+            },
+            "page": {
+              "type": "integer",
+              "description": "第几页",
+              "minimum": 1
+            },
+            "to": {
+              "type": "integer",
+              "description": "放到第几页后面；0 是最前面",
+              "minimum": 0
+            },
+            "layout": {
+              "type": "string",
+              "description": "版式的名字，照 ppt_template_info"
+            },
+            "fill": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "slot": {
+                    "type": "string",
+                    "description": "占位符名"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "一行一段，行首两个空格深一级"
+                  }
+                },
+                "required": [
+                  "slot",
+                  "text"
+                ]
+              },
+              "description": "填进文字占位符",
+              "details": "占位符的名字照 ppt_template_info；重名时写 #idx。"
+            },
+            "id": {
+              "type": "string",
+              "description": "元素编号，照 ppt_read"
+            },
+            "para": {
+              "type": "integer",
+              "description": "只换第几段，从 1 起",
+              "minimum": 1
+            },
+            "cell": {
+              "type": "string",
+              "description": "表格里只换这一格，如 B3"
+            },
+            "expect": {
+              "type": "string",
+              "description": "原来的字，照 ppt_read 抄开头几个；对不上就不改"
+            },
+            "text": {
+              "type": "string",
+              "description": "一行一段，行首两个空格深一级"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "description": "几处改动，一起过或一起不过",
+        "maxItems": 200
+      },
+      "name": {
+        "type": "string",
+        "description": "交回的文件名",
+        "details": "不带目录；没写 .pptx 会补上。"
+      },
+      "check_only": {
+        "type": "boolean",
+        "description": "只预览：照样生成并核对，不交文件",
+        "default": false
+      }
+    },
+    "required": [
+      "file",
+      "edits"
+    ]
+  },
+  "result": "逐条写改了什么（前、后），动到的页的体检。文件作为附件交回。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "pages_total": {
+        "type": "integer"
+      },
+      "items": {
+        "type": "array",
+        "description": "每处一条，给调用方做确认卡片",
+        "items": {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer"
+            },
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "refused",
+                "batch_not_applied"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "checks": {
+        "type": "array",
+        "description": "体检的每一条：页、元素、哪种问题、多少",
+        "items": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "overflow",
+                "out_of_page",
+                "overlap",
+                "empty_placeholder",
+                "font_missing",
+                "low_contrast",
+                "cannot_tell"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "fingerprint": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pages_total",
+      "items",
+      "checks"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_editable_format",
+      "message": "只能改 .pptx。",
+      "hint": ".ppt、.key 请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再改；Strict Open XML 的也要另存一次。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 PowerPoint 里打开、让它修复后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份文稿加了打开密码。",
+      "hint": "请用户去掉密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_page",
+      "message": "没有这一页。",
+      "hint": "先用 ppt_read 看一共几页；页码从 1 起，隐藏的页也算。",
+      "retry": true
+    },
+    {
+      "kind": "mismatch",
+      "message": "这个元素和你写的对不上，一处都没改。",
+      "hint": "文件变了或编号记错了：重新 ppt_read 那一页，照新的编号和原文再改。",
+      "retry": true
+    },
+    {
+      "kind": "no_layout",
+      "message": "模板里没有这个版式。",
+      "hint": "照错误里列出的版式名重写；重名的写「M2/L3」这样的引用。",
+      "retry": true
+    },
+    {
+      "kind": "no_slot",
+      "message": "这个版式里没有这个占位符。",
+      "hint": "照错误里列出的占位符名重写；几个重名的写 #idx。",
+      "retry": true
+    },
+    {
+      "kind": "refused",
+      "message": "有几处做不了，整批没改。",
+      "hint": "照错误里逐条写的原因改：嵌入对象、动画、SmartArt 这些引擎只保留、不改，请用户在 PowerPoint 里改。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 200
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "revises": "file",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "set_text",
+            "page": 4,
+            "id": "2",
+            "expect": "海草床面积小",
+            "text": "海草床很小，却存下了不成比例的碳"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "第 4 页",
+        "data": {
+          "pages_total": 12
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "copy_page",
+            "page": 8,
+            "to": 8
+          },
+          {
+            "action": "move_page",
+            "page": 12,
+            "to": 1
+          }
+        ]
+      },
+      "expect": {
+        "contains": "13 页"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "set_text",
+            "page": 9,
+            "id": "3",
+            "cell": "C2",
+            "expect": "6.3",
+            "text": "6.4 ± 0.4"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "C2"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "set_text",
+            "page": 4,
+            "id": "2",
+            "expect": "别的话",
+            "text": "新标题"
+          }
+        ]
+      },
+      "expect": {
+        "error": "mismatch"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/shows.pptx",
+        "edits": [
+          {
+            "action": "delete_page",
+            "page": 2
+          }
+        ]
+      },
+      "expect": {
+        "error": "refused"
+      }
+    }
+  ]
+}

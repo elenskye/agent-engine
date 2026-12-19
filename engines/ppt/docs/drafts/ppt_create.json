@@ -1,0 +1,539 @@
+{
+  "name": "ppt_create",
+  "title": "照模板做演示文稿",
+  "summary": "照模板和逐页内容生成新的演示文稿",
+  "description": "照模板生成新的 .pptx：逐页写版式、各占位符的字、表格、图片、形状和备注，交回新文件和体检结果。先用 ppt_template_info 看版式；图表做好以后用 ppt_chart 加，再改用 ppt_edit、ppt_object。",
+  "details": "字照写、不截、不偷偷缩字号；装不下的在体检里写第几页、哪个元素、超了多少，请换版式、拆页或删字。没填的占位符从成品里去掉并提醒（页脚、页码、日期跟着版式走，不算）；空着的图表占位符提醒用 ppt_chart 放，按名字还放得进去。新内容的颜色和字体都跟主题走，换模板会跟着变；写了 #RRGGBB 的除外。模板的示例页、它们的备注批注、没人用的图片不带进成品。模板里的节、自定义放映不带。页尺寸跟模板。同样的输入交回逐字节一样的文件。表格、图表都是原生的，在 PowerPoint 里能接着改。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "交回的文件名",
+        "details": "不带目录；没写 .pptx 会补上。"
+      },
+      "template": {
+        "type": "string",
+        "description": "模板的路径；不写用自带的默认模板"
+      },
+      "pages": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "layout": {
+              "type": "string",
+              "description": "版式的名字，照 ppt_template_info"
+            },
+            "fill": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "slot": {
+                    "type": "string",
+                    "description": "占位符名"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "一行一段，行首两个空格深一级"
+                  }
+                },
+                "required": [
+                  "slot",
+                  "text"
+                ]
+              },
+              "description": "填进文字占位符",
+              "details": "占位符的名字照 ppt_template_info；重名时写 #idx。"
+            },
+            "objects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "details": "元素的名字，同一页里不重；不写由引擎起（「表格 1」）。连接线按它找两头，读回按它说话。"
+                  },
+                  "area": {
+                    "type": "string",
+                    "description": "放进占位符；和 grid、box 三选一",
+                    "details": "占位符的名字，照 ppt_template_info。位置大小跟着版式走，换模板也跟着变；优先用它。area、grid、box 三选一，新建必填（连接线写了 link 的除外），写了两种以上拒绝。"
+                  },
+                  "grid": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "[几列, 几行, 第几列, 第几行, 占几列, 占几行]",
+                    "details": "正文区从版式算：标题占位符以下、页脚占位符以上，左右跟正文占位符对齐。格子之间的缝是页宽的 1.5%。最后两个数能一起省掉，各占 1。"
+                  },
+                  "box": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "description": "[左, 上, 宽, 高]，页面的百分比",
+                    "details": "每个数 −50 到 150；出了页面照放，体检里报。"
+                  },
+                  "rotate": {
+                    "type": "number",
+                    "description": "顺时针几度",
+                    "details": "顺时针转几度。"
+                  },
+                  "layer": {
+                    "type": "string",
+                    "enum": [
+                      "front",
+                      "back"
+                    ],
+                    "details": "挪到最上面或最下面。"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "一行一段，行首两个空格深一级",
+                    "details": "text、shape 里的字。每两个空格或一个 Tab 深一级，最多五级；项目符号和字号跟版式走。两边各两个星号是粗体，别的记号照原样写进去。"
+                  },
+                  "font_size": {
+                    "type": "number",
+                    "description": "磅；不写跟版式",
+                    "details": "字号（磅）；不写跟版式走。0 恢复跟着版式。"
+                  },
+                  "color": {
+                    "type": "string",
+                    "description": "主题色名（如 accent1）或 #RRGGBB",
+                    "details": "字的颜色。主题色名：accent1–6、text1、text2、bg1、bg2。优先用主题色，换模板会跟着变。空字符串恢复默认。"
+                  },
+                  "align": {
+                    "type": "string",
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ],
+                    "details": "文字对齐。"
+                  },
+                  "fill": {
+                    "type": "string",
+                    "description": "填充色；none 不填",
+                    "details": "填充色，写法同 color；none 不填。"
+                  },
+                  "outline": {
+                    "type": "string",
+                    "description": "边线色；none 没有",
+                    "details": "边线色，写法同 color；none 没有。"
+                  },
+                  "shape": {
+                    "type": "string",
+                    "enum": [
+                      "rect",
+                      "round_rect",
+                      "ellipse",
+                      "diamond",
+                      "chevron",
+                      "right_arrow",
+                      "line",
+                      "arrow"
+                    ],
+                    "details": "kind 是 shape 时的样子，新建必填。line、arrow 是线，别的能写字。"
+                  },
+                  "link": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "line、arrow 连哪两个元素的名字",
+                    "details": "连在两个元素最近的边上，元素挪了线跟着走（PowerPoint 里也是）。写了它就不写位置。"
+                  },
+                  "table": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "array",
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "details": "每行的字，按行按列；新建必填。改数据（set_data）时给的是改完以后的整份，行列按位置沿用原来的格式。最多 100 行、30 列。"
+                      },
+                      "header": {
+                        "type": "boolean",
+                        "description": "第一行是表头",
+                        "details": "第一行是表头；新建不写当 true。"
+                      },
+                      "widths": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "description": "各列宽的比例",
+                        "details": "各列宽的比例；不写按字数分。"
+                      },
+                      "merge": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "合并的格，如 A1:B1",
+                        "details": "合并的格，字写在左上那格。"
+                      }
+                    },
+                    "details": "字号、配色跟主题走；整列都是数字时靠右。"
+                  },
+                  "picture": {
+                    "type": "object",
+                    "properties": {
+                      "src": {
+                        "type": "string",
+                        "details": "图片的路径，.png、.jpg、.gif、.svg；新建必填。"
+                      },
+                      "alt": {
+                        "type": "string",
+                        "description": "替代文字",
+                        "details": "新建必填。"
+                      },
+                      "fit": {
+                        "type": "string",
+                        "enum": [
+                          "contain",
+                          "cover"
+                        ],
+                        "details": "contain 整张放进去；cover 铺满、裁掉多的。不写：放进图片占位符用 cover，别处用 contain。"
+                      }
+                    },
+                    "details": "改时只写 src 是换图、位置大小不变。"
+                  }
+                },
+                "details": "table、picture、shape 写哪个就是哪种元素；都不写、只有 text 是文本框。写了两种以上拒绝。"
+              },
+              "description": "页内的表格、图片、形状、文本框",
+              "maxItems": 60
+            },
+            "notes": {
+              "type": "string",
+              "description": "备注（讲稿）"
+            }
+          },
+          "required": [
+            "layout"
+          ]
+        },
+        "description": "按顺序的每一页",
+        "maxItems": 200
+      },
+      "check_only": {
+        "type": "boolean",
+        "description": "只预览：照样生成并核对，不交文件",
+        "default": false
+      }
+    },
+    "required": [
+      "name",
+      "pages"
+    ]
+  },
+  "result": "一共几页、每页用了哪个版式、放了什么；体检：哪页哪个元素装不下、出界、重叠、空着的占位符、缺的字体。文件作为附件交回。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "pages_total": {
+        "type": "integer"
+      },
+      "items": {
+        "type": "array",
+        "description": "每处一条，给调用方做确认卡片",
+        "items": {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer"
+            },
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "refused",
+                "batch_not_applied"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "checks": {
+        "type": "array",
+        "description": "体检的每一条：页、元素、哪种问题、多少",
+        "items": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "overflow",
+                "out_of_page",
+                "overlap",
+                "empty_placeholder",
+                "font_missing",
+                "low_contrast",
+                "cannot_tell"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "fingerprint": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pages_total",
+      "items",
+      "checks"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "no_layout",
+      "message": "模板里没有这个版式。",
+      "hint": "照错误里列出的版式名重写；重名的写「M2/L3」这样的引用。",
+      "retry": true
+    },
+    {
+      "kind": "no_slot",
+      "message": "这个版式里没有这个占位符。",
+      "hint": "照错误里列出的占位符名重写；几个重名的写 #idx。",
+      "retry": true
+    },
+    {
+      "kind": "bad_image",
+      "message": "图片读不了。",
+      "hint": "换 .png 或 .jpg；路径要在允许读的范围里。",
+      "retry": true
+    },
+    {
+      "kind": "refused",
+      "message": "有几处做不了，整批没改。",
+      "hint": "照错误里逐条写的原因改：嵌入对象、动画、SmartArt 这些引擎只保留、不改，请用户在 PowerPoint 里改。",
+      "retry": true
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 PowerPoint 里打开、让它修复后另存一份。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 300
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "name": "碳汇.pptx",
+        "template": "samples/out/academic.pptx",
+        "pages": [
+          {
+            "layout": "封面",
+            "fill": [
+              {
+                "slot": "标题",
+                "text": "潮间带海草床的碳汇估计"
+              }
+            ]
+          },
+          {
+            "layout": "图表",
+            "fill": [
+              {
+                "slot": "标题",
+                "text": "高潮位的有机碳最低"
+              }
+            ],
+            "notes": "先讲趋势，再讲误差。"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "2 页",
+        "data": {
+          "pages_total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "name": "流程.pptx",
+        "pages": [
+          {
+            "layout": "仅标题",
+            "fill": [
+              {
+                "slot": "标题",
+                "text": "三步"
+              }
+            ],
+            "objects": [
+              {
+                "name": "采样",
+                "shape": "round_rect",
+                "text": "采样",
+                "grid": [
+                  3,
+                  1,
+                  1,
+                  1
+                ]
+              },
+              {
+                "name": "测定",
+                "shape": "round_rect",
+                "text": "测定",
+                "fill": "accent1",
+                "grid": [
+                  3,
+                  1,
+                  2,
+                  1
+                ]
+              },
+              {
+                "shape": "arrow",
+                "link": [
+                  "采样",
+                  "测定"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "1 页"
+      }
+    },
+    {
+      "args": {
+        "name": "表.pptx",
+        "pages": [
+          {
+            "layout": "仅标题",
+            "fill": [
+              {
+                "slot": "标题",
+                "text": "样方"
+              }
+            ],
+            "objects": [
+              {
+                "box": [
+                  7,
+                  25,
+                  86,
+                  50
+                ],
+                "table": {
+                  "rows": [
+                    [
+                      "潮位",
+                      "样方数"
+                    ],
+                    [
+                      "低",
+                      "5"
+                    ]
+                  ],
+                  "widths": [
+                    2,
+                    1
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "contains": "1 页"
+      }
+    },
+    {
+      "args": {
+        "name": "缺.pptx",
+        "pages": [
+          {
+            "layout": "仅标题",
+            "objects": [
+              {
+                "box": [
+                  10,
+                  20,
+                  80,
+                  70
+                ],
+                "picture": {
+                  "alt": "没写路径"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "name": "错.pptx",
+        "pages": [
+          {
+            "layout": "没有的版式"
+          }
+        ]
+      },
+      "expect": {
+        "error": "no_layout"
+      }
+    }
+  ]
+}

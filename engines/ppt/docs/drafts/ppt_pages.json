@@ -1,0 +1,233 @@
+{
+  "name": "ppt_pages",
+  "title": "看页图和体检",
+  "summary": "看演示文稿每页的样子，查装不下、出界、缺字体",
+  "description": "看演示文稿每页实际的样子（借本机 PowerPoint，作附件）、全篇缩略总览，或只做体检（装不下、出界、重叠、空占位符、缺字体，不用 PowerPoint）。做完、改完都看一眼。",
+  "details": "页图是 PowerPoint 排的版，最准；体检是引擎按字宽估的，写着估出来超多少、哪些判断不了。总览每张图放 12 页，页多时分几张。PowerPoint 里没有文稿里写的字体时会换一种，体检里写换成什么。打开的是引擎目录里的副本，原文件不动、PowerPoint 里别的文稿不动；同一份文件第二次看用上次导出的。.key 借 Keynote。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "演示文稿的路径"
+      },
+      "show": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "images",
+            "overview",
+            "check"
+          ]
+        },
+        "description": "要什么：页图、缩略总览、体检",
+        "maxItems": 3,
+        "default": [
+          "images",
+          "check"
+        ]
+      },
+      "pages": {
+        "type": "string",
+        "description": "第几页：\"1\"、\"2-4\"、\"3-\"、\"1,3\""
+      },
+      "limit": {
+        "type": "integer",
+        "description": "最多交几张页图",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 10
+      },
+      "max_side": {
+        "type": "integer",
+        "description": "页图最长边几像素",
+        "default": 1568,
+        "minimum": 256,
+        "maximum": 4096
+      },
+      "format": {
+        "type": "string",
+        "description": "页图的格式",
+        "enum": [
+          "jpeg",
+          "png"
+        ],
+        "default": "jpeg"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "一共几页、交了哪几页、每张图的附件名；没交完时给接着看的 pages；体检按页列。隐藏的页也有图，标出来。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "pages_total": {
+        "type": "integer"
+      },
+      "images": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "每张：page 或 pages、width、height、attachment、hidden"
+      },
+      "checks": {
+        "type": "array",
+        "description": "体检的每一条：页、元素、哪种问题、多少",
+        "items": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "overflow",
+                "out_of_page",
+                "overlap",
+                "empty_placeholder",
+                "font_missing",
+                "low_contrast",
+                "cannot_tell"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "next_pages": {
+        "type": "string"
+      },
+      "via": {
+        "type": "string",
+        "enum": [
+          "powerpoint",
+          "keynote",
+          "none"
+        ]
+      },
+      "cached": {
+        "type": "boolean"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "pages_total"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_pptx",
+      "message": "这不是能读的演示文稿。",
+      "hint": "认 .pptx、.pptm、.potx、.ppt、.key；别的文件用对应的工具读。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 PowerPoint 里打开、让它修复后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份文稿加了打开密码。",
+      "hint": "请用户去掉密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_page",
+      "message": "没有这一页。",
+      "hint": "先用 ppt_read 看一共几页；页码从 1 起，隐藏的页也算。",
+      "retry": true
+    },
+    {
+      "kind": "no_powerpoint",
+      "message": "这台机器借不了 PowerPoint（或 Keynote）。",
+      "hint": "只在装了它的 Mac 上能用。要体检的话 show 只写 check，不用 PowerPoint。",
+      "retry": false
+    },
+    {
+      "kind": "powerpoint_stuck",
+      "message": "PowerPoint 没有响应，可能停在一个提示框上。",
+      "hint": "请用户看一眼 PowerPoint 有没有弹框（要修复、要密码），处理完再试。",
+      "retry": true
+    },
+    {
+      "kind": "page_mismatch",
+      "message": "导出的页和文稿对不上，没有交页图。",
+      "hint": "再试一次；还不行就告诉用户，请在 PowerPoint 里自己看。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 3000
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "note": "第一次要允许控制 PowerPoint。打开加导出约 1.5 秒，冷启动约 2.5 秒。",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "pages": "1-3"
+      },
+      "expect": {
+        "contains": "12 页",
+        "data": {
+          "pages_total": 12
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "show": [
+          "overview"
+        ]
+      },
+      "expect": {
+        "contains": "缩略总览"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/overflow.pptx",
+        "show": [
+          "check"
+        ]
+      },
+      "expect": {
+        "contains": "装不下"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "pages": "99"
+      },
+      "expect": {
+        "error": "bad_page"
+      }
+    }
+  ]
+}

@@ -1,0 +1,630 @@
+{
+  "name": "ppt_chart",
+  "title": "加和改图表",
+  "summary": "在演示文稿里加原生图表，改数据、图型和样子",
+  "description": "在 .pptx 里加、改、换原生图表（含组合图），在 PowerPoint 里能接着编辑数据。挪位置、删图表用 ppt_object。",
+  "details": "图表是原生的：部件、缓存和内嵌工作簿从同一份数据出，三处一致。原来没有内嵌工作簿的图，改数据时补一份。缓存和工作簿不一致的图，读出来的是画面上看到的（缓存），改数据后两处都是新的。外链数据的图、新式图表（瀑布、树状、直方这些）只读，改它拒绝。复制页时图表和工作簿各复制一份，改副本不动原页。换图型：column、bar、line、area、pie 之间互换，scatter 只和 scatter 换，组合图不能直接换成饼图。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": ".pptx 的路径"
+      },
+      "edits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "add 要写位置；set_data 只换数据；replace 整张重做",
+              "enum": [
+                "add",
+                "edit",
+                "set_data",
+                "replace"
+              ],
+              "details": "add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字、再按先后沿用原来的颜色和格式，多出来的用主题色，少了的去掉；标题、图例、坐标轴不动。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
+            },
+            "page": {
+              "type": "integer",
+              "details": "第几页；按改之前的页码，从 1 起。"
+            },
+            "id": {
+              "type": "string",
+              "description": "元素编号，照 ppt_read"
+            },
+            "expect": {
+              "type": "string",
+              "description": "元素名或原文开头；对不上就不改",
+              "details": "add 以外必填，照 ppt_read 抄。"
+            },
+            "name": {
+              "type": "string",
+              "details": "元素的名字，同一页里不重；add 不写由引擎起（「图表 1」）。"
+            },
+            "area": {
+              "type": "string",
+              "description": "放进占位符；和 grid、box 三选一",
+              "details": "占位符的名字，照 ppt_template_info。位置大小跟着版式走，换模板也跟着变；优先用它。area、grid、box 三选一，新建必填（连接线写了 link 的除外），写了两种以上拒绝。"
+            },
+            "grid": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "[几列, 几行, 第几列, 第几行, 占几列, 占几行]",
+              "details": "正文区从版式算：标题占位符以下、页脚占位符以上，左右跟正文占位符对齐。格子之间的缝是页宽的 1.5%。最后两个数能一起省掉，各占 1。"
+            },
+            "box": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "description": "[左, 上, 宽, 高]，页面的百分比",
+              "details": "每个数 −50 到 150；出了页面照放，体检里报。"
+            },
+            "chart": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "description": "column 竖柱、bar 横条",
+                  "enum": [
+                    "column",
+                    "bar",
+                    "line",
+                    "area",
+                    "pie",
+                    "scatter"
+                  ],
+                  "details": "column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点。新建必填。组合图写主要的类型，别的系列在 series 里另设：column、line、area 任意搭配；bar 只和 bar；饼图、散点图不能组合。"
+                },
+                "data": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "首行系列名，首列分类或散点的 x；数用字符串，缺值写空字符串",
+                  "details": "新建必填；改数据（set_data）时给的是改完以后的整份。第一行第一格留空或写分类的名字。散点图首列是 x，要全是数。数字写 1234.5，不带千分位和单位（单位写进轴标题，样子写 number_format）。空字符串是缺值，不当 0。饼图只能有一个系列。最多 500 行、64 列。"
+                },
+                "title": {
+                  "type": "string",
+                  "details": "标题；空字符串去掉。"
+                },
+                "legend": {
+                  "type": "string",
+                  "enum": [
+                    "right",
+                    "left",
+                    "top",
+                    "bottom",
+                    "top_right",
+                    "none"
+                  ],
+                  "details": "图例位置；none 关掉。新建时不写：多个系列和饼图放在下面，单个系列没有。"
+                },
+                "axes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "axis": {
+                        "type": "string",
+                        "enum": [
+                          "category",
+                          "value",
+                          "secondary"
+                        ]
+                      },
+                      "title": {
+                        "type": "string",
+                        "details": "标题；空字符串去掉。"
+                      },
+                      "number_format": {
+                        "type": "string",
+                        "description": "如 #,##0、0%"
+                      }
+                    },
+                    "required": [
+                      "axis"
+                    ]
+                  },
+                  "description": "每根轴一条",
+                  "details": "坐标轴，每根一条；同一根写两条拒绝；没写的轴不动。饼图没有坐标轴。"
+                },
+                "series": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "重名写 #几"
+                      },
+                      "type": {
+                        "type": "string",
+                        "description": "组合图用",
+                        "enum": [
+                          "column",
+                          "bar",
+                          "line",
+                          "area"
+                        ]
+                      },
+                      "secondary": {
+                        "type": "boolean",
+                        "details": "走右边的次坐标轴；至少一个系列留在主坐标轴。"
+                      },
+                      "color": {
+                        "type": "string",
+                        "description": "主题色名（如 accent1）或 #RRGGBB",
+                        "details": "主题色名：accent1–6、text1、text2、bg1、bg2。优先用主题色，换模板会跟着变。空字符串恢复默认。饼图不能设（每块一种颜色）。"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  "description": "要单独设的系列",
+                  "details": "不写的系列按顺序用主题的 accent1–6。最多 64 条。"
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "series": {
+                        "type": "string",
+                        "description": "不写是整张图"
+                      },
+                      "show": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "value",
+                            "category",
+                            "series_name",
+                            "percent"
+                          ]
+                        },
+                        "details": "显示什么；空数组关掉。percent 只有饼图。"
+                      },
+                      "position": {
+                        "type": "string",
+                        "enum": [
+                          "center",
+                          "inside_end",
+                          "inside_base",
+                          "outside_end",
+                          "left",
+                          "right",
+                          "above",
+                          "below",
+                          "best_fit"
+                        ],
+                        "details": "标签放哪；不写用默认。柱、条：center、inside_end、inside_base、outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设。写了别的拒绝。"
+                      },
+                      "number_format": {
+                        "type": "string",
+                        "description": "如 #,##0、0%"
+                      }
+                    }
+                  },
+                  "description": "整张图一条，个别系列可另写；show 空数组关掉",
+                  "details": "整张图那条不写 series。"
+                }
+              },
+              "description": "add、replace 要 type 和 data；edit 只写要改的，不收 data",
+              "details": "新建和改已有的图是同一份结构。必填不写在 Schema 里（改的时候不必填），由引擎检查：新建缺 type 或 data 报 bad_args，错误里写明缺哪一样。"
+            }
+          },
+          "required": [
+            "action",
+            "page",
+            "chart"
+          ]
+        },
+        "description": "几处改动，一起过或一起不过",
+        "details": "最多 50 处。"
+      },
+      "name": {
+        "type": "string",
+        "description": "交回的文件名",
+        "details": "不带目录；没写 .pptx 会补上。"
+      },
+      "check_only": {
+        "type": "boolean",
+        "description": "只预览：照样生成并核对，不交文件",
+        "default": false
+      }
+    },
+    "required": [
+      "file",
+      "edits"
+    ]
+  },
+  "result": "逐条写改了什么（前、后），动到的页的体检。文件作为附件交回。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "pages_total": {
+        "type": "integer"
+      },
+      "items": {
+        "type": "array",
+        "description": "每处一条，给调用方做确认卡片",
+        "items": {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer"
+            },
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "refused",
+                "batch_not_applied"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "checks": {
+        "type": "array",
+        "description": "体检的每一条：页、元素、哪种问题、多少",
+        "items": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "overflow",
+                "out_of_page",
+                "overlap",
+                "empty_placeholder",
+                "font_missing",
+                "low_contrast",
+                "cannot_tell"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "fingerprint": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pages_total",
+      "items",
+      "checks"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_editable_format",
+      "message": "只能改 .pptx。",
+      "hint": ".ppt、.key 请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再改；Strict Open XML 的也要另存一次。",
+      "retry": false
+    },
+    {
+      "kind": "damaged",
+      "message": "文件坏了，读不出来。",
+      "hint": "告诉用户文件坏了，请在 PowerPoint 里打开、让它修复后另存一份。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "这份文稿加了打开密码。",
+      "hint": "请用户去掉密码、另存一份再给你。",
+      "retry": false
+    },
+    {
+      "kind": "bad_page",
+      "message": "没有这一页。",
+      "hint": "先用 ppt_read 看一共几页；页码从 1 起，隐藏的页也算。",
+      "retry": true
+    },
+    {
+      "kind": "mismatch",
+      "message": "这个元素和你写的对不上，一处都没改。",
+      "hint": "文件变了或编号记错了：重新 ppt_read 那一页，照新的编号和原文再改。",
+      "retry": true
+    },
+    {
+      "kind": "no_slot",
+      "message": "这个版式里没有这个占位符。",
+      "hint": "照错误里列出的占位符名重写；几个重名的写 #idx。",
+      "retry": true
+    },
+    {
+      "kind": "refused",
+      "message": "有几处做不了，整批没改。",
+      "hint": "照错误里逐条写的原因改：嵌入对象、动画、SmartArt 这些引擎只保留、不改，请用户在 PowerPoint 里改。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local",
+    "typical_ms": 200
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "revises": "file",
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "add",
+            "page": 4,
+            "area": "图表",
+            "chart": {
+              "type": "column",
+              "data": [
+                [
+                  "",
+                  "海草来源",
+                  "其他来源"
+                ],
+                [
+                  "低潮位",
+                  "4.2",
+                  "2.1"
+                ],
+                [
+                  "中潮位",
+                  "3.6",
+                  "2.4"
+                ],
+                [
+                  "高潮位",
+                  "1.9",
+                  "2.2"
+                ]
+              ],
+              "axes": [
+                {
+                  "axis": "value",
+                  "title": "有机碳（kg/m²）",
+                  "number_format": "0.0"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "第 4 页",
+        "data": {
+          "pages_total": 12
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "set_data",
+            "page": 8,
+            "id": "3",
+            "expect": "有机碳图表",
+            "chart": {
+              "data": [
+                [
+                  "",
+                  "海草来源",
+                  "其他来源"
+                ],
+                [
+                  "低潮位",
+                  "4.4",
+                  "2.1"
+                ],
+                [
+                  "高潮位",
+                  "1.9",
+                  "2.2"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "第 8 页"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "edit",
+            "page": 8,
+            "id": "3",
+            "expect": "有机碳图表",
+            "chart": {
+              "legend": "bottom",
+              "axes": [
+                {
+                  "axis": "value",
+                  "title": "有机碳",
+                  "number_format": "0.0"
+                }
+              ],
+              "series": [
+                {
+                  "name": "其他来源",
+                  "color": "accent3"
+                }
+              ],
+              "labels": [
+                {
+                  "show": [
+                    "value"
+                  ]
+                },
+                {
+                  "series": "其他来源",
+                  "show": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "图例"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "add",
+            "page": 4,
+            "grid": [
+              2,
+              1,
+              2,
+              1
+            ],
+            "chart": {
+              "type": "column",
+              "data": [
+                [
+                  "",
+                  "篇数",
+                  "累计占比"
+                ],
+                [
+                  "2024",
+                  "12",
+                  "0.3"
+                ],
+                [
+                  "2025",
+                  "28",
+                  "1"
+                ]
+              ],
+              "series": [
+                {
+                  "name": "累计占比",
+                  "type": "line",
+                  "secondary": true
+                }
+              ],
+              "axes": [
+                {
+                  "axis": "secondary",
+                  "number_format": "0%"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "组合"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "edit",
+            "page": 8,
+            "id": "3",
+            "expect": "有机碳图表",
+            "chart": {
+              "data": [
+                [
+                  "",
+                  "a"
+                ],
+                [
+                  "x",
+                  "1"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/report.pptx",
+        "edits": [
+          {
+            "action": "add",
+            "page": 4,
+            "box": [
+              10,
+              20,
+              80,
+              70
+            ],
+            "chart": {
+              "type": "column"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}
