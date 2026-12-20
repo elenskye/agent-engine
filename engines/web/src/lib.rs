@@ -174,6 +174,6 @@ pub fn extract(
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.5.2");
+        assert_eq!(super::VERSION, "1.6.0");
     }
 }

@@ -214,14 +214,23 @@ pub(super) fn overview(
         } else {
             page.to_string()
         };
-        caption(&bitmap, &name, hidden, x + cw / 2.0, y, label);
+        caption(&bitmap, &name, hidden, x + cw / 2.0, y, label, cw);
     }
     encode(&bitmap, pages[0].0, ImageFormat::Jpeg)
 }
 
-/// 在 `center` 两边居中写一行页码，行高 `height`，底边在 `bottom`。
-fn caption(bitmap: &CGContext, text: &str, red: bool, center: f64, bottom: f64, height: f64) {
-    let font = NSFont::systemFontOfSize(height * 0.7);
+/// 在格子里居中写页码，字号同时受格子的宽度和行高限制。
+fn caption(
+    bitmap: &CGContext,
+    text: &str,
+    red: bool,
+    center: f64,
+    bottom: f64,
+    height: f64,
+    width: f64,
+) {
+    let font_size = (height * 0.7).min((width - 2.0).max(1.0) / text.chars().count() as f64);
+    let font = NSFont::systemFontOfSize(font_size);
     let color = if red {
         NSColor::colorWithSRGBRed_green_blue_alpha(0.8, 0.12, 0.12, 1.0)
     } else {
@@ -248,5 +257,27 @@ fn caption(bitmap: &CGContext, text: &str, red: bool, center: f64, bottom: f64, 
             bottom + (height - size.height) / 2.0,
         ));
         NSGraphicsContext::restoreGraphicsState_class();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_overview_caption_stays_in_its_cell() {
+        let bitmap = white_bitmap(64, 20, ImageFormat::Gray).unwrap();
+        caption(&bitmap, "12（隐藏）", true, 32.0, 0.0, 8.0, 12.0);
+        let image = encode(&bitmap, 1, ImageFormat::Gray).unwrap();
+        let mut ink = false;
+        for row in image.bytes.as_chunks::<64>().0 {
+            for (x, pixel) in row.iter().enumerate() {
+                if *pixel < 250 {
+                    ink = true;
+                    assert!((26..38).contains(&x), "页码越过格子边缘");
+                }
+            }
+        }
+        assert!(ink);
     }
 }

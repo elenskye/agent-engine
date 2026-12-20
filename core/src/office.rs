@@ -179,13 +179,18 @@ pub fn without_remote(rels: &str) -> Option<String> {
         if name.rsplit(':').next() != Some("Relationship") {
             continue;
         }
-        let value = |attr: &str| attribute(tag, attr).map(|r| &tag[r]);
+        let value = |attr: &str| attribute(tag, attr).and_then(|r| decoded_attribute(&tag[r]));
         let external =
             value("TargetMode").is_some_and(|m| m.trim().eq_ignore_ascii_case("external"));
         let kind = value("Type")
-            .and_then(|t| t.trim().rsplit('/').next())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .map(|t| {
+                t.trim()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
         if !external || kind == "hyperlink" || kind.ends_with("externallinkpath") {
             continue;
         }
@@ -196,6 +201,100 @@ pub fn without_remote(rels: &str) -> Option<String> {
         }
     }
     (done > 0).then(|| out + &rels[done..])
+}
+
+/// XML 属性值中的预定义实体和数字字符引用。
+fn decoded_attribute(mut value: &str) -> Option<String> {
+    let mut out = String::new();
+    while let Some((before, entity)) = value.split_once('&') {
+        out.push_str(before);
+        let (entity, rest) = entity.split_once(';')?;
+        let c = match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "apos" => '\'',
+            "quot" => '"',
+            _ => {
+                let number = if let Some(hex) = entity.strip_prefix("#x") {
+                    u32::from_str_radix(hex, 16).ok()?
+                } else {
+                    entity.strip_prefix('#')?.parse().ok()?
+                };
+                char::from_u32(number)?
+            }
+        };
+        out.push(c);
+        value = rest;
+    }
+    out.push_str(value);
+    Some(out)
+}
+
+/// 关系部件的 XML 文字（UTF-8 或带 BOM 的 UTF-16）。
+pub fn relationship_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, Error> {
+    let bad = || Error::Io("关系部件编码无效".into());
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let little = bytes[0] == 0xff;
+        let (pairs, rest) = bytes[2..].as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(bad());
+        }
+        let units: Vec<_> = pairs
+            .iter()
+            .map(|p| {
+                if little {
+                    u16::from_le_bytes(*p)
+                } else {
+                    u16::from_be_bytes(*p)
+                }
+            })
+            .collect();
+        return String::from_utf16(&units)
+            .map(Into::into)
+            .map_err(|_| bad());
+    }
+    std::str::from_utf8(bytes)
+        .map(Into::into)
+        .map_err(|_| bad())
+}
+
+/// 按原关系部件的 BOM 写回（原字节的开头即可）。
+pub fn relationship_bytes(xml: &str, original: &[u8]) -> Vec<u8> {
+    if original.starts_with(&[0xff, 0xfe]) || original.starts_with(&[0xfe, 0xff]) {
+        let little = original[0] == 0xff;
+        let mut out = original[..2].to_vec();
+        out.extend(xml.encode_utf16().flat_map(|u| {
+            if little {
+                u.to_le_bytes()
+            } else {
+                u.to_be_bytes()
+            }
+        }));
+        out
+    } else {
+        xml.as_bytes().to_vec()
+    }
+}
+
+/// 关系部件按原编码屏蔽外链。
+pub fn without_remote_bytes(bytes: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    Ok(without_remote(&relationship_text(bytes)?).map(|xml| relationship_bytes(&xml, bytes)))
+}
+
+/// 读取之前和读取过程中都守住大小上限（包括正在被 Office 写大的文件）。
+pub fn read_within(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > max {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
 }
 
 /// 开始标签里一个属性的值在哪（不含引号）。
@@ -284,8 +383,10 @@ const MACRO_SETTINGS: [(&str, &str); 3] = [
 pub const WAIT: Duration = Duration::from_secs(120);
 /// 留下的副本多久以后算旧的、拿槽位时顺手删。
 const STALE: Duration = Duration::from_secs(3600);
-/// 交给它打开、还没露面就被取消的副本，从交出去算起最多等它多久，等到了就关。
+/// 出错、取消后关闭副本的总时限（含析构重试）。
 const APPEAR: Duration = Duration::from_secs(12);
+/// 关一份文稿的脚本最长多久。
+const STEP_CLOSE: Duration = Duration::from_secs(15);
 /// 打开、关掉这类小步骤最长多久。
 const STEP: Duration = Duration::from_secs(45);
 /// 槽位目录里记着改宏的设置之前的值的文件。
@@ -316,8 +417,11 @@ pub struct Slot {
     tools: Tools,
     /// 放进来的副本。
     files: Vec<PathBuf>,
-    /// 交给 Office 打开过的（文件名）。
-    opened: Vec<String>,
+    /// 交给 Office 打开过的，每份文稿的原名及另存后的名字。
+    opened: Vec<Vec<String>>,
+    /// Word 更新先登记另存的名字，再交给 Office 打开。
+    pending_names: Vec<String>,
+    cleanup_deadline: Option<std::time::Instant>,
     /// 交出去打开、还没有脚本跑成过：可能还没露面。
     opening: Option<std::time::Instant>,
     /// 改宏的设置之前的值。
@@ -373,7 +477,6 @@ impl Slot {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        clear_stale(&dir);
         let mut slot = Self {
             app,
             dir,
@@ -382,11 +485,17 @@ impl Slot {
             tools,
             files: Vec::new(),
             opened: Vec::new(),
+            pending_names: Vec::new(),
+            cleanup_deadline: None,
             opening: None,
             security: None,
             was_running: None,
             outputs: vec![],
         };
+        // 上一个借的人正常走完不留副本；留着的才可能还开在软件里
+        if leftovers(&slot.dir) && slot.recover_copies() {
+            clear_stale(&slot.dir);
+        }
         // 上一次没改回宏的设置（进程被杀、Office 卡在对话框上）：先改回去
         if app != App::Keynote
             && let Ok(was) = std::fs::read_to_string(slot.dir.join(SECURITY))
@@ -409,6 +518,7 @@ impl Slot {
     }
 
     /// 给 Office 写出来的文件（另存、导出 PDF）留一个槽位里的路径：名字唯一，不先建文件，用完一样删掉。
+    // 按名字关闭副本的前提是这个名字唯一。
     pub fn reserve(&mut self, ext: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -450,6 +560,9 @@ impl Slot {
 
     /// 交给 Office 打开（经系统的「打开文件」，沙盒放行这一份；不抢前台）。打开前把宏设成强制禁用。
     pub fn open(&mut self, path: &Path) -> Result<(), Error> {
+        if self.opened.is_empty() && !self.cancel.is_cancelled() {
+            self.cleanup_deadline = None;
+        }
         if self.app.slides() && self.was_running.is_none() {
             let source = format!("application id \"{}\" is running", self.app.bundle_id());
             self.was_running = Some(self.script(&source, &[], STEP)? != "false");
@@ -460,10 +573,13 @@ impl Slot {
         let mut open = std::process::Command::new(&self.tools.open);
         open.args(["-g", "-b", self.app.bundle_id()]).arg(path);
         // 先记下：打开超时、取消时也要按名字关掉它（Office 可能晚一步才打开）
-        self.opened.push(Self::name(path));
+        let mut names = vec![Self::name(path)];
+        names.append(&mut self.pending_names);
+        self.opened.push(names);
         self.opening = Some(std::time::Instant::now());
         let done = self.run(&mut open, STEP)?;
         if !done.status.success() {
+            self.close_all();
             // 系统的原话带着副本的路径，不往外交
             return Err(Error::Script(format!(
                 "{} 打不开这份副本。",
@@ -475,7 +591,11 @@ impl Slot {
 
     /// Office 里这份文档换了名字（脚本里另存过）：出错、取消、用完时也按这个名字关掉它。
     pub fn renamed(&mut self, path: &Path) {
-        self.opened.push(Self::name(path));
+        if let Some(names) = self.opened.last_mut() {
+            names.push(Self::name(path));
+        } else {
+            self.pending_names.push(Self::name(path));
+        }
     }
 
     /// 跑一段 AppleScript（`on run argv` 收 `args`），交回它的标准输出（去掉末尾换行）。脚本自己要带
@@ -491,10 +611,12 @@ impl Slot {
         let done = self.run(&mut cmd, limit)?;
         if !done.status.success() {
             let error = script_error(self.app, &done.stderr);
-            if self.app.slides() && matches!(error, Error::Stuck(_)) {
+            self.cleanup_deadline
+                .get_or_insert_with(|| std::time::Instant::now() + APPEAR);
+            if matches!(error, Error::Stuck(_)) {
                 self.settle_outputs();
-                self.close_all();
             }
+            self.close_all();
             return Err(error);
         }
         self.opening = None;
@@ -519,16 +641,23 @@ impl Slot {
         match ran {
             Ok(done) => Ok(done),
             Err(crate::process::Stopped::Cancelled { .. }) => {
+                self.cleanup_deadline
+                    .get_or_insert_with(|| std::time::Instant::now() + APPEAR);
                 self.settle_outputs();
                 self.close_all();
                 Err(Error::Cancelled)
             }
             Err(crate::process::Stopped::TimedOut { .. }) => {
+                self.cleanup_deadline
+                    .get_or_insert_with(|| std::time::Instant::now() + APPEAR);
                 self.settle_outputs();
                 self.close_all();
                 Err(Error::Stuck(self.app))
             }
-            Err(e) => Err(Error::Script(format!("{}：{e}", self.app.label()))),
+            Err(e) => {
+                self.close_all();
+                Err(Error::Script(format!("{}：{e}", self.app.label())))
+            }
         }
     }
 
@@ -541,7 +670,7 @@ impl Slot {
              else if s is msoAutomationSecurityByUI then\nset was to \"by_ui\"\n\
              else if s is msoAutomationSecurityForceDisable then\nset was to \"force_disable\"\n\
              else\nset was to \"unknown\"\nend if\n\
-             set automation security to msoAutomationSecurityForceDisable\nreturn was\nend timeout\nend tell"
+             return was\nend timeout\nend tell"
         );
         let read = self.script(&script, &[], STEP)?;
         let known = |w: &str| MACRO_SETTINGS.iter().any(|(k, _)| *k == w);
@@ -552,54 +681,131 @@ impl Slot {
             .map(|w| w.trim().to_owned())
             .filter(|w| known(w));
         // 读不出原来的值：改回「按界面问」，既不留在强制禁用，也不放开宏
+        let had_record = kept.is_some();
         let was = match kept {
             Some(w) => w,
             None if known(&read) => read,
             None => "by_ui".into(),
         };
         // 记进槽位目录：这次没能改回去，下一次拿槽位时改
-        let _ = std::fs::write(self.dir.join(SECURITY), &was);
+        if !had_record {
+            std::fs::write(self.dir.join(SECURITY), &was).map_err(io)?;
+        }
         self.security = Some(was);
+        let script = format!(
+            "tell application id \"{name}\"\nwith timeout of 30 seconds\nset automation security to msoAutomationSecurityForceDisable\nend timeout\nend tell"
+        );
+        self.script(&script, &[], STEP)?;
         Ok(())
     }
 
-    /// 不保存关掉打开过的（按名字，只碰自己的）。Office 没在跑就不管。还没露面的等一等（[`APPEAR`]）；
-    /// 一份都没关成的名字留着，丢掉槽位时再关一次。
+    /// 进程被杀后，槽位里可能还有打开的副本。先按路径认出自己的文稿、收集名字，再按名字关。
+    /// 不为恢复去启动软件；失败时保留旧文件。
+    fn recover_copies(&self) -> bool {
+        let Ok(dir) = self.dir.canonicalize() else {
+            return false;
+        };
+        let prefix = format!("{}/", dir.to_string_lossy());
+        let (id, doc) = (self.app.bundle_id(), self.app.document());
+        let path = match self.app {
+            App::Keynote => format!("set p to POSIX path of (file of {doc} n)"),
+            App::PowerPoint => format!(
+                "try\nset p to full name of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)\non error\nset p to path of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)\nif p does not end with \"/\" then set p to p & \"/\"\nset p to p & n\nend try"
+            ),
+            _ => format!(
+                "set p to full name of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)"
+            ),
+        };
+        let script = format!(
+            "on run argv\nset slotPrefix to item 1 of argv\nset ownedNames to {{}}\nset couldNotClose to false\nif application id \"{id}\" is running then\ntell application id \"{id}\"\nwith timeout of 8 seconds\nrepeat with d in every {doc}\ntry\nset n to name of d as text\nif n starts with \"engine-\" then\n{path}\nconsidering case\nif p is (slotPrefix & n) or p is (slotPrefix & n & \"/\") then set end of ownedNames to n\nend considering\nend if\nend try\nend repeat\nrepeat with n in ownedNames\ntry\nclose {doc} (n as text) saving no\non error\nset couldNotClose to true\nend try\nend repeat\nend timeout\nend tell\nend if\nreturn couldNotClose\nend run"
+        );
+        let mut cmd = std::process::Command::new(&self.tools.osascript);
+        cmd.arg("-e").arg(script).arg(prefix);
+        crate::process::run(
+            &mut cmd,
+            &crate::process::Run {
+                limit: Some(Duration::from_secs(10)),
+                cancel: Some(&self.cancel),
+                ..Default::default()
+            },
+        )
+        .is_ok_and(|r| r.status.success() && String::from_utf8_lossy(&r.stdout).trim() != "true")
+    }
+
+    /// 不保存关掉打开过的（按名字，只碰自己的）；每份文稿独立确认，另存前后的名字算一份。
+    /// 软件里已经没有的（脚本自己关了、软件没在跑）不用等；交出去还没露面的、关不掉的，
+    /// 重试到截止时间（和析构共用一个绝对时间，[`APPEAR`]），到点还没确认的留着名字和副本，
+    /// 下一次拿槽位时再关（[`Self::recover_copies`]）。
     fn close_all(&mut self) {
         if self.opened.is_empty() {
             return;
         }
-        let names = std::mem::take(&mut self.opened);
-        while !self.close(&names) {
-            if self.opening.is_none_or(|at| at.elapsed() >= APPEAR) {
-                self.opened = names;
+        let deadline = *self
+            .cleanup_deadline
+            .get_or_insert_with(|| std::time::Instant::now() + APPEAR);
+        loop {
+            let mut i = 0;
+            while i < self.opened.len() {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return;
+                }
+                let settled = match self.close(&self.opened[i], remaining.min(STEP_CLOSE)) {
+                    Closed::Yes => true,
+                    // 交出去打开、还没有脚本跑成过：可能只是还没露面
+                    Closed::Gone => self.opening.is_none(),
+                    Closed::Unknown => false,
+                };
+                if settled {
+                    self.opened.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if self.opened.is_empty() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(remaining.min(Duration::from_millis(500)));
         }
         self.opening = None;
     }
 
-    /// 关成了哪怕一份就算（另存过的，原来的名字已经不在了）。一句话里按名字取、按名字关：先按序号认、再按序号关，
-    /// 中间有文稿关掉，序号就会落到用户的文稿上。
-    fn close(&self, names: &[String]) -> bool {
+    /// 关一份文稿（它用过的几个名字）。一句话里按名字取、按名字关：先按序号认、再按序号关，
+    /// 中间有文稿关掉，序号就会落到用户的文稿上。名单取不到时照样按名字试着关，关不成算不知道。
+    fn close(&self, names: &[String], limit: Duration) -> Closed {
         let (name, doc) = (self.app.bundle_id(), self.app.document());
-        let close = format!("close {doc} (n as text) saving no\nset done to \"closed\"");
         let script = format!(
-            "on run argv\nset done to \"\"\nif application id \"{name}\" is running then\ntell application id \"{name}\"\n\
-             with timeout of 10 seconds\nrepeat with n in argv\ntry\n{close}\n\
-             end try\nend repeat\nend timeout\nend tell\nend if\nreturn done\nend run"
+            "on run argv\nset done to \"gone\"\nif application id \"{name}\" is running then\n\
+             tell application id \"{name}\"\nwith timeout of 10 seconds\n\
+             set listed to true\nset present to {{}}\n\
+             try\nif (count of every {doc}) > 0 then set present to name of every {doc}\n\
+             on error\nset listed to false\nend try\n\
+             repeat with n in argv\nif (not listed) or (present contains (n as text)) then\n\
+             set done to \"unknown\"\n\
+             try\nclose {doc} (n as text) saving no\nset done to \"closed\"\nexit repeat\nend try\n\
+             end if\nend repeat\nend timeout\nend tell\nend if\nreturn done\nend run"
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
         cmd.arg("-e").arg(script).args(names);
-        crate::process::run(
+        let ran = crate::process::run(
             &mut cmd,
             &crate::process::Run {
-                limit: Some(Duration::from_secs(15)),
-                ..crate::process::Run::default()
+                limit: Some(limit),
+                ..Default::default()
             },
-        )
-        .is_ok_and(|r| String::from_utf8_lossy(&r.stdout).trim() == "closed")
+        );
+        match ran {
+            Ok(r) if r.status.success() => match String::from_utf8_lossy(&r.stdout).trim() {
+                "closed" => Closed::Yes,
+                "gone" => Closed::Gone,
+                _ => Closed::Unknown,
+            },
+            _ => Closed::Unknown,
+        }
     }
 
     fn settle_outputs(&self) {
@@ -616,7 +822,13 @@ impl Slot {
         let mut previous = sizes();
         let mut still = 0;
         for _ in 0..10 {
-            std::thread::sleep(Duration::from_secs(1));
+            let remaining = self.cleanup_deadline.map_or(Duration::from_secs(1), |at| {
+                at.saturating_duration_since(std::time::Instant::now())
+            });
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_secs(1)));
             let current = sizes();
             still = if current == previous { still + 1 } else { 0 };
             if still >= 3 {
@@ -626,8 +838,9 @@ impl Slot {
         }
     }
 
+    // 查询运行状态与打开之间、数完文稿与退出之间各有毫秒级窗口；saving ask 保留未存的改动。
     fn quit_if_owned(&self) {
-        if self.was_running != Some(false) {
+        if self.was_running != Some(false) || !self.opened.is_empty() {
             return;
         }
         let id = self.app.bundle_id();
@@ -676,15 +889,36 @@ impl Slot {
     }
 }
 
+/// 关一份文稿的结果。
+enum Closed {
+    Yes,
+    /// 软件没在跑，或它的文稿里没有这几个名字。
+    Gone,
+    /// 关不掉、脚本没跑成：不知道还在不在。
+    Unknown,
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         self.close_all();
         self.restore_macros();
         self.quit_if_owned();
-        for file in &self.files {
-            remove_copy(file);
+        if self.opened.is_empty() {
+            for file in &self.files {
+                remove_copy(file);
+            }
         }
     }
+}
+
+/// 槽位里有没有上一次留下的副本（含 Office 自己的 `~$engine-…` 锁文件）。
+fn leftovers(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("engine-") || name.starts_with("~$engine-")
+        })
+    })
 }
 
 fn clear_stale(dir: &Path) {
@@ -799,7 +1033,7 @@ mod tests {
         let osascript = write(
             "osascript",
             format!(
-                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
+                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\ncase \"$source\" in *'set ownedNames to'*) echo recovery >> '{log}'; exit 0 ;; esac\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
                  cold|cold_other) case \"$source\" in \"application id \"*' is running') echo false ;; *'quit saving ask'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *'set done to'*) echo closed ;; *) echo low ;; esac ;;\n                 warm) case \"$source\" in *'set done to'*) echo closed ;; *) echo true ;; esac ;;\n                 late) case \"$source\" in *'set done to'*) rm '{mode}' ;; *) echo low ;; esac ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
                  *) case \"$source\" in *'set done to'*) echo closed ;; *) echo low ;; esac ;;\nesac\n",
                 log = log.display(),
@@ -944,6 +1178,287 @@ mod tests {
             assert!(!copy.join("link").exists());
         }
         assert!(!copy.exists() && source.exists());
+    }
+
+    #[test]
+    fn bounded_read_rejects_sparse_file_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output");
+        std::fs::write(&path, b"1234").unwrap();
+        assert_eq!(read_within(&path, 4).unwrap(), b"1234");
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(1 << 30).unwrap();
+        assert_eq!(
+            read_within(&path, 4).unwrap_err().kind(),
+            std::io::ErrorKind::FileTooLarge
+        );
+    }
+
+    #[test]
+    fn renamed_copy_is_one_document() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Keynote,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools.clone(),
+        )
+        .unwrap();
+        let original = slot.put("key", b"x").unwrap();
+        slot.open(&original).unwrap();
+        let renamed = slot.reserve("pptx");
+        slot.renamed(&renamed);
+        // 两个名字一起交给一次关闭，关成一个就算这一份关了
+        let both = format!("{} {}", Slot::name(&original), Slot::name(&renamed));
+        std::fs::write(
+            &tools.osascript,
+            format!("#!/bin/sh\nshift 2\n[ \"$*\" = '{both}' ] && echo closed\n"),
+        )
+        .unwrap();
+        slot.close_all();
+        assert!(slot.opened.is_empty());
+    }
+
+    #[test]
+    fn names_registered_before_open_are_kept() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Word,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools,
+        )
+        .unwrap();
+        let input = slot.put("doc", b"x").unwrap();
+        let base = slot.reserve("docx");
+        let out = slot.reserve("docx");
+        slot.renamed(&base);
+        slot.renamed(&out);
+        slot.open(&input).unwrap();
+        assert_eq!(
+            slot.opened,
+            vec![vec![
+                Slot::name(&input),
+                Slot::name(&base),
+                Slot::name(&out)
+            ]]
+        );
+    }
+
+    #[test]
+    fn entity_encoded_relationship_attributes() {
+        let xml = r#"<Relationships><Relationship TargetMode="Extern&#97;l" Type="x/image" Target="https://a.b"/><Relationship TargetMode="Ext&#x65;rnal" Type="x/hyperl&#105;nk" Target="https://keep"/></Relationships>"#;
+        let out = without_remote(xml).unwrap();
+        assert!(out.contains(NOWHERE));
+        assert!(out.contains("https://keep"));
+        assert!(!out.contains("https://a.b"));
+    }
+
+    #[test]
+    fn recovery_precedes_stale_cleanup() {
+        for app in [App::Word, App::Excel, App::PowerPoint, App::Keynote] {
+            let (dir, tools) = setup();
+            let base = dir.path().join("slots");
+            let stale = base.join(app.dir_name()).join("engine-old.doc");
+            std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            std::fs::write(&stale, b"x").unwrap();
+            std::fs::File::open(&stale)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - STALE * 2)
+                .unwrap();
+            std::fs::write(
+                &tools.osascript,
+                format!(
+                    "#!/bin/sh\n[ -f '{}' ] || exit 1\nprintf '%s\\n' \"$2\" \"$3\" > '{}'\necho recovered >> '{}'\n",
+                    stale.display(),
+                    dir.path().join("scripts").display(),
+                    dir.path().join("log").display()
+                ),
+            )
+            .unwrap();
+            let _slot = Slot::take_in(app, &base, &Cancel::new(), WAIT, tools).unwrap();
+            assert!(log(dir.path()).contains("recovered"));
+            assert!(!stale.exists());
+            let script = std::fs::read_to_string(dir.path().join("scripts")).unwrap();
+            assert!(script.contains(&format!(
+                "application id \"{}\" is running",
+                app.bundle_id()
+            )));
+            assert!(script.contains("slotPrefix & n"));
+            assert!(script.contains(&format!("close {} (n as text) saving no", app.document())));
+            assert!(script.contains(match app {
+                App::Keynote => "file of document n",
+                App::Word => "full name of document n",
+                App::Excel => "full name of workbook n",
+                App::PowerPoint => "path of presentation n",
+            }));
+        }
+    }
+
+    #[test]
+    fn failed_recovery_does_not_block_borrowing_or_remove_stale_files() {
+        let (dir, tools) = setup();
+        let base = dir.path().join("slots");
+        let stale = base.join("keynote").join("engine-old.key");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"x").unwrap();
+        std::fs::File::open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - STALE * 2)
+            .unwrap();
+        std::fs::write(&tools.osascript, "#!/bin/sh\necho true\n").unwrap();
+        let mut slot = Slot::take_in(App::Keynote, &base, &Cancel::new(), WAIT, tools).unwrap();
+        assert!(stale.exists());
+        assert!(slot.put("key", b"next").is_ok());
+    }
+
+    #[test]
+    fn closing_one_copy_does_not_forget_the_other() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Keynote,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools.clone(),
+        )
+        .unwrap();
+        let first = slot.put("key", b"a").unwrap();
+        let second = slot.put("key", b"b").unwrap();
+        slot.open(&first).unwrap();
+        slot.open(&second).unwrap();
+        let first = Slot::name(&first);
+        let second = Slot::name(&second);
+        // 第一份一次就关掉；第二份头一回关不成，第二回才成
+        std::fs::write(
+            &tools.osascript,
+            format!(
+                "#!/bin/sh\nshift 2\necho \"$*\" >> '{log}'\ncase \"$*\" in '{first}') echo closed ;; *) if [ -f '{flag}' ]; then echo closed; else touch '{flag}'; echo unknown; fi ;; esac\n",
+                log = dir.path().join("log").display(),
+                flag = dir.path().join("flag").display()
+            ),
+        )
+        .unwrap();
+        slot.close_all();
+        let calls = log(dir.path());
+        assert_eq!(calls.lines().filter(|l| *l == first).count(), 1, "{calls}");
+        assert_eq!(calls.lines().filter(|l| *l == second).count(), 2, "{calls}");
+        assert!(slot.opened.is_empty());
+    }
+
+    /// 脚本自己关了文稿（Excel 的做法）、软件里已经没有：不等，副本照删。
+    #[test]
+    fn a_copy_the_script_closed_itself_is_not_waited_for() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Excel,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools.clone(),
+        )
+        .unwrap();
+        let path = slot.put("xlsx", b"x").unwrap();
+        slot.open(&path).unwrap();
+        slot.script("x", &[], STEP).unwrap();
+        std::fs::write(&tools.osascript, "#!/bin/sh\necho gone\n").unwrap();
+        let start = std::time::Instant::now();
+        drop(slot);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!path.exists());
+    }
+
+    /// 交出去打开、还没有脚本跑成过：软件里没有也可能只是没露面，等到截止时间，副本留给下次恢复。
+    #[test]
+    fn a_copy_that_never_shows_up_is_left_for_recovery() {
+        let (dir, tools) = setup();
+        let base = dir.path().join("slots");
+        let mut slot =
+            Slot::take_in(App::Keynote, &base, &Cancel::new(), WAIT, tools.clone()).unwrap();
+        let path = slot.put("key", b"x").unwrap();
+        slot.open(&path).unwrap();
+        std::fs::write(&tools.osascript, "#!/bin/sh\necho gone\n").unwrap();
+        slot.cleanup_deadline = Some(std::time::Instant::now() + Duration::from_secs(1));
+        drop(slot);
+        assert!(path.exists());
+        // 下一次拿槽位：有留下的副本，先恢复
+        std::fs::write(
+            &tools.osascript,
+            format!(
+                "#!/bin/sh\necho recovered >> '{}'\n",
+                dir.path().join("log").display()
+            ),
+        )
+        .unwrap();
+        let _slot = Slot::take_in(App::Keynote, &base, &Cancel::new(), WAIT, tools).unwrap();
+        assert!(log(dir.path()).contains("recovered"));
+    }
+
+    #[test]
+    fn macro_setting_is_recorded_before_disabling() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Excel,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools.clone(),
+        )
+        .unwrap();
+        let marker = slot.dir.join(SECURITY);
+        std::fs::write(&tools.osascript, format!("#!/bin/sh\ncase \"$2\" in *'set automation security to msoAutomationSecurityForceDisable'*) test \"$(cat '{}')\" = low ;; *) echo low ;; esac\n", marker.display())).unwrap();
+        let input = slot.put("xlsx", b"x").unwrap();
+        slot.open(&input).unwrap();
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "low");
+        // fake 关文稿时也回报名字，避免无关的超时
+        std::fs::write(&tools.osascript, "#!/bin/sh\necho closed\n").unwrap();
+    }
+
+    #[test]
+    fn macro_record_failure_prevents_setting_change() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Excel,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools,
+        )
+        .unwrap();
+        std::fs::create_dir(slot.dir.join(SECURITY)).unwrap();
+        let input = slot.put("xlsx", b"x").unwrap();
+        assert!(slot.open(&input).is_err());
+        let scripts = std::fs::read_to_string(dir.path().join("scripts")).unwrap();
+        assert!(!scripts.contains("set automation security to msoAutomationSecurityForceDisable"));
+        assert!(!log(dir.path()).contains("open -g"));
+    }
+
+    #[test]
+    fn closing_budget_is_shared_with_drop() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::Keynote,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools.clone(),
+        )
+        .unwrap();
+        let path = slot.put("key", b"x").unwrap();
+        slot.open(&path).unwrap();
+        // 已运行的应用，关闭脚本一直卡着。
+        slot.was_running = Some(true);
+        std::fs::write(&tools.osascript, "#!/bin/sh\nsleep 30\n").unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            slot.script("export", &[], Duration::from_millis(50)),
+            Err(Error::Stuck(App::Keynote))
+        );
+        drop(slot);
+        assert!(start.elapsed() < APPEAR + Duration::from_secs(2));
+        assert!(path.exists(), "未确认关闭的副本留给下次恢复");
     }
 
     #[test]
