@@ -4,7 +4,7 @@
 
 ## 这一轮（1.6.0 第 8 期：审核和收尾）做了什么
 
-- **审核**：五路只读审核（Codex Sol 四路、Astra 一路）把第 1–7 期通读了一遍，报告在本机 `local/runs/v1.6.0/p8/`。查实的都改了，分七包修（读回交 Astra，其余交 Sol），每包先有失败的测试再改，回来的补丁逐个读过才合。
+- **审核**：五路只读审核（Codex Sol 四路、Astra 一路）把第 1–7 期通读了一遍，报告和各包的补丁发版清理时进了废纸篓（原在 `local/runs/v1.6.0/p8/`）。查实的都改了，分七包修（读回交 Astra，其余交 Sol），每包先有失败的测试再改，回来的补丁逐个读过才合。
 - **PPT 读回**：配对有了规模上限（超了报 `too_large`，不会卡死）；批注跟着改过的字和格子走；系列的分类单独列。
 - **PPT 底座、读、找**：XML 展开、命名空间、名字长度、命中累计都有上限；找得到轴标题、SmartArt 里跨段的整句、空节；缩不了的图不带附件并说明。
 - **PPT 改和体检**：深组合里换表格沿用原框；行高取本机字体的度量；可调形状按调整值估写字区；体检认「隐藏背景图形」；原有的包缺陷不再挡住无关的修改。
@@ -42,12 +42,14 @@
 
 ## 等站主
 
-- **推 `main` 和 tag `v1.6.0`**（先推本仓库，App 才能钉）。
+- `main` 和 tag `v1.6.0` 已推；tag 之后 `main` 上多一笔只改本文件的提交，还没推。
 - **Pith 3.5.0 的会话要做的**（这一轮临时指到本机 1.6.0 验过：编得过，1101 个测试里 1068 过、3 个要跟着改，验完已还原、Pith 没有提交）：钉 `v1.6.0`、重装 `engine`；工具快照重写（多了 PPT 的工具）；`pith_report_readback` 的 `after` 加可选的 `files`（`CHANGELOG.md`「App 升级要改什么」第 4 条，对应测试 `report_readback_tool_handles_edited_locked_and_continuation`）；指纹前缀 `wfp2:` → `wfp3:`，存着的旧指纹从留底的原样副本重算基准（第 2 条，测试 `reports_keep_pristine_copies…` 里写死了 `wfp2:`）；自己调 `prepare` 再 `run` 的地方接住预占被拒的 `denied`（第 3 条）。
 - 亲自看的在 `ROADMAP.md`「用户验收清单」。
 
 ## 要留意的
 
+- **这台 Mac 上装着的 `engine` 是 1.6.0**。Pomelo 2.1.7 已钉 `v1.6.0`、装了正式版（带着 .pptx 时预带 `ppt_read`、`ppt_find`）。Pith 正式版还钉着 1.5.2 的包，装着的 `engine` 比它新，照常能用；PPT 那一半等 Pith 3.5.0。
+- 发版清理把这一期的工作副本（`local/tmp/`，APFS 克隆，账面三百 GB）放进了废纸篓，清空废纸篓才真的腾出地方。
 - 编 release 的 `engine` 要 `PDFIUM_STATIC_LIB_PATH=local/pdf/pdfium/pdfium-mac-arm64/lib`（`install.sh` 会自己找）。
 - **真机测试别和大编译同时跑**，一组一组串行；测借 Word 的脚本别中途掐断，框和副本会留在 Word 里。先 `sh local/ppt/checks/word_reset.sh`（只关 `engine-` 开头的）。
 - 会话压缩后开工钩子会清 `target/`（超过 3 GB 时），有工作副本就从副本的 `target/` 用 `cp -cR` 克隆回来。
