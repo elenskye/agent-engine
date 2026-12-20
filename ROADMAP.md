@@ -1,13 +1,33 @@
 # ROADMAP
 
-现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`：新引擎 engine-ppt 九件工具、借本机 Office 更稳、账本预占、`word_readback` 认的格式多了）。没有在做的版本；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在拟 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88），计划等站主看过再开工；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+
+## 1.7.0：图片引擎和音频引擎（计划，还没开工）
+
+架构、工具形态、站主定的、风险在 `docs/plans/1.7.0.md`；两份简报在 `docs/plans/image.md`、`docs/plans/audio.md`。
+
+| 期 | 做什么 |
+| --- | --- |
+| 1 | 设计和清单：两个引擎的设计稿、十二件工具的清单草案、`core` 要动的公共接口、依赖和 feature 的切法；百炼、OpenAI 各真跑一次短样本 |
+| 2 | 图片：包骨架和基础处理（`image_info`、`image_prep`、`image_crop`、`image_render_svg`） |
+| 3 | 图片：元数据（AIGC 标识、C2PA、EXIF / XMP / ICC 的搬运） |
+| 4 | 图片：Vision 封装搬进 engine-image（PDF 改依赖它）、`image_ocr`、`image_find` |
+| 5 | Word、Excel、PPT 接图片引擎（HEIC、TIFF、WebP、SVG 自动转）；图片这一半的审核 |
+| 6 | 音频：解码、抽音轨、VAD、字幕、逐字稿留底（`audio_info`、`audio_prep`、`audio_read`、`audio_find`） |
+| 7 | 音频：本机转写（`audio_transcribe`） |
+| 8 | 音频：云端和说话人（`audio_transcribe_cloud`：百炼、OpenAI）、`core` 的预占续期 |
+| 9 | 音频：Rust 库的流式接口；音频这一半的审核 |
+| 10 | Pith、Pomelo 最小接线（先指本机路径） |
+| 11 | 综合审核、真验收、发 `v1.7.0`，两家改钉 |
+
+本机转写模型的三路实测（Whisper turbo、SenseVoice、苹果 SpeechAnalyzer）穿插在第 2–5 期，第 6 期前站主定主选。
 
 ## 以后（没排版本，先后到时问站主）
 
 - **柚子接上全部引擎工具**（1.5.0 之后，站主 2026-12-13 定）：1.3.0 起给不给只看开关，柚子代码里不再挡；还接不了的改文件工具（PDF、`txt_edit`、Word 不出卡片流的几个）开了也只回模型一句「还接不了」，到时候 Pomelo 一起接、一起改。
 - **重排 `excel_chart`**：照 `ppt_chart` 那套写法重排（一份图表结构、`axes` 写成列表、整图和单系列的数据标签一种写法、「改数据」和「整张换」分开）；是改已有接口，两家 App 同一轮改。理由在 `engines/ppt/docs/decisions.md`。
-- **新引擎**：图片（`docs/plans/image.md`）。
-- **PPT、Word 收 SVG**：等做 engine-image 时补：SVG 要配一张光栅图给老版本看，栅格化归图片引擎；现在请调用方先转 PNG。
+- **音频以后的**：本机说话人区分；第三家云端后端（如 ElevenLabs Scribe：词级时间、说话人、整文件直传）；Pomelo 的 Scriber（实时字幕，另开 Pomelo 的版本）。
+- **图片以后的**：C2PA 照规范重新签一份新凭证（要签名证书）；条码和二维码；Vision 的文档结构识别（段落、表格，只有 Swift 接口）。
 - **三家的 OPC 层并进 `core`**：Word、Excel、PPT 各有一套包读写和关系处理；PPT 那套写的时候不带专属类型，等它稳了再把三家并成一份。
 - **重工具再瘦**：七件按需工具单件仍超 1000 token（`pdf_edit`、`excel_format`、`excel_chart`、`excel_table`、`excel_edit`、`word_ref`、`word_table`，在 `docs/tool-spec.md` 的豁免名单里）。要再省只能拆工具或重排参数，是改已有接口，站主 2026-12-18 定先不拆。
 - **各家原生的延迟加载**（Anthropic、OpenAI、Gemini 各有一套）：加载时不让缓存重算。两家 App 现在用的是通用的「目录 + 按名加载」，够用以后再看。
