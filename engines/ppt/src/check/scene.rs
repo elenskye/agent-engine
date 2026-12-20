@@ -99,6 +99,86 @@ pub(super) struct Item<'a> {
     pub text: Option<Rect>,
 }
 impl<'a> Item<'a> {
+    /// 形状定义的写字矩形（还没扣内边距），以及是否用了矩形的后备估算。
+    pub fn text_frame(&self) -> (Rect, bool) {
+        let Kind::Shape { geometry } = &self.element.kind else {
+            return (self.frame, false);
+        };
+        let (w, h) = (self.frame.width(), self.frame.height());
+        if w <= 0.0 || h <= 0.0 {
+            return (self.frame, false);
+        }
+        // 非等比缩放的组合仍以原形状的长宽比求形状内的矩形。
+        let (gw, gh) = self
+            .element
+            .own_frame
+            .filter(|f| f.width > 0 && f.height > 0)
+            .map_or((w, h), |f| (f.width as f64, f.height as f64));
+        let short = gw.min(gh);
+        let ratio = short / gw;
+        // ECMA-376 presetShapeDefinitions.xml 的 text rectangle。
+        let adj = |name: &str, default: i64, max: f64| {
+            (*self
+                .element
+                .geometry_adjustments
+                .get(name)
+                .unwrap_or(&default) as f64
+                / 100_000.0)
+                .clamp(0.0, max)
+        };
+        let (left, top, right, bottom) = match geometry.value.as_str() {
+            "rect" => (0.0, 0.0, 0.0, 0.0),
+            "ellipse" => {
+                let d = (1.0 - std::f64::consts::FRAC_1_SQRT_2) / 2.0;
+                (d, d, d, d)
+            }
+            "roundRect" => {
+                let d = short * adj("adj", 16667, 0.5) * 0.29289;
+                (d / gw, d / gh, d / gw, d / gh)
+            }
+            "triangle" => {
+                let left = adj("adj", 50000, 1.0) / 2.0;
+                (left, 0.5, 0.5 - left, 0.0)
+            }
+            "diamond" => (0.25, 0.25, 0.25, 0.25),
+            "rightArrow" | "leftArrow" => {
+                let shaft = adj("adj1", 50000, 1.0);
+                let head = adj("adj2", 50000, 1.0 / ratio) * ratio;
+                let vertical = (1.0 - shaft) / 2.0;
+                let inset = head * shaft;
+                if geometry.value == "rightArrow" {
+                    (0.0, vertical, inset, vertical)
+                } else {
+                    (inset, vertical, 0.0, vertical)
+                }
+            }
+            "hexagon" => {
+                let a = adj("adj", 25000, 0.5 / ratio) * ratio / 0.5;
+                let d = if a <= 0.5 {
+                    (2.0 + 4.0 * a) / 24.0
+                } else {
+                    (1.0 + 6.0 * a) / 24.0
+                };
+                (d, d, d, d)
+            }
+            "parallelogram" => {
+                let a = adj("adj", 25000, 1.0 / ratio) * ratio;
+                let d = (1.0 + 5.0 * a) / 12.0;
+                (d, d, d, d)
+            }
+            _ => return (self.frame, true),
+        };
+        (
+            Rect {
+                left: self.frame.left + w * left,
+                top: self.frame.top + h * top,
+                right: self.frame.right - w * right,
+                bottom: self.frame.bottom - h * bottom,
+            },
+            false,
+        )
+    }
+
     pub fn outer(&self) -> Rect {
         self.frame.turned(self.angle, self.frame.center())
     }
@@ -120,7 +200,7 @@ impl<'a> Item<'a> {
             }
             top = bottom;
         }
-        let inner = inner(&self.frame, body);
+        let inner = inner(&self.text_frame().0, body);
         let placed = place(width, text.height(), &inner, body);
         Rect {
             left: placed.left,
@@ -150,7 +230,7 @@ impl<'a> Item<'a> {
             return item;
         };
         let pivot = item.frame.center();
-        let inner = inner(&item.frame, body);
+        let inner = inner(&item.text_frame().0, body);
         item.flow = measure::flow(body, inner.width(), Scale::NONE);
         let text = match &item.flow {
             None => item.frame,
@@ -166,7 +246,7 @@ impl<'a> Item<'a> {
                     item.frame.top -= up;
                     item.frame.bottom += down;
                 }
-                let inner = self::inner(&item.frame, body);
+                let inner = self::inner(&item.text_frame().0, body);
                 place(flow.width, height, &inner, body).cut(&Rect {
                     // 不折行的字左右都可以伸出去；上下超出的另报装不下，这里只看框里的。
                     left: f64::NEG_INFINITY,
@@ -257,4 +337,135 @@ pub(super) fn artwork(elements: &[Element]) -> Vec<Item<'_>> {
         .into_iter()
         .filter(|i| i.element.slot.is_none())
         .collect()
+}
+
+#[cfg(all(test, feature = "samples"))]
+mod tests {
+    use super::*;
+    use crate::{Document, Open};
+
+    #[test]
+    fn adjustable_preset_text_rectangles() {
+        let doc = Document::open(crate::samples::report(), &Open::default()).unwrap();
+        let mut element = doc.deck().masters[0].elements[0].clone();
+        element.text = None;
+        let frame = Frame {
+            width: 200 * 12700,
+            height: 100 * 12700,
+            ..Frame::default()
+        };
+        // 三角形的宽不变、水平位置变；箭头的两个调整值独立改变水平和竖直边距。
+        for (shape, guides, expected) in [
+            (
+                "roundRect",
+                vec![("adj", 50000)],
+                [14.6445, 14.6445, 185.3555, 85.3555],
+            ),
+            (
+                "roundRect",
+                vec![("adj", 90000)],
+                [14.6445, 14.6445, 185.3555, 85.3555],
+            ),
+            ("roundRect", vec![("adj", -1)], [0.0, 0.0, 200.0, 100.0]),
+            ("triangle", vec![("adj", 90000)], [90.0, 50.0, 190.0, 100.0]),
+            (
+                "triangle",
+                vec![("adj", 150000)],
+                [100.0, 50.0, 200.0, 100.0],
+            ),
+            ("triangle", vec![("adj", -1)], [0.0, 50.0, 100.0, 100.0]),
+            (
+                "rightArrow",
+                vec![("adj1", 25000)],
+                [0.0, 37.5, 187.5, 62.5],
+            ),
+            (
+                "rightArrow",
+                vec![("adj2", 100000)],
+                [0.0, 25.0, 150.0, 75.0],
+            ),
+            (
+                "rightArrow",
+                vec![("adj1", 120000), ("adj2", 500000)],
+                [0.0, 0.0, 0.0, 100.0],
+            ),
+            (
+                "leftArrow",
+                vec![("adj1", 25000)],
+                [12.5, 37.5, 200.0, 62.5],
+            ),
+            (
+                "leftArrow",
+                vec![("adj2", 100000)],
+                [50.0, 25.0, 200.0, 75.0],
+            ),
+            (
+                "leftArrow",
+                vec![("adj1", -1), ("adj2", -1)],
+                [0.0, 50.0, 200.0, 50.0],
+            ),
+            (
+                "hexagon",
+                vec![("adj", 50000)],
+                [
+                    200.0 / 6.0,
+                    100.0 / 6.0,
+                    200.0 * 5.0 / 6.0,
+                    100.0 * 5.0 / 6.0,
+                ],
+            ),
+            (
+                "hexagon",
+                vec![("adj", 75000)],
+                [
+                    200.0 * 5.5 / 24.0,
+                    100.0 * 5.5 / 24.0,
+                    200.0 * 18.5 / 24.0,
+                    100.0 * 18.5 / 24.0,
+                ],
+            ),
+            (
+                "hexagon",
+                vec![("adj", 200000)],
+                [
+                    200.0 * 7.0 / 24.0,
+                    100.0 * 7.0 / 24.0,
+                    200.0 * 17.0 / 24.0,
+                    100.0 * 17.0 / 24.0,
+                ],
+            ),
+            (
+                "parallelogram",
+                vec![("adj", 100000)],
+                [
+                    200.0 * 3.5 / 12.0,
+                    100.0 * 3.5 / 12.0,
+                    200.0 * 8.5 / 12.0,
+                    100.0 * 8.5 / 12.0,
+                ],
+            ),
+            (
+                "parallelogram",
+                vec![("adj", 300000)],
+                [50.0 * 2.0, 50.0, 50.0 * 2.0, 50.0],
+            ),
+        ] {
+            element.kind = Kind::Shape {
+                geometry: crate::model::Sourced {
+                    value: shape.into(),
+                    from: crate::model::Layer::Direct,
+                },
+            };
+            element.geometry_adjustments = guides.iter().map(|(k, v)| ((*k).into(), *v)).collect();
+            let (r, fallback) = Item::new(&element, &frame, 0).text_frame();
+            assert!(!fallback);
+            let actual = [r.left, r.top, r.right, r.bottom];
+            for (a, e) in actual.into_iter().zip(expected) {
+                assert!(
+                    (a - e).abs() < 0.001,
+                    "{shape} {guides:?}: {actual:?} != {expected:?}"
+                );
+            }
+        }
+    }
 }

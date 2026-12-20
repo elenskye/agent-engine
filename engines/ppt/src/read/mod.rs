@@ -170,7 +170,7 @@ pub(super) struct Block<'a> {
     text: String,
     element: Option<&'a Element>,
     repeat: Option<usize>,
-    raw: Option<String>,
+    raw: Option<render::RawText>,
     frame: bool,
     warning: Option<&'a str>,
 }
@@ -294,6 +294,9 @@ impl Document {
                 let mut valid = false;
                 for (number, mut block) in blocks.by_ref() {
                     scope.check()?;
+                    if block.raw.as_ref().is_some_and(|r| r.over_limit) {
+                        return Err(Error::TooLarge);
+                    }
                     if number == first {
                         valid = true;
                     }
@@ -377,24 +380,12 @@ impl Document {
                                 last_element = Some(element);
                             }
                             if let Some(raw) = &block.raw {
-                                // 原文不带展示外壳；用同一块的字符进度分配原文片段。
-                                let before = block.text[..offset].chars().count();
-                                let start =
-                                    raw.char_indices().nth(before).map_or(raw.len(), |(i, _)| i);
-                                let stop = if end == rest.len() {
-                                    raw.len()
-                                } else {
-                                    raw[start..]
-                                        .char_indices()
-                                        .nth(chars)
-                                        .map_or(raw.len(), |(i, _)| start + i)
-                                };
                                 page_reading
                                     .elements
                                     .last_mut()
                                     .expect("已登记元素")
                                     .text
-                                    .push_str(&raw[start..stop]);
+                                    .push_str(raw.piece(offset, offset + end));
                             }
                             if options.images
                                 && block.frame

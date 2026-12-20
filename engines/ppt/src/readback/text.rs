@@ -11,7 +11,7 @@ fn cell_text(cell: &Value) -> String {
         .join("\n")
 }
 /// 存在双向唯一的身份时，它优先于内容证据。
-fn identities(
+pub(super) fn identities(
     a: &[Option<String>],
     b: &[Option<String>],
 ) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
@@ -36,16 +36,20 @@ fn identities(
     }
     (left, right)
 }
-pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
+pub(super) fn compare_rows(
+    place: Place<'_>,
+    out: &mut Readback,
+    cancel: &engine_core::Cancel,
+) -> crate::Result<()> {
     let (Some(old), Some(new)) = (place.old, place.new) else {
-        return;
+        return Ok(());
     };
     let (Some(a), Some(b)) = (old.get("rows").as_array(), new.get("rows").as_array()) else {
-        return;
+        return Ok(());
     };
     let (Some(ac), Some(bc)) = (old.get("columns").as_array(), new.get("columns").as_array())
     else {
-        return;
+        return Ok(());
     };
     let column = |rows: &[Value], c: usize| {
         rows.iter()
@@ -97,6 +101,7 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
         }
     });
     for (i, j) in &cols {
+        cancel.check()?;
         match (i, j) {
             (Some(i), Some(j)) => {
                 place.emit(
@@ -136,6 +141,7 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
         }
     }
     for (i, j) in &rows {
+        cancel.check()?;
         match (i, j) {
             (Some(i), Some(j)) => {
                 place.emit(
@@ -179,7 +185,7 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
                                 &p["format"],
                                 &q["format"],
                             );
-                            character_changes(p, q, k + 1, inner, "format", out);
+                            character_changes(p, q, k + 1, inner, "format", out, |_| false);
                         }
                         before["text"]["paras"] = Value::Null;
                         after["text"]["paras"] = Value::Null;
@@ -237,9 +243,9 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
         let mut previous = (0, 0);
         for (i, j) in pairs.iter().copied().chain([(old_len, new_len)]) {
             let (a, b) = previous;
-            result.push((a, b));
-            if (a, b) != (i, j) {
-                result.push((i, j));
+            // 增删区内的每条边都与另一侧的原边比较。
+            for k in 0..=(i - a).max(j - b) {
+                result.push(((a + k).min(i), (b + k).min(j)));
             }
             previous = (i + 1, j + 1);
         }
@@ -269,34 +275,94 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
         _ if at == len => format!("{}边线", ends[1]),
         _ => format!("第 {at}、{} {unit}之间的线", at + 1),
     };
-    for (old_edge, new_edge) in boundary(&rb, a.len(), b.len()) {
-        edge(
-            line(new_edge, b.len(), "行", ["上", "下"]),
-            common
-                .iter()
-                .map(|(i, j)| {
-                    (
-                        format!("第 {} 列", j + 1),
-                        &old_b["horizontal"][old_edge * ac.len() + i],
-                        &new_b["horizontal"][new_edge * bc.len() + j],
-                    )
-                })
-                .collect(),
-        );
-    }
-    for (old_edge, new_edge) in boundary(&common, ac.len(), bc.len()) {
-        edge(
-            line(new_edge, bc.len(), "列", ["左", "右"]),
-            rb.iter()
-                .map(|(i, j)| {
-                    (
-                        format!("第 {} 行", j + 1),
-                        &old_b["vertical"][i * (ac.len() + 1) + old_edge],
-                        &new_b["vertical"][j * (bc.len() + 1) + new_edge],
-                    )
-                })
-                .collect(),
-        );
+    for horizontal in [true, false] {
+        let (axis, across, pairs, other, old_len, new_len, unit, cross, ends) = if horizontal {
+            (
+                "horizontal",
+                &cols,
+                &rb,
+                &common,
+                a.len(),
+                b.len(),
+                "行",
+                "列",
+                ["上", "下"],
+            )
+        } else {
+            (
+                "vertical",
+                &rows,
+                &common,
+                &rb,
+                ac.len(),
+                bc.len(),
+                "列",
+                "行",
+                ["左", "右"],
+            )
+        };
+        let index = |at: usize, cell: usize, width: usize| {
+            if horizontal {
+                at * width + cell
+            } else {
+                cell * (width + 1) + at
+            }
+        };
+        for (from, to) in boundary(pairs, old_len, new_len) {
+            cancel.check()?;
+            let before = line(from, old_len, unit, ends);
+            let after = line(to, new_len, unit, ends);
+            let name = if before == after {
+                after
+            } else {
+                format!("{before} → {after}")
+            };
+            edge(
+                name,
+                other
+                    .iter()
+                    .map(|&(i, j)| {
+                        (
+                            format!("第 {} {cross}", j + 1),
+                            &old_b[axis][index(from, i, ac.len())],
+                            &new_b[axis][index(to, j, bc.len())],
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        // 与增删方向垂直的边没有对应格子，按原稿或修改稿的位置单列。
+        for (k, &(i, j)) in across.iter().enumerate() {
+            cancel.check()?;
+            let (cell, len, width, borders, action) = match (i, j) {
+                (Some(i), None) => (i, old_len, ac.len(), old_b, "删除"),
+                (None, Some(j)) => (j, new_len, bc.len(), new_b, "新增"),
+                _ => continue,
+            };
+            for at in 0..=len {
+                let v = &borders[axis][index(at, cell, width)];
+                // 只有相邻的已配格才能解释线型；两条新增线互相不能作证。
+                let copied=[k.checked_sub(1),Some(k+1)].into_iter().flatten()
+                    .filter_map(|k|across.get(k))
+                    .any(|&(x,y)|matches!((x,y),(Some(x),Some(y)) if borders[axis][index(at,if i.is_some(){x}else{y},width)]==*v));
+                if v.is_null() || copied {
+                    continue;
+                }
+                let (x, y) = if i.is_some() {
+                    (v, &Value::Null)
+                } else {
+                    (&Value::Null, v)
+                };
+                edge(
+                    format!(
+                        "{action}第 {} {cross}的{}",
+                        cell + 1,
+                        line(at, len, unit, ends)
+                    ),
+                    vec![(String::new(), x, y)],
+                );
+            }
+        }
     }
     place.emit(
         out,
@@ -305,25 +371,29 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
         &json!(edges_before),
         &json!(edges_after),
     );
+    Ok(())
 }
 pub(super) fn text_changes(
     a: &Value,
     b: &Value,
     place: Place<'_>,
     section: &str,
+    upstream: bool,
     out: &mut Readback,
-) {
+) -> bool {
     if a == b {
-        return;
+        return false;
     }
     if a.is_null() || b.is_null() {
         place.emit(out, section, "text", a, b);
-        return;
+        return false;
     }
     let (Some(aa), Some(bb)) = (a["paras"].as_array(), b["paras"].as_array()) else {
         place.emit(out, section, "text", a, b);
-        return;
+        return false;
     };
+    let mut explained = false;
+    let mut declarations = std::collections::BTreeMap::new();
     let format_section = if section == "text" { "format" } else { section };
     place.emit(out, format_section, "text_body", &a["format"], &b["format"]);
     let start = out.sections.get(format_section).map_or(0, Vec::len);
@@ -363,14 +433,52 @@ pub(super) fn text_changes(
                 );
             }
         }
+        let level = y["format"]["level"].as_u64();
+        // 先逐属性核对局部声明，再合并整段和整框。链接和字段种类不会继承。
+        let mut inherited = |prop: &str| {
+            if !upstream
+                || level.is_none()
+                || x["format"]["level"] != y["format"]["level"]
+                || matches!(prop, "link" | "kind")
+            {
+                return false;
+            }
+            let (Some(old), Some(new)) = (place.old, place.new) else {
+                return false;
+            };
+            let same = *declarations
+                .entry((prop.to_owned(), level))
+                .or_insert_with(|| {
+                    super::uniform::declaration(old, prop, level)
+                        == super::uniform::declaration(new, prop, level)
+                });
+            explained |= same;
+            same
+        };
+        let mut format = x["format"].clone();
+        if upstream {
+            for key in [
+                "align",
+                "line",
+                "before",
+                "after",
+                "bullet",
+                "margin_left",
+                "indent",
+            ] {
+                if format[key] != y["format"][key] && inherited(key) {
+                    format[key] = y["format"][key].clone();
+                }
+            }
+        }
         place.emit(
             out,
             format_section,
             &format!("第 {} 段段落格式", i + 1),
-            &x["format"],
+            &format,
             &y["format"],
         );
-        character_changes(x, y, i + 1, place, format_section, out);
+        character_changes(x, y, i + 1, place, format_section, out, inherited);
     }
     if let Some(items) = out.sections.get_mut(format_section) {
         let mut by_prop = std::collections::BTreeMap::<String, Vec<usize>>::new();
@@ -441,6 +549,7 @@ pub(super) fn text_changes(
             keep
         });
     }
+    explained
 }
 
 fn character_changes(
@@ -450,6 +559,7 @@ fn character_changes(
     place: Place<'_>,
     section: &str,
     out: &mut Readback,
+    mut inherited: impl FnMut(&str) -> bool,
 ) {
     let old: Vec<_> = a["text"].as_str().unwrap_or("").chars().collect();
     let new: Vec<_> = b["text"].as_str().unwrap_or("").chars().collect();
@@ -536,6 +646,9 @@ fn character_changes(
         ni = br.end;
     }
     for (prop, ranges) in changes {
+        if inherited(&prop) {
+            continue;
+        }
         for (lo, hi, before, after) in ranges {
             let quote: String = new[lo.min(new.len())..hi.min(new.len())].iter().collect();
             let mut change =
@@ -586,28 +699,21 @@ pub(super) fn extra_shift_only(a: &Value, b: &Value, old: &Value, new: &Value) -
     }
     let old: Vec<_> = ap[0]["text"].as_str().unwrap_or("").chars().collect();
     let new: Vec<_> = bp[0]["text"].as_str().unwrap_or("").chars().collect();
-    let spans = text_spans(&old, &new);
+    let alignment = pair::align(old.len(), new.len(), |i, j| old[i] == new[j]);
     for ((al, ah, av), (bl, bh, bv)) in ax.iter().zip(&bx) {
         if av != bv {
             return false;
         }
-        let (mut oi, mut ni) = (0, 0);
         let mut evidence = false;
-        for (ar, br) in spans
-            .iter()
-            .cloned()
-            .chain([(old.len()..old.len(), new.len()..new.len())])
-        {
-            while oi < ar.start && ni < br.start {
-                if (*al <= oi && oi < *ah) != (*bl <= ni && ni < *bh) {
+        for &(i, j) in &alignment {
+            if let (Some(i), Some(j)) = (i, j) {
+                // 替换区的字也要核对是否仍落在范围内。只有未改的字能证明是平移。
+                let marked = (*al..*ah).contains(&i);
+                if marked != (*bl..*bh).contains(&j) {
                     return false;
                 }
-                evidence |= *al <= oi && oi < *ah && *bl <= ni && ni < *bh;
-                oi += 1;
-                ni += 1;
+                evidence |= marked && old[i] == new[j];
             }
-            oi = ar.end;
-            ni = br.end;
         }
         if !evidence {
             return false;

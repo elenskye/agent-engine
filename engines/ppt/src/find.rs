@@ -4,16 +4,19 @@ use crate::{
     model::*,
     read::{
         Part,
-        render::{cell_address, field, flat},
+        render::{cell_address, field},
     },
 };
-use engine_core::find::{Finder, Found, Query, Source};
+use engine_core::find::{Finder, Found, Match, Query, Source};
 use serde::Serialize;
+use std::ops::Range;
 
 pub use crate::read::Scope;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Place {
+    /// 0 表示没有物理页的节或自定义放映，序列化时省略页码。
+    #[serde(skip_serializing_if = "no_page")]
     pub page: usize,
     pub part: Part,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,6 +38,149 @@ pub struct Place {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_kind: Option<&'static str>,
     pub label: String,
+}
+
+fn no_page(page: &usize) -> bool {
+    *page == 0
+}
+
+const RESULT_BYTES: usize = 8 * 1024 * 1024;
+
+// 每个单元先按原文字节数为命中留出空间，再累计实际结果。
+struct BoundedFinder<'a> {
+    query: &'a Query,
+    found: Found<Place>,
+    phrase: bool,
+    used: usize,
+    full: bool,
+    budget_full: bool,
+    overflow: bool,
+    count: Option<Finder<Place>>,
+}
+impl<'a> BoundedFinder<'a> {
+    fn new(query: &'a Query) -> Self {
+        Self {
+            query,
+            found: Found {
+                hits: vec![],
+                total: 0,
+                truncated: false,
+            },
+            phrase: false,
+            used: 0,
+            full: false,
+            budget_full: false,
+            overflow: false,
+            count: (query.max_hits == 0).then(|| Finder::new(query)),
+        }
+    }
+    fn scan(&mut self, text: &str, source: Source, mut locate: impl FnMut(Range<usize>) -> Place) {
+        if let Some(count) = &mut self.count {
+            count.scan(text, source, locate);
+            return;
+        }
+        if self.overflow {
+            return;
+        }
+        // 所有位置字段的长度都有上限，8 KiB 覆盖位置的字符串和固定字段。
+        let per_hit = text.len().saturating_add(8192);
+        let capacity = RESULT_BYTES / per_hit;
+        let requested = self.query.max_hits.min(100);
+        let limit = if self.full && self.phrase {
+            1
+        } else {
+            requested
+        };
+        let query = Query {
+            max_hits: capacity.min(limit),
+            context: self.query.context.min(200),
+            ..self.query.clone()
+        };
+        let mut locate = |r| {
+            let mut place = locate(r);
+            place.label = clip(&place.label, 384);
+            place
+        };
+        let mut finder = Finder::new(&query);
+        finder.scan(text, source, &mut locate);
+        let mut result = finder.finish();
+        // 整句命中区间互不重叠，所有命中原文的总字节数不超过单元原文。
+        // 长单元先确认命中方式，再用这条更紧的上界，避免少列短命中。
+        if query.max_hits < limit
+            && result.total > result.hits.len()
+            && result.hits.first().is_some_and(|h| h.how == Match::Phrase)
+            && text
+                .len()
+                .saturating_add(limit * (8192 + query.context * 8))
+                <= RESULT_BYTES
+        {
+            drop(result);
+            let mut finder = Finder::new(&Query {
+                max_hits: limit,
+                ..query
+            });
+            finder.scan(text, source, locate);
+            result = finder.finish();
+        }
+        if result.total == 0 {
+            return;
+        }
+        if capacity == 0 {
+            self.overflow = true;
+            return;
+        }
+        let phrase = result.hits[0].how == Match::Phrase;
+        if self.phrase && !phrase {
+            return;
+        }
+        if phrase && !self.phrase {
+            self.found.hits.clear();
+            self.found.total = 0;
+            self.used = 0;
+            self.full = false;
+            self.budget_full = false;
+            self.phrase = true;
+        }
+        self.found.total += result.total;
+        for hit in result.hits {
+            let size = hit.before.len() + hit.matched.len() + hit.after.len() + 8192;
+            if self.full || self.found.hits.len() == requested {
+                self.full = true;
+                break;
+            }
+            if size > RESULT_BYTES - self.used {
+                self.full = true;
+                self.budget_full = true;
+                break;
+            }
+            self.used += size;
+            self.found.hits.push(hit);
+        }
+        if self.found.total > self.found.hits.len() {
+            // 单元的预分配上限也可能先于请求的命中数用完。
+            if !self.full && self.found.hits.len() < requested {
+                self.budget_full = true;
+            }
+            self.full = true;
+        }
+    }
+    fn finish(mut self) -> Result<Found<Place>> {
+        if let Some(count) = self.count {
+            return Ok(count.finish());
+        }
+        if self.overflow || self.budget_full {
+            return Err(Error::TooLarge);
+        }
+        self.found.truncated = self.found.total > self.found.hits.len();
+        Ok(self.found)
+    }
+}
+
+pub(crate) fn clip(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.into(),
+    }
 }
 
 fn plain(para: &Para) -> String {
@@ -64,28 +210,36 @@ fn paragraphs(body: &TextBody) -> (String, Vec<usize>) {
 
 fn place(page: usize, part: Part, element: Option<&Element>, suffix: &str) -> Place {
     let label = match element {
-        Some(e) => format!("第 {page} 页 [{}] {} {suffix}", e.id, flat(&e.name)),
+        Some(e) => format!(
+            "第 {page} 页 [{}] {} {suffix}",
+            e.id,
+            crate::read::render::flat(&clip(&e.name, 256))
+        ),
         None => format!("第 {page} 页 {suffix}"),
     };
     Place {
         page,
         part,
         id: element.map(|e| e.id.clone()),
-        name: element.map(|e| e.name.clone()),
+        name: element.map(|e| clip(&e.name, 256)),
         slot: element
             .and_then(|e| e.slot.as_ref())
-            .map(crate::read::SlotInfo::from),
+            .map(|slot| crate::read::SlotInfo {
+                kind: slot.kind,
+                idx: slot.idx,
+                name: slot.layout_name.as_ref().map(|n| clip(n, 256)),
+            }),
         para: None,
         cell: None,
         chart: None,
         node: None,
         comment: None,
         source_kind: None,
-        label,
+        label: clip(&label, 384),
     }
 }
 
-fn scan_link(finder: &mut Finder<Place>, link: &Link, mut location: Place) {
+fn scan_link(finder: &mut BoundedFinder<'_>, link: &Link, mut location: Place) {
     let text = match link {
         Link::Url(s) | Link::Show(s) | Link::Jump(s) => s,
         _ => return,
@@ -95,7 +249,7 @@ fn scan_link(finder: &mut Finder<Place>, link: &Link, mut location: Place) {
     finder.scan(text, Source::Text, |_| location.clone());
 }
 
-fn body_links(finder: &mut Finder<Place>, body: &TextBody, location: &Place) {
+fn body_links(finder: &mut BoundedFinder<'_>, body: &TextBody, location: &Place) {
     for (i, para) in body.paras.iter().enumerate() {
         for span in &para.spans {
             if let Some(link) = &span.link {
@@ -113,7 +267,7 @@ impl Document {
         if query.text.trim().is_empty() {
             return Err(Error::BadArgs);
         }
-        let mut finder = Finder::new(query);
+        let mut finder = BoundedFinder::new(query);
         for n in scope.selected(self.deck().pages.len())? {
             scope.check()?;
             let page = &self.deck().pages[n - 1];
@@ -192,6 +346,11 @@ impl Document {
                                 .title
                                 .iter()
                                 .map(|s| ("标题".to_string(), s))
+                                .chain(chart.axes.iter().enumerate().filter_map(|(i, a)| {
+                                    a.title
+                                        .as_ref()
+                                        .map(|s| (format!("坐标轴 {} 标题", i + 1), s))
+                                }))
                                 .chain(
                                     chart
                                         .series
@@ -310,9 +469,12 @@ impl Document {
                                 n,
                                 Part::Comments,
                                 element,
-                                &format!("{kind} {}", flat(author)),
+                                &format!(
+                                    "{kind} {}",
+                                    crate::read::render::flat(&clip(author, 256))
+                                ),
                             );
-                            p.comment = Some(id.clone());
+                            p.comment = Some(clip(id, 256));
                             p
                         });
                     }
@@ -333,15 +495,44 @@ impl Document {
                 )
             {
                 scope.check()?;
-                if let Some(&page) = pages.first() {
-                    finder.scan(name, Source::Text, |_| {
-                        let mut p = place(page, Part::Body, None, label);
-                        p.source_kind = Some(kind);
-                        p
-                    });
-                }
+                finder.scan(name, Source::Text, |_| {
+                    let mut p = place(pages.first().copied().unwrap_or(0), Part::Body, None, label);
+                    if pages.is_empty() {
+                        let name = crate::read::render::flat(&clip(name, 256));
+                        p.label = format!(
+                            "{label}「{name}」（这一{}没有页）",
+                            if kind == "section" { "节" } else { "放映" }
+                        );
+                    }
+                    p.source_kind = Some(kind);
+                    p
+                });
             }
         }
-        Ok(finder.finish())
+        finder.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn f2_find_result_byte_budget() {
+        let mut query = Query::new("North America");
+        query.max_hits = 100;
+        let text = format!("North{}America", " ".repeat(100_000));
+        let mut finder = BoundedFinder::new(&query);
+        for _ in 0..100 {
+            finder.scan(&text, Source::Text, |_| place(1, Part::Body, None, "文字"));
+        }
+        assert!(matches!(finder.finish(), Err(Error::TooLarge)));
+        query.max_hits = 0;
+        let mut count = BoundedFinder::new(&query);
+        for _ in 0..3 {
+            count.scan(&text, Source::Text, |_| place(1, Part::Body, None, "文字"));
+        }
+        let found = count.finish().unwrap();
+        assert_eq!(found.total, 3);
+        assert!(found.truncated && found.hits.is_empty());
     }
 }

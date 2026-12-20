@@ -21,7 +21,11 @@ fn unique(
     cancel: &Cancel,
     evidence: impl Fn(&Node, &Node) -> bool,
 ) -> Result<()> {
-    let mut candidates = vec![Vec::new(); a.len()];
+    // 每轮只需知道候选是否唯一。限制尚未配上的笛卡尔积，避免重复元素耗尽内存。
+    if (a.len() - used_a.len()).saturating_mul(b.len() - used_b.len()) > 1_048_576 {
+        return Err(crate::Error::TooLarge);
+    }
+    let mut candidates = vec![(0, 0); a.len()];
     let mut counts = vec![0; b.len()];
     for (i, x) in a.iter().enumerate() {
         cancel.check()?;
@@ -30,13 +34,14 @@ fn unique(
         }
         for (j, y) in b.iter().enumerate() {
             if !used_b.contains(&j) && evidence(x, y) {
-                candidates[i].push(j);
+                candidates[i].0 += 1;
+                candidates[i].1 = j;
                 counts[j] += 1;
             }
         }
     }
     for (i, c) in candidates.iter().enumerate() {
-        if let [j] = c.as_slice()
+        if let (1, j) = c
             && counts[*j] == 1
         {
             used_a.insert(i);
@@ -113,15 +118,27 @@ pub(super) fn pair(
     let mut used_a = BTreeSet::new();
     let mut used_b = BTreeSet::new();
     if !pages {
-        unique(
-            a,
-            b,
-            &mut used_a,
-            &mut used_b,
-            &mut result,
-            cancel,
-            |x, y| kind(x, y) && identity(x, y),
-        )?;
+        // 先用身份索引缩小候选集；无需给已经配好的元素分配分数。
+        let index = |nodes: &[Node]| {
+            let mut ids = std::collections::BTreeMap::new();
+            for (i, n) in nodes.iter().enumerate() {
+                cancel.check()?;
+                if let Some(id) = &n.creation {
+                    ids.entry((n.get("kind").as_str().unwrap_or("").to_owned(), id.clone()))
+                        .and_modify(|v| *v = None)
+                        .or_insert(Some(i));
+                }
+            }
+            Ok::<_, crate::Error>(ids)
+        };
+        let right = index(b)?;
+        for (key, idx) in index(a)? {
+            if let (Some(i), Some(&Some(j))) = (idx, right.get(&key)) {
+                used_a.insert(i);
+                used_b.insert(j);
+                result.matched.push((i, j));
+            }
+        }
     }
     unique(
         a,
@@ -138,15 +155,28 @@ pub(super) fn pair(
             }
         },
     )?;
-    let disagree = a
-        .iter()
-        .filter(|x| {
-            b.iter()
-                .any(|y| x.id == y.id && score(x, y, true, diagonal) < 0.2)
-        })
-        .count();
+    let disagree = if pages {
+        a.iter()
+            .filter(|x| {
+                b.iter()
+                    .any(|y| x.id == y.id && score(x, y, true, diagonal) < 0.2)
+            })
+            .count()
+    } else {
+        0
+    };
     let trust_ids = !pages || disagree * 2 <= a.len().min(b.len());
     if trust_ids {
+        let remaining_a: Vec<_> = a
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| (!used_a.contains(&i)).then_some(n))
+            .collect();
+        let remaining_b: Vec<_> = b
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| (!used_b.contains(&i)).then_some(n))
+            .collect();
         unique(
             a,
             b,
@@ -165,11 +195,19 @@ pub(super) fn pair(
                     && if pages {
                         let own = score(x, y, true, diagonal);
                         let stronger = |v: f64| v >= 0.6 && v >= own + 0.15;
-                        !(a.iter().any(|z| stronger(score(z, y, true, diagonal)))
-                            && b.iter().any(|z| stronger(score(x, z, true, diagonal))))
+                        !(remaining_a
+                            .iter()
+                            .any(|z| stronger(score(z, y, true, diagonal)))
+                            && remaining_b
+                                .iter()
+                                .any(|z| stronger(score(x, z, true, diagonal))))
                             && (own > 0.
-                                || !a.iter().any(|z| score(z, y, true, diagonal) >= 0.6)
-                                    && !b.iter().any(|z| score(x, z, true, diagonal) >= 0.6))
+                                || !remaining_a
+                                    .iter()
+                                    .any(|z| score(z, y, true, diagonal) >= 0.6)
+                                    && !remaining_b
+                                        .iter()
+                                        .any(|z| score(x, z, true, diagonal) >= 0.6))
                     } else {
                         (x.label == y.label
                             || !x.body.is_empty() && x.body == y.body
@@ -209,21 +247,21 @@ pub(super) fn pair(
             },
         )?;
     }
-    let mut scores = vec![vec![0.; b.len()]; a.len()];
-    for (i, x) in a.iter().enumerate() {
+    let left: Vec<_> = (0..a.len()).filter(|i| !used_a.contains(i)).collect();
+    let right: Vec<_> = (0..b.len()).filter(|j| !used_b.contains(j)).collect();
+    let mut scores = Vec::with_capacity(left.len());
+    for &i in &left {
         cancel.check()?;
-        if used_a.contains(&i) {
-            continue;
-        }
-        for (j, y) in b.iter().enumerate() {
-            if !used_b.contains(&j) {
-                scores[i][j] = score(x, y, pages, diagonal);
-            }
-        }
+        scores.push(
+            right
+                .iter()
+                .map(|&j| score(&a[i], &b[j], pages, diagonal))
+                .collect::<Vec<_>>(),
+        );
     }
-    for i in 0..a.len() {
+    for (i, values) in scores.iter().enumerate() {
         cancel.check()?;
-        let mut row: Vec<_> = scores[i].iter().copied().enumerate().collect();
+        let mut row: Vec<_> = values.iter().copied().enumerate().collect();
         row.sort_by(|a, b| b.1.total_cmp(&a.1));
         if let Some(&(j, best)) = row.first()
             && best >= 0.6
@@ -233,17 +271,18 @@ pub(super) fn pair(
                 .enumerate()
                 .all(|(k, r)| k == i || best - r[j] >= 0.15)
         {
-            used_a.insert(i);
-            used_b.insert(j);
-            result.matched.push((i, j));
+            used_a.insert(left[i]);
+            used_b.insert(right[j]);
+            result.matched.push((left[i], right[j]));
         }
     }
-    for (i, row) in scores.iter().enumerate() {
+    for (&i, row) in left.iter().zip(&scores) {
+        cancel.check()?;
         if !used_a.contains(&i) {
-            if row
+            if right
                 .iter()
-                .enumerate()
-                .any(|(j, s)| !used_b.contains(&j) && *s >= 0.6)
+                .zip(row)
+                .any(|(j, s)| !used_b.contains(j) && *s >= 0.6)
             {
                 result.ambiguous_old.push(i);
             } else {
@@ -251,12 +290,13 @@ pub(super) fn pair(
             }
         }
     }
-    for j in 0..b.len() {
+    for (k, &j) in right.iter().enumerate() {
+        cancel.check()?;
         if !used_b.contains(&j) {
-            if scores
+            if left
                 .iter()
-                .enumerate()
-                .any(|(i, r)| !used_a.contains(&i) && r[j] >= 0.6)
+                .zip(&scores)
+                .any(|(i, row)| !used_a.contains(i) && row[k] >= 0.6)
             {
                 result.ambiguous_new.push(j);
             } else {
@@ -443,4 +483,49 @@ pub(super) fn layers(
     }
     result.matched.sort_unstable();
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f1_taken_pages() {
+        let mut pages = Vec::new();
+        for (i, title) in ["年度收入", "年度支出", "年度收入"].iter().enumerate() {
+            let mut page = Node::new(i.to_string(), String::new());
+            page.title = title.to_string();
+            page.fields.insert("title".into(), title.to_string().into());
+            page.fields.insert("style".into(), i.into());
+            pages.push(page);
+        }
+        let mut new = pages.clone();
+        new[0].title = "年度支出".into();
+        new[0].fields.insert("title".into(), "年度支出".into());
+        assert_eq!(
+            pair(&pages, &new, true, true, 1., &Cancel::new())
+                .unwrap()
+                .matched,
+            [(0, 0), (1, 1), (2, 2)]
+        );
+    }
+
+    #[test]
+    fn f1_pair_limit() {
+        let mut repeated = vec![Node::new(String::new(), String::new()); 1025];
+        assert!(matches!(
+            pair(&repeated, &repeated, false, false, 1., &Cancel::new()),
+            Err(crate::Error::TooLarge)
+        ));
+        for (i, n) in repeated.iter_mut().enumerate() {
+            n.creation = Some(i.to_string());
+        }
+        assert_eq!(
+            pair(&repeated, &repeated, false, false, 1., &Cancel::new())
+                .unwrap()
+                .matched
+                .len(),
+            repeated.len()
+        );
+    }
 }

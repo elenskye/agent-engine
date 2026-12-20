@@ -93,6 +93,7 @@ pub(super) fn run(
             ext,
             "pdf",
             doc.fingerprint_source(),
+            limits.file,
             valid,
             ctx.cancel,
         )
@@ -356,15 +357,21 @@ fn match_pages(doc: &Document, pdf: &Pdf, cancel: &Cancel) -> crate::Result<()> 
             continue;
         }
         let count = |s: &str| keys.iter().filter(|k| s.contains(k.as_str())).count();
-        if count(&text[i]) * 4 > keys.len() {
+        let current = count(&text[i]);
+        if current == keys.len() {
             continue;
         }
-        if text
-            .iter()
-            .enumerate()
-            .any(|(j, s)| i != j && count(s) * 4 >= keys.len() * 3)
-        {
-            return Err(Error::PageMismatch);
+        for (j, s) in text.iter().enumerate() {
+            cancel.check()?;
+            if i == j {
+                continue;
+            }
+            let other = count(s);
+            if other == keys.len()
+                || (other * 4 >= keys.len() * 3 && other.saturating_sub(current) * 2 >= keys.len())
+            {
+                return Err(Error::PageMismatch);
+            }
         }
     }
     Ok(())
@@ -376,33 +383,40 @@ mod tests {
 
     #[test]
     fn page_mismatch_detects_wrong_count_and_clear_text_swap() {
-        let a = "alpha elephant mountain seven sixteen elephant sunset";
-        let b = "bravo yellow forest ocean butterfly silver landscape";
-        let plan = serde_json::from_value(json!({"name":"test","pages":[
-            {"layout":"仅标题","fill":[{"slot":"标题","text":a}]},
-            {"layout":"仅标题","fill":[{"slot":"标题","text":b}]}
-        ]}))
-        .unwrap();
-        let cancel = Cancel::new();
-        let made = crate::edit::create(
-            crate::template::builtin(),
-            &plan,
-            &|_| Err("无图片".into()),
-            Limits::default(),
-            &cancel,
-        )
-        .unwrap();
-        let doc = Document::open(made.bytes, &Default::default()).unwrap();
-        let valid = Pdf::from_bytes(&office::pdf_with_text(2, &[a, b])).unwrap();
-        assert!(match_pages(&doc, &valid, &cancel).is_ok());
-        let swapped = Pdf::from_bytes(&office::pdf_with_text(2, &[b, a])).unwrap();
-        assert_eq!(
-            match_pages(&doc, &swapped, &cancel),
-            Err(Error::PageMismatch)
-        );
-        let short = Pdf::from_bytes(&office::fake_pdf(1)).unwrap();
-        assert_eq!(match_pages(&doc, &short, &cancel), Err(Error::PageMismatch));
-        let no_text = Pdf::from_bytes(&office::fake_pdf(2)).unwrap();
-        assert!(match_pages(&doc, &no_text, &cancel).is_ok());
+        for (a, b) in [
+            (
+                "alpha elephant mountain seven sixteen elephant sunset",
+                "bravo yellow forest ocean butterfly silver landscape",
+            ),
+            ("aaaaaabbbbbbccccccdddddd", "aaaaaabbbbbbeeeeeeffffff"),
+            ("aaaaaabbbbbbccccccdddddd", "aaaaaabbbbbbcccccceeeeee"),
+        ] {
+            let plan = serde_json::from_value(json!({"name":"test","pages":[
+                {"layout":"仅标题","fill":[{"slot":"标题","text":a}]},
+                {"layout":"仅标题","fill":[{"slot":"标题","text":b}]}
+            ]}))
+            .unwrap();
+            let cancel = Cancel::new();
+            let made = crate::edit::create(
+                crate::template::builtin(),
+                &plan,
+                &|_| Err("无图片".into()),
+                Limits::default(),
+                &cancel,
+            )
+            .unwrap();
+            let doc = Document::open(made.bytes, &Default::default()).unwrap();
+            let valid = Pdf::from_bytes(&office::pdf_with_text(2, &[a, b])).unwrap();
+            assert!(match_pages(&doc, &valid, &cancel).is_ok());
+            let swapped = Pdf::from_bytes(&office::pdf_with_text(2, &[b, a])).unwrap();
+            assert_eq!(
+                match_pages(&doc, &swapped, &cancel),
+                Err(Error::PageMismatch)
+            );
+            let short = Pdf::from_bytes(&office::fake_pdf(1)).unwrap();
+            assert_eq!(match_pages(&doc, &short, &cancel), Err(Error::PageMismatch));
+            let no_text = Pdf::from_bytes(&office::fake_pdf(2)).unwrap();
+            assert!(match_pages(&doc, &no_text, &cancel).is_ok());
+        }
     }
 }

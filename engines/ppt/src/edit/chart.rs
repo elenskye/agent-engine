@@ -643,17 +643,32 @@ fn apply(
                 )],
             );
         }
-        engine_excel::verify::chart_part(&made.xml, Some(&book))
-            .map_err(|w| Reason::new("verify_failed", w))?;
-    } else if old_xml.as_deref() != Some(&made.xml)
-        && let Err(why) = engine_excel::verify::chart_part(&made.xml, book_bytes.as_deref())
+        engine_excel::verify::chart_part_with_cancel(&made.xml, Some(&book), &s.cancel).map_err(
+            |w| {
+                if s.cancel.check().is_err() {
+                    Reason::new("cancelled", "已取消")
+                } else {
+                    Reason::new("verify_failed", w)
+                }
+            },
+        )?;
+    } else if old_xml.as_deref() != Some(&made.xml) {
+        let verified = engine_excel::verify::chart_part_with_cancel(
+            &made.xml,
+            book_bytes.as_deref(),
+            &s.cancel,
+        );
+        s.cancel.check().map_err(crate::Error::from)?;
         // 只改样子不碰数：原来数就对不上的，留给 set_data。
-        && old_xml
-            .as_deref()
-            .is_none_or(|x| engine_excel::verify::chart_data(x, book_bytes.as_deref()).is_ok())
-    {
-        return Err(Reason::new("verify_failed", why));
+        if let Err(why) = verified
+            && old_xml
+                .as_deref()
+                .is_none_or(|x| engine_excel::verify::chart_data(x, book_bytes.as_deref()).is_ok())
+        {
+            return Err(Reason::new("verify_failed", why));
+        }
     }
+    s.cancel.check().map_err(crate::Error::from)?;
     let info = part::read(&made.xml).map_err(|w| Reason::new("verify_failed", w))?;
     if data
         .as_ref()
@@ -664,6 +679,7 @@ fn apply(
             "图表的系列名字、数值或分类个数和所给数据不一致",
         ));
     }
+    check_axis_look(&made.xml, &look)?;
     check_look(
         &info,
         &look,
@@ -931,6 +947,127 @@ fn summary(info: &part::Info) -> String {
         }
     }
     out
+}
+
+/// 独立按坐标轴声明及交叉关系核对实际写入的轴，避免读写共用一份主次轴映射。
+fn check_axis_look(xml: &str, look: &Look) -> Result<(), Reason> {
+    if !look
+        .axes
+        .iter()
+        .any(|a| a.title.is_some() || a.number_format.is_some())
+    {
+        return Ok(());
+    }
+    let fail = || {
+        Reason::new(
+            "verify_failed",
+            "图表的实际坐标轴标题或数字格式和请求不一致",
+        )
+    };
+    let doc = parse(xml)?;
+    let area = doc
+        .descendants()
+        .find(|n| n.has_tag_name((C, "plotArea")))
+        .ok_or_else(fail)?;
+    let value = |n, tag| kid(n, C, tag).and_then(|k| k.attribute("val"));
+    let axes: Vec<_> = area
+        .children()
+        .filter(|n| n.tag_name().namespace() == Some(C) && n.tag_name().name().ends_with("Ax"))
+        .collect();
+    let groups: BTreeSet<_> = area
+        .children()
+        .filter(|n| n.tag_name().namespace() == Some(C) && n.tag_name().name().ends_with("Chart"))
+        .filter_map(|n| {
+            let ids: Vec<u32> = super::patch::kids(n, C, "axId")
+                .filter_map(|k| k.attribute("val")?.parse().ok())
+                .collect();
+            match ids.as_slice() {
+                [a, b, ..] => {
+                    let axis = |id| {
+                        axes.iter().find(|axis| {
+                            value(**axis, "axId").and_then(|v| v.parse::<u32>().ok()) == Some(id)
+                        })
+                    };
+                    let swap = match (axis(*a), axis(*b)) {
+                        (Some(x), Some(y)) => {
+                            x.tag_name().name() == "valAx"
+                                && (matches!(y.tag_name().name(), "catAx" | "dateAx")
+                                    || (n.has_tag_name((C, "scatterChart"))
+                                        && matches!(value(*x, "axPos"), Some("l" | "r"))
+                                        && matches!(value(*y, "axPos"), Some("b" | "t"))))
+                        }
+                        _ => false,
+                    };
+                    Some(if swap { (*b, *a) } else { (*a, *b) })
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let mut ordered: Vec<_> = groups.into_iter().collect();
+    ordered.sort_by_key(|(a, b)| {
+        let mut score = (0, 0, 0, usize::MAX);
+        for (index, axis) in axes.iter().enumerate() {
+            if value(*axis, "axId")
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|id| id == *a || id == *b)
+            {
+                score.0 += usize::from(value(*axis, "crosses") == Some("max"));
+                score.1 += usize::from(matches!(value(*axis, "axPos"), Some("t" | "r")));
+                score.2 += usize::from(
+                    kid(*axis, C, "delete").is_some()
+                        && !matches!(value(*axis, "delete"), Some("0" | "false")),
+                );
+                score.3 = score.3.min(index);
+            }
+        }
+        score
+    });
+    for want in &look.axes {
+        if want.title.is_none() && want.number_format.is_none() {
+            continue;
+        }
+        let id = match want.axis.trim() {
+            "category" => ordered.first().map(|p| p.0),
+            "value" => ordered.first().map(|p| p.1),
+            "secondary" => ordered.get(1).map(|p| p.1),
+            _ => None,
+        }
+        .ok_or_else(fail)?;
+        let axis = axes
+            .iter()
+            .find(|n| value(**n, "axId").and_then(|v| v.parse::<u32>().ok()) == Some(id))
+            .ok_or_else(fail)?;
+        if let Some(title) = &want.title {
+            let got = kid(*axis, C, "title")
+                .map(|t| {
+                    t.descendants()
+                        .filter(|n| n.has_tag_name((super::A, "p")))
+                        .map(|p| {
+                            p.descendants()
+                                .filter(|n| n.has_tag_name((super::A, "t")))
+                                .filter_map(|n| n.text())
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            if got != title.trim() {
+                return Err(fail());
+            }
+        }
+        if let Some(format) = &want.number_format {
+            let got = kid(*axis, C, "numFmt")
+                .filter(|n| !matches!(n.attribute("sourceLinked"), Some("1" | "true")))
+                .and_then(|n| n.attribute("formatCode"))
+                .unwrap_or_default();
+            if got != format.trim() {
+                return Err(fail());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 读回写入器交回的部件，逐项对照明确要求的样子。

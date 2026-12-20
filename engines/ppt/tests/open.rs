@@ -33,13 +33,11 @@ fn bad_inputs() {
     let open = |bytes: Vec<u8>| Document::open(bytes, &Open::default()).err().unwrap();
     assert_eq!(open(vec![]), Error::NotPptx);
     assert!(matches!(open(b"PK\x03\x04".to_vec()), Error::Damaged(_)));
-    for (name, error) in [
-        ("EncryptedPackage", Error::Locked),
-        ("PowerPoint Document", Error::OldFormat(OldFormat::Ppt)),
-    ] {
+    // 只有 OLE 签名和流名的残缺文件，不能当作真正的复合文档。
+    for name in ["EncryptedPackage", "PowerPoint Document"] {
         let mut bytes = vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
         bytes.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(open(bytes), error);
+        assert!(matches!(open(bytes), Error::Damaged(_)));
     }
     assert_eq!(
         open(zip(&[("Index/Document.iwa", "x")])),
@@ -409,4 +407,56 @@ fn invalid_slide_size() {
             Err(Error::Damaged(_))
         ));
     }
+}
+
+#[test]
+fn f2_ole_names_only_in_directory() {
+    // CFB：一个 FAT 扇区、一个目录扇区、一个正文扇区。
+    let mut bytes = vec![0u8; 4 * 512];
+    bytes[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    bytes[30..32].copy_from_slice(&9u16.to_le_bytes());
+    let put = |b: &mut [u8], at: usize, n: u32| b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    for (at, n) in [(44, 1), (48, 1), (68, 0xffff_fffe), (76, 0)] {
+        put(&mut bytes, at, n);
+    }
+    bytes[80..512].fill(0xff);
+    bytes[512..1024].fill(0xff);
+    for (i, n) in [0xffff_fffd, 0xffff_fffe, 0xffff_fffe]
+        .into_iter()
+        .enumerate()
+    {
+        put(&mut bytes, 512 + i * 4, n);
+    }
+    let entry = |b: &mut [u8], i: usize, name: &str, kind: u8| {
+        let e = &mut b[1024 + i * 128..1024 + (i + 1) * 128];
+        let units: Vec<_> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        e[..units.len()].copy_from_slice(&units);
+        e[64..66].copy_from_slice(&(units.len() as u16).to_le_bytes());
+        e[66] = kind;
+    };
+    entry(&mut bytes, 0, "Root Entry", 5);
+    entry(&mut bytes, 1, "PowerPoint Document", 2);
+    let needle: Vec<_> = "EncryptedPackage"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    bytes[1536..1536 + needle.len()].copy_from_slice(&needle);
+    assert_eq!(
+        Document::open(bytes.clone(), &Open::default()).unwrap_err(),
+        Error::OldFormat(OldFormat::Ppt)
+    );
+    entry(&mut bytes, 2, "EncryptedPackage", 1);
+    assert_eq!(
+        Document::open(bytes.clone(), &Open::default()).unwrap_err(),
+        Error::OldFormat(OldFormat::Ppt)
+    );
+    entry(&mut bytes, 2, "EncryptedPackage", 2);
+    assert_eq!(
+        Document::open(bytes, &Open::default()).unwrap_err(),
+        Error::Locked
+    );
 }

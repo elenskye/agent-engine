@@ -186,8 +186,15 @@ fn prefix(uri: &str) -> Option<&'static str> {
             })
         })
 }
-fn name(uri: Option<&str>, local: &str) -> String {
-    match uri {
+const MAX_NAMESPACE: usize = 1024;
+
+fn name(uri: Option<&str>, local: &str, budget: &mut usize) -> Result<String> {
+    if uri.is_some_and(|u| u.len() > MAX_NAMESPACE) {
+        return Err(Error::TooLarge);
+    }
+    let len = local.len() + uri.map_or(0, |u| prefix(u).map_or(u.len() + 2, |p| p.len() + 1));
+    *budget = budget.checked_sub(len).ok_or(Error::TooLarge)?;
+    Ok(match uri {
         None => local.into(),
         Some(u) => match prefix(u) {
             Some(p) => format!("{p}:{local}"),
@@ -195,7 +202,7 @@ fn name(uri: Option<&str>, local: &str) -> String {
                 format!("{{{u}}}{local}")
             }
         },
-    }
+    })
 }
 
 #[derive(Debug)]
@@ -248,12 +255,13 @@ fn convert<'a, 'input: 'a>(
     node: roxmltree::Node<'a, 'input>,
     alternate: bool,
     depth: usize,
+    budget: &mut usize,
 ) -> Result<Vec<El>> {
     if depth > 256 {
         return Err(Error::Damaged("XML 层次过深".into()));
     }
     let tag = node.tag_name();
-    let name = name(tag.namespace(), tag.name());
+    let name = name(tag.namespace(), tag.name(), budget)?;
     if name == "mc:AlternateContent" {
         let choice = node
             .children()
@@ -279,19 +287,37 @@ fn convert<'a, 'input: 'a>(
         let mut out = Vec::new();
         if let Some(branch) = choice {
             for child in branch.children().filter(|n| n.is_element()) {
-                out.extend(convert(child, true, depth + 1)?);
+                out.extend(convert(child, true, depth + 1, budget)?);
             }
         }
         return Ok(out);
     }
+    *budget = budget
+        .checked_sub(std::mem::size_of::<El>())
+        .ok_or(Error::TooLarge)?;
     let mut children = Vec::new();
     for child in node.children().filter(|n| n.is_element()) {
-        children.extend(convert(child, alternate, depth + 1)?);
+        children.extend(convert(child, alternate, depth + 1, budget)?);
     }
     let attrs = node
         .attributes()
-        .map(|a| (self::name(a.namespace(), a.name()), a.value().to_owned()))
-        .collect();
+        .map(|a| {
+            *budget = budget
+                .checked_sub(a.value().len() + std::mem::size_of::<(String, String)>())
+                .ok_or(Error::TooLarge)?;
+            Ok((
+                self::name(a.namespace(), a.name(), budget)?,
+                a.value().to_owned(),
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let text_len = node
+        .children()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .map(str::len)
+        .sum();
+    *budget = budget.checked_sub(text_len).ok_or(Error::TooLarge)?;
     Ok(vec![El {
         name,
         attrs,
@@ -336,6 +362,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
     }
 }
 pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
+    parse_budget(bytes, nodes_left, &mut (256 * 1024 * 1024))
+}
+pub(crate) fn parse_budget(bytes: &[u8], nodes_left: &mut usize, budget: &mut usize) -> Result<El> {
     let damaged = || Error::Damaged("XML 无法解析".into());
     let text = decode(bytes)?;
     let text = text.as_ref();
@@ -356,6 +385,11 @@ pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
                 }
                 for a in e.attributes() {
                     let a = a.map_err(|_| damaged())?;
+                    if (a.key.as_ref() == "xmlns" || a.key.as_ref().starts_with("xmlns:"))
+                        && a.value.len() > MAX_NAMESPACE
+                    {
+                        return Err(Error::TooLarge);
+                    }
                     if a.key.as_ref().len() > 1024 {
                         return Err(Error::TooLarge);
                     }
@@ -379,7 +413,28 @@ pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
         },
     )
     .map_err(|_| damaged())?;
-    convert(doc.root_element(), false, 0)?
+    convert(doc.root_element(), false, 0, budget)?
         .pop()
         .ok_or_else(damaged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f2_expanded_namespace_names_debit_budget() {
+        let xml = format!(
+            "<root xmlns:x='urn:{}'>{}</root>",
+            "x".repeat(512),
+            "<x:e x:a='one'/>".repeat(10)
+        );
+        let mut budget = 2048;
+        assert!(matches!(
+            parse_budget(xml.as_bytes(), &mut 100, &mut budget),
+            Err(Error::TooLarge)
+        ));
+        assert!(budget < 2048);
+        assert!(parse_budget(xml.as_bytes(), &mut 100, &mut 30000).is_ok());
+    }
 }

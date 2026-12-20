@@ -21,6 +21,7 @@ pub(super) fn run(
     let doc = load(limits, args, ctx)?;
     let found = doc.find(&query, &scope(args, ctx)?).map_err(tool_error)?;
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
+        (0, _) if !doc.deck().warnings.is_empty() => "已读出的内容没有找到。".to_string(),
         (0, _) => "没有找到。换个说法、少几个词，或去掉范围再试。".to_string(),
         (total, Some(Match::Words)) => format!("整句没有找到，按词找到 {total} 处："),
         (total, _) => format!("找到 {total} 处："),
@@ -49,6 +50,27 @@ pub(super) fn run(
         );
     }
     let mut data = serde_json::to_value(found).map_err(|_| ToolError::of("internal"))?;
+    let warnings = &doc.deck().warnings;
+    if !warnings.is_empty() {
+        text.push_str("\n文稿有读取警告，查找结果可能不完整。");
+        let listed: Vec<_> = warnings
+            .iter()
+            .take(30)
+            .map(|w| crate::find::clip(w, 200))
+            .collect();
+        for warning in &listed {
+            let _ = write!(text, "\n- {}", fence(warning));
+        }
+        if warnings.len() > listed.len() {
+            let _ = write!(
+                text,
+                "\n另有 {} 条读取警告。",
+                warnings.len() - listed.len()
+            );
+            data["warnings_total"] = serde_json::json!(warnings.len());
+        }
+        data["warnings"] = serde_json::json!(listed);
+    }
     converted_note(&doc, &mut data, &mut text);
     Ok(Output {
         text,

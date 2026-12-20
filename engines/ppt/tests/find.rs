@@ -164,3 +164,44 @@ fn fields_cells_and_extra_sources() {
             .any(|h| h.location.comment.as_ref() == Some(&comment.id) && h.location.id.is_some())
     );
 }
+
+#[test]
+fn f2_find_reports_unreadable_comments() {
+    use engine_core::{Cancel, call::LocalHost};
+    use serde_json::json;
+    let mut original = zip::ZipArchive::new(Cursor::new(samples::report())).unwrap();
+    let mut changed = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..original.len() {
+        let mut f = original.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).unwrap();
+        if name == "ppt/comments/modernComment_3_0.xml" {
+            bytes = b"<broken".to_vec();
+        }
+        changed
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        changed.write_all(&bytes).unwrap();
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("f2-unreadable-comments.pptx");
+    std::fs::write(&path, changed.finish().unwrap().into_inner()).unwrap();
+    let out = engine_ppt::tools::call(
+        "ppt_find",
+        &json!({"file":path,"query":"一个不存在的词","parts":["comments"]}),
+        &LocalHost { yes: false }.ctx(&Cancel::new()),
+    )
+    .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(out.data["total"], 0);
+    assert!(out.text.contains("查找结果可能不完整"));
+    assert!(
+        out.data["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("批注部件读不了"))
+    );
+}

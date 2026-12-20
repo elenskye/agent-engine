@@ -304,15 +304,16 @@ pub(super) fn compare(
             page: Some(j + 1),
             ..Place::default()
         };
-        let old_layout = (
-            x.get("layout")[0].as_u64().unwrap_or(0) as usize,
-            x.get("layout")[1].as_u64().unwrap_or(0) as usize,
-        );
-        let new_layout = (
-            y.get("layout")[0].as_u64().unwrap_or(0) as usize,
-            y.get("layout")[1].as_u64().unwrap_or(0) as usize,
-        );
-        let layout = layout_refs.get(&old_layout) == Some(&new_layout);
+        let layout_key = |n: &Node| {
+            Some((
+                n.get("layout")[0].as_u64()? as usize,
+                n.get("layout")[1].as_u64()? as usize,
+            ))
+        };
+        let old_layout = layout_key(x);
+        let new_layout = layout_key(y);
+        let layout = old_layout.and_then(|k| layout_refs.get(&k).copied()) == new_layout
+            && old_layout.is_some() == new_layout.is_some();
         if !layout {
             let name = |s: &Snapshot, (m, l): (usize, usize)| {
                 s.masters
@@ -323,7 +324,12 @@ pub(super) fn compare(
             };
             out.push(
                 "pages",
-                place.change("", "layout", name(a, old_layout), name(b, new_layout)),
+                place.change(
+                    "",
+                    "layout",
+                    old_layout.map_or(Value::Null, |k| name(a, k)),
+                    new_layout.map_or(Value::Null, |k| name(b, k)),
+                ),
             );
         }
         let refs = compare_elements(
@@ -331,7 +337,9 @@ pub(super) fn compare(
             &y.children,
             place,
             layout,
-            changed_layouts.contains(&old_layout) || !layout || defaults_changed,
+            old_layout.is_some_and(|key| changed_layouts.contains(&key))
+                || !layout
+                || defaults_changed,
             diagonal,
             &page_refs,
             out,
@@ -350,7 +358,7 @@ pub(super) fn compare(
                 continue;
             }
             if key == "background"
-                && (!layout || changed_layouts.contains(&old_layout))
+                && (!layout || old_layout.is_some_and(|key| changed_layouts.contains(&key)))
                 && x.local["background"] == y.local["background"]
                 && x.local["color_map"] == y.local["color_map"]
             {
@@ -361,7 +369,10 @@ pub(super) fn compare(
             remap(&mut old_value, "element", &refs);
             if key == "extra" {
                 extra_change(place, "pages", key, &old_value, y.get(key), out);
-            } else if matches!(key.as_str(), "hidden" | "background" | "relations") {
+            } else if matches!(
+                key.as_str(),
+                "hidden" | "background" | "relations" | "show_master_shapes"
+            ) {
                 place.emit(out, "pages", key, &old_value, y.get(key));
             } else {
                 place.emit(out, "uncovered", key, &old_value, y.get(key));
@@ -370,7 +381,7 @@ pub(super) fn compare(
         let before_notes = out.sections.get("notes").map_or(0, Vec::len);
         let mut old_notes = x.get("notes").clone();
         remap(&mut old_notes, "page", &page_refs);
-        text_changes(&old_notes, y.get("notes"), place, "notes", out);
+        text_changes(&old_notes, y.get("notes"), place, "notes", false, out);
         if out.sections.get("notes").map_or(0, Vec::len) == before_notes {
             place.emit(out, "uncovered", "notes", &old_notes, y.get("notes"));
         }
@@ -417,8 +428,8 @@ pub(super) fn compare(
                     .iter()
                     .enumerate()
                     .filter_map(|(i, p)| {
-                        let m = p.get("layout")[0].as_u64()? + 1;
-                        let l = p.get("layout")[1].as_u64()? + 1;
+                        let m = p.get("layout")[0].as_u64()?.checked_add(1)?;
+                        let l = p.get("layout")[1].as_u64()?.checked_add(1)?;
                         let master = format!("M{m}");
                         let layout = format!("M{m}/L{l}");
                         (layer == master || layer == layout).then_some(i + 1)
@@ -532,7 +543,13 @@ fn master_fields(
             extra_change(place, "masters", key, &old_value, new.get(key), out);
         } else if matches!(
             key.as_str(),
-            "name" | "kind" | "background" | "styles" | "relations" | "theme"
+            "name"
+                | "kind"
+                | "background"
+                | "styles"
+                | "relations"
+                | "theme"
+                | "show_master_shapes"
         ) {
             place.emit(out, "masters", key, &old_value, new.get(key));
         } else {
@@ -776,7 +793,7 @@ fn compare_elements(
     out: &mut Readback,
     cancel: &Cancel,
 ) -> Result<BTreeMap<usize, usize>> {
-    let (a, b) = (flattened(a), flattened(b));
+    let (mut a, b) = (flattened(a), flattened(b));
     let mut p = pair::pair(&a, &b, false, layout, diagonal, cancel)?;
     let refs: BTreeMap<_, _> = p
         .matched
@@ -849,6 +866,15 @@ fn compare_elements(
         change.details = json!({"direction":direction});
         out.push("objects", change);
     }
+    // 配对以后统一换算，逐格比较、局部声明和兜底比较都用同一份页引用。
+    for &(i, _) in &p.matched {
+        cancel.check()?;
+        let node = &mut a[i];
+        remap(&mut node.local, "page", page_refs);
+        for v in node.fields.values_mut() {
+            remap(v, "page", page_refs);
+        }
+    }
     for &(i, j) in &p.matched {
         cancel.check()?;
         let (x, y) = (&a[i], &b[j]);
@@ -886,6 +912,14 @@ fn compare_elements(
             );
         }
         let inherited = upstream && x.local == y.local;
+        let same_slot = x.get("slot")["kind"] == y.get("slot")["kind"]
+            && x.get("slot")["idx"] == y.get("slot")["idx"];
+        let derived = |prop: &str| {
+            upstream
+                && same_slot
+                && super::uniform::declaration(x, prop, None)
+                    == super::uniform::declaration(y, prop, None)
+        };
         let table_begin = out.sections.values().map(Vec::len).sum::<usize>();
         if x.get("kind") == "table"
             && !inherited
@@ -893,7 +927,7 @@ fn compare_elements(
                 .iter()
                 .any(|k| x.get(k) != y.get(k))
         {
-            compare_rows(place, out);
+            compare_rows(place, out, cancel)?;
         }
         let table_reported = out.sections.values().map(Vec::len).sum::<usize>() > table_begin;
         let mut unexplained = Vec::new();
@@ -913,7 +947,6 @@ fn compare_elements(
             .collect::<BTreeSet<_>>()
         {
             let mut old_value = x.get(key).clone();
-            remap(&mut old_value, "page", page_refs);
             remap(&mut old_value, "element", &refs);
             let (v, w) = (&old_value, y.get(key));
             if v == w {
@@ -925,18 +958,20 @@ fn compare_elements(
                     if inherited {
                         continue;
                     }
-                    if !inherited {
-                        let before = out.sections.get("text").map_or(0, Vec::len);
-                        text_changes(v, w, place, "text", out);
-                        if x.get("text")["format"]["autofit"] == "grow"
-                            && x.get("frame")["height"] != y.get("frame")["height"]
-                            && let Some(c) =
-                                out.sections.get_mut("text").and_then(|v| v.get_mut(before))
-                        {
-                            c.label.push_str("（同时改变了高度）");
-                            c.before = json!({"text":c.before,"height":x.get("frame")["height"]});
-                            c.after = json!({"text":c.after,"height":y.get("frame")["height"]});
-                        }
+                    let before = out.sections.get("text").map_or(0, Vec::len);
+                    let derived_text =
+                        text_changes(v, w, place, "text", upstream && same_slot, out);
+                    if x.get("text")["format"]["autofit"] == "grow"
+                        && x.get("frame")["height"] != y.get("frame")["height"]
+                        && let Some(c) =
+                            out.sections.get_mut("text").and_then(|v| v.get_mut(before))
+                    {
+                        c.label.push_str("（同时改变了高度）");
+                        c.before = json!({"text":c.before,"height":x.get("frame")["height"]});
+                        c.after = json!({"text":c.after,"height":y.get("frame")["height"]});
+                    }
+                    if derived_text {
+                        continue;
                     }
                 }
                 "rows" | "columns" | "table_borders" | "column_extra"
@@ -970,6 +1005,7 @@ fn compare_elements(
                 ),
                 "frame" | "own_frame" => {
                     if inherited
+                        || derived("frame") && x.get("own_frame") == y.get("own_frame")
                         || group_moved
                         || key == "own_frame"
                             && (x.get("frame") != y.get("frame")
@@ -1027,7 +1063,10 @@ fn compare_elements(
                     out.push("objects", c);
                 }
                 "fill" | "slot" => {
-                    if inherited {
+                    if inherited
+                        || key == "fill" && derived("fill")
+                        || key == "slot" && upstream && same_slot
+                    {
                         continue;
                     }
                     place.emit(out, "format", key, v, w);

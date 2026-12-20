@@ -71,35 +71,82 @@ fn follows_text(
     let Some(old_range) = range(a) else {
         return false;
     };
-    if a["cell"] != b["cell"] || a["element"] != b["element"] {
+    if a["element"] != b["element"] {
         return false;
     }
     let Some((old, new)) = a["element"].as_u64().and_then(|i| texts.get(&(i as usize))) else {
         return false;
     };
     let cell = a["cell"].as_str().unwrap_or("");
-    let (Some(old), Some(new)) = (old.anchor_text.get(cell), new.anchor_text.get(cell)) else {
-        return false;
-    };
-    if old == new {
+    // 只有带行列身份的格子才能形成表格锚点。按两边唯一的身份换算地址。
+    let mut address = String::new();
+    if !cell.is_empty() {
+        let Some(at) = cell.find(|c: char| c.is_ascii_digit()) else {
+            return false;
+        };
+        let col = cell[..at]
+            .bytes()
+            .fold(0, |v, b| v * 26 + usize::from(b - b'A') + 1);
+        let Ok(row) = cell[at..].parse::<usize>() else {
+            return false;
+        };
+        let (rows, _) = super::text::identities(&old.row_ids, &new.row_ids);
+        let (cols, _) = super::text::identities(&old.column_ids, &new.column_ids);
+        let (Some(Some(r)), Some(Some(c))) = (rows.get(row - 1), cols.get(col - 1)) else {
+            return false;
+        };
+        address = crate::read::render::cell_address(r + 1, *c);
+    }
+    if !b["start"].is_null() && b["cell"].as_str().unwrap_or("") != address {
         return false;
     }
+    let (Some(old), Some(new)) = (old.anchor_text.get(cell), new.anchor_text.get(&address)) else {
+        return false;
+    };
+    if old == new || old_range.0 == old_range.1 {
+        return cell != address && range(b) == Some(old_range) && a["quote"] == b["quote"];
+    }
+    // 展示用的字差会合并相邻的替换；锚点要保留中间每个对齐的字，再换回 UTF-16。
     let old: Vec<_> = String::from_utf16_lossy(old).chars().collect();
     let new: Vec<_> = String::from_utf16_lossy(new).chars().collect();
-    let units = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
-    let edits: Vec<_> = crate::edit::retext::diff(&old, &new)
-        .into_iter()
-        .map(|(x, y)| {
-            let (from, to) = (units(&old[..x.start]), units(&new[..y.start]));
-            (from..from + units(&old[x]), to..to + units(&new[y]))
-        })
-        .collect();
-    // 选中的字没了，挂到整个框。
-    let Some(new_range) = range(b) else {
-        return b["start"].is_null()
-            && edits
-                .iter()
-                .any(|(x, _)| x.start < old_range.1 && old_range.0 < x.end);
+    let mut edits = Vec::new();
+    let (mut x, mut y) = (0, 0);
+    let (mut start, mut end) = (None, None);
+    let mut previous = (0, 0);
+    for (i, j) in super::pair::align(old.len(), new.len(), |i, j| old[i] == new[j]) {
+        let a = i.map(|i| old[i]);
+        let b = j.map(|j| new[j]);
+        let next = (
+            x + a.map_or(0, char::len_utf16),
+            y + b.map_or(0, char::len_utf16),
+        );
+        if a == b {
+            if previous != (x, y) {
+                edits.push((previous.0..x, previous.1..y));
+            }
+            if x == old_range.0 {
+                start = Some(y);
+            }
+            if next.0 == old_range.1 {
+                end = Some(next.1);
+            }
+            previous = next;
+        }
+        (x, y) = next;
+    }
+    if previous != (x, y) {
+        edits.push((previous.0..x, previous.1..y));
+    }
+    // 选中的字被改了，挂到整个框或同一格。
+    let edited_selection = || {
+        edits
+            .iter()
+            .any(|(x, _)| x.start < old_range.1 && old_range.0 < x.end)
+    };
+    let new_range = match range(b) {
+        Some((0, 0)) if !cell.is_empty() => return edited_selection(),
+        Some(range) => range,
+        None => return b["start"].is_null() && edited_selection(),
     };
     let fits = |at: usize, got: usize| {
         let mut moved = at as i64;
@@ -112,7 +159,8 @@ fn follows_text(
         }
         moved == got as i64
     };
-    fits(old_range.0, new_range.0) && fits(old_range.1, new_range.1)
+    start.map_or_else(|| fits(old_range.0, new_range.0), |at| at == new_range.0)
+        && end.map_or_else(|| fits(old_range.1, new_range.1), |at| at == new_range.1)
 }
 pub(super) fn compare(
     a: &Value,
@@ -250,5 +298,174 @@ mod tests {
                 "{old} → {new} {to}"
             );
         }
+    }
+
+    #[test]
+    fn f1_repeated_anchor() {
+        let mut old = Node::new("1".into(), "框".into());
+        let mut new = old.clone();
+        old.anchor_text
+            .insert(String::new(), "春甲夏甲秋".encode_utf16().collect());
+        new.anchor_text
+            .insert(String::new(), "东甲南甲西".encode_utf16().collect());
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        let at = |i| json!({"element":0,"start":i,"len":1});
+        assert!(!follows_text(&at(1), &at(3), &texts));
+        assert!(follows_text(&at(1), &at(1), &texts));
+        assert!(!follows_text(&at(1), &json!({"element":0}), &texts));
+    }
+
+    #[test]
+    fn f1_cell_anchor() {
+        let mut old = Node::new("1".into(), "表格".into());
+        old.row_ids = vec![Some("1".into()), Some("2".into())];
+        old.column_ids = old.row_ids.clone();
+        old.anchor_text
+            .insert("B2".into(), "甲乙".encode_utf16().collect());
+        let mut new = old.clone();
+        new.row_ids.insert(1, Some("3".into()));
+        new.column_ids.insert(0, Some("3".into()));
+        new.anchor_text.clear();
+        new.anchor_text
+            .insert("C3".into(), "甲乙".encode_utf16().collect());
+        let at = |cell: &str, len| json!({"element":0,"cell":cell,"start":0,"len":len});
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(follows_text(&at("B2", 0), &at("C3", 0), &texts));
+        assert!(follows_text(&at("B2", 1), &at("C3", 1), &texts));
+        assert!(!follows_text(&at("B2", 1), &at("B3", 1), &texts));
+        let whole = json!({"element":0});
+        assert!(!follows_text(&at("B2", 1), &whole, &texts));
+        new.anchor_text
+            .insert("C3".into(), "丙乙".encode_utf16().collect());
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(follows_text(&at("B2", 1), &whole, &texts));
+    }
+    fn f9_cells(insert_row: bool, insert_col: bool) -> (Node, Node, String) {
+        let mut old = Node::new("1".into(), "表格".into());
+        old.row_ids = vec![Some("r1".into()), Some("r2".into())];
+        old.column_ids = vec![Some("c1".into()), Some("c2".into())];
+        old.anchor_text
+            .insert("B2".into(), "前甲乙后".encode_utf16().collect());
+        old.anchor_text
+            .insert("A1".into(), "前甲乙后".encode_utf16().collect());
+        let mut new = old.clone();
+        if insert_row {
+            new.row_ids.insert(0, Some("r0".into()));
+        }
+        if insert_col {
+            new.column_ids.insert(0, Some("c0".into()));
+        }
+        let addr = crate::read::render::cell_address(
+            2 + usize::from(insert_row),
+            1 + usize::from(insert_col),
+        );
+        new.anchor_text.clear();
+        new.anchor_text
+            .insert(addr.clone(), "前丙丁后".encode_utf16().collect());
+        new.anchor_text
+            .insert("A1".into(), "前丙丁后".encode_utf16().collect());
+        (old, new, addr)
+    }
+
+    fn f9_anchor(cell: &str, whole: bool) -> Value {
+        if whole {
+            json!({"element":0,"cell":cell,"start":0,"len":0,"quote":""})
+        } else {
+            json!({"element":0,"cell":cell,"start":1,"len":2,"quote":"甲乙"})
+        }
+    }
+
+    #[test]
+    fn f9_edited_cell_selection_becomes_whole_cell() {
+        let (old, new, addr) = f9_cells(false, false);
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(follows_text(
+            &f9_anchor("B2", false),
+            &f9_anchor(&addr, true),
+            &texts
+        ));
+    }
+
+    #[test]
+    fn f9_edited_cell_selection_follows_insertions() {
+        for (row, col) in [(true, false), (false, true), (true, true)] {
+            let (old, new, addr) = f9_cells(row, col);
+            let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+            assert!(
+                follows_text(&f9_anchor("B2", false), &f9_anchor(&addr, true), &texts),
+                "{addr}"
+            );
+        }
+    }
+
+    #[test]
+    fn f9_edited_cell_selection_does_not_follow_other_cell() {
+        let (old, new, _) = f9_cells(true, true);
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(!follows_text(
+            &f9_anchor("B2", false),
+            &f9_anchor("A1", true),
+            &texts
+        ));
+        let (old, mut new, addr) = f9_cells(false, false);
+        new.anchor_text
+            .insert(addr.clone(), "前甲乙末".encode_utf16().collect());
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(!follows_text(
+            &f9_anchor("B2", false),
+            &f9_anchor(&addr, true),
+            &texts
+        ));
+    }
+
+    #[test]
+    fn f9_whole_cell_anchor_follows_same_cell() {
+        let (old, new, addr) = f9_cells(true, true);
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(follows_text(
+            &f9_anchor("B2", true),
+            &f9_anchor(&addr, true),
+            &texts
+        ));
+        let (old, new, _) = f9_cells(false, false);
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        let anchor = f9_anchor("B2", true);
+        let comments = json!([{"anchor": anchor, "author": "作者", "time":"1", "text":"意见"}]);
+        let mut out = Readback {
+            same_content: false,
+            fingerprints: super::super::Fingerprints {
+                original: String::new(),
+                file: String::new(),
+                original_sha256: String::new(),
+                file_sha256: String::new(),
+            },
+            counts: Default::default(),
+            sections: Default::default(),
+            incomplete: vec![],
+            uncovered: false,
+            warnings: vec![],
+            next: Default::default(),
+        };
+        compare(
+            &comments,
+            &comments,
+            Place::default(),
+            &[],
+            &texts,
+            &mut out,
+        );
+        assert!(out.sections.is_empty());
+        assert!(!follows_text(&anchor, &f9_anchor("A1", true), &texts));
+    }
+
+    #[test]
+    fn f9_whole_cell_anchor_does_not_follow_other_cell() {
+        let (old, new, _) = f9_cells(true, true);
+        let texts = std::collections::BTreeMap::from([(0, (&old, &new))]);
+        assert!(!follows_text(
+            &f9_anchor("B2", true),
+            &f9_anchor("A1", true),
+            &texts
+        ));
     }
 }

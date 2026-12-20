@@ -333,7 +333,16 @@ fn has_hole(lists: &[(&El, Layer)], style: &TextStyles<'_>) -> bool {
             .iter()
             .any(|(_, l)| matches!(l, Layer::MasterText | Layer::Presentation))
 }
+#[cfg(test)]
 pub(crate) fn body(body: &El, style: &TextStyles<'_>, ctx: &TextContext<'_>) -> Result<TextBody> {
+    body_cancel(body, style, ctx, None)
+}
+pub(crate) fn body_cancel(
+    body: &El,
+    style: &TextStyles<'_>,
+    ctx: &TextContext<'_>,
+    cancel: Option<&engine_core::Cancel>,
+) -> Result<TextBody> {
     ctx.reserve(size_of::<TextBody>())?;
     let mut bodies = Vec::new();
     if let Some(n) = body.child("a:bodyPr") {
@@ -345,6 +354,9 @@ pub(crate) fn body(body: &El, style: &TextStyles<'_>, ctx: &TextContext<'_>) -> 
     let paras = body
         .kids("a:p")
         .map(|p| -> Result<Para> {
+            if let Some(c) = cancel {
+                c.check()?;
+            }
             ctx.reserve(size_of::<Para>())?;
             let direct = p.child("a:pPr");
             let level = direct.and_then(|e| e.val::<u8>("lvl")).unwrap_or(0).min(8);
@@ -357,6 +369,9 @@ pub(crate) fn body(body: &El, style: &TextStyles<'_>, ctx: &TextContext<'_>) -> 
             let eval = |r| eval_props(&chars, r, style, ctx, hole);
             let mut spans: Vec<Span> = Vec::new();
             for r in &p.children {
+                if let Some(c) = cancel {
+                    c.check()?;
+                }
                 let (what, value) = match r.name.as_str() {
                     "a:r" => (
                         SpanKind::Text,
@@ -470,4 +485,35 @@ pub(crate) fn body(body: &El, style: &TextStyles<'_>, ctx: &TextContext<'_>) -> 
     };
     ctx.reserve(result.anchor.value.len() + result.vertical.value.len())?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod f2_tests {
+    use super::*;
+    #[test]
+    fn f2_text_body_checks_cancel_in_paragraph() {
+        let body = crate::xml::parse(br#"<a:txBody xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>text</a:t></a:r></a:p></a:txBody>"#, &mut 100).unwrap();
+        let theme = color::theme(None, String::new());
+        let budget = Cell::new(10_000);
+        let ctx = TextContext {
+            theme: &theme,
+            map: &ColorMap::new(),
+            rels: &[],
+            pages: &[],
+            budget: &budget,
+        };
+        let style = TextStyles {
+            bodies: vec![],
+            lists: vec![],
+            font_ref: None,
+            table: vec![],
+            table_default: None,
+        };
+        let cancel = engine_core::Cancel::new();
+        cancel.cancel();
+        assert!(matches!(
+            body_cancel(&body, &style, &ctx, Some(&cancel)),
+            Err(Error::Cancelled)
+        ));
+    }
 }

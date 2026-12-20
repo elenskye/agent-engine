@@ -141,6 +141,22 @@ fn safe_copy_removes_hidden_macros_and_remote_links() {
 }
 
 #[test]
+fn oversized_conversion_is_too_large() {
+    let source = key(&[]);
+    let fake = Fake {
+        pptx: Some(vec![0; 4096]),
+        ..Default::default()
+    };
+    let mut options = Open::default();
+    options.limits.file = 2048;
+    assert!(source.len() < 2048);
+    assert!(matches!(
+        office::open(Source::Bytes(&source), &options, &fake, &Cancel::new()),
+        Err(Error::TooLarge)
+    ));
+}
+
+#[test]
 fn legacy_cache_fingerprint_and_locked() {
     let dir = std::env::temp_dir().join(format!("engine-ppt-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

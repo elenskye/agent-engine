@@ -1,4 +1,4 @@
-//! CoreText 的字体度量：按名字找系统字体、从文件建字体（不注册到系统）、取字宽。
+//! CoreText 的字体度量：按名字找系统字体、从文件建字体（不注册到系统）、取字宽和行高。
 //!
 //! 声明照 CoreFoundation、CoreText 的头文件手写，只有用到的几个。
 use std::{ffi::c_void, os::unix::ffi::OsStrExt, path::Path, ptr};
@@ -74,6 +74,10 @@ unsafe extern "C" {
         mask: u32,
     ) -> Ref;
     fn CTFontGetSymbolicTraits(font: Ref) -> u32;
+    fn CTFontCopyFamilyName(font: Ref) -> Ref;
+    fn CTFontGetAscent(font: Ref) -> f64;
+    fn CTFontGetDescent(font: Ref) -> f64;
+    fn CTFontGetLeading(font: Ref) -> f64;
     fn CTFontCopyTable(font: Ref, tag: u32, options: u32) -> Ref;
     fn CTFontGetGlyphsForCharacters(
         font: Ref,
@@ -111,8 +115,8 @@ impl Drop for Owned {
 }
 
 /// 一个字体（某一种粗细、斜体）。
-pub(crate) struct Face(Owned);
-// SAFETY: 里面只有 CTFont，不可变；Apple 的文档写明字体对象可以在几个线程里同时用，CFRelease 也是线程安全的。
+pub(crate) struct Face(Owned, String);
+// SAFETY: 族名是 Rust 字符串，CTFont 不可变；Apple 的文档写明字体对象可以在几个线程里同时用，CFRelease 也是线程安全的。
 unsafe impl Send for Face {}
 // SAFETY: 同上。
 unsafe impl Sync for Face {}
@@ -149,10 +153,35 @@ pub(crate) fn families() -> Vec<String> {
 }
 
 impl Face {
+    fn new(font: Owned) -> Self {
+        // SAFETY: 字体活着；Copy 返回归我们的 CFString，拷出 UTF-16 后释放。
+        let family = unsafe {
+            Owned::new(CTFontCopyFamilyName(font.0)).map(|name| {
+                let length = CFStringGetLength(name.0);
+                let mut units = vec![0; length as usize];
+                CFStringGetCharacters(
+                    name.0,
+                    Range {
+                        location: 0,
+                        length,
+                    },
+                    units.as_mut_ptr(),
+                );
+                String::from_utf16_lossy(&units)
+            })
+        }
+        .unwrap_or_default();
+        Self(font, family)
+    }
+
+    pub fn family(&self) -> &str {
+        &self.1
+    }
+
     fn create(descriptor: Ref) -> Option<Self> {
         // SAFETY: 调用处给的都是活着的 CTFontDescriptor；matrix 允许是空。
         Owned::new(unsafe { CTFontCreateWithFontDescriptor(descriptor, SIZE, ptr::null()) })
-            .map(Self)
+            .map(Self::new)
     }
 
     /// 系统里装了的字体，按族名、全名、PostScript 名找；没有就是 `None`，不给替身。
@@ -199,7 +228,7 @@ impl Face {
         let variant = Owned::new(unsafe {
             CTFontCreateCopyWithSymbolicTraits(face.0.0, SIZE, ptr::null(), traits, traits)
         });
-        Some(variant.map_or(face, Self))
+        Some(variant.map_or(face, Self::new))
     }
 
     /// 一个字体文件里的全部字体。
@@ -251,6 +280,15 @@ impl Face {
                 return vec![];
             }
             std::slice::from_raw_parts(start, len as usize).to_vec()
+        }
+    }
+
+    /// 字体的自然行高，以字号为 1。
+    pub fn line_height(&self) -> f64 {
+        // SAFETY: self 持有活着的 CTFont，三个函数只读其度量。
+        unsafe {
+            (CTFontGetAscent(self.0.0) + CTFontGetDescent(self.0.0) + CTFontGetLeading(self.0.0))
+                / SIZE
         }
     }
 

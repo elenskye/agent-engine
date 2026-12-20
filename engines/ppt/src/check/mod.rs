@@ -67,11 +67,22 @@ pub fn check(deck: &Deck, pages: Option<&[usize]>, cancel: &Cancel) -> Result<Ve
         }
         let at = page.layout;
         let master = deck.masters.get(at.master);
-        let artwork = drawn.entry((at.master, at.layout)).or_insert_with(|| {
-            let layout = deck.layout(at).map(|l| scene::artwork(&l.elements));
-            let master = master.map(|m| scene::artwork(&m.elements));
-            Rc::new([layout.unwrap_or_default(), master.unwrap_or_default()])
-        });
+        let artwork = drawn
+            .entry((at.master, at.layout, page.show_master_shapes))
+            .or_insert_with(|| {
+                let layout = deck.layout(at).filter(|_| page.show_master_shapes);
+                let master = master.filter(|_| {
+                    page.show_master_shapes && layout.is_none_or(|l| l.show_master_shapes)
+                });
+                Rc::new([
+                    layout
+                        .map(|l| scene::artwork(&l.elements))
+                        .unwrap_or_default(),
+                    master
+                        .map(|m| scene::artwork(&m.elements))
+                        .unwrap_or_default(),
+                ])
+            });
         let paper = Paper {
             width: deck.size.width as f64 / measure::POINT,
             height: deck.size.height as f64 / measure::POINT,
@@ -178,6 +189,13 @@ fn one_page<'a>(
     for (i, item) in items.iter().enumerate() {
         cancel.check()?;
         let e = item.element;
+        if item.text.is_some() && item.text_frame().1 {
+            list.push(
+                Some(e),
+                FindingKind::CannotTell,
+                "这个形状的写字区按矩形估算，实际能放多少字请看页图。".into(),
+            );
+        }
         if let Some(detail) = overflow(item, paper) {
             list.push(Some(e), FindingKind::Overflow, detail);
         }
@@ -265,7 +283,8 @@ fn overflow(item: &Item<'_>, paper: &Paper<'_>) -> Option<String> {
         return table_overflow(table, item, paper);
     }
     let (body, flow) = (item.element.text.as_ref()?, item.flow.as_ref()?);
-    let frame = &item.frame;
+    let (frame, _) = item.text_frame();
+    let frame = &frame;
     if body.autofit.value == AutoFit::Grow || frame.width() <= 0.0 || frame.height() <= 0.0 {
         return None;
     }

@@ -7,6 +7,7 @@ use engine_ppt::{
     model::*,
     samples,
 };
+use serde_json::json;
 
 fn at<T>(value: T) -> Sourced<T> {
     Sourced {
@@ -98,6 +99,7 @@ fn element(id: u32, kind: Kind, rect: [i64; 4]) -> Element {
         frame: frame(rect),
         own_frame: None,
         kind,
+        geometry_adjustments: Default::default(),
         fill: None,
         text: None,
         link: None,
@@ -643,4 +645,220 @@ fn vertical_merge_grows_last_row() {
     t.rows[1].cells[0].covered = true;
     let found = one(vec![e], FindingKind::Overflow);
     assert!(found.detail.contains("第 2 行"), "{}", found.detail);
+}
+
+#[test]
+fn preset_shape_text_rectangle() {
+    clean(vec![text(2, &zh(40), 20, [50, 50, 200, 100])]);
+    for geometry in [
+        "ellipse",
+        "triangle",
+        "diamond",
+        "rightArrow",
+        "leftArrow",
+        "hexagon",
+        "parallelogram",
+    ] {
+        let mut e = shape(2, geometry, "FFFFFF", [50, 50, 200, 100]);
+        e.text = Some(body(&zh(40), 20));
+        let found = all(&deck(vec![vec![e.clone()]]));
+        assert!(
+            found.iter().any(|f| f.kind == FindingKind::Overflow),
+            "{geometry}: {found:?}"
+        );
+        e.text = Some(body("字", 20));
+        clean(vec![e]);
+    }
+    let mut e = shape(2, "roundRect", "FFFFFF", [50, 50, 200, 100]);
+    e.text = Some(body(&zh(40), 20));
+    let found = all(&deck(vec![vec![e]]));
+    assert!(
+        found.iter().any(|f| f.kind == FindingKind::Overflow),
+        "{found:?}"
+    );
+    let mut e = shape(2, "ellipse", "FFFFFF", [50, 50, 200, 100]);
+    let mut b = body(&zh(9), 20);
+    b.wrap = at(false);
+    e.text = Some(b);
+    let found = one(vec![e], FindingKind::Overflow);
+    assert!(found.detail.contains("不折行"));
+    let mut e = shape(2, "star5", "FFFFFF", [50, 50, 200, 100]);
+    e.text = Some(body("字", 20));
+    let found = all(&deck(vec![vec![e]]));
+    assert!(
+        found
+            .iter()
+            .any(|f| f.kind == FindingKind::CannotTell && f.detail.contains("矩形")),
+        "{found:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn natural_font_line_height() {
+    // Avenir Next 实际字体的自然行高约为字号的 1.366 倍。
+    // 手札体在未下载它的 macOS 上会替换成别的字体，不能用替身验证手札体。
+    let mut e = text(2, "abcd\nefgh\nijkl\nmnop", 20, [50, 50, 200, 96]);
+    for para in &mut e.text.as_mut().unwrap().paras {
+        para.spans[0].props.latin.value.name = "Avenir Next".into();
+    }
+    let found = all(&deck(vec![vec![e]]));
+    assert!(
+        found.iter().any(|f| f.kind == FindingKind::Overflow),
+        "{found:?}"
+    );
+}
+
+fn run(
+    bytes: &[u8],
+    edits: serde_json::Value,
+) -> Result<engine_ppt::edit::Edited, engine_ppt::edit::Refused> {
+    let spec = serde_json::from_value(json!({"edits": edits})).unwrap();
+    engine_ppt::edit::change(
+        bytes,
+        &spec,
+        &|_| Err("没有图".into()),
+        engine_ppt::Limits::default(),
+        &Cancel::new(),
+    )
+}
+fn report() -> Vec<u8> {
+    samples::report()
+}
+fn read(bytes: Vec<u8>) -> Document {
+    Document::open(bytes, &Open::default()).unwrap()
+}
+fn rewrite(bytes: &[u8], path: &str, change: impl FnOnce(String) -> String) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut change = Some(change);
+    for i in 0..input.len() {
+        let mut entry = input.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name == path {
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml).unwrap();
+            output
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            output
+                .write_all(change.take().unwrap()(xml).as_bytes())
+                .unwrap();
+        } else {
+            output.raw_copy_file(entry).unwrap();
+        }
+    }
+    assert!(change.is_none());
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn hidden_master_artwork_does_not_affect_check() {
+    let made = run(&report(), json!([{"action":"add","page":4,"object":{"name":"体检文字","text":"黑字","box":[10,10,20,10],"color":"#000000"}}])).unwrap();
+    let bytes = rewrite(&made.bytes, "ppt/slideMasters/slideMaster1.xml", |s| {
+        s.replace("</p:spTree>", r#"<p:sp><p:nvSpPr><p:cNvPr id="99" name="黑底"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="30000000" cy="30000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:spPr></p:sp></p:spTree>"#)
+    });
+    let check = |bytes| {
+        let doc = read(bytes);
+        assert_eq!(
+            doc.deck().page_layout(&doc.deck().pages[3]).unwrap().part,
+            "ppt/slideLayouts/slideLayout3.xml"
+        );
+        engine_ppt::check::check(doc.deck(), Some(&[4]), &Cancel::new())
+            .unwrap()
+            .iter()
+            .any(|f| f.name == "体检文字" && f.kind == engine_ppt::check::FindingKind::LowContrast)
+    };
+    assert!(check(bytes.clone()));
+    let wrong = [
+        ("ppt/slides/slide4.xml", "<p:sld "),
+        ("ppt/slideLayouts/slideLayout3.xml", "<p:sldLayout "),
+    ]
+    .map(|(part, tag)| {
+        let hidden = rewrite(&bytes, part, |s| {
+            s.replacen(tag, &format!("{tag}showMasterSp=\"0\" "), 1)
+        });
+        check(hidden)
+    });
+    assert_eq!(wrong, [false, false]);
+}
+
+#[test]
+fn round_rect_adjustment_affects_text_rectangle() {
+    let source = run(&report(), json!([{"action":"add","page":4,"object":{"name":"圆角写字框","shape":"round_rect","text":"一二三四五六七八九十","box":[10,35,22,5],"font_size":20}}])).unwrap().bytes;
+    let changed = rewrite(&source, "ppt/slides/slide4.xml", |s| {
+        s.replace(r#"<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>"#, r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>"#)
+    });
+    let invalid = rewrite(&source, "ppt/slides/slide4.xml", |s| {
+        s.replace(r#"<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>"#, r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="*/ 2 3 4"/></a:avLst></a:prstGeom>"#)
+    });
+    let a = read(source);
+    let b = read(changed);
+    let invalid = read(invalid);
+    let read_adjustments = |doc: &Document| {
+        serde_json::to_value(
+            doc.deck().pages[3]
+                .walk()
+                .find(|e| e.name == "圆角写字框")
+                .unwrap(),
+        )
+        .unwrap()["geometry_adjustments"]
+            .clone()
+    };
+    assert_eq!(read_adjustments(&a), serde_json::Value::Null);
+    assert_eq!(
+        read_adjustments(&b),
+        json!({"adj": 50000}),
+        "形状的调整值没有进入体检模型"
+    );
+    assert_eq!(read_adjustments(&invalid), serde_json::Value::Null);
+    let options = engine_ppt::read::ReadOptions {
+        scope: engine_ppt::read::Scope {
+            pages: Some("4".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let a_read = a.read(&options).unwrap();
+    let b_read = b.read(&options).unwrap();
+    assert_eq!(a_read.text, b_read.text);
+    assert_eq!(
+        serde_json::to_value(a_read.pages).unwrap(),
+        serde_json::to_value(b_read.pages).unwrap()
+    );
+    let change = engine_ppt::readback::run(&a, &b, &Cancel::new()).unwrap();
+    assert!(!change.same_content);
+    assert!(!change.uncovered);
+    assert_eq!(change.sections["objects"].len(), 1, "{:?}", change.counts);
+    assert_eq!(all(a.deck()), all(invalid.deck()));
+}
+
+#[test]
+fn page_and_layout_background_visibility() {
+    let items = vec![
+        text(2, "母版", 20, [50, 50, 100, 40]),
+        text(3, "版式", 20, [350, 50, 100, 40]),
+    ];
+    let mut deck = deck(vec![items.clone(), items.clone(), items]);
+    let at = deck.pages[0].layout;
+    deck.masters[at.master]
+        .elements
+        .push(shape(90, "rect", "000000", [0, 0, 250, 200]));
+    deck.masters[at.master].layouts[at.layout]
+        .elements
+        .push(shape(91, "rect", "000000", [300, 0, 250, 200]));
+    deck.pages[0].show_master_shapes = false;
+    deck.pages[1].show_master_shapes = true;
+    deck.pages[2].show_master_shapes = false;
+    let contrast = |deck: &Deck| {
+        all(deck)
+            .into_iter()
+            .filter(|f| f.kind == FindingKind::LowContrast)
+            .map(|f| (f.page, f.id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(contrast(&deck), [(2, "2".into()), (2, "3".into())]);
+    deck.masters[at.master].layouts[at.layout].show_master_shapes = false;
+    assert_eq!(contrast(&deck), [(2, "3".into())]);
 }

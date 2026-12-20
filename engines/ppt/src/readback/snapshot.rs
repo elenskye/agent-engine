@@ -278,12 +278,16 @@ fn element(
                             .paras
                             .iter()
                             .flat_map(|p| {
-                                p.spans.iter().map(|s| s.props.size.value).chain(
-                                    p.spans
-                                        .iter()
-                                        .all(|s| s.text.is_empty() && s.what == SpanKind::Text)
-                                        .then_some(p.end_size.value),
-                                )
+                                p.spans
+                                    .iter()
+                                    .filter(|s| !s.text.is_empty() || s.what != SpanKind::Text)
+                                    .map(|s| s.props.size.value)
+                                    .chain(
+                                        p.spans
+                                            .iter()
+                                            .all(|s| s.text.is_empty() && s.what == SpanKind::Text)
+                                            .then_some(p.end_size.value),
+                                    )
                             })
                             .max()
                             .unwrap_or(0);
@@ -352,6 +356,12 @@ fn element(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        let shared = chart["categories"].clone();
+                        for series in chart["series"].as_array_mut().into_iter().flatten() {
+                            if series["categories"] == shared {
+                                series["categories"] = Value::Null;
                             }
                         }
                     } else if root.name == "cx:chartSpace" {
@@ -576,6 +586,7 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
             let mut node = Node::new(l.reference.clone(), l.name.clone());
             node.set("name", json!(l.name));
             node.set("kind", json!(l.kind));
+            node.set("show_master_shapes", json!(l.show_master_shapes));
             let root = reader.pkg.xml(&l.part)?;
             let lm = crate::model::color::mapping(&map, &root);
             node.set(
@@ -602,8 +613,17 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
         let mut n = Node::new(p.slide_id.to_string(), format!("第 {} 页", p.number));
         n.creation = p.creation_id.map(|v| v.to_string());
         n.title = p.title().unwrap_or_default();
-        n.set("layout", json!([p.layout.master, p.layout.layout]));
+        if maps
+            .get(p.layout.master)
+            .and_then(|m| m.get(p.layout.layout))
+            .is_some()
+        {
+            n.set("layout", json!([p.layout.master, p.layout.layout]));
+        } else {
+            n.set("layout", Value::Null);
+        }
         n.set("hidden", json!(p.hidden));
+        n.set("show_master_shapes", json!(p.show_master_shapes));
         let root = reader.pkg.xml(&p.part)?;
         let map = crate::model::color::mapping(
             maps.get(p.layout.master)
@@ -652,6 +672,19 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
             reader
                 .incomplete
                 .push(format!("{} 批注作者或锚点无法确定", n.label));
+        }
+        for (i, comment) in p.comments.iter().enumerate() {
+            for (j, reply) in comment.replies.iter().enumerate() {
+                cancel.check()?;
+                if reply.author.is_empty() {
+                    reader.incomplete.push(format!(
+                        "{} 第 {} 条批注的第 {} 条回复作者无法确定",
+                        n.label,
+                        i + 1,
+                        j + 1
+                    ));
+                }
+            }
         }
         pages.push(n);
     }

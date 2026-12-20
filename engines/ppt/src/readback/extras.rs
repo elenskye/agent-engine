@@ -17,6 +17,7 @@ pub(super) struct Reader<'a> {
     pub element_refs: BTreeMap<u32, usize>,
     pub element_kind: String,
     numeric_cache: bool,
+    edges_left: usize,
     active_parts: BTreeSet<String>,
     binaries: HashMap<String, String>,
     pub image_sizes: HashMap<String, (u32, u32)>,
@@ -43,6 +44,7 @@ impl<'a> Reader<'a> {
             element_refs: BTreeMap::new(),
             element_kind: String::new(),
             numeric_cache: false,
+            edges_left: 1_048_576,
             active_parts: BTreeSet::new(),
             binaries: HashMap::new(),
             image_sizes: HashMap::new(),
@@ -95,7 +97,17 @@ impl<'a> Reader<'a> {
         if matches!(
             rel.kind.as_str(),
             "chartUserShapes" | "themeOverride" | "chartStyle" | "chartColorStyle"
-        ) {
+        ) || self.element_kind == "notes"
+            && matches!(
+                rel.kind.as_str(),
+                "chart"
+                    | "chartEx"
+                    | "diagramData"
+                    | "diagramLayout"
+                    | "diagramQuickStyle"
+                    | "diagramColors"
+            )
+        {
             // 这些部件的 XML 是图表实际的设计内容。
             if self.active_parts.contains(&rel.target) {
                 self.incomplete
@@ -274,7 +286,9 @@ impl<'a> Reader<'a> {
     pub fn note_part(&mut self, part: &str, master: bool) -> Result<Value> {
         let root = self.pkg.xml(part)?;
         let rels = self.pkg.rels(part)?;
+        self.element_kind = "notes".into();
         let mut others = Vec::new();
+        let mut body_read = false;
         if let Some(tree) = root.path(&["p:cSld", "p:spTree"]) {
             for child in &tree.children {
                 self.cancel.check()?;
@@ -291,13 +305,23 @@ impl<'a> Reader<'a> {
                 if role == Some("sldImg") {
                     continue;
                 }
-                let value = self.node(child, "", &rels, !master && role == Some("body"))?;
+                let body = !master && !body_read && role == Some("body") && child.name == "p:sp";
+                body_read |= body;
+                let value = self.node(child, "", &rels, body)?;
                 if !value.is_null() {
                     others.push(value);
                 }
             }
         }
-        let mut value = json!({"page":self.node(&root,"",&rels,true)?,"shapes":others});
+        let mut value = json!({"page":self.node(&root,"",&rels,true)?});
+        self.element_kind.clear();
+        for rel in rels
+            .iter()
+            .filter(|r| !r.external && r.kind == "diagramDrawing")
+        {
+            others.push(self.drawing(&rel.target)?);
+        }
+        value["shapes"] = Value::Array(others);
         if master {
             if let Some(style) = root.child("p:notesStyle") {
                 value["style"] = self.node(style, "", &rels, false)?;
@@ -314,7 +338,18 @@ impl<'a> Reader<'a> {
             .kids("a:tr")
             .map(|row| row.kids("a:tc").collect())
             .collect();
-        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let grid = table
+            .child("a:tblGrid")
+            .map_or(0, |g| g.kids("a:gridCol").count());
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0).max(grid);
+        // 不规则表也按矩形展开；在分配两组共享边之前扣整份文稿的预算。
+        let edges = rows
+            .len()
+            .saturating_mul(cols)
+            .saturating_mul(2)
+            .saturating_add(rows.len())
+            .saturating_add(cols);
+        self.edges_left = self.edges_left.checked_sub(edges).ok_or(Error::TooLarge)?;
         let edge = |row: usize, col: usize, side: &str| {
             rows.get(row)
                 .and_then(|r| r.get(col))
@@ -571,7 +606,7 @@ impl<'a> Reader<'a> {
                     }
                 } else if child.name == "a:rPr" {
                     let mut value = self.node(child, name, rels, false)?;
-                    if let Some(children) = value[3].as_array_mut() {
+                    if let Some(children) = value.get_mut(3).and_then(Value::as_array_mut) {
                         children.retain(|n| {
                             !(n[0] == "a:latin"
                                 && n[1]["typeface"] == "Cambria Math"
@@ -602,6 +637,9 @@ impl<'a> Reader<'a> {
         let mut attrs = BTreeMap::new();
         for (key, val) in &el.attrs {
             let k = key.as_str();
+            if parent == "m:r" && name == "a:rPr" && k == "lang" {
+                continue;
+            }
             if matches!(k, "dirty" | "err" | "smtClean" | "altLang")
                 && (name.starts_with("a:") || name.starts_with("m:"))
             {
@@ -654,7 +692,9 @@ impl<'a> Reader<'a> {
                     || name == "a:blip"
                         && parent == "p:blipFill"
                         && k == "r:embed"
-                        && self.element_kind == "picture")
+                        && self.element_kind == "picture"
+                        && el.attr("r:link").is_none()
+                        && !el.descendants().any(|n| n.name == "asvg:svgBlip"))
             {
                 continue;
             }
@@ -671,7 +711,10 @@ impl<'a> Reader<'a> {
             }
             if k.starts_with("r:") || k == "relId" {
                 if let Some(r) = rels.iter().find(|r| r.id == *val) {
-                    let target = if name == "c:externalData" && !r.external {
+                    let target = if name == "c:externalData"
+                        && !r.external
+                        && self.element_kind != "notes"
+                    {
                         json!({"kind":"workbook"})
                     } else {
                         self.related(r)?
@@ -810,7 +853,10 @@ impl<'a> Reader<'a> {
             let numeric_cache = self.numeric_cache;
             self.numeric_cache =
                 numeric_cache || matches!(name, "c:numCache" | "c:numLit" | "cx:numDim");
-            let mut val = self.node(child, name, rels, residual)?;
+            let covered = residual
+                && !(self.element_kind == "notes"
+                    && (name == "p:bg" || name == "p:sp" && child.name != "p:txBody"));
+            let mut val = self.node(child, name, rels, covered)?;
             self.numeric_cache = numeric_cache;
             if residual && name == "a:p" && child.name == "a14:m" {
                 char_offset += child
@@ -915,34 +961,50 @@ impl<'a> Reader<'a> {
         {
             return Ok(Value::Null);
         }
-        if name == "cx:title"
-            && let Some(rich) = el.path(&["cx:tx", "cx:rich"])
-        {
-            let mut format = Vec::new();
-            let mut text = String::new();
-            for p in &rich.children {
-                let val = self.node(p, "cx:rich", rels, false)?;
-                if p.name == "a:p" {
-                    text.push_str(
-                        &p.descendants()
-                            .filter(|x| x.name == "a:t")
-                            .map(|x| x.text.as_str())
-                            .collect::<String>(),
-                    );
-                    format.push(val);
-                } else {
-                    format.push(val);
+        if name == "cx:title" {
+            // 只复制了标题文字的 txPr 没有额外格式；独立字号、填充等任何声明都要保留。
+            let plain = |v: &El| {
+                v.descendants().all(|n| {
+                    n.attrs.is_empty()
+                        && matches!(
+                            n.name.as_str(),
+                            "cx:rich"
+                                | "cx:txPr"
+                                | "a:bodyPr"
+                                | "a:lstStyle"
+                                | "a:p"
+                                | "a:r"
+                                | "a:t"
+                                | "a:br"
+                        )
+                })
+            };
+            if let Some(style) = el.child("cx:txPr")
+                && plain(style)
+                && let Some(v) = el.path(&["cx:tx", "cx:txData", "cx:v"])
+                && crate::model::chart::rich_text(style).as_ref() == Some(&v.text)
+            {
+                children.retain(|n| n[0] != "cx:txPr");
+            }
+            if let Some(rich) = el.path(&["cx:tx", "cx:rich"])
+                && let Some(text) = crate::model::chart::rich_text(rich)
+                && let Some(tx) = children.iter_mut().find(|n| n[0] == "cx:tx")
+                && let Some(node) = tx[3]
+                    .as_array_mut()
+                    .and_then(|v| v.iter_mut().find(|n| n[0] == "cx:rich"))
+            {
+                // 把 rich 的字与格式分开，保留标题的外框、扩展和已有的独立文字样式。
+                let mut format =
+                    std::mem::replace(node, json!(["cx:txData", {}, "", [["cx:v", {}, text, []]]]));
+                format[0] = json!("cx:txPr");
+                let at = children
+                    .iter()
+                    .position(|v| matches!(v[0].as_str(), Some("cx:txPr" | "cx:extLst")))
+                    .unwrap_or(children.len());
+                if !plain(rich) {
+                    children.insert(at, format);
                 }
             }
-            children = vec![
-                json!([
-                    "cx:tx",
-                    {},
-                    "",
-                    [["cx:txData", {}, "", [["cx:v", {}, text, []]]]]
-                ]),
-                json!(["cx:txPr", {}, "", format]),
-            ];
         }
         if name == "dgm:cxnLst" {
             children.sort_by_key(Value::to_string);
@@ -957,8 +1019,8 @@ impl<'a> Reader<'a> {
 fn covered_attr(name: &str, key: &str) -> bool {
     match name {
         "p:cNvPr" => matches!(key, "id" | "name" | "descr" | "hidden"),
-        "p:sld" => key == "show",
-        "p:sldLayout" => key == "type",
+        "p:sld" => matches!(key, "show" | "showMasterSp"),
+        "p:sldLayout" => matches!(key, "type" | "showMasterSp"),
         "p:cSld" => false,
         "p:ph" => matches!(key, "type" | "idx"),
         "a:latin" | "a:ea" | "a:cs" => key == "typeface",
@@ -994,7 +1056,18 @@ fn chart_bool<'a>(name: &str, value: &'a str) -> &'a str {
     if name.starts_with("c:show")
         || matches!(
             name,
-            "c:date1904"
+            "c:auto"
+                | "c:rAngAx"
+                | "c:noEndCap"
+                | "c:applyToFront"
+                | "c:applyToSides"
+                | "c:applyToEnd"
+                | "c:chartObject"
+                | "c:data"
+                | "c:formatting"
+                | "c:selection"
+                | "c:userInterface"
+                | "c:date1904"
                 | "c:roundedCorners"
                 | "c:overlay"
                 | "c:varyColors"

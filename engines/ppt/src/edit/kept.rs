@@ -302,10 +302,9 @@ fn same_comment(
                 len: size,
                 quote: q,
             } => {
-                expected == Some(*at)
+                (expected == Some(*at) && size == len && q == quote
+                    || expected.is_none() && *at == 0 && *size == 0 && c.is_some() && q.is_empty())
                     && e == id
-                    && size == len
-                    && q == quote
                     && (c.as_deref() == cell || loose && c.is_some() && cell.is_some())
             }
             Anchor::Element(e) => expected.is_none() && e == id,

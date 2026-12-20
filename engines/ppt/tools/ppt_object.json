@@ -3,7 +3,7 @@
   "title": "改页里的元素",
   "summary": "在演示文稿里加、改、换、删表格、图片、形状",
   "description": "在 .pptx 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。",
-  "details": "object 和 ppt_create 的 objects 同结构。expect 对名字或开头的字。组合里的编号写成「6/4」。图表、SmartArt、嵌入对象、音视频只能改位置、名字、层叠、替代文字或删除。edit 的 picture.alt 也能改其他元素的替代文字。",
+  "details": "object 和 ppt_create 的 objects 同结构。expect 对名字或开头的字。组合里的编号写成「6/4」。图表、SmartArt、嵌入对象、音视频只能改位置、名字、层叠、替代文字或删除。edit 的 picture.alt 也能改其他元素的替代文字。 replace 省略位置时沿用原局部框（含组合内）。无关的编辑遇到原有、未增多的包缺陷时提醒。",
   "params": {
     "type": "object",
     "properties": {
@@ -59,7 +59,7 @@
                     "type": "integer"
                   },
                   "description": "[几列, 几行, 第几列, 第几行, 占几列, 占几行]",
-                  "details": "正文区从版式算：标题占位符以下、页脚占位符以上，不出母版正文的上下，左右跟正文占位符对齐。格子之间的缝是页宽的 2.5%。最后两个数能一起省掉，各占 1。"
+                  "details": "正文区从版式算：标题占位符以下、页脚占位符以上，不出母版正文的上下，左右跟正文占位符对齐。格子之间的缝是页宽的 2.5%。最多 12 列、12 行，第几列、第几行从 1 起。最后两个数能一起省掉，各占 1。"
                 },
                 "box": {
                   "type": "array",
@@ -72,7 +72,7 @@
                 "rotate": {
                   "type": "number",
                   "description": "顺时针几度",
-                  "details": "顺时针转几度。"
+                  "details": "顺时针转几度，−360 到 360。"
                 },
                 "layer": {
                   "type": "string",
@@ -90,7 +90,7 @@
                 "font_size": {
                   "type": "number",
                   "description": "磅；不写跟版式",
-                  "details": "字号（磅）；不写跟版式走。0 恢复跟着版式。"
+                  "details": "字号（磅），1 到 400；不写跟版式走。0 恢复跟着版式。"
                 },
                 "color": {
                   "type": "string",
@@ -128,7 +128,7 @@
                     "line",
                     "arrow"
                   ],
-                  "details": "kind 是 shape 时的样子，新建必填。line、arrow 是线，别的能写字。"
+                  "details": "写了它就是形状（不另写种类）；line、arrow 是线，别的能写字。"
                 },
                 "link": {
                   "type": "array",

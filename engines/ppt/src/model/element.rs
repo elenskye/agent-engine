@@ -10,7 +10,10 @@ use crate::{
     xml::El,
 };
 use engine_core::Cancel;
-use std::{cell::Cell as BudgetCell, collections::HashSet};
+use std::{
+    cell::Cell as BudgetCell,
+    collections::{BTreeMap, HashSet},
+};
 pub(crate) fn tree(root: &El) -> Option<&El> {
     root.path(&["p:cSld", "p:spTree"])
 }
@@ -166,8 +169,8 @@ impl Eval<'_> {
             _ => self.rels,
         }
     }
-    fn fill_ref(&self, node: &El) -> Fill {
-        color::fill_ref(node, self.theme, self.map, self.format, self.theme_rels)
+    fn fill_ref(&self, node: &El) -> Result<Fill> {
+        color::fill_ref(node, &self.text_context(), self.format, self.theme_rels)
     }
     pub fn background(&self, root: &El, layer: Layer) -> Result<Option<Sourced<Fill>>> {
         let Some(bg) = root.path(&["p:cSld", "p:bg"]) else {
@@ -175,17 +178,17 @@ impl Eval<'_> {
         };
         let value = if let Some(pr) = bg.child("p:bgPr") {
             color::fill_node(pr)
-                .map(|n| color::fill(n, self.theme, self.map, self.layer_rels(layer), None))
+                .map(|n| color::fill(n, &self.text_context(), self.layer_rels(layer), None))
+                .transpose()?
                 .unwrap_or(Fill::Unknown)
         } else if let Some(reference) = bg
             .child("p:bgRef")
             .filter(|n| n.val::<u32>("idx").is_some_and(|i| i >= 1001))
         {
-            self.fill_ref(reference)
+            self.fill_ref(reference)?
         } else {
             Fill::Unknown
         };
-        self.text_context().reserve(color::fill_bytes(&value))?;
         Ok(Some(sourced(value, layer)))
     }
     pub fn check_cancel(&self) -> Result<()> {
@@ -274,11 +277,20 @@ fn children(
                 .map(|s| s.kind);
             let master = if eval.layer == Layer::Layout || layout.is_some() {
                 matched_kind.and_then(|k| {
-                    eval.master
-                        .and_then(tree)?
-                        .children
+                    let shapes = &eval.master.and_then(tree)?.children;
+                    let kind = master_kind(k);
+                    shapes
                         .iter()
-                        .find(|n| self::slot(n).is_some_and(|p| p.kind == master_kind(k)))
+                        .find(|n| self::slot(n).is_some_and(|p| p.kind == kind))
+                        .or_else(|| {
+                            if kind == SlotKind::Title {
+                                shapes.iter().find(|n| {
+                                    self::slot(n).is_some_and(|p| p.kind == SlotKind::CenterTitle)
+                                })
+                            } else {
+                                None
+                            }
+                        })
                 })
             } else {
                 None
@@ -341,41 +353,64 @@ fn children(
             }
             let text = e
                 .child("p:txBody")
-                .map(|b| text::body(b, &style, &ctx))
+                .map(|b| text::body_cancel(b, &style, &ctx, eval.cancel))
                 .transpose()?;
+            let mut geometry_adjustments = BTreeMap::new();
             let geometry = inherited
                 .iter()
                 .find_map(|(n, l)| {
                     let sp = n.child("p:spPr")?;
-                    if let Some(v) = sp.child("a:prstGeom").and_then(|g| g.attr("prst")) {
-                        Some(sourced(v.into(), *l))
+                    if let Some(g) = sp.child("a:prstGeom")
+                        && let Some(v) = g.attr("prst")
+                    {
+                        Some((sourced(v.into(), *l), g.child("a:avLst")))
                     } else if sp.child("a:custGeom").is_some() {
-                        Some(sourced("custom".into(), *l))
+                        Some((sourced("custom".into(), *l), None))
                     } else {
                         None
                     }
                 })
-                .unwrap_or_else(|| sourced("rect".into(), Layer::Default));
-            let fill = inherited
-                .iter()
-                .find_map(|(n, l)| {
-                    let p = n.child("p:spPr").or_else(|| n.child("p:grpSpPr"))?;
-                    let f = color::fill_node(p)?;
-                    Some(if f.name == "a:grpFill" {
-                        group_fill.map(|g| g.value.clone()).unwrap_or(Fill::None)
+                .unwrap_or_else(|| (sourced("rect".into(), Layer::Default), None));
+            if let Some(list) = geometry.1 {
+                for gd in list.kids("a:gd") {
+                    eval.check_cancel()?;
+                    if let Some(name) = gd.attr("name")
+                        && let Some(value) = gd.attr("fmla").and_then(|f| {
+                            let mut words = f.split_whitespace();
+                            if words.next()? != "val" {
+                                return None;
+                            }
+                            let value = words.next()?.parse::<i64>().ok()?;
+                            words.next().is_none().then_some(value)
+                        })
+                    {
+                        ctx.reserve(name.len() + std::mem::size_of::<(String, i64)>())?;
+                        geometry_adjustments.insert(name.to_owned(), value);
+                    }
+                }
+            }
+            let geometry = geometry.0;
+            let mut fill = None;
+            if let Some((f, layer)) = inherited.iter().find_map(|(n, l)| {
+                let p = n.child("p:spPr").or_else(|| n.child("p:grpSpPr"))?;
+                Some((color::fill_node(p)?, *l))
+            }) {
+                let value = if f.name == "a:grpFill" {
+                    if let Some(g) = group_fill {
+                        ctx.reserve(color::fill_bytes(&g.value))?;
+                        g.value.clone()
                     } else {
-                        color::fill(f, eval.theme, eval.map, eval.layer_rels(*l), None)
-                    })
-                    .map(|v| sourced(v, *l))
-                })
-                .or_else(|| {
-                    inherited.iter().find_map(|(n, _)| {
-                        n.path(&["p:style", "a:fillRef"])
-                            .map(|r| sourced(eval.fill_ref(r), Layer::ShapeStyle))
-                    })
-                });
-            if let Some(f) = &fill {
-                ctx.reserve(color::fill_bytes(&f.value))?;
+                        Fill::None
+                    }
+                } else {
+                    color::fill(f, &ctx, eval.layer_rels(layer), None)?
+                };
+                fill = Some(sourced(value, layer));
+            } else if let Some(r) = inherited
+                .iter()
+                .find_map(|(n, _)| n.path(&["p:style", "a:fillRef"]))
+            {
+                fill = Some(sourced(eval.fill_ref(r)?, Layer::ShapeStyle));
             }
             let kind = match e.name.as_str() {
                 "p:sp"
@@ -451,6 +486,7 @@ fn children(
                 frame,
                 own_frame: if parent.is_empty() { None } else { own },
                 kind,
+                geometry_adjustments,
                 fill,
                 text,
                 link: meta
@@ -550,9 +586,14 @@ fn graphic(e: &El, eval: &Eval<'_>, pkg: &mut Package, warnings: &mut Vec<String
         )?));
     }
     if let Some(n) = d.child("dgm:relIds") {
-        let data = rel(eval.rels, n.attr("r:dm"))
-            .filter(|r| !r.external)
-            .and_then(|r| pkg.xml(&r.target).ok());
+        let data = match rel(eval.rels, n.attr("r:dm")).filter(|r| !r.external) {
+            Some(r) => match pkg.xml(&r.target) {
+                Ok(root) => Some(root),
+                Err(crate::Error::Damaged(_)) => None,
+                Err(e) => return Err(e),
+            },
+            None => None,
+        };
         if data.is_none() {
             warnings.push("SmartArt 数据部件读不了".into());
         }
@@ -562,10 +603,21 @@ fn graphic(e: &El, eval: &Eval<'_>, pkg: &mut Package, warnings: &mut Vec<String
                     .filter(|n| n.name == "dgm:pt" && n.attr("type") != Some("pres"))
                     .filter_map(|n| n.child("dgm:t"))
                     .map(|n| {
-                        n.descendants()
-                            .filter(|n| n.name == "a:t")
-                            .map(|n| n.text.as_str())
-                            .collect()
+                        n.kids("a:p")
+                            .map(|p| {
+                                p.descendants()
+                                    .filter(|n| matches!(n.name.as_str(), "a:t" | "a:br"))
+                                    .map(|n| {
+                                        if n.name == "a:br" {
+                                            "\u{b}"
+                                        } else {
+                                            n.text.as_str()
+                                        }
+                                    })
+                                    .collect::<String>()
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
                     })
                     .collect()
             })
@@ -641,6 +693,7 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
                     .into_iter()
                     .enumerate()
                     .map(|(j, c)| -> Result<Cell> {
+                        eval.check_cancel()?;
                         let first_r = i == 0 && flag("firstRow");
                         let last_r = i + 1 == row_count && flag("lastRow");
                         let first_c = j == 0 && flag("firstCol");
@@ -684,20 +737,16 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
                                 if fill.is_none()
                                     && let Some(pr) = n.child("a:tcStyle")
                                 {
-                                    fill = pr
-                                        .child("a:fill")
-                                        .and_then(color::fill_node)
-                                        .map(|f| {
-                                            color::fill(
-                                                f,
-                                                eval.theme,
-                                                eval.map,
-                                                eval.style_rels,
-                                                None,
-                                            )
-                                        })
-                                        .or_else(|| pr.child("a:fillRef").map(|r| eval.fill_ref(r)))
-                                        .map(|v| sourced(v, Layer::TableStyle));
+                                    let value = if let Some(f) =
+                                        pr.child("a:fill").and_then(color::fill_node)
+                                    {
+                                        Some(color::fill(f, &ctx, eval.style_rels, None)?)
+                                    } else if let Some(r) = pr.child("a:fillRef") {
+                                        Some(eval.fill_ref(r)?)
+                                    } else {
+                                        None
+                                    };
+                                    fill = value.map(|v| sourced(v, Layer::TableStyle));
                                 }
                             } else if own.is_none() && builtin && fill.is_none() {
                                 // Medium Style 2 – Accent 1 的样式定义。
@@ -715,6 +764,7 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
                                         c.changes.push(("tint".into(), tint));
                                         c.rgb = color::tint(c.rgb, tint);
                                     }
+                                    ctx.reserve(color::color_bytes(&c))?;
                                     fill = Some(sourced(Fill::Solid(c), Layer::TableStyle));
                                 }
                             }
@@ -735,15 +785,14 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
                             )),
                         };
                         let pr = c.child("a:tcPr");
-                        let fill = pr
-                            .and_then(color::fill_node)
-                            .map(|f| {
-                                sourced(
-                                    color::fill(f, eval.theme, eval.map, eval.rels, None),
-                                    Layer::Direct,
-                                )
-                            })
-                            .or(fill);
+                        let fill = if let Some(f) = pr.and_then(color::fill_node) {
+                            Some(sourced(
+                                color::fill(f, &ctx, eval.rels, None)?,
+                                Layer::Direct,
+                            ))
+                        } else {
+                            fill
+                        };
                         let col_span = c.val::<u32>("gridSpan").unwrap_or(1).max(1);
                         let row_span = c.val::<u32>("rowSpan").unwrap_or(1).max(1);
                         let max_cols = if columns.is_empty() {
@@ -761,13 +810,14 @@ fn table(t: &El, eval: &Eval<'_>, warnings: &mut Vec<String>) -> Result<Table> {
                             .and_then(|n| n.attr("anchor"))
                             .map(|v| sourced(v.into(), Layer::Direct))
                             .unwrap_or_else(|| sourced("t".into(), Layer::Default));
-                        ctx.reserve(
-                            std::mem::size_of::<Cell>()
-                                + anchor.value.len()
-                                + fill.as_ref().map_or(0, |f| color::fill_bytes(&f.value)),
-                        )?;
+                        ctx.reserve(std::mem::size_of::<Cell>() + anchor.value.len())?;
                         Ok(Cell {
-                            text: text::body(c.child("a:txBody").unwrap_or(c), &style, &ctx)?,
+                            text: text::body_cancel(
+                                c.child("a:txBody").unwrap_or(c),
+                                &style,
+                                &ctx,
+                                eval.cancel,
+                            )?,
                             col_span: col_span.min(max_cols),
                             row_span: row_span.min(max_rows),
                             fill,

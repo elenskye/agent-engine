@@ -287,55 +287,88 @@ pub(crate) fn fill_node(node: &El) -> Option<&El> {
     })
 }
 
+/// 填充里的颜色变换会随主题引用反复展开，先扣预算再建颜色。
 pub(crate) fn fill(
     node: &El,
-    theme: &Theme,
-    map: &ColorMap,
+    ctx: &super::text::TextContext<'_>,
     rels: &[crate::pkg::Rel],
     placeholder: Option<&El>,
-) -> Fill {
-    let solid = |n: &El| {
-        n.children
-            .iter()
-            .find_map(|e| color_with_placeholder(e, theme, map, placeholder))
+) -> crate::Result<Fill> {
+    let bytes = |n: &El| {
+        n.attr("val").map_or(0, str::len)
+            + n.children
+                .iter()
+                .map(|c| std::mem::size_of::<(String, i64)>() + c.name.len())
+                .sum::<usize>()
     };
-    match node.name.as_str() {
+    let placeholder_bytes = placeholder.map_or(0, bytes);
+    let solid = |n: &El| -> crate::Result<Option<Color>> {
+        for e in &n.children {
+            let extra = if e.name == "a:schemeClr" && e.attr("val") == Some("phClr") {
+                placeholder_bytes
+            } else {
+                0
+            };
+            ctx.reserve(bytes(e) + extra)?;
+            if let Some(c) = color_with_placeholder(e, ctx.theme, ctx.map, placeholder) {
+                return Ok(Some(c));
+            }
+        }
+        Ok(None)
+    };
+    Ok(match node.name.as_str() {
         "a:noFill" => Fill::None,
-        "a:solidFill" => solid(node).map(Fill::Solid).unwrap_or(Fill::Unknown),
-        "a:gradFill" => Fill::Gradient(
-            node.child("a:gsLst")
+        "a:solidFill" => solid(node)?.map(Fill::Solid).unwrap_or(Fill::Unknown),
+        "a:gradFill" => {
+            let mut stops = Vec::new();
+            for n in node
+                .child("a:gsLst")
                 .into_iter()
                 .flat_map(|n| n.kids("a:gs"))
-                .filter_map(|n| Some((n.percent("pos")?, solid(n)?)))
-                .collect(),
-        ),
-        "a:blipFill" => Fill::Picture(node.child("a:blip").and_then(|n| {
-            let id = n.attr("r:link").or_else(|| n.attr("r:embed"))?;
-            rels.iter()
-                .find(|r| r.id == id && !r.external)
-                .map(|r| r.target.clone())
-        })),
-        "a:pattFill" => Fill::Pattern {
-            style: node.attr("prst").unwrap_or("").into(),
-            fore: node.child("a:fgClr").and_then(solid),
-            back: node.child("a:bgClr").and_then(solid),
-        },
+            {
+                if let Some(pos) = n.percent("pos") {
+                    ctx.reserve(std::mem::size_of::<(i64, Color)>())?;
+                    if let Some(c) = solid(n)? {
+                        stops.push((pos, c));
+                    }
+                }
+            }
+            Fill::Gradient(stops)
+        }
+        "a:blipFill" => {
+            let target = node.child("a:blip").and_then(|n| {
+                let id = n.attr("r:link").or_else(|| n.attr("r:embed"))?;
+                rels.iter()
+                    .find(|r| r.id == id && !r.external)
+                    .map(|r| r.target.as_str())
+            });
+            ctx.reserve(target.map_or(0, str::len))?;
+            Fill::Picture(target.map(str::to_owned))
+        }
+        "a:pattFill" => {
+            let style = node.attr("prst").unwrap_or("");
+            ctx.reserve(style.len())?;
+            Fill::Pattern {
+                style: style.into(),
+                fore: node.child("a:fgClr").map(solid).transpose()?.flatten(),
+                back: node.child("a:bgClr").map(solid).transpose()?.flatten(),
+            }
+        }
         _ => Fill::Unknown,
-    }
+    })
 }
 
 pub(crate) fn fill_ref(
     node: &El,
-    theme: &Theme,
-    map: &ColorMap,
+    ctx: &super::text::TextContext<'_>,
     format: Option<&El>,
     rels: &[crate::pkg::Rel],
-) -> Fill {
+) -> crate::Result<Fill> {
     let Some(idx) = node.val::<usize>("idx") else {
-        return Fill::Unknown;
+        return Ok(Fill::Unknown);
     };
     if idx == 0 {
-        return Fill::None;
+        return Ok(Fill::None);
     }
     let (list, index) = if idx >= 1001 {
         ("a:bgFillStyleLst", idx - 1001)
@@ -343,10 +376,10 @@ pub(crate) fn fill_ref(
         ("a:fillStyleLst", idx - 1)
     };
     let Some(list) = format.and_then(|n| n.child(list)) else {
-        return Fill::Unknown;
+        return Ok(Fill::Unknown);
     };
     let Some(n) = list.children.get(index).or_else(|| list.children.last()) else {
-        return Fill::Unknown;
+        return Ok(Fill::Unknown);
     };
     let placeholder = node.children.iter().find(|n| {
         matches!(
@@ -354,7 +387,7 @@ pub(crate) fn fill_ref(
             "a:schemeClr" | "a:srgbClr" | "a:sysClr" | "a:prstClr" | "a:scrgbClr" | "a:hslClr"
         )
     });
-    fill(n, theme, map, rels, placeholder)
+    fill(n, ctx, rels, placeholder)
 }
 
 pub(crate) fn theme(root: Option<&El>, part: String) -> Theme {
@@ -598,4 +631,37 @@ fn preset(value: &str) -> Option<Rgb> {
         _ => return None,
     };
     hex.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Error, model::text::TextContext, xml};
+    use std::cell::Cell;
+
+    #[test]
+    fn f2_gradient_budget_before_color_expansion() {
+        let root = xml::parse(format!(r#"<a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:gsLst>{}</a:gsLst></a:gradFill>"#, r#"<a:gs pos="0"><a:schemeClr val="phClr"/></a:gs>"#.repeat(20)).as_bytes(), &mut 1000).unwrap();
+        let placeholder = xml::parse(format!(r#"<a:srgbClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" val="123456">{}</a:srgbClr>"#, r#"<a:tint val="100000"/>"#.repeat(20)).as_bytes(), &mut 1000).unwrap();
+        let theme = theme(None, String::new());
+        let budget = Cell::new(2048);
+        let ctx = TextContext {
+            theme: &theme,
+            map: &ColorMap::new(),
+            rels: &[],
+            pages: &[],
+            budget: &budget,
+        };
+        assert!(matches!(
+            fill(&root, &ctx, &[], Some(&placeholder)),
+            Err(Error::TooLarge)
+        ));
+        assert!(budget.get() < 1024);
+        budget.set(100_000);
+        let Fill::Gradient(stops) = fill(&root, &ctx, &[], Some(&placeholder)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(stops.len(), 20);
+        assert!(stops.iter().all(|(_, c)| c.changes.len() == 20));
+    }
 }

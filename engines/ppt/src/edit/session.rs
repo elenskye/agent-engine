@@ -664,7 +664,11 @@ impl Session {
         }
         for p in &after {
             match known.get_mut(&(p.part.as_str(), p.kind)) {
-                Some(left) if *left > 0 => *left -= 1,
+                Some(left) if *left > 0 => {
+                    *left -= 1;
+                    self.warnings
+                        .push(format!("原文件已有的毛病：{}（{}）。", p.detail, p.part));
+                }
                 _ if p.kind == verify::ProblemKind::CommentAnchor
                     && matches!(
                         p.detail.as_str(),

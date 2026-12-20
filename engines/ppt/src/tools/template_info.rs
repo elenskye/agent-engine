@@ -63,9 +63,9 @@ pub(super) fn run(
     }
     if listed < info.layouts.len() {
         info.warnings.push(format!(
-            "版式太多，只列了前 {listed} 个，后面还有 {} 个：用 layout 写名字或引用（M1/L{}）单独看。",
+            "版式太多，只列了前 {listed} 个，后面还有 {} 个：用 layout 写名字或引用（{}）单独看。",
             info.layouts.len() - listed,
-            listed + 1
+            info.layouts[listed].reference
         ));
         info.layouts.truncate(listed);
     }

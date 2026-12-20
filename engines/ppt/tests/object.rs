@@ -1442,3 +1442,83 @@ fn round3_zero_table_height_resize() {
         d.deck().size.height / 2
     );
 }
+
+#[test]
+fn replacement_keeps_local_frame_under_extreme_group_scaling() {
+    for (page, tag, id, label, object) in [
+        (
+            8,
+            "graphicFrame",
+            3,
+            "沉积物记录",
+            json!({"table":{"rows":[["甲","乙"],["丙","丁"]]}}),
+        ),
+        (9, "sp", 3, "采样", json!({"shape":"rect","text":"新字"})),
+        (
+            7,
+            "pic",
+            3,
+            "潮滩剖面图",
+            json!({"picture":{"src":"same","alt":"新图","fit":"cover"}}),
+        ),
+    ] {
+        for (depth, ext, ch_ext) in [(2, 8_000_000, 1_000_000), (3, 100_000, 8_000_000)] {
+            let path = format!("ppt/slides/slide{page}.xml");
+            let source = rewrite(&report(), &path, |s| {
+                let doc = roxmltree::Document::parse(&s).unwrap();
+                let original = doc
+                    .descendants()
+                    .find(|n| {
+                        n.has_tag_name(tag)
+                            && n.descendants()
+                                .any(|n| n.has_tag_name("cNvPr") && n.attribute("id") == Some("3"))
+                    })
+                    .unwrap();
+                let mut group = s[original.range()].to_owned();
+                for i in (10..10 + depth).rev() {
+                    group = format!(
+                        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{i}" name="组合 {i}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="100000" y="200000"/><a:ext cx="{ext}" cy="{ext}"/><a:chOff x="50000" y="100000"/><a:chExt cx="{ch_ext}" cy="{ch_ext}"/></a:xfrm></p:grpSpPr>{group}</p:grpSp>"#
+                    );
+                }
+                s.replace(&s[original.range()], &group)
+            });
+            let id = ElementId((10..10 + depth).chain([id]).collect());
+            let old = read(source.clone());
+            let element = old.deck().pages[page - 1].find(&id).unwrap();
+            let frame = element.own_frame.unwrap();
+            let made = run(&source, json!([{"action":"replace","page":page,"id":id.to_string(),"expect": label,"object":object}])).unwrap();
+            let doc = read(made.bytes);
+            let e = doc.deck().pages[page - 1].find(&id).unwrap();
+            assert_eq!(e.own_frame, Some(frame), "{page} {depth}");
+            if let Kind::Table(t) = &e.kind {
+                assert_eq!(t.columns.iter().sum::<i64>(), frame.width);
+                assert_eq!(t.rows.iter().map(|r| r.height).sum::<i64>(), frame.height);
+            }
+        }
+    }
+}
+
+#[test]
+fn unrelated_edit_warns_about_existing_package_problem() {
+    let source = rewrite(&report(), "ppt/slides/slide9.xml", |s| {
+        s.replace(
+            r#"<a:endCxn id="4" idx="1"/>"#,
+            r#"<a:endCxn id="999" idx="1"/>"#,
+        )
+    });
+    let problems = engine_ppt::verify::package(&source).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let made = run(
+        &source,
+        json!([{"action":"edit","page":4,"id":"3","expect":"内容","object":{"name":"新正文"}}]),
+    )
+    .unwrap();
+    assert_eq!(engine_ppt::verify::package(&made.bytes).unwrap(), problems);
+    assert!(
+        made.warnings
+            .iter()
+            .any(|w| w.contains("原文件") && w.contains(&problems[0].detail)),
+        "{:?}",
+        made.warnings
+    );
+}

@@ -707,3 +707,72 @@ fn negative_axis_ids_are_fine() {
     let made = run(&bytes, edits).unwrap();
     verified(&made.bytes, graph(&read(&made.bytes), 5).1);
 }
+
+#[test]
+fn axes_edit_targets_primary_id_when_secondary_plot_comes_first() {
+    let bytes = engine_ppt::samples::report();
+    let made = run(&bytes, json!([{"action":"add","page":4,"grid":[1,1,1,1],"chart":{"type":"column","data":[["","销量","占比"],["一月","50","0.5"],["二月","80","0.8"]],"series":[{"name":"占比","type":"line","secondary":true}],"axes":[{"axis":"value","title":"主轴"},{"axis":"secondary","title":"次轴"}]}}])).unwrap();
+    let d = read(&made.bytes);
+    let (e, c) = graph(&d, 4);
+    let mut parts = unpack(&made.bytes);
+    let path = c.part.as_ref().unwrap();
+    let xml = String::from_utf8(parts[path].clone()).unwrap();
+    let a = xml.find("<c:barChart>").unwrap();
+    let m = xml.find("<c:lineChart>").unwrap();
+    let b = xml.find("</c:lineChart>").unwrap() + "</c:lineChart>".len();
+    let chart_ns = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    let parsed = roxmltree::Document::parse(&xml).unwrap();
+    let primary = parsed
+        .descendants()
+        .find(|n| n.has_tag_name((chart_ns, "barChart")))
+        .unwrap()
+        .children()
+        .filter(|n| n.has_tag_name((chart_ns, "axId")))
+        .nth(1)
+        .unwrap()
+        .attribute("val")
+        .unwrap()
+        .to_string();
+    let secondary = parsed
+        .descendants()
+        .find(|n| n.has_tag_name((chart_ns, "lineChart")))
+        .unwrap()
+        .children()
+        .filter(|n| n.has_tag_name((chart_ns, "axId")))
+        .nth(1)
+        .unwrap()
+        .attribute("val")
+        .unwrap()
+        .to_string();
+    let reordered = format!("{}{}{}{}", &xml[..a], &xml[m..b], &xml[a..m], &xml[b..]);
+    parts.insert(path.clone(), reordered.into_bytes());
+    let out = run(&pack(&parts), json!([{"action":"edit","page":4,"id":e.id.to_string(),"expect":e.name,"chart":{"axes":[{"axis":"value","title":"收入","number_format":"0.0"}]}}])).unwrap();
+    let parts = unpack(&out.bytes);
+    let xml = std::str::from_utf8(&parts[path]).unwrap();
+    let parsed = roxmltree::Document::parse(xml).unwrap();
+    for (id, title) in [(primary, "收入"), (secondary, "次轴")] {
+        let axis = parsed
+            .descendants()
+            .filter(|n| n.has_tag_name((chart_ns, "valAx")))
+            .find(|n| {
+                n.children()
+                    .any(|k| k.has_tag_name((chart_ns, "axId")) && k.attribute("val") == Some(&id))
+            })
+            .unwrap();
+        assert!(axis.descendants().any(|n| n.text() == Some(title)));
+    }
+}
+
+#[test]
+fn oversized_chart_data_returns_too_large() {
+    let mut rows = vec![(0..64).map(|i| format!("系列{i}")).collect::<Vec<_>>()];
+    for _ in 0..8 {
+        let mut row = vec!["1".to_string(); 64];
+        row[0] = "&".repeat(32767);
+        rows.push(row);
+    }
+    let bytes = engine_ppt::samples::report();
+    let req =
+        json!([{"action":"add","page":4,"grid":[1,1,1,1],"chart":{"type":"column","data":rows}}]);
+    assert_eq!(run(&bytes, req).unwrap_err().kind, "too_large");
+}

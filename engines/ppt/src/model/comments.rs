@@ -1,59 +1,85 @@
 use super::*;
 use crate::{
-    Result,
+    Error, Result,
     pkg::{Package, Rel},
     read::render::cell_address,
     xml::El,
 };
 use std::collections::HashMap;
 
-pub(crate) fn authors(pkg: &mut Package, rels: &[Rel]) -> HashMap<String, String> {
+pub(crate) fn authors(
+    pkg: &mut Package,
+    rels: &[Rel],
+    warnings: &mut Vec<String>,
+    cancel: Option<&engine_core::Cancel>,
+) -> Result<HashMap<String, String>> {
     let mut out = HashMap::new();
     for r in rels
         .iter()
         .filter(|r| !r.external && matches!(r.kind.as_str(), "commentAuthors" | "authors"))
     {
-        if let Ok(root) = pkg.xml(&r.target) {
-            for n in &root.children {
-                if let (Some(id), Some(name)) = (n.attr("id"), n.attr("name")) {
-                    out.insert(id.into(), name.into());
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        match pkg.xml(&r.target) {
+            Ok(root) => {
+                for n in &root.children {
+                    if let Some(c) = cancel {
+                        c.check()?;
+                    }
+                    if let (Some(id), Some(name)) = (n.attr("id"), n.attr("name")) {
+                        out.insert(id.into(), name.into());
+                    }
                 }
+            }
+            Err(Error::Damaged(_)) => warnings.push("批注作者部件读不了".into()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+fn author<'a>(n: &El, authors: &'a HashMap<String, String>) -> &'a str {
+    n.attr("authorId")
+        .and_then(|id| authors.get(id))
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+fn msg(
+    n: &El,
+    ctx: &super::text::TextContext<'_>,
+    cancel: Option<&engine_core::Cancel>,
+) -> Result<String> {
+    if let Some(t) = n.child("p:text") {
+        ctx.reserve(t.text.len())?;
+        return Ok(t.text.clone());
+    }
+    let mut out = String::new();
+    if let Some(t) = n.child("p188:txBody") {
+        for (i, p) in t.kids("a:p").enumerate() {
+            if let Some(c) = cancel {
+                c.check()?;
+            }
+            if i > 0 {
+                ctx.reserve(1)?;
+                out.push('\n');
+            }
+            for e in p
+                .descendants()
+                .filter(|e| matches!(e.name.as_str(), "a:t" | "a:br"))
+            {
+                let text = if e.name == "a:br" {
+                    "\u{b}"
+                } else {
+                    e.text.as_str()
+                };
+                ctx.reserve(text.len())?;
+                out.push_str(text);
             }
         }
     }
-    out
+    Ok(out)
 }
-fn author(n: &El, authors: &HashMap<String, String>) -> String {
-    n.attr("authorId")
-        .and_then(|id| authors.get(id))
-        .cloned()
-        .unwrap_or_default()
-}
-fn msg(n: &El) -> String {
-    if let Some(t) = n.child("p:text") {
-        return t.text.clone();
-    }
-    n.path(&["p188:txBody"])
-        .map(|t| {
-            t.kids("a:p")
-                .map(|p| {
-                    p.descendants()
-                        .filter(|e| matches!(e.name.as_str(), "a:t" | "a:br"))
-                        .map(|e| {
-                            if e.name == "a:br" {
-                                "\u{b}"
-                            } else {
-                                e.text.as_str()
-                            }
-                        })
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-fn anchor(n: &El, page: &Page) -> Anchor {
+fn anchor(n: &El, page: &Page, ctx: &super::text::TextContext<'_>) -> Result<Anchor> {
     let anchor = n
         .children
         .iter()
@@ -64,7 +90,7 @@ fn anchor(n: &El, page: &Page) -> Anchor {
                 && e.val::<u32>("sldId") != Some(page.slide_id)
         })
     }) {
-        return Anchor::Gone;
+        return Ok(Anchor::Gone);
     }
     // 挂在哪个元素：文本框、表格、图片、连线、组合各有各的标记，组合里的外面还套着组合的。
     let Some(mark) = anchor.and_then(|a| {
@@ -74,7 +100,7 @@ fn anchor(n: &El, page: &Page) -> Anchor {
             })
             .last()
     }) else {
-        return Anchor::Page;
+        return Ok(Anchor::Page);
     };
     let id = mark.val::<u32>("id");
     let creation = mark
@@ -88,23 +114,30 @@ fn anchor(n: &El, page: &Page) -> Anchor {
                     .is_some_and(|c| c.eq_ignore_ascii_case(id))
             })
     }) else {
-        return Anchor::Gone;
+        return Ok(Anchor::Gone);
     };
     let find = |name| anchor.and_then(|a| a.descendants().find(|e| e.name == name));
     let cell = find("ac:tcMk");
     let tx = find("ac:txMk");
     if cell.is_none() && tx.is_none() {
-        return Anchor::Element(e.id.clone());
+        return Ok(Anchor::Element(e.id.clone()));
     }
-    text_anchor(e, tx, cell).unwrap_or_else(|| Anchor::Lost(e.id.clone()))
+    Ok(text_anchor(e, tx, cell, ctx)
+        .transpose()?
+        .unwrap_or_else(|| Anchor::Lost(e.id.clone())))
 }
 /// 选中的那几个字，或没有文字标记的整格；对不上是 `None`。
-fn text_anchor(e: &Element, tx: Option<&El>, cell: Option<&El>) -> Option<Anchor> {
+fn text_anchor(
+    e: &Element,
+    tx: Option<&El>,
+    cell: Option<&El>,
+    ctx: &super::text::TextContext<'_>,
+) -> Option<Result<Anchor>> {
     let len = tx.map_or(Some(0), |n| {
         n.attr("len").unwrap_or("0").parse::<usize>().ok()
     })?;
     if len == 0 && cell.is_none() {
-        return Some(Anchor::Element(e.id.clone()));
+        return Some(Ok(Anchor::Element(e.id.clone())));
     }
     let (body, cell) = match cell {
         None => (e.text.as_ref()?, None),
@@ -117,19 +150,17 @@ fn text_anchor(e: &Element, tx: Option<&El>, cell: Option<&El>) -> Option<Anchor
             (body, Some(cell_address(row + 1, col)))
         }
     };
-    let Some(tx) = tx else {
+    if len == 0 {
         // 保留整格的地址，增删行列时才能知道有没有删掉它。
-        return Some(Anchor::Text {
+        return Some(Ok(Anchor::Text {
             id: e.id.clone(),
             cell,
             start: 0,
             len: 0,
             quote: String::new(),
-        });
-    };
-    if len == 0 {
-        return Some(Anchor::Element(e.id.clone()));
+        }));
     }
+    let tx = tx?;
     let start = tx.val::<usize>("cp")?;
     let units = anchor_units(body);
     let context = tx.child("ac:context").filter(|n| n.attr("hash").is_some());
@@ -139,13 +170,19 @@ fn text_anchor(e: &Element, tx: Option<&El>, cell: Option<&El>) -> Option<Anchor
         return None;
     }
     let quote = units.get(start..start.checked_add(len)?)?;
-    Some(Anchor::Text {
+    // 先验证选区，并按它实际的 UTF-8 字节数扣预算，再分配原文。
+    let bytes = char::decode_utf16(quote.iter().copied())
+        .try_fold(0, |n, c| c.ok().map(|c| n + c.len_utf8()))?;
+    if let Err(e) = ctx.reserve(bytes) {
+        return Some(Err(e));
+    }
+    Some(Ok(Anchor::Text {
         id: e.id.clone(),
         cell,
         start,
         len,
-        quote: String::from_utf16_lossy(quote),
-    })
+        quote: String::from_utf16(quote).ok()?,
+    }))
 }
 /// 锚点数字用的那一串：逐个 UTF-16 单元，软换行算一个 `\u{b}`，每段末尾一个 `\r`
 /// （真 PowerPoint 上测过表情、组合符、软换行，`docs/design.md` §4.7）。
@@ -170,93 +207,162 @@ pub(crate) fn read(
     page: &Page,
     warnings: &mut Vec<String>,
     ctx: &super::text::TextContext<'_>,
+    cancel: Option<&engine_core::Cancel>,
 ) -> Result<Vec<Comment>> {
     let mut out = Vec::new();
     for r in rels
         .iter()
         .filter(|r| !r.external && matches!(r.kind.as_str(), "comments" | "comment"))
     {
-        let Ok(root) = pkg.xml(&r.target) else {
-            warnings.push("批注部件读不了".into());
-            continue;
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        let root = match pkg.xml(&r.target) {
+            Ok(root) => root,
+            Err(Error::Damaged(_)) => {
+                warnings.push("批注部件读不了".into());
+                continue;
+            }
+            Err(e) => return Err(e),
         };
         for n in &root.children {
-            let before = out.len();
-            if n.name == "p:cm" {
+            if let Some(c) = cancel {
+                c.check()?;
+            }
+            if !matches!(n.name.as_str(), "p:cm" | "p188:cm") {
+                continue;
+            }
+            let author_name = author(n, authors);
+            let old = n.name == "p:cm";
+            let id_bytes = if old {
+                n.attr("authorId").map_or(0, str::len) + n.attr("idx").map_or(0, str::len) + 1
+            } else {
+                n.attr("id").map_or(0, str::len)
+            };
+            let time = n.attr(if old { "dt" } else { "created" });
+            ctx.reserve(
+                std::mem::size_of::<Comment>()
+                    + id_bytes
+                    + author_name.len()
+                    + time.map_or(0, str::len),
+            )?;
+            let text = msg(n, ctx, cancel)?;
+            let mut replies = Vec::new();
+            if !old {
+                for n in n.descendants().filter(|n| n.name == "p188:reply") {
+                    if let Some(c) = cancel {
+                        c.check()?;
+                    }
+                    let id = n.attr("id").unwrap_or("");
+                    let author_name = author(n, authors);
+                    let time = n.attr("created");
+                    ctx.reserve(
+                        std::mem::size_of::<Reply>()
+                            + id.len()
+                            + author_name.len()
+                            + time.map_or(0, str::len),
+                    )?;
+                    let text = msg(n, ctx, cancel)?;
+                    replies.push(Reply {
+                        id: id.into(),
+                        author: author_name.into(),
+                        time: time.map(str::to_owned),
+                        text,
+                    });
+                }
+            }
+            let anchor = if old {
                 let pos = n.child("p:pos");
-                out.push(Comment {
-                    id: format!(
+                Anchor::Point {
+                    x: pos.and_then(|n| n.val("x")).unwrap_or(0),
+                    y: pos.and_then(|n| n.val("y")).unwrap_or(0),
+                }
+            } else {
+                anchor(n, page, ctx)?
+            };
+            ctx.reserve(match &anchor {
+                Anchor::Element(id) | Anchor::Lost(id) => id.0.len() * std::mem::size_of::<u32>(),
+                Anchor::Text { id, cell, .. } => {
+                    id.0.len() * std::mem::size_of::<u32>() + cell.as_ref().map_or(0, String::len)
+                }
+                _ => 0,
+            })?;
+            out.push(Comment {
+                id: if old {
+                    format!(
                         "{}:{}",
                         n.attr("authorId").unwrap_or(""),
                         n.attr("idx").unwrap_or("")
-                    ),
-                    author: author(n, authors),
-                    time: n.attr("dt").map(str::to_owned),
-                    text: msg(n),
-                    resolved: None,
-                    replies: vec![],
-                    anchor: Anchor::Point {
-                        x: pos.and_then(|n| n.val("x")).unwrap_or(0),
-                        y: pos.and_then(|n| n.val("y")).unwrap_or(0),
-                    },
-                });
-            } else if n.name == "p188:cm" {
-                let replies = n
-                    .descendants()
-                    .filter(|n| n.name == "p188:reply")
-                    .map(|n| Reply {
-                        id: n.attr("id").unwrap_or("").into(),
-                        author: author(n, authors),
-                        time: n.attr("created").map(str::to_owned),
-                        text: msg(n),
-                    })
-                    .collect();
-                out.push(Comment {
-                    id: n.attr("id").unwrap_or("").into(),
-                    author: author(n, authors),
-                    time: n.attr("created").map(str::to_owned),
-                    text: msg(n),
-                    resolved: Some(n.attr("status") == Some("resolved")),
-                    replies,
-                    anchor: anchor(n, page),
-                });
-            }
-            if out.len() > before
-                && let Some(c) = out.last()
-            {
-                let quote = if let Anchor::Text { quote, .. } = &c.anchor {
-                    quote.len()
+                    )
                 } else {
-                    0
-                };
-                let replies: usize = c
-                    .replies
-                    .iter()
-                    .map(|r| {
-                        std::mem::size_of::<Reply>()
-                            + r.text.len()
-                            + r.author.len()
-                            + r.id.len()
-                            + r.time.as_ref().map_or(0, String::len)
-                    })
-                    .sum();
-                ctx.reserve(
-                    std::mem::size_of::<Comment>()
-                        + c.id.len()
-                        + c.author.len()
-                        + c.text.len()
-                        + c.time.as_ref().map_or(0, String::len)
-                        + match &c.anchor {
-                            Anchor::Element(id) | Anchor::Lost(id) | Anchor::Text { id, .. } => {
-                                id.0.len() * std::mem::size_of::<u32>()
-                            }
-                            _ => 0,
-                        }
-                        + quote
-                        + replies,
-                )?;
-            }
+                    n.attr("id").unwrap_or("").into()
+                },
+                author: author_name.into(),
+                time: time.map(str::to_owned),
+                text,
+                resolved: (!old).then(|| n.attr("status") == Some("resolved")),
+                replies,
+                anchor,
+            });
         }
     }
     Ok(out)
+}
+
+#[cfg(all(test, feature = "samples"))]
+mod tests {
+    use super::*;
+    use crate::{Document, Limits, Open, samples};
+    use std::{
+        cell::Cell,
+        io::{Cursor, Write},
+    };
+
+    #[test]
+    fn f2_reply_budget_and_cancel() {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("comments.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(zip, r#"<p188:cmLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main"><p188:cm id="c"><p188:replyLst>{}</p188:replyLst></p188:cm></p188:cmLst>"#, r#"<p188:reply id="r" authorId="author"/>"#.repeat(20)).unwrap();
+        let mut pkg =
+            Package::new(zip.finish().unwrap().into_inner().into(), Limits::default()).unwrap();
+        let doc = Document::open(samples::report(), &Open::default()).unwrap();
+        let theme = super::super::color::theme(None, String::new());
+        let budget = Cell::new(3000);
+        let ctx = super::super::text::TextContext {
+            theme: &theme,
+            map: &super::super::color::ColorMap::new(),
+            rels: &[],
+            pages: &[],
+            budget: &budget,
+        };
+        let rels = [Rel {
+            id: "c".into(),
+            kind: "comments".into(),
+            target: "comments.xml".into(),
+            external: false,
+        }];
+        let authors = HashMap::from([("author".into(), "a".repeat(1024))]);
+        let mut warnings = Vec::new();
+        let page = &doc.deck().pages[0];
+        assert!(matches!(
+            read(&mut pkg, &rels, &authors, page, &mut warnings, &ctx, None),
+            Err(Error::TooLarge)
+        ));
+        assert!(budget.get() < 1024);
+        let cancel = engine_core::Cancel::new();
+        cancel.cancel();
+        assert!(matches!(
+            read(
+                &mut pkg,
+                &rels,
+                &authors,
+                page,
+                &mut warnings,
+                &ctx,
+                Some(&cancel)
+            ),
+            Err(Error::Cancelled)
+        ));
+    }
 }

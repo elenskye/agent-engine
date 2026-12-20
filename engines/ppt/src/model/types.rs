@@ -5,6 +5,7 @@
 //! 百分比是十万分之一：都和文件里的单位一样，不换算、不丢精度。
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// 一个属性：求值后的值，和它写在哪一层。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -94,6 +95,8 @@ pub struct Layout {
     pub part: String,
     /// 文件里写的种类（`title`、`obj`、`twoObj`……）。
     pub kind: Option<String>,
+    /// 是否画母版的背景图形。
+    pub show_master_shapes: bool,
     /// 自己写的，没写就是母版的。
     pub background: Option<Sourced<Fill>>,
     pub elements: Vec<Element>,
@@ -173,6 +176,8 @@ pub struct Page {
     /// 用的版式：`Deck::layout` 拿得到。
     pub layout: LayoutRef,
     pub hidden: bool,
+    /// 是否画版式和母版的背景图形。
+    pub show_master_shapes: bool,
     /// 看得见的背景：自己写的，没写就是版式的、母版的。
     pub background: Option<Sourced<Fill>>,
     /// 从底到上；组合的孩子在组合里面。
@@ -211,6 +216,9 @@ pub struct Element {
     /// 组合里的元素：文件里写的、没换算的位置。
     pub own_frame: Option<Frame>,
     pub kind: Kind,
+    /// 所继承的预设几何中的常数调整值；没有的由预设给默认值。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub geometry_adjustments: BTreeMap<String, i64>,
     /// 形状、文本框、图片的填充。哪一层都没写的是 `None`（不填）；`a:grpFill` 已经换成组合的。
     pub fill: Option<Sourced<Fill>>,
     pub text: Option<TextBody>,

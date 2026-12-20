@@ -17,6 +17,25 @@ impl Borrow for Local {
         output: &str,
         cancel: &Cancel,
     ) -> Result<Vec<u8>> {
+        self.export_within(
+            app,
+            source,
+            ext,
+            output,
+            crate::Limits::default().file,
+            cancel,
+        )
+    }
+
+    fn export_within(
+        &self,
+        app: App,
+        source: Source<'_>,
+        ext: &str,
+        output: &str,
+        max: u64,
+        cancel: &Cancel,
+    ) -> Result<Vec<u8>> {
         let convert = |e| match e {
             OfficeError::Unsupported | OfficeError::NotInstalled(_) => Error::NoOffice(app),
             OfficeError::Cancelled => Error::Cancelled,
@@ -82,6 +101,12 @@ impl Borrow for Local {
                 app.label()
             ))));
         }
-        slot.read(&out).map_err(convert)
+        engine_core::office::read_within(&out, max).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::FileTooLarge {
+                Error::TooLarge
+            } else {
+                Error::Office(OfficeError::Io(e.kind().to_string()))
+            }
+        })
     }
 }

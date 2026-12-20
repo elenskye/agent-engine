@@ -58,17 +58,33 @@ impl Images {
             reading.context.push(format!("{location} 图片尺寸无效。"));
             return Ok(());
         }
-        #[cfg(target_os = "macos")]
-        let mut bytes = bytes;
-        if w.max(h) > 1568 {
-            #[cfg(target_os = "macos")]
-            if u64::from(w) * u64::from(h) <= 100_000_000
-                && let Some(small) = resize(&bytes, ext, scope)
-            {
-                bytes = small;
+        let bytes = if w.max(h) > 1568 {
+            if u64::from(w) * u64::from(h) > 100_000_000 {
+                reading
+                    .context
+                    .push(format!("{location} 图片像素过多，无法缩图，未附。"));
+                return Ok(());
             }
+            #[cfg(target_os = "macos")]
+            let small = resize(&bytes, ext, scope);
+            #[cfg(not(target_os = "macos"))]
+            let small = None;
             scope.check()?;
-        }
+            let Some(small) = small else {
+                let reason = if cfg!(target_os = "macos") {
+                    "缩图失败"
+                } else {
+                    "此平台无法缩图"
+                };
+                reading
+                    .context
+                    .push(format!("{location} {reason}，未附图片。"));
+                return Ok(());
+            };
+            small
+        } else {
+            bytes
+        };
         if bytes.len() > 5 * 1024 * 1024 {
             reading.context.push(format!("{location} 图片超过 5 MB。"));
             return Ok(());
@@ -225,7 +241,7 @@ fn resize(bytes: &[u8], ext: &str, scope: &Scope) -> Option<Vec<u8>> {
         }
         let resized = fs::read(&output).ok()?;
         let (format, width, height) = probe(&resized)?;
-        (format == ext && width.max(height) <= 1568).then_some(resized)
+        (format == ext && width > 0 && height > 0 && width.max(height) <= 1568).then_some(resized)
     })();
     let _ = fs::remove_dir_all(dir);
     result

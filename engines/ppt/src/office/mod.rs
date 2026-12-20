@@ -41,37 +41,100 @@ impl Held {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         )));
         let bad = |_| Error::Damaged("Keynote 包无法读取".into());
-        let (mut count, mut total) = (0, 0u64);
-        let mut dirs = vec![(from.to_path_buf(), held.0.clone())];
-        while let Some((from, to)) = dirs.pop() {
-            std::fs::create_dir(&to).map_err(bad)?;
-            for entry in std::fs::read_dir(from).map_err(bad)? {
+        for attempt in 0..2 {
+            let before = match snapshot_entries(from, limits, cancel) {
+                Ok(entries) => entries,
+                Err(Error::Damaged(_)) if attempt == 0 => continue,
+                Err(e) => return Err(e),
+            };
+            std::fs::create_dir(&held.0).map_err(bad)?;
+            let copied = before.iter().try_for_each(|entry| -> Result<()> {
                 cancel.check()?;
-                let entry = entry.map_err(bad)?;
-                count += 1;
-                if count > limits.entries {
-                    return Err(Error::TooLarge);
+                let source = from.join(&entry.path);
+                let target = held.0.join(&entry.path);
+                let kind = std::fs::symlink_metadata(&source).map_err(bad)?.file_type();
+                if entry.directory && kind.is_dir() {
+                    std::fs::create_dir(&target).map_err(bad)?;
+                } else if !entry.directory && kind.is_file() {
+                    std::fs::copy(source, target).map_err(bad)?;
+                } else {
+                    return Err(Error::Damaged("Keynote 文稿正在保存，请稍后再试".into()));
                 }
-                let ty = entry.file_type().map_err(bad)?;
-                let target = to.join(entry.file_name());
-                if ty.is_dir() {
-                    dirs.push((entry.path(), target));
-                } else if ty.is_file() {
-                    let len = entry.metadata().map_err(bad)?.len();
-                    total = total.checked_add(len).ok_or(Error::TooLarge)?;
-                    if total > limits.total || len > limits.media {
-                        return Err(Error::TooLarge);
-                    }
-                    std::fs::copy(entry.path(), target).map_err(bad)?;
-                }
+                Ok(())
+            });
+            cancel.check()?;
+            let after = snapshot_entries(from, limits, cancel);
+            if copied.is_ok() && after.as_ref().is_ok_and(|entries| *entries == before) {
+                return Ok(held);
+            }
+            match after {
+                Err(Error::TooLarge) => return Err(Error::TooLarge),
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                _ => {}
+            }
+            if attempt == 0 {
+                std::fs::remove_dir_all(&held.0).map_err(bad)?;
             }
         }
-        Ok(held)
+        Err(Error::Damaged("Keynote 文稿正在保存，请稍后再试".into()))
     }
 
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct SnapshotEntry {
+    path: PathBuf,
+    directory: bool,
+    size: u64,
+    modified: std::time::SystemTime,
+}
+
+/// 复制前后取同一份清单：相对路径、类型、大小和修改时间。
+fn snapshot_entries(from: &Path, limits: Limits, cancel: &Cancel) -> Result<Vec<SnapshotEntry>> {
+    let bad = |_| Error::Damaged("Keynote 包无法读取".into());
+    if !from.symlink_metadata().map_err(bad)?.is_dir() {
+        return Err(Error::NotPptx);
+    }
+    let mut dirs = vec![from.to_path_buf()];
+    let mut entries = Vec::new();
+    let (mut count, mut total) = (0, 0u64);
+    while let Some(dir) = dirs.pop() {
+        cancel.check()?;
+        for entry in std::fs::read_dir(dir).map_err(bad)? {
+            cancel.check()?;
+            let entry = entry.map_err(bad)?;
+            count += 1;
+            if count > limits.entries {
+                return Err(Error::TooLarge);
+            }
+            let meta = entry.path().symlink_metadata().map_err(bad)?;
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if meta.is_file() {
+                total = total.checked_add(meta.len()).ok_or(Error::TooLarge)?;
+                if total > limits.total || meta.len() > limits.media {
+                    return Err(Error::TooLarge);
+                }
+            } else {
+                continue;
+            }
+            entries.push(SnapshotEntry {
+                path: entry
+                    .path()
+                    .strip_prefix(from)
+                    .map_err(|_| Error::NotPptx)?
+                    .to_path_buf(),
+                directory: meta.is_dir(),
+                size: meta.len(),
+                modified: meta.modified().map_err(bad)?,
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
 }
 
 impl Drop for Held {
@@ -89,6 +152,21 @@ pub trait Borrow {
         output: &str,
         cancel: &Cancel,
     ) -> Result<Vec<u8>>;
+    fn export_within(
+        &self,
+        app: App,
+        source: Source<'_>,
+        ext: &str,
+        output: &str,
+        max: u64,
+        cancel: &Cancel,
+    ) -> Result<Vec<u8>> {
+        let bytes = self.export(app, source, ext, output, cancel)?;
+        if bytes.len() as u64 > max {
+            return Err(Error::TooLarge);
+        }
+        Ok(bytes)
+    }
     fn cache_dir(&self) -> Option<PathBuf> {
         Some(std::env::temp_dir())
     }
@@ -209,12 +287,23 @@ pub fn open(
     let valid = |b: &[u8]| match Document::open(b, options) {
         Ok(doc) if doc.format() == crate::Format::Pptx => Ok(()),
         Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(Error::TooLarge) => Err(Error::TooLarge),
         _ => Err(Error::Office(engine_core::office::Error::Script(format!(
             "{} 导出的 .pptx 无法读取",
             app.label()
         )))),
     };
-    let (bytes, cached) = cached_export(export, app, source, ext, "pptx", &hash, valid, cancel)?;
+    let (bytes, cached) = cached_export(
+        export,
+        app,
+        source,
+        ext,
+        "pptx",
+        &hash,
+        options.limits.file,
+        valid,
+        cancel,
+    )?;
     let mut doc = Document::open(bytes.as_slice(), options)?;
     doc.converted(kind, hash, cached);
     Ok((doc, Some(bytes)))
@@ -228,6 +317,7 @@ pub(crate) fn cached_export(
     ext: &str,
     output: &str,
     hash: &str,
+    max: u64,
     valid: impl Fn(&[u8]) -> Result<()>,
     cancel: &Cancel,
 ) -> Result<(Vec<u8>, bool)> {
@@ -235,18 +325,29 @@ pub(crate) fn cached_export(
     let path = export
         .cache_dir()
         .map(|dir| dir.join(format!("engine-ppt-{}-{hash}.{output}", app.bundle_id())));
-    if let Some(path) = &path
-        && let Ok(bytes) = std::fs::read(path)
-        && valid(&bytes).is_ok()
-    {
-        if let Ok(f) = std::fs::File::options().write(true).open(path) {
-            let _ = f.set_modified(std::time::SystemTime::now());
+    if let Some(path) = &path {
+        match engine_core::office::read_within(path, max) {
+            Ok(bytes) => match valid(&bytes) {
+                Ok(()) => {
+                    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+                        let _ = f.set_modified(std::time::SystemTime::now());
+                    }
+                    return Ok((bytes, true));
+                }
+                Err(Error::TooLarge) => return Err(Error::TooLarge),
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => {}
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => return Err(Error::TooLarge),
+            Err(_) => {}
         }
-        return Ok((bytes, true));
     }
     cancel.check()?;
-    let bytes = export.export(app, source, ext, output, cancel)?;
+    let bytes = export.export_within(app, source, ext, output, max, cancel)?;
     cancel.check()?;
+    if bytes.len() as u64 > max {
+        return Err(Error::TooLarge);
+    }
     valid(&bytes)?;
     if let Some(path) = path {
         let tmp = path.with_extension(format!(
@@ -295,6 +396,65 @@ mod tests {
     }
 
     #[test]
+    fn held_directory_rejects_continuous_saves() {
+        let dir =
+            std::env::temp_dir().join(format!("engine-ppt-hold-changing-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Index")).unwrap();
+        let changing = dir.join("Index/Document.iwa");
+        std::fs::write(&changing, b"start").unwrap();
+        for i in 0..500 {
+            std::fs::write(dir.join("Index").join(format!("{i}.iwa")), b"x").unwrap();
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let result = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    i += 1;
+                    std::fs::write(&changing, i.to_le_bytes()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            let result = Held::copy(&dir, Limits::default(), &Cancel::new());
+            stop.store(true, Ordering::Relaxed);
+            writer.join().unwrap();
+            result
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Err(Error::Damaged(_))));
+    }
+
+    #[test]
+    fn oversized_cache_is_rejected_before_validation() {
+        let dir =
+            std::env::temp_dir().join(format!("engine-ppt-cache-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("engine-ppt-com.microsoft.Powerpoint-over.pdf");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(1 << 30)
+            .unwrap();
+        let fake = Fake {
+            cache: Some(dir.clone()),
+            ..Default::default()
+        };
+        let result = cached_export(
+            &fake,
+            App::PowerPoint,
+            Source::Bytes(b"x"),
+            "pptx",
+            "pdf",
+            "over",
+            16,
+            |_| panic!("超限文件不应交给校验"),
+            &Cancel::new(),
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Err(Error::TooLarge)));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn pdf_cache_is_checked_and_keyed_by_source() {
         let dir = std::env::temp_dir().join(format!("engine-ppt-pdf-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -319,6 +479,7 @@ mod tests {
                 "pptx",
                 "pdf",
                 hash,
+                Limits::default().file,
                 valid,
                 &cancel,
             )

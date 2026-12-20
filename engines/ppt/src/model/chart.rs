@@ -122,26 +122,46 @@ fn cache(root: &El, pkg: &mut Package, complete: &mut bool) -> Result<Vec<Option
     }
     Ok(out)
 }
-fn rich(n: &El, pkg: &mut Package, complete: &mut bool) -> Result<String> {
-    let p: Vec<_> = n
-        .descendants()
-        .filter(|e| e.name == "a:p")
-        .map(|n| {
-            n.descendants()
-                .filter(|n| n.name == "a:t")
-                .map(|n| n.text.as_str())
-                .collect::<String>()
-        })
-        .collect();
-    if p.is_empty() {
-        Ok(cache(n, pkg, complete)?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" "))
-    } else {
-        Ok(p.join("\n"))
+pub(crate) fn rich_text(n: &El) -> Option<String> {
+    let mut paragraphs = n.kids("a:p").peekable();
+    paragraphs.peek()?;
+    let mut text = String::new();
+    for (i, p) in paragraphs.enumerate() {
+        if i != 0 {
+            text.push('\n');
+        }
+        for child in &p.children {
+            match child.name.as_str() {
+                "a:br" => text.push('\n'),
+                "a:r" | "a:fld" => {
+                    if let Some(t) = child.child("a:t") {
+                        text.push_str(&t.text);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
+    Some(text)
+}
+
+fn rich(n: &El, pkg: &mut Package, complete: &mut bool) -> Result<String> {
+    let tx = n.child("c:tx").or_else(|| n.child("cx:tx")).unwrap_or(n);
+    if let Some(v) = tx.path(&["cx:txData", "cx:v"]).or_else(|| tx.child("c:v")) {
+        return Ok(v.text.clone());
+    }
+    if let Some(text) = tx
+        .child("c:rich")
+        .or_else(|| tx.child("cx:rich"))
+        .and_then(rich_text)
+    {
+        return Ok(text);
+    }
+    Ok(cache(tx, pkg, complete)?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 /// 图型内 XML 次序是同 order 时的次序。规范树和模型使用同一个映射。
@@ -226,7 +246,11 @@ pub(crate) fn read(
     if let Some(xml) = xml.as_deref()
         && let Ok(info) = engine_excel::chart::part::read(xml)
     {
-        if info.kind != "other" {
+        if info.kind != "other"
+            && root
+                .path(&["c:chart", "c:title", "c:tx", "c:rich"])
+                .is_none()
+        {
             chart.title = info.title;
         }
         chart.legend = Some(info.legend);
@@ -275,6 +299,44 @@ pub(crate) fn read(
             chart.data_warning = Some(format!(
                 "图表缓存与工作簿核对有问题：{why}。画面是缓存，点击编辑数据后可能变样。"
             ));
+        }
+        // chart_data 只核对标题、标签、可见系列名和四种数据源的首个引用。
+        // 逐层按它实际选中的节点计数，避免把误差线、气泡大小或扩展内的引用算进去。
+        let mut checked = 0;
+        let mut total = 0;
+        for n in root.descendants() {
+            eval.check_cancel()?;
+            match n.name.as_str() {
+                "c:multiLvlStrRef" | "c:numRef" | "c:strRef" => total += 1,
+                "c:title" | "c:dLbl" | "c:dLbls" => {
+                    checked += usize::from(n.path(&["c:tx", "c:strRef"]).is_some())
+                }
+                _ => {}
+            }
+        }
+        if let Some(area) = root.path(&["c:chart", "c:plotArea"]) {
+            for series in area
+                .children
+                .iter()
+                .filter(|n| n.name.ends_with("Chart"))
+                .flat_map(|n| n.kids("c:ser"))
+            {
+                eval.check_cancel()?;
+                checked += usize::from(series.path(&["c:tx", "c:strRef"]).is_some());
+                for key in ["c:cat", "c:xVal", "c:val", "c:yVal"] {
+                    if series.child(key).is_some_and(|source| {
+                        source.child("c:numRef").is_some() || source.child("c:strRef").is_some()
+                    }) {
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        if total > checked {
+            chart
+                .data_warning
+                .get_or_insert_with(String::new)
+                .push_str("部分图表引用无法与内嵌工作簿核对。");
         }
     }
     if !chart.complete {
@@ -533,6 +595,7 @@ fn decode(
         )
     });
     let mut orders = Vec::new();
+    let mut shared_numeric = false;
     for n in &plot.children {
         let Some((kind, three)) = chart_kind(n) else {
             continue;
@@ -553,7 +616,7 @@ fn decode(
                 },
                 None => String::new(),
             };
-            let categories = s
+            let categories: Vec<_> = s
                 .child("c:cat")
                 .map(|n| cache(n, pkg, &mut chart.complete))
                 .transpose()?
@@ -561,7 +624,18 @@ fn decode(
                 .into_iter()
                 .map(Option::unwrap_or_default)
                 .collect();
-            let categories = series_categories(&mut chart.categories, categories);
+            // 数值和字符串不能共用同一份分类，否则归一数值时会改掉字符串的前导零。
+            let numeric = s
+                .child("c:cat")
+                .is_some_and(|n| n.child("c:numRef").is_some() || n.child("c:numLit").is_some());
+            if chart.categories.is_empty() {
+                shared_numeric = numeric;
+            }
+            let categories = if !categories.is_empty() && numeric != shared_numeric {
+                Some(categories)
+            } else {
+                series_categories(&mut chart.categories, categories)
+            };
             chart.series.push(Series {
                 name,
                 kind: kind.into(),

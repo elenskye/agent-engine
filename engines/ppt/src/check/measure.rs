@@ -1,4 +1,4 @@
-//! 量字：宽用系统的字体度量，高按 PowerPoint 的规则（一行是最大字号的 1.2 倍，不分字体）。单位是磅。
+//! 量字：宽用系统的字体度量，高用字体自身的行高，量不到时按字号的 1.2 倍。单位是磅。
 //!
 //! 规则都是照 `tests/fixtures/measure` 里 PowerPoint 报的数试出来的：西文带字偶距，行末的空格和中文标点可以
 //! 伸出框外，第一段的段前、最后一段的段后不占地方。
@@ -25,7 +25,7 @@ pub(crate) struct Style<'a> {
 
 /// 一行不折时多宽。
 pub(crate) fn width(text: &str, style: &Style<'_>) -> f64 {
-    wrap(&glyphs(text, style), f64::MAX, f64::MAX, style.size)
+    wrap(&glyphs(text, style), f64::MAX, f64::MAX, style.size * LINE)
         .iter()
         .map(|l| l.width)
         .sum()
@@ -33,7 +33,13 @@ pub(crate) fn width(text: &str, style: &Style<'_>) -> f64 {
 
 /// 一段字（不含换段）在这么宽里折成几行，至少一行。
 pub(crate) fn lines(text: &str, style: &Style<'_>, available: f64) -> usize {
-    wrap(&glyphs(text, style), available, available, style.size).len()
+    wrap(
+        &glyphs(text, style),
+        available,
+        available,
+        style.size * LINE,
+    )
+    .len()
 }
 
 /// 自动缩字的程度：字号乘多少、行距的百分比减多少。
@@ -85,7 +91,7 @@ pub(crate) fn flow(body: &TextBody, available: f64, scale: Scale) -> Option<Flow
     for (i, para) in body.paras.iter().enumerate() {
         let rows = paragraph(para, available, scale.font)?;
         let space = |s, row: Option<&Line>| match s {
-            Spacing::Percent(p) => p as f64 / 100_000.0 * LINE * row.map_or(0.0, |l| l.size),
+            Spacing::Percent(p) => p as f64 / 100_000.0 * row.map_or(0.0, |l| l.height),
             Spacing::Points(p) => p as f64 / 100.0,
         };
         if i > 0 {
@@ -93,7 +99,7 @@ pub(crate) fn flow(body: &TextBody, available: f64, scale: Scale) -> Option<Flow
         }
         gap = space(para.after.value, rows.last());
         for (n, row) in rows.iter().enumerate() {
-            let plain = LINE * row.size;
+            let plain = row.height;
             let line = match para.line.value {
                 Spacing::Percent(p) => plain * (p as f64 / 100_000.0 - scale.line_cut),
                 Spacing::Points(p) => p as f64 / 100.0,
@@ -121,12 +127,13 @@ struct Glyph {
     c: char,
     width: f64,
     size: f64,
+    height: f64,
 }
 #[derive(Clone, Copy, Default)]
 struct Line {
     width: f64,
-    /// 这一行最大的字号。
-    size: f64,
+    /// 这一行最大的自然行高。
+    height: f64,
 }
 
 /// 一段折成的行；里面有公式的是 `None`。
@@ -198,9 +205,13 @@ fn paragraph(para: &Para, available: f64, scale: f64) -> Option<Vec<Line>> {
         at += segment.len() + 1;
         // 空行多高看结束它的那个换行符；段末的看 `endParaRPr`。
         let empty = if segments.peek().is_some() {
-            glyphs[at - 1].size
+            glyphs[at - 1].height
         } else {
-            end_size
+            glyphs
+                .last()
+                .filter(|g| g.size > 0.0)
+                .map_or(LINE, |g| g.height / g.size)
+                * end_size
         };
         let indent = if rows.is_empty() { first } else { margin };
         let mut part = wrap(segment, available - indent, available - margin, empty);
@@ -256,33 +267,41 @@ fn shape(chars: &[char], wide: &[bool], style: &Style<'_>, out: &mut Vec<Glyph>)
     for part in wide.chunk_by(|a, b| a == b) {
         let text = &chars[at..at + part.len()];
         at += part.len();
-        let mut push = |c, width| {
+        let mut push = |c, width, height| {
             out.push(Glyph {
                 c,
                 width: width * style.size,
                 size: style.size,
+                height: height * style.size,
             });
         };
         if part[0] {
             let ea: &Option<Arc<Face>> = ea.get_or_insert_with(|| face(true));
+            let height = ea.as_ref().map_or(LINE, |f| fonts::line_height(f));
             for &c in text {
-                let width = ea
+                if let Some(width) = ea.as_ref().and_then(|f| f.advance(c)) {
+                    push(c, width, height);
+                } else if let Some(f) = spare
+                    .get_or_insert_with(|| fonts::spare(style.bold))
                     .as_ref()
-                    .and_then(|f| f.advance(c))
-                    .or_else(|| {
-                        spare
-                            .get_or_insert_with(|| fonts::spare(style.bold))
-                            .as_ref()?
-                            .advance(c)
-                    })
-                    .unwrap_or_else(|| table(c, style.bold));
-                push(c, width);
+                    && let Some(width) = f.advance(c)
+                {
+                    push(c, width, fonts::line_height(f));
+                } else {
+                    push(c, table(c, style.bold), height);
+                }
             }
         } else {
             let latin: &Option<Arc<Face>> = latin.get_or_insert_with(|| face(false));
+            let height = latin.as_ref().map_or(LINE, |f| fonts::line_height(f));
             match latin.as_ref().and_then(|f| f.advances(text)) {
-                Some(widths) => text.iter().zip(widths).for_each(|(&c, w)| push(c, w)),
-                None => text.iter().for_each(|&c| push(c, table(c, style.bold))),
+                Some(widths) => text
+                    .iter()
+                    .zip(widths)
+                    .for_each(|(&c, w)| push(c, w, height)),
+                None => text
+                    .iter()
+                    .for_each(|&c| push(c, table(c, style.bold), height)),
             }
         }
     }
@@ -338,7 +357,7 @@ fn wrap(glyphs: &[Glyph], first: f64, rest: f64, empty: f64) -> Vec<Line> {
     if glyphs.is_empty() {
         return vec![Line {
             width: 0.0,
-            size: empty,
+            height: empty,
         }];
     }
     let mut out = vec![];
@@ -370,7 +389,7 @@ fn wrap(glyphs: &[Glyph], first: f64, rest: f64, empty: f64) -> Vec<Line> {
             if !space {
                 seen.width = x;
             }
-            seen.size = seen.size.max(g.size);
+            seen.height = seen.height.max(g.height);
             i += 1;
         }
         start = match cut {

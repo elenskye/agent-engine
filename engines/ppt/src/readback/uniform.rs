@@ -43,13 +43,14 @@ fn whole(n: &Node, prop: &str, level: Option<u64>) -> Option<Value> {
     let first = values.first()?;
     (!first.is_null() && values.iter().all(|v| v == first)).then(|| first.clone())
 }
-fn declaration(n: &Node, prop: &str, level: Option<u64>) -> Vec<Value> {
+pub(super) fn declaration(n: &Node, prop: &str, level: Option<u64>) -> Vec<Value> {
     fn visit(
         node: &Value,
         parent: &str,
         prop: &str,
         level: Option<u64>,
         in_level: bool,
+        position: (usize, usize),
         values: &mut Vec<Value>,
     ) {
         let name = node[0].as_str().unwrap_or("");
@@ -103,7 +104,7 @@ fn declaration(n: &Node, prop: &str, level: Option<u64>) -> Vec<Value> {
                     Some(node.clone())
                 }
                 "color" if name == "a:fontRef" => Some(node[3].clone()),
-                "latin" | "ea" if name == "a:fontRef" => node[1].get("idx").cloned(),
+                "latin" | "ea" | "cs" if name == "a:fontRef" => node[1].get("idx").cloned(),
                 "size" | "bold" | "italic" | "underline" | "spacing" | "strike" | "baseline"
                 | "caps"
                     if matches!(name, "a:rPr" | "a:defRPr") =>
@@ -121,12 +122,19 @@ fn declaration(n: &Node, prop: &str, level: Option<u64>) -> Vec<Value> {
                 }
                 "latin" if name == "a:latin" => Some(node.clone()),
                 "ea" if name == "a:ea" => Some(node.clone()),
-                "align"
+                "cs" if name == "a:cs" => Some(node.clone()),
+                "align" | "margin_left" | "indent"
                     if name == "a:pPr"
                         || name == "a:defPPr"
                         || name.starts_with("a:lvl") && name.ends_with("pPr") =>
                 {
-                    node[1].get("algn").cloned()
+                    node[1]
+                        .get(match prop {
+                            "align" => "algn",
+                            "margin_left" => "marL",
+                            _ => "indent",
+                        })
+                        .cloned()
                 }
                 "line" if name == "a:lnSpc" => Some(node.clone()),
                 "before" if name == "a:spcBef" => Some(node.clone()),
@@ -138,18 +146,26 @@ fn declaration(n: &Node, prop: &str, level: Option<u64>) -> Vec<Value> {
                 }
                 _ => None,
             };
-            if let Some(v) = value
-                && values.last() != Some(&v)
-            {
-                values.push(v);
+            if let Some(v) = value {
+                // 段默认、列表级别和字符覆盖作用范围不同，即使同值也不能互相抵消。
+                values.push(json!([position, parent, name, v]));
             }
         }
+        let (mut para, mut run) = position;
         for child in node[3].as_array().into_iter().flatten() {
-            visit(child, name, prop, level, in_level, values);
+            match child[0].as_str() {
+                Some("a:p") => {
+                    para += 1;
+                    run = 0;
+                }
+                Some("a:r" | "a:fld" | "a:br") => run += 1,
+                _ => {}
+            }
+            visit(child, name, prop, level, in_level, (para, run), values);
         }
     }
     let mut values = Vec::new();
-    visit(&n.local, "", prop, level, true, &mut values);
+    visit(&n.local, "", prop, level, true, (0, 0), &mut values);
     values
 }
 pub(super) fn candidates(
@@ -163,6 +179,9 @@ pub(super) fn candidates(
     for &(i, j) in &pairs.matched {
         cancel.check()?;
         let (old, new) = (&a.pages[i], &b.pages[j]);
+        if old.get("layout").is_null() || new.get("layout").is_null() {
+            continue;
+        }
         let master = old.get("layout")[0].as_u64().unwrap_or(0) as usize;
         let layout = old.get("layout")[1].as_u64().unwrap_or(0) as usize;
         let size = &a.settings["size"];

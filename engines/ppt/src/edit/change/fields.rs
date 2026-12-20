@@ -198,7 +198,7 @@ pub(super) fn geom(e: &Element) -> &str {
 }
 
 /// 组合里面的坐标系，从原文取；没有的当 0，和读取一样。
-fn inner(doc: &roxmltree::Document<'_>, group: &ElementId) -> Result<Inner, Reason> {
+pub(super) fn inner(doc: &roxmltree::Document<'_>, group: &ElementId) -> Result<Inner, Reason> {
     let t = transform(node(doc, group)?).ok_or_else(missing)?;
     let pair = |name, keys: [&str; 2]| {
         let [a, b] = keys.map(|k| {

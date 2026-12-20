@@ -3,7 +3,7 @@
   "title": "在演示文稿里找字",
   "summary": "在演示文稿（含 .ppt、.key）里找词句，给出页和元素",
   "description": "在演示文稿（.pptx、.pptm、.potx、.ppsx（含 Strict）、.ppt、.key）里找一个词或一句话，交回每处的页码、元素、原文和前后文；简繁、全角半角、大小写都认。",
-  "details": "按元素（表格按行）找整句，找不到才按词。自动填字用‹页码›、‹日期›等标记。也找替代文字、图表标签和缓存数字、链接地址；不指定 pages 时还找节名和自定义放映名。 .ppt、.key 借本机 PowerPoint、Keynote 转成 .pptx 后只读；编号只适用于转换稿。.ppt 里外链的图，PowerPoint 打开时可能自己去取。",
+  "details": "按元素（表格按行）找整句，找不到才按词。自动填字用‹页码›、‹日期›等标记。也找替代文字、图表标签和缓存数字、链接地址；不指定 pages 时还找节名和自定义放映名。 .ppt、.key 借本机 PowerPoint、Keynote 转成 .pptx 后只读；编号只适用于转换稿。.ppt 里外链的图，PowerPoint 打开时可能自己去取。 也找坐标轴标题，空节命中无物理页，省略 page；名称及位置标签过长会截断。读取警告随结果交回，查找可能不全。命中累计预算超限报 too_large，可缩小页范围。",
   "params": {
     "type": "object",
     "properties": {
@@ -43,7 +43,7 @@
             "comments"
           ]
         },
-        "description": "在哪几样里找：页面、备注、批注",
+        "description": "在哪几样里找（至少一样）：页面、备注、批注",
         "maxItems": 3,
         "default": [
           "body",

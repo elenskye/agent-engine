@@ -368,7 +368,16 @@ fn comments_on_cells_and_pictures() {
     let made = run(&file, cell("A3", "高", "最高潮位")).unwrap();
     assert_eq!(anchor(&made.bytes, 8), in_cell(2, "潮位"));
     let made = run(&file, cell("A3", "高", "高水位")).unwrap();
-    assert_eq!(anchor(&made.bytes, 8), Anchor::Element(ElementId(vec![3])));
+    assert_eq!(
+        anchor(&made.bytes, 8),
+        Anchor::Text {
+            id: ElementId(vec![3]),
+            cell: Some("A3".into()),
+            start: 0,
+            len: 0,
+            quote: String::new()
+        }
+    );
     assert!(made.warnings[0].contains("挂在整个格子上"));
     // 别的格子不影响它；整稿替换也跟着算。
     let made = run(&file, cell("A4", "低", "低平潮位")).unwrap();
@@ -1184,4 +1193,37 @@ fn p1_notes_and_comment_xml_text_nodes() {
         Anchor::Text { start: 2, .. }
     ));
     assert!(verify::package(&made.bytes).unwrap().is_empty());
+}
+
+#[test]
+fn f2_delete_cell_with_explicit_zero_length_mark() {
+    let mut parts = unpack(&marked());
+    let path = "ppt/comments/modernComment_8_0.xml";
+    let xml = text(&parts, path);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let tx = doc.descendants().find(|n| n.has_tag_name("txMk")).unwrap();
+    swap(
+        &mut parts,
+        path,
+        &xml[tx.range()],
+        r#"<ac:txMk cp="0" len="0"/>"#,
+    );
+    let file = pack(&parts);
+    assert!(
+        matches!(&open(&file).deck().pages[7].comments[0].anchor, Anchor::Text { cell: Some(c), len: 0, .. } if c == "A3")
+    );
+    let spec: engine_ppt::edit::ObjectEdits = serde_json::from_value(json!({"edits":[{"action":"set_data","page":8,"id":"3","expect":"沉积物记录","object":{"table":{"rows":[["采样位置","","浓度"],["潮位","有机碳","含氮量"]]}}}]})).unwrap();
+    let made = engine_ppt::edit::change(
+        &file,
+        &spec,
+        &|_| Err("没有图".into()),
+        Limits::default(),
+        &Cancel::new(),
+    )
+    .unwrap();
+    assert!(matches!(
+        open(&made.bytes).deck().pages[7].comments[0].anchor,
+        Anchor::Lost(_)
+    ));
+    assert!(made.warnings.iter().any(|w| w.contains("被删格子上的批注")));
 }

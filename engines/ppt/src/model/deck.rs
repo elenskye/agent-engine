@@ -63,12 +63,19 @@ fn load_master(
     pkg: &mut Package,
     part: &str,
     warnings: &mut Vec<String>,
+    cancel: Option<&Cancel>,
 ) -> Result<Option<RawMaster>> {
+    if let Some(c) = cancel {
+        c.check()?;
+    }
     let Some(root) = optional(pkg, part, warnings, "母版")? else {
         return Ok(None);
     };
     let rels = optional_rels(pkg, part, warnings)?;
     let theme_part = related(&rels, "theme", None).unwrap_or("").to_string();
+    if let Some(c) = cancel {
+        c.check()?;
+    }
     let theme_xml = if theme_part.is_empty() {
         None
     } else {
@@ -84,7 +91,14 @@ fn load_master(
     let mut layouts = Vec::new();
     if let Some(list) = root.child("p:sldLayoutIdLst") {
         for n in list.kids("p:sldLayoutId") {
-            if let Some(part) = related(&rels, "slideLayout", n.attr("r:id"))
+            if let Some(c) = cancel {
+                c.check()?;
+            }
+            let id = n
+                .attr("r:id")
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::Damaged("版式名单缺关系编号".into()))?;
+            if let Some(part) = related(&rels, "slideLayout", Some(id))
                 && let Some(layout) = optional(pkg, part, warnings, "版式")?
             {
                 let lm = color::mapping(&map, &layout);
@@ -102,6 +116,9 @@ fn load_master(
         .iter()
         .filter(|r| !r.external && r.kind == "slideLayout")
     {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
         if layouts
             .iter()
             .any(|l| l.part.eq_ignore_ascii_case(&r.target))
@@ -148,8 +165,15 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
     let mut raw = Vec::new();
     if let Some(list) = presentation.child("p:sldMasterIdLst") {
         for n in list.kids("p:sldMasterId") {
-            if let Some(part) = related(&rels, "slideMaster", n.attr("r:id"))
-                && let Some(m) = load_master(pkg, part, &mut warnings)?
+            if let Some(c) = cancel {
+                c.check()?;
+            }
+            let id = n
+                .attr("r:id")
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::Damaged("母版名单缺关系编号".into()))?;
+            if let Some(part) = related(&rels, "slideMaster", Some(id))
+                && let Some(m) = load_master(pkg, part, &mut warnings, cancel)?
             {
                 raw.push(m);
             }
@@ -177,7 +201,7 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
     } else {
         vec![]
     };
-    let authors = comments::authors(pkg, &rels);
+    let authors = comments::authors(pkg, &rels, &mut warnings, cancel)?;
     // 字体和颜色等继承值会在每截文字中展开，限制语义模型的累计内存。
     let budget = std::cell::Cell::new(256 * 1024 * 1024);
     let mut masters = Vec::new();
@@ -293,6 +317,8 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
                     .into(),
                 part: l.part.clone(),
                 kind: l.root.attr("type").map(str::to_owned),
+                show_master_shapes: l.root.attr("showMasterSp").is_none()
+                    || l.root.flag("showMasterSp"),
                 elements: element::elements(&l.root, &eval, pkg, &mut warnings)?,
             });
         }
@@ -395,7 +421,7 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
                     .map(|b| -> Result<Notes> {
                         Ok(Notes {
                             part: part.into(),
-                            text: text::body(
+                            text: text::body_cancel(
                                 b,
                                 &TextStyles {
                                     bodies: vec![],
@@ -405,6 +431,7 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
                                     table_default: None,
                                 },
                                 &notes_eval.text_context(),
+                                cancel,
                             )?,
                         })
                     })
@@ -431,6 +458,7 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
                     layout: usize::MAX,
                 }),
             hidden: root.attr("show").is_some_and(|_| !root.flag("show")),
+            show_master_shapes: root.attr("showMasterSp").is_none() || root.flag("showMasterSp"),
             elements,
             notes,
             comments: vec![],
@@ -460,6 +488,7 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
             &page,
             &mut local_warnings,
             &eval.text_context(),
+            cancel,
         )?;
         warnings.extend(
             local_warnings
@@ -485,22 +514,31 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
                 .collect(),
         })
         .collect();
-    let shows: Vec<Show> = presentation
+    let mut shows = Vec::new();
+    for n in presentation
         .descendants()
         .filter(|n| n.name == "p:custShow")
-        .map(|n| Show {
+    {
+        let mut pages = Vec::new();
+        for slide in n.descendants().filter(|n| n.name == "p:sld") {
+            if let Some(c) = cancel {
+                c.check()?;
+            }
+            let id = slide
+                .attr("r:id")
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::Damaged("放映名单缺关系编号".into()))?;
+            if let Some(i) = related(&rels, "slide", Some(id))
+                .and_then(|part| parts.iter().position(|p| p.eq_ignore_ascii_case(part)))
+            {
+                pages.push(i + 1);
+            }
+        }
+        shows.push(Show {
             name: n.attr("name").unwrap_or("").into(),
-            pages: n
-                .descendants()
-                .filter(|n| n.name == "p:sld")
-                .filter_map(|n| {
-                    related(&rels, "slide", n.attr("r:id"))
-                        .and_then(|part| parts.iter().position(|p| p.eq_ignore_ascii_case(part)))
-                        .map(|i| i + 1)
-                })
-                .collect(),
-        })
-        .collect();
+            pages,
+        });
+    }
     for (name, pages) in sections
         .iter()
         .map(|s| (&s.name, &s.pages))
@@ -529,4 +567,24 @@ pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Re
         strict: presentation.strict,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    #[test]
+    fn f2_master_loading_checks_cancel() {
+        let zip = zip::ZipWriter::new(Cursor::new(Vec::new()))
+            .finish()
+            .unwrap()
+            .into_inner();
+        let mut pkg = Package::new(zip.into(), crate::Limits::default()).unwrap();
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert!(matches!(
+            load_master(&mut pkg, "master.xml", &mut vec![], Some(&cancel)),
+            Err(Error::Cancelled)
+        ));
+    }
 }

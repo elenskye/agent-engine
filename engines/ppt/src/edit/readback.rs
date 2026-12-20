@@ -180,14 +180,40 @@ pub(super) fn differs(
 fn same_text(lines: &[Line], body: &TextBody) -> bool {
     lines.len() == body.paras.len()
         && lines.iter().zip(&body.paras).all(|(line, para)| {
-            let bold = para
-                .spans
+            let bold = para.spans.iter().flat_map(|s| {
+                let direct = s.props.bold.value && s.props.bold.from == Layer::Direct;
+                s.text.chars().map(move |_| direct)
+            });
+            let want = line
+                .runs
                 .iter()
-                .filter(|s| s.props.bold.value && s.props.bold.from == Layer::Direct)
-                .map(|s| s.text.as_str());
-            let want = line.runs.iter().filter(|(_, b)| *b);
-            line.level == para.level
-                && line.plain() == para.plain()
-                && want.map(|(s, _)| s.as_str()).collect::<String>() == bold.collect::<String>()
+                .flat_map(|(s, b)| s.chars().map(move |_| *b));
+            line.level == para.level && line.plain() == para.plain() && want.eq(bold)
         })
+}
+
+#[cfg(all(test, feature = "samples"))]
+#[test]
+fn f1_bold_positions() {
+    let doc = Document::open(crate::samples::report(), &crate::Open::default()).unwrap();
+    let mut body = doc.deck().pages[0].elements[0].text.clone().unwrap();
+    body.paras.truncate(1);
+    let p = &mut body.paras[0];
+    let mut span = p.spans[0].clone();
+    span.props.bold.from = Layer::Direct;
+    span.text = "甲".into();
+    span.props.bold.value = false;
+    p.spans = vec![span.clone(); 3];
+    p.spans[1].props.bold.value = true;
+    p.spans[2].props.bold.value = true;
+    let want = Line {
+        level: p.level,
+        runs: vec![("甲甲".into(), true), ("甲".into(), false)],
+    };
+    assert!(!same_text(&[want], &body));
+    let want = Line {
+        level: body.paras[0].level,
+        runs: vec![("甲".into(), false), ("甲甲".into(), true)],
+    };
+    assert!(same_text(&[want], &body));
 }

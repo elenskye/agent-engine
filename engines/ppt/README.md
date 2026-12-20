@@ -4,8 +4,6 @@
 
 ## 引用
 
-开发中用工作区路径；1.6.0 发版后可钉 tag。
-
 ```toml
 engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
 ```

@@ -519,12 +519,24 @@ impl<'a> Board<'a> {
         images: &mut Images<'_>,
         problems: &mut Problems,
     ) {
+        self.object_at(index, o, None, images, problems);
+    }
+
+    /// 替换时可直接给原有的局部框。
+    pub(super) fn object_at(
+        &mut self,
+        index: usize,
+        o: &Object,
+        frame: Option<Frame>,
+        images: &mut Images<'_>,
+        problems: &mut Problems,
+    ) {
         let label = match o.name.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => format!("{}「{name}」", self.at),
             _ => format!("{}第 {} 个对象", self.at, index + 1),
         };
         let mut wrong = Vec::new();
-        if let Some(mut element) = self.build(o, images, &mut wrong) {
+        if let Some(mut element) = self.build(o, frame, images, &mut wrong) {
             // 字填进占位符的照占位符的先后，别的照写的先后盖在上面。
             element.order = match (o.layer, &element.what) {
                 (Some(Stack::Back), _) => (-1, index),
@@ -551,6 +563,7 @@ impl<'a> Board<'a> {
     fn build(
         &mut self,
         o: &Object,
+        frame: Option<Frame>,
         images: &mut Images<'_>,
         wrong: &mut Vec<Wrong>,
     ) -> Option<Element> {
@@ -672,6 +685,12 @@ impl<'a> Board<'a> {
                         element.frame.rotation =
                             (element.frame.rotation + rotation).rem_euclid(21_600_000);
                     }
+                    if let Some(frame) = frame {
+                        element.frame = frame;
+                        if o.rotate.is_some() {
+                            element.frame.rotation = rotation.rem_euclid(21_600_000);
+                        }
+                    }
                     Some(element)
                 }
                 Err(e) => {
@@ -708,6 +727,32 @@ impl<'a> Board<'a> {
                 },
                 rotation: 0,
                 slot: None,
+            }
+        } else if let Some(frame) = frame {
+            let rotation = self.rotation(o).unwrap_or_else(|e| {
+                wrong.push(e);
+                0
+            });
+            let slot = o.area.as_deref().and_then(|area| match self.claim(area) {
+                Ok(slot) => Some(slot),
+                Err(e) => {
+                    wrong.push(e);
+                    None
+                }
+            });
+            Place {
+                rect: Rect {
+                    x: frame.x,
+                    y: frame.y,
+                    w: frame.width,
+                    h: frame.height,
+                },
+                rotation: if o.rotate.is_some() {
+                    rotation
+                } else {
+                    frame.rotation
+                },
+                slot,
             }
         } else {
             match self.place(o, line) {
@@ -748,8 +793,16 @@ impl<'a> Board<'a> {
                     if matches!(slot_kind, Some(SlotKind::Object | SlotKind::Table)) {
                         slot = place.slot;
                     }
-                    rotation = 0;
-                    rect.h = grid.heights.iter().sum();
+                    if let Some(frame) = frame {
+                        rotation = frame.rotation;
+                        grid.heights = super::table::split(
+                            frame.height,
+                            &grid.heights.iter().map(|h| *h as f64).collect::<Vec<_>>(),
+                        );
+                    } else {
+                        rotation = 0;
+                        rect.h = grid.heights.iter().sum();
+                    }
                     What::Table(grid, look)
                 }
                 Err(list) => {
@@ -853,7 +906,13 @@ impl<'a> Board<'a> {
                 },
             }
         };
+        let previous_frame = frame;
         let mut frame = rect.frame(rotation);
+        if let Some(old) = previous_frame {
+            frame.flip_h = old.flip_h;
+            frame.flip_v = old.flip_v;
+            placed = true;
+        }
         if !placed && let Some(f) = slot.and_then(|i| self.canvas.slots[i].element.frame.as_ref()) {
             frame = f.value;
         }

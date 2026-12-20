@@ -266,6 +266,12 @@
       "message": "有几处做不了，整批没改。",
       "hint": "照错误里逐条写的原因改：嵌入对象、动画、SmartArt 这些引擎只保留、不改，请用户在 PowerPoint 里改。",
       "retry": true
+    },
+    {
+      "kind": "verify_failed",
+      "message": "改好的文稿核对不过，没有交出文件。",
+      "hint": "照错误里的位置检查原稿，必要时请用户在 PowerPoint 里改。",
+      "retry": false
     }
   ],
   "cost": {

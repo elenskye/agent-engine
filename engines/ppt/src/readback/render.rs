@@ -45,6 +45,7 @@ fn name(key: &str) -> &str {
         "background" => "背景",
         "frame" | "own_frame" => "位置尺寸",
         "hidden" => "隐藏",
+        "show_master_shapes" => "显示背景图形",
         "crop" => "裁切",
         "image" => "图片",
         "kind" => "种类",
@@ -129,7 +130,15 @@ fn delta(before: &Value, after: &Value, key: &str) -> String {
         } else {
             1.
         };
-        return format!("{:.4}{unit} → {:.4}{unit}", x / scale, y / scale);
+        let from = format!("{:.4}{unit}", x / scale);
+        let to = format!("{:.4}{unit}", y / scale);
+        if from == to
+            && scale == 360_000.
+            && let (Some(x), Some(y)) = (before.as_i64(), after.as_i64())
+        {
+            return format!("{from}（{:+} EMU）", i128::from(y) - i128::from(x));
+        }
+        return format!("{from} → {to}");
     }
     format!("{a} → {b}")
 }
@@ -149,7 +158,10 @@ fn residual(a: &Value, b: &Value, paths: &[&String]) -> (Vec<String>, Vec<String
     let mut lines = Vec::new();
     let mut said = Vec::new();
     for (mark, title) in BLOCKS {
-        let mine: Vec<_> = paths.iter().filter(|p| p.contains(mark)).collect();
+        let mine: Vec<_> = paths
+            .iter()
+            .filter(|p| p.contains(mark) && !p.ends_with("/子项顺序"))
+            .collect();
         if mine.is_empty() {
             continue;
         }
@@ -315,7 +327,10 @@ fn path_name(c: &Change, path: &str) -> String {
             .get(i.saturating_sub(1))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let category = c.details["categories"]
+        let category = c.details["series_categories"]
+            .get(i.saturating_sub(1))
+            .filter(|v| v.is_array())
+            .unwrap_or(&c.details["categories"])
             .get(j.saturating_sub(1))
             .and_then(Value::as_str)
             .unwrap_or("");
@@ -364,6 +379,9 @@ fn path_name(c: &Change, path: &str) -> String {
             }
             _ => {}
         }
+    }
+    if path.ends_with("/子项顺序") && path.contains("/p:timing/") {
+        return "动画顺序".into();
     }
     if path.contains('@') || path.contains(':') {
         return path.to_owned();
@@ -527,6 +545,9 @@ fn uniform(c: &Change) -> Option<String> {
     ))
 }
 pub(crate) fn line(c: &Change) -> String {
+    render(c).replace(['\n', '\r', '\t', '\u{b}', '\u{2028}', '\u{2029}'], " ")
+}
+fn render(c: &Change) -> String {
     if let Some(line) = uniform(c) {
         return line;
     }
@@ -588,8 +609,7 @@ pub(crate) fn line(c: &Change) -> String {
                 items.join("、")
             }
         };
-        return format!("{prop} {} → {}", list(&c.before), list(&c.after))
-            .replace(['\n', '\r', '\t'], " ");
+        return format!("{prop} {} → {}", list(&c.before), list(&c.after));
     }
     // 备注母版只管打印备注页的样子，逐处的前后值在 data 里。
     if c.prop == "notes_master"
@@ -677,8 +697,7 @@ pub(crate) fn line(c: &Change) -> String {
                 } else {
                     format!("；{replies}")
                 }
-            )
-            .replace(['\n', '\r', '\t'], " ");
+            );
         }
         if matches!(
             c.prop.as_str(),
@@ -705,9 +724,9 @@ pub(crate) fn line(c: &Change) -> String {
             return format!("{label}；里面有 {}", parts.join("、"));
         }
         if content.get("kind").is_some() || content.get("children").is_some() {
-            return format!("{label} {}", node_summary(content)).replace(['\n', '\r', '\t'], " ");
+            return format!("{label} {}", node_summary(content));
         }
-        return format!("{label} {prop} {}", value(content, "")).replace(['\n', '\r', '\t'], " ");
+        return format!("{label} {prop} {}", value(content, ""));
     }
     if c.prop == "connection"
         && let (Some(a), Some(b)) = (
@@ -800,5 +819,65 @@ pub(crate) fn line(c: &Change) -> String {
     } else {
         String::new()
     };
-    format!("{label} {}{suffix}", delta.trim_start()).replace(['\n', '\r', '\t'], " ")
+    format!("{label} {}{suffix}", delta.trim_start())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::readback::{diff::Place, narrow};
+
+    #[test]
+    fn f1_series_labels() {
+        let old = json!({"chart":{"series":[{"name":"甲"},{"name":"乙","categories":["广州","深圳"],"values":["10"]}],"categories":["北京","上海"]}});
+        let mut new = old.clone();
+        new["chart"]["series"][1]["values"][0] = json!("12");
+        let mut c = Place::default().change("", "chart", old, new);
+        narrow::change(&mut c);
+        assert!(line(&c).contains("广州"), "{}", line(&c));
+    }
+
+    #[test]
+    fn f1_order_in_text() {
+        let a = json!([
+            "p:sld",
+            {},
+            "",
+            [[
+                "p:timing",
+                {},
+                "",
+                [["p:set", {}, "", []], ["p:animEffect", {}, "", []]]
+            ]]
+        ]);
+        let mut b = a.clone();
+        b[3][0][3].as_array_mut().unwrap().reverse();
+        let mut c = Place::default().change("", "extra", a, b);
+        narrow::change(&mut c);
+        assert!(
+            line(&c).contains("p:set") && line(&c).contains("p:animEffect"),
+            "{}",
+            line(&c)
+        );
+    }
+
+    #[test]
+    fn f1_one_line() {
+        for prop in ["row_added", "column_added", "row_deleted", "column_deleted"] {
+            let mut c = Place::default().change("", prop, Value::Null, json!(["甲\n乙", "丙\r丁"]));
+            if prop.ends_with("deleted") {
+                std::mem::swap(&mut c.before, &mut c.after);
+            }
+            assert!(!line(&c).contains(['\n', '\r']));
+            assert!(line(&c).contains("甲 乙"));
+        }
+    }
+
+    #[test]
+    fn f1_emu_delta() {
+        for (a, b) in [(360000, 360001), (-360000, -360001)] {
+            let text = delta(&json!(a), &json!(b), "x");
+            assert!(text.contains("EMU") && text.contains('1'), "{text}");
+        }
+    }
 }

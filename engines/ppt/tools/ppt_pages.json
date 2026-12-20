@@ -3,7 +3,7 @@
   "title": "看页图和体检",
   "summary": "看演示文稿每页的样子，查装不下、出界、缺字体",
   "description": "看演示文稿每页实际的样子（借 PowerPoint 或 Keynote）、缩略总览，或只做体检（装不下、出界、重叠、空占位符、缺字体）。",
-  "details": "页图由 PowerPoint 或 Keynote 排版；体检是引擎按字宽估的，写着估出来超多少、哪些判断不了。总览每张图放 12 页，页多时分几张。PowerPoint 里没有文稿里写的字体时会换一种，体检里写换成什么。打开的是引擎目录里的副本，原文件不动、PowerPoint 里别的文稿不动；同一份文件第二次看用上次导出的。.key 借 Keynote。副本中的外链图会显示空框。.ppt 里外链的图，PowerPoint 打开时可能自己去取。体检和总览覆盖 pages 的全部范围，limit 只限页图；一次最多五张总览。",
+  "details": "页图由 PowerPoint 或 Keynote 排版；体检是引擎按字宽估的，写着估出来超多少、哪些判断不了。总览每张图放 12 页，页多时分几张。PowerPoint 里没有文稿里写的字体时会换一种，体检里写换成什么。打开的是引擎目录里的副本，原文件不动、PowerPoint 里别的文稿不动；同一份文件第二次看用上次导出的。.key 借 Keynote。副本中的外链图会显示空框。.ppt 里外链的图，PowerPoint 打开时可能自己去取。体检和总览覆盖 pages 的全部范围，limit 只限页图；一次最多五张总览。 体检按页和版式的背景图形开关计算对比度，按预设形状及调整值估算写字区。",
   "params": {
     "type": "object",
     "properties": {
@@ -21,7 +21,7 @@
             "check"
           ]
         },
-        "description": "要什么：页图、缩略总览、体检",
+        "description": "要什么（至少一样）：页图、缩略总览、体检",
         "maxItems": 3,
         "default": [
           "images",

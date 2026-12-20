@@ -2,10 +2,10 @@
 #[cfg(target_os = "macos")]
 pub(crate) use crate::sys::coretext::Face;
 #[cfg(target_os = "macos")]
-pub(crate) use mac::{find, replaced, spare};
+pub(crate) use mac::{find, line_height, replaced, spare};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use other::{Face, find, replaced, spare};
+pub(crate) use other::{Face, find, line_height, replaced, spare};
 
 #[cfg(not(target_os = "macos"))]
 mod other {
@@ -19,6 +19,9 @@ mod other {
         pub fn advances(&self, _: &[char]) -> Option<Vec<f64>> {
             match *self {}
         }
+    }
+    pub(crate) fn line_height(face: &Face) -> f64 {
+        match *face {}
     }
     pub(crate) fn find(_: &str, _: bool, _: bool, _: bool) -> Option<Arc<Face>> {
         None
@@ -173,6 +176,17 @@ mod mac {
         }
         cache.insert(at, face.clone());
         face
+    }
+
+    /// grid.pptx 的 PowerPoint 实测行高：这些已经量过的字体在 100% 行距时是
+    /// 1.2 个字号。其余字体用 CoreText 自然行高（包括上伸、下伸和行间距）。
+    pub(crate) fn line_height(face: &Face) -> f64 {
+        match face.family() {
+            "Arial" | "Microsoft YaHei" | "Georgia" | "Songti SC" | "Calibri" | "DengXian"
+            | "Helvetica Neue" | "SimHei" | "Times New Roman" | "STSong" | "Cambria"
+            | "Verdana" | "Hiragino Sans GB" => 1.2,
+            _ => face.line_height(),
+        }
     }
 
     /// 量字用的字体。认不得的 PowerPoint 先换成 Calibri，它没有的字形（中文）再由 [`spare`] 顶上：引号因此是西文的宽。

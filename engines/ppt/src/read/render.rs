@@ -176,14 +176,6 @@ pub(crate) fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// 缓存里的数常带二进制尾巴（`4.2999999999999998`），写成最短的等值写法。
-pub(crate) fn number(text: &str) -> String {
-    match text.parse::<f64>() {
-        Ok(n) if text.len() > 15 && n.is_finite() && text.contains('.') => n.to_string(),
-        _ => text.to_owned(),
-    }
-}
-
 fn block(text: String, element: Option<&Element>) -> Block<'_> {
     Block {
         text,
@@ -384,10 +376,252 @@ fn markdown_row<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
     line
 }
 
-fn raw_block<'a>(text: String, element: &'a Element, raw: String) -> Block<'a> {
-    let mut b = block(text, Some(element));
-    b.raw = Some(raw);
+// 每个区间记录显示字节与原文字节。相同的连续文字合并成一个区间，
+// 表格符号、缩进和链接等只占显示字节；替换符号在显示完整后才交回原文。
+#[derive(Debug, Clone, Default)]
+pub(super) struct RawText {
+    text: String,
+    ranges: Vec<(usize, usize, bool)>,
+    pub(super) over_limit: bool,
+}
+impl RawText {
+    fn at(&self, offset: usize) -> usize {
+        let i = self.ranges.partition_point(|&(end, _, _)| end <= offset);
+        let (start, raw) = i.checked_sub(1).map_or((0, 0), |i| {
+            let (end, raw, _) = self.ranges[i];
+            (end, raw)
+        });
+        if self.ranges.get(i).is_some_and(|r| r.2) {
+            raw + offset - start
+        } else {
+            raw
+        }
+    }
+    pub(super) fn piece(&self, start: usize, end: usize) -> &str {
+        &self.text[if start == 0 { 0 } else { self.at(start) }..self.at(end)]
+    }
+}
+#[derive(Default, Clone)]
+struct Mapped {
+    text: String,
+    raw: RawText,
+}
+const MAX_RAW_RANGES: usize = 1_000_000;
+impl Mapped {
+    fn push(&mut self, display: &str, raw: &str) {
+        if self.raw.over_limit || display.is_empty() && raw.is_empty() {
+            return;
+        }
+        let same = display == raw && !display.is_empty();
+        if same && self.raw.ranges.last().is_some_and(|r| r.2) {
+            self.raw.ranges.pop();
+        } else if self.raw.ranges.len() == MAX_RAW_RANGES {
+            self.raw.over_limit = true;
+            return;
+        }
+        self.text.push_str(display);
+        self.raw.text.push_str(raw);
+        self.raw
+            .ranges
+            .push((self.text.len(), self.raw.text.len(), same));
+    }
+    fn literal(&mut self, text: &str) {
+        self.push(text, "");
+    }
+    fn append(&mut self, other: &Self) {
+        if self.raw.over_limit
+            || other.raw.over_limit
+            || self.raw.ranges.len() + other.raw.ranges.len() > MAX_RAW_RANGES
+        {
+            self.raw.over_limit = true;
+            return;
+        }
+        let (d, r) = (self.text.len(), self.raw.text.len());
+        self.text.push_str(&other.text);
+        self.raw.text.push_str(&other.raw.text);
+        self.raw.ranges.extend(
+            other
+                .raw
+                .ranges
+                .iter()
+                .map(|&(de, re, same)| (d + de, r + re, same)),
+        );
+    }
+    // 把显示中的一段按原来的区间复制；跨转义符号的原文仍只交回一次。
+    fn copy(&self, out: &mut Self, start: usize, end: usize) {
+        if start == end {
+            return;
+        }
+        let first = if start == 0 {
+            0
+        } else {
+            self.raw.ranges.partition_point(|r| r.0 <= start)
+        };
+        for (i, &(stop, raw_stop, same)) in self.raw.ranges.iter().enumerate().skip(first) {
+            let (at, raw_at) = i.checked_sub(1).map_or((0, 0), |j| {
+                let (d, r, _) = self.raw.ranges[j];
+                (d, r)
+            });
+            if at > end || out.raw.over_limit {
+                break;
+            }
+            if at == stop {
+                // 没有展示出来的原文（例如末尾的空段）恰好属于这个边界。
+                if stop <= end {
+                    out.push("", &self.raw.text[raw_at..raw_stop]);
+                }
+                continue;
+            }
+            let (from, to) = (at.max(start), stop.min(end));
+            if from >= to {
+                break;
+            }
+            let raw = if same {
+                &self.raw.text[raw_at + from - at..raw_at + to - at]
+            } else if to == stop {
+                &self.raw.text[raw_at..raw_stop]
+            } else {
+                ""
+            };
+            out.push(&self.text[from..to], raw);
+        }
+    }
+    fn rewrite(&self, changes: impl IntoIterator<Item = (usize, usize, String)>) -> Self {
+        if self.raw.over_limit {
+            return self.clone();
+        }
+        let mut out = Self::default();
+        let mut at = 0;
+        for (start, end, replacement) in changes {
+            self.copy(&mut out, at, start);
+            out.push(
+                &replacement,
+                if start == end {
+                    ""
+                } else {
+                    self.raw.piece(start, end)
+                },
+            );
+            if out.raw.over_limit {
+                return out;
+            }
+            at = end;
+        }
+        self.copy(&mut out, at, self.text.len());
+        if self.text.is_empty() {
+            out.push("", &self.raw.text);
+        }
+        out
+    }
+    fn replace(self, from: &str, to: &str) -> Self {
+        if from == to || !self.text.contains(from) {
+            return self;
+        }
+        self.rewrite(
+            self.text
+                .match_indices(from)
+                .map(|(at, s)| (at, at + s.len(), to.to_owned())),
+        )
+    }
+    fn escaped(&self) -> Self {
+        let mut at = 0;
+        let changes = self.text.split('\n').filter_map(|line| {
+            let start = at;
+            at += line.len() + 1;
+            disguised(line).then(|| (start, start, "\\".into()))
+        });
+        self.rewrite(changes)
+    }
+}
+
+fn raw_block<'a>(mapped: Mapped, element: &'a Element) -> Block<'a> {
+    let mapped = if mapped.text.contains("</file-text") {
+        mapped.rewrite(
+            mapped
+                .text
+                .match_indices("</file-text")
+                .map(|(at, _)| (at + 1, at + 1, "\\".into())),
+        )
+    } else {
+        mapped
+    };
+    let mut b = block(mapped.text, Some(element));
+    b.raw = Some(mapped.raw);
     b
+}
+
+fn mapped_body(body: &TextBody, line_break: &str) -> Mapped {
+    let mut out = Mapped::default();
+    // 与 paragraphs 的显示相同，原文保留被省略的末尾空段。
+    let last = body
+        .paras
+        .iter()
+        .rposition(|p| !paragraph(p, line_break).is_empty());
+    for (i, p) in body.paras.iter().enumerate() {
+        if last.is_none_or(|last| i > last) {
+            if i > 0 {
+                out.push("", "\n");
+            }
+            continue;
+        }
+        if i > 0 {
+            out.push("\n", "\n");
+        }
+        out.literal(&"  ".repeat(p.level.min(8) as usize));
+        let start = out.text.len();
+        for span in &p.spans {
+            match &span.what {
+                SpanKind::Break => out.push(line_break, "\u{b}"),
+                SpanKind::Field(kind) => out.push(field(kind), &span.text),
+                _ if !span.text.contains(['\r', '\n']) => out.push(&span.text, &span.text),
+                _ => {
+                    let mut value = Mapped::default();
+                    value.push(&span.text, &span.text);
+                    let value = value.replace("\r\n", line_break).replace("\r", line_break);
+                    // 换行符本身是原文；line_break 为换行时无须再替换。
+                    let value = if line_break == "\n" {
+                        value
+                    } else {
+                        value.replace("\n", line_break)
+                    };
+                    out.append(&value);
+                }
+            }
+            if let Some(l) = &span.link {
+                out.literal(&link(l));
+            }
+        }
+        if out.text.len() == start {
+            out.literal("（空段）");
+        }
+    }
+    out
+}
+
+fn mapped_flat(text: &str) -> Mapped {
+    let mut out = Mapped::default();
+    let mut at = 0;
+    for word in text.split_whitespace() {
+        let start = at + text[at..].find(word).expect("原文中的词");
+        out.push(if at == 0 { "" } else { " " }, &text[at..start]);
+        out.push(word, word);
+        at = start + word.len();
+    }
+    out.push("", &text[at..]);
+    out
+}
+
+fn mapped_row(values: impl IntoIterator<Item = Mapped>) -> Mapped {
+    let mut out = Mapped::default();
+    out.literal("|");
+    let mut values = values.into_iter().peekable();
+    while let Some(value) = values.next() {
+        out.literal(" ");
+        out.append(&value.replace("|", "\\|").replace("\n", "<br>"));
+        out.push(" |", if values.peek().is_some() { "\t" } else { "" });
+    }
+    out.push("\n", "\n");
+    out
 }
 
 fn table_row(row: &Row) -> String {
@@ -407,19 +641,11 @@ fn table_header(table: &Table) -> String {
 
 fn table_block<'a>(element: &'a Element, table: &Table, row: usize) -> Block<'a> {
     if let Some(r) = table.rows.get(row) {
-        let text = if row == 0 {
-            table_header(table)
-        } else {
-            table_row(r)
-        };
-        let raw = r
-            .cells
-            .iter()
-            .map(|c| c.text.plain())
-            .collect::<Vec<_>>()
-            .join("\t")
-            + "\n";
-        let mut b = raw_block(text, element, raw);
+        let mut mapped = mapped_row(r.cells.iter().map(|c| mapped_body(&c.text, "<br>")));
+        if row == 0 {
+            mapped.literal(&markdown_row(std::iter::repeat_n("---", r.cells.len())));
+        }
+        let mut b = raw_block(mapped, element);
         if row > 0 {
             // 表头只在真正续取到这行时生成。
             b.repeat = Some(row + 1);
@@ -456,7 +682,7 @@ struct ChartRows<'a> {
     common_x: Option<&'a [Option<String>]>,
     separate_x: Vec<bool>,
     header: String,
-    raw_header: String,
+    mapped_header: Mapped,
     rows: usize,
 }
 
@@ -477,20 +703,33 @@ impl<'a> ChartRows<'a> {
         } else {
             "分类".to_string()
         }];
-        let mut names = Vec::new();
-        for (s, separate) in chart.series.iter().zip(&separate_x) {
+        let mut mapped_header = Mapped::default();
+        mapped_header.literal(&format!("| {} |", headers[0]));
+        for (i, (s, separate)) in chart.series.iter().zip(&separate_x).enumerate() {
             if *separate {
                 headers.push(format!("{} x", flat(&s.name)));
+                mapped_header.literal(&format!(" {} |", flat(&s.name).replace('|', "\\|") + " x"));
             }
             if s.categories.is_some() {
                 headers.push(format!("{} 分类", flat(&s.name)));
+                mapped_header.literal(&format!(
+                    " {} |",
+                    flat(&s.name).replace('|', "\\|") + " 分类"
+                ));
             }
             headers.push(format!(
                 "{}{}",
                 flat(&s.name),
                 if s.secondary { "（次轴）" } else { "" }
             ));
-            names.push(s.name.as_str());
+            mapped_header.literal(" ");
+            let mut name = mapped_flat(&s.name);
+            name = name.replace("|", "\\|");
+            mapped_header.append(&name);
+            if s.secondary {
+                mapped_header.literal("（次轴）");
+            }
+            mapped_header.push(" |", if i + 1 < chart.series.len() { "\t" } else { "" });
         }
         let rows = if chart.series.is_empty() {
             0
@@ -513,12 +752,14 @@ impl<'a> ChartRows<'a> {
         }
         let header = markdown_row(headers.iter().map(String::as_str))
             + &markdown_row(std::iter::repeat_n("---", headers.len()));
+        mapped_header.push("\n", "\n");
+        mapped_header.literal(&markdown_row(std::iter::repeat_n("---", headers.len())));
         Ok(Self {
             chart,
             common_x,
             separate_x,
             header,
-            raw_header: names.join("\t") + "\n",
+            mapped_header,
             rows,
         })
     }
@@ -528,11 +769,11 @@ impl<'a> ChartRows<'a> {
             0 => chart.title.as_ref().map_or_else(
                 || block(String::new(), Some(element)),
                 |title| {
-                    raw_block(
-                        format!("图表标题：{}\n", flat(title)),
-                        element,
-                        title.clone() + "\n",
-                    )
+                    let mut mapped = Mapped::default();
+                    mapped.literal("图表标题：");
+                    mapped.append(&mapped_flat(title));
+                    mapped.push("\n", "\n");
+                    raw_block(mapped, element)
                 },
             ),
             1 => {
@@ -581,7 +822,7 @@ impl<'a> ChartRows<'a> {
                 if chart.series.is_empty() {
                     block(String::new(), Some(element))
                 } else {
-                    raw_block(self.header.clone(), element, self.raw_header.clone())
+                    raw_block(self.mapped_header.clone(), element)
                 }
             }
             i if i == self.rows + 3 => block(
@@ -610,12 +851,12 @@ impl<'a> ChartRows<'a> {
                     }
                     cells.push(value(&s.values));
                 }
-                let display: Vec<_> = cells.iter().map(|s| number(s)).collect();
-                let mut b = raw_block(
-                    markdown_row(display.iter().map(String::as_str)),
-                    element,
-                    cells.join("\t") + "\n",
-                );
+                let mapped = mapped_row(cells.iter().map(|s| {
+                    let mut value = Mapped::default();
+                    value.push(s, s);
+                    value
+                }));
+                let mut b = raw_block(mapped, element);
                 b.repeat = Some(i + 1);
                 b
             }
@@ -706,8 +947,18 @@ fn element_head<'a>(deck: &Deck, element: &'a Element, body: &str, single: bool)
     line.push('\n');
     let mut head = block(line, Some(element));
     head.frame = !single;
-    if single {
-        head.raw = element.text.as_ref().map(TextBody::plain);
+    if single && let Some(body) = &element.text {
+        let mut mapped = Mapped::default();
+        let prefix = format!("{indent}[{}] ", element.id);
+        mapped.literal(&prefix);
+        let content = mapped_body(body, "\n");
+        mapped.append(&if own == content.text {
+            content
+        } else {
+            content.escaped()
+        });
+        mapped.literal(&head.text[prefix.len() + name.len()..]);
+        head = raw_block(mapped, element);
     }
     head
 }
@@ -771,33 +1022,35 @@ pub(super) fn blocks<'a>(
             if start == 0 {
                 first.push((0, element_head(deck, element, &body, single)));
             }
-            let text = if !single && !body.is_empty() {
-                let indent = "  ".repeat(element.id.0.len().saturating_sub(1).min(32));
-                escaped_lines(
-                    &body
-                        .lines()
-                        .map(|p| format!("{indent}{p}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ) + "\n"
+            let mut mapped = Mapped::default();
+            if !single && !body.is_empty() {
+                if let Some(text) = &element.text {
+                    let body = mapped_body(text, "\n");
+                    let indent = "  ".repeat(element.id.0.len().saturating_sub(1).min(32));
+                    let mut at = 0;
+                    let changes = body.text.lines().map(|line| {
+                        let start = at;
+                        at += line.len() + 1;
+                        (start, start, indent.clone())
+                    });
+                    mapped = body.rewrite(changes).escaped();
+                    // lines() 不保留末尾换行，接着加一个换行。
+                    if !mapped.text.ends_with('\n') {
+                        mapped.literal("\n");
+                    }
+                }
             } else if body.is_empty()
                 && element.slot.is_some()
                 && matches!(element.kind, Kind::TextBox | Kind::Shape { .. })
             {
-                "（空）\n".into()
-            } else {
-                String::new()
-            };
-            let raw = if single {
-                String::new()
-            } else {
-                element
+                let raw = element
                     .text
                     .as_ref()
                     .map(TextBody::plain)
-                    .unwrap_or_default()
-            };
-            first.push((1, raw_block(text, element, raw)));
+                    .unwrap_or_default();
+                mapped.push("（空）\n", &raw);
+            }
+            first.push((1, raw_block(mapped, element)));
         }
         let start = start.max(2) - 2;
         let tail: Box<dyn Iterator<Item = (usize, Block<'a>)>> = match &element.kind {
@@ -811,14 +1064,13 @@ pub(super) fn blocks<'a>(
             }
             Kind::SmartArt(nodes) => {
                 Box::new(nodes.iter().enumerate().skip(start).map(move |(i, node)| {
-                    (
-                        i + 2,
-                        raw_block(
-                            format!("{}\n", escaped_lines(node)),
-                            element,
-                            node.clone() + "\n",
-                        ),
-                    )
+                    (i + 2, {
+                        let mut mapped = Mapped::default();
+                        mapped.push(node, node);
+                        let mut mapped = mapped.escaped();
+                        mapped.push("\n", "\n");
+                        raw_block(mapped, element)
+                    })
                 }))
             }
             Kind::Picture(p) if p.external && start == 0 => Box::new(std::iter::once((
@@ -863,21 +1115,23 @@ pub(super) fn blocks<'a>(
                 label.push_str("，隐藏");
             }
             let jump = element.link.as_ref().map(link).unwrap_or_default();
-            raw_block(
-                format!(
-                    "[{}] {}（{label}）{jump}：{}{}",
-                    element.id,
-                    flat(&element.name),
-                    if text.is_empty() { "（空）" } else { &text },
-                    if last { "\n" } else { " · " }
-                ),
-                element,
-                element
-                    .text
-                    .as_ref()
-                    .map(TextBody::plain)
-                    .unwrap_or_default(),
-            )
+            let mut mapped = Mapped::default();
+            mapped.literal(&format!(
+                "[{}] {}（{label}）{jump}：",
+                element.id,
+                flat(&element.name)
+            ));
+            if let Some(body) = &element.text {
+                if text.is_empty() {
+                    mapped.push("（空）", &body.plain());
+                } else {
+                    mapped.append(&mapped_body(body, "\n").replace("\n", " ⏎ "));
+                }
+            } else {
+                mapped.literal("（空）");
+            }
+            mapped.literal(if last { "\n" } else { " · " });
+            raw_block(mapped, element)
         }
         Item::Notes(notes) => block(
             format!("备注：{}\n", escaped_lines(&body(&notes.text))),
@@ -933,4 +1187,28 @@ pub(super) fn blocks<'a>(
         Item::Element(_) => unreachable!(),
     };
     Ok(Box::new(std::iter::once((0, entry))))
+}
+
+#[cfg(test)]
+mod f2_tests {
+    use super::*;
+    #[test]
+    fn f2_mapping_preserves_hidden_and_escaped_characters() {
+        let mut mapped = Mapped::default();
+        mapped.literal("| ");
+        mapped.push("甲😀", "甲😀");
+        mapped.push("|", "|");
+        mapped.push("BC", "BC");
+        mapped.push("", "\n\n");
+        let mapped = mapped.replace("|", "\\|");
+        assert_eq!(mapped.text, "\\| 甲😀\\|BC");
+        let split = "\\| 甲😀\\".len();
+        assert_eq!(mapped.raw.piece(0, split), "甲😀");
+        assert_eq!(mapped.raw.piece(split, split + 1), "|");
+        assert_eq!(mapped.raw.piece(split + 1, mapped.text.len()), "BC\n\n");
+        let flat = mapped_flat("  ABCDEF  ").replace("D", "DD");
+        assert_eq!(flat.raw.piece(0, 3), "  ABC");
+        assert_eq!(flat.raw.piece(3, 4), "");
+        assert_eq!(flat.raw.piece(4, flat.text.len()), "DEF  ");
+    }
 }

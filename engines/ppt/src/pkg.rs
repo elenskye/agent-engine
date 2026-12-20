@@ -17,6 +17,7 @@ pub(crate) struct Package {
     limits: Limits,
     total: u64,
     nodes_left: usize,
+    xml_left: usize,
     chart_left: usize,
 }
 #[derive(Debug, Clone)]
@@ -59,6 +60,7 @@ impl Package {
             limits,
             total: 0,
             nodes_left: 10_000_000,
+            xml_left: 512 * 1024 * 1024,
             chart_left: 32 * 1024 * 1024,
         })
     }
@@ -134,7 +136,7 @@ impl Package {
                 .min(self.limits.total.saturating_sub(self.total)),
         )?;
         self.total += bytes.len() as u64;
-        let tree = xml::parse(&bytes, &mut self.nodes_left)?;
+        let tree = xml::parse_budget(&bytes, &mut self.nodes_left, &mut self.xml_left)?;
         Ok(tree)
     }
     /// 缓存中的稀疏点与多级分类会扩大原 XML，单独限制展开量。

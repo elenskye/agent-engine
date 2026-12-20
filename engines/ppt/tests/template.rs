@@ -345,3 +345,27 @@ fn text_is_bounded() {
         300
     );
 }
+
+#[test]
+fn f2_template_continuation_uses_next_master() {
+    let slots: String = (100..400).map(|id| format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{}{id}"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="{id}"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p/></p:txBody></p:sp>"#, "长".repeat(45))).collect();
+    let more = format!("{slots}</p:spTree>");
+    let bytes = changed(
+        &samples::masters(),
+        &[
+            ("ppt/slideLayouts/slideLayout7.xml", "</p:spTree>", &more),
+            ("ppt/slideLayouts/slideLayout8.xml", "</p:spTree>", &more),
+        ],
+    );
+    let all = open(&bytes);
+    let out = call("f2-many-layouts.pptx", &bytes, json!({})).unwrap();
+    let listed = out.data["layouts"].as_array().unwrap().len();
+    assert!(listed >= 6 && listed < all.layouts.len(), "{listed}");
+    let next = &all.layouts[listed].reference;
+    assert!(next.starts_with("M2/"));
+    assert!(
+        out.text.contains(&format!("（{next}）单独看")),
+        "{}",
+        out.data["warnings"]
+    );
+}

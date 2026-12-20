@@ -634,3 +634,369 @@ fn expanded_relationship_budget() {
         Error::TooLarge
     );
 }
+
+#[test]
+fn f2_namespace_uri_limit() {
+    let slide = part(
+        "sld",
+        &tree(&format!("<x:e xmlns:x='urn:{}'/>", "x".repeat(4096)), ""),
+    );
+    assert_eq!(
+        Document::open(package_bytes(slide, &[]), &Open::default()).unwrap_err(),
+        Error::TooLarge
+    );
+}
+
+#[test]
+fn f2_missing_relationship_id() {
+    for (part_name, xml) in [
+        (
+            "ppt/presentation.xml",
+            part(
+                "presentation",
+                r#"<p:sldMasterIdLst><p:sldMasterId/></p:sldMasterIdLst>"#,
+            ),
+        ),
+        (
+            "ppt/master.xml",
+            part(
+                "sldMaster",
+                &tree("", "<p:sldLayoutIdLst><p:sldLayoutId/></p:sldLayoutIdLst>"),
+            ),
+        ),
+        (
+            "ppt/presentation.xml",
+            part(
+                "presentation",
+                r#"<p:custShowLst><p:custShow><p:sldLst><p:sld/></p:sldLst></p:custShow></p:custShowLst>"#,
+            ),
+        ),
+    ] {
+        let bytes = package_bytes(part("sld", &tree("", "")), &[(part_name, xml)]);
+        assert!(
+            matches!(
+                Document::open(bytes, &Open::default()),
+                Err(Error::Damaged(_))
+            ),
+            "{part_name}"
+        );
+    }
+}
+
+#[test]
+fn f2_smartart_paragraphs_and_breaks() {
+    let slide = part(
+        "sld",
+        &tree(
+            &graphic(
+                3,
+                r#"<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="d"/>"#,
+            ),
+            "",
+        ),
+    );
+    let data = format!(
+        r#"<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="{A}"><dgm:ptLst><dgm:pt><dgm:t><a:p><a:r><a:t>North</a:t></a:r></a:p><a:p><a:r><a:t>America</a:t></a:r><a:br/><a:r><a:t>South</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>"#
+    );
+    let doc = package(
+        slide,
+        &[
+            (
+                "ppt/_rels/slide.xml.rels",
+                relations(&[("d", "diagramData", "diagram.xml", false)]),
+            ),
+            ("ppt/diagram.xml", data),
+        ],
+    );
+    let Kind::SmartArt(nodes) = &doc.deck().pages[0].elements[0].kind else {
+        panic!()
+    };
+    assert_eq!(nodes, &["North\nAmerica\u{b}South"]);
+    assert_eq!(
+        doc.find(
+            &engine_core::find::Query::new("North America"),
+            &Default::default()
+        )
+        .unwrap()
+        .total,
+        1
+    );
+}
+
+#[test]
+fn f2_invalid_utf16_comment_and_zero_length_cell() {
+    let table = graphic(
+        5,
+        r#"<a:tbl xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main"><a:tblGrid><a:gridCol w="1"><a:extLst><a:ext><a16:colId val="10"/></a:ext></a:extLst></a:gridCol></a:tblGrid><a:tr h="2"><a:tc><a:txBody><a:p><a:r><a:t>😀</a:t></a:r></a:p></a:txBody></a:tc><a:extLst><a:ext><a16:rowId val="20"/></a:ext></a:extLst></a:tr></a:tbl>"#,
+    );
+    let slide = part(
+        "sld",
+        &tree(
+            &(shape(
+                4,
+                "字",
+                "<p:txBody><a:p><a:r><a:t>😀</a:t></a:r></a:p></p:txBody>",
+            ) + &table),
+            "",
+        ),
+    );
+    let comments = r#"<q:cmLst xmlns:q="http://schemas.microsoft.com/office/powerpoint/2018/8/main" xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command"><q:cm id="1"><ac:txMkLst><ac:spMk id="4"/><ac:txMk cp="1" len="1"/></ac:txMkLst></q:cm><q:cm id="2"><ac:txMkLst><ac:graphicFrameMk id="5"/><ac:tcMk rowId="20" colId="10"/><ac:txMk cp="0" len="0"/></ac:txMkLst></q:cm></q:cmLst>"#;
+    let doc = package(
+        slide,
+        &[
+            (
+                "ppt/_rels/slide.xml.rels",
+                relations(&[("c", "comments", "comments.xml", false)]),
+            ),
+            ("ppt/comments.xml", comments.into()),
+        ],
+    );
+    let comments = &doc.deck().pages[0].comments;
+    assert_eq!(comments[0].anchor, Anchor::Lost(ElementId(vec![4])));
+    assert!(matches!(&comments[1].anchor, Anchor::Text { cell: Some(c), len: 0, .. } if c == "A1"));
+}
+
+#[test]
+fn f2_comments_part_over_limit() {
+    let bytes = package_bytes(
+        part("sld", &tree("", "")),
+        &[
+            (
+                "ppt/_rels/slide.xml.rels",
+                relations(&[("c", "comments", "comments.xml", false)]),
+            ),
+            ("ppt/comments.xml", format!("<cm>{}</cm>", "a".repeat(8192))),
+        ],
+    );
+    let options = Open {
+        limits: engine_ppt::Limits {
+            part: 4096,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        Document::open(bytes, &options).unwrap_err(),
+        Error::TooLarge
+    );
+}
+
+#[test]
+fn f2_center_title_inherits_master() {
+    let ph = |kind: &str, inner: &str| {
+        shape(2, "标题", inner).replace(
+            "<p:nvPr/>",
+            &format!("<p:nvPr><p:ph type='{kind}'/></p:nvPr>"),
+        )
+    };
+    for (master_kind, layout_kind) in [("ctrTitle", "title"), ("title", "ctrTitle")] {
+        let master = part(
+            "sldMaster",
+            &tree(
+                &ph(
+                    master_kind,
+                    r#"<p:spPr><a:xfrm><a:off x="11" y="22"/><a:ext cx="333" cy="444"/></a:xfrm></p:spPr><p:txBody><a:lstStyle><a:lvl1pPr><a:defRPr sz="3100"/></a:lvl1pPr></a:lstStyle><a:p/></p:txBody>"#,
+                ),
+                r#"<p:sldLayoutIdLst><p:sldLayoutId r:id="l"/></p:sldLayoutIdLst>"#,
+            ),
+        );
+        let layout = part("sldLayout", &tree(&ph(layout_kind, ""), ""));
+        let slide = part(
+            "sld",
+            &tree(
+                &ph(
+                    layout_kind,
+                    "<p:txBody><a:p><a:r><a:t>标题</a:t></a:r></a:p></p:txBody>",
+                ),
+                "",
+            ),
+        );
+        let doc = package(
+            slide,
+            &[
+                ("ppt/master.xml", master),
+                ("ppt/layout.xml", layout),
+                (
+                    "ppt/_rels/slide.xml.rels",
+                    relations(&[("l", "slideLayout", "layout.xml", false)]),
+                ),
+            ],
+        );
+        let e = &doc.deck().pages[0].elements[0];
+        assert_eq!(e.frame.as_ref().unwrap().value.x, 11);
+        assert_eq!(
+            e.text.as_ref().unwrap().paras[0].spans[0].props.size.value,
+            3100
+        );
+    }
+}
+
+#[test]
+fn f2_find_long_locations_and_empty_section() {
+    let slide = part(
+        "sld",
+        &tree(
+            &shape(
+                2,
+                &"名".repeat(4096),
+                &format!(
+                    "<p:txBody><a:p><a:r><a:t>{}</a:t></a:r></a:p></p:txBody>",
+                    "findme ".repeat(100)
+                ),
+            ),
+            "",
+        ),
+    );
+    let pres = part(
+        "presentation",
+        r#"<p:sldIdLst><p:sldId id="301" r:id="s"/></p:sldIdLst><p:extLst><p:ext><modern:sectionLst><modern:section name="空节"/></modern:sectionLst></p:ext></p:extLst>"#,
+    );
+    let doc = package(slide, &[("ppt/presentation.xml", pres)]);
+    let mut q = engine_core::find::Query::new("findme");
+    q.max_hits = 100;
+    let found = doc.find(&q, &Default::default()).unwrap();
+    assert_eq!(found.total, 100);
+    assert!(
+        found
+            .hits
+            .iter()
+            .all(|h| h.location.name.as_ref().unwrap().chars().count() <= 257
+                && h.location.label.chars().count() <= 385)
+    );
+    let found = doc
+        .find(&engine_core::find::Query::new("空节"), &Default::default())
+        .unwrap();
+    assert_eq!(found.total, 1);
+    assert!(found.hits[0].location.label.contains("没有页"));
+    assert!(
+        serde_json::to_value(&found.hits[0].location)
+            .unwrap()
+            .get("page")
+            .is_none()
+    );
+}
+
+#[test]
+fn f2_read_table_raw_page_boundary() {
+    let tag = format!(
+        "<a:tbl><a:tblGrid><a:gridCol w='1'/></a:tblGrid><a:tr h='2'><a:tc><a:txBody><a:p><a:r><a:t>{}BC{}|尾</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>",
+        "a".repeat(498),
+        "d".repeat(510)
+    );
+    let doc = package(part("sld", &tree(&graphic(5, &tag), "")), &[]);
+    let mut options = engine_ppt::read::ReadOptions {
+        scope: engine_ppt::read::Scope {
+            pages: Some("1".into()),
+            ..Default::default()
+        },
+        max_chars: 500,
+        ..Default::default()
+    };
+    let result = doc.read(&options).unwrap();
+    assert!(result.text.ends_with(&"a".repeat(498)));
+    assert_eq!(result.pages[0].elements[0].text, "a".repeat(498));
+    options.after = result.next;
+    let next = doc.read(&options).unwrap();
+    assert!(next.text.starts_with("BC"));
+    assert!(next.pages[0].elements[0].text.starts_with("BC"));
+    let mut raw = result.pages[0].elements[0].text.clone();
+    raw.push_str(&next.pages[0].elements[0].text);
+    options.after = next.next;
+    while options.after.is_some() {
+        let r = doc.read(&options).unwrap();
+        for e in r.pages.iter().flat_map(|p| &p.elements) {
+            raw.push_str(&e.text);
+        }
+        options.after = r.next;
+    }
+    assert_eq!(
+        raw,
+        format!("{}BC{}|尾\n", "a".repeat(498), "d".repeat(510))
+    );
+}
+
+#[test]
+fn f2_chart_labels_and_axis() {
+    let slide = part("sld", &tree(&graphic(6, r#"<c:chart r:id="chart"/>"#), ""));
+    let chart = format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>系列</c:v></c:tx><c:cat><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>000000000001.2340</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>2.00</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:title><c:tx><c:rich><a:p><a:r><a:t>累计利润</a:t></a:r></a:p></c:rich></c:tx></c:title><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let doc = package(
+        slide,
+        &[
+            (
+                "ppt/_rels/slide.xml.rels",
+                relations(&[("chart", "chart", "chart.xml", false)]),
+            ),
+            ("ppt/chart.xml", chart),
+        ],
+    );
+    let found = doc
+        .find(
+            &engine_core::find::Query::new("累计利润"),
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(found.total, 1);
+    let r = doc
+        .read(&engine_ppt::read::ReadOptions {
+            scope: engine_ppt::read::Scope {
+                pages: Some("1".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(r.text.contains("000000000001.2340"), "{}", r.text);
+}
+
+#[test]
+fn f2_oversized_image_is_omitted() {
+    let slide = part(
+        "sld",
+        &tree(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="4" name="图"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="img"/></p:blipFill><p:spPr/></p:pic>"#,
+            "",
+        ),
+    );
+    // PNG 头足以复现读取器对图片尺寸的判断。
+    let bytes = package_bytes(
+        slide,
+        &[(
+            "ppt/_rels/slide.xml.rels",
+            relations(&[("img", "image", "img.png", false)]),
+        )],
+    );
+    // 数值小于像素上限的损坏图，实际缩图失败也不能回原附件。
+    for (size, reason) in [(20000u32, "像素"), (2000u32, "缩图")] {
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            out.raw_copy_file(zip.by_index_raw(i).unwrap()).unwrap();
+        }
+        out.start_file("ppt/img.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+        out.write_all(&size.to_be_bytes()).unwrap();
+        out.write_all(&size.to_be_bytes()).unwrap();
+        let doc = Document::open(out.finish().unwrap().into_inner(), &Open::default()).unwrap();
+        let r = doc
+            .read(&engine_ppt::read::ReadOptions {
+                scope: engine_ppt::read::Scope {
+                    pages: Some("1".into()),
+                    ..Default::default()
+                },
+                images: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(r.attachments.is_empty());
+        assert!(
+            r.context
+                .iter()
+                .any(|s| s.contains("第1页 [4]") && s.contains(reason)),
+            "{:?}",
+            r.context
+        );
+    }
+}

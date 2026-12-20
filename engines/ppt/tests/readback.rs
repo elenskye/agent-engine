@@ -1510,7 +1510,7 @@ fn round3_inherited_size_with_local_text() {
     });
     let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
     assert!(
-        !["uniform", "repeated"].iter().any(|section| r
+        !["format", "uniform", "repeated"].iter().any(|section| r
             .sections
             .get(*section)
             .is_some_and(|cs| cs.iter().any(|c| c.prop == "size"))),
@@ -1537,7 +1537,7 @@ fn round3_theme_font_with_local_color() {
     }
     let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
     assert!(
-        !["uniform", "repeated"].iter().any(|section| r
+        !["format", "uniform", "repeated"].iter().any(|section| r
             .sections
             .get(*section)
             .is_some_and(|cs| cs.iter().any(|c| c.prop == "latin"))),
@@ -2006,5 +2006,610 @@ fn round3_paired_mutations() {
                 );
             }
         }
+    }
+}
+
+const CHART: &str = "ppt/charts/chart1.xml";
+const TABLE: &str = "ppt/slides/slide8.xml";
+const NOTES: &str = "ppt/notesSlides/notesSlide1.xml";
+const CHART_EX: &str = "ppt/charts/chartEx1.xml";
+
+#[test]
+fn f1_empty_run_height() {
+    let a = rewrite(&samples::report(), TABLE, |s| {
+        let start = s.find("<a:tr ").unwrap();
+        let end = start + s[start..].find('>').unwrap() + 1;
+        format!("{}<a:tr h=\"762000\">{}", &s[..start], &s[end..])
+    });
+    let b = rewrite(&a, TABLE, |s| {
+        s.replace("</a:p>", r#"<a:r><a:rPr sz="9000"/><a:t/></a:r></a:p>"#)
+    });
+    let c = rewrite(&b, TABLE, |s| s.replace("h=\"762000\"", "h=\"889000\""));
+    let cancel = Cancel::new();
+    let b = doc(b);
+    assert_ne!(
+        readback::fingerprint(&b, &cancel).unwrap(),
+        readback::fingerprint(&doc(c), &cancel).unwrap()
+    );
+    assert!(readback::same_content(&doc(a), &b, &cancel).unwrap());
+}
+
+#[test]
+fn f1_notes_background() {
+    let a = rewrite(&samples::report(), NOTES, |s| {
+        s.replace("<p:spTree>",r#"<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree>"#)
+    });
+    let b = rewrite(&a, NOTES, |s| s.replace("FFFFFF", "FFFF00"));
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert_eq!(r.counts["notes"], 1);
+}
+
+#[test]
+fn f1_notes_chart() {
+    let a = rewrite(&samples::report(), "ppt/slides/slide5.xml", |mut s| {
+        s.replace_range(
+            s.find("<p:graphicFrame>").unwrap()..s.find("</p:graphicFrame>").unwrap() + 17,
+            "",
+        );
+        s
+    });
+    let a = rewrite(&a, NOTES, |s| {
+        s.replace("type=\"body\"","type=\"obj\"").replace("</p:spTree>",r#"<p:graphicFrame><a:graphic><a:graphicData><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="chart"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree>"#)
+    });
+    let a = rewrite(&a, "ppt/notesSlides/_rels/notesSlide1.xml.rels", |s| {
+        s.replace("</Relationships>",r#"<Relationship Id="chart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#)
+    });
+    let b = rewrite(&a, CHART, |s| s.replace(">38<", ">39<"));
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(!r.same_content && r.counts["notes"] > 0);
+}
+
+#[test]
+fn f1_reply_author() {
+    let make = |id: &str| {
+        rewrite(
+            &samples::report(),
+            "ppt/comments/modernComment_3_0.xml",
+            |s| {
+                let (head, tail) = s.split_once("<p188:reply ").unwrap();
+                format!(
+                    "{head}<p188:reply {}",
+                    tail.replace("10101010-1010-4010-8010-101010101010", id)
+                )
+            },
+        )
+    };
+    let r = readback::run(&doc(make("A")), &doc(make("B")), &Cancel::new()).unwrap();
+    assert!(
+        !r.same_content
+            && r.incomplete
+                .iter()
+                .any(|w| w.contains("第 3 页") && w.contains("回复"))
+    );
+}
+
+#[test]
+fn f1_picture_fallback() {
+    for (blip, target) in [
+        (
+            r#"><a:extLst><a:ext uri="svg"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="other"/></a:ext></a:extLst></a:blip>"#,
+            r#"Target="../theme/theme1.xml""#,
+        ),
+        (
+            r#" r:link="other"/>"#,
+            r#"TargetMode="External" Target="https://example.org/pic.png""#,
+        ),
+    ] {
+        let a = rewrite(&samples::report(), "ppt/slides/slide7.xml", |s| {
+            s.replace(
+                r#"<a:blip r:embed="image"/>"#,
+                &format!(r#"<a:blip r:embed="image"{blip}"#),
+            )
+        });
+        let a = rewrite(&a, "ppt/slides/_rels/slide7.xml.rels", |s| {
+            s.replace("</Relationships>",&format!(r#"<Relationship Id="other" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" {target}/></Relationships>"#))
+        });
+        let b = rewrite_bytes(&a, "ppt/media/tidal.png", |mut v| {
+            v.push(1);
+            v
+        });
+        assert_ne!(
+            readback::fingerprint(&doc(a), &Cancel::new()).unwrap(),
+            readback::fingerprint(&doc(b), &Cancel::new()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn f1_math_language() {
+    let a = samples::alternate();
+    let b = rewrite(&a, "ppt/slides/slide2.xml", |s| {
+        s.replace("<m:r><m:t>", r#"<m:r><a:rPr lang="en-US" dirty="1"/><m:t>"#)
+    });
+    assert!(readback::same_content(&doc(a), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn f1_unchecked_references() {
+    for (tag, holder) in [
+        ("multiLvlStrRef", "cat"),
+        ("numRef", "errBars"),
+        ("numRef", "bubbleSize"),
+        ("strRef", "ext"),
+    ] {
+        let a = rewrite(&samples::report(), CHART, |s| {
+            let source = format!("<c:{tag}><c:f>Sheet1!$D$1</c:f></c:{tag}>");
+            if holder == "cat" {
+                let (head, tail) = s.split_once("<c:cat>").unwrap();
+                format!(
+                    "{head}<c:cat>{source}</c:cat>{}",
+                    tail.split_once("</c:cat>").unwrap().1
+                )
+            } else {
+                let data = if holder == "errBars" {
+                    format!("<c:plus>{source}</c:plus>")
+                } else {
+                    source
+                };
+                s.replacen(
+                    "</c:ser>",
+                    &format!("<c:{holder}>{data}</c:{holder}></c:ser>"),
+                    1,
+                )
+            }
+        });
+        let b = rewrite_bytes(&a, "ppt/embeddings/book1.xlsx", |v| {
+            rewrite(&v, "xl/worksheets/sheet1.xml", |s| {
+                s.replacen("</row>", r#"<c r="D1"><v>39</v></c></row>"#, 1)
+            })
+        });
+        let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+        assert!(!r.same_content && r.uncovered, "{holder}");
+    }
+}
+
+#[test]
+fn f1_numeric_categories() {
+    let a = rewrite(&samples::report(), CHART, |s| {
+        let mut out = s.clone();
+        for (i, n) in roxmltree::Document::parse(&s)
+            .unwrap()
+            .descendants()
+            .filter(|n| n.has_tag_name("cat"))
+            .collect::<Vec<_>>()
+            .iter()
+            .enumerate()
+            .rev()
+        {
+            out.replace_range(n.range(),&format!(r#"<c:cat><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>{}</c:v></c:pt></c:numLit></c:cat>"#,if i==0{"1"}else{"1.0"}));
+        }
+        out
+    });
+    let b = rewrite(&a, CHART, |s| s.replace(">1.0<", ">1<"));
+    assert!(readback::same_content(&doc(a), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn f1_chart_booleans() {
+    let a = rewrite(&samples::report(), CHART, |s| {
+        s.replace(
+            "<c:chart>",
+            r#"<c:chart><c:view3D><c:rAngAx val="1"/></c:view3D>"#,
+        )
+    });
+    let b = rewrite(&a, CHART, |s| {
+        s.replace("c:auto val=\"1\"", "c:auto val=\"true\"")
+            .replace("rAngAx val=\"1\"", "rAngAx val=\"true\"")
+    });
+    assert!(readback::same_content(&doc(a), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn f1_extended_title() {
+    let rich = "<a:p><a:r><a:t>North</a:t></a:r><a:br/><a:r><a:t>America</a:t></a:r></a:p>";
+    let a = rewrite(&samples::alternate(), CHART_EX, |s| {
+        s.replace("<cx:chart>",&format!(r#"<cx:chart><cx:title><cx:tx><cx:rich>{rich}</cx:rich></cx:tx><cx:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></cx:spPr></cx:title>"#))
+    });
+    let b = rewrite(&a, CHART_EX, |s| s.replace("FF0000", "0000FF"));
+    let c = rewrite(&a, CHART_EX, |s| {
+        s.replace(
+            &format!("<cx:rich>{rich}</cx:rich>"),
+            "<cx:txData><cx:v>North\nAmerica</cx:v></cx:txData>",
+        )
+        .replace(
+            "</cx:spPr>",
+            &format!("</cx:spPr><cx:txPr>{rich}</cx:txPr>"),
+        )
+    });
+    let plain = rewrite(&c, CHART_EX, |s| {
+        s.replace(&format!("<cx:txPr>{rich}</cx:txPr>"), "")
+    });
+    let cancel = Cancel::new();
+    let a = doc(a);
+    assert!(!readback::same_content(&a, &doc(b), &cancel).unwrap());
+    assert!(readback::same_content(&a, &doc(c), &cancel).unwrap());
+    assert!(readback::same_content(&a, &doc(plain), &cancel).unwrap());
+}
+
+#[test]
+fn f1_title_breaks() {
+    use engine_core::find::{Match, Query};
+    for sep in ["<a:br/>", "</a:p><a:p>"] {
+        let d = doc(rewrite(&samples::report(), CHART, |s| {
+            s.replace(r#"<c:autoTitleDeleted val="1"/>"#,&format!("<c:title><c:tx><c:rich><a:p><a:r><a:t>No</a:t></a:r><a:r><a:t>rth</a:t></a:r>{sep}<a:r><a:t>America</a:t></a:r></a:p></c:rich></c:tx></c:title>"))
+        }));
+        let found = d
+            .find(&Query::new("North America"), &Default::default())
+            .unwrap();
+        assert_eq!(found.hits.first().map(|h| &h.how), Some(&Match::Phrase));
+        let snap = json!(readback::snapshot(&d, &Cancel::new()).unwrap());
+        assert_eq!(
+            snap["pages"][4]["children"][1]["fields"]["chart"]["title"],
+            "North\nAmerica"
+        );
+    }
+}
+
+#[test]
+fn f1_border_gaps() {
+    // 行列两个方向都测，黑、蓝两道旧边合到一道红边，反向则为连续插入。
+    for vertical in [false, true] {
+        let make = |colors: &[(&str, &str)]| {
+            rewrite(&samples::report(), TABLE, |s| {
+                let mut rows = String::new();
+                let (side, cross) = if vertical { ("L", "T") } else { ("T", "L") };
+                for &(text, color) in colors {
+                    let line = if color.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            r#"<a:ln{side}><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:ln{side}>"#
+                        )
+                    };
+                    let other = if text == "X" {
+                        format!(
+                            r#"<a:ln{cross}><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln{cross}>"#
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let cell = format!(
+                        r#"<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody><a:tcPr>{line}{other}</a:tcPr></a:tc>"#
+                    );
+                    if vertical {
+                        rows += &cell;
+                    } else {
+                        rows += &format!(r#"<a:tr h="800000">{cell}</a:tr>"#);
+                    }
+                }
+                if vertical {
+                    rows = format!(r#"<a:tr h="800000">{rows}</a:tr>"#);
+                }
+                let grid =
+                    r#"<a:gridCol w="800000"/>"#.repeat(if vertical { colors.len() } else { 1 });
+                format!(
+                    "{}<a:tblGrid>{grid}</a:tblGrid>{rows}{}",
+                    &s[..s.find("<a:tblGrid>").unwrap()],
+                    &s[s.find("</a:tbl>").unwrap()..]
+                )
+            })
+        };
+        let a = doc(make(&[("A", ""), ("B", "FF0000")]));
+        for extra in [
+            vec![("A", ""), ("X", "000000"), ("B", "0000FF")],
+            vec![("A", ""), ("X", "FF0000"), ("Y", "0000FF"), ("B", "FF0000")],
+        ] {
+            let b = doc(make(&extra));
+            for (from, to) in [(&a, &b), (&b, &a)] {
+                let r = readback::run(from, to, &Cancel::new()).unwrap();
+                let edges = r.sections["objects"]
+                    .iter()
+                    .filter(|c| c.prop == "table_borders")
+                    .map(|c| format!("{c:?}"))
+                    .collect::<String>();
+                for (_, color) in extra.iter().skip(1).chain([&("", "00FF00")]) {
+                    assert!(edges.contains(color), "{color} {edges}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn f1_highlight_endpoints() {
+    let make = |prefix: &str, mark: &str, suffix: &str| {
+        rewrite(&samples::report(), "ppt/slides/slide4.xml", |s| {
+            s.replacen(r#"<a:rPr lang="zh-CN"/><a:t>潮滩过程</a:t>"#,&format!(r#"<a:t>{prefix}</a:t></a:r><a:r><a:rPr><a:highlight><a:srgbClr val="FFFF00"/></a:highlight></a:rPr><a:t>{mark}</a:t></a:r><a:r><a:t>{suffix}</a:t>"#),1)
+        })
+    };
+    let a = doc(make("", "甲乙", ""));
+    for (prefix, mark, suffix, changed) in [
+        ("", "甲", "丙", true),
+        ("丙", "乙", "", true),
+        ("丙", "甲乙", "", false),
+    ] {
+        let r = readback::run(&a, &doc(make(prefix, mark, suffix)), &Cancel::new()).unwrap();
+        assert_eq!(r.counts["text"], 1);
+        assert_eq!(
+            r.sections
+                .get("objects")
+                .is_some_and(|v| v.iter().any(|c| c.prop == "extra")),
+            changed
+        );
+    }
+}
+
+#[test]
+fn f1_link_remap() {
+    let mut a = rewrite(&samples::report(), TABLE, |s| {
+        s.replace(
+            r#"<a:rPr lang="zh-CN"/><a:t>采样位置"#,
+            r#"<a:rPr><a:hlinkClick r:id="go"/></a:rPr><a:t>采样位置"#,
+        )
+    });
+    a = rewrite(&a, "ppt/slides/slide4.xml", |s| {
+        s.replacen(
+            r#"<a:rPr lang="zh-CN"/>"#,
+            r#"<a:rPr><a:hlinkClick r:id="go"/></a:rPr>"#,
+            1,
+        )
+    });
+    for i in [4, 8] {
+        a = rewrite(&a, &format!("ppt/slides/_rels/slide{i}.xml.rels"), |s| {
+            s.replace("</Relationships>",r#"<Relationship Id="go" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide2.xml"/></Relationships>"#)
+        });
+    }
+    let b = rewrite(&a, "ppt/presentation.xml", |mut s| {
+        let i = s.find("r:id=\"s2\"").unwrap();
+        let j = s.find("r:id=\"s3\"").unwrap();
+        let start = s[..i].rfind("<p:sldId ").unwrap();
+        let mid = s[..j].rfind("<p:sldId ").unwrap();
+        let end = j + s[j..].find("/>").unwrap() + 2;
+        s.replace_range(start..end, &format!("{}{}", &s[mid..end], &s[start..mid]));
+        s
+    });
+    let b = rewrite(&b, TABLE, |s| s.replace("2.6", "2.7"));
+    let mut b = rewrite(&b, "ppt/slideMasters/slideMaster1.xml", |s| {
+        s.replace("sz=\"3600\"", "sz=\"3200\"")
+    });
+    for i in [4, 8] {
+        b = rewrite(&b, &format!("ppt/slides/_rels/slide{i}.xml.rels"), |s| {
+            s.replace("slide2.xml", "slide3.xml")
+        });
+    }
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    for page in [8, 4] {
+        assert!(
+            r.sections.get("format").is_some_and(|v| v
+                .iter()
+                .any(|c| c.page == Some(page) && c.prop == "link" && c.before != c.after)),
+            "{page} {:?}",
+            r.counts
+        );
+    }
+}
+
+#[test]
+fn f1_missing_layout() {
+    let mut a = samples::masters();
+    for i in [1, 2] {
+        a = rewrite(&a, &format!("ppt/slides/_rels/slide{i}.xml.rels"), |s| {
+            s.replace("/slideLayout\"", "/unknown\"")
+        });
+        a = rewrite(&a, &format!("ppt/slides/slide{i}.xml"), |s| {
+            s.replacen("<a:rPr ", "<a:rPr sz=\"3000\" ", 1)
+        });
+    }
+    let mut b = a.clone();
+    for i in [1, 2] {
+        b = rewrite(&b, &format!("ppt/slides/slide{i}.xml"), |s| {
+            s.replace("3000\" ", "2600\" ")
+        });
+    }
+    let cancel = Cancel::new();
+    let a = doc(a);
+    let r = readback::run(&a, &doc(b.clone()), &cancel).unwrap();
+    assert!(!r.incomplete.is_empty() && r.counts["uniform"] == 0 && r.counts["format"] >= 2);
+    let b = rewrite(&b, "ppt/slideMasters/slideMaster1.xml", |s| {
+        s.replace("sz=\"3600\"", "sz=\"3200\"")
+    });
+    assert!(readback::run(&a, &doc(b), &cancel).unwrap().counts["masters"] > 0);
+}
+
+#[test]
+fn f1_ragged_limit() {
+    let bytes = rewrite(&samples::report(), TABLE, |s| {
+        let cell = "<a:tc><a:txBody><a:p/></a:txBody></a:tc>";
+        format!(
+            r#"{}<a:tr h="1">{}</a:tr>{}{}"#,
+            &s[..s.find("<a:tr ").unwrap()],
+            cell.repeat(1024),
+            format!(r#"<a:tr h="1">{cell}</a:tr>"#).repeat(512),
+            &s[s.find("</a:tbl>").unwrap()..]
+        )
+    });
+    assert!(matches!(
+        readback::snapshot(&doc(bytes), &Cancel::new()),
+        Err(engine_ppt::Error::TooLarge)
+    ));
+}
+
+#[test]
+fn f1_declaration_location() {
+    let mut a = samples::report();
+    for i in [5, 6] {
+        a = rewrite(&a, &format!("ppt/slides/slide{i}.xml"), |s| {
+            s.replacen(
+                r#"<a:pPr lvl="0"/>"#,
+                r#"<a:pPr lvl="0"><a:defRPr sz="2600"/></a:pPr>"#,
+                1,
+            )
+            .replacen("<a:rPr ", "<a:rPr sz=\"3000\" ", 1)
+            .replacen(
+                "</a:p>",
+                r#"</a:p><a:p><a:pPr><a:defRPr sz="3000"/></a:pPr></a:p>"#,
+                1,
+            )
+        });
+    }
+    let mut b = a.clone();
+    for i in [5, 6] {
+        b = rewrite(&b, &format!("ppt/slides/slide{i}.xml"), |s| {
+            s.replace("<a:rPr sz=\"3000\" ", "<a:rPr ")
+        });
+    }
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(
+        r.sections.get("uniform").is_some_and(|cs| cs
+            .iter()
+            .any(|c| c.prop == "size" && c.before == 3000 && c.after == 2600)),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn f1_chart_style_relation() {
+    for kind in ["chartStyle", "chartColorStyle"] {
+        let a = rewrite(
+            &samples::report(),
+            "ppt/charts/_rels/chart1.xml.rels",
+            |s| {
+                s.replace("</Relationships>",&format!(r#"<Relationship Id="style" Type="http://schemas.microsoft.com/office/2011/relationships/{kind}" Target="../tableStyles.xml"/></Relationships>"#))
+            },
+        );
+        let b = rewrite(&a, CHART, |s| s.replace(">38<", ">39<"));
+        let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+        let c = r.sections["objects"]
+            .iter()
+            .find(|c| c.prop == "chart")
+            .unwrap();
+        assert_eq!(c.before, json!("38"));
+        assert_eq!(c.after, json!("39"));
+    }
+}
+
+#[test]
+fn f1_xml_child_order() {
+    let a = rewrite(&samples::report(), "ppt/slides/slide9.xml", |s| {
+        s.replace("</p:sld>",r#"<p:timing><p:tnLst><p:seq><p:cTn id="1"><p:childTnLst><p:set value='1'/><p:animEffect filter='fade'/></p:childTnLst></p:cTn></p:seq></p:tnLst></p:timing></p:sld>"#)
+    });
+    for id in ["1", "2"] {
+        let b = rewrite(&a, "ppt/slides/slide9.xml", |s| {
+            s.replace(
+                "<p:set value='1'/><p:animEffect filter='fade'/>",
+                "<p:animEffect filter='fade'/><p:set value='1'/>",
+            )
+            .replace("p:cTn id=\"1\"", &format!("p:cTn id=\"{id}\""))
+        });
+        let r = readback::run(&doc(a.clone()), &doc(b), &Cancel::new()).unwrap();
+        let c = &r.sections["pages"][0];
+        assert!(
+            c.before != c.after
+                && c.before.to_string().contains("p:set")
+                && c.after.to_string().contains("p:animEffect"),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn f1_mixed_category_types() {
+    let bytes = rewrite(&samples::report(), CHART, |s| {
+        let mut out = s.clone();
+        for (i, n) in roxmltree::Document::parse(&s)
+            .unwrap()
+            .descendants()
+            .filter(|n| n.has_tag_name("cat"))
+            .collect::<Vec<_>>()
+            .iter()
+            .enumerate()
+            .rev()
+        {
+            let kind = if i == 0 { "strLit" } else { "numLit" };
+            out.replace_range(n.range(),&format!(r#"<c:cat><c:{kind}><c:ptCount val="1"/><c:pt idx="0"><c:v>01</c:v></c:pt></c:{kind}></c:cat>"#));
+        }
+        out
+    });
+    let resaved = rewrite(&bytes, CHART, |s| {
+        s.replace(">01</c:v></c:pt></c:numLit>", ">1</c:v></c:pt></c:numLit>")
+    });
+    let cancel = Cancel::new();
+    let original = doc(bytes);
+    assert!(readback::same_content(&original, &doc(resaved.clone()), &cancel).unwrap());
+    let changed = rewrite(&resaved, CHART, |s| s.replace(">01<", ">1<"));
+    assert!(!readback::same_content(&original, &doc(changed), &cancel).unwrap());
+}
+
+#[test]
+fn f1_multi_paragraph_inheritance() {
+    let a = samples::report();
+    let b = rewrite(&a, "ppt/slideMasters/slideMaster1.xml", |s| {
+        let (head, body) = s.split_once("<p:bodyStyle>").unwrap();
+        format!(
+            "{head}<p:bodyStyle>{}",
+            body.replacen("<a:lvl1pPr ", r#"<a:lvl1pPr algn="ctr" "#, 1)
+                .replacen("<a:defRPr ", r#"<a:defRPr b="1" "#, 1)
+        )
+    });
+    let b = rewrite(&b, "ppt/slides/slide3.xml", |s| {
+        s.replace("潮汐决定暴露时间", "潮汐决定暴露时长")
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(r.counts["masters"] > 0 && r.counts["text"] > 0);
+    assert!(
+        !r.sections.get("format").is_some_and(|v| v
+            .iter()
+            .any(|c| c.page == Some(3) && c.id.as_deref() == Some("3"))),
+        "{:?}",
+        r.sections.get("format")
+    );
+}
+
+#[test]
+fn hidden_background_graphics_readback() {
+    let bytes = samples::report();
+    let original = doc(bytes.clone());
+    let cancel = Cancel::new();
+    for (part, root, section) in [
+        ("ppt/slides/slide4.xml", "<p:sld ", "pages"),
+        (
+            "ppt/slideLayouts/slideLayout3.xml",
+            "<p:sldLayout ",
+            "masters",
+        ),
+    ] {
+        let mutate = |value| {
+            doc(rewrite(&bytes, part, |s| {
+                s.replacen(root, &format!("{root}showMasterSp=\"{value}\" "), 1)
+            }))
+        };
+        let hidden = mutate("0");
+        let options = engine_ppt::read::ReadOptions {
+            scope: engine_ppt::read::Scope {
+                pages: Some("4".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let before = original.read(&options).unwrap();
+        let after = hidden.read(&options).unwrap();
+        assert_eq!(before.text, after.text);
+        assert_eq!(
+            serde_json::to_value(before.pages).unwrap(),
+            serde_json::to_value(after.pages).unwrap()
+        );
+        let result = readback::run(&original, &hidden, &cancel).unwrap();
+        assert!(!result.same_content);
+        assert_eq!(result.sections[section].len(), 1, "{:?}", result.counts);
+        assert_eq!(result.sections[section][0].prop, "show_master_shapes");
+        assert!(result.sections.get("uncovered").is_none_or(Vec::is_empty));
+        assert!(readback::same_content(&original, &mutate("1"), &cancel).unwrap());
+        assert!(readback::same_content(&hidden, &mutate("false"), &cancel).unwrap());
+        assert!(
+            readback::fingerprint(&hidden, &cancel)
+                .unwrap()
+                .starts_with("ppt1:")
+        );
     }
 }

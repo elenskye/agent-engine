@@ -393,6 +393,7 @@ fn apply(
     let mut board = Board::new(&canvas, page + 1);
     let mut existing: Vec<_> = old.walk().cloned().collect();
     let mut builds = BTreeMap::new();
+    let mut local_frames = BTreeMap::new();
     let mut claimed = BTreeSet::new();
     let mut removed = BTreeSet::new();
     let mut moved = BTreeMap::new();
@@ -452,6 +453,7 @@ fn apply(
             match action {
                 ObjectAction::Add | ObjectAction::Replace => {
                     let mut o = o;
+                    let mut retained = None;
                     if let Some(e) = target {
                         if matches!(
                             e.kind,
@@ -472,23 +474,31 @@ fn apply(
                             && o.box_.is_none()
                             && o.link.is_none()
                         {
+                            let f = e
+                                .frame
+                                .as_ref()
+                                .ok_or_else(|| refused("原来没有位置，请写 box"))?;
+                            retained = Some(e.own_frame.unwrap_or(f.value));
                             if let Some(slot) = &e.slot {
                                 o.area = Some(format!("#{}", slot.idx));
-                            } else {
-                                let f = e
-                                    .frame
-                                    .as_ref()
-                                    .ok_or_else(|| refused("原来没有位置，请写 box"))?
+                            }
+                            // rotate 仍是页面上的角度，换到原来所在的组合里。
+                            if let Some(rotation) = o.rotate
+                                && (-360.0..=360.0).contains(&rotation)
+                                && e.id.0.len() > 1
+                                && o.table.is_none()
+                            {
+                                let group = ElementId(e.id.0[..e.id.0.len() - 1].to_vec());
+                                let g = old
+                                    .find(&group)
+                                    .and_then(|g| g.frame.as_ref())
+                                    .ok_or_else(missing)?
                                     .value;
-                                o.box_ = Some(vec![
-                                    f.x as f64 / deck.size.width as f64 * 100.,
-                                    f.y as f64 / deck.size.height as f64 * 100.,
-                                    f.width as f64 / deck.size.width as f64 * 100.,
-                                    f.height as f64 / deck.size.height as f64 * 100.,
-                                ]);
-                                if o.rotate.is_none() && o.table.is_none() {
-                                    o.rotate = Some(f.rotation as f64 / 60000.);
-                                }
+                                let sign = if g.flip_h ^ g.flip_v { -1. } else { 1. };
+                                o.rotate = Some(
+                                    (sign * (rotation - g.rotation as f64 / 60000.))
+                                        .rem_euclid(360.),
+                                );
                             }
                         }
                     }
@@ -514,9 +524,10 @@ fn apply(
                     }
                     let mut problems = Problems::default();
                     let before = board.elements.len();
-                    board.object(
+                    board.object_at(
                         i,
                         &o,
+                        retained,
                         &mut |src| media.get(src, &mut s.package),
                         &mut problems,
                     );
@@ -569,35 +580,27 @@ fn apply(
                     if let Some(e) = use_old {
                         existing.retain(|x| x.id != e.id);
                     }
-                    // replace 默认保留原框（尤其是表格、图片）。
-                    if let Some(e) = target
-                        && plan.fields.get("area").is_none()
-                        && plan.fields.get("box").is_none()
-                        && plan.fields.get("grid").is_none()
-                        && plan.fields.get("link").is_none()
-                        && let Some(f) = &e.frame
-                    {
-                        // 换表时沿用外框，行高照新表的比例分；图照 fit 放进原框。
-                        if let super::object::What::Table(grid, _) = &mut new.what {
-                            grid.heights = super::table::split(
-                                f.value.height,
-                                &grid.heights.iter().map(|h| *h as f64).collect::<Vec<_>>(),
-                            );
-                            new.frame = f.value;
-                            new.placed = true;
+                    if let (Some(e), Some(frame)) = (target, retained) {
+                        // 兼容占位符仍跟着版式；原来写死的框、fit 后的框要写出来。
+                        if new.slot.is_some() && !matches!(new.what, super::object::What::Table(..))
+                        {
+                            new.placed = e.own_frame.is_some()
+                                || e.frame
+                                    .as_ref()
+                                    .is_some_and(|f| f.from == crate::model::Layer::Direct)
+                                || new.frame != frame
+                                || o.rotate.is_some();
                         }
-                        if !matches!(
-                            new.what,
-                            super::object::What::Table(..) | super::object::What::Picture { .. }
-                        ) {
-                            let rotation = new.frame.rotation;
-                            new.frame = f.value;
-                            if o.rotate.is_some() {
-                                new.frame.rotation = rotation;
-                            }
-                            new.placed = e.slot.is_none()
-                                || e.own_frame.is_some()
-                                || f.from == crate::model::Layer::Direct;
+                        if e.id.0.len() > 1 {
+                            local_frames.insert(i, new.frame);
+                            let group = ElementId(e.id.0[..e.id.0.len() - 1].to_vec());
+                            let g = old
+                                .find(&group)
+                                .and_then(|g| g.frame.as_ref())
+                                .ok_or_else(missing)?
+                                .value;
+                            new.frame =
+                                crate::model::onto_page(new.frame, g, fields::inner(&doc, &group)?);
                         }
                     }
                     builds.insert(i, (use_old.map(|e| e.id.clone()), o.layer));
@@ -744,7 +747,9 @@ fn apply(
         };
         let id = old_id.clone().unwrap_or_else(|| ElementId(vec![e.id]));
         let page_frame = e.frame;
-        if id.0.len() > 1 {
+        if let Some(local) = local_frames.remove(&i) {
+            e.frame = local;
+        } else if id.0.len() > 1 {
             e.frame = fields::local_frame(old, &doc, &id, e.frame)?;
             if let super::object::What::Table(grid, _) = &mut e.what {
                 grid.columns = super::table::split(

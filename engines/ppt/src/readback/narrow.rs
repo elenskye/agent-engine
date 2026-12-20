@@ -21,25 +21,30 @@ fn xml(v: &Value) -> bool {
         v.len() == 4 && v[0].is_string() && v[1].is_object() && v[2].is_string() && v[3].is_array()
     })
 }
-fn children(v: &Value) -> BTreeMap<String, &Value> {
+fn child_entries(v: &Value) -> impl Iterator<Item = (String, &Value)> {
     let mut counts = BTreeMap::new();
-    let mut result = BTreeMap::new();
-    for (i, c) in v.as_array().into_iter().flatten().enumerate() {
-        let name = c[0].as_str().unwrap_or("");
-        let key = if name.is_empty() {
-            i.to_string()
-        } else {
-            let n = counts.entry(name).or_insert(0);
-            *n += 1;
-            if *n == 1 {
-                name.to_owned()
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(move |(i, c)| {
+            let name = c[0].as_str().unwrap_or("");
+            let key = if name.is_empty() {
+                i.to_string()
             } else {
-                format!("{name}[{n}]")
-            }
-        };
-        result.insert(key, c);
-    }
-    result
+                let n = counts.entry(name).or_insert(0);
+                *n += 1;
+                if *n == 1 {
+                    name.to_owned()
+                } else {
+                    format!("{name}[{n}]")
+                }
+            };
+            (key, c)
+        })
+}
+fn children(v: &Value) -> BTreeMap<String, &Value> {
+    child_entries(v).collect()
 }
 pub(super) fn leaves(a: &Value, b: &Value) -> Vec<Leaf> {
     let mut result = Vec::new();
@@ -86,6 +91,21 @@ fn walk(a: &Value, b: &Value, path: &str, out: &mut Vec<Leaf>) {
             walk(&a[2], &b[2], &join(&path, "文字"), out);
         }
         let (a_children, b_children) = (children(&a[3]), children(&b[3]));
+        // 按名字收窄会抹掉异名孩子的先后。只比两侧都有的孩子，增删不另报换序。
+        let order = |v: &Value, other: &BTreeMap<String, &Value>| {
+            child_entries(v)
+                .filter_map(|(key, _)| other.contains_key(&key).then_some(key))
+                .collect::<Vec<_>>()
+        };
+        let x = order(&a[3], &b_children);
+        let y = order(&b[3], &a_children);
+        if x != y {
+            out.push(Leaf {
+                path: join(&path, "子项顺序"),
+                before: json!(x),
+                after: json!(y),
+            });
+        }
         for key in a_children
             .keys()
             .chain(b_children.keys())
@@ -281,13 +301,18 @@ pub(super) fn change(c: &mut Change) {
         }
         c.details["series"] = json!(names);
         c.details["categories"] = c.before["chart"]["categories"].clone();
+        if series.iter().any(|s| s["categories"].is_array()) {
+            c.details["series_categories"] =
+                json!(series.iter().map(|s| &s["categories"]).collect::<Vec<_>>());
+        }
     }
     let mut all = leaves(&c.before, &c.after);
     // 模型和 XML 缓存的同一数据点只展示一次。用图型内的系列次序和缓存
     // 的显式 idx 对应到模型，前后值完全一样才去掉重复项。
     if c.prop == "chart" {
         let model_path = |v: &Value, parts: &[&str]| -> Option<String> {
-            let chart = children(&v["extra"][3]);
+            let extra = &v["extra"];
+            let chart = children(&extra.get("xml").unwrap_or(extra)[3]);
             let plot = children(&chart.get("c:chart")?[3]);
             let groups = plot.get("c:plotArea")?[3].as_array()?;
             let series_count = |group: &Value| {
@@ -348,7 +373,11 @@ pub(super) fn change(c: &mut Change) {
         let duplicate: BTreeSet<_> = all
             .iter()
             .filter_map(|l| {
-                let parts: Vec<_> = l.path.split('/').collect();
+                let path = l
+                    .path
+                    .strip_prefix("extra/xml/")
+                    .map(|tail| format!("extra/{tail}"));
+                let parts: Vec<_> = path.as_deref().unwrap_or(&l.path).split('/').collect();
                 if !parts.starts_with(&["extra", "c:chartSpace", "c:chart", "c:plotArea"])
                     || parts.len() != 12
                     || parts[6..9] != ["c:val", "c:numRef", "c:numCache"]
