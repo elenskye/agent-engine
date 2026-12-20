@@ -163,9 +163,13 @@ pub(super) fn pair(
                     }
                     && !conflict(x, y)
                     && if pages {
-                        score(x, y, true, diagonal) > 0.
-                            || !a.iter().any(|z| score(z, y, true, diagonal) >= 0.6)
-                                && !b.iter().any(|z| score(x, z, true, diagonal) >= 0.6)
+                        let own = score(x, y, true, diagonal);
+                        let stronger = |v: f64| v >= 0.6 && v >= own + 0.15;
+                        !(a.iter().any(|z| stronger(score(z, y, true, diagonal)))
+                            && b.iter().any(|z| stronger(score(x, z, true, diagonal))))
+                            && (own > 0.
+                                || !a.iter().any(|z| score(z, y, true, diagonal) >= 0.6)
+                                    && !b.iter().any(|z| score(x, z, true, diagonal) >= 0.6))
                     } else {
                         (x.label == y.label
                             || !x.body.is_empty() && x.body == y.body

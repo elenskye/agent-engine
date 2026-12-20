@@ -14,6 +14,9 @@ pub(super) struct Reader<'a> {
     pub cancel: &'a Cancel,
     refs: HashMap<String, Value>,
     axes: HashMap<String, usize>,
+    pub element_refs: BTreeMap<u32, usize>,
+    pub element_kind: String,
+    numeric_cache: bool,
     active_parts: BTreeSet<String>,
     binaries: HashMap<String, String>,
     pub image_sizes: HashMap<String, (u32, u32)>,
@@ -37,6 +40,9 @@ impl<'a> Reader<'a> {
             cancel,
             refs,
             axes: HashMap::new(),
+            element_refs: BTreeMap::new(),
+            element_kind: String::new(),
+            numeric_cache: false,
             active_parts: BTreeSet::new(),
             binaries: HashMap::new(),
             image_sizes: HashMap::new(),
@@ -363,6 +369,7 @@ impl<'a> Reader<'a> {
         }
         // 分不出两种可见声明的优先级时，两种都留；免得漏掉边框手改。
         Ok(match lines.len() {
+            0 if a.is_some() || b.is_some() => json!("noFill"),
             0 => Value::Null,
             1 => lines.remove(0),
             _ => json!(lines),
@@ -501,6 +508,10 @@ impl<'a> Reader<'a> {
                         | "p:audio"
                         | "p:video"
                         | "p:seq"
+                        | "p:bldP"
+                        | "p:bldGraphic"
+                        | "p:bldDgm"
+                        | "p:bldOleChart"
                 ) || n.name == "p:cTn" && n.attr("nodeType") != Some("tmRoot")
             })
         {
@@ -551,7 +562,42 @@ impl<'a> Reader<'a> {
                 .filter(|n| n.name == "m:t")
                 .map(|n| math_text(&n.text))
                 .collect();
-            return Ok(json!(["m:r", text]));
+            let mut props = Vec::new();
+            for child in &el.children {
+                if child.name == "m:rPr" {
+                    let value = self.node(child, name, rels, false)?;
+                    if !value.is_null() {
+                        props.push(value);
+                    }
+                } else if child.name == "a:rPr" {
+                    let mut value = self.node(child, name, rels, false)?;
+                    if let Some(children) = value[3].as_array_mut() {
+                        children.retain(|n| {
+                            !(n[0] == "a:latin"
+                                && n[1]["typeface"] == "Cambria Math"
+                                && n[1].as_object().is_some_and(|attrs| {
+                                    attrs.iter().all(|(k, v)| {
+                                        matches!(
+                                            (k.as_str(), v.as_str()),
+                                            ("typeface", Some("Cambria Math"))
+                                                | ("charset", Some("0"))
+                                                | ("panose", Some("02040503050406030204"))
+                                                | ("pitchFamily", Some("18"))
+                                        )
+                                    })
+                                }))
+                        });
+                        if children.is_empty() && value[1].as_object().is_some_and(|m| m.is_empty())
+                        {
+                            value = Value::Null;
+                        }
+                    }
+                    if !value.is_null() {
+                        props.push(value);
+                    }
+                }
+            }
+            return Ok(json!(["m:r", text, props]));
         }
         let mut attrs = BTreeMap::new();
         for (key, val) in &el.attrs {
@@ -575,19 +621,40 @@ impl<'a> Reader<'a> {
                 attrs.insert(k, json!(index));
                 continue;
             }
+            if k == "spid"
+                && name.starts_with("p:")
+                && let Some(index) = val
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(|id| self.element_refs.get(&id))
+            {
+                attrs.insert(k, json!({"element":index}));
+                continue;
+            }
             if residual
                 && (covered_attr(name, k)
+                    && (name != "a:prstGeom"
+                        || parent == "p:spPr"
+                            && matches!(self.element_kind.as_str(), "shape" | "connector"))
+                    && (!matches!(name, "a:xfrm" | "p:xfrm") || !self.element_kind.is_empty())
                     || name == "a:srcRect"
                         && parent == "p:blipFill"
+                        && self.element_kind == "picture"
                         && matches!(k, "l" | "t" | "r" | "b")
                     || matches!(name, "a:spcPct" | "a:spcPts")
                         && matches!(parent, "a:lnSpc" | "a:spcBef" | "a:spcAft")
                         && k == "val"
                     || matches!(name, "a:off" | "a:ext")
                         && matches!(parent, "a:xfrm" | "p:xfrm")
+                        && !self.element_kind.is_empty()
                         && matches!(k, "x" | "y" | "cx" | "cy")
-                    || matches!(name, "a:stCxn" | "a:endCxn") && matches!(k, "id" | "idx")
-                    || name == "a:blip" && parent == "p:blipFill" && k == "r:embed")
+                    || matches!(name, "a:stCxn" | "a:endCxn")
+                        && self.element_kind == "connector"
+                        && matches!(k, "id" | "idx")
+                    || name == "a:blip"
+                        && parent == "p:blipFill"
+                        && k == "r:embed"
+                        && self.element_kind == "picture")
             {
                 continue;
             }
@@ -614,11 +681,23 @@ impl<'a> Reader<'a> {
                     attrs.insert(k, json!(val));
                 }
             } else {
-                attrs.insert(k, json!(val));
+                attrs.insert(
+                    k,
+                    json!(if k == "val" {
+                        chart_bool(name, val)
+                    } else if (name == "c:numFmt" && k == "sourceLinked")
+                        || name == "cx:externalData" && k == "cx:autoUpdate"
+                    {
+                        bool_value(val)
+                    } else {
+                        val
+                    }),
+                );
             }
         }
         let mut children: Vec<Value> = Vec::new();
         let mut char_offset = 0usize;
+        let mut para = 0;
         for child in &el.children {
             if name == "a:p"
                 && child.name == "a:endParaRPr"
@@ -682,7 +761,8 @@ impl<'a> Reader<'a> {
                 continue;
             }
             if residual
-                && matches!(child.name.as_str(), "a:hlinkClick")
+                && child.name == "a:hlinkClick"
+                && matches!(name, "p:cNvPr" | "a:rPr")
                 && child.attrs.keys().all(|k| k == "r:id")
                 && child.children.is_empty()
             {
@@ -712,7 +792,7 @@ impl<'a> Reader<'a> {
             if matches!(name, "c:catAx" | "c:valAx")
                 && child.name == "c:numFmt"
                 && child.attr("formatCode") == Some("General")
-                && child.attr("sourceLinked")
+                && child.attr("sourceLinked").map(bool_value)
                     == Some(
                         if name == "c:catAx" && el.child("c:delete").is_none_or(|v| !v.flag("val"))
                         {
@@ -727,13 +807,30 @@ impl<'a> Reader<'a> {
             if chart_default(name, child) {
                 continue;
             }
+            let numeric_cache = self.numeric_cache;
+            self.numeric_cache =
+                numeric_cache || matches!(name, "c:numCache" | "c:numLit" | "cx:numDim");
             let mut val = self.node(child, name, rels, residual)?;
+            self.numeric_cache = numeric_cache;
+            if residual && name == "a:p" && child.name == "a14:m" {
+                char_offset += child
+                    .descendants()
+                    .filter(|n| n.name == "m:t")
+                    .map(|n| math_text(&n.text).chars().count())
+                    .sum::<usize>();
+            }
+            if residual && child.name == "a:p" {
+                para += 1;
+                if !val.is_null() {
+                    val[1]["para"] = json!(para);
+                }
+            }
             if residual && name == "a:p" && matches!(child.name.as_str(), "a:r" | "a:fld" | "a:br")
             {
-                let len = if matches!(child.name.as_str(), "a:br" | "a:fld") {
-                    1
-                } else {
-                    child.child("a:t").map_or(0, |t| t.text.chars().count())
+                let len = match child.name.as_str() {
+                    "a:br" => 1,
+                    "a:fld" => child.attr("type").unwrap_or("").chars().count() + 2,
+                    _ => child.child("a:t").map_or(0, |t| t.text.chars().count()),
                 };
                 let start = char_offset;
                 char_offset += len;
@@ -756,6 +853,7 @@ impl<'a> Reader<'a> {
                 && let Some(last) = children.last_mut()
                 && let Some(old) = last.as_array_mut()
                 && old.first() == Some(&json!("m:r"))
+                && old[2] == val[2]
             {
                 old[1] = json!(format!(
                     "{}{}",
@@ -773,12 +871,8 @@ impl<'a> Reader<'a> {
         } else {
             el.text.clone()
         };
-        if matches!(name, "c:v")
-            && parent == "c:pt"
-            && let Ok(v) = text.parse::<f64>()
-            && v.is_finite()
-        {
-            text = crate::model::chart::shown(v).to_string();
+        if (name == "c:v" && parent == "c:pt" || name == "cx:pt") && self.numeric_cache {
+            text = crate::model::chart::canonical_number(&text);
         }
         // 空容器只包着已经收录的内容或另存时补的默认项。
         if attrs.is_empty()
@@ -889,35 +983,81 @@ fn covered_attr(name: &str, key: &str) -> bool {
         _ => false,
     }
 }
+fn bool_value(value: &str) -> &str {
+    match value {
+        "true" => "1",
+        "false" => "0",
+        _ => value,
+    }
+}
+fn chart_bool<'a>(name: &str, value: &'a str) -> &'a str {
+    if name.starts_with("c:show")
+        || matches!(
+            name,
+            "c:date1904"
+                | "c:roundedCorners"
+                | "c:overlay"
+                | "c:varyColors"
+                | "c:invertIfNegative"
+                | "c:smooth"
+                | "c:marker"
+                | "c:noMultiLvlLbl"
+                | "c:delete"
+                | "c:autoTitleDeleted"
+                | "c:plotVisOnly"
+                | "c:autoUpdate"
+                | "c:bubble3D"
+                | "c:wireframe"
+                | "c:showNegBubbles"
+                | "c:dispRSqr"
+                | "c:dispEq"
+                | "c:showMarker"
+                | "c:showLegendKey"
+                | "c:showLeaderLines"
+                | "c:showPercent"
+                | "c:showCatName"
+                | "c:showSerName"
+                | "c:showVal"
+        )
+    {
+        bool_value(value)
+    } else {
+        value
+    }
+}
 fn chart_default(parent: &str, child: &El) -> bool {
     let name = child.name.as_str();
-    let v = child.attr("val");
-    matches!(
-        (parent, name, v),
-        ("c:chartSpace", "c:date1904" | "c:roundedCorners", Some("1"))
-            | ("c:chartSpace", "c:lang", Some("en-US"))
-            | ("c:chartSpace", "c:style", Some("2"))
-            | ("c:chart", "c:dispBlanksAs", Some("zero"))
-            | ("c:chart", "c:showDLblsOverMax", Some("1"))
-            | ("c:legend", "c:overlay", Some("1"))
-            | ("c:barChart", "c:gapWidth", Some("150"))
-            | ("c:barChart" | "c:lineChart", "c:varyColors", Some("1"))
-            | ("c:ser", "c:invertIfNegative" | "c:smooth", Some("1"))
-            | ("c:lineChart", "c:marker", Some("1"))
-            | ("c:lineChart", "c:smooth", Some("0"))
-            | (
-                "c:valAx" | "c:catAx",
-                "c:majorTickMark" | "c:minorTickMark",
-                Some("cross")
-            )
-            | ("c:catAx", "c:noMultiLvlLbl", Some("1"))
-            | ("c:catAx" | "c:valAx", "c:crosses", Some("autoZero"))
-    ) || name == "c:dLbls"
-        && child.children.iter().all(|n| {
-            n.name.starts_with("c:show")
-                && (n.attr("val") == Some("0")
-                    || n.name == "c:showLeaderLines" && n.attr("val") == Some("1"))
-        })
+    let v = child.attr("val").map(|v| chart_bool(name, v));
+    (child.attrs.len() == 1
+        && child.children.is_empty()
+        && matches!(
+            (parent, name, v),
+            ("c:chartSpace", "c:date1904" | "c:roundedCorners", Some("1"))
+                | ("c:chartSpace", "c:lang", Some("en-US"))
+                | ("c:chartSpace", "c:style", Some("2"))
+                | ("c:chart", "c:dispBlanksAs", Some("zero"))
+                | ("c:chart", "c:showDLblsOverMax", Some("1"))
+                | ("c:legend", "c:overlay", Some("1"))
+                | ("c:barChart", "c:gapWidth", Some("150"))
+                | ("c:barChart" | "c:lineChart", "c:varyColors", Some("1"))
+                | ("c:ser", "c:invertIfNegative" | "c:smooth", Some("1"))
+                | ("c:lineChart", "c:marker", Some("1"))
+                | ("c:lineChart", "c:smooth", Some("0"))
+                | (
+                    "c:valAx" | "c:catAx",
+                    "c:majorTickMark" | "c:minorTickMark",
+                    Some("cross")
+                )
+                | ("c:catAx", "c:noMultiLvlLbl", Some("1"))
+                | ("c:catAx" | "c:valAx", "c:crosses", Some("autoZero"))
+        ))
+        || name == "c:dLbls"
+            && child.attrs.is_empty()
+            && child.children.iter().all(|n| {
+                n.name.starts_with("c:show")
+                    && (n.attr("val").map(|v| chart_bool(&n.name, v)) == Some("0")
+                        || n.name == "c:showLeaderLines" && n.flag("val"))
+            })
 }
 pub(super) fn math_text(text: &str) -> String {
     text.chars()

@@ -12,6 +12,11 @@ fn doc(bytes: Vec<u8>) -> Document {
     Document::open(bytes, &Open::default()).unwrap()
 }
 fn rewrite(bytes: &[u8], part: &str, change: impl FnOnce(String) -> String) -> Vec<u8> {
+    rewrite_bytes(bytes, part, |v| {
+        change(String::from_utf8(v).unwrap()).into_bytes()
+    })
+}
+fn rewrite_bytes(bytes: &[u8], part: &str, change: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let mut change = Some(change);
@@ -19,14 +24,12 @@ fn rewrite(bytes: &[u8], part: &str, change: impl FnOnce(String) -> String) -> V
         let mut entry = input.by_index(i).unwrap();
         let name = entry.name().unwrap().into_owned();
         if name == part {
-            let mut xml = String::new();
-            entry.read_to_string(&mut xml).unwrap();
+            let mut xml = Vec::new();
+            entry.read_to_end(&mut xml).unwrap();
             output
                 .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
-            output
-                .write_all(change.take().unwrap()(xml).as_bytes())
-                .unwrap();
+            output.write_all(&change.take().unwrap()(xml)).unwrap();
         } else {
             output.raw_copy_file(entry).unwrap();
         }
@@ -367,6 +370,14 @@ fn real_files() {
                         assert!(change.after["below"]["id"].is_string());
                         assert_ne!(change.before, change.after);
                     }
+                    "row" => {
+                        assert!(r.sections["objects"].iter().any(|c| c.prop == "row_added"));
+                        assert!(
+                            r.sections["objects"]
+                                .iter()
+                                .any(|c| c.prop == "table_borders")
+                        );
+                    }
                     "move-linked" | "group-move" | "row-height" => {
                         assert_eq!(r.counts["geometry"], 1)
                     }
@@ -374,7 +385,7 @@ fn real_files() {
                 }
                 let expected = match name.as_str() {
                     "text-both" | "cut-swap-rename" | "cut-paste" | "delete-shape" | "two-base"
-                    | "front-page" => 2,
+                    | "front-page" | "row" => 2,
                     "color-titles" => 7,
                     "color-some" | "size-two-titles" => 3,
                     "size-all-titles" => 9,
@@ -1225,10 +1236,19 @@ fn comment_anchor_follows_edited_text() {
             .unwrap()
             .bytes
     };
-    let edited = edit("潮汐决定暴露时间", "先说潮汐决定暴露时间");
-    let r = readback::run(&doc(bytes.clone()), &doc(edited), &c).unwrap();
-    assert_eq!(r.counts["text"], 1, "{:?}", r.counts);
-    assert_eq!(r.counts.values().sum::<usize>(), 1, "{:?}", r.counts);
+    // 选中的是「潮汐」：前面加字、改的正是这两个字，都只报改字。
+    for text in ["先说潮汐决定暴露时间", "潮水决定暴露时间", "潮差决定时间"]
+    {
+        let edited = edit("潮汐决定暴露时间", text);
+        let r = readback::run(&doc(bytes.clone()), &doc(edited), &c).unwrap();
+        assert!(r.counts["text"] >= 1, "{text} {:?}", r.counts);
+        assert_eq!(
+            r.counts.values().sum::<usize>(),
+            r.counts["text"],
+            "{text} {:?}",
+            r.counts
+        );
+    }
 }
 
 #[test]
@@ -1266,4 +1286,725 @@ fn deleted_page_does_not_report_its_section() {
     let r = readback::run(&a, &doc(edited.bytes), &c).unwrap();
     assert_eq!(r.counts["pages"], 1, "{:?}", r.sections.get("pages"));
     assert_eq!(r.counts.values().sum::<usize>(), 1, "{:?}", r.counts);
+}
+
+#[test]
+fn round3_picture_geometry() {
+    let bytes = samples::report();
+    let b = rewrite(&bytes, "ppt/slides/slide7.xml", |s| {
+        s.replacen("prst=\"rect\"", "prst=\"ellipse\"", 1)
+    });
+    assert!(!readback::same_content(&doc(bytes), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn round3_highlight_paragraph() {
+    let bytes = samples::report();
+    let make = |second: bool| {
+        rewrite(&bytes, "ppt/slides/slide3.xml", |s| {
+            let run = |mark| {
+                format!(
+                    "<a:r><a:rPr>{}</a:rPr><a:t>甲</a:t></a:r>",
+                    if mark {
+                        "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>"
+                    } else {
+                        ""
+                    }
+                )
+            };
+            let start = s.find("潮汐决定暴露时间").unwrap();
+            let start = s[..start].rfind("<a:p>").unwrap();
+            let end = s.find("水动力改变颗粒分布").unwrap();
+            let end = end + s[end..].find("</a:p>").unwrap() + 6;
+            format!(
+                "{}<a:p>{}</a:p><a:p>{}</a:p>{}",
+                &s[..start],
+                run(!second),
+                run(second),
+                &s[end..]
+            )
+        })
+    };
+    assert_ne!(
+        readback::fingerprint(&doc(make(false)), &Cancel::new()).unwrap(),
+        readback::fingerprint(&doc(make(true)), &Cancel::new()).unwrap()
+    );
+}
+
+#[test]
+fn round3_math_color() {
+    let bytes = samples::alternate();
+    let b = rewrite(&bytes, "ppt/slides/slide2.xml", |s| {
+        s.replace(
+            "<m:r><m:t>",
+            "<m:r><a:rPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:rPr><m:t>",
+        )
+    });
+    assert!(!readback::same_content(&doc(bytes), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn round3_explicit_no_border() {
+    let bytes = samples::report();
+    let a = rewrite(&bytes, "ppt/tableStyles.xml", |s| {
+        s.replacen("/>", "><a:tblStyle styleId=\"{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}\" styleName=\"x\"><a:firstRow><a:tcStyle><a:tcBdr><a:top><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:ln></a:top></a:tcBdr></a:tcStyle></a:firstRow></a:tblStyle></a:tblStyleLst>",1)
+    });
+    let b = rewrite(&a, "ppt/slides/slide8.xml", |s| {
+        s.replacen(
+            "<a:tcPr/>",
+            "<a:tcPr><a:lnT><a:noFill/></a:lnT></a:tcPr>",
+            1,
+        )
+    });
+    assert!(!readback::same_content(&doc(a), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn round3_notes_without_body() {
+    let a = rewrite(&samples::report(), "ppt/notesSlides/notesSlide1.xml", |s| {
+        s.replace("type=\"body\"", "type=\"obj\"")
+    });
+    let b = rewrite(&a, "ppt/notesSlides/notesSlide1.xml", |s| {
+        s.replace("介绍调查动机与采样地点。", "另一段说明")
+    });
+    assert!(!readback::same_content(&doc(a), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn round3_animation_refs() {
+    let a = rewrite(&samples::report(), "ppt/slides/slide9.xml", |s| {
+        s.replace("</p:sld>", "<p:timing><p:tnLst><p:par><p:cTn id=\"1\"><p:childTnLst><p:set><p:cBhvr><p:cTn id=\"2\"/><p:tgtEl><p:spTgt spid=\"3\"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par></p:tnLst><p:bldLst><p:bldP spid=\"3\"/></p:bldLst></p:timing></p:sld>")
+    });
+    let b = rewrite(&a, "ppt/slides/slide9.xml", |s| {
+        s.replace("id=\"3\" name=\"采样\"", "id=\"30\" name=\"采样\"")
+            .replace("id=\"3\" idx=", "id=\"30\" idx=")
+            .replace("spid=\"3\"", "spid=\"30\"")
+    });
+    assert!(readback::same_content(&doc(a.clone()), &doc(b.clone()), &Cancel::new()).unwrap());
+    let c = rewrite(&b, "ppt/slides/slide9.xml", |s| {
+        s.replace("spid=\"30\"", "spid=\"4\"")
+    });
+    assert!(!readback::same_content(&doc(a), &doc(c), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn round3_chart_string_cache() {
+    let a = rewrite(&samples::report(), "ppt/charts/chart1.xml", |s| {
+        s.replace("高潮位</c:v>", "01</c:v>").replace("</c:ser>", "<c:dLbls><c:dLbl><c:idx val=\"0\"/><c:tx><c:strRef><c:strCache><c:pt idx=\"0\"><c:v>01</c:v></c:pt></c:strCache></c:strRef></c:tx></c:dLbl></c:dLbls></c:ser>")
+    });
+    let b = rewrite(&a, "ppt/charts/chart1.xml", |s| {
+        s.replace(
+            "<c:v>01</c:v></c:pt></c:strCache></c:strRef></c:tx>",
+            "<c:v>1</c:v></c:pt></c:strCache></c:strRef></c:tx>",
+        )
+    });
+    assert_ne!(
+        readback::fingerprint(&doc(a), &Cancel::new()).unwrap(),
+        readback::fingerprint(&doc(b), &Cancel::new()).unwrap()
+    );
+}
+
+#[test]
+fn round3_chart_number_and_boolean() {
+    let a = rewrite(&samples::report(), "ppt/charts/chart1.xml", |s| {
+        s.replace("<c:barChart>", "<c:barChart><c:varyColors val=\"1\"/>")
+    });
+    let b = rewrite(&a, "ppt/charts/chart1.xml", |s| {
+        s.replace("<c:v>38</c:v>", "<c:v>38.0</c:v>")
+            .replace("varyColors val=\"1\"", "varyColors val=\"true\"")
+    });
+    assert!(readback::same_content(&doc(a), &doc(b), &Cancel::new()).unwrap());
+}
+
+#[test]
+fn round3_theme_alpha() {
+    let a = samples::report();
+    let b = rewrite(&a, "ppt/theme/theme1.xml", |s| {
+        s.replace(
+            "<a:srgbClr val=\"197E80\"/>",
+            "<a:srgbClr val=\"AA3311\"><a:alpha val=\"50000\"/></a:srgbClr>",
+        )
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(
+        format!("{:?}", r.sections["masters"]).contains("alpha"),
+        "{:?}",
+        r.sections
+    );
+}
+
+fn swap_shapes(s: String, one: &str, two: &str) -> String {
+    let tree = roxmltree::Document::parse(&s).unwrap();
+    let find = |id| {
+        tree.descendants()
+            .find(|n| {
+                n.has_tag_name("sp")
+                    && n.children()
+                        .find(|c| c.has_tag_name("nvSpPr"))
+                        .and_then(|c| c.children().find(|c| c.has_tag_name("cNvPr")))
+                        .and_then(|c| c.attribute("id"))
+                        == Some(id)
+            })
+            .unwrap()
+            .range()
+    };
+    let (a, b) = (find(one), find(two));
+    format!(
+        "{}{}{}{}{}",
+        &s[..a.start],
+        &s[b.clone()],
+        &s[a.end..b.start],
+        &s[a.clone()],
+        &s[b.end..]
+    )
+}
+
+#[test]
+fn round3_connection_remap_before_equality() {
+    let a = samples::report();
+    let b = rewrite(&a, "ppt/slides/slide9.xml", |s| {
+        swap_shapes(s, "3", "4")
+            .replacen("id=\"3\" idx=\"3\"", "id=\"4\" idx=\"3\"", 1)
+            .replacen("id=\"4\" idx=\"1\"", "id=\"3\" idx=\"1\"", 1)
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(r.sections["objects"].iter().any(|c| c.prop == "order"));
+    assert!(
+        r.sections["objects"].iter().any(|c| c.prop == "connection"),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_master_order_alongside_text() {
+    let a = samples::report();
+    let b = rewrite(&a, "ppt/slideMasters/slideMaster1.xml", |s| {
+        swap_shapes(s, "2", "3")
+    });
+    let b = rewrite(&b, "ppt/slides/slide4.xml", |s| {
+        s.replace("潮滩过程", "潮滩变化")
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(
+        r.sections
+            .get("masters")
+            .is_some_and(|cs| cs.iter().any(|c| c.prop == "order")),
+        "{:?}",
+        r.sections
+    );
+    assert_eq!(r.counts["text"], 1);
+}
+
+#[test]
+fn round3_inherited_size_with_local_text() {
+    let a = samples::report();
+    let b = rewrite(&a, "ppt/slideMasters/slideMaster1.xml", |s| {
+        s.replace("sz=\"3600\"", "sz=\"2600\"")
+    });
+    let b = rewrite(&b, "ppt/slides/slide5.xml", |s| {
+        s.replace("潮位与含水率", "潮位与含水量")
+    });
+    let b = rewrite(&b, "ppt/slides/slide6.xml", |s| {
+        s.replace("颗粒组成", "颗粒构成")
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(
+        !["uniform", "repeated"].iter().any(|section| r
+            .sections
+            .get(*section)
+            .is_some_and(|cs| cs.iter().any(|c| c.prop == "size"))),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_theme_font_with_local_color() {
+    let mut a = samples::report();
+    for part in ["ppt/slides/slide5.xml", "ppt/slides/slide6.xml"] {
+        a = rewrite(&a, part, |s| {
+            s.replacen("</p:spPr>","</p:spPr><p:style><a:fontRef idx=\"minor\"><a:schemeClr val=\"accent1\"/></a:fontRef></p:style>",1).replacen("<p:spPr/>","<p:spPr/><p:style><a:fontRef idx=\"minor\"><a:schemeClr val=\"accent1\"/></a:fontRef></p:style>",1)
+        });
+    }
+    let mut b = rewrite(&a, "ppt/theme/theme1.xml", |s| {
+        s.replace("typeface=\"Arial\"", "typeface=\"Courier New\"")
+    });
+    for part in ["ppt/slides/slide5.xml", "ppt/slides/slide6.xml"] {
+        b = rewrite(&b, part, |s| {
+            s.replace("val=\"accent1\"", "val=\"accent2\"")
+        });
+    }
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(
+        !["uniform", "repeated"].iter().any(|section| r
+            .sections
+            .get(*section)
+            .is_some_and(|cs| cs.iter().any(|c| c.prop == "latin"))),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_content_over_page_id() {
+    let a = samples::report();
+    let a = rewrite(&a, "ppt/slides/slide5.xml", |s| {
+        s.replace("潮位与含水率", "年度收入")
+    });
+    let a = rewrite(&a, "ppt/slides/slide6.xml", |s| {
+        s.replace("颗粒组成", "年度支出")
+    });
+    let b = rewrite(&a, "ppt/presentation.xml", |s| {
+        s.replace("r:id=\"s5\"", "r:id=\"temp\"")
+            .replace("r:id=\"s6\"", "r:id=\"s5\"")
+            .replace("r:id=\"temp\"", "r:id=\"s6\"")
+    });
+    let b = rewrite(&b, "ppt/slides/slide5.xml", |s| {
+        s.replacen(
+            "<a:rPr lang=\"zh-CN\"/>",
+            "<a:rPr lang=\"zh-CN\" sz=\"2500\"/>",
+            1,
+        )
+    });
+    let b = rewrite(&b, "ppt/slides/slide6.xml", |s| {
+        s.replacen(
+            "<a:rPr lang=\"zh-CN\"/>",
+            "<a:rPr lang=\"zh-CN\" sz=\"2500\"/>",
+            1,
+        )
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert_eq!(r.counts["text"], 0, "{:?}", r.sections);
+    assert!(r.sections["pages"].iter().any(|c| c.prop == "order"));
+}
+
+#[test]
+fn round3_extra_format_no_common_chars() {
+    let a = rewrite(&samples::report(), "ppt/slides/slide4.xml", |s| {
+        s.replacen("<a:rPr lang=\"zh-CN\"/><a:t>潮滩过程</a:t>", "<a:rPr><a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight></a:rPr><a:t>甲</a:t></a:r><a:r><a:t>乙</a:t>",1)
+    });
+    let b = rewrite(&a, "ppt/slides/slide4.xml", |s| {
+        s.replace("<a:rPr><a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight></a:rPr><a:t>甲</a:t></a:r><a:r><a:t>乙</a:t>", "<a:t>丙</a:t></a:r><a:r><a:rPr><a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight></a:rPr><a:t>丁</a:t>")
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert_eq!(r.counts["text"], 1);
+    assert!(
+        r.sections
+            .get("objects")
+            .is_some_and(|cs| cs.iter().any(|c| c.prop == "extra")),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_reordered_chart_series() {
+    let a = rewrite(&samples::report(), "ppt/charts/chart1.xml", |s| {
+        s.replace("<c:order val=\"0\"/>", "<c:order val=\"2\"/>")
+            .replace("<c:order val=\"1\"/>", "<c:order val=\"0\"/>")
+            .replace("<c:order val=\"2\"/>", "<c:order val=\"1\"/>")
+    });
+    let b = rewrite(&a, "ppt/charts/chart1.xml", |s| {
+        s.replace("<c:v>38</c:v>", "<c:v>39</c:v>")
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    let chart = r.sections["objects"]
+        .iter()
+        .find(|c| c.prop == "chart")
+        .unwrap();
+    assert_eq!(chart.before, json!("38"), "{chart:?}");
+    assert_eq!(chart.after, json!("39"));
+}
+
+#[test]
+#[ignore]
+fn round3_media_poster() {
+    let a = fs::read("../../local/ppt/readback/orig/EmbeddedVideo.pptx").unwrap();
+    let cover = doc(samples::report()).media("ppt/media/tidal.png").unwrap();
+    let b = rewrite_bytes(&a, "ppt/media/image1.png", |_| cover);
+    let cancel = Cancel::new();
+    assert_ne!(
+        readback::fingerprint(&doc(a), &cancel).unwrap(),
+        readback::fingerprint(&doc(b), &cancel).unwrap()
+    );
+}
+
+#[test]
+fn round3_nonempty_end_size_row_height() {
+    let a = rewrite(&samples::report(), "ppt/slides/slide8.xml", |s| {
+        let tree = roxmltree::Document::parse(&s).unwrap();
+        let mut ranges = Vec::new();
+        for (i, row) in tree
+            .descendants()
+            .filter(|n| n.has_tag_name("tr"))
+            .take(2)
+            .enumerate()
+        {
+            let raw = &s[row.range()];
+            let changed = raw
+                .replacen(
+                    &format!("h=\"{}\"", row.attribute("h").unwrap()),
+                    &format!("h=\"{}\"", if i == 0 { 381000 } else { 508000 }),
+                    1,
+                )
+                .replace("</a:p>", "<a:endParaRPr sz=\"6000\"/></a:p>")
+                .replace(
+                    "<a:rPr lang=\"zh-CN\"/>",
+                    "<a:rPr lang=\"zh-CN\" sz=\"1200\"/>",
+                )
+                .replace("<a:tcPr/>", "<a:tcPr marT=\"0\" marB=\"0\"/>");
+            ranges.push((row.range(), changed));
+        }
+        let mut s = s;
+        for (range, changed) in ranges.into_iter().rev() {
+            s.replace_range(range, &changed);
+        }
+        s
+    });
+    let b = rewrite(&a, "ppt/slides/slide8.xml", |s| {
+        s.replace("h=\"381000\"", "h=\"temp\"")
+            .replace("h=\"508000\"", "h=\"381000\"")
+            .replace("h=\"temp\"", "h=\"508000\"")
+    });
+    assert_ne!(
+        readback::fingerprint(&doc(a), &Cancel::new()).unwrap(),
+        readback::fingerprint(&doc(b), &Cancel::new()).unwrap()
+    );
+}
+
+#[test]
+fn round3_utf16_chart_workbook_mismatch() {
+    let utf16 = |s: String| {
+        [0xff, 0xfe]
+            .into_iter()
+            .chain(
+                s.replace("UTF-8", "UTF-16")
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect()
+    };
+    let a = rewrite_bytes(&samples::report(), "ppt/charts/chart1.xml", |v| {
+        utf16(String::from_utf8(v).unwrap())
+    });
+    let b = rewrite_bytes(&a, "ppt/embeddings/book1.xlsx", |v| {
+        rewrite(&v, "xl/worksheets/sheet1.xml", |s| {
+            s.replace("<v>38</v>", "<v>39</v>")
+        })
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(r.uncovered && !r.same_content, "{:?}", r.sections);
+}
+
+#[test]
+fn round3_comment_moves_while_text_changes() {
+    let a = samples::report();
+    let c = Cancel::new();
+    let spec = serde_json::from_value(json!({"edits":[{"action":"set_text","page":3,"id":"3","para":1,"expect":"潮汐决定暴露时间","text":"潮汐决定暴露时间长"}]})).unwrap();
+    let b = engine_ppt::edit::edit(&a, &spec, engine_ppt::Limits::default(), &c)
+        .unwrap()
+        .bytes;
+    let b = rewrite(&b, "ppt/comments/modernComment_3_0.xml", |s| {
+        s.replace("cp=\"0\" len=\"2\"", "cp=\"1\" len=\"2\"")
+    });
+    let r = readback::run(&doc(a), &doc(b), &c).unwrap();
+    assert_eq!(r.counts["text"], 1);
+    assert!(
+        r.sections
+            .get("comments")
+            .is_some_and(|cs| cs.iter().any(|c| c.prop == "comment_anchor")),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_show_added_page() {
+    let a = samples::report();
+    let c = Cancel::new();
+    let spec = serde_json::from_value(json!({"edits":[{"action":"copy_page","page":12}]})).unwrap();
+    let b = engine_ppt::edit::edit(&a, &spec, engine_ppt::Limits::default(), &c)
+        .unwrap()
+        .bytes;
+    let b = rewrite(&b, "ppt/presentation.xml", |s| {
+        let xml = roxmltree::Document::parse(&s).unwrap();
+        let id = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("sldId"))
+            .filter_map(|n| {
+                n.attributes()
+                    .find(|a| a.name() == "id" && a.namespace().is_some())
+            })
+            .next_back()
+            .unwrap()
+            .value();
+        s.replacen(
+            "</p:sldLst>",
+            &format!("<p:sld r:id=\"{id}\"/></p:sldLst>"),
+            1,
+        )
+    });
+    let r = readback::run(&doc(a), &doc(b), &c).unwrap();
+    assert!(
+        r.sections["pages"].iter().any(|c| c.prop == "shows"
+            || c.prop == "added" && format!("{:?}", c.after).contains("简要汇报")),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_insert_preserves_one_border_and_changes_other() {
+    let a = rewrite(&samples::report(), "ppt/slides/slide8.xml", |s| {
+        let xml = roxmltree::Document::parse(&s).unwrap();
+        let row = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("tr"))
+            .nth(2)
+            .unwrap()
+            .range();
+        let mut out = s.clone();
+        out.replace_range(row.clone(), &s[row].replacen("<a:tcPr/>","<a:tcPr><a:lnT w=\"9525\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:lnT></a:tcPr>",1));
+        out
+    });
+    let b = rewrite(&a, "ppt/slides/slide8.xml", |s| {
+        let xml = roxmltree::Document::parse(&s).unwrap();
+        let row = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("tr"))
+            .nth(2)
+            .unwrap()
+            .range();
+        let inserted = s[row.clone()]
+            .replace("高潮位", "新行")
+            .replace("2.6", "9.9")
+            .replace("1.2", "8.8")
+            .replace("000000", "FF0000");
+        format!("{}{}{}", &s[..row.start], inserted, &s[row.start..])
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(r.sections["objects"].iter().any(|c| c.prop == "row_added"));
+    assert!(
+        r.sections["objects"]
+            .iter()
+            .any(|c| c.prop == "table_borders"),
+        "{:?}",
+        r.sections
+    );
+}
+
+fn report_with_layout_chart() -> Vec<u8> {
+    let a = samples::report();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&a)).unwrap();
+    let mut slide = String::new();
+    zip.by_name("ppt/slides/slide5.xml")
+        .unwrap()
+        .read_to_string(&mut slide)
+        .unwrap();
+    let tree = roxmltree::Document::parse(&slide).unwrap();
+    let frame = &slide[tree
+        .descendants()
+        .find(|n| n.has_tag_name("graphicFrame"))
+        .unwrap()
+        .range()];
+    let a = rewrite(&a, "ppt/slideLayouts/slideLayout5.xml", |s| {
+        s.replace("</p:spTree>", &format!("{frame}</p:spTree>"))
+    });
+    rewrite(&a, "ppt/slideLayouts/_rels/slideLayout5.xml.rels", |s| {
+        s.replace("</Relationships>","<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart\" Target=\"../charts/chart1.xml\"/></Relationships>")
+    })
+}
+
+#[test]
+fn round3_layout_chart_with_master_edit() {
+    let a = report_with_layout_chart();
+    // 改的是版式独立部件，母版也有独立改动。
+    let b = rewrite(&a, "ppt/slideMasters/slideMaster1.xml", |s| {
+        s.replace("name=\"标题\"", "name=\"母版标题\"")
+    });
+    let b = rewrite(&b, "ppt/charts/chart1.xml", |s| {
+        s.replace("<c:v>38</c:v>", "<c:v>39</c:v>")
+    });
+    let r = readback::run(&doc(a), &doc(b), &Cancel::new()).unwrap();
+    assert!(
+        r.sections["masters"]
+            .iter()
+            .any(|c| c.details["layer"] == "M1/L5" && c.prop == "chart"),
+        "{:?}",
+        r.sections
+    );
+}
+
+#[test]
+fn round3_paired_mutations() {
+    let base = rewrite(&report_with_layout_chart(), "ppt/slides/slide9.xml", |s| {
+        s.replace("</p:sld>", "<p:timing><p:tnLst><p:par><p:cTn id=\"1\"><p:childTnLst><p:set><p:cBhvr><p:cTn id=\"2\"/><p:tgtEl><p:spTgt spid=\"3\"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>")
+    });
+    struct Mutation {
+        part: &'static str,
+        edit: fn(String) -> String,
+        section: &'static str,
+        page: Option<usize>,
+        id: Option<&'static str>,
+        prop: &'static str,
+        layer: Option<&'static str>,
+    }
+    let cases = [
+        Mutation {
+            part: "ppt/slides/slide4.xml",
+            edit: |s| s.replace("潮滩过程", "潮滩变化"),
+            section: "text",
+            page: Some(4),
+            id: Some("2"),
+            prop: "text",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/comments/modernComment_3_0.xml",
+            edit: |s| s.replace("标题很清楚", "标题更清楚"),
+            section: "comments",
+            page: Some(3),
+            id: None,
+            prop: "comment_text",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/slides/slide9.xml",
+            edit: |s| swap_shapes(s, "3", "4"),
+            section: "objects",
+            page: Some(9),
+            id: None,
+            prop: "order",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/slides/slide9.xml",
+            edit: |s| s.replace("id=\"3\" idx=\"3\"", "id=\"4\" idx=\"3\""),
+            section: "objects",
+            page: Some(9),
+            id: Some("5"),
+            prop: "connection",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/slideMasters/slideMaster1.xml",
+            edit: |s| s.replace("name=\"标题\"", "name=\"母版标题\""),
+            section: "masters",
+            page: None,
+            id: Some("2"),
+            prop: "name",
+            layer: Some("M1"),
+        },
+        Mutation {
+            part: "ppt/charts/chart1.xml",
+            edit: |s| s.replace("<c:v>38</c:v>", "<c:v>39</c:v>"),
+            section: "masters",
+            page: None,
+            id: Some("3"),
+            prop: "chart",
+            layer: Some("M1/L5"),
+        },
+        Mutation {
+            part: "ppt/theme/theme1.xml",
+            edit: |s| s.replace("197E80", "AA3311"),
+            section: "masters",
+            page: None,
+            id: Some("M1"),
+            prop: "theme",
+            layer: Some("M1"),
+        },
+        Mutation {
+            part: "ppt/slides/slide8.xml",
+            edit: |s| s.replace("2.6</a:t>", "2.7</a:t>"),
+            section: "objects",
+            page: Some(8),
+            id: Some("3"),
+            prop: "格 B3 文字",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/slides/slide8.xml",
+            edit: |s| {
+                let xml = roxmltree::Document::parse(&s).unwrap();
+                let row = xml
+                    .descendants()
+                    .rfind(|n| n.has_tag_name("tr"))
+                    .unwrap()
+                    .range();
+                let inserted = s[row.clone()]
+                    .replace("低潮位", "新行")
+                    .replace("4.2", "9.9")
+                    .replace("2.1", "8.8");
+                format!("{}{}{}", &s[..row.end], inserted, &s[row.end..])
+            },
+            section: "objects",
+            page: Some(8),
+            id: Some("3"),
+            prop: "row_added",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/slides/slide9.xml",
+            edit: |s| s.replace("spid=\"3\"", "spid=\"4\""),
+            section: "pages",
+            page: Some(9),
+            id: None,
+            prop: "extra",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/slides/slide7.xml",
+            edit: |s| {
+                s.replace(
+                    "<a:blip r:embed=\"image\"/>",
+                    "<a:blip r:embed=\"image\"/><a:srcRect l=\"10000\"/>",
+                )
+            },
+            section: "objects",
+            page: Some(7),
+            id: Some("3"),
+            prop: "crop",
+            layer: None,
+        },
+        Mutation {
+            part: "ppt/presentation.xml",
+            edit: |s| s.replace("<p:sld r:id=\"s8\"/>", "<p:sld r:id=\"s7\"/>"),
+            section: "pages",
+            page: None,
+            id: None,
+            prop: "shows",
+            layer: None,
+        },
+    ];
+    let original = doc(base.clone());
+    let cancel = Cancel::new();
+    for i in 0..cases.len() {
+        for j in i + 1..cases.len() {
+            let mut changed = base.clone();
+            for case in [&cases[i], &cases[j]] {
+                changed = rewrite(&changed, case.part, |s| {
+                    let updated = (case.edit)(s.clone());
+                    assert_ne!(s, updated, "{}", case.prop);
+                    updated
+                });
+            }
+            let r = readback::run(&original, &doc(changed), &cancel).unwrap();
+            for case in [&cases[i], &cases[j]] {
+                assert!(
+                    r.sections
+                        .get(case.section)
+                        .is_some_and(|cs| cs.iter().any(|c| c.page == case.page
+                            && case.id.is_none_or(|id| c.id.as_deref() == Some(id))
+                            && c.prop == case.prop
+                            && case.layer.is_none_or(|l| c.details["layer"] == l))),
+                    "组合 {}、{} 缺 {}：{:?}",
+                    cases[i].prop,
+                    cases[j].prop,
+                    case.prop,
+                    r.sections
+                );
+            }
+        }
+    }
 }

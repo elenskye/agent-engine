@@ -330,6 +330,15 @@ fn pages_limits_overview_and_hidden() {
     let out = call(json!({"file":long,"show":["overview"],"max_side":256})).unwrap();
     assert_eq!(out.attachments.len(), 5);
     assert_eq!(out.data["next_overview"], "61-");
+    let continued =
+        call(json!({"file":long,"show":["overview"],"pages":"61-","max_side":256})).unwrap();
+    assert!(out.attachments.iter().all(|a| {
+        continued
+            .attachments
+            .iter()
+            .all(|b| a.filename != b.filename)
+    }));
+
     let path = dir.join("bundle.key");
     std::fs::create_dir_all(path.join("Index")).unwrap();
     std::fs::write(path.join("Index/Document.iwa"), b"x").unwrap();

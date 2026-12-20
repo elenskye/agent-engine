@@ -1399,3 +1399,46 @@ fn nested_groups_resolve_from_outside_in() {
         assert!(got.abs_diff(want) <= 8, "{f:?}");
     }
 }
+
+#[test]
+fn round3_zero_table_height_resize() {
+    use std::io::{Cursor, Read, Write};
+    let bytes = report();
+    let mut input = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut part = input.by_index(i).unwrap();
+        if part.name().unwrap().as_ref() == "ppt/slides/slide8.xml" {
+            let mut s = String::new();
+            part.read_to_string(&mut s).unwrap();
+            let tree = roxmltree::Document::parse(&s).unwrap();
+            let heights: Vec<_> = tree
+                .descendants()
+                .filter(|n| n.has_tag_name("tr"))
+                .map(|n| n.attribute("h").unwrap().to_string())
+                .collect();
+            for height in heights {
+                s = s.replace(&format!("h=\"{height}\""), "h=\"0\"");
+            }
+            output
+                .start_file(
+                    "ppt/slides/slide8.xml",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            output.write_all(s.as_bytes()).unwrap();
+        } else {
+            output.raw_copy_file(part).unwrap();
+        }
+    }
+    let bytes = output.finish().unwrap().into_inner();
+    let made=run(&bytes,json!([{"action":"edit","page":8,"id":"3","expect":"沉积物记录","object":{"box":[10,10,50,50]}}])).unwrap();
+    let d = read(made.bytes);
+    let Kind::Table(t) = &d.deck().pages[7].elements[1].kind else {
+        panic!()
+    };
+    assert_eq!(
+        t.rows.iter().map(|r| r.height).sum::<i64>(),
+        d.deck().size.height / 2
+    );
+}

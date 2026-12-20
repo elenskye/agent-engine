@@ -109,6 +109,7 @@ pub(super) fn compare(
                 page_refs.values().any(|&v| v == n).then_some(n)
             });
         }
+        remap(&mut old, "page", &page_refs);
         Place::default().emit(
             out,
             if matches!(key.as_str(), "size" | "sections" | "shows") {
@@ -150,18 +151,6 @@ pub(super) fn compare(
     for (i, j) in masters.matched {
         let (old, new) = (&a.masters[i], &b.masters[j]);
         let before = out.sections.get("masters").map_or(0, Vec::len);
-        master_fields(
-            old,
-            new,
-            Place {
-                old: Some(old),
-                new: Some(new),
-                layer: Some(&new.id),
-                ..Place::default()
-            },
-            out,
-            old.get("theme") != new.get("theme"),
-        );
         let old_elements: Vec<_> = old
             .children
             .iter()
@@ -174,14 +163,30 @@ pub(super) fn compare(
             .filter(|n| !n.id.contains("/L"))
             .cloned()
             .collect();
-        master_elements(
+        let refs = master_elements(
             &old_elements,
             &new_elements,
             &new.id,
             old.get("theme") != new.get("theme") || old.get("styles") != new.get("styles"),
+            diagonal,
+            &page_refs,
             out,
             cancel,
         )?;
+        master_fields(
+            old,
+            new,
+            Place {
+                old: Some(old),
+                new: Some(new),
+                layer: Some(&new.id),
+                ..Place::default()
+            },
+            out,
+            &page_refs,
+            &refs,
+            old.get("theme") != new.get("theme"),
+        );
         let master_changed = out.sections.get("masters").map_or(0, Vec::len) > before;
         let old_layouts: Vec<_> = old
             .children
@@ -223,6 +228,16 @@ pub(super) fn compare(
             layout_refs.insert((i, x), (j, y));
             let (l, r) = (&old_layouts[x], &new_layouts[y]);
             let before = out.sections.get("masters").map_or(0, Vec::len);
+            let refs = master_elements(
+                &l.children,
+                &r.children,
+                &r.id,
+                master_changed,
+                diagonal,
+                &page_refs,
+                out,
+                cancel,
+            )?;
             master_fields(
                 l,
                 r,
@@ -233,24 +248,43 @@ pub(super) fn compare(
                     ..Place::default()
                 },
                 out,
+                &page_refs,
+                &refs,
                 master_changed,
             );
-            // 局部声明一致的版式元素由母版、主题变化解释。
-            if !master_changed
-                || l.children
-                    .iter()
-                    .zip(&r.children)
-                    .any(|(a, b)| a.local != b.local)
-                || l.children.len() != r.children.len()
-            {
-                master_elements(&l.children, &r.children, &r.id, master_changed, out, cancel)?;
-            }
             if master_changed || out.sections.get("masters").map_or(0, Vec::len) > before {
                 changed_layouts.insert((i, x));
             }
         }
     }
     add_remove(&p, &a.pages, &b.pages, Place::default(), "pages", out, true);
+    if let Some(changes) = out.sections.get_mut("pages") {
+        for change in changes
+            .iter_mut()
+            .filter(|c| matches!(c.prop.as_str(), "added" | "deleted"))
+        {
+            let (snapshot, page, value) = if change.prop == "added" {
+                (b, change.page, &mut change.after)
+            } else {
+                (a, change.old_page, &mut change.before)
+            };
+            let shows: Vec<_> = snapshot.settings["shows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|show| {
+                    show["pages"]
+                        .as_array()
+                        .is_some_and(|pages| pages.contains(&json!(page)))
+                })
+                .map(|show| &show["name"])
+                .collect();
+            if !shows.is_empty() {
+                value["fields"]["shows"] = json!(shows);
+            }
+        }
+    }
+
     for (i, j) in pair::moved(&p.matched) {
         out.push(
             "pages",
@@ -292,6 +326,17 @@ pub(super) fn compare(
                 place.change("", "layout", name(a, old_layout), name(b, new_layout)),
             );
         }
+        let refs = compare_elements(
+            &x.children,
+            &y.children,
+            place,
+            layout,
+            changed_layouts.contains(&old_layout) || !layout || defaults_changed,
+            diagonal,
+            &page_refs,
+            out,
+            cancel,
+        )?;
         for key in x
             .fields
             .keys()
@@ -311,48 +356,44 @@ pub(super) fn compare(
             {
                 continue;
             }
+            let mut old_value = x.get(key).clone();
+            remap(&mut old_value, "page", &page_refs);
+            remap(&mut old_value, "element", &refs);
             if key == "extra" {
-                extra_change(place, "pages", key, x.get(key), y.get(key), out);
+                extra_change(place, "pages", key, &old_value, y.get(key), out);
             } else if matches!(key.as_str(), "hidden" | "background" | "relations") {
-                place.emit(out, "pages", key, x.get(key), y.get(key));
+                place.emit(out, "pages", key, &old_value, y.get(key));
             } else {
-                place.emit(out, "uncovered", key, x.get(key), y.get(key));
+                place.emit(out, "uncovered", key, &old_value, y.get(key));
             }
         }
         let before_notes = out.sections.get("notes").map_or(0, Vec::len);
-        text_changes(x.get("notes"), y.get("notes"), place, "notes", out);
+        let mut old_notes = x.get("notes").clone();
+        remap(&mut old_notes, "page", &page_refs);
+        text_changes(&old_notes, y.get("notes"), place, "notes", out);
         if out.sections.get("notes").map_or(0, Vec::len) == before_notes {
-            place.emit(out, "uncovered", "notes", x.get("notes"), y.get("notes"));
+            place.emit(out, "uncovered", "notes", &old_notes, y.get("notes"));
         }
+        let mut notes_extra = x.get("notes_extra").clone();
+        remap(&mut notes_extra, "page", &page_refs);
         place.emit(
             out,
             "notes",
             "notes_extra",
-            x.get("notes_extra"),
+            &notes_extra,
             y.get("notes_extra"),
         );
-        let refs = compare_elements(
-            &x.children,
-            &y.children,
-            place,
-            layout,
-            changed_layouts.contains(&old_layout) || !layout || defaults_changed,
-            diagonal,
-            &page_refs,
-            out,
-            cancel,
-        )?;
         let mut comments = x.get("comments").clone();
         remap(&mut comments, "element", &refs);
         let before_comments = out.sections.values().map(Vec::len).sum::<usize>();
         let (old_nodes, new_nodes) = (flattened(&x.children), flattened(&y.children));
         // 字改过的元素：批注的起点跟着字移，不算换了地方。
-        let edited: BTreeSet<_> = old_nodes
+        let edited: BTreeMap<_, _> = old_nodes
             .iter()
             .filter_map(|n| {
                 let j = refs.get(&n.index)?;
                 let other = new_nodes.iter().find(|m| m.index == *j)?;
-                (n.body != other.body).then_some(*j)
+                Some((*j, (n, other)))
             })
             .collect();
         let followed = super::comments::compare(
@@ -446,13 +487,25 @@ fn extra_change(
     let section = if a != b { "uncovered" } else { section };
     place.emit(out, section, prop, before, after);
 }
-fn master_fields(old: &Node, new: &Node, place: Place<'_>, out: &mut Readback, inherited: bool) {
+
+fn master_fields(
+    old: &Node,
+    new: &Node,
+    place: Place<'_>,
+    out: &mut Readback,
+    page_refs: &BTreeMap<usize, usize>,
+    refs: &BTreeMap<usize, usize>,
+    inherited: bool,
+) {
     for key in old
         .fields
         .keys()
         .chain(new.fields.keys())
         .collect::<BTreeSet<_>>()
     {
+        let mut old_value = old.get(key).clone();
+        remap(&mut old_value, "page", page_refs);
+        remap(&mut old_value, "element", refs);
         if inherited
             && key == "background"
             && old.local["background"] == new.local["background"]
@@ -476,93 +529,76 @@ fn master_fields(old: &Node, new: &Node, place: Place<'_>, out: &mut Readback, i
                 out,
             );
         } else if matches!(key.as_str(), "extra" | "theme_extra") {
-            extra_change(place, "masters", key, old.get(key), new.get(key), out);
+            extra_change(place, "masters", key, &old_value, new.get(key), out);
         } else if matches!(
             key.as_str(),
             "name" | "kind" | "background" | "styles" | "relations" | "theme"
         ) {
-            place.emit(out, "masters", key, old.get(key), new.get(key));
+            place.emit(out, "masters", key, &old_value, new.get(key));
         } else {
-            place.emit(out, "uncovered", key, old.get(key), new.get(key));
+            place.emit(out, "uncovered", key, &old_value, new.get(key));
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn master_elements(
     a: &[Node],
     b: &[Node],
     layer: &str,
     inherited: bool,
+    diagonal: f64,
+    page_refs: &BTreeMap<usize, usize>,
     out: &mut Readback,
     cancel: &Cancel,
-) -> Result<()> {
-    let pairs = pair::pair(a, b, false, true, 1., cancel)?;
-    add_remove(
-        &pairs,
+) -> Result<BTreeMap<usize, usize>> {
+    let before: BTreeMap<_, _> = out
+        .sections
+        .iter()
+        .map(|(k, v)| (k.clone(), v.len()))
+        .collect();
+    let refs = compare_elements(
         a,
         b,
         Place {
             layer: Some(layer),
             ..Place::default()
         },
-        "masters",
+        true,
+        inherited,
+        diagonal,
+        page_refs,
         out,
-        false,
-    );
-    for (i, j) in pairs.matched {
-        let (x, y) = (&a[i], &b[j]);
-        if x.same(y) || inherited && x.local == y.local {
-            continue;
+        cancel,
+    )?;
+    let mut changes = Vec::new();
+    for section in ["objects", "geometry", "text", "format"] {
+        if let Some(entries) = out.sections.get_mut(section) {
+            changes.extend(entries.drain(before.get(section).copied().unwrap_or(0)..));
         }
-        let place = Place {
-            old: Some(x),
-            new: Some(y),
-            layer: Some(layer),
-            ..Place::default()
-        };
-        let mut changes = Vec::new();
-        for key in x
-            .fields
-            .keys()
-            .chain(y.fields.keys())
-            .collect::<BTreeSet<_>>()
-        {
-            if x.get(key) != y.get(key) {
-                changes.push((key, x.get(key), y.get(key)));
+    }
+    for mut change in changes {
+        if change.details.is_null() {
+            change.details = json!({});
+        }
+        change.details["layer"] = json!(layer);
+        change.label = format!("{layer} {}", change.label);
+        out.push("masters", change);
+    }
+    for section in ["uncovered", "unmatched"] {
+        if let Some(entries) = out.sections.get_mut(section) {
+            for change in entries
+                .iter_mut()
+                .skip(before.get(section).copied().unwrap_or(0))
+            {
+                if change.details.is_null() {
+                    change.details = json!({});
+                }
+                change.details["layer"] = json!(layer);
+                change.label = format!("{layer} {}", change.label);
             }
         }
-        if changes.is_empty() {
-            out.push(
-                "uncovered",
-                place.change(
-                    &format!("{layer} 子元素"),
-                    "master_children",
-                    json!(x.children),
-                    json!(y.children),
-                ),
-            );
-            continue;
-        }
-        out.push(
-            "masters",
-            place.change(
-                &format!("{layer} 元素"),
-                "master_element",
-                json!(
-                    changes
-                        .iter()
-                        .map(|(k, a, _)| (*k, *a))
-                        .collect::<BTreeMap<_, _>>()
-                ),
-                json!(
-                    changes
-                        .iter()
-                        .map(|(k, _, b)| (*k, *b))
-                        .collect::<BTreeMap<_, _>>()
-                ),
-            ),
-        );
     }
-    Ok(())
+    Ok(refs)
 }
 fn add_remove(
     p: &Pairs,
@@ -877,9 +913,8 @@ fn compare_elements(
             .collect::<BTreeSet<_>>()
         {
             let mut old_value = x.get(key).clone();
-            if matches!(key.as_str(), "link" | "text" | "extra") {
-                remap(&mut old_value, "page", page_refs);
-            }
+            remap(&mut old_value, "page", page_refs);
+            remap(&mut old_value, "element", &refs);
             let (v, w) = (&old_value, y.get(key));
             if v == w {
                 continue;
@@ -983,15 +1018,10 @@ fn compare_elements(
                     &json!({"crop":w,"frame":y.get("frame")}),
                 ),
                 "connection" => {
-                    let mut v = v.clone();
-                    remap(&mut v, "element", &refs);
-                    if &v == w {
-                        continue;
-                    }
                     let ends = |value: &Value, list: &[Node]| {
                         json!(value.as_array().into_iter().flatten().map(|j|{if j.is_null(){Value::Null}else{let node=j["element"].as_u64().and_then(|i|list.iter().find(|n|n.index==i as usize));json!({"name":node.map(|n|n.label.as_str()),"id":node.map(|n|n.id.as_str()),"site":j["site"]})}}).collect::<Vec<_>>())
                     };
-                    let mut c = place.change("连接点", key, v, w.clone());
+                    let mut c = place.change("连接点", key, v.clone(), w.clone());
                     c.details =
                         json!({"old_ends":ends(x.get("connection"),&a),"new_ends":ends(w,&b)});
                     out.push("objects", c);

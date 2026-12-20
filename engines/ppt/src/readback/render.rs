@@ -341,6 +341,18 @@ fn path_name(c: &Change, path: &str) -> String {
         };
         return format!("主题{which}{}", name(keys[2]));
     }
+    if c.prop == "table_borders"
+        && let Some((edge, line)) = path.split_once("/a:ln/")
+    {
+        let edge = edge.strip_prefix("table_borders/").unwrap_or(edge);
+        let what = match line {
+            "@w" => "粗细",
+            "a:prstDash/@val" => "线型",
+            "a:solidFill/a:srgbClr/@val" | "a:solidFill/a:schemeClr/@val" => "颜色",
+            _ => line,
+        };
+        return format!("{edge}{what}");
+    }
     if let Some((_, line)) = path.rsplit_once("p:spPr/a:ln/") {
         match line {
             "@w" => return "边线宽".into(),
@@ -416,6 +428,16 @@ fn node_summary(node: &Value) -> String {
             } else if child.get("children").is_some() {
                 lines.push(node_summary(child));
             }
+        }
+        if let Some(shows) = node["shows"].as_array() {
+            lines.push(format!(
+                "所属放映 {}",
+                shows
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
         }
         if let Some(notes) = node["notes"].as_str() {
             lines.push(format!("备注「{notes}」"));

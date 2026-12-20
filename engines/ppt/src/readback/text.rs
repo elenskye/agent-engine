@@ -225,7 +225,7 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
             _ => {}
         }
     }
-    // 共享边沿已经配上的行、列比较。插入位置两侧任一边仍等于原边，即原边仍在。
+    // 相邻的配对行列限定边界。增删产生的两侧边分别与原边核对。
     let rb: Vec<_> = rows
         .iter()
         .filter_map(|(i, j)| Some(((*i)?, (*j)?)))
@@ -234,52 +234,69 @@ pub(super) fn compare_rows(place: Place<'_>, out: &mut Readback) {
     let new_b = new.get("table_borders");
     let boundary = |pairs: &[(usize, usize)], old_len: usize, new_len: usize| {
         let mut result = Vec::new();
-        if let Some(&(i, j)) = pairs.first()
-            && (i == 0 || j == 0)
-        {
-            result.push((0, vec![0, j]));
-        }
-        for p in pairs.windows(2) {
-            if p[0].0 + 1 == p[1].0 {
-                result.push((p[1].0, vec![p[0].1 + 1, p[1].1]));
+        let mut previous = (0, 0);
+        for (i, j) in pairs.iter().copied().chain([(old_len, new_len)]) {
+            let (a, b) = previous;
+            result.push((a, b));
+            if (a, b) != (i, j) {
+                result.push((i, j));
             }
-        }
-        if let Some(&(i, j)) = pairs.last()
-            && (i + 1 == old_len || j + 1 == new_len)
-        {
-            result.push((old_len, vec![j + 1, new_len]));
+            previous = (i + 1, j + 1);
         }
         result
     };
     let mut edges_before = serde_json::Map::new();
     let mut edges_after = serde_json::Map::new();
-    for (edge, targets) in boundary(&rb, a.len(), b.len()) {
-        for (i, j) in &common {
-            let x = &old_b["horizontal"][edge * ac.len() + i];
-            let ys: Vec<_> = targets
-                .iter()
-                .map(|t| &new_b["horizontal"][t * bc.len() + j])
-                .collect();
-            if !ys.contains(&x) {
-                let key = format!("第 {} 行边/第 {} 列", edge, j + 1);
+    // 一条边在每一格都是同一种变法的只说一次。
+    let mut edge = |name: String, cells: Vec<(String, &Value, &Value)>| {
+        let same = cells
+            .windows(2)
+            .all(|w| (w[0].1, w[0].2) == (w[1].1, w[1].2));
+        for (cell, x, y) in cells.into_iter().take(if same { 1 } else { usize::MAX }) {
+            if x != y {
+                let key = if same {
+                    name.clone()
+                } else {
+                    format!("{name}（{cell}）")
+                };
                 edges_before.insert(key.clone(), x.clone());
-                edges_after.insert(key, ys[0].clone());
+                edges_after.insert(key, y.clone());
             }
         }
+    };
+    let line = |at: usize, len: usize, unit: &str, ends: [&str; 2]| match at {
+        0 => format!("{}边线", ends[0]),
+        _ if at == len => format!("{}边线", ends[1]),
+        _ => format!("第 {at}、{} {unit}之间的线", at + 1),
+    };
+    for (old_edge, new_edge) in boundary(&rb, a.len(), b.len()) {
+        edge(
+            line(new_edge, b.len(), "行", ["上", "下"]),
+            common
+                .iter()
+                .map(|(i, j)| {
+                    (
+                        format!("第 {} 列", j + 1),
+                        &old_b["horizontal"][old_edge * ac.len() + i],
+                        &new_b["horizontal"][new_edge * bc.len() + j],
+                    )
+                })
+                .collect(),
+        );
     }
-    for (edge, targets) in boundary(&common, ac.len(), bc.len()) {
-        for (i, j) in &rb {
-            let x = &old_b["vertical"][i * (ac.len() + 1) + edge];
-            let ys: Vec<_> = targets
-                .iter()
-                .map(|t| &new_b["vertical"][j * (bc.len() + 1) + t])
-                .collect();
-            if !ys.contains(&x) {
-                let key = format!("第 {} 行/第 {} 列边", j + 1, edge);
-                edges_before.insert(key.clone(), x.clone());
-                edges_after.insert(key, ys[0].clone());
-            }
-        }
+    for (old_edge, new_edge) in boundary(&common, ac.len(), bc.len()) {
+        edge(
+            line(new_edge, bc.len(), "列", ["左", "右"]),
+            rb.iter()
+                .map(|(i, j)| {
+                    (
+                        format!("第 {} 行", j + 1),
+                        &old_b["vertical"][i * (ac.len() + 1) + old_edge],
+                        &new_b["vertical"][j * (bc.len() + 1) + new_edge],
+                    )
+                })
+                .collect(),
+        );
     }
     place.emit(
         out,
@@ -575,6 +592,7 @@ pub(super) fn extra_shift_only(a: &Value, b: &Value, old: &Value, new: &Value) -
             return false;
         }
         let (mut oi, mut ni) = (0, 0);
+        let mut evidence = false;
         for (ar, br) in spans
             .iter()
             .cloned()
@@ -584,11 +602,15 @@ pub(super) fn extra_shift_only(a: &Value, b: &Value, old: &Value, new: &Value) -
                 if (*al <= oi && oi < *ah) != (*bl <= ni && ni < *bh) {
                     return false;
                 }
+                evidence |= *al <= oi && oi < *ah && *bl <= ni && ni < *bh;
                 oi += 1;
                 ni += 1;
             }
             oi = ar.end;
             ni = br.end;
+        }
+        if !evidence {
+            return false;
         }
     }
     true

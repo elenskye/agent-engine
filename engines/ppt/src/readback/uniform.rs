@@ -43,6 +43,115 @@ fn whole(n: &Node, prop: &str, level: Option<u64>) -> Option<Value> {
     let first = values.first()?;
     (!first.is_null() && values.iter().all(|v| v == first)).then(|| first.clone())
 }
+fn declaration(n: &Node, prop: &str, level: Option<u64>) -> Vec<Value> {
+    fn visit(
+        node: &Value,
+        parent: &str,
+        prop: &str,
+        level: Option<u64>,
+        in_level: bool,
+        values: &mut Vec<Value>,
+    ) {
+        let name = node[0].as_str().unwrap_or("");
+        let in_level = if name == "a:p" {
+            let p = node[3]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|v| v[0] == "a:pPr");
+            level.is_none()
+                || level
+                    == Some(
+                        p.and_then(|p| p[1]["lvl"].as_str())
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                    )
+        } else if let Some(n) = name
+            .strip_prefix("a:lvl")
+            .and_then(|v| v.strip_suffix("pPr"))
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            level.is_none() || level == n.checked_sub(1)
+        } else {
+            in_level
+        };
+        if in_level {
+            let value = match prop {
+                "frame" if matches!(name, "a:xfrm" | "p:xfrm") => Some(node.clone()),
+                "fill"
+                    if matches!(parent, "p:spPr" | "p:grpSpPr" | "p:style")
+                        && matches!(
+                            name,
+                            "a:solidFill"
+                                | "a:noFill"
+                                | "a:gradFill"
+                                | "a:pattFill"
+                                | "a:blipFill"
+                                | "a:grpFill"
+                                | "a:fillRef"
+                        ) =>
+                {
+                    Some(node.clone())
+                }
+                "color"
+                    if matches!(parent, "a:rPr" | "a:defRPr")
+                        && matches!(
+                            name,
+                            "a:solidFill" | "a:noFill" | "a:gradFill" | "a:pattFill" | "a:blipFill"
+                        ) =>
+                {
+                    Some(node.clone())
+                }
+                "color" if name == "a:fontRef" => Some(node[3].clone()),
+                "latin" | "ea" if name == "a:fontRef" => node[1].get("idx").cloned(),
+                "size" | "bold" | "italic" | "underline" | "spacing" | "strike" | "baseline"
+                | "caps"
+                    if matches!(name, "a:rPr" | "a:defRPr") =>
+                {
+                    let attr = match prop {
+                        "size" => "sz",
+                        "bold" => "b",
+                        "italic" => "i",
+                        "underline" => "u",
+                        "spacing" => "spc",
+                        "caps" => "cap",
+                        _ => prop,
+                    };
+                    node[1].get(attr).cloned()
+                }
+                "latin" if name == "a:latin" => Some(node.clone()),
+                "ea" if name == "a:ea" => Some(node.clone()),
+                "align"
+                    if name == "a:pPr"
+                        || name == "a:defPPr"
+                        || name.starts_with("a:lvl") && name.ends_with("pPr") =>
+                {
+                    node[1].get("algn").cloned()
+                }
+                "line" if name == "a:lnSpc" => Some(node.clone()),
+                "before" if name == "a:spcBef" => Some(node.clone()),
+                "after" if name == "a:spcAft" => Some(node.clone()),
+                "bullet"
+                    if matches!(name, "a:buNone" | "a:buChar" | "a:buAutoNum" | "a:buBlip") =>
+                {
+                    Some(node.clone())
+                }
+                _ => None,
+            };
+            if let Some(v) = value
+                && values.last() != Some(&v)
+            {
+                values.push(v);
+            }
+        }
+        for child in node[3].as_array().into_iter().flatten() {
+            visit(child, name, prop, level, in_level, values);
+        }
+    }
+    let mut values = Vec::new();
+    visit(&n.local, "", prop, level, true, &mut values);
+    values
+}
 pub(super) fn candidates(
     a: &Snapshot,
     b: &Snapshot,
@@ -118,7 +227,7 @@ pub(super) fn candidates(
                     scope.applicable += 1;
                     if let Some(after) = whole(other, prop, text_level)
                         && before != after
-                        && e.local != other.local
+                        && declaration(e, prop, text_level) != declaration(other, prop, text_level)
                     {
                         scope
                             .hits

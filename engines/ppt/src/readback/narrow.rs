@@ -164,7 +164,9 @@ fn walk(a: &Value, b: &Value, path: &str, out: &mut Vec<Leaf>) {
 pub(super) fn summary(node: &Value) -> Value {
     let fields = &node["fields"];
     let mut s = BTreeMap::new();
-    for key in ["kind", "name", "frame", "hidden", "alt", "layout", "link"] {
+    for key in [
+        "kind", "name", "frame", "hidden", "alt", "layout", "link", "shows",
+    ] {
         if !fields[key].is_null() {
             s.insert(key, json!(fields[key]));
         }
@@ -327,7 +329,21 @@ pub(super) fn change(c: &mut Change) {
                 node = *children(&node[3]).get(*part)?;
             }
             let point = node[1]["idx"].as_str()?.parse::<usize>().ok()? + 1;
-            Some(format!("chart/series/{}/values/{point}", offset + series))
+            let orders = groups
+                .iter()
+                .flat_map(|g| g[3].as_array().into_iter().flatten())
+                .filter(|n| n[0] == "c:ser")
+                .map(|n| {
+                    children(&n[3])
+                        .get("c:order")
+                        .and_then(|n| n[1]["val"].as_str())
+                        .and_then(|v| v.parse::<u32>().ok())
+                });
+            let rank = crate::model::chart::series_order(orders)
+                .iter()
+                .position(|&i| i == offset + series - 1)?
+                + 1;
+            Some(format!("chart/series/{rank}/values/{point}"))
         };
         let duplicate: BTreeSet<_> = all
             .iter()
@@ -359,26 +375,55 @@ pub(super) fn change(c: &mut Change) {
             let i = i.parse::<usize>().ok()?.checked_sub(1)?;
             v["theme"]["colors"][i][0].as_str().map(str::to_owned)
         };
-        let mut said = BTreeSet::new();
-        for leaf in &mut all {
-            let parts: Vec<_> = leaf.path.split('/').map(str::to_owned).collect();
-            if let [_, kind, i, _] = parts.as_slice()
-                && kind == "colors"
-                && let Some(name) = color(&c.after, i)
-            {
-                said.insert(format!("/a:clrScheme/a:{name}/"));
-                leaf.path = format!("theme/colors/{name}");
-            }
-            if let [_, kind, script] = parts.as_slice()
-                && matches!(kind.as_str(), "major" | "minor")
-                && matches!(script.as_str(), "latin" | "ea" | "cs")
-            {
-                said.insert(format!("/a:fontScheme/a:{kind}Font/a:{script}/@typeface"));
+        let mut duplicate = BTreeSet::new();
+        for leaf in &all {
+            let parts: Vec<_> = leaf.path.split('/').collect();
+            let (suffix, rgb) = match parts.as_slice() {
+                ["theme", "colors", i, "2"] => {
+                    let Some(name) = color(&c.after, i) else {
+                        continue;
+                    };
+                    (format!("/a:clrScheme/a:{name}/a:srgbClr/@val"), true)
+                }
+                ["theme", kind, script]
+                    if matches!(*kind, "major" | "minor")
+                        && matches!(*script, "latin" | "ea" | "cs") =>
+                {
+                    (
+                        format!("/a:fontScheme/a:{kind}Font/a:{script}/@typeface"),
+                        false,
+                    )
+                }
+                _ => continue,
+            };
+            let same = |x: &Value, y: &Value| {
+                if rgb {
+                    x.as_str()
+                        .zip(y.as_str())
+                        .is_some_and(|(x, y)| x.trim_start_matches('#').eq_ignore_ascii_case(y))
+                } else {
+                    x == y
+                }
+            };
+            for other in &all {
+                if other.path.starts_with("extra/")
+                    && other.path.ends_with(&suffix)
+                    && same(&leaf.before, &other.before)
+                    && same(&leaf.after, &other.after)
+                {
+                    duplicate.insert(other.path.clone());
+                }
             }
         }
-        all.retain(|l| {
-            !l.path.starts_with("extra/") || !said.iter().any(|s| l.path.contains(s.as_str()))
-        });
+        all.retain(|l| !duplicate.contains(&l.path));
+        for leaf in &mut all {
+            let parts: Vec<_> = leaf.path.split('/').collect();
+            if let ["theme", "colors", i, "2"] = parts.as_slice()
+                && let Some(name) = color(&c.after, i)
+            {
+                leaf.path = format!("theme/colors/{name}");
+            }
+        }
     }
     if all.is_empty() {
         return;

@@ -57,22 +57,69 @@ fn details(comment: &Value, nodes: &[Node]) -> Value {
         .unwrap_or_else(|| "页面".into());
     json!({"author":comment["author"],"time":comment["time"],"anchor":anchor,"anchor_label":element,"text":comment["text"]})
 }
-/// 锚着的字所在的元素改过字，起点、长短、原话跟着变：不是站主挪了批注。
-fn follows_text(a: &Value, b: &Value, edited: &BTreeSet<usize>) -> bool {
-    !a["start"].is_null()
-        && !b["start"].is_null()
-        && a["cell"] == b["cell"]
-        && a["element"] == b["element"]
-        && b["element"]
-            .as_u64()
-            .is_some_and(|n| edited.contains(&(n as usize)))
+/// 锚点是不是跟着字走的：照字的改动把原来的起点、终点各换算一遍，落在改动里的可以在那一段的任何地方。
+/// 选中的字自己被改了、因此挂到整个框的也算跟着走；换到别的字上就不算。
+fn follows_text(
+    a: &Value,
+    b: &Value,
+    texts: &std::collections::BTreeMap<usize, (&Node, &Node)>,
+) -> bool {
+    let range = |v: &Value| {
+        let start = v["start"].as_u64()? as usize;
+        Some((start, start + v["len"].as_u64()? as usize))
+    };
+    let Some(old_range) = range(a) else {
+        return false;
+    };
+    if a["cell"] != b["cell"] || a["element"] != b["element"] {
+        return false;
+    }
+    let Some((old, new)) = a["element"].as_u64().and_then(|i| texts.get(&(i as usize))) else {
+        return false;
+    };
+    let cell = a["cell"].as_str().unwrap_or("");
+    let (Some(old), Some(new)) = (old.anchor_text.get(cell), new.anchor_text.get(cell)) else {
+        return false;
+    };
+    if old == new {
+        return false;
+    }
+    let old: Vec<_> = String::from_utf16_lossy(old).chars().collect();
+    let new: Vec<_> = String::from_utf16_lossy(new).chars().collect();
+    let units = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
+    let edits: Vec<_> = crate::edit::retext::diff(&old, &new)
+        .into_iter()
+        .map(|(x, y)| {
+            let (from, to) = (units(&old[..x.start]), units(&new[..y.start]));
+            (from..from + units(&old[x]), to..to + units(&new[y]))
+        })
+        .collect();
+    // 选中的字没了，挂到整个框。
+    let Some(new_range) = range(b) else {
+        return b["start"].is_null()
+            && edits
+                .iter()
+                .any(|(x, _)| x.start < old_range.1 && old_range.0 < x.end);
+    };
+    let fits = |at: usize, got: usize| {
+        let mut moved = at as i64;
+        for (x, y) in &edits {
+            if x.end < at {
+                moved += y.len() as i64 - x.len() as i64;
+            } else if x.start <= at {
+                return (y.start..=y.end).contains(&got);
+            }
+        }
+        moved == got as i64
+    };
+    fits(old_range.0, new_range.0) && fits(old_range.1, new_range.1)
 }
 pub(super) fn compare(
     a: &Value,
     b: &Value,
     place: Place<'_>,
     nodes: &[Node],
-    edited: &BTreeSet<usize>,
+    texts: &std::collections::BTreeMap<usize, (&Node, &Node)>,
     out: &mut Readback,
 ) -> bool {
     let mut followed = false;
@@ -91,7 +138,7 @@ pub(super) fn compare(
             ("author", "comment_author", "作者"),
             ("time", "comment_time", "时间"),
         ] {
-            if key == "anchor" && x[key] != y[key] && follows_text(&x[key], &y[key], edited) {
+            if key == "anchor" && x[key] != y[key] && follows_text(&x[key], &y[key], texts) {
                 followed = true;
             } else if x[key] != y[key] {
                 let mut change = place.change(label, prop, x[key].clone(), y[key].clone());
@@ -167,4 +214,41 @@ pub(super) fn compare(
         }
     }
     followed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_follows_the_text_but_not_to_other_words() {
+        let node = |text: &str| {
+            let mut n = Node::new("1".into(), "框".into());
+            n.anchor_text
+                .insert(String::new(), text.encode_utf16().collect());
+            n
+        };
+        let at = |start: usize, len: usize| json!({"element":0,"cell":null,"start":start,"len":len,"quote":"…"});
+        let whole = json!({"element":0,"cell":null,"start":null,"len":null,"quote":null});
+        for (old, new, from, to, follows) in [
+            ("潮汐决定时间", "先说潮汐决定时间", (0, 2), at(2, 2), true),
+            // 选中的字自己改了：锚点照旧、变长、没了
+            ("潮汐决定时间", "潮水决定时间", (0, 2), at(0, 2), true),
+            ("潮汐决定时间", "潮水的涨落决定时间", (0, 2), at(0, 5), true),
+            ("潮汐决定时间", "海决定时间", (0, 2), whole.clone(), true),
+            // 字也改了，批注却到了别的字上
+            ("甲乙", "甲乙丙", (0, 1), at(1, 1), false),
+            ("潮汐决定时间", "潮水决定时间", (0, 2), at(2, 2), false),
+            ("潮汐决定时间", "潮汐决定暴露时间", (0, 2), whole, false),
+            ("甲乙", "甲乙", (0, 1), at(1, 1), false),
+        ] {
+            let (a, b) = (node(old), node(new));
+            let texts = std::collections::BTreeMap::from([(0, (&a, &b))]);
+            assert_eq!(
+                follows_text(&at(from.0, from.1), &to, &texts),
+                follows,
+                "{old} → {new} {to}"
+            );
+        }
+    }
 }

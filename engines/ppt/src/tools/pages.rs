@@ -152,13 +152,13 @@ pub(super) fn run(
         }
         if show("overview") {
             body.push_str("缩略总览（格子下面是页码，隐藏的页写着「隐藏」）：\n");
-            for (i, pages) in wanted.chunks(12).take(5).enumerate() {
+            for pages in wanted.chunks(12).take(5) {
                 ctx.cancel.check()?;
                 let marked: Vec<_> = pages.iter().map(|&p| (p as u32, hidden(p))).collect();
                 let image = pdf.overview(&marked, max, ctx.cancel);
                 ctx.cancel.check()?;
                 let image = image.map_err(|_| failed())?;
-                let name = format!("{stem}-总览-{}.jpg", i + 1);
+                let name = format!("{stem}-总览-{}.jpg", spec(pages, 0));
                 let _ = writeln!(body, "- 第 {} 页：{}", spec(pages, 0), fence(&name));
                 let hidden_pages: Vec<_> = pages.iter().copied().filter(|&p| hidden(p)).collect();
                 attach(

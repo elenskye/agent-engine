@@ -84,12 +84,14 @@ fn is_number(s: &str) -> bool {
 /// 把宽分给各列，加起来正好是 `total`。
 pub(super) fn split(total: i64, shares: &[f64]) -> Vec<i64> {
     let sum: f64 = shares.iter().sum();
+    let equal = sum == 0.0;
+    let sum = if equal { shares.len() as f64 } else { sum };
     let mut done = 0.0;
     let mut edge = 0;
     shares
         .iter()
         .map(|share| {
-            done += share;
+            done += if equal { 1.0 } else { *share };
             let next = (total as f64 * done / sum).round() as i64;
             let width = next - edge;
             edge = next;

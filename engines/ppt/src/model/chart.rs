@@ -10,19 +10,35 @@ pub(crate) fn shown(v: f64) -> f64 {
     format!("{v:.14e}").parse().unwrap_or(v)
 }
 
-fn number(text: &str) -> String {
-    let digits = text.split(['e', 'E']).next().unwrap_or_default();
-    let digits = digits.bytes().filter(u8::is_ascii_digit).count();
+pub(crate) fn canonical_number(text: &str) -> String {
     match text.trim().parse::<f64>() {
-        Ok(v) if digits > 15 && v.is_finite() => {
+        Ok(v) if v.is_finite() => {
             let v = shown(v);
-            if v == 0.0 || (1e-5..1e15).contains(&v.abs()) {
+            if v == 0.0 {
+                "0".into()
+            } else if (1e-5..1e15).contains(&v.abs()) {
                 v.to_string()
             } else {
                 format!("{v:E}")
             }
         }
         _ => text.to_owned(),
+    }
+}
+
+// 读表时保留文件内可见的尾零；规范树与残项另用同一个数值表示。
+fn number(text: &str) -> String {
+    let digits = text
+        .split(['e', 'E'])
+        .next()
+        .unwrap_or_default()
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .count();
+    if digits > 15 {
+        canonical_number(text)
+    } else {
+        text.to_owned()
     }
 }
 
@@ -128,6 +144,16 @@ fn rich(n: &El, pkg: &mut Package, complete: &mut bool) -> Result<String> {
     }
 }
 
+/// 图型内 XML 次序是同 order 时的次序。规范树和模型使用同一个映射。
+pub(crate) fn series_order(orders: impl IntoIterator<Item = Option<u32>>) -> Vec<usize> {
+    let mut ordered: Vec<_> = orders
+        .into_iter()
+        .enumerate()
+        .map(|(i, order)| (order.unwrap_or(u32::MAX), i))
+        .collect();
+    ordered.sort_unstable();
+    ordered.into_iter().map(|(_, i)| i).collect()
+}
 fn chart_kind(n: &El) -> Option<(&str, bool)> {
     let key = n.name.strip_prefix("c:")?.strip_suffix("Chart")?;
     let three = key.ends_with("3D");
@@ -191,9 +217,13 @@ pub(crate) fn read(
             return Ok(chart);
         }
     }
-    if root.name == "c:chartSpace"
-        && let Ok(bytes) = pkg.part(&rel.target)
-        && let Ok(xml) = std::str::from_utf8(&bytes)
+    let bytes = if root.name == "c:chartSpace" {
+        pkg.part(&rel.target).ok()
+    } else {
+        None
+    };
+    let xml = bytes.as_deref().and_then(|b| crate::xml::decode(b).ok());
+    if let Some(xml) = xml.as_deref()
         && let Ok(info) = engine_excel::chart::part::read(xml)
     {
         if info.kind != "other" {
@@ -233,16 +263,18 @@ pub(crate) fn read(
             }
         }
         chart.series.extend(remaining);
-        if let Some(book) = &chart.workbook {
-            let result = match pkg.part(book) {
-                Ok(book) => engine_excel::verify::chart_data(xml, Some(&book)),
-                Err(_) => Err("内嵌工作簿读不出来".into()),
-            };
-            if let Err(why) = result {
-                chart.data_warning = Some(format!(
-                    "图表缓存与工作簿核对有问题：{why}。画面是缓存，点击编辑数据后可能变样。"
-                ));
-            }
+    }
+    if root.name == "c:chartSpace"
+        && let Some(book) = &chart.workbook
+    {
+        let result = match (xml.as_deref(), pkg.part(book)) {
+            (Some(xml), Ok(book)) => engine_excel::verify::chart_data(xml, Some(&book)),
+            _ => Err("内嵌工作簿或图表读不出来".into()),
+        };
+        if let Err(why) = result {
+            chart.data_warning = Some(format!(
+                "图表缓存与工作簿核对有问题：{why}。画面是缓存，点击编辑数据后可能变样。"
+            ));
         }
     }
     if !chart.complete {
@@ -500,6 +532,7 @@ fn decode(
             members.first().map_or(usize::MAX, |(i, _)| *i),
         )
     });
+    let mut orders = Vec::new();
     for n in &plot.children {
         let Some((kind, three)) = chart_kind(n) else {
             continue;
@@ -512,6 +545,7 @@ fn decode(
         let sec = !ids.is_empty() && primary.is_some_and(|p| p != &ids);
         for s in n.kids("c:ser") {
             eval.check_cancel()?;
+            orders.push(s.child("c:order").and_then(|n| n.val::<u32>("val")));
             let name = match s.child("c:tx") {
                 Some(tx) => match tx.child("c:v") {
                     Some(v) => v.text.clone(),
@@ -551,6 +585,14 @@ fn decode(
             });
         }
     }
+    let mut remaining: Vec<_> = std::mem::take(&mut chart.series)
+        .into_iter()
+        .map(Some)
+        .collect();
+    chart.series = series_order(orders)
+        .into_iter()
+        .filter_map(|i| remaining[i].take())
+        .collect();
     Ok(chart)
 }
 

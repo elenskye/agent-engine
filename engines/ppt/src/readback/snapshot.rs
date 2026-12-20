@@ -42,6 +42,8 @@ pub(super) struct Node {
     #[serde(skip)]
     pub column_ids: Vec<Option<String>>,
     #[serde(skip)]
+    pub anchor_text: BTreeMap<String, Vec<u16>>,
+    #[serde(skip)]
     pub creation: Option<String>,
     #[serde(skip)]
     pub local: Value,
@@ -53,7 +55,7 @@ pub(super) struct Node {
     pub body: String,
 }
 impl Node {
-    fn new(id: String, label: String) -> Self {
+    pub(super) fn new(id: String, label: String) -> Self {
         Self {
             fields: Fields::new(),
             children: vec![],
@@ -61,6 +63,7 @@ impl Node {
             index: 0,
             row_ids: vec![],
             column_ids: vec![],
+            anchor_text: BTreeMap::new(),
             creation: None,
             local: Value::Null,
             label,
@@ -215,6 +218,8 @@ fn element(
     n.set("fill", fill(reader, e.fill.as_ref())?);
     n.set("link", json!(e.link));
     if let Some(t) = &e.text {
+        n.anchor_text
+            .insert(String::new(), crate::model::comments::anchor_units(t));
         let body = text_body(t);
         n.body = plain(&body);
         n.set("text", body);
@@ -261,7 +266,7 @@ fn element(
             n.set("columns", json!(t.columns));
             n.set("table_style", json!(t.style_id));
             let mut rows = Vec::new();
-            for row in &t.rows {
+            for (r, row) in t.rows.iter().enumerate() {
                 reader.cancel.check()?;
                 let mut cells = Vec::new();
                 let min_height = row
@@ -273,10 +278,12 @@ fn element(
                             .paras
                             .iter()
                             .flat_map(|p| {
-                                p.spans
-                                    .iter()
-                                    .map(|s| s.props.size.value)
-                                    .chain(std::iter::once(p.end_size.value))
+                                p.spans.iter().map(|s| s.props.size.value).chain(
+                                    p.spans
+                                        .iter()
+                                        .all(|s| s.text.is_empty() && s.what == SpanKind::Text)
+                                        .then_some(p.end_size.value),
+                                )
                             })
                             .max()
                             .unwrap_or(0);
@@ -284,7 +291,11 @@ fn element(
                     })
                     .max()
                     .unwrap_or(0);
-                for cell in &row.cells {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    n.anchor_text.insert(
+                        crate::read::render::cell_address(r + 1, c),
+                        crate::model::comments::anchor_units(&cell.text),
+                    );
                     let text = text_body(&cell.text);
                     n.body.push_str(&plain(&text));
                     n.body.push('\n');
@@ -298,10 +309,64 @@ fn element(
             "table"
         }
         Kind::Chart(c) => {
-            n.set("chart",json!({"types":c.types,"three_d":c.three_d,"title":c.title,"categories":c.categories,"series":c.series,"legend":c.legend,"axes":c.axes.iter().map(|a| { let mut a = a.clone(); if a.number_format.as_deref()==Some("General") {a.number_format=None;} a }).collect::<Vec<_>>(),"external":c.external}));
+            let mut chart = json!({"types":c.types,"three_d":c.three_d,"title":c.title,"categories":c.categories,"series":c.series,"legend":c.legend,"axes":c.axes.iter().map(|a| { let mut a = a.clone(); if a.number_format.as_deref()==Some("General") {a.number_format=None;} a }).collect::<Vec<_>>(),"external":c.external});
             if let Some(part) = &c.part {
-                n.set("chart_extra", reader.part(part, false)?);
+                let extra = reader.part(part, false)?;
+                // 只归一数值缓存。字符串类别和自定义标签原样保留。
+                if let Ok(root) = reader.pkg.xml(part) {
+                    if root.name == "c:chartSpace" {
+                        let raw: Vec<_> =
+                            root.descendants().filter(|n| n.name == "c:ser").collect();
+                        let order = crate::model::chart::series_order(
+                            raw.iter()
+                                .map(|n| n.child("c:order").and_then(|n| n.val("val"))),
+                        );
+                        if order.len() == c.series.len() {
+                            for (i, j) in order.into_iter().enumerate() {
+                                let is_numeric = |name| {
+                                    raw[j].child(name).is_some_and(|n| {
+                                        n.descendants().any(|v| {
+                                            matches!(v.name.as_str(), "c:numCache" | "c:numLit")
+                                        })
+                                    })
+                                };
+                                for (field, numeric) in [
+                                    ("values", is_numeric("c:val") || is_numeric("c:yVal")),
+                                    ("x", is_numeric("c:xVal")),
+                                    ("categories", is_numeric("c:cat")),
+                                ] {
+                                    if numeric {
+                                        let values = if field == "categories"
+                                            && chart["series"][i][field].is_null()
+                                        {
+                                            &mut chart["categories"]
+                                        } else {
+                                            &mut chart["series"][i][field]
+                                        };
+                                        for v in values.as_array_mut().into_iter().flatten() {
+                                            if let Some(text) = v.as_str() {
+                                                *v = json!(crate::model::chart::canonical_number(
+                                                    text
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if root.name == "cx:chartSpace" {
+                        for series in chart["series"].as_array_mut().into_iter().flatten() {
+                            for v in series["values"].as_array_mut().into_iter().flatten() {
+                                if let Some(text) = v.as_str() {
+                                    *v = json!(crate::model::chart::canonical_number(text));
+                                }
+                            }
+                        }
+                    }
+                }
+                n.set("chart_extra", extra);
             }
+            n.set("chart", chart);
             if !c.complete {
                 reader.incomplete.push(format!("{location} 图表未读全"));
             }
@@ -330,6 +395,7 @@ fn element(
     };
     n.set("kind", json!(kind));
     if let Some(raw) = raw_element(root, e) {
+        reader.element_kind = kind.into();
         n.local = reader.node(raw, "", rels, false)?;
         n.set("extra", reader.node(raw, "", rels, true)?);
         if let Some(table) = raw.descendants().find(|e| e.name == "a:tbl") {
@@ -384,6 +450,7 @@ fn element(
             }
             n.set("diagram", json!(parts));
         }
+        reader.element_kind.clear();
     } else {
         reader
             .incomplete
@@ -408,6 +475,7 @@ fn elements(
             stack.extend(children.iter().rev());
         }
     }
+    reader.element_refs = refs.clone();
     list.iter()
         .map(|e| {
             element(
@@ -502,8 +570,8 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
         if !relations.is_null() {
             n.set("relations", relations);
         }
-        n.set("extra", reader.node(&root, "", &rels, true)?);
         n.children = elements(&mut reader, &m.elements, &root, &rels, &m.reference)?;
+        n.set("extra", reader.node(&root, "", &rels, true)?);
         for l in &m.layouts {
             let mut node = Node::new(l.reference.clone(), l.name.clone());
             node.set("name", json!(l.name));
@@ -521,8 +589,8 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
             if !relations.is_null() {
                 node.set("relations", relations);
             }
-            node.set("extra", reader.node(&root, "", &rels, true)?);
             node.children = elements(&mut reader, &l.elements, &root, &rels, &l.reference)?;
+            node.set("extra", reader.node(&root, "", &rels, true)?);
             n.children.push(node);
         }
         maps.push(layout_maps);
@@ -556,8 +624,8 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
         if !relations.is_null() {
             n.set("relations", relations);
         }
-        n.set("extra", reader.node(&root, "", &rels, true)?);
         n.children = elements(&mut reader, &p.elements, &root, &rels, &n.label)?;
+        n.set("extra", reader.node(&root, "", &rels, true)?);
         n.body = n
             .children
             .iter()
@@ -572,7 +640,9 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
             .join("\n");
         if let Some(notes) = &p.notes {
             n.set("notes", text_body(&notes.text));
-            n.set("notes_extra", reader.note_part(&notes.part, false)?);
+        }
+        if let Some(rel) = rels.iter().find(|r| r.kind == "notesSlide") {
+            n.set("notes_extra", reader.note_part(&rel.target, false)?);
         }
         n.set("comments", comments(p));
         if p.comments
