@@ -284,6 +284,8 @@ const MACRO_SETTINGS: [(&str, &str); 3] = [
 pub const WAIT: Duration = Duration::from_secs(120);
 /// 留下的副本多久以后算旧的、拿槽位时顺手删。
 const STALE: Duration = Duration::from_secs(3600);
+/// 交给它打开、还没露面就被取消的副本，从交出去算起最多等它多久，等到了就关。
+const APPEAR: Duration = Duration::from_secs(12);
 /// 打开、关掉这类小步骤最长多久。
 const STEP: Duration = Duration::from_secs(45);
 /// 槽位目录里记着改宏的设置之前的值的文件。
@@ -316,6 +318,8 @@ pub struct Slot {
     files: Vec<PathBuf>,
     /// 交给 Office 打开过的（文件名）。
     opened: Vec<String>,
+    /// 交出去打开、还没有脚本跑成过：可能还没露面。
+    opening: Option<std::time::Instant>,
     /// 改宏的设置之前的值。
     security: Option<String>,
     was_running: Option<bool>,
@@ -378,6 +382,7 @@ impl Slot {
             tools,
             files: Vec::new(),
             opened: Vec::new(),
+            opening: None,
             security: None,
             was_running: None,
             outputs: vec![],
@@ -456,6 +461,7 @@ impl Slot {
         open.args(["-g", "-b", self.app.bundle_id()]).arg(path);
         // 先记下：打开超时、取消时也要按名字关掉它（Office 可能晚一步才打开）
         self.opened.push(Self::name(path));
+        self.opening = Some(std::time::Instant::now());
         let done = self.run(&mut open, STEP)?;
         if !done.status.success() {
             // 系统的原话带着副本的路径，不往外交
@@ -491,6 +497,7 @@ impl Slot {
             }
             return Err(error);
         }
+        self.opening = None;
         Ok(String::from_utf8_lossy(&done.stdout)
             .trim_end_matches('\n')
             .to_owned())
@@ -556,36 +563,48 @@ impl Slot {
         Ok(())
     }
 
-    /// 不保存关掉打开过的（按名字，只碰自己的）。Office 没在跑就不管。尽力而为，出错不报。
+    /// 不保存关掉打开过的（按名字，只碰自己的）。Office 没在跑就不管。还没露面的等一等（[`APPEAR`]）；
+    /// 一份都没关成的名字留着，丢掉槽位时再关一次。
     fn close_all(&mut self) {
         if self.opened.is_empty() {
             return;
         }
         let names = std::mem::take(&mut self.opened);
+        while !self.close(&names) {
+            if self.opening.is_none_or(|at| at.elapsed() >= APPEAR) {
+                self.opened = names;
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        self.opening = None;
+    }
+
+    /// 关成了哪怕一份就算（另存过的，原来的名字已经不在了）。一句话里按名字取、按名字关：先按序号认、再按序号关，
+    /// 中间有文稿关掉，序号就会落到用户的文稿上。
+    fn close(&self, names: &[String]) -> bool {
         let (name, doc) = (self.app.bundle_id(), self.app.document());
-        let close = match self.app {
-            App::PowerPoint => "repeat with i from (count of presentations) to 1 by -1\nif name of presentation i is (n as text) then close presentation i saving no\nend repeat".into(),
-            App::Keynote => "close (every document whose name is (n as text)) saving no".into(),
-            _ => format!("close {doc} (n as text) saving no"),
-        };
+        let close = format!("close {doc} (n as text) saving no\nset done to \"closed\"");
         let script = format!(
-            "on run argv\nif application id \"{name}\" is running then\ntell application id \"{name}\"\n\
+            "on run argv\nset done to \"\"\nif application id \"{name}\" is running then\ntell application id \"{name}\"\n\
              with timeout of 10 seconds\nrepeat with n in argv\ntry\n{close}\n\
-             end try\nend repeat\nend timeout\nend tell\nend if\nend run"
+             end try\nend repeat\nend timeout\nend tell\nend if\nreturn done\nend run"
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
-        cmd.arg("-e").arg(script).args(&names);
-        let _ = crate::process::run(
+        cmd.arg("-e").arg(script).args(names);
+        crate::process::run(
             &mut cmd,
             &crate::process::Run {
                 limit: Some(Duration::from_secs(15)),
                 ..crate::process::Run::default()
             },
-        );
+        )
+        .is_ok_and(|r| String::from_utf8_lossy(&r.stdout).trim() == "closed")
     }
 
     fn settle_outputs(&self) {
-        if !self.app.slides() || self.outputs.is_empty() {
+        // 还没打开成的不会在写
+        if !self.app.slides() || self.outputs.is_empty() || self.opening.is_some() {
             return;
         }
         let sizes = || {
@@ -614,7 +633,7 @@ impl Slot {
         let id = self.app.bundle_id();
         let doc = self.app.document();
         let script = format!(
-            "if application id \"{id}\" is running then\ntell application id \"{id}\"\nwith timeout of 5 seconds\nif (count of {doc}s) is 0 then\nquit saving no\nelse\nreturn\nend if\nend timeout\nend tell\nend if\nrepeat 20 times\nif application id \"{id}\" is not running then exit repeat\ndelay 0.2\nend repeat"
+            "if application id \"{id}\" is running then\ntell application id \"{id}\"\nwith timeout of 5 seconds\nif (count of {doc}s) is 0 then\nquit saving ask\nelse\nreturn\nend if\nend timeout\nend tell\nend if\nrepeat 20 times\nif application id \"{id}\" is not running then exit repeat\ndelay 0.2\nend repeat"
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
         cmd.arg("-e").arg(script);
@@ -781,8 +800,8 @@ mod tests {
             "osascript",
             format!(
                 "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
-                 cold|cold_other) case \"$source\" in \"application id \"*' is running') echo false ;; *'quit saving no'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *) echo low ;; esac ;;\n                 warm) echo true ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
-                 *) echo low ;;\nesac\n",
+                 cold|cold_other) case \"$source\" in \"application id \"*' is running') echo false ;; *'quit saving ask'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *'set done to'*) echo closed ;; *) echo low ;; esac ;;\n                 warm) case \"$source\" in *'set done to'*) echo closed ;; *) echo true ;; esac ;;\n                 late) case \"$source\" in *'set done to'*) rm '{mode}' ;; *) echo low ;; esac ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
+                 *) case \"$source\" in *'set done to'*) echo closed ;; *) echo low ;; esac ;;\nesac\n",
                 log = log.display(),
                 mode = mode.display(),
                 scripts = scripts.display()
@@ -825,19 +844,19 @@ mod tests {
             }
             assert!(!path.exists() && !output.exists());
             let scripts = std::fs::read_to_string(dir.path().join("scripts")).unwrap();
-            assert_eq!(scripts.contains("quit saving no"), mode != "warm");
+            assert_eq!(scripts.contains("quit saving ask"), mode != "warm");
             assert_eq!(
                 log(dir.path()).lines().any(|line| line == "quit"),
                 mode == "cold"
             );
             if app == App::Keynote {
                 assert!(!scripts.contains("automation security"));
-                assert!(scripts.contains("close (every document whose name is"));
+                assert!(scripts.contains("close document (n as text) saving no"));
             } else {
                 assert!(
                     scripts.contains("if (count of presentations) is 0 then") || mode == "warm"
                 );
-                assert!(scripts.contains("close presentation i saving no"));
+                assert!(scripts.contains("close presentation (n as text) saving no"));
             }
         }
     }
@@ -874,6 +893,33 @@ mod tests {
         assert!(got_closed(&log(dir.path()), &Slot::name(&input)));
         drop(slot);
         assert!(!input.exists() && !output.exists());
+    }
+
+    /// 取消时副本还没在软件里露面：等到它露面再关，不是扑一次空就算了。
+    #[test]
+    fn a_copy_that_opens_late_is_still_closed() {
+        let (dir, tools) = setup();
+        let mut slot = Slot::take_in(
+            App::PowerPoint,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools,
+        )
+        .unwrap();
+        let path = slot.put("pptx", b"x").unwrap();
+        slot.open(&path).unwrap();
+        std::fs::write(dir.path().join("mode"), "late").unwrap();
+        slot.close_all();
+        let name = Slot::name(&path);
+        let closes = |log: &str| {
+            log.lines()
+                .filter(|l| *l == format!("script {name}"))
+                .count()
+        };
+        assert_eq!(closes(&log(dir.path())), 2, "{}", log(dir.path()));
+        drop(slot);
+        assert_eq!(closes(&log(dir.path())), 2, "关成了不再关");
     }
 
     #[test]

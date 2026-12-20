@@ -22,7 +22,62 @@ use std::{
 
 pub enum Source<'a> {
     Bytes(&'a [u8]),
+    /// Keynote 的包目录。算摘要、导出分几次读它：会被改的先用 [`Held`] 存一份。
     Directory(&'a Path),
+}
+
+/// 包目录的一份快照，丢掉时删。用户可能正在存它，摘要和导出得是同一份内容，缓存才不会挂错。
+pub struct Held(PathBuf);
+
+impl Held {
+    pub fn copy(from: &Path, limits: Limits, cancel: &Cancel) -> Result<Self> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let held = Self(std::env::temp_dir().join(format!(
+            "engine-ppt-held-{}-{nanos:x}-{}.key",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )));
+        let bad = |_| Error::Damaged("Keynote 包无法读取".into());
+        let (mut count, mut total) = (0, 0u64);
+        let mut dirs = vec![(from.to_path_buf(), held.0.clone())];
+        while let Some((from, to)) = dirs.pop() {
+            std::fs::create_dir(&to).map_err(bad)?;
+            for entry in std::fs::read_dir(from).map_err(bad)? {
+                cancel.check()?;
+                let entry = entry.map_err(bad)?;
+                count += 1;
+                if count > limits.entries {
+                    return Err(Error::TooLarge);
+                }
+                let ty = entry.file_type().map_err(bad)?;
+                let target = to.join(entry.file_name());
+                if ty.is_dir() {
+                    dirs.push((entry.path(), target));
+                } else if ty.is_file() {
+                    let len = entry.metadata().map_err(bad)?.len();
+                    total = total.checked_add(len).ok_or(Error::TooLarge)?;
+                    if total > limits.total || len > limits.media {
+                        return Err(Error::TooLarge);
+                    }
+                    std::fs::copy(entry.path(), target).map_err(bad)?;
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 pub trait Borrow {
@@ -215,6 +270,29 @@ pub(crate) fn cached_export(
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    /// 存过快照以后用户再改包目录，摘要还是原来那份的；用完删掉。
+    #[test]
+    fn held_directory_does_not_follow_later_saves() {
+        let dir = std::env::temp_dir().join(format!("engine-ppt-hold-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Index")).unwrap();
+        std::fs::write(dir.join("Index/Document.iwa"), b"a").unwrap();
+        let cancel = Cancel::new();
+        let hash = |path: &Path| {
+            Source::Directory(path)
+                .fingerprint(Limits::default(), &cancel)
+                .unwrap()
+        };
+        let first = hash(&dir);
+        let held = Held::copy(&dir, Limits::default(), &cancel).unwrap();
+        std::fs::write(dir.join("Index/Document.iwa"), b"b").unwrap();
+        assert_eq!(hash(held.path()), first);
+        assert_ne!(hash(&dir), first);
+        let path = held.path().to_owned();
+        drop(held);
+        assert!(!path.exists() && dir.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn pdf_cache_is_checked_and_keyed_by_source() {

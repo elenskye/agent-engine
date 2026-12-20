@@ -192,13 +192,15 @@ fn read_file(ctx: &Ctx<'_>, file: &str) -> Result<Vec<u8>, ToolError> {
 
 enum Input {
     Bytes(Vec<u8>),
-    Directory(std::path::PathBuf),
+    Directory(crate::office::Held),
 }
 impl Input {
     fn get(limits: &Limits, file: &str, ctx: &Ctx<'_>) -> Result<Self, ToolError> {
         if let Some(path) = ctx.files.local_path(file) {
             if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                return Ok(Self::Directory(path));
+                return crate::office::Held::copy(&path, *limits, ctx.cancel)
+                    .map(Self::Directory)
+                    .map_err(tool_error);
             }
             if path.metadata().is_ok_and(|m| m.len() > limits.file) {
                 return Err(tool_error(Error::TooLarge));
@@ -209,7 +211,7 @@ impl Input {
     fn source(&self) -> crate::office::Source<'_> {
         match self {
             Self::Bytes(bytes) => crate::office::Source::Bytes(bytes),
-            Self::Directory(path) => crate::office::Source::Directory(path),
+            Self::Directory(held) => crate::office::Source::Directory(held.path()),
         }
     }
     fn open(
