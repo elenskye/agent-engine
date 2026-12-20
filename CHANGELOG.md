@@ -27,7 +27,7 @@
 
 ### core
 
-- `office` 能借 PowerPoint、Keynote（`App::{PowerPoint, Keynote}`、`Slot::{reserve_empty, put_dir}`）：引擎自己开起来的用完就退，用户原来开着的不动；Word、Excel 照旧从不退出。
+- `office` 能借 PowerPoint、Keynote（`App::{PowerPoint, Keynote}`、`Slot::{reserve_empty, put_dir}`）：引擎自己开起来的用完就退，用户原来开着的不动；Word、Excel 照旧从不退出。存、关一律直接按副本的名字；取消时副本还没露面的，等它露面再关（Word、Excel 也是）。
 - 新 `office::without_remote(rels) -> Option<String>`、`office::NOWHERE`：交给 Office 的副本不去取外链的图片、远程模板。
 
 ### PDF（engine-pdf）
