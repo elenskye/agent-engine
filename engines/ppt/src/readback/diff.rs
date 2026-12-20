@@ -91,20 +91,23 @@ pub(super) fn compare(
         .collect::<BTreeSet<_>>()
     {
         let mut old = a.settings.get(key).unwrap_or(&Value::Null).clone();
-        if matches!(key.as_str(), "sections" | "shows")
-            && let Some(entries) = old.as_array_mut()
-        {
-            for entry in entries {
-                if let Some(pages) = entry["pages"].as_array_mut() {
-                    for page in pages {
-                        if let Some(n) = page.as_u64() {
-                            *page = page_refs
-                                .get(&(n as usize))
-                                .map_or(json!({"deleted":n}), |v| json!(v));
-                        }
+        let mut new = b.settings.get(key).unwrap_or(&Value::Null).clone();
+        if matches!(key.as_str(), "sections" | "shows") {
+            // 加的、删的页在「页」里说；节和放映只比两边都有的页。
+            let each = |list: &mut Value, keep: &dyn Fn(usize) -> Option<usize>| {
+                for entry in list.as_array_mut().into_iter().flatten() {
+                    if let Some(pages) = entry["pages"].as_array_mut() {
+                        *pages = pages
+                            .iter()
+                            .filter_map(|p| keep(p.as_u64()? as usize).map(|n| json!(n)))
+                            .collect();
                     }
                 }
-            }
+            };
+            each(&mut old, &|n| page_refs.get(&n).copied());
+            each(&mut new, &|n| {
+                page_refs.values().any(|&v| v == n).then_some(n)
+            });
         }
         Place::default().emit(
             out,
@@ -115,7 +118,7 @@ pub(super) fn compare(
             },
             key,
             &old,
-            b.settings.get(key).unwrap_or(&Value::Null),
+            &new,
         );
     }
     // 表格样式、全稿默认文字样式也是上游。

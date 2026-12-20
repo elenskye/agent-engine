@@ -54,6 +54,15 @@ fn name(key: &str) -> &str {
         "element" => "元素",
         "site" => "接点",
         "chart_cache" => "图表缓存",
+        "notes_master" => "备注母版",
+        "notes_extra" => "备注页的其余内容",
+        "table_styles" => "表格样式",
+        "presentation" => "全稿设置",
+        "show_settings" => "放映设置",
+        "sections" => "节",
+        "shows" => "自定义放映",
+        "theme_extra" => "主题其余设置",
+        "relations" => "附带的部件",
         "connection" => "连接点",
         "layout" => "版式",
         "link" => "链接",
@@ -371,6 +380,15 @@ fn unit_key<'a>(c: &Change, path: &'a str) -> &'a str {
     }
     path.rsplit('/').next().unwrap_or(path)
 }
+/// 表格的字：一行一段，格子之间用顿号。
+fn table_text(rows: &Value) -> String {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| value(r, ""))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
 fn node_summary(node: &Value) -> String {
     let kind = node["kind"].as_str().unwrap_or("");
     let children = node["children"]
@@ -394,7 +412,7 @@ fn node_summary(node: &Value) -> String {
                     lines.push(text.into());
                 }
             } else if child.get("rows").is_some() {
-                lines.push(format!("表格 {}", value(&child["rows"], "")));
+                lines.push(format!("表格 {}", table_text(&child["rows"])));
             } else if child.get("children").is_some() {
                 lines.push(node_summary(child));
             }
@@ -443,7 +461,7 @@ fn node_summary(node: &Value) -> String {
             "{} 行 {} 列：{}",
             value(&node["row_count"], ""),
             value(&node["column_count"], ""),
-            value(&node["rows"], "")
+            table_text(&node["rows"])
         ));
     }
     lines.extend(children.iter().map(node_summary));
@@ -505,6 +523,11 @@ pub(crate) fn line(c: &Change) -> String {
     } else {
         c.label.clone()
     };
+    let context = if context.is_empty() {
+        name(&c.prop).to_owned()
+    } else {
+        context
+    };
     let label = &context;
     let prop = name(&c.prop);
     // 哪几样标签里已经说清，不再写属性名。
@@ -515,6 +538,43 @@ pub(crate) fn line(c: &Change) -> String {
     };
     if c.prop == "order" && c.after.is_number() {
         return format!("{label}，从第 {} 页挪来", value(&c.before, ""));
+    }
+    if matches!(c.prop.as_str(), "sections" | "shows") {
+        let list = |v: &Value| {
+            let items: Vec<_> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| {
+                    let pages: Vec<_> = s["pages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p.as_u64().map(|n| n as usize))
+                        .collect();
+                    let name = s["name"].as_str().unwrap_or("");
+                    if pages.is_empty() {
+                        format!("「{name}」（没有页）")
+                    } else {
+                        format!("「{name}」第 {} 页", page_list(&pages))
+                    }
+                })
+                .collect();
+            if items.is_empty() {
+                "（无）".to_owned()
+            } else {
+                items.join("、")
+            }
+        };
+        return format!("{prop} {} → {}", list(&c.before), list(&c.after))
+            .replace(['\n', '\r', '\t'], " ");
+    }
+    // 备注母版只管打印备注页的样子，逐处的前后值在 data 里。
+    if c.prop == "notes_master"
+        && let Some(items) = c.before.as_object()
+        && items.len() > 1
+    {
+        return format!("{prop} 改了 {} 处", items.len());
     }
     if c.prop == "layout" {
         let mut line = format!("{label} 版式 {}", delta(&c.before, &c.after, "layout"));

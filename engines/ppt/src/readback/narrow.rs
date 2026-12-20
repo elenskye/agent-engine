@@ -243,6 +243,7 @@ pub(super) fn change(c: &mut Change) {
         return;
     }
     if c.before == c.after
+        || matches!(c.prop.as_str(), "sections" | "shows")
         || ((c.before.is_null() || c.after.is_null()) && !(xml(&c.before) || xml(&c.after)))
         || c.prop == "order" && c.before.is_object()
         || matches!(

@@ -1253,3 +1253,17 @@ fn group_removed_whole_is_one_change() {
     assert_eq!(r.sections["objects"][0].prop, "deleted");
     assert!(r.sections["objects"][0].before["children"].is_array());
 }
+
+#[test]
+fn deleted_page_does_not_report_its_section() {
+    let c = Cancel::new();
+    let bytes = samples::report();
+    let a = doc(bytes.clone());
+    assert!(!a.deck().sections.is_empty());
+    let spec =
+        serde_json::from_value(json!({"edits":[{"action":"delete_page","page":7}]})).unwrap();
+    let edited = engine_ppt::edit::edit(&bytes, &spec, engine_ppt::Limits::default(), &c).unwrap();
+    let r = readback::run(&a, &doc(edited.bytes), &c).unwrap();
+    assert_eq!(r.counts["pages"], 1, "{:?}", r.sections.get("pages"));
+    assert_eq!(r.counts.values().sum::<usize>(), 1, "{:?}", r.counts);
+}
