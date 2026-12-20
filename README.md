@@ -12,7 +12,7 @@
 | engine-word | `engines/word/` | 读、找、生成、润色写回（可写成修订）、批注修订、对比清稿、表格图片、题注交叉引用脚注、照模板填、公式读写、排版；借本机 Word 出页图、更新目录和域 | `word_*` |
 | engine-txt | `engines/txt/` | txt（猜编码）、Markdown、EPUB、RTF、字幕；改几处字（`txt_edit`，照原编码写回）、正则找 | `txt_*` |
 | engine-excel | `engines/excel/` | 读、查、找；编辑 .xlsx、.xlsm、CSV、TSV（格子、行列、格式、条件格式、数据验证、筛选排序、工作表、图表、表格对象、透视表、图片），新建 .xlsx；借本机 Excel 算公式、出页图 | `excel_*` |
-| engine-ppt | `engines/ppt/` | 读、找 .pptx、.pptm、.potx、.ppsx（含 Strict）；概览、表格、图表缓存、图片、备注及批注；看模板，照模板新建和编辑，借 PowerPoint、Keynote 读老格式和出页图、缩略总览及体检 | `ppt_*` |
+| engine-ppt | `engines/ppt/` | 读、找 .pptx、.pptm、.potx、.ppsx（含 Strict）；概览、表格、图表缓存、图片、备注及批注；看模板，照模板新建，改页、文字、表格、图片、形状和原生图表，读回用户的修改；借 PowerPoint、Keynote 读老格式、出页图和缩略总览；体检 | `ppt_*` |
 
 各引擎能做什么、位置怎么写见它的 `README.md`；各版改了什么在 `CHANGELOG.md`，以后的计划在 `ROADMAP.md`、`docs/plans/`。
 
@@ -22,19 +22,19 @@
 
 ```toml
 [dependencies]
-engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.5.1", features = ["pdfium"] }
-engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.5.1", features = ["render"] }
-engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.5.1" }
-engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.5.1" }
-engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" } # 开发中，发版后可用
-engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.5.1" }
+engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0", features = ["pdfium"] }
+engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0", features = ["render"] }
+engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
+engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
+engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
+engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
 ```
 
 Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调；调用方要交什么见各引擎的 `docs/toolkit.md`。
 
 ## 命令行
 
-一个 `engine` 命令管全部 76 个工具（1.6.0 开发中，含 macOS 的 PDF 工具）。在仓库根装一次（发新版后再装一次），装到 `~/.local/bin/engine`：
+一个 `engine` 命令管全部 76 个工具（PDF 的只在 macOS 上有）。在仓库根装一次（发新版后再装一次），装到 `~/.local/bin/engine`：
 
 ```sh
 ./scripts/install.sh

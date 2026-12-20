@@ -2,7 +2,9 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
-## 1.6.0（开发中，没发）
+## 1.6.0（2026-12-20）
+
+新引擎 engine-ppt（九件工具，67 → 76）；借本机 Office 更稳；账本加预占；`word_readback` 认的格式多了、指纹换成 `wfp3:`。
 
 ### 演示文稿（engine-ppt，新引擎）
 
@@ -16,6 +18,9 @@
 - `ppt_read`、`ppt_find`、`ppt_pages` 收 .ppt 和 .key（含包目录），借 PowerPoint、Keynote 转了再读，只读；加了打开密码的直接报 `locked`，不弹框。
 - 新增 `ppt_readback`：对照原样副本读回站主改过的页、文字、批注、备注、对象、位置尺寸、格式、母版，PowerPoint 原样另存不算改动。改了母版、主题的归到那里说；全稿适用的地方都改成同一样的列成「全稿统一候选」，只改一部分的列成「重复的调整」；对不准的、没覆盖到的、没读全的各自标出来。按节续取，一条不裁。
 - `ppt_read` 的图表多写图例、坐标轴标题和数字格式，缓存和内嵌工作簿对不上时提醒。
+- `ppt_find` 找得到图表的坐标轴标题、SmartArt 里跨段的整句、没有页的空节的名字。`ppt_read` 的图片太大、缩不了时不带附件，写明是哪一页哪个元素、为什么。
+- 体检照页和版式的「隐藏背景图形」决定母版、版式的图形算不算字底；圆角矩形、三角、箭头、六边形这类形状按实际的调整值估能写字的区域；字体行高取本机字体的度量。
+- 改已有文稿时，稿子里原来就有的结构问题不再挡住无关的修改，成功的结果里提醒一句。
 - Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；`template::{builtin, info}`、`edit::{create, edit, change, chart}`、`check::check`；独立的结构核对 `verify::package`；`office::{open, prepared, Borrow}`；`readback::{run, fingerprint, same_content}`（指纹前缀 `ppt1:`，「内容一样」只问 `same_content`）；命令行工具 67 → 76。Pomelo 默认只开 `ppt_read`、`ppt_find`。
 
 ### Excel（engine-excel）
@@ -24,11 +29,16 @@
 - `excel_chart`（已有行为变化）：负数轴号的普通二维图表现在支持完整编辑；换图型时系列颜色和数据标签跟着走，饼图按块用主题色；新写的轴号不再超过 Excel 认得的范围（以前超了 Excel 打开会要求修复）。
 - 图表（`excel_chart`、`ppt_chart`）更稳：扩展里别家的内容、图表内部重新绑定的前缀都认得清；分类「01」和「1」不再当成一个；引用超过 100000 个点的当读不了，不展开。
 - 表格对象的列编号用完时，`excel_edit`、`excel_table` 说清并拒绝（以前会溢出）。
+- `excel_chart`（已有行为变化）：主次坐标轴按轴自己的声明认（以前按绘图元素的先后，次轴那组先出现时会改错轴）；换图型时带亮度、透明度调整的纯色原样带过去，带不过去的填充在提醒里说；只改数据标签的数字格式不再丢掉单个点上自己写的字；重排、删分类后逐点标签跟着分类走。
+- 图表的数据（`excel_chart`、`ppt_chart`）：缓存和工作簿比数时按 15 位有效数字，文字和空格子分开；日期分类掺了文字时，各点自己的日期格式留着；补建内嵌工作簿沿用原来的 1904 日期系统；分类最长 32767 字；图表 XML 预计超过 64 MiB 报 `too_large`；内嵌工作簿的部件数、解压后的大小有上限；工作簿里另一张图表（标题、隐藏的系列、标签、误差线）引用了要换掉的那一块，或它的引用范围定不了时，拒绝换数据。
+- 新 Rust 接口 `verify::chart_part_with_cancel`（核对图表部件，能取消）。
 
 ### core
 
 - `office` 能借 PowerPoint、Keynote（`App::{PowerPoint, Keynote}`、`Slot::{reserve_empty, put_dir}`）：引擎自己开起来的用完就退，用户原来开着的不动；Word、Excel 照旧从不退出。存、关一律直接按副本的名字；取消时副本还没露面的，等它露面再关（Word、Excel 也是）。
-- 新 `office::without_remote(rels) -> Option<String>`、`office::NOWHERE`：交给 Office 的副本不去取外链的图片、远程模板。
+- 新 `office::without_remote(rels) -> Option<String>`、`office::NOWHERE`：交给 Office 的副本不去取外链的图片、远程模板。目标按解码后的值认；UTF-16 的关系部件用新的 `office::without_remote_bytes`（另有 `relationship_text`、`relationship_bytes`）按原编码读写。
+- `office` 关副本：一份文稿一份确认（另存前后的名字算一份）；关不成的不删副本、留着名字，下次拿槽位时先按路径认出还开着的引擎副本关掉（`engine-` 开头、在槽位目录里的才碰）；宏设置先记下原值再改。新 `office::read_within(path, max)`：读 Office 写出来的文件前先看大小。
+- **账本加预占**（`spend`）：几个进程同时调同一个付费服务，不会再各自按调用前的账本一起越过 24 小时门槛。新 `Book::hold(usd, asked) -> Result<Hold, Why>`、`Book::held`、`Hold`（丢掉就划掉）、`HOLD_FOR`（15 分钟没划掉的不算）；预占记在账本旁边的 `<服务>-holds.jsonl`，账本格式不变。`Toolkit::run` 执行前先占，被别人占走余量时报 `denied`。账本在但读不了时改成要问（新 `Why::NoLedger`），以前当成没花过。
 
 ### PDF（engine-pdf）
 
@@ -40,6 +50,18 @@
 
 - `word_pages`、`word_update`、`excel_pages`、`excel_calc` 和 `recalc`：外链的图片、远程模板不再去取（以前 Word、Excel 会自己去取，不问），页图里那张图的位置是空的；原文件不变。
 - `word_pages`、`word_update`：域上带 `w:dirty` 的文件不再弹「要不要更新域」的框、不再卡住。
+- **`word_readback` 认的格式多了**：字距、缩放、字符位置、字符底纹和边框；段落底纹和边框；表格样式的条件格式（首行、末行、首列、末列、镶边、四角，照 `tblLook` 的开关和格子的位置求有效值）；格子的底纹和边框（照格子、表格样式、行例外、表级的先后）。以前改了这些指纹不变、读回当成没改。内容指纹的前缀从 `wfp2:` 换成 `wfp3:`，同一份文件的指纹值变了。
+- **`word_readback` 少了几种「Word 原样另存却被当成改过」**（拿 12 份真实论文和模板在真 Word 里另存验的）：没写 `tblLook` 的表格照 Word 的默认算（首行、首列、镶边行开）；落在同一处的几条批注换了先后；没写时间的批注被补成 1900-01-01；批注范围的起点被挪到段落之间；没写页眉页脚的节被补上一个空段；嵌入对象（公式编辑器这些）的 OLE 文件被重写、预览图没变。
+- `ppt_pages`、`word_pages`、`excel_pages`：Office 导出的 PDF、缓存里的导出结果读之前先看大小，超过上限报错、不读进内存。`ppt_pages` 认「这一页的图其实是别的页」的规则收紧（别的页全对上、这一页没对上才算）。
+
+### App 升级要改什么
+
+1. 钉 `tag = "v1.6.0"`、重装 `engine`（`./scripts/install.sh`），更新工具快照（多九件 `ppt_*`）。Pomelo 默认只开 `ppt_read`、`ppt_find`；Pith 和外部 Agent 九件都开。
+2. **存过 `word_readback` 指纹的调用方（Pith）**：存着的指纹前缀不是 `wfp3:` 的，不能和新算的指纹直接比；从留底的原样副本重算一遍基准再比（`readback::fingerprint`、`data.fingerprints` 都是新前缀）。存着的读回结果（清单条目）里会多出上面那些新属性的条目。
+3. **自己调 `Toolkit::prepare` 再调 `run` 的调用方**：`run` 现在可能因为别的进程刚占走余量报 `denied`；照「要问」那条路重新 `prepare`（这回会要确认）、问过站主再 `run`。用 `Toolkit::call` 的不用改。经命令行 `engine call` 调的：这时交回 `denied`，再调一次就交回报价和原因（退出码 3），问过站主加 `--yes`。
+4. **自己包了一层读回工具、Schema 里写死 `after` 有哪些字段的调用方（Pith 的 `pith_report_readback`）**：`word_readback` 的续取位置多了可选的 `files`，Schema 里加上这一项（整数），原样传回。
+5. PPT 的指纹前缀是 `ppt1:`，「两份内容一样不一样」只问 `readback::same_content`（或 `ppt_readback` 的 `same_content`），不要自己比指纹以外的东西。
+6. 没有改名、删掉的工具和 Rust 接口。
 
 ## 1.5.2（2026-12-18）
 
