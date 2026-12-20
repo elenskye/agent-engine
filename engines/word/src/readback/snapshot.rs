@@ -1,12 +1,12 @@
 //! 用 word_read 的位置还原正文和各故事，另取每个字的格式和对象位置。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_core::Cancel;
 use roxmltree::Node;
 
-use super::format::{Cascade, Definition, Format, Lists, Paragraph, Value, Values, length};
+use super::format::{Cascade, Definition, Format, Grid, Lists, Paragraph, Value, Values, length};
 use super::{Comment, CommentAnchor, CommentPoint, Revision, RevisionView};
 use crate::compare::{self, Thing};
 use crate::dom::{NS_MC, child, is, on, wval};
@@ -101,6 +101,8 @@ pub(super) struct Cell {
     pub columns: Arc<[Value]>,
     pub span: String,
     pub merge: String,
+    pub look: Value,
+    pub format: Format,
 }
 
 impl Block {
@@ -179,7 +181,7 @@ impl Snapshot {
         let (revisions, details) = read::readback_details(&pkg, cancel)?;
         let mut out = Self {
             stories: BTreeMap::new(),
-            definitions: cascade.definitions(cancel)?,
+            definitions: Vec::new(),
             pages: Vec::new(),
             comments: Vec::new(),
             revisions: revisions.into_iter().map(Revision::from).collect(),
@@ -209,6 +211,7 @@ impl Snapshot {
         let mut quotes = HashMap::new();
         for (part, locs) in details.places {
             cancel.check()?;
+            let mut grids = HashMap::new();
             let real = match part.as_str() {
                 "word/document.xml" => doc.main_part().to_string(),
                 "word/footnotes.xml" => target("footnotes").unwrap_or_else(|| part.clone()),
@@ -241,6 +244,23 @@ impl Snapshot {
                 .iter()
                 .enumerate()
                 .map(|(i, n)| (n.range().start, i))
+                .collect();
+            // 写在段落之间的批注范围标记（Word 另存时会把段首的起点挪到段落外面）：算在后一段的开头
+            let loose: Vec<(usize, bool, i64)> = tree
+                .descendants()
+                .filter(|d| {
+                    matches!(d.tag_name().name(), "commentRangeStart" | "commentRangeEnd")
+                        && d.tag_name().namespace() == Some(NS_W)
+                        && !d.ancestors().skip(1).any(|p| is(&p, "p"))
+                })
+                .filter_map(|d| {
+                    let id = d.attribute((NS_W, "id"))?.parse::<i64>().ok()?;
+                    Some((
+                        d.range().start,
+                        d.tag_name().name() == "commentRangeStart",
+                        id,
+                    ))
+                })
                 .collect();
             let old_places = accepted_from.and_then(|(old, _)| old.places.get(&part));
             let mapped = accepted_from.and_then(|(_, origins)| origins.get(&real));
@@ -287,8 +307,22 @@ impl Snapshot {
                     places.insert(offset, place);
                     continue;
                 }
-                let para = cascade.paragraph(node);
-                let cell = cell_of(node, &part, &mut cell_ids);
+                let mut position = None;
+                if let Some(cell) = node.ancestors().find(|n| is(n, "tc"))
+                    && let Some(table) = cell.ancestors().find(|n| is(n, "tbl"))
+                {
+                    let grid = match grids.entry(table.id()) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert(Grid::new(table, cancel)?)
+                        }
+                    };
+                    position = grid.position(cell);
+                }
+                let para = cascade.paragraph(node, position);
+                let cell = para.cell.as_ref().and_then(|(look, format)| {
+                    cell_of(node, &part, &mut cell_ids, look.clone(), format.clone())
+                });
                 let before_accept = accepted_from.is_none();
                 let mut glyphs = Vec::new();
                 let format = cascade.run(&para, None);
@@ -327,6 +361,26 @@ impl Snapshot {
                     return Err(Error::Internal("接受修订前后的段落位置对不上".into()));
                 }
                 if before_accept {
+                    let after = index
+                        .checked_sub(1)
+                        .map_or(0, |i| paragraphs[i].range().start);
+                    let from = loose.partition_point(|m| m.0 < after);
+                    let to = loose.partition_point(|m| m.0 < node.range().start);
+                    for &(_, start, id) in &loose[from..to] {
+                        let point = CommentPoint {
+                            container: point_container(&place.container, note)?,
+                            para: place.number,
+                            char_index: 0,
+                        };
+                        if start {
+                            anchors.entry(id).or_insert(CommentAnchor {
+                                start: point,
+                                end: None,
+                            });
+                        } else if let Some(a) = anchors.get_mut(&id) {
+                            a.end = Some(point);
+                        }
+                    }
                     for d in node.descendants().filter(|d| {
                         matches!(
                             d.tag_name().name(),
@@ -461,6 +515,11 @@ impl Snapshot {
                 let Some(blocks) = headers.get(part) else {
                     continue;
                 };
+                // 只有一个空段、用的是默认的页眉（页脚）样式、没有直接格式：和没写页眉一样。
+                // Word 把没写的页眉当成这样一段来排（真 Word 验过），另存时有时会把它补写出来
+                if blank_story(blocks, footer) {
+                    continue;
+                }
                 let kind_label = ["", "首页", "偶数页"][kind as usize];
                 let tag = [HeaderKind::Default, HeaderKind::First, HeaderKind::Even][kind as usize];
                 let (story, container, what) = if footer {
@@ -551,6 +610,18 @@ impl Snapshot {
                 comment
             })
             .collect();
+        let mut used = BTreeMap::<String, BTreeSet<_>>::new();
+        for b in out.stories.values().flatten() {
+            cancel.check()?;
+            if let Some(cell) = &b.cell
+                && let Some(variant) = cell.format.table_variant
+            {
+                for id in &cell.format.chain {
+                    used.entry(id.clone()).or_default().insert(variant);
+                }
+            }
+        }
+        out.definitions = cascade.definitions(&used, cancel)?;
         Ok(out)
     }
 
@@ -708,6 +779,23 @@ fn digest_of(pkg: &Package, target: Target) -> String {
 }
 
 /// 图片对象引用的部件字节摘要：对象里每个关系 id 按先后一条
+fn blank_story(blocks: &[Block], footer: bool) -> bool {
+    let [b] = blocks else {
+        return false;
+    };
+    b.glyphs.is_empty()
+        && b.objects.is_empty()
+        && b.links.is_empty()
+        && b.fields.is_empty()
+        && b.breaks.is_empty()
+        && b.list.is_none()
+        && super::format::style_key(&b.style) == if footer { "footer" } else { "header" }
+        && b.format.direct.keys().all(|k| *k == "style")
+        && b.empty_format
+            .as_ref()
+            .is_none_or(|f| f.direct.keys().all(|k| *k == "style"))
+}
+
 fn image_digest(
     object: Node,
     pkg: &Package,
@@ -723,12 +811,25 @@ fn image_digest(
         d.tag_name().name() == "blip"
             && svg_blips.iter().any(|svg| svg.ancestors().any(|a| a == *d))
     };
+    // 嵌入对象（公式编辑器、Excel 表这些）只算预览图和是哪种对象：那份 OLE 文件 Word 每次另存都重写
+    // （实测字节变了、预览图没变），在原来的程序里改过内容的，预览图会跟着变
+    let embedded = |d: &Node| d.is_element() && d.tag_name().name() == "OLEObject";
     object
         .descendants()
         .filter(|d| !fallback(d))
-        .flat_map(|d| d.attributes())
-        .filter(|a| a.namespace() == Some(NS_R))
-        .map(|a| target_of(a.value()).map_or_else(|| "missing".to_string(), |t| digest_of(pkg, t)))
+        .flat_map(|d| {
+            if embedded(&d) {
+                vec![format!("ole:{}", d.attribute("ProgID").unwrap_or_default())]
+            } else {
+                d.attributes()
+                    .filter(|a| a.namespace() == Some(NS_R))
+                    .map(|a| {
+                        target_of(a.value())
+                            .map_or_else(|| "missing".to_string(), |t| digest_of(pkg, t))
+                    })
+                    .collect()
+            }
+        })
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -789,7 +890,13 @@ fn image_geometry(object: Node) -> Option<([Option<i64>; 2], [i64; 4])> {
     (size.iter().any(Option::is_some) || crop != [0; 4]).then_some((size, crop))
 }
 
-fn cell_of(node: Node, part: &str, ids: &mut HashMap<(String, usize), usize>) -> Option<Cell> {
+fn cell_of(
+    node: Node,
+    part: &str,
+    ids: &mut HashMap<(String, usize), usize>,
+    look: Value,
+    format: Format,
+) -> Option<Cell> {
     let cell = node.ancestors().find(|n| is(n, "tc"))?;
     let table = cell.ancestors().find(|n| is(n, "tbl"))?;
     let mut id = |n: Node| {
@@ -817,6 +924,8 @@ fn cell_of(node: Node, part: &str, ids: &mut HashMap<(String, usize), usize>) ->
         columns,
         span: span.into(),
         merge: merge.into(),
+        look,
+        format,
     })
 }
 

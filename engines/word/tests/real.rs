@@ -2446,7 +2446,10 @@ fn real_pages_copies() {
             continue;
         }
         for ((na, ca, ra), (nb, cb, rb)) in a.iter().zip(&b) {
-            let free = na == "[Content_Types].xml" || na.ends_with("/settings.xml");
+            // 关系部件里指到外面的目标（挂在别人机器上的模板这些）在副本里屏蔽掉，1.6.0 起
+            let free = na == "[Content_Types].xml"
+                || na.ends_with("/settings.xml")
+                || na.ends_with(".rels");
             if na != nb || (!free && (ca != cb || ra != rb)) {
                 bad.push(format!("{rel}：{na} 不该动"));
             }
@@ -2462,7 +2465,7 @@ fn real_pages_copies() {
         }
         if copy != bytes {
             stripped += 1;
-            println!("{rel}：去掉了「打开时更新域」或改了模板类型");
+            println!("{rel}：去掉了「打开时更新域」、屏蔽了外链或改了模板类型");
         }
         if Document::open(&copy).is_err() {
             bad.push(format!("{rel}：副本打不开"));

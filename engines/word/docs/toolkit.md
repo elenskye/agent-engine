@@ -60,7 +60,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 按工具名覆盖：说明、默认值、上限（只能收紧）、确认方式、关掉（engine-core `Overrides`）。结果的格式不改，要别的样子在 App 里转。常见的：
 
-- **读回指纹**：Pith 排版前用 `readback::fingerprint(doc, &cancel)`，值与 `data.fingerprint` 一致。指纹为 `wfp2:` 加 SHA-256，前缀变更时重新计算原样副本的基准。图片显示尺寸、裁切和表格列宽不进指纹（Word 另存会取整），指纹相同时它们仍可能超过容差：要知道这些得调读回，看 `same_content`。工具还返回两份原文件的 SHA-256。覆盖范围见设计稿 §12.17。
+- **读回指纹**：Pith 排版前用 `readback::fingerprint(doc, &cancel)`，值与 `data.fingerprint` 一致。指纹为 `wfp3:` 加 SHA-256。存着的指纹前缀有别于当前前缀时，调用方从留底的原样副本重算基准。图片显示尺寸、裁切和表格列宽不进指纹（Word 另存会取整），指纹相同时它们仍可能超过容差：要知道这些得调读回，看 `same_content`。工具还返回两份原文件的 SHA-256。覆盖范围见设计稿 §12.17。
 - **读回续取**：正文与 `data` 条目一致，每节受 `limit` 和整次约 20000 字限制，首条超长仍列全。正文和 `data.next` 给各未完节的 `{section, offset, files}`，用同一对文件把其中一条原样传给 `after`，续取该节。`files` 绑定两份原文件，变了报 `stale_cursor`，去掉 `after` 从头读；无 `files` 的旧游标仍可用，偏移越界报 `bad_args`。Rust 可用 `readback::run_after` 按条数分页。计数始终是全量，字符范围按站主原稿 Unicode 字符位置，`revision_view` 表示比较采用的修订状态。损坏的错误标输入角色；Strict Open XML 文件直接支持读回。默认开关里 Pomelo 不给 `word_readback`（core 设计稿 §14.2）。
 - **作者名**：`word_edit`、`word_comment`、`word_compare` 的 `author` 默认 `Agent`，App 把默认值覆盖成自己的名字（`Ctx` 里没有调用方的名字）。`word_revise` 的 `only_author` 是「只处理这个人的修订」，不覆盖。
 - 读的量：`word_read` 的 `limit`（默认 200，上限 2000）、`max_chars`（默认 20000，上限 100000）；`word_find` 的 `max_hits`（默认 20，上限 100）、`context`（默认 40，上限 200）；`word_pages` 的 `max_side`（默认 1568，上限 4096）。

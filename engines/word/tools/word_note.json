@@ -226,7 +226,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
-  "note": "纯 Rust。1.2.0 第 12 期。",
+  "note": "纯 Rust。",
   "examples": [
     {
       "args": {

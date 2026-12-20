@@ -131,10 +131,6 @@ const DOTM_MAIN: &str = "application/vnd.ms-word.template.macroEnabledTemplate.m
 /// 交给 Word 的副本去掉域上的 `w:dirty`（打开时更新这个域）：和 `updateFields` 一样会弹框问，卡住导出和更新。
 /// 交回改没改。
 pub(crate) fn without_dirty(pkg: &mut Package) -> Result<bool> {
-    let dirty = regex::Regex::new(
-        r#"(<(?:\w+:)?(?:fldChar|fldSimple)\b[^>]*?)\s+\w+:dirty\s*=\s*(?:"[^"]*"|'[^']*')"#,
-    )
-    .map_err(|e| Error::Internal(e.to_string()))?;
     let parts: Vec<String> = pkg
         .names()
         .into_iter()
@@ -146,13 +142,39 @@ pub(crate) fn without_dirty(pkg: &mut Package) -> Result<bool> {
         // 先按字节找：没有的部件不解码、不动
         if !pkg
             .get(&name)
-            .is_some_and(|b| b.windows(7).any(|w| w == b":dirty=" || w == b":dirty "))
+            .is_some_and(|b| b.windows(6).any(|w| w == b":dirty"))
         {
             continue;
         }
         let xml = pkg.get_str(&name)?;
-        let quiet = dirty.replace_all(&xml, "$1").into_owned();
-        if quiet != xml {
+        let tree = roxmltree::Document::parse(&xml)
+            .map_err(|_| Error::damaged("XML 部件无法解析").in_part(&name))?;
+        let mut edits = Vec::new();
+        let is_word = |ns| {
+            matches!(
+                ns,
+                Some(crate::NS_W | "http://purl.oclc.org/ooxml/wordprocessingml/main")
+            )
+        };
+        for node in tree.descendants().filter(|n| n.is_element()) {
+            let tag = node.tag_name();
+            if !is_word(tag.namespace()) || !matches!(tag.name(), "fldChar" | "fldSimple") {
+                continue;
+            }
+            for attr in node
+                .attributes()
+                .filter(|a| a.name() == "dirty" && is_word(a.namespace()))
+            {
+                let range = attr.range();
+                let start = xml[..range.start].trim_end().len();
+                edits.push(start..range.end);
+            }
+        }
+        if !edits.is_empty() {
+            let mut quiet = xml;
+            for range in edits.into_iter().rev() {
+                quiet.replace_range(range, "");
+            }
             pkg.set(&name, quiet.into_bytes());
             changed = true;
         }
@@ -170,8 +192,11 @@ pub(crate) fn without_remote(pkg: &mut Package) -> Result<bool> {
         .collect();
     let mut changed = false;
     for name in rels {
-        if let Some(xml) = engine_core::office::without_remote(&pkg.get_str(&name)?) {
-            pkg.set(&name, xml.into_bytes());
+        let bytes = pkg.get(&name).ok_or_else(|| Error::Missing(name.clone()))?;
+        if let Some(xml) = engine_core::office::without_remote_bytes(bytes)
+            .map_err(|_| Error::damaged("关系部件编码无效").in_part(&name))?
+        {
+            pkg.set(&name, xml);
             changed = true;
         }
     }

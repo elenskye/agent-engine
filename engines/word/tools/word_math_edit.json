@@ -300,7 +300,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
-  "note": "纯 Rust。1.2.0 第 8 期，第 9 期改成 Word 自己的编号写法。",
+  "note": "纯 Rust。采用 Word 自己的编号写法。",
   "examples": [
     {
       "args": {

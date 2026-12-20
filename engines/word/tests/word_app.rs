@@ -2698,7 +2698,7 @@ fn word_resave_reads_back_the_same() {
             .filter(|p| p.extension().is_some_and(|x| x == "docx"))
             .collect();
         found.sort();
-        for path in found.into_iter().take(6) {
+        for path in found.into_iter().take(12) {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             files.push((name, std::fs::read(&path).unwrap()));
         }

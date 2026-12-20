@@ -204,6 +204,75 @@ pub fn simulate_resave(pkg: &mut Package) -> Result<()> {
             ),
         );
     }
+    let src = splice(&src, patches);
+    let tree = outline::parse(&src)?;
+    let mut patches = Vec::new();
+    // Word 会重写表格条件的缓存、tblLook 的等价写法及底纹的自动前景色。
+    if let Some(pr) = tree.descendants().find(|n| {
+        is(n, "tcPr") && n.first_element_child().is_some() && child(*n, "cnfStyle").is_none()
+    }) {
+        let at = pr.first_element_child().unwrap().range().start;
+        patches.push(Patch {
+            range: (at, at),
+            text: format!(r#"<rbw:cnfStyle xmlns:rbw="{NS_W}" rbw:val="000000000000"/>"#),
+            seq: 1,
+        });
+    }
+    let flags = [
+        ("firstRow", 0x20),
+        ("lastRow", 0x40),
+        ("firstColumn", 0x80),
+        ("lastColumn", 0x100),
+        ("noHBand", 0x200),
+        ("noVBand", 0x400),
+    ];
+    for look in tree.descendants().filter(|n| is(n, "tblLook")) {
+        let bits = crate::dom::wval(look).and_then(|v| u16::from_str_radix(v, 16).ok());
+        // 只改完整的表级声明，部分属性可能承接表格样式的值。
+        if bits.is_none()
+            && flags
+                .iter()
+                .any(|(name, _)| look.attribute((NS_W, *name)).is_none())
+        {
+            continue;
+        }
+        let mut bits = bits.unwrap_or(0);
+        for (name, bit) in flags {
+            if let Some(v) = look.attribute((NS_W, name)) {
+                if matches!(v, "1" | "true" | "on") {
+                    bits |= bit;
+                } else {
+                    bits &= !bit;
+                }
+            }
+        }
+        let text = if look.attribute((NS_W, "firstRow")).is_some() {
+            format!(r#"<rbw:tblLook xmlns:rbw="{NS_W}" rbw:val="{bits:04X}"/>"#)
+        } else {
+            let attrs = flags
+                .iter()
+                .map(|(name, bit)| format!(r#" rbw:{name}="{}""#, u8::from(bits & bit != 0)))
+                .collect::<String>();
+            format!(r#"<rbw:tblLook xmlns:rbw="{NS_W}"{attrs}/>"#)
+        };
+        let range = look.range();
+        patches.push(Patch {
+            range: (range.start, range.end),
+            text,
+            seq: 2,
+        });
+    }
+    for shd in tree
+        .descendants()
+        .filter(|n| is(n, "shd") && n.attribute((NS_W, "color")).is_none())
+    {
+        let at = shd.range().start + 1 + qname(&src, shd).len();
+        patches.push(Patch {
+            range: (at, at),
+            text: format!(r#" xmlns:rbw="{NS_W}" rbw:color="auto""#),
+            seq: 3,
+        });
+    }
     pkg.set(&main, splice(&src, patches).into_bytes());
     const TERMS: &str = "http://purl.org/dc/terms/";
     const WHEN: &str = "2026-12-14T11:00:00Z";

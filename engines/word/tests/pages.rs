@@ -416,3 +416,53 @@ fn quicklook_on_this_mac() {
         std::fs::write(keep.join(&im.attachment), &im.bytes).unwrap();
     }
 }
+
+#[test]
+fn dirty_attributes_preserve_field_instructions() {
+    let mut pkg = samples::build();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let field = r#"<w:fldSimple w:instr=" QUOTE &quot;文字 w:dirty='1'&quot; " w:dirty="true"><w:r><w:t>字</w:t></w:r></w:fldSimple>"#;
+    let alias = r#"<w:fldSimple xmlns:alt="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:other="urn:other" alt:dirty='1' other:dirty='keep' w:instr=" QUOTE 1 "/>"#;
+    let xml = xml.replacen("</w:p>", &format!("{field}{alias}</w:p>"), 1);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let (_, bytes) = pages::prepared(&pkg.write().unwrap()).unwrap();
+    let result = Package::read(&bytes)
+        .unwrap()
+        .get_str("word/document.xml")
+        .unwrap();
+    assert!(result.contains(&field.replace(r#" w:dirty="true""#, "")));
+    assert!(result.contains(&alias.replace(" alt:dirty='1'", "")));
+}
+
+#[test]
+fn utf16_relationships_are_screened_in_original_encoding() {
+    for endian in [None, Some(true), Some(false)] {
+        let mut pkg = samples::build();
+        let xml = r#"<?xml version="1.0" encoding="UTF-16"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="x/image" TargetMode="Extern&#97;l" Target="https://example.org/图.png"/></Relationships>"#;
+        let encode = |s: &str| {
+            let Some(little) = endian else {
+                return s.replace("UTF-16", "UTF-8").into_bytes();
+            };
+            let mut bytes = if little {
+                vec![0xff, 0xfe]
+            } else {
+                vec![0xfe, 0xff]
+            };
+            bytes.extend(s.encode_utf16().flat_map(|u| {
+                if little {
+                    u.to_le_bytes()
+                } else {
+                    u.to_be_bytes()
+                }
+            }));
+            bytes
+        };
+        let name = "word/_rels/header99.xml.rels";
+        pkg.set(name, encode(xml));
+        let (_, bytes) = pages::prepared(&pkg.write().unwrap()).unwrap();
+        assert_eq!(
+            Package::read(&bytes).unwrap().get(name).unwrap(),
+            encode(&xml.replace("https://example.org/图.png", engine_core::office::NOWHERE))
+        );
+    }
+}

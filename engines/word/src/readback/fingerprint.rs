@@ -1,4 +1,4 @@
-//! wfp2：定长边界或 JSON 序列分隔字段。只喂语义值，相邻同格式、同修订状态的字合起来喂。
+//! wfp3：定长边界或 JSON 序列分隔字段。只喂语义值，相邻同格式、同修订状态的字合起来喂。
 //! 脚注尾注喂正文引用的先后序号，不喂 XML id（Word 插入、另存时会重编）。
 //! Word 另存会抖动的连续量（图片显示尺寸和裁切、表格列宽）不喂，读回时带容差比；表格列数、合并格照喂。
 
@@ -53,7 +53,17 @@ pub(super) fn of(doc: &Snapshot, cancel: &Cancel) -> Result<Fingerprint> {
                     .collect::<Vec<_>>(),
             )?;
             if let Some(c) = &p.cell {
-                feed(&mut hash, ("cell", c.columns.len(), &c.span, &c.merge))?;
+                feed(
+                    &mut hash,
+                    (
+                        "cell",
+                        c.columns.len(),
+                        &c.span,
+                        &c.merge,
+                        &c.look.key,
+                        keys(&c.format.values).collect::<Vec<_>>(),
+                    ),
+                )?;
             }
             if !p.breaks.is_empty() {
                 feed(&mut hash, ("breaks", &p.breaks))?;
@@ -92,12 +102,40 @@ pub(super) fn of(doc: &Snapshot, cancel: &Cancel) -> Result<Fingerprint> {
         cancel.check()?;
         feed(&mut hash, ("page", keys(section).collect::<Vec<_>>()))?;
     }
-    for c in &doc.comments {
+    // 落在同一处的几条批注，Word 另存时会换先后：按内容排好再喂，回复指到排好以后的第几条
+    let mut order: Vec<usize> = (0..doc.comments.len()).collect();
+    // 没写时间的批注，Word 另存时补成 1900-01-01
+    let date = |i: usize| {
+        doc.comments[i]
+            .date
+            .as_deref()
+            .filter(|d| !d.is_empty() && !d.starts_with("1900-01-01T00:00:00"))
+    };
+    let sort_key = |i: usize| {
+        let c = &doc.comments[i];
+        serde_json::to_string(&(&c.anchor, date(i), &c.author, &c.text, &c.quote, c.resolved))
+            .unwrap_or_default()
+    };
+    order.sort_by_cached_key(|&i| (sort_key(i), i));
+    let rank: std::collections::HashMap<usize, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(at, &i)| (doc.comments[i].comment, at))
+        .collect();
+    for &i in &order {
         cancel.check()?;
+        let c = &doc.comments[i];
         feed(
             &mut hash,
             (
-                "comment", &c.author, &c.date, &c.quote, &c.text, c.reply_to, c.resolved, &c.anchor,
+                "comment",
+                &c.author,
+                date(i),
+                &c.quote,
+                &c.text,
+                c.reply_to.and_then(|n| rank.get(&n)),
+                c.resolved,
+                &c.anchor,
             ),
         )?;
     }
@@ -106,6 +144,6 @@ pub(super) fn of(doc: &Snapshot, cancel: &Cancel) -> Result<Fingerprint> {
         feed(&mut hash, ("revision", r))?;
     }
     Ok(Fingerprint {
-        value: format!("wfp2:{}", crate::verify::hex(&hash.finalize())),
+        value: format!("wfp3:{}", crate::verify::hex(&hash.finalize())),
     })
 }

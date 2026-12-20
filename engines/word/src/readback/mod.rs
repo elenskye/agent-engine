@@ -486,10 +486,12 @@ pub fn run_after(
                     if *story == Story::Main && a.zone() != 2 && b.zone() != 2 {
                         for c in item.changes.iter().filter(|c| {
                             c.chars.is_none()
-                                && !matches!(c.prop, "table_columns" | "cell_merge" | "cell_span")
+                                && c.prop != "table_columns"
+                                && c.prop != "table_look"
+                                && !c.prop.starts_with("cell_")
                         }) {
                             let candidate = uniform
-                                .entry((&a.style_id, c.prop, c.key.clone()))
+                                .entry((&a.style_id, c.scope_prop, c.key.clone()))
                                 .or_insert_with(|| Uniform {
                                     style: a.style.clone(),
                                     prop: c.prop,
@@ -707,14 +709,27 @@ fn table_changes(
     for pair in pairs {
         cancel.check()?;
         let Some((x, y)) = cells(pair) else { continue };
-        if matched(x, y) && seen_tables.insert(x.table) && x.columns_changed(y) {
-            out.entry(*pair).or_default().push(Change::new(
-                "table_columns",
-                Some(&x.columns_value()),
-                Some(&y.columns_value()),
-            ));
+        if matched(x, y) && seen_tables.insert(x.table) {
+            if x.columns_changed(y) {
+                out.entry(*pair).or_default().push(Change::new(
+                    "table_columns",
+                    Some(&x.columns_value()),
+                    Some(&y.columns_value()),
+                ));
+            }
+            if x.look.key != y.look.key {
+                out.entry(*pair).or_default().push(Change::new(
+                    "table_look",
+                    Some(&x.look),
+                    Some(&y.look),
+                ));
+            }
         }
         if cell_pairs.get(&x.cell) == Some(&y.cell) && seen_cells.insert(x.cell) {
+            let cell = changes(&x.format.values, &y.format.values);
+            if !cell.is_empty() {
+                out.entry(*pair).or_default().extend(cell);
+            }
             for (prop, before, after) in [
                 ("cell_span", x.span_value(), y.span_value()),
                 ("cell_merge", x.merge_value(), y.merge_value()),
@@ -997,11 +1012,28 @@ fn style_changes(
     let mut diffs = HashMap::<&str, Vec<Change>>::new();
     for (o, n) in &map {
         cancel.check()?;
-        diffs.insert(*n, changes(&a[o].values, &b[n].values));
+        let (old, new) = (a[o], b[n]);
+        let mut variants = old
+            .variants
+            .iter()
+            .filter_map(|(variant, values)| {
+                new.variants
+                    .get(variant)
+                    .map(|after| changes(values, after))
+            })
+            .peekable();
+        let mut list = if variants.peek().is_some() {
+            variants.flatten().collect::<Vec<_>>()
+        } else {
+            changes(&old.values, &new.values)
+        };
+        list.sort_by(|a, b| a.scope_prop.cmp(b.scope_prop).then(a.key.cmp(&b.key)));
+        list.dedup_by(|a, b| a.scope_prop == b.scope_prop && a.key == b.key);
+        diffs.insert(*n, list);
     }
-    let same = |x: &Change, y: &Change| x.prop == y.prop && x.key == y.key;
+    let same = |x: &Change, y: &Change| x.scope_prop == y.scope_prop && x.key == y.key;
     // 段、字直接选的样式上看得出的改动，归给链上最上面一个同样改了的样式（子样式跟着父样式变的不重复列）
-    let mut visible = HashSet::<(&str, &'static str)>::new();
+    let mut visible = HashSet::new();
     let direct: HashSet<&str> = direct_new
         .iter()
         .map(String::as_str)
@@ -1029,7 +1061,7 @@ fn style_changes(
                 }
                 at = up;
             }
-            visible.insert((at, c.prop));
+            visible.insert((at, c.scope_prop, c.key.clone()));
         }
     }
     let mut edits = StyleEdits::new();
@@ -1045,7 +1077,7 @@ fn style_changes(
         edits.insert(o.to_string(), (n.to_string(), Vec::new()));
         let mut listed: Vec<Change> = all
             .iter()
-            .filter(|c| visible.contains(&(*n, c.prop)))
+            .filter(|c| visible.contains(&(*n, c.scope_prop, c.key.clone())))
             .cloned()
             .collect();
         let in_use = used_new.contains_key(n) || used_old.contains_key(o);
@@ -1112,7 +1144,7 @@ fn style_changes(
 }
 
 fn attributable(a: &Format, b: &Format, change: &Change, styles: &StyleEdits) -> bool {
-    let prop = change.prop;
+    let prop = change.scope_prop;
     if !equal(a.direct.get(prop), b.direct.get(prop))
         || equal(a.inherited.get(prop), b.inherited.get(prop))
     {
@@ -1145,7 +1177,10 @@ fn attributable(a: &Format, b: &Format, change: &Change, styles: &StyleEdits) ->
         .iter()
         .filter_map(|old| styles.get(old))
         .any(|(new, listed)| {
-            b.chain.contains(new) && listed.iter().any(|c| c.prop == prop && c.key == change.key)
+            b.chain.contains(new)
+                && listed
+                    .iter()
+                    .any(|c| c.scope_prop == prop && c.key == change.key)
         })
 }
 
@@ -1172,7 +1207,12 @@ fn format_changes(
         changes,
     };
     let mut paragraph = compare(&a.format, &b.format);
-    paragraph.extend(tables);
+    paragraph.extend(tables.into_iter().filter(|c| {
+        !a.cell
+            .as_ref()
+            .zip(b.cell.as_ref())
+            .is_some_and(|(x, y)| attributable(&x.format, &y.format, c, styles))
+    }));
     let mut rows = BTreeMap::new();
     if !paragraph.is_empty() {
         rows.insert(
@@ -1208,7 +1248,7 @@ fn format_changes(
             previous = Some((oa, ob));
         }
         for c in &diff {
-            let list = per_prop.entry((b_slot, a_slot, c.prop)).or_default();
+            let list = per_prop.entry((b_slot, a_slot, c.scope_prop)).or_default();
             if let Some(last) = list.last_mut()
                 && last.key == c.key
                 && let Some(range) = &mut last.chars

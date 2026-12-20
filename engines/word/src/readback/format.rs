@@ -12,7 +12,18 @@ use crate::dom::{child, is, wval};
 use crate::verify::{self, Attrs, Styles};
 
 pub(super) const DEFAULTS: &str = "文档默认";
-const PARAGRAPH: &[&str] = &["jc", "spacing", "ind", "pageBreakBefore", "numPr"];
+mod table;
+pub(super) use table::{Grid, Position, TableVariant};
+
+const PARAGRAPH: &[&str] = &[
+    "jc",
+    "spacing",
+    "ind",
+    "pageBreakBefore",
+    "numPr",
+    "shd",
+    "pBdr",
+];
 const RUN: &[&str] = &[
     "sz",
     "b",
@@ -24,6 +35,11 @@ const RUN: &[&str] = &[
     "color",
     "highlight",
     "vertAlign",
+    "spacing",
+    "w",
+    "position",
+    "shd",
+    "bdr",
 ];
 /// 开关属性：同类样式沿 basedOn 就近取值；表格、段落、字符三类样式里和文档默认不同的声明各反转一次
 /// （Word 实测，见 `docs/decisions.md`「读回」）；直接格式按绝对值。
@@ -71,6 +87,9 @@ pub struct Change {
     pub quote: Option<String>,
     #[serde(skip)]
     pub(super) key: [Option<String>; 2],
+    // 字底纹和段底纹同名，样式归因时仍要区分。
+    #[serde(skip)]
+    pub(super) scope_prop: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,8 +106,13 @@ impl Change {
         };
         let raw = |v: Option<&Value>| v.map(|v| v.raw.clone()).unwrap_or_default();
         Self {
-            prop,
+            prop: if prop == "paragraph_shading" {
+                "shading"
+            } else {
+                prop
+            },
             name: name(prop),
+            scope_prop: prop,
             before: shown(before),
             after: shown(after),
             raw: Raw {
@@ -145,6 +169,23 @@ fn name(prop: &str) -> &'static str {
         "vert_align" => "上下标",
         "hidden" => "隐藏",
         "list" => "列表",
+        "char_spacing" => "字间距",
+        "char_scale" => "字符缩放",
+        "char_position" => "字符位置",
+        "shading" => "字符底纹",
+        "paragraph_shading" => "段落底纹",
+        "char_border" => "字符边框",
+        "border_top" => "段落上边框",
+        "border_bottom" => "段落下边框",
+        "border_left" => "段落左边框",
+        "border_right" => "段落右边框",
+        "border_between" => "段落间边框",
+        "cell_shading" => "格子底纹",
+        "cell_border_top" => "格子上边框",
+        "cell_border_bottom" => "格子下边框",
+        "cell_border_left" => "格子左边框",
+        "cell_border_right" => "格子右边框",
+        "table_look" => "表格条件格式",
         "table_columns" => "表格列宽",
         "cell_span" => "横向合并",
         "cell_merge" => "纵向合并",
@@ -180,6 +221,20 @@ fn layer(acc: &mut Layer, properties: Option<Node>, keys: &[&str], style: bool) 
             // 样式里的开关由 settle_toggles 按类叠加。
             continue;
         }
+        if matches!(name, "pBdr" | "tcBorders" | "tblBorders") {
+            for edge in el
+                .children()
+                .filter(|n| n.tag_name().namespace() == Some(NS_W))
+            {
+                let side = match edge.tag_name().name() {
+                    "start" => "left",
+                    "end" => "right",
+                    side => side,
+                };
+                acc.insert(format!("{name}:{side}"), attributes(edge));
+            }
+            continue;
+        }
         let attrs: Attrs = if name == "numPr" {
             ["numId", "ilvl"]
                 .into_iter()
@@ -190,14 +245,11 @@ fn layer(acc: &mut Layer, properties: Option<Node>, keys: &[&str], style: bool) 
                 })
                 .collect()
         } else {
-            el.attributes()
-                .filter(|a| a.namespace() == Some(NS_W))
-                .map(|a| (a.name().to_string(), a.value().to_string()))
-                .collect()
+            attributes(el)
         };
         if name == "numPr" {
             acc.entry(name.to_string()).or_default().extend(attrs);
-        } else if matches!(name, "spacing" | "ind") {
+        } else if name == "ind" || (name == "spacing" && is(&properties, "pPr")) {
             let slot = acc.entry(name.to_string()).or_default();
             // 缩进的字符数和 twips 各管各的：直接格式只写 twips 时，样式里的字符数照样有效
             // （Word 另存会照字符数重算 twips），所以写了 twips 的只清 twips、写了字符数的只清字符数。
@@ -231,19 +283,18 @@ fn layer(acc: &mut Layer, properties: Option<Node>, keys: &[&str], style: bool) 
     verify::layer(acc, Some(properties), &["rFonts"]);
 }
 
-/// 一类样式沿 basedOn 链就近的开关声明（链从最上面的父样式排起）。表格样式连同 wholeTable 的。
-fn declared_toggles(chain: &[Node], table: bool) -> Toggles {
+fn attributes(el: Node) -> Attrs {
+    el.attributes()
+        .filter(|a| a.namespace() == Some(NS_W))
+        .map(|a| (a.name().to_string(), a.value().to_string()))
+        .collect()
+}
+
+/// 一类样式按优先级就近的开关声明。
+fn declared_toggles(chain: &[Node]) -> Toggles {
     let mut out = [None; TOGGLES.len()];
     for &s in chain {
-        let whole = table
-            .then(|| {
-                s.children().find(|n| {
-                    is(n, "tblStylePr") && n.attribute((NS_W, "type")) == Some("wholeTable")
-                })
-            })
-            .flatten()
-            .and_then(|w| child(w, "rPr"));
-        for rpr in [child(s, "rPr"), whole].into_iter().flatten() {
+        if let Some(rpr) = child(s, "rPr") {
             for (slot, name) in out.iter_mut().zip(TOGGLES) {
                 if let Some(el) = child(rpr, name) {
                     *slot = Some(crate::dom::on(el));
@@ -469,7 +520,7 @@ impl Lists {
     }
 }
 
-fn paragraph_values(p: &Layer, lists: &Lists, defaults: bool) -> Values {
+fn paragraph_values(p: &Layer, lists: &Lists, theme: &Theme, defaults: bool) -> Values {
     let mut out = Values::new();
     if defaults || p.contains_key("numPr") {
         out.insert("list", lists.value(p));
@@ -610,6 +661,21 @@ fn paragraph_values(p: &Layer, lists: &Lists, defaults: bool) -> Values {
             ),
         );
     }
+    if defaults || p.contains_key("shd") {
+        out.insert("paragraph_shading", theme.shading(p.get("shd")));
+    }
+    for (side, prop) in [
+        ("top", "border_top"),
+        ("bottom", "border_bottom"),
+        ("left", "border_left"),
+        ("right", "border_right"),
+        ("between", "border_between"),
+    ] {
+        let attrs = p.get(&format!("pBdr:{side}"));
+        if defaults || attrs.is_some() {
+            out.insert(prop, theme.border(attrs));
+        }
+    }
     out
 }
 
@@ -709,18 +775,31 @@ impl Theme {
     }
 
     fn color(&self, p: &Layer, raw: &str) -> Value {
-        let mut original = format!("color={raw}");
+        self.paint(
+            p.get("color"),
+            raw,
+            "color",
+            ["themeColor", "themeTint", "themeShade"],
+        )
+    }
+
+    fn paint(&self, attrs: Option<&Attrs>, raw: &str, name: &str, tags: [&str; 3]) -> Value {
+        let get = |tag| attrs.and_then(|a| a.get(tag)).map(String::as_str);
+        let [theme_tag, tint_tag, shade_tag] = tags;
+        let mut original = format!("{name}={raw}");
         let hex = |s: &str| {
             (s.len() == 6)
                 .then(|| u32::from_str_radix(s, 16).ok())
                 .flatten()
         };
         let mut fallback = None;
-        let rgb = if let Some(name) = attr(p, "color", "themeColor").filter(|s| *s != "none") {
-            let tint = attr(p, "color", "themeTint");
-            let shade = attr(p, "color", "themeShade");
-            original.push_str(&format!(", themeColor={name}"));
-            for (tag, value) in [("themeTint", tint), ("themeShade", shade)] {
+        let rgb = if let Some(name) =
+            get(theme_tag).filter(|s| !matches!(*s, "none" | "auto" | "nil"))
+        {
+            let tint = get(tint_tag);
+            let shade = get(shade_tag);
+            original.push_str(&format!(", {theme_tag}={name}"));
+            for (tag, value) in [(tint_tag, tint), (shade_tag, shade)] {
                 if let Some(value) = value {
                     original.push_str(&format!(", {tag}={value}"));
                 }
@@ -781,12 +860,97 @@ impl Theme {
             value.key = format!(
                 "{}:{name}:{:?}:{:?}",
                 value.key,
-                attr(p, "color", "themeTint"),
-                attr(p, "color", "themeShade")
+                get(tint_tag),
+                get(shade_tag)
             );
             value.shown = format!("{}（主题 {name}）", value.shown);
         }
         value
+    }
+
+    fn shading(&self, attrs: Option<&Attrs>) -> Value {
+        let get = |tag| attrs.and_then(|a| a.get(tag)).map(String::as_str);
+        let none = |s: &str| matches!(s, "auto" | "none" | "nil" | "");
+        let fill = get("fill").filter(|s| !none(s)).unwrap_or("auto");
+        let fill = self.paint(
+            attrs,
+            fill,
+            "fill",
+            ["themeFill", "themeFillTint", "themeFillShade"],
+        );
+        let pattern = get("val").unwrap_or("clear");
+        if matches!(pattern, "nil" | "none" | "clear" | "auto") {
+            if fill.key == "auto" {
+                return Value::new("none", "无", "fill=auto");
+            }
+            return fill;
+        }
+        let color = get("color").filter(|s| !none(s)).unwrap_or("auto");
+        let color = self.paint(
+            attrs,
+            color,
+            "color",
+            ["themeColor", "themeTint", "themeShade"],
+        );
+        Value::new(
+            serde_json::json!([fill.key, pattern, color.key]).to_string(),
+            format!("{}，图案 {pattern}，前景色 {}", fill.shown, color.shown),
+            format!("{}, val={pattern}, {}", fill.raw, color.raw),
+        )
+    }
+
+    fn border(&self, attrs: Option<&Attrs>) -> Value {
+        let get = |tag| attrs.and_then(|a| a.get(tag)).map(String::as_str);
+        let line = get("val").unwrap_or("none");
+        if matches!(line, "none" | "nil") {
+            return Value::new("none", "无", "val=none");
+        }
+        let sz = get("sz").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        let space = get("space")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let color = get("color")
+            .filter(|s| !matches!(*s, "none" | "nil" | ""))
+            .unwrap_or("auto");
+        let color = self.paint(
+            attrs,
+            color,
+            "color",
+            ["themeColor", "themeTint", "themeShade"],
+        );
+        let shadow = get("shadow").is_some_and(is_on);
+        let frame = get("frame").is_some_and(is_on);
+        let line_name = match line {
+            "single" => "单线",
+            "double" => "双线",
+            "dotted" => "点线",
+            "dashed" => "虚线",
+            "thick" => "粗线",
+            "wave" => "波浪线",
+            _ => line,
+        };
+        let mut shown = format!(
+            "{line_name}，{} 磅，{}",
+            number(sz as f64 / 8.0),
+            color.shown
+        );
+        if space != 0 {
+            shown.push_str(&format!("，距正文 {space} 磅"));
+        }
+        if shadow {
+            shown.push_str("，阴影");
+        }
+        if frame {
+            shown.push_str("，框线");
+        }
+        Value::new(
+            serde_json::json!([line, sz, color.key, space, shadow, frame]).to_string(),
+            shown,
+            format!(
+                "val={line}, sz={sz}, {}, space={space}, shadow={shadow}, frame={frame}",
+                color.raw
+            ),
+        )
     }
 
     fn font(&self, p: &Layer, slots: &[&str]) -> Option<Value> {
@@ -903,6 +1067,31 @@ fn run_values(p: &Layer, theme: &Theme, defaults: bool) -> Values {
             out.insert(prop, v);
         }
     }
+    for (prop, el, default, divisor, unit) in [
+        ("char_spacing", "spacing", 0, 20.0, " 磅"),
+        ("char_scale", "w", 100, 1.0, "%"),
+        ("char_position", "position", 0, 2.0, " 磅"),
+    ] {
+        if defaults || p.contains_key(el) {
+            let n = attr(p, el, "val")
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(default);
+            out.insert(
+                prop,
+                Value::new(
+                    n.to_string(),
+                    format!("{}{unit}", number(n as f64 / divisor)),
+                    format!("{el}={n}"),
+                ),
+            );
+        }
+    }
+    if defaults || p.contains_key("shd") {
+        out.insert("shading", theme.shading(p.get("shd")));
+    }
+    if defaults || p.contains_key("bdr") {
+        out.insert("char_border", theme.border(p.get("bdr")));
+    }
     out
 }
 
@@ -916,6 +1105,7 @@ pub(super) struct Format {
     /// 所在段的段落样式 id：段落样式换了的不归给样式定义的改动
     pub para_style: String,
     pub table_style: Option<String>,
+    pub table_variant: Option<TableVariant>,
 }
 
 pub(super) struct Cascade<'a> {
@@ -931,6 +1121,7 @@ pub(super) struct Paragraph<'a> {
     pub format: Format,
     /// 有效的编号实例和级别（`numId`、`ilvl`），没有编号是 `None`
     pub list: Option<(String, String)>,
+    pub cell: Option<(Value, Format)>,
     run_base: Layer,
     /// 表格样式、段落样式两类的开关声明，字符样式那类在 `characters` 里加
     toggles: [Toggles; 2],
@@ -989,7 +1180,7 @@ impl<'a> Cascade<'a> {
         chain
     }
 
-    pub(super) fn paragraph(&self, p: Node<'a, 'a>) -> Paragraph<'a> {
+    pub(super) fn paragraph(&self, p: Node<'a, 'a>, position: Option<Position>) -> Paragraph<'a> {
         let ppr = child(p, "pPr");
         let id = ppr.and_then(|p| child(p, "pStyle")).and_then(wval);
         let style_id = id.or(self.default_para).unwrap_or("");
@@ -1000,39 +1191,38 @@ impl<'a> Cascade<'a> {
             layer(&mut properties, styles.defaults_ppr, PARAGRAPH, false);
             layer(&mut run_base, styles.defaults_rpr, RUN, false);
         }
-        let table = p.ancestors().find(|n| is(n, "tbl")).and_then(|t| {
+        let cell = p.ancestors().find(|n| is(n, "tc"));
+        let table_node = cell.and_then(|c| c.ancestors().find(|n| is(n, "tbl")));
+        let table = table_node.and_then(|t| {
             child(t, "tblPr")
                 .and_then(|pr| child(pr, "tblStyle"))
                 .and_then(wval)
                 .or(self.default_table)
         });
         let table_chain = self.chain(table);
-        for &s in &table_chain {
+        let table_format = table_node
+            .zip(cell)
+            .zip(position)
+            .map(|((t, c), pos)| table::Table::new(self, t, c, pos, table, &table_chain));
+        let table_layers = table_format
+            .as_ref()
+            .map_or(&[][..], |t| t.layers.as_slice());
+        for &s in table_layers {
             layer(&mut properties, child(s, "pPr"), PARAGRAPH, false);
             layer(&mut run_base, child(s, "rPr"), RUN, true);
-            if let Some(whole) = s
-                .children()
-                .find(|n| is(n, "tblStylePr") && n.attribute((NS_W, "type")) == Some("wholeTable"))
-            {
-                layer(&mut properties, child(whole, "pPr"), PARAGRAPH, false);
-                layer(&mut run_base, child(whole, "rPr"), RUN, true);
-            }
         }
         for &s in &chain {
             layer(&mut properties, child(s, "pPr"), PARAGRAPH, false);
             layer(&mut run_base, child(s, "rPr"), RUN, true);
         }
-        let toggles = [
-            declared_toggles(&table_chain, true),
-            declared_toggles(&chain, false),
-        ];
-        let mut inherited = paragraph_values(&properties, &self.lists, true);
+        let toggles = [declared_toggles(table_layers), declared_toggles(&chain)];
+        let mut inherited = paragraph_values(&properties, &self.lists, &self.theme, true);
         let style = chain.last().map_or(style_id, |n| style_name(*n));
         // 比的是归一后的名字：Word 另存会把「普通」改成「Normal」、把 a1 这类 id 换成内置的
         inherited.insert("style", Value::new(style_key(style), style, style_id));
         let mut direct_layer = Layer::new();
         layer(&mut direct_layer, ppr, PARAGRAPH, false);
-        let mut direct = paragraph_values(&direct_layer, &self.lists, false);
+        let mut direct = paragraph_values(&direct_layer, &self.lists, &self.theme, false);
         if let Some(id) = id {
             direct.insert("style", Value::literal(id));
         }
@@ -1043,7 +1233,7 @@ impl<'a> Cascade<'a> {
                 let level = attr(&properties, "numPr", "ilvl").unwrap_or("0");
                 (n.to_string(), level.to_string())
             });
-        let mut values = paragraph_values(&properties, &self.lists, true);
+        let mut values = paragraph_values(&properties, &self.lists, &self.theme, true);
         values.insert("style", inherited["style"].clone());
         let para_chain: Vec<_> = table_chain
             .iter()
@@ -1062,8 +1252,10 @@ impl<'a> Cascade<'a> {
                 selected_style: Some(style_id.into()),
                 para_style: style_id.into(),
                 table_style: table.map(str::to_string),
+                table_variant: table_format.as_ref().map(|t| t.variant),
             },
             list,
+            cell: table_format.map(|t| (t.look, t.format)),
             run_base,
             toggles,
             para_chain,
@@ -1094,7 +1286,7 @@ impl<'a> Cascade<'a> {
         let [table, paragraph] = para.toggles;
         settle_toggles(
             &mut properties,
-            &[table, paragraph, declared_toggles(&characters, false)],
+            &[table, paragraph, declared_toggles(&characters)],
         );
         let inherited = run_values(&properties, &self.theme, true);
         let mut direct = Layer::new();
@@ -1108,11 +1300,16 @@ impl<'a> Cascade<'a> {
             selected_style: rstyle.map(str::to_string),
             para_style: para.style_id.clone(),
             table_style: para.format.table_style.clone(),
+            table_variant: para.format.table_variant,
         })
     }
 
     /// 每个样式的有效值（沿 basedOn 链叠在文档默认上，开关按样式类型叠加），另留样式自己写的几项。
-    pub(super) fn definitions(&self, cancel: &Cancel) -> crate::Result<Vec<Definition>> {
+    pub(super) fn definitions(
+        &self,
+        used: &BTreeMap<String, BTreeSet<TableVariant>>,
+        cancel: &Cancel,
+    ) -> crate::Result<Vec<Definition>> {
         let mut out = Vec::new();
         let mut defaults = Values::new();
         let mut declared_defaults = Values::new();
@@ -1125,20 +1322,25 @@ impl<'a> Cascade<'a> {
                     .unwrap_or("paragraph")
                     .to_string();
                 let chain = self.chain(Some(id));
-                let mut run = Layer::new();
-                layer(&mut run, styles.defaults_rpr, RUN, false);
-                for &c in &chain {
-                    layer(&mut run, child(c, "rPr"), RUN, true);
+                let base = if kind == "table" {
+                    table::style_layers(&chain, TableVariant::default())
+                } else {
+                    chain.clone()
+                };
+                let mut values = self.definition_values(styles, &base, &kind);
+                if kind == "table" {
+                    values.insert("table_look", table::Look::from_style(&base).value());
                 }
-                settle_toggles(&mut run, &[declared_toggles(&chain, kind == "table")]);
-                let mut values = run_values(&run, &self.theme, true);
-                if kind != "character" {
-                    let mut para = Layer::new();
-                    layer(&mut para, styles.defaults_ppr, PARAGRAPH, false);
-                    for &c in &chain {
-                        layer(&mut para, child(c, "pPr"), PARAGRAPH, false);
+                let mut variants = BTreeMap::new();
+                if kind == "table" {
+                    for &variant in used.get(id).into_iter().flatten() {
+                        cancel.check()?;
+                        let layers = table::style_layers(&chain, variant);
+                        let mut values = self.definition_values(styles, &layers, &kind);
+                        values.extend(table::style_cell_values(&self.theme, variant, &layers));
+                        values.insert("table_look", table::Look::from_style(&base).value());
+                        variants.insert(variant, values);
                     }
-                    values.extend(paragraph_values(&para, &self.lists, true));
                 }
                 let parent = child(s, "basedOn")
                     .and_then(wval)
@@ -1149,6 +1351,7 @@ impl<'a> Cascade<'a> {
                     kind,
                     based_on: parent.map(str::to_string),
                     values,
+                    variants,
                     declared: self.declared(child(s, "pPr"), child(s, "rPr")),
                 });
             }
@@ -1156,11 +1359,16 @@ impl<'a> Cascade<'a> {
             let mut run = Layer::new();
             layer(&mut para, styles.defaults_ppr, PARAGRAPH, false);
             layer(&mut run, styles.defaults_rpr, RUN, false);
-            defaults = paragraph_values(&para, &self.lists, true);
+            defaults = paragraph_values(&para, &self.lists, &self.theme, true);
             defaults.extend(run_values(&run, &self.theme, true));
             declared_defaults = self.declared(styles.defaults_ppr, styles.defaults_rpr);
         } else {
-            defaults.extend(paragraph_values(&Layer::new(), &self.lists, true));
+            defaults.extend(paragraph_values(
+                &Layer::new(),
+                &self.lists,
+                &self.theme,
+                true,
+            ));
             defaults.extend(run_values(&Layer::new(), &self.theme, true));
         }
         out.push(Definition {
@@ -1169,9 +1377,29 @@ impl<'a> Cascade<'a> {
             kind: DEFAULTS.into(),
             based_on: None,
             values: defaults,
+            variants: BTreeMap::new(),
             declared: declared_defaults,
         });
         Ok(out)
+    }
+
+    fn definition_values(&self, styles: &Styles, layers: &[Node], kind: &str) -> Values {
+        let mut run = Layer::new();
+        layer(&mut run, styles.defaults_rpr, RUN, false);
+        for &s in layers {
+            layer(&mut run, child(s, "rPr"), RUN, true);
+        }
+        settle_toggles(&mut run, &[declared_toggles(layers)]);
+        let mut values = run_values(&run, &self.theme, true);
+        if kind != "character" {
+            let mut para = Layer::new();
+            layer(&mut para, styles.defaults_ppr, PARAGRAPH, false);
+            for &s in layers {
+                layer(&mut para, child(s, "pPr"), PARAGRAPH, false);
+            }
+            values.extend(paragraph_values(&para, &self.lists, &self.theme, true));
+        }
+        values
     }
 
     fn declared(&self, ppr: Option<Node>, rpr: Option<Node>) -> Values {
@@ -1179,7 +1407,7 @@ impl<'a> Cascade<'a> {
         let mut r = Layer::new();
         layer(&mut p, ppr, PARAGRAPH, false);
         layer(&mut r, rpr, RUN, false);
-        let mut values = paragraph_values(&p, &self.lists, false);
+        let mut values = paragraph_values(&p, &self.lists, &self.theme, false);
         values.extend(run_values(&r, &self.theme, false));
         values
     }
@@ -1194,6 +1422,7 @@ pub(super) struct Definition {
     pub based_on: Option<String>,
     /// 有效值
     pub values: Values,
+    pub variants: BTreeMap<TableVariant, Values>,
     /// 样式里自己写的几项（加了、删了的样式列这些）
     pub declared: Values,
 }

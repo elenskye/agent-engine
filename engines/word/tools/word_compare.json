@@ -128,7 +128,7 @@
     "network": false,
     "writes": "new_bytes"
   },
-  "note": "纯 Rust。1.2.0 第 10 期。",
+  "note": "纯 Rust。",
   "examples": [
     {
       "args": {
