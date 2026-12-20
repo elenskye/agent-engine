@@ -426,6 +426,112 @@ fn the_spend_rule_decides_and_confirm_can_only_be_stricter() {
 }
 
 #[test]
+fn a_call_holds_its_quote_and_asks_when_others_took_the_room() {
+    use engine_core::spend::{Entry, Ledger};
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::At(dir.path().into());
+    let counts = Counts::default();
+    let toolkit = meter(Confirm::Never, &counts).with_ledger(ledger.clone());
+    let book = ledger.book("demo", "demo");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    book.record(&Entry {
+        at: now,
+        app: "Pomelo".into(),
+        service: "demo".into(),
+        unit: "项".into(),
+        units: 1700.0,
+        usd: 17.0,
+        estimated: false,
+    })
+    .unwrap();
+    let refuse = Host::default();
+    let (cancel, prices) = (Cancel::new(), Prices::default());
+    macro_rules! ctx {
+        ($host:expr) => {
+            Ctx {
+                cancel: &cancel,
+                keys: $host,
+                files: $host,
+                approve: $host,
+                prices: &prices,
+                progress: &|_| {},
+            }
+        };
+    }
+
+    // 准备时还有余量（17 + 0.3），不用问
+    let prepared = toolkit
+        .prepare("demo_meter", &json!({"units": 30}), &ctx!(&refuse))
+        .unwrap();
+    assert!(!prepared.needs_confirm());
+    // 这时别的进程开始花同一个服务的钱，占掉 2.9
+    let other = book.hold(2.9, true).unwrap();
+    let error = toolkit
+        .run(prepared.clone().approve(), &ctx!(&refuse))
+        .unwrap_err();
+    assert_eq!(error.kind, "denied");
+    assert!(error.hint.contains("先问用户"), "{}", error.hint);
+    assert_eq!(counts.runs.get(), 0, "没问过就一个请求都不发");
+    assert_eq!(book.held(std::time::SystemTime::now()), 2.9, "没占上");
+    // 重新准备：这回看得到别人占着的，要确认
+    let again = toolkit
+        .prepare("demo_meter", &json!({"units": 30}), &ctx!(&refuse))
+        .unwrap();
+    assert!(again.needs_confirm());
+
+    // 一次调完的入口：这时才发现要问，就问；不同意不跑，同意了才跑
+    let before = refuse.asked.borrow().len();
+    assert_eq!(
+        toolkit
+            .run(prepared.clone().approve(), &ctx!(&refuse))
+            .unwrap_err()
+            .kind,
+        "denied"
+    );
+    assert_eq!(
+        refuse.asked.borrow().len(),
+        before,
+        "两步的入口不替调用方问"
+    );
+    drop(other);
+    let other = book.hold(2.9, true).unwrap();
+    // 别人占着时 `call` 在准备阶段就看得到；占用出现在准备和执行之间的那一种由上面两步的入口测
+    assert_eq!(
+        toolkit
+            .call("demo_meter", &json!({"units": 30}), &ctx!(&refuse))
+            .unwrap_err()
+            .kind,
+        "denied"
+    );
+    assert_eq!(refuse.asked.borrow().len(), before + 1);
+    assert_eq!(counts.runs.get(), 0);
+    let accept = Host {
+        accept: true,
+        ..Host::default()
+    };
+    toolkit
+        .call("demo_meter", &json!({"units": 30}), &ctx!(&accept))
+        .unwrap();
+    assert_eq!(counts.runs.get(), 1);
+    assert_eq!(accept.asked.borrow().len(), 1);
+    drop(other);
+    // 调用结束，自己占的那一笔已经划掉
+    assert_eq!(book.held(std::time::SystemTime::now()), 0.0);
+
+    // 用户已经点过头的（要确认、已同意）：别人占着也照跑
+    let _other = book.hold(2.9, true).unwrap();
+    let asked = toolkit
+        .prepare("demo_meter", &json!({"units": 30}), &ctx!(&refuse))
+        .unwrap();
+    assert!(asked.needs_confirm());
+    toolkit.run(asked.approve(), &ctx!(&refuse)).unwrap();
+    assert_eq!(counts.runs.get(), 2);
+}
+
+#[test]
 fn routed_quotes_use_the_selected_rate_and_ledger() {
     use engine_core::{call::Units, spend::Ledger, tool::Rate};
     let mut spec: ToolSpec =

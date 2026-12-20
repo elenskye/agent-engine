@@ -4,7 +4,7 @@ use crate::{
     cancel::{Cancel, Cancelled},
     overrides::{self, Overrides},
     schema,
-    spend::{Ledger, Why},
+    spend::{Hold, Ledger, Why},
     tool::{Confirm, Cost, Detail, Expect, SpecError, ToolSpec, check_all},
 };
 use serde::{Deserialize, Serialize};
@@ -137,14 +137,29 @@ impl<S> Toolkit<S> {
 
     /// 一次调完：准备 → 要确认就问 `ctx.approve` → 执行。
     pub fn call(&self, name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
-        let prepared = self.prepare(name, args, ctx)?;
-        if prepared.confirm {
+        let mut prepared = self.prepare(name, args, ctx)?;
+        let ask = |prepared: &Prepared| {
             let spec = self.spec(&prepared.tool)?;
-            if !ctx.approve.ask(spec, prepared.quote.as_ref()) {
-                return Err(ToolError::common("denied"));
+            if ctx.approve.ask(spec, prepared.quote.as_ref()) {
+                Ok(())
+            } else {
+                Err(ToolError::common("denied"))
             }
+        };
+        if prepared.confirm {
+            ask(&prepared)?;
         }
-        self.run(prepared.approve(), ctx)
+        prepared.approved = true;
+        let hold = match self.hold(&prepared) {
+            Ok(hold) => hold,
+            // 准备以后别的调用占掉了额度：这时才要问
+            Err(_) => {
+                ask(&prepared)?;
+                prepared.confirm = true;
+                self.hold(&prepared).ok().flatten()
+            }
+        };
+        self.run_held(prepared, ctx, hold)
     }
 
     /// 第一步：校验参数、补默认值、本地报价，判断要不要用户确认。不执行工具。
@@ -239,7 +254,44 @@ impl<S> Toolkit<S> {
 
     /// 第二步：执行准备好的调用。要确认的（`needs_confirm`）得先 `approve()`（用户同意了），否则报 `denied`、
     /// 什么都不做：不同意就一个请求都不发，由引擎保证。`call` 问过 `ctx.approve` 会自己 `approve`。
+    ///
+    /// 花钱的先预占（`spend`）：准备以后别的调用可能已经在花同一个服务的钱，没问过用户的这时才发现要问，
+    /// 也报 `denied`、不执行，调用方重新 `prepare`（这回会要确认）、问过再来。
     pub fn run(&self, prepared: Prepared, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
+        let hold = self.hold(&prepared).map_err(|why| {
+            ToolError::new(
+                "denied",
+                "这一次要先问用户。",
+                format!("{why}请先问用户，同意了再调一次。"),
+                false,
+            )
+        })?;
+        self.run_held(prepared, ctx, hold)
+    }
+
+    /// 预占这一次的报价，占到调用结束。问过用户的（`confirm`）只占；没问过的连别人正占着的再判一次。
+    fn hold(&self, prepared: &Prepared) -> Result<Option<Hold>, Why> {
+        match &prepared.quote {
+            Some(quote) if quote.usd > 0.0 && (!prepared.confirm || prepared.approved) => {
+                let engine = prepared
+                    .tool
+                    .split_once('_')
+                    .map_or("", |(engine, _)| engine);
+                self.ledger
+                    .book(engine, &quote.service)
+                    .hold(quote.usd, prepared.confirm)
+                    .map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn run_held(
+        &self,
+        prepared: Prepared,
+        ctx: &Ctx<'_>,
+        _hold: Option<Hold>,
+    ) -> Result<Output, ToolError> {
         if prepared.confirm && !prepared.approved {
             return Err(ToolError::common("denied"));
         }
