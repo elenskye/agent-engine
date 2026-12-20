@@ -9,7 +9,7 @@ use crate::{Cancel, Result};
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlotMeta {
     pub kind: String,
-    /// 在次坐标轴那组（两个 `axId` 和第一个绘图元素的不是同一对）。
+    /// 在次坐标轴那组。
     pub secondary: bool,
     /// `c:grouping`（堆积、百分比堆积……）。
     pub grouping: Option<String>,
@@ -195,16 +195,87 @@ pub(crate) fn ordered<'a>(plots: &[&'a El]) -> Vec<(usize, &'a El)> {
     all.into_iter().map(|(_, _, i, s)| (i, s)).collect()
 }
 
-/// 每个绘图元素在不在次坐标轴：和第一个有坐标轴的绘图元素的两个 `axId` 不是同一对的算次。
-pub(crate) fn metas(plots: &[&El]) -> Vec<PlotMeta> {
-    let first = plots.iter().find_map(|p| ax_of(p));
+/// 主轴按轴声明判断：次轴通常在上/右侧、交于最大值，或隐藏分类轴。
+pub(crate) fn metas(chart: &El, plots: &[&El]) -> Vec<PlotMeta> {
+    let axes: Vec<_> = chart
+        .child("plotArea")
+        .into_iter()
+        .flat_map(|area| &area.children)
+        .filter(|a| a.local().ends_with("Ax"))
+        .collect();
+    let axis = |id| {
+        axes.iter().copied().find(|a| {
+            a.child("axId")
+                .and_then(|n| n.attr("val"))
+                .and_then(axis_id)
+                == Some(id)
+        })
+    };
+    let pair = |plot: &&El| {
+        let (a, b) = ax_of(plot)?;
+        let swap = match (axis(a), axis(b)) {
+            (Some(x), Some(y)) => {
+                x.local() == "valAx"
+                    && (matches!(y.local(), "catAx" | "dateAx")
+                        || (plot_kind(plot) == Some("scatter")
+                            && matches!(
+                                x.child("axPos").and_then(|n| n.attr("val")),
+                                Some("l" | "r")
+                            )
+                            && matches!(
+                                y.child("axPos").and_then(|n| n.attr("val")),
+                                Some("b" | "t")
+                            )))
+            }
+            _ => false,
+        };
+        Some(if swap { (b, a) } else { (a, b) })
+    };
+    let primary = plots.iter().filter_map(pair).min_by_key(|&(a, b)| {
+        let members: Vec<_> = axes
+            .iter()
+            .enumerate()
+            .filter(|(_, axis)| {
+                axis.child("axId")
+                    .and_then(|id| id.attr("val"))
+                    .and_then(axis_id)
+                    .is_some_and(|id| id == a || id == b)
+            })
+            .collect();
+        let crosses = members
+            .iter()
+            .filter(|(_, a)| a.child("crosses").and_then(|n| n.attr("val")) == Some("max"))
+            .count();
+        let upper = members
+            .iter()
+            .filter(|(_, a)| {
+                matches!(
+                    a.child("axPos").and_then(|n| n.attr("val")),
+                    Some("t" | "r")
+                )
+            })
+            .count();
+        let deleted = members
+            .iter()
+            .filter(|(_, axis)| {
+                axis.child("delete")
+                    .is_some_and(|d| !matches!(d.attr("val"), Some("0" | "false")))
+            })
+            .count();
+        (
+            crosses,
+            upper,
+            deleted,
+            members.first().map_or(usize::MAX, |(i, _)| *i),
+        )
+    });
     plots
         .iter()
         .map(|p| {
-            let ax = ax_of(p);
+            let ax = pair(p);
             PlotMeta {
                 kind: plot_kind(p).unwrap_or("other").to_string(),
-                secondary: ax.is_some() && ax != first,
+                secondary: ax.is_some() && ax != primary,
                 grouping: p
                     .child("grouping")
                     .and_then(|g| g.attr("val"))
@@ -285,7 +356,7 @@ pub(crate) fn chart_doc(xml: &str, ex: bool) -> Result<ChartDoc> {
     }
     let chart = root.child("chart").ok_or_else(damaged)?;
     let plots = plots(chart);
-    let metas = metas(&plots);
+    let metas = metas(chart, &plots);
     let kinds: Vec<String> = metas.iter().map(|m| m.kind.clone()).collect();
     let kind = match kinds.as_slice() {
         [one] => one.clone(),

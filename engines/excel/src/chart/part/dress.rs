@@ -73,7 +73,7 @@ pub(super) fn plots(xml: &str, wanted: &dyn Fn(&model::PlotMeta) -> bool) -> Pla
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let all = model::plots(chart);
     let mut p = Patches::default();
-    for (el, m) in all.iter().zip(model::metas(&all)) {
+    for (el, m) in all.iter().zip(model::metas(chart, &all)) {
         if !matches!(m.kind.as_str(), "column" | "bar") || !wanted(&m) {
             continue;
         }
@@ -161,7 +161,7 @@ fn series(xml: &str) -> Plain<String> {
     let a = Ap { ap: &ap, declare };
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let all = model::plots(chart);
-    let metas = model::metas(&all);
+    let metas = model::metas(chart, &all);
     let mut p = Patches::default();
     for (k, (plot, ser)) in model::ordered(&all).into_iter().enumerate() {
         let kind = metas[plot].kind.as_str();

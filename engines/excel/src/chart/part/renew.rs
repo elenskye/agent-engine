@@ -63,6 +63,7 @@ pub fn set_data(
     cancel: Option<&Cancel>,
 ) -> Done<Part> {
     crate::cancel::check(cancel)?;
+    data.check_size(xml.len(), cancel)?;
     let (plain, doc) = editable(xml)?;
     let plain = rework::stable_prefixes(&plain).ok_or_else(|| bad(LABEL))?;
     let root = parse(&plain).ok_or_else(|| bad(LABEL))?;
@@ -73,7 +74,6 @@ pub fn set_data(
         return Err(format!("{why}，不能只换数据：{REPLACE}").into());
     }
     data.fits(&doc.kind)?;
-
     let mut notes: Vec<String> = vec![];
     let names: Vec<String> = doc
         .series
@@ -94,7 +94,77 @@ pub fn set_data(
         0.0
     };
     let first = cats.first().ok_or_else(|| bad(LABEL))?;
-    let numbers = cat_numbers(&doc.kind, first, data, shift, workbook.is_some());
+    let numbers = cat_numbers(&doc.kind, first, data, shift);
+
+    let moves: Vec<_> = cats
+        .iter()
+        .map(|old| {
+            crate::cancel::check(cancel)?;
+            Ok(
+                if let Some((nums, _)) = &numbers
+                    && old.numeric
+                {
+                    let key = |n: Option<f64>| {
+                        n.map_or(String::new(), |n| {
+                            if n == 0.0 { "0".into() } else { n.to_string() }
+                        })
+                    };
+                    follow(
+                        &old.points
+                            .iter()
+                            .map(|p| key(p.as_deref().and_then(|t| number(t.trim()))))
+                            .collect::<Vec<_>>(),
+                        &nums.iter().map(|&n| key(n)).collect::<Vec<_>>(),
+                    )
+                } else {
+                    let original: Vec<String> = old
+                        .points
+                        .iter()
+                        .map(|p| {
+                            p.as_deref()
+                                .map_or(String::new(), |t| category(t, old, shift))
+                        })
+                        .collect();
+                    follow(&original, &data.cats)
+                },
+            )
+        })
+        .collect::<crate::Result<_>>()?;
+    let ambiguous = plots.iter().enumerate().any(|(p, plot)| {
+        if plot.path(&["dLbls", "dLbl"]).is_none() {
+            return false;
+        }
+        let mut inherited = olds
+            .iter()
+            .enumerate()
+            .filter(|(_, (i, s))| *i == p && s.child("dLbls").is_none())
+            .map(|(i, _)| &moves[i]);
+        inherited
+            .next()
+            .is_some_and(|first| inherited.any(|m| m != first))
+    });
+    let plain = if ambiguous {
+        let label_bytes: usize = plots
+            .iter()
+            .filter_map(|p| {
+                let labels = p.child("dLbls")?;
+                labels.child("dLbl")?;
+                Some(
+                    (labels.end - labels.start)
+                        * p.kids("ser").filter(|s| s.child("dLbls").is_none()).count(),
+                )
+            })
+            .sum();
+        data.check_size(plain.len() + label_bytes, cancel)?;
+        notes.push("有绘图元素的系列原来的分类不同，逐点标签分别搬到系列里".into());
+        labels::sunk(&plain, true)?
+    } else {
+        plain
+    };
+    let root = parse(&plain).ok_or_else(|| bad(LABEL))?;
+    let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
+    let plots = model::plots(chart);
+    let olds = model::ordered(&plots);
 
     // 放在工作簿的哪一块。
     let place = match workbook {
@@ -126,7 +196,24 @@ pub fn set_data(
         .copied()
         .or(Some(0))
         .and_then(format_of);
-    let mut series = data.series_at(&grid, numbers.clone());
+    let mut extra = 0usize;
+    for from in &pairs.from {
+        let val_format = from.map_or(common.clone(), format_of);
+        extra += 5
+            * (val_format.as_ref().map_or(0, String::len)
+                + numbers
+                    .as_ref()
+                    .and_then(|n| n.1.as_ref())
+                    .map_or(0, String::len)
+                + grid.sheet.len() * 3);
+        extra += root.prefix().len() * (8 * data.points() + 64);
+        crate::cancel::check(cancel)?;
+        if extra > super::MAX_CHART_XML {
+            return Err(crate::Error::too_large(super::MAX_CHART_XML as u64).into());
+        }
+    }
+    data.check_size(plain.len() + extra, cancel)?;
+    let mut series = data.series_at(&grid, numbers.clone(), cancel)?;
     for (s, from) in series.iter_mut().zip(&pairs.from) {
         s.format = from.map_or(common.clone(), format_of);
     }
@@ -166,33 +253,11 @@ pub fn set_data(
     let mut gone: Vec<u32> = vec![];
     let mut sers: Vec<String> = vec![];
     for (k, (from, s)) in pairs.from.iter().zip(&series).enumerate() {
+        crate::cancel::check(cancel)?;
         let kind = targets[k].0.as_str();
         let x = match from {
             Some(o) => {
-                let old = &cats[*o];
-                let moved = if let Some((nums, _)) = &numbers
-                    && old.numeric
-                {
-                    let key = |n: Option<f64>| {
-                        n.map_or(String::new(), |n| {
-                            if n == 0.0 { "0".into() } else { n.to_string() }
-                        })
-                    };
-                    follow(
-                        &old.points
-                            .iter()
-                            .map(|p| key(p.as_deref().and_then(|t| number(t.trim()))))
-                            .collect::<Vec<_>>(),
-                        &nums.iter().map(|&n| key(n)).collect::<Vec<_>>(),
-                    )
-                } else {
-                    let original: Vec<String> = old
-                        .points
-                        .iter()
-                        .map(|p| p.clone().unwrap_or_default())
-                        .collect();
-                    follow(&original, &data.cats)
-                };
+                let moved = &moves[*o];
                 let to = |i: u32| moved.get(i as usize).copied().flatten();
                 let (x, _) = build::merged_ser(&cp, olds[*o].1, &plain, kind, Some(s), kind, false);
                 let (x, lost) = labels::moved_points(&x, olds[*o].1, &to)?;
@@ -230,6 +295,28 @@ pub fn set_data(
         };
         sers.push(with_val(&x, &root, "order", k as u32)?);
     }
+    let mut plot_patches = Patches::default();
+    if !ambiguous {
+        for (p, plot) in plots.iter().enumerate() {
+            crate::cancel::check(cancel)?;
+            if plot.path(&["dLbls", "dLbl"]).is_none() {
+                continue;
+            }
+            let Some((i, _)) = olds
+                .iter()
+                .enumerate()
+                .find(|(_, (i, s))| *i == p && s.child("dLbls").is_none())
+                .or_else(|| olds.iter().enumerate().find(|(_, (i, _))| *i == p))
+            else {
+                continue;
+            };
+            let (x, lost) = labels::moved_points(plot.raw(&plain), plot, &|k| {
+                moves[i].get(k as usize).copied().flatten()
+            })?;
+            gone.extend(lost);
+            plot_patches.put(plot.start, plot.end, x);
+        }
+    }
     gone.sort_unstable();
     gone.dedup();
     if !gone.is_empty() {
@@ -244,6 +331,7 @@ pub fn set_data(
         ));
     }
 
+    let plain = plot_patches.apply(&plain).ok_or_else(|| bad(LABEL))?;
     let (mut out, dropped) = combo::rebuild(&plain, &sers, &targets, false)?;
     if !dropped.is_empty() {
         notes.push(format!("原来的{}没有带过去", dropped.join("、")));
@@ -273,9 +361,9 @@ pub fn set_data(
         (Some(bytes), Some(p)) => {
             sheet::rewrite(bytes, p, data, numbers.as_ref(), &pairs.from, cancel)?
         }
-        _ => sheet::new_workbook(data, numbers.as_ref(), &formats, cancel)?,
+        _ => sheet::new_workbook(data, numbers.as_ref(), &formats, shift != 0.0, cancel)?,
     };
-    checked(Some(xml), &out, Some(&book), false)?;
+    checked(Some(xml), &out, Some(&book), false, cancel)?;
     Ok(Part {
         xml: out,
         workbook: Some(book),
@@ -389,18 +477,11 @@ fn aimed(
 }
 
 /// 分类当数写的话是什么（照原来的格式码）；该写成字的交 `None`。
-fn cat_numbers(
-    kind: &str,
-    old: &Cache,
-    data: &Data,
-    shift: f64,
-    workbook: bool,
-) -> Option<CatNumbers> {
+fn cat_numbers(kind: &str, old: &Cache, data: &Data, shift: f64) -> Option<CatNumbers> {
     if kind == "scatter" {
         return Some((data.xs(), old.format.clone()));
     }
-    // 补的新工作簿从 1900 年起算，1904 年起算的日期放进去会差四年。
-    if !old.numeric || (shift != 0.0 && !workbook) {
+    if !old.numeric {
         return None;
     }
     let date = matches!(

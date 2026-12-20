@@ -317,12 +317,11 @@ impl Ap<'_> {
         )
     }
 
-    pub fn line(&self, paint: &Paint, w: &str) -> String {
+    fn line(&self, solid: &str, w: &str) -> String {
         let ap = self.ap;
         format!(
-            "<{ap}ln w=\"{w}\" cap=\"rnd\"{}><{ap}solidFill>{}</{ap}solidFill><{ap}round/></{ap}ln>",
-            self.ns(),
-            paint.xml(ap)
+            "<{ap}ln w=\"{w}\" cap=\"rnd\"{}>{solid}<{ap}round/></{ap}ln>",
+            self.ns()
         )
     }
 }
@@ -354,31 +353,38 @@ fn insert(p: &mut Patches, el: &El, xml: &str, at: usize, text: &str) {
 }
 
 /// 形状属性里的线换颜色（没有线就加一条 `w` 粗的）。
-fn line_color(p: &mut Patches, sp: &El, xml: &str, a: &Ap<'_>, paint: &Paint, w: &str) {
+pub(crate) fn with_color(
+    ser: &str,
+    scope: &El,
+    cp: &str,
+    a: &Ap<'_>,
+    kind: &str,
+    paint: &Paint,
+) -> Result<String, String> {
+    with_solid(ser, scope, cp, a, kind, &a.solid(paint))
+}
+
+fn line_color(p: &mut Patches, sp: &El, xml: &str, a: &Ap<'_>, solid: &str, w: &str) {
     match sp.child("ln") {
-        Some(ln) => fill(p, ln, xml, &a.solid(paint), LN_ORDER),
+        Some(ln) => fill(p, ln, xml, solid, LN_ORDER),
         None => {
             let at = sp.place("ln", SP_ORDER);
-            insert(p, sp, xml, at, &a.line(paint, w));
+            insert(p, sp, xml, at, &a.line(solid, w));
         }
     }
 }
 
 /// 标记换颜色：填充和边线。没有 `c:spPr` 的加一个。
-fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, paint: &Paint) {
+fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, solid: &str) {
     match m.child("spPr") {
         Some(sp) if !sp.empty => {
-            fill(p, sp, xml, &a.solid(paint), SP_ORDER);
-            line_color(p, sp, xml, a, paint, "9525");
+            fill(p, sp, xml, solid, SP_ORDER);
+            line_color(p, sp, xml, a, solid, "9525");
         }
         Some(sp) => p.put(
             sp.start,
             sp.end,
-            format!(
-                "<{cp}spPr>{}{}</{cp}spPr>",
-                a.solid(paint),
-                a.line(paint, "9525")
-            ),
+            format!("<{cp}spPr>{}{}</{cp}spPr>", solid, a.line(solid, "9525")),
         ),
         None => {
             let at = m.place("spPr", MARKER_ORDER);
@@ -387,11 +393,7 @@ fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, paint:
                 m,
                 xml,
                 at,
-                &format!(
-                    "<{cp}spPr>{}{}</{cp}spPr>",
-                    a.solid(paint),
-                    a.line(paint, "9525")
-                ),
+                &format!("<{cp}spPr>{}{}</{cp}spPr>", solid, a.line(solid, "9525")),
             );
         }
     }
@@ -399,13 +401,13 @@ fn marker_color(p: &mut Patches, m: &El, xml: &str, cp: &str, a: &Ap<'_>, paint:
 
 /// 系列换颜色：柱、条、面积换填充（线留着）；折线换线，有标记（`symbol` 不是 `none`）的标记也换；散点换标记，
 /// 系列的线不是 `noFill` 的线也换。
-pub(crate) fn with_color(
+pub(super) fn with_solid(
     ser: &str,
     scope: &El,
     cp: &str,
     a: &Ap<'_>,
     kind: &str,
-    paint: &Paint,
+    solid: &str,
 ) -> Result<String, String> {
     let root = ser_of(ser, scope)?;
     let mut p = Patches::default();
@@ -418,18 +420,18 @@ pub(crate) fn with_color(
                 .is_some_and(|l| l.child("noFill").is_some());
             if kind == "line" || (sp.is_some_and(|s| s.child("ln").is_some()) && !line_hidden) {
                 match sp {
-                    Some(s) if !s.empty => line_color(&mut p, s, ser, a, paint, "28575"),
+                    Some(s) if !s.empty => line_color(&mut p, s, ser, a, solid, "28575"),
                     Some(s) => p.put(
                         s.start,
                         s.end,
-                        format!("<{cp}spPr>{}</{cp}spPr>", a.line(paint, "28575")),
+                        format!("<{cp}spPr>{}</{cp}spPr>", a.line(solid, "28575")),
                     ),
                     None => {
                         let at = root.place("spPr", order);
                         p.put(
                             at,
                             at,
-                            format!("<{cp}spPr>{}</{cp}spPr>", a.line(paint, "28575")),
+                            format!("<{cp}spPr>{}</{cp}spPr>", a.line(solid, "28575")),
                         );
                     }
                 }
@@ -440,7 +442,7 @@ pub(crate) fn with_color(
                         .child("symbol")
                         .is_some_and(|s| s.attr("val") == Some("none"));
                     if !none || kind == "scatter" {
-                        marker_color(&mut p, m, ser, cp, a, paint);
+                        marker_color(&mut p, m, ser, cp, a, solid);
                     }
                 }
                 None if kind == "scatter" => {
@@ -450,8 +452,8 @@ pub(crate) fn with_color(
                         at,
                         format!(
                             "<{cp}marker><{cp}symbol val=\"circle\"/><{cp}size val=\"5\"/><{cp}spPr>{}{}</{cp}spPr></{cp}marker>",
-                            a.solid(paint),
-                            a.line(paint, "9525")
+                            solid,
+                            a.line(solid, "9525")
                         ),
                     );
                 }
@@ -459,10 +461,10 @@ pub(crate) fn with_color(
             }
         }
         _ => match sp {
-            Some(s) => fill(&mut p, s, ser, &a.solid(paint), SP_ORDER),
+            Some(s) => fill(&mut p, s, ser, solid, SP_ORDER),
             None => {
                 let at = root.place("spPr", order);
-                p.put(at, at, format!("<{cp}spPr>{}</{cp}spPr>", a.solid(paint)));
+                p.put(at, at, format!("<{cp}spPr>{}</{cp}spPr>", solid));
             }
         },
     }

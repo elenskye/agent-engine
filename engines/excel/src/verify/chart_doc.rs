@@ -114,7 +114,7 @@ pub(super) struct Plot<'a> {
     pub kind: &'static str,
     pub ax: Option<(u32, u32)>,
     pub stacked: bool,
-    /// 两个 `axId` 不是第一个有坐标轴的绘图元素那一对。
+    /// 在次轴上。
     pub secondary: bool,
 }
 
@@ -162,9 +162,41 @@ pub(super) fn full(root: &N) -> Result<Full<'_>> {
             secondary: false,
         });
     }
-    let first = plots.iter().find_map(|p| p.ax);
+    let axes: Vec<_> = area
+        .kids
+        .iter()
+        .filter(|a| a.tag.ends_with("Ax"))
+        .filter_map(|a| Some((axis_num(a.get("axId"))?, a)))
+        .collect();
+    for plot in &mut plots {
+        if let Some((a, b)) = plot.ax {
+            let x = axes.iter().find(|(id, _)| *id == a).map(|(_, n)| *n);
+            let y = axes.iter().find(|(id, _)| *id == b).map(|(_, n)| *n);
+            if let (Some(x), Some(y)) = (x, y)
+                && x.tag == "valAx"
+                && (matches!(y.tag.as_str(), "catAx" | "dateAx")
+                    || (plot.kind == "scatter"
+                        && matches!(val(x.get("axPos")), Some("l" | "r"))
+                        && matches!(val(y.get("axPos")), Some("b" | "t"))))
+            {
+                plot.ax = Some((b, a));
+            }
+        }
+    }
+    let primary = plots.iter().filter_map(|p| p.ax).min_by_key(|(a, b)| {
+        let mut score = (0, 0, 0, usize::MAX);
+        for (i, (id, axis)) in axes.iter().enumerate() {
+            if id == a || id == b {
+                score.0 += usize::from(val(axis.get("crosses")) == Some("max"));
+                score.1 += usize::from(matches!(val(axis.get("axPos")), Some("t" | "r")));
+                score.2 += usize::from(on(axis, "delete"));
+                score.3 = score.3.min(i);
+            }
+        }
+        score
+    });
     for p in &mut plots {
-        p.secondary = p.ax.is_some() && p.ax != first;
+        p.secondary = p.ax.is_some() && p.ax != primary;
     }
     let mut all: Vec<(u32, usize, usize, &N)> = vec![];
     let mut hidden = vec![];
@@ -193,12 +225,6 @@ pub(super) fn full(root: &N) -> Result<Full<'_>> {
         }
     }
     all.sort_by_key(|(o, n, ..)| (*o, *n));
-    let axes = area
-        .kids
-        .iter()
-        .filter(|a| a.tag.ends_with("Ax"))
-        .filter_map(|a| Some((axis_num(a.get("axId"))?, a)))
-        .collect();
     Ok(Full {
         root,
         chart,
@@ -223,7 +249,11 @@ impl Full<'_> {
 
     /// 主坐标轴那一对、次坐标轴那一对。
     fn pairs(&self) -> (Pair, Pair) {
-        let first = self.plots.iter().find_map(|p| p.ax);
+        let first = self
+            .plots
+            .iter()
+            .filter(|p| !p.secondary)
+            .find_map(|p| p.ax);
         let second = self
             .plots
             .iter()
@@ -372,43 +402,12 @@ fn color_ok(s: &N, kind: &str, hex: &str) -> bool {
 }
 
 /// 用绘图类型实际显示的纯色核对迁移（RGB 或主题色及深浅）。
-type ChartPaint = (String, String, Vec<(String, u32)>);
-
-fn series_paint(s: &N, kind: &str) -> Option<ChartPaint> {
+pub(super) fn series_paint(s: &N, kind: &str) -> Option<String> {
     let fill = match kind {
         "line" => s.at(&["spPr", "ln", "solidFill"]),
         _ => s.at(&["spPr", "solidFill"]),
     }?;
-    let c = fill.kids.first()?;
-    let v = c.attr("val")?;
-    let mut shade = vec![];
-    match c.tag.as_str() {
-        "srgbClr" if c.kids.is_empty() => {}
-        "schemeClr"
-            if [
-                "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "tx1", "tx2",
-                "bg1", "bg2", "dk1", "dk2", "lt1", "lt2",
-            ]
-            .contains(&v) =>
-        {
-            for child in &c.kids {
-                if !matches!(child.tag.as_str(), "lumMod" | "lumOff") {
-                    return None;
-                }
-                shade.push((child.tag.clone(), num(Some(child))?));
-            }
-            shade.sort();
-            if shade.len() > 2
-                || (!shade.is_empty() && shade[0].0 != "lumMod")
-                || (shade.len() == 2 && shade[1].0 != "lumOff")
-            {
-                return None;
-            }
-            shade.retain(|(k, v)| k != "lumOff" || *v != 0);
-        }
-        _ => return None,
-    }
-    Some((c.tag.clone(), v.to_ascii_uppercase(), shade))
+    Some(flat(fill))
 }
 
 /// 换成折线的新标记必须明确关闭；原折线、散点没有要求换色时，标记整个沿用。
@@ -1307,9 +1306,9 @@ pub(super) fn sound(got: &Full<'_>, xml: &str, regrouped: bool) -> Result<()> {
             return fail();
         }
     }
-    if let [_, (cat, val_id)] = pairs.as_slice() {
-        let v = got.axis(*val_id).ok_or(Error::VerifyFailed)?;
-        let c = got.axis(*cat).ok_or(Error::VerifyFailed)?;
+    if let (_, Some((cat, val_id))) = got.pairs() {
+        let v = got.axis(val_id).ok_or(Error::VerifyFailed)?;
+        let c = got.axis(cat).ok_or(Error::VerifyFailed)?;
         if val(v.get("crosses")) != Some("max")
             || !matches!(val(c.get("delete")), Some("1" | "true"))
         {

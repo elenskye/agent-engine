@@ -554,13 +554,21 @@ pub(crate) fn title_tx(
 pub(crate) const AXES: (u32, u32) = (500_000_001, 500_000_002);
 
 /// 一整个新的 chart 部件（一种图；组合、样子由 `combo`、`style` 再改）。
-pub(crate) fn chart_xml(kind: &str, title: Option<&str>, series: &[Series]) -> String {
+pub(crate) fn chart_xml(
+    kind: &str,
+    title: Option<&str>,
+    series: &[Series],
+    cancel: Option<&crate::Cancel>,
+) -> crate::Result<String> {
     let cp = "c:";
     let sers: String = series
         .iter()
         .enumerate()
-        .map(|(i, s)| ser_xml(cp, kind, i as u32, i as u32, s))
-        .collect();
+        .map(|(i, s)| {
+            crate::cancel::check(cancel)?;
+            Ok(ser_xml(cp, kind, i as u32, i as u32, s))
+        })
+        .collect::<crate::Result<String>>()?;
     let pie = kind == "pie";
     let ax = (!pie).then_some(AXES);
     let plot = plot_xml(cp, kind, &sers, ax, None, "");
@@ -576,9 +584,9 @@ pub(crate) fn chart_xml(kind: &str, title: Option<&str>, series: &[Series]) -> S
     } else {
         ""
     };
-    format!(
+    Ok(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"{C_NS}\" xmlns:a=\"{A_NS}\" xmlns:r=\"{REL_NS}\"><c:roundedCorners val=\"0\"/><c:chart>{title}<c:autoTitleDeleted val=\"{deleted}\"/><c:plotArea><c:layout/>{plot}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
-    )
+    ))
 }
 
 /// drawing 里的一个锚点：`from`、`to` 是 (列, 行)，从 0 数。`xp` 是 drawing 里 spreadsheetDrawing 的前缀。
@@ -619,7 +627,7 @@ mod tests {
 
     #[test]
     fn a_new_chart_parses_and_escapes() {
-        let xml = chart_xml("column", Some("A<B"), &series());
+        let xml = chart_xml("column", Some("A<B"), &series(), None).unwrap();
         let root = crate::xml::patch::parse(&xml).unwrap();
         let doc = super::super::model::chart_doc(&xml, false).unwrap();
         assert_eq!(doc.kind, "column");
@@ -627,7 +635,7 @@ mod tests {
         assert_eq!(doc.series[0].name.as_deref(), Some("收入 & 其他"));
         assert_eq!(doc.series[0].values.as_deref(), Some("'销售'!$B$2:$B$3"));
         assert!(root.path(&["chart", "plotArea", "catAx"]).is_some());
-        let pie = chart_xml("pie", None, &series());
+        let pie = chart_xml("pie", None, &series(), None).unwrap();
         assert!(!pie.contains("catAx") && pie.contains("varyColors val=\"1\""));
     }
 }

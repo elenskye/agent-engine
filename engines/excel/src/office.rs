@@ -734,6 +734,60 @@ mod tests {
     use crate::Book;
 
     #[test]
+    fn utf16_relationships_are_screened_in_original_encoding() {
+        for endian in [None, Some(true), Some(false)] {
+            let xml = r#"<?xml version="1.0" encoding="UTF-16"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="x/image" TargetMode="Extern&#97;l" Target="https://example.org/图.png"/></Relationships>"#;
+            let encode = |s: &str| {
+                let Some(little) = endian else {
+                    return s.replace("UTF-16", "UTF-8").into_bytes();
+                };
+                let mut bytes = if little {
+                    vec![0xff, 0xfe]
+                } else {
+                    vec![0xfe, 0xff]
+                };
+                bytes.extend(s.encode_utf16().flat_map(|u| {
+                    if little {
+                        u.to_le_bytes()
+                    } else {
+                        u.to_be_bytes()
+                    }
+                }));
+                bytes
+            };
+            let src = std::fs::read("samples/fixed/kinds.xlsx").unwrap();
+            let name = "xl/drawings/_rels/drawing99.xml.rels";
+            let mut job = Repack::default();
+            job.created
+                .push((name.into(), crate::pkg::NewPart::Bytes(encode(xml))));
+            // 已有的工作簿关系也会在去 calcChain 时改写，保持原编码。
+            let workbook_rels = "xl/_rels/workbook.xml.rels";
+            let original = Package::open(&src, u64::MAX)
+                .unwrap()
+                .read(workbook_rels)
+                .unwrap()
+                .unwrap();
+            let original = original.replace("UTF-8", "UTF-16");
+            job.removed.insert(workbook_rels.into());
+            job.created.push((
+                workbook_rels.into(),
+                crate::pkg::NewPart::Bytes(encode(&original)),
+            ));
+            let bytes = repack(&src, job, None).unwrap();
+            let out = for_excel(&bytes, &Open::new("k.xlsx"), false, &[]).unwrap();
+            let pkg = Package::open(&out, u64::MAX).unwrap();
+            assert_eq!(
+                pkg.bytes(name).unwrap().unwrap(),
+                encode(&xml.replace("https://example.org/图.png", engine_core::office::NOWHERE))
+            );
+            let rels = pkg.bytes(workbook_rels).unwrap().unwrap();
+            let text = engine_core::office::relationship_text(&rels).unwrap();
+            assert!(!text.contains("calcChain"));
+            assert_eq!(rels, encode(&text));
+        }
+    }
+
+    #[test]
     fn the_copy_drops_macros_and_the_calc_chain_and_recalcs_on_load() {
         #[cfg(feature = "samples")]
         {

@@ -36,6 +36,7 @@ pub const KINDS: &[&str] = &["column", "bar", "line", "area", "pie", "scatter"];
 /// 一份数据最多这么多行（算上系列名那行）、这么多列（算上分类那列）。
 pub const MAX_ROWS: usize = 500;
 pub const MAX_COLS: usize = 64;
+const MAX_CHART_XML: usize = 64 * 1024 * 1024;
 
 /// 新建的内嵌工作簿里那张表的名字，引用写 `Sheet1!$B$2:$B$5`。
 pub const SHEET: &str = "Sheet1";
@@ -185,8 +186,9 @@ pub fn create(
         return Err(unknown_kind(kind).into());
     }
     data.fits(kind)?;
-    let series = data.series(kind);
-    let base = build::chart_xml(kind, None, &series);
+    data.check_size(0, cancel)?;
+    let series = data.series(kind, cancel)?;
+    let base = build::chart_xml(kind, None, &series, cancel)?;
     let doc = model::chart_doc(&base, false)?;
     let plan = look::plan(&doc, &data.names, None, look, true)?;
     let mut xml = base;
@@ -196,8 +198,11 @@ pub fn create(
             .iter()
             .zip(&series)
             .enumerate()
-            .map(|(k, ((t, _), s))| build::ser_xml("c:", t, k as u32, k as u32, s))
-            .collect();
+            .map(|(k, ((t, _), s))| {
+                crate::cancel::check(cancel)?;
+                Ok(build::ser_xml("c:", t, k as u32, k as u32, s))
+            })
+            .collect::<crate::Result<_>>()?;
         xml = combo::rebuild(&xml, &sers, &plan.targets, false)?.0;
     }
     xml = dress::new_chart(&xml, style, data)?;
@@ -213,8 +218,8 @@ pub fn create(
     xml = look::applied(&xml, &plan, &data.names, style.size, &mut notes)?;
     dress::notes(&plan.targets, data, &mut notes);
     let xs = (kind == "scatter").then(|| (data.xs(), None));
-    let workbook = sheet::new_workbook(data, xs.as_ref(), &[], cancel)?;
-    checked(None, &xml, Some(&workbook), true)?;
+    let workbook = sheet::new_workbook(data, xs.as_ref(), &[], false, cancel)?;
+    checked(None, &xml, Some(&workbook), true, cancel)?;
     Ok(Part {
         xml,
         workbook: Some(workbook),
@@ -243,7 +248,7 @@ pub fn edit(xml: &str, kind: Option<&str>, look: &Look) -> Done<(String, Vec<Str
         // 什么都没改成：原样交回。
         return Ok((xml.to_string(), notes));
     }
-    checked(Some(xml), &out, None, true)?;
+    checked(Some(xml), &out, None, true, None)?;
     let color_names: Vec<_> = look
         .series
         .iter()
@@ -317,7 +322,17 @@ fn why_not(root: &El, doc: &ChartDoc, xml: &str) -> Option<String> {
 }
 
 /// 交出去之前的核对：新图的结构没有会让 PowerPoint 修复的写法（原来就不合的，别怪这次改动），缓存和工作簿一致。
-fn checked(before: Option<&str>, xml: &str, workbook: Option<&[u8]>, regrouped: bool) -> Done<()> {
+fn checked(
+    before: Option<&str>,
+    xml: &str,
+    workbook: Option<&[u8]>,
+    regrouped: bool,
+    cancel: Option<&Cancel>,
+) -> Done<()> {
+    crate::cancel::check(cancel)?;
+    if xml.len() > MAX_CHART_XML {
+        return Err(Error::too_large(MAX_CHART_XML as u64).into());
+    }
     let was_sound = before.is_none_or(|b| verify::chart_xml(b, false).is_ok());
     if was_sound {
         let ordered = regrouped && before.is_none_or(|b| verify::chart_xml(b, true).is_ok());
@@ -325,7 +340,8 @@ fn checked(before: Option<&str>, xml: &str, workbook: Option<&[u8]>, regrouped: 
     } else {
         verify::chart_axes(xml)?;
     }
-    if workbook.is_some() && verify::chart_series(xml, workbook).is_err() {
+    if workbook.is_some() && verify::chart_series(xml, workbook, cancel).is_err() {
+        crate::cancel::check(cancel)?;
         return Err(Error::VerifyFailed.into());
     }
     Ok(())

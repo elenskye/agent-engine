@@ -241,7 +241,7 @@ pub(super) fn rebuild(
     if olds.is_empty() {
         return Err(bad());
     }
-    let metas = model::metas(&olds);
+    let metas = model::metas(chart, &olds);
     let slots = layout(&metas, targets);
     let mut dropped: Vec<&'static str> = vec![];
 
@@ -361,7 +361,8 @@ pub(super) fn rebuild(
                 let (x, d) =
                     merged_ser(&cp, h, xml, &to.kind, None, &metas[j].kind, migrate_hidden);
                 let x = if migrate_hidden {
-                    rework::converted_color(&x, h, &metas[j].kind, &to.kind, &cp, &a)?.0
+                    rework::converted_color(&x, h, &metas[j].kind, &to.kind, &cp, &a, &mut dropped)?
+                        .0
                 } else {
                     x
                 };

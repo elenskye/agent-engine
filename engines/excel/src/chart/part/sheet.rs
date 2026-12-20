@@ -2,7 +2,6 @@
 use super::data::Data;
 use super::{Done, SHEET, Stop};
 use crate::addr::Area;
-use crate::chart::model;
 use crate::chart::rework::abs_ref;
 use crate::edit::ooxml::{Block, BlockCell, Put, put_cells, recalc_on_open, write_block};
 use crate::edit::{self, NewSheet};
@@ -208,39 +207,46 @@ pub(super) fn new_workbook(
     data: &Data,
     cats: Option<&CatNumbers>,
     formats: &[Option<String>],
+    date1904: bool,
     cancel: Option<&Cancel>,
 ) -> Done<Vec<u8>> {
-    // 字前面加 `'`：分类里看着像数、日期、公式的也原样存成字，和图里的 `strRef` 一致。
-    let text = |t: &str| {
-        if t.is_empty() {
+    // 先给新建器留出表头样式和列宽，实际的字一律走 Put::Text。
+    let seed = |text: &str| {
+        if text.is_empty() {
             String::new()
         } else {
-            format!("'{t}")
+            format!("'{}", text.chars().take(60).collect::<String>())
         }
     };
     let mut rows = vec![
-        std::iter::once(text(&data.corner))
-            .chain(data.names.iter().map(|n| text(n)))
-            .collect::<Vec<_>>(),
+        std::iter::once(seed(&data.corner))
+            .chain(data.names.iter().map(|n| seed(n)))
+            .collect(),
     ];
-    let mut numbers = vec![];
+    let mut cells = Vec::new();
+    for (k, text) in std::iter::once(&data.corner).chain(&data.names).enumerate() {
+        if !text.is_empty() {
+            cells.push((SHEET.to_string(), k as u32 + 1, 1, Put::Text(text.clone())));
+        }
+    }
     for (i, c) in data.cats.iter().enumerate() {
+        crate::cancel::check(cancel)?;
         let row = i as u32 + 2;
         let mut line = vec![String::new(); data.names.len() + 1];
-        match cats {
-            Some((xs, _)) => {
-                if let Some(x) = xs[i] {
-                    numbers.push((SHEET.to_string(), 1, row, Put::Number(x)));
-                }
-            }
-            None => line[0] = text(c),
-        }
-        for (k, vals) in data.vals.iter().enumerate() {
-            if let Some(x) = vals[i] {
-                numbers.push((SHEET.to_string(), k as u32 + 2, row, Put::Number(x)));
-            }
+        if cats.is_none() {
+            line[0] = seed(c);
         }
         rows.push(line);
+        let put = match cats {
+            Some((xs, _)) => xs[i].map_or(Put::Empty, Put::Number),
+            None => words(c),
+        };
+        cells.push((SHEET.to_string(), 1, row, put));
+        for (k, vals) in data.vals.iter().enumerate() {
+            if let Some(x) = vals[i] {
+                cells.push((SHEET.to_string(), k as u32 + 2, row, Put::Number(x)));
+            }
+        }
     }
     let lim = limits();
     let made = edit::ooxml::create(
@@ -256,7 +262,16 @@ pub(super) fn new_workbook(
             made.rejected.iter().map(|r| r.to_string()).collect(),
         ));
     };
-    let parts = put_cells(&bytes, lim.max_part, cancel, numbers)?;
+    let mut parts = put_cells(&bytes, lim.max_part, cancel, cells)?;
+    if date1904 {
+        let pkg = Package::open(&bytes, lim.max_part)?;
+        let path = pkg.workbook_path()?;
+        let xml = pkg.read(&path)?.ok_or_else(damaged)?;
+        parts.insert(
+            path,
+            xml.replacen("<sheets>", "<workbookPr date1904=\"1\"/><sheets>", 1),
+        );
+    }
     let bytes = repack(
         &bytes,
         Repack {
@@ -324,6 +339,10 @@ pub(super) fn rewrite(
         Error::Cancelled | Error::TooLarge { .. } | Error::VerifyFailed => Stop::Engine(e),
         _ => no("读不懂它".into()),
     };
+    verify::check_chart_workbook(bytes, cancel).map_err(|e| match e {
+        Error::VerifyFailed => no("读不懂它".into()),
+        _ => sort(e),
+    })?;
     let pkg = Package::open(bytes, lim.max_part).map_err(sort)?.cached();
     let sheets = pkg.sheets(cancel).map_err(sort)?;
     let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
@@ -340,21 +359,45 @@ pub(super) fn rewrite(
         return Err(no("放不下，会超出最后一行或最后一列".into()));
     }
     let shared = |text: &str| {
-        crate::formula::split_sheet(text.trim()).is_some_and(|(s, range)| {
-            s.to_lowercase() == grid.sheet.to_lowercase()
-                && Area::parse(range).is_none_or(|a| [old, new].iter().any(|b| meets(&a, b)))
+        let Some((s, range)) = crate::formula::split_sheet(text.trim().trim_start_matches('='))
+        else {
+            // 名称、表格引用等不能确定区域时，不能保证另一张图不受影响。
+            return true;
+        };
+        if s.starts_with('[') {
+            return false;
+        }
+        let name = s.to_lowercase();
+        if !names.iter().any(|n| n.to_lowercase() == name) {
+            return true;
+        }
+        Area::parse(range).is_none_or(|a| {
+            name == grid.sheet.to_lowercase() && [old, new].iter().any(|b| meets(&a, b))
         })
     };
-    for on in model::read_all(&pkg, cancel).map_err(sort)? {
-        for c in &on.charts {
-            let refs = c.doc.series.iter().flat_map(|s| {
-                [&s.name_ref, &s.categories, &s.values]
-                    .into_iter()
-                    .flatten()
-            });
-            if refs.into_iter().any(|r| shared(r)) {
-                return Err(no("那一块也是工作簿里另一张图表的数据".into()));
+    for (part, kind) in pkg.graph().map_err(sort)?.kinds() {
+        if kind != "chart" && kind != "chartEx" {
+            continue;
+        }
+        crate::cancel::check(cancel)?;
+        let xml = pkg.read(&part).map_err(sort)?.ok_or_else(damaged)?;
+        let mut hit = false;
+        let mut named_columns = false;
+        crate::sheets::scan::visit(crate::sheets::scan::Kind::Chart, &xml, &mut |_, formula| {
+            if shared(formula) {
+                hit = true;
+                named_columns |= !crate::structured::scan(formula).is_empty();
             }
+            None
+        })
+        .map_err(|()| damaged())?;
+        if named_columns {
+            return Err(no("那一块被另一张图表按列名用着，或其引用无法确定".into()));
+        }
+        if hit {
+            return Err(no(
+                "那一块也是工作簿里另一张图表的数据，或其引用无法确定".into()
+            ));
         }
     }
     for name in pkg

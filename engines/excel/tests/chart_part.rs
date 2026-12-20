@@ -1136,6 +1136,13 @@ fn date_categories_stay_dates_when_they_can() {
     .bytes
     .unwrap();
     verify::chart_part(&xml, Some(&book)).unwrap();
+    let colored = xml.replace("</c:ser>", "<c:dPt><c:idx val=\"0\"/><c:spPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></c:spPr></c:dPt></c:ser>");
+    let mixed = renewed(
+        &colored,
+        Some(&book),
+        &[&["", "量"], &["待定", "5"], &["2026-10-01", "6"]],
+    );
+    assert!(mixed.xml.contains("<c:dPt><c:idx val=\"1\"/>") && mixed.xml.contains("FF0000"));
     for book in [Some(book.as_slice()), None] {
         let new = renewed(
             &xml,
@@ -1785,4 +1792,249 @@ fn office_saved_gallery_caches_match_the_workbook() {
         let xml = part_text(book, &format!("xl/charts/chart{n}.xml"));
         verify::chart_data(&xml, Some(book)).unwrap();
     }
+}
+
+#[test]
+fn adjusted_color_survives_type_change() {
+    let p = made(
+        "column",
+        TWO,
+        json!({"series":[{"name":"收入","color":"#FF0000"}]}),
+    );
+    let xml = p.xml.replace(
+        "<a:srgbClr val=\"FF0000\"/>",
+        "<a:srgbClr val=\"FF0000\"><a:alpha val=\"50000\"/><a:lumMod val=\"80000\"/></a:srgbClr>",
+    );
+    let (out, _) = edited(&xml, Some("line"), json!({}));
+    assert!(out.contains("<a:alpha val=\"50000\"/><a:lumMod val=\"80000\"/>"));
+    let (back, _) = edited(&out, Some("area"), json!({}));
+    assert!(back.contains("<a:alpha val=\"50000\"/><a:lumMod val=\"80000\"/>"));
+    let gradient = p.xml.replace(
+        "<a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill>",
+        "<a:gradFill><a:gsLst/></a:gradFill>",
+    );
+    let (_, notes) = edited(&gradient, Some("line"), json!({}));
+    assert!(notes.iter().any(|n| n.contains("系列填充")));
+}
+
+#[test]
+fn secondary_plot_first_does_not_swap_axes() {
+    let p = made(
+        "column",
+        TWO,
+        json!({"series":[{"name":"成本","type":"line","secondary":true}], "axes":[{"axis":"value","title":"主轴"},{"axis":"secondary","title":"次轴"}]}),
+    );
+    let a = p.xml.find("<c:barChart>").unwrap();
+    let b = p.xml.find("</c:lineChart>").unwrap() + "</c:lineChart>".len();
+    let mid = p.xml.find("<c:lineChart>").unwrap();
+    let xml = format!(
+        "{}{}{}{}",
+        &p.xml[..a],
+        &p.xml[mid..b],
+        &p.xml[a..mid],
+        &p.xml[b..]
+    );
+    let info = read(&xml).unwrap();
+    assert!(!series(&info, "收入").secondary);
+    assert!(series(&info, "成本").secondary);
+    assert_eq!(
+        info.axes
+            .iter()
+            .find(|a| a.axis == "value")
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("主轴")
+    );
+    let (out, _) = edited(
+        &xml,
+        None,
+        json!({"axes":[{"axis":"value","title":"改主轴"}]}),
+    );
+    assert!(out.contains("改主轴") && out.contains("次轴"));
+}
+
+#[test]
+fn plot_point_labels_follow_categories() {
+    let p = made("column", ONE, json!({}));
+    let label = "<c:dLbls><c:dLbl><c:idx val=\"0\"/><c:showVal val=\"1\"/></c:dLbl><c:showVal val=\"0\"/></c:dLbls>";
+    let xml = p.xml.replace("</c:ser>", &format!("</c:ser>{label}"));
+    let out = renewed(
+        &xml,
+        p.workbook.as_deref(),
+        &[&["", "占比"], &["乙", "35"], &["甲", "40"]],
+    );
+    assert!(out.xml.contains("<c:dLbl><c:idx val=\"1\"/>"));
+    assert!(!out.xml.contains("<c:dLbl><c:idx val=\"0\"/>"));
+    let added = renewed(
+        &xml,
+        p.workbook.as_deref(),
+        &[
+            &["", "占比", "新系列"],
+            &["乙", "35", "2"],
+            &["甲", "40", "3"],
+        ],
+    );
+    assert_eq!(
+        read(&added.xml)
+            .unwrap()
+            .series
+            .iter()
+            .map(|s| s.labels.points)
+            .collect::<Vec<_>>(),
+        [1, 1]
+    );
+    assert_eq!(added.xml.matches("<c:dLbl><c:idx val=\"1\"/>").count(), 1);
+    let removed = renewed(&xml, p.workbook.as_deref(), &[&["", "占比"], &["乙", "35"]]);
+    assert!(!removed.xml.contains("<c:dLbl>"));
+    assert!(removed.notes.iter().any(|n| n.contains("甲")));
+}
+
+#[test]
+fn custom_point_label_survives_number_format() {
+    let p = made("column", ONE, json!({}));
+    let label = "<c:dLbls><c:dLbl><c:idx val=\"0\"/><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>预算调整</a:t></a:r></a:p></c:rich></c:tx></c:dLbl><c:showVal val=\"0\"/></c:dLbls>";
+    let xml = p.xml.replace("</c:ser>", &format!("{label}</c:ser>"));
+    let (out, _) = edited(&xml, None, json!({"labels":[{"number_format":"0.0"}]}));
+    assert!(out.contains("预算调整") && out.contains("formatCode=\"0.0\""));
+}
+
+#[test]
+fn longest_text_category_works_in_new_workbook() {
+    let long = "字".repeat(32767);
+    let p = made("column", &[&["", "系列"], &[&long, "1"]], json!({}));
+    assert_eq!(
+        read(&p.xml).unwrap().series[0].categories.as_slice(),
+        std::slice::from_ref(&long)
+    );
+    assert_eq!(
+        cell(p.workbook.as_deref().unwrap(), "Sheet1", (1, 2)),
+        Value::Text(long.clone())
+    );
+    let changed = renewed(
+        &p.xml,
+        p.workbook.as_deref(),
+        &[&["", "系列"], &[&long, "2"]],
+    );
+    assert_eq!(
+        cell(changed.workbook.as_deref().unwrap(), "Sheet1", (1, 2)),
+        Value::Text(long)
+    );
+}
+
+#[test]
+fn missing_scatter_workbook_keeps_1904() {
+    let p = made("scatter", DOTS, json!({}));
+    let xml = p
+        .xml
+        .replace(
+            "<c:roundedCorners",
+            "<c:date1904 val=\"1\"/><c:roundedCorners",
+        )
+        .replacen(
+            "<c:formatCode>General</c:formatCode>",
+            "<c:formatCode>yyyy-mm-dd</c:formatCode>",
+            1,
+        );
+    let out = renewed(&xml, None, DOTS);
+    assert!(
+        part_text(out.workbook.as_deref().unwrap(), "xl/workbook.xml").contains("date1904=\"1\"")
+    );
+    assert_eq!(
+        cell(out.workbook.as_deref().unwrap(), "Sheet1", (1, 2)).display(),
+        "1904-01-02"
+    );
+    assert_eq!(
+        read(&out.xml).unwrap().series[0].categories[0],
+        "1904-01-02"
+    );
+}
+
+#[test]
+fn title_reference_in_another_chart_blocks_data_change() {
+    let p = made("column", TWO, json!({}));
+    let book = changed(
+        p.workbook.as_deref().unwrap(),
+        json!({"changes":[{"sheet":"Sheet1","cell":"D1","value":"分类"},{"sheet":"Sheet1","cell":"E1","value":"量"},{"sheet":"Sheet1","cell":"D2","value":"甲"},{"sheet":"Sheet1","cell":"E2","value":"1"},{"sheet":"Sheet1","cell":"D3","value":"乙"},{"sheet":"Sheet1","cell":"E3","value":"2"}]}),
+    );
+    let other = engine_excel::chart::chart(
+        &book,
+        &Open::new("图.xlsx"),
+        &serde_json::from_value(
+            json!({"add":[{"sheet":"Sheet1","type":"line","data":"D1:E3","at":"H2"}]}),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    for (from, to) in [
+        (
+            "<c:chart>",
+            "<c:chart><c:title><c:tx><c:strRef><c:f>Sheet1!$B$2</c:f></c:strRef></c:tx></c:title>",
+        ),
+        (
+            "</c:ser>",
+            "<c:errBars><c:plus><c:numRef><c:f>Sheet1!$B$2</c:f></c:numRef></c:plus></c:errBars></c:ser>",
+        ),
+        (
+            "</c:ser>",
+            "<c:dLbls><c:dLbl><c:idx val=\"0\"/><c:tx><c:strRef><c:f>Sheet1!$B$2</c:f></c:strRef></c:tx></c:dLbl></c:dLbls></c:ser>",
+        ),
+        (
+            "</c:lineChart>",
+            "<c:extLst><c:ext uri=\"test\"><c15:filteredLineSeries xmlns:c15=\"http://schemas.microsoft.com/office/drawing/2012/chart\"><c15:ser><c:val><c:numRef><c:f>Sheet1!$B$2</c:f></c:numRef></c:val></c15:ser></c15:filteredLineSeries></c:ext></c:extLst></c:lineChart>",
+        ),
+        (
+            "<c:chart>",
+            "<c:chart><c:title><c:tx><c:strRef><c:f>LocalName</c:f></c:strRef></c:tx></c:title>",
+        ),
+    ] {
+        let blocked = swapped(&other, "xl/charts/chart1.xml", from, to);
+        assert!(not_renewed(&p.xml, Some(&blocked), TWO).contains("另一张图表"));
+    }
+    renewed(&p.xml, Some(&other), TWO);
+}
+
+#[test]
+fn malformed_shared_string_counts_are_rejected() {
+    let book = include_bytes!("../samples/fixed/gallery.xlsx");
+    let xml = part_text(book, "xl/charts/chart1.xml");
+    for attr in ["count", "uniqueCount"] {
+        let bad = common::zip::with_part(
+            book,
+            "xl/sharedStrings.xml",
+            &format!(
+                r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" {attr}="18446744073709551615"><si><t>甲</t></si></sst>"#
+            ),
+        );
+        assert!(verify::chart_data(&xml, Some(&bad)).is_err());
+    }
+    let mut oversized = book.to_vec();
+    let central = oversized
+        .windows(4)
+        .position(|b| b == b"PK\x01\x02")
+        .unwrap();
+    oversized[central + 24..central + 28].copy_from_slice(&(501u32 * 1024 * 1024).to_le_bytes());
+    assert!(verify::chart_data(&xml, Some(&oversized)).is_err());
+}
+
+#[test]
+fn repeated_escaped_categories_are_bounded_before_expansion() {
+    let mut rows = vec![(0..64).map(|i| format!("系列{i}")).collect::<Vec<_>>()];
+    for _ in 0..8 {
+        let mut row = vec!["1".to_string(); 64];
+        row[0] = "&".repeat(32767);
+        rows.push(row);
+    }
+    let data = Data::parse(&rows, "column").unwrap();
+    assert!(matches!(
+        create("column", &data, &Look::default(), &Style::default(), None),
+        Err(Stop::Engine(Error::TooLarge { .. }))
+    ));
+    let p = made("column", TWO, json!({}));
+    assert!(matches!(
+        set_data(&p.xml, None, &data, None),
+        Err(Stop::Engine(Error::TooLarge { .. }))
+    ));
 }

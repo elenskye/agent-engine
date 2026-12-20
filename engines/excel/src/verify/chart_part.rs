@@ -1,17 +1,18 @@
 //! 一份图表部件加内嵌工作簿（`crate::chart::part`、engine-ppt）的核对：系列的引用、缓存和工作簿里的格子是同一份
 //! 数据；结构没有 PowerPoint 会修复的写法；换数据时工作簿里别的东西一样没动。自己读一遍，不用写的那边的代码。
 use super::chart_doc::{
-    axis_sound, cached_name, flat, full, markers_match, prefixes_declared, refs_of, sound,
+    axis_sound, cached_name, flat, full, markers_match, prefixes_declared, refs_of, series_paint,
+    sound,
 };
 use super::charts::{N, dom};
 use super::pkg::Zip;
-use super::{Contents, Workbook, close, fail, worksheet};
+use super::{Contents, Workbook, fail, worksheet};
 use crate::Cancel;
 use crate::addr::{Area, cell_name};
 use crate::error::{Error, Result};
 use calamine::{Data, Reader};
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 
 /// 内嵌工作簿一个部件最多这么大。
 const MAX_PART: u64 = 500 * 1024 * 1024;
@@ -100,8 +101,15 @@ pub(crate) fn chart_data_kept(before: &str, after: &str, color_names: &[&str]) -
             .map(flat)
             .collect::<Vec<_>>()
     };
+    let color_kept = |a: &N, from: &str, b: &N, to: &str| {
+        to == "pie"
+            || (from == "line") == (to == "line")
+            || series_paint(a, from) == series_paint(b, to)
+    };
     for (k, (a, b)) in old.series.iter().zip(&new.series).enumerate() {
         if data(a.n) != data(b.n)
+            || (!recolored.contains(&k)
+                && !color_kept(a.n, old.plots[a.plot].kind, b.n, new.plots[b.plot].kind))
             || !markers_match(
                 a.n,
                 old.plots[a.plot].kind,
@@ -121,13 +129,15 @@ pub(crate) fn chart_data_kept(before: &str, after: &str, color_names: &[&str]) -
                 a.n.get("idx").map(flat) == b.n.get("idx").map(flat) && refs_of(a.n) == refs_of(b.n)
             })
             .ok_or(Error::VerifyFailed)?;
-        if !markers_match(
-            a.n,
-            old.plots[a.plot].kind,
-            b.n,
-            new.plots[b.plot].kind,
-            false,
-        ) {
+        if !color_kept(a.n, old.plots[a.plot].kind, b.n, new.plots[b.plot].kind)
+            || !markers_match(
+                a.n,
+                old.plots[a.plot].kind,
+                b.n,
+                new.plots[b.plot].kind,
+                false,
+            )
+        {
             return fail();
         }
     }
@@ -218,29 +228,48 @@ fn same_point(cache: Option<&String>, cell: &Data, numeric: bool, formatted: boo
         Data::Bool(b) => Some(f64::from(u8::from(*b))),
         _ => None,
     };
+    if matches!(cell, Data::Empty) {
+        return cache.is_none_or(String::is_empty);
+    }
+    if let Data::String(value) = cell {
+        if numeric {
+            return cache.is_none_or(|t| {
+                t.trim().is_empty() || t.trim().parse::<f64>().is_ok_and(|x| x == 0.0)
+            });
+        }
+        return cache.map_or(value.is_empty(), |t| t == value);
+    }
     let text = cache.map(|c| c.trim()).filter(|c| !c.is_empty());
     match (text, cell) {
-        (None, Data::Empty) => true,
-        // 值那一列里的字，Excel 当 0 或缺值画。
-        (None, Data::String(_)) if numeric => true,
-        (Some(t), Data::String(_)) if numeric => t.parse::<f64>().is_ok_and(|x| x == 0.0),
-        // 出错的格子缓存里是 `#N/A` 这类。
         (None, Data::Error(_)) => true,
         (Some(t), Data::Error(e)) => {
             t == e.to_string()
                 || (numeric && (t == "#N/A" || t.parse::<f64>().is_ok_and(|x| x == 0.0)))
         }
-        (None, _) | (_, Data::Empty) => cache.is_some_and(|c| *c == shown(cell)),
+        (None, _) => false,
         (Some(t), _) => match (number, t.parse::<f64>()) {
-            // 数当文字存时是照格式显示的：常规格式只留十来位，长的写成 `1.23457E+12`。
             (Some(x), Ok(y)) => {
-                close(x, y) || !numeric && (formatted || (x - y).abs() <= x.abs() * 1e-5)
+                // 常规格式的字符串缓存可能是 Office 缩短过的显示文字。
+                let mantissa = t.split(['e', 'E']).next().unwrap_or(t);
+                let digits = mantissa
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .skip_while(|c| *c == '0')
+                    .count();
+                let shortened = (t.contains(['e', 'E']) && (6..15).contains(&digits))
+                    || (t.contains('.') && (10..15).contains(&digits));
+                x == y
+                    || format!("{x:.14e}") == format!("{y:.14e}")
+                    || !numeric
+                        && (formatted
+                            || (shortened
+                                && format!("{x:.precision$e}", precision = digits - 1)
+                                    == format!("{y:.precision$e}", precision = digits - 1)))
             }
-            // 数当文字缓存时是显示的样子（`2024年`），照格式排的，这里不排。
             (Some(_), Err(_)) => {
                 !numeric && (formatted || matches!(cell, Data::DateTime(_) | Data::Bool(_)))
             }
-            (None, _) => cache.is_some_and(|c| c.trim() == shown(cell).trim()),
+            (None, _) => cache.is_some_and(|c| *c == shown(cell)),
         },
     }
 }
@@ -305,17 +334,93 @@ fn agrees(
 /// 图表的引用、缓存和内嵌工作簿是不是同一份数据：PowerPoint 画面照缓存，一点「编辑数据」就照工作簿，对不上图会
 /// 当场变样。没给工作簿时只查缓存自己（点数、编号、分类和值一样多）。对不上交一句说哪里的话。
 pub fn chart_part(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
-    parts(xml, workbook, true, true)
+    parts(xml, workbook, true, true, None)
 }
 
-/// 同 [`chart_part`]，不管坐标轴的编号。读别人的文件时用：编号是负数的图在 PowerPoint 里照样好好的，不能说成数对不上。
+/// 同 [`chart_part`]，逐部件和系列检查取消。
+pub fn chart_part_with_cancel(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    cancel: &Cancel,
+) -> std::result::Result<(), String> {
+    parts(xml, workbook, true, true, Some(cancel))
+}
+
+/// 同 [`chart_part`]，不管坐标轴的编号。
 pub fn chart_data(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
-    parts(xml, workbook, true, false)
+    parts(xml, workbook, true, false, None)
 }
 
 /// 同 [`chart_part`]，不看跟着格子走的标题：换数据不碰那一块以外的格子，标题原来就旧了的不怪这次改动。
-pub(crate) fn chart_series(xml: &str, workbook: Option<&[u8]>) -> std::result::Result<(), String> {
-    parts(xml, workbook, false, true)
+pub(crate) fn chart_series(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    cancel: Option<&Cancel>,
+) -> std::result::Result<(), String> {
+    parts(xml, workbook, false, true, cancel)
+}
+
+/// 内嵌工作簿先检查部件个数、声明和实际解压量，再交给 calamine。
+pub(crate) fn check_chart_workbook(bytes: &[u8], cancel: Option<&Cancel>) -> Result<()> {
+    const MAX_ENTRIES: usize = 20_000;
+    const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::VerifyFailed)?;
+    if zip.has_duplicate_names() {
+        return Err(Error::VerifyFailed);
+    }
+    if zip.len() > MAX_ENTRIES {
+        return Err(Error::too_large(MAX_TOTAL));
+    }
+    let mut left = MAX_TOTAL;
+    for i in 0..zip.len() {
+        crate::cancel::check(cancel)?;
+        let part = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
+        if part.size() > MAX_PART {
+            return Err(Error::too_large(MAX_PART));
+        }
+        if part.size() > left {
+            return Err(Error::too_large(MAX_TOTAL));
+        }
+        let strings = part
+            .name()
+            .is_ok_and(|n| n.to_ascii_lowercase().ends_with("/sharedstrings.xml"));
+        let limit = MAX_PART.min(left);
+        // 同核对器自己的包读取一样，声明长度与实际读出的长度都检查。
+        let mut r = part.take(limit + 1);
+        let consumed = if strings {
+            let mut xml = Vec::new();
+            r.read_to_end(&mut xml).map_err(|_| Error::VerifyFailed)?;
+            if xml.len() as u64 > limit {
+                return Err(Error::too_large(limit));
+            }
+            let mut reader = quick_xml::Reader::from_reader(xml.as_slice());
+            loop {
+                use quick_xml::events::Event;
+                match reader.read_event().map_err(|_| Error::VerifyFailed)? {
+                    Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "sst" => {
+                        for key in ["count", "uniqueCount"] {
+                            if let Some(n) = crate::xml::attr(&e, key)
+                                && n.parse::<u64>().ok().is_none_or(|n| n > xml.len() as u64)
+                            {
+                                return Err(Error::VerifyFailed);
+                            }
+                        }
+                        break;
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+            }
+            xml.len() as u64
+        } else {
+            std::io::copy(&mut r, &mut std::io::sink()).map_err(|_| Error::VerifyFailed)?
+        };
+        if consumed > limit {
+            return Err(Error::too_large(limit));
+        }
+        left -= consumed;
+    }
+    Ok(())
 }
 
 fn parts(
@@ -323,6 +428,26 @@ fn parts(
     workbook: Option<&[u8]>,
     with_titles: bool,
     with_axes: bool,
+    cancel: Option<&Cancel>,
+) -> std::result::Result<(), String> {
+    if let Some(bytes) = workbook {
+        check_chart_workbook(bytes, cancel).map_err(|e| match e {
+            Error::TooLarge { .. } | Error::Cancelled => e.to_string(),
+            _ => "内嵌工作簿读不出来".to_string(),
+        })?;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        parts_impl(xml, workbook, with_titles, with_axes, cancel)
+    }))
+    .unwrap_or_else(|_| Err("内嵌工作簿读不出来".into()))
+}
+
+fn parts_impl(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    with_titles: bool,
+    with_axes: bool,
+    cancel: Option<&Cancel>,
 ) -> std::result::Result<(), String> {
     let root = dom(xml).ok_or("图表的 XML 读不懂")?;
     let got = full(&root).map_err(|_| "图表的 XML 读不懂")?;
@@ -355,6 +480,7 @@ fn parts(
         }
     }
     for (k, s) in got.series.iter().enumerate() {
+        crate::cancel::check(cancel).map_err(|e| e.to_string())?;
         let name = s.n.at(&["tx", "strRef", "strCache", "pt", "v"]);
         let what = match name {
             Some(n) => format!("系列 {}「{}」", k + 1, n.text.trim()),
@@ -442,6 +568,33 @@ pub(crate) fn chart_workbook(
             return fail();
         }
     }
+    for (path, kind, _) in super::names::parts(&new)? {
+        crate::cancel::check(cancel)?;
+        if kind != super::names::Part::Chart {
+            continue;
+        }
+        let xml = new.text(&path)?.ok_or(Error::VerifyFailed)?;
+        for formula in super::names::formulas(&xml, kind)? {
+            let formula = formula.trim().trim_start_matches('=');
+            let external = formula
+                .rsplit_once('!')
+                .is_some_and(|(name, _)| name.trim_start_matches('\'').starts_with('['));
+            if external {
+                continue;
+            }
+            let (name, area) = target(formula).ok_or(Error::VerifyFailed)?;
+            if name.to_lowercase() == sheet.to_lowercase()
+                && areas.iter().any(|a| {
+                    a.first_col <= area.last_col
+                        && area.first_col <= a.last_col
+                        && a.first_row <= area.last_row
+                        && area.first_row <= a.last_row
+                })
+            {
+                return fail();
+            }
+        }
+    }
     if tables.is_empty() {
         return Ok(());
     }
@@ -466,8 +619,12 @@ pub(crate) fn chart_workbook(
                 .map(|k| k.text.clone()),
         );
     }
-    let mut wb = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
-    let cells = worksheet(&mut wb, sheet, cancel)?;
+    check_chart_workbook(after, cancel)?;
+    let cells = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut wb = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
+        worksheet(&mut wb, sheet, cancel)
+    }))
+    .map_err(|_| Error::VerifyFailed)??;
     for t in tables {
         let root = read(&new, t)?;
         let table = root
@@ -589,6 +746,24 @@ mod tests {
         };
         let r = edit(bytes, &Open::new("图.xlsx"), &request).unwrap();
         r.bytes.unwrap_or_else(|| panic!("{:?}", r.rejected))
+    }
+
+    #[test]
+    fn cache_comparisons_use_office_precision_and_exact_text() {
+        for (cell, cache, numeric) in [
+            (Data::Float(1e9), "1000000001", true),
+            (Data::Float(0.0), "0.0000000001", true),
+            (Data::Empty, "空的", false),
+            (Data::String("甲".into()), " 甲", false),
+        ] {
+            assert!(!same_point(Some(&cache.to_string()), &cell, numeric, false));
+        }
+        assert!(same_point(
+            Some(&"2.2000000000000002".into()),
+            &Data::Float(2.2),
+            true,
+            false
+        ));
     }
 
     #[test]

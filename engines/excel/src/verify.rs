@@ -44,8 +44,10 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-pub(crate) use chart_part::{chart_axes, chart_data_kept, chart_series, chart_workbook, chart_xml};
-pub use chart_part::{chart_data, chart_part};
+pub(crate) use chart_part::{
+    chart_axes, chart_data_kept, chart_series, chart_workbook, chart_xml, check_chart_workbook,
+};
+pub use chart_part::{chart_data, chart_part, chart_part_with_cancel};
 pub use charts::charts;
 pub use format::compare as compare_format;
 pub use images::images;

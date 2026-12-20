@@ -863,3 +863,51 @@ fn scatter_markers_keep_their_original_bytes() {
     let broken = with_part(&out, name, &xml.replace(custom, original));
     assert!(verify::charts(&source, &broken, &r, &open()).is_err());
 }
+
+#[test]
+fn color_adjustments_are_migrated_and_verified_by_excel_chart() {
+    let (one, _) = ok(
+        &gallery(),
+        &req(
+            json!({"add":[{"sheet":"月度","type":"column","data":"A1:B13","series":[{"index":1,"color":"#123456"}]}]}),
+        ),
+    );
+    let path = "xl/charts/chart5.xml";
+    let xml = part(&one, path).unwrap().replace(
+        "<a:srgbClr val=\"123456\"/>",
+        "<a:srgbClr val=\"123456\"><a:alpha val=\"50000\"/><a:lumMod val=\"80000\"/></a:srgbClr>",
+    );
+    let one = with_part(&one, path, &xml);
+    let request = req(json!({"edit":[{"sheet":"月度","chart":4,"type":"line"}]}));
+    let (out, _) = ok(&one, &request);
+    let xml = part(&out, path).unwrap();
+    assert!(xml.contains("<a:alpha val=\"50000\"/><a:lumMod val=\"80000\"/>"));
+    let broken = with_part(&out, path, &xml.replace("<a:alpha val=\"50000\"/>", ""));
+    assert!(verify::charts(&one, &broken, &request, &open()).is_err());
+}
+
+#[test]
+fn excel_chart_edits_primary_axis_when_secondary_plot_is_first() {
+    let (one, _) = ok(
+        &gallery(),
+        &req(
+            json!({"add":[{"sheet":"月度","type":"column","data":"A1:C13","series":[{"index":2,"type":"line","secondary":true}],"axes":{"value":{"title":"主轴"},"secondary":{"title":"次轴"}}}]}),
+        ),
+    );
+    let path = "xl/charts/chart5.xml";
+    let xml = part(&one, path).unwrap();
+    let a = xml.find("<c:barChart>").unwrap();
+    let m = xml.find("<c:lineChart>").unwrap();
+    let b = xml.find("</c:lineChart>").unwrap() + "</c:lineChart>".len();
+    let xml = format!("{}{}{}{}", &xml[..a], &xml[m..b], &xml[a..m], &xml[b..]);
+    let one = with_part(&one, path, &xml);
+    let (out, _) = ok(
+        &one,
+        &req(json!({"edit":[{"sheet":"月度","chart":4,"axes":{"value":{"title":"新主轴"}}}]})),
+    );
+    let xml = part(&out, path).unwrap();
+    let first = xml.find("<c:valAx>").unwrap();
+    let end = xml[first..].find("</c:valAx>").unwrap() + first;
+    assert!(xml[first..end].contains("新主轴"));
+    assert!(xml[end..].contains("次轴"));
+}

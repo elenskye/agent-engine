@@ -161,12 +161,40 @@ impl Data {
         if bad.is_empty() { Ok(()) } else { Err(bad) }
     }
 
+    /// 缓存会为每个系列重复分类；扩展 XML 前先限制预计的部件大小。
+    pub(super) fn check_size(
+        &self,
+        original: usize,
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<(), crate::Error> {
+        let escaped = |s: &str| {
+            s.bytes()
+                .map(|b| match b {
+                    b'&' => 5,
+                    b'<' | b'>' => 4,
+                    _ => 1,
+                })
+                .sum::<usize>()
+        };
+        let cats = self.cats.iter().map(|c| escaped(c) + 128).sum::<usize>();
+        let mut bytes = original + 16 * 1024;
+        for name in &self.names {
+            crate::cancel::check(cancel)?;
+            bytes += escaped(name) + cats + self.points() * 400 + 4096;
+            if bytes > super::MAX_CHART_XML {
+                return Err(crate::Error::too_large(super::MAX_CHART_XML as u64));
+            }
+        }
+        Ok(())
+    }
+
     /// 写成 `grid` 那一块的系列：引用、缓存。`cats` 是分类当数写时的 (数, 格式码)，没有就写成字。
     pub(super) fn series_at(
         &self,
         grid: &Grid,
         cats: Option<(Vec<Option<f64>>, Option<String>)>,
-    ) -> Vec<Series> {
+        cancel: Option<&crate::Cancel>,
+    ) -> crate::Result<Vec<Series>> {
         let n = self.points() as u32;
         let (nums, format) = match cats {
             Some((x, f)) => (Some(x), f),
@@ -183,21 +211,28 @@ impl Data {
             format,
         };
         (0..self.names.len())
-            .map(|k| Series {
-                name_ref: grid.name(k as u32),
-                name: self.names[k].clone(),
-                cat: Some(cat.clone()),
-                val_ref: grid.values(k as u32, n),
-                vals: self.vals[k].clone(),
-                format: None,
+            .map(|k| {
+                crate::cancel::check(cancel)?;
+                Ok(Series {
+                    name_ref: grid.name(k as u32),
+                    name: self.names[k].clone(),
+                    cat: Some(cat.clone()),
+                    val_ref: grid.values(k as u32, n),
+                    vals: self.vals[k].clone(),
+                    format: None,
+                })
             })
             .collect()
     }
 
     /// 新建时的系列：在 [`SHEET`](super::SHEET) 上从 A1 起；散点图的 x 是数，别的分类一律是字。
-    pub(super) fn series(&self, kind: &str) -> Vec<Series> {
+    pub(super) fn series(
+        &self,
+        kind: &str,
+        cancel: Option<&crate::Cancel>,
+    ) -> crate::Result<Vec<Series>> {
         let xs = (kind == "scatter").then(|| (self.xs(), None));
-        self.series_at(&Grid::fresh(), xs)
+        self.series_at(&Grid::fresh(), xs, cancel)
     }
 
     /// 散点图的 x（`fits` 过了的都是数）。

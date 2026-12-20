@@ -1059,7 +1059,7 @@ fn plan_add(
         .filter(|t| !t.is_empty())
         .map(String::from);
     // 先照 type 写一张，再按 series 分组、加样子。
-    let base = build::chart_xml(&kind, title.as_deref(), &series);
+    let base = build::chart_xml(&kind, title.as_deref(), &series, None)?;
     let doc = model::chart_doc(&base, false)?;
     let names: Vec<String> = series.iter().map(|s| s.name.clone()).collect();
     let shaped = match shape(

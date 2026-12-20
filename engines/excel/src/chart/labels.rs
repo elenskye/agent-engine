@@ -130,7 +130,7 @@ fn on(e: &El, local: &str) -> bool {
 
 /// 这一段（整个系列的，或一个点的）显示着什么没有。
 fn visible(e: &El) -> bool {
-    !on(e, "delete") && SHOWS.iter().any(|(_, x)| on(e, x))
+    !on(e, "delete") && (e.child("tx").is_some() || SHOWS.iter().any(|(_, x)| on(e, x)))
 }
 
 /// 换掉（`Some`）或去掉（`None`）几个直属子元素，照 [`ORDER`] 放；别的原样。
@@ -259,23 +259,18 @@ fn one(
             .is_some_and(|b| visible(b) || b.kids("dLbl").any(visible));
         match (base, block) {
             (Some(text), Some(b)) if shown || (want.show.is_some() && !on(&b, "delete")) => {
-                // 先改一个个点的：自己写了字的、藏掉的不碰。
+                // 先改一个个点的：保留自定义文字，藏掉的不碰。
                 let mut inner = Patches::default();
                 for d in b.kids("dLbl") {
-                    if on(d, "delete") || d.child("tx").is_some() {
+                    if on(d, "delete") || (d.child("tx").is_some() && want.show.is_some()) {
                         continue;
                     }
                     inner.put(d.start, d.end, changed(text, d, cp, want));
                 }
                 let text = inner.apply(text).ok_or_else(|| bad(LABEL))?;
                 let b = chart_fragment(&text, &root).ok_or_else(|| bad(LABEL))?;
-                // 只有几个点有标签、又没说要显示什么：整个系列的还是关着。
-                let mine = if visible(&b) || want.show.is_some() {
-                    changed(&text, &b, cp, want)
-                } else {
-                    text
-                };
-                put(mine);
+                // 没指定 show 时，只改所写的格式、位置，系列原来的显示开关照旧。
+                put(changed(&text, &b, cp, want));
             }
             _ => {
                 out.assumed = want.show.is_none();
@@ -308,7 +303,7 @@ pub(super) fn labelled(
     let cp = root.prefix().to_string();
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
-    let metas = model::metas(&plots);
+    let metas = model::metas(chart, &plots);
     let sers = model::ordered(&plots);
     let mut p = Patches::default();
     let (mut assumed, mut gone) = (false, vec![]);
@@ -333,16 +328,19 @@ pub(super) fn labelled(
 
 /// 写在绘图元素上的标签（管着它下面没自己写标签的系列）搬进各个系列，画面一样。换图型会重建绘图元素，不先搬，
 /// 标签就丢了。
-pub(super) fn sunk(xml: &str) -> Plain<String> {
+pub(super) fn sunk(xml: &str, points_only: bool) -> Plain<String> {
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
-    let metas = model::metas(&plots);
+    let metas = model::metas(chart, &plots);
     let mut p = Patches::default();
     for (plot, meta) in plots.iter().zip(&metas) {
         let Some(d) = plot.child("dLbls") else {
             continue;
         };
+        if points_only && d.child("dLbl").is_none() {
+            continue;
+        }
         for ser in plot
             .kids("ser")
             .chain(model::hidden_of(plot))
@@ -351,7 +349,14 @@ pub(super) fn sunk(xml: &str) -> Plain<String> {
             let at = ser.place("dLbls", ser_order(&meta.kind));
             p.put(at, at, d.raw(xml));
         }
-        p.put(d.start, d.end, "");
+        if points_only {
+            // 换数据时绘图元素的通用标签样式仍留在原处；逐点标签各自跟系列的分类走。
+            for point in d.kids("dLbl") {
+                p.put(point.start, point.end, "");
+            }
+        } else {
+            p.put(d.start, d.end, "");
+        }
     }
     p.apply(xml).ok_or_else(|| bad(LABEL))
 }

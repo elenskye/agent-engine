@@ -294,14 +294,14 @@ pub(super) fn regrouped(
     let root = parse(xml).ok_or_else(|| bad(label))?;
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
     let plots = model::plots(chart);
-    let metas = model::metas(&plots);
+    let metas = model::metas(chart, &plots);
     let changes_type = model::ordered(&plots)
         .iter()
         .zip(targets)
         .any(|((i, _), t)| metas[*i].kind != t.0);
     let sunk;
     let (xml, root) = if sink_labels || changes_type {
-        sunk = labels::sunk(xml)?;
+        sunk = labels::sunk(xml, false)?;
         (sunk.as_str(), parse(&sunk).ok_or_else(|| bad(label))?)
     } else {
         (xml, root)
@@ -309,7 +309,7 @@ pub(super) fn regrouped(
     let cp = root.prefix().to_string();
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
     let plots = model::plots(chart);
-    let metas = model::metas(&plots);
+    let metas = model::metas(chart, &plots);
     let olds = model::ordered(&plots);
     let slots = combo::layout(&metas, targets);
     // 新系列的编号避开整张图里用过的（隐藏的也算）。
@@ -346,7 +346,7 @@ pub(super) fn regrouped(
                 let old_kind = &metas[*pi].kind;
                 let (x, d) = build::merged_ser(&cp, old, xml, kind, new, old_kind, true);
                 dropped.extend(d);
-                let (x, changed) = converted_color(&x, old, old_kind, kind, &cp, &a)?;
+                let (x, changed) = converted_color(&x, old, old_kind, kind, &cp, &a, &mut dropped)?;
                 percent |= changed;
                 if moved || metas[*pi].stacked() != stacked {
                     let (x, s) = style::strip_position(&x, old, kind, stacked)?;
@@ -384,6 +384,7 @@ pub(super) fn converted_color(
     kind: &str,
     cp: &str,
     a: &Ap<'_>,
+    dropped: &mut Vec<&'static str>,
 ) -> Plain<(String, bool)> {
     let by_line = |k: &str| matches!(k, "line" | "scatter");
     let mut x = ser.to_string();
@@ -391,9 +392,31 @@ pub(super) fn converted_color(
         if kind == "pie" {
             x = style::with_points(&x, old, cp, a)?;
         } else if by_line(kind) != by_line(old_kind) {
+            let root = crate::xml::patch::chart_fragment(&x, old).ok_or_else(|| bad(LABEL))?;
+            let shape = root.child("spPr");
+            let holder = if by_line(old_kind) {
+                shape.and_then(|s| s.child("ln"))
+            } else {
+                shape
+            };
+            let solid = holder
+                .and_then(|h| h.child("solidFill"))
+                .map(|f| f.raw(&x).to_string());
+            if solid.is_none()
+                && holder.is_some_and(|h| {
+                    h.children.iter().any(|f| {
+                        matches!(
+                            f.local(),
+                            "gradFill" | "pattFill" | "blipFill" | "noFill" | "grpFill"
+                        )
+                    })
+                })
+            {
+                dropped.push("系列填充或线条的格式");
+            }
             x = style::without_shape(&x, old)?;
-            if let Some(color) = style::own_color(old, old_kind) {
-                x = style::with_color(&x, old, cp, a, kind, &color)?;
+            if let Some(solid) = solid {
+                x = style::with_solid(&x, old, cp, a, kind, &solid)?;
             }
         }
         if old_kind == "pie" {
@@ -420,7 +443,7 @@ pub(super) fn styled(
         let a = Ap { ap: &ap, declare };
         let chart = root.child("chart").ok_or_else(|| bad(label))?;
         let plots = model::plots(chart);
-        let metas = model::metas(&plots);
+        let metas = model::metas(chart, &plots);
         let sers = model::ordered(&plots);
         let mut p = Patches::default();
         for (k, color, lab) in &s.looks {
@@ -449,7 +472,7 @@ pub(super) fn styled(
     if !s.axes.is_empty() {
         let root = parse(&xml).ok_or_else(|| bad(label))?;
         let chart = root.child("chart").ok_or_else(|| bad(label))?;
-        let metas = model::metas(&model::plots(chart));
+        let metas = model::metas(chart, &model::plots(chart));
         let primary = metas.iter().find(|m| !m.secondary).and_then(|m| m.ax);
         let second = metas.iter().find(|m| m.secondary).and_then(|m| m.ax);
         let ids: Vec<(u32, &Option<String>, &Option<String>)> = s

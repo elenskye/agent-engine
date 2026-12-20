@@ -394,6 +394,11 @@ impl<'a> Package<'a> {
             return Ok(hit);
         }
         let text = match self.bytes_until(name, None)? {
+            Some(b) if name.to_ascii_lowercase().ends_with(".rels") => Some(for_write(
+                engine_core::office::relationship_text(&b)
+                    .map_err(|_| damaged())?
+                    .into_owned(),
+            )?),
             Some(b) => Some(for_write(String::from_utf8(b).map_err(|_| damaged())?)?),
             None => None,
         };
@@ -606,9 +611,9 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
     let removed: HashSet<String> = job.removed.iter().map(|k| k.to_lowercase()).collect();
     let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let failed = |_| Error::Damaged { part: "新文件" };
-    let put = |w: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: String, text: &str| {
-        w.start_file(name, options(text.len())).map_err(failed)?;
-        w.write_all(text.as_bytes())
+    let put = |w: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: String, bytes: &[u8]| {
+        w.start_file(name, options(bytes.len())).map_err(failed)?;
+        w.write_all(bytes)
             .map_err(|_| Error::Damaged { part: "新文件" })
     };
     for i in 0..zip.len() {
@@ -623,7 +628,18 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
             continue;
         }
         match replaced.get(&low) {
-            Some(text) => put(&mut w, name, text)?,
+            Some(text) if low.ends_with(".rels") => {
+                let mut bom = [0u8; 2];
+                let mut part = zip.by_index(i).map_err(|_| damaged())?;
+                if part.size() >= 2 {
+                    part.read_exact(&mut bom)
+                        .map_err(|_| Error::Damaged { part: "新文件" })?;
+                }
+                drop(part);
+                let bytes = engine_core::office::relationship_bytes(text, &bom);
+                put(&mut w, name, &bytes)?;
+            }
+            Some(text) => put(&mut w, name, text.as_bytes())?,
             None => {
                 let f = zip.by_index_raw(i).map_err(|_| damaged())?;
                 w.raw_copy_file(f).map_err(failed)?;
@@ -633,7 +649,7 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
     for (name, part) in job.created {
         check()?;
         match part {
-            NewPart::Text(text) => put(&mut w, name, &text)?,
+            NewPart::Text(text) => put(&mut w, name, text.as_bytes())?,
             NewPart::Bytes(data) => {
                 w.start_file(name, options(data.len())).map_err(failed)?;
                 w.write_all(&data)

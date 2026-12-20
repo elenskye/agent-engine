@@ -362,7 +362,7 @@ pub(super) fn applied(
     if !plan.axes.is_empty() {
         let root = parse(&xml).ok_or_else(|| bad(LABEL))?;
         let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
-        let metas = model::metas(&model::plots(chart));
+        let metas = model::metas(chart, &model::plots(chart));
         let pair = |second: bool| metas.iter().find(|m| m.secondary == second)?.ax;
         for (which, title, _) in &plan.axes {
             let id = match which {
@@ -508,7 +508,7 @@ fn colored(xml: &str, colors: &[(usize, Option<Paint>)]) -> Plain<String> {
     let a = Ap { ap: &ap, declare };
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
-    let metas = model::metas(&plots);
+    let metas = model::metas(chart, &plots);
     let sers = model::ordered(&plots);
     let mut p = Patches::default();
     for (k, color) in colors {
@@ -528,7 +528,7 @@ pub(super) fn retyped(xml: &str, targets: &[Target], notes: &mut Vec<String>) ->
     let root = parse(xml).ok_or_else(|| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
-    let metas = model::metas(&plots);
+    let metas = model::metas(chart, &plots);
     let old_axes: Vec<u32> = metas
         .iter()
         .filter_map(|m| m.ax)
