@@ -1,4 +1,4 @@
-use super::{DATA_NOTE, fence, load, scope, tool_error};
+use super::{DATA_NOTE, converted_note, fence, load, scope, tool_error};
 use crate::Limits;
 use engine_core::{
     call::{Ctx, Output, Quote, ToolError},
@@ -48,7 +48,8 @@ pub(super) fn run(
             found.hits.len()
         );
     }
-    let data = serde_json::to_value(found).map_err(|_| ToolError::of("internal"))?;
+    let mut data = serde_json::to_value(found).map_err(|_| ToolError::of("internal"))?;
+    converted_note(&doc, &mut data, &mut text);
     Ok(Output {
         text,
         data,

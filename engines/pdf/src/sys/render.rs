@@ -1,14 +1,18 @@
 use std::{ptr, slice};
 
 use objc2::{AnyThread, runtime::AnyObject};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImageCompressionFactor};
+use objc2_app_kit::{
+    NSAttributedStringNSStringDrawing, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSFont,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
+    NSImageCompressionFactor,
+};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
     CGBitmapContextGetData, CGBitmapContextGetHeight, CGBitmapContextGetWidth, CGColorSpace,
     CGContext, CGImageAlphaInfo,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSString};
 use objc2_pdf_kit::{PDFDisplayBox, PDFPage};
 
 use crate::{Error, Image, ImageFormat};
@@ -19,19 +23,23 @@ pub(super) fn render(
     format: ImageFormat,
     max_side: u32,
 ) -> Result<Image, Error> {
-    let error = || Error::Render { page: index };
     let (bitmap, _) = draw_page(page, index, format, max_side)?;
-    let width = CGBitmapContextGetWidth(Some(&bitmap)) as u32;
-    let height = CGBitmapContextGetHeight(Some(&bitmap)) as u32;
+    encode(&bitmap, index, format)
+}
+
+fn encode(bitmap: &CGContext, index: u32, format: ImageFormat) -> Result<Image, Error> {
+    let error = || Error::Render { page: index };
+    let width = CGBitmapContextGetWidth(Some(bitmap)) as u32;
+    let height = CGBitmapContextGetHeight(Some(bitmap)) as u32;
 
     let bytes = match format {
         ImageFormat::Gray => {
-            let stride = CGBitmapContextGetBytesPerRow(Some(&bitmap));
+            let stride = CGBitmapContextGetBytesPerRow(Some(bitmap));
             let len = stride
                 .checked_mul(height as usize)
                 .filter(|&len| len <= isize::MAX as usize)
                 .ok_or_else(error)?;
-            let data = CGBitmapContextGetData(Some(&bitmap)).cast::<u8>();
+            let data = CGBitmapContextGetData(Some(bitmap)).cast::<u8>();
             if data.is_null() || stride < width as usize {
                 return Err(error());
             }
@@ -42,7 +50,7 @@ pub(super) fn render(
                 .collect()
         }
         ImageFormat::Jpeg | ImageFormat::Png => {
-            let cg_image = CGBitmapContextCreateImage(Some(&bitmap)).ok_or_else(error)?;
+            let cg_image = CGBitmapContextCreateImage(Some(bitmap)).ok_or_else(error)?;
             let image = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg_image);
             let (kind, props) = if matches!(format, ImageFormat::Jpeg) {
                 let quality = NSNumber::numberWithDouble(0.85);
@@ -128,4 +136,117 @@ pub(super) fn white_bitmap(
         CGRect::new(CGPoint::ZERO, CGSize::new(width.into(), height.into())),
     );
     Some(bitmap)
+}
+
+// 统一尺寸的缩略格，直接绘制到总览位图；格子下面写页码，隐藏页的写红字。
+pub(super) fn overview(
+    pdf: &super::Pdf,
+    pages: &[(u32, bool)],
+    max_side: u32,
+    cancel: &crate::Cancel,
+) -> Result<Image, Error> {
+    let bad = || Error::Render {
+        page: pages.first().map_or(1, |p| p.0),
+    };
+    if pages.is_empty() || pages.len() > 12 || !(256..=4096).contains(&max_side) {
+        return Err(bad());
+    }
+    let first = pdf.page_box(pages[0].0)?;
+    let mut w = first.0.width;
+    let mut h = first.0.height;
+    if first.1.rem_euclid(180) == 90 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Err(bad());
+    }
+    // 每格留百分之十二的高度给页码。最多三列四行，页少时格子少、每格更大。
+    let cols = pages.len().min(3);
+    let rows = pages.len().div_ceil(3);
+    let ratio = (w / h).clamp(0.2, 5.0);
+    let grid_ratio = cols as f64 * ratio / rows as f64 / 1.12;
+    let width = (f64::from(max_side) * grid_ratio.min(1.0)).round() as u32;
+    let height = (f64::from(max_side) / grid_ratio.max(1.0)).round() as u32;
+    let bitmap = white_bitmap(width, height, ImageFormat::Jpeg).ok_or_else(bad)?;
+    let ctx = Some(&*bitmap);
+    let (cw, ch) = (
+        f64::from(width) / cols as f64,
+        f64::from(height) / rows as f64,
+    );
+    let rect = |x, y, w, h| CGRect::new(CGPoint::new(x, y), CGSize::new(w, h));
+    for (i, &(page, hidden)) in pages.iter().enumerate() {
+        cancel.check()?;
+        let x = (i % cols) as f64 * cw;
+        let y = (rows - 1 - i / cols) as f64 * ch;
+        let label = (ch * 0.12).max(5.0);
+        let margin = (cw.min(ch) * 0.025).max(1.0);
+        pdf.with_page(page, |native| {
+            // SAFETY: PDFPage 及绘图上下文限当前线程使用。
+            let (bounds, rotation) = unsafe {
+                (
+                    native.boundsForBox(PDFDisplayBox::CropBox),
+                    native.rotation(),
+                )
+            };
+            let (mut pw, mut ph) = (bounds.size.width, bounds.size.height);
+            if rotation.rem_euclid(180) == 90 {
+                std::mem::swap(&mut pw, &mut ph);
+            }
+            if !pw.is_finite() || !ph.is_finite() || pw <= 0.0 || ph <= 0.0 {
+                return Err(bad());
+            }
+            let scale = ((cw - 2.0 * margin) / pw).min((ch - label - 2.0 * margin) / ph);
+            let (dw, dh) = (pw * scale, ph * scale);
+            let (left, bottom) = (x + (cw - dw) / 2.0, y + label + (ch - label - dh) / 2.0);
+            CGContext::save_g_state(ctx);
+            CGContext::clip_to_rect(ctx, rect(left, bottom, dw, dh));
+            CGContext::translate_ctm(ctx, left, bottom);
+            CGContext::scale_ctm(ctx, scale, scale);
+            // SAFETY: 同上，页面和位图都只在当前线程用。
+            unsafe { native.drawWithBox_toContext(PDFDisplayBox::CropBox, &bitmap) };
+            CGContext::restore_g_state(ctx);
+            CGContext::set_gray_stroke_color(ctx, 0.7, 1.0);
+            CGContext::stroke_rect_with_width(ctx, rect(left, bottom, dw, dh), 1.0);
+            Ok(())
+        })?;
+        let name = if hidden {
+            format!("{page}（隐藏）")
+        } else {
+            page.to_string()
+        };
+        caption(&bitmap, &name, hidden, x + cw / 2.0, y, label);
+    }
+    encode(&bitmap, pages[0].0, ImageFormat::Jpeg)
+}
+
+/// 在 `center` 两边居中写一行页码，行高 `height`，底边在 `bottom`。
+fn caption(bitmap: &CGContext, text: &str, red: bool, center: f64, bottom: f64, height: f64) {
+    let font = NSFont::systemFontOfSize(height * 0.7);
+    let color = if red {
+        NSColor::colorWithSRGBRed_green_blue_alpha(0.8, 0.12, 0.12, 1.0)
+    } else {
+        NSColor::colorWithSRGBRed_green_blue_alpha(0.1, 0.1, 0.1, 1.0)
+    };
+    // SAFETY: 字体、颜色、图形上下文都只在当前线程用；状态成对保存、恢复。
+    unsafe {
+        let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSFontAttributeName, NSForegroundColorAttributeName],
+            &[&font, &color],
+        );
+        let text = NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str(text),
+            Some(&attributes),
+        );
+        let size = text.size();
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(
+            &NSGraphicsContext::graphicsContextWithCGContext_flipped(bitmap, false),
+        ));
+        text.drawAtPoint(CGPoint::new(
+            center - size.width / 2.0,
+            bottom + (height - size.height) / 2.0,
+        ));
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
 }

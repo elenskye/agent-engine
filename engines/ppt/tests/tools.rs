@@ -15,6 +15,9 @@ fn manifest_and_examples() {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), bytes).unwrap();
     }
+    assert!(engine_ppt::office::use_for_tools(Box::new(
+        engine_ppt::office::Fake::default()
+    )));
     let toolkit = tools::toolkit();
     check_all(
         toolkit.manifest(),
@@ -26,6 +29,7 @@ fn manifest_and_examples() {
             "ppt_edit",
             "ppt_object",
             "ppt_chart",
+            "ppt_pages",
         ],
     )
     .unwrap();

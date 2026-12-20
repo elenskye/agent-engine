@@ -22,7 +22,7 @@ pub(super) fn run(
     if larger(ctx.files, file, limits.file) {
         return Err(tool_error(Error::TooLarge));
     }
-    let bytes = ctx.files.read(file)?;
+    let bytes = super::read_file(ctx, file)?;
     let images = |src: &str| {
         if larger(ctx.files, src, crate::edit::MAX_IMAGE as u64) {
             return Err("超过 20 MB，请先缩小".to_owned());

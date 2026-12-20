@@ -13,6 +13,7 @@ pub use variants::{alternate, groups, legacy_comments, long, masters, strict, te
 pub fn all() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("report.pptx", report()),
+        ("overflow.pptx", overflow()),
         ("shows.pptx", shows()),
         ("groups.pptx", groups()),
         ("masters.pptx", masters()),
@@ -24,4 +25,16 @@ pub fn all() -> Vec<(&'static str, Vec<u8>)> {
         ("template.potx", template()),
         ("default.pptx", crate::template::builtin().to_vec()),
     ]
+}
+
+pub fn overflow() -> Vec<u8> {
+    let mut deck = base::Deck::new(1, 1280);
+    deck.slide(
+        3,
+        &objects::rectangle(3, "太小的框", [100, 100, 100, 40], &"字".repeat(200)),
+        "",
+        base::OVR,
+        "",
+    );
+    deck.finish(false, false, false, "", "")
 }

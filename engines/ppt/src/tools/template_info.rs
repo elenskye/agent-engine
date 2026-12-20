@@ -1,4 +1,4 @@
-use super::{fence, load, tool_error};
+use super::{fence, load_raw, tool_error};
 use crate::{
     Document, Limits, Open,
     read::render::flat,
@@ -24,7 +24,7 @@ pub(super) fn run(
         };
         Document::open(template::builtin(), &options).map_err(tool_error)?
     } else {
-        load(limits, args, ctx)?
+        load_raw(limits, args, ctx)?
     };
     let mut info = template::info(&doc);
     let total = info.layouts.len();

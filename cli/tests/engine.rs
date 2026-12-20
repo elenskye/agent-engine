@@ -86,6 +86,7 @@ fn version_list_and_tools() {
         "ppt_read",
         "ppt_find",
         "ppt_template_info",
+        "ppt_pages",
         "ppt_create",
         "ppt_edit",
         "ppt_object",
@@ -813,7 +814,7 @@ fn tool_definition_budgets() {
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 74);
+    assert_eq!(specs.len(), 75);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");

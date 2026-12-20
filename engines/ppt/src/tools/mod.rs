@@ -4,6 +4,7 @@ mod create;
 mod edit;
 mod find;
 mod object;
+mod pages;
 mod read;
 mod template_info;
 mod written;
@@ -25,6 +26,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/ppt_edit.json"),
     include_str!("../../tools/ppt_object.json"),
     include_str!("../../tools/ppt_chart.json"),
+    include_str!("../../tools/ppt_pages.json"),
 ];
 
 const DATA_NOTE: &str =
@@ -55,6 +57,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("ppt_edit", handler!("ppt_edit", edit::run)),
             ("ppt_object", handler!("ppt_object", object::run)),
             ("ppt_chart", handler!("ppt_chart", chart::run)),
+            ("ppt_pages", handler!("ppt_pages", pages::run)),
         ],
     )
     .expect("清单和实现一一对应")
@@ -95,7 +98,7 @@ fn tool_error(e: Error) -> ToolError {
     if matches!(e, Error::OldFormat(_)) {
         return ToolError::new(
             "unsupported",
-            "老格式（.ppt、Keynote）还读不了。",
+            "老格式（.ppt、Keynote）只能读。",
             "请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再给你。",
             false,
         );
@@ -111,6 +114,14 @@ fn tool_error(e: Error) -> ToolError {
         Error::BadArgs => "bad_args",
         Error::BadPage(_) => "bad_page",
         Error::StaleCursor => "stale_cursor",
+        Error::NoOffice(_) => "no_powerpoint",
+        Error::PageMismatch => "page_mismatch",
+        Error::Office(engine_core::office::Error::Busy(_)) => "powerpoint_busy",
+        Error::Office(engine_core::office::Error::Stuck(_)) => "powerpoint_stuck",
+        Error::Office(engine_core::office::Error::Script(ref m)) if m.contains("自动化") => {
+            "automation_denied"
+        }
+        Error::Office(_) => "powerpoint_failed",
     };
     if kind == "cancelled" {
         return ToolError::of(kind);
@@ -129,7 +140,7 @@ fn tool_error(e: Error) -> ToolError {
     ToolError::new(kind, message, hint, retry)
 }
 
-fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
+fn load_raw(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
     if ctx
         .files
@@ -139,7 +150,7 @@ fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolEr
     {
         return Err(tool_error(Error::TooLarge));
     }
-    let bytes = ctx.files.read(file)?;
+    let bytes = read_file(ctx, file)?;
     ctx.cancel.check()?;
     Document::open(
         bytes,
@@ -167,4 +178,80 @@ fn scope(args: &Value, ctx: &Ctx<'_>) -> Result<Scope, ToolError> {
 
 fn fence(s: &str) -> String {
     s.replace("</file-text", "<\\/file-text")
+}
+
+fn read_file(ctx: &Ctx<'_>, file: &str) -> Result<Vec<u8>, ToolError> {
+    if ctx.files.local_path(file).is_some_and(|p| p.is_dir()) {
+        return Err(tool_error(Error::OldFormat(crate::OldFormat::Keynote)));
+    }
+    ctx.files.read(file)
+}
+
+enum Input {
+    Bytes(Vec<u8>),
+    Directory(std::path::PathBuf),
+}
+impl Input {
+    fn get(limits: &Limits, file: &str, ctx: &Ctx<'_>) -> Result<Self, ToolError> {
+        if let Some(path) = ctx.files.local_path(file) {
+            if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Ok(Self::Directory(path));
+            }
+            if path.metadata().is_ok_and(|m| m.len() > limits.file) {
+                return Err(tool_error(Error::TooLarge));
+            }
+        }
+        Ok(Self::Bytes(ctx.files.read(file)?))
+    }
+    fn source(&self) -> crate::office::Source<'_> {
+        match self {
+            Self::Bytes(bytes) => crate::office::Source::Bytes(bytes),
+            Self::Directory(path) => crate::office::Source::Directory(path),
+        }
+    }
+    fn open(
+        &self,
+        limits: &Limits,
+        file: &str,
+        ctx: &Ctx<'_>,
+    ) -> Result<(Document, Option<Vec<u8>>), ToolError> {
+        crate::office::open(
+            self.source(),
+            &Open {
+                limits: *limits,
+                cancel: Some(ctx.cancel.clone()),
+                name: Some(file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned()),
+            },
+            crate::office::tool_borrow(),
+            ctx.cancel,
+        )
+        .map_err(tool_error)
+    }
+}
+
+fn load(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
+    let file = args["file"].as_str().unwrap_or_default();
+    Input::get(limits, file, ctx)?
+        .open(limits, file, ctx)
+        .map(|(doc, _)| doc)
+}
+
+fn converted_note(doc: &Document, data: &mut Value, text: &mut String) {
+    let (app, via) = match doc.format() {
+        crate::Format::Ppt => ("PowerPoint", "powerpoint"),
+        crate::Format::Keynote => ("Keynote", "keynote"),
+        _ => return,
+    };
+    data["via"] = serde_json::json!(via);
+    text.insert_str(
+        0,
+        &format!(
+            "借 {app} 转成 .pptx 后读取（{}），只读，元素编号不能用来改原文件。\n",
+            if doc.converted_cached {
+                "用上次转换的文件"
+            } else {
+                "本次转换"
+            }
+        ),
+    );
 }

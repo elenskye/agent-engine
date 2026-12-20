@@ -2,7 +2,7 @@
 
 演示文稿引擎：读、找、看模板、照模板生成、改页和文字、改元素和图表、借本机 PowerPoint 出页图、体检、读回站主改过什么。.pptx 可改；.potx 当模板；.pptm、.ppt、.key、Strict Open XML 只读。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-**现在做到**（1.6.0 第 5 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检、独立核对、生成样本；`ppt_edit`（页、换字、换备注）、`ppt_object`（元素）、`ppt_chart`（图表）。其余还是设计：`docs/design.md`、`docs/decisions.md`、清单草案 `docs/drafts/*.json`，分期见根 `docs/plans/ppt.md`。哪一期做出来的工具，从 `drafts/` 挪进 `tools/` 再注册，字段要改先改设计稿。
+**现在做到**（1.6.0 第 6 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检、独立核对、生成样本；`ppt_edit`（页、换字、换备注）、`ppt_object`（元素）、`ppt_chart`（图表）、`ppt_pages`（页图、总览、体检）、借软件读 .ppt 和 .key。其余还是设计：`docs/design.md`、`docs/decisions.md`、清单草案 `docs/drafts/*.json`，分期见根 `docs/plans/ppt.md`。哪一期做出来的工具，从 `drafts/` 挪进 `tools/` 再注册，字段要改先改设计稿。
 
 - **位置约定**（读、find、改、读回共用）：
   - **页**：物理页码，从 1 起，隐藏的页也算。页内自动填的页码数字不当位置。

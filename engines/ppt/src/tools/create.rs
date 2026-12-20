@@ -23,7 +23,7 @@ pub(super) fn run(
         Some(path) if larger(ctx.files, path, limits.file) => {
             return Err(tool_error(Error::TooLarge));
         }
-        Some(path) => Cow::Owned(ctx.files.read(path)?),
+        Some(path) => Cow::Owned(super::read_file(ctx, path)?),
         None => Cow::Borrowed(crate::template::builtin()),
     };
     let images = |src: &str| {

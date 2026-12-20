@@ -1,5 +1,5 @@
 //! 借本机 Office 的槽位（`docs/design.md` §13，只在 Mac）：引擎在自己的固定目录里放副本，让 Excel / Word
-//! 只打开那份，跑一段 AppleScript，读回存过的字节。不碰用户原路径上的文件和用户自己开着的文档，从不退出、不杀 Office。
+//! 只打开那份，跑一段 AppleScript，读回存过的字节。不碰用户原路径上的文件和用户自己开着的文档，只退出自己启动且已无文稿的 PowerPoint、Keynote，不杀 Office。
 //!
 //! ```no_run
 //! # use engine_core::{office, Cancel};
@@ -26,6 +26,8 @@ use std::{
 pub enum App {
     Excel,
     Word,
+    PowerPoint,
+    Keynote,
 }
 
 impl App {
@@ -33,7 +35,13 @@ impl App {
         match self {
             Self::Excel => "com.microsoft.Excel",
             Self::Word => "com.microsoft.Word",
+            Self::PowerPoint => "com.microsoft.Powerpoint",
+            Self::Keynote => "com.apple.Keynote",
         }
+    }
+
+    fn slides(self) -> bool {
+        matches!(self, Self::PowerPoint | Self::Keynote)
     }
 
     /// AppleScript 里的名字。
@@ -41,6 +49,8 @@ impl App {
         match self {
             Self::Excel => "Microsoft Excel",
             Self::Word => "Microsoft Word",
+            Self::PowerPoint => "Microsoft PowerPoint",
+            Self::Keynote => "Keynote",
         }
     }
 
@@ -49,6 +59,8 @@ impl App {
         match self {
             Self::Excel => "Excel",
             Self::Word => "Word",
+            Self::PowerPoint => "PowerPoint",
+            Self::Keynote => "Keynote",
         }
     }
 
@@ -56,6 +68,8 @@ impl App {
         match self {
             Self::Excel => "excel",
             Self::Word => "word",
+            Self::PowerPoint => "powerpoint",
+            Self::Keynote => "keynote",
         }
     }
 
@@ -64,6 +78,8 @@ impl App {
         match self {
             Self::Excel => "workbook",
             Self::Word => "document",
+            Self::PowerPoint => "presentation",
+            Self::Keynote => "document",
         }
     }
 }
@@ -213,6 +229,33 @@ fn app_path(app: App) -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(PathBuf::from(home).join("Applications"));
     }
+    if app == App::Keynote {
+        return dirs
+            .into_iter()
+            .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("Keynote"))
+                    && path.extension().is_some_and(|e| e == "app")
+            })
+            .find(|path| {
+                let mut cmd = std::process::Command::new("/usr/bin/plutil");
+                cmd.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+                    .arg(path.join("Contents/Info.plist"));
+                crate::process::run(
+                    &mut cmd,
+                    &crate::process::Run {
+                        limit: Some(Duration::from_secs(3)),
+                        ..Default::default()
+                    },
+                )
+                .is_ok_and(|r| {
+                    r.status.success()
+                        && String::from_utf8_lossy(&r.stdout).trim() == app.bundle_id()
+                })
+            });
+    }
     dirs.into_iter()
         .map(|d| d.join(&name))
         .find(|p| p.join("Contents/Info.plist").is_file())
@@ -275,6 +318,8 @@ pub struct Slot {
     opened: Vec<String>,
     /// 改宏的设置之前的值。
     security: Option<String>,
+    was_running: Option<bool>,
+    outputs: Vec<PathBuf>,
 }
 
 impl Slot {
@@ -334,9 +379,13 @@ impl Slot {
             files: Vec::new(),
             opened: Vec::new(),
             security: None,
+            was_running: None,
+            outputs: vec![],
         };
         // 上一次没改回宏的设置（进程被杀、Office 卡在对话框上）：先改回去
-        if let Ok(was) = std::fs::read_to_string(slot.dir.join(SECURITY)) {
+        if app != App::Keynote
+            && let Ok(was) = std::fs::read_to_string(slot.dir.join(SECURITY))
+        {
             slot.security = Some(was.trim().to_owned());
             slot.restore_macros();
         }
@@ -368,6 +417,20 @@ impl Slot {
         path
     }
 
+    /// 给导出留一个已存在的空文件。
+    pub fn reserve_empty(&mut self, ext: &str) -> Result<PathBuf, Error> {
+        let path = self.put(ext, b"")?;
+        self.outputs.push(path.clone());
+        Ok(path)
+    }
+
+    /// 文件夹式文稿的副本，不跟符号链接。
+    pub fn put_dir(&mut self, ext: &str, source: &Path) -> Result<PathBuf, Error> {
+        let path = self.reserve(ext);
+        copy_dir(source, &path, &self.cancel)?;
+        Ok(path)
+    }
+
     /// 读回（Office 存过以后）。
     pub fn read(&self, path: &Path) -> Result<Vec<u8>, Error> {
         std::fs::read(path).map_err(io)
@@ -382,7 +445,11 @@ impl Slot {
 
     /// 交给 Office 打开（经系统的「打开文件」，沙盒放行这一份；不抢前台）。打开前把宏设成强制禁用。
     pub fn open(&mut self, path: &Path) -> Result<(), Error> {
-        if self.security.is_none() {
+        if self.app.slides() && self.was_running.is_none() {
+            let source = format!("application id \"{}\" is running", self.app.bundle_id());
+            self.was_running = Some(self.script(&source, &[], STEP)? != "false");
+        }
+        if self.app != App::Keynote && self.security.is_none() {
             self.disable_macros()?;
         }
         let mut open = std::process::Command::new(&self.tools.open);
@@ -417,7 +484,12 @@ impl Slot {
         cmd.arg("-e").arg(source).args(args);
         let done = self.run(&mut cmd, limit)?;
         if !done.status.success() {
-            return Err(script_error(self.app, &done.stderr));
+            let error = script_error(self.app, &done.stderr);
+            if self.app.slides() && matches!(error, Error::Stuck(_)) {
+                self.settle_outputs();
+                self.close_all();
+            }
+            return Err(error);
         }
         Ok(String::from_utf8_lossy(&done.stdout)
             .trim_end_matches('\n')
@@ -440,10 +512,12 @@ impl Slot {
         match ran {
             Ok(done) => Ok(done),
             Err(crate::process::Stopped::Cancelled { .. }) => {
+                self.settle_outputs();
                 self.close_all();
                 Err(Error::Cancelled)
             }
             Err(crate::process::Stopped::TimedOut { .. }) => {
+                self.settle_outputs();
                 self.close_all();
                 Err(Error::Stuck(self.app))
             }
@@ -452,10 +526,10 @@ impl Slot {
     }
 
     fn disable_macros(&mut self) -> Result<(), Error> {
-        let name = self.app.script_name();
+        let name = self.app.bundle_id();
         // 交回固定的词，不把 Office 的写法拼回脚本
         let script = format!(
-            "tell application \"{name}\"\nwith timeout of 30 seconds\nset s to automation security\n\
+            "tell application id \"{name}\"\nwith timeout of 30 seconds\nset s to automation security\n\
              if s is msoAutomationSecurityLow then\nset was to \"low\"\n\
              else if s is msoAutomationSecurityByUI then\nset was to \"by_ui\"\n\
              else if s is msoAutomationSecurityForceDisable then\nset was to \"force_disable\"\n\
@@ -488,10 +562,15 @@ impl Slot {
             return;
         }
         let names = std::mem::take(&mut self.opened);
-        let (name, doc) = (self.app.script_name(), self.app.document());
+        let (name, doc) = (self.app.bundle_id(), self.app.document());
+        let close = match self.app {
+            App::PowerPoint => "repeat with i from (count of presentations) to 1 by -1\nif name of presentation i is (n as text) then close presentation i saving no\nend repeat".into(),
+            App::Keynote => "close (every document whose name is (n as text)) saving no".into(),
+            _ => format!("close {doc} (n as text) saving no"),
+        };
         let script = format!(
-            "on run argv\nif application \"{name}\" is running then\ntell application \"{name}\"\n\
-             with timeout of 10 seconds\nrepeat with n in argv\ntry\nclose {doc} (n as text) saving no\n\
+            "on run argv\nif application id \"{name}\" is running then\ntell application id \"{name}\"\n\
+             with timeout of 10 seconds\nrepeat with n in argv\ntry\n{close}\n\
              end try\nend repeat\nend timeout\nend tell\nend if\nend run"
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
@@ -501,6 +580,49 @@ impl Slot {
             &crate::process::Run {
                 limit: Some(Duration::from_secs(15)),
                 ..crate::process::Run::default()
+            },
+        );
+    }
+
+    fn settle_outputs(&self) {
+        if !self.app.slides() || self.outputs.is_empty() {
+            return;
+        }
+        let sizes = || {
+            self.outputs
+                .iter()
+                .map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+                .collect::<Vec<_>>()
+        };
+        let mut previous = sizes();
+        let mut still = 0;
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_secs(1));
+            let current = sizes();
+            still = if current == previous { still + 1 } else { 0 };
+            if still >= 3 {
+                break;
+            }
+            previous = current;
+        }
+    }
+
+    fn quit_if_owned(&self) {
+        if self.was_running != Some(false) {
+            return;
+        }
+        let id = self.app.bundle_id();
+        let doc = self.app.document();
+        let script = format!(
+            "if application id \"{id}\" is running then\ntell application id \"{id}\"\nwith timeout of 5 seconds\nif (count of {doc}s) is 0 then\nquit saving no\nelse\nreturn\nend if\nend timeout\nend tell\nend if\nrepeat 20 times\nif application id \"{id}\" is not running then exit repeat\ndelay 0.2\nend repeat"
+        );
+        let mut cmd = std::process::Command::new(&self.tools.osascript);
+        cmd.arg("-e").arg(script);
+        let _ = crate::process::run(
+            &mut cmd,
+            &crate::process::Run {
+                limit: Some(Duration::from_secs(10)),
+                ..Default::default()
             },
         );
     }
@@ -515,9 +637,9 @@ impl Slot {
             let _ = std::fs::remove_file(marker);
             return;
         };
-        let name = self.app.script_name();
+        let name = self.app.bundle_id();
         let script = format!(
-            "if application \"{name}\" is running then\ntell application \"{name}\"\nwith timeout of 10 seconds\n\
+            "if application id \"{name}\" is running then\ntell application id \"{name}\"\nwith timeout of 10 seconds\n\
              set automation security to {was}\nend timeout\nend tell\nend if"
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
@@ -539,8 +661,9 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.close_all();
         self.restore_macros();
+        self.quit_if_owned();
         for file in &self.files {
-            let _ = std::fs::remove_file(file);
+            remove_copy(file);
         }
     }
 }
@@ -559,9 +682,38 @@ fn clear_stale(dir: &Path) {
             .is_some_and(|age| age > STALE);
         // Office 自己留下的锁文件是 `~$engine-…`
         if (name.starts_with("engine-") || name.starts_with("~$engine-")) && old {
-            let _ = std::fs::remove_file(e.path());
+            remove_copy(&e.path());
         }
     }
+}
+
+fn remove_copy(path: &Path) {
+    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path, cancel: &Cancel) -> Result<(), Error> {
+    if !from.symlink_metadata().map_err(io)?.is_dir() {
+        return Err(Error::Io("不是文稿目录".into()));
+    }
+    std::fs::create_dir(to).map_err(io)?;
+    for entry in std::fs::read_dir(from).map_err(io)? {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let entry = entry.map_err(io)?;
+        let kind = entry.file_type().map_err(io)?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &target, cancel)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target).map_err(io)?;
+        }
+    }
+    Ok(())
 }
 
 fn io(e: std::io::Error) -> Error {
@@ -614,6 +766,7 @@ mod tests {
     fn fake(dir: &Path) -> Tools {
         let log = dir.join("log");
         let mode = dir.join("mode");
+        let scripts = dir.join("scripts");
         let write = |name: &str, body: String| {
             let path = dir.join(name);
             std::fs::write(&path, body).unwrap();
@@ -627,11 +780,12 @@ mod tests {
         let osascript = write(
             "osascript",
             format!(
-                "#!/bin/sh\nshift; shift\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
-                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
+                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
+                 cold|cold_other) case \"$source\" in \"application id \"*' is running') echo false ;; *'quit saving no'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *) echo low ;; esac ;;\n                 warm) echo true ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
                  *) echo low ;;\nesac\n",
                 log = log.display(),
-                mode = mode.display()
+                mode = mode.display(),
+                scripts = scripts.display()
             ),
         );
         Tools { open, osascript }
@@ -645,6 +799,105 @@ mod tests {
 
     fn log(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn slides_slots_close_their_own_copies_and_only_quit_cold_apps() {
+        for (app, mode) in [
+            (App::PowerPoint, "cold"),
+            (App::Keynote, "cold"),
+            (App::PowerPoint, "warm"),
+            (App::Keynote, "cold_other"),
+        ] {
+            let (dir, tools) = setup();
+            std::fs::write(dir.path().join("mode"), mode).unwrap();
+            let base = dir.path().join("slots");
+            let path;
+            let output;
+            {
+                let mut slot = Slot::take_in(app, &base, &Cancel::new(), WAIT, tools).unwrap();
+                path = slot.put("pptx", b"x").unwrap();
+                output = slot.reserve_empty("pdf").unwrap();
+                assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+                slot.open(&path).unwrap();
+                assert_eq!(slot.was_running, Some(mode == "warm"));
+                assert_eq!(slot.dir.join(SECURITY).exists(), app == App::PowerPoint);
+            }
+            assert!(!path.exists() && !output.exists());
+            let scripts = std::fs::read_to_string(dir.path().join("scripts")).unwrap();
+            assert_eq!(scripts.contains("quit saving no"), mode != "warm");
+            assert_eq!(
+                log(dir.path()).lines().any(|line| line == "quit"),
+                mode == "cold"
+            );
+            if app == App::Keynote {
+                assert!(!scripts.contains("automation security"));
+                assert!(scripts.contains("close (every document whose name is"));
+            } else {
+                assert!(
+                    scripts.contains("if (count of presentations) is 0 then") || mode == "warm"
+                );
+                assert!(scripts.contains("close presentation i saving no"));
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_slide_export_waits_for_output_then_cleans() {
+        let (dir, tools) = setup();
+        let cancel = Cancel::new();
+        let mut slot = Slot::take_in(
+            App::Keynote,
+            &dir.path().join("slots"),
+            &cancel,
+            WAIT,
+            tools,
+        )
+        .unwrap();
+        let input = slot.put("key", b"copy").unwrap();
+        let output = slot.reserve_empty("pdf").unwrap();
+        slot.open(&input).unwrap();
+        std::fs::write(dir.path().join("mode"), "hang").unwrap();
+        let writer = output.clone();
+        let stop = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            stop.cancel();
+            std::thread::sleep(Duration::from_secs(1));
+            std::fs::write(&writer, b"export").unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            std::fs::write(writer, b"export complete").unwrap();
+        });
+        assert_eq!(slot.script("export", &[], STEP), Err(Error::Cancelled));
+        worker.join().unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"export complete");
+        assert!(got_closed(&log(dir.path()), &Slot::name(&input)));
+        drop(slot);
+        assert!(!input.exists() && !output.exists());
+    }
+
+    #[test]
+    fn slides_package_copy_is_cleaned_and_links_are_skipped() {
+        let (dir, tools) = setup();
+        let source = dir.path().join("source.key");
+        std::fs::create_dir_all(source.join("Index")).unwrap();
+        std::fs::write(source.join("Index/data"), "data").unwrap();
+        std::os::unix::fs::symlink(source.join("Index/data"), source.join("link")).unwrap();
+        let copy;
+        {
+            let mut slot = Slot::take_in(
+                App::Keynote,
+                &dir.path().join("slots"),
+                &Cancel::new(),
+                WAIT,
+                tools,
+            )
+            .unwrap();
+            copy = slot.put_dir("key", &source).unwrap();
+            assert_eq!(std::fs::read(copy.join("Index/data")).unwrap(), b"data");
+            assert!(!copy.join("link").exists());
+        }
+        assert!(!copy.exists() && source.exists());
     }
 
     #[test]
@@ -851,10 +1104,17 @@ mod tests {
         let old = excel.join("engine-old.xlsx");
         let owner = excel.join("~$engine-old.xlsx");
         let fresh = excel.join("engine-fresh.xlsx");
+        let old_dir = excel.join("engine-old.key");
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::write(old_dir.join("file"), b"x").unwrap();
         let past = std::time::SystemTime::now() - Duration::from_secs(7200);
         for f in [&old, &owner, &fresh] {
             std::fs::write(f, b"").unwrap();
         }
+        std::fs::File::open(&old_dir)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         for f in [&old, &owner] {
             std::fs::File::options()
                 .write(true)
@@ -864,6 +1124,6 @@ mod tests {
                 .unwrap();
         }
         let _slot = Slot::take_in(App::Excel, &base, &Cancel::new(), WAIT, tools).unwrap();
-        assert!(!old.exists() && !owner.exists() && fresh.exists());
+        assert!(!old.exists() && !owner.exists() && !old_dir.exists() && fresh.exists());
     }
 }

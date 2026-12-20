@@ -16,6 +16,7 @@ samples = []
 [dependencies]
 engine-core = { path = "../../core" }
 engine-excel = { path = "../excel" }
+engine-pdf = { path = "../pdf" }
 quick-xml = "^0.42.0"
 roxmltree = "^0.21.2"
 serde = { version = "^1.0.229", features = ["derive"] }

@@ -1,4 +1,4 @@
-use super::{DATA_NOTE, fence, load, scope, tool_error};
+use super::{DATA_NOTE, converted_note, fence, load, scope, tool_error};
 use crate::{Limits, read::ReadOptions};
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ pub(super) fn run(
         let _ = write!(text, "\n没读完。接着读：ppt_read 加参数 {param}");
         param
     });
+    converted_note(&doc, &mut data, &mut text);
     Ok(Output {
         text,
         data,

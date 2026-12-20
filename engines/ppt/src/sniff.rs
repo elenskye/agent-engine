@@ -10,6 +10,8 @@ pub enum Format {
     Potm,
     Ppsx,
     Ppsm,
+    Ppt,
+    Keynote,
 }
 impl Format {
     pub fn label(self) -> &'static str {
@@ -20,6 +22,8 @@ impl Format {
             Self::Potm => ".potm",
             Self::Ppsx => ".ppsx",
             Self::Ppsm => ".ppsm",
+            Self::Ppt => ".ppt",
+            Self::Keynote => ".key",
         }
     }
     pub(crate) fn content_type(ty: &str) -> Option<Self> {

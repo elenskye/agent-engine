@@ -1,6 +1,6 @@
 # engine-ppt 设计稿
 
-怎么做、边界在哪、真 PowerPoint 上测出了什么。**做出来的**（1.6.0 第 5 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检；第 4 期做了改已有文稿的底座、`ppt_edit`（页、换字、换备注）和 `ppt_object`（元素）；第 5 期做了 `ppt_chart`；其余还是设计，分期见根 `docs/plans/ppt.md`。为什么这样选见 `decisions.md`。没做出来的工具清单草案在 `drafts/`，哪一期做出来，哪一期挪进 `tools/`。
+怎么做、边界在哪、真 PowerPoint 上测出了什么。**做出来的**（1.6.0 第 6 期）：底座、语义模型、`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、自带的默认模板、体检；第 4 期做了改已有文稿的底座、`ppt_edit`（页、换字、换备注）和 `ppt_object`（元素）；第 5 期做了 `ppt_chart`；第 6 期做了 `ppt_pages` 和老格式读、找；其余还是设计，分期见根 `docs/plans/ppt.md`。为什么这样选见 `decisions.md`。没做出来的工具清单草案在 `drafts/`，哪一期做出来，哪一期挪进 `tools/`。
 
 ## 1. 分层
 
@@ -61,7 +61,7 @@
 | .potx | 是 | 否 | 当模板用，生成的是 .pptx |
 | .pptm | 是，不跑宏 | 否 | 写回会丢宏或带着宏，都不合适 |
 | Strict Open XML | 是 | 否 | 请用户另存成普通 .pptx |
-| .ppt、.key | 借本机软件转了再读 | 否 | 转出来的编号每次不同 |
+| .ppt、.key（含包目录） | 借本机软件转换；页图借软件导 PDF | 否 | 转换稿按源摘要缓存，编号只适用于转换稿 |
 | 加了打开密码的 | 否 | 否 | 报 `locked`，不试密码 |
 
 `ppt_create` 照真实模板生成时**不带进成品**的：示例页、它们的备注和批注、旧图表和工作簿、节、自定义放映、没人用的图片、文件属性里的作者。母版、版式、主题、嵌入字体整套带上。
@@ -181,6 +181,8 @@
 | 宏的设置用完怎么还 | 读不到原来是什么；从没设过时的表现就是「弹框问」 | 用完设回 `by_ui`；PowerPoint 本来没开的，用完退出，设置随它没了。Keynote 没有宏，不发这一句 |
 | 中途杀掉脚本 | PowerPoint 接着写完 PDF | 取消以后等文件大小不再变，再关副本、删文件，最多等 10 秒 |
 
+导出用 `office::Borrow`，Local 借软件，Fake 供测试。打开 .pptx 副本前先校验全部 XML 及内部关系，去宏、外链，主部件改普通文稿类型、取消隐藏页标记。.ppt 先判断 OLE 加密，转 .pptx；.key 单文件或包目录先判断密码标记，转 .pptx，页图则直接借 Keynote 导 PDF（含跳过的页）。缓存按源 SHA-256（目录按排序的相对路径及字节），PDF、.pptx 分开；缓存经读取验证，游标绑定源摘要。
+
 ### 4.7 其他
 
 - **锁文件**：开着 .pptx 时同一个文件夹里有 165 字节的 `~$<文件名>`，关掉就没了；里面是用户名，不读、不记。
@@ -191,7 +193,7 @@
   - 挂在表格、图片、连接线、组合上的，标记是 `ac:graphicFrameMk`、`picMk`、`cxnSpMk`、`grpSpMk`；选中格子里的字时写 `ac:tcMk` 的 `rowId`、`colId`（表格里 `a16:rowId`、`a16:colId` 的值），起点和上下文只算那一格。
   - 老文件里的老式批注（`comment*.xml`）保持老式，只有坐标。
 - **图表**：缓存和工作簿不一致时，画面是缓存的；一点「编辑数据」，图就变成工作簿的数，存下来也是。没有工作簿的图也能编辑，PowerPoint 照缓存补建一份。关系在、工作簿不在的，整份要修复。**定**：三处必须从同一份数据写；读的是缓存，两处对不上时提醒。
-- **老格式**：PowerPoint 能把 .ppt 另存成 .pptx，文字、占位符、备注、老式批注都在，`creationId` 是转的时候现编的。Keynote 16 打开 0.4 秒、导出 1–2 秒，文稿的名字带扩展名；第一次用要用户点掉欢迎页、允许控制，不点就一直等。测的是三份单文件 .key；**包目录的 .key 没有公开样本，没测到**，第 6 期补。
+- **老格式**：PowerPoint 能把 .ppt 另存成 .pptx，文字、占位符、备注、老式批注都在，`creationId` 是转的时候现编的。Keynote 16 打开 0.4 秒、导出 1–2 秒，文稿的名字带扩展名；第一次用要用户点掉欢迎页、允许控制，不点就一直等。单文件和包目录的 .key 都能开能导；没在跑时冷启动约 5 秒。导 PDF 带 `skipped slides:true` 时跳过的页也出、页序不变；导 .pptx 时跳过的页成了隐藏页，备注都在。
 - **新式图表（`cx:`）**：缺图表样式（`chartStyle`）或配色（`chartColorStyle`）部件，PowerPoint 卡住、整份打不开。
 - **主题不能共用**：备注母版要有自己的主题部件，和幻灯片母版指同一份就要修复。
 - **模板**：.potx 打开成没存过的「Presentation1」，不是原来的名字；真机验收按份数认，不按名字等。
@@ -328,7 +330,7 @@ readback {
 
 ## 8. 体检
 
-写完查动到的页，`ppt_pages` 能查全稿。都是估的，每条写依据；判断不了的写 `cannot_tell`。
+写完查动到的页，`ppt_pages` 能查全稿。总览直接在 PDF 的小格绘制，一行 3 格、最多 4 行，格子下面写页码、隐藏的页写红字「隐藏」，一次最多 5 张；页图默认 5 张，limit 只约束单页图。PDF 页数须等于原稿物理页数，文字足够时比归一化后的片段命中率，明显移到另一页才报 page_mismatch。都是估的，每条写依据；判断不了的写 `cannot_tell`。
 
 | 查什么 | 怎么估 |
 | --- | --- |
@@ -366,19 +368,19 @@ readback {
 
 ## 11. 工具清单草案
 
-一共九件：`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、`ppt_edit`、`ppt_object`、`ppt_chart` 已经在 `tools/`，其余两件在 `drafts/`。比计划多一件：图表结构自己约 470 token，和别的对象放一起，`ppt_create`、`ppt_object` 都要 1370 左右，按计划写好的退路把 `ppt_chart` 单拆出来。
+一共九件：`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、`ppt_edit`、`ppt_object`、`ppt_chart`、`ppt_pages` 已经在 `tools/`，`ppt_readback` 还在 `drafts/`。比计划多一件：图表结构自己约 470 token，和别的对象放一起，`ppt_create`、`ppt_object` 都要 1370 左右，按计划写好的退路把 `ppt_chart` 单拆出来。
 
 单件按导出给模型的定义（`schema::slim` 之后）用 `engine_core::tool::estimate` 量，上限 1000：
 
 | 工具 | token | 工具 | token |
 | --- | --- | --- | --- |
-| `ppt_chart` | 974 | `ppt_pages` | 328 |
-| `ppt_create` | 965 | `ppt_read` | 360 |
-| `ppt_object` | 952 | `ppt_find` | 314 |
+| `ppt_chart` | 974 | `ppt_pages` | 308 |
+| `ppt_create` | 965 | `ppt_read` | 403 |
+| `ppt_object` | 952 | `ppt_find` | 318 |
 | `ppt_edit` | 639 | `ppt_readback` | 237 |
 | | | `ppt_template_info` | 161 |
 
-全部按需。五家的目录从 1510 到 1739（上限 2200）。九份都过 `check_all`；`ppt_create` 的 `objects` 和 `ppt_object` 的 `object` 一字不差（`tests/tools.rs` 核对结构，`cli/tests` 核对预算）。
+全部按需。六家 75 件的目录估算 1709（上限 2200）。九份都过 `check_all`；`ppt_create` 的 `objects` 和 `ppt_object` 的 `object` 一字不差（`tests/tools.rs` 核对结构，`cli/tests` 核对预算）。
 
 **Schema 管不住、由引擎检查的**（都报 `bad_args`，错误里写明第几条、缺什么、该用什么）。「种类」的判断只用于新建；改的时候种类照原来的元素。
 

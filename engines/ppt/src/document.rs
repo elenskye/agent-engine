@@ -38,6 +38,7 @@ pub struct Document {
     deck: Deck,
     format: Format,
     sha256: String,
+    pub(crate) converted_cached: bool,
 }
 impl Document {
     pub fn open(bytes: impl Into<Arc<[u8]>>, options: &Open) -> Result<Self> {
@@ -50,7 +51,14 @@ impl Document {
         }
         zip_header(&bytes)?;
         let mut package = Package::new(bytes.clone(), options.limits)?;
-        if package.has("Index/Document.iwa") || package.has("Index.zip") {
+        if package.has("Index/Document.iwa")
+            || package.has("Index.zip")
+            || package.has("index.apxl")
+            || package.has("index.apxl.gz")
+        {
+            if package.entries().any(|n| crate::office::key_locked(&n)) {
+                return Err(Error::Locked);
+            }
             return Err(Error::OldFormat(OldFormat::Keynote));
         }
         let types = package.xml("[Content_Types].xml").map_err(|e| {
@@ -103,12 +111,22 @@ impl Document {
             package: Mutex::new(package),
             deck,
             format,
+            converted_cached: false,
             sha256: Sha256::digest(&bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect(),
         })
     }
+    pub(crate) fn converted(&mut self, kind: OldFormat, hash: String, cached: bool) {
+        self.format = match kind {
+            OldFormat::Ppt => Format::Ppt,
+            OldFormat::Keynote => Format::Keynote,
+        };
+        self.sha256 = hash;
+        self.converted_cached = cached;
+    }
+
     pub fn deck(&self) -> &Deck {
         &self.deck
     }

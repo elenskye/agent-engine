@@ -645,6 +645,7 @@ version = "1.5.2"
 dependencies = [
  "engine-core",
  "engine-excel",
+ "engine-pdf",
  "quick-xml",
  "roxmltree",
  "serde",

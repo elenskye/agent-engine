@@ -2,8 +2,8 @@
   "name": "ppt_pages",
   "title": "看页图和体检",
   "summary": "看演示文稿每页的样子，查装不下、出界、缺字体",
-  "description": "看演示文稿每页实际的样子（借本机 PowerPoint，作附件）、全篇缩略总览，或只做体检（装不下、出界、重叠、空占位符、缺字体，不用 PowerPoint）。做完、改完都看一眼。",
-  "details": "页图是 PowerPoint 排的版，最准；体检是引擎按字宽估的，写着估出来超多少、哪些判断不了。总览每张图放 12 页，页多时分几张。PowerPoint 里没有文稿里写的字体时会换一种，体检里写换成什么。打开的是引擎目录里的副本，原文件不动、PowerPoint 里别的文稿不动；同一份文件第二次看用上次导出的。.key 借 Keynote。",
+  "description": "看演示文稿每页实际的样子（借 PowerPoint 或 Keynote）、缩略总览，或只做体检（装不下、出界、重叠、空占位符、缺字体）。",
+  "details": "页图由 PowerPoint 或 Keynote 排版；体检是引擎按字宽估的，写着估出来超多少、哪些判断不了。总览每张图放 12 页，页多时分几张。PowerPoint 里没有文稿里写的字体时会换一种，体检里写换成什么。打开的是引擎目录里的副本，原文件不动、PowerPoint 里别的文稿不动；同一份文件第二次看用上次导出的。.key 借 Keynote。副本中的外链图会显示空框。.ppt 里外链的图，PowerPoint 打开时可能自己去取。体检和总览覆盖 pages 的全部范围，limit 只限页图；一次最多五张总览。",
   "params": {
     "type": "object",
     "properties": {
@@ -123,6 +123,9 @@
         "items": {
           "type": "string"
         }
+      },
+      "next_overview": {
+        "type": "string"
       }
     },
     "required": [
@@ -133,7 +136,7 @@
     {
       "kind": "not_pptx",
       "message": "这不是能读的演示文稿。",
-      "hint": "认 .pptx、.pptm、.potx、.ppt、.key；别的文件用对应的工具读。",
+      "hint": "认 .pptx、.pptm、.potx、.ppsx、.ppt、.key；其他文件用对应工具读。",
       "retry": false
     },
     {
@@ -171,6 +174,24 @@
       "message": "导出的页和文稿对不上，没有交页图。",
       "hint": "再试一次；还不行就告诉用户，请在 PowerPoint 里自己看。",
       "retry": true
+    },
+    {
+      "kind": "powerpoint_busy",
+      "message": "软件正被另一个调用借用。",
+      "hint": "稍后再试。",
+      "retry": true
+    },
+    {
+      "kind": "powerpoint_failed",
+      "message": "借本机软件导出失败。",
+      "hint": "请用户打开文稿并另存后再试。",
+      "retry": true
+    },
+    {
+      "kind": "automation_denied",
+      "message": "没有自动化权限。",
+      "hint": "请在系统设置 → 隐私与安全性 → 自动化中允许控制对应软件。",
+      "retry": false
     }
   ],
   "cost": {
@@ -184,7 +205,7 @@
     "network": false,
     "writes": "none"
   },
-  "note": "第一次要允许控制 PowerPoint。打开加导出约 1.5 秒，冷启动约 2.5 秒。",
+  "note": "第一次借软件要允许自动化控制；Keynote 第一次使用需用户点掉欢迎页。",
   "examples": [
     {
       "args": {

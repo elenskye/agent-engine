@@ -43,6 +43,7 @@ pub const RULES: &[Rule<'static>] = &[
         target: Target::Tools(&[
             "word_readback",
             "ppt_template_info",
+            "ppt_pages",
             "web_search",
             "web_paper",
             "web_papers",

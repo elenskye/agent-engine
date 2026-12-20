@@ -278,6 +278,15 @@ impl Pdf {
         })
     }
 
+    pub(crate) fn overview(
+        &self,
+        pages: &[(u32, bool)],
+        max_side: u32,
+        cancel: &crate::Cancel,
+    ) -> Result<Image, Error> {
+        super::render::overview(self, pages, max_side, cancel)
+    }
+
     pub(crate) fn page_box(&self, page: u32) -> Result<(crate::edit::Rect, i32), Error> {
         self.with_page(page, |native_page| {
             // SAFETY: 页面在当前线程有效；和 `render` 画的是同一个 CropBox、同一个旋转。

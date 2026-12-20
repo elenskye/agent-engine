@@ -9,6 +9,7 @@ mod error;
 pub mod find;
 mod mce;
 pub mod model;
+pub mod office;
 mod pkg;
 pub mod read;
 #[cfg(feature = "samples")]

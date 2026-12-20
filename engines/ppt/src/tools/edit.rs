@@ -22,7 +22,7 @@ pub(super) fn run(
     if larger(ctx.files, file, limits.file) {
         return Err(tool_error(Error::TooLarge));
     }
-    let bytes = ctx.files.read(file)?;
+    let bytes = super::read_file(ctx, file)?;
     let made = edit(&bytes, &spec, *limits, ctx.cancel).map_err(refused)?;
     ctx.cancel.check()?;
 

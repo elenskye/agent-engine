@@ -121,6 +121,7 @@ impl From<Error> for Refused {
             Error::Cancelled => "cancelled",
             Error::BadArgs | Error::BadPage(_) | Error::StaleCursor => "bad_args",
             Error::Damaged(_) => "damaged",
+            Error::Office(_) | Error::NoOffice(_) | Error::PageMismatch => "unsupported",
         };
         Self::one(kind, format!("{e}。"))
     }

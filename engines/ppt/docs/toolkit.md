@@ -10,6 +10,7 @@
 | ppt_create | 照模板（不写用自带的）新建整份，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动模板 |
 | ppt_edit | 改已有文稿：加、删、挪、复制、隐藏页，换版式，换字、格子、备注，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动原文件 |
 | ppt_object | 加、改、换、删页内元素、换表格数据，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动原文件 |
+| ppt_pages | 页图、每张十二页的总览、体检 | 本机免费 | 不问 |
 | ppt_chart | 加、改、换原生图表、换数据，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动原文件 |
 
 页码从 1 起，含隐藏页。组合元素编号用 `6/4`；表格格子用 A1；段从 1 起。
@@ -22,8 +23,12 @@
 
 Rust 里直接调：`template::builtin()`（自带模板的字节，Pith 拿它种进技能）、`template::info(&deck)`、`edit::create(模板, &Spec, 取图, Limits, &Cancel)`、`edit::edit(字节, &EditSpec, Limits, &Cancel)`、`check::check(&deck, 页, &Cancel)`。
 
-出错按清单的种类和建议处理，取消、权限和大小上限沿用 core；旧格式报 unsupported，游标不匹配报 stale_cursor。
+出错按清单的种类和建议处理，取消、权限和大小上限沿用 core；旧格式只在读、找、页图入口转换，其余工具报 unsupported，游标不匹配报 stale_cursor。
 
 `ppt_object`：沿用 `ppt_edit` 的批量、预览和附件回传约定，`expect` 也认元素名。新建和整件替换使用 `ppt_create` 的对象结构；改时只写要改的字段，`set_data` 只写 `table.rows`。图表、SmartArt、嵌入对象、音视频只改共同属性或删除。Rust 接口为 `edit::change(字节, &ObjectEdits, 取图, Limits, &Cancel)`。
 
 `ppt_chart`：沿用 `ppt_edit` 的批量、预览和附件回传约定。add 用 area、grid、box 任一种位置，chart 写 type 和 data；edit 改标题、图例、轴、系列、标签和图型；set_data 只给整份新数据，replace 按 type 和 data 重做，省略的位置和名字沿用。内嵌工作簿随图表数据更新，外链数据、新式和其他不支持的图表只读。Rust 接口为 `edit::chart(字节, &ChartEdits, Limits, &Cancel)`。
+
+`ppt_read`、`ppt_find` 的 .ppt 和 .key 借本机软件转 .pptx，`data.via` 标 powerpoint 或 keynote，游标按源文件摘要绑定。包目录由调用方经 `Ctx::files.local_path` 交。
+
+`ppt_pages` 默认交前五页图及全稿体检。images、overview、check 可组合，隐藏页也计入。页图续取用 `data.next_pages`，总览续取用 `data.next_overview`，`data.cached` 标是否用上次导出的文件。要图需 macOS 上对应软件，check 单独用可跨平台（老格式仍需转换）。

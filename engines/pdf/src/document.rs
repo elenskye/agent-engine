@@ -100,6 +100,24 @@ impl Document {
         self.0.render(page, format, max_side)
     }
 
+    /// 最多十二页、一行三格的 JPEG 总览（格子下面写页码，隐藏的页注明），直接绘制小格。
+    pub fn overview(
+        &self,
+        pages: &[(u32, bool)],
+        max_side: u32,
+        cancel: &Cancel,
+    ) -> Result<Image, Error> {
+        #[cfg(target_os = "macos")]
+        {
+            self.0.overview(pages, max_side, cancel)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (pages, max_side, cancel);
+            Err(Error::Unsupported)
+        }
+    }
+
     /// 第 `page` 页阅读器显示的范围（CropBox，PDF 坐标）和页面旋转，和 `render` 画的一样。
     /// App 把查找的框画到页图上时用 `PageBox::on_image`。
     pub fn page_box(&self, page: u32) -> Result<PageBox, Error> {
