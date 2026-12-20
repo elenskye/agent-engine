@@ -61,6 +61,33 @@ pub enum Section {
 pub struct Cursor {
     pub section: Section,
     pub offset: usize,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "cursor_files"
+    )]
+    pub files: Option<u64>,
+}
+
+mod cursor_files {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(files: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+        files.map(|id| format!("{id:016x}")).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u64>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|s| {
+                if s.len() != 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(D::Error::custom("files 要填 16 位十六进制"));
+                }
+                u64::from_str_radix(&s, 16).map_err(D::Error::custom)
+            })
+            .transpose()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -95,6 +122,20 @@ pub struct Counts {
     pub page: usize,
     pub comments: usize,
     pub revisions: usize,
+}
+
+impl Counts {
+    pub(crate) fn total(&self, section: Section) -> usize {
+        match section {
+            Section::Text => self.changed + self.added + self.deleted,
+            Section::Format => self.format,
+            Section::Uniform => self.uniform,
+            Section::Styles => self.styles,
+            Section::Page => self.page,
+            Section::Comments => self.comments,
+            Section::Revisions => self.revisions,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -314,8 +355,17 @@ pub fn run_after(
         revision_view: RevisionView::None,
         warnings: Vec::new(),
     };
+    let check_offset = |counts: &Counts| {
+        if let Some(cursor) = after
+            && cursor.offset > counts.total(cursor.section)
+        {
+            return Err(Error::BadArgs("after.offset 超过该节总条数".into()));
+        }
+        Ok(())
+    };
     // 指纹相同时只差带容差比的连续量（图片尺寸、裁切、表格列宽）：都在容差内就是没改
     if same_print && !tolerated_changes(&original_snapshot, &file_snapshot, cancel)? {
+        check_offset(&out.counts)?;
         return Ok(out);
     }
     out.same_content = false;
@@ -560,6 +610,7 @@ pub fn run_after(
             out.next.push(Cursor {
                 section,
                 offset: offset(section) + shown,
+                files: None,
             });
         }
     }
@@ -585,6 +636,7 @@ pub fn run_after(
             warnings: Vec::new(),
         };
     }
+    check_offset(&out.counts)?;
     Ok(out)
 }
 

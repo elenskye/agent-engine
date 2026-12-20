@@ -1,5 +1,7 @@
 #![cfg(feature = "samples")]
 
+mod common;
+
 use engine_word::package::Package;
 use engine_word::readback::{self, Kind, Options, Readback};
 use engine_word::samples::{compare_doc, compare_para, compare_run, compare_table, v14_readback};
@@ -1345,14 +1347,242 @@ fn audit_11_moving_comment_to_identical_text_changes_anchor() {
 fn audit_13_continuation_reaches_past_maximum_page_size() {
     let doc = |word| engine_word::samples::readback::budget_changes(word, 3001, false, false);
     let (a, b) = (doc("旧"), doc("新"));
-    let first = audit_tool(&a, &b, json!({"limit": 3000})).unwrap();
+    let mut args = json!({"limit": 3000});
+    let mut seen = 0;
+    loop {
+        let out = audit_tool(&a, &b, args.clone()).unwrap();
+        assert_eq!(out.data["counts"]["changed"], 3001);
+        for row in out.data["text"].as_array().unwrap() {
+            seen += 1;
+            assert_eq!(row["para"], seen);
+        }
+        if !out.data["truncated"].as_bool().unwrap() {
+            break;
+        }
+        let cursor = &out.data["next"][0];
+        assert_eq!(cursor["section"], "text");
+        assert_eq!(cursor["offset"], seen);
+        args["after"] = cursor.clone();
+    }
+    assert_eq!(seen, 3001);
+}
+
+fn assert_readback_pages(a: &Package, b: &Package, limit: usize) -> engine_core::call::Output {
+    let expected = serde_json::to_value(
+        readback::run(&open(a), &open(b), &Options { limit: 3000 }, &Cancel::new()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(expected["truncated"], false);
+    let sections = [
+        ("text", "文字"),
+        ("format", "格式"),
+        ("uniform", "全文统一候选"),
+        ("styles", "样式"),
+        ("page", "页面"),
+        ("comments", "批注"),
+        ("revisions", "修订"),
+    ];
+    let mut seen = [0; 7];
+    let first = audit_tool(a, b, json!({"limit": limit})).unwrap();
+    let mut pending = vec![None];
+    while let Some(after) = pending.pop() {
+        let out = match &after {
+            None => audit_tool(a, b, json!({"limit": limit})).unwrap(),
+            Some(cursor) => audit_tool(a, b, json!({"limit": limit, "after": cursor})).unwrap(),
+        };
+        assert_eq!(out.data["counts"], expected["counts"]);
+        let next = out.data["next"].as_array().unwrap();
+        assert_eq!(out.data["truncated"], !next.is_empty());
+        let mut listed = 0;
+        for (i, (section, title)) in sections.iter().enumerate() {
+            let rows = out.data[section].as_array().unwrap();
+            assert!(rows.len() <= limit);
+            if after
+                .as_ref()
+                .is_some_and(|p: &Value| p["section"] != *section)
+            {
+                assert!(rows.is_empty());
+                continue;
+            }
+            let all = expected[section].as_array().unwrap();
+            let start = seen[i];
+            let end = start + rows.len();
+            assert_eq!(rows, &all[start..end]);
+            seen[i] = end;
+            listed += rows.len();
+            if !rows.is_empty() {
+                assert!(out.text.contains(&format!(
+                    "### {title}（共 {} 条，本次第 {} 到第 {end} 条）",
+                    all.len(),
+                    start + 1
+                )));
+                let section_text = out
+                    .text
+                    .split_once(&format!("### {title}（"))
+                    .unwrap()
+                    .1
+                    .split("\n### ")
+                    .next()
+                    .unwrap();
+                for (row, line) in rows.iter().zip(section_text.split("\n- ").skip(1)) {
+                    let check = |value: &Value| {
+                        if let Some(s) = value.as_str() {
+                            assert!(line.contains(s), "{section}: 未列出 {s}");
+                        }
+                    };
+                    match *section {
+                        "text" if row["kind"] == "changed" => {
+                            for span in row["spans"].as_array().unwrap() {
+                                check(&span["before"]);
+                                check(&span["after"]);
+                            }
+                        }
+                        "text" | "uniform" => {
+                            check(&row["before"]);
+                            check(&row["after"]);
+                        }
+                        "comments" | "revisions" => check(&row["text"]),
+                        _ => {
+                            for change in row["changes"].as_array().unwrap() {
+                                check(&change["before"]);
+                                check(&change["after"]);
+                            }
+                        }
+                    }
+                }
+            }
+            if end < all.len() {
+                let cursor = next.iter().find(|p| p["section"] == *section).unwrap();
+                assert_eq!(cursor["offset"], end);
+                assert_eq!(cursor["files"].as_str().unwrap().len(), 16);
+                assert!(out.text.contains(&cursor.to_string()));
+                assert!(end > start);
+                pending.push(Some(cursor.clone()));
+            } else {
+                assert!(!next.iter().any(|p| p["section"] == *section));
+            }
+        }
+        assert_eq!(out.text.matches("\n- ").count(), listed);
+    }
+    for (i, (section, _)) in sections.iter().enumerate() {
+        assert_eq!(seen[i], expected[section].as_array().unwrap().len());
+    }
+    first
+}
+
+#[test]
+fn readback_pages_match_data_for_21_and_301_rows() {
+    for count in [21, 301] {
+        let make = |word| engine_word::samples::readback::budget_changes(word, count, false, false);
+        let first = assert_readback_pages(&make("旧"), &make("新"), 300);
+        assert_eq!(first.data["text"].as_array().unwrap().len(), count.min(300));
+        assert_eq!(first.data["truncated"], count > 300);
+    }
+}
+
+#[test]
+fn readback_pages_show_both_ends_and_merge_nearby_spans() {
+    let middle = "中间的原文不变。".repeat(30);
+    let a = body(&[&format!("原头甲乙丙旧{middle}原尾")]);
+    let b = body(&[&format!("新头甲乙丙改{middle}新尾")]);
+    let out = assert_readback_pages(&a, &b, 300);
+    assert_eq!(out.data["text"][0]["spans"].as_array().unwrap().len(), 3);
+    assert_eq!(out.text.matches("→").count(), 2);
+    assert!(out.text.contains("原头甲乙丙旧"));
+    assert!(out.text.contains("新头甲乙丙改"));
+}
+
+#[test]
+fn readback_pages_reserve_each_section_and_show_oversized_rows() {
+    let a = body(&["保留段"]);
+    let long = "新增长段".repeat(6000);
+    let b = body(&["保留段", &long, "下一段"]);
+    let out = assert_readback_pages(&a, &b, 300);
+    assert_eq!(out.data["text"].as_array().unwrap().len(), 1);
+    assert!(out.text.contains(&long));
+    let b = body(&["保留段", "前面的新增段", &long]);
+    let out = assert_readback_pages(&a, &b, 300);
+    assert_eq!(out.data["text"].as_array().unwrap().len(), 1);
+    assert_readback_pages(&b, &a, 300);
+
+    let mut old = String::new();
+    let mut new = String::new();
+    let mut comments = String::new();
+    for i in 0..40 {
+        let original = format!("第{i}段保留的文字");
+        old.push_str(&compare_para("", &compare_run(&original)));
+        let revision = format!("第{i}处修订{}", "修订正文".repeat(200));
+        new.push_str(&compare_para("", &format!(
+            r#"<w:commentRangeStart w:id="{i}"/><w:r><w:rPr><w:b/></w:rPr><w:t>{original}</w:t></w:r><w:commentRangeEnd w:id="{i}"/><w:r><w:commentReference w:id="{i}"/></w:r><w:ins w:id="{i}" w:author="审核">{}</w:ins>"#, compare_run(&revision)
+        )));
+        let comment = format!("第{i}条批注{}", "批注正文".repeat(200));
+        comments.push_str(&format!(
+            r#"<w:comment w:id="{i}" w:author="审核">{}</w:comment>"#,
+            compare_para("", &compare_run(&comment))
+        ));
+    }
+    let a = compare_doc(&old, &[]);
+    let mut b = compare_doc(&new, &[]);
+    b.set("word/comments.xml", format!(r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{comments}</w:comments>"#).into_bytes());
+    let out = assert_readback_pages(&a, &b, 300);
+    for section in ["text", "comments", "revisions"] {
+        assert!(!out.data[section].as_array().unwrap().is_empty());
+        assert!(
+            out.data["next"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["section"] == section)
+        );
+    }
+    let b = change_part(&b, "word/comments.xml", |s| {
+        s.replace("第0条批注", &"长批注".repeat(8000))
+    });
+    let out = assert_readback_pages(&a, &b, 300);
+    assert_eq!(out.data["comments"].as_array().unwrap().len(), 1);
+    assert!(out.text.contains(&"长批注".repeat(8000)));
+}
+
+#[test]
+fn readback_cursor_binds_both_files_and_rejects_bad_offsets() {
+    let a = fixture("readback-original");
+    let b = fixture("readback-edited");
+    let first = assert_readback_pages(&a, &b, 1);
     let cursor = &first.data["next"][0];
-    assert_eq!(cursor, &json!({"section": "text", "offset": 3000}));
-    let second = audit_tool(&a, &b, json!({"limit": 3000, "after": cursor})).unwrap();
-    assert_eq!(second.data["counts"]["changed"], 3001);
-    assert_eq!(second.data["text"].as_array().unwrap().len(), 1);
-    assert_eq!(second.data["text"][0]["para"], 3001);
-    assert_eq!(second.data["truncated"], false);
+    let sha = &first.data["fingerprint"];
+    let binding = common::hex(
+        format!(
+            "{}{}",
+            sha["original_sha256"].as_str().unwrap(),
+            sha["file_sha256"].as_str().unwrap()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(cursor["files"], &binding[..16]);
+    let continued = audit_tool(&a, &b, json!({"after": cursor})).unwrap();
+    let legacy = audit_tool(
+        &a,
+        &b,
+        json!({"after": {"section": cursor["section"], "offset": cursor["offset"]}}),
+    )
+    .unwrap();
+    assert_eq!(continued.data, legacy.data);
+    let changed = |p: &Package| {
+        change_part(p, "word/document.xml", |s| {
+            s.replace("</w:body>", "</w:body>\n")
+        })
+    };
+    for (a, b) in [(&changed(&a), &b), (&a, &changed(&b))] {
+        let error = audit_tool(a, b, json!({"after": cursor})).unwrap_err();
+        assert_eq!(error.kind, "stale_cursor");
+        assert!(error.retry);
+    }
+    for (a, b) in [(&a, &b), (&a, &a)] {
+        let error =
+            audit_tool(a, b, json!({"after": {"section": "text", "offset": 999}})).unwrap_err();
+        assert_eq!(error.kind, "bad_args");
+    }
+    assert_readback_pages(&a, &a, 300);
 }
 
 #[test]

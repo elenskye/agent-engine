@@ -3,7 +3,7 @@
   "title": "读回站主改过的报告",
   "summary": "对照 Pith 报告原样副本，读回用户文字和格式改动",
   "description": "读回站主改过的 Pith 报告，与排版留下的原样副本比较。列出文字和格式前后值、样式、页面、批注和修订，标出「全文统一」候选。任意两份 Word 对比用 word_compare。",
-  "details": "支持 Strict Open XML 的 .docx。内容相同时只报告两份内容一样。original 写报告文件夹 .pith/ 里的原样副本，file 写站主稿。工具只读。 能在内存接受的修订先接受再比较，站主稿的修订单独列，插入、删除附上下文和可见空白标记。摘要说明全部接受、部分接受或按带修订的原样比较，文字条目带相关修订编号。 按段对齐正文、表格、被引用的脚注尾注，以及每节每类按引用和继承得到的页眉页脚。大间隙对齐证据不足时 warnings 标出「对齐不可靠」及范围，引用这些改动前先和站主核对。 同时比较文字和有效格式。文字清单的 note 标出对象增删、换图、图片显示尺寸和裁切、断行类型、超链接字符范围的变化。格式清单还列出表格列宽、横向和纵向合并、列表起始值与显示样式和「重新编号」。 先叠文档默认、表格样式、段落样式、字符样式和直接格式。颜色按可解析的主题色和明暗变化求最终 RGB。样式只列有段或字用到的；与已列样式改动的属性和前后值完全相同、直接格式相同的段或字差异并入样式。原样副本某样式的所有段都改成同一个值、且至少 2 段时标全文统一候选，请站主决定存成派生模板还是只记这篇的格式。 para 是站主稿的原段号，old_para 是原样副本的原段号。并段文字取第一个仍有内容的段号，格式字符范围跨来源段时分条列出。chars 是站主稿原段内 Unicode 字符从 0 起、右端不含。批注是修改意见，原样副本没有的标 new；同一批注换了位置时给 moved 和锚点，前面加段、加字不算换位置。删掉的段写它在站主稿第几段前。 same_content 为 true 表示两份指纹相同，且图片显示尺寸、裁切和表格列宽都在容差内，这时各节为空。指纹包含字、有效格式、表格列数和合并格、图片、超链接目标和范围、域代码、页面、批注和修订，忽略已知等价另存写法、未使用的样式、无引用的脚注尾注和文件属性。图片显示尺寸、裁切和表格列宽不进指纹（Word 原样另存会把它们取整），超过容差才列在清单里：只拖了图片大小或列宽的稿子指纹不变，清单照样列出，same_content 为 false。若指纹不同而清单为空，例如只改了域代码或超链接目标，请站主说明改动。 limit 是每节本次返回的上限。未列完的每节各给一条 data.next。用同一对文件、把其中一条原样传给 after，可续取该节；counts 始终是总数。",
+  "details": "支持 Strict Open XML 的 .docx。内容相同时只报告两份内容一样。original 写报告文件夹 .pith/ 里的原样副本，file 写站主稿。工具只读。 能在内存接受的修订先接受再比较，站主稿的修订单独列，插入、删除附上下文，修订全文列出，纯空白修订附可见标记。摘要说明全部接受、部分接受或按带修订的原样比较，文字条目带相关修订编号。 按段对齐正文、表格、被引用的脚注尾注，以及每节每类按引用和继承得到的页眉页脚。大间隙对齐证据不足时 warnings 标出「对齐不可靠」及范围，引用这些改动前先和站主核对。 同时比较文字和有效格式。文字清单的 note 标出对象增删、换图、图片显示尺寸和裁切、断行类型、超链接字符范围的变化。格式清单还列出表格列宽、横向和纵向合并、列表起始值与显示样式和「重新编号」。 先叠文档默认、表格样式、段落样式、字符样式和直接格式。颜色按可解析的主题色和明暗变化求最终 RGB。样式只列有段或字用到的；与已列样式改动的属性和前后值完全相同、直接格式相同的段或字差异并入样式。原样副本某样式的所有段都改成同一个值、且至少 2 段时标全文统一候选，请站主决定存成派生模板还是只记这篇的格式。 para 是站主稿的原段号，old_para 是原样副本的原段号。并段文字取第一个仍有内容的段号，格式字符范围跨来源段时分条列出。chars 是站主稿原段内 Unicode 字符从 0 起、右端不含。批注是修改意见，原样副本没有的标 new；同一批注换了位置时给 moved 和锚点，前面加段、加字不算换位置。删掉的段写它在站主稿第几段前。 same_content 为 true 表示两份指纹相同，且图片显示尺寸、裁切和表格列宽都在容差内，这时各节为空。指纹包含字、有效格式、表格列数和合并格、图片、超链接目标和范围、域代码、页面、批注和修订，忽略已知等价另存写法、未使用的样式、无引用的脚注尾注和文件属性。图片显示尺寸、裁切和表格列宽不进指纹（Word 原样另存会把它们取整），超过容差才列在清单里：只拖了图片大小或列宽的稿子指纹不变，清单照样列出，same_content 为 false。若指纹不同而清单为空，例如只改了域代码或超链接目标，请站主说明改动。 正文和 data 的条目一致：每节最多 limit 条，总清单正文约 20000 字，每个非空节先保底 2000 字，余量按节顺序分配。一条完整列出，首条超出份额时也列全；文字改动列出每处 spans 的前后值及短上下文，相近处合并显示，增删段落、批注和修订全文列出。每节写总数和本次范围，未列完的每节给一条 data.next，正文也写出游标 JSON。用同一对文件原样传给 after，只续取该节；counts 始终是总数。files 是两份原文件 SHA-256 十六进制串（original 在前）拼接后再取 SHA-256 的前 16 位。文件变了报 stale_cursor，不带 after 从头读；旧游标无 files 仍可用。offset 大于该节总数报 bad_args。",
   "params": {
     "type": "object",
     "properties": {
@@ -20,11 +20,11 @@
         "default": 300,
         "minimum": 1,
         "maximum": 3000,
-        "description": "data 里每一节最多列几条，多的照计数并给续取位置。"
+        "description": "每节最多几条，另受整次字数限制。"
       },
       "after": {
         "type": "object",
-        "description": "续取时原样传回 data.next 里的一条，只取这节。仍用同一对文件。",
+        "description": "同一对文件，原样传回 next 的一条。",
         "properties": {
           "section": {
             "type": "string",
@@ -41,7 +41,11 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "description": "该节已读取的条数"
+            "description": "已读条数"
+          },
+          "files": {
+            "type": "string",
+            "description": "两份文件的绑定值"
           }
         },
         "required": [
@@ -55,7 +59,7 @@
       "original"
     ]
   },
-  "result": "白话摘要、提醒和每节至多 20 条预览。data 里给各节条目（每节最多 limit）、counts 总数、fingerprint、same_content、revision_view、warnings、truncated 及可直接传给 after 的 next。续取时只返回该节条目。",
+  "result": "摘要、提醒及每节总数、本次范围和完整条目（每节最多 limit、总正文约 20000 字，首条超长也列全）。data 条目与正文一致，附 counts 总数、fingerprint、same_content、revision_view、warnings、truncated 及 next；正文写出续取游标 JSON。续取只返回该节。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -76,7 +80,7 @@
         "items": {
           "type": "object"
         },
-        "description": "文字改动：kind（changed、added、deleted）、para、old_para、container、label、style、before、after、spans（at、before、after）、revisions、note（包括断行、图片尺寸和裁切、超链接范围的变化）。"
+        "description": "文字改动：kind（changed、added、deleted）、para、old_para、container、label、style、before、after、spans（at、before、after）、revisions、note（包括断行、图片尺寸和裁切、超链接范围的变化）。 正文逐处列 spans 的前后值和上下文；增删段落全文。"
       },
       "format": {
         "type": "array",
@@ -111,14 +115,14 @@
         "items": {
           "type": "object"
         },
-        "description": "批注：comment、author、date、para、label、quote、text、reply_to、resolved、new、anchor（start、end 的容器、段号、段内字符位置）、moved，原位置已知时给 previous_anchor。"
+        "description": "批注：comment、author、date、para、label、quote、text、reply_to、resolved、new、anchor（start、end 的容器、段号、段内字符位置）、moved，原位置已知时给 previous_anchor。 正文列全文。"
       },
       "revisions": {
         "type": "array",
         "items": {
           "type": "object"
         },
-        "description": "站主那份里的修订：revision、author、date、kind、para、label、text、context（插入/删除的前后各 8 字上下文）"
+        "description": "站主那份里的修订：revision、author、date、kind、para、label、text、context（插入/删除的前后各 8 字上下文） 正文列全文。"
       },
       "truncated": {
         "type": "boolean",
@@ -151,14 +155,19 @@
               "type": "integer",
               "minimum": 0,
               "description": "该节已读取的条数"
+            },
+            "files": {
+              "type": "string",
+              "description": "两份文件的绑定值（16 位十六进制）"
             }
           },
           "required": [
             "section",
-            "offset"
+            "offset",
+            "files"
           ]
         },
-        "description": "超过 limit 的各节，逐条原样传给 after 续取。"
+        "description": "因条数或字数限制未读完的各节，逐条原样传给 after 续取。"
       },
       "revision_view": {
         "type": "string",
@@ -206,6 +215,12 @@
       "message": "这份 Word 文件加了打开密码。",
       "hint": "请站主在 Word 里去掉打开密码、另存一份再给你。",
       "retry": false
+    },
+    {
+      "kind": "stale_cursor",
+      "message": "文件在两次读回之间变了",
+      "hint": "不带 after，从头读回。",
+      "retry": true
     }
   ],
   "cost": {
@@ -327,18 +342,9 @@
         "limit": 1
       },
       "expect": {
+        "contains": "本次第 1 到第 1 条",
         "data": {
-          "truncated": true,
-          "next": [
-            {
-              "section": "text",
-              "offset": 1
-            },
-            {
-              "section": "format",
-              "offset": 1
-            }
-          ]
+          "truncated": true
         }
       }
     },
