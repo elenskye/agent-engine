@@ -186,15 +186,13 @@ fn prefix(uri: &str) -> Option<&'static str> {
             })
         })
 }
-fn name<'a>(uri: Option<&'a str>, local: &str, unknown: &mut HashMap<&'a str, usize>) -> String {
+fn name(uri: Option<&str>, local: &str) -> String {
     match uri {
         None => local.into(),
         Some(u) => match prefix(u) {
             Some(p) => format!("{p}:{local}"),
             None => {
-                let next = unknown.len();
-                let id = unknown.entry(u).or_insert(next);
-                format!("?{id}:{local}")
+                format!("{{{u}}}{local}")
             }
         },
     }
@@ -203,7 +201,7 @@ fn name<'a>(uri: Option<&'a str>, local: &str, unknown: &mut HashMap<&'a str, us
 #[derive(Debug)]
 pub(crate) struct El {
     pub name: String,
-    attrs: HashMap<String, String>,
+    pub(crate) attrs: HashMap<String, String>,
     pub text: String,
     pub children: Vec<El>,
     pub alternate: bool,
@@ -250,13 +248,12 @@ fn convert<'a, 'input: 'a>(
     node: roxmltree::Node<'a, 'input>,
     alternate: bool,
     depth: usize,
-    unknown: &mut HashMap<&'a str, usize>,
 ) -> Result<Vec<El>> {
     if depth > 256 {
         return Err(Error::Damaged("XML 层次过深".into()));
     }
     let tag = node.tag_name();
-    let name = name(tag.namespace(), tag.name(), unknown);
+    let name = name(tag.namespace(), tag.name());
     if name == "mc:AlternateContent" {
         let choice = node
             .children()
@@ -282,23 +279,18 @@ fn convert<'a, 'input: 'a>(
         let mut out = Vec::new();
         if let Some(branch) = choice {
             for child in branch.children().filter(|n| n.is_element()) {
-                out.extend(convert(child, true, depth + 1, unknown)?);
+                out.extend(convert(child, true, depth + 1)?);
             }
         }
         return Ok(out);
     }
     let mut children = Vec::new();
     for child in node.children().filter(|n| n.is_element()) {
-        children.extend(convert(child, alternate, depth + 1, unknown)?);
+        children.extend(convert(child, alternate, depth + 1)?);
     }
     let attrs = node
         .attributes()
-        .map(|a| {
-            (
-                self::name(a.namespace(), a.name(), unknown),
-                a.value().to_owned(),
-            )
-        })
+        .map(|a| (self::name(a.namespace(), a.name()), a.value().to_owned()))
         .collect();
     Ok(vec![El {
         name,
@@ -387,7 +379,7 @@ pub(crate) fn parse(bytes: &[u8], nodes_left: &mut usize) -> Result<El> {
         },
     )
     .map_err(|_| damaged())?;
-    convert(doc.root_element(), false, 0, &mut HashMap::new())?
+    convert(doc.root_element(), false, 0)?
         .pop()
         .ok_or_else(damaged)
 }

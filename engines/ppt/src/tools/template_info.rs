@@ -116,7 +116,11 @@ fn page_size(info: &Info) -> String {
         .into_iter()
         .find(|(_, r)| (w / h - r).abs() < 0.01)
         .map_or_else(|| format!("{:.2}:1", w / h), |(name, _)| name.into());
-    format!("{aspect}（{:.1}×{:.1} 厘米）", w / 360_000.0, h / 360_000.0)
+    format!(
+        "{aspect}（{}×{} 厘米）",
+        crate::read::render::centimeters(w),
+        crate::read::render::centimeters(h)
+    )
 }
 
 fn overview(info: &Info) -> String {

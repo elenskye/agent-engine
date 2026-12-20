@@ -54,7 +54,7 @@ fn mutate(sample: Vec<u8>, part: &str, from: &str, to: &str, kind: ProblemKind) 
 #[test]
 fn samples_valid_and_deterministic() {
     let first = samples::all();
-    assert_eq!(first.len(), 12);
+    assert_eq!(first.len(), 15);
     assert_eq!(first, samples::all());
     for (name, bytes) in first {
         let problems = verify::package(&bytes).unwrap();

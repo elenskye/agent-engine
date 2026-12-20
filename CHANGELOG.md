@@ -12,8 +12,11 @@
   - `ppt_edit`：换一个元素、一段、一格的字，全稿换一个说法（连备注），换备注；加、复制、挪、删、隐藏页，换版式（谁接上谁和 PowerPoint 一样）。批注选中的位置跟着字改。
   - `ppt_object`：加、改、换、删表格、图片、形状、文本框、连接线，换整张表的数据；连接线跟着挪，删掉的元素连动画一起清。
   - `ppt_chart`：加、改样子、换数据、整张换原生图表（柱、条、折线、面积、饼、散点、组合加次轴），图表、缓存、内嵌工作簿同一份数据；外链数据的和新式图表只读。
+- 新增 `ppt_pages`：借本机 PowerPoint 出页图（隐藏的页也出）、每张十二页的缩略总览，或只做体检（不用装 PowerPoint）；同一份文件第二次看用上次导出的。
+- `ppt_read`、`ppt_find`、`ppt_pages` 收 .ppt 和 .key（含包目录），借 PowerPoint、Keynote 转了再读，只读；加了打开密码的直接报 `locked`，不弹框。
+- 新增 `ppt_readback`：对照原样副本读回站主改过的页、文字、批注、备注、对象、位置尺寸、格式、母版，PowerPoint 原样另存不算改动。改了母版、主题的归到那里说；全稿适用的地方都改成同一样的列成「全稿统一候选」，只改一部分的列成「重复的调整」；对不准的、没覆盖到的、没读全的各自标出来。按节续取，一条不裁。
 - `ppt_read` 的图表多写图例、坐标轴标题和数字格式，缓存和内嵌工作簿对不上时提醒。
-- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；`template::{builtin, info}`、`edit::{create, edit, change, chart}`、`check::check`；独立的结构核对 `verify::package`；命令行工具 67 → 74。Pomelo 默认关 `ppt_template_info` 和四件写的。
+- Rust 接口 `Document::open`、`Document::read`、`Document::find`，公开求值后的语义模型（`model`）；`template::{builtin, info}`、`edit::{create, edit, change, chart}`、`check::check`；独立的结构核对 `verify::package`；`office::{open, prepared, Borrow}`；`readback::{run, fingerprint, same_content}`（指纹前缀 `ppt1:`，「内容一样」只问 `same_content`）；命令行工具 67 → 76。Pomelo 默认只开 `ppt_read`、`ppt_find`。
 
 ### Excel（engine-excel）
 
@@ -24,9 +27,16 @@
 
 ### core
 
+- `office` 能借 PowerPoint、Keynote（`App::{PowerPoint, Keynote}`、`Slot::{reserve_empty, put_dir}`）：引擎自己开起来的用完就退，用户原来开着的不动；Word、Excel 照旧从不退出。
 - 新 `office::without_remote(rels) -> Option<String>`、`office::NOWHERE`：交给 Office 的副本不去取外链的图片、远程模板。
 
+### PDF（engine-pdf）
+
+- 新 Rust 接口 `Document::overview`：把最多十二页拼成一张带页码的总览图（Mac）。
+
 ### Word、Excel（已有行为变化）
+
+- **`word_readback`**：正文不再只列每节 20 条、也不再截短长段。列到哪条，`data` 和续取游标就到哪条；一次正文约 2 万字，没列完的每一节都给续取位置。游标多一个可选的 `files`（两份文件的摘要），文件在两次之间变了报 `stale_cursor`；越界的 `offset` 报 `bad_args`。
 
 - `word_pages`、`word_update`、`excel_pages`、`excel_calc` 和 `recalc`：外链的图片、远程模板不再去取（以前 Word、Excel 会自己去取，不问），页图里那张图的位置是空的；原文件不变。
 - `word_pages`、`word_update`：域上带 `w:dirty` 的文件不再弹「要不要更新域」的框、不再卡住。

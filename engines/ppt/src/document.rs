@@ -35,6 +35,8 @@ pub struct Open {
 #[derive(Debug)]
 pub struct Document {
     package: Mutex<Package>,
+    bytes: Arc<[u8]>,
+    limits: Limits,
     deck: Deck,
     format: Format,
     sha256: String,
@@ -109,6 +111,8 @@ impl Document {
         let deck = crate::model::read(&mut package, &main.target, options.cancel.as_ref())?;
         Ok(Self {
             package: Mutex::new(package),
+            limits: options.limits,
+            bytes: bytes.clone(),
             deck,
             format,
             converted_cached: false,
@@ -125,6 +129,10 @@ impl Document {
         };
         self.sha256 = hash;
         self.converted_cached = cached;
+    }
+
+    pub(crate) fn readback_package(&self) -> Result<Package> {
+        Package::new(self.bytes.clone(), self.limits)
     }
 
     pub fn deck(&self) -> &Deck {

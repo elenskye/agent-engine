@@ -44,6 +44,7 @@ pub const RULES: &[Rule<'static>] = &[
             "word_readback",
             "ppt_template_info",
             "ppt_pages",
+            "ppt_readback",
             "web_search",
             "web_paper",
             "web_papers",

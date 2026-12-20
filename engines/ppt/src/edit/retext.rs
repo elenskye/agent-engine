@@ -1317,7 +1317,7 @@ fn pair(
 }
 
 /// 两行字有多像，0 到 1：相邻两个字的组合有多少一样。
-fn likeness(a: &str, b: &str) -> f32 {
+pub(crate) fn likeness(a: &str, b: &str) -> f32 {
     let grams = |s: &str| {
         let chars: Vec<char> = s
             .chars()
@@ -1386,7 +1386,7 @@ fn tokens(units: &[char]) -> Vec<Range<usize>> {
 }
 
 /// 不同的几处：旧的哪几个字换成新的哪几个，照先后。
-fn diff(old: &[char], new: &[char]) -> Vec<(Range<usize>, Range<usize>)> {
+pub(crate) fn diff(old: &[char], new: &[char]) -> Vec<(Range<usize>, Range<usize>)> {
     let (a, b) = (tokens(old), tokens(new));
     let (n, m) = (a.len(), b.len());
     let same = |i: usize, j: usize| old[a[i].clone()] == new[b[j].clone()];

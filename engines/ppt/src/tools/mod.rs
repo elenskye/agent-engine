@@ -6,6 +6,7 @@ mod find;
 mod object;
 mod pages;
 mod read;
+mod readback;
 mod template_info;
 mod written;
 
@@ -27,6 +28,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/ppt_object.json"),
     include_str!("../../tools/ppt_chart.json"),
     include_str!("../../tools/ppt_pages.json"),
+    include_str!("../../tools/ppt_readback.json"),
 ];
 
 const DATA_NOTE: &str =
@@ -58,6 +60,7 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Limits> {
             ("ppt_object", handler!("ppt_object", object::run)),
             ("ppt_chart", handler!("ppt_chart", chart::run)),
             ("ppt_pages", handler!("ppt_pages", pages::run)),
+            ("ppt_readback", handler!("ppt_readback", readback::run)),
         ],
     )
     .expect("清单和实现一一对应")

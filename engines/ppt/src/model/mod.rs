@@ -1,5 +1,5 @@
 pub(crate) mod chart;
-mod color;
+pub(crate) mod color;
 pub(crate) mod comments;
 mod deck;
 mod element;

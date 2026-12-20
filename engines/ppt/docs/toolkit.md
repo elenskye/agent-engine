@@ -11,6 +11,7 @@
 | ppt_edit | 改已有文稿：加、删、挪、复制、隐藏页，换版式，换字、格子、备注，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动原文件 |
 | ppt_object | 加、改、换、删页内元素、换表格数据，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动原文件 |
 | ppt_pages | 页图、每张十二页的总览、体检 | 本机免费 | 不问 |
+| ppt_readback | 对照原样副本读回修改，含内容指纹和统一候选 | 本机免费 | 不问 |
 | ppt_chart | 加、改、换原生图表、换数据，一个 .pptx 附件 | 本机免费 | 不问：只交回新文件，不动原文件 |
 
 页码从 1 起，含隐藏页。组合元素编号用 `6/4`；表格格子用 A1；段从 1 起。
@@ -32,3 +33,7 @@ Rust 里直接调：`template::builtin()`（自带模板的字节，Pith 拿它�
 `ppt_read`、`ppt_find` 的 .ppt 和 .key 借本机软件转 .pptx，`data.via` 标 powerpoint 或 keynote，游标按源文件摘要绑定。包目录由调用方经 `Ctx::files.local_path` 交。
 
 `ppt_pages` 默认交前五页图及全稿体检。images、overview、check 可组合，隐藏页也计入。页图续取用 `data.next_pages`，总览续取用 `data.next_overview`，`data.cached` 标是否用上次导出的文件。要图需 macOS 上对应软件，check 单独用可跨平台（老格式仍需转换）。
+
+`ppt_readback` 收 `original`（原样副本）、`file`（修改稿），只读 Open XML 文稿，老格式报 `old_format`。Rust 入口 `readback::run(&original, &file, &Cancel)`、`readback::fingerprint(&Document, &Cancel)`、`readback::same_content(&original, &file, &Cancel)`。Pith 判断留底和当前稿是否相同只调 `same_content`。
+
+`data.fingerprints` 含两份内容指纹及 `original_sha256`、`file_sha256`，`counts` 是十二节各自的总条数，`sections` 是本次列出的条目，`next` 是各未读完节的游标。调用方按（两份 SHA、节）记录连续已读到的偏移，只从当前应续的游标推进，重复请求不得重复计数。续读只返回指定节，其他节先前的游标仍有效；文件变化时废弃全部进度。全部节读完且 `incomplete` 为空才算读回完毕。`unmatched`、`uncovered` 是要阅读并向站主核实的节；`uncovered` 布尔值标出未覆盖改动。每条 `before/after` 只含变动值，多叶按路径列出，新增、删除对象交阅读摘要。字符范围、批注位置、层叠邻居和统一候选范围见 `design.md` §6。摘要不能代替逐条阅读。

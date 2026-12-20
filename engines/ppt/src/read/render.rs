@@ -2,6 +2,10 @@ use super::{Block, Part, Scope};
 use crate::{Error, Result, model::*};
 use std::fmt::Write;
 
+pub(crate) fn centimeters(emu: f64) -> String {
+    format!("{:.1}", emu / 360_000.0)
+}
+
 pub(super) fn heading(deck: &Deck) -> String {
     let ratio = deck.size.width as f64 / deck.size.height.max(1) as f64;
     let aspect = if (ratio - 16.0 / 9.0).abs() < 0.01 {

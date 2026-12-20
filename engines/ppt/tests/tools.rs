@@ -30,6 +30,7 @@ fn manifest_and_examples() {
             "ppt_object",
             "ppt_chart",
             "ppt_pages",
+            "ppt_readback",
         ],
     )
     .unwrap();

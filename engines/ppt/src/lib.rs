@@ -12,6 +12,7 @@ pub mod model;
 pub mod office;
 mod pkg;
 pub mod read;
+pub mod readback;
 #[cfg(feature = "samples")]
 pub mod samples;
 mod sniff;
