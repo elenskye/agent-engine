@@ -196,8 +196,23 @@ fn recognize(
         )
     };
     let requests = NSArray::<VNRequest>::from_slice(&[&request]);
+    // Vision 的文字识别在整台机器上同时跑几份会报 CRImageReaderError，几个 engine 进程排队识别。
+    let _turn = machine_turn();
     handler
         .performRequests_error(&requests)
         .map_err(|_| Error::Ocr { page })?;
     request.results().ok_or(Error::Ocr { page })
+}
+
+/// 整台机器上同一时刻只识别一页：几个进程同时调 Vision 的文字识别，后来的大多报
+/// `CRImageReaderError`。锁在系统临时目录的一个文件上，进程退出时自动放开；拿不到锁文件就照旧识别。
+fn machine_turn() -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join("engine-pdf-ocr.lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
 }

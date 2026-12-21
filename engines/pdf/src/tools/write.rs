@@ -11,6 +11,17 @@ use super::{
     report, secret, selected,
 };
 
+/// 平铺以后什么都不写也能过清单校验；空的一次不交回原样的副本。
+fn asks_for_change(args: &Value) -> bool {
+    ["pages", "objects", "info", "marks", "fields", "outline"]
+        .iter()
+        .any(|key| args.get(key).is_some_and(|value| !value.is_null()))
+        || args["flatten"] == true
+        || args["password_action"]
+            .as_str()
+            .is_some_and(|action| action != "none")
+}
+
 /// 工具的平铺改动单转成各调用方共用的 Rust Plan。
 fn plan(args: &Value) -> Result<Plan, ToolError> {
     let mut plan = Plan {
@@ -256,6 +267,11 @@ pub(super) fn edit(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
+    if !asks_for_change(args) {
+        return Err(bad_args(
+            "没写要改什么：至少给 pages、objects、info、marks、fields、outline、flatten、password_action 之一。",
+        ));
+    }
     let plan = plan(args)?;
     let main = open_main(args, ctx)?;
     let sources = args["sources"].as_array().expect("清单校验过的附加文件");
@@ -423,8 +439,24 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
-    use super::plan;
+    use super::{asks_for_change, plan};
     use serde_json::json;
+
+    #[test]
+    fn an_empty_edit_is_refused() {
+        assert!(!asks_for_change(&json!({"file":"a.pdf"})));
+        assert!(!asks_for_change(
+            &json!({"file":"a.pdf","sources":["b.pdf"],"flatten":false})
+        ));
+        assert!(!asks_for_change(
+            &json!({"file":"a.pdf","password_action":"none"})
+        ));
+        assert!(asks_for_change(
+            &json!({"file":"a.pdf","password_action":"remove"})
+        ));
+        assert!(asks_for_change(&json!({"file":"a.pdf","flatten":true})));
+        assert!(asks_for_change(&json!({"file":"a.pdf","outline":[]})));
+    }
 
     #[test]
     fn wrong_mark_says_what_its_kind_needs() {

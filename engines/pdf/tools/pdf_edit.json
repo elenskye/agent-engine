@@ -178,6 +178,7 @@
   "revises": "file",
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "pages": [{"source": 0, "page": 4}, {"source": 0, "page": 1}]}, "expect": {"data": {"page_count": 2}}},
+    {"args": {"file": "samples/out/mixed.pdf"}, "expect": {"error": "bad_args"}},
     {
       "args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "rect": [54, 724, 66, 16], "kind": "highlight", "quads": [[54, 740, 120, 740, 54, 724, 120, 724]], "color": [1, 0.9, 0.2, 1]}]},
       "expect": {"data": {"page_count": 10}}
