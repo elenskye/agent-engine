@@ -2,8 +2,7 @@
 //!
 //! - 什么都不用动（PNG / JPEG 且和要求的格式一致、方向 1、不裁、尺寸和字节在限内、sRGB 或没有 ICC、
 //!   8 位、单帧）就原样交回原字节、`unchanged: true`。例外：`fit: model`、`format: auto` 的 PNG 先解码，
-//!   像照片的（不透明、不像截图）转 JPEG，否则才原样交回。`metadata` 不是 `keep` 且原图带 EXIF / XMP 时
-//!   不原样交回：重新编码（这一期不搬元数据），免得把要去掉的位置原样交出去。
+//!   像照片的（不透明、不像截图）转 JPEG，否则才原样交回。像素不用动时只换元数据。
 //! - `format: auto`：有实际透明的、像截图的（`transform::looks_like_screenshot`，缩放前判断；原图是 JPEG 的不判）
 //!   出 PNG，别的（照片，包括存成 PNG 的照片）出 JPEG。
 //! - 超 5000 万像素、不裁剪的：Mac 上经系统边解边缩（`decode::decode_scaled`，原图最多 2 亿像素）；
@@ -11,7 +10,7 @@
 //! - `max_bytes`：JPEG 从 `quality` 每次降 10 到 60；还超就缩，缩的比例按超出的倍数估
 //!   （√(上限/实际)×0.95，限在 0.25–0.85），每次都从缩放前的图重缩；PNG 直接缩。最多缩 8 次，仍超报 `too_large`。
 //! - 交回前重新认一遍格式，核对宽高和方向是 1。
-//! - 元数据第 4 期才搬：重新编码的图不带 EXIF、XMP、ICC，`data.metadata` 照实写。
+//! - 按 §6 搬运元数据，AIGC 原样保留，C2PA 只搬 JPEG 来源。
 
 use engine_core::Cancel;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
@@ -22,6 +21,7 @@ use super::{attachment, read_input, tool_error};
 use crate::Error;
 use crate::bitmap::{ColorSpace, RgbaImage};
 use crate::limits::{MAX_OUTPUT_PIXELS, MODEL_EDGE, MODEL_PIXELS, OFFICE_EDGE};
+use crate::meta::write::{self, Plan, Policy, Target};
 use crate::sniff::{self, ColorModel, Format};
 use crate::transform::{self, Rect};
 use crate::{decode, encode, meta};
@@ -86,8 +86,10 @@ pub(super) fn run(
             "SVG 先用 image_render_svg 画成 PNG，再处理".into(),
         )));
     }
-    let meta = meta::read(bytes, &probe);
-    let present = meta.present(&probe);
+    ctx.cancel.check()?;
+    let original = meta::extract(bytes, &probe);
+    ctx.cancel.check()?;
+    let meta = meta::summary_from_extract(&probe, &original);
 
     let (preset_edge, preset_pixels) = match args["fit"].as_str() {
         Some("model") => (Some(MODEL_EDGE), Some(MODEL_PIXELS)),
@@ -102,7 +104,7 @@ pub(super) fn run(
     );
     let max_bytes = args["max_bytes"].as_u64().map(|v| v as usize);
     let quality = args["quality"].as_u64().unwrap_or(85).clamp(60, 100) as u8;
-    let keep_meta = args["metadata"].as_str().unwrap_or("keep") == "keep";
+    let policy = Policy::parse(args["metadata"].as_str().unwrap_or("keep"));
     let crop = parse_rect(&args["crop"]);
     if crop_given && crop.is_none() {
         return Err(tool_error(Error::BadArgs("crop 要有 x、y、w、h".into())));
@@ -131,19 +133,18 @@ pub(super) fn run(
         && probe.orientation == 1
         && crop.is_none()
         && transform::fit(raw_w, raw_h, max_edge, max_pixels) == (raw_w, raw_h)
-        && max_bytes.is_none_or(|m| bytes.len() <= m)
         && icc_ok
         && probe.color != ColorModel::Cmyk
         && probe.bit_depth.unwrap_or(8) <= 8
-        && probe.frames == 1
-        && (keep_meta || !(probe.has_exif() || probe.has_xmp()));
+        && probe.frames == 1;
     // 给模型看的、原图是 PNG 的：像照片的也转 JPEG（站主 2026-12-21 定），要先解码看像不像，
     // 透明的、像截图的仍原样交回
     let photo_check = unchanged
         && args["fit"].as_str() == Some("model")
         && requested.is_none()
         && probe.format == Format::Png;
-    let unchanged_output = || {
+    let unchanged_output = || -> Result<Option<Output>, ToolError> {
+        ctx.cancel.check()?;
         let out = source_out.unwrap_or(Out::Png);
         // 原名的扩展名和实际格式对不上（存成 .jpg 的 PNG）就换成对的
         let ext_ok = input.name.as_deref().is_some_and(|n| {
@@ -157,30 +158,101 @@ pub(super) fn run(
             Some(n) if ext_ok => n.clone(),
             _ => format!("{}.{}", input.stem(), out.ext()),
         };
+        let (encoded, report, steps, unchanged) = if policy == Policy::Keep {
+            if max_bytes.is_some_and(|max| bytes.len() > max) {
+                return Ok(None);
+            }
+            (
+                bytes.to_vec(),
+                write::unchanged_report(&original),
+                Vec::<String>::new(),
+                true,
+            )
+        } else {
+            let target = Target {
+                format: probe.format,
+                width: raw_w,
+                height: raw_h,
+                converted_srgb: false,
+                pixels_changed: false,
+            };
+            let mut plan =
+                write::plan(&original, probe.format, policy, &target).map_err(tool_error)?;
+            if max_bytes.is_some_and(|max| plan.blocks.len() >= max) {
+                return Err(tool_error(Error::TooLarge(format!(
+                    "元数据占 {} 字节，达到 max_bytes",
+                    plan.blocks.len()
+                ))));
+            }
+            // 边界已截断的容器不能原地替换，解码器能读时重新编码。
+            if probe.blocks.malformed_at.is_some() {
+                return Ok(None);
+            }
+            let encoded = plan.replace(bytes, probe.format).map_err(tool_error)?;
+            plan.verify(&encoded, &original, probe.format, raw_w, raw_h)
+                .map_err(tool_error)?;
+            if encoded == *bytes {
+                (
+                    encoded,
+                    write::unchanged_report(&original),
+                    Vec::new(),
+                    true,
+                )
+            } else {
+                (
+                    encoded,
+                    plan.report,
+                    vec!["只改了元数据，像素没动".into()],
+                    false,
+                )
+            }
+        };
+        ctx.cancel.check()?;
+        if max_bytes.is_some_and(|max| encoded.len() > max) {
+            return Ok(None);
+        }
         let data = json!({
             "width": raw_w,
             "height": raw_h,
             "format": out.name(),
-            "bytes": bytes.len(),
+            "bytes": encoded.len(),
             "attachment": name,
-            "steps": [],
-            "metadata": { "carried": present, "dropped": [], "note": "原文件逐字节交回，元数据原样在" },
-            "unchanged": true,
+            "steps": steps,
+            "metadata": report,
+            "unchanged": unchanged,
         });
-        let text = format!(
-            "不用改：原文件逐字节交回（{} {raw_w}×{raw_h}，{}）。附件 {name}。",
+        let mut text = format!(
+            "{}（{} {raw_w}×{raw_h}，{}）。附件 {name}。",
+            if unchanged {
+                "不用改：原文件逐字节交回"
+            } else {
+                "只改了元数据，像素没动"
+            },
             out.name().to_uppercase(),
-            size_text(bytes.len())
+            size_text(encoded.len())
         );
-        Ok(Output {
+        if !original.aigc.is_empty() {
+            text.push_str("带 AI 生成标识。");
+            if data["metadata"]["aigc"]["consistent"] == false {
+                text.push_str("多处标识不一致。");
+            }
+        }
+        if let Some(note) = data["metadata"]["c2pa"]["note"].as_str() {
+            text.push_str(note);
+            text.push('。');
+        }
+        Ok(Some(Output {
             text,
             data,
-            attachments: vec![attachment(name, out.mime(), input.bytes.clone())],
+            attachments: vec![attachment(name, out.mime(), encoded)],
             ..Output::default()
-        })
+        }))
     };
-    if unchanged && !photo_check {
-        return unchanged_output();
+    if unchanged
+        && !photo_check
+        && let Some(output) = unchanged_output()?
+    {
+        return Ok(output);
     }
 
     let cancel = ctx.cancel;
@@ -207,8 +279,12 @@ pub(super) fn run(
         decode::decode(bytes, cancel)
     }
     .map_err(tool_error)?;
-    let probe = decoded.probe;
+    let decoded_probe = decoded.probe;
     let bitmap = decoded.bitmap;
+    let converted_srgb = matches!(&bitmap.color, ColorSpace::Converted(_))
+        || (cfg!(target_os = "macos")
+            && (piece || scaled || matches!(probe.format, Format::Heic | Format::Avif)));
+    let probe = &decoded_probe;
     if probe.frames > 1 {
         steps.push(format!("只取第一帧（共 {} 帧）", probe.frames));
     }
@@ -258,8 +334,11 @@ pub(super) fn run(
     }
 
     let transparent = img.pixels().any(|p| p[3] != 255);
-    if photo_check && (transparent || screenshot) {
-        return unchanged_output();
+    if photo_check
+        && (transparent || screenshot)
+        && let Some(output) = unchanged_output()?
+    {
+        return Ok(output);
     }
     // 原图是 PNG 的照片（AI 出图常这样）也出 JPEG（站主 2026-12-21 定）
     let out = requested.unwrap_or(if transparent || screenshot {
@@ -270,27 +349,35 @@ pub(super) fn run(
     if out == Out::Jpeg && transparent {
         steps.push("透明处铺白底".into());
     }
-    let (encoded, w, h) =
-        encode_within(&img, out, quality, max_bytes, &mut steps, cancel).map_err(tool_error)?;
-    drop(img);
-
-    // 独立核对：重新认格式、读宽高和方向
-    let check = sniff::probe(&encoded).map_err(tool_error)?;
     let expect = if out == Out::Png {
         Format::Png
     } else {
         Format::Jpeg
     };
-    if check.format != expect || check.raw_size != Some((w, h)) || check.orientation != 1 {
-        return Err(tool_error(Error::DecodeFailed("交回前核对没过".into())));
-    }
+    let plan_for = |w, h| {
+        write::plan(
+            &original,
+            probe.format,
+            policy,
+            &Target {
+                format: expect,
+                width: w,
+                height: h,
+                converted_srgb,
+                pixels_changed: true,
+            },
+        )
+    };
+    let (encoded, w, h, mut plan) =
+        encode_within(&img, out, quality, max_bytes, &mut steps, cancel, plan_for)
+            .map_err(tool_error)?;
+    cancel.check()?;
+    plan.verify(&encoded, &original, expect, w, h)
+        .map_err(tool_error)?;
+    cancel.check()?;
+    drop(img);
 
     let name = format!("{}.{}", input.stem(), out.ext());
-    let note = if present.is_empty() {
-        "原图没有 EXIF、XMP、ICC"
-    } else {
-        "元数据第 4 期才搬，这次重新编码的图不带"
-    };
     let data = json!({
         "width": w,
         "height": h,
@@ -298,7 +385,7 @@ pub(super) fn run(
         "bytes": encoded.len(),
         "attachment": name,
         "steps": steps,
-        "metadata": { "carried": [], "dropped": present, "note": note },
+        "metadata": plan.report,
         "unchanged": false,
     });
     let mut text = format!(
@@ -307,8 +394,18 @@ pub(super) fn run(
         size_text(encoded.len()),
         steps.join("、")
     );
-    if !present.is_empty() {
-        text.push_str(&format!("原图的 {} 没搬（{note}）。", present.join("、")));
+    if crop_given && (!original.aigc.is_empty() || original.c2pa.is_some()) {
+        text.push_str("显式角标可能被裁掉。");
+    }
+    if !original.aigc.is_empty() {
+        text.push_str("AI 生成标识已保留。");
+        if data["metadata"]["aigc"]["consistent"] == false {
+            text.push_str("多处标识不一致。");
+        }
+    }
+    if let Some(note) = data["metadata"]["c2pa"]["note"].as_str() {
+        text.push_str(note);
+        text.push('。');
     }
     // 长图整张缩小后字会糊：提醒分段看
     let (ow, oh) = probe.size().unwrap_or((w, h));
@@ -333,7 +430,8 @@ fn encode_within(
     max_bytes: Option<usize>,
     steps: &mut Vec<String>,
     cancel: &Cancel,
-) -> Result<(Vec<u8>, u32, u32), Error> {
+    plan_for: impl Fn(u32, u32) -> Result<Plan, Error>,
+) -> Result<(Vec<u8>, u32, u32, Plan), Error> {
     let mut q = quality;
     let mut scale = 1.0f64;
     let mut shrunk: Option<RgbaImage> = None;
@@ -345,17 +443,31 @@ fn encode_within(
     loop {
         cancel.check()?;
         let img = shrunk.as_ref().unwrap_or(base);
+        let (w, h) = img.dimensions();
+        let mut plan = plan_for(w, h)?;
+        let metadata_size = plan.blocks.len();
+        let budget = match max_bytes {
+            Some(max) if max <= metadata_size => {
+                return Err(Error::TooLarge(format!(
+                    "元数据占 {metadata_size} 字节，达到 max_bytes（{max} 字节）"
+                )));
+            }
+            Some(max) => Some(max - metadata_size),
+            None => None,
+        };
         let bytes = match out {
             Out::Png => encode::png(img)?,
             Out::Jpeg => encode::jpeg(img, q)?,
         };
-        let (w, h) = img.dimensions();
-        let Some(max) = max_bytes else {
-            return Ok((bytes, w, h));
-        };
-        if bytes.len() <= max {
-            return Ok((bytes, w, h));
+        if budget.is_none_or(|max| bytes.len() <= max) {
+            let format = if out == Out::Png {
+                Format::Png
+            } else {
+                Format::Jpeg
+            };
+            return Ok((plan.replace(&bytes, format)?, w, h, plan));
         }
+        let max = budget.unwrap_or(0);
         if out == Out::Jpeg && q > 60 {
             q = q.saturating_sub(10).max(60);
             steps.push(format!("为体积降到质量 {q}"));

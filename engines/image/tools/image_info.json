@@ -3,7 +3,7 @@
   "title": "读图片信息",
   "summary": "查看图片尺寸、方向、格式和元数据",
   "description": "读出图片的格式、原始和转正后的尺寸、透明度、方向及元数据。想转换图片用 image_prep，想看局部细节用 image_crop。",
-  "details": "按文件头识别格式，不解码。多帧图给帧数，其他图片工具只处理首帧或主图。元数据包括拍摄时间、设备、镜头、完整经纬度和海拔、机身和镜头序列号有无、ICC 名称、XMP 有无；读不了的写在 notes。DPI 和缺失的元数据依实际文件报告。",
+  "details": "按文件头识别格式，不解码；多帧图给帧数。元数据包括拍摄时间、设备、镜头、完整经纬度和海拔、序列号有无、ICC 名称、XMP 有无、AIGC 隐式标识原文和字段（冲突时都列出）、C2PA 位置、大小和能否搬运（未验签），以及其他文字块和注释。读不了的写在 notes。",
   "params": {
     "type": "object",
     "properties": {
@@ -62,7 +62,79 @@
         "type": "object"
       },
       "metadata": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "xmp": {
+            "type": "boolean"
+          },
+          "aigc": {
+            "type": "object",
+            "properties": {
+              "marks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "place": {
+                      "type": "string",
+                      "enum": [
+                        "xmp",
+                        "exif_user_comment",
+                        "png_text"
+                      ]
+                    },
+                    "raw": {
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "fields": {
+                      "type": "object",
+                      "description": "七个解析字段，缺失为 null。"
+                    }
+                  }
+                }
+              },
+              "consistent": {
+                "type": "boolean"
+              }
+            }
+          },
+          "other": {
+            "type": "object",
+            "properties": {
+              "png_text_keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "jpeg_comments": {
+                "type": "integer"
+              },
+              "app13": {
+                "type": "boolean"
+              },
+              "extended_xmp": {
+                "type": "boolean"
+              }
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "xmp",
+          "aigc",
+          "other",
+          "notes"
+        ],
+        "description": "含可为 null 的 exif、icc 和 c2pa（位置、大小、能否搬运、未验签）。"
       }
     },
     "required": [

@@ -1,6 +1,6 @@
 # ROADMAP
 
-现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88，第 3 期后 80），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）、第 3 期（图片引擎的基础处理）做完，**下一步第 4 期（图片元数据）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88，第 3 期后 80），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）、第 3 期（图片引擎的基础处理）、第 4 期（图片元数据）做完，**下一步第 5 期（图片本机识别和 `image_find`）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
 
 ## 1.7.0：图片引擎和音频引擎（在做）
 
@@ -30,6 +30,8 @@
 
 
 **第 3 期做完了**（2026-12-21）：新包 engine-image，四件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`（工具 76 → 80），接进 `engine` 和 `check.sh`。站主这一期定的：SVG 带脚本、外链的照常画、列出忽略了什么；Pomelo 照「改文件的全关」不给 `image_prep`、`image_render_svg`；超 5000 万像素的照片 Mac 上边解边缩（原图最多 2 亿）、裁切只画框里那块（原图最多 1 亿）；照片（含存成 PNG 的）出 JPEG，`fit: model` 时尺寸在限内的 PNG 照片也转。本机转写三路实测搭好（`local/audio/checks/`），英文三路都有数，SpeechAnalyzer 的中文要系统下资源。
+
+**第 4 期做完了**（2026-12-22）：`image_prep` 的 `metadata` 三档真的搬元数据：`keep` 带 EXIF、XMP、ICC（方向、宽高跟着改），`strip_location` 去位置、序列号、厂商私有段，`strip_all` 只剩 AIGC 标识；AIGC 隐式标识每一档都原文保留；像素不用动时只换元数据；C2PA 只搬 JPEG 来源、不验签；`image_info` 报 AIGC 和 C2PA。站主这一期定的：别的元数据同格式才搬、去位置时丢 APP13；下 c2patool、exiftool 做独立核对，自己签 PNG、WebP、HEIC、AVIF 的 C2PA 样本。豆包、可灵、通义、LiblibAI、元宝的真实 AI 图和公开、自签的 C2PA 图都过。SpeechAnalyzer 中文补测：中文对话 8.8%、AISHELL-4 会议 14.1%（SenseVoice 10.7%）。
 
 ## 以后（没排版本，先后到时问站主）
 
@@ -94,6 +96,7 @@
 - [ ] 1.2.0 Word 排版：拿一份有几个目录、标题带自动编号、有带编号公式的论文副本，让 Agent 照学校规范排版（`word_format`，开目录和编号公式），再让它借 Word 更新目录和页码（`word_update`）；用 Word 打开：每个目录的条目都带「第 1 章」「1.1」这样的编号、和标题一样，编号公式的编号靠右、公式居中，脚注跨页时接续的那条线和分隔线一样粗。
 - [ ] 1.2.0 两家改 Word（装了 Pomelo 2.1.0 和 Pith 2.0.5 以后）：在 Pomelo 里附一份 Word 副本（Word 里没开着），让柚子「改第 N 段的说法，再给表 2 加一行」：直接改好、能一键撤销，Word 打开不弹「修复」，改的段和表都对；再让它加一条批注，Word 里批注的作者是「柚子」；Word 里开着这份时让它改，先出带前后对照的确认卡片，关了点了才写。在 Pith 里开着一份论文副本（Word 里开着），让 Agent 改两段：先出逐段对照的改动卡，Word 还开着时点头它不写、让你先关；关了再点，改好、能一键撤销。再导出一份带图的调研报告成 Word：图和图题在、后面附数据表。
 - [ ] 1.2.0 Pith 排版换引擎、Pomelo 定时任务（装了 Pith 2.0.5 以后）：在 Pith 里照学校规范排一份论文副本，Word 打开和换引擎以前排出来的一样；Pomelo 的定时任务让柚子改一份没开着的文字文件，直接改好。
+- [ ] 1.7.0 图片元数据（装了新 `engine` 以后，`./scripts/install.sh`）：拿一张 iPhone 拍的带定位的照片副本，终端跑 `engine call image_prep '{"file":"<副本>","metadata":"strip_location"}' --out ~/Desktop/去位置.jpg`，在「预览」里按 ⌘I 看「GPS」那一栏没有了、拍摄时间和机型还在、照片是正的；再拿一张豆包或可灵下载的图跑 `"metadata":"strip_all"`，`engine call image_info` 看新图的 AIGC 标识还在、和原图一字不差。
 
 ## 做完的版本
 

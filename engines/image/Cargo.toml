@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 # 默认只有按文件头认格式、读尺寸和方向（纯 Rust，不解码）。
 # 解码、编码、转正、缩放、裁剪、元数据（Mac 上 HEIC、AVIF、转色经 ImageIO / CoreGraphics）
-codecs = ["dep:image", "dep:img-parts", "dep:kamadak-exif", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-image-io"]
+codecs = ["dep:flate2", "dep:serde_json", "dep:roxmltree", "dep:image", "dep:kamadak-exif", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-image-io"]
 # SVG 安全检查和栅格化
 svg = ["dep:resvg", "dep:flate2"]
 # 给 engine 命令和 App 的工具包（带上面两样）
@@ -23,9 +23,9 @@ samples = ["tools"]
 engine-core = { path = "../../core" }
 flate2 = { version = "^1.1.11", optional = true }
 image = { version = "^0.25.10", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
-img-parts = { version = "^0.4.2", optional = true }
 kamadak-exif = { version = "^0.6.2", optional = true }
 resvg = { version = "^0.51.0", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+roxmltree = { version = "^0.21.2", optional = true }
 serde_json = { version = "^1.0.154", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -61,4 +61,8 @@ required-features = ["samples"]
 
 [[example]]
 name = "peak"
+required-features = ["samples"]
+
+[[test]]
+name = "meta"
 required-features = ["samples"]

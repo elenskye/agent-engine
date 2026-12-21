@@ -26,11 +26,10 @@
 | `objc2-core-text` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf（feature `samples`） | 样本的系统字体和中英文排字 | [crate](https://crates.io/crates/objc2-core-text) |
 | `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
 | `image` | `^0.25.10` | MIT OR Apache-2.0 | image（feature `codecs`） | 解码 PNG、JPEG、GIF、WebP、TIFF、BMP，Lanczos 缩放，编 PNG、JPEG；不开 `rayon` | [crate](https://crates.io/crates/image) |
-| `img-parts` | `^0.4.2` | MIT OR Apache-2.0 | image（feature `codecs`） | JPEG、PNG、WebP 的段和块（元数据） | [crate](https://crates.io/crates/img-parts) |
 | `kamadak-exif` | `^0.6.2` | BSD-2-Clause | image（feature `codecs`） | 读 EXIF（方向、拍摄时间、设备、经纬度） | [crate](https://crates.io/crates/kamadak-exif) |
 | `objc2-image-io` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image（feature `codecs`） | Mac 上解 HEIC、AVIF，读属性，样本里编 HEIC | [crate](https://crates.io/crates/objc2-image-io) |
 | `resvg` | `^0.51.0` | Apache-2.0 OR MIT | image（feature `svg`） | SVG 解析（`usvg`）和栅格化（`tiny-skia`），系统字体排字 | [crate](https://crates.io/crates/resvg) |
-| `flate2` | `^1.1.11` | MIT OR Apache-2.0 | image（feature `svg`） | 限量解开 `.svgz` | [crate](https://crates.io/crates/flate2) |
+| `flate2` | `^1.1.11` | MIT OR Apache-2.0 | image（feature `svg`、`codecs`） | 限量解开 `.svgz` 和 PNG 元数据、压缩 ICC、CRC | [crate](https://crates.io/crates/flate2) |
 | `ureq` | `^3.5.1`（web `^3.5.2`，开 `gzip`、`brotli`） | MIT OR Apache-2.0 | pdf、web | 同步 HTTP（Mathpix、抓取、Tavily、Parallel、DeepSeek、千帆、OpenAlex）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
 | `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
 | `zip` | `^9.4.1`（excel、ppt `^9.8.2`） | MIT | word、txt、excel、ppt、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |
@@ -40,7 +39,7 @@
 | `regex` | `^1.13.2`（word `^1.13.1`） | MIT OR Apache-2.0 | core（feature `regex`，txt 开）、web、word | find 按正则找；网页整理 Markdown 与搜索语种识别；排版计划里按文字认段落 | [crate](https://crates.io/crates/regex) |
 | `url` | `^2.5.9` | MIT OR Apache-2.0 | web | 网址解析、相对链接补全 | [crate](https://crates.io/crates/url) |
 | `quick-xml` | `^0.42.0` | MIT | word、excel、ppt | 可编辑的 XML 树，没改的标签按原字节写回 | [crate](https://crates.io/crates/quick-xml) |
-| `roxmltree` | `^0.21.2` | MIT OR Apache-2.0 | word、ppt | 读关系部件、结构摘要；独立核对用的另一个解析器 | [crate](https://crates.io/crates/roxmltree) |
+| `roxmltree` | `^0.21.2` | MIT OR Apache-2.0 | word、ppt、image | 读关系部件、结构摘要、按字节范围编辑 XMP；独立核对用的另一个解析器 | [crate](https://crates.io/crates/roxmltree) |
 | `sha2` | `^0.11.1` | MIT OR Apache-2.0 | word、ppt | 核对时比部件的摘要 | [crate](https://crates.io/crates/sha2) |
 | `pulldown-cmark` | `^0.13.6`（不开默认 feature） | MIT | word、txt | Markdown 解析（带原文偏移）；Markdown → 中性文档 | [crate](https://crates.io/crates/pulldown-cmark) |
 | `calamine` | `^0.38.0` | MIT | excel | 读 .xls、.xlsb、.ods；写出后独立核对 | [crate](https://crates.io/crates/calamine) |

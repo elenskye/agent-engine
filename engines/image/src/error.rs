@@ -16,8 +16,10 @@ pub enum Error {
     DecodeFailed(String),
     /// SVG 过不了解析关（DTD 外部实体、解析不了）；里面是一句说明。
     UnsafeSvg(String),
-    /// 元数据的结构认不得、改不了（只在显式要求改元数据时）；里面是一句说明。
+    /// 元数据的结构认不得、改不了（要重写元数据且不能安全搬运时）；里面是一句说明。
     MetadataUnsupported(String),
+    /// 写出后读回核对没过（引擎自己的错），没有交出文件；里面是一句说明。
+    VerifyFailed(String),
     /// 超了上限；里面是一句说明，如「图片 80000×1000，超过单边 65535 像素」。
     TooLarge(String),
     /// 这里做不了：一句原因，如「HEIC 只在 macOS 上能解」。
@@ -38,6 +40,7 @@ impl Error {
             Error::DecodeFailed(_) => "decode_failed",
             Error::UnsafeSvg(_) => "unsafe_svg",
             Error::MetadataUnsupported(_) => "metadata_unsupported",
+            Error::VerifyFailed(_) => "verify_failed",
             Error::TooLarge(_) => "too_large",
             Error::Unsupported(_) => "unsupported",
             Error::BadArgs(_) => "bad_args",
@@ -54,6 +57,9 @@ impl Error {
             Error::UnsafeSvg(_) => "换一份不带外部实体、能正常打开的 SVG。".into(),
             Error::MetadataUnsupported(_) => {
                 "看说明里是哪种结构；如需去除定位信息，先换可处理的图片格式。".into()
+            }
+            Error::VerifyFailed(_) => {
+                "告诉用户这次没能整理；可以换 metadata 选项或格式再试。".into()
             }
             Error::TooLarge(_) => "先用 image_prep 缩小，或换一张小一些的图。".into(),
             Error::Unsupported(_) => "在 macOS 上做，或先转成 PNG / JPEG。".into(),
@@ -83,6 +89,7 @@ impl fmt::Display for Error {
             Error::DecodeFailed(d) => with(f, "图片无法解码", d),
             Error::UnsafeSvg(d) => with(f, "SVG 带外部实体或解析不了", d),
             Error::MetadataUnsupported(d) => with(f, "这份图片的元数据结构改不了", d),
+            Error::VerifyFailed(d) => with(f, "整理出的图片核对不过，没有交出文件", d),
             Error::TooLarge(d) => with(f, "图片超过上限", d),
             Error::Unsupported(d) => write!(f, "{d}"),
             Error::BadArgs(d) => f.write_str(d),

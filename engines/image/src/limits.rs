@@ -32,3 +32,8 @@ pub const SVG_MAX_ELEMENTS: usize = 200_000;
 pub const SVG_MAX_EMBEDDED_PIXELS: u64 = 80_000_000;
 /// SVG：内嵌数据合计字节。
 pub const SVG_MAX_EMBEDDED_BYTES: usize = 20 * 1024 * 1024;
+
+/// HEIF 元数据的累计 extent 和引用数。
+pub const MAX_HEIF_REFERENCES: usize = 4096;
+/// XMP 元素数。
+pub const MAX_XMP_ELEMENTS: usize = 20_000;

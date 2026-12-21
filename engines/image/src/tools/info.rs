@@ -102,6 +102,10 @@ fn metadata_json(meta: &Metadata) -> Value {
         "icc": meta.icc,
         "xmp": meta.xmp,
         "notes": meta.notes,
+        "aigc": meta::aigc::report(&meta.aigc),
+        "c2pa": meta.c2pa.as_ref().map(|c|c.report()),
+        "other": {"png_text_keys":meta.png_text_keys,"jpeg_comments":meta.jpeg_comments,
+            "app13":meta.app13,"extended_xmp":meta.extended_xmp},
     })
 }
 
@@ -214,6 +218,22 @@ fn text(
     ));
     for n in meta.notes.iter().chain(notes) {
         lines.push(format!("注意：{n}"));
+    }
+    if !meta.aigc.is_empty() {
+        let producer = meta.aigc[0].fields["ContentProducer"].as_str();
+        lines.push(match producer {
+            Some(s) => format!(
+                "带 AI 生成标识（ContentProducer {}）。",
+                s.chars().take(80).collect::<String>()
+            ),
+            None => "带 AI 生成标识。".into(),
+        });
+        if !meta.aigc.windows(2).all(|w| w[0].fields == w[1].fields) {
+            lines.push("多处 AI 生成标识不一致。".into());
+        }
+    }
+    if meta.c2pa.is_some() {
+        lines.push("带内容凭证，未验证。".into());
     }
     lines.join("\n")
 }

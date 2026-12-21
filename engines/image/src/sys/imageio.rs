@@ -262,3 +262,90 @@ mod samples {
         encode(img, unsafe { kCGColorSpaceDisplayP3 }, "public.jpeg", None)
     }
 }
+
+/// 生成样本核对：从系统属性字典独立读宽高、方向和 GPS。
+#[cfg(feature = "samples")]
+pub(crate) fn metadata_properties(bytes: &[u8]) -> Option<(u32, u32, u32, bool, bool)> {
+    // SAFETY: 这些是 CoreFoundation / ImageIO 的 C ABI；只传本函数中仍存活的对象，
+    // Copy 返回值由本函数释放，字典里的 Get 返回值只在字典活着时访问。
+    unsafe extern "C" {
+        fn CGImageSourceCopyPropertiesAtIndex(
+            source: *const c_void,
+            index: usize,
+            options: *const c_void,
+        ) -> *const c_void;
+        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFGetTypeID(value: *const c_void) -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+    objc2::rc::autoreleasepool(|_| {
+        let data = CFData::from_bytes(bytes);
+        // SAFETY: data 活到 source 释放；无选项。
+        let source = unsafe { CGImageSource::with_data(&data, None) }?;
+        // SAFETY: source 有效；主图编号由 ImageIO 给出。
+        let dict = unsafe {
+            CGImageSourceCopyPropertiesAtIndex(
+                std::ptr::from_ref(&*source).cast(),
+                source.primary_image_index(),
+                std::ptr::null(),
+            )
+        };
+        if dict.is_null() {
+            return None;
+        }
+        let get = |name: &str| {
+            let key = CFString::from_str(name);
+            // SAFETY: dict、key 在调用中有效，结果借用 dict。
+            unsafe { CFDictionaryGetValue(dict, std::ptr::from_ref(&*key).cast()) }
+        };
+        let number = |name: &str| -> Option<u32> {
+            let v = get(name);
+            // SAFETY: 非空的 v 是字典里的 CF 对象；只有 CFNumber 才按数字读取。
+            unsafe {
+                if v.is_null() || CFGetTypeID(v) != CFNumberGetTypeID() {
+                    return None;
+                }
+                let mut n = 0i64;
+                // 4 = kCFNumberSInt64Type；n 的类型、大小匹配。
+                if CFNumberGetValue(v, 4, std::ptr::from_mut(&mut n).cast()) == 0 {
+                    return None;
+                }
+                u32::try_from(n).ok()
+            }
+        };
+        let present = |group: &str, name: &str| {
+            let dict = get(group);
+            if dict.is_null() {
+                return false;
+            }
+            let key = CFString::from_str(name);
+            // SAFETY: ImageIO 的 TIFF、Exif 属性为字典；借用仍有效。
+            unsafe { !CFDictionaryGetValue(dict, std::ptr::from_ref(&*key).cast()).is_null() }
+        };
+        let identity = ["Make", "Model"].iter().any(|name| present("{TIFF}", name))
+            || ["BodySerialNumber", "LensSerialNumber", "CameraOwnerName"]
+                .iter()
+                .any(|name| present("{Exif}", name))
+            || ["SerialNumber", "LensSerialNumber"]
+                .iter()
+                .any(|name| present("{ExifAux}", name));
+        let result = number("PixelWidth")
+            .zip(number("PixelHeight"))
+            .map(|(w, h)| {
+                (
+                    w,
+                    h,
+                    number("Orientation").unwrap_or(1),
+                    !get("{GPS}").is_null(),
+                    identity,
+                )
+            });
+        // SAFETY: Copy 返回非空拥有的字典，所有借用已结束。
+        unsafe {
+            CFRelease(dict);
+        }
+        result
+    })
+}

@@ -181,7 +181,10 @@ fn nothing_to_do_returns_the_original_bytes() {
     )
     .unwrap();
     assert_eq!(out.data["unchanged"], false);
-    assert_eq!(out.data["metadata"]["dropped"], json!(["EXIF"]));
+    assert_eq!(out.data["metadata"]["carried"], json!(["EXIF"]));
+    let check = engine_image::sniff::probe(attachment(&out)).unwrap();
+    let summary = engine_image::meta::read(attachment(&out), &check);
+    assert!(summary.exif.unwrap().gps.is_none());
     // 要的格式不同就要重新编码
     let out = call(
         "image_prep",

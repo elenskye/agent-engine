@@ -24,3 +24,9 @@ pub fn write_all(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         })
         .collect()
 }
+
+/// 生成样本测试的独立系统读回（宽、高、方向、有无 GPS、有无设备或所有者信息）。
+#[cfg(target_os = "macos")]
+pub fn imageio_metadata(bytes: &[u8]) -> Option<(u32, u32, u32, bool, bool)> {
+    crate::sys::imageio::metadata_properties(bytes)
+}

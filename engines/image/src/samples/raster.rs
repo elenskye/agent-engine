@@ -10,7 +10,7 @@
 //! - `gps.jpg`：见 `GPS`。
 //! - `p3.jpg`：Display P3 里的 `P3_COLOR`。
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
@@ -49,6 +49,7 @@ pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
     out.push(("anim.gif".into(), anim_gif()));
     out.push(("deep16.png".into(), deep16()));
     out.push(("gps.jpg".into(), gps_jpeg()));
+    out.extend(metadata_samples());
     out.push(("bomb.png".into(), bomb()));
     #[cfg(target_os = "macos")]
     {
@@ -317,6 +318,8 @@ fn with_exif(jpeg: Vec<u8>, tiff: &[u8]) -> Vec<u8> {
 enum Val {
     Ascii(String),
     Short(u16),
+    Long(u32),
+    Undefined(Vec<u8>),
     Bytes(Vec<u8>),
     Rational(Vec<(u32, u32)>),
     /// 指向第 n 个 IFD（从 0 起）。
@@ -326,11 +329,17 @@ enum Val {
 /// 小端的 TIFF 结构，几个 IFD 顺序排；IFD0 在 8，后面的 IFD 只被 `Val::Sub` 指到。
 struct Tiff {
     ifds: Vec<Vec<(u16, Val)>>,
+    le: bool,
+    thumbnail: Option<Vec<u8>>,
 }
 
 impl Tiff {
     fn new() -> Self {
-        Tiff { ifds: Vec::new() }
+        Tiff {
+            ifds: Vec::new(),
+            le: true,
+            thumbnail: None,
+        }
     }
 
     fn ifd(mut self, mut entries: Vec<(u16, Val)>) -> Self {
@@ -339,20 +348,36 @@ impl Tiff {
         self
     }
 
-    fn encoded(v: &Val) -> (u16, u32, Vec<u8>) {
+    fn u16(&self, n: u16) -> [u8; 2] {
+        if self.le {
+            n.to_le_bytes()
+        } else {
+            n.to_be_bytes()
+        }
+    }
+    fn u32(&self, n: u32) -> [u8; 4] {
+        if self.le {
+            n.to_le_bytes()
+        } else {
+            n.to_be_bytes()
+        }
+    }
+    fn encoded(&self, v: &Val) -> (u16, u32, Vec<u8>) {
         match v {
             Val::Ascii(s) => {
                 let mut b = s.as_bytes().to_vec();
                 b.push(0);
                 (2, b.len() as u32, b)
             }
-            Val::Short(n) => (3, 1, n.to_le_bytes().to_vec()),
+            Val::Short(n) => (3, 1, self.u16(*n).to_vec()),
+            Val::Long(n) => (4, 1, self.u32(*n).to_vec()),
+            Val::Undefined(b) => (7, b.len() as u32, b.clone()),
             Val::Bytes(b) => (1, b.len() as u32, b.clone()),
             Val::Rational(list) => (
                 5,
                 list.len() as u32,
                 list.iter()
-                    .flat_map(|(n, d)| [n.to_le_bytes(), d.to_le_bytes()].concat())
+                    .flat_map(|(n, d)| [self.u32(*n), self.u32(*d)].concat())
                     .collect(),
             ),
             Val::Sub(_) => (4, 1, vec![0; 4]),
@@ -360,10 +385,10 @@ impl Tiff {
     }
 
     /// IFD 自己加上放不进条目的值一共多大。
-    fn size(entries: &[(u16, Val)]) -> usize {
+    fn size(&self, entries: &[(u16, Val)]) -> usize {
         let extra: usize = entries
             .iter()
-            .map(|(_, v)| Self::encoded(v).2.len())
+            .map(|(_, v)| self.encoded(v).2.len())
             .filter(|&n| n > 4)
             .map(|n| n + (n & 1))
             .sum();
@@ -375,28 +400,35 @@ impl Tiff {
         let mut at = 8;
         for ifd in &self.ifds {
             starts.push(at);
-            at += Self::size(ifd);
+            at += self.size(ifd);
         }
-        let mut out = b"II*\0".to_vec();
-        out.extend_from_slice(&8u32.to_le_bytes());
+        let mut out = if self.le {
+            b"II*\0".to_vec()
+        } else {
+            b"MM\0*".to_vec()
+        };
+        out.extend_from_slice(&self.u32(8));
         for (i, ifd) in self.ifds.iter().enumerate() {
             let start = starts[i];
             let mut data_at = start + 2 + ifd.len() * 12 + 4;
-            let mut table = (ifd.len() as u16).to_le_bytes().to_vec();
+            let mut table = self.u16(ifd.len() as u16).to_vec();
             let mut data = Vec::new();
             for (tag, v) in ifd {
-                let (typ, count, mut bytes) = Self::encoded(v);
+                let (typ, count, mut bytes) = self.encoded(v);
                 if let Val::Sub(n) = v {
-                    bytes = (starts[*n] as u32).to_le_bytes().to_vec();
+                    bytes = self.u32(starts[*n] as u32).to_vec();
                 }
-                table.extend_from_slice(&tag.to_le_bytes());
-                table.extend_from_slice(&typ.to_le_bytes());
-                table.extend_from_slice(&count.to_le_bytes());
+                if *tag == 0x0201 && self.thumbnail.is_some() {
+                    bytes = self.u32(at as u32).to_vec();
+                }
+                table.extend_from_slice(&self.u16(*tag));
+                table.extend_from_slice(&self.u16(typ));
+                table.extend_from_slice(&self.u32(count));
                 if bytes.len() <= 4 {
                     bytes.resize(4, 0);
                     table.extend_from_slice(&bytes);
                 } else {
-                    table.extend_from_slice(&(data_at as u32).to_le_bytes());
+                    table.extend_from_slice(&self.u32(data_at as u32));
                     if bytes.len() & 1 == 1 {
                         bytes.push(0);
                     }
@@ -404,10 +436,509 @@ impl Tiff {
                     data.extend_from_slice(&bytes);
                 }
             }
-            table.extend_from_slice(&0u32.to_le_bytes());
+            let next = if i == 0 && self.thumbnail.is_some() {
+                *starts.last().unwrap() as u32
+            } else {
+                0
+            };
+            table.extend_from_slice(&self.u32(next));
             out.extend_from_slice(&table);
             out.extend_from_slice(&data);
         }
+        if let Some(thumb) = &self.thumbnail {
+            out.extend_from_slice(thumb);
+        }
         out
     }
+}
+
+// 元数据样本由独立的 TIFF 和容器小写出器拼出。
+const MARK: &str = r#"{"Label":"1","ContentProducer":"sample","ProduceID":"one"}"#;
+
+fn metadata_samples() -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let photo = photo_image(320, 240);
+    let base_jpeg = jpeg(&photo, 90);
+    let base_png = png(&photo);
+    let thumb = jpeg(&photo_image(16, 12), 85);
+    let attr_mark = MARK.replace('"', "&quot;");
+    let xml = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.tc260.org.cn/ns/AIGC/1.0/" xmlns:t="http://ns.adobe.com/tiff/1.0/" xmlns:e="http://ns.adobe.com/exif/1.0/" xmlns:p="http://ns.adobe.com/photoshop/1.0/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" a:AIGC="{}" t:Orientation="6" t:ImageWidth="320" t:ImageLength="240" e:PixelXDimension="320" e:PixelYDimension="240" e:GPSLatitude="12,34N" p:City="Sample City" aux:SerialNumber="SerialSample"/></rdf:RDF></x:xmpmeta>"#,
+        attr_mark
+    );
+    let element_xml = xml
+        .replace(&format!(r#" a:AIGC="{attr_mark}""#), "")
+        .replace(
+            "/></rdf:RDF>",
+            &format!("><a:AIGC>{MARK}</a:AIGC></rdf:Description></rdf:RDF>"),
+        );
+    let mut icc = [0u8; 160];
+    icc[16..20].copy_from_slice(b"RGB ");
+    icc[128..132].copy_from_slice(&1u32.to_be_bytes());
+    icc[132..136].copy_from_slice(b"desc");
+    icc[136..140].copy_from_slice(&144u32.to_be_bytes());
+    icc[140..144].copy_from_slice(&16u32.to_be_bytes());
+    icc[144..148].copy_from_slice(b"desc");
+    icc[152..156].copy_from_slice(&4u32.to_be_bytes());
+    icc[156..160].copy_from_slice(b"sRGB");
+    for le in [false, true] {
+        let mut t = Tiff::new()
+            .ifd(vec![
+                (0x0100, Val::Long(320)),
+                (0x0101, Val::Long(240)),
+                (0x0112, Val::Short(6)),
+                (0x010f, Val::Ascii("Sample Camera".into())),
+                (0x8769, Val::Sub(1)),
+                (0x8825, Val::Sub(2)),
+                (0xc62f, Val::Ascii("OldSerialSample".into())),
+            ])
+            .ifd(vec![
+                (0x927c, Val::Undefined(b"MakerNoteSampleBytes".to_vec())),
+                (0xa002, Val::Long(320)),
+                (0xa003, Val::Long(240)),
+                (0xa430, Val::Ascii("OwnerSample".into())),
+                (0xa431, Val::Ascii("BodySerialSample".into())),
+                (0xa435, Val::Ascii("LensSerialSample".into())),
+            ])
+            .ifd(vec![
+                (1, Val::Ascii("N".into())),
+                (2, dms(12.3456)),
+                (3, Val::Ascii("E".into())),
+                (4, dms(23.4567)),
+                (5, Val::Bytes(vec![0])),
+                (6, Val::Rational(vec![(98765, 100)])),
+            ])
+            .ifd(vec![
+                (0x0103, Val::Short(6)),
+                (0x0201, Val::Long(0)),
+                (0x0202, Val::Long(thumb.len() as u32)),
+            ]);
+        t.le = le;
+        t.thumbnail = Some(thumb.clone());
+        let mut image = with_exif(base_jpeg.clone(), &t.bytes());
+        let mut blocks = Vec::new();
+        sample_segment(
+            &mut blocks,
+            0xe1,
+            b"http://ns.adobe.com/xap/1.0/\0",
+            xml.as_bytes(),
+        );
+        sample_segment(&mut blocks, 0xe2, b"ICC_PROFILE\0\x01\x01", &icc);
+        sample_segment(&mut blocks, 0xed, b"", b"IPTC Sample City");
+        sample_segment(&mut blocks, 0xfe, b"", b"CommentSample");
+        image.splice(2..2, blocks);
+        out.push((format!("meta-{}.jpg", if le { "le" } else { "be" }), image));
+    }
+    let mut comment = b"ASCII\0\0\0".to_vec();
+    comment.extend_from_slice(format!(r#"{{"AIGC":{MARK}}}"#).as_bytes());
+    let mut be = Tiff::new()
+        .ifd(vec![(0x8769, Val::Sub(1))])
+        .ifd(vec![(0x9286, Val::Undefined(comment))]);
+    be.le = false;
+    let text = format!("AIGC\0{MARK}");
+    let itext = format!("AIGC\0\0\0\0\0{MARK}");
+    let xpacket = format!("XML:com.adobe.xmp\0\0\0\0\0{element_xml}");
+    let prefixed_xml = format!(
+        "http://ns.adobe.com/xap/1.0/\0<?xpacket begin=\"\"?>{xml}<?xpacket end=\"w\"?>\0  "
+    );
+    let prefixed_png = format!("XML:com.adobe.xmp\0\0\0\0\0{prefixed_xml}");
+    let mut prefixed_jpeg = base_jpeg.clone();
+    let mut prefix_segment = Vec::new();
+    sample_segment(
+        &mut prefix_segment,
+        0xe1,
+        b"http://ns.adobe.com/xap/1.0/\0",
+        prefixed_xml.as_bytes(),
+    );
+    prefixed_jpeg.splice(2..2, prefix_segment);
+    out.push(("meta-prefixed.jpg".into(), prefixed_jpeg));
+    let conflict = r#"AIGC"#;
+    let mut conflict_data = conflict.as_bytes().to_vec();
+    conflict_data.extend_from_slice(b"\0{\"Label\":\"2\"}");
+    let nested=xml.replace(" e:GPSLatitude=\"12,34N\"","").replace("/></rdf:RDF>"," ><aux:Resource rdf:parseType=\"Resource\"><e:GPSLatitude>12</e:GPSLatitude></aux:Resource></rdf:Description></rdf:RDF>");
+    let nested = format!("XML:com.adobe.xmp\0\0\0\0\0{nested}");
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(MARK.as_bytes()).unwrap();
+    let compressed = z.finish().unwrap();
+    let mut ztext = b"AIGC\0\0".to_vec();
+    ztext.extend_from_slice(&compressed);
+    let mut citext = b"AIGC\0\x01\0\0\0".to_vec();
+    citext.extend_from_slice(&compressed);
+    let mut comment = b"UNICODE\0".to_vec();
+    for u in MARK.encode_utf16() {
+        comment.extend_from_slice(&u.to_le_bytes());
+    }
+    let unicode = Tiff::new()
+        .ifd(vec![(0x8769, Val::Sub(1))])
+        .ifd(vec![(0x9286, Val::Undefined(comment))])
+        .bytes();
+    let comment_tiff = be.bytes();
+    type PngCase<'a> = (&'a str, Vec<(&'a [u8; 4], &'a [u8])>);
+    let cases: Vec<PngCase<'_>> = vec![
+        ("meta-text.png", vec![(b"tEXt", text.as_bytes())]),
+        ("meta-itext.png", vec![(b"iTXt", itext.as_bytes())]),
+        ("meta-ztext.png", vec![(b"zTXt", &ztext)]),
+        ("meta-ciText.png", vec![(b"iTXt", &citext)]),
+        ("meta-unicode.png", vec![(b"eXIf", &unicode)]),
+        ("meta-comment.png", vec![(b"eXIf", &comment_tiff)]),
+        ("meta-xmp.png", vec![(b"iTXt", xpacket.as_bytes())]),
+        (
+            "meta-prefixed.png",
+            vec![(b"iTXt", prefixed_png.as_bytes())],
+        ),
+        (
+            "meta-conflict.png",
+            vec![(b"iTXt", xpacket.as_bytes()), (b"tEXt", &conflict_data)],
+        ),
+        (
+            "meta-other.png",
+            vec![
+                (b"tEXt", b"exif:GPSLatitude\0SampleGPS"),
+                (b"tEXt", b"parameters\0Sample parameters"),
+            ],
+        ),
+        ("meta-nested.png", vec![(b"iTXt", nested.as_bytes())]),
+    ];
+    for (name, chunks) in cases {
+        let mut blocks = Vec::new();
+        for (kind, data) in chunks {
+            png_chunk(&mut blocks, kind, data);
+        }
+        let mut bytes = base_png.clone();
+        bytes.splice(33..33, blocks);
+        out.push((name.into(), bytes));
+    }
+
+    for (name, kind, data) in [
+        (
+            "meta-bad-exif.png",
+            b"eXIf",
+            b"II*\0\xff\xff\xff\xff".as_slice(),
+        ),
+        ("meta-bad-itext.png", b"iTXt", b"AIGC\0\x01".as_slice()),
+        (
+            "meta-bad-ordinary-itext.png",
+            b"iTXt",
+            b"comment\0\x01".as_slice(),
+        ),
+        (
+            "meta-bad-xmp.png",
+            b"iTXt",
+            b"XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta".as_slice(),
+        ),
+        (
+            "meta-bad-marker-xmp.png",
+            b"iTXt",
+            b"XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta Tc260.ORG.CN".as_slice(),
+        ),
+        (
+            "meta-bad-marker-exif.png",
+            b"eXIf",
+            b"II*\0\xff\xff\xff\xffAiGc".as_slice(),
+        ),
+    ] {
+        let mut chunks = Vec::new();
+        png_chunk(&mut chunks, kind, data);
+        let mut bytes = base_png.clone();
+        bytes.splice(33..33, chunks);
+        out.push((name.into(), bytes));
+    }
+    let mut bytes = base_png.clone();
+    let mut chunks = Vec::new();
+    png_chunk(&mut chunks, b"eXIf", b"II*\0\xff\xff\xff\xff");
+    png_chunk(&mut chunks, b"tEXt", text.as_bytes());
+    bytes.splice(33..33, chunks);
+    out.push(("meta-bad-exif-with-mark.png".into(), bytes));
+
+    let mut bytes = base_jpeg.clone();
+    let mut broken = Vec::new();
+    sample_segment(&mut broken, 0xeb, b"JP", b"\0\x01\0\0\0\x02\0\0\0\x18jumb");
+    bytes.splice(2..2, broken);
+    out.push(("meta-bad-app11.jpg".into(), bytes));
+
+    // 审核回归：各自只有一种异常，避免依赖提取器生成期望值。
+    for (name, value) in [
+        ("ordinary", "ordinary extended metadata"),
+        ("marker", "AIGC broken"),
+    ] {
+        let mut jpeg = base_jpeg.clone();
+        let mut blocks = Vec::new();
+        for (offset, data) in [(0, &value.as_bytes()[..2]), (2, &value.as_bytes()[2..])] {
+            let mut body = b"0123456789ABCDEF0123456789ABCDEF".to_vec();
+            body.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            body.extend_from_slice(&(offset as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            sample_segment(
+                &mut blocks,
+                0xe1,
+                b"http://ns.adobe.com/xmp/extension/\0",
+                &body,
+            );
+        }
+        jpeg.splice(2..2, blocks);
+        out.push((format!("review-extended-{name}.jpg"), jpeg));
+    }
+    let invalid_xml = xml.replace(&attr_mark, "{broken-AIGC");
+    let invalid_text = format!("XML:com.adobe.xmp\0\0\0\0\0{invalid_xml}");
+    let unusual = format!(
+        "<wrapper xmlns:r=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{}</wrapper>",
+        xml.replace("rdf:", "r:").replace("xmlns:rdf=", "xmlns:r=")
+    );
+    let unusual = format!("XML:com.adobe.xmp\0\0\0\0\0{unusual}");
+    let bad_comment = Tiff::new()
+        .ifd(vec![(0x8769, Val::Sub(1))])
+        .ifd(vec![(
+            0x9286,
+            Val::Undefined(b"ASCII\0\0\0{\"AIGC\":broken".to_vec()),
+        )])
+        .bytes();
+    let embedded = Tiff::new()
+        .ifd(vec![(700, Val::Bytes(xml.as_bytes().to_vec()))])
+        .bytes();
+    let gps_xml = xml.replace(&format!(" a:AIGC=\"{attr_mark}\""), "");
+    let gps_embedded = Tiff::new()
+        .ifd(vec![(700, Val::Bytes(gps_xml.as_bytes().to_vec()))])
+        .bytes();
+    let owners = xml.replace("aux:SerialNumber=\"SerialSample\"", "aux:SerialNumber=\"SerialSample\" aux:OwnerName=\"OwnerAuxSample\" aux:LensSerialNumber=\"LensAuxSample\" aux:ImageNumber=\"KeepImageNumber\" xmlns:exifEX=\"http://cipa.jp/exif/1.0/\" exifEX:CameraOwnerName=\"CameraOwnerSample\" exifEX:BodySerialNumber=\"SerialBodySample\" exifEX:LensSerialNumber=\"SerialLensSample\"");
+    let owners = format!("XML:com.adobe.xmp\0\0\0\0\0{owners}");
+    let mut overlap = Tiff::new()
+        .ifd(vec![
+            (0x010f, Val::Ascii("overlap sample".into())),
+            (0x8769, Val::Sub(1)),
+        ])
+        .ifd(vec![(0xa431, Val::Ascii("SerialOverlapSample".into()))])
+        .bytes();
+    // Exif IFD 的序列号值和 IFD0 表重叠。
+    let child = u32::from_le_bytes(overlap[30..34].try_into().unwrap());
+    overlap[child as usize + 10..child as usize + 14].copy_from_slice(&8u32.to_le_bytes());
+    // Exif IFD 为空，从 IFD0 的 next 指针开始，两个表本身重叠。
+    let overlap_tables = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x16\0\0\0\0\0\0\0\0\0";
+    let broken_embedded = Tiff::new()
+        .ifd(vec![
+            (700, Val::Bytes(b"<broken XML".to_vec())),
+            (0x8769, Val::Sub(1)),
+        ])
+        .ifd(vec![(
+            0x9286,
+            Val::Undefined(b"ASCII\0\0\0{\"AIGC\":{\"Label\":\"7\"}}".to_vec()),
+        )])
+        .bytes();
+    for (name, kind, data) in [
+        (
+            "review-bad-aigc-text.png",
+            b"tEXt",
+            b"AIGC\0{broken-AIGC".as_slice(),
+        ),
+        ("review-bad-aigc-xmp.png", b"iTXt", invalid_text.as_bytes()),
+        ("review-bad-aigc-exif.png", b"eXIf", &bad_comment),
+        ("review-unusual-xmp.png", b"iTXt", unusual.as_bytes()),
+        ("review-embedded-mark.png", b"eXIf", &embedded),
+        ("review-embedded-gps.png", b"eXIf", &gps_embedded),
+        ("review-overlap.png", b"eXIf", &overlap),
+        ("review-overlap-tables.png", b"eXIf", overlap_tables),
+        ("review-broken-embedded.png", b"eXIf", &broken_embedded),
+        ("review-xmp-owners.png", b"iTXt", owners.as_bytes()),
+        (
+            "review-crc-ordinary.png",
+            b"tEXt",
+            b"Comment\0CorruptComment",
+        ),
+        ("review-crc-marker.png", b"tEXt", b"AIGC\0{broken-AIGC"),
+    ] {
+        let mut blocks = Vec::new();
+        png_chunk(&mut blocks, kind, data);
+        if name.contains("-crc-") {
+            *blocks.last_mut().unwrap() ^= 1;
+        }
+        let mut bytes = base_png.clone();
+        bytes.splice(33..33, blocks);
+        out.push((name.into(), bytes));
+    }
+    let mut bytes = base_png.clone();
+    let mut blocks = Vec::new();
+    png_chunk(&mut blocks, b"prIv", b"PrivateSample");
+    bytes.splice(33..33, blocks);
+    bytes.extend_from_slice(b"AfterIENDSample");
+    out.push(("review-extra.png".into(), bytes));
+    let gps = Tiff::new()
+        .ifd(vec![(0x8825, Val::Sub(1))])
+        .ifd(vec![(1, Val::Ascii("N".into())), (2, dms(12.3456))])
+        .bytes();
+    let mut bytes = base_jpeg.clone();
+    let mut blocks = Vec::new();
+    sample_segment(&mut blocks, 0xe2, b"MPF\0", b"MPFSample");
+    bytes.splice(2..2, blocks);
+    bytes.extend(with_exif(thumb.clone(), &gps));
+    let mut marked = bytes.clone();
+    marked.extend_from_slice(b"Extra AIGC");
+    out.push(("review-extra-marker.jpg".into(), marked));
+    out.push(("review-extra.jpg".into(), bytes));
+    let mut bytes = encode(&photo, ImageFormat::WebP);
+    for tiff in [&gps, &comment_tiff] {
+        bytes.extend_from_slice(b"EXIF");
+        bytes.extend_from_slice(&(tiff.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(tiff);
+        if !tiff.len().is_multiple_of(2) {
+            bytes.push(0);
+        }
+    }
+    let size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    out.push(("review-double-exif.webp".into(), bytes));
+    let mut bytes = base_png.clone();
+    let mut blocks = Vec::new();
+    png_chunk(&mut blocks, b"eXIf", &comment_tiff);
+    png_chunk(&mut blocks, b"iTXt", invalid_text.as_bytes());
+    png_chunk(&mut blocks, b"tEXt", b"AIGC\0{\"Label\":\"3\"}");
+    bytes.splice(33..33, blocks);
+    out.push(("review-three-conflicts.png".into(), bytes));
+
+    // 模拟 JUMBF 超级盒，标签与真实凭证同样，不含签名。
+    let mut desc = vec![0; 17];
+    desc[..16].copy_from_slice(&[
+        0x63, 0x32, 0x70, 0x61, 0, 0x11, 0, 0x10, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+    ]);
+    desc[16] = 3;
+    desc.extend_from_slice(b"c2pa\0");
+    let mut body = sample_box(b"jumd", &desc);
+    body.extend(sample_box(b"json", b"{\"sample\":true}"));
+    // 大于一段 APP11 的负载，重写时也必须分成两段。
+    body.extend(sample_box(b"free", &vec![42; 70_000]));
+    let jumb = sample_box(b"jumb", &body);
+    let mut segments = Vec::new();
+    for (i, part) in jumb[8..].chunks((jumb.len() - 8).div_ceil(2)).enumerate() {
+        let mut head = b"JP\0\x01".to_vec();
+        head.extend_from_slice(&((i + 1) as u32).to_be_bytes());
+        head.extend_from_slice(&jumb[..8]);
+        sample_segment(&mut segments, 0xeb, &head, part);
+    }
+    let mut bytes = base_jpeg;
+    bytes.splice(2..2, segments);
+    let mut mixed = bytes.clone();
+    let mut unknown = Vec::new();
+    sample_segment(&mut unknown, 0xeb, b"", b"UnknownApp11");
+    mixed.splice(2..2, unknown);
+    out.push(("review-mixed-app11.jpg".into(), mixed));
+    out.push(("meta-c2pa.jpg".into(), bytes));
+    let mut blocks = Vec::new();
+    png_chunk(&mut blocks, b"caBX", &jumb);
+    let mut bytes = base_png;
+    bytes.splice(33..33, blocks);
+    out.push(("meta-c2pa.png".into(), bytes));
+    let mut bytes = encode(&photo, ImageFormat::WebP);
+    bytes.extend_from_slice(b"C2PA");
+    bytes.extend_from_slice(&(jumb.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&jumb);
+    if !jumb.len().is_multiple_of(2) {
+        bytes.push(0);
+    }
+    let size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    out.push(("meta-c2pa.webp".into(), bytes));
+    for brand in [b"heic", b"avif"] {
+        let mut file = sample_box(
+            b"ftyp",
+            &[brand.as_slice(), &[0; 4], brand.as_slice()].concat(),
+        );
+        let mut metadata = vec![0; 4];
+        metadata.extend(sample_box(b"pitm", &[0, 0, 0, 0, 0, 1]));
+        let ispe = sample_box(b"ispe", &[0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 12]);
+        let mut iprp = sample_box(b"ipco", &ispe);
+        iprp.extend(sample_box(b"ipma", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1]));
+        metadata.extend(sample_box(b"iprp", &iprp));
+        if brand == b"heic" {
+            let mut excessive = file.clone();
+            let mut m = metadata.clone();
+            let mut iloc = b"\0\0\0\0\x44\0\0\x01\0\x02\0\0\x10\x01".to_vec();
+            iloc.extend(vec![0; 4097 * 8]);
+            m.extend(sample_box(b"iloc", &iloc));
+            excessive.extend(sample_box(b"meta", &m));
+            out.push(("review-excessive-iloc.heic".into(), excessive));
+            // 两个 EXIF 项（第二项带标识），用 idat 构造方式。
+            let mut duplicate = file.clone();
+            let mut m = metadata.clone();
+            let mut iinf = vec![0, 0, 0, 0, 0, 2];
+            let mut iloc = b"\x01\0\0\0\x44\0\0\x02".to_vec();
+            let mut idat = Vec::new();
+            for (i, tiff) in [&gps, &comment_tiff].into_iter().enumerate() {
+                let id = i as u16 + 2;
+                let mut infe = vec![2, 0, 0, 0];
+                infe.extend_from_slice(&id.to_be_bytes());
+                infe.extend_from_slice(b"\0\0Exif\0");
+                iinf.extend(sample_box(b"infe", &infe));
+                iloc.extend_from_slice(&id.to_be_bytes());
+                iloc.extend_from_slice(b"\0\x01\0\0\0\x01");
+                iloc.extend_from_slice(&(idat.len() as u32).to_be_bytes());
+                iloc.extend_from_slice(&((4 + tiff.len()) as u32).to_be_bytes());
+                idat.extend_from_slice(&[0; 4]);
+                idat.extend_from_slice(tiff);
+            }
+            m.extend(sample_box(b"iinf", &iinf));
+            m.extend(sample_box(b"iloc", &iloc));
+            m.extend(sample_box(b"idat", &idat));
+            duplicate.extend(sample_box(b"meta", &m));
+            out.push(("review-double-exif.heic".into(), duplicate));
+            let mut excessive = file.clone();
+            let mut m = metadata.clone();
+            let mut refs = vec![0; 4];
+            let mut targets = b"\0\x01\x10\x01".to_vec();
+            targets.extend(vec![0; 4097 * 2]);
+            refs.extend(sample_box(b"cdsc", &targets));
+            m.extend(sample_box(b"iref", &refs));
+            excessive.extend(sample_box(b"meta", &m));
+            out.push(("review-excessive-iref.heic".into(), excessive));
+            // iloc 的 extent 指向文件外，另有一个截断的 iloc。
+            let mut infe = vec![2, 0, 0, 0, 0, 2, 0, 0];
+            infe.extend_from_slice(b"mimeXMP\0application/rdf+xml\0");
+            let mut iinf = vec![0, 0, 0, 0, 0, 1];
+            iinf.extend(sample_box(b"infe", &infe));
+            for (suffix, iloc, payload) in [
+                (
+                    "range",
+                    b"\0\0\0\0\x44\0\0\x01\0\x02\0\0\0\x01\xff\xff\xff\xff\0\0\0\x20".as_slice(),
+                    b"ordinary".as_slice(),
+                ),
+                (
+                    "marker",
+                    b"\0\0\0\0\x44\0\0\x01\0\x02".as_slice(),
+                    b"Tc260.ORG.CN".as_slice(),
+                ),
+            ] {
+                let mut bad = file.clone();
+                let mut m = metadata.clone();
+                m.extend(sample_box(b"iinf", &iinf));
+                m.extend(sample_box(b"iloc", iloc));
+                bad.extend(sample_box(b"meta", &m));
+                bad.extend(sample_box(b"mdat", payload));
+                out.push((format!("meta-bad-iloc-{suffix}.heic"), bad));
+            }
+        }
+        file.extend(sample_box(b"meta", &metadata));
+        let mut uuid = vec![
+            0xd8, 0xfe, 0xc3, 0xd6, 0x1b, 0x0e, 0x48, 0x3c, 0x92, 0x97, 0x58, 0x28, 0x87, 0x7e,
+            0xc4, 0x81,
+        ];
+        uuid.extend_from_slice(&[0; 13]);
+        uuid.extend_from_slice(&jumb);
+        file.extend(sample_box(b"uuid", &uuid));
+        out.push((
+            format!("info-c2pa.{}", std::str::from_utf8(brand).unwrap()),
+            file,
+        ));
+    }
+    out
+}
+
+fn sample_segment(out: &mut Vec<u8>, marker: u8, head: &[u8], data: &[u8]) {
+    out.extend_from_slice(&[255, marker]);
+    out.extend_from_slice(&((head.len() + data.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(head);
+    out.extend_from_slice(data);
+}
+
+fn sample_box(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = ((8 + data.len()) as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    out
 }

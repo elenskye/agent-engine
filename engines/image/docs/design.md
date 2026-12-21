@@ -27,7 +27,7 @@
   | 全开（加音频的解码、VAD、WebSocket） | 24 秒 | 5.08 MB | 124 |
 
   Vision、ImageIO、AudioToolbox 都是系统框架，几乎不占体积；重的是 `image` 和 `resvg`（含字体排版），约多 4.4 MB、二十秒编译。`engine` 和两家 App 本来就是十几 MB 起，能接受；不再往下拆。
-- **依赖**（第 3 期登记进 `THIRD_PARTY.md`）：`image` ^0.25（关掉默认 feature，只开 `png`、`jpeg`、`gif`、`webp`、`tiff`、`bmp`，不开 `rayon`）、`resvg` ^0.51（`text`、`system-fonts`、`memmap-fonts`，不开 `raster-images` 以外的网络能力）、`img-parts` ^0.4（JPEG、PNG、WebP 的段和块）、`kamadak-exif` ^0.6（读 EXIF）；Mac 上 `objc2-image-io`、`objc2-core-graphics`、`objc2-vision`（PDF 已经在用的那一系）。XMP 自己解析（只认 RDF 的那几种写法，§6.2），不引 XML 库以外的东西。
+- **依赖**（第 3 期登记进 `THIRD_PARTY.md`）：`image` ^0.25（关掉默认 feature，只开 `png`、`jpeg`、`gif`、`webp`、`tiff`、`bmp`，不开 `rayon`）、`resvg` ^0.51（`text`、`system-fonts`、`memmap-fonts`，不开 `raster-images` 以外的网络能力）、`flate2`（限量解压、PNG 元数据块 CRC）、`kamadak-exif` ^0.6（读 EXIF）；Mac 上 `objc2-image-io`、`objc2-core-graphics`、`objc2-vision`（PDF 已经在用的那一系）。XMP 用仓库已有的 roxmltree 按命名空间和字节范围解析（只编辑 §6.2 的 RDF 写法）。
 - **非 Mac**：纯 Rust 的照常；HEIC、AVIF、转色、识别报 `unsupported`。
 
 ## 2. 位置
@@ -80,12 +80,12 @@
 
 - **转 sRGB 在解码时做**：Mac 上 HEIC、AVIF、CMYK、带非 sRGB ICC 的经 ImageIO 解、CoreGraphics 画进 sRGB 的 RGBA8，一步完成（比先裁再转多算被裁掉的部分，结果一样）；非 Mac 上非 sRGB 的照原样并在 `steps` 写明。
 - 转正以后方向标记写成 1（正常），宽高照转正后的写；镜像的四种也转成正的。
-- **元数据这一期不搬**：重新编码的图不带 EXIF、XMP、ICC，`data.metadata` 写 `carried`、`dropped`、`note`；`metadata` 不是 `keep` 而原图带 EXIF / XMP 时不原样交回（免得把要去掉的位置原样交出去）。第 4 期照 §6 补上。
+- **搬元数据**：照 §6.3 做计划，先扣掉元数据的字节预算，再编码；像素不用动时只换元数据段 / 块。
 - 什么都不用动（格式、尺寸、方向、色彩都已合要求、`metadata: keep`）就原样交回，不重新编码。
 - 透明图出 JPEG 时铺白底，并在 `data` 里说明。
 - 16 位、CMYK 的 TIFF / JPEG：转成 8 位 sRGB；CMYK 只在 Mac 上转（经 CoreGraphics），非 Mac 报 `unsupported`。
 
-## 6. 元数据（第 4 期做，这里先定规则）
+## 6. 元数据（第 4 期）
 
 ### 6.1 读
 
@@ -96,12 +96,16 @@
 | ICC | JPEG APP2、PNG `iCCP`、WebP `ICCP`、TIFF 34675、HEIC `colr`（自己解析 box，非 Mac 也能读） | 描述名（如「Display P3」） |
 | AIGC 隐式标识 | XMP 的 `TC260:AIGC`（命名空间 `http://www.tc260.org.cn/ns/AIGC/1.0/`）；替代写法：EXIF `UserComment`、PNG `tEXt`/`iTXt` 的 `AIGC` 键 | 原文和解析出的字段（`Label`、`ContentProducer`、`ProduceID`、`ContentPropagator`、`PropagateID`、两个保留码）；几处都有且不一致时都列出并标「不一致」 |
 | C2PA | JPEG APP11 的 JUMBF（标签 `c2pa`）、PNG `caBX`、WebP `C2PA` 块、HEIC / AVIF 的 `uuid` box、TIFF / 别的看到 JUMBF 就报 | 有没有、在哪、清单存储的字节数、能不能搬（§6.3）；**不验签**，结果写「未验证」 |
+| 别的 | PNG 文字块（`tEXt` / `iTXt` / `zTXt`，键不是 `AIGC`、`XML:com.adobe.xmp` 的，如 SD 的 `parameters`、ImageMagick 的 `exif:*`）、JPEG 注释（`COM`）、Photoshop / IPTC 块（JPEG APP13） | 有哪些（文字块的键名、几段注释、有没有 APP13）；不读内容 |
 
-- 实测：豆包 App 直接下载的 JPEG 把 `TC260:AIGC` 写在 XMP 里，值是一段 JSON 字符串（`{"Label":"1","ContentProducer":"doubao",…}`）；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段）。元宝、LiblibAI、可灵、通义的 PNG 也带 TC260 字段（具体写法第 4 期逐个核）。
+- 实测（第 4 期逐个核过）：豆包下载的图其实是 PNG（存成 `.jpg`），`TC260:AIGC` 写在 PNG 的 XMP（`iTXt XML:com.adobe.xmp`）里，值是一段 JSON 字符串；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段，不当标识）。可灵、通义写 PNG `tEXt` 的 `AIGC` 键，LiblibAI 写 `iTXt` 的 `AIGC` 键；元宝写 PNG `eXIf` 里 EXIF 的 `UserComment`（开头 8 字节字符集标记 `ASCII\0\0\0`），值多包了一层 `{"AIGC": {…}}`。值里的保留码可能是一段嵌套 JSON 字符串（元宝的 `TC260PG` 绑定），原样留着、不展开。
+- 认标识：JSON 解析得出对象（或 `{"AIGC": 对象}`）、带 `Label` 才算；字段缺了的写 `null`。几处都有时逐字段比，不一样就标「不一致」。
 
 ### 6.2 XMP 只认 RDF 的这几种写法
 
-属性写法（`rdf:Description` 上的 `ns:Prop="…"`）、元素写法（`<ns:Prop>…</ns:Prop>`）、`rdf:Alt`/`rdf:Seq`/`rdf:Bag` 取第一项。按命名空间 URI 认，不按前缀认。改 XMP 只动要改的那一个属性，别的字节原样留着；认不得的结构（`rdf:parseType`、嵌套资源里的同名属性）就不改，报 `metadata_unsupported`。
+属性写法（`rdf:Description` 上的 `ns:Prop="…"`）、元素写法（`<ns:Prop>…</ns:Prop>`）、`rdf:Alt`/`rdf:Seq`/`rdf:Bag` 取第一项。按命名空间 URI 认，不按前缀认。改 XMP 只动要改的那一个属性，别的字节原样留着；要改、要删的属性出现在认不得的结构里（`rdf:parseType`、嵌套资源里的同名属性）就不改，报 `metadata_unsupported`（不用动的属性在哪种结构里都不管）。JPEG 的扩展 XMP（`xmpNote:HasExtendedXMP` 指的那几段，多是 Photoshop 的历史和 Camera Raw 设置）不搬，删掉 `xmpNote:HasExtendedXMP`，`data` 里写「扩展 XMP 没搬」。
+
+**读不懂的块**（坏的 EXIF、XMP 包、文字块 CRC 不对、坏 APP11、超了上限的 HEIF `iloc` / `iref`、范围互相重叠没法就地改的 EXIF、扩展 XMP、只换元数据时认不得的段和容器尾部的字节）：原始字节里有 `tc260.org.cn` 或 `aigc`（不分大小写）的报 `metadata_unsupported`（保证不了标识完整）；没有的不搬，`dropped`、`notes` 写明，图照常交回（为什么见 `decisions.md`）。AIGC 的值不是合法 JSON 时当标识原文照搬，字段全为 null。EXIF 里内嵌的 XMP（TIFF 标签 700）当一份 XMP 读：`keep` 随 EXIF 留，去位置、去全部时抽掉，里面的标识写到目标的 XMP。
 
 ### 6.3 搬（`image_prep` 交出新图时）
 
@@ -112,7 +116,13 @@
 | ICC | 转了 sRGB 就换成 sRGB（或不写，PNG 写 `sRGB` 块）；没转就原样带 | 同左 | 不写（像素已是 sRGB） |
 | AIGC 标识 | **一直带**：每一处原样搬到目标格式对应的位置（XMP 的照 XMP 写，替代写法照替代写法写），不合并、不改值；几处不一致时都留着并报「不一致」 | 一直带 | 一直带（国标要求不能去掉），并在 `data` 里说明 |
 | C2PA | 能搬就搬（下面），结果写「凭证原样嵌进新图；图改过，验证器会显示凭证和内容不符；未验证」 | 搬，但说明「凭证里可能还有位置和缩略图」 | 去掉，结果写「删掉了内容凭证」（站主 2026-12-21 定） |
+| 别的（站主 2026-12-22 定） | 同格式才搬：PNG → PNG 带文字块，JPEG → JPEG 带注释和 APP13；换格式不搬，列进 `dropped` | APP13 整块去掉（IPTC 可能有城市、地点，Photoshop 资源里有缩略图）；文字块里键名像位置、序列号的去掉（含 `gps`、`location`、`city`、`country`、`serialnumber`、`ownername`，不分大小写，如 ImageMagick 的 `exif:GPSLatitude`）；别的文字块和注释留着 | 去掉 |
 
+- **EXIF 怎么改**：在原来那份 TIFF 结构上就地改，不重新排（厂商私有的 `MakerNote` 里有按原位置算的偏移，重排会坏）：方向的值写 1；Exif 子 IFD 的 `PixelXDimension` / `PixelYDimension`、IFD0 的 `ImageWidth` / `ImageLength` 有就改成新宽高；去掉的条目从 IFD 里抽掉（后面的条目前移、条目数减一、下一个 IFD 的指针跟着前移），它在外面的值、整个 GPS IFD、IFD1 和缩略图的字节一律清零，原图的位置不会留在新文件里。原图是 TIFF 文件（整个文件就是 TIFF）时 IFD0 是图像结构，不能照搬：新写一份，只带 IFD0 里描述性的几项（`Make`、`Model`、`DateTime`、`Artist`、`Copyright`、`Software`、`ImageDescription`、分辨率，方向写 1）和 Exif、GPS 子 IFD（`strip_location` 不带 GPS 和序列号），不带 `MakerNote`。
+- **AIGC 标识写在哪**：XMP 里的跟着 XMP 走；EXIF `UserComment` 里的跟着 EXIF 走；PNG 文字块里的：出 PNG 照原样（同一种块、同一个键）写，出 JPEG 时 JPEG 没有文字块，改写进 XMP 的 `TC260:AIGC`（目标格式的通用写法，值是原来那段文字）；XMP 里已有不一样的 `TC260:AIGC` 时写进 EXIF 的 `UserComment`。`strip_all` 时别的都去掉，只留标识：XMP 里的写成只有 `TC260:AIGC` 一项的最小 XMP，EXIF 里的写成只有 `UserComment` 的最小 EXIF，文字块照原样。
+- **ICC**：转了 sRGB 的：PNG 写 `sRGB` 块（感知意图），JPEG 不写；没转（原来就是 sRGB 或没有 ICC、非 Mac 照原样的）带原来的字节。
+- **三种结果**：「原文件逐字节交回」（`unchanged: true`）；「只改了元数据」：像素不用动、来源和目标同是 PNG 或 JPEG，只是 `metadata` 要去掉东西时，压缩的像素数据（JPEG 的扫描数据和解码所需段、PNG 的 `IDAT` 等关键块和影响显示的辅助块）逐字节留着；去位置或去全部元数据时，未知段 / 块和容器尾部附加数据按不可读块规则弃置（见 decisions.md）；「像素改了」：重新编码再写元数据。JPEG 里的顺序：APP0（JFIF）→ APP1 EXIF → APP1 XMP → APP2 ICC → APP11 C2PA → APP13 → COM；PNG 里都放在 `IHDR` 之后、第一个 `IDAT` 之前：`iCCP` / `sRGB` → `eXIf` → XMP 的 `iTXt` → 别的文字块 → `caBX`。
+- **`data.metadata`**：`carried`（搬了的几样）、`dropped`（原图有、没搬的）、`changed`（改了什么，如「EXIF 方向写 1」「去掉 GPS」）、`aigc`（`{"marks":[{"place":"xmp","raw":"…","truncated":false,"fields":{…}}],"consistent":true}`；每处原文显示最多 4 KB，字段缺了写 null）、`c2pa`（没有为 null，否则 `{"at":"APP11","bytes":123,"carried":true,"result":"像素改了","verified":false,"note":"…"}`）、`notes`。
 - **C2PA 能搬的**：JPEG → JPEG（把同一份清单的 APP11 分段按顺序拼回，再按目标的段长重新分段写）；JPEG → PNG（写成 `caBX`，放在 `IDAT` 前）。来源是 PNG `caBX`、HEIC / AVIF `uuid`、WebP 的这一版**不搬**，明确写「搬不了：……」，图照常交回。结果分三种写：「原文件逐字节交回」（`unchanged: true`，凭证和原图一模一样）、「只改了元数据」、「像素改了」；三种都写「未验签」。
 - 体积上限把元数据算在内：元数据太大（C2PA 带缩略图能到几百 KB）时先照常缩图，仍超就报 `too_large` 并说是元数据占的。
 - 裁剪时原图带 AIGC 标识或 C2PA 的，提醒「显式角标可能被裁掉」。
@@ -157,7 +167,8 @@ let prepared = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::d
 | `not_image` | 文件头认不出是图片 | 否 |
 | `decode_failed` | 认得格式但解不开（文件坏了） | 否 |
 | `unsafe_svg` | SVG 过不了解析关（DTD 外部实体、解析不了）；交给 Office 时过不了矢量关不报错，只插 PNG | 否 |
-| `metadata_unsupported` | 元数据的结构认不得、改不了（只在显式要求改元数据时） | 否 |
+| `metadata_unsupported` | 元数据的结构认不得、改不了（要重写元数据且不能安全搬运时） | 否 |
+| `verify_failed` | 写完读回核对没过（格式、宽高、方向、AIGC 原文和位置、C2PA 字节、位置有没有删净、`strip_all` 剩下的只有标识），没交出文件；是引擎的错 | 否 |
 | `no_text` | 识别没认出字（`image_find` 交空结果，不报错；只 `image_ocr` 在 `data` 里标） | — |
 
 `unsupported`（非 Mac 的 HEIC、识别）、`too_large`、`file`、`cancelled` 用通用的。

@@ -1,8 +1,8 @@
 # engines/image（engine-image）
 
-图片引擎：认格式、读信息、整理（转正、裁剪、转色、缩放、转 PNG / JPEG）、看局部、画 SVG；第 4 期加元数据搬运，第 5 期加本机识别和 `image_find`，第 6 期给三家 Office 引擎当插图前的清洗器。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
+图片引擎：认格式、读信息、整理（转正、裁剪、转色、缩放、转 PNG / JPEG）、看局部、画 SVG；支持元数据搬运，第 5 期加本机识别和 `image_find`，第 6 期给三家 Office 引擎当插图前的清洗器。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-**现在有的**（1.7.0 第 3 期）：四件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`（清单在 `tools/`；`image_ocr`、`image_find` 的草案在 `docs/drafts/`，第 5 期搬回 `tools/`；第 4 期做完元数据搬运要改回清单的几段在 `docs/drafts/phase4-manifests.md`）。设计见 `docs/design.md`，为什么见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`。
+**现在有的**（1.7.0 第 4 期）：四件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`（清单在 `tools/`；`image_ocr`、`image_find` 的草案在 `docs/drafts/`，第 5 期搬回 `tools/`）。设计见 `docs/design.md`，为什么见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`。
 
 - **feature 分层**：默认只有 `sniff`（不解码、不加依赖）；`codecs`、`svg` 各管一块，`tools` 两样都开；`svg` 单开时不许依赖 `codecs`。PDF 只开（第 5 期的）`vision`，Office 三家开 `codecs` + `svg`。`check.sh image` 四种配置各跑一遍，外加 Linux 目标的 clippy（非 Mac 能编译）。
 - **位置约定**：转正以后的像素框 `{x, y, w, h}`，左上角为原点；给人看的方位是三行三列（`transform::position`）。多帧只处理首帧。

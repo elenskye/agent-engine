@@ -126,6 +126,20 @@ pub(crate) struct Blocks {
     pub icc: IccAt,
     /// XMP 合计字节（0 = 没有）。
     pub xmp_bytes: usize,
+    pub xmp: Vec<Range<usize>>,
+    pub heif_exif: Vec<Range<usize>>,
+    pub heif_xmp: Vec<Vec<Range<usize>>>,
+    pub extended_xmp: bool,
+    pub extended_xmp_ranges: Vec<Range<usize>>,
+    pub malformed_heif: bool,
+    pub srgb: Option<u8>,
+    pub duplicate_exif: Vec<Range<usize>>,
+    pub duplicate_heif_exif: Vec<Vec<Range<usize>>>,
+    pub text: Vec<([u8; 4], Range<usize>)>,
+    pub comments: Vec<Range<usize>>,
+    pub app13: Vec<Range<usize>>,
+    pub c2pa: Vec<Range<usize>>,
+    pub malformed_at: Option<usize>,
     /// HEIC、AVIF 只写了 `nclx` 时的色域代码（ITU-T H.273 的 colour_primaries）。
     pub cicp_primaries: Option<u16>,
 }
@@ -323,7 +337,10 @@ fn jpeg(b: &[u8]) -> Option<Probe> {
     while pos < b.len() {
         if b[pos] != 0xFF {
             // 段和段之间有杂字节：往后找下一个标记
-            pos += 1;
+            pos = b[pos..]
+                .iter()
+                .position(|&c| c == 0xff)
+                .map_or(b.len(), |i| pos + i);
             continue;
         }
         while byte(b, pos) == Some(0xFF) {
@@ -331,7 +348,7 @@ fn jpeg(b: &[u8]) -> Option<Probe> {
         }
         let Some(marker) = byte(b, pos) else { break };
         pos += 1;
-        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+        if marker == 0 || marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
             continue;
         }
         if marker == 0xD9 {
@@ -343,6 +360,7 @@ fn jpeg(b: &[u8]) -> Option<Probe> {
         let start = pos + 2;
         let end = pos + len;
         if len < 2 || end > b.len() {
+            p.blocks.malformed_at = Some(pos);
             break;
         }
         let seg = &b[start..end];
@@ -367,11 +385,26 @@ fn jpeg(b: &[u8]) -> Option<Probe> {
                         exif_dpi = info.dpi;
                     }
                     p.blocks.exif = ExifAt::Range(tiff);
+                } else {
+                    p.blocks.duplicate_exif.push(start + 6..end);
                 }
             }
-            0xE1 if seg.starts_with(b"http://ns.adobe.com/") => {
+            0xE1 if seg.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => {
                 p.blocks.xmp_bytes += seg.len();
+                p.blocks
+                    .xmp
+                    .push(start + b"http://ns.adobe.com/xap/1.0/\0".len()..end);
             }
+            0xE1 if seg.starts_with(b"http://ns.adobe.com/xmp/extension/\0") => {
+                p.blocks.xmp_bytes += seg.len();
+                p.blocks.extended_xmp = true;
+                p.blocks
+                    .extended_xmp_ranges
+                    .push(start + b"http://ns.adobe.com/xmp/extension/\0".len()..end);
+            }
+            0xEB => p.blocks.c2pa.push(start..end),
+            0xED => p.blocks.app13.push(start..end),
+            0xFE => p.blocks.comments.push(start..end),
             0xE2 if seg.starts_with(b"ICC_PROFILE\0") && seg.len() > 14 => {
                 icc.push((seg[12], start + 14..end));
             }
@@ -386,7 +419,6 @@ fn jpeg(b: &[u8]) -> Option<Probe> {
                 p.raw_size = Some((u32::from(w), u32::from(h)));
                 p.bit_depth = Some(precision);
             }
-            0xDA => break,
             _ => {}
         }
         pos = end;
@@ -421,6 +453,7 @@ fn png(b: &[u8]) -> Option<Probe> {
             break;
         };
         if end.checked_add(4).is_none_or(|e| e > b.len()) {
+            p.blocks.malformed_at = Some(pos);
             break;
         }
         let data = &b[start..end];
@@ -456,10 +489,21 @@ fn png(b: &[u8]) -> Option<Probe> {
                         p.dpi = info.dpi;
                     }
                 }
+                if let ExifAt::Range(previous) = &p.blocks.exif {
+                    p.blocks.duplicate_exif.push(previous.clone());
+                }
                 p.blocks.exif = ExifAt::Range(tiff);
             }
+            b"sRGB" if data.len() == 1 && data[0] <= 3 => p.blocks.srgb = Some(data[0]),
             b"iCCP" => p.blocks.icc = IccAt::PngChunk(pos..end + 4),
-            b"iTXt" if data.starts_with(b"XML:com.adobe.xmp\0") => p.blocks.xmp_bytes += data.len(),
+            b"iTXt" if data.starts_with(b"XML:com.adobe.xmp\0") => {
+                p.blocks.xmp_bytes += data.len();
+                p.blocks.xmp.push(start..end);
+            }
+            b"tEXt" | b"iTXt" | b"zTXt" => {
+                p.blocks.text.push((kind.try_into().ok()?, start..end));
+            }
+            b"caBX" => p.blocks.c2pa.push(start..end),
             b"acTL" => p.frames = be32(data, 0)?.max(1),
             b"IEND" => break,
             _ => {}
@@ -546,7 +590,11 @@ fn webp(b: &[u8]) -> Option<Probe> {
         let Some(end) = start.checked_add(len as usize) else {
             break;
         };
-        let data = b.get(start..end.min(b.len()))?;
+        if end > b.len() {
+            p.blocks.malformed_at = Some(pos);
+            break;
+        }
+        let data = b.get(start..end)?;
         match kind {
             b"VP8 " => {
                 if data.get(3..6) == Some(&[0x9d, 0x01, 0x2a]) && p.raw_size.is_none() {
@@ -576,10 +624,17 @@ fn webp(b: &[u8]) -> Option<Probe> {
                     p.orientation = info.orientation;
                     p.dpi = info.dpi;
                 }
+                if let ExifAt::Range(previous) = &p.blocks.exif {
+                    p.blocks.duplicate_exif.push(previous.clone());
+                }
                 p.blocks.exif = ExifAt::Range(tiff);
             }
             b"ICCP" => p.blocks.icc = IccAt::one(start..start + data.len()),
-            b"XMP " => p.blocks.xmp_bytes += data.len(),
+            b"XMP " => {
+                p.blocks.xmp_bytes += data.len();
+                p.blocks.xmp.push(start..end);
+            }
+            b"C2PA" => p.blocks.c2pa.push(start..end),
             _ => {}
         }
         pos = end + (len as usize & 1);
@@ -758,10 +813,9 @@ fn tiff_file(b: &[u8]) -> Result<Probe, Error> {
     }
     if let Some(r) = find(&entries, 700).and_then(|e| t.range(e)) {
         p.blocks.xmp_bytes = r.len();
+        p.blocks.xmp.push(r);
     }
-    if find(&entries, 34665).is_some() || find(&entries, 34853).is_some() {
-        p.blocks.exif = ExifAt::WholeTiff;
-    }
+    p.blocks.exif = ExifAt::WholeTiff;
     // 数 IFD 链；防环、防太长
     let mut seen = vec![first];
     while next != 0 && seen.len() < 10_000 && !seen.contains(&next) {
@@ -860,6 +914,7 @@ fn boxes(b: &[u8], range: Range<usize>) -> Vec<Bx> {
         let kind: [u8; 4] = b[pos + 4..pos + 8].try_into().unwrap_or_default();
         let (header, total) = match size {
             0 => (8, end - pos),
+            1 if end - pos < 16 => break,
             1 => match be64(b, pos + 8) {
                 Some(s) => (16, usize::try_from(s).unwrap_or(usize::MAX)),
                 None => break,
@@ -889,6 +944,76 @@ fn cstr_end(b: &[u8], at: usize, end: usize) -> Option<usize> {
     b.get(at..end)?.iter().position(|&c| c == 0).map(|i| at + i)
 }
 
+// iloc 的文件内 extent（含 idat 构造方式）；按项顺序拼接。
+type ItemLocations = Vec<(u32, Vec<Range<usize>>)>;
+
+fn heif_locations(b: &[u8], idat: Option<Range<usize>>, file_len: usize) -> Option<ItemLocations> {
+    let version = *b.first()?;
+    if version > 2 {
+        return None;
+    }
+    let sizes = *b.get(4)?;
+    let base_sizes = *b.get(5)?;
+    let mut at = 6usize;
+    let mut read = |n: usize| -> Option<u64> {
+        if n > 8 {
+            return None;
+        }
+        let v = b.get(at..at.checked_add(n)?)?;
+        at += n;
+        Some(v.iter().fold(0, |a, &x| (a << 8) | u64::from(x)))
+    };
+    let count = read(if version < 2 { 2 } else { 4 })?;
+    let mut result = Vec::new();
+    let mut total = 0;
+    if count > 100_000 {
+        return None;
+    }
+    for _ in 0..count {
+        let id = read(if version < 2 { 2 } else { 4 })? as u32;
+        let method = if version > 0 { read(2)? & 15 } else { 0 };
+        let reference = read(2)?;
+        let base = read(usize::from(base_sizes >> 4))?;
+        let extents = read(2)?;
+        total += extents as usize;
+        if total > crate::limits::MAX_HEIF_REFERENCES {
+            return None;
+        }
+        let mut ranges = Vec::new();
+        let area = match method {
+            0 => Some(0..file_len),
+            1 => idat.clone(),
+            _ => None,
+        };
+        for _ in 0..extents {
+            if version > 0 {
+                read(usize::from(base_sizes & 15))?;
+            }
+            let offset = read(usize::from(sizes >> 4))?;
+            let len = read(usize::from(sizes & 15))?;
+            if let Some(a) = &area {
+                if reference != 0 {
+                    continue;
+                }
+                let delta = usize::try_from(base.checked_add(offset)?).ok()?;
+                let start = a.start.checked_add(delta)?;
+                let end = if len == 0 {
+                    a.end
+                } else {
+                    start.checked_add(usize::try_from(len).ok()?)?
+                };
+                if start <= end && end <= a.end {
+                    ranges.push(start..end);
+                }
+            }
+        }
+        if ranges.len() as u64 == extents && !ranges.is_empty() {
+            result.push((id, ranges));
+        }
+    }
+    Some(result)
+}
+
 fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
     let top = boxes(b, 0..b.len());
     let meta = top.iter().find(|x| &x.kind == b"meta")?;
@@ -897,74 +1022,130 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
     let mut primary = None;
     let mut items: Vec<(u32, HeifItem)> = Vec::new();
     let mut props: Vec<Bx> = Vec::new();
+    let idat = children
+        .iter()
+        .find(|x| &x.kind == b"idat")
+        .map(|x| x.body.clone());
+    let mut item_locations = Vec::new();
     let mut assoc: Vec<(u32, Vec<u16>)> = Vec::new();
     let mut refs: Vec<([u8; 4], u32, Vec<u32>)> = Vec::new();
+    let mut malformed = false;
+    let mut reference_count = 0usize;
+    let mut found_iloc = false;
     for c in &children {
         let s = c.body.start;
         match &c.kind {
+            b"iloc" => {
+                if found_iloc {
+                    malformed = true;
+                    continue;
+                }
+                found_iloc = true;
+                match heif_locations(b.get(c.body.clone())?, idat.clone(), b.len()) {
+                    Some(locations) => item_locations = locations,
+                    None => malformed = true,
+                }
+            }
             b"pitm" => {
-                let version = byte(b, s)?;
-                primary = Some(if version == 0 {
-                    u32::from(be16(b, s + 4)?)
-                } else {
-                    be32(b, s + 4)?
-                });
+                let data = &b[c.body.clone()];
+                primary = match data.first() {
+                    Some(0) => be16(data, 4).map(u32::from),
+                    Some(1) => be32(data, 4),
+                    _ => None,
+                };
             }
             b"iinf" => {
-                let version = byte(b, s)?;
-                let first = if version == 0 { s + 6 } else { s + 8 };
-                for infe in boxes(b, first..c.body.end) {
+                let data = &b[c.body.clone()];
+                let count = match data.first() {
+                    Some(0) => be16(data, 4).map(u32::from),
+                    Some(_) => be32(data, 4),
+                    None => None,
+                };
+                let Some(count) = count else {
+                    malformed = true;
+                    continue;
+                };
+                let first = if data[0] == 0 { s + 6 } else { s + 8 };
+                let entries = boxes(b, first..c.body.end);
+                if entries.len() != count as usize
+                    || entries.last().map_or(first, |i| i.body.end) != c.body.end
+                {
+                    malformed = true;
+                }
+                for infe in entries {
                     if &infe.kind != b"infe" {
                         continue;
                     }
-                    let i = infe.body.start;
-                    let version = byte(b, i)?;
-                    let hidden = byte(b, i + 3)? & 1 == 1;
+                    let data = &b[infe.body.clone()];
+                    let Some((&version, &flags)) = data.first().zip(data.get(3)) else {
+                        malformed = true;
+                        continue;
+                    };
                     if version < 2 {
                         continue;
                     }
                     let (id, at) = if version == 2 {
-                        (u32::from(be16(b, i + 4)?), i + 6)
+                        (be16(data, 4).map(u32::from), 6)
                     } else {
-                        (be32(b, i + 4)?, i + 8)
+                        (be32(data, 4), 8)
                     };
-                    let kind: [u8; 4] = b.get(at + 2..at + 6)?.try_into().ok()?;
+                    let (Some(id), Some(kind)) = (id, data.get(at + 2..at + 6)) else {
+                        malformed = true;
+                        continue;
+                    };
                     let mut item = HeifItem {
-                        kind,
-                        hidden,
+                        kind: kind.try_into().unwrap(),
+                        hidden: flags & 1 == 1,
                         mime_xmp: false,
                     };
-                    if &kind == b"mime" {
-                        // item_name\0 content_type\0
-                        if let Some(name_end) = cstr_end(b, at + 6, infe.body.end) {
-                            let ct_end =
-                                cstr_end(b, name_end + 1, infe.body.end).unwrap_or(infe.body.end);
-                            item.mime_xmp = b
-                                .get(name_end + 1..ct_end)
-                                .is_some_and(|ct| ct == b"application/rdf+xml");
+                    if kind == b"mime" {
+                        if let Some(name_end) = cstr_end(data, at + 6, data.len())
+                            && let Some(ct_end) = cstr_end(data, name_end + 1, data.len())
+                        {
+                            item.mime_xmp = &data[name_end + 1..ct_end] == b"application/rdf+xml";
+                        } else {
+                            malformed = true;
                         }
                     }
                     items.push((id, item));
                 }
             }
             b"iref" => {
-                let version = byte(b, s)?;
-                for r in boxes(b, s + 4..c.body.end) {
-                    let mut at = r.body.start;
+                let Some(&version) = b[c.body.clone()].first() else {
+                    malformed = true;
+                    continue;
+                };
+                if c.body.len() < 4 || version > 1 {
+                    malformed = true;
+                    continue;
+                }
+                let children = boxes(b, s + 4..c.body.end);
+                if children.last().map_or(s + 4, |r| r.body.end) != c.body.end {
+                    malformed = true;
+                }
+                for r in children {
+                    let data = &b[r.body.clone()];
+                    let w = if version == 0 { 2 } else { 4 };
                     let read_id = |at: usize| {
-                        if version == 0 {
-                            be16(b, at).map(u32::from)
+                        if w == 2 {
+                            be16(data, at).map(u32::from)
                         } else {
-                            be32(b, at)
+                            be32(data, at)
                         }
                     };
-                    let w = if version == 0 { 2 } else { 4 };
-                    let Some(from) = read_id(at) else { continue };
-                    at += w;
-                    let Some(n) = be16(b, at) else { continue };
-                    at += 2;
-                    let to: Vec<u32> = (0..usize::from(n))
-                        .map_while(|k| read_id(at + k * w))
+                    let (Some(from), Some(n)) = (read_id(0), be16(data, w)) else {
+                        malformed = true;
+                        break;
+                    };
+                    reference_count += usize::from(n);
+                    if reference_count > crate::limits::MAX_HEIF_REFERENCES
+                        || data.len() != w + 2 + usize::from(n) * w
+                    {
+                        malformed = true;
+                        break;
+                    }
+                    let to = (0..usize::from(n))
+                        .filter_map(|k| read_id(w + 2 + k * w))
                         .collect();
                     refs.push((r.kind, from, to));
                 }
@@ -974,37 +1155,49 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
                     if &x.kind == b"ipco" {
                         props = boxes(b, x.body.clone());
                     } else if &x.kind == b"ipma" {
-                        let s = x.body.start;
-                        let version = byte(b, s)?;
-                        let flags = be32(b, s)? & 0xff_ffff;
-                        let count = be32(b, s + 4)?;
-                        let mut at = s + 8;
+                        let data = &b[x.body.clone()];
+                        let (Some(version), Some(flags), Some(count)) =
+                            (byte(data, 0), be32(data, 0), be32(data, 4))
+                        else {
+                            malformed = true;
+                            continue;
+                        };
+                        let mut at = 8;
                         for _ in 0..count.min(100_000) {
                             let id = if version < 1 {
-                                let v = be16(b, at).map(u32::from);
+                                let v = be16(data, at).map(u32::from);
                                 at += 2;
                                 v
                             } else {
-                                let v = be32(b, at);
+                                let v = be32(data, at);
                                 at += 4;
                                 v
                             };
-                            let Some(id) = id else { break };
-                            let Some(n) = byte(b, at) else { break };
+                            let Some(id) = id else {
+                                malformed = true;
+                                break;
+                            };
+                            let Some(n) = byte(data, at) else {
+                                malformed = true;
+                                break;
+                            };
                             at += 1;
                             let mut list = Vec::new();
                             for _ in 0..n {
                                 let index = if flags & 1 == 1 {
-                                    let v = be16(b, at).map(|v| v & 0x7fff);
+                                    let v = be16(data, at).map(|v| v & 0x7fff);
                                     at += 2;
                                     v
                                 } else {
-                                    let v = byte(b, at).map(|v| u16::from(v & 0x7f));
+                                    let v = byte(data, at).map(|v| u16::from(v & 0x7f));
                                     at += 1;
                                     v
                                 };
                                 if let Some(i) = index {
                                     list.push(i);
+                                } else {
+                                    malformed = true;
+                                    break;
                                 }
                             }
                             assoc.push((id, list));
@@ -1026,20 +1219,22 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
     };
     let mut p = base(format, 0, 0);
     p.raw_size = None;
+    p.blocks.malformed_heif = malformed;
     let mut rotation = 0u8;
     let mut mirror: Option<u8> = None;
     for x in prop_of(primary) {
         let s = x.body.start;
+        let data = &b[x.body.clone()];
         match &x.kind {
-            b"ispe" => p.raw_size = Some((be32(b, s + 4)?, be32(b, s + 8)?)),
-            b"irot" => rotation = byte(b, s)? & 3,
-            b"imir" => mirror = Some(byte(b, s)? & 1),
-            b"pixi" => p.bit_depth = byte(b, s + 5),
-            b"colr" => match b.get(s..s + 4) {
+            b"ispe" => p.raw_size = be32(data, 4).zip(be32(data, 8)),
+            b"irot" => rotation = byte(data, 0)? & 3,
+            b"imir" => mirror = Some(byte(data, 0)? & 1),
+            b"pixi" => p.bit_depth = byte(data, 5),
+            b"colr" => match data.get(..4) {
                 Some(b"prof" | b"rICC") => {
                     p.blocks.icc = IccAt::one(s + 4..x.body.end);
                 }
-                Some(b"nclx") => p.blocks.cicp_primaries = be16(b, s + 4),
+                Some(b"nclx") => p.blocks.cicp_primaries = be16(data, 4),
                 _ => {}
             },
             _ => {}
@@ -1067,11 +1262,32 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
         if &item.kind == b"av01" && *id == primary {
             format = Format::Avif;
         }
-        if item.mime_xmp {
+        let metadata_primary = !is_target(b"cdsc", false, *id)
+            || refs
+                .iter()
+                .any(|(k, from, to)| k == b"cdsc" && *from == *id && to.contains(&primary));
+        if metadata_primary && item.mime_xmp {
             p.blocks.xmp_bytes += 1;
+            if let Some((_, ranges)) = item_locations.iter().find(|(key, _)| key == id) {
+                p.blocks.heif_xmp.push(ranges.clone());
+            } else {
+                p.blocks.heif_xmp.push(Vec::new());
+            }
         }
-        if &item.kind == b"Exif" {
+        if metadata_primary && &item.kind == b"Exif" {
+            if matches!(p.blocks.exif, ExifAt::Heif) {
+                p.blocks
+                    .duplicate_heif_exif
+                    .push(p.blocks.heif_exif.clone());
+                if p.blocks.heif_exif.is_empty() {
+                    p.blocks.malformed_heif = true;
+                }
+            }
             p.blocks.exif = ExifAt::Heif;
+            p.blocks.heif_exif.clear();
+            if let Some((_, ranges)) = item_locations.iter().find(|(key, _)| key == id) {
+                p.blocks.heif_exif = ranges.clone();
+            }
         }
         let image = matches!(&item.kind, b"hvc1" | b"av01" | b"grid" | b"iden" | b"iovl");
         if !image {
@@ -1096,6 +1312,17 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
             continue;
         }
         frames += 1;
+    }
+    for x in &top {
+        if &x.kind == b"uuid"
+            && b.get(x.body.start..x.body.start + 16)
+                == Some(&[
+                    0xd8, 0xfe, 0xc3, 0xd6, 0x1b, 0x0e, 0x48, 0x3c, 0x92, 0x97, 0x58, 0x28, 0x87,
+                    0x7e, 0xc4, 0x81,
+                ])
+        {
+            p.blocks.c2pa.push(x.body.clone());
+        }
     }
     p.format = format;
     p.frames = frames.max(1);

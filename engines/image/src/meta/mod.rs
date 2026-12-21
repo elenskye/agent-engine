@@ -1,16 +1,15 @@
-//! 元数据（第 3 期只读，不搬；`docs/design.md` §6.1）：EXIF 摘要、ICC 描述名、XMP 有没有。
-//!
-//! - 位置来自 `sniff` 记下的 `Blocks`，不再走一遍文件。
-//! - EXIF 交 kamadak-exif 解析；ICC 自己读 `desc` 标签（v2 的 `desc`、v4 的 `mluc`）。
-//! - 每块超 `MAX_METADATA_BYTES` 就不读，在 `notes` 里说明。PNG `iCCP` 解压也限 16 MB（img-parts）。
-//! - AIGC 标识、C2PA 是第 4 期的事。
+//! 元数据概况及搬运（设计稿 §6）。位置来自 sniff，原块只在需要时读取。
+pub mod aigc;
+pub mod c2pa;
+pub mod exif;
+mod extract;
+pub mod write;
+pub mod xmp;
+pub use extract::{Extracted, TextBlock, extract};
 
-use std::io::Cursor;
+use ::exif::{In, Tag, Value};
 
-use exif::{In, Tag, Value};
-
-use crate::limits::MAX_METADATA_BYTES;
-use crate::sniff::{ColorModel, ExifAt, IccAt, Probe};
+use crate::sniff::{ColorModel, Probe};
 
 /// 元数据概况。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -23,6 +22,12 @@ pub struct Metadata {
     pub xmp: bool,
     /// 没读的、读不了的，一句一条。
     pub notes: Vec<String>,
+    pub aigc: Vec<aigc::Mark>,
+    pub c2pa: Option<c2pa::Credential>,
+    pub png_text_keys: Vec<String>,
+    pub jpeg_comments: usize,
+    pub app13: bool,
+    pub extended_xmp: bool,
 }
 
 /// EXIF 摘要。
@@ -69,61 +74,49 @@ impl Metadata {
 
 /// 读元数据概况。读不了的只记进 `notes`，不报错。
 pub fn read(bytes: &[u8], probe: &Probe) -> Metadata {
+    let extracted = extract(bytes, probe);
+    summary_from_extract(probe, &extracted)
+}
+
+pub(crate) fn summary_from_extract(probe: &Probe, extracted: &Extracted) -> Metadata {
     let mut meta = Metadata {
-        xmp: probe.has_xmp(),
+        xmp: probe.has_xmp() || !extracted.embedded_xmp.is_empty(),
+        notes: extracted.notes.clone(),
+        aigc: extracted.aigc.clone(),
+        c2pa: extracted.c2pa.clone(),
+        png_text_keys: extracted
+            .text
+            .iter()
+            .filter(|b| b.key != "AIGC")
+            .map(|b| b.key.clone())
+            .collect(),
+        jpeg_comments: extracted.comments.len(),
+        app13: !extracted.app13.is_empty(),
+        extended_xmp: extracted.extended_xmp,
         ..Metadata::default()
     };
-    if probe.blocks.xmp_bytes > MAX_METADATA_BYTES {
-        meta.notes.push("XMP 超过 16 MB，没读".into());
+    meta.icc = extracted
+        .icc
+        .as_ref()
+        .map(|data| icc_description(data).unwrap_or_else(|| icc_space_name(data).into()))
+        .or_else(|| cicp_name(probe.blocks.cicp_primaries));
+    if extracted
+        .icc
+        .as_ref()
+        .is_some_and(|b| icc_description(b).is_none())
+    {
+        meta.notes.push("ICC 没有描述名".into());
     }
-    let (icc, note) = icc_name(bytes, probe);
-    meta.icc = icc;
-    meta.notes.extend(note);
-    let parsed = match &probe.blocks.exif {
-        ExifAt::None => None,
-        ExifAt::Range(r) if r.len() > MAX_METADATA_BYTES => {
-            meta.notes.push("EXIF 超过 16 MB，没读".into());
-            None
-        }
-        ExifAt::Range(r) => Some(exif::Reader::new().read_raw(bytes[r.clone()].to_vec())),
-        ExifAt::WholeTiff => Some(exif::Reader::new().read_raw(bytes.to_vec())),
-        ExifAt::Heif => Some(exif::Reader::new().read_from_container(&mut Cursor::new(bytes))),
-    };
-    match parsed {
-        Some(Ok(e)) => meta.exif = Some(summary(&e)),
-        Some(Err(_)) => meta.notes.push("EXIF 结构坏了，没读出来".into()),
-        None => {}
-    }
+    meta.exif = extracted.exif_summary.clone();
     meta
 }
 
 /// ICC 描述名（解码时判断要不要转 sRGB 也用它）和没读成时的说明。
 pub(crate) fn icc_name(bytes: &[u8], probe: &Probe) -> (Option<String>, Option<String>) {
-    let too_big = || (None, Some("ICC 超过 16 MB，没读".to_string()));
-    let data = match &probe.blocks.icc {
-        IccAt::None => return (cicp_name(probe.blocks.cicp_primaries), None),
-        IccAt::Ranges(ranges) => {
-            let total: usize = ranges.iter().map(|r| r.len()).sum();
-            if total > MAX_METADATA_BYTES {
-                return too_big();
-            }
-            let mut v = Vec::with_capacity(total);
-            for r in ranges {
-                v.extend_from_slice(&bytes[r.clone()]);
-            }
-            v
-        }
-        IccAt::PngChunk(r) => {
-            // 只拿这一块拼一份最小的 PNG 交给 img-parts 解压（它限 16 MB）
-            let mut mini = b"\x89PNG\r\n\x1a\n".to_vec();
-            mini.extend_from_slice(&bytes[r.clone()]);
-            use img_parts::ImageICC;
-            match img_parts::png::Png::from_bytes(mini.into()).map(|p| p.icc_profile()) {
-                Ok(Some(icc)) => icc.to_vec(),
-                Ok(None) => return too_big(),
-                Err(_) => return (None, Some("ICC 结构坏了，没读出来".into())),
-            }
-        }
+    let data = match extract::icc_bytes(bytes, probe) {
+        Ok(Some(data)) => data,
+        Ok(None) => return (cicp_name(probe.blocks.cicp_primaries), None),
+        Err(note) => return (None, Some(note)),
     };
     match icc_description(&data) {
         Some(name) => (Some(name), None),
@@ -217,7 +210,7 @@ pub fn color_space_name(probe: &Probe, meta: &Metadata) -> String {
     }
 }
 
-fn ascii(e: &exif::Exif, tag: Tag) -> Option<String> {
+fn ascii(e: &::exif::Exif, tag: Tag) -> Option<String> {
     let field = e.get_field(tag, In::PRIMARY)?;
     let Value::Ascii(parts) = &field.value else {
         return None;
@@ -230,7 +223,7 @@ fn ascii(e: &exif::Exif, tag: Tag) -> Option<String> {
     (!joined.is_empty()).then(|| joined.join(" "))
 }
 
-fn rationals(e: &exif::Exif, tag: Tag) -> Option<Vec<f64>> {
+fn rationals(e: &::exif::Exif, tag: Tag) -> Option<Vec<f64>> {
     match &e.get_field(tag, In::PRIMARY)?.value {
         Value::Rational(v) => Some(
             v.iter()
@@ -248,7 +241,7 @@ fn rationals(e: &exif::Exif, tag: Tag) -> Option<Vec<f64>> {
     }
 }
 
-fn coordinate(e: &exif::Exif, value: Tag, reference: Tag, negative: &str) -> Option<f64> {
+fn coordinate(e: &::exif::Exif, value: Tag, reference: Tag, negative: &str) -> Option<f64> {
     let v = rationals(e, value)?;
     let deg = v.first().copied()?
         + v.get(1).copied().unwrap_or(0.0) / 60.0
@@ -270,7 +263,7 @@ fn exif_time(s: &str) -> String {
     }
 }
 
-fn summary(e: &exif::Exif) -> ExifSummary {
+fn summary(e: &::exif::Exif) -> ExifSummary {
     let taken = ascii(e, Tag::DateTimeOriginal)
         .map(|t| (t, ascii(e, Tag::OffsetTimeOriginal)))
         .or_else(|| ascii(e, Tag::DateTime).map(|t| (t, ascii(e, Tag::OffsetTime))))
