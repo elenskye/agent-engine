@@ -521,7 +521,9 @@ fn excel_edit(
         |check_only| {
             let mut run = request.clone();
             run.check_only = check_only;
-            edit::edit(&bytes, &open, &run).map_err(&empty)
+            edit::edit(&bytes, &open, &run)
+                .map(|result| origins.order(result))
+                .map_err(&empty)
         },
     )
     .map(|out| origins.remap(out))
@@ -652,7 +654,7 @@ fn excel_format(
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let result = crate::format::format(&bytes, &open, &request)
         .map_err(or_empty("在 ops、conditional、validation 里至少给一项。"))?;
-    finish(result, open.name, request.check_only).map(|out| origins.remap(out))
+    finish(origins.order(result), open.name, request.check_only).map(|out| origins.remap(out))
 }
 
 /// 附件名和类型：照新文件认格式（.xlsx 里有宏的交 .xlsm），文件名换成对应的扩展名。
@@ -890,7 +892,7 @@ fn excel_chart(
     let (bytes, open) = source(&settings.limits, args, ctx)?;
     let (request, modes, origins) = pending.resolve(&bytes, &open)?;
     let result = crate::chart::chart_with(&bytes, &open, &request, &modes).map_err(tool_error)?;
-    finish(result, open.name, request.check_only).map(|out| origins.remap(out))
+    finish(origins.order(result), open.name, request.check_only).map(|out| origins.remap(out))
 }
 
 fn excel_image(
@@ -922,7 +924,7 @@ fn excel_image(
         request.files.insert(path, got);
     }
     let result = crate::image::image(&bytes, &open, &request).map_err(tool_error)?;
-    finish(result, open.name, request.check_only).map(|out| origins.remap(out))
+    finish(origins.order(result), open.name, request.check_only).map(|out| origins.remap(out))
 }
 
 fn excel_table(
@@ -954,7 +956,9 @@ fn excel_table(
         |check_only| {
             let mut run = request.clone();
             run.check_only = check_only;
-            crate::table::table(&bytes, &open, &run).map_err(tool_error)
+            crate::table::table(&bytes, &open, &run)
+                .map(|result| origins.order(result))
+                .map_err(tool_error)
         },
     )
     .map(|out| origins.remap(out))

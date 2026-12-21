@@ -92,15 +92,18 @@ fn problems(tool: &str, groups: &[String], args: &Value, data: &Value) -> Vec<St
         {
             out.push(format!("{op}[{index}] 与请求不符"));
         }
-        // 原来分组请求的先后
+        // 平铺列表按原下标；独立数组和其他工具按清单参数组。
+        let key = if matches!(list, "ops" | "edits") {
+            (0, index)
+        } else {
+            (rank + 1, index)
+        };
         if let Some(l) = last
-            && !matches!(list, "ops" | "edits")
-            && !matches!(tool, "excel_table" | "excel_format")
-            && (rank, index) < l
+            && key < l
         {
             out.push(format!("{op}[{index}] 排在 {l:?} 后面"));
         }
-        last = Some((rank, index));
+        last = Some(key);
         // 跟着改的紧跟在同一项后面
         if follow && prev.as_ref() != Some(&(op.clone(), index)) {
             out.push(format!("跟着改的「{text}」没紧跟着 {op}[{index}]"));
@@ -365,4 +368,102 @@ fn chart_image_and_table_items_use_numbers_and_names() {
             assert!(f["after"].as_str().unwrap().contains("订单"), "{f}");
         }
     }
+}
+
+#[test]
+fn edit_items_follow_ops_order() {
+    let mut args = json!({
+        "file": "samples/out/xlsx/budget.xlsx", "sheet": "预算 表", "check_only": true,
+        "ops": [
+            {"action":"set_note", "cell":"B3", "text":"备注"},
+            {"action":"set_cell", "cell":"B4", "value":"1"}
+        ]
+    });
+    let d = data("excel_edit", args.clone());
+    assert_eq!(d["rejected"], json!([]));
+    assert_eq!(d["items"][0]["op"], "set_note");
+    assert_eq!(d["items"][1]["op"], "set_cell");
+    assert_eq!(
+        d["preview"],
+        json!([d["items"][0]["text"], d["items"][1]["text"]])
+    );
+
+    args["ops"][0]["cell"] = json!("坏备注地址");
+    args["ops"][1]["cell"] = json!("坏格子地址");
+    let d = data("excel_edit", args);
+    assert_eq!(
+        d["rejected"],
+        json!([d["items"][0]["text"], d["items"][1]["text"]])
+    );
+}
+
+#[test]
+fn chart_items_follow_edits_order() {
+    let d = data(
+        "excel_chart",
+        json!({
+            "file": "samples/out/xlsx/charts.xlsx", "sheet": "销售", "check_only": true,
+            "edits": [
+                {"action":"delete", "id": 1},
+                {"action":"add", "chart":{"type":"pie", "data":"A1:B13"}}
+            ]
+        }),
+    );
+    assert_eq!(d["rejected"], json!([]));
+    assert_eq!(d["items"][0]["op"], "delete");
+    assert_eq!(d["items"][1]["op"], "add");
+    assert_eq!(
+        d["preview"],
+        json!([d["items"][0]["text"], d["items"][1]["text"]])
+    );
+}
+
+#[test]
+fn edit_warnings_follow_ops_order() {
+    let d = data(
+        "excel_edit",
+        json!({
+            "file":"samples/out/xlsx/budget.xlsx", "sheet":"预算 表", "check_only":true,
+            "ops":[
+                {"action":"set_note", "cell":"B20", "text":""},
+                {"action":"replace", "find":"找不到的字", "with":"新字"}
+            ]
+        }),
+    );
+    assert_eq!(d["rejected"], json!([]));
+    assert_eq!(d["items"][0]["status"], "warning");
+    assert_eq!(d["items"][1]["status"], "warning");
+    assert_eq!(
+        d["warnings"],
+        json!([d["items"][0]["notes"][0], d["items"][1]["notes"][0]])
+    );
+}
+
+#[test]
+fn independent_format_arrays_follow_ops() {
+    let d = data(
+        "excel_format",
+        json!({
+            "file":"samples/out/xlsx/budget.xlsx", "sheet":"预算 表", "check_only":true,
+            "ops":[
+                {"action":"unmerge", "range":"H20:I21"},
+                {"action":"freeze", "range":"A2"}
+            ],
+            "conditional":[{"range":"B3:B7", "type":"top", "bold":true}],
+            "validation":[{"range":"B3:B7", "type":"list", "list":["甲","乙"]}]
+        }),
+    );
+    assert_eq!(d["rejected"], json!([]));
+    assert_eq!(
+        ops(&d)
+            .iter()
+            .map(|o| (o.0.as_str(), o.1))
+            .collect::<Vec<_>>(),
+        [
+            ("unmerge", 0),
+            ("freeze", 1),
+            ("conditional", 0),
+            ("validation", 0)
+        ]
+    );
 }

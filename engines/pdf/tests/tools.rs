@@ -702,3 +702,142 @@ fn pdf_edit_writes_deep_outline_with_more_than_100_grandchildren() {
     }
     assert!(node.children.is_empty());
 }
+
+#[test]
+fn pdf_find_rects_can_be_used_directly_to_highlight() {
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let host = Host {
+        files: [("text".into(), engine_pdf::samples::raw_pdf("", &[(
+            "/MediaBox [0 0 300 400] /CropBox [10 20 290 380]",
+            "BT /F1 14 Tf 30 300 Td (Page one begins at the harbor) Tj 0 -22 Td (before sunrise.) Tj ET",
+        )]))].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let ctx = host.ctx(&cancel, &prices);
+    let found = tools::call(
+        "pdf_find",
+        &json!({
+            "file":"text","query":"Page one begins at the harbor before sunrise.",
+            "pages":"1","ocr":false
+        }),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(found.data["total"], 1);
+    let location = &found.data["hits"][0]["location"];
+    let rects: Vec<engine_pdf::edit::Rect> =
+        serde_json::from_value(location["rects"].clone()).unwrap();
+    assert_eq!(rects.len(), 2);
+    let output = tools::call(
+        "pdf_edit",
+        &json!({
+            "file":"text","marks":[{"source":0,"page":location["page"],"kind":"highlight",
+                "rects":location["rects"],"color":"#FFE633"}]
+        }),
+        &ctx,
+    )
+    .unwrap();
+    let AttachmentContent::Bytes(bytes) = &output.attachments[0].content else {
+        panic!("期望返回 PDF 字节附件");
+    };
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    let annotations = document
+        .get_page_annotations(document.get_pages()[&1])
+        .unwrap();
+    let annotation = annotations
+        .iter()
+        .find(|a| a.get(b"Subtype").unwrap().as_name().unwrap() == b"Highlight")
+        .unwrap();
+    let read_numbers = |key: &[u8]| {
+        annotation
+            .get_deref(key, &document)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| f64::from(n.as_float().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let bounds = read_numbers(b"Rect");
+    let quads = read_numbers(b"QuadPoints");
+    let expected_bounds = [
+        rects.iter().map(|r| r.x).fold(f64::INFINITY, f64::min),
+        rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min),
+        rects
+            .iter()
+            .map(|r| r.x + r.width)
+            .fold(f64::NEG_INFINITY, f64::max),
+        rects
+            .iter()
+            .map(|r| r.y + r.height)
+            .fold(f64::NEG_INFINITY, f64::max),
+    ];
+    assert_eq!(bounds.len(), 4);
+    for (actual, expected) in bounds.iter().zip(expected_bounds) {
+        assert!((actual - expected).abs() <= 0.5, "{actual} != {expected}");
+    }
+    assert_eq!(quads.len(), rects.len() * 8);
+    for (quad, rect) in quads.as_chunks::<8>().0.iter().zip(rects) {
+        let expected = [
+            rect.x,
+            rect.y + rect.height,
+            rect.x + rect.width,
+            rect.y + rect.height,
+            rect.x,
+            rect.y,
+            rect.x + rect.width,
+            rect.y,
+        ];
+        for (actual, expected) in quad.iter().zip(expected) {
+            assert!((actual - expected).abs() <= 0.5, "{actual} != {expected}");
+        }
+    }
+}
+
+// 图片标注的 format、bytes 只给调用方：给模型的清单里没有，经工具入口照样收、照样写出。
+#[test]
+fn host_only_image_fields_still_reach_the_writer() {
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let spec = tools::manifest()
+        .iter()
+        .find(|spec| spec.name == "pdf_edit")
+        .unwrap();
+    let shown = spec.render(engine_core::tool::Detail::Full).params;
+    let mark = &shown["properties"]["marks"]["items"]["properties"];
+    for hidden in ["format", "bytes", "quads"] {
+        assert!(mark.get(hidden).is_none(), "{hidden} 不该给模型看");
+    }
+    assert!(mark.get("rects").is_some());
+
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let host = Host {
+        files: [("text".into(), Sample::Mixed.generate().unwrap())].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let ctx = host.ctx(&cancel, &prices);
+    let output = tools::call(
+        "pdf_edit",
+        &json!({"file":"text","marks":[{"source":0,"page":1,"kind":"image",
+            "rect":[300,100,120,40],"format":"png","bytes":PNG}]}),
+        &ctx,
+    )
+    .unwrap();
+    let AttachmentContent::Bytes(bytes) = &output.attachments[0].content else {
+        panic!("期望返回 PDF 字节附件");
+    };
+    let marked = Document::from_bytes(bytes).unwrap();
+    assert!(marked.annotations(1).unwrap().iter().any(|a| matches!(
+        &a.mark,
+        Some(engine_pdf::edit::MarkKind::Image { bytes, .. }) if bytes.starts_with(b"\x89PNG")
+    )));
+}

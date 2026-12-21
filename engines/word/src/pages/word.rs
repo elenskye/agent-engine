@@ -33,6 +33,16 @@ impl Export for Local {
     }
 }
 
+// 打开、等候停在对话框上（`Stuck`）都算这一次没等到，交给 `wait_twice` 再试；别的错误原样交回。
+#[cfg(any(target_os = "macos", test))]
+fn not_stuck(result: std::result::Result<(), engine_core::office::Error>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(engine_core::office::Error::Stuck(_)) => Ok(false),
+        Err(e) => Err(super::from_office(e)),
+    }
+}
+
 // 两次等候独立计时；只重试打开超时，别的错误原样交回。
 #[cfg(any(target_os = "macos", test))]
 fn wait_twice(mut attempt: impl FnMut(bool) -> Result<bool>) -> Result<()> {
@@ -74,6 +84,31 @@ mod tests {
             "Word 一分钟内没打开副本（可能停在对话框上）"
         );
         assert!(error.hint().contains("对话框"));
+    }
+
+    #[test]
+    fn stuck_while_opening_is_retried_other_errors_are_not() {
+        use engine_core::office::{App, Error as O};
+        let mut attempts = Vec::new();
+        wait_twice(|retry| {
+            attempts.push(retry);
+            let opened = if retry {
+                Ok(())
+            } else {
+                Err(O::Stuck(App::Word))
+            };
+            not_stuck(opened)
+        })
+        .unwrap();
+        assert_eq!(attempts, [false, true]);
+        let mut attempts = 0;
+        let error = wait_twice(|_| {
+            attempts += 1;
+            not_stuck(Err(O::Unsupported))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_ne!(error.kind(), "word_stuck");
     }
 }
 
@@ -161,12 +196,14 @@ end run"#;
         let path = slot.put(ext, copy).map_err(from_office)?;
         let name = Slot::name(&path);
         super::wait_twice(|retry| {
-            if retry {
+            let opened = if retry {
                 slot.reopen(&path)
             } else {
                 slot.open(&path)
+            };
+            if !super::not_stuck(opened)? {
+                return Ok(false);
             }
-            .map_err(from_office)?;
             match slot.script(WAIT, &[name.as_str()], Duration::from_secs(65)) {
                 Ok(said) => Ok(said == "ok"),
                 Err(engine_core::office::Error::Stuck(_)) => Ok(false),

@@ -411,3 +411,34 @@ fn model_exports_slim_brief_and_already_rendered_full_schema() {
     }
     assert_eq!(spec, original);
 }
+
+#[test]
+fn model_exports_hide_host_only_parameters() {
+    use engine_core::tool::Detail;
+    let mut spec = specs().remove(0);
+    spec.params["properties"]["payload"] =
+        json!({"type":"string","host_only":true,"default":"abc"});
+    spec.params["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("payload"));
+    check_all(&[spec.clone()], &["demo_echo"]).unwrap();
+    assert_eq!(
+        spec.prepare_args(&json!({"text":"x","payload":"host"}))
+            .unwrap()["payload"],
+        "host"
+    );
+    assert!(
+        spec.prepare_args(&json!({"text":"x","payload":42}))
+            .is_err()
+    );
+    for exported in [
+        spec.render(Detail::Brief).params,
+        spec.render(Detail::Full).params,
+        to_openai(&[spec.clone()])[0]["function"]["parameters"].clone(),
+        to_anthropic(&[spec.clone()])[0]["input_schema"].clone(),
+    ] {
+        assert!(exported["properties"].get("payload").is_none());
+        assert_eq!(exported["required"], json!(["text"]));
+    }
+}

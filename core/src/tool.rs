@@ -61,13 +61,14 @@ pub const MAX_DESCRIPTION: usize = 150;
 pub const MAX_PARAM_DESCRIPTION: usize = 60;
 
 impl ToolSpec {
-    /// 拼好的一版：没有 `details` 这一项（和 1.1 的清单同一个格式）。
+    /// 给模型的一版：拼好说明，隐藏调用方专用参数。
     pub fn render(&self, detail: Detail) -> ToolSpec {
         let mut spec = self.clone();
         if let (Detail::Full, Some(details)) = (detail, spec.details.take()) {
             spec.description = format!("{}\n\n{details}", spec.description);
         }
         spec.details = None;
+        schema::hide_host_only(&mut spec.params);
         schema::render(&mut spec.params, detail);
         spec
     }

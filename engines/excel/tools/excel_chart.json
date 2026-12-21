@@ -257,7 +257,7 @@
       "edits"
     ]
   },
-  "result": "文字给出每处做了什么、拒绝的操作和提醒；data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。",
+  "result": "文字给出每处做了什么、拒绝的操作和提醒；data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。逐条结果按 ops/edits 的 index 排，独立数组排在其后（数组照清单先后，组内照 index），同一 index 的几条保持原先后。",
   "errors": [
     {
       "kind": "not_spreadsheet",
@@ -322,7 +322,7 @@
       },
       "items": {
         "type": "array",
-        "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；先后照请求（参数的组照清单的先后，组里照 index），跟着改的紧跟在引起它的那条后面。",
+        "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；逐条结果按 ops/edits 的 index 排，独立数组排在其后（数组照清单先后，组内照 index），同一 index 的几条保持原先后。跟着改的紧跟在引起它的那条后面。",
         "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。 同图 edit/set_data 合并时 shared 是其他请求项的 [action,index] 列表；一起勾选。",
         "items": {
           "type": "object",
@@ -342,6 +342,14 @@
               "type": "integer",
               "minimum": 0,
               "description": "edits 原下标"
+            },
+            "shared": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "maxItems": 2
+              },
+              "description": "同图合并的其他请求项 [action,index]；和 op/index 一起勾选。"
             },
             "follow": {
               "type": "boolean",
@@ -446,6 +454,43 @@
       },
       "expect": {
         "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "sheet": "销售",
+        "check_only": true,
+        "edits": [
+          {
+            "action": "edit",
+            "id": 1,
+            "chart": { "title": "收支" }
+          },
+          {
+            "action": "set_data",
+            "id": 1,
+            "chart": { "data": "A1:C13" }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "只预览",
+        "data": {
+          "rejected": [],
+          "items": [
+            {
+              "op": "edit",
+              "index": 0,
+              "shared": [["set_data", 1]],
+              "kind": "chart",
+              "sheet": "销售",
+              "at": "1",
+              "status": "ok",
+              "text": "表「销售」第 1 张图（柱形图「月度收支」）：标题改成「收支」、数据改成 销售!A1:C13（按列分系列）"
+            }
+          ]
+        }
       }
     },
     {

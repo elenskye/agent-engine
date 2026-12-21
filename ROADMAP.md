@@ -1,6 +1,6 @@
 # ROADMAP
 
-现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）做完，**第 2 期（遗留和瘦身）快做完**，只剩 `pdf_edit` 再瘦三处和收尾；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）做完，**下一步第 3 期（图片引擎）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
 
 ## 1.7.0：图片引擎和音频引擎（在做）
 
@@ -9,7 +9,7 @@
 | 期 | 做什么 |
 | --- | --- |
 | 1 ✓ | 设计和清单：两个引擎的设计稿、十二件工具的清单草案、`core` 要动的公共接口、依赖和 feature 的切法；百炼、OpenAI 各真跑一次短样本 |
-| 2 | 1.6.0 的遗留和重工具瘦身（下面两段） |
+| 2 ✓ | 1.6.0 的遗留和重工具瘦身（下面两段） |
 | 3 | 图片：包骨架和基础处理（`image_info`、`image_prep`、`image_crop`、`image_render_svg`） |
 | 4 | 图片：元数据（AIGC 标识、C2PA、EXIF / XMP / ICC 的搬运） |
 | 5 | 图片：Vision 封装搬进 engine-image（PDF 改依赖它）、`image_ocr`、`image_find` |
@@ -23,16 +23,11 @@
 
 本机转写模型的三路实测（Whisper turbo、SenseVoice、苹果 SpeechAnalyzer）穿插在第 3–6 期，第 7 期前站主定主选。
 
-**第 2 期修的遗留**（站主 2026-12-21 定，不发 1.6.1）：
+**第 2 期做完了**（2026-12-21；站主定不发 1.6.1，随 1.7.0 发）：
 
-- **PPT 体检漏报写字区为零的形状**：调整值把写字区调成零宽或零高时（箭头 adj1=0、adj1=100000 加 adj2 最大、平行四边形 adj 最大）字全在形状外面，体检不报。`engines/ppt/src/check/mod.rs` 的 `overflow()` 在 `frame.width() <= 0.0 || frame.height() <= 0.0` 时直接返回；框里有字、写字区宽或高不到 1pt 时该报一条装不下。其余 55 个变体（圆角矩形、三角、左右箭头、平行四边形，调整值取两端和中间）引擎算的写字矩形和 PowerPoint 实测差在 0.1pt 内。
-- **六边形的修复框、六种可调形状的极端值**：手写 `a:avLst` 的六边形 PowerPoint 打开要修复，查清原因；六种可调形状在极端调整值下的写字区在 PowerPoint 里逐个核。
-- **`word_pages` 等不到 Word 时再试一次**：「Word 没能打开」在冷启动 5 轮、热启动 3 轮里没复现，推测是 Word 停在对话框上、或启动卡住时 `open -g` 被丢掉（PowerPoint 的修复框挂着时后面的 `open` 也都不理）。`engines/word/src/pages/word.rs` 的 `export()` 等不到副本时再开一次、再试一次；错误说成「Word 一分钟内没打开副本（可能停在对话框上）」并标可重试，不说成文件打不开。
-- **满载时冷启动的 Excel 不回应脚本**：再查一轮（高负载下反复冷启动），查得到原因就修，查不到照实留在「已知局限」。
-- **Pomelo 装新 `engine` 后第一遍检查里两条经引擎找 PDF 的测试没过**（之后都过）：查引擎这一侧。
-- **Word 两条留给站主定的**：`word_check` 改名 `word_count`；`word_compare` 的 `items` 加封顶、分页取。
+- **遗留**：PPT 体检对调整值压扁的写字区报「装不下」（框随字长高的也报，长高救不回来）；六边形的修复框是手写 `a:avLst` 缺 `vf`，引擎不写调整值，不用改；`word_pages` 打开或等候停在对话框上时重开再试，仍不行报 `word_stuck`；满载时 Excel 不回应的原因是 App Nap，引擎自己启动的 Office 都关掉；Pomelo 那两条 PDF 测试是 Vision 在整台机器上不能同时识别，改成跨进程排队；`word_check` 改名 `word_count`，`word_compare` 的 `items` 封顶 300 条、分页续取。
+- **瘦身**（只重排、不拆）：豁免名单只剩 `excel_format`（2596 → 1478）、`pdf_edit`（2798 → 1624）；`excel_edit` 811、`excel_table` 932、`excel_chart` 950（照 `ppt_chart` 重排）、`excel_image` 584、`word_ref` 818、`word_table` 879。Excel 五件改成 `ops`/`edits` + `action`，结果条目照请求的先后；`pdf_edit` 平铺，颜色写十六进制、高亮直接收 `pdf_find` 的框；`core` 加了只给调用方的参数（`host_only`）。引擎只认新写法，两家的旧名、旧卡片第 11 期转（`docs/plans/1.7.0.md` 第 11 期那段）。
 
-**第 2 期的重工具瘦身**（站主 2026-12-21 定）：七件超 1000 token 的按需工具（`pdf_edit`、`excel_format`、`excel_chart`、`excel_table`、`excel_edit`、`word_ref`、`word_table`）重排和精简参数，`excel_chart` 照 `ppt_chart` 那套重排（理由在 `engines/ppt/docs/decisions.md`）。只重排、优化，不追求清空豁免名单；拆开后几件加起来比原来还重的不拆。改了名和参数的工具这一期拿两家指本机编一遍、跑一遍检查（不提交），两家真改并进第 11 期。
 
 ## 以后（没排版本，先后到时问站主）
 

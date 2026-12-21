@@ -32,7 +32,7 @@ engine_core
 | `title` | 给人看的中文短名 |
 | `summary` | 可选，目录说明，非空单行，最多 30 字 |
 | `description` / `details` | 短说明和其余细节（§1.1） |
-| `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`additionalProperties`、`description`、`details` |
+| `params` | JSON Schema 子集，最外层 `object`。类型：`object`、`string`、`integer`、`number`、`boolean`、`array`、`null`；关键字：`properties`、`items`、`enum`、`required`、`default`、`minimum`、`maximum`、`maxItems`、`additionalProperties`、`description`、`details`、`host_only`（见 `docs/tool-spec.md` §8） |
 | `result` / `result_schema` | 交回什么（一两句）；`Output.data` 的 Schema（必填，同一个子集） |
 | `errors` | 本工具特有的错误种类：`kind`、`message`（一句中文）、`hint`（给模型的下一步）、`retry`。通用种类（§2）不用列，也不能重名 |
 | `cost` | `free`；`local`（可写 `typical_ms`）；`metered`（`service`、`unit`、`usd_per_unit`） |
@@ -101,7 +101,7 @@ toolkit.run(p, &ctx)?;                                  // 同意（p.approve()�
 - 去掉值 ≥ 16384 的 maximum、maxItems。
 - 深度优先、属性名字典序遍历，每对属性名及相同 description 只留首次出现的说明。
 
-清单、参数校验、示例仍用原 Schema。
+清单、参数校验、示例仍用原 Schema。调用方专用属性的导出规则见 `docs/tool-spec.md` §8。
 
 ## 4. 命令行
 

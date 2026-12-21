@@ -1,8 +1,9 @@
 //! 平铺的工具改动单转换为原 Rust 请求，同时保留原下标。
 use super::with_sheet;
+use crate::edit::{EditResult, Status};
 use engine_core::call::{Output, ToolError};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 struct Action {
     name: &'static str,
@@ -236,6 +237,57 @@ impl Origins {
 
     pub(super) fn share(&mut self, group: &str, slot: usize, action: &'static str, index: usize) {
         self.0.get_mut(group).unwrap()[slot].push((action, index));
+    }
+
+    /// 按原请求重排条目和逐条文字；独立数组排在统一列表之后。
+    pub(super) fn order(&self, mut result: EditResult) -> EditResult {
+        let key = |op: &str, index: usize| {
+            let rank = match op {
+                "conditional" => 1,
+                "validation" => 2,
+                "add_pivots" => 3,
+                _ => 0,
+            };
+            let original = self
+                .0
+                .get(op)
+                .and_then(|v| v.get(index))
+                .map_or(index, |v| v[0].1);
+            (rank, original)
+        };
+        for (lines, preview) in [
+            (&mut result.preview, true),
+            (&mut result.rejected, false),
+            (&mut result.warnings, false),
+        ] {
+            let mut ranks: HashMap<&str, VecDeque<(usize, usize)>> = HashMap::new();
+            for item in &result.items {
+                let rank = key(&item.op, item.index);
+                if preview {
+                    if item.status != Status::Rejected {
+                        ranks.entry(&item.text).or_default().push_back(rank);
+                    }
+                } else {
+                    for note in &item.notes {
+                        ranks.entry(note).or_default().push_back(rank);
+                    }
+                }
+            }
+            // 总结行跟着前一条预览；整批的拒绝和提醒排在逐条文字后面。
+            let mut previous = (usize::MAX, 0);
+            let mut keyed: Vec<_> = std::mem::take(lines)
+                .into_iter()
+                .map(|line| {
+                    let rank = ranks.get_mut(line.as_str()).and_then(VecDeque::pop_front);
+                    previous = rank.unwrap_or(if preview { previous } else { (usize::MAX, 0) });
+                    (previous, line)
+                })
+                .collect();
+            keyed.sort_by_key(|(rank, _)| *rank);
+            *lines = keyed.into_iter().map(|(_, line)| line).collect();
+        }
+        result.items.sort_by_key(|item| key(&item.op, item.index));
+        result
     }
 
     pub(super) fn remap(&self, mut output: Output) -> Output {

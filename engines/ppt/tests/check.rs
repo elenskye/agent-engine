@@ -236,13 +236,27 @@ fn collapsed_shape_text_rectangle() {
                     .any(|(_, kind)| *kind == FindingKind::Overflow)
             );
         }
+        // 框随字长高也救不回来：写字区按形状尺寸的比例算，调整值压成零的那一维长多大都还是零。
         let mut grow = body("字", 20);
         grow.autofit = at(AutoFit::Grow);
         e.text = Some(grow);
         assert!(
-            !kinds(vec![e])
+            kinds(vec![e])
                 .iter()
                 .any(|(_, kind)| *kind == FindingKind::Overflow)
+        );
+        // 框本身只有半磅高、会随字长高的文本框，PowerPoint 打开会撑开，不报。
+        let mut tiny = text(3, "字", 20, [50, 50, 100, 1]);
+        tiny.frame.as_mut().unwrap().value.height = 6350;
+        let mut grow = body("字", 20);
+        grow.autofit = at(AutoFit::Grow);
+        tiny.text = Some(grow);
+        clean(vec![tiny.clone()]);
+        tiny.text.as_mut().unwrap().autofit = at(AutoFit::None);
+        assert!(
+            one(vec![tiny], FindingKind::Overflow)
+                .detail
+                .contains("框不到 1 磅")
         );
     }
 }

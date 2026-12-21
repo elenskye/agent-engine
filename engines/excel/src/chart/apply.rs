@@ -357,7 +357,7 @@ fn lab_of(l: &Labels, kind: &str, stacked: bool) -> Plain<Lab> {
         let s = s.trim().to_string();
         if !matches!(s.as_str(), "value" | "category" | "series_name" | "percent") {
             return Err(format!(
-                "data_labels 的 show 只能是 value、category、series_name、percent（写的是「{s}」）"
+                "labels 的 show 只能是 value、category、series_name、percent（写的是「{s}」）"
             ));
         }
         if s == "percent" && kind != "pie" {
@@ -436,8 +436,8 @@ fn shape(
         let which = format!("series 第 {} 项", n + 1);
         let name = s.name.as_deref().map(str::trim).filter(|x| !x.is_empty());
         let k = match (s.index, name) {
-            (Some(_), Some(_)) => return Err(format!("{which}：index 和 name 只写一个")),
-            (None, None) => return Err(format!("{which}：要写 index 或 name")),
+            (Some(_), Some(_)) => return Err(format!("{which}：name 只写系列名或 #N")),
+            (None, None) => return Err(format!("{which}：name 要写系列名或 #N")),
             (Some(i), None) => {
                 if i == 0 || i as usize > count {
                     return Err(format!("{which}：没有第 {i} 个系列（一共 {count} 个）"));
@@ -463,7 +463,7 @@ fn shape(
                     }
                     many => {
                         return Err(format!(
-                            "{which}：有 {} 个系列叫「{want}」，请写 index",
+                            "{which}：有 {} 个系列叫「{want}」，请写 name: \"#N\"",
                             many.len()
                         ));
                     }
@@ -647,7 +647,7 @@ fn shape(
                 continue;
             };
             if w == Which::Secondary && !targets.iter().any(|t| t.1) {
-                return Err("没有走次坐标轴的系列，不能设 axes.secondary".into());
+                return Err("没有走次坐标轴的系列，不能设 axis 为 secondary 的 axes 项".into());
             }
             let name = match (w, scatter) {
                 (Which::Category, true) => "x 轴",
@@ -890,7 +890,7 @@ fn plan_edit(
         !e.series.is_empty() || e.legend.is_some() || e.axes.is_some() || e.data_labels.is_some();
     if e.title.is_none() && e.data.is_none() && e.kind.is_none() && !styling {
         return fail(
-            "没有给要改的（title、data、type、series、legend、axes、data_labels 至少一样）".into(),
+            "没有给要改的（title、data、type、series、legend、axes、labels 至少一样）".into(),
         );
     }
     if (e.data.is_some() || e.kind.is_some() || styling) && !doc.editable {

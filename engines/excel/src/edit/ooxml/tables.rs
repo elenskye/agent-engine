@@ -160,7 +160,7 @@ impl Table {
                 let mut cols = objects::column_xmls(&self.xml).ok_or_else(bad)?;
                 if inside.len() >= cols.len() {
                     return Err(format!(
-                        "这一批删光了表「{sheet}」的表格对象「{}」（{}）的列：要整个去掉用 excel_table 的 delete_tables",
+                        "这一批删光了表「{sheet}」的表格对象「{}」（{}）的列：要整个去掉用 excel_table 的 delete_table",
                         self.now.name, self.now.area
                     ));
                 }
@@ -273,7 +273,7 @@ impl Table {
             }
             Shift::DeleteCols(gone) if (c1..=c2).all(|c| gone.binary_search(&c).is_ok()) => {
                 return Err(format!(
-                    "这一批删光了表格对象「{name}」（{range}）的列：要整个去掉用 excel_table 的 delete_tables"
+                    "这一批删光了表格对象「{name}」（{range}）的列：要整个去掉用 excel_table 的 delete_table"
                 ));
             }
             _ => {}
@@ -337,7 +337,7 @@ impl Workbook {
                     }
                 } else if !matches!(written, Some(Typed::Text(x)) if *x == name) {
                     return Err(format!(
-                        "{} 是表格对象「{}」的列名「{name}」，表头格子的字要和列名一模一样，改了 Excel 打开要修复：改列名请用 changes 单独改这一格",
+                        "{} 是表格对象「{}」的列名「{name}」，表头格子的字要和列名一模一样，改了 Excel 打开要修复：改列名请用 set_cell 单独改这一格",
                         cell_name(col, row),
                         t.now.name
                     ));

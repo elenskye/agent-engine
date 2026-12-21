@@ -491,3 +491,69 @@ fn chart_matching_keeps_hidden_series_and_replace_keeps_group() {
     assert!(chart.chartsheet);
     assert_eq!(chart.kind, "line");
 }
+
+#[test]
+fn chart_rejects_duplicate_axes() {
+    let err = call(
+        "excel_chart",
+        json!({"file":"不必打开.xlsx", "edits":[
+            {"action":"edit", "id":1, "chart":{"axes":[
+                {"axis":"value", "title":"甲"}, {"axis":"value", "title":"乙"}
+            ]}}
+        ]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    assert!(err.message.contains("重复轴 value"), "{err:?}");
+}
+
+#[test]
+fn chart_rejects_duplicate_whole_chart_labels() {
+    let err = call(
+        "excel_chart",
+        json!({"file":"不必打开.xlsx", "edits":[
+            {"action":"edit", "id":1, "chart":{"labels":[
+                {"show":["value"]}, {"show":["category"]}
+            ]}}
+        ]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    assert!(err.message.contains("重复整图标签"), "{err:?}");
+}
+
+#[test]
+fn chart_add_requires_type() {
+    let err = call(
+        "excel_chart",
+        json!({"file":"不必打开.xlsx", "edits":[
+            {"action":"add", "chart":{"data":"A1:B13"}}
+        ]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    assert!(err.message.contains("缺少 type"), "{err:?}");
+}
+
+#[test]
+fn chart_cannot_delete_and_edit_the_same_chart() {
+    let book = file("chart-delete-edit.xlsx", &samples::charts_xlsx());
+    let out = call(
+        "excel_chart",
+        json!({"file":book, "sheet":"销售", "edits":[
+            {"action":"delete", "id":1},
+            {"action":"edit", "id":1, "chart":{"title":"新标题"}}
+        ]}),
+    )
+    .unwrap();
+    assert!(
+        out.data["rejected"][0]
+            .as_str()
+            .unwrap()
+            .contains("既删又改"),
+        "{}",
+        out.text
+    );
+    assert!(out.attachments.is_empty());
+    assert!(out.data.get("name").is_none());
+}

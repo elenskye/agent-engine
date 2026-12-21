@@ -141,7 +141,7 @@ where
 fn mark(item: &Value) -> Result<edit::Mark, String> {
     let kind = item["kind"].as_str().unwrap_or_default();
     let fields = match kind {
-        "highlight" | "underline" | "strikeout" => &["quads", "color"][..],
+        "highlight" | "underline" | "strikeout" => &["rects", "quads", "color"][..],
         "note" => &["color"],
         "textBox" => &["text", "font_size", "color", "line_width", "line_color"],
         "ink" => &["strokes", "line_width", "line_color"],
@@ -157,16 +157,71 @@ fn mark(item: &Value) -> Result<edit::Mark, String> {
             return Err(format!("{kind} 不收 {key}。"));
         }
     }
-    let [x, y, width, height] = numbers(&item["rect"], "rect")?;
+    let mut mark = item.clone();
+    if matches!(kind, "highlight" | "underline" | "strikeout")
+        && item.get("rects").is_none()
+        && item.get("quads").is_none()
+    {
+        return Err("缺少 rects。".into());
+    }
+    if let Some(rects) = mark.as_object_mut().unwrap().remove("rects") {
+        if item.get("quads").is_some() {
+            return Err("rects、quads 只能填一个。".into());
+        }
+        let rects: Vec<edit::Rect> =
+            serde_json::from_value(rects).map_err(|_| "rects 必须是坐标框数组。")?;
+        let Some(first) = rects.first() else {
+            return Err("rects 至少要有一个框。".into());
+        };
+        let (mut left, mut bottom, mut right, mut top) = (
+            first.x,
+            first.y,
+            first.x + first.width,
+            first.y + first.height,
+        );
+        let mut quads = Vec::with_capacity(rects.len());
+        for rect in rects {
+            let edit::Rect {
+                x,
+                y,
+                width,
+                height,
+            } = rect;
+            if width < 0.0 || height < 0.0 {
+                return Err("rects 宽高必须非负。".into());
+            }
+            left = left.min(x);
+            bottom = bottom.min(y);
+            right = right.max(x + width);
+            top = top.max(y + height);
+            quads.push(json!({
+                "topLeft":{"x":x,"y":y+height}, "topRight":{"x":x+width,"y":y+height},
+                "bottomLeft":{"x":x,"y":y}, "bottomRight":{"x":x+width,"y":y}
+            }));
+        }
+        mark["quads"] = json!(quads);
+        if item.get("rect").is_none() {
+            mark["rect"] = json!([left, bottom, right - left, top - bottom]);
+        }
+    }
+    let [x, y, width, height] = numbers(&mark["rect"], "rect")?;
     if width < 0.0 || height < 0.0 {
         return Err("rect 宽高必须非负。".into());
     }
-    let mut mark = item.clone();
     mark["rect"] = json!({"x":x, "y":y, "width":width, "height":height});
     for key in ["color", "fill", "line_color"] {
         if let Some(value) = item.get(key) {
-            let [red, green, blue, alpha] = numbers(value, key)?;
-            mark[key] = json!({"red":red, "green":green, "blue":blue, "alpha":alpha});
+            let hex = value
+                .as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .filter(|s| matches!(s.len(), 6 | 8) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| format!("{key} 必须是 #RRGGBB 或 #RRGGBBAA。"))?;
+            let component =
+                |start| f64::from(u8::from_str_radix(&hex[start..start + 2], 16).unwrap()) / 255.0;
+            mark[key] = json!({
+                "red": component(0), "green": component(2), "blue": component(4),
+                "alpha": if hex.len() == 8 { component(6) } else { 1.0 }
+            });
         }
     }
     if let Some(quads) = item["quads"].as_array() {
@@ -232,14 +287,16 @@ fn mark(item: &Value) -> Result<edit::Mark, String> {
 
 fn mark_needs(kind: &str) -> &'static str {
     match kind {
-        "highlight" | "underline" | "strikeout" => "要 rect、quads（每行一个四边形）和 color。",
+        "highlight" | "underline" | "strikeout" => {
+            "要 rects（原样填 pdf_find 的 location.rects）和 color；rect 可省略。"
+        }
         "note" => "note 要 rect、color，正文写 contents。",
         "textBox" => "textBox 要 rect、text、font_size、color，可选成对 line_width、line_color。",
         "ink" => "ink 要 rect、strokes、line_width、line_color。",
         "shape" => {
             "shape 要 rect、shape、line_width、line_color，可选 fill；直线、箭头另给 start、end。"
         }
-        "image" => "image 要 rect、format（png 或 jpeg）和 bytes。",
+        "image" => "image 要 rect，图片由调用方提供。",
         "link" => "link 要 rect 和 target（page 或 url）。",
         "remove" => "remove 要 source、page、index（原页从 0 起）。",
         _ => "请查看 engine describe pdf_edit。",
@@ -461,8 +518,8 @@ mod tests {
     #[test]
     fn wrong_mark_says_what_its_kind_needs() {
         let error = plan(&json!({"marks": [
-            {"source": 0, "page": 1, "rect": [1,1,5,5], "kind": "note", "color": [1,0,0,1]},
-            {"source": 0, "page": 1, "rect": [1,1,5,5], "kind": "highlight", "color": [1,0,0,1]}
+            {"source": 0, "page": 1, "rect": [1,1,5,5], "kind": "note", "color": "#FF0000"},
+            {"source": 0, "page": 1, "rect": [1,1,5,5], "kind": "highlight", "color": "#FF0000"}
         ]}))
         .unwrap_err();
         assert_eq!(error.kind, "bad_args");
@@ -471,8 +528,8 @@ mod tests {
             "{}",
             error.message
         );
-        assert!(error.message.contains("quads"), "{}", error.message);
-        assert!(error.hint.contains("quads") && error.hint.contains("color"));
+        assert!(error.message.contains("rects"), "{}", error.message);
+        assert!(error.hint.contains("rects") && error.hint.contains("color"));
     }
 
     #[test]
@@ -501,13 +558,13 @@ mod tests {
         use crate::edit::{MarkKind, Point, Shape};
         let converted = plan(&json!({"marks":[
             {"source":0,"page":1,"kind":"remove","index":0},
-            {"source":0,"page":1,"kind":"textBox","rect":[0,0,20,10],"text":"x","font_size":12,"color":[0,0,0,1],"line_width":0.5,"line_color":[1,0,0,0.25]},
-            {"source":0,"page":1,"kind":"shape","rect":[0,0,20,10],"shape":"arrow","start":[0,0],"end":[20,10],"line_width":1,"line_color":[0,0,0,1]},
-            {"source":0,"page":1,"kind":"ink","rect":[0,0,20,10],"strokes":[[[0,0],[20,10]]],"line_width":1,"line_color":[0,0,0,1]}
+            {"source":0,"page":1,"kind":"textBox","rect":[0,0,20,10],"text":"x","font_size":12,"color":"#000000","line_width":0.5,"line_color":"#FF000040"},
+            {"source":0,"page":1,"kind":"shape","rect":[0,0,20,10],"shape":"arrow","start":[0,0],"end":[20,10],"line_width":1,"line_color":"#000000"},
+            {"source":0,"page":1,"kind":"ink","rect":[0,0,20,10],"strokes":[[[0,0],[20,10]]],"line_width":1,"line_color":"#000000"}
         ]})).unwrap();
         assert_eq!(converted.remove[0].index, 0);
         assert!(
-            matches!(&converted.add[0].kind, MarkKind::TextBox{font_size, border:Some(border), ..} if *font_size == 12.0 && border.width == 0.5 && border.color.alpha == 0.25)
+            matches!(&converted.add[0].kind, MarkKind::TextBox{font_size, border:Some(border), ..} if *font_size == 12.0 && border.width == 0.5 && border.color.alpha == 64.0 / 255.0)
         );
         assert!(
             matches!(&converted.add[1].kind, MarkKind::Shape{shape:Shape::Arrow{start,end}, ..} if *start == Point{x:0.0,y:0.0} && *end == Point{x:20.0,y:10.0})
@@ -518,14 +575,84 @@ mod tests {
     }
 
     #[test]
+    fn hex_colors_and_rects_convert_to_original_types() {
+        use crate::edit::{Color, MarkKind, Point, Rect};
+        let converted = plan(&json!({"marks":[
+            {"source":0,"page":1,"kind":"highlight","rects":[
+                {"x":10,"y":20,"width":30,"height":5},
+                {"x":5,"y":8,"width":15,"height":7}
+            ],"color":"#aBcDeF"},
+            {"source":0,"page":1,"kind":"note","rect":[1,2,3,4],"color":"#FF000080"},
+            {"source":0,"page":1,"kind":"underline","rect":[0,0,20,20],
+                "quads":[[0,20,20,19,0,10,20,9]],"color":"#000000"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            converted.add[0].rect,
+            Rect {
+                x: 5.0,
+                y: 8.0,
+                width: 35.0,
+                height: 17.0
+            }
+        );
+        let MarkKind::Highlight { quads, color } = &converted.add[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            *color,
+            Color {
+                red: 171.0 / 255.0,
+                green: 205.0 / 255.0,
+                blue: 239.0 / 255.0,
+                alpha: 1.0
+            }
+        );
+        assert_eq!(quads.len(), 2);
+        assert_eq!(quads[0].top_left, Point { x: 10.0, y: 25.0 });
+        assert_eq!(quads[0].top_right, Point { x: 40.0, y: 25.0 });
+        assert_eq!(quads[0].bottom_left, Point { x: 10.0, y: 20.0 });
+        assert_eq!(quads[0].bottom_right, Point { x: 40.0, y: 20.0 });
+        assert_eq!(quads[1].bottom_left, Point { x: 5.0, y: 8.0 });
+        assert!(
+            matches!(&converted.add[1].kind, MarkKind::Note{color} if color.alpha == 128.0/255.0)
+        );
+        assert!(
+            matches!(&converted.add[2].kind, MarkKind::Underline{quads,..} if quads[0].top_right == Point{x:20.0,y:19.0})
+        );
+        for color in [
+            json!("ABCDEF"),
+            json!("#123"),
+            json!("#1234567"),
+            json!("#GG0000"),
+            json!("#１２３"),
+            json!([1, 0, 0, 1]),
+        ] {
+            let error = plan(&json!({"marks":[{"source":0,"page":1,"kind":"note","rect":[1,2,3,4],"color":color}]})).unwrap_err();
+            assert!(error.message.contains("#RRGGBB"), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn rects_and_quads_are_mutually_exclusive() {
+        let error = plan(&json!({"marks":[{"source":0,"page":1,"kind":"strikeout",
+            "rect":[0,0,20,20],"rects":[{"x":0,"y":0,"width":20,"height":20}],
+            "quads":[[0,20,20,20,0,0,20,0]],"color":"#000000"
+        }]}))
+        .unwrap_err();
+        assert!(error.message.contains("rects、quads 只能填一个"));
+        assert!(plan(&json!({"marks":[{"source":0,"page":1,"kind":"highlight","rects":[],"color":"#000000"}]})).is_err());
+    }
+
+    #[test]
     fn mark_arrays_and_pairs_are_checked() {
         for item in [
-            json!({"kind":"note","rect":[1,2,3],"color":[1,0,0,1]}),
-            json!({"kind":"note","rect":[1,2,-3,4],"color":[1,0,0,1]}),
+            json!({"kind":"note","rect":[1,2,3],"color":"#FF0000"}),
+            json!({"kind":"note","rect":[1,2,-3,4],"color":"#FF0000"}),
             json!({"kind":"note","rect":[1,2,3,4],"color":[1,0,0]}),
             json!({"kind":"shape","rect":[1,2,3,4],"shape":"rectangle","line_width":1}),
             json!({"kind":"link","rect":[1,2,3,4],"target":{"kind":"none"}}),
-            json!({"kind":"highlight","rect":[1,2,3,4],"color":[1,0,0,1],"quads":[[1,2,3,4]]}),
+            json!({"kind":"highlight","rect":[1,2,3,4],"color":"#FF0000","quads":[[1,2,3,4]]}),
         ] {
             let mut item = item;
             item["source"] = json!(0);

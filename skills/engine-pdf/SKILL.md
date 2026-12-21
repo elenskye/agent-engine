@@ -28,7 +28,7 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 
 - 页码一律是**原文件的物理页码，从 1 起**（第一张纸是 1），不是书上印的页码；印的页码（页标签）在 `pdf_read`、`pdf_find` 的结果里另写。给用户引用时两个都可以说清楚。
 - 框用原 PDF 坐标，左下角是原点，单位 pt，含 CropBox 偏移。
-- `pdf_edit` 新标注的 rect 用 [x,y,宽,高]；高亮的 quads 每项按左上、右上、左下、右下八个数写；删除标注用 kind=remove 和原页从 0 起的 index。填写复选框用 checked（false 取消勾选），目录按先序列表写 depth（0 起）和目标。
+- `pdf_edit` 新标注的 rect 用 [x,y,宽,高]；高亮、下划线、删除线直接填 pdf_find 的 location.rects，rect 可省；颜色写 #RRGGBB 或 #RRGGBBAA，AA 省略为不透明；图片由调用方提供；删除标注用 kind=remove 和原页从 0 起的 index。填写复选框用 checked（false 取消勾选），目录按先序列表写 depth（0 起）和目标。
 
 ## 小窍门
 

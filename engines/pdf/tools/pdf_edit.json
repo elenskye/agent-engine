@@ -34,20 +34,21 @@
             "author": {"type": "string"},
             "contents": {"type": "string", "description": "批注正文"},
             "text": {"type": "string", "description": "textBox 的字，不换行"},
-            "format": {"type": "string", "enum": ["png", "jpeg"]},
-            "bytes": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "details": "image 的图片字节，通常由 App 交进来。"},
-            "rect": {"type": "array", "items": {"type": "number"}, "maxItems": 4, "description": "新增必填 [x,y,宽,高]（宽高非负）"},
+            "format": {"type": "string", "enum": ["png", "jpeg"], "host_only": true},
+            "bytes": {"type": "array", "host_only": true, "items": {"type": "integer", "minimum": 0, "maximum": 255}, "details": "image 的图片字节，通常由 App 交进来。"},
+            "rect": {"type": "array", "items": {"type": "number"}, "maxItems": 4, "description": "新增 [x,y,宽,高]，给 rects 可省略"},
             "index": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "remove：原页标注 index，从 0 起"},
-            "quads": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "maxItems": 8, "description": "[左上x,y,右上x,y,左下x,y,右下x,y]，非沿周长绕一圈"}, "maxItems": 200},
-            "color": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "maxItems": 4, "description": "[r,g,b,a]，各 0–1"},
+            "rects": {"type": "array", "items": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number", "minimum": 0}, "height": {"type": "number", "minimum": 0}}, "required": ["x", "y", "width", "height"]}, "maxItems": 200, "description": "highlight、underline、strikeout 原样填 pdf_find 的 location.rects"},
+            "quads": {"type": "array", "host_only": true, "items": {"type": "array", "items": {"type": "number"}, "maxItems": 8, "description": "[左上x,y,右上x,y,左下x,y,右下x,y]，非沿周长绕一圈"}, "maxItems": 200},
+            "color": {"type": "string", "description": "#RRGGBB 或 #RRGGBBAA"},
             "font_size": {"type": "number", "minimum": 1, "maximum": 200, "details": "textBox 的字号（pt）。"},
             "line_width": {"type": "number", "minimum": 0, "description": "线宽 pt"},
-            "line_color": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "maxItems": 4, "description": "[r,g,b,a]，各 0–1"},
+            "line_color": {"type": "string", "description": "同 color"},
             "strokes": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "maxItems": 2, "description": "[x, y]"}, "maxItems": 2000}, "maxItems": 100, "description": "ink 的每笔坐标"},
             "shape": {"type": "string", "enum": ["rectangle", "ellipse", "line", "arrow"]},
             "start": {"type": "array", "items": {"type": "number"}, "maxItems": 2, "description": "[x, y]"},
             "end": {"type": "array", "items": {"type": "number"}, "maxItems": 2, "description": "[x, y]"},
-            "fill": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "maxItems": 4, "description": "[r,g,b,a]，各 0–1"},
+            "fill": {"type": "string", "description": "同 color"},
             "target": {
               "type": "object",
               "properties": {
@@ -64,8 +65,8 @@
           "required": ["source", "page", "kind"]
         },
         "maxItems": 200,
-        "description": "增删标注；原 PDF 坐标，左下原点，pt，含 CropBox 偏移",
-        "details": "新增、删除各最多100项；每份输出副本都应用，先删后增。remove 只写 source、page、index、kind。新增必填 rect。highlight、underline、strikeout 要 quads 和 color；note 要 color，正文写 contents；textBox 要 text、font_size、color，可选成对 line_width、line_color；ink 要 strokes、line_width、line_color；shape 要 shape、line_width、line_color，可选 fill；line、arrow 另给 start、end；image 要 format 和 bytes；link 要 target（page 或 url）。数组长度严格按说明，rect 宽高非负。线宽线色成对提供。pdf_find 的 rects 中一个 {x:54,y:724,width:66,height:16} 对应 rect [54,724,66,16] 和 quads [[54,740,120,740,54,724,120,724]]。"
+        "description": "增删标注；原 PDF 坐标，左下原点，pt，含 CropBox 偏移；颜色 #RRGGBB 或 #RRGGBBAA",
+        "details": "新增、删除各最多100项；每份输出副本都应用，先删后增。remove 只写 source、page、index、kind。新增填 rect。highlight、underline、strikeout 要非空 rects 和 color，rect 省略时取并集；note 要 color，正文写 contents；textBox 要 text、font_size、color，可选成对 line_width、line_color；ink 要 strokes、line_width、line_color；shape 要 shape、line_width、line_color，可选 fill；line、arrow 另给 start、end；image 由调用方提供图片；link 要 target（page 或 url）。数组长度严格按说明，rect 宽高非负。线宽线色成对提供。颜色 AA 省略时不透明。"
       },
       "fields": {
         "type": "array",
@@ -180,7 +181,7 @@
     {"args": {"file": "samples/out/mixed.pdf", "pages": [{"source": 0, "page": 4}, {"source": 0, "page": 1}]}, "expect": {"data": {"page_count": 2}}},
     {"args": {"file": "samples/out/mixed.pdf"}, "expect": {"error": "bad_args"}},
     {
-      "args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "rect": [54, 724, 66, 16], "kind": "highlight", "quads": [[54, 740, 120, 740, 54, 724, 120, 724]], "color": [1, 0.9, 0.2, 1]}]},
+      "args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "highlight", "rects": [{"x": 54, "y": 724, "width": 66, "height": 16}], "color": "#FFE633"}]},
       "expect": {"data": {"page_count": 10}}
     },
     {"args": {"file": "samples/out/mixed.pdf", "redact": [{"page": 1, "rects": [{"x": 100, "y": 700, "width": 50, "height": 20}]}]}, "expect": {"error": "bad_args"}},
@@ -197,13 +198,13 @@
       "expect": {"data": {"page_count": 10}}
     },
     {
-      "args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "shape", "rect": [50, 50, 100, 30], "shape": "rectangle", "line_width": 1, "line_color": [0, 0, 0, 1], "fill": [1, 0, 0, 0.5]}]},
+      "args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "shape", "rect": [50, 50, 100, 30], "shape": "rectangle", "line_width": 1, "line_color": "#000000", "fill": "#FF000080"}]},
       "expect": {"data": {"page_count": 10}}
     },
     {"args": {"file": "samples/out/form.pdf", "fields": [{"name": "agree", "text": "1", "checked": true}]}, "expect": {"error": "bad_args"}},
     {"args": {"file": "samples/out/mixed.pdf", "plan": {}}, "expect": {"error": "bad_args"}},
     {"args": {"file": "samples/out/mixed.pdf", "outline": [{"depth": 1, "title": "错误层级", "target": {"kind": "none"}}]}, "expect": {"error": "bad_args"}},
-    {"args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "note", "rect": [1, 2, 3], "color": [1, 0, 0, 1]}]}, "expect": {"error": "bad_args"}}
+    {"args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "note", "rect": [1, 2, 3], "color": "#FF0000"}]}, "expect": {"error": "bad_args"}}
   ],
   "note": "对象改动需要 PDFium。加密主文件写出时要求权限密码及明确的密码操作。",
   "details": "各组可省略。marks 先删后增，编号照 pdf_annotations；objects 需要 PDFium。fields 只写字段值，不运行脚本。password_action=set 时才可给 permissions，缺项允许；新密码由宿主交。pages 省略保留主文件全页；outline 省略保留目录，空数组删除；info 仅改写给出的项。"

@@ -285,20 +285,26 @@ fn overflow(item: &Item<'_>, paper: &Paper<'_>) -> Option<String> {
     let body = item.element.text.as_ref()?;
     let (frame, _) = item.text_frame();
     let frame = &frame;
-    if body.autofit.value == AutoFit::Grow
-        || item.frame.width() <= 0.0
-        || item.frame.height() <= 0.0
-    {
+    if item.frame.width() <= 0.0 || item.frame.height() <= 0.0 {
         return None;
     }
+    // 写字区按形状尺寸的比例算：调整值压成零的那一维，框随字长高也还是零，所以排在 Grow 之前。
     if frame.width() < 1.0 || frame.height() < 1.0 {
+        let tiny_box = item.frame.width() < 1.0 || item.frame.height() < 1.0;
+        // 框本身太小而会随字长高的，PowerPoint 打开会自己撑开，不报。
+        if tiny_box && body.autofit.value == AutoFit::Grow {
+            return None;
+        }
         return (!body.plain().trim().is_empty()).then(|| {
-            if item.frame.width() < 1.0 || item.frame.height() < 1.0 {
+            if tiny_box {
                 "字装不下：框不到 1 磅宽或高，请把框拉大。".into()
             } else {
                 "字装不下：形状的调整值把写字区压得不到 1 磅宽或高，请改调整值或换形状。".into()
             }
         });
+    }
+    if body.autofit.value == AutoFit::Grow {
+        return None;
     }
     let flow = item.flow.as_ref()?;
     if !body.wrap.value && flow.width > frame.width() * TOLERANCE {

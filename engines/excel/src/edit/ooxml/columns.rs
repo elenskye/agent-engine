@@ -257,7 +257,7 @@ pub(super) fn table_columns(
             rejected.push((
                 None,
                 format!(
-                    "这一批删光了表格对象「{}」（{}）的列：要整个去掉用 excel_table 的 delete_tables",
+                    "这一批删光了表格对象「{}」（{}）的列：要整个去掉用 excel_table 的 delete_table",
                     t.now.name, t.now.area
                 ),
             ));

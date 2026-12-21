@@ -566,7 +566,7 @@ impl Workbook {
             .find(|at| inside(at))
         {
             return Err(format!(
-                "{} 有备注，排序后备注不跟着格子走：先用 notes 删掉，或请用户在 Excel 里排",
+                "{} 有备注，排序后备注不跟着格子走：先用 set_note 删掉，或请用户在 Excel 里排",
                 cell_name(c, r)
             ));
         }
@@ -575,7 +575,7 @@ impl Workbook {
             .find(|l| l.area.is_some_and(|a| crosses(a, data)))
         {
             return Err(format!(
-                "{} 有超链接，排序后超链接不跟着格子走：先用 links 删掉，或请用户在 Excel 里排",
+                "{} 有超链接，排序后超链接不跟着格子走：先用 set_link 删掉，或请用户在 Excel 里排",
                 link.at
             ));
         }

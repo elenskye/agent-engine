@@ -3,6 +3,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
+    check_at(schema, path, false)
+}
+
+fn check_at(schema: &Value, path: &str, property: bool) -> Result<(), String> {
     let kind = schema["type"]
         .as_str()
         .ok_or_else(|| format!("{path} 缺少有效的 type"))?;
@@ -14,11 +18,15 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
         _ => return Err(format!("{path} 的 type 不受支持")),
     };
     for key in schema.as_object().unwrap().keys() {
-        if !["type", "description", "details", "default", "enum"].contains(&key.as_str())
-            && !applicable.contains(&key.as_str())
+        if !(["type", "description", "details", "default", "enum"].contains(&key.as_str())
+            || applicable.contains(&key.as_str())
+            || property && key == "host_only")
         {
             return Err(format!("{path} 不支持关键字 {key}"));
         }
+    }
+    if schema.get("host_only").is_some_and(|v| !v.is_boolean()) {
+        return Err(format!("{path}.host_only 必须是布尔值"));
     }
     if schema.get("description").is_some_and(|v| !v.is_string()) {
         return Err(format!("{path}.description 必须是字符串"));
@@ -34,7 +42,7 @@ pub(crate) fn check(schema: &Value, path: &str) -> Result<(), String> {
             .as_object()
             .ok_or_else(|| format!("{path}.properties 必须是对象"))?
         {
-            check(child, &format!("{path}.{name}"))?;
+            check_at(child, &format!("{path}.{name}"), true)?;
         }
     }
     if schema
@@ -140,6 +148,32 @@ pub(crate) fn render(schema: &mut Value, detail: crate::tool::Detail) {
     }
 }
 
+/// 导出时隐藏调用方专用属性，连同 required 中对应的名字。
+pub(crate) fn hide_host_only(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    object.remove("host_only");
+    if let Some(Value::Object(properties)) = object.get_mut("properties") {
+        let mut hidden = BTreeSet::new();
+        properties.retain(|name, child| {
+            if child["host_only"] == true {
+                hidden.insert(name.clone());
+                false
+            } else {
+                hide_host_only(child);
+                true
+            }
+        });
+        if let Some(Value::Array(required)) = object.get_mut("required") {
+            required.retain(|name| name.as_str().is_none_or(|name| !hidden.contains(name)));
+        }
+    }
+    if let Some(items) = object.get_mut("items") {
+        hide_host_only(items);
+    }
+}
+
 /// 只给模型的 Schema 去掉冗余；校验仍用原清单。
 pub fn slim(params: &mut Value) {
     fn walk(schema: &mut Value, seen: &mut BTreeSet<(String, String)>) {
@@ -174,6 +208,7 @@ pub fn slim(params: &mut Value) {
             walk(items, seen);
         }
     }
+    hide_host_only(params);
     walk(params, &mut BTreeSet::new());
 }
 
@@ -411,6 +446,42 @@ mod tests {
 mod slim_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn host_only_is_hidden_recursively_but_still_validated() {
+        let schema = json!({"type":"object","properties":{
+            "internal":{"type":"integer","host_only":true},
+            "items":{"type":"array","items":{"type":"object","properties":{
+                "visible":{"type":"string","host_only":false},
+                "payload":{"type":"string","host_only":true}
+            },"required":["visible","payload"]}}
+        },"required":["internal","items"]});
+        check(&schema, "params").unwrap();
+        let mut exported = schema.clone();
+        slim(&mut exported);
+        assert_eq!(
+            exported,
+            json!({"type":"object","properties":{
+            "items":{"type":"array","items":{"type":"object","properties":{
+                "visible":{"type":"string"}
+            },"required":["visible"]}}
+        },"required":["items"]})
+        );
+        let mut args = json!({"internal":1,"items":[{"visible":"yes","payload":"abc"}]});
+        validate(&schema, &mut args, "参数", true).unwrap();
+        args["items"][0].as_object_mut().unwrap().remove("payload");
+        assert!(validate(&schema, &mut args, "参数", true).is_err());
+        args["items"] = json!([{"visible":"yes","payload":"abc"}]);
+        args.as_object_mut().unwrap().remove("internal");
+        assert!(validate(&schema, &mut args, "参数", true).is_err());
+        for invalid in [
+            json!({"type":"string","host_only":true}),
+            json!({"type":"array","items":{"type":"string","host_only":true}}),
+            json!({"type":"object","properties":{"x":{"type":"string","host_only":"true"}}}),
+        ] {
+            assert!(check(&invalid, "params").is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn slim_defaults_limits_and_repeated_descriptions() {

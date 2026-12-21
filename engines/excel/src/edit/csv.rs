@@ -335,7 +335,7 @@ pub(crate) fn edit(bytes: &[u8], open: &Open<'_>, request: &Edit) -> Result<Edit
         || !request.links.is_empty()
     {
         result.reject_all(
-            "CSV、TSV 只能改值：fill、sort、notes、links 只对 .xlsx、.xlsm；请另存成 .xlsx 再做",
+            "CSV、TSV 只能改值：fill、sort、set_note、set_link 只对 .xlsx、.xlsm；请另存成 .xlsx 再做",
         );
         return Ok(result.into_result());
     }
@@ -758,7 +758,7 @@ fn plan<'r>(
             .is_some()
         {
             refuse(format!(
-                "{cell}：changes 和 replace 点到同一格，一批里一格只能改一次，请分两批提交"
+                "{cell}：set_cell 和 replace 点到同一格，一批里一格只能改一次，请分两批提交"
             ));
         }
     }

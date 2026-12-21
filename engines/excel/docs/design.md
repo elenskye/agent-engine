@@ -234,7 +234,7 @@ engine-ppt 的原生图表用它：只管「一份图表部件的 XML 加一份�
 
 改的七个工具都交 `items`：一处改动一条 `{ op, index, follow, shared, kind, sheet, at, before, after, count, status, notes, text }`。写入器经同一个记账的口子同时记 `items` 和三个字符串数组，保证两边一字不差。
 
-- **归因与先后**：五件平铺工具的 op 是 action，index 是 ops 或 edits 的原下标（从 0 数）；独立数组 conditional、validation、add_pivots 的 op 分别为 conditional、validation、add_pivot，index 是各自数组原下标。其余工具的 op 和 index 仍按清单参数组。预览按原请求内部动作组的先后，组里照原下标；同图合并的 edit/set_data 用第一项作 op/index，shared 列其他项的 [action,index]，确认时一起勾。跟着改的（`follow: true`）紧跟在引起它的那条后面、用它的 `op` + `index`。
+- **归因与先后**：五件平铺工具的 op 是 action，index 是 ops 或 edits 的原下标（从 0 数）；独立数组 conditional、validation、add_pivots 的 op 分别为 conditional、validation、add_pivot，index 是各自数组原下标。其余工具的 op 和 index 仍按清单参数组。逐条结果按 ops/edits 的 index 排，独立数组排在其后（数组照清单先后，组内照 index），同一 index 的几条保持原先后。其余工具的预览按清单参数组的先后，组里照原下标；同图合并的 edit/set_data 用第一项作 op/index，shared 列其他项的 [action,index]，确认时一起勾。跟着改的（`follow: true`）紧跟在引起它的那条后面、用它的 `op` + `index`。
 - **`status`**：自己的检查没过 `rejected`，过了有提醒 `warning`，都没有 `ok`。没什么可做的（删没有的备注、本来就隐藏的表）也出一条 `warning`。整批的拒绝（结构保护、表设了保护、CSV 只有一张表）只进顶层 `rejected`。有没有文件只看顶层 `rejected` 和 `name`。
 - **`text`** 就是 `preview`（被拒绝的是 `rejected`）里那一行；`notes` 和顶层 `warnings`、`rejected` 里的句子一样；`preview` 里的总结行（表的顺序、一共替换几格）不进 `items`。只在顶层 `warnings` 里、说不清是哪一项引起的（按表汇总的 `#REF!` 提醒）不进 `items`。
 - **`at`** 按改之前、和请求写的一样；`kind` 是 `cell`、`range`、`rows`、`cols`、`sheet`、`name`、`chart`、`image`、`table`、`pivot`。新建的图表、图片的 `at` 是它会拿到的编号。
