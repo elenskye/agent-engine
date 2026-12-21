@@ -1186,7 +1186,7 @@ fn write_outline(
     pages: &[ObjectId],
 ) -> Result<(), Error> {
     let root = output.new_object_id();
-    let (first, last, count) = outline_level(output, items, root, pages)?;
+    let (first, last, count) = outline_level(output, items, root, pages, 0)?;
     let catalog = output.catalog_mut().map_err(|_| Error::SaveFailed)?;
     match (first, last) {
         (Some(first), Some(last)) => {
@@ -1209,7 +1209,11 @@ fn outline_level(
     items: &[OutlineItem],
     parent: ObjectId,
     pages: &[ObjectId],
+    depth: usize,
 ) -> Result<(Option<ObjectId>, Option<ObjectId>, i64), Error> {
+    if depth > 64 && !items.is_empty() {
+        return Err(Error::InvalidTarget);
+    }
     let ids: Vec<_> = items.iter().map(|_| output.new_object_id()).collect();
     for (index, item) in items.iter().enumerate() {
         let mut node = dictionary! { "Title" => text_string(&item.title), "Parent" => parent };
@@ -1229,7 +1233,8 @@ fn outline_level(
             Some(action) => node.set("A", action),
             None => {}
         }
-        let (first, last, count) = outline_level(output, &item.children, ids[index], pages)?;
+        let (first, last, count) =
+            outline_level(output, &item.children, ids[index], pages, depth + 1)?;
         if let (Some(first), Some(last)) = (first, last) {
             node.set("First", first);
             node.set("Last", last);

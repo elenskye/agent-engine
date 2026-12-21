@@ -82,3 +82,7 @@ printf '{"keys":{"mathpix_app_id":"%s","mathpix_app_key":"%s"}}' "$ID" "$KEY" |
 - **缓存**：查找按文件内容记住每页文字、字框和识别结果（进程内），同一份文件再查很快；84 页杂志第一次约 3.6 秒，第二次 0.5 秒。
 - **扫描件**：没有可搜索层的扫描页第一次查找要现做识别（每页约 0.5 秒；进程里第一次用识别模型要等 16–33 秒，可以启动时后台调 `ocr::warm_up()`）。常查的扫描书先用 `pdf_searchable` 存可搜索副本；只想查原文传 `ocr:false`。
 - **本机识别一直少认几行**：macOS 给每个程序现编识别模型、缓存在 `~/Library/Caches/<程序名>/`，个别次编出来的会漏行，编好就一直用。引擎管不了；删掉那个缓存文件夹，下次识别重编。
+
+## PDF 编辑参数
+
+`pdf_edit` 顶层传 `pages`、`marks`、`fields`、`objects`、`outline`、`info`，各组可省。旧 `plan` 参数报 bad_args。标注用原 PDF 坐标（左下原点、pt、含 CropBox 偏移），rect 为 [x,y,宽,高]，颜色为 [r,g,b,a]；删除用 kind=remove 和原页 index。表单用 name、text 或 checked，目录用 depth、title、target 的先序列表。完整写法见 `engine describe pdf_edit`。

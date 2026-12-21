@@ -17,7 +17,7 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 | 目录、标注、表单字段 | `pdf_outline`、`pdf_annotations`、`pdf_fields` | `file`（标注要 `page`） |
 | 抽几页成新 PDF | `pdf_split` | `file`、`pages` |
 | 几份拼成一份；图片做成 PDF | `pdf_assemble`、`pdf_compose_images` | `files` |
-| 改页序、旋转、标注、目录、填表、元数据、移动删除对象 | `pdf_edit` | `file`、`plan`（改动单，先 `engine describe pdf_edit` 看格式和例子） |
+| 改页序、旋转、标注、目录、填表、元数据、移动删除对象 | `pdf_edit` | `file`、顶层 `pages/marks/fields/objects/outline/info`（先 `engine describe pdf_edit` 看格式和例子） |
 | 扫描件加文字层（之后能搜能选） | `pdf_searchable` | `file`、`pages` |
 | 永久涂黑（要 PDFium 版） | `pdf_redact` | `file`、`areas`；动手前把页码和区域告诉用户 |
 | 页面对象编号（要 PDFium 版） | `pdf_objects` | `file`、`page` |
@@ -27,7 +27,8 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 ## 位置怎么写
 
 - 页码一律是**原文件的物理页码，从 1 起**（第一张纸是 1），不是书上印的页码；印的页码（页标签）在 `pdf_read`、`pdf_find` 的结果里另写。给用户引用时两个都可以说清楚。
-- 框用 PDF 坐标：左下角是原点，单位 pt。
+- 框用原 PDF 坐标，左下角是原点，单位 pt，含 CropBox 偏移。
+- `pdf_edit` 新标注的 rect 用 [x,y,宽,高]；高亮的 quads 每项按左上、右上、左下、右下八个数写；删除标注用 kind=remove 和原页从 0 起的 index。填写复选框用 checked（false 取消勾选），目录按先序列表写 depth（0 起）和目标。
 
 ## 小窍门
 

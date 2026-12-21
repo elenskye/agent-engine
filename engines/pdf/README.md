@@ -26,6 +26,14 @@ engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本
 
 每版接口变化见根上的 `CHANGELOG.md`。工具包怎么接（文件、密码、确认、价格、账本）见 [docs/toolkit.md](docs/toolkit.md)。
 
+## 编辑示例
+
+```bash
+engine call pdf_edit '{"file":"samples/out/mixed.pdf","pages":[{"source":0,"page":4},{"source":0,"page":1}]}'
+```
+
+输出为两页 PDF 附件。标注、填表、目录等写法见 `engine describe pdf_edit`。
+
 ## 开发
 
 PDFium 预编译静态库（libviprs 的 chromium/8085，macOS arm64）放在仓库根的 `local/pdf/pdfium/`，在仓库根跑：

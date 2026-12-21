@@ -14,7 +14,7 @@
       "ops": {
         "type": "array",
         "maxItems": 200,
-        "description": "要做的几处：insert、replace、delete、number",
+        "description": "批量操作",
         "items": {
           "type": "object",
           "properties": {
@@ -26,7 +26,7 @@
                 "delete",
                 "number"
               ],
-              "description": "insert 插入，replace 换掉，delete 删，number 改编号"
+              "details": "insert 插入，replace 换掉，delete 删，number 改编号"
             },
             "latex": {
               "type": "string",

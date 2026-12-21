@@ -96,7 +96,7 @@ fn runs_every_manifest_example_with_generated_files_and_mock_mathpix() {
             .iter()
             .map(|spec| spec.examples.len())
             .sum::<usize>(),
-        26
+        33
     );
     let kit = if cfg!(feature = "pdfium") {
         kit
@@ -603,12 +603,10 @@ fn pdf_edit_fills_text_and_checkbox_fields_and_rejects_unknown_fill_keys() {
         "pdf_edit",
         &json!({
             "file": "form",
-            "plan": {
-                "fill": [
-                    {"name": "name", "value": "张三"},
-                    {"name": "agree", "value": true}
-                ]
-            }
+            "fields": [
+                {"name": "name", "text": "张三"},
+                {"name": "agree", "checked": true}
+            ]
         }),
         &ctx,
     )
@@ -629,16 +627,78 @@ fn pdf_edit_fills_text_and_checkbox_fields_and_rejects_unknown_fill_keys() {
         Some(FieldValue::Checked(true))
     );
 
+    let host = Host {
+        files: [("form".into(), bytes.clone())].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let ctx = host.ctx(&cancel, &prices);
+    let out = tools::call(
+        "pdf_edit",
+        &json!({
+            "file": "form", "fields": [{"name":"agree", "checked":false}]
+        }),
+        &ctx,
+    )
+    .unwrap();
+    let AttachmentContent::Bytes(bytes) = &out.attachments[0].content else {
+        panic!("期望返回 PDF 字节附件");
+    };
+    let fields = Document::from_bytes(bytes)
+        .unwrap()
+        .fields(&cancel)
+        .unwrap();
+    assert_eq!(
+        fields.iter().find(|f| f.name == "agree").unwrap().value,
+        Some(FieldValue::Checked(false))
+    );
+
+    let err = tools::call("pdf_edit", &json!({"file":"form","plan":{}}), &ctx).unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    assert!(err.hint.contains("marks") && err.hint.contains("fields"));
+
     let err = tools::call(
         "pdf_edit",
         &json!({
             "file": "form",
-            "plan": {
-                "fill": [{"name": "agree", "value": true, "extra": 1}]
-            }
+            "fields": [{"name": "agree", "checked": true, "extra": 1}]
         }),
         &ctx,
     )
     .unwrap_err();
     assert_eq!(err.kind, "bad_args");
+}
+
+#[test]
+fn pdf_edit_writes_deep_outline_with_more_than_100_grandchildren() {
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let host = Host {
+        files: [("mixed".into(), Sample::Mixed.generate().unwrap())].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let item =
+        |depth| json!({"depth":depth, "title":format!("level {depth}"), "target":{"kind":"none"}});
+    let mut items: Vec<_> = (0..=64).map(item).collect();
+    items.extend((0..100).map(|_| item(2)));
+    items.push(item(0));
+    let out = tools::call(
+        "pdf_edit",
+        &json!({"file":"mixed","outline":items}),
+        &host.ctx(&cancel, &prices),
+    )
+    .unwrap();
+    let AttachmentContent::Bytes(bytes) = &out.attachments[0].content else {
+        panic!("期望返回 PDF 字节附件");
+    };
+    let outline = Document::from_bytes(bytes).unwrap().outline();
+    assert_eq!(outline.len(), 2);
+    assert_eq!(outline[0].children[0].children.len(), 101);
+    let mut node = &outline[0];
+    for depth in 1..=64 {
+        node = &node.children[0];
+        assert_eq!(node.title, format!("level {depth}"));
+    }
+    assert!(node.children.is_empty());
 }

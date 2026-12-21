@@ -14,7 +14,7 @@
       "ops": {
         "type": "array",
         "maxItems": 100,
-        "description": "要做的几处，每项一种 op",
+        "description": "批量操作",
         "items": {
           "type": "object",
           "properties": {
@@ -25,7 +25,7 @@
                 "edit",
                 "delete"
               ],
-              "description": "add 加、edit 整条换字、delete 删"
+              "details": "add 加、edit 整条换字、delete 删"
             },
             "in": {
               "type": "string",

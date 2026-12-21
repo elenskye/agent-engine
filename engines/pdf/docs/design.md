@@ -243,7 +243,7 @@ mathpix::quote(&doc, &pages)          ← 纯本机：只数页、算钱，绝�
 - **结果**：`text` 给模型（Markdown），`data` 给调用方，页图和新文件放 `attachments`；有 `next` 就原样作为同一工具的下一次参数。位置一律物理页码，页标签另给；越界页报 `bad_args`。
 - **提示**：`pdf_read`、`pdf_ocr` 在那一页后面加一句（data 的 `note`），`pdf_find` 在末尾列页码（data 的 `notes`），判断见 §2.4。工具说明不提这些提示，结果自己说清换哪个工具。
 - **文件和密码**：参数只收宿主授权的文件标识；密码、Mathpix 密钥都从调用上下文按键名取，不进参数。`Error`、`mathpix::Failure` 转成 `ToolError`（种类、中文说明、下一步、能否重试，不带路径和服务原文）。
-- **改动单**：`pdf_edit` 的 `plan` 和 Rust 的 `Plan` 同一份 JSON。Schema 子集没有 `oneOf`，按种类要的字段写在说明里，类型错由 Rust 反序列化报 `bad_args`。
+- **改动单**：`pdf_edit` 顶层收 `pages`、`marks`、`fields`、`objects`、`outline`、`info`。工具层把数组坐标、颜色、合并的增删标注和先序目录转成 Rust 的 `Plan`。目录 depth 从 0 起、最多 64；根和每个根的直属子项各最多 100 项，更深层不限项数。按动作检查必填字段、数组长度及层级，错误报 `bad_args`。
 - **Mathpix**：`pdf_mathpix_quote` 免费、只在本机报价，结果带 `ask`、`why`；`pdf_mathpix` 照花钱的规矩确认（§3.1），报价和执行用同一处单价，两处都拒绝非正单价。
 
 ### 6.2 pdf_find

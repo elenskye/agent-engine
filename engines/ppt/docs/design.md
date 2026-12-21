@@ -313,7 +313,7 @@
 | 缺字体 | PowerPoint 认不认按一份实测名单加系统装没装；写会换成什么（§4.5） |
 | 对比度 | 字和它底下的纯色不到 3:1；底是图片、渐变的判断不了，模板背景图全稿只说一条，背景图形可见性按 §4.3 |
 
-**量字的规则**（对着 PowerPoint 报的行数试的：`tests/fixtures/measure` 180 处全对，真实文稿 314 处差一处）：西文带字偶距；全角标点和行末空格可以伸出框外；第一段的段前、最后一段的段后不占高；行距大于 100% 时，第一行多出来的一半是空白；缩字的估算比 PowerPoint 宽 3%。形状按 rect、ellipse、roundRect、triangle、diamond、rightArrow、leftArrow、hexagon、parallelogram 的预设写字矩形折行；可调形状按 a:avLst 的数值调整写字区，缺省取预设值并截到规范范围，非 val 公式用默认值，其他形状用外框估并提醒。没算的：分栏的缝、自定的制表位；手札体自然行高还没真机实测。表格竖向合并格的字高超过覆盖的行高之和时，多出的高度加到最后一行。
+**量字的规则**（对着 PowerPoint 报的行数试的：`tests/fixtures/measure` 180 处全对，真实文稿 314 处差一处）：西文带字偶距；全角标点和行末空格可以伸出框外；第一段的段前、最后一段的段后不占高；行距大于 100% 时，第一行多出来的一半是空白；缩字的估算比 PowerPoint 宽 3%。形状按 rect、ellipse、roundRect、triangle、diamond、rightArrow、leftArrow、hexagon、parallelogram 的预设写字矩形折行；可调形状按 a:avLst 的数值调整写字区，缺省取预设值并截到规范范围，非 val 公式用默认值，其他形状用外框估并提醒。六种可调形状在两端、中间和超界的调整值下，写字矩形和 PowerPoint 导出的字位差在 0.2 磅内（2026-12-21，`local/ppt/checks/t32_text_rect.py`）；手写六边形的 `a:avLst` 要 `adj`、`vf` 两项都写，只写一项 PowerPoint 打开要修复（PowerPoint 自己存的总是两项都有，引擎不写调整值）。没算的：分栏的缝、自定的制表位；手札体自然行高还没真机实测。表格竖向合并格的字高超过覆盖的行高之和时，多出的高度加到最后一行。
 
 ## 9. 图表
 

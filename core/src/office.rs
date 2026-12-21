@@ -389,6 +389,8 @@ const APPEAR: Duration = Duration::from_secs(12);
 const STEP_CLOSE: Duration = Duration::from_secs(15);
 /// 打开、关掉这类小步骤最长多久。
 const STEP: Duration = Duration::from_secs(45);
+/// 冷启动等软件回应的时限。
+const STARTUP: Duration = Duration::from_secs(60);
 /// 槽位目录里记着改宏的设置之前的值的文件。
 const SECURITY: &str = "macro-setting";
 
@@ -563,10 +565,7 @@ impl Slot {
         if self.opened.is_empty() && !self.cancel.is_cancelled() {
             self.cleanup_deadline = None;
         }
-        if self.app.slides() && self.was_running.is_none() {
-            let source = format!("application id \"{}\" is running", self.app.bundle_id());
-            self.was_running = Some(self.script(&source, &[], STEP)? != "false");
-        }
+        self.ensure_running(STARTUP)?;
         if self.app != App::Keynote && self.security.is_none() {
             self.disable_macros()?;
         }
@@ -617,6 +616,7 @@ impl Slot {
         args: &[&str],
         limit: Duration,
     ) -> Result<String, Error> {
+        self.ensure_running(STARTUP)?;
         let mut cmd = std::process::Command::new(&self.tools.osascript);
         cmd.arg("-e").arg(source).args(args);
         let done = self.run(&mut cmd, limit)?;
@@ -634,6 +634,42 @@ impl Slot {
         Ok(String::from_utf8_lossy(&done.stdout)
             .trim_end_matches('\n')
             .to_owned())
+    }
+
+    /// 首次借用时，冷启动加进程级防 App Nap 参数，避免后台空闲后脚本被降优先级。
+    fn ensure_running(&mut self, limit: Duration) -> Result<(), Error> {
+        if self.was_running.is_some() {
+            return Ok(());
+        }
+        let id = self.app.bundle_id();
+        let mut cmd = std::process::Command::new(&self.tools.osascript);
+        cmd.arg("-e")
+            .arg(format!("application id \"{id}\" is running"));
+        let done = self.run(&mut cmd, STEP)?;
+        if !done.status.success() {
+            return Err(script_error(self.app, &done.stderr));
+        }
+        if String::from_utf8_lossy(&done.stdout).trim() != "false" {
+            self.was_running = Some(true);
+            return Ok(());
+        }
+        let mut cmd = std::process::Command::new(&self.tools.open);
+        cmd.args(["-g", "-b", id, "--args", "-NSAppSleepDisabled", "YES"]);
+        let done = self.run(&mut cmd, STEP)?;
+        if !done.status.success() {
+            return Err(Error::Script(format!("{} 启动失败。", self.app.label())));
+        }
+        let mut cmd = std::process::Command::new(&self.tools.osascript);
+        cmd.arg("-e").arg(format!(
+            "repeat until application id \"{id}\" is running\ndelay 0.2\nend repeat\nwith timeout of {} seconds\ntell application id \"{id}\" to get version\nend timeout",
+            limit.as_secs().max(1)
+        ));
+        let done = self.run(&mut cmd, limit)?;
+        if !done.status.success() {
+            return Err(script_error(self.app, &done.stderr));
+        }
+        self.was_running = Some(false);
+        Ok(())
     }
 
     fn run(
@@ -851,7 +887,7 @@ impl Slot {
 
     // 查询运行状态与打开之间、数完文稿与退出之间各有毫秒级窗口；saving ask 保留未存的改动。
     fn quit_if_owned(&self) {
-        if self.was_running != Some(false) || !self.opened.is_empty() {
+        if !self.app.slides() || self.was_running != Some(false) || !self.opened.is_empty() {
             return;
         }
         let id = self.app.bundle_id();
@@ -1044,8 +1080,8 @@ mod tests {
         let osascript = write(
             "osascript",
             format!(
-                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\ncase \"$source\" in *'set ownedNames to'*) echo recovery >> '{log}'; exit 0 ;; esac\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
-                 cold|cold_other) case \"$source\" in \"application id \"*' is running') echo false ;; *'quit saving ask'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *'set done to'*) echo closed ;; *) echo low ;; esac ;;\n                 warm) case \"$source\" in *'set done to'*) echo closed ;; *) echo true ;; esac ;;\n                 late) case \"$source\" in *'set done to'*) rm '{mode}' ;; *) echo low ;; esac ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
+                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\ncase \"$source\" in *'set ownedNames to'*) echo recovery >> '{log}'; exit 0 ;; esac\ncase \"$source\" in \"application id \"*' is running') case \"$(cat '{mode}' 2>/dev/null)\" in cold|cold_other) echo false ;; *) echo true ;; esac; exit 0 ;; esac\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
+                 cold|cold_other) case \"$source\" in *'quit saving ask'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *'set done to'*) echo closed ;; *) echo low ;; esac ;;\n                 warm) case \"$source\" in *'set done to'*) echo closed ;; *) echo true ;; esac ;;\n                 late) case \"$source\" in *'set done to'*) rm '{mode}' ;; *) echo low ;; esac ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
                  *) case \"$source\" in *'set done to'*) echo closed ;; *) echo low ;; esac ;;\nesac\n",
                 log = log.display(),
                 mode = mode.display(),
@@ -1063,6 +1099,86 @@ mod tests {
 
     fn log(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn cold_office_starts_without_app_nap_before_talking_to_it() {
+        for app in [App::Excel, App::Word, App::PowerPoint, App::Keynote] {
+            for mode in ["cold", "warm"] {
+                let (dir, tools) = setup();
+                std::fs::write(dir.path().join("mode"), mode).unwrap();
+                let mut slot =
+                    Slot::take_in(app, &dir.path().join("slots"), &Cancel::new(), WAIT, tools)
+                        .unwrap();
+                let input = slot.put("docx", b"x").unwrap();
+                slot.open(&input).unwrap();
+                slot.script("x", &[], STEP).unwrap();
+                let calls = log(dir.path());
+                let launch = format!(
+                    "open -g -b {} --args -NSAppSleepDisabled YES",
+                    app.bundle_id()
+                );
+                if mode == "cold" {
+                    assert_eq!(calls.lines().next(), Some(launch.as_str()), "{calls}");
+                    assert_eq!(calls.lines().filter(|line| *line == launch).count(), 1);
+                    assert!(
+                        std::fs::read_to_string(dir.path().join("scripts"))
+                            .unwrap()
+                            .contains("get version")
+                    );
+                } else {
+                    assert!(!calls.contains("-NSAppSleepDisabled"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cold_office_readiness_timeout_is_stuck() {
+        let (dir, tools) = setup();
+        std::fs::write(
+            &tools.osascript,
+            "#!/bin/sh\ncase \"$2\" in *' is running') echo false ;; *) sleep 30 ;; esac\n",
+        )
+        .unwrap();
+        let mut slot = Slot::take_in(
+            App::Excel,
+            &dir.path().join("slots"),
+            &Cancel::new(),
+            WAIT,
+            tools,
+        )
+        .unwrap();
+        assert_eq!(
+            slot.ensure_running(Duration::from_millis(300)),
+            Err(Error::Stuck(App::Excel))
+        );
+        assert!(log(dir.path()).contains("-NSAppSleepDisabled YES"));
+    }
+
+    #[test]
+    fn cold_office_readiness_can_be_cancelled() {
+        let (dir, tools) = setup();
+        let ready = dir.path().join("waiting");
+        std::fs::write(
+            &tools.osascript,
+            format!("#!/bin/sh\ncase \"$2\" in *' is running') echo false ;; *) touch '{}' ; sleep 30 ;; esac\n", ready.display()),
+        )
+        .unwrap();
+        let cancel = Cancel::new();
+        let mut slot =
+            Slot::take_in(App::Excel, &dir.path().join("slots"), &cancel, WAIT, tools).unwrap();
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while !ready.exists() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            cancel.cancel();
+            assert!(ready.exists(), "冷启动未进入等待脚本");
+        });
+        assert_eq!(slot.script("x", &[], STEP), Err(Error::Cancelled));
+        worker.join().unwrap();
+        assert!(log(dir.path()).contains("-NSAppSleepDisabled YES"));
     }
 
     #[test]

@@ -814,8 +814,6 @@ fn tool_definition_budgets() {
         "excel_format",
         "excel_table",
         "pdf_edit",
-        "word_ref",
-        "word_table",
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engines");
     let mut specs = Vec::<ToolSpec>::new();

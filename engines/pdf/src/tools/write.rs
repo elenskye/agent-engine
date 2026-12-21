@@ -8,53 +8,230 @@ use crate::{Document, Error, compose, edit, mathpix};
 
 use super::{
     Ctx, Output, Quote, ToolError, attachment, bad_args, decode, file, languages, open, open_main,
-    report, secret, selected, why,
+    report, secret, selected,
 };
 
-/// 读改动单。读不进来时先逐项找出写错的那项标注，说清它这种要哪些字段；别处的错交出错原文。
-fn plan(value: &Value) -> Result<Plan, ToolError> {
-    serde_json::from_value(value.clone()).map_err(|error| {
-        let marks = value["add"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let wrong = marks.iter().enumerate().find_map(|(index, mark)| {
-            serde_json::from_value::<edit::Mark>(mark.clone())
-                .err()
-                .map(|error| (index, mark, error))
-        });
-        match wrong {
-            Some((index, mark, error)) => ToolError::new(
-                "bad_args",
-                why(&format!("plan.add 第 {} 项", index + 1), &error),
-                mark_needs(mark["kind"].as_str().unwrap_or_default()),
-                false,
-            ),
-            None => ToolError::new(
-                "bad_args",
-                why("plan", &error),
-                "照出错的字段改 plan；完整格式见 engine describe pdf_edit。",
-                false,
-            ),
+/// 工具的平铺改动单转成各调用方共用的 Rust Plan。
+fn plan(args: &Value) -> Result<Plan, ToolError> {
+    let mut plan = Plan {
+        pages: decode(&args["pages"], "请按来源指定输出页序。")?,
+        objects: args
+            .get("objects")
+            .map(|v| decode(v, "move 要 dx、dy，delete 只要页码和 id。"))
+            .transpose()?
+            .unwrap_or_default(),
+        info: decode(&args["info"], "请提供有效的 PDF 元数据。")?,
+        ..Plan::default()
+    };
+    if let Some(marks) = args["marks"].as_array() {
+        for (index, item) in marks.iter().enumerate() {
+            let kind = item["kind"].as_str().unwrap_or_default();
+            let invalid = |message: String| {
+                ToolError::new(
+                    "bad_args",
+                    format!("marks 第 {} 项写得不对：{message}", index + 1),
+                    mark_needs(kind),
+                    false,
+                )
+            };
+            if kind == "remove" {
+                if item.as_object().unwrap().len() != 4 {
+                    return Err(invalid("remove 只写 kind、source、page、index。".into()));
+                }
+                if plan.remove.len() == 100 {
+                    return Err(invalid("最多删除 100 项标注。".into()));
+                }
+                let mut item = item.clone();
+                item.as_object_mut().unwrap().remove("kind");
+                plan.remove
+                    .push(serde_json::from_value(item).map_err(|e| invalid(e.to_string()))?);
+            } else {
+                if plan.add.len() == 100 {
+                    return Err(invalid("最多新增 100 项标注。".into()));
+                }
+                plan.add.push(mark(item).map_err(invalid)?);
+            }
         }
-    })
+    }
+    if let Some(fields) = args["fields"].as_array() {
+        for (index, field) in fields.iter().enumerate() {
+            let value = match (field["text"].as_str(), field["checked"].as_bool()) {
+                (Some(text), None) => edit::FieldValue::Text(text.to_owned()),
+                (None, Some(checked)) => edit::FieldValue::Checked(checked),
+                _ => {
+                    return Err(bad_args(&format!(
+                        "fields 第 {} 项必须恰好填写 text 或 checked。",
+                        index + 1
+                    )));
+                }
+            };
+            plan.fill.push(edit::Fill {
+                name: field["name"].as_str().unwrap().to_owned(),
+                value,
+            });
+        }
+    }
+    if let Some(items) = args["outline"].as_array() {
+        // 每层暂存未完成的最后一项，回退层级时接回父项。
+        let mut roots = Vec::new();
+        let mut stack: Vec<edit::OutlineItem> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let invalid = |message: &str| {
+                ToolError::new(
+                    "bad_args",
+                    format!("outline 第 {} 项写得不对：{message}", index + 1),
+                    "首项 depth=0，每项至多深一级，最大 depth=64；根及各根直属子项各最多100项。",
+                    false,
+                )
+            };
+            let depth = item["depth"].as_u64().unwrap() as usize;
+            if depth > 64 || depth > stack.len() {
+                return Err(invalid("depth 超出范围或跳级。"));
+            }
+            while stack.len() > depth {
+                let node = stack.pop().unwrap();
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(node);
+                } else {
+                    roots.push(node);
+                }
+            }
+            if (depth == 0 && roots.len() == 100) || (depth == 1 && stack[0].children.len() == 100)
+            {
+                return Err(invalid("这一层的直属项超过 100。"));
+            }
+            let target = serde_json::from_value(item["target"].clone())
+                .map_err(|e| invalid(&e.to_string()))?;
+            stack.push(edit::OutlineItem {
+                title: item["title"].as_str().unwrap().to_owned(),
+                target,
+                children: Vec::new(),
+            });
+        }
+        while let Some(node) = stack.pop() {
+            if let Some(parent) = stack.last_mut() {
+                parent.children.push(node);
+            } else {
+                roots.push(node);
+            }
+        }
+        plan.outline = Some(roots);
+    }
+    Ok(plan)
 }
 
-/// 每种标注要的字段，和 pdf_edit 清单里 kind 的 details 一致。
+fn numbers<const N: usize>(value: &Value, field: &str) -> Result<[f64; N], String>
+where
+    [f64; N]: serde::de::DeserializeOwned,
+{
+    serde_json::from_value(value.clone()).map_err(|_| format!("{field} 必须恰好有 {N} 个数。"))
+}
+
+fn mark(item: &Value) -> Result<edit::Mark, String> {
+    let kind = item["kind"].as_str().unwrap_or_default();
+    let fields = match kind {
+        "highlight" | "underline" | "strikeout" => &["quads", "color"][..],
+        "note" => &["color"],
+        "textBox" => &["text", "font_size", "color", "line_width", "line_color"],
+        "ink" => &["strokes", "line_width", "line_color"],
+        "shape" => &["shape", "start", "end", "line_width", "line_color", "fill"],
+        "image" => &["format", "bytes"],
+        "link" => &["target"],
+        _ => return Err("未知标注种类。".into()),
+    };
+    for key in item.as_object().unwrap().keys() {
+        if !["source", "page", "kind", "rect", "author", "contents"].contains(&key.as_str())
+            && !fields.contains(&key.as_str())
+        {
+            return Err(format!("{kind} 不收 {key}。"));
+        }
+    }
+    let [x, y, width, height] = numbers(&item["rect"], "rect")?;
+    if width < 0.0 || height < 0.0 {
+        return Err("rect 宽高必须非负。".into());
+    }
+    let mut mark = item.clone();
+    mark["rect"] = json!({"x":x, "y":y, "width":width, "height":height});
+    for key in ["color", "fill", "line_color"] {
+        if let Some(value) = item.get(key) {
+            let [red, green, blue, alpha] = numbers(value, key)?;
+            mark[key] = json!({"red":red, "green":green, "blue":blue, "alpha":alpha});
+        }
+    }
+    if let Some(quads) = item["quads"].as_array() {
+        let mut converted = Vec::new();
+        for quad in quads {
+            let [lx, ly, rx, ry, blx, bly, brx, bry] = numbers(quad, "quads")?;
+            converted.push(json!({
+                "topLeft":{"x":lx,"y":ly}, "topRight":{"x":rx,"y":ry},
+                "bottomLeft":{"x":blx,"y":bly}, "bottomRight":{"x":brx,"y":bry}
+            }));
+        }
+        mark["quads"] = json!(converted);
+    }
+    if let Some(strokes) = item["strokes"].as_array() {
+        let mut converted = Vec::new();
+        for stroke in strokes {
+            let mut points = Vec::new();
+            for point in stroke.as_array().unwrap() {
+                let [x, y] = numbers(point, "strokes")?;
+                points.push(json!({"x":x,"y":y}));
+            }
+            converted.push(points);
+        }
+        mark["strokes"] = json!(converted);
+    }
+    let map = mark.as_object_mut().unwrap();
+    match (map.remove("line_width"), map.remove("line_color")) {
+        (Some(width), Some(color)) => {
+            map.insert(
+                if kind == "textBox" {
+                    "border"
+                } else {
+                    "stroke"
+                }
+                .into(),
+                json!({"width":width,"color":color}),
+            );
+        }
+        (None, None) if !matches!(kind, "ink" | "shape") => {}
+        _ => return Err("line_width、line_color 必须成对填写。".into()),
+    }
+    if let Some(size) = map.remove("font_size") {
+        map.insert("fontSize".into(), size);
+    }
+    if let Some(shape) = map.remove("shape") {
+        let mut converted = json!({"kind":shape});
+        for key in ["start", "end"] {
+            let point = map.remove(key);
+            if matches!(shape.as_str(), Some("line" | "arrow")) {
+                let [x, y] = numbers(&point.unwrap_or(Value::Null), key)?;
+                converted[key] = json!({"x":x,"y":y});
+            } else if point.is_some() {
+                return Err(format!("只有直线、箭头填写 {key}。"));
+            }
+        }
+        map.insert("shape".into(), converted);
+    }
+    if item["target"]["kind"] == "none" {
+        return Err("链接目标只能是 page 或 url。".into());
+    }
+    serde_json::from_value(mark).map_err(|e| e.to_string())
+}
+
 fn mark_needs(kind: &str) -> &'static str {
     match kind {
-        "highlight" | "underline" | "strikeout" => {
-            "这种标注要 quads（每行文字一个四边形）和 color。"
+        "highlight" | "underline" | "strikeout" => "要 rect、quads（每行一个四边形）和 color。",
+        "note" => "note 要 rect、color，正文写 contents。",
+        "textBox" => "textBox 要 rect、text、font_size、color，可选成对 line_width、line_color。",
+        "ink" => "ink 要 rect、strokes、line_width、line_color。",
+        "shape" => {
+            "shape 要 rect、shape、line_width、line_color，可选 fill；直线、箭头另给 start、end。"
         }
-        "note" => "note 要 color，正文写在 contents。",
-        "textBox" => "textBox 要 text、fontSize、color，可选 border。",
-        "ink" => "ink 要 strokes 和 stroke。",
-        "shape" => "shape 要 shape 和 stroke，可选 fill；直线、箭头的 shape 另给 start、end。",
-        "image" => "image 要 format（png 或 jpeg）和 bytes。",
-        "link" => "link 要 target（page 或 url）。",
-        _ => {
-            "kind 只能是 highlight、underline、strikeout、note、textBox、ink、shape、image、link；每项都要 source、page、rect。"
-        }
+        "image" => "image 要 rect、format（png 或 jpeg）和 bytes。",
+        "link" => "link 要 rect 和 target（page 或 url）。",
+        "remove" => "remove 要 source、page、index（原页从 0 起）。",
+        _ => "请查看 engine describe pdf_edit。",
     }
 }
 
@@ -79,7 +256,7 @@ pub(super) fn edit(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let plan = plan(&args["plan"])?;
+    let plan = plan(args)?;
     let main = open_main(args, ctx)?;
     let sources = args["sources"].as_array().expect("清单校验过的附加文件");
     let others = sources
@@ -246,21 +423,19 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::plan;
+    use serde_json::json;
 
     #[test]
     fn wrong_mark_says_what_its_kind_needs() {
-        let rect = json!({"x": 1, "y": 1, "width": 5, "height": 5});
-        let error = plan(&json!({"add": [
-            {"source": 0, "page": 1, "rect": rect, "kind": "note", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}},
-            {"source": 0, "page": 1, "rect": rect, "kind": "highlight", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}
+        let error = plan(&json!({"marks": [
+            {"source": 0, "page": 1, "rect": [1,1,5,5], "kind": "note", "color": [1,0,0,1]},
+            {"source": 0, "page": 1, "rect": [1,1,5,5], "kind": "highlight", "color": [1,0,0,1]}
         ]}))
         .unwrap_err();
         assert_eq!(error.kind, "bad_args");
         assert!(
-            error.message.starts_with("plan.add 第 2 项写得不对"),
+            error.message.starts_with("marks 第 2 项写得不对"),
             "{}",
             error.message
         );
@@ -269,10 +444,61 @@ mod tests {
     }
 
     #[test]
-    fn other_plan_errors_carry_serde_text() {
-        let error = plan(&json!({"pages": [{"source": 0, "page": 1}], "redcat": []})).unwrap_err();
-        assert!(error.message.contains("redcat"), "{}", error.message);
-        assert!(!error.message.contains(" at line "));
-        assert!(error.hint.contains("engine describe pdf_edit"));
+    fn outline_depth_and_limits() {
+        let item = |depth| json!({"depth":depth,"title":"x","target":{"kind":"none"}});
+        let mut items = vec![item(0), item(1)];
+        items.extend((0..101).map(|_| item(2)));
+        items.push(item(0));
+        let converted = plan(&json!({"outline":items})).unwrap().outline.unwrap();
+        assert_eq!(converted.len(), 2);
+        assert_eq!(converted[0].children[0].children.len(), 101);
+        let error = plan(&json!({"outline":[item(0),item(2)]})).unwrap_err();
+        assert!(error.message.contains("第 2 项"));
+        let deep: Vec<_> = (0..=64).map(item).collect();
+        assert!(plan(&json!({"outline":deep})).is_ok());
+        let deep: Vec<_> = (0..=65).map(item).collect();
+        assert!(plan(&json!({"outline":deep})).is_err());
+        assert!(plan(&json!({"outline": vec![item(0); 101]})).is_err());
+        let mut children = vec![item(0)];
+        children.extend(vec![item(1); 101]);
+        assert!(plan(&json!({"outline":children})).is_err());
+    }
+
+    #[test]
+    fn flat_marks_convert_to_original_types() {
+        use crate::edit::{MarkKind, Point, Shape};
+        let converted = plan(&json!({"marks":[
+            {"source":0,"page":1,"kind":"remove","index":0},
+            {"source":0,"page":1,"kind":"textBox","rect":[0,0,20,10],"text":"x","font_size":12,"color":[0,0,0,1],"line_width":0.5,"line_color":[1,0,0,0.25]},
+            {"source":0,"page":1,"kind":"shape","rect":[0,0,20,10],"shape":"arrow","start":[0,0],"end":[20,10],"line_width":1,"line_color":[0,0,0,1]},
+            {"source":0,"page":1,"kind":"ink","rect":[0,0,20,10],"strokes":[[[0,0],[20,10]]],"line_width":1,"line_color":[0,0,0,1]}
+        ]})).unwrap();
+        assert_eq!(converted.remove[0].index, 0);
+        assert!(
+            matches!(&converted.add[0].kind, MarkKind::TextBox{font_size, border:Some(border), ..} if *font_size == 12.0 && border.width == 0.5 && border.color.alpha == 0.25)
+        );
+        assert!(
+            matches!(&converted.add[1].kind, MarkKind::Shape{shape:Shape::Arrow{start,end}, ..} if *start == Point{x:0.0,y:0.0} && *end == Point{x:20.0,y:10.0})
+        );
+        assert!(
+            matches!(&converted.add[2].kind, MarkKind::Ink{strokes,..} if strokes[0][1] == Point{x:20.0,y:10.0})
+        );
+    }
+
+    #[test]
+    fn mark_arrays_and_pairs_are_checked() {
+        for item in [
+            json!({"kind":"note","rect":[1,2,3],"color":[1,0,0,1]}),
+            json!({"kind":"note","rect":[1,2,-3,4],"color":[1,0,0,1]}),
+            json!({"kind":"note","rect":[1,2,3,4],"color":[1,0,0]}),
+            json!({"kind":"shape","rect":[1,2,3,4],"shape":"rectangle","line_width":1}),
+            json!({"kind":"link","rect":[1,2,3,4],"target":{"kind":"none"}}),
+            json!({"kind":"highlight","rect":[1,2,3,4],"color":[1,0,0,1],"quads":[[1,2,3,4]]}),
+        ] {
+            let mut item = item;
+            item["source"] = json!(0);
+            item["page"] = json!(1);
+            assert!(plan(&json!({"marks":[item]})).is_err(), "{item}");
+        }
     }
 }
