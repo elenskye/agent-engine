@@ -1,0 +1,165 @@
+{
+  "name": "image_render_svg",
+  "title": "渲染 SVG",
+  "summary": "把 SVG 按所需尺寸画成 PNG",
+  "description": "把 SVG 画成 PNG，交回可保存的图片，并报告用到的字体、找不到的字体和画时忽略的内容。",
+  "details": "width、height、dpi 最多给一个，保持宽高比；都不写时按 SVG 自己的 viewBox 以 96 DPI 出图。背景不写时透明。文件最多 10 MB、嵌套 64 层、元素 20 万、内嵌数据合计 20 MB、出图最多 4000 万像素。DTD 外部实体、解析不了的报 unsafe_svg；脚本、事件属性、foreignObject、外链和外部文件一律不取不执行，照常出图并列出忽略了哪些；不联网。用系统字体，缺字按系统中文字体补，报告找不到的字体族及不支持的特性。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "width": {
+        "type": "integer",
+        "description": "输出宽度，像素",
+        "minimum": 1,
+        "maximum": 40000000
+      },
+      "height": {
+        "type": "integer",
+        "description": "输出高度，像素",
+        "minimum": 1,
+        "maximum": 40000000
+      },
+      "dpi": {
+        "type": "number",
+        "description": "栅格化的分辨率",
+        "minimum": 1,
+        "maximum": 2400
+      },
+      "background": {
+        "type": "string",
+        "description": "背景色，如 #FFFFFF"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "PNG 作附件；data 给尺寸、字节数、用到的字体、缺失的字体、拦掉的内容及不支持的特性。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "width": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "height": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "png"
+        ]
+      },
+      "bytes": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "attachment": {
+        "type": "string"
+      },
+      "fonts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "missing_fonts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "blocked": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "unsupported_features": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "width",
+      "height",
+      "format",
+      "bytes",
+      "attachment",
+      "fonts",
+      "missing_fonts",
+      "blocked",
+      "unsupported_features"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_image",
+      "message": "这不是能读的图片。",
+      "hint": "检查文件格式，换一张图片。",
+      "retry": false
+    },
+    {
+      "kind": "decode_failed",
+      "message": "图片无法解码。",
+      "hint": "文件可能坏了，换原图或重新导出。",
+      "retry": false
+    },
+    {
+      "kind": "unsafe_svg",
+      "message": "SVG 带外部实体或解析不了。",
+      "hint": "看说明里列出的脚本、外链等位置，换不含这些内容的 SVG。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/diagram.svg",
+        "width": 640
+      },
+      "expect": {
+        "data": {
+          "format": "png",
+          "width": 640,
+          "height": 320
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/script.svg"
+      },
+      "expect": {
+        "error": "unsafe_svg"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/diagram.svg",
+        "width": 0
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

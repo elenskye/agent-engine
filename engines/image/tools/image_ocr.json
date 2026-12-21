@@ -1,0 +1,155 @@
+{
+  "name": "image_ocr",
+  "title": "识别图片文字",
+  "summary": "在本机识别图片或指定区域的文字",
+  "description": "用本机 Vision 识别图片文字，按阅读顺序交回各行、像素框和置信度。只想找某个词句用 image_find。",
+  "details": "只在 Mac 上识别，不联网；框以转正后的整图为准，指定局部识别时也换算回整图坐标。长图分块，重叠的同一行去重。置信度低于 0.5 的行标问号。没有识别出字时 data 的 no_text 为真。只处理首帧。太长用 next 续取。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "languages": {
+        "type": "array",
+        "description": "按优先顺序列出 Vision 的 BCP 47 语言标记",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 8,
+        "default": [
+          "zh-Hans",
+          "en-US"
+        ]
+      },
+      "box": {
+        "type": "object",
+        "description": "转正后的像素框，左上角为原点",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "左边距，像素",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "description": "上边距，像素",
+            "minimum": 0
+          },
+          "w": {
+            "type": "integer",
+            "description": "宽，像素",
+            "minimum": 1
+          },
+          "h": {
+            "type": "integer",
+            "description": "高，像素",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ]
+      },
+      "after": {
+        "type": "string",
+        "description": "原样传入上次 next 里的 after"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "按行号列出识别文字；data 给行号、文字、像素框、置信度、总行数、是否截断及是否无文字；没交完时 next 给续取参数。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "lines": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "no_text": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "lines",
+      "total",
+      "truncated",
+      "no_text"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_image",
+      "message": "这不是能读的图片。",
+      "hint": "检查文件格式，换一张图片。",
+      "retry": false
+    },
+    {
+      "kind": "decode_failed",
+      "message": "图片无法解码。",
+      "hint": "文件可能坏了，换原图或重新导出。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/text.png"
+      },
+      "expect": {
+        "contains": "HELLO WORLD",
+        "data": {
+          "no_text": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "box": {
+          "x": 0,
+          "y": 0,
+          "w": 800,
+          "h": 200
+        }
+      },
+      "expect": {
+        "contains": "HELLO WORLD"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "after": 1
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

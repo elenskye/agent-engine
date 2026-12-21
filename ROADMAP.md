@@ -1,14 +1,14 @@
 # ROADMAP
 
-现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在拟 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88），计划等站主看过再开工；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88），第 1 期（设计和清单）做完，等站主说开第 2 期；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
 
-## 1.7.0：图片引擎和音频引擎（计划，还没开工）
+## 1.7.0：图片引擎和音频引擎（在做）
 
-架构、工具形态、站主定的、风险在 `docs/plans/1.7.0.md`；两份简报在 `docs/plans/image.md`、`docs/plans/audio.md`。
+设计稿在 `engines/image/docs/design.md`、`engines/audio/docs/design.md`（清单草案在各自的 `tools/`），`core` 的改动在 `core/docs/design.md`；计划、风险在 `docs/plans/1.7.0.md`；两份简报在 `docs/plans/image.md`、`docs/plans/audio.md`。
 
 | 期 | 做什么 |
 | --- | --- |
-| 1 | 设计和清单：两个引擎的设计稿、十二件工具的清单草案、`core` 要动的公共接口、依赖和 feature 的切法；百炼、OpenAI 各真跑一次短样本 |
+| 1 ✓ | 设计和清单：两个引擎的设计稿、十二件工具的清单草案、`core` 要动的公共接口、依赖和 feature 的切法；百炼、OpenAI 各真跑一次短样本 |
 | 2 | 图片：包骨架和基础处理（`image_info`、`image_prep`、`image_crop`、`image_render_svg`） |
 | 3 | 图片：元数据（AIGC 标识、C2PA、EXIF / XMP / ICC 的搬运） |
 | 4 | 图片：Vision 封装搬进 engine-image（PDF 改依赖它）、`image_ocr`、`image_find` |

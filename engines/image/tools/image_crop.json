@@ -1,0 +1,199 @@
+{
+  "name": "image_crop",
+  "title": "查看图片局部",
+  "summary": "按像素或比例看图片的局部细节",
+  "description": "裁出转正后图片中的一块，交给模型看细节。要生成可保存的裁剪文件，用 image_prep 的 crop。",
+  "details": "box 和 region 必须二选一，框要完整落在图内。默认保留原分辨率；允许按 zoom 放大，实际附件的长边不超过 1568、体积不超过 5 MiB，超过就缩并说明比例。输出为 PNG；只处理首帧。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "box": {
+        "type": "object",
+        "description": "转正后的像素框，左上角为原点",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "左边距，像素",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "description": "上边距，像素",
+            "minimum": 0
+          },
+          "w": {
+            "type": "integer",
+            "description": "宽，像素",
+            "minimum": 1
+          },
+          "h": {
+            "type": "integer",
+            "description": "高，像素",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ]
+      },
+      "region": {
+        "type": "object",
+        "description": "转正后的比例框，左上角为原点",
+        "properties": {
+          "x": {
+            "type": "number",
+            "description": "左边距占图宽的比例",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y": {
+            "type": "number",
+            "description": "上边距占图高的比例",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "w": {
+            "type": "number",
+            "description": "宽占图宽的比例",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "h": {
+            "type": "number",
+            "description": "高占图高的比例",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ]
+      },
+      "zoom": {
+        "type": "number",
+        "description": "局部放大倍数上限",
+        "minimum": 1,
+        "maximum": 4,
+        "default": 1
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "PNG 局部图作附件；data 给原图上的裁剪框、实际宽高、缩放比例和附件名。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "width": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "height": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "box": {
+        "type": "object"
+      },
+      "scale": {
+        "type": "number"
+      },
+      "attachment": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "width",
+      "height",
+      "box",
+      "scale",
+      "attachment"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_image",
+      "message": "这不是能读的图片。",
+      "hint": "检查文件格式，换一张图片。",
+      "retry": false
+    },
+    {
+      "kind": "decode_failed",
+      "message": "图片无法解码。",
+      "hint": "文件可能坏了，换原图或重新导出。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/long.png",
+        "box": {
+          "x": 100,
+          "y": 4000,
+          "w": 800,
+          "h": 600
+        }
+      },
+      "expect": {
+        "data": {
+          "width": 800,
+          "height": 600,
+          "scale": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "region": {
+          "x": 0,
+          "y": 0,
+          "w": 0.5,
+          "h": 0.5
+        }
+      },
+      "expect": {
+        "data": {
+          "width": 400,
+          "height": 200
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "box": {
+          "x": 0,
+          "y": 0,
+          "w": 0,
+          "h": 1
+        }
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "name": "image_info",
+  "title": "读图片信息",
+  "summary": "查看图片尺寸、方向、格式和元数据",
+  "description": "读出图片的格式、原始和转正后的尺寸、透明度、方向及元数据。想转换图片用 image_prep，想看图中文字用 image_ocr。",
+  "details": "按文件头识别格式，不解码。多帧图给帧数，其他图片工具只处理首帧或主图。元数据包括拍摄时间、设备、镜头、完整经纬度和海拔、序列号有无、ICC 名称、XMP 有无、AIGC 隐式标识的原文和解析字段（冲突时都列出），以及 C2PA 的位置、大小和能否搬运；C2PA 未验证、没有验签。DPI 和缺失的元数据依实际文件报告。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "格式、原始及转正后的宽高、方向、色彩空间、位深、透明度、帧数、DPI 和元数据摘要。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "format": {
+        "type": "string"
+      },
+      "raw_width": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "raw_height": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "width": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "height": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "orientation": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "color_space": {
+        "type": "string"
+      },
+      "bit_depth": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "has_alpha": {
+        "type": "boolean"
+      },
+      "frames": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "dpi": {
+        "type": "object"
+      },
+      "metadata": {
+        "type": "object"
+      }
+    },
+    "required": [
+      "format",
+      "raw_width",
+      "raw_height",
+      "width",
+      "height",
+      "orientation",
+      "has_alpha",
+      "frames",
+      "metadata"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_image",
+      "message": "这不是能读的图片。",
+      "hint": "检查文件格式，换一张图片。",
+      "retry": false
+    },
+    {
+      "kind": "decode_failed",
+      "message": "图片无法解码。",
+      "hint": "文件可能坏了，换原图或重新导出。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/oriented-6.jpg"
+      },
+      "expect": {
+        "data": {
+          "format": "jpeg",
+          "raw_width": 640,
+          "raw_height": 480,
+          "width": 480,
+          "height": 640,
+          "orientation": 6
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png"
+      },
+      "expect": {
+        "data": {
+          "format": "png",
+          "width": 800,
+          "height": 400,
+          "frames": 1
+        }
+      }
+    },
+    {
+      "args": {},
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

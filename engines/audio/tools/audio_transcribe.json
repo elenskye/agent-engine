@@ -1,0 +1,205 @@
+{
+  "name": "audio_transcribe",
+  "title": "本机转写录音",
+  "summary": "在本机把录音转成逐字稿和字幕",
+  "description": "只在本机转写录音或视频音轨，不联网、不花钱。缺模型时报错，也不会自动改走云端。要区分说话人或用云端时另调 audio_transcribe_cloud。",
+  "details": "起止时间不写时转整条音轨。逐字稿按设置留底，已完成的同设置稿直接复用，fresh 才重转；每次调用最多做约 8 分钟，没转完时 status 为 partial、next 给接着调的参数（同设置再调也一样），已转的不重做、不重复收费；中途停下后同样接着做。逐字稿页内文字最多约 8000 字，完整稿件作 VTT 附件，之后拿原录音调用 audio_read、audio_find。本机稿标句级时间；支持的语言和实际识别能力取决于已装模型。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "language": {
+        "type": "string",
+        "description": "录音语言",
+        "enum": [
+          "zh",
+          "en",
+          "auto"
+        ],
+        "default": "auto"
+      },
+      "start": {
+        "type": "string",
+        "description": "开始时间，如 12:30、1:02:03、750（秒）"
+      },
+      "end": {
+        "type": "string",
+        "description": "结束时间，如 12:30、1:02:03、750（秒）"
+      },
+      "track": {
+        "type": "integer",
+        "description": "第几条音轨，从 1 起",
+        "minimum": 1,
+        "default": 1
+      },
+      "fresh": {
+        "type": "boolean",
+        "description": "是否重新转写已有的完成稿",
+        "default": false
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "概况和开头若干段，标原录音时间、段号和精度；转完时完整逐字稿为 .vtt 附件；一次没转完（每次最多约 8 分钟）交回已转的部分和接着调的参数。data 给稿件编号、路线、覆盖范围、段数、是否复用及附件名。其余用 audio_read 取。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "route": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "language": {
+        "type": "string"
+      },
+      "track": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "start_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "end_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "duration_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "precision": {
+        "type": "string",
+        "enum": [
+          "sentence",
+          "segment"
+        ]
+      },
+      "speaker_count": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "segments": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "cached": {
+        "type": "boolean"
+      },
+      "attachment": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "done",
+          "partial"
+        ]
+      },
+      "done_ms": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "id",
+      "route",
+      "track",
+      "start_ms",
+      "end_ms",
+      "duration_ms",
+      "precision",
+      "segments",
+      "total",
+      "cached",
+      "status"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_audio",
+      "message": "这不是能读的音频或带音轨的视频。",
+      "hint": "检查文件格式，换录音或带音轨的视频。",
+      "retry": false
+    },
+    {
+      "kind": "no_audio_track",
+      "message": "没有这条音轨。",
+      "hint": "先用 audio_info 查可用音轨，再指定 track。",
+      "retry": false
+    },
+    {
+      "kind": "no_local_model",
+      "message": "这台机器没装本机转写模型。",
+      "hint": "请用户准备本机模型；如要用云端，另调 audio_transcribe_cloud。",
+      "retry": false
+    },
+    {
+      "kind": "busy",
+      "message": "这份录音正在转写。",
+      "hint": "稍后用相同设置再调。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/dialogue-zh.wav",
+        "language": "zh"
+      },
+      "expect": {
+        "data": {
+          "precision": "sentence",
+          "track": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue-en.wav",
+        "language": "en"
+      },
+      "expect": {
+        "data": {
+          "precision": "sentence",
+          "start_ms": 0,
+          "end_ms": 30000
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue-zh.wav",
+        "language": "fr"
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

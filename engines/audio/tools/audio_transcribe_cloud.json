@@ -1,0 +1,256 @@
+{
+  "name": "audio_transcribe_cloud",
+  "title": "云端转写录音",
+  "summary": "付费云端转写，或区分录音里的说话人",
+  "description": "把录音或视频音轨送到云端转写，按用量计费：默认中文和自动语言送百炼、英文送 OpenAI；区分说话人只走百炼长文件，录音在百炼留 48 小时。逐字稿在本机留底。只在本机转用 audio_transcribe。",
+  "details": "起止时间不写时转整条音轨。逐字稿按设置留底，已完成的同设置稿直接复用，fresh 才重转；每次调用最多做约 8 分钟，没转完时 status 为 partial、next 给接着调的参数（同设置再调也一样），已转的不重做、不重复收费；中途停下后同样接着做。逐字稿页内文字最多约 8000 字，完整稿件作 VTT 附件，之后拿原录音调用 audio_read、audio_find。不会自动换家：speakers 为 true 只走百炼，没有百炼的 Key 报 auth；写了 service 只用它，openai 配 speakers 或只写 speaker_count 报 bad_args；都没写时 zh、auto 走百炼，en 走 OpenAI，那家没 Key 报 auth，可显式指定另一家。百炼无说话人时用 5 分钟直传，有说话人时压成 M4A 上传临时存储再异步转写；临时存储 48 小时自动清、引擎删不掉，结果链接有效期 24 小时，官方写着请勿用于生产环境。提交后的任务未必能取消，取消后仍可能收费。单声道说话人区分建议两小时以内。百炼句级时间并保留逐词时间，OpenAI 只有切片段级时间。上次的付费请求结果不明时一直报 result_unknown，普通再调不重发；redo_unknown 为 true 才重做那几片，可能重复计费。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "language": {
+        "type": "string",
+        "description": "录音语言",
+        "enum": [
+          "zh",
+          "en",
+          "auto"
+        ],
+        "default": "auto"
+      },
+      "start": {
+        "type": "string",
+        "description": "开始时间，如 12:30、1:02:03、750（秒）"
+      },
+      "end": {
+        "type": "string",
+        "description": "结束时间，如 12:30、1:02:03、750（秒）"
+      },
+      "track": {
+        "type": "integer",
+        "description": "第几条音轨，从 1 起",
+        "minimum": 1,
+        "default": 1
+      },
+      "fresh": {
+        "type": "boolean",
+        "description": "是否重新转写已有的完成稿",
+        "default": false
+      },
+      "service": {
+        "type": "string",
+        "description": "指定云端转写服务",
+        "enum": [
+          "bailian",
+          "openai"
+        ]
+      },
+      "speakers": {
+        "type": "boolean",
+        "description": "是否区分说话人（只有百炼支持）",
+        "default": false
+      },
+      "speaker_count": {
+        "type": "integer",
+        "description": "说话人数的提示，不写时自动判断；要配 speakers",
+        "minimum": 2,
+        "maximum": 10
+      },
+      "redo_unknown": {
+        "type": "boolean",
+        "description": "重做结果不明的那几片（可能重复收费）",
+        "default": false
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "概况和开头若干段，标原录音时间、段号和精度；转完时完整逐字稿为 .vtt 附件；一次没转完（每次最多约 8 分钟）交回已转的部分和接着调的参数。data 给稿件编号、路线、覆盖范围、段数、是否复用及附件名。其余用 audio_read 取。 云端结果另标说话人和实际精度，费用随 usage 交回。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "route": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "language": {
+        "type": "string"
+      },
+      "track": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "start_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "end_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "duration_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "precision": {
+        "type": "string",
+        "enum": [
+          "sentence",
+          "segment"
+        ]
+      },
+      "speaker_count": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "segments": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "cached": {
+        "type": "boolean"
+      },
+      "attachment": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "done",
+          "partial"
+        ]
+      },
+      "done_ms": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "id",
+      "route",
+      "track",
+      "start_ms",
+      "end_ms",
+      "duration_ms",
+      "precision",
+      "segments",
+      "total",
+      "cached",
+      "status"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_audio",
+      "message": "这不是能读的音频或带音轨的视频。",
+      "hint": "检查文件格式，换录音或带音轨的视频。",
+      "retry": false
+    },
+    {
+      "kind": "no_audio_track",
+      "message": "没有这条音轨。",
+      "hint": "先用 audio_info 查可用音轨，再指定 track。",
+      "retry": false
+    },
+    {
+      "kind": "busy",
+      "message": "这份录音正在转写。",
+      "hint": "稍后用相同设置再调。",
+      "retry": true
+    },
+    {
+      "kind": "cloud_task_failed",
+      "message": "云端转写任务失败。",
+      "hint": "看说明里的原因，排除后用相同设置接着转。",
+      "retry": true
+    },
+    {
+      "kind": "result_unknown",
+      "message": "上次的付费请求已发出但不知道结果。",
+      "hint": "先告诉用户可能已收费；用户同意重做再加 redo_unknown: true 调用。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "bailian",
+    "unit": "second",
+    "usd_per_unit": 3.06e-05
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/dialogue-zh.wav",
+        "language": "zh",
+        "service": "bailian",
+        "speakers": true,
+        "speaker_count": 2
+      },
+      "expect": {
+        "data": {
+          "precision": "sentence",
+          "speaker_count": 2,
+          "status": "done"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue-en.wav",
+        "language": "en",
+        "service": "openai"
+      },
+      "expect": {
+        "data": {
+          "precision": "segment",
+          "route": "openai"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue-zh.wav",
+        "speakers": true,
+        "speaker_count": 11
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ],
+  "rates": [
+    {
+      "service": "bailian",
+      "unit": "second-singapore",
+      "usd_per_unit": 3.61e-05
+    },
+    {
+      "service": "openai",
+      "unit": "second",
+      "usd_per_unit": 7.5e-05
+    }
+  ],
+  "note": "按待转时长的上界报价，计入切片重叠；百炼长文件只按有声部分计费，直传按服务回报的时长计费。百炼、OpenAI 分别记账；已有完成稿免费，续转只报剩余部分。"
+}

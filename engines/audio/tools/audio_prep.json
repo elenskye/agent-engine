@@ -1,0 +1,140 @@
+{
+  "name": "audio_prep",
+  "title": "裁切和转换录音",
+  "summary": "裁时间段、转换音频或抽取视频音轨",
+  "description": "按原时间线裁切音频、转码或从视频中抽音轨，交回独立的音频文件。要读音轨信息用 audio_info。",
+  "details": "起止时间不写时取对应音轨从头到尾，起始须早于结束且范围在音轨内。WAV 输出 16 kHz 单声道 PCM，M4A 输出 16 kHz 单声道 AAC。视频音轨时间按原视频时间线，扣掉剪辑表和编码延迟。只在 Mac 上解码和编码。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "start": {
+        "type": "string",
+        "description": "开始时间，如 12:30、1:02:03、750（秒）"
+      },
+      "end": {
+        "type": "string",
+        "description": "结束时间，如 12:30、1:02:03、750（秒）"
+      },
+      "format": {
+        "type": "string",
+        "description": "输出格式",
+        "enum": [
+          "wav16k",
+          "m4a"
+        ],
+        "default": "wav16k"
+      },
+      "track": {
+        "type": "integer",
+        "description": "第几条音轨，从 1 起",
+        "minimum": 1,
+        "default": 1
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "result": "音频作附件，data 给格式、时长（毫秒）、采样率、声道及附件名。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "format": {
+        "type": "string",
+        "enum": [
+          "wav16k",
+          "m4a"
+        ]
+      },
+      "duration_ms": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "sample_rate": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "channels": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "attachment": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "format",
+      "duration_ms",
+      "sample_rate",
+      "channels",
+      "attachment"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_audio",
+      "message": "这不是能读的音频或带音轨的视频。",
+      "hint": "检查文件格式，换录音或带音轨的视频。",
+      "retry": false
+    },
+    {
+      "kind": "no_audio_track",
+      "message": "没有这条音轨。",
+      "hint": "先用 audio_info 查可用音轨，再指定 track。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/dialogue-zh.wav",
+        "start": "5",
+        "end": "10"
+      },
+      "expect": {
+        "data": {
+          "format": "wav16k",
+          "duration_ms": 5000,
+          "sample_rate": 16000,
+          "channels": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/two-tracks.mov",
+        "track": 2
+      },
+      "expect": {
+        "data": {
+          "format": "wav16k",
+          "sample_rate": 16000,
+          "channels": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue-zh.wav",
+        "track": 0
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

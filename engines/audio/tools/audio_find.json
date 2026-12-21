@@ -1,0 +1,147 @@
+{
+  "name": "audio_find",
+  "title": "在录音逐字稿里找字",
+  "summary": "在已有逐字稿或字幕中按词句找时间点",
+  "description": "在录音已有的逐字稿或 VTT、SRT 字幕中找词句，交回每处时间、段号、说话人、原文和前后文。没有完成稿时先转写。",
+  "details": "录音读留底的完成稿，范围和音轨须被稿件覆盖；带说话人的稿优先，其次最新。字幕文件直接读，不留底。简繁、全半角、大小写和断行归一化后查找，交回原样文字；整句没有命中才按词找，按词时每个词各算一处。整句跨相邻两段也能找到，位置给跨段范围；有逐词时间时细化命中处。转写稿来源 asr，直接读的字幕为 text。沿用原稿的时间精度。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "track": {
+        "type": "integer",
+        "description": "第几条音轨，从 1 起",
+        "minimum": 1,
+        "default": 1
+      },
+      "query": {
+        "type": "string",
+        "description": "要找的词或句子"
+      },
+      "max_hits": {
+        "type": "integer",
+        "description": "最多交回几处；0 只计数",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 20
+      },
+      "context": {
+        "type": "integer",
+        "description": "前后各留多少字",
+        "minimum": 0,
+        "maximum": 200,
+        "default": 40
+      },
+      "start": {
+        "type": "string",
+        "description": "开始时间，如 12:30、1:02:03、750（秒）"
+      },
+      "end": {
+        "type": "string",
+        "description": "结束时间，如 12:30、1:02:03、750（秒）"
+      },
+      "speaker": {
+        "type": "string",
+        "description": "只取这个说话人的段，如 S1"
+      }
+    },
+    "required": [
+      "file",
+      "query"
+    ]
+  },
+  "result": "每处给时间（毫秒）、段号或跨段范围、可选说话人、命中文字及前后文、整句或按词、来源；另给总数和截断标记。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hits",
+      "total",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_audio",
+      "message": "这不是能读的音频或带音轨的视频。",
+      "hint": "检查文件格式，换录音或带音轨的视频。",
+      "retry": false
+    },
+    {
+      "kind": "no_audio_track",
+      "message": "没有这条音轨。",
+      "hint": "先用 audio_info 查可用音轨，再指定 track。",
+      "retry": false
+    },
+    {
+      "kind": "no_transcript",
+      "message": "找不到盖住所问范围的完成稿。",
+      "hint": "先用 audio_info 看已有稿的范围；用 audio_transcribe 或 audio_transcribe_cloud 转写所需时间段。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/dialogue.vtt",
+        "query": "hello world"
+      },
+      "expect": {
+        "data": {
+          "total": 1,
+          "truncated": false
+        },
+        "contains": "HELLO WORLD"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue.srt",
+        "query": "项目讨论明天继续"
+      },
+      "expect": {
+        "data": {
+          "total": 1,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/dialogue.vtt",
+        "query": "hello",
+        "context": -1
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}

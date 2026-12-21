@@ -1,0 +1,155 @@
+{
+  "name": "image_find",
+  "title": "在图片里找字",
+  "summary": "识别并定位图片中的词句和上下文",
+  "description": "在本机识别图片中的文字并找词句，交回每处的像素框、方位、行号和前后文。要读整张图片的文字用 image_ocr。",
+  "details": "简繁、全半角、大小写和断行归一化后查找，交回原样文字；整句没有命中才按词找，按词时每个词各算一处。位置用转正后的整图像素，方位按九宫格，来源为 ocr。只处理首帧；没认出字或没找到时交空结果。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string",
+        "description": "文件的路径"
+      },
+      "query": {
+        "type": "string",
+        "description": "要找的词或句子"
+      },
+      "max_hits": {
+        "type": "integer",
+        "description": "最多交回几处；0 只计数",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 20
+      },
+      "context": {
+        "type": "integer",
+        "description": "前后各留多少字",
+        "minimum": 0,
+        "maximum": 200,
+        "default": 40
+      },
+      "box": {
+        "type": "object",
+        "description": "转正后的像素框，左上角为原点",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "左边距，像素",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "description": "上边距，像素",
+            "minimum": 0
+          },
+          "w": {
+            "type": "integer",
+            "description": "宽，像素",
+            "minimum": 1
+          },
+          "h": {
+            "type": "integer",
+            "description": "高，像素",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ]
+      }
+    },
+    "required": [
+      "file",
+      "query"
+    ]
+  },
+  "result": "每处给像素框、方位、行号、命中文字与前后文、整句或按词、来源 ocr；另给总数和截断标记。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hits",
+      "total",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "not_image",
+      "message": "这不是能读的图片。",
+      "hint": "检查文件格式，换一张图片。",
+      "retry": false
+    },
+    {
+      "kind": "decode_failed",
+      "message": "图片无法解码。",
+      "hint": "文件可能坏了，换原图或重新导出。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "local"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "query": "hello"
+      },
+      "expect": {
+        "data": {
+          "total": 1,
+          "truncated": false
+        },
+        "contains": "HELLO"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "query": "XYZ123456"
+      },
+      "expect": {
+        "data": {
+          "total": 0,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/text.png",
+        "query": "HELLO",
+        "max_hits": -1
+      },
+      "expect": {
+        "error": "bad_args"
+      }
+    }
+  ]
+}
