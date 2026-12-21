@@ -1,6 +1,6 @@
 # engine-image 设计稿
 
-1.7.0 第 1 期写的设计（还没有代码）：读图、整理图、看局部、画 SVG、本机识别图里的字和找字，另给 PDF 和三家 Office 引擎当底层库用。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 2 期写 `toolkit.md`。和计划不一样的地方以本文为准。
+1.7.0 第 1 期写的设计（还没有代码）：读图、整理图、看局部、画 SVG、本机识别图里的字和找字，另给 PDF 和三家 Office 引擎当底层库用。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 3 期写 `toolkit.md`。和计划不一样的地方以本文为准。
 
 ## 1. 分层和 feature
 
@@ -27,7 +27,7 @@
   | 全开（加音频的解码、VAD、WebSocket） | 24 秒 | 5.08 MB | 124 |
 
   Vision、ImageIO、AudioToolbox 都是系统框架，几乎不占体积；重的是 `image` 和 `resvg`（含字体排版），约多 4.4 MB、二十秒编译。`engine` 和两家 App 本来就是十几 MB 起，能接受；不再往下拆。
-- **依赖**（第 2 期登记进 `THIRD_PARTY.md`）：`image` ^0.25（关掉默认 feature，只开 `png`、`jpeg`、`gif`、`webp`、`tiff`、`bmp`，不开 `rayon`）、`resvg` ^0.51（`text`、`system-fonts`、`memmap-fonts`，不开 `raster-images` 以外的网络能力）、`img-parts` ^0.4（JPEG、PNG、WebP 的段和块）、`kamadak-exif` ^0.6（读 EXIF）；Mac 上 `objc2-image-io`、`objc2-core-graphics`、`objc2-vision`（PDF 已经在用的那一系）。XMP 自己解析（只认 RDF 的那几种写法，§6.2），不引 XML 库以外的东西。
+- **依赖**（第 3 期登记进 `THIRD_PARTY.md`）：`image` ^0.25（关掉默认 feature，只开 `png`、`jpeg`、`gif`、`webp`、`tiff`、`bmp`，不开 `rayon`）、`resvg` ^0.51（`text`、`system-fonts`、`memmap-fonts`，不开 `raster-images` 以外的网络能力）、`img-parts` ^0.4（JPEG、PNG、WebP 的段和块）、`kamadak-exif` ^0.6（读 EXIF）；Mac 上 `objc2-image-io`、`objc2-core-graphics`、`objc2-vision`（PDF 已经在用的那一系）。XMP 自己解析（只认 RDF 的那几种写法，§6.2），不引 XML 库以外的东西。
 - **非 Mac**：纯 Rust 的照常；HEIC、AVIF、转色、识别报 `unsupported`。
 
 ## 2. 位置
@@ -47,7 +47,7 @@
 | 交给模型看的附件（`image_crop`） | 长边 1568、5 MiB 以内 | 自动缩并在结果里说明缩了多少 |
 | SVG | 文件 10 MB、嵌套 64 层、元素 20 万个、内嵌数据合计 20 MB、出图 4000 万像素 | `too_large` / `unsafe_svg` |
 
-解码前先看像素数；解码、缩放、编码之间查取消。`image` 的 Lanczos 缩放用浮点的中间图（每像素 16 字节），峰值约是 RGBA8 位图的六倍：5000 万像素约 1.2 GB，所以上限定在这里。第 2 期实测峰值，超了再收。
+解码前先看像素数；解码、缩放、编码之间查取消。`image` 的 Lanczos 缩放用浮点的中间图（每像素 16 字节），峰值约是 RGBA8 位图的六倍：5000 万像素约 1.2 GB，所以上限定在这里。第 3 期实测峰值，超了再收。
 
 ## 4. 六件工具
 
@@ -82,7 +82,7 @@
 - 透明图出 JPEG 时铺白底，并在 `data` 里说明。
 - 16 位、CMYK 的 TIFF / JPEG：转成 8 位 sRGB；CMYK 只在 Mac 上转（经 CoreGraphics），非 Mac 报 `unsupported`。
 
-## 6. 元数据（第 3 期做，这里先定规则）
+## 6. 元数据（第 4 期做，这里先定规则）
 
 ### 6.1 读
 
@@ -94,7 +94,7 @@
 | AIGC 隐式标识 | XMP 的 `TC260:AIGC`（命名空间 `http://www.tc260.org.cn/ns/AIGC/1.0/`）；替代写法：EXIF `UserComment`、PNG `tEXt`/`iTXt` 的 `AIGC` 键 | 原文和解析出的字段（`Label`、`ContentProducer`、`ProduceID`、`ContentPropagator`、`PropagateID`、两个保留码）；几处都有且不一致时都列出并标「不一致」 |
 | C2PA | JPEG APP11 的 JUMBF（标签 `c2pa`）、PNG `caBX`、WebP `C2PA` 块、HEIC / AVIF 的 `uuid` box、TIFF / 别的看到 JUMBF 就报 | 有没有、在哪、清单存储的字节数、能不能搬（§6.3）；**不验签**，结果写「未验证」 |
 
-- 实测：豆包 App 直接下载的 JPEG 把 `TC260:AIGC` 写在 XMP 里，值是一段 JSON 字符串（`{"Label":"1","ContentProducer":"doubao",…}`）；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段）。元宝、LiblibAI、可灵、通义的 PNG 也带 TC260 字段（具体写法第 3 期逐个核）。
+- 实测：豆包 App 直接下载的 JPEG 把 `TC260:AIGC` 写在 XMP 里，值是一段 JSON 字符串（`{"Label":"1","ContentProducer":"doubao",…}`）；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段）。元宝、LiblibAI、可灵、通义的 PNG 也带 TC260 字段（具体写法第 4 期逐个核）。
 
 ### 6.2 XMP 只认 RDF 的这几种写法
 
@@ -123,14 +123,14 @@
 - **栅格化**：`usvg` 解析（`max_depth` 64）、`resvg` 画，外部图片的解析器换成「一律不取」；字体用系统字体（`fontdb` 加载系统字体目录），中文缺字时按 PingFang SC → Hiragino Sans GB → Songti SC 补；`font-family` 都找不到的报出族名。不支持的特性（滤镜里的个别原语、`<animate>`）照 `usvg` 的报告如实写。
 - 输出尺寸：`width` / `height` / `dpi` 只能给一个，默认按 SVG 自己的 `viewBox` 以 96 DPI；超 4000 万像素报 `too_large`。
 
-## 8. 识别（第 4 期做）
+## 8. 识别（第 5 期做）
 
 - **搬家**：PDF 现在的 `sys/ocr.rs`（Vision 调用：位图 → 行、框、字符范围）和 `ocr/order.rs`（排阅读顺序）里和 PDF 无关的部分搬进 `vision`；PDF 的画页、坐标换算、缓存、搜索和写文字层用的两种字符框留在原处，PDF 对外接口不变。用固定的识别结果测阅读顺序、字符映射、坐标，搬前搬后逐字一样。
 - **超长图分块**：高宽比超过 3（或高超过 8000 像素）时切成高约 2 倍宽的块，上下重叠 10%；重叠区里同一行（框重合过半且字相同）只留一份。分块的框换算回整图坐标。
 - **语言**：`languages` 默认 `["zh-Hans", "en-US"]`；Vision 的识别等级用「准确」。
 - **结果**：一行 = 文字、框、置信度（0–1）；`text` 里按行列出，前面带 `[行号]`，置信度低于 0.5 的行标「?」。
 
-## 9. 给 Office 引擎的接口（第 5 期做）
+## 9. 给 Office 引擎的接口（第 6 期做）
 
 ```rust
 let prepared = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(), &cancel)?;

@@ -1,6 +1,6 @@
 # engine-audio 设计稿
 
-1.7.0 第 1 期写的设计（还没有代码）：读录音的信息、裁和转码、本机转写、云端转写（百炼、OpenAI）、逐字稿的留底和分页读、找，另给 Rust 调用方一个流式接口。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 6 期写 `toolkit.md`。和计划不一样的地方以本文为准。
+1.7.0 第 1 期写的设计（还没有代码）：读录音的信息、裁和转码、本机转写、云端转写（百炼、OpenAI）、逐字稿的留底和分页读、找，另给 Rust 调用方一个流式接口。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 7 期写 `toolkit.md`。和计划不一样的地方以本文为准。
 
 ## 1. 分层和 feature
 
@@ -12,13 +12,13 @@
 | `decode` | Mac 上 AudioToolbox（`ExtAudioFile`）读常见音频、AVFoundation（`AVAssetReader`）抽视频里的音轨，出 16 kHz 单声道 PCM；系统编码器出 M4A / WAV（`src/sys/`） | `decode` |
 | `vad` | 纯 Rust 的 Earshot（权重内置）找语音段和切点 | `decode` |
 | `plan` | 按后端声明的切片长度在静音处切、记采样帧偏移、合并时去重叠（§4） | `decode` |
-| `local` | 本机后端（可插拔，主选第 6 期前站主定，§6.1） | `local-<名>` |
+| `local` | 本机后端（可插拔，主选第 7 期前站主定，§6.1） | `local-<名>` |
 | `cloud` | 百炼（临时存储 + 异步任务；5 分钟直传）、OpenAI（`gpt-transcribe`）的客户端和模拟服务 | `cloud` |
-| `stream` | 流式接口（第 9 期，§9） | `stream` |
+| `stream` | 流式接口（第 10 期，§9） | `stream` |
 | `tools` | 六件工具 | `tools` |
 
 - `engine` 命令开 `tools` + `decode` + `cloud` + 主选的本机后端；两家 App 编进来的只要它们用到的（Pomelo 以后的 Scriber 要 `stream`）。
-- **依赖**：engine-txt（只用字幕解析）、`earshot` ^2.0、`ureq` ^3.5（和 PDF、网页同一套 TLS 配法）；Mac 上 `objc2-audio-toolbox`、`objc2-av-foundation`；`stream` 加 `tungstenite` ^0.30。量过：解码和 VAD 几乎不占体积（系统框架 + 一个小包），见 engine-image 设计稿 §1 的表。本机后端的原生库另量（第 2–5 期的实测）。
+- **依赖**：engine-txt（只用字幕解析）、`earshot` ^2.0、`ureq` ^3.5（和 PDF、网页同一套 TLS 配法）；Mac 上 `objc2-audio-toolbox`、`objc2-av-foundation`；`stream` 加 `tungstenite` ^0.30。量过：解码和 VAD 几乎不占体积（系统框架 + 一个小包），见 engine-image 设计稿 §1 的表。本机后端的原生库另量（第 3–6 期的实测）。
 - **非 Mac**：默认这几块照常（读 `.vtt` / `.srt`、`audio_read`、`audio_find`、留底），其余报 `unsupported`。
 
 ## 2. 位置
@@ -82,7 +82,7 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 
 ### 6.1 本机（`audio_transcribe`）
 
-- **可插拔**：`trait Local { fn window(&self) -> Window; fn transcribe(&mut self, pcm: &[i16], context: Option<&str>, cancel) -> Result<Vec<Piece>> }`；主选在第 2–5 期三路实测（Whisper turbo、SenseVoice、苹果 SpeechAnalyzer）后由站主定，第 6 期前定。可以留两路（如中文 SenseVoice、英文 Whisper），由 `language` 选。
+- **可插拔**：`trait Local { fn window(&self) -> Window; fn transcribe(&mut self, pcm: &[i16], context: Option<&str>, cancel) -> Result<Vec<Piece>> }`；主选在第 3–6 期三路实测（Whisper turbo、SenseVoice、苹果 SpeechAnalyzer）后由站主定，第 7 期前定。可以留两路（如中文 SenseVoice、英文 Whisper），由 `language` 选。
 - 模型放 `local/audio/models/`，环境变量指（App 用 `cp -c` 克隆一份到自己不进 Git 的地方，照根 `CLAUDE.md`「三」）；原生库用 feature 隔开，`check.sh` 的基础组不带。缺模型报 `no_local_model`，**不会自己改走云端**。
 - 不联网、不花钱；推理库的线程数设上限（4）。
 
@@ -136,7 +136,7 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 - **已有留底的**：转写工具先看有没有同一种设置、已完成的稿，有就直接交回（不花钱、结果里写「用的是之前转好的」）；参数加 `fresh: true` 才重转。
 - **和 `txt_*` 的分工**：`txt_*` 把字幕当文字文件读、改；`audio_*` 管录音、逐字稿的时间线和说话人。
 
-## 9. 流式接口（第 9 期，只在 Rust 库）
+## 9. 流式接口（第 10 期，只在 Rust 库）
 
 ```rust
 let mut session = stream::Session::start(backend, &options, &ctx)?;   // 本机 / 百炼实时 / OpenAI 实时
