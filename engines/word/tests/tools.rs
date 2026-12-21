@@ -86,7 +86,7 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
             "word_create",
             "word_edit",
             "word_format",
-            "word_check",
+            "word_count",
             "word_style",
             "word_math",
             "word_math_edit",
@@ -452,6 +452,64 @@ fn compare_reports_every_change() {
     )
     .unwrap_err();
     assert_eq!(err.kind, "not_docx", "{}", err.message);
+}
+
+#[test]
+fn compare_paginates_and_binds_both_files() {
+    let old = "samples/out/v10-compare-old.docx";
+    let new = "samples/out/v10-compare-new.docx";
+    let whole = call("word_compare", json!({"old": old, "new": new})).unwrap();
+    let mut args = json!({"old": old, "new": new, "limit": 3});
+    let mut page = call("word_compare", args.clone()).unwrap();
+    assert_eq!(page.attachments.len(), 1);
+    assert_eq!(page.data["items"].as_array().unwrap().len(), 3);
+    assert_eq!(page.data["truncated"], true);
+    let cursor = page.data["next"].clone();
+    assert_eq!(cursor["offset"], 3);
+    assert_eq!(cursor["files"].as_str().unwrap().len(), 16);
+    let mut all = Vec::new();
+    loop {
+        assert_eq!(page.data["counts"], whole.data["counts"]);
+        all.extend(page.data["items"].as_array().unwrap().iter().cloned());
+        if page.data["truncated"] == false {
+            assert!(page.data.get("next").is_none());
+            assert!(page.next.is_none());
+            break;
+        }
+        args["after"] = page.data["next"].clone();
+        page = call("word_compare", args.clone()).unwrap();
+        assert!(page.attachments.is_empty());
+        assert!(page.data.get("bytes").is_none());
+        assert!(page.data.get("name").is_none());
+        assert!(page.data["items"].as_array().unwrap().len() <= 3);
+    }
+    assert_eq!(&all, whole.data["items"].as_array().unwrap());
+    for (old, new) in [(new, new), (old, old)] {
+        let err = call(
+            "word_compare",
+            json!({"old": old, "new": new, "after": cursor}),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, "stale_cursor");
+        assert!(err.retry);
+    }
+    let mut invalid = cursor;
+    invalid["offset"] = json!(99);
+    let err = call(
+        "word_compare",
+        json!({"old": old, "new": new, "after": invalid}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+}
+
+#[test]
+fn old_count_name_only_suggests_the_new_name() {
+    let err = call("word_check", json!({"file": "samples/out/sample.docx"})).unwrap_err();
+    assert_eq!(err.kind, "bad_args");
+    assert_eq!(err.hint, "已改名 word_count，参数不变");
+    let out = call("word_count", json!({"file": "samples/out/sample.docx"})).unwrap();
+    assert_eq!(out.data["items"].as_array().unwrap().len(), 5);
 }
 
 #[test]

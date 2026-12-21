@@ -120,10 +120,19 @@ impl Switches {
             Err(e) => return Err(e),
         };
         Ok(match serde_json::from_slice::<SwitchFile>(&bytes) {
-            Ok(file) if file.version == SWITCH_VERSION => Self {
-                callers: file.callers,
-                warning: None,
-            },
+            Ok(mut file) if file.version == SWITCH_VERSION => {
+                for tools in file.callers.values_mut() {
+                    for &(old, new) in crate::tool::RENAMED {
+                        if let Some(on) = tools.remove(old) {
+                            tools.entry(new.into()).or_insert(on);
+                        }
+                    }
+                }
+                Self {
+                    callers: file.callers,
+                    warning: None,
+                }
+            }
             _ => Self {
                 callers: BTreeMap::new(),
                 warning: Some(SWITCH_WARNING),

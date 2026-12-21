@@ -17,7 +17,7 @@
 | `word_create` | §3 |
 | `word_edit` | §5 |
 | `word_format`、`word_style` | §6 |
-| `word_check` | §6、§7 |
+| `word_count` | §6、§7 |
 | `word_math`、`word_math_edit` | §12.2 |
 | `word_comment` | §12.3 |
 | `word_table` | §12.4、§12.11 |
@@ -86,7 +86,7 @@ App 交内容和样子（`neutral::Doc`：`title`、`meta`、`blocks`、`look`�
 
 ## 7. 字数
 
-`wordcount`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差，规矩写在它开头（借本机 Word 实测）。自动编号怎么数在 `numbering`（目录条目也用）。`word_check` 的摘要字数默认照搬来的算法，`method: word` 照这里的。
+`wordcount`：和 Word「字数统计」不勾「包括文本框、脚注和尾注」时一字不差，规矩写在它开头（借本机 Word 实测）。自动编号怎么数在 `numbering`（目录条目也用）。`word_count` 的摘要字数默认照搬来的算法，`method: word` 照这里的。
 
 ## 8. 样本和真实文件
 
@@ -175,7 +175,7 @@ App 交内容和样子（`neutral::Doc`：`title`、`meta`、`blocks`、`look`�
 
 ### 12.6 页图：`word_pages`（`pages`，Mac）
 
-- **借 Word**：照 Excel 的 `excel_pages`，走 engine-core 的槽位（core 设计稿 §13）：副本放进槽位、经系统「打开文件」交给 Word、存成 PDF、用完不保存关掉；锁排队，不退出 Word。PDF 交 engine-pdf 画。
+- **借 Word**：照 Excel 的 `excel_pages`，走 engine-core 的槽位（core 设计稿 §13）：副本放进槽位、经系统「打开文件」交给 Word、存成 PDF、用完不保存关掉；锁排队，不退出 Word。等副本出现最多一分钟，没出现先按名字关自己的副本，再开再等一次；仍没出现报可重试的 `word_stuck`。PDF 交 engine-pdf 画。
 - **交给 Word 的副本**（`pages::prepared`）：.docx 去掉 `w:updateFields` 和域上的 `w:dirty`（两样都会弹框问要不要更新域，框不关就导不出、还挡住后面的），域的 `w:dirty` 按 XML 属性位置精确删除，域指令原文字及其他命名空间同名属性照旧；外链图片和远程模板改指不存在的文件（core `docs/design.md` §13），关系部件按原编码（UTF-8、带 BOM 的 UTF-16LE/BE）写回，模板的主部件类型改成普通文档（带宏的存 .docm，宏照槽位强制禁用），别的部件逐字节不动；旧格式原样交。打开前把 Word 的 `display alerts` 设成不提示，做完改回原值。
 - **缓存**：同一份字节（SHA-256 前 16 位）导出的 PDF 放系统临时目录 `engine-word-pages-<前 16 位>.pdf`，命中不借 Word、修改时间改成现在，坏了删掉重借；`clean.sh --round` 清一天没动的。
 - **页码**是 PDF 的物理页（Word 状态栏的「第 N 页」）；一次最多 5 页。
@@ -203,6 +203,7 @@ App 交内容和样子（`neutral::Doc`：`title`、`meta`、`blocks`、`look`�
 - **对齐**：一个容器里的段和表格按块求差（Myers），没对上的一块里字重合度 ≥ 0.5 的按先后配成「改了的段」，段内按字（汉字一个、英文一个词）标不同；差别碰到域、公式、图、内容控件、脚注引用的段整段换写。两边对上的表格逐行逐格比；旧稿多的行、整张表格不插回，只列出。
 - **只列出的**：脚注尾注、页眉页脚、文本框、块级内容控件里的不同，只有格式不同的段。
 - **已有修订**：新稿有修订报 `not_editable`；旧稿的先在内存里全部接受再比。
+- **分页**：工具的 `items` 每次最多 `limit` 条（默认 300，1–3000），`counts` 为全量；`truncated` 时用 `next`（offset、files）续取。files 照 §12.17 取两份原文件 SHA-256 十六进制串（旧稿在前）拼接后再取 SHA-256 前 16 位；不符报 `stale_cursor`。续取只列清单及总数，跳过修订文件写出。
 - **核对**：全部接受每段的字 = 新稿，全部拒绝 = 旧稿（除清单里的例外），正文以外的部件逐字节一样。新稿独有的段带分节符时保留分节，拒绝后的空段逐处列出并纳入核对。
 
 ### 12.10 清稿：`word_clean`（`clean`）

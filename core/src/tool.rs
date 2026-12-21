@@ -414,3 +414,6 @@ fn valid_id(name: &str) -> bool {
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         })
 }
+
+/// 已改名的工具；旧名只用于提示和读取已有开关。
+pub(crate) const RENAMED: &[(&str, &str)] = &[("word_check", "word_count")];

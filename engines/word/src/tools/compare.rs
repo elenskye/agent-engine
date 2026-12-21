@@ -5,12 +5,13 @@ use std::fmt::Write as _;
 
 use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{DATA_NOTE, edited_name, file_label, tool_error, tool_error_in};
 use crate::compare::{self, Item, Kind, Options};
 use crate::{Document, Error};
 
-/// 报告里逐条列出的最多几处（清单全部在 data 里）
+/// 报告里逐条列出的最多几处（本页清单在 data 里）
 const LIST: usize = 20;
 /// 报告里每处一行最多几个字
 const LINE: usize = 120;
@@ -44,14 +45,61 @@ pub(crate) fn word_compare(
     let opts = Options::now(author);
     opts.validate().map_err(|e| bad(e.to_string()))?;
     let check_only = args["check_only"].as_bool().unwrap_or(false);
-    let old = open(&old_file, ctx, "旧稿")?;
-    let new = open(&new_file, ctx, "新稿")?;
-    let out = compare::run_with(&old, &new, &opts, ctx.cancel)
-        .map_err(|e| tool_error_in("word_compare", e))?;
+    let limit = super::usize_arg(args, "limit", 300);
+    let after = &args["after"];
+    let offset = if after.is_null() {
+        0
+    } else {
+        after["offset"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| bad("after 要填上次 data.next 的续取位置".into()))?
+    };
+    let old_bytes = ctx.files.read(&old_file)?;
+    ctx.cancel.check()?;
+    let new_bytes = ctx.files.read(&new_file)?;
+    ctx.cancel.check()?;
+    let old_sha256 = crate::verify::hex(&Sha256::digest(&old_bytes));
+    let new_sha256 = crate::verify::hex(&Sha256::digest(&new_bytes));
+    let digest = Sha256::digest(format!("{old_sha256}{new_sha256}"));
+    let files = crate::verify::hex(&digest[..8]);
+    if !after.is_null() {
+        let bound = after["files"]
+            .as_str()
+            .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| bad("after.files 要填上次 data.next 的 16 位绑定值".into()))?;
+        if !bound.eq_ignore_ascii_case(&files) {
+            return Err(ToolError::new(
+                "stale_cursor",
+                "文件在两次对比之间变了",
+                "不带 after，从头比。",
+                true,
+            ));
+        }
+    }
+    let old = open(old_bytes, &old_file, "旧稿")?;
+    let new = open(new_bytes, &new_file, "新稿")?;
+    let mut out = if after.is_null() {
+        compare::run_with(&old, &new, &opts, ctx.cancel)
+    } else {
+        compare::list_with(&old, &new, &opts, ctx.cancel)
+    }
+    .map_err(|e| tool_error_in("word_compare", e))?;
+    let total = out.items.len();
+    if offset > total {
+        return Err(bad(format!("after.offset 超出改动总数 {total}")));
+    }
+    let end = offset.saturating_add(limit).min(total);
+    let truncated = end < total;
+    let next = truncated.then(|| json!({"offset": end, "files": files}));
+    out.items.truncate(end);
+    out.items.drain(..offset);
 
     let c = &out.counts;
     let (olabel, nlabel) = (file_label(&old_file), file_label(&new_file));
-    let mut text = if out.same {
+    let mut text = if !after.is_null() {
+        format!("继续取改动清单（共 {total} 处）。")
+    } else if out.same {
         format!("「{olabel}」和「{nlabel}」正文和表格里的字一样，没有要写的修订，没出新文件。")
     } else {
         let tail = if check_only {
@@ -70,8 +118,16 @@ pub(crate) fn word_compare(
             c.changed, c.added, c.deleted
         )
     };
-    if c.format > 0 {
+    if after.is_null() && c.format > 0 {
         let _ = write!(text, "另有 {} 段字一样、格式不同（没写成修订）。", c.format);
+    }
+    if !out.items.is_empty() {
+        let _ = write!(
+            text,
+            "\n改动清单第 {}–{} 处（共 {total} 处）",
+            offset + 1,
+            end
+        );
     }
     let shown: Vec<&Item> = out
         .items
@@ -84,7 +140,7 @@ pub(crate) fn word_compare(
     if shown.len() > LIST {
         let _ = write!(
             text,
-            "\n……还有 {} 处（全部在 data.items 里）",
+            "\n……还有 {} 处（本页全部在 data.items 里）",
             shown.len() - LIST
         );
     }
@@ -106,10 +162,24 @@ pub(crate) fn word_compare(
             let _ = write!(text, "\n……还有 {} 处", unmarked.len() - LIST);
         }
     }
-    for w in &out.warnings {
-        let _ = write!(text, "\n提醒：{w}");
+    if after.is_null() {
+        for w in &out.warnings {
+            let _ = write!(text, "\n提醒：{w}");
+        }
     }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    if !after.is_null() {
+        data = json!({"items": data["items"], "counts": data["counts"]});
+    }
+    data["truncated"] = json!(truncated);
+    if let Some(cursor) = &next {
+        data["next"] = cursor.clone();
+        let _ = write!(
+            text,
+            "\n还有 {} 处，原样将 {cursor} 传给 after 续取。",
+            total - end
+        );
+    }
     // 和别的写工具一样每条带 op、index（整次一项：compare、0），见 `origin`
     if let Some(items) = data["items"].as_array_mut() {
         for it in items.iter_mut().filter_map(Value::as_object_mut) {
@@ -153,14 +223,13 @@ pub(crate) fn word_compare(
         text,
         data,
         attachments,
+        next: next.map(|cursor| json!({"after": cursor})),
         ..Output::default()
     })
 }
 
 /// 读一份、打开；旧格式报 `not_docx`
-fn open(file: &str, ctx: &Ctx<'_>, which: &str) -> Result<Document, ToolError> {
-    let bytes = ctx.files.read(file)?;
-    ctx.cancel.check()?;
+fn open(bytes: Vec<u8>, file: &str, which: &str) -> Result<Document, ToolError> {
     Document::open(&bytes).map_err(|e| match e {
         Error::NotDocx { .. } => ToolError::new(
             "not_docx",

@@ -65,6 +65,18 @@ fn args(file: &Path, rest: &str) -> String {
 }
 
 #[test]
+fn renamed_word_tool_suggests_new_name() {
+    let dir = temp();
+    let run = engine(dir.path(), &["call", "word_check", "{}", "--json"], None);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.out.contains("已改名 word_count，参数不变"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
 fn version_list_and_tools() {
     let dir = temp();
     let run = engine(dir.path(), &["--version"], None);
@@ -81,6 +93,7 @@ fn version_list_and_tools() {
     for tool in [
         "web_extract",
         "word_read",
+        "word_count",
         "txt_find",
         "excel_read",
         "ppt_read",

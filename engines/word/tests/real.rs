@@ -20,7 +20,7 @@
 //!   ENGINE_WORD_REAL=local cargo test --test real real_format -- --ignored --nocapture
 //!
 //! 三个工具（`real_tools`）：`word_format` 照 `format-cases.json` 排十次，交回的文件和对照逐字节一样；
-//! `word_check` 五项都数得出；`word_style` 每份论文跑三组（`format_cases::style_runs`），读回来文字一字不差、
+//! `word_count` 五项都数得出；`word_style` 每份论文跑三组（`format_cases::style_runs`），读回来文字一字不差、
 //! 段落数不变。改好的文件存到 `local/tmp/word/word-style/`，给 `tests/word_app.rs` 拿去让 Word 打开。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --test real real_tools -- --ignored --nocapture
@@ -587,8 +587,8 @@ fn real_tools() {
     {
         let file = thesis.join(format!("src/{stem}.docx"));
         let path = file.to_string_lossy().to_string();
-        // word_check：五项
-        match call("word_check", &serde_json::json!({ "file": path })) {
+        // word_count：五项
+        match call("word_count", &serde_json::json!({ "file": path })) {
             Ok(out) => {
                 let items = out.data["items"].as_array().unwrap();
                 let shown: Vec<String> = items
@@ -603,19 +603,19 @@ fn real_tools() {
                     .collect();
                 if items.iter().any(|i| i["ok"].is_null()) {
                     failed.push(format!(
-                        "word_check {short}：有没数出来的：{}",
+                        "word_count {short}：有没数出来的：{}",
                         shown.join("、")
                     ));
                 } else {
-                    println!("✓ word_check {short}：{}", shown.join("、"));
+                    println!("✓ word_count {short}：{}", shown.join("、"));
                 }
             }
-            Err(e) => failed.push(format!("word_check {short}：{e:?}")),
+            Err(e) => failed.push(format!("word_count {short}：{e:?}")),
         }
         // 摘要字数的两种数法：都数得出，报两个数
         let abs = |method: &str| {
             call(
-                "word_check",
+                "word_count",
                 &serde_json::json!({ "file": path, "items": [{ "kind": "abstract_zh_chars", "method": method }] }),
             )
             .ok()
@@ -623,9 +623,9 @@ fn real_tools() {
         };
         match (abs("pith"), abs("word")) {
             (Some(p), Some(w)) if p != "没找到" && w != "没找到" => {
-                println!("✓ word_check {short} 摘要：pith {p}、word {w}")
+                println!("✓ word_count {short} 摘要：pith {p}、word {w}")
             }
-            other => failed.push(format!("word_check {short} 摘要两种数法：{other:?}")),
+            other => failed.push(format!("word_count {short} 摘要两种数法：{other:?}")),
         }
         // word_style：几组，读回来文字一字不差
         let before = Document::open(&std::fs::read(&file).unwrap()).unwrap();

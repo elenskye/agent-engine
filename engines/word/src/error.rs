@@ -67,6 +67,8 @@ pub enum Error {
     AutomationDenied(&'static str),
     /// 借系统或别的 App 做的事没在时限内做完；内容是做的什么
     Timeout(&'static str),
+    /// 两次等 Word 打开副本都超时。
+    WordOpenTimeout,
     /// 段落编号超出、范围写法不对；内容是一句中文说明（「没有第 900 段：正文一共 655 段」）
     BadRange(String),
     /// 中性文档或 Markdown 不合格：引用的图片没给、图片格式认不出、标题级别不对……；内容是一句中文说明
@@ -113,6 +115,7 @@ impl Error {
             Error::AppMissing(_) => "app_missing",
             Error::AutomationDenied(_) => "automation_denied",
             Error::Timeout(_) => "timeout",
+            Error::WordOpenTimeout => "word_stuck",
             Error::BadRange(_) => "bad_range",
             Error::BadDoc(_) => "bad_doc",
             Error::VerifyFailed(_) => "verify_failed",
@@ -175,7 +178,7 @@ impl Error {
             Error::NoRevisions => "文档里没有修订，不用接受或拒绝；要改字用 word_edit。",
             Error::BadImage(_) => "请 App 先把图片转成 PNG（或 JPEG、GIF），再交来。",
             Error::Word(engine_core::office::Error::Busy(_)) => "过一会儿再试。",
-            Error::Word(engine_core::office::Error::Stuck(_)) => {
+            Error::WordOpenTimeout | Error::Word(engine_core::office::Error::Stuck(_)) => {
                 "请用户切到 Word 看看，有对话框就关掉再试；文档很大时多等一会儿再试，别连着重试。"
             }
             Error::Word(_) => {
@@ -202,6 +205,7 @@ impl Error {
                 | Error::BadArgs(_)
                 | Error::AutomationDenied(_)
                 | Error::Timeout(_)
+                | Error::WordOpenTimeout
                 | Error::Word(_)
                 | Error::Internal(_)
         )
@@ -262,6 +266,7 @@ impl fmt::Display for Error {
                 "没有控制 {app} 的权限：请在「系统设置 → 隐私与安全性 → 自动化」里允许"
             ),
             Error::Timeout(what) => write!(f, "{what}没在时限内做完"),
+            Error::WordOpenTimeout => f.write_str("Word 一分钟内没打开副本（可能停在对话框上）"),
             Error::BadRange(what) => f.write_str(what),
             Error::BadDoc(why) => write!(f, "文档内容不对：{why}"),
             Error::VerifyFailed(_) => f.write_str("写出的文件核对不过，没有交出文件"),

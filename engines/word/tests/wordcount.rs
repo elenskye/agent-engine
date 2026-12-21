@@ -57,7 +57,7 @@ fn samples_count_like_word() {
 }
 
 #[test]
-fn word_check_reports_the_same_number() {
+fn word_count_reports_the_same_number() {
     use engine_core::call::LocalHost;
     let dir = std::env::temp_dir().join(format!("engine-word-wc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -66,7 +66,7 @@ fn word_check_reports_the_same_number() {
     let cancel = engine_word::Cancel::new();
     let host = LocalHost { yes: false };
     let out = engine_word::tools::call(
-        "word_check",
+        "word_count",
         &serde_json::json!({ "file": file, "items": [{ "kind": "word_count", "min": 100 }] }),
         &host.ctx(&cancel),
     )

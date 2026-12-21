@@ -282,12 +282,25 @@ fn overflow(item: &Item<'_>, paper: &Paper<'_>) -> Option<String> {
     if let Kind::Table(table) = &item.element.kind {
         return table_overflow(table, item, paper);
     }
-    let (body, flow) = (item.element.text.as_ref()?, item.flow.as_ref()?);
+    let body = item.element.text.as_ref()?;
     let (frame, _) = item.text_frame();
     let frame = &frame;
-    if body.autofit.value == AutoFit::Grow || frame.width() <= 0.0 || frame.height() <= 0.0 {
+    if body.autofit.value == AutoFit::Grow
+        || item.frame.width() <= 0.0
+        || item.frame.height() <= 0.0
+    {
         return None;
     }
+    if frame.width() < 1.0 || frame.height() < 1.0 {
+        return (!body.plain().trim().is_empty()).then(|| {
+            if item.frame.width() < 1.0 || item.frame.height() < 1.0 {
+                "字装不下：框不到 1 磅宽或高，请把框拉大。".into()
+            } else {
+                "字装不下：形状的调整值把写字区压得不到 1 磅宽或高，请改调整值或换形状。".into()
+            }
+        });
+    }
+    let flow = item.flow.as_ref()?;
     if !body.wrap.value && flow.width > frame.width() * TOLERANCE {
         return Some(format!(
             "字不折行，比框宽出约 {}：删字、改小字号，或把框拉宽。",

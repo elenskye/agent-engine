@@ -575,7 +575,11 @@ impl Slot {
         // 先记下：打开超时、取消时也要按名字关掉它（Office 可能晚一步才打开）
         let mut names = vec![Self::name(path)];
         names.append(&mut self.pending_names);
-        self.opened.push(names);
+        if let Some(existing) = self.opened.iter_mut().find(|old| old[0] == names[0]) {
+            existing.extend(names.into_iter().skip(1));
+        } else {
+            self.opened.push(names);
+        }
         self.opening = Some(std::time::Instant::now());
         let done = self.run(&mut open, STEP)?;
         if !done.status.success() {
@@ -587,6 +591,13 @@ impl Slot {
             )));
         }
         Ok(())
+    }
+
+    /// 等不到打开的副本时重开：先按登记的名字关掉自己的副本（若已打开），再交给 Office。
+    pub fn reopen(&mut self, path: &Path) -> Result<(), Error> {
+        self.close_all();
+        self.cleanup_deadline = None;
+        self.open(path)
     }
 
     /// Office 里这份文档换了名字（脚本里另存过）：出错、取消、用完时也按这个名字关掉它。

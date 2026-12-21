@@ -33,6 +33,50 @@ impl Export for Local {
     }
 }
 
+// 两次等候独立计时；只重试打开超时，别的错误原样交回。
+#[cfg(any(target_os = "macos", test))]
+fn wait_twice(mut attempt: impl FnMut(bool) -> Result<bool>) -> Result<()> {
+    if attempt(false)? || attempt(true)? {
+        Ok(())
+    } else {
+        Err(crate::Error::WordOpenTimeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_timeout_then_success() {
+        let mut attempts = Vec::new();
+        wait_twice(|retry| {
+            attempts.push(retry);
+            Ok(retry)
+        })
+        .unwrap();
+        assert_eq!(attempts, [false, true]);
+    }
+
+    #[test]
+    fn both_attempts_timeout() {
+        let mut attempts = Vec::new();
+        let error = wait_twice(|retry| {
+            attempts.push(retry);
+            Ok(false)
+        })
+        .unwrap_err();
+        assert_eq!(attempts, [false, true]);
+        assert_eq!(error.kind(), "word_stuck");
+        assert!(error.retry());
+        assert_eq!(
+            error.to_string(),
+            "Word 一分钟内没打开副本（可能停在对话框上）"
+        );
+        assert!(error.hint().contains("对话框"));
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(super) use imp::Scratch;
 
@@ -62,17 +106,27 @@ return "none"
 end timeout
 end tell"#;
 
-    /// 等这份出现在 Word 里（最多一分钟），存成 PDF。不关：槽位用完按名字不保存关掉。
+    /// 等这份出现在 Word 里（最多一分钟）。
+    const WAIT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 60 seconds
+tell application "Microsoft Word"
+  repeat 300 times
+    if (exists document docName) then return "ok"
+    delay 0.2
+  end repeat
+  if (exists document docName) then return "ok"
+end tell
+end timeout
+return "missing"
+end run"#;
+
+    /// 存成 PDF。不关：槽位用完按名字不保存关掉。
     const EXPORT: &str = r#"on run argv
 set docName to item 1 of argv
 set outPath to item 2 of argv
 with timeout of 280 seconds
 tell application "Microsoft Word"
-  repeat 300 times
-    if (exists document docName) then exit repeat
-    delay 0.2
-  end repeat
-  if not (exists document docName) then return "missing"
   save as document docName file name outPath file format format PDF
 end tell
 end timeout
@@ -105,8 +159,20 @@ end run"#;
 
     fn export(slot: &mut Slot, ext: &str, copy: &[u8]) -> Result<Vec<u8>> {
         let path = slot.put(ext, copy).map_err(from_office)?;
-        slot.open(&path).map_err(from_office)?;
         let name = Slot::name(&path);
+        super::wait_twice(|retry| {
+            if retry {
+                slot.reopen(&path)
+            } else {
+                slot.open(&path)
+            }
+            .map_err(from_office)?;
+            match slot.script(WAIT, &[name.as_str()], Duration::from_secs(65)) {
+                Ok(said) => Ok(said == "ok"),
+                Err(engine_core::office::Error::Stuck(_)) => Ok(false),
+                Err(e) => Err(from_office(e)),
+            }
+        })?;
         let pdf = slot.reserve("pdf");
         // 存成 PDF 以后 Word 里这份可能改叫 PDF 的名字：出错、用完时也按它关
         slot.renamed(&pdf);
@@ -114,9 +180,7 @@ end run"#;
             .script(EXPORT, &[name.as_str(), &pdf.to_string_lossy()], LIMIT)
             .map_err(from_office)?;
         if said != "ok" {
-            return Err(failed(
-                "Word 没能打开这份文件（可能要修复、要密码，或格式不认）",
-            ));
+            return Err(failed("Word 没导出 PDF"));
         }
         match slot.read(&pdf) {
             Ok(b) if b.starts_with(b"%PDF") => Ok(b),

@@ -10,7 +10,7 @@
 | `word_read` | 按段落编号读，带格式标记；脚注、页眉页脚、批注、修订各列一节 | 本机 | 不问 | 只读 |
 | `word_find` | 找一个词或一句话：段落编号、所在容器、段内位置、前后文 | 本机 | 不问 | 只读 |
 | `word_math` | 公式读成 LaTeX，列「公式 N」和编号 | 本机 | 不问 | 只读 |
-| `word_check` | 数数：摘要字数、关键词个数、参考文献条数、图表按章编号、全文字数（不查格式） | 本机 | 不问 | 只读 |
+| `word_count` | 数数：摘要字数、关键词个数、参考文献条数、图表按章编号、全文字数（不查格式） | 本机 | 不问 | 只读 |
 | `word_pages` | 借本机 Word 出页图和一共几页 | 本机（几秒到几十秒） | 不问 | 只读 |
 | `word_create` | Markdown 或中性文档 → 新 .docx（带公式、图片，可借模板的样式） | 本机 | 不问 | 交回新字节；另读图片和模板 |
 | `word_fill` | 照模板填 `{{key}}`、区块、内容控件，或照第 N 段的样子写一串行 | 本机 | 不问 | 交回新字节 |
@@ -49,7 +49,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 ## 借本机 Word（`word_pages`、`word_update`）
 
-- 走 engine-core 的槽位（`engine_core::office`，core `docs/design.md` §13）：在后台打开引擎目录里的一份副本、做完不存关掉，不碰用户开着的文档、不退出 Word；几个调用方同时借时排队，等 2 分钟报 `word_busy`。导出页图的时限 300 秒、更新的 600 秒，没做完报 `word_stuck`（多半是 Word 弹了对话框）；打不开副本、没导出来报 `word_failed`。第一次用时系统问要不要允许 App 控制 Word，由用户点，不给报 `automation_denied`。
+- 走 engine-core 的槽位（`engine_core::office`，core `docs/design.md` §13）：在后台打开引擎目录里的一份副本、做完不存关掉，不碰用户开着的文档、不退出 Word；几个调用方同时借时排队，等 2 分钟报 `word_busy`。页图等副本打开一分钟，超时按名字关副本、再开再等一次；仍没打开报可重试的 `word_stuck`，请用户看 Word 有没有弹框。导出 PDF 的时限 300 秒、更新的 600 秒，没做完报 `word_stuck`（多半是 Word 弹了对话框）；打不开副本、没导出来报 `word_failed`。第一次用时系统问要不要允许 App 控制 Word，由用户点，不给报 `automation_denied`。
 - 没装 Word：`word_pages` 用系统快速查看出第一页缩略图（`via: quicklook`，不知道一共几页）；`word_update` 报 `app_missing`。非 Mac 报 `unsupported`。
 - `word_pages` 把导出的 PDF 缓存在系统临时目录（`engine-word-pages-` 开头），同一份字节再要别的页不再借 Word；`clean.sh --round` 清一天没用的。
 - **测试、模拟模式里不开真 Word**：开 feature `samples`，进程启动时调 `engine_word::pages::use_for_tools(Box::new(pages::Fake::word(页数)))`（只能换一次）和 `engine_word::update::use_fake_word(true)`；或者干脆不给模型这两个工具。工具包没有 Excel 那样从设置里交「假 Office」的口子。
@@ -95,7 +95,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 - `follow: true`（只在 true 时有）：不是那一项点名改的，是跟着变的（重算的题注编号、交叉引用、脚注号；几项各加了批注、脚注的那一段正文，只多了标记），挂在文档里前一条点名的那项上（前面没有就挂后一条的），不能单独勾。
 - 和 Excel 的不同：条目按**文档顺序**（不按请求顺序）；一项可能几条；字没变的改动（换图、加删书签、只改格式这类）也有一条，`before`、`after` 一样、`note` 写它干了什么；没做的项在 `rejected`、不出条目。
 - 只做其中几项：把没勾的项从存着的请求里拿掉、整批从原文件再调一次（位置照旧按改之前写）。存工具参数原样、重放时再调工具就行；重放前先确认原文件没变过（比如比 SHA-256）。
-- 例外：`word_compare` 的 `items` 是改动清单本身，不封顶、没有 `items_more`，`kind` 多 `format`（格式差别）、`unmarked`（没写成修订的不同）。
+- 例外：`word_compare` 的 `items` 是改动清单本身，每次最多 `limit` 条（默认 300，1–3000），`counts` 是全量，`truncated` 为 true 时将 `data.next` 原样传给 `after` 续取；续取只交清单及总数，不出文件。绑定值不符报 `stale_cursor`，去掉 `after` 从头比。没有 `items_more`，`kind` 多 `format`（格式差别）、`unmarked`（没写成修订的不同）。
 - `preview::diff`（Rust 接口）单独用时 `op` 是空的、`index` 是 0：对不了请求。
 
 ## 出错

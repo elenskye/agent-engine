@@ -2,8 +2,8 @@
   "name": "word_compare",
   "title": "对比两份 Word 文档",
   "summary": "比较任意两稿，把差异写成修订并列清单",
-  "description": "对比同一份 Word 文档（.docx）的旧稿和新稿，交回一份以新稿为底、把不同写成修订的新文件，和一份改动清单（哪段改了、加了、删了）。Pith 排出的报告读回站主的改动用 word_readback。",
-  "details": "Strict Open XML 写回仅支持最简形态，其余报 unsupported，请在 Word 里另存为普通 .docx 再改。不改两份原文件，新文件存到哪由用户定；用户在 Word 的「审阅」里逐条接受或拒绝。只比字：正文和表格格子里的段按顺序对齐，字差得不多的段算「改了」（段内只标不同的字：汉字一个字一个字比，英文按词），差得多的算一段删、一段加；整段加、整段删的连段落一起标。表格：两边对上的表格逐格比，新稿多的行标成插入行，旧稿多的行不插回，只列在清单里。段里有域（Zotero 引文、交叉引用）、公式、图片、内容控件、脚注引用这些、差别又碰到它们时，这一段整段换写（旧的整段标删除、新的整段标插入），清单里写明。字一样、只有格式不同（加粗、字号、样式）的段不写修订，清单里记一句。脚注、尾注、页眉页脚、文本框里的不同只列在清单里，不写修订。新稿里已经有修订的先用 word_revise 全部接受或全部拒绝再对比；旧稿里的修订按全部接受以后的字比（结果里提醒）。批注、书签和别的部件照新稿原样。新增的段带分节符时保留分节符，拒绝修订后该处会剩一个空段，清单会标出位置。段落编号：para 是新稿的（照 word_read），old_para 是旧稿的；删掉的段写它在新稿第几段前。check_only: true 只要清单、不出文件。写出前另用一条路核对：新文件全部接受和新稿每段的字一样，全部拒绝和旧稿一样（清单里没写成修订的除外），别的部件原样。 data.items 每条带 op、index：op 都是 compare，index 都是 0（整次一项）。",
+  "description": "对比 Word 文档（.docx）的旧稿和新稿，交回以新稿为底、差异写成修订的文件和分页改动清单。Pith 报告读回用 word_readback。",
+  "details": "Strict Open XML 写回仅支持最简形态，其余报 unsupported，请在 Word 里另存为普通 .docx 再改。不改两份原文件，新文件存到哪由用户定；用户在 Word 的「审阅」里逐条接受或拒绝。只比字：正文和表格格子里的段按顺序对齐，字差得不多的段算「改了」（段内只标不同的字：汉字一个字一个字比，英文按词），差得多的算一段删、一段加；整段加、整段删的连段落一起标。表格：两边对上的表格逐格比，新稿多的行标成插入行，旧稿多的行不插回，只列在清单里。段里有域（Zotero 引文、交叉引用）、公式、图片、内容控件、脚注引用这些、差别又碰到它们时，这一段整段换写（旧的整段标删除、新的整段标插入），清单里写明。字一样、只有格式不同（加粗、字号、样式）的段不写修订，清单里记一句。脚注、尾注、页眉页脚、文本框里的不同只列在清单里，不写修订。新稿里已经有修订的先用 word_revise 全部接受或全部拒绝再对比；旧稿里的修订按全部接受以后的字比（结果里提醒）。批注、书签和别的部件照新稿原样。新增的段带分节符时保留分节符，拒绝修订后该处会剩一个空段，清单会标出位置。段落编号：para 是新稿的（照 word_read），old_para 是旧稿的；删掉的段写它在新稿第几段前。check_only: true 只要清单、不出文件。写出前另用一条路核对：新文件全部接受和新稿每段的字一样，全部拒绝和旧稿一样（清单里没写成修订的除外），别的部件原样。 data.items 每条带 op、index：op 都是 compare，index 都是 0（整次一项）。 清单每次最多 limit 条，counts 为全量；未完时将 data.next 原样传给 after 续取。续取只交回清单及总数，不生成修订文件；文件必须与首次对比一致，否则报 stale_cursor，从头比。",
   "params": {
     "type": "object",
     "properties": {
@@ -28,6 +28,32 @@
         "type": "boolean",
         "default": false,
         "description": "只列改动清单，不出文件"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 300,
+        "minimum": 1,
+        "maximum": 3000,
+        "description": "每次最多几条改动"
+      },
+      "after": {
+        "type": "object",
+        "description": "同一对文件，原样传回 data.next 续取。",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "已读条数"
+          },
+          "files": {
+            "type": "string",
+            "description": "两份原文件的绑定值"
+          }
+        },
+        "required": [
+          "offset",
+          "files"
+        ]
       }
     },
     "required": [
@@ -35,7 +61,7 @@
       "new"
     ]
   },
-  "result": "带修订的新文件（附件；两份正文和表格的字一样、或 check_only 时没有）和报告：改了、加了、删了几段，写成几条修订，前 20 处改动各一行（位置、旧字 → 新字），没写成修订的几处，提醒。data 里是 items（kind：changed、added、deleted、format、unmarked；para、old_para、container、label、before、after、note）、counts、revisions、warnings、same、name、bytes。",
+  "result": "首调交带修订的新文件（附件；正文和表格的字一样、或 check_only 时没有）、报告和改动清单。data.items 每次最多 limit 条，counts 为全量，truncated 表示是否还有，next 原样传给 after 续取。续取只交清单及总数，不生成文件。首调另有 revisions、warnings、same、name、bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -75,14 +101,33 @@
       },
       "check_only": {
         "type": "boolean"
+      },
+      "truncated": {
+        "type": "boolean",
+        "description": "还有未列的改动"
+      },
+      "next": {
+        "type": "object",
+        "description": "续取位置，原样传给 after",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "files": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "offset",
+          "files"
+        ]
       }
     },
     "required": [
       "items",
       "counts",
-      "revisions",
-      "warnings",
-      "same"
+      "truncated"
     ]
   },
   "errors": [
@@ -115,6 +160,12 @@
       "message": "对比完核对没通过，没有交出新文件。",
       "hint": "两份原文件都没动。请用户在 Word 里用「审阅 › 比较」。",
       "retry": false
+    },
+    {
+      "kind": "stale_cursor",
+      "message": "文件在两次对比之间变了。",
+      "hint": "不带 after，从头比。",
+      "retry": true
     }
   ],
   "cost": {
@@ -193,6 +244,46 @@
       },
       "expect": {
         "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v10-compare-new.docx",
+        "limit": 2
+      },
+      "expect": {
+        "data": {
+          "truncated": true,
+          "counts": {
+            "changed": 4,
+            "added": 3,
+            "deleted": 1,
+            "format": 1,
+            "unmarked": 1
+          }
+        }
+      }
+    },
+    {
+      "args": {
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v10-compare-new.docx",
+        "limit": 2,
+        "after": {
+          "offset": 2,
+          "files": "9fb5afb57d3fbe6e"
+        }
+      },
+      "expect": {
+        "contains": "改动清单第 3–4 处",
+        "data": {
+          "truncated": true,
+          "next": {
+            "offset": 4,
+            "files": "9fb5afb57d3fbe6e"
+          }
+        }
       }
     }
   ]

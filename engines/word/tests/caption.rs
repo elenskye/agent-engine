@@ -1,5 +1,5 @@
 //! 题注（`docs/decisions.md`「表格、图片、题注」）：`caption::build` 照文档里已有的题注写新的。
-//! 每个例子：写出来、插进文档、用「读」读回（字 = `plain`）、`word_check` 的「图表按章编号」认得出。
+//! 每个例子：写出来、插进文档、用「读」读回（字 = `plain`）、`word_count` 的「图表按章编号」认得出。
 #![cfg(feature = "samples")]
 
 use engine_word::caption::{self, Built, Caption};

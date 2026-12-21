@@ -197,6 +197,26 @@ pub fn run_with(
     opts: &Options,
     cancel: &Cancel,
 ) -> Result<Compared> {
+    compare(old, new, opts, cancel, true)
+}
+
+/// 续取清单复用对齐和标记判断，跳过最后拼接、写出与核对修订文件。
+pub(crate) fn list_with(
+    old: &Document,
+    new: &Document,
+    opts: &Options,
+    cancel: &Cancel,
+) -> Result<Compared> {
+    compare(old, new, opts, cancel, false)
+}
+
+fn compare(
+    old: &Document,
+    new: &Document,
+    opts: &Options,
+    cancel: &Cancel,
+    write_file: bool,
+) -> Result<Compared> {
     opts.validate()?;
     let had = revisions::scan(new.package(), new.main_part())?.len();
     if had > 0 {
@@ -320,7 +340,7 @@ pub fn run_with(
             cx.extra_empty.join("、")
         ));
     }
-    if cx.marks == 0 {
+    if cx.marks == 0 || !write_file {
         return Ok(Compared {
             bytes: Vec::new(),
             items,

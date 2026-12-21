@@ -7,7 +7,7 @@
 //! 读的工具都收 .docx，也收 .doc、.rtf、.odt（只有文字）和 Pages 文稿，走 `legacy::open`（`docs/decisions.md`「读和找」）。
 //! 写文件的工具都把新文件作附件交回，不写任何文件，收尾共用 `preview::deliver`。这个文件是清单、注册和共用的小函数；
 //! 各工具的外壳在同目录的文件里（`read.rs` 是 `word_read`、`word_outline`、`word_find`，`format.rs` 是
-//! `word_format`、`word_check`、`word_style`，`math.rs` 是 `word_math`、`word_math_edit`，`refs.rs` 是 `word_ref`，
+//! `word_format`、`word_count`、`word_style`，`math.rs` 是 `word_math`、`word_math_edit`，`refs.rs` 是 `word_ref`，
 //! `readback.rs` 是 `word_readback`，
 //! 别的一个工具一个文件，文件名是工具名去掉 `word_`）。
 
@@ -46,7 +46,7 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/word_create.json"),
     include_str!("../../tools/word_edit.json"),
     include_str!("../../tools/word_format.json"),
-    include_str!("../../tools/word_check.json"),
+    include_str!("../../tools/word_count.json"),
     include_str!("../../tools/word_style.json"),
     include_str!("../../tools/word_math.json"),
     include_str!("../../tools/word_math_edit.json"),
@@ -80,7 +80,7 @@ pub fn toolkit() -> Toolkit<()> {
             ("word_create", Handler::new(create::word_create)),
             ("word_edit", Handler::new(edit::word_edit)),
             ("word_format", Handler::new(format::word_format)),
-            ("word_check", Handler::new(format::word_check)),
+            ("word_count", Handler::new(format::word_count)),
             ("word_style", Handler::new(format::word_style)),
             ("word_math", Handler::new(math::word_math)),
             ("word_math_edit", Handler::new(math::word_math_edit)),

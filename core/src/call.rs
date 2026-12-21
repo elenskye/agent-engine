@@ -335,7 +335,7 @@ impl<S> Toolkit<S> {
         self.manifest
             .iter()
             .find(|spec| spec.name == name)
-            .ok_or_else(|| ToolError::new("bad_args", "工具不可用。", "请从工具清单选择。", false))
+            .ok_or_else(|| ToolError::unknown_tool(name))
     }
 }
 
@@ -704,6 +704,17 @@ impl ToolError {
             self.hint = hint.into();
         }
         self
+    }
+
+    pub(crate) fn unknown_tool(name: &str) -> Self {
+        let hint = crate::tool::RENAMED
+            .iter()
+            .find(|(old, _)| *old == name)
+            .map_or_else(
+                || "用 engine list 看有哪些工具。".into(),
+                |(_, new)| format!("已改名 {new}，参数不变"),
+            );
+        Self::new("bad_args", "没有这个工具。", hint, false)
     }
 
     pub(crate) fn common(kind: &str) -> Self {

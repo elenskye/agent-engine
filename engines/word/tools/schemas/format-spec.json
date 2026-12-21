@@ -36,7 +36,7 @@
     "direct_formatting": { "$ref": "#/$defs/direct_formatting" },
     "update_fields_on_open": { "type": "boolean", "default": false, "description": "Word 打开时更新目录、页码引用这些域" },
     "structure": { "$ref": "#/$defs/structure" },
-    "abstract_zh_chars_method": { "enum": ["pith", "word", null], "description": "「只检查」的中文摘要字数怎么数（1.2.0 新加）：pith（默认，和 Pith 一样数纯文字）或 word（照 Word「字数统计」的算法，连自动编号）。排版不看它，调用方照规范数摘要时用（word_check 的 method）" }
+    "abstract_zh_chars_method": { "enum": ["pith", "word", null], "description": "「只检查」的中文摘要字数怎么数（1.2.0 新加）：pith（默认，和 Pith 一样数纯文字）或 word（照 Word「字数统计」的算法，连自动编号）。排版不看它，调用方照规范数摘要时用（word_count 的 method）" }
   },
   "$defs": {
     "text_style_base": {

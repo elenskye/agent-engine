@@ -163,6 +163,54 @@ fn defaults_match_the_reviewed_table() {
 }
 
 #[test]
+fn renamed_tool_inherits_old_switch_unless_the_new_name_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let file = dir.join("engine/callers.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        json!({"version":1,"callers":{
+            "pith":{"word_check":false},
+            "pomelo":{"word_check":false,"word_count":true}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let report: CallerReport =
+        serde_json::from_value(json_output(dir, &["callers"], json!({}), 0)).unwrap();
+    assert!(!report.tools.iter().any(|t| t.name == "word_check"));
+    let tool = report
+        .tools
+        .iter()
+        .find(|t| t.name == "word_count")
+        .unwrap();
+    assert!(!tool.callers["pith"].on);
+    assert!(tool.callers["pomelo"].on);
+    assert!(!tool_is_listed(
+        &json_output(dir, &["tools"], json!({"caller":"pith"}), 0),
+        "word_count"
+    ));
+    assert!(tool_is_listed(
+        &json_output(dir, &["tools"], json!({"caller":"pomelo"}), 0),
+        "word_count"
+    ));
+
+    json_output(
+        dir,
+        &["callers", "set", "pith", "word_count", "on"],
+        json!({}),
+        0,
+    );
+    assert!(tool_is_listed(
+        &json_output(dir, &["tools"], json!({"caller":"pith"}), 0),
+        "word_count"
+    ));
+    let saved: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert!(saved["callers"]["pith"].get("word_check").is_none());
+}
+
+#[test]
 fn sets_a_tool_and_an_engine_and_resets_to_sparse_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

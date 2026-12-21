@@ -313,7 +313,12 @@ pub fn run(
                 .find(|spec| &spec.name == name)
             {
                 Some(spec) => write_line(stdout, &json!(spec.render(Detail::Full)).to_string()),
-                None => finish(stdout, parsed.json, 2, &Reply::Error(unknown_tool())),
+                None => finish(
+                    stdout,
+                    parsed.json,
+                    2,
+                    &Reply::Error(ToolError::unknown_tool(name)),
+                ),
             }
         }
         [cmd, name, raw] if cmd == "call" => {
@@ -333,7 +338,12 @@ pub fn run(
                 .iter()
                 .find(|kit| kit.manifest().iter().any(|spec| &spec.name == name))
             else {
-                return finish(stdout, parsed.json, 2, &Reply::Error(unknown_tool()));
+                return finish(
+                    stdout,
+                    parsed.json,
+                    2,
+                    &Reply::Error(ToolError::unknown_tool(name)),
+                );
             };
             let out = parsed.out.clone().or_else(|| context.out.clone());
             let max_inline = parsed.max_inline.or((!parsed.json).then_some(MAX_INLINE));
@@ -957,15 +967,6 @@ fn read_args(raw: &str) -> Result<Value, ToolError> {
 
 fn code_of(error: &ToolError) -> u8 {
     if error.kind == "bad_args" { 2 } else { 1 }
-}
-
-fn unknown_tool() -> ToolError {
-    ToolError::new(
-        "bad_args",
-        "没有这个工具。",
-        "用 engine list 看有哪些工具。",
-        false,
-    )
 }
 
 fn bad_context(stdout: &mut dyn Write, json: bool, message: String) -> u8 {

@@ -1,4 +1,4 @@
-//! `word_format`、`word_check`、`word_style` 的工具外壳：读规范和计划、调 `format` / `checks` / `style`、写报告。
+//! `word_format`、`word_count`、`word_style` 的工具外壳：读规范和计划、调 `format` / `checks` / `style`、写报告。
 
 use std::fmt::Write as _;
 
@@ -85,7 +85,7 @@ pub(super) fn word_format(
     )
 }
 
-pub(super) fn word_check(
+pub(super) fn word_count(
     _: &(),
     args: &Value,
     ctx: &Ctx<'_>,

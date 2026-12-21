@@ -215,6 +215,39 @@ fn zh(n: usize) -> String {
 }
 
 #[test]
+fn collapsed_shape_text_rectangle() {
+    for (geometry, adjustment, value) in
+        [("rightArrow", "adj1", 0), ("parallelogram", "adj", 100_000)]
+    {
+        let mut e = shape(2, geometry, "FFFFFF", [50, 50, 100, 100]);
+        e.geometry_adjustments.insert(adjustment.into(), value);
+        e.text = Some(body("字", 20));
+        let findings = all(&deck(vec![vec![e.clone()]]));
+        let found = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::Overflow)
+            .unwrap();
+        assert!(found.detail.contains("调整值"), "{found:?}");
+        for words in ["", "  \n "] {
+            e.text = Some(body(words, 20));
+            assert!(
+                !kinds(vec![e.clone()])
+                    .iter()
+                    .any(|(_, kind)| *kind == FindingKind::Overflow)
+            );
+        }
+        let mut grow = body("字", 20);
+        grow.autofit = at(AutoFit::Grow);
+        e.text = Some(grow);
+        assert!(
+            !kinds(vec![e])
+                .iter()
+                .any(|(_, kind)| *kind == FindingKind::Overflow)
+        );
+    }
+}
+
+#[test]
 fn overflow() {
     // 20 磅的字一行放 10 个，一行高 24。
     let full = |n: usize, height| text(2, &zh(n), 20, [50, 50, 200, height]);
