@@ -3,7 +3,7 @@
   "title": "渲染 SVG",
   "summary": "把 SVG 按所需尺寸画成 PNG",
   "description": "把 SVG 画成 PNG，交回可保存的图片，并报告用到的字体、找不到的字体和画时忽略的内容。",
-  "details": "width、height、dpi 最多给一个，保持宽高比；都不写时按 SVG 自己的 viewBox 以 96 DPI 出图。背景不写时透明。文件最多 10 MB、嵌套 64 层、元素 20 万、内嵌数据合计 20 MB、出图最多 4000 万像素。DTD 外部实体、解析不了的报 unsafe_svg；脚本、事件属性、foreignObject、外链和外部文件一律不取不执行，照常出图并列出忽略了哪些；不联网。用系统字体，缺字按系统中文字体补，报告找不到的字体族及不支持的特性。",
+  "details": "width、height、dpi 最多给一个，保持宽高比；都不写时按 SVG 自己的 viewBox 以 96 DPI 出图。背景不写时透明。文件最多 10 MB、嵌套 64 层、元素 20 万、内嵌数据合计 20 MB、出图最多 4000 万像素。DTD 外部实体、参数实体、解析不了的报 unsafe_svg；外部 DTD、脚本、事件属性、foreignObject、外链和外部文件一律不取不执行，照常出图并列出忽略了哪些（最多 200 处，另给总数）；不联网。用系统字体，缺字按系统中文字体补，报告找不到的字体族及不支持的特性。",
   "params": {
     "type": "object",
     "properties": {
@@ -86,6 +86,14 @@
         "items": {
           "type": "string"
         }
+      },
+      "blocked_total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "unsupported_total": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "required": [
@@ -116,7 +124,7 @@
     {
       "kind": "unsafe_svg",
       "message": "SVG 带外部实体或解析不了。",
-      "hint": "看说明里列出的脚本、外链等位置，换不含这些内容的 SVG。",
+      "hint": "这份 SVG 用了外部实体或参数实体，或 XML 不完整：重新导出一份不带 DTD 实体的 SVG。",
       "retry": false
     }
   ],
@@ -147,6 +155,16 @@
     {
       "args": {
         "file": "samples/out/script.svg"
+      },
+      "expect": {
+        "data": {
+          "format": "png"
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/entity.svg"
       },
       "expect": {
         "error": "unsafe_svg"

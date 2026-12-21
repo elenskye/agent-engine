@@ -17,14 +17,20 @@
 | `chardetng` | `^1.0.0` | Apache-2.0 OR MIT | core（feature `encoding`）、web | 没有 BOM、不是 UTF-8 时猜编码 | [crate](https://crates.io/crates/chardetng) |
 | `lopdf` | `^0.42.0` | MIT | pdf | 在原文件对象上写出改动、拼页、读写表单、烧平外观层、加密权限 | [crate](https://crates.io/crates/lopdf) |
 | `pdfium-render` | `^0.9.6` | MIT OR Apache-2.0 | pdf（feature `pdfium`） | PDFium 的 Rust 绑定 | [crate](https://crates.io/crates/pdfium-render) |
-| `objc2` | `^0.6.5` | MIT | pdf | Objective-C 对象生命周期和 autorelease pool | [crate](https://crates.io/crates/objc2) |
-| `objc2-foundation` | `^0.3.2` | MIT | pdf | NSData、NSString、NSDictionary | [crate](https://crates.io/crates/objc2-foundation) |
+| `objc2` | `^0.6.5` | MIT | pdf、image（feature `codecs`） | Objective-C 对象生命周期和 autorelease pool | [crate](https://crates.io/crates/objc2) |
+| `objc2-foundation` | `^0.3.2` | MIT | pdf、image（feature `codecs`） | NSData、NSString、NSDictionary | [crate](https://crates.io/crates/objc2-foundation) |
 | `objc2-pdf-kit` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机打开、取字、页标签、页面绘制和拆页 | [crate](https://crates.io/crates/objc2-pdf-kit) |
 | `objc2-app-kit` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | JPEG 和 PNG 编码 | [crate](https://crates.io/crates/objc2-app-kit) |
-| `objc2-core-foundation` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 页面坐标、样本的内存缓冲和富文本 | [crate](https://crates.io/crates/objc2-core-foundation) |
-| `objc2-core-graphics` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 位图绘制、图片资源计数和样本 PDF 生成 | [crate](https://crates.io/crates/objc2-core-graphics) |
+| `objc2-core-foundation` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`） | 页面坐标、样本的内存缓冲和富文本 | [crate](https://crates.io/crates/objc2-core-foundation) |
+| `objc2-core-graphics` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`） | 位图绘制、图片资源计数和样本 PDF 生成 | [crate](https://crates.io/crates/objc2-core-graphics) |
 | `objc2-core-text` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf（feature `samples`） | 样本的系统字体和中英文排字 | [crate](https://crates.io/crates/objc2-core-text) |
 | `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
+| `image` | `^0.25.10` | MIT OR Apache-2.0 | image（feature `codecs`） | 解码 PNG、JPEG、GIF、WebP、TIFF、BMP，Lanczos 缩放，编 PNG、JPEG；不开 `rayon` | [crate](https://crates.io/crates/image) |
+| `img-parts` | `^0.4.2` | MIT OR Apache-2.0 | image（feature `codecs`） | JPEG、PNG、WebP 的段和块（元数据） | [crate](https://crates.io/crates/img-parts) |
+| `kamadak-exif` | `^0.6.2` | BSD-2-Clause | image（feature `codecs`） | 读 EXIF（方向、拍摄时间、设备、经纬度） | [crate](https://crates.io/crates/kamadak-exif) |
+| `objc2-image-io` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image（feature `codecs`） | Mac 上解 HEIC、AVIF，读属性，样本里编 HEIC | [crate](https://crates.io/crates/objc2-image-io) |
+| `resvg` | `^0.51.0` | Apache-2.0 OR MIT | image（feature `svg`） | SVG 解析（`usvg`）和栅格化（`tiny-skia`），系统字体排字 | [crate](https://crates.io/crates/resvg) |
+| `flate2` | `^1.1.11` | MIT OR Apache-2.0 | image（feature `svg`） | 限量解开 `.svgz` | [crate](https://crates.io/crates/flate2) |
 | `ureq` | `^3.5.1`（web `^3.5.2`，开 `gzip`、`brotli`） | MIT OR Apache-2.0 | pdf、web | 同步 HTTP（Mathpix、抓取、Tavily、Parallel、DeepSeek、千帆、OpenAlex）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
 | `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
 | `zip` | `^9.4.1`（excel、ppt `^9.8.2`） | MIT | word、txt、excel、ppt、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |

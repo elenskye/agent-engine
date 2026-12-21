@@ -1,6 +1,6 @@
 # engine-image 设计稿
 
-1.7.0 第 1 期写的设计（还没有代码）：读图、整理图、看局部、画 SVG、本机识别图里的字和找字，另给 PDF 和三家 Office 引擎当底层库用。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 3 期写 `toolkit.md`。和计划不一样的地方以本文为准。
+1.7.0 第 1 期写的设计，第 3 期起照它实现：读图、整理图、看局部、画 SVG、本机识别图里的字和找字，另给 PDF 和三家 Office 引擎当底层库用。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 3 期写 `toolkit.md`。和计划不一样的地方以本文为准。
 
 ## 1. 分层和 feature
 
@@ -9,7 +9,7 @@
 | `sniff` | 按文件头认格式（JPEG、PNG、GIF、WebP、TIFF、BMP、HEIC/HEIF、AVIF、SVG），读宽高、方向标记、帧数；不解码 | 默认 |
 | `bitmap` | 解码好的 RGBA8 位图和它的色彩空间；只在内存里，交出去之前一定编码 | `codecs` |
 | `decode`、`encode` | 纯 Rust 的 `image`（PNG、JPEG、GIF 首帧、WebP、TIFF、BMP）；Mac 上 HEIC、AVIF、带 ICC 的转色经 ImageIO / CoreGraphics（`src/sys/imageio.rs`）。只出 PNG、JPEG | `codecs` |
-| `orient`、`resize`、`crop` | 按方向转正（八种，含镜像）、Lanczos3 缩放、裁剪；都是单线程 | `codecs` |
+| `transform` | 按方向转正（八种，含镜像）、Lanczos3 缩放、裁剪、给人看的方位；都是单线程 | `codecs` |
 | `meta` | EXIF、XMP、ICC、AIGC 标识、C2PA 的读、搬、改（§6） | `codecs` |
 | `svg` | SVG 安全检查和栅格化（`resvg`，§7） | `svg` |
 | `vision` | Mac 上的 Vision 识别（`src/sys/vision.rs`，从 PDF 搬来）和排阅读顺序（`order.rs`） | `vision` |
@@ -41,17 +41,17 @@
 | 什么 | 上限 | 超了 |
 | --- | --- | --- |
 | 交进来的文件 | 200 MB | `too_large` |
-| 解码后的像素（解码前按文件头算） | 5000 万像素（够 1080×46000 的长截图）；单边 65535 | `too_large`，说清宽高 |
+| 解码后的像素（解码前按文件头算） | 5000 万像素（够 1080×46000 的长截图）；单边 65535。Mac 上超 5000 万的：`image_prep` 不裁剪时经 ImageIO 缩略图接口边解边缩（直接解到要的长边），原图最多 2 亿像素；裁剪（`image_crop`、`image_prep` 的 `crop`）时只把框里那块画出来（`CGImageCreateWithImageInRect`，不先转正整张），原图最多 1 亿像素、这一块最多 5000 万 | `too_large`，说清宽高 |
 | 元数据 | EXIF、XMP、ICC 各 16 MB；压缩的块（PNG `zTXt`/`iCCP`）解开后也算 | 超了不读那一块，在结果里说明 |
 | 交回的图 | 4000 万像素；`max_bytes` 给了就照它（元数据算在内） | 自动缩；缩不下来 `too_large` |
 | 交给模型看的附件（`image_crop`） | 长边 1568、5 MiB 以内 | 自动缩并在结果里说明缩了多少 |
 | SVG | 文件 10 MB、嵌套 64 层、元素 20 万个、内嵌数据合计 20 MB、出图 4000 万像素 | `too_large` / `unsafe_svg` |
 
-解码前先看像素数；解码、缩放、编码之间查取消。`image` 的 Lanczos 缩放用浮点的中间图（每像素 16 字节），峰值约是 RGBA8 位图的六倍：5000 万像素约 1.2 GB，所以上限定在这里。第 3 期实测峰值，超了再收。
+解码前先看像素数；解码、缩放、编码之间查取消。实测（第 3 期，M3 Pro）：5000 万像素的 PNG 解码、缩一半、编 JPEG 峰值 846 MB；5100 万像素的 HEIC 边解边缩到长边 2400 峰值 306 MB、3 秒；1 亿像素（10000×10000）裁 1000×800 一块：JPEG 峰值 27 MB、0.06 秒（系统只解用到的部分），PNG 峰值 407 MB、0.33 秒（`examples/peak.rs`）。
 
 ## 4. 六件工具
 
-都按需（不进常驻），费用都是「本机」。清单草案在 `tools/`。
+都按需（不进常驻），费用都是「本机」。清单在 `tools/`（`image_ocr`、`image_find` 的草案在 `docs/drafts/`，第 5 期搬回）。
 
 | 工具 | 看 / 改 | 参数（要紧的） | 交回 |
 | --- | --- | --- | --- |
@@ -63,7 +63,8 @@
 | `image_find` | 看 | 统一 find（`query`、`max_hits`、`context`）、`box` | 每处：像素框、方位、所在行号、命中文字和前后文、整句 / 按词、来源 `ocr` |
 
 - **`fit` 的预设**：`model` = 长边 1568 且总像素不超过 115 万（给模型看）；`office` = 长边 2400（插进文档打印也清楚）；`none` = 不缩，只转格式、转正、转色。`max_edge` 这些显式写了的再在预设上收紧。
-- **`format: auto`**：有透明的、原来是 PNG / GIF / BMP 的、看起来像截图的（颜色数少、大块纯色）出 PNG，别的出 JPEG（质量 85）。
+- **`format: auto`**：有实际透明像素的、看起来像截图的（缩放前抽样：颜色不超过 256 种，或和右邻相同的占六成以上且颜色不超过 16384 种；原图是 JPEG 的不判）出 PNG；别的是照片，出 JPEG（质量 85），存成 PNG 的照片（AI 出图常这样）也出 JPEG（站主 2026-12-21 定）。`fit: model` 时原图是 PNG、本来什么都不用动的也先解码看一眼，像照片就转 JPEG；`office`、`none` 照旧原样交回。
+- **长图**：高宽比 3 以上、整张缩到一半以下时，结果里提醒看字用 `image_crop` 分段看。
 - **`image_crop` 和 `image_prep` 的裁剪**：`image_crop` 是「看」，交给模型的附件，不是给用户的文件；要把裁好的存成文件用 `image_prep` 的 `crop`。两件的框写法一样。
 - **识别的缓存**：`engine` 每次调用是一个新进程，识别结果不跨调用缓存（同一张图先 `image_ocr` 再 `image_find` 会识别两次，一张一两秒）。Rust 库里同一个 `Toolkit` 内按内容指纹记住（照 PDF 的 `sys/cache.rs`）。
 
@@ -71,13 +72,15 @@
 
 ```text
 文件 ─认格式→ 看上限 ─解码→ 位图 + 原始元数据
-     ─转正（方向标记 1–8，HEIC 的 irot/imir 由 ImageIO 交出的方向折算）
-     ─裁剪 ─转 sRGB（带非 sRGB 的 ICC 时，只在 Mac）─缩放
+     ─转正（方向标记 1–8；HEIC 的 irot/imir 在文件头里折算）
+     ─裁剪 ─缩放（有透明的先预乘再缩）
      ─编码（PNG / JPEG；超 max_bytes 时 JPEG 降质量到 60，再不行缩一档）
      ─写元数据（§6.3）─核对（重新认格式、读宽高和方向）→ 交回
 ```
 
+- **转 sRGB 在解码时做**：Mac 上 HEIC、AVIF、CMYK、带非 sRGB ICC 的经 ImageIO 解、CoreGraphics 画进 sRGB 的 RGBA8，一步完成（比先裁再转多算被裁掉的部分，结果一样）；非 Mac 上非 sRGB 的照原样并在 `steps` 写明。
 - 转正以后方向标记写成 1（正常），宽高照转正后的写；镜像的四种也转成正的。
+- **元数据这一期不搬**：重新编码的图不带 EXIF、XMP、ICC，`data.metadata` 写 `carried`、`dropped`、`note`；`metadata` 不是 `keep` 而原图带 EXIF / XMP 时不原样交回（免得把要去掉的位置原样交出去）。第 4 期照 §6 补上。
 - 什么都不用动（格式、尺寸、方向、色彩都已合要求、`metadata: keep`）就原样交回，不重新编码。
 - 透明图出 JPEG 时铺白底，并在 `data` 里说明。
 - 16 位、CMYK 的 TIFF / JPEG：转成 8 位 sRGB；CMYK 只在 Mac 上转（经 CoreGraphics），非 Mac 报 `unsupported`。
@@ -90,7 +93,7 @@
 | --- | --- | --- |
 | EXIF | JPEG APP1、PNG `eXIf`、WebP `EXIF`、TIFF 本身、HEIC 的 `Exif` 项（经 ImageIO） | 方向、拍摄时间、设备、镜头、完整经纬度和海拔、序列号有没有 |
 | XMP | JPEG APP1（含扩展 XMP）、PNG `iTXt XML:com.adobe.xmp`、WebP `XMP `、TIFF 700、HEIC `mime` 项 | 有没有；里面认得的属性（下面两行） |
-| ICC | JPEG APP2、PNG `iCCP`、WebP `ICCP`、TIFF 34675、HEIC `colr` | 描述名（如「Display P3」） |
+| ICC | JPEG APP2、PNG `iCCP`、WebP `ICCP`、TIFF 34675、HEIC `colr`（自己解析 box，非 Mac 也能读） | 描述名（如「Display P3」） |
 | AIGC 隐式标识 | XMP 的 `TC260:AIGC`（命名空间 `http://www.tc260.org.cn/ns/AIGC/1.0/`）；替代写法：EXIF `UserComment`、PNG `tEXt`/`iTXt` 的 `AIGC` 键 | 原文和解析出的字段（`Label`、`ContentProducer`、`ProduceID`、`ContentPropagator`、`PropagateID`、两个保留码）；几处都有且不一致时都列出并标「不一致」 |
 | C2PA | JPEG APP11 的 JUMBF（标签 `c2pa`）、PNG `caBX`、WebP `C2PA` 块、HEIC / AVIF 的 `uuid` box、TIFF / 别的看到 JUMBF 就报 | 有没有、在哪、清单存储的字节数、能不能搬（§6.3）；**不验签**，结果写「未验证」 |
 
@@ -117,10 +120,10 @@
 ## 7. SVG
 
 - **两道关**：
-  - **解析关**（栅格化和交给 Office 都过）：DTD 里有外部实体、超 §3 的上限、XML 解析不了 → 拒绝（`unsafe_svg` / `too_large`）。过了这关，`usvg` 解析出的树里外部资源一律不取、脚本和动画一律不执行，所以画出来的 PNG 总是安全的。
+  - **解析关**（栅格化和交给 Office 都过）：DTD 里有外部实体或参数实体、超 §3 的上限、XML 解析不了 → 拒绝（`unsafe_svg` / `too_large`）。`PUBLIC` / `SYSTEM` 写的外部 DTD（Illustrator 等常带）不取，照常过，在 `blocked` 里记一笔「文件头：外部 DTD（没取）」；`<?xml-stylesheet?>` 也只记不取。过了这关，`usvg` 解析出的树里外部资源一律不取、脚本和动画一律不执行，所以画出来的 PNG 总是安全的。
   - **矢量关**（只有交给 Office 留矢量时才要）：白名单。元素只许静态图形和文字（`svg`、`g`、`defs`、`symbol`、`use`（只许指向本文件的 `#id`）、`path`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`text`、`tspan`、`textPath`、`linearGradient`、`radialGradient`、`stop`、`clipPath`、`mask`、`pattern`、`filter` 和 `fe*` 原语、`image`（只许 `data:` 的 PNG / JPEG / GIF，解码后的像素计入上限，不许内嵌 SVG）、`title`、`desc`、`metadata`、`style`）；属性不许 `on*`；所有引用（`href`、`xlink:href`、任何命名空间下的 `href`、CSS 里的 `url()`、`@import`）只许本文件的 `#id` 或上面那种 `data:`。有一处不合就不留矢量。
-- **`image_render_svg`**：过了解析关就画，矢量关没过的地方（脚本、外链、`foreignObject` 这些）在结果里列出「画的时候忽略了」。
-- **栅格化**：`usvg` 解析（`max_depth` 64）、`resvg` 画，外部图片的解析器换成「一律不取」；字体用系统字体（`fontdb` 加载系统字体目录），中文缺字时按 PingFang SC → Hiragino Sans GB → Songti SC 补；`font-family` 都找不到的报出族名。不支持的特性（滤镜里的个别原语、`<animate>`）照 `usvg` 的报告如实写。
+- **`image_render_svg`**：过了解析关就画，矢量关没过的地方（脚本、外链、`foreignObject` 这些）在结果里列出「画的时候忽略了」，每类最多 200 处、另给总数（`blocked_total`、`unsupported_total`）。`metadata` 里面的不看（Illustrator 的 RDF）；别的命名空间的元素（编辑器自己的记录）画的时候本来不理，不进 `blocked`，只在矢量关算不合。内嵌图的像素合计（每用一次都算）最多 8000 万。
+- **栅格化**：`usvg` 解析（`max_depth` 64）、`resvg` 画，外部图片的解析器换成「一律不取」；字体用系统字体（`fontdb` 加载系统字体目录），中文缺字时按 PingFang SC → Hiragino Sans GB → Songti SC 补；没写 `font-family` 的用无衬线体的真实字体名（usvg 的默认值按名字找，写 `sans-serif` 会找不到）；`font-family` 都找不到的报出族名（最多 50 个）。不支持的特性（滤镜里的个别原语、`<animate>`）照 `usvg` 的报告如实写。
 - 输出尺寸：`width` / `height` / `dpi` 只能给一个，默认按 SVG 自己的 `viewBox` 以 96 DPI；超 4000 万像素报 `too_large`。
 
 ## 8. 识别（第 5 期做）

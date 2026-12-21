@@ -23,6 +23,7 @@ pdfium = ["engine-pdf/pdfium"]
 ctrlc = { version = "^3.5.3", features = ["termination"] }
 engine-core = { path = "../core" }
 engine-excel = { path = "../engines/excel" }
+engine-image = { path = "../engines/image", features = ["tools"] }
 engine-ppt = { path = "../engines/ppt" }
 engine-txt = { path = "../engines/txt" }
 engine-web = { path = "../engines/web" }

@@ -2,8 +2,8 @@
   "name": "image_prep",
   "title": "整理图片",
   "summary": "转正、裁剪、缩放或转换图片格式",
-  "description": "把图片转正、裁剪、转色、缩放或转格式，交回可保存的独立副本。可控制元数据。只想看局部用 image_crop，SVG 出图用 image_render_svg。",
-  "details": "先转正（含镜像）再裁剪、转 sRGB 和缩放；model 适合给模型看，限长边 1568 和总像素 115 万，office 限长边 2400，none 不主动缩。显式上限只能进一步收紧；输出总像素最多 4000 万。auto 按透明度、原格式及截图特征选 PNG 或 JPEG；透明图出 JPEG 铺白底。体积不足时 JPEG 降质量至 60，再缩尺寸。仅处理首帧。格式、尺寸、方向、色彩和元数据均无需调整时原样交回。keep 保留可搬的元数据并改方向和宽高；strip_location 去 EXIF 的 GPS、厂商私有段、序列号和 XMP 里的位置、序列号、缩略图，删不干净报 metadata_unsupported，C2PA 留着但里面可能仍有位置；strip_all 去掉其余元数据并删掉 C2PA；AIGC 隐式标识每一处都原样保留。搬运 C2PA 只支持 JPEG 到 JPEG 或 PNG，结果分原样交回、只改元数据、改了像素三种，都未验签，改了像素凭证会与内容不符；不能搬时说明。裁剪带标识的图可能裁掉显式角标。",
+  "description": "把图片转正、裁剪、转色、缩放或转格式，交回可保存的独立副本。只想看局部用 image_crop，SVG 出图用 image_render_svg。",
+  "details": "先转正（含镜像）再裁剪、转 sRGB 和缩放；model 适合给模型看，限长边 1568 和总像素 115 万，office 限长边 2400，none 不主动缩。显式上限只能进一步收紧；输出总像素最多 4000 万。超 5000 万像素的图在 Mac 上：不裁剪时边解边缩（原图最多 2 亿像素），裁剪时只解要裁的那块（原图最多 1 亿像素）。长图缩小后小字会糊，看字用 image_crop。auto 时透明图和截图类出 PNG，照片（含存成 PNG 的）出 JPEG；透明图出 JPEG 铺白底。体积不足时 JPEG 降质量至 60，再缩尺寸。仅处理首帧。格式、尺寸、方向、色彩都不用动时原样交回，元数据原样在；fit 为 model 时像照片的 PNG 照样转 JPEG。重新编码的图这一版不带 EXIF、XMP、ICC，data.metadata 列出没搬的；metadata 不是 keep 且原图带 EXIF 或 XMP 时一律重新编码。",
   "params": {
     "type": "object",
     "properties": {
@@ -90,7 +90,7 @@
       },
       "metadata": {
         "type": "string",
-        "description": "元数据保留方式",
+        "description": "元数据保留方式；这一版重新编码的图都不带元数据，keep 只在原样交回时保留",
         "enum": [
           "keep",
           "strip_location",
@@ -164,12 +164,6 @@
       "kind": "decode_failed",
       "message": "图片无法解码。",
       "hint": "文件可能坏了，换原图或重新导出。",
-      "retry": false
-    },
-    {
-      "kind": "metadata_unsupported",
-      "message": "这份图片的元数据结构改不了。",
-      "hint": "看说明里是哪种结构；如需去除定位信息，先换可处理的图片格式。",
       "retry": false
     }
   ],

@@ -363,7 +363,7 @@ drop(slot);                                                         // 关掉打
 | 调用方 | 默认关掉的 |
 | --- | --- |
 | Pith | `web_tavily`、`web_crawl`、`web_map` |
-| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback`、`web_search`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf` |
+| Pomelo | `pdf_edit`、`pdf_redact`、`pdf_searchable`、`pdf_compose_images`、`pdf_assemble`、`pdf_split`、`txt_edit`、`word_format`、`word_style`、`word_math_edit`、`word_clean`、`word_compare`、`word_note`、`word_ref`、`word_readback`、`web_search`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf`、`ppt_template_info`、`ppt_create`、`ppt_edit`、`ppt_object`、`ppt_chart`、`ppt_pages`、`ppt_readback`、`image_prep`、`image_render_svg` |
 | 外部五家、其他 | `pdf_mathpix`、`web_search`、`web_tavily`、`web_crawl`、`web_map`、`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf` |
 
 App 自己「在哪给、怎么确认」的规矩不进开关，照旧在 App 里再叠一层，两边都允许才给：Pith 改文件的只在项目主对话、花钱的只在正式版且过月上限、看不了图的模型不给出页图的；Pomelo 插件库按技能组开关、花钱的看有没有钥匙串里的 Key、借本机 Office 的只在正式版。

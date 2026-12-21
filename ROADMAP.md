@@ -1,6 +1,6 @@
 # ROADMAP
 
-现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）做完，**下一步第 3 期（图片引擎）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88，第 3 期后 80），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）、第 3 期（图片引擎的基础处理）做完，**下一步第 4 期（图片元数据）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
 
 ## 1.7.0：图片引擎和音频引擎（在做）
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | 1 ✓ | 设计和清单：两个引擎的设计稿、十二件工具的清单草案、`core` 要动的公共接口、依赖和 feature 的切法；百炼、OpenAI 各真跑一次短样本 |
 | 2 ✓ | 1.6.0 的遗留和重工具瘦身（下面两段） |
-| 3 | 图片：包骨架和基础处理（`image_info`、`image_prep`、`image_crop`、`image_render_svg`） |
+| 3 ✓ | 图片：包骨架和基础处理（`image_info`、`image_prep`、`image_crop`、`image_render_svg`） |
 | 4 | 图片：元数据（AIGC 标识、C2PA、EXIF / XMP / ICC 的搬运） |
 | 5 | 图片：Vision 封装搬进 engine-image（PDF 改依赖它）、`image_ocr`、`image_find` |
 | 6 | Word、Excel、PPT 接图片引擎（HEIC、TIFF、WebP、SVG 自动转）；图片这一半的审核 |
@@ -28,6 +28,8 @@
 - **遗留**：PPT 体检对调整值压扁的写字区报「装不下」（框随字长高的也报，长高救不回来）；六边形的修复框是手写 `a:avLst` 缺 `vf`，引擎不写调整值，不用改；`word_pages` 打开或等候停在对话框上时重开再试，仍不行报 `word_stuck`；满载时 Excel 不回应的原因是 App Nap，引擎自己启动的 Office 都关掉；Pomelo 那两条 PDF 测试是 Vision 在整台机器上不能同时识别，改成跨进程排队；`word_check` 改名 `word_count`，`word_compare` 的 `items` 封顶 300 条、分页续取。
 - **瘦身**（只重排、不拆）：豁免名单只剩 `excel_format`（2596 → 1478）、`pdf_edit`（2798 → 1624）；`excel_edit` 811、`excel_table` 932、`excel_chart` 950（照 `ppt_chart` 重排）、`excel_image` 584、`word_ref` 818、`word_table` 879。Excel 五件改成 `ops`/`edits` + `action`，结果条目照请求的先后；`pdf_edit` 平铺，颜色写十六进制、高亮直接收 `pdf_find` 的框；`core` 加了只给调用方的参数（`host_only`）。引擎只认新写法，两家的旧名、旧卡片第 11 期转（`docs/plans/1.7.0.md` 第 11 期那段）。
 
+
+**第 3 期做完了**（2026-12-21）：新包 engine-image，四件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`（工具 76 → 80），接进 `engine` 和 `check.sh`。站主这一期定的：SVG 带脚本、外链的照常画、列出忽略了什么；Pomelo 照「改文件的全关」不给 `image_prep`、`image_render_svg`；超 5000 万像素的照片 Mac 上边解边缩（原图最多 2 亿）、裁切只画框里那块（原图最多 1 亿）；照片（含存成 PNG 的）出 JPEG，`fit: model` 时尺寸在限内的 PNG 照片也转。本机转写三路实测搭好（`local/audio/checks/`），英文三路都有数，SpeechAnalyzer 的中文要系统下资源。
 
 ## 以后（没排版本，先后到时问站主）
 
