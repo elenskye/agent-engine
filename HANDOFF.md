@@ -24,7 +24,7 @@
 
 - C2PA 的公开样本只有 JPEG 带凭证（`contentauth/c2pa-rs` 里 PNG、WebP、HEIC、AVIF 那几张是没签的底图）。第 3 期元数据前要别的格式的带凭证样本：可能要用官方的 `c2patool` 自己签，下载、运行它之前问站主。
 - 审核改完没再请 Astra 复审；第 5、9 期的阶段审核会再看。
-- 上一版留下的：满载时冷启动的 Excel 不回应脚本、`word_pages` 偶尔第一次打不开、六种可调形状极端值没在 PowerPoint 里逐个核、`WithLinks.ppt` 弹修复框、非 macOS 分支只交叉 clippy 过（见 `ROADMAP.md`「已知局限」）。
+- 上一版留下的：满载时冷启动的 Excel 不回应脚本、`word_pages` 偶尔第一次打不开和体检漏报写字区为零的形状（两条并进 1.7.0 修，见 `ROADMAP.md` 1.7.0 一节）、六边形的调整值没在 PowerPoint 里量成、`WithLinks.ppt` 弹修复框、非 macOS 分支只交叉 clippy 过（见 `ROADMAP.md`「已知局限」）。
 
 ## 等站主
 
