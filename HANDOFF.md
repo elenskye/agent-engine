@@ -14,7 +14,8 @@
 
 ## 正在做（没提交）
 
-- **`pdf_edit` 再瘦三处**（站主 2026-12-21 定照简报做）：颜色写 `#RRGGBB(AA)`；高亮、下划线、删除线收和 `pdf_find` 一样的 `rects`，外框自己推，`quads` 照收但不给模型看；image 的 `format`、`bytes` 不给模型看。为此 `core` 加通用的 `"host_only": true`（校验照收、导出给模型时删掉）。Codex Sol High 在 clone `local/tmp/p2-pdf/` 里做，任务书 `local/tmp/p2-pdf-task.md`，回报写到 `local/tmp/p2-pdf-last.md`、日志 `local/tmp/p2-pdf.log`。
+- **`pdf_edit` 再瘦三处**（站主 2026-12-21 定照简报做）：颜色写 `#RRGGBB(AA)`；高亮、下划线、删除线收和 `pdf_find` 一样的 `rects`，外框自己推，`quads` 照收但不给模型看；image 的 `format`、`bytes` 不给模型看。为此 `core` 加通用的 `"host_only": true`（校验照收、导出给模型时删掉）。Codex Sol High 在 clone `local/tmp/p2-pdf/` 里**做完了、还没并**（任务书 `local/tmp/p2-pdf-task.md`，回报 `local/tmp/p2-pdf-last.md`）：13 个文件，`pdf_edit` 1679 → 1631（只省 48，`rects` 的对象写法和颜色的 `pattern` 吃掉了大半），`pdf_find` 的 rects 原样填进高亮、读回误差 0.5pt 内的集成测试过了，沙箱里 Vision 的测试照例失败要在外面复跑。
+  - **并之前要改一处**：为了支持 Schema 的 `pattern`，Sol 把 `regex` 改成 `core` 的必选依赖（原来是 txt 才开的 feature），所有用 `core` 的包和两家 App 都会多编一份。打算改回：`core` 不加 `pattern`，颜色在 `pdf_edit` 的工具层自己核对（说明里写「#RRGGBB 或 #RRGGBBAA」），顺带少几个 token；`core/Cargo.toml`、`THIRD_PARTY.md` 不动。
 
 ## 测试
 
@@ -23,7 +24,7 @@
 
 ## 下一步（晚上接着做）
 
-1. 看 Sol 的回报和 diff（`cd local/tmp/p2-pdf && git add -N . && git diff --binary`），复核后打成补丁并进 `main`；沙箱外复跑 OCR 相关测试。
+1. 照上面那条改掉 `regex`，再看 Sol 的 diff（`cd local/tmp/p2-pdf && git add -N . && git diff --binary`），复核后打成补丁并进 `main`；沙箱外复跑 OCR 相关测试。
 2. 量 `pdf_edit` 的 token，`./scripts/check.sh` 整份跑过；重编 release `engine`，Pith 的 `pdf/tests.rs`、`reader/tests.rs` 用本机引擎再跑一次（阅读器用 Rust 类型，应不受影响）。
 3. `docs/plans/1.7.0.md` 第 11 期那段补 `pdf_edit` 的新写法；`ROADMAP.md` 把第 2 期标做完、改「现在」那行；本文件改成第 2 期做完。
 4. 提交，`./scripts/clean.sh --round --yes`（会清掉 `local/tmp/`，要的先挪走），向站主汇报，等说开第 3 期（图片引擎）。
