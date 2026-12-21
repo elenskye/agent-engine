@@ -5,7 +5,7 @@
 ## 这一期做了什么
 
 - **两份设计稿**：`engines/image/docs/design.md`、`engines/audio/docs/design.md`，各配一份 `decisions.md`。和计划不一样的以设计稿为准。
-- **十二件工具的清单草案**：`engines/image/tools/*.json`（6 件）、`engines/audio/tools/*.json`（6 件），Sol High 起草、我改。自检程序在 `local/tmp/p1-manifest-check/`（`check_all` 过，短版单件 101–457 token，都在 1000 以内）。例子里用的样本名（`samples/out/…`）第 2、6 期生成。
+- **十二件工具的清单草案**：`engines/image/tools/*.json`（6 件）、`engines/audio/tools/*.json`（6 件），Sol High 起草、我改。临时自检程序跑过（`check_all` 过，短版单件 101–457 token，都在 1000 以内）。例子里用的样本名（`samples/out/…`）第 2、6 期生成。
 - **`core` 要动的四处**写进了 `core/docs/design.md`：context 的 `audio`（百炼地域）、`engine transcripts` 命令、`find::Source::Asr`、长任务预占的续期和扣减（先写新编号再划旧的，兼容旧版本 App）；「算不出」这一版不补。代码没动。
 - **量了 feature 的编译和体积**（`local/tmp/p1-measure/`）：图片编解码和 SVG 约多 4.4 MB、冷编译多二十秒；Vision、ImageIO、AudioToolbox 走系统框架几乎不占。结论写在图片设计稿 §1。
 - **云端真跑**（`local/audio/checks/probe/`，`say` 合成的 30 秒中英双人对话）：百炼临时存储 + `fun-asr` 带说话人、百炼 5 分钟直传、OpenAI `gpt-transcribe` 都通，合计约 $0.006，记进了共用账本（App 名「验收」）。发现写在音频设计稿 §6.3：百炼长文件只按有声部分计费、直传整段只回一句要自己断句、OpenAI 回整秒的 `usage.seconds`、百炼任务状态里带上传文件的临时签名链接（不能写进结果和留底）。
@@ -18,7 +18,7 @@
 ## 测试
 
 - `./scripts/check.sh`：全部通过（2026-12-21，提交前最后一次；新清单还没有包加载，不进 `check.sh`）。
-- 清单自检：`cd local/tmp/p1-manifest-check && CARGO_NET_OFFLINE=true cargo run --release`，`check_all: OK (12 tools)`。
+- 清单自检：临时程序调 `engine_core::tool::check_all`，`OK (12 tools)`；程序随这一轮的 `local/tmp/` 清掉了，第 2 期建包后由各包的测试跑。
 
 ## 已知问题
 
