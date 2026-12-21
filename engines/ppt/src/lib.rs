@@ -34,6 +34,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod tests {
     #[test]
     fn version() {
-        assert_eq!(crate::VERSION, "1.6.0");
+        assert_eq!(crate::VERSION, "1.7.0");
     }
 }
