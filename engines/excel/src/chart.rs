@@ -402,6 +402,23 @@ pub(crate) fn in_package(
 
 /// 新建、修改、删除图：一批一起过，预览也生成、也核对。
 pub fn chart(bytes: &[u8], open: &Open<'_>, request: &ChartRequest) -> Result<EditResult> {
+    chart_with(bytes, open, request, &[])
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EditMode {
+    #[default]
+    Position,
+    Name,
+    Replace,
+}
+
+pub(crate) fn chart_with(
+    bytes: &[u8],
+    open: &Open<'_>,
+    request: &ChartRequest,
+    modes: &[EditMode],
+) -> Result<EditResult> {
     crate::edit::check_size(bytes, open)?;
     if request.is_listing() {
         return Err(Error::InvalidEdit("没有指定图表改动"));
@@ -419,7 +436,7 @@ pub fn chart(bytes: &[u8], open: &Open<'_>, request: &ChartRequest) -> Result<Ed
                 ..EditResult::default()
             })
         },
-        || apply::run(bytes, open, request),
-        |before, out| verify::charts(before, out, request, open),
+        || apply::run(bytes, open, request, modes),
+        |before, out| verify::charts_with(before, out, request, open, modes),
     )
 }

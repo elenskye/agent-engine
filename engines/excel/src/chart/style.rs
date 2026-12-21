@@ -53,6 +53,31 @@ pub(crate) fn color(s: &str) -> Result<String, String> {
     }
 }
 
+/// 系列颜色：RGB 或主题色名，空串恢复默认。
+pub(super) fn series_color(s: &str) -> Result<Option<Paint>, String> {
+    let name = match s.trim() {
+        "" => return Ok(None),
+        "accent1" => "accent1",
+        "accent2" => "accent2",
+        "accent3" => "accent3",
+        "accent4" => "accent4",
+        "accent5" => "accent5",
+        "accent6" => "accent6",
+        "text1" => "tx1",
+        "text2" => "tx2",
+        "bg1" => "bg1",
+        "bg2" => "bg2",
+        other => {
+            return color(other).map(|hex| Some(Paint::Rgb(hex))).map_err(|_| {
+                format!(
+                    "颜色写 #RRGGBB 或 accent1–accent6、text1、text2、bg1、bg2（写的是「{other}」）"
+                )
+            });
+        }
+    };
+    Ok(Some(Paint::Scheme(name, None)))
+}
+
 /// 图例的位置：`none` 交 `None`。
 pub(crate) fn legend_code(s: &str) -> Result<Option<&'static str>, String> {
     Ok(Some(match s.trim() {
@@ -261,7 +286,7 @@ const LN_ORDER: &[&str] = &[
 const MARKER_ORDER: &[&str] = &["symbol", "size", "spPr", "extLst"];
 
 /// 一种纯色：`Rgb` 是六位十六进制；`Scheme` 是 DrawingML 的主题色名（`accent1`、`tx1`），带上深浅的百分比
-/// （`lumMod`、`lumOff`，千分之一），换主题时跟着变。`excel_chart` 只用前一种。
+/// （`lumMod`、`lumOff`，千分之一），换主题时跟着变。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Paint {
     Rgb(String),

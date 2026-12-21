@@ -2,65 +2,47 @@
   "name": "excel_chart",
   "title": "新建、修改、删除表格里的图表",
   "summary": "增改删各类图表、组合图、次坐标轴和图例",
-  "description": "在 .xlsx、.xlsm 里新建、改、删柱形图、条形图、折线图、饼图、面积图、散点图和组合图（次坐标轴），设轴标题、图例、数据标签、颜色、数字格式，交回新文件。图的编号看 excel_outline。",
-  "details": "add、edit、delete 至少给一项（只给 file 报 bad_args：列出图表在 excel_outline）。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。add 新建一张嵌在表上的图：type 是 column（竖柱）、bar（横条）、line（折线）、area（面积）、pie（饼）、scatter（散点）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；散点图的第一列（rows 时第一行）是 x 值，要全是数；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。系列编号（series 里的 index）从 1 数，按系列在 data 里的先后（改已有的图、没给 data 时按 excel_outline 列的先后；隐藏的系列不数）；也可以写 name（系列名，不分大小写，重名时要写 index）。组合图：series 里给某几个系列另设 type（column、line、area 任意搭配）或 secondary=true（走右边的次坐标轴），其余系列照图的 type，如 type=column 加 series [{index:2, type:line, secondary:true}] 是柱形图加次坐标轴上的折线；至少一个系列留在主坐标轴；条形图是横的，只能和条形图组合（可以走次坐标轴）；饼图、散点图不能组合。样子：title 标题；legend 图例位置（right、left、top、bottom、top_right）或 none 关掉，不写时多个系列和饼图有图例在右边；axes 给 category（分类轴，散点图是 x 轴）、value（数值轴）、secondary（次数值轴）的标题和数字格式（如 #,##0、0%、yyyy-mm），饼图没有坐标轴；data_labels 给整张图每个系列的数据标签：show 显示什么（value 值、category 分类名、series_name 系列名、percent 百分比，只有饼图有；空数组关掉），position 放哪（柱、条：center、inside_end、inside_base、outside_end，堆积的没有 outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设位置），number_format 数字格式；series 里某个系列的 data_labels 盖过整张图的；series 里的 color 是系列颜色 #RRGGBB（柱、条、面积是填充色，折线是线和标记的颜色，散点是标记的颜色），饼图不能设系列颜色。edit 改已有的图，chart 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、data 和 series_in（按新区域重排系列，原来系列的格式按先后留着）、type（在 column、bar、line、area、pie 之间换，组合图换成一种；散点图只能和散点图换，组合图不能直接换成饼图）、series（只改给了的系列和给了的几项；type 和 secondary 把一张图改成组合图或改组合）、legend、axes（title 空字符串去掉轴标题，number_format 空字符串改回跟着格子的格式）、data_labels（给了就换掉这些系列原来的数据标签设置，每个点单独的设置去掉）。换类型时系列的颜色搬到新类型的填充或线上（饼图逐块用主题色，从饼图换走时取消逐块的颜色），标题、数据标签、数据范围留着；隐藏的系列（Excel 里在「选择数据」取消勾选的）跟着一起换、照旧隐藏；新类型不支持的设置（数据标签的位置、趋势线这类）去掉并进提醒。delete 删一张嵌在表上的图；组合（几张图、图片、形状组在一起）里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移；加在数据最后一行（列）后面的行（列）扩进图的数据，不用另外改。做不到：三维图、圆环图、雷达图、股价图这类只能改标题；新式图表（瀑布图、树状图等）、数据透视图不能改；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设堆积、平滑线、趋势线、坐标轴刻度范围、字体字号、单个点的颜色。CSV、TSV 存不了图表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "description": "新建、改样子、换数据、整张换或删除 Excel 图表（含组合图）；先用 excel_outline 看编号。",
+  "details": "edits 至少给一项，每项 action 为 add、edit、set_data、replace、delete（只给 file 报 bad_args：列出图表在 excel_outline）。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。add 新建一张嵌在表上的图：chart.type 是 column（竖柱）、bar（横条）、line（折线）、area（面积）、pie（饼）、scatter（散点）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；散点图的第一列（rows 时第一行）是 x 值，要全是数；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。系列编号（series 里的 name 写 #N）从 1 数，按系列在 data 里的先后（改已有的图、没给 data 时按 excel_outline 列的先后；隐藏的系列不数）；也可以写 name（系列名，不分大小写，重名时要写 #N；合法 #N 优先当编号）。组合图：series 里给某几个系列另设 type（column、line、area 任意搭配）或 secondary=true（走右边的次坐标轴），其余系列照图的 type，如 type=column 加 series [{name:\"#2\", type:\"line\", secondary:true}] 是柱形图加次坐标轴上的折线；至少一个系列留在主坐标轴；条形图是横的，只能和条形图组合（可以走次坐标轴）；饼图、散点图不能组合。样子：title 标题；legend 图例位置（right、left、top、bottom、top_right）或 none 关掉，不写时多个系列和饼图有图例在右边；axes 每项用 axis 写 category（分类轴，散点图是 x 轴）、value（数值轴）、secondary（次数值轴），另给标题和数字格式（如 #,##0、0%、yyyy-mm），饼图没有坐标轴；labels 不写 series 给整张图每个系列的数据标签：show 显示什么（value 值、category 分类名、series_name 系列名、percent 百分比，只有饼图有；空数组关掉），position 放哪（柱、条：center、inside_end、inside_base、outside_end，堆积的没有 outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设位置），number_format 数字格式；labels 写 series（名字或 #N）整条覆盖整图的设置，省略 show 默认显示值；series 里的 color 是系列颜色 #RRGGBB 或主题色 accent1–accent6、text1、text2、bg1、bg2（空串恢复默认）（柱、条、面积是填充色，折线是线和标记的颜色，散点是标记的颜色），饼图不能设系列颜色。edit 改已有的图，id 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、type（在 column、bar、line、area、pie 之间换，组合图换成一种；散点图只能和散点图换，组合图不能直接换成饼图）、series（只改给了的系列和给了的几项；type 和 secondary 把一张图改成组合图或改组合）、legend、axes（title 空字符串去掉轴标题，number_format 空字符串改回跟着格子的格式）、labels（给了就换掉这些系列原来的数据标签设置，每个点单独的设置去掉）。换类型时系列的颜色搬到新类型的填充或线上（饼图逐块用主题色，从饼图换走时取消逐块的颜色），标题、数据标签、数据范围留着；隐藏的系列（Excel 里在「选择数据」取消勾选的）跟着一起换、照旧隐藏；新类型不支持的设置（数据标签的位置、趋势线这类）去掉并进提醒。delete 删一张嵌在表上的图；组合（几张图、图片、形状组在一起）里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移；加在数据最后一行（列）后面的行（列）扩进图的数据，不用另外改。做不到：三维图、圆环图、雷达图、股价图这类只能改标题；新式图表（瀑布图、树状图等）、数据透视图不能改；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设堆积、平滑线、趋势线、坐标轴刻度范围、字体字号、单个点的颜色。CSV、TSV 存不了图表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。 set_data 只收 chart.data、series_in、series_match；默认 name（去首尾空白、不分大小写，同名等量按出现顺序，空名也配；仅剩一对视为改名），position 按原可见顺序；匹配到的继承样式、主次轴和图型，未匹配的新系列用默认样式、走主轴，旧的去掉；隐藏系列保留原引用，不参加匹配。replace 必须给完整 type/data，按新建图定义原位换，锚点、组合、图表页保持；不支持的旧图型拒绝。add/replace 的 chart 必填 type、data；edit 只收样式。edit 和 set_data 同图时按最终状态规划，重复同类动作拒绝；同一轴、整图标签、系列标签各只能写一次。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": ".xlsx 或 .xlsm 文件路径"
+        "description": "文件路径"
       },
       "sheet": {
         "type": "string",
-        "description": "这一批默认的表名；每一项自己写的 sheet 优先",
-        "details": "add、edit、delete 里没写 sheet 的各项都用它，各项写了的照各项的。"
+        "description": "默认表名",
+        "details": "各项自己写了的优先。"
       },
-      "add": {
+      "edits": {
         "type": "array",
         "items": {
           "type": "object",
           "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add",
+                "edit",
+                "set_data",
+                "replace",
+                "delete"
+              ]
+            },
             "sheet": {
               "type": "string",
-              "default": "",
-              "description": "图放在哪张表上；只有一张表时可省略"
+              "details": "表名；省略用本批默认表。每项写了的优先；只有一张表时可省略。"
             },
-            "type": {
-              "type": "string",
-              "enum": [
-                "column",
-                "bar",
-                "line",
-                "area",
-                "pie",
-                "scatter"
-              ],
-              "description": "column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点",
-              "details": "组合图写主要的类型，别的系列在 series 里另设 type。散点图的第一列（series_in=rows 时第一行）是 x 值，要全是数。"
-            },
-            "data": {
-              "type": "string",
-              "description": "数据区域，如 A1:C13；别的表上写 '表名'!A1:C13"
-            },
-            "series_in": {
-              "type": "string",
-              "enum": [
-                "columns",
-                "rows"
-              ],
-              "default": "columns",
-              "description": "columns 每列一个系列；rows 每行一个系列",
-              "details": "columns：第一行是系列名、第一列是分类；rows：第一列是系列名、第一行是分类。"
-            },
-            "title": {
-              "type": "string",
-              "description": "图的标题；不写就不加标题",
-              "details": "只有一个系列时 Excel 显示系列名。"
+            "id": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "原图编号，照 excel_outline"
             },
             "at": {
               "type": "string",
-              "description": "图左上角的格子，如 E2；不写放在数据右边"
+              "details": "左上格；新建用。图左上角的格子，如 E2；不写放在数据右边"
             },
             "size": {
               "type": "object",
@@ -69,58 +51,131 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 100,
-                  "default": 8,
-                  "description": "图宽几列"
+                  "details": "图宽几列。原动作省略时默认 8"
                 },
                 "rows": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 500,
-                  "default": 15,
-                  "description": "图高几行"
+                  "details": "图高几行。原动作省略时默认 15"
                 }
               },
-              "description": "图占几列几行"
+              "details": "占几列几行。图占几列几行"
             },
-            "series": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "index": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "第几个系列，从 1 数；和 name 二选一",
-                    "details": "新图、给了 data 的按 data 里的先后；没给 data 的按 excel_outline 列的先后。隐藏的系列不数。"
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "系列名（不分大小写）；和 index 二选一"
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": [
-                      "column",
-                      "bar",
-                      "line",
-                      "area"
-                    ],
-                    "description": "这个系列画成什么，组合图用",
-                    "details": "column、line、area 任意搭配；bar 只能和 bar 一起。饼图、散点图不能组合。"
-                  },
-                  "secondary": {
-                    "type": "boolean",
-                    "description": "走右边的次坐标轴",
-                    "details": "至少一个系列留在主坐标轴。最后一个次坐标轴上的系列挪回来时次坐标轴去掉。饼图、散点图没有。"
-                  },
-                  "color": {
-                    "type": "string",
-                    "description": "系列颜色，如 #4472C4",
-                    "details": "#RRGGBB。柱、条、面积是填充色；折线是线和标记的颜色；散点是标记的颜色。饼图不能设（每块颜色不同）。"
-                  },
-                  "data_labels": {
+            "chart": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "column",
+                    "bar",
+                    "line",
+                    "area",
+                    "pie",
+                    "scatter"
+                  ],
+                  "details": "column 竖柱、bar 横条。column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点。新建必填。组合图写主要的类型，别的系列在 series 里另设：column、line、area 任意搭配；bar 只和 bar；饼图、散点图不能组合；Excel 饼图多给系列只画第一条并提醒。"
+                },
+                "data": {
+                  "type": "string",
+                  "description": "区域，如 A1:C13 或 表!A1:C13；首行名、首列分类",
+                  "details": "默认首行系列名、首列分类；series_in=rows 时反过来；散点 x 全为数。"
+                },
+                "title": {
+                  "type": "string",
+                  "details": "标题；空字符串去掉。",
+                  "description": "空串去标题"
+                },
+                "legend": {
+                  "type": "string",
+                  "enum": [
+                    "right",
+                    "left",
+                    "top",
+                    "bottom",
+                    "top_right",
+                    "none"
+                  ],
+                  "details": "新建默认多个系列或饼图有右侧图例，单系列无。",
+                  "description": "none 关闭"
+                },
+                "axes": {
+                  "type": "array",
+                  "items": {
                     "type": "object",
                     "properties": {
+                      "axis": {
+                        "type": "string",
+                        "enum": [
+                          "category",
+                          "value",
+                          "secondary"
+                        ]
+                      },
+                      "title": {
+                        "type": "string",
+                        "details": "空串去标题；省略不动。"
+                      },
+                      "number_format": {
+                        "type": "string",
+                        "description": "空串跟随格子",
+                        "details": "空串跟随格子格式。"
+                      }
+                    },
+                    "required": [
+                      "axis"
+                    ]
+                  },
+                  "description": "每根轴一条，禁止重复",
+                  "details": "坐标轴，每根一条；同一根写两条拒绝；没写的轴不动。饼图没有坐标轴。",
+                  "maxItems": 3
+                },
+                "series": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "系列名或 #N（优先编号，按可见或新数据顺序）"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "column",
+                          "bar",
+                          "line",
+                          "area"
+                        ],
+                        "details": "组合图用"
+                      },
+                      "secondary": {
+                        "type": "boolean",
+                        "details": "右侧次轴；至少一条主轴系列。"
+                      },
+                      "color": {
+                        "type": "string",
+                        "description": "主题色 accent1–6、text1/2、bg1/2 或 #RRGGBB；空串恢复",
+                        "details": "支持 #RRGGBB；主题色照 PPT 约定映射工作簿主题。饼图不能设；空串恢复默认。"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  "details": "系列名不分大小写，合法 #N 优先为编号，新增或换数据按新区域顺序，其他按原图可见顺序；空名或重名请写编号。",
+                  "maxItems": 255
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "series": {
+                        "type": "string",
+                        "description": "同 name 编号规则；省略为整图"
+                      },
                       "show": {
                         "type": "array",
                         "items": {
@@ -132,9 +187,8 @@
                             "percent"
                           ]
                         },
-                        "maxItems": 4,
-                        "description": "显示什么；空数组关掉数据标签",
-                        "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
+                        "details": "显示什么；空数组关掉。percent 只有饼图。",
+                        "maxItems": 4
                       },
                       "position": {
                         "type": "string",
@@ -149,413 +203,58 @@
                           "below",
                           "best_fit"
                         ],
-                        "description": "标签放哪；不写照 Excel 的默认",
-                        "details": "柱、条：center、inside_end、inside_base、outside_end（堆积的没有 outside_end）；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设。写了别的拒绝。"
+                        "details": "标签放哪；不写用默认。柱、条：center、inside_end、inside_base、outside_end（堆积的没有 outside_end）；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设。写了别的拒绝。"
                       },
                       "number_format": {
                         "type": "string",
-                        "description": "标签的数字格式，如 0.0%、#,##0；空字符串跟着格子",
-                        "details": "格式码同 excel_format 的 number_format。"
+                        "description": "空串跟随格子",
+                        "details": "空串跟随格子格式。"
                       }
-                    },
-                    "description": "这个系列的数据标签，盖过整张图的"
-                  }
-                }
-              },
-              "maxItems": 255,
-              "description": "每个系列的类型、次坐标轴、颜色、数据标签"
-            },
-            "legend": {
-              "type": "string",
-              "enum": [
-                "right",
-                "left",
-                "top",
-                "bottom",
-                "top_right",
-                "none"
-              ],
-              "description": "图例位置；none 关掉",
-              "details": "不写时新图照旧：多个系列和饼图有图例、在右边；改图时不写不动。改位置时图例原来手动拖的位置（layout）去掉。"
-            },
-            "axes": {
-              "type": "object",
-              "properties": {
-                "category": {
-                  "type": "object",
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "轴标题；改图时空字符串去掉"
-                    },
-                    "number_format": {
-                      "type": "string",
-                      "description": "刻度的数字格式，如 #,##0、0%；空字符串跟着格子",
-                      "details": "格式码同 excel_format 的 number_format；空字符串改回跟着数据格子的格式（sourceLinked）。"
                     }
                   },
-                  "description": "分类轴（散点图是 x 轴）"
+                  "description": "单系列整条覆盖整图；show 省略显示值、[]关闭；清逐点设置",
+                  "details": "整图设置与单系列设置各一条；单系列整条覆盖整图，show 省略默认 value，[] 关闭，指定标签后清掉逐点设置。",
+                  "maxItems": 256
                 },
-                "value": {
-                  "type": "object",
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "轴标题；改图时空字符串去掉"
-                    },
-                    "number_format": {
-                      "type": "string",
-                      "description": "刻度的数字格式，如 #,##0、0%；空字符串跟着格子",
-                      "details": "格式码同 excel_format 的 number_format；空字符串改回跟着数据格子的格式（sourceLinked）。"
-                    }
-                  },
-                  "description": "数值轴（主坐标轴）"
-                },
-                "secondary": {
-                  "type": "object",
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "轴标题；改图时空字符串去掉"
-                    },
-                    "number_format": {
-                      "type": "string",
-                      "description": "刻度的数字格式，如 #,##0、0%；空字符串跟着格子",
-                      "details": "格式码同 excel_format 的 number_format；空字符串改回跟着数据格子的格式（sourceLinked）。"
-                    }
-                  },
-                  "description": "次数值轴（有走次坐标轴的系列才有）"
-                }
-              },
-              "description": "坐标轴的标题和数字格式；饼图没有坐标轴"
-            },
-            "data_labels": {
-              "type": "object",
-              "properties": {
-                "show": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "value",
-                      "category",
-                      "series_name",
-                      "percent"
-                    ]
-                  },
-                  "maxItems": 4,
-                  "description": "显示什么；空数组关掉数据标签",
-                  "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
-                },
-                "position": {
+                "series_in": {
                   "type": "string",
                   "enum": [
-                    "center",
-                    "inside_end",
-                    "inside_base",
-                    "outside_end",
-                    "left",
-                    "right",
-                    "above",
-                    "below",
-                    "best_fit"
+                    "columns",
+                    "rows"
                   ],
-                  "description": "标签放哪；不写照 Excel 的默认",
-                  "details": "柱、条：center、inside_end、inside_base、outside_end（堆积的没有 outside_end）；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设。写了别的拒绝。"
+                  "details": "新建默认 columns；只随 data 给。",
+                  "description": "默认 columns"
                 },
-                "number_format": {
+                "series_match": {
                   "type": "string",
-                  "description": "标签的数字格式，如 0.0%、#,##0；空字符串跟着格子",
-                  "details": "格式码同 excel_format 的 number_format。"
-                }
-              },
-              "description": "整张图每个系列的数据标签"
-            }
-          },
-          "required": [
-            "type",
-            "data"
-          ]
-        },
-        "maxItems": 50,
-        "default": [],
-        "description": "要新建的图"
-      },
-      "edit": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "sheet": {
-              "type": "string",
-              "default": "",
-              "description": "图所在的表或图表页；只有一张表上有图时可省略"
-            },
-            "chart": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "excel_outline 里这张表上图的编号；一批里按改之前的编号"
-            },
-            "title": {
-              "type": "string",
-              "description": "新标题；空字符串去掉标题"
-            },
-            "data": {
-              "type": "string",
-              "description": "新的数据区域，写法同 add 的 data"
-            },
-            "series_in": {
-              "type": "string",
-              "enum": [
-                "columns",
-                "rows"
-              ],
-              "description": "按列还是按行分系列；要和 data 一起给",
-              "details": "只给 data 时默认 columns；只换方向也要把 data 照原样写上。"
-            },
-            "type": {
-              "type": "string",
-              "enum": [
-                "column",
-                "bar",
-                "line",
-                "area",
-                "pie",
-                "scatter"
-              ],
-              "description": "换成哪种图；组合图换成一种",
-              "details": "column、bar、line、area、pie 之间互换；scatter 只能和 scatter 换。组合图不能直接换成饼图。系列的颜色、数据范围、次坐标轴留着，隐藏的系列跟着换。"
-            },
-            "series": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "index": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "第几个系列，从 1 数；和 name 二选一",
-                    "details": "新图、给了 data 的按 data 里的先后；没给 data 的按 excel_outline 列的先后。隐藏的系列不数。"
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "系列名（不分大小写）；和 index 二选一"
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": [
-                      "column",
-                      "bar",
-                      "line",
-                      "area"
-                    ],
-                    "description": "这个系列画成什么，组合图用",
-                    "details": "column、line、area 任意搭配；bar 只能和 bar 一起。饼图、散点图不能组合。"
-                  },
-                  "secondary": {
-                    "type": "boolean",
-                    "description": "走右边的次坐标轴",
-                    "details": "至少一个系列留在主坐标轴。最后一个次坐标轴上的系列挪回来时次坐标轴去掉。饼图、散点图没有。"
-                  },
-                  "color": {
-                    "type": "string",
-                    "description": "系列颜色，如 #4472C4",
-                    "details": "#RRGGBB。柱、条、面积是填充色；折线是线和标记的颜色；散点是标记的颜色。饼图不能设（每块颜色不同）。"
-                  },
-                  "data_labels": {
-                    "type": "object",
-                    "properties": {
-                      "show": {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "enum": [
-                            "value",
-                            "category",
-                            "series_name",
-                            "percent"
-                          ]
-                        },
-                        "maxItems": 4,
-                        "description": "显示什么；空数组关掉数据标签",
-                        "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
-                      },
-                      "position": {
-                        "type": "string",
-                        "enum": [
-                          "center",
-                          "inside_end",
-                          "inside_base",
-                          "outside_end",
-                          "left",
-                          "right",
-                          "above",
-                          "below",
-                          "best_fit"
-                        ],
-                        "description": "标签放哪；不写照 Excel 的默认",
-                        "details": "柱、条：center、inside_end、inside_base、outside_end（堆积的没有 outside_end）；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设。写了别的拒绝。"
-                      },
-                      "number_format": {
-                        "type": "string",
-                        "description": "标签的数字格式，如 0.0%、#,##0；空字符串跟着格子",
-                        "details": "格式码同 excel_format 的 number_format。"
-                      }
-                    },
-                    "description": "这个系列的数据标签，盖过整张图的"
-                  }
-                }
-              },
-              "maxItems": 255,
-              "description": "每个系列的类型、次坐标轴、颜色、数据标签"
-            },
-            "legend": {
-              "type": "string",
-              "enum": [
-                "right",
-                "left",
-                "top",
-                "bottom",
-                "top_right",
-                "none"
-              ],
-              "description": "图例位置；none 关掉",
-              "details": "不写时新图照旧：多个系列和饼图有图例、在右边；改图时不写不动。改位置时图例原来手动拖的位置（layout）去掉。"
-            },
-            "axes": {
-              "type": "object",
-              "properties": {
-                "category": {
-                  "type": "object",
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "轴标题；改图时空字符串去掉"
-                    },
-                    "number_format": {
-                      "type": "string",
-                      "description": "刻度的数字格式，如 #,##0、0%；空字符串跟着格子",
-                      "details": "格式码同 excel_format 的 number_format；空字符串改回跟着数据格子的格式（sourceLinked）。"
-                    }
-                  },
-                  "description": "分类轴（散点图是 x 轴）"
-                },
-                "value": {
-                  "type": "object",
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "轴标题；改图时空字符串去掉"
-                    },
-                    "number_format": {
-                      "type": "string",
-                      "description": "刻度的数字格式，如 #,##0、0%；空字符串跟着格子",
-                      "details": "格式码同 excel_format 的 number_format；空字符串改回跟着数据格子的格式（sourceLinked）。"
-                    }
-                  },
-                  "description": "数值轴（主坐标轴）"
-                },
-                "secondary": {
-                  "type": "object",
-                  "properties": {
-                    "title": {
-                      "type": "string",
-                      "description": "轴标题；改图时空字符串去掉"
-                    },
-                    "number_format": {
-                      "type": "string",
-                      "description": "刻度的数字格式，如 #,##0、0%；空字符串跟着格子",
-                      "details": "格式码同 excel_format 的 number_format；空字符串改回跟着数据格子的格式（sourceLinked）。"
-                    }
-                  },
-                  "description": "次数值轴（有走次坐标轴的系列才有）"
-                }
-              },
-              "description": "坐标轴的标题和数字格式；饼图没有坐标轴"
-            },
-            "data_labels": {
-              "type": "object",
-              "properties": {
-                "show": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "value",
-                      "category",
-                      "series_name",
-                      "percent"
-                    ]
-                  },
-                  "maxItems": 4,
-                  "description": "显示什么；空数组关掉数据标签",
-                  "details": "value 值、category 分类名（散点图是 x 值）、series_name 系列名、percent 百分比（只有饼图）。数组里一样写一项；几样一起显示时，标签里用逗号隔开。"
-                },
-                "position": {
-                  "type": "string",
+                  "description": "默认 name 同名等量顺序配；position 按位置",
                   "enum": [
-                    "center",
-                    "inside_end",
-                    "inside_base",
-                    "outside_end",
-                    "left",
-                    "right",
-                    "above",
-                    "below",
-                    "best_fit"
+                    "name",
+                    "position"
                   ],
-                  "description": "标签放哪；不写照 Excel 的默认",
-                  "details": "柱、条：center、inside_end、inside_base、outside_end（堆积的没有 outside_end）；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设。写了别的拒绝。"
-                },
-                "number_format": {
-                  "type": "string",
-                  "description": "标签的数字格式，如 0.0%、#,##0；空字符串跟着格子",
-                  "details": "格式码同 excel_format 的 number_format。"
+                  "details": "名字去前后空白，不分大小写；同名且新旧数量相等按出现的先后配对（空名也一样）；剩下一对视为改名。只匹配可见系列，原隐藏系列保留。匹配到的继承样式、图型和主次轴，未匹配的用默认样式和主轴。position 按原先后匹配。"
                 }
               },
-              "description": "整张图每个系列的数据标签；给了就换掉原来的"
+              "description": "add/replace 要 type、data；edit 只改样式；set_data 只换数据",
+              "details": "所有字段无默认值；由动作校验和新建时填值。edit 可改 type，并保留可兼容的旧设置。set_data 默认按系列名匹配，两边各剩一个视为改名；replace 明确重建图表定义。"
             }
           },
           "required": [
-            "chart"
+            "action"
           ]
         },
-        "maxItems": 50,
-        "default": [],
-        "description": "要改的图，只改给了的几样"
-      },
-      "delete": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "sheet": {
-              "type": "string",
-              "default": "",
-              "description": "图所在的表；只有一张表上有图时可省略"
-            },
-            "chart": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "excel_outline 里这张表上图的编号；一批里按改之前的编号"
-            }
-          },
-          "required": [
-            "chart"
-          ]
-        },
-        "maxItems": 50,
-        "default": [],
-        "description": "要删的图（嵌在表上的，组合里的也能删）"
+        "maxItems": 200,
+        "details": "一批图表操作"
       },
       "check_only": {
         "type": "boolean",
         "default": false,
-        "description": "只预览：照样生成并核对，不交文件"
+        "description": "预览并核对，不交文件"
       }
     },
     "required": [
-      "file"
+      "file",
+      "edits"
     ]
   },
   "result": "文字给出每处做了什么、拒绝的操作和提醒；data 给 preview、rejected、warnings；整批通过且实际生成文件时交回附件。data.items 每处一条（位置、前后、状态），给调用方做确认卡片。",
@@ -624,7 +323,7 @@
       "items": {
         "type": "array",
         "description": "每处改动一条（位置、前后、状态），给调用方做确认卡片；先后照请求（参数的组照清单的先后，组里照 index），跟着改的紧跟在引起它的那条后面。",
-        "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。",
+        "details": "勾选的最小单位是请求里的一项（op + index）：只想做其中几项，就把请求里没勾的那几项去掉、整批再交一次（位置照旧按改之前写）。跟着改的（follow）不能单独勾。有没有文件看 rejected 和 name，不看 items：整批的拒绝（如工作簿设了结构保护）只在 rejected 里。preview 里另有几行总结（如改完以后表的顺序、一共替换几格）不进 items。 同图 edit/set_data 合并时 shared 是其他请求项的 [action,index] 列表；一起勾选。",
         "items": {
           "type": "object",
           "properties": {
@@ -633,14 +332,16 @@
               "enum": [
                 "add",
                 "edit",
+                "set_data",
+                "replace",
                 "delete"
               ],
-              "description": "请求里哪一组（参数名）"
+              "description": "动作名"
             },
             "index": {
               "type": "integer",
               "minimum": 0,
-              "description": "那一组里的第几项，从 0 数"
+              "description": "edits 原下标"
             },
             "follow": {
               "type": "boolean",
@@ -750,28 +451,31 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "add": [
+        "check_only": true,
+        "edits": [
           {
+            "action": "add",
             "sheet": "销售",
-            "type": "pie",
-            "data": "A1:B13",
-            "title": "收入占比"
-          }
-        ],
-        "edit": [
+            "chart": {
+              "type": "pie",
+              "data": "A1:B13",
+              "title": "收入占比"
+            }
+          },
           {
+            "action": "edit",
             "sheet": "销售",
-            "chart": 1,
-            "title": "收支"
-          }
-        ],
-        "delete": [
+            "id": 1,
+            "chart": {
+              "title": "收支"
+            }
+          },
           {
+            "action": "delete",
             "sheet": "销售",
-            "chart": 2
+            "id": 2
           }
-        ],
-        "check_only": true
+        ]
       },
       "expect": {
         "contains": "只预览",
@@ -783,12 +487,15 @@
     {
       "args": {
         "file": "samples/out/xlsx/budget.xlsx",
-        "add": [
+        "edits": [
           {
+            "action": "add",
             "sheet": "预算 表",
-            "type": "column",
-            "data": "A2:B5",
-            "title": "十月开销"
+            "chart": {
+              "type": "column",
+              "data": "A2:B5",
+              "title": "十月开销"
+            }
           }
         ]
       },
@@ -803,33 +510,38 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "add": [
+        "check_only": true,
+        "edits": [
           {
+            "action": "add",
             "sheet": "销售",
-            "type": "column",
-            "data": "A1:C13",
-            "title": "收支",
-            "series": [
-              {
-                "name": "支出",
-                "type": "line",
-                "secondary": true,
-                "color": "#ED7D31"
-              }
-            ],
-            "legend": "bottom",
-            "axes": {
-              "value": {
-                "title": "收入（元）",
-                "number_format": "#,##0"
-              },
-              "secondary": {
-                "title": "支出（元）"
-              }
+            "chart": {
+              "type": "column",
+              "data": "A1:C13",
+              "title": "收支",
+              "series": [
+                {
+                  "name": "支出",
+                  "type": "line",
+                  "secondary": true,
+                  "color": "#ED7D31"
+                }
+              ],
+              "legend": "bottom",
+              "axes": [
+                {
+                  "axis": "value",
+                  "title": "收入（元）",
+                  "number_format": "#,##0"
+                },
+                {
+                  "axis": "secondary",
+                  "title": "支出（元）"
+                }
+              ]
             }
           }
-        ],
-        "check_only": true
+        ]
       },
       "expect": {
         "contains": "表「销售」新建组合图（柱形图 + 折线图）「收支」",
@@ -841,11 +553,14 @@
     {
       "args": {
         "file": "samples/out/xlsx/chartsheet.xlsx",
-        "edit": [
+        "edits": [
           {
+            "action": "edit",
             "sheet": "图表1",
-            "chart": 1,
-            "title": "开销"
+            "id": 1,
+            "chart": {
+              "title": "开销"
+            }
           }
         ]
       },
@@ -859,10 +574,11 @@
     {
       "args": {
         "file": "samples/out/xlsx/chartsheet.xlsx",
-        "delete": [
+        "edits": [
           {
+            "action": "delete",
             "sheet": "图表1",
-            "chart": 1
+            "id": 1
           }
         ]
       },
@@ -873,25 +589,32 @@
     {
       "args": {
         "file": "samples/out/xlsx/gallery.xlsx",
-        "add": [
+        "edits": [
           {
+            "action": "add",
             "sheet": "散点",
-            "type": "scatter",
-            "data": "A1:B11",
-            "title": "温度和销量",
-            "axes": {
-              "category": {
-                "title": "温度"
-              },
-              "value": {
-                "title": "销量"
-              }
-            },
-            "data_labels": {
-              "show": [
-                "value"
+            "chart": {
+              "type": "scatter",
+              "data": "A1:B11",
+              "title": "温度和销量",
+              "axes": [
+                {
+                  "axis": "category",
+                  "title": "温度"
+                },
+                {
+                  "axis": "value",
+                  "title": "销量"
+                }
               ],
-              "position": "above"
+              "labels": [
+                {
+                  "show": [
+                    "value"
+                  ],
+                  "position": "above"
+                }
+              ]
             }
           }
         ]
@@ -907,14 +630,17 @@
     {
       "args": {
         "file": "samples/out/xlsx/gallery.xlsx",
-        "edit": [
+        "check_only": true,
+        "edits": [
           {
+            "action": "edit",
             "sheet": "月度",
-            "chart": 1,
-            "type": "line"
+            "id": 1,
+            "chart": {
+              "type": "line"
+            }
           }
-        ],
-        "check_only": true
+        ]
       },
       "expect": {
         "contains": "隐藏的 1 个系列一起换",
@@ -926,10 +652,11 @@
     {
       "args": {
         "file": "samples/out/xlsx/gallery.xlsx",
-        "delete": [
+        "edits": [
           {
+            "action": "delete",
             "sheet": "月度",
-            "chart": 2
+            "id": 2
           }
         ]
       },
@@ -943,24 +670,30 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "edit": [
+        "edits": [
           {
+            "action": "edit",
             "sheet": "销售",
-            "chart": 1,
-            "legend": "none",
-            "series": [
-              {
-                "index": 1,
-                "color": "#70AD47",
-                "data_labels": {
+            "id": 1,
+            "chart": {
+              "legend": "none",
+              "series": [
+                {
+                  "color": "#70AD47",
+                  "name": "#1"
+                }
+              ],
+              "labels": [
+                {
+                  "series": "#1",
                   "show": [
                     "value"
                   ],
                   "position": "outside_end",
                   "number_format": "#,##0"
                 }
-              }
-            ]
+              ]
+            }
           }
         ]
       },
@@ -974,16 +707,21 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "add": [
+        "edits": [
           {
+            "action": "add",
             "sheet": "销售",
-            "type": "line",
-            "data": "A1:C13",
-            "data_labels": {
-              "show": [
-                "value"
-              ],
-              "position": "outside_end"
+            "chart": {
+              "type": "line",
+              "data": "A1:C13",
+              "labels": [
+                {
+                  "show": [
+                    "value"
+                  ],
+                  "position": "outside_end"
+                }
+              ]
             }
           }
         ]
@@ -995,17 +733,20 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "add": [
+        "edits": [
           {
+            "action": "add",
             "sheet": "销售",
-            "type": "column",
-            "data": "A1:C13",
-            "series": [
-              {
-                "index": 2,
-                "type": "bar"
-              }
-            ]
+            "chart": {
+              "type": "column",
+              "data": "A1:C13",
+              "series": [
+                {
+                  "type": "bar",
+                  "name": "#2"
+                }
+              ]
+            }
           }
         ]
       },
@@ -1016,21 +757,24 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "add": [
+        "edits": [
           {
+            "action": "add",
             "sheet": "销售",
-            "type": "column",
-            "data": "A1:C13",
-            "series": [
-              {
-                "index": 1,
-                "secondary": true
-              },
-              {
-                "index": 2,
-                "secondary": true
-              }
-            ]
+            "chart": {
+              "type": "column",
+              "data": "A1:C13",
+              "series": [
+                {
+                  "secondary": true,
+                  "name": "#1"
+                },
+                {
+                  "secondary": true,
+                  "name": "#2"
+                }
+              ]
+            }
           }
         ]
       },
@@ -1041,11 +785,14 @@
     {
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
-        "add": [
+        "edits": [
           {
+            "action": "add",
             "sheet": "销售",
-            "type": "scatter",
-            "data": "A1:C13"
+            "chart": {
+              "type": "scatter",
+              "data": "A1:C13"
+            }
           }
         ]
       },
@@ -1056,10 +803,13 @@
     {
       "args": {
         "file": "samples/out/csv/tab.tsv",
-        "add": [
+        "edits": [
           {
-            "type": "line",
-            "data": "A1:B3"
+            "action": "add",
+            "chart": {
+              "type": "line",
+              "data": "A1:B3"
+            }
           }
         ]
       },
@@ -1070,10 +820,13 @@
     {
       "args": {
         "file": "samples/out/old/report2003.xls",
-        "add": [
+        "edits": [
           {
-            "type": "line",
-            "data": "A1:B3"
+            "action": "add",
+            "chart": {
+              "type": "line",
+              "data": "A1:B3"
+            }
           }
         ]
       },
@@ -1085,18 +838,36 @@
       "args": {
         "file": "samples/out/xlsx/charts.xlsx",
         "sheet": "销售",
-        "delete": [
+        "check_only": true,
+        "edits": [
           {
-            "chart": 1
+            "action": "delete",
+            "id": 1
           }
-        ],
-        "check_only": true
+        ]
       },
       "expect": {
         "contains": "只预览",
         "data": {
           "rejected": []
         }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "edits": [
+          {
+            "action": "set_data",
+            "id": 1,
+            "chart": {
+              "title": "x"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
       }
     }
   ]

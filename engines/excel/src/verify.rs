@@ -49,6 +49,7 @@ pub(crate) use chart_part::{
 };
 pub use chart_part::{chart_data, chart_part, chart_part_with_cancel};
 pub use charts::charts;
+pub(crate) use charts::charts_with;
 pub use format::compare as compare_format;
 pub use images::images;
 pub(crate) use plain::{plain, prefixes_gone};

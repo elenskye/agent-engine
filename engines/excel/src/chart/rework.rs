@@ -198,13 +198,17 @@ pub(super) struct Styles {
     pub axes: Vec<(Which, Option<String>, Option<String>)>,
     /// (第几个系列, 颜色, 数据标签)。
     pub looks: Vec<(usize, Option<Paint>, Option<Lab>)>,
+    pub reset_colors: Vec<usize>,
     /// 新加的轴标题的字；已有的标题照旧。
     pub font: Option<Font>,
 }
 
 impl Styles {
     pub fn is_empty(&self) -> bool {
-        self.legend.is_none() && self.axes.is_empty() && self.looks.is_empty()
+        self.legend.is_none()
+            && self.axes.is_empty()
+            && self.looks.is_empty()
+            && self.reset_colors.is_empty()
     }
 }
 
@@ -286,6 +290,7 @@ pub(super) fn regrouped(
     xml: &str,
     targets: &[Target],
     data: Option<&[Series]>,
+    pairing: Option<&[Option<usize>]>,
     sink_labels: bool,
     label: &str,
 ) -> Plain<Regrouped> {
@@ -295,10 +300,13 @@ pub(super) fn regrouped(
     let chart = root.child("chart").ok_or_else(|| bad(label))?;
     let plots = model::plots(chart);
     let metas = model::metas(chart, &plots);
-    let changes_type = model::ordered(&plots)
-        .iter()
-        .zip(targets)
-        .any(|((i, _), t)| metas[*i].kind != t.0);
+    let ordered = model::ordered(&plots);
+    let changes_type = targets.iter().enumerate().any(|(k, t)| {
+        pairing
+            .map_or(Some(k), |p| p[k])
+            .and_then(|i| ordered.get(i))
+            .is_some_and(|(i, _)| metas[*i].kind != t.0)
+    });
     let sunk;
     let (xml, root) = if sink_labels || changes_type {
         sunk = labels::sunk(xml, false)?;
@@ -336,7 +344,7 @@ pub(super) fn regrouped(
             .iter()
             .find(|s| s.members.contains(&k))
             .is_some_and(combo::Slot::stacked);
-        match olds.get(k) {
+        match pairing.map_or(Some(k), |p| p[k]).and_then(|i| olds.get(i)) {
             Some((pi, old)) => {
                 let moved = build::element(&metas[*pi].kind) != build::element(kind);
                 if new.is_none() && !moved {
@@ -362,6 +370,24 @@ pub(super) fn regrouped(
                 next_idx += 1;
                 next_order += 1;
             }
+        }
+    }
+    if pairing.is_some() {
+        // 可见顺序按新区域排列；跳过隐藏系列占用的 order。
+        let hidden = plots
+            .iter()
+            .flat_map(|p| model::hidden_of(p))
+            .filter_map(|s| s.child("order")?.attr("val")?.trim().parse::<u32>().ok())
+            .collect::<Vec<_>>();
+        for (ser, k) in sers
+            .iter_mut()
+            .zip((0u32..).filter(|k| !hidden.contains(k)))
+        {
+            let root = parse(ser).ok_or_else(|| bad(label))?;
+            let order = root.child("order").ok_or_else(|| bad(label))?;
+            let mut patch = Patches::default();
+            patch.put(order.start, order.end, format!("<{cp}order val=\"{k}\"/>"));
+            *ser = patch.apply(ser).ok_or_else(|| bad(label))?;
         }
     }
     let (out, more) = combo::rebuild(xml, &sers, targets, changes_type)?;
@@ -435,7 +461,7 @@ pub(super) fn styled(
 ) -> Plain<(String, Vec<String>)> {
     let mut xml = xml.to_string();
     let mut warnings = vec![];
-    if !s.looks.is_empty() {
+    if !s.looks.is_empty() || !s.reset_colors.is_empty() {
         xml = stable_prefixes(&xml).ok_or_else(|| bad(label))?;
         let root = parse(&xml).ok_or_else(|| bad(label))?;
         let cp = root.prefix().to_string();
@@ -446,12 +472,20 @@ pub(super) fn styled(
         let metas = model::metas(chart, &plots);
         let sers = model::ordered(&plots);
         let mut p = Patches::default();
-        for (k, color, lab) in &s.looks {
+        let mut looks = s.looks.clone();
+        for &k in &s.reset_colors {
+            if !looks.iter().any(|x| x.0 == k) {
+                looks.push((k, None, None));
+            }
+        }
+        for (k, color, lab) in &looks {
             let (pi, ser) = sers.get(*k).ok_or_else(|| bad(label))?;
             let kind = metas[*pi].kind.as_str();
             let mut x = ser.raw(&xml).to_string();
             if let Some(paint) = color {
                 x = style::with_color(&x, ser, &cp, &a, kind, paint)?;
+            } else if s.reset_colors.contains(k) {
+                x = style::without_color(&x, ser, kind)?;
             }
             if let Some(lab) = lab {
                 let (y, points) = style::with_labels(&x, ser, &cp, kind, lab)?;

@@ -200,7 +200,10 @@ fn excel_create_and_edit_through_attachments() {
     assert_eq!(created["data"]["name"], "预算.xlsx");
     let original = dir.path().join("预算.xlsx");
     let before = fs::read(&original).unwrap();
-    let edit = args(&original, r#","changes":[{"cell":"B2","value":"3200"}]"#);
+    let edit = args(
+        &original,
+        r#","ops":[{"action":"set_cell","cell":"B2","value":"3200"}]"#,
+    );
     let run = engine(
         dir.path(),
         &["call", "excel_edit", &edit, "--json", "--out", "."],
@@ -808,13 +811,7 @@ fn tool_definition_budgets() {
         tool::{Detail, ToolSpec, definition_estimate, estimate, index},
     };
     // 豁免名单只许减，新工具不许进。
-    const EXEMPT: &[&str] = &[
-        "excel_chart",
-        "excel_edit",
-        "excel_format",
-        "excel_table",
-        "pdf_edit",
-    ];
+    const EXEMPT: &[&str] = &["excel_format", "pdf_edit"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engines");
     let mut specs = Vec::<ToolSpec>::new();
     for engine in ["excel", "pdf", "ppt", "txt", "web", "word"] {

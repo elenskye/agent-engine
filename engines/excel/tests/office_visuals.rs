@@ -133,34 +133,108 @@ fn visuals() -> &'static Visuals {
             "excel_chart",
             json!({
                 "file": p0,
-                "add": [
-                    { "sheet": "数据", "type": "area", "data": "A1:C7", "title": "面积", "legend": "top",
-                      "series": [{ "index": 1, "color": "#A5A5A5" }] },
-                    { "sheet": "数据", "type": "column", "data": "A1:D7", "title": "收入和利润率",
-                      "series": [
-                          { "index": 1, "color": "#4472C4", "data_labels": { "show": ["value"], "position": "outside_end", "number_format": "#,##0" } },
-                          { "index": 2, "data_labels": { "show": ["value", "series_name"], "position": "inside_base" } },
-                          { "index": 3, "type": "line", "secondary": true, "color": "#ED7D31",
-                            "data_labels": { "show": ["value"], "position": "above", "number_format": "0%" } },
-                      ],
-                      "axes": {
-                          "category": { "title": "月份" },
-                          "value": { "title": "金额", "number_format": "#,##0" },
-                          "secondary": { "title": "利润率", "number_format": "0%" },
-                      } },
-                    { "sheet": "数据", "type": "area", "data": "A1:C7", "legend": "left",
-                      "series": [{ "index": 2, "type": "line" }] },
-                    { "sheet": "数据", "type": "bar", "data": "A1:C7", "legend": "top_right",
-                      "series": [{ "index": 2, "secondary": true }],
-                      "data_labels": { "show": ["value"], "position": "inside_end" } },
-                    { "sheet": "数据", "type": "line", "data": "A1:B7", "legend": "none",
-                      "data_labels": { "show": ["category", "value"], "position": "below" } },
-                    { "sheet": "数据", "type": "pie", "data": "A1:B7", "legend": "bottom",
-                      "data_labels": { "show": ["percent"], "position": "best_fit", "number_format": "0.0%" } },
-                    { "sheet": "散点", "type": "scatter", "data": "A1:B6",
-                      "axes": { "category": { "title": "温度" }, "value": { "title": "销量" } },
-                      "series": [{ "index": 1, "color": "#70AD47", "data_labels": { "show": ["value"], "position": "right" } }] },
-                ],
+                "edits": [
+                    {
+                        "action": "add",
+                        "sheet": "数据",
+                        "chart": {
+                            "type": "area",
+                            "data": "A1:C7",
+                            "title": "面积",
+                            "legend": "top",
+                            "series": [{ "color": "#A5A5A5", "name": "#1" }]
+                        }
+                    },
+                    {
+                        "action": "add",
+                        "sheet": "数据",
+                        "chart": {
+                            "type": "column",
+                            "data": "A1:D7",
+                            "title": "收入和利润率",
+                            "series": [
+                                { "color": "#4472C4", "name": "#1" },
+                                { "type": "line", "secondary": true, "color": "#ED7D31", "name": "#3" }
+                            ],
+                            "axes": [
+                                { "axis": "category", "title": "月份" },
+                                { "axis": "value", "title": "金额", "number_format": "#,##0" },
+                                { "axis": "secondary", "title": "利润率", "number_format": "0%" }
+                            ],
+                            "labels": [
+                                {
+                                    "series": "#1",
+                                    "show": ["value"],
+                                    "position": "outside_end",
+                                    "number_format": "#,##0"
+                                },
+                                {
+                                    "series": "#2",
+                                    "show": ["value", "series_name"],
+                                    "position": "inside_base"
+                                },
+                                {
+                                    "series": "#3",
+                                    "show": ["value"],
+                                    "position": "above",
+                                    "number_format": "0%"
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "action": "add",
+                        "sheet": "数据",
+                        "chart": {
+                            "type": "area",
+                            "data": "A1:C7",
+                            "legend": "left",
+                            "series": [{ "type": "line", "name": "#2" }]
+                        }
+                    },
+                    {
+                        "action": "add",
+                        "sheet": "数据",
+                        "chart": {
+                            "type": "bar",
+                            "data": "A1:C7",
+                            "legend": "top_right",
+                            "series": [{ "secondary": true, "name": "#2" }],
+                            "labels": [{ "show": ["value"], "position": "inside_end" }]
+                        }
+                    },
+                    {
+                        "action": "add",
+                        "sheet": "数据",
+                        "chart": {
+                            "type": "line",
+                            "data": "A1:B7",
+                            "legend": "none",
+                            "labels": [{ "show": ["category", "value"], "position": "below" }]
+                        }
+                    },
+                    {
+                        "action": "add",
+                        "sheet": "数据",
+                        "chart": {
+                            "type": "pie",
+                            "data": "A1:B7",
+                            "legend": "bottom",
+                            "labels": [{ "show": ["percent"], "position": "best_fit", "number_format": "0.0%" }]
+                        }
+                    },
+                    {
+                        "action": "add",
+                        "sheet": "散点",
+                        "chart": {
+                            "type": "scatter",
+                            "data": "A1:B6",
+                            "axes": [{ "axis": "category", "title": "温度" }, { "axis": "value", "title": "销量" }],
+                            "series": [{ "color": "#70AD47", "name": "#1" }],
+                            "labels": [{ "series": "#1", "show": ["value"], "position": "right" }]
+                        }
+                    }
+                ]
             }),
             "visuals-1.xlsx",
         );
@@ -170,12 +244,22 @@ fn visuals() -> &'static Visuals {
             "excel_chart",
             json!({
                 "file": added,
-                "edit": [
-                    { "sheet": "数据", "chart": 1, "series": [{ "index": 2, "type": "line" }] },
-                    { "sheet": "数据", "chart": 3, "type": "line" },
-                    { "sheet": "数据", "chart": 2, "type": "column" },
-                    { "sheet": "数据", "chart": 4, "series": [{ "index": 2, "secondary": false }] },
-                ],
+                "edits": [
+                    {
+                        "action": "edit",
+                        "sheet": "数据",
+                        "id": 1,
+                        "chart": { "series": [{ "type": "line", "name": "#2" }] }
+                    },
+                    { "action": "edit", "sheet": "数据", "id": 3, "chart": { "type": "line" } },
+                    { "action": "edit", "sheet": "数据", "id": 2, "chart": { "type": "column" } },
+                    {
+                        "action": "edit",
+                        "sheet": "数据",
+                        "id": 4,
+                        "chart": { "series": [{ "secondary": false, "name": "#2" }] }
+                    }
+                ]
             }),
             "visuals-2.xlsx",
         );
@@ -183,18 +267,12 @@ fn visuals() -> &'static Visuals {
         // 3. 数据末尾加一行（图都扩进去）、加一列（按列分系列，不多出系列）
         let rows = step(
             "excel_edit",
-            json!({
-                "file": edited,
-                "add_rows": [{ "sheet": "数据", "after": 7, "rows": [["7月", "31", "310", "0.25"]] }],
-            }),
+            json!({ "file": edited, "ops": [{ "action": "add_rows", "sheet": "数据", "after_row": 7, "data": [["7月", "31", "310", "0.25"]] }] }),
             "visuals-3.xlsx",
         );
         let grown = step(
             "excel_edit",
-            json!({
-                "file": rows,
-                "add_cols": [{ "sheet": "数据", "after": "D", "cols": [["备注", "一", "二"]] }],
-            }),
+            json!({ "file": rows, "ops": [{ "action": "add_cols", "sheet": "数据", "after_col": "D", "data": [["备注", "一", "二"]] }] }),
             "visuals-4.xlsx",
         );
         Visuals {
@@ -331,28 +409,28 @@ fn fixed_gallery_charts_open_in_excel() {
     std::fs::create_dir_all(DIR).unwrap();
     let line = step(
         "excel_chart",
-        json!({ "file": fixed, "edit": [{ "sheet": "月度", "chart": 1, "type": "line" }] }),
+        json!({ "file": fixed, "edits": [{ "action": "edit", "sheet": "月度", "id": 1, "chart": { "type": "line" } }] }),
         "gallery-line.xlsx",
     );
     let column = step(
         "excel_chart",
-        json!({ "file": line, "edit": [{ "sheet": "月度", "chart": 1, "type": "column" }] }),
+        json!({ "file": line, "edits": [{ "action": "edit", "sheet": "月度", "id": 1, "chart": { "type": "column" } }] }),
         "gallery-column.xlsx",
     );
     // 组合里三个成员：删一张图剩两个，再删一张剩一个（图片），再把剩下的图删光
     let two = step(
         "excel_chart",
-        json!({ "file": fixed, "delete": [{ "sheet": "月度", "chart": 2 }] }),
+        json!({ "file": fixed, "edits": [{ "action": "delete", "sheet": "月度", "id": 2 }] }),
         "gallery-two.xlsx",
     );
     let one = step(
         "excel_chart",
-        json!({ "file": two, "delete": [{ "sheet": "月度", "chart": 2 }] }),
+        json!({ "file": two, "edits": [{ "action": "delete", "sheet": "月度", "id": 2 }] }),
         "gallery-one.xlsx",
     );
     let none = step(
         "excel_chart",
-        json!({ "file": one, "delete": [{ "sheet": "月度", "chart": 1 }] }),
+        json!({ "file": one, "edits": [{ "action": "delete", "sheet": "月度", "id": 1 }] }),
         "gallery-none.xlsx",
     );
     for p in [&line, &column, &two, &one, &none] {
@@ -423,36 +501,61 @@ fn pictures_book() -> &'static Pictures {
         // 1 logo 原大，2 照片只给宽，3 点给列行数，4、5 logo（和 1 共用数据）
         let added = step(
             "excel_image",
-            json!({ "file": p0, "add": [
-                { "sheet": "图", "path": img("logo.png"), "at": "E2" },
-                { "sheet": "图", "path": img("photo.jpeg"), "at": "E8", "width": 32 },
-                { "sheet": "图", "path": img("dot.gif"), "at": "H2", "size": { "cols": 2, "rows": 3 } },
-                { "sheet": "图", "path": img("logo.png"), "at": "K2", "width": 60 },
-                { "sheet": "图", "path": img("logo.png"), "at": "K8", "height": 20, "alt": "标志" }
-            ] }),
+            json!({
+                "file": p0,
+                "ops": [
+                    { "action": "add", "sheet": "图", "path": img("logo.png"), "at": "E2" },
+                    { "action": "add", "sheet": "图", "path": img("photo.jpeg"), "at": "E8", "width": 32 },
+                    {
+                        "action": "add",
+                        "sheet": "图",
+                        "path": img("dot.gif"),
+                        "at": "H2",
+                        "size": { "cols": 2, "rows": 3 }
+                    },
+                    { "action": "add", "sheet": "图", "path": img("logo.png"), "at": "K2", "width": 60 },
+                    {
+                        "action": "add",
+                        "sheet": "图",
+                        "path": img("logo.png"),
+                        "at": "K8",
+                        "height": 20,
+                        "alt": "标志"
+                    }
+                ]
+            }),
             "pictures-added.xlsx",
         );
         let swapped = step(
             "excel_image",
-            json!({ "file": added, "replace": [
-                { "sheet": "图", "image": 4, "path": img("square.png") },
-                { "sheet": "图", "image": 2, "path": img("square.png"), "fit": "ratio" }
-            ] }),
+            json!({
+                "file": added,
+                "ops": [
+                    { "action": "replace", "sheet": "图", "image": 4, "path": img("square.png") },
+                    {
+                        "action": "replace",
+                        "sheet": "图",
+                        "image": 2,
+                        "path": img("square.png"),
+                        "fit": "ratio"
+                    }
+                ]
+            }),
             "pictures-swapped.xlsx",
         );
         let deleted = step(
             "excel_image",
-            json!({ "file": swapped, "delete": [{ "sheet": "图", "image": 5 }] }),
+            json!({ "file": swapped, "ops": [{ "action": "delete", "sheet": "图", "image": 5 }] }),
             "pictures-deleted.xlsx",
         );
         let rows = step(
             "excel_edit",
-            json!({ "file": deleted, "add_rows": [{ "sheet": "图", "after": 1, "rows": [["新"]] }] }),
+            json!({ "file": deleted, "ops": [{ "action": "add_rows", "sheet": "图", "after_row": 1, "data": [["新"]] }] }),
             "pictures-rows.xlsx",
         );
         let moved = step(
             "excel_edit",
-            json!({ "file": rows, "delete_cols": [{ "sheet": "图", "cols": ["C"] }] }),
+            json!({ "file": rows, "ops": [{ "action": "delete_cols", "sheet": "图", "columns": ["C"] }] }),
             "pictures-moved.xlsx",
         );
         Pictures {
@@ -517,7 +620,7 @@ fn fixed_gallery_pictures_open_in_excel() {
     std::fs::create_dir_all(DIR).unwrap();
     let path = step(
         "excel_image",
-        json!({ "file": fixed, "delete": [{ "sheet": "月度", "image": 1 }, { "sheet": "月度", "image": 3 }] }),
+        json!({ "file": fixed, "ops": [{ "action": "delete", "sheet": "月度", "image": 1 }, { "action": "delete", "sheet": "月度", "image": 3 }] }),
         "gallery-pictures.xlsx",
     );
     calc(&path);

@@ -40,13 +40,41 @@ fn round<T: DeserializeOwned + Serialize + PartialEq + std::fmt::Debug>(tool: &s
 
 #[test]
 fn every_example_request_round_trips() {
-    assert!(round::<Edit>("excel_edit") > 20);
     assert!(round::<CreateRequest>("excel_create") > 0);
-    assert!(round::<FormatRequest>("excel_format") > 5);
     assert!(round::<SheetEdit>("excel_sheet") > 5);
-    assert!(round::<ChartRequest>("excel_chart") > 3);
-    assert!(round::<ImageRequest>("excel_image") > 1);
-    assert!(round::<TableRequest>("excel_table") > 3);
+    // 平铺工具参数由工具层转换；公开 Rust 请求仍按原 JSON 往返。
+    let req: Edit = serde_json::from_value(serde_json::json!({"changes":[{"cell":"B3","value":"3200"}],"add_rows":[{"after":3,"rows":[["x"]]}]})).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Edit>(serde_json::to_value(&req).unwrap()).unwrap(),
+        req
+    );
+    let req: FormatRequest = serde_json::from_value(serde_json::json!({"cells":[{"range":"A1","bold":true}],"conditional":[{"rule":1,"bold":false}]})).unwrap();
+    assert_eq!(
+        serde_json::from_value::<FormatRequest>(serde_json::to_value(&req).unwrap()).unwrap(),
+        req
+    );
+    let req: ChartRequest = serde_json::from_value(
+        serde_json::json!({"edit":[{"chart":1,"data":"A1:B4","title":"新标题"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_value::<ChartRequest>(serde_json::to_value(&req).unwrap()).unwrap(),
+        req
+    );
+    let req: ImageRequest =
+        serde_json::from_value(serde_json::json!({"replace":[{"image":1,"path":"logo.png"}]}))
+            .unwrap();
+    assert_eq!(
+        serde_json::from_value::<ImageRequest>(serde_json::to_value(&req).unwrap()).unwrap(),
+        req
+    );
+    let req: TableRequest =
+        serde_json::from_value(serde_json::json!({"edit_tables":[{"table":"表1","to":"明细"}]}))
+            .unwrap();
+    assert_eq!(
+        serde_json::from_value::<TableRequest>(serde_json::to_value(&req).unwrap()).unwrap(),
+        req
+    );
 }
 
 #[test]

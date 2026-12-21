@@ -284,10 +284,15 @@ fn data_tables_still_use_their_inputs_after_rows_and_columns_move() {
     // 输入格上面加一行、左边加一列；同一批把乙改成 5、二维表的第一个行值改成 7（存着的结果就都旧了）
     let (moved, _) = step(
         "excel_edit",
-        json!({ "file": file,
-            "changes": [{ "cell": "B2", "value": "5" }, { "cell": "H3", "value": "7" }],
-            "add_rows": [{ "after": 0, "rows": [["新的一行"]] }],
-            "add_cols": [{ "after": "", "cols": [[]] }] }),
+        json!({
+            "file": file,
+            "ops": [
+                { "action": "set_cell", "cell": "B2", "value": "5" },
+                { "action": "set_cell", "cell": "H3", "value": "7" },
+                { "action": "add_rows", "after_row": 0, "data": [["新的一行"]] },
+                { "action": "add_cols", "after_col": "", "data": [[]] }
+            ]
+        }),
         "what-if-moved.xlsx",
     );
     let written = std::fs::read(&moved).unwrap();
@@ -364,11 +369,14 @@ fn a_turned_photo_as_excel_shows_it() {
     }
     let (added, out) = step(
         "excel_image",
-        json!({ "file": file, "add": [
-            { "path": format!("{DIR}/plain.jpeg"), "at": "C1" },
-            { "path": format!("{DIR}/turned6.jpeg"), "at": "C5" },
-            { "path": format!("{DIR}/turned3.jpeg"), "at": "C9" }
-        ] }),
+        json!({
+            "file": file,
+            "ops": [
+                { "action": "add", "path": format!("{DIR}/plain.jpeg"), "at": "C1" },
+                { "action": "add", "path": format!("{DIR}/turned6.jpeg"), "at": "C5" },
+                { "action": "add", "path": format!("{DIR}/turned3.jpeg"), "at": "C9" }
+            ]
+        }),
         "photo-added.xlsx",
     );
     let warnings = out.data["warnings"].to_string();

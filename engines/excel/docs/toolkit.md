@@ -24,7 +24,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 
 | `Ctx` | 用来 |
 | --- | --- |
-| `files` | 读 `file` 指的文件；调用方在这里管能读哪些路径，不许读就报 `file`。`excel_image` 还用它读 `add`、`replace` 里每个 `path`，读不了的那一项进 `rejected`（原因照 `ToolError.message`）。.numbers 也只要字节 |
+| `files` | 读 `file` 指的文件；调用方在这里管能读哪些路径，不许读就报 `file`。`excel_image` 还用它读 `ops` 中 add、replace 的每个 `path`，读不了的那一项进 `rejected`（原因照 `ToolError.message`）。.numbers 也只要字节 |
 | `cancel` | 读、查、找、改、建、借 Excel 的取消信号 |
 | `keys`、`approve`、`prices`、`progress` | 不用 |
 
@@ -38,6 +38,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 按工具名覆盖说明、默认值、上限（只能收紧）、确认方式、关掉（core `Overrides`）。常见的：
 
 - 读的量：`excel_read` 的 `limit`、`max_chars`；`excel_find` 的 `max_hits`、`context`；借 Excel 的 `excel_calc` 的 `limit`，`excel_pages` 的 `limit`、`max_side`。大表交给模型的门槛归调用方。
+- 平铺后的工具只能覆盖 `ops.maxItems` 或 `edits.maxItems` 收紧整批条数，不能按某个 action 单独收紧；独立数组仍可单独收紧。旧列表名的覆盖需迁移，否则报未知参数。
 - 先预览再写：把改的工具的 `check_only` 默认值改为 `true`。预览照样生成新文件、独立核对，只是不交字节，所以预览过了真写也过。
 - 只要读、不要找：关掉 `excel_find`。
 
@@ -55,9 +56,9 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 规则见 `docs/design.md` §8.8，为什么这样定见 `docs/decisions.md`「给确认卡片的 `items`」。调用方要知道的：
 
 - 一条一处改动；`text` 就是 `preview`（被拒绝的是 `rejected`）里那一行，`notes` 和顶层 `warnings`、`rejected` 里的句子一字不差。
-- 勾选的单位是请求里的一项（`op` + `index`，`index` 从 0 数）。只做其中几项：从存着的请求里去掉没勾的项、整批再交一次（位置照旧按改之前写）。`follow: true` 的是跟着改的，不能单独勾。`delete_rows`、`delete_cols` 一项列了几行几列的，每行每列各出一条，要单勾一行就把那一项拆小。
+- 勾选的单位是请求里的一项（`op` + `index`，`index` 从 0 数）。对于五件平铺工具，op 为 action、index 为原 ops/edits 下标；conditional、validation、add_pivot 分别指独立数组。shared 中的 [action,index] 同时勾选。只做其中几项：从存着的请求里去掉没勾的项、整批再交一次（位置照旧按改之前写）。`follow: true` 的是跟着改的，不能单独勾。`delete_rows`、`delete_cols` 一项列了几行几列的，每行每列各出一条，要单勾一行就把那一项拆小。
 - 有没有文件只看顶层 `rejected` 和 `name`。
-- 请求能存：`Edit`、`CreateRequest`、`FormatRequest`、`SheetEdit`、`ChartRequest`、`ImageRequest`（存 `path`，不存图片字节）、`TableRequest` 都能序列化、反序列化；工具参数去掉 `file`、`encoding`、`recalc` 就是请求的 JSON（写了顶层 `sheet` 的，存工具参数原样、再调工具；要转成 Rust 请求先把它填进各项）。
+- 请求能存：`Edit`、`CreateRequest`、`FormatRequest`、`SheetEdit`、`ChartRequest`、`ImageRequest`（存 `path`，不存图片字节）、`TableRequest` 都能序列化、反序列化；工具参数与公开 Rust 请求的 JSON 有各自写法；存工具参数原样、再调工具，转换在工具层完成。
 
 ## 出错
 

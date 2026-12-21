@@ -106,6 +106,16 @@ pub(super) fn resolve(
     kind: Option<&str>,
     moves: &[Move<'_>],
 ) -> Result<Vec<Target>, String> {
+    resolve_with(doc, count, kind, moves, None)
+}
+
+pub(super) fn resolve_with(
+    doc: &ChartDoc,
+    count: usize,
+    kind: Option<&str>,
+    moves: &[Move<'_>],
+    pairing: Option<&[Option<usize>]>,
+) -> Result<Vec<Target>, String> {
     let now = current(doc);
     let main = doc
         .plots
@@ -113,7 +123,13 @@ pub(super) fn resolve(
         .find(|p| !p.secondary)
         .map_or(doc.kind.clone(), |p| p.kind.clone());
     let mut out: Vec<Target> = (0..count)
-        .map(|k| now.get(k).cloned().unwrap_or((main.clone(), false)))
+        .map(|k| {
+            pairing
+                .map_or(Some(k), |p| p[k])
+                .and_then(|i| now.get(i))
+                .cloned()
+                .unwrap_or((main.clone(), false))
+        })
         .collect();
     if let Some(k) = kind {
         for t in &mut out {

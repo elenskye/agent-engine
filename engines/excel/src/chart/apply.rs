@@ -5,9 +5,9 @@ use super::build::{self, Cat, Series};
 use super::combo::{self, Target};
 use super::model::{self, ChartDoc, OnSheet, kind_label};
 use super::rework::{self, Plain, Styles, Which, abs_ref, short, styled, titled};
-use super::style::{self, Lab, Paint};
+use super::style::{self, Lab};
 use super::{
-    AddChart, Axes, AxisSet, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditChart, Labels,
+    AddChart, Axes, AxisSet, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditChart, EditMode, Labels,
     MAX_POINTS, MAX_SERIES, SeriesSet,
 };
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
@@ -427,6 +427,7 @@ fn shape(
     axes: Option<&Axes>,
     labels: Option<&Labels>,
     adding: bool,
+    pairing: Option<&[Option<usize>]>,
 ) -> Plain<Shaped> {
     let count = names.len();
     // 点名的系列。
@@ -469,8 +470,18 @@ fn shape(
                 }
             }
         };
-        if picked.contains(&k) {
-            return Err(format!("系列 {} 在 series 里写了两次", k + 1));
+        let label_only = |s: &SeriesSet| {
+            s.data_labels.is_some()
+                && s.kind.is_none()
+                && s.secondary.is_none()
+                && s.color.is_none()
+        };
+        if picked.iter().enumerate().any(|(i, p)| {
+            *p == k
+                && (label_only(&series[i]) == label_only(s)
+                    || (series[i].data_labels.is_some() && s.data_labels.is_some()))
+        }) {
+            return Err(format!("系列 {} 在 series 或 labels 里写了两次", k + 1));
         }
         if let Some(t) = s.kind.as_deref().map(str::trim)
             && !KINDS.contains(&t)
@@ -486,7 +497,7 @@ fn shape(
         .zip(&picked)
         .map(|(s, &k)| (k, s.kind.as_deref().map(str::trim), s.secondary))
         .collect();
-    let targets = combo::resolve(doc, count, kind, &moves)?;
+    let targets = combo::resolve_with(doc, count, kind, &moves, pairing)?;
     let slots = combo::layout(&doc.plots, &targets);
     let stacked = |k: usize| {
         slots
@@ -519,7 +530,16 @@ fn shape(
     };
     let mut notes: Vec<String> = vec![];
     for k in 0..count {
-        let set = picked.iter().position(|&p| p == k).map(|n| &series[n]);
+        let sets: Vec<_> = picked
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p == k)
+            .map(|(n, _)| &series[n])
+            .collect();
+        let set = sets
+            .iter()
+            .copied()
+            .find(|s| s.kind.is_some() || s.secondary.is_some() || s.color.is_some());
         let t = &targets[k];
         let mut parts: Vec<String> = vec![];
         let was = now
@@ -553,13 +573,23 @@ fn shape(
                 if t.0 == "pie" {
                     return Err("饼图每块颜色不同，不能设系列颜色".into());
                 }
-                let hex = style::color(c)?;
-                parts.push(format!("颜色 #{hex}"));
-                Some(hex)
+                let paint = style::series_color(c)?;
+                parts.push(format!(
+                    "颜色 {}",
+                    if c.trim().is_empty() {
+                        "恢复默认"
+                    } else {
+                        c
+                    }
+                ));
+                if paint.is_none() {
+                    styles.reset_colors.push(k);
+                }
+                paint
             }
             None => None,
         };
-        let lab = match set.and_then(|s| s.data_labels.as_ref()) {
+        let lab = match sets.iter().find_map(|s| s.data_labels.as_ref()) {
             Some(l) => {
                 let lab = lab_of(l, &t.0, stacked(k))?;
                 parts.push(format!("数据标签：{}", lab.text()));
@@ -568,7 +598,7 @@ fn shape(
             None => whole.as_ref().map(|w| w[k].clone()),
         };
         if color.is_some() || lab.is_some() {
-            styles.looks.push((k, color.map(Paint::Rgb), lab));
+            styles.looks.push((k, color, lab));
         }
         if !parts.is_empty() {
             let name = if names[k].is_empty() {
@@ -664,7 +694,12 @@ fn shape(
 /// 排好的一处修改：改动、预览、提醒。
 type EditPlanned = (Change, String, Vec<String>);
 
-pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<EditResult> {
+pub(super) fn run(
+    bytes: &[u8],
+    open: &Open<'_>,
+    req: &ChartRequest,
+    modes: &[EditMode],
+) -> Result<EditResult> {
     let cancel = open.cancel;
     let pkg = Package::open(bytes, open.limits.max_part)?.cached();
     let plan = Plan {
@@ -749,7 +784,13 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ChartRequest) -> Result<E
 
     for (k, e) in req.edit.iter().enumerate() {
         check(cancel)?;
-        let r = plan_edit(&plan, &mut cells, e, &per_item)?;
+        let r = plan_edit(
+            &plan,
+            &mut cells,
+            e,
+            modes.get(k).copied().unwrap_or_default(),
+            &per_item,
+        )?;
         match r {
             Ok((c, line, warnings)) => {
                 let it = item("edit", k, &plan.all[c.sheet].sheet.name, e.chart);
@@ -811,6 +852,7 @@ fn plan_edit(
     plan: &Plan<'_>,
     cells: &mut Cells<'_>,
     e: &EditChart,
+    mode: EditMode,
     per_item: &dyn Fn(&str, String) -> String,
 ) -> Result<Plain<EditPlanned>> {
     let (i, n) = match plan.chart_sheet(&e.sheet, e.chart) {
@@ -858,7 +900,9 @@ fn plan_edit(
         Ok(k) => k,
         Err(why) => return fail(why),
     };
-    if let Some(k) = &kind {
+    if let Some(k) = &kind
+        && mode != EditMode::Replace
+    {
         let was_scatter = doc.kind == "scatter";
         if was_scatter != (k == "scatter") {
             return fail(
@@ -922,6 +966,92 @@ fn plan_edit(
             .map(|s| s.name.clone().unwrap_or_default())
             .collect(),
     };
+    if mode == EditMode::Replace {
+        let data = data.as_ref().ok_or_else(damaged)?;
+        let title = e.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let base = build::chart_xml(&final_kind, title, data, None)?;
+        let fresh = model::chart_doc(&base, false)?;
+        let shaped = match shape(
+            &names,
+            &fresh,
+            None,
+            &e.series,
+            e.legend.as_deref(),
+            e.axes.as_ref(),
+            e.data_labels.as_ref(),
+            true,
+            None,
+        ) {
+            Ok(s) => s,
+            Err(why) => return fail(why),
+        };
+        let result = (|| -> Plain<(String, Vec<String>)> {
+            let mut xml = base;
+            if shaped.targets != combo::current(&fresh) {
+                let sers = shaped
+                    .targets
+                    .iter()
+                    .zip(data)
+                    .enumerate()
+                    .map(|(k, ((kind, _), s))| build::ser_xml("c:", kind, k as u32, k as u32, s))
+                    .collect::<Vec<_>>();
+                xml = combo::rebuild(&xml, &sers, &shaped.targets, false)?.0;
+            }
+            styled(&xml, &shaped.styles, &names, &label)
+        })();
+        return match result {
+            Ok((xml, more)) => {
+                warnings.extend(more);
+                Ok(Ok((
+                    Change {
+                        sheet: i,
+                        chart: n,
+                        xml,
+                    },
+                    format!("{label}：原位整换{}", kind_label(&final_kind)),
+                    warnings,
+                )))
+            }
+            Err(why) => fail(why),
+        };
+    }
+    let pairing = (mode == EditMode::Name && data.is_some()).then(|| {
+        let old = doc
+            .series
+            .iter()
+            .map(|s| s.name.as_deref().unwrap_or_default().trim().to_lowercase())
+            .collect::<Vec<_>>();
+        let new = names
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .collect::<Vec<_>>();
+        let mut pairs = vec![None; new.len()];
+        for (k, name) in new.iter().enumerate() {
+            let a = old
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| (n == name).then_some(i))
+                .collect::<Vec<_>>();
+            let b = new
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| (n == name).then_some(i))
+                .collect::<Vec<_>>();
+            if !a.is_empty() && a.len() == b.len() {
+                pairs[k] = Some(a[b.iter().position(|i| *i == k).unwrap()]);
+            }
+        }
+        let left = (0..old.len())
+            .filter(|i| !pairs.contains(&Some(*i)))
+            .collect::<Vec<_>>();
+        let fresh = (0..new.len())
+            .filter(|i| pairs[*i].is_none())
+            .collect::<Vec<_>>();
+        if let ([a], [b]) = (left.as_slice(), fresh.as_slice()) {
+            pairs[*b] = Some(*a);
+        }
+        pairs
+    });
     let shaped = if !restructure && !styling {
         Shaped {
             targets: combo::current(doc),
@@ -938,6 +1068,7 @@ fn plan_edit(
             e.axes.as_ref(),
             e.data_labels.as_ref(),
             false,
+            pairing.as_deref(),
         ) {
             Ok(s) => s,
             Err(why) => return fail(why),
@@ -955,8 +1086,14 @@ fn plan_edit(
         }
         let rebuild = restructure || (styling && shaped.targets != combo::current(doc));
         if rebuild {
-            let done =
-                rework::regrouped(&xml, &shaped.targets, data.as_deref(), false, &short_label)?;
+            let done = rework::regrouped(
+                &xml,
+                &shaped.targets,
+                data.as_deref(),
+                pairing.as_deref(),
+                false,
+                &short_label,
+            )?;
             xml = done.xml;
             if !done.dropped.is_empty() {
                 w.push(format!(
@@ -1071,6 +1208,7 @@ fn plan_add(
         a.axes.as_ref(),
         a.data_labels.as_ref(),
         true,
+        None,
     ) {
         Ok(s) => s,
         Err(why) => return fail(why),

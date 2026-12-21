@@ -4,7 +4,7 @@
 //! `docs/decisions.md`「图表」；不调用 `chart` 模块的函数，位置表、分组的规矩在这里另写一份。
 use super::charts::{N, Refs, canon};
 use super::fail;
-use crate::chart::{AddChart, EditChart, Labels, SeriesSet};
+use crate::chart::{AddChart, EditChart, EditMode, Labels, SeriesSet};
 use crate::error::{Error, Result};
 use quick_xml::events::Event;
 use std::collections::{HashMap, HashSet};
@@ -376,15 +376,36 @@ fn lab_got(s: &N) -> Option<Lab> {
 }
 
 fn solid(n: Option<&N>) -> Option<String> {
-    Some(
-        n?.at(&["solidFill", "srgbClr"])?
-            .attr("val")?
-            .to_ascii_uppercase(),
-    )
+    let fill = n?.get("solidFill")?;
+    if let Some(rgb) = fill.get("srgbClr") {
+        return Some(rgb.attr("val")?.to_ascii_uppercase());
+    }
+    Some(fill.get("schemeClr")?.attr("val")?.to_string())
 }
 
 /// 系列的颜色写对了地方：柱、条、面积是填充；折线是线（有标记的标记也是）；散点是标记（线不是 `noFill` 的线也是）。
 fn color_ok(s: &N, kind: &str, hex: &str) -> bool {
+    if hex.is_empty() {
+        let clear = |n: Option<&N>| {
+            n.is_none_or(|n| {
+                !n.kids.iter().any(|k| {
+                    matches!(
+                        k.tag.as_str(),
+                        "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill"
+                    )
+                })
+            })
+        };
+        let sp = s.get("spPr");
+        return if matches!(kind, "line" | "scatter") {
+            let marker = s.at(&["marker", "spPr"]);
+            clear(sp.and_then(|s| s.get("ln")))
+                && clear(marker)
+                && clear(marker.and_then(|m| m.get("ln")))
+        } else {
+            clear(sp)
+        };
+    }
     let hex = Some(hex.to_string());
     let sp = s.get("spPr");
     let line = sp.and_then(|x| x.get("ln"));
@@ -577,6 +598,8 @@ pub(super) struct Expect {
     regrouped: bool,
     /// 给了 data（系列的缓存重写过）。
     data: bool,
+    named: bool,
+    pub(super) replaced: bool,
 }
 
 fn legend_code(s: &str) -> Option<Option<&'static str>> {
@@ -637,7 +660,13 @@ fn shaped(
         }
         if let Some(c) = &s.color {
             let c = c.trim();
-            w.color = Some(c.strip_prefix('#').unwrap_or(c).to_ascii_uppercase());
+            w.color = Some(match c {
+                "text1" => "tx1".into(),
+                "text2" => "tx2".into(),
+                "bg1" | "bg2" | "accent1" | "accent2" | "accent3" | "accent4" | "accent5"
+                | "accent6" => c.into(),
+                _ => c.strip_prefix('#').unwrap_or(c).to_ascii_uppercase(),
+            });
         }
         if let Some(l) = &s.data_labels {
             w.lab = Some(lab_want(l));
@@ -674,7 +703,26 @@ impl Expect {
         old: &Full<'_>,
         e: &EditChart,
         data: Option<Vec<(Refs, String)>>,
+        mode: EditMode,
     ) -> Result<Expect> {
+        if mode == EditMode::Replace {
+            let fresh = AddChart {
+                sheet: e.sheet.clone(),
+                kind: e.kind.clone().ok_or(Error::VerifyFailed)?,
+                data: e.data.clone().ok_or(Error::VerifyFailed)?,
+                series_in: e.series_in.clone(),
+                title: e.title.clone(),
+                at: None,
+                size: None,
+                series: e.series.clone(),
+                legend: e.legend.clone(),
+                axes: e.axes.clone(),
+                data_labels: e.data_labels.clone(),
+            };
+            let mut expect = Self::add(&fresh, data.ok_or(Error::VerifyFailed)?)?;
+            expect.replaced = true;
+            return Ok(expect);
+        }
         let kind = e.kind.as_deref().map(|k| k.trim().to_string());
         let styling = !e.series.is_empty()
             || e.legend.is_some()
@@ -698,19 +746,55 @@ impl Expect {
             Some(d) => d.iter().take(count).map(|(_, n)| n.clone()).collect(),
             None => old.series.iter().map(|s| cached_name(s.n)).collect(),
         };
+        let named = mode == EditMode::Name && fresh;
+        let mut old_slots: Vec<Option<usize>> = (0..count)
+            .map(|k| (k < old.series.len()).then_some(k))
+            .collect();
+        if named {
+            let mut before = HashMap::<String, Vec<usize>>::new();
+            let mut after = HashMap::<String, Vec<usize>>::new();
+            for (i, s) in old.series.iter().enumerate() {
+                before
+                    .entry(cached_name(s.n).trim().to_lowercase())
+                    .or_default()
+                    .push(i);
+            }
+            for (i, name) in names.iter().enumerate() {
+                after.entry(name.trim().to_lowercase()).or_default().push(i);
+            }
+            old_slots.fill(None);
+            for (name, slots) in after {
+                if let Some(source) = before.get(&name).filter(|s| s.len() == slots.len()) {
+                    for (to, from) in slots.into_iter().zip(source) {
+                        old_slots[to] = Some(*from);
+                    }
+                }
+            }
+            let gone = (0..old.series.len())
+                .filter(|i| !old_slots.contains(&Some(*i)))
+                .collect::<Vec<_>>();
+            let added = old_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.is_none().then_some(i))
+                .collect::<Vec<_>>();
+            if let ([a], [b]) = (gone.as_slice(), added.as_slice()) {
+                old_slots[*b] = Some(*a);
+            }
+        }
         let mut wants: Vec<Want> = (0..count)
             .map(|k| {
-                let has = k < old.series.len();
+                let slot = old_slots[k];
                 let mut w = Want {
                     refs: match &data {
                         Some(d) => d[k].0.clone(),
                         None => refs_of(old.series[k].n),
                     },
-                    kind: if has { old.kind_of(k) } else { main }.to_string(),
-                    secondary: has && old.secondary_of(k),
+                    kind: slot.map_or(main, |i| old.kind_of(i)).to_string(),
+                    secondary: slot.is_some_and(|i| old.secondary_of(i)),
                     color: None,
                     lab: None,
-                    old: has.then_some(k),
+                    old: slot,
                 };
                 if let Some(t) = &kind {
                     w.kind = t.clone();
@@ -751,6 +835,8 @@ impl Expect {
             title_only: !restructure && !styling,
             regrouped,
             data: fresh,
+            named,
+            replaced: false,
         })
     }
 
@@ -796,6 +882,8 @@ impl Expect {
             title_only: false,
             regrouped: true,
             data: true,
+            named: false,
+            replaced: false,
         })
     }
 
@@ -922,6 +1010,22 @@ impl Expect {
         if got.series.len() != self.series.len() {
             return fail();
         }
+        if self.named {
+            let reserved: HashSet<u32> = old
+                .into_iter()
+                .flat_map(|o| o.hidden.iter())
+                .filter_map(|s| num(s.n.get("order")))
+                .collect();
+            let expected = (0u32..).filter(|n| !reserved.contains(n));
+            if got
+                .series
+                .iter()
+                .zip(expected)
+                .any(|(s, order)| num(s.n.get("order")) != Some(order))
+            {
+                return fail();
+            }
+        }
         let retyped = old.is_some_and(|o| {
             self.series
                 .iter()
@@ -948,11 +1052,17 @@ impl Expect {
                 _ => {}
             }
             let Some((o, j)) = old.zip(w.old) else {
+                if self.named
+                    && (w.color.is_none() && !color_ok(s, kind, "")
+                        || w.lab.is_none() && s.get("dLbls").is_some())
+                {
+                    return fail();
+                }
                 continue;
             };
             let was = o.series[j].n;
             let keep = |t: &str| was.get(t).map(flat) == s.get(t).map(flat);
-            if !keep("idx") || !keep("order") {
+            if !keep("idx") || (!self.named && !keep("order")) {
                 return fail();
             }
             let old_kind = o.kind_of(j);

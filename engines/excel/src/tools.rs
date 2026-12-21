@@ -7,6 +7,9 @@
 //! 工具都在本机跑、不花钱；改与建交附件，原文件由调用方管理。只用 `Ctx` 的 `files` 和 `cancel`。
 //! `excel_calc`、`excel_pages` 和读、找、改、建的 `recalc` 借本机 Excel（`office`），借不成照实说。
 
+mod chart;
+mod ops;
+
 use std::sync::OnceLock;
 
 use engine_core::call::{
@@ -199,34 +202,6 @@ fn with_sheet(args: &Value, lists: &[&str]) -> Value {
     }
     args
 }
-
-const EDIT_LISTS: &[&str] = &[
-    "changes",
-    "replace",
-    "fill",
-    "sort",
-    "notes",
-    "links",
-    "add_rows",
-    "delete_rows",
-    "add_cols",
-    "delete_cols",
-];
-const FORMAT_LISTS: &[&str] = &[
-    "cells",
-    "columns",
-    "rows",
-    "freeze",
-    "merge",
-    "unmerge",
-    "conditional",
-    "validation",
-    "filter",
-];
-const CHART_LISTS: &[&str] = &["add", "edit", "delete"];
-const IMAGE_LISTS: &[&str] = &["add", "replace", "delete"];
-/// `add_pivots` 的 sheet 是「放到哪张已有的表上」，不跟着顶层的。
-const TABLE_LISTS: &[&str] = &["add_tables", "delete_pivots"];
 
 /// 读文件并准备打开选项。参数已照清单校验、补过默认值。
 fn source<'a>(
@@ -532,12 +507,10 @@ fn excel_edit(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let request: Edit = serde_json::from_value(with_sheet(args, EDIT_LISTS))
-        .map_err(|_| ToolError::of("bad_args"))?;
+    let (converted, origins) = ops::convert("edit", args)?;
+    let request: Edit = serde_json::from_value(converted).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
-    let empty = or_empty(
-        "在 changes、replace、fill、sort、notes、links、add_rows、delete_rows、add_cols、delete_cols 里至少给一项。",
-    );
+    let empty = or_empty("在 ops 里至少给一项。");
     with_recalc(
         settings,
         args,
@@ -551,6 +524,7 @@ fn excel_edit(
             edit::edit(&bytes, &open, &run).map_err(&empty)
         },
     )
+    .map(|out| origins.remap(out))
 }
 
 /// `excel_edit`、`excel_table` 共用：要重算（参数 `recalc`）时预览也写出新文件（算完再去掉字节）；有新文件、
@@ -672,14 +646,13 @@ fn excel_format(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
+    let (converted, origins) = ops::convert("format", args)?;
     let request: crate::format::FormatRequest =
-        serde_json::from_value(with_sheet(args, FORMAT_LISTS))
-            .map_err(|_| ToolError::of("bad_args"))?;
+        serde_json::from_value(converted).map_err(|_| ToolError::of("bad_args"))?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
-    let result = crate::format::format(&bytes, &open, &request).map_err(or_empty(
-        "在 cells、columns、rows、freeze、merge、unmerge、conditional、validation、filter 里至少给一项。",
-    ))?;
-    finish(result, open.name, request.check_only)
+    let result = crate::format::format(&bytes, &open, &request)
+        .map_err(or_empty("在 ops、conditional、validation 里至少给一项。"))?;
+    finish(result, open.name, request.check_only).map(|out| origins.remap(out))
 }
 
 /// 附件名和类型：照新文件认格式（.xlsx 里有宏的交 .xlsm），文件名换成对应的扩展名。
@@ -913,19 +886,11 @@ fn excel_chart(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let request: crate::chart::ChartRequest = serde_json::from_value(with_sheet(args, CHART_LISTS))
-        .map_err(|_| ToolError::of("bad_args"))?;
-    if request.is_listing() {
-        return Err(ToolError::new(
-            "bad_args",
-            "只给了 file：excel_chart 只管新建、改、删图。",
-            "要看有哪些图、图的编号用 excel_outline（写 sheet 只看一张表）；要改就在 add、edit、delete 里至少给一项。",
-            true,
-        ));
-    }
+    let pending = chart::ChartOps::parse(args)?;
     let (bytes, open) = source(&settings.limits, args, ctx)?;
-    let result = crate::chart::chart(&bytes, &open, &request).map_err(tool_error)?;
-    finish(result, open.name, request.check_only)
+    let (request, modes, origins) = pending.resolve(&bytes, &open)?;
+    let result = crate::chart::chart_with(&bytes, &open, &request, &modes).map_err(tool_error)?;
+    finish(result, open.name, request.check_only).map(|out| origins.remap(out))
 }
 
 fn excel_image(
@@ -934,14 +899,14 @@ fn excel_image(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
+    let (converted, origins) = ops::convert("image", args)?;
     let mut request: crate::image::ImageRequest =
-        serde_json::from_value(with_sheet(args, IMAGE_LISTS))
-            .map_err(|_| ToolError::of("bad_args"))?;
+        serde_json::from_value(converted).map_err(|_| ToolError::of("bad_args"))?;
     if request.is_empty() {
         return Err(ToolError::new(
             "bad_args",
             "只给了 file：excel_image 只管插入、替换、删图片。",
-            "要看有哪些图片、编号用 excel_outline（写 sheet 只看一张表）；要改就在 add、replace、delete 里至少给一项。",
+            "要看有哪些图片、编号用 excel_outline（写 sheet 只看一张表）；要改就在 ops 里至少给一项。",
             true,
         ));
     }
@@ -957,7 +922,7 @@ fn excel_image(
         request.files.insert(path, got);
     }
     let result = crate::image::image(&bytes, &open, &request).map_err(tool_error)?;
-    finish(result, open.name, request.check_only)
+    finish(result, open.name, request.check_only).map(|out| origins.remap(out))
 }
 
 fn excel_table(
@@ -966,13 +931,14 @@ fn excel_table(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let request: crate::table::TableRequest = serde_json::from_value(with_sheet(args, TABLE_LISTS))
-        .map_err(|_| ToolError::of("bad_args"))?;
+    let (converted, origins) = ops::convert("table", args)?;
+    let request: crate::table::TableRequest =
+        serde_json::from_value(converted).map_err(|_| ToolError::of("bad_args"))?;
     if request.is_empty() {
         return Err(ToolError::new(
             "bad_args",
             "只给了 file：excel_table 只管新建、改、删表格对象和透视表。",
-            "看有哪些表格对象、透视表用 excel_outline；要改就在 add_tables、edit_tables、delete_tables、add_pivots、delete_pivots 里至少给一项。",
+            "看有哪些表格对象、透视表用 excel_outline；要改就在 ops、add_pivots 里至少给一项。",
             true,
         ));
     }
@@ -991,6 +957,7 @@ fn excel_table(
             crate::table::table(&bytes, &open, &run).map_err(tool_error)
         },
     )
+    .map(|out| origins.remap(out))
 }
 
 /// 改与建的结果。`file` 是核对过的新文件（名字、类型、字节）；预览或有拒绝时没有。

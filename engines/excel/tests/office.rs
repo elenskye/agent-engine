@@ -183,9 +183,11 @@ fn read_find_edit_and_create_recalc() {
         "excel_edit",
         json!({
             "file": file,
-            "changes": [{ "sheet": "预算", "cell": "B4", "value": "80" }],
-            "add_rows": [{ "sheet": "预算", "after": 4, "rows": [["杂费", "19.5"]] }],
-            "recalc": true
+            "recalc": true,
+            "ops": [
+                { "action": "set_cell", "sheet": "预算", "cell": "B4", "value": "80" },
+                { "action": "add_rows", "sheet": "预算", "after_row": 4, "data": [["杂费", "19.5"]] }
+            ]
         }),
     )
     .unwrap();

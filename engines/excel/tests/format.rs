@@ -545,9 +545,17 @@ fn the_tool_describes_each_change() {
         "excel_format",
         &serde_json::json!({
             "file": file.to_string_lossy(),
-            "cells": [{ "sheet": "预算 表", "range": "E3:E5", "number_format": "0.0%", "bold": true }],
-            "columns": [{ "sheet": "预算 表", "cols": "A", "width": 20 }],
-            "freeze": [{ "sheet": "预算 表", "cell": "A3" }]
+            "ops": [
+                {
+                    "action": "format_cells",
+                    "sheet": "预算 表",
+                    "range": "E3:E5",
+                    "number_format": "0.0%",
+                    "bold": true
+                },
+                { "action": "set_column_width", "sheet": "预算 表", "range": "A", "width": 20 },
+                { "action": "freeze", "sheet": "预算 表", "range": "A3" }
+            ]
         }),
         &host.ctx(&cancel),
     )

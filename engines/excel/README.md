@@ -38,7 +38,8 @@ engine tools
 engine describe excel_read
 engine call excel_read '{"file":"预算.xlsx","sheet":"预算 表","rows":"1-50"}'
 engine call excel_find '{"file":"预算.xlsx","query":"房租 3000"}'
-engine call excel_edit '{"file":"预算.xlsx","changes":[{"sheet":"预算 表","cell":"B3","value":"3200"}],"check_only":true}'
+engine call excel_edit '{"file":"预算.xlsx","ops":[{"action":"set_cell","sheet":"预算 表","cell":"B3","value":"3200"}],"check_only":true}'
+engine call excel_format '{"file":"预算.xlsx","sheet":"预算 表","ops":[{"action":"format_cells","range":"B3:B5","number_format":"#,##0"}],"check_only":true}'
 engine call excel_create '{"name":"预算","sheets":[{"name":"支出","rows":[["项目","金额"],["房租","3000"]]}]}'
 ```
 

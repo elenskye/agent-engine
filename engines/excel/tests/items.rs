@@ -74,12 +74,28 @@ fn problems(tool: &str, groups: &[String], args: &Value, data: &Value) -> Vec<St
             out.push(format!("op「{op}」不在清单里"));
             continue;
         };
-        let len = args[&op].as_array().map_or(0, Vec::len) as u64;
-        if index >= len {
-            out.push(format!("{op}[{index}] 超出请求（{len} 项）"));
+        let list = if args.get("edits").is_some() {
+            "edits"
+        } else if args.get("ops").is_some()
+            && !matches!(op.as_str(), "conditional" | "validation" | "add_pivot")
+        {
+            "ops"
+        } else if op == "add_pivot" {
+            "add_pivots"
+        } else {
+            &op
+        };
+        let entries = &args[list];
+        let len = entries.as_array().map_or(0, Vec::len) as u64;
+        if index >= len
+            || (matches!(list, "ops" | "edits") && entries[index as usize]["action"] != op)
+        {
+            out.push(format!("{op}[{index}] 与请求不符"));
         }
-        // 先后照请求
+        // 原来分组请求的先后
         if let Some(l) = last
+            && !matches!(list, "ops" | "edits")
+            && !matches!(tool, "excel_table" | "excel_format")
             && (rank, index) < l
         {
             out.push(format!("{op}[{index}] 排在 {l:?} 后面"));
@@ -119,12 +135,27 @@ fn problems(tool: &str, groups: &[String], args: &Value, data: &Value) -> Vec<St
     // 没被拒绝时请求里每一项都有一条
     if rejected.is_empty() {
         for g in groups {
-            let n = args[g].as_array().map_or(0, Vec::len) as u64;
-            for k in 0..n {
-                if !items
-                    .iter()
-                    .any(|i| i["op"] == g.as_str() && i["index"] == k)
-                {
+            let list = if args.get("edits").is_some() {
+                "edits"
+            } else if args.get("ops").is_some()
+                && !matches!(g.as_str(), "conditional" | "validation" | "add_pivot")
+            {
+                "ops"
+            } else if g == "add_pivot" {
+                "add_pivots"
+            } else {
+                g
+            };
+            for (k, entry) in args[list].as_array().into_iter().flatten().enumerate() {
+                if matches!(list, "ops" | "edits") && entry["action"] != g.as_str() {
+                    continue;
+                }
+                if !items.iter().any(|i| {
+                    (i["op"] == g.as_str() && i["index"] == k)
+                        || i["shared"]
+                            .as_array()
+                            .is_some_and(|s| s.contains(&json!([g, k])))
+                }) {
                     out.push(format!("{tool} 的 {g}[{k}] 没有 item"));
                 }
             }
@@ -198,9 +229,15 @@ fn edit_items_one_per_row_and_a_merged_replace() {
     // 删两行是同一项的两条；整批里一处位置写错，别的照旧报自己的状态
     let d = data(
         "excel_edit",
-        json!({ "file": "samples/out/xlsx/budget.xlsx", "check_only": true,
-            "changes": [{ "sheet": "预算 表", "cell": "B3", "value": "1" }, { "sheet": "预算 表", "cell": "x", "value": "1" }],
-            "delete_rows": [{ "sheet": "预算 表", "rows": [4, 5] }] }),
+        json!({
+            "file": "samples/out/xlsx/budget.xlsx",
+            "check_only": true,
+            "ops": [
+                { "action": "set_cell", "sheet": "预算 表", "cell": "B3", "value": "1" },
+                { "action": "set_cell", "sheet": "预算 表", "cell": "x", "value": "1" },
+                { "action": "delete_rows", "sheet": "预算 表", "row_numbers": [4, 5] }
+            ]
+        }),
     );
     assert_eq!(
         ops(&d)
@@ -208,10 +245,10 @@ fn edit_items_one_per_row_and_a_merged_replace() {
             .map(|o| (o.0.as_str(), o.1, o.3.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("changes", 0, "ok"),
-            ("changes", 1, "rejected"),
-            ("delete_rows", 0, "ok"),
-            ("delete_rows", 0, "ok"),
+            ("set_cell", 0, "ok"),
+            ("set_cell", 1, "rejected"),
+            ("delete_rows", 2, "ok"),
+            ("delete_rows", 2, "ok"),
         ]
     );
     assert_eq!(d["items"][2]["at"], "4");
@@ -222,11 +259,16 @@ fn edit_items_one_per_row_and_a_merged_replace() {
 fn format_items_carry_ranges_and_counts() {
     let d = data(
         "excel_format",
-        json!({ "file": "samples/out/xlsx/budget.xlsx", "check_only": true,
-            "cells": [{ "sheet": "预算 表", "range": "b2:c3", "bold": true }],
-            "columns": [{ "sheet": "预算 表", "cols": "B:D", "width": 12 }],
-            "freeze": [{ "sheet": "预算 表", "cell": "A2" }],
-            "unmerge": [{ "sheet": "预算 表", "range": "H20:I21" }] }),
+        json!({
+            "file": "samples/out/xlsx/budget.xlsx",
+            "check_only": true,
+            "ops": [
+                { "action": "format_cells", "sheet": "预算 表", "range": "b2:c3", "bold": true },
+                { "action": "set_column_width", "sheet": "预算 表", "range": "B:D", "width": 12 },
+                { "action": "freeze", "sheet": "预算 表", "range": "A2" },
+                { "action": "unmerge", "sheet": "预算 表", "range": "H20:I21" }
+            ]
+        }),
     );
     let items = d["items"].as_array().unwrap();
     assert_eq!(items[0]["at"], "B2:C3");
@@ -287,16 +329,14 @@ fn sheet_rename_follows_one_per_sheet() {
 fn chart_image_and_table_items_use_numbers_and_names() {
     let d = data(
         "excel_chart",
-        json!({ "file": "samples/out/xlsx/charts.xlsx", "check_only": true,
-            "delete": [{ "sheet": "销售", "chart": 1 }] }),
+        json!({ "file": "samples/out/xlsx/charts.xlsx", "check_only": true, "edits": [{ "action": "delete", "sheet": "销售", "id": 1 }] }),
     );
     assert_eq!(d["items"][0]["kind"], "chart");
     assert_eq!(d["items"][0]["at"], "1");
     assert_eq!(d["items"][0]["sheet"], "销售");
     let d = call(
         "excel_chart",
-        &json!({ "file": "samples/out/xlsx/charts.xlsx", "check_only": true,
-            "delete": [{ "sheet": "销售", "chart": 9 }] }),
+        &json!({ "file": "samples/out/xlsx/charts.xlsx", "check_only": true, "edits": [{ "action": "delete", "sheet": "销售", "id": 9 }] }),
     )
     .unwrap();
     assert_eq!(d["items"][0]["status"], "rejected");
@@ -304,8 +344,7 @@ fn chart_image_and_table_items_use_numbers_and_names() {
 
     let d = call(
         "excel_image",
-        &json!({ "file": "samples/out/xlsx/charts.xlsx", "check_only": true,
-            "delete": [{ "sheet": "销售", "image": 7 }] }),
+        &json!({ "file": "samples/out/xlsx/charts.xlsx", "check_only": true, "ops": [{ "action": "delete", "sheet": "销售", "image": 7 }] }),
     )
     .unwrap();
     assert_eq!(d["items"][0]["kind"], "image");
@@ -314,14 +353,13 @@ fn chart_image_and_table_items_use_numbers_and_names() {
 
     let d = data(
         "excel_table",
-        json!({ "file": "samples/out/xlsx/tables.xlsx", "check_only": true,
-            "edit_tables": [{ "table": "明细", "to": "订单" }] }),
+        json!({ "file": "samples/out/xlsx/tables.xlsx", "check_only": true, "ops": [{ "action": "edit_table", "id": "明细", "name": "订单" }] }),
     );
     assert_eq!(d["items"][0]["kind"], "table");
     assert_eq!(d["items"][0]["at"], "明细");
     // 公式里跟着改名的是 follow，挂在改名那一项上
     for f in d["items"].as_array().unwrap().iter().skip(1) {
-        assert_eq!(f["op"], "edit_tables");
+        assert_eq!(f["op"], "edit_table");
         if f["follow"] == true {
             assert!(f["before"].as_str().unwrap().contains("明细"), "{f}");
             assert!(f["after"].as_str().unwrap().contains("订单"), "{f}");

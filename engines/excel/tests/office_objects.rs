@@ -138,16 +138,26 @@ fn objects() -> &'static Objects {
             "excel_edit",
             json!({
                 "file": p0,
-                "fill": [{ "sheet": "名单", "range": "D2:D6" }],
-                "sort": [{ "sheet": "名单", "range": "A1:C6", "by": [{ "column": "分数", "descending": true }] }],
-                "notes": [
-                    { "sheet": "名单", "cell": "E2", "text": "组长", "author": "编者" },
-                    { "sheet": "名单", "cell": "E5", "text": "实习\n第二行" },
-                    { "sheet": "汇总", "cell": "A1", "text": "全员" }
-                ],
-                "links": [
-                    { "sheet": "汇总", "cell": "A5", "url": "https://example.com/", "text": "官网主页", "tip": "打开官网" },
-                    { "sheet": "汇总", "cell": "A6", "to": "名单!A1", "text": "回名单" }
+                "ops": [
+                    { "action": "fill", "sheet": "名单", "range": "D2:D6" },
+                    {
+                        "action": "sort",
+                        "sheet": "名单",
+                        "range": "A1:C6",
+                        "by": [{ "column": "分数", "descending": true }]
+                    },
+                    { "action": "set_note", "sheet": "名单", "cell": "E2", "text": "组长", "author": "编者" },
+                    { "action": "set_note", "sheet": "名单", "cell": "E5", "text": "实习\n第二行" },
+                    { "action": "set_note", "sheet": "汇总", "cell": "A1", "text": "全员" },
+                    {
+                        "action": "set_link",
+                        "sheet": "汇总",
+                        "cell": "A5",
+                        "url": "https://example.com/",
+                        "text": "官网主页",
+                        "tip": "打开官网"
+                    },
+                    { "action": "set_link", "sheet": "汇总", "cell": "A6", "to": "名单!A1", "text": "回名单" }
                 ]
             }),
             "objects-1.xlsx",
@@ -156,9 +166,7 @@ fn objects() -> &'static Objects {
         // 2. 七种条件格式、三种数据验证、合并、带条件的筛选（分数 >= 85，藏 3 行）
         let p2 = step(
             "excel_format",
-            json!({
-                "file": p1,
-                "conditional": [
+            json!({ "file": p1, "conditional": [
                     { "sheet": "名单", "range": "C2:C6", "type": "cell", "operator": ">=", "value": "90", "fill": "#C6EFCE" },
                     { "sheet": "名单", "range": "B2:B6", "type": "text", "text": "销", "font_color": "#9C0006" },
                     { "sheet": "名单", "range": "A2:D6", "type": "formula", "formula": "=$C2<70", "bold": true },
@@ -166,15 +174,11 @@ fn objects() -> &'static Objects {
                     { "sheet": "名单", "range": "C2:C6", "type": "top", "count": 2, "bold": true },
                     { "sheet": "名单", "range": "C2:C6", "type": "color_scale", "colors": ["#F8696B", "#FFEB84", "#63BE7B"] },
                     { "sheet": "名单", "range": "D2:D6", "type": "data_bar", "color": "#638EC6" }
-                ],
-                "validation": [
+                ], "validation": [
                     { "sheet": "名单", "range": "B2:B6", "type": "list", "list": ["销售", "技术", "行政", "市场"] },
                     { "sheet": "名单", "range": "C2:C6", "type": "whole", "operator": "between", "value": "0", "value2": "100", "prompt": "0 到 100", "error": "要整数" },
                     { "sheet": "名单", "range": "A2:A6", "type": "custom", "formula": "=LEN(A2)<=4", "strict": false }
-                ],
-                "merge": [{ "sheet": "名单", "range": "F2:G3" }],
-                "filter": [{ "sheet": "名单", "range": "A1:D6", "where": [{ "column": "分数", "op": ">=", "value": "85" }] }]
-            }),
+                ], "ops": [{ "action": "merge", "sheet": "名单", "range": "F2:G3" }, { "action": "filter", "sheet": "名单", "range": "A1:D6", "where": [{ "column": "分数", "op": ">=", "value": "85" }] }] }),
             "objects-2.xlsx",
         );
 
@@ -198,17 +202,20 @@ fn objects() -> &'static Objects {
             "excel_edit",
             json!({
                 "file": p3,
-                "changes": [
-                    { "sheet": "汇总", "cell": "A7", "value": "名称合计" },
-                    { "sheet": "汇总", "cell": "B7", "value": "=SUM(分数)" },
-                    { "sheet": "汇总", "cell": "B8", "value": "=税率*100" }
-                ],
-                "replace": [
-                    { "sheet": "名单", "range": "B2:B4", "find": "销售", "with": "市场" },
-                    { "sheet": "汇总", "find": "销售", "with": "市场", "within": "formulas" }
-                ],
-                "delete_rows": [{ "sheet": "名单", "rows": [5] }],
-                "add_rows": [{ "sheet": "名单", "after": 6, "rows": [["孙八", "市场", "90", "=C7*10"]] }]
+                "ops": [
+                    { "action": "set_cell", "sheet": "汇总", "cell": "A7", "value": "名称合计" },
+                    { "action": "set_cell", "sheet": "汇总", "cell": "B7", "value": "=SUM(分数)" },
+                    { "action": "set_cell", "sheet": "汇总", "cell": "B8", "value": "=税率*100" },
+                    { "action": "replace", "sheet": "名单", "range": "B2:B4", "find": "销售", "with": "市场" },
+                    { "action": "replace", "sheet": "汇总", "find": "销售", "with": "市场", "within": "formulas" },
+                    {
+                        "action": "add_rows",
+                        "sheet": "名单",
+                        "after_row": 6,
+                        "data": [["孙八", "市场", "90", "=C7*10"]]
+                    },
+                    { "action": "delete_rows", "sheet": "名单", "row_numbers": [5] }
+                ]
             }),
             "objects-4.xlsx",
         );
@@ -216,15 +223,10 @@ fn objects() -> &'static Objects {
         // 5. 拆开合并、改一条条件格式、删一条、去掉一块数据验证
         let p5 = step(
             "excel_format",
-            json!({
-                "file": p4,
-                "unmerge": [{ "sheet": "名单", "range": "F1:G10" }],
-                "conditional": [
+            json!({ "file": p4, "conditional": [
                     { "sheet": "名单", "rule": 1, "value": "88" },
                     { "sheet": "名单", "rule": 4, "delete": true }
-                ],
-                "validation": [{ "sheet": "名单", "range": "A2:A6", "delete": true }]
-            }),
+                ], "validation": [{ "sheet": "名单", "range": "A2:A6", "delete": true }], "ops": [{ "action": "unmerge", "sheet": "名单", "range": "F1:G10" }] }),
             "objects-5.xlsx",
         );
 
@@ -263,23 +265,16 @@ fn structure() -> &'static Structure {
         // 1. 「数据」：表头第 3 行，4–8 行是数，第 6 行藏着、D 列藏着，已有筛选（没条件）、数据验证、超链接
         let p1 = step(
             "excel_format",
-            json!({
-                "file": "samples/fixed/structure.xlsx",
-                "merge": [{ "sheet": "数据", "range": "F1:G2" }],
-                "unmerge": [{ "sheet": "数据", "range": "C7:C8" }],
-                "conditional": [
+            json!({ "file": "samples/fixed/structure.xlsx", "conditional": [
                     { "sheet": "数据", "range": "B4:B8", "type": "cell", "operator": ">", "value": "100", "fill": "#FFEB9C" },
                     { "sheet": "数据", "range": "A4:A8", "type": "text", "text": "费", "bold": true },
                     { "sheet": "数据", "range": "B4:B8", "type": "color_scale", "colors": ["#FFFFFF", "#63BE7B"] },
                     { "sheet": "数据", "range": "B4:B8", "type": "data_bar", "color": "#5A8AC6" }
-                ],
-                "validation": [
+                ], "validation": [
                     { "sheet": "数据", "range": "B4:B8", "type": "decimal", "operator": ">=", "value": "0" },
                     { "sheet": "数据", "range": "D4:D8", "type": "list", "list": ["押一付三", "两个月一起交"] },
                     { "sheet": "数据", "range": "C4:C8", "type": "custom", "formula": "=C4>=DATE(2026,1,1)" }
-                ],
-                "filter": [{ "sheet": "数据", "range": "A3:D8", "where": [{ "column": "金额", "op": ">=", "value": "100" }] }]
-            }),
+                ], "ops": [{ "action": "merge", "sheet": "数据", "range": "F1:G2" }, { "action": "unmerge", "sheet": "数据", "range": "C7:C8" }, { "action": "filter", "sheet": "数据", "range": "A3:D8", "where": [{ "column": "金额", "op": ">=", "value": "100" }] }] }),
             "structure-1.xlsx",
         );
 
@@ -289,20 +284,23 @@ fn structure() -> &'static Structure {
             "excel_edit",
             json!({
                 "file": p1,
-                "changes": [
-                    { "sheet": "数据", "cell": "E9", "value": "=SUBTOTAL(103,A4:A8)" },
-                    { "sheet": "数据", "cell": "F9", "value": "=COUNTIF(A4:A8,\"租金\")" }
-                ],
-                "replace": [{ "sheet": "数据", "range": "A4:A8", "find": "房租", "with": "租金", "whole_cell": true }],
-                "notes": [
-                    { "sheet": "数据", "cell": "B4", "text": "交给房东", "author": "编者" },
-                    { "sheet": "数据", "cell": "B9", "text": "月底对账" }
-                ],
-                "links": [
-                    { "sheet": "数据", "cell": "A8", "url": "mailto:someone@example.com" },
-                    { "sheet": "数据", "cell": "A7", "to": "'Bob''s 表'!A1", "tip": "看表" }
-                ],
-                "add_rows": [{ "sheet": "数据", "after": 8, "rows": [["保险", "200"]] }]
+                "ops": [
+                    { "action": "set_cell", "sheet": "数据", "cell": "E9", "value": "=SUBTOTAL(103,A4:A8)" },
+                    { "action": "set_cell", "sheet": "数据", "cell": "F9", "value": "=COUNTIF(A4:A8,\"租金\")" },
+                    {
+                        "action": "replace",
+                        "sheet": "数据",
+                        "range": "A4:A8",
+                        "find": "房租",
+                        "with": "租金",
+                        "whole_cell": true
+                    },
+                    { "action": "set_note", "sheet": "数据", "cell": "B4", "text": "交给房东", "author": "编者" },
+                    { "action": "set_note", "sheet": "数据", "cell": "B9", "text": "月底对账" },
+                    { "action": "set_link", "sheet": "数据", "cell": "A8", "url": "mailto:someone@example.com" },
+                    { "action": "set_link", "sheet": "数据", "cell": "A7", "to": "'Bob''s 表'!A1", "tip": "看表" },
+                    { "action": "add_rows", "sheet": "数据", "after_row": 8, "data": [["保险", "200"]] }
+                ]
             }),
             "structure-2.xlsx",
         );
@@ -367,16 +365,12 @@ fn emptied() -> &'static String {
         );
         let p2 = step(
             "excel_edit",
-            json!({
-                "file": p1,
-                "notes": [{ "cell": "A3", "text": "要删的" }],
-                "links": [{ "cell": "C2", "url": "https://example.com/gone" }]
-            }),
+            json!({ "file": p1, "ops": [{ "action": "set_note", "cell": "A3", "text": "要删的" }, { "action": "set_link", "cell": "C2", "url": "https://example.com/gone" }] }),
             "emptied-2.xlsx",
         );
         step(
             "excel_edit",
-            json!({ "file": p2, "delete_rows": [{ "rows": [2, 3] }] }),
+            json!({ "file": p2, "ops": [{ "action": "delete_rows", "row_numbers": [2, 3] }] }),
             "emptied-3.xlsx",
         )
     })

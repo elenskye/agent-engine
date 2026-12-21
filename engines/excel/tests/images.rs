@@ -442,10 +442,13 @@ fn image_paths_go_through_the_callers_files() {
     let out = toolkit
         .call(
             "excel_image",
-            &json!({ "file": "book.xlsx", "add": [
-                { "sheet": "预算 表", "path": "ok/logo.png", "at": "A8" },
-                { "sheet": "预算 表", "path": "/secret/x.png", "at": "A9" }
-            ] }),
+            &json!({
+                "file": "book.xlsx",
+                "ops": [
+                    { "action": "add", "sheet": "预算 表", "path": "ok/logo.png", "at": "A8" },
+                    { "action": "add", "sheet": "预算 表", "path": "/secret/x.png", "at": "A9" }
+                ]
+            }),
             &ctx,
         )
         .unwrap();
@@ -457,7 +460,7 @@ fn image_paths_go_through_the_callers_files() {
     let out = toolkit
         .call(
             "excel_image",
-            &json!({ "file": "book.xlsx", "add": [{ "sheet": "预算 表", "path": "ok/logo.png", "at": "A8" }] }),
+            &json!({ "file": "book.xlsx", "ops": [{ "action": "add", "sheet": "预算 表", "path": "ok/logo.png", "at": "A8" }] }),
             &ctx,
         )
         .unwrap();
@@ -466,7 +469,7 @@ fn image_paths_go_through_the_callers_files() {
         .call("excel_image", &json!({ "file": "book.xlsx" }), &ctx)
         .unwrap_err();
     assert_eq!(err.kind, "bad_args");
-    assert!(err.hint.contains("excel_outline"));
+    assert!(err.hint.contains("ops"));
 }
 
 #[test]

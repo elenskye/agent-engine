@@ -139,21 +139,23 @@ fn copied_sheet_with_table_note_and_chart_opens_in_excel() {
     // 先建表格对象，再写用到它的合计（F2）
     let p1 = step(
         "excel_table",
-        json!({ "file": p0, "add_tables": [{ "sheet": "销售", "range": "A1:D4", "name": "明细" }] }),
+        json!({ "file": p0, "ops": [{ "action": "add_table", "sheet": "销售", "range": "A1:D4", "name": "明细" }] }),
         "wrap-objects-1.xlsx",
     );
     let p2 = step(
         "excel_edit",
         json!({
             "file": p1,
-            "changes": [{ "sheet": "销售", "cell": "F2", "value": "=SUM(明细[金额])" }],
-            "notes": [{ "sheet": "销售", "cell": "A2", "text": "当季" }]
+            "ops": [
+                { "action": "set_cell", "sheet": "销售", "cell": "F2", "value": "=SUM(明细[金额])" },
+                { "action": "set_note", "sheet": "销售", "cell": "A2", "text": "当季" }
+            ]
         }),
         "wrap-objects-2.xlsx",
     );
     let p3 = step(
         "excel_chart",
-        json!({ "file": p2, "add": [{ "sheet": "销售", "type": "column", "data": "A1:D4", "title": "金额" }] }),
+        json!({ "file": p2, "edits": [{ "action": "add", "sheet": "销售", "chart": { "type": "column", "data": "A1:D4", "title": "金额" } }] }),
         "wrap-objects-3.xlsx",
     );
     let p4 = step(
@@ -216,9 +218,11 @@ fn rows_and_columns_in_one_batch_open_in_excel() {
         "excel_edit",
         json!({
             "file": p0,
-            "add_rows": [{ "sheet": "两向", "after": 3, "rows": [["c", "", "30"]] }],
-            "delete_cols": [{ "sheet": "两向", "cols": ["B"] }],
-            "changes": [{ "sheet": "两向", "cell": "A2", "value": "甲" }]
+            "ops": [
+                { "action": "set_cell", "sheet": "两向", "cell": "A2", "value": "甲" },
+                { "action": "add_rows", "sheet": "两向", "after_row": 3, "data": [["c", "", "30"]] },
+                { "action": "delete_cols", "sheet": "两向", "columns": ["B"] }
+            ]
         }),
         "wrap-both-1.xlsx",
     );

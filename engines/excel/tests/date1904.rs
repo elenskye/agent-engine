@@ -149,9 +149,25 @@ fn filters_validations_and_rules_store_the_files_own_serials() {
     let (x, y) = both(
         "excel_format",
         json!({
-            "filter": [{ "sheet": "流水", "range": "A1:E13", "where": [{ "column": "日期", "op": ">=", "value": "2026-01-01" }] }],
             "validation": [{ "sheet": "流水", "range": "A2:A40", "type": "date", "operator": ">=", "value": "2025-01-01" }],
-            "conditional": [{ "sheet": "流水", "range": "A2:A13", "type": "cell", "operator": "<", "value": "2026-01-01", "bold": true }]
+            "conditional": [
+                {
+                    "sheet": "流水",
+                    "range": "A2:A13",
+                    "type": "cell",
+                    "operator": "<",
+                    "value": "2026-01-01",
+                    "bold": true
+                }
+            ],
+            "ops": [
+                {
+                    "action": "filter",
+                    "sheet": "流水",
+                    "range": "A1:E13",
+                    "where": [{ "column": "日期", "op": ">=", "value": "2026-01-01" }]
+                }
+            ]
         }),
     );
     let back = read_back(&x, &y);
@@ -180,7 +196,7 @@ fn filters_validations_and_rules_store_the_files_own_serials() {
 fn sorting_and_writing_dates_agree() {
     let (x, y) = both(
         "excel_edit",
-        json!({ "sort": [{ "sheet": "流水", "range": "A1:E13", "by": [{ "column": "日期", "descending": true }] }] }),
+        json!({ "ops": [{ "action": "sort", "sheet": "流水", "range": "A1:E13", "by": [{ "column": "日期", "descending": true }] }] }),
     );
     let back = read_back(&x, &y);
     let first = back.lines().find(|l| l.starts_with("2：")).unwrap();
@@ -189,8 +205,15 @@ fn sorting_and_writing_dates_agree() {
     let (x, y) = both(
         "excel_edit",
         json!({
-            "changes": [{ "sheet": "流水", "cell": "A2", "value": "2026-06-01" }],
-            "add_rows": [{ "sheet": "流水", "after": 13, "rows": [["2026-05-02", "华南", "梨", "4", "100"]] }]
+            "ops": [
+                { "action": "set_cell", "sheet": "流水", "cell": "A2", "value": "2026-06-01" },
+                {
+                    "action": "add_rows",
+                    "sheet": "流水",
+                    "after_row": 13,
+                    "data": [["2026-05-02", "华南", "梨", "4", "100"]]
+                }
+            ]
         }),
     );
     let back = read_back(&x, &y);

@@ -27,33 +27,6 @@ pub(super) struct Plan {
     pub notes: Vec<String>,
 }
 
-/// 系列颜色：主题色名或 `#RRGGBB`；空的是恢复默认。
-fn paint(s: &str) -> Result<Option<Paint>, String> {
-    let name = match s.trim() {
-        "" => return Ok(None),
-        "accent1" => "accent1",
-        "accent2" => "accent2",
-        "accent3" => "accent3",
-        "accent4" => "accent4",
-        "accent5" => "accent5",
-        "accent6" => "accent6",
-        "text1" => "tx1",
-        "text2" => "tx2",
-        "bg1" => "bg1",
-        "bg2" => "bg2",
-        other => {
-            return style::color(other)
-                .map(|hex| Some(Paint::Rgb(hex)))
-                .map_err(|_| {
-                    format!(
-                        "颜色写 accent1–accent6、text1、text2、bg1、bg2 或 #RRGGBB（写的是「{other}」）"
-                    )
-                });
-        }
-    };
-    Ok(Some(Paint::Scheme(name, None)))
-}
-
 /// 按名字找系列：名字原样一样的只有一个就是它；重名的、没名字的写 `#几`。
 fn pick(names: &[String], want: &str) -> Result<usize, String> {
     let want = want.trim();
@@ -182,7 +155,7 @@ pub(super) fn plan(
             s.secondary.filter(|on| *on || !alone),
         ));
         if let Some(c) = &s.color {
-            match paint(c) {
+            match style::series_color(c) {
                 Ok(p) => out.colors.push((k, p)),
                 Err(why) => bad.push(format!("{at}{why}")),
             }
@@ -387,6 +360,7 @@ pub(super) fn applied(
         legend: plan.legend,
         axes: plan.axes.clone(),
         looks: vec![],
+        reset_colors: vec![],
         // 轴标题和正文一样大。
         font: Some(Font { size }),
     };
@@ -538,7 +512,7 @@ pub(super) fn retyped(xml: &str, targets: &[Target], notes: &mut Vec<String>) ->
         .iter()
         .map(|m| (build::element(&m.kind), m.secondary))
         .collect();
-    let done = rework::regrouped(xml, targets, None, true, LABEL)?;
+    let done = rework::regrouped(xml, targets, None, None, true, LABEL)?;
     let mut lost = done.dropped;
     let to_pie = targets.iter().any(|t| t.0 == "pie");
     // 换成饼图、从饼图换走，逐块的颜色本来就要重新给，不算丢了什么。

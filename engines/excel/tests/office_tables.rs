@@ -124,11 +124,20 @@ fn table_objects_open_clean_and_keep_values() {
     // 建：有表头带汇总行、没表头、换样式
     let (file, _) = step(
         "excel_table",
-        json!({ "file": file, "add_tables": [
-            { "sheet": "流水", "range": "A1:E7", "name": "流水表", "totals_row": true },
-            { "sheet": "订单", "range": "A1:C4", "name": "订单表", "style": "TableStyleLight9" },
-            { "sheet": "备用", "range": "A1:B2", "header": false }
-        ] }),
+        json!({
+            "file": file,
+            "ops": [
+                { "action": "add_table", "sheet": "流水", "range": "A1:E7", "name": "流水表", "totals_row": true },
+                {
+                    "action": "add_table",
+                    "sheet": "订单",
+                    "range": "A1:C4",
+                    "name": "订单表",
+                    "style": "TableStyleLight9"
+                },
+                { "action": "add_table", "sheet": "备用", "range": "A1:B2", "header": false }
+            ]
+        }),
         "t1.xlsx",
     );
     let text = opens(&file);
@@ -136,27 +145,42 @@ fn table_objects_open_clean_and_keep_values() {
     // 改：改名、换样式、关汇总行、改范围
     let (file, _) = step(
         "excel_table",
-        json!({ "file": file, "edit_tables": [
-            { "table": "流水表", "to": "流水明细", "style": "TableStyleMedium9", "totals_row": false },
-            { "table": "订单表", "range": "A1:C4", "totals": [{ "column": "金额", "function": "sum" }] }
-        ] }),
+        json!({
+            "file": file,
+            "ops": [
+                {
+                    "action": "edit_table",
+                    "id": "流水表",
+                    "name": "流水明细",
+                    "style": "TableStyleMedium9",
+                    "totals_row": false
+                },
+                {
+                    "action": "edit_table",
+                    "id": "订单表",
+                    "range": "A1:C4",
+                    "totals": [{ "column": "金额", "function": "sum" }]
+                }
+            ]
+        }),
         "t2.xlsx",
     );
     assert!(opens(&file).contains("1350"));
     // excel_edit：表格中间加列、删没人用的列、改列名
     let (file, _) = step(
         "excel_edit",
-        json!({ "file": file,
-            "add_cols": [{ "sheet": "流水", "after": "C", "cols": [["备注", "a", "b"]] }]
-        }),
+        json!({ "file": file, "ops": [{ "action": "add_cols", "sheet": "流水", "after_col": "C", "data": [["备注", "a", "b"]] }] }),
         "t3.xlsx",
     );
     assert!(opens(&file).contains("1350"));
     let (file, _) = step(
         "excel_edit",
-        json!({ "file": file,
-            "delete_cols": [{ "sheet": "流水", "cols": ["D"] }],
-            "changes": [{ "sheet": "订单", "cell": "B1", "value": "客户名" }]
+        json!({
+            "file": file,
+            "ops": [
+                { "action": "set_cell", "sheet": "订单", "cell": "B1", "value": "客户名" },
+                { "action": "delete_cols", "sheet": "流水", "columns": ["D"] }
+            ]
         }),
         "t4.xlsx",
     );
@@ -164,7 +188,7 @@ fn table_objects_open_clean_and_keep_values() {
     // 删：结构化引用变普通引用，值不变
     let (file, _) = step(
         "excel_table",
-        json!({ "file": file, "delete_tables": ["流水明细", "订单表"] }),
+        json!({ "file": file, "ops": [{ "action": "delete_table", "id": "流水明细" }, { "action": "delete_table", "id": "订单表" }] }),
         "t5.xlsx",
     );
     let text = opens(&file);
@@ -185,7 +209,7 @@ fn pivots_from_three_sources_refresh() {
     );
     let (file, _) = step(
         "excel_table",
-        json!({ "file": file, "add_tables": [{ "sheet": "订单", "range": "A1:C4", "name": "订单表" }] }),
+        json!({ "file": file, "ops": [{ "action": "add_table", "sheet": "订单", "range": "A1:C4", "name": "订单表" }] }),
         "p1.xlsx",
     );
     // 表加范围放新表；表格对象放新表；名称放已有的表（备用 H3），两个值字段带格式、筛选、日期分组
@@ -255,7 +279,7 @@ fn pivots_follow_edits_and_go_away_cleanly() {
     // 数据源末尾加行：数据源扩进去，刷新出新的合计
     let (file, out) = step(
         "excel_edit",
-        json!({ "file": file, "recalc": true, "add_rows": [{ "sheet": "流水", "after": 7, "rows": [["2026-05-02", "华东", "梨", "1", "100"]] }] }),
+        json!({ "file": file, "recalc": true, "ops": [{ "action": "add_rows", "sheet": "流水", "after_row": 7, "data": [["2026-05-02", "华东", "梨", "1", "100"]] }] }),
         "f2.xlsx",
     );
     assert!(
@@ -271,7 +295,7 @@ fn pivots_follow_edits_and_go_away_cleanly() {
     // 透视表上面加行：位置跟着挪，打开不报重叠
     let (file, out) = step(
         "excel_edit",
-        json!({ "file": file, "add_rows": [{ "sheet": "备用", "after": 2, "rows": [["说明"]] }] }),
+        json!({ "file": file, "ops": [{ "action": "add_rows", "sheet": "备用", "after_row": 2, "data": [["说明"]] }] }),
         "f3.xlsx",
     );
     assert!(out.text.contains("透视表「按地区」"), "{}", out.text);
@@ -279,14 +303,14 @@ fn pivots_follow_edits_and_go_away_cleanly() {
     // 左边加列
     let (file, _) = step(
         "excel_edit",
-        json!({ "file": file, "add_cols": [{ "sheet": "备用", "after": "", "cols": [["左"]] }] }),
+        json!({ "file": file, "ops": [{ "action": "add_cols", "sheet": "备用", "after_col": "", "data": [["左"]] }] }),
         "f4.xlsx",
     );
     opens(&file);
     // 删数据源里没用着的列（数量）
     let (file, out) = step(
         "excel_edit",
-        json!({ "file": file, "recalc": true, "delete_cols": [{ "sheet": "流水", "cols": ["D"] }] }),
+        json!({ "file": file, "recalc": true, "ops": [{ "action": "delete_cols", "sheet": "流水", "columns": ["D"] }] }),
         "f5.xlsx",
     );
     assert!(
@@ -297,8 +321,7 @@ fn pivots_follow_edits_and_go_away_cleanly() {
     // 数据源中间加列（旧缓存的字段还是旧的）、整块往下挪：设刷新，合计照旧
     let (file, out) = step(
         "excel_edit",
-        json!({ "file": file, "recalc": true,
-            "add_cols": [{ "sheet": "流水", "after": "B", "cols": [["备注", "a", "b", "c", "d", "e", "f", "g"]] }] }),
+        json!({ "file": file, "recalc": true, "ops": [{ "action": "add_cols", "sheet": "流水", "after_col": "B", "data": [["备注", "a", "b", "c", "d", "e", "f", "g"]] }] }),
         "f5b.xlsx",
     );
     assert!(
@@ -308,7 +331,7 @@ fn pivots_follow_edits_and_go_away_cleanly() {
     );
     let (file, out) = step(
         "excel_edit",
-        json!({ "file": file, "recalc": true, "add_rows": [{ "sheet": "流水", "after": 0, "rows": [["流水账"]] }] }),
+        json!({ "file": file, "recalc": true, "ops": [{ "action": "add_rows", "sheet": "流水", "after_row": 0, "data": [["流水账"]] }] }),
         "f5c.xlsx",
     );
     assert!(
@@ -319,7 +342,7 @@ fn pivots_follow_edits_and_go_away_cleanly() {
     // 删透视表：打开不修复
     let (file, _) = step(
         "excel_table",
-        json!({ "file": file, "delete_pivots": [{ "pivot": "按地区" }] }),
+        json!({ "file": file, "ops": [{ "action": "delete_pivot", "id": "按地区" }] }),
         "f6.xlsx",
     );
     opens(&file);
@@ -338,13 +361,11 @@ fn a_table_and_a_pivot_on_it_in_one_batch() {
     );
     let (file, out) = step(
         "excel_table",
-        json!({ "file": file, "recalc": true,
-            "add_tables": [{ "sheet": "数据", "range": "A1:B4", "name": "数表" }],
-            "add_pivots": [
+        json!({ "file": file, "recalc": true, "add_pivots": [
                 { "source": "数表", "rows": ["类"], "values": [{ "field": "数" }] },
                 { "source": "数表", "name": "两值", "rows": ["类"],
                   "values": [{ "field": "数" }, { "field": "数", "function": "count" }] }
-            ] }),
+            ], "ops": [{ "action": "add_table", "sheet": "数据", "range": "A1:B4", "name": "数表" }] }),
         "k1.xlsx",
     );
     let p = &out.data["recalc"]["pivots"][0];

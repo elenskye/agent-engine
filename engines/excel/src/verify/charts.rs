@@ -12,7 +12,7 @@ use super::fail;
 use super::pkg::{Rel, Zip, owner_of, rels_name};
 use super::{Contents, Workbook, check_contents, worksheet};
 use crate::addr::{col_name, parse_cell};
-use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS};
+use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditMode};
 use crate::error::{Error, Result};
 use crate::{Cancel, Open};
 use calamine::{Reader, SheetType};
@@ -782,6 +782,16 @@ fn data_sheet(sheets: &[Sheet], home: usize, data: &str) -> Result<usize> {
 
 /// `excel_chart` 写出后的核对。
 pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'_>) -> Result<()> {
+    charts_with(before, after, request, open, &[])
+}
+
+pub(crate) fn charts_with(
+    before: &[u8],
+    after: &[u8],
+    request: &ChartRequest,
+    open: &Open<'_>,
+    modes: &[EditMode],
+) -> Result<()> {
     let cancel = open.cancel;
     let max = open.limits.max_part;
     super::pkg::rewritten_parts_sound(before, after, max)?;
@@ -797,7 +807,7 @@ pub fn charts(before: &[u8], after: &[u8], request: &ChartRequest, open: &Open<'
     }
     let keep = request.add.len() + request.edit.iter().filter(|e| e.data.is_some()).count() > 0;
     let (used_cols, cells) = same_cells(before, after, keep, cancel)?;
-    let plan = Expected::of(&os, &old, request, &used_cols, &cells, cancel)?;
+    let plan = Expected::of(&os, &old, request, &used_cols, &cells, cancel, modes)?;
     plan.objects_match(&os, &ns, &old, &new, cancel)?;
     let may_change = plan.parts_match(&os, &ns, &old, &new, cancel)?;
     package_whole(&old, &new, &ns, &may_change, cancel)
@@ -856,6 +866,7 @@ impl Expected {
         used_cols: &HashMap<String, u32>,
         cells: &HashMap<String, Contents>,
         cancel: Option<&Cancel>,
+        modes: &[EditMode],
     ) -> Result<Expected> {
         let mut wants: Vec<Vec<Want>> = os
             .iter()
@@ -896,7 +907,7 @@ impl Expected {
                 wants[i].retain(|w| !matches!(w, Want::Old { obj: o, .. } if *o == obj));
             }
         }
-        for e in &request.edit {
+        for (index, e) in request.edit.iter().enumerate() {
             check(cancel)?;
             let i = sheet_for(os, &e.sheet, true)?;
             let (obj, k) = *charts_on(&os[i])
@@ -911,7 +922,12 @@ impl Expected {
                 None => None,
             };
             let (_, root) = tree_at(old, &chart)?;
-            let doc = Expect::edit(&chart_doc::full(&root)?, e, data)?;
+            let doc = Expect::edit(
+                &chart_doc::full(&root)?,
+                e,
+                data,
+                modes.get(index).copied().unwrap_or_default(),
+            )?;
             edited_parts.insert(part_of(&chart).to_lowercase());
             if let Some(Want::Old { docs, .. }) = wants[i]
                 .iter_mut()
@@ -1009,12 +1025,16 @@ impl Expected {
                                 Some(want) => {
                                     let (_, mut oroot) = tree_at(old, oc)?;
                                     let (nx, nroot) = tree_at(new, gc)?;
-                                    want.align_old_axes(&mut oroot, &nroot)?;
-                                    want.check(
-                                        &chart_doc::full(&nroot)?,
-                                        &nx,
-                                        Some(&chart_doc::full(&oroot)?),
-                                    )?;
+                                    if want.replaced {
+                                        want.check(&chart_doc::full(&nroot)?, &nx, None)?;
+                                    } else {
+                                        want.align_old_axes(&mut oroot, &nroot)?;
+                                        want.check(
+                                            &chart_doc::full(&nroot)?,
+                                            &nx,
+                                            Some(&chart_doc::full(&oroot)?),
+                                        )?;
+                                    }
                                 }
                                 None => {
                                     if doc_at(new, gc)? != doc_at(old, oc)? {
