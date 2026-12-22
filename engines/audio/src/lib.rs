@@ -6,7 +6,11 @@
 pub mod backend;
 mod error;
 pub mod limits;
+#[cfg(feature = "local-sensevoice")]
+pub mod local;
 pub mod pcm;
+#[cfg(all(target_os = "macos", feature = "local-sensevoice"))]
+mod sys;
 pub mod time;
 pub mod transcript;
 
