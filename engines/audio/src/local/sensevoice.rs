@@ -16,6 +16,10 @@ use {
 
 #[cfg(any(target_os = "macos", test))]
 const MAX_FRAMES: usize = 30 * RATE as usize;
+/// 模型只给字的起点。片里最后一个字按这么长算（合并时还会收到语音检测的段尾）；
+/// 拿两场会议的人工标注比过，照模型的 60 毫秒一格算会让段尾早 0.3 秒。
+#[cfg(any(target_os = "macos", test))]
+const LAST_WORD_MS: u64 = 360;
 
 /// SenseVoice-Small int8，本机离线识别；第一次转写时才载入模型。
 pub struct SenseVoice {
@@ -214,7 +218,7 @@ fn to_raw(text: &str, lang: &str, tokens: &[(String, f32)], piece_ms: u64) -> Ra
     };
     raw.utterances.push(Utterance {
         start_ms,
-        end_ms: (last_ms + 60).min(piece_ms),
+        end_ms: (last_ms + LAST_WORD_MS).min(piece_ms),
         text: joined,
         words,
         speaker: None,
@@ -263,7 +267,7 @@ mod tests {
         assert_eq!(raw.language.as_deref(), Some("zh"));
         let u = &raw.utterances[0];
         assert_eq!(u.text, "你好，Good morning, Let's go 27次。");
-        assert_eq!((u.start_ms, u.end_ms), (200, 2560));
+        assert_eq!((u.start_ms, u.end_ms), (200, 2860));
         assert_eq!(
             u.words
                 .iter()
@@ -308,7 +312,7 @@ mod tests {
                 text: "27元。".into()
             }]
         );
-        assert_eq!(u.end_ms, 960);
+        assert_eq!(u.end_ms, 1260);
     }
 
     #[test]
