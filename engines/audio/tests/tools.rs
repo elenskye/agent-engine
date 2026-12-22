@@ -763,3 +763,135 @@ fn transcription_resume_and_reuse() {
     assert!(result.next.is_none());
     assert_eq!(result.data["total"], 0);
 }
+
+#[test]
+fn a_hit_across_two_people_names_neither() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("talk.vtt");
+    fs::write(
+        &file,
+        "WEBVTT\n\n00:01.000 --> 00:02.000\n<v S2>我们明天</v>\n\n00:02.000 --> 00:03.000\n<v S1>再说吧</v>\n",
+    )
+    .unwrap();
+    let kit = tools::toolkit();
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    for (query, speaker) in [("明天再说", json!(null)), ("明天", json!("S2"))] {
+        let out = kit
+            .call("audio_find", &json!({"file":file,"query":query}), &ctx)
+            .unwrap();
+        assert_eq!(out.data["total"], 1);
+        assert_eq!(out.data["hits"][0]["location"]["speaker"], speaker);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_rest_of_a_long_transcript_reads_from_the_same_version() {
+    use engine_audio::{
+        backend::local_identity,
+        plan::{Params, Piece, Plan},
+        store::{self, Settings, Source, Track},
+        time::Origin,
+    };
+    struct Long(Identity, char);
+    impl Backend for Long {
+        fn identity(&self) -> &Identity {
+            &self.0
+        }
+        fn transcribe(&mut self, _: &Request<'_>) -> Result<Raw, Error> {
+            Ok(Raw {
+                utterances: (0..5)
+                    .map(|i| Utterance {
+                        start_ms: i * 100,
+                        end_ms: i * 100 + 50,
+                        text: format!("{i}{}", self.1.to_string().repeat(3000)),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("speech.wav");
+    samples::wav(&file, 16000, 1, &vec![0; 16000 * 3]).unwrap();
+    let ledger = Ledger::At(dir.path().join("ledger"));
+    let store = Store::at(&ledger).unwrap();
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let recording = store::fingerprint_file(&file, &cancel).unwrap();
+    let bounds = Track {
+        origin: Origin::ZERO,
+        frames: 48000,
+    };
+    store.save_track(&recording, 1, bounds).unwrap();
+    let identity = local_identity();
+    // 先转一段，再转整条：不绑版本的话，接着读会读到整条那份
+    for (range, letter) in [(Some([16000, 32000]), '甲'), (None, '乙')] {
+        let settings = Settings {
+            recording: recording.clone(),
+            route: identity.route.clone(),
+            model: identity.model.clone(),
+            region: None,
+            language: None,
+            track: 1,
+            range,
+            speakers: false,
+            speaker_count: None,
+        };
+        let frames = range.unwrap_or([0, 48000]);
+        let plan = Plan {
+            version: engine_audio::plan::VERSION,
+            vad: "test".into(),
+            params: Params::DEFAULT,
+            origin: Origin::ZERO,
+            range: frames,
+            pieces: vec![Piece {
+                frames,
+                cut: [None, None],
+                speech: vec![frames],
+            }],
+        };
+        let mut work = store.begin(&settings).unwrap();
+        work.create(&plan, identity.precision, Source::read(&file).unwrap())
+            .unwrap();
+        drop(work);
+        let kit = tools::toolkit_with(Audio {
+            ledger: ledger.clone(),
+            backend: Some(Arc::new(move || Box::new(Long(local_identity(), letter)))),
+            ..Default::default()
+        });
+        let mut args = json!({"file":file});
+        if range.is_some() {
+            args["start"] = json!("1");
+            args["end"] = json!("2");
+        }
+        let done = kit.call("audio_transcribe", &args, &ctx).unwrap();
+        assert_eq!(done.data["segments"].as_array().unwrap().len(), 2);
+        assert_eq!(done.data["cached"], false);
+    }
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        ..Default::default()
+    });
+    let again = kit
+        .call(
+            "audio_transcribe",
+            &json!({"file":file,"start":"1","end":"2"}),
+            &ctx,
+        )
+        .unwrap();
+    let after = again.data["read_after"].as_str().unwrap();
+    assert!(again.text.contains(after));
+    let rest = kit
+        .call("audio_read", &json!({"file":file,"after":after}), &ctx)
+        .unwrap();
+    assert_eq!(rest.data["segments"][0]["n"], 3);
+    assert!(
+        rest.data["segments"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("2甲")
+    );
+}

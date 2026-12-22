@@ -117,3 +117,24 @@ fn forced_cut_uses_low_probability_in_latter_half() {
     assert_eq!(plan.pieces[0].frames, [0, 56_000]);
     assert_eq!(plan.pieces[1].frames[0], 40_000);
 }
+
+#[test]
+fn long_silence_splits_pieces() {
+    for (silent, pieces) in [(80, 1), (120, 2)] {
+        let activity = Activity {
+            hop: 1600,
+            voice: [vec![0.9; 10], vec![0.; silent], vec![0.9; 10]].concat(),
+            frames: (20 + silent as u64) * 1600,
+        };
+        let plan = build(
+            &activity,
+            "test",
+            Origin::ZERO,
+            [0, activity.frames],
+            Some(280 * 16_000),
+            &Params::DEFAULT,
+        );
+        assert_eq!(plan.pieces.len(), pieces);
+        assert!(plan.pieces.iter().all(|p| p.cut == [None, None]));
+    }
+}

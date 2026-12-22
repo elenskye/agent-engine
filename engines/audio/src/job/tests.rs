@@ -615,3 +615,40 @@ fn backend_error_resumes_without_scanning_or_repeating_committed_piece() {
     ));
     assert_eq!(backend.calls, vec![1, 2]);
 }
+
+#[test]
+fn a_resumed_call_that_gets_nowhere_is_a_timeout() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::write(&source, b"source").unwrap();
+    let store = Store::new(root.path().join("store"));
+    let clock = FakeClock::default();
+    let cancel = Cancel::new();
+    let mut backend = Fake::new(&clock, Duration::ZERO);
+    let mut job = Job {
+        store: Some(&store),
+        settings: settings(),
+        source: &source,
+        fresh: false,
+        after: None,
+        deadline: Deadline::new(&clock, clock.now()),
+        cancel: &cancel,
+        progress: &|_, _| {},
+    };
+    let mut slow = || {
+        clock.advance(Duration::from_secs(470));
+        Ok(Box::new(Memory::new(&[1; 48000], Origin::ZERO)) as Box<dyn Pcm>)
+    };
+    // 头一次还排了计划，算有进展
+    let Outcome::Partial { next, .. } =
+        run(&job, &mut slow, &mut |_| Ok(plan()), &mut backend).unwrap()
+    else {
+        panic!()
+    };
+    job.after = Some(&next.after);
+    job.deadline = Deadline::new(&clock, clock.now());
+    assert!(matches!(
+        run(&job, &mut slow, &mut |_| panic!(), &mut backend),
+        Err(Error::Timeout(_))
+    ));
+}

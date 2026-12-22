@@ -72,7 +72,12 @@ fn scan_run(finder: &mut Finder<Location>, segments: &[Segment], source: Source)
             segments: [a.n, b.n],
             start_ms: start,
             end_ms: end.max(start),
-            speaker: a.speaker.clone(),
+            // 一句跨了两个人，写谁都不对
+            speaker: segments[first..=last]
+                .iter()
+                .all(|s| s.speaker == a.speaker)
+                .then(|| a.speaker.clone())
+                .flatten(),
         }
     });
 }

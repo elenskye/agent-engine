@@ -15,7 +15,7 @@ if [ "$(uname)" = Darwin ]; then
   fi
 fi
 
-# 本机转写在运行时载入模型。先核对完整的安装副本，再替换目录。
+# 本机转写在运行时载入库和模型。
 if [ "$(uname)" = Darwin ]; then
   audio_source="$PWD/local/audio/engine"
   audio_dir="${ENGINE_AUDIO_DIR:-$HOME/.local/share/engine/audio}"
@@ -27,24 +27,19 @@ if [ "$(uname)" = Darwin ]; then
        [ -f "$audio_source/lib/libsherpa-onnx-c-api.dylib" ] &&
        [ -f "$audio_source/sensevoice/model.int8.onnx" ] &&
        [ -f "$audio_source/sensevoice/tokens.txt" ]; then
-    mkdir -p "$(dirname "$audio_dir")"
-    staging=$(mktemp -d "${audio_dir}.new.XXXXXX")
+    # 先在旁边放好、核对过，再一个个换进去；文件夹里别的东西不动。
+    mkdir -p "$audio_dir/lib" "$audio_dir/sensevoice"
+    staging=$(mktemp -d "$audio_dir/.new.XXXXXX")
     trap 'rm -rf "$staging"' EXIT
-    if ! cp -cR "$audio_source/lib" "$audio_source/sensevoice" "$staging"; then
-      rm -rf "$staging/lib" "$staging/sensevoice"
-      cp -R "$audio_source/lib" "$audio_source/sensevoice" "$staging"
-    fi
+    mkdir "$staging/lib" "$staging/sensevoice"
+    while read -r _ file; do
+      cp -c "$audio_source/$file" "$staging/$file" 2>/dev/null || cp "$audio_source/$file" "$staging/$file"
+    done < "$checksums"
     (cd "$staging" && shasum -a 256 -c "$checksums")
-    if [ -e "$audio_dir" ]; then
-      mv "$audio_dir" "$staging/previous"
-      if ! mv "$staging" "$audio_dir"; then
-        mv "$staging/previous" "$audio_dir"
-        exit 1
-      fi
-      rm -rf "$audio_dir/previous"
-    else
-      mv "$staging" "$audio_dir"
-    fi
+    while read -r _ file; do
+      mv -f "$staging/$file" "$audio_dir/$file"
+    done < "$checksums"
+    rm -rf "$staging"
     trap - EXIT
   else
     echo "没找到本机转写库和模型，照常安装 engine；准备方法见 engines/audio/README.md。" >&2

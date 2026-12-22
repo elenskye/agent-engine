@@ -1,4 +1,4 @@
-use super::{Audio, Input, bad, error, times, track};
+use super::{Audio, Input, bad, error, read, times, track};
 use crate::{
     Error,
     backend::{Backend, Identity, Raw, Request, local_identity},
@@ -301,6 +301,7 @@ pub(super) fn run(
     } else if total == 0 {
         text.push_str("\n没有听到说话。");
     }
+    let mut read_after = None;
     let mut page = Vec::new();
     let mut chars = text.chars().count();
     for segment in &segments {
@@ -333,10 +334,13 @@ pub(super) fn run(
             text.push_str(&format!(
                 "\n其余从 VTT 附件的第 {from} 段起用 audio_read 读取。"
             ));
-        } else {
+        } else if done {
+            // 绑住这一版：同一份录音可能还有别的稿，光写段号会读到那一份去
+            let after = read::Cursor::whole(&id, track, from as usize - 1);
             text.push_str(&format!(
-                "\n其余从第 {from} 段起用 audio_read 读取（转完后）。"
+                "\n其余从第 {from} 段起：调 audio_read，file、track 照旧，加 after=\"{after}\"。"
             ));
+            read_after = Some(after);
         }
         if !done {
             next =
@@ -354,6 +358,9 @@ pub(super) fn run(
     let mut data = json!({"id":id,"route":identity.route,"model":identity.model,"language":settings.language.as_deref().unwrap_or("auto"),
         "track":track,"start_ms":covers[0],"end_ms":covers[1],"duration_ms":covers[1]-covers[0],"precision":identity.precision,
         "speaker_count":speakers,"segments":page,"total":total,"cached":cached,"status":if done {"done"} else {"partial"},"done_ms":done_ms});
+    if let Some(after) = read_after {
+        data["read_after"] = json!(after);
+    }
     let mut attachments = vec![];
     if let Some(transcript) = transcript {
         let stem = Path::new(&input.name)

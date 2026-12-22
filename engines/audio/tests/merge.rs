@@ -387,3 +387,69 @@ fn contractions_are_one_word_and_repeated_phrases_are_uncertain() {
         );
     }
 }
+
+#[test]
+fn a_number_across_a_forced_cut_is_held_back() {
+    let activity = Activity {
+        hop: 1600,
+        voice: vec![0.9; 60],
+        frames: 96_000,
+    };
+    let plan = build(
+        &activity,
+        "test",
+        Origin::ZERO,
+        [0, 96_000],
+        Some(64_000),
+        &Params::DEFAULT,
+    );
+    let cut = plan.pieces[0].cut[1].unwrap() / 16;
+    let next = plan.pieces[1].frames[0] / 16;
+    let at = cut - 1500;
+    // 后一片才认出小数部分；它落在重叠里，前一片没认出来，或认成了别的。
+    for tail in [vec![], vec![(cut - 400, "元")]] {
+        let first = [vec![(100, "一共。"), (at, "3.")], tail.clone()].concat();
+        let done = [
+            raw(&first),
+            raw(&[(cut - 400 - next, "14"), (cut + 200 - next, "元。")]),
+        ];
+        let part = merge(&plan, &done[..1], Precision::Sentence);
+        let all = merge(&plan, &done, Precision::Sentence);
+        assert_eq!(part.segments.len(), 1, "{:?}", part.segments);
+        assert!(all.segments.starts_with(&part.segments), "{all:?}");
+    }
+}
+
+#[test]
+fn people_talking_over_each_other_keep_their_times() {
+    let activity = Activity {
+        hop: 1600,
+        voice: vec![0.9; 120],
+        frames: 192_000,
+    };
+    let plan = build(
+        &activity,
+        "test",
+        Origin::ZERO,
+        [0, 192_000],
+        None,
+        &Params::DEFAULT,
+    );
+    let mut a = raw(&[(0, "我先"), (5000, "说完。")]).utterances.remove(0);
+    a.end_ms = 10_000;
+    a.speaker = Some(4);
+    let mut b = raw(&[(1000, "等等。")]).utterances.remove(0);
+    b.start_ms = 1000;
+    b.end_ms = 2000;
+    b.speaker = Some(7);
+    let done = [Raw {
+        utterances: vec![a, b],
+        ..Default::default()
+    }];
+    let times: Vec<_> = merge(&plan, &done, Precision::Sentence)
+        .segments
+        .iter()
+        .map(|s| (s.speaker.clone().unwrap(), s.start_ms, s.end_ms))
+        .collect();
+    assert_eq!(times, [("S1".into(), 0, 10_000), ("S2".into(), 1000, 2000)]);
+}

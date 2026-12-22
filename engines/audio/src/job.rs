@@ -202,7 +202,7 @@ pub fn run<'pcm>(
     };
     if let Some(draft) = work.resume(version)? {
         backend.prepare()?;
-        return run_draft(job, draft, seen, source, open, backend);
+        return run_draft(job, draft, Some(seen), source, open, backend);
     }
     if version.is_some() {
         return Err(Error::StaleCursor);
@@ -215,7 +215,7 @@ pub fn run<'pcm>(
     job.cancel.check()?;
     source.check(job.source)?;
     let draft = work.create(&plan, precision, source)?;
-    run_draft(job, draft, 0, source, open, backend)
+    run_draft(job, draft, None, source, open, backend)
 }
 
 fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {
@@ -240,16 +240,19 @@ fn timeout() -> Error {
     Error::Timeout("没有留底，已做的没有保存".into())
 }
 
+/// `resumed`：接着做时已经给到第几段；新建的是 `None`。
 fn run_draft<'pcm>(
     job: &Job<'_>,
     mut draft: Draft<'_>,
-    seen: u32,
+    resumed: Option<u32>,
     source: Source,
     open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
     backend: &mut dyn Backend,
 ) -> Result<Outcome, Error> {
     let plan = draft.plan().clone();
     let precision = draft.state().precision;
+    let seen = resumed.unwrap_or(0);
+    let before = draft.done().len();
     if seen > 0 && merge::merge(&plan, draft.done(), precision).segments.len() < seen as usize {
         return Err(Error::StaleCursor);
     }
@@ -276,6 +279,10 @@ fn run_draft<'pcm>(
         .get(seen as usize..)
         .ok_or(Error::StaleCursor)?
         .to_vec();
+    // 光是读到上次停的地方就用完了时间：再调也一样，不能让模型一直调下去。
+    if resumed.is_some() && draft.done().len() == before && segments.is_empty() {
+        return Err(Error::Timeout("时限内没能再转完一片".into()));
+    }
     Ok(Outcome::Partial {
         next: Next {
             after: format!("{id}.{total}"),

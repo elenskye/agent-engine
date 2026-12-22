@@ -138,6 +138,27 @@ fn is_han(c: char) -> bool {
         | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{2ffff}' | '\u{30000}'..='\u{323af}')
 }
 
+/// 模型有时把句读连吐两个（`了。。`、`Okay,,`、`week,.`），留后一个；省略号不动。
+#[cfg(any(target_os = "macos", test))]
+fn single_stop(text: &str) -> String {
+    let stop = |c: char| matches!(c, ',' | '.' | '，' | '。');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(stop) {
+        let run = &rest[start..];
+        let run = &run[..run.find(|c| !stop(c)).unwrap_or(run.len())];
+        out.push_str(&rest[..start]);
+        if run.len() > 2 && run.bytes().all(|b| b == b'.') {
+            out.push_str(run);
+        } else {
+            out.extend(run.chars().next_back());
+        }
+        rest = &rest[start + run.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// v2.0.4 的 SenseVoice 在模型内做 ITN，英文样本中的 27 对应 2、7 两个 token。
 /// 全文与 token 去掉特殊标记、空白后应一致。若将来出现改写不一致的结果，
 /// 保留模型全文为一个带首字时间的词，不给改写过的各字编造时间。
@@ -190,19 +211,23 @@ fn to_raw(text: &str, lang: &str, tokens: &[(String, f32)], piece_ms: u64) -> Ra
         return raw;
     };
     last.text.truncate(last.text.trim_end().len());
+    let matched = words
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .eq(text.chars().filter(|c| !c.is_whitespace()));
+    for word in &mut words {
+        word.text = single_stop(&word.text);
+    }
     let joined: String = words.iter().map(|w| w.text.as_str()).collect();
     if !text.chars().any(char::is_alphanumeric) {
         return raw;
     }
     let start_ms = words[0].start_ms;
-    let joined = if joined
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .eq(text.chars().filter(|c| !c.is_whitespace()))
-    {
+    let joined = if matched {
         joined
     } else {
-        let text = text.trim().to_owned();
+        let text = single_stop(text.trim());
         words = vec![Word {
             start_ms,
             end_ms: None,
@@ -230,6 +255,26 @@ mod tests {
             .map(|(s, t)| (s.to_string(), *t))
             .collect::<Vec<_>>();
         to_raw(text, lang, &tokens, 4000)
+    }
+
+    #[test]
+    fn doubled_stops() {
+        for (text, want) in [
+            ("了。。", "了。"),
+            ("Okay,, does", "Okay, does"),
+            ("Ho,.", "Ho."),
+            ("so... 3.14", "so... 3.14"),
+            ("what?.", "what?."),
+        ] {
+            assert_eq!(single_stop(text), want);
+        }
+        let raw = result(
+            "好了。。",
+            "zh",
+            &[("好", 0.2), ("了", 0.4), ("。", 0.6), ("。", 0.7)],
+        );
+        assert_eq!(raw.utterances[0].text, "好了。");
+        assert_eq!(raw.utterances[0].words[1].text, "了。");
     }
 
     #[test]

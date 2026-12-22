@@ -80,7 +80,7 @@ impl Filter {
 
 /// 续页游标，写成 `<稿件>.<筛选条件的指纹>.<已给几段>`：模型要原样抄，越短越不容易错。
 /// 稿件是留底的稿件编号；字幕没有编号，用文件指纹的前 12 位。
-struct Cursor {
+pub(super) struct Cursor {
     document: String,
     filter: String,
     seen: usize,
@@ -97,6 +97,17 @@ impl Cursor {
             filter,
             seen,
         })
+    }
+
+    /// 从 `id` 那一版稿的第 `seen + 1` 段接着读整份。
+    pub(super) fn whole(id: &str, track: u32, seen: usize) -> String {
+        let filter = Filter {
+            track,
+            time: [None; 2],
+            segments: None,
+            speaker: None,
+        };
+        Self::text(id, &filter, seen)
     }
 
     fn text(document: &str, filter: &Filter, seen: usize) -> String {

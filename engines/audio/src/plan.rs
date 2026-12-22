@@ -7,6 +7,9 @@ use crate::time::{FRAMES_PER_MS, Frame, Origin};
 /// 计划的格式和排法的版本；读不懂的旧计划就新建一版稿。
 pub const VERSION: u32 = 1;
 
+/// 两段话隔得比这久就分成两片：静音不送去识别，按时长收费的也不为它花钱。
+const MAX_GAP: Frame = 10_000 * FRAMES_PER_MS;
+
 /// 整条音轨每 `hop` 帧一个有声概率（0–1），从第 0 帧起。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activity {
@@ -121,7 +124,10 @@ pub fn build(
         } else {
             let first = i;
             i += 1;
-            while i < speech.len() && speech[i][1] <= limit {
+            while i < speech.len()
+                && speech[i][1] <= limit
+                && speech[i][0] - speech[i - 1][1] <= MAX_GAP
+            {
                 i += 1;
             }
             plan.pieces.push(Piece {

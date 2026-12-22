@@ -7,15 +7,14 @@ pub(super) fn emit(
     segments: &mut Vec<Segment>,
     speakers: &mut HashMap<u32, u32>,
 ) {
-    // 时间有轻微抖动时保住字序。
-    let mut previous = 0;
-    for token in tokens.iter_mut() {
-        token.start = token.start.max(previous);
-        token.end = token.end.max(token.start);
-        previous = token.start;
-    }
-    for i in 1..tokens.len() {
-        tokens[i - 1].end = tokens[i - 1].end.min(tokens[i].start);
+    // 时间有轻微抖动时保住字序。只比同一个人的：抢话时几个人的时间本来就重叠。
+    let mut previous: HashMap<Option<u32>, usize> = HashMap::new();
+    for i in 0..tokens.len() {
+        if let Some(p) = previous.insert(tokens[i].speaker, i) {
+            tokens[i].start = tokens[i].start.max(tokens[p].start);
+            tokens[p].end = tokens[p].end.min(tokens[i].start);
+        }
+        tokens[i].end = tokens[i].end.max(tokens[i].start);
     }
     let mut at = 0;
     for i in 0..tokens.len() {
@@ -24,19 +23,12 @@ pub(super) fn emit(
             next.is_some_and(|n| n.speaker != tokens[i].speaker || n.timed != tokens[i].timed);
         let punctuation = !tokens[i].native_sentences && sentence_end(&tokens[at..=i], next);
         let natural = tokens[i].boundary || changed || punctuation;
-        if let Some(safe) = safe_end
-            && changed
-            && !tokens[i].boundary
-            && !punctuation
-            && next.is_some_and(|n| n.start > safe)
-        {
-            break;
-        }
         if !natural && next.is_some() {
             continue;
         }
+        // 断不断句、句尾在哪都看下一个字（`3.` 后面可能是 `14`），它还会变就先不给。
         if let Some(safe) = safe_end
-            && (!natural || tokens[i].end > safe || tokens[i].start > safe)
+            && (!natural || tokens[i].end > safe || next.is_none_or(|n| n.start > safe))
         {
             break;
         }
