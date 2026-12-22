@@ -12,7 +12,7 @@
 | `decode` | Mac 上 AudioToolbox（`ExtAudioFile`）读常见音频、AVFoundation（`AVAssetReader`）抽视频里的音轨，出 16 kHz 单声道 PCM；系统编码器出 M4A / WAV（`src/sys/`） | `decode` |
 | `vad` | 纯 Rust 的 Earshot（权重内置）找语音段和切点 | `decode` |
 | `plan` | 按后端声明的切片长度在静音处切、记采样帧偏移、合并时去重叠（§4） | `decode` |
-| `local` | 本机后端（可插拔，主选第 7 期前站主定，§6.1） | `local-<名>` |
+| `local` | 本机后端（可插拔，这一版只有 SenseVoice，§6.1） | `local-sensevoice` |
 | `cloud` | 百炼（临时存储 + 异步任务；5 分钟直传）、OpenAI（`gpt-transcribe`）的客户端和模拟服务 | `cloud` |
 | `stream` | 流式接口（第 10 期，§9） | `stream` |
 | `tools` | 六件工具 | `tools` |
@@ -55,7 +55,7 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 
 | 后端 | 一片最长 | 原生时间 | 说话人 | 怎么交 |
 | --- | --- | --- | --- | --- |
-| 本机（主选待定） | 后端定（Whisper 30 秒窗口，SpeechAnalyzer 整段） | 有 | 无 | 分片类 |
+| 本机（SenseVoice） | 30 秒 | 每个字的开始时间（一格约 60 毫秒，没有结束时间） | 无 | 分片类 |
 | OpenAI `gpt-transcribe` | 30 秒（在停顿处切，一小时约 120–180 片） | 无，用切片的起止 | 无 | 分片类，每片 multipart 上传 16 kHz 单声道 M4A（48 kbps） |
 | 百炼 5 分钟直传（`fun-asr-flash-2026-06-15`） | 280 秒 | 逐词时间 | 无 | 分片类，Base64 直传；整片只回一句，引擎按标点和逐词时间断句 |
 | 百炼长文件（`fun-asr`） | 整个文件（12 小时 / 2 GB；临时存储 1 GB） | 句级 + 逐词 | 有 | 整文件类：压成 16 kHz 单声道 M4A → 临时存储 → 异步任务 → 轮询 → 取结果 |
@@ -82,7 +82,9 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 
 ### 6.1 本机（`audio_transcribe`）
 
-- **可插拔**：`trait Local { fn window(&self) -> Window; fn transcribe(&mut self, pcm: &[i16], context: Option<&str>, cancel) -> Result<Vec<Piece>> }`；主选在第 3–6 期三路实测（Whisper turbo、SenseVoice、苹果 SpeechAnalyzer）后由站主定，第 7 期前定。可以留两路（如中文 SenseVoice、英文 Whisper），由 `language` 选。
+- **SenseVoice-Small**（站主 2026-12-22 定，为什么见 `decisions.md`）：int8 的 ONNX 模型（228 MB）经 sherpa-onnx（实测用 v2.0.4，带 ONNX Runtime，约 27 MB）在 CPU 上跑；自己认语言，中英混说不用指定，`language` 只在给了时传下去。实测约 58 倍实时、峰值内存约 0.8 GB。
+- **句子由引擎断**：模型一片只回一串字和每个字的开始时间；引擎按标点和停顿断句，句尾取最后一个字的开始加一格，不超过这一片语音段的结束。末尾的标点常落在静音里，不拿它当句尾。
+- **可插拔**：`trait Local { fn window(&self) -> Window; fn transcribe(&mut self, pcm: &[i16], context: Option<&str>, cancel) -> Result<Vec<Piece>> }`，以后要加苹果 SpeechAnalyzer 这类后端不改上层。
 - 模型放 `local/audio/models/`，环境变量指（App 用 `cp -c` 克隆一份到自己不进 Git 的地方，照根 `CLAUDE.md`「三」）；原生库用 feature 隔开，`check.sh` 的基础组不带。缺模型报 `no_local_model`，**不会自己改走云端**。
 - 不联网、不花钱；推理库的线程数设上限（4）。
 

@@ -21,7 +21,7 @@
 | 11 | Pith、Pomelo 最小接线（先指本机路径），连同第 2 期改了名和参数的工具 |
 | 12 | 综合审核、真验收、发 `v1.7.0`，两家改钉 |
 
-本机转写模型的三路实测（Whisper turbo、SenseVoice、苹果 SpeechAnalyzer）穿插在第 3–6 期，第 7 期前站主定主选。
+本机转写用 SenseVoice（三路实测后站主 2026-12-22 定，`engines/audio/docs/decisions.md`）；两种 VAD 第 7 期前比完。
 
 **第 2 期做完了**（2026-12-21；站主定不发 1.6.1，随 1.7.0 发）：
 
