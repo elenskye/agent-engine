@@ -6,7 +6,7 @@ use crate::{
     Cancel, Error,
     decode::{
         Chapter, Media, Track,
-        mac::{Source, check_duration},
+        mac::{Block, Source, check_duration},
     },
     time::{Frame, Origin, RATE},
 };
@@ -246,7 +246,9 @@ pub(crate) struct Reader {
     reader: Retained<AVAssetReader>,
     output: Retained<AVAssetReaderTrackOutput>,
     origin: Origin,
+    rate: u32,
     end: Frame,
+    length: Frame,
     channels: usize,
 }
 impl Reader {
@@ -263,7 +265,9 @@ impl Reader {
             let duration = unsafe { asset.duration() };
             check_duration(time(duration)?.ms(0))?;
             let (origin, end_time) = bounds(&track)?;
-            let end = relative(end_time, origin, RATE).max(0) as Frame;
+            let rate = format.mSampleRate.round() as u32;
+            let end = relative(end_time, origin, rate).max(0) as Frame;
+            let length = relative(end_time, origin, RATE).max(0) as Frame;
             check_duration(relative(end_time, origin, 1000).max(0) as u64)?;
             cancel.check()?;
             let keys = [
@@ -278,7 +282,7 @@ impl Reader {
             .map(NSString::from_str);
             let values = [
                 kAudioFormatLinearPCM as i32,
-                RATE as i32,
+                rate as i32,
                 format.mChannelsPerFrame as i32,
                 32,
                 1,
@@ -311,7 +315,9 @@ impl Reader {
                 reader,
                 output,
                 origin,
+                rate,
                 end,
+                length,
                 channels: format.mChannelsPerFrame as usize,
             })
         })
@@ -322,10 +328,16 @@ impl Source for Reader {
     fn origin(&self) -> Origin {
         self.origin
     }
+    fn rate(&self) -> u32 {
+        self.rate
+    }
     fn end(&self) -> Option<Frame> {
         Some(self.end)
     }
-    fn next(&mut self) -> Result<Option<(i64, Vec<i16>)>, Error> {
+    fn length(&self) -> Option<Frame> {
+        Some(self.length)
+    }
+    fn next(&mut self) -> Result<Option<Block>, Error> {
         autoreleasepool(|_| {
             // SAFETY: 输出已配置、reader 已启动，sample 在调用期间有效。
             let Some(sample) = (unsafe { self.output.copyNextSampleBuffer() }) else {
@@ -349,7 +361,7 @@ impl Source for Reader {
             // SAFETY: format 有效，ASBD 借用其内存。
             let af = unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(&format).as_ref() }
                 .ok_or_else(failed)?;
-            if af.mSampleRate != RATE as f64
+            if af.mSampleRate != f64::from(self.rate)
                 || af.mChannelsPerFrame as usize != self.channels
                 || af.mBytesPerFrame != self.channels as u32 * 4
                 || af.mFormatFlags & kAudioFormatFlagIsFloat == 0
@@ -357,7 +369,7 @@ impl Source for Reader {
             {
                 return Err(failed());
             }
-            let start = relative(time(pts)?, self.origin, RATE);
+            let start = relative(time(pts)?, self.origin, self.rate);
             let frames =
                 (frames as usize).min((self.end as i64).saturating_sub(start).max(0) as usize);
             if frames == 0 {

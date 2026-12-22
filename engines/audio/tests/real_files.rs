@@ -127,15 +127,41 @@ fn librivox(name: &str) {
 #[test]
 #[ignore]
 fn sintel() {
+    // 音画交错的 AAC 48 kHz：每块不是 3 的倍数个包，系统直接出 16 kHz 时每三块多一帧，52 秒漂 70 帧。
     let root = root();
     let cancel = Cancel::new();
     let path = root.join("video/sintel_trailer-1080p.mp4");
-    let media = decode::info(&path, &cancel).unwrap();
-    assert!(media.video);
+    assert!(decode::info(&path, &cancel).unwrap().video);
     let mut pcm = decode::open(&path, 1, &cancel).unwrap();
-    let total = drain(&mut *pcm);
-    eprintln!("Sintel: {total} frames");
-    assert!(total > 0);
+    let ours = slice(&mut *pcm, 830_443);
+    assert_eq!(drain(&mut *pcm), 0);
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("reference.wav");
+    assert!(
+        Command::new("/usr/bin/afconvert")
+            .args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
+            .arg(&path)
+            .arg(&reference)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut pcm = decode::open(&reference, 1, &cancel).unwrap();
+    let theirs = slice(&mut *pcm, 830_443);
+    for second in [2usize, 20, 38, 50] {
+        let at = second * 16000;
+        let lag = (-100i64..=100)
+            .max_by_key(|shift| {
+                let other = &theirs[(at as i64 + shift) as usize..][..8000];
+                ours[at..at + 8000]
+                    .iter()
+                    .zip(other)
+                    .map(|(&a, &b)| i64::from(a) * i64::from(b))
+                    .sum::<i64>()
+            })
+            .unwrap();
+        assert!(lag.abs() <= 1, "第 {second} 秒偏 {lag} 帧");
+    }
 }
 
 #[test]

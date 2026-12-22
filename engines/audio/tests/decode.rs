@@ -140,6 +140,41 @@ fn export_and_read_back(name: &str, format: Format) {
     }
 }
 
+/// 采样率不是 16 kHz 的 AAC 要一路对得上。音画交错的视频更容易漂（见 `real_files.rs` 的 `sintel`）。
+#[test]
+fn resampled_aac_does_not_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    for rate in [44_100u32, 48_000] {
+        // 二十秒低频起伏的伪随机声，处处都能对得上位置。
+        let (mut seed, mut low) = (1u32, 0f64);
+        let noise: Vec<i16> = (0..rate * 20)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                low += (f64::from(seed >> 16) / 32768.0 - 1.0 - low) * 0.1;
+                (low * 30_000.0) as i16
+            })
+            .collect();
+        let wav = dir.path().join(format!("{rate}.wav"));
+        let aac = dir.path().join(format!("{rate}.m4a"));
+        samples::wav(&wav, rate, 1, &noise).unwrap();
+        assert!(
+            Command::new("/usr/bin/afconvert")
+                .args(["-f", "m4af", "-d", "aac"])
+                .arg(&wav)
+                .arg(&aac)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (a, b) = (read(&aac, 1, 16384), read(&wav, 1, 16384));
+        assert_eq!(a.len(), 20 * RATE as usize);
+        for second in [1, 10, 18] {
+            let offset = lag(&a, &b, second * RATE as usize, 8000);
+            assert!(offset.abs() <= 1, "{rate} Hz 第 {second} 秒偏 {offset} 帧");
+        }
+    }
+}
+
 #[test]
 fn generated_dialogues() {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/out");

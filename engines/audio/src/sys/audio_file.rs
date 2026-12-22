@@ -3,7 +3,7 @@ use crate::{
     Error,
     decode::{
         Format, Media, Track,
-        mac::{Source, check_duration},
+        mac::{Block, Source, check_duration},
     },
     time::{Origin, RATE},
 };
@@ -50,14 +50,11 @@ pub(crate) fn codec(id: u32) -> String {
     }
 }
 
-/// 保留浮点动态范围，先合声道，再由 Rust 统一取整为 i16，避免系统整数抖动。
-pub(crate) fn mono(samples: &[f32], channels: usize) -> Vec<i16> {
+/// 合声道，保留浮点；取整为 i16 由解码层最后统一做，避免系统整数抖动。
+pub(crate) fn mono(samples: &[f32], channels: usize) -> Vec<f32> {
     samples
         .chunks_exact(channels)
-        .map(|frame| {
-            let value = frame.iter().map(|&s| f64::from(s)).sum::<f64>() / channels as f64;
-            (value * 32768.0).round() as i16
-        })
+        .map(|frame| (frame.iter().map(|&s| f64::from(s)).sum::<f64>() / channels as f64) as f32)
         .collect()
 }
 
@@ -293,7 +290,7 @@ impl Source for Reader {
     fn origin(&self) -> Origin {
         Origin::ZERO
     }
-    fn next(&mut self) -> Result<Option<(i64, Vec<i16>)>, Error> {
+    fn next(&mut self) -> Result<Option<Block>, Error> {
         let mut frames = 4096u32;
         let mut list = AudioBufferList {
             mNumberBuffers: 1,
@@ -323,6 +320,122 @@ impl Source for Reader {
                 self.channels as usize,
             ),
         )))
+    }
+}
+
+fn float_mono(rate: u32) -> AudioStreamBasicDescription {
+    AudioStreamBasicDescription {
+        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 4,
+        mBytesPerFrame: 4,
+        mBitsPerChannel: 32,
+        ..pcm_format(rate, 1)
+    }
+}
+
+/// 把一条连续的单声道浮点流重采样到 16 kHz。默认的起步方式不带延迟，第 0 帧对第 0 帧。
+pub(crate) struct Resampler {
+    converter: AudioConverterRef,
+    buffer: Vec<f32>,
+}
+
+/// 往缓冲里填源采样率的帧，交回填了几帧，0 是完了。
+type Pull<'a> = &'a mut dyn FnMut(&mut [f32]) -> Result<usize, Error>;
+
+struct Feed<'a> {
+    pull: Pull<'a>,
+    buffer: &'a mut [f32],
+    error: Option<Error>,
+}
+
+/// 系统要数据时的回调；`user` 是 [`Resampler::read`] 栈上的 [`Feed`]。
+unsafe extern "C-unwind" fn feed(
+    _: AudioConverterRef,
+    packets: NonNull<u32>,
+    data: NonNull<AudioBufferList>,
+    _: *mut *mut AudioStreamPacketDescription,
+    user: *mut std::ffi::c_void,
+) -> i32 {
+    // SAFETY: 回调只在 read 的那次同步调用里发生，Feed 仍在它的栈上，没有别的引用；
+    // packets 和 data 由系统给出，单声道只有一个缓冲。
+    unsafe {
+        let feed = &mut *user.cast::<Feed<'_>>();
+        let want = (packets.read() as usize).min(feed.buffer.len());
+        let n = match (feed.pull)(&mut feed.buffer[..want]) {
+            Ok(n) => n,
+            Err(e) => {
+                feed.error = Some(e);
+                packets.write(0);
+                return -1;
+            }
+        };
+        packets.write(n as u32);
+        let buffer = &mut (*data.as_ptr()).mBuffers[0];
+        buffer.mNumberChannels = 1;
+        buffer.mDataByteSize = (n * 4) as u32;
+        buffer.mData = feed.buffer.as_mut_ptr().cast();
+        0
+    }
+}
+
+impl Resampler {
+    pub(crate) fn new(rate: u32) -> Result<Self, Error> {
+        let (mut from, mut to) = (float_mono(rate), float_mono(RATE));
+        let mut converter: AudioConverterRef = ptr::null_mut();
+        // SAFETY: 格式和输出指针在调用期间有效，返回的转换器归本对象所有。
+        check(unsafe {
+            AudioConverterNew(
+                NonNull::from(&mut from),
+                NonNull::from(&mut to),
+                NonNull::from(&mut converter),
+            )
+        })?;
+        Ok(Self {
+            converter,
+            buffer: vec![0.0; 16384],
+        })
+    }
+
+    pub(crate) fn read(&mut self, out: &mut [f32], pull: Pull<'_>) -> Result<usize, Error> {
+        let mut frames = out.len() as u32;
+        let mut list = AudioBufferList {
+            mNumberBuffers: 1,
+            mBuffers: [AudioBuffer {
+                mNumberChannels: 1,
+                mDataByteSize: frames * 4,
+                mData: out.as_mut_ptr().cast(),
+            }],
+        };
+        let mut user = Feed {
+            pull,
+            buffer: &mut self.buffer,
+            error: None,
+        };
+        // SAFETY: 输出缓冲容纳 frames 个 f32；回调同步发生，user 活到调用结束。
+        let status = unsafe {
+            AudioConverterFillComplexBuffer(
+                self.converter,
+                Some(feed),
+                (&raw mut user).cast(),
+                NonNull::from(&mut frames),
+                NonNull::from(&mut list),
+                ptr::null_mut(),
+            )
+        };
+        if let Some(e) = user.error {
+            return Err(e);
+        }
+        check(status)?;
+        Ok(frames as usize)
+    }
+}
+
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        // SAFETY: 转换器归本对象所有，只释放一次。
+        unsafe {
+            AudioConverterDispose(self.converter);
+        }
     }
 }
 
