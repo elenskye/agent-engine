@@ -126,6 +126,9 @@ pub(super) fn word_create(
     let mut created: Created =
         create::docx_cancellable(&doc, &create::Options { media, template }, ctx.cancel)
             .map_err(tool_error)?;
+    // 图片的提醒和没写成的公式分开说，data.warnings 里都有
+    let formulas = warnings.len();
+    warnings.append(&mut created.warnings);
     created.warnings = warnings;
     ctx.cancel.check()?;
     // 没给文件名用标题，没有标题用第一个标题段
@@ -183,13 +186,17 @@ pub(super) fn word_create(
     if created.formulas > 0 {
         let _ = write!(text, "公式 {} 个。", created.formulas);
     }
-    if !created.warnings.is_empty() {
+    let (formulas, pictures) = created.warnings.split_at(formulas);
+    for w in pictures {
+        let _ = write!(text, "\n提醒：{w}");
+    }
+    if !formulas.is_empty() {
         let _ = write!(
             text,
             "\n\n有 {} 处公式没写成，留成了字（照提醒改好 LaTeX 再生成一次）：",
-            created.warnings.len()
+            formulas.len()
         );
-        for w in &created.warnings {
+        for w in formulas {
             let _ = write!(text, "\n- {w}");
         }
     }

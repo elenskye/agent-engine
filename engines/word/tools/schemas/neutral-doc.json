@@ -128,7 +128,7 @@
           "required": ["type", "src", "width_pt", "height_pt"],
           "properties": {
             "type": { "const": "picture" },
-            "src": { "type": "string", "description": "图片的名字，字节由 App 另交（PNG、JPEG、GIF）" },
+            "src": { "type": "string", "description": "图片的名字，字节由 App 另交（HEIC、WebP、SVG 等自动转；EMF、WMF、PDF 不收）" },
             "width_pt": { "type": "number", "exclusiveMinimum": 0 },
             "height_pt": { "type": "number", "exclusiveMinimum": 0 },
             "caption": { "type": "string" },

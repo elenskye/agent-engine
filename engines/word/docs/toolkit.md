@@ -41,7 +41,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 | `Ctx` | 用来 |
 | --- | --- |
-| `files` | 读 `file` 指的文件（交回字节），App 在这里管能读哪些路径，不许读的报 `file`。另读：`word_create` 中性文档里图片的 `src` 和 `template`，`word_image` 的 `src`，`word_compare` 的 `old`、`new`，`word_readback` 的 `original`。文件夹式的 Pages 包读不成字节，这时问 `local_path`：交回本机路径就从那里导出，交 `None` 报 `file` |
+| `files` | 读 `file` 指的文件（交回字节），App 在这里管能读哪些路径，不许读的报 `file`。另读：`word_create` 中性文档里图片的 `src` 和 `template`，`word_image` 的 `src`，`word_compare` 的 `old`、`new`，`word_readback` 的 `original`。图片不用先转格式：HEIC、AVIF（只在 Mac 上）、TIFF、WebP、BMP、SVG 引擎自己转，EMF、WMF、PDF 不收；转了什么在 `data.warnings`。文件夹式的 Pages 包读不成字节，这时问 `local_path`：交回本机路径就从那里导出，交 `None` 报 `file` |
 | `cancel` | 读、找每 256 段查一次；借 textutil、Pages 时取消就杀掉进程；借 Word 时等槽位、跑脚本都看 |
 | `keys`、`approve`、`prices`、`progress` | 不用 |
 
@@ -92,7 +92,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 - `follow: true`（只在 true 时有）：不是那一项点名改的，是跟着变的（重算的题注编号、交叉引用、脚注号；几项各加了批注、脚注的那一段正文，只多了标记），挂在文档里前一条点名的那项上（前面没有就挂后一条的），不能单独勾。
 - 和 Excel 的不同：条目按**文档顺序**（不按请求顺序）；一项可能几条；字没变的改动（换图、加删书签、只改格式这类）也有一条，`before`、`after` 一样、`note` 写它干了什么；没做的项在 `rejected`、不出条目。
 - 只做其中几项：把没勾的项从存着的请求里拿掉、整批从原文件再调一次（位置照旧按改之前写）。存工具参数原样、重放时再调工具就行；重放前先确认原文件没变过（比如比 SHA-256）。
-- 例外：`word_compare` 的 `items` 是改动清单本身，每次最多 `limit` 条（默认 300，1–3000），`counts` 是全量，`truncated` 为 true 时将 `data.next` 原样传给 `after` 续取；续取只交清单及总数，不出文件。绑定值不符报 `stale_cursor`，去掉 `after` 从头比。没有 `items_more`，`kind` 多 `format`（格式差别）、`unmarked`（没写成修订的不同）。
+- 例外：`word_compare` 的 `items` 是改动清单本身，每次最多 `limit` 条（默认 300，1–3000），`counts` 是全量，没写成修订的（`unmarked`）一共几处、是不是在后面几页，第一页的文字里就说；`truncated` 为 true 时将 `data.next` 原样传给 `after` 续取；续取只交清单及总数，不出文件。绑定值不符报 `stale_cursor`，去掉 `after` 从头比。没有 `items_more`，`kind` 多 `format`（格式差别）、`unmarked`（没写成修订的不同）。
 - `preview::diff`（Rust 接口）单独用时 `op` 是空的、`index` 是 0：对不了请求。
 
 ## 出错

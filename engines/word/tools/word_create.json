@@ -23,7 +23,7 @@
       "doc": {
         "type": "object",
         "description": "中性文档 JSON（和 markdown 二选一），能写图、书签、跳转、目录",
-        "details": "写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"},{\"type\":\"math\",\"latex\":\"E=mc^2\",\"number\":\"(3.1)\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）、math（latex，行内公式）。块 math 是独立公式一段，number 可不写。图片的 src 写图片文件的路径（PNG、JPEG、GIF）。完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json。"
+        "details": "写法：{\"title\":\"…\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"inlines\":[{\"type\":\"text\",\"text\":\"…\"}]},{\"type\":\"para\",\"inlines\":[…]},{\"type\":\"list\",\"ordered\":true,\"items\":[{\"level\":0,\"inlines\":[…]}]},{\"type\":\"table\",\"head\":[[…]],\"rows\":[{\"cells\":[[…],[…]]}]},{\"type\":\"quote\",\"inlines\":[…]},{\"type\":\"code\",\"lines\":[\"…\"]},{\"type\":\"picture\",\"src\":\"图片文件的路径\",\"width_pt\":300,\"height_pt\":200,\"caption\":\"…\"},{\"type\":\"note\",\"inlines\":[…]},{\"type\":\"rule\"},{\"type\":\"toc\"},{\"type\":\"page_break\"},{\"type\":\"math\",\"latex\":\"E=mc^2\",\"number\":\"(3.1)\"}]}；行内：text（text、bold、italic、underline、strike、code、sup、sub、highlight、color）、link（url、inlines）、ref（to 书签名、inlines）、bookmark（name）、footnote（inlines）、picture（src、width_pt、height_pt）、math（latex，行内公式）。块 math 是独立公式一段，number 可不写。图片的 src 写图片文件的路径（HEIC、WebP、SVG 等自动转，照片自动转正；EMF、WMF、PDF 不收），宽高照转正以后的比例写。完整的 JSON Schema 在引擎的 tools/schemas/neutral-doc.json。"
       },
       "title": {
         "type": "string",
@@ -50,7 +50,7 @@
       }
     }
   },
-  "result": "新文件（附件，.docx）和一句话：段数、标题、列表、表格、图、脚注各几个，页面（纸张、方向、页边距），公式几个；Markdown 里没写成的公式列在后面。data 里是同样的数、文件名和 warnings；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
+  "result": "新文件（附件，.docx）和一句话：段数、标题、列表、表格、图、脚注各几个，页面（纸张、方向、页边距），公式几个；图片转了什么、Markdown 里没写成的公式列在后面。data 里是同样的数、文件名和 warnings；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -101,7 +101,7 @@
         "items": {
           "type": "string"
         },
-        "description": "Markdown 里没写成公式、留成字的几处：哪一条、为什么（没有就不给）"
+        "description": "Markdown 里没写成公式、留成字的几处（哪一条、为什么），和图片转了什么；没有就不给"
       },
       "items": {
         "type": "array",

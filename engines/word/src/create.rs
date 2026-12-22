@@ -1,13 +1,13 @@
 //! 生成：中性文档 → .docx（设计稿 §3）。
 //!
 //! - **真样式**：标题 1–6 带大纲级别；列表是 Word 的编号（每个列表从头编，多层）；目录是目录域（先写好各标题，
-//!   页码等 Word 更新域时填）；脚注、超链接、书签和文档内跳转、图片（PNG、JPEG、GIF）、细线表格、代码、引用、
+//!   页码等 Word 更新域时填）；脚注、超链接、书签和文档内跳转、图片（别的格式自动转，SVG 留矢量）、细线表格、代码、引用、
 //!   小字注、分隔线、分页；纸张、页边距、页眉、页码。
 //! - **样子**（`docs/decisions.md`「生成」）：引擎自带的「素净」，App 用 [`Look`] 改字体、颜色、纸色、页面；或者交一份模板
 //!   .docx（[`Options::template`]）：用它的样式、编号、主题、页面和页眉页脚，按 Word 内置的样式名（标题 1、正文、
 //!   列表段落、引用、题注、目录……）对上，模板里没有的用素净补。用模板时 `Look` 里的字体、颜色、页面、页眉页码不用。
 //! - **写出前核对**：每个部件解析一遍，再用引擎自己的「读」读回来，每段的字、标题级别、列表、脚注、表格个数都对得上
-//!   才交出文件，不然报 `VerifyFailed`。
+//!   才交出文件，不然报 `VerifyFailed`。图片照 `images::check::picture` 逐张查部件、关系、内容类型。
 //! - **公式**（`docs/decisions.md`「公式」）：行内 `math` 写成 `m:oMath`，块 `math` 写成独立公式段（`m:oMathPara`；带编号的用
 //!   Word 自己的编号写法，编号在公式里 `#` 后面，和 `word_math_edit` 写的一样，`math::tag_latex`）。LaTeX 不认报
 //!   `BadLatex`。
@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use engine_core::Cancel;
+use engine_image::office::Prepared;
+use engine_image::sniff::Format;
 use roxmltree::Node;
 use serde::Serialize;
 
@@ -41,6 +43,8 @@ const NS: &str = concat!(
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 const EMU_PER_PT: f64 = 12_700.0;
+/// 一张图最多多少字节
+const MAX_PICTURE: usize = 200 * 1024 * 1024;
 /// Word 自带的高亮颜色名
 const WORD_HIGHLIGHTS: [&str; 15] = [
     "yellow",
@@ -63,7 +67,8 @@ const WORD_HIGHLIGHTS: [&str; 15] = [
 /// App 另交的东西
 #[derive(Clone, Debug, Default)]
 pub struct Options {
-    /// 图片：中性文档里的 `src` → 字节（PNG、JPEG、GIF；HEIC、WebP 这类先由 App 转成 JPEG）
+    /// 图片：中性文档里的 `src` → 字节。PNG、JPEG、GIF 照原字节写（带方向标记的转正）；HEIC、AVIF（只在 Mac 上）、
+    /// TIFF、WebP、BMP、SVG 自动转；EMF、WMF、PDF 不收
     pub media: BTreeMap<String, Vec<u8>>,
     /// 模板 .docx：用它的样式、编号、主题、页面和页眉页脚
     pub template: Option<Vec<u8>>,
@@ -84,8 +89,8 @@ pub struct Created {
     /// 写进去几个公式（正文、表格、脚注里的都算）
     pub formulas: usize,
     pub page: PageInfo,
-    /// 提醒：Markdown 里没写成公式、留成字的几处（`create::docx` 自己不写，由调 [`neutral::from_markdown_noted`]
-    /// 的一方填）
+    /// 提醒：图片转了什么（`create::docx` 写）；Markdown 里没写成公式、留成字的几处由调
+    /// [`neutral::from_markdown_noted`] 的一方加
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -202,7 +207,7 @@ pub fn bookmark_name(name: &str) -> String {
 
 // 图片格式（从字节认）和 `word_image` 共用
 use crate::dom::wattr;
-use crate::images::image_ext;
+use crate::images;
 
 // ---------- 样式 ----------
 
@@ -941,6 +946,21 @@ struct PPr<'a> {
     jc: Option<&'a str>,
 }
 
+/// 写进包里的一张图：位图部件，原图是 SVG 的另有矢量部件（都相对 `word/`）
+struct MediaFile {
+    image: Prepared,
+    raster: String,
+    svg: Option<String>,
+}
+
+/// 读回来的图应该是什么样
+struct WantPicture {
+    src: String,
+    /// 框的大小（EMU）
+    size: (i64, i64),
+    alt: Option<String>,
+}
+
 struct Writer<'a> {
     look: &'a Look,
     pal: Palette,
@@ -950,8 +970,13 @@ struct Writer<'a> {
     part: Part,
     /// 两个部件的关系：(Id, 类型, 目标, 外部)
     rels: [Vec<(String, String, String, bool)>; 2],
-    /// src → 包里的文件名
-    media_files: BTreeMap<String, (String, &'static str)>,
+    cancel: &'a Cancel,
+    /// src → 处理好的图和包里的文件名
+    media_files: BTreeMap<String, MediaFile>,
+    /// 正文、脚注里的图，按先后：核对用
+    want_pictures: [Vec<WantPicture>; 2],
+    /// 图片转了什么
+    picture_notes: Vec<String>,
     bookmark_id: u32,
     shape_id: u32,
     bookmarks: Vec<String>,
@@ -1268,24 +1293,33 @@ impl<'a> Writer<'a> {
         if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
             return Err(bad(format!("图片「{src}」的宽高要是正数（磅）")));
         }
-        let file = match self.media_files.get(src) {
-            Some(f) => f.clone(),
-            None => {
-                let bytes = self
-                    .media
-                    .get(src)
-                    .ok_or_else(|| bad(format!("图片「{src}」没有交来")))?;
-                let ext = image_ext(bytes)
-                    .ok_or_else(|| bad(format!("图片「{src}」不是 PNG、JPEG 或 GIF")))?;
-                let f = (
-                    format!("media/ew-image{}.{ext}", self.media_files.len() + 1),
-                    ext,
-                );
-                self.media_files.insert(src.to_string(), f.clone());
-                f
-            }
-        };
-        let rid = self.rel("image", &file.0, false);
+        if !self.media_files.contains_key(src) {
+            let bytes = self
+                .media
+                .get(src)
+                .ok_or_else(|| bad(format!("图片「{src}」没有交来")))?;
+            let image = images::incoming::prepare(src, bytes, MAX_PICTURE, self.cancel).map_err(
+                |e| match e {
+                    Error::BadImage(why) => bad(why),
+                    e => e,
+                },
+            )?;
+            let stem = format!("media/ew-image{}", self.media_files.len() + 1);
+            self.picture_notes.extend(image.notes.iter().cloned());
+            self.media_files.insert(
+                src.to_string(),
+                MediaFile {
+                    raster: format!("{stem}.{}", image.raster.extension()),
+                    svg: image.svg.as_ref().map(|_| format!("{stem}.svg")),
+                    image,
+                },
+            );
+        }
+        let file = &self.media_files[src];
+        let (raster, svg) = (file.raster.clone(), file.svg.clone());
+        let rid = self.rel("image", &raster, false);
+        let svg = svg.map(|f| self.rel("image", &f, false));
+        let blip = images::incoming::blip("a", "r", "", &rid, svg.as_deref());
         let max_w = self.text_width as f64 / 20.0;
         let (w, h) = if w > max_w {
             (max_w, h * max_w / w)
@@ -1299,11 +1333,18 @@ impl<'a> Writer<'a> {
         self.shape_id += 1;
         self.pictures += 1;
         let n = self.shape_id;
+        self.want_pictures[self.part as usize].push(WantPicture {
+            src: src.to_string(),
+            size: (cx, cy),
+            alt: alt
+                .map(|a| clean(a).trim().to_string())
+                .filter(|a| !a.is_empty()),
+        });
         let descr = alt
             .map(|a| format!(r#" descr="{}""#, escape_attr(&clean(a))))
             .unwrap_or_default();
         Ok(format!(
-            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{n}" name="图片 {n}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="图片 {n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{n}" name="图片 {n}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="图片 {n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
         ))
     }
 
@@ -1780,7 +1821,10 @@ pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Cr
         text_width,
         part: Part::Doc,
         rels: [Vec::new(), Vec::new()],
+        cancel,
         media_files: BTreeMap::new(),
+        want_pictures: [Vec::new(), Vec::new()],
+        picture_notes: Vec::new(),
         bookmark_id: 0,
         shape_id: 0,
         bookmarks: Vec::new(),
@@ -2125,8 +2169,11 @@ pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Cr
             defaults.push((ext.to_string(), ct.to_string()));
         }
     };
-    for (_, ext) in w.media_files.values() {
-        add_default(ext, &format!("image/{ext}"));
+    for f in w.media_files.values() {
+        add_default(f.image.raster.extension(), f.image.raster.mime());
+        if f.svg.is_some() {
+            add_default(Format::Svg.name(), Format::Svg.mime());
+        }
     }
     if let Some(t) = &tpl {
         for (part, _) in &extra_parts {
@@ -2196,14 +2243,18 @@ pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Cr
     for (name, bytes) in extra_parts {
         pkg.set(&name, bytes);
     }
-    for (src, (file, _)) in &w.media_files {
-        pkg.set(&format!("word/{file}"), opts.media[src].clone());
+    for f in std::mem::take(&mut w.media_files).into_values() {
+        if let (Some(name), Some(svg)) = (f.svg, f.image.svg) {
+            pkg.set(&format!("word/{name}"), svg.into_bytes());
+        }
+        pkg.set(&format!("word/{}", f.raster), f.image.raster.bytes);
     }
     cancel.check()?;
     let bytes = pkg.write()?;
     check(&bytes, &w.want, &w.want_notes, w.tables)?;
     check_math(&bytes, &w.want_math)?;
     check_note_math(&bytes, &w.want_note_math)?;
+    check_pictures(&bytes, &w.want_pictures, &opts.media)?;
     Ok(Created {
         bytes,
         paragraphs: w.want.len(),
@@ -2214,7 +2265,7 @@ pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Cr
         footnotes: w.notes.len(),
         formulas: w.formulas,
         page: page_info,
-        warnings: Vec::new(),
+        warnings: w.picture_notes,
     })
 }
 
@@ -2305,6 +2356,48 @@ fn check(bytes: &[u8], want: &[Want], notes: &[String], tables: usize) -> Result
         .map_err(|e| fail(format!("结构读不出来：{e}")))?;
     if o.tables != tables {
         return Err(fail(format!("表格应有 {tables} 个，读回来 {}", o.tables)));
+    }
+    Ok(())
+}
+
+/// 图片读回来核对：正文、脚注里的张数、先后、大小、替代文字，和每张图的部件、关系、内容类型（页眉里的是模板的）
+fn check_pictures(
+    bytes: &[u8],
+    want: &[Vec<WantPicture>; 2],
+    media: &BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    if want.iter().all(Vec::is_empty) {
+        return Ok(());
+    }
+    let fail = |why: String| Error::VerifyFailed(why);
+    let doc = Document::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
+    let (listing, spots) = crate::patch::read_all(&doc)
+        .and_then(|r| images::list_with(&doc, &r))
+        .map_err(|e| fail(format!("图片读不回来：{e}")))?;
+    let got: Vec<_> = listing
+        .images
+        .iter()
+        .zip(&spots)
+        .filter(|(_, s)| matches!(s.part.as_str(), "word/document.xml" | "word/footnotes.xml"))
+        .collect();
+    let want: Vec<&WantPicture> = want.iter().flatten().collect();
+    if got.len() != want.len() {
+        return Err(fail(format!(
+            "应有 {} 张图，读回来 {} 张",
+            want.len(),
+            got.len()
+        )));
+    }
+    let cm = |emu: i64| (emu as f64 / images::EMU_PER_CM * 100.0).round() / 100.0;
+    for ((g, spot), w) in got.into_iter().zip(want) {
+        if (g.width_cm, g.height_cm) != (cm(w.size.0), cm(w.size.1)) || g.alt != w.alt {
+            return Err(fail(format!("图片 {} 的大小或替代文字不对", g.index)));
+        }
+        let source = media
+            .get(&w.src)
+            .ok_or_else(|| fail("不知道交来的是哪张图".into()))?;
+        images::check::picture(doc.package(), spot, source)
+            .map_err(|why| fail(format!("图片 {}：{why}", g.index)))?;
     }
     Ok(())
 }

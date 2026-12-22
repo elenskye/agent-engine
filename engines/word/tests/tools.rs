@@ -454,6 +454,52 @@ fn compare_reports_every_change() {
     assert_eq!(err.kind, "not_docx", "{}", err.message);
 }
 
+/// 没写成修订的例外在后面几页时，第一页就要报全量、说在后面；各页只列本页的
+#[test]
+fn compare_tells_about_unmarked_items_on_the_first_page() {
+    let mut args = json!({
+        "old": "samples/out/v10-compare-old.docx",
+        "new": "samples/out/v10-compare-new.docx",
+        "limit": 2
+    });
+    let first = call("word_compare", args.clone()).unwrap();
+    assert_eq!(first.data["counts"]["unmarked"], 1);
+    let on_page = |o: &engine_core::call::Output| {
+        o.data["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "unmarked")
+            .count()
+    };
+    assert_eq!(on_page(&first), 0, "例外不在第一页");
+    assert!(
+        first.text.contains(
+            "不同、但没写成修订的 1 处（全部拒绝看不回旧稿的这几处，请用户自己看），都在后面几页"
+        ),
+        "{}",
+        first.text
+    );
+    let mut page = first;
+    let mut seen = 0;
+    while page.data["truncated"] == true {
+        args["after"] = page.data["next"].clone();
+        page = call("word_compare", args.clone()).unwrap();
+        let here = on_page(&page);
+        seen += here;
+        assert_eq!(page.data["counts"]["unmarked"], 1);
+        assert_eq!(
+            page.text
+                .contains("不同、但没写成修订的，这一页 1 处（一共 1 处）"),
+            here == 1,
+            "{}",
+            page.text
+        );
+        assert_eq!(page.text.contains("- 脚注 1："), here == 1);
+    }
+    assert_eq!(seen, 1);
+}
+
 #[test]
 fn compare_paginates_and_binds_both_files() {
     let old = "samples/out/v10-compare-old.docx";

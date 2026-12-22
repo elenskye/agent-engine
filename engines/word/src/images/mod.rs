@@ -6,11 +6,12 @@
 //!   OLE 嵌入对象（含 MathType 公式）不算，只数个数。
 //! - **顺序**（`index`）：按「读」列部件的顺序：正文（含表格、文本框）、脚注、尾注、页眉页脚（按分节，一个部件一次）、
 //!   批注；部件里按文档顺序。
-//! - **格式和像素**：读文件头（`probe`），不引图像库：PNG、JPEG（JFIF / EXIF 的分辨率）、GIF、BMP 给像素；EMF、WMF、
-//!   SVG、TIFF、WebP 这些只认格式。能写进文档的只有 PNG、JPEG、GIF（`image_ext`，`create` 也用它）。
+//! - **格式和像素**：engine-image 的 `sniff`（只读文件头）。交来的图经它的 `office::prepare` 变成 PNG、JPEG、GIF 再写
+//!   （`incoming`，`create` 也用它）；原图是 SVG 的另写一个矢量部件，挂在 `a:blip` 的 `asvg:svgBlip` 上。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use engine_image::sniff::{self, Format, Kind};
 use roxmltree::Node;
 use serde::Serialize;
 
@@ -23,6 +24,7 @@ use crate::{NS_A, NS_R, NS_V, NS_W, Result};
 
 pub(crate) mod check;
 pub mod edit;
+pub(crate) mod incoming;
 
 pub(crate) use crate::dom::{in_fallback, is_ns as is_el};
 pub use edit::{Fit, ImageApplied, ImageDone, ImageOp, OpKind, apply, apply_cancellable};
@@ -31,6 +33,9 @@ pub(crate) const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/200
 pub(crate) const NS_WP: &str =
     "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 pub(crate) use crate::dom::NS_MC;
+/// `asvg:svgBlip`：Office 2016 起图片带的矢量，和包着它的 `a:ext` 的 uri
+pub(crate) const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+pub(crate) const SVG_EXT: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 const NS_C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 const NS_DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 
@@ -41,242 +46,36 @@ pub const EMU_PER_INCH: f64 = 914_400.0;
 
 // ---------- 认图片文件 ----------
 
-/// 能写进文档的图片格式（从字节认）：png、jpeg、gif；别的是 None
+/// 能原样写进文档的图片格式（从字节认）：png、jpeg、gif；别的是 None（要先转，`create`、`word_image` 自己会转）
 pub fn image_ext(b: &[u8]) -> Option<&'static str> {
-    match probe(b).format {
-        f @ ("png" | "jpeg" | "gif") => Some(f),
+    match sniff::image_format(b)? {
+        f @ (Format::Png | Format::Jpeg | Format::Gif) => Some(f.name()),
         _ => None,
-    }
-}
-
-/// 写进文档的图片格式的内容类型
-pub(crate) fn content_type_of(ext: &str) -> &'static str {
-    match ext {
-        "png" => "image/png",
-        "gif" => "image/gif",
-        _ => "image/jpeg",
     }
 }
 
 /// 读文件头认出来的图片
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Probe {
-    /// png、jpeg、gif、bmp、tiff、emf、wmf、svg、webp、heic、wdp；认不出是空字符串
+    /// png、jpeg、gif、bmp、tiff、webp、heic、avif、svg、emf、wmf、wdp、pdf；认不出是空字符串
     pub format: &'static str,
-    /// 像素（宽、高）；读得出才有
+    /// 像素（宽、高），照方向标记转正以后的（写进文档的就是这样）；读得出才有
     pub pixels: Option<(u32, u32)>,
-    /// 每英寸点数（横、竖）；文件里写了才有（JPEG 只写了比例的不算）
+    /// 每英寸点数（横、竖，也是转正以后的）；文件里写了才有（JPEG 只写了比例的不算）
     pub dpi: Option<(f64, f64)>,
-}
-
-fn be16(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn be32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn le16(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn le32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
 /// 认图片：格式、像素、分辨率。坏文件、认不出的给空格式，不报错
 pub fn probe(b: &[u8]) -> Probe {
-    let none = |format| Probe {
-        format,
-        pixels: None,
-        dpi: None,
-    };
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return png(b);
-    }
-    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return jpeg(b);
-    }
-    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        let px = le16(b, 6)
-            .zip(le16(b, 8))
-            .map(|(w, h)| (w as u32, h as u32));
-        return Probe {
-            format: "gif",
-            pixels: px.filter(|p| p.0 > 0 && p.1 > 0),
-            dpi: None,
-        };
-    }
-    if b.starts_with(b"BM") && b.len() > 46 {
-        let w = le32(b, 18).map(|x| x as i32);
-        let h = le32(b, 22).map(|x| (x as i32).unsigned_abs() as i32);
-        let ppm = le32(b, 38).zip(le32(b, 42));
-        return Probe {
-            format: "bmp",
-            pixels: w
-                .zip(h)
-                .filter(|(w, h)| *w > 0 && *h > 0)
-                .map(|(w, h)| (w as u32, h as u32)),
-            dpi: ppm
-                .filter(|(x, y)| *x > 0 && *y > 0)
-                .map(|(x, y)| (x as f64 * 0.0254, y as f64 * 0.0254)),
-        };
-    }
-    if b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") {
-        return none("tiff");
-    }
-    if b.starts_with(b"II\xBC") {
-        return none("wdp");
-    }
-    if b.len() >= 44 && b.starts_with(&[1, 0, 0, 0]) && &b[40..44] == b" EMF" {
-        return none("emf");
-    }
-    if b.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
-        || b.starts_with(&[1, 0, 9, 0])
-        || b.starts_with(&[2, 0, 9, 0])
-    {
-        return none("wmf");
-    }
-    if b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
-        return none("webp");
-    }
-    if b.len() >= 12 && &b[4..8] == b"ftyp" && matches!(&b[8..12], b"heic" | b"heix" | b"mif1") {
-        return none("heic");
-    }
-    let head = String::from_utf8_lossy(&b[..b.len().min(2048)]).to_ascii_lowercase();
-    let t = head.trim_start_matches('\u{feff}').trim_start();
-    if t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg")) {
-        return none("svg");
-    }
-    none("")
-}
-
-fn png(b: &[u8]) -> Probe {
-    let pixels = be32(b, 16)
-        .zip(be32(b, 20))
-        .filter(|(w, h)| *w > 0 && *h > 0);
-    let mut dpi = None;
-    let mut at = 8;
-    while let Some(len) = be32(b, at) {
-        let ty = b.get(at + 4..at + 8).unwrap_or(&[]);
-        if ty == b"IDAT" || ty == b"IEND" {
-            break;
-        }
-        if ty == b"pHYs" && len >= 9 {
-            let x = be32(b, at + 8).unwrap_or(0);
-            let y = be32(b, at + 12).unwrap_or(0);
-            if b.get(at + 16) == Some(&1) && x > 0 && y > 0 {
-                dpi = Some((x as f64 * 0.0254, y as f64 * 0.0254));
-            }
-        }
-        at += 12 + len as usize;
-    }
+    let head = sniff::probe(b).ok();
     Probe {
-        format: "png",
-        pixels,
-        dpi,
+        format: sniff::recognize(b).map_or("", Kind::name),
+        pixels: head.as_ref().and_then(sniff::Probe::size),
+        dpi: head.and_then(|p| {
+            let (x, y) = p.dpi?;
+            Some(if p.orientation >= 5 { (y, x) } else { (x, y) })
+        }),
     }
-}
-
-fn jpeg(b: &[u8]) -> Probe {
-    let mut pixels = None;
-    let (mut jfif, mut exif) = (None, None);
-    let mut at = 2;
-    while at + 4 <= b.len() {
-        if b[at] != 0xFF {
-            break;
-        }
-        let marker = b[at + 1];
-        if marker == 0xFF {
-            at += 1;
-            continue;
-        }
-        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            at += 2;
-            continue;
-        }
-        if marker == 0xD9 || marker == 0xDA {
-            break;
-        }
-        let Some(len) = be16(b, at + 2).map(|l| l as usize) else {
-            break;
-        };
-        let seg = b.get(at + 4..(at + 2 + len).min(b.len())).unwrap_or(&[]);
-        match marker {
-            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
-                if let (Some(h), Some(w)) = (be16(seg, 1), be16(seg, 3))
-                    && w > 0
-                    && h > 0
-                {
-                    pixels = Some((w as u32, h as u32));
-                }
-            }
-            0xE0 if seg.starts_with(b"JFIF\0") && seg.len() >= 12 => {
-                let unit = seg[7];
-                let (x, y) = (
-                    be16(seg, 8).unwrap_or(0) as f64,
-                    be16(seg, 10).unwrap_or(0) as f64,
-                );
-                if x > 0.0 && y > 0.0 {
-                    jfif = match unit {
-                        1 => Some((x, y)),
-                        2 => Some((x * 2.54, y * 2.54)),
-                        _ => None,
-                    };
-                }
-            }
-            0xE1 if seg.starts_with(b"Exif\0\0") => exif = exif_dpi(&seg[6..]),
-            _ => {}
-        }
-        at += 2 + len;
-    }
-    Probe {
-        format: "jpeg",
-        pixels,
-        dpi: jfif.or(exif),
-    }
-}
-
-/// EXIF（TIFF 头）IFD0 里的 XResolution、YResolution、ResolutionUnit
-fn exif_dpi(t: &[u8]) -> Option<(f64, f64)> {
-    let little = t.starts_with(b"II");
-    let u16_at = |at: usize| if little { le16(t, at) } else { be16(t, at) };
-    let u32_at = |at: usize| if little { le32(t, at) } else { be32(t, at) };
-    let ifd = u32_at(4)? as usize;
-    let n = u16_at(ifd)? as usize;
-    let (mut x, mut y, mut unit) = (None, None, 2u16);
-    for i in 0..n.min(200) {
-        let e = ifd + 2 + i * 12;
-        let tag = u16_at(e)?;
-        let rational = |e: usize| -> Option<f64> {
-            let off = u32_at(e + 8)? as usize;
-            let (a, b) = (u32_at(off)?, u32_at(off + 4)?);
-            (a > 0 && b > 0).then(|| a as f64 / b as f64)
-        };
-        match tag {
-            0x011A => x = rational(e),
-            0x011B => y = rational(e),
-            0x0128 => unit = u16_at(e + 8)?,
-            _ => {}
-        }
-    }
-    let k = match unit {
-        2 => 1.0,
-        3 => 2.54,
-        _ => return None,
-    };
-    Some((x? * k, y? * k))
-}
-
-/// 图片的自然大小（EMU）：像素 ÷ DPI（没写 DPI 按 96）
-pub(crate) fn natural_emu(p: &Probe) -> Option<(f64, f64)> {
-    let (w, h) = p.pixels?;
-    let (dx, dy) = p
-        .dpi
-        .filter(|(x, y)| *x >= 10.0 && *y >= 10.0 && *x <= 10_000.0 && *y <= 10_000.0)
-        .unwrap_or((96.0, 96.0));
-    Some((w as f64 / dx * EMU_PER_INCH, h as f64 / dy * EMU_PER_INCH))
 }
 
 // ---------- 列出 ----------
@@ -306,6 +105,9 @@ pub struct Image {
     /// 媒体部件名（`word/media/image3.png`）；链接的外部图没有
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
+    /// 矢量版本的部件名（`word/media/image4.svg`）：图带 `asvg:svgBlip` 才有，这时 `part` 是给旧软件看的 PNG
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
     /// 同一个媒体部件还有别处在用
     pub shared: bool,
     /// 紧挨着的下一段（没有就上一段）是图题：它的字
@@ -374,6 +176,14 @@ pub(crate) fn blip_of<'a, 'i>(pic: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     pic.children()
         .find(|c| is_el(c, NS_PIC, "blipFill"))
         .and_then(|bf| bf.children().find(|c| is_el(c, NS_A, "blip")))
+}
+
+/// 图片带的矢量（`asvg:svgBlip`）引用的关系 id
+pub(crate) fn svg_rid<'a>(pic: Node<'a, '_>) -> Option<&'a str> {
+    blip_of(pic)?
+        .descendants()
+        .find(|d| is_el(d, NS_ASVG, "svgBlip"))?
+        .attribute((NS_R, "embed"))
 }
 
 /// 框的大小（EMU）：直接带的看 `wp:extent`，组合里的看自己的 `a:xfrm/a:ext`
@@ -797,10 +607,17 @@ fn list_part(
         let target = rid.as_deref().and_then(|id| rels_target(pkg, name, id));
         let linked = linked_attr || target.as_ref().is_some_and(|t| t.1);
         let part = target.filter(|t| !t.1).map(|t| t.0);
+        let svg = svg_rid(pic)
+            .and_then(|id| rels_target(pkg, name, id))
+            .filter(|t| !t.1)
+            .map(|t| t.0);
         let bytes = part.as_deref().and_then(|p| pkg.get(p));
-        let pr = bytes.map(probe);
-        let format = match pr.as_ref().map(|p| p.format) {
-            Some(f) if !f.is_empty() => f.to_string(),
+        // 文件里存的宽高，不照方向标记转：文档里这张图就是这么存的
+        let pixels = bytes
+            .and_then(|b| sniff::probe(b).ok())
+            .and_then(|p| p.raw_size);
+        let format = match bytes.and_then(sniff::recognize) {
+            Some(k) => k.name().to_string(),
             _ => part
                 .as_deref()
                 .and_then(|p| p.rsplit_once('.'))
@@ -883,11 +700,12 @@ fn list_part(
                 kind,
                 width_cm: round2(cx as f64 / EMU_PER_CM),
                 height_cm: round2(cy as f64 / EMU_PER_CM),
-                pixels: pr.and_then(|p| p.pixels).map(|(w, h)| [w, h]),
+                pixels: pixels.map(|(w, h)| [w, h]),
                 format: if linked { String::new() } else { format },
                 alt,
                 linked,
                 part,
+                svg,
                 shared: false,
                 caption,
                 fixed,
@@ -924,6 +742,9 @@ pub fn line(i: &Image) -> String {
         let mut f = i.format.to_ascii_uppercase();
         if let Some([w, h]) = i.pixels {
             f = format!("{f} {w}×{h}").trim().to_string();
+        }
+        if i.svg.is_some() {
+            f.push_str("，带 SVG 矢量");
         }
         if !f.is_empty() {
             parts.push(f);
@@ -979,8 +800,6 @@ mod tests {
         let p = probe(&png_head(300, 150, Some(11811)));
         let (x, y) = p.dpi.unwrap();
         assert!((x - 300.0).abs() < 0.1 && (y - 300.0).abs() < 0.1);
-        let (w, h) = natural_emu(&p).unwrap();
-        assert!((w - EMU_PER_INCH).abs() < 1000.0 && (h - EMU_PER_INCH / 2.0).abs() < 1000.0);
     }
 
     #[test]

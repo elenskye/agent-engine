@@ -760,6 +760,7 @@ name = "engine-word"
 version = "1.7.0"
 dependencies = [
  "engine-core",
+ "engine-image",
  "engine-pdf",
  "pulldown-cmark",
  "quick-xml",

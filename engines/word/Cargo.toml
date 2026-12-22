@@ -16,6 +16,7 @@ samples = []
 
 [dependencies]
 engine-core = { path = "../../core" }
+engine-image = { path = "../image", features = ["codecs", "svg"] }
 pulldown-cmark = { version = "^0.13.6", default-features = false }
 quick-xml = "^0.42.0"
 regex = "^1.13.1"
@@ -28,6 +29,10 @@ zip = { version = "^9.4.1", default-features = false, features = ["deflate"] }
 # 借 Word 导出的 PDF 画成页图（word_pages）：用 engine-pdf 的 CoreGraphics 渲染，不要 PDFium
 [target.'cfg(target_os = "macos")'.dependencies]
 engine-pdf = { path = "../pdf" }
+
+# 各种格式的图片样本
+[dev-dependencies]
+engine-image = { path = "../image", features = ["samples"] }
 
 [[example]]
 name = "word_samples"

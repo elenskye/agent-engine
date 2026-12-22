@@ -352,7 +352,7 @@ fn wrong_documents_are_refused() {
                 vec![pic("x")],
                 BTreeMap::from([("x".into(), b"not an image".to_vec())]),
             ),
-            "不是 PNG、JPEG 或 GIF",
+            "图片「x」用不了：这不是能读的图片",
         ),
         (
             with(

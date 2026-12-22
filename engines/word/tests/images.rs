@@ -536,10 +536,14 @@ fn delete_keeps_paragraphs_that_must_stay() {
 fn bad_images_and_unsupported_targets() {
     let mut m = media();
     m.insert("junk.png".into(), b"not an image at all".to_vec());
+    let mut emf = vec![0; 100];
+    emf[0] = 1;
+    emf[40..44].copy_from_slice(b" EMF");
+    m.insert("a/chart.emf".into(), emf);
     let a = images::apply(
         &doc(),
         &[
-            replace(1, "vector.svg"),
+            replace(1, "a/chart.emf"),
             replace(2, "junk.png"),
             replace(5, "wide.png"),
             replace(6, "photo.jpg"),
@@ -551,6 +555,10 @@ fn bad_images_and_unsupported_targets() {
     assert_eq!(
         kinds,
         [(0, "bad_image"), (1, "bad_image"), (2, "not_editable")]
+    );
+    assert_eq!(
+        a.rejected[0].why,
+        "图片「chart.emf」是 EMF，转不了：请先另存成 PNG"
     );
     // 部分成功：剩下那处照做
     assert_eq!(a.changed.len(), 1);
@@ -605,6 +613,6 @@ fn tool_writes_and_check_only() {
 
     let e = call("word_image", json!({ "file": path })).unwrap_err();
     assert_eq!(e.kind, "bad_args");
-    let e = call("word_image", json!({ "file": path, "ops": [{ "op": "replace", "image": 1, "src": "samples/images/vector.svg" }] })).unwrap_err();
+    let e = call("word_image", json!({ "file": path, "ops": [{ "op": "replace", "image": 1, "src": "samples/spec/thesis-sample.json" }] })).unwrap_err();
     assert_eq!(e.kind, "bad_image");
 }

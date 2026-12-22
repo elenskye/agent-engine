@@ -1,23 +1,27 @@
 //! 改图片：换（`replace`）、插（`insert`）、删（`delete`）。`word_image` 的实现，规矩见 `docs/decisions.md`「表格、图片、题注」。
 //!
 //! - **定位**：图片用 `index`（`word_outline` 列的全文第几张），插图用段落编号 + 开头几个字；都按改之前的文档算。
+//! - **新图**：经 `incoming::prepare` 转成 PNG、JPEG、GIF（已转正）；是 SVG 的再加一个矢量部件，两条关系。
 //! - **写法**：照原文改几处字节（`patch::Batch`）：换图只动框的大小、`a:blip`（新关系、新部件）、裁剪、替代文字；插图在
 //!   那一段后面加一段（嵌入式、居中、首行不缩进、单倍行距，样式用文档里的「图」，没有就正文），图题用 `caption::build`；
 //!   删图去掉那个 run，段里只剩它就删整段，紧跟的图题一起删。没改的部件、字节原样。
 //! - **新东西**：媒体部件名不撞（`word/media/imageN.ext`），关系 id 不撞，`docPr id` 和包里所有 `docPr`、`cNvPr` 不撞；
-//!   换下来的旧部件没人用了就删（`patch::prune_media`），共用的只换这一处。
+//!   换下来的旧部件（位图、矢量都算）没人用了就删（`patch::prune_media`），共用的只换这一处。
 //! - **核对**：`patch::verify_change`（段、部件、元素个数），再走 `check`（读回列表、媒体字节、关系、内容类型）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use engine_core::Cancel;
+use engine_image::office::Prepared;
+use engine_image::sniff::Format;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    EMU_PER_CM, Image, NS_MC, NS_PIC, NS_WP, Spot, blip_of, caption_text, content_type_of,
-    frame_of, is_el, list_with, natural_emu, probe,
+    EMU_PER_CM, Image, NS_MC, NS_PIC, NS_WP, Spot, blip_of, caption_text, frame_of, incoming,
+    is_el, list_with, svg_rid,
 };
 use crate::document::Document;
 use crate::dom::qname;
@@ -241,10 +245,10 @@ struct Cx<'d> {
 struct Planned {
     op: usize,
     kind: OpKind,
-    /// （部件, 字节范围, 原来的字, 新字）；新字里的 `RID` 占位在分好关系 id 以后换掉
+    /// （部件, 字节范围, 新字）；新字里的 `RID`、`SVG_RID` 占位在分好关系 id 以后换掉
     pieces: Vec<(String, (usize, usize), String)>,
-    /// 要加的媒体：（写在哪个部件的关系里, 字节, 扩展名）
-    media: Option<(String, Vec<u8>, &'static str)>,
+    /// 要加的图：（写在哪个部件的关系里, 图）
+    media: Option<(String, Rc<Prepared>)>,
     /// 删掉的正文段（改之前的编号）
     deleted: Vec<usize>,
     /// 插在第几段后面、加的几段的纯文字
@@ -268,6 +272,15 @@ enum CaptionMove {
 }
 
 const RID: &str = "\u{1}RID\u{1}";
+/// 矢量部件的关系 id
+const SVG_RID: &str = "\u{1}SVG\u{1}";
+
+/// 交来的图和处理好的（同一张用几处只处理一次；处理不了的记原因）
+struct Sources<'a> {
+    media: &'a BTreeMap<String, Vec<u8>>,
+    cancel: &'a Cancel,
+    ready: BTreeMap<String, std::result::Result<Rc<Prepared>, Reject>>,
+}
 
 fn refused(op: usize, kind: OpKind, k: &'static str, why: impl Into<String>) -> Refused {
     Refused {
@@ -325,6 +338,11 @@ pub fn apply_cancellable(
         }
     }
 
+    let mut sources = Sources {
+        media,
+        cancel,
+        ready: BTreeMap::new(),
+    };
     let mut ids = patch::Ids::of(doc.package());
     let mut rejected = Vec::new();
     let mut plans: Vec<Planned> = Vec::new();
@@ -332,10 +350,12 @@ pub fn apply_cancellable(
         cancel.check()?;
         let kind = o.op.unwrap_or(OpKind::Delete);
         let r = match kind {
-            OpKind::Replace => plan_replace(&cx, k, o, media),
-            OpKind::Insert => plan_insert(&cx, k, o, media, &mut ids),
+            OpKind::Replace => plan_replace(&cx, k, o, &mut sources),
+            OpKind::Insert => plan_insert(&cx, k, o, &mut sources, &mut ids),
             OpKind::Delete => plan_delete(&cx, k, o),
         };
+        // 转图片时取消的不算这一处没做成
+        cancel.check()?;
         match r {
             Ok(p) => plans.push(p),
             Err((kk, why)) => rejected.push(refused(k, kind, kk, why)),
@@ -368,13 +388,14 @@ pub fn apply_cancellable(
             fields: Vec::new(),
         });
     }
-    write(&cx, plans, rejected, cancel)
+    write(&cx, plans, rejected, media, cancel)
 }
 
 fn write(
     cx: &Cx,
     mut plans: Vec<Planned>,
     rejected: Vec<Refused>,
+    media: &BTreeMap<String, Vec<u8>>,
     cancel: &Cancel,
 ) -> Result<ImageApplied> {
     let pkg = cx.doc.package();
@@ -383,27 +404,34 @@ fn write(
     let mut created: Vec<String> = Vec::new();
     let mut rel_sources: BTreeSet<String> = BTreeSet::new();
     for p in &mut plans {
-        let Some((source, bytes, ext)) = p.media.take() else {
+        let Some((source, image)) = p.media.take() else {
             continue;
         };
         let dir = source
             .rsplit_once('/')
             .map_or("media".to_string(), |(d, _)| format!("{d}/media"));
-        let name = patch::free_name(&out, &format!("{dir}/image"), ext);
-        patch::ensure_default(&mut out, ext, content_type_of(ext))?;
-        patch::add_part(&mut out, &name, bytes, content_type_of(ext))?;
-        let rid = patch::add_rel(
-            &mut out,
-            &source,
-            patch::REL_IMAGE,
-            &patch::relative_target(&source, &name),
-            false,
-        )?;
+        let mut add = |bytes: &[u8], ext: &str, mime: &str| -> Result<(String, String)> {
+            let name = patch::free_name(&out, &format!("{dir}/image"), ext);
+            patch::ensure_default(&mut out, ext, mime)?;
+            patch::add_part(&mut out, &name, bytes.to_vec(), mime)?;
+            let target = patch::relative_target(&source, &name);
+            let rid = patch::add_rel(&mut out, &source, patch::REL_IMAGE, &target, false)?;
+            created.push(name.clone());
+            Ok((name, escape_attr(&rid)))
+        };
+        let r = &image.raster;
+        let (name, rid) = add(&r.bytes, r.extension(), r.mime())?;
+        p.want.part = Some(name);
         for piece in &mut p.pieces {
-            piece.2 = piece.2.replace(RID, &escape_attr(&rid));
+            piece.2 = piece.2.replace(RID, &rid);
         }
-        p.want.part = Some(name.clone());
-        created.push(name);
+        if let Some(svg) = &image.svg {
+            let (name, rid) = add(svg.as_bytes(), Format::Svg.name(), Format::Svg.mime())?;
+            p.want.svg = Some(name);
+            for piece in &mut p.pieces {
+                piece.2 = piece.2.replace(SVG_RID, &rid);
+            }
+        }
         rel_sources.insert(source);
     }
     let mut batch = Batch::default();
@@ -522,7 +550,7 @@ fn write(
     patch::verify_change(cx.doc, cx.reading, &bytes, &ex).map_err(Error::VerifyFailed)?;
     let wants: Vec<(usize, &super::check::Want)> = plans.iter().map(|p| (p.op, &p.want)).collect();
     let shifts: Vec<Shift> = plans.iter().flat_map(|p| p.shifts.clone()).collect();
-    let placed = super::check::verify(cx.doc, &cx.images, &bytes, &wants, &shifts)
+    let placed = super::check::verify(cx.doc, &cx.images, &bytes, &wants, &shifts, media)
         .map_err(Error::VerifyFailed)?;
 
     let renumber = plans.iter().any(|p| p.caption == CaptionMove::Field);
@@ -586,14 +614,6 @@ fn prefix(src: &str, n: Node) -> String {
         .split_once(':')
         .map(|x| x.0.to_string())
         .unwrap_or_default()
-}
-
-fn pre(p: &str, local: &str) -> String {
-    if p.is_empty() {
-        local.to_string()
-    } else {
-        format!("{p}:{local}")
-    }
 }
 
 /// 节点所在部件里 `r:` 的前缀；没有声明交（"r"，要在元素上声明）
@@ -696,44 +716,24 @@ fn width_limit(body: Node, p: Option<Node>) -> f64 {
     w.max(1000.0) * EMU_PER_TWIP
 }
 
-/// 读到的新图：字节、文件头、原大（EMU）
-type Loaded<'m> = (&'m Vec<u8>, super::Probe, (f64, f64));
-
-/// 新图：读文件、认格式（只收 PNG、JPEG、GIF）
-fn load_src<'m>(
-    o: &ImageOp,
-    media: &'m BTreeMap<String, Vec<u8>>,
-) -> std::result::Result<Loaded<'m>, Reject> {
+/// 新图：处理成能写的样子（`incoming`）
+fn load_src(o: &ImageOp, sources: &mut Sources) -> std::result::Result<Rc<Prepared>, Reject> {
     let src = o.src.as_deref().unwrap_or("");
-    let name = crate::tools::file_label(src);
-    let Some(bytes) = media.get(src) else {
+    if let Some(done) = sources.ready.get(src) {
+        return done.clone();
+    }
+    let Some(bytes) = sources.media.get(src) else {
+        let name = crate::tools::file_label(src);
         return Err(("bad_args", format!("图片「{name}」没有交来")));
     };
-    if bytes.len() > MAX_SRC {
-        return Err((
-            "bad_image",
-            format!("图片「{name}」太大（超过 50 MB）：请 App 先压小或转成 PNG"),
-        ));
-    }
-    let p = probe(bytes);
-    if !matches!(p.format, "png" | "jpeg" | "gif") {
-        let what = if p.format.is_empty() {
-            "认不出的格式".to_string()
-        } else {
-            p.format.to_ascii_uppercase()
-        };
-        return Err((
-            "bad_image",
-            format!("图片「{name}」是{what}，只收 PNG、JPEG、GIF：请 App 先转成 PNG"),
-        ));
-    }
-    let Some(nat) = natural_emu(&p) else {
-        return Err((
-            "bad_image",
-            format!("图片「{name}」读不出大小（文件可能坏了）：请 App 先转成 PNG"),
-        ));
-    };
-    Ok((bytes, p, nat))
+    let done = incoming::prepare(src, bytes, MAX_SRC, sources.cancel)
+        .map(Rc::new)
+        .map_err(|e| match e {
+            Error::BadImage(why) => ("bad_image", why),
+            e => ("bad_image", e.to_string()),
+        });
+    sources.ready.insert(src.to_string(), done.clone());
+    done
 }
 
 fn cm(emu: i64) -> f64 {
@@ -843,6 +843,7 @@ fn replace_pieces(
     pic: Node,
     size: (i64, i64),
     alt: Option<&str>,
+    svg: bool,
     warnings: &mut Vec<String>,
 ) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
@@ -880,7 +881,8 @@ fn replace_pieces(
     }
     if let Some(blip) = blip_of(pic) {
         let ap = prefix(src, blip);
-        let (rp, declare) = r_prefix(blip);
+        // 看外面一层：声明写在旧 `a:blip` 自己身上的跟着它一起没了
+        let (rp, declare) = r_prefix(blip.parent().unwrap_or(blip));
         let decl = if declare {
             format!(r#" xmlns:r="{NS_R}""#)
         } else {
@@ -895,7 +897,7 @@ fn replace_pieces(
                 "原来图上的调色、透明这类效果去掉了（新图照原样显示）",
             );
         }
-        if blip.descendants().any(|d| d.tag_name().name() == "svgBlip") {
+        if !svg && svg_rid(pic).is_some() {
             push_once(
                 warnings,
                 "原来的图带 SVG 版本，换了以后只有新图（SVG 版本去掉了）",
@@ -905,11 +907,7 @@ fn replace_pieces(
         out.push((
             r.start,
             r.end,
-            format!(
-                r#"<{}{decl} {}="{RID}"/>"#,
-                pre(&ap, "blip"),
-                pre(&rp, "embed")
-            ),
+            incoming::blip(&ap, &rp, &decl, RID, svg.then_some(SVG_RID)),
         ));
         if let Some(crop) = blip
             .parent()
@@ -955,12 +953,13 @@ fn plan_replace(
     cx: &Cx,
     k: usize,
     o: &ImageOp,
-    media: &BTreeMap<String, Vec<u8>>,
+    sources: &mut Sources,
 ) -> std::result::Result<Planned, Reject> {
     let index = o.index.unwrap_or(0);
     let (img, spot) = editable(cx, index)?;
     was_ok(img, index, o.was.as_deref())?;
-    let (bytes, pr, nat) = load_src(o, media)?;
+    let image = load_src(o, sources)?;
+    let nat = image.natural_emu();
     let src = parse_part(cx, &spot.part).map_err(|e| ("bad_range", e.to_string()))?;
     let tree = verify::parse(&src).map_err(|e| ("bad_range", e.to_string()))?;
     let Some(pic) = find_at(&tree, spot.at) else {
@@ -1025,14 +1024,15 @@ fn plan_replace(
         }
     };
     let size = (w.round().max(1.0) as i64, h.round().max(1.0) as i64);
-    let mut warnings = Vec::new();
+    let svg = image.svg.is_some();
+    let mut warnings = image.notes.clone();
     let mut pieces: Vec<(String, (usize, usize), String)> = Vec::new();
-    for (a, b, t) in replace_pieces(&src, pic, size, o.alt.as_deref(), &mut warnings) {
+    for (a, b, t) in replace_pieces(&src, pic, size, o.alt.as_deref(), svg, &mut warnings) {
         pieces.push((spot.part.clone(), (a, b), t));
     }
     match twin(pic) {
         Ok(Some(t)) => {
-            for (a, b, t) in replace_pieces(&src, t, size, o.alt.as_deref(), &mut Vec::new()) {
+            for (a, b, t) in replace_pieces(&src, t, size, o.alt.as_deref(), svg, &mut Vec::new()) {
                 pieces.push((spot.part.clone(), (a, b), t));
             }
         }
@@ -1049,7 +1049,7 @@ fn plan_replace(
         op: k,
         kind: OpKind::Replace,
         pieces,
-        media: Some((spot.part.clone(), bytes.clone(), pr.format)),
+        media: Some((spot.part.clone(), image)),
         deleted: Vec::new(),
         added: None,
         shifts: Vec::new(),
@@ -1072,13 +1072,12 @@ fn plan_replace(
             kind: OpKind::Replace,
             index,
             at: 0,
-            bytes: bytes.clone(),
-            format: pr.format,
-            pixels: pr.pixels,
+            src: o.src.clone().unwrap_or_default(),
             size,
             alt: o.alt.clone().or_else(|| img.alt.clone()),
             caption: None,
             part: None,
+            svg: None,
         },
     })
 }
@@ -1352,13 +1351,12 @@ fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, R
             kind: OpKind::Delete,
             index,
             at: 0,
-            bytes: Vec::new(),
-            format: "",
-            pixels: None,
+            src: String::new(),
             size: (0, 0),
             alt: None,
             caption: None,
             part: None,
+            svg: None,
         },
     })
 }
@@ -1382,12 +1380,13 @@ fn figure_style(pkg: &Package) -> Option<String> {
 }
 
 /// 一张新的嵌入式图（整个 `w:r`）
-pub(crate) fn inline_run(
+fn inline_run(
     w: &str,
     r: (&str, bool),
     id: i64,
     size: (i64, i64),
     alt: Option<&str>,
+    svg: bool,
 ) -> String {
     let (cx, cy) = size;
     let (rp, declare) = r;
@@ -1399,8 +1398,9 @@ pub(crate) fn inline_run(
     let descr = alt
         .map(|a| format!(r#" descr="{}""#, escape_attr(a)))
         .unwrap_or_default();
+    let blip = incoming::blip("a", rp, &decl, RID, svg.then_some(SVG_RID));
     format!(
-        r#"<{w}:r><{w}:drawing><wp:inline xmlns:wp="{NS_WP}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{id}" name="图片 {id}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{NS_A}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{NS_A}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="{NS_PIC}"><pic:nvPicPr><pic:cNvPr id="{id}" name="图片 {id}"/><pic:cNvPicPr><a:picLocks noChangeAspect="1" noChangeArrowheads="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill><a:blip{decl} {rp}:embed="{RID}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{w}:drawing></{w}:r>"#
+        r#"<{w}:r><{w}:drawing><wp:inline xmlns:wp="{NS_WP}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{id}" name="图片 {id}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{NS_A}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{NS_A}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="{NS_PIC}"><pic:nvPicPr><pic:cNvPr id="{id}" name="图片 {id}"/><pic:cNvPicPr><a:picLocks noChangeAspect="1" noChangeArrowheads="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{w}:drawing></{w}:r>"#
     )
 }
 
@@ -1408,7 +1408,7 @@ fn plan_insert(
     cx: &Cx,
     k: usize,
     o: &ImageOp,
-    media: &BTreeMap<String, Vec<u8>>,
+    sources: &mut Sources,
     ids: &mut patch::Ids,
 ) -> std::result::Result<Planned, Reject> {
     let para = o.para.unwrap_or(0);
@@ -1438,7 +1438,8 @@ fn plan_insert(
             format!("{}有修订：先用 word_revise 接受或拒绝，再插图", info.label),
         ));
     }
-    let (bytes, pr, nat) = load_src(o, media)?;
+    let image = load_src(o, sources)?;
+    let nat = image.natural_emu();
     let tree = verify::parse(&cx.main_src).map_err(|e| ("bad_range", e.to_string()))?;
     let ps = patch::body_paras(&tree);
     let Some(p) = ps.get(para - 1).copied() else {
@@ -1460,7 +1461,7 @@ fn plan_insert(
         .ok_or(("bad_range", "正文找不到".to_string()))?;
     let limit = width_limit(body, Some(p));
     let aspect = nat.0 / nat.1;
-    let mut warnings = Vec::new();
+    let mut warnings = image.notes.clone();
     let (w, h) = match o.width_cm {
         Some(wc) => {
             let w = wc * EMU_PER_CM;
@@ -1486,7 +1487,14 @@ fn plan_insert(
     } else {
         String::new()
     };
-    let run = inline_run(&wp, (&rp.0, rp.1), id, size, o.alt.as_deref());
+    let run = inline_run(
+        &wp,
+        (&rp.0, rp.1),
+        id,
+        size,
+        o.alt.as_deref(),
+        image.svg.is_some(),
+    );
     let mut xml = format!(
         r#"<{wp}:p><{wp}:pPr>{style}{keep_next}<{wp}:spacing {wp}:line="240" {wp}:lineRule="auto"/><{wp}:ind {wp}:firstLine="0" {wp}:firstLineChars="0"/><{wp}:jc {wp}:val="center"/></{wp}:pPr>{run}</{wp}:p>"#
     );
@@ -1527,7 +1535,7 @@ fn plan_insert(
         op: k,
         kind: OpKind::Insert,
         pieces: vec![(cx.main.clone(), (at, at), xml)],
-        media: Some((cx.main.clone(), bytes.clone(), pr.format)),
+        media: Some((cx.main.clone(), image)),
         deleted: Vec::new(),
         added: Some((para, added)),
         shifts: vec![Shift {
@@ -1556,13 +1564,12 @@ fn plan_insert(
             kind: OpKind::Insert,
             index: 0,
             at: para,
-            bytes: bytes.clone(),
-            format: pr.format,
-            pixels: pr.pixels,
+            src: o.src.clone().unwrap_or_default(),
             size,
             alt: o.alt.clone(),
             caption,
             part: None,
+            svg: None,
         },
     })
 }
@@ -1642,6 +1649,124 @@ mod tests {
             }
         });
         assert!(why.contains("字节"), "{why}");
+    }
+
+    /// 第 2 张换成 SVG
+    fn svg_2() -> Vec<ImageOp> {
+        vec![ImageOp {
+            src: Some("vector.svg".into()),
+            ..replace_2().remove(0)
+        }]
+    }
+
+    fn svg_part(pkg: &Package) -> String {
+        pkg.names()
+            .into_iter()
+            .find(|n| n.ends_with(".svg"))
+            .expect("有矢量部件")
+            .to_string()
+    }
+
+    #[test]
+    fn catches_a_vector_that_is_not_clean() {
+        let why = tampered(&svg_2(), |pkg| {
+            let name = svg_part(pkg);
+            let x = pkg.get_str(&name).unwrap();
+            let x = x.replace("</svg>", "<script>void(0)</script></svg>");
+            pkg.set(&name, x.into_bytes());
+        });
+        assert!(why.contains("script"), "{why}");
+        let why = tampered(&svg_2(), |pkg| {
+            let name = svg_part(pkg);
+            let x = pkg.get_str(&name).unwrap();
+            let x = x.replace("#2a5aa0", "url(https://example.org/x)");
+            pkg.set(&name, x.into_bytes());
+        });
+        assert!(why.contains("外面"), "{why}");
+    }
+
+    #[test]
+    fn catches_a_vector_with_the_wrong_content_type() {
+        let why = tampered(&svg_2(), |pkg| {
+            let ct = pkg.get_str(patch::CONTENT_TYPES).unwrap();
+            let ct = ct.replace("image/svg+xml", "image/png");
+            pkg.set(patch::CONTENT_TYPES, ct.into_bytes());
+        });
+        assert!(why.contains("内容类型"), "{why}");
+    }
+
+    #[test]
+    fn catches_a_vector_nobody_points_to() {
+        // 扩展没写进去：部件和关系都多出来
+        tampered(&svg_2(), |pkg| {
+            edit_main(pkg, |x| {
+                let (a, rest) = x.split_once("<a:extLst>").unwrap();
+                let (_, b) = rest.split_once("</a:extLst>").unwrap();
+                format!("{a}{b}")
+            });
+        });
+    }
+
+    #[test]
+    fn catches_a_vector_on_a_picture_that_was_not_svg() {
+        // 换的是 PNG，却给它挂了一份矢量
+        tampered(&replace_2(), |pkg| {
+            let name = "word/media/extra.svg";
+            let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"/>"#;
+            patch::add_part(pkg, name, svg.to_vec(), "image/svg+xml").unwrap();
+            let main = "word/document.xml";
+            let id = patch::add_rel(pkg, main, patch::REL_IMAGE, "media/extra.svg", false).unwrap();
+            let rels = pkg.get_str("word/_rels/document.xml.rels").unwrap();
+            let new = rels.rsplit("<Relationship ").nth(1).unwrap();
+            let rid = new
+                .split("Id=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let old = format!(r#"<a:blip r:embed="{rid}"/>"#);
+            let with = incoming::blip("a", "r", "", rid, Some(&id));
+            edit_main(pkg, |x| {
+                assert!(x.contains(&old));
+                x.replace(&old, &with)
+            });
+        });
+    }
+
+    #[test]
+    fn catches_a_picture_left_on_its_side() {
+        // 转正过的图换成一张还横着的
+        let side = engine_image::samples::generate()
+            .into_iter()
+            .find(|(n, _)| n == "oriented-6.jpg")
+            .unwrap()
+            .1;
+        let doc = Document::open(&samples::build_image_doc().write().unwrap()).unwrap();
+        let media = BTreeMap::from([("side.jpg".to_string(), side)]);
+        let mut op = replace_2();
+        op[0].src = Some("side.jpg".into());
+        assert!(apply(&doc, &op, &media).is_ok());
+        TAMPER.with(|t| {
+            t.set(Some(|pkg| {
+                let name = pkg
+                    .names()
+                    .into_iter()
+                    .find(|n| n.ends_with(".jpeg") && !n.ends_with("image3.jpeg"))
+                    .unwrap()
+                    .to_string();
+                pkg.set(
+                    &name,
+                    include_bytes!("../../samples/media/sample.jpg").to_vec(),
+                );
+            }))
+        });
+        let r = apply(&doc, &op, &media);
+        TAMPER.with(|t| t.set(None));
+        assert!(
+            matches!(&r, Err(Error::VerifyFailed(why)) if why.contains("宽高比")),
+            "{r:?}"
+        );
     }
 
     #[test]

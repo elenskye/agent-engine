@@ -97,7 +97,7 @@
         "items": {
           "type": "object"
         },
-        "description": "有图片才有：index、para、container、label、kind（inline、floating）、width_cm、height_cm、pixels、format、alt、linked、part、shared、caption、fixed（不能改的原因）"
+        "description": "有图片才有：index、para、container、label、kind（inline、floating）、width_cm、height_cm、pixels、format、alt、linked、part、svg（矢量部件，图带 SVG 才有）、shared、caption、fixed（不能改的原因）"
       },
       "charts": {
         "type": "integer",

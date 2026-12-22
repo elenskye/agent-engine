@@ -86,7 +86,8 @@ pub enum Error {
     BadArgs(String),
     /// 要接受、拒绝修订，可文档里没有修订
     NoRevisions,
-    /// 图片格式不收（`word_image`）：只收 PNG、JPEG、GIF，太大、读不出大小也算；内容是一句中文说明
+    /// 图片用不了（`word_image`）：认不出、坏了、太大，或是转不了的（EMF、WMF、PDF，非 Mac 上的 HEIC、AVIF）；
+    /// 内容是一句中文说明
     BadImage(String),
     /// 借本机 Word 没成功（`docs/decisions.md`「借本机 Word 和 Pages」）：一直被别的调用占着（`word_busy`）、卡在对话框上没做完
     /// （`word_stuck`）、打不开这份副本或没导出来（`word_failed`）。没装、没权限、取消照 `AppMissing`、`AutomationDenied`、`Cancelled` 报
@@ -176,7 +177,7 @@ impl Error {
             }
             Error::BadArgs(_) => "照说明改参数再试。",
             Error::NoRevisions => "文档里没有修订，不用接受或拒绝；要改字用 word_edit。",
-            Error::BadImage(_) => "请 App 先把图片转成 PNG（或 JPEG、GIF），再交来。",
+            Error::BadImage(_) => "照原因换一张图，或先另存成 PNG 再交来。",
             Error::Word(engine_core::office::Error::Busy(_)) => "过一会儿再试。",
             Error::WordOpenTimeout | Error::Word(engine_core::office::Error::Stuck(_)) => {
                 "请用户切到 Word 看看，有对话框就关掉再试；文档很大时多等一会儿再试，别连着重试。"

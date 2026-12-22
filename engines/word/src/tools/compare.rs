@@ -149,12 +149,29 @@ pub(crate) fn word_compare(
         .iter()
         .filter(|it| it.kind == Kind::Unmarked)
         .collect();
-    if !unmarked.is_empty() {
+    // 例外的总数在第一页就报：它们可能在后面几页，只看第一页会以为全部拒绝就回到旧稿
+    if after.is_null() && c.unmarked > 0 {
         let _ = write!(
             text,
-            "\n不同、但没写成修订的 {} 处（全部拒绝看不回旧稿的这几处，请用户自己看）：",
-            unmarked.len()
+            "\n不同、但没写成修订的 {} 处（全部拒绝看不回旧稿的这几处，请用户自己看）",
+            c.unmarked
         );
+        match (unmarked.len(), c.unmarked - unmarked.len()) {
+            (0, _) => text.push_str("，都在后面几页，接着取才看得到是哪几处。"),
+            (_, 0) => text.push('：'),
+            (here, later) => {
+                let _ = write!(text, "，这一页 {here} 处，后面几页还有 {later} 处：");
+            }
+        }
+    } else if !unmarked.is_empty() {
+        let _ = write!(
+            text,
+            "\n不同、但没写成修订的，这一页 {} 处（一共 {} 处）：",
+            unmarked.len(),
+            c.unmarked
+        );
+    }
+    if !unmarked.is_empty() {
         for it in unmarked.iter().take(LIST) {
             let _ = write!(text, "\n- {}", clip(&line(it), LINE));
         }
