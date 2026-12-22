@@ -3,7 +3,7 @@
   "title": "本机转写录音",
   "summary": "在本机把录音转成逐字稿和字幕",
   "description": "只在本机转写录音或视频音轨，不联网、不花钱。缺模型时报错，也不会自动改走云端。要区分说话人或用云端时另调 audio_transcribe_cloud。",
-  "details": "起止时间不写时转整条音轨。逐字稿按设置留底，已完成的同设置稿直接复用，fresh 才重转；每次调用最多做约 8 分钟，没转完时 status 为 partial、next 给接着调的参数（同设置再调也一样），已转的不重做、不重复收费；中途停下后同样接着做。逐字稿页内文字最多约 8000 字，完整稿件作 VTT 附件，之后拿原录音调用 audio_read、audio_find。本机稿标句级时间；支持的语言和实际识别能力取决于已装模型。",
+  "details": "起止时间不写时转整条音轨。逐字稿按设置留底：已有同设置的完成稿直接交回，没转完的接着做，fresh 才重转完成稿。一次调用 8 分钟内交回，没转完时 status 为 partial，给这次新做的开头几段、累计段数、done_ms（原时间线上连续处理到的位置）和 next；把 next 合并进原参数再调就接着做，已转的不重做。next 里 fresh 已写成 false，别改回去。调用中断、没拿到 next 时原样再调也会接上。VTT 附件只在转完时给，页内文字最多约 8000 字，其余拿原录音调 audio_read、audio_find。切片接缝处拿不准是不是重复的字两边都留，段上标 seam。本机稿标句级时间；语言自动识别，写了 language 才指定。",
   "params": {
     "type": "object",
     "properties": {
@@ -37,15 +37,19 @@
       },
       "fresh": {
         "type": "boolean",
-        "description": "是否重新转写已有的完成稿",
+        "description": "重新转写已有的完成稿；只在第一次调用时写",
         "default": false
+      },
+      "after": {
+        "type": "string",
+        "description": "原样传入上次 next 里的 after"
       }
     },
     "required": [
       "file"
     ]
   },
-  "result": "概况和开头若干段，标原录音时间、段号和精度；转完时完整逐字稿为 .vtt 附件；一次没转完（每次最多约 8 分钟）交回已转的部分和接着调的参数。data 给稿件编号、路线、覆盖范围、段数、是否复用及附件名。其余用 audio_read 取。",
+  "result": "概况和开头若干段，标原录音时间、段号和精度；转完时完整逐字稿为 .vtt 附件，没转完时给这次新做的部分、累计进度和 next。data 给稿件编号、路线、覆盖范围、段数、是否复用及附件名。其余用 audio_read 取。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -145,15 +149,21 @@
     },
     {
       "kind": "no_local_model",
-      "message": "这台机器没装本机转写模型。",
-      "hint": "请用户准备本机模型；如要用云端，另调 audio_transcribe_cloud。",
+      "message": "这台机器没装本机转写的模型或运行库。",
+      "hint": "请用户重跑引擎的安装脚本并准备好模型；要用云端得用户同意，另调 audio_transcribe_cloud。",
       "retry": false
     },
     {
       "kind": "busy",
-      "message": "这份录音正在转写。",
-      "hint": "稍后用相同设置再调。",
+      "message": "这份录音正在用同样的设置转写。",
+      "hint": "等一会儿原样再调；会接着做或直接交回完成稿。",
       "retry": true
+    },
+    {
+      "kind": "stale_cursor",
+      "message": "after 对不上这份录音、这一版稿或转写设置。",
+      "hint": "去掉 after，用原来的设置再调；还在的稿会自动接上。",
+      "retry": false
     }
   ],
   "cost": {

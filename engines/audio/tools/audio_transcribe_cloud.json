@@ -3,7 +3,7 @@
   "title": "云端转写录音",
   "summary": "付费云端转写，或区分录音里的说话人",
   "description": "把录音或视频音轨送到云端转写，按用量计费：默认中文和自动语言送百炼、英文送 OpenAI；区分说话人只走百炼长文件，录音在百炼留 48 小时。逐字稿在本机留底。只在本机转用 audio_transcribe。",
-  "details": "起止时间不写时转整条音轨。逐字稿按设置留底，已完成的同设置稿直接复用，fresh 才重转；每次调用最多做约 8 分钟，没转完时 status 为 partial、next 给接着调的参数（同设置再调也一样），已转的不重做、不重复收费；中途停下后同样接着做。逐字稿页内文字最多约 8000 字，完整稿件作 VTT 附件，之后拿原录音调用 audio_read、audio_find。不会自动换家：speakers 为 true 只走百炼，没有百炼的 Key 报 auth；写了 service 只用它，openai 配 speakers 或只写 speaker_count 报 bad_args；都没写时 zh、auto 走百炼，en 走 OpenAI，那家没 Key 报 auth，可显式指定另一家。百炼无说话人时用 5 分钟直传，有说话人时压成 M4A 上传临时存储再异步转写；临时存储 48 小时自动清、引擎删不掉，结果链接有效期 24 小时，官方写着请勿用于生产环境。提交后的任务未必能取消，取消后仍可能收费。单声道说话人区分建议两小时以内。百炼句级时间并保留逐词时间，OpenAI 只有切片段级时间。上次的付费请求结果不明时一直报 result_unknown，普通再调不重发；redo_unknown 为 true 才重做那几片，可能重复计费。",
+  "details": "起止时间不写时转整条音轨。逐字稿按设置留底：已有同设置的完成稿直接交回，没转完的接着做，fresh 才重转完成稿。一次调用 8 分钟内交回，没转完时 status 为 partial，给这次新做的开头几段、累计段数、done_ms（原时间线上连续处理到的位置）和 next；把 next 合并进原参数再调就接着做，已转的不重做、不重复收费。next 里 fresh、redo_unknown 已写成 false，别改回去。调用中断、没拿到 next 时原样再调也会接上。VTT 附件只在转完时给，页内文字最多约 8000 字，其余拿原录音调 audio_read、audio_find。切片接缝处拿不准是不是重复的字两边都留，段上标 seam。不会自动换家：speakers 为 true 只走百炼，没有百炼的 Key 报 auth；写了 service 只用它，openai 配 speakers 或只写 speaker_count 报 bad_args；都没写时 zh、auto 走百炼，en 走 OpenAI，那家没 Key 报 auth，可显式指定另一家。百炼无说话人时用 5 分钟直传，有说话人时压成 M4A 上传临时存储再异步转写；临时存储 48 小时自动清、引擎删不掉，结果链接有效期 24 小时，官方写着请勿用于生产环境。提交后的任务未必能取消，取消后仍可能收费。单声道说话人区分建议两小时以内。百炼句级时间并保留逐词时间，OpenAI 只有切片段级时间。付费请求发出后没收到结果的报 result_unknown，说明哪一片：普通再调不重发，用 fresh 也绕不开；redo_unknown 为 true 只重做这次调用时已经不明的那几片，可能重复计费。百炼任务交出后没等到结果也是 partial，再调只查任务、不再收费。",
   "params": {
     "type": "object",
     "properties": {
@@ -37,7 +37,7 @@
       },
       "fresh": {
         "type": "boolean",
-        "description": "是否重新转写已有的完成稿",
+        "description": "重新转写已有的完成稿；只在第一次调用时写",
         "default": false
       },
       "service": {
@@ -61,15 +61,19 @@
       },
       "redo_unknown": {
         "type": "boolean",
-        "description": "重做结果不明的那几片（可能重复收费）",
+        "description": "重做结果不明的那几片，可能重复收费；要用户同意",
         "default": false
+      },
+      "after": {
+        "type": "string",
+        "description": "原样传入上次 next 里的 after"
       }
     },
     "required": [
       "file"
     ]
   },
-  "result": "概况和开头若干段，标原录音时间、段号和精度；转完时完整逐字稿为 .vtt 附件；一次没转完（每次最多约 8 分钟）交回已转的部分和接着调的参数。data 给稿件编号、路线、覆盖范围、段数、是否复用及附件名。其余用 audio_read 取。 云端结果另标说话人和实际精度，费用随 usage 交回。",
+  "result": "概况和开头若干段，标原录音时间、段号、说话人和实际精度；转完时完整逐字稿为 .vtt 附件，没转完时给这次新做的部分、累计进度和 next。data 给稿件编号、路线、覆盖范围、段数、是否复用及附件名；费用随 usage 交回。其余用 audio_read 取。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -169,20 +173,26 @@
     },
     {
       "kind": "busy",
-      "message": "这份录音正在转写。",
-      "hint": "稍后用相同设置再调。",
+      "message": "这份录音正在用同样的设置转写。",
+      "hint": "等一会儿原样再调；会接着做或直接交回完成稿。",
       "retry": true
     },
     {
       "kind": "cloud_task_failed",
       "message": "云端转写任务失败。",
-      "hint": "看说明里的原因，排除后用相同设置接着转。",
+      "hint": "看说明里的原因，排除后原样再调；失败的那次可能已收费。",
       "retry": true
     },
     {
       "kind": "result_unknown",
-      "message": "上次的付费请求已发出但不知道结果。",
-      "hint": "先告诉用户可能已收费；用户同意重做再加 redo_unknown: true 调用。",
+      "message": "有付费请求发出后没收到结果，可能已收费。",
+      "hint": "原样再调不会重发。先告诉用户哪一片、可能已收费；用户同意重做再加 redo_unknown: true，接着调时别再带。",
+      "retry": false
+    },
+    {
+      "kind": "stale_cursor",
+      "message": "after 对不上这份录音、这一版稿或转写设置。",
+      "hint": "去掉 after，用原来的设置再调；还在的稿会自动接上。",
       "retry": false
     }
   ],
@@ -252,5 +262,5 @@
       "usd_per_unit": 7.5e-05
     }
   ],
-  "note": "按待转时长的上界报价，计入切片重叠；百炼长文件只按有声部分计费，直传按服务回报的时长计费。百炼、OpenAI 分别记账；已有完成稿免费，续转只报剩余部分。"
+  "note": "按切片计划逐片往上取整报价，计入切片重叠；百炼长文件只按有声部分计费，直传按服务回报的时长计费。百炼、OpenAI 分别记账；已有完成稿免费，接着做只报剩余部分。"
 }
