@@ -595,6 +595,9 @@ fn write(
     } else {
         (bytes, Vec::new())
     };
+    if !fields.is_empty() {
+        recaption(&bytes, &mut changed)?;
+    }
     Ok(ImageApplied {
         bytes,
         changed,
@@ -604,6 +607,23 @@ fn write(
         parts,
         fields,
     })
+}
+
+/// 编号重算以后，插的图题照新文件里的字说（写进去时每处都按原文算，一次插几张会都是同一个号）
+fn recaption(bytes: &[u8], changed: &mut [ImageDone]) -> Result<()> {
+    let images = super::list(&Document::open(bytes)?)?.images;
+    for done in changed.iter_mut().filter(|d| d.what == "insert") {
+        let now = images.iter().find(|i| i.index == done.index);
+        let (Some(old), Some(new)) = (&done.caption, now.and_then(|i| i.caption.as_ref())) else {
+            continue;
+        };
+        done.label = done.label.replace(
+            &format!("图题「{}」", outline::snippet(old, 30)),
+            &format!("图题「{}」", outline::snippet(new, 30)),
+        );
+        done.caption = Some(new.clone());
+    }
+    Ok(())
 }
 
 // ---------- 定位、共用的小工具 ----------

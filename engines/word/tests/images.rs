@@ -583,6 +583,34 @@ fn clashes_refuse_the_whole_batch() {
 }
 
 #[test]
+fn several_captions_are_reported_with_their_final_numbers() {
+    // 没有图题的新文档：图题编号是域，插完一起重算
+    let made = call(
+        "word_create",
+        json!({ "markdown": "# 记录\n\n正文一。\n\n正文二。" }),
+    )
+    .unwrap();
+    let engine_core::call::AttachmentContent::Bytes(bytes) = &made.attachments[0].content else {
+        panic!("附件应是字节");
+    };
+    let path = file("记录.docx", bytes);
+    let insert = |para: usize, starts_with: &str, caption: &str| {
+        json!({ "op": "insert", "para": para, "starts_with": starts_with,
+            "src": "samples/images/photo.jpg", "caption": caption })
+    };
+    let ops = [
+        insert(2, "正文一", "甲"),
+        insert(2, "正文一", "乙"),
+        insert(3, "正文二", "丙"),
+    ];
+    let o = call("word_image", json!({ "file": path, "ops": ops })).unwrap();
+    for (i, want) in ["图 1 甲", "图 2 乙", "图 3 丙"].into_iter().enumerate() {
+        assert!(o.text.contains(&format!("图题「{want}」")), "{}", o.text);
+        assert_eq!(o.data["changed"][i]["caption"], want);
+    }
+}
+
+#[test]
 fn tool_writes_and_check_only() {
     let path = file("论文.docx", &samples::build_image_doc().write().unwrap());
     let args = json!({
