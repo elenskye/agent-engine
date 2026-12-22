@@ -73,7 +73,7 @@
 | `engine describe <工具>` | 一个工具的清单（长版） |
 | `engine call <工具> '<JSON>'` | 调用；参数也可以写 `@文件`。默认打印文字，`--json` 打印 `{text, data, usage, next}`，按需加 `extra_usage`、`attachments`（路径、类型）、`text_file` |
 | `engine callers …`、`engine usage` | 工具开关和用量（§14.7） |
-| `engine transcripts list` / `forget <录音>` / `clear [--older-than <天>]` | **未做（1.7.0 第 7 期）**：音频逐字稿留底的列和清，`clear` 不加 `--yes` 只列（engine-audio `docs/design.md` §5） |
+| `engine transcripts list` / `forget <录音>` / `clear [--older-than <天>]` | 音频逐字稿留底的列和清，`clear` 不加 `--yes` 只列（engine-audio `docs/design.md` §5） |
 
 `call` 的选项：`--yes`（同意执行；要问的不加就只报价）；`--out <文件夹>`（附件放哪；同名不覆盖，加 `-2`、`-3`；不给就新建 `engine-cli-` 临时文件夹）；`--json`；`--context <文件>` 或 `--context -`（标准输入）；`--progress`（进度一行一个 JSON 写到标准错误）；`--max-inline <字数>`（文字模式默认 25000，因为 Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件）。
 
@@ -145,7 +145,7 @@ App 给模型用的工具不编进去，而是起装好的 `engine`：
 - **先整句**：归一化文字里的子串（不要求词边界），不重叠；连字展开后指向同一原文的只算一处。
 - **整句两头的横线**：查询开头或结尾是紧挨拉丁字母的横线时（`-MM`、`self-`），去掉这头的横线比，再看原文那一侧是不是横线：是就连横线一起交回，不是就不算（`-mm` 不中 `comma`）。
 - **所有单元都没有整句命中时按词找**：按空白和标点切词。英文和数字按整词，汉字可以是子串；重复的词要有对应次数的出现。一个单元里所有词都在才算：取覆盖它们的最短范围，其中每个词各算一处。
-- **命中** `Hit { location, before, matched, after, how, source }`：`matched` 是原文原样；`how` 是 `phrase` / `words` / `regex`；`source` 是 `text` / `ocr`。1.7.0 第 7 期加 `asr`（未做；`Source` 是公开枚举，加时查两家 App 有没有穷举匹配）。
+- **命中** `Hit { location, before, matched, after, how, source }`：`matched` 是原文原样；`how` 是 `phrase` / `words` / `regex`；`source` 是 `text` / `ocr` / `asr`（语音转写的稿）。
 - **答** `Found { hits, total, truncated }`：`total` 是所选方式的全部命中数；`max_hits = 0` 只计数；空查询没有命中。
 - 位置类型和在 `text` 里的写法由引擎定。按词的命中同一单元的几处是挨着的，引擎可以合并着写。
 

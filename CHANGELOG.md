@@ -4,7 +4,7 @@
 
 ## 1.7.0（未发布）
 
-新引擎 engine-image（六件工具，76 → 82）；重工具瘦身；1.6.0 的遗留。音频引擎还没做。
+新引擎 engine-image（六件工具）和 engine-audio（五件，76 → 87）；重工具瘦身；1.6.0 的遗留。音频的云端转写还没做。
 
 ### 图片（engine-image，新引擎）
 
@@ -18,6 +18,20 @@
 - 竖排中文能认，要 macOS 26；老系统只提示有竖排没认出来。
 - 两个版本的 `engine` 同时用不再互相弄坏识别；认不了时报能重试的 `ocr_failed`（原来 PDF 说不能重试）。`install.sh` 把命令签成固定标识，以后升级不用再等系统重编模型。
 - 新增 `Document::ocr_cancellable`：密排页在块与块之间能取消。`Document::ocr` 不变。
+
+### 音频（engine-audio，新引擎）
+
+- `audio_info`（音轨、编码、时长、章节、已有的稿）、`audio_prep`（裁时间段、抽视频音轨，出 16 kHz 单声道 WAV / M4A）：只在 Mac 上。
+- `audio_transcribe`：本机用 SenseVoice 转成带时间点的逐字稿，附一份 `.vtt`；不联网、不花钱。一次最多做 8 分钟，没转完交回一部分和 `next`，再调接着做。
+- `audio_read`、`audio_find`：读、找转好的稿和 `.vtt` / `.srt` 字幕，能按时间、段号、说话人筛；跨两段的句子也找得到。各平台都能用。
+- `engine transcripts list | forget | clear`：看、清留底的稿（`<底>/engine-audio/transcripts/`）。`engine version --json` 的 `features` 多 `audio_local`。
+- `install.sh` 把转写库和模型克隆到 `~/.local/share/engine/audio`（约 280 MB）；没有时别的工具照常。
+
+### Rust 接口
+
+- 最低 rustc 1.89 → 1.95。
+- `engine_core::find::Source` 多 `Asr`；`Finder::phrases_only`；`command` 放出 `read_context`、`Context::allowed_path`；`callers::utc_timestamp` 公开；`call` 转出 `TempFileBuilder`。
+- `engine_txt::subtitles`：字幕解析成一条条，带起止时间和说话人。
 
 ### 往 Word、Excel、PPT 里插图
 
