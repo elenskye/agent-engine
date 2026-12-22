@@ -773,7 +773,7 @@ fn restore_search_layer(
         let upright = basis[0] > 0.5 && basis[3] > 0.5;
         let (result, spans) = ocr::assemble(
             rendered
-                .ocr(index, &OcrOptions::default(), true)?
+                .ocr(index, &OcrOptions::default(), true, cancel)?
                 .into_iter()
                 .flat_map(|line| {
                     areas.iter().fold(vec![line], |pieces, area| {
@@ -848,6 +848,7 @@ fn outside((mut line, visual, spans): Observation, area: Rect, upright: bool) ->
             text: chars[start..end].iter().collect(),
             confidence: line.confidence,
             bounds: line.bounds,
+            quad: None,
         };
         piece.bounds.x = b.x + left * b.width;
         piece.bounds.width = share * b.width;
@@ -935,6 +936,7 @@ mod tests {
             text: text.into(),
             confidence: 1.0,
             bounds,
+            quad: None,
         };
         (
             line,

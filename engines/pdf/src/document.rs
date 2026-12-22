@@ -90,8 +90,19 @@ impl Document {
 
     /// 在本机识别指定物理页，使用最长边 2400 像素的灰度页图，按需切块补漏。
     /// 没有识别出字时，结果的文字和行列表为空。
+    /// 要能中途取消用 [`Self::ocr_cancellable`]。
     pub fn ocr(&self, page: u32, opts: &OcrOptions) -> Result<OcrText, Error> {
-        let (result, _) = ocr::assemble(self.0.ocr(page, opts, false)?);
+        self.ocr_cancellable(page, opts, &Cancel::new())
+    }
+
+    /// 同 [`Self::ocr`]。密排页要切成好几块认，每块之间查一次取消，取消了就返回 `Error::Cancelled`。
+    pub fn ocr_cancellable(
+        &self,
+        page: u32,
+        opts: &OcrOptions,
+        cancel: &Cancel,
+    ) -> Result<OcrText, Error> {
+        let (result, _) = ocr::assemble(self.0.ocr(page, opts, false, cancel)?);
         Ok(result)
     }
 

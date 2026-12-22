@@ -269,7 +269,7 @@ pub(super) fn ocr(
     let mut records = Vec::with_capacity(pages.len());
     for page in pages.iter().copied() {
         ctx.cancel.check()?;
-        let ocr = doc.ocr(page, &options);
+        let ocr = doc.ocr_cancellable(page, &options, ctx.cancel);
         ctx.cancel.check()?;
         let ocr = ocr?;
         let label = doc.label(page);

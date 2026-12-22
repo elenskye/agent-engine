@@ -251,7 +251,7 @@ pub(crate) fn classify(
         Ocr::Off => NoTextReason::OcrOff,
         Ocr::Auto(options) => {
             cancel.check()?;
-            let result = doc.ocr(index, options);
+            let result = doc.ocr_cancellable(index, options, cancel);
             cancel.check()?;
             let mut result = result?;
             if !result.lines.is_empty() {

@@ -310,6 +310,7 @@ impl Pdf {
         page: u32,
         options: &OcrOptions,
         character_positions: bool,
+        cancel: &Cancel,
     ) -> Result<Vec<Observation>, Error> {
         let positions = if character_positions {
             super::ocr::Positions::Characters
@@ -317,7 +318,7 @@ impl Pdf {
             super::ocr::Positions::None
         };
         self.with_page(page, |native_page| {
-            super::ocr::recognize_page(native_page, page, options, positions, &crate::Cancel::new())
+            super::ocr::recognize_page(native_page, page, options, positions, cancel)
         })
     }
 

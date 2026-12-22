@@ -3,7 +3,7 @@
   "title": "识别图片文字",
   "summary": "在本机识别图片或指定区域的文字",
   "description": "用本机 Vision 识别图片文字，按阅读顺序交回各行、像素框和置信度。只想找某个词句用 image_find。",
-  "details": "只在 Mac 上识别，不联网；框以转正后的整图为准，指定局部识别时也换算回整图坐标。长图分块，重叠的同一行去重。置信度低于 0.5 的行标问号。没有识别出字时 data 的 no_text 为真。只处理首帧。太长用 next 续取。一行超过 max_chars 时仍完整交回该行。",
+  "details": "只在 Mac 上识别，不联网；框以转正后的整图为准，指定局部识别时也一样。字歪、倒或镜像的图翻正再认，开头注明。置信度低于 0.5 的行标问号。没有识别出字时 data 的 no_text 为真。只处理首帧。太长用 next 续取。一行超过 max_chars 时仍完整交回该行。",
   "params": {
     "type": "object",
     "properties": {
@@ -72,7 +72,7 @@
       "file"
     ]
   },
-  "result": "按行号列出识别文字；data 给转正后宽高、行号、文字、像素框、置信度、总行数、是否截断及是否无文字；没交完时 next 给续取参数。",
+  "result": "按行号列出识别文字；data 给转正后宽高、行号、文字、像素框、置信度、总行数、是否截断及是否无文字，字歪了给顺时针度数 turned，镜像给 mirrored；没交完时 next 给续取参数。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -145,6 +145,14 @@
         "type": "boolean"
       },
       "no_text": {
+        "type": "boolean"
+      },
+      "turned": {
+        "type": "integer",
+        "minimum": -180,
+        "maximum": 180
+      },
+      "mirrored": {
         "type": "boolean"
       },
       "next": {

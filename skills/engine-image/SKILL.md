@@ -19,7 +19,7 @@ description: 看图片信息、整理图片、看局部、画 SVG 时用本机�
 ## 注意
 
 - 位置：一律是**转正以后**的图上的像素框 `{x, y, w, h}`，左上角为原点；先用 `image_info` 看转正后的宽高再写框。
-- 识别、找字只在 macOS 上进行。默认简体、繁体、英文；框为转正后的整图坐标，局部识别也一样。OCR 行号从 1 起，低置信度标问号，没读完照 `next` 续取；找字跨行时每行一个框，按词命中会标明。
+- 识别、找字只在 macOS 上进行。默认简体、繁体、英文；框为转正后的整图坐标，局部识别也一样；字歪、倒或镜像的图会自己翻正再认并注明，不用先转。OCR 行号从 1 起，低置信度标问号，没读完照 `next` 续取；找字跨行时每行一个框，按词命中会标明。
 - 长截图、扫描件、密集表格整张看字太小：先 `image_info` 看尺寸，再用 `image_crop` 一段一段看（`region` 写比例最省事）。`image_crop` 的图只给你看；用户要裁好的文件用 `image_prep` 的 `crop`。
 - 你自己能直接看的 PNG / JPEG 小图不用转；HEIC、TIFF、WebP、BMP，或很大的图，先 `image_prep {"fit":"model"}` 再看。
 - `image_prep` 什么都不用动时原样交回（`unchanged: true`）；`fit: model` 时像照片的 PNG 照样转 JPEG。重新编码按 metadata 选项搬运 EXIF、XMP、ICC；像素不用动时只改元数据。strip_location 删除位置和序列号，strip_all 去掉其余元数据；AIGC 每处始终保留。C2PA 只搬 JPEG 来源，未验签，可能仍含位置。结果写「没带过来」时要告诉用户（整份 EXIF 没了，拍摄时间、设备也没了）。HEIC、AVIF 和转色只在 Mac 上。

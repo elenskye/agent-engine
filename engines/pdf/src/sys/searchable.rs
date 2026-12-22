@@ -58,7 +58,7 @@ pub(crate) fn searchable(
         };
         let recognized = if matches!(content, Content::NoText { .. }) {
             cancel.check()?;
-            let observations = native.ocr(index, opts, true);
+            let observations = native.ocr(index, opts, true, cancel);
             cancel.check()?;
             Some(ocr::assemble(observations?))
         } else {

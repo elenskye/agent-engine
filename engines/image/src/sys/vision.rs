@@ -81,6 +81,22 @@ pub(crate) fn recognize(
             }
             // SAFETY: Vision 已经完成请求，observation 是请求结果里的有效对象。
             let visual = unsafe { observation.boundingBox() };
+            // SAFETY: 同上，四角是结果里存好的值。
+            let quad = unsafe {
+                [
+                    observation.topLeft(),
+                    observation.topRight(),
+                    observation.bottomRight(),
+                    observation.bottomLeft(),
+                ]
+            }
+            .map(|p| (p.x, p.y));
+            let bounds = Bounds {
+                x: visual.origin.x,
+                y: visual.origin.y,
+                width: visual.size.width,
+                height: visual.size.height,
+            };
             let mut spans = Vec::new();
             if !matches!(options.positions, Positions::None) && visual.size.width > 0.0 {
                 let mut utf16 = 0;
@@ -144,13 +160,10 @@ pub(crate) fn recognize(
             lines.push(Line {
                 text,
                 confidence: candidate.confidence(),
-                bounds: Bounds {
-                    x: visual.origin.x,
-                    y: visual.origin.y,
-                    width: visual.size.width,
-                    height: visual.size.height,
-                },
+                bounds,
                 spans,
+                place: bounds,
+                quad: Some(quad),
             });
         }
         Ok(lines)

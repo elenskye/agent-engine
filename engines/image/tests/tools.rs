@@ -193,6 +193,44 @@ fn vision_generated_images() {
         "{text}"
     );
 
+    // 翻过来、倒着、斜着的同一张：先左栏后右栏，框落在原图上那个词的位置。
+    for (name, turned, mirrored, at) in [
+        ("mirrored", None, true, (1200 - 40, 70)),
+        ("upside-down", Some(180), false, (1200 - 40, 520 - 70)),
+        ("tilted", Some(30), false, (260, 100)),
+    ] {
+        let file = format!("ocr-columns-{name}.png");
+        let cols = call("image_ocr", &file, json!({}));
+        let text = cols.text.to_uppercase();
+        assert!(
+            text.matches("LEFT").count() >= 7 && text.matches("RIGHT").count() >= 7,
+            "{name} {text}"
+        );
+        assert!(
+            text.rfind("LEFT").unwrap() < text.find("RIGHT").unwrap(),
+            "{name} {text}"
+        );
+        let found = call("image_find", &file, json!({"query":"LEFT 01"}));
+        assert_eq!(found.data["total"], 1, "{name} {}", found.text);
+        for data in [&cols.data, &found.data] {
+            match (turned, data["turned"].as_i64()) {
+                (None, given) => assert_eq!(given, None),
+                (Some(180), given) => assert_eq!(given.map(i64::abs), Some(180)),
+                (Some(turned), given) => assert!(given.unwrap().abs_diff(turned) <= 1),
+            }
+            assert_eq!(data["mirrored"] == json!(true), mirrored, "{name}");
+        }
+        let b = &found.data["hits"][0]["location"]["boxes"][0];
+        let side = |start: &str, length: &str| {
+            let start = b[start].as_i64().unwrap();
+            start - 25..start + b[length].as_i64().unwrap() + 25
+        };
+        assert!(
+            side("x", "w").contains(&at.0) && side("y", "h").contains(&at.1),
+            "{name} {b}"
+        );
+    }
+
     for orientation in 1..=8 {
         let file = format!("ocr-oriented-{orientation}.jpg");
         let found = call("image_find", &file, json!({"query":"HELLO"}));

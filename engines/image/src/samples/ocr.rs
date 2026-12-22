@@ -70,6 +70,15 @@ pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
         }
     }
     draw("ocr-columns.png", 1200, 520, &body);
+    // 同样两栏，翻过来、倒着、斜着。
+    for (name, w, h, transform) in [
+        ("mirrored", 1200, 520, "translate(1200 0) scale(-1 1)"),
+        ("upside-down", 1200, 520, "rotate(180 600 260)"),
+        ("tilted", 1300, 1100, "translate(260 20) rotate(30)"),
+    ] {
+        let turned = format!(r#"<g transform="{transform}">{body}</g>"#);
+        draw(&format!("ocr-columns-{name}.png"), w, h, &turned);
+    }
     draw("ocr-empty.png", 800, 400, "");
     // 同一份文字正图存成八种方向的 JPEG。
     let text = crate::decode::decode(&out[0].1, &Cancel::new())

@@ -43,11 +43,12 @@ pub(super) fn recognize_page(
         stride,
         pixels,
     };
-    let lines = vision::read(
+    let read = vision::read(
         &gray,
         &Options {
             languages: options.languages.clone(),
             positions,
+            straighten: positions != Positions::Characters,
         },
         cancel,
     )
@@ -59,7 +60,8 @@ pub(super) fn recognize_page(
     // SAFETY: 页面在文档所属线程使用，CropBox 与绘图使用的显示框相同。
     let display_to_pdf =
         CGAffineTransformInvert(unsafe { page.transformForBox(PDFDisplayBox::CropBox) });
-    Ok(lines
+    Ok(read
+        .lines
         .into_iter()
         .map(|line| to_observation(line, display_size, display_to_pdf))
         .collect())
@@ -71,6 +73,13 @@ fn to_observation(
     display_to_pdf: CGAffineTransform,
 ) -> Observation {
     let visual = line.bounds;
+    let t = display_to_pdf;
+    let quad = line.quad.map(|quad| {
+        quad.map(|(x, y)| {
+            let (x, y) = (x * display_size.width, y * display_size.height);
+            (t.a * x + t.c * y + t.tx, t.b * x + t.d * y + t.ty)
+        })
+    });
     let display = CGRect::new(
         CGPoint::new(
             visual.x * display_size.width,
@@ -92,8 +101,9 @@ fn to_observation(
                 width: pdf.size.width,
                 height: pdf.size.height,
             },
+            quad,
         },
-        visual,
+        line.place,
         line.spans,
     )
 }
@@ -101,7 +111,7 @@ fn to_observation(
 pub(crate) fn warm_up(options: &OcrOptions) -> Result<(), Error> {
     vision::warm_up(&Options {
         languages: options.languages.clone(),
-        positions: Positions::None,
+        ..Options::default()
     })
     .map_err(|_| Error::Ocr { page: 1 })
 }
@@ -134,6 +144,8 @@ mod tests {
                 confidence: 0.5,
                 bounds: visual,
                 spans: spans.clone(),
+                place: visual,
+                quad: None,
             },
             CGSize::new(640.0, 480.0),
             transform,

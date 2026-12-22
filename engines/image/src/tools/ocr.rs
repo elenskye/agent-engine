@@ -10,8 +10,11 @@ use super::{prep::parse_rect, read_input, tool_error};
 use crate::bitmap::RgbaImage;
 use crate::limits::MAX_DECODE_PIXELS;
 use crate::transform::{self, Rect};
-use crate::vision::{self, Bounds, Gray, Line, Options, Positions, order};
+use crate::vision::{self, Bounds, Gray, Line, Options, Page, Positions, order};
 use crate::{Error, decode, sniff};
+
+/// 歪了这么多度才在文字里说，小的只记在 `data` 里。
+const WORTH_SAYING: i64 = 10;
 
 struct Reading {
     width: u32,
@@ -20,12 +23,15 @@ struct Reading {
     region: Rect,
     text: String,
     lines: Vec<(Range<usize>, Line)>,
+    /// 图里的字顺时针偏了几度。
+    turned: i64,
+    mirrored: bool,
 }
 
 impl Reading {
-    fn new(width: u32, height: u32, region: Rect, lines: Vec<Line>) -> Self {
+    fn new(width: u32, height: u32, region: Rect, page: Page) -> Self {
         let (text, ordered) =
-            order::assemble_with_layout(lines, |l| l.bounds, |l| &l.text, order::Layout::Image);
+            order::assemble_with_layout(page.lines, |l| l.place, |l| &l.text, page.layout);
         let mut position = 0;
         let lines = ordered
             .into_iter()
@@ -41,6 +47,27 @@ impl Reading {
             region,
             text,
             lines,
+            turned: -page.turned.round() as i64,
+            mirrored: page.mirrored,
+        }
+    }
+
+    /// 图是镜像的、字是歪的，在文字开头说一句，`data` 里也标上。
+    fn note(&self, text: &mut String, data: &mut Value) {
+        if self.mirrored {
+            data["mirrored"] = json!(true);
+            text.push_str("图是镜像的，按翻过来的认。\n");
+        }
+        if self.turned != 0 {
+            data["turned"] = json!(self.turned);
+        }
+        if self.turned.abs() >= WORTH_SAYING {
+            let way = if self.turned > 0 { "顺" } else { "逆" };
+            let _ = writeln!(
+                text,
+                "图里的字{way}时针歪了 {} 度，按转正的认。",
+                self.turned.abs()
+            );
         }
     }
 
@@ -64,7 +91,9 @@ impl Reading {
                 "after 超出识别行数，请从头读取".into(),
             )));
         }
+        let mut data = json!({"width": self.width, "height": self.height});
         let mut text = String::new();
+        self.note(&mut text, &mut data);
         let mut lines = Vec::new();
         let mut chars = 0;
         for (index, (at, line)) in self.lines.iter().enumerate().skip(after) {
@@ -86,7 +115,10 @@ impl Reading {
         }
         let end = after + lines.len();
         let truncated = end < total;
-        let mut data = json!({"width": self.width, "height": self.height, "lines": lines, "total": total, "truncated": truncated, "no_text": total == 0});
+        data["lines"] = json!(lines);
+        data["total"] = json!(total);
+        data["truncated"] = json!(truncated);
+        data["no_text"] = json!(total == 0);
         let next = truncated.then(|| {
             let cursor = end.to_string();
             data["next"] = json!(cursor);
@@ -111,7 +143,7 @@ impl Reading {
                 let start = range.start.max(at.start);
                 let end = range.end.min(at.end);
                 if start < end {
-                    boxes.push(self.pixels(match_bounds(line, start - at.start..end - at.start)));
+                    boxes.push(self.pixels(line.part(start - at.start..end - at.start)));
                     lines.push(index + 1);
                 }
             }
@@ -123,11 +155,14 @@ impl Reading {
             json!({"boxes": boxes.into_iter().map(box_json).collect::<Vec<_>>(), "lines": lines, "position": position.unwrap_or("未知")})
         });
         let found = finder.finish();
-        let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
-            (0, _) if self.lines.is_empty() => "没有识别出文字。".into(),
-            (0, _) => "没有找到。".into(),
-            (total, Some(Match::Words)) => format!("整句没有找到，按词找到 {total} 处。"),
-            (total, _) => format!("找到 {total} 处。"),
+        let mut data = json!(found);
+        let mut text = String::new();
+        self.note(&mut text, &mut data);
+        let _ = match (found.total, found.hits.first().map(|h| h.how)) {
+            (0, _) if self.lines.is_empty() => write!(text, "没有识别出文字。"),
+            (0, _) => write!(text, "没有找到。"),
+            (total, Some(Match::Words)) => write!(text, "整句没有找到，按词找到 {total} 处。"),
+            (total, _) => write!(text, "找到 {total} 处。"),
         };
         for hit in &found.hits {
             let lines = hit.location["lines"].as_array().expect("行号");
@@ -154,7 +189,7 @@ impl Reading {
         }
         Output {
             text,
-            data: json!(found),
+            data,
             ..Default::default()
         }
     }
@@ -162,19 +197,6 @@ impl Reading {
 
 fn box_json(r: Rect) -> Value {
     json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h})
-}
-
-/// 与 PDF 查找一样，能取到字/词框时收紧，否则保留行框。
-fn match_bounds(line: &Line, range: Range<usize>) -> Bounds {
-    let b = line.bounds;
-    if let Some((left, right)) = vision::span_range(&line.text, range, &line.spans) {
-        return Bounds {
-            x: b.x + b.width * left,
-            width: b.width * (right - left),
-            ..b
-        };
-    }
-    b
 }
 
 fn gray_pixels(image: &RgbaImage) -> Vec<u8> {
@@ -274,10 +296,11 @@ fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Reading, ToolError> {
             .map_err(|_| ToolError::of("bad_args"))?,
         // 两件工具采用同样的字框精度，切块合并和行号也一致。
         positions: Positions::Search,
+        ..Options::default()
     };
-    let lines = vision::read(&gray, &options, cancel).map_err(tool_error)?;
+    let page = vision::read(&gray, &options, cancel).map_err(tool_error)?;
     cancel.check()?;
-    let reading = Reading::new(width, height, region, lines);
+    let reading = Reading::new(width, height, region, page);
     cancel.check()?;
     Ok(reading)
 }
@@ -332,6 +355,22 @@ mod tests {
             spans: (0..count)
                 .map(|i| (i as f64 / count as f64, (i + 1) as f64 / count as f64))
                 .collect(),
+            place: Bounds {
+                x,
+                y,
+                width: w,
+                height: 0.0625,
+            },
+            quad: None,
+        }
+    }
+
+    fn page(lines: Vec<Line>) -> Page {
+        Page {
+            lines,
+            turned: 0.0,
+            mirrored: false,
+            layout: order::Layout::Image,
         }
     }
 
@@ -349,7 +388,7 @@ mod tests {
             width: 0.25,
             height: 0.125,
         };
-        let reading = Reading::new(1000, 1000, region, vec![]);
+        let reading = Reading::new(1000, 1000, region, page(vec![]));
         assert_eq!(
             reading.pixels(b),
             Rect {
@@ -368,7 +407,7 @@ mod tests {
                 w: 10000,
                 h: 8000,
             },
-            vec![],
+            page(vec![]),
         );
         // Vision 的归一化框与实际缩过的输入尺寸无关。
         assert_eq!(
@@ -418,10 +457,10 @@ mod tests {
                 w: 800,
                 h: 800,
             },
-            vec![
+            page(vec![
                 line("治效能", 0.125, 0.625, 0.375),
                 line("政治", 0.125, 0.75, 0.25),
-            ],
+            ]),
         );
         // 两行原文，命中从第一行最后一个字起，落到下一行第一个字。
         let hit = reading.find(&Query::new("治治"));
@@ -450,7 +489,7 @@ mod tests {
         };
         let mut no_spans = line("alpha middle beta", 0.125, 0.5, 0.5);
         no_spans.spans.clear();
-        let reading = Reading::new(800, 800, region, vec![no_spans]);
+        let reading = Reading::new(800, 800, region, page(vec![no_spans]));
         let found = reading.find(&Query::new("beta alpha"));
         assert_eq!(found.data["total"], 2);
         for hit in found.data["hits"].as_array().unwrap() {
@@ -464,12 +503,56 @@ mod tests {
         query.max_hits = 0;
         let count = reading.find(&query);
         assert_eq!(count.data, json!({"total":2,"truncated":true,"hits":[]}));
-        let reading = Reading::new(800, 800, region, vec![]);
+        let reading = Reading::new(800, 800, region, page(vec![]));
         assert_eq!(reading.page(0, 500).unwrap().data["no_text"], true);
         assert_eq!(
             reading.find(&Query::new("beta")).data,
             json!({"total":0,"truncated":false,"hits":[]})
         );
+    }
+
+    #[test]
+    fn mirrored_and_turned_images_say_so() {
+        let region = Rect {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 800,
+        };
+        let read = |turned, mirrored| {
+            let lines = vec![line("HELLO", 0.125, 0.5, 0.5)];
+            let page = Page {
+                turned,
+                mirrored,
+                ..page(lines)
+            };
+            let reading = Reading::new(800, 800, region, page);
+            (
+                reading.page(0, 500).unwrap(),
+                reading.find(&Query::new("hello")),
+            )
+        };
+        let (ocr, find) = read(-35.4, true);
+        for out in [&ocr, &find] {
+            assert_eq!(
+                (&out.data["turned"], &out.data["mirrored"]),
+                (&json!(35), &json!(true))
+            );
+            assert!(out.text.starts_with(
+                "图是镜像的，按翻过来的认。\n图里的字顺时针歪了 35 度，按转正的认。\n"
+            ));
+        }
+        assert!(ocr.text.contains("[1] HELLO") && find.text.contains("找到 1 处。"));
+        // 只歪几度：先后按转正的排，文字里不提。
+        let (ocr, _) = read(5.0, false);
+        assert_eq!(
+            (ocr.text.as_str(), &ocr.data["turned"]),
+            ("[1] HELLO\n", &json!(-5))
+        );
+        let (ocr, find) = read(0.0, false);
+        for out in [ocr, find] {
+            assert!(out.data.get("turned").is_none() && out.data.get("mirrored").is_none());
+        }
     }
 
     #[test]
@@ -485,7 +568,7 @@ mod tests {
             w: 800,
             h: 800,
         };
-        let reading = Reading::new(800, 800, region, lines);
+        let reading = Reading::new(800, 800, region, page(lines));
         let mut after = 0;
         let mut seen = Vec::new();
         loop {

@@ -98,7 +98,13 @@ impl Pdf {
         match self.0 {}
     }
 
-    pub(crate) fn ocr(&self, _: u32, _: &OcrOptions, _: bool) -> Result<Vec<Observation>, Error> {
+    pub(crate) fn ocr(
+        &self,
+        _: u32,
+        _: &OcrOptions,
+        _: bool,
+        _: &Cancel,
+    ) -> Result<Vec<Observation>, Error> {
         match self.0 {}
     }
 

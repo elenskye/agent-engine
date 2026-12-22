@@ -4,6 +4,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 use engine_core::find::Finder;
+use engine_image::vision;
 use objc2_core_graphics::CGAffineTransformInvert;
 use objc2_foundation::NSRange;
 use objc2_pdf_kit::{PDFDisplayBox, PDFPage, PDFSelection};
@@ -371,14 +372,19 @@ impl VisionPage {
                 let start = range.start.max(at.start);
                 let end = range.end.min(at.end);
                 (start < end).then(|| {
-                    ocr_rect(
-                        &line.text,
-                        start - at.start..end - at.start,
-                        line.bounds,
-                        spans,
-                        a,
-                        b,
-                    )
+                    let part = start - at.start..end - at.start;
+                    if let Some(quad) = line.quad {
+                        let (from, to) =
+                            vision::span_range(&line.text, part, spans).unwrap_or((0.0, 1.0));
+                        let b = vision::quad_part(quad, from, to);
+                        return Rect {
+                            x: b.x,
+                            y: b.y,
+                            width: b.width,
+                            height: b.height,
+                        };
+                    }
+                    ocr_rect(&line.text, part, line.bounds, spans, a, b)
                 })
             })
             .collect()
@@ -486,7 +492,7 @@ pub(super) fn ocr_rect(
         width: bounds.width,
         height: bounds.height,
     };
-    let Some((start, end)) = engine_image::vision::span_range(text, range, spans) else {
+    let Some((start, end)) = vision::span_range(text, range, spans) else {
         return rect;
     };
     if a.abs() >= b.abs() {

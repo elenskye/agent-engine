@@ -100,6 +100,9 @@ pub struct OcrLine {
     /// Vision 返回的置信度，范围 0–1。
     pub confidence: f32,
     pub bounds: OcrBounds,
+    /// 转过、翻过来认的行的四角（PDF 坐标），查找按它给一段字的框。
+    #[serde(skip)]
+    pub(crate) quad: Option<engine_image::vision::Quad>,
 }
 
 /// 原 PDF 的页面坐标，左下原点，单位 pt，包含 CropBox 的偏移。
@@ -147,6 +150,7 @@ mod tests {
             text: text.into(),
             confidence,
             bounds,
+            quad: None,
         }
     }
 

@@ -1,6 +1,6 @@
 //! 整图识别的切块补漏，几何坐标与合并不依赖 Vision。
 
-use super::{Bounds, Gray, Line, Options, Positions};
+use super::{Bounds, Gray, Line, Options, Positions, part};
 use crate::Error;
 use engine_core::Cancel;
 use engine_core::find::wide;
@@ -45,11 +45,15 @@ const CONTAINED: f64 = 0.95;
 /// 按文字接两半时，缝两边各最多丢掉几个切坏的字；丢了字就至少要有这么多个字相同。
 const BROKEN: usize = 2;
 const COMMON: usize = 2;
+/// 按文字找切口时，相同的字到这么多个就够了，再多不加分：重复的字以位置为准。
+const ENOUGH_SAME: usize = 4;
+/// 两个字之间空出这么多个汉字宽，就是隔着一道栏缝，不接成一行。
+const GUTTER: f64 = 1.2;
 /// 重合字框至少要覆盖较窄字框的这一比例。
 const CHAR_OVERLAP: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Tile {
+pub(super) struct Tile {
     x: usize,
     y: usize,
     w: usize,
@@ -107,7 +111,11 @@ fn grid(width: usize, height: usize, limit: usize) -> Vec<Tile> {
 }
 
 /// 把已识别行的框换成像素区间；逐扫描行只统计未覆盖范围内的跳变。
-fn missing(gray: &Gray<'_>, lines: &[Line], cancel: &Cancel) -> Result<Vec<Tile>, Error> {
+pub(super) fn missing(
+    gray: &Gray<'_>,
+    lines: &[Line],
+    cancel: &Cancel,
+) -> Result<Vec<Tile>, Error> {
     let (w, h) = (gray.width as usize, gray.height as usize);
     let cell = (w.max(h) * CELL / REFERENCE_EDGE).max(MIN_CELL);
     let cols = w.div_ceil(cell);
@@ -178,14 +186,8 @@ fn missing(gray: &Gray<'_>, lines: &[Line], cancel: &Cancel) -> Result<Vec<Tile>
     Ok(leaks)
 }
 
-/// 首次识别使用调用方原有选项；块内要求逐字框，最后再按调用方的精度交回。
-pub(super) fn read(
-    gray: &Gray<'_>,
-    options: &Options,
-    cancel: &Cancel,
-    recognize: impl Fn(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
-    mut recognize_tile: impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
-) -> Result<Vec<Line>, Error> {
+/// 尺寸、行跨度和数据长度要对得上。
+pub(super) fn check(gray: &Gray<'_>) -> Result<(), Error> {
     let (w, h) = (gray.width as usize, gray.height as usize);
     if w == 0
         || h == 0
@@ -199,7 +201,11 @@ pub(super) fn read(
             "灰度位图尺寸、行跨度或数据长度不正确。".into(),
         ));
     }
-    cancel.check()?;
+    Ok(())
+}
+
+/// 是不是长条图，以及块的边长。
+fn blocks(w: usize, h: usize) -> (bool, usize) {
     let long = w.max(h);
     let short = w.min(h);
     let strip = long > short * STRIP_RATIO && long > BLOCK;
@@ -209,12 +215,39 @@ pub(super) fn read(
     } else {
         block
     };
-    let (initial, tiles) = if strip {
-        (Vec::new(), grid(w, h, limit))
-    } else {
-        let initial = recognize(gray, options)?;
-        cancel.check()?;
-        let tiles = grid(w, h, limit);
+    (strip, limit)
+}
+
+/// 第一步：照调用方的选项整张认一遍。长条图整张认没有用，交回 None。
+pub(super) fn whole(
+    gray: &Gray<'_>,
+    options: &Options,
+    cancel: &Cancel,
+    recognize: &mut impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
+) -> Result<Option<Vec<Line>>, Error> {
+    cancel.check()?;
+    if blocks(gray.width as usize, gray.height as usize).0 {
+        return Ok(None);
+    }
+    let lines = recognize(gray, options)?;
+    cancel.check()?;
+    Ok(Some(lines))
+}
+
+/// 第二步：整张认的有漏就切块补上，长条图全部切块。块内要求逐字框，最后再按调用方的精度交回。
+pub(super) fn fill(
+    gray: &Gray<'_>,
+    initial: Option<Vec<Line>>,
+    options: &Options,
+    cancel: &Cancel,
+    recognize_tile: &mut impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
+) -> Result<Vec<Line>, Error> {
+    let (w, h) = (gray.width as usize, gray.height as usize);
+    let (_, limit) = blocks(w, h);
+    let mut tiles = grid(w, h, limit);
+    let strip = initial.is_none();
+    let initial = initial.unwrap_or_default();
+    if !strip {
         // 只有一块就是整张，再认一遍也一样。
         if tiles.len() == 1 {
             return Ok(initial);
@@ -223,13 +256,10 @@ pub(super) fn read(
         if leaks.is_empty() {
             return Ok(initial);
         }
-        let tiles = tiles
-            .into_iter()
-            .filter(|tile| leaks.iter().any(|&leak| tile.intersects(leak)))
-            .collect();
-        (initial, tiles)
-    };
+        tiles.retain(|tile| leaks.iter().any(|&leak| tile.intersects(leak)));
+    }
     let tile_options = Options {
+        straighten: options.straighten,
         languages: options.languages.clone(),
         positions: if options.positions == Positions::Search {
             Positions::Search
@@ -257,6 +287,9 @@ pub(super) fn read(
                 width: line.bounds.width * area.width,
                 height: line.bounds.height * area.height,
             };
+            line.quad = line
+                .quad
+                .map(|quad| quad.map(|(x, y)| (area.x + x * area.width, area.y + y * area.height)));
             // 长条图没有整张识别兜底，单字和拿不准的行都留着。别的先看是不是被竖切的半行：
             // 切坏的半个字会把整行的置信度拉到最低一档，和隔壁接上才算数，接不上最后再丢。
             let weak = !strip
@@ -277,12 +310,20 @@ pub(super) fn read(
     cancel.check()?;
     lines.retain(|entry| !entry.weak);
     for (line, area) in cut {
-        let seen = lines.iter().any(|entry| {
-            let (a, b) = (entry.line.bounds, line.bounds);
-            same_row(a, b)
-                && overlap(a.x, a.width, b.x, b.width) >= CHAR_OVERLAP * a.width.min(b.width)
-        });
-        if !seen {
+        // 隔壁认出来的那一段不要，只有还剩下几个字没盖住才并进来。
+        let kept: Vec<_> = lines
+            .iter()
+            .map(|entry| &entry.line)
+            .filter(|old| {
+                let (a, b) = (old.bounds, line.bounds);
+                same_row(a, b) && overlap(a.x, a.width, b.x, b.width) > 0.0
+            })
+            .collect();
+        let left = uncovered(&line, &kept);
+        if left
+            .iter()
+            .any(|piece| kept.is_empty() || letters(&piece.text).chars().count() >= MIN_LETTERS)
+        {
             merge(&mut lines, line, area, false);
         }
     }
@@ -354,6 +395,181 @@ fn completes(new: &Line, old: &Line) -> bool {
         && new_text.chars().count() as f64 >= MORE_TEXT * old_text.chars().count().max(1) as f64
 }
 
+/// 行首漏掉的编号（`8.`、`3、`、`(2)`）：只有一个字也要补。
+fn numbered(text: &str) -> bool {
+    text.ends_with(['.', '、', ')', '）', '．'])
+        && text.chars().any(|c| c.is_ascii_digit())
+        && letters(text).chars().all(|c| c.is_ascii_digit())
+}
+
+/// 一行里一个汉字大约多宽。
+fn em(line: &Line) -> f64 {
+    let units: f64 = line.text.chars().map(units).sum();
+    2.0 * line.bounds.width / units.max(1.0)
+}
+
+fn units(c: char) -> f64 {
+    if wide(c) { 2.0 } else { 1.0 }
+}
+
+/// 拿得准的旧行只是新行的一截：旧行的字、符号和位置照旧，只把新行多出来的头尾接上。
+/// 位置对不上，或中间隔着一道宽缝（那是另一栏），就不接。
+fn grow(old: &Line, new: &Line) -> Option<Line> {
+    if !completes(new, old) {
+        return None;
+    }
+    let chars: Vec<_> = new.text.chars().collect();
+    let at: Vec<_> = (0..chars.len())
+        .filter(|&i| chars[i].is_alphanumeric())
+        .collect();
+    let old_chars: Vec<_> = old.text.chars().collect();
+    let Some(first) = old_chars.iter().position(|c| c.is_alphanumeric()) else {
+        return new.text.contains(&old.text).then(|| new.clone());
+    };
+    let last = old_chars.iter().rposition(|c| c.is_alphanumeric())?;
+    let word: Vec<_> = letters(&old.text).chars().collect();
+    let (place, old_place) = (extents(new), extents(old));
+    let start = old_place[first].0;
+    // 新行里和旧行位置最近的那一处。
+    let from = (0..=at.len().checked_sub(word.len())?)
+        .filter(|&k| (0..word.len()).all(|i| chars[at[k + i]] == word[i]))
+        .min_by(|&a, &b| {
+            let off = |k: usize| (place[at[k]].0 - start).abs();
+            off(a).total_cmp(&off(b))
+        })?;
+    let (from, to) = (at[from], at[from + word.len() - 1] + 1);
+    let em = em(old);
+    let exact = new.spans.len() == chars.len();
+    let slack = if exact {
+        em
+    } else {
+        2.0 * em + 0.1 * old.bounds.width
+    };
+    if (place[from].0 - start).abs() > slack || (place[to - 1].1 - old_place[last].1).abs() > slack
+    {
+        return None;
+    }
+    let gapped = if exact {
+        let solid = |i: &usize| !chars[*i].is_whitespace();
+        let before = (0..from).rev().find(solid);
+        let after = (to..chars.len()).find(solid);
+        before.is_some_and(|i| place[from].0 - place[i].1 > GUTTER * em)
+            || after.is_some_and(|i| place[i].0 - place[to - 1].1 > GUTTER * em)
+    } else {
+        // 没有逐字框就看整行比按字数算的宽出多少；西文字宽不一，放得宽些。
+        let expected = chars.iter().copied().map(units).sum::<f64>() * em / 2.0;
+        let chinese = chars.iter().filter(|&&c| wide(c)).count() * 2 > chars.len();
+        let allowed = if chinese {
+            GUTTER * em
+        } else {
+            2.0 * em + 0.1 * new.bounds.width
+        };
+        new.bounds.width - expected > allowed
+    };
+    if gapped {
+        return None;
+    }
+    if new.text.contains(&old.text) && old.spans.len() != old_chars.len() {
+        return Some(new.clone());
+    }
+    // 旧行自己带着头尾的符号，新行同一处的符号就不要了。
+    let symbol = |i: &usize| !chars[*i].is_alphanumeric() && !chars[*i].is_whitespace();
+    let mut head = from;
+    if first > 0 {
+        while head > 0 && symbol(&(head - 1)) {
+            head -= 1;
+        }
+    }
+    let mut tail = to;
+    if last + 1 < old_chars.len() {
+        while tail < chars.len() && symbol(&tail) {
+            tail += 1;
+        }
+    }
+    let left = if head > 0 {
+        place[0].0.min(old.bounds.x)
+    } else {
+        old.bounds.x
+    };
+    let old_right = old.bounds.x + old.bounds.width;
+    let right = if tail < chars.len() {
+        place[chars.len() - 1].1.max(old_right)
+    } else {
+        old_right
+    };
+    let width = right - left;
+    let spans = if exact && old.spans.len() == old_chars.len() {
+        place[..head]
+            .iter()
+            .chain(&old_place)
+            .chain(&place[tail..])
+            .map(|(s, e)| ((s - left) / width, (e - left) / width))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let bounds = Bounds {
+        x: left,
+        width,
+        ..old.bounds
+    };
+    Some(Line {
+        text: chars[..head]
+            .iter()
+            .chain(&old_chars)
+            .chain(&chars[tail..])
+            .collect(),
+        confidence: old.confidence.min(new.confidence),
+        bounds,
+        spans: legal(spans),
+        quad: old.quad.zip(new.quad).map(|(old, new)| {
+            let (a, d) = if head > 0 {
+                (new[0], new[3])
+            } else {
+                (old[0], old[3])
+            };
+            let (b, c) = if tail < chars.len() {
+                (new[1], new[2])
+            } else {
+                (old[1], old[2])
+            };
+            [a, b, c, d]
+        }),
+        place: bounds,
+    })
+}
+
+/// 在旧行两头紧挨着的宽缝处断开；没有逐字框看不出缝，原样交回。
+fn split_beside(line: &Line, old: Bounds) -> Vec<Line> {
+    let count = line.text.chars().count();
+    if line.spans.len() != count {
+        return vec![line.clone()];
+    }
+    let (place, em) = (extents(line), em(line));
+    let solid: Vec<_> = line
+        .text
+        .char_indices()
+        .enumerate()
+        .filter(|(_, (_, c))| !c.is_whitespace())
+        .map(|(i, _)| i)
+        .collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    for pair in solid.windows(2) {
+        let (end, start) = (place[pair[0]].1, place[pair[1]].0);
+        let beside = (end - old.x - old.width).abs() <= em || (start - old.x).abs() <= em;
+        if start - end > GUTTER * em && beside {
+            out.extend(cut_out(line, &place, from, pair[1]));
+            from = pair[1];
+        }
+    }
+    if from == 0 {
+        return vec![line.clone()];
+    }
+    out.extend(cut_out(line, &place, from, count));
+    out
+}
+
 /// 把块里认出的一行并进来。整张识别时拿得准的行一律不动：块里认的不见得更准，还可能把左右两栏连成一行。
 /// 新行和它们重叠时，只把没被盖住的那几段加进来。
 fn merge(lines: &mut Vec<Entry>, mut new: Line, mut area: Bounds, mut weak: bool) {
@@ -394,23 +610,37 @@ fn merge(lines: &mut Vec<Entry>, mut new: Line, mut area: Bounds, mut weak: bool
         .collect();
     let poor = |entry: &Entry| entry.weak || entry.line.confidence < MIN_CONFIDENCE;
     let whole = match row[..] {
-        [one] => inside(&lines[one].line, &new) && completes(&new, &lines[one].line),
+        [one] if inside(&lines[one].line, &new) => {
+            if poor(&lines[one]) {
+                completes(&new, &lines[one].line)
+            } else if let Some(grown) = grow(&lines[one].line, &new) {
+                if !weak {
+                    new = grown;
+                }
+                true
+            } else {
+                false
+            }
+        }
         _ => false,
     };
-    let keep: Vec<Bounds> = row
+    let keep: Vec<Line> = row
         .iter()
         .filter(|&&i| {
             !whole && !(poor(&lines[i]) && inside(&lines[i].line, &new)) && !lines[i].weak
         })
-        .map(|&i| lines[i].line.bounds)
+        .map(|&i| lines[i].line.clone())
         .collect();
-    let mut pieces = uncovered(&new, &keep);
-    if new.spans.is_empty() && !keep.is_empty() {
-        // 没有逐字框时位置是估的，切口会偏一两个字：已有的行里有的字就不再加。
-        let mut kept: Vec<_> = row.iter().map(|&i| &lines[i].line).collect();
-        kept.sort_by(|a, b| a.bounds.x.total_cmp(&b.bounds.x));
-        let kept: String = kept.iter().map(|line| letters(&line.text)).collect();
-        pieces.retain(|piece| piece.text == new.text || !kept.contains(&letters(&piece.text)));
+    let mut pieces = uncovered(&new, &keep.iter().collect::<Vec<_>>());
+    if !weak {
+        // 拿不准的旧行只有半边，新行却隔着一道宽缝连到了另一栏：在缝上断开。
+        for &i in row.iter().filter(|&&i| poor(&lines[i])) {
+            let old = lines[i].line.bounds;
+            pieces = pieces
+                .iter()
+                .flat_map(|piece| split_beside(piece, old))
+                .collect();
+        }
     }
     if weak {
         // 半行先不顶掉别的行，等隔壁那块来接。
@@ -427,6 +657,7 @@ fn merge(lines: &mut Vec<Entry>, mut new: Line, mut area: Bounds, mut weak: bool
         if !keep.is_empty()
             && piece.text != new.text
             && letters(&piece.text).chars().count() < MIN_LETTERS
+            && !numbered(&piece.text)
         {
             continue;
         }
@@ -464,7 +695,6 @@ fn extents(line: &Line) -> Vec<(f64, f64)> {
     if line.spans.len() == count {
         return line.spans.iter().copied().map(place).collect();
     }
-    let units = |c: char| if wide(c) { 2.0 } else { 1.0 };
     let total: f64 = line.text.chars().map(units).sum();
     let mut x = 0.0;
     line.text
@@ -477,19 +707,22 @@ fn extents(line: &Line) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// 去掉中心落在 `keep` 里的字，剩下连着的几段各成一行。一个字都没去掉就原样交回。
-fn uncovered(line: &Line, keep: &[Bounds]) -> Vec<Line> {
+/// 去掉已有的行盖住的字，剩下连着的几段各成一行。一个字都没去掉就原样交回。
+fn uncovered(line: &Line, kept: &[&Line]) -> Vec<Line> {
     let chars: Vec<_> = line.text.chars().collect();
-    let extents = extents(line);
-    let free: Vec<_> = extents
-        .iter()
-        .map(|(s, e)| {
-            let middle = (s + e) / 2.0;
-            !keep
-                .iter()
-                .any(|b| b.x <= middle && middle <= b.x + b.width)
-        })
-        .collect();
+    let place = extents(line);
+    let mut free = vec![true; chars.len()];
+    for old in kept {
+        let b = old.bounds;
+        if line.spans.len() == chars.len() {
+            for (free, (s, e)) in free.iter_mut().zip(&place) {
+                let middle = (s + e) / 2.0;
+                *free &= !(b.x <= middle && middle <= b.x + b.width);
+            }
+        } else {
+            free[covered(&chars, &place, old)].fill(false);
+        }
+    }
     if free.iter().all(|&free| free) {
         return vec![line.clone()];
     }
@@ -500,40 +733,111 @@ fn uncovered(line: &Line, keep: &[Bounds]) -> Vec<Line> {
         while end < chars.len() && free[end] {
             end += 1;
         }
-        // 两头的空格不要。
-        let (mut from, mut to) = (i, end);
-        while from < to && chars[from].is_whitespace() {
-            from += 1;
-        }
-        while from < to && chars[to - 1].is_whitespace() {
-            to -= 1;
-        }
-        if from < to {
-            let left = extents[from].0;
-            let right = extents[from..to].iter().fold(left, |x, e| x.max(e.1));
-            let width = (right - left).max(f64::EPSILON);
-            let spans = if line.spans.len() == chars.len() {
-                extents[from..to]
-                    .iter()
-                    .map(|(s, e)| ((s - left) / width, (e - left) / width))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            out.push(Line {
-                text: chars[from..to].iter().collect(),
-                confidence: line.confidence,
-                bounds: Bounds {
-                    x: left,
-                    width,
-                    ..line.bounds
-                },
-                spans: legal(spans),
-            });
-        }
+        out.extend(cut_out(line, &place, i, end));
         i = end.max(i + 1);
     }
     out
+}
+
+/// 没有逐字框时，旧行盖住新行的哪几个字。位置是估的，切口会偏几个字，
+/// 就在切口附近找旧行的头、尾，对得上就从那里切；只看切口附近，别处重复的字不算。
+fn covered(chars: &[char], place: &[(f64, f64)], old: &Line) -> std::ops::Range<usize> {
+    let at: Vec<_> = (0..chars.len())
+        .filter(|&i| chars[i].is_alphanumeric())
+        .collect();
+    let word: Vec<_> = old.text.chars().filter(|c| c.is_alphanumeric()).collect();
+    let middle = |&i: &usize| (place[i].0 + place[i].1) / 2.0;
+    let left = at.iter().filter(|i| middle(i) < old.bounds.x).count();
+    let right = at
+        .iter()
+        .filter(|i| middle(i) <= old.bounds.x + old.bounds.width)
+        .count();
+    if left >= right {
+        return 0..0;
+    }
+    let near = BROKEN + (right - left) / 4;
+    // 切在 `guess` 附近时两边相同的字最多，一样多就取最近的。
+    let settle = |guess: usize, same: &dyn Fn(usize) -> usize| {
+        (guess.saturating_sub(near)..=(guess + near).min(at.len()))
+            .map(|cut| (same(cut).min(ENOUGH_SAME), cut))
+            .filter(|&(same, _)| same >= COMMON)
+            .max_by_key(|&(same, cut)| (same, std::cmp::Reverse(cut.abs_diff(guess))))
+            .map_or(guess, |(_, cut)| cut)
+    };
+    let from = if left == 0 {
+        0
+    } else {
+        settle(left, &|cut| {
+            let new = at[cut..].iter().map(|&i| chars[i]);
+            new.zip(&word).take_while(|(a, b)| a == *b).count()
+        })
+    };
+    let to = if right == at.len() {
+        right
+    } else {
+        settle(right, &|cut| {
+            let new = at[..cut].iter().rev().map(|&i| chars[i]);
+            new.zip(word.iter().rev())
+                .take_while(|(a, b)| a == *b)
+                .count()
+        })
+    };
+    if from >= to {
+        return 0..0;
+    }
+    // 旧行自己带着头尾的符号，新行同一处的符号也算盖住。
+    let symbol = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric());
+    let start = match from.checked_sub(1) {
+        Some(before) if symbol(old.text.chars().next()) => at[before] + 1,
+        Some(_) => at[from],
+        None => 0,
+    };
+    let end = if to == at.len() || symbol(old.text.chars().last()) {
+        at.get(to).copied().unwrap_or(chars.len())
+    } else {
+        at[to - 1] + 1
+    };
+    start..end
+}
+
+/// 截出一段字单独成行，两头的空格不要。
+fn cut_out(line: &Line, place: &[(f64, f64)], mut from: usize, mut to: usize) -> Option<Line> {
+    let chars: Vec<_> = line.text.chars().collect();
+    while from < to && chars[from].is_whitespace() {
+        from += 1;
+    }
+    while from < to && chars[to - 1].is_whitespace() {
+        to -= 1;
+    }
+    if from >= to {
+        return None;
+    }
+    let left = place[from].0;
+    let right = place[from..to].iter().fold(left, |x, e| x.max(e.1));
+    let width = (right - left).max(f64::EPSILON);
+    let spans = if line.spans.len() == chars.len() {
+        place[from..to]
+            .iter()
+            .map(|(s, e)| ((s - left) / width, (e - left) / width))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(Line {
+        text: chars[from..to].iter().collect(),
+        confidence: line.confidence,
+        bounds: Bounds {
+            x: left,
+            width,
+            ..line.bounds
+        },
+        spans: legal(spans),
+        quad: line.quad.map(|quad| {
+            let across = |x: f64| (x - line.bounds.x) / line.bounds.width;
+            part(quad, across(left), across(right))
+        }),
+        place: line.place,
+    })
 }
 
 /// 字框要从左到右、都在行框里；不合法就整行不给，调用方退回行框。
@@ -648,6 +952,11 @@ fn stitch(a: &Line, b: &Line, (seam_left, seam_right): (f64, f64)) -> Option<Lin
         confidence: left.confidence.min(right.confidence),
         bounds,
         spans: legal(spans),
+        quad: left
+            .quad
+            .zip(right.quad)
+            .map(|(l, r)| [l[0], r[1], r[2], l[3]]),
+        place: bounds,
     })
 }
 
@@ -680,6 +989,18 @@ fn common_text(l: &[char], r: &[char], shared: (usize, usize)) -> Option<(usize,
 mod tests {
     use super::*;
 
+    fn read(
+        gray: &Gray<'_>,
+        options: &Options,
+        cancel: &Cancel,
+        mut recognize: impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
+        mut recognize_tile: impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
+    ) -> Result<Vec<Line>, Error> {
+        check(gray)?;
+        let initial = super::whole(gray, options, cancel, &mut recognize)?;
+        fill(gray, initial, options, cancel, &mut recognize_tile)
+    }
+
     /// 整张识别出来的一行。
     fn whole(line: Line) -> Entry {
         Entry {
@@ -707,6 +1028,13 @@ mod tests {
             } else {
                 vec![]
             },
+            place: Bounds {
+                x,
+                y: 0.5,
+                width,
+                height: 0.05,
+            },
+            quad: None,
         }
     }
 
@@ -1067,6 +1395,146 @@ mod tests {
         let mut lines = vec![whole(line("2010", 0.1, 0.2, true))];
         merge(&mut lines, line("20100", 0.1, 0.2, true), area, false);
         assert_eq!(texts(&lines), ["2010"]);
+    }
+
+    fn whole_page() -> Bounds {
+        Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        }
+    }
+
+    fn texts(lines: &[Entry]) -> Vec<&str> {
+        lines.iter().map(|e| e.line.text.as_str()).collect()
+    }
+
+    /// 拿得准的金额不能被少了符号的补行换掉，只接上多出来的字。
+    #[test]
+    fn growing_a_confident_line_keeps_its_symbols_and_position() {
+        for spans in [true, false] {
+            let old = line("-12.50", 0.1, 0.2, spans);
+            let mut lines = vec![whole(old.clone())];
+            let mut new = line("1250元", 0.1, 0.25, spans);
+            new.confidence = 0.5;
+            merge(&mut lines, new, whole_page(), false);
+            assert_eq!(texts(&lines), ["-12.50元"], "{spans}");
+            let grown = &lines[0].line;
+            assert_eq!((grown.bounds.x, grown.bounds.y), (0.1, 0.5));
+            assert!((grown.bounds.width - 0.25).abs() < 1e-9);
+            assert_eq!(grown.spans.len(), if spans { 7 } else { 0 });
+        }
+    }
+
+    /// 整张只认出左栏时，横跨两栏的补行只补上右栏，不把两栏连成一行。
+    #[test]
+    fn a_line_across_the_gutter_only_adds_the_other_column() {
+        for confidence in [1.0, 0.3] {
+            for spans in [true, false] {
+                if confidence < 0.5 && !spans {
+                    continue; // 旧行拿不准、新行又没有字框：看不出缝。
+                }
+                let mut old = line("左栏文字", 0.1, 0.3, true);
+                old.confidence = confidence;
+                let mut lines = vec![whole(old)];
+                let mut both = line("左栏文字右栏文字", 0.1, 0.72, spans);
+                for (i, span) in both.spans.iter_mut().enumerate() {
+                    let x = i as f64 * 0.075 + if i < 4 { 0.0 } else { 0.12 };
+                    *span = (x / 0.72, (x + 0.075) / 0.72);
+                }
+                merge(&mut lines, both, whole_page(), false);
+                let mut found = texts(&lines);
+                found.sort_unstable();
+                assert_eq!(found, ["右栏文字", "左栏文字"], "{confidence} {spans}");
+            }
+        }
+    }
+
+    /// 没有逐字框时只在接缝附近看重复，旧行别处有的字照样要补。
+    #[test]
+    fn repeated_text_away_from_the_seam_is_added() {
+        let mut lines = vec![whole(line("ABCD", 0.0, 0.4, false))];
+        merge(
+            &mut lines,
+            line("CDAB", 0.2, 0.4, false),
+            whole_page(),
+            false,
+        );
+        assert_eq!(texts(&lines), ["ABCD", "AB"]);
+        assert!((lines[1].line.bounds.x - 0.4).abs() < 1e-9);
+        // 估的位置偏了一个字：尾巴其实都在旧行里。
+        let mut lines = vec![whole(line("ABCDEFGH", 0.0, 0.4, false))];
+        merge(
+            &mut lines,
+            line("EFGH", 0.22, 0.25, false),
+            whole_page(),
+            false,
+        );
+        assert_eq!(texts(&lines), ["ABCDEFGH"]);
+    }
+
+    /// 行首只漏了编号：补上编号，不重复后面的字。
+    #[test]
+    fn a_missed_list_number_is_added_without_repeating_text() {
+        for (new, expected) in [
+            ("8. We keep the number", vec!["We keep the number", "8."]),
+            ("x We keep the number", vec!["We keep the number"]),
+        ] {
+            let mut lines = vec![whole(line("We keep the number", 0.13, 0.54, false))];
+            merge(&mut lines, line(new, 0.07, 0.6, false), whole_page(), false);
+            assert_eq!(texts(&lines), expected);
+        }
+    }
+
+    /// 贴着块边的半行，隔壁只认出开头一截：没盖住的字要并进来。
+    #[test]
+    fn the_uncovered_part_of_a_cut_line_survives() {
+        let (w, h) = (500usize, 1900usize);
+        let pixels = vec![0; w * h];
+        let gray = Gray {
+            width: w as u32,
+            height: h as u32,
+            stride: w,
+            pixels: &pixels,
+        };
+        for (spans, seen, width) in [
+            (true, "AB", 0.1),
+            (false, "AB", 0.1),
+            (true, "XY", 0.1),
+            (true, "ABCDEFGH", 0.4),
+        ] {
+            let mut calls = 0;
+            let lines = read(
+                &gray,
+                &Options::default(),
+                &Cancel::new(),
+                |_, _| panic!("长条"),
+                |tile, _| {
+                    calls += 1;
+                    let height = f64::from(tile.height);
+                    // 整行在 965–1005，第一块到 1000 为止，第二块从 900 起。
+                    let mut l = match calls {
+                        1 => line("ABCDEFGH", 0.1, 0.4, spans),
+                        2 => line(seen, 0.1, width, spans),
+                        _ => return Ok(vec![]),
+                    };
+                    (l.bounds.y, l.bounds.height) = match calls {
+                        1 => (0.0, 35.0 / height),
+                        _ => (1.0 - 105.0 / height, 40.0 / height),
+                    };
+                    Ok(vec![l])
+                },
+            )
+            .unwrap();
+            let found: Vec<_> = lines.iter().map(|l| l.text.as_str()).collect();
+            let expected: &[_] = if seen == "XY" {
+                &["XY", "CDEFGH"]
+            } else {
+                &["ABCDEFGH"]
+            };
+            assert_eq!(found, expected, "{seen} {spans}");
+        }
     }
 
     #[test]
