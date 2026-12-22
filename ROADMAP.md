@@ -1,6 +1,6 @@
 # ROADMAP
 
-现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88，第 3 期后 80），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）、第 3 期（图片引擎的基础处理）、第 4 期（图片元数据）做完，**下一步第 5 期（图片本机识别和 `image_find`）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
+现在：**发着的是 1.6.0**（2026-12-20，tag `v1.6.0`）。**在做 1.7.0**：新引擎 engine-image、engine-audio（工具 76 → 88，第 5 期后 82），外加 1.6.0 的遗留和重工具瘦身；第 1 期（设计和清单）、第 2 期（遗留和瘦身）、第 3 期（图片引擎的基础处理）、第 4 期（图片元数据）、第 5 期（图片本机识别）做完，**下一步第 6 期（三家 Office 接图片引擎）**；Pith 3.5.0 接 PPT 那一半在 `../pith/docs/brief-3.5.0.md`。
 
 ## 1.7.0：图片引擎和音频引擎（在做）
 
@@ -11,8 +11,8 @@
 | 1 ✓ | 设计和清单：两个引擎的设计稿、十二件工具的清单草案、`core` 要动的公共接口、依赖和 feature 的切法；百炼、OpenAI 各真跑一次短样本 |
 | 2 ✓ | 1.6.0 的遗留和重工具瘦身（下面两段） |
 | 3 ✓ | 图片：包骨架和基础处理（`image_info`、`image_prep`、`image_crop`、`image_render_svg`） |
-| 4 | 图片：元数据（AIGC 标识、C2PA、EXIF / XMP / ICC 的搬运） |
-| 5 | 图片：Vision 封装搬进 engine-image（PDF 改依赖它）、`image_ocr`、`image_find` |
+| 4 ✓ | 图片：元数据（AIGC 标识、C2PA、EXIF / XMP / ICC 的搬运） |
+| 5 ✓ | 图片：Vision 封装搬进 engine-image（PDF 改依赖它）、`image_ocr`、`image_find` |
 | 6 | Word、Excel、PPT 接图片引擎（HEIC、TIFF、WebP、SVG 自动转）；图片这一半的审核 |
 | 7 | 音频：解码、抽音轨、VAD、字幕、逐字稿留底（`audio_info`、`audio_prep`、`audio_read`、`audio_find`） |
 | 8 | 音频：本机转写（`audio_transcribe`） |
@@ -32,6 +32,8 @@
 **第 3 期做完了**（2026-12-21）：新包 engine-image，四件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`（工具 76 → 80），接进 `engine` 和 `check.sh`。站主这一期定的：SVG 带脚本、外链的照常画、列出忽略了什么；Pomelo 照「改文件的全关」不给 `image_prep`、`image_render_svg`；超 5000 万像素的照片 Mac 上边解边缩（原图最多 2 亿）、裁切只画框里那块（原图最多 1 亿）；照片（含存成 PNG 的）出 JPEG，`fit: model` 时尺寸在限内的 PNG 照片也转。本机转写三路实测搭好（`local/audio/checks/`），英文三路都有数，SpeechAnalyzer 的中文要系统下资源。
 
 **第 4 期做完了**（2026-12-22）：`image_prep` 的 `metadata` 三档真的搬元数据：`keep` 带 EXIF、XMP、ICC（方向、宽高跟着改），`strip_location` 去位置、序列号、厂商私有段，`strip_all` 只剩 AIGC 标识；AIGC 隐式标识每一档都原文保留；像素不用动时只换元数据；C2PA 只搬 JPEG 来源、不验签；`image_info` 报 AIGC 和 C2PA。站主这一期定的：别的元数据同格式才搬、去位置时丢 APP13；下 c2patool、exiftool 做独立核对，自己签 PNG、WebP、HEIC、AVIF 的 C2PA 样本。豆包、可灵、通义、LiblibAI、元宝的真实 AI 图和公开、自签的 C2PA 图都过。SpeechAnalyzer 中文补测：中文对话 8.8%、AISHELL-4 会议 14.1%（SenseVoice 10.7%）。
+
+**第 5 期做完了**（2026-12-22）：Vision 封装搬进 engine-image，PDF 改依赖它、结果逐字节不变；`image_ocr`、`image_find`（工具 80 → 82）；密排小字和长截图切块补漏，PDF 一起受益（5.5 磅中文认出的字 64% → 98%），原来拿得准的行不动。站主这一期定的：本机转写只用 SenseVoice，没选上的模型删掉；PDF 漏小字这期一起修。
 
 ## 以后（没排版本，先后到时问站主）
 
@@ -63,6 +65,7 @@
 
 要站主亲自看、亲自做的，不挡开发：
 
+- [ ] 1.7.0 图片识别（装了 1.7.0 的 `engine` 以后）：拿一张自己的手机长截图、一张书页照片，让 Agent 读出全文、再找其中一句在哪，看字、先后和位置对不对；再拿一份字很小的 PDF 扫描件，看有没有漏行。
 - [ ] 1.6.0 三份内置母版：在 PowerPoint 里打开 `local/ppt/masters/` 下三份，翻一遍版式、换一页版式、打几个字，看样子和字体对不对。
 - [ ] 1.6.0 自带的默认模板：在 PowerPoint 里打开 `engines/ppt/samples/out/default.pptx`，翻一遍十二页、换一页版式、打几个字。
 - [ ] 1.6.0 编辑数据：在 PowerPoint 里打开 `local/ppt/acceptance/charts.pptx` 的副本，第 4、5 页各点图表 →「图表设计」→「编辑数据」，改一个数，看图跟着变；第 4 页的折线走右边的百分比轴。

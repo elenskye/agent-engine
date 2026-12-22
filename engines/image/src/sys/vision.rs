@@ -133,6 +133,13 @@ pub(crate) fn recognize(
                         previous_end += step;
                     }
                 }
+                // 插补的空格、行尾的字可能退回去或超出行框，收成从左到右、都在框里。
+                let mut left = 0.0;
+                for (start, end) in &mut spans {
+                    *start = start.clamp(left, 1.0);
+                    *end = end.clamp(*start, 1.0);
+                    left = *start;
+                }
             }
             lines.push(Line {
                 text,

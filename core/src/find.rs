@@ -462,3 +462,45 @@ fn is_separator(ch: char) -> bool {
                 | GeneralCategory::OtherPunctuation
         )
 }
+
+/// 中日文字和全角标点：排版里一个字大约一个字号宽。
+pub fn wide(ch: char) -> bool {
+    matches!(ch,
+        '\u{3000}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}')
+}
+
+/// 把原文的换行排成一行给模型看：中文之间的换行直接去掉，其余换成空格。
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\r' && ch != '\n' {
+            out.push(ch);
+            continue;
+        }
+        while chars
+            .next_if(|&next| next == '\r' || next == '\n')
+            .is_some()
+        {}
+        let joined =
+            out.chars().next_back().is_some_and(wide) && chars.peek().is_some_and(|&c| wide(c));
+        if !joined {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::one_line;
+
+    #[test]
+    fn joins_lines_without_spaces_inside_chinese() {
+        assert_eq!(one_line("内外政\n治效能感"), "内外政治效能感");
+        assert_eq!(one_line("quan-\r\ntile sketch"), "quan- tile sketch");
+        assert_eq!(one_line("2010\n年"), "2010 年");
+        assert_eq!(one_line("末尾\n"), "末尾 ");
+    }
+}

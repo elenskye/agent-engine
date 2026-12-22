@@ -13,7 +13,7 @@
 | engine-txt | `engines/txt/` | txt（猜编码）、Markdown、EPUB、RTF、字幕；改几处字（`txt_edit`，照原编码写回）、正则找 | `txt_*` |
 | engine-excel | `engines/excel/` | 读、查、找；编辑 .xlsx、.xlsm、CSV、TSV（格子、行列、格式、条件格式、数据验证、筛选排序、工作表、图表、表格对象、透视表、图片），新建 .xlsx；借本机 Excel 算公式、出页图 | `excel_*` |
 | engine-ppt | `engines/ppt/` | 读、找 .pptx、.pptm、.potx、.ppsx（含 Strict）；概览、表格、图表缓存、图片、备注及批注；看模板，照模板新建，改页、文字、表格、图片、形状和原生图表，读回用户的修改；借 PowerPoint、Keynote 读老格式、出页图和缩略总览；体检 | `ppt_*` |
-| engine-image | `engines/image/` | 认格式、读尺寸方向和元数据；把 HEIC、TIFF、WebP、BMP 整理成转正的 PNG / JPEG（裁剪、转 sRGB、缩放）；裁局部给模型看；把静态 SVG 画成 PNG（HEIC、转色只在 Mac 上） | `image_*` |
+| engine-image | `engines/image/` | 认格式、读尺寸方向和元数据；把 HEIC、TIFF、WebP、BMP 整理成转正的 PNG / JPEG（裁剪、转 sRGB、缩放）；裁局部给模型看；把静态 SVG 画成 PNG；识别图片文字及定位词句（HEIC、转色、识别只在 Mac 上） | `image_*` |
 
 各引擎能做什么、位置怎么写见它的 `README.md`；各版改了什么在 `CHANGELOG.md`，以后的计划在 `ROADMAP.md`、`docs/plans/`。
 
@@ -35,7 +35,7 @@ Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数
 
 ## 命令行
 
-一个 `engine` 命令管全部 80 个工具（PDF 的只在 macOS 上有）。在仓库根装一次（发新版后再装一次），装到 `~/.local/bin/engine`：
+一个 `engine` 命令管全部 82 个工具（非 Mac 有 65 个；PDF 的 17 件只在 macOS 上有，图片识别在非 Mac 上报 unsupported）。在仓库根装一次（发新版后再装一次），装到 `~/.local/bin/engine`：
 
 ```sh
 ./scripts/install.sh

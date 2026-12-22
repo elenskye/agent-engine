@@ -20,6 +20,7 @@ pub(super) fn recognize_page(
     index: u32,
     options: &OcrOptions,
     positions: Positions,
+    cancel: &crate::Cancel,
 ) -> Result<Vec<Observation>, Error> {
     let (bitmap, display_size) = draw_page(page, index, ImageFormat::Gray, 2400)?;
     let error = || Error::Render { page: index };
@@ -48,10 +49,11 @@ pub(super) fn recognize_page(
             languages: options.languages.clone(),
             positions,
         },
-        &crate::Cancel::new(),
+        cancel,
     )
     .map_err(|e| match e {
         engine_image::Error::BadArgs(_) => error(),
+        engine_image::Error::Cancelled => Error::Cancelled,
         _ => Error::Ocr { page: index },
     })?;
     // SAFETY: 页面在文档所属线程使用，CropBox 与绘图使用的显示框相同。

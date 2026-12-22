@@ -78,7 +78,8 @@ fn defaults_match_the_reviewed_table() {
     let dir = tempfile::tempdir().unwrap();
     let report: CallerReport =
         serde_json::from_value(json_output(dir.path(), &["callers"], json!({}), 0)).unwrap();
-    let total = if cfg!(target_os = "macos") { 80 } else { 62 };
+    // 非 Mac 只少 PDF 的 17 件，图片识别仍在清单里。
+    let total = if cfg!(target_os = "macos") { 82 } else { 65 };
     assert_eq!(report.tools.len(), total);
     assert_eq!(
         report
@@ -157,9 +158,12 @@ fn defaults_match_the_reviewed_table() {
             assert_eq!(cell.on, cell.default);
         }
     }
-    for name in ["ppt_read", "ppt_find"] {
+    for name in ["ppt_read", "ppt_find", "image_ocr", "image_find"] {
         let tool = report.tools.iter().find(|t| t.name == name).unwrap();
         assert!(tool.callers["pomelo"].on);
+        if name.starts_with("image_") {
+            assert!(tool.callers.values().all(|cell| cell.on));
+        }
     }
     assert!(report.warning.is_none());
 }

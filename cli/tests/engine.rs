@@ -118,6 +118,8 @@ fn version_list_and_tools() {
         "image_prep",
         "image_crop",
         "image_render_svg",
+        "image_ocr",
+        "image_find",
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }
@@ -827,7 +829,7 @@ fn tool_definition_budgets() {
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 80);
+    assert_eq!(specs.len(), 82);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");

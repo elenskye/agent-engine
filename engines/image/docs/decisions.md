@@ -37,3 +37,7 @@
 - **两件 `prep`、`render_svg` 不标 `revises`**：交回的是另一种格式的独立副本，不是同一份文件改过的版本（`core/docs/design.md` §1.2）。
 - **SVG 带脚本、外链照常画**（站主 2026-12-21 定）：`resvg` 本来就不执行脚本、外部资源一律不取，画出的 PNG 是安全的；网上导出的 SVG 常带无害的 `onload`、外链字体，拒掉会让大量画得出的图用不了。忽略了什么列进 `blocked`；只有 DTD 外部实体、实体炸弹、解析不了才拒。`PUBLIC` / `SYSTEM` 的外部 DTD 只是声明、解析器不取，Illustrator 导出的几乎都带，拒了就画不了，所以只记一笔。
 - **`.svgz` 自己限量解压**：`usvg` 的解压信 gzip 尾部自报的大小，解开前拦不住压缩炸弹；改用 `flate2` 边解边数，过 10 MB 就停。
+
+## 本机识别
+
+Vision 的选型、密排小字的补漏和整机排队见 `engines/pdf/docs/decisions.md`「本机识别用 VNRecognizeTextRequest」。图片分栏要求两侧多数行并排，避免聊天气泡被读成两栏。

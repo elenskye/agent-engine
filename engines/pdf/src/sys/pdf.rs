@@ -317,7 +317,7 @@ impl Pdf {
             super::ocr::Positions::None
         };
         self.with_page(page, |native_page| {
-            super::ocr::recognize_page(native_page, page, options, positions)
+            super::ocr::recognize_page(native_page, page, options, positions, &crate::Cancel::new())
         })
     }
 

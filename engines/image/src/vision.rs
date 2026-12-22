@@ -19,8 +19,17 @@ pub struct Bounds {
 /// 每个字符在显示方向上的左右边界，单位为行宽的比例。
 pub type Spans = Vec<(f64, f64)>;
 
+/// 原文的字节区间对应行宽的哪一段。只有行框时交回 None。
+pub fn span_range(text: &str, range: std::ops::Range<usize>, spans: &Spans) -> Option<(f64, f64)> {
+    let first = text[..range.start].chars().count();
+    let last = first + text[range].chars().count().checked_sub(1)?;
+    let left = spans.get(first)?.0.clamp(0.0, 1.0);
+    let right = spans.get(last)?.1.clamp(left, 1.0);
+    (right > left).then_some((left, right))
+}
+
 /// Vision 返回的一行文字。
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub text: String,
     /// Vision 返回的置信度，范围 0–1。

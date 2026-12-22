@@ -42,12 +42,13 @@ pub fn assemble_with_layout<T>(
 
     let mut text = String::new();
     let mut ordered = Vec::new();
-    for mut block in blocks {
+    for block in blocks {
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        write_block(&mut block, &mut text, &bounds, &line_text);
-        ordered.extend(block);
+        let rows = rows(block, &bounds, layout);
+        write_rows(&rows, &mut text, &bounds, &line_text);
+        ordered.extend(rows.into_iter().flatten());
     }
     (text, ordered)
 }
@@ -168,7 +169,7 @@ fn split_at<T>(
             a.iter()
                 .filter(|a| {
                     b.iter()
-                        .any(|b| (mid_y(**a) - mid_y(*b)).abs() <= a.height.min(b.height) * 0.5)
+                        .any(|b| (mid_y(**a) - mid_y(*b)).abs() <= a.height.min(b.height))
                 })
                 .count()
                 * 2
@@ -182,7 +183,7 @@ fn split_at<T>(
 }
 
 /// 最宽的横向空白（没有任何行占着的一段高度）的中线。只认比一行字高还宽的空白（标题和正文、段落和段落之间），
-/// 普通行距不算——和 `write_block` 空一行的规则一致，所以切不切这一刀不改变单栏的输出。
+/// 普通行距不算——和 `write_rows` 空一行的规则一致，所以切不切这一刀不改变单栏的输出。
 fn widest_row_gap<T>(lines: &[T], bounds: &impl Fn(&T) -> Bounds) -> Option<f64> {
     let mut heights: Vec<f64> = lines.iter().map(bounds).map(|b| b.height).collect();
     heights.sort_by(f64::total_cmp);
@@ -205,22 +206,71 @@ fn widest_row_gap<T>(lines: &[T], bounds: &impl Fn(&T) -> Bounds) -> Option<f64>
     best.map(|(_, y)| y)
 }
 
-/// 一块正文：从上到下分行（框的高度重叠一半以上算同一行，表格的一行格子会接在一起），行内从左到右；
-/// 行距明显变大（段落、表格和正文之间）时空一行。
-fn write_block<T>(
-    block: &mut [T],
+/// 一块正文从上到下分行（框的高度重叠一半以上算同一行，表格的一行格子会接在一起），行内从左到右。
+/// 图片可能拍歪了：几列格子一路低下去，只比高度会把好几行串成一行，所以左右有重叠的两项不算同一行，
+/// 高度只和左右离得最近的那项比。
+fn rows<T>(mut block: Vec<T>, bounds: &impl Fn(&T) -> Bounds, layout: Layout) -> Vec<Vec<T>> {
+    block.sort_by(|a, b| mid_y(bounds(b)).total_cmp(&mid_y(bounds(a))));
+    let mut rows: Vec<Vec<T>> = Vec::new();
+    for item in block {
+        let b = bounds(&item);
+        // 和这一行差多高；不是同一行的没有。
+        let distance = |a: Bounds| {
+            let height = a.height.min(b.height);
+            let d = (mid_y(a) - mid_y(b)).abs();
+            // 图片里大小字常底边对齐（价格的「¥」和数字）。
+            let level = layout == Layout::Image && (a.y - b.y).abs() <= height * 0.25;
+            (d <= height * 0.5 || level).then_some(d)
+        };
+        let row = match layout {
+            Layout::Pdf => rows
+                .last_mut()
+                .filter(|row| row.last().is_some_and(|a| distance(bounds(a)).is_some())),
+            Layout::Image => rows
+                .iter_mut()
+                .filter_map(|row| {
+                    let mut nearest = (f64::INFINITY, None);
+                    for a in row.iter().map(bounds) {
+                        let gap = a.x.max(b.x) - (a.x + a.width).min(b.x + b.width);
+                        if -gap > a.width.min(b.width) * 0.5 {
+                            return None;
+                        }
+                        if gap < nearest.0 {
+                            nearest = (gap, distance(a));
+                        }
+                    }
+                    nearest.1.map(|d| (d, row))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, row)| row),
+        };
+        match row {
+            Some(row) => row.push(item),
+            None => rows.push(vec![item]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| bounds(a).x.total_cmp(&bounds(b).x));
+    }
+    if layout == Layout::Image {
+        let middle = |row: &Vec<T>| {
+            row.iter().map(|item| mid_y(bounds(item))).sum::<f64>() / row.len() as f64
+        };
+        rows.sort_by(|a, b| middle(b).total_cmp(&middle(a)));
+    }
+    rows
+}
+
+/// 写出分好的行；行距明显变大（段落、表格和正文之间）时空一行。
+fn write_rows<T>(
+    rows: &[Vec<T>],
     text: &mut String,
     bounds: &impl Fn(&T) -> Bounds,
     line_text: &impl Fn(&T) -> &str,
 ) {
-    block.sort_by(|a, b| mid_y(bounds(b)).total_cmp(&mid_y(bounds(a))));
     let mut previous: Option<(f64, f64)> = None;
     let start = text.len();
-    for row in block.chunk_by_mut(|a, b| {
-        let (a, b) = (bounds(a), bounds(b));
-        (mid_y(a) - mid_y(b)).abs() <= a.height.min(b.height) * 0.5
-    }) {
-        row.sort_by(|a, b| bounds(a).x.total_cmp(&bounds(b).x));
+    for row in rows {
         let top = row
             .iter()
             .map(bounds)
@@ -320,6 +370,49 @@ mod tests {
             |line| &line.text,
         );
         assert_eq!(text, "A 10\nB 20\nC 30");
+    }
+
+    /// 拍歪的三列目录：右边的格子比左边低，低到快和下一行的左边一样高。
+    #[test]
+    fn tilted_table_rows_stay_in_order() {
+        let mut input = Vec::new();
+        for row in 0..6 {
+            for (column, x) in [0.05, 0.35, 0.65].into_iter().enumerate() {
+                let y = 0.80 - row as f64 * 0.024 - column as f64 * 0.009;
+                input.push(line(&format!("{row}{column}"), x, y, 0.1));
+            }
+        }
+        input.reverse();
+        let (text, _) = assemble_with_layout(input, |l| l.bounds, |l| &l.text, Layout::Image);
+        let expected: Vec<_> = (0..6).map(|r| format!("{r}0 {r}1 {r}2")).collect();
+        assert_eq!(text, expected.join("\n"));
+    }
+
+    #[test]
+    fn big_and_small_text_on_one_baseline_is_one_row() {
+        let sized = |text: &str, x: f64, height: f64| {
+            let mut l = line(text, x, 0.5, 0.1);
+            l.bounds.y = 0.5;
+            l.bounds.height = height;
+            l
+        };
+        let input = vec![sized("99", 0.3, 0.1), sized("特价", 0.1, 0.02)];
+        let (text, _) = assemble_with_layout(input, |l| l.bounds, |l| &l.text, Layout::Image);
+        assert_eq!(text, "特价 99");
+    }
+
+    /// 双栏两边的行距不同、行互相错开，照样一栏读完再读下一栏。
+    #[test]
+    fn staggered_columns_are_still_columns() {
+        let mut input = Vec::new();
+        for row in 0..6 {
+            let y = 0.80 - f64::from(row) * 0.03;
+            input.push(line(&format!("左{row}"), 0.1, y, 0.35));
+            input.push(line(&format!("右{row}"), 0.55, y - 0.015, 0.35));
+        }
+        let (_, lines) = assemble_with_layout(input, |l| l.bounds, |l| &l.text, Layout::Image);
+        let texts: Vec<_> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts[..6], ["左0", "左1", "左2", "左3", "左4", "左5"]);
     }
 
     #[test]

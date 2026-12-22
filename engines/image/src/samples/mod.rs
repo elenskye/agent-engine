@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod ocr;
 mod raster;
 mod svg;
 
@@ -9,6 +10,7 @@ mod svg;
 pub fn generate() -> Vec<(String, Vec<u8>)> {
     let mut all = raster::generate();
     all.extend(svg::generate());
+    all.extend(ocr::generate());
     all
 }
 

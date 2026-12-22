@@ -99,8 +99,11 @@ fn inverse(o: u8) -> u8 {
 
 fn oriented(o: u8) -> Vec<u8> {
     let (w, h) = if o >= 5 { (480, 640) } else { (640, 480) };
-    let stored = orient(blocks(w, h), inverse(o));
-    debug_assert_eq!(stored.dimensions(), (640, 480));
+    oriented_jpeg(&blocks(w, h), o)
+}
+
+pub(super) fn oriented_jpeg(display: &RgbaImage, o: u8) -> Vec<u8> {
+    let stored = orient(display.clone(), inverse(o));
     let exif = Tiff::new()
         .ifd(vec![(0x0112, Val::Short(u16::from(o)))])
         .bytes();

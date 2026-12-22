@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use engine_core::find::{Match, Query, Source};
+use engine_core::find::{Match, Query, Source, one_line};
 use serde_json::{Value, json};
 
 use crate::mathpix;
@@ -104,39 +104,4 @@ pub(super) fn find(
         data,
         ..Output::default()
     })
-}
-
-/// 把原文的换行排成一行给模型看：中文之间的换行直接去掉，其余换成空格。
-fn one_line(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '\r' && ch != '\n' {
-            out.push(ch);
-            continue;
-        }
-        while chars
-            .next_if(|&next| next == '\r' || next == '\n')
-            .is_some()
-        {}
-        let joined = out.chars().next_back().is_some_and(crate::find::wide)
-            && chars.peek().is_some_and(|&c| crate::find::wide(c));
-        if !joined {
-            out.push(' ');
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::one_line;
-
-    #[test]
-    fn joins_lines_without_spaces_inside_chinese() {
-        assert_eq!(one_line("内外政\n治效能感"), "内外政治效能感");
-        assert_eq!(one_line("quan-\r\ntile sketch"), "quan- tile sketch");
-        assert_eq!(one_line("2010\n年"), "2010 年");
-        assert_eq!(one_line("末尾\n"), "末尾 ");
-    }
 }

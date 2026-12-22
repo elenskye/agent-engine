@@ -1,6 +1,6 @@
 ---
 name: engine-image
-description: 看图片信息、整理图片、看局部、画 SVG 时用本机命令 `engine` 的 image_* 工具：认格式、尺寸、拍摄方向、拍摄时间地点和设备；把 HEIC、TIFF、WebP、BMP 转成转正的 PNG / JPEG，按长边、总像素或体积缩，裁剪，转 sRGB；裁出长截图、扫描件、密集图表的局部原分辨率细看；把 SVG 画成 PNG（不取外链、不执行脚本）。用户给了图片、手机照片方向不对、图太大传不上去、整图缩小后字看不清、要把 SVG 插进文档时用。
+description: 看图片信息、整理图片、看局部、画 SVG 时用本机命令 `engine` 的 image_* 工具：认格式、尺寸、拍摄方向、拍摄时间地点和设备；把 HEIC、TIFF、WebP、BMP 转成转正的 PNG / JPEG，按长边、总像素或体积缩，裁剪，转 sRGB；裁出长截图、扫描件、密集图表的局部原分辨率细看；把 SVG 画成 PNG（不取外链、不执行脚本）；本机识别图片文字并定位词句。用户给了图片、手机照片方向不对、图太大传不上去、整图缩小后字看不清、要把 SVG 插进文档时用。
 ---
 
 # 图片：engine 的 image_* 工具
@@ -13,10 +13,13 @@ description: 看图片信息、整理图片、看局部、画 SVG 时用本机�
 | 转格式、转正、裁剪、缩小，交回一张新图 | `image_prep` | `file`、`format`（`auto` / `png` / `jpeg`）、`fit`（`model` 给模型看、`office` 插进文档、`none` 不缩）、`max_edge`、`max_pixels`、`max_bytes`、`crop`（像素框） |
 | 看一块局部的细节（原分辨率） | `image_crop` | `file`，`box`（像素框）或 `region`（比例 0–1）二选一，`zoom` |
 | 把 SVG 画成 PNG | `image_render_svg` | `file`，`width` / `height` / `dpi` 最多给一个，`background` |
+| 识别整图或局部文字 | `image_ocr` | `file`、`box`、`languages`、`max_chars`、`after` |
+| 查找图片中的词句及位置 | `image_find` | `file`、`query`、`box`、`languages`、`max_hits`、`context` |
 
 ## 注意
 
 - 位置：一律是**转正以后**的图上的像素框 `{x, y, w, h}`，左上角为原点；先用 `image_info` 看转正后的宽高再写框。
+- 识别、找字只在 macOS 上进行。默认简体、繁体、英文；框为转正后的整图坐标，局部识别也一样。OCR 行号从 1 起，低置信度标问号，没读完照 `next` 续取；找字跨行时每行一个框，按词命中会标明。
 - 长截图、扫描件、密集表格整张看字太小：先 `image_info` 看尺寸，再用 `image_crop` 一段一段看（`region` 写比例最省事）。`image_crop` 的图只给你看；用户要裁好的文件用 `image_prep` 的 `crop`。
 - 你自己能直接看的 PNG / JPEG 小图不用转；HEIC、TIFF、WebP、BMP，或很大的图，先 `image_prep {"fit":"model"}` 再看。
 - `image_prep` 什么都不用动时原样交回（`unchanged: true`）；`fit: model` 时像照片的 PNG 照样转 JPEG。重新编码按 metadata 选项搬运 EXIF、XMP、ICC；像素不用动时只改元数据。strip_location 删除位置和序列号，strip_all 去掉其余元数据；AIGC 每处始终保留。C2PA 只搬 JPEG 来源，未验签，可能仍含位置。HEIC、AVIF 和转色只在 Mac 上。

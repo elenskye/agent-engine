@@ -3,7 +3,7 @@
   "title": "在图片里找字",
   "summary": "识别并定位图片中的词句和上下文",
   "description": "在本机识别图片中的文字并找词句，交回每处的像素框、方位、行号和前后文。要读整张图片的文字用 image_ocr。",
-  "details": "简繁、全半角、大小写和断行归一化后查找，交回原样文字；整句没有命中才按词找，按词时每个词各算一处。位置用转正后的整图像素，方位按九宫格，来源为 ocr。只处理首帧；没认出字或没找到时交空结果。",
+  "details": "简繁、全半角、大小写和断行归一化后查找，交回原样文字；整句没有命中才按词找，按词时每个词各算一处。位置用转正后的整图像素，方位按九宫格，来源为 ocr。只处理首帧；没认出字或没找到时交空结果。只在 Mac 上识别，不联网。",
   "params": {
     "type": "object",
     "properties": {
@@ -60,6 +60,19 @@
           "w",
           "h"
         ]
+      },
+      "languages": {
+        "type": "array",
+        "description": "按优先顺序列出 Vision 的 BCP 47 语言标记",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 8,
+        "default": [
+          "zh-Hans",
+          "zh-Hant",
+          "en-US"
+        ]
       }
     },
     "required": [
@@ -74,7 +87,89 @@
       "hits": {
         "type": "array",
         "items": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "location": {
+              "type": "object",
+              "properties": {
+                "boxes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "y": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "w": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "h": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "w",
+                      "h"
+                    ]
+                  }
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "position": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "boxes",
+                "lines",
+                "position"
+              ]
+            },
+            "before": {
+              "type": "string"
+            },
+            "matched": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            },
+            "how": {
+              "type": "string",
+              "enum": [
+                "phrase",
+                "words"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "ocr"
+              ]
+            }
+          },
+          "required": [
+            "location",
+            "before",
+            "matched",
+            "after",
+            "how",
+            "source"
+          ]
         }
       },
       "total": {
@@ -118,7 +213,7 @@
   "examples": [
     {
       "args": {
-        "file": "samples/out/text.png",
+        "file": "samples/out/ocr-text.png",
         "query": "hello"
       },
       "expect": {
@@ -131,7 +226,7 @@
     },
     {
       "args": {
-        "file": "samples/out/text.png",
+        "file": "samples/out/ocr-text.png",
         "query": "XYZ123456"
       },
       "expect": {
@@ -143,7 +238,7 @@
     },
     {
       "args": {
-        "file": "samples/out/text.png",
+        "file": "samples/out/ocr-text.png",
         "query": "HELLO",
         "max_hits": -1
       },

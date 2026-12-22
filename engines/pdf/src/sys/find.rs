@@ -304,7 +304,10 @@ fn tighten(
     matched: &str,
     extents: impl FnOnce() -> Option<Vec<(f64, f64)>>,
 ) -> Vec<Rect> {
-    let wide = matched.chars().filter(|&ch| crate::find::wide(ch)).count();
+    let wide = matched
+        .chars()
+        .filter(|&ch| engine_core::find::wide(ch))
+        .count();
     if wide < 2 {
         return rects;
     }
@@ -390,7 +393,7 @@ fn recognize(
 ) -> Result<VisionPage, Error> {
     cancel.check()?;
     let observations =
-        super::ocr::recognize_page(page, index, options, super::ocr::Positions::Search);
+        super::ocr::recognize_page(page, index, options, super::ocr::Positions::Search, cancel);
     cancel.check()?;
     let (ocr, spans) = crate::ocr::assemble(observations?);
     // SAFETY: 页面属于当前线程。CropBox 是 Vision 绘制时使用的显示框。
@@ -483,16 +486,9 @@ pub(super) fn ocr_rect(
         width: bounds.width,
         height: bounds.height,
     };
-    if spans.is_empty() {
+    let Some((start, end)) = engine_image::vision::span_range(text, range, spans) else {
         return rect;
-    }
-    let first = text[..range.start].chars().count();
-    let last = first + text[range].chars().count() - 1;
-    let start = spans[first].0.clamp(0.0, 1.0);
-    let end = spans[last].1.clamp(start, 1.0);
-    if end <= start {
-        return rect;
-    }
+    };
     if a.abs() >= b.abs() {
         rect.x += rect.width * if a >= 0.0 { start } else { 1.0 - end };
         rect.width *= end - start;

@@ -15,6 +15,7 @@ use crate::limits::MAX_FILE_BYTES;
 
 mod crop;
 mod info;
+mod ocr;
 mod prep;
 mod render_svg;
 
@@ -23,6 +24,8 @@ const MANIFEST: &[&str] = &[
     include_str!("../../tools/image_prep.json"),
     include_str!("../../tools/image_crop.json"),
     include_str!("../../tools/image_render_svg.json"),
+    include_str!("../../tools/image_ocr.json"),
+    include_str!("../../tools/image_find.json"),
 ];
 
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
@@ -39,6 +42,8 @@ pub fn toolkit() -> Toolkit<()> {
             ("image_prep", Handler::new(prep::run)),
             ("image_crop", Handler::new(crop::run)),
             ("image_render_svg", Handler::new(render_svg::run)),
+            ("image_ocr", Handler::new(ocr::ocr)),
+            ("image_find", Handler::new(ocr::find)),
         ],
     )
     .expect("清单和实现一一对应")
