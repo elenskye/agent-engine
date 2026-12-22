@@ -1522,7 +1522,17 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
     let mut mirror: Option<u8> = None;
     let mut mirror_first = true;
     let mut clap = None;
-    for x in prop_of(primary) {
+    let main = prop_of(primary);
+    // 老 iPhone 的网格图只在分块上写 `colr`，主图没有；系统照分块的算
+    let tile_color = refs
+        .iter()
+        .find(|(k, from, _)| k == b"dimg" && *from == primary)
+        .and_then(|(_, _, to)| to.first())
+        .filter(|_| !main.iter().any(|x| &x.kind == b"colr"))
+        .into_iter()
+        .flat_map(|&id| prop_of(id))
+        .filter(|x| &x.kind == b"colr");
+    for x in main.iter().copied().chain(tile_color) {
         let s = x.body.start;
         let data = &b[x.body.clone()];
         match &x.kind {
@@ -1766,6 +1776,49 @@ mod tests {
             }
         }
         assert_eq!(probe(b"hello").unwrap_err(), Error::NotImage);
+    }
+
+    /// 网格图的主图没写色彩时照分块的；自己写了的不看分块
+    #[test]
+    fn heif_grid_takes_the_color_of_its_tiles() {
+        fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = (body.len() as u32 + 8).to_be_bytes().to_vec();
+            out.extend(kind);
+            out.extend(body);
+            out
+        }
+        let file = |own_color: bool| {
+            let infe = |id: u8, kind: &[u8; 4]| {
+                bx(
+                    b"infe",
+                    &[&[2, 0, 0, 0, 0, id, 0, 0], &kind[..], &[0]].concat(),
+                )
+            };
+            let iinf = [&[0; 4][..], &[0, 2], &infe(1, b"grid"), &infe(2, b"hvc1")].concat();
+            let ispe = bx(b"ispe", &[0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 32]);
+            let icc = bx(b"colr", b"profTILE");
+            let nclx = bx(b"colr", &[b'n', b'c', b'l', b'x', 0, 1, 0, 13, 0, 6, 0x80]);
+            let main: &[u8] = if own_color { &[2, 1, 3] } else { &[1, 1] };
+            let ipma = [&[0, 0, 0, 0, 0, 0, 0, 2, 0, 1][..], main, &[0, 2, 1, 2]].concat();
+            let iprp = [bx(b"ipco", &[ispe, icc, nclx].concat()), bx(b"ipma", &ipma)].concat();
+            let dimg = bx(b"dimg", &[0, 1, 0, 1, 0, 2]);
+            let meta = [
+                vec![0; 4],
+                bx(b"pitm", &[0, 0, 0, 0, 0, 1]),
+                bx(b"iinf", &iinf),
+                bx(b"iref", &[vec![0; 4], dimg].concat()),
+                bx(b"iprp", &iprp),
+            ]
+            .concat();
+            [bx(b"ftyp", b"heic\0\0\0\0mif1heic"), bx(b"meta", &meta)].concat()
+        };
+        let bytes = file(false);
+        let p = probe(&bytes).unwrap();
+        assert_eq!(p.size(), Some((64, 32)));
+        let at = bytes.windows(4).position(|w| w == b"TILE").unwrap();
+        assert_eq!(p.blocks.icc, IccAt::one(at..at + 4));
+        let p = probe(&file(true)).unwrap();
+        assert!(p.blocks.icc == IccAt::None && p.blocks.cicp_primaries == Some(1));
     }
 
     #[test]
