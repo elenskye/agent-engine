@@ -4,12 +4,11 @@
 
 ## 能力
 
-- **取正文**：网页字节 → Markdown 正文（表格、链接、代码块、公式的 TeX 不丢）、标题作者日期站名；编码识别（GBK、Big5、Shift_JIS 不乱码）；认出 PDF、图片、Office 交回原件；抽正文和全部文字两种模式；每段带位置（「〈小标题〉第 3 段」）和稳定编号。
-- **站点规则**：文献页的题名、作者、刊名卷期、DOI、PDF 网址；arXiv、PLOS、AEA、Nature、维基百科、GitHub、公众号；文中的图；多页文章合成一篇；认出挡程序的验证页。
-- **抓取**：同一网站里的跳转、超时、大小上限，默认不抓本机和内网；缓存和站点间隔由调用方持有（`engine` 命令用磁盘上的、跨调用有效）；网页太薄时换网站给的 Markdown 版，还薄就在 Mac 上离屏用 WebKit 渲染（feature `render`）。
+- **取正文**：网页字节 → Markdown 正文、标题和文献信息；编码自己认；每段带位置和稳定编号；常见站点有专门规则。
+- **抓取**：默认不抓本机和内网；要开 JavaScript 的页在 Mac 上离屏渲染（feature `render`）。
 - **网址的规矩**：模型只能取对话里出现过的网址、守 robots.txt；调用方的允许 / 禁止名单。
-- **搜索**：`web_search` 按语言选 Parallel、DeepSeek 或千帆。原 Tavily 搜索改名 `web_tavily`。付费请求先在本地报价，实际用量按服务记账。
-- **取页后备**：`web_fetch` 的 `via: auto` 先本机，有 Tavily 密钥时只试 Tavily，否则依次试 Parallel 和 DeepSeek，最后交 App 的后备。
+- **搜索**：`web_search` 按语言选 Parallel、DeepSeek 或千帆，Tavily 的是 `web_tavily`。付费请求先在本地报价，实际用量按服务记账。
+- **取页后备**：`web_fetch` 的 `via: auto` 本机取不到时试付费服务和 App 的后备。
 - **论文**：按 DOI、OpenAlex 编号或 PMID 查论文、按关键词搜索、查引用和取 PDF。调用方可直接链 `openalex::Client`。
 - **工具包**：11 个 `web_*` 工具的清单在 `tools/`，见 `docs/toolkit.md`。
 

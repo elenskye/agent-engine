@@ -30,5 +30,3 @@ cargo run --example demo -- call demo_meter '{"units":2}'
 ```
 
 最后一条只报价（退出码 3）；加 `--yes`，再用 `--context <文件>` 交 `{"keys":{"demo_key":"demo"}}` 才模拟执行。
-
-清理磁盘见根 `CLAUDE.md`「五」「清理」。

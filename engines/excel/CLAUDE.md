@@ -11,7 +11,6 @@
   - **表头**：每张表猜一个表头行，`header_row` 能改。find 和查询的结果带这一格的列名和行名。
   - **改动用读到的编号**：一次提交的几处改动，行号、列字母、表名、图和图片的编号都按改之前读到的写。
 - **改文件**：只交回新文件的字节。一批一起过，有一处被拒绝就不交文件；预览也生成、也核对。工作簿去掉 `calcChain.xml`、要求 Excel 打开时全量重算。**核对用另一种办法**：核对在 `src/verify/`，预期自己从请求算，不许调写入器（`tests/rules.rs` 守着）；核对不过不交文件。宏、外部链接、数据连接只原样保留，不执行、不跟随。CSV、TSV 按字节区间改，原编码、分隔符、换行和没改的记录照旧。
-- **代码摆法**：改文件的入口和写入器按工具分目录（`src/edit/`（.xlsx 的在 `edit/ooxml/`）、`src/format/`、`src/sheets/`、`src/chart/`、`src/image/`、`src/table/`），共用同一个外壳；核对都在 `src/verify/`，有自己的包读法；借 Excel 在 `src/office/`；样本在 `src/samples/`。
 - **和 Pomelo 旧写法的对照**（`tests/fixtures/edit/`、`tests/fixtures/baseline/`）只加不改；有意不一样的行为先记进那里的 `README.md`、`DIFF.md`。
 - **真实文件**：`local/excel/`（`xlsx/`、`xlsm/`、`csv/`、`old/`，来源见 `local/excel/SOURCES.md`）。批量核对 `tests/real.rs`、借 Excel 的验收标 `#[ignore]`，`ENGINE_EXCEL_REAL` 指过去，`--test-threads=1` 手动跑（命令在 `tests/real.rs` 开头）。
 - **检查**：`./scripts/check.sh excel`（默认、`samples`）。

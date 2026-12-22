@@ -22,7 +22,7 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 | 永久涂黑（要 PDFium 版） | `pdf_redact` | `file`、`areas`；动手前把页码和区域告诉用户 |
 | 页面对象编号（要 PDFium 版） | `pdf_objects` | `file`、`page` |
 
-`pdf_mathpix`、`pdf_mathpix_quote` 是花钱的识别，这里不用。
+`pdf_mathpix` 是花钱的识别（`pdf_mathpix_quote` 是它的本机免费报价），这里不用。
 
 ## 位置怎么写
 

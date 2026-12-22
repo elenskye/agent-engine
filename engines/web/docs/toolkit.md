@@ -17,7 +17,7 @@
 | `web_paper_pdf` | OpenAlex：$0.01/篇 | 照花钱的规矩 | 联网，PDF 作附件 |
 
 - Tavily 的计点和报价见 `docs/design.md` §11；每点默认 $0.008，`Ctx::prices` 的 `("tavily", "credit")` 改。
-- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。换到第二家付费服务前（`web_search` 的 DeepSeek → 千帆、`web_fetch` 的 Parallel → DeepSeek）会用那家的账本和调用方覆盖后的 `confirm` 重新判断，需要确认时跳过该后备并说明原因。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
+- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。换到第二家付费服务前重新判断，需要确认时跳过（`docs/design.md` §7、§15）。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
 - 调用方交的后备（下面 `fallback`）花的钱、要不要问、记不记账由调用方管，不进 `web_fetch` 的报价。
 
 ## 建工具包时交的（`tools::Web`）
@@ -46,7 +46,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
   - `pacer`、`cache`：同一网站的间隔、网页缓存，调用方持有，几个工具包、线程共用；不给就不隔开、每次都抓。一份缓存对一套请求头：换了 Cookie 另建一份或 `clear()`。内存的 `PageCache::new()` / `HostPacer::new(间隔)`，磁盘上的 `on_disk(目录)` / `shared()`（几个进程共用，见 `docs/design.md` §8）。没给缓存时 robots.txt 只在这一次调用里存。
   - `rules: UrlRules { allow, deny }`：允许 / 禁止名单，报 `url_blocked`。
   - `markdown_rescue`：网页太薄时再要 Markdown 版，默认开。
-  - `render`（`Auto` 默认、`Always`、`Off`）、`renderer`：要渲染得开 feature `render`（只在 Mac 上）并交渲染器，不交就不渲染。一次一个 WebKit 子进程，最多 30 s。
+  - `render`、`renderer`：要渲染得开 feature `render`（只在 Mac 上）并交渲染器，不交就不渲染（`docs/design.md` §6）。
 - **`seen: Option<Arc<SeenUrls>>`**：给了就只取对话里出现过的网址（`url_not_seen`）。用户每发一句话调 `seen.add_text(&那句话)`；工具交回的网址自动放进去。所以一个对话建一份工具包（`toolkit_with` 只读清单，很快）。不给就不查。
 - **`fallback: Option<Arc<dyn Fallback>>`**：`web_fetch` 的 `via: auto` 本机和付费服务都没成时交给它，交回网址、类型、字节。网址已经照名单、出现过的、robots.txt 查过。
 - **`app_article`**：调用方要自己存网页（快照、切块、引用回跳）时打开：`web_fetch` 取一页时 `data.article` 另带整篇的分段、图、文献信息，附件里带原件；给模型的文字不变。`urls` 时不带。

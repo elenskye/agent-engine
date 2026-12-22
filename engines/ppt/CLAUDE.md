@@ -2,7 +2,7 @@
 
 演示文稿引擎：读、找、看模板、照模板生成、改页和文字、改元素和图表、借本机 PowerPoint 出页图、体检、读回站主改过什么。.pptx 可改；.potx 当模板；.pptm、.ppt、.key、Strict Open XML 只读。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-**现在有的**（1.6.0）：九件工具（清单在 `tools/`）：`ppt_read`、`ppt_find`、`ppt_template_info`、`ppt_create`、`ppt_edit`（页、换字、换备注）、`ppt_object`（元素）、`ppt_chart`（图表）、`ppt_pages`（页图、总览、体检）、`ppt_readback`；自带的默认模板、独立核对、生成样本、借软件读 .ppt 和 .key；Rust 接口 `readback::{fingerprint, same_content}`。设计见 `docs/design.md`，为什么这样选见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`。
+设计见 `docs/design.md`，为什么这样选见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`，工具清单 `tools/*.json`。
 
 - **位置约定**（读、find、改、读回共用）：
   - **页**：物理页码，从 1 起，隐藏的页也算。页内自动填的页码数字不当位置。

@@ -31,6 +31,7 @@ engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本
 
 ```bash
 ./scripts/check.sh txt                       # 在仓库根跑
+cd engines/txt                               # 下面两条在这里跑
 cargo run --example samples --features samples   # 生成样本写进 samples/out/
 ENGINE_TXT_LOCAL=$PWD/../../local/txt cargo test --release --features samples --test real_files --test pomelo --test baseline -- --nocapture
 ```

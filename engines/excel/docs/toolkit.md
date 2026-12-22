@@ -49,16 +49,15 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 - 读不完时 `Output.next` 是接着要的参数（`excel_read` 是 `{"rows": "201-"}`，`excel_pages` 是 `{"sheet": …, "pages": …}`），别的参数照旧再调一次。
 - 顶层值为 `null` 的字段不给（`to`、`matched`、`next` 这类「有才给」）。
 - 改的工具都交 `preview`、`rejected`、`warnings` 和 `items`；有一处被拒绝整批不出附件，调用方改了再整批交。整批做不了的（结构保护、CSV 只有一张表）只在顶层 `rejected`。
-- `recalc: true`：`excel_read`、`excel_find` 的 `data.recalc` 是 `{status: "done"}` 或 `{status: "skipped", reason}`；`excel_edit`、`excel_create` 的 `recalc` 另带重算后变了的格子；`excel_edit`、`excel_table` 另有 `pivots`（这一批透视表刷新后的样子）。
+- `recalc: true`：`excel_read`、`excel_find` 的 `data.recalc` 是 `{status: "done"}` 或 `{status: "skipped", reason}`。
 
 ### 确认卡片用的 `items`
 
-规则见 `docs/design.md` §8.8，为什么这样定见 `docs/decisions.md`「给确认卡片的 `items`」。调用方要知道的：
+规则见 `docs/design.md` §8.8，为什么见 `docs/decisions.md`「给确认卡片的 `items`」。调用方要知道的：
 
-- 一条一处改动；`text` 就是 `preview`（被拒绝的是 `rejected`）里那一行，`notes` 和顶层 `warnings`、`rejected` 里的句子一字不差。
-- 勾选的单位是请求里的一项（`op` + `index`，`index` 从 0 数）。对于五件平铺工具，op 为 action、index 为原 ops/edits 下标；conditional、validation、add_pivot 分别指独立数组。shared 中的 [action,index] 同时勾选。只做其中几项：从存着的请求里去掉没勾的项、整批再交一次（位置照旧按改之前写）。`follow: true` 的是跟着改的，不能单独勾。`delete_rows`、`delete_cols` 一项列了几行几列的，每行每列各出一条，要单勾一行就把那一项拆小。
+- 勾选的单位是请求里的一项（`op` + `index`，从 0 数；`shared` 里的一起勾，`follow: true` 的不能单独勾）。只做其中几项：从存着的请求里去掉没勾的项、整批再调一次（位置照旧按改之前写）。`delete_rows`、`delete_cols` 一项列了几行几列时每行每列各出一条，要单勾就把那一项拆小。
 - 有没有文件只看顶层 `rejected` 和 `name`。
-- 请求能存：`Edit`、`CreateRequest`、`FormatRequest`、`SheetEdit`、`ChartRequest`、`ImageRequest`（存 `path`，不存图片字节）、`TableRequest` 都能序列化、反序列化；工具参数与公开 Rust 请求的 JSON 有各自写法；存工具参数原样、再调工具，转换在工具层完成。
+- 存请求就存工具参数原样，重放时再调工具（工具参数和 Rust 请求的 JSON 写法不同）。
 
 ## 出错
 
@@ -76,7 +75,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 
 ## 命令行
 
-见根 `README.md`「命令行」和 core `docs/design.md` §4.1。外部 Agent（经 Pith 的 MCP，或终端里直接跑 `engine`）默认 Excel 的工具都能用（都不花钱），站主可以在 Pith 设置里按家关掉。
+见根 `README.md`「命令行」。外部 Agent（经 Pith 的 MCP，或终端里直接跑 `engine`）默认 Excel 的工具都能用（都不花钱），站主可以在 Pith 设置里按家关掉。
 
 ## 大文件
 

@@ -1,6 +1,6 @@
 # 工具包接线说明
 
-每个工具的参数、结果、错误、费用、确认和例子在 `tools/*.json`，总览见 [design §6](design.md#6-agent-工具包和-pdf_find)。页码一律是原文件的物理页码（从 1 起），页标签另给；坐标单位 pt、左下原点、含 CropBox 偏移。
+每个工具的参数、结果、错误、费用、确认和例子在 `tools/*.json`，实现约定见 [design §6](design.md#6-agent-工具包和-pdf_find)。页码一律是原文件的物理页码（从 1 起），页标签另给；坐标单位 pt、左下原点、含 CropBox 偏移。
 
 ## Rust
 
@@ -85,4 +85,4 @@ printf '{"keys":{"mathpix_app_id":"%s","mathpix_app_key":"%s"}}' "$ID" "$KEY" |
 
 ## PDF 编辑参数
 
-`pdf_edit` 顶层传 `pages`、`marks`、`fields`、`objects`、`outline`、`info`，各组可省。旧 `plan` 参数报 bad_args。标注用原 PDF 坐标（左下原点、pt、含 CropBox 偏移），rect 为 [x,y,宽,高]，颜色为 #RRGGBB 或 #RRGGBBAA（AA 省略为不透明）；高亮、下划线、删除线收 pdf_find 的 location.rects（rect 可省，取并集）；调用方仍可传 rect 和 quads（每项左上、右上、左下、右下八个数，不能与 rects 同传），image 的 format（png、jpeg）和 bytes 也由调用方传；删除用 kind=remove 和原页 index。表单用 name、text 或 checked，目录用 depth、title、target 的先序列表。模型写法见 `engine describe pdf_edit`；调用方专用属性见根 `docs/tool-spec.md` §8。
+`pdf_edit` 顶层传 `pages`、`marks`、`fields`、`objects`、`outline`、`info`，各组可省。标注用原 PDF 坐标（左下原点、pt、含 CropBox 偏移），rect 为 [x,y,宽,高]，颜色为 #RRGGBB 或 #RRGGBBAA（AA 省略为不透明）；高亮、下划线、删除线收 pdf_find 的 location.rects（rect 可省，取并集）；调用方仍可传 rect 和 quads（每项左上、右上、左下、右下八个数，不能与 rects 同传），image 的 format（png、jpeg）和 bytes 也由调用方传；删除用 kind=remove 和原页 index。表单用 name、text 或 checked，目录用 depth、title、target 的先序列表。模型写法见 `engine describe pdf_edit`；调用方专用属性见根 `docs/tool-spec.md` §8。
