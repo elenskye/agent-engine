@@ -102,6 +102,7 @@ pub struct OcrLine {
     pub bounds: OcrBounds,
     /// 转过、翻过来认的行的四角（PDF 坐标），查找按它给一段字的框。
     #[serde(skip)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) quad: Option<engine_image::vision::Quad>,
 }
 

@@ -45,6 +45,9 @@ check() {
         export PDFIUM_STATIC_LIB_PATH
         run engine-pdf samples,fake,pdfium
       fi
+      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
+        cargo clippy -q -p engine-pdf --target aarch64-unknown-linux-gnu --all-targets --features samples,fake -- -D warnings
+      fi
       ;;
     web)
       run engine-web ""
