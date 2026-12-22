@@ -15,6 +15,42 @@ if [ "$(uname)" = Darwin ]; then
   fi
 fi
 
+# 本机转写在运行时载入模型。先核对完整的安装副本，再替换目录。
+if [ "$(uname)" = Darwin ]; then
+  audio_source="$PWD/local/audio/engine"
+  audio_dir="${ENGINE_AUDIO_DIR:-$HOME/.local/share/engine/audio}"
+  case "$audio_dir" in /*) ;; *) audio_dir="$PWD/$audio_dir" ;; esac
+  checksums="$PWD/engines/audio/models.sha256"
+  if [ -d "$audio_dir" ] && (cd "$audio_dir" && shasum -a 256 -c "$checksums" >/dev/null 2>&1); then
+    echo "本机转写库和模型已安装。"
+  elif [ -f "$audio_source/lib/libonnxruntime.dylib" ] &&
+       [ -f "$audio_source/lib/libsherpa-onnx-c-api.dylib" ] &&
+       [ -f "$audio_source/sensevoice/model.int8.onnx" ] &&
+       [ -f "$audio_source/sensevoice/tokens.txt" ]; then
+    mkdir -p "$(dirname "$audio_dir")"
+    staging=$(mktemp -d "${audio_dir}.new.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    if ! cp -cR "$audio_source/lib" "$audio_source/sensevoice" "$staging"; then
+      rm -rf "$staging/lib" "$staging/sensevoice"
+      cp -R "$audio_source/lib" "$audio_source/sensevoice" "$staging"
+    fi
+    (cd "$staging" && shasum -a 256 -c "$checksums")
+    if [ -e "$audio_dir" ]; then
+      mv "$audio_dir" "$staging/previous"
+      if ! mv "$staging" "$audio_dir"; then
+        mv "$staging/previous" "$audio_dir"
+        exit 1
+      fi
+      rm -rf "$audio_dir/previous"
+    else
+      mv "$staging" "$audio_dir"
+    fi
+    trap - EXIT
+  else
+    echo "没找到本机转写库和模型，照常安装 engine；准备方法见 engines/audio/README.md。" >&2
+  fi
+fi
+
 cargo build --release --locked -q -p engine-cli --features "$features"
 
 dir="${ENGINE_BIN_DIR:-$HOME/.local/bin}"

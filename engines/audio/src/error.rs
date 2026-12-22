@@ -63,9 +63,15 @@ impl Error {
         match self {
             Error::NoAudioTrack(0) => "换一份带声音的文件。".into(),
             Error::NoAudioTrack(_) => "先用 audio_info 查可用音轨，再指定 track。".into(),
+            Error::NoTranscript(_) => {
+                "先用 audio_info 查看已有稿，或用 audio_transcribe 转写所需时间段。".into()
+            }
             Error::Changed => "等文件写完、不再变了，再重新调用。".into(),
             Error::TooLarge(_) => "用 start / end 缩小范围，或换小一些的文件。".into(),
             Error::Timeout(_) => "缩小时间范围再试。".into(),
+            Error::Unsupported(_) if cfg!(target_os = "macos") => {
+                "请重装启用 audio-local 的 engine；已有的 .vtt、.srt 仍然能读。".into()
+            }
             Error::Unsupported(_) => "在 macOS 上做；已有的 .vtt、.srt 在哪都能读。".into(),
             Error::BadArgs(_) => "照说明改参数再调。".into(),
             Error::Io(_) => "确认文件存在、可读。".into(),

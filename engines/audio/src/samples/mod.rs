@@ -67,6 +67,27 @@ pub fn generate(out: &Path) -> Result<(), Error> {
         )?;
     }
     two_tracks(out)?;
+    dialogues(out)?;
+    let samples = beeps(RATE, 1, &BEEPS_MS);
+    let m4a = out.join("beeps.m4a");
+    if m4a.exists() {
+        fs::remove_file(&m4a)?;
+    }
+    decode::export(
+        &mut Memory::new(&samples, Origin::ZERO),
+        0..samples.len() as u64,
+        Format::M4a,
+        &m4a,
+        &cancel,
+    )?;
+    Ok(())
+}
+
+/// 生成 30 秒中英文对话的 WAV 样本。
+#[cfg(target_os = "macos")]
+pub fn dialogues(out: &Path) -> Result<(), Error> {
+    fs::create_dir_all(out)?;
+    let cancel = Cancel::new();
     for (lang, data) in [
         (
             "zh",
@@ -91,18 +112,6 @@ pub fn generate(out: &Path) -> Result<(), Error> {
         }
         wav(&out.join(format!("dialogue-{lang}.wav")), RATE, 1, &samples)?;
     }
-    let samples = beeps(RATE, 1, &BEEPS_MS);
-    let m4a = out.join("beeps.m4a");
-    if m4a.exists() {
-        fs::remove_file(&m4a)?;
-    }
-    decode::export(
-        &mut Memory::new(&samples, Origin::ZERO),
-        0..samples.len() as u64,
-        Format::M4a,
-        &m4a,
-        &cancel,
-    )?;
     Ok(())
 }
 

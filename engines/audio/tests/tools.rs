@@ -13,6 +13,38 @@ use engine_core::{
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+#[cfg(target_os = "macos")]
+use engine_audio::{
+    Error,
+    backend::{Backend, Identity, Raw, Request, Utterance},
+    job::FakeClock,
+};
+#[cfg(target_os = "macos")]
+use std::{sync::Arc, time::Duration};
+#[cfg(target_os = "macos")]
+struct Mock {
+    clock: Arc<FakeClock>,
+    identity: Identity,
+}
+#[cfg(target_os = "macos")]
+impl Backend for Mock {
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
+    fn transcribe(&mut self, r: &Request<'_>) -> Result<Raw, Error> {
+        self.clock.advance(Duration::from_secs(200));
+        Ok(Raw {
+            utterances: vec![Utterance {
+                start_ms: 0,
+                end_ms: 500,
+                text: format!("第{}片 & < -->\n下一行。", r.index + 1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+}
+
 fn fixture(dir: &Path) -> String {
     let file = dir.join("dialogue.vtt");
     fs::write(&file, include_bytes!("../src/samples/dialogue.vtt")).unwrap();
@@ -27,13 +59,28 @@ fn manifest_examples() {
     for name in ["dialogue-zh.wav", "dialogue-en.wav"] {
         samples::wav(&dir.path().join(name), 16000, 1, &vec![0; 16000 * 30]).unwrap();
     }
-    let kit = tools::toolkit();
-    assert_eq!(kit.manifest().len(), 4);
+    let kit = tools::toolkit_with(Audio {
+        ledger: Ledger::At(dir.path().join("ledger")),
+        #[cfg(target_os = "macos")]
+        backend: Some(Arc::new(|| {
+            Box::new(Mock {
+                clock: Arc::new(FakeClock::default()),
+                identity: engine_audio::backend::local_identity(),
+            })
+        })),
+        ..Default::default()
+    });
+    assert_eq!(kit.manifest().len(), 5);
     let cancel = Cancel::new();
     let host = LocalHost { yes: false };
     let ctx = host.ctx(&cancel);
     for spec in kit.manifest() {
-        if !cfg!(target_os = "macos") && matches!(spec.name.as_str(), "audio_info" | "audio_prep") {
+        if !cfg!(target_os = "macos")
+            && matches!(
+                spec.name.as_str(),
+                "audio_info" | "audio_prep" | "audio_transcribe"
+            )
+        {
             continue;
         }
         for example in &spec.examples {
@@ -242,6 +289,7 @@ fn recorded_transcript_old_cursor_and_no_store() {
     let ledger = Ledger::At(dir.path().join("ledger"));
     let kit = tools::toolkit_with(Audio {
         ledger: ledger.clone(),
+        ..Default::default()
     });
     let cancel = Cancel::new();
     let host = LocalHost { yes: false };
@@ -291,6 +339,7 @@ fn recorded_transcript_old_cursor_and_no_store() {
     assert_eq!(found.data["hits"][0]["source"], "asr");
     let off = tools::toolkit_with(Audio {
         ledger: Ledger::Off,
+        ..Default::default()
     });
     assert_eq!(
         off.call("audio_read", &args, &ctx).unwrap_err().kind,
@@ -315,7 +364,10 @@ fn wav_info_and_prep() {
     let ctx = host.ctx(&cancel);
     let ledger = Ledger::At(dir.path().join("ledger"));
     let store = Store::at(&ledger).unwrap();
-    let kit = tools::toolkit_with(Audio { ledger });
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        ..Default::default()
+    });
     let segment = engine_audio::transcript::Segment {
         n: 1,
         start_ms: 0,
@@ -416,7 +468,10 @@ fn find_words_time_filter_and_disconnected_segments() {
         },
     ];
     samples::fake_transcript(&store, &file, segments).unwrap();
-    let kit = tools::toolkit_with(Audio { ledger });
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        ..Default::default()
+    });
     let cancel = Cancel::new();
     let ctx = LocalHost { yes: false }.ctx(&cancel);
     let found = kit
@@ -483,4 +538,228 @@ fn very_long_segment_and_oversized_file() {
             .kind,
         "too_large"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn transcription_resume_and_reuse() {
+    use engine_audio::{
+        backend::local_identity,
+        job::{Clock, FakeClock},
+        plan::{Params, Piece, Plan},
+        store::{self, Settings, Source, Track},
+        time::Origin,
+    };
+    use std::{sync::Arc, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("speech.wav");
+    samples::wav(&file, 16000, 1, &vec![0; 16000 * 3]).unwrap();
+    let ledger = Ledger::At(dir.path().join("ledger"));
+    let store = Store::at(&ledger).unwrap();
+    let cancel = Cancel::new();
+    let recording = store::fingerprint_file(&file, &cancel).unwrap();
+    let identity = local_identity();
+    let settings = Settings {
+        recording: recording.clone(),
+        route: identity.route.clone(),
+        model: identity.model.clone(),
+        region: None,
+        language: None,
+        track: 1,
+        range: None,
+        speakers: false,
+        speaker_count: None,
+    };
+    store
+        .save_track(
+            &recording,
+            1,
+            Track {
+                origin: Origin::ZERO,
+                frames: 48000,
+            },
+        )
+        .unwrap();
+    let plan = Plan {
+        version: engine_audio::plan::VERSION,
+        vad: "test".into(),
+        params: Params::DEFAULT,
+        origin: Origin::ZERO,
+        range: [0, 48000],
+        pieces: (0..3)
+            .map(|i| Piece {
+                frames: [i * 16000, (i + 1) * 16000],
+                cut: [None, None],
+                speech: vec![[i * 16000, (i + 1) * 16000]],
+            })
+            .collect(),
+    };
+    let mut work = store.begin(&settings).unwrap();
+    work.create(&plan, identity.precision, Source::read(&file).unwrap())
+        .unwrap();
+    let clock = Arc::new(FakeClock::default());
+    let mock_clock = clock.clone();
+    let audio = Audio {
+        ledger: ledger.clone(),
+        clock: Some(clock.clone()),
+        backend: Some(Arc::new(move || {
+            Box::new(Mock {
+                clock: mock_clock.clone(),
+                identity: local_identity(),
+            })
+        })),
+        model_dir: Some(dir.path().join("missing")),
+        ..Default::default()
+    };
+    let kit = tools::toolkit_with(audio);
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let args = json!({"file":file,"language":"auto","fresh":true});
+    assert_eq!(
+        kit.call("audio_transcribe", &args, &ctx).unwrap_err().kind,
+        "busy"
+    );
+    drop(work);
+    let partial = kit.call("audio_transcribe", &args, &ctx).unwrap();
+    assert_eq!(partial.data["status"], "partial");
+    assert_eq!(partial.data["done_ms"], 2000);
+    assert!(partial.attachments.is_empty());
+    assert_eq!(
+        kit.call("audio_read", &json!({"file":file}), &ctx)
+            .unwrap_err()
+            .kind,
+        "no_transcript"
+    );
+    let mut resume = args.clone();
+    resume
+        .as_object_mut()
+        .unwrap()
+        .extend(partial.next.unwrap().as_object().unwrap().clone());
+    assert_eq!(resume["fresh"], false);
+    let mut wrong = resume.clone();
+    wrong["language"] = json!("en");
+    assert_eq!(
+        kit.call("audio_transcribe", &wrong, &ctx).unwrap_err().kind,
+        "stale_cursor"
+    );
+    let done = kit.call("audio_transcribe", &resume, &ctx).unwrap();
+    assert_eq!(done.data["status"], "done");
+    assert_eq!(done.data["total"], 3);
+    assert_eq!(done.data["segments"].as_array().unwrap().len(), 1);
+    let f = store.current(&settings).unwrap().unwrap();
+    let engine_core::call::AttachmentContent::Bytes(bytes) = &done.attachments[0].content else {
+        panic!("VTT")
+    };
+    let parsed = engine_txt::subtitles(bytes, &Default::default()).unwrap();
+    assert_eq!(parsed.cues.len(), 3);
+    for (cue, seg) in parsed.cues.iter().zip(&f.transcript.segments) {
+        assert_eq!((cue.start_ms, cue.end_ms), (seg.start_ms, seg.end_ms));
+        assert_eq!(cue.voices[0].text, seg.text);
+    }
+    let missing = tools::toolkit_with(Audio {
+        ledger,
+        model_dir: Some(dir.path().join("missing")),
+        ..Default::default()
+    });
+    assert_eq!(
+        missing
+            .call("audio_transcribe", &json!({"file":file}), &ctx)
+            .unwrap()
+            .data["cached"],
+        true
+    );
+    #[cfg(feature = "local-sensevoice")]
+    assert_eq!(
+        missing
+            .call("audio_transcribe", &args, &ctx)
+            .unwrap_err()
+            .kind,
+        "no_local_model"
+    );
+    assert_eq!(
+        kit.call("audio_read", &json!({"file":file}), &ctx)
+            .unwrap()
+            .data["total"],
+        3
+    );
+    assert_eq!(
+        kit.call("audio_find", &json!({"file":file,"query":"下一行"}), &ctx)
+            .unwrap()
+            .data["total"],
+        3
+    );
+    assert_eq!(
+        kit.call("audio_info", &json!({"file":file}), &ctx)
+            .unwrap()
+            .data["transcripts"][0]["complete"],
+        true
+    );
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert!(clock.now() >= Duration::from_secs(600));
+    let silent = kit.call("audio_transcribe", &args, &ctx).unwrap();
+    assert_eq!(silent.data["total"], 0);
+    assert_ne!(silent.data["id"], done.data["id"]);
+    let engine_core::call::AttachmentContent::Bytes(bytes) = &silent.attachments[0].content else {
+        panic!("VTT");
+    };
+    assert_eq!(bytes, b"WEBVTT\n\n");
+    for (start, end) in [("0", "4"), ("3", "4"), ("2", "1"), ("0", "0")] {
+        let err = kit
+            .call(
+                "audio_transcribe",
+                &json!({"file":file,"start":start,"end":end}),
+                &ctx,
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, "bad_args");
+        assert!(err.message.contains("00:00 到 00:03"));
+    }
+    #[cfg(not(feature = "local-sensevoice"))]
+    assert_eq!(
+        missing
+            .call("audio_transcribe", &args, &ctx)
+            .unwrap_err()
+            .kind,
+        "unsupported"
+    );
+
+    // 调用方只有字节，不交出真实路径时也能转写。
+    struct Bytes(Vec<u8>);
+    impl Files for Bytes {
+        fn read(&self, _: &str) -> Result<Vec<u8>, ToolError> {
+            Ok(self.0.clone())
+        }
+    }
+    let bytes = Bytes(fs::read(&file).unwrap());
+    let mut bytes_ctx = LocalHost { yes: false }.ctx(&cancel);
+    bytes_ctx.files = &bytes;
+    let cached = kit
+        .call(
+            "audio_transcribe",
+            &json!({"file":"recording.wav"}),
+            &bytes_ctx,
+        )
+        .unwrap();
+    assert_eq!(cached.data["cached"], true);
+    assert_eq!(cached.data["id"], silent.data["id"]);
+
+    let off = tools::toolkit_with(Audio {
+        ledger: Ledger::Off,
+        backend: Some(Arc::new(|| {
+            Box::new(Mock {
+                clock: Arc::new(FakeClock::default()),
+                identity: local_identity(),
+            })
+        })),
+        ..Default::default()
+    });
+    let result = off
+        .call(
+            "audio_transcribe",
+            &json!({"file":"recording.wav"}),
+            &bytes_ctx,
+        )
+        .unwrap();
+    assert_eq!(result.data["status"], "done");
+    assert!(result.next.is_none());
+    assert_eq!(result.data["total"], 0);
 }

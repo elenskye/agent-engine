@@ -78,7 +78,7 @@ fn defaults_match_the_reviewed_table() {
     let report: CallerReport =
         serde_json::from_value(json_output(dir.path(), &["callers"], json!({}), 0)).unwrap();
     // 非 Mac 只少 PDF 的 17 件，图片识别仍在清单里。
-    let total = if cfg!(target_os = "macos") { 86 } else { 69 };
+    let total = if cfg!(target_os = "macos") { 87 } else { 70 };
     assert_eq!(report.tools.len(), total);
     assert_eq!(
         report

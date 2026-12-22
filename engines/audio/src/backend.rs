@@ -55,7 +55,23 @@ pub struct Utterance {
     pub words: Vec<crate::transcript::Word>,
 }
 
+/// 已知本机路线的身份，无需载入库或模型。
+pub fn local_identity() -> Identity {
+    Identity {
+        route: "local".into(),
+        model: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17-int8".into(),
+        region: None,
+        precision: Precision::Sentence,
+        max_piece: Some(30 * u64::from(crate::time::RATE)),
+    }
+}
+
 pub trait Backend {
+    /// 查运行条件；已完成的稿不需要后端。
+    fn prepare(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn identity(&self) -> &Identity;
 
     /// 转一片。同一片再转一次，结果可以不同；取消了报 [`Error::Cancelled`]。

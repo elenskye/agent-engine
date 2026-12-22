@@ -94,9 +94,20 @@ check() {
       run engine-audio ""
       run engine-audio decode
       run engine-audio samples
+      run engine-audio local-sensevoice
+      run engine-audio samples,local-sensevoice
+      if $mac && [ -f local/audio/engine/lib/libonnxruntime.dylib ] &&
+         [ -f local/audio/engine/lib/libsherpa-onnx-c-api.dylib ] &&
+         [ -f local/audio/engine/sensevoice/model.int8.onnx ] &&
+         [ -f local/audio/engine/sensevoice/tokens.txt ]; then
+        ENGINE_AUDIO_DIR="$PWD/local/audio/engine" cargo test -q -p engine-audio --features samples,local-sensevoice --test local_model tool_dialogue_zh -- --ignored
+      else
+        echo "跳过本机转写真模型样本（未找到库和模型，或非 Mac）。"
+      fi
       if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
         cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets -- -D warnings
         cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features decode -- -D warnings
+        cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features samples,local-sensevoice -- -D warnings
       fi
       ;;
     cli)

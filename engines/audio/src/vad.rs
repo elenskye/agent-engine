@@ -10,6 +10,19 @@ pub fn scan(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Frame),
 ) -> Result<Activity, Error> {
+    scan_until(pcm, max, cancel, &mut |n| {
+        progress(n);
+        Ok(())
+    })
+}
+
+/// 调用方可在进度检查点结束检测（如到达调用时限）。
+pub fn scan_until(
+    pcm: &mut dyn Pcm,
+    max: Frame,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Frame) -> Result<(), Error>,
+) -> Result<Activity, Error> {
     let mut detector = earshot::Detector::default();
     let mut activity = Activity {
         hop: earshot::FRAME_SIZE as u32,
@@ -38,7 +51,7 @@ pub fn scan(
         activity
             .voice
             .push(detector.predict(data.as_slice()).as_f32());
-        progress(activity.frames);
+        progress(activity.frames)?;
         cancel.check()?;
         if filled < data.len() {
             break;

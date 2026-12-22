@@ -201,3 +201,87 @@ fn real_model() {
     cancel.cancel();
     assert_eq!(backend.transcribe(&request), Err(Error::Cancelled));
 }
+
+#[cfg(feature = "samples")]
+fn tool_dialogue(lang: &str, expected: &[&str]) {
+    use engine_audio::{
+        samples,
+        tools::{self, Audio},
+    };
+    use engine_core::{call::LocalHost, spend::Ledger};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let sample_dir = std::env::var_os("ENGINE_AUDIO_SAMPLE_DIR").map(std::path::PathBuf::from);
+    if sample_dir.is_none() {
+        samples::dialogues(dir.path()).unwrap();
+    }
+    let file = sample_dir
+        .as_deref()
+        .unwrap_or(dir.path())
+        .join(format!("dialogue-{lang}.wav"));
+    let kit = tools::toolkit_with(Audio {
+        ledger: Ledger::At(dir.path().join("ledger")),
+        ..Default::default()
+    });
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let out = kit
+        .call(
+            "audio_transcribe",
+            &json!({"file":file,"language":lang}),
+            &ctx,
+        )
+        .unwrap();
+    println!("{}", out.text);
+    assert_eq!(out.data["status"], "done");
+    assert_eq!(out.data["duration_ms"], 30000);
+    assert_eq!(out.data["precision"], "sentence");
+    let engine_core::call::AttachmentContent::Bytes(vtt) = &out.attachments[0].content else {
+        panic!("需要 VTT 附件");
+    };
+    let parsed = engine_txt::subtitles(vtt, &Default::default()).unwrap();
+    assert_eq!(
+        parsed.cues.len(),
+        out.data["segments"].as_array().unwrap().len()
+    );
+    for (cue, segment) in parsed
+        .cues
+        .iter()
+        .zip(out.data["segments"].as_array().unwrap())
+    {
+        assert_eq!(cue.voices[0].text, segment["text"].as_str().unwrap().trim());
+        assert_eq!(cue.start_ms, segment["start_ms"].as_u64().unwrap());
+        assert_eq!(cue.end_ms, segment["end_ms"].as_u64().unwrap());
+    }
+    let text = out.text.to_lowercase();
+    for word in expected {
+        assert!(text.contains(word), "缺少 {word}");
+    }
+    let segments = out.data["segments"].as_array().unwrap();
+    assert!(segments.len() >= 3);
+    assert!(segments[0]["start_ms"].as_u64().unwrap() <= 1000);
+    assert!(segments.last().unwrap()["end_ms"].as_u64().unwrap() >= 20_000);
+    assert!(segments.iter().all(|s| s.get("words").is_none()));
+    assert!(segments.iter().all(|s| s["start_ms"].as_u64().unwrap()
+        < s["end_ms"].as_u64().unwrap()
+        && s["end_ms"].as_u64().unwrap() <= 30000));
+    assert!(
+        segments
+            .windows(2)
+            .all(|s| s[0]["start_ms"].as_u64() <= s[1]["start_ms"].as_u64())
+    );
+}
+
+#[cfg(feature = "samples")]
+#[test]
+#[ignore = "需要本机模型和生成的对话 WAV"]
+fn tool_dialogue_zh() {
+    tool_dialogue("zh", &["引擎", "转写", "云端"]);
+}
+
+#[cfg(feature = "samples")]
+#[test]
+#[ignore = "需要本机模型和生成的对话 WAV"]
+fn tool_dialogue_en() {
+    tool_dialogue("en", &["audio engine", "transcription", "cloud"]);
+}

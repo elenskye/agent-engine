@@ -25,7 +25,7 @@
 - `audio_transcribe`：本机用 SenseVoice 转成带时间点的逐字稿，附一份 `.vtt`；不联网、不花钱。一次最多做 8 分钟，没转完交回一部分和 `next`，再调接着做。
 - `audio_read`、`audio_find`：读、找转好的稿和 `.vtt` / `.srt` 字幕，能按时间、段号、说话人筛；跨两段的句子也找得到。各平台都能用。
 - `engine transcripts list | forget | clear`：看、清留底的稿（`<底>/engine-audio/transcripts/`）。`engine version --json` 的 `features` 多 `audio_local`。
-- `install.sh` 把转写库和模型克隆到 `~/.local/share/engine/audio`（约 280 MB）；没有时别的工具照常。
+- `install.sh` 把转写库和模型克隆到 `~/.local/share/engine/audio`（约 260 MB）；没有时别的工具照常。
 
 ### Rust 接口
 

@@ -10,7 +10,7 @@ use crate::{backend::Utterance, time::RATE, transcript::Word};
 #[cfg(target_os = "macos")]
 use {
     super::{LIBRARY, MODEL, TOKENS},
-    crate::{sys::sherpa::Recognizer, transcript::Precision},
+    crate::{backend::local_identity, sys::sherpa::Recognizer},
     std::{ffi::CStr, path::PathBuf},
 };
 
@@ -39,13 +39,7 @@ impl SenseVoice {
         #[cfg(target_os = "macos")]
         {
             Ok(Self {
-                identity: Identity {
-                    route: "local".into(),
-                    model: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17-int8".into(),
-                    region: None,
-                    precision: Precision::Sentence,
-                    max_piece: Some(MAX_FRAMES as u64),
-                },
+                identity: local_identity(),
                 dir: dir
                     .canonicalize()
                     .map_err(|_| Error::NoLocalModel("找不到本机转写安装目录".into()))?,

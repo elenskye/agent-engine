@@ -89,6 +89,7 @@ fn version_list_and_tools() {
     let v: Value = serde_json::from_str(&run.out).unwrap();
     assert_eq!(v["name"], "agent-engine");
     assert!(v["features"]["render"].is_boolean());
+    assert_eq!(v["features"]["audio_local"], cfg!(feature = "audio-local"));
 
     let run = engine(dir.path(), &["list"], None);
     assert_eq!(run.code, 0);
@@ -126,6 +127,7 @@ fn version_list_and_tools() {
         "audio_prep",
         "audio_read",
         "audio_find",
+        "audio_transcribe",
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }
@@ -836,14 +838,14 @@ fn tool_definition_budgets() {
                     .file_stem()
                     .unwrap()
                     .to_string_lossy()
-                    .starts_with("audio_transcribe")
+                    .eq("audio_transcribe_cloud")
             {
                 specs.push(serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap());
             }
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 86);
+    assert_eq!(specs.len(), 87);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");
@@ -983,4 +985,87 @@ fn transcripts_commands_and_audio_read() {
     );
     assert_eq!(clear.code, 0);
     assert!(store.list().unwrap().is_empty());
+}
+
+#[cfg(all(target_os = "macos", feature = "audio-local"))]
+#[test]
+#[ignore = "需要本机模型和对话 WAV，启动真实 engine 进程"]
+fn audio_transcribe_sigterm_resume() {
+    use engine_audio::{
+        samples,
+        store::{self, Store},
+    };
+    use engine_core::{Cancel, spend::Ledger};
+    use serde_json::json;
+    use std::io::{BufRead, BufReader};
+    let dir = temp();
+    let source_dir = std::env::var_os("ENGINE_AUDIO_SAMPLE_DIR").map(PathBuf::from);
+    if source_dir.is_none() {
+        samples::dialogues(dir.path()).unwrap();
+    }
+    let wav = fs::read(
+        source_dir
+            .as_deref()
+            .unwrap_or(dir.path())
+            .join("dialogue-zh.wav"),
+    )
+    .unwrap();
+    // 生成样本由 samples::wav 写出，固定 PCM16 WAV 头。
+    assert_eq!(&wav[36..40], b"data");
+    let pcm: Vec<_> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    let file = dir.path().join("long.wav");
+    samples::wav(&file, 16000, 1, &pcm.repeat(8)).unwrap();
+    let args = json!({"file":file,"language":"zh"}).to_string();
+    let mut child = Command::new(common::bin())
+        .args(["call", "audio_transcribe", &args, "--progress", "--json"])
+        .env("ENGINE_LEDGER_DIR", dir.path().join("ledger"))
+        .current_dir(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut sent = false;
+    for line in BufReader::new(child.stderr.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if let Ok(value) = serde_json::from_str::<Value>(&line)
+            && value["progress"]["message"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("转写第 2/"))
+        {
+            assert!(
+                Command::new("kill")
+                    .args(["-TERM", &child.id().to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            sent = true;
+            break;
+        }
+    }
+    assert!(sent, "未处理到第二片");
+    let stopped = child.wait_with_output().unwrap();
+    assert!(!stopped.status.success());
+    let store = Store::at(&Ledger::At(dir.path().join("ledger"))).unwrap();
+    let recording = store::fingerprint_file(&file, &Cancel::new()).unwrap();
+    let before = store.summaries(&recording).unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(before[0].0.pieces >= 1);
+    let run = engine(
+        dir.path(),
+        &["call", "audio_transcribe", &args, "--json"],
+        None,
+    );
+    assert_eq!(run.code, 0, "{} {}", run.out, run.err);
+    let done: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(done["data"]["status"], "done");
+    assert_eq!(done["data"]["id"], before[0].0.id());
+    let listed = engine(dir.path(), &["transcripts", "list", "--json"], None);
+    assert_eq!(listed.code, 0);
+    assert!(listed.out.contains(&recording[..12]));
 }

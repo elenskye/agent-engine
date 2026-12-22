@@ -99,7 +99,7 @@ pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
         if k % 1024 == 0 {
             opts.cancel.check()?;
         }
-        let body = trim_body(&clean(&cue.lines.join("\n"), |out, speaker| {
+        let body = trim_body(&clean(&cue.lines.join("\n"), true, |out, speaker| {
             if let Some(speaker) = speaker {
                 out.push_str(speaker);
                 out.push('：');
@@ -279,7 +279,11 @@ pub(crate) fn time(s: &str) -> Option<u64> {
 }
 
 /// 去掉样式标记，留下字和换行；遇到说话人标记时交给调用方处理。
-fn clean(s: &str, mut on_voice: impl FnMut(&mut String, Option<&str>)) -> String {
+fn clean(
+    s: &str,
+    decode_entities: bool,
+    mut on_voice: impl FnMut(&mut String, Option<&str>),
+) -> String {
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -325,8 +329,11 @@ fn clean(s: &str, mut on_voice: impl FnMut(&mut String, Option<&str>)) -> String
         }
         if skip_rt {
             i += 1;
-        } else {
+        } else if decode_entities {
             i += append_text(&chars[i..], &mut out);
+        } else {
+            out.push(c);
+            i += 1;
         }
     }
     out
@@ -344,28 +351,26 @@ fn trim_body(s: &str) -> String {
 fn structured_voices(s: &str) -> Vec<Voice> {
     let mut voices = vec![];
     let mut speaker = None;
-    let text = clean(s, |out, name| {
+    let text = clean(s, false, |out, name| {
         push_voice(&mut voices, speaker.take(), std::mem::take(out));
         speaker = name.and_then(|name| {
-            let chars: Vec<char> = name.chars().collect();
-            let mut decoded = String::new();
-            let mut i = 0;
-            while i < chars.len() {
-                i += append_text(&chars[i..], &mut decoded);
-            }
+            let decoded = decode_entities(name);
             let decoded = decoded.trim();
             (!decoded.is_empty()).then(|| decoded.to_string())
         });
     });
     push_voice(&mut voices, speaker, text);
+    // 只修剪字幕排版的空白，实体明确写出的空白和换行应保留。
     for voice in &mut voices {
-        voice.text = trim_body(&voice.text);
+        voice.text = decode_entities(&trim_body(&voice.text));
     }
+    voices.retain(|v| !v.text.trim().is_empty());
     voices
 }
 
 fn push_voice(voices: &mut Vec<Voice>, speaker: Option<String>, text: String) {
-    let empty = text.trim().is_empty();
+    let empty =
+        text.trim().is_empty() || text.contains('&') && decode_entities(&text).trim().is_empty();
     if let Some(last) = voices.last_mut()
         && (last.speaker == speaker || (speaker.is_none() && empty))
     {
@@ -374,6 +379,16 @@ fn push_voice(voices: &mut Vec<Voice>, speaker: Option<String>, text: String) {
     } else if !empty {
         voices.push(Voice { speaker, text });
     }
+}
+
+fn decode_entities(text: &str) -> String {
+    let chars: Vec<_> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        i += append_text(&chars[i..], &mut out);
+    }
+    out
 }
 
 /// 写一个字或实体，交回吃掉的字数。
@@ -532,7 +547,7 @@ mod tests {
 
     #[test]
     fn structured_empty_and_repeated_voices() {
-        let s = "WEBVTT\n\n00:01.000 --> 00:02.000\n<v S1>第一行</v>\n<v S2><i> </i></v><v S1>第二行</v><v S3> </v>\n\n00:02.000 --> 00:03.000\n<v Empty><i></i></v>\n\n00:03.000 --> 00:04.000\n普通字幕\n";
+        let s = "WEBVTT\n\n00:01.000 --> 00:02.000\n<v S1>第一行</v>\n<v S2><i>&nbsp;</i></v><v S1>第二行</v><v S3> </v>\n\n00:02.000 --> 00:03.000\n<v Empty><i></i></v>\n\n00:03.000 --> 00:04.000\n普通字幕\n";
         let parsed = subtitles(s.as_bytes(), &Options::default()).unwrap();
         assert_eq!(parsed.cues.len(), 3);
         let voices = &parsed.cues[0].voices;

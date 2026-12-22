@@ -2,7 +2,7 @@
   "name": "audio_read",
   "title": "读录音逐字稿",
   "summary": "分页读逐字稿、字幕或某个说话人的发言",
-  "description": "按时间读录音已有的逐字稿或直接读 VTT、SRT 字幕，交回按时间排列的段。还没有完成稿时，先用转写工具。",
+  "description": "按时间读录音已有的逐字稿或直接读 VTT、SRT 字幕，交回按时间排列的段。还没有完成稿时，先用 audio_transcribe。",
   "details": "录音读留底的完成稿，范围和音轨须被稿件覆盖；带说话人的稿优先，其次最新。字幕文件直接读，不留底。时间范围和 segments 二选一，不写取整份稿；时间范围与段的时间有重叠就读。说话人按 S1、S2 等标记筛选。段号从 1 起，只对同一份稿有效。每次最多约 8000 字，next 钉住同一版稿续取，期间重转也不受影响；录音、筛选条件变了或那一版被清掉报 stale_cursor。百炼和本机为句级，OpenAI 为段级，字幕按自身时间。段上标 seam 的是切片接缝，可能有几个字重复。",
   "params": {
     "type": "object",
@@ -91,7 +91,7 @@
     {
       "kind": "no_transcript",
       "message": "找不到盖住所问范围的完成稿。",
-      "hint": "先用 audio_info 看已有稿的范围和没转完的稿；用 audio_transcribe 或 audio_transcribe_cloud 转写所需时间段。",
+      "hint": "先用 audio_info 看已有稿的范围和没转完的稿；用 audio_transcribe 转写所需时间段。",
       "retry": false
     },
     {

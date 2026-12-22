@@ -96,7 +96,7 @@
     {
       "kind": "no_transcript",
       "message": "找不到盖住所问范围的完成稿。",
-      "hint": "先用 audio_info 看已有稿的范围和没转完的稿；用 audio_transcribe 或 audio_transcribe_cloud 转写所需时间段。",
+      "hint": "先用 audio_info 看已有稿的范围和没转完的稿；用 audio_transcribe 转写所需时间段。",
       "retry": false
     }
   ],

@@ -38,17 +38,18 @@ impl Clock for SystemClock {
 
 #[cfg(any(test, feature = "samples"))]
 #[derive(Default)]
-pub struct FakeClock(std::cell::Cell<Duration>);
+pub struct FakeClock(std::sync::Mutex<Duration>);
 #[cfg(any(test, feature = "samples"))]
 impl FakeClock {
     pub fn advance(&self, by: Duration) {
-        self.0.set(self.now().saturating_add(by));
+        let mut now = self.0.lock().unwrap();
+        *now = now.saturating_add(by);
     }
 }
 #[cfg(any(test, feature = "samples"))]
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
-        self.0.get()
+        *self.0.lock().unwrap()
     }
 }
 
@@ -128,6 +129,7 @@ pub fn run<'pcm>(
         if job.deadline.work_remaining().is_zero() {
             return Err(timeout());
         }
+        backend.prepare()?;
         let plan = scan(&settings)?;
         job.cancel.check()?;
         let mut done = vec![];
@@ -199,6 +201,7 @@ pub fn run<'pcm>(
         (None, 0)
     };
     if let Some(draft) = work.resume(version)? {
+        backend.prepare()?;
         return run_draft(job, draft, seen, source, open, backend);
     }
     if version.is_some() {
@@ -207,6 +210,7 @@ pub fn run<'pcm>(
     if job.deadline.work_remaining().is_zero() {
         return Err(Error::Timeout("来不及排切片计划".into()));
     }
+    backend.prepare()?;
     let plan = scan(&settings)?;
     job.cancel.check()?;
     source.check(job.source)?;

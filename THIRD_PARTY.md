@@ -59,3 +59,6 @@
 | --- | --- | --- | --- | --- | --- |
 | OpenCC `TSCharacters.txt` | `ver.1.1.9` | Apache-2.0 | core | 离线逐字简繁折叠，许可证随 `core/src/find/data/` 保存 | [原表](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/data/dictionary/TSCharacters.txt) |
 | PDFium | chromium/8085 | BSD-3-Clause | pdf（feature `pdfium`） | Mac 上静态链接的只读后端，关闭 V8 和 XFA；不进 Git，放 `local/pdf/pdfium/` | [预编译包](https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085) · [许可证](https://pdfium.googlesource.com/pdfium/+/refs/heads/chromium/8085/LICENSE) |
+| sherpa-onnx | v2.0.4 | Apache-2.0 | audio | 本机转写 C API，动态库不进 Git | [项目](https://github.com/k2-fsa/sherpa-onnx) |
+| ONNX Runtime | sherpa-onnx v2.0.4 随附 | MIT | audio | 本机模型 CPU 推理 | [项目](https://github.com/microsoft/onnxruntime) |
+| SenseVoice-Small | 2024-07-17 int8 | FunASR 模型许可 | audio | 中英文离线转写权重，不分发；署名 FunASR / Alibaba SGLab | [项目](https://github.com/FunAudioLLM/SenseVoice) |

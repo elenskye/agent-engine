@@ -4,7 +4,7 @@ use engine_audio::{
     Cancel, Error,
     pcm::{Memory, Pcm},
     time::Origin,
-    vad::scan,
+    vad::{scan, scan_until},
 };
 
 #[test]
@@ -60,5 +60,14 @@ fn short_reads_limit_and_cancel() {
             &mut |_| cancel.cancel()
         ),
         Err(Error::Cancelled)
+    );
+    assert_eq!(
+        scan_until(
+            &mut Memory::new(&samples, Origin::ZERO),
+            513,
+            &Cancel::new(),
+            &mut |_| Err(Error::Timeout("测试时限".into()))
+        ),
+        Err(Error::Timeout("测试时限".into()))
     );
 }

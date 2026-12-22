@@ -2,6 +2,7 @@
 mod find;
 mod media;
 mod read;
+mod transcribe;
 
 use crate::{Error, limits::MAX_FILE_BYTES, store, time};
 use engine_core::{
@@ -14,12 +15,19 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 #[derive(Clone, Default)]
 pub struct Audio {
     pub ledger: Ledger,
+    pub model_dir: Option<PathBuf>,
+    pub backend: Option<Arc<dyn Fn() -> Box<dyn crate::backend::Backend> + Send + Sync>>,
+    pub clock: Option<Arc<dyn crate::job::Clock + Send + Sync>>,
+    /// 命令行在造工具包时指定起算点，库调用默认从执行时起算。
+    pub clock_start: Option<Duration>,
+    pub vad_params: Option<crate::plan::Params>,
 }
 
 pub fn toolkit() -> Toolkit<Audio> {
@@ -32,6 +40,7 @@ pub fn toolkit_with(audio: Audio) -> Toolkit<Audio> {
         include_str!("../../tools/audio_prep.json"),
         include_str!("../../tools/audio_read.json"),
         include_str!("../../tools/audio_find.json"),
+        include_str!("../../tools/audio_transcribe.json"),
     ]
     .iter()
     .map(|s| serde_json::from_str(s).expect("工具清单"))
@@ -44,6 +53,7 @@ pub fn toolkit_with(audio: Audio) -> Toolkit<Audio> {
             ("audio_prep", Handler::new(media::prep)),
             ("audio_read", Handler::new(read::run)),
             ("audio_find", Handler::new(find::run)),
+            ("audio_transcribe", Handler::new(transcribe::run)),
         ],
     )
     .expect("清单和实现一一对应")

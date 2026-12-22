@@ -74,6 +74,7 @@ fn main() -> ExitCode {
 fn features() -> Value {
     json!({
         "pdf": cfg!(target_os = "macos"),
+        "audio_local": cfg!(feature = "audio-local"),
         "pdfium": cfg!(feature = "pdfium"),
         "render": cfg!(all(feature = "render", target_os = "macos")),
     })
@@ -81,6 +82,7 @@ fn features() -> Value {
 
 /// 照调用方的 context 造各引擎的工具包。
 fn kits(context: &Context) -> Result<Kits<'static>, String> {
+    let audio_clock = std::sync::Arc::new(engine_audio::job::SystemClock::default());
     let mut kits: Kits<'static> = Vec::new();
     // 覆盖照各引擎原来的清单认名字（关掉的工具不在覆盖后的清单里）
     let mut known: Vec<String> = Vec::new();
@@ -133,6 +135,9 @@ fn kits(context: &Context) -> Result<Kits<'static>, String> {
         context,
         engine_audio::tools::toolkit_with(engine_audio::tools::Audio {
             ledger: context.ledger(),
+            clock: Some(audio_clock),
+            clock_start: Some(std::time::Duration::ZERO),
+            ..Default::default()
         }),
     )?;
 
