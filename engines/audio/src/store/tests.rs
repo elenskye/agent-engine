@@ -1,0 +1,407 @@
+use super::*;
+use crate::{
+    backend::Raw,
+    plan::{Params, Plan},
+    time::Origin,
+};
+
+pub(crate) fn settings() -> Settings {
+    Settings {
+        recording: "a".repeat(64),
+        route: "local".into(),
+        model: "fake-1".into(),
+        region: None,
+        language: None,
+        track: 1,
+        range: None,
+        speakers: false,
+        speaker_count: None,
+    }
+}
+
+pub(crate) fn plan() -> Plan {
+    Plan {
+        version: crate::plan::VERSION,
+        vad: "fake".into(),
+        params: Params {
+            on: 0.5,
+            off: 0.3,
+            min_silence_ms: 100,
+            min_speech_ms: 100,
+            pad_ms: 0,
+        },
+        origin: Origin::ZERO,
+        range: [0, 48000],
+        pieces: (0..3)
+            .map(|i| crate::plan::Piece {
+                frames: [i * 16000, (i + 1) * 16000],
+                cut: [None, None],
+                speech: vec![[i * 16000, (i + 1) * 16000]],
+            })
+            .collect(),
+    }
+}
+
+const SOURCE: Source = Source {
+    bytes: 10,
+    modified_ns: 20,
+};
+
+#[test]
+fn fingerprint_is_stable() {
+    let mut s = settings();
+    assert_eq!(
+        s.fingerprint(),
+        "7f80cd090eb1f263dfc8fd2e480ee926f7d294eb8f7473a9c0dbe1ef5108e405"
+    );
+    s.language = Some("auto".into());
+    assert_eq!(
+        s.fingerprint(),
+        "7f80cd090eb1f263dfc8fd2e480ee926f7d294eb8f7473a9c0dbe1ef5108e405"
+    );
+    s.language = Some("zh".into());
+    s.range = Some([16000, 32000]);
+    assert_eq!(
+        s.fingerprint(),
+        "adc0d78bc898660634c678feebb83f8c51de60c615d419cf113fc090c7b72de0"
+    );
+}
+
+#[test]
+fn version_survives_clear_and_busy_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let s = settings();
+    let mut work = store.begin(&s).unwrap();
+    assert!(matches!(store.begin(&s), Err(Error::Busy)));
+    let mut draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
+    let id = draft.state().id();
+    draft.commit(Raw::default()).unwrap();
+    assert_eq!(store.forget(&s.recording).unwrap(), 0);
+    drop(draft);
+    drop(work);
+    assert_eq!(store.forget(&s.recording).unwrap(), 1);
+    assert!(matches!(
+        store.version(&s.recording, &id),
+        Err(Error::StaleCursor)
+    ));
+    let mut work = store.begin(&s).unwrap();
+    let draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
+    assert_eq!(draft.state().version, 2);
+}
+
+#[test]
+fn tracks_normalize_using_decoded_end() {
+    let track = Track {
+        origin: Origin::ZERO,
+        frames: 960000,
+    };
+    assert_eq!(
+        track.normalize(None, Some(59000)).unwrap(),
+        Some([0, 944000])
+    );
+    assert_eq!(track.normalize(Some(0), Some(60000)).unwrap(), None);
+    assert!(track.normalize(None, Some(0)).is_err());
+    assert_eq!(track.normalize(None, None).unwrap(), None);
+}
+
+fn finish(work: &mut Work, plan: &Plan) -> Finished {
+    let mut draft = work.create(plan, Precision::Sentence, SOURCE).unwrap();
+    for _ in &plan.pieces {
+        draft.commit(Raw::default()).unwrap();
+    }
+    let t = Transcript::from_state(draft.state(), vec![], 0);
+    draft.finish(&t, 0).unwrap()
+}
+
+#[test]
+fn damaged_and_future_versions() {
+    for damage in [
+        "state",
+        "short",
+        "line",
+        "tail",
+        "transcript",
+        "half",
+        "future",
+        "field",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let s = settings();
+        let mut work = store.begin(&s).unwrap();
+        let id = if damage == "transcript" {
+            finish(&mut work, &plan()).state.id()
+        } else {
+            let mut draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
+            draft.commit(Raw::default()).unwrap();
+            draft.state().id()
+        };
+        drop(work);
+        let path = dir
+            .path()
+            .join(&s.recording)
+            .join(format!("{}-1", s.fingerprint()));
+        let state = path.join("state.json");
+        let pieces = path.join("pieces.jsonl");
+        match damage {
+            "state" => fs::write(&state, b"{").unwrap(),
+            "short" => fs::write(&pieces, b"").unwrap(),
+            "line" => {
+                let len = fs::metadata(&pieces).unwrap().len() as usize;
+                fs::write(&pieces, vec![b'\n'; len]).unwrap();
+            }
+            "tail" => {
+                use std::io::Write;
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&pieces)
+                    .unwrap()
+                    .write_all(b"garbage")
+                    .unwrap();
+            }
+            "transcript" => fs::remove_file(path.join("transcript.json")).unwrap(),
+            "half" => fs::remove_file(&state).unwrap(),
+            _ => {
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+                if damage == "future" {
+                    value["format"] = 2.into();
+                } else {
+                    value["unknown"] = true.into();
+                }
+                fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
+            }
+        }
+        let mut work = store.begin(&s).unwrap();
+        let result = work.resume(None).unwrap();
+        if damage == "tail" {
+            let draft = result.unwrap();
+            assert_eq!(draft.done().len(), 1);
+            assert_eq!(
+                fs::metadata(&pieces).unwrap().len(),
+                draft.state().committed
+            );
+        } else {
+            assert!(result.is_none(), "{damage}");
+            assert!(store.current(&s).unwrap().is_none());
+            let draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
+            assert_eq!(draft.state().version, 2);
+        }
+        drop(work);
+        if matches!(damage, "future" | "field") {
+            assert!(matches!(
+                store.version(&s.recording, &id),
+                Err(Error::StaleCursor)
+            ));
+            store.forget(&s.recording).unwrap();
+            assert!(state.exists());
+        }
+    }
+}
+
+#[test]
+fn best_coverage_and_tracks_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let s = settings();
+    let track = Track {
+        origin: Origin::ZERO,
+        frames: 48000,
+    };
+    store.save_track(&s.recording, 1, track).unwrap();
+    assert_eq!(store.tracks(&s.recording).unwrap()[&1], track);
+    let full = finish(&mut store.begin(&s).unwrap(), &plan());
+    let mut short = s.clone();
+    short.range = Some([0, 16000]);
+    short.speakers = true;
+    let mut p = plan();
+    p.range = [0, 16000];
+    p.pieces.truncate(1);
+    let mut work = store.begin(&short).unwrap();
+    let mut draft = work.create(&p, Precision::Sentence, SOURCE).unwrap();
+    draft.commit(Raw::default()).unwrap();
+    let t = Transcript::from_state(draft.state(), vec![], 1);
+    let short = draft.finish(&t, 1).unwrap();
+    assert_eq!(store.best(&s.recording, 1, None).unwrap().unwrap(), full);
+    assert_eq!(
+        store
+            .best(&s.recording, 1, Some([0, 1000]))
+            .unwrap()
+            .unwrap(),
+        short
+    );
+    assert_eq!(
+        store
+            .best(&s.recording, 1, Some([0, 1001]))
+            .unwrap()
+            .unwrap(),
+        full
+    );
+    assert!(
+        store
+            .best(&s.recording, 1, Some([0, 3001]))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn locks_are_close_on_exec_and_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().join("transcripts"));
+    let s = settings();
+    let mut work = store.begin(&s).unwrap();
+    finish(&mut work, &plan());
+    let mut child = std::process::Command::new("sleep")
+        .arg("2")
+        .spawn()
+        .unwrap();
+    drop(work);
+    let acquired = store.begin(&s);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(acquired.is_ok());
+    let path = store.root.join(&s.recording);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(path.join(".lock"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(path.join(format!("{}-1/state.json", s.fingerprint())))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn clear_rechecks_age_and_recovers_interrupted_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let s = settings();
+    let f = finish(&mut store.begin(&s).unwrap(), &plan());
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join(&s.recording).join(".lock"))
+        .unwrap();
+    let cutoff = SystemTime::now() - Duration::from_secs(10);
+    lock.set_modified(cutoff - Duration::from_secs(10)).unwrap();
+    assert_eq!(store.clear(Some(cutoff), false).unwrap().len(), 1);
+    assert!(store.current(&s).unwrap().is_some());
+    assert!(store.clear(Some(cutoff), true).unwrap().is_empty());
+    let interrupted = store.clone().with_fault(|point| {
+        if point == Point::RemoveMoved {
+            Err(Error::Internal("故障".into()))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(interrupted.clear(None, true).is_err());
+    assert!(matches!(
+        store.version(&s.recording, &f.state.id()),
+        Err(Error::StaleCursor)
+    ));
+    assert_eq!(store.clear(None, true).unwrap()[0].versions, 1);
+    assert!(entries(&dir.path().join(&s.recording)).unwrap().is_empty());
+    let new = finish(&mut store.begin(&s).unwrap(), &plan());
+    assert_eq!(new.state.version, 2);
+}
+
+#[test]
+fn interrupted_counter_and_tail_cleanup_are_retryable() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let s = settings();
+    let mut work = store.begin(&s).unwrap();
+    let mut draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
+    draft.commit(Raw::default()).unwrap();
+    drop(draft);
+    drop(work);
+    let rec = dir.path().join(&s.recording);
+    let key = s.fingerprint();
+    let mut lock = fs::OpenOptions::new()
+        .append(true)
+        .open(rec.join(format!("{key}.lock")))
+        .unwrap();
+    lock.write_all(&[2, 0]).unwrap();
+    drop(lock);
+    let path = rec.join(format!("{key}-1/pieces.jsonl"));
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"tail")
+        .unwrap();
+    let faulty = store.clone().with_fault(|point| {
+        if matches!(point, Point::Truncate | Point::CounterTruncate) {
+            Err(Error::Internal("故障".into()))
+        } else {
+            Ok(())
+        }
+    });
+    let mut work = faulty.begin(&s).unwrap();
+    assert!(work.resume(None).is_err());
+    assert!(work.create(&plan(), Precision::Sentence, SOURCE).is_err());
+    drop(work);
+    let mut work = store.begin(&s).unwrap();
+    assert_eq!(work.resume(None).unwrap().unwrap().done().len(), 1);
+    assert_eq!(
+        work.create(&plan(), Precision::Sentence, SOURCE)
+            .unwrap()
+            .state()
+            .version,
+        2
+    );
+}
+
+#[test]
+fn interrupted_track_cache_can_be_recounted_or_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let s = settings();
+    let track = Track {
+        origin: Origin::ZERO,
+        frames: 48000,
+    };
+    for point in [
+        Point::Write("tracks.json"),
+        Point::Rename("tracks.json"),
+        Point::Sync("tracks.json"),
+        Point::Touch,
+    ] {
+        let interrupted = store.clone().with_fault(move |p| {
+            if p == point {
+                Err(Error::Internal("故障".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(interrupted.save_track(&s.recording, 1, track).is_err());
+        store.save_track(&s.recording, 1, track).unwrap();
+        assert_eq!(store.tracks(&s.recording).unwrap()[&1], track);
+    }
+    let interrupted = store.clone().with_fault(|p| {
+        if p == Point::RemoveTracks {
+            Err(Error::Internal("故障".into()))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(interrupted.clear(None, true).is_err());
+    store.clear(None, true).unwrap();
+    assert!(store.tracks(&s.recording).unwrap().is_empty());
+}

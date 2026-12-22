@@ -4,14 +4,20 @@
 //! 时间一律相对原媒体的时间线，内部只用 16 kHz 的整数采样帧（§2）。
 
 pub mod backend;
+#[cfg(feature = "decode")]
+pub mod decode;
 mod error;
+pub mod job;
 pub mod limits;
 #[cfg(feature = "local-sensevoice")]
 pub mod local;
 pub mod merge;
 pub mod pcm;
 pub mod plan;
-#[cfg(all(target_os = "macos", feature = "local-sensevoice"))]
+#[cfg(all(target_os = "macos", feature = "samples"))]
+pub mod samples;
+pub mod store;
+#[cfg(all(target_os = "macos", feature = "decode"))]
 mod sys;
 pub mod time;
 pub mod transcript;

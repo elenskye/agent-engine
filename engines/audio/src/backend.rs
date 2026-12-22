@@ -61,3 +61,6 @@ pub trait Backend {
     /// 转一片。同一片再转一次，结果可以不同；取消了报 [`Error::Cancelled`]。
     fn transcribe(&mut self, request: &Request<'_>) -> Result<Raw, Error>;
 }
+
+#[cfg(any(test, feature = "samples"))]
+pub mod fake;

@@ -1,0 +1,308 @@
+use super::disk::private_options;
+use super::*;
+use crate::{
+    backend::Raw,
+    merge,
+    plan::{self, Plan},
+};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
+};
+
+pub struct Work {
+    store: Store,
+    settings: Settings,
+    dir: PathBuf,
+    key: String,
+    lock: File,
+}
+
+impl Work {
+    pub(super) fn begin(store: Store, settings: Settings) -> Result<Self, Error> {
+        let dir = store.recording(&settings.recording)?;
+        store.mkdir(&dir)?;
+        let key = settings.fingerprint();
+        let lock_file = store.open_lock(&dir.join(format!("{key}.lock")))?;
+        lock(&lock_file, false, Duration::ZERO)?;
+        let recording_lock = store.recording_lock(&dir, true)?;
+        store.touch(&recording_lock)?;
+        drop(recording_lock);
+        let work = Self {
+            store,
+            settings,
+            dir,
+            key,
+            lock: lock_file,
+        };
+        work.clean_incomplete()?;
+        Ok(work)
+    }
+    fn clean_incomplete(&self) -> Result<(), Error> {
+        for path in entries(&self.dir)? {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if let Some(original) = name.strip_suffix(".removed")
+                && version_name(Path::new(original)).is_some_and(|(key, _)| key == self.key)
+            {
+                self.store.point(Point::Remove)?;
+                fs::remove_dir_all(&path)?;
+                sync_dir(&self.dir)?;
+            } else if version_name(&path).is_some_and(|(key, _)| key == self.key)
+                && !path.join("state.json").exists()
+            {
+                self.store.remove_version(&path)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn current(&self) -> Result<Option<Finished>, Error> {
+        self.store.current(&self.settings)
+    }
+    pub fn version(&self, id: &str) -> Result<Version, Error> {
+        let version = self.store.version(&self.settings.recording, id)?;
+        if version.state().settings != self.settings {
+            return Err(Error::StaleCursor);
+        }
+        Ok(version)
+    }
+    /// 恢复指定的运行版，或最新的可读运行版。损坏的普通稿另起一版。
+    pub fn resume(&mut self, version: Option<u32>) -> Result<Option<Draft<'_>>, Error> {
+        let mut states: Vec<_> = self
+            .store
+            .states(&self.dir)?
+            .into_iter()
+            .filter(|(_, s)| {
+                s.settings == self.settings
+                    && s.status == Status::Running
+                    && version.is_none_or(|v| v == s.version)
+            })
+            .collect();
+        states.sort_by_key(|(_, s)| std::cmp::Reverse(s.version));
+        let Some((path, state)) = states.into_iter().next() else {
+            return Ok(None);
+        };
+        if state.merge_version != merge::VERSION {
+            return Ok(None);
+        }
+        let Some(plan) = read_json::<Plan>(&path.join("plan.json"))? else {
+            return Ok(None);
+        };
+        if plan.version != plan::VERSION
+            || !plan_matches(&self.settings, &plan)
+            || state.covers != covers(&plan)
+            || state.pieces as usize > plan.pieces.len()
+        {
+            return Ok(None);
+        }
+        let Some(done) = self.recover_pieces(&path, &state)? else {
+            return Ok(None);
+        };
+        Ok(Some(Draft {
+            work: self,
+            path,
+            state,
+            plan,
+            done,
+            failed: false,
+        }))
+    }
+    fn recover_pieces(&self, path: &Path, state: &State) -> Result<Option<Vec<Raw>>, Error> {
+        let file = match private_options()
+            .read(true)
+            .write(true)
+            .open(path.join("pieces.jsonl"))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((state.committed == 0 && state.pieces == 0).then(Vec::new));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let len = file.metadata()?.len();
+        if len < state.committed {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        (&file).take(state.committed).read_to_end(&mut bytes)?;
+        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let mut done = Vec::new();
+        for line in bytes.split_inclusive(|b| *b == b'\n') {
+            let Ok(raw) = serde_json::from_slice::<Raw>(line) else {
+                return Ok(None);
+            };
+            done.push(raw);
+        }
+        if done.len() != state.pieces as usize {
+            return Ok(None);
+        }
+        if len > state.committed {
+            self.store.point(Point::Truncate)?;
+            file.set_len(state.committed)?;
+            file.sync_all()?;
+        }
+        Ok(Some(done))
+    }
+    fn next_version(&mut self) -> Result<u32, Error> {
+        // 设置锁不能替换 inode。固定 4 字节的递增记录，刷盘之后才能建目录。
+        // 写到一半被杀的尾巴没有对应版本，截掉就能重用。
+        let len = self.lock.metadata()?.len();
+        let complete = len / 4 * 4;
+        let mut last = [0u8; 4];
+        if complete >= 4 {
+            self.lock.seek(SeekFrom::Start(complete - 4))?;
+            self.lock.read_exact(&mut last)?;
+        }
+        let existing = entries(&self.dir)?
+            .iter()
+            .filter_map(|path| version_name(path))
+            .filter(|(key, _)| *key == self.key)
+            .map(|(_, v)| v)
+            .max()
+            .unwrap_or(0);
+        let version = u32::from_le_bytes(last)
+            .max(existing)
+            .checked_add(1)
+            .ok_or_else(|| Error::Internal("稿件版本号已用完".into()))?;
+        if len != complete {
+            self.store.point(Point::CounterTruncate)?;
+            self.lock.set_len(complete)?;
+        }
+        self.lock.seek(SeekFrom::Start(complete))?;
+        self.store.point(Point::Counter)?;
+        self.lock.write_all(&version.to_le_bytes())?;
+        self.lock.sync_all()?;
+        Ok(version)
+    }
+    pub fn create(
+        &mut self,
+        plan: &Plan,
+        precision: Precision,
+        source: Source,
+    ) -> Result<Draft<'_>, Error> {
+        if plan.version != plan::VERSION || !plan_matches(&self.settings, plan) {
+            return Err(Error::BadArgs("切片计划和设置不符".into()));
+        }
+        let version = self.next_version()?;
+        let path = self.dir.join(format!("{}-{version}", self.key));
+        self.store.mkdir(&path)?;
+        self.store
+            .atomic_json(&path.join("plan.json"), plan, "plan.json")?;
+        let state = State {
+            format: FORMAT,
+            settings: self.settings.clone(),
+            merge_version: merge::VERSION,
+            precision,
+            version,
+            status: Status::Running,
+            source,
+            pieces: 0,
+            committed: 0,
+            created: now(),
+            finished: None,
+            speakers: 0,
+            covers: covers(plan),
+        };
+        self.store
+            .atomic_json(&path.join("state.json"), &state, "state.json")?;
+        Ok(Draft {
+            work: self,
+            path,
+            state,
+            plan: plan.clone(),
+            done: vec![],
+            failed: false,
+        })
+    }
+}
+
+fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
+    let [start, end] = plan.range;
+    start <= end
+        && settings.range.map_or(start == 0, |r| r == plan.range)
+        && plan
+            .pieces
+            .iter()
+            .all(|p| start <= p.frames[0] && p.frames[0] < p.frames[1] && p.frames[1] <= end)
+        && plan
+            .pieces
+            .windows(2)
+            .all(|p| p[0].frames[0] <= p[1].frames[0] && p[0].frames[1] <= p[1].frames[1])
+}
+fn covers(plan: &Plan) -> [u64; 2] {
+    plan.range.map(|frame| plan.origin.ms(frame))
+}
+
+/// 借用设置锁的拥有者，直到稿件交回，锁都不会提前释放。
+pub struct Draft<'w> {
+    work: &'w mut Work,
+    path: PathBuf,
+    state: State,
+    plan: Plan,
+    done: Vec<Raw>,
+    failed: bool,
+}
+impl Draft<'_> {
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+    pub fn done(&self) -> &[Raw] {
+        &self.done
+    }
+    pub fn commit(&mut self, raw: Raw) -> Result<(), Error> {
+        if self.failed || self.done.len() >= self.plan.pieces.len() {
+            return Err(Error::Internal("稿件不能再提交片".into()));
+        }
+        // 写到中途出错，必须重新打开，从磁盘提交点恢复。
+        self.failed = true;
+        let mut bytes =
+            serde_json::to_vec(&raw).map_err(|_| Error::Internal("无法保存片结果".into()))?;
+        bytes.push(b'\n');
+        let store = &self.work.store;
+        store.point(Point::Append)?;
+        let mut file = private_options()
+            .append(true)
+            .create(true)
+            .open(self.path.join("pieces.jsonl"))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        let mut state = self.state.clone();
+        state.pieces += 1;
+        state.committed += bytes.len() as u64;
+        store.atomic_json(&self.path.join("state.json"), &state, "state.json")?;
+        self.state = state;
+        self.done.push(raw);
+        self.failed = false;
+        Ok(())
+    }
+    pub fn finish(self, transcript: &Transcript, speakers: u32) -> Result<Finished, Error> {
+        if self.failed
+            || self.done.len() != self.plan.pieces.len()
+            || *transcript
+                != Transcript::from_state(&self.state, transcript.segments.clone(), speakers)
+        {
+            return Err(Error::Internal("稿件未完成或与设置不相符".into()));
+        }
+        let store = &self.work.store;
+        let path = self.path.join("transcript.json");
+        if read_json::<Transcript>(&path)?.as_ref() != Some(transcript) {
+            store.atomic_json(&path, transcript, "transcript.json")?;
+        }
+        let mut state = self.state;
+        state.status = Status::Done;
+        state.finished = Some(now());
+        state.speakers = speakers;
+        store.atomic_json(&self.path.join("state.json"), &state, "state.json")?;
+        Ok(Finished {
+            state,
+            transcript: transcript.clone(),
+        })
+    }
+}

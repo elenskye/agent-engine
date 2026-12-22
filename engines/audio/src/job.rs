@@ -1,0 +1,377 @@
+//! 一次调用的转写流程，解码和排计划由调用方提供。
+
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    Cancel, Error,
+    backend::{Backend, Raw, Request},
+    limits::{CALL_BUDGET, CALL_RESERVE},
+    merge,
+    pcm::Pcm,
+    plan::Plan,
+    store::{self, Draft, Finished, Settings, Source, State, Status, Store, Transcript, Version},
+    time::Frame,
+    transcript::Segment,
+};
+use serde::Serialize;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// 单调时间，起点由调用方提供。
+pub trait Clock {
+    fn now(&self) -> Duration;
+}
+pub struct SystemClock(Instant);
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self(Instant::now())
+    }
+}
+impl Clock for SystemClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+#[cfg(any(test, feature = "samples"))]
+#[derive(Default)]
+pub struct FakeClock(std::cell::Cell<Duration>);
+#[cfg(any(test, feature = "samples"))]
+impl FakeClock {
+    pub fn advance(&self, by: Duration) {
+        self.0.set(self.now().saturating_add(by));
+    }
+}
+#[cfg(any(test, feature = "samples"))]
+impl Clock for FakeClock {
+    fn now(&self) -> Duration {
+        self.0.get()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Deadline<'a> {
+    clock: &'a dyn Clock,
+    start: Duration,
+}
+impl<'a> Deadline<'a> {
+    pub fn new(clock: &'a dyn Clock, start: Duration) -> Self {
+        Self { clock, start }
+    }
+    pub fn remaining(&self) -> Duration {
+        CALL_BUDGET.saturating_sub(self.clock.now().saturating_sub(self.start))
+    }
+    pub fn work_remaining(&self) -> Duration {
+        self.remaining().saturating_sub(CALL_RESERVE)
+    }
+}
+
+pub struct Job<'a> {
+    pub store: Option<&'a Store>,
+    /// 已按实测音轨边界归一的设置。
+    pub settings: Settings,
+    pub source: &'a Path,
+    pub fresh: bool,
+    pub after: Option<&'a str>,
+    pub deadline: Deadline<'a>,
+    pub cancel: &'a Cancel,
+    pub progress: &'a dyn Fn(usize, usize),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Next {
+    pub after: String,
+    pub fresh: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// 完整稿供 VTT，segments 是从游标后交给模型的段。
+    Done {
+        transcript: Transcript,
+        segments: Vec<Segment>,
+        cached: bool,
+    },
+    Partial {
+        id: String,
+        segments: Vec<Segment>,
+        total: u32,
+        done_ms: u64,
+        next: Next,
+    },
+}
+
+/// scan 只在新建时调用；open 交回从第 0 帧开始的顺读 PCM。
+pub fn run<'pcm>(
+    job: &Job<'_>,
+    open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
+    scan: &mut dyn FnMut(&Settings) -> Result<Plan, Error>,
+    backend: &mut dyn Backend,
+) -> Result<Outcome, Error> {
+    let source = Source::read(job.source)?;
+    let settings = job.settings.normalized();
+    let identity = backend.identity();
+    if settings.route != identity.route
+        || settings.model != identity.model
+        || settings.region != identity.region
+    {
+        return Err(Error::BadArgs("转写后端和设置不符".into()));
+    }
+    let precision = identity.precision;
+    let cursor = job.after.map(parse_cursor).transpose()?;
+    job.cancel.check()?;
+    let Some(store) = job.store else {
+        if cursor.is_some() {
+            return Err(Error::StaleCursor);
+        }
+        if job.deadline.work_remaining().is_zero() {
+            return Err(timeout());
+        }
+        let plan = scan(&settings)?;
+        job.cancel.check()?;
+        let mut done = vec![];
+        process(job, &plan, 0, source, open, backend, &mut |raw| {
+            done.push(raw);
+            Ok(())
+        })?;
+        if done.len() != plan.pieces.len() {
+            return Err(timeout());
+        }
+        let merged = merge::merge(&plan, &done, precision);
+        source.check(job.source)?;
+        let state = State {
+            format: store::FORMAT,
+            settings,
+            merge_version: merge::VERSION,
+            precision,
+            version: 0,
+            status: Status::Done,
+            source,
+            pieces: done.len() as u32,
+            committed: 0,
+            created: 0,
+            finished: None,
+            speakers: merged.speakers,
+            covers: plan.range.map(|f| plan.origin.ms(f)),
+        };
+        let mut transcript = Transcript::from_state(&state, merged.segments, merged.speakers);
+        transcript.id.clear();
+        return Ok(Outcome::Done {
+            segments: transcript.segments.clone(),
+            transcript,
+            cached: false,
+        });
+    };
+    // 完成稿可以在另一进程重转时直接读取。
+    if let Some((id, seen)) = cursor {
+        let version = store.version(&settings.recording, id)?;
+        if version.state().settings != settings {
+            return Err(Error::StaleCursor);
+        }
+        if let Version::Done(f) = version {
+            source.check(job.source)?;
+            return finished(f, seen, true);
+        }
+    } else if !job.fresh
+        && let Some(f) = store.current(&settings)?
+    {
+        source.check(job.source)?;
+        return finished(f, 0, true);
+    }
+    let mut work = store.begin(&settings)?;
+    // 查完到拿锁之间，别的进程可能刚完成。
+    let (version, seen) = if let Some((id, seen)) = cursor {
+        match work.version(id)? {
+            Version::Done(f) => {
+                source.check(job.source)?;
+                return finished(f, seen, true);
+            }
+            Version::Running(s) => (Some(s.version), seen),
+        }
+    } else {
+        if !job.fresh
+            && let Some(f) = work.current()?
+        {
+            source.check(job.source)?;
+            return finished(f, 0, true);
+        }
+        (None, 0)
+    };
+    if let Some(draft) = work.resume(version)? {
+        return run_draft(job, draft, seen, source, open, backend);
+    }
+    if version.is_some() {
+        return Err(Error::StaleCursor);
+    }
+    if job.deadline.work_remaining().is_zero() {
+        return Err(Error::Timeout("来不及排切片计划".into()));
+    }
+    let plan = scan(&settings)?;
+    job.cancel.check()?;
+    source.check(job.source)?;
+    let draft = work.create(&plan, precision, source)?;
+    run_draft(job, draft, 0, source, open, backend)
+}
+
+fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {
+    let (id, seen) = after.rsplit_once('.').ok_or(Error::StaleCursor)?;
+    let seen = seen.parse::<u32>().map_err(|_| Error::StaleCursor)?;
+    Ok((id, seen))
+}
+fn finished(f: Finished, seen: u32, cached: bool) -> Result<Outcome, Error> {
+    let segments = f
+        .transcript
+        .segments
+        .get(seen as usize..)
+        .ok_or(Error::StaleCursor)?
+        .to_vec();
+    Ok(Outcome::Done {
+        transcript: f.transcript,
+        segments,
+        cached,
+    })
+}
+fn timeout() -> Error {
+    Error::Timeout("没有留底，已做的没有保存".into())
+}
+
+fn run_draft<'pcm>(
+    job: &Job<'_>,
+    mut draft: Draft<'_>,
+    seen: u32,
+    source: Source,
+    open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
+    backend: &mut dyn Backend,
+) -> Result<Outcome, Error> {
+    let plan = draft.plan().clone();
+    let precision = draft.state().precision;
+    if seen > 0 && merge::merge(&plan, draft.done(), precision).segments.len() < seen as usize {
+        return Err(Error::StaleCursor);
+    }
+    process(
+        job,
+        &plan,
+        draft.done().len(),
+        source,
+        open,
+        backend,
+        &mut |raw| draft.commit(raw),
+    )?;
+    let merged = merge::merge(&plan, draft.done(), precision);
+    source.check(job.source)?;
+    if draft.done().len() == plan.pieces.len() {
+        let transcript = Transcript::from_state(draft.state(), merged.segments, merged.speakers);
+        let f = draft.finish(&transcript, merged.speakers)?;
+        return finished(f, seen, false);
+    }
+    let id = draft.state().id();
+    let total = merged.segments.len() as u32;
+    let segments = merged
+        .segments
+        .get(seen as usize..)
+        .ok_or(Error::StaleCursor)?
+        .to_vec();
+    Ok(Outcome::Partial {
+        next: Next {
+            after: format!("{id}.{total}"),
+            fresh: false,
+        },
+        id,
+        segments,
+        total,
+        done_ms: merged.done_ms,
+    })
+}
+
+fn process<'pcm>(
+    job: &Job<'_>,
+    plan: &Plan,
+    first: usize,
+    source: Source,
+    open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
+    backend: &mut dyn Backend,
+    commit: &mut dyn FnMut(Raw) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut pcm = None;
+    let mut at: Frame = 0;
+    let mut previous = Vec::<i16>::new();
+    let mut times = std::collections::VecDeque::<Duration>::new();
+    for (index, piece) in plan.pieces.iter().enumerate().skip(first) {
+        job.cancel.check()?;
+        let budget = job.deadline.work_remaining();
+        let estimate = if times.is_empty() {
+            Duration::ZERO
+        } else {
+            times.iter().sum::<Duration>() / times.len() as u32
+        };
+        if budget.is_zero() || estimate > budget {
+            break;
+        }
+        let start = job.deadline.clock.now();
+        if pcm.is_none() {
+            pcm = Some(open()?);
+        }
+        let reader = pcm.as_mut().expect("opened PCM");
+        if reader.origin() != plan.origin {
+            return Err(Error::Changed);
+        }
+        let [begin, end] = piece.frames;
+        let overlap = at.saturating_sub(begin) as usize;
+        if overlap > previous.len() || end < at && overlap > 0 {
+            return Err(Error::Internal("切片计划不能顺读".into()));
+        }
+        while begin > at {
+            let block = (begin - at).min(1_048_576);
+            if reader.skip(block, job.cancel)? != block {
+                return Err(Error::Changed);
+            }
+            at += block;
+            if job.deadline.work_remaining().is_zero() {
+                return Ok(());
+            }
+        }
+        let mut samples = previous[previous.len() - overlap..].to_vec();
+        samples.resize((end - begin) as usize, 0);
+        let mut filled = overlap;
+        while filled < samples.len() {
+            job.cancel.check()?;
+            let limit = samples.len().min(filled + 16384);
+            let n = reader.read(&mut samples[filled..limit])?;
+            if n == 0 {
+                return Err(Error::Changed);
+            }
+            filled += n;
+            if job.deadline.work_remaining().is_zero() {
+                return Ok(());
+            }
+        }
+        if job.deadline.work_remaining().is_zero() || estimate > job.deadline.work_remaining() {
+            break;
+        }
+        (job.progress)(index + 1, plan.pieces.len());
+        let raw = backend.transcribe(&Request {
+            index,
+            pcm: &samples,
+            language: job.settings.language.as_deref().filter(|l| *l != "auto"),
+            cancel: job.cancel,
+        })?;
+        source.check(job.source)?;
+        commit(raw)?;
+        at = end;
+        // 下片可能复用当前位置之前的一小段。
+        let keep = plan
+            .pieces
+            .get(index + 1)
+            .map_or(0, |next| end.saturating_sub(next.frames[0])) as usize;
+        if keep > samples.len() {
+            return Err(Error::Internal("切片重叠超出范围".into()));
+        }
+        previous = samples[samples.len() - keep..].to_vec();
+        if times.len() == 3 {
+            times.pop_front();
+        }
+        times.push_back(job.deadline.clock.now().saturating_sub(start));
+    }
+    Ok(())
+}

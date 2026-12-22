@@ -630,7 +630,6 @@ name = "engine-audio"
 version = "1.7.0"
 dependencies = [
  "block2",
- "dispatch2",
  "earshot",
  "engine-core",
  "engine-txt",
@@ -1625,6 +1624,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-image",
+ "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation",
  "objc2-image-io",
