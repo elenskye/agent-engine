@@ -472,7 +472,7 @@ impl UsageReport {
 }
 
 /// RFC 3339 的 UTC 时间，到秒。窗口和文件名都用同一格式比较。
-pub(crate) fn utc_timestamp(at: SystemTime) -> String {
+pub fn utc_timestamp(at: SystemTime) -> String {
     let secs = unix(at);
     let (days, rest) = (secs / DAY, secs % DAY);
     // Howard Hinnant 的 civil_from_days。

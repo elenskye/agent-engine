@@ -238,6 +238,13 @@ impl<L> Finder<L> {
         }
     }
 
+    /// 只找整句，用于整句和按词各有不同查找单元的引擎。
+    pub fn phrases_only(query: &Query) -> Self {
+        let mut finder = Self::new(query);
+        finder.words.clear();
+        finder
+    }
+
     pub fn finish(self) -> Found<L> {
         let (hits, total) = if self.phrase_total > 0 {
             (self.phrase_hits, self.phrase_total)

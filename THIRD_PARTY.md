@@ -17,11 +17,18 @@
 | `chardetng` | `^1.0.0` | Apache-2.0 OR MIT | core（feature `encoding`）、web | 没有 BOM、不是 UTF-8 时猜编码 | [crate](https://crates.io/crates/chardetng) |
 | `lopdf` | `^0.42.0` | MIT | pdf | 在原文件对象上写出改动、拼页、读写表单、烧平外观层、加密权限 | [crate](https://crates.io/crates/lopdf) |
 | `pdfium-render` | `^0.9.6` | MIT OR Apache-2.0 | pdf（feature `pdfium`） | PDFium 的 Rust 绑定 | [crate](https://crates.io/crates/pdfium-render) |
-| `objc2` | `^0.6.5` | MIT | pdf、image（feature `codecs`、`vision`） | Objective-C 对象生命周期和 autorelease pool | [crate](https://crates.io/crates/objc2) |
-| `objc2-foundation` | `^0.3.2` | MIT | pdf、image（feature `codecs`、`vision`） | NSData、NSString、NSDictionary | [crate](https://crates.io/crates/objc2-foundation) |
+| `objc2` | `^0.6.5` | MIT | pdf、image（feature `codecs`、`vision`）、audio | Objective-C 对象生命周期和 autorelease pool | [crate](https://crates.io/crates/objc2) |
+| `objc2-foundation` | `^0.3.2` | MIT | pdf、image（feature `codecs`、`vision`）、audio | NSData、NSString、NSDictionary | [crate](https://crates.io/crates/objc2-foundation) |
+| `block2` | `^0.6.2` | MIT | audio | 系统回调 | [crate](https://crates.io/crates/block2) |
+| `earshot` | `^2.0.0` | MIT OR Apache-2.0 | audio | 语音活动检测 | [crate](https://crates.io/crates/earshot) |
+| `libloading` | `^0.9.1` | ISC | audio | 运行时载入本机转写库 | [crate](https://crates.io/crates/libloading) |
+| `objc2-audio-toolbox` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | audio | 解码和编码音频 | [crate](https://crates.io/crates/objc2-audio-toolbox) |
+| `objc2-av-foundation` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | audio | 媒体时间线和视频音轨 | [crate](https://crates.io/crates/objc2-av-foundation) |
+| `objc2-core-audio-types` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | audio | 音频格式和缓冲 | [crate](https://crates.io/crates/objc2-core-audio-types) |
+| `objc2-core-media` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | audio | 媒体时间和采样缓冲 | [crate](https://crates.io/crates/objc2-core-media) |
 | `objc2-pdf-kit` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机打开、取字、页标签、页面绘制和拆页 | [crate](https://crates.io/crates/objc2-pdf-kit) |
 | `objc2-app-kit` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | JPEG 和 PNG 编码 | [crate](https://crates.io/crates/objc2-app-kit) |
-| `objc2-core-foundation` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`、`vision`） | 页面坐标、样本的内存缓冲和富文本 | [crate](https://crates.io/crates/objc2-core-foundation) |
+| `objc2-core-foundation` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`、`vision`）、audio | 页面坐标、样本的内存缓冲和富文本 | [crate](https://crates.io/crates/objc2-core-foundation) |
 | `objc2-core-graphics` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`、`vision`） | 位图绘制、图片资源计数和样本 PDF 生成 | [crate](https://crates.io/crates/objc2-core-graphics) |
 | `objc2-core-text` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf（feature `samples`） | 样本的系统字体和中英文排字 | [crate](https://crates.io/crates/objc2-core-text) |
 | `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image（PDF 共用） | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
@@ -40,7 +47,7 @@
 | `url` | `^2.5.9` | MIT OR Apache-2.0 | web | 网址解析、相对链接补全 | [crate](https://crates.io/crates/url) |
 | `quick-xml` | `^0.42.0` | MIT | word、excel、ppt | 可编辑的 XML 树，没改的标签按原字节写回 | [crate](https://crates.io/crates/quick-xml) |
 | `roxmltree` | `^0.21.2` | MIT OR Apache-2.0 | word、ppt、image | 读关系部件、结构摘要、按字节范围编辑 XMP；独立核对用的另一个解析器 | [crate](https://crates.io/crates/roxmltree) |
-| `sha2` | `^0.11.1` | MIT OR Apache-2.0 | word、ppt | 核对时比部件的摘要 | [crate](https://crates.io/crates/sha2) |
+| `sha2` | `^0.11.1` | MIT OR Apache-2.0 | word、ppt、audio | 核对部件和录音的指纹 | [crate](https://crates.io/crates/sha2) |
 | `pulldown-cmark` | `^0.13.6`（不开默认 feature） | MIT | word、txt | Markdown 解析（带原文偏移）；Markdown → 中性文档 | [crate](https://crates.io/crates/pulldown-cmark) |
 | `calamine` | `^0.38.0` | MIT | excel | 读 .xls、.xlsb、.ods；写出后独立核对 | [crate](https://crates.io/crates/calamine) |
 | `ctrlc` | `^3.5.3` | MIT OR Apache-2.0 | cli | `engine` 收到 Ctrl-C、SIGTERM 时取消正在跑的工具 | [crate](https://crates.io/crates/ctrlc) |

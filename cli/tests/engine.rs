@@ -122,6 +122,10 @@ fn version_list_and_tools() {
         "image_render_svg",
         "image_ocr",
         "image_find",
+        "audio_info",
+        "audio_prep",
+        "audio_read",
+        "audio_find",
     ] {
         assert!(run.out.contains(tool), "list 里没有 {tool}");
     }
@@ -584,7 +588,7 @@ fn skills_match_the_tools() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 7);
+    assert_eq!(seen, 8);
 }
 
 #[test]
@@ -822,16 +826,24 @@ fn tool_definition_budgets() {
     const EXEMPT: &[&str] = &["excel_format", "pdf_edit"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engines");
     let mut specs = Vec::<ToolSpec>::new();
-    for engine in ["excel", "image", "pdf", "ppt", "txt", "web", "word"] {
+    for engine in [
+        "audio", "excel", "image", "pdf", "ppt", "txt", "web", "word",
+    ] {
         for entry in fs::read_dir(root.join(engine).join("tools")).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "json") {
+            if path.extension().is_some_and(|ext| ext == "json")
+                && !path
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("audio_transcribe")
+            {
                 specs.push(serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap());
             }
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 82);
+    assert_eq!(specs.len(), 86);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");
@@ -891,4 +903,84 @@ fn tools_index_matches_filtered_manifest() {
     let conflict = engine(dir.path(), &["tools", "--index", "--full"], None);
     assert_eq!(conflict.code, 2);
     assert!(conflict.err.contains("--index"));
+}
+
+#[test]
+fn transcripts_commands_and_audio_read() {
+    use engine_audio::{samples, store::Store, transcript::Segment};
+    use engine_core::spend::Ledger;
+    let dir = temp();
+    let file = dir.path().join("recording.wav");
+    fs::write(&file, b"fake recording").unwrap();
+    let store = Store::at(&Ledger::At(dir.path().join("ledger"))).unwrap();
+    let segments = vec![Segment {
+        n: 1,
+        start_ms: 0,
+        end_ms: 1000,
+        speaker: None,
+        text: "测试稿".into(),
+        seam: false,
+        words: vec![],
+    }];
+    samples::fake_transcript(&store, &file, segments.clone()).unwrap();
+    let call = engine(
+        dir.path(),
+        &["call", "audio_read", &args(&file, ""), "--json"],
+        None,
+    );
+    assert_eq!(call.code, 0, "{}", call.out);
+    assert!(call.out.contains("测试稿"));
+    let forbidden = engine(
+        dir.path(),
+        &[
+            "call",
+            "audio_read",
+            &args(&file, ""),
+            "--json",
+            "--context",
+            "-",
+        ],
+        Some(r#"{"read":[]}"#),
+    );
+    assert_eq!(forbidden.code, 1);
+    let list = engine(dir.path(), &["transcripts", "list", "--json"], None);
+    assert_eq!(list.code, 0, "{}", list.err);
+    assert!(!list.out.contains("测试稿") && !list.out.contains("recording.wav"));
+    assert!(list.out.contains("local"));
+    let alternate = serde_json::json!({"ledger":dir.path().join("alternate")}).to_string();
+    let list = engine(
+        dir.path(),
+        &["--json", "--context", "-", "transcripts", "list"],
+        Some(&alternate),
+    );
+    assert_eq!(list.code, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&list.out).unwrap()["recordings"],
+        serde_json::json!([])
+    );
+    let clear = engine(dir.path(), &["transcripts", "clear", "--json"], None);
+    assert_eq!(clear.code, 0);
+    assert_eq!(store.list().unwrap().len(), 1);
+    let older = engine(
+        dir.path(),
+        &["transcripts", "clear", "--older-than", "1", "--yes"],
+        None,
+    );
+    assert_eq!(older.code, 0);
+    assert_eq!(store.list().unwrap().len(), 1);
+    let forget = engine(
+        dir.path(),
+        &["transcripts", "forget", file.to_str().unwrap(), "--json"],
+        None,
+    );
+    assert_eq!(forget.code, 0, "{}", forget.err);
+    assert!(store.list().unwrap().is_empty());
+    samples::fake_transcript(&store, &file, segments).unwrap();
+    let clear = engine(
+        dir.path(),
+        &["transcripts", "clear", "--yes", "--json"],
+        None,
+    );
+    assert_eq!(clear.code, 0);
+    assert!(store.list().unwrap().is_empty());
 }

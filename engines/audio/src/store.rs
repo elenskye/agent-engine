@@ -19,12 +19,34 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 pub use work::{Draft, Work};
 
 pub const FORMAT: u32 = 1;
+
+/// 顺序读文件计算录音指纹，监测处理期间的变化。
+pub fn fingerprint_file(path: &Path, cancel: &crate::Cancel) -> Result<String, Error> {
+    let source = Source::read(path)?;
+    if source.bytes > crate::limits::MAX_FILE_BYTES {
+        return Err(Error::TooLarge("文件超过 4 GB".into()));
+    }
+    let mut file = fs::File::open(path)?;
+    let mut sha = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        cancel.check()?;
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buffer[..n]);
+    }
+    source.check(path)?;
+    Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -281,6 +303,41 @@ impl Store {
         tracks.insert(track, value);
         self.atomic_json(&path, &tracks, "tracks.json")?;
         self.touch(&lock)
+    }
+    /// 每种设置最新一版的概况，运行版用已提交的片计算进度。
+    pub fn summaries(&self, recording: &str) -> Result<Vec<(State, u64)>, Error> {
+        let dir = self.recording(recording)?;
+        if !dir.exists() {
+            return Ok(vec![]);
+        }
+        let lock = self.recording_lock(&dir, true)?;
+        self.touch(&lock)?;
+        let mut latest = BTreeMap::<String, (PathBuf, State)>::new();
+        for (path, state) in self.states(&dir)? {
+            let key = state.settings.fingerprint();
+            if latest
+                .get(&key)
+                .is_none_or(|(_, old)| state.version > old.version)
+            {
+                latest.insert(key, (path, state));
+            }
+        }
+        latest
+            .into_values()
+            .map(|(path, state)| {
+                let done = if state.status == Status::Done {
+                    state.covers[1]
+                } else {
+                    let plan = read_json::<crate::plan::Plan>(&path.join("plan.json"))?;
+                    plan.map_or(state.covers[0], |p| {
+                        p.pieces
+                            .get(state.pieces as usize)
+                            .map_or(state.covers[1], |piece| p.origin.ms(piece.frames[0]))
+                    })
+                };
+                Ok((state, done))
+            })
+            .collect()
     }
     pub fn current(&self, settings: &Settings) -> Result<Option<Finished>, Error> {
         let settings = settings.normalized();

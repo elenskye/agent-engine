@@ -81,6 +81,11 @@ impl Context {
         }
     }
 
+    /// 供命令行管理子命令按 context 的文件权限解析路径。
+    pub fn allowed_path(&self, path: &str) -> Result<PathBuf, ToolError> {
+        Host::new(self, false).allowed(path)
+    }
+
     pub fn app(&self) -> &str {
         self.app.as_deref().unwrap_or("命令行")
     }
@@ -933,7 +938,7 @@ impl Parsed {
     }
 }
 
-fn read_context(source: &str, stdin: &mut dyn Read) -> Result<Context, String> {
+pub fn read_context(source: &str, stdin: &mut dyn Read) -> Result<Context, String> {
     // 里面有密钥：用完清零
     let mut raw = Zeroizing::new(String::new());
     if source == "-" {
@@ -985,7 +990,7 @@ fn bad_context(stdout: &mut dyn Write, json: bool, message: String) -> u8 {
 
 fn usage(stderr: &mut dyn Write, problem: &str, switches: bool) -> u8 {
     let management = if switches {
-        "\n  engine callers [--json]            查看工具开关\n  engine callers set <调用方> <工具|引擎|all> on|off [--json]\n  engine callers reset [<调用方>] [--json]\n  engine usage [--json]              调用次数、出错和费用\n      callers 和 usage 可带 --context <文件>|- 设置存放目录"
+        "\n  engine callers [--json]            查看工具开关\n  engine callers set <调用方> <工具|引擎|all> on|off [--json]\n  engine callers reset [<调用方>] [--json]\n  engine usage [--json]              调用次数、出错和费用\n  engine transcripts list|forget <录音文件>|clear [--older-than <天>] [--yes] [--json]\n      callers、usage 和 transcripts 可带 --context <文件>|- 设置存放目录"
     } else {
         ""
     };

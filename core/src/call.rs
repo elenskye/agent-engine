@@ -10,7 +10,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{cell::Cell, collections::BTreeMap, env, fmt, fs, path::PathBuf};
-pub use tempfile::NamedTempFile;
+pub use tempfile::{Builder as TempFileBuilder, NamedTempFile};
 pub use zeroize::Zeroizing;
 
 /// 全家通用的错误种类：种类、说明、给模型的建议、能否重试。各工具清单不用再列。

@@ -1,9 +1,15 @@
 //! 现编测试样本。
 use crate::{
     Cancel, Error,
+    plan::{Params, Plan},
+    store::{self, Finished, Settings, Store, Transcript},
+    time::{Origin, RATE},
+    transcript::{Precision, Segment},
+};
+#[cfg(target_os = "macos")]
+use crate::{
     decode::{self, Format},
     pcm::Memory,
-    time::{Origin, RATE},
 };
 use std::{fs, io::Write, path::Path};
 
@@ -48,8 +54,9 @@ pub fn beeps(rate: u32, channels: u16, times: &[u32]) -> Vec<i16> {
     result
 }
 
+#[cfg(target_os = "macos")]
 pub fn generate(out: &Path) -> Result<(), Error> {
-    fs::create_dir_all(out)?;
+    subtitles(out)?;
     let cancel = Cancel::new();
     for (rate, channels) in [(44100, 2), (48000, 1), (8000, 1), (16000, 1)] {
         wav(
@@ -100,6 +107,7 @@ pub fn generate(out: &Path) -> Result<(), Error> {
 }
 
 /// 两条 PCM 音轨，第一条有空白剪辑。
+#[cfg(target_os = "macos")]
 pub fn two_tracks(out: &Path) -> Result<(), Error> {
     fs::create_dir_all(out)?;
     wav(
@@ -119,4 +127,67 @@ pub fn two_tracks(out: &Path) -> Result<(), Error> {
         fs::remove_file(&mov)?;
     }
     crate::sys::asset::two_tracks(&out.join("beeps-16000.wav"), &out.join("other.wav"), &mov)
+}
+
+/// 字幕样本，各平台可生成。
+pub fn subtitles(out: &Path) -> Result<(), Error> {
+    fs::create_dir_all(out)?;
+    for (name, bytes) in [
+        ("dialogue.vtt", include_bytes!("dialogue.vtt").as_slice()),
+        ("dialogue.srt", include_bytes!("dialogue.srt").as_slice()),
+        (
+            "dialogue-gbk.srt",
+            include_bytes!("dialogue-gbk.srt").as_slice(),
+        ),
+    ] {
+        fs::write(out.join(name), bytes)?;
+    }
+    Ok(())
+}
+
+/// 直接写入模拟完成稿，用于测试读取、找字和清理。
+pub fn fake_transcript(
+    store: &Store,
+    path: &Path,
+    segments: Vec<Segment>,
+) -> Result<Finished, Error> {
+    let recording = store::fingerprint_file(path, &Cancel::new())?;
+    let speakers = segments
+        .iter()
+        .filter_map(|s| s.speaker.as_deref())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len() as u32;
+    let duration = segments.iter().map(|s| s.end_ms).max().unwrap_or(0);
+    let frames = duration * u64::from(RATE) / 1000;
+    store.save_track(
+        &recording,
+        1,
+        store::Track {
+            origin: Origin::ZERO,
+            frames,
+        },
+    )?;
+    let settings = Settings {
+        recording,
+        route: "local".into(),
+        model: "fake".into(),
+        region: None,
+        language: None,
+        track: 1,
+        range: None,
+        speakers: speakers > 0,
+        speaker_count: None,
+    };
+    let plan = Plan {
+        version: crate::plan::VERSION,
+        vad: "fake".into(),
+        params: Params::DEFAULT,
+        origin: Origin::ZERO,
+        range: [0, frames],
+        pieces: vec![],
+    };
+    let mut work = store.begin(&settings)?;
+    let draft = work.create(&plan, Precision::Sentence, store::Source::read(path)?)?;
+    let transcript = Transcript::from_state(draft.state(), segments, speakers);
+    draft.finish(&transcript, speakers)
 }

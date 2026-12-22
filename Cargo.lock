@@ -652,6 +652,7 @@ name = "engine-cli"
 version = "1.7.0"
 dependencies = [
  "ctrlc",
+ "engine-audio",
  "engine-core",
  "engine-excel",
  "engine-image",

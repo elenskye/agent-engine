@@ -14,12 +14,14 @@ pub mod local;
 pub mod merge;
 pub mod pcm;
 pub mod plan;
-#[cfg(all(target_os = "macos", feature = "samples"))]
+#[cfg(feature = "samples")]
 pub mod samples;
 pub mod store;
 #[cfg(all(target_os = "macos", feature = "decode"))]
 mod sys;
 pub mod time;
+#[cfg(feature = "tools")]
+pub mod tools;
 pub mod transcript;
 #[cfg(feature = "decode")]
 pub mod vad;

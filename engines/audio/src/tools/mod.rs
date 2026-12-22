@@ -1,0 +1,164 @@
+//! 音频工具包，清单在 tools/。
+mod find;
+mod media;
+mod read;
+
+use crate::{Error, limits::MAX_FILE_BYTES, store, time};
+use engine_core::{
+    call::{Ctx, Handler, NamedTempFile, Output, TempFileBuilder, ToolError, Toolkit},
+    spend::Ledger,
+    tool::ToolSpec,
+};
+use serde_json::Value;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+#[derive(Clone, Default)]
+pub struct Audio {
+    pub ledger: Ledger,
+}
+
+pub fn toolkit() -> Toolkit<Audio> {
+    toolkit_with(Audio::default())
+}
+
+pub fn toolkit_with(audio: Audio) -> Toolkit<Audio> {
+    let manifest = [
+        include_str!("../../tools/audio_info.json"),
+        include_str!("../../tools/audio_prep.json"),
+        include_str!("../../tools/audio_read.json"),
+        include_str!("../../tools/audio_find.json"),
+    ]
+    .iter()
+    .map(|s| serde_json::from_str(s).expect("工具清单"))
+    .collect();
+    Toolkit::new(
+        audio,
+        manifest,
+        [
+            ("audio_info", Handler::new(media::info)),
+            ("audio_prep", Handler::new(media::prep)),
+            ("audio_read", Handler::new(read::run)),
+            ("audio_find", Handler::new(find::run)),
+        ],
+    )
+    .expect("清单和实现一一对应")
+}
+
+fn shared() -> &'static Toolkit<Audio> {
+    static TOOLKIT: OnceLock<Toolkit<Audio>> = OnceLock::new();
+    TOOLKIT.get_or_init(toolkit)
+}
+
+pub fn manifest() -> Vec<ToolSpec> {
+    shared().manifest().to_vec()
+}
+
+pub fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
+    shared().call(name, args, ctx)
+}
+
+fn error(e: Error) -> ToolError {
+    ToolError::new(e.kind(), e.to_string(), e.hint(), e.retry())
+}
+
+fn bad(message: impl Into<String>) -> ToolError {
+    error(Error::BadArgs(message.into()))
+}
+
+struct Input {
+    path: PathBuf,
+    name: String,
+    _temp: Option<NamedTempFile>,
+    source: store::Source,
+    recording: String,
+}
+
+impl Input {
+    fn new(args: &Value, ctx: &Ctx<'_>) -> Result<Self, ToolError> {
+        let file = args["file"].as_str().unwrap_or_default();
+        let name = file
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("audio")
+            .to_owned();
+        let (path, temp) = if let Some(path) = ctx.files.local_path(file) {
+            (path, None)
+        } else {
+            let bytes = ctx.files.read(file)?;
+            if bytes.len() as u64 > MAX_FILE_BYTES {
+                return Err(error(Error::TooLarge("文件超过 4 GB".into())));
+            }
+            let suffix = Path::new(&name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_default();
+            let mut temp = TempFileBuilder::new()
+                .prefix("engine-audio-")
+                .suffix(&suffix)
+                .tempfile()
+                .map_err(|e| error(e.into()))?;
+            temp.write_all(&bytes).map_err(|e| error(e.into()))?;
+            (temp.path().to_owned(), Some(temp))
+        };
+        let source = store::Source::read(&path).map_err(error)?;
+        let recording = store::fingerprint_file(&path, ctx.cancel).map_err(error)?;
+        source.check(&path).map_err(error)?;
+        Ok(Self {
+            path,
+            name,
+            _temp: temp,
+            source,
+            recording,
+        })
+    }
+
+    fn subtitle_extension(&self) -> bool {
+        [Path::new(&self.name), self.path.as_path()]
+            .iter()
+            .any(|path| {
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "srt" | "vtt"))
+            })
+    }
+
+    fn subtitle(&self) -> Result<bool, ToolError> {
+        if self.subtitle_extension() {
+            return Ok(true);
+        }
+        let mut buf = [0; 9];
+        let n = fs::File::open(&self.path)
+            .and_then(|mut f| f.read(&mut buf))
+            .map_err(|e| error(e.into()))?;
+        let head = &buf[..n];
+        Ok(head
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(head)
+            .starts_with(b"WEBVTT"))
+    }
+
+    fn check(&self) -> Result<(), ToolError> {
+        self.source.check(&self.path).map_err(error)
+    }
+}
+
+fn track(args: &Value) -> Result<u32, ToolError> {
+    u32::try_from(args["track"].as_u64().unwrap_or(1)).map_err(|_| bad("音轨编号太大"))
+}
+
+fn times(args: &Value) -> Result<[Option<u64>; 2], ToolError> {
+    let parse = |key: &str| {
+        args[key]
+            .as_str()
+            .map(|s| time::parse(s).ok_or_else(|| bad(format!("{key} 时间写法不对"))))
+            .transpose()
+    };
+    let (start, end) = (parse("start")?, parse("end")?);
+    Ok([start, end])
+}

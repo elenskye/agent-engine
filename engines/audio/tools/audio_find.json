@@ -53,10 +53,13 @@
       "query"
     ]
   },
-  "result": "每处给时间（毫秒）、段号或跨段范围、可选说话人、命中文字及前后文、整句或按词、来源；另给总数和截断标记。",
+  "result": "每处给时间（毫秒）、段号或跨段范围、可选说话人、命中文字及前后文、整句或按词、来源；另给时间精度、总数和截断标记。",
   "result_schema": {
     "type": "object",
     "properties": {
+      "precision": {
+        "type": "string"
+      },
       "hits": {
         "type": "array",
         "items": {

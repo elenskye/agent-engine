@@ -2,6 +2,7 @@
 //! 收到 Ctrl-C / SIGTERM 时取消，和提供各调用方的默认开关规则。
 
 mod defaults;
+mod transcripts;
 
 use engine_core::{
     Cancel,
@@ -33,6 +34,25 @@ fn main() -> ExitCode {
             }
             cancel.cancel();
         });
+    }
+    // 和其他管理命令一样，允许全局选项放在子命令前。
+    let mut command_index = 0;
+    while let Some(arg) = args.get(command_index) {
+        if arg == "--context" {
+            command_index += 2;
+        } else if arg == "--json" || arg == "--yes" {
+            command_index += 1;
+        } else {
+            break;
+        }
+    }
+    if args
+        .get(command_index)
+        .is_some_and(|arg| arg == "transcripts")
+    {
+        let mut args = args;
+        args.remove(command_index);
+        return ExitCode::from(transcripts::run(&args, &cancel));
     }
     let program = Program {
         version: engine_core::VERSION,
@@ -105,6 +125,15 @@ fn kits(context: &Context) -> Result<Kits<'static>, String> {
         &mut known,
         context,
         engine_image::tools::toolkit(),
+    )?;
+
+    push(
+        &mut kits,
+        &mut known,
+        context,
+        engine_audio::tools::toolkit_with(engine_audio::tools::Audio {
+            ledger: context.ledger(),
+        }),
     )?;
 
     if let Some(name) = context.overrides.keys().find(|name| !known.contains(name)) {
