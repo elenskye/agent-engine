@@ -1,6 +1,8 @@
 //! `engine` 命令：子命令、调用方的 context（允许读的文件、密钥、覆盖、附件放哪）、文字和 JSON 两种输出、长结果落文件、
 //! 每个测试一个临时文件夹，账本也放在里面。
 
+mod common;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -16,7 +18,7 @@ struct Run {
 }
 
 fn engine(dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_engine"))
+    let mut child = Command::new(common::bin())
         .args(args)
         .current_dir(dir)
         .env("ENGINE_LEDGER_DIR", dir.join("ledger"))
@@ -644,7 +646,7 @@ fn apps_call_through_the_runtime_client() {
     use serde_json::json;
     let dir = temp();
     let file = notes(dir.path());
-    let engine = Engine::at(env!("CARGO_BIN_EXE_engine"));
+    let engine = Engine::at(common::bin());
     let (version, _) = engine.version().unwrap();
     assert_eq!(version, engine_core_version());
 
@@ -740,7 +742,7 @@ fn runtime_attachments_live_until_the_result_is_dropped() {
     let dir = temp();
     let mixed = dir.path().join("mixed.pdf");
     fs::write(&mixed, Sample::Mixed.generate().unwrap()).unwrap();
-    let engine = Engine::at(env!("CARGO_BIN_EXE_engine"));
+    let engine = Engine::at(common::bin());
     let context = Context {
         read: vec![dir.path().to_path_buf()],
         ledger: Some("off".into()),

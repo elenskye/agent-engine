@@ -21,6 +21,10 @@ dir="${ENGINE_BIN_DIR:-$HOME/.local/bin}"
 mkdir -p "$dir"
 # 先放一个新文件再换名：正在跑的旧 engine 不受影响
 install -m 755 target/release/engine "$dir/.engine.new"
+if [ "$(uname)" = Darwin ]; then
+  # 固定签名标识：系统按它认识别模型的主人，每次编的不一样就要重编半分钟，新旧两版同时用还会认不了字
+  codesign -f -s - -i io.github.elenskye.engine "$dir/.engine.new" 2>/dev/null
+fi
 mv -f "$dir/.engine.new" "$dir/engine"
 "$dir/engine" version --json
 

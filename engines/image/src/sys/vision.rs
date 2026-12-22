@@ -1,6 +1,7 @@
 use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use engine_core::Cancel;
@@ -230,8 +231,9 @@ pub(crate) fn warm_up(options: &Options) -> Result<(), Error> {
     })
 }
 
-/// 认一次。系统把编好的模型按程序名存一份，另一个同名、不同构建的程序跑过就把它换掉；这个进程已经打开的那份
-/// 从此报 `CRImageReaderError 1`，重建请求、等一等都没用，改用 CPU（另一份模型）才认得了。
+/// 认一次。系统把编好的模型按程序名存一份、按签名标识认主人：同名、标识不同的程序跑过就把它换掉，这个进程已经
+/// 打开的那份从此报 `CRImageReaderError 1`，重建请求、等一等都没用，改用 CPU（另一份模型）多半认得了。
+/// `engine` 命令装的时候签成固定的标识（`scripts/install.sh`），几个版本同时用也不会互相换。
 fn request(
     image: &CGImage,
     options: &Options,
@@ -299,12 +301,28 @@ fn turn(path: &Path, cancel: &Cancel) -> Result<Option<File>, Error> {
     else {
         return Ok(None);
     };
+    cancel.check()?;
+    match file.try_lock() {
+        Ok(()) => return Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(_)) => return Ok(None),
+    }
+    // 有人占着：另起一个线程真排进系统的队（隔一会儿试一次的会一直被排着队的插到前面），这边等着、照样能取消。
+    // 取消以后那个线程排到了没人收，文件随即关掉，锁就放开了。
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let waiting = std::thread::Builder::new().spawn(move || {
+        let locked = file.lock().is_ok();
+        let _ = sender.send(locked.then_some(file));
+    });
+    if waiting.is_err() {
+        return Ok(None);
+    }
     loop {
         cancel.check()?;
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(POLL),
-            Err(TryLockError::Error(_)) => return Ok(None),
+        match receiver.recv_timeout(POLL) {
+            Ok(file) => return Ok(file),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
         }
     }
 }
@@ -332,6 +350,39 @@ mod tests {
         // 放开以后下一个马上轮到。
         drop(held);
         assert!(turn(&path, &Cancel::new()).unwrap().is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 别的进程（旧版）一直阻塞着排队时，也轮得到这边。
+    #[test]
+    fn a_turn_comes_even_behind_blocking_waiters() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let path = std::env::temp_dir().join(format!("engine-image-fair-{}", std::process::id()));
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        let file = File::options()
+                            .create(true)
+                            .truncate(false)
+                            .write(true)
+                            .open(&path)
+                            .unwrap();
+                        file.lock().unwrap();
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_millis(5));
+                assert!(turn(&path, &Cancel::new()).unwrap().is_some());
+            }
+            let took = start.elapsed();
+            stop.store(true, Ordering::Relaxed);
+            assert!(took < Duration::from_secs(3), "排了 {took:?}");
+        });
         let _ = std::fs::remove_file(&path);
     }
 

@@ -1,5 +1,7 @@
 //! 调用方开关、日志和用量。每个测试经 context 指定自己的底。
 
+mod common;
+
 use engine_core::{
     callers::{CallerKind, CallerReport, Counts, UsageReport},
     runtime::{Called, Context, Engine, Options},
@@ -19,7 +21,7 @@ fn engine(dir: &Path, args: &[&str], extra: Value) -> (i32, String) {
         .as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_engine"))
+    let mut child = Command::new(common::bin())
         .args(args)
         .args(["--context", "-"])
         .current_dir(dir)
@@ -62,10 +64,7 @@ fn tool_is_listed(manifest: &Value, name: &str) -> bool {
 #[test]
 fn help_lists_management_commands() {
     for flag in ["help", "--help"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_engine"))
-            .arg(flag)
-            .output()
-            .unwrap();
+        let output = Command::new(common::bin()).arg(flag).output().unwrap();
         assert!(output.status.success());
         let help = String::from_utf8(output.stderr).unwrap();
         assert!(help.contains("engine callers set"));
@@ -477,7 +476,7 @@ fn runtime_uses_the_same_reports_and_switches() {
     let file = dir.path().join("example.txt");
     fs::write(&file, "青山不改。").unwrap();
     let ledger = dir.path().to_str();
-    let client = Engine::at(env!("CARGO_BIN_EXE_engine"));
+    let client = Engine::at(common::bin());
     // Pith 默认已开新搜索，Pomelo 默认关；这里打开 Pomelo 那一格测试开关生效
     client
         .set_caller("pomelo", "web_search", true, ledger)
