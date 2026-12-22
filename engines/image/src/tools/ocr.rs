@@ -1,6 +1,6 @@
 //! 图片 OCR 和查找共用同一份阅读顺序和转正后的像素坐标。
 
-use std::{fmt::Write, ops::Range};
+use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use engine_core::find::{Finder, Match, Query, Source, one_line};
@@ -10,6 +10,7 @@ use super::{prep::parse_rect, read_input, tool_error};
 use crate::bitmap::RgbaImage;
 use crate::limits::MAX_DECODE_PIXELS;
 use crate::transform::{self, Rect};
+use crate::vision::documents;
 use crate::vision::{self, Bounds, Gray, Line, Options, Page, Positions, order};
 use crate::{Error, decode, sniff};
 
@@ -26,14 +27,22 @@ struct Reading {
     /// 图里的字顺时针偏了几度。
     turned: i64,
     mirrored: bool,
+    /// 竖排的行（从 0 起的行序）。
+    vertical: BTreeSet<usize>,
+    /// 看着有竖排字、没认出来。
+    missed: bool,
 }
+
+/// 占到这么多字的是竖排，就算整页竖排（页眉、页码常是横的）。
+const VERTICAL_PAGE: f64 = 0.8;
+const MISSED: &str = "可能有竖排字没认出来，用 image_crop 看。";
 
 impl Reading {
     fn new(width: u32, height: u32, region: Rect, page: Page) -> Self {
         let (text, ordered) =
             order::assemble_with_layout(page.lines, |l| l.place, |l| &l.text, page.layout);
         let mut position = 0;
-        let lines = ordered
+        let mut lines: Vec<_> = ordered
             .into_iter()
             .map(|line| {
                 let start = position + text[position..].find(&line.text).expect("原行已按顺序写入");
@@ -41,6 +50,12 @@ impl Reading {
                 (start..position, line)
             })
             .collect();
+        let (mut text, mut vertical) = (text, BTreeSet::new());
+        let missed = page.columns.missed;
+        if !page.columns.columns.is_empty() {
+            let placed = documents::place(text, lines, page.columns);
+            (text, lines, vertical) = (placed.text, placed.lines, placed.vertical);
+        }
         Self {
             width,
             height,
@@ -49,6 +64,8 @@ impl Reading {
             lines,
             turned: -page.turned.round() as i64,
             mirrored: page.mirrored,
+            vertical,
+            missed,
         }
     }
 
@@ -68,6 +85,27 @@ impl Reading {
                 "图里的字{way}时针歪了 {} 度，按转正的认。",
                 self.turned.abs()
             );
+        }
+    }
+
+    /// 有竖排、或有竖排没认出来时，在结果里写明。
+    fn mark_vertical(&self, output: &mut Output) {
+        if !self.vertical.is_empty() {
+            let chars = |lines: &mut dyn Iterator<Item = &(Range<usize>, Line)>| {
+                lines.map(|(_, l)| l.text.chars().count()).sum::<usize>() as f64
+            };
+            let vertical = chars(&mut self.vertical.iter().map(|&i| &self.lines[i]));
+            let whole = vertical >= VERTICAL_PAGE * chars(&mut self.lines.iter());
+            output.data["vertical"] = json!(if whole { "page" } else { "part" });
+        }
+        if self.missed {
+            output.data["vertical_missed"] = json!(true);
+            let line = if output.text.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let _ = write!(output.text, "{line}{MISSED}");
         }
     }
 
@@ -108,6 +146,9 @@ impl Reading {
             let n = index + 1;
             let _ = writeln!(text, "[{n}] {}{mark}", line.text);
             lines.push(json!({"n": n, "text": line.text, "box": box_json(self.pixels(line.bounds)), "confidence": line.confidence}));
+            if self.vertical.contains(&index) {
+                lines.last_mut().expect("刚放进去")["vertical"] = json!(true);
+            }
             chars += len;
         }
         if total == 0 {
@@ -126,12 +167,14 @@ impl Reading {
             let _ = write!(text, "\n没读完。接着读：image_ocr 加参数 {param}");
             param
         });
-        Ok(Output {
+        let mut output = Output {
             text,
             data,
             next,
             ..Default::default()
-        })
+        };
+        self.mark_vertical(&mut output);
+        Ok(output)
     }
 
     fn find(&self, query: &Query) -> Output {
@@ -187,11 +230,13 @@ impl Reading {
                 found.hits.len()
             );
         }
-        Output {
+        let mut output = Output {
             text,
             data,
             ..Default::default()
-        }
+        };
+        self.mark_vertical(&mut output);
+        output
     }
 }
 
@@ -296,6 +341,7 @@ fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Reading, ToolError> {
             .map_err(|_| ToolError::of("bad_args"))?,
         // 两件工具采用同样的字框精度，切块合并和行号也一致。
         positions: Positions::Search,
+        vertical: true,
         ..Options::default()
     };
     let page = vision::read(&gray, &options, cancel).map_err(tool_error)?;
@@ -371,6 +417,7 @@ mod tests {
             turned: 0.0,
             mirrored: false,
             layout: order::Layout::Image,
+            columns: documents::Columns::default(),
         }
     }
 

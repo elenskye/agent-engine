@@ -260,6 +260,7 @@ pub(super) fn fill(
     }
     let tile_options = Options {
         straighten: options.straighten,
+        vertical: options.vertical,
         languages: options.languages.clone(),
         positions: if options.positions == Positions::Search {
             Positions::Search

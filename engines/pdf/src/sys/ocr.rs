@@ -49,6 +49,7 @@ pub(super) fn recognize_page(
             languages: options.languages.clone(),
             positions,
             straighten: positions != Positions::Characters,
+            vertical: false,
         },
         cancel,
     )

@@ -257,3 +257,51 @@ fn vision_generated_images() {
     assert_eq!(found.data["total"], 1, "{}", found.text);
     assert_eq!(found.data["hits"][0]["location"]["lines"], json!([1, 2]));
 }
+
+/// macOS 26 以前、没编进 Swift 垫片时认不了竖排，要在结果里明说。
+#[cfg(target_os = "macos")]
+#[test]
+fn vertical_columns_are_read_right_to_left() {
+    use engine_image::samples::VERTICAL_COLUMNS;
+
+    samples();
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let ctx = host.ctx(&cancel);
+    let file = "samples/out/ocr-vertical.png";
+    let page = engine_image::tools::call("image_ocr", &json!({"file":file}), &ctx).unwrap();
+    let query = json!({"file":file, "query":"松树"});
+    let found = engine_image::tools::call("image_find", &query, &ctx).unwrap();
+    if !engine_image::vision::documents::available() {
+        eprintln!("认不了竖排（要 macOS 26 和 swiftc），只核对有没有明说");
+        for out in [&page, &found] {
+            assert_eq!(out.data["vertical_missed"], true, "{}", out.text);
+            assert!(out.text.contains("竖排字没认出来"), "{}", out.text);
+        }
+        return;
+    }
+    assert_eq!(page.data["vertical"], "page", "{}", page.text);
+    assert!(page.data.get("vertical_missed").is_none(), "{}", page.text);
+    let lines = page.data["lines"].as_array().unwrap();
+    let is_column = |l: &&serde_json::Value| l["vertical"] == true;
+    let columns: Vec<_> = lines.iter().filter(is_column).collect();
+    assert_eq!(columns.len(), VERTICAL_COLUMNS.len(), "{}", page.text);
+    for (line, expected) in columns.iter().zip(VERTICAL_COLUMNS) {
+        let text = line["text"].as_str().unwrap();
+        let right = expected.chars().filter(|&c| text.contains(c)).count();
+        assert!(right * 10 >= expected.chars().count() * 9, "{text}");
+        assert!(line["box"]["h"].as_u64() > line["box"]["w"].as_u64());
+    }
+    // 页眉在前、页码在后，行号连着排。
+    assert!(!is_column(&&lines[0]) && lines[0]["text"].as_str().unwrap().contains("第三章"));
+    assert!(lines.iter().enumerate().all(|(i, l)| l["n"] == i + 1));
+
+    // 「松树」是第一列第 16、17 个字：x 820，y 从 200 − 36 起每字 42。
+    assert_eq!(found.data["total"], 1, "{}", found.text);
+    let b = &found.data["hits"][0]["location"]["boxes"][0];
+    let near = |key: &str, expected: u64| b[key].as_u64().unwrap().abs_diff(expected) <= 15;
+    assert!(
+        near("x", 820) && near("y", 794) && near("w", 36) && near("h", 80),
+        "{b}"
+    );
+}

@@ -1,4 +1,9 @@
+use std::fs::{File, TryLockError};
+use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
+
+use engine_core::Cancel;
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{AnyThread, msg_send};
@@ -16,7 +21,10 @@ use objc2_vision::{
 use crate::Error;
 use crate::vision::{Bounds, Gray, Line, Options, Positions};
 
-fn gray_image(gray: &Gray<'_>, tile: bool) -> Result<CFRetained<CGImage>, Error> {
+/// 排队等识别时，隔这么久看一次轮到没有、取消没有。
+const POLL: Duration = Duration::from_millis(50);
+
+pub(super) fn gray_image(gray: &Gray<'_>, tile: bool) -> Result<CFRetained<CGImage>, Error> {
     let bad = || Error::BadArgs("灰度位图尺寸、行跨度或数据长度不正确。".into());
     let width = gray.width as usize;
     let height = gray.height as usize;
@@ -66,10 +74,11 @@ pub(crate) fn recognize(
     gray: &Gray<'_>,
     options: &Options,
     tile: bool,
+    cancel: &Cancel,
 ) -> Result<Vec<Line>, Error> {
     autoreleasepool(|_| {
         let image = gray_image(gray, tile)?;
-        let observations = request(&image, options)?;
+        let observations = request(&image, options, cancel)?;
         let mut lines = Vec::new();
         for observation in observations.iter() {
             let Some(candidate) = observation.topCandidates(1).firstObject() else {
@@ -216,7 +225,7 @@ pub(crate) fn warm_up(options: &Options) -> Result<(), Error> {
             }
         }
         let image = CGBitmapContextCreateImage(Some(&bitmap)).ok_or(Error::Internal)?;
-        request(&image, options)?;
+        request(&image, options, &Cancel::new())?;
         Ok(())
     })
 }
@@ -224,6 +233,7 @@ pub(crate) fn warm_up(options: &Options) -> Result<(), Error> {
 fn request(
     image: &CGImage,
     options: &Options,
+    cancel: &Cancel,
 ) -> Result<Retained<NSArray<VNRecognizedTextObservation>>, Error> {
     let request = VNRecognizeTextRequest::new();
     let languages: Retained<NSArray<NSString>> = options
@@ -247,7 +257,7 @@ fn request(
     };
     let requests = NSArray::<VNRequest>::from_slice(&[&request]);
     // Vision 的文字识别在整台机器上同时跑几份会报 CRImageReaderError，几个 engine 进程排队识别。
-    let _turn = machine_turn();
+    let _turn = machine_turn(cancel)?;
     handler
         .performRequests_error(&requests)
         .map_err(|_| Error::Internal)?;
@@ -256,22 +266,55 @@ fn request(
 
 /// 整台机器上同一时刻只识别一页：几个进程同时调 Vision 的文字识别，后来的大多报
 /// `CRImageReaderError`。锁在系统临时目录的一个文件上，进程退出时自动放开；拿不到锁文件就照旧识别。
-/// 保留 engine-pdf-ocr.lock 文件名，已安装的旧版 PDF 引擎也通过这把锁排队。
-fn machine_turn() -> Option<std::fs::File> {
-    let file = std::fs::OpenOptions::new()
+/// 保留 engine-pdf-ocr.lock 文件名，已安装的旧版 PDF 引擎也通过这把锁排队。等的时候照样能取消。
+pub(super) fn machine_turn(cancel: &Cancel) -> Result<Option<File>, Error> {
+    turn(&std::env::temp_dir().join("engine-pdf-ocr.lock"), cancel)
+}
+
+fn turn(path: &Path, cancel: &Cancel) -> Result<Option<File>, Error> {
+    let Ok(file) = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(std::env::temp_dir().join("engine-pdf-ocr.lock"))
-        .ok()?;
-    file.lock().ok()?;
-    Some(file)
+        .open(path)
+    else {
+        return Ok(None);
+    };
+    loop {
+        cancel.check()?;
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(POLL),
+            Err(TryLockError::Error(_)) => return Ok(None),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use objc2_core_graphics::{CGBitmapContextGetBytesPerRow, CGBitmapContextGetData};
+
+    #[test]
+    fn waiting_for_a_turn_can_be_cancelled() {
+        let path = std::env::temp_dir().join(format!("engine-image-turn-{}", std::process::id()));
+        let held = turn(&path, &Cancel::new()).unwrap().expect("没人占着");
+        let cancel = Cancel::new();
+        let other = cancel.clone();
+        let start = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| turn(&path, &cancel).map(|_| ()));
+            std::thread::sleep(POLL * 2);
+            assert!(!waiting.is_finished());
+            other.cancel();
+            assert_eq!(waiting.join().unwrap(), Err(Error::Cancelled));
+        });
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // 放开以后下一个马上轮到。
+        drop(held);
+        assert!(turn(&path, &Cancel::new()).unwrap().is_some());
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn tile_image_copies_only_visible_rows_from_offset() {

@@ -4,6 +4,16 @@ use std::fmt::Write;
 
 use crate::{Cancel, svg};
 
+/// `ocr-vertical.png` 竖排的六列，从右到左。
+pub const VERTICAL_COLUMNS: [&str; 6] = [
+    "清晨的雾气还没有散去山路两旁的松树上",
+    "挂满了露水老人背着竹篮慢慢地往上走去",
+    "他说今年的雨水很多茶叶长得比去年要好",
+    "孩子跟在后面数着石阶一共有三百六十级",
+    "到了山顶太阳正好从东边的云海里升起来",
+    "远处的村庄传来几声鸡鸣新的一天开始了",
+];
+
 pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut draw = |name: &str, w: u32, h: u32, body: &str| {
@@ -79,6 +89,20 @@ pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
         let turned = format!(r#"<g transform="{transform}">{body}</g>"#);
         draw(&format!("ocr-columns-{name}.png"), w, h, &turned);
     }
+    body.clear();
+    // 竖排书页：横排的页眉和页码，中间六列从右到左，一个字一个字摆。
+    body.push_str(r#"<text x="90" y="80" font-size="26">第三章 山中的早晨</text><text x="100" y="1340" font-size="26">27</text>"#);
+    for (n, column) in VERTICAL_COLUMNS.iter().enumerate() {
+        for (i, c) in column.chars().enumerate() {
+            let _ = write!(
+                body,
+                r#"<text x="{}" y="{}" font-size="36">{c}</text>"#,
+                820 - n * 75,
+                200 + i * 42
+            );
+        }
+    }
+    draw("ocr-vertical.png", 1000, 1400, &body);
     draw("ocr-empty.png", 800, 400, "");
     // 同一份文字正图存成八种方向的 JPEG。
     let text = crate::decode::decode(&out[0].1, &Cancel::new())

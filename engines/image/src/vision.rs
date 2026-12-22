@@ -1,5 +1,6 @@
 //! 本机 Vision 文字识别，和各平台共用的阅读顺序整理。
 
+pub mod documents;
 pub mod order;
 #[cfg(any(target_os = "macos", test))]
 mod pose;
@@ -106,6 +107,8 @@ pub struct Page {
     pub mirrored: bool,
     /// 按图片排先后时用哪种规则。
     pub layout: order::Layout,
+    /// 竖排的列，`Options::vertical` 开着才有，由 `documents::place` 插进排好的横排里。
+    pub columns: documents::Columns,
 }
 
 /// 字符位置的精度要求。
@@ -126,6 +129,8 @@ pub struct Options {
     pub positions: Positions,
     /// 横躺、斜拍、镜像的图转正、翻过来再认。写文字层时关掉：那里的字只能照页面的方向放。
     pub straighten: bool,
+    /// 补上竖排中文（另放 `Page::columns`）。要开 `documents`；写进文字层、只认横排的路线关掉。
+    pub vertical: bool,
 }
 
 impl Default for Options {
@@ -134,6 +139,7 @@ impl Default for Options {
             languages: ["zh-Hans", "zh-Hant", "en-US"].map(String::from).into(),
             positions: Positions::None,
             straighten: true,
+            vertical: false,
         }
     }
 }
@@ -147,15 +153,15 @@ pub struct Gray<'a> {
     pub pixels: &'a [u8],
 }
 
-/// 一次 Vision 请求，略去空白行，保留 Vision 返回的行序。
-pub fn recognize(gray: &Gray<'_>, options: &Options) -> Result<Vec<Line>, Error> {
+/// 一次 Vision 请求，略去空白行，保留 Vision 返回的行序。只在排队等着识别时能取消。
+pub fn recognize(gray: &Gray<'_>, options: &Options, cancel: &Cancel) -> Result<Vec<Line>, Error> {
     #[cfg(target_os = "macos")]
     {
-        crate::sys::vision::recognize(gray, options, false)
+        crate::sys::vision::recognize(gray, options, false, cancel)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (gray, options);
+        let _ = (gray, options, cancel);
         Err(Error::Unsupported("本机文字识别只在 macOS 上可用。"))
     }
 }
@@ -164,9 +170,14 @@ pub fn recognize(gray: &Gray<'_>, options: &Options) -> Result<Vec<Line>, Error>
 pub fn read(gray: &Gray<'_>, options: &Options, cancel: &Cancel) -> Result<Page, Error> {
     #[cfg(target_os = "macos")]
     {
-        pose::read(gray, options, cancel, recognize, |gray, options| {
-            crate::sys::vision::recognize(gray, options, true)
-        })
+        pose::read(
+            gray,
+            options,
+            cancel,
+            |gray, options| recognize(gray, options, cancel),
+            |gray, options| crate::sys::vision::recognize(gray, options, true, cancel),
+            documents::System { options, cancel },
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {

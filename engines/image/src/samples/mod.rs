@@ -6,6 +6,8 @@ mod ocr;
 mod raster;
 mod svg;
 
+pub use ocr::VERTICAL_COLUMNS;
+
 /// 全部生成样本：（文件名，字节）。
 pub fn generate() -> Vec<(String, Vec<u8>)> {
     let mut all = raster::generate();

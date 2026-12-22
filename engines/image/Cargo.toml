@@ -16,8 +16,10 @@ codecs = ["dep:flate2", "dep:serde_json", "dep:roxmltree", "dep:image", "dep:kam
 svg = ["dep:resvg", "dep:flate2"]
 # 本机文字识别和阅读顺序，不解码图片
 vision = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-vision", "objc2-foundation/NSArray", "objc2-foundation/NSEnumerator", "objc2-core-graphics/CGDataProvider"]
+# 竖排中文（macOS 26 的文档识别，经 `build.rs` 编一段 Swift；编不了就退到「认不了竖排」）
+documents = ["vision", "objc2-vision/VNDetectTextRectanglesRequest"]
 # 给 engine 命令和 App 的工具包
-tools = ["codecs", "svg", "vision", "dep:serde_json"]
+tools = ["codecs", "svg", "documents", "dep:serde_json"]
 # 现拼全部生成样本（`samples::write_all()`），测试和 `examples/samples` 用
 samples = ["tools"]
 

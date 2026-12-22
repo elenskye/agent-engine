@@ -3,7 +3,8 @@
 
 use std::borrow::Cow;
 
-use super::{Gray, Line, Options, Page, around, order::Layout, tiles};
+use super::documents::{Column, Columns, Eyes, spot, upright};
+use super::{Gray, Line, Options, Page, Quad, around, order::Layout, tiles};
 use crate::Error;
 use engine_core::Cancel;
 use engine_core::find::wide;
@@ -15,7 +16,7 @@ const TILTED: f64 = 10.0;
 /// 找主方向时，差这么多度以内的行算同一个方向。
 const SAME_WAY: f64 = 20.0;
 /// 整张认出的字母、数字、汉字不到这么多，就等补漏完了再判断方向和镜像。
-const ENOUGH: usize = 8;
+pub(super) const ENOUGH: usize = 8;
 /// 拿得准的字不到这个比例，翻过来再认一遍。
 const DOUBTFUL: f64 = 0.5;
 /// 翻过来拿得准的字至少是原来的几倍、再多几个字，才算镜像。正常的模糊照片翻过来只剩一两成。
@@ -113,19 +114,102 @@ impl Turn {
     }
 }
 
+/// 图怎么摆正：先左右翻（`mirrored`），再转（`angle` 是文字的方向，度）。
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Pose {
+    mirrored: bool,
+    angle: f64,
+    turn: Option<Turn>,
+}
+
+impl Pose {
+    /// 摆好的图里字还偏着 `by` 度，再转过来。
+    pub(super) fn turned(self, by: f64) -> Self {
+        Self {
+            mirrored: self.mirrored,
+            angle: wrap(self.angle + by),
+            turn: None,
+        }
+    }
+
+    /// 摆好的图是镜像的：先翻再转，转的方向就反过来。
+    pub(super) fn flipped(self) -> Self {
+        Self {
+            mirrored: !self.mirrored,
+            angle: wrap(-self.angle),
+            turn: None,
+        }
+    }
+
+    /// 摆好的图上的四角换回原图。
+    fn undo(&self, quad: Quad) -> Quad {
+        quad.map(|p| {
+            let (x, y) = self.turn.map_or(p, |turn| turn.undo(p));
+            (if self.mirrored { 1.0 - x } else { x }, y)
+        })
+    }
+}
+
+/// 收到 -180（不含）到 180 度之间。
+pub(super) fn wrap(angle: f64) -> f64 {
+    let angle = (angle + 180.0).rem_euclid(360.0) - 180.0;
+    if angle == -180.0 { 180.0 } else { angle }
+}
+
+/// 照 `pose` 摆好的图，还没认；`pose` 的变换也填上。
+pub(super) fn view<'a>(
+    gray: &Gray<'a>,
+    pose: &mut Pose,
+    cancel: &Cancel,
+) -> Result<Pass<'a>, Error> {
+    let mut pass = Pass {
+        width: gray.width,
+        height: gray.height,
+        stride: gray.stride,
+        pixels: Cow::Borrowed(gray.pixels),
+        lines: Vec::new(),
+        full: false,
+    };
+    if pose.mirrored {
+        pass.pixels = Cow::Owned(pass.mirrored());
+        pass.stride = pass.width as usize;
+    }
+    pose.turn = None;
+    if pose.angle != 0.0 {
+        let by = Turn::new(f64::from(gray.width), f64::from(gray.height), pose.angle);
+        pass.pixels = Cow::Owned(by.image(&pass.gray(), cancel)?);
+        (pass.width, pass.height) = (by.to.0 as u32, by.to.1 as u32);
+        pass.stride = pass.width as usize;
+        pose.turn = Some(by);
+    }
+    Ok(pass)
+}
+
+/// 整张认一遍，再补漏。
+pub(super) fn read_whole(pass: &mut Pass<'_>, steps: &mut impl Steps) -> Result<(), Error> {
+    let lines = steps.whole(&pass.gray())?;
+    pass.lines = steps.fill(&pass.gray(), lines)?;
+    pass.full = true;
+    Ok(())
+}
+
 /// 一遍识别：看的是哪张图，认出了什么。
-struct Pass<'a> {
+pub(super) struct Pass<'a> {
     width: u32,
     height: u32,
     stride: usize,
     pixels: Cow<'a, [u8]>,
-    lines: Vec<Line>,
+    pub(super) lines: Vec<Line>,
     /// 补漏做过了。
     full: bool,
 }
 
 impl Pass<'_> {
-    fn gray(&self) -> Gray<'_> {
+    pub(super) fn size(&self) -> (f64, f64) {
+        (f64::from(self.width), f64::from(self.height))
+    }
+
+    pub(super) fn gray(&self) -> Gray<'_> {
         Gray {
             width: self.width,
             height: self.height,
@@ -143,8 +227,8 @@ impl Pass<'_> {
     }
 }
 
-/// 识别的两步，由 `tiles` 做。
-trait Steps {
+/// 识别的两步，由 `tiles` 做；找字和认竖排由 `documents` 做。
+pub(super) trait Steps: Eyes {
     fn whole(&mut self, gray: &Gray<'_>) -> Result<Option<Vec<Line>>, Error>;
     fn fill(&mut self, gray: &Gray<'_>, lines: Option<Vec<Line>>) -> Result<Vec<Line>, Error>;
     /// 不管长宽比，直接认一遍。
@@ -153,15 +237,27 @@ trait Steps {
     fn unread(&mut self, gray: &Gray<'_>, lines: &[Line]) -> Result<bool, Error>;
 }
 
-struct Vision<'a, R, T> {
+struct Vision<'a, R, T, E> {
     options: &'a Options,
     cancel: &'a Cancel,
     recognize: R,
     recognize_tile: T,
+    eyes: E,
 }
 
-impl<R, T> Steps for Vision<'_, R, T>
+impl<R, T, E: Eyes> Eyes for Vision<'_, R, T, E> {
+    fn strips(&mut self, gray: &Gray<'_>, down: bool) -> Result<Vec<spot::Strip>, Error> {
+        self.eyes.strips(gray, down)
+    }
+
+    fn documents(&mut self, gray: &Gray<'_>) -> Option<Result<Vec<spot::Found>, Error>> {
+        self.eyes.documents(gray)
+    }
+}
+
+impl<R, T, E> Steps for Vision<'_, R, T, E>
 where
+    E: Eyes,
     R: FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
     T: FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
 {
@@ -240,12 +336,13 @@ fn finish(pass: &mut Pass<'_>, steps: &mut impl Steps) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn read(
-    gray: &Gray<'_>,
+pub(super) fn read<'a>(
+    gray: &Gray<'a>,
     options: &Options,
     cancel: &Cancel,
     recognize: impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
     recognize_tile: impl FnMut(&Gray<'_>, &Options) -> Result<Vec<Line>, Error>,
+    eyes: impl Eyes,
 ) -> Result<Page, Error> {
     tiles::check(gray)?;
     let mut steps = Vision {
@@ -253,15 +350,16 @@ pub(super) fn read(
         cancel,
         recognize,
         recognize_tile,
+        eyes,
     };
-    let mut best = pass(
+    let mut best: Pass<'a> = pass(
         Cow::Borrowed(gray.pixels),
         (gray.width, gray.height, gray.stride),
         &mut steps,
     )?;
-    let mut mirrored = false;
-    let mut turn = None;
-    let mut turned = 0.0;
+    let mut pose = Pose::default();
+    // 多数字是竖排。
+    let mut vertical = false;
     if options.straighten {
         let few = letters(&best.lines) < ENOUGH;
         let suspect = if few {
@@ -284,11 +382,15 @@ pub(super) fn read(
                 && score(&flipped.lines) >= score(&best.lines) * MIRROR_SCORE
             {
                 best = flipped;
-                mirrored = true;
+                pose.mirrored = true;
             }
         }
         let (w, h) = (f64::from(best.width), f64::from(best.height));
-        let angle = direction(&best.lines, w, h);
+        let mut angle = direction(&best.lines, w, h);
+        if options.vertical && upright::reads_down(&best, angle, &mut steps)? {
+            vertical = true;
+            angle = wrap(angle + 90.0);
+        }
         let quarter = (angle / 90.0).round() * 90.0;
         let tilted = (angle - quarter).abs() > TILTED;
         let angle = if tilted { angle } else { quarter };
@@ -301,22 +403,43 @@ pub(super) fn read(
             let least = if tilted { 1.0 } else { QUARTER_KEEP };
             if score(&upright.lines) >= score(&best.lines) * least {
                 best = upright;
-                turned = angle;
-                turn = Some(by);
+                pose.angle = angle;
+                pose.turn = Some(by);
+            } else {
+                vertical = false;
             }
         }
     }
     finish(&mut best, &mut steps)?;
-    let (w, h) = (f64::from(best.width), f64::from(best.height));
+    let mut columns = (Vec::new(), false);
+    if options.vertical {
+        columns = upright::settle(
+            gray,
+            &mut best,
+            &mut pose,
+            &mut vertical,
+            &mut steps,
+            cancel,
+        )?;
+    }
+    let (columns, missed) = columns;
+    let (w, h) = best.size();
     let mut lines = best.lines;
     for line in &mut lines {
         line.place = line.bounds;
     }
     let layout = layout(&lines, w, h);
-    let rest = direction(&lines, w, h);
+    let mut turned = pose.angle;
+    let mut rest = direction(&lines, w, h);
+    if vertical && rest.abs() > TILTED {
+        // 竖排页上剩下的几行横排（页眉、页码）说了不算。
+        rest = 0.0;
+    }
+    let mut level = None;
     if rest.abs() > LEVEL {
         // 没有转过图：只把框转正了排先后。
         let by = Turn::new(w, h, rest);
+        level = Some(by);
         for line in &mut lines {
             if let Some(quad) = line.quad {
                 line.place = around(quad.map(|p| by.apply(p)));
@@ -326,7 +449,7 @@ pub(super) fn read(
     }
     let sideways = rest.abs() > 45.0;
     for line in &mut lines {
-        if !mirrored && turn.is_none() && !sideways {
+        if !pose.mirrored && pose.turn.is_none() && !sideways {
             line.quad = None;
             continue;
         }
@@ -335,27 +458,31 @@ pub(super) fn read(
             line.spans.clear();
         }
         let Some(quad) = &mut line.quad else { continue };
-        for p in quad.iter_mut() {
-            if let Some(turn) = &turn {
-                *p = turn.undo(*p);
-            }
-            if mirrored {
-                p.0 = 1.0 - p.0;
-            }
-        }
+        *quad = pose.undo(*quad);
         line.bounds = around(*quad);
     }
+    let columns = columns
+        .into_iter()
+        .filter_map(|mut line| {
+            let quad = line.quad?;
+            let upright = level.map_or(quad, |by| quad.map(|p| by.apply(p)));
+            let quad = pose.undo(quad);
+            line.quad = Some(quad);
+            line.bounds = around(quad);
+            line.place = around(upright);
+            Some(Column::new(line, upright))
+        })
+        .collect();
     Ok(Page {
         lines,
-        turned: if turned > 180.0 {
-            turned - 360.0
-        } else if turned <= -180.0 {
-            turned + 360.0
-        } else {
-            turned
-        },
-        mirrored,
+        turned: wrap(turned),
+        mirrored: pose.mirrored,
         layout,
+        columns: Columns {
+            columns,
+            missed,
+            size: level.map_or((w, h), |by| by.to),
+        },
     })
 }
 
@@ -424,7 +551,7 @@ fn count(line: &Line) -> usize {
     line.text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
-fn letters(lines: &[Line]) -> usize {
+pub(super) fn letters(lines: &[Line]) -> usize {
     lines.iter().map(count).sum()
 }
 
@@ -437,12 +564,12 @@ fn trusted(lines: &[Line]) -> usize {
     lines.iter().filter(|line| sure(line)).map(count).sum()
 }
 
-fn doubtful(lines: &[Line]) -> bool {
+pub(super) fn doubtful(lines: &[Line]) -> bool {
     let all = letters(lines);
     all >= ENOUGH && (trusted(lines) as f64) < DOUBTFUL * all as f64
 }
 
-fn score(lines: &[Line]) -> f64 {
+pub(super) fn score(lines: &[Line]) -> f64 {
     lines.iter().map(weight).sum()
 }
 
@@ -451,14 +578,14 @@ fn weight(line: &Line) -> f64 {
 }
 
 /// 一行文字的方向（度，逆时针为正，-180–180），按像素的宽高算。
-fn angle(line: &Line, w: f64, h: f64) -> f64 {
+pub(super) fn angle(line: &Line, w: f64, h: f64) -> f64 {
     line.quad.map_or(0.0, |[a, b, ..]| {
         ((b.1 - a.1) * h).atan2((b.0 - a.0) * w).to_degrees()
     })
 }
 
 /// 占字数最多的方向：先找最多字朝着的一簇，再取这一簇按字数的中位数。
-fn direction(lines: &[Line], w: f64, h: f64) -> f64 {
+pub(super) fn direction(lines: &[Line], w: f64, h: f64) -> f64 {
     let angles: Vec<_> = lines
         .iter()
         .map(|line| (angle(line, w, h), count(line)))
@@ -533,6 +660,19 @@ mod tests {
     use crate::vision::Bounds;
     use std::cell::RefCell;
 
+    /// 没要竖排，就一次都不找。
+    struct Blind;
+
+    impl Eyes for Blind {
+        fn strips(&mut self, _: &Gray<'_>, _: bool) -> Result<Vec<spot::Strip>, Error> {
+            panic!("没要竖排")
+        }
+
+        fn documents(&mut self, _: &Gray<'_>) -> Option<Result<Vec<spot::Found>, Error>> {
+            panic!("没要竖排")
+        }
+    }
+
     /// 正着看时的两行：上面一行、下面一行。
     fn upright(confidence: f32) -> Vec<Line> {
         let line = |text: &str, x: f64, y: f64| {
@@ -596,6 +736,7 @@ mod tests {
                 })
             },
             |_, _| panic!("小图不切块"),
+            Blind,
         )
         .unwrap();
         (page, calls.into_inner())
@@ -759,6 +900,7 @@ mod tests {
                         .collect())
                 },
                 |_, _| panic!("小图不切块"),
+                Blind,
             )
             .unwrap();
             let heights = heights.into_inner();
