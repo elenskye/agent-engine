@@ -5,7 +5,7 @@
 ## 测试
 
 - 检查（`./scripts/check.sh`）：`core`、`txt`、`web`、`excel`、`image` 全过；`ppt` 的测试过，它最后的非 Mac clippy 当时没过、修好后还没重跑完；**`word`、`pdf`、`cli` 没跑**（`word` 在接竖排之前单独跑过 `--features samples`，836 过）。续跑：`./scripts/check.sh ppt cli pdf word`。
-- PDF 识别和改动前比（`local/pdf/checks/ocr/`，29 份）：28 份一字不差，1 份去掉了重复的「Th」。
+- PDF 识别和改动前比（`local/pdf/checks/ocr/`）：28 份结果里 27 份一字不差，1 份去掉了重复的「Th」。
 - 真 Word、Excel、PowerPoint：插照片（转正、去定位）、流程图、对比稿看过，正常。
 - Pith 3.5.2 指本机引擎：主包只剩 3 条不过，都是第 11 期要改的（工具清单快照、`excel_edit` 的旧参数、残缺 GIF 的提示语）。
 - Pomelo 2.2.0 指本机引擎：先要 `cargo update -p flate2`；主包剩 15 条不过，也都是第 11 期要改的（14 条 `drafts` 用着 `excel_edit`、`excel_format`、`pdf_edit` 的旧参数，1 条工具清单快照）。
