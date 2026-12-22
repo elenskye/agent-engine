@@ -14,8 +14,10 @@ publish.workspace = true
 codecs = ["dep:flate2", "dep:serde_json", "dep:roxmltree", "dep:image", "dep:kamadak-exif", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-image-io"]
 # SVG 安全检查和栅格化
 svg = ["dep:resvg", "dep:flate2"]
-# 给 engine 命令和 App 的工具包（带上面两样）
-tools = ["codecs", "svg", "dep:serde_json"]
+# 本机文字识别和阅读顺序，不解码图片
+vision = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-vision", "objc2-foundation/NSArray", "objc2-foundation/NSEnumerator", "objc2-core-graphics/CGDataProvider"]
+# 给 engine 命令和 App 的工具包
+tools = ["codecs", "svg", "vision", "dep:serde_json"]
 # 现拼全部生成样本（`samples::write_all()`），测试和 `examples/samples` 用
 samples = ["tools"]
 
@@ -34,6 +36,7 @@ objc2-foundation = { version = "^0.3.2", optional = true, default-features = fal
 objc2-core-foundation = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGGeometry", "CGImage"] }
 objc2-image-io = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "CGImageSource", "CGImageDestination", "CGImageProperties", "objc2-core-graphics"] }
+objc2-vision = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [dev-dependencies]
 flate2 = "^1.1.11"

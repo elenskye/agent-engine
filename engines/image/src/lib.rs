@@ -1,8 +1,8 @@
 //! engine-image：读图、整理图、看局部、画 SVG，另给 PDF 和三家 Office 引擎当底层库用。
 //!
 //! 默认只有 [`sniff`]（按文件头认格式、读尺寸和方向，不解码）；别的按 feature 开（`docs/design.md` §1）：
-//! `codecs` 解码、编码、转正、缩放、裁剪、元数据；`svg` 安全检查和栅格化；`tools` 工具包。
-//! 位置一律是转正以后的像素框，左上角为原点（§2）。
+//! `codecs` 解码、编码、转正、缩放、裁剪、元数据；`svg` 安全检查和栅格化；`vision` 本机文字识别；`tools` 工具包。
+//! 图片位置用转正后的像素框（左上原点，§2）；Vision 用归一化框（左下原点）。
 
 mod error;
 pub mod limits;
@@ -22,13 +22,16 @@ pub mod transform;
 #[cfg(feature = "svg")]
 pub mod svg;
 
+#[cfg(feature = "vision")]
+pub mod vision;
+
 #[cfg(feature = "tools")]
 pub mod tools;
 
 #[cfg(feature = "samples")]
 pub mod samples;
 
-#[cfg(all(target_os = "macos", feature = "codecs"))]
+#[cfg(all(target_os = "macos", any(feature = "codecs", feature = "vision")))]
 mod sys;
 
 pub use engine_core::{Cancel, Cancelled};

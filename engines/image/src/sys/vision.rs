@@ -1,0 +1,320 @@
+use std::ptr::{null, null_mut};
+
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::{AnyThread, msg_send};
+use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColorRenderingIntent,
+    CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSRange, NSString};
+use objc2_vision::{
+    VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedTextObservation,
+    VNRectangleObservation, VNRequest, VNRequestTextRecognitionLevel,
+};
+
+use crate::Error;
+use crate::vision::{Bounds, Gray, Line, Options, Positions};
+
+fn gray_image(gray: &Gray<'_>) -> Result<CFRetained<CGImage>, Error> {
+    let bad = || Error::BadArgs("灰度位图尺寸、行跨度或数据长度不正确。".into());
+    let width = gray.width as usize;
+    let height = gray.height as usize;
+    if width == 0 || height == 0 || gray.stride < width {
+        return Err(bad());
+    }
+    let len = gray.stride.checked_mul(height).ok_or_else(bad)?;
+    let pixels = gray.pixels.get(..len).ok_or_else(bad)?;
+    let space = CGColorSpace::new_device_gray().ok_or_else(bad)?;
+    // CFData 持有原始像素的副本，Vision 即使保留 CGImage 也不会访问已释放的借用内存。
+    // SAFETY: pixels 是有效切片，长度不超过 isize::MAX；CFDataCreate 复制字节。
+    let data = unsafe { CFData::new(None, pixels.as_ptr(), len as isize) }.ok_or_else(bad)?;
+    let provider = CGDataProvider::with_cf_data(Some(&data)).ok_or_else(bad)?;
+    // SAFETY: 数据长度与位图布局匹配，默认 decode 为 null；provider 持有数据。
+    unsafe {
+        CGImage::new(
+            width,
+            height,
+            8,
+            8,
+            gray.stride,
+            Some(&space),
+            CGBitmapInfo(CGImageAlphaInfo::None.0),
+            Some(&provider),
+            null(),
+            true,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+    .ok_or_else(bad)
+}
+
+pub(crate) fn recognize(gray: &Gray<'_>, options: &Options) -> Result<Vec<Line>, Error> {
+    autoreleasepool(|_| {
+        let image = gray_image(gray)?;
+        let observations = request(&image, options)?;
+        let mut lines = Vec::new();
+        for observation in observations.iter() {
+            let Some(candidate) = observation.topCandidates(1).firstObject() else {
+                continue;
+            };
+            let text = candidate.string().to_string();
+            if text.trim().is_empty() {
+                continue;
+            }
+            // SAFETY: Vision 已经完成请求，observation 是请求结果里的有效对象。
+            let visual = unsafe { observation.boundingBox() };
+            let mut spans = Vec::new();
+            if !matches!(options.positions, Positions::None) && visual.size.width > 0.0 {
+                let mut utf16 = 0;
+                let mut previous_end: f64 = 0.0;
+                for (position, ch) in text.chars().enumerate() {
+                    let length = ch.len_utf16();
+                    let range = NSRange::new(utf16, length);
+                    utf16 += length;
+                    if ch.is_whitespace() {
+                        continue;
+                    }
+                    // SAFETY: UTF-16 范围来自 candidate 自己的字符串，错误出参可为空。
+                    let rect: Option<Retained<VNRectangleObservation>> = unsafe {
+                        msg_send![&*candidate, boundingBoxForRange: range, error: null_mut::<*mut NSError>()]
+                    };
+                    let Some(rect) = rect else {
+                        continue;
+                    };
+                    // SAFETY: rect 是 Vision 为该字符串范围返回的观察对象。
+                    let rect = unsafe { rect.boundingBox() };
+                    if rect.size.width <= 0.0 {
+                        continue;
+                    }
+                    let start = (rect.origin.x - visual.origin.x) / visual.size.width;
+                    let end = start + rect.size.width / visual.size.width;
+                    // Vision 有时只给词框。查找可接受相邻字符共用同一框，写入文字层仍要求独立字框。
+                    if spans.last().is_some_and(|&(left, right)| {
+                        let shared_word = matches!(options.positions, Positions::Search)
+                            && position == spans.len()
+                            && (start, end) == (left, right);
+                        start <= left && !shared_word
+                    }) {
+                        spans.clear();
+                        break;
+                    }
+                    let missing = position - spans.len();
+                    let step = (start - previous_end).max(0.0001) / missing.max(1) as f64;
+                    for _ in 0..missing {
+                        spans.push((previous_end, previous_end + step));
+                        previous_end += step;
+                    }
+                    spans.push((start, end));
+                    previous_end = end;
+                }
+                if !spans.is_empty() {
+                    let missing = text.chars().count() - spans.len();
+                    let step = (1.0 - previous_end).max(0.0001) / missing.max(1) as f64;
+                    for _ in 0..missing {
+                        spans.push((previous_end, previous_end + step));
+                        previous_end += step;
+                    }
+                }
+            }
+            lines.push(Line {
+                text,
+                confidence: candidate.confidence(),
+                bounds: Bounds {
+                    x: visual.origin.x,
+                    y: visual.origin.y,
+                    width: visual.size.width,
+                    height: visual.size.height,
+                },
+                spans,
+            });
+        }
+        Ok(lines)
+    })
+}
+
+pub(crate) fn warm_up(options: &Options) -> Result<(), Error> {
+    autoreleasepool(|_| {
+        let space = CGColorSpace::new_device_gray().ok_or(Error::Internal)?;
+        // SAFETY: 空指针让 CoreGraphics 分配位图和选取行跨度，8 位灰度无 alpha。
+        let bitmap = unsafe {
+            CGBitmapContextCreate(
+                null_mut(),
+                150,
+                64,
+                8,
+                0,
+                Some(&space),
+                CGImageAlphaInfo::None.0,
+            )
+        }
+        .ok_or(Error::Internal)?;
+        CGContext::set_gray_fill_color(Some(&bitmap), 1.0, 1.0);
+        CGContext::fill_rect(
+            Some(&bitmap),
+            CGRect::new(CGPoint::ZERO, CGSize::new(150.0, 64.0)),
+        );
+        CGContext::set_gray_fill_color(Some(&bitmap), 0.0, 1.0);
+        // 画一行字，让 Vision 实际走到文字识别，加载模型。
+        let glyphs = [
+            " ###   ###  #### ",
+            "#   # #   # #   #",
+            "#   # #     #   #",
+            "#   # #     #### ",
+            "#   # #     # #  ",
+            "#   # #   # #  # ",
+            " ###   ###  #   #",
+        ];
+        for (row, glyphs) in glyphs.iter().rev().enumerate() {
+            for (column, pixel) in glyphs.bytes().enumerate() {
+                if pixel == b'#' {
+                    CGContext::fill_rect(
+                        Some(&bitmap),
+                        CGRect::new(
+                            CGPoint::new(16.0 + column as f64 * 6.0, 16.0 + row as f64 * 5.0),
+                            CGSize::new(6.0, 5.0),
+                        ),
+                    );
+                }
+            }
+        }
+        let image = CGBitmapContextCreateImage(Some(&bitmap)).ok_or(Error::Internal)?;
+        request(&image, options)?;
+        Ok(())
+    })
+}
+
+fn request(
+    image: &CGImage,
+    options: &Options,
+) -> Result<Retained<NSArray<VNRecognizedTextObservation>>, Error> {
+    let request = VNRecognizeTextRequest::new();
+    let languages: Retained<NSArray<NSString>> = options
+        .languages
+        .iter()
+        .map(|language| NSString::from_str(language))
+        .collect();
+    request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+    request.setUsesLanguageCorrection(true);
+    request.setRecognitionLanguages(&languages);
+    if options.languages.len() > 1 && objc2::available!(macos = 13.0) {
+        request.setAutomaticallyDetectsLanguage(true);
+    }
+    // SAFETY: 图像在同步请求结束前有效且不写入，图像选项为空。
+    let handler = unsafe {
+        VNImageRequestHandler::initWithCGImage_options(
+            VNImageRequestHandler::alloc(),
+            image,
+            &NSDictionary::new(),
+        )
+    };
+    let requests = NSArray::<VNRequest>::from_slice(&[&request]);
+    // Vision 的文字识别在整台机器上同时跑几份会报 CRImageReaderError，几个 engine 进程排队识别。
+    let _turn = machine_turn();
+    handler
+        .performRequests_error(&requests)
+        .map_err(|_| Error::Internal)?;
+    request.results().ok_or(Error::Internal)
+}
+
+/// 整台机器上同一时刻只识别一页：几个进程同时调 Vision 的文字识别，后来的大多报
+/// `CRImageReaderError`。锁在系统临时目录的一个文件上，进程退出时自动放开；拿不到锁文件就照旧识别。
+/// 保留 engine-pdf-ocr.lock 文件名，已安装的旧版 PDF 引擎也通过这把锁排队。
+fn machine_turn() -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join("engine-pdf-ocr.lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_core_graphics::{CGBitmapContextGetBytesPerRow, CGBitmapContextGetData};
+
+    #[test]
+    fn gray_image_matches_bitmap_context_image() {
+        let width = 13;
+        let height = 5;
+        let space = CGColorSpace::new_device_gray().unwrap();
+        // SAFETY: 与 PDF 的 white_bitmap 一样，CoreGraphics 分配并持有 8 位灰度位图。
+        let bitmap = unsafe {
+            CGBitmapContextCreate(
+                null_mut(),
+                width,
+                height,
+                8,
+                0,
+                Some(&space),
+                CGImageAlphaInfo::None.0,
+            )
+        }
+        .unwrap();
+        CGContext::set_gray_fill_color(Some(&bitmap), 1.0, 1.0);
+        CGContext::fill_rect(
+            Some(&bitmap),
+            CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
+        );
+        CGContext::set_gray_fill_color(Some(&bitmap), 0.0, 1.0);
+        CGContext::fill_rect(
+            Some(&bitmap),
+            CGRect::new(CGPoint::new(2.0, 3.0), CGSize::new(4.0, 2.0)),
+        );
+        let old = CGBitmapContextCreateImage(Some(&bitmap)).unwrap();
+        let stride = CGBitmapContextGetBytesPerRow(Some(&bitmap));
+        // SAFETY: 位图在使用这些字节时存活且不写入。
+        let pixels = unsafe {
+            std::slice::from_raw_parts(
+                CGBitmapContextGetData(Some(&bitmap)).cast::<u8>(),
+                stride * height,
+            )
+        };
+        let new = gray_image(&Gray {
+            width: width as u32,
+            height: height as u32,
+            stride,
+            pixels,
+        })
+        .unwrap();
+
+        let old = Some(&*old);
+        let new = Some(&*new);
+        assert_eq!(CGImage::width(old), CGImage::width(new));
+        assert_eq!(CGImage::height(old), CGImage::height(new));
+        assert_eq!(CGImage::bytes_per_row(old), CGImage::bytes_per_row(new));
+        assert_eq!(
+            CGImage::bits_per_component(old),
+            CGImage::bits_per_component(new)
+        );
+        assert_eq!(CGImage::bits_per_pixel(old), CGImage::bits_per_pixel(new));
+        assert_eq!(CGImage::bitmap_info(old), CGImage::bitmap_info(new));
+        assert_eq!(
+            CGImage::should_interpolate(old),
+            CGImage::should_interpolate(new)
+        );
+        assert_eq!(
+            CGImage::rendering_intent(old),
+            CGImage::rendering_intent(new)
+        );
+        assert_eq!(
+            CGColorSpace::model(CGImage::color_space(old).as_deref()),
+            CGColorSpace::model(CGImage::color_space(new).as_deref())
+        );
+        let old_bytes = CGDataProvider::data(CGImage::data_provider(old).as_deref())
+            .unwrap()
+            .to_vec();
+        let new_bytes = CGDataProvider::data(CGImage::data_provider(new).as_deref())
+            .unwrap()
+            .to_vec();
+        assert_eq!(old_bytes, new_bytes);
+        assert_eq!(
+            &new_bytes[..width],
+            &[255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255]
+        );
+        assert_eq!(&new_bytes[4 * stride..4 * stride + width], &[255; 13]);
+    }
+}

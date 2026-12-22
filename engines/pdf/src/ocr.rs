@@ -1,11 +1,32 @@
 //! Vision 本机 OCR。
 
-mod order;
-pub(crate) use order::assemble;
+pub(crate) use engine_image::vision::Spans as CharacterSpans;
+use engine_image::vision::{Bounds, order};
 
-// 每个字符在显示方向上的左右边界，单位为行宽的比例。
-pub(crate) type CharacterSpans = Vec<(f64, f64)>;
-pub(crate) type Observation = (OcrLine, OcrBounds, CharacterSpans);
+pub(crate) type Observation = (OcrLine, Bounds, CharacterSpans);
+
+pub(crate) fn assemble(lines: Vec<Observation>) -> (OcrText, Vec<CharacterSpans>) {
+    let confidence = lines
+        .iter()
+        .map(|(line, _, _)| line.confidence)
+        .sum::<f32>()
+        / lines.len().max(1) as f32;
+    let (text, ordered) =
+        order::assemble(lines, |(_, bounds, _)| *bounds, |(line, _, _)| &line.text);
+    let (lines, spans) = ordered
+        .into_iter()
+        .map(|(line, _, spans)| (line, spans))
+        .unzip();
+    (
+        OcrText {
+            text,
+            why: OcrReason::Requested,
+            confidence,
+            lines,
+        },
+        spans,
+    )
+}
 
 /// 本机识别设置。
 #[derive(Clone, Debug, Eq, PartialEq)]

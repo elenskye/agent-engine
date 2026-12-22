@@ -26,6 +26,8 @@ pub enum Error {
     Unsupported(&'static str),
     /// 参数不对（框落到图外这类清单 Schema 管不到的）；里面是一句说明。
     BadArgs(String),
+    /// 引擎内部出错。
+    Internal,
     /// 已取消。
     Cancelled,
     /// 读写出错（只留种类，不留路径）。
@@ -44,6 +46,7 @@ impl Error {
             Error::TooLarge(_) => "too_large",
             Error::Unsupported(_) => "unsupported",
             Error::BadArgs(_) => "bad_args",
+            Error::Internal => "internal",
             Error::Cancelled => "cancelled",
             Error::Io(_) => "file",
         }
@@ -64,6 +67,7 @@ impl Error {
             Error::TooLarge(_) => "先用 image_prep 缩小，或换一张小一些的图。".into(),
             Error::Unsupported(_) => "在 macOS 上做，或先转成 PNG / JPEG。".into(),
             Error::BadArgs(_) => "照说明改参数再调。".into(),
+            Error::Internal => "告诉用户引擎出了错，可以再试一次。".into(),
             Error::Cancelled => "需要时重新调用。".into(),
             Error::Io(_) => "确认文件存在、可读。".into(),
         }
@@ -71,7 +75,7 @@ impl Error {
 
     /// 原样再调一次有没有可能成功。
     pub fn retry(&self) -> bool {
-        matches!(self, Error::Io(_))
+        matches!(self, Error::Io(_) | Error::Internal)
     }
 }
 
@@ -93,6 +97,7 @@ impl fmt::Display for Error {
             Error::TooLarge(d) => with(f, "图片超过上限", d),
             Error::Unsupported(d) => write!(f, "{d}"),
             Error::BadArgs(d) => f.write_str(d),
+            Error::Internal => f.write_str("引擎内部出错。"),
             Error::Cancelled => f.write_str("已取消。"),
             Error::Io(_) => f.write_str("读文件出错。"),
         }

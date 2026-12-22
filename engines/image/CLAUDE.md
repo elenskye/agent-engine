@@ -4,7 +4,7 @@
 
 **现在有的**（1.7.0 第 4 期）：四件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`（清单在 `tools/`；`image_ocr`、`image_find` 的草案在 `docs/drafts/`，第 5 期搬回 `tools/`）。设计见 `docs/design.md`，为什么见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`。
 
-- **feature 分层**：默认只有 `sniff`（不解码、不加依赖）；`codecs`、`svg` 各管一块，`tools` 两样都开；`svg` 单开时不许依赖 `codecs`。PDF 只开（第 5 期的）`vision`，Office 三家开 `codecs` + `svg`。`check.sh image` 四种配置各跑一遍，外加 Linux 目标的 clippy（非 Mac 能编译）。
+- **feature 分层**：默认只有 `sniff`（不解码、不加依赖）；`codecs`、`svg`、`vision` 各管一块，`tools` 三样都开；`svg` 或 `vision` 单开时不许依赖 `codecs`。PDF 只开 `vision`，Office 三家开 `codecs` + `svg`。`check.sh image` 五种配置各跑一遍，外加 Linux 目标的 clippy（非 Mac 能编译）。
 - **位置约定**：转正以后的像素框 `{x, y, w, h}`，左上角为原点；给人看的方位是三行三列（`transform::position`）。多帧只处理首帧。
 - **方向只转一次**：ImageIO 解出的位图不替你转正，方向一律由引擎按方向标记转；交回的图方向写 1。
 - **上限**一处定义在 `src/limits.rs`；解码前先按文件头看像素数。

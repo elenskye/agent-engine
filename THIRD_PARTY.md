@@ -24,7 +24,7 @@
 | `objc2-core-foundation` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`） | 页面坐标、样本的内存缓冲和富文本 | [crate](https://crates.io/crates/objc2-core-foundation) |
 | `objc2-core-graphics` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf、image（feature `codecs`） | 位图绘制、图片资源计数和样本 PDF 生成 | [crate](https://crates.io/crates/objc2-core-graphics) |
 | `objc2-core-text` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf（feature `samples`） | 样本的系统字体和中英文排字 | [crate](https://crates.io/crates/objc2-core-text) |
-| `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | pdf | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
+| `objc2-vision` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image | 本机文字识别 | [crate](https://crates.io/crates/objc2-vision) |
 | `image` | `^0.25.10` | MIT OR Apache-2.0 | image（feature `codecs`） | 解码 PNG、JPEG、GIF、WebP、TIFF、BMP，Lanczos 缩放，编 PNG、JPEG；不开 `rayon` | [crate](https://crates.io/crates/image) |
 | `kamadak-exif` | `^0.6.2` | BSD-2-Clause | image（feature `codecs`） | 读 EXIF（方向、拍摄时间、设备、经纬度） | [crate](https://crates.io/crates/kamadak-exif) |
 | `objc2-image-io` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image（feature `codecs`） | Mac 上解 HEIC、AVIF，读属性，样本里编 HEIC | [crate](https://crates.io/crates/objc2-image-io) |

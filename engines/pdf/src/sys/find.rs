@@ -469,7 +469,7 @@ fn same_glyphs(left: &str, right: &str) -> bool {
         .eq(right.chars().filter(|c| !c.is_whitespace()))
 }
 
-fn ocr_rect(
+pub(super) fn ocr_rect(
     text: &str,
     range: Range<usize>,
     bounds: OcrBounds,

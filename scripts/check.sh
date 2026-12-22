@@ -77,8 +77,10 @@ check() {
       run engine-image ""
       run engine-image codecs
       run engine-image svg
+      run engine-image vision
       run engine-image samples
       if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
+        cargo clippy -q -p engine-image --target aarch64-unknown-linux-gnu --all-targets --features vision -- -D warnings
         cargo clippy -q -p engine-image --target aarch64-unknown-linux-gnu --all-targets --features samples -- -D warnings
       fi
       ;;

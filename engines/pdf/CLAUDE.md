@@ -2,7 +2,7 @@
 
 Mac PDF 引擎：取字、页图、本机 Vision OCR、查找、Mathpix 识别、页面与结构、标注、表单、密码、可搜索扫描件、移动删除文字图片、涂黑。界面、文件权限、业务数据归调用方。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-- **框架和库**：PDFKit、Vision、AppKit 经 `objc2` 在进程里调，全是 Mac 专属，`unsafe` 只在 `src/sys/`。PDFKit 只读（外加画新标注、控件的外观）；写入由 lopdf 在原文件的对象上做。PDFium 只读（列页面对象、取字形框、解图、当补连字的参照），在默认关闭的 `pdfium` feature 后面，只用预编译静态库；移动、删除、涂黑由 lopdf 只改原内容流里的那几条指令，交文件前核对别处不变。为什么见 `docs/decisions.md`。
+- **框架和库**：PDFKit、AppKit 经 `objc2` 在进程里调，Vision 识别和阅读顺序经 engine-image 的 `vision` feature，系统框架是 Mac 专属，`unsafe` 只在 `src/sys/`。PDFKit 只读（外加画新标注、控件的外观）；写入由 lopdf 在原文件的对象上做。PDFium 只读（列页面对象、取字形框、解图、当补连字的参照），在默认关闭的 `pdfium` feature 后面，只用预编译静态库；移动、删除、涂黑由 lopdf 只改原内容流里的那几条指令，交文件前核对别处不变。为什么见 `docs/decisions.md`。
 - **位置约定**（find、读写共用）：页码一律是原文件的**物理页码，从 1 起**；页标签另给；框用 PDF 坐标（左下原点，pt，含 CropBox 偏移）。
 - **边界**：PDF 是数据，填表只写字段的值，不跑表单里的计算脚本。PDF 密码和 Mathpix 密钥由调用方交进来。编辑统一走一张改动单、一个写入口；`Document` 不跨线程（`!Send`）；每页一个 autorelease pool；OCR 一次一页，整台机器上排队（见 `docs/decisions.md`）。
 - **PDFium**：静态库放 `local/pdf/pdfium/`（下载方法见 `README.md`）；`PDFIUM_STATIC_LIB_PATH` 指过去，`scripts/check.sh` 默认就指这里。

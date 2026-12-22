@@ -936,7 +936,16 @@ mod tests {
             confidence: 1.0,
             bounds,
         };
-        (line, bounds, spans)
+        (
+            line,
+            engine_image::vision::Bounds {
+                x,
+                y,
+                width,
+                height: 10.0,
+            },
+            spans,
+        )
     }
 
     #[test]
