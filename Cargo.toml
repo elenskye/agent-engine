@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "engines/pdf", "engines/web", "engines/word", "engines/txt", "engines/excel", "engines/ppt", "engines/image"]
+members = ["core", "cli", "engines/pdf", "engines/web", "engines/word", "engines/txt", "engines/excel", "engines/ppt", "engines/image", "engines/audio"]
 
 [workspace.package]
 version = "1.7.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/elenskye/agent-engine"
 publish = false

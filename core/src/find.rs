@@ -75,6 +75,8 @@ pub enum Match {
 pub enum Source {
     Text,
     Ocr,
+    /// 语音识别的文字。
+    Asr,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
