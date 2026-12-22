@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Cursor, Read, Write},
+    sync::OnceLock,
 };
 
 type Parts = BTreeMap<String, Vec<u8>>;
@@ -45,25 +46,31 @@ fn change(parts: &mut Parts, part: &str, from: &str, to: &str) {
     parts.insert(part.into(), s.replacen(from, to, 1).into_bytes());
 }
 
-fn png(width: u32, height: u32) -> Vec<u8> {
-    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    b.extend(width.to_be_bytes());
-    b.extend(height.to_be_bytes());
-    b.extend([8, 2, 0, 0, 0]);
-    b
+fn sample(name: &str) -> Vec<u8> {
+    static SAMPLES: OnceLock<Vec<(String, Vec<u8>)>> = OnceLock::new();
+    let all = SAMPLES.get_or_init(engine_image::samples::generate);
+    let found = all.iter().find(|(n, _)| n == name);
+    found.unwrap_or_else(|| panic!("没有样本 {name}")).1.clone()
 }
 
-/// 只有文件头的 JPEG：拍摄方向和宽高。
-fn jpeg(turn: u16, width: u16, height: u16) -> Vec<u8> {
-    let mut b = vec![0xff, 0xd8, 0xff, 0xe1, 0, 34];
-    b.extend(b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01");
-    b.extend(turn.to_be_bytes());
-    b.extend([0, 0, 0, 0, 0, 0]);
-    b.extend([0xff, 0xc0, 0, 11, 8]);
-    b.extend(height.to_be_bytes());
-    b.extend(width.to_be_bytes());
-    b.extend([1, 1, 0x11, 0]);
-    b
+/// 纯色的真 PNG：现拼一张 BMP 让图片引擎转。
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let row = (width * 3).next_multiple_of(4);
+    let mut b = b"BM".to_vec();
+    b.extend((54 + row * height).to_le_bytes());
+    b.extend([0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+    b.extend(width.to_le_bytes());
+    b.extend(height.to_le_bytes());
+    b.extend([1, 0, 24, 0]);
+    b.resize(54 + (row * height) as usize, 0x80);
+    b[30..54].fill(0);
+    let limits = engine_image::office::OfficeLimits::default();
+    let ready = engine_image::office::prepare(&b, "", &limits, &Cancel::new()).unwrap();
+    assert_eq!(
+        (ready.raster.extension(), ready.raster.width),
+        ("png", width)
+    );
+    ready.raster.bytes
 }
 
 fn image(src: &str) -> Result<Vec<u8>, String> {
@@ -71,19 +78,24 @@ fn image(src: &str) -> Result<Vec<u8>, String> {
         "wide.png" => png(400, 100),
         "again.png" => png(400, 100),
         "tall.png" => png(100, 400),
-        "logo.gif" => b"GIF89a\x10\0\x10\0\0\0\0".to_vec(),
-        "a.svg" => b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
-        "a.tiff" => b"II*\0....".to_vec(),
-        "a.bmp" => b"BM......".to_vec(),
-        "a.webp" => b"RIFF\0\0\0\0WEBP".to_vec(),
-        "a.heic" => b"\0\0\0\x18ftypheic".to_vec(),
+        "logo.gif" => sample("anim.gif"),
+        "a.svg" => b"<!DOCTYPE svg [<!ENTITY a SYSTEM 'file:///x'>]><svg xmlns='http://www.w3.org/2000/svg'><text>&a;</text></svg>".to_vec(),
+        "a.emf" => {
+            let mut b = vec![0; 88];
+            b[0] = 1;
+            b[4] = 88;
+            b[40..44].copy_from_slice(b" EMF");
+            b
+        }
+        "a.pdf" => b"%PDF-1.7\n".to_vec(),
+        "a.txt" => b"hello".to_vec(),
         "broken.png" => b"\x89PNG\r\n\x1a\n".to_vec(),
         "huge.png" => {
             let mut b = png(10, 10);
             b.resize(20 * 1024 * 1024 + 1, 0);
             b
         }
-        s if s.starts_with("turn") => jpeg(s[4..5].parse().unwrap(), 400, 100),
+        s if s.starts_with("turn") => sample(&format!("oriented-{}.jpg", &s[4..5])),
         _ => return Err("读不了".into()),
     })
 }
@@ -527,21 +539,31 @@ fn pictures_fit_crop_and_turn() {
     assert_eq!(crop, [cut, 0, cut, 0]);
     assert_eq!(get("tall.png cover").1[0], 0);
     assert!(get("tall.png cover").1[1] > 0);
-    // 存的是 400×100，转正后是 100×400：框写转之前的。
-    let (f, _) = get("turn6.jpg contain");
-    assert_eq!(f.rotation, 90 * 60_000);
-    assert!((f.width - 4 * f.height).abs() <= 4);
-    assert!(f.width <= area.1);
+    // 照片先转正再放：对象不转，宽高是看到的。
+    let near = |f: Frame, w: i64, h: i64| {
+        assert_eq!(f.rotation, 0);
+        assert!((f.width * h - f.height * w).abs() <= 4 * w.max(h), "{f:?}");
+        assert!(f.width <= area.0 && f.height <= area.1);
+    };
+    near(get("turn6.jpg contain").0, 480, 640);
+    near(get("turn8.jpg contain").0, 480, 640);
+    near(get("turn3.jpg contain").0, 640, 480);
+    near(get("turn2.jpg contain").0, 640, 480);
     let (f, crop) = get("turn6.jpg cover");
-    assert_eq!((f.height, f.width), area);
-    // 转正后上下多，是存的左右。
-    assert!(crop[0] > 0 && crop[1] == 0, "{crop:?}");
-    assert_eq!(get("turn3.jpg contain").0.rotation, 180 * 60_000);
-    assert_eq!(get("turn8.jpg contain").0.rotation, 270 * 60_000);
-    assert_eq!(get("turn2.jpg contain").0.rotation, 0);
-    assert_eq!(
-        made.warnings.iter().filter(|w| w.contains("镜像")).count(),
-        1
+    assert_eq!((f.width, f.height, f.rotation), (area.0, area.1, 0));
+    assert_eq!(crop[0], crop[2]);
+    // 转了什么一张说一遍，原样放的不说。
+    for turn in [2, 3, 6, 8] {
+        let name = format!("turn{turn}.jpg");
+        let told: Vec<_> = made.warnings.iter().filter(|w| w.contains(&name)).collect();
+        assert_eq!(told.len(), 1, "{:?}", made.warnings);
+        assert!(told[0].contains("转正"));
+    }
+    assert!(
+        !made
+            .warnings
+            .iter()
+            .any(|w| w.contains("png") || w.contains("gif"))
     );
 }
 
@@ -963,24 +985,19 @@ fn refusals() {
             "SVG",
         ),
         (
-            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.tiff", "alt": "图"}}),
+            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.emf", "alt": "图"}}),
             "bad_image",
-            "TIFF",
+            "「a.emf」用不了：EMF",
         ),
         (
-            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.bmp", "alt": "图"}}),
+            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.pdf", "alt": "图"}}),
             "bad_image",
-            "BMP",
+            "PDF",
         ),
         (
-            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.webp", "alt": "图"}}),
+            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.txt", "alt": "图"}}),
             "bad_image",
-            "WebP",
-        ),
-        (
-            json!({"box": [1, 1, 5, 5], "picture": {"src": "a.heic", "alt": "图"}}),
-            "bad_image",
-            "HEIC",
+            "「a.txt」不是认得的图片",
         ),
         (
             json!({"box": [1, 1, 5, 5], "picture": {"src": "broken.png", "alt": "图"}}),
@@ -990,7 +1007,7 @@ fn refusals() {
         (
             json!({"box": [1, 1, 5, 5], "picture": {"src": "huge.png", "alt": "图"}}),
             "bad_image",
-            "20 MB",
+            "20.0 MB",
         ),
     ] {
         let pages = json!([{"layout": "仅标题", "fill": [{"slot": "标题", "text": "题"}], "objects": [object]}]);

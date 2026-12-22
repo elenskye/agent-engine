@@ -6,7 +6,7 @@ use crate::{
         object::{Board, Canvas, Element as New, MARKS, xfrm},
         package::Rel,
         patch::{Patch, declare, inside, kid, kids, set_attr},
-        picture::{Probe, fit},
+        picture::{Shape, fit, sideways},
         place::{Rect, turn},
         readback::differs,
         revise::Edit,
@@ -603,9 +603,6 @@ fn rect(f: &Frame) -> Rect {
         h: f.height,
     }
 }
-fn sideways(rotation: i64) -> bool {
-    matches!(rotation, 5_400_000 | 16_200_000)
-}
 
 /// 图放进新的框：图片占位符撑满、裁掉多的，别的按比例放进去。`shown` 是它现在的框，
 /// `whole` 是原来那刀裁切为了撑满图片占位符，重新从整张图算起。不是正着、转直角的不算。
@@ -616,13 +613,9 @@ fn refit(
     cover: bool,
     whole: bool,
 ) -> Option<(Frame, [i64; 4])> {
-    let turned = match shown.rotation {
-        0 => 1,
-        10_800_000 => 3,
-        5_400_000 => 6,
-        16_200_000 => 8,
-        _ => return None,
-    };
+    if !matches!(shown.rotation, 0 | 10_800_000) && !sideways(shown.rotation) {
+        return None;
+    }
     let left = |a: i64, b: i64| (100_000 - a - b) as f64 / 100_000.0;
     let (across, along) = if whole || cover {
         (left(crop[0], crop[2]), left(crop[1], crop[3]))
@@ -633,12 +626,10 @@ fn refit(
     {
         return None;
     }
-    let size = |len: i64, part: f64| (len as f64 / part).round().clamp(1.0, f64::from(u32::MAX));
-    let image = Probe {
-        format: "",
-        width: size(shown.width, across) as u32,
-        height: size(shown.height, along) as u32,
-        turn: turned,
+    let image = Shape {
+        width: (shown.width as f64 / across).round().max(1.0),
+        height: (shown.height as f64 / along).round().max(1.0),
+        rotation: shown.rotation,
     };
     let fitted = fit(&image, rect(area), cover);
     let frame = Frame {

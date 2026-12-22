@@ -1,10 +1,11 @@
-//! 附上位图，不读取外部关系。
+//! 附上位图，不读取外部关系。带矢量的图附它的 PNG 后备。
 use super::{Reading, Scope};
 use crate::{
     Document, Result,
     model::{Element, Kind},
 };
 use engine_core::call::{Attachment, AttachmentContent};
+use engine_image::sniff::{self, Format};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -105,101 +106,19 @@ impl Images {
     }
 }
 
+/// 附得出去的位图：扩展名和存着的宽高；文件头坏了读不出宽高的是 0。
 fn probe(b: &[u8]) -> Option<(&'static str, u32, u32)> {
-    let be16 = |i: usize| {
-        Some(u32::from(u16::from_be_bytes(
-            b.get(i..i.checked_add(2)?)?.try_into().ok()?,
-        )))
+    let ext = match sniff::image_format(b)? {
+        Format::Png => "png",
+        Format::Jpeg => "jpg",
+        Format::Gif => "gif",
+        Format::Bmp => "bmp",
+        Format::Tiff => "tiff",
+        Format::Webp | Format::Heic | Format::Avif | Format::Svg => return None,
     };
-    let le16 = |i: usize| {
-        Some(u32::from(u16::from_le_bytes(
-            b.get(i..i.checked_add(2)?)?.try_into().ok()?,
-        )))
-    };
-    let be32 = |i: usize| {
-        Some(u32::from_be_bytes(
-            b.get(i..i.checked_add(4)?)?.try_into().ok()?,
-        ))
-    };
-    let le32 = |i: usize| {
-        Some(u32::from_le_bytes(
-            b.get(i..i.checked_add(4)?)?.try_into().ok()?,
-        ))
-    };
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.get(12..16) == Some(b"IHDR") {
-        return Some(("png", be32(16)?, be32(20)?));
-    }
-    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        return Some(("gif", le16(6)?, le16(8)?));
-    }
-    if b.starts_with(b"BM") {
-        return if le32(14)? == 12 {
-            Some(("bmp", le16(18)?, le16(20)?))
-        } else {
-            Some((
-                "bmp",
-                (le32(18)? as i32).unsigned_abs(),
-                (le32(22)? as i32).unsigned_abs(),
-            ))
-        };
-    }
-    if b.starts_with(&[0xff, 0xd8]) {
-        let mut i = 2;
-        loop {
-            if *b.get(i)? != 0xff {
-                return None;
-            }
-            while *b.get(i)? == 0xff {
-                i += 1;
-            }
-            let marker = *b.get(i)?;
-            i += 1;
-            if marker == 1 || (0xd0..=0xd7).contains(&marker) {
-                continue;
-            }
-            if matches!(marker, 0xd9 | 0xda) {
-                return None;
-            }
-            let len = be16(i)? as usize;
-            if len < 2 {
-                return None;
-            }
-            if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
-                return Some(("jpg", be16(i + 5)?, be16(i + 3)?));
-            }
-            i = i.checked_add(len)?;
-        }
-    }
-    let big = match b.get(..4)? {
-        b"MM\0*" => true,
-        b"II*\0" => false,
-        _ => return None,
-    };
-    let u16_at = |i| if big { be16(i) } else { le16(i) };
-    let u32_at = |i| if big { be32(i) } else { le32(i) };
-    let ifd = u32_at(4)? as usize;
-    let count = u16_at(ifd)? as usize;
-    let (mut w, mut h) = (0, 0);
-    for k in 0..count {
-        let e = ifd.checked_add(2 + k * 12)?;
-        let tag = u16_at(e)?;
-        if matches!(tag, 256 | 257) {
-            let value = match u16_at(e + 2)? {
-                3 => u16_at(e + 8)?,
-                4 => u32_at(e + 8)?,
-                _ => continue,
-            };
-            if tag == 256 {
-                w = value;
-            } else {
-                h = value;
-            }
-        }
-        if w > 0 && h > 0 {
-            return Some(("tiff", w, h));
-        }
-    }
-    None
+    let size = sniff::probe(b).ok().and_then(|p| p.raw_size);
+    let (w, h) = size.unwrap_or_default();
+    Some((ext, w, h))
 }
 
 #[cfg(target_os = "macos")]

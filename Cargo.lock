@@ -716,6 +716,7 @@ version = "1.7.0"
 dependencies = [
  "engine-core",
  "engine-excel",
+ "engine-image",
  "engine-pdf",
  "quick-xml",
  "roxmltree",

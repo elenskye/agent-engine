@@ -18,9 +18,12 @@ fn run(bytes: &[u8], edits: Value) -> Result<Edited, Refused> {
             if name == "same" {
                 Ok(picture.clone())
             } else if name == "new" {
-                let mut b = picture.clone();
-                b[16..20].copy_from_slice(&32u32.to_be_bytes());
-                Ok(b)
+                let samples = engine_image::samples::generate();
+                Ok(samples
+                    .into_iter()
+                    .find(|(n, _)| n == "photo.png")
+                    .unwrap()
+                    .1)
             } else {
                 Err("没有图".into())
             }

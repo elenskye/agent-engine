@@ -12,10 +12,16 @@ use super::{
 };
 
 /// 平铺以后什么都不写也能过清单校验；空的一次不交回原样的副本。
+/// 空列表、空的 `info` 也是什么都没写；只有 `outline: []` 是删掉目录。
 fn asks_for_change(args: &Value) -> bool {
-    ["pages", "objects", "info", "marks", "fields", "outline"]
+    ["pages", "objects", "info", "marks", "fields"]
         .iter()
-        .any(|key| args.get(key).is_some_and(|value| !value.is_null()))
+        .any(|key| match &args[*key] {
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(fields) => !fields.is_empty(),
+            _ => false,
+        })
+        || args["outline"].is_array()
         || args["flatten"] == true
         || args["password_action"]
             .as_str()

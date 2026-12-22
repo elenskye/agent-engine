@@ -103,10 +103,10 @@ fn create_hands_back_a_file() {
         dir.join("create.svg"),
     );
     std::fs::write(&template, engine_ppt::samples::report()).unwrap();
-    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    bytes.extend([0, 0, 0, 40, 0, 0, 0, 30, 8, 2, 0, 0, 0]);
-    std::fs::write(&png, bytes).unwrap();
-    std::fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    let samples = engine_image::samples::generate();
+    let photo = samples.iter().find(|(name, _)| name == "photo.png");
+    std::fs::write(&png, &photo.unwrap().1).unwrap();
+    std::fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg'>").unwrap();
     let toolkit = tools::toolkit();
     let host = LocalHost { yes: false };
     let cancel = Cancel::new();

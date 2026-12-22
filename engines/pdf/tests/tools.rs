@@ -669,6 +669,48 @@ fn pdf_edit_fills_text_and_checkbox_fields_and_rejects_unknown_fill_keys() {
     assert_eq!(err.kind, "bad_args");
 }
 
+/// 空的动作不算改动，和只给 `file` 一样；`outline: []` 是删掉目录，仍算。
+#[test]
+fn pdf_edit_empty_actions_are_not_changes() {
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let host = Host {
+        files: [("form".into(), Sample::Form.generate().unwrap())].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let ctx = host.ctx(&cancel, &prices);
+    let bare = tools::call("pdf_edit", &json!({"file": "没有"}), &ctx).unwrap_err();
+    assert_eq!(bare.kind, "bad_args");
+    for (key, empty) in [
+        ("pages", json!([])),
+        ("objects", json!([])),
+        ("marks", json!([])),
+        ("fields", json!([])),
+        ("info", json!({})),
+    ] {
+        for file in ["没有", "form"] {
+            let mut args = json!({"file": file});
+            args[key] = empty.clone();
+            let err = tools::call("pdf_edit", &args, &ctx).unwrap_err();
+            assert_eq!(
+                (err.kind, err.message),
+                (bare.kind.clone(), bare.message.clone()),
+                "{key} {file}"
+            );
+        }
+    }
+    let err = tools::call("pdf_edit", &json!({"file": "没有", "outline": []}), &ctx).unwrap_err();
+    assert_eq!(err.kind, "file");
+    let out = tools::call(
+        "pdf_edit",
+        &json!({"file": "form", "outline": [], "marks": []}),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(out.attachments.len(), 1);
+}
+
 #[test]
 fn pdf_edit_writes_deep_outline_with_more_than_100_grandchildren() {
     let cancel = Cancel::new();

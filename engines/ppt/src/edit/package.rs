@@ -87,6 +87,11 @@ impl Package {
         self.source.part(part)
     }
 
+    /// 源包里一张图的字节（上限比 XML 部件的大）。
+    pub fn media(&mut self, part: &str) -> Result<Vec<u8>> {
+        self.source.media(part)
+    }
+
     pub fn put(&mut self, part: &str, ty: &str, bytes: Vec<u8>) {
         self.written.insert(part.into(), (ty.into(), bytes));
     }

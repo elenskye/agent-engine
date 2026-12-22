@@ -1,144 +1,111 @@
-//! 图片：看文件头认格式、像素和拍摄方向（不看扩展名），算放在哪、裁多少。
-use super::place::{Rect, turn};
+//! 图片：交进来的先经图片引擎整理成能写进包的样子，再算放在哪、裁多少。
+use super::{
+    A, R,
+    patch::declare,
+    place::{Rect, turn},
+};
+use crate::model::Frame;
+use engine_core::Cancel;
+use engine_image::{
+    Error,
+    office::{OfficeLimits, Prepared},
+    sniff,
+};
 
+/// 交进来的、写进包的（位图、SVG 各算各的）都不超过它。
 pub(crate) const MAX_BYTES: usize = 20 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Probe {
-    /// `png`、`jpeg`、`gif`：也是扩展名和 `image/` 后面的字。
-    pub format: &'static str,
-    pub width: u32,
-    pub height: u32,
-    /// EXIF 的拍摄方向，1 是正的。
-    pub turn: u16,
+/// 矢量那一份挂在 `a:blip` 的这个扩展里。
+const SVG_EXT: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+const ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+
+const QUARTER: i64 = 5_400_000;
+
+/// 摆放要的：没转之前的宽高（只看比例），对象要转几个直角（六万分之一度）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shape {
+    pub width: f64,
+    pub height: f64,
+    pub rotation: i64,
 }
 
-/// 认不出、不收的交回一句原因。
-pub(crate) fn probe(b: &[u8]) -> Result<Probe, String> {
-    if b.len() > MAX_BYTES {
-        return Err("超过 20 MB，请先缩小".into());
-    }
-    let le16 = |i: usize| Some(u32::from(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?])));
-    let be32 = |i: usize| Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?));
-    let found = if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        (b.get(12..16) == Some(b"IHDR"))
-            .then(|| Some(("png", be32(16)?, be32(20)?, 1)))
-            .flatten()
-    } else if b.starts_with(&[0xff, 0xd8]) {
-        jpeg(b).map(|(w, h, turn)| ("jpeg", w, h, turn))
-    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        le16(6).zip(le16(8)).map(|(w, h)| ("gif", w, h, 1))
-    } else {
-        return Err(match other(b) {
-            Some(name) => format!("是 {name}，只收 PNG、JPEG、GIF，请先转成 PNG"),
-            None => "不是认得的图片，只收 PNG、JPEG、GIF".into(),
-        });
+/// 整理成能写进包的：位图已经转正，对象不用再转。不能用的交回一句原因，接在「图片「名」」后面。
+pub(crate) fn prepare(bytes: &[u8], name: &str, cancel: &Cancel) -> Result<Prepared, String> {
+    let limits = OfficeLimits {
+        max_input_bytes: MAX_BYTES as u64,
+        max_bytes: MAX_BYTES,
+        // 像素不另设上限：能原样放的就原样放。
+        max_pixels: u64::MAX,
+        ..OfficeLimits::default()
     };
-    match found {
-        Some((format, width, height, turn)) if width > 0 && height > 0 => Ok(Probe {
-            format,
-            width,
-            height,
-            turn,
-        }),
-        _ => Err("图片坏了，读不出宽高".into()),
-    }
+    engine_image::office::prepare(bytes, name, &limits, cancel).map_err(why)
 }
 
-fn other(b: &[u8]) -> Option<&'static str> {
-    let text = b
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(b)
-        .trim_ascii_start();
-    Some(if text.starts_with(b"<svg") || text.starts_with(b"<?xml") {
-        "SVG"
-    } else if b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") {
-        "TIFF"
-    } else if b.starts_with(b"BM") {
-        "BMP"
-    } else if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
-        "WebP"
-    } else if matches!(
-        b.get(4..12),
-        Some(b"ftypheic" | b"ftypheif" | b"ftypmif1" | b"ftypheix")
-    ) {
-        "HEIC"
-    } else if b.starts_with(b"%PDF") {
-        "PDF"
-    } else {
-        return None;
+fn why(e: Error) -> String {
+    let with = |head: &str, detail: &str| {
+        if detail.is_empty() {
+            head.to_owned()
+        } else {
+            format!("{head}：{detail}")
+        }
+    };
+    let text = match &e {
+        Error::NotImage => "不是认得的图片".into(),
+        Error::DecodeFailed(d) => with("坏了，解不开", d),
+        Error::UnsafeSvg(d) => with("是 SVG，带外部实体或解析不了", d),
+        Error::TooLarge(d) => with("太大", d),
+        e => format!("用不了：{e}"),
+    };
+    text.trim_end_matches('。').into()
+}
+
+/// 已经在包里的图。以前放的照片和 PowerPoint 自己插的，字节是躺着的，靠对象转正。
+pub(crate) fn stored(bytes: &[u8]) -> Result<Shape, String> {
+    let probe = sniff::probe(bytes).map_err(why)?;
+    let (width, height) = probe.raw_size.ok_or("读不出宽高")?;
+    Ok(Shape {
+        width: width.into(),
+        height: height.into(),
+        rotation: match probe.orientation {
+            3 => 2 * QUARTER,
+            6 => QUARTER,
+            8 => 3 * QUARTER,
+            _ => 0,
+        },
     })
 }
 
-/// 逐段跳到第一个帧头取宽高；拍摄方向在它之前的 `Exif` 段里。
-fn jpeg(b: &[u8]) -> Option<(u32, u32, u16)> {
-    let be16 = |i: usize| {
-        Some(usize::from(u16::from_be_bytes([
-            *b.get(i)?,
-            *b.get(i + 1)?,
-        ])))
-    };
-    let mut turn = 1;
-    let mut i = 2;
-    loop {
-        if *b.get(i)? != 0xff {
-            return None;
-        }
-        while *b.get(i)? == 0xff {
-            i += 1;
-        }
-        let marker = *b.get(i)?;
-        i += 1;
-        match marker {
-            0x01 | 0xd0..=0xd7 => continue,
-            0xd9 | 0xda => return None,
-            _ => {}
-        }
-        let len = be16(i)?;
-        if len < 2 {
-            return None;
-        }
-        if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
-            return Some((be16(i + 5)? as u32, be16(i + 3)? as u32, turn));
-        }
-        if marker == 0xe1
-            && let Some(found) = b
-                .get(i + 2..i + len)
-                .and_then(|s| s.strip_prefix(b"Exif\0\0"))
-                .and_then(orientation)
-        {
-            turn = found;
-        }
-        i += len;
-    }
+pub(crate) fn sideways(rotation: i64) -> bool {
+    matches!(rotation, QUARTER | 16_200_000)
 }
 
-/// TIFF 头起的第一个目录里 0x0112 的值。
-fn orientation(t: &[u8]) -> Option<u16> {
-    let big = match t.get(..4)? {
-        b"MM\0*" => true,
-        b"II*\0" => false,
-        _ => return None,
+/// 换掉这样一张靠对象转正的图：去掉那一转，交回看到的框，新图才不会躺着。
+pub(crate) fn upright(frame: Frame, old: &Shape) -> Frame {
+    if old.rotation == 0 || frame.rotation != old.rotation || frame.flip_h || frame.flip_v {
+        return frame;
+    }
+    let mut seen = Rect {
+        x: frame.x,
+        y: frame.y,
+        w: frame.width,
+        h: frame.height,
     };
-    let short = |i: usize| {
-        let x = [*t.get(i)?, *t.get(i + 1)?];
-        Some(if big {
-            u16::from_be_bytes(x)
-        } else {
-            u16::from_le_bytes(x)
-        })
-    };
-    let x: [u8; 4] = t.get(4..8)?.try_into().ok()?;
-    let start = if big {
-        u32::from_be_bytes(x)
-    } else {
-        u32::from_le_bytes(x)
-    } as usize;
-    (0..usize::from(short(start)?).min(512))
-        .map(|k| start + 2 + k * 12)
-        .find(|&e| short(e) == Some(0x0112))
-        .and_then(|e| (short(e + 2)? == 3).then(|| short(e + 8))?)
-        .filter(|v| (1..=8).contains(v))
+    if sideways(old.rotation) {
+        seen = turn(seen);
+    }
+    seen.frame(0)
+}
+
+/// 挂矢量的 `a:ext`；`id` 是它的关系编号，`at` 是要放进去的地方（自己没声明的前缀补上）。
+pub(super) fn svg_ext(id: &str, at: Option<roxmltree::Node<'_, '_>>) -> String {
+    let xml = format!(
+        r#"<a:ext uri="{SVG_EXT}"><asvg:svgBlip xmlns:asvg="{ASVG}" r:embed="{}"/></a:ext>"#,
+        super::esc(id)
+    );
+    match at {
+        Some(at) => declare(at, &[("a", A), ("r", R)], &xml),
+        None => xml,
+    }
 }
 
 /// 摆好的图：没转之前的框、要转的角度（六万分之一度）、左上右下各裁多少（十万分之一）。
@@ -149,15 +116,10 @@ pub(crate) struct Fitted {
     pub crop: [i64; 4],
 }
 
-pub(crate) fn fit(image: &Probe, area: Rect, cover: bool) -> Fitted {
-    let rotation = match image.turn {
-        3 => 10_800_000,
-        6 => 5_400_000,
-        8 => 16_200_000,
-        _ => 0,
-    };
-    let sideways = matches!(image.turn, 6 | 8);
-    let (mut w, mut h) = (f64::from(image.width), f64::from(image.height));
+pub(crate) fn fit(image: &Shape, area: Rect, cover: bool) -> Fitted {
+    let rotation = image.rotation;
+    let sideways = sideways(rotation);
+    let (mut w, mut h) = (image.width, image.height);
     if sideways {
         (w, h) = (h, w);
     }

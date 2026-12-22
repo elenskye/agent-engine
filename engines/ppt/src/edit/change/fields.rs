@@ -2,8 +2,8 @@
 use super::*;
 use crate::edit::{
     object::{Fit, ShapeKind, xfrm},
-    patch::{Patch, kids, qualify},
-    picture::{fit, probe},
+    patch::{Patch, declare, inside, kids, qualify},
+    picture::{self, Shape, fit, sideways, svg_ext, upright},
     place::{self, Rect},
     retext::{Ask, Style, retext},
     text::{Align, Paint},
@@ -485,6 +485,55 @@ fn crop(x: &mut Xml<'_>, n: Node<'_, '_>, v: [i64; 4]) -> Result<(), Reason> {
     Ok(())
 }
 
+/// 这张图存着的样子；不是图、外链的、认不出的是 `None`。
+pub(super) fn stored_shape(s: &mut Session, e: &Element) -> Option<Shape> {
+    let Kind::Picture(p) = &e.kind else {
+        return None;
+    };
+    let bytes = s.package.media(p.part.as_ref()?).ok()?;
+    picture::stored(&bytes).ok()
+}
+
+/// `a:blip` 里挂矢量的扩展换成 `ext`；空的就去掉，扩展清单因此空了也去掉。
+fn vector(x: &mut Xml<'_>, blip: Node<'_, '_>, ext: String) {
+    let text = x.text;
+    let list = kid(blip, A, "extLst");
+    let mut old: Vec<_> = blip
+        .descendants()
+        .filter(|n| n.tag_name().name() == "svgBlip")
+        .map(|n| {
+            n.parent()
+                .filter(|n| n.has_tag_name((A, "ext")))
+                .unwrap_or(n)
+        })
+        .collect();
+    old.dedup();
+    if !old.is_empty() {
+        let bare = list.filter(|list| {
+            list.children()
+                .filter(Node::is_element)
+                .all(|n| old.contains(&n))
+        });
+        if ext.is_empty()
+            && let Some(list) = bare
+        {
+            x.replace(list, ext);
+            return;
+        }
+        for (i, n) in old.into_iter().enumerate() {
+            x.replace(n, if i == 0 { ext.clone() } else { String::new() });
+        }
+    } else if !ext.is_empty() {
+        x.patches.push(match list {
+            Some(list) => inside(text, list, false, ext),
+            None => {
+                let list = declare(blip, &[("a", A)], &format!("<a:extLst>{ext}</a:extLst>"));
+                inside(text, blip, false, list)
+            }
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     s: &mut Session,
@@ -610,10 +659,11 @@ pub(super) fn apply(
         let src = spec.and_then(|p| p.src.as_deref());
         let mode = spec.and_then(|p| p.fit);
         if let Some(src) = src {
-            let (image, probe) = media
+            let old = stored_shape(s, e);
+            let shown = media
                 .get(src, &mut s.package)
                 .map_err(|w| Reason::new("bad_image", w))?;
-            let id = relation(s, part, &image)?;
+            let id = relation(s, part, &shown.part)?;
             let blip = kid(n, P, "blipFill")
                 .and_then(|b| kid(b, A, "blip"))
                 .ok_or_else(missing)?;
@@ -635,18 +685,26 @@ pub(super) fn apply(
             };
             x.patches
                 .push((at..at, format!("{decl} {r}embed=\"{}\"", esc(&id))));
-            for svg in blip
-                .descendants()
-                .filter(|n| n.tag_name().name() == "svgBlip")
+            let ext = match &shown.svg {
+                Some(svg) => svg_ext(&relation(s, part, svg)?, Some(blip)),
+                None => String::new(),
+            };
+            vector(&mut x, blip, ext);
+            // 原来那张靠对象转正的，换上来的已经是正的：不跟着转。
+            if let Some(old) = &old
+                && let Some(was) = old_frame
+                && o.rotate.is_none()
+                && o.area.is_none()
             {
-                let ext = svg
-                    .parent()
-                    .filter(|n| n.has_tag_name((A, "ext")))
-                    .unwrap_or(svg);
-                x.replace(ext, String::new());
+                let seen = upright(was, old);
+                if positioned && seen != was {
+                    frame.rotation = 0;
+                } else if !positioned {
+                    frame = seen;
+                }
             }
             let fitted = fit(
-                &probe,
+                &shown.shape,
                 rect(frame),
                 mode.map_or(e.slot.is_some(), |m| m == Fit::Cover),
             );
@@ -654,10 +712,9 @@ pub(super) fn apply(
             frame.y = fitted.rect.y;
             frame.width = fitted.rect.w;
             frame.height = fitted.rect.h;
-            frame.rotation = (frame.rotation + fitted.rotation).rem_euclid(21600000);
             crop(&mut x, n, fitted.crop)?;
             expect_crop = Some(fitted.crop);
-            expect_image = Some(image);
+            expect_image = Some((shown.part, shown.svg));
             frame_changed = true;
             reset = false;
         } else if positioned || mode.is_some() {
@@ -672,9 +729,20 @@ pub(super) fn apply(
                     .part
                     .as_ref()
                     .ok_or_else(|| refused("外链图片无法计算裁切，请先换图"))?;
-                let probe =
-                    probe(&s.package.bytes(image)?).map_err(|w| refused(format!("原图{w}")))?;
-                let fitted = fit(&probe, rect(frame), mode == Some(Fit::Cover));
+                let shape = picture::stored(&s.package.media(image)?)
+                    .map_err(|w| refused(format!("原图{w}")))?;
+                // 对象照拍摄方向转着的才按转过的摆：没写位置时 frame 是没转之前的框。
+                let turned = frame.rotation == shape.rotation;
+                let shape = Shape {
+                    rotation: if turned { shape.rotation } else { 0 },
+                    ..shape
+                };
+                let area = if !positioned && sideways(shape.rotation) {
+                    place::turn(rect(frame))
+                } else {
+                    rect(frame)
+                };
+                let fitted = fit(&shape, area, mode == Some(Fit::Cover));
                 frame.x = fitted.rect.x;
                 frame.y = fitted.rect.y;
                 frame.width = fitted.rect.w;
@@ -948,7 +1016,7 @@ pub(super) fn apply(
             && (expect_crop.is_some_and(|c| p.crop != c)
                 || expect_image
                     .as_ref()
-                    .is_some_and(|v| p.part.as_ref() != Some(v)))
+                    .is_some_and(|(part, svg)| p.part.as_ref() != Some(part) || p.svg != *svg))
         {
             return fail("图片");
         }

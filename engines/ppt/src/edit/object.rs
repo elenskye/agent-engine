@@ -1,8 +1,10 @@
 //! 页内的东西：占位符里的字、表格、图片、形状、连接线。读清单里的写法、查、定位置、写成 XML；
 //! 不管页从哪来（新建整份、改一页都用它）。
 use super::{
-    Problems, Seed, esc,
-    picture::{Fitted, Probe, fit},
+    Problems, Seed,
+    create::Shown,
+    esc,
+    picture::{Fitted, fit, svg_ext},
     place::{self, Rect},
     table::{Grid, TableSpec},
     text::{Align, Line, Look, Paint, paragraphs, parse},
@@ -289,8 +291,10 @@ pub(crate) enum What {
     },
     Table(Grid, Look),
     Picture {
-        /// 包里的图。
+        /// 包里的位图。
         part: String,
+        /// 包里的矢量；位图是它的后备。
+        svg: Option<String>,
         alt: String,
         crop: [i64; 4],
         /// 版式上解析不到形状，要自己写。
@@ -367,8 +371,8 @@ fn bad(detail: impl Into<String>) -> Wrong {
     ("bad_args", detail.into())
 }
 
-/// 取图：交回它在包里的部件和文件头读出来的样子。
-pub(crate) type Images<'a> = dyn FnMut(&str) -> Result<(String, Probe), String> + 'a;
+/// 取图：交回它在包里的部件和摆放要的宽高；用不了的交回整句原因。
+pub(crate) type Images<'a> = dyn FnMut(&str) -> Result<Shown, String> + 'a;
 
 /// 正在排的一页。
 pub(crate) struct Board<'a> {
@@ -823,21 +827,14 @@ impl<'a> Board<'a> {
                     lack.join("、")
                 )));
             }
-            let (part, probe) = match images(src?) {
+            let Shown { part, svg, shape } = match images(src?) {
                 Ok(found) => found,
                 Err(why) => {
-                    let src = src?.rsplit(['/', '\\']).next().unwrap_or_default();
-                    wrong.push(("bad_image", format!("图片「{src}」{why}")));
+                    wrong.push(("bad_image", why));
                     return None;
                 }
             };
             let alt = alt?;
-            if matches!(probe.turn, 2 | 4 | 5 | 7) {
-                self.warnings.push(format!(
-                    "{}的图片「{alt}」是镜像存的，照原样放了；方向不对请先转正另存。",
-                    self.at
-                ));
-            }
             if matches!(slot_kind, Some(SlotKind::Object | SlotKind::Picture)) {
                 slot = place.slot;
             }
@@ -845,10 +842,9 @@ impl<'a> Board<'a> {
                 Some(fit) => fit == Fit::Cover,
                 None => slot_kind == Some(SlotKind::Picture),
             };
-            let fitted: Fitted = fit(&probe, rect, cover);
-            placed = slot.is_none() || !cover || fitted.rotation != 0 || o.rotate.is_some();
+            let fitted: Fitted = fit(&shape, rect, cover);
+            placed = slot.is_none() || !cover || o.rotate.is_some();
             rect = fitted.rect;
-            rotation += fitted.rotation;
             painted = outlined.unwrap_or_default();
             let geometry = slot.is_none_or(|i| {
                 !matches!(&self.canvas.slots[i].element.kind,
@@ -856,6 +852,7 @@ impl<'a> Board<'a> {
             });
             What::Picture {
                 part,
+                svg,
                 alt: alt.chars().filter(|c| super::allowed(*c)).collect(),
                 crop: fitted.crop,
                 geometry,
@@ -1260,6 +1257,7 @@ impl<'a> Board<'a> {
             ),
             What::Picture {
                 part,
+                svg,
                 crop,
                 geometry,
                 ..
@@ -1273,14 +1271,24 @@ impl<'a> Board<'a> {
                 if !cut.is_empty() {
                     cut = format!("<a:srcRect{cut}/>");
                 }
+                let raster = rel(part);
+                let vector = match svg {
+                    Some(svg) => {
+                        format!(
+                            "><a:extLst>{}</a:extLst></a:blip>",
+                            svg_ext(&rel(svg), None)
+                        )
+                    }
+                    None => "/>".into(),
+                };
                 let locks = if e.slot.is_some() {
                     r#" noGrp="1""#
                 } else {
                     ""
                 };
                 format!(
-                    r#"<p:pic><p:nvPicPr>{meta}<p:cNvPicPr><a:picLocks{locks} noChangeAspect="1"/></p:cNvPicPr>{ph}</p:nvPicPr><p:blipFill><a:blip r:embed="{}"/>{cut}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{xfrm}{}{paint}</p:spPr></p:pic>"#,
-                    rel(part),
+                    r#"<p:pic><p:nvPicPr>{meta}<p:cNvPicPr><a:picLocks{locks} noChangeAspect="1"/></p:cNvPicPr>{ph}</p:nvPicPr><p:blipFill><a:blip r:embed="{}"{vector}{cut}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{xfrm}{}{paint}</p:spPr></p:pic>"#,
+                    raster,
                     if *geometry {
                         shape("rect")
                     } else {

@@ -5,7 +5,7 @@ use super::{
     object::{Board, Canvas, Object, What, missing},
     package::{DECL, Ids, Package, Rel},
     patch::{Patch, patch, select, strip},
-    picture::{Probe, probe},
+    picture::{self, Shape},
     readback,
 };
 use crate::{
@@ -153,13 +153,7 @@ pub fn create(
             }
         }
     }
-    let mut media = Media {
-        load: images,
-        limits,
-        known: BTreeMap::new(),
-        parts: BTreeMap::new(),
-        total: 0,
-    };
+    let mut media = Media::new(images, limits, cancel);
     let first = first_number(&presentation);
     let mut pages = Vec::new();
     let mut warnings = Vec::new();
@@ -199,7 +193,10 @@ pub fn create(
             notes: page.notes.as_deref().filter(|n| !n.trim().is_empty()),
         });
     }
+    // 图处理到一半取消的，不当成图有毛病。
+    cancel.check()?;
     problems.finish()?;
+    warnings.append(&mut media.notes);
     warnings.extend(about_footers(&footers));
     if matches!(source.format(), Format::Pptm | Format::Potm | Format::Ppsm) {
         warnings.push("模板里的宏没有带进成品。".into());
@@ -244,6 +241,7 @@ pub fn create(
     if let Some(p) = found.first() {
         return Err(failed(format!("{}（{}）", p.detail, p.part)));
     }
+    verify::pictures(&bytes, &media.pairs()).map_err(failed)?;
     let made = Document::open(bytes.clone(), &open).map_err(|e| failed(e.to_string()))?;
     readback::compare(&made, &pages, &media.parts).map_err(failed)?;
     let checks = check::check(made.deck(), None, cancel)?;
@@ -308,32 +306,55 @@ pub(super) fn first_number(presentation: &str) -> i64 {
         .map_or(1, i64::from)
 }
 
-/// 用到的图：同样的内容只存一份。
+/// 一张能放的图：位图的部件、矢量的部件（有的话），和摆放要的宽高。
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub part: String,
+    pub svg: Option<String>,
+    pub shape: Shape,
+}
+
+/// 用到的部件：同样的内容只存一份。
 pub(super) struct MediaFile {
     pub sha: [u8; 32],
-    probe: Probe,
+    /// 这一批新写的；不是的就是原稿里已有的。
+    new: bool,
 }
 pub(super) struct Media<'a> {
     load: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
     limits: Limits,
-    /// `src` → 部件，或读不了的原因。
-    known: BTreeMap<String, Result<String, String>>,
+    cancel: &'a Cancel,
+    /// `src` → 图，或用不了的原因。
+    known: BTreeMap<String, Result<Shown, String>>,
     parts: BTreeMap<String, MediaFile>,
     total: u64,
+    /// 转了什么，要告诉模型的。
+    pub notes: Vec<String>,
 }
 impl<'a> Media<'a> {
-    pub(super) fn for_edit(
+    fn new(
         load: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
         limits: Limits,
-        bytes: Option<&[u8]>,
+        cancel: &'a Cancel,
     ) -> Self {
-        let mut media = Self {
+        Self {
             load,
             limits,
+            cancel,
             known: BTreeMap::new(),
             parts: BTreeMap::new(),
             total: 0,
-        };
+            notes: vec![],
+        }
+    }
+
+    pub(super) fn for_edit(
+        load: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
+        limits: Limits,
+        cancel: &'a Cancel,
+        bytes: Option<&[u8]>,
+    ) -> Self {
+        let mut media = Self::new(load, limits, cancel);
         if let Some(bytes) = bytes
             && let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         {
@@ -349,69 +370,110 @@ impl<'a> Media<'a> {
                     || name.rsplit_once('.').is_some_and(|(_, ext)| {
                         matches!(
                             ext.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "gif"
+                            "png" | "jpg" | "jpeg" | "gif" | "svg"
                         )
                     }))
-                    || file.size() > super::picture::MAX_BYTES as u64
+                    || file.size() > picture::MAX_BYTES as u64
                 {
                     continue;
                 }
                 let mut bytes = Vec::new();
                 if file.read_to_end(&mut bytes).is_ok()
-                    && let Ok(probe) = probe(&bytes)
+                    && engine_image::sniff::image_format(&bytes).is_some()
                 {
-                    media.parts.insert(
-                        name,
-                        MediaFile {
-                            sha: Sha256::digest(&bytes).into(),
-                            probe,
-                        },
-                    );
+                    let sha = Sha256::digest(&bytes).into();
+                    media.parts.insert(name, MediaFile { sha, new: false });
                 }
             }
         }
         media
     }
 
+    /// 用到的部件和它们该有的摘要。
     pub(super) fn used(&self) -> BTreeMap<String, [u8; 32]> {
-        self.known
-            .values()
-            .filter_map(|v| v.as_ref().ok())
-            .map(|part| (part.clone(), self.parts[part].sha))
+        self.pairs()
+            .into_iter()
+            .flat_map(|(part, svg)| [Some(part), svg])
+            .flatten()
+            .map(|part| {
+                let sha = self.parts[&part].sha;
+                (part, sha)
+            })
             .collect()
     }
-    pub(super) fn get(
-        &mut self,
-        src: &str,
-        package: &mut Package,
-    ) -> Result<(String, Probe), String> {
-        if !self.known.contains_key(src) {
-            let part = self.add(src, package);
-            self.known.insert(src.into(), part);
-        }
-        let part = self.known[src].clone()?;
-        let probe = self.parts[&part].probe;
-        Ok((part, probe))
+
+    /// 用到的图：位图和它的矢量。
+    pub(super) fn pairs(&self) -> BTreeSet<(String, Option<String>)> {
+        self.known
+            .values()
+            .flatten()
+            .map(|shown| (shown.part.clone(), shown.svg.clone()))
+            .collect()
     }
-    fn add(&mut self, src: &str, package: &mut Package) -> Result<String, String> {
+
+    pub(super) fn get(&mut self, src: &str, package: &mut Package) -> Result<Shown, String> {
+        if !self.known.contains_key(src) {
+            let name = src.rsplit(['/', '\\']).next().unwrap_or_default();
+            let shown = self
+                .add(src, name, package)
+                .map_err(|why| format!("图片「{name}」{why}"));
+            self.known.insert(src.into(), shown);
+        }
+        self.known[src].clone()
+    }
+
+    fn add(&mut self, src: &str, name: &str, package: &mut Package) -> Result<Shown, String> {
         let bytes = (self.load)(src)?;
-        let probe = probe(&bytes)?;
+        let ready = picture::prepare(&bytes, name, self.cancel)?;
+        let (width, height) = ready.natural_emu();
+        let (ext, mime) = match ready.raster.extension() {
+            "jpeg" => ("jpg", ready.raster.mime()),
+            ext => (ext, ready.raster.mime()),
+        };
+        let part = self.put(ready.raster.bytes, ext, mime, package)?;
+        let svg = match ready.svg {
+            Some(svg) => Some(self.put(svg.into_bytes(), "svg", "image/svg+xml", package)?),
+            None => None,
+        };
+        for note in ready.notes {
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
+        }
+        Ok(Shown {
+            part,
+            svg,
+            shape: Shape {
+                width,
+                height,
+                rotation: 0,
+            },
+        })
+    }
+
+    fn put(
+        &mut self,
+        bytes: Vec<u8>,
+        ext: &str,
+        mime: &str,
+        package: &mut Package,
+    ) -> Result<String, String> {
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
-        if let Some((part, _)) = self.parts.iter().find(|(_, m)| m.sha == sha) {
+        // 原稿里字节一样、内容类型却写错了的不借用。
+        let same = self.parts.iter().find(|(part, m)| {
+            m.sha == sha && (m.new || package.content_type(part).is_ok_and(|ty| ty == mime))
+        });
+        if let Some((part, _)) = same {
             return Ok(part.clone());
         }
         self.total += bytes.len() as u64;
         if self.total > self.limits.file {
             return Err("放不下：图片加起来太大了，请缩小".into());
         }
-        let ext = if probe.format == "jpeg" {
-            "jpg"
-        } else {
-            probe.format
-        };
         let part = package.free("ppt/media/image", ext);
-        package.put(&part, &format!("image/{}", probe.format), bytes);
-        self.parts.insert(part.clone(), MediaFile { sha, probe });
+        package.put(&part, mime, bytes);
+        self.parts
+            .insert(part.clone(), MediaFile { sha, new: true });
         Ok(part)
     }
 }

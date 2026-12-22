@@ -128,6 +128,8 @@ pub(super) struct Session {
     object_rels: BTreeSet<String>,
     detached_comments: BTreeMap<String, usize>,
     pub object_images: BTreeMap<String, [u8; 32]>,
+    /// 这一批放进去的图：位图和它的矢量。
+    pub object_pictures: BTreeSet<(String, Option<String>)>,
     object_xml: BTreeMap<String, Vec<XmlCheck>>,
 }
 
@@ -187,6 +189,7 @@ impl Session {
             object_rels: BTreeSet::new(),
             detached_comments: BTreeMap::new(),
             object_images: BTreeMap::new(),
+            object_pictures: BTreeSet::new(),
             object_xml: BTreeMap::new(),
         })
     }
@@ -689,6 +692,9 @@ impl Session {
             }
         }
         verify::same_parts(&self.bytes, &bytes, &changed).map_err(failed)?;
+        if !self.object_pictures.is_empty() {
+            verify::pictures(&bytes, &self.object_pictures).map_err(failed)?;
+        }
         let mut dropped = Vec::new();
         for (i, page) in self.source.deck().pages.iter().enumerate() {
             let part = page.part.as_str();

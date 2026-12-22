@@ -959,7 +959,7 @@ fn f2_oversized_image_is_omitted() {
             "",
         ),
     );
-    // PNG 头足以复现读取器对图片尺寸的判断。
+    // 完整的 PNG 头足以复现读取器对图片尺寸的判断。
     let bytes = package_bytes(
         slide,
         &[(
@@ -979,6 +979,8 @@ fn f2_oversized_image_is_omitted() {
         out.write_all(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
         out.write_all(&size.to_be_bytes()).unwrap();
         out.write_all(&size.to_be_bytes()).unwrap();
+        // 位深、颜色、压缩等五个字节，加校验和（读头不查）。
+        out.write_all(&[8, 2, 0, 0, 0, 0, 0, 0, 0]).unwrap();
         let doc = Document::open(out.finish().unwrap().into_inner(), &Open::default()).unwrap();
         let r = doc
             .read(&engine_ppt::read::ReadOptions {

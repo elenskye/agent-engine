@@ -163,11 +163,15 @@ pub(super) fn differs(
         }
         (
             What::Picture {
-                part, alt, crop, ..
+                part,
+                svg,
+                alt,
+                crop,
+                ..
             },
             Kind::Picture(p),
         ) => {
-            if p.part.as_ref() != Some(part) || p.crop != *crop {
+            if p.part.as_ref() != Some(part) || p.svg != *svg || p.crop != *crop {
                 Some("图")
             } else {
                 (m.alt.as_ref() != Some(alt)).then_some("替代文字")

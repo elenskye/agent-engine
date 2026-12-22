@@ -6,6 +6,7 @@ use crate::{
     xml::El,
 };
 use engine_core::Cancel;
+use engine_image::sniff;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -66,12 +67,27 @@ impl<'a> Reader<'a> {
             Err(e) => return Err(e),
         };
         let hash = super::digest(&bytes);
-        if let Ok(image) = crate::edit::picture::probe(&bytes) {
-            self.image_sizes
-                .insert(part.into(), (image.width, image.height));
+        if let Ok(image) = sniff::probe(&bytes)
+            && let Some(size) = image.raw_size
+        {
+            self.image_sizes.insert(part.into(), size);
         }
         self.binaries.insert(part.into(), hash.clone());
         Ok(json!(hash))
+    }
+    /// `a:blip` 上有没有真是 SVG 的矢量；指空了、指到别的东西的不算。
+    fn vector(&mut self, blip: &El, rels: &[Rel]) -> Result<bool> {
+        let part = blip
+            .descendants()
+            .find(|n| n.name == "asvg:svgBlip")
+            .and_then(|n| n.attr("r:embed"))
+            .and_then(|id| rels.iter().find(|r| r.id == id && !r.external));
+        let Some(part) = part else { return Ok(false) };
+        match self.pkg.media(&part.target) {
+            Ok(bytes) => Ok(sniff::image_format(&bytes) == Some(sniff::Format::Svg)),
+            Err(Error::Damaged(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
     pub fn related(&mut self, rel: &Rel) -> Result<Value> {
         if rel.external {
@@ -634,9 +650,14 @@ impl<'a> Reader<'a> {
             }
             return Ok(json!(["m:r", text, props]));
         }
+        // 挂着读得出的矢量：位图只是它的后备，PowerPoint 另存会重画，不算内容。
+        let fallback = name == "a:blip" && el.attr("r:link").is_none() && self.vector(el, rels)?;
         let mut attrs = BTreeMap::new();
         for (key, val) in &el.attrs {
             let k = key.as_str();
+            if fallback && k == "r:embed" {
+                continue;
+            }
             if parent == "m:r" && name == "a:rPr" && k == "lang" {
                 continue;
             }

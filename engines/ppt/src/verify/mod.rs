@@ -1,8 +1,10 @@
 //! 独立核对演示文稿包。只用 ZIP 和 roxmltree，不调用样本写入器或引擎读入器。
 mod comments;
 mod graph;
+mod pictures;
 mod slides;
 
+pub(crate) use pictures::check as pictures;
 use roxmltree::{Document, ParsingOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};

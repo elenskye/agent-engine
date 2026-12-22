@@ -10,6 +10,7 @@ use super::{
     object::{Board, Canvas, Object, Stack},
     package::{Ids, Rel},
     patch::{kid, patch, set_attr, tag},
+    picture::upright,
     session::{Session, Touch, find, node, parse},
 };
 use crate::{
@@ -233,7 +234,7 @@ pub fn change(
         .values()
         .flatten()
         .any(|p| p.fields.get("picture").and_then(|v| v.get("src")).is_some());
-    let mut media = Media::for_edit(images, limits, needs_media.then_some(bytes));
+    let mut media = Media::for_edit(images, limits, cancel, needs_media.then_some(bytes));
     for (page, plans) in plans {
         cancel.check()?;
         let part = &source.deck().pages[page].part;
@@ -243,7 +244,11 @@ pub fn change(
         }
         s.prune_object_rels(part);
     }
+    // 图处理到一半取消的，不当成图有毛病。
+    cancel.check()?;
     s.object_images = media.used();
+    s.object_pictures = media.pairs();
+    s.warnings.append(&mut media.notes);
     s.finish()
 }
 
@@ -478,7 +483,11 @@ fn apply(
                                 .frame
                                 .as_ref()
                                 .ok_or_else(|| refused("原来没有位置，请写 box"))?;
-                            retained = Some(e.own_frame.unwrap_or(f.value));
+                            let frame = e.own_frame.unwrap_or(f.value);
+                            retained = Some(match fields::stored_shape(s, e) {
+                                Some(old) => upright(frame, &old),
+                                None => frame,
+                            });
                             if let Some(slot) = &e.slot {
                                 o.area = Some(format!("#{}", slot.idx));
                             }
