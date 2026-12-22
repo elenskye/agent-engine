@@ -307,14 +307,8 @@ fn illustrator_header_is_drawn_and_noted() {
     assert_eq!(blocked, ["文件头：外部 DTD（没取）"]);
     let checked = svg::check(xml).unwrap();
     let (vector, _) = svg::vector_check(&checked);
-    assert!(
-        vector.iter().any(|b| b.reason.contains("pgf")),
-        "{vector:?}"
-    );
-    assert!(
-        !vector.iter().any(|b| b.reason.contains("note")),
-        "{vector:?}"
-    );
+    // 外部 DTD 和编辑器自己的元素重写时丢得掉，不挡矢量
+    assert!(vector.is_empty(), "{vector:?}");
     let pixmap = Pixmap::decode_png(&rendered.png).unwrap();
     assert_eq!(pixmap.pixel(10, 5).unwrap().red(), 255);
 

@@ -227,7 +227,20 @@ fn other_engines_get_the_right_hint() {
     assert_eq!(hint("paper.pdf"), "用 pdf_read 读。");
     assert_eq!(hint("sniff-pdf"), "用 pdf_read 读。");
     assert_eq!(hint("report.docx"), "用 word_read 读。");
-    assert_eq!(hint("photo.png"), "交给处理图片的工具。");
+    assert_eq!(
+        hint("photo.png"),
+        "用 image_ocr 认图里的字，用 image_info 看图片信息。"
+    );
+    let error = |name: &str, bytes: &[u8]| {
+        engine_txt::from_bytes(bytes, Some(name), &Options::default()).unwrap_err()
+    };
+    assert_eq!(error("deck.pptx", b"PK\x03\x04").hint(), "用 ppt_read 读。");
+    let voice = error("recording", b"\0\0\0\x18ftypM4A \0\0\0\0M4A isom");
+    assert_eq!(voice.kind(), "other_engine");
+    assert_eq!(voice.to_string(), "这是录音，引擎还读不了。");
+    assert_eq!(voice.hint(), "告诉用户：录音文件引擎还读不了。");
+    let clip = error("clip.mov", b"");
+    assert_eq!(clip.to_string(), "这是视频，引擎还读不了。");
 }
 
 #[test]

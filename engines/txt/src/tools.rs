@@ -658,6 +658,8 @@ fn txt_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
 /// 改的错误：别的引擎的格式指到它们的改文件工具。
 fn edit_error(e: Error) -> ToolError {
     match e {
+        // 没有引擎读的，说法和读一样
+        Error::OtherEngine(crate::OtherFormat::Audio | crate::OtherFormat::Video) => tool_error(e),
         Error::OtherEngine(f) => {
             let hint = match f.edit_tool() {
                 Some(tool) => format!("用 {tool} 改。"),

@@ -25,6 +25,8 @@ pub struct Checked {
     blocked: Found,
     unsupported: Found,
     vector_only: Found,
+    /// 画的时候忽略、重写矢量时能安全丢掉的：外部 DTD、链接。
+    dropped: Found,
 }
 
 /// 一类要报告的地方：最多留 `LIST_CAP` 处，`total` 是一共几处。
@@ -41,11 +43,23 @@ impl Found {
             self.items.push(b);
         }
     }
+
+    fn append(&mut self, other: &mut Found) {
+        self.total += other.total;
+        self.items.append(&mut other.items);
+        self.items.truncate(LIST_CAP);
+    }
 }
 
 impl Checked {
     pub fn as_str(&self) -> &str {
         &self.xml
+    }
+
+    /// 重写成矢量时丢掉的外链有几处。
+    #[cfg(feature = "codecs")]
+    pub(crate) fn dropped_links(&self) -> usize {
+        self.dropped.total - self.dropped.items.iter().filter(|b| b.element == 0).count()
     }
 }
 
@@ -152,17 +166,19 @@ pub fn check(bytes: &[u8]) -> Result<Checked, Error> {
     }
     let mut inspection = inspect::inspect(&doc)?;
     let mut blocked = Found::default();
-    for reason in head {
-        blocked.push(Blocked { element: 0, reason });
+    let mut dropped = Found::default();
+    for (reason, safe) in head {
+        let list = if safe { &mut dropped } else { &mut blocked };
+        list.push(Blocked { element: 0, reason });
     }
-    blocked.total += inspection.blocked.total;
-    blocked.items.append(&mut inspection.blocked.items);
-    blocked.items.truncate(LIST_CAP);
+    blocked.append(&mut inspection.blocked);
+    dropped.append(&mut inspection.links);
     Ok(Checked {
         xml: xml.to_string(),
         blocked,
         unsupported: inspection.unsupported,
         vector_only: inspection.vector_only,
+        dropped,
     })
 }
 
@@ -202,6 +218,12 @@ fn background(value: &str) -> Result<tiny_skia::Color, Error> {
 /// 先过解析关，再用固定的资源解析器渲染为 PNG。
 pub fn render(bytes: &[u8], options: &RenderOptions, cancel: &Cancel) -> Result<Rendered, Error> {
     cancel.check()?;
+    checked_background(options)?;
+    render_checked(&check(bytes)?, options, cancel)
+}
+
+/// 查尺寸参数，交回背景色。
+fn checked_background(options: &RenderOptions) -> Result<Option<tiny_skia::Color>, Error> {
     if [
         options.width.is_some(),
         options.height.is_some(),
@@ -222,10 +244,18 @@ pub fn render(bytes: &[u8], options: &RenderOptions, cancel: &Cancel) -> Result<
     {
         return Err(Error::BadArgs("尺寸或 DPI 不合法".into()));
     }
-    let bg = options.background.as_deref().map(background).transpose()?;
-    let checked = check(bytes)?;
+    options.background.as_deref().map(background).transpose()
+}
+
+/// 同 [`render`]，解析关已经过了。
+pub(crate) fn render_checked(
+    checked: &Checked,
+    options: &RenderOptions,
+    cancel: &Cancel,
+) -> Result<Rendered, Error> {
+    let bg = checked_background(options)?;
     draw(
-        &checked,
+        checked,
         bg,
         |w, h| {
             if let Some(width) = options.width {
@@ -325,6 +355,9 @@ pub(crate) fn draw(
         .map_err(|_| Error::DecodeFailed("PNG 编码失败".into()))?;
     cancel.check()?;
     let (used, missing) = fonts.report(&tree);
+    let mut blocked = checked.blocked.clone();
+    blocked.append(&mut checked.dropped.clone());
+    blocked.items.sort_by_key(|b| b.element);
     Ok(Rendered {
         png,
         width,
@@ -332,8 +365,8 @@ pub(crate) fn draw(
         natural: (w, h),
         fonts: used,
         missing_fonts: missing,
-        blocked: checked.blocked.items.clone(),
-        blocked_total: checked.blocked.total,
+        blocked: blocked.items,
+        blocked_total: blocked.total,
         unsupported_features: checked
             .unsupported
             .items

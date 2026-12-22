@@ -155,7 +155,7 @@ impl Tiff {
         Ok(())
     }
 
-    // 先收齐表、值和缩略图范围，避免原地编辑覆盖仍在使用的字节。
+    // 先收齐表、值和缩略图范围，避免原地编辑覆盖仍在使用的字节；交回去位置时必须清零的范围。
     fn validate(&self, strip: bool, drop_xmp: bool) -> Result<Vec<Range<usize>>, Error> {
         let mut pending = vec![(self.u32(4)? as usize, false, false)];
         let mut seen = Vec::new();
@@ -169,6 +169,9 @@ impl Tiff {
             seen.push(at);
             let (entries, next) = self.ifd(at)?;
             tables.push(at..at + 2 + entries.len() * 12 + 4);
+            if strip && erased && !thumbnail {
+                sensitive.push(at..at + 2 + entries.len() * 12 + 4);
+            }
             for e in &entries {
                 let remove = erased
                     || drop_xmp && e.tag == 700
@@ -462,15 +465,12 @@ pub fn edit(bytes: &[u8], whole: bool, strip: bool, w: u32, h: u32) -> Result<Ve
             super::xmp::packet(&t.bytes[e.value.clone()])
                 .is_none_or(|xml| super::xmp::aigc_values(xml).is_err())
         });
-    let sensitive = t
-        .validate(strip, drop_xmp)?
-        .into_iter()
-        .map(|r| t.bytes[r].to_vec())
-        .collect::<Vec<_>>();
+    let sensitive = t.validate(strip, drop_xmp)?;
     t.edit_ifd(at, strip, drop_xmp, true, w, h)?;
+    // 只看原来放敏感值的地方清没清零；别的字段碰巧同值（0/1、72/1）不算没清掉
     if sensitive
-        .iter()
-        .any(|v| v.iter().any(|&b| b != 0) && t.bytes.windows(v.len()).any(|w| w == v))
+        .into_iter()
+        .any(|r| t.bytes[r].iter().any(|&b| b != 0))
     {
         return Err(bad());
     }

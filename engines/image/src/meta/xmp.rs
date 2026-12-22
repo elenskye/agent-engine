@@ -64,21 +64,52 @@ pub fn aigc_values(xml: &str) -> Result<Vec<String>, Error> {
     aigc_in(&doc)
 }
 
-/// 解析好的 XML 里的每一处标识原文（SVG 的 `metadata` 也用它读）。
+/// 标识元素里的文字。文字以外的写法（`rdf:resource`、几份 `rdf:li`、空的）搬不了，不能当成空串。
+fn mark_text(n: Node<'_, '_>) -> Option<String> {
+    let v = value_node(n)?;
+    let plain = |n: Node<'_, '_>| {
+        n.attributes()
+            .all(|a| a.namespace() == Some("http://www.w3.org/XML/1998/namespace"))
+    };
+    let blank = |n: Node<'_, '_>| {
+        n.children()
+            .filter(Node::is_text)
+            .all(|c| c.text().unwrap_or("").trim().is_empty())
+    };
+    if !plain(v) {
+        return None;
+    }
+    if v != n {
+        let list = v.parent()?;
+        if !plain(n)
+            || !plain(list)
+            || !blank(n)
+            || !blank(list)
+            || list.children().filter(Node::is_element).count() != 1
+        {
+            return None;
+        }
+    }
+    let text: String = v
+        .children()
+        .filter(Node::is_text)
+        .filter_map(|c| c.text())
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// 解析好的 XML 里的每一处标识原文（SVG 的 `metadata` 也用它读）。读不全就报错，不交空的。
 pub(crate) fn aigc_in(doc: &Document<'_>) -> Result<Vec<String>, Error> {
     let mut values = Vec::new();
     for n in doc.descendants().filter(Node::is_element) {
         if let Some(a) = n.attribute((AIGC, "AIGC")) {
+            if a.trim().is_empty() {
+                return Err(unsupported());
+            }
             values.push(a.to_string());
         }
         if n.has_tag_name((AIGC, "AIGC")) {
-            let v = value_node(n).ok_or_else(unsupported)?;
-            values.push(
-                v.children()
-                    .filter(Node::is_text)
-                    .filter_map(|c| c.text())
-                    .collect(),
-            );
+            values.push(mark_text(n).ok_or_else(unsupported)?);
         }
     }
     Ok(values)

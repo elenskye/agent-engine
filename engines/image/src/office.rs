@@ -16,7 +16,7 @@ use crate::meta::aigc::Mark;
 use crate::meta::write::{self, Plan, Policy, Target};
 use crate::meta::{self, Extracted, xmp};
 use crate::pipeline::{Out, encode_within};
-use crate::sniff::{self, Format, Kind};
+use crate::sniff::{self, Format, Kind, Structure};
 use crate::{decode, svg, transform};
 
 /// 重新编码成 JPEG 时的质量：文档要打印，比给模型看的高一点。
@@ -205,12 +205,17 @@ fn bitmap(
     let (raw_w, raw_h) = probe
         .raw_size
         .ok_or_else(|| Error::DecodeFailed("读不出宽高".into()))?;
+    let structure = sniff::structure(bytes, &probe);
+    if structure == Structure::Broken {
+        return Err(Error::DecodeFailed("没有图像数据，文件不完整".into()));
+    }
     let native = matches!(probe.format, Format::Png | Format::Jpeg | Format::Gif);
     let fits = bytes.len() <= limits.max_bytes
         && raw_w.max(raw_h) <= MAX_EDGE
         && u64::from(raw_w) * u64::from(raw_h) <= limits.max_pixels;
     if native && probe.orientation == 1 {
-        if fits {
+        // 没写完的不原样放进文档，解开重新编码
+        if fits && structure == Structure::Whole {
             let natural = inches((raw_w, raw_h), probe.dpi, probe.format);
             return Ok(Prepared {
                 raster: Raster {
@@ -226,7 +231,7 @@ fn bitmap(
                 notes: Vec::new(),
             });
         }
-        if probe.frames > 1 {
+        if !fits && (probe.frames > 1 || probe.blocks.apng_cover) {
             return Err(Error::TooLarge(format!(
                 "动图 {raw_w}×{raw_h}、{}，超过能插入的上限；缩小会丢动画",
                 mb(bytes.len() as u64)
@@ -234,8 +239,7 @@ fn bitmap(
         }
     }
 
-    let original = meta::extract(bytes, &probe);
-    cancel.check()?;
+    let original = meta::extract_with(bytes, &probe, cancel)?;
     let max_pixels = Some(limits.max_pixels.min(MAX_OUTPUT_PIXELS));
     let fit = |w, h| transform::fit(w, h, Some(limits.max_edge.max(1)), max_pixels);
     let (w, h) = probe.size().unwrap_or((raw_w, raw_h));
@@ -244,24 +248,17 @@ fn bitmap(
     let scaled = cfg!(target_os = "macos") && probe.over_decode_limit();
     let decoded = decode::decode_scaled(bytes, tw.max(th), cancel)?;
     let probe = decoded.probe;
-    let mut steps = Vec::new();
-    if probe.frames > 1 {
+    let mut steps: Vec<String> = structure.note().map(String::from).into_iter().collect();
+    if probe.frames > 1 || probe.blocks.apng_cover {
         steps.push(format!("只取第一帧（共 {} 帧）", probe.frames));
     }
-    let converted_srgb = match &decoded.bitmap.color {
-        ColorSpace::Converted(_) => {
-            steps.push("转成 sRGB".into());
-            true
-        }
-        ColorSpace::Unconverted(from) => {
-            steps.push(format!("带 {from} 的 ICC，没转 sRGB（只在 macOS 上能转）"));
-            false
-        }
-        _ => {
-            cfg!(target_os = "macos")
-                && (scaled || matches!(probe.format, Format::Heic | Format::Avif))
-        }
-    };
+    let color = &decoded.bitmap.color;
+    let converted_srgb = matches!(color, ColorSpace::Converted(_))
+        || cfg!(target_os = "macos")
+            && color.is_srgb()
+            && (scaled || matches!(probe.format, Format::Heic | Format::Avif));
+    steps.extend(decode::color_step(&probe, color));
+    let lost_cicp = decode::lost_cicp(&probe, color);
     let mut img = decoded.bitmap.image;
     if probe.orientation != 1 {
         img = transform::orient(img, probe.orientation);
@@ -289,6 +286,9 @@ fn bitmap(
         }
         _ => Out::Jpeg,
     };
+    if out == Out::Jpeg {
+        steps.extend(lost_cicp.map(String::from));
+    }
     let (fw, fh) = fit(img.width(), img.height());
     if (fw, fh) != img.dimensions() {
         img = transform::resize(&img, fw, fh);
@@ -462,7 +462,7 @@ fn vector(
 ) -> Result<Prepared, Error> {
     let checked = svg::check(bytes)?;
     cancel.check()?;
-    let marks = svg_marks(&checked)?;
+    let marks = svg_marks(&checked, cancel)?;
     // SVG 里只放 XMP 本身，不带前后的 xpacket 处理指令
     let packet = marks
         .xmp
@@ -528,7 +528,13 @@ fn vector(
     let (blocked, total) = svg::vector_check(&checked);
     let svg = if total == 0 {
         match svg::vector(&checked, drawn.natural, packet) {
-            Ok(xml) if xml.len() <= limits.max_bytes => Some(SafeSvg(xml)),
+            Ok(xml) if xml.len() <= limits.max_bytes => {
+                match checked.dropped_links() {
+                    0 => {}
+                    n => notes.push(format!("{name} 里的链接没带（共 {n} 处），别的照留矢量。")),
+                }
+                Some(SafeSvg(xml))
+            }
             Ok(_) | Err(Error::TooLarge(_)) => {
                 notes.push(format!("{name} 的矢量超过能插入的上限，只插画好的 PNG。"));
                 None
@@ -572,7 +578,7 @@ fn vector(
 }
 
 /// SVG 自己的和内嵌图里的 AIGC 标识，收成一份要带走的元数据（一样的只留一处）。
-fn svg_marks(checked: &svg::Checked) -> Result<Extracted, Error> {
+pub(crate) fn svg_marks(checked: &svg::Checked, cancel: &Cancel) -> Result<Extracted, Error> {
     let mut raws = svg::metadata_marks(checked)?;
     let mut out = Extracted::default();
     for bytes in svg::embedded_images(checked)? {
@@ -580,7 +586,7 @@ fn svg_marks(checked: &svg::Checked) -> Result<Extracted, Error> {
         let Ok(probe) = sniff::probe(&bytes) else {
             continue;
         };
-        let inner = meta::extract(&bytes, &probe);
+        let inner = meta::extract_with(&bytes, &probe, cancel)?;
         raws.extend(inner.aigc.into_iter().map(|m| m.raw));
         out.unreadable_marker |= inner.unreadable_marker;
     }

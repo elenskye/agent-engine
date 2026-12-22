@@ -39,20 +39,22 @@ pub(super) fn run(
     };
     let probe = sniff::probe(&input.bytes).map_err(tool_error)?;
     // 超 5000 万像素的：Mac 上经系统只画框里那块（原图最多 1 亿），不先解出整张
-    let (piece, iw, ih, rect) = if probe.over_decode_limit() && cfg!(target_os = "macos") {
+    let (piece, iw, ih, rect, color) = if probe.over_decode_limit() && cfg!(target_os = "macos") {
         probe.check_crop_limits().map_err(tool_error)?;
         let (iw, ih) = probe.size().unwrap_or((0, 0));
         let rect = pick(iw, ih)?;
         let decoded = decode::decode_piece(&input.bytes, rect, cancel).map_err(tool_error)?;
-        (decoded.bitmap.image, iw, ih, rect)
+        let color = decode::color_step(&probe, &decoded.bitmap.color);
+        (decoded.bitmap.image, iw, ih, rect, color)
     } else {
         let decoded = decode::decode(&input.bytes, cancel).map_err(tool_error)?;
+        let color = decode::color_step(&probe, &decoded.bitmap.color);
         let img = transform::orient(decoded.bitmap.image, decoded.probe.orientation);
         let (iw, ih) = img.dimensions();
         cancel.check()?;
         let rect = pick(iw, ih)?;
         let piece = transform::crop(&img, rect).map_err(tool_error)?;
-        (piece, iw, ih, rect)
+        (piece, iw, ih, rect, color)
     };
     cancel.check()?;
 
@@ -109,6 +111,11 @@ pub(super) fn run(
         ));
     } else if scale > 1.0 {
         text.push_str(&format!("放大了 {scale} 倍。"));
+    }
+    // 转了 sRGB 是常事不说；没转成的颜色不准，要说
+    if let Some(note) = color.filter(|c| c.contains("没转")) {
+        text.push_str(&note);
+        text.push('。');
     }
     let data = json!({
         "width": w,

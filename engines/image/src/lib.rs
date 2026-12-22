@@ -18,6 +18,8 @@ pub mod encode;
 #[cfg(feature = "codecs")]
 pub mod meta;
 #[cfg(feature = "codecs")]
+mod png;
+#[cfg(feature = "codecs")]
 pub mod transform;
 
 #[cfg(feature = "svg")]

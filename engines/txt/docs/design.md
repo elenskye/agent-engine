@@ -120,7 +120,7 @@
 
 ## 7. 边界
 
-- HTML、PDF、Word、表格（含 CSV）、幻灯片、图片报 `other_engine`，指到对应引擎。
+- HTML、PDF、Word、表格（含 CSV）、幻灯片、图片报 `other_engine`，指到对应引擎；录音、视频也报它，只说还读不了（HEIC、AVIF 也是 `ftyp`，看品牌分开）。
 - EPUB 只读没加密的，不尝试解 DRM。不认 MOBI、AZW3。
 - 不判断段落角色（正文、旁注、注释、导读）、不编段落号、不跨文件搜。
 
@@ -138,7 +138,7 @@
 | --- | --- |
 | 纯文本（含 `.log`、`.json`、代码、没扩展名的）、Markdown、字幕 | 改，照原文的字节改 |
 | EPUB、RTF | `read_only_format`，在解析之前就拒（不读压缩包、不起 textutil） |
-| HTML、PDF、Word、表格、幻灯片、图片 | `other_engine`，尽量指明对应的改工具（`word_edit`、`excel_edit`、`pdf_edit` 等） |
+| HTML、PDF、Word、表格、幻灯片、图片、录音、视频 | `other_engine`，尽量指明对应的改工具（`word_edit`、`excel_edit`、`pdf_edit`、`ppt_edit`） |
 
 - 编码：encoding_rs 能编的都能改；ISO-2022-JP 靠 §8.4 的往返检查；HZ 没有编码器，`read_only_encoding`，建议另存成 UTF-8。编码是猜的照改，`warnings` 提醒一句。
 - 上限：文件 50 MB；一批 200 处；`all` 一条 1000 处、整批 5000 处（`too_many`）；`old`、`new` 各 10 万字（`bad_text`）。

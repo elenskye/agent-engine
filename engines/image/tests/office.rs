@@ -470,25 +470,29 @@ fn rewritten_svg_is_complete_and_draws_the_same() {
   <s:text class="t" x="5" y="80" xml:space="preserve">&who; &lt;1&gt;  <s:tspan font-weight="bold">粗</s:tspan></s:text>
 </s:svg>"##
     );
-    // 外部 DTD 只是声明，也算矢量关不合：先去掉它核对写出来的，再核对带着时只给 PNG
-    let plain = source.replace(
-        r#" PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd""#,
-        "",
-    );
-    let p = run(plain.as_bytes(), "a.svg");
+    // 外部 DTD 没取，重写时也不写
+    let p = run(source.as_bytes(), "a.svg");
     consistent(&p);
     assert_eq!(p.natural_inches, (2.0, 1.0));
     let kept = p.svg.unwrap();
     let text = kept.as_str();
     for gone in [
-        "secret", "DOCTYPE", "ENTITY", "<!--", "/*", "inkscape", "<s:", "&who;",
+        "secret",
+        "DOCTYPE",
+        "w3.org/Graphics",
+        "ENTITY",
+        "<!--",
+        "/*",
+        "inkscape",
+        "<s:",
+        "&who;",
     ] {
         assert!(!text.contains(gone), "{gone}：{text}");
     }
     assert!(text.contains(r#"width="192" height="96" viewBox="0 0 192 96""#));
     assert!(text.contains("A - B &lt;1&gt;  <tspan"), "{text}");
     assert!(text.contains(&format!(r#"xlink:href="data:image/png;base64,{png}""#)));
-    same_picture(plain.as_bytes(), kept.as_bytes());
+    same_picture(source.as_bytes(), kept.as_bytes());
     // 写出来的再写一遍不变
     assert_eq!(run(kept.as_bytes(), "a.svg").svg.unwrap(), kept);
 }
@@ -594,7 +598,12 @@ fn anything_off_the_whitelist_leaves_only_the_png() {
             r#"<iframe xmlns="http://www.w3.org/1999/xhtml" src="https://example.com"/>"#,
             "iframe",
         ),
-        (r#"<a href="https://example.com"><path/></a>"#, "a 元素"),
+        // 样式按元素名选 a，换成 g 会变样
+        (
+            r##"<style>.k > a{fill:#00f}</style><a href="#x"><path/></a>"##,
+            "a 元素",
+        ),
+        (r#"<switch><path/></switch>"#, "switch"),
         (r#"<animate attributeName="x"/>"#, "animate"),
         (r#"<set attributeName="href" to="x"/>"#, "set"),
         (r#"<g xml:base="https://example.com/"/>"#, "xml:base"),
@@ -621,6 +630,83 @@ fn anything_off_the_whitelist_leaves_only_the_png() {
     let p = run(&sample("script.svg"), "a.svg");
     assert!(p.svg.is_none());
     assert!(p.notes[0].contains("等"), "{:?}", p.notes);
+}
+
+/// Inkscape、Illustrator 存出来的样子：箭头用 marker，带编辑器自己的元素、属性和链接。
+#[test]
+fn editor_files_with_arrows_keep_the_vector() {
+    let inkscape = r##"<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg width="60mm" height="30mm" viewBox="0 0 60 30" version="1.1" id="svg1" inkscape:version="1.3.2" sodipodi:docname="流程.svg"
+   inkscape:export-filename="url(file:///secret.png)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview id="namedview1" pagecolor="#ffffff"><inkscape:grid type="xygrid" id="grid1"/></sodipodi:namedview>
+  <defs id="defs1">
+    <inkscape:path-effect effect="spiro" id="path-effect1" is_visible="true"/>
+    <marker style="overflow:visible" id="ArrowWide" refX="0" refY="0" orient="auto-start-reverse" inkscape:stockid="Wide arrow" markerWidth="4" markerHeight="4" viewBox="0 0 1 1" preserveAspectRatio="xMidYMid">
+      <path style="fill:none;stroke:context-stroke;stroke-width:1" d="M 3,-3 0,0 3,3" transform="rotate(180,0.125,0)" sodipodi:nodetypes="ccc" id="p1"/>
+    </marker>
+    <marker id="Dot" refX="2" refY="2" markerWidth="4" markerHeight="4"><circle cx="2" cy="2" r="1.5" fill="#c00"/></marker>
+  </defs>
+  <g inkscape:label="图层 1" inkscape:groupmode="layer" id="layer1">
+    <rect style="fill:#fff;stroke:#036;stroke-width:0.6" id="r1" width="16" height="10" x="3" y="10"/>
+    <a xlink:href="https://example.com/secret" target="_blank" id="a1" style="fill:#fc0" xlink:title="secret"><rect id="r2" width="16" height="10" x="41" y="10"/></a>
+    <path style="fill:none;stroke:#036;stroke-width:0.6;marker-start:url(#Dot);marker-end:url(#ArrowWide)" d="M 20,15 H 38" inkscape:connector-type="polyline" inkscape:path-effect="#path-effect1" id="p2"/>
+    <polyline points="5,5 20,3 35,6 50,4" fill="none" stroke="#080" stroke-width="0.5" marker-mid="url(#Dot)" marker-end="url(#ArrowWide)"/>
+    <text x="4" y="16" font-size="4" font-family="Helvetica" xml:space="preserve">in <a xlink:href="https://example.com/t"><tspan font-weight="bold" sodipodi:role="line">link</tspan></a> z</text>
+  </g>
+</svg>"##;
+    let illustrator = r##"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
+  <!ENTITY ns_ai "http://ns.adobe.com/AdobeIllustrator/10.0/">
+]>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:i="&ns_ai;" width="80" height="40" i:viewOrigin="0 0">
+  <i:pgfRef href="#adobe_illustrator_pgf"/><i:pgf id="adobe_illustrator_pgf"><i:part>secret</i:part><rect width="80" height="40"/></i:pgf>
+  <g i:extraneous="self" i:layer="yes"><circle cx="20" cy="20" r="12" fill="#808"/><rect x="40" y="8" width="30" height="24" fill="none" stroke="#000" stroke-width="2"/></g>
+</svg>"##;
+    for (name, source, links) in [("inkscape", inkscape, 2), ("illustrator", illustrator, 0)] {
+        let p = run(source.as_bytes(), "图.svg");
+        consistent(&p);
+        let notes = p.notes.join("");
+        let kept = p.svg.unwrap_or_else(|| panic!("{name}：{notes}"));
+        let text = kept.as_str();
+        for gone in [
+            "secret",
+            "inkscape",
+            "sodipodi",
+            "example.com",
+            "<a",
+            "target=",
+            "i:",
+            "DOCTYPE",
+        ] {
+            assert!(!text.contains(gone), "{name} {gone}：{text}");
+        }
+        assert_eq!(notes.contains("链接没带（共 2 处）"), links == 2, "{notes}");
+        same_picture(source.as_bytes(), kept.as_bytes());
+        assert_eq!(run(kept.as_bytes(), "a.svg").svg.unwrap(), kept);
+    }
+    let kept = run(inkscape.as_bytes(), "a.svg").svg.unwrap();
+    let text = kept.as_str();
+    for has in [
+        "<marker ",
+        "marker-end:url(#ArrowWide)",
+        r##"marker-mid="url(#Dot)""##,
+        r#"<g id="a1""#,
+        "<tspan><tspan ",
+    ] {
+        assert!(text.contains(has), "{has}：{text}");
+    }
+    // 箭头真的画出来了：去掉 marker 就不一样
+    let bare = inkscape.replace("marker-end", "x-end");
+    let draw = |s: &str| {
+        svg::render(s.as_bytes(), &Default::default(), &Cancel::new())
+            .unwrap()
+            .png
+    };
+    assert_ne!(draw(inkscape), draw(&bare));
+    // marker 只许指本文件的
+    let outside = inkscape.replace("url(#Dot)", "url(https://example.com/m#d)");
+    assert!(run(outside.as_bytes(), "a.svg").svg.is_none());
 }
 
 #[test]

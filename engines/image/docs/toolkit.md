@@ -20,7 +20,7 @@
 - **允许读的文件**：引擎只经上下文要文件的字节（单个文件最多 200 MB）。SVG 里引用的别的文件一律不读，所以不用为它放行路径。
 - **取消**：解码、转色、缩放、编码之间都查。
 - 不用密钥、价格、确认的结果。
-- **元数据**：`image_prep` 按 `metadata` 搬运，返回搬运报告；不动像素时可只替换元数据。AIGC 原文一直保留，C2PA 仅搬 JPEG 来源且未验签。
+- **元数据**：`image_prep` 按 `metadata` 搬运，返回搬运报告；不动像素时可只替换元数据。AIGC 原文一直保留（`image_render_svg` 也带），C2PA 仅搬 JPEG 来源且未验签。
 - **附件**：`image_prep`、`image_render_svg` 的新图在结果的附件里（命令行写进 `--out` 或临时文件夹），存到哪、要不要问用户由调用方定；`image_crop` 的附件是给模型看的局部，不是给用户存的文件。
 - **平台**：HEIC、AVIF、转 sRGB、CMYK 只在 Mac 上（系统的 ImageIO / CoreGraphics）；本机文字识别只在 Mac 上（Vision），别处报 `unsupported` 或照原样并说明。SVG 用系统字体，中文缺字按 PingFang SC → Hiragino Sans GB → Songti SC 补。
 - 没有要克隆的大文件。

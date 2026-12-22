@@ -1,7 +1,7 @@
 //! `image_prep`：转正、裁剪、转 sRGB、缩放、转格式，交回独立副本（`docs/design.md` §4、§5）。
 //!
 //! - 什么都不用动（PNG / JPEG 且和要求的格式一致、方向 1、不裁、尺寸和字节在限内、sRGB 或没有 ICC、
-//!   8 位、单帧）就原样交回原字节、`unchanged: true`。例外：`fit: model`、`format: auto` 的 PNG 先解码，
+//!   8 位、单帧、文件写全了）就原样交回原字节、`unchanged: true`。例外：`fit: model`、`format: auto` 的 PNG 先解码，
 //!   像照片的（不透明、不像截图）转 JPEG，否则才原样交回。像素不用动时只换元数据。
 //! - `format: auto`：有实际透明的、像截图的（`transform::looks_like_screenshot`，缩放前判断；原图是 JPEG 的不判）
 //!   出 PNG，别的（照片，包括存成 PNG 的照片）出 JPEG。
@@ -22,7 +22,7 @@ use crate::bitmap::ColorSpace;
 use crate::limits::{MAX_OUTPUT_PIXELS, MODEL_EDGE, MODEL_PIXELS, OFFICE_EDGE};
 use crate::meta::write::{self, Policy, Target};
 use crate::pipeline::{Out, encode_within};
-use crate::sniff::{self, ColorModel, Format};
+use crate::sniff::{self, ColorModel, Format, Structure};
 use crate::transform::{self, Rect};
 use crate::{decode, meta};
 
@@ -60,8 +60,13 @@ pub(super) fn run(
         )));
     }
     ctx.cancel.check()?;
-    let original = meta::extract(bytes, &probe);
-    ctx.cancel.check()?;
+    let structure = sniff::structure(bytes, &probe);
+    if structure == Structure::Broken {
+        return Err(tool_error(Error::DecodeFailed(
+            "没有图像数据，文件不完整".into(),
+        )));
+    }
+    let original = meta::extract_with(bytes, &probe, ctx.cancel).map_err(tool_error)?;
     let meta = meta::summary_from_extract(&probe, &original);
 
     let (preset_edge, preset_pixels) = match args["fit"].as_str() {
@@ -109,7 +114,9 @@ pub(super) fn run(
         && icc_ok
         && probe.color != ColorModel::Cmyk
         && probe.bit_depth.unwrap_or(8) <= 8
-        && probe.frames == 1;
+        && probe.frames == 1
+        && !probe.blocks.apng_cover
+        && structure == Structure::Whole;
     // 给模型看的、原图是 PNG 的：像照片的也转 JPEG（站主 2026-12-21 定），要先解码看像不像，
     // 透明的、像截图的仍原样交回
     let photo_check = unchanged
@@ -131,6 +138,7 @@ pub(super) fn run(
             Some(n) if ext_ok => n.clone(),
             _ => format!("{}.{}", input.stem(), extension(out)),
         };
+        let mut lost = None;
         let (encoded, report, steps, unchanged) = if policy == Policy::Keep {
             if max_bytes.is_some_and(|max| bytes.len() > max) {
                 return Ok(None);
@@ -157,10 +165,6 @@ pub(super) fn run(
                     plan.blocks.len()
                 ))));
             }
-            // 边界已截断的容器不能原地替换，解码器能读时重新编码。
-            if probe.blocks.malformed_at.is_some() {
-                return Ok(None);
-            }
             let encoded = plan.replace(bytes, probe.format).map_err(tool_error)?;
             plan.verify(&encoded, &original, probe.format, raw_w, raw_h)
                 .map_err(tool_error)?;
@@ -172,6 +176,7 @@ pub(super) fn run(
                     true,
                 )
             } else {
+                lost = plan.lost();
                 (
                     encoded,
                     plan.report,
@@ -214,6 +219,7 @@ pub(super) fn run(
             text.push_str(note);
             text.push('。');
         }
+        text.extend(lost);
         Ok(Some(Output {
             text,
             data,
@@ -229,7 +235,7 @@ pub(super) fn run(
     }
 
     let cancel = ctx.cancel;
-    let mut steps = Vec::new();
+    let mut steps: Vec<String> = structure.note().map(String::from).into_iter().collect();
     let decoded = if piece {
         let r = crop.unwrap_or(Rect {
             x: 0,
@@ -256,21 +262,15 @@ pub(super) fn run(
     let bitmap = decoded.bitmap;
     let converted_srgb = matches!(&bitmap.color, ColorSpace::Converted(_))
         || (cfg!(target_os = "macos")
+            && bitmap.color.is_srgb()
             && (piece || scaled || matches!(probe.format, Format::Heic | Format::Avif)));
     let probe = &decoded_probe;
-    if probe.frames > 1 {
-        steps.push(format!("只取第一帧（共 {} 帧）", probe.frames));
-    }
+    steps.extend(super::first_frame_step(probe));
     if bitmap.source_depth > 8 {
         steps.push(format!("{} 位转 8 位", bitmap.source_depth));
     }
-    match &bitmap.color {
-        ColorSpace::Converted(from) => steps.push(format!("从 {from} 转成 sRGB")),
-        ColorSpace::Unconverted(from) => {
-            steps.push(format!("带 {from} 的 ICC，没转 sRGB（只在 macOS 上能转）"))
-        }
-        _ => {}
-    }
+    steps.extend(decode::color_step(probe, &bitmap.color));
+    let lost_cicp = decode::lost_cicp(probe, &bitmap.color);
     let mut img = bitmap.image;
     // decode_piece 交回的已经转正、裁好
     if probe.orientation != 1 && !piece {
@@ -321,6 +321,9 @@ pub(super) fn run(
     });
     if out == Out::Jpeg && transparent {
         steps.push("透明处铺白底".into());
+    }
+    if out == Out::Jpeg {
+        steps.extend(lost_cicp.map(String::from));
     }
     let expect = out.format();
     let plan_for = |w, h| {
@@ -376,6 +379,7 @@ pub(super) fn run(
         text.push_str(note);
         text.push('。');
     }
+    text.extend(plan.lost());
     // 长图整张缩小后字会糊：提醒分段看
     let (ow, oh) = probe.size().unwrap_or((w, h));
     if ow.max(oh) >= 3 * ow.min(oh) && u64::from(w) * 2 < u64::from(ow) {

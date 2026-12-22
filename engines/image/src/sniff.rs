@@ -3,8 +3,8 @@
 //! - 每处读取都查边界：截断、坏的文件头报 `NotImage` / `DecodeFailed`，不 panic。
 //! - 解码前先 [`Probe::check_limits`]：文件头写的宽高超 §3 的上限就拒，不分配像素。
 //! - 顺带记下 EXIF、ICC、XMP 在文件里的位置（`Blocks`），`meta` 照它读，不再走一遍文件。
-//! - HEIC、AVIF 读 `ispe`（宽高）、`irot`/`imir`（折算成方向标记）、`pixi`（位深）、`colr`、
-//!   `auxC`（透明）；帧数 = 不是缩略图、不是辅助图、不是网格分块、没隐藏的图像项数。
+//! - HEIC、AVIF 读 `ispe`、`clap`（宽高，裁过的以 `clap` 为准）、`irot`/`imir`（折算成方向标记；都没有时
+//!   才看 EXIF）、`pixi`（位深）、`colr`、`auxC`（透明）；帧数 = 不是缩略图、不是辅助图、不是网格分块、没隐藏的图像项数。
 
 use std::ops::Range;
 
@@ -195,6 +195,35 @@ pub(crate) struct Blocks {
     pub malformed_at: Option<usize>,
     /// HEIC、AVIF 只写了 `nclx` 时的色域代码（ITU-T H.273 的 colour_primaries）。
     pub cicp_primaries: Option<u16>,
+    /// PNG 的 `cICP`（色域、传递函数、矩阵、全范围）。
+    pub png_cicp: Option<[u8; 4]>,
+    /// APNG 的 IDAT 只是封面，不算动画的一帧（第一个 fcTL 在它后面）。
+    pub apng_cover: bool,
+    /// HEIC、AVIF 裁切前编码的宽高；没有 `clap` 是 `None`。上限按它算。
+    pub coded_size: Option<(u32, u32)>,
+}
+
+/// 图像数据写没写全，不解码能看出来的那些。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(all(feature = "codecs", feature = "svg")), allow(dead_code))]
+pub(crate) enum Structure {
+    Whole,
+    /// 有图像数据，但没写到结尾（没有 EOI、IEND……）：能解就解开重新编码，不原样交。
+    Open,
+    /// 没有图像数据。
+    Broken,
+}
+
+#[cfg_attr(not(all(feature = "codecs", feature = "svg")), allow(dead_code))]
+impl Structure {
+    /// 给人看的一句；写全了是 `None`。
+    pub(crate) fn note(self) -> Option<&'static str> {
+        match self {
+            Structure::Whole => None,
+            Structure::Open => Some("文件没写完（没有结束标记），图像可能不完整"),
+            Structure::Broken => Some("没有图像数据，文件不完整"),
+        }
+    }
 }
 
 impl Probe {
@@ -221,12 +250,14 @@ impl Probe {
 
     /// 文件头写的像素数超没超 5000 万（超了只能边解边缩）。
     pub fn over_decode_limit(&self) -> bool {
-        self.raw_size
+        self.blocks
+            .coded_size
+            .or(self.raw_size)
             .is_some_and(|(w, h)| u64::from(w) * u64::from(h) > MAX_DECODE_PIXELS)
     }
 
     fn check_pixels(&self, limit: u64) -> Result<(), Error> {
-        let Some((w, h)) = self.raw_size else {
+        let Some((w, h)) = self.blocks.coded_size.or(self.raw_size) else {
             return Ok(());
         };
         if w == 0 || h == 0 {
@@ -344,6 +375,153 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, Error> {
         return Err(Error::DecodeFailed("宽或高是 0".into()));
     }
     Ok(probe)
+}
+
+/// 查图像数据写没写全：PNG、JPEG、GIF、WebP 走一遍容器，不解码；别的格式交给解码器，算写全。
+/// 结尾之后的附加数据不管。
+#[cfg_attr(not(all(feature = "codecs", feature = "svg")), allow(dead_code))]
+pub(crate) fn structure(bytes: &[u8], probe: &Probe) -> Structure {
+    match probe.format {
+        Format::Png => png_structure(bytes, probe),
+        Format::Jpeg => jpeg_structure(bytes),
+        Format::Gif => gif_structure(bytes),
+        Format::Webp => webp_structure(bytes),
+        _ => Structure::Whole,
+    }
+}
+
+fn ended(data: bool, end: bool) -> Structure {
+    match (data, end) {
+        (false, _) => Structure::Broken,
+        (true, false) => Structure::Open,
+        (true, true) => Structure::Whole,
+    }
+}
+
+fn png_structure(b: &[u8], probe: &Probe) -> Structure {
+    let mut pos = 8usize;
+    let mut data = false;
+    let mut palette = probe.color != ColorModel::Indexed;
+    while let (Some(len), Some(kind)) = (be32(b, pos), b.get(pos.saturating_add(4)..pos + 8)) {
+        let end = pos.saturating_add(12).saturating_add(len as usize);
+        if end > b.len() {
+            // 截断的 IDAT 也算有数据，解得开解不开由解码器说
+            data |= kind == b"IDAT" && b.len() > pos + 8;
+            break;
+        }
+        match kind {
+            b"PLTE" => palette |= len > 0,
+            b"IDAT" => data |= len > 0,
+            b"IEND" => return ended(data && palette, true),
+            _ => {}
+        }
+        pos = end;
+    }
+    ended(data && palette, false)
+}
+
+fn jpeg_structure(b: &[u8]) -> Structure {
+    let mut pos = 2usize;
+    let mut data = false;
+    let next = |from: usize| {
+        b.get(from..)
+            .and_then(|r| r.iter().position(|&c| c == 0xff))
+            .map_or(b.len(), |i| from + i)
+    };
+    while pos < b.len() {
+        pos = next(pos);
+        while byte(b, pos) == Some(0xff) {
+            pos += 1;
+        }
+        let Some(marker) = byte(b, pos) else { break };
+        pos += 1;
+        match marker {
+            0 | 0x01 | 0xd0..=0xd8 => continue,
+            0xd9 => return ended(data, true),
+            _ => {}
+        }
+        let Some(end) = be16(b, pos).map(|n| pos + usize::from(n)) else {
+            break;
+        };
+        if end < pos + 2 || end > b.len() {
+            break;
+        }
+        pos = end;
+        if marker == 0xda {
+            // 扫描数据一直到下一个真的标记
+            let start = pos;
+            loop {
+                pos = next(pos);
+                match byte(b, pos + 1) {
+                    Some(0 | 0xd0..=0xd7) => pos += 2,
+                    _ => break,
+                }
+            }
+            data |= pos > start;
+        }
+    }
+    ended(data, false)
+}
+
+fn gif_structure(b: &[u8]) -> Structure {
+    let table = |flags: u8| {
+        if flags & 0x80 != 0 {
+            3 * (2usize << (flags & 7))
+        } else {
+            0
+        }
+    };
+    let mut pos = 13 + table(byte(b, 10).unwrap_or(0));
+    let mut data = false;
+    let mut cut = false;
+    loop {
+        let image = match byte(b, pos) {
+            Some(0x3b) => return ended(data, true),
+            Some(0x2c) => {
+                let Some(flags) = byte(b, pos + 9) else { break };
+                pos += 11 + table(flags);
+                true
+            }
+            Some(0x21) => {
+                pos += 2;
+                false
+            }
+            _ => break,
+        };
+        loop {
+            let Some(n) = byte(b, pos).map(usize::from) else {
+                cut = true;
+                break;
+            };
+            pos += n + 1;
+            if n == 0 {
+                break;
+            }
+            data |= image && pos <= b.len();
+        }
+        if cut {
+            break;
+        }
+    }
+    // 块之间夹了杂字节、结尾还在的，播放器照样放
+    let tail = b.iter().rev().find(|&&c| c != 0) == Some(&0x3b);
+    ended(data, tail && !cut)
+}
+
+fn webp_structure(b: &[u8]) -> Structure {
+    let mut pos = 12usize;
+    let mut data = false;
+    while let (Some(kind), Some(len)) = (b.get(pos..pos + 4), le32(b, pos + 4)) {
+        let picture = matches!(kind, b"VP8 " | b"VP8L" | b"ANMF");
+        let end = (pos + 8).saturating_add(len as usize);
+        if end > b.len() {
+            return ended(data || picture && b.len() > pos + 8, false);
+        }
+        data |= picture && len > 0;
+        pos = end + (len as usize & 1);
+    }
+    let size = le32(b, 4).map_or(0, |n| (n as usize).saturating_add(8));
+    ended(data, size <= b.len())
 }
 
 fn base(format: Format, w: u32, h: u32) -> Probe {
@@ -522,6 +700,7 @@ fn png(b: &[u8]) -> Option<Probe> {
     let mut p = base(Format::Png, 0, 0);
     p.raw_size = None;
     let mut pos = 8usize;
+    let (mut animated, mut data_first, mut framed, mut palette) = (false, false, false, false);
     while let (Some(len), Some(kind)) = (be32(b, pos).map(|l| l as usize), b.get(pos + 4..pos + 8))
     {
         let start = pos + 8;
@@ -580,13 +759,24 @@ fn png(b: &[u8]) -> Option<Probe> {
                 p.blocks.text.push((kind.try_into().ok()?, start..end));
             }
             b"caBX" => p.blocks.c2pa.push(start..end),
-            b"acTL" => p.frames = be32(data, 0)?.max(1),
+            // 规范：在 PLTE、IDAT 之前才算，矩阵只能是 0
+            b"cICP" if data.len() == 4 && data[2] == 0 && !data_first && !palette => {
+                p.blocks.png_cicp = data.try_into().ok();
+            }
+            b"PLTE" => palette = true,
+            b"acTL" if !data_first => {
+                p.frames = be32(data, 0)?.max(1);
+                animated = true;
+            }
+            b"IDAT" => data_first |= !framed,
+            b"fcTL" => framed = true,
             b"IEND" => break,
             _ => {}
         }
         pos = end + 4;
     }
     p.raw_size?;
+    p.blocks.apng_cover = animated && data_first && framed;
     Some(p)
 }
 
@@ -953,15 +1143,47 @@ fn bmp(b: &[u8]) -> Option<Probe> {
 
 // ---- HEIF（HEIC、AVIF） ----
 
-fn heif_brand(b: &[u8]) -> Option<Format> {
-    let size = be32(b, 0)? as usize;
+/// `ftyp` 里的主品牌和兼容品牌。
+fn heif_brands(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let size = be32(b, 0).unwrap_or(0) as usize;
     let end = size.min(b.len()).min(4096);
-    let mut brands = vec![b.get(8..12)?];
-    let mut at = 16;
-    while at + 4 <= end {
-        brands.push(&b[at..at + 4]);
-        at += 4;
+    b.get(8..12).into_iter().chain(
+        b.get(16..end)
+            .unwrap_or(&[])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|x| &x[..]),
+    )
+}
+
+/// `Exif` 项：4 字节的偏移，后面是 TIFF。
+fn heif_exif_orientation(b: &[u8], ranges: &[Range<usize>]) -> Option<u8> {
+    let size: usize = ranges.iter().map(|r| r.len()).sum();
+    if size > crate::limits::MAX_METADATA_BYTES {
+        return None;
     }
+    let mut data = Vec::with_capacity(size);
+    for r in ranges {
+        data.extend_from_slice(b.get(r.clone())?);
+    }
+    let start = 4usize.checked_add(be32(&data, 0)? as usize)?;
+    exif_basics(data.get(start..)?).map(|e| e.orientation)
+}
+
+/// `clap` 的宽高（分数，四舍五入，和系统一致）；写得不合法是 `None`。
+fn clean_aperture(data: &[u8]) -> Option<(u32, u32)> {
+    let side = |at: usize| {
+        let (n, d) = (be32(data, at)?, be32(data, at + 4)?);
+        let v = (f64::from(n) / f64::from(d)).round();
+        (d != 0 && v >= 1.0 && v <= f64::from(u32::MAX)).then_some(v as u32)
+    };
+    Some((side(0)?, side(8)?))
+}
+
+fn heif_brand(b: &[u8]) -> Option<Format> {
+    b.get(8..12)?;
+    let brands: Vec<_> = heif_brands(b).collect();
     let has = |names: &[&[u8; 4]]| brands.iter().any(|x| names.iter().any(|n| *x == &n[..]));
     if has(&[b"avif", b"avis"]) {
         Some(Format::Avif)
@@ -1298,13 +1520,19 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
     p.blocks.malformed_heif = malformed;
     let mut rotation = 0u8;
     let mut mirror: Option<u8> = None;
+    let mut mirror_first = true;
+    let mut clap = None;
     for x in prop_of(primary) {
         let s = x.body.start;
         let data = &b[x.body.clone()];
         match &x.kind {
             b"ispe" => p.raw_size = be32(data, 4).zip(be32(data, 8)),
-            b"irot" => rotation = byte(data, 0)? & 3,
+            b"irot" => {
+                rotation = byte(data, 0)? & 3;
+                mirror_first = mirror.is_some();
+            }
             b"imir" => mirror = Some(byte(data, 0)? & 1),
+            b"clap" => clap = clean_aperture(data),
             b"pixi" => p.bit_depth = byte(data, 5),
             b"colr" => match data.get(..4) {
                 Some(b"prof" | b"rICC") => {
@@ -1316,12 +1544,22 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
             _ => {}
         }
     }
-    // HEIF 先逆时针转 irot×90°，再按 imir 镜像（0 = 竖轴，左右翻）
-    p.orientation = match (mirror, rotation) {
-        (None, r) => [1, 8, 3, 6][usize::from(r)],
-        (Some(0), r) => [2, 7, 4, 5][usize::from(r)],
-        (Some(_), r) => [4, 5, 2, 7][usize::from(r)],
-    };
+    if let Some((w, h)) = clap
+        && let Some(coded) = p.raw_size
+        && w <= coded.0
+        && h <= coded.1
+    {
+        p.blocks.coded_size = Some(coded);
+        p.raw_size = Some((w, h));
+    }
+    // 按关联里的先后做：irot 逆时针转 90° 的倍数，imir 0 上下翻、1 左右翻（每种组合都和系统对过）
+    p.orientation = match (mirror, mirror_first) {
+        (None, _) => [1, 8, 3, 6],
+        (Some(0), false) => [4, 5, 2, 7],
+        (Some(0), true) => [4, 7, 2, 5],
+        (Some(_), false) => [2, 7, 4, 5],
+        (Some(_), true) => [2, 5, 4, 7],
+    }[usize::from(rotation)];
     let is_target = |kind: &[u8; 4], to_side: bool, id: u32| {
         refs.iter().any(|(k, from, to)| {
             k == kind
@@ -1399,6 +1637,12 @@ fn heif(b: &[u8], mut format: Format) -> Option<Probe> {
         {
             p.blocks.c2pa.push(x.body.clone());
         }
+    }
+    // 老 iPhone 的 HEIC 没写 irot / imir，方向只在 EXIF 里，系统照它显示；写了的、带 miaf 品牌的不看 EXIF，
+    // 不然会转两次
+    let turned = props.iter().any(|x| matches!(&x.kind, b"irot" | b"imir"));
+    if !turned && !heif_brands(b).any(|x| x == b"miaf") {
+        p.orientation = heif_exif_orientation(b, &p.blocks.heif_exif).unwrap_or(1);
     }
     p.format = format;
     p.frames = frames.max(1);

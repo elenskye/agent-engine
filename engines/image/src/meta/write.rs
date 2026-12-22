@@ -108,6 +108,10 @@ pub fn plan(
     if source.unreadable_marker {
         return Err(unsupported("有元数据无法读取，不能确认标识完整"));
     }
+    // 空标识搬过去前后核对都是空，等于没核对
+    if source.aigc.iter().any(|m| m.raw.trim().is_empty()) {
+        return Err(unsupported("AIGC 标识是空的，不能确认完整"));
+    }
     let mut changed = Vec::new();
     let mut dropped = source.unreadable.clone();
     let mut exif = if all {
@@ -220,7 +224,15 @@ pub fn plan(
             }
         }
     }
-    let icc = if all || target.converted_srgb {
+    // 重新编码又没转色的，PNG 照带 cICP；只换元数据的，原来那块还在文件里
+    let cicp = source
+        .cicp
+        .filter(|_| target.pixels_changed && !target.converted_srgb);
+    let cicp_srgb = source
+        .cicp
+        .is_some_and(|c| super::is_srgb_name(&super::png_cicp_name(c)));
+    // cICP 写明是 sRGB 的，旁边的 ICC 不作数，留着反而会改颜色
+    let icc = if all || target.converted_srgb || cicp_srgb {
         None
     } else {
         source.icc.as_deref()
@@ -235,6 +247,7 @@ pub fn plan(
     // 非 Mac 上未转色时，不能去掉非 sRGB 的描述后把像素当作 sRGB。
     if all
         && !target.converted_srgb
+        && source.cicp.is_none()
         && source.icc.as_deref().is_some_and(|profile| {
             super::icc_description(profile).is_none_or(|n| !super::is_srgb_name(&n))
         })
@@ -312,6 +325,9 @@ pub fn plan(
             }
         }
         Format::Png => {
+            if let Some(cicp) = cicp {
+                png_chunk(&mut blocks, b"cICP", &cicp);
+            }
             if let Some(icc) = icc {
                 let mut z =
                     flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -417,6 +433,8 @@ fn replace_blocks(
         Format::Png => {
             out.extend_from_slice(bytes.get(..8).ok_or_else(bad)?);
             let mut pos = 8;
+            // 计划自己带 cICP 时（总在最前）不留文件里那块
+            let own_cicp = blocks.get(4..8) == Some(b"cICP");
             while pos < bytes.len() {
                 let len = u32::from_be_bytes(
                     bytes
@@ -431,7 +449,8 @@ fn replace_blocks(
                 if !matches!(
                     kind,
                     b"eXIf" | b"iCCP" | b"sRGB" | b"tEXt" | b"iTXt" | b"zTXt" | b"caBX"
-                ) {
+                ) && !(own_cicp && kind == b"cICP")
+                {
                     if strip && !png_display(kind) {
                         discard(format!("PNG {}", String::from_utf8_lossy(kind)), chunk)?;
                     } else {
@@ -579,6 +598,32 @@ fn jpeg_display(marker: u8, payload: &[u8]) -> bool {
 }
 
 impl Plan {
+    /// 没想删、却整块没带过来的（读不懂的、改不了的），给结果里说一句；`strip_all` 本来就删，不说。
+    #[cfg_attr(not(feature = "tools"), allow(dead_code))]
+    pub(crate) fn lost(&self) -> Option<String> {
+        if self.policy == Policy::StripAll {
+            return None;
+        }
+        let names: Vec<_> = self.report["dropped"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|n| n.contains("读不懂") || n.contains("不能安全改"))
+            .collect();
+        (!names.is_empty()).then(|| {
+            let exif = names.iter().any(|n| n.starts_with("EXIF"));
+            format!(
+                "没带过来：{}{}。",
+                names.join("、"),
+                if exif {
+                    "，拍摄时间、设备这些也没了"
+                } else {
+                    ""
+                }
+            )
+        })
+    }
+
     pub fn replace(&mut self, bytes: &[u8], format: Format) -> Result<Vec<u8>, Error> {
         let mut dropped = Vec::new();
         let result = replace_blocks(
@@ -661,7 +706,7 @@ impl Plan {
             .collect::<Vec<_>>();
         old.sort_unstable();
         new.sort_unstable();
-        if old != new {
+        if old != new || observed.unreadable_marker || new.iter().any(|raw| raw.trim().is_empty()) {
             return Err(verify_failed("AIGC 原文核对没过"));
         }
         let mut actual_places = observed

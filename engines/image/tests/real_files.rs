@@ -21,13 +21,19 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for p in entries {
         if p.is_dir() {
             files(&p, out);
-        } else if !p
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-        {
+        } else if !p.file_name().is_some_and(|n| {
+            // 来源说明是 .md
+            let n = n.to_string_lossy();
+            n.starts_with('.') || n.ends_with(".md")
+        }) {
             out.push(p);
         }
     }
+}
+
+/// 拍摄时间和机型。
+fn shot(b: &[u8], probe: &engine_image::sniff::Probe) -> Option<(Option<String>, Option<String>)> {
+    meta::read(b, probe).exif.map(|e| (e.taken, e.model))
 }
 
 fn bytes(out: &Output) -> &[u8] {
@@ -77,6 +83,14 @@ fn real_samples_come_out_upright_and_within_limits() {
         let source_bytes = std::fs::read(&path).unwrap();
         let source_probe = engine_image::sniff::probe(&source_bytes).unwrap();
         let original = meta::extract(&source_bytes, &source_probe);
+        // 方向、宽高照系统显示的（HEIC、AVIF 的 irot / imir / clap / EXIF 谁算数）
+        #[cfg(target_os = "macos")]
+        if let Some((sw, sh, turn, ..)) = engine_image::samples::imageio_metadata(&source_bytes)
+            && (source_probe.raw_size != Some((sw, sh))
+                || u32::from(source_probe.orientation) != turn)
+        {
+            problems.push(format!("{label}: 系统报 {sw}×{sh} 方向 {turn}"));
+        }
         for (fit, edge, pixels, policy) in
             [("model", 1568, 1_150_000u64), ("office", 2400, u64::MAX)]
                 .into_iter()
@@ -124,6 +138,12 @@ fn real_samples_come_out_upright_and_within_limits() {
                     new.sort_unstable();
                     if old != new {
                         problems.push(format!("{label}: {fit}/{policy} AIGC 核对失败"));
+                    }
+                    if policy != "strip_all"
+                        && shot(&source_bytes, &source_probe) != shot(bytes(&out), &check)
+                        && !out.text.contains("没带过来")
+                    {
+                        problems.push(format!("{label}: {fit}/{policy} 时间、设备没了又没说"));
                     }
                     if policy == "strip_location" {
                         if let Some(b) = &observed.exif {

@@ -35,4 +35,4 @@
 - **Markdown** 照 Pomelo 见字如面的写法认标签、柚子链接、嵌入、提示框和 Bear 的记号（`docs/design.md` §3.7）；`txt_find` 比的是去掉记号后的字，交回的前后文不能直接当 `txt_edit` 的 `old`。
 - **EPUB 注释**：按注释引用的 `文件#id` 找注释正文时，id 可能落在一个没有字的单元上，往后看一个单元。
 - **Rust 里直接用**：`engine_txt::open` 读成单元和目录，`Document::chunks` 切块，`engine_txt::edit` 改文件，`engine_txt::tools` 是工具包。
-- **路由**：`engine_txt::detect(文件名, 开头的字节)` 先认格式，能省一次 `other_engine`。HTML → `web_extract`，PDF → `pdf_read`，Word → `word_read`，表格（含 CSV）→ `excel_read`，幻灯片 → `ppt_read`。别的扩展名是文字就按纯文本读。
+- **路由**：`engine_txt::detect(文件名, 开头的字节)` 先认格式，能省一次 `other_engine`。HTML → `web_extract`，PDF → `pdf_read`，Word → `word_read`，表格（含 CSV）→ `excel_read`，幻灯片 → `ppt_read`，图片 → `image_ocr` / `image_info`；录音、视频（没有扩展名的按文件头认）也报 `other_engine`，只说引擎还读不了。别的扩展名是文字就按纯文本读。

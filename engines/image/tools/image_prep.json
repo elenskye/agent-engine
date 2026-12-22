@@ -3,7 +3,7 @@
   "title": "整理图片",
   "summary": "转正、裁剪、缩放或转换图片格式",
   "description": "把图片转正、裁剪、转色、缩放或转格式，交回可保存的独立副本。只想看局部用 image_crop，SVG 出图用 image_render_svg。",
-  "details": "先转正（含镜像）再裁剪、转 sRGB、缩放；model 限长边 1568 和 115 万像素，office 限长边 2400，none 不主动缩。显式上限只能收紧，总像素最多 4000 万；Mac 超 5000 万像素不裁时边解边缩、裁时只解框内（原图分别限 2 亿、1 亿）。长图看字用 image_crop。auto 透明图和截图出 PNG、照片出 JPEG（透明处铺白底）。体积不足时 JPEG 降质量至 60 再缩；含元数据。仅取首帧。keep 保留可搬元数据并更新方向、宽高；strip_location 去 GPS、序列号、厂商私有段及 XMP 位置等，无法删净报 metadata_unsupported；C2PA 可能仍含位置。strip_all 去其他元数据和 C2PA；AIGC 每处始终原样保留。C2PA 仅 JPEG 来源可搬，未验签；改图会使凭证与内容不符。无需改时原样，像素无需改时只换元数据。裁剪可能裁掉显式角标。",
+  "details": "先转正（含镜像）再裁剪、转 sRGB、缩放；model 限长边 1568 和 115 万像素，office 限长边 2400，none 不主动缩。显式上限只能收紧，总像素最多 4000 万；Mac 超 5000 万像素不裁时边解边缩、裁时只解框内（原图分别限 2 亿、1 亿）。长图看字用 image_crop。auto 透明图和截图出 PNG、照片出 JPEG（透明处铺白底）。体积不足时 JPEG 降质量至 60 再缩；含元数据。仅取首帧。色彩转不了的照原样并说明；没有图像数据的报 decode_failed。keep 保留可搬元数据并更新方向、宽高；strip_location 去 GPS、序列号、厂商私有段及 XMP 位置等，无法删净报 metadata_unsupported；C2PA 可能仍含位置。strip_all 去其他元数据和 C2PA；AIGC 每处始终原样保留。C2PA 仅 JPEG 来源可搬，未验签；改图会使凭证与内容不符。无需改时原样，像素无需改时只换元数据。裁剪可能裁掉显式角标。",
   "params": {
     "type": "object",
     "properties": {

@@ -64,6 +64,17 @@ fn shared() -> &'static Toolkit<()> {
     TOOLKIT.get_or_init(toolkit)
 }
 
+/// 多帧的图只取第一帧时的说法；APNG 的封面不算帧。
+pub(crate) fn first_frame_step(probe: &crate::sniff::Probe) -> Option<String> {
+    let cover = if probe.blocks.apng_cover {
+        "，封面图不算"
+    } else {
+        ""
+    };
+    (probe.frames > 1 || probe.blocks.apng_cover)
+        .then(|| format!("只取第一帧（共 {} 帧{cover}）", probe.frames))
+}
+
 /// 引擎的错误 → 工具的错误：种类照清单，说明和建议用引擎自己的。
 pub(crate) fn tool_error(e: Error) -> ToolError {
     ToolError::new(e.kind(), e.to_string(), e.hint(), e.retry())

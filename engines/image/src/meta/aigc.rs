@@ -46,7 +46,14 @@ impl Mark {
         if let Some(mark) = Self::parse(place, raw.clone()) {
             return mark;
         }
-        notes.push("AIGC 标识不是合法 JSON，原文照搬".into());
+        notes.push(
+            if serde_json::from_str::<Value>(&raw).is_ok() {
+                "AIGC 标识的字段没认出，原文照搬"
+            } else {
+                "AIGC 标识不是合法 JSON，原文照搬"
+            }
+            .into(),
+        );
         Self {
             place,
             raw,
@@ -66,6 +73,53 @@ impl Mark {
         }
         json!({"place": self.place, "raw": &self.raw[..n],
             "truncated": n < self.raw.len(), "fields": self.fields})
+    }
+}
+
+/// EXIF 注释里写的是什么。
+pub(crate) enum Comment {
+    Mark(Mark),
+    Ordinary,
+    /// 提到 AIGC，又说不准是不是标识。
+    Suspicious,
+}
+
+/// 注释什么都可能写：有 `AIGC` 这个键（或就是标识本身）的才是标识，只在某个值里提到的不是。
+pub(crate) fn comment(place: &'static str, raw: String, notes: &mut Vec<String>) -> Comment {
+    if let Some(mark) = Mark::parse(place, raw.clone()) {
+        return Comment::Mark(mark);
+    }
+    let marked = match serde_json::from_str::<Value>(&raw) {
+        Ok(value) => has_key(&value),
+        // 写坏的 JSON：`"AIGC":` 还在就当标识
+        Err(_) => {
+            let keyed = raw
+                .match_indices("\"AIGC\"")
+                .any(|(i, k)| raw[i + k.len()..].trim_start().starts_with(':'));
+            if !keyed && super::extract::possible_marker(raw.as_bytes()) {
+                return Comment::Suspicious;
+            }
+            keyed
+        }
+    };
+    if marked {
+        Comment::Mark(Mark::explicit(place, raw, notes))
+    } else {
+        Comment::Ordinary
+    }
+}
+
+/// 哪一层有 `AIGC` 键都算，包在字符串里的 JSON 也看。
+fn has_key(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("AIGC") || has_key(v)),
+        Value::Array(list) => list.iter().any(has_key),
+        Value::String(s) if s.trim_start().starts_with(['{', '[']) => {
+            serde_json::from_str(s).is_ok_and(|v| has_key(&v))
+        }
+        _ => false,
     }
 }
 

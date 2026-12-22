@@ -9,6 +9,9 @@
 //! - `deep16.png`：16 位 RGB，每个像素 (0x8080, 0x4040, 0xC0C0)。
 //! - `gps.jpg`：见 `GPS`。
 //! - `p3.jpg`：Display P3 里的 `P3_COLOR`。
+//! - `heic-N.heic`：240×160 存的图，系统编码器写方向 N（`irot` / `imir`）；`heic-exif.heic`、`heic-miaf.heic`：没有
+//!   `irot` / `imir`、只有 EXIF 方向 6，后一份带 `miaf` 品牌。
+//! - `clap.heic`：存 240×160，`clap` 裁成 200×101、中心偏 (10, -5)，方向 6。
 
 use std::io::{Cursor, Write};
 
@@ -63,8 +66,125 @@ pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
         if let Some(jpg) = crate::sys::imageio::encode_p3_jpeg(&p3) {
             out.push(("p3.jpg".into(), jpg));
         }
+        out.extend(heic_boxes());
     }
     out
+}
+
+/// 系统编的 HEIC 改盒子：方向的几种写法、裁切框。
+#[cfg(target_os = "macos")]
+fn heic_boxes() -> Vec<(String, Vec<u8>)> {
+    let stored = RgbaImage::from_fn(240, 160, |x, y| Rgba([x as u8, y as u8, 80, 255]));
+    let mut out = Vec::new();
+    for o in 1..=8 {
+        if let Some(heic) = crate::sys::imageio::encode_heic(&stored, o) {
+            out.push((format!("heic-{o}.heic"), heic));
+        }
+    }
+    let Some((_, turned)) = out.iter().find(|(n, _)| n == "heic-6.heic").cloned() else {
+        return out;
+    };
+    if let Some(miaf) = without_irot(&turned) {
+        let mut exif = miaf.clone();
+        let end = u32::from_be_bytes(exif[..4].try_into().unwrap()) as usize;
+        for at in (16..end).step_by(4) {
+            if &exif[at..at + 4] == b"miaf" {
+                exif[at..at + 4].copy_from_slice(b"heic");
+            }
+        }
+        out.push(("heic-miaf.heic".into(), miaf));
+        out.push(("heic-exif.heic".into(), exif));
+    }
+    if let Some(clap) = with_clap(&turned, [200, 1, 101, 1, 10, 1, -5, 1]) {
+        out.push(("clap.heic".into(), clap));
+    }
+    out
+}
+
+/// `[start, end)` 里的盒子：类型、起止。
+#[cfg(target_os = "macos")]
+fn box_list(b: &[u8], mut at: usize, end: usize) -> Vec<([u8; 4], usize, usize)> {
+    let mut out = Vec::new();
+    while at + 8 <= end {
+        let n = u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        if n < 8 || at + n > end {
+            break;
+        }
+        out.push((b[at + 4..at + 8].try_into().unwrap(), at, at + n));
+        at += n;
+    }
+    out
+}
+
+/// 从外到里按类型找一个盒子（`meta` 是 FullBox，里面跳过 4 字节）。
+#[cfg(target_os = "macos")]
+fn find_box(b: &[u8], path: &[&[u8; 4]]) -> Option<(usize, usize)> {
+    let (mut start, mut end) = (0, b.len());
+    for kind in path {
+        let (_, s, e) = box_list(b, start, end)
+            .into_iter()
+            .find(|(k, _, _)| k == *kind)?;
+        start = s + 8 + if *kind == b"meta" { 4 } else { 0 };
+        end = e;
+    }
+    Some((start, end))
+}
+
+/// 把 `irot` 换成没人用的盒子，关联改指 `ispe`；长度不变。
+#[cfg(target_os = "macos")]
+fn without_irot(heic: &[u8]) -> Option<Vec<u8>> {
+    let mut out = heic.to_vec();
+    let (s, e) = find_box(heic, &[b"meta", b"iprp", b"ipco"])?;
+    let props = box_list(heic, s, e);
+    let index = |kind: &[u8; 4]| props.iter().position(|(k, _, _)| k == kind);
+    let (irot, ispe) = (index(b"irot")?, index(b"ispe")?);
+    out[props[irot].1 + 4..props[irot].1 + 8].copy_from_slice(b"free");
+    let (s, e) = find_box(heic, &[b"meta", b"iprp", b"ipma"])?;
+    for v in &mut out[s + 11..e] {
+        if usize::from(*v & 0x7f) == irot + 1 {
+            *v = ispe as u8 + 1;
+        }
+    }
+    Some(out)
+}
+
+/// 加一个 `clap`，关联排在 `irot` 前面；`iloc`（版本 0、4 字节偏移）跟着往后挪。
+#[cfg(target_os = "macos")]
+fn with_clap(heic: &[u8], clap: [i32; 8]) -> Option<Vec<u8>> {
+    let data: Vec<u8> = clap.iter().flat_map(|v| v.to_be_bytes()).collect();
+    let property = sample_box(b"clap", &data);
+    let grow = property.len() + 1;
+    let (cs, ce) = find_box(heic, &[b"meta", b"iprp", b"ipco"])?;
+    let (ms, me) = find_box(heic, &[b"meta", b"iprp", b"ipma"])?;
+    let (is, _) = find_box(heic, &[b"meta", b"iloc"])?;
+    let props = box_list(heic, cs, ce);
+    let irot = props.iter().position(|(k, _, _)| k == b"irot")? as u8 + 1;
+    let mut out = heic.to_vec();
+    if heic[is..is + 4] != [0; 4] || heic[is + 4] != 0x44 || ce + 8 != ms {
+        return None;
+    }
+    let items = u16::from_be_bytes(heic[is + 6..is + 8].try_into().ok()?);
+    let moved = |out: &mut [u8], at: usize, by: usize| {
+        let n = u32::from_be_bytes(out[at..at + 4].try_into().unwrap()) + by as u32;
+        out[at..at + 4].copy_from_slice(&n.to_be_bytes());
+    };
+    for i in 0..usize::from(items) {
+        moved(&mut out, is + 8 + i * 14 + 6, grow);
+    }
+    for (path, by) in [
+        (&[b"meta"][..], grow),
+        (&[b"meta", b"iprp"], grow),
+        (&[b"meta", b"iprp", b"ipco"], property.len()),
+        (&[b"meta", b"iprp", b"ipma"], 1),
+    ] {
+        let start = find_box(heic, path)?.0 - 8 - if path.len() == 1 { 4 } else { 0 };
+        moved(&mut out, start, by);
+    }
+    let at = (ms + 11..me).find(|&i| heic[i] & 0x7f == irot)?;
+    out[ms + 10] += 1;
+    out.insert(at, 0x80 | (props.len() as u8 + 1));
+    out.splice(ce..ce, property);
+    Some(out)
 }
 
 fn rgba(c: [u8; 3]) -> Rgba<u8> {

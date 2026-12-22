@@ -114,6 +114,19 @@ pub(crate) fn decode_srgb_rect(
     })
 }
 
+/// 系统给这张图配的色彩空间是不是 sRGB 以外的（不认得的 `cICP` 会悄悄当成 sRGB）。
+pub(crate) fn has_other_space(bytes: &[u8]) -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        let data = CFData::from_bytes(bytes);
+        // SAFETY: 不传选项字典；data 在 source 用完前一直活着；序号 0 不存在时交回空。
+        let image = unsafe {
+            CGImageSource::with_data(&data, None).and_then(|source| source.image_at_index(0, None))
+        };
+        let name = CGColorSpace::name(CGImage::color_space(image.as_deref()).as_deref());
+        name.is_some_and(|n| *n != *kCGColorSpaceSRGB_ref())
+    })
+}
+
 fn draw_srgb(image: &CGImage) -> Result<RgbaImage, Error> {
     let w = CGImage::width(Some(image));
     let h = CGImage::height(Some(image));

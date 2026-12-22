@@ -1,13 +1,15 @@
-//! 文件头已记下的位置只取一次；每个元数据块限量，解析不了记 note。
+//! 文件头已记下的位置只取一次；每个元数据块限量，解压和拼接的一份文件合计限量，解析不了记 note。
 
 use crate::limits::MAX_METADATA_BYTES as MAX;
 use crate::sniff::{ExifAt, Format, IccAt, Probe};
+use crate::{Cancel, Error};
 use std::{
     borrow::Cow,
     io::{Cursor, Read},
 };
 
-use super::{aigc::Mark, c2pa, exif, xmp};
+use super::aigc::{self, Comment, Mark};
+use super::{c2pa, exif, xmp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBlock {
@@ -28,6 +30,8 @@ pub struct Extracted {
     pub extended_xmp: bool,
     pub icc: Option<Vec<u8>>,
     pub srgb: Option<u8>,
+    /// PNG 的 `cICP`；有它时 ICC、`sRGB` 都不作数。
+    pub(crate) cicp: Option<[u8; 4]>,
     pub text: Vec<TextBlock>,
     pub comments: Vec<Vec<u8>>,
     pub app13: Vec<Vec<u8>>,
@@ -40,18 +44,18 @@ pub struct Extracted {
 
 impl Extracted {
     pub(crate) fn unreadable(&mut self, name: &str, raw: &[u8]) {
+        self.lost(name, possible_marker(raw), raw.len() > MAX);
+    }
+
+    /// 记一块没读成的。`marker`：里面有、或说不准有没有标识，整理时不能丢也不能留。
+    fn lost(&mut self, name: &str, marker: bool, over: bool) {
         let label = format!("{name}（读不懂）");
-        let marker = possible_marker(raw);
         let reason = if marker {
             "疑似 AIGC 标识，不能确认完整"
         } else {
             "整理时不搬"
         };
-        let limit = if raw.len() > MAX {
-            "超过 16 MB，"
-        } else {
-            ""
-        };
+        let limit = if over { "超过 16 MB，" } else { "" };
         self.notes.push(format!("{label}，{limit}{reason}"));
         if name != "扩展 XMP" && !self.unreadable.contains(&label) {
             self.unreadable.push(label);
@@ -92,11 +96,92 @@ impl Extracted {
     }
 }
 
+/// 原字节里有没有标识的影子；UTF-16 写的也认。
 pub(crate) fn possible_marker(raw: &[u8]) -> bool {
     [b"tc260.org.cn".as_slice(), b"AIGC"].iter().any(|needle| {
         raw.windows(needle.len())
             .any(|w| w.eq_ignore_ascii_case(needle))
+            || raw.windows(needle.len() * 2 - 1).any(|w| {
+                w[1] == 0
+                    && w.iter().enumerate().all(|(i, c)| {
+                        if i % 2 == 0 {
+                            c.eq_ignore_ascii_case(&needle[i / 2])
+                        } else {
+                            *c == 0
+                        }
+                    })
+            })
     })
+}
+
+/// 一份文件里解压、拼接元数据的总额度：每块各自不超还不够，很多小块能一起撑爆内存。
+pub(crate) struct Budget<'a> {
+    left: usize,
+    cancel: &'a Cancel,
+}
+
+/// 块里的内容：读全了，或只看到一截（流坏了、额度用完）。
+enum Content<'a> {
+    Whole(Cow<'a, [u8]>),
+    Cut { seen: Vec<u8>, over: bool },
+    Bad,
+}
+
+impl<'a> Budget<'a> {
+    pub(crate) fn new(cancel: &'a Cancel) -> Self {
+        Self { left: MAX, cancel }
+    }
+
+    /// 用掉的额度不还：一串解压炸弹每个都重来一遍也很慢。
+    fn inflate(&mut self, data: &[u8]) -> Content<'static> {
+        let mut out = Vec::new();
+        let mut reader = flate2::read::ZlibDecoder::new(data);
+        let mut buf = [0; 64 * 1024];
+        loop {
+            if self.cancel.check().is_err() {
+                return Content::Cut {
+                    seen: out,
+                    over: false,
+                };
+            }
+            match reader.read(&mut buf) {
+                Ok(0) => return Content::Whole(out.into()),
+                Ok(n) if n > self.left => {
+                    out.extend_from_slice(&buf[..self.left]);
+                    self.left = 0;
+                    return Content::Cut {
+                        seen: out,
+                        over: true,
+                    };
+                }
+                Ok(n) => {
+                    self.left -= n;
+                    out.extend_from_slice(&buf[..n]);
+                }
+                Err(_) => {
+                    return Content::Cut {
+                        seen: out,
+                        over: false,
+                    };
+                }
+            }
+        }
+    }
+
+    fn joined(&mut self, bytes: &[u8], ranges: &[std::ops::Range<usize>]) -> Option<Vec<u8>> {
+        let size = ranges
+            .iter()
+            .try_fold(0usize, |sum, r| sum.checked_add(r.len()))?;
+        if size == 0 || size > self.left {
+            return None;
+        }
+        self.left -= size;
+        let mut out = Vec::with_capacity(size);
+        for r in ranges {
+            out.extend_from_slice(bytes.get(r.clone())?);
+        }
+        Some(out)
+    }
 }
 
 fn valid_crc(bytes: &[u8], r: &std::ops::Range<usize>) -> bool {
@@ -113,49 +198,51 @@ fn valid_crc(bytes: &[u8], r: &std::ops::Range<usize>) -> bool {
     false
 }
 
-fn inflate(data: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    flate2::read::ZlibDecoder::new(data)
-        .take((MAX + 1) as u64)
-        .read_to_end(&mut out)
-        .ok()?;
-    (out.len() <= MAX).then_some(out)
-}
-
 fn key_and_rest(b: &[u8]) -> Option<(&[u8], &[u8])> {
     let end = b.iter().position(|&c| c == 0)?;
     Some((&b[..end], &b[end + 1..]))
 }
 
-fn itxt_bytes(rest: &[u8]) -> Option<Cow<'_, [u8]>> {
-    let flag = *rest.first()?;
-    if rest.get(1) != Some(&0) {
-        return None;
-    }
-    let (_, r) = key_and_rest(rest.get(2..)?)?;
-    let (_, r) = key_and_rest(r)?;
-    match flag {
-        0 => Some(Cow::Borrowed(r)),
-        1 => inflate(r).map(Cow::Owned),
-        _ => None,
-    }
-}
-
-pub fn text_value(kind: [u8; 4], data: &[u8]) -> Option<String> {
-    let (_, rest) = key_and_rest(data)?;
-    match &kind {
-        b"tEXt" => Some(rest.iter().map(|&c| char::from(c)).collect()),
-        b"zTXt" if rest.first() == Some(&0) => {
-            Some(inflate(&rest[1..])?.into_iter().map(char::from).collect())
+fn itxt<'a>(rest: &'a [u8], budget: &mut Budget<'_>) -> Content<'a> {
+    let parts = || {
+        let flag = *rest.first()?;
+        if rest.get(1) != Some(&0) {
+            return None;
         }
-        b"iTXt" => std::str::from_utf8(&itxt_bytes(rest)?)
-            .ok()
-            .map(str::to_owned),
-        _ => None,
+        let (_, r) = key_and_rest(rest.get(2..)?)?;
+        let (_, r) = key_and_rest(r)?;
+        Some((flag, r))
+    };
+    match parts() {
+        Some((0, r)) => Content::Whole(Cow::Borrowed(r)),
+        Some((1, r)) => budget.inflate(r),
+        _ => Content::Bad,
     }
 }
 
-pub(crate) fn icc_bytes(bytes: &[u8], probe: &Probe) -> Result<Option<Vec<u8>>, String> {
+fn text_content<'a>(kind: [u8; 4], rest: &'a [u8], budget: &mut Budget<'_>) -> Content<'a> {
+    match &kind {
+        b"tEXt" => Content::Whole(Cow::Borrowed(rest)),
+        b"zTXt" if rest.first() == Some(&0) => budget.inflate(&rest[1..]),
+        b"iTXt" => itxt(rest, budget),
+        _ => Content::Bad,
+    }
+}
+
+/// `tEXt`、`zTXt` 是 Latin-1，`iTXt` 是 UTF-8。
+fn text_string(kind: [u8; 4], content: &[u8]) -> Option<String> {
+    if &kind == b"iTXt" {
+        std::str::from_utf8(content).ok().map(str::to_owned)
+    } else {
+        Some(content.iter().map(|&c| char::from(c)).collect())
+    }
+}
+
+pub(crate) fn icc_bytes(
+    bytes: &[u8],
+    probe: &Probe,
+    budget: &mut Budget<'_>,
+) -> Result<Option<Vec<u8>>, String> {
     let bad = || "ICC 结构坏了或超过 16 MB，没读".to_string();
     match &probe.blocks.icc {
         IccAt::None => Ok(None),
@@ -180,38 +267,40 @@ pub(crate) fn icc_bytes(bytes: &[u8], probe: &Probe) -> Result<Option<Vec<u8>>, 
             if rest.first() != Some(&0) {
                 return Err(bad());
             }
-            Ok(Some(inflate(&rest[1..]).ok_or_else(bad)?))
+            match budget.inflate(&rest[1..]) {
+                Content::Whole(icc) => Ok(Some(icc.into_owned())),
+                _ => Err(bad()),
+            }
         }
     }
 }
 
-fn joined(bytes: &[u8], ranges: &[std::ops::Range<usize>]) -> Option<Vec<u8>> {
-    let size = ranges
-        .iter()
-        .try_fold(0usize, |sum, r| sum.checked_add(r.len()))?;
-    if size == 0 || size > MAX {
-        return None;
-    }
-    let mut out = Vec::with_capacity(size);
-    for r in ranges {
-        out.extend_from_slice(bytes.get(r.clone())?);
-    }
-    Some(out)
+pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
+    // 没有别人拿着这个取消，不会中途停
+    extract_with(bytes, probe, &Cancel::new()).unwrap_or_default()
 }
 
-pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
+/// 同 [`extract`]，逐块查取消。
+pub(crate) fn extract_with(
+    bytes: &[u8],
+    probe: &Probe,
+    cancel: &Cancel,
+) -> Result<Extracted, Error> {
     let b = &probe.blocks;
+    let mut budget = Budget::new(cancel);
     let mut out = Extracted {
         whole_tiff: matches!(b.exif, ExifAt::WholeTiff),
         extended_xmp: b.extended_xmp,
         srgb: b.srgb,
+        cicp: b.png_cicp,
         ..Default::default()
     };
     for r in &b.duplicate_exif {
         out.unreadable("EXIF（多份结构）", bytes.get(r.clone()).unwrap_or(bytes));
     }
     for ranges in &b.duplicate_heif_exif {
-        let raw = joined(bytes, ranges);
+        cancel.check()?;
+        let raw = budget.joined(bytes, ranges);
         out.unreadable("EXIF（多份结构）", raw.as_deref().unwrap_or(bytes));
     }
     if b.malformed_heif {
@@ -231,7 +320,7 @@ pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
                     .ok()
                     .and_then(|e| (e.buf().len() <= MAX).then(|| e.buf().to_vec()))
             } else {
-                joined(bytes, &b.heif_exif).and_then(|data| {
+                budget.joined(bytes, &b.heif_exif).and_then(|data| {
                     let n = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
                     Some(data.get(4usize.checked_add(n)?..)?.to_vec())
                 })
@@ -249,13 +338,12 @@ pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
     if let Some(data) = out.exif.take() {
         match ::exif::Reader::new().read_raw(data.clone()) {
             Ok(e) => {
-                out.exif_summary = Some(super::summary(&e));
+                out.exif_summary = Some(super::summary(&e, &mut out.notes));
                 if let Some(raw) = exif::comment(&e) {
-                    if raw.contains("\"AIGC\"") {
-                        out.aigc
-                            .push(Mark::explicit("exif_user_comment", raw, &mut out.notes));
-                    } else {
-                        out.aigc.extend(Mark::parse("exif_user_comment", raw));
+                    match aigc::comment("exif_user_comment", raw, &mut out.notes) {
+                        Comment::Mark(mark) => out.aigc.push(mark),
+                        Comment::Ordinary => {}
+                        Comment::Suspicious => out.lost("EXIF UserComment", true, false),
                     }
                     out.exif = Some(data);
                 } else if e
@@ -278,6 +366,7 @@ pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
         out.unreadable("EXIF（多份结构）", &data);
         out.unreadable_marker |= !out.aigc.is_empty();
     }
+    cancel.check()?;
     // 扩展包不搬；按 GUID 和偏移重组，防止标识跨段时漏查。
     let mut groups = std::collections::BTreeMap::<&[u8], Vec<(u32, &[u8])>>::new();
     for r in &b.extended_xmp_ranges {
@@ -326,82 +415,96 @@ pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
             }
         }
     }
-    let packets = b
-        .xmp
-        .iter()
-        .map(|r| {
-            if probe.format == Format::Png && !valid_crc(bytes, r) {
-                return Some((Cow::Borrowed(&bytes[r.clone()]), true, false));
-            }
-            bytes
-                .get(r.clone())
-                .map(|raw| (Cow::Borrowed(raw), probe.format == Format::Png, true))
-        })
-        .chain(
-            b.heif_xmp
-                .iter()
-                .filter(|_| !b.malformed_heif)
-                .map(|rs| joined(bytes, rs).map(|raw| (Cow::Owned(raw), false, true))),
-        );
-    for packet in packets {
-        let Some((raw, png, crc_ok)) = packet else {
+    let png = probe.format == Format::Png;
+    let plain = b.xmp.iter().map(|r| (std::slice::from_ref(r), false));
+    let items = b.heif_xmp.iter().filter(|_| !b.malformed_heif);
+    for (ranges, item) in plain.chain(items.map(|rs| (rs.as_slice(), true))) {
+        cancel.check()?;
+        let raw = if item {
+            budget.joined(bytes, ranges).map(Cow::Owned)
+        } else {
+            bytes.get(ranges[0].clone()).map(Cow::Borrowed)
+        };
+        let Some(raw) = raw else {
             out.unreadable("XMP", bytes);
             continue;
         };
-        let decoded = if raw.len() > MAX || !crc_ok {
-            None
-        } else if png {
-            key_and_rest(&raw).and_then(|(_, rest)| itxt_bytes(rest))
+        let crc_ok = !png || valid_crc(bytes, &ranges[0]);
+        let content = if !png {
+            Content::Whole(Cow::Borrowed(raw.as_ref()))
+        } else if let Some((_, rest)) = key_and_rest(&raw) {
+            itxt(rest, &mut budget)
         } else {
-            Some(Cow::Borrowed(raw.as_ref()))
+            Content::Bad
         };
-        if let Some(xml) = decoded {
-            if let Some(packet) = xmp::packet(&xml)
-                && let Ok(values) = xmp::aigc_values(packet)
-            {
-                for raw in values {
-                    out.aigc.push(Mark::explicit("xmp", raw, &mut out.notes));
+        match content {
+            Content::Whole(xml) if crc_ok && xml.len() <= MAX => {
+                if let Some(packet) = xmp::packet(&xml)
+                    && let Ok(values) = xmp::aigc_values(packet)
+                {
+                    for raw in values {
+                        out.aigc.push(Mark::explicit("xmp", raw, &mut out.notes));
+                    }
+                    out.xmp.push(packet.to_string());
+                } else {
+                    out.unreadable("XMP", &xml);
                 }
-                out.xmp.push(packet.to_string());
-                continue;
             }
-            out.unreadable("XMP", &xml);
-        } else {
-            out.unreadable("XMP", &raw);
+            Content::Whole(xml) => out.unreadable("XMP", &xml),
+            // 压缩的只解开一截：标识可能在没看到的那截里
+            Content::Cut { over, .. } => out.lost("XMP", true, over),
+            Content::Bad => out.unreadable("XMP", &raw),
         }
     }
     if probe.has_xmp() && b.xmp.is_empty() && b.heif_xmp.is_empty() && !b.extended_xmp {
         out.unreadable("XMP", bytes);
     }
-    match icc_bytes(bytes, probe) {
+    cancel.check()?;
+    match icc_bytes(bytes, probe, &mut budget) {
         Ok(icc) => out.icc = icc,
         Err(note) => out.notes.push(note),
     }
     for (kind, r) in &b.text {
+        cancel.check()?;
         let Some(data) = bytes.get(r.clone()) else {
             out.unreadable("PNG 文字块", bytes);
             continue;
         };
-        if data.len() > MAX || !valid_crc(bytes, r) {
-            out.unreadable("PNG 文字块", data);
-            continue;
-        }
-        let Some((key, _)) = key_and_rest(data) else {
+        let Some((key, rest)) = key_and_rest(data).filter(|_| data.len() <= MAX) else {
             out.unreadable("PNG 文字块", data);
             continue;
         };
         let key: String = key.iter().map(|&c| char::from(c)).collect();
-        if key == "AIGC" || *kind != *b"tEXt" {
-            match text_value(*kind, data) {
-                Some(raw) if key == "AIGC" => {
-                    out.aigc
-                        .push(Mark::explicit("png_text", raw, &mut out.notes))
-                }
-                Some(_) => {}
-                None => {
-                    out.unreadable("PNG 文字块", data);
-                    continue;
-                }
+        let text = match text_content(*kind, rest, &mut budget) {
+            Content::Whole(text) if valid_crc(bytes, r) => text_string(*kind, &text),
+            // 坏块也解开看一眼有没有标识
+            Content::Whole(text) => {
+                out.lost(
+                    "PNG 文字块",
+                    possible_marker(data) || possible_marker(&text),
+                    false,
+                );
+                continue;
+            }
+            Content::Cut { seen, over } => {
+                out.lost(
+                    "PNG 文字块",
+                    possible_marker(data) || possible_marker(&seen),
+                    over,
+                );
+                continue;
+            }
+            Content::Bad => None,
+        };
+        match text {
+            Some(raw) if key == "AIGC" => {
+                out.aigc
+                    .push(Mark::explicit("png_text", raw, &mut out.notes));
+            }
+            Some(_) => {}
+            None => {
+                out.unreadable("PNG 文字块", data);
+                continue;
             }
         }
         if let Some(raw) = r
@@ -444,7 +547,8 @@ pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
             &raw,
         );
     }
-    out
+    cancel.check()?;
+    Ok(out)
 }
 
 pub fn location_key(key: &str) -> bool {

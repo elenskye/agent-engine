@@ -1165,3 +1165,457 @@ fn review_strip_all_readback_rejects_unexpected_payload() {
     let cleaned = plan.replace(bytes, p.format).unwrap();
     plan.verify(&cleaned, &source, p.format, w, h).unwrap();
 }
+
+// ---- 审核修复：标识认得准、丢不了；累计解压；去位置只看该去的；坐标 ----
+
+fn call_bytes(
+    test: &str,
+    name: &str,
+    bytes: &[u8],
+    tool: &str,
+    mut args: serde_json::Value,
+) -> Result<engine_core::call::Output, engine_core::call::ToolError> {
+    let dir = std::env::temp_dir().join(format!("engine-image-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(name);
+    std::fs::write(&file, bytes).unwrap();
+    args["file"] = json!(file);
+    let cancel = Cancel::new();
+    let out = engine_image::tools::call(tool, &args, &LocalHost { yes: true }.ctx(&cancel));
+    std::fs::remove_dir_all(&dir).unwrap();
+    out
+}
+
+fn png_block(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = flate2::Crc::new();
+    crc.update(&out[4..]);
+    out.extend_from_slice(&crc.sum().to_be_bytes());
+    out
+}
+
+fn png_with(blocks: &[Vec<u8>]) -> Vec<u8> {
+    let mut bytes = sample("photo.png").to_vec();
+    bytes.splice(33..33, blocks.concat());
+    bytes
+}
+
+fn zlib(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(data).unwrap();
+    z.finish().unwrap()
+}
+
+fn xmp_chunk(xml: &str, compressed: bool) -> Vec<u8> {
+    let mut data = b"XML:com.adobe.xmp\0".to_vec();
+    if compressed {
+        data.extend_from_slice(b"\x01\0\0\0");
+        data.extend(zlib(xml.as_bytes()));
+    } else {
+        data.extend_from_slice(b"\0\0\0\0");
+        data.extend_from_slice(xml.as_bytes());
+    }
+    png_block(b"iTXt", &data)
+}
+
+fn xmp_packet(body: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:t="http://www.tc260.org.cn/ns/AIGC/1.0/" xmlns:d="http://purl.org/dc/elements/1.1/">{body}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+    )
+}
+
+type Field = (u16, u16, u32, Vec<u8>);
+
+/// 小端 TIFF：主表、EXIF 子表、GPS 子表。
+fn tiff(mut main: Vec<Field>, exif: Vec<Field>, gps: Vec<Field>) -> Vec<u8> {
+    let mut out = b"II*\0\0\0\0\0".to_vec();
+    let write = |out: &mut Vec<u8>, fields: &[Field]| -> u32 {
+        let at = out.len();
+        let mut extra = at + 2 + fields.len() * 12 + 4;
+        let mut table = (fields.len() as u16).to_le_bytes().to_vec();
+        let mut values = Vec::new();
+        for (tag, typ, count, data) in fields {
+            table.extend_from_slice(&tag.to_le_bytes());
+            table.extend_from_slice(&typ.to_le_bytes());
+            table.extend_from_slice(&count.to_le_bytes());
+            if data.len() <= 4 {
+                let mut inline = data.clone();
+                inline.resize(4, 0);
+                table.extend(inline);
+            } else {
+                table.extend_from_slice(&(extra as u32).to_le_bytes());
+                values.extend_from_slice(data);
+                extra += data.len();
+            }
+        }
+        table.extend_from_slice(&[0; 4]);
+        out.extend(table);
+        out.extend(values);
+        at as u32
+    };
+    for (tag, fields) in [(0x8769, exif), (0x8825, gps)] {
+        if !fields.is_empty() {
+            let at = write(&mut out, &fields);
+            main.push((tag, 4, 1, at.to_le_bytes().to_vec()));
+        }
+    }
+    main.sort_by_key(|f| f.0);
+    let at = write(&mut out, &main);
+    out[4..8].copy_from_slice(&at.to_le_bytes());
+    out
+}
+
+fn text_field(tag: u16, s: &str) -> Field {
+    let data = [s.as_bytes(), b"\0"].concat();
+    (tag, 2, data.len() as u32, data)
+}
+
+fn ratio_field(tag: u16, values: &[(u32, u32)]) -> Field {
+    let data = values
+        .iter()
+        .flat_map(|(n, d)| [n.to_le_bytes(), d.to_le_bytes()].concat())
+        .collect();
+    (tag, 5, values.len() as u32, data)
+}
+
+fn comment_png(comment: &str) -> Vec<u8> {
+    let data = [b"ASCII\0\0\0", comment.as_bytes()].concat();
+    let exif = vec![(0x9286, 7, data.len() as u32, data)];
+    png_with(&[png_block(b"eXIf", &tiff(Vec::new(), exif, Vec::new()))])
+}
+
+#[test]
+fn a_value_that_says_aigc_is_not_a_mark() {
+    for comment in [
+        r#"{"topic":"AIGC","GPS":"PrivateSample"}"#,
+        r#"{"list":["AIGC","PrivateSample"]}"#,
+        r#"{"note":"about AIGC and tc260.org.cn PrivateSample"}"#,
+    ] {
+        let bytes = comment_png(comment);
+        assert!(extracted(&bytes).aigc.is_empty(), "{comment}");
+        let args = json!({"metadata": "strip_all"});
+        let out = call_bytes("value", "c.png", &bytes, "image_prep", args).unwrap();
+        let clean = attachment(&out);
+        assert!(extracted(clean).exif.is_none(), "{comment}");
+        assert!(!clean.windows(13).any(|w| w == b"PrivateSample"));
+        let args = json!({"metadata": "keep", "max_edge": 100, "format": "png"});
+        let out = call_bytes("value", "c.png", &bytes, "image_prep", args).unwrap();
+        assert!(attachment(&out).windows(13).any(|w| w == b"PrivateSample"));
+    }
+    // 键是 AIGC 的（在哪一层、包在字符串里都算）整条留住
+    for comment in [
+        r#"{"AIGC":{"Label":"1"}}"#,
+        r#"{"meta":{"AIGC":{"Label":"1"}}}"#,
+        r#"{"data":"{\"AIGC\":{\"Label\":\"1\"}}"}"#,
+        r#"{"Label":"1"}"#,
+    ] {
+        let bytes = comment_png(comment);
+        assert_eq!(extracted(&bytes).aigc[0].raw, comment);
+        let args = json!({"metadata": "strip_all"});
+        let out = call_bytes("value", "c.png", &bytes, "image_prep", args).unwrap();
+        assert_eq!(extracted(attachment(&out)).aigc[0].raw, comment);
+    }
+    // 看着像、又说不准的：不留也不丢，报错
+    for comment in ["made by AIGC PrivateSample", "AIGC=1;tc260"] {
+        let bytes = comment_png(comment);
+        assert!(extracted(&bytes).aigc.is_empty());
+        for args in [
+            json!({"metadata": "strip_all"}),
+            json!({"metadata": "strip_location"}),
+            json!({"max_edge": 100}),
+        ] {
+            let e = call_bytes("value", "c.png", &bytes, "image_prep", args).unwrap_err();
+            assert_eq!(e.kind, "metadata_unsupported", "{comment}");
+        }
+    }
+}
+
+#[test]
+fn a_mark_inside_a_damaged_block_is_never_lost() {
+    let xml = xmp_packet(r#"<t:AIGC>{"Label":"1"}</t:AIGC>"#);
+    let break_crc = |mut b: Vec<u8>| {
+        *b.last_mut().unwrap() ^= 1;
+        b
+    };
+    let mut cut = b"XML:com.adobe.xmp\0\x01\0\0\0".to_vec();
+    let packed = zlib(xmp_packet(&"<d:title>plain</d:title>".repeat(50)).as_bytes());
+    cut.extend_from_slice(&packed[..packed.len() / 2]);
+    let hidden = [
+        &b"Comment\0\x01\0\0\0"[..],
+        &zlib(b"AIGC {\"Label\":\"1\"}"),
+    ]
+    .concat();
+    let utf16: Vec<u8> = [0xfeffu16]
+        .into_iter()
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let utf16 = [&b"XML:com.adobe.xmp\0\0\0\0\0"[..], &utf16].concat();
+    for (what, block) in [
+        ("压缩 XMP 的 CRC 坏了", break_crc(xmp_chunk(&xml, true))),
+        ("没压缩的 CRC 坏了", break_crc(xmp_chunk(&xml, false))),
+        ("压缩 XMP 截断，看不全", png_block(b"iTXt", &cut)),
+        (
+            "CRC 坏了的文字块里有",
+            break_crc(png_block(b"iTXt", &hidden)),
+        ),
+        ("UTF-16 的 XMP", png_block(b"iTXt", &utf16)),
+    ] {
+        let bytes = png_with(&[block]);
+        assert!(extracted(&bytes).aigc.is_empty(), "{what}");
+        for args in [
+            json!({"metadata": "strip_all"}),
+            json!({"format": "jpeg"}),
+            json!({"metadata": "strip_location"}),
+        ] {
+            let e = call_bytes("lost", "x.png", &bytes, "image_prep", args).unwrap_err();
+            assert_eq!(e.kind, "metadata_unsupported", "{what}");
+        }
+    }
+    // 看得全、没有标识的坏块照旧不搬、放行
+    let plain = xmp_packet("<d:title>plain</d:title>").replace(meta::xmp::AIGC, "urn:other");
+    let bytes = png_with(&[break_crc(xmp_chunk(&plain, true))]);
+    let args = json!({"metadata": "strip_all"});
+    call_bytes("lost", "x.png", &bytes, "image_prep", args).unwrap();
+}
+
+#[test]
+fn a_mark_without_plain_text_is_refused_not_emptied() {
+    for body in [
+        r#"<t:AIGC rdf:resource="urn:sample:test"/>"#,
+        r#"<t:AIGC rdf:nodeID="x"/>"#,
+        r#"<t:AIGC/>"#,
+        r#"<t:AIGC><rdf:Alt><rdf:li xml:lang="x-default">{"Label":"1"}</rdf:li><rdf:li>{"Label":"2"}</rdf:li></rdf:Alt></t:AIGC>"#,
+        r#"<t:AIGC><rdf:Seq><rdf:li rdf:resource="urn:x"/></rdf:Seq></t:AIGC>"#,
+    ] {
+        let bytes = png_with(&[xmp_chunk(&xmp_packet(body), false)]);
+        assert!(extracted(&bytes).aigc.is_empty(), "{body}");
+        for args in [json!({"metadata": "strip_all"}), json!({"format": "jpeg"})] {
+            let e = call_bytes("empty", "x.png", &bytes, "image_prep", args).unwrap_err();
+            assert_eq!(e.kind, "metadata_unsupported", "{body}");
+        }
+    }
+    // 空的文字块、空属性同样不能「前后都是空」就放行
+    let attribute = xmp_packet("").replace("rdf:about=\"\"", "rdf:about=\"\" t:AIGC=\"\"");
+    let attribute = attribute.replace("xmlns:t=", "xmlns:unused=\"u\" xmlns:t=");
+    for block in [png_block(b"tEXt", b"AIGC\0"), xmp_chunk(&attribute, false)] {
+        let bytes = png_with(&[block]);
+        let args = json!({"metadata": "strip_all"});
+        let e = call_bytes("empty", "x.png", &bytes, "image_prep", args).unwrap_err();
+        assert_eq!(e.kind, "metadata_unsupported");
+    }
+    let li = r#"<t:AIGC><rdf:Alt><rdf:li xml:lang="x-default">{"Label":"1"}</rdf:li></rdf:Alt></t:AIGC>"#;
+    let bytes = png_with(&[xmp_chunk(&xmp_packet(li), false)]);
+    assert_eq!(extracted(&bytes).aigc[0].raw, r#"{"Label":"1"}"#);
+}
+
+#[test]
+fn compressed_metadata_shares_one_budget_per_file() {
+    let big = |i: usize| {
+        let filler = format!("<!--{}-->", "x".repeat(9 << 20));
+        xmp_chunk(
+            &xmp_packet(&format!("<d:title>{i}</d:title>{filler}")),
+            true,
+        )
+    };
+    let bytes = png_with(&[big(1), big(2)]);
+    assert!(bytes.len() < 300_000);
+    let got = extracted(&bytes);
+    assert_eq!(got.xmp.len(), 1);
+    assert!(
+        got.notes.iter().any(|n| n.contains("16 MB")),
+        "{:?}",
+        got.notes
+    );
+    // 没读完的 XMP 说不准有没有标识
+    let args = json!({"metadata": "strip_all"});
+    let e = call_bytes("budget", "x.png", &bytes, "image_prep", args).unwrap_err();
+    assert_eq!(e.kind, "metadata_unsupported");
+    // 普通文字块超了只是不搬
+    let note = |c: u8| {
+        let data = [&b"Comment\0\0"[..], &zlib(&vec![c; 9 << 20])].concat();
+        png_block(b"zTXt", &data)
+    };
+    let bytes = png_with(&[note(b'a'), note(b'b'), note(b'c')]);
+    let got = extracted(&bytes);
+    assert_eq!(got.text.len(), 1);
+    let args = json!({"metadata": "strip_all"});
+    call_bytes("budget", "x.png", &bytes, "image_prep", args).unwrap();
+}
+
+#[test]
+fn strip_location_checks_the_erased_places_not_equal_values_elsewhere() {
+    // GPSAltitude、XResolution 都是 72/1，GPSSpeed、另一处都是 0/1
+    let bytes = tiff(
+        vec![
+            text_field(0x0110, "Sample Phone"),
+            ratio_field(0x011a, &[(72, 1)]),
+        ],
+        vec![
+            text_field(0x9003, "2024:05:01 10:20:30"),
+            ratio_field(0xa404, &[(0, 1)]),
+        ],
+        vec![
+            text_field(1, "N"),
+            ratio_field(2, &[(22, 1), (57, 1), (7, 1)]),
+            text_field(3, "E"),
+            ratio_field(4, &[(43, 1), (12, 1), (38, 1)]),
+            ratio_field(6, &[(72, 1)]),
+            ratio_field(0x0d, &[(0, 1)]),
+        ],
+    );
+    let clean = meta::exif::edit(&bytes, false, true, 320, 240).unwrap();
+    let position = [57u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
+    assert!(bytes.windows(8).any(|w| w == position));
+    assert!(!clean.windows(8).any(|w| w == position));
+    let png = png_with(&[png_block(b"eXIf", &bytes)]);
+    let args = json!({"metadata": "strip_location"});
+    let out = call_bytes("same", "x.png", &png, "image_prep", args).unwrap();
+    let info = call_bytes("same", "x.png", attachment(&out), "image_info", json!({})).unwrap();
+    let exif = &info.data["metadata"]["exif"];
+    assert_eq!(exif["model"], "Sample Phone");
+    assert_eq!(exif["taken"], "2024-05-01 10:20:30");
+    assert!(exif["gps"].is_null());
+}
+
+#[test]
+fn losing_the_whole_exif_is_said_in_the_result() {
+    let args = json!({"metadata": "strip_location"});
+    let out = call_sample("dropped", "review-overlap.png", "image_prep", args).unwrap();
+    assert!(
+        out.text.contains("没带过来") && out.text.contains("EXIF"),
+        "{}",
+        out.text
+    );
+    let args = json!({"max_edge": 100});
+    let out = call_sample("dropped", "review-overlap.png", "image_prep", args).unwrap();
+    assert!(
+        out.text.contains("没带过来") && out.text.contains("EXIF"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn degrees_minutes_seconds_keep_their_places() {
+    let read = |gps: Vec<Field>| {
+        let png = png_with(&[png_block(b"eXIf", &tiff(Vec::new(), Vec::new(), gps))]);
+        let info = call_bytes("dms", "x.png", &png, "image_info", json!({})).unwrap();
+        (
+            info.data["metadata"]["exif"]["gps"].clone(),
+            info.data["metadata"]["notes"].to_string(),
+        )
+    };
+    let lat = |v: &[(u32, u32)]| ratio_field(2, v);
+    let lon = || ratio_field(4, &[(43, 1), (30, 1), (0, 1)]);
+    let (gps, notes) = read(vec![
+        text_field(1, "S"),
+        lat(&[(22, 1), (30, 1), (36, 1)]),
+        text_field(3, "W"),
+        lon(),
+    ]);
+    assert_eq!(
+        (gps["latitude"].as_f64(), gps["longitude"].as_f64()),
+        (Some(-22.51), Some(-43.5))
+    );
+    assert_eq!(notes, "[]");
+    for (what, n, v, w) in [
+        (
+            "分的分母是 0",
+            Some("S"),
+            vec![(22, 1), (30, 0), (36, 1)],
+            Some("W"),
+        ),
+        (
+            "分超过 60",
+            Some("S"),
+            vec![(22, 1), (75, 1), (0, 1)],
+            Some("W"),
+        ),
+        ("少一位", Some("S"), vec![(22, 1), (30, 1)], Some("W")),
+        (
+            "纬度超过 90",
+            Some("N"),
+            vec![(91, 1), (0, 1), (0, 1)],
+            Some("W"),
+        ),
+        ("没写南北", None, vec![(22, 1), (30, 1), (36, 1)], Some("W")),
+        ("没写东西", Some("S"), vec![(22, 1), (30, 1), (36, 1)], None),
+        (
+            "方向写错",
+            Some("X"),
+            vec![(22, 1), (30, 1), (36, 1)],
+            Some("W"),
+        ),
+    ] {
+        let mut fields = Vec::new();
+        fields.extend(n.map(|s| text_field(1, s)));
+        fields.push(lat(&v));
+        fields.extend(w.map(|s| text_field(3, s)));
+        fields.push(lon());
+        let (gps, notes) = read(fields);
+        assert!(gps.is_null(), "{what}: {gps}");
+        assert!(notes.contains("位置"), "{what}: {notes}");
+    }
+    // 海拔不合法只丢海拔
+    let (gps, notes) = read(vec![
+        text_field(1, "N"),
+        lat(&[(22, 1), (30, 1), (36, 1)]),
+        text_field(3, "E"),
+        lon(),
+        ratio_field(6, &[(5, 0)]),
+    ]);
+    assert_eq!(gps["latitude"], 22.51);
+    assert!(gps["altitude"].is_null() && notes.contains("海拔"));
+}
+
+/// `image_render_svg` 画出的 PNG 带着 SVG 自己的和内嵌图里的标识；读不全的不画。
+#[test]
+fn rendering_an_svg_carries_its_marks() {
+    let svg = |meta: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><metadata><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:a="http://www.tc260.org.cn/ns/AIGC/1.0/">{meta}</r:Description></r:RDF></metadata><rect width="8" height="4" fill="red"/></svg>"#
+        )
+    };
+    let mark = r#"{"Label":"1","ContentProducer":"p"}"#;
+    let marked = svg(&format!("<a:AIGC>{mark}</a:AIGC>"));
+    let out = call_bytes(
+        "rendermarks",
+        "a.svg",
+        marked.as_bytes(),
+        "image_render_svg",
+        json!({}),
+    )
+    .unwrap();
+    let png = attachment(&out);
+    let read = meta::extract(png, &sniff::probe(png).unwrap());
+    assert_eq!(read.aigc.len(), 1);
+    assert_eq!(read.aigc[0].raw, mark);
+    assert!(out.text.contains("AI 生成标识"), "{}", out.text);
+    assert_eq!(out.data["aigc"]["marks"][0]["raw"], mark);
+    assert_eq!(out.data["bytes"], png.len());
+
+    let out = call_bytes(
+        "rendermarks",
+        "a.svg",
+        svg("").as_bytes(),
+        "image_render_svg",
+        json!({}),
+    )
+    .unwrap();
+    assert!(!out.text.contains("标识"), "{}", out.text);
+    assert_eq!(out.data["aigc"]["marks"], json!([]));
+
+    let e = call_bytes(
+        "rendermarks",
+        "a.svg",
+        svg("<a:AIGC/>").as_bytes(),
+        "image_render_svg",
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "metadata_unsupported");
+}

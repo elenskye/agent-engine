@@ -2,7 +2,7 @@
   "name": "image_render_svg",
   "title": "渲染 SVG",
   "summary": "把 SVG 按所需尺寸画成 PNG",
-  "description": "把 SVG 画成 PNG，交回可保存的图片，并报告用到的字体、找不到的字体和画时忽略的内容。",
+  "description": "把 SVG 画成 PNG，交回可保存的图片，并报告用到的字体、找不到的字体和画时忽略的内容；SVG 和内嵌图里的 AI 生成标识会带进 PNG。",
   "details": "width、height、dpi 最多给一个，保持宽高比；都不写时按 SVG 自己的 viewBox 以 96 DPI 出图。背景不写时透明。文件最多 10 MB、嵌套 64 层、元素 20 万、内嵌数据合计 20 MB、出图最多 4000 万像素。DTD 外部实体、参数实体、解析不了的报 unsafe_svg；外部 DTD、脚本、事件属性、foreignObject、外链和外部文件一律不取不执行，照常出图并列出忽略了哪些（最多 200 处，另给总数）；不联网。用系统字体，缺字按系统中文字体补，报告找不到的字体族及不支持的特性。",
   "params": {
     "type": "object",
@@ -38,7 +38,7 @@
       "file"
     ]
   },
-  "result": "PNG 作附件；data 给尺寸、字节数、用到的字体、缺失的字体、拦掉的内容及不支持的特性。",
+  "result": "PNG 作附件；data 给尺寸、字节数、用到的字体、缺失的字体、拦掉的内容、不支持的特性和带过来的 AI 生成标识。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -94,6 +94,40 @@
       "unsupported_total": {
         "type": "integer",
         "minimum": 0
+      },
+      "aigc": {
+        "type": "object",
+        "properties": {
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "place": {
+                  "type": "string",
+                  "enum": [
+                    "xmp",
+                    "exif_user_comment",
+                    "png_text"
+                  ]
+                },
+                "raw": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "fields": {
+                  "type": "object",
+                  "description": "七个解析字段，缺失为 null。"
+                }
+              }
+            }
+          },
+          "consistent": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "required": [
@@ -105,7 +139,8 @@
       "fonts",
       "missing_fonts",
       "blocked",
-      "unsupported_features"
+      "unsupported_features",
+      "aigc"
     ]
   },
   "errors": [
@@ -125,6 +160,18 @@
       "kind": "unsafe_svg",
       "message": "SVG 带外部实体或解析不了。",
       "hint": "这份 SVG 用了外部实体或参数实体，或 XML 不完整：重新导出一份不带 DTD 实体的 SVG。",
+      "retry": false
+    },
+    {
+      "kind": "metadata_unsupported",
+      "message": "SVG 或内嵌图里的 AI 生成标识读不全。",
+      "hint": "标识不能丢，这份画不了：换一份标识完整的 SVG。",
+      "retry": false
+    },
+    {
+      "kind": "verify_failed",
+      "message": "画出的 PNG 核对不过，没有交出文件。",
+      "hint": "告诉用户这次没能画成；可以换尺寸再试。",
       "retry": false
     }
   ],

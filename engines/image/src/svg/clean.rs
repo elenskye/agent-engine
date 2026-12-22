@@ -1,6 +1,7 @@
 //! 给 Office 留的矢量：从解析好的树重新写一份干净的 SVG，不交原字节（设计 §7、§9）。
 //!
-//! 只写白名单里的元素；DTD、处理指令、注释、`metadata`、别的命名空间的属性都不写；实体已展开；内嵌图按解出来的
+//! 只写白名单里的元素；DTD、处理指令、注释、`metadata`、别的命名空间的元素和属性都不写；`<a>` 写成 `<g>`
+//!（文字里是 `<tspan>`），不带链接；实体已展开；内嵌图按解出来的
 //! 字节重新编码；根上补全 `xmlns`、`width`、`height`、`viewBox`（缺了 Office 量不出大小）。字体、样式照原样。
 //! 写完把结果再过一遍解析关和矢量关，过不了就不交。
 
@@ -41,7 +42,15 @@ fn write(
     root: Option<((f64, f64), Option<&str>)>,
     depth: u32,
 ) {
-    let name = node.tag_name().name();
+    let mut name = node.tag_name().name();
+    let link = name == "a";
+    if link {
+        let in_text = node
+            .ancestors()
+            .skip(1)
+            .any(|n| matches!(n.tag_name().name(), "text" | "tspan" | "textPath"));
+        name = if in_text { "tspan" } else { "g" };
+    }
     let known = inspect::ELEMENTS.contains(&name) || inspect::FILTERS.contains(&name);
     if !known
         || !matches!(node.tag_name().namespace(), None | Some(SVG))
@@ -65,6 +74,10 @@ fn write(
     for a in node.attributes() {
         match (a.namespace(), a.name()) {
             (None, "href") | (Some(XLINK), "href") => {}
+            (
+                None,
+                "target" | "download" | "ping" | "rel" | "hreflang" | "type" | "referrerpolicy",
+            ) if link => {}
             (None, "width" | "height" | "viewBox") if root.is_some() => {}
             (None, key) => attribute(out, key, &inspect::strip_comments(a.value())),
             (Some(XML), "space") => attribute(out, "xml:space", a.value()),
@@ -76,6 +89,7 @@ fn write(
     if let Some(href) = node
         .attribute("href")
         .or_else(|| node.attribute((XLINK, "href")))
+        .filter(|_| !link)
     {
         attribute(out, "xlink:href", &reference(href.trim()));
     }

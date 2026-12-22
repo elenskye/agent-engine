@@ -35,7 +35,8 @@
 
 - **像素框** `{x, y, w, h}`：在**转正以后**的图上，左上角为原点，整数像素。`image_info` 同时给文件里存的原始宽高和转正后的宽高。
 - **给人看的方位**：把图分成三行三列，框的中心落在哪一格就写哪一格，如「上部偏左」「正中」「下部偏右」。
-- 多帧（GIF、多页 TIFF、HEIC 图集）只处理第一帧（主图），`image_info` 报一共几帧；要别的帧这一版不做。
+- 多帧（GIF、APNG、多页 TIFF、HEIC 图集）只处理第一帧（主图），`image_info` 报一共几帧；要别的帧这一版不做。APNG 的 IDAT 只是封面（第一个 `fcTL` 在它后面）时，封面不算帧，取的是第一个动画帧，结果里写明。
+- **HEIC、AVIF 的宽高和方向照系统显示的**：宽高以裁切框 `clap` 为准（分数四舍五入；写得不合法就当没有，系统也解不开），解码前的上限仍按裁切前的算。方向有 `irot` / `imir` 就按关联里的先后折算、不看 EXIF（iPhone 两处都写，不然会转两次）；一个都没有、`ftyp` 品牌里也没有 `miaf` 时才用 EXIF 的方向（老 iPhone 只写在那里）。
 
 ## 3. 上限
 
@@ -43,11 +44,13 @@
 | --- | --- | --- |
 | 交进来的文件 | 200 MB | `too_large` |
 | 解码后的像素（解码前按文件头算） | 5000 万像素（够 1080×46000 的长截图）；单边 65535。Mac 上超 5000 万的：`image_prep` 不裁剪时经 ImageIO 缩略图接口边解边缩（直接解到要的长边），原图最多 2 亿像素；裁剪（`image_crop`、`image_prep` 的 `crop`）时只把框里那块画出来（`CGImageCreateWithImageInRect`，不先转正整张），原图最多 1 亿像素、这一块最多 5000 万 | `too_large`，说清宽高 |
-| 元数据 | EXIF、XMP、ICC 各 16 MB；压缩的块（PNG `zTXt`/`iCCP`）解开后也算 | 超了不读那一块，在结果里说明 |
+| 元数据 | 每块 16 MB；一份文件里解压、拼接出来的（PNG `zTXt` / `iTXt` / `iCCP`、HEIF 分段的项）合计 16 MB，边解边查取消 | 超了不读那一块，在结果里说明；是 XMP 就报 `metadata_unsupported`（标识可能在没读到的那截里） |
 | 交回的图 | 4000 万像素；`max_bytes` 给了就照它（元数据算在内） | 自动缩；缩不下来 `too_large` |
 | 交给模型看的附件（`image_crop`） | 长边 1568、5 MiB 以内 | 自动缩并在结果里说明缩了多少 |
 | 插进 Office 的（`office::prepare` 的默认，调用方能改） | 每一份 20 MB、5000 万像素；要重新编码的缩到长边 2400 | 静态图自动缩；动图 `too_large` |
 | SVG | 文件 10 MB、嵌套 64 层、元素 20 万个、内嵌数据合计 20 MB、出图 4000 万像素 | `too_large` / `unsafe_svg` |
+
+**图像数据写没写全**（`sniff::structure`，不解码）：PNG 要有 IDAT 和 IEND（索引色还要 PLTE），JPEG 要有扫描数据和 EOI，GIF 要有图像块和结尾，WebP 要有图像块、不短于自报的长度；CRC 不查，结尾之后的附加数据不管。没有图像数据的报 `decode_failed`，`image_info` 照读并注明；有数据但没写到结尾的不走「原样交回」「只换元数据」，解得开就重新编码并说明。
 
 解码前先看像素数；解码、缩放、编码之间查取消。实测（第 3 期，M3 Pro）：5000 万像素的 PNG 解码、缩一半、编 JPEG 峰值 846 MB；5100 万像素的 HEIC 边解边缩到长边 2400 峰值 306 MB、3 秒；1 亿像素（10000×10000）裁 1000×800 一块：JPEG 峰值 27 MB、0.06 秒（系统只解用到的部分），PNG 峰值 407 MB、0.33 秒（`examples/peak.rs`）。
 
@@ -81,6 +84,7 @@
 ```
 
 - **转 sRGB 在解码时做**：Mac 上 HEIC、AVIF、CMYK、带非 sRGB ICC 的经 ImageIO 解、CoreGraphics 画进 sRGB 的 RGBA8，一步完成（比先裁再转多算被裁掉的部分，结果一样）；非 Mac 上非 sRGB 的照原样并在 `steps` 写明。
+- **PNG 的 `cICP` 比 ICC、`sRGB`、`gAMA` 优先**：系统认得的（P3、BT.2020、PQ、HLG、线性这些）经系统转 sRGB，HDR 的高光会丢，步骤里写；系统认不得的它会悄悄当 sRGB，窄范围的它当全范围，所以先拿一张只写了这种 `cICP` 的小图问它，不行就像素照原样、写明没转，出 PNG 照带 `cICP`，出 JPEG 说颜色可能变。
 - 转正以后方向标记写成 1（正常），宽高照转正后的写；镜像的四种也转成正的。
 - **搬元数据**：照 §6.3 做计划，先扣掉元数据的字节预算，再编码；像素不用动时只换元数据段 / 块。
 - 什么都不用动（格式、尺寸、方向、色彩都已合要求、`metadata: keep`）就原样交回，不重新编码。
@@ -95,19 +99,22 @@
 | --- | --- | --- |
 | EXIF | JPEG APP1、PNG `eXIf`、WebP `EXIF`、TIFF 本身、HEIC 的 `Exif` 项（经 ImageIO） | 方向、拍摄时间、设备、镜头、完整经纬度和海拔、序列号有没有 |
 | XMP | JPEG APP1（含扩展 XMP）、PNG `iTXt XML:com.adobe.xmp`、WebP `XMP `、TIFF 700、HEIC `mime` 项 | 有没有；里面认得的属性（下面两行） |
-| ICC | JPEG APP2、PNG `iCCP`、WebP `ICCP`、TIFF 34675、HEIC `colr`（自己解析 box，非 Mac 也能读） | 描述名（如「Display P3」） |
+| ICC | JPEG APP2、PNG `iCCP`（有 `cICP` 时名字照 `cICP`）、WebP `ICCP`、TIFF 34675、HEIC `colr`（自己解析 box，非 Mac 也能读） | 描述名（如「Display P3」） |
 | AIGC 隐式标识 | XMP 的 `TC260:AIGC`（命名空间 `http://www.tc260.org.cn/ns/AIGC/1.0/`）；替代写法：EXIF `UserComment`、PNG `tEXt`/`iTXt` 的 `AIGC` 键 | 原文和解析出的字段（`Label`、`ContentProducer`、`ProduceID`、`ContentPropagator`、`PropagateID`、两个保留码）；几处都有且不一致时都列出并标「不一致」 |
 | C2PA | JPEG APP11 的 JUMBF（标签 `c2pa`）、PNG `caBX`、WebP `C2PA` 块、HEIC / AVIF 的 `uuid` box、TIFF / 别的看到 JUMBF 就报 | 有没有、在哪、清单存储的字节数、能不能搬（§6.3）；**不验签**，结果写「未验证」 |
 | 别的 | PNG 文字块（`tEXt` / `iTXt` / `zTXt`，键不是 `AIGC`、`XML:com.adobe.xmp` 的，如 SD 的 `parameters`、ImageMagick 的 `exif:*`）、JPEG 注释（`COM`）、Photoshop / IPTC 块（JPEG APP13） | 有哪些（文字块的键名、几段注释、有没有 APP13）；不读内容 |
 
 - 实测（第 4 期逐个核过）：豆包下载的图其实是 PNG（存成 `.jpg`），`TC260:AIGC` 写在 PNG 的 XMP（`iTXt XML:com.adobe.xmp`）里，值是一段 JSON 字符串；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段，不当标识）。可灵、通义写 PNG `tEXt` 的 `AIGC` 键，LiblibAI 写 `iTXt` 的 `AIGC` 键；元宝写 PNG `eXIf` 里 EXIF 的 `UserComment`（开头 8 字节字符集标记 `ASCII\0\0\0`），值多包了一层 `{"AIGC": {…}}`。值里的保留码可能是一段嵌套 JSON 字符串（元宝的 `TC260PG` 绑定），原样留着、不展开。
 - 认标识：JSON 解析得出对象（或 `{"AIGC": 对象}`）、带 `Label` 才算；字段缺了的写 `null`。几处都有时逐字段比，不一样就标「不一致」。
+- EXIF `UserComment` 什么都可能写：哪一层有 `AIGC` 这个键（包在字符串里的 JSON 也看）的是标识，只在某个值里提到的是普通注释；不是 JSON、又提到 AIGC 的说不准，报 `metadata_unsupported`。
+- XMP 里 `TC260:AIGC` 只收得下文字：空的、写成 `rdf:resource` 的、几份 `rdf:li` 的报 `metadata_unsupported`。空标识搬过去前后核对都是空，等于没核对。
+- 坐标：度、分、秒恰好三位，分母不为 0，分、秒小于 60，不超 90 / 180 度，方向写明 N / S、E / W 才给；差一样就不给坐标、`notes` 写明。海拔不合法只去掉海拔。
 
 ### 6.2 XMP 只认 RDF 的这几种写法
 
 属性写法（`rdf:Description` 上的 `ns:Prop="…"`）、元素写法（`<ns:Prop>…</ns:Prop>`）、`rdf:Alt`/`rdf:Seq`/`rdf:Bag` 取第一项。按命名空间 URI 认，不按前缀认。改 XMP 只动要改的那一个属性，别的字节原样留着；要改、要删的属性出现在认不得的结构里（`rdf:parseType`、嵌套资源里的同名属性）就不改，报 `metadata_unsupported`（不用动的属性在哪种结构里都不管）。JPEG 的扩展 XMP（`xmpNote:HasExtendedXMP` 指的那几段，多是 Photoshop 的历史和 Camera Raw 设置）不搬，删掉 `xmpNote:HasExtendedXMP`，`data` 里写「扩展 XMP 没搬」。
 
-**读不懂的块**（坏的 EXIF、XMP 包、文字块 CRC 不对、坏 APP11、超了上限的 HEIF `iloc` / `iref`、范围互相重叠没法就地改的 EXIF、扩展 XMP、只换元数据时认不得的段和容器尾部的字节）：原始字节里有 `tc260.org.cn` 或 `aigc`（不分大小写）的报 `metadata_unsupported`（保证不了标识完整）；没有的不搬，`dropped`、`notes` 写明，图照常交回（为什么见 `decisions.md`）。AIGC 的值不是合法 JSON 时当标识原文照搬，字段全为 null。EXIF 里内嵌的 XMP（TIFF 标签 700）当一份 XMP 读：`keep` 随 EXIF 留，去位置、去全部时抽掉，里面的标识写到目标的 XMP。
+**读不懂的块**（坏的 EXIF、XMP 包、文字块 CRC 不对、坏 APP11、超了上限的 HEIF `iloc` / `iref`、范围互相重叠没法就地改的 EXIF、扩展 XMP、只换元数据时认不得的段和容器尾部的字节）：原始字节或解开的那截里有 `tc260.org.cn` 或 `aigc`（不分大小写，UTF-16 也认）的，和压缩的 XMP 没解全的，报 `metadata_unsupported`（保证不了标识完整）；没有的不搬，`dropped`、`notes` 和给模型的文字都写明（整份 EXIF 没了要说拍摄时间、设备也没了），图照常交回（为什么见 `decisions.md`）。AIGC 的值不是合法 JSON 时当标识原文照搬，字段全为 null。EXIF 里内嵌的 XMP（TIFF 标签 700）当一份 XMP 读：`keep` 随 EXIF 留，去位置、去全部时抽掉，里面的标识写到目标的 XMP。
 
 ### 6.3 搬（`image_prep` 交出新图时）
 
@@ -120,9 +127,9 @@
 | C2PA | 能搬就搬（下面），结果写「凭证原样嵌进新图；图改过，验证器会显示凭证和内容不符；未验证」 | 搬，但说明「凭证里可能还有位置和缩略图」 | 去掉，结果写「删掉了内容凭证」（站主 2026-12-21 定） |
 | 别的（站主 2026-12-22 定） | 同格式才搬：PNG → PNG 带文字块，JPEG → JPEG 带注释和 APP13；换格式不搬，列进 `dropped` | APP13 整块去掉（IPTC 可能有城市、地点，Photoshop 资源里有缩略图）；文字块里键名像位置、序列号的去掉（含 `gps`、`location`、`city`、`country`、`serialnumber`、`ownername`，不分大小写，如 ImageMagick 的 `exif:GPSLatitude`）；别的文字块和注释留着 | 去掉 |
 
-- **EXIF 怎么改**：在原来那份 TIFF 结构上就地改，不重新排（厂商私有的 `MakerNote` 里有按原位置算的偏移，重排会坏）：方向的值写 1；Exif 子 IFD 的 `PixelXDimension` / `PixelYDimension`、IFD0 的 `ImageWidth` / `ImageLength` 有就改成新宽高；去掉的条目从 IFD 里抽掉（后面的条目前移、条目数减一、下一个 IFD 的指针跟着前移），它在外面的值、整个 GPS IFD、IFD1 和缩略图的字节一律清零，原图的位置不会留在新文件里。原图是 TIFF 文件（整个文件就是 TIFF）时 IFD0 是图像结构，不能照搬：新写一份，只带 IFD0 里描述性的几项（`Make`、`Model`、`DateTime`、`Artist`、`Copyright`、`Software`、`ImageDescription`、分辨率，方向写 1）和 Exif、GPS 子 IFD（`strip_location` 不带 GPS 和序列号），不带 `MakerNote`。
+- **EXIF 怎么改**：在原来那份 TIFF 结构上就地改，不重新排（厂商私有的 `MakerNote` 里有按原位置算的偏移，重排会坏）：方向的值写 1；Exif 子 IFD 的 `PixelXDimension` / `PixelYDimension`、IFD0 的 `ImageWidth` / `ImageLength` 有就改成新宽高；去掉的条目从 IFD 里抽掉（后面的条目前移、条目数减一、下一个 IFD 的指针跟着前移），它在外面的值、整个 GPS IFD、IFD1 和缩略图的字节一律清零，原图的位置不会留在新文件里。核对看的是原来放这些值的地方清没清零、条目还在不在，不在全文件里搜同样的值（速度 0、分辨率 72 这种到处都有）。原图是 TIFF 文件（整个文件就是 TIFF）时 IFD0 是图像结构，不能照搬：新写一份，只带 IFD0 里描述性的几项（`Make`、`Model`、`DateTime`、`Artist`、`Copyright`、`Software`、`ImageDescription`、分辨率，方向写 1）和 Exif、GPS 子 IFD（`strip_location` 不带 GPS 和序列号），不带 `MakerNote`。
 - **AIGC 标识写在哪**：XMP 里的跟着 XMP 走；EXIF `UserComment` 里的跟着 EXIF 走；PNG 文字块里的：出 PNG 照原样（同一种块、同一个键）写，出 JPEG 时 JPEG 没有文字块，改写进 XMP 的 `TC260:AIGC`（目标格式的通用写法，值是原来那段文字）；XMP 里已有不一样的 `TC260:AIGC` 时写进 EXIF 的 `UserComment`。`strip_all` 时别的都去掉，只留标识：XMP 里的写成只有 `TC260:AIGC` 一项的最小 XMP，EXIF 里的写成只有 `UserComment` 的最小 EXIF，文字块照原样。
-- **ICC**：转了 sRGB 的：PNG 写 `sRGB` 块（感知意图），JPEG 不写；没转（原来就是 sRGB 或没有 ICC、非 Mac 照原样的）带原来的字节。
+- **ICC**：转了 sRGB 的：PNG 写 `sRGB` 块（感知意图），JPEG 不写；`cICP` 写明是 sRGB 的，旁边的 ICC 不带；没转（原来就是 sRGB 或没有 ICC、非 Mac 照原样的）带原来的字节。
 - **三种结果**：「原文件逐字节交回」（`unchanged: true`）；「只改了元数据」：像素不用动、来源和目标同是 PNG 或 JPEG，只是 `metadata` 要去掉东西时，压缩的像素数据（JPEG 的扫描数据和解码所需段、PNG 的 `IDAT` 等关键块和影响显示的辅助块）逐字节留着；去位置或去全部元数据时，未知段 / 块和容器尾部附加数据按不可读块规则弃置（见 decisions.md）；「像素改了」：重新编码再写元数据。JPEG 里的顺序：APP0（JFIF）→ APP1 EXIF → APP1 XMP → APP2 ICC → APP11 C2PA → APP13 → COM；PNG 里都放在 `IHDR` 之后、第一个 `IDAT` 之前：`iCCP` / `sRGB` → `eXIf` → XMP 的 `iTXt` → 别的文字块 → `caBX`。
 - **`data.metadata`**：`carried`（搬了的几样）、`dropped`（原图有、没搬的）、`changed`（改了什么，如「EXIF 方向写 1」「去掉 GPS」）、`aigc`（`{"marks":[{"place":"xmp","raw":"…","truncated":false,"fields":{…}}],"consistent":true}`；每处原文显示最多 4 KB，字段缺了写 null）、`c2pa`（没有为 null，否则 `{"at":"APP11","bytes":123,"carried":true,"result":"像素改了","verified":false,"note":"…"}`）、`notes`。
 - **C2PA 能搬的**：JPEG → JPEG（把同一份清单的 APP11 分段按顺序拼回，再按目标的段长重新分段写）；JPEG → PNG（写成 `caBX`，放在 `IDAT` 前）。来源是 PNG `caBX`、HEIC / AVIF `uuid`、WebP 的这一版**不搬**，明确写「搬不了：……」，图照常交回。结果分三种写：「原文件逐字节交回」（`unchanged: true`，凭证和原图一模一样）、「只改了元数据」、「像素改了」；三种都写「未验签」。
@@ -133,8 +140,9 @@
 
 - **两道关**：
   - **解析关**（栅格化和交给 Office 都过）：DTD 里有外部实体或参数实体、超 §3 的上限、XML 解析不了 → 拒绝（`unsafe_svg` / `too_large`）。`PUBLIC` / `SYSTEM` 写的外部 DTD（Illustrator 等常带）不取，照常过，在 `blocked` 里记一笔「文件头：外部 DTD（没取）」；`<?xml-stylesheet?>` 也只记不取。过了这关，`usvg` 解析出的树里外部资源一律不取、脚本和动画一律不执行，所以画出来的 PNG 总是安全的。
-  - **矢量关**（只有交给 Office 留矢量时才要）：白名单。元素只许静态图形和文字（`svg`、`g`、`defs`、`symbol`、`use`（只许指向本文件的 `#id`）、`path`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`text`、`tspan`、`textPath`、`linearGradient`、`radialGradient`、`stop`、`clipPath`、`mask`、`pattern`、`filter` 和 `fe*` 原语、`image`（只许 `data:` 的 PNG / JPEG / GIF，解码后的像素计入上限，不许内嵌 SVG）、`title`、`desc`、`metadata`、`style`）；属性不许 `on*`；所有引用（`href`、`xlink:href`、任何命名空间下的 `href`、CSS 里的 `url()`、`@import`）只许本文件的 `#id` 或上面那种 `data:`；CSS 的转义写法、`image-set()`、`src()` 一律不许。有一处不合就不留矢量。
-- **`image_render_svg`**：过了解析关就画，矢量关没过的地方（脚本、外链、`foreignObject` 这些）在结果里列出「画的时候忽略了」，每类最多 200 处、另给总数（`blocked_total`、`unsupported_total`）。`metadata` 里面的不看（Illustrator 的 RDF）；别的命名空间的元素（编辑器自己的记录）画的时候本来不理，不进 `blocked`，只在矢量关算不合。内嵌图的像素合计（每用一次都算）最多 8000 万。
+  - **矢量关**（只有交给 Office 留矢量时才要）：白名单。元素只许静态图形和文字（`svg`、`g`、`defs`、`symbol`、`use`（只许指向本文件的 `#id`）、`path`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`text`、`tspan`、`textPath`、`linearGradient`、`radialGradient`、`stop`、`clipPath`、`mask`、`pattern`、`filter` 和 `fe*` 原语、`image`（只许 `data:` 的 PNG / JPEG / GIF，解码后的像素计入上限，不许内嵌 SVG）、`marker`、`title`、`desc`、`metadata`、`style`）；属性不许 `on*`；所有引用（`href`、`xlink:href`、任何命名空间下的 `href`、CSS 里的 `url()`、`@import`）只许本文件的 `#id` 或上面那种 `data:`；CSS 的转义写法、`image-set()`、`src()` 一律不许。有一处不合就不留矢量。
+    重写时能安全丢掉的不挡：外部 DTD、编辑器自己命名空间（Inkscape、sodipodi、Illustrator……）的元素和属性（网页命名空间的照旧挡）、`<a>` 的链接（元素换成 `<g>`，文字里换成 `<tspan>`；样式按元素名 `a`、`g`、`tspan` 选的会跟着变样，这时才挡）。`switch`、`foreignObject`、脚本、动画、外链、`xml-stylesheet` 照旧挡。
+- **`image_render_svg`**：过了解析关就画，矢量关没过的地方（脚本、外链、`foreignObject` 这些）在结果里列出「画的时候忽略了」，每类最多 200 处、另给总数（`blocked_total`、`unsupported_total`）。`metadata` 里面的不看（Illustrator 的 RDF）；别的命名空间的元素（编辑器自己的记录）画的时候本来不理，不进 `blocked`。SVG 自己的和内嵌图里的 AIGC 标识写进 PNG 的 XMP（和 `office::prepare` 同一套），`data.aigc` 照列；标识读不全报 `metadata_unsupported`。内嵌图的像素合计（每用一次都算）最多 8000 万。
 - **栅格化**：`usvg` 解析（`max_depth` 64）、`resvg` 画，外部图片的解析器换成「一律不取」；字体用系统字体（`fontdb` 加载系统字体目录），中文缺字时按 PingFang SC → Hiragino Sans GB → Songti SC 补；没写 `font-family` 的用无衬线体的真实字体名（usvg 的默认值按名字找，写 `sans-serif` 会找不到）；`font-family` 都找不到的报出族名（最多 50 个）。不支持的特性（滤镜里的个别原语、`<animate>`）照 `usvg` 的报告如实写。
 - 输出尺寸：`width` / `height` / `dpi` 只能给一个，默认按 SVG 自己的 `viewBox` 以 96 DPI；超 4000 万像素报 `too_large`。
 
@@ -166,12 +174,12 @@ let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(
 // p.notes: 给模型的短句；原样交回的是空的
 ```
 
-- **原样交回**：PNG、JPEG、GIF，方向是 1、在上限以内。动图、CMYK、16 位、非 sRGB 的 ICC 都不动。
+- **原样交回**：PNG、JPEG、GIF，方向是 1、在上限以内、文件写全了（§3）。动图、CMYK、16 位、非 sRGB 的 ICC 都不动。
 - **重新编码**：HEIC、AVIF、TIFF、WebP、BMP，方向不是 1 的，超了上限的静态图。转正、转 sRGB、缩到长边 2400；原图是 PNG 的、有透明的、像截图的出 PNG，别的出 JPEG（质量 90）；多帧只取首帧。元数据照 §6.3 的 `keep` 搬，标识保证不了完整就报 `metadata_unsupported`。
 - **方向只转一次**：交回的位图像素已经是正的，方向标记是 1 或没写；三家不许再照 EXIF 转对象。
 - **动图超了上限报 `too_large`**：缩了就没有动画。
 - **自然大小**：位图是转正后的像素 ÷ 原图写的 DPI；没写、不在 10–2400 之间、横竖不一样的（TIFF 除外）按 96；HEIC、AVIF 不读 DPI，按 96。为上限缩过像素的，自然大小不变，`dpi` 跟着变小。SVG 按自己的宽高（缺了用 `viewBox`，都没有就按画出来的范围）、96 DPI。重新编码的把 `dpi` 写进 `pHYs` / JFIF，EXIF 里的分辨率照原图。
-- **SVG 的矢量**（`svg/clean.rs`）：过了 §7 的矢量关才有。从解析好的树重新写：只写白名单里的元素；DTD、处理指令、注释、`metadata`、别的命名空间的属性都不写，实体已展开；CSS 去掉注释（检查的和写出的是同一份）；内嵌图按查过的字节重新编成 base64；引用统一写 `xlink:href`；根上补全 `xmlns`、`width`、`height`、`viewBox`；`font-family` 和样式照原样。写完再过一遍两道关，不过就只给 PNG。
+- **SVG 的矢量**（`svg/clean.rs`）：过了 §7 的矢量关才有。从解析好的树重新写：只写白名单里的元素；DTD、处理指令、注释、`metadata`、别的命名空间的元素和属性、链接都不写（有链接时 `notes` 说一句），实体已展开；CSS 去掉注释（检查的和写出的是同一份）；内嵌图按查过的字节重新编成 base64；引用统一写 `xlink:href`；根上补全 `xmlns`、`width`、`height`、`viewBox`；`font-family` 和样式照原样。写完再过一遍两道关，不过就只给 PNG。
 - **SVG 的 PNG 后备**：300 DPI，长边 1200–2400（图标常按几十像素画，插进文档会放大）。没过矢量关的只给它，`notes` 写前三种原因和一共几处；本机没有的字体也写。
 - **SVG 里的 AIGC 标识**：`metadata` 里的和内嵌图自己带的，写进后备 PNG 的 XMP 和矢量的 `metadata`。
 - **上限**由各家给：交进来的字节、写进文档的字节和像素（转出来的也查）、重新编码的长边；默认见 §3。
@@ -186,7 +194,7 @@ let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(
 | 种类 | 什么时候 | 能重试 |
 | --- | --- | --- |
 | `not_image` | 文件头认不出是图片 | 否 |
-| `decode_failed` | 认得格式但解不开（文件坏了） | 否 |
+| `decode_failed` | 认得格式但解不开（文件坏了、没有图像数据） | 否 |
 | `unsafe_svg` | SVG 过不了解析关（DTD 外部实体、解析不了）；交给 Office 时过不了矢量关不报错，只插 PNG | 否 |
 | `metadata_unsupported` | 元数据的结构认不得、改不了（要重写元数据且不能安全搬运时） | 否 |
 | `verify_failed` | 写完读回核对没过（格式、宽高、方向、AIGC 原文和位置、C2PA 字节、位置有没有删净、`strip_all` 剩下的只有标识），没交出文件；是引擎的错 | 否 |

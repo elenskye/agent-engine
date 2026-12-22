@@ -8,7 +8,7 @@
 //!     "make": "…" | null, "model": "…" | null, "lens": "…" | null,
 //!     "gps": null 或 {"latitude": -22.9519, "longitude": -43.2105, "altitude": 704.5 | null},
 //!     "serial_numbers": {"body": true, "lens": false},
-//!     "orientation": 6 | null                  // EXIF 里写的（HEIC 以 irot/imir 为准）
+//!     "orientation": 6 | null                  // EXIF 里写的（HEIC 以外层 orientation 为准）
 //!   },
 //!   "icc": "Display P3" | null,
 //!   "xmp": true,
@@ -32,8 +32,12 @@ pub(super) fn run(
     let input = read_input(args, ctx)?;
     let probe = sniff::probe(&input.bytes).map_err(tool_error)?;
     ctx.cancel.check()?;
-    let meta = meta::read(&input.bytes, &probe);
+    let extracted = meta::extract_with(&input.bytes, &probe, ctx.cancel).map_err(tool_error)?;
+    let meta = meta::summary_from_extract(&probe, &extracted);
     let mut notes = Vec::new();
+    if let Some(note) = sniff::structure(&input.bytes, &probe).note() {
+        notes.push(note.to_string());
+    }
     let (raw_w, raw_h) = probe.raw_size.unwrap_or_else(|| {
         notes.push("SVG 没写尺寸，按 100×100 算".to_string());
         (100, 100)
@@ -152,8 +156,16 @@ fn text(
         Some(false) => "无透明通道".into(),
         None => "透明说不准".into(),
     });
-    if probe.frames > 1 {
-        color.push(format!("{} 帧（别的图片工具只处理第一帧）", probe.frames));
+    if probe.frames > 1 || probe.blocks.apng_cover {
+        color.push(format!(
+            "{} 帧（别的图片工具只处理第一帧{}）",
+            probe.frames,
+            if probe.blocks.apng_cover {
+                "；另有一张封面图，不算帧"
+            } else {
+                ""
+            }
+        ));
     }
     if let Some((x, y)) = probe.dpi {
         color.push(format!("DPI {}×{}", round2(x), round2(y)));

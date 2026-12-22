@@ -5,10 +5,13 @@ use super::{Blocked, Found};
 use crate::{Error, limits::*};
 use resvg::usvg::roxmltree::{Document, Node};
 
+const XLINK: &str = "http://www.w3.org/1999/xlink";
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+
 /// roxmltree 限制单次实体展开的深度和引用数；这里再限制整份文档的展开量。
 /// `PUBLIC` / `SYSTEM` 写的外部 DTD 不取（Illustrator 等常带），交回文件头里要报告的几处
-///（外部 DTD、`xml-stylesheet`）；外部实体、参数实体照旧拒。
-pub(super) fn check_dtd(xml: &str) -> Result<Vec<String>, Error> {
+///（外部 DTD、`xml-stylesheet`），和重写矢量时能不能安全丢掉（样式表丢了会变样，不能）；外部实体、参数实体照旧拒。
+pub(super) fn check_dtd(xml: &str) -> Result<Vec<(String, bool)>, Error> {
     let invalid = || Error::UnsafeSvg("DTD 格式错误".into());
     let mut notes = Vec::new();
     let mut rest = xml.trim_start();
@@ -22,7 +25,7 @@ pub(super) fn check_dtd(xml: &str) -> Result<Vec<String>, Error> {
         } else if let Some(pi) = rest.strip_prefix("<?") {
             let (body, tail) = pi.split_once("?>").ok_or_else(invalid)?;
             if body.starts_with("xml-stylesheet") {
-                notes.push("xml-stylesheet 外部样式表（没取）".into());
+                notes.push(("xml-stylesheet 外部样式表（没取）".into(), false));
             }
             rest = tail.trim_start();
         } else {
@@ -102,7 +105,7 @@ pub(super) fn check_dtd(xml: &str) -> Result<Vec<String>, Error> {
 }
 
 /// `<!DOCTYPE` 之后：根名，可选的 `PUBLIC "…" "…"` 或 `SYSTEM "…"`。交回从 `[` 或 `>` 起的剩余部分。
-fn doctype_header<'a>(dtd: &'a str, notes: &mut Vec<String>) -> Option<&'a str> {
+fn doctype_header<'a>(dtd: &'a str, notes: &mut Vec<(String, bool)>) -> Option<&'a str> {
     let rest = dtd.strip_prefix(char::is_whitespace)?.trim_start();
     let name_end = rest.find(|c: char| c.is_whitespace() || c == '[' || c == '>')?;
     if name_end == 0 {
@@ -122,7 +125,7 @@ fn doctype_header<'a>(dtd: &'a str, notes: &mut Vec<String>) -> Option<&'a str> 
         None
     };
     if let Some(tail) = ids {
-        notes.push("外部 DTD（没取）".into());
+        notes.push(("外部 DTD（没取）".into(), true));
         rest = tail;
     }
     (rest.starts_with('[') || rest.starts_with('>')).then_some(rest)
@@ -191,6 +194,7 @@ pub(super) const ELEMENTS: &[&str] = &[
     "pattern",
     "filter",
     "image",
+    "marker",
     "title",
     "desc",
     "metadata",
@@ -229,12 +233,54 @@ pub(super) struct Inspection {
     pub blocked: Found,
     pub unsupported: Found,
     pub vector_only: Found,
+    /// 画的时候忽略、重写矢量时丢掉的链接，不挡矢量。
+    pub links: Found,
+}
+
+/// 编辑器自己的命名空间（Inkscape、sodipodi、Illustrator……）：画的时候整棵不理，重写时丢掉。
+/// 网页的元素不算，照旧挡。
+fn editor_element(node: Node<'_, '_>) -> bool {
+    !matches!(
+        node.tag_name().namespace(),
+        None | Some("http://www.w3.org/2000/svg" | "http://www.w3.org/1999/xhtml")
+    )
+}
+
+/// 样式里有没有按元素名 `a`、`g`、`tspan` 选的：`<a>` 重写时换了名字，这种样式会跟着变。
+fn selects_renamed(css: &str) -> bool {
+    let plain = strip_comments(css);
+    plain.split('}').any(|rule| {
+        let selector = rule.rsplit_once('{').map_or(rule, |(head, _)| head);
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+        let mut before = ' ';
+        let mut rest = selector;
+        while let Some(start) = rest.find(word) {
+            if let Some(c) = rest[..start].chars().last() {
+                before = c;
+            }
+            let tail = &rest[start..];
+            let end = tail.find(|c| !word(c)).unwrap_or(tail.len());
+            if matches!(&tail[..end], "a" | "g" | "tspan")
+                && !matches!(before, '.' | '#' | ':' | '[' | '=' | '"' | '\'')
+            {
+                return true;
+            }
+            before = ' ';
+            rest = &tail[end..];
+        }
+        false
+    })
 }
 
 pub(super) fn inspect(doc: &Document<'_>) -> Result<Inspection, Error> {
     let mut blocked = Found::default();
     let mut unsupported = Found::default();
     let mut vector_only = Found::default();
+    let mut links = Found::default();
+    let renamed = doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "style")
+        .any(|n| selects_renamed(&style_text(n)));
     let mut embedded = 0;
     let mut expanded = 0;
     let mut elements = 0;
@@ -252,13 +298,17 @@ pub(super) fn inspect(doc: &Document<'_>) -> Result<Inspection, Error> {
         if node.ancestors().filter(|n| n.is_element()).count() > SVG_MAX_DEPTH as usize {
             return Err(Error::TooLarge("SVG 嵌套超过 64 层".into()));
         }
-        // metadata 里的（Illustrator 的 RDF、Inkscape 的版权块）不画也不进 Office，只计大小
-        if node
-            .ancestors()
-            .skip(1)
-            .any(|a| a.is_element() && a.tag_name().name() == "metadata")
+        // metadata 里的（Illustrator 的 RDF、Inkscape 的版权块）和编辑器自己的元素不画也不进 Office，只计大小
+        if editor_element(node)
+            || node
+                .ancestors()
+                .skip(1)
+                .any(|a| a.is_element() && (a.tag_name().name() == "metadata" || editor_element(a)))
         {
             expanded += node.attributes().map(|a| a.value().len()).sum::<usize>();
+            if expanded > SVG_MAX_BYTES {
+                return Err(Error::TooLarge("XML 展开后的文字和属性超过 10 MB".into()));
+            }
             continue;
         }
         let name = node.tag_name().name();
@@ -275,11 +325,13 @@ pub(super) fn inspect(doc: &Document<'_>) -> Result<Inspection, Error> {
             || (name.starts_with("fe") && !FILTERS.contains(&name))
         {
             unsupported.push(place(format!("{} 元素", short(name))));
-        } else if svg_ns && matches!(name, "marker" | "a" | "switch") {
-            // usvg 能画这些元素，但 Office 的静态矢量白名单没有它们。
-            vector_only.push(place(format!("{} 元素", short(name))));
-        } else if !svg_ns {
-            // 别的命名空间的元素（编辑器自己的记录）画的时候本来就不理，只在 Office 留矢量时算不合
+        } else if svg_ns && name == "a" {
+            // 重写时换成 g（文字里是 tspan），不带链接
+            if renamed {
+                vector_only.push(place("a 元素（样式按元素名选）".into()));
+            }
+        } else if !svg_ns || name == "switch" {
+            // 画的时候网页元素不理、switch 会挑一支，写进 Office 都说不准
             vector_only.push(place(format!("{} 元素", short(name))));
         } else if !ELEMENTS.contains(&name) && !FILTERS.contains(&name) {
             blocked.push(place(format!("{} 元素", short(name))));
@@ -291,16 +343,25 @@ pub(super) fn inspect(doc: &Document<'_>) -> Result<Inspection, Error> {
             }
             let key = attr.name();
             let value = attr.value();
+            // 编辑器自己的属性重写时丢掉；叫 href 的照旧查
+            if !matches!(attr.namespace(), None | Some(XLINK | XML)) && key != "href" {
+                continue;
+            }
             if key.to_ascii_lowercase().starts_with("on") {
                 blocked.push(place(format!("{} 属性", short(key))));
             }
-            if attr.namespace() == Some("http://www.w3.org/XML/1998/namespace") && key == "base" {
+            if attr.namespace() == Some(XML) && key == "base" {
                 if !value.trim().is_empty() {
                     blocked.push(place("xml:base 外部基准地址".into()));
                 }
             } else if key == "href" {
                 if let Some(reason) = reference(value, name == "image", &mut embedded)? {
-                    blocked.push(place(format!("href {reason}")));
+                    let found = place(format!("href {reason}"));
+                    if svg_ns && name == "a" {
+                        links.push(found);
+                    } else {
+                        blocked.push(found);
+                    }
                 }
             } else {
                 css(value, &mut embedded, &mut blocked, elements)?;
@@ -318,6 +379,7 @@ pub(super) fn inspect(doc: &Document<'_>) -> Result<Inspection, Error> {
         blocked,
         unsupported,
         vector_only,
+        links,
     })
 }
 
