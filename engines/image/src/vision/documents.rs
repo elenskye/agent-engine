@@ -15,12 +15,14 @@ pub(super) mod upright;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::{Bounds, Line, Quad, order};
+#[cfg(target_os = "macos")]
+use super::Options;
+use super::{Bounds, Line, order};
 #[cfg(any(target_os = "macos", test))]
-use super::{Gray, Options};
+use super::{Gray, Quad};
 #[cfg(any(target_os = "macos", test))]
 use crate::Error;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 use engine_core::Cancel;
 
 /// 竖排的一列。`line.quad` 从文字自己的左上角起，沿着读的方向往下；`spans` 也是沿这个方向量的。
@@ -30,6 +32,7 @@ pub struct Column {
     stem: Stem,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Column {
     /// `upright` 是转正以后的四角，只用来排先后。
     pub(super) fn new(line: Line, upright: Quad) -> Self {
@@ -47,6 +50,7 @@ struct Stem {
     thickness: f64,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Stem {
     fn new([tl, tr, br, bl]: Quad) -> Self {
         let middle = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
