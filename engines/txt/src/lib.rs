@@ -55,6 +55,7 @@ pub use error::{Error, OtherFormat};
 pub use loc::Loc;
 pub(crate) use loc::timestamp;
 pub(crate) use read::{READ_CHARS, Span};
+pub use subtitles::{SubtitleCue, Subtitles, Voice, subtitles};
 pub use types::{
     Anchor, CalloutKind, DEFAULT_MAX_BYTES, DetectedBy, Document, Encoding, Field, Format,
     FrontMatter, HtmlHints, ImageRef, Link, LinkKind, Meta, Newline, NoteRef, Options, OutlineItem,

@@ -1,7 +1,7 @@
 //! 字幕：生成样本 `movie.srt`（CRLF）、`talk.vtt`、`gbk.srt` 的每一条。
 
 use engine_txt::samples;
-use engine_txt::{Format, Loc, Options};
+use engine_txt::{Error, Format, Loc, Options, SubtitleCue, Subtitles, Voice, subtitles};
 
 fn read(name: &str) -> engine_txt::Document {
     let all = samples::generate();
@@ -61,4 +61,92 @@ fn gbk_srt() {
     let d = read("gbk.srt");
     assert_eq!(d.meta.encoding.as_ref().unwrap().label(), "GBK（猜的）");
     assert_eq!(cues(&d)[1], (2, 3500, 6000, "桥下有人在洗衣服。".into()));
+}
+
+#[test]
+fn structured_samples() {
+    let all = samples::generate();
+    for name in ["movie.srt", "gbk.srt", "talk.vtt"] {
+        let sample = all.iter().find(|s| s.name == name).unwrap();
+        let parsed: Subtitles = subtitles(&sample.bytes, &Options::default()).unwrap();
+        let legacy = read(name);
+        assert_eq!(parsed.title, legacy.meta.title);
+        assert_eq!(parsed.cues.len(), legacy.units.len());
+        for (cue, unit) in parsed.cues.iter().zip(&legacy.units) {
+            let SubtitleCue {
+                index,
+                id,
+                start_ms,
+                end_ms,
+                voices,
+            } = cue;
+            assert_eq!(
+                unit.loc,
+                Loc::Cue {
+                    index: *index,
+                    start_ms: *start_ms,
+                    end_ms: *end_ms,
+                }
+            );
+            assert_eq!(id.as_deref(), unit.ids.first().map(|a| a.id.as_str()));
+            assert_eq!(voices.len(), 1);
+            let Voice { speaker, text } = &voices[0];
+            if name == "talk.vtt" && *index == 1 {
+                assert_eq!(speaker.as_deref(), Some("主讲人"));
+                assert_eq!(text, "欢迎大家来听讲座。");
+            } else {
+                assert_eq!(speaker, &None);
+                assert_eq!(text, &unit.text);
+            }
+        }
+    }
+}
+
+#[test]
+fn structured_utf16_and_order() {
+    let s = "WEBVTT - 标题\r\n\r\nfirst\r\n00:05.000 --> 00:04.000\r\n<v 主讲人>你好\r\n世界\r\n\r\nempty\r\n00:02.000 --> 00:03.000\r\n\r\n00:01.000 --> 00:02.000\r\n无名\r\n";
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
+    let parsed = subtitles(&bytes, &Options::default()).unwrap();
+    assert_eq!(parsed.title.as_deref(), Some("标题"));
+    let got: Vec<_> = parsed
+        .cues
+        .iter()
+        .map(|c| (c.index, c.id.as_deref(), c.start_ms, c.end_ms))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (1, Some("first"), 5000, 4000),
+            (2, Some("empty"), 2000, 3000),
+            (3, None, 1000, 2000),
+        ]
+    );
+    assert_eq!(parsed.cues[0].voices[0].speaker.as_deref(), Some("主讲人"));
+    assert_eq!(parsed.cues[0].voices[0].text, "你好\n世界");
+    assert!(parsed.cues[1].voices.is_empty());
+    assert_eq!(parsed.cues[2].voices[0].text, "无名");
+    let legacy = engine_txt::from_bytes(&bytes, Some("test.vtt"), &Options::default()).unwrap();
+    assert_eq!(cues(&legacy)[1], (3, 1000, 2000, "无名".into()));
+}
+
+#[test]
+fn structured_errors_and_empty() {
+    let opts = Options::default();
+    assert_eq!(
+        subtitles(b"invalid srt", &opts).unwrap_err(),
+        Error::Damaged
+    );
+    assert!(subtitles(b"WEBVTT\n", &opts).unwrap().cues.is_empty());
+    assert!(subtitles(b"", &opts).unwrap().cues.is_empty());
+    let limited = Options {
+        max_bytes: 4,
+        ..Options::default()
+    };
+    assert_eq!(
+        subtitles(b"WEBVTT\n", &limited).unwrap_err(),
+        Error::TooLarge { limit: 4 }
+    );
+    opts.cancel.cancel();
+    assert_eq!(subtitles(b"WEBVTT\n", &opts).unwrap_err(), Error::Cancelled);
 }

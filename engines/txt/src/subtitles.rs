@@ -5,13 +5,72 @@
 //! `<v 说话人>` 写成「说话人：」，`<rt>` 注音去掉，常见的 HTML 实体换回字。
 
 use crate::text::line_count;
-use crate::{Anchor, Document, Error, Format, Loc, Meta, Options, Unit, UnitKind, encoding};
+use crate::{
+    Anchor, Decoded, Document, Error, Format, Loc, Meta, Options, Unit, UnitKind, encoding,
+};
 
-pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
+/// 一份结构化字幕，含没有正文的条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subtitles {
+    pub title: Option<String>,
+    pub cues: Vec<SubtitleCue>,
+}
+
+/// 原文件中的一条字幕。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleCue {
+    /// 第几条（从 1 起，和 `Loc::Cue::index` 一样，没字的也算）。
+    pub index: u32,
+    pub id: Option<String>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub voices: Vec<Voice>,
+}
+
+/// 一段说话人的文字，去掉样式标记、还原实体并保留换行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Voice {
+    pub speaker: Option<String>,
+    pub text: String,
+}
+
+/// 读 srt / vtt 字幕，保留说话人和每条的原始顺序。
+/// 结束早于开始、起始时间倒序的条目照原样交出，由调用方处理。
+pub fn subtitles(bytes: &[u8], opts: &Options) -> Result<Subtitles, Error> {
+    let d = decode_subtitles(bytes, opts)?;
+    let (title, cues) = parse_cues(&d.text)?;
+    let mut parsed = Vec::with_capacity(cues.len());
+    for (k, cue) in cues.iter().enumerate() {
+        if k % 1024 == 0 {
+            opts.cancel.check()?;
+        }
+        parsed.push(SubtitleCue {
+            index: k as u32 + 1,
+            id: cue.id.map(str::to_string),
+            start_ms: cue.start,
+            end_ms: cue.end,
+            voices: structured_voices(&cue.lines.join("\n")),
+        });
+    }
+    Ok(Subtitles {
+        title,
+        cues: parsed,
+    })
+}
+
+fn decode_subtitles(bytes: &[u8], opts: &Options) -> Result<Decoded, Error> {
+    if bytes.len() as u64 > opts.max_bytes {
+        return Err(Error::TooLarge {
+            limit: opts.max_bytes,
+        });
+    }
     opts.cancel.check()?;
     let d = encoding::decode(bytes, opts.encoding.as_deref())?;
     opts.cancel.check()?;
-    let text = &d.text;
+    Ok(d)
+}
+
+fn parse_cues(text: &str) -> Result<(Option<String>, Vec<Cue<'_>>), Error> {
     let vtt = text.trim_start().starts_with("WEBVTT");
     let title = vtt
         .then(|| text.trim_start().lines().next().unwrap_or(""))
@@ -24,12 +83,28 @@ pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
         .map(str::to_string);
     let lines: Vec<&str> = text.split('\n').collect();
     let cues = cues(&lines, vtt);
+    // srt 有文字却一条时间行都没有：不是字幕，或者坏了
+    if cues.is_empty() && !vtt && !text.trim().is_empty() {
+        return Err(Error::Damaged);
+    }
+    Ok((title, cues))
+}
+
+pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
+    let d = decode_subtitles(bytes, opts)?;
+    let text = &d.text;
+    let (title, cues) = parse_cues(text)?;
     let mut units = vec![];
     for (k, cue) in cues.iter().enumerate() {
         if k % 1024 == 0 {
             opts.cancel.check()?;
         }
-        let body = clean(&cue.lines.join("\n"));
+        let body = trim_body(&clean(&cue.lines.join("\n"), |out, speaker| {
+            if let Some(speaker) = speaker {
+                out.push_str(speaker);
+                out.push('：');
+            }
+        }));
         if body.is_empty() {
             continue;
         }
@@ -46,10 +121,6 @@ pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
             });
         }
         units.push(unit);
-    }
-    // srt 有文字却一条时间行都没有：不是字幕，或者坏了
-    if cues.is_empty() && !vtt && !text.trim().is_empty() {
-        return Err(Error::Damaged);
     }
     let meta = Meta {
         title,
@@ -207,8 +278,8 @@ pub(crate) fn time(s: &str) -> Option<u64> {
     Some(((h * 60 + m) * 60 + sec) * 1000 + ms)
 }
 
-/// 去掉样式标记，留下字和换行。
-fn clean(s: &str) -> String {
+/// 去掉样式标记，留下字和换行；遇到说话人标记时交给调用方处理。
+fn clean(s: &str, mut on_voice: impl FnMut(&mut String, Option<&str>)) -> String {
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -239,39 +310,82 @@ fn clean(s: &str) -> String {
                 .to_ascii_lowercase();
             if name == "rt" {
                 skip_rt = !tag.starts_with('/');
-            } else if name == "v" && !tag.starts_with('/') {
-                let speaker = tag
-                    .split_once(char::is_whitespace)
-                    .map(|(_, s)| s.trim())
-                    .unwrap_or("");
-                if !speaker.is_empty() {
-                    out.push_str(speaker);
-                    out.push('：');
-                }
+            } else if name == "v" {
+                let speaker = if tag.starts_with('/') {
+                    None
+                } else {
+                    tag.split_once(char::is_whitespace)
+                        .map(|(_, s)| s.trim())
+                        .filter(|s| !s.is_empty())
+                };
+                on_voice(&mut out, speaker);
             }
             i += close + 1;
             continue;
         }
-        if c == '&'
-            && let Some((ch, len)) = entity(&chars[i..])
-        {
-            if !skip_rt {
-                out.extend(ch);
-            }
-            i += len;
-            continue;
+        if skip_rt {
+            i += 1;
+        } else {
+            i += append_text(&chars[i..], &mut out);
         }
-        if !skip_rt {
-            out.push(c);
-        }
-        i += 1;
     }
-    out.split('\n')
+    out
+}
+
+fn trim_body(s: &str) -> String {
+    s.split('\n')
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
         .to_string()
+}
+
+fn structured_voices(s: &str) -> Vec<Voice> {
+    let mut voices = vec![];
+    let mut speaker = None;
+    let text = clean(s, |out, name| {
+        push_voice(&mut voices, speaker.take(), std::mem::take(out));
+        speaker = name.and_then(|name| {
+            let chars: Vec<char> = name.chars().collect();
+            let mut decoded = String::new();
+            let mut i = 0;
+            while i < chars.len() {
+                i += append_text(&chars[i..], &mut decoded);
+            }
+            let decoded = decoded.trim();
+            (!decoded.is_empty()).then(|| decoded.to_string())
+        });
+    });
+    push_voice(&mut voices, speaker, text);
+    for voice in &mut voices {
+        voice.text = trim_body(&voice.text);
+    }
+    voices
+}
+
+fn push_voice(voices: &mut Vec<Voice>, speaker: Option<String>, text: String) {
+    let empty = text.trim().is_empty();
+    if let Some(last) = voices.last_mut()
+        && (last.speaker == speaker || (speaker.is_none() && empty))
+    {
+        // 同一说话人之间的空白（包括换行）也留下。
+        last.text.push_str(&text);
+    } else if !empty {
+        voices.push(Voice { speaker, text });
+    }
+}
+
+/// 写一个字或实体，交回吃掉的字数。
+fn append_text(chars: &[char], out: &mut String) -> usize {
+    if chars[0] == '&'
+        && let Some((ch, len)) = entity(chars)
+    {
+        out.extend(ch);
+        return len;
+    }
+    out.push(chars[0]);
+    1
 }
 
 /// 常见的 HTML 实体：交回换成的字（`&lrm;` 这类方向标记换成空）和吃掉的字数。
@@ -390,5 +504,44 @@ mod tests {
         );
         assert!(doc("WEBVTT\n").units.is_empty());
         assert!(doc("").units.is_empty());
+    }
+
+    #[test]
+    fn structured_voices() {
+        let s = "WEBVTT - 讲座\n\n00:01.000 --> 00:02.000\n开头<v.loud A&amp;B><i>你好</i>\n<ruby>漢<rt>かん</rt></ruby>&lt;3</v><v A&amp;B>！</v><v S2>第二人<v S2>继续</v><v>无名</v>结尾\n";
+        let parsed = subtitles(s.as_bytes(), &Options::default()).unwrap();
+        let got: Vec<_> = parsed.cues[0]
+            .voices
+            .iter()
+            .map(|v| (v.speaker.as_deref(), v.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (None, "开头"),
+                (Some("A&B"), "你好\n漢<3！"),
+                (Some("S2"), "第二人继续"),
+                (None, "无名结尾"),
+            ]
+        );
+        assert_eq!(
+            doc(s).units[0].text,
+            "开头A&amp;B：你好\n漢<3A&amp;B：！S2：第二人S2：继续无名结尾"
+        );
+    }
+
+    #[test]
+    fn structured_empty_and_repeated_voices() {
+        let s = "WEBVTT\n\n00:01.000 --> 00:02.000\n<v S1>第一行</v>\n<v S2><i> </i></v><v S1>第二行</v><v S3> </v>\n\n00:02.000 --> 00:03.000\n<v Empty><i></i></v>\n\n00:03.000 --> 00:04.000\n普通字幕\n";
+        let parsed = subtitles(s.as_bytes(), &Options::default()).unwrap();
+        assert_eq!(parsed.cues.len(), 3);
+        let voices = &parsed.cues[0].voices;
+        assert_eq!(voices.len(), 1);
+        assert_eq!(voices[0].speaker.as_deref(), Some("S1"));
+        assert_eq!(voices[0].text, "第一行\n第二行");
+        assert!(parsed.cues[1].voices.is_empty());
+        assert_eq!(parsed.cues[2].index, 3);
+        assert_eq!(parsed.cues[2].voices[0].speaker, None);
+        assert_eq!(parsed.cues[2].voices[0].text, "普通字幕");
     }
 }
