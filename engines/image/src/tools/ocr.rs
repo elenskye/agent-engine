@@ -35,6 +35,9 @@ struct Reading {
 
 /// 占到这么多字的是竖排，就算整页竖排（页眉、页码常是横的）。
 const VERTICAL_PAGE: f64 = 0.8;
+/// 置信度低于它的行标问号。竖排是另一种识别，分数的算法不同：认对的列在 0.78 以上，发糊的页都不到 0.68。
+const DOUBTFUL: f32 = 0.5;
+const DOUBTFUL_COLUMN: f32 = 0.7;
 const MISSED: &str = "可能有竖排字没认出来，用 image_crop 看。";
 
 impl Reading {
@@ -142,11 +145,13 @@ impl Reading {
             if index > after && self.text[self.lines[index - 1].0.end..at.start].contains("\n\n") {
                 text.push('\n');
             }
-            let mark = if line.confidence < 0.5 { " ?" } else { "" };
+            let vertical = self.vertical.contains(&index);
+            let doubtful = line.confidence < if vertical { DOUBTFUL_COLUMN } else { DOUBTFUL };
+            let mark = if doubtful { " ?" } else { "" };
             let n = index + 1;
             let _ = writeln!(text, "[{n}] {}{mark}", line.text);
             lines.push(json!({"n": n, "text": line.text, "box": box_json(self.pixels(line.bounds)), "confidence": line.confidence}));
-            if self.vertical.contains(&index) {
+            if vertical {
                 lines.last_mut().expect("刚放进去")["vertical"] = json!(true);
             }
             chars += len;

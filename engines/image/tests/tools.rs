@@ -304,4 +304,52 @@ fn vertical_columns_are_read_right_to_left() {
         near("x", 820) && near("y", 794) && near("w", 36) && near("h", 80),
         "{b}"
     );
+
+    // 转过的、镜像的竖排页翻正再认，读出来的列和正着的一样，方向写明。
+    let read = |page: &serde_json::Value| -> Vec<String> {
+        let lines = page["lines"].as_array().unwrap();
+        let columns = lines.iter().filter(is_column);
+        columns
+            .map(|l| l["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let upright = image::open(file).unwrap();
+    for (name, turned, mirrored, picture) in [
+        ("90", 90, false, upright.rotate90()),
+        ("180", 180, false, upright.rotate180()),
+        ("270", -90, false, upright.rotate270()),
+        ("mirror", 0, true, upright.fliph()),
+    ] {
+        let file = format!("samples/out/ocr-vertical-{name}.png");
+        picture.save(&file).unwrap();
+        let out = engine_image::tools::call("image_ocr", &json!({"file":file}), &ctx).unwrap();
+        let all: String = read(&out.data).concat();
+        let right = VERTICAL_COLUMNS.concat();
+        let hit = right.chars().filter(|&c| all.contains(c)).count();
+        assert!(
+            hit * 10 >= right.chars().count() * 9,
+            "{name}\n{}",
+            out.text
+        );
+        assert_eq!(
+            read(&out.data).len(),
+            VERTICAL_COLUMNS.len(),
+            "{name}\n{}",
+            out.text
+        );
+        assert_eq!(
+            out.data["mirrored"] == true,
+            mirrored,
+            "{name}\n{}",
+            out.text
+        );
+        let way = out.data["turned"].as_i64().unwrap_or(0);
+        assert!((way - turned).rem_euclid(360) % 355 <= 5, "{name} {way}");
+        for (column, expected) in read(&out.data).iter().zip(VERTICAL_COLUMNS) {
+            assert!(
+                column.contains(expected.chars().nth(5).unwrap()),
+                "{name} {column}"
+            );
+        }
+    }
 }
