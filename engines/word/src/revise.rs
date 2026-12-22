@@ -990,9 +990,13 @@ impl Em<'_> {
                 self.src[l.range().end..r.end].to_string(),
             ),
             _ => {
-                let raw = &self.src[r.clone()];
-                let open = raw.trim_end_matches("/>").trim_end();
-                (format!("{open}>"), format!("</{}>", qname(self.src, n)))
+                // 空的也可能写成一对（`<w:p></w:p>`），只取开始标签
+                let raw = &self.src[r.start..patch::start_tag_end(self.src, n)];
+                let open = match raw.strip_suffix("/>") {
+                    Some(x) => format!("{}>", x.trim_end()),
+                    None => raw.to_string(),
+                };
+                (open, format!("</{}>", qname(self.src, n)))
             }
         }
     }

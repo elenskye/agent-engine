@@ -1,5 +1,5 @@
 //! 排版不裁图：含嵌入式图片的段不能是固定行距（`docs/decisions.md`「排版」）；改了页边距、页眉页脚里又有按固定位置
-//! 放的图形时提醒。只用合成文档。
+//! 放的图形时提醒；`word_style` 设固定行距照做，但说出哪几段的图会被裁。只用合成文档。
 
 #![cfg(feature = "samples")]
 
@@ -7,7 +7,8 @@ use engine_word::package::Package;
 use engine_word::plan::Plan;
 use engine_word::samples::{compare_doc, compare_para as para, compare_run as r, sid};
 use engine_word::spec::Spec;
-use engine_word::{format, report, verify};
+use engine_word::style::{self, StyleSet};
+use engine_word::{Document, format, report, verify};
 
 const DOC: &str = "word/document.xml";
 const ITEM: &str = "图片：所在段的行距不裁图";
@@ -274,4 +275,71 @@ fn moved_margins_warn_about_header_drawings() {
     assert!(notes(&doc(&float(&drawing("inline", ""))), &margins(3.0)).is_empty());
     let mark = r#"<w:pict><v:shape style="position:absolute;width:400pt;height:100pt;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin"/></w:pict>"#;
     assert!(notes(&doc(&float(mark)), &margins(3.0)).is_empty());
+}
+
+fn restyle(pkg: &Package, name: &str, set: &str) -> style::Styled {
+    let mut s: serde_json::Value = serde_json::from_str(set).unwrap();
+    s["style"] = name.into();
+    let s: StyleSet = serde_json::from_value(s).unwrap();
+    let doc = Document::open(&pkg.write().unwrap()).unwrap();
+    style::apply(&doc, &[s], None).unwrap()
+}
+
+/// `word_style` 设固定行距：照做，说出哪几段的嵌入式图会被裁；浮动的、不比一行高的、别的样式的不提
+#[test]
+fn a_style_with_exact_spacing_warns_about_clipped_pictures() {
+    let small = vml("").replace("height:60pt", "height:15pt");
+    let body = [
+        para(
+            "",
+            &format!("{}{}", r("流程见图"), run(&drawing("inline", ""))),
+        ),
+        para("", &run(&drawing("anchor", ""))),
+        para("", &run(&format!("<w:pict>{small}</w:pict>"))),
+        para("", &run(&format!("<w:pict>{}</w:pict>", vml("")))),
+        // 直接写的行距会清掉，也变成样式的固定值
+        para(
+            r#"<w:spacing w:line="360" w:lineRule="auto"/>"#,
+            &run(&drawing("inline", "")),
+        ),
+        // 标题 1 自己写了倍数行距以后不跟着正文
+        para(&style(sid::H1), &run(&drawing("inline", ""))),
+    ]
+    .concat();
+    let pkg = doc_of(&body);
+    let exact = r#"{ "line_spacing_exact_pt": 20 }"#;
+    let pkg = Package::read(&restyle(&pkg, "标题 1", r#"{ "line_spacing": 1.5 }"#).bytes).unwrap();
+    let out = restyle(&pkg, "正文", exact);
+    assert_eq!(out.warnings.len(), 1);
+    let w = &out.warnings[0];
+    assert!(
+        w.contains("第 1 段「流程见图」、第 4 段、第 5 段有图"),
+        "{w}"
+    );
+    assert!(w.contains("atLeast"), "{w}");
+    // 没替用户改别的：段上没有写行距
+    let after = Package::read(&out.bytes).unwrap();
+    assert!(!after.get_str(DOC).unwrap().contains("atLeast"));
+    // 倍数行距、别的项不提
+    assert!(
+        restyle(&pkg, "正文", r#"{ "line_spacing": 1.5 }"#)
+            .warnings
+            .is_empty()
+    );
+    assert!(
+        restyle(&pkg, "正文", r#"{ "size_pt": 12 }"#)
+            .warnings
+            .is_empty()
+    );
+}
+
+/// 继承的样式跟着变成固定行距也提；最多列 5 处
+#[test]
+fn clipped_pictures_follow_inherited_styles_and_are_capped() {
+    let pic = run(&drawing("inline", ""));
+    let pkg = doc_of(&para(&style(sid::CAPTION), &pic).repeat(7));
+    let out = restyle(&pkg, "正文", r#"{ "line_spacing_exact_pt": 20 }"#);
+    let w = out.warnings.first().map(String::as_str).unwrap_or("");
+    assert!(w.contains("第 5 段等 7 段有图"), "{w}");
+    assert!(!w.contains("第 6 段"), "{w}");
 }

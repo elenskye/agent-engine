@@ -2,8 +2,10 @@
 //!
 //! - **看法**（[`view`]）：一个故事部件「每条修订照给的决定（接受 / 拒绝）以后」每段的字。插入（`w:ins`、
 //!   `w:moveTo`）接受了才看得见，删除（`w:del`、`w:moveFrom`）拒绝了才看得见；段落标记看不见的段和下一段并成一段
-//!   （下一段在同一个容器里、中间只有书签这类标记、这一段没有分节符时；不然照旧分开）；行的插入、删除决定整行在不在。
-//!   字和「读」的纯文字一样不算公式里的；另数看得见的域、公式、图片、脚注尾注引用。
+//!   （下一段在同一个容器里、中间只有书签这类标记、这一段没有分节符时；不然照旧分开），排在第一段原来的位置
+//!   （真并了以后第一段里的文本框也在这一段里面，它的段排在后面）；行的插入、删除决定整行在不在。
+//!   字和「读」的纯文字一样不算公式里的（Word 在公式里换行也写 `w:br`），另数公式里的个数；另数看得见的域、公式、
+//!   图片、脚注尾注引用。
 //! - **修订元素**（[`rev_elements`]）：部件里 `w:` 命名空间、名字在 [`REV_NAMES`] 里的元素，按文档顺序，不算兼容副本
 //!   （`mc:Fallback`）和公式控制属性（`m:ctrlPr`）里的。决定按它们在这个列表里的下标给。
 //! - **没碰的段**（[`kept`]）：不含要动的修订元素、不在要动的行和表格里、前一段的段落标记不动的段，XML 原样出现在新部件里。
@@ -100,6 +102,8 @@ pub(crate) struct View {
     pub(crate) pictures: usize,
     /// 脚注、尾注引用
     pub(crate) notes: usize,
+    /// 公式里的字、制表符、换行（`w:` 的，不算进段的字）
+    pub(crate) in_math: usize,
 }
 
 struct Ix<'a> {
@@ -136,6 +140,15 @@ impl Ix<'_> {
                         .get(&m.id())
                         .is_none_or(|&k| shows(m, k, self.accept))
                 })
+        })
+    }
+
+    /// 文本框里的段：装着文本框的图在看不见的修订里时，这一段跟着没了
+    fn carried(&self, p: Node) -> bool {
+        p.ancestors().skip(1).filter(|a| wraps(*a)).all(|a| {
+            self.keys
+                .get(&a.id())
+                .is_none_or(|&k| shows(a, k, self.accept))
         })
     }
 
@@ -216,22 +229,30 @@ pub(crate) fn view_with(
         accept,
     };
     let mut out = View::default();
-    let mut pending: HashMap<NodeId, String> = HashMap::new();
+    // 要并进这一段的：（排在第几个，前面几段的字）
+    let mut pending: HashMap<NodeId, (usize, String)> = HashMap::new();
     for p in tree
         .descendants()
         .filter(|n| is(n, "p") && !in_fallback(*n))
     {
-        if !ix.row_shown(p) || skip(p) {
+        if !ix.row_shown(p) || !ix.carried(p) || skip(p) {
             continue;
         }
-        let mut text = pending.remove(&p.id()).unwrap_or_default();
+        let (at, mut text) = pending.remove(&p.id()).unwrap_or_else(|| {
+            out.paras.push(String::new());
+            (out.paras.len() - 1, String::new())
+        });
         for d in own(p) {
             if !ix.visible(d, p) || skip(d) {
                 continue;
             }
             let ns = d.tag_name().namespace();
             let name = d.tag_name().name();
-            if ns == Some(NS_W) {
+            if ns == Some(NS_W) && in_math(d, p) {
+                if matches!(name, "t" | "tab" | "br" | "cr" | "noBreakHyphen") {
+                    out.in_math += 1;
+                }
+            } else if ns == Some(NS_W) {
                 match name {
                     "t" => text.push_str(d.text().unwrap_or("")),
                     // 删掉的字只在删除、移走里面才算（别处的 Word 不显示）
@@ -257,16 +278,24 @@ pub(crate) fn view_with(
         if !ix.mark_shown(p)
             && let Some(next) = merge_target(p)
         {
-            pending.insert(next.id(), text);
+            pending.insert(next.id(), (at, text));
             continue;
         }
-        out.paras.push(text);
+        out.paras[at] = text;
     }
     // 要并的下一段没读到（不该有）：照样留着
-    let mut rest: Vec<String> = pending.into_values().collect();
-    rest.sort();
-    out.paras.extend(rest);
+    for (at, text) in pending.into_values() {
+        out.paras[at] = text;
+    }
     Ok(out)
+}
+
+/// 在段 `p` 的公式里面
+fn in_math(d: Node, p: Node) -> bool {
+    d.ancestors()
+        .skip(1)
+        .take_while(|a| *a != p)
+        .any(|a| a.tag_name().namespace() == Some(NS_M))
 }
 
 /// 部件里还有几个修订元素
@@ -573,6 +602,45 @@ mod tests {
         let mixed = view(&xml, &|k| k == 1).unwrap();
         assert_eq!(mixed.paras, ["a", "d", "e"]);
         assert_eq!(count(&xml).unwrap(), 3);
+    }
+
+    /// 并了的段排在第一段的位置：第一段里的文本框真并了以后排在它后面
+    #[test]
+    fn a_merged_paragraph_stays_before_its_text_box() {
+        let boxed = "<w:r><w:pict><w:txbxContent><w:p><w:r><w:t>框</w:t></w:r></w:p></w:txbxContent></w:pict></w:r>";
+        let old = doc(&format!(
+            r#"<w:p><w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr><w:r><w:t>甲</w:t></w:r>{boxed}</w:p><w:p><w:r><w:t>乙</w:t></w:r></w:p>"#
+        ));
+        let merged = doc(&format!(
+            "<w:p><w:r><w:t>甲</w:t></w:r>{boxed}<w:r><w:t>乙</w:t></w:r></w:p>"
+        ));
+        let got = view(&old, &|_| true).unwrap();
+        assert_eq!(got.paras, ["甲乙", "框"]);
+        assert_eq!(got, view(&merged, &|_| true).unwrap());
+        assert_eq!(view(&old, &|_| false).unwrap().paras, ["甲", "框", "乙"]);
+    }
+
+    /// 文本框跟着装它的修订走
+    #[test]
+    fn a_text_box_goes_with_its_revision() {
+        let xml = doc(concat!(
+            r#"<w:p><w:ins w:id="1"><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>框</w:t></w:r></w:p>"#,
+            r#"</w:txbxContent></w:pict></w:r></w:ins><w:r><w:t>甲</w:t></w:r></w:p>"#,
+        ));
+        assert_eq!(view(&xml, &|_| true).unwrap().paras, ["甲", "框"]);
+        assert_eq!(view(&xml, &|_| false).unwrap().paras, ["甲"]);
+    }
+
+    /// 公式里的换行不是段的字（和「读」一样），另数
+    #[test]
+    fn breaks_inside_formulas_are_not_text() {
+        let m = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><w:br/><m:t>x</m:t></m:r></m:oMath>"#;
+        let v = view(
+            &doc(&format!("<w:p>{m}<w:r><w:t>（1）</w:t></w:r></w:p>")),
+            &|_| true,
+        )
+        .unwrap();
+        assert_eq!((v.paras, v.math, v.in_math), (vec!["（1）".into()], 1, 1));
     }
 
     #[test]

@@ -51,21 +51,32 @@ pub(crate) fn ordinals(tree: &Tree) -> HashMap<usize, usize> {
 
 /// 一个正文部件全部接受（`accept`）或全部拒绝以后每段的字；`zones` 为假时不列文本框、块级内容控件里的段。
 /// 看法本身是 `verify::revisions::view_with`（这里比的部件只有插入、删除，没有移动）
-pub(crate) fn view(xml: &str, accept: bool, zones: bool) -> Result<Vec<String>, String> {
+pub(crate) fn view(xml: &str, accept: bool, zones: bool) -> Result<vr::View, String> {
     let skip = |n: Node| !zones && is(&n, "p") && zoned(n);
-    vr::view_with(xml, &|_| accept, &skip).map(|v| v.paras)
+    vr::view_with(xml, &|_| accept, &skip)
 }
 
 fn first_diff(a: &[String], b: &[String]) -> String {
     let i = (0..a.len().min(b.len()))
         .find(|i| a[*i] != b[*i])
         .unwrap_or(a.len().min(b.len()));
-    let at = |v: &[String]| {
-        v.get(i)
+    diff_at(a, i, b, i)
+}
+
+/// `want` 的第 `i` 段和 `got` 的第 `j` 段（从 0 起）对不上
+fn diff_at(want: &[String], i: usize, got: &[String], j: usize) -> String {
+    let at = |v: &[String], k: usize| {
+        v.get(k)
             .map(|s| outline::snippet(s, 40))
             .unwrap_or_else(|| "（没有）".into())
     };
-    format!("第 {} 段应该是「{}」，结果是「{}」", i + 1, at(a), at(b))
+    format!(
+        "第 {} 段应该是「{}」，结果第 {} 段是「{}」",
+        i + 1,
+        at(want, i),
+        j + 1,
+        at(got, j)
+    )
 }
 
 /// 全部 `w:id`（各部件）
@@ -122,21 +133,24 @@ pub(crate) fn check(
     // 全部接受 = 新稿
     let want = view(&new_xml, true, true)?;
     let got = view(&out_xml, true, true)?;
-    if want != got {
+    if want.paras != got.paras {
         return Err(format!(
             "全部接受以后和新稿不一样（{}）",
-            first_diff(&want, &got)
+            first_diff(&want.paras, &got.paras)
         ));
     }
+    if want != got {
+        return Err("全部接受以后域、公式、图片、脚注引用的个数和新稿不一样".into());
+    }
     // 全部拒绝 = 旧稿（除掉说好的几处）
-    let old_view = view(old_xml, true, false)?;
+    let old_view = view(old_xml, true, false)?.paras;
     let want: Vec<String> = old_view
         .into_iter()
         .enumerate()
         .filter(|(i, _)| !claim.dropped.contains(i))
         .map(|(_, s)| s)
         .collect();
-    let got = view(&out_xml, false, false)?;
+    let got = view(&out_xml, false, false)?.paras;
     let mut budget = claim.extra_empty;
     let (mut i, mut j) = (0, 0);
     while i < got.len() || j < want.len() {
@@ -149,7 +163,7 @@ pub(crate) fn check(
         } else {
             return Err(format!(
                 "全部拒绝以后和旧稿不一样（{}）",
-                first_diff(&want, &got)
+                diff_at(&want, j, &got, i)
             ));
         }
     }

@@ -1521,6 +1521,110 @@ fn real_compare() {
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
 
+/// 不相干的两份对比（`real_compare_pairs`）：`public/` 里的 .docx 两两来回各比一遍，再拿每份和 `real-thesis/src/`
+/// 里的论文比。要么交回核对过的文件（全部接受做得完的，读回来和新稿一样），要么在写之前报说得清的错误；
+/// `verify_failed` 算不对。只读。只跑几对就设 `ENGINE_WORD_PAIR=<旧稿名里的字>,<新稿名里的字>`。
+///
+///   ENGINE_WORD_REAL=local/word cargo test --release -p engine-word --features samples --test real real_compare_pairs -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_compare_pairs() {
+    use engine_word::compare::{self, Options};
+    use engine_word::revise::{self, Action, ReviseOps};
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let only = std::env::var("ENGINE_WORD_PAIR").ok();
+    let only = only.as_deref().and_then(|s| s.split_once(','));
+    let opts = Options {
+        author: "engine 验收".into(),
+        date: "2026-12-08T03:04:05Z".into(),
+    };
+    let plains = |d: &Document| -> Vec<String> {
+        let r = d.read(&ReadOptions::ALL).unwrap();
+        r.paras.iter().map(|p| p.plain.clone()).collect()
+    };
+    let load = |dir: &str| -> Vec<(String, Document)> {
+        let mut list = Vec::new();
+        files(&root.join(dir), &root.join("baseline"), &mut list);
+        list.iter()
+            .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+            .filter_map(|f| {
+                let doc = Document::open(&std::fs::read(f).unwrap()).ok()?;
+                Some((f.file_name()?.to_string_lossy().into_owned(), doc))
+            })
+            .collect()
+    };
+    let (public, thesis) = (load("public"), load("real-thesis/src"));
+    let mut pairs = Vec::new();
+    for a in &public {
+        pairs.extend(public.iter().filter(|b| b.0 != a.0).map(|b| (a, b)));
+        pairs.extend(thesis.iter().flat_map(|b| [(a, b), (b, a)]));
+    }
+    let (mut done, mut refused) = (0, 0);
+    let mut bad: Vec<String> = Vec::new();
+    for (o, n) in pairs {
+        if only.is_some_and(|(a, b)| !o.0.contains(a) || !n.0.contains(b)) {
+            continue;
+        }
+        let name = format!("{} → {}", o.0, n.0);
+        let t = std::time::Instant::now();
+        let out = match compare::run(&o.1, &n.1, &opts) {
+            Ok(out) => out,
+            Err(e @ (Error::NotEditable(_) | Error::Unsupported(_))) => {
+                refused += 1;
+                println!("{name}：没做（{e}）");
+                continue;
+            }
+            Err(e) => {
+                bad.push(format!(
+                    "{name}：{e}（{}）{}",
+                    e.kind(),
+                    e.detail().unwrap_or_default()
+                ));
+                continue;
+            }
+        };
+        done += 1;
+        let ms = t.elapsed().as_millis();
+        let res = Document::open(&out.bytes).unwrap();
+        // 自己写的修订自己做得完：全部接受 = 新稿；全部拒绝核对得过（字照 `compare` 自己的核对）
+        let mut left = [0, 0];
+        for (k, action) in [Action::Accept, Action::Reject].into_iter().enumerate() {
+            let ops = ReviseOps {
+                all: Some(action),
+                ..ReviseOps::default()
+            };
+            match revise::apply(&res, &ops) {
+                Ok(r) => {
+                    left[k] = r.rejected.len();
+                    if k == 0
+                        && left[k] == 0
+                        && plains(&Document::open(&r.bytes).unwrap()) != plains(&n.1)
+                    {
+                        bad.push(format!("{name}：全部接受以后和新稿不一样"));
+                    }
+                }
+                Err(e) => bad.push(format!(
+                    "{name}：{action:?}：{e}（{}）{}",
+                    e.kind(),
+                    e.detail().unwrap_or_default()
+                )),
+            }
+        }
+        let c = &out.counts;
+        println!(
+            "{name}：改 {}、加 {}、删 {}、没写成修订 {}，{} 条修订（接受不了 {} 条、拒绝不了 {} 条），{ms} ms",
+            c.changed, c.added, c.deleted, c.unmarked, out.revisions, left[0], left[1]
+        );
+    }
+    println!("做成 {done} 对，没做 {refused} 对");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(done > 0 && bad.is_empty(), "{} 对不对", bad.len());
+}
+
 /// 表格（`real_tables`）：每份 .docx 的前三张表格各做一遍改格子、末尾加行、删中间一行、加一列、
 /// 删最后一列，正文最后一段后插一张带表题的三线表，再删第一张表格（连表题）；每次单独做，自己的核对在里面。
 /// 不能改的（文本框里、有修订、合并格会切开）记下原因不算错。改好的前 12 份存到 `local/tmp/word/tables/`，

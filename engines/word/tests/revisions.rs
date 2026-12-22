@@ -961,6 +961,37 @@ fn nested_revisions_leave_no_empty_wrapper_and_go_together() {
     assert_eq!(plains(&out.bytes), ["前后"]);
 }
 
+/// 并进来的最后一段是空的、写成一对标签（`<w:p></w:p>`，对比抄空段就这样写）：交回的 XML 还是好的
+#[test]
+fn merging_into_an_empty_paragraph_written_as_a_pair() {
+    for empty in ["<w:p></w:p>", "<w:p/>", "<w:p />"] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:rPr><w:del w:id="1" {JIA}/></w:rPr></w:pPr><w:r><w:t>前</w:t></w:r></w:p>{empty}"#
+        );
+        let d = Document::open(&tiny(&body)).unwrap();
+        let out = revise::apply(&d, &every(Action::Accept)).unwrap();
+        assert_eq!(plains(&out.bytes), ["前"], "{empty}");
+    }
+}
+
+/// 整段插入里带着文本框：拒绝以后文本框跟着没了，核对也这么看
+#[test]
+fn rejecting_an_inserted_text_box_takes_its_paragraphs_away() {
+    let body = format!(
+        concat!(
+            r#"<w:p><w:r><w:t>前</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:ins w:id="1" {j}/></w:rPr></w:pPr>"#,
+            r#"<w:ins w:id="2" {j}><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>框</w:t></w:r></w:p>"#,
+            r#"</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:ins></w:p><w:p><w:r><w:t>后</w:t></w:r></w:p>"#,
+        ),
+        j = JIA
+    );
+    let d = Document::open(&tiny(&body)).unwrap();
+    let out = revise::apply(&d, &every(Action::Reject)).unwrap();
+    assert_eq!(plains(&out.bytes), ["前", "后"]);
+    let out = revise::apply(&d, &every(Action::Accept)).unwrap();
+    assert_eq!(plains(&out.bytes), ["前", "", "框", "后"]);
+}
+
 #[test]
 fn deletion_comes_before_the_insertion_that_carries_a_mark() {
     let body = format!(

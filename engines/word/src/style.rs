@@ -7,6 +7,8 @@
 //! - 页面：纸张（A4、A3、A5、B5、Letter、Legal）、方向、页边距、页眉页脚距边界、装订线，每一节都改。
 //! - 不对点名的段直接改格式（会留下手动格式，以后按规范排版时又被清掉）。
 //!
+//! - 样式设了固定行距、用它的段里有嵌入式图时照做（样式是用户点名要的），在 `warnings` 里说哪几段的图会被裁。
+//!
 //! 写出前用另一个解析器核对：文字、域、图片、公式一个不差（`verify::compare`），子元素顺序没排错，
 //! 每个样式的每一项、每一节的页面都生效，冲突的直接格式清干净；核对不过不交文件。
 
@@ -117,6 +119,9 @@ pub struct Styled {
     pub checks: Vec<Check>,
     /// 改了的部件
     pub parts: Vec<String>,
+    /// 照做了、但要告诉用户的（固定行距会裁掉图）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Word 中文版里显示的内置样式名 → 内置名
@@ -702,6 +707,9 @@ pub fn apply_cancellable(
         &default_id,
         bib_id.as_deref(),
     )?;
+    let warnings = clipped_pictures(original, &after, styles, &done)?
+        .into_iter()
+        .collect();
     let parts = after
         .entries
         .iter()
@@ -716,7 +724,71 @@ pub fn apply_cancellable(
         paragraphs_cleaned: cleaner_paras,
         checks,
         parts,
+        warnings,
     })
+}
+
+/// 最多列几处有图会被裁的段
+const CLIPPED_SHOWN: usize = 5;
+
+/// 这次给样式设的固定行距会裁掉哪几段的嵌入式图：用这些样式的段，和跟着它们变成固定行距的（样式继承它们的）。
+/// 图不比这一行高的不算
+fn clipped_pictures(
+    before: &Package,
+    after: &Package,
+    styles: &[StyleSet],
+    done: &[StyleDone],
+) -> Result<Option<String>> {
+    let fixed: Vec<&StyleDone> = styles
+        .iter()
+        .zip(done)
+        .filter(|(s, _)| s.set.line_spacing_exact_pt.is_some())
+        .map(|(_, d)| d)
+        .collect();
+    if fixed.is_empty() {
+        return Ok(None);
+    }
+    let read = |pkg: &Package| -> Result<Vec<verify::PictureLine>> {
+        let sx = pkg.get_str("word/styles.xml")?;
+        let sdoc = verify::parse(&sx)?;
+        verify::picture_lines(pkg, &verify::Styles::new(&sdoc), &|_| false)
+    };
+    let was = read(before)?;
+    let hit: Vec<String> = read(after)?
+        .iter()
+        .filter(|l| {
+            let own = l.chain.last();
+            let same = || {
+                was.iter().any(|b| {
+                    (&b.part, b.para, &b.rule, &b.line) == (&l.part, l.para, &l.rule, &l.line)
+                })
+            };
+            let ours = fixed.iter().any(|d| Some(&d.id) == own)
+                || (fixed.iter().any(|d| l.chain.contains(&d.id)) && !same());
+            let line = l.line.as_deref().and_then(|v| v.parse::<f64>().ok());
+            let taller = match (l.height, line) {
+                (Some(h), Some(tw)) => h > tw / 20.0,
+                _ => true,
+            };
+            l.exact() && ours && taller
+        })
+        .map(|l| match crate::outline::snippet(&l.text, 12) {
+            t if t.is_empty() => l.label(),
+            t => format!("{}「{t}」", l.label()),
+        })
+        .collect();
+    if hit.is_empty() {
+        return Ok(None);
+    }
+    let more = if hit.len() > CLIPPED_SHOWN {
+        format!("等 {} 段", hit.len())
+    } else {
+        String::new()
+    };
+    Ok(Some(format!(
+        "固定行距会裁掉嵌入式图片，只露出一行高：{}{more}有图。行距照用户要的设了；要图露全，建议这几段用「最小值」（atLeast）：请用户在 Word 的段落设置里改，或者样式改用倍数行距（line_spacing）。",
+        hit[..hit.len().min(CLIPPED_SHOWN)].join("、")
+    )))
 }
 
 // ---------- 独立核对（roxmltree，和上面的 quick-xml 树分开） ----------

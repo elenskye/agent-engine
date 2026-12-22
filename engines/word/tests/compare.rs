@@ -620,3 +620,46 @@ fn inserted_paragraphs_with_section_breaks_are_accounted_for_when_rejected() {
             .is_some_and(|note| note.contains("分节符") && note.contains("空段"))
     }));
 }
+
+/// 公式里的换行（Word 写成 `m:r` 里的 `w:br`）不算段的字：旧稿、新稿有这种公式都比得了
+#[test]
+fn breaks_inside_formulas_do_not_fail_the_check() {
+    let math = concat!(
+        r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">"#,
+        r#"<m:r><w:br/><m:t>x=1</m:t></m:r></m:oMath>"#,
+    );
+    let with = bytes(&doc(
+        &format!(
+            "{}{}{}",
+            para("", &r("共同的开头一段")),
+            para("", &format!("{math}{}", r("（3.1）"))),
+            para("", &r("共同的结尾一段"))
+        ),
+        &[],
+    ));
+    let without = body(&["共同的开头一段", "完全无关的句子", "共同的结尾一段"]);
+    both(&with, &without);
+    both(&without, &with);
+}
+
+/// 前一段带文本框、段落标记借来标删除（后面是表格）：并了以后这一段还排在自己的文本框前面，
+/// 抄来的空段也接受得了
+#[test]
+fn a_host_of_a_text_box_can_lend_its_mark() {
+    let boxed = concat!(
+        r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>"#,
+        r#"<w:p><w:r><w:t>框里的字</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>"#,
+    );
+    let host = para("", &format!("{}{boxed}", r("带文本框的一段")));
+    let t = table(&[&["甲", "乙"]]);
+    let end = para("", &r("结尾"));
+    let new = bytes(&doc(&format!("{host}{t}{end}"), &[]));
+    for gone in [r("旧稿才有的一段"), String::new()] {
+        let old = bytes(&doc(&format!("{host}{}{t}{end}", para("", &gone)), &[]));
+        let out = run(&old, &new);
+        let kinds = kinds(&out);
+        assert_eq!(kinds, [Kind::Deleted], "{:#?}", out.items);
+        assert_eq!(plains(&decide(&out.bytes, Action::Accept)), plains(&new));
+        assert_eq!(plains(&decide(&out.bytes, Action::Reject)), plains(&old));
+    }
+}

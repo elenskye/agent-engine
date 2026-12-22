@@ -232,6 +232,9 @@ pub(super) fn word_style(
     if out.sections > 0 {
         let _ = write!(text, "页面改了 {} 节。", out.sections);
     }
+    for w in &out.warnings {
+        let _ = write!(text, "\n注意：{w}");
+    }
     let _ = write!(
         text,
         "\n核对过了：文字一字不差，样式和页面 {} 项都生效。新文件在附件里，存到哪由用户定；原文件没动。",

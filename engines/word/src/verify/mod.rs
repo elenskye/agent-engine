@@ -846,28 +846,83 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
 }
 
 /// 段里自己的嵌入式图（`wp:inline`，没写 `position:absolute` 的 VML 形状；文本框里的归里面那一段，兼容副本不算）
-fn inline_pictures(p: Node) -> usize {
-    p.descendants()
-        .filter(|d| {
-            let shown = is(d, crate::images::NS_WP, "inline")
-                || (d.tag_name().namespace() == Some(NS_V)
-                    && d.tag_name().name() != "shapetype"
-                    && d.parent()
-                        .is_some_and(|x| is(&x, NS_W, "pict") || is(&x, NS_W, "object"))
-                    && !d
-                        .attribute("style")
-                        .unwrap_or("")
-                        .replace(' ', "")
-                        .contains("position:absolute"));
-            shown
-                && !crate::dom::in_fallback(*d)
-                && d.ancestors().find(|a| is(a, NS_W, "p")) == Some(p)
-        })
-        .count()
+fn inline_pictures<'a, 'i>(p: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    p.descendants().filter(move |d| {
+        let shown = is(d, crate::images::NS_WP, "inline")
+            || (d.tag_name().namespace() == Some(NS_V)
+                && d.tag_name().name() != "shapetype"
+                && d.parent()
+                    .is_some_and(|x| is(&x, NS_W, "pict") || is(&x, NS_W, "object"))
+                && !d
+                    .attribute("style")
+                    .unwrap_or("")
+                    .replace(' ', "")
+                    .contains("position:absolute"));
+        shown && !crate::dom::in_fallback(*d) && d.ancestors().find(|a| is(a, NS_W, "p")) == Some(p)
+    })
 }
 
-/// 含嵌入式图的段（受保护的分节除外），生效的行距不能是固定值：图会被裁成一条
-fn check_picture_lines(pkg: &Package, styles: &Styles, plan: &Plan) -> Result<Vec<Check>> {
+/// 嵌入式图的高（磅）；看不出来交 None
+fn picture_height(d: Node) -> Option<f64> {
+    if is(&d, crate::images::NS_WP, "inline") {
+        let ext = d.children().find(|c| c.tag_name().name() == "extent")?;
+        return Some(ext.attribute("cy")?.trim().parse::<f64>().ok()? / 12700.0);
+    }
+    let style = d.attribute("style")?;
+    let (_, v) = style
+        .split(';')
+        .filter_map(|x| x.split_once(':'))
+        .find(|(k, _)| k.trim() == "height")?;
+    let v = v.trim();
+    let unit = v.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let n: f64 = v[..v.len() - unit.len()].parse().ok()?;
+    match unit.trim() {
+        "pt" => Some(n),
+        "in" => Some(n * 72.0),
+        "cm" => Some(n * 72.0 / 2.54),
+        "mm" => Some(n * 72.0 / 25.4),
+        "px" | "" => Some(n * 0.75),
+        _ => None,
+    }
+}
+
+/// 有嵌入式图的一段和它生效的行距
+pub(crate) struct PictureLine {
+    pub(crate) part: String,
+    /// 部件里第几段（从 1 起，正文的和「读」的编号一样）
+    pub(crate) para: usize,
+    /// 段落样式和它继承的样式的 ID
+    pub(crate) chain: Vec<String>,
+    /// `w:lineRule`、`w:line`
+    pub(crate) rule: Option<String>,
+    pub(crate) line: Option<String>,
+    /// 最高的那张图（磅）；有一张看不出来就是 None
+    pub(crate) height: Option<f64>,
+    /// 这一段的字
+    pub(crate) text: String,
+}
+
+impl PictureLine {
+    pub(crate) fn exact(&self) -> bool {
+        self.rule.as_deref() == Some("exact")
+    }
+
+    /// 给人看的位置
+    pub(crate) fn label(&self) -> String {
+        if self.part == "word/document.xml" {
+            format!("第 {} 段", self.para)
+        } else {
+            format!("{} 第 {} 段", self.part, self.para)
+        }
+    }
+}
+
+/// 有嵌入式图的段（批注里的不算；`skip` 说的正文分节不看）和各自生效的行距
+pub(crate) fn picture_lines(
+    pkg: &Package,
+    styles: &Styles,
+    skip: &dyn Fn(usize) -> bool,
+) -> Result<Vec<PictureLine>> {
     let default_para = styles
         .by_id
         .iter()
@@ -875,7 +930,7 @@ fn check_picture_lines(pkg: &Package, styles: &Styles, plan: &Plan) -> Result<Ve
             wattr(&s.node, "type") == Some("paragraph") && wattr(&s.node, "default") == Some("1")
         })
         .map(|(id, _)| id.as_str());
-    let (mut fixed, mut cut) = (false, Vec::new());
+    let mut out = Vec::new();
     for part in story_parts(pkg) {
         if part.ends_with("comments.xml") {
             continue;
@@ -885,33 +940,53 @@ fn check_picture_lines(pkg: &Package, styles: &Styles, plan: &Plan) -> Result<Ve
         let main = part == "word/document.xml";
         let sections = section_map(&doc);
         for (i, p) in doc.descendants().filter(|n| is(n, NS_W, "p")).enumerate() {
-            if inline_pictures(p) == 0 || (main && plan.is_protected(section_of(&p, &sections))) {
+            let mut pics = inline_pictures(p).peekable();
+            if pics.peek().is_none() || (main && skip(section_of(&p, &sections))) {
                 continue;
             }
+            let height = pics.try_fold(0f64, |h, d| picture_height(d).map(|x| h.max(x)));
             let ppr = child(p, "pPr");
             let id = ppr
                 .and_then(|pp| child(pp, "pStyle"))
                 .and_then(|s| wattr(&s, "val"));
+            let chain = style_chain(styles, id.or(default_para));
             let mut acc = BTreeMap::new();
             layer(&mut acc, styles.defaults_ppr, &["spacing"]);
-            for s in style_chain(styles, id.or(default_para)) {
-                layer(&mut acc, child(s, "pPr"), &["spacing"]);
+            for s in &chain {
+                layer(&mut acc, child(*s, "pPr"), &["spacing"]);
             }
             layer(&mut acc, ppr, &["spacing"]);
-            let rule = acc
-                .get("spacing")
-                .and_then(|a| a.get("lineRule"))
-                .map(String::as_str);
-            fixed |= matches!(rule, Some("exact" | "atLeast"));
-            if rule == Some("exact") {
-                cut.push(if main {
-                    format!("第 {} 段", i + 1)
-                } else {
-                    format!("{part} 第 {} 段", i + 1)
-                });
-            }
+            let get = |k: &str| acc.get("spacing").and_then(|a| a.get(k)).cloned();
+            let mut text = String::new();
+            crate::outline::para_text(p, &mut text);
+            out.push(PictureLine {
+                part: part.clone(),
+                para: i + 1,
+                chain: chain
+                    .iter()
+                    .filter_map(|s| wattr(s, "styleId").map(str::to_string))
+                    .collect(),
+                rule: get("lineRule"),
+                line: get("line"),
+                height,
+                text,
+            });
         }
     }
+    Ok(out)
+}
+
+/// 含嵌入式图的段（受保护的分节除外），生效的行距不能是固定值：图会被裁成一条
+fn check_picture_lines(pkg: &Package, styles: &Styles, plan: &Plan) -> Result<Vec<Check>> {
+    let lines = picture_lines(pkg, styles, &|sect| plan.is_protected(sect))?;
+    let fixed = lines
+        .iter()
+        .any(|l| matches!(l.rule.as_deref(), Some("exact" | "atLeast")));
+    let mut cut: Vec<String> = lines
+        .iter()
+        .filter(|l| l.exact())
+        .map(PictureLine::label)
+        .collect();
     // 没有图、或图所在的段没用磅值行距的不列这一项
     if !fixed {
         return Ok(Vec::new());
