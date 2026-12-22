@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 use engine_core::Cancel;
 use serde::Serialize;
 
-use crate::package::{Package, story_parts};
+use crate::package::{Package, relationships, story_parts};
 use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, TocStyle, cm_to_twips, same_font};
 use crate::xml::{self, El, XmlDoc, unescape};
@@ -178,6 +178,9 @@ pub struct Report {
     pub bibliography_align_kept: Option<String>,
     pub code_paragraphs_kept: usize,
     pub list_paragraphs_kept_indent: usize,
+    /// 含嵌入式图片、固定行距改成「最小值」的段落（固定行距会裁掉图）
+    #[serde(skip_serializing_if = "none")]
+    pub picture_lines_relaxed: usize,
     pub sections: usize,
     /// 样式映射：「原样式 → 目标样式」→ 段落数
     pub remapped: BTreeMap<String, usize>,
@@ -189,6 +192,10 @@ pub struct Report {
     pub notes: Vec<String>,
     /// 结构类排版做了什么（规范里有结构类要求时）
     pub structure: Option<crate::structure::StructReport>,
+}
+
+fn none(n: &usize) -> bool {
+    *n == 0
 }
 
 // ---------- 样式 ----------
@@ -881,6 +888,8 @@ struct Walker<'a> {
     table_style: Option<String>,
     figure_style: Option<String>,
     bib_style: Option<String>,
+    /// 有分节的页边距（含页眉页脚的距离）真的变了
+    margins_moved: bool,
     /// 只在 document.xml 里按分节计数
     track_sections: bool,
     sect_no: usize,
@@ -1062,7 +1071,31 @@ impl Walker<'_> {
                 }
             }
         }
+        self.relax_picture_lines(p);
         self.runs(p, is_code);
+    }
+
+    /// 含嵌入式图片的段：生效的行距是固定值的改成「最小值」（字的行距照旧，有图的那一行跟着图高）
+    fn relax_picture_lines(&mut self, p: &mut El) {
+        if !has_inline_picture(p, &self.w) {
+            return;
+        }
+        let w = self.w.clone();
+        let mut now = self.new.para(self.pstyle(p).as_deref());
+        merge(&mut now, &props_of(p.child(&q(&w, "pPr")), &["spacing"]));
+        let get = |k: &str| now.get("spacing").and_then(|a| a.get(k));
+        if get("lineRule").map(String::as_str) != Some("exact") {
+            return;
+        }
+        let line = get("line").cloned().unwrap_or_else(|| "240".into());
+        let sp = p.ensure_child(&q(&w, "pPr"), &w, &["pPr"]).ensure_child(
+            &q(&w, "spacing"),
+            &w,
+            P_ORDER,
+        );
+        sp.set_attr(&q(&w, "line"), &line);
+        sp.set_attr(&q(&w, "lineRule"), "atLeast");
+        self.rep.picture_lines_relaxed += 1;
     }
 
     /// 受保护段落：不清理、不映射；样式改动若会改变它的外观，就把旧外观写成直接格式。
@@ -1235,7 +1268,11 @@ impl Walker<'_> {
         if !settings.is_empty() {
             let mar = sect.ensure_child(&q(&w, "pgMar"), &w, SECT_ORDER);
             for (k, cm) in settings {
-                mar.set_attr(&q(&w, k), &cm_to_twips(cm).to_string());
+                let (key, new) = (q(&w, k), cm_to_twips(cm));
+                // 原来没写的按 0 算
+                let old = mar.attr(&key).and_then(|v| v.parse::<i64>().ok());
+                self.margins_moved |= old.unwrap_or(0) != new;
+                mar.set_attr(&key, &new.to_string());
             }
             if mar.attr(&q(&w, "gutter")).is_none() {
                 mar.set_attr(&q(&w, "gutter"), "0");
@@ -1243,6 +1280,124 @@ impl Walker<'_> {
         }
         self.rep.sections += 1;
     }
+}
+
+/// VML 里画得出来的形状
+const SHAPES: &[&str] = &[
+    "shape",
+    "rect",
+    "roundrect",
+    "oval",
+    "line",
+    "polyline",
+    "curve",
+    "arc",
+    "image",
+    "group",
+];
+
+/// VML 形状的 `style` 里某一项的值
+fn vml_style<'a>(style: &'a str, key: &str) -> Option<&'a str> {
+    style.split(';').find_map(|kv| {
+        let (k, v) = kv.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(key).then(|| v.trim())
+    })
+}
+
+/// 段里自己的（不进文本框里的段）画：`f` 看一个 `wp:inline`、`wp:anchor` 或 VML 形状。兼容写法只看 Word 用的那一支
+fn any_drawing(e: &El, w: &str, f: &dyn Fn(&El) -> bool) -> bool {
+    e.els().any(|c| match c.local() {
+        "p" | "pPr" | "rPr" if c.prefix() == w => false,
+        "drawing" if c.prefix() == w => c.els().any(f),
+        "pict" | "object" if c.prefix() == w => {
+            c.els().filter(|s| SHAPES.contains(&s.local())).any(f) || any_drawing(c, w, f)
+        }
+        "Fallback" if e.els().any(|x| x.local() == "Choice") => false,
+        _ => any_drawing(c, w, f),
+    })
+}
+
+/// 段里有没有嵌入式的图（图片、图表、画布，VML 图，公式预览）；浮动的不受行距影响，不算
+fn has_inline_picture(p: &El, w: &str) -> bool {
+    any_drawing(p, w, &|d| match d.local() {
+        "inline" => true,
+        "anchor" => false,
+        _ => vml_style(d.attr("style").unwrap_or(""), "position") != Some("absolute"),
+    })
+}
+
+/// 按固定位置放的浮动图形：两个方向都按对齐放的（水印这类）跟着边距走，不算
+fn placed_by_offset(d: &El) -> bool {
+    match d.local() {
+        "inline" => false,
+        "anchor" => d
+            .els()
+            .filter(|c| matches!(c.local(), "positionH" | "positionV"))
+            .any(|c| !c.els().any(|x| x.local() == "align")),
+        _ => {
+            let s = d.attr("style").unwrap_or("");
+            let aligned = |k: &str| vml_style(s, k).is_some_and(|v| v != "absolute");
+            vml_style(s, "position") == Some("absolute")
+                && !(aligned("mso-position-horizontal") && aligned("mso-position-vertical"))
+        }
+    }
+}
+
+/// 分节用着的页眉页脚里按固定位置放的图形、文本框：（几处，哪几个部件）
+fn fixed_header_drawings(pkg: &Package) -> Result<(usize, Vec<String>)> {
+    let main = xml::parse(&pkg.get_str("word/document.xml")?)?;
+    let Some(w) = main.prefix_of(NS_W) else {
+        return Ok((0, Vec::new()));
+    };
+    fn refs(e: &El, w: &str, out: &mut HashSet<String>) {
+        for c in e.els() {
+            if c.prefix() == w && matches!(c.local(), "headerReference" | "footerReference") {
+                out.extend(
+                    c.attrs
+                        .iter()
+                        .filter(|(k, _)| k.ends_with(":id"))
+                        .map(|(_, v)| unescape(v)),
+                );
+            }
+            refs(c, w, out);
+        }
+    }
+    let mut used = HashSet::new();
+    refs(&main.root, &w, &mut used);
+    let targets: HashSet<String> = relationships(pkg, "word/_rels/document.xml.rels")
+        .into_iter()
+        .filter(|r| used.contains(&r.0))
+        .map(|r| match r.2.strip_prefix('/') {
+            Some(p) => p.to_string(),
+            None => format!("word/{}", r.2),
+        })
+        .collect();
+    let (mut n, mut parts) = (0, Vec::new());
+    for part in story_parts(pkg).into_iter().filter(|p| targets.contains(p)) {
+        let doc = xml::parse(&pkg.get_str(&part)?)?;
+        let Some(w) = doc.prefix_of(NS_W) else {
+            continue;
+        };
+        let seen = std::cell::Cell::new(0);
+        fn paras(e: &El, w: &str, f: &dyn Fn(&El) -> bool) {
+            for c in e.els() {
+                if c.name == q(w, "p") {
+                    any_drawing(c, w, f);
+                } else {
+                    paras(c, w, f);
+                }
+            }
+        }
+        paras(&doc.root, &w, &|d| {
+            seen.set(seen.get() + usize::from(placed_by_offset(d)));
+            false
+        });
+        if seen.get() > 0 {
+            n += seen.get();
+            parts.push(part);
+        }
+    }
+    Ok((n, parts))
 }
 
 fn build(w: &str, key: &str, attrs: &BTreeMap<String, String>) -> El {
@@ -1613,6 +1768,7 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
         .and_then(|_| book.id_by_name(&FIGURE_STYLE.1.to_lowercase()));
     let bib_style = book.id_by_name("bibliography");
     let mut top_protected = Vec::new();
+    let mut margins_moved = false;
 
     for part in story_parts(pkg) {
         cancel.check()?;
@@ -1660,6 +1816,7 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
             table_style: table_style.clone(),
             figure_style: figure_style.clone(),
             bib_style: bib_style.clone(),
+            margins_moved: false,
             track_sections: part == "word/document.xml",
             sect_no: 1,
             top_protected: Vec::new(),
@@ -1667,6 +1824,7 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
         walker.block(&mut doc.root, false);
         if part == "word/document.xml" {
             top_protected = std::mem::take(&mut walker.top_protected);
+            margins_moved = walker.margins_moved;
         }
         pkg.set(&part, doc.to_xml().into_bytes());
     }
@@ -1696,6 +1854,15 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
     // 结构类要求（页眉、页码、三线表等）在格式排完之后做
     cancel.check()?;
     rep.structure = crate::structure::apply(pkg, spec, plan)?;
+    if margins_moved {
+        let (n, parts) = fixed_header_drawings(pkg)?;
+        if n > 0 {
+            rep.notes.push(format!(
+                "页边距改了，页眉页脚里有 {n} 处按固定位置放的图形或文本框（{}），位置和长短还是照旧边距画的，可能压到正文或对不齐版心。没有自动挪，请用 word_pages 看页图，要挪的在 Word 里调",
+                parts.join("、")
+            ));
+        }
+    }
     // 目录插进、删掉了段落：受保护的标记跟着挪（目录不在受保护的分节里）
     // 几个目录时从后往前挪（前面的位置不受影响）
     for fe in rep.structure.iter().flat_map(|s| s.flow_edit.iter().rev()) {

@@ -212,6 +212,104 @@ fn table_cells_and_footnotes_carry_their_container() {
     assert!(out.text.contains("\n- 脚注 1 第 2 段："), "{}", out.text);
 }
 
+/// 加行又改格：照行对，不因为别的行有一样的字就对到别的行去
+#[test]
+fn table_rows_are_matched_before_cells() {
+    use engine_word::samples::{
+        compare_doc, compare_para as para, compare_run as r, compare_table,
+    };
+    let body = format!(
+        "{}{}{}",
+        para("", &r("表前。")),
+        compare_table(&[
+            &["姓名", "成绩", "结果"],
+            &["甲", "90", "通过"],
+            &["乙", "85", "通过"],
+            &["丙", "60", "通过"],
+        ]),
+        para("", &r("表后。"))
+    );
+    let bytes = compare_doc(&body, &[]).write().unwrap();
+    let run = |ops: Value| -> Vec<(String, Option<String>, Option<String>, u64)> {
+        let out = common::call_docx(
+            "word_table",
+            json!({ "file": "a.docx", "ops": ops }),
+            &bytes,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        items(&out)
+            .iter()
+            .map(|i| {
+                let b = brief(i);
+                (
+                    format!("{} {}", b.0, i["container"]["row"]),
+                    b.3,
+                    b.4,
+                    i["index"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let changed = |row: u64, a: &str, b: &str, k| (format!("changed {row}"), s(a), s(b), k);
+    let added = |row: u64, b: &str, k| (format!("added {row}"), None, s(b), k);
+    // 新行和下一行有两格一样，下一行的这两格又都改了
+    let got = run(json!([
+        { "op": "insert_rows", "table": 1, "after_row": 1, "rows": [["丁", "90", "通过"]] },
+        { "op": "set_cells", "table": 1, "cells": [
+            { "row": 2, "col": 2, "text": "59" }, { "row": 2, "col": 3, "text": "不通过" }] },
+    ]));
+    assert_eq!(
+        got,
+        [
+            added(2, "丁", 0),
+            added(2, "90", 0),
+            added(2, "通过", 0),
+            changed(3, "90", "59", 1),
+            changed(3, "通过", "不通过", 1),
+        ]
+    );
+    // 末尾加一行，最后一行的格子改成和新行一样
+    let got = run(json!([
+        { "op": "set_cells", "table": 1, "cells": [
+            { "row": 4, "col": 2, "text": "61" }, { "row": 4, "col": 3, "text": "补考" }] },
+        { "op": "insert_rows", "table": 1, "after_row": 4, "rows": [["戊", "60", "通过"]] },
+    ]));
+    assert_eq!(
+        got,
+        [
+            changed(4, "60", "61", 0),
+            changed(4, "通过", "补考", 0),
+            added(5, "戊", 1),
+            added(5, "60", 1),
+            added(5, "通过", 1),
+        ]
+    );
+    // 删一行又改它下面的行
+    let got = run(json!([
+        { "op": "delete_rows", "table": 1, "which": [2] },
+        { "op": "set_cells", "table": 1, "cells": [{ "row": 3, "col": 2, "text": "90" }] },
+    ]));
+    assert_eq!(
+        got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
+        ["deleted 2", "deleted 2", "deleted 2", "changed 2"],
+        "{got:?}"
+    );
+    assert_eq!((got[3].1.clone(), got[3].2.clone()), (s("85"), s("90")));
+    // 加列：每行多一格，别的格不动
+    let got = run(json!([
+        { "op": "insert_columns", "table": 1, "after_col": 2, "texts": ["等级", "通过", "90", "丙"] },
+    ]));
+    assert_eq!(
+        got,
+        [
+            added(1, "等级", 0),
+            added(2, "通过", 0),
+            added(3, "90", 0),
+            added(4, "丙", 0),
+        ]
+    );
+}
+
 #[test]
 fn style_changes_outside_paragraphs_list_nothing() {
     let out = both(

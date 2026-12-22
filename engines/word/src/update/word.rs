@@ -4,6 +4,8 @@
 //!   一遍遍走会拖到几分钟。次序：题注编号（`SEQ`）→ 目录和图表目录整个 `update` → 别的域（交叉引用拿到的是新编号，
 //!   页码是目录换了以后的）→ 目录页码 `update page numbers`。会弹框、读别的文件、引文插件的域（`ASK`、`FILLIN`、
 //!   `INCLUDE*`、`ADDIN`……）和超链接不更新。
+//! - 页数跟着窗口怎么显示走：显示隐藏文字、草稿视图时 Word 按那样分页，数出来的页数和目录页码都跟印出来的不一样。
+//!   所以先把这份副本的窗口调成页面视图、不显示域代码和隐藏文字（`asPrinted`），做完调回去（`putBack`）。
 //! - 页数 `compute statistics … statistic pages`（先 `repaginate`），字数 `statistic words`，每节最后一页
 //!   `get range information (text object of section i) information type active end page number`。
 //! - 打开之前就关掉提示（`display alerts`，和 `word_pages` 同一个做法，`docs/decisions.md`「借本机 Word 和 Pages」：打开时的对话框会挡住后面的一切），
@@ -58,6 +60,8 @@ tell application "Microsoft Word"
 with timeout of 580 seconds
 set was to display alerts
 set display alerts to alerts none
+set looks to {}
+set d to missing value
 try
 repeat 300 times
 if (exists document docName) then exit repeat
@@ -72,6 +76,7 @@ if basePath is not "" then
 save as d file name basePath file format format document
 set d to document baseName
 end if
+set looks to my asPrinted(d)
 try
 set track revisions of d to false
 end try
@@ -120,15 +125,46 @@ set out to out & "section" & tab & (get range information (text object of sectio
 end repeat
 set out to out & "updated" & tab & n & linefeed
 if outPath is not "" then save as d file name outPath file format format document
+my putBack(d, looks)
 set display alerts to was
 return out
 on error e number k
+my putBack(d, looks)
 set display alerts to was
 error e number k
 end try
 end timeout
 end tell
 end run
+
+-- 这份的窗口照印出来的样子显示，交回原来的四样
+on asPrinted(d)
+set looks to {}
+tell application "Microsoft Word"
+try
+set v to view of active window of d
+set looks to {view type of v, show field codes of v, show hidden text of v, show all of v}
+set show all of v to false
+set show hidden text of v to false
+set show field codes of v to false
+set view type of v to print view
+end try
+end tell
+return looks
+end asPrinted
+
+on putBack(d, looks)
+if (count of looks) is not 4 then return
+tell application "Microsoft Word"
+try
+set v to view of active window of d
+set view type of v to item 1 of looks
+set show field codes of v to item 2 of looks
+set show hidden text of v to item 3 of looks
+set show all of v to item 4 of looks
+end try
+end tell
+end putBack
 
 -- mode 1：题注编号（SEQ）；mode 2：别的（目录、不更新的那几种除外）；mode 3：mode 2 连 SEQ（没先走 mode 1 时）。按种类分，不读域代码（一个域一次 Apple Event）
 on pass(d, mode)

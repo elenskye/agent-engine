@@ -937,6 +937,26 @@ fn word_opens_revised_files() {
     assert_eq!(failed, 0);
 }
 
+/// `word_update` 数的页数和 `word_pages` 导出的一样：隐藏文字印不出来，Word 窗口正开着「显示隐藏文字」时也不能数进去
+///   cargo test --features samples --test word_app word_counts_printed_pages -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_counts_printed_pages() {
+    use engine_word::pages::{Export, Local, prepared};
+    use engine_word::update::{self, LocalWord};
+    // 段落标记也隐藏，整段才不占行
+    let hidden = r#"<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>印不出来的一段</w:t></w:r></w:p>"#.repeat(120);
+    let body = samples::compare_para("", &samples::compare_run("看得见的一段")) + &hidden;
+    let bytes = samples::compare_doc(&body, &[]).write().unwrap();
+    let cancel = engine_core::Cancel::new();
+    let out = update::run(&bytes, &update::Options::default(), &LocalWord, &cancel).unwrap();
+    let (ext, copy) = prepared(&bytes).unwrap();
+    let pdf = Local.pdf(ext, &copy, &cancel).unwrap();
+    let printed = engine_pdf::Document::from_bytes(&pdf).unwrap().page_count();
+    println!("word_update {} 页，导出 {printed} 页", out.pages);
+    assert_eq!((out.pages, printed as usize), (1, 1));
+}
+
 /// 不开 Word：上面那四份造得出来、读得回去
 #[test]
 fn the_revision_files_for_word_build() {

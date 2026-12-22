@@ -15,6 +15,10 @@
 //!   段落标记，前一段也不行就只包 run，清单里写明全部拒绝会剩一个空段。**整段删**：从旧稿抄字（只抄 `w:t`、制表符、
 //!   换行，rPr 照上），段落标记标删除（接受以后并进下一段）；后面不是段落时改标前一段的段落标记删除、最后一个抄来的
 //!   段带着前一段的段落属性；都不行的不抄、清单里写明。
+//! - **跨段的域**（目录、参考文献表）：开头和结尾落在不同修订里时，单独去掉哪一条都只剩半个域，全部拒绝做不了。
+//!   写完先扫一遍，这样的域把 `fldChar`、`instrText` 留在 `w:ins` 外面（[`Cx::bare`]）、只包字，再写一遍；全部拒绝以后字回到旧稿，
+//!   域还是新稿的，进 `warnings`。整个域都在一条修订里的照旧整块包。
+//! - **做得了**：写完用 `revise::apply` 全部接受、全部拒绝各试一遍，做不了的修订和原因进 `warnings`。
 //! - **已有修订**：新稿有修订的拒绝（`not_editable`）；旧稿有的先在内存里全部接受（`revise::apply`）再比，进 `warnings`。
 //! - **核对**（`check`，另一条路）：结果全部接受 = 新稿，全部拒绝 = 旧稿（除掉清单里说好没写成修订的），正文以外的部件
 //!   逐字节一样，修订元素的个数、作者、时间、`w:id` 对。不过报 `verify_failed`，不交文件。
@@ -283,33 +287,60 @@ fn compare(
         .map(|p| p.range().start)
         .collect();
     nstarts.sort_unstable();
-    let mut cx = Cx {
-        same_prefix: ow == w,
-        w,
-        osrc: &osrc,
-        nsrc: &nsrc,
-        ono: numbers(&otree),
-        nno: numbers(&ntree),
-        nstarts,
-        oord: check::ordinals(&otree),
-        nread: &nread,
-        styles: style_ids(new),
-        ids: Ids::of(npkg),
-        author: esc(&opts.author),
-        date: esc(&opts.date),
-        marks: 0,
-        patches: Vec::new(),
-        seq: 10,
-        edits: BTreeMap::new(),
-        marked: HashSet::new(),
-        items: Vec::new(),
-        dropped: BTreeSet::new(),
-        extra_empty: Vec::new(),
-        cancel,
-    };
     let (ob, nb) = (body_of(&otree)?, body_of(&ntree)?);
-    cx.container(ob, nb)?;
-    cx.stories(&oread, &nread);
+    let (ono, nno, oord) = (numbers(&otree), numbers(&ntree), check::ordinals(&otree));
+    let styles = style_ids(new);
+    let pieces = field_pieces(&ntree);
+    let mut bare: HashSet<usize> = HashSet::new();
+    // 多半一遍就好；有域被拆进不同修订的，把它的结构留在外面再写（每遍 `bare` 只多不少，到头就停）
+    let (mut cx, pkg) = loop {
+        cancel.check()?;
+        let mut cx = Cx {
+            same_prefix: ow == w,
+            w: w.clone(),
+            osrc: &osrc,
+            nsrc: &nsrc,
+            ono: ono.clone(),
+            nno: nno.clone(),
+            nstarts: nstarts.clone(),
+            oord: oord.clone(),
+            nread: &nread,
+            styles: styles.clone(),
+            ids: Ids::of(npkg),
+            author: esc(&opts.author),
+            date: esc(&opts.date),
+            marks: 0,
+            patches: Vec::new(),
+            seq: 10,
+            edits: BTreeMap::new(),
+            marked: HashSet::new(),
+            items: Vec::new(),
+            dropped: BTreeSet::new(),
+            extra_empty: Vec::new(),
+            bare: bare.clone(),
+            tucked: None,
+            cancel,
+        };
+        cx.container(ob, nb)?;
+        cx.stories(&oread, &nread);
+        if cx.marks == 0 || !write_file {
+            break (cx, None);
+        }
+        cx.finish();
+        let out_xml = patch::splice(&nsrc, std::mem::take(&mut cx.patches));
+        let mut pkg = npkg.clone();
+        pkg.set(&nmain, out_xml.clone().into_bytes());
+        if pieces.is_empty() {
+            break (cx, Some(pkg));
+        }
+        let scan = revisions::scan(&pkg, &nmain)?;
+        let split = split_fields(&out_xml, &scan, &nmain)?;
+        let before = bare.len();
+        bare.extend(split.iter().filter_map(|k| pieces.get(*k)));
+        if bare.len() == before {
+            break (cx, Some(pkg));
+        }
+    };
 
     let mut items = std::mem::take(&mut cx.items);
     items.sort_by_key(|x| (x.0, x.1));
@@ -340,7 +371,7 @@ fn compare(
             cx.extra_empty.join("、")
         ));
     }
-    if cx.marks == 0 || !write_file {
+    let Some(pkg) = pkg else {
         return Ok(Compared {
             bytes: Vec::new(),
             items,
@@ -350,17 +381,15 @@ fn compare(
             same,
             said,
         });
-    }
-    cx.finish();
-    let out_xml = patch::splice(&nsrc, std::mem::take(&mut cx.patches));
-    let mut pkg = npkg.clone();
-    pkg.set(&nmain, out_xml.into_bytes());
+    };
+    warnings.extend(bare_note(&ntree, &nno, &bare));
     let bytes = pkg.write()?;
     cancel.check()?;
     check::check(&osrc, new, &bytes, &said.claim()).map_err(Error::VerifyFailed)?;
     let out = Document::open(&bytes)?;
     let revisions = revisions::scan(out.package(), out.main_part())?.len();
     said.old_xml = osrc.clone();
+    warnings.extend(undecidable(&out, cancel)?);
     Ok(Compared {
         bytes,
         items,
@@ -370,6 +399,134 @@ fn compare(
         same,
         said,
     })
+}
+
+/// 域的结构：`fldChar`、`instrText`，按文档顺序的开头（字节）
+fn field_pieces(tree: &roxmltree::Document) -> Vec<usize> {
+    tree.descendants()
+        .filter(|n| patch::is(n, "fldChar") || patch::is(n, "instrText"))
+        .map(|n| n.range().start)
+        .collect()
+}
+
+/// 结果里开头、域代码、分隔、结尾没落在同一条修订里的域（半截的域只要有一处在修订里也算）：
+/// 交回它们的结构在 [`field_pieces`] 里的下标（抄来的删除只有字，两边的先后一样）
+fn split_fields(xml: &str, scan: &revisions::Scan, part: &str) -> Result<Vec<usize>> {
+    let tree = outline::parse(xml)?;
+    let owner = |n: Node| -> Option<usize> {
+        let at = |x: Node| {
+            scan.by_piece
+                .get(&(part.to_string(), x.range().start))
+                .copied()
+        };
+        n.ancestors().find_map(|a| {
+            if patch::is(&a, "ins") {
+                return at(a);
+            }
+            let pr = patch::is(&a, "tr").then(|| patch::child(a, "trPr"))??;
+            at(patch::child(pr, "ins")?)
+        })
+    };
+    let mut out = Vec::new();
+    let mut close = |list: Vec<(usize, Option<usize>)>, whole: bool| {
+        let one = list.windows(2).all(|x| x[0].1 == x[1].1);
+        if !one || (!whole && list.iter().any(|x| x.1.is_some())) {
+            out.extend(list.into_iter().map(|x| x.0));
+        }
+    };
+    let mut open: Vec<Vec<(usize, Option<usize>)>> = Vec::new();
+    let nodes = tree
+        .descendants()
+        .filter(|n| patch::is(n, "fldChar") || patch::is(n, "instrText"));
+    for (k, n) in nodes.enumerate() {
+        let one = (k, owner(n));
+        match n.attribute((NS_W, "fldCharType")) {
+            Some("begin") => open.push(vec![one]),
+            Some("end") => match open.pop() {
+                Some(mut list) => {
+                    list.push(one);
+                    close(list, true);
+                }
+                None => close(vec![one], false),
+            },
+            _ => match open.last_mut() {
+                Some(list) => list.push(one),
+                None => close(vec![one], false),
+            },
+        }
+    }
+    for list in open {
+        close(list, false);
+    }
+    Ok(out)
+}
+
+/// 结构留在修订外面的域：在第几段、是什么
+fn bare_note(
+    tree: &roxmltree::Document,
+    nno: &HashMap<usize, usize>,
+    bare: &HashSet<usize>,
+) -> Option<String> {
+    if bare.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for n in tree
+        .descendants()
+        .filter(|n| patch::is(n, "instrText") && bare.contains(&n.range().start))
+    {
+        let para = n
+            .ancestors()
+            .find(|a| patch::is(a, "p"))
+            .and_then(|p| nno.get(&p.range().start));
+        let name = format!(
+            "第 {} 段起的{}",
+            para.map_or("?".into(), usize::to_string),
+            patch::field_label(n.text().unwrap_or(""))
+        );
+        if names.last() != Some(&name) {
+            names.push(name);
+        }
+    }
+    let more = names.len().saturating_sub(5);
+    names.truncate(5);
+    let list = match (names.is_empty(), more) {
+        (true, _) => "有的域".to_string(),
+        (_, 0) => names.join("、"),
+        (_, n) => format!("{}等 {} 个域", names.join("、"), n + 5),
+    };
+    Some(format!(
+        "{list}一部分改了、一部分没改：只有字标成修订，域的开头和结尾没标。全部拒绝以后字回到旧稿，域还是新稿的"
+    ))
+}
+
+/// 全部接受、全部拒绝各试一遍，做不了的修订（最多列 5 条）
+fn undecidable(out: &Document, cancel: &Cancel) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    for (action, name) in [(Action::Accept, "接受"), (Action::Reject, "拒绝")] {
+        let ops = ReviseOps {
+            all: Some(action),
+            ..ReviseOps::default()
+        };
+        let why: Vec<String> = match revise::apply_with(out, &ops, false, cancel) {
+            Ok(r) => r
+                .rejected
+                .iter()
+                .map(|x| format!("修订 {}：{}", x.revision, x.why))
+                .collect(),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => vec![e.to_string()],
+        };
+        if !why.is_empty() {
+            notes.push(format!(
+                "用 word_revise 全部{name}时有 {} 条做不了，要在 Word 里处理：{}{}",
+                why.len(),
+                why.iter().take(5).cloned().collect::<Vec<_>>().join("；"),
+                if why.len() > 5 { "……" } else { "" }
+            ));
+        }
+    }
+    Ok(notes)
 }
 
 fn body_of<'a, 'i>(t: &'a roxmltree::Document<'i>) -> Result<Node<'a, 'i>> {
@@ -417,6 +574,8 @@ struct PInfo {
     toks: Vec<Tok>,
     key: String,
     plain: String,
+    /// 跨段的域从这一段开头开始（[`open_head`]）
+    head: bool,
 }
 
 /// 汉字、假名、谚文这类一个字一个记号的
@@ -564,6 +723,7 @@ fn pinfo(src: &str, p: Node) -> PInfo {
         a,
         toks,
         key,
+        head: open_head(p).is_some(),
     }
 }
 
@@ -689,6 +849,27 @@ fn prev_p<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
         .filter(|s| s.is_element())
         .find(|s| !marker(s))?;
     (patch::is(&prev, "p") && !has_sect(prev)).then_some(prev)
+}
+
+/// 段首还没出字就开了头、到段末还没关上的域：它的分隔（`fldChar separate`）
+fn open_head<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let mut open: Vec<Option<Node>> = Vec::new();
+    let mut text = false;
+    for n in p.descendants() {
+        match n.attribute((NS_W, "fldCharType")) {
+            Some("begin") => open.push(None),
+            Some("separate") => {
+                if let Some(x) = open.last_mut().filter(|_| !text) {
+                    *x = Some(n);
+                }
+            }
+            Some("end") => {
+                open.pop();
+            }
+            _ => text |= patch::is(&n, "t") && n.text().is_some_and(|t| !t.is_empty()),
+        }
+    }
+    open.into_iter().flatten().last()
 }
 
 // ---------- 一个容器里的块 ----------
@@ -848,6 +1029,10 @@ struct Cx<'s> {
     /// 旧稿里没写成修订的段（核对的序号）
     dropped: BTreeSet<usize>,
     extra_empty: Vec<String>,
+    /// 留在 `w:ins` 外面的域结构（`fldChar`、`instrText` 在新稿里的开头）
+    bare: HashSet<usize>,
+    /// 等切开 run 时放进去的删除：（放在哪个元素前面，`w:del`）
+    tucked: Option<(usize, String)>,
     cancel: &'s Cancel,
 }
 
@@ -1066,7 +1251,8 @@ impl<'s> Cx<'s> {
         format!("<{w}:p>{ppr}{}</{w}:p>", self.del_xml(&chars))
     }
 
-    /// 把一块（段或表格行）里的 run 包进 `w:ins`：紧挨着的几个 run 包一层
+    /// 把一块（段或表格行）里的 run 包进 `w:ins`：紧挨着的几个 run 包一层；[`Cx::bare`] 里的域结构留在外面，
+    /// 和字在同一个 run 里的把 run 切开
     fn wrap_runs(&mut self, scope: Node, para: bool) {
         let runs: Vec<Node> = scope
             .descendants()
@@ -1082,6 +1268,24 @@ impl<'s> Cx<'s> {
         let mut groups: Vec<(usize, usize)> = Vec::new();
         let mut last: Option<Node> = None;
         for r in runs {
+            // （留在外面吗，这一截的开头）
+            let mut parts: Vec<(bool, usize)> = Vec::new();
+            if !self.bare.is_empty() {
+                for c in r
+                    .children()
+                    .filter(|c| c.is_element() && !patch::is(c, "rPr"))
+                {
+                    let out = self.bare.contains(&c.range().start);
+                    if parts.last().is_none_or(|p| p.0 != out) {
+                        parts.push((out, c.range().start));
+                    }
+                }
+            }
+            if parts.iter().any(|p| p.0) {
+                self.wrap_parts(r, &parts);
+                last = None;
+                continue;
+            }
             let follows = last.is_some_and(|l| {
                 l.next_siblings()
                     .skip(1)
@@ -1099,6 +1303,47 @@ impl<'s> Cx<'s> {
             let open = format!("<{w}:ins {}>", self.attrs());
             self.patch((s, s), open);
             self.patch((e, e), format!("</{w}:ins>"));
+        }
+    }
+
+    /// 一个 run 里有要留在外面的域结构：别的几截各包一层，中间把 run 切开（开头标签和格式照抄）
+    fn wrap_parts(&mut self, r: Node, parts: &[(bool, usize)]) {
+        let (w, src) = (self.w.clone(), self.nsrc);
+        let mut head = src[r.range().start..patch::start_tag_end(src, r)].to_string();
+        if let Some(pr) = patch::child(r, "rPr") {
+            head.push_str(&src[pr.range()]);
+        }
+        let close = format!(
+            "</{}>",
+            head[1..]
+                .split([' ', '>', '\n', '\t', '\r'])
+                .next()
+                .unwrap_or("w:r")
+        );
+        for (k, (out, at)) in parts.iter().enumerate() {
+            let open = if *out {
+                String::new()
+            } else {
+                format!("<{w}:ins {}>", self.attrs())
+            };
+            if k == 0 {
+                self.patch((r.range().start, r.range().start), open);
+            } else {
+                let end = if *out {
+                    format!("{close}</{w}:ins>")
+                } else {
+                    close.clone()
+                };
+                let old = match &self.tucked {
+                    Some((x, _)) if x == at => self.tucked.take().map(|t| t.1).unwrap_or_default(),
+                    _ => String::new(),
+                };
+                self.patch((*at, *at), format!("{end}{old}{open}{head}"));
+            }
+        }
+        if parts.last().is_some_and(|p| !p.0) {
+            let end = r.range().end;
+            self.patch((end, end), format!("</{w}:ins>"));
         }
     }
 
@@ -1650,7 +1895,7 @@ impl<'s> Cx<'s> {
         let note = match self.partial(nn, oi, ni) {
             Ok(()) => None,
             Err(why) => {
-                self.whole(nn, oi, ni);
+                self.whole(on, nn, oi, ni);
                 let mut s = format!("整段换写：{why}");
                 if ni.toks.iter().any(|t| matches!(t.obj, Obj::Thing("公式"))) {
                     s.push_str("；段里的公式没法标成修订，照新稿留着");
@@ -1674,11 +1919,29 @@ impl<'s> Cx<'s> {
         );
     }
 
+    /// 跨段的域的第一段（两份都是还没出字域就开了头，结构留在修订外面）：旧稿的字放在域里面、分隔那个 run 的后面，
+    /// 不然拒绝以后落在域外，更新域时去不掉
+    /// 交回放在哪：（run 的末尾，真）；分隔后面还有字在同一个 run 里的是（那个字的开头，假），切开 run 时放
+    fn inside_field(&self, nn: Node, on: Node) -> Option<(usize, bool)> {
+        let sep = open_head(nn).filter(|s| self.bare.contains(&s.range().start))?;
+        open_head(on)?;
+        let run = sep.parent().filter(|r| r.parent() == Some(nn))?;
+        match sep.next_siblings().skip(1).find(|s| s.is_element()) {
+            None => Some((run.range().end, true)),
+            Some(s) if self.bare.contains(&s.range().start) => None,
+            Some(s) => Some((s.range().start, false)),
+        }
+    }
+
     /// 整段换写：旧稿的字整段标删除放在段首，新稿的 run 全包进 `w:ins`
-    fn whole(&mut self, nn: Node, oi: &PInfo, ni: &PInfo) {
+    fn whole(&mut self, on: Node, nn: Node, oi: &PInfo, ni: &PInfo) {
         let chars = self.old_chars(&oi.a, 0, oi.a.plain.len(), "");
         let x = self.del_xml(&chars);
-        self.pedit(nn, &ni.a).front.push_str(&x);
+        match self.inside_field(nn, on) {
+            Some((at, true)) if !x.is_empty() => self.patch((at, at), x),
+            Some((at, false)) => self.tucked = Some((at, x)),
+            _ => self.pedit(nn, &ni.a).front.push_str(&x),
+        }
         self.wrap_runs(nn, true);
     }
 
@@ -2011,6 +2274,10 @@ impl<'s> Cx<'s> {
 /// 没对上的一块里配对：按先后、总分最高（段的字重合度 ≥ SIMILAR；表格配表格、内容控件配内容控件）
 fn pair_up(ob: &[Block], nb: &[Block]) -> Vec<(usize, usize)> {
     pair_by(ob.len(), nb.len(), |i, j| match (&ob[i], &nb[j]) {
+        // 两份都是跨段的域的第一段：字差得再多也是同一处（不然旧的那段会排到域外面去）
+        (Block::P(_, a), Block::P(_, b)) if a.head && b.head => {
+            Some(similarity(&a.plain, &b.plain).max(SIMILAR))
+        }
         (Block::P(_, a), Block::P(_, b)) => paragraph_score(&a.plain, &b.plain),
         (Block::T(_), Block::T(_)) | (Block::O(..), Block::O(..)) => Some(1.0),
         _ => None,

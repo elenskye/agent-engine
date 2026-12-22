@@ -422,6 +422,8 @@ enum Step {
     Same(usize, usize),
     Old(usize),
     New(usize),
+    /// 表格两行之间：没对上的不跨行配
+    Cut,
 }
 
 /// LCS 用整张表的上限（格子数）；再大先用窗口贪心对齐
@@ -452,6 +454,7 @@ fn align(old: &[u64], new: &[u64]) -> Vec<Step> {
         Step::Same(i, j) => Step::Same(i + pre, j + pre),
         Step::Old(i) => Step::Old(i + pre),
         Step::New(j) => Step::New(j + pre),
+        Step::Cut => Step::Cut,
     }));
     steps.extend((0..suf).map(|k| Step::Same(n - suf + k, m - suf + k)));
     steps
@@ -536,6 +539,234 @@ fn hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
+}
+
+/// 一张表格：格子里的段从第几个到第几个，每行到哪里为止
+struct Rows {
+    range: (usize, usize),
+    /// 每行的 [开头, 结尾)
+    rows: Vec<(usize, usize)>,
+}
+
+/// 正文里的表格（最外层的；套着的表格、格子里的文本框算在外层那一行里）
+fn tables_of(list: &[&Unit]) -> Vec<Rows> {
+    let cell = |u: &Unit| match u.p.container {
+        Container::Table { table, row, .. } => Some((table, row)),
+        _ => None,
+    };
+    let mut last: HashMap<usize, usize> = HashMap::new();
+    for (k, u) in list.iter().enumerate() {
+        if let Some((t, _)) = cell(u) {
+            last.insert(t, k);
+        }
+    }
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < list.len() {
+        let Some((t, _)) = cell(list[k]) else {
+            k += 1;
+            continue;
+        };
+        let end = last[&t] + 1;
+        let mut rows: Vec<(usize, usize)> = Vec::new();
+        let mut now = None;
+        for (x, u) in list[k..end].iter().enumerate() {
+            if let Some((_, r)) = cell(u).filter(|c| c.0 == t)
+                && now != Some(r)
+            {
+                now = Some(r);
+                rows.push((k + x, end));
+            }
+            if let [.., a, b] = rows.as_mut_slice() {
+                a.1 = b.0;
+            }
+        }
+        out.push(Rows {
+            range: (k, end),
+            rows,
+        });
+        k = end;
+    }
+    out
+}
+
+/// 照行对齐：先整份按段对一遍，看哪两张表格是同一张（一样的格子最多、互相都是）；是同一张的先对行、再对行里的格子，
+/// 表格之间的段各自再对。加行又改格时，按段对会把别的行里一样的字对上
+fn align_units(old: &[&Unit], new: &[&Unit], oh: &[u64], nh: &[u64]) -> Vec<Step> {
+    let flat = align(oh, nh);
+    let (ot, nt) = (tables_of(old), tables_of(new));
+    if ot.is_empty() || nt.is_empty() || flat.iter().all(|s| matches!(s, Step::Same(..))) {
+        return flat;
+    }
+    let owner = |tables: &[Rows], n: usize| -> Vec<Option<usize>> {
+        let mut v = vec![None; n];
+        for (k, t) in tables.iter().enumerate() {
+            v[t.range.0..t.range.1].fill(Some(k));
+        }
+        v
+    };
+    let (oo, no) = (owner(&ot, old.len()), owner(&nt, new.len()));
+    let mut votes: HashMap<(usize, usize), usize> = HashMap::new();
+    for s in &flat {
+        if let Step::Same(i, j) = *s
+            && let (Some(a), Some(b)) = (oo[i], no[j])
+        {
+            *votes.entry((a, b)).or_default() += 1;
+        }
+    }
+    let mut same: Vec<(usize, usize)> = votes
+        .iter()
+        .filter(|((a, b), n)| {
+            votes
+                .iter()
+                .all(|((x, y), m)| (x, y) == (a, b) || (x != a && y != b) || m < n)
+        })
+        .map(|(k, _)| *k)
+        .collect();
+    same.sort_unstable();
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let plain = |out: &mut Vec<Step>, i: (usize, usize), j: (usize, usize)| {
+        out.extend(shifted(align(&oh[i.0..i.1], &nh[j.0..j.1]), i.0, j.0));
+    };
+    for (a, b) in same {
+        let (a, b) = (&ot[a], &nt[b]);
+        if a.range.0 < i || b.range.0 < j {
+            continue;
+        }
+        plain(&mut out, (i, a.range.0), (j, b.range.0));
+        out.push(Step::Cut);
+        align_rows(a, b, old, new, oh, nh, &mut out);
+        (i, j) = (a.range.1, b.range.1);
+    }
+    plain(&mut out, (i, old.len()), (j, new.len()));
+    out
+}
+
+fn shifted(steps: Vec<Step>, i: usize, j: usize) -> impl Iterator<Item = Step> {
+    steps.into_iter().map(move |s| match s {
+        Step::Same(a, b) => Step::Same(a + i, b + j),
+        Step::Old(a) => Step::Old(a + i),
+        Step::New(b) => Step::New(b + j),
+        Step::Cut => Step::Cut,
+    })
+}
+
+/// 同一张表格：行按整行的看法对，没对上的按 [`row_score`] 配，剩下的整行加、整行删；配上的行再对格子
+fn align_rows(
+    a: &Rows,
+    b: &Rows,
+    old: &[&Unit],
+    new: &[&Unit],
+    oh: &[u64],
+    nh: &[u64],
+    out: &mut Vec<Step>,
+) {
+    let key = |h: &[u64], r: &(usize, usize)| {
+        let row: Vec<String> = h[r.0..r.1].iter().map(u64::to_string).collect();
+        hash(&row.join(","))
+    };
+    let ok: Vec<u64> = a.rows.iter().map(|r| key(oh, r)).collect();
+    let nk: Vec<u64> = b.rows.iter().map(|r| key(nh, r)).collect();
+    let pair = |x: usize, y: usize, out: &mut Vec<Step>| {
+        let (o, n) = (a.rows[x], b.rows[y]);
+        if o.1 - o.0 == n.1 - n.0 {
+            for (i, j) in (o.0..o.1).zip(n.0..n.1) {
+                if oh[i] == nh[j] {
+                    out.push(Step::Same(i, j));
+                } else {
+                    out.extend([Step::Old(i), Step::New(j)]);
+                }
+            }
+        } else {
+            out.extend(shifted(align(&oh[o.0..o.1], &nh[n.0..n.1]), o.0, n.0));
+        }
+        out.push(Step::Cut);
+    };
+    let whole = |rows: &[usize], olds: bool, out: &mut Vec<Step>| {
+        for &x in rows {
+            if olds {
+                out.extend((a.rows[x].0..a.rows[x].1).map(Step::Old));
+            } else {
+                out.extend((b.rows[x].0..b.rows[x].1).map(Step::New));
+            }
+        }
+        if !rows.is_empty() {
+            out.push(Step::Cut);
+        }
+    };
+    // 没对上的几行：两边行数一样、又没有像的就按先后配（整行重写）
+    let loose = |xs: &[usize], ys: &[usize], out: &mut Vec<Step>| {
+        if xs.len() == ys.len() {
+            for (&x, &y) in xs.iter().zip(ys) {
+                pair(x, y, out);
+            }
+        } else {
+            whole(xs, true, out);
+            whole(ys, false, out);
+        }
+    };
+    let flush = |xs: &mut Vec<usize>, ys: &mut Vec<usize>, out: &mut Vec<Step>| {
+        let score = |i: usize, j: usize| {
+            let (o, n) = (a.rows[xs[i]], b.rows[ys[j]]);
+            row_score(&old[o.0..o.1], &new[n.0..n.1])
+        };
+        let (mut i, mut j) = (0, 0);
+        for (x, y) in best_pairs(xs.len(), ys.len(), score) {
+            loose(&xs[i..x], &ys[j..y], out);
+            pair(xs[x], ys[y], out);
+            (i, j) = (x + 1, y + 1);
+        }
+        loose(&xs[i..], &ys[j..], out);
+        xs.clear();
+        ys.clear();
+    };
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
+    for s in align(&ok, &nk) {
+        match s {
+            Step::Same(x, y) => {
+                flush(&mut xs, &mut ys, out);
+                pair(x, y, out);
+            }
+            Step::Old(x) => xs.push(x),
+            Step::New(y) => ys.push(y),
+            Step::Cut => {}
+        }
+    }
+    flush(&mut xs, &mut ys, out);
+}
+
+/// 两行有多像（0–1）：第一格多半是这一行的名字，占一半多一点；其余看有几格一样
+fn row_score(old: &[&Unit], new: &[&Unit]) -> f64 {
+    let (Some((of, or)), Some((nf, nr))) = (old.split_first(), new.split_first()) else {
+        return 0.0;
+    };
+    let first = if of.look == nf.look {
+        1.0
+    } else {
+        similar(&of.p.plain, &nf.p.plain) * 0.9
+    };
+    if or.is_empty() && nr.is_empty() {
+        return first;
+    }
+    let mut bag: HashMap<&str, usize> = HashMap::new();
+    for u in or {
+        *bag.entry(&u.look).or_default() += 1;
+    }
+    let mut common = 0;
+    for u in nr {
+        if let Some(n) = bag.get_mut(u.look.as_str()).filter(|n| **n > 0) {
+            *n -= 1;
+            common += 1;
+        }
+    }
+    0.55 * first + 0.45 * (2 * common) as f64 / (or.len() + nr.len()) as f64
+}
+
+/// 按分配对：单调、总分最大，太不像的不配；太大的不算（交空的）
+fn best_pairs(n: usize, m: usize, score: impl Fn(usize, usize) -> f64) -> Vec<(usize, usize)> {
+    const AT_LEAST: f64 = 0.2;
+    crate::compare::pair_by(n, m, |i, j| Some(score(i, j)).filter(|s| *s >= AT_LEAST))
 }
 
 /// 两段字的相似度（字的二元组的 Dice 系数，0–1）
@@ -626,7 +857,7 @@ fn group_items(
 ) {
     let oh: Vec<u64> = old.iter().map(|u| hash(&u.look)).collect();
     let nh: Vec<u64> = new.iter().map(|u| hash(&u.look)).collect();
-    let steps = align(&oh, &nh);
+    let steps = align_units(old, new, &oh, &nh);
     // 每个新段前面最近的旧段（段号）
     let mut prev: Vec<usize> = vec![0; new.len()];
     let mut last = 0;
@@ -638,6 +869,7 @@ fn group_items(
             }
             Step::Old(i) => last = old[i].p.para,
             Step::New(j) => prev[j] = last,
+            Step::Cut => {}
         }
     }
     // 没对上的几截各自配对；顺带记每个新段在改之前的文档里夹在哪（见 `Spot::range`）
@@ -647,21 +879,29 @@ fn group_items(
         wide: vec![(0, 0); new.len()],
     };
     let (mut run_o, mut run_n): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
-    let mut anchor = 0;
+    // 前面最近一段一样的（或上一行的末尾）、到它后面删掉的最后一段
+    let mut near = (0, 0);
     for s in &steps {
         match *s {
             Step::Same(i, _) => {
                 flush(
-                    old, new, anchor, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
+                    old, new, near, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
                 );
-                anchor = old[i].p.para;
+                near = (old[i].p.para, old[i].p.para);
+            }
+            Step::Cut => {
+                let rewritten = !run_o.is_empty() && !run_n.is_empty();
+                let top = flush(
+                    old, new, near, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
+                );
+                near = (if rewritten { top } else { near.0 }, top);
             }
             Step::Old(i) => run_o.push(i),
             Step::New(j) => run_n.push(j),
         }
     }
     flush(
-        old, new, anchor, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
+        old, new, near, &mut run_o, &mut run_n, &mut pairs, &mut gaps,
     );
     let body = new
         .first()
@@ -676,13 +916,14 @@ fn group_items(
                 Step::New(j) => {
                     body_map.entry(new[j].p.para).or_insert(prev[j]);
                 }
-                Step::Old(_) => {}
+                Step::Old(_) | Step::Cut => {}
             }
         }
     }
     let start = items.len();
     for s in &pairs {
         items.push(match *s {
+            Step::Cut => continue,
             Step::Same(i, j) => {
                 let mut it = changed(old[i], new[j]);
                 if body {
@@ -712,19 +953,21 @@ struct Gaps {
     wide: Vec<(usize, usize)>,
 }
 
-/// 没对上的一截配对，记进 `pairs` 和 `gaps`；`anchor` 是这一截前面一样的那段（没有是 0）
+/// 没对上的一截配对，记进 `pairs` 和 `gaps`；`near` 是这一截前面一样的那段（没有是 0）和它后面已经删掉的最后一段。
+/// 交回这一截里删掉的最后一段
 #[allow(clippy::too_many_arguments)]
 fn flush(
     old: &[&Unit],
     new: &[&Unit],
-    anchor: usize,
+    near: (usize, usize),
     run_o: &mut Vec<usize>,
     run_n: &mut Vec<usize>,
     pairs: &mut Vec<Step>,
     gaps: &mut Gaps,
-) {
+) -> usize {
+    let (anchor, reach) = near;
     if run_o.is_empty() && run_n.is_empty() {
-        return;
+        return reach;
     }
     let o: Vec<&Unit> = run_o.iter().map(|&i| old[i]).collect();
     let n: Vec<&Unit> = run_n.iter().map(|&j| new[j]).collect();
@@ -732,13 +975,13 @@ fn flush(
         .iter()
         .map(|&i| old[i].p.para)
         .max()
-        .unwrap_or(anchor)
-        .max(anchor);
+        .unwrap_or(reach)
+        .max(reach);
     for &j in run_n.iter() {
         gaps.wide[j] = (anchor, top);
     }
     // 加的段：按配好的先后，夹在前后两个配上的段之间（中间删掉的段都算）
-    let (mut lo, mut hi, mut waiting) = (anchor, anchor, Vec::new());
+    let (mut lo, mut hi, mut waiting) = (anchor, reach, Vec::new());
     let mut close = |lo: usize, hi: usize, waiting: &mut Vec<usize>| {
         for j in waiting.drain(..) {
             gaps.tight[j] = (lo, hi.max(lo));
@@ -749,6 +992,7 @@ fn flush(
             Step::Same(a, b) => Step::Same(run_o[a], run_n[b]),
             Step::Old(a) => Step::Old(run_o[a]),
             Step::New(b) => Step::New(run_n[b]),
+            Step::Cut => continue,
         };
         match s {
             Step::Same(i, _) => {
@@ -758,12 +1002,14 @@ fn flush(
             }
             Step::Old(i) => hi = hi.max(old[i].p.para),
             Step::New(j) => waiting.push(j),
+            Step::Cut => {}
         }
         pairs.push(s);
     }
     close(lo, hi, &mut waiting);
     run_o.clear();
     run_n.clear();
+    top
 }
 
 /// 这一段在改之前的文档里的位置：正文是段号，脚注、批注这类是它在正文的哪一段（新段的先写新编号，回头换）

@@ -819,6 +819,7 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
         ok: leftovers == 0,
         detail: format!("残留 {leftovers} 处"),
     });
+    out.extend(check_picture_lines(pkg, &styles, plan)?);
     if !plan.style_map.is_empty() {
         out.push(Check {
             item: "排版计划：需映射的样式已不再使用".into(),
@@ -842,6 +843,98 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
         });
     }
     Ok(out)
+}
+
+/// 段里自己的嵌入式图（`wp:inline`，没写 `position:absolute` 的 VML 形状；文本框里的归里面那一段，兼容副本不算）
+fn inline_pictures(p: Node) -> usize {
+    p.descendants()
+        .filter(|d| {
+            let shown = is(d, crate::images::NS_WP, "inline")
+                || (d.tag_name().namespace() == Some(NS_V)
+                    && d.tag_name().name() != "shapetype"
+                    && d.parent()
+                        .is_some_and(|x| is(&x, NS_W, "pict") || is(&x, NS_W, "object"))
+                    && !d
+                        .attribute("style")
+                        .unwrap_or("")
+                        .replace(' ', "")
+                        .contains("position:absolute"));
+            shown
+                && !crate::dom::in_fallback(*d)
+                && d.ancestors().find(|a| is(a, NS_W, "p")) == Some(p)
+        })
+        .count()
+}
+
+/// 含嵌入式图的段（受保护的分节除外），生效的行距不能是固定值：图会被裁成一条
+fn check_picture_lines(pkg: &Package, styles: &Styles, plan: &Plan) -> Result<Vec<Check>> {
+    let default_para = styles
+        .by_id
+        .iter()
+        .find(|(_, s)| {
+            wattr(&s.node, "type") == Some("paragraph") && wattr(&s.node, "default") == Some("1")
+        })
+        .map(|(id, _)| id.as_str());
+    let (mut fixed, mut cut) = (false, Vec::new());
+    for part in story_parts(pkg) {
+        if part.ends_with("comments.xml") {
+            continue;
+        }
+        let xml = pkg.get_str(&part)?;
+        let doc = parse(&xml)?;
+        let main = part == "word/document.xml";
+        let sections = section_map(&doc);
+        for (i, p) in doc.descendants().filter(|n| is(n, NS_W, "p")).enumerate() {
+            if inline_pictures(p) == 0 || (main && plan.is_protected(section_of(&p, &sections))) {
+                continue;
+            }
+            let ppr = child(p, "pPr");
+            let id = ppr
+                .and_then(|pp| child(pp, "pStyle"))
+                .and_then(|s| wattr(&s, "val"));
+            let mut acc = BTreeMap::new();
+            layer(&mut acc, styles.defaults_ppr, &["spacing"]);
+            for s in style_chain(styles, id.or(default_para)) {
+                layer(&mut acc, child(s, "pPr"), &["spacing"]);
+            }
+            layer(&mut acc, ppr, &["spacing"]);
+            let rule = acc
+                .get("spacing")
+                .and_then(|a| a.get("lineRule"))
+                .map(String::as_str);
+            fixed |= matches!(rule, Some("exact" | "atLeast"));
+            if rule == Some("exact") {
+                cut.push(if main {
+                    format!("第 {} 段", i + 1)
+                } else {
+                    format!("{part} 第 {} 段", i + 1)
+                });
+            }
+        }
+    }
+    // 没有图、或图所在的段没用磅值行距的不列这一项
+    if !fixed {
+        return Ok(Vec::new());
+    }
+    let more = cut.len().saturating_sub(10);
+    Ok(vec![Check {
+        item: "图片：所在段的行距不裁图".into(),
+        ok: cut.is_empty(),
+        detail: if cut.is_empty() {
+            "有嵌入式图片的段都不是固定行距".into()
+        } else {
+            cut.truncate(10);
+            format!(
+                "固定行距会把图裁成一条：{}{}",
+                cut.join("、"),
+                if more > 0 {
+                    format!("，还有 {more} 段")
+                } else {
+                    String::new()
+                }
+            )
+        },
+    }])
 }
 
 /// 按样式名核对几类样子（目录分级、表注……）：(报告里的名字, 样式名, 规范)

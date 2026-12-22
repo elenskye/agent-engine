@@ -360,6 +360,124 @@ fn fields_and_formulas() {
     assert!(out.items[0].note.is_none(), "{:?}", out.items[0]);
 }
 
+/// 域的头（开头、域代码、分隔）和尾，中间的字自己放，能跨段
+fn field_head(instr: &str) -> String {
+    let whole = field(instr, "\u{1}");
+    whole[..whole.find("<w:r><w:t").unwrap()].to_string()
+}
+
+const FIELD_END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+fn document_xml(b: &[u8]) -> String {
+    Document::open(b)
+        .unwrap()
+        .package()
+        .get_str("word/document.xml")
+        .unwrap()
+}
+
+/// 域跨好几段（目录、参考文献表）：开头、结尾落在不同的改动里也能全部接受、全部拒绝，域一直是整的
+#[test]
+fn fields_across_paragraphs_survive_reject() {
+    let head = field_head("ADDIN TEST");
+    let file = |b: String| bytes(&doc(&b, &[]));
+    let p = |x: &str| para("", x);
+    let old = file(
+        p(&r("正文开头"))
+            + &p(&(head.clone() + &r("参考条目甲的内容很长很长")))
+            + &p(&(r("参考条目乙的内容很长很长") + FIELD_END))
+            + &p(&r("正文结尾")),
+    );
+    let cases = [
+        // 结尾挪到新加的一段里
+        p(&(head.clone() + &r("参考条目甲的内容很长很长")))
+            + &p(&r("参考条目乙的内容很长很长"))
+            + &p(FIELD_END),
+        // 开头那段换了、尾上加一段
+        p(&(head.clone() + &r("完全另写的一条文献在这里")))
+            + &p(&r("参考条目乙的内容很长很长"))
+            + &p(&(r("新加的条目丙") + FIELD_END)),
+        // 开头和字、结尾和字在同一个 run 里
+        p(&(head
+            .replace("</w:r><w:r>", "")
+            .replace("</w:r>", "<w:t>换掉的头一条字数也不少</w:t></w:r>")))
+            + &p(&r("参考条目乙的内容很长很长"))
+            + &p(
+                r#"<w:r><w:rPr><w:b/></w:rPr><w:t>新的一条</w:t><w:fldChar w:fldCharType="end"/></w:r>"#,
+            ),
+    ];
+    for (k, body) in cases.into_iter().enumerate() {
+        let new = file(p(&r("正文开头")) + &body + &p(&r("正文结尾")));
+        let out = both(&old, &new);
+        for action in [Action::Accept, Action::Reject] {
+            let xml = document_xml(&decide(&out.bytes, action));
+            let of = |t: &str| xml.find(&format!(r#"w:fldCharType="{t}""#));
+            let (b, s, e) = (of("begin"), of("separate"), of("end"));
+            assert!(b.is_some() && b < s && s < e, "第 {k} 组 {action:?}：{xml}");
+        }
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("域") && w.contains("全部拒绝")),
+            "第 {k} 组：{:?}",
+            out.warnings
+        );
+        // 域里第一段换掉的旧字留在域里面，更新域时不会剩在外面
+        if k == 1 {
+            let xml = document_xml(&decide(&out.bytes, Action::Reject));
+            assert!(
+                xml.find("separate").unwrap() < xml.find("参考条目甲").unwrap(),
+                "{xml}"
+            );
+        }
+    }
+    // 整个域都在加的几段里：照旧整块标插入，拒绝后一点不剩，不用提醒
+    let plain = file(p(&r("正文开头")) + &p(&r("正文结尾")));
+    let out = both(&plain, &old);
+    assert!(!document_xml(&decide(&out.bytes, Action::Reject)).contains("fldChar"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+/// 整张新加的表格有上下合并的格子：全部拒绝时整张去掉；只加了合并块里的一行的照旧做不了，写进提醒
+#[test]
+fn added_tables_with_merged_cells_are_rejected_whole() {
+    let merged = |t: String, from: usize| {
+        let mut k = 0;
+        t.split("</w:tcPr>")
+            .map(|x| x.to_string())
+            .reduce(|a, b| {
+                k += 1;
+                // 每行两格：第一列从第 from 行起合并
+                let m = match (k % 2 == 1, k / 2) {
+                    (true, row) if row == from => r#"<w:vMerge w:val="restart"/>"#,
+                    (true, row) if row > from => "<w:vMerge/>",
+                    _ => "",
+                };
+                format!("{a}{m}</w:tcPr>{b}")
+            })
+            .unwrap()
+    };
+    let (p1, p2) = (para("", &r("表前面的话。")), para("", &r("表后面的话。")));
+    let rows: &[&[&str]] = &[&["甲", "一"], &["", "二"], &["", "三"]];
+    let old = bytes(&doc(&format!("{p1}{p2}"), &[]));
+    let new = bytes(&doc(&format!("{p1}{}{p2}", merged(table(rows), 0)), &[]));
+    let out = both(&old, &new);
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+
+    let old = bytes(&doc(
+        &format!("{p1}{}{p2}", merged(table(&rows[..2]), 0)),
+        &[],
+    ));
+    let out = run(&old, &new);
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("全部拒绝") && w.contains("上下合并")),
+        "{:?}",
+        out.warnings
+    );
+}
+
 #[test]
 fn same_text_gives_no_file() {
     let a = bytes(&samples::build_compare_old());

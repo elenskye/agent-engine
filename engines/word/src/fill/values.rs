@@ -939,7 +939,7 @@ impl<'v> Run<'v> {
         for s in segs {
             match s {
                 ISeg::Node(n) => out.extend(self.inline_node(n, scope, st)?),
-                ISeg::Var { key, nodes } => out.extend(self.var(&key, nodes, scope)),
+                ISeg::Var { key, nodes } => out.extend(self.var(&key, nodes, scope)?),
                 ISeg::Block {
                     key,
                     inv,
@@ -1017,15 +1017,17 @@ impl<'v> Run<'v> {
     }
 
     /// `{{key}}` 换成值：run 的格式照标记的第一个 run，标记里不是 run 的（书签、拼写标记）留着
-    fn var(&mut self, key: &str, nodes: Vec<Node>, scope: &Scope<'v>) -> Vec<Node> {
+    fn var(&mut self, key: &str, nodes: Vec<Node>, scope: &Scope<'v>) -> Result<Vec<Node>> {
         if self.frozen > 0 {
             self.left.insert(key.to_string());
-            return nodes;
+            return Ok(nodes);
         }
         let shown = self.shown(scope, key);
         let text = match self.lookup(scope, key) {
             Some(v) => match text_of(v) {
                 Some(t) => t,
+                // 列表的项不是字：每一项都填不了，留着标记也没有意义，写之前就说清楚
+                None if key == "." => return Err(self.not_text_item(scope, &shown, v)),
                 None => {
                     if !self.rejected.iter().any(|r| r.key == shown) {
                         self.rejected.push(Rejected {
@@ -1038,16 +1040,16 @@ impl<'v> Run<'v> {
                         });
                     }
                     self.unfilled.add(&shown, "placeholder", self.place, 1);
-                    return nodes;
+                    return Ok(nodes);
                 }
             },
             None if self.missing == Missing::Keep => {
                 self.unfilled.add(&shown, "placeholder", self.place, 1);
-                return nodes;
+                return Ok(nodes);
             }
             None => {
                 self.blanked.insert(shown);
-                return nodes.into_iter().filter(|n| !is_run(n, &self.w)).collect();
+                return Ok(nodes.into_iter().filter(|n| !is_run(n, &self.w)).collect());
             }
         };
         self.filled.add(&shown, "placeholder", self.place, 1);
@@ -1069,7 +1071,36 @@ impl<'v> Run<'v> {
                 _ => out.push(n),
             }
         }
-        out
+        Ok(out)
+    }
+
+    /// `{{.}}` 碰到对象或数组：哪个键的第几项、模板或值该怎么写
+    fn not_text_item(&self, scope: &Scope<'v>, shown: &str, v: &'v Value) -> Error {
+        let name = scope.frames.last().map_or("", |f| f.1.as_str());
+        let outer = Scope {
+            frames: scope.frames[..scope.frames.len().saturating_sub(1)].to_vec(),
+        };
+        let nth = self
+            .peek(&outer, name)
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().position(|x| std::ptr::eq(x, v)))
+            .map(|i| format!("的第 {} 项", i + 1))
+            .unwrap_or_default();
+        let (kind, how) = match v.as_object() {
+            Some(o) => {
+                let keys: Vec<String> = o.keys().take(6).map(|k| format!("{{{{{k}}}}}")).collect();
+                let keys = if keys.is_empty() {
+                    "{{名字}}".to_string()
+                } else {
+                    keys.join("、")
+                };
+                ("对象", format!("模板里改写它的键：{keys}"))
+            }
+            None => ("数组", "模板里再套一层 {{#.}}{{.}}{{/.}}".to_string()),
+        };
+        Error::BadArgs(format!(
+            "values 里 {shown}{nth}是{kind}，模板在区块 {{{{#{name}}}}} 里写的是 {{{{.}}}}，要的是字：{how}；或者把这个列表的每一项都给成字"
+        ))
     }
 
     // ---------- 重复出来的几份：id 不重 ----------

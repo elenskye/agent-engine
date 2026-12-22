@@ -394,6 +394,37 @@ fn template_mistakes_are_not_editable() {
     assert!(why.contains("一处都没填进去"), "{why}");
 }
 
+/// `{{.}}` 碰到对象、嵌套的数组：写之前就报 `bad_args`，说出哪个键的第几项、该怎么写
+#[test]
+fn dot_needs_text_items() {
+    let doc = with_body(
+        samples::build_fill_resume(),
+        &(p("{{#awards}}") + &p("奖：{{.}}") + &p("{{/awards}}") + &p("{{#who}}{{.}}{{/who}}")),
+    );
+    let bad = |values: Value| match fill(&doc, json!({ "values": values })) {
+        Err(Error::BadArgs(why)) => why,
+        other => panic!("预期 bad_args，实际 {:?}", other.map(|o| o.filled)),
+    };
+    let why = bad(json!({"awards": ["甲", {"name": "x", "year": 2020}]}));
+    for part in ["awards", "第 2 项", "对象", "{{name}}", "{{year}}"] {
+        assert!(why.contains(part), "{why}");
+    }
+    let why = bad(json!({"awards": [["x", "y"]]}));
+    for part in ["awards", "第 1 项", "数组", "{{#.}}{{.}}{{/.}}"] {
+        assert!(why.contains(part), "{why}");
+    }
+    // 区块的值本身是对象
+    let why = bad(json!({"awards": ["甲"], "who": {"name": "x"}}));
+    assert!(why.contains("who") && why.contains("{{name}}"), "{why}");
+    // 照说的写就填得上：数组再套一层
+    let doc = with_body(
+        samples::build_fill_resume(),
+        &p("{{#rows}}{{#.}}{{.}}；{{/.}}{{/rows}}"),
+    );
+    let out = fill(&doc, json!({"values": {"rows": [["甲", "乙"], ["丙"]]}})).unwrap();
+    assert_eq!(body_texts(&out)[0], "甲；乙；丙；");
+}
+
 #[test]
 fn repeated_block_with_footnote_is_refused() {
     let body = format!(

@@ -66,7 +66,11 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
                 align_label(a)
             ));
         }
-        if r.table_bib_paragraphs > 0
+        if r.picture_lines_relaxed > 0 {
+            s.push_str(&format!("- 有嵌入式图片的段落：{} 个从固定行距改成「最小值」（磅值不变；固定行距会裁掉图片）\n", r.picture_lines_relaxed));
+        }
+        if r.picture_lines_relaxed > 0
+            || r.table_bib_paragraphs > 0
             || r.page_breaks_not_doubled > 0
             || !r.own_indent_styles.is_empty()
             || r.own_indent_paragraphs > 0

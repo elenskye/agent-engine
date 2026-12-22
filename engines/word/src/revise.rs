@@ -700,13 +700,10 @@ fn plan<'a, 'i>(
                             || is(&d, "commentRangeEnd")
                             || is(&d, "commentReference")
                     });
-                    let merged = tr.descendants().any(|d| is(&d, "vMerge"));
                     if nested {
                         why = Some("是表格里的表格的行，请在 Word 里处理".into());
                     } else if comments {
                         why = Some("这一行里有批注，删行会带走批注，请在 Word 里处理".into());
-                    } else if merged {
-                        why = Some("这一行有上下合并的格子，请在 Word 里处理".into());
                     } else {
                         rows.push(tr);
                     }
@@ -781,9 +778,20 @@ fn side_effects(
             .filter(|o| *o != me && !alive.contains(o))
             .collect()
     };
+    // 有上下合并格子的行：整张表格这次一起删的不会剩下半块，只删几行的不做
+    let gone_rows: HashSet<NodeId> = planned
+        .iter()
+        .flat_map(|p| p.rows.iter().map(Node::id))
+        .collect();
     let mut more: BTreeMap<usize, String> = BTreeMap::new();
     for p in planned {
         let mut why: Vec<String> = Vec::new();
+        if p.rows.iter().any(|tr| {
+            tr.descendants().any(|d| is(&d, "vMerge"))
+                && !tr.parent().is_some_and(|t| dropped_table(t, &gone_rows))
+        }) {
+            why.push("这一行有上下合并的格子，请在 Word 里处理".into());
+        }
         let mut hit: BTreeSet<usize> = BTreeSet::new();
         for n in &p.removed {
             hit.extend(others(*n, p.index, true));
