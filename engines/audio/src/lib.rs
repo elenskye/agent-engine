@@ -8,11 +8,15 @@ mod error;
 pub mod limits;
 #[cfg(feature = "local-sensevoice")]
 pub mod local;
+pub mod merge;
 pub mod pcm;
+pub mod plan;
 #[cfg(all(target_os = "macos", feature = "local-sensevoice"))]
 mod sys;
 pub mod time;
 pub mod transcript;
+#[cfg(feature = "decode")]
+pub mod vad;
 
 pub use engine_core::{Cancel, Cancelled};
 pub use error::Error;
