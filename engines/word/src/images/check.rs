@@ -2,15 +2,17 @@
 //!
 //! - 新文件重新列出图片（`list`），和「改之前的列表 + 说好的改动」逐张比：个数、先后、在第几段、嵌入还是浮动、大小、
 //!   格式、像素、替代文字；插的带图题的，紧跟的图题字对得上。
-//! - 换的、插的那张（`picture`，`create` 也用）：自己从文件里找 `a:blip`、关系、部件、内容类型。交来的本来就能插的，
-//!   部件字节和它一样；转过的，位图认得出、方向是正的、宽高比和原图转正后一样；带矢量的，原图得是 SVG，矢量部件是
-//!   合法的 SVG、没有脚本和外链。处理图片的结果（`office::prepare`）不拿来当证据。
+//! - 换的、插的那张（`picture`，`create` 也用）：自己从文件里找 `a:blip`、关系、部件、内容类型。读不出
+//!   拍摄位置；交来的本来就能插的，部件字节和它一样，带位置的只许去掉元数据、像素数据一样（`engine_image::verify`）；
+//!   转过的，位图认得出、方向是正的、宽高比和原图转正后一样；带矢量的，原图得是 SVG，矢量部件是合法的 SVG、没有
+//!   脚本和外链。处理图片的结果（`office::prepare`）不拿来当证据。
 //! - 包：改到的部件里每个 `r:` 属性都指得到关系；没有没人用的媒体部件和图片关系、没有缺内容类型的部件（原来就有的
 //!   不算）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine_image::sniff::{self, Format, Kind};
+use engine_image::verify::Match;
 use roxmltree::Node;
 
 use super::{EMU_PER_CM, Image, NS_ASVG, SVG_EXT, Spot, blip_of, edit::OpKind, is_el, list_with};
@@ -301,6 +303,7 @@ pub(crate) fn picture(
                 return Err(format!("{part} 不是 SVG"));
             }
             let drawn = clean_svg(bytes).map_err(|why| format!("{part} {why}"))?;
+            engine_image::verify::vector(bytes).map_err(|why| format!("{part} {why}"))?;
             if !same_shape(drawn, size) {
                 return Err(format!("{part} 和它的 PNG 宽高比不一样"));
             }
@@ -309,17 +312,15 @@ pub(crate) fn picture(
     }
 
     // 位图和交来的文件
+    let kept =
+        engine_image::verify::bitmap(source, bytes).map_err(|why| format!("{part} {why}"))?;
     let Some(of) = of.filter(|p| p.format != Format::Svg) else {
         return Ok(());
     };
-    let native = matches!(of.format, Format::Png | Format::Jpeg | Format::Gif);
-    if native && of.orientation == 1 {
-        if bytes != source {
-            return Err(format!("{part} 的字节不是交来的文件"));
-        }
-    } else if !of
-        .size()
-        .is_some_and(|(w, h)| same_shape((f64::from(w), f64::from(h)), size))
+    if kept == Match::Redone
+        && !of
+            .size()
+            .is_some_and(|(w, h)| same_shape((f64::from(w), f64::from(h)), size))
     {
         return Err(format!("{part} 的宽高比和原图（转正以后）不一样"));
     }

@@ -4,7 +4,8 @@
 //! 别的东西逐个不变，没换的图片字节不变。格子一格不差；没点名的部件逐字节一样；没人用的图片部件去掉。
 //! 图片文件头、默认名字、像素换 EMU、按行高往下数各写一份（想法同 `image/`，代码不共用）。转过格式的图不重转一遍
 //! 对答案：从新文件里读出位图和矢量两个部件，查位图认得出、已经是正的、比例和原图转正后一样，SVG 部件是干净的，
-//! 关系和内容类型对；不用转的（方向正的 PNG、JPEG、GIF）字节要和原文件一样。
+//! 关系和内容类型对；不用转的（方向正的 PNG、JPEG、GIF）字节要和原文件一样，带拍摄位置的只许去掉元数据、
+//! 像素数据一样；都读不出位置（`engine_image::verify`）。
 use super::chart_doc::flat;
 use super::charts::{
     N, Sheet, anchor_node, check, dom, drawing_in_order, find_sheet, has_members, overrides,
@@ -16,6 +17,7 @@ use crate::error::{Error, Result};
 use crate::image::{AddImage, ImageRequest};
 use crate::{Cancel, Open};
 use engine_image::sniff::{self, Format};
+use engine_image::verify::{Match, bitmap, vector};
 use quick_xml::events::Event;
 use std::collections::{HashMap, HashSet};
 
@@ -85,10 +87,10 @@ fn image_type(format: &str) -> &'static str {
 
 /// 请求里的一个文件该变成什么样。
 enum Source<'r> {
-    /// 不用转的：字节照原样。宽、高（像素）。
+    /// 不用转的：字节照原样，最多去掉位置。宽、高（像素）。
     Same(&'r [u8], u32, u32),
     /// 要转成 PNG、JPEG 的：转正后的宽、高。
-    Turned(u32, u32),
+    Turned(&'r [u8], u32, u32),
     /// SVG：按它自己写的宽高，读得出才有。
     Vector(Option<(u32, u32)>),
 }
@@ -114,7 +116,7 @@ fn source<'r>(req: &'r ImageRequest, path: &str) -> Result<Source<'r>> {
         return fail();
     }
     if !matches!(format, Format::Png | Format::Jpeg | Format::Gif) || probe.orientation != 1 {
-        return Ok(Source::Turned(w, h));
+        return Ok(Source::Turned(b, w, h));
     }
     // 自己的读法读得出的，两边要一样
     if dims(b).is_some_and(|d| d != (format.name(), w, h)) {
@@ -156,12 +158,18 @@ fn picture(new: &Zip<'_>, drawing: &str, pic: &N, from: &Source<'_>) -> Result<(
         .unwrap_or_default();
     let upright = || sniff::probe(&bytes).is_ok_and(|p| p.orientation == 1);
     match (from, vectors.as_slice()) {
-        (Source::Same(b, w, h), []) if bytes == *b => Ok((*w, *h)),
-        (Source::Turned(fw, fh), [])
-            if matches!(format, "png" | "jpeg") && upright() && scaled_from((w, h), (*fw, *fh)) =>
-        {
-            Ok((*fw, *fh))
-        }
+        (Source::Same(b, fw, fh) | Source::Turned(b, fw, fh), []) => match bitmap(b, &bytes) {
+            Ok(Match::Same | Match::Stripped) => Ok((*fw, *fh)),
+            // 没写完的也要重新编码
+            Ok(Match::Redone)
+                if matches!(format, "png" | "jpeg")
+                    && upright()
+                    && scaled_from((w, h), (*fw, *fh)) =>
+            {
+                Ok((*fw, *fh))
+            }
+            _ => fail(),
+        },
         (Source::Vector(_), []) if format == "png" && upright() => Ok((w, h)),
         (Source::Vector(_), [ext]) if format == "png" && upright() => {
             let rid = ext
@@ -169,7 +177,8 @@ fn picture(new: &Zip<'_>, drawing: &str, pic: &N, from: &Source<'_>) -> Result<(
                 .filter(|_| ext.attr("uri") == Some(SVG_URI))
                 .and_then(|b| b.attr("embed"))
                 .ok_or(Error::VerifyFailed)?;
-            if !clean_svg(&data(new, drawing, rid)?) {
+            let svg = data(new, drawing, rid)?;
+            if !clean_svg(&svg) || vector(&svg).is_err() {
                 return fail();
             }
             Ok((w, h))

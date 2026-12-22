@@ -3,6 +3,8 @@ pub mod aigc;
 pub mod c2pa;
 pub mod exif;
 mod extract;
+#[cfg(feature = "svg")]
+pub(crate) mod private;
 pub mod write;
 pub mod xmp;
 #[cfg(feature = "svg")]

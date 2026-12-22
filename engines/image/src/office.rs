@@ -2,7 +2,7 @@
 //! 原图是干净的 SVG 时另带一份矢量。部件、关系、内容类型和摆在哪由各家自己管。
 //!
 //! 交回的位图保证：是 PNG、JPEG 或 GIF；像素已经是正的、方向标记是 1 或没写，**文档里不许再照 EXIF 转第二次**；
-//! 字节和像素都在给的上限以内。
+//! 字节和像素都在给的上限以内；读不出拍摄位置和设备序列号（站主 2026-12-22 定），拍摄时间、机型、AI 生成标识照留。
 
 use engine_core::Cancel;
 
@@ -13,7 +13,8 @@ use crate::limits::{
     OFFICE_SVG_DPI, OFFICE_SVG_MIN_EDGE,
 };
 use crate::meta::aigc::Mark;
-use crate::meta::write::{self, Plan, Policy, Target};
+use crate::meta::private::{self, Private};
+use crate::meta::write::{self, Plan, Target};
 use crate::meta::{self, Extracted, xmp};
 use crate::pipeline::{Out, encode_within};
 use crate::sniff::{self, Format, Kind, Structure};
@@ -61,7 +62,7 @@ pub struct Prepared {
     /// 原图写的 DPI，没写、不在 10–2400 之间、
     /// 横竖不一样的（TIFF 除外）按 96。为上限缩过像素的，自然宽高不变。
     pub natural_inches: (f64, f64),
-    /// 给模型的短句：转了什么、为什么没留矢量、什么没带过来。原样交回的是空的。
+    /// 给模型的短句：转了什么、去掉了位置、为什么没留矢量、什么没带过来。原样交回的是空的。
     pub notes: Vec<String>,
 }
 
@@ -127,11 +128,12 @@ impl Prepared {
 
 /// 把一张图处理成能写进 Office 文档的样子。`file_name` 只用来写说明和认没有文件头的 SVG，可以带路径。
 ///
-/// - PNG、JPEG、GIF 方向是 1、在上限以内：原字节交回（动图、色彩空间、元数据都不动）。
+/// - PNG、JPEG、GIF 方向是 1、在上限以内：原字节交回（动图、色彩空间、元数据都不动）；带位置、序列号的只换
+///   元数据（`strip_location`），像素数据逐字节不变，动画也在。
 /// - 方向不是 1 的、超了上限的，和 HEIC、AVIF、TIFF、WebP、BMP：转正、转 sRGB、缩到 `max_edge`，编成
-///   PNG（原图是 PNG 的、有透明的、像截图的）或 JPEG；元数据照 `image_prep` 的 `keep` 搬，AIGC 标识一定带上。
+///   PNG（原图是 PNG 的、有透明的、像截图的）或 JPEG；元数据照 `strip_location` 搬，AIGC 标识一定带上。
 ///   多帧的只取第一帧；放不下的动图不缩（会丢动画），报 `TooLarge`。
-/// - SVG：画一张 PNG 后备；过了矢量关的另交重新写出的矢量，没过的在 `notes` 里说原因。
+/// - SVG：画一张 PNG 后备；过了矢量关的另交重新写出的矢量（内嵌的照片也去掉位置），没过的在 `notes` 里说原因。
 ///
 /// 出错：认不出是图片 `NotImage`；EMF、WMF、WDP、PDF `Unsupported`；坏文件 `DecodeFailed`；SVG 过不了解析关
 /// `UnsafeSvg`；超上限 `TooLarge`；标识保证不了完整 `MetadataUnsupported`；已取消 `Cancelled`。
@@ -217,18 +219,21 @@ fn bitmap(
         // 没写完的不原样放进文档，解开重新编码
         if fits && structure == Structure::Whole {
             let natural = inches((raw_w, raw_h), probe.dpi, probe.format);
+            let stripped = strip(bytes, &probe, (raw_w, raw_h), cancel)?;
+            let unchanged = stripped.is_none();
+            let (bytes, notes) = stripped.unwrap_or_else(|| (bytes.to_vec(), Vec::new()));
             return Ok(Prepared {
                 raster: Raster {
                     format: probe.format,
-                    bytes: bytes.to_vec(),
+                    bytes,
                     width: raw_w,
                     height: raw_h,
                     dpi: dpi_of((raw_w, raw_h), natural),
-                    unchanged: true,
+                    unchanged,
                 },
                 svg: None,
                 natural_inches: natural,
-                notes: Vec::new(),
+                notes,
             });
         }
         if !fits && (probe.frames > 1 || probe.blocks.apng_cover) {
@@ -328,6 +333,9 @@ fn bitmap(
     if (fw, fh) != (w, h) {
         steps.push(format!("缩到 {fw}×{fh}"));
     }
+    if let Some(what) = gone(bytes, &probe, &original).name() {
+        steps.push(format!("去掉{what}"));
+    }
     let mut notes = vec![format!(
         "{name} 是 {} {w}×{h}，{}{}{}。",
         probe.format.label(),
@@ -359,6 +367,102 @@ fn bitmap(
     })
 }
 
+/// 原图里要去掉的有哪几类；说不准的（厂商私有块）只在原样能插时才值得单说，见 [`strip`]。
+fn gone(bytes: &[u8], probe: &sniff::Probe, original: &Extracted) -> Private {
+    Private {
+        other: false,
+        ..private::find(bytes, probe, original)
+    }
+}
+
+/// 只换过元数据的字节，和要说的话。
+type Stripped = (Vec<u8>, Vec<String>);
+
+/// 方向正的 PNG、JPEG、GIF 只换元数据：去掉位置、序列号，像素数据逐字节不变。没有要去的交 `None`。
+fn strip(
+    bytes: &[u8],
+    probe: &sniff::Probe,
+    (width, height): (u32, u32),
+    cancel: &Cancel,
+) -> Result<Option<Stripped>, Error> {
+    if probe.format == Format::Gif {
+        return strip_gif(bytes, (width, height));
+    }
+    let original = meta::extract_with(bytes, probe, cancel)?;
+    let found = private::find(bytes, probe, &original);
+    if !found.any() {
+        return Ok(None);
+    }
+    let target = Target {
+        format: probe.format,
+        width,
+        height,
+        converted_srgb: false,
+        pixels_changed: false,
+    };
+    let mut plan = write::plan_private(&original, probe.format, &target)?;
+    let new = plan.replace(bytes, probe.format)?;
+    plan.verify(&new, &original, probe.format, width, height)?;
+    cancel.check()?;
+    if new == bytes {
+        return Ok(None);
+    }
+    let mut notes: Vec<_> = found.name().map(gone_note).into_iter().collect();
+    if let Some(note) = plan.report["c2pa"]["note"].as_str() {
+        notes.push(format!("内容凭证（C2PA）：{note}。"));
+    }
+    notes.extend(plan.lost());
+    notes.extend(bare_note(&plan));
+    Ok(Some((new, notes)))
+}
+
+fn gone_note(what: &str) -> String {
+    format!("照片里的{what}没带进文档。")
+}
+
+fn bare_note(plan: &Plan) -> Option<String> {
+    plan.bare()
+        .then(|| "位置单独去不干净，EXIF、XMP 整份没带，拍摄时间、机型也没了。".into())
+}
+
+/// GIF 只有 XMP 会写位置：在原处改，去掉的用空格补齐，别的字节一个不动。
+fn strip_gif(bytes: &[u8], (width, height): (u32, u32)) -> Result<Option<Stripped>, Error> {
+    let mut out = bytes.to_vec();
+    let mut found = Private::default();
+    for at in private::positions(bytes, sniff::GIF_XMP) {
+        let start = at + sniff::GIF_XMP.len();
+        let len = private::positions(&bytes[start..], b"\x01\xff\xfe")
+            .next()
+            .unwrap_or(0);
+        let raw = &bytes[start..start + len];
+        let Some((packet, has)) = xmp::packet(raw).and_then(|p| Some((p, xmp::private(p).ok()?)))
+        else {
+            continue;
+        };
+        if !has.any() {
+            continue;
+        }
+        let clean = match xmp::edit(packet, width, height, true) {
+            Ok(clean) => clean,
+            Err(_) => {
+                let marks = xmp::aigc_values(packet)?;
+                if marks.is_empty() {
+                    String::new()
+                } else {
+                    xmp::minimal(&marks)
+                }
+            }
+        };
+        if clean.len() > len {
+            return Err(Error::MetadataUnsupported("GIF 的 XMP 放不下".into()));
+        }
+        out[start..start + len].fill(b' ');
+        out[start..start + clean.len()].copy_from_slice(clean.as_bytes());
+        found.add(has);
+    }
+    Ok(found.name().map(|what| (out, vec![gone_note(what)])))
+}
+
 /// 元数据计划，PNG 的分辨率块也算进去（JPEG 的写在编码器自己的 JFIF 段里，见 `finish`）。
 fn planned(
     original: &Extracted,
@@ -368,10 +472,9 @@ fn planned(
     dpi: (f64, f64),
     converted_srgb: bool,
 ) -> Result<Plan, Error> {
-    let mut plan = write::plan(
+    let mut plan = write::plan_private(
         original,
         source,
-        Policy::Keep,
         &Target {
             format: out.format(),
             width,
@@ -447,11 +550,14 @@ fn metadata_notes(notes: &mut Vec<String>, plan: &Plan, original: &Extracted) {
         .into_iter()
         .flatten()
         .filter_map(|v| v.as_str())
-        .filter(|v| !matches!(*v, "ICC" | "C2PA"))
+        // 去位置时本来就整块不要的不说
+        .filter(|v| !matches!(*v, "ICC" | "C2PA" | "APP13"))
+        .filter(|v| !plan.bare() || !matches!(*v, "EXIF" | "XMP"))
         .collect();
     if !dropped.is_empty() {
         notes.push(format!("没带过来的元数据：{}。", dropped.join("、")));
     }
+    notes.extend(bare_note(plan));
 }
 
 fn vector(
@@ -527,8 +633,25 @@ fn vector(
     let mut notes = Vec::new();
     let (blocked, total) = svg::vector_check(&checked);
     let svg = if total == 0 {
-        match svg::vector(&checked, drawn.natural, packet) {
+        let mut found = Private::default();
+        let clean = |inner: &[u8]| {
+            // 读不出文件头的不画，也不是照片
+            let Some((probe, size)) = sniff::probe(inner)
+                .ok()
+                .and_then(|p| p.raw_size.map(|size| (p, size)))
+            else {
+                return Ok(None);
+            };
+            let new = strip(inner, &probe, size, cancel)?;
+            if new.is_some() {
+                let original = meta::extract_with(inner, &probe, cancel)?;
+                found.add(gone(inner, &probe, &original));
+            }
+            Ok(new.map(|(bytes, _)| bytes))
+        };
+        match svg::vector(&checked, drawn.natural, packet, clean) {
             Ok(xml) if xml.len() <= limits.max_bytes => {
+                notes.extend(found.name().map(gone_note));
                 match checked.dropped_links() {
                     0 => {}
                     n => notes.push(format!("{name} 里的链接没带（共 {n} 处），别的照留矢量。")),
@@ -537,6 +660,11 @@ fn vector(
             }
             Ok(_) | Err(Error::TooLarge(_)) => {
                 notes.push(format!("{name} 的矢量超过能插入的上限，只插画好的 PNG。"));
+                None
+            }
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(Error::MetadataUnsupported(_)) => {
+                notes.push(format!("{name} 里嵌的照片去不掉位置，只插画好的 PNG。"));
                 None
             }
             Err(_) => {

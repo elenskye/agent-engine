@@ -128,8 +128,8 @@ pub(super) struct Session {
     object_rels: BTreeSet<String>,
     detached_comments: BTreeMap<String, usize>,
     pub object_images: BTreeMap<String, [u8; 32]>,
-    /// 这一批放进去的图：位图和它的矢量。
-    pub object_pictures: BTreeSet<(String, Option<String>)>,
+    /// 这一批放进去的图。
+    pub object_pictures: verify::Placed,
     object_xml: BTreeMap<String, Vec<XmlCheck>>,
 }
 
@@ -189,7 +189,7 @@ impl Session {
             object_rels: BTreeSet::new(),
             detached_comments: BTreeMap::new(),
             object_images: BTreeMap::new(),
-            object_pictures: BTreeSet::new(),
+            object_pictures: verify::Placed::new(),
             object_xml: BTreeMap::new(),
         })
     }

@@ -40,7 +40,7 @@
             },
             "src": {
               "type": "string",
-              "description": "replace、insert：新图路径（HEIC、SVG 等自动转，≤50 MB）"
+              "description": "replace、insert：新图路径（HEIC、SVG 等自动转，照片去掉拍摄位置，≤50 MB）"
             },
             "fit": {
               "type": "string",

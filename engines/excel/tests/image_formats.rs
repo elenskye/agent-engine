@@ -163,6 +163,40 @@ fn turned_photos_are_turned_once() {
     assert!(!part(&out, D1).contains("rot="));
 }
 
+/// 照片里的位置不进表格：插、换都一样，时间、机型照留，说一句；原样写进去的核对要拦下来。
+#[test]
+fn a_photo_goes_in_without_its_location() {
+    let exif = |bytes: &[u8]| {
+        let probe = sniff::probe(bytes).unwrap();
+        engine_image::meta::read(bytes, &probe).exif.unwrap()
+    };
+    let budget = samples::budget_xlsx();
+    let photo = sample("gps.jpg");
+    let old = exif(&photo);
+    assert!(old.gps.is_some() && old.body_serial);
+    let (first, _) = ok(&budget, &add("photo.png"));
+    let index = images(&first)[0].image;
+    let swap = req(json!({ "replace": [{ "sheet": S, "image": index, "path": "gps.jpg" }] }));
+    for (source, r) in [(&budget, add("gps.jpg")), (&first, swap)] {
+        let (out, result) = ok(source, &r);
+        assert_eq!(
+            result.warnings,
+            ["图片 gps.jpg：照片里的拍摄位置和设备序列号没带进文档"]
+        );
+        let name = media(&out).into_iter().find(|n| n.ends_with("jpeg"));
+        let name = format!("xl/media/{}", name.unwrap());
+        let new = exif(&raw(&out, &name).unwrap());
+        assert!(new.gps.is_none() && !new.body_serial);
+        assert_eq!(
+            (new.taken, new.model),
+            (old.taken.clone(), old.model.clone())
+        );
+        assert!(verify::images(source, &out, &r, &open()).is_ok());
+        let leaked = with(&out, &name, &photo);
+        assert!(verify::images(source, &leaked, &r, &open()).is_err());
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn portrait_heic_goes_in_upright() {

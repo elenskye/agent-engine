@@ -188,7 +188,7 @@
                     "properties": {
                       "src": {
                         "type": "string",
-                        "details": "图片的路径，HEIC、WebP、SVG 等自动转；新建必填。"
+                        "details": "图片的路径，HEIC、WebP、SVG 等自动转，照片去掉拍摄位置；新建必填。"
                       },
                       "alt": {
                         "type": "string",

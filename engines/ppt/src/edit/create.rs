@@ -241,7 +241,7 @@ pub fn create(
     if let Some(p) = found.first() {
         return Err(failed(format!("{}（{}）", p.detail, p.part)));
     }
-    verify::pictures(&bytes, &media.pairs()).map_err(failed)?;
+    verify::pictures(&bytes, &media.placed()).map_err(failed)?;
     let made = Document::open(bytes.clone(), &open).map_err(|e| failed(e.to_string()))?;
     readback::compare(&made, &pages, &media.parts).map_err(failed)?;
     let checks = check::check(made.deck(), None, cancel)?;
@@ -327,6 +327,8 @@ pub(super) struct Media<'a> {
     /// `src` → 图，或用不了的原因。
     known: BTreeMap<String, Result<Shown, String>>,
     parts: BTreeMap<String, MediaFile>,
+    /// 用到的图和它们交来时的字节，核对用。
+    placed: verify::Placed,
     total: u64,
     /// 转了什么，要告诉模型的。
     pub notes: Vec<String>,
@@ -343,6 +345,7 @@ impl<'a> Media<'a> {
             cancel,
             known: BTreeMap::new(),
             parts: BTreeMap::new(),
+            placed: verify::Placed::new(),
             total: 0,
             notes: vec![],
         }
@@ -391,24 +394,17 @@ impl<'a> Media<'a> {
 
     /// 用到的部件和它们该有的摘要。
     pub(super) fn used(&self) -> BTreeMap<String, [u8; 32]> {
-        self.pairs()
-            .into_iter()
-            .flat_map(|(part, svg)| [Some(part), svg])
+        self.placed
+            .keys()
+            .flat_map(|(part, svg)| [Some(part), svg.as_ref()])
             .flatten()
-            .map(|part| {
-                let sha = self.parts[&part].sha;
-                (part, sha)
-            })
+            .map(|part| (part.clone(), self.parts[part].sha))
             .collect()
     }
 
-    /// 用到的图：位图和它的矢量。
-    pub(super) fn pairs(&self) -> BTreeSet<(String, Option<String>)> {
-        self.known
-            .values()
-            .flatten()
-            .map(|shown| (shown.part.clone(), shown.svg.clone()))
-            .collect()
+    /// 用到的图：位图和它的矢量，连同交来的字节。
+    pub(super) fn placed(&mut self) -> verify::Placed {
+        std::mem::take(&mut self.placed)
     }
 
     pub(super) fn get(&mut self, src: &str, package: &mut Package) -> Result<Shown, String> {
@@ -435,6 +431,10 @@ impl<'a> Media<'a> {
             Some(svg) => Some(self.put(svg.into_bytes(), "svg", "image/svg+xml", package)?),
             None => None,
         };
+        self.placed
+            .entry((part.clone(), svg.clone()))
+            .or_default()
+            .push(bytes);
         for note in ready.notes {
             if !self.notes.contains(&note) {
                 self.notes.push(note);

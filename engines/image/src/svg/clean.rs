@@ -15,20 +15,34 @@ const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
-/// 过了矢量关的 SVG 重新写出来。`size` 是它自己的宽高（96 DPI 的像素），`packet` 是要放进 `metadata` 的 XMP。
+/// 过了矢量关的 SVG 重新写出来。`size` 是它自己的宽高（96 DPI 的像素），`packet` 是要放进 `metadata` 的 XMP；
+/// 每张内嵌图经 `clean` 换成要写的字节，交 `None` 就照原样。
 pub(crate) fn vector(
     checked: &Checked,
     size: (f64, f64),
     packet: Option<&str>,
+    mut clean: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>, Error>,
 ) -> Result<String, Error> {
     if vector_check(checked).1 != 0 {
         return Err(Error::UnsafeSvg("没过矢量关".into()));
     }
     let doc = parse_xml(checked.as_str())?;
+    let mut swaps = Vec::new();
+    for bytes in embedded_images(checked)? {
+        if let Some(new) = clean(&bytes)? {
+            swaps.push((bytes, new));
+        }
+    }
     let mut out = String::with_capacity(checked.as_str().len());
     out.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     out.push('\n');
-    write(&mut out, doc.root_element(), Some((size, packet)), 0);
+    write(
+        &mut out,
+        doc.root_element(),
+        Some((size, packet)),
+        &swaps,
+        0,
+    );
     out.push('\n');
     if vector_check(&check(out.as_bytes())?).1 != 0 {
         return Err(Error::Internal);
@@ -40,6 +54,7 @@ fn write(
     out: &mut String,
     node: Node<'_, '_>,
     root: Option<((f64, f64), Option<&str>)>,
+    swaps: &[(Vec<u8>, Vec<u8>)],
     depth: u32,
 ) {
     let mut name = node.tag_name().name();
@@ -91,7 +106,7 @@ fn write(
         .or_else(|| node.attribute((XLINK, "href")))
         .filter(|_| !link)
     {
-        attribute(out, "xlink:href", &reference(href.trim()));
+        attribute(out, "xlink:href", &reference(href.trim(), swaps));
     }
     if !node.has_children() && !matches!(root, Some((_, Some(_)))) {
         out.push_str("/>");
@@ -110,7 +125,7 @@ fn write(
             if child.is_text() {
                 text(out, child.text().unwrap_or(""));
             } else if child.is_element() {
-                write(out, child, None, depth + 1);
+                write(out, child, None, swaps, depth + 1);
             }
         }
     }
@@ -149,8 +164,8 @@ fn text(out: &mut String, value: &str) {
     }
 }
 
-/// `#id` 照写；内嵌图按查过的字节重新编成 base64。
-fn reference(value: &str) -> String {
+/// `#id` 照写；内嵌图按查过的字节（在 `swaps` 里的换成新的）重新编成 base64。
+fn reference(value: &str, swaps: &[(Vec<u8>, Vec<u8>)]) -> String {
     match inspect::data_image(value) {
         Some((kind, bytes)) => {
             let mime = match kind {
@@ -158,7 +173,9 @@ fn reference(value: &str) -> String {
                 inspect::Raster::Jpeg => "image/jpeg",
                 inspect::Raster::Gif => "image/gif",
             };
-            format!("data:{mime};base64,{}", base64(&bytes))
+            let new = swaps.iter().find(|(old, _)| *old == bytes);
+            let bytes = new.map_or(&bytes, |(_, new)| new);
+            format!("data:{mime};base64,{}", base64(bytes))
         }
         None => value.to_string(),
     }
@@ -229,7 +246,10 @@ mod tests {
     fn a_comment_cannot_hide_a_reference() {
         // 字符串里的「/*」不是注释：真的 CSS 会取这个地址，写出来的那份必须已经没有它
         let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><style>a{b:"/*";fill:url(http://example.com/x);c:"*/"}</style></svg>"#;
-        let written = vector(&check(source.as_bytes()).unwrap(), (9.0, 9.0), None).unwrap();
+        let written = vector(&check(source.as_bytes()).unwrap(), (9.0, 9.0), None, |_| {
+            Ok(None)
+        })
+        .unwrap();
         assert!(!written.contains("example.com"), "{written}");
     }
 }

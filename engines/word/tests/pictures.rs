@@ -205,6 +205,36 @@ fn photos_are_turned_upright_once() {
     );
 }
 
+/// 照片里的位置不进文档：换、插、生成都一样，时间、机型照留，说一句
+#[test]
+fn a_photo_goes_in_without_its_location() {
+    let exif = |bytes: &[u8]| {
+        let probe = sniff::probe(bytes).unwrap();
+        engine_image::meta::read(bytes, &probe).exif.unwrap()
+    };
+    let old = exif(&media()["gps.jpg"]);
+    assert!(old.gps.is_some() && old.body_serial);
+    let made = create::docx(
+        &pictures(&["gps.jpg", "photo.png"]),
+        &Options {
+            media: media().clone(),
+            template: None,
+        },
+    )
+    .unwrap();
+    let edited = [replace(2, "gps.jpg"), insert(15, "结尾", "gps.jpg")]
+        .map(|op| run(&sample_doc(), &[op]))
+        .map(|a| (a.changed[0].index, a.bytes, a.warnings));
+    for (index, bytes, said) in edited.into_iter().chain([(1, made.bytes, made.warnings)]) {
+        let (list, pkg) = open(&bytes);
+        let new = exif(part(&pkg, &list[index - 1].part));
+        assert!(new.gps.is_none() && !new.body_serial);
+        assert_eq!((&new.taken, &new.model), (&old.taken, &old.model));
+        let told = said.iter().filter(|w| w.contains("拍摄位置")).count();
+        assert_eq!(told, 1, "{said:?}");
+    }
+}
+
 #[test]
 fn svg_is_written_as_a_png_and_a_vector() {
     for (name, needle) in [("diagram.svg", "流程图"), ("bars.svg", "#bar")] {

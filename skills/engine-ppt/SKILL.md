@@ -17,7 +17,7 @@ description: 读、找、新建、改 PowerPoint 演示文稿（.pptx，也读 .
 2. `ppt_create`：一页写一个 `layout`，字用 `fill` 填进占位符（一行一段，行首两个空格深一级，`**粗**`），表格、图片、形状、连接线写在 `objects`，讲稿写 `notes`。位置先用 `area`（占位符的名字），没有合适的再用 `grid`（正文区分格），最后才用 `box`（页面百分比）。
 3. 看结果里的「提醒」和「体检」：装不下就拆页、删字或换版式，不要缩字号硬塞；页码自动带（按模板起始编号，标题页等除外），日期不带；页脚照抄了模板上的字，不对就填掉。体检是估的，交稿前最好在 PowerPoint 里看一遍。
 
-颜色写主题色（`accent1`、`text1`），换模板会跟着变。图片收 PNG、JPEG、GIF、HEIC、AVIF、TIFF、WebP、BMP、SVG，自动转格式、转正，SVG 留矢量；EMF、WMF、PDF 先另存成 PNG。需要图表时，先用 ppt_create 生成页，再用 ppt_chart 按占位符名放入。先用 `check_only` 试写法，不交文件。
+颜色写主题色（`accent1`、`text1`），换模板会跟着变。图片收 PNG、JPEG、GIF、HEIC、AVIF、TIFF、WebP、BMP、SVG，自动转格式、转正、去掉照片的拍摄位置，SVG 留矢量；EMF、WMF、PDF 先另存成 PNG。需要图表时，先用 ppt_create 生成页，再用 ppt_chart 按占位符名放入。先用 `check_only` 试写法，不交文件。
 
 ## 改已有的
 

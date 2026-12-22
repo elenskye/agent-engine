@@ -81,7 +81,7 @@ fn file(req: &ImageRequest, path: &str, cancel: &Cancel) -> Result<Plain<File>> 
             k.label()
         )));
     }
-    // 像素数不另设上限（原来就没有）：20 MB 以内、方向正的 PNG、JPEG、GIF 原字节照插
+    // 像素数不另设上限（原来就没有）：20 MB 以内、方向正的 PNG、JPEG、GIF 原字节照插（只去掉拍摄位置）
     let limits = OfficeLimits {
         max_input_bytes: MAX_IMAGE,
         max_bytes: MAX_IMAGE as usize,

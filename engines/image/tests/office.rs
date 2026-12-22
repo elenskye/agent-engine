@@ -3,6 +3,7 @@
 
 use engine_image::office::{OfficeLimits, Prepared, prepare};
 use engine_image::sniff::{self, Format};
+use engine_image::verify::{self, Match};
 use engine_image::{Cancel, Error, meta, samples, svg};
 use image::RgbaImage;
 
@@ -50,7 +51,10 @@ fn consistent(p: &Prepared) {
     assert!((f64::from(r.width) / r.dpi.0 - p.natural_inches.0).abs() < 1e-9);
     assert!((f64::from(r.height) / r.dpi.1 - p.natural_inches.1).abs() < 1e-9);
     if !r.unchanged {
-        let written = probe.dpi.expect("重新编码的要写 DPI");
+        // 只换元数据的不补写
+        let kept = p.notes.iter().any(|n| n.contains("没带进文档"));
+        let written = probe.dpi.or(kept.then_some((96.0, 96.0)));
+        let written = written.expect("重新编码的要写 DPI");
         assert!((written.0 - r.dpi.0).abs() < 1.0, "{written:?} {:?}", r.dpi);
         assert!((written.1 - r.dpi.1).abs() < 1.0, "{written:?} {:?}", r.dpi);
         assert!(!p.notes.is_empty() || p.svg.is_some());
@@ -193,6 +197,288 @@ fn every_orientation_is_baked_in_once() {
     assert_eq!(img.dimensions(), (40, 60));
     assert_eq!(img.get_pixel(39, 0).0, [255, 0, 0, 255]);
     assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255, 255]);
+}
+
+/// 位置、序列号读不出，拍摄时间、机型还在，说一句；独立核对也认。
+fn private_gone(source: &[u8], p: &Prepared, said: &str) {
+    consistent(p);
+    assert!(!p.raster.unchanged);
+    let probe = sniff::probe(&p.raster.bytes).unwrap();
+    let new = meta::read(&p.raster.bytes, &probe).exif.unwrap();
+    assert_eq!(
+        (new.gps, new.body_serial, new.lens_serial),
+        (None, false, false)
+    );
+    let old = meta::read(source, &sniff::probe(source).unwrap())
+        .exif
+        .unwrap();
+    assert!(old.gps.is_some());
+    assert_eq!(
+        (new.taken, new.make, new.model),
+        (old.taken, old.make, old.model)
+    );
+    assert_eq!(marks(&p.raster.bytes), marks(source));
+    let said_in: Vec<_> = p.notes.iter().filter(|n| n.contains(said)).collect();
+    assert_eq!(said_in.len(), 1, "{:?}", p.notes);
+    // 原样写进去的，核对要拦下来
+    if sniff::probe(source).unwrap().format == p.raster.format {
+        assert!(verify::bitmap(source, source).is_err());
+    }
+}
+
+/// `gps.jpg` 里的 EXIF（TIFF 结构）。
+fn gps_exif() -> Vec<u8> {
+    let jpeg = sample("gps.jpg");
+    meta::extract(&jpeg, &sniff::probe(&jpeg).unwrap())
+        .exif
+        .unwrap()
+}
+
+/// 紧跟 `IHDR` 插一块。
+fn png_plus(mut png: Vec<u8>, kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+    chunk.extend_from_slice(kind);
+    chunk.extend_from_slice(data);
+    let mut crc = flate2::Crc::new();
+    crc.update(&chunk[4..]);
+    chunk.extend_from_slice(&crc.sum().to_be_bytes());
+    png.splice(33..33, chunk);
+    png
+}
+
+const GONE: &str = "照片里的拍摄位置和设备序列号没带进文档。";
+
+#[test]
+fn a_located_photo_loses_only_its_private_metadata() {
+    let jpeg = sample("gps.jpg");
+    let png = png_plus(sample("photo.png"), b"eXIf", &gps_exif());
+    for (name, source) in [("a.jpg", jpeg), ("a.png", png)] {
+        let p = run(&source, name);
+        private_gone(&source, &p, "拍摄位置");
+        assert_eq!(p.notes, [GONE], "{name}");
+        assert_eq!(
+            verify::bitmap(&source, &p.raster.bytes),
+            Ok(Match::Stripped),
+            "{name}"
+        );
+        // 已经干净的再插一次原样
+        let again = run(&p.raster.bytes, name);
+        assert!(again.raster.unchanged && again.notes.is_empty(), "{name}");
+        assert_eq!(
+            verify::bitmap(&p.raster.bytes, &again.raster.bytes),
+            Ok(Match::Same)
+        );
+    }
+}
+
+#[test]
+fn animations_keep_moving_without_the_location() {
+    let count = |b: &[u8]| sniff::probe(b).unwrap().frames;
+    // 两帧的 APNG：借静态图的 IDAT 当第二帧
+    let still = sample("photo.png");
+    let at = still.windows(4).position(|w| w == b"IDAT").unwrap();
+    let len = u32::from_be_bytes(still[at - 4..at].try_into().unwrap()) as usize;
+    let mut fdat = 2u32.to_be_bytes().to_vec();
+    fdat.extend_from_slice(&still[at + 4..at + 4 + len]);
+    let control = |n: u32| {
+        let mut c = Vec::new();
+        for v in [n, 320, 240, 0, 0] {
+            c.extend_from_slice(&v.to_be_bytes());
+        }
+        c.extend_from_slice(&[0, 1, 0, 10, 0, 0]);
+        c
+    };
+    let mut frames = png_plus(
+        png_plus(still.clone(), b"fdAT", &fdat),
+        b"fcTL",
+        &control(1),
+    );
+    // 第二帧要排在 IDAT 后面
+    let extra = frames.len() - still.len();
+    let second: Vec<u8> = frames.splice(33..33 + extra, []).collect();
+    frames.splice(frames.len() - 12..frames.len() - 12, second);
+    let frames = png_plus(frames, b"fcTL", &control(0));
+    let apng = png_plus(frames, b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]);
+    assert_eq!(count(&apng), 2);
+    assert!(run(&apng, "a.png").raster.unchanged);
+    let located = png_plus(apng, b"eXIf", &gps_exif());
+    let p = run(&located, "a.png");
+    private_gone(&located, &p, "拍摄位置");
+    assert_eq!(count(&p.raster.bytes), 2);
+    assert_eq!(
+        verify::bitmap(&located, &p.raster.bytes),
+        Ok(Match::Stripped)
+    );
+
+    // GIF 的位置只会在 XMP 里：原处抹掉，长度不变
+    let mut gif = sample("anim.gif");
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:e="http://ns.adobe.com/exif/1.0/" xmlns:p="http://ns.adobe.com/xap/1.0/" p:CreatorTool="Tool" e:GPSLatitude="22,57.114S" e:GPSLongitude="43,12.63W"/></r:RDF></x:xmpmeta>"#;
+    let mut block = b"\x21\xff\x0bXMP DataXMP".to_vec();
+    block.extend_from_slice(packet.as_bytes());
+    block.push(1);
+    block.extend((0..=255u8).rev());
+    block.push(0);
+    let end = gif.len() - 1;
+    gif.splice(end..end, block);
+    let p = run(&gif, "a.gif");
+    consistent(&p);
+    assert_eq!(p.notes, ["照片里的拍摄位置没带进文档。"]);
+    assert_eq!(p.raster.bytes.len(), gif.len());
+    assert_eq!(count(&p.raster.bytes), count(&gif));
+    let text = String::from_utf8_lossy(&p.raster.bytes).into_owned();
+    assert!(!text.contains("GPS") && text.contains(r#"CreatorTool="Tool""#));
+    assert_eq!(verify::bitmap(&gif, &p.raster.bytes), Ok(Match::Stripped));
+    assert!(verify::bitmap(&gif, &gif).is_err());
+}
+
+#[test]
+fn marks_stay_when_the_location_goes() {
+    // 方向 6、EXIF 和 XMP 都写了位置、XMP 里有标识：重新编码
+    let turned = sample("meta-le.jpg");
+    let p = run(&turned, "照片.jpg");
+    private_gone(&turned, &p, "去掉拍摄位置和设备序列号");
+    assert!(
+        p.notes[0].contains("重新编码后插入：转正、去掉拍摄位置和设备序列号"),
+        "{:?}",
+        p.notes
+    );
+    assert_eq!((p.raster.width, p.raster.height), (240, 320));
+    assert!(!marks(&turned).is_empty());
+    assert_eq!(verify::bitmap(&turned, &p.raster.bytes), Ok(Match::Redone));
+
+    // 方向正的：只换元数据
+    let mut upright = png_plus(sample("photo.png"), b"eXIf", &gps_exif());
+    upright = png_plus(upright, b"tEXt", b"AIGC\0{\"Label\":\"1\"}");
+    let p = run(&upright, "a.png");
+    private_gone(&upright, &p, "拍摄位置");
+    assert_eq!(p.notes, [GONE]);
+    assert_eq!(marks(&p.raster.bytes), [r#"{"Label":"1"}"#]);
+}
+
+/// 位置写在认不得的结构里、单独抽不掉：EXIF、XMP 整份不要，标识留着，图照插。
+#[test]
+fn what_cannot_be_edited_goes_whole() {
+    let nested = sample("meta-nested.png");
+    let p = run(&nested, "a.png");
+    consistent(&p);
+    assert_eq!(p.notes.len(), 2, "{:?}", p.notes);
+    assert!(p.notes[0].contains("拍摄位置") && p.notes[1].contains("整份没带"));
+    assert!(!String::from_utf8_lossy(&p.raster.bytes).contains("GPSLatitude"));
+    assert_eq!(marks(&p.raster.bytes), marks(&nested));
+    assert_eq!(
+        verify::bitmap(&nested, &p.raster.bytes),
+        Ok(Match::Stripped)
+    );
+    // 标识也读不全的才不插
+    let broken = png_plus(nested, b"tEXt", b"x\0y");
+    let bad = png_plus(broken, b"iTXt", b"AIGC\0\x01");
+    assert_eq!(fails(&bad, "a.png").kind(), "metadata_unsupported");
+}
+
+/// 只写了国家代码的也算位置。
+#[test]
+fn a_country_code_is_a_location() {
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:c="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" c:CountryCode="CN"/></rdf:RDF></x:xmpmeta>"#;
+    let chunk = [b"XML:com.adobe.xmp\0\0\0\0\0", xmp.as_bytes()].concat();
+    let source = png_plus(sample("photo.png"), b"iTXt", &chunk);
+    let p = run(&source, "a.png");
+    assert_eq!(p.notes, ["照片里的拍摄位置没带进文档。"]);
+    assert!(!String::from_utf8_lossy(&p.raster.bytes).contains("CountryCode"));
+    assert!(verify::bitmap(&source, &source).is_err());
+}
+
+/// 结束标记后面附的图（实况照片、增益图）也带位置；附的视频里凑巧有 aigc 四个字母不算标识。
+#[test]
+fn trailing_pictures_do_not_smuggle_a_location() {
+    let mut source = sample("oriented-1.jpg");
+    let clean = source.clone();
+    source.extend(sample("gps.jpg"));
+    source.extend_from_slice(b"\x07aIgC\x99");
+    let p = run(&source, "a.jpg");
+    assert_eq!(p.notes, [GONE]);
+    assert_eq!(p.raster.bytes.len(), clean.len());
+    assert_eq!(
+        verify::bitmap(&source, &p.raster.bytes),
+        Ok(Match::Stripped)
+    );
+    assert!(verify::bitmap(&source, &source).is_err());
+    // 附的东西没有位置：不动
+    let mut plain = clean.clone();
+    plain.extend(clean);
+    assert!(run(&plain, "a.jpg").raster.unchanged);
+}
+
+#[test]
+fn photos_inside_an_svg_lose_their_location() {
+    let hex: String = sample("gps.jpg")
+        .iter()
+        .map(|b| format!("%{b:02X}"))
+        .collect();
+    let source = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><image width="40" height="30" href="data:image/jpeg,{hex}"/></svg>"#
+    );
+    let p = run(source.as_bytes(), "a.svg");
+    consistent(&p);
+    assert_eq!(p.notes, [GONE]);
+    let kept = p.svg.unwrap();
+    assert_eq!(verify::vector(kept.as_bytes()), Ok(()));
+    assert!(verify::vector(source.as_bytes()).is_err());
+    same_picture(source.as_bytes(), kept.as_bytes());
+    assert_eq!(run(kept.as_bytes(), "a.svg").svg.unwrap(), kept);
+}
+
+#[test]
+fn the_check_catches_wrong_parts() {
+    let source = sample("gps.jpg");
+    let good = run(&source, "a.jpg").raster.bytes;
+    let scan = good.windows(2).rposition(|w| w == [0xff, 0xda]).unwrap();
+    let mut pixels = good.clone();
+    pixels[scan + 40] ^= 1;
+    assert!(verify::bitmap(&source, &pixels).is_err());
+    // 没有要去掉的，一个字节都不许变
+    let plain = sample("oriented-1.jpg");
+    let mut touched = plain.clone();
+    touched.splice(2..2, *b"\xff\xfe\0\x04hi");
+    assert!(verify::bitmap(&plain, &touched).is_err());
+    // 标识丢了
+    let marked = sample("meta-text.png");
+    assert!(verify::bitmap(&marked, &sample("photo.png")).is_err());
+    assert_eq!(verify::bitmap(&marked, &marked), Ok(Match::Same));
+}
+
+/// 系统编的 HEIC 自带一份 EXIF：换成 `gps.jpg` 的，接在文件尾，`iloc` 改指过去。
+#[test]
+#[cfg(target_os = "macos")]
+fn a_located_heic_loses_it_too() {
+    let mut heic = sample("portrait.heic");
+    let at = heic.windows(4).position(|w| w == b"iloc").unwrap() + 4;
+    let be = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+    assert_eq!(
+        (&heic[at..at + 5], heic[at + 5]),
+        (&[0, 0, 0, 0, 0x44][..], 0)
+    );
+    let count = usize::from(u16::from_be_bytes([heic[at + 6], heic[at + 7]]));
+    let entry = (0..count)
+        .map(|i| at + 8 + i * 14)
+        .find(|&e| {
+            let from = be(&heic, e + 6) as usize;
+            heic[from..].len() > 16
+                && heic[from..from + 16]
+                    .windows(4)
+                    .any(|w| w == b"MM\0*" || w == b"II*\0")
+        })
+        .unwrap();
+    let mut item = 6u32.to_be_bytes().to_vec();
+    item.extend_from_slice(b"Exif\0\0");
+    item.extend(gps_exif());
+    let end = heic.len() as u32;
+    heic[entry + 6..entry + 10].copy_from_slice(&end.to_be_bytes());
+    heic[entry + 10..entry + 14].copy_from_slice(&(item.len() as u32).to_be_bytes());
+    heic.extend(item);
+    let p = run(&heic, "IMG_0001.HEIC");
+    private_gone(&heic, &p, "去掉拍摄位置和设备序列号");
+    assert_eq!(p.notes.len(), 1, "{:?}", p.notes);
+    assert_eq!(verify::bitmap(&heic, &p.raster.bytes), Ok(Match::Redone));
 }
 
 #[test]
@@ -851,5 +1137,71 @@ fn real_samples() {
             std::fs::write(std::path::Path::new(&out).join(name), &p.raster.bytes).unwrap();
         }
     }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// 真实照片里的位置：插进文档的都读不出，像素、标识、时间、机型照旧。`ENGINE_IMAGE_PHOTOS` 是几个文件夹，用冒号隔开。
+#[test]
+#[ignore]
+fn real_photos_lose_their_location() {
+    let dirs =
+        std::env::var("ENGINE_IMAGE_PHOTOS").unwrap_or_else(|_| "../../local/image/samples".into());
+    let mut stack: Vec<_> = dirs.split(':').map(std::path::PathBuf::from).collect();
+    let (mut kinds, mut problems) = (std::collections::BTreeMap::new(), Vec::new());
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(std::fs::read_dir(path).unwrap().flatten().map(|e| e.path()));
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(probe) = sniff::probe(&bytes) else {
+            continue;
+        };
+        let name = path.display().to_string();
+        let old = meta::read(&bytes, &probe).exif.unwrap_or_default();
+        let kind = match prepare(&bytes, &name, &OfficeLimits::default(), &Cancel::new()) {
+            Err(e) => {
+                println!("报错 {name}：{e}");
+                format!("报错 {}", e.kind())
+            }
+            Ok(p) => {
+                match verify::bitmap(&bytes, &p.raster.bytes) {
+                    Ok(m) if p.raster.unchanged == (m == Match::Same) => {}
+                    other => problems.push(format!("{name}：核对 {other:?}")),
+                }
+                let new = meta::read(&p.raster.bytes, &sniff::probe(&p.raster.bytes).unwrap())
+                    .exif
+                    .unwrap_or_default();
+                let bare = p.notes.iter().any(|n| n.contains("整份没带"));
+                if new.gps.is_some() || new.body_serial || new.lens_serial {
+                    problems.push(format!("{name}：还读得出"));
+                }
+                if (&old.taken, &old.make, &old.model) != (&new.taken, &new.make, &new.model) {
+                    println!("时间、机型没了 {name}：{:?}", p.notes);
+                }
+                if let Ok(out) = std::env::var("ENGINE_IMAGE_OUT") {
+                    let file = format!("{}.{}", name.replace('/', "-"), p.raster.extension());
+                    std::fs::write(std::path::Path::new(&out).join(file), &p.raster.bytes).unwrap();
+                }
+                if bare || old.gps.is_some() {
+                    println!("{name}：{:?}", p.notes);
+                }
+                format!(
+                    "{} {}{}",
+                    probe.format.label(),
+                    match (p.raster.unchanged, probe.orientation == 1) {
+                        (true, _) => "原样",
+                        (false, true) if p.raster.format == probe.format => "只换元数据",
+                        _ => "重新编码",
+                    },
+                    if bare { "，整份去掉" } else { "" }
+                )
+            }
+        };
+        *kinds.entry(kind).or_insert(0) += 1;
+    }
+    println!("{kinds:#?}");
     assert!(problems.is_empty(), "{problems:#?}");
 }

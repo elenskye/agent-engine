@@ -1,5 +1,6 @@
 //! 放进去的图：从写好的文件里自己找出位图、矢量两个部件，对内容类型、引用和内容。
-//! 不看写入器和图片引擎交回的东西；位图只借 `sniff` 认文件头。
+//! 不看写入器和图片引擎交回的东西；位图只借 `sniff` 认文件头，和交来的文件比、读不读得出拍摄位置用
+//! `engine_image::verify`。
 use super::*;
 use engine_image::sniff::{self, Format};
 
@@ -7,12 +8,14 @@ const ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 const EXT: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 const SVG: &str = "http://www.w3.org/2000/svg";
 
-/// `want` 是说好要放的：位图的部件和它的矢量（没有就是 `None`）。
-pub(crate) fn check(bytes: &[u8], want: &BTreeSet<(String, Option<String>)>) -> Result<(), String> {
+/// 说好要放的：位图的部件和它的矢量（没有就是 `None`）→ 交来的文件（几份可能写成同一个部件）。
+pub(crate) type Placed = BTreeMap<(String, Option<String>), Vec<Vec<u8>>>;
+
+pub(crate) fn check(bytes: &[u8], want: &Placed) -> Result<(), String> {
     let unreadable = |_| "压缩包读不出来".to_owned();
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(unreadable)?;
     let media: BTreeSet<&str> = want
-        .iter()
+        .keys()
         .flat_map(|(part, svg)| [Some(part.as_str()), svg.as_deref()])
         .flatten()
         .collect();
@@ -51,11 +54,12 @@ pub(crate) fn check(bytes: &[u8], want: &BTreeSet<(String, Option<String>)>) -> 
             .get(*part)
             .ok_or_else(|| format!("图片 {part} 不在包里"))?;
         let ty = types.get(*part).map_or("", String::as_str);
-        if want.iter().any(|(_, svg)| svg.as_deref() == Some(part)) {
+        if want.keys().any(|(_, svg)| svg.as_deref() == Some(part)) {
             if ty != "image/svg+xml" {
                 return Err(format!("矢量 {part} 的内容类型是 {ty}"));
             }
             clean(data).map_err(|why| format!("矢量 {part} {why}"))?;
+            engine_image::verify::vector(data).map_err(|why| format!("矢量 {part} {why}"))?;
         } else {
             let probe = sniff::probe(data).map_err(|_| format!("位图 {part} 认不出来"))?;
             if !matches!(probe.format, Format::Png | Format::Jpeg | Format::Gif)
@@ -65,6 +69,11 @@ pub(crate) fn check(bytes: &[u8], want: &BTreeSet<(String, Option<String>)>) -> 
             }
             if probe.orientation != 1 {
                 return Err(format!("位图 {part} 还没转正"));
+            }
+            let sources = want.iter().filter(|((p, _), _)| p == part);
+            for source in sources.flat_map(|(_, sources)| sources) {
+                engine_image::verify::bitmap(source, data)
+                    .map_err(|why| format!("位图 {part} {why}"))?;
             }
         }
     }
@@ -99,7 +108,7 @@ pub(crate) fn check(bytes: &[u8], want: &BTreeSet<(String, Option<String>)>) -> 
             };
         }
     }
-    match want.iter().find(|pair| !found.contains(pair)) {
+    match want.keys().find(|pair| !found.contains(pair)) {
         Some((part, None)) => Err(format!("没有哪张图用着 {part}")),
         Some((part, Some(svg))) => Err(format!("没有哪张图同时用着 {part} 和它的矢量 {svg}")),
         None => Ok(()),

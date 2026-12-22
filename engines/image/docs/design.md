@@ -13,7 +13,7 @@
 | `meta` | EXIF、XMP、ICC、AIGC 标识、C2PA 的读、搬、改（§6） | `codecs` |
 | `svg` | SVG 安全检查和栅格化（`resvg`，§7） | `svg` |
 | `vision` | Mac 上的 Vision 识别（`src/sys/vision.rs`，从 PDF 搬来）、方向和镜像（`pose.rs`）、切块补漏（`tiles.rs`）、排阅读顺序（`order.rs`） | `vision` |
-| `office` | 给三家 Office 引擎的插图前处理（§9） | `codecs` + `svg` |
+| `office`、`verify` | 给三家 Office 引擎的插图前处理，和它们独立核对用的比对（§9） | `codecs` + `svg` |
 | `pipeline` | `image_prep` 和 `office` 共用的收尾：编码、写元数据、压到体积以内（内部） | `codecs` + `svg` |
 | `tools` | 六件工具 | `tools`（带上面全部） |
 
@@ -121,11 +121,11 @@
 | 东西 | `keep`（默认） | `strip_location` | `strip_all` |
 | --- | --- | --- | --- |
 | EXIF | 带；方向改成 1、宽高改成新的；缩略图（IFD1）去掉 | 去掉 GPS 整个 IFD、`MakerNote`（厂商私有，可能带位置和序列号）、机身和镜头序列号、`CameraOwnerName` | 去掉 |
-| XMP | 带；`tiff:Orientation`、`exif:PixelXDimension` 这类跟着改 | 去掉 `exif:GPS*`、`photoshop:City`/`State`/`Country`、`Iptc4xmpCore:Location` 和 `Iptc4xmpExt:LocationShown`/`LocationCreated`、`exifEX:BodySerialNumber`/`LensSerialNumber`、`aux:SerialNumber`、XMP 里的缩略图；认不得结构、删不干净时报 `metadata_unsupported`，不交半干净的图 | 去掉 |
+| XMP | 带；`tiff:Orientation`、`exif:PixelXDimension` 这类跟着改 | 去掉 `exif:GPS*`、`photoshop:City`/`State`/`Country`、`Iptc4xmpCore:Location`/`CountryCode` 和 `Iptc4xmpExt:LocationShown`/`LocationCreated`、`exifEX:BodySerialNumber`/`LensSerialNumber`、`aux:SerialNumber`、XMP 里的缩略图；认不得结构、删不干净时报 `metadata_unsupported`，不交半干净的图 | 去掉 |
 | ICC | 转了 sRGB 就换成 sRGB（或不写，PNG 写 `sRGB` 块）；没转就原样带 | 同左 | 不写（像素已是 sRGB） |
 | AIGC 标识 | **一直带**：每一处原样搬到目标格式对应的位置（XMP 的照 XMP 写，替代写法照替代写法写），不合并、不改值；几处不一致时都留着并报「不一致」 | 一直带 | 一直带（国标要求不能去掉），并在 `data` 里说明 |
 | C2PA | 能搬就搬（下面），结果写「凭证原样嵌进新图；图改过，验证器会显示凭证和内容不符；未验证」 | 搬，但说明「凭证里可能还有位置和缩略图」 | 去掉，结果写「删掉了内容凭证」（站主 2026-12-21 定） |
-| 别的（站主 2026-12-22 定） | 同格式才搬：PNG → PNG 带文字块，JPEG → JPEG 带注释和 APP13；换格式不搬，列进 `dropped` | APP13 整块去掉（IPTC 可能有城市、地点，Photoshop 资源里有缩略图）；文字块里键名像位置、序列号的去掉（含 `gps`、`location`、`city`、`country`、`serialnumber`、`ownername`，不分大小写，如 ImageMagick 的 `exif:GPSLatitude`）；别的文字块和注释留着 | 去掉 |
+| 别的（站主 2026-12-22 定） | 同格式才搬：PNG → PNG 带文字块，JPEG → JPEG 带注释和 APP13；换格式不搬，列进 `dropped` | APP13 整块去掉（IPTC 可能有城市、地点，Photoshop 资源里有缩略图）；文字块里键名像位置、序列号的去掉（含 `gps`、`location`、`city`、`country`、`serialnumber`、`ownername`，不分大小写，如 ImageMagick 的 `exif:GPSLatitude`；`Raw profile type` 除 ICC 外也去）；别的文字块和注释留着 | 去掉 |
 
 - **EXIF 怎么改**：在原来那份 TIFF 结构上就地改，不重新排（厂商私有的 `MakerNote` 里有按原位置算的偏移，重排会坏）：方向的值写 1；Exif 子 IFD 的 `PixelXDimension` / `PixelYDimension`、IFD0 的 `ImageWidth` / `ImageLength` 有就改成新宽高；去掉的条目从 IFD 里抽掉（后面的条目前移、条目数减一、下一个 IFD 的指针跟着前移），它在外面的值、整个 GPS IFD、IFD1 和缩略图的字节一律清零，原图的位置不会留在新文件里。核对看的是原来放这些值的地方清没清零、条目还在不在，不在全文件里搜同样的值（速度 0、分辨率 72 这种到处都有）。原图是 TIFF 文件（整个文件就是 TIFF）时 IFD0 是图像结构，不能照搬：新写一份，只带 IFD0 里描述性的几项（`Make`、`Model`、`DateTime`、`Artist`、`Copyright`、`Software`、`ImageDescription`、分辨率，方向写 1）和 Exif、GPS 子 IFD（`strip_location` 不带 GPS 和序列号），不带 `MakerNote`。
 - **AIGC 标识写在哪**：XMP 里的跟着 XMP 走；EXIF `UserComment` 里的跟着 EXIF 走；PNG 文字块里的：出 PNG 照原样（同一种块、同一个键）写，出 JPEG 时 JPEG 没有文字块，改写进 XMP 的 `TC260:AIGC`（目标格式的通用写法，值是原来那段文字）；XMP 里已有不一样的 `TC260:AIGC` 时写进 EXIF 的 `UserComment`。`strip_all` 时别的都去掉，只留标识：XMP 里的写成只有 `TC260:AIGC` 一项的最小 XMP，EXIF 里的写成只有 `UserComment` 的最小 EXIF，文字块照原样。
@@ -176,11 +176,16 @@ let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(
 // p.raster: format（只会是 Png、Jpeg、Gif）、bytes、width、height、dpi、unchanged
 // p.svg: Option<SafeSvg>（原图是 SVG 且过了矢量关时；这时 raster 是它的 PNG 后备）
 // p.natural_inches（另有 natural_emu()、natural_cm()）: 显示用的自然大小
-// p.notes: 给模型的短句；原样交回的是空的
+// p.notes: 给模型的短句；原样交回的是空的（`raster.unchanged`：字节真和原文件一样）
 ```
 
 - **原样交回**：PNG、JPEG、GIF，方向是 1、在上限以内、文件写全了（§3）。动图、CMYK、16 位、非 sRGB 的 ICC 都不动。
-- **重新编码**：HEIC、AVIF、TIFF、WebP、BMP，方向不是 1 的，超了上限的静态图。转正、转 sRGB、缩到长边 2400；原图是 PNG 的、有透明的、像截图的出 PNG，别的出 JPEG（质量 90）；多帧只取首帧。元数据照 §6.3 的 `keep` 搬，标识保证不了完整就报 `metadata_unsupported`。
+- **位置和序列号一律去掉**（站主 2026-12-22 定）：规则就是 §6.3 的 `strip_location`，拍摄时间、机型、AIGC 标识照留，去掉了就在 `notes` 说一句（重新编码的并进转换那句）。
+  - **能原样插的**先看有没有要去的（`meta/private.rs`）：GPS、序列号、机主名、`MakerNote`、XMP / IPTC 的地点、扩展 XMP 里的、键名像位置的 PNG 文字块、读不懂的 EXIF / XMP、附加图像里的 EXIF。没有就原字节交回；有就只换元数据，像素数据逐字节不变，动画也在。这时未知段和附加数据（HDR 增益图、实况照片的视频）照 §6.3 一起去掉。GIF 只有 XMP 会写位置，在原处抹成空格。
+  - **单独去不干净的**（XMP 结构认不得、EXIF 范围重叠）：EXIF、XMP 整份不要，只留 AIGC 标识，并说明；标识也保不住才报 `metadata_unsupported`。
+  - **SVG 里内嵌的照片**同样处理；去不掉的不留矢量，只插 PNG。
+  - **C2PA 凭证**照 §6.3 原样搬、不查里面的位置：只有凭证里写了位置的图不动。
+- **重新编码**：HEIC、AVIF、TIFF、WebP、BMP，方向不是 1 的，超了上限的静态图。转正、转 sRGB、缩到长边 2400；原图是 PNG 的、有透明的、像截图的出 PNG，别的出 JPEG（质量 90）；多帧只取首帧。元数据照 §6.3 的 `strip_location` 搬，标识保证不了完整就报 `metadata_unsupported`。
 - **方向只转一次**：交回的位图像素已经是正的，方向标记是 1 或没写；三家不许再照 EXIF 转对象。
 - **动图超了上限报 `too_large`**：缩了就没有动画。
 - **自然大小**：位图是转正后的像素 ÷ 原图写的 DPI；没写、不在 10–2400 之间、横竖不一样的（TIFF 除外）按 96；HEIC、AVIF 不读 DPI，按 96。为上限缩过像素的，自然大小不变，`dpi` 跟着变小。SVG 按自己的宽高（缺了用 `viewBox`，都没有就按画出来的范围）、96 DPI。重新编码的把 `dpi` 写进 `pHYs` / JFIF，EXIF 里的分辨率照原图。
@@ -190,6 +195,7 @@ let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(
 - **上限**由各家给：交进来的字节、写进文档的字节和像素（转出来的也查）、重新编码的长边；默认见 §3。
 - EMF、WMF、WDP、PDF 报 `unsupported` 并说清是什么。
 - 部件、关系、内容类型、共用部件的回收、各自的独立核对由各家自己管。
+- **核对共用的一段**（`verify`，只读，不用 `office` 和元数据写入的代码）：`bitmap(交来的, 部件)` 查部件里读不出位置和序列号、AIGC 标识一处不少，再比像素：`Same`（逐字节一样）、`Stripped`（只少了元数据，原图里确实有可能要去的才许）、`Redone`（重新编码过，宽高比由各家查）；`vector(部件)` 查 SVG 里内嵌的图。XMP 哪些属性算位置是和写入共用的一份名单，名单漏了它查不出，靠 exiftool 对真照片。
 - **认格式**只有一份：点名用 `sniff::recognize`（`Kind::name()` 小写、`label()` 给人看），宽高、DPI、方向、帧数用 `sniff::probe`。文件坏了时 `recognize` 仍点得出名，`probe` 报 `decode_failed`。各家的独立核对另有自己的读法，不并。
 
 ## 10. 出错种类

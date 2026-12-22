@@ -247,7 +247,7 @@ pub fn change(
     // 图处理到一半取消的，不当成图有毛病。
     cancel.check()?;
     s.object_images = media.used();
-    s.object_pictures = media.pairs();
+    s.object_pictures = media.placed();
     s.warnings.append(&mut media.notes);
     s.finish()
 }

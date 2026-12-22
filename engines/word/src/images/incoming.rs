@@ -9,7 +9,7 @@ use super::{NS_ASVG, SVG_EXT};
 use crate::{Error, Result};
 
 /// 处理一张交来的图。`max` 是它最多多少字节，转出来的、矢量也各照它查。像素不另设上限：PNG、JPEG、GIF 多大都照
-/// 原字节插。转不了的报 `BadImage`（一句中文，点名是哪张、是什么）
+/// 原字节插（只去掉拍摄位置）。转不了的报 `BadImage`（一句中文，点名是哪张、是什么）
 pub(crate) fn prepare(src: &str, bytes: &[u8], max: usize, cancel: &Cancel) -> Result<Prepared> {
     let name = crate::tools::file_label(src);
     let limits = OfficeLimits {

@@ -551,8 +551,25 @@ pub(crate) fn extract_with(
     Ok(out)
 }
 
+/// [`possible_marker`] 的严一点的版本，查要丢的附加图像、附加视频这种大段二进制用：标识照平台的写法：`tc260.org.cn`，或大写 `AIGC` 后面跟着引号、冒号这类。
+/// 几 MB 的压缩数据里凑巧有四个字母的不算。
+#[cfg(feature = "svg")]
+pub(crate) fn likely_marker(raw: &[u8]) -> bool {
+    raw.windows(12)
+        .any(|w| w.eq_ignore_ascii_case(b"tc260.org.cn"))
+        || raw.windows(7).any(|w| w == b"A\0I\0G\0C")
+        || raw.windows(5).any(|w| {
+            w.starts_with(b"AIGC")
+                && matches!(w[4], b'"' | b'\'' | b'\\' | b':' | b'=' | b'>' | b'{' | 0)
+        })
+}
+
 pub fn location_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
+    // ImageMagick 把整份 EXIF、XMP、IPTC 写成十六进制放在这种键里
+    if let Some(kind) = key.strip_prefix("raw profile type ") {
+        return !matches!(kind, "icc" | "icm");
+    }
     [
         "gps",
         "location",

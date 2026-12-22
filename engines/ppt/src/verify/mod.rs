@@ -4,7 +4,7 @@ mod graph;
 mod pictures;
 mod slides;
 
-pub(crate) use pictures::check as pictures;
+pub(crate) use pictures::{Placed, check as pictures};
 use roxmltree::{Document, ParsingOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};

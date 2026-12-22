@@ -12,6 +12,9 @@ use std::io::Write;
 pub enum Policy {
     Keep,
     StripLocation,
+    /// 同 `StripLocation`，但 EXIF、XMP 整份不要，只留 AIGC 标识：位置单独去不干净时用（`office`）。
+    #[cfg_attr(not(feature = "svg"), allow(dead_code))]
+    Bare,
     StripAll,
 }
 
@@ -30,6 +33,8 @@ pub struct Plan {
     pub report: Value,
     expected_c2pa: Vec<Vec<u8>>,
     policy: Policy,
+    /// 要丢的附加数据里算不算有标识。
+    marker: fn(&[u8]) -> bool,
 }
 
 const EXIF_HEAD: &[u8] = b"Exif\0\0";
@@ -101,7 +106,8 @@ pub fn plan(
     policy: Policy,
     target: &Target,
 ) -> Result<Plan, Error> {
-    let strip = policy == Policy::StripLocation;
+    let bare = policy == Policy::Bare;
+    let strip = policy == Policy::StripLocation || bare;
     let all = policy == Policy::StripAll;
     let same = source_format == target.format;
     let mut notes = source.notes.clone();
@@ -112,9 +118,14 @@ pub fn plan(
     if source.aigc.iter().any(|m| m.raw.trim().is_empty()) {
         return Err(unsupported("AIGC 标识是空的，不能确认完整"));
     }
+    if bare && unnamed_marker(source) {
+        return Err(unsupported(
+            "EXIF 或 XMP 里疑似还有 AIGC 标识，不能整份去掉",
+        ));
+    }
     let mut changed = Vec::new();
     let mut dropped = source.unreadable.clone();
-    let mut exif = if all {
+    let mut exif = if all || bare {
         if source.aigc.iter().any(|m| m.place == "exif_user_comment") {
             Some(exif::minimal_original(
                 source
@@ -144,13 +155,13 @@ pub fn plan(
             None => None,
         }
     };
-    if !all && exif.is_some() {
+    if !all && !bare && exif.is_some() {
         changed.push("EXIF 方向写 1、更新宽高、去掉缩略图");
     }
     if strip {
         changed.push("去掉 GPS、位置属性、序列号及厂商私有元数据");
     }
-    let mut xml = if all {
+    let mut xml = if all || bare {
         let values: Vec<_> = source
             .aigc
             .iter()
@@ -172,7 +183,7 @@ pub fn plan(
             .map(|s| xmp::edit(s, target.width, target.height, strip))
             .transpose()?
     };
-    if !all && (strip || source.invalid_embedded_xmp || exif.is_none()) {
+    if !all && !bare && (strip || source.invalid_embedded_xmp || exif.is_none()) {
         for packet in &source.embedded_xmp {
             for raw in xmp::aigc_values(packet)? {
                 xml = Some(match xml.as_deref() {
@@ -182,7 +193,7 @@ pub fn plan(
             }
         }
     }
-    if !all && xml.is_some() {
+    if !all && !bare && xml.is_some() {
         changed.push("更新 XMP 方向及宽高");
     }
     if source.extended_xmp {
@@ -359,8 +370,16 @@ pub fn plan(
     }
     let mut carried = Vec::new();
     for (name, has, kept) in [
-        ("EXIF", source.exif.is_some(), exif.is_some() && !all),
-        ("XMP", !source.xmp.is_empty(), xml.is_some() && !all),
+        (
+            "EXIF",
+            source.exif.is_some(),
+            exif.is_some() && !all && !bare,
+        ),
+        (
+            "XMP",
+            !source.xmp.is_empty(),
+            xml.is_some() && !all && !bare,
+        ),
         ("扩展 XMP", source.extended_xmp, false),
         ("ICC", source.icc.is_some(), icc.is_some()),
         (
@@ -405,12 +424,20 @@ pub fn plan(
         "aigc":aigc::report(&source.aigc),"c2pa":c2pa_report,"notes":notes}),
         expected_c2pa,
         policy,
+        marker: extract::possible_marker,
     })
 }
 
 /// 用新的元数据替换 PNG 块或 JPEG 段。其他字节（含扫描数据）照抄。
 pub fn replace(bytes: &[u8], format: Format, blocks: &[u8]) -> Result<Vec<u8>, Error> {
-    replace_blocks(bytes, format, blocks, false, &mut Vec::new())
+    replace_blocks(
+        bytes,
+        format,
+        blocks,
+        false,
+        extract::possible_marker,
+        &mut Vec::new(),
+    )
 }
 
 fn replace_blocks(
@@ -418,10 +445,11 @@ fn replace_blocks(
     format: Format,
     blocks: &[u8],
     strip: bool,
+    marker: fn(&[u8]) -> bool,
     dropped: &mut Vec<String>,
 ) -> Result<Vec<u8>, Error> {
     let mut discard = |name: String, raw: &[u8]| -> Result<(), Error> {
-        if extract::possible_marker(raw) {
+        if marker(raw) {
             return Err(unsupported("附加数据疑似含 AIGC 标识，不能确认完整"));
         }
         dropped.push(name);
@@ -597,7 +625,48 @@ fn jpeg_display(marker: u8, payload: &[u8]) -> bool {
         || marker == 0xee && payload.starts_with(b"Adobe")
 }
 
+/// EXIF、XMP 里提到标识、却没有一处认出来的。
+fn unnamed_marker(source: &Extracted) -> bool {
+    let named = |place: &str| source.aigc.iter().any(|m| m.place == place);
+    let packets = source.xmp.iter().chain(&source.embedded_xmp);
+    let exif = source.exif.as_deref().is_some_and(extract::possible_marker);
+    exif && !named("exif_user_comment") && !named("xmp")
+        || !named("xmp")
+            && packets
+                .into_iter()
+                .any(|x| extract::possible_marker(x.as_bytes()))
+}
+
+/// 照 `strip_location` 搬；去不干净、放不下时改成整份 EXIF、XMP 不要（标识仍留），再不行才报错。
+#[cfg(feature = "svg")]
+pub(crate) fn plan_private(
+    source: &Extracted,
+    source_format: Format,
+    target: &Target,
+) -> Result<Plan, Error> {
+    match plan(source, source_format, Policy::StripLocation, target) {
+        Err(Error::MetadataUnsupported(_) | Error::TooLarge(_)) => {
+            plan(source, source_format, Policy::Bare, target)
+        }
+        done => done,
+    }
+    .map(|plan| Plan {
+        marker: extract::likely_marker,
+        ..plan
+    })
+}
+
 impl Plan {
+    fn strips(&self) -> bool {
+        matches!(self.policy, Policy::StripLocation | Policy::Bare)
+    }
+
+    /// EXIF、XMP 整份没搬。
+    #[cfg(feature = "svg")]
+    pub(crate) fn bare(&self) -> bool {
+        self.policy == Policy::Bare
+    }
+
     /// 没想删、却整块没带过来的（读不懂的、改不了的），给结果里说一句；`strip_all` 本来就删，不说。
     #[cfg_attr(not(feature = "tools"), allow(dead_code))]
     pub(crate) fn lost(&self) -> Option<String> {
@@ -631,6 +700,7 @@ impl Plan {
             format,
             &self.blocks,
             self.policy != Policy::Keep,
+            self.marker,
             &mut dropped,
         )?;
         for name in dropped {
@@ -687,8 +757,15 @@ impl Plan {
                 }
             }
             let mut unknown = Vec::new();
-            let replaced = replace_blocks(bytes, format, &self.blocks, true, &mut unknown)
-                .map_err(|_| invalid())?;
+            let replaced = replace_blocks(
+                bytes,
+                format,
+                &self.blocks,
+                true,
+                extract::possible_marker,
+                &mut unknown,
+            )
+            .map_err(|_| invalid())?;
             if !unknown.is_empty() || replaced != bytes {
                 return Err(invalid());
             }
@@ -752,11 +829,11 @@ impl Plan {
             if e.fields().any(|f| f.ifd_num != ::exif::In::PRIMARY) {
                 return Err(verify_failed("EXIF 仍带缩略图 IFD"));
             }
-            if self.policy == Policy::StripLocation && exif::has_location(&e) {
+            if self.strips() && exif::has_location(&e) {
                 return Err(verify_failed("EXIF 仍带位置或序列号"));
             }
         }
-        if self.policy == Policy::StripLocation {
+        if self.strips() {
             for x in &observed.xmp {
                 if xmp::has_location(x)? {
                     return Err(verify_failed("XMP 仍带位置属性"));

@@ -131,6 +131,31 @@ fn every_format_goes_in_upright() {
     }
 }
 
+/// 照片里的位置不进演示文稿：生成、换图都一样，时间、机型照留，说一句。
+#[test]
+fn a_photo_goes_in_without_its_location() {
+    let exif = |bytes: &[u8]| {
+        let probe = engine_image::sniff::probe(bytes).unwrap();
+        engine_image::meta::read(bytes, &probe).exif.unwrap()
+    };
+    let old = exif(&sample("gps.jpg").unwrap());
+    assert!(old.gps.is_some() && old.body_serial);
+    let made = make(&["gps.jpg", "photo.png"]);
+    let edited = edit(&made.bytes, json!([swap(2, "gps.jpg")])).unwrap();
+    for (bytes, said, page) in [
+        (&made.bytes, &made.warnings, 0),
+        (&edited.bytes, &edited.warnings, 1),
+    ] {
+        let doc = open(bytes);
+        let (_, part, _, _) = picture(&doc.deck().pages[page]);
+        let new = exif(&doc.media(&part).unwrap());
+        assert!(new.gps.is_none() && !new.body_serial);
+        assert_eq!((&new.taken, &new.model), (&old.taken, &old.model));
+        let told = said.iter().filter(|w| w.contains("拍摄位置")).count();
+        assert_eq!(told, 1, "{said:?}");
+    }
+}
+
 #[test]
 fn svg_is_written_as_two_parts() {
     // 同一份放两页只存一份。

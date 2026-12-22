@@ -67,7 +67,7 @@ const WORD_HIGHLIGHTS: [&str; 15] = [
 /// App 另交的东西
 #[derive(Clone, Debug, Default)]
 pub struct Options {
-    /// 图片：中性文档里的 `src` → 字节。PNG、JPEG、GIF 照原字节写（带方向标记的转正）；HEIC、AVIF（只在 Mac 上）、
+    /// 图片：中性文档里的 `src` → 字节。PNG、JPEG、GIF 照原字节写（带方向标记的转正，拍摄位置去掉）；HEIC、AVIF（只在 Mac 上）、
     /// TIFF、WebP、BMP、SVG 自动转；EMF、WMF、PDF 不收
     pub media: BTreeMap<String, Vec<u8>>,
     /// 模板 .docx：用它的样式、编号、主题、页面和页眉页脚
@@ -1305,7 +1305,11 @@ impl<'a> Writer<'a> {
                 },
             )?;
             let stem = format!("media/ew-image{}", self.media_files.len() + 1);
-            self.picture_notes.extend(image.notes.iter().cloned());
+            for note in &image.notes {
+                if !self.picture_notes.contains(note) {
+                    self.picture_notes.push(note.clone());
+                }
+            }
             self.media_files.insert(
                 src.to_string(),
                 MediaFile {

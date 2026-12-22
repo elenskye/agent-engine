@@ -497,6 +497,31 @@ pub fn has_location(e: &::exif::Exif) -> bool {
     })
 }
 
+/// 有哪几类要去掉的，标签和 [`has_location`] 一致。
+#[cfg(feature = "svg")]
+pub(crate) fn private(e: &::exif::Exif) -> super::private::Private {
+    let mut out = super::private::Private::default();
+    for f in e.fields() {
+        match f.tag {
+            ::exif::Tag::BodySerialNumber
+            | ::exif::Tag::LensSerialNumber
+            | ::exif::Tag::CameraOwnerName => out.serial = true,
+            t if t.number() == 0xc62f => out.serial = true,
+            ::exif::Tag::MakerNote => out.other = true,
+            // 纬度、经度、目的地、区域名；只写了版本号、时间的不算带位置
+            t if t.context() == ::exif::Context::Gps => {
+                if matches!(t.number(), 2 | 4 | 20 | 22 | 28) {
+                    out.location = true;
+                } else {
+                    out.other = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn comment(e: &::exif::Exif) -> Option<String> {
     let field = e.get_field(::exif::Tag::UserComment, ::exif::In::PRIMARY)?;
     let ::exif::Value::Undefined(v, _) = &field.value else {

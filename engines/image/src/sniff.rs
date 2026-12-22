@@ -203,6 +203,10 @@ pub(crate) struct Blocks {
     pub coded_size: Option<(u32, u32)>,
 }
 
+/// GIF 里 XMP 应用扩展块的开头，后面直接是 XMP 包，再接 `01 FF FE …` 的收尾。
+#[cfg_attr(not(all(feature = "codecs", feature = "svg")), allow(dead_code))]
+pub(crate) const GIF_XMP: &[u8] = b"\x21\xff\x0bXMP DataXMP";
+
 /// 图像数据写没写全，不解码能看出来的那些。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(all(feature = "codecs", feature = "svg")), allow(dead_code))]

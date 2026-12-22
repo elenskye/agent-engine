@@ -38,7 +38,7 @@ fn value_node<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
 }
 
 /// 容器可能附带 JPEG 风格的头、填充或 NUL，只取 XML 包。
-pub(super) fn packet(raw: &[u8]) -> Option<&str> {
+pub(crate) fn packet(raw: &[u8]) -> Option<&str> {
     let raw = raw
         .strip_prefix(b"http://ns.adobe.com/xap/1.0/\0")
         .unwrap_or(raw);
@@ -119,7 +119,7 @@ fn location(ns: &str, name: &str) -> bool {
     match ns {
         EXIF => name.starts_with("GPS"),
         "http://ns.adobe.com/photoshop/1.0/" => matches!(name, "City" | "State" | "Country"),
-        "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" => name == "Location",
+        "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" => matches!(name, "Location" | "CountryCode"),
         "http://iptc.org/std/Iptc4xmpExt/2008-02-29/" => {
             matches!(name, "LocationShown" | "LocationCreated")
         }
@@ -231,6 +231,31 @@ pub fn has_location(xml: &str) -> Result<bool, Error> {
             || n.attributes()
                 .any(|a| location(a.namespace().unwrap_or(""), a.name()))
     }))
+}
+
+/// 有哪几类要去掉的，属性和 [`has_location`] 一致。
+#[cfg(feature = "svg")]
+pub(crate) fn private(xml: &str) -> Result<super::private::Private, Error> {
+    let doc = Document::parse(xml.trim_end_matches('\0')).map_err(|_| unsupported())?;
+    let mut out = super::private::Private::default();
+    let mut see = |ns: Option<&str>, name: &str| {
+        let ns = ns.unwrap_or("");
+        if !location(ns, name) {
+        } else if name.ends_with("SerialNumber") || name.ends_with("OwnerName") {
+            out.serial = true;
+        } else if ns.starts_with("http://ns.adobe.com/xap/") {
+            out.other = true;
+        } else {
+            out.location = true;
+        }
+    };
+    for n in doc.descendants().filter(Node::is_element) {
+        see(n.tag_name().namespace(), n.tag_name().name());
+        for a in n.attributes() {
+            see(a.namespace(), a.name());
+        }
+    }
+    Ok(out)
 }
 
 fn escape(s: &str) -> String {
