@@ -18,7 +18,7 @@ Vision 的系统调用和阅读顺序已移到 engine-image，PDF 和图片共�
 
 整台机器同一时刻只识别一页（2026-12-21 查实）：几个进程同时调 Vision 的文字识别，后来的大多报 `CRImageReaderError` 失败，单个进程从不失败；两家的测试并行跑、几个 App 同时读扫描件都会碰上。所以每页识别前锁系统临时目录里的 `engine-pdf-ocr.lock`（标准库的文件锁，进程退出自动放开），十个进程同时识别全过。代价是不同进程的识别排队，Vision 本来也不并行。
 
-排了队也还会报 `TextRecognition.CRImageReaderError` 1（没有 underlying；2026-12-22 重现）：系统把编好的模型按程序名放在 `~/Library/Caches/<程序名>/`，从系统日志看神经引擎那份却按签名身份认，两个同名、不同构建的程序都在用时，一个跑过，另一个已经开着的进程就再也认不了。重建请求、换 handler、等两秒都救不回，改用 CPU 再认一次能救回，所以失败一次就换 CPU，还不行才报能重试的 `ocr_failed`。测试要避开它，就把程序复制成别的名字。
+排了队也还会报 `CRImageReaderError` 1（2026-12-22 查实）：系统把编好的识别模型按程序名放在 `~/Library/Caches/<程序名>/`，却按**签名标识**认主人。Cargo 编出来的标识每个构建不同，两个同名的构建同时用就互相换掉模型：换一次重编半分钟，已经开着的进程再也认不了，重建请求、等一等都没用。所以 `install.sh` 把 `engine` 签成固定标识（`io.github.elenskye.engine`），几个版本混跑 74 次全过，升级后也不用重编；CLI 的测试换名跑（`cli/tests/common`）。别处仍可能碰上（1.6.0 及更早的 `engine`、直接跑 `target/` 里的），兜底是失败一次改用 CPU 再认，还不行报能重试的 `ocr_failed`。复现：`local/image/checks/ocr/dup.py`。
 
 ## 读取默认每页附页图
 

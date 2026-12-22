@@ -16,6 +16,7 @@
 
 - 密排小字切块补漏。横躺、颠倒、歪 10 度以上、镜像的图翻正再认；`image_ocr` 的 `data` 给 `turned`、`mirrored`，框照旧按原图。弯页、斜拍的双栏按栏读。
 - 竖排中文能认，要 macOS 26；老系统只提示有竖排没认出来。
+- 两个版本的 `engine` 同时用不再互相弄坏识别；认不了时报能重试的 `ocr_failed`（原来 PDF 说不能重试）。`install.sh` 把命令签成固定标识，以后升级不用再等系统重编模型。
 - 新增 `Document::ocr_cancellable`：密排页在块与块之间能取消。`Document::ocr` 不变。
 
 ### 往 Word、Excel、PPT 里插图
