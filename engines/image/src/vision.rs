@@ -1,8 +1,11 @@
 //! 本机 Vision 文字识别，和各平台共用的阅读顺序整理。
 
 pub mod order;
+#[cfg(any(target_os = "macos", test))]
+mod tiles;
 
 use crate::Error;
+use engine_core::Cancel;
 
 /// Vision 的归一化坐标（0–1，左下原点）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,7 +20,7 @@ pub struct Bounds {
 pub type Spans = Vec<(f64, f64)>;
 
 /// Vision 返回的一行文字。
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Line {
     pub text: String,
     /// Vision 返回的置信度，范围 0–1。
@@ -67,12 +70,27 @@ pub struct Gray<'a> {
 pub fn recognize(gray: &Gray<'_>, options: &Options) -> Result<Vec<Line>, Error> {
     #[cfg(target_os = "macos")]
     {
-        crate::sys::vision::recognize(gray, options)
+        crate::sys::vision::recognize(gray, options, false)
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (gray, options);
         Err(Error::Unsupported("本机文字识别只在 macOS 上可用。"))
+    }
+}
+
+/// 整图识别后按需切块补漏；长条图直接切块。框始终相对于整图，保留原识别行序。
+pub fn read(gray: &Gray<'_>, options: &Options, cancel: &Cancel) -> Result<Vec<Line>, Error> {
+    #[cfg(target_os = "macos")]
+    {
+        tiles::read(gray, options, cancel, recognize, |gray, options| {
+            crate::sys::vision::recognize(gray, options, true)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cancel;
+        recognize(gray, options)
     }
 }
 

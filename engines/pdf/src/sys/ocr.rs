@@ -42,12 +42,13 @@ pub(super) fn recognize_page(
         stride,
         pixels,
     };
-    let lines = vision::recognize(
+    let lines = vision::read(
         &gray,
         &Options {
             languages: options.languages.clone(),
             positions,
         },
+        &crate::Cancel::new(),
     )
     .map_err(|e| match e {
         engine_image::Error::BadArgs(_) => error(),

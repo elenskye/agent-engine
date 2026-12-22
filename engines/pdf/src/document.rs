@@ -88,7 +88,7 @@ impl Document {
         self.0.text(page)
     }
 
-    /// 在本机识别指定物理页，使用最长边 2400 像素的灰度页图。
+    /// 在本机识别指定物理页，使用最长边 2400 像素的灰度页图，按需切块补漏。
     /// 没有识别出字时，结果的文字和行列表为空。
     pub fn ocr(&self, page: u32, opts: &OcrOptions) -> Result<OcrText, Error> {
         let (result, _) = ocr::assemble(self.0.ocr(page, opts, false)?);

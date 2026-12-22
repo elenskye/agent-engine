@@ -13,14 +13,32 @@ const BODY_WIDTH: f64 = 0.12;
 /// 栏缝两边各至少要有这么多行正文，才算分栏。
 const BODY_LINES: usize = 3;
 
-/// 用归一化框排列带任意载荷的行，同时拼出文字。
+/// 阅读顺序的分栏规则。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Pdf,
+    Image,
+}
+
+/// 用归一化框排列带任意载荷的行，同时拼出文字（PDF 规则）。
 pub fn assemble<T>(
     lines: Vec<T>,
     bounds: impl Fn(&T) -> Bounds,
     line_text: impl Fn(&T) -> &str,
 ) -> (String, Vec<T>) {
+    assemble_with_layout(lines, bounds, line_text, Layout::Pdf)
+}
+
+/// 图片可要求分栏两侧多数行真正并排，避免把聊天气泡分成两栏。
+pub fn assemble_with_layout<T>(
+    lines: Vec<T>,
+    bounds: impl Fn(&T) -> Bounds,
+    line_text: impl Fn(&T) -> &str,
+    layout: Layout,
+) -> (String, Vec<T>) {
     let mut blocks = Vec::new();
-    cut(lines, &mut blocks, &bounds);
+    cut(lines, &mut blocks, &bounds, layout);
 
     let mut text = String::new();
     let mut ordered = Vec::new();
@@ -35,14 +53,14 @@ pub fn assemble<T>(
 }
 
 /// 递归切块，按阅读顺序把块放进 `out`。
-fn cut<T>(lines: Vec<T>, out: &mut Vec<Vec<T>>, bounds: &impl Fn(&T) -> Bounds) {
+fn cut<T>(lines: Vec<T>, out: &mut Vec<Vec<T>>, bounds: &impl Fn(&T) -> Bounds, layout: Layout) {
     if lines.len() < 2 {
         if !lines.is_empty() {
             out.push(lines);
         }
         return;
     }
-    if let Some(split) = gutter(&lines, bounds) {
+    if let Some(split) = gutter(&lines, bounds, layout) {
         let mut parts: [Vec<T>; 4] = Default::default();
         for item in lines {
             let b = bounds(&item);
@@ -59,12 +77,12 @@ fn cut<T>(lines: Vec<T>, out: &mut Vec<Vec<T>>, bounds: &impl Fn(&T) -> Bounds) 
             parts[part].push(item);
         }
         for part in parts {
-            cut(part, out, bounds);
+            cut(part, out, bounds, layout);
         }
     } else if let Some(y) = widest_row_gap(&lines, bounds) {
         let (upper, lower) = lines.into_iter().partition(|item| mid_y(bounds(item)) > y);
-        cut(upper, out, bounds);
-        cut(lower, out, bounds);
+        cut(upper, out, bounds, layout);
+        cut(lower, out, bounds, layout);
     } else {
         out.push(lines);
     }
@@ -79,7 +97,7 @@ struct Split {
 
 /// 找竖直栏缝：两边都有几行正文、上下有重叠（并排，而不是一上一下）；跨过栏缝的行只能在并排区域的上面
 /// （通栏标题）或下面（页脚）。有几条时取最靠中间的，多栏靠递归一层层分开。
-fn gutter<T>(lines: &[T], bounds: &impl Fn(&T) -> Bounds) -> Option<Split> {
+fn gutter<T>(lines: &[T], bounds: &impl Fn(&T) -> Bounds, layout: Layout) -> Option<Split> {
     let left_edge = lines
         .iter()
         .map(bounds)
@@ -100,10 +118,15 @@ fn gutter<T>(lines: &[T], bounds: &impl Fn(&T) -> Bounds) -> Option<Split> {
     candidates.sort_by(|a, b| (a - center).abs().total_cmp(&(b - center).abs()));
     candidates
         .into_iter()
-        .find_map(|x| split_at(lines, x, bounds))
+        .find_map(|x| split_at(lines, x, bounds, layout))
 }
 
-fn split_at<T>(lines: &[T], x: f64, bounds: &impl Fn(&T) -> Bounds) -> Option<Split> {
+fn split_at<T>(
+    lines: &[T],
+    x: f64,
+    bounds: &impl Fn(&T) -> Bounds,
+    layout: Layout,
+) -> Option<Split> {
     let crosses = |b: &Bounds| b.x - HALF_GAP < x && x < b.x + b.width + HALF_GAP;
     let side = |left: bool| {
         let (mut count, mut low, mut high) = (0, f64::INFINITY, f64::NEG_INFINITY);
@@ -129,6 +152,29 @@ fn split_at<T>(lines: &[T], x: f64, bounds: &impl Fn(&T) -> Bounds) -> Option<Sp
         } else if y < bottom {
             footer = footer.max(y);
         } else {
+            return None;
+        }
+    }
+    if layout == Layout::Image {
+        // 仅统计分栏区域的正文行，两侧各自至少一半行有真正并排的对侧行。
+        let (left, right): (Vec<_>, Vec<_>) = lines
+            .iter()
+            .map(bounds)
+            .filter(|b| {
+                b.width >= BODY_WIDTH && !crosses(b) && mid_y(*b) < header && mid_y(*b) > footer
+            })
+            .partition(|b| b.x < x);
+        let paired = |a: &[Bounds], b: &[Bounds]| {
+            a.iter()
+                .filter(|a| {
+                    b.iter()
+                        .any(|b| (mid_y(**a) - mid_y(*b)).abs() <= a.height.min(b.height) * 0.5)
+                })
+                .count()
+                * 2
+                >= a.len()
+        };
+        if !paired(&left, &right) || !paired(&right, &left) {
             return None;
         }
     }
@@ -274,6 +320,28 @@ mod tests {
             |line| &line.text,
         );
         assert_eq!(text, "A 10\nB 20\nC 30");
+    }
+
+    #[test]
+    fn image_chat_bubbles_follow_vertical_order() {
+        let input = || {
+            vec![
+                line("左一", 0.1, 0.90, 0.3),
+                line("右一", 0.6, 0.80, 0.3),
+                line("左二", 0.1, 0.70, 0.3),
+                line("右二", 0.6, 0.60, 0.3),
+                line("左三", 0.1, 0.50, 0.3),
+                line("右三", 0.6, 0.40, 0.3),
+            ]
+        };
+        let (_, ordered) = assemble_with_layout(input(), |l| l.bounds, |l| &l.text, Layout::Image);
+        let texts: Vec<_> = ordered.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["左一", "右一", "左二", "右二", "左三", "右三"]);
+        let (_, ordered) = assemble(input(), |l| l.bounds, |l| &l.text);
+        assert_eq!(
+            ordered.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["左一", "左二", "左三", "右一", "右二", "右三"]
+        );
     }
 
     fn line(text: &str, x: f64, y: f64, width: f64) -> Line {

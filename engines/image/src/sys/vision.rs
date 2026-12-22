@@ -2,7 +2,7 @@ use std::ptr::{null, null_mut};
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{AnyThread, msg_send};
-use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFData, CFMutableData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColorRenderingIntent,
     CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
@@ -16,20 +16,33 @@ use objc2_vision::{
 use crate::Error;
 use crate::vision::{Bounds, Gray, Line, Options, Positions};
 
-fn gray_image(gray: &Gray<'_>) -> Result<CFRetained<CGImage>, Error> {
+fn gray_image(gray: &Gray<'_>, tile: bool) -> Result<CFRetained<CGImage>, Error> {
     let bad = || Error::BadArgs("灰度位图尺寸、行跨度或数据长度不正确。".into());
     let width = gray.width as usize;
     let height = gray.height as usize;
     if width == 0 || height == 0 || gray.stride < width {
         return Err(bad());
     }
-    let len = gray.stride.checked_mul(height).ok_or_else(bad)?;
-    let pixels = gray.pixels.get(..len).ok_or_else(bad)?;
     let space = CGColorSpace::new_device_gray().ok_or_else(bad)?;
-    // CFData 持有原始像素的副本，Vision 即使保留 CGImage 也不会访问已释放的借用内存。
-    // SAFETY: pixels 是有效切片，长度不超过 isize::MAX；CFDataCreate 复制字节。
-    let data = unsafe { CFData::new(None, pixels.as_ptr(), len as isize) }.ok_or_else(bad)?;
-    let provider = CGDataProvider::with_cf_data(Some(&data)).ok_or_else(bad)?;
+    // provider 持有像素副本，Vision 即使保留 CGImage 也不会访问已释放的借用内存。
+    // 切块直接从原图偏移及 stride 逐行复制到系统缓冲，仅占块内像素的空间。
+    let (provider, stride) = if tile {
+        let data = CFMutableData::new(None, (width * height) as isize).ok_or_else(bad)?;
+        for row in 0..height {
+            let start = row * gray.stride;
+            let pixels = &gray.pixels[start..start + width];
+            // SAFETY: pixels 是有效切片，CFDataAppendBytes 复制这行的像素；提交后不再修改 data。
+            unsafe { CFMutableData::append_bytes(Some(&data), pixels.as_ptr(), width as isize) };
+        }
+        (CGDataProvider::with_cf_data(Some(&data)), width)
+    } else {
+        let len = gray.stride.checked_mul(height).ok_or_else(bad)?;
+        let pixels = gray.pixels.get(..len).ok_or_else(bad)?;
+        // SAFETY: pixels 是有效切片，长度不超过 isize::MAX；CFDataCreate 复制字节。
+        let data = unsafe { CFData::new(None, pixels.as_ptr(), len as isize) }.ok_or_else(bad)?;
+        (CGDataProvider::with_cf_data(Some(&data)), gray.stride)
+    };
+    let provider = provider.ok_or_else(bad)?;
     // SAFETY: 数据长度与位图布局匹配，默认 decode 为 null；provider 持有数据。
     unsafe {
         CGImage::new(
@@ -37,7 +50,7 @@ fn gray_image(gray: &Gray<'_>) -> Result<CFRetained<CGImage>, Error> {
             height,
             8,
             8,
-            gray.stride,
+            stride,
             Some(&space),
             CGBitmapInfo(CGImageAlphaInfo::None.0),
             Some(&provider),
@@ -49,9 +62,13 @@ fn gray_image(gray: &Gray<'_>) -> Result<CFRetained<CGImage>, Error> {
     .ok_or_else(bad)
 }
 
-pub(crate) fn recognize(gray: &Gray<'_>, options: &Options) -> Result<Vec<Line>, Error> {
+pub(crate) fn recognize(
+    gray: &Gray<'_>,
+    options: &Options,
+    tile: bool,
+) -> Result<Vec<Line>, Error> {
     autoreleasepool(|_| {
-        let image = gray_image(gray)?;
+        let image = gray_image(gray, tile)?;
         let observations = request(&image, options)?;
         let mut lines = Vec::new();
         for observation in observations.iter() {
@@ -237,6 +254,26 @@ mod tests {
     use objc2_core_graphics::{CGBitmapContextGetBytesPerRow, CGBitmapContextGetData};
 
     #[test]
+    fn tile_image_copies_only_visible_rows_from_offset() {
+        let pixels = [1, 2, 3, 4, 5, 99, 6, 7, 8, 9, 10, 99];
+        let image = gray_image(
+            &Gray {
+                width: 3,
+                height: 2,
+                stride: 6,
+                pixels: &pixels[2..],
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(CGImage::bytes_per_row(Some(&image)), 3);
+        let bytes = CGDataProvider::data(CGImage::data_provider(Some(&image)).as_deref())
+            .unwrap()
+            .to_vec();
+        assert_eq!(bytes, [3, 4, 5, 8, 9, 10]);
+    }
+
+    #[test]
     fn gray_image_matches_bitmap_context_image() {
         let width = 13;
         let height = 5;
@@ -273,12 +310,15 @@ mod tests {
                 stride * height,
             )
         };
-        let new = gray_image(&Gray {
-            width: width as u32,
-            height: height as u32,
-            stride,
-            pixels,
-        })
+        let new = gray_image(
+            &Gray {
+                width: width as u32,
+                height: height as u32,
+                stride,
+                pixels,
+            },
+            false,
+        )
         .unwrap();
 
         let old = Some(&*old);
