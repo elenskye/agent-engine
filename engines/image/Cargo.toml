@@ -59,6 +59,10 @@ name = "svg"
 required-features = ["samples"]
 
 [[test]]
+name = "office"
+required-features = ["samples"]
+
+[[test]]
 name = "real_files"
 required-features = ["samples"]
 

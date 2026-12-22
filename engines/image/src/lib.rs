@@ -2,6 +2,7 @@
 //!
 //! 默认只有 [`sniff`]（按文件头认格式、读尺寸和方向，不解码）；别的按 feature 开（`docs/design.md` §1）：
 //! `codecs` 解码、编码、转正、缩放、裁剪、元数据；`svg` 安全检查和栅格化；`vision` 本机文字识别；`tools` 工具包。
+//! `codecs`、`svg` 同开时有 [`office`]：给三家 Office 引擎的插图前处理（§9）。
 //! 图片位置用转正后的像素框（左上原点，§2）；Vision 用归一化框（左下原点）。
 
 mod error;
@@ -21,6 +22,11 @@ pub mod transform;
 
 #[cfg(feature = "svg")]
 pub mod svg;
+
+#[cfg(all(feature = "codecs", feature = "svg"))]
+pub mod office;
+#[cfg(all(feature = "codecs", feature = "svg"))]
+mod pipeline;
 
 #[cfg(feature = "vision")]
 pub mod vision;

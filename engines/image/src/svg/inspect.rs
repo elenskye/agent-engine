@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use super::{Blocked, Found};
 use crate::{Error, limits::*};
-use resvg::usvg::roxmltree::Document;
+use resvg::usvg::roxmltree::{Document, Node};
 
 /// roxmltree 限制单次实体展开的深度和引用数；这里再限制整份文档的展开量。
 /// `PUBLIC` / `SYSTEM` 写的外部 DTD 不取（Illustrator 等常带），交回文件头里要报告的几处
@@ -167,7 +167,7 @@ fn expanded_length<'a>(
     Ok((length, references))
 }
 
-const ELEMENTS: &[&str] = &[
+pub(super) const ELEMENTS: &[&str] = &[
     "svg",
     "g",
     "defs",
@@ -197,7 +197,7 @@ const ELEMENTS: &[&str] = &[
     "style",
 ];
 
-const FILTERS: &[&str] = &[
+pub(super) const FILTERS: &[&str] = &[
     "feDropShadow",
     "feGaussianBlur",
     "feOffset",
@@ -307,7 +307,7 @@ pub(super) fn inspect(doc: &Document<'_>) -> Result<Inspection, Error> {
             }
         }
         if name == "style" {
-            let css_text: String = node.children().filter_map(|child| child.text()).collect();
+            let css_text = style_text(node);
             css(&css_text, &mut embedded, &mut blocked, elements)?;
         }
     }
@@ -366,6 +366,23 @@ fn reference(value: &str, image: bool, embedded: &mut usize) -> Result<Option<St
     Ok(Some("本机文件或其他外部引用".into()))
 }
 
+/// `style` 元素里的样式文字。
+pub(super) fn style_text(node: Node<'_, '_>) -> String {
+    node.children().filter_map(|child| child.text()).collect()
+}
+
+/// 去掉 CSS 注释。检查的和写进干净 SVG 的是同一份结果，注释里藏不了没查过的引用。
+pub(super) fn strip_comments(value: &str) -> String {
+    let mut plain = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once("/*") {
+        plain.push_str(before);
+        rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+    }
+    plain.push_str(rest);
+    plain
+}
+
 /// CSS 的引用既可能出现在属性，也可能在 style 元素。转义的 CSS 拒绝留矢量，
 /// 避免无法识别的引用写法进入 Office；绘图仍由 usvg 的资源解析器处理。
 fn css(
@@ -378,14 +395,14 @@ fn css(
     if value.contains('\\') {
         report("CSS 转义写法".into());
     }
-    let mut plain = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some((before, after)) = rest.split_once("/*") {
-        plain.push_str(before);
-        rest = after.split_once("*/").map_or("", |(_, tail)| tail);
-    }
-    plain.push_str(rest);
+    let plain = strip_comments(value);
     let lower = plain.to_ascii_lowercase();
+    // 不经 url() 也能写地址的两种函数
+    for name in ["image-set(", "src("] {
+        if lower.contains(name) {
+            report(format!("CSS {name})"));
+        }
+    }
     let mut cursor = 0;
     while cursor < lower.len() {
         let tail = &lower[cursor..];
@@ -525,7 +542,7 @@ pub(super) fn size_allowed(w: u32, h: u32) -> bool {
 }
 
 /// data URL 只认三个明确的 MIME，解码后再按图头确认。
-fn data_image(value: &str) -> Option<(Raster, Vec<u8>)> {
+pub(super) fn data_image(value: &str) -> Option<(Raster, Vec<u8>)> {
     let (header, payload) = value.get(5..)?.split_once(',')?;
     let mime = header.split(';').next()?;
     let mut decoded = Vec::with_capacity(payload.len());

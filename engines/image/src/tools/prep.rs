@@ -12,46 +12,19 @@
 //! - 交回前重新认一遍格式，核对宽高和方向是 1。
 //! - 按 §6 搬运元数据，AIGC 原样保留，C2PA 只搬 JPEG 来源。
 
-use engine_core::Cancel;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
 use super::info::orientation_text;
 use super::{attachment, read_input, tool_error};
 use crate::Error;
-use crate::bitmap::{ColorSpace, RgbaImage};
+use crate::bitmap::ColorSpace;
 use crate::limits::{MAX_OUTPUT_PIXELS, MODEL_EDGE, MODEL_PIXELS, OFFICE_EDGE};
-use crate::meta::write::{self, Plan, Policy, Target};
+use crate::meta::write::{self, Policy, Target};
+use crate::pipeline::{Out, encode_within};
 use crate::sniff::{self, ColorModel, Format};
 use crate::transform::{self, Rect};
-use crate::{decode, encode, meta};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Out {
-    Png,
-    Jpeg,
-}
-
-impl Out {
-    fn name(self) -> &'static str {
-        match self {
-            Out::Png => "png",
-            Out::Jpeg => "jpeg",
-        }
-    }
-    fn ext(self) -> &'static str {
-        match self {
-            Out::Png => "png",
-            Out::Jpeg => "jpg",
-        }
-    }
-    fn mime(self) -> &'static str {
-        match self {
-            Out::Png => "image/png",
-            Out::Jpeg => "image/jpeg",
-        }
-    }
-}
+use crate::{decode, meta};
 
 pub(super) fn run(
     _: &(),
@@ -156,7 +129,7 @@ pub(super) fn run(
         });
         let name = match &input.name {
             Some(n) if ext_ok => n.clone(),
-            _ => format!("{}.{}", input.stem(), out.ext()),
+            _ => format!("{}.{}", input.stem(), extension(out)),
         };
         let (encoded, report, steps, unchanged) = if policy == Policy::Keep {
             if max_bytes.is_some_and(|max| bytes.len() > max) {
@@ -214,7 +187,7 @@ pub(super) fn run(
         let data = json!({
             "width": raw_w,
             "height": raw_h,
-            "format": out.name(),
+            "format": out.format().name(),
             "bytes": encoded.len(),
             "attachment": name,
             "steps": steps,
@@ -228,7 +201,7 @@ pub(super) fn run(
             } else {
                 "只改了元数据，像素没动"
             },
-            out.name().to_uppercase(),
+            out.format().name().to_uppercase(),
             size_text(encoded.len())
         );
         if !original.aigc.is_empty() {
@@ -244,7 +217,7 @@ pub(super) fn run(
         Ok(Some(Output {
             text,
             data,
-            attachments: vec![attachment(name, out.mime(), encoded)],
+            attachments: vec![attachment(name, out.format().mime(), encoded)],
             ..Output::default()
         }))
     };
@@ -349,11 +322,7 @@ pub(super) fn run(
     if out == Out::Jpeg && transparent {
         steps.push("透明处铺白底".into());
     }
-    let expect = if out == Out::Png {
-        Format::Png
-    } else {
-        Format::Jpeg
-    };
+    let expect = out.format();
     let plan_for = |w, h| {
         write::plan(
             &original,
@@ -377,11 +346,11 @@ pub(super) fn run(
     cancel.check()?;
     drop(img);
 
-    let name = format!("{}.{}", input.stem(), out.ext());
+    let name = format!("{}.{}", input.stem(), extension(out));
     let data = json!({
         "width": w,
         "height": h,
-        "format": out.name(),
+        "format": out.format().name(),
         "bytes": encoded.len(),
         "attachment": name,
         "steps": steps,
@@ -390,7 +359,7 @@ pub(super) fn run(
     });
     let mut text = format!(
         "交回 {name}：{} {w}×{h}，{}。做了：{}。",
-        out.name().to_uppercase(),
+        out.format().name().to_uppercase(),
         size_text(encoded.len()),
         steps.join("、")
     );
@@ -417,75 +386,15 @@ pub(super) fn run(
     Ok(Output {
         text,
         data,
-        attachments: vec![attachment(name, out.mime(), encoded)],
+        attachments: vec![attachment(name, out.format().mime(), encoded)],
         ..Output::default()
     })
 }
 
-/// 编码；给了 `max_bytes` 就照 §5 降质量、缩尺寸，直到放得下。交回字节和最终宽高。
-fn encode_within(
-    base: &RgbaImage,
-    out: Out,
-    quality: u8,
-    max_bytes: Option<usize>,
-    steps: &mut Vec<String>,
-    cancel: &Cancel,
-    plan_for: impl Fn(u32, u32) -> Result<Plan, Error>,
-) -> Result<(Vec<u8>, u32, u32, Plan), Error> {
-    let mut q = quality;
-    let mut scale = 1.0f64;
-    let mut shrunk: Option<RgbaImage> = None;
-    let mut shrinks = 0;
-    steps.push(match out {
-        Out::Png => "编成 PNG".into(),
-        Out::Jpeg => format!("编成 JPEG（质量 {q}）"),
-    });
-    loop {
-        cancel.check()?;
-        let img = shrunk.as_ref().unwrap_or(base);
-        let (w, h) = img.dimensions();
-        let mut plan = plan_for(w, h)?;
-        let metadata_size = plan.blocks.len();
-        let budget = match max_bytes {
-            Some(max) if max <= metadata_size => {
-                return Err(Error::TooLarge(format!(
-                    "元数据占 {metadata_size} 字节，达到 max_bytes（{max} 字节）"
-                )));
-            }
-            Some(max) => Some(max - metadata_size),
-            None => None,
-        };
-        let bytes = match out {
-            Out::Png => encode::png(img)?,
-            Out::Jpeg => encode::jpeg(img, q)?,
-        };
-        if budget.is_none_or(|max| bytes.len() <= max) {
-            let format = if out == Out::Png {
-                Format::Png
-            } else {
-                Format::Jpeg
-            };
-            return Ok((plan.replace(&bytes, format)?, w, h, plan));
-        }
-        let max = budget.unwrap_or(0);
-        if out == Out::Jpeg && q > 60 {
-            q = q.saturating_sub(10).max(60);
-            steps.push(format!("为体积降到质量 {q}"));
-            continue;
-        }
-        let factor = ((max as f64 / bytes.len() as f64).sqrt() * 0.95).clamp(0.25, 0.85);
-        scale *= factor;
-        let (nw, nh) = transform::scaled(base.width(), base.height(), scale, None, None);
-        if shrinks >= 8 || (nw, nh) == (w, h) || (nw < 8 && nh < 8) {
-            return Err(Error::TooLarge(format!(
-                "压到 {w}×{h}、{} 字节仍超过 max_bytes（{max} 字节）",
-                bytes.len()
-            )));
-        }
-        shrinks += 1;
-        cancel.check()?;
-        shrunk = Some(transform::resize(base, nw, nh));
-        steps.push(format!("为体积缩到 {nw}×{nh}"));
+fn extension(out: Out) -> &'static str {
+    match out {
+        Out::Png => "png",
+        Out::Jpeg => "jpg",
     }
 }
 

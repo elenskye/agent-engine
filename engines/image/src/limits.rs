@@ -22,6 +22,12 @@ pub const MODEL_BYTES: usize = 5 * 1024 * 1024;
 pub const MODEL_PIXELS: u64 = 1_150_000;
 /// `fit: office` 的长边。
 pub const OFFICE_EDGE: u32 = 2400;
+/// 插进 Office 文档的图最多多少字节（三家现在的上限）。
+pub const OFFICE_BYTES: usize = 20 * 1024 * 1024;
+/// SVG 的位图后备照这个分辨率画，够打印。
+pub const OFFICE_SVG_DPI: f64 = 300.0;
+/// SVG 的位图后备长边至少多少像素：图标常按几十像素画，插进文档会放大。
+pub const OFFICE_SVG_MIN_EDGE: u32 = 1200;
 /// SVG：文件字节。
 pub const SVG_MAX_BYTES: usize = 10 * 1024 * 1024;
 /// SVG：嵌套层数。

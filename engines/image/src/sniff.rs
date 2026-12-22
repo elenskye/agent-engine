@@ -57,6 +57,59 @@ impl Format {
     }
 }
 
+impl Format {
+    /// 给人看的叫法：`JPEG`、`WebP`、`HEIC`……
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Jpeg => "JPEG",
+            Format::Png => "PNG",
+            Format::Gif => "GIF",
+            Format::Webp => "WebP",
+            Format::Tiff => "TIFF",
+            Format::Bmp => "BMP",
+            Format::Heic => "HEIC",
+            Format::Avif => "AVIF",
+            Format::Svg => "SVG",
+        }
+    }
+}
+
+/// 按文件头点得出名的东西：能处理的图片，和 Office 文档里会碰到、本引擎不处理的几种。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// 能处理的图片。
+    Image(Format),
+    Emf,
+    Wmf,
+    /// Windows Media Photo（JPEG XR）。
+    Wdp,
+    Pdf,
+}
+
+impl Kind {
+    /// 小写名：图片照 [`Format::name`]，别的是 `emf`、`wmf`、`wdp`、`pdf`。
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Image(f) => f.name(),
+            Kind::Emf => "emf",
+            Kind::Wmf => "wmf",
+            Kind::Wdp => "wdp",
+            Kind::Pdf => "pdf",
+        }
+    }
+
+    /// 给人看的叫法：图片照 [`Format::label`]，别的是 `EMF`、`WMF`、`WDP`、`PDF`。
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Image(f) => f.label(),
+            Kind::Emf => "EMF",
+            Kind::Wmf => "WMF",
+            Kind::Wdp => "WDP",
+            Kind::Pdf => "PDF",
+        }
+    }
+}
+
 /// 颜色模型（文件头里写的，不是 ICC）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorModel {
@@ -220,7 +273,30 @@ pub fn oriented_size(w: u32, h: u32, orientation: u8) -> (u32, u32) {
     }
 }
 
-/// 只认格式（第 6 期三家 Office 引擎用）。
+/// 点名：能处理的图片加上 EMF、WMF、WDP、PDF；都不是交 `None`。只看文件头的标记，不查文件坏没坏
+/// （坏没坏、宽高、方向、DPI 用 [`probe`]）。三家 Office 引擎列图片、拒绝时说清是什么都用它。
+pub fn recognize(bytes: &[u8]) -> Option<Kind> {
+    let b = bytes;
+    if let Some(format) = image_format(b) {
+        return Some(Kind::Image(format));
+    }
+    if b.starts_with(&[1, 0, 0, 0]) && b.get(40..44) == Some(b" EMF") {
+        return Some(Kind::Emf);
+    }
+    // 可放置的 WMF，或直接从 META_HEADER 起的（内存、磁盘两种）
+    if b.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
+        || b.starts_with(&[1, 0, 9, 0])
+        || b.starts_with(&[2, 0, 9, 0])
+    {
+        return Some(Kind::Wmf);
+    }
+    if b.starts_with(b"II\xBC") {
+        return Some(Kind::Wdp);
+    }
+    b.starts_with(b"%PDF").then_some(Kind::Pdf)
+}
+
+/// 只认能处理的图片格式。
 pub fn image_format(bytes: &[u8]) -> Option<Format> {
     let b = bytes;
     if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -1458,6 +1534,47 @@ mod tests {
         assert_eq!(p.raw_size, Some((30, 20)));
         let p = probe(br#"<svg width="100%"></svg>"#).unwrap();
         assert_eq!(p.raw_size, None);
+    }
+
+    #[test]
+    fn names_what_office_files_carry() {
+        let mut emf = vec![1, 0, 0, 0];
+        emf.resize(40, 0);
+        emf.extend_from_slice(b" EMF");
+        for (bytes, kind, name, label) in [
+            (emf.as_slice(), Kind::Emf, "emf", "EMF"),
+            (&[0xD7, 0xCD, 0xC6, 0x9A, 0], Kind::Wmf, "wmf", "WMF"),
+            (&[1, 0, 9, 0, 0, 3], Kind::Wmf, "wmf", "WMF"),
+            (&[2, 0, 9, 0, 0, 3], Kind::Wmf, "wmf", "WMF"),
+            (b"II\xBC\x01", Kind::Wdp, "wdp", "WDP"),
+            (b"%PDF-1.7", Kind::Pdf, "pdf", "PDF"),
+            (b"\xFF\xD8\xFF", Kind::Image(Format::Jpeg), "jpeg", "JPEG"),
+            (b"<svg/>", Kind::Image(Format::Svg), "svg", "SVG"),
+        ] {
+            let got = recognize(bytes).unwrap();
+            assert_eq!((got, got.name(), got.label()), (kind, name, label));
+        }
+        assert_eq!(recognize(b"hello"), None);
+        assert_eq!(recognize(b"<?xml version='1.0'?><html/>"), None);
+        assert_eq!(recognize(&[1, 0, 0, 0]), None);
+        // 不处理的照旧不当图片
+        assert_eq!(probe(b"%PDF-1.7").unwrap_err(), Error::NotImage);
+    }
+
+    /// 三家原来各自认的坏文件：标记对、宽高读不出，格式仍点得出名，`probe` 报坏了。
+    #[test]
+    fn broken_headers_keep_their_name() {
+        for (bytes, format) in [
+            (
+                &b"\x89PNG\r\n\x1a\n\0\0\0\x04abcd1234\0\0\0\0"[..],
+                Format::Png,
+            ),
+            (&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2], Format::Jpeg),
+            (b"GIF89a\x01", Format::Gif),
+        ] {
+            assert_eq!(recognize(bytes), Some(Kind::Image(format)));
+            assert!(matches!(probe(bytes), Err(Error::DecodeFailed(_))));
+        }
     }
 
     #[test]

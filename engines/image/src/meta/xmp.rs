@@ -58,10 +58,15 @@ pub(super) fn packet(raw: &[u8]) -> Option<&str> {
 
 pub fn aigc_values(xml: &str) -> Result<Vec<String>, Error> {
     let doc = Document::parse(xml.trim_end_matches('\0')).map_err(|_| unsupported())?;
-    let mut values = Vec::new();
     if doc.descendants().filter(Node::is_element).count() > crate::limits::MAX_XMP_ELEMENTS {
         return Err(unsupported());
     }
+    aigc_in(&doc)
+}
+
+/// 解析好的 XML 里的每一处标识原文（SVG 的 `metadata` 也用它读）。
+pub(crate) fn aigc_in(doc: &Document<'_>) -> Result<Vec<String>, Error> {
+    let mut values = Vec::new();
     for n in doc.descendants().filter(Node::is_element) {
         if let Some(a) = n.attribute((AIGC, "AIGC")) {
             values.push(a.to_string());

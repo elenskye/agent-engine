@@ -33,4 +33,4 @@
 
 ## Rust 库
 
-feature 和各包怎么开见 `docs/design.md` §1：只要认格式用默认（`sniff::probe`、`sniff::image_format`）；要整理位图开 `codecs`；要画 SVG 开 `svg`；只用 Vision 开 `vision`，全部工具开 `tools`。给 Office 三家的 `office::prepare` 第 6 期加。
+feature 和各包怎么开见 `docs/design.md` §1：只要认格式用默认（`sniff::probe`、`sniff::image_format`、`sniff::recognize`）；要整理位图开 `codecs`；要画 SVG 开 `svg`；只用 Vision 开 `vision`，全部工具开 `tools`。给 Office 三家的插图前处理是 `office::prepare`，要 `codecs` 和 `svg` 同开（`docs/design.md` §9）。

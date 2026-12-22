@@ -7,8 +7,13 @@ use usvg::roxmltree::{self, Document};
 
 use crate::{Cancel, Error, limits::*};
 
+#[cfg(feature = "codecs")]
+mod clean;
 mod fonts;
 mod inspect;
+
+#[cfg(feature = "codecs")]
+pub(crate) use clean::{embedded_images, metadata_marks, vector};
 
 /// 每一类要报告的地方最多列几处（另记一共几处）。
 pub const LIST_CAP: usize = 200;
@@ -76,6 +81,8 @@ pub struct Rendered {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// SVG 自己的宽高（96 DPI 的像素，可以有小数）。
+    pub natural: (f64, f64),
     pub fonts: Vec<String>,
     pub missing_fonts: Vec<String>,
     /// 画的时候忽略的（外链、脚本、事件属性、外部 DTD……），最多 `LIST_CAP` 处，元素编号 0 是文件头。
@@ -217,6 +224,29 @@ pub fn render(bytes: &[u8], options: &RenderOptions, cancel: &Cancel) -> Result<
     }
     let bg = options.background.as_deref().map(background).transpose()?;
     let checked = check(bytes)?;
+    draw(
+        &checked,
+        bg,
+        |w, h| {
+            if let Some(width) = options.width {
+                f64::from(width) / w
+            } else if let Some(height) = options.height {
+                f64::from(height) / h
+            } else {
+                options.dpi.unwrap_or(96.0) / 96.0
+            }
+        },
+        cancel,
+    )
+}
+
+/// 画过了解析关的 SVG；`scale` 按它自己的宽高（96 DPI 的像素）定放大几倍。
+pub(crate) fn draw(
+    checked: &Checked,
+    bg: Option<tiny_skia::Color>,
+    scale: impl FnOnce(f64, f64) -> f64,
+    cancel: &Cancel,
+) -> Result<Rendered, Error> {
     cancel.check()?;
     let doc = parse_xml(checked.as_str())?;
     cancel.check()?;
@@ -270,13 +300,7 @@ pub fn render(bytes: &[u8], options: &RenderOptions, cancel: &Cancel) -> Result<
     cancel.check()?;
     let w = f64::from(tree.size().width());
     let h = f64::from(tree.size().height());
-    let scale = if let Some(width) = options.width {
-        f64::from(width) / w
-    } else if let Some(height) = options.height {
-        f64::from(height) / h
-    } else {
-        options.dpi.unwrap_or(96.0) / 96.0
-    };
+    let scale = scale(w, h);
     let width = (w * scale).round().max(1.0) as u32;
     let height = (h * scale).round().max(1.0) as u32;
     if !inspect::size_allowed(width, height) {
@@ -305,9 +329,10 @@ pub fn render(bytes: &[u8], options: &RenderOptions, cancel: &Cancel) -> Result<
         png,
         width,
         height,
+        natural: (w, h),
         fonts: used,
         missing_fonts: missing,
-        blocked: checked.blocked.items,
+        blocked: checked.blocked.items.clone(),
         blocked_total: checked.blocked.total,
         unsupported_features: checked
             .unsupported

@@ -6,7 +6,7 @@
 
 | 模块 | 管什么 | feature |
 | --- | --- | --- |
-| `sniff` | 按文件头认格式（JPEG、PNG、GIF、WebP、TIFF、BMP、HEIC/HEIF、AVIF、SVG），读宽高、方向标记、帧数；不解码 | 默认 |
+| `sniff` | 按文件头认格式（JPEG、PNG、GIF、WebP、TIFF、BMP、HEIC/HEIF、AVIF、SVG；EMF、WMF、WDP、PDF 只点名），读宽高、方向标记、DPI、帧数；不解码 | 默认 |
 | `bitmap` | 解码好的 RGBA8 位图和它的色彩空间；只在内存里，交出去之前一定编码 | `codecs` |
 | `decode`、`encode` | 纯 Rust 的 `image`（PNG、JPEG、GIF 首帧、WebP、TIFF、BMP）；Mac 上 HEIC、AVIF、带 ICC 的转色经 ImageIO / CoreGraphics（`src/sys/imageio.rs`）。只出 PNG、JPEG | `codecs` |
 | `transform` | 按方向转正（八种，含镜像）、Lanczos3 缩放、裁剪、给人看的方位；都是单线程 | `codecs` |
@@ -14,6 +14,7 @@
 | `svg` | SVG 安全检查和栅格化（`resvg`，§7） | `svg` |
 | `vision` | Mac 上的 Vision 识别（`src/sys/vision.rs`，从 PDF 搬来）和排阅读顺序（`order.rs`） | `vision` |
 | `office` | 给三家 Office 引擎的插图前处理（§9） | `codecs` + `svg` |
+| `pipeline` | `image_prep` 和 `office` 共用的收尾：编码、写元数据、压到体积以内（内部） | `codecs` + `svg` |
 | `tools` | 六件工具 | `tools`（带上面全部） |
 
 - **谁开什么**：engine-pdf 只开 `vision`；Word、Excel、PPT 开 `codecs`、`svg`；`engine` 命令开 `tools`。Cargo 会把一个 App 里各包开的 feature 合起来，所以 App 里图片处理的依赖照样会编进去。
@@ -45,6 +46,7 @@
 | 元数据 | EXIF、XMP、ICC 各 16 MB；压缩的块（PNG `zTXt`/`iCCP`）解开后也算 | 超了不读那一块，在结果里说明 |
 | 交回的图 | 4000 万像素；`max_bytes` 给了就照它（元数据算在内） | 自动缩；缩不下来 `too_large` |
 | 交给模型看的附件（`image_crop`） | 长边 1568、5 MiB 以内 | 自动缩并在结果里说明缩了多少 |
+| 插进 Office 的（`office::prepare` 的默认，调用方能改） | 每一份 20 MB、5000 万像素；要重新编码的缩到长边 2400 | 静态图自动缩；动图 `too_large` |
 | SVG | 文件 10 MB、嵌套 64 层、元素 20 万个、内嵌数据合计 20 MB、出图 4000 万像素 | `too_large` / `unsafe_svg` |
 
 解码前先看像素数；解码、缩放、编码之间查取消。实测（第 3 期，M3 Pro）：5000 万像素的 PNG 解码、缩一半、编 JPEG 峰值 846 MB；5100 万像素的 HEIC 边解边缩到长边 2400 峰值 306 MB、3 秒；1 亿像素（10000×10000）裁 1000×800 一块：JPEG 峰值 27 MB、0.06 秒（系统只解用到的部分），PNG 峰值 407 MB、0.33 秒（`examples/peak.rs`）。
@@ -131,7 +133,7 @@
 
 - **两道关**：
   - **解析关**（栅格化和交给 Office 都过）：DTD 里有外部实体或参数实体、超 §3 的上限、XML 解析不了 → 拒绝（`unsafe_svg` / `too_large`）。`PUBLIC` / `SYSTEM` 写的外部 DTD（Illustrator 等常带）不取，照常过，在 `blocked` 里记一笔「文件头：外部 DTD（没取）」；`<?xml-stylesheet?>` 也只记不取。过了这关，`usvg` 解析出的树里外部资源一律不取、脚本和动画一律不执行，所以画出来的 PNG 总是安全的。
-  - **矢量关**（只有交给 Office 留矢量时才要）：白名单。元素只许静态图形和文字（`svg`、`g`、`defs`、`symbol`、`use`（只许指向本文件的 `#id`）、`path`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`text`、`tspan`、`textPath`、`linearGradient`、`radialGradient`、`stop`、`clipPath`、`mask`、`pattern`、`filter` 和 `fe*` 原语、`image`（只许 `data:` 的 PNG / JPEG / GIF，解码后的像素计入上限，不许内嵌 SVG）、`title`、`desc`、`metadata`、`style`）；属性不许 `on*`；所有引用（`href`、`xlink:href`、任何命名空间下的 `href`、CSS 里的 `url()`、`@import`）只许本文件的 `#id` 或上面那种 `data:`。有一处不合就不留矢量。
+  - **矢量关**（只有交给 Office 留矢量时才要）：白名单。元素只许静态图形和文字（`svg`、`g`、`defs`、`symbol`、`use`（只许指向本文件的 `#id`）、`path`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`text`、`tspan`、`textPath`、`linearGradient`、`radialGradient`、`stop`、`clipPath`、`mask`、`pattern`、`filter` 和 `fe*` 原语、`image`（只许 `data:` 的 PNG / JPEG / GIF，解码后的像素计入上限，不许内嵌 SVG）、`title`、`desc`、`metadata`、`style`）；属性不许 `on*`；所有引用（`href`、`xlink:href`、任何命名空间下的 `href`、CSS 里的 `url()`、`@import`）只许本文件的 `#id` 或上面那种 `data:`；CSS 的转义写法、`image-set()`、`src()` 一律不许。有一处不合就不留矢量。
 - **`image_render_svg`**：过了解析关就画，矢量关没过的地方（脚本、外链、`foreignObject` 这些）在结果里列出「画的时候忽略了」，每类最多 200 处、另给总数（`blocked_total`、`unsupported_total`）。`metadata` 里面的不看（Illustrator 的 RDF）；别的命名空间的元素（编辑器自己的记录）画的时候本来不理，不进 `blocked`，只在矢量关算不合。内嵌图的像素合计（每用一次都算）最多 8000 万。
 - **栅格化**：`usvg` 解析（`max_depth` 64）、`resvg` 画，外部图片的解析器换成「一律不取」；字体用系统字体（`fontdb` 加载系统字体目录），中文缺字时按 PingFang SC → Hiragino Sans GB → Songti SC 补；没写 `font-family` 的用无衬线体的真实字体名（usvg 的默认值按名字找，写 `sans-serif` 会找不到）；`font-family` 都找不到的报出族名（最多 50 个）。不支持的特性（滤镜里的个别原语、`<animate>`）照 `usvg` 的报告如实写。
 - 输出尺寸：`width` / `height` / `dpi` 只能给一个，默认按 SVG 自己的 `viewBox` 以 96 DPI；超 4000 万像素报 `too_large`。
@@ -154,20 +156,28 @@
 - **`image_ocr`**：`text` 每行 `[行号] 文字`，块之间空一行，置信度低于 0.5 的在行末标「?」；行号从 1 起按阅读顺序排，框是转正后整图的像素。超 5000 万像素的整图边解边缩后识别，框换算回去；给了 `box` 就只识别那一块。
 - **`image_find`**：在排好顺序的整篇文字里找，跨行的命中按行给几个框。没有字的图交空结果，说明没认出字。
 
-## 9. 给 Office 引擎的接口（第 6 期做）
+## 9. 给 Office 引擎的接口
 
 ```rust
-let prepared = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(), &cancel)?;
-// prepared.raster: PNG 或 JPEG 字节（已转正，方向归一）
-// prepared.svg: Option<SafeSvg>（原图是 SVG 且过了安全检查时）
-// prepared.width_px, prepared.height_px, prepared.dpi
-// prepared.notes: 转了什么、拦了什么（给模型的话）
+let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(), &cancel)?;
+// p.raster: format（只会是 Png、Jpeg、Gif）、bytes、width、height、dpi、unchanged
+// p.svg: Option<SafeSvg>（原图是 SVG 且过了矢量关时；这时 raster 是它的 PNG 后备）
+// p.natural_inches（另有 natural_emu()、natural_cm()）: 显示用的自然大小
+// p.notes: 给模型的短句；原样交回的是空的
 ```
 
-- HEIC、AVIF、TIFF、WebP、BMP 一律转成 PNG / JPEG；PNG、JPEG、GIF 原样（只转正：方向不是 1 的要转，转了就不再在文档里旋转）；交回实际的格式，三家各自查自己收不收、多大。
-- SVG：过了解析关和矢量关的留矢量（交回的是解析后重新写出的 SVG，不是原文件的字节），加一张 `resvg` 画的 PNG 后备；只过了解析关的只插 PNG 并说明；解析关没过的拒绝插入。
-- 部件、关系、内容类型、共用部件的回收、各自的独立核对由各家自己改（计划 §3.4）。
-- 三家现有的「按文件头认图片格式」并成 `sniff::image_format(&bytes)`，各家删掉自己的那份。
+- **原样交回**：PNG、JPEG、GIF，方向是 1、在上限以内。动图、CMYK、16 位、非 sRGB 的 ICC 都不动。
+- **重新编码**：HEIC、AVIF、TIFF、WebP、BMP，方向不是 1 的，超了上限的静态图。转正、转 sRGB、缩到长边 2400；原图是 PNG 的、有透明的、像截图的出 PNG，别的出 JPEG（质量 90）；多帧只取首帧。元数据照 §6.3 的 `keep` 搬，标识保证不了完整就报 `metadata_unsupported`。
+- **方向只转一次**：交回的位图像素已经是正的，方向标记是 1 或没写；三家不许再照 EXIF 转对象。
+- **动图超了上限报 `too_large`**：缩了就没有动画。
+- **自然大小**：位图是转正后的像素 ÷ 原图写的 DPI；没写、不在 10–2400 之间、横竖不一样的（TIFF 除外）按 96；HEIC、AVIF 不读 DPI，按 96。为上限缩过像素的，自然大小不变，`dpi` 跟着变小。SVG 按自己的宽高（缺了用 `viewBox`，都没有就按画出来的范围）、96 DPI。重新编码的把 `dpi` 写进 `pHYs` / JFIF，EXIF 里的分辨率照原图。
+- **SVG 的矢量**（`svg/clean.rs`）：过了 §7 的矢量关才有。从解析好的树重新写：只写白名单里的元素；DTD、处理指令、注释、`metadata`、别的命名空间的属性都不写，实体已展开；CSS 去掉注释（检查的和写出的是同一份）；内嵌图按查过的字节重新编成 base64；引用统一写 `xlink:href`；根上补全 `xmlns`、`width`、`height`、`viewBox`；`font-family` 和样式照原样。写完再过一遍两道关，不过就只给 PNG。
+- **SVG 的 PNG 后备**：300 DPI，长边 1200–2400（图标常按几十像素画，插进文档会放大）。没过矢量关的只给它，`notes` 写前三种原因和一共几处；本机没有的字体也写。
+- **SVG 里的 AIGC 标识**：`metadata` 里的和内嵌图自己带的，写进后备 PNG 的 XMP 和矢量的 `metadata`。
+- **上限**由各家给：交进来的字节、写进文档的字节和像素（转出来的也查）、重新编码的长边；默认见 §3。
+- EMF、WMF、WDP、PDF 报 `unsupported` 并说清是什么。
+- 部件、关系、内容类型、共用部件的回收、各自的独立核对由各家自己管。
+- **认格式**只有一份：点名用 `sniff::recognize`（`Kind::name()` 小写、`label()` 给人看），宽高、DPI、方向、帧数用 `sniff::probe`。文件坏了时 `recognize` 仍点得出名，`probe` 报 `decode_failed`。各家的独立核对另有自己的读法，不并。
 
 ## 10. 出错种类
 
