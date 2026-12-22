@@ -491,7 +491,7 @@
             },
             "format": {
               "type": "string",
-              "description": "png、jpeg、gif、svg（带 PNG 替身的）、emf、wmf、tiff、bmp，认不出的是 other；链接到外部文件的是 linked。"
+              "description": "png、jpeg、gif、svg（带 PNG 替身的），别的格式写它的叫法（emf、wmf、tiff、bmp 等），认不出的是 other；链接到外部文件的是 linked。"
             },
             "width": {
               "type": "integer",

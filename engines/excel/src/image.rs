@@ -1,19 +1,19 @@
-//! 图片（`excel_image`）：在工作表上插入本机的 PNG、JPEG、GIF，把已有的图换成新文件，删图（组合里的也能删）。
+//! 图片（`excel_image`）：在工作表上插入本机的图片，把已有的图换成新文件，删图（组合里的也能删）。PNG、JPEG、GIF
+//! 照插，HEIC、WebP、SVG 等先由 engine-image 转（`engine_image::office`）。
 //! 列出每张表上的图片（`list`）给概况（`excel_outline`）。只改 .xlsx、.xlsm，只交回核对过的新文件。各部分：
-//! `probe` 认格式和像素，`model` 读图片，`apply` 规划和写出；drawing、锚点、关系在 `crate::drawing`。
+//! `model` 读图片，`apply` 规划和写出；drawing、锚点、关系在 `crate::drawing`。
 //! 图片文件的字节由调用方（工具层）读好放进请求的 `files`，这里和核对都不读盘。独立核对在
 //! `verify::images`（不调用这里的函数）。做法见 `docs/design.md` §8.5、`docs/decisions.md`「图片」。
 
 mod apply;
 pub(crate) mod model;
-pub(crate) mod probe;
 
 use crate::edit::EditResult;
 use crate::{Cancel, Error, Format, Open, Result, sniff, verify};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// 一张图片文件最大多少字节。
+/// 一张图片文件最大多少字节，转出来的也照它。
 pub const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 
 /// 显示的宽或高超过这么多像素进提醒。
@@ -117,7 +117,7 @@ pub struct ImageInfo {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alt: Option<String>,
-    /// `png`、`jpeg`、`gif`、`svg`、`linked`，认不出的 `other`（认得出、不收的写它的叫法，如 `tiff`）。
+    /// `png`、`jpeg`、`gif`、`svg`、`linked`，认不出的 `other`（别的格式写它的叫法，如 `tiff`）。
     pub format: String,
     /// 原始像素（文件头里的）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -145,9 +145,9 @@ pub struct ImageInfo {
 /// 格式在文字里的写法。
 fn format_label(f: &str) -> String {
     match f {
-        "png" | "jpeg" | "gif" | "svg" | "tiff" | "bmp" | "pdf" | "emf" | "wmf" => f.to_uppercase(),
+        "png" | "jpeg" | "gif" | "svg" | "tiff" | "bmp" | "pdf" | "emf" | "wmf" | "wdp"
+        | "heic" | "avif" => f.to_uppercase(),
         "webp" => "WebP".into(),
-        "heic" => "HEIC".into(),
         "linked" => String::new(),
         _ => "格式认不出".into(),
     }

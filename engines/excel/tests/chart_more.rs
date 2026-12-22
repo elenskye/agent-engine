@@ -285,6 +285,72 @@ fn styles_are_written_where_excel_expects_them() {
     );
 }
 
+/// 组合图里整图标签和单系列标签：先定每个系列最后用哪份，再照图型查。
+#[test]
+fn own_labels_win_before_the_kind_is_checked() {
+    let source = gallery();
+    let combo = |labels: serde_json::Value, second: serde_json::Value| {
+        let mut series = json!({ "index": 2, "type": "line" });
+        if !second.is_null() {
+            series["data_labels"] = second;
+        }
+        req(json!({ "add": [{
+            "sheet": "月度", "type": "column", "data": "A1:C13",
+            "data_labels": labels, "series": [series],
+        }] }))
+    };
+    let refused = |r: &ChartRequest| rejected(&source, r);
+    // 柱形图照整图的，折线照自己的
+    let whole = json!({ "position": "outside_end" });
+    let (out, result) = ok(
+        &source,
+        &combo(whole.clone(), json!({ "position": "above" })),
+    );
+    let (_, xml) = added(&out);
+    assert_eq!(xml.matches("<c:dLblPos val=\"outEnd\"/>").count(), 1);
+    assert_eq!(xml.matches("<c:dLblPos val=\"t\"/>").count(), 1);
+    assert!(
+        result.preview[0].contains("数据标签：值，外"),
+        "{:?}",
+        result.preview
+    );
+    // 折线自己关掉也算覆盖
+    ok(&source, &combo(whole.clone(), json!({ "show": [] })));
+    // 改已有的组合图一样
+    let (plain, _) = ok(&source, &combo(json!(null), json!(null)));
+    let (_, _) = ok(
+        &plain,
+        &req(json!({ "edit": [{
+            "sheet": "月度", "chart": 4, "data_labels": whole,
+            "series": [{ "index": 2, "data_labels": { "position": "above" } }],
+        }] })),
+    );
+    // 真用着整图那份的系列不合适，照旧拒绝、点名
+    let why = refused(&combo(json!({ "position": "outside_end" }), json!(null)));
+    assert!(
+        why.contains("系列 2") && why.contains("outside_end"),
+        "{why}"
+    );
+    let why = refused(&combo(
+        json!({ "position": "above" }),
+        json!({ "position": "above" }),
+    ));
+    assert!(why.contains("系列 1"), "{why}");
+    // 整图那份谁也没用着，写错的词照样说
+    let both = |whole: serde_json::Value| {
+        req(json!({ "add": [{
+            "sheet": "月度", "type": "column", "data": "A1:C13", "data_labels": whole,
+            "series": [
+                { "index": 1, "data_labels": { "position": "center" } },
+                { "index": 2, "type": "line", "data_labels": { "position": "above" } },
+            ],
+        }] }))
+    };
+    ok(&source, &both(json!({ "position": "best_fit" })));
+    assert!(refused(&both(json!({ "position": "middle" }))).contains("middle"));
+    assert!(refused(&both(json!({ "show": ["total"] }))).contains("total"));
+}
+
 #[test]
 fn type_changes_carry_the_hidden_series_along() {
     let source = gallery();

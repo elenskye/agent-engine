@@ -24,7 +24,7 @@ let out = toolkit.call("excel_read", &args, &ctx)?;
 
 | `Ctx` | 用来 |
 | --- | --- |
-| `files` | 读 `file` 指的文件；调用方在这里管能读哪些路径，不许读就报 `file`。`excel_image` 还用它读 `ops` 中 add、replace 的每个 `path`，读不了的那一项进 `rejected`（原因照 `ToolError.message`）。.numbers 也只要字节 |
+| `files` | 读 `file` 指的文件；调用方在这里管能读哪些路径，不许读就报 `file`。`excel_image` 还用它读 `ops` 中 add、replace 的每个 `path`，读不了的那一项进 `rejected`（原因照 `ToolError.message`）；要转格式的在本机转（经 engine-image，HEIC、AVIF 只在 Mac 上，SVG 里的字用本机字体）。.numbers 也只要字节 |
 | `cancel` | 读、查、找、改、建、借 Excel 的取消信号 |
 | `keys`、`approve`、`prices`、`progress` | 不用 |
 

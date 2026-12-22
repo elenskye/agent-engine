@@ -659,6 +659,7 @@ dependencies = [
  "calamine",
  "encoding_rs",
  "engine-core",
+ "engine-image",
  "engine-pdf",
  "memchr",
  "quick-xml",

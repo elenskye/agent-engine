@@ -350,8 +350,8 @@ fn last_used_col(s: &crate::Sheet) -> u32 {
 
 // ---------- 系列和样子的参数 ----------
 
-/// 校验数据标签的写法，交回解析好的。
-fn lab_of(l: &Labels, kind: &str, stacked: bool) -> Plain<Lab> {
+/// 数据标签的写法本身对不对（和图型无关），交回解析好的。这种图能不能这样写看 [`lab_fits`]。
+fn lab_of(l: &Labels) -> Plain<Lab> {
     let mut show: Vec<String> = vec![];
     for s in l.show.clone().unwrap_or_else(|| vec!["value".into()]) {
         let s = s.trim().to_string();
@@ -360,40 +360,16 @@ fn lab_of(l: &Labels, kind: &str, stacked: bool) -> Plain<Lab> {
                 "labels 的 show 只能是 value、category、series_name、percent（写的是「{s}」）"
             ));
         }
-        if s == "percent" && kind != "pie" {
-            return Err("只有饼图能显示百分比".into());
-        }
         if !show.contains(&s) {
             show.push(s);
         }
     }
-    let pos = match l
+    let pos = l
         .position
         .as_deref()
         .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        None => None,
-        Some(_) if show.is_empty() => None,
-        Some(p) => {
-            if kind == "area" {
-                return Err("面积图的数据标签不能设位置".into());
-            }
-            let ok = style::label_positions(kind, stacked);
-            if style::position_code(p).is_none() || !ok.contains(&p) {
-                let which = if stacked && matches!(kind, "column" | "bar") {
-                    format!("堆积{}", kind_label(kind))
-                } else {
-                    kind_label(kind)
-                };
-                return Err(format!(
-                    "{which}的数据标签位置只能是 {}（写的是「{p}」）",
-                    ok.join("、")
-                ));
-            }
-            Some(p.to_string())
-        }
-    };
+        .filter(|p| !p.is_empty() && !show.is_empty())
+        .map(String::from);
     let fmt = match &l.number_format {
         Some(f) => {
             crate::xml::text_ok(f).map_err(|why| format!("数据标签的数字格式{why}"))?;
@@ -406,6 +382,32 @@ fn lab_of(l: &Labels, kind: &str, stacked: bool) -> Plain<Lab> {
         pos,
         fmt: fmt.filter(|_| !l.show.as_ref().is_some_and(Vec::is_empty)),
     })
+}
+
+/// 这种图能写这份标签吗：只拿系列最后生效的那份来问。
+fn lab_fits(lab: &Lab, kind: &str, stacked: bool) -> Plain<()> {
+    if kind != "pie" && lab.show.iter().any(|s| s == "percent") {
+        return Err("只有饼图能显示百分比".into());
+    }
+    let Some(p) = lab.pos.as_deref() else {
+        return Ok(());
+    };
+    if kind == "area" {
+        return Err("面积图的数据标签不能设位置".into());
+    }
+    let ok = style::label_positions(kind, stacked);
+    if style::position_code(p).is_some() && ok.contains(&p) {
+        return Ok(());
+    }
+    let which = if stacked && matches!(kind, "column" | "bar") {
+        format!("堆积{}", kind_label(kind))
+    } else {
+        kind_label(kind)
+    };
+    Err(format!(
+        "{which}的数据标签位置只能是 {}（写的是「{p}」）",
+        ok.join("、")
+    ))
 }
 
 /// 系列和样子的参数校验完排好：每个系列的 (类型, 次)、样子、预览的几段。
@@ -512,22 +514,8 @@ fn shape(
     let now = combo::current(doc);
 
     // 每个系列：类型、坐标轴、颜色、数据标签。
-    let whole = match labels {
-        Some(l) => {
-            let mut out = vec![];
-            for (k, t) in targets.iter().enumerate() {
-                out.push(lab_of(l, &t.0, stacked(k)).map_err(|why| {
-                    if count > 1 {
-                        format!("系列 {}「{}」：{why}", k + 1, names[k])
-                    } else {
-                        why
-                    }
-                })?);
-            }
-            Some(out)
-        }
-        None => None,
-    };
+    let whole = labels.map(lab_of).transpose()?;
+    let mut used = false;
     let mut notes: Vec<String> = vec![];
     for k in 0..count {
         let sets: Vec<_> = picked
@@ -591,11 +579,25 @@ fn shape(
         };
         let lab = match sets.iter().find_map(|s| s.data_labels.as_ref()) {
             Some(l) => {
-                let lab = lab_of(l, &t.0, stacked(k))?;
+                let lab = lab_of(l)?;
+                lab_fits(&lab, &t.0, stacked(k))?;
                 parts.push(format!("数据标签：{}", lab.text()));
                 Some(lab)
             }
-            None => whole.as_ref().map(|w| w[k].clone()),
+            // 整图的只管自己没写的系列，也只照这些系列的图型查。
+            None => {
+                if let Some(w) = &whole {
+                    used = true;
+                    lab_fits(w, &t.0, stacked(k)).map_err(|why| {
+                        if count > 1 {
+                            format!("系列 {}「{}」：{why}", k + 1, names[k])
+                        } else {
+                            why
+                        }
+                    })?;
+                }
+                whole.clone()
+            }
         };
         if color.is_some() || lab.is_some() {
             styles.looks.push((k, color, lab));
@@ -621,8 +623,15 @@ fn shape(
             });
         }
     }
-    if let Some(first) = whole.as_ref().and_then(|w| w.first()) {
-        what.push(format!("数据标签：{}", first.text()));
+    if let Some(w) = &whole {
+        if let Some(p) = w.pos.as_deref().filter(|_| !used)
+            && style::position_code(p).is_none()
+        {
+            return Err(format!("整图标签的 position 没有「{p}」这种"));
+        }
+        if count > 0 {
+            what.push(format!("数据标签：{}", w.text()));
+        }
     }
     if let Some(l) = legend {
         let code = style::legend_code(l)?;

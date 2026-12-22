@@ -25,7 +25,8 @@ const WRITERS: &[&str] = &[
     // 图片（`excel_image`）
     "image::apply",
     "image::model",
-    "image::probe",
+    // 插图前处理：核对自己从文件里读，不重转一遍对答案
+    "engine_image::office",
     // 表格对象、透视表（`excel_table`）和结构化引用的改写（核对自己的一份在 `verify/structured.rs`）
     "structured",
     "table::apply",

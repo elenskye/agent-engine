@@ -1,7 +1,7 @@
 //! 修过的三条已知问题交给真 Excel（`docs/decisions.md`「借本机 Excel」）：
 //! - 带修改权限密码、建议只读的表：`excel_calc`、`excel_pages` 不卡在 Excel 的密码框、只读框上；
 //! - 模拟运算表：在输入格上面加一行、左边加一列以后，Excel 重算出的值照新的输入格算；
-//! - 带拍摄方向的照片：插进去以后 Excel 里是什么样子（页图存下来人看，`samples/out/office-known/photo-page.png`）。
+//! - 带拍摄方向的照片：转正后插进去，Excel 里三张都是正的（页图存下来人看，`samples/out/office-known/photo-page.png`）。
 //!
 //! 样本都是 Excel 自己存的或引擎新建的：前两条先借槽位让 Excel 另存出带 `fileSharing` 的、建出模拟运算表的那份。
 //! 一共开 Excel 7 次。要装着 Excel，标 `#[ignore]`，跑之前问站主，串行：
@@ -380,7 +380,7 @@ fn a_turned_photo_as_excel_shows_it() {
         "photo-added.xlsx",
     );
     let warnings = out.data["warnings"].to_string();
-    assert_eq!(warnings.matches("带拍摄方向").count(), 2, "{warnings}");
+    assert_eq!(warnings.matches("转正").count(), 2, "{warnings}");
 
     let mut out = call(
         "excel_pages",
@@ -394,5 +394,5 @@ fn a_turned_photo_as_excel_shows_it() {
     );
     let page = bytes_of(&mut out, "excel_pages");
     std::fs::write(format!("{DIR}/photo-page.png"), page).unwrap();
-    eprintln!("页图：{DIR}/photo-page.png（三张图各是什么样子，人看）");
+    eprintln!("页图：{DIR}/photo-page.png（三张图都该是正的，人看）");
 }

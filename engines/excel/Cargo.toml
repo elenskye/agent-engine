@@ -16,6 +16,8 @@ samples = []
 calamine = "^0.38.0"
 encoding_rs = "^0.8.44"
 engine-core = { path = "../../core", features = ["encoding"] }
+# 插图前处理（转格式、转正、SVG 清洗）和认图片格式：`excel_image`
+engine-image = { path = "../image", features = ["codecs", "svg"] }
 memchr = "^2.8.3"
 quick-xml = "^0.42.0"
 serde = { version = "^1.0.229", features = ["derive"] }
@@ -25,6 +27,10 @@ zip = { version = "^9.8.2", default-features = false, features = ["deflate-flate
 # 借 Excel 导出的 PDF 画成页图（excel_pages）：用 engine-pdf 的 CoreGraphics 渲染，不要 PDFium
 [target.'cfg(target_os = "macos")'.dependencies]
 engine-pdf = { path = "../pdf" }
+
+# 生成的 HEIC、WebP、TIFF、BMP、SVG 样本
+[dev-dependencies]
+engine-image = { path = "../image", features = ["samples"] }
 
 [[example]]
 name = "excel_samples"

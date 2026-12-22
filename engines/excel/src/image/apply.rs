@@ -1,9 +1,9 @@
 //! 图片的规划（拒绝、预览、提醒）和写出：先删、再替换、最后插入，编号都按改之前的。删走 `drawing::Batch::remove`
-//! （组合的规矩同删图表）；替换只改那张图的 `a:blip`（新关系、新部件，去掉裁剪和 SVG 扩展），`ratio` 时改锚点的
-//! 高；插入写新锚点（像素大小 `oneCellAnchor`，列行数 `twoCellAnchor editAs="oneCell"`）。一批里同一个文件只放
-//! 一份数据，同一个 drawing 里共用一条关系。
+//! （组合的规矩同删图表）；替换只改那张图的 `a:blip`（新关系、新部件，去掉裁剪和原来的 SVG 扩展），`ratio` 时改锚点的
+//! 高；插入写新锚点（像素大小 `oneCellAnchor`，列行数 `twoCellAnchor editAs="oneCell"`）。图片文件先过
+//! `engine_image::office::prepare`：转格式、转正，SVG 交回 PNG 后备加矢量（两个部件、两条关系）。一批里同一个文件
+//! 只处理一次、只放一份数据，同一个 drawing 里共用关系。
 use super::model::{self, EMU, OnSheet, SVG_EXT};
-use super::probe::{Probe, content_type, probe};
 use super::{AddImage, BIG_PX, COL_PX, ImageRequest, MAX_IMAGE, ROW_PX, ReplaceImage};
 use crate::addr::{MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::cancel::check;
@@ -12,79 +12,149 @@ use crate::edit::{EditResult, Item, Kind, Report};
 use crate::pkg::{A_NS, NewPart, Package, REL_NS, SheetKind, damaged, rels_of};
 use crate::xml::patch::El;
 use crate::xml::{esc_attr, set_attr};
-use crate::{Cancel, Open, Result};
+use crate::{Cancel, Error, Open, Result};
+use engine_image::office::{OfficeLimits, prepare};
+use engine_image::sniff::{self, Kind as Known};
 use quick_xml::events::Event;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 type Plain<T> = std::result::Result<T, String>;
 
 /// 1 磅 = 12700 EMU。
 const PT: f64 = 12700.0;
 
-/// 读好、认过的一个图片文件。
-#[derive(Clone, Copy)]
-struct File<'r> {
-    path: &'r str,
-    bytes: &'r [u8],
-    format: &'static str,
+/// SVG 的矢量在 `a:blip` 里的命名空间。
+const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+
+/// 处理好、能写进去的一个图片文件。
+struct File {
+    path: String,
+    /// 原文件的格式（`JPEG`、`HEIC`、`SVG`……）。
+    kind: &'static str,
+    /// 位图：扩展名、内容类型、字节。原图是 SVG 时是给不认 SVG 的软件看的后备。
+    ext: &'static str,
+    mime: &'static str,
+    bytes: Vec<u8>,
+    /// 清洗过的矢量。
+    svg: Option<Vec<u8>>,
+    /// 按 96 DPI 显示的像素：转正后、没为上限缩过的；SVG 按它自己的宽高。
     w: u32,
     h: u32,
-    /// JPEG 带拍摄方向（EXIF Orientation 2–8）。
-    turned: bool,
+    /// 算比例用的宽高：SVG 用位图后备的（它自己的宽高可能只有几像素，取整后比例不准），别的同 `w`、`h`。
+    ratio: (u32, u32),
+    /// 转了什么、为什么没留矢量。
+    note: Option<String>,
 }
 
-impl File<'_> {
-    /// 带拍摄方向时的提醒（不转正：宽高照存的像素算）。
-    fn turned_warning(&self) -> Option<String> {
-        self.turned.then(|| {
-            format!(
-                "图片 {} 带拍摄方向（手机照片常见），Excel 不照它转正，会是躺着或倒着的：要正的请先转正再插",
-                self.short()
-            )
-        })
-    }
+fn short(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
 
+impl File {
     fn short(&self) -> &str {
-        self.path.rsplit(['/', '\\']).next().unwrap_or(self.path)
+        short(&self.path)
     }
 
     fn label(&self) -> String {
-        format!("{} {}×{} 像素", self.format.to_uppercase(), self.w, self.h)
+        format!("{} {}×{} 像素", self.kind, self.w, self.h)
     }
 }
 
-/// 请求里 `path` 的字节：读不了、太大、格式不认、宽高为 0 的都拒绝。
-fn file<'r>(req: &'r ImageRequest, path: &'r str) -> Plain<File<'r>> {
+/// 请求里 `path` 的字节处理成能写进去的样子：读不了、太大、格式不认、坏了的都拒绝。
+fn file(req: &ImageRequest, path: &str, cancel: &Cancel) -> Result<Plain<File>> {
     let bytes = match req.files.get(path) {
         Some(Ok(b)) => b.as_slice(),
         Some(Err(why)) if !why.trim().is_empty() => {
-            return Err(format!("图片 {path} 读不了：{}", why.trim()));
+            return Ok(Err(format!("图片 {path} 读不了：{}", why.trim())));
         }
-        _ => return Err(format!("图片 {path} 读不了：文件读不了。")),
+        _ => return Ok(Err(format!("图片 {path} 读不了：文件读不了。"))),
     };
     if bytes.len() as u64 > MAX_IMAGE {
         let mb = bytes.len() as f64 / (1024.0 * 1024.0);
-        return Err(format!("图片 {path} 有 {mb:.1} MB，一张最大 20 MB"));
+        return Ok(Err(format!("图片 {path} 有 {mb:.1} MB，一张最大 20 MB")));
     }
-    match probe(bytes) {
-        Probe::Image(_, w, h) if w == 0 || h == 0 => {
-            Err(format!("图片 {path} 的宽或高是 0，插不了"))
+    let known = sniff::recognize(bytes);
+    if let Some(k @ (Known::Emf | Known::Wmf | Known::Wdp | Known::Pdf)) = known {
+        return Ok(Err(format!(
+            "图片 {path} 是 {}，插不了：请先转成 PNG 再插入",
+            k.label()
+        )));
+    }
+    // 像素数不另设上限（原来就没有）：20 MB 以内、方向正的 PNG、JPEG、GIF 原字节照插
+    let limits = OfficeLimits {
+        max_input_bytes: MAX_IMAGE,
+        max_bytes: MAX_IMAGE as usize,
+        max_pixels: u64::MAX,
+        ..OfficeLimits::default()
+    };
+    let done = match prepare(bytes, path, &limits, cancel) {
+        Ok(p) => p,
+        Err(engine_image::Error::Cancelled) => return Err(Error::Cancelled),
+        Err(engine_image::Error::NotImage) => {
+            return Ok(Err(format!(
+                "图片 {path} 不是能插的图片（PNG、JPEG、GIF、HEIC、AVIF、TIFF、WebP、BMP、SVG）"
+            )));
         }
-        Probe::Image(format, w, h) => Ok(File {
-            path,
-            bytes,
-            format,
-            w,
-            h,
-            turned: format == "jpeg"
-                && super::probe::jpeg_orientation(bytes).is_some_and(|o| (2..=8).contains(&o)),
+        Err(e @ engine_image::Error::TooLarge(_)) => {
+            return Ok(Err(format!("图片 {path} 插不了：{e}。{}", e.hint())));
+        }
+        Err(e) => return Ok(Err(format!("图片 {path} 插不了：{e}"))),
+    };
+    let raster = (done.raster.width, done.raster.height);
+    let ((w, h), ratio) = match known {
+        // SVG（开头太长、压缩过的 `recognize` 认不出，`prepare` 认得）
+        None | Some(Known::Image(sniff::Format::Svg)) => {
+            let px = |inches: f64| (inches * 96.0).round().max(1.0) as u32;
+            let (w, h) = done.natural_inches;
+            ((px(w), px(h)), raster)
+        }
+        _ => {
+            let size = sniff::probe(bytes)
+                .ok()
+                .and_then(|p| p.size())
+                .unwrap_or(raster);
+            (size, size)
+        }
+    };
+    let notes = done.notes.concat();
+    let name = short(path);
+    Ok(Ok(File {
+        path: path.to_string(),
+        kind: known.map_or("SVG", Known::label),
+        ext: done.raster.extension(),
+        mime: done.raster.mime(),
+        svg: done.svg.map(|s| s.into_bytes()),
+        bytes: done.raster.bytes,
+        w,
+        h,
+        ratio,
+        note: (!notes.is_empty()).then(|| {
+            let text = notes.trim_end_matches('。');
+            if text.starts_with(name) {
+                text.to_string()
+            } else {
+                format!("图片 {name}：{text}")
+            }
         }),
-        Probe::Named(kind) => Err(format!(
-            "图片 {path} 是 {kind}（只认 PNG、JPEG、GIF）：请先转成 PNG 再插入"
-        )),
-        Probe::Unknown => Err(format!(
-            "图片 {path} 不是 PNG、JPEG、GIF 图片（只认 PNG、JPEG、GIF）"
-        )),
+    }))
+}
+
+/// 一批里处理过的文件：同一个只处理一次。
+struct Files<'r> {
+    req: &'r ImageRequest,
+    cancel: Cancel,
+    done: HashMap<String, Plain<Rc<File>>>,
+}
+
+impl Files<'_> {
+    fn get(&mut self, path: &str) -> Result<Plain<Rc<File>>> {
+        if let Some(f) = self.done.get(path) {
+            return Ok(f.clone());
+        }
+        let f = file(self.req, path, &self.cancel)?.map(Rc::new);
+        self.done.insert(path.to_string(), f.clone());
+        Ok(f)
     }
 }
 
@@ -114,9 +184,9 @@ fn scaled(n: u32, num: u32, den: u32) -> u32 {
 }
 
 /// 一张新图。
-struct NewPic<'r> {
+struct NewPic {
     sheet: usize,
-    file: File<'r>,
+    file: Rc<File>,
     /// 左上角（列、行，从 0 数）。
     from: (u32, u32),
     /// 列行数的锚点的右下角（偏移 0）；像素大小的没有。
@@ -135,10 +205,10 @@ enum Fix {
     To(u32, i64, i64),
 }
 
-struct Swap<'r> {
+struct Swap {
     sheet: usize,
     pic: usize,
-    file: File<'r>,
+    file: Rc<File>,
     fix: Option<Fix>,
 }
 
@@ -314,6 +384,11 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         all: model::read_all(&pkg, cancel)?,
         pkg: &pkg,
     };
+    let mut files = Files {
+        req,
+        cancel: cancel.cloned().unwrap_or_default(),
+        done: HashMap::new(),
+    };
     let mut report = Report::default();
     // 请求里一项：位置是图片的编号（从 1 数）
     let item = |op: &str, k: usize, sheet: &str, n: u32| {
@@ -321,8 +396,8 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
     };
     let mut touched: HashSet<(usize, usize)> = HashSet::new();
     let mut deletes: Vec<(usize, usize)> = vec![];
-    let mut swaps: Vec<Swap<'_>> = vec![];
-    let mut adds: Vec<NewPic<'_>> = vec![];
+    let mut swaps: Vec<Swap> = vec![];
+    let mut adds: Vec<NewPic> = vec![];
     let protected = |i: usize| -> Result<Option<String>> {
         let on = &plan.all[i];
         Ok(crate::chart::protected(plan.pkg, &on.sheet)?
@@ -373,6 +448,8 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         deletes.push((i, n));
     }
 
+    // 同一个文件用几次，转了什么只说一遍
+    let mut said: HashSet<String> = HashSet::new();
     for (k, r) in req.replace.iter().enumerate() {
         check(cancel)?;
         let (i, n) = match plan.pic_sheet(&r.sheet, r.image) {
@@ -390,11 +467,13 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         if twice(i, n, &it, &mut report) {
             continue;
         }
-        match plan_swap(&plan, i, n, r, req)? {
+        match plan_swap(&plan, i, n, r, &mut files)? {
             Ok((s, line, warnings)) => {
                 report.done(it, line);
                 for w in warnings {
-                    report.warn("replace", k, w);
+                    if said.insert(w.clone()) {
+                        report.warn("replace", k, w);
+                    }
                 }
                 swaps.push(s);
             }
@@ -434,12 +513,14 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
                 .filter_map(|e| e.attr("name").map(String::from))
                 .collect()
         });
-        match plan_add(&plan, i, a, req, taken) {
+        match plan_add(&plan, i, a, &mut files, taken)? {
             Ok((p, line, warnings)) => {
                 taken.insert(p.name.clone());
                 report.done(it, line);
                 for w in warnings {
-                    report.warn("add", k, w);
+                    if said.insert(w.clone()) {
+                        report.warn("add", k, w);
+                    }
                 }
                 adds.push(p);
             }
@@ -462,7 +543,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
 }
 
 /// 删、换的图和别的图共用图片数据时说一声。
-fn shared_warnings(plan: &Plan<'_>, deletes: &[(usize, usize)], swaps: &[Swap<'_>]) -> Vec<String> {
+fn shared_warnings(plan: &Plan<'_>, deletes: &[(usize, usize)], swaps: &[Swap]) -> Vec<String> {
     let changed: HashSet<(usize, usize)> = deletes
         .iter()
         .copied()
@@ -521,13 +602,13 @@ fn shared_warnings(plan: &Plan<'_>, deletes: &[(usize, usize)], swaps: &[Swap<'_
 
 type Planned<T> = Plain<(T, String, Vec<String>)>;
 
-fn plan_swap<'r>(
+fn plan_swap(
     plan: &Plan<'_>,
     i: usize,
     n: usize,
-    r: &'r ReplaceImage,
-    req: &'r ImageRequest,
-) -> Result<Planned<Swap<'r>>> {
+    r: &ReplaceImage,
+    files: &mut Files<'_>,
+) -> Result<Planned<Swap>> {
     let on = &plan.all[i];
     let sheet = &on.sheet.name;
     let label = plan.label(i, n);
@@ -544,13 +625,13 @@ fn plan_swap<'r>(
         Some("ratio") => true,
         Some(other) => return Ok(Err(format!("fit 只能写 box 或 ratio（写的是「{other}」）"))),
     };
-    let f = match file(req, &r.path) {
+    let f = match files.get(&r.path)? {
         Ok(f) => f,
         Err(why) => return Ok(Err(why)),
     };
     let d = on.drawing.as_ref().ok_or_else(damaged)?;
     let el = d.at(p.obj, &p.path).ok_or_else(damaged)?;
-    let mut warnings: Vec<String> = f.turned_warning().into_iter().collect();
+    let mut warnings: Vec<String> = f.note.iter().cloned().collect();
     let head = format!("表「{sheet}」{label}换成 {}（{}）", f.short(), f.label());
     if el.path(&["blipFill", "srcRect"]).is_some_and(|s| {
         ["l", "t", "r", "b"]
@@ -559,13 +640,13 @@ fn plan_swap<'r>(
     }) {
         warnings.push(format!("表「{sheet}」{label}原来的裁剪去掉了（新图不裁）"));
     }
-    if p.svg {
+    if p.svg && f.svg.is_none() {
         warnings.push(format!(
             "表「{sheet}」{label}原来带的 SVG 去掉了，换成的图只有 {}",
-            f.format.to_uppercase()
+            f.ext.to_uppercase()
         ));
     }
-    let (w, h) = (i64::from(f.w), i64::from(f.h));
+    let (w, h) = (i64::from(f.ratio.0), i64::from(f.ratio.1));
     if !ratio {
         if let Some((cx, cy)) = model::shown(d, p)
             && cx > 0
@@ -636,14 +717,25 @@ fn plan_swap<'r>(
     Ok(Ok((swap, line, warnings)))
 }
 
-fn plan_add<'r>(
+fn plan_add(
     plan: &Plan<'_>,
     i: usize,
-    a: &'r AddImage,
-    req: &'r ImageRequest,
+    a: &AddImage,
+    files: &mut Files<'_>,
     taken: &HashSet<String>,
-) -> Planned<NewPic<'r>> {
-    let sheet = &plan.all[i].sheet.name;
+) -> Result<Planned<NewPic>> {
+    // 位置、大小先查，都对了才处理图片
+    let at = match placed(&plan.all[i].sheet.name, a) {
+        Ok(at) => at,
+        Err(why) => return Ok(Err(why)),
+    };
+    Ok(files
+        .get(&a.path)?
+        .map(|f| add_planned(plan, i, a, f, taken, at)))
+}
+
+/// 左上角的格子（从 1 数）。
+fn placed(sheet: &str, a: &AddImage) -> Plain<(u32, u32)> {
     let (c, r) =
         parse_cell(&a.at).ok_or_else(|| format!("at 要写一个格子，如 G2（写的是「{}」）", a.at))?;
     let (c0, r0) = (c - 1, r - 1);
@@ -655,7 +747,33 @@ fn plan_add<'r>(
     if a.width == Some(0) || a.height == Some(0) {
         return Err("width、height 至少是 1".into());
     }
-    let f = file(req, &a.path)?;
+    if let Some(s) = a.size {
+        if s.cols == 0 || s.rows == 0 {
+            return Err("size 的 cols、rows 至少是 1".into());
+        }
+        if c0 + s.cols >= MAX_COL || r0 + s.rows >= MAX_ROW {
+            return Err(format!(
+                "表「{sheet}」插图片：从 {} 起 {} 列 × {} 行超出了表的边",
+                cell_name(c, r),
+                s.cols,
+                s.rows
+            ));
+        }
+    }
+    Ok((c, r))
+}
+
+fn add_planned(
+    plan: &Plan<'_>,
+    i: usize,
+    a: &AddImage,
+    f: Rc<File>,
+    taken: &HashSet<String>,
+    (c, r): (u32, u32),
+) -> (NewPic, String, Vec<String>) {
+    let sheet = &plan.all[i].sheet.name;
+    let (c0, r0) = (c - 1, r - 1);
+    let (rw, rh) = f.ratio;
     let name = match a.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(n) => n.to_string(),
         None => (1..)
@@ -670,20 +788,9 @@ fn plan_add<'r>(
         .filter(|s| !s.is_empty())
         .map(String::from);
     let head = format!("表「{sheet}」插入图片「{name}」：{}", f.label());
-    let mut warnings: Vec<String> = f.turned_warning().into_iter().collect();
+    let mut warnings: Vec<String> = f.note.iter().cloned().collect();
     let (to, px, line) = match a.size {
         Some(s) => {
-            if s.cols == 0 || s.rows == 0 {
-                return Err("size 的 cols、rows 至少是 1".into());
-            }
-            if c0 + s.cols >= MAX_COL || r0 + s.rows >= MAX_ROW {
-                return Err(format!(
-                    "表「{sheet}」插图片：从 {} 起 {} 列 × {} 行超出了表的边",
-                    cell_name(c, r),
-                    s.cols,
-                    s.rows
-                ));
-            }
             let end = cell_name(c0 + s.cols, r0 + s.rows);
             (
                 Some((c0 + s.cols, r0 + s.rows)),
@@ -699,17 +806,17 @@ fn plan_add<'r>(
         None => {
             let (w, h) = match (a.width, a.height) {
                 (Some(w), Some(h)) => {
-                    if differs(i64::from(w), i64::from(h), i64::from(f.w), i64::from(f.h)) {
+                    if differs(i64::from(w), i64::from(h), i64::from(rw), i64::from(rh)) {
                         warnings.push(format!(
                             "表「{sheet}」图片「{name}」被拉伸（原图 {}，显示 {}）",
-                            ratio_text(i64::from(f.w), i64::from(f.h)),
+                            ratio_text(i64::from(rw), i64::from(rh)),
                             ratio_text(i64::from(w), i64::from(h))
                         ));
                     }
                     (w, h)
                 }
-                (Some(w), None) => (w, scaled(w, f.h, f.w)),
-                (None, Some(h)) => (scaled(h, f.w, f.h), h),
+                (Some(w), None) => (w, scaled(w, rh, rw)),
+                (None, Some(h)) => (scaled(h, rw, rh), h),
                 (None, None) => (f.w, f.h),
             };
             (
@@ -734,30 +841,43 @@ fn plan_add<'r>(
         name,
         alt,
     };
-    Ok((new, line, warnings))
+    (new, line, warnings)
 }
 
-/// 一批里的图片数据和关系：同一个文件一个部件，同一张表的 drawing 里一条关系。
+/// 一批里的图片数据和关系：同一个文件一份部件，同一张表的 drawing 里一份关系。
 #[derive(Default)]
 struct Media {
-    parts: HashMap<String, String>,
+    /// 文件 → 位图、矢量的部件。
+    parts: HashMap<String, (String, Option<String>)>,
     targets: BTreeMap<usize, Target>,
-    rids: HashMap<(usize, String), String>,
+    rids: HashMap<(usize, String), Rids>,
+}
+
+/// 一张图的关系号：位图的、矢量的。
+#[derive(Clone)]
+struct Rids {
+    raster: String,
+    svg: Option<String>,
 }
 
 impl Media {
-    fn rid(&mut self, b: &mut Batch, plan: &Plan<'_>, i: usize, f: &File<'_>) -> String {
+    fn rids(&mut self, b: &mut Batch, plan: &Plan<'_>, i: usize, f: &File) -> Rids {
         let pkg = plan.pkg;
-        let part = self
+        let (raster, svg) = self
             .parts
-            .entry(f.path.to_string())
+            .entry(f.path.clone())
             .or_insert_with(|| {
-                let part = b.new_part(pkg, "xl/media/image", &format!(".{}", f.format));
-                b.created
-                    .push((part.clone(), NewPart::Bytes(f.bytes.to_vec())));
-                b.defaults
-                    .push((f.format.to_string(), content_type(f.format).to_string()));
-                part
+                let mut put = |ext: &str, mime: &str, bytes: &[u8]| {
+                    let part = b.new_part(pkg, "xl/media/image", &format!(".{ext}"));
+                    b.created
+                        .push((part.clone(), NewPart::Bytes(bytes.to_vec())));
+                    b.defaults.push((ext.to_string(), mime.to_string()));
+                    part
+                };
+                (
+                    put(f.ext, f.mime, &f.bytes),
+                    f.svg.as_ref().map(|s| put("svg", "image/svg+xml", s)),
+                )
             })
             .clone();
         let t = self
@@ -765,10 +885,21 @@ impl Media {
             .entry(i)
             .or_insert_with(|| b.target(pkg, plan.all[i].drawing.as_ref()));
         self.rids
-            .entry((i, f.path.to_string()))
-            .or_insert_with(|| b.link(t, IMAGE_TYPE, &part))
+            .entry((i, f.path.clone()))
+            .or_insert_with(|| Rids {
+                raster: b.link(t, IMAGE_TYPE, &raster),
+                svg: svg.map(|s| b.link(t, IMAGE_TYPE, &s)),
+            })
             .clone()
     }
+}
+
+/// `a:blip` 里指着矢量的那个 `a:ext`（照 Office 自己的写法），`ap` 是 `a:` 的前缀。
+fn svg_ext(ap: &str, rid: &str) -> String {
+    format!(
+        "<{ap}ext uri=\"{SVG_EXT}\"><asvg:svgBlip xmlns:asvg=\"{ASVG_NS}\" xmlns:r=\"{REL_NS}\" r:embed=\"{}\"/></{ap}ext>",
+        esc_attr(rid)
+    )
 }
 
 /// 开始标签的那一段（空元素是整个）。
@@ -807,8 +938,9 @@ fn set_text(b: &mut Batch, d: &Drawing, e: &El, v: &str) {
     }
 }
 
-/// 换一张图：`a:blip` 的 `r:embed` 换成 `rid`，去掉 SVG 扩展和裁剪；`ratio` 时改锚点的高。
-fn swap(b: &mut Batch, d: &Drawing, on: &OnSheet, s: &Swap<'_>, rid: &str) -> Plain<()> {
+/// 换一张图：`a:blip` 的 `r:embed` 换成新位图的，去掉原来的 SVG 扩展和裁剪，新图有矢量的写上新的扩展；`ratio` 时改
+/// 锚点的高。
+fn swap(b: &mut Batch, d: &Drawing, on: &OnSheet, s: &Swap, rids: &Rids) -> Plain<()> {
     let bad = || "drawing 认不出，不能换图".to_string();
     let p = &on.pics[s.pic];
     let el = d.at(p.obj, &p.path).ok_or_else(bad)?;
@@ -821,10 +953,40 @@ fn swap(b: &mut Batch, d: &Drawing, on: &OnSheet, s: &Swap<'_>, rid: &str) -> Pl
         .find(|k| !k.starts_with("xmlns") && k.rsplit(':').next() == Some("embed"))
         .ok_or_else(bad)?
         .clone();
-    let tag = set_attr(blip.tag(&d.xml), &key, Some(rid));
+    let mut tag = set_attr(blip.tag(&d.xml), &key, Some(&rids.raster));
+    let ap = blip.prefix();
+    let new = rids.svg.as_ref().map(|rid| svg_ext(ap, rid));
+    let whole = new
+        .as_ref()
+        .map(|x| format!("<{ap}extLst>{x}</{ap}extLst>"));
+    let cuts = svg_cuts(blip);
+    let list = blip.child("extLst");
+    if let (true, Some(whole)) = (blip.empty, &whole) {
+        let open = tag.trim_end_matches("/>").trim_end().to_string();
+        tag = format!("{open}>{whole}</{}>", blip.name);
+    }
     b.patches(d).put(blip.start, tag_end(blip), tag);
-    for e in svg_cuts(blip) {
-        b.patches(d).put(e.start, e.end, "");
+    // `extLst` 整个去掉的（只有 SVG）、空着的，换成新的整个；还有别的扩展的接在它里面最后
+    let replaced = list.filter(|l| l.empty || cuts.iter().any(|c| c.start == l.start));
+    match (replaced, list) {
+        (Some(l), _) => {
+            b.patches(d)
+                .put(l.start, l.end, whole.clone().unwrap_or_default());
+        }
+        (None, Some(l)) => {
+            for e in &cuts {
+                b.patches(d).put(e.start, e.end, "");
+            }
+            if let Some(x) = &new {
+                b.patches(d).put(l.inner_end, l.inner_end, x.clone());
+            }
+        }
+        (None, None) => {
+            if let (false, Some(whole)) = (blip.empty, &whole) {
+                b.patches(d)
+                    .put(blip.inner_end, blip.inner_end, whole.clone());
+            }
+        }
     }
     if let Some(src) = fill.child("srcRect") {
         b.patches(d).put(src.start, src.end, "");
@@ -851,7 +1013,7 @@ fn swap(b: &mut Batch, d: &Drawing, on: &OnSheet, s: &Swap<'_>, rid: &str) -> Pl
 }
 
 /// 换过图的 drawing 里不再有人用的关系（原来的图片数据、SVG）去掉，指着的部件进待删的队列。
-fn drop_unused(b: &mut Batch, d: &Drawing, on: &OnSheet, swaps: &[&Swap<'_>]) {
+fn drop_unused(b: &mut Batch, d: &Drawing, on: &OnSheet, swaps: &[&Swap]) {
     let ids: HashSet<&str> = d.rels.iter().map(|r| r.id.as_str()).collect();
     let mut skip: HashSet<usize> = b
         .gone
@@ -902,7 +1064,7 @@ fn drop_unused(b: &mut Batch, d: &Drawing, on: &OnSheet, swaps: &[&Swap<'_>]) {
 }
 
 /// 新图的锚点。
-fn anchor_xml(xp: &str, p: &NewPic<'_>, id: u32, rid: &str) -> String {
+fn anchor_xml(xp: &str, p: &NewPic, id: u32, rids: &Rids) -> String {
     let pos = |tag: &str, (c, r): (u32, u32)| {
         format!(
             "<{xp}{tag}><{xp}col>{c}</{xp}col><{xp}colOff>0</{xp}colOff><{xp}row>{r}</{xp}row><{xp}rowOff>0</{xp}rowOff></{xp}{tag}>"
@@ -913,10 +1075,13 @@ fn anchor_xml(xp: &str, p: &NewPic<'_>, id: u32, rid: &str) -> String {
         .alt
         .as_deref()
         .map_or(String::new(), |a| format!(" descr=\"{}\"", esc_attr(a)));
+    let vector = rids.svg.as_ref().map_or("/>".to_string(), |rid| {
+        format!("><a:extLst>{}</a:extLst></a:blip>", svg_ext("a:", rid))
+    });
     let pic = format!(
-        "<{xp}pic><{xp}nvPicPr><{xp}cNvPr id=\"{id}\" name=\"{}\"{descr}/><{xp}cNvPicPr><a:picLocks noChangeAspect=\"1\"/></{xp}cNvPicPr></{xp}nvPicPr><{xp}blipFill><a:blip xmlns:r=\"{REL_NS}\" r:embed=\"{}\"/><a:stretch><a:fillRect/></a:stretch></{xp}blipFill><{xp}spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></{xp}spPr></{xp}pic><{xp}clientData/>",
+        "<{xp}pic><{xp}nvPicPr><{xp}cNvPr id=\"{id}\" name=\"{}\"{descr}/><{xp}cNvPicPr><a:picLocks noChangeAspect=\"1\"/></{xp}cNvPicPr></{xp}nvPicPr><{xp}blipFill><a:blip xmlns:r=\"{REL_NS}\" r:embed=\"{}\"{vector}<a:stretch><a:fillRect/></a:stretch></{xp}blipFill><{xp}spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></{xp}spPr></{xp}pic><{xp}clientData/>",
         esc_attr(&p.name),
-        esc_attr(rid)
+        esc_attr(&rids.raster)
     );
     match p.to {
         Some(to) => format!(
@@ -934,8 +1099,8 @@ fn anchor_xml(xp: &str, p: &NewPic<'_>, id: u32, rid: &str) -> String {
 fn write(
     plan: &Plan<'_>,
     bytes: &[u8],
-    adds: &[NewPic<'_>],
-    swaps: &[Swap<'_>],
+    adds: &[NewPic],
+    swaps: &[Swap],
     deletes: &[(usize, usize)],
     cancel: Option<&Cancel>,
 ) -> Result<Plain<Vec<u8>>> {
@@ -961,13 +1126,13 @@ fn write(
 
     // 换。
     let mut media = Media::default();
-    let mut swapped: BTreeMap<usize, Vec<&Swap<'_>>> = BTreeMap::new();
+    let mut swapped: BTreeMap<usize, Vec<&Swap>> = BTreeMap::new();
     for s in swaps {
         check(cancel)?;
         let on = &plan.all[s.sheet];
         let d = on.drawing.as_ref().ok_or_else(damaged)?;
-        let rid = media.rid(&mut b, plan, s.sheet, &s.file);
-        if let Err(why) = swap(&mut b, d, on, s, &rid) {
+        let rids = media.rids(&mut b, plan, s.sheet, &s.file);
+        if let Err(why) = swap(&mut b, d, on, s, &rids) {
             return Ok(Err(why));
         }
         swapped.entry(s.sheet).or_default().push(s);
@@ -988,9 +1153,9 @@ fn write(
         let sheet_part = on.sheet.part.clone().ok_or_else(damaged)?;
         let mut anchors = String::new();
         for a in adds.iter().filter(|a| a.sheet == i) {
-            let rid = media.rid(&mut b, plan, i, &a.file);
+            let rids = media.rids(&mut b, plan, i, &a.file);
             let t = media.targets.get_mut(&i).ok_or_else(damaged)?;
-            anchors.push_str(&anchor_xml(&t.xp, a, t.next_id, &rid));
+            anchors.push_str(&anchor_xml(&t.xp, a, t.next_id, &rids));
             t.next_id += 1;
         }
         let t = media.targets.get(&i).ok_or_else(damaged)?;

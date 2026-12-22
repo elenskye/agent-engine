@@ -1,12 +1,12 @@
 //! 每张表（工作表、图表页）drawing 里的图片：编号照 drawing 里的先后（组合里的也数，`mc:AlternateContent` 只看
 //! `Choice`），名字、替代文字、图片数据在哪、格式和像素、在哪、显示多大。规划（`apply`）和概况共用。
 use super::ImageInfo;
-use super::probe::{Probe, probe};
 use crate::drawing::{Drawing, anchor_of, read_drawing};
 use crate::pkg::{Package, SheetKind, SheetPart};
 use crate::{Cancel, Result};
+use engine_image::sniff::{self, Format, Kind};
 
-/// 不认得的扩展（SVG 的那份）的 `uri`。
+/// `a:blip` 里 SVG 那份扩展的 `uri`。
 pub(crate) const SVG_EXT: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
 /// EMU 换像素（96 DPI）。
@@ -123,14 +123,12 @@ pub(crate) fn info(pkg: &Package<'_>, on: &OnSheet, n: usize) -> Result<ImageInf
         format = "svg".into();
     } else if let Some(part) = &p.part
         && let Some(bytes) = pkg.bytes(part)?
+        && let Some(k) = sniff::recognize(&bytes)
     {
-        match probe(&bytes) {
-            Probe::Image(f, w, h) => {
-                format = f.into();
-                size = Some((w, h));
-            }
-            Probe::Named(f) => format = f.to_lowercase(),
-            Probe::Unknown => {}
+        format = k.name().into();
+        // 存的宽高：Excel 不照方向标记转
+        if let Kind::Image(Format::Png | Format::Jpeg | Format::Gif) = k {
+            size = sniff::probe(&bytes).ok().and_then(|p| p.raw_size);
         }
     }
     let px = |emu: i64| u32::try_from((emu + EMU / 2) / EMU).ok();

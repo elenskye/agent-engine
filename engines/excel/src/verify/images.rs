@@ -1,8 +1,10 @@
 //! `excel_image` 写出后的核对：自己解包、读 drawing、关系、内容类型，不用写入器的函数（`tests/rules.rs`）。
 //! 按请求排出每张表该有的东西：删的图片去掉（组合空了去掉组合，锚点空了去掉锚点）、换的图 `r:embed` 指着新字节
-//! （裁剪、SVG 扩展去掉，`ratio` 按自己算的高改锚点）、新图接在最后（锚点、大小、名字、替代文字、字节）；
+//! （裁剪、原来的 SVG 扩展去掉，`ratio` 按自己算的高改锚点）、新图接在最后（锚点、大小、名字、替代文字、字节）；
 //! 别的东西逐个不变，没换的图片字节不变。格子一格不差；没点名的部件逐字节一样；没人用的图片部件去掉。
-//! 图片文件头、默认名字、像素换 EMU、按行高往下数各写一份（想法同 `image/`，代码不共用）。
+//! 图片文件头、默认名字、像素换 EMU、按行高往下数各写一份（想法同 `image/`，代码不共用）。转过格式的图不重转一遍
+//! 对答案：从新文件里读出位图和矢量两个部件，查位图认得出、已经是正的、比例和原图转正后一样，SVG 部件是干净的，
+//! 关系和内容类型对；不用转的（方向正的 PNG、JPEG、GIF）字节要和原文件一样。
 use super::chart_doc::flat;
 use super::charts::{
     N, Sheet, anchor_node, check, dom, drawing_in_order, find_sheet, has_members, overrides,
@@ -13,6 +15,7 @@ use super::pkg::{Zip, rels_name};
 use crate::error::{Error, Result};
 use crate::image::{AddImage, ImageRequest};
 use crate::{Cancel, Open};
+use engine_image::sniff::{self, Format};
 use quick_xml::events::Event;
 use std::collections::{HashMap, HashSet};
 
@@ -75,20 +78,170 @@ fn image_type(format: &str) -> &'static str {
     match format {
         "png" => "image/png",
         "gif" => "image/gif",
+        "svg" => "image/svg+xml",
         _ => "image/jpeg",
     }
 }
 
-/// 请求里的一个文件：字节、格式、像素。
-fn file<'r>(req: &'r ImageRequest, path: &str) -> Result<(&'r [u8], &'static str, u32, u32)> {
+/// 请求里的一个文件该变成什么样。
+enum Source<'r> {
+    /// 不用转的：字节照原样。宽、高（像素）。
+    Same(&'r [u8], u32, u32),
+    /// 要转成 PNG、JPEG 的：转正后的宽、高。
+    Turned(u32, u32),
+    /// SVG：按它自己写的宽高，读得出才有。
+    Vector(Option<(u32, u32)>),
+}
+
+fn source<'r>(req: &'r ImageRequest, path: &str) -> Result<Source<'r>> {
     let Some(Ok(b)) = req.files.get(path) else {
         return fail();
     };
-    match dims(b) {
-        Some((f, w, h)) if w > 0 && h > 0 && b.len() as u64 <= crate::image::MAX_IMAGE => {
-            Ok((b, f, w, h))
+    if b.len() as u64 > crate::image::MAX_IMAGE {
+        return fail();
+    }
+    let format = match sniff::image_format(b) {
+        // 开头太长、压缩过的 SVG 只看文件头认不出
+        None | Some(Format::Svg) => {
+            let size = sniff::probe(b).ok().and_then(|p| p.size());
+            return Ok(Source::Vector(size));
+        }
+        Some(f) => f,
+    };
+    let probe = sniff::probe(b).map_err(|_| Error::VerifyFailed)?;
+    let (w, h) = probe.size().ok_or(Error::VerifyFailed)?;
+    if w == 0 || h == 0 {
+        return fail();
+    }
+    if !matches!(format, Format::Png | Format::Jpeg | Format::Gif) || probe.orientation != 1 {
+        return Ok(Source::Turned(w, h));
+    }
+    // 自己的读法读得出的，两边要一样
+    if dims(b).is_some_and(|d| d != (format.name(), w, h)) {
+        return fail();
+    }
+    Ok(Source::Same(b, w, h))
+}
+
+/// `(w, h)` 是不是 `(from_w, from_h)` 原样或等比缩小的（两边各自取整）。
+fn scaled_from((w, h): (u32, u32), (from_w, from_h): (u32, u32)) -> bool {
+    let near = |a: u32, b: u32, from_a: u32, from_b: u32| {
+        (f64::from(a) * f64::from(from_b) / f64::from(from_a) - f64::from(b)).abs() <= 1.01
+    };
+    w > 0
+        && h > 0
+        && w <= from_w
+        && h <= from_h
+        && (near(w, h, from_w, from_h) || near(h, w, from_h, from_w))
+}
+
+/// 新文件里的一张图（`pic`）：两个部件、关系合不合请求里的文件。交回算比例用的宽高（SVG 用位图后备的）。
+fn picture(new: &Zip<'_>, drawing: &str, pic: &N, from: &Source<'_>) -> Result<(u32, u32)> {
+    let blip = pic.at(&["blipFill", "blip"]).ok_or(Error::VerifyFailed)?;
+    let bytes = data(new, drawing, blip.attr("embed").ok_or(Error::VerifyFailed)?)?;
+    let (format, w, h) = dims(&bytes)
+        .or_else(|| {
+            let p = sniff::probe(&bytes).ok()?;
+            let (w, h) = p.raw_size?;
+            matches!(p.format, Format::Png | Format::Jpeg | Format::Gif)
+                .then(|| (p.format.name(), w, h))
+        })
+        .ok_or(Error::VerifyFailed)?;
+    if w == 0 || h == 0 || bytes.len() as u64 > crate::image::MAX_IMAGE {
+        return fail();
+    }
+    let vectors: Vec<&N> = blip
+        .get("extLst")
+        .map(|l| l.kids.iter().filter(|k| is_svg(k)).collect())
+        .unwrap_or_default();
+    let upright = || sniff::probe(&bytes).is_ok_and(|p| p.orientation == 1);
+    match (from, vectors.as_slice()) {
+        (Source::Same(b, w, h), []) if bytes == *b => Ok((*w, *h)),
+        (Source::Turned(fw, fh), [])
+            if matches!(format, "png" | "jpeg") && upright() && scaled_from((w, h), (*fw, *fh)) =>
+        {
+            Ok((*fw, *fh))
+        }
+        (Source::Vector(_), []) if format == "png" && upright() => Ok((w, h)),
+        (Source::Vector(_), [ext]) if format == "png" && upright() => {
+            let rid = ext
+                .get("svgBlip")
+                .filter(|_| ext.attr("uri") == Some(SVG_URI))
+                .and_then(|b| b.attr("embed"))
+                .ok_or(Error::VerifyFailed)?;
+            if !clean_svg(&data(new, drawing, rid)?) {
+                return fail();
+            }
+            Ok((w, h))
         }
         _ => fail(),
+    }
+}
+
+/// SVG 部件里没有会执行、会联网的东西：不带 DTD、处理指令、脚本、`foreignObject`、动画、`on…` 属性，引用只指着
+/// 文件里的 `#…` 和内嵌的图。
+fn clean_svg(b: &[u8]) -> bool {
+    let Ok(xml) = std::str::from_utf8(b) else {
+        return false;
+    };
+    if b.len() as u64 > crate::image::MAX_IMAGE || sniff::image_format(b) != Some(Format::Svg) {
+        return false;
+    }
+    let inside = |v: &str| {
+        let v = v.trim().trim_matches(['"', '\'']).trim();
+        v.starts_with('#') || v.to_ascii_lowercase().starts_with("data:image/")
+    };
+    let css = |v: &str| {
+        let low = v.to_ascii_lowercase();
+        !low.contains("@import")
+            && low
+                .match_indices("url(")
+                .all(|(i, _)| inside(low[i + 4..].split(')').next().unwrap_or("")))
+    };
+    let element = |e: &quick_xml::events::BytesStart| {
+        let name = e.local_name().as_ref().to_ascii_lowercase();
+        !matches!(
+            name.as_str(),
+            "script" | "foreignobject" | "iframe" | "object" | "embed" | "set" | "handler"
+        ) && !name.starts_with("animate")
+            && e.attributes().all(|a| {
+                let Ok(a) = a else { return false };
+                let Ok(v) = quick_xml::escape::unescape(&a.value) else {
+                    return false;
+                };
+                let whole: &str = a.key.as_ref();
+                let key = a.key.local_name().as_ref().to_ascii_lowercase();
+                whole.starts_with("xmlns")
+                    || (!key.starts_with("on") && (key != "href" || inside(&v)) && css(&v))
+            })
+    };
+    let mut r = quick_xml::Reader::from_str(xml);
+    let (mut depth, mut style, mut roots) = (0usize, false, 0);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => {
+                roots += usize::from(depth == 0);
+                depth += 1;
+                style = e.local_name().as_ref() == "style";
+                if !element(&e) {
+                    return false;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                roots += usize::from(depth == 0);
+                if !element(&e) {
+                    return false;
+                }
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                style = false;
+            }
+            Ok(Event::Text(t)) if style && !css(&t) => return false,
+            Ok(Event::DocType(_) | Event::PI(_) | Event::CData(_)) | Err(_) => return false,
+            Ok(Event::Eof) => return depth == 0 && roots == 1,
+            Ok(_) => {}
+        }
     }
 }
 
@@ -181,14 +334,20 @@ fn is_svg(n: &N) -> bool {
 
 /// 换的图：`r:embed` 写成占位，去掉裁剪和 SVG 扩展（`extLst` 里只剩 SVG 的整个去掉）。
 fn swapped(pic: &mut N, mark: &str) -> Option<()> {
-    let fill = kid_mut(pic, "blipFill")?;
-    fill.kids.retain(|k| k.tag != "srcRect");
-    let blip = kid_mut(fill, "blip")?;
+    kid_mut(pic, "blipFill")?
+        .kids
+        .retain(|k| k.tag != "srcRect");
+    marked(pic, mark)
+}
+
+/// `r:embed` 写成占位、去掉 SVG 扩展。新文件里换好的图也这样去掉再比（它的矢量另由 [`picture`] 查）。
+fn marked(pic: &mut N, mark: &str) -> Option<()> {
+    let blip = kid_mut(kid_mut(pic, "blipFill")?, "blip")?;
     blip.attr("embed")?;
     set(blip, "embed", mark);
     if let Some(i) = blip.kids.iter().position(|k| k.tag == "extLst") {
         let list = &mut blip.kids[i];
-        if !list.kids.is_empty() && list.kids.iter().all(is_svg) {
+        if list.kids.iter().all(is_svg) {
             blip.kids.remove(i);
         } else {
             list.kids.retain(|k| !is_svg(k));
@@ -401,6 +560,12 @@ pub fn images(before: &[u8], after: &[u8], request: &ImageRequest, open: &Open<'
             continue;
         }
         let pics = pics_on(s);
+        // 换的图在新文件里是第几张：前面删掉几张就往前挪几个
+        let fresh = pics_on(&ns[i]);
+        let now = |n: usize| -> Option<&N> {
+            let (o, path, _) = fresh.get(n - dels.iter().filter(|&&d| d < n).count())?;
+            at(&ns[i].objs[*o].tree, path)
+        };
         if dels
             .iter()
             .chain(mine.iter().map(|(n, _)| n))
@@ -448,7 +613,12 @@ pub fn images(before: &[u8], after: &[u8], request: &ImageRequest, open: &Open<'
                             .filter(|r| used.contains(&r.id) && rel_ids.contains(r.id.as_str()))
                             .map(|r| r.target.clone()),
                     );
-                    let (_, _, w, h) = file(request, &r.path)?;
+                    let (w, h) = picture(
+                        &new,
+                        ns[i].drawing.as_deref().ok_or(Error::VerifyFailed)?,
+                        now(n).ok_or(Error::VerifyFailed)?,
+                        &source(request, &r.path)?,
+                    )?;
                     let pic = at_mut(&mut tree, path).ok_or(Error::VerifyFailed)?;
                     swapped(pic, &format!("{STAR}{k}")).ok_or(Error::VerifyFailed)?;
                     if r.fit.as_deref().map(str::trim) == Some("ratio") {
@@ -573,17 +743,11 @@ fn objects_match(
                             let k: usize = mark[STAR.len()..]
                                 .parse()
                                 .map_err(|_| Error::VerifyFailed)?;
-                            let (bytes, ..) = file(request, &request.replace[k].path)?;
-                            let rid = got_embed.ok_or(Error::VerifyFailed)?;
-                            if data(new, nd, rid)? != bytes {
-                                return fail();
-                            }
+                            picture(new, nd, gn, &source(request, &request.replace[k].path)?)?;
                             let mark = mark.to_string();
-                            let blip = at_mut(&mut mine, gp)
-                                .and_then(|p| kid_mut(p, "blipFill"))
-                                .and_then(|f| kid_mut(f, "blip"))
+                            at_mut(&mut mine, gp)
+                                .and_then(|p| marked(p, &mark))
                                 .ok_or(Error::VerifyFailed)?;
-                            set(blip, "embed", &mark);
                         }
                         // 没换的图：同一条关系，字节不变。
                         Some(rid) => same_data(old, new, od, nd, rid, got_embed)?,
@@ -624,7 +788,9 @@ fn new_pic(
     name: &str,
     request: &ImageRequest,
 ) -> Result<()> {
-    let (bytes, _, w, h) = file(request, &a.path)?;
+    let from = source(request, &a.path)?;
+    let pic = tree.get("pic").ok_or(Error::VerifyFailed)?;
+    let (w, h) = picture(new, nd, pic, &from)?;
     let (c, r) = crate::addr::parse_cell(&a.at).ok_or(Error::VerifyFailed)?;
     let (c0, r0) = (i64::from(c - 1), i64::from(r - 1));
     let pos = |n: Option<&N>| -> Option<(i64, i64, i64, i64)> {
@@ -642,6 +808,24 @@ fn new_pic(
     let round = |n: u32, num: u32, den: u32| {
         ((f64::from(n) * f64::from(num) / f64::from(den)).round() as u32).max(1)
     };
+    let ext = tree.get("ext");
+    let natural = match from {
+        Source::Vector(size) => {
+            // 按 SVG 自己写的宽高、96 DPI；差不到一个像素（取整、单位换算）。读不出的只查比例和位图后备一样
+            let shown = int(ext, "cx").zip(int(ext, "cy")).and_then(|(x, y)| {
+                Some((u32::try_from(x / EMU).ok()?, u32::try_from(y / EMU).ok()?))
+            });
+            match (shown, size) {
+                (Some((x, y)), Some((sw, sh))) if x.abs_diff(sw) <= 1 && y.abs_diff(sh) <= 1 => {
+                    (x, y)
+                }
+                (Some((x, y)), _) if by_dpi(new, nd, pic, (x, y))? => (x, y),
+                _ if a.size.is_some() || a.width.is_some() || a.height.is_some() => (0, 0),
+                _ => return fail(),
+            }
+        }
+        _ => (w, h),
+    };
     let (px, py) = match a.size {
         Some(sz) => {
             if tree.tag != "twoCellAnchor"
@@ -658,9 +842,8 @@ fn new_pic(
                 (Some(x), Some(y)) => (x, y),
                 (Some(x), None) => (x, round(x, h, w)),
                 (None, Some(y)) => (round(y, w, h), y),
-                (None, None) => (w, h),
+                (None, None) => natural,
             };
-            let ext = tree.get("ext");
             if tree.tag != "oneCellAnchor"
                 || int(ext, "cx") != Some(i64::from(pw) * EMU)
                 || int(ext, "cy") != Some(i64::from(ph) * EMU)
@@ -679,7 +862,6 @@ fn new_pic(
     if tags != want_tags {
         return fail();
     }
-    let pic = tree.get("pic").ok_or(Error::VerifyFailed)?;
     let nv = pic.at(&["nvPicPr", "cNvPr"]).ok_or(Error::VerifyFailed)?;
     let alt = a.alt.as_deref().map(str::trim).filter(|x| !x.is_empty());
     if nv.attr("name") != Some(name)
@@ -698,14 +880,23 @@ fn new_pic(
     {
         return fail();
     }
+    Ok(())
+}
+
+/// 显示的大小合不合位图后备自己写的分辨率（`px` 是 96 DPI 的像素，差不到一个）。
+fn by_dpi(new: &Zip<'_>, nd: &str, pic: &N, px: (u32, u32)) -> Result<bool> {
     let rid = pic
         .at(&["blipFill", "blip"])
         .and_then(|b| b.attr("embed"))
         .ok_or(Error::VerifyFailed)?;
-    if data(new, nd, rid)? != bytes {
-        return fail();
-    }
-    Ok(())
+    let probe = sniff::probe(&data(new, nd, rid)?).map_err(|_| Error::VerifyFailed)?;
+    let (Some((w, h)), Some((x, y))) = (probe.raw_size, probe.dpi) else {
+        return Ok(false);
+    };
+    let near = |shown: u32, px: u32, dpi: f64| {
+        (f64::from(px) / dpi * 96.0 - f64::from(shown)).abs() <= 1.0
+    };
+    Ok(near(px.0, w, x) && near(px.1, h, y))
 }
 
 /// 内容类型里的 `Default`：小写的扩展名 → 类型。
@@ -772,7 +963,14 @@ fn parts_match(
         }
         if fresh {
             let bytes = new.bytes(name)?.ok_or(Error::VerifyFailed)?;
-            let (format, ..) = dims(&bytes).ok_or(Error::VerifyFailed)?;
+            let format = match dims(&bytes) {
+                Some((f, ..)) => f,
+                None => match sniff::image_format(&bytes) {
+                    Some(f @ (Format::Png | Format::Jpeg | Format::Gif)) => f.name(),
+                    Some(Format::Svg) if clean_svg(&bytes) => "svg",
+                    _ => return fail(),
+                },
+            };
             let ext = low.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
             let ct = types.get(&low).or_else(|| ext_types.get(ext));
             if ct.map(String::as_str) != Some(image_type(format)) || ext != format {

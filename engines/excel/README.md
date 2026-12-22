@@ -6,7 +6,7 @@
 
 读、查、找（.xlsx、.xlsm、CSV、TSV、.xls、.xlsb、.ods、Excel 2003 XML、Numbers），改和新建（格子、行列、格式、工作表、图表、图片、表格对象和透视表），借本机 Excel 算值、出页图。.xlsx、.xlsm、CSV、TSV 可改，别的只读。改的工具只交回新文件的字节，写出后独立核对；引擎不算公式。各工具见 `docs/design.md` §1。
 
-- **图片** `image::image` / `excel_image`：插入本机的 PNG、JPEG、GIF，换成新文件，删图；列出在概况里（`image::list` 也能单独列）。
+- **图片** `image::image` / `excel_image`：插入本机图片（PNG、JPEG、GIF 原样；HEIC、WebP、TIFF、BMP、SVG 经 engine-image 转，照片转正），换成新文件，删图；列出在概况里（`image::list` 也能单独列）。
 
 ## App 怎么引用
 

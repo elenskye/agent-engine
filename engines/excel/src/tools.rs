@@ -981,6 +981,12 @@ fn edit_output(
     let mut data =
         json!({ "preview": preview, "rejected": rejected, "warnings": warnings, "items": items });
     let mut output = Output::default();
+    // 没交文件的（只预览、有拒绝）是预览，交了的不是
+    let done = match (rejected.is_empty() && file.is_some(), blocks) {
+        (false, _) => "预览",
+        (true, true) => "内容",
+        (true, false) => "改动",
+    };
     let summary = if !rejected.is_empty() {
         "有操作被拒绝，整批未生成文件。"
     } else if let Some((name, mime, bytes)) = file {
@@ -997,12 +1003,12 @@ fn edit_output(
         "没有生成文件。"
     };
     output.text = format!("{summary}\n{DATA_NOTE}\n<file-text>");
-    for (heading, lines) in [("预览", &preview), ("拒绝", &rejected), ("提醒", &warnings)] {
+    for (heading, lines) in [(done, &preview), ("拒绝", &rejected), ("提醒", &warnings)] {
         if !lines.is_empty() {
             output.text.push_str(&format!("\n\n**{heading}**"));
             for line in lines {
-                // 新建的预览一张表一段（表名加表格），不放进列表项里。
-                if blocks && heading == "预览" {
+                // 新建的一张表一段（表名加表格），不放进列表项里。
+                if blocks && heading == done {
                     output.text.push_str(&format!("\n\n{}", fence(line)));
                 } else {
                     output.text.push_str(&format!("\n- {}", fence(line)));

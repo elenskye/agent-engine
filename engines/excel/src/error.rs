@@ -132,6 +132,17 @@ impl fmt::Display for Error {
             ),
             Error::Locked => write!(f, "这份表格加了打开密码，请先去掉密码"),
             Error::TooLarge { limit_mb } => write!(f, "表格文件太大（超过 {limit_mb} MB）"),
+            // 好几张表时没写 sheet
+            Error::NoSheet { name, have } if name.is_empty() && have.len() > 1 => {
+                const SHOWN: usize = 10;
+                write!(
+                    f,
+                    "有 {} 张表，写 sheet 指明哪一张（{}{}）",
+                    have.len(),
+                    have[..have.len().min(SHOWN)].join("、"),
+                    if have.len() > SHOWN { "……" } else { "" }
+                )
+            }
             Error::NoSheet { name, have } => {
                 write!(f, "没有叫「{name}」的表（有：{}）", have.join("、"))
             }

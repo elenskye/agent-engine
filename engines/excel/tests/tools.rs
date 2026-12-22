@@ -399,6 +399,72 @@ fn edit_outputs_an_attachment_only_when_the_whole_batch_passes() {
     assert_eq!(std::fs::read(file).unwrap(), before);
 }
 
+/// 文字里的小标题：真改了写「改动」，只预览、有拒绝（没交文件）写「预览」。
+#[test]
+fn the_heading_says_whether_it_was_only_a_preview() {
+    let file = "samples/out/xlsx/budget.xlsx";
+    let run = |check_only: bool, cell: &str| {
+        call(
+            "excel_edit",
+            json!({
+                "file": file, "check_only": check_only,
+                "ops": [
+                    { "action": "set_cell", "sheet": "预算 表", "cell": "H20", "value": "备用" },
+                    { "action": "set_cell", "sheet": "预算 表", "cell": cell, "value": "1" },
+                ],
+            }),
+        )
+        .unwrap()
+        .text
+    };
+    let written = run(false, "H21");
+    assert!(
+        written.contains("**改动**") && !written.contains("预览"),
+        "{written}"
+    );
+    let checked = run(true, "H21");
+    assert!(
+        checked.contains("**预览**") && !checked.contains("**改动**"),
+        "{checked}"
+    );
+    let refused = run(false, "不是格子");
+    assert!(
+        refused.contains("**预览**") && refused.contains("**拒绝**"),
+        "{refused}"
+    );
+}
+
+/// 好几张表没写 `sheet`：说有几张、叫什么；只有一张的照旧不用写。
+#[test]
+fn reading_without_a_sheet_lists_the_sheets() {
+    let e = call(
+        "excel_read",
+        json!({ "file": "samples/out/xlsx/structure.xlsx" }),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, "no_sheet");
+    assert!(
+        e.message.starts_with("有 ") && e.message.contains("张表，写 sheet 指明哪一张（数据、"),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("「」"), "{}", e.message);
+    let sheets: Vec<_> = (1..=12)
+        .map(|n| json!({ "name": format!("表{n}"), "rows": [["a"], ["1"]] }))
+        .collect();
+    let mut out = call("excel_create", json!({ "name": "多", "sheets": sheets })).unwrap();
+    let AttachmentContent::Bytes(bytes) = out.attachments.pop().unwrap().content else {
+        panic!("应交回附件字节");
+    };
+    let book = engine_excel::Book::open(&bytes, &engine_excel::Open::new("多.xlsx")).unwrap();
+    let e = book.sheet("").unwrap_err().to_string();
+    assert_eq!(
+        e,
+        "有 12 张表，写 sheet 指明哪一张（表1、表2、表3、表4、表5、表6、表7、表8、表9、表10……）"
+    );
+    assert!(call("excel_read", json!({ "file": "samples/out/csv/tab.tsv" })).is_ok());
+}
+
 #[test]
 fn create_outputs_a_readable_workbook_attachment() {
     let mut out = call(
@@ -418,7 +484,7 @@ fn create_outputs_a_readable_workbook_attachment() {
     assert_eq!(out.data["preview"].as_array().unwrap().len(), 4);
     assert_eq!(out.data["items"].as_array().unwrap().len(), 2);
     assert!(
-        out.text.contains("**预览**\n\n新建表「支出」：2 行 × 2 列\n\n| 项目 | 金额 |\n| --- | --- |\n| 房租 | 3000 |\n\n新建表「收入」：2 行 × 2 列\n\n| 项目 | 金额 |"),
+        out.text.contains("**内容**\n\n新建表「支出」：2 行 × 2 列\n\n| 项目 | 金额 |\n| --- | --- |\n| 房租 | 3000 |\n\n新建表「收入」：2 行 × 2 列\n\n| 项目 | 金额 |"),
         "{}",
         out.text
     );

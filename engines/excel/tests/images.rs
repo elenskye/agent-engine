@@ -36,6 +36,11 @@ fn files() -> HashMap<String, Result<Vec<u8>, String>> {
     let mut big = samples::logo_png();
     big.resize(20 * 1024 * 1024 + 1, 0);
     m.insert("img/big.png".into(), Ok(big));
+    let mut emf = vec![1, 0, 0, 0];
+    emf.resize(40, 0);
+    emf.extend(b" EMF");
+    m.insert("img/chart.emf".into(), Ok(emf));
+    m.insert("img/page.png".into(), Ok(b"%PDF-1.7\n".to_vec()));
     m
 }
 
@@ -149,36 +154,41 @@ fn gallery_lists_three_images() {
 }
 
 #[test]
-fn photos_with_an_orientation_are_flagged_not_turned() {
+fn photos_with_an_orientation_are_turned() {
     let source = samples::budget_xlsx();
     let r = req(json!({ "add": [
         { "sheet": "预算 表", "path": "img/turned.jpeg", "at": "G1" },
         { "sheet": "预算 表", "path": "img/upright.jpeg", "at": "G9" },
     ] }));
     let (out, result) = ok(&source, &r);
-    let turned: Vec<&String> = result
-        .warnings
-        .iter()
-        .filter(|w| w.contains("带拍摄方向"))
-        .collect();
-    assert_eq!(turned.len(), 1, "{:?}", result.warnings);
-    assert!(turned[0].contains("turned.jpeg"), "{turned:?}");
-    // 宽高照存的像素，不转
+    assert_eq!(
+        result.warnings,
+        ["turned.jpeg 是 JPEG 32×64，重新编码后插入：转正"]
+    );
+    // 宽高照转正后的，方向正的那张原字节照插
     assert!(
-        result.preview[0].contains("JPEG 64×32 像素") && result.preview[0].contains("显示 64×32"),
+        result.preview[0].contains("JPEG 32×64 像素") && result.preview[0].contains("显示 32×64"),
         "{:?}",
         result.preview
     );
-    assert_eq!(images(&out, "预算 表").len(), 2);
-    // 替换成带方向的也提醒
+    let all = images(&out, "预算 表");
+    assert_eq!((all[0].width, all[0].height), (Some(32), Some(64)));
+    assert_eq!((all[1].width, all[1].height), (Some(64), Some(32)));
+    assert_eq!(
+        raw(&out, "xl/media/image2.jpeg").unwrap(),
+        samples::turned_jpeg(1, true)
+    );
+    // 换成带方向的：框 64×32，新图 32×64，被拉伸
     let r =
         req(json!({ "replace": [{ "sheet": "预算 表", "image": 2, "path": "img/turned.jpeg" }] }));
     let (_, result) = ok(&out, &r);
-    assert!(
-        result.warnings.iter().any(|w| w.contains("带拍摄方向")),
-        "{:?}",
-        result.warnings
-    );
+    for want in ["重新编码后插入：转正", "新图比例 1:2、框 2:1"] {
+        assert!(
+            result.warnings.iter().any(|w| w.contains(want)),
+            "{:?}",
+            result.warnings
+        );
+    }
 }
 
 #[test]
@@ -330,16 +340,17 @@ fn bad_requests_and_files_are_refused() {
         ),
         (json!({ "at": "G" }), "at 要写一个格子"),
         (
-            json!({ "path": "img/vector.svg" }),
-            "图片 img/vector.svg 是 SVG（只认 PNG、JPEG、GIF）：请先转成 PNG 再插入",
+            json!({ "path": "img/chart.emf" }),
+            "图片 img/chart.emf 是 EMF，插不了：请先转成 PNG 再插入",
         ),
+        (json!({ "path": "img/page.png" }), "是 PDF，插不了"),
         (
             json!({ "path": "img/scan.tiff" }),
-            "是 TIFF（只认 PNG、JPEG、GIF）",
+            "图片 img/scan.tiff 插不了：图片无法解码",
         ),
         (
             json!({ "path": "img/fake.png" }),
-            "图片 img/fake.png 不是 PNG、JPEG、GIF 图片（只认 PNG、JPEG、GIF）",
+            "图片 img/fake.png 不是能插的图片（PNG、JPEG、GIF、HEIC、",
         ),
         (
             json!({ "path": "img/missing.png" }),
