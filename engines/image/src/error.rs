@@ -26,6 +26,8 @@ pub enum Error {
     Unsupported(&'static str),
     /// 参数不对（框落到图外这类清单 Schema 管不到的）；里面是一句说明。
     BadArgs(String),
+    /// 系统的文字识别这次没跑成，再调多半就好。
+    OcrFailed,
     /// 引擎内部出错。
     Internal,
     /// 已取消。
@@ -46,6 +48,7 @@ impl Error {
             Error::TooLarge(_) => "too_large",
             Error::Unsupported(_) => "unsupported",
             Error::BadArgs(_) => "bad_args",
+            Error::OcrFailed => "ocr_failed",
             Error::Internal => "internal",
             Error::Cancelled => "cancelled",
             Error::Io(_) => "file",
@@ -67,6 +70,7 @@ impl Error {
             Error::TooLarge(_) => "先用 image_prep 缩小，或换一张小一些的图。".into(),
             Error::Unsupported(_) => "在 macOS 上做，或先转成 PNG / JPEG。".into(),
             Error::BadArgs(_) => "照说明改参数再调。".into(),
+            Error::OcrFailed => "原样再调一次；还不行就告诉用户。".into(),
             Error::Internal => "告诉用户引擎出了错，可以再试一次。".into(),
             Error::Cancelled => "需要时重新调用。".into(),
             Error::Io(_) => "确认文件存在、可读。".into(),
@@ -75,7 +79,7 @@ impl Error {
 
     /// 原样再调一次有没有可能成功。
     pub fn retry(&self) -> bool {
-        matches!(self, Error::Io(_) | Error::Internal)
+        matches!(self, Error::Io(_) | Error::OcrFailed | Error::Internal)
     }
 }
 
@@ -97,6 +101,7 @@ impl fmt::Display for Error {
             Error::TooLarge(d) => with(f, "图片超过上限", d),
             Error::Unsupported(d) => write!(f, "{d}"),
             Error::BadArgs(d) => f.write_str(d),
+            Error::OcrFailed => f.write_str("系统的文字识别这次没跑成。"),
             Error::Internal => f.write_str("引擎内部出错。"),
             Error::Cancelled => f.write_str("已取消。"),
             Error::Io(_) => f.write_str("读文件出错。"),

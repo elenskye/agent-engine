@@ -31,7 +31,7 @@
     {"kind": "password_action_required", "message": "请指定输出使用新密码或去掉现有密码。", "hint": "请让用户明确选择输出的加密方式。", "retry": false},
     {"kind": "save_failed", "message": "PDF 保存失败。", "hint": "请缩小改动范围，或换一份 PDF 重新操作。", "retry": false},
     {"kind": "render_failed", "message": "这一页画不出来。", "hint": "请尝试读取文字或换一个页码。", "retry": false},
-    {"kind": "ocr_failed", "message": "这一页识别失败。", "hint": "请检查页图，或缩小识别范围。", "retry": false}
+    {"kind": "ocr_failed", "message": "这一页识别失败。", "hint": "请原样再调一次；还不行就看页图，或缩小识别范围。", "retry": true}
   ],
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},

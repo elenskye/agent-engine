@@ -168,7 +168,11 @@ impl From<Error> for engine_core::call::ToolError {
                 ("bad_args", "请按原文件的物理页码选择页面。", false)
             }
             Error::Render { .. } => ("render_failed", "请尝试读取文字或换一个页码。", false),
-            Error::Ocr { .. } => ("ocr_failed", "请检查页图，或缩小识别范围。", false),
+            Error::Ocr { .. } => (
+                "ocr_failed",
+                "请原样再调一次；还不行就看页图，或缩小识别范围。",
+                true,
+            ),
             Error::ImageInput { .. } | Error::InvalidStampImage => {
                 ("invalid_image", "请换一张可打开的图片，再提交改动。", false)
             }

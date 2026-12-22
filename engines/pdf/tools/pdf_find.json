@@ -72,7 +72,7 @@
     {"kind": "locked", "message": "这份 PDF 加了密码，打不开。", "hint": "请让用户提供 PDF 的打开密码。", "retry": false},
     {"kind": "wrong_password", "message": "PDF 密码不正确。", "hint": "请让用户重新提供 PDF 密码。", "retry": false},
     {"kind": "render_failed", "message": "这一页画不出来。", "hint": "请尝试读取文字或换一个页码。", "retry": false},
-    {"kind": "ocr_failed", "message": "这一页识别失败。", "hint": "请检查页图，或缩小识别范围。", "retry": false}
+    {"kind": "ocr_failed", "message": "这一页识别失败。", "hint": "请原样再调一次；还不行就看页图，或缩小识别范围。", "retry": true}
   ],
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},

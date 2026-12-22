@@ -41,7 +41,7 @@ pub(crate) fn strips(gray: &Gray<'_>, down: bool, cancel: &Cancel) -> Result<Vec
         let _turn = machine_turn(cancel)?;
         handler
             .performRequests_error(&requests)
-            .map_err(|_| Error::Internal)?;
+            .map_err(|_| Error::OcrFailed)?;
         // SAFETY: 请求已经完成，结果和字框都是它交回的有效对象。
         let found = unsafe { request.results() }.unwrap_or_default();
         Ok(found
@@ -228,7 +228,7 @@ mod shim {
                 0 => Ok(context.found),
                 1 => Err(Error::Unsupported("竖排识别要 macOS 26。")),
                 3 => Err(Error::Cancelled),
-                _ => Err(Error::Internal),
+                _ => Err(Error::OcrFailed),
             }
         })
     }

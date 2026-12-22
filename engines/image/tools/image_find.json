@@ -206,6 +206,12 @@
   },
   "errors": [
     {
+      "kind": "ocr_failed",
+      "message": "系统的文字识别这次没跑成。",
+      "hint": "原样再调一次；还不行就告诉用户。",
+      "retry": true
+    },
+    {
       "kind": "not_image",
       "message": "这不是能读的图片。",
       "hint": "检查文件格式，换一张图片。",

@@ -230,10 +230,24 @@ pub(crate) fn warm_up(options: &Options) -> Result<(), Error> {
     })
 }
 
+/// 认一次。系统把编好的模型按程序名存一份，另一个同名、不同构建的程序跑过就把它换掉；这个进程已经打开的那份
+/// 从此报 `CRImageReaderError 1`，重建请求、等一等都没用，改用 CPU（另一份模型）才认得了。
 fn request(
     image: &CGImage,
     options: &Options,
     cancel: &Cancel,
+) -> Result<Retained<NSArray<VNRecognizedTextObservation>>, Error> {
+    let _turn = machine_turn(cancel)?;
+    perform(image, options, false).or_else(|_| {
+        cancel.check()?;
+        perform(image, options, true)
+    })
+}
+
+fn perform(
+    image: &CGImage,
+    options: &Options,
+    cpu: bool,
 ) -> Result<Retained<NSArray<VNRecognizedTextObservation>>, Error> {
     let request = VNRecognizeTextRequest::new();
     let languages: Retained<NSArray<NSString>> = options
@@ -247,6 +261,13 @@ fn request(
     if options.languages.len() > 1 && objc2::available!(macos = 13.0) {
         request.setAutomaticallyDetectsLanguage(true);
     }
+    if cpu {
+        // SAFETY: 只改新建的这个请求自己的开关。
+        #[allow(deprecated)]
+        unsafe {
+            request.setUsesCPUOnly(true)
+        };
+    }
     // SAFETY: 图像在同步请求结束前有效且不写入，图像选项为空。
     let handler = unsafe {
         VNImageRequestHandler::initWithCGImage_options(
@@ -256,12 +277,10 @@ fn request(
         )
     };
     let requests = NSArray::<VNRequest>::from_slice(&[&request]);
-    // Vision 的文字识别在整台机器上同时跑几份会报 CRImageReaderError，几个 engine 进程排队识别。
-    let _turn = machine_turn(cancel)?;
     handler
         .performRequests_error(&requests)
-        .map_err(|_| Error::Internal)?;
-    request.results().ok_or(Error::Internal)
+        .map_err(|_| Error::OcrFailed)?;
+    request.results().ok_or(Error::OcrFailed)
 }
 
 /// 整台机器上同一时刻只识别一页：几个进程同时调 Vision 的文字识别，后来的大多报
