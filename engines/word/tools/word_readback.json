@@ -234,6 +234,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file", "original"],
   "note": "纯 Rust。1.4.0。内容指纹另有 Rust 接口 readback::fingerprint(doc, cancel)，供 Pith 判断报告改动。",
   "examples": [
     {

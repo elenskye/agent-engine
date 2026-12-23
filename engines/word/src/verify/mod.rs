@@ -548,17 +548,11 @@ pub(crate) fn check_style(
         );
     }
     if let Some(b) = ts.bold {
-        let got = styles
-            .resolve(id, "rPr", "b")
-            .map(|n| !matches!(wattr(&n, "val"), Some("0") | Some("false")))
-            .unwrap_or(false);
+        let got = toggled(styles.resolve(id, "rPr", "b"));
         add("加粗", got == b, format!("期望 {b}，实际 {got}"));
     }
     if let Some(i) = ts.italic {
-        let got = styles
-            .resolve(id, "rPr", "i")
-            .map(|n| !matches!(wattr(&n, "val"), Some("0") | Some("false")))
-            .unwrap_or(false);
+        let got = toggled(styles.resolve(id, "rPr", "i"));
         add("斜体", got == i, format!("期望 {i}，实际 {got}"));
     }
     if let Some(a) = &ts.align {
@@ -603,10 +597,7 @@ pub(crate) fn check_style(
         );
     }
     if let Some(b) = ts.page_break_before {
-        let got = styles
-            .resolve(id, "pPr", "pageBreakBefore")
-            .map(|n| !matches!(wattr(&n, "val"), Some("0") | Some("false")))
-            .unwrap_or(false);
+        let got = toggled(styles.resolve(id, "pPr", "pageBreakBefore"));
         add("段前分页", got == b, format!("期望 {b}，实际 {got}"));
     }
     if let Some(c) = ts.first_line_indent_chars {
@@ -927,7 +918,7 @@ pub(crate) fn picture_lines(
         .by_id
         .iter()
         .find(|(_, s)| {
-            wattr(&s.node, "type") == Some("paragraph") && wattr(&s.node, "default") == Some("1")
+            wattr(&s.node, "type") == Some("paragraph") && flagged(wattr(&s.node, "default"))
         })
         .map(|(id, _)| id.as_str());
     let mut out = Vec::new();
@@ -1257,7 +1248,7 @@ pub(crate) fn check_protected_mapped(
             .find(|n| {
                 is(n, NS_W, "style")
                     && wattr(n, "type") == Some("paragraph")
-                    && wattr(n, "default") == Some("1")
+                    && flagged(wattr(n, "default"))
             })
             .and_then(|n| wattr(&n, "styleId"))
             .map(String::from);
@@ -1399,7 +1390,7 @@ pub fn check_own_indents(before: &Package, after: &Package) -> Result<Vec<Check>
             .find(|s| {
                 is(s, NS_W, "style")
                     && wattr(s, "type") == Some("paragraph")
-                    && wattr(s, "default") == Some("1")
+                    && flagged(wattr(s, "default"))
             })
             .and_then(|s| wattr(&s, "styleId").map(String::from))
     };
@@ -1473,6 +1464,11 @@ enum Block {
         sect: Option<usize>,
     },
     Table,
+}
+
+/// 开关属性写的是开（核对这边自己的一份，不用 `dom::yes`）
+pub(crate) fn flagged(v: Option<&str>) -> bool {
+    matches!(v, Some("1" | "true" | "on"))
 }
 
 fn toggled(n: Option<Node>) -> bool {
@@ -1580,7 +1576,7 @@ fn doubled_breaks(pkg: &Package) -> Result<Vec<(bool, String, usize)>> {
         .find(|s| {
             is(s, NS_W, "style")
                 && wattr(s, "type") == Some("paragraph")
-                && wattr(s, "default") == Some("1")
+                && flagged(wattr(s, "default"))
         })
         .and_then(|s| wattr(&s, "styleId"));
     let doc_xml = pkg.get_str("word/document.xml")?;

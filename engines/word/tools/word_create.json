@@ -210,6 +210,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "files": ["template", "doc.**.src"],
   "note": "纯 Rust，只交回新文件的字节（附件），不写任何文件；写到哪由 App 定。",
   "examples": [
     {

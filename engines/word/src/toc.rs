@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use regex::Regex;
 use serde::Serialize;
 
+use crate::dom::yes;
 use crate::outline::Outline;
 use crate::package::Package;
 use crate::plan::Plan;
@@ -855,7 +856,7 @@ fn ensure_styles(pkg: &mut Package, max: u8, title: bool) -> Result<Styles> {
                 .find(|e| {
                     e.name == q(&w, "style")
                         && e.attr(&q(&w, "type")) == Some("paragraph")
-                        && e.attr(&q(&w, "default")) == Some("1")
+                        && yes(e.attr(&q(&w, "default")))
                 })
                 .and_then(|e| e.attr(&q(&w, "styleId")).map(String::from))
         })
@@ -1185,7 +1186,7 @@ pub(crate) fn prefixes(pkg: &Package) -> Result<Heads> {
             let Some(id) = st.attribute((ns, "styleId")) else {
                 continue;
             };
-            if matches!(st.attribute((ns, "default")), Some("1" | "true")) {
+            if yes(st.attribute((ns, "default"))) {
                 default = Some(id.to_string());
             }
             let name = kid(st, "name")

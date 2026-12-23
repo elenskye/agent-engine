@@ -574,3 +574,52 @@ fn hidden_char_and_para_style_cancel_out() {
         "{after:?}"
     );
 }
+
+/// 开关写成别的样子：默认样式 `w:default="on"` 上的隐藏照样算；关着的 `specVanish`、「存盘时去掉个人信息」当没写
+#[test]
+fn switches_in_other_spellings_are_understood() {
+    let mut pkg = samples::build_dirty();
+    let styles = pkg.get_str("word/styles.xml").unwrap();
+    let id = samples::sid::NORMAL;
+    let from = format!(r#"w:default="1" w:styleId="{id}"><w:name w:val="Normal"/>"#);
+    assert!(styles.contains(&from));
+    let shut = format!(
+        r#"w:default="on" w:styleId="{id}"><w:name w:val="Normal"/><w:rPr><w:vanish/></w:rPr>"#
+    );
+    pkg.set("word/styles.xml", styles.replace(&from, &shut).into_bytes());
+    let end = "<w:p><w:r><w:t xml:space=\"preserve\">结束。</w:t></w:r></w:p>";
+    let shown = "<w:p><w:r><w:rPr><w:vanish w:val=\"off\"/></w:rPr><w:t>留下的</w:t></w:r></w:p>";
+    let hidden = "<w:p><w:r><w:rPr><w:vanish/><w:specVanish w:val=\"0\"/></w:rPr><w:t>直接藏的</w:t></w:r></w:p>";
+    let doc = pkg.get_str("word/document.xml").unwrap();
+    pkg.set(
+        "word/document.xml",
+        doc.replacen(end, &format!("{hidden}{shown}{end}"), 1)
+            .into_bytes(),
+    );
+    let settings = pkg.get_str("word/settings.xml").unwrap();
+    pkg.set(
+        "word/settings.xml",
+        settings
+            .replacen(
+                "<w:defaultTabStop",
+                r#"<w:removePersonalInformation w:val="0"/><w:defaultTabStop"#,
+                1,
+            )
+            .into_bytes(),
+    );
+    let doc = Document::open(&pkg.write().unwrap()).unwrap();
+    let out = run(&doc, &Options::default());
+    let left = plains(&read(&out.bytes));
+    assert!(left.iter().any(|p| p == "留下的"), "{left:?}");
+    // 正文样式隐藏：没写 vanish 的「结束。」也是藏着的
+    assert!(
+        !left.iter().any(|p| p == "直接藏的" || p == "结束。"),
+        "{left:?}"
+    );
+    let settings = part(&out.bytes, "word/settings.xml").unwrap();
+    assert!(
+        settings.contains("<w:removePersonalInformation/>"),
+        "{settings}"
+    );
+    assert!(settings.contains("<w:removeDateAndTime/>"), "{settings}");
+}

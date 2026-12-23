@@ -84,7 +84,7 @@ impl Hide {
                 let id = s.attribute((NS_W, "styleId")).unwrap_or("").to_string();
                 if ty == "paragraph"
                     && normal.is_none()
-                    && matches!(s.attribute((NS_W, "default")), Some("1") | Some("true"))
+                    && verify::flagged(s.attribute((NS_W, "default")))
                 {
                     normal = Some(id.clone());
                 }
@@ -137,7 +137,7 @@ impl Hide {
         let mut style = None;
         if let Some(rpr) = r.children().find(|c| w(c, "rPr")) {
             for c in rpr.children() {
-                if w(&c, "specVanish") {
+                if w(&c, "specVanish") && on(&c) {
                     return false;
                 }
                 if w(&c, "vanish") {
@@ -196,7 +196,7 @@ fn marks(t: &roxmltree::Document, hide: &Hide) -> usize {
                 .flat_map(|pp| pp.children().filter(|c| w(c, "rPr")))
                 .next();
             match rpr {
-                Some(r) if r.children().any(|c| w(&c, "specVanish")) => false,
+                Some(r) if r.children().any(|c| w(&c, "specVanish") && on(&c)) => false,
                 Some(r) if r.children().any(|c| w(&c, "vanish")) => {
                     r.children().any(|c| w(&c, "vanish") && on(&c))
                 }
@@ -461,7 +461,7 @@ pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), St
         let s = settings_of(np, main).ok_or("没有 settings.xml")?;
         let t = verify::parse(&s).map_err(|e| e.to_string())?;
         for name in ["removePersonalInformation", "removeDateAndTime"] {
-            if !t.root_element().children().any(|c| w(&c, name)) {
+            if !t.root_element().children().any(|c| w(&c, name) && on(&c)) {
                 return Err(format!("settings.xml 里没有 {name}"));
             }
         }

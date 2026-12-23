@@ -25,7 +25,7 @@
 use regex::Regex;
 use roxmltree::{Document, Node as RNode};
 
-use crate::dom::is_ns as is;
+use crate::dom::{is_ns as is, yes};
 use crate::outline::Outline;
 use crate::package::Package;
 use crate::plan::Plan;
@@ -540,7 +540,7 @@ pub fn default_style(styles: &Document) -> Option<String> {
         .find(|n| {
             is(n, NS_W, "style")
                 && n.attribute((NS_W, "type")) == Some("paragraph")
-                && n.attribute((NS_W, "default")) == Some("1")
+                && yes(n.attribute((NS_W, "default")))
         })
         .and_then(|n| n.attribute((NS_W, "styleId")).map(String::from))
 }

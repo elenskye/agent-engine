@@ -204,7 +204,7 @@ fn control_ok(sdt: Node, c: &ControlFill) -> bool {
                 })
             })
             .and_then(|x| x.attribute((NS_W14, "val")));
-        if matches!(state, Some("1" | "true")) != on {
+        if matches!(state, Some("1" | "true" | "on")) != on {
             return false;
         }
     }

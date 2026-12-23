@@ -24,7 +24,7 @@ use roxmltree::{Node, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
-use crate::dom::{child, is};
+use crate::dom::{child, is, yes};
 use crate::outline;
 use crate::package::{Package, relationships};
 use crate::patch::{self, Patch, Rels, Shift};
@@ -460,8 +460,7 @@ impl HiddenStyles {
                 };
                 if ty == Some("paragraph")
                     && default_para.is_none()
-                    && s.attribute((NS_W, "default"))
-                        .is_some_and(|v| v == "1" || v == "true")
+                    && yes(s.attribute((NS_W, "default")))
                 {
                     default_para = Some(id.to_string());
                 }
@@ -504,7 +503,7 @@ impl HiddenStyles {
     fn run_hidden(&self, r: Node) -> bool {
         let mut char_style = None;
         if let Some(rpr) = child(r, "rPr") {
-            if child(rpr, "specVanish").is_some() {
+            if child(rpr, "specVanish").is_some_and(patch::on) {
                 return false;
             }
             if let Some(v) = child(rpr, "vanish") {
@@ -525,7 +524,9 @@ impl HiddenStyles {
     /// 段落标记只因段落样式隐藏（段落标记上没直接写 vanish、specVanish）
     fn mark_hidden_by_style(&self, p: Node) -> bool {
         let rpr = child(p, "pPr").and_then(|pp| child(pp, "rPr"));
-        if rpr.is_some_and(|r| child(r, "vanish").is_some() || child(r, "specVanish").is_some()) {
+        if rpr.is_some_and(|r| {
+            child(r, "vanish").is_some() || child(r, "specVanish").is_some_and(patch::on)
+        }) {
             return false;
         }
         self.para_hidden(p).unwrap_or(false)
@@ -691,7 +692,7 @@ fn story(tree: &roxmltree::Document, main: bool, o: &Options, st: &HiddenStyles)
             let Some(v) = child(rpr, "vanish") else {
                 continue;
             };
-            if !patch::on(v) || child(rpr, "specVanish").is_some() {
+            if !patch::on(v) || child(rpr, "specVanish").is_some_and(patch::on) {
                 continue;
             }
             if p.ancestors().any(|a| is(&a, "txbxContent")) {
@@ -1207,7 +1208,22 @@ fn personal(pkg: &mut Package, rels: &Rels, expect: &mut Expect) -> Result<bool>
     let kids: Vec<Node> = root.children().filter(|c| c.is_element()).collect();
     let find = |name: &str| kids.iter().find(|c| is(c, name)).copied();
     let (rpi, rdt) = (find("removePersonalInformation"), find("removeDateAndTime"));
-    if rpi.is_some() && rdt.is_some() {
+    // 写着、但关着的（`w:val="0"`）打开
+    let mut patches: Vec<Patch> = [
+        (rpi, "removePersonalInformation"),
+        (rdt, "removeDateAndTime"),
+    ]
+    .into_iter()
+    .filter_map(|(n, name)| {
+        let r = n.filter(|n| !patch::on(*n))?.range();
+        Some(Patch {
+            range: (r.start, r.end),
+            text: format!("<{prefix}{name}/>"),
+            seq: 0,
+        })
+    })
+    .collect();
+    if rpi.is_some() && rdt.is_some() && patches.is_empty() {
         return Ok(false);
     }
     let anchor = ["writeProtection", "view", "zoom"]
@@ -1223,10 +1239,14 @@ fn personal(pkg: &mut Package, rels: &Rels, expect: &mut Expect) -> Result<bool>
         ),
         (None, Some(_)) => (anchor, format!("<{prefix}removePersonalInformation/>")),
         (Some(r), None) => (r.range().end, format!("<{prefix}removeDateAndTime/>")),
-        (Some(_), Some(_)) => unreachable!(),
+        (Some(_), Some(_)) => (anchor, String::new()),
     };
-    let new = format!("{}{text}{}", &src[..at], &src[at..]);
-    pkg.set(&settings, new.into_bytes());
+    patches.push(Patch {
+        range: (at, at),
+        text,
+        seq: 1,
+    });
+    pkg.set(&settings, patch::splice(&src, patches).into_bytes());
     expect.changed.insert(settings.clone());
     expect.personal = true;
     Ok(true)

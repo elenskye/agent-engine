@@ -125,6 +125,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": "纯 Rust，只读。前四项是 Pith docx-engine 的 checks（Pith 的排版 Agent 用它核对要求清单里「只检查」的项）；参考文献条数在 v0.4 修过：表格里用参考文献样式的格子不再算进去。",
   "examples": [
     {

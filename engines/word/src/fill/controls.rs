@@ -73,8 +73,8 @@ impl<'v> Run<'v> {
         }
         let Some((name, by_tag, v)) = hit else {
             // 没给值的只列还显示着占位文字的（空着等人填的）；本来就有内容的（引文、已选好的）不算
-            let fillable = !matches!(kind, Kind::Other(_))
-                && pr.is_some_and(|p| child(p, &w, "showingPlcHdr").is_some());
+            let fillable =
+                !matches!(kind, Kind::Other(_)) && pr.is_some_and(|p| placeholder(p, &w));
             if fillable
                 && let Some(n) = tag
                     .as_deref()
@@ -374,8 +374,7 @@ impl<'v> Run<'v> {
     /// 段里的换 run；正文里的留第一段、换它的 run（`rich` 时每行一段）；格子里的照正文
     fn put_text(&mut self, el: &mut El, at: Where, text: &str, rich: bool) {
         let w = self.w.clone();
-        let showing =
-            child(el, &w, "sdtPr").is_some_and(|p| child(p, &w, "showingPlcHdr").is_some());
+        let showing = child(el, &w, "sdtPr").is_some_and(|p| placeholder(p, &w));
         let own_rpr = child(el, &w, "sdtPr")
             .and_then(|p| child(p, &w, "rPr"))
             .cloned();
@@ -479,6 +478,11 @@ impl<'v> Run<'v> {
         content.children = out;
         Ok(true)
     }
+}
+
+/// 还显示着占位文字（`w:showingPlcHdr`）
+fn placeholder(pr: &El, w: &str) -> bool {
+    child(pr, w, "showingPlcHdr").is_some_and(|e| !matches!(val(e, w), Some("0" | "false" | "off")))
 }
 
 /// 第一个 run（往下找，文本框里的不算）

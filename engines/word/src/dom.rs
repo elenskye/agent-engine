@@ -38,6 +38,11 @@ pub(crate) fn on(n: Node) -> bool {
     !matches!(wval(n), Some("0" | "false" | "off" | "none"))
 }
 
+/// 开关属性的值（`w:default` 这类没写就是关的）写的是开：1 / true / on
+pub(crate) fn yes(v: Option<&str>) -> bool {
+    matches!(v, Some("1" | "true" | "on"))
+}
+
 /// 在 `mc:Fallback`（兼容副本）里
 pub(crate) fn in_fallback(n: Node) -> bool {
     n.ancestors().any(|a| is_ns(&a, NS_MC, "Fallback"))

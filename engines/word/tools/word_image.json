@@ -305,6 +305,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file", "ops[].src"],
   "note": "转图片用 engine-image；HEIC、AVIF 只在 Mac 上能转，别的是纯 Rust。",
   "examples": [
     {

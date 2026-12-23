@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use roxmltree::{Document, Node};
 
 pub(crate) use crate::dom::{child, is};
+use crate::dom::{on, yes};
 use crate::package::Package;
 use crate::{NS_W, Result};
 
@@ -80,7 +81,7 @@ fn level(l: Node) -> Level {
         fmt: get("numFmt").unwrap_or_else(|| "decimal".into()),
         text: get("lvlText").unwrap_or_default(),
         suff: get("suff").unwrap_or_else(|| "tab".into()),
-        legal: child(l, "isLgl").is_some_and(|x| !matches!(val(x), Some("0" | "false"))),
+        legal: child(l, "isLgl").is_some_and(on),
         restart: get("lvlRestart").and_then(|v| v.parse().ok()),
         hint: hint_of(child(l, "rPr")),
         ea: ea_font(child(l, "rPr")),
@@ -163,7 +164,7 @@ pub(crate) fn styles(doc: Option<&Document>) -> (HashMap<String, PStyle>, Option
         let Some(id) = s.attribute((NS_W, "styleId")) else {
             continue;
         };
-        if matches!(s.attribute((NS_W, "default")), Some("1" | "true")) {
+        if yes(s.attribute((NS_W, "default"))) {
             default = Some(id.to_string());
         }
         map.insert(

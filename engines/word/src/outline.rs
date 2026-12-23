@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
 
-use crate::dom::{child, is, wval};
+use crate::dom::{child, is, wval, yes};
 use crate::package::Package;
 use crate::plan::Plan;
 use crate::{Error, NS_M, NS_W, Result};
@@ -186,7 +186,7 @@ pub(crate) fn read_styles(pkg: &Package) -> Result<(BTreeMap<String, StyleDef>, 
             .and_then(|v| v.parse::<u8>().ok())
             .filter(|v| *v < 9)
             .map(|v| v + 1);
-        if matches!(s.attribute((NS_W, "default")), Some("1" | "true")) {
+        if yes(s.attribute((NS_W, "default"))) {
             default = Some(id.to_string());
         }
         map.insert(

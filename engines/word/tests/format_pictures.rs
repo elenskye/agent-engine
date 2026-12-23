@@ -343,3 +343,25 @@ fn clipped_pictures_follow_inherited_styles_and_are_capped() {
     assert!(w.contains("第 5 段等 7 段有图"), "{w}");
     assert!(!w.contains("第 6 段"), "{w}");
 }
+
+/// 默认段落样式的 `w:default` 写成 1、true、on 都认：没写样式的图片段照样改成「最小值」，`word_style` 照样提醒
+#[test]
+fn every_spelling_of_the_default_style_counts() {
+    let body = para("", &run(&drawing("inline", ""))) + &para("", &r("后面的一段。"));
+    for on in ["1", "true", "on"] {
+        let mut pkg = doc_of(&body);
+        let styles = pkg.get_str("word/styles.xml").unwrap();
+        let named = styles.replace(r#"w:default="1""#, &format!(r#"w:default="{on}""#));
+        assert_eq!(named == styles, on == "1");
+        pkg.set("word/styles.xml", named.into_bytes());
+        let (after, _) = apply(&pkg, &spec(""), &Plan::default());
+        let first = ppr(&after.get_str(DOC).unwrap(), 1);
+        assert!(first.contains(LOOSE), "{on}：{first}");
+        let out = restyle(&pkg, "正文", r#"{ "line_spacing_exact_pt": 20 }"#);
+        assert!(
+            out.warnings.iter().any(|w| w.contains("第 1 段")),
+            "{on}：{:?}",
+            out.warnings
+        );
+    }
+}

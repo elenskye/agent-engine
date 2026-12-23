@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 use engine_core::Cancel;
 use serde::Serialize;
 
+use crate::dom::yes;
 use crate::package::{Package, relationships, story_parts};
 use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, TocStyle, cm_to_twips, same_font};
@@ -224,7 +225,7 @@ impl Book {
                 .and_then(|n| n.attr(&format!("{w}:val")))
                 .map(String::from);
             if ty == "paragraph"
-                && (name == "normal" || s.attr(&format!("{w}:default")) == Some("1"))
+                && (name == "normal" || yes(s.attr(&format!("{w}:default"))))
                 && normal_id.is_empty()
             {
                 normal_id = id.clone();
@@ -735,7 +736,7 @@ impl Resolver {
         for s in doc.root.els().filter(|e| e.name == q(w, "style")) {
             let id = s.attr(&q(w, "styleId")).unwrap_or("").to_string();
             if s.attr(&q(w, "type")) == Some("paragraph")
-                && s.attr(&q(w, "default")) == Some("1")
+                && yes(s.attr(&q(w, "default")))
                 && default_para.is_none()
             {
                 default_para = Some(id.clone());

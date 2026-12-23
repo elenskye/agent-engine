@@ -281,6 +281,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "note": "纯 Rust。",
   "examples": [
     {

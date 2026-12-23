@@ -135,6 +135,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": "读 Pages 文稿时借装着的 Pages 导出成 Word（约 2 秒，会短暂开一个 Pages 窗口；第一次用时系统会问要不要允许，由用户点）；.doc、.rtf、.odt 借系统的 textutil。这两样只在 macOS 上能用。.docx 是纯 Rust。",
   "examples": [
     {

@@ -3,6 +3,8 @@
 
 #![cfg(feature = "samples")]
 
+use std::collections::BTreeSet;
+
 use engine_word::Document;
 use engine_word::compare::{self, Compared, Kind, Options};
 use engine_word::package::Package;
@@ -662,4 +664,536 @@ fn a_host_of_a_text_box_can_lend_its_mark() {
         assert_eq!(plains(&decide(&out.bytes, Action::Accept)), plains(&new));
         assert_eq!(plains(&decide(&out.bytes, Action::Reject)), plains(&old));
     }
+}
+
+/// 正文每段的字，跨段的域的结果用方括号标出来：`开始|[甲|乙]|结束`
+fn bracketed(b: &[u8]) -> Vec<String> {
+    let xml = document_xml(b);
+    let mut out = vec![String::new()];
+    let mut rest = xml.as_str();
+    while let Some(i) = rest.find('<') {
+        let e = rest[i..].find('>').unwrap() + i;
+        let tag = &rest[i..=e];
+        rest = &rest[e + 1..];
+        let last = out.last_mut().unwrap();
+        if tag.contains(r#"fldCharType="separate""#) {
+            last.push('[');
+        } else if tag.contains(r#"fldCharType="end""#) {
+            last.push(']');
+        } else if tag == "</w:p>" {
+            out.push(String::new());
+        } else if tag.starts_with("<w:t>") || tag.starts_with("<w:t ") {
+            last.push_str(&rest[..rest.find('<').unwrap()]);
+        }
+    }
+    out.pop();
+    out
+}
+
+/// 每个有字的段：字、在不在域里（只要一部分在里面的写成 None）
+fn inside(b: &[u8]) -> Vec<(String, Option<bool>)> {
+    let mut depth = 0;
+    let mut out = Vec::new();
+    for p in bracketed(b) {
+        let mut text = String::new();
+        let mut seen = BTreeSet::new();
+        for c in p.chars() {
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                c => {
+                    text.push(c);
+                    seen.insert(depth > 0);
+                }
+            }
+        }
+        if !text.is_empty() {
+            let one = (seen.len() == 1).then(|| seen.contains(&true));
+            out.push((text, one));
+        }
+    }
+    out
+}
+
+/// 域的开头、结尾放在哪：（开头单独一段，结尾：0 在最后一条里、1 单独一段、2 在后面那段的开头）
+type Shape = (bool, usize);
+
+const SHAPES: [Shape; 5] = [(false, 0), (false, 1), (false, 2), (true, 0), (true, 1)];
+
+fn listing(instr: &str, items: &[&str], (own_head, end): Shape) -> String {
+    let mut lines: Vec<String> = items.iter().map(|t| r(t)).collect();
+    let head = field_head(instr);
+    if own_head {
+        lines.insert(0, head);
+    } else {
+        lines[0].insert_str(0, &head);
+    }
+    match end {
+        0 => lines.last_mut().unwrap().push_str(FIELD_END),
+        1 => lines.push(FIELD_END.into()),
+        _ => {}
+    }
+    lines.iter().map(|l| para("", l)).collect()
+}
+
+fn with_listing(items: &[&str], shape: Shape) -> Vec<u8> {
+    let last = if shape.1 == 2 { FIELD_END } else { "" };
+    bytes(&doc(
+        &format!(
+            "{}{}{}",
+            para("", &r("正文开头")),
+            listing(r#"TOC \o "1-3""#, items, shape),
+            para("", &format!("{last}{}", r("正文结尾")))
+        ),
+        &[],
+    ))
+}
+
+/// 目录删、加、换首项末项中间项：全部拒绝以后每段在不在域里和旧稿一样，全部接受以后和新稿一样
+#[test]
+fn listing_items_stay_inside_their_field() {
+    // 互相不像的短条目、互相像的长条目（像的会配成「改了的段」）
+    let names: [&[&str]; 2] = [
+        &["甲", "乙", "丙", "丁"],
+        &[
+            "第一章 采样方法 1",
+            "第二章 采样结果 3",
+            "第三章 后续工作 5",
+            "第四章 后续计划 8",
+        ],
+    ];
+    let lists: [&[usize]; 10] = [
+        &[0, 1, 2],
+        &[1, 2],
+        &[0, 1],
+        &[0, 2],
+        &[1],
+        &[0, 1, 2, 3],
+        &[1, 2, 3],
+        &[3],
+        &[3, 0, 1],
+        &[0, 3, 2],
+    ];
+    let mut bad = Vec::new();
+    for (n, names) in names.iter().enumerate() {
+        let pick = |l: &[usize]| l.iter().map(|k| names[*k]).collect::<Vec<_>>();
+        for k in 0..100 {
+            let (a, b) = (lists[k / 10], lists[k % 10]);
+            // 抽着比（5000 组全跑要好几分钟）
+            for (i, j) in (0..25).map(|k| (k / 5, k % 5)) {
+                if a == b && i == j || (k * 7 + i * 5 + j + n) % step(31) != 0 {
+                    continue;
+                }
+                let old = with_listing(&pick(a), SHAPES[i]);
+                let new = with_listing(&pick(b), SHAPES[j]);
+                let out = run(&old, &new);
+                if out.bytes.is_empty() {
+                    assert_eq!(plains(&old), plains(&new));
+                    continue;
+                }
+                let no = decide(&out.bytes, Action::Reject);
+                let yes = decide(&out.bytes, Action::Accept);
+                assert_eq!(plains(&no), plains(&old));
+                assert_eq!(plains(&yes), plains(&new));
+                if inside(&no) != inside(&old)
+                    || bracketed(&yes) != bracketed(&new)
+                    || i == j && bracketed(&no) != bracketed(&old)
+                    || out.warnings.iter().any(|w| w.contains("旧稿第"))
+                {
+                    bad.push(format!(
+                        "{}→{}：拒绝 {}，接受 {}，{:?}",
+                        bracketed(&old).join("|"),
+                        bracketed(&new).join("|"),
+                        bracketed(&no).join("|"),
+                        bracketed(&yes).join("|"),
+                        out.warnings
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} 组：\n{}",
+        bad.len(),
+        bad[..bad.len().min(12)].join("\n")
+    );
+}
+
+/// 目录在正文末尾、格子里，前后紧挨着另一个目录，条目里套着页码域：一样
+#[test]
+fn listings_at_edges_and_side_by_side() {
+    let toc = |items: &[&str]| listing(r#"TOC \o "1-3""#, items, (false, 0));
+    let figs = |items: &[&str]| listing(r#"TOC \h \z \c "图""#, items, (false, 0));
+    let nested = |items: &[&str]| -> String {
+        let lines: Vec<String> = items
+            .iter()
+            .map(|t| format!("{}{}", r(t), field("PAGEREF _Toc1", "7")))
+            .collect();
+        let k = lines.len() - 1;
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let head = if i == 0 {
+                    field_head("TOC")
+                } else {
+                    String::new()
+                };
+                para(
+                    "",
+                    &format!("{head}{l}{}", if i == k { FIELD_END } else { "" }),
+                )
+            })
+            .collect()
+    };
+    // 条目包在超链接里，最后一条带分节符
+    let linked = |items: &[&str]| -> String {
+        let k = items.len() - 1;
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let head = if i == 0 {
+                    field_head("TOC")
+                } else {
+                    String::new()
+                };
+                let link = format!(r#"<w:hyperlink w:anchor="_Toc{i}">{}</w:hyperlink>"#, r(t));
+                if i == k {
+                    para("<w:sectPr/>", &format!("{head}{link}{FIELD_END}"))
+                } else {
+                    para("", &format!("{head}{link}"))
+                }
+            })
+            .collect::<String>()
+            + &para("", &r("尾"))
+    };
+    let cell = |x: String| {
+        table(&[&["\u{1}", "右"]]).replace(&para("", &r("\u{1}")), &x) + &para("", &r("尾"))
+    };
+    let start = para("", &r("开始"));
+    let sets: [(&[&str], &[&str]); 6] = [
+        (&["甲", "乙", "丙"], &["甲", "乙"]),
+        (&["甲", "乙", "丙"], &["乙", "丙"]),
+        (&["甲", "乙"], &["甲", "乙", "丙"]),
+        (&["乙", "丙"], &["甲", "乙", "丙"]),
+        (&["甲", "乙"], &["乙", "丙"]),
+        (&["甲", "乙", "丙"], &["乙"]),
+    ];
+    for (a, b) in sets {
+        let mut cases = vec![
+            (toc(a), toc(b)),
+            (nested(a), nested(b)),
+            (linked(a), linked(b)),
+            (cell(toc(a)), cell(toc(b))),
+            (toc(a) + &figs(b), toc(b) + &figs(a)),
+            (figs(a), toc(&["子", "丑"]) + &figs(b)),
+        ];
+        for (x, y) in &mut cases {
+            let old = bytes(&doc(&format!("{start}{x}"), &[]));
+            let new = bytes(&doc(&format!("{start}{y}"), &[]));
+            let out = both(&old, &new);
+            let no = decide(&out.bytes, Action::Reject);
+            assert_eq!(
+                document_xml(&no).matches("<w:sectPr").count(),
+                document_xml(&old).matches("<w:sectPr").count()
+            );
+            assert_eq!(
+                inside(&no),
+                inside(&old),
+                "{:?}→{:?}",
+                bracketed(&old),
+                bracketed(&new)
+            );
+            assert_eq!(
+                bracketed(&decide(&out.bytes, Action::Accept)),
+                bracketed(&new)
+            );
+            assert!(
+                !out.warnings.iter().any(|w| w.contains("旧稿第")),
+                "{:?}",
+                out.warnings
+            );
+        }
+    }
+}
+
+/// 域本身加了、没了，拒绝以后回不到原样：写进提醒，核对也查得出没说的
+#[test]
+fn field_ranges_that_cannot_come_back_are_reported() {
+    let old = with_listing(&["甲", "乙", "丙"], (false, 0));
+    let new = body(&["正文开头", "甲", "乙", "丁", "正文结尾"]);
+    for (a, b, what) in [(&old, &new, "域外"), (&new, &old, "域里")] {
+        let out = both(a, b);
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("全部拒绝") && w.contains("旧稿第") && w.contains(what)),
+            "{:?}",
+            out.warnings
+        );
+    }
+    // 结果里域的结尾被挪了：核对不过
+    let new = with_listing(&["甲", "乙"], (false, 0));
+    let out = run(&old, &new);
+    let xml = document_xml(&out.bytes);
+    assert_eq!(xml.matches(FIELD_END).count(), 1);
+    let moved = xml.replace(FIELD_END, "").replacen(
+        &r("正文结尾"),
+        &format!("{}{FIELD_END}", r("正文结尾")),
+        1,
+    );
+    let mut p = Document::open(&out.bytes).unwrap().package().clone();
+    p.set("word/document.xml", moved.into_bytes());
+    let new = Document::open(&new).unwrap();
+    compare::verify(&new, &out, &out.bytes).unwrap();
+    let e = compare::verify(&new, &out, &p.write().unwrap()).unwrap_err();
+    assert!(e.contains("域"), "{e}");
+}
+
+/// 抽着比：每几组跑一组；`COMPARE_STEP=1` 全跑
+fn step(usual: usize) -> usize {
+    std::env::var("COMPARE_STEP")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(usual)
+}
+
+/// 挨着的、套着的域换了各自盖住的字：不在哪个域外也核对不过
+#[test]
+fn trading_items_between_fields_fails_the_check() {
+    for (old, new, find, put) in [
+        ("[甲|乙][丙|丁]", "[甲|乙][丙|戊]", "乙", "甲"),
+        ("{[甲|乙|丙]|丁}", "{[甲|乙|丙]|戊}", "丙", "乙"),
+    ] {
+        let out = run(&drawn(old, false), &drawn(new, false));
+        let new = Document::open(&drawn(new, false)).unwrap();
+        compare::verify(&new, &out, &out.bytes).unwrap();
+        // 第一个结尾挪到前一条后面
+        let xml = document_xml(&out.bytes);
+        let bad =
+            xml.replacen(FIELD_END, "", 1)
+                .replacen(&r(put), &format!("{}{FIELD_END}", r(put)), 1);
+        assert_eq!(bad.matches(FIELD_END).count(), 2, "{find}");
+        let mut p = Document::open(&out.bytes).unwrap().package().clone();
+        p.set("word/document.xml", bad.into_bytes());
+        let e = compare::verify(&new, &out, &p.write().unwrap()).unwrap_err();
+        assert!(e.contains("域"), "{e}");
+    }
+}
+
+/// 照样子造正文：`|` 换段，`[…]` 目录域，`{…}` 外面套的域；`one_run`：一段里域的结构和字都在同一个 run 里
+fn drawn(shape: &str, one_run: bool) -> Vec<u8> {
+    let (toc, outer) = (field_head(r#"TOC \o "1-3""#), field_head("IF 1 = 1"));
+    let mut out = String::from("<w:p>");
+    for c in shape.chars() {
+        match c {
+            '|' => out.push_str("</w:p><w:p>"),
+            '[' => out.push_str(&toc),
+            '{' => out.push_str(&outer),
+            ']' | '}' => out.push_str(FIELD_END),
+            c => out.push_str(&r(&c.to_string())),
+        }
+    }
+    if one_run {
+        out = out.replace("</w:r><w:r>", "");
+    }
+    bytes(&doc(&(out + "</w:p>"), &[]))
+}
+
+/// 每个跨段的域、目录盖住的字：（第几段，第几个字），空段算段落标记；前面是「是不是目录」
+fn covers(b: &[u8]) -> Vec<(bool, BTreeSet<(usize, usize)>)> {
+    let xml = document_xml(b);
+    let toc: Vec<bool> = xml
+        .split("<w:instrText")
+        .skip(1)
+        .map(|x| x.split("</w:instrText>").next().unwrap().contains("TOC"))
+        .collect();
+    let mut done = Vec::new();
+    type Open = (usize, usize, BTreeSet<(usize, usize)>);
+    let mut open: Vec<Open> = Vec::new();
+    let mut n = 0;
+    for (p, line) in bracketed(b).iter().enumerate() {
+        let mut k = 0;
+        for c in line.chars() {
+            match c {
+                '[' => {
+                    open.push((n, p, BTreeSet::new()));
+                    n += 1;
+                }
+                ']' => {
+                    let (k, from, set) = open.pop().unwrap();
+                    if from < p || toc[k] {
+                        done.push((k, (toc[k], set)));
+                    }
+                }
+                _ => {
+                    open.iter_mut().for_each(|f| {
+                        f.2.insert((p, k));
+                    });
+                    k += 1;
+                }
+            }
+        }
+        if k == 0 {
+            open.iter_mut().for_each(|f| {
+                f.2.insert((p, 0));
+            });
+        }
+    }
+    done.sort_by_key(|f| f.0);
+    done.into_iter().map(|f| f.1).collect()
+}
+
+/// 对比一组：字都对，接受以后每个域原样；拒绝以后每个域和旧稿一样时不提醒，不一样时提醒的方向对。
+/// 交回拒绝以后有没有回到旧稿
+fn restores(old: &str, new: &str) -> bool {
+    let what = format!("{old} → {new}");
+    let (a, b) = (
+        drawn(old, old.len() % 2 == 1),
+        drawn(new, new.len().is_multiple_of(3)),
+    );
+    let out = compare::run(
+        &Document::open(&a).unwrap(),
+        &Document::open(&b).unwrap(),
+        &opts(),
+    )
+    .unwrap_or_else(|e| panic!("{what}：{e:?}"));
+    if out.bytes.is_empty() {
+        return true;
+    }
+    let no = decide(&out.bytes, Action::Reject);
+    let yes = decide(&out.bytes, Action::Accept);
+    assert_eq!(plains(&no), plains(&a), "{what}");
+    assert_eq!(plains(&yes), plains(&b), "{what}");
+    assert_eq!(covers(&yes), covers(&b), "{what}");
+    let (want, got) = (covers(&a), covers(&no));
+    let union = |f: &[(bool, BTreeSet<(usize, usize)>)]| -> BTreeSet<(usize, usize)> {
+        f.iter().flat_map(|x| x.1.iter().copied()).collect()
+    };
+    let (uw, ug) = (union(&want), union(&got));
+    let said = |x: &str| {
+        out.warnings
+            .iter()
+            .any(|w| w.contains("旧稿第") && w.contains(x))
+    };
+    let show = || {
+        format!(
+            "{what}：拒绝 {}，{:#?}",
+            bracketed(&no).join("|"),
+            out.warnings
+        )
+    };
+    assert_eq!(said("会落在域外"), !uw.is_subset(&ug), "{}", show());
+    assert_eq!(said("会落在目录"), !ug.is_subset(&uw), "{}", show());
+    assert_eq!(said("旧稿第"), want != got, "{}", show());
+    want == got
+}
+
+const PICKS: [&str; 7] = ["甲", "甲|乙", "甲|乙|丙", "乙|丙", "丙|甲", "乙", "甲|丙"];
+
+/// 域的首尾和正文同在一段：域内外的字各在各的一边
+#[test]
+fn text_beside_a_field_stays_outside() {
+    assert!(restores("[甲|乙]丁", "[甲|乙|丙]丁"));
+    assert!(restores("[甲|乙|丙]丁", "[甲|乙]丁"));
+    let same = ["前|[A]丁|后", "前|录[A]|后", "录[A]丁", "前|录[A]丁|后"];
+    let (mut k, mut ok, mut all) = (0, 0, 0);
+    for (a, b) in PICKS.iter().flat_map(|a| PICKS.iter().map(move |b| (a, b))) {
+        for x in same {
+            for y in same.iter().map(|y| y.to_string()).chain([
+                x.replace('丁', "戊"),
+                x.replace('录', "子丑"),
+                x.replace('丁', "丁|戊"),
+                x.replace('录', "子|录"),
+                x.replace(']', "]|"),
+            ]) {
+                k += 1;
+                if k % step(23) != 0 {
+                    continue;
+                }
+                let done = restores(&x.replace('A', a), &y.replace('A', b));
+                // 切点的写法一样的都要回得去
+                let mid = |s: &str| (s.contains("录["), s.contains("]丁") || s.contains("]戊"));
+                let swap = y.replace("丑[", "录[");
+                assert!(done || mid(x) != mid(&swap), "{x} {a} → {y} {b}");
+                ok += done as usize;
+                all += 1;
+            }
+        }
+    }
+    println!("同段有正文：{all} 组，回到旧稿 {ok} 组");
+}
+
+/// 域套着域：里外两层各自不变
+#[test]
+fn nested_fields_keep_their_own_ranges() {
+    assert!(restores("{[甲|乙|丙]}", "{[甲|乙]}"));
+    // 外层没了、里面的变成跨段的：回不去，照实提醒
+    assert!(!restores("前|{子|[甲]}后", "前|子|[甲|乙]后"));
+    let same = [
+        "前|{[A]}|后",
+        "前|{子|[A]|丑}|后",
+        "前|{[A]|丑}|后",
+        "前|{子[A]丑}|后",
+        "前|{[A]丑}后",
+        "前|{子|[A]}后",
+    ];
+    let (mut k, mut ok, mut all) = (0, 0, 0);
+    for (a, b) in PICKS.iter().flat_map(|a| PICKS.iter().map(move |b| (a, b))) {
+        for x in same {
+            for y in same.iter().map(|y| y.to_string()).chain([
+                x.replace('丑', "寅"),
+                x.replace(['{', '}'], ""),
+                x.replace(['[', ']'], ""),
+            ]) {
+                k += 1;
+                if k % step(23) != 0 {
+                    continue;
+                }
+                let done = restores(&x.replace('A', a), &y.replace('A', b));
+                // 只有一条时，外层的域开头、结尾在同一段里，不算跨段的
+                let alike = x == y.replace('寅', "丑") && a.contains('|') && b.contains('|');
+                assert!(done || !alike, "{x} {a} → {y} {b}");
+                ok += done as usize;
+                all += 1;
+            }
+        }
+    }
+    println!("嵌套：{all} 组，回到旧稿 {ok} 组");
+}
+
+/// 两个域挨着、共用一段：条目不换到另一个域里
+#[test]
+fn neighbouring_fields_do_not_trade_items() {
+    let same = [
+        "前|[A][B]|后",
+        "前|[A]|[B]|后",
+        "前|[A|][B]|后",
+        "前|[A]中[B]|后",
+        "[A][B]后",
+    ];
+    let (mut k, mut ok, mut all) = (0, 0, 0);
+    for (a, b) in PICKS.iter().flat_map(|a| PICKS.iter().map(move |b| (a, b))) {
+        for (c, d) in [
+            ("子|丑", "子|丑"),
+            ("子|丑", "丑"),
+            ("丑", "子|丑"),
+            ("子", "甲|乙"),
+        ] {
+            for (x, y) in same.iter().flat_map(|x| same.iter().map(move |y| (x, y))) {
+                k += 1;
+                if k % step(47) != 0 {
+                    continue;
+                }
+                let fill = |s: &str, p: &str, q: &str| s.replace('A', p).replace('B', q);
+                let done = restores(&fill(x, a, c), &fill(y, b, d));
+                assert!(done || x != y, "{x} {a} {c} → {y} {b} {d}");
+                ok += done as usize;
+                all += 1;
+            }
+        }
+    }
+    println!("相邻：{all} 组，回到旧稿 {ok} 组");
 }

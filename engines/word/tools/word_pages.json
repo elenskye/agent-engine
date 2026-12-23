@@ -187,6 +187,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": "会在后台打开本机的 Word（没开着时启动它，用完不退出），只打开引擎目录里的副本、导完不保存关掉。导出的 PDF 缓存在系统临时目录（engine-word-pages-…），一天没用会被清掉。页图只是给模型看的附件，不是改出来的新文件。",
   "examples": [
     {

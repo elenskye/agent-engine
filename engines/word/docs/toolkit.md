@@ -59,7 +59,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;    // 同步；异步的 App 
 
 按工具名覆盖：说明、默认值、上限（只能收紧）、确认方式、关掉（engine-core `Overrides`）。结果的格式不改，要别的样子在 App 里转。常见的：
 
-- **读回指纹**：Pith 排版前用 `readback::fingerprint(doc, &cancel)`，值与 `data.fingerprint` 一致（`wfp3:` + SHA-256）。存着的指纹前缀和当前不同时从留底的原样副本重算基准。图片显示尺寸、裁切和表格列宽不进指纹，要知道这些得调读回看 `same_content`。默认开关里 Pomelo 不给 `word_readback`（core `docs/design.md` §14.2）。范围和续取见 `docs/design.md` §12.17。
+- **读回指纹**：Pith 排版前用 `readback::fingerprint(doc, &cancel)`，`.value` 与 `data.fingerprint` 里那一份的（`original` 或 `file`）一致（`wfp3:` + SHA-256）。存着的指纹前缀和当前不同时从留底的原样副本重算基准。图片显示尺寸、裁切和表格列宽不进指纹，要知道这些得调读回看 `same_content`。默认开关里 Pomelo 不给 `word_readback`（core `docs/design.md` §14.2）。范围和续取见 `docs/design.md` §12.17。
 - **作者名**：`word_edit`、`word_comment`、`word_compare` 的 `author` 默认 `Agent`，App 把默认值覆盖成自己的名字。`word_revise` 的 `only_author` 是「只处理这个人的修订」，不覆盖。
 - 只给模型读：关掉交回新字节的 15 个。不想在后台开 Word：关掉 `word_pages`、`word_update`。
 - 先预览再写：把写工具的 `check_only` 默认值改为 `true`。预览照样生成、独立核对，只是不交字节，所以预览过了真写也过。

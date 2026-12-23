@@ -124,6 +124,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": "纯 Rust，只读。把 LaTeX 写成 Word 公式（插入、换、删、改编号）用 word_math_edit。",
   "examples": [
     {

@@ -7,6 +7,8 @@
 //! - **对上**：结果「全部接受」每段的字 = 新稿每段的字（全文，连文本框、内容控件里的）；「全部拒绝」= 旧稿每段的字，
 //!   只除掉说好没写成修订的几处（旧稿没了的表格行、表格，删不成修订的段：按旧稿段的序号给；写不成插入段落标记的
 //!   几处会多出空段：给个数）；文本框、块级内容控件里的段两边都不比（引擎没碰）。
+//! - **在哪个域里**（[`moved`]）：目录、参考文献表和别的跨段的域（套着的、挨着的各算各的），每个的结果盖住每段的哪几个字，
+//!   全部接受和新稿、全部拒绝和旧稿都要一样；全部拒绝有不一样的，只认说好写进提醒的那几段。
 //! - **别的**：正文以外的部件逐字节一样、不多不少；修订元素只有 `w:ins`、`w:del`，个数是写了的，作者、时间是给的，
 //!   `w:id` 互不重、也不和新稿里任何一个 `w:id` 重；`w:del` 里没有 `w:t`，删除以外没有 `w:delText`。
 
@@ -24,6 +26,8 @@ use crate::{NS_W, outline};
 pub(crate) struct Claim<'a> {
     /// 旧稿里没写成修订的段（序号见 [`ordinals`]）
     pub(crate) dropped: &'a BTreeSet<usize>,
+    /// 全部拒绝以后在哪个跨段的域里会变的旧段（序号同上）
+    pub(crate) moved: &'a BTreeSet<usize>,
     /// 全部拒绝时会多出来的空段
     pub(crate) extra_empty: usize,
     /// 写了几个修订元素
@@ -54,6 +58,211 @@ pub(crate) fn ordinals(tree: &Tree) -> HashMap<usize, usize> {
 pub(crate) fn view(xml: &str, accept: bool, zones: bool) -> Result<vr::View, String> {
     let skip = |n: Node| !zones && is(&n, "p") && zoned(n);
     vr::view_with(xml, &|_| accept, &skip)
+}
+
+/// 第几段、第几个字
+type Pos = (usize, usize);
+
+/// 一份的跨段的域、目录、参考文献表：每段的字，每个域是什么、结果从（第几段，第几个字）到哪，按开头的先后
+struct Covered {
+    texts: Vec<String>,
+    fields: Vec<(String, Pos, Pos)>,
+}
+
+impl Covered {
+    /// 第 `p` 段的第 `k` 个字（空段是段落标记）在哪几个域里
+    fn at(&self, p: usize, k: usize) -> Vec<usize> {
+        let empty = self.texts[p].is_empty();
+        (0..self.fields.len())
+            .filter(|f| {
+                let (_, from, to) = &self.fields[*f];
+                *from <= (p, k) && if empty { p < to.0 } else { (p, k) < *to }
+            })
+            .collect()
+    }
+
+    /// 每个字在哪几个域里（空段一个：段落标记的）
+    fn chars(&self, p: usize) -> Vec<Vec<usize>> {
+        let n = self.texts[p].chars().count().max(1);
+        (0..n).map(|k| self.at(p, k)).collect()
+    }
+}
+
+fn covered(xml: &str, accept: bool) -> Result<Covered, String> {
+    let skip = |n: Node| is(&n, "p") && zoned(n);
+    let (view, marks) = vr::view_marks(xml, &|_| accept, &skip)?;
+    // 没收尾的域：（开头在哪段，域代码，结果从哪段的第几个字开始）
+    type Open = (usize, String, Option<Pos>);
+    let mut open: Vec<Open> = Vec::new();
+    let mut fields = Vec::new();
+    for (p, list) in marks.into_iter().enumerate() {
+        for (at, m) in list {
+            match (m, open.last_mut()) {
+                (vr::Mark::Begin, _) => open.push((p, String::new(), None)),
+                (vr::Mark::Code(x), Some(f)) if f.2.is_none() => f.1.push_str(&x),
+                (vr::Mark::Separate, Some(f)) => f.2 = Some((p, at)),
+                (vr::Mark::End, Some(_)) => {
+                    if let Some((b, code, Some(from))) = open.pop()
+                        && (b != p || listing(&code))
+                    {
+                        fields.push(((b, open.len()), code, from, (p, at)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // 收尾的先后换成开头的先后：外层的在前
+    fields.sort_by_key(|f| (f.2, f.0.1));
+    Ok(Covered {
+        texts: view.paras,
+        fields: fields.into_iter().map(|f| (f.1, f.2, f.3)).collect(),
+    })
+}
+
+/// 目录、参考文献表这类结果整段由域盖住的（只有一条时开头、结尾在同一段）
+fn listing(code: &str) -> bool {
+    let up = code.trim_start().to_ascii_uppercase();
+    up.split_whitespace()
+        .next()
+        .is_some_and(|x| x == "TOC" || x == "BIBLIOGRAPHY")
+        || up.starts_with("ADDIN") && (up.contains("_BIBL") || up.contains("REFLIST"))
+}
+
+/// 结果和旧稿的段对上：（旧稿的序号，结果的第几段）；`dropped` 的不算，多出来的空段最多 `extra_empty` 个。
+/// 对不上交（旧稿剩下的第几段，结果的第几段）
+fn align(
+    want: &[(usize, &str)],
+    got: &[&str],
+    extra_empty: usize,
+) -> Result<Vec<(usize, usize)>, (usize, usize)> {
+    let mut budget = extra_empty;
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < got.len() || j < want.len() {
+        if i < got.len() && j < want.len() && got[i] == want[j].1 {
+            out.push((want[j].0, i));
+            i += 1;
+            j += 1;
+        } else if i < got.len() && got[i].is_empty() && budget > 0 {
+            budget -= 1;
+            i += 1;
+        } else {
+            return Err((j, i));
+        }
+    }
+    Ok(out)
+}
+
+/// 换了哪边
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// 原来在域里，落在域外
+    Out,
+    /// 原来在域外，落进域里
+    In,
+    /// 都在域里，不是同样的几个
+    Other,
+}
+
+/// 全部拒绝以后，在哪个跨段的域里和旧稿不一样的字
+pub(crate) struct Moved {
+    /// 旧稿的段（序号见 [`ordinals`]）
+    pub(crate) para: usize,
+    pub(crate) side: Side,
+    /// 只有几个字换了的是哪几个；整段的不写
+    pub(crate) text: Option<String>,
+}
+
+/// 结果里的域各是旧稿的哪一个（只在同一种里认）：一样多时按先后，不然挑盖住的字重得最多的
+fn same_fields(old: &Covered, got: &Covered, pairs: &[(usize, usize)]) -> Vec<Option<usize>> {
+    let name = |c: &str| {
+        c.split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    };
+    let names = |c: &Covered| -> Vec<String> { c.fields.iter().map(|f| name(&f.0)).collect() };
+    let (on, gn) = (names(old), names(got));
+    if on == gn {
+        return (0..gn.len()).map(Some).collect();
+    }
+    let mut shared: HashMap<(usize, usize), usize> = HashMap::new();
+    for (i, j) in pairs {
+        for (a, b) in old.chars(*i).iter().zip(got.chars(*j)) {
+            for g in b {
+                for o in a {
+                    *shared.entry((g, *o)).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut used = HashSet::new();
+    (0..gn.len())
+        .map(|g| {
+            let best = (0..on.len())
+                .rev()
+                .filter(|o| on[*o] == gn[g] && !used.contains(o))
+                .filter_map(|o| Some((shared.get(&(g, o))?, o)))
+                .max_by_key(|x| x.0)?
+                .1;
+            used.insert(best);
+            Some(best)
+        })
+        .collect()
+}
+
+/// 全部拒绝以后，在哪个跨段的域里和旧稿不一样的段。字对不上的不在这里报
+pub(crate) fn moved(old_xml: &str, out_xml: &str, claim: &Claim) -> Result<Vec<Moved>, String> {
+    let old = covered(old_xml, true)?;
+    let got = covered(out_xml, false)?;
+    if old.fields.is_empty() && got.fields.is_empty() {
+        return Ok(Vec::new());
+    }
+    let want: Vec<(usize, &str)> = old
+        .texts
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !claim.dropped.contains(i))
+        .map(|(i, x)| (i, x.as_str()))
+        .collect();
+    let texts: Vec<&str> = got.texts.iter().map(String::as_str).collect();
+    let mut pairs = align(&want, &texts, claim.extra_empty).unwrap_or_default();
+    // 有多出来的空段时，空段对的是哪一个说不准
+    pairs.retain(|(i, _)| claim.extra_empty == 0 || !old.texts[*i].is_empty());
+    let ids = same_fields(&old, &got, &pairs);
+    let mut out = Vec::new();
+    for (i, j) in pairs {
+        let sides: Vec<Option<Side>> = old
+            .chars(i)
+            .into_iter()
+            .zip(got.chars(j))
+            .map(|(a, b)| match (a.is_empty(), b.is_empty()) {
+                (true, true) => None,
+                (false, true) => Some(Side::Out),
+                (true, false) => Some(Side::In),
+                _ => {
+                    let mut b: Vec<Option<usize>> = b.iter().map(|g| ids[*g]).collect();
+                    b.sort_unstable();
+                    (!a.into_iter().map(Some).eq(b)).then_some(Side::Other)
+                }
+            })
+            .collect();
+        for side in [Side::Out, Side::In, Side::Other] {
+            let hit = |s: &Option<Side>| *s == Some(side);
+            if sides.iter().any(hit) {
+                out.push(Moved {
+                    para: i,
+                    side,
+                    text: (!sides.iter().all(hit)).then(|| {
+                        let chars = old.texts[i].chars().zip(&sides);
+                        chars.filter(|x| hit(x.1)).map(|x| x.0).collect()
+                    }),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn first_diff(a: &[String], b: &[String]) -> String {
@@ -142,30 +351,45 @@ pub(crate) fn check(
     if want != got {
         return Err("全部接受以后域、公式、图片、脚注引用的个数和新稿不一样".into());
     }
+    let (want, got) = (covered(&new_xml, true)?, covered(&out_xml, true)?);
+    if let Some(k) = (0..want.fields.len().max(got.fields.len()))
+        .find(|k| want.fields.get(*k) != got.fields.get(*k))
+    {
+        return Err(format!(
+            "全部接受以后第 {} 个跨段的域盖住的字和新稿不一样",
+            k + 1
+        ));
+    }
     // 全部拒绝 = 旧稿（除掉说好的几处）
-    let old_view = view(old_xml, true, false)?.paras;
-    let want: Vec<String> = old_view
+    let want: Vec<String> = view(old_xml, true, false)?
+        .paras
         .into_iter()
         .enumerate()
         .filter(|(i, _)| !claim.dropped.contains(i))
         .map(|(_, s)| s)
         .collect();
     let got = view(&out_xml, false, false)?.paras;
-    let mut budget = claim.extra_empty;
-    let (mut i, mut j) = (0, 0);
-    while i < got.len() || j < want.len() {
-        if i < got.len() && j < want.len() && got[i] == want[j] {
-            i += 1;
-            j += 1;
-        } else if i < got.len() && got[i].is_empty() && budget > 0 {
-            budget -= 1;
-            i += 1;
-        } else {
-            return Err(format!(
-                "全部拒绝以后和旧稿不一样（{}）",
-                diff_at(&want, j, &got, i)
-            ));
-        }
+    let texts: Vec<&str> = got.iter().map(String::as_str).collect();
+    let pairs: Vec<(usize, &str)> = want.iter().map(String::as_str).enumerate().collect();
+    if let Err((j, i)) = align(&pairs, &texts, claim.extra_empty) {
+        return Err(format!(
+            "全部拒绝以后和旧稿不一样（{}）",
+            diff_at(&want, j, &got, i)
+        ));
+    }
+    if let Some(x) = moved(old_xml, &out_xml, claim)?
+        .into_iter()
+        .find(|x| !claim.moved.contains(&x.para))
+    {
+        return Err(format!(
+            "全部拒绝以后旧稿第 {} 段{}",
+            x.para + 1,
+            match x.side {
+                Side::Out => "应该在域里，结果有字不在",
+                Side::In => "有字不该在域里，结果在",
+                Side::Other => "换到了另一个域里",
+            }
+        ));
     }
 
     // 修订元素

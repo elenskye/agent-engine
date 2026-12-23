@@ -300,6 +300,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "note": "纯 Rust。采用 Word 自己的编号写法。",
   "examples": [
     {

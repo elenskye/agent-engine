@@ -223,12 +223,34 @@ pub(crate) fn view_with(
     accept: &dyn Fn(usize) -> bool,
     skip: &dyn Fn(Node) -> bool,
 ) -> Result<View, String> {
+    view_marks(xml, accept, skip).map(|v| v.0)
+}
+
+/// 看得见的域结构，在一段的第几个字前面
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    Begin,
+    Code(String),
+    Separate,
+    End,
+}
+
+/// 每段的域结构，和 [`View::paras`] 一一对应：（在第几个字前面，是什么）
+pub(crate) type Marks = Vec<Vec<(usize, Mark)>>;
+
+/// 同 [`view_with`]，另给每段的域结构
+pub(crate) fn view_marks(
+    xml: &str,
+    accept: &dyn Fn(usize) -> bool,
+    skip: &dyn Fn(Node) -> bool,
+) -> Result<(View, Marks), String> {
     let tree = crate::verify::parse(xml).map_err(|e| e.to_string())?;
     let ix = Ix {
         keys: index(&tree),
         accept,
     };
     let mut out = View::default();
+    let mut marks: Marks = Vec::new();
     // 要并进这一段的：（排在第几个，前面几段的字）
     let mut pending: HashMap<NodeId, (usize, String)> = HashMap::new();
     for p in tree
@@ -240,6 +262,7 @@ pub(crate) fn view_with(
         }
         let (at, mut text) = pending.remove(&p.id()).unwrap_or_else(|| {
             out.paras.push(String::new());
+            marks.push(Vec::new());
             (out.paras.len() - 1, String::new())
         });
         for d in own(p) {
@@ -253,6 +276,14 @@ pub(crate) fn view_with(
                     out.in_math += 1;
                 }
             } else if ns == Some(NS_W) {
+                let mark = match (name, d.attribute((NS_W, "fldCharType"))) {
+                    ("fldChar", Some("begin")) => Some(Mark::Begin),
+                    ("fldChar", Some("separate")) => Some(Mark::Separate),
+                    ("fldChar", Some("end")) => Some(Mark::End),
+                    ("instrText", _) => Some(Mark::Code(d.text().unwrap_or("").into())),
+                    _ => None,
+                };
+                marks[at].extend(mark.map(|m| (text.chars().count(), m)));
                 match name {
                     "t" => text.push_str(d.text().unwrap_or("")),
                     // 删掉的字只在删除、移走里面才算（别处的 Word 不显示）
@@ -287,7 +318,7 @@ pub(crate) fn view_with(
     for (at, text) in pending.into_values() {
         out.paras[at] = text;
     }
-    Ok(out)
+    Ok((out, marks))
 }
 
 /// 在段 `p` 的公式里面

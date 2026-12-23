@@ -18,7 +18,7 @@ use engine_core::Cancel;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
-use crate::dom::{is, wattr};
+use crate::dom::{is, wattr, yes};
 use crate::format::{Resolver, SECT_ORDER, apply_text_style, create_builtin, q, style_mut};
 use crate::package::{Package, story_parts};
 use crate::spec::{DirectFormatting, Margins, TextStyle, cm_to_twips, same_font};
@@ -584,7 +584,7 @@ pub fn apply_cancellable(
             .find(|e| {
                 e.name == q(&w, "style")
                     && e.attr(&q(&w, "type")) == Some("paragraph")
-                    && e.attr(&q(&w, "default")) == Some("1")
+                    && yes(e.attr(&q(&w, "default")))
             })
             .or_else(|| {
                 sdoc.root.els().find(|e| {

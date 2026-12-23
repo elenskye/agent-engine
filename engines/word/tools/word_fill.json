@@ -254,6 +254,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "files": ["file"],
   "note": "纯 Rust。",
   "examples": [
     {

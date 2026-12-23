@@ -138,6 +138,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "note": "借本机 Word（Mac，core 的槽位）。",
   "examples": [
     {

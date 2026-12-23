@@ -185,6 +185,8 @@ pub(crate) struct Analyzed {
     pub(crate) regions: Vec<Region>,
     /// 段里的域没有在段里收尾（跨段的域）
     pub(crate) broken: bool,
+    /// 当作没有的域结构（`fldChar`、`instrText` 的开头）
+    skip: HashSet<usize>,
 }
 
 /// 域代码 → 给人看的名字（和「读」的种类对应）
@@ -205,6 +207,11 @@ pub(crate) fn field_label(instr: &str) -> &'static str {
 
 impl Analyzed {
     pub(crate) fn of(src: &str, p: Node) -> Analyzed {
+        Analyzed::without(src, p, &HashSet::new())
+    }
+
+    /// 同 [`Analyzed::of`]，`skip` 里的域结构（`fldChar`、`instrText` 在部件里的开头）当作没有：对比时跨段的域另外管
+    pub(crate) fn without(src: &str, p: Node, skip: &HashSet<usize>) -> Analyzed {
         let r = p.range();
         let open = (r.start, start_tag_end(src, p));
         let ppr_node = child(p, "pPr");
@@ -228,6 +235,7 @@ impl Analyzed {
             direct: Vec::new(),
             regions: Vec::new(),
             broken: false,
+            skip: skip.iter().filter(|x| r.contains(x)).copied().collect(),
         };
         let mut fields: Vec<Field> = Vec::new();
         let mut guards: Vec<usize> = Vec::new();
@@ -351,6 +359,7 @@ impl Analyzed {
                         });
                         self.walk(src, c, idx, fields, guards);
                     }
+                    "fldChar" | "instrText" if self.skip.contains(&c.range().start) => {}
                     "fldChar" => match c.attribute((NS_W, "fldCharType")) {
                         Some("begin") => {
                             let (start, end) = self.run_bounds(run, c);
