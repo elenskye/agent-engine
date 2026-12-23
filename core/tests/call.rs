@@ -676,7 +676,7 @@ fn fallback_approval_respects_overridden_confirm() {
             "demo_switch",
             Handler::metered(
                 |book, _, _, _| {
-                    let blocked = fallback_approval(book, 0.005);
+                    let blocked = fallback_approval(book, 0.0, 0.005);
                     Ok(Output {
                         text: "ok".into(),
                         data: json!({"blocked": blocked, "confirm": effective_confirm()}),
@@ -731,7 +731,7 @@ fn fallback_approval_respects_overridden_confirm() {
                 |book, _, _, _| {
                     Ok(Output {
                         text: "ok".into(),
-                        data: json!({"blocked": fallback_approval(book, 0.001)}),
+                        data: json!({"blocked": fallback_approval(book, 0.0, 0.001)}),
                         ..Output::default()
                     })
                 },
@@ -750,6 +750,71 @@ fn fallback_approval_respects_overridden_confirm() {
         out.data
     );
     assert_eq!(effective_confirm(), Confirm::Never);
+}
+
+#[test]
+fn a_cap_covers_every_service_a_call_switches_to() {
+    use engine_core::call::fallback_approval;
+    use engine_core::spend::Ledger;
+    let spec: ToolSpec = serde_json::from_value(json!({
+        "name": "demo_chain", "title": "换家", "description": "先后换两家。",
+        "params": {"type": "object", "properties": {}},
+        "result": "两次换家各为什么不行。", "result_schema": {"type": "object"}, "errors": [],
+        "cost": {"kind": "metered", "service": "a", "unit": "request", "usd_per_unit": 0.01},
+        "confirm": {"kind": "never"}, "effects": {"network": false, "writes": "none"},
+        "examples": [{"args": {}, "expect": {"contains": "ok"}}]
+    }))
+    .unwrap();
+    let book = Ledger::Off.book("demo", "b");
+    let kit = Toolkit::new(
+        book,
+        vec![spec],
+        [(
+            "demo_chain",
+            Handler::metered(
+                |book, _, _, _| {
+                    let tried: Vec<_> = [0.01, 0.03]
+                        .map(|spent| fallback_approval(book, spent, 0.02))
+                        .into();
+                    Ok(Output {
+                        text: "ok".into(),
+                        data: json!({ "tried": tried }),
+                        ..Output::default()
+                    })
+                },
+                |_, _, _, _| Ok(1.0),
+            ),
+        )],
+    )
+    .unwrap()
+    .with_ledger(Ledger::Off);
+    let host = Host {
+        accept: true,
+        ..Default::default()
+    };
+    let (cancel, prices) = (Cancel::new(), Prices::new());
+    let ctx = Ctx {
+        cancel: &cancel,
+        keys: &host,
+        files: &host,
+        approve: &host,
+        prices: &prices,
+        progress: &|_| {},
+    };
+    // 已花 0.01、再到 0.03，每次换家 0.02：上限 0.01 一次都不能换，0.03 能换一次，没写上限照旧
+    for (cap, allowed) in [(Some(0.01), 0), (Some(0.03), 1), (Some(0.05), 2), (None, 2)] {
+        let prepared = kit.prepare("demo_chain", &json!({}), &ctx).unwrap();
+        let out = kit.run(prepared.approve().cap(cap), &ctx).unwrap();
+        let tried = out.data["tried"].as_array().unwrap();
+        assert_eq!(
+            tried.iter().filter(|t| t.is_null()).count(),
+            allowed,
+            "{cap:?} {tried:?}"
+        );
+        if allowed == 0 {
+            assert!(tried[0].as_str().unwrap().contains("超过同意的 $0.0100"));
+        }
+    }
 }
 
 #[test]

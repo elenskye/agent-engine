@@ -51,6 +51,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "new_bytes"},
+  "files": ["files[]"],
   "examples": [
     {"args": {"files": ["samples/out/text_en.pdf", "samples/out/text_zh.pdf"]}, "expect": {"data": {"page_count": 6}}}
   ]

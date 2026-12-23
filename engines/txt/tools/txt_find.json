@@ -109,7 +109,7 @@
     {
       "kind": "other_engine",
       "message": "这种文件不归 engine-txt 读。",
-      "hint": "照错误说明换用对应的工具（网页用 web_extract，PDF 用 pdf_read，Word 用 word_read，表格用 excel_read，幻灯片用 ppt_read，图片用 image_ocr）；录音、视频引擎还读不了，告诉用户。",
+      "hint": "照错误说明换用对应的工具（网页用 web_extract，PDF 用 pdf_read，Word 用 word_read，表格用 excel_read，幻灯片用 ppt_read，图片用 image_ocr，录音、视频用 audio_transcribe）。",
       "retry": false
     },
     {
@@ -141,6 +141,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "examples": [
     {
       "args": {

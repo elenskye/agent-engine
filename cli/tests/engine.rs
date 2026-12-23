@@ -999,6 +999,17 @@ fn transcripts_commands_and_audio_read() {
         serde_json::from_str::<Value>(&list.out).unwrap()["recordings"],
         serde_json::json!([])
     );
+    // 没有留底时清理的结果也是同一个样子
+    let off = engine(
+        dir.path(),
+        &["transcripts", "clear", "--yes", "--json", "--context", "-"],
+        Some(r#"{"ledger":"off"}"#),
+    );
+    assert_eq!(off.code, 0, "{}", off.err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&off.out).unwrap(),
+        serde_json::json!({"recordings":[],"removed":0,"skipped":0})
+    );
     let clear = engine(dir.path(), &["transcripts", "clear", "--json"], None);
     assert_eq!(clear.code, 0);
     assert_eq!(store.list().unwrap().len(), 1);

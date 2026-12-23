@@ -176,7 +176,7 @@
           ]
         },
         "maxItems": 6255,
-        "details": "每项一种动作"
+        "details": "每项一种动作。filter 最多 255 项，其余每种 1000 项"
       },
       "conditional": {
         "type": "array",
@@ -601,6 +601,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "examples": [
     {
       "args": {

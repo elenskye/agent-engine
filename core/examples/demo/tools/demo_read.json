@@ -54,6 +54,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "files": ["file"],
   "examples": [
     {
       "args": {

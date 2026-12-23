@@ -5,7 +5,7 @@ use crate::{
     overrides::{self, Overrides},
     schema,
     spend::{Hold, Ledger, Why},
-    tool::{Confirm, Cost, Detail, Expect, SpecError, ToolSpec, check_all},
+    tool::{Confirm, Cost, Detail, Expect, SpecError, ToolSpec, check_all, file_params},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -270,6 +270,7 @@ impl<S> Toolkit<S> {
             confirm,
             why,
             approved: false,
+            max_usd: None,
             bound,
         })
     }
@@ -320,7 +321,7 @@ impl<S> Toolkit<S> {
         ctx.cancel.check()?;
         let spec = self.spec(&prepared.tool)?;
         let handler = &self.handlers[&prepared.tool];
-        let _confirm = ConfirmGuard::set(spec.confirm);
+        let _guard = ConfirmGuard::set(spec.confirm, prepared.max_usd);
         let mut hold = hold.unwrap_or_else(Hold::off);
         let mut output = if let Some((run, _)) = handler.held {
             run(
@@ -346,14 +347,25 @@ impl<S> Toolkit<S> {
     }
 
     /// 跑清单里的每个例子，各引擎在测试里调。`ctx` 的确认应一律同意；没过的逐条列出。
+    /// 顺带核对清单的 `files`：例子读到的文件都要是它标出来的参数。
     pub fn check_examples(&self, ctx: &Ctx<'_>) -> Result<(), String> {
         let failures: Vec<_> = self
             .manifest
             .iter()
             .flat_map(|spec| {
                 spec.examples.iter().enumerate().filter_map(|(i, example)| {
-                    let result = self.call(&spec.name, &example.args, ctx);
-                    unmet(&example.expect, result)
+                    let files = file_params::Declared::new(spec, &example.args, ctx.files);
+                    let result = self.call(
+                        &spec.name,
+                        &example.args,
+                        &Ctx {
+                            files: &files,
+                            ..*ctx
+                        },
+                    );
+                    files
+                        .undeclared()
+                        .or_else(|| unmet(&example.expect, result))
                         .map(|problem| format!("{} 示例 {}：{problem}", spec.name, i + 1))
                 })
             })
@@ -403,6 +415,7 @@ pub struct Prepared {
     confirm: bool,
     why: Option<Why>,
     approved: bool,
+    max_usd: Option<f64>,
     bound: Binding,
 }
 
@@ -449,6 +462,12 @@ impl Prepared {
     /// 用户同意了：App 弹过自己的卡片、用户点了「是」以后调，再交给 `Toolkit::run`。
     pub fn approve(mut self) -> Self {
         self.approved = true;
+        self
+    }
+
+    /// 用户同意的上限：执行中换用另一个付费服务也不能超（`fallback_approval`）。报价本身超没超由调用方先比。
+    pub fn cap(mut self, max_usd: Option<f64>) -> Self {
+        self.max_usd = max_usd;
         self
     }
 }
@@ -570,21 +589,27 @@ pub struct Ctx<'a> {
     pub progress: &'a dyn Fn(Progress),
 }
 
+/// 比上限时的容差。
+pub(crate) const MAX_USD_EPS: f64 = 1e-9;
+
 thread_local! {
     static EFFECTIVE_CONFIRM: Cell<Confirm> = const { Cell::new(Confirm::Never) };
+    /// 用户同意的上限（`Prepared::cap`）。
+    static MAX_USD: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
-struct ConfirmGuard(Confirm);
+struct ConfirmGuard(Confirm, Option<f64>);
 
 impl ConfirmGuard {
-    fn set(confirm: Confirm) -> Self {
-        Self(EFFECTIVE_CONFIRM.replace(confirm))
+    fn set(confirm: Confirm, max_usd: Option<f64>) -> Self {
+        Self(EFFECTIVE_CONFIRM.replace(confirm), MAX_USD.replace(max_usd))
     }
 }
 
 impl Drop for ConfirmGuard {
     fn drop(&mut self) {
         EFFECTIVE_CONFIRM.set(self.0);
+        MAX_USD.set(self.1);
     }
 }
 
@@ -593,9 +618,20 @@ pub fn effective_confirm() -> Confirm {
     EFFECTIVE_CONFIRM.get()
 }
 
-/// 换用另一付费服务前的确认检查：先查共用账本的 $3 / $20 门槛，再叠当前工具生效的确认方式（含调用方覆盖）。
+/// 换用另一付费服务前的确认检查：先查这一次同意的上限（`Prepared::cap`，`spent` 是这次调用已经花的，知道实际
+/// 用量就给实际的）和共用账本的 $3 / $20 门槛，再叠当前工具生效的确认方式（含调用方覆盖）。
 /// 不需要问时返回 `None`，需要问时返回一句中文原因。
-pub fn fallback_approval(book: &crate::spend::Book, usd: f64) -> Option<String> {
+pub fn fallback_approval(book: &crate::spend::Book, spent: f64, usd: f64) -> Option<String> {
+    match MAX_USD.get() {
+        Some(max) if usd > 0.0 && spent + usd > max + MAX_USD_EPS => Some(format!(
+            "加上这一笔预计共 ${:.4}，超过同意的 ${max:.4}。",
+            spent + usd
+        )),
+        _ => blocked(book, usd),
+    }
+}
+
+fn blocked(book: &crate::spend::Book, usd: f64) -> Option<String> {
     if let Some(why) = book.approval(Some(usd)) {
         return Some(why.to_string());
     }

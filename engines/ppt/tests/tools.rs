@@ -15,6 +15,7 @@ fn manifest_and_examples() {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), bytes).unwrap();
     }
+    std::fs::write("samples/out/tidal.png", engine_ppt::samples::picture()).unwrap();
     assert!(engine_ppt::office::use_for_tools(Box::new(
         engine_ppt::office::Fake::default()
     )));

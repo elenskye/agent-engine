@@ -200,6 +200,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": ".numbers 要借本机的 Numbers 导出成 .xlsx 再读（只在 macOS 上、装了 Numbers 才行，一份约 2 秒，会打开再关掉 Numbers），所以 cost 写 local。写了 recalc=true 会在后台借本机 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本，多花几秒。",
   "examples": [
     {

@@ -55,6 +55,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "none"},
+  "files": ["file"],
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "pages": [1]}, "expect": {"contains": "morning tide"}},
     {"args": {"file": "samples/out/mixed.pdf", "pages": [2], "ocr": true}, "expect": {"contains": "quiet valley"}},

@@ -180,3 +180,46 @@ fn structured_damaged_vtt() {
         );
     }
 }
+
+/// 时间行上面那行只有在块开头才是 id；漏了空行、挤在一起的是上一条的文字。
+#[test]
+fn vtt_ids_only_start_a_block() {
+    let read = |text: &str| -> Vec<(Option<String>, String)> {
+        subtitles(text.as_bytes(), &Options::default())
+            .unwrap()
+            .cues
+            .into_iter()
+            .map(|c| (c.id, c.voices.into_iter().map(|v| v.text).collect()))
+            .collect()
+    };
+    let cue = |id: Option<&str>, text: &str| (id.map(str::to_owned), text.to_owned());
+    let (a, b) = ("00:01.000 --> 00:02.000", "00:02.000 --> 00:03.000");
+    for (text, want) in [
+        (
+            format!("WEBVTT\n\n{a}\nhello\n{b}\nworld\n"),
+            [cue(None, "hello"), cue(None, "world")],
+        ),
+        // 说不准是文字还是下一条的 id：留在文字里
+        (
+            format!("WEBVTT\n\none\n{a}\nhello\ntwo\n{b}\nworld\n"),
+            [cue(Some("one"), "hello\ntwo"), cue(None, "world")],
+        ),
+        (
+            format!("WEBVTT\r\n\r\none\r\n{a}\r\nhello\r\n\r\n2\r\n{b}\r\nworld\r\n"),
+            [cue(Some("one"), "hello"), cue(Some("2"), "world")],
+        ),
+        // 文件头不是 id
+        (
+            format!("WEBVTT\n{a}\nhello\n\n\n{b}\nworld\n"),
+            [cue(None, "hello"), cue(None, "world")],
+        ),
+    ] {
+        assert_eq!(read(&text), want, "{text:?}");
+    }
+    // srt 挤在一起时，纯数字的序号照旧不进文字
+    let srt = "1\n00:00:01,000 --> 00:00:02,000\nhello\n2\n00:00:02,000 --> 00:00:03,000\nworld\n";
+    assert_eq!(
+        read(srt),
+        [cue(Some("1"), "hello"), cue(Some("2"), "world")]
+    );
+}

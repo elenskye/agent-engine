@@ -40,6 +40,7 @@
   "cost": {"kind": "metered", "service": "Mathpix", "unit": "page", "usd_per_unit": 0.005},
   "confirm": {"kind": "never"},
   "effects": {"network": true, "writes": "none"},
+  "files": ["file"],
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "pages": [8, 2, 8]}, "expect": {"data": {"pages": [2, 8], "mapping": "exact"}}}
   ],

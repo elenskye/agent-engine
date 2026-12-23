@@ -6,5 +6,6 @@ fn main() -> std::io::Result<()> {
         std::fs::write(out.join(name), bytes)?;
         println!("{name}");
     }
+    std::fs::write(out.join("tidal.png"), engine_ppt::samples::picture())?;
     Ok(())
 }

@@ -895,3 +895,47 @@ fn overridden_confirm_blocks_fallback_to_second_fetch_service() {
         "覆盖了 confirm=always 后不得静默切到第二家付费取页服务"
     );
 }
+
+#[test]
+fn the_agreed_cap_counts_real_usage_before_switching() {
+    // Parallel 报价 0.001：两单位没取到正文，花了 0.002，不能再换；取到一页、只剩一页没取到，能换；
+    // 出错、没说收没收费的按报价算
+    let silent =
+        r#"{"results":[],"errors":[{"url":"https://example.com/a","error_type":"timeout"}]}"#;
+    let broken = r#"{"results":"malformed","usage":[{"count":2}]}"#;
+    let one = include_str!("fixtures/parallel-extract.json");
+    for (args, status, reply, cap, switched) in [
+        (json!({"url": A, "via": "auto"}), 200, broken, "0.002", 0),
+        (json!({"urls": [A, B], "via": "auto"}), 200, one, "0.002", 1),
+        (json!({"url": A, "via": "auto"}), 200, silent, "0.001", 0),
+        (json!({"url": A, "via": "auto"}), 500, "{}", "0.001", 0),
+        (json!({"url": A, "via": "auto"}), 500, "{}", "0.002", 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = local_misses()
+            .reply(Method::Post, PARALLEL, json_reply(status, reply))
+            .reply(Method::Post, DEEPSEEK, deepseek_page());
+        let fake = Arc::new(Metered(fake, false));
+        let kit = toolkit_with(Web {
+            ledger: Ledger::At(dir.path().to_owned()),
+            ..Web::new(fake.clone())
+        });
+        let file = dir.path().join("ctx.json");
+        let context =
+            json!({"keys": {"parallel": "fake", "deepseek": "fake"}, "ledger": dir.path()});
+        std::fs::write(&file, context.to_string()).unwrap();
+        let args = args.to_string();
+        let file = file.to_str().unwrap();
+        let line = ["call", "web_fetch", &args, "--yes", "--max-usd", cap];
+        let line = [&line[..], &["--json", "--context", file]].concat();
+        let mut out = vec![];
+        engine_web::engine_core::command::run_kit(&kit, &line, &mut out, &mut std::io::stderr());
+        let sent = fake
+            .0
+            .requests()
+            .iter()
+            .filter(|r| r.url == DEEPSEEK)
+            .count();
+        assert_eq!(sent, switched, "{cap} {}", String::from_utf8_lossy(&out));
+    }
+}

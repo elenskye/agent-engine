@@ -102,7 +102,7 @@
           ]
         },
         "maxItems": 200,
-        "details": "每项一种动作"
+        "details": "每项一种动作，每种最多 50 项"
       },
       "add_pivots": {
         "type": "array",
@@ -547,6 +547,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "examples": [
     {
       "args": {

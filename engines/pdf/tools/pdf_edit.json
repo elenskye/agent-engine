@@ -177,6 +177,7 @@
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "new_bytes"},
   "revises": "file",
+  "files": ["file", "sources[]"],
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "pages": [{"source": 0, "page": 4}, {"source": 0, "page": 1}]}, "expect": {"data": {"page_count": 2}}},
     {"args": {"file": "samples/out/mixed.pdf"}, "expect": {"error": "bad_args"}},
@@ -204,7 +205,8 @@
     {"args": {"file": "samples/out/form.pdf", "fields": [{"name": "agree", "text": "1", "checked": true}]}, "expect": {"error": "bad_args"}},
     {"args": {"file": "samples/out/mixed.pdf", "plan": {}}, "expect": {"error": "bad_args"}},
     {"args": {"file": "samples/out/mixed.pdf", "outline": [{"depth": 1, "title": "错误层级", "target": {"kind": "none"}}]}, "expect": {"error": "bad_args"}},
-    {"args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "note", "rect": [1, 2, 3], "color": "#FF0000"}]}, "expect": {"error": "bad_args"}}
+    {"args": {"file": "samples/out/mixed.pdf", "marks": [{"source": 0, "page": 1, "kind": "note", "rect": [1, 2, 3], "color": "#FF0000"}]}, "expect": {"error": "bad_args"}},
+    {"args": {"file": "samples/out/mixed.pdf", "sources": ["samples/out/text_en.pdf"], "pages": [{"source": 0, "page": 1}, {"source": 1, "page": 1}]}, "expect": {"data": {"page_count": 2}}}
   ],
   "note": "对象改动需要 PDFium。加密主文件写出时要求权限密码及明确的密码操作。",
   "details": "各组可省略。marks 先删后增，编号照 pdf_annotations；objects 需要 PDFium。fields 只写字段值，不运行脚本。password_action=set 时才可给 permissions，缺项允许；新密码由宿主交。pages 省略保留主文件全页；outline 省略保留目录，空数组删除；info 仅改写给出的项。"

@@ -396,6 +396,7 @@
     "network": false,
     "writes": "new_bytes"
   },
+  "files": ["template", "pages[].objects[].picture.src"],
   "examples": [
     {
       "args": {
@@ -593,6 +594,7 @@
       "expect": {
         "error": "no_layout"
       }
-    }
+    },
+    {"args": {"name": "带图", "pages": [{"layout": "仅标题", "fill": [{"slot": "标题", "text": "潮位"}], "objects": [{"box": [20, 30, 40, 40], "picture": {"src": "samples/out/tidal.png", "alt": "潮位示意"}}]}]}, "expect": {"data": {"pages_total": 1}}}
   ]
 }

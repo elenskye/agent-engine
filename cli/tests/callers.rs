@@ -203,6 +203,17 @@ fn renamed_tool_inherits_old_switch_unless_the_new_name_is_set() {
         "word_count"
     ));
 
+    // 只存旧名：旧版 engine 只认它，重开时也只删它，存两份会被另一份盖回来
+    json_output(
+        dir,
+        &["callers", "set", "claude", "txt_read", "off"],
+        json!({}),
+        0,
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["callers"]["pith"], json!({"word_check":false}));
+    assert_eq!(saved["callers"]["pomelo"], json!({"word_check":true}));
+
     json_output(
         dir,
         &["callers", "set", "pith", "word_count", "on"],

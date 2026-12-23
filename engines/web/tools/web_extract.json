@@ -105,6 +105,7 @@
   "cost": {"kind": "local", "typical_ms": 50},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "none"},
+  "files": ["file"],
   "examples": [
     {
       "args": {"file": "tests/fixtures/html/zh-news.html", "url": "https://news.example.com/city/2026/line5-south.html"},

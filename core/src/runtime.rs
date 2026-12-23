@@ -99,6 +99,7 @@ const KNOWN_FIELDS: &[&str] = &[
     "confirm",
     "effects",
     "revises",
+    "files",
     "note",
     "examples",
     "engine",

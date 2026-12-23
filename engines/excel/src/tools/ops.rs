@@ -527,3 +527,29 @@ pub(super) fn convert(tool: &str, args: &Value) -> Result<(Value, Origins), Tool
         .collect::<Vec<_>>();
     Ok((with_sheet(&request, &lists), origins))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每类动作自己的上限（和整批的不一样时）要写在清单里，不然模型只能撞上了才知道。
+    #[test]
+    fn action_limits_are_in_the_manifest() {
+        for (tool, actions) in [
+            ("excel_edit", EDIT),
+            ("excel_format", FORMAT),
+            ("excel_table", TABLE),
+            ("excel_image", IMAGE),
+        ] {
+            let manifest = crate::tools::manifest();
+            let spec = manifest.iter().find(|s| s.name == tool).unwrap();
+            let details = spec.params["properties"]["ops"]["details"]
+                .as_str()
+                .unwrap();
+            for action in actions.iter().filter(|a| a.limit != usize::MAX) {
+                let limit = format!(" {} 项", action.limit);
+                assert!(details.contains(&limit), "{tool} {} {limit}", action.name);
+            }
+        }
+    }
+}

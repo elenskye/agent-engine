@@ -237,10 +237,13 @@ fn other_engines_get_the_right_hint() {
     assert_eq!(error("deck.pptx", b"PK\x03\x04").hint(), "用 ppt_read 读。");
     let voice = error("recording", b"\0\0\0\x18ftypM4A \0\0\0\0M4A isom");
     assert_eq!(voice.kind(), "other_engine");
-    assert_eq!(voice.to_string(), "这是录音，引擎还读不了。");
-    assert_eq!(voice.hint(), "告诉用户：录音文件引擎还读不了。");
+    assert_eq!(voice.to_string(), "这是录音文件，engine-txt 不读。");
+    assert_eq!(
+        voice.hint(),
+        "用 audio_transcribe 转成文字，用 audio_info 看时长和音轨。"
+    );
     let clip = error("clip.mov", b"");
-    assert_eq!(clip.to_string(), "这是视频，引擎还读不了。");
+    assert_eq!(clip.to_string(), "这是视频文件，engine-txt 不读。");
 }
 
 #[test]

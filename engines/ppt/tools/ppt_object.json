@@ -380,6 +380,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file", "edits[].object.picture.src"],
   "examples": [
     {
       "args": {
@@ -520,6 +521,7 @@
       "expect": {
         "error": "mismatch"
       }
-    }
+    },
+    {"args": {"file": "samples/out/report.pptx", "edits": [{"action": "add", "page": 4, "object": {"box": [70, 60, 20, 20], "picture": {"src": "samples/out/tidal.png", "alt": "潮位示意"}}}]}, "expect": {"contains": "第 4 页"}}
   ]
 }

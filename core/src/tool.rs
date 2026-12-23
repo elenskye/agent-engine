@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt};
 
+pub(crate) mod file_params;
+
 fn is_common_error(kind: &str) -> bool {
     COMMON_ERRORS.iter().any(|(common, ..)| *common == kind)
 }
@@ -38,6 +40,10 @@ pub struct ToolSpec {
     /// 交回的新文件是哪个参数那份文件改过的版本（参数名，如 `file`）；新建的、拼出来的不写（`docs/design.md` §1.2）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revises: Option<String>,
+    /// 哪些参数是要读的本机文件，写成路径（`file`、`files[]`、`ops[].path`、`doc.**.src`），主文件在最前
+    /// （`docs/design.md` §1.3）。调用方用 [`ToolSpec::file_args`] 取。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub examples: Vec<Example>,
@@ -81,6 +87,12 @@ impl ToolSpec {
         }
         self.prepare_checked_args(args)
             .map_err(|detail| self.invalid(detail))
+    }
+
+    /// 参数里每个写了文件的位置：清单里的那条路径，和那个字符串（调用方换成真路径、放进允许读的）。
+    /// 照 `files` 的先后；没写、空白或不是字符串的跳过。参数不用先校验过。
+    pub fn file_args<'v>(&self, args: &'v mut Value) -> Vec<(&str, &'v mut Value)> {
+        file_params::find(&self.files, args)
     }
 
     pub(crate) fn prepare_checked_args(&self, args: &Value) -> Result<Value, String> {
@@ -305,6 +317,7 @@ fn check_spec(spec: &ToolSpec) -> Result<(), String> {
             return Err(format!("revises 指的参数 {param} 要是 string"));
         }
     }
+    file_params::check(spec)?;
     if let Cost::Metered {
         service,
         unit,

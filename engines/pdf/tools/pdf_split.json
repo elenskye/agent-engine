@@ -31,6 +31,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "new_bytes"},
+  "files": ["file"],
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "pages": [8, 1, 8]}, "expect": {"data": {"page_count": 3}}},
     {"args": {"file": "samples/out/mixed.pdf", "pages": [11]}, "expect": {"error": "bad_args"}}

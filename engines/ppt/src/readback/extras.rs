@@ -501,7 +501,7 @@ impl<'a> Reader<'a> {
             return Ok(Value::Null);
         }
         if matches!(name, "dgm:sampData" | "dgm:styleData" | "dgm:clrData")
-            && el.attr("useDef") == Some("1")
+            && matches!(el.attr("useDef"), Some("1" | "true"))
             && el.descendants().all(|n| {
                 std::ptr::eq(n, el)
                     || n.attrs.is_empty()

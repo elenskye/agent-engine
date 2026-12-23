@@ -158,15 +158,24 @@ impl Switches {
             let path = dir.join("callers.json");
             let mut switches = Self::read(&path)?;
             change(&mut switches);
+            // 改名前的版本可能还在用这份文件，它只认旧名、也只删旧名：存旧名一份，存两份会互相盖掉
+            let mut stored = switches.callers.clone();
+            for tools in stored.values_mut() {
+                for &(old, new) in crate::tool::RENAMED {
+                    if let Some(on) = tools.remove(new) {
+                        tools.insert(old.into(), on);
+                    }
+                }
+            }
             let file = SwitchFile {
                 version: SWITCH_VERSION,
-                callers: switches.callers,
+                callers: stored,
             };
             let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
             serde_json::to_writer_pretty(tmp.as_file_mut(), &file)?;
             tmp.persist(path)?;
             Ok(Self {
-                callers: file.callers,
+                callers: switches.callers,
                 warning: None,
             })
         };

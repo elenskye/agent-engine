@@ -74,6 +74,9 @@ impl Error {
                 Some(_) if *f == OtherFormat::Image => {
                     "用 image_ocr 认图里的字，用 image_info 看图片信息。".into()
                 }
+                Some(tool) if matches!(f, OtherFormat::Audio | OtherFormat::Video) => {
+                    format!("用 {tool} 转成文字，用 audio_info 看时长和音轨。")
+                }
                 Some(tool) => format!("用 {tool} 读。"),
                 None => format!("告诉用户：{}文件引擎还读不了。", f.label()),
             },
@@ -124,9 +127,6 @@ impl fmt::Display for Error {
             Error::NotText => f.write_str("这不是文字文件。"),
             Error::UnknownEncoding => f.write_str("认不出这份文件的编码。"),
             Error::BadEncodingName(name) => write!(f, "不认识或不支持编码「{}」。", clip(name, 40)),
-            Error::OtherEngine(of @ (OtherFormat::Audio | OtherFormat::Video)) => {
-                write!(f, "这是{}，引擎还读不了。", of.label())
-            }
             Error::OtherEngine(of) => write!(f, "这是{}文件，engine-txt 不读。", of.label()),
             Error::Drm => f.write_str("这本 EPUB 有版权保护，读不了。"),
             Error::Damaged => f.write_str("文件坏了，打不开。"),
@@ -176,7 +176,6 @@ pub enum OtherFormat {
     Sheet,
     Slides,
     Image,
-    /// 录音、视频：还没有引擎读。
     Audio,
     Video,
 }
@@ -209,7 +208,7 @@ impl OtherFormat {
         }
     }
 
-    /// 该用的工具；还没有引擎读的交 `None`。
+    /// 该用的工具。
     pub fn tool(self) -> Option<&'static str> {
         match self {
             OtherFormat::Html => Some("web_extract"),
@@ -218,7 +217,7 @@ impl OtherFormat {
             OtherFormat::Sheet => Some("excel_read"),
             OtherFormat::Slides => Some("ppt_read"),
             OtherFormat::Image => Some("image_ocr"),
-            OtherFormat::Audio | OtherFormat::Video => None,
+            OtherFormat::Audio | OtherFormat::Video => Some("audio_transcribe"),
         }
     }
 }

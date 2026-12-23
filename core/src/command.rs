@@ -647,11 +647,10 @@ fn call(
         Ok(prepared) => prepared,
         Err(error) => return (code_of(&error), Reply::Error(error)),
     };
-    const MAX_USD_EPS: f64 = 1e-9;
     let over_max = options
         .max_usd
         .zip(prepared.quote())
-        .filter(|&(max, quote)| quote.usd > max + MAX_USD_EPS)
+        .filter(|&(max, quote)| quote.usd > max + crate::call::MAX_USD_EPS)
         .map(|(max, quote)| format!("这一次预计 ${:.4}，超过同意的 ${:.4}。", quote.usd, max));
     if options.quote_only {
         let (confirm, why) = match over_max {
@@ -691,7 +690,7 @@ fn call(
             },
         );
     }
-    let mut output = match kit.run(prepared.approve(), &ctx) {
+    let mut output = match kit.run(prepared.approve().cap(options.max_usd), &ctx) {
         Ok(output) => output,
         Err(error) => return (code_of(&error), Reply::Error(error)),
     };

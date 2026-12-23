@@ -442,3 +442,80 @@ fn model_exports_hide_host_only_parameters() {
         assert_eq!(exported["required"], json!(["text"]));
     }
 }
+
+#[test]
+fn file_args_finds_every_declared_file_in_order() {
+    let mut spec: ToolSpec = serde_json::from_value(json!({
+        "name": "demo_files", "title": "t", "description": "d",
+        "params": {"type": "object", "properties": {
+            "file": {"type": "string"},
+            "sources": {"type": "array", "items": {"type": "string"}},
+            "ops": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}}}},
+            "doc": {"type": "object", "additionalProperties": true}
+        }},
+        "result": "r", "result_schema": {"type": "object"}, "errors": [],
+        "cost": {"kind": "free"}, "confirm": {"kind": "never"},
+        "effects": {"network": false, "writes": "none"},
+        "files": ["file", "sources[]", "ops[].path", "doc.**.src"],
+        "examples": [{"args": {"file": "a", "sources": ["b"], "ops": [{"path": "c"}], "doc": {"src": "d"}}, "expect": {"contains": "x"}}]
+    }))
+    .unwrap();
+    let check = |spec: &ToolSpec| check_all(std::slice::from_ref(spec), &["demo_files"]);
+    check(&spec).unwrap();
+
+    let mut args = json!({
+        "doc": {"src": "g", "blocks": [{"src": "h", "rows": [[{"src": "i"}]]}, {"text": "src"}]},
+        "ops": [{"path": "d"}, {"action": "delete"}, {"path": 3}, {"path": " "}],
+        "sources": ["b", "c"], "file": "a"
+    });
+    let found: Vec<_> = spec
+        .file_args(&mut args)
+        .into_iter()
+        .map(|(path, value)| {
+            let old = value.as_str().unwrap().to_owned();
+            *value = json!(format!("/{old}"));
+            (path.to_owned(), old)
+        })
+        .collect();
+    let want = [
+        ("file", "a"),
+        ("sources[]", "b"),
+        ("sources[]", "c"),
+        ("ops[].path", "d"),
+        ("doc.**.src", "i"),
+        ("doc.**.src", "h"),
+        ("doc.**.src", "g"),
+    ];
+    assert_eq!(found, want.map(|(p, v)| (p.to_owned(), v.to_owned())));
+    assert_eq!(args["doc"]["blocks"][0]["rows"][0][0]["src"], "/i");
+    assert_eq!(args["ops"][3]["path"], " ");
+    // 还没校验过的参数：形状不对的跳过，不出错
+    assert!(
+        spec.file_args(&mut json!({"file": ["a"], "sources": "b", "ops": {}}))
+            .is_empty()
+    );
+    assert!(spec.file_args(&mut json!(null)).is_empty());
+
+    let examples = std::mem::take(&mut spec.examples[0].args);
+    assert!(
+        check(&spec)
+            .unwrap_err()
+            .to_string()
+            .contains("没有示例用到")
+    );
+    spec.examples[0].args = examples;
+
+    for (files, why) in [
+        (vec!["sources[]"], "file 是文件"),
+        (vec!["file", "file"], "重复"),
+        (vec!["file", "sources"], "指不到"),
+        (vec!["file", "ops[].src"], "指不到"),
+        (vec!["file", "ops[.path"], "写法不对"),
+        (vec!["file", "doc.**"], "写法不对"),
+        (vec!["file", "nowhere.**.src"], "指不到"),
+    ] {
+        spec.files = files.into_iter().map(str::to_owned).collect();
+        let error = check(&spec).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    }
+}

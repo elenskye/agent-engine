@@ -304,7 +304,7 @@ fn mark_needs(kind: &str) -> &'static str {
         }
         "image" => "image 要 rect，图片由调用方提供。",
         "link" => "link 要 rect 和 target（page 或 url）。",
-        "remove" => "remove 要 source、page、index（原页从 0 起）。",
+        "remove" => "remove 要 source、page（从 1 起）、index（从 0 起，照 pdf_annotations）。",
         _ => "请查看 engine describe pdf_edit。",
     }
 }

@@ -42,6 +42,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "none"},
+  "files": ["file"],
   "examples": [
     {"args": {"file": "samples/out/outline.pdf"}, "expect": {"contains": "第 1 页"}}
   ]

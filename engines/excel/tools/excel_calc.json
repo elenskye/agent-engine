@@ -180,6 +180,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": "会在后台打开本机的 Excel（没开着时启动它，用完不退出），只打开引擎目录里的副本、用完不保存关掉。",
   "examples": [
     {

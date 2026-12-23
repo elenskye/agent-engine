@@ -130,10 +130,17 @@ pub(super) fn web_search(
             .get(&rate.service, &rate.unit)
             .unwrap_or(rate.usd_per_unit),
     };
+    let spent = match &initial {
+        Ok((_, usage)) => usage.as_ref().map_or(0.0, |usage| usage.usd),
+        // 出了错、又不知道收没收费的按报价算
+        Err(error) => error.usage.as_ref().map_or(quote.usd, |usage| usage.usd),
+    };
     let mut fallback_usage = None;
     let reason = if !ctx.keys.contains("qianfan") {
         "缺少千帆密钥。".into()
-    } else if let Some(reason) = fallback_approval(&web.book_for("qianfan"), fallback_quote.usd) {
+    } else if let Some(reason) =
+        fallback_approval(&web.book_for("qianfan"), spent, fallback_quote.usd)
+    {
         format!(
             "改用千帆需先确认费用（每次预计 ${}）。{reason}",
             fallback_quote.usd

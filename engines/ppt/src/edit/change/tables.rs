@@ -288,7 +288,7 @@ pub(super) fn apply(
     let plan = Grid::plan(
         &TableSpec {
             rows: given.clone(),
-            header: header.or(Some(pr.attribute("firstRow") == Some("1"))),
+            header: header.or(Some(matches!(pr.attribute("firstRow"), Some("1" | "true")))),
             widths: Some(columns.iter().map(|w| *w as f64).collect()),
             merge: merges,
         },

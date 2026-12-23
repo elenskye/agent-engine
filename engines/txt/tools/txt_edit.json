@@ -135,7 +135,7 @@
     {
       "kind": "other_engine",
       "message": "这种文件不归 engine-txt 改。",
-      "hint": "照错误说明换用对应的工具（Word 用 word_edit，表格含 CSV 用 excel_edit，PDF 用 pdf_edit，幻灯片用 ppt_edit）；网页、图片、录音、视频引擎不改，告诉用户。",
+      "hint": "照错误说明换用对应的工具（Word 用 word_edit，表格含 CSV 用 excel_edit，PDF 用 pdf_edit，幻灯片用 ppt_edit）；网页、图片、录音、视频不能这样改，告诉用户。",
       "retry": false
     },
     {
@@ -175,6 +175,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "note": "只交回新文件的字节（附件），不改原文件；写回原处还是另存由调用方定。check_only 时不交文件。",
   "examples": [
     {

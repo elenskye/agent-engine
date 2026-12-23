@@ -105,7 +105,7 @@
           ]
         },
         "maxItems": 90,
-        "details": "每项一种动作"
+        "details": "每项一种动作。add、replace 各最多 20 项，delete 50 项"
       },
       "check_only": {
         "type": "boolean",
@@ -298,6 +298,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file", "ops[].path"],
   "note": "除了 file，还读 add、replace 里 path 指的本机图片文件（和 file 一样受调用方允许读的文件管），不联网；PNG、JPEG、GIF 原样放进新文件，别的格式、要转正的重新编码。",
   "examples": [
     {

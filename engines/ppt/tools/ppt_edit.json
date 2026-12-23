@@ -286,6 +286,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "examples": [
     {
       "args": {

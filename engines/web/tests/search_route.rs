@@ -854,3 +854,52 @@ fn overridden_confirm_blocks_qianfan_fallback() {
         "超过覆盖的 above_usd 门槛时不得自动切到千帆"
     );
 }
+
+#[test]
+fn the_agreed_cap_counts_what_was_really_spent_before_a_switch() {
+    use engine_web::{
+        Fake,
+        engine_core::command,
+        engine_core::spend::Ledger,
+        tools::{Web, toolkit_with},
+    };
+    let fake = std::sync::Arc::new(Fake::new().with_search_examples());
+    let kit = toolkit_with(Web {
+        ledger: Ledger::Off,
+        ..Web::new(fake.clone())
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("context.json");
+    std::fs::write(
+        &path,
+        r#"{"keys":{"deepseek":"mock","qianfan":"mock"},"ledger":"off"}"#,
+    )
+    .unwrap();
+    let mut args = vec![
+        "call",
+        "web_search",
+        r#"{"query":"地铁冷门"}"#,
+        "--context",
+        path.to_str().unwrap(),
+        "--json",
+        "--quote-only",
+    ];
+    let mut output = vec![];
+    assert_eq!(
+        command::run_kit(&kit, &args, &mut output, &mut std::io::stderr()),
+        0
+    );
+    let q: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(q["quote"]["usd"], 0.00075);
+    assert!(fake.requests().is_empty());
+    args.pop();
+    args.extend(["--yes", "--max-usd", "0.00075"]);
+    // DeepSeek 没搜到、没花钱：0.005 正好够千帆一次
+    for (cap, requests) in [("0.00075", 1), ("0.005", 3)] {
+        *args.last_mut().unwrap() = cap;
+        output.clear();
+        let code = command::run_kit(&kit, &args, &mut output, &mut std::io::stderr());
+        let text = String::from_utf8_lossy(&output);
+        assert_eq!(fake.requests().len(), requests, "exit={code}, {text}");
+    }
+}

@@ -66,7 +66,7 @@ fn execute(parsed: Parsed, cancel: &Cancel) -> Result<(String, Value), ToolError
         }
         ["clear"] => {
             let Some(store) = store else {
-                return Ok(listing(&[]));
+                return Ok(if yes { cleared(&[]) } else { listing(&[]) });
             };
             let rows = store.clear(older, yes).map_err(error)?;
             if yes {

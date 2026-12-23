@@ -205,6 +205,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "note": "第一次借软件要允许自动化控制；Keynote 第一次使用需用户点掉欢迎页。",
   "examples": [
     {

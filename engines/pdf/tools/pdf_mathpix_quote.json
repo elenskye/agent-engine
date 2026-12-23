@@ -37,6 +37,7 @@
   "cost": {"kind": "free"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "none"},
+  "files": ["file"],
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "pages": [8, 2, 8]}, "expect": {"data": {"pages": [2, 8], "usd": 0.01}}}
   ],

@@ -263,6 +263,7 @@
     "network": true,
     "writes": "none"
   },
+  "files": ["file"],
   "examples": [
     {
       "args": {"url": "https://news.example.com/city/2026/metro-history.html", "query": "六号线和七号线"},

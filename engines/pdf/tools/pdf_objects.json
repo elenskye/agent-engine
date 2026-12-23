@@ -52,6 +52,7 @@
   "cost": {"kind": "local"},
   "confirm": {"kind": "never"},
   "effects": {"network": false, "writes": "none"},
+  "files": ["file"],
   "examples": [
     {"args": {"file": "samples/out/mixed.pdf", "page": 1}, "expect": {"contains": "文字"}}
   ]

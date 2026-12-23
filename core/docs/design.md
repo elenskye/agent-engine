@@ -18,6 +18,7 @@
 | `confirm` | `never`；`always`；`above_usd` |
 | `effects` | `network`；`writes`：`none`（只看）或 `new_bytes`（改，§1.2） |
 | `revises` | 可选，只给 `new_bytes`：改的是哪个 `string` 参数那份文件（§1.2） |
+| `files` | 哪些参数是要读的本机文件（§1.3）；不读文件的不写 |
 | `note` | 可选。`cost`、`effects` 按最坏情况写，随参数变的在这里说清 |
 | `examples` | 参数 + 期望（`contains` / `data` / `error`），自检时逐个跑 |
 
@@ -39,6 +40,12 @@
 - 改的工具的预览（`check_only` 这类）仍标 `new_bytes`；顺带交回的附件（页图、下载到的原件、太长的全文）不算改，标 `none`。
 - 写了 `revises` 的，调用方凭它做「写回原处、留副本、能撤销」，不用按工具名记；新建、拼接、拆分、对比、照模板填的不写，交回的是一份新文件，存哪由调用方定。
 - **清单加新项只加在顶层**（根 `docs/decisions.md`「清单只在顶层加新项」）。
+
+### 1.3 哪些参数是文件
+
+- `files` 写参数的路径，主文件在最前：`file`、`files[]`（数组的每一项）、`ops[].path`、`doc.**.src`（`**` 是下面任意一层，后面只跟一个参数名）。
+- 调用方用 `ToolSpec::file_args(&mut args)` 取出每一处，把自己的文件编号换成真路径、放进 context 的 `read`，不用按工具名记名单。参数可以还没校验；没写、空白、不是字符串的跳过。
+- 自检：每条路径都指得到 `string` 参数，顶层的 `file`、`files` 和 `revises` 指的必须标，每条至少有一个例子用到。`check_examples` 另核对例子读到的文件都标了。
 
 ## 2. 调用
 
@@ -75,7 +82,7 @@
 | `engine callers …`、`engine usage` | 工具开关和用量（§14.7） |
 | `engine transcripts list` / `forget <录音>` / `clear [--older-than <天>]` | 音频逐字稿留底的列和清，`clear` 不加 `--yes` 只列（engine-audio `docs/design.md` §5） |
 
-`call` 的选项：`--yes`（同意执行；要问的不加就只报价）；`--quote-only`（只走 `prepare` 报价不执行，退出码 0，`--json` 交回 `{tool, quote, why, confirm}`，不能和 `--yes` 同用）；`--max-usd <美元>`（重新报价超过该上限、容差 1e-9 时不执行，带不带 `--yes` 都按退出码 3 交回报价；与 `--quote-only` 同用时 `confirm` 为 true）；`--out <文件夹>`（附件放哪；同名不覆盖，加 `-2`、`-3`；不给就新建 `engine-cli-` 临时文件夹）；`--json`；`--context <文件>` 或 `--context -`（标准输入）；`--progress`（进度一行一个 JSON 写到标准错误）；`--max-inline <字数>`（文字模式默认 25000，因为 Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件）。
+`call` 的选项：`--yes`（同意执行；要问的不加就只报价）；`--quote-only`（只走 `prepare` 报价不执行，退出码 0，`--json` 交回 `{tool, quote, why, confirm}`，不能和 `--yes` 同用）；`--max-usd <美元>`（重新报价超过该上限、容差 1e-9 时不执行，带不带 `--yes` 都按退出码 3 交回报价；与 `--quote-only` 同用时 `confirm` 为 true；执行中换用别的付费服务，加起来超过它也不换）；`--out <文件夹>`（附件放哪；同名不覆盖，加 `-2`、`-3`；不给就新建 `engine-cli-` 临时文件夹）；`--json`；`--context <文件>` 或 `--context -`（标准输入）；`--progress`（进度一行一个 JSON 写到标准错误）；`--max-inline <字数>`（文字模式默认 25000，因为 Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件）。
 
 退出码：0 成功；1 工具出错（含 `disabled`）；2 参数、命令或 context 不对；3 要先问用户。第一下 Ctrl-C / SIGTERM 取消（下一个检查点停、交回 `cancelled`），第二下直接退出（130）。
 
@@ -265,7 +272,7 @@ App 自己「在哪给、怎么确认」的规矩不进开关，在 App 里再�
 ```
 
 - 改回默认就从文件里删掉；没有文件 = 全用默认值。
-- 改名的工具读入时迁到新名（`tool::RENAMED`，新名已有设置则优先）；不认得的工具名照留不用；版本号认不得、JSON 坏了照默认值并提示，写时整份重写。
+- 改名的工具读入时迁到新名（`tool::RENAMED`，新名已有设置则优先），写时只写旧名（两家 App 错开升级时，旧版 `engine` 只认旧名、重开时也只删旧名，存两份会互相盖掉）；不认得的工具名照留不用；版本号认不得、JSON 坏了照默认值并提示，写时整份重写。
 - 只有 `engine callers` 写它（临时文件再改名）。
 - 开关只管给不给：花钱的门槛、确认方式只在 `spend` 和清单里；引擎不存密钥，打开外部 Agent 的花钱工具 = 允许 Pith 拿自己的 context 代调。
 

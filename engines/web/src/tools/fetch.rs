@@ -508,6 +508,8 @@ fn read_pages(
         });
     }
 
+    // 出了错、又没说收没收费的，比上限时按报价算
+    let mut unsure = 0.0;
     for service in services(via, ctx) {
         ctx.cancel.check()?;
         if via == "auto" {
@@ -535,8 +537,9 @@ fn read_pages(
         };
         let price = ctx.prices.get(service, unit).unwrap_or(price);
         let usd = units * price;
+        let spent = unsure + used.iter().map(|usage| usage.usd).sum::<f64>();
         if quote.is_none_or(|q| q.service != service || q.usd < usd)
-            && let Some(reason) = fallback_approval(&web.book_for(service), usd)
+            && let Some(reason) = fallback_approval(&web.book_for(service), spent, usd)
         {
             for ask in &mut pending {
                 ask.reasons.push(format!(
@@ -552,6 +555,10 @@ fn read_pages(
             Err(e) if e.kind == "cancelled" => return Err(e),
             Err(e) => pending.iter().map(|_| Err(e.clone())).collect(),
         };
+        let charged = used.iter().find(|u| u.service == service);
+        if replies.iter().any(Result::is_err) && charged.is_none_or(|u| u.estimated) {
+            unsure += (usd - charged.map_or(0.0, |u| u.usd)).max(0.0);
+        }
         let mut failed = Vec::new();
         for (mut ask, reply) in pending.into_iter().zip(replies) {
             let got = reply

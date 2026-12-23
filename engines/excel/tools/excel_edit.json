@@ -194,7 +194,7 @@
             "action"
           ]
         },
-        "details": "每项一种动作"
+        "details": "每项一种动作。replace、sort 各最多 100 项，fill、set_note、set_link 各 1000 项，其余不另限"
       },
       "check_only": {
         "type": "boolean",
@@ -506,6 +506,7 @@
     "writes": "new_bytes"
   },
   "revises": "file",
+  "files": ["file"],
   "examples": [
     {
       "args": {

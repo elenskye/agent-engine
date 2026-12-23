@@ -1,7 +1,8 @@
 //! 字幕 srt、vtt：一条一个单元，位置是第几条 + 起止时间（`docs/design.md` §3.4）。
 //!
 //! 按行找含 `-->` 的时间行，每个开一条；上面的是 cue id（srt 的序号、vtt 的标识），下面的是文字。
-//! 漏了空行、两条挤在一起的，序号、时间、文字之间都空一行的（真实的 srt 里有）都能拆对。文字去掉样式标记（`<i>`、`<c.xxx>`、`{\an8}`……），
+//! 漏了空行、两条挤在一起的（vtt 说不准是文字还是下一条标识的那行，留在文字里），
+//! 序号、时间、文字之间都空一行的（真实的 srt 里有）都能拆对。文字去掉样式标记（`<i>`、`<c.xxx>`、`{\an8}`……），
 //! `<v 说话人>` 写成「说话人：」，`<rt>` 注音去掉，常见的 HTML 实体换回字。
 
 use crate::text::line_count;
@@ -199,7 +200,7 @@ pub(crate) fn cue_rows(text: &str) -> Vec<CueRows> {
 /// 按行找字幕条：每个时间行开一条。
 ///
 /// - vtt：文字是时间行后面连着的非空行，遇到空行就完（`NOTE`、`STYLE`、`REGION` 块里没有时间行，自然跳过）；
-///   紧挨着时间行上面的一行是 cue id。
+///   紧挨着时间行上面、又是一块开头的那行才是 cue id：漏了空行的说不准是不是上一条的文字，宁可留字。
 /// - srt：文字是到下一条为止的所有非空行（有的 srt 在序号、时间、文字之间都空一行）；
 ///   下一条时间行上面最近的非空行是纯数字的，算下一条的序号。
 ///   头一条没有序号的文件多半都不写序号：数字上面空着一行才算，不然是上一条的文字。
@@ -214,11 +215,13 @@ fn cues<'a>(lines: &[&'a str], vtt: bool) -> Vec<Cue<'a>> {
         .first()
         .and_then(|&(first, _)| (0..first).rev().find(|&i| !blank(i)))
         .is_some_and(|i| is_id(lines[i]));
+    // vtt 的文件头不是 id
+    let header = (0..lines.len()).find(|&i| !blank(i));
     // 第 j 个时间行的 id 在哪一行（不越过上一个时间行 `after`）
     let id_line = |j: usize, after: Option<usize>| -> Option<usize> {
         let floor = after.map_or(0, |a| a + 1);
         if vtt {
-            (j > floor && !blank(j - 1)).then(|| j - 1)
+            (j > floor + 1 && !blank(j - 1) && blank(j - 2) && header != Some(j - 1)).then(|| j - 1)
         } else {
             (floor..j)
                 .rev()

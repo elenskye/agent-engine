@@ -974,7 +974,7 @@ fn one(
             return fail();
         }
         let data_field = ask.values.iter().any(|v| find(&v.field) == Some(k));
-        if (f.attr("dataField") == Some("1")) != data_field {
+        if matches!(f.attr("dataField"), Some("1" | "true")) != data_field {
             return fail();
         }
         // 分组字段的项数等于分组项数
