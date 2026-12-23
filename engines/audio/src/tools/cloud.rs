@@ -114,25 +114,31 @@ pub(super) fn route(
     let deadline = Deadline::new(clock, audio.clock_start.unwrap_or_else(|| clock.now()));
     let track = track(args)?;
     let range = times(args)?;
-    let input = Input::new(args, ctx)?;
-    let work = Work::new(
-        audio, args, ctx, deadline, &identity, input, track, range, true,
-    )?;
-    work.input.check()?;
-    let mut plan = None;
+    let mut input = Input::new(args, ctx)?;
     let progress = |n, total| transcribe::report_piece(ctx, n, total);
-    let usage = job::quote(
-        &work.job(args, ctx, deadline, &progress),
-        &mut |_| {
-            let scanned = work.scan(audio, ctx, deadline, &identity)?;
-            plan = Some(scanned.clone());
-            Ok(scanned)
-        },
-        &identity,
-        &rate,
-        args["redo_unknown"].as_str(),
-    )
-    .map_err(error)?;
+    let (work, plan, usage) = loop {
+        let work = Work::new(
+            audio, args, ctx, deadline, &identity, input, track, range, true,
+        )?;
+        work.input.check()?;
+        let mut plan = None;
+        let usage = job::quote(
+            &work.job(args, ctx, deadline, &progress),
+            &mut |_| {
+                let scanned = work.scan(audio, ctx, deadline, &identity)?;
+                plan = Some(scanned.clone());
+                Ok(scanned)
+            },
+            &identity,
+            &rate,
+            args["redo_unknown"].as_str(),
+        );
+        if work.repaired() {
+            input = work.input;
+            continue;
+        }
+        break (work, plan, usage.map_err(error)?);
+    };
     work.input.check()?;
     let units = Units {
         service: usage.service,

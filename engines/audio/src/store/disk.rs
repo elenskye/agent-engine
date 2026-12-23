@@ -151,7 +151,7 @@ impl Store {
         self.point(Point::Remove)?;
         // 先从可见版本中移走，再删除；强杀留下的目录不会被读成稿件。
         let removed = path.with_extension("removed");
-        if removed.exists() {
+        if removed.try_exists()? {
             fs::remove_dir_all(&removed)?;
         }
         fs::rename(path, &removed)?;

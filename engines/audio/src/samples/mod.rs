@@ -2,7 +2,7 @@
 use crate::{
     Cancel, Error,
     plan::{Params, Plan},
-    store::{self, Finished, Settings, Store, Transcript},
+    store::{self, Finished, Settings, Store},
     time::{Origin, RATE},
     transcript::{Precision, Segment},
 };
@@ -197,6 +197,5 @@ pub fn fake_transcript(
     };
     let mut work = store.begin(&settings)?;
     let draft = work.create(&plan, Precision::Sentence, store::Source::read(path)?)?;
-    let transcript = Transcript::from_state(draft.state(), segments, speakers);
-    draft.finish(&transcript, speakers)
+    draft.finish(segments, speakers)
 }

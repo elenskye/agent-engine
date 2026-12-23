@@ -58,16 +58,16 @@ fn scan_run(finder: &mut Finder<Location>, segments: &[Segment], source: Source)
             .unwrap_or(first);
         let a = &segments[first];
         let b = &segments[last];
-        let start = word_times(
-            a,
-            r.start.saturating_sub(offsets[first].start)
-                ..r.end.min(offsets[first].end) - offsets[first].start,
-        )[0];
-        let end = word_times(
-            b,
-            r.start.saturating_sub(offsets[last].start)
-                ..r.end.min(offsets[last].end) - offsets[last].start,
-        )[1];
+        // 抢话时后一段可能更早结束：取命中的各段里最早的起点、最晚的终点。
+        let [start, end] = (first..=last)
+            .filter(|&i| !offsets[i].is_empty())
+            .map(|i| {
+                let o = &offsets[i];
+                let from = r.start.saturating_sub(o.start);
+                word_times(&segments[i], from..r.end.min(o.end) - o.start)
+            })
+            .reduce(|x, y| [x[0].min(y[0]), x[1].max(y[1])])
+            .expect("命中的段有字");
         Location {
             segments: [a.n, b.n],
             start_ms: start,

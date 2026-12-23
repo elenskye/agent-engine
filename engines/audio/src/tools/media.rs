@@ -156,17 +156,20 @@ pub(super) fn prep(
     }
     let first = origin.ms(0);
     let last = origin.ms(frames);
-    let a = start.unwrap_or(first);
-    let b = end.unwrap_or(last);
-    if a < first || a >= last || b <= a || b.saturating_sub(last) >= 1000 {
+    // 不写范围的不在这里查：不到半毫秒的录音起止取整后一样，按帧才看得出有没有。
+    if start.is_some_and(|a| a < first || a >= last)
+        || end.is_some_and(|b| b <= start.unwrap_or(first) || b.saturating_sub(last) >= 1000)
+    {
         return Err(bad(format!(
             "裁切范围不合法，这条音轨从 {} 到 {}",
             time::label(first),
             time::label(last)
         )));
     }
-    let from = if a == first { 0 } else { origin.frame(a) };
-    let to = if b >= last { frames } else { origin.frame(b) };
+    let from = start.filter(|&a| a > first).map_or(0, |a| origin.frame(a));
+    let to = end
+        .filter(|&b| b < last)
+        .map_or(frames, |b| origin.frame(b));
     if from >= to {
         return Err(bad(format!(
             "所选范围没有采样帧，这条音轨从 {} 到 {}",

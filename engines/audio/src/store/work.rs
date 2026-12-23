@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
 };
 
 pub struct Work {
@@ -51,7 +51,7 @@ impl Work {
                 fs::remove_dir_all(&path)?;
                 sync_dir(&self.dir)?;
             } else if version_name(&path).is_some_and(|(key, _)| key == self.key)
-                && !path.join("state.json").exists()
+                && !path.join("state.json").try_exists()?
             {
                 self.store.remove_version(&path)?;
             }
@@ -221,17 +221,18 @@ impl Store {
         if len < state.committed {
             return Ok(None);
         }
-        let mut bytes = Vec::new();
-        (&file).take(state.committed).read_to_end(&mut bytes)?;
-        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-            return Ok(None);
-        }
+        let mut lines = BufReader::new((&file).take(state.committed));
         let mut done = Vec::new();
-        for line in bytes.split_inclusive(|b| *b == b'\n') {
-            let Ok(raw) = serde_json::from_slice::<Raw>(line) else {
+        let mut line = Vec::new();
+        while lines.read_until(b'\n', &mut line)? > 0 {
+            if line.last() != Some(&b'\n') {
+                return Ok(None);
+            }
+            let Ok(raw) = serde_json::from_slice::<Raw>(&line) else {
                 return Ok(None);
             };
             done.push(raw);
+            line.clear();
         }
         if done.len() != state.pieces as usize {
             return Ok(None);
@@ -245,7 +246,7 @@ impl Store {
     }
 }
 
-fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
+pub(super) fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
     let [start, end] = plan.range;
     start <= end
         && (!settings.speakers
@@ -258,14 +259,24 @@ fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
                         && plan.pieces[0].speech.is_empty()
                         && plan.pieces[0].cut == [None, None]))
         && settings.range.map_or(start == 0, |r| r == plan.range)
-        && plan
-            .pieces
-            .iter()
-            .all(|p| start <= p.frames[0] && p.frames[0] < p.frames[1] && p.frames[1] <= end)
-        && plan
-            .pieces
-            .windows(2)
-            .all(|p| p[0].frames[0] <= p[1].frames[0] && p[0].frames[1] <= p[1].frames[1])
+        && plan.pieces.iter().all(|p| {
+            let [a, b] = p.frames;
+            start <= a
+                && a < b
+                && b <= end
+                && p.speech.iter().all(|s| a <= s[0] && s[0] < s[1] && s[1] <= b)
+                && p.speech.windows(2).all(|s| s[0][1] <= s[1][0])
+        })
+        && plan.pieces.first().is_none_or(|p| p.cut[0].is_none())
+        && plan.pieces.last().is_none_or(|p| p.cut[1].is_none())
+        // 一片比一片靠后；只有强切的两片重叠，切点在重叠里。
+        && plan.pieces.windows(2).all(|p| {
+            let ([a, b], [c, d]) = (p[0].frames, p[1].frames);
+            a < c
+                && b < d
+                && p[0].cut[1] == p[1].cut[0]
+                && p[0].cut[1].map_or(b <= c, |cut| c <= cut && cut <= b)
+        })
 }
 fn covers(plan: &Plan) -> [u64; 2] {
     plan.range.map(|frame| plan.origin.ms(frame))
@@ -344,36 +355,29 @@ impl Draft<'_> {
         self.failed = false;
         Ok(())
     }
-    pub fn finish(self, transcript: &Transcript, speakers: u32) -> Result<Finished, Error> {
-        if self.failed
-            || self.done.len() != self.plan.pieces.len()
-            || *transcript
-                != Transcript::from_state(&self.state, transcript.segments.clone(), speakers)
-        {
-            return Err(Error::Internal("稿件未完成或与设置不相符".into()));
+    pub fn finish(self, segments: Vec<Segment>, speakers: u32) -> Result<Finished, Error> {
+        if self.failed || self.done.len() != self.plan.pieces.len() {
+            return Err(Error::Internal("稿件还没转完".into()));
         }
+        let mut transcript = Transcript::from_state(&self.state, segments, speakers);
         let Some(work) = self.work else {
             let mut state = self.state;
             state.status = Status::Done;
             state.speakers = speakers;
-            let mut transcript = transcript.clone();
             transcript.id.clear();
             return Ok(Finished { state, transcript });
         };
         let store = &work.store;
         let path = self.path.join("transcript.json");
-        if read_json::<Transcript>(&path)?.as_ref() != Some(transcript) {
-            store.atomic_json(&path, transcript, "transcript.json")?;
+        if read_json::<Transcript>(&path)?.as_ref() != Some(&transcript) {
+            store.atomic_json(&path, &transcript, "transcript.json")?;
         }
         let mut state = self.state;
         state.status = Status::Done;
         state.finished = Some(now());
         state.speakers = speakers;
         store.atomic_json(&self.path.join("state.json"), &state, "state.json")?;
-        Ok(Finished {
-            state,
-            transcript: transcript.clone(),
-        })
+        Ok(Finished { state, transcript })
     }
 }
 

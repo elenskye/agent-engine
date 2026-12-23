@@ -94,10 +94,10 @@ pub struct Next {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// 完整稿供 VTT，segments 是从游标后交给模型的段。
+    /// 完整稿供 VTT；`from` 是游标后第一段的下标，从它起交给模型。
     Done {
         transcript: Transcript,
-        segments: Vec<Segment>,
+        from: usize,
         cached: bool,
     },
     Partial {
@@ -170,8 +170,8 @@ pub fn run<'pcm>(
         let mut transcript = Transcript::from_state(&state, merged.segments, merged.speakers);
         transcript.id.clear();
         return Ok(Outcome::Done {
-            segments: transcript.segments.clone(),
             transcript,
+            from: 0,
             cached: false,
         });
     };
@@ -211,7 +211,10 @@ pub fn run<'pcm>(
         (None, 0)
     };
     if let Some(draft) = work.resume(version)? {
-        backend.prepare()?;
+        // 只差合并的不用后端
+        if draft.done().len() < draft.plan().pieces.len() {
+            backend.prepare()?;
+        }
         return run_draft(job, draft, Some(seen), source, open, backend);
     }
     if version.is_some() {
@@ -234,15 +237,13 @@ fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {
     Ok((id, seen))
 }
 fn finished(f: Finished, seen: u32, cached: bool) -> Result<Outcome, Error> {
-    let segments = f
-        .transcript
-        .segments
-        .get(seen as usize..)
-        .ok_or(Error::StaleCursor)?
-        .to_vec();
+    let from = seen as usize;
+    if from > f.transcript.segments.len() {
+        return Err(Error::StaleCursor);
+    }
     Ok(Outcome::Done {
         transcript: f.transcript,
-        segments,
+        from,
         cached,
     })
 }
@@ -295,8 +296,7 @@ fn finish_draft(
     let merged = merge::merge(plan, draft.done(), precision);
     source.check(job.source)?;
     if draft.done().len() == plan.pieces.len() {
-        let transcript = Transcript::from_state(draft.state(), merged.segments, merged.speakers);
-        let f = draft.finish(&transcript, merged.speakers)?;
+        let f = draft.finish(merged.segments, merged.speakers)?;
         return finished(f, seen, false);
     }
     let id = draft.state().id();
@@ -384,12 +384,12 @@ fn process<'pcm>(
                 return Ok(());
             }
         }
-        if job.deadline.work_remaining().is_zero()
-            || minimum.max(estimate) > job.deadline.work_remaining()
-        {
+        (job.progress)(index + 1, plan.pieces.len());
+        // 报进度也会花时间，放在它后面看
+        let budget = job.deadline.work_remaining();
+        if budget.is_zero() || minimum.max(estimate) > budget {
             break;
         }
-        (job.progress)(index + 1, plan.pieces.len());
         step(&Request {
             index,
             pcm: &samples,

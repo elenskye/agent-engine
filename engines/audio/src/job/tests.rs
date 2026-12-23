@@ -44,22 +44,22 @@ fn partial_replays_and_resumes() {
     job.deadline = Deadline::new(&clock, clock.now());
     let Outcome::Done {
         transcript,
-        segments: tail,
+        from,
         cached: false,
     } = run(&job, &mut open, &mut scan, &mut backend).unwrap()
     else {
         panic!("expected done")
     };
-    assert_eq!([segments, tail.clone()].concat(), transcript.segments);
+    assert_eq!(segments, transcript.segments[..from]);
     let Outcome::Done {
-        segments: replay,
+        from: replay,
         cached: true,
         ..
     } = run(&job, &mut open, &mut scan, &mut backend).unwrap()
     else {
         panic!("expected cached")
     };
-    assert_eq!(tail, replay);
+    assert_eq!(from, replay);
 }
 
 fn execute(
@@ -302,9 +302,7 @@ fn pcm_overlap_recovery_matches_whole() {
         panic!()
     };
     let Outcome::Done {
-        transcript,
-        segments: tail,
-        ..
+        transcript, from, ..
     } = execute(
         Some(&store),
         &source,
@@ -318,7 +316,7 @@ fn pcm_overlap_recovery_matches_whole() {
     else {
         panic!()
     };
-    assert_eq!([segments, tail].concat(), expected.segments);
+    assert_eq!(segments, transcript.segments[..from]);
     assert_eq!(transcript.segments, expected.segments);
 }
 
@@ -565,12 +563,10 @@ fn many_partials_join_without_duplicate_segment_numbers() {
                 after = Some(next.after);
             }
             Outcome::Done {
-                segments,
-                transcript,
-                ..
+                from, transcript, ..
             } => {
                 assert_eq!(i, 4);
-                all.extend(segments);
+                all.extend_from_slice(&transcript.segments[from..]);
                 assert_eq!(transcript.segments, expected.segments);
             }
         }
@@ -651,4 +647,97 @@ fn a_resumed_call_that_gets_nowhere_is_a_timeout() {
         run(&job, &mut slow, &mut |_| panic!(), &mut backend),
         Err(Error::Timeout(_))
     ));
+}
+
+#[test]
+fn all_pieces_committed_finishes_without_a_backend() {
+    struct Missing<'a>(Fake<'a>);
+    impl Backend for Missing<'_> {
+        fn prepare(&mut self) -> Result<(), Error> {
+            Err(Error::NoLocalModel("没装".into()))
+        }
+        fn identity(&self) -> &crate::backend::Identity {
+            self.0.identity()
+        }
+        fn transcribe(&mut self, _: &Request<'_>) -> Result<Raw, Error> {
+            panic!("nothing left to transcribe")
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::write(&source, b"source").unwrap();
+    let store = Store::new(root.path().join("store"));
+    let interrupted = store.clone().with_fault(|point| {
+        if point == store::FaultPoint::Write("transcript.json") {
+            Err(Error::Internal("故障".into()))
+        } else {
+            Ok(())
+        }
+    });
+    let expected =
+        completed(execute(None, &source, settings(), false, None, 1, plan()).unwrap()).segments;
+    assert!(
+        execute(
+            Some(&interrupted),
+            &source,
+            settings(),
+            false,
+            None,
+            1,
+            plan()
+        )
+        .is_err()
+    );
+    let clock = FakeClock::default();
+    let deadline = Deadline::new(&clock, clock.now());
+    // 都转好了，过了期限也交
+    clock.advance(Duration::from_secs(475));
+    let cancel = Cancel::new();
+    let out = run(
+        &Job {
+            store: Some(&store),
+            settings: settings(),
+            source: &source,
+            fresh: false,
+            after: None,
+            deadline,
+            cancel: &cancel,
+            progress: &|_, _| {},
+        },
+        &mut || panic!("do not open"),
+        &mut |_| panic!("do not scan"),
+        &mut Missing(Fake::new(&clock, Duration::ZERO)),
+    );
+    assert_eq!(completed(out.unwrap()).segments, expected);
+}
+
+#[test]
+fn a_slow_progress_callback_does_not_start_a_piece_past_the_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::write(&source, b"source").unwrap();
+    let store = Store::new(root.path().join("store"));
+    let clock = FakeClock::default();
+    let deadline = Deadline::new(&clock, clock.now());
+    clock.advance(Duration::from_secs(469));
+    let cancel = Cancel::new();
+    let pcm = vec![1; 48000];
+    let mut backend = Fake::new(&clock, Duration::from_secs(1));
+    let out = run(
+        &Job {
+            store: Some(&store),
+            settings: settings(),
+            source: &source,
+            fresh: false,
+            after: None,
+            deadline,
+            cancel: &cancel,
+            progress: &|_, _| clock.advance(Duration::from_secs(12)),
+        },
+        &mut || Ok(Box::new(Memory::new(&pcm, Origin::ZERO))),
+        &mut |_| Ok(plan()),
+        &mut backend,
+    );
+    assert!(matches!(out, Ok(Outcome::Partial { .. })));
+    assert!(backend.calls.is_empty());
 }

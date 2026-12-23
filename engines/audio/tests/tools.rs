@@ -1148,3 +1148,92 @@ fn info_tells_the_settings_of_each_transcript_apart() {
         assert!(item("local").get(key).is_none());
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_damaged_track_cache_repairs_itself() {
+    use engine_audio::store::fingerprint_file;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("silence.wav");
+    samples::wav(&file, 16000, 1, &vec![0; 16000]).unwrap();
+    let ledger = Ledger::At(dir.path().join("ledger"));
+    let kit = tools::toolkit_with(Audio {
+        ledger: ledger.clone(),
+        backend: Some(Arc::new(|| {
+            Box::new(Mock {
+                clock: Arc::new(FakeClock::default()),
+                identity: engine_audio::backend::local_identity(),
+            })
+        })),
+        ..Default::default()
+    });
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let args = json!({"file": file});
+    let call = |args: &Value| kit.call("audio_transcribe", args, &ctx);
+    assert_eq!(call(&args).unwrap().data["duration_ms"], 1000);
+    let store = Store::at(&ledger).unwrap();
+    let recording = fingerprint_file(&file, &cancel).unwrap();
+    let good = store.tracks(&recording).unwrap()[&1];
+    let mut bad = good;
+    bad.frames = 12000;
+    store.save_track(&recording, 1, bad).unwrap();
+    // 完成稿照它自己的范围写
+    let cached = call(&args).unwrap();
+    assert_eq!(cached.data["cached"], true);
+    assert_eq!(cached.data["duration_ms"], 1000);
+    assert!(cached.text.contains("00:01"), "{}", cached.text);
+    let fresh = call(&json!({"file": file, "fresh": true})).unwrap();
+    assert_eq!(fresh.data["duration_ms"], 1000);
+    assert_eq!(store.tracks(&recording).unwrap()[&1], good);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_few_frames_export_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let kit = tools::toolkit();
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    for frames in [1, 7, 8] {
+        let file = dir.path().join(format!("{frames}.wav"));
+        samples::wav(&file, 16000, 1, &vec![100; frames]).unwrap();
+        let out = kit
+            .call(
+                "audio_prep",
+                &json!({"file": file, "format": "wav16k"}),
+                &ctx,
+            )
+            .unwrap();
+        let engine_core::call::AttachmentContent::TempFile(wav) = &out.attachments[0].content
+        else {
+            panic!("WAV")
+        };
+        let mut pcm = engine_audio::decode::open(wav.path(), 1, &cancel).unwrap();
+        assert_eq!(pcm.skip(100, &cancel).unwrap(), frames as u64);
+    }
+}
+
+#[test]
+fn a_hit_across_overlapping_cues_covers_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("overlap.vtt");
+    fs::write(
+        &file,
+        "WEBVTT\n\n00:00.000 --> 00:10.000\n甲\n\n00:01.000 --> 00:02.000\n乙\n",
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let out = tools::call(
+        "audio_find",
+        &json!({"file": file, "query": "甲乙"}),
+        &LocalHost { yes: false }.ctx(&cancel),
+    )
+    .unwrap();
+    let hit = &out.data["hits"][0]["location"];
+    assert_eq!(hit["segments"], json!([1, 2]));
+    assert_eq!(
+        (&hit["start_ms"], &hit["end_ms"]),
+        (&json!(0), &json!(10000))
+    );
+}

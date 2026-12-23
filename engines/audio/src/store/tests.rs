@@ -110,8 +110,7 @@ fn finish(work: &mut Work, plan: &Plan) -> Finished {
     for _ in &plan.pieces {
         draft.commit(Raw::default()).unwrap();
     }
-    let t = Transcript::from_state(draft.state(), vec![], 0);
-    draft.finish(&t, 0).unwrap()
+    draft.finish(vec![], 0).unwrap()
 }
 
 #[test]
@@ -221,8 +220,7 @@ fn best_coverage_and_tracks_roundtrip() {
     let mut work = store.begin(&short).unwrap();
     let mut draft = work.create(&p, Precision::Sentence, SOURCE).unwrap();
     draft.commit(Raw::default()).unwrap();
-    let t = Transcript::from_state(draft.state(), vec![], 1);
-    let short = draft.finish(&t, 1).unwrap();
+    let short = draft.finish(vec![], 1).unwrap();
     assert_eq!(store.best(&s.recording, 1, None).unwrap().unwrap(), full);
     assert_eq!(
         store
@@ -404,4 +402,110 @@ fn interrupted_track_cache_can_be_recounted_or_cleared() {
     assert!(interrupted.clear(None, true).is_err());
     store.clear(None, true).unwrap();
     assert!(store.tracks(&s.recording).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_version_is_not_taken_for_an_incomplete_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let s = settings();
+    let done = finish(&mut store.begin(&s).unwrap(), &plan());
+    let path = dir
+        .path()
+        .join(&s.recording)
+        .join(format!("{}-1", s.fingerprint()));
+    let mode = |m| fs::set_permissions(&path, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let failed = store.begin(&s).is_err();
+    let kept = path.exists();
+    if kept {
+        mode(0o700);
+    }
+    assert!(failed && kept);
+    let work = store.begin(&s).unwrap();
+    assert_eq!(work.current().unwrap().unwrap(), done);
+}
+
+#[test]
+fn a_tampered_plan_is_not_resumed() {
+    type Tamper = fn(&mut Plan);
+    let tampers: [(&str, Tamper); 7] = [
+        ("回头", |p| {
+            p.pieces[1].frames = [0, 16000];
+            p.pieces[1].speech = vec![[0, 16000]];
+        }),
+        ("没有切点的重叠", |p| {
+            p.pieces[1].frames[0] = 8000;
+        }),
+        ("只有一边有切点", |p| {
+            p.pieces[0].cut[1] = Some(16000)
+        }),
+        ("切点不在重叠里", |p| {
+            p.pieces[0].cut[1] = Some(8000);
+            p.pieces[1].cut[0] = Some(8000);
+        }),
+        ("头一片左边有切点", |p| p.pieces[0].cut[0] = Some(0)),
+        ("语音在片外", |p| p.pieces[1].speech = vec![[0, 16000]]),
+        ("语音倒着", |p| {
+            p.pieces[1].speech = vec![[30000, 20000]]
+        }),
+    ];
+    for (name, tamper) in tampers {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let s = settings();
+        let mut work = store.begin(&s).unwrap();
+        let mut draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
+        draft.commit(Raw::default()).unwrap();
+        drop(draft);
+        let path = dir
+            .path()
+            .join(&s.recording)
+            .join(format!("{}-1/plan.json", s.fingerprint()));
+        let mut p = plan();
+        assert!(work.resume(None).unwrap().is_some());
+        tamper(&mut p);
+        fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
+        assert!(work.resume(None).unwrap().is_none(), "{name}");
+    }
+}
+
+/// 排出来的计划都得过核对，不然没转完的稿接不下去。
+#[test]
+fn every_built_plan_is_accepted() {
+    let mut state = 7u64;
+    let mut next = |n: u64| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (state >> 32) % n
+    };
+    for case in 0..500 {
+        let mut voice = Vec::new();
+        for _ in 0..next(12) + 1 {
+            for (cells, base) in [(next(700), 40), (next(900), 0)] {
+                voice.extend((0..cells).map(|_| (base + next(60)) as f32 / 100.));
+            }
+        }
+        let frames = (voice.len() as u64 * 256).saturating_sub(next(256));
+        let activity = crate::plan::Activity {
+            hop: 256,
+            voice,
+            frames,
+        };
+        let from = next(frames / 2 + 1);
+        let range = [from, from + next(frames - from + 1)];
+        let max = [1, 5, 4000, 16 * 700, 16 * 1100, 480_000][case % 6];
+        let plan = crate::plan::build(
+            &activity,
+            "test",
+            Origin::ZERO,
+            range,
+            (case % 13 > 0).then_some(max),
+            &Params::DEFAULT,
+        );
+        let mut s = settings();
+        s.range = Some(range);
+        assert!(work::plan_matches(&s, &plan), "case {case}: {plan:?}");
+    }
 }

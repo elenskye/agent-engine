@@ -13,7 +13,11 @@ use crate::{
 };
 use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Progress, Quote, ToolError};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 /// 先有身份供留底查找，只有需要工作时才检查安装。
 struct Local {
@@ -79,32 +83,38 @@ pub(super) fn run(
     let deadline = Deadline::new(clock, started);
     let track = track(args)?;
     let [start, end] = times(args)?;
-    let input = Input::new(args, ctx)?;
+    let mut input = Input::new(args, ctx)?;
     let mut backend: Box<dyn Backend> = match &audio.backend {
         Some(factory) => factory(),
         None => Box::new(Local::new(audio.model_dir.as_deref())),
     };
     let identity = backend.identity().clone();
-    let work = Work::new(
-        audio,
-        args,
-        ctx,
-        deadline,
-        &identity,
-        input,
-        track,
-        [start, end],
-        false,
-    )?;
     let progress = |n, total| report_piece(ctx, n, total);
-    work.input.check()?;
-    let outcome = job::run(
-        &work.job(args, ctx, deadline, &progress),
-        &mut || work.open(ctx),
-        &mut |_| work.scan(audio, ctx, deadline, &identity),
-        &mut *backend,
-    )
-    .map_err(error)?;
+    let (work, outcome) = loop {
+        let work = Work::new(
+            audio,
+            args,
+            ctx,
+            deadline,
+            &identity,
+            input,
+            track,
+            [start, end],
+            false,
+        )?;
+        work.input.check()?;
+        let outcome = job::run(
+            &work.job(args, ctx, deadline, &progress),
+            &mut || work.open(ctx),
+            &mut |_| work.scan(audio, ctx, deadline, &identity),
+            &mut *backend,
+        );
+        if work.repaired() {
+            input = work.input;
+            continue;
+        }
+        break (work, outcome.map_err(error)?);
+    };
     work.input.check()?;
     render(
         &work,
@@ -123,9 +133,15 @@ pub(super) struct Work {
     pub(super) frames: [u64; 2],
     pub(super) settings: Settings,
     paid: bool,
+    /// 存的音轨边界和文件对不上，已经换成重数出来的。
+    repaired: AtomicBool,
 }
 
 impl Work {
+    /// 存的音轨边界坏了，排计划时重数、存好了：照新的边界再来一次。
+    pub(super) fn repaired(&self) -> bool {
+        self.repaired.load(Ordering::Relaxed)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         audio: &Audio,
@@ -230,6 +246,7 @@ impl Work {
             frames,
             settings,
             paid,
+            repaired: AtomicBool::new(false),
         })
     }
 
@@ -281,7 +298,19 @@ impl Work {
                 Ok(())
             },
         )?;
-        if pcm.origin() != bounds.origin || activity.frames != bounds.frames {
+        let counted = Track {
+            origin: pcm.origin(),
+            frames: activity.frames,
+        };
+        if counted != bounds {
+            // 文件没变，就是存的边界坏了；不换掉，以后每次都会停在这里。
+            self.input.source.check(&self.input.path)?;
+            if self.track_stored
+                && let Some(store) = &self.store
+            {
+                store.save_track(&self.settings.recording, self.settings.track, counted)?;
+                self.repaired.store(true, Ordering::Relaxed);
+            }
             return Err(Error::Changed);
         }
         if deadline.work_remaining().is_zero() {
@@ -340,20 +369,21 @@ pub(super) fn render(
     ctx: &Ctx<'_>,
     elapsed: std::time::Duration,
 ) -> Result<Output, ToolError> {
-    let covers = work.frames.map(|f| work.bounds.origin.ms(f));
     let settings = &work.settings;
     let track = settings.track;
-    let (id, segments, total, cached, done_ms, mut next, transcript, note) = match outcome {
+    let mut fresh = vec![];
+    let (id, from, total, cached, covers, done_ms, mut next, transcript, note) = match outcome {
         Outcome::Done {
             transcript,
-            segments,
+            from,
             cached,
         } => (
             transcript.id.clone(),
-            segments,
+            from,
             transcript.segments.len() as u32,
             cached,
-            covers[1],
+            transcript.range,
+            transcript.range[1],
             None,
             Some(transcript),
             None,
@@ -365,17 +395,24 @@ pub(super) fn render(
             done_ms,
             next,
             note,
-        } => (
-            id,
-            segments,
-            total,
-            false,
-            done_ms,
-            Some(json!(next)),
-            None,
-            note,
-        ),
+        } => {
+            fresh = segments;
+            (
+                id,
+                0,
+                total,
+                false,
+                work.frames.map(|f| work.bounds.origin.ms(f)),
+                done_ms,
+                Some(json!(next)),
+                None,
+                note,
+            )
+        }
     };
+    let segments = transcript
+        .as_ref()
+        .map_or(&fresh[..], |t| &t.segments[from..]);
     let done = transcript.is_some();
     let precision = match identity.precision {
         Precision::Sentence => "句级",
@@ -410,7 +447,7 @@ pub(super) fn render(
     let mut read_after = None;
     let mut page = Vec::new();
     let mut chars = text.chars().count();
-    for segment in &segments {
+    for segment in segments {
         ctx.cancel.check()?;
         let speaker = segment
             .speaker
@@ -456,7 +493,7 @@ pub(super) fn render(
     let speakers = transcript
         .as_ref()
         .map(|t| t.segments.as_slice())
-        .unwrap_or(&segments)
+        .unwrap_or(segments)
         .iter()
         .filter_map(|s| s.speaker.as_deref())
         .collect::<BTreeSet<_>>()

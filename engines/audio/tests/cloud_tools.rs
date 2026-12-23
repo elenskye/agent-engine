@@ -268,6 +268,35 @@ mod media {
     }
 
     #[test]
+    fn quoting_repairs_a_damaged_track_cache() {
+        use engine_audio::store::{Store, fingerprint_file};
+        let f = Fixture::new();
+        let cloud = Arc::new(RegionalFake(
+            FakeCloud::scripted([]).with_fake_encoding(),
+            Region::Beijing,
+        ));
+        let kit = tools::toolkit_with(f.audio(cloud));
+        let cancel = Cancel::new();
+        let host = LocalHost { yes: false };
+        let keys = TestKeys {
+            bailian: true,
+            openai: false,
+        };
+        let mut ctx = host.ctx(&cancel);
+        ctx.keys = &keys;
+        kit.call(TOOL, &json!({"file":f.file}), &ctx).unwrap();
+        let store = Store::at(&f.ledger).unwrap();
+        let recording = fingerprint_file(&f.file, &cancel).unwrap();
+        let good = store.tracks(&recording).unwrap()[&1];
+        let mut bad = good;
+        bad.frames -= 4000;
+        store.save_track(&recording, 1, bad).unwrap();
+        let args = json!({"file":f.file,"fresh":true});
+        kit.prepare(TOOL, &args, &ctx).unwrap();
+        assert_eq!(store.tracks(&recording).unwrap()[&1], good);
+    }
+
+    #[test]
     fn long_file_partial_and_speakers() {
         let f = Fixture::new();
         let clock = Arc::new(FakeClock::default());
