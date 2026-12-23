@@ -16,13 +16,18 @@ decode = ["dep:earshot", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-fo
 local-sensevoice = ["decode", "dep:libloading"]
 # 给 engine 命令和 App 的工具包
 tools = ["decode"]
+# 云端转写客户端、传输层和模拟服务
+cloud = ["decode", "dep:base64", "dep:log", "dep:ureq"]
 # 现拼生成样本、模拟后端、写入点的强杀钩子，测试用
 samples = ["tools"]
 
 [dependencies]
+base64 = { version = "^0.23.1", optional = true }
 earshot = { version = "^2.0.0", optional = true }
 engine-core = { path = "../../core" }
 engine-txt = { path = "../txt" }
+# ureq-proto 的 TRACE 会记录原始 HTTP 报文（含鉴权头）：编译时去掉（与 engine-web、engine-pdf 一致）
+log = { version = "^0.4.35", optional = true, features = ["max_level_debug", "release_max_level_debug"] }
 serde = { version = "^1.0.229", features = ["derive"] }
 serde_json = "^1.0.154"
 sha2 = "^0.11.1"
@@ -37,6 +42,10 @@ objc2-core-audio-types = { version = "^0.3.2", optional = true }
 objc2-core-foundation = { version = "^0.3.2", optional = true }
 objc2-core-media = { version = "^0.3.2", optional = true }
 objc2-foundation = { version = "^0.3.2", optional = true }
+ureq = { version = "^3.5.2", optional = true, default-features = false, features = ["native-tls-no-default", "gzip", "brotli"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ureq = { version = "^3.5.2", optional = true, default-features = false, features = ["rustls", "gzip", "brotli"] }
 
 [dev-dependencies]
 tempfile = "^3.27.0"

@@ -4,6 +4,8 @@
 //! 时间一律相对原媒体的时间线，内部只用 16 kHz 的整数采样帧（§2）。
 
 pub mod backend;
+#[cfg(feature = "cloud")]
+pub mod cloud;
 #[cfg(feature = "decode")]
 pub mod decode;
 mod error;

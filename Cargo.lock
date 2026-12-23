@@ -629,11 +629,13 @@ dependencies = [
 name = "engine-audio"
 version = "1.7.0"
 dependencies = [
+ "base64",
  "block2",
  "earshot",
  "engine-core",
  "engine-txt",
  "libloading",
+ "log",
  "objc2",
  "objc2-audio-toolbox",
  "objc2-av-foundation",
@@ -645,6 +647,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+ "ureq",
 ]
 
 [[package]]

@@ -37,8 +37,9 @@
 | `objc2-image-io` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image（feature `codecs`） | Mac 上解 HEIC、AVIF，读属性，样本里编 HEIC | [crate](https://crates.io/crates/objc2-image-io) |
 | `resvg` | `^0.51.0` | Apache-2.0 OR MIT | image（feature `svg`） | SVG 解析（`usvg`）和栅格化（`tiny-skia`），系统字体排字 | [crate](https://crates.io/crates/resvg) |
 | `flate2` | `^1.1.11` | MIT OR Apache-2.0 | image（feature `svg`、`codecs`） | 限量解开 `.svgz` 和 PNG 元数据、压缩 ICC、CRC | [crate](https://crates.io/crates/flate2) |
-| `ureq` | `^3.5.1`（web `^3.5.2`，开 `gzip`、`brotli`） | MIT OR Apache-2.0 | pdf、web | 同步 HTTP（Mathpix、抓取、Tavily、Parallel、DeepSeek、千帆、OpenAlex）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
-| `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
+| `ureq` | `^3.5.1`（web、audio `^3.5.2`，开 `gzip`、`brotli`） | MIT OR Apache-2.0 | pdf、web、audio（feature `cloud`） | 同步 HTTP（Mathpix、抓取、Tavily、Parallel、DeepSeek、千帆、OpenAlex、云端转写）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
+| `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web、audio（feature `cloud`） | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
+| `base64` | `^0.23.1` | MIT OR Apache-2.0 | audio（feature `cloud`） | 百炼直传音频的 Base64 data URL 编码 | [crate](https://crates.io/crates/base64) |
 | `zip` | `^9.4.1`（excel、ppt `^9.8.2`） | MIT | word、txt、excel、ppt、pdf（feature `fake`） | 读写 .docx、.xlsx 的包，读 EPUB；模拟的 Mathpix 下载 | [crate](https://crates.io/crates/zip) |
 | `dom_smoothie` | `^0.18.2` | MIT | web | 抽正文（Readability 的移植）、元数据 | [crate](https://crates.io/crates/dom_smoothie) |
 | `dom_query` | `^0.28.0`（`markdown`） | MIT | web | HTML 解析、转 Markdown | [crate](https://crates.io/crates/dom_query) |
