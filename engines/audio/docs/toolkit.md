@@ -44,7 +44,10 @@ loop {
     // 录音线程经有界通道送来的 16 kHz 单声道 i16；停了就跳出去
     match audio.recv_timeout(Duration::from_millis(20)) {
         Ok(block) => {
-            while let Err(PushError::Backpressure) = session.push(&block) { handle(session.poll()); }
+            while let Err(PushError::Backpressure) = session.push(&block) {
+                handle(session.poll());
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         Err(RecvTimeoutError::Timeout) => {}
         Err(RecvTimeoutError::Disconnected) => break,
@@ -55,8 +58,9 @@ done(session.finish())
 ```
 
 - **单独一个线程**：会话不能跨线程，在哪个线程开就在哪个线程用到底。录音回调里只把样本送进通道，别直接 `push`：本机认一片时 `poll` 会占几百毫秒。
-- **静音也要推**，不推就是时间停了；暂停用 `finish`，恢复时另开一个，`start_ms` 填接着的位置。断线也一样：引擎不重连，`Finished.gaps` 里是说了话却没拿到文字的时间段，可以录完后用文件转写补。
+- **静音也要推**，不推就是时间停了；暂停用 `finish`，恢复时另开一个，`start_ms` 填上一个的 `Finished.end_ms`，音频也从那里起推（推满 `longest` 的那一块可能只收了前面一部分）。断线也一样：引擎不重连，`Finished.gaps` 里是说了话却没拿到文字的时间段，可以录完后用文件转写补。
+- **网慢**：发得比录得慢时 `push` 会一直报 `Backpressure`，录音在你这边越积越多。自己的缓冲超过一两分钟就 `finish`，从 `end_ms` 另开一个。
 - **显示**：`Final` 追加，`Draft` 整个换掉上一次的（空的就收起来）。`Finished.segments` 是全部定稿。
-- **花钱**：`stream::quote` 只算价；`Session::cloud` 过不了门槛时交回 `StartError::Ask`，一个字节都没发，用户同意后带 `approved: true` 再开。`longest` 填得越长报价越高，到点自己收尾。单价单位是 `second-realtime`、`second-live` 和百炼的 `realtime-input-token`、`realtime-output-token`（换单价时照自己的地域填），用 `Prices` 改。
+- **花钱**：`stream::quote` 只算价；`Session::cloud` 过不了门槛时交回 `StartError::Ask`，一个字节都没发，用户同意后带 `approved: true` 再开。`longest` 填得越长报价越高，到点自己收尾。单价用 `Prices` 改：OpenAI 是 `second-realtime`、`second-live`；百炼是 `realtime-input-token`、`realtime-output-token`（照自己的地域填），报价跟着变，另写 `second-realtime` 只能把报价抬高。
 - **选哪家**：百炼 `qwen-audio-3.1` 中英文都行、最便宜；OpenAI `Transcribe` 说完一片才出字；`Live` 边说边出字，贵近四倍；本机不联网、不花钱。
-- **测试**：开 `samples`，`Session::simulated` 接 `stream::fake::FakeLive`，照脚本回话，不联网、不记账，例子在 `tests/stream_session.rs`。
+- **测试**：开 `samples`，`Session::simulated` 接 `stream::fake::FakeLive`，照脚本回话，不联网、不读不写账本，太贵的照样交回 `Ask`；例子和上面这个循环都在 `tests/stream_session.rs`。

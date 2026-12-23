@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::{
-    End, Lane, Mode, Output, Step, Stop, Time,
+    End, Lane, Mode, Output, Step, Stop, Time, Turn,
     split::{Limits, Slice, Splitter},
 };
 use crate::{
@@ -21,9 +21,9 @@ pub(super) struct Local {
     drafts: bool,
     time: Time,
     index: usize,
-    /// 临时文字认到哪了，再多出多少话才重认。
+    /// 临时文字认到哪了；说到 `rest` 以前先歇着，跨片也算，占用才不过一成。
     drafted: Frame,
-    interval: Frame,
+    rest: Frame,
 }
 
 impl Local {
@@ -46,7 +46,7 @@ impl Local {
             time,
             index: 0,
             drafted: 0,
-            interval: REFRESH,
+            rest: 0,
         };
         // 模型到第一次认才载入：先认一小段静音，免得第一句等它。
         local.recognize(&vec![0; RATE as usize / 2])?;
@@ -67,7 +67,6 @@ impl Local {
         let raw = self.recognize(&slice.pcm);
         self.index += 1;
         self.drafted = 0;
-        self.interval = REFRESH;
         match raw {
             Ok(raw) => {
                 out.add(slice.piece, raw);
@@ -86,7 +85,8 @@ impl Local {
         let Some((piece, pcm, spoken)) = self.splitter.draft() else {
             return;
         };
-        if spoken.saturating_sub(self.drafted.max(piece.frames[0])) < self.interval {
+        let fresh = spoken.saturating_sub(self.drafted.max(piece.frames[0]));
+        if fresh < REFRESH || spoken < self.rest {
             return;
         }
         let pcm = pcm.to_vec();
@@ -97,7 +97,7 @@ impl Local {
         }
         let took = self.time.now().saturating_sub(start);
         self.drafted = spoken;
-        self.interval = REFRESH.max(took.as_millis() as Frame * 10 * FRAMES_PER_MS);
+        self.rest = spoken + took.as_millis() as Frame * 10 * FRAMES_PER_MS;
     }
 }
 
@@ -110,12 +110,12 @@ impl Lane for Local {
         self.splitter.push(pcm);
     }
 
-    fn step(&mut self, mode: Mode, _left: Duration, out: &mut Output) -> Result<Step, Stop> {
-        if mode == Mode::Collect {
+    fn step(&mut self, turn: &Turn, out: &mut Output) -> Result<Step, Stop> {
+        if turn.mode == Mode::Collect {
             return Ok(Step::Done);
         }
         let mut slice = self.splitter.next();
-        if slice.is_none() && mode == Mode::Flush {
+        if slice.is_none() && turn.mode == Mode::Flush {
             slice = self.splitter.finish();
             if slice.is_none() {
                 return Ok(Step::Done);
@@ -129,7 +129,7 @@ impl Lane for Local {
         Ok(Step::Busy)
     }
 
-    fn close(&mut self, _left: Duration, out: &mut Output) {
+    fn close(&mut self, _until: Duration, out: &mut Output) {
         while let Some(slice) = self.splitter.finish() {
             out.miss(slice.piece);
         }

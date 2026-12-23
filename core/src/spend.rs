@@ -34,6 +34,8 @@ pub const WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 pub const HOLD_FOR: Duration = Duration::from_secs(15 * 60);
 /// 改共用账本的底（代替 `~/Library/Application Support`）。
 pub const LEDGER_DIR_ENV: &str = "ENGINE_LEDGER_DIR";
+/// 账本、预占文件的锁最多等多久。
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// 金额比较的容差（浮点累加和差值的小误差）。
 const MONEY_EPS: f64 = 1e-9;
 
@@ -178,7 +180,7 @@ impl Book {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        match locked(path, Duration::from_secs(10)) {
+        match locked(path, LOCK_WAIT) {
             Ok((mut file, bytes)) => append_serialized(&mut file, entry, needs_newline(&bytes)),
             Err(_) => {
                 if let Some(dir) = path.parent() {
@@ -202,6 +204,16 @@ impl Book {
     /// 发出付费请求前在账本记一行估值（`estimated: true`）并刷盘。
     /// 同编号已有未结清的行什么都不做；已结清报 `AlreadyExists`。估值为 0 也记：靠这一行认出结没结过。
     pub fn begin_request(&self, id: &str, estimate: &Entry) -> io::Result<()> {
+        self.begin_request_within(id, estimate, LOCK_WAIT)
+    }
+
+    /// 同 [`Book::begin_request`]，账本的锁最多等 `wait`：等不到报 `WouldBlock`，什么都没记。
+    pub fn begin_request_within(
+        &self,
+        id: &str,
+        estimate: &Entry,
+        wait: Duration,
+    ) -> io::Result<()> {
         if id.is_empty()
             || !estimate.usd.is_finite()
             || estimate.usd < 0.0
@@ -216,7 +228,7 @@ impl Book {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let (mut file, bytes) = locked(path, Duration::from_secs(10))?;
+        let (mut file, bytes) = locked(path, wait)?;
         let (begin, has_done) = find_request_begin(&bytes, id);
         if has_done {
             return Err(io::Error::new(
@@ -241,7 +253,7 @@ impl Book {
     /// 结清一笔已记估值的请求：`Some` 写实际减估值的差，`None` 确定没被受理则撤销。
     /// 已结清的同编号什么都不做。交回这次入账的差额。
     pub fn finish_request(&self, id: &str, actual: Option<&Entry>) -> io::Result<Settled> {
-        self.finish_request_within(id, actual, Duration::from_secs(10))
+        self.finish_request_within(id, actual, LOCK_WAIT)
     }
 
     /// 同 [`Book::finish_request`]，账本的锁最多等 `wait`：等不到报 `WouldBlock`，估值留着，以后还能补结。
@@ -482,7 +494,7 @@ impl Book {
         let Some(path) = self.holds_path() else {
             return unheld(now.unwrap_or_else(SystemTime::now), 0.0).map(|()| Hold::failed());
         };
-        let Ok((mut file, bytes)) = locked(&path, Duration::from_secs(10)) else {
+        let Ok((mut file, bytes)) = locked(&path, LOCK_WAIT) else {
             let now = now.unwrap_or_else(SystemTime::now);
             return unheld(now, self.held(now)).map(|()| Hold::failed());
         };
@@ -594,26 +606,47 @@ impl Hold {
 
     /// 按现在的金额续期。
     pub fn renew(&mut self) -> Result<(), HoldError> {
-        self.settle_inner(self.usd, None)
+        self.settle_inner(self.usd, None, LOCK_WAIT)
     }
 
     pub fn renew_at(&mut self, now: SystemTime) -> Result<(), HoldError> {
         self.settle_at(self.usd, now)
     }
 
+    /// 同 [`Hold::renew_at`]，锁最多等 `wait`：等不到报 `Io(WouldBlock)`，预占原样。
+    pub fn renew_within(&mut self, now: SystemTime, wait: Duration) -> Result<(), HoldError> {
+        self.settle_within(self.usd, now, wait)
+    }
+
     /// 把预占减到 `remaining_usd`（剩余要花的上界）并续期；只能减不能加，减到 0 会划掉并转为 `Off`。
     pub fn settle(&mut self, remaining_usd: f64) -> Result<(), HoldError> {
-        self.settle_inner(remaining_usd, None)
+        self.settle_inner(remaining_usd, None, LOCK_WAIT)
     }
 
     pub fn settle_at(&mut self, remaining_usd: f64, now: SystemTime) -> Result<(), HoldError> {
-        self.settle_inner(remaining_usd, Some(now))
+        self.settle_inner(remaining_usd, Some(now), LOCK_WAIT)
+    }
+
+    /// 同 [`Hold::settle_at`]，锁最多等 `wait`：等不到报 `Io(WouldBlock)`，预占原样。
+    pub fn settle_within(
+        &mut self,
+        remaining_usd: f64,
+        now: SystemTime,
+        wait: Duration,
+    ) -> Result<(), HoldError> {
+        self.settle_inner(remaining_usd, Some(now), wait)
+    }
+
+    /// 和丢掉一样划掉，锁最多等 `wait`；等不到就留着，过 [`HOLD_FOR`] 不算。
+    pub fn release_within(mut self, wait: Duration) {
+        self.release(wait);
     }
 
     fn settle_inner(
         &mut self,
         remaining_usd: f64,
         now: Option<SystemTime>,
+        wait: Duration,
     ) -> Result<(), HoldError> {
         match self.state {
             HoldState::Off => return Ok(()),
@@ -636,7 +669,7 @@ impl Hold {
         };
         let path = self.file.as_ref().expect("Held 必有预占文件");
         let book = self.book.as_ref().expect("Held 必有账本");
-        let (mut file, bytes) = locked(path, Duration::from_secs(10)).map_err(HoldError::Io)?;
+        let (mut file, bytes) = locked(path, wait).map_err(HoldError::Io)?;
         let now = now.unwrap_or_else(SystemTime::now);
         let now_secs = unix(now);
         let open = open_holds(&bytes, now_secs);
@@ -722,14 +755,12 @@ impl Hold {
         self.usd = remaining;
         Ok(())
     }
-}
 
-impl Drop for Hold {
-    fn drop(&mut self) {
+    fn release(&mut self, wait: Duration) {
         let Some(path) = self.file.take() else {
             return;
         };
-        let Ok((mut file, bytes)) = locked(&path, Duration::from_secs(1)) else {
+        let Ok((mut file, bytes)) = locked(&path, wait) else {
             return;
         };
         let now = unix(SystemTime::now());
@@ -747,6 +778,12 @@ impl Drop for Hold {
             };
             let _ = write_hold_lines(&mut file, &[line], needs_newline(&bytes));
         }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.release(Duration::from_secs(1));
     }
 }
 
@@ -1388,6 +1425,50 @@ mod tests {
         assert_eq!(book.spent(now), 0.5);
         assert!(book.finish_request("live", Some(&actual)).unwrap().first);
         assert_eq!(book.spent(now), 0.25);
+    }
+
+    #[test]
+    fn waiting_for_a_lock_stops_when_told_and_changes_nothing() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let wait = Duration::from_millis(50);
+        let entry = entry_at(unix(now), "Pith", 0.5, true);
+        let mut hold = book.hold_at(2.0, false, now).unwrap();
+        book.begin_request("one", &entry).unwrap();
+
+        let files = [book.path().unwrap().to_owned(), book.holds_path().unwrap()];
+        let locks = files.map(|path| {
+            let file = File::open(path).unwrap();
+            file.lock().unwrap();
+            file
+        });
+        let start = Instant::now();
+        let busy = |e: io::Error| assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        busy(book.begin_request_within("two", &entry, wait).unwrap_err());
+        for result in [
+            hold.renew_within(now, wait),
+            hold.settle_within(1.0, now, wait),
+        ] {
+            let Err(HoldError::Io(e)) = result else {
+                panic!("{result:?}")
+            };
+            busy(e);
+        }
+        drop(locks);
+        assert_eq!((book.spent(now), book.held(now)), (0.5, 2.0));
+        hold.settle_within(1.0, now, wait).unwrap();
+        assert_eq!(book.held(now), 1.0);
+
+        let lock = File::open(book.holds_path().unwrap()).unwrap();
+        lock.lock().unwrap();
+        hold.release_within(wait);
+        assert!(start.elapsed() < Duration::from_millis(900));
+        drop(lock);
+        assert_eq!(book.held(now), 1.0, "等不到就留着");
+        let hold = book.hold_at(0.5, false, now).unwrap();
+        hold.release_within(wait);
+        assert_eq!(book.held(now), 1.0);
     }
 
     #[test]

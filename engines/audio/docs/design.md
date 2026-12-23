@@ -227,21 +227,21 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 
 ```rust
 let mut session = stream::Session::local(backend, options, cancel)?;  // 或 Session::cloud(cloud, options, cancel)
-session.push(&pcm_16k_mono)?;                                         // 全收，或者报 Backpressure 全不收
+session.push(&pcm_16k_mono)?;                                         // 收下，或者报 Backpressure 全不收
 match session.poll() {}                                               // 不阻塞：Draft / Final / Pending / Ended
-let done = session.finish();                                          // Finished { segments, gaps, end, usage, language }
+let done = session.finish();                                          // Finished { segments, gaps, end_ms, end, usage, language }
 ```
 
 - **同步，调用方自己的线程驱动**，没有后台线程：`poll` 除了交事件，还负责收发网络、认字、查期限、续预占，要一直调（至少每 5 分钟一次）。没人调的时候引擎没法准时关连接，下一次 `push` / `poll` 先查期限再做事。本机的一次 `poll` 最多认一片或刷一次临时文字。
-- **一直推，静音也推**；暂停就 `finish`，恢复时另开一个会话，用 `start_ms` 接上时间。引擎不自动重连。
-- **事件**：段号从 1 递增、不变，`Final` 每段只交一次，之后不再改。`Draft` 是最后一段定稿以后到现在的全文，换掉上一次的；本机约 2 秒一次，认得慢就隔久些，占用不过一成。没取走的定稿不丢，`Finished` 里总是全的。
+- **一直推，静音也推**；暂停就 `finish`，恢复时另开一个会话，`start_ms` 填上一个的 `Finished.end_ms`（收下的音频到哪为止）接上时间。引擎不自动重连。
+- **事件**：段号从 1 递增、不变，`Final` 每段只交一次，之后不再改。`Draft` 是最后一段定稿以后到现在的全文，换掉上一次的；本机约 2 秒一次，认得慢就隔久些（跨片也算），占用不过一成。没取走的定稿不丢，`Finished` 里总是全的。
 - **切句**（`split.rs`，本机和 OpenAI）：语音检测一路留着、门槛同 §4.2。静音 0.6 秒且说了 5 秒、静音 1.5 秒、满 15 秒后静音 0.24 秒，满足一条就收一片；到 28 秒在最静处强切，两侧各留 0.5 秒重叠。片和文件转写的一样，断句、接缝用同一个 `merge`：右边是强切的先只给稳定的部分。百炼全部音频原样发，一句定稿当一片。
-- **背压**：没处理的音频最多 10 秒（一次 `push` 也不能超过），超了 `push` 报 `Backpressure`、一个样本都不收，先 `poll` 再重推同一块。切句自己攒的那片不算在内。
-- **`finish(self)`** 总是交回 `Finished`，不会因为出错丢掉已有的：最多等 10 秒把尾巴冲完；`end` 是 `Completed`、`Limit`、`Disconnected`、`Timeout`、`Cancelled`、`Failed` 之一。有人说话却没拿到文字的时间段在 `gaps` 里。取消后不再发音频，最多等 2 秒收已经付了钱的。中途停了 `push` 报 `Ended`，`poll` 交完剩下的也报 `Ended`。
-- **OpenAI 的结果**按提交的先后交出。没认出来的、等了 60 秒没回音的记进 `gaps` 往下走，连着 3 片就停；迟到的只结账，字不再补。在途的提交最多 8 个；一次会话最长 55 分钟。
-- **花钱**：开始时调用方给「最长多久」，照它的上界报价、过门槛、预占。推进来的到了这么长就不再收，自己收尾（`Limit`），墙上时间超过它加 30 秒也一样。百炼每 60 秒已发的音频一笔，按服务报的累计用量结清，最后一笔等到服务说做完；OpenAI 一次提交一笔，按回执的秒数结清。每一笔都先记估值、减预占，再发音频；一点没发出去的撤掉，没回执的留着估值。花的超过报价、预占续不上就停发收尾（`Limit`）。`Drop` 只断开、撤掉没发出去的。
+- **背压**：没处理的音频最多 10 秒（一次 `push` 也不能超过），超了 `push` 报 `Backpressure`、一个样本都不收，先 `poll` 再重推同一块。只有推满 `longest` 的那一块可能只收前面一部分，多的从 `end_ms` 起重推给下一个会话。切句自己攒的那片不算在内。
+- **`finish(self)`** 总是交回 `Finished`，不会因为出错丢掉已有的：最多等 10 秒把尾巴冲完，从收尾的第一步算起，自己先开始收尾的不重新算，等账本的锁也在里面，到时限就不再发；`end` 是 `Completed`、`Limit`、`Disconnected`、`Timeout`、`Cancelled`、`Failed` 之一。有人说话却没拿到文字的时间段在 `gaps` 里。取消后不再发音频，最多等 2 秒收已经付了钱的。中途停了 `push` 报 `Ended`，`poll` 交完剩下的也报 `Ended`。
+- **OpenAI 的结果**按提交的先后交出。没认出来的（回空白也算）、等了 60 秒没回音的记进 `gaps` 往下走，失败和没回音的连着 3 片就停；迟到的只结账，字不再补。在途的提交最多 8 个；一次会话最长 55 分钟。
+- **花钱**：开始时调用方给「最长多久」，照它的上界报价、过门槛、预占。推进来的到了这么长就不再收，自己收尾（`Limit`），墙上时间超过它加 30 秒也一样。百炼每 60 秒已发的音频一笔，按服务报的累计用量结清已经盖满的，跨分钟按秒数分，最后一笔等到服务说做完；累计值各项只取最大，变小或缺项的那次不拿来结清，最后一次这样就留着估值。OpenAI 一次提交一笔，按回执的秒数结清。每一笔都先记估值、减预占，再发音频；一点没发出去的撤掉，没回执的留着估值。已知花的加上没结清的估值超过报价、预占续不上就停发收尾（`Limit`）。账本被别人锁着时一次 `poll` 最多等 0.2 秒，记不上就先不发、下次再试，一共白等 10 秒才当续不上；收尾到了时限还写不进去的留着估值、标 `estimated`。`Drop` 只断开、撤掉没发出去的。
 - 统一收 16 kHz 单声道，OpenAI 实时要 24 kHz 的在里面重采样。连接只活在这个 `Session` 里。
-- 实时单价单列（`second-realtime`、`second-live`，百炼结清用 `realtime-input-token`、`realtime-output-token`；`stream/meter.rs`），记进各自的账本，都能用 `Prices` 换。
+- 实时单价单列（OpenAI `second-realtime`、`second-live`，百炼 `realtime-input-token`、`realtime-output-token`；`stream/meter.rs`），百炼的报价按每秒 20 个输入、10 个输出 token 算上界，另写了更高的 `second-realtime` 就用它；记进各自的账本，都能用 `Prices` 换。
 - 采集麦克风和系统声音、界面是 Pomelo 的事。
 
 ## 10. 上限

@@ -106,9 +106,9 @@ impl Splitter {
         self.queue.extend_from_slice(pcm);
     }
 
-    /// 还没检测的有几帧。
+    /// 能检测、还没检测的有几帧；不满一格的零头要等后面的音频，不算积着。
     pub fn queued(&self) -> usize {
-        self.queue.len()
+        self.queue.len() / HOP * HOP
     }
 
     /// 接着检测，直到收好一片或音频不够一格。

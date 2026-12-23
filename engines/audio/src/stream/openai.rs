@@ -155,6 +155,10 @@ impl<S: Socket> OpenAi<S> {
             return Ok(());
         };
         if kind == "input_audio_buffer.committed" {
+            // 重复来的：再数一次，后面的全错位
+            if self.items.get(id).is_some_and(|item| item.sure) {
+                return Ok(());
+            }
             let Some(commit) = self.acknowledged() else {
                 return Ok(());
             };
@@ -394,6 +398,26 @@ mod tests {
                 none(3, Some(" 丁")),
             ]
         );
+    }
+
+    #[test]
+    fn a_repeated_committed_does_not_shift_the_rest() {
+        let mut live = opened([]);
+        for _ in 0..2 {
+            live.send(&[0; 1_600]).unwrap();
+            live.commit().unwrap();
+        }
+        let got = feed(
+            &mut live,
+            [
+                committed("a"),
+                committed("a"),
+                committed("b"),
+                completed("b", "乙"),
+                completed("a", "甲"),
+            ],
+        );
+        assert_eq!(got, [text(1, "乙"), text(0, "甲")]);
     }
 
     #[test]

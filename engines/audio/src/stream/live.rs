@@ -2,7 +2,13 @@
 
 use crate::{Error, backend::Utterance};
 
-pub(crate) use crate::cloud::Used;
+/// 百炼一次报的累计用量，原样；没给的、不像数的是 `None`。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Used {
+    pub seconds: Option<f64>,
+    /// 输入、输出。
+    pub tokens: [Option<u64>; 2],
+}
 
 /// 都不阻塞。`Err` 之后这条连接不再能用，只剩 [`Live::close`]。
 pub(crate) trait Live {
@@ -20,11 +26,6 @@ pub(crate) trait Live {
 
     /// 断开；不等、不报错、调几次都行。
     fn close(&mut self);
-
-    /// 模拟的，不记账。
-    fn is_simulated(&self) -> bool {
-        false
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,7 +47,7 @@ pub(crate) enum Message {
     },
     /// 到现在一共用了多少（百炼）。
     Used(Used),
-    /// 服务说全部做完了（百炼）。
+    /// 服务说全部做完了（百炼）；最后的用量在它前面。
     Done,
 }
 

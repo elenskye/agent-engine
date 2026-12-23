@@ -146,6 +146,8 @@ pub struct Finished {
     pub segments: Vec<Segment>,
     /// 有人说话、却没拿到文字的时间段（毫秒，原时间线），按先后排。
     pub gaps: Vec<[u64; 2]>,
+    /// 收下的音频到原时间线的哪里为止；接着录就另开一个，`start_ms` 填它，音频也从这里起重推。
+    pub end_ms: u64,
     pub end: End,
     /// 云端会话的用量；本机是 `None`。
     pub usage: Option<Usage>,
@@ -154,6 +156,8 @@ pub struct Finished {
 
 /// 还没处理的音频最多积多久；一次 `push` 也不能超过它。
 const QUEUE: usize = 10 * RATE as usize;
+/// 走一步，等账本的锁一共最多多久；等不到下一步再试。
+const LOCK: Duration = Duration::from_millis(200);
 /// 收尾最多等多久；取消了只等已经付过钱的结果。
 const DRAIN: Duration = Duration::from_secs(10);
 const CANCELLED: Duration = Duration::from_secs(2);
@@ -199,10 +203,10 @@ trait Lane {
     /// 积着没处理的有几帧。
     fn queued(&self) -> usize;
     fn accept(&mut self, pcm: &[i16]);
-    /// 往前走一步，不久等；`left` 是等账本的锁最多还能花多久。
-    fn step(&mut self, mode: Mode, left: Duration, out: &mut Output) -> Result<Step, Stop>;
-    /// 停了：断开，把没拿到文字的记进 `out`。
-    fn close(&mut self, left: Duration, out: &mut Output);
+    /// 往前走一步，不久等。
+    fn step(&mut self, turn: &Turn, out: &mut Output) -> Result<Step, Stop>;
+    /// 停了：断开，把没拿到文字的记进 `out`；等账本的锁不超过 `until`。
+    fn close(&mut self, until: Duration, out: &mut Output);
     fn usage(&self) -> Option<Usage> {
         None
     }
@@ -215,6 +219,26 @@ enum Mode {
     Flush,
     /// 一点都不再发，只收已经付了钱的。
     Collect,
+}
+
+/// 这一步怎么走。
+struct Turn<'a> {
+    mode: Mode,
+    /// 等账本的锁不超过这时。
+    lock: Duration,
+    /// 收尾的期限。
+    until: Option<Duration>,
+    time: &'a Time,
+    cancel: &'a Cancel,
+}
+
+impl Turn<'_> {
+    /// 还能不能发音频。等锁会用掉时间，每次发之前都要看。
+    fn sending(&self) -> bool {
+        self.mode != Mode::Collect
+            && !self.cancel.is_cancelled()
+            && self.until.is_none_or(|until| self.time.now() < until)
+    }
 }
 
 enum Step {
@@ -331,14 +355,15 @@ impl Session {
         })
     }
 
-    /// 照脚本回话的云端会话，给调用方的测试用：不联网、不碰账本，门槛照过。
+    /// 照脚本回话的云端会话，给调用方的测试用：不联网、不碰账本；太贵的照样先问。
     #[cfg(any(test, feature = "samples"))]
     pub fn simulated(
-        cloud: Cloud,
+        mut cloud: Cloud,
         live: fake::FakeLive,
         options: Options,
         cancel: Cancel,
     ) -> Result<Self, StartError> {
+        cloud.ledger = Ledger::Off;
         Self::cloud_at(cloud, options, cancel, Time::system(), |_| {
             Ok(Box::new(live))
         })
@@ -376,19 +401,22 @@ impl Session {
                 "OpenAI 实时转写一次最长 55 分钟".into(),
             )));
         }
-        let mut meter = Meter::start(&cloud, options.longest, time.clone())?;
+        let meter = Meter::start(&cloud, options.longest, time.clone())?;
         let live = connect(&cloud).map_err(StartError::Failed)?;
-        if live.is_simulated() {
-            meter.simulate();
-        }
         let most = frames(options.longest);
         let (lane, precision): (Box<dyn Lane>, _) = match cloud.service {
             Service::Bailian(_) => (
-                Box::new(remote::Bailian::new(live, meter, most)),
+                Box::new(remote::Bailian::new(live, meter, most, time.clone())),
                 Precision::Sentence,
             ),
             Service::OpenAi(_) => (
-                Box::new(remote::OpenAi::new(live, meter, most, time.clone())),
+                Box::new(remote::OpenAi::new(
+                    live,
+                    meter,
+                    most,
+                    options.drafts,
+                    time.clone(),
+                )),
                 Precision::Segment,
             ),
         };
@@ -420,7 +448,7 @@ impl Session {
 
     /// 推一块 16 kHz 单声道音频，一块最多 10 秒。要一直推，静音也推；暂停就 [`Session::finish`]，恢复时另开。
     ///
-    /// 到 `longest` 的那一块只收前面的部分，之后都报 [`PushError::Ended`]。
+    /// 到 `longest` 的那一块只收前面的部分，之后都报 [`PushError::Ended`]；没收的从 [`Finished::end_ms`] 起另推。
     pub fn push(&mut self, pcm: &[i16]) -> Result<(), PushError> {
         self.check();
         if !matches!(self.phase, Phase::Running) {
@@ -457,13 +485,11 @@ impl Session {
         }
     }
 
-    /// 收尾，最多等 10 秒。不管怎么停的，已经定稿的和用量都在里面。
+    /// 收尾，最多等 10 秒，已经自己开始收尾的只等剩下的。不管怎么停的，已经定稿的和用量都在里面。
     pub fn finish(mut self) -> Finished {
         self.check();
-        match &mut self.phase {
-            Phase::Running => self.drain(End::Completed, Mode::Flush, DRAIN),
-            Phase::Draining { until, .. } => *until = None,
-            Phase::Stopped(_) => {}
+        if matches!(self.phase, Phase::Running) {
+            self.drain(End::Completed, Mode::Flush, DRAIN);
         }
         loop {
             let busy = self.step();
@@ -477,6 +503,7 @@ impl Session {
                 return Finished {
                     segments: std::mem::take(&mut self.out.segments),
                     gaps: std::mem::take(&mut self.out.gaps),
+                    end_ms: self.out.origin().ms(self.pushed),
                     end: end.clone(),
                     usage: self.lane.usage(),
                     language,
@@ -510,11 +537,16 @@ impl Session {
     }
 
     fn drain(&mut self, end: End, mode: Mode, patience: Duration) {
+        // 收尾收到一半才取消的，期限只会提前。
+        let until = match self.phase {
+            Phase::Draining { until, .. } => until.map(|u| u.min(self.time.now() + patience)),
+            _ => None,
+        };
         self.phase = Phase::Draining {
             end,
             mode,
             patience,
-            until: None,
+            until,
         };
     }
 
@@ -524,16 +556,23 @@ impl Session {
         let now = self.time.now();
         let (mode, until) = match &mut self.phase {
             Phase::Stopped(_) => return false,
-            Phase::Running => (Mode::Run, now + DRAIN),
+            Phase::Running => (Mode::Run, None),
             Phase::Draining {
                 mode,
                 patience,
                 until,
                 ..
-            } => (*mode, *until.get_or_insert(now + *patience)),
+            } => (*mode, Some(*until.get_or_insert(now + *patience))),
         };
-        let left = until.saturating_sub(now);
-        let result = self.lane.step(mode, left, &mut self.out);
+        let lock = now + LOCK;
+        let turn = Turn {
+            mode,
+            lock: until.map_or(lock, |until| until.min(lock)),
+            until,
+            time: &self.time,
+            cancel: &self.cancel,
+        };
+        let result = self.lane.step(&turn, &mut self.out);
         let draining = match &self.phase {
             Phase::Draining { end, .. } => Some(end.clone()),
             _ => None,
@@ -544,7 +583,7 @@ impl Session {
             (Ok(Step::Done), None) => self.stop(End::Disconnected, until),
             (Ok(step), draining) => {
                 if let Some(end) = draining
-                    && self.time.now() >= until
+                    && until.is_some_and(|until| self.time.now() >= until)
                 {
                     let end = match end {
                         End::Cancelled => End::Cancelled,
@@ -554,12 +593,12 @@ impl Session {
                 }
                 return matches!(step, Step::Busy);
             }
-            (Err(Stop::Limit), draining) => {
+            (Err(Stop::Limit), _) => {
                 self.phase = Phase::Draining {
                     end: End::Limit,
                     mode: Mode::Collect,
                     patience: DRAIN,
-                    until: draining.map(|_| until),
+                    until,
                 };
             }
             (Err(Stop::End(_)), Some(End::Cancelled)) => self.stop(End::Cancelled, until),
@@ -568,11 +607,10 @@ impl Session {
         false
     }
 
-    fn stop(&mut self, end: End, until: Duration) {
-        let left = until
-            .saturating_sub(self.time.now())
-            .max(Duration::from_millis(200));
-        self.lane.close(left, &mut self.out);
+    fn stop(&mut self, end: End, until: Option<Duration>) {
+        let lock = self.time.now() + LOCK;
+        let until = until.map_or(lock, |until| until.max(lock));
+        self.lane.close(until, &mut self.out);
         let rest = self.out.assembler.flush();
         self.out.segments.extend(rest);
         self.out.draft = None;

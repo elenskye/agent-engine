@@ -9,6 +9,8 @@ use std::{
 
 use engine_core::spend::Entry;
 
+mod money;
+
 use super::{
     live::{Fault, Message, Used},
     split::tests::{TALK, signal},
@@ -104,7 +106,15 @@ fn sentence(start_ms: u64, end_ms: u64, text: &str) -> Message {
 }
 
 fn used(seconds: f64, tokens: Option<[u64; 2]>) -> Message {
-    Message::Used(Used { seconds, tokens })
+    Message::Used(Used {
+        seconds: Some(seconds),
+        tokens: tokens.map_or([None; 2], |t| t.map(Some)),
+    })
+}
+
+/// 录一秒的报价。
+fn second(service: Service) -> f64 {
+    quote(service, Duration::from_secs(1), &Prices::new()).usd
 }
 
 struct Desk {
@@ -133,17 +143,25 @@ impl Desk {
         Ledger::At(self.dir.path().into())
     }
     fn start(&self, service: Service, minutes: u64) -> Result<Session, StartError> {
+        self.open(service, options(minutes), Prices::new(), self.time())
+    }
+    fn open(
+        &self,
+        service: Service,
+        options: Options,
+        prices: Prices,
+        time: Time,
+    ) -> Result<Session, StartError> {
         let cloud = Cloud {
             service,
             key: Zeroizing::new("k".into()),
             ledger: self.ledger(),
             app: "test".into(),
-            prices: Prices::new(),
+            prices,
             approved: false,
         };
         let fake = self.fake.clone();
-        let options = options(minutes);
-        Session::cloud_at(cloud, options, self.cancel.clone(), self.time(), |_| {
+        Session::cloud_at(cloud, options, self.cancel.clone(), time, |_| {
             Ok(Box::new(fake))
         })
     }
@@ -385,17 +403,21 @@ fn longest_takes_the_front_and_ends_by_itself() {
         Box::new(Reader::new(&desk)),
         Options {
             longest: Duration::from_secs(5),
+            start_ms: 60_000,
             ..Options::default()
         },
         Cancel::new(),
         desk.time(),
     )
     .unwrap();
-    session.push(&signal(&[(8000, TALK)])).unwrap();
+    session.push(&signal(&[(3000, TALK)])).unwrap();
+    // 只收得下前 2 秒，剩下的从 `end_ms` 起另推。
+    session.push(&signal(&[(5000, TALK)])).unwrap();
     assert_eq!(session.push(&[TALK]), Err(PushError::Ended));
     let events = drain(&mut session);
-    assert!(matches!(&events[..], [Poll::Final(s)] if s.end_ms == 5000));
-    assert_eq!(session.finish().end, End::Limit);
+    assert!(matches!(&events[..], [Poll::Final(s)] if s.end_ms == 65_000));
+    let done = session.finish();
+    assert_eq!((done.end, done.end_ms), (End::Limit, 65_000));
 
     // 不推音频，墙上时间到了也停。
     let mut session = desk.local(Reader::new(&desk));
@@ -414,7 +436,7 @@ fn bailian_settles_each_minute_and_the_rest_at_the_end() {
     feed(&mut session, &desk.clock, &quiet);
     feed(&mut session, &desk.clock, &quiet[..16_000]);
     // 两笔都还是估值
-    close(desk.total("bailian"), 120.0 * 0.000_023);
+    close(desk.total("bailian"), 120.0 * second(BEIJING));
     desk.fake.say(sentence(100, 900, "你好。"));
     desk.fake.say(used(60.0, Some([1000, 100])));
     drain(&mut session);
@@ -448,11 +470,11 @@ fn bailian_settles_each_minute_and_the_rest_at_the_end() {
 }
 
 #[test]
-fn bailian_usage_without_words_or_tokens() {
+fn bailian_silence_costs_what_the_service_says() {
     let desk = Desk::new();
     let mut session = desk.start(BEIJING, 10).unwrap();
     feed(&mut session, &desk.clock, &signal(&[(5000, 0)]));
-    desk.fake.0.borrow_mut().last = vec![used(0.0, None), Message::Done];
+    desk.fake.0.borrow_mut().last = vec![used(0.0, Some([0, 0])), Message::Done];
     let done = session.finish();
     assert!(done.segments.is_empty() && done.gaps.is_empty());
     close(done.usage.unwrap().usd, 0.0);
@@ -523,7 +545,7 @@ fn blocked_tail_times_out_with_everything_kept() {
     assert_eq!(done.gaps, [[4688, 12_000]]);
     assert!(desk.fake.0.borrow().closed);
     // 没有最后的回执：估值留着。
-    close(desk.total("bailian"), 60.0 * 0.000_023);
+    close(desk.total("bailian"), 60.0 * second(BEIJING));
     assert!(done.usage.unwrap().estimated);
 }
 
@@ -776,11 +798,7 @@ fn spending_more_than_quoted_stops() {
     feed(&mut session, &desk.clock, &signal(&[(61_000, 0)]));
     desk.fake.say(used(60.0, Some([10_000, 1000])));
     drain(&mut session);
-    let sent = desk.fake.0.borrow().sent.len();
-    session.push(&[0; 1600]).unwrap();
-    drain(&mut session);
     assert_eq!(session.push(&[0; 1600]), Err(PushError::Ended));
-    assert_eq!(desk.fake.0.borrow().sent.len(), sent);
     desk.fake.0.borrow_mut().last = vec![Message::Done];
     assert_eq!(session.finish().end, End::Limit);
 }
@@ -813,12 +831,16 @@ fn dropping_gives_up_on_a_busy_ledger() {
     session.push(&signal(&[(2000, TALK)])).unwrap();
     drain(&mut session);
     let book = desk.ledger().book("audio", "bailian");
-    let lock = std::fs::File::open(book.path().unwrap()).unwrap();
-    lock.lock().unwrap();
+    let holds = desk.dir.path().join("engine-audio/bailian-holds.jsonl");
+    let locks = [book.path().unwrap(), &holds].map(|path| {
+        let file = std::fs::File::open(path).unwrap();
+        file.lock().unwrap();
+        file
+    });
     let start = Instant::now();
     drop(session);
     assert!(start.elapsed() < Duration::from_millis(600));
-    drop(lock);
+    drop(locks);
     assert_eq!(desk.entries("bailian").len(), 1, "撤不掉就留着估值");
 }
 
@@ -843,7 +865,7 @@ fn panicking_never_waits_for_the_ledger() {
     assert!(start.elapsed() < Duration::from_millis(200));
     drop((lock, holds));
     assert!(desk.fake.0.borrow().closed);
-    close(desk.total("bailian"), 60.0 * 0.000_023);
+    close(desk.total("bailian"), 60.0 * second(BEIJING));
 }
 
 #[test]
@@ -871,7 +893,7 @@ fn starting_asks_refuses_or_fails_before_connecting() {
     let Some(StartError::Ask { quote, .. }) = error else {
         panic!()
     };
-    close(quote.usd, 180_000.0 * 0.000_023);
+    close(quote.usd, 180_000.0 * second(BEIJING));
     assert!(!connected);
     assert!(start(cloud(BEIJING, true), 3000, Ok(())).0.is_none());
     let (error, connected) = start(cloud(OPENAI, false), 56, Ok(()));
@@ -892,8 +914,12 @@ fn quotes_cover_the_upper_bound() {
     let hour = Duration::from_secs(3600);
     let mut prices = Prices::new();
     let usd = |service, prices: &Prices| quote(service, hour, prices).usd;
-    close(usd(BEIJING, &prices), 0.0828);
-    close(usd(Service::Bailian(Region::Singapore), &prices), 0.0936);
+    close(
+        usd(BEIJING, &prices),
+        3600.0 * (20.0 * 0.8333e-6 + 10.0 * 0.625e-6),
+    );
+    let singapore = usd(Service::Bailian(Region::Singapore), &prices);
+    close(singapore, 3600.0 * (20.0 * 0.9418e-6 + 10.0 * 0.7089e-6));
     close(usd(OPENAI, &prices), 0.3375);
     let live = Service::OpenAi(OpenAiModel::Live);
     assert_eq!(quote(live, hour, &prices).unit, "second-live");
@@ -903,4 +929,110 @@ fn quotes_cover_the_upper_bound() {
         quote(BEIJING, Duration::from_millis(1500), &prices).units,
         2.0
     );
+}
+
+#[test]
+fn a_ten_second_block_fits_once_the_backlog_is_done() {
+    for service in [None, Some(OPENAI), Some(BEIJING)] {
+        let desk = Desk::new();
+        let mut session = match service {
+            None => desk.local(Reader::new(&desk)),
+            Some(service) => desk.start(service, 10).unwrap(),
+        };
+        session.push(&signal(&[(100, 0)])).unwrap();
+        drain(&mut session);
+        session.push(&signal(&[(10_000, 0)])).unwrap();
+        assert_eq!(session.push(&[0; 1600]), Err(PushError::Backpressure));
+    }
+}
+
+#[test]
+fn blank_answers_are_gaps_but_not_failures() {
+    let desk = Desk::new();
+    let mut session = desk.start(OPENAI, 10).unwrap();
+    for i in 0..4 {
+        turn(&mut session, &desk);
+        desk.fake.answer(i, Some(" "), 4.0);
+        drain(&mut session);
+    }
+    turn(&mut session, &desk);
+    desk.fake.answer(4, Some("有了。"), 4.0);
+    let done = session.finish();
+    assert_eq!(done.end, End::Completed);
+    assert_eq!(texts(&done.segments), ["有了。"]);
+    assert_eq!(done.gaps.len(), 4);
+}
+
+#[test]
+fn short_speech_that_was_never_sent_is_a_gap() {
+    let desk = Desk::new();
+    let mut session = desk.start(BEIJING, 10).unwrap();
+    desk.fake.0.borrow_mut().blocked = true;
+    session.push(&signal(&[(496, TALK)])).unwrap();
+    let gone = Err(Fault::Disconnected);
+    desk.fake.0.borrow_mut().inbox.push_back(gone);
+    assert_eq!(session.poll(), Poll::Ended);
+    let done = session.finish();
+    assert_eq!((done.end, done.gaps), (End::Disconnected, vec![[0, 496]]));
+}
+
+#[test]
+fn late_bailian_sentences_keep_their_words_and_never_go_back() {
+    let desk = Desk::new();
+    let mut session = desk.start(BEIJING, 10).unwrap();
+    session.push(&signal(&[(5000, TALK)])).unwrap();
+    desk.fake.say(sentence(2000, 3000, "乙。"));
+    desk.fake.say(sentence(0, 1500, "甲。"));
+    desk.fake.say(sentence(3000, 5000, "丙。"));
+    drain(&mut session);
+    let segments = session.finish().segments;
+    assert_eq!(texts(&segments), ["乙。", "甲。", "丙。"]);
+    assert!(segments.windows(2).all(|w| w[0].end_ms <= w[1].start_ms));
+    assert!(segments.iter().all(|s| s.start_ms <= s.end_ms));
+}
+
+/// 一句句短话，每片都够出临时文字：慢的机器上也不能超过一成。
+#[test]
+fn slow_drafts_back_off_across_pieces() {
+    let desk = Desk::new();
+    let mut reader = Reader::new(&desk);
+    reader.took = Duration::from_millis(600);
+    let calls = reader.calls.clone();
+    let mut session = desk.local(reader);
+    let mut finals = 0;
+    for _ in 0..25 {
+        let events = feed(
+            &mut session,
+            &desk.clock,
+            &signal(&[(2400, TALK), (1600, 0)]),
+        );
+        finals += events
+            .iter()
+            .filter(|e| matches!(e, Poll::Final(_)))
+            .count();
+    }
+    assert_eq!(finals, 25);
+    let drafts = calls.borrow().len() - 1 - finals;
+    assert!((8..=16).contains(&drafts), "100 秒里 {drafts} 次");
+}
+
+/// 写不出去的时候只是积着：不多记账、不丢，通了接着发。
+#[test]
+fn a_stalled_connection_just_waits() {
+    let desk = Desk::new();
+    let mut session = desk.start(BEIJING, 10).unwrap();
+    feed(&mut session, &desk.clock, &signal(&[(2000, TALK)]));
+    desk.fake.0.borrow_mut().blocked = true;
+    session.push(&signal(&[(10_000, TALK)])).unwrap();
+    let ledger = desk.dir.path().join("engine-audio/bailian-ledger.jsonl");
+    let before = std::fs::read(&ledger).unwrap();
+    for _ in 0..200 {
+        desk.clock.advance(Duration::from_millis(100));
+        assert_eq!(session.push(&[TALK; 1600]), Err(PushError::Backpressure));
+        assert_eq!(session.poll(), Poll::Pending);
+    }
+    assert_eq!(std::fs::read(&ledger).unwrap(), before);
+    desk.fake.0.borrow_mut().blocked = false;
+    drain(&mut session);
+    assert_eq!(desk.fake.0.borrow().sent.len(), 192_000);
 }

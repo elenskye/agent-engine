@@ -1,7 +1,7 @@
 //! 百炼实时：`run-task` → 一直发 PCM → `finish-task` → `task-finished`。断句归服务。
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     hash::{BuildHasher, Hasher, RandomState},
     time::{Instant, SystemTime},
 };
@@ -61,6 +61,8 @@ pub(super) struct Bailian<S> {
     drafting: bool,
     /// 上一句定稿到哪。
     end_ms: u64,
+    /// 定稿过的几句：重复来的不要。
+    finals: HashSet<u64>,
     used: Option<Used>,
     done: bool,
 }
@@ -98,6 +100,7 @@ impl<S: Socket> Bailian<S> {
             ready: VecDeque::new(),
             drafting: false,
             end_ms: 0,
+            finals: HashSet::new(),
             used: None,
             done: false,
         })
@@ -107,9 +110,14 @@ impl<S: Socket> Bailian<S> {
         if !sentence.is_object() || sentence["heartbeat"] == true {
             return;
         }
+        let end = sentence["sentence_end"] == true;
+        let id = sentence["sentence_id"].as_u64();
+        if id.is_some_and(|id| self.finals.contains(&id)) {
+            return;
+        }
         let text = sentence["text"].as_str().unwrap_or_default();
         let blank = text.trim().is_empty();
-        if sentence["sentence_end"] != true {
+        if !end {
             if !blank {
                 self.drafting = true;
                 self.ready.push_back(Message::Draft {
@@ -132,6 +140,7 @@ impl<S: Socket> Bailian<S> {
             }
             return;
         }
+        self.finals.extend(id);
         // 时间或逐词格式不对也留下文字：钱已经付了
         let utterance = parse_bailian_sentence(sentence, 0)
             .flatten()
@@ -150,18 +159,9 @@ impl<S: Socket> Bailian<S> {
 
     /// 累计值，没变的不再交；开头几条没有 `duration`。
     fn used(&mut self, usage: &Value) {
-        if !usage.is_object() {
-            return;
-        }
-        let tokens = [&usage["input_tokens"], &usage["output_tokens"]].map(Value::as_u64);
         let used = Used {
-            seconds: parse_non_neg_seconds(&usage["duration"])
-                .or(self.used.map(|u| u.seconds))
-                .unwrap_or_default(),
-            tokens: match tokens {
-                [Some(input), Some(output)] => Some([input, output]),
-                _ => self.used.and_then(|u| u.tokens),
-            },
+            seconds: parse_non_neg_seconds(&usage["duration"]),
+            tokens: [&usage["input_tokens"], &usage["output_tokens"]].map(Value::as_u64),
         };
         if self.used.replace(used) != Some(used) {
             self.ready.push_back(Message::Used(used));
@@ -206,8 +206,12 @@ impl<S: Socket> Live for Bailian<S> {
             // `payload.output` 里还有一份重复的用量，不看
             let payload = &event["payload"];
             self.sentence(&payload["output"]["sentence"]);
-            self.used(&payload["usage"]);
-            if event["header"]["event"] == "task-finished" {
+            let done = event["header"]["event"] == "task-finished";
+            // 最后一条没带用量也要说：前面的数不算最后的
+            if done || payload["usage"].is_object() {
+                self.used(&payload["usage"]);
+            }
+            if done {
                 self.done = true;
                 self.ready.push_back(Message::Done);
             }
@@ -350,10 +354,10 @@ mod tests {
             commit: None,
             text: text.into(),
         };
-        let used = |seconds, tokens| {
+        let used = |seconds, tokens: [u64; 2]| {
             Message::Used(Used {
                 seconds,
-                tokens: Some(tokens),
+                tokens: tokens.map(Some),
             })
         };
         let Message::Sentence(utterance) = &got[3] else {
@@ -363,10 +367,10 @@ mod tests {
         assert_eq!(utterance.text, "测试 API。");
         assert_eq!(utterance.words.len(), 2);
         assert_eq!(got[0], draft(Some(0), "嗯"));
-        assert_eq!(got[1], used(0.0, [0, 0]));
+        assert_eq!(got[1], used(None, [0, 0]));
         assert_eq!(got[2], draft(None, ""));
-        assert_eq!(got[4], used(3.0, [40, 8]));
-        assert_eq!(got[5], used(5.0, [50, 9]));
+        assert_eq!(got[4], used(Some(3.0), [40, 8]));
+        assert_eq!(got[5], used(Some(5.0), [50, 9]));
         assert_eq!(got[6], Message::Done);
         assert_eq!(got.len(), 7);
         // 做完以后服务会断开，不当成出错
@@ -395,6 +399,55 @@ mod tests {
             })
             .collect();
         assert_eq!(times, [(100, 900, "一", 0), (900, 900, "二", 0)]);
+    }
+
+    #[test]
+    fn a_repeated_sentence_is_dropped_and_a_late_one_kept() {
+        let said = |id: Option<u64>, end: bool, text: &str| {
+            let one = json!({"sentence_id": id, "begin_time": 0, "end_time": 900, "sentence_end": end, "text": text});
+            sentence(one, Value::Null)
+        };
+        let mut live = opened([
+            // 空的定稿不占号
+            said(Some(2), true, ""),
+            said(Some(2), true, "乙"),
+            said(Some(2), true, "乙"),
+            said(Some(2), false, "迟到的临时文字"),
+            said(Some(1), true, "甲"),
+            said(None, true, "没号"),
+            said(None, true, "没号"),
+        ]);
+        let (got, _) = drain(&mut live);
+        let texts: Vec<_> = got
+            .iter()
+            .map(|m| match m {
+                Message::Sentence(u) => u.text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["乙", "甲", "没号", "没号"]);
+    }
+
+    #[test]
+    fn usage_is_passed_on_as_reported() {
+        let usage = |usage| sentence(json!({"sentence_end": false, "text": ""}), usage);
+        let mut live = opened([
+            usage(json!({"duration": 5, "input_tokens": 60, "output_tokens": 10})),
+            usage(json!({"duration": 5, "input_tokens": 60, "output_tokens": 10})),
+            usage(json!({"duration": 10, "input_tokens": 120})),
+            event("task-finished", json!({"output": {}})),
+        ]);
+        let used = |seconds, tokens| Message::Used(Used { seconds, tokens });
+        assert_eq!(
+            drain(&mut live).0,
+            [
+                used(Some(5.0), [Some(60), Some(10)]),
+                used(Some(10.0), [Some(120), None]),
+                // 最后没给就照实说没给
+                used(None, [None; 2]),
+                Message::Done,
+            ]
+        );
     }
 
     #[test]

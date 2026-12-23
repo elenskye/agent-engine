@@ -113,7 +113,10 @@ impl Live for FakeLive {
                 language,
                 seconds,
             },
-            Reply::Used { seconds, tokens } => Message::Used(Used { seconds, tokens }),
+            Reply::Used { seconds, tokens } => Message::Used(Used {
+                seconds: Some(seconds),
+                tokens: tokens.map_or([None; 2], |t| t.map(Some)),
+            }),
             Reply::Done => Message::Done,
             Reply::Disconnect => {
                 self.closed = true;
@@ -128,10 +131,6 @@ impl Live for FakeLive {
 
     fn close(&mut self) {
         self.closed = true;
-    }
-
-    fn is_simulated(&self) -> bool {
-        true
     }
 }
 
@@ -262,7 +261,6 @@ mod tests {
             (When::Commits(1), piece(0)),
             (When::Finish, Reply::Disconnect),
         ]);
-        assert!(live.is_simulated());
         assert_eq!(live.poll(), Ok(None));
         live.commit().unwrap();
         assert_eq!(live.poll(), Ok(None));

@@ -3,9 +3,9 @@
 use std::{collections::VecDeque, time::Duration};
 
 use super::{
-    End, Lane, Mode, Output, Step, Stop, Time,
-    live::{Fault, Live, Message, Used},
-    meter::{MINUTE, Meter, Refused},
+    End, LOCK, Lane, Mode, Output, Step, Stop, Time, Turn,
+    live::{Fault, Live, Message},
+    meter::{Denied, MINUTE, Meter},
     split::{Limits, Slice, Splitter},
 };
 use crate::{
@@ -33,9 +33,12 @@ impl From<Fault> for Stop {
     }
 }
 
-impl From<Refused> for Stop {
-    fn from(_: Refused) -> Self {
-        Self::Limit
+/// 记账这一步过没过：账本正忙是 `false`，这次先不发。
+fn allowed(result: Result<(), Denied>) -> Result<bool, Stop> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(Denied::Busy) => Ok(false),
+        Err(Denied::Refused) => Err(Stop::Limit),
     }
 }
 
@@ -43,23 +46,38 @@ impl From<Refused> for Stop {
 struct Wire {
     live: Box<dyn Live>,
     meter: Meter,
+    time: Time,
+    closed: bool,
 }
 
 impl Wire {
-    fn close(&mut self, within: Duration) {
+    fn new(live: Box<dyn Live>, meter: Meter, time: Time) -> Self {
+        Self {
+            live,
+            meter,
+            time,
+            closed: false,
+        }
+    }
+
+    fn close(&mut self, until: Duration) {
+        self.closed = true;
         self.live.close();
-        self.meter.revoke_unsent(within);
+        self.meter.close(until);
     }
 }
 
 impl Drop for Wire {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         if std::thread::panicking() {
             self.live.close();
             // 展开时等锁会把线程卡住：估值和预占都留着。
             self.meter.abandon();
         } else {
-            self.close(Duration::from_millis(200));
+            self.close(self.time.now() + LOCK);
         }
     }
 }
@@ -72,7 +90,6 @@ pub(super) struct Bailian {
     /// 第几分钟的估值已经记了。
     begun: u64,
     longest: Frame,
-    used: Option<Used>,
     told: bool,
     done: bool,
     /// 只用来知道哪里有人说话：断了的时候说得出漏了哪几段。
@@ -83,14 +100,13 @@ pub(super) struct Bailian {
 }
 
 impl Bailian {
-    pub fn new(live: Box<dyn Live>, meter: Meter, longest: Frame) -> Self {
+    pub fn new(live: Box<dyn Live>, meter: Meter, longest: Frame, time: Time) -> Self {
         Self {
-            wire: Wire { live, meter },
+            wire: Wire::new(live, meter, time),
             queue: vec![],
             sent: 0,
             begun: 0,
             longest,
-            used: None,
             told: false,
             done: false,
             splitter: Splitter::new(Limits::DEFAULT),
@@ -99,7 +115,7 @@ impl Bailian {
         }
     }
 
-    fn receive(&mut self, left: Duration, out: &mut Output) -> Result<(), Stop> {
+    fn receive(&mut self, out: &mut Output) -> Result<(), Stop> {
         while !self.done {
             match self.wire.live.poll()? {
                 None => break,
@@ -109,9 +125,11 @@ impl Bailian {
                 }
                 Some(Message::Sentence(sentence)) => {
                     out.draft = None;
-                    let frames = [sentence.start_ms, sentence.end_ms.max(sentence.start_ms)]
-                        .map(|ms| ms * FRAMES_PER_MS);
-                    self.covered = self.covered.max(frames[1]);
+                    // 晚到的前一句照样留下，时间不往回走。
+                    let start_ms = sentence.start_ms.max(self.covered / FRAMES_PER_MS);
+                    let frames =
+                        [start_ms, sentence.end_ms.max(start_ms)].map(|ms| ms * FRAMES_PER_MS);
+                    self.covered = frames[1];
                     out.add(
                         Piece {
                             frames,
@@ -119,20 +137,15 @@ impl Bailian {
                             speech: vec![],
                         },
                         Raw {
-                            utterances: vec![relative(sentence)],
+                            utterances: vec![relative(sentence, start_ms)],
                             ..Raw::default()
                         },
                     );
                 }
-                Some(Message::Used(used)) => {
-                    self.used = Some(used);
-                    self.wire.meter.used(used, false, left);
-                }
+                Some(Message::Used(used)) => self.wire.meter.used(used),
                 Some(Message::Done) => {
                     self.done = true;
-                    if let Some(used) = self.used {
-                        self.wire.meter.used(used, true, left);
-                    }
+                    self.wire.meter.done();
                 }
                 Some(Message::Piece { .. }) => {}
             }
@@ -140,11 +153,13 @@ impl Bailian {
         Ok(())
     }
 
-    fn transmit(&mut self, left: Duration) -> Result<(), Stop> {
-        if self.queue.is_empty() {
+    fn transmit(&mut self, turn: &Turn) -> Result<(), Stop> {
+        // 没有可发的也要续预占，收尾时才不用。
+        if self.queue.is_empty() && turn.mode != Mode::Run
+            || !allowed(self.wire.meter.check(turn.lock))?
+        {
             return Ok(());
         }
-        self.wire.meter.check()?;
         let minute = MINUTE * SECOND;
         let mut at = 0;
         let result = loop {
@@ -157,10 +172,14 @@ impl Bailian {
                 let estimate = seconds(minute.min(self.longest - self.sent)).ceil();
                 let rest = seconds(self.longest.saturating_sub(next)).ceil();
                 let meter = &mut self.wire.meter;
-                if let Err(e) = meter.begin(self.begun, estimate, estimate, rest, left) {
-                    break Err(e.into());
+                match allowed(meter.begin(self.begun, estimate, estimate, rest, turn.lock)) {
+                    Ok(true) => self.begun += 1,
+                    Ok(false) => break Ok(()),
+                    Err(e) => break Err(e),
                 }
-                self.begun += 1;
+            }
+            if !turn.sending() {
+                break Ok(());
             }
             let n = BLOCK
                 .min(self.queue.len() - at)
@@ -194,27 +213,28 @@ impl Lane for Bailian {
         self.splitter.push(pcm);
     }
 
-    fn step(&mut self, mode: Mode, left: Duration, out: &mut Output) -> Result<Step, Stop> {
+    fn step(&mut self, turn: &Turn, out: &mut Output) -> Result<Step, Stop> {
         while let Some(slice) = self.splitter.next() {
             self.heard.push(slice.piece);
         }
         let covered = self.covered;
         self.heard.retain(|p| p.frames[1] > covered);
-        self.receive(left, out)?;
-        if mode != Mode::Collect {
-            self.transmit(left)?;
+        self.receive(out)?;
+        self.wire.meter.write(turn.lock);
+        if turn.sending() {
+            self.transmit(turn)?;
         }
-        if mode != Mode::Run
+        if turn.mode != Mode::Run
             && !self.told
             && !self.done
-            && (mode == Mode::Collect || self.queue.is_empty())
+            && (turn.mode == Mode::Collect || self.queue.is_empty())
         {
             self.told = self.wire.live.finish()?;
         }
         Ok(if self.done { Step::Done } else { Step::Waiting })
     }
 
-    fn close(&mut self, left: Duration, out: &mut Output) {
+    fn close(&mut self, until: Duration, out: &mut Output) {
         while let Some(slice) = self.splitter.finish() {
             self.heard.push(slice.piece);
         }
@@ -223,13 +243,18 @@ impl Lane for Bailian {
         for piece in &self.heard {
             for speech in &piece.speech {
                 let from = speech[0].max(heard);
-                // 语音段两头垫过边，比服务的句尾多出一点不算漏。
-                if speech[1] > from + 600 * FRAMES_PER_MS {
+                // 语音段两头垫过边，比服务的句尾多出一点不算漏；没发出去的一点也算。
+                let slack = if speech[1] > self.sent {
+                    0
+                } else {
+                    600 * FRAMES_PER_MS
+                };
+                if speech[1] > from + slack {
                     out.gap([from, speech[1]]);
                 }
             }
         }
-        self.wire.close(left);
+        self.wire.close(until);
     }
 
     fn usage(&self) -> Option<engine_core::call::Usage> {
@@ -237,9 +262,8 @@ impl Lane for Bailian {
     }
 }
 
-/// 句子的时间从会话开头算，`Raw` 要从片头算。
-fn relative(mut u: Utterance) -> Utterance {
-    let start = u.start_ms;
+/// 句子的时间从会话开头算，`Raw` 要从片头 `start` 算。
+fn relative(mut u: Utterance, start: u64) -> Utterance {
     for word in &mut u.words {
         word.start_ms = word.start_ms.saturating_sub(start);
         word.end_ms = word.end_ms.map(|ms| ms.saturating_sub(start));
@@ -259,11 +283,20 @@ struct Waiting {
     answer: Option<Option<Raw>>,
 }
 
+fn deliver(w: Waiting, out: &mut Output) {
+    let blank = |raw: &Raw| raw.utterances.iter().all(|u| u.text.trim().is_empty());
+    match w.answer.flatten().filter(|raw| !blank(raw)) {
+        Some(raw) => out.add(w.piece, raw),
+        None => out.miss(w.piece),
+    }
+}
+
 pub(super) struct OpenAi {
     wire: Wire,
     splitter: Splitter,
     time: Time,
     longest: Frame,
+    drafts: bool,
     /// 收好了、还没发完的一片。它发完之前不再往下切，新来的音频在 `splitter` 里排着。
     closed: Option<Slice>,
     /// 正在发的这片发到哪了；`None` 是还没开始。
@@ -276,12 +309,19 @@ pub(super) struct OpenAi {
 }
 
 impl OpenAi {
-    pub fn new(live: Box<dyn Live>, meter: Meter, longest: Frame, time: Time) -> Self {
+    pub fn new(
+        live: Box<dyn Live>,
+        meter: Meter,
+        longest: Frame,
+        drafts: bool,
+        time: Time,
+    ) -> Self {
         Self {
-            wire: Wire { live, meter },
+            wire: Wire::new(live, meter, time.clone()),
             splitter: Splitter::new(Limits::DEFAULT),
             time,
             longest,
+            drafts,
             closed: None,
             sent: None,
             commit: 0,
@@ -291,7 +331,7 @@ impl OpenAi {
         }
     }
 
-    fn receive(&mut self, left: Duration, out: &mut Output) -> Result<(), Stop> {
+    fn receive(&mut self, out: &mut Output) -> Result<(), Stop> {
         let mut fault = None;
         let mut fresh = false;
         loop {
@@ -314,7 +354,7 @@ impl OpenAi {
                     fresh = true;
                     // 等过了头的也照样结清，字已经接不回原处，那一段留在 gaps 里。
                     if let Some(seconds) = seconds {
-                        self.wire.meter.settle(commit, seconds, left);
+                        self.wire.meter.receipt(commit, seconds);
                     }
                     if let Some(w) = self.waiting.iter_mut().find(|w| w.commit == commit)
                         && w.answer.is_none()
@@ -345,35 +385,24 @@ impl OpenAi {
         {
             fresh = true;
             let w = self.waiting.pop_front().expect("看过队首");
-            if self.deliver(w, out) {
+            // 咳一声也会回空白：服务是好的，不算失败。
+            if matches!(w.answer, Some(Some(_))) {
                 self.failures = 0;
             } else {
                 self.failures += 1;
-                if self.failures == FAILURES {
-                    return Err(Stop::End(End::Failed(Error::Cloud(CloudError::new(
-                        Kind::Service,
-                        "OpenAI 连着三片没有结果",
-                    )))));
-                }
+            }
+            deliver(w, out);
+            if self.failures == FAILURES {
+                return Err(Stop::End(End::Failed(Error::Cloud(CloudError::new(
+                    Kind::Service,
+                    "OpenAI 连着三片没有结果",
+                )))));
             }
         }
-        if fresh {
+        if fresh && self.drafts {
             out.draft = Some(self.preview(out));
         }
         fault.map_or(Ok(()), |e| Err(e.into()))
-    }
-
-    fn deliver(&mut self, w: Waiting, out: &mut Output) -> bool {
-        match w.answer.flatten() {
-            Some(raw) => {
-                out.add(w.piece, raw);
-                true
-            }
-            None => {
-                out.miss(w.piece);
-                false
-            }
-        }
     }
 
     /// 还没定的几片按先后接起来；前面的还没出字，后面的也先不给。
@@ -408,12 +437,15 @@ impl OpenAi {
         out.preview(drafts)
     }
 
-    fn transmit(&mut self, mode: Mode, left: Duration) -> Result<(), Stop> {
-        self.wire.meter.check()?;
+    /// 能发的都发了；交回收好的、开着的是不是都提交完了。
+    fn transmit(&mut self, turn: &Turn) -> Result<bool, Stop> {
+        if !allowed(self.wire.meter.check(turn.lock))? {
+            return Ok(false);
+        }
         loop {
             if self.closed.is_none() {
                 self.closed = self.splitter.next();
-                if self.closed.is_none() && mode == Mode::Flush {
+                if self.closed.is_none() && turn.mode == Mode::Flush {
                     self.closed = self.splitter.finish();
                 }
             }
@@ -421,20 +453,22 @@ impl OpenAi {
                 Some(slice) => slice.piece.frames,
                 None => match self.splitter.open() {
                     Some(open) => open,
-                    None => return Ok(()),
+                    None => return Ok(true),
                 },
             };
             let mut at = match self.sent {
                 Some(at) => at,
                 None => {
                     if self.waiting.len() >= IN_FLIGHT {
-                        return Ok(());
+                        return Ok(false);
                     }
-                    let longest = (Limits::DEFAULT.max / 1000) as f64;
-                    let rest = (self.longest.saturating_sub(start)) as f64 / SECOND as f64 * 1.25;
-                    self.wire
-                        .meter
-                        .begin(self.commit, longest, 0.0, rest, left)?;
+                    let rest = self.longest.saturating_sub(start).div_ceil(SECOND);
+                    let estimate = rest.min(Limits::DEFAULT.max / 1000) as f64;
+                    let meter = &mut self.wire.meter;
+                    let begun = meter.begin(self.commit, estimate, 0.0, rest as f64, turn.lock);
+                    if !allowed(begun)? {
+                        return Ok(false);
+                    }
                     self.sent = Some(start);
                     start
                 }
@@ -445,18 +479,21 @@ impl OpenAi {
                     Some(slice) => &slice.pcm[(at - start) as usize..(to - start) as usize],
                     None => self.splitter.audio(at, to),
                 };
+                if !turn.sending() {
+                    return Ok(false);
+                }
                 let sent = self.wire.live.send(pcm);
                 if sent != Ok(false) {
                     self.wire.meter.sent();
                 }
                 if !sent? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 at = to;
                 self.sent = Some(at);
             }
-            if self.closed.is_none() || !self.wire.live.commit()? {
-                return Ok(());
+            if self.closed.is_none() || !turn.sending() || !self.wire.live.commit()? {
+                return Ok(false);
             }
             let slice = self.closed.take().expect("上面看过");
             let seconds = (slice.piece.frames[1] - start) as f64 / SECOND as f64;
@@ -483,23 +520,21 @@ impl Lane for OpenAi {
         self.splitter.push(pcm);
     }
 
-    fn step(&mut self, mode: Mode, left: Duration, out: &mut Output) -> Result<Step, Stop> {
-        self.receive(left, out)?;
-        if mode != Mode::Collect {
-            self.transmit(mode, left)?;
-        }
-        let sent = mode == Mode::Collect
-            || mode == Mode::Flush && self.closed.is_none() && self.splitter.open().is_none();
-        Ok(if sent && self.waiting.is_empty() {
+    fn step(&mut self, turn: &Turn, out: &mut Output) -> Result<Step, Stop> {
+        self.receive(out)?;
+        self.wire.meter.write(turn.lock);
+        let sent = turn.sending() && self.transmit(turn)?;
+        let over = turn.mode == Mode::Collect || turn.mode == Mode::Flush && sent;
+        Ok(if over && self.waiting.is_empty() {
             Step::Done
         } else {
             Step::Waiting
         })
     }
 
-    fn close(&mut self, left: Duration, out: &mut Output) {
+    fn close(&mut self, until: Duration, out: &mut Output) {
         while let Some(w) = self.waiting.pop_front() {
-            self.deliver(w, out);
+            deliver(w, out);
         }
         if let Some(slice) = self.closed.take() {
             out.miss(slice.piece);
@@ -507,7 +542,7 @@ impl Lane for OpenAi {
         while let Some(slice) = self.splitter.finish() {
             out.miss(slice.piece);
         }
-        self.wire.close(left);
+        self.wire.close(until);
     }
 
     fn usage(&self) -> Option<engine_core::call::Usage> {
