@@ -2,7 +2,7 @@
 
 图片引擎：认格式、读信息、整理（转正、裁剪、转色、缩放、转 PNG / JPEG）、看局部、画 SVG；支持元数据搬运、本机识别和找字，给三家 Office 引擎当插图前的清洗器（`office`）。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
-**现在有的**（1.7.0 第 5 期）：六件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`、`image_ocr`、`image_find`（清单在 `tools/`）。设计见 `docs/design.md`，为什么见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`。
+**现在有的**：六件工具 `image_info`、`image_prep`、`image_crop`、`image_render_svg`、`image_ocr`、`image_find`（清单在 `tools/`）。设计见 `docs/design.md`，为什么见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`。
 
 - **feature 分层**：默认只有 `sniff`（不解码、不加依赖）；`codecs`、`svg`、`vision` 各管一块，`documents` 在 `vision` 上加竖排识别（一小段 Swift，只有它要 swiftc），`tools` 全开；`svg` 或 `vision` 单开时不许依赖 `codecs`。PDF 只开 `vision`，Office 三家开 `codecs` + `svg`（这样才有 `office`）。`check.sh image` 七种配置各跑一遍，外加 Linux 目标的 clippy（非 Mac 能编译）。
 - **位置约定**：转正以后的像素框 `{x, y, w, h}`，左上角为原点；给人看的方位是三行三列（`transform::position`）。多帧只处理首帧。

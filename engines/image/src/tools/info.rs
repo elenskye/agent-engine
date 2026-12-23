@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::{read_input, tool_error};
 use crate::meta::{self, Metadata};
 use crate::sniff::{self, Format, Probe};
+use crate::{Error, office, svg};
 
 pub(super) fn run(
     _: &(),
@@ -32,7 +33,25 @@ pub(super) fn run(
     let input = read_input(args, ctx)?;
     let probe = sniff::probe(&input.bytes).map_err(tool_error)?;
     ctx.cancel.check()?;
-    let extracted = meta::extract_with(&input.bytes, &probe, ctx.cancel).map_err(tool_error)?;
+    let mut extracted = meta::extract_with(&input.bytes, &probe, ctx.cancel).map_err(tool_error)?;
+    if probe.format == Format::Svg {
+        // 和 image_render_svg 读的是同一份
+        match svg::check(&input.bytes).and_then(|c| office::svg_marks(&c, ctx.cancel)) {
+            Ok(marks) => {
+                extracted.aigc = marks.aigc;
+                if marks.unreadable_marker {
+                    extracted
+                        .notes
+                        .push("SVG 内嵌的图里疑似有 AIGC 标识，读不全".into());
+                }
+            }
+            Err(Error::Cancelled) => return Err(tool_error(Error::Cancelled)),
+            Err(e) => extracted.notes.push(format!(
+                "没读成 SVG 里的 AI 生成标识：{}",
+                e.to_string().trim_end_matches('。')
+            )),
+        }
+    }
     let meta = meta::summary_from_extract(&probe, &extracted);
     let mut notes = Vec::new();
     if let Some(note) = sniff::structure(&input.bytes, &probe).note() {

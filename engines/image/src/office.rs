@@ -222,6 +222,14 @@ fn bitmap(
             let stripped = strip(bytes, &probe, (raw_w, raw_h), cancel)?;
             let unchanged = stripped.is_none();
             let (bytes, notes) = stripped.unwrap_or_else(|| (bytes.to_vec(), Vec::new()));
+            // 压缩的 XMP 改过后写成明文，会变大
+            if bytes.len() > limits.max_bytes {
+                return Err(Error::TooLarge(format!(
+                    "去掉拍摄位置后 {}，超过能插入的 {}",
+                    mb(bytes.len() as u64),
+                    mb(limits.max_bytes as u64)
+                )));
+            }
             return Ok(Prepared {
                 raster: Raster {
                     format: probe.format,
@@ -386,7 +394,7 @@ fn strip(
     cancel: &Cancel,
 ) -> Result<Option<Stripped>, Error> {
     if probe.format == Format::Gif {
-        return strip_gif(bytes, (width, height));
+        return strip_gif(bytes, probe, (width, height), cancel);
     }
     let original = meta::extract_with(bytes, probe, cancel)?;
     let found = private::find(bytes, probe, &original);
@@ -425,40 +433,52 @@ fn bare_note(plan: &Plan) -> Option<String> {
         .then(|| "位置单独去不干净，EXIF、XMP 整份没带，拍摄时间、机型也没了。".into())
 }
 
-/// GIF 只有 XMP 会写位置：在原处改，去掉的用空格补齐，别的字节一个不动。
-fn strip_gif(bytes: &[u8], (width, height): (u32, u32)) -> Result<Option<Stripped>, Error> {
+/// GIF 只有 XMP 会写位置：在原处改，去掉的用空格补齐，别的字节一个不动。读不懂的整份抹掉。
+fn strip_gif(
+    bytes: &[u8],
+    probe: &sniff::Probe,
+    (width, height): (u32, u32),
+    cancel: &Cancel,
+) -> Result<Option<Stripped>, Error> {
+    if probe.blocks.xmp.is_empty() {
+        return Ok(None);
+    }
+    let marker = meta::extract_with(bytes, probe, cancel)?.unreadable_marker;
     let mut out = bytes.to_vec();
     let mut found = Private::default();
-    for at in private::positions(bytes, sniff::GIF_XMP) {
-        let start = at + sniff::GIF_XMP.len();
-        let len = private::positions(&bytes[start..], b"\x01\xff\xfe")
-            .next()
-            .unwrap_or(0);
-        let raw = &bytes[start..start + len];
-        let Some((packet, has)) = xmp::packet(raw).and_then(|p| Some((p, xmp::private(p).ok()?)))
-        else {
-            continue;
-        };
-        if !has.any() {
-            continue;
-        }
-        let clean = match xmp::edit(packet, width, height, true) {
-            Ok(clean) => clean,
-            Err(_) => {
-                let marks = xmp::aigc_values(packet)?;
-                if marks.is_empty() {
-                    String::new()
-                } else {
-                    xmp::minimal(&marks)
+    for block in &probe.blocks.xmp {
+        let parts = sniff::gif_packet(bytes, block);
+        let raw = parts.iter().map(|r| &bytes[r.clone()]).collect::<Vec<_>>();
+        let raw = raw.concat();
+        let read = xmp::packet(&raw)
+            .and_then(|p| Some((p, xmp::private(p).ok()?, xmp::aigc_values(p).ok()?)));
+        let clean = match read {
+            Some((_, has, _)) if !has.any() => continue,
+            Some((packet, has, marks)) => {
+                found.add(has);
+                match xmp::edit(packet, width, height, true) {
+                    Ok(clean) => clean,
+                    Err(_) if marks.is_empty() => String::new(),
+                    Err(_) => xmp::minimal(&marks),
                 }
             }
+            None if marker => {
+                return Err(Error::MetadataUnsupported(
+                    "GIF 的 XMP 读不懂，不能确认标识完整".into(),
+                ));
+            }
+            None => {
+                found.other = true;
+                String::new()
+            }
         };
-        if clean.len() > len {
+        if clean.len() > raw.len() {
             return Err(Error::MetadataUnsupported("GIF 的 XMP 放不下".into()));
         }
-        out[start..start + len].fill(b' ');
-        out[start..start + clean.len()].copy_from_slice(clean.as_bytes());
-        found.add(has);
+        let mut new = clean.bytes().chain(std::iter::repeat(b' '));
+        for at in parts.into_iter().flatten() {
+            out[at] = new.next().unwrap_or(b' ');
+        }
     }
     Ok(found.name().map(|what| (out, vec![gone_note(what)])))
 }
@@ -716,7 +736,7 @@ pub(crate) fn svg_marks(checked: &svg::Checked, cancel: &Cancel) -> Result<Extra
         };
         let inner = meta::extract_with(&bytes, &probe, cancel)?;
         raws.extend(inner.aigc.into_iter().map(|m| m.raw));
-        out.unreadable_marker |= inner.unreadable_marker;
+        out.unreadable_marker |= inner.unreadable_marker || inner.buried_block || inner.buried_exif;
     }
     let mut seen: Vec<String> = Vec::new();
     for raw in raws {

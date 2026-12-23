@@ -1,5 +1,5 @@
 //! 给 Office 三家的插图前处理：每种格式一份、转正、上限、标识、SVG 的矢量关和重新写出、取消；
-//! 真实样本一条标 `#[ignore]`：`cargo test -p engine-image --features samples --test office -- --ignored --nocapture`。
+//! 真实样本和真实照片各一条标 `#[ignore]`：`cargo test -p engine-image --features samples --test office -- --ignored --nocapture`。
 
 use engine_image::office::{OfficeLimits, Prepared, prepare};
 use engine_image::sniff::{self, Format};
@@ -51,12 +51,13 @@ fn consistent(p: &Prepared) {
     assert!((f64::from(r.width) / r.dpi.0 - p.natural_inches.0).abs() < 1e-9);
     assert!((f64::from(r.height) / r.dpi.1 - p.natural_inches.1).abs() < 1e-9);
     if !r.unchanged {
-        // 只换元数据的不补写
+        // 只换元数据的不补写：EXIF 整份去掉的，字节里就没有了，大小照 `natural_inches`
         let kept = p.notes.iter().any(|n| n.contains("没带进文档"));
-        let written = probe.dpi.or(kept.then_some((96.0, 96.0)));
-        let written = written.expect("重新编码的要写 DPI");
-        assert!((written.0 - r.dpi.0).abs() < 1.0, "{written:?} {:?}", r.dpi);
-        assert!((written.1 - r.dpi.1).abs() < 1.0, "{written:?} {:?}", r.dpi);
+        assert!(probe.dpi.is_some() || kept, "重新编码的要写 DPI");
+        if let Some(written) = probe.dpi {
+            assert!((written.0 - r.dpi.0).abs() < 1.0, "{written:?} {:?}", r.dpi);
+            assert!((written.1 - r.dpi.1).abs() < 1.0, "{written:?} {:?}", r.dpi);
+        }
         assert!(!p.notes.is_empty() || p.svg.is_some());
     }
 }

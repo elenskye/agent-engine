@@ -211,6 +211,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "examples": [
     {
       "args": {

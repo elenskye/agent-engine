@@ -1,7 +1,7 @@
 //! 文件头已记下的位置只取一次；每个元数据块限量，解压和拼接的一份文件合计限量，解析不了记 note。
 
 use crate::limits::MAX_METADATA_BYTES as MAX;
-use crate::sniff::{ExifAt, Format, IccAt, Probe};
+use crate::sniff::{self, ExifAt, Format, IccAt, Probe};
 use crate::{Cancel, Error};
 use std::{
     borrow::Cow,
@@ -40,6 +40,10 @@ pub struct Extracted {
     pub notes: Vec<String>,
     pub(crate) unreadable: Vec<String>,
     pub(crate) unreadable_marker: bool,
+    /// `Raw profile type …` 文字块、APP13 里有标识：带不走的，整理时要删这些块就得停。
+    pub(crate) buried_block: bool,
+    /// 同上，EXIF 里的 IPTC、Photoshop 块。
+    pub(crate) buried_exif: bool,
 }
 
 impl Extracted {
@@ -112,6 +116,40 @@ pub(crate) fn possible_marker(raw: &[u8]) -> bool {
                     })
             })
     })
+}
+
+/// 要丢的一份 XMP 里有没有标识的影子；读得懂的，只声明了命名空间、没写标识的不算。
+fn xmp_marker(raw: &[u8]) -> bool {
+    match xmp::packet(raw).filter(|xml| xmp::aigc_values(xml).is_ok()) {
+        Some(xml) => possible_marker(xml.replace(xmp::AIGC, "").as_bytes()),
+        None => possible_marker(raw),
+    }
+}
+
+/// ImageMagick 的 `Raw profile type …`（ICC 除外）里有没有标识。内容是十六进制，前面有名字、长度两行；
+/// 不管这两行怎么写，把十六进制的字都收下来，错开半个字节的两种读法都看。
+fn profile_marker(content: &[u8]) -> bool {
+    let digits: Vec<u8> = content
+        .iter()
+        .filter_map(|&c| char::from(c).to_digit(16).map(|d| d as u8))
+        .collect();
+    let decode = |digits: &[u8]| -> Vec<u8> {
+        let (pairs, _) = digits.as_chunks::<2>();
+        pairs.iter().map(|[hi, lo]| hi << 4 | lo).collect()
+    };
+    aigc::shaped(content)
+        || aigc::shaped(&decode(&digits))
+        || aigc::shaped(&decode(digits.get(1..).unwrap_or(&[])))
+}
+
+/// Photoshop 的资源大了会拆在几段 APP13 里，接起来再看。
+fn app13_marker(segments: &[Vec<u8>]) -> bool {
+    let joined: Vec<u8> = segments
+        .iter()
+        .flat_map(|s| s.strip_prefix(b"Photoshop 3.0\0").unwrap_or(s))
+        .copied()
+        .collect();
+    aigc::shaped(&joined)
 }
 
 /// 一份文件里解压、拼接元数据的总额度：每块各自不超还不够，很多小块能一起撑爆内存。
@@ -275,6 +313,43 @@ pub(crate) fn icc_bytes(
     }
 }
 
+/// JPEG 的扩展 XMP，按 GUID 分组、照偏移拼。`Err` 是拼不齐的（缺段、重叠、总长不一、超限），里面是看得到的字。
+pub(crate) fn extended_xmp(bytes: &[u8], probe: &Probe) -> Vec<Result<Vec<u8>, Vec<u8>>> {
+    let word = |raw: &[u8], at: usize| {
+        u32::from_be_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]) as usize
+    };
+    let mut out = Vec::new();
+    // GUID → （总长、偏移、内容）
+    type Part<'a> = (usize, usize, &'a [u8]);
+    let mut groups = std::collections::BTreeMap::<&[u8], Vec<Part<'_>>>::new();
+    for r in &probe.blocks.extended_xmp_ranges {
+        let raw = &bytes[r.clone()];
+        if raw.len() < 40 {
+            out.push(Err(raw.to_vec()));
+            continue;
+        }
+        groups
+            .entry(&raw[..32])
+            .or_default()
+            .push((word(raw, 32), word(raw, 36), &raw[40..]));
+    }
+    for (_, mut parts) in groups {
+        parts.sort_by_key(|(_, offset, _)| *offset);
+        let total = parts[0].0;
+        let mut joined = Vec::new();
+        let mut whole = total <= MAX;
+        for (size, offset, part) in parts {
+            whole &= size == total && offset == joined.len();
+            // 重叠的只接没有的那截，标识不会被接断
+            let seen = joined.len().saturating_sub(offset).min(part.len());
+            joined.extend_from_slice(&part[seen..]);
+        }
+        whole &= joined.len() == total;
+        out.push(if whole { Ok(joined) } else { Err(joined) });
+    }
+    out
+}
+
 pub fn extract(bytes: &[u8], probe: &Probe) -> Extracted {
     // 没有别人拿着这个取消，不会中途停
     extract_with(bytes, probe, &Cancel::new()).unwrap_or_default()
@@ -335,6 +410,13 @@ pub(crate) fn extract_with(
         };
         out.unreadable("EXIF", raw);
     }
+    if let Some(data) = &out.exif {
+        out.buried_exif = match exif::photoshop(data) {
+            Ok(blocks) => blocks.iter().any(|raw| aigc::shaped(raw)),
+            // 整个文件就是 TIFF 的，别拿像素去碰运气
+            Err(_) => !out.whole_tiff && aigc::shaped(data),
+        };
+    }
     if let Some(data) = out.exif.take() {
         match ::exif::Reader::new().read_raw(data.clone()) {
             Ok(e) => {
@@ -368,26 +450,16 @@ pub(crate) fn extract_with(
     }
     cancel.check()?;
     // 扩展包不搬；按 GUID 和偏移重组，防止标识跨段时漏查。
-    let mut groups = std::collections::BTreeMap::<&[u8], Vec<(u32, &[u8])>>::new();
-    for r in &b.extended_xmp_ranges {
-        let raw = &bytes[r.clone()];
-        if raw.len() < 40 {
-            out.unreadable("扩展 XMP", raw);
-            continue;
-        }
-        let offset = u32::from_be_bytes(raw[36..40].try_into().unwrap());
-        groups
-            .entry(&raw[..32])
-            .or_default()
-            .push((offset, &raw[40..]));
-    }
-    for (_, mut parts) in groups {
-        parts.sort_by_key(|(offset, _)| *offset);
-        let joined: Vec<u8> = parts
-            .into_iter()
-            .flat_map(|(_, part)| part.iter().copied())
-            .collect();
-        out.unreadable("扩展 XMP", &joined);
+    for joined in extended_xmp(bytes, probe) {
+        let (Ok(raw) | Err(raw)) = &joined;
+        // 重叠的几段写得不一样时，拼的那份只留了一种，每段再各看一遍
+        let marker = xmp_marker(raw)
+            || joined.is_err()
+                && b.extended_xmp_ranges
+                    .iter()
+                    .any(|r| possible_marker(&bytes[r.clone()]));
+        let size = raw.len();
+        out.lost("扩展 XMP", marker, size > MAX);
     }
     if !out.whole_tiff
         && let Some(data) = out.exif.as_ref()
@@ -416,12 +488,17 @@ pub(crate) fn extract_with(
         }
     }
     let png = probe.format == Format::Png;
+    let gif = probe.format == Format::Gif;
     let plain = b.xmp.iter().map(|r| (std::slice::from_ref(r), false));
     let items = b.heif_xmp.iter().filter(|_| !b.malformed_heif);
     for (ranges, item) in plain.chain(items.map(|rs| (rs.as_slice(), true))) {
         cancel.check()?;
         let raw = if item {
             budget.joined(bytes, ranges).map(Cow::Owned)
+        } else if gif {
+            budget
+                .joined(bytes, &sniff::gif_packet(bytes, &ranges[0]))
+                .map(Cow::Owned)
         } else {
             bytes.get(ranges[0].clone()).map(Cow::Borrowed)
         };
@@ -448,6 +525,7 @@ pub(crate) fn extract_with(
                     out.xmp.push(packet.to_string());
                 } else {
                     out.unreadable("XMP", &xml);
+                    out.unreadable_marker |= gif && possible_marker(&bytes[ranges[0].clone()]);
                 }
             }
             Content::Whole(xml) => out.unreadable("XMP", &xml),
@@ -475,7 +553,19 @@ pub(crate) fn extract_with(
             continue;
         };
         let key: String = key.iter().map(|&c| char::from(c)).collect();
-        let text = match text_content(*kind, rest, &mut budget) {
+        let profile = profile_kind(&key);
+        let content = text_content(*kind, rest, &mut budget);
+        if profile.is_some() {
+            out.buried_block |= match &content {
+                Content::Whole(text) => profile_marker(text),
+                // XMP 没解全，标识可能在后半截
+                Content::Cut { seen, .. } => {
+                    matches!(profile.as_deref(), Some("xmp" | "app1")) || profile_marker(seen)
+                }
+                Content::Bad => false,
+            };
+        }
+        let text = match content {
             Content::Whole(text) if valid_crc(bytes, r) => text_string(*kind, &text),
             // 坏块也解开看一眼有没有标识
             Content::Whole(text) => {
@@ -500,6 +590,12 @@ pub(crate) fn extract_with(
             Some(raw) if key == "AIGC" => {
                 out.aigc
                     .push(Mark::explicit("png_text", raw, &mut out.notes));
+            }
+            // XMP 只该写在 `iTXt` 里；写在别的块里也有软件读，当读不懂的 XMP
+            Some(raw) if key.eq_ignore_ascii_case("XML:com.adobe.xmp") => {
+                let marker = xmp_marker(raw.as_bytes());
+                out.lost("XMP", marker, false);
+                continue;
             }
             Some(_) => {}
             None => {
@@ -530,6 +626,7 @@ pub(crate) fn extract_with(
             }
         }
     }
+    out.buried_block |= app13_marker(&out.app13);
     let chunks = b
         .c2pa
         .iter()
@@ -564,17 +661,28 @@ pub(crate) fn likely_marker(raw: &[u8]) -> bool {
         })
 }
 
+/// `Raw profile type …` 存的是哪一种，小写；ICC 不算。
+fn profile_kind(key: &str) -> Option<String> {
+    let key = key.to_ascii_lowercase();
+    let kind = key.strip_prefix("raw profile type ")?;
+    (!matches!(kind, "icc" | "icm")).then(|| kind.to_string())
+}
+
 pub fn location_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     // ImageMagick 把整份 EXIF、XMP、IPTC 写成十六进制放在这种键里
-    if let Some(kind) = key.strip_prefix("raw profile type ") {
-        return !matches!(kind, "icc" | "icm");
+    if key.starts_with("raw profile type ") {
+        return profile_kind(&key).is_some();
     }
     [
         "gps",
         "location",
         "city",
         "country",
+        "province",
+        ":state",
+        "latitude",
+        "longitude",
         "serialnumber",
         "ownername",
     ]

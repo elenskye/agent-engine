@@ -1,6 +1,6 @@
 # engine-image 设计稿
 
-1.7.0 第 1 期写的设计，第 3 期起照它实现：读图、整理图、看局部、画 SVG、本机识别图里的字和找字，另给 PDF 和三家 Office 引擎当底层库用。范围和分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接到第 3 期写 `toolkit.md`。和计划不一样的地方以本文为准。
+读图、整理图、看局部、画 SVG、本机识别图里的字和找字，另给 PDF 和三家 Office 引擎当底层库用。为什么这样选见 `decisions.md`；调用方怎么接见 `toolkit.md`。
 
 ## 1. 分层和 feature
 
@@ -30,7 +30,7 @@
   | 全开（加音频的解码、VAD、WebSocket） | 24 秒 | 5.08 MB | 124 |
 
   Vision、ImageIO、AudioToolbox 都是系统框架，几乎不占体积；重的是 `image` 和 `resvg`（含字体排版），约多 4.4 MB、二十秒编译。`engine` 和两家 App 本来就是十几 MB 起，能接受；不再往下拆。
-- **依赖**（第 3 期登记进 `THIRD_PARTY.md`）：`image` ^0.25（关掉默认 feature，只开 `png`、`jpeg`、`gif`、`webp`、`tiff`、`bmp`，不开 `rayon`）、`resvg` ^0.51（`text`、`system-fonts`、`memmap-fonts`，不开 `raster-images` 以外的网络能力）、`flate2`（限量解压、PNG 元数据块 CRC）、`kamadak-exif` ^0.6（读 EXIF）；Mac 上 `objc2-image-io`、`objc2-core-graphics`、`objc2-vision`（PDF 已经在用的那一系）。XMP 用仓库已有的 roxmltree 按命名空间和字节范围解析（只编辑 §6.2 的 RDF 写法）。
+- **依赖**（登记在 `THIRD_PARTY.md`）：`image` ^0.25（关掉默认 feature，只开 `png`、`jpeg`、`gif`、`webp`、`tiff`、`bmp`，不开 `rayon`）、`resvg` ^0.51（`text`、`system-fonts`、`memmap-fonts`，不开 `raster-images` 以外的网络能力）、`flate2`（限量解压、PNG 元数据块 CRC）、`kamadak-exif` ^0.6（读 EXIF）；Mac 上 `objc2-image-io`、`objc2-core-graphics`、`objc2-vision`（PDF 已经在用的那一系）。XMP 用仓库已有的 roxmltree 按命名空间和字节范围解析（只编辑 §6.2 的 RDF 写法）。
 - **非 Mac**：纯 Rust 的照常；HEIC、AVIF、转色、识别报 `unsupported`。
 
 ## 2. 位置
@@ -54,11 +54,11 @@
 
 **图像数据写没写全**（`sniff::structure`，不解码）：PNG 要有 IDAT 和 IEND（索引色还要 PLTE），JPEG 要有扫描数据和 EOI，GIF 要有图像块和结尾，WebP 要有图像块、不短于自报的长度；CRC 不查，结尾之后的附加数据不管。没有图像数据的报 `decode_failed`，`image_info` 照读并注明；有数据但没写到结尾的不走「原样交回」「只换元数据」，解得开就重新编码并说明。
 
-解码前先看像素数；解码、缩放、编码之间查取消。实测（第 3 期，M3 Pro）：5000 万像素的 PNG 解码、缩一半、编 JPEG 峰值 846 MB；5100 万像素的 HEIC 边解边缩到长边 2400 峰值 306 MB、3 秒；1 亿像素（10000×10000）裁 1000×800 一块：JPEG 峰值 27 MB、0.06 秒（系统只解用到的部分），PNG 峰值 407 MB、0.33 秒（`examples/peak.rs`）。
+解码前先看像素数；解码、缩放、编码之间查取消。实测（M3 Pro）：5000 万像素的 PNG 解码、缩一半、编 JPEG 峰值 846 MB；5100 万像素的 HEIC 边解边缩到长边 2400 峰值 306 MB、3 秒；1 亿像素（10000×10000）裁 1000×800 一块：JPEG 峰值 27 MB、0.06 秒（系统只解用到的部分），PNG 峰值 407 MB、0.33 秒（`examples/peak.rs`）。
 
 ## 4. 六件工具
 
-都按需（不进常驻），费用都是「本机」。清单在 `tools/`（`image_ocr`、`image_find` 的草案在 `docs/drafts/`，第 5 期搬回）。
+都按需（不进常驻），费用都是「本机」。清单在 `tools/`。
 
 | 工具 | 看 / 改 | 参数（要紧的） | 交回 |
 | --- | --- | --- | --- |
@@ -93,20 +93,21 @@
 - 透明图出 JPEG 时铺白底，并在 `data` 里说明。
 - 16 位、CMYK 的 TIFF / JPEG：转成 8 位 sRGB；CMYK 只在 Mac 上转（经 CoreGraphics），非 Mac 报 `unsupported`。
 
-## 6. 元数据（第 4 期）
+## 6. 元数据
 
 ### 6.1 读
 
 | 什么 | 在哪读 | 交回 |
 | --- | --- | --- |
 | EXIF | JPEG APP1、PNG `eXIf`、WebP `EXIF`、TIFF 本身、HEIC 的 `Exif` 项（经 ImageIO） | 方向、拍摄时间、设备、镜头、完整经纬度和海拔、序列号有没有 |
-| XMP | JPEG APP1（含扩展 XMP）、PNG `iTXt XML:com.adobe.xmp`、WebP `XMP `、TIFF 700、HEIC `mime` 项 | 有没有；里面认得的属性（下面两行） |
+| XMP | JPEG APP1（含扩展 XMP）、PNG `iTXt XML:com.adobe.xmp`、WebP `XMP `、GIF 应用扩展 `XMP DataXMP`（整包直接放的、照子块分段的都认）、TIFF 700、HEIC `mime` 项 | 有没有；里面认得的属性（下面两行） |
 | ICC | JPEG APP2、PNG `iCCP`（有 `cICP` 时名字照 `cICP`）、WebP `ICCP`、TIFF 34675、HEIC `colr`（自己解析 box，非 Mac 也能读） | 描述名（如「Display P3」） |
 | AIGC 隐式标识 | XMP 的 `TC260:AIGC`（命名空间 `http://www.tc260.org.cn/ns/AIGC/1.0/`）；替代写法：EXIF `UserComment`、PNG `tEXt`/`iTXt` 的 `AIGC` 键 | 原文和解析出的字段（`Label`、`ContentProducer`、`ProduceID`、`ContentPropagator`、`PropagateID`、两个保留码）；几处都有且不一致时都列出并标「不一致」 |
 | C2PA | JPEG APP11 的 JUMBF（标签 `c2pa`）、PNG `caBX`、WebP `C2PA` 块、HEIC / AVIF 的 `uuid` box、TIFF / 别的看到 JUMBF 就报 | 有没有、在哪、清单存储的字节数、能不能搬（§6.3）；**不验签**，结果写「未验证」 |
 | 别的 | PNG 文字块（`tEXt` / `iTXt` / `zTXt`，键不是 `AIGC`、`XML:com.adobe.xmp` 的，如 SD 的 `parameters`、ImageMagick 的 `exif:*`）、JPEG 注释（`COM`）、Photoshop / IPTC 块（JPEG APP13） | 有哪些（文字块的键名、几段注释、有没有 APP13）；不读内容 |
 
-- 实测（第 4 期逐个核过）：豆包下载的图其实是 PNG（存成 `.jpg`），`TC260:AIGC` 写在 PNG 的 XMP（`iTXt XML:com.adobe.xmp`）里，值是一段 JSON 字符串；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段，不当标识）。可灵、通义写 PNG `tEXt` 的 `AIGC` 键，LiblibAI 写 `iTXt` 的 `AIGC` 键；元宝写 PNG `eXIf` 里 EXIF 的 `UserComment`（开头 8 字节字符集标记 `ASCII\0\0\0`），值多包了一层 `{"AIGC": {…}}`。值里的保留码可能是一段嵌套 JSON 字符串（元宝的 `TC260PG` 绑定），原样留着、不展开。
+- 实测：豆包下载的图其实是 PNG（存成 `.jpg`），`TC260:AIGC` 写在 PNG 的 XMP（`iTXt XML:com.adobe.xmp`）里，值是一段 JSON 字符串；同一个 `rdf:Description` 上还有 `exif:UserComment`（豆包自己的任务信息，不是国标字段，不当标识）。可灵、通义写 PNG `tEXt` 的 `AIGC` 键，LiblibAI 写 `iTXt` 的 `AIGC` 键；元宝写 PNG `eXIf` 里 EXIF 的 `UserComment`（开头 8 字节字符集标记 `ASCII\0\0\0`），值多包了一层 `{"AIGC": {…}}`。值里的保留码可能是一段嵌套 JSON 字符串（元宝的 `TC260PG` 绑定），原样留着、不展开。
+- SVG 的标识（`metadata` 里的、内嵌图自己带的）`image_info` 和 `image_render_svg` 读的是同一份；SVG 解析不了时尺寸照给，`notes` 说没读成标识。
 - 认标识：JSON 解析得出对象（或 `{"AIGC": 对象}`）、带 `Label` 才算；字段缺了的写 `null`。几处都有时逐字段比，不一样就标「不一致」。
 - EXIF `UserComment` 什么都可能写：哪一层有 `AIGC` 这个键（包在字符串里的 JSON 也看）的是标识，只在某个值里提到的是普通注释；不是 JSON、又提到 AIGC 的说不准，报 `metadata_unsupported`。
 - XMP 里 `TC260:AIGC` 只收得下文字：空的、写成 `rdf:resource` 的、几份 `rdf:li` 的报 `metadata_unsupported`。空标识搬过去前后核对都是空，等于没核对。
@@ -114,20 +115,22 @@
 
 ### 6.2 XMP 只认 RDF 的这几种写法
 
-属性写法（`rdf:Description` 上的 `ns:Prop="…"`）、元素写法（`<ns:Prop>…</ns:Prop>`）、`rdf:Alt`/`rdf:Seq`/`rdf:Bag` 取第一项。按命名空间 URI 认，不按前缀认。改 XMP 只动要改的那一个属性，别的字节原样留着；要改、要删的属性出现在认不得的结构里（`rdf:parseType`、嵌套资源里的同名属性）就不改，报 `metadata_unsupported`（不用动的属性在哪种结构里都不管）。JPEG 的扩展 XMP（`xmpNote:HasExtendedXMP` 指的那几段，多是 Photoshop 的历史和 Camera Raw 设置）不搬，删掉 `xmpNote:HasExtendedXMP`，`data` 里写「扩展 XMP 没搬」。
+属性写法（`rdf:Description` 上的 `ns:Prop="…"`）、元素写法（`<ns:Prop>…</ns:Prop>`）、`rdf:Alt`/`rdf:Seq`/`rdf:Bag` 取第一项。按命名空间 URI 认，不按前缀认。改 XMP 只动要改的那一个属性，别的字节原样留着；要改、要删的属性出现在认不得的结构里（`rdf:parseType`、嵌套资源里的同名属性）就不改，报 `metadata_unsupported`（不用动的属性在哪种结构里都不管）。JPEG 的扩展 XMP（`xmpNote:HasExtendedXMP` 指的那几段，多是 Photoshop 的历史和 Camera Raw 设置）不搬，删掉 `xmpNote:HasExtendedXMP`，`data` 里写「扩展 XMP 没搬」；里面有标识的报 `metadata_unsupported`。
 
 **读不懂的块**（坏的 EXIF、XMP 包、文字块 CRC 不对、坏 APP11、超了上限的 HEIF `iloc` / `iref`、范围互相重叠没法就地改的 EXIF、扩展 XMP、只换元数据时认不得的段和容器尾部的字节）：原始字节或解开的那截里有 `tc260.org.cn` 或 `aigc`（不分大小写，UTF-16 也认）的，和压缩的 XMP 没解全的，报 `metadata_unsupported`（保证不了标识完整）；没有的不搬，`dropped`、`notes` 和给模型的文字都写明（整份 EXIF 没了要说拍摄时间、设备也没了），图照常交回（为什么见 `decisions.md`）。AIGC 的值不是合法 JSON 时当标识原文照搬，字段全为 null。EXIF 里内嵌的 XMP（TIFF 标签 700）当一份 XMP 读：`keep` 随 EXIF 留，去位置、去全部时抽掉，里面的标识写到目标的 XMP。
+
+**整块删的东西里有标识**：PNG 的 `Raw profile type …`（ICC 除外，解压、解十六进制再看）、JPEG 的 APP13（几段接起来看）、EXIF 和 TIFF 里的 IPTC（0x83BB）和 Photoshop（0x8649）块，里面有写法像标识的，只要这次要删（去位置、去全部、换格式、来源是 TIFF）就报 `metadata_unsupported`，不搬运。像标识的写法有三种：带引号的键 `"AIGC":`；`"Label":` 和另一个标识字段（`ContentProducer`、`ProduceID` 等）的键同时在；TC260 命名空间下有值的 `AIGC` 属性或元素。不分大小写，引号转义过的、UTF-16 的也认；不解里面的容器，整块按字节看。正文里提到 AIGC（图片说明、关键词）、只声明了命名空间的不算。压缩的 `Raw profile type xmp`、`APP1` 没解全的也报。
 
 ### 6.3 搬（`image_prep` 交出新图时）
 
 | 东西 | `keep`（默认） | `strip_location` | `strip_all` |
 | --- | --- | --- | --- |
-| EXIF | 带；方向改成 1、宽高改成新的；缩略图（IFD1）去掉 | 去掉 GPS 整个 IFD、`MakerNote`（厂商私有，可能带位置和序列号）、机身和镜头序列号、`CameraOwnerName` | 去掉 |
-| XMP | 带；`tiff:Orientation`、`exif:PixelXDimension` 这类跟着改 | 去掉 `exif:GPS*`、`photoshop:City`/`State`/`Country`、`Iptc4xmpCore:Location`/`CountryCode` 和 `Iptc4xmpExt:LocationShown`/`LocationCreated`、`exifEX:BodySerialNumber`/`LensSerialNumber`、`aux:SerialNumber`、XMP 里的缩略图；认不得结构、删不干净时报 `metadata_unsupported`，不交半干净的图 | 去掉 |
+| EXIF | 带；方向改成 1、宽高改成新的；缩略图（IFD1）去掉 | 去掉 GPS 整个 IFD、`MakerNote`（厂商私有，可能带位置和序列号）、机身和镜头序列号、`CameraOwnerName`、IFD0 里的 IPTC（0x83BB）和 Photoshop（0x8649）块 | 去掉 |
+| XMP | 带；`tiff:Orientation`、`exif:PixelXDimension` 这类跟着改 | 去掉：不管哪个命名空间，`GPS` 开头的、`SerialNumber` / `OwnerName` 结尾的（大疆的坐标和机身号写在自己的命名空间里），和 `LocationShown`、`LocationCreated`、`CountryCode`、`CountryName`、`ProvinceState`、`Sublocation`；`photoshop`、`Iptc4xmpCore`、`Iptc4xmpExt` 的 `City`、`State`、`Country`、`Location`、`WorldRegion`；XMP 里的缩略图。认不得结构、删不干净时报 `metadata_unsupported`，不交半干净的图 | 去掉 |
 | ICC | 转了 sRGB 就换成 sRGB（或不写，PNG 写 `sRGB` 块）；没转就原样带 | 同左 | 不写（像素已是 sRGB） |
 | AIGC 标识 | **一直带**：每一处原样搬到目标格式对应的位置（XMP 的照 XMP 写，替代写法照替代写法写），不合并、不改值；几处不一致时都留着并报「不一致」 | 一直带 | 一直带（国标要求不能去掉），并在 `data` 里说明 |
 | C2PA | 能搬就搬（下面），结果写「凭证原样嵌进新图；图改过，验证器会显示凭证和内容不符；未验证」 | 搬，但说明「凭证里可能还有位置和缩略图」 | 去掉，结果写「删掉了内容凭证」（站主 2026-12-21 定） |
-| 别的（站主 2026-12-22 定） | 同格式才搬：PNG → PNG 带文字块，JPEG → JPEG 带注释和 APP13；换格式不搬，列进 `dropped` | APP13 整块去掉（IPTC 可能有城市、地点，Photoshop 资源里有缩略图）；文字块里键名像位置、序列号的去掉（含 `gps`、`location`、`city`、`country`、`serialnumber`、`ownername`，不分大小写，如 ImageMagick 的 `exif:GPSLatitude`；`Raw profile type` 除 ICC 外也去）；别的文字块和注释留着 | 去掉 |
+| 别的（站主 2026-12-22 定） | 同格式才搬：PNG → PNG 带文字块，JPEG → JPEG 带注释和 APP13；换格式不搬，列进 `dropped` | APP13 整块去掉（IPTC 可能有城市、地点，Photoshop 资源里有缩略图）；文字块里键名像位置、序列号的去掉（含 `gps`、`location`、`city`、`country`、`province`、`:state`、`latitude`、`longitude`、`serialnumber`、`ownername`，不分大小写，如 ImageMagick 的 `exif:GPSLatitude`；`Raw profile type` 除 ICC 外也去）；别的文字块和注释留着 | 去掉 |
 
 - **EXIF 怎么改**：在原来那份 TIFF 结构上就地改，不重新排（厂商私有的 `MakerNote` 里有按原位置算的偏移，重排会坏）：方向的值写 1；Exif 子 IFD 的 `PixelXDimension` / `PixelYDimension`、IFD0 的 `ImageWidth` / `ImageLength` 有就改成新宽高；去掉的条目从 IFD 里抽掉（后面的条目前移、条目数减一、下一个 IFD 的指针跟着前移），它在外面的值、整个 GPS IFD、IFD1 和缩略图的字节一律清零，原图的位置不会留在新文件里。核对看的是原来放这些值的地方清没清零、条目还在不在，不在全文件里搜同样的值（速度 0、分辨率 72 这种到处都有）。原图是 TIFF 文件（整个文件就是 TIFF）时 IFD0 是图像结构，不能照搬：新写一份，只带 IFD0 里描述性的几项（`Make`、`Model`、`DateTime`、`Artist`、`Copyright`、`Software`、`ImageDescription`、分辨率，方向写 1）和 Exif、GPS 子 IFD（`strip_location` 不带 GPS 和序列号），不带 `MakerNote`。
 - **AIGC 标识写在哪**：XMP 里的跟着 XMP 走；EXIF `UserComment` 里的跟着 EXIF 走；PNG 文字块里的：出 PNG 照原样（同一种块、同一个键）写，出 JPEG 时 JPEG 没有文字块，改写进 XMP 的 `TC260:AIGC`（目标格式的通用写法，值是原来那段文字）；XMP 里已有不一样的 `TC260:AIGC` 时写进 EXIF 的 `UserComment`。`strip_all` 时别的都去掉，只留标识：XMP 里的写成只有 `TC260:AIGC` 一项的最小 XMP，EXIF 里的写成只有 `UserComment` 的最小 EXIF，文字块照原样。
@@ -190,7 +193,7 @@ let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(
 
 - **原样交回**：PNG、JPEG、GIF，方向是 1、在上限以内、文件写全了（§3）。动图、CMYK、16 位、非 sRGB 的 ICC 都不动。
 - **位置和序列号一律去掉**（站主 2026-12-22 定）：规则就是 §6.3 的 `strip_location`，拍摄时间、机型、AIGC 标识照留，去掉了就在 `notes` 说一句（重新编码的并进转换那句）。
-  - **能原样插的**先看有没有要去的（`meta/private.rs`）：GPS、序列号、机主名、`MakerNote`、XMP / IPTC 的地点、扩展 XMP 里的、键名像位置的 PNG 文字块、读不懂的 EXIF / XMP、附加图像里的 EXIF。没有就原字节交回；有就只换元数据，像素数据逐字节不变，动画也在。这时未知段和附加数据（HDR 增益图、实况照片的视频）照 §6.3 一起去掉。GIF 只有 XMP 会写位置，在原处抹成空格。
+  - **能原样插的**先看有没有要去的（`meta/private.rs`）：GPS、序列号、机主名、`MakerNote`、XMP / IPTC 的地点、扩展 XMP 里的（按 GUID、偏移拼回再解析，拼不齐、读不懂的整个去掉）、键名像位置的 PNG 文字块、写在 `tEXt` / `zTXt` 里的 XMP、读不懂的 EXIF / XMP、附加图像里的 EXIF 和 XMP。没有就原字节交回；有就只换元数据，像素数据逐字节不变，动画也在。这时未知段和附加数据（HDR 增益图、实况照片的视频）照 §6.3 一起去掉。GIF 只有 XMP 会写位置，在原处抹成空格，读不懂的整份抹掉。去完反而超过字节上限的（压缩的 XMP 改成了明文）报 `too_large`。
   - **单独去不干净的**（XMP 结构认不得、EXIF 范围重叠）：EXIF、XMP 整份不要，只留 AIGC 标识，并说明；标识也保不住才报 `metadata_unsupported`。
   - **SVG 里内嵌的照片**同样处理；去不掉的不留矢量，只插 PNG。
   - **C2PA 凭证**照 §6.3 原样搬、不查里面的位置：只有凭证里写了位置的图不动。
@@ -204,7 +207,7 @@ let p = engine_image::office::prepare(&bytes, file_name, &OfficeLimits::default(
 - **上限**由各家给：交进来的字节、写进文档的字节和像素（转出来的也查）、重新编码的长边；默认见 §3。
 - EMF、WMF、WDP、PDF 报 `unsupported` 并说清是什么。
 - 部件、关系、内容类型、共用部件的回收、各自的独立核对由各家自己管。
-- **核对共用的一段**（`verify`，只读，不用 `office` 和元数据写入的代码）：`bitmap(交来的, 部件)` 查部件里读不出位置和序列号、AIGC 标识一处不少，再比像素：`Same`（逐字节一样）、`Stripped`（只少了元数据，原图里确实有可能要去的才许）、`Redone`（重新编码过，宽高比由各家查）；`vector(部件)` 查 SVG 里内嵌的图。XMP 哪些属性算位置是和写入共用的一份名单，名单漏了它查不出，靠 exiftool 对真照片。
+- **核对共用的一段**（`verify`，只读，不用 `office` 和元数据写入的代码）：`bitmap(交来的, 部件)` 查部件里读不出位置和序列号、AIGC 标识一处不少（§6.2 整块删的东西里有标识的也不放过），字节和像素没超上限，再比像素：`Same`（逐字节一样）、`Stripped`（只少了元数据，原图里确实有可能要去的才许）、`Redone`（重新编码过，宽高比由各家查）；另设了字节、像素上限的用 `bitmap_within`（同一份 `OfficeLimits`），原图超了的才许 `Redone`，部件超了的一律不过（逐字节一样的也是）；`vector(部件)` 查 SVG 里内嵌的图。XMP 哪些属性算位置、扩展 XMP 怎么拼都另写一份，不和清理共用，改名单两边都要改；读不懂的 XMP 也不放过。
 - **认格式**只有一份：点名用 `sniff::recognize`（`Kind::name()` 小写、`label()` 给人看），宽高、DPI、方向、帧数用 `sniff::probe`。文件坏了时 `recognize` 仍点得出名，`probe` 报 `decode_failed`。各家的独立核对另有自己的读法，不并。
 
 ## 10. 出错种类

@@ -175,13 +175,8 @@ impl Tiff {
             for e in &entries {
                 let remove = erased
                     || drop_xmp && e.tag == 700
-                    || (strip
-                        && matches!(e.tag, 0x8825 | 0x927c | 0xa430 | 0xa431 | 0xa435 | 0xc62f));
-                if strip
-                    && (erased && !thumbnail
-                        || matches!(e.tag, 0x927c | 0xa430 | 0xa431 | 0xa435 | 0xc62f))
-                    && e.value.len() > 4
-                {
+                    || (strip && (e.tag == 0x8825 || private_tag(e.tag)));
+                if strip && (erased && !thumbnail || private_tag(e.tag)) && e.value.len() > 4 {
                     sensitive.push(e.value.clone());
                 }
                 if e.value.len() > 4 {
@@ -304,8 +299,8 @@ impl Tiff {
             if strip && e.tag == 0x014a {
                 return Err(bad());
             }
-            let remove = drop_xmp && e.tag == 700
-                || strip && matches!(e.tag, 0x8825 | 0x927c | 0xa430 | 0xa431 | 0xa435 | 0xc62f);
+            let remove =
+                drop_xmp && e.tag == 700 || strip && (e.tag == 0x8825 || private_tag(e.tag));
             if matches!(e.tag, 0x8769 | 0x8825) {
                 let child = self.one(e)? as usize;
                 if !main || child == at || child < 8 {
@@ -431,11 +426,7 @@ fn reduced_tiff(src: &Tiff, strip: bool) -> Result<Vec<u8>, Error> {
             let (children, _) = src.ifd(src.one(e)? as usize)?;
             let fields: Vec<Field> = children
                 .iter()
-                .filter(|e| {
-                    e.tag != 0x927c
-                        && e.tag != 0xa005
-                        && !(strip && matches!(e.tag, 0xa430 | 0xa431 | 0xa435 | 0xc62f))
-                })
+                .filter(|e| e.tag != 0x927c && e.tag != 0xa005 && !(strip && private_tag(e.tag)))
                 .map(&mut field)
                 .collect::<Result<_, Error>>()?;
             let ptr = out.write_ifd(&fields)?;
@@ -483,18 +474,43 @@ pub fn edit(bytes: &[u8], whole: bool, strip: bool, w: u32, h: u32) -> Result<Ve
     Ok(t.bytes)
 }
 
+/// 各目录里的 IPTC、Photoshop 块（0x83BB、0x8649），没有的交空的；第一个目录读不通才报错。
+pub(crate) fn photoshop(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+    let t = Tiff::new(bytes)?;
+    let main = t.u32(4)? as usize;
+    t.ifd(main)?;
+    let (mut pending, mut seen, mut out) = (vec![main], Vec::new(), Vec::new());
+    while let Some(at) = pending.pop() {
+        if seen.contains(&at) || seen.len() >= 8 {
+            continue;
+        }
+        seen.push(at);
+        let Ok((entries, next)) = t.ifd(at) else {
+            continue;
+        };
+        pending.push(next as usize);
+        for e in &entries {
+            match e.tag {
+                0x83bb | 0x8649 => out.push(t.bytes[e.value.clone()].to_vec()),
+                0x8769 => pending.extend(t.one(e).map(|at| at as usize)),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 去位置时连着去的：`MakerNote`、机主名、机身和镜头序列号，和可能写着地点的 IPTC、Photoshop 块。
+fn private_tag(tag: u16) -> bool {
+    matches!(
+        tag,
+        0x927c | 0xa430 | 0xa431 | 0xa435 | 0xc62f | 0x83bb | 0x8649
+    )
+}
+
 pub fn has_location(e: &::exif::Exif) -> bool {
-    e.fields().any(|f| {
-        f.tag.context() == ::exif::Context::Gps
-            || matches!(
-                f.tag,
-                ::exif::Tag::MakerNote
-                    | ::exif::Tag::BodySerialNumber
-                    | ::exif::Tag::LensSerialNumber
-                    | ::exif::Tag::CameraOwnerName
-            )
-            || f.tag.number() == 0xc62f
-    })
+    e.fields()
+        .any(|f| f.tag.context() == ::exif::Context::Gps || private_tag(f.tag.number()))
 }
 
 /// 有哪几类要去掉的，标签和 [`has_location`] 一致。
@@ -507,7 +523,7 @@ pub(crate) fn private(e: &::exif::Exif) -> super::private::Private {
             | ::exif::Tag::LensSerialNumber
             | ::exif::Tag::CameraOwnerName => out.serial = true,
             t if t.number() == 0xc62f => out.serial = true,
-            ::exif::Tag::MakerNote => out.other = true,
+            t if t.context() != ::exif::Context::Gps && private_tag(t.number()) => out.other = true,
             // 纬度、经度、目的地、区域名；只写了版本号、时间的不算带位置
             t if t.context() == ::exif::Context::Gps => {
                 if matches!(t.number(), 2 | 4 | 20 | 22 | 28) {

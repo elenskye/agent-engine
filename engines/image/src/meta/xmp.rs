@@ -115,22 +115,37 @@ pub(crate) fn aigc_in(doc: &Document<'_>) -> Result<Vec<String>, Error> {
     Ok(values)
 }
 
+/// 序列号、机主名，哪家的命名空间都算（大疆、微软各有自己的）。
+fn serial(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with("serialnumber") || name.ends_with("ownername")
+}
+
 fn location(ns: &str, name: &str) -> bool {
-    match ns {
-        EXIF => name.starts_with("GPS"),
-        "http://ns.adobe.com/photoshop/1.0/" => matches!(name, "City" | "State" | "Country"),
-        "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" => matches!(name, "Location" | "CountryCode"),
-        "http://iptc.org/std/Iptc4xmpExt/2008-02-29/" => {
-            matches!(name, "LocationShown" | "LocationCreated")
-        }
-        "http://cipa.jp/exif/1.0/" | "http://ns.adobe.com/exif/1.0/aux/" => matches!(
+    // 名字本身就说清了的不看命名空间：大疆的坐标写在自己的 `GpsLatitude` 里
+    if name.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("gps"))
+        || serial(name)
+        || matches!(
             name,
-            "BodySerialNumber"
-                | "LensSerialNumber"
-                | "SerialNumber"
-                | "CameraOwnerName"
-                | "OwnerName"
-        ),
+            "LocationShown"
+                | "LocationCreated"
+                | "CountryCode"
+                | "CountryName"
+                | "ProvinceState"
+                | "Sublocation"
+        )
+    {
+        return true;
+    }
+    match ns {
+        "http://ns.adobe.com/photoshop/1.0/"
+        | "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+        | "http://iptc.org/std/Iptc4xmpExt/2008-02-29/" => {
+            matches!(
+                name,
+                "City" | "State" | "Country" | "Location" | "WorldRegion"
+            )
+        }
         "http://ns.adobe.com/xap/1.0/" => name == "Thumbnails",
         "http://ns.adobe.com/xap/1.0/g/img/" => true,
         _ => false,
@@ -241,7 +256,7 @@ pub(crate) fn private(xml: &str) -> Result<super::private::Private, Error> {
     let mut see = |ns: Option<&str>, name: &str| {
         let ns = ns.unwrap_or("");
         if !location(ns, name) {
-        } else if name.ends_with("SerialNumber") || name.ends_with("OwnerName") {
+        } else if serial(name) {
             out.serial = true;
         } else if ns.starts_with("http://ns.adobe.com/xap/") {
             out.other = true;

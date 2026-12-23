@@ -1619,3 +1619,764 @@ fn rendering_an_svg_carries_its_marks() {
     .unwrap_err();
     assert_eq!(e.kind, "metadata_unsupported");
 }
+
+#[test]
+fn a_picture_shrunk_for_the_limit_passes_the_check() {
+    use engine_image::{office, verify};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(320, 240)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let limits = office::OfficeLimits {
+        max_pixels: 20_000,
+        ..Default::default()
+    };
+    let source = png.into_inner();
+    let p = office::prepare(&source, "pic.png", &limits, &Cancel::new()).unwrap();
+    assert!(p.raster.width < 320);
+    assert_eq!(
+        verify::bitmap_within(&source, &p.raster.bytes, &limits),
+        Ok(verify::Match::Redone)
+    );
+    // 没超上限的不许重新编码
+    assert!(verify::bitmap(&source, &p.raster.bytes).is_err());
+}
+
+#[test]
+fn removing_the_location_stays_within_the_byte_limit() {
+    use engine_image::office;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(320, 240)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut source = png.into_inner();
+    let xml = xmp_packet(&format!(
+        r#"<p:City xmlns:p="http://ns.adobe.com/photoshop/1.0/">City</p:City><d:title>photo</d:title>{}"#,
+        " ".repeat(4096)
+    ));
+    source.splice(33..33, xmp_chunk(&xml, true));
+    let limits = office::OfficeLimits {
+        max_bytes: source.len() + 100,
+        ..Default::default()
+    };
+    match office::prepare(&source, "pic.png", &limits, &Cancel::new()) {
+        Ok(p) => assert!(
+            p.raster.bytes.len() <= limits.max_bytes,
+            "{} > {}",
+            p.raster.bytes.len(),
+            limits.max_bytes
+        ),
+        Err(Error::TooLarge(_)) => (),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// 在 GIF 结尾前加一块 XMP；`split` 时照普通子块一段段写。
+fn gif_with_xmp(xml: &str, split: bool) -> Vec<u8> {
+    let mut gif = sample("anim.gif").to_vec();
+    let mut block = b"\x21\xff\x0bXMP DataXMP".to_vec();
+    if split {
+        for part in xml.as_bytes().chunks(255) {
+            block.push(part.len() as u8);
+            block.extend_from_slice(part);
+        }
+    } else {
+        block.extend_from_slice(xml.as_bytes());
+        block.push(1);
+        block.extend((0..=255u8).rev());
+    }
+    block.push(0);
+    let end = gif.len() - 1;
+    gif.splice(end..end, block);
+    gif
+}
+
+const DJI: &str = r#"<j:GpsLatitude xmlns:j="http://www.dji.com/drone-dji/1.0/">22.95</j:GpsLatitude><j:DroneSerialNumber xmlns:j="http://www.dji.com/drone-dji/1.0/">SN42</j:DroneSerialNumber>"#;
+
+#[test]
+fn marks_in_a_gif_reach_the_new_format() {
+    let xml = xmp_packet(&format!(
+        r#"<t:AIGC>{{"Label":"1","ProduceID":"demo"}}</t:AIGC><d:title>photo</d:title>{DJI}"#
+    ));
+    for split in [false, true] {
+        let source = gif_with_xmp(&xml, split);
+        assert_eq!(extracted(&source).aigc.len(), 1);
+        for (policy, title, place) in [
+            ("keep", true, true),
+            ("strip_location", true, false),
+            ("strip_all", false, false),
+        ] {
+            for format in ["png", "jpeg"] {
+                let out = call_bytes(
+                    "gif-mark",
+                    "a.gif",
+                    &source,
+                    "image_prep",
+                    json!({"format":format,"metadata":policy}),
+                )
+                .unwrap();
+                let new = extracted(attachment(&out));
+                assert_eq!(new.aigc.len(), 1, "{policy} {format}");
+                assert_eq!(new.aigc[0].raw, r#"{"Label":"1","ProduceID":"demo"}"#);
+                assert_eq!(new.xmp[0].contains("photo"), title, "{policy} {format}");
+                assert_eq!(new.xmp[0].contains("Gps"), place, "{policy} {format}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gif_is_cleaned_in_place_however_its_xmp_is_stored() {
+    use engine_image::{office, verify};
+    let prepare = |b: &[u8]| office::prepare(b, "a.gif", &Default::default(), &Cancel::new());
+    let mark = r#"<t:AIGC>{"Label":"1"}</t:AIGC>"#;
+    let located = xmp_packet(&format!("{mark}{DJI}<d:title>photo</d:title>"));
+    for split in [false, true] {
+        let source = gif_with_xmp(&located, split);
+        assert!(verify::bitmap(&source, &source).is_err());
+        let p = prepare(&source).unwrap();
+        assert_eq!(p.raster.bytes.len(), source.len());
+        assert_eq!(
+            verify::bitmap(&source, &p.raster.bytes),
+            Ok(verify::Match::Stripped)
+        );
+        let new = extracted(&p.raster.bytes);
+        assert_eq!(new.aigc.len(), 1);
+        assert!(new.xmp[0].contains("photo") && !new.xmp[0].contains("SN42"));
+
+        // 读不懂的整份抹掉；里面疑似有标识的不插
+        let p = prepare(&gif_with_xmp("<x:broken GPSLatitude", split)).unwrap();
+        assert!(!p.raster.unchanged);
+        assert!(!sniff::probe(&p.raster.bytes).unwrap().has_xmp());
+        let e = prepare(&gif_with_xmp("<x:broken AIGC", split)).unwrap_err();
+        assert_eq!(e.kind(), "metadata_unsupported");
+    }
+}
+
+#[test]
+fn image_info_reads_the_marks_in_an_svg() {
+    let source = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"><metadata>{}</metadata><rect width="80" height="50"/></svg>"#,
+        xmp_packet(r#"<t:AIGC>{"Label":"1"}</t:AIGC>"#)
+    );
+    let info = call_bytes("svg", "a.svg", source.as_bytes(), "image_info", json!({})).unwrap();
+    let png = call_bytes(
+        "svg",
+        "a.svg",
+        source.as_bytes(),
+        "image_render_svg",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(info.data["metadata"]["aigc"], png.data["aigc"]);
+}
+
+const GUID: &str = "DB98DCF5191AEBA61DB956F59A45E8FC";
+
+fn app1(head: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xe1];
+    out.extend_from_slice(&((head.len() + body.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(head);
+    out.extend_from_slice(body);
+    out
+}
+
+/// 扩展 XMP 拆成几段，每段一个 APP1。
+fn extension(xml: &str) -> Vec<Vec<u8>> {
+    let chunks = xml.as_bytes().chunks(60_000).enumerate();
+    chunks
+        .map(|(i, chunk)| {
+            let mut head = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
+            head.extend_from_slice(GUID.as_bytes());
+            head.extend_from_slice(&(xml.len() as u32).to_be_bytes());
+            head.extend_from_slice(&((i * 60_000) as u32).to_be_bytes());
+            app1(&head, chunk)
+        })
+        .collect()
+}
+
+fn jpeg_with(segments: &[Vec<u8>]) -> Vec<u8> {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 16)
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let mut jpeg = jpeg.into_inner();
+    jpeg.splice(20..20, segments.concat());
+    jpeg
+}
+
+const XAP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+/// 插进文档后读不出 `secret`，独立核对也拦得下原图、认得出只少了元数据。
+fn gone(source: &[u8], name: &str, secret: &str) {
+    use engine_image::{office, verify};
+    let p = office::prepare(source, name, &Default::default(), &Cancel::new()).unwrap();
+    assert!(!p.raster.unchanged, "{name} {secret}");
+    let kept = String::from_utf8_lossy(&p.raster.bytes);
+    assert!(!kept.contains(secret), "{name} {secret}");
+    if sniff::probe(source).unwrap().format == p.raster.format {
+        assert!(verify::bitmap(source, source).is_err(), "{name} {secret}");
+        assert_eq!(
+            verify::bitmap(source, &p.raster.bytes),
+            Ok(verify::Match::Stripped),
+            "{name} {secret}"
+        );
+    } else {
+        assert_eq!(
+            verify::bitmap(source, &p.raster.bytes),
+            Ok(verify::Match::Redone)
+        );
+    }
+}
+
+#[test]
+fn a_location_in_extended_xmp_is_removed() {
+    use engine_image::{office, verify};
+    let main = xmp_packet(&format!(
+        r#"<n:HasExtendedXMP xmlns:n="http://ns.adobe.com/xmp/note/">{GUID}</n:HasExtendedXMP>"#
+    ));
+    let source = |segments: Vec<Vec<u8>>| {
+        let mut all = vec![app1(XAP, main.as_bytes())];
+        all.extend(segments);
+        jpeg_with(&all)
+    };
+    let filler = format!("<d:description>{}</d:description>", "T".repeat(66_000));
+    let named = |ns: &str, name: &str| {
+        extension(&xmp_packet(&format!(
+            r#"{filler}<any:{name} xmlns:any="{ns}">Private</any:{name}>"#
+        )))
+    };
+    for (ns, name) in [
+        ("http://ns.adobe.com/photoshop/1.0/", "State"),
+        ("http://ns.adobe.com/photoshop/1.0/", "City"),
+        ("http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/", "Location"),
+        (
+            "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+            "LocationShown",
+        ),
+        ("http://ns.adobe.com/exif/1.0/", "GPSLatitude"),
+        ("http://ns.adobe.com/exif/1.0/aux/", "SerialNumber"),
+    ] {
+        let mut segments = named(ns, name);
+        assert_eq!(segments.len(), 2);
+        // 段的先后不管，照偏移拼
+        segments.reverse();
+        gone(&source(segments), "a.jpg", "Private");
+    }
+
+    // 没有位置的不动
+    let plain = source(extension(&xmp_packet(&filler)));
+    let p = office::prepare(&plain, "a.jpg", &Default::default(), &Cancel::new()).unwrap();
+    assert!(p.raster.unchanged);
+    assert_eq!(verify::bitmap(&plain, &plain), Ok(verify::Match::Same));
+
+    // 缺一段、重一段、不是 XML 的拼不出来，整个去掉
+    let segments = named("http://ns.adobe.com/photoshop/1.0/", "State");
+    gone(&source(vec![segments[1].clone()]), "a.jpg", "Private");
+    let segments = extension(
+        &xmp_packet(&format!(
+            r#"{filler}<p:State xmlns:p="http://ns.adobe.com/photoshop/1.0/">Private</p:State>"#
+        ))
+        .replace(r#"xmlns:t="http://www.tc260.org.cn/ns/AIGC/1.0/""#, ""),
+    );
+    let twice = vec![
+        segments[0].clone(),
+        segments[1].clone(),
+        segments[1].clone(),
+    ];
+    gone(&source(twice), "a.jpg", "Private");
+    gone(&source(extension("Private words")), "a.jpg", "Private");
+
+    // 里面有标识的不能跟着扔
+    let marked = extension(&xmp_packet(&format!(
+        r#"<t:AIGC>{{"Label":"1"}}</t:AIGC>{DJI}"#
+    )));
+    let e = office::prepare(
+        &source(marked),
+        "a.jpg",
+        &Default::default(),
+        &Cancel::new(),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind(), "metadata_unsupported");
+}
+
+/// 别的地方也藏得住位置：哪种格式、哪种块都一样去。
+#[test]
+fn a_location_is_removed_wherever_it_is_written() {
+    let dji = xmp_packet(DJI);
+    let state = xmp_packet(
+        r#"<p:State xmlns:p="http://ns.adobe.com/photoshop/1.0/">SN42</p:State><d:title>photo</d:title>"#,
+    );
+    gone(&jpeg_with(&[app1(XAP, dji.as_bytes())]), "a.jpg", "SN42");
+    gone(&png_with(&[xmp_chunk(&dji, false)]), "a.png", "SN42");
+    gone(&png_with(&[xmp_chunk(&state, true)]), "a.png", "SN42");
+    // XMP 写在 tEXt、zTXt 里
+    let text = [b"XML:com.adobe.xmp\0", state.as_bytes()].concat();
+    gone(&png_with(&[png_block(b"tEXt", &text)]), "a.png", "SN42");
+    let packed = [&b"XML:com.adobe.xmp\0\0"[..], &zlib(state.as_bytes())].concat();
+    gone(
+        &png_with(&[png_block(b"zTXt", &packed)]),
+        "a.png",
+        "com.adobe",
+    );
+    let key = png_block(b"tEXt", b"photoshop:State\0SN42");
+    gone(&png_with(&[key]), "a.png", "SN42");
+
+    // EXIF 主表里的 IPTC 块
+    let iptc = b"\x1c\x02\x5a\0\x04SN42".to_vec();
+    let exif = tiff(
+        vec![text_field(0x0110, "X100"), (0x83bb, 7, 9, iptc)],
+        vec![],
+        vec![],
+    );
+    gone(&jpeg_with(&[app1(b"Exif\0\0", &exif)]), "a.jpg", "SN42");
+    gone(&png_with(&[png_block(b"eXIf", &exif)]), "a.png", "SN42");
+
+    // 结尾后面附的图只有 XMP
+    let mut tail = jpeg_with(&[]);
+    let unmarked = state.replace(r#"xmlns:t="http://www.tc260.org.cn/ns/AIGC/1.0/""#, "");
+    tail.extend(jpeg_with(&[app1(XAP, unmarked.as_bytes())]));
+    gone(&tail, "a.jpg", "SN42");
+
+    // WebP 的 XMP 块
+    let mut webp = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 16)
+        .write_to(&mut webp, image::ImageFormat::WebP)
+        .unwrap();
+    let webp = webp.into_inner();
+    for xml in [dji, state] {
+        let mut chunk = b"XMP ".to_vec();
+        chunk.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(xml.as_bytes());
+        chunk.resize(chunk.len().next_multiple_of(2), 0);
+        let mut source = webp.clone();
+        source.extend(chunk);
+        let size = (source.len() - 8) as u32;
+        source[4..8].copy_from_slice(&size.to_le_bytes());
+        gone(&source, "a.webp", "SN42");
+    }
+}
+
+#[test]
+fn a_raw_iptc_profile_counts_as_removable() {
+    use engine_image::{office, verify};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 16)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut source = png.into_inner();
+    source.splice(
+        33..33,
+        png_block(
+            b"tEXt",
+            b"Raw profile type iptc\0\niptc\n       8\n1c025a0003414243\n",
+        ),
+    );
+    let p = office::prepare(&source, "pic.png", &Default::default(), &Cancel::new()).unwrap();
+    assert!(!p.raster.unchanged);
+    assert_eq!(
+        verify::bitmap(&source, &p.raster.bytes),
+        Ok(verify::Match::Stripped)
+    );
+}
+
+/// 一份 Photoshop 资源：编号、内容，凑成偶数。
+fn resource(id: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = b"8BIM".to_vec();
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(body);
+    out.resize(out.len().next_multiple_of(2), 0);
+    out
+}
+
+fn app13(body: &[u8]) -> Vec<u8> {
+    let mut out = app1(b"Photoshop 3.0\0", body);
+    out[1] = 0xed;
+    out
+}
+
+/// ImageMagick 的写法：名字一行、长度一行，再是一行行十六进制。
+fn raw_profile(name: &str, body: &[u8], compressed: bool) -> Vec<u8> {
+    let mut text = format!("\n{name}\n{:8}\n", body.len());
+    for row in body.chunks(36) {
+        text.extend(row.iter().map(|b| format!("{b:02x}")));
+        text.push('\n');
+    }
+    let mut data = format!("Raw profile type {name}\0").into_bytes();
+    if compressed {
+        data.push(0);
+        data.extend(zlib(text.as_bytes()));
+        png_block(b"zTXt", &data)
+    } else {
+        data.extend(text.into_bytes());
+        png_block(b"tEXt", &data)
+    }
+}
+
+/// 16×16 的 TIFF，主表里多一条。
+fn tiff_with(tag: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(16, 16)
+        .write_to(&mut out, image::ImageFormat::Tiff)
+        .unwrap();
+    let mut out = out.into_inner();
+    let at = u32::from_le_bytes(out[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes([out[at], out[at + 1]]);
+    let mut table = out[at..at + 2 + 12 * usize::from(count)].to_vec();
+    table[..2].copy_from_slice(&(count + 1).to_le_bytes());
+    table.extend_from_slice(&tag.to_le_bytes());
+    table.extend_from_slice(&1u16.to_le_bytes());
+    table.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    table.extend_from_slice(&(out.len() as u32).to_le_bytes());
+    table.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(body);
+    let at = out.len() as u32;
+    out[4..8].copy_from_slice(&at.to_le_bytes());
+    out.extend(table);
+    out
+}
+
+/// 去位置时整块删掉的东西里有标识：报错，不能跟着没了；没有标识的照删。
+#[test]
+fn a_mark_inside_a_removed_block_is_never_lost() {
+    use engine_image::{office, verify};
+    let mark = r#"<t:AIGC>{"Label":"1","ProduceID":"demo"}</t:AIGC>"#;
+    // 没有标识的那份也声明了标识的命名空间
+    let xml = |marked: bool| xmp_packet(&format!("{}{DJI}", if marked { mark } else { "" }));
+    let comment = |marked: bool| {
+        let text = if marked {
+            r#"{"AIGC":{"Label":"1"}}"#
+        } else {
+            "shot on a phone"
+        };
+        let data = [b"ASCII\0\0\0", text.as_bytes()].concat();
+        tiff(vec![], vec![(0x9286, 7, data.len() as u32, data)], vec![])
+    };
+    // 前面垫一份 IPTC（写着城市）和缩略图，标识不在第一条
+    let photoshop = |marked: bool| {
+        [
+            resource(0x0404, b"\x1c\x02\x5a\0\x04SN42"),
+            resource(0x040c, &[0xd8; 301]),
+            resource(0x0424, xml(marked).as_bytes()),
+        ]
+        .concat()
+    };
+    let xap = |marked: bool| [XAP, xml(marked).as_bytes()].concat();
+    let split = |marked: bool| {
+        let all = photoshop(marked);
+        let (a, b) = all.split_at(all.len() - 250);
+        jpeg_with(&[app13(a), app13(b)])
+    };
+    let exif = |marked: bool| {
+        let body = photoshop(marked);
+        tiff(vec![(0x8649, 1, body.len() as u32, body)], vec![], vec![])
+    };
+    type Make<'a> = Box<dyn Fn(bool) -> Vec<u8> + 'a>;
+    let cases: Vec<(&str, Make<'_>)> = vec![
+        (
+            "xmp.png",
+            Box::new(|m| png_with(&[raw_profile("xmp", xml(m).as_bytes(), true)])),
+        ),
+        (
+            "text-xmp.png",
+            Box::new(|m| png_with(&[raw_profile("xmp", xml(m).as_bytes(), false)])),
+        ),
+        (
+            "app1.png",
+            Box::new(|m| png_with(&[raw_profile("APP1", &xap(m), true)])),
+        ),
+        (
+            "exif.png",
+            Box::new(|m| {
+                let body = [b"Exif\0\0".to_vec(), comment(m)].concat();
+                png_with(&[raw_profile("exif", &body, true)])
+            }),
+        ),
+        (
+            "iptc.png",
+            Box::new(|m| png_with(&[raw_profile("iptc", &photoshop(m), true)])),
+        ),
+        (
+            "8bim.png",
+            Box::new(|m| png_with(&[raw_profile("8bim", &photoshop(m), false)])),
+        ),
+        (
+            "exif-block.png",
+            Box::new(|m| png_with(&[png_block(b"eXIf", &exif(m))])),
+        ),
+        (
+            "app13.jpg",
+            Box::new(|m| jpeg_with(&[app13(&photoshop(m))])),
+        ),
+        ("split.jpg", Box::new(split)),
+        (
+            "exif.jpg",
+            Box::new(|m| jpeg_with(&[app1(b"Exif\0\0", &exif(m))])),
+        ),
+        ("irb.tif", Box::new(|m| tiff_with(0x8649, &photoshop(m)))),
+    ];
+    for (name, make) in &cases {
+        let marked = make(true);
+        let prepare = |b: &[u8]| office::prepare(b, name, &Default::default(), &Cancel::new());
+        let p = prepare(&make(false)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(!p.raster.unchanged, "{name}");
+        assert!(
+            verify::bitmap(&make(false), &p.raster.bytes).is_ok(),
+            "{name}"
+        );
+        // 独立核对自己也看得出少了标识
+        assert_eq!(
+            verify::bitmap(&marked, &p.raster.bytes),
+            Err("的 AI 生成标识和原图不一样".into()),
+            "{name}"
+        );
+        let e = prepare(&marked).map(|p| p.notes).unwrap_err();
+        assert_eq!(e.kind(), "metadata_unsupported", "{name}");
+        for policy in ["strip_location", "strip_all"] {
+            for (source, ok) in [(&marked, false), (&make(false), true)] {
+                let out = call_bytes(
+                    "removed-mark",
+                    name,
+                    source,
+                    "image_prep",
+                    json!({"metadata":policy}),
+                );
+                match out {
+                    Ok(_) => assert!(ok, "{name} {policy}"),
+                    Err(e) => assert!(!ok && e.kind == "metadata_unsupported", "{name} {e:?}"),
+                }
+            }
+        }
+    }
+    // 全留的：原样交回没事，换格式时这些块带不走
+    let keep = |name: &str, source: &[u8], format: &str| {
+        call_bytes(
+            "removed-mark-keep",
+            name,
+            source,
+            "image_prep",
+            json!({"format":format,"metadata":"keep"}),
+        )
+    };
+    for (name, make) in &cases {
+        let (same, other) = match name.rsplit_once('.').unwrap().1 {
+            "png" => ("png", "jpeg"),
+            "jpg" => ("jpeg", "png"),
+            // 整个文件就是 TIFF 的，换了格式只带描述性的几项
+            _ => ("", "png"),
+        };
+        if !same.is_empty() {
+            assert!(keep(name, &make(true), same).is_ok(), "{name}");
+        }
+        // EXIF 换格式照带，块还在里面
+        let carried = name.starts_with("exif-block") || *name == "exif.jpg";
+        assert_eq!(keep(name, &make(true), other).is_ok(), carried, "{name}");
+        assert!(keep(name, &make(false), other).is_ok(), "{name}");
+    }
+
+    // SVG 里嵌的图也一样
+    let hex = percent(&cases[7].1(true));
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><image width="40" height="30" href="data:image/jpeg,{hex}"/></svg>"#
+    );
+    let e = office::prepare(svg.as_bytes(), "a.svg", &Default::default(), &Cancel::new());
+    assert_eq!(e.unwrap_err().kind(), "metadata_unsupported");
+}
+
+fn percent(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("%{b:02X}")).collect()
+}
+
+#[test]
+fn a_part_over_the_limit_is_refused_even_when_unchanged() {
+    use engine_image::{office::OfficeLimits, verify};
+    let source = jpeg_with(&[]);
+    for limits in [
+        OfficeLimits {
+            max_pixels: 100,
+            ..Default::default()
+        },
+        OfficeLimits {
+            max_bytes: source.len() - 1,
+            ..Default::default()
+        },
+    ] {
+        assert!(verify::bitmap_within(&source, &source, &limits).is_err());
+        assert!(verify::bitmap_within(b"<svg/>", &source, &limits).is_err());
+    }
+    let limits = OfficeLimits::default();
+    assert_eq!(
+        verify::bitmap_within(&source, &source, &limits),
+        Ok(verify::Match::Same)
+    );
+}
+
+/// 整块要删的东西里：写法像标识的（键、属性）才算，正文里提到 AIGC 的不算。
+#[test]
+fn only_something_shaped_like_a_mark_blocks_the_removal() {
+    use engine_image::{office, verify};
+    let wide = |text: &str, le: bool| -> Vec<u8> {
+        let units = text.encode_utf16();
+        let bytes = units.flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() });
+        b"UNICODE\0".iter().copied().chain(bytes).collect()
+    };
+    let ascii = |text: &str| [b"ASCII\0\0\0", text.as_bytes()].concat();
+    let exif = |comment: Vec<u8>| {
+        tiff(
+            vec![],
+            vec![(0x9286, 7, comment.len() as u32, comment)],
+            vec![],
+        )
+    };
+    let caption = |text: &str| {
+        let mut out = b"\x1c\x02\x5a\0\x04Rome\x1c\x02\x78".to_vec();
+        out.extend_from_slice(&(text.len() as u16).to_be_bytes());
+        out.extend_from_slice(text.as_bytes());
+        out
+    };
+    let bare = r#"{"Label":"1","ContentProducer":"示例","ProduceID":"demo"}"#;
+    let xml = |body: &str| xmp_packet(body).into_bytes();
+    let attribute = |value: &str| {
+        xmp_packet("")
+            .replace("rdf:about=\"\"", &format!("rdf:about=\"\" t:AIGC={value}"))
+            .into_bytes()
+    };
+    // 说明、资源编号、raw profile 的名字、内容、是不是标识
+    let cases: Vec<(&str, u16, &str, Vec<u8>, bool)> = vec![
+        ("bare", 0x0422, "exif", exif(ascii(bare)), true),
+        ("utf-16 le", 0x0422, "exif", exif(wide(bare, true)), true),
+        ("utf-16 be", 0x0422, "exif", exif(wide(bare, false)), true),
+        (
+            "utf-16 keyed",
+            0x0422,
+            "exif",
+            exif(wide(r#"{"AIGC" : {"Label":"1"}}"#, true)),
+            true,
+        ),
+        (
+            "escaped",
+            0x0422,
+            "exif",
+            exif(ascii(r#"{"data":"{\"AIGC\":{\"Label\":\"1\"}}"}"#)),
+            true,
+        ),
+        (
+            "escaped as code points",
+            0x0422,
+            "exif",
+            exif(ascii(r#"{"data":"{\u0022AIGC\u0022:{}}"}"#)),
+            true,
+        ),
+        (
+            "entities",
+            0x0424,
+            "xmp",
+            xml(
+                "<d:source>{&quot;Label&quot;:&quot;1&quot;,&quot;ProduceID&quot;:&quot;demo&quot;}</d:source>",
+            ),
+            true,
+        ),
+        ("attribute", 0x0424, "xmp", attribute("'demo'"), true),
+        ("element", 0x0424, "xmp", xml("<t:AIGC>demo</t:AIGC>"), true),
+        (
+            "nested",
+            0x0424,
+            "xmp",
+            xml("<t:AIGC><rdf:Alt><rdf:li>demo</rdf:li></rdf:Alt></t:AIGC>"),
+            true,
+        ),
+        (
+            "caption",
+            0x0404,
+            "iptc",
+            caption("AIGC conference 2026"),
+            false,
+        ),
+        (
+            "quoted caption",
+            0x0404,
+            "iptc",
+            caption(r#"The "AIGC" label, see www.tc260.org.cn"#),
+            false,
+        ),
+        (
+            "value",
+            0x0422,
+            "exif",
+            exif(ascii(r#"{"topic":"AIGC","Label":"x"}"#)),
+            false,
+        ),
+        (
+            "utf-16 value",
+            0x0422,
+            "exif",
+            exif(wide(r#"{"topic":"AIGC"}"#, true)),
+            false,
+        ),
+        (
+            "title",
+            0x0424,
+            "xmp",
+            xml("<d:title>AIGC conference</d:title>"),
+            false,
+        ),
+        ("empty attribute", 0x0424, "xmp", attribute("\"\""), false),
+        (
+            "empty element",
+            0x0424,
+            "xmp",
+            xml("<t:AIGC></t:AIGC>"),
+            false,
+        ),
+        ("closed element", 0x0424, "xmp", xml("<t:AIGC />"), false),
+    ];
+    let clean = |bytes: &[u8]| {
+        office::prepare(bytes, "a", &Default::default(), &Cancel::new()).map(|p| p.raster.bytes)
+    };
+    let none = {
+        let body = resource(0x0404, &caption("Rome"));
+        (
+            clean(&jpeg_with(&[app13(&body)])).unwrap(),
+            clean(&png_with(&[raw_profile("iptc", &body, true)])).unwrap(),
+        )
+    };
+    for (what, id, profile, body, marked) in cases {
+        let block = resource(id, &body);
+        let tiffs = tiff(
+            vec![(0x8649, 1, block.len() as u32, block.clone())],
+            vec![],
+            vec![],
+        );
+        for (at, source, part) in [
+            ("app13", jpeg_with(&[app13(&block)]), &none.0),
+            ("exif", jpeg_with(&[app1(b"Exif\0\0", &tiffs)]), &none.0),
+            (
+                "raw",
+                png_with(&[raw_profile(profile, &body, true)]),
+                &none.1,
+            ),
+            ("tiff", tiff_with(0x8649, &block), &none.1),
+        ] {
+            let checked = verify::bitmap(&source, part);
+            assert_eq!(checked.is_err(), marked, "{what} {at} {checked:?}");
+            match clean(&source) {
+                Ok(_) => assert!(!marked, "{what} {at}"),
+                Err(e) => assert!(
+                    marked && e.kind() == "metadata_unsupported",
+                    "{what} {at} {e:?}"
+                ),
+            }
+            let out = call_bytes(
+                "shaped",
+                "a",
+                &source,
+                "image_prep",
+                json!({"metadata":"strip_location"}),
+            );
+            assert_eq!(out.is_err(), marked, "{what} {at}");
+        }
+    }
+}

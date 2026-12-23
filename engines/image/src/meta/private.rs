@@ -1,6 +1,7 @@
 //! 原图里有没有插进文档前要去掉的（位置、序列号……），只看不改：没有就原字节交回（设计稿 §9）。
 //! 去的规则是 `strip_location`（`write.rs`、`exif.rs`、`xmp.rs`）；写出后的核对在 `crate::verify`，另一套读法。
 
+use super::write::{EXT_HEAD, XMP_HEAD};
 use super::{Extracted, exif, extract, xmp};
 use crate::sniff::Probe;
 
@@ -61,11 +62,12 @@ pub(crate) fn find(bytes: &[u8], probe: &Probe, extracted: &Extracted) -> Privat
                 .iter()
                 .any(|head| name.starts_with(head))
         });
-    let mut extended = Vec::new();
-    for r in &b.extended_xmp_ranges {
-        extended.extend_from_slice(bytes.get(r.start + 40..r.end).unwrap_or(&[]));
+    for joined in extract::extended_xmp(bytes, probe) {
+        out.add(match joined {
+            Ok(raw) => packet(&raw),
+            Err(_) => UNSURE,
+        });
     }
-    out.add(named(&extended));
     for block in &extracted.text {
         if extract::location_key(&block.key) {
             let key = block.key.to_ascii_lowercase();
@@ -93,19 +95,57 @@ pub(crate) fn find(bytes: &[u8], probe: &Probe, extracted: &Extracted) -> Privat
         if !matches!(raw.get(..4), Some(b"II*\0" | b"MM\0*")) {
             continue;
         }
-        match ::exif::Reader::new().read_raw(raw[..raw.len().min(MAX_EXIF)].to_vec()) {
+        let raw = &raw[..raw.len().min(MAX_EXIF)];
+        match ::exif::Reader::new().read_raw(raw.to_vec()) {
             Ok(e) => out.add(exif::private(&e)),
             Err(_) => out.other = true,
         }
+        for raw in exif::embedded_xmp(raw).unwrap_or_default() {
+            out.add(packet(&raw));
+        }
     }
+    // XMP 也一样；凭证改不得，里面的不看
+    let known = |at: usize| {
+        let mut ranges = b.xmp.iter().chain(&b.extended_xmp_ranges).chain(&b.c2pa);
+        ranges.any(|r| r.start <= at && at < r.end)
+    };
+    for at in positions(bytes, XMP_HEAD) {
+        let start = at + XMP_HEAD.len();
+        if known(at) || known(start) {
+            continue;
+        }
+        // 前面是 JPEG 的段头：FF E1 和两个字节的段长
+        let body = at.checked_sub(4).and_then(|segment| {
+            let len = match bytes[segment..at] {
+                [0xff, 0xe1, hi, lo] => usize::from(u16::from_be_bytes([hi, lo])),
+                _ => return None,
+            };
+            bytes.get(start..at - 2 + len)
+        });
+        out.add(body.map_or(UNSURE, packet));
+    }
+    out.other |= positions(bytes, EXT_HEAD).any(|at| !known(at) && !known(at + EXT_HEAD.len()));
     out
+}
+
+const UNSURE: Private = Private {
+    location: false,
+    serial: false,
+    other: true,
+};
+
+/// 一份 XMP 里有哪几类；解析不了的说不准。
+fn packet(raw: &[u8]) -> Private {
+    xmp::packet(raw)
+        .and_then(|xml| xmp::private(xml).ok())
+        .unwrap_or(UNSURE)
 }
 
 /// JPEG 里一份 EXIF 最多这么长（段长两个字节）。
 const MAX_EXIF: usize = 65_535;
 
 /// 每一处 `needle` 的起点。
-pub(crate) fn positions<'a>(bytes: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+fn positions<'a>(bytes: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let first = needle[0];
     let mut from = 0;
     std::iter::from_fn(move || {
@@ -120,27 +160,7 @@ pub(crate) fn positions<'a>(bytes: &'a [u8], needle: &'a [u8]) -> impl Iterator<
     })
 }
 
-/// 按属性名在原文里找（扩展 XMP 是几段拼的，不一定解析得了）。
-fn named(text: &[u8]) -> Private {
-    let has = |names: &[&str]| {
-        names
-            .iter()
-            .any(|n| positions(text, n.as_bytes()).next().is_some())
-    };
-    Private {
-        location: has(&[
-            "GPSLatitude",
-            "GPSLongitude",
-            "photoshop:City",
-            "LocationShown",
-            "LocationCreated",
-        ]),
-        serial: has(&["SerialNumber", "OwnerName"]),
-        other: false,
-    }
-}
-
-/// Photoshop 资源里的 IPTC 有没有写地点（2:90 城市、2:92 地点、2:95 省、2:100 / 101 国家）。
+/// Photoshop 资源里的 IPTC 有没有写地点（2:26 / 27 内容地点、2:90 城市、2:92 地点、2:95 省、2:100 / 101 国家）。
 /// 段拆开了、读不通、另带一份 EXIF 或 XMP 的说不准，交 `None`。
 fn iptc_place(data: &[u8]) -> Option<bool> {
     let mut rest = data.strip_prefix(b"Photoshop 3.0\0")?;
@@ -169,7 +189,7 @@ fn iptc_records(mut b: &[u8]) -> Option<bool> {
     let mut place = false;
     while let [0x1c, record, set, hi, lo, rest @ ..] = b {
         let size = usize::from(u16::from_be_bytes([*hi, *lo]));
-        place |= *record == 2 && matches!(set, 90 | 92 | 95 | 100 | 101) && size > 0;
+        place |= *record == 2 && matches!(set, 26 | 27 | 90 | 92 | 95 | 100 | 101) && size > 0;
         b = rest.get(size..)?;
     }
     Some(place)

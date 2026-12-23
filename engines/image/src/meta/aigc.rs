@@ -123,6 +123,79 @@ fn has_key(value: &Value) -> bool {
     }
 }
 
+/// 整块要删的东西（不解里面的各种容器）里有没有写法像标识的：带引号的键 `"AIGC":`，`"Label":` 和另一个标识字段的键
+/// 同时在，或 TC260 命名空间下有值的 `AIGC` 属性、元素。正文里提到 AIGC 的不算。
+pub(crate) fn shaped(raw: &[u8]) -> bool {
+    // UTF-16 的去掉 0；各种写法的引号都换成 `"`
+    let mut text: String = raw
+        .iter()
+        .filter(|&&c| c != 0 && c != b'\\')
+        .map(|&c| char::from(c).to_ascii_lowercase())
+        .collect();
+    for (from, to) in [
+        ("&amp;", "&"),
+        ("&quot;", "\""),
+        ("&apos;", "\""),
+        ("&#34;", "\""),
+        ("&#39;", "\""),
+        ("&#x22;", "\""),
+        ("&#x27;", "\""),
+        ("u0022", "\""),
+        ("u0027", "\""),
+        ("'", "\""),
+    ] {
+        if text.contains(from) {
+            text = text.replace(from, to);
+        }
+    }
+    let key = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        text.match_indices(&name).any(|(at, _)| {
+            text[..at].ends_with('"')
+                && text[at + name.len()..]
+                    .strip_prefix('"')
+                    .is_some_and(|rest| rest.trim_start().starts_with(':'))
+        })
+    };
+    key("AIGC")
+        || key(FIELDS[0]) && FIELDS[1..].iter().any(|name| key(name))
+        || text.contains("tc260.org.cn") && property(&text)
+}
+
+/// 有值的 `AIGC` 元素，或带前缀的 `AIGC` 属性。
+fn property(text: &str) -> bool {
+    let word = "aigc";
+    text.match_indices(word).any(|(at, _)| {
+        let before = &text[..at];
+        let name = before.trim_end_matches(|c: char| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':') || c >= '\u{80}'
+        });
+        let prefix = &before[name.len()..];
+        if !prefix.is_empty() && !prefix.ends_with(':') || prefix.starts_with("xmlns") {
+            return false;
+        }
+        let after = &text[at + word.len()..];
+        let rest = after.trim_start();
+        if name.ends_with('<') {
+            let ends = after.starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '/'));
+            let empty = rest.starts_with("/>")
+                || rest
+                    .strip_prefix('>')
+                    .is_some_and(|value| value.trim_start().starts_with("</"));
+            return ends && !empty;
+        }
+        let value = rest.strip_prefix('=').map(str::trim_start);
+        !prefix.is_empty()
+            && name.ends_with(char::is_whitespace)
+            && value.is_some_and(|value| {
+                let empty = value.strip_prefix("\"\"").is_some_and(|end| {
+                    end.starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+                });
+                value.starts_with('"') && !empty
+            })
+    })
+}
+
 pub fn report(marks: &[Mark]) -> Value {
     json!({"marks": marks.iter().map(Mark::report).collect::<Vec<_>>(),
         "consistent": marks.windows(2).all(|w| w[0].fields == w[1].fields)})

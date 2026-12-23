@@ -38,8 +38,8 @@ pub struct Plan {
 }
 
 const EXIF_HEAD: &[u8] = b"Exif\0\0";
-const XMP_HEAD: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-const EXT_HEAD: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+pub(super) const XMP_HEAD: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(super) const EXT_HEAD: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 const ICC_HEAD: &[u8] = b"ICC_PROFILE\0";
 
 fn unsupported(s: &str) -> Error {
@@ -113,6 +113,13 @@ pub fn plan(
     let mut notes = source.notes.clone();
     if source.unreadable_marker {
         return Err(unsupported("有元数据无法读取，不能确认标识完整"));
+    }
+    if source.buried_block && (strip || all || !same)
+        || source.buried_exif && (strip || all || source.whole_tiff)
+    {
+        return Err(unsupported(
+            "要去掉的块（PNG 的 Raw profile、APP13、EXIF 里的 Photoshop 块）里有 AIGC 标识，搬不了",
+        ));
     }
     // 空标识搬过去前后核对都是空，等于没核对
     if source.aigc.iter().any(|m| m.raw.trim().is_empty()) {
@@ -841,6 +848,7 @@ impl Plan {
             }
             if !observed.embedded_xmp.is_empty()
                 || observed.invalid_embedded_xmp
+                || observed.extended_xmp
                 || !observed.app13.is_empty()
                 || observed.text.iter().any(|t| extract::location_key(&t.key))
             {

@@ -203,9 +203,8 @@ pub(crate) struct Blocks {
     pub coded_size: Option<(u32, u32)>,
 }
 
-/// GIF 里 XMP 应用扩展块的开头，后面直接是 XMP 包，再接 `01 FF FE …` 的收尾。
-#[cfg_attr(not(all(feature = "codecs", feature = "svg")), allow(dead_code))]
-pub(crate) const GIF_XMP: &[u8] = b"\x21\xff\x0bXMP DataXMP";
+/// GIF 里 XMP 应用扩展块的开头。
+const GIF_XMP: &[u8] = b"\x21\xff\x0bXMP DataXMP";
 
 /// 图像数据写没写全，不解码能看出来的那些。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -843,7 +842,42 @@ fn gif(b: &[u8]) -> Option<Probe> {
     }
     p.frames = frames;
     p.has_alpha = Some(alpha);
+    // 块之间夹了杂字节时上面会提前停，XMP 按开头另找一遍
+    let mut at = 13;
+    while let Some(i) = b
+        .get(at..)
+        .and_then(|rest| rest.windows(GIF_XMP.len()).position(|w| w == GIF_XMP))
+    {
+        let start = at + i + GIF_XMP.len();
+        let block = start..skip_blocks(start).unwrap_or(b.len()).min(b.len());
+        at = block.end;
+        // 抹成空格的不算有
+        if gif_packet(b, &block)
+            .into_iter()
+            .any(|r| b[r].iter().any(|c| !c.is_ascii_whitespace()))
+        {
+            p.blocks.xmp_bytes += block.len();
+            p.blocks.xmp.push(block);
+        }
+    }
     Some(p)
+}
+
+/// GIF 的 XMP 块里，XMP 的字在哪几段：Adobe 的写法是整包直接放，后面接 `01 FF FE …` 收尾；也有照普通子块
+/// 一段段写的。
+pub(crate) fn gif_packet(b: &[u8], block: &Range<usize>) -> Vec<Range<usize>> {
+    let data = &b[block.clone()];
+    if let Some(i) = data.windows(3).position(|w| w == [0x01, 0xff, 0xfe]) {
+        return std::iter::once(block.start..block.start + i).collect();
+    }
+    let mut out = Vec::new();
+    let mut at = block.start;
+    while at < block.end && b[at] != 0 {
+        let end = (at + 1 + usize::from(b[at])).min(block.end);
+        out.push(at + 1..end);
+        at = end;
+    }
+    out
 }
 
 // ---- WebP ----
