@@ -465,7 +465,7 @@ impl Session {
 
     /// 往前走一步，交一件事。本机的一次最多认一片，会占住线程几百毫秒。
     pub fn poll(&mut self) -> Poll {
-        self.step();
+        self.step(false);
         if let Some(segment) = self.out.segments.get(self.cursor) {
             self.cursor += 1;
             return Poll::Final(segment.clone());
@@ -492,7 +492,7 @@ impl Session {
             self.drain(End::Completed, Mode::Flush, DRAIN);
         }
         loop {
-            let busy = self.step();
+            let busy = self.step(true);
             if let Phase::Stopped(end) = &self.phase {
                 let language = self
                     .out
@@ -550,8 +550,8 @@ impl Session {
         };
     }
 
-    /// 走一步；交回要不要马上再走。
-    fn step(&mut self) -> bool {
+    /// 走一步；交回要不要马上再走。`last` 是调用方在等收场：结账可以等到收尾的期限，不然只等这一步的。
+    fn step(&mut self, last: bool) -> bool {
         self.check();
         let now = self.time.now();
         let (mode, until) = match &mut self.phase {
@@ -572,15 +572,20 @@ impl Session {
             time: &self.time,
             cancel: &self.cancel,
         };
+        let close = if last {
+            until.unwrap_or(lock)
+        } else {
+            turn.lock
+        };
         let result = self.lane.step(&turn, &mut self.out);
         let draining = match &self.phase {
             Phase::Draining { end, .. } => Some(end.clone()),
             _ => None,
         };
         match (result, draining) {
-            (Ok(Step::Done), Some(end)) => self.stop(end, until),
+            (Ok(Step::Done), Some(end)) => self.stop(end, close),
             // 没叫它停，服务自己说做完了。
-            (Ok(Step::Done), None) => self.stop(End::Disconnected, until),
+            (Ok(Step::Done), None) => self.stop(End::Disconnected, close),
             (Ok(step), draining) => {
                 if let Some(end) = draining
                     && until.is_some_and(|until| self.time.now() >= until)
@@ -589,7 +594,7 @@ impl Session {
                         End::Cancelled => End::Cancelled,
                         _ => End::Timeout,
                     };
-                    self.stop(end, until);
+                    self.stop(end, close);
                 }
                 return matches!(step, Step::Busy);
             }
@@ -601,15 +606,13 @@ impl Session {
                     until,
                 };
             }
-            (Err(Stop::End(_)), Some(End::Cancelled)) => self.stop(End::Cancelled, until),
-            (Err(Stop::End(end)), _) => self.stop(end, until),
+            (Err(Stop::End(_)), Some(End::Cancelled)) => self.stop(End::Cancelled, close),
+            (Err(Stop::End(end)), _) => self.stop(end, close),
         }
         false
     }
 
-    fn stop(&mut self, end: End, until: Option<Duration>) {
-        let lock = self.time.now() + LOCK;
-        let until = until.map_or(lock, |until| until.max(lock));
+    fn stop(&mut self, end: End, until: Duration) {
         self.lane.close(until, &mut self.out);
         let rest = self.out.assembler.flush();
         self.out.segments.extend(rest);

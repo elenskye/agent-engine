@@ -62,5 +62,5 @@ done(session.finish())
 - **网慢**：发得比录得慢时 `push` 会一直报 `Backpressure`，录音在你这边越积越多。自己的缓冲超过一两分钟就 `finish`，从 `end_ms` 另开一个。
 - **显示**：`Final` 追加，`Draft` 整个换掉上一次的（空的就收起来）。`Finished.segments` 是全部定稿。
 - **花钱**：`stream::quote` 只算价；`Session::cloud` 过不了门槛时交回 `StartError::Ask`，一个字节都没发，用户同意后带 `approved: true` 再开。`longest` 填得越长报价越高，到点自己收尾。单价用 `Prices` 改：OpenAI 是 `second-realtime`、`second-live`；百炼是 `realtime-input-token`、`realtime-output-token`（照自己的地域填），报价跟着变，另写 `second-realtime` 只能把报价抬高。
-- **选哪家**：百炼 `qwen-audio-3.1` 中英文都行、最便宜；OpenAI `Transcribe` 说完一片才出字；`Live` 边说边出字，贵近四倍；本机不联网、不花钱。
+- **选哪家**：百炼 `qwen-audio-3.1` 中英文都行、最便宜；OpenAI `Transcribe` 说完一片才出字；`Live` 边说边出字，贵近四倍，两个都是一场最长 55 分钟（更长的另开一个接上）；本机不联网、不花钱。
 - **测试**：开 `samples`，`Session::simulated` 接 `stream::fake::FakeLive`，照脚本回话，不联网、不读不写账本，太贵的照样交回 `Ask`；例子和上面这个循环都在 `tests/stream_session.rs`。

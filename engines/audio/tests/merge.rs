@@ -565,6 +565,7 @@ fn numbers_with_different_signs_are_different_words() {
         (&["-5"], &["5"], "低至-5 5度。", true),
         (&["-", "5"], &["-", "5"], "低至-5度。", false),
         (&["-5"], &["-5"], "低至-5度。", false),
+        (&["-", "5"], &["-", "6"], "低至-5-6度。", true),
     ] {
         let all = merge(&plan, &[left(a), right(b)], Precision::Sentence);
         assert_eq!(joined(&all), want, "{a:?} {b:?}");
@@ -603,6 +604,12 @@ fn a_sentence_without_word_times_is_marked_at_the_cut() {
             whole(100, cut + 400, "他说明天见"),
             whole(0, 1500, "见。好。"),
             "他说明天见见。好。",
+        ),
+        // 时间对得上的短句也说不准是不是同一声。
+        (
+            whole(cut - 200, cut + 50, "好。"),
+            whole(cut - 150 - next, cut + 100 - next, "好。"),
+            "好。好。",
         ),
     ] {
         let all = merge(&plan, &[left.clone(), right], Precision::Sentence);

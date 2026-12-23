@@ -21,6 +21,7 @@ fn keys(run: &[Token]) -> Vec<String> {
         .collect();
     let norm = normalize(&text);
     let chars: Vec<_> = norm.text.chars().collect();
+    let mut signs = vec![];
     let owner = |i: usize| ends.partition_point(|end| *end <= norm.map[i].original.start);
     for (i, &ch) in chars.iter().enumerate() {
         let before = i.checked_sub(1).map(|i| chars[i]);
@@ -30,8 +31,14 @@ fn keys(run: &[Token]) -> Vec<String> {
             keys[owner(i)].push(ch);
             if owner(i) != owner(i + 1) {
                 keys[owner(i + 1)].push(ch);
+                signs.push([owner(i), owner(i + 1)]);
             }
         }
+    }
+    // 单独的符号带上后面的数一起比：不然两边各一个「-」会被当成同一声，后面的数就丢了符号。
+    for [sign, number] in signs {
+        let number = keys[number].clone();
+        keys[sign].push_str(&number);
     }
     keys
 }
@@ -62,9 +69,9 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
         token.seam = true;
     }
     let (lk, rk) = (keys(&l), keys(&r));
-    // 接缝处本来就在重复：哪个对哪个说不准，一个都不去。
-    let repeating = repeated(&lk) || repeated(&rk);
-    let pairs = if repeating {
+    // 接缝处本来就在重复，或者时间是整句的：哪个对哪个说不准，一个都不去。
+    let unsure = coarse || repeated(&lk) || repeated(&rk);
+    let pairs = if unsure {
         vec![]
     } else {
         aligned(&l, &r, &lk, &rk, tolerance)
@@ -91,7 +98,7 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
     };
     let (mut i, mut j) = (0, 0);
     for (a, b) in pairs.iter().copied().chain([(l.len(), r.len())]) {
-        let doubtful = repeating || coarse || i < a && j < b;
+        let doubtful = unsure || i < a && j < b;
         for (run, keys, is_left) in [(&l[i..a], &lk[i..a], true), (&r[j..b], &rk[j..b], false)] {
             for (token, key) in run.iter().zip(keys) {
                 let mut token = token.clone();

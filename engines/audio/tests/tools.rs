@@ -983,6 +983,24 @@ fn a_recording_hit_outside_the_asked_time_does_not_count() {
                 ],
                 "good night night good",
             ),
+            // 时间里外各有几个，字没有结束时间
+            segment(
+                6,
+                60000,
+                69000,
+                [
+                    (60000, "red "),
+                    (60500, "blue "),
+                    (61000, "and "),
+                    (61500, "red "),
+                ]
+                .map(|(start_ms, text)| Word {
+                    end_ms: None,
+                    ..word(start_ms, text)
+                })
+                .into(),
+                "red blue and red ",
+            ),
         ],
     )
     .unwrap();
@@ -1031,6 +1049,16 @@ fn a_recording_hit_outside_the_asked_time_does_not_count() {
         find(json!({"query":"good night","end":"53","start":"50"})).data["hits"][0]["how"],
         "phrase"
     );
+    let times = |out: engine_core::call::Output| -> Vec<Value> {
+        let hits = out.data["hits"].as_array().unwrap().iter();
+        hits.map(|h| json!([h["location"]["start_ms"], h["location"]["end_ms"]]))
+            .collect()
+    };
+    let out = find(json!({"query":"blue red","start":"60.5","end":"62"}));
+    assert_eq!(times(out), [json!([60500, 61000]), json!([61500, 69000])]);
+    // 后面的字裁掉了，前面那个的结束不能跟着跑到段尾
+    let out = find(json!({"query":"and blue","start":"60.5","end":"61.5"}));
+    assert_eq!(times(out), [json!([60500, 61000]), json!([61000, 61500])]);
 }
 
 #[test]

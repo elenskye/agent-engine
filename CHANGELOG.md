@@ -34,7 +34,7 @@
 - 最低 rustc 1.89 → 1.95。
 - `engine_core::find::Source` 多 `Asr`；`Finder::phrases_only`；`command` 放出 `read_context`、`Context::allowed_path`；`callers::utc_timestamp` 公开；`call` 转出 `TempFileBuilder`。
 - `engine_txt::subtitles`：字幕解析成一条条，带起止时间和说话人。
-- 花钱：`Book::begin_request` / `finish_request`（请求发出前记估值、之后按编号结清）；`Hold::state` / `settle` / `renew`；`call::Handler::held`；`runtime::Engine::quote`、`Options.max_usd`；`command::Context`、`runtime::Context` 多 `audio`。账本的行多了可选的 `request`、`done`，金额可以是负的差额：合计用 `Book::entries`，别自己逐行加；1.6.0 照旧能读，只会算多。
+- 花钱：`Book::begin_request` / `finish_request`（请求发出前记估值、之后按编号结清）；`Hold::state` / `settle` / `renew`；除了 `state` 都有带 `_within` 的，自己定等账本的锁等多久；`call::Handler::held`；`runtime::Engine::quote`、`Options.max_usd`；`command::Context`、`runtime::Context` 多 `audio`。账本的行多了可选的 `request`、`done`，金额可以是负的差额：合计用 `Book::entries`，别自己逐行加；1.6.0 照旧能读，只会算多。
 
 ### 命令行
 

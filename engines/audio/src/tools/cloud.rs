@@ -37,8 +37,8 @@ fn transport(audio: &Audio) -> Arc<dyn Transport> {
 }
 
 /// 模拟服务不记账。
-fn ledger(audio: &Audio, transport: &dyn Transport) -> Ledger {
-    if transport.is_simulated() {
+fn ledger(audio: &Audio) -> Ledger {
+    if audio.transport.as_ref().is_some_and(|t| t.is_simulated()) {
         Ledger::Off
     } else {
         audio.ledger.clone()
@@ -47,10 +47,7 @@ fn ledger(audio: &Audio, transport: &dyn Transport) -> Ledger {
 
 /// 留底和账本各在哪：换了地方，报价时查过的留稿和没了结的请求就不作数。
 fn books(audio: &Audio) -> [Option<PathBuf>; 2] {
-    [
-        audio.ledger.base(),
-        ledger(audio, &*transport(audio)).base(),
-    ]
+    [audio.ledger.base(), ledger(audio).base()]
 }
 
 fn select(
@@ -200,7 +197,7 @@ pub(super) fn run(
             .map_err(error)?;
     }
     let transport = transport(audio);
-    let book = ledger(audio, &*transport).book("audio", &rate.service);
+    let book = ledger(audio).book("audio", &rate.service);
     let mut pieces: Box<dyn cloud::Pieces>;
     let long;
     let route = if work.settings.speakers {

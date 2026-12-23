@@ -198,6 +198,48 @@ fn usage_going_backwards_or_incomplete_keeps_the_estimate() {
 }
 
 #[test]
+fn an_incomplete_receipt_is_not_added_to_the_estimate() {
+    let desk = Desk::new();
+    let mut session = desk
+        .open(BEIJING, seconds(60), Prices::new(), desk.time())
+        .unwrap();
+    feed(&mut session, &desk.clock, &signal(&[(10_000, 0)]));
+    desk.fake.say(Message::Used(Used {
+        seconds: Some(10.0),
+        tokens: [Some(120), None],
+    }));
+    drain(&mut session);
+    feed(&mut session, &desk.clock, &signal(&[(1000, 0)]));
+    assert_eq!(desk.fake.0.borrow().sent.len(), 11 * 16_000);
+    desk.fake.0.borrow_mut().last = vec![used(11.0, Some([130, 5])), Message::Done];
+    assert_eq!(session.finish().end, End::Completed);
+}
+
+#[test]
+fn a_busy_ledger_does_not_hold_up_the_poll_that_ends_a_session() {
+    let desk = Desk::new();
+    let (_, time) = drift();
+    let mut session = desk.open(OPENAI, seconds(5), Prices::new(), time).unwrap();
+    for block in signal(&[(5000, TALK)]).chunks(1600) {
+        session.push(block).unwrap();
+        drain(&mut session);
+    }
+    let busy = lock(&desk, "openai-ledger.jsonl");
+    desk.fake.answer(0, Some("甲。"), 5.0);
+    let start = Instant::now();
+    while session.poll() != Poll::Ended {}
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(700), "{took:?}");
+    let done = session.finish();
+    assert_eq!(
+        (done.end, texts(&done.segments)),
+        (End::Limit, vec!["甲。"])
+    );
+    drop(busy);
+    close(done.usage.unwrap().usd, desk.total("openai"));
+}
+
+#[test]
 fn a_receipt_pays_only_the_minutes_it_covers() {
     let desk = Desk::new();
     let mut session = desk.start(BEIJING, 2).unwrap();

@@ -108,6 +108,7 @@ pub(super) struct Meter {
     seconds: f64,
     tokens: [u64; 2],
     covered: f64,
+    covered_usd: f64,
     /// 百炼最近一次报的齐不齐全。
     complete: bool,
     renewed: SystemTime,
@@ -149,6 +150,7 @@ impl Meter {
             seconds: 0.0,
             tokens: [0; 2],
             covered: 0.0,
+            covered_usd: 0.0,
             complete: false,
             renewed: now,
             waited: Duration::ZERO,
@@ -166,9 +168,10 @@ impl Meter {
             .filter(|o| o.paid.is_none())
             .map(|o| o.bound)
             .sum();
-        let usd = usd.max(self.cost());
         let rest = (bound - (self.covered - seconds).max(0.0)).max(0.0);
-        if usd + rest * self.rate.second > self.quote.usd + 1e-6 {
+        let most = usd.max(self.covered_usd) + rest * self.rate.second;
+        // 报得不齐的那次说不清是哪几秒的，不和估值相加。
+        if most.max(self.cost()) > self.quote.usd + 1e-6 {
             return Err(Denied::Refused);
         }
         let now = self.time.wall();
@@ -251,6 +254,7 @@ impl Meter {
         }
         if self.complete {
             self.covered = self.seconds;
+            self.covered_usd = self.cost();
             self.share(false);
         }
     }

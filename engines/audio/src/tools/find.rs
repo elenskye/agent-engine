@@ -35,16 +35,21 @@ fn word_times(s: &Segment, range: Range<usize>) -> [u64; 2] {
     [start.unwrap_or(s.start_ms), end]
 }
 
-/// 只留和所问时间有重叠的字；没有逐字时间的一个不留。
+/// 只留和所问时间有重叠的字；没有逐字时间的整段留着。
 fn clipped(s: &Segment, from: Option<u64>, to: Option<u64>) -> Segment {
     let mut s = s.clone();
-    let end = s.end_ms;
-    let starts: Vec<_> = s.words.iter().map(|w| w.start_ms).collect();
-    let mut i = 0;
+    if s.words.is_empty() {
+        return s;
+    }
+    // 先补齐每个字的结束：裁掉后面的字以后就算不出了。
+    let mut next = s.end_ms;
+    for w in s.words.iter_mut().rev() {
+        w.end_ms.get_or_insert(next);
+        next = w.start_ms;
+    }
     s.words.retain(|w| {
-        i += 1;
-        let end = w.end_ms.or(starts.get(i).copied()).unwrap_or(end);
-        from.is_none_or(|a| end > a) && to.is_none_or(|b| w.start_ms < b)
+        from.is_none_or(|a| w.end_ms > Some(a) || w.start_ms >= a)
+            && to.is_none_or(|b| w.start_ms < b)
     });
     s.text = s.words.iter().map(|w| w.text.as_str()).collect();
     s
@@ -139,24 +144,14 @@ pub(super) fn run(
     within(&mut found);
     let phrase = found.total > 0;
     if !phrase {
-        // 按词退回时每段才是一个查找单元。各段分开找：一段里时间外的整句不能挡住别段的按词命中。
+        // 按词退回时每段才是一个查找单元。各段分开找、按时间问时先裁：时间外的字不能挡住里面的。
         for &i in &selected {
             ctx.cancel.check()?;
             let mut finder = Finder::new(&all);
-            scan_run(&mut finder, &doc.segments[i..=i], doc.source);
+            let segment = clipped(&doc.segments[i], from, to);
+            scan_run(&mut finder, &[segment], doc.source);
             let mut unit = finder.finish();
             within(&mut unit);
-            if timed && unit.total == 0 {
-                // 同一段里时间外的整句会挡住按词的：只拿所问时间里的字再找一遍。
-                let mut finder = Finder::new(&all);
-                scan_run(
-                    &mut finder,
-                    &[clipped(&doc.segments[i], from, to)],
-                    doc.source,
-                );
-                unit = finder.finish();
-                within(&mut unit);
-            }
             found.total += unit.total;
             found.hits.append(&mut unit.hits);
             found.hits.truncate(all.max_hits);
