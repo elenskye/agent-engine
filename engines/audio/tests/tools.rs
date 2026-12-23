@@ -530,18 +530,28 @@ fn very_long_segment_and_oversized_file() {
     let ctx = host.ctx(&cancel);
     let output = tools::call("audio_read", &json!({"file":file}), &ctx).unwrap();
     assert_eq!(output.data["segments"].as_array().unwrap().len(), 1);
-    assert!(output.next.is_some());
+    // 一段超过一页：只给开头，说清还有多少、去哪看；data 里也不带全文
+    let segment = &output.data["segments"][0];
+    assert_eq!(segment["text"].as_str().unwrap().chars().count(), 8000);
+    assert_eq!(segment["omitted_chars"], 1000);
+    assert!(output.text.chars().count() < 8300);
+    assert!(output.text.contains("还有 1000 字"));
+    assert!(output.text.contains("txt_read") && output.text.contains("audio_find"));
+    let mut args = json!({"file":file});
+    args["after"] = output.next.unwrap()["after"].clone();
+    let rest = tools::call("audio_read", &args, &ctx).unwrap();
+    assert_eq!(rest.data["segments"][0]["text"], "下一段");
+    assert!(rest.data["segments"][0].get("omitted_chars").is_none());
+    assert!(rest.next.is_none());
     let file = dir.path().join("too-large.wav");
     fs::File::create(&file)
         .unwrap()
         .set_len(engine_audio::limits::MAX_FILE_BYTES + 1)
         .unwrap();
-    assert_eq!(
-        tools::call("audio_read", &json!({"file":file}), &ctx)
-            .unwrap_err()
-            .kind,
-        "too_large"
-    );
+    let err = tools::call("audio_read", &json!({"file":file}), &ctx).unwrap_err();
+    assert_eq!(err.kind, "too_large");
+    // 文件太大靠缩小时间范围没用
+    assert!(!err.hint.contains("start") && err.hint.contains("4 GB"));
 }
 
 #[cfg(target_os = "macos")]
@@ -886,6 +896,16 @@ fn the_rest_of_a_long_transcript_reads_from_the_same_version() {
             &ctx,
         )
         .unwrap();
+    // 交回的键清单里都得声明
+    let spec = kit
+        .manifest()
+        .iter()
+        .find(|s| s.name == "audio_transcribe")
+        .unwrap();
+    let schema = &spec.result_schema;
+    for key in again.data.as_object().unwrap().keys() {
+        assert!(schema["properties"].get(key).is_some(), "{key}");
+    }
     let after = again.data["read_after"].as_str().unwrap();
     assert!(again.text.contains(after));
     let rest = kit
@@ -898,4 +918,233 @@ fn the_rest_of_a_long_transcript_reads_from_the_same_version() {
             .unwrap()
             .starts_with("2甲")
     );
+}
+
+#[test]
+fn a_recording_hit_outside_the_asked_time_does_not_count() {
+    use engine_audio::transcript::{Segment, Word};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fake.wav");
+    fs::write(&file, b"recording").unwrap();
+    let ledger = Ledger::At(dir.path().join("store"));
+    let store = Store::at(&ledger).unwrap();
+    let word = |start_ms: u64, text: &str| Word {
+        start_ms,
+        end_ms: Some(start_ms + 500),
+        text: text.into(),
+    };
+    let segment = |n, start_ms, end_ms, words: Vec<Word>, text: &str| Segment {
+        n,
+        start_ms,
+        end_ms,
+        speaker: None,
+        text: text.into(),
+        seam: false,
+        words,
+    };
+    samples::fake_transcript(
+        &store,
+        &file,
+        vec![
+            segment(
+                1,
+                1000,
+                9000,
+                vec![word(1000, "甲"), word(8000, "乙")],
+                "甲乙",
+            ),
+            // 整句在 11 秒，两个词倒过来又在 18 秒出现一次
+            segment(
+                2,
+                10000,
+                13000,
+                vec![word(11000, "hello "), word(11500, "world")],
+                "hello world",
+            ),
+            segment(
+                3,
+                17000,
+                20000,
+                vec![word(18000, "world "), word(19000, "hello")],
+                "world hello",
+            ),
+            // 没有逐字时间的照旧按段
+            segment(4, 30000, 39000, vec![], "丙丁"),
+        ],
+    )
+    .unwrap();
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        ..Default::default()
+    });
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let find = |args: Value| {
+        let mut all = json!({"file":file});
+        all.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        kit.call("audio_find", &all, &ctx).unwrap()
+    };
+    let out = find(json!({"query":"甲","start":"7","end":"9"}));
+    assert_eq!(out.data["total"], 0);
+    assert_eq!(out.data["hits"], json!([]));
+    assert_eq!(out.data["truncated"], false);
+    assert!(out.text.starts_with("找到 0 处"));
+    assert_eq!(
+        find(json!({"query":"乙","start":"7","end":"9"})).data["total"],
+        1
+    );
+    assert_eq!(
+        find(json!({"query":"甲","start":"0","end":"2"})).data["total"],
+        1
+    );
+    assert_eq!(find(json!({"query":"甲","end":"1"})).data["total"], 0);
+    let out = find(json!({"query":"hello world","start":"17"}));
+    assert_eq!(out.data["total"], 2);
+    assert_eq!(out.data["hits"][0]["how"], "words");
+    assert_eq!(out.data["hits"][0]["location"]["start_ms"], 18000);
+    let out = find(json!({"query":"hello","start":"11","max_hits":1}));
+    assert_eq!(out.data["total"], 2);
+    assert_eq!(out.data["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(out.data["truncated"], true);
+    assert_eq!(find(json!({"query":"丙","start":"38"})).data["total"], 1);
+}
+
+#[test]
+fn a_damaged_subtitle_is_not_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broken.vtt");
+    fs::write(&file, "WEBVTT\n\n00:00:XX.000 --> 00:00:02.000\n内容还在\n").unwrap();
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    for (tool, args) in [
+        ("audio_read", json!({"file":file})),
+        ("audio_find", json!({"file":file,"query":"内容"})),
+    ] {
+        let err = tools::call(tool, &args, &ctx).unwrap_err();
+        assert_eq!(err.kind, "damaged");
+        assert!(err.message.contains("读不懂"));
+        assert!(err.hint.contains("-->"));
+    }
+    // 静音转出来的空稿照样能读
+    fs::write(&file, "WEBVTT\n\n").unwrap();
+    let out = tools::call("audio_read", &json!({"file":file}), &ctx).unwrap();
+    assert_eq!(out.data["total"], 0);
+}
+
+#[test]
+fn a_subtitle_has_no_second_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = fixture(dir.path());
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let err = tools::call("audio_read", &json!({"file":file,"track":2}), &ctx).unwrap_err();
+    assert_eq!(err.kind, "no_audio_track");
+    // audio_info 不收字幕，不能叫人去调它
+    assert!(err.message.contains("字幕"));
+    assert!(err.hint.contains("track") && !err.hint.contains("audio_info"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_missing_track_of_a_recording_is_not_a_missing_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("one.wav");
+    samples::wav(&file, 16000, 1, &vec![0; 16000]).unwrap();
+    let kit = tools::toolkit_with(Audio {
+        ledger: Ledger::At(dir.path().join("ledger")),
+        ..Default::default()
+    });
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    for (tool, mut args) in [
+        ("audio_read", json!({"file":file})),
+        ("audio_find", json!({"file":file,"query":"甲"})),
+    ] {
+        assert_eq!(
+            kit.call(tool, &args, &ctx).unwrap_err().kind,
+            "no_transcript"
+        );
+        args["track"] = json!(2);
+        let err = kit.call(tool, &args, &ctx).unwrap_err();
+        assert_eq!(err.kind, "no_audio_track");
+        assert!(err.message.contains("一共 1 条"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn info_tells_the_settings_of_each_transcript_apart() {
+    use engine_audio::{
+        plan::{Params, Plan},
+        store::{self, Settings, Source},
+        time::Origin,
+        transcript::Precision,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("speech.wav");
+    samples::wav(&file, 16000, 1, &vec![0; 16000]).unwrap();
+    let ledger = Ledger::At(dir.path().join("ledger"));
+    let store = Store::at(&ledger).unwrap();
+    let cancel = Cancel::new();
+    let recording = store::fingerprint_file(&file, &cancel).unwrap();
+    let plain = Settings {
+        recording,
+        route: "local".into(),
+        model: "fake".into(),
+        region: None,
+        language: None,
+        track: 1,
+        range: None,
+        speakers: false,
+        speaker_count: None,
+    };
+    let cloud = Settings {
+        route: "bailian".into(),
+        region: Some("singapore".into()),
+        language: Some("en".into()),
+        speakers: true,
+        speaker_count: Some(3),
+        ..plain.clone()
+    };
+    for settings in [plain, cloud] {
+        let plan = Plan {
+            version: engine_audio::plan::VERSION,
+            vad: "test".into(),
+            params: Params::DEFAULT,
+            origin: Origin::ZERO,
+            range: [0, 16000],
+            pieces: vec![],
+        };
+        let mut work = store.begin(&settings).unwrap();
+        work.create(&plan, Precision::Sentence, Source::read(&file).unwrap())
+            .unwrap();
+    }
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        ..Default::default()
+    });
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let out = kit.call("audio_info", &json!({"file":file}), &ctx).unwrap();
+    let line = |route: &str| {
+        out.text
+            .lines()
+            .find(|l| l.starts_with("稿件") && l.contains(route))
+            .unwrap()
+    };
+    for part in ["语言 en", "提示 3 人", "地域 singapore"] {
+        assert!(line("bailian").contains(part), "{}", line("bailian"));
+    }
+    for part in ["语言", "提示", "地域"] {
+        assert!(!line("local").contains(part), "{}", line("local"));
+    }
+    let items = out.data["transcripts"].as_array().unwrap();
+    let item = |route: &str| items.iter().find(|i| i["route"] == route).unwrap();
+    assert_eq!(item("bailian")["language"], "en");
+    assert_eq!(item("bailian")["speaker_count_hint"], 3);
+    assert_eq!(item("bailian")["region"], "singapore");
+    for key in ["language", "speaker_count_hint", "region"] {
+        assert!(item("local").get(key).is_none());
+    }
 }

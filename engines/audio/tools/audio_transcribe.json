@@ -118,6 +118,9 @@
       "done_ms": {
         "type": "integer",
         "minimum": 0
+      },
+      "read_after": {
+        "type": "string"
       }
     },
     "required": [

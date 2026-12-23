@@ -39,6 +39,10 @@ pub struct Voice {
 pub fn subtitles(bytes: &[u8], opts: &Options) -> Result<Subtitles, Error> {
     let d = decode_subtitles(bytes, opts)?;
     let (title, cues) = parse_cues(&d.text)?;
+    // 只在这里查：`txt_*` 照旧把这种 vtt 当空文档打开
+    if cues.is_empty() && has_vtt_body(&d.text) {
+        return Err(Error::Damaged);
+    }
     let mut parsed = Vec::with_capacity(cues.len());
     for (k, cue) in cues.iter().enumerate() {
         if k % 1024 == 0 {
@@ -88,6 +92,23 @@ fn parse_cues(text: &str) -> Result<(Option<String>, Vec<Cue<'_>>), Error> {
         return Err(Error::Damaged);
     }
     Ok((title, cues))
+}
+
+/// 一条都没认出来的 vtt 里还有没有内容：文件头、`NOTE`、`STYLE`、`REGION` 块不算，带 `-->` 的一定算。
+fn has_vtt_body(text: &str) -> bool {
+    let lines: Vec<&str> = text.trim_start().split('\n').collect();
+    lines
+        .split(|line| line.trim().is_empty())
+        .enumerate()
+        .any(|(k, block)| {
+            let Some(first) = block.first() else {
+                return false;
+            };
+            let note = ["NOTE", "STYLE", "REGION"]
+                .iter()
+                .any(|word| first.starts_with(word));
+            !note && (k > 0 || block.iter().any(|line| line.contains("-->")))
+        })
 }
 
 pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {

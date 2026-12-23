@@ -111,7 +111,11 @@ impl Error {
                 "先用 audio_info 查看已有稿，或用 audio_transcribe 转写所需时间段。".into()
             }
             Error::Changed => "等文件写完、不再变了，再重新调用。".into(),
-            Error::TooLarge(_) => "用 start / end 缩小范围，或换小一些的文件。".into(),
+            // 只有这一种缩小范围有用，文件大小和总时长的上限缩小范围没用
+            Error::TooLarge(d) if d.starts_with("没有留底") => {
+                "用 start / end 缩小范围。".into()
+            }
+            Error::TooLarge(_) => "换一份 4 GB、12 小时以内的文件。".into(),
             Error::Timeout(_) => "缩小时间范围再试。".into(),
             Error::Unsupported(_) if cfg!(target_os = "macos") => {
                 "请重装启用 audio-local 的 engine；已有的 .vtt、.srt 仍然能读。".into()

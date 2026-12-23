@@ -150,3 +150,33 @@ fn structured_errors_and_empty() {
     opts.cancel.cancel();
     assert_eq!(subtitles(b"WEBVTT\n", &opts).unwrap_err(), Error::Cancelled);
 }
+
+/// 一条都没解析出来、正文却还在的 vtt 是坏了，不是空稿；`txt_*` 照旧当空文档打开。
+#[test]
+fn structured_damaged_vtt() {
+    let opts = Options::default();
+    for text in [
+        "WEBVTT\n\n00:00:XX.000 --> 00:00:02.000\n内容\n",
+        "WEBVTT\n00:00:XX.000 --> 00:00:02.000\n内容\n",
+        "WEBVTT\n\n没有时间行的正文\n",
+        "WEBVTT\r\n\r\nintro\r\n内容\r\n",
+    ] {
+        assert_eq!(
+            subtitles(text.as_bytes(), &opts).unwrap_err(),
+            Error::Damaged,
+            "{text:?}"
+        );
+        let d = engine_txt::from_bytes(text.as_bytes(), Some("a.vtt"), &opts).unwrap();
+        assert!(d.units.is_empty());
+    }
+    for text in [
+        "WEBVTT\n\n",
+        "WEBVTT - 标题\nKind: captions\nLanguage: en\n\n",
+        "WEBVTT\n\nNOTE 只有注释\n第二行\n\nSTYLE\n::cue {}\n\nREGION\nid:a\n",
+    ] {
+        assert!(
+            subtitles(text.as_bytes(), &opts).unwrap().cues.is_empty(),
+            "{text:?}"
+        );
+    }
+}

@@ -17,10 +17,10 @@
 - 时间为原媒体时间线；start / end 收秒或时钟写法。段号从 1 起。字幕读出的说话人保留原名。
 - Rust 调用用 tools::toolkit_with(Audio { ledger, ..Default::default() })；命令行用 context.ledger，与账本同底。Ledger::Off 没有录音留底，超时不交 next，字幕照常读。
 - 两件转写每次预算 8 分钟（进程造工具包起算），调用方应给 10 分钟。partial 时把 next 原样合并进原参数（fresh 为 false），取消后原样再调接上。完成的 VTT 附件供用户保存，别整份塞进上下文；页内放不下时 data 里有 read_after，交给 audio_read 的 after 就从断开处接着读同一版。进度经 ctx.progress 交回。
-- audio_read 的 next 原样并入原参数。清掉稿件、文件或筛选变化后重新读。audio_find 的来源为 asr 或 text。
+- audio_read 的 next 原样并入原参数。清掉稿件、文件或筛选变化后重新读。单段超过一页只给开头，该段带 `omitted_chars`。audio_find 的来源为 asr 或 text。
 - audio_prep 交附件，裁切时附件名带原时间线毫秒起止。由调用方写回或另存。大文件通过 TempFile 交回。
 - local-sensevoice 在 engine 默认编入，运行时从 ENGINE_AUDIO_DIR（默认 ~/.local/share/engine/audio）载入库和模型，可用 Audio.model_dir 指定。缺模型报 no_local_model，已完成稿仍可复用。取消在读文件、解码、推理、解析和查找时检查。
-- 清理留底只经 engine transcripts，支持 --context 和 --json；clear 不加 --yes 只预览。
+- 清理留底只经 engine transcripts，支持 --context 和 --json；clear 不加 --yes 只预览。`clear --yes`、`forget` 的结果分开给 `removed`（删了几份稿）和 `skipped`（跳过几份），跳过的带 `why`。`--quote-only`、`--max-usd` 只用于 `call`。
 
 ## 云端转写要交什么
 

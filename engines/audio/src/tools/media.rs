@@ -91,6 +91,20 @@ pub(super) fn info(
                 }
             ));
             let mut item = json!({"id":state.id(),"route":state.settings.route,"model":state.settings.model,"track":state.settings.track,"range":state.covers,"speakers":state.speakers,"speaker_enabled":state.settings.speakers,"complete":complete,"done_ms":done_ms});
+            // 同一段录音的几版稿靠这几样分得开
+            let settings = &state.settings;
+            if let Some(language) = &settings.language {
+                text.push_str(&format!("，语言 {language}"));
+                item["language"] = json!(language);
+            }
+            if let Some(count) = settings.speaker_count {
+                text.push_str(&format!("，提示 {count} 人"));
+                item["speaker_count_hint"] = json!(count);
+            }
+            if let Some(region) = &settings.region {
+                text.push_str(&format!("，地域 {region}"));
+                item["region"] = json!(region);
+            }
             if let Some(cloud) = &state.cloud {
                 let pending: Vec<_> = cloud
                     .requests

@@ -1,6 +1,6 @@
 use super::{Audio, Input, bad, error, times, track};
 use crate::{
-    Error,
+    Error, decode,
     limits::{MAX_FILE_BYTES, READ_CHARS},
     store::{Store, Version},
     time,
@@ -134,7 +134,13 @@ impl Document {
     ) -> Result<Self, ToolError> {
         if input.subtitle()? {
             if filter.track != 1 {
-                return Err(error(Error::NoAudioTrack(1)));
+                // audio_info 不收字幕，不能照音轨超出那样叫人去查
+                return Err(ToolError::new(
+                    "no_audio_track",
+                    "字幕文件不分音轨。",
+                    "去掉 track 再调。",
+                    false,
+                ));
             }
             if cursor.is_some_and(|c| c.document != input.recording[..12]) {
                 return Err(error(Error::StaleCursor));
@@ -149,12 +155,15 @@ impl Document {
                 },
             )
             .map_err(|e| {
-                let hint = if e.kind() == "unknown_encoding" {
-                    "另存成 UTF-8 字幕再读。".into()
-                } else {
-                    e.hint()
+                let (message, hint) = match e.kind() {
+                    "unknown_encoding" => (e.to_string(), "另存成 UTF-8 字幕再读。".into()),
+                    "damaged" => (
+                        "读不懂这份字幕：一条都没认出来。".into(),
+                        "时间行应形如 00:00:01.000 --> 00:00:02.000；改好或换一份字幕再读。".into(),
+                    ),
+                    _ => (e.to_string(), e.hint()),
                 };
-                ToolError::new(e.kind(), e.to_string(), hint, e.retry())
+                ToolError::new(e.kind(), message, hint, e.retry())
             })?;
             let mut segments = vec![];
             for cue in parsed.cues {
@@ -187,7 +196,14 @@ impl Document {
             error(if cursor.is_some() {
                 Error::StaleCursor
             } else {
-                Error::NoTranscript(String::new())
+                // 没有这条音轨时别说成没有稿，叫人去转也转不了
+                match decode::info(&input.path, ctx.cancel) {
+                    Ok(media) if filter.track as usize > media.tracks.len() => {
+                        Error::NoAudioTrack(media.tracks.len() as u32)
+                    }
+                    Err(e @ (Error::NoAudioTrack(_) | Error::Cancelled)) => e,
+                    _ => Error::NoTranscript(String::new()),
+                }
             })
         };
         let store = Store::at(&audio.ledger).ok_or_else(missing)?;
@@ -337,12 +353,30 @@ pub(super) fn run(
             .as_ref()
             .map(|s| format!(" {s}："))
             .unwrap_or_else(|| " ".into());
-        let line = format!(
+        // 一段就超过一页的只给开头，data 里也一样
+        let omitted = s.text.chars().count().saturating_sub(READ_CHARS);
+        let shown: String = if omitted > 0 {
+            s.text.chars().take(READ_CHARS).collect()
+        } else {
+            s.text.clone()
+        };
+        let mut line = format!(
             "\n[{}]{}{}",
             time::label(s.start_ms),
             speaker,
-            one_line(&s.text)
+            one_line(&shown)
         );
+        if omitted > 0 {
+            let how = if doc.id.is_some() {
+                "用 audio_find 定位；整段原文在转写交回的 .vtt 附件里"
+            } else {
+                "用 txt_read 读原字幕文件，或用 audio_find 定位"
+            };
+            line.push_str(&format!(
+                "…\n（第 {} 段还有 {omitted} 字没给：{how}。）",
+                s.n
+            ));
+        }
         let len = line.chars().count();
         if !page.is_empty() && chars + len > READ_CHARS {
             break;
@@ -350,10 +384,15 @@ pub(super) fn run(
         chars += len;
         text.push_str(&line);
         // 逐字时间只给 audio_find 细化命中处，一页交出去会大几十倍。
-        page.push(Segment {
+        let mut segment = json!(Segment {
             words: vec![],
+            text: shown,
             ..(*s).clone()
         });
+        if omitted > 0 {
+            segment["omitted_chars"] = json!(omitted);
+        }
+        page.push(segment);
     }
     let end = seen + page.len();
     let truncated = end < total;

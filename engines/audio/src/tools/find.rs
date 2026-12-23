@@ -1,8 +1,8 @@
-use super::{Audio, bad, read};
+use super::{Audio, bad, read, times};
 use crate::{time, transcript::Segment};
 use engine_core::{
     call::{Ctx, Output, Quote, ToolError},
-    find::{Finder, Query, Source, one_line, wide},
+    find::{Finder, Found, Query, Source, one_line, wide},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -93,7 +93,24 @@ pub(super) fn run(
         return Err(bad("query 不能为空"));
     }
     let (doc, selected) = read::selected(audio, args, ctx)?;
-    let mut finder = Finder::phrases_only(&query);
+    // 段和所问时间有重叠就选中了，命中处不一定在里面：按时间问时找全了再筛、再计数。
+    let [from, to] = times(args)?;
+    let timed = from.is_some() || to.is_some();
+    let all = Query {
+        max_hits: if timed { usize::MAX } else { query.max_hits },
+        ..query.clone()
+    };
+    let within = |found: &mut Found<Location>| {
+        if timed {
+            found.hits.retain(|hit| {
+                let l = &hit.location;
+                from.is_none_or(|a| l.end_ms > a || l.start_ms == l.end_ms && l.start_ms == a)
+                    && to.is_none_or(|b| l.start_ms < b)
+            });
+            found.total = found.hits.len();
+        }
+    };
+    let mut finder = Finder::phrases_only(&all);
     // 连续段拼成一块，整句只扫描一次；筛掉的段断开。
     for run in selected.chunk_by(|a, b| *b == *a + 1) {
         ctx.cancel.check()?;
@@ -104,16 +121,23 @@ pub(super) fn run(
         );
     }
     let mut found = finder.finish();
+    within(&mut found);
     let phrase = found.total > 0;
     if !phrase {
-        // 按词退回时每段才是一个查找单元。
-        let mut finder = Finder::new(&query);
+        // 按词退回时每段才是一个查找单元。各段分开找：一段里时间外的整句不能挡住别段的按词命中。
         for &i in &selected {
             ctx.cancel.check()?;
+            let mut finder = Finder::new(&all);
             scan_run(&mut finder, &doc.segments[i..=i], doc.source);
+            let mut unit = finder.finish();
+            within(&mut unit);
+            found.total += unit.total;
+            found.hits.append(&mut unit.hits);
+            found.hits.truncate(all.max_hits);
         }
-        found = finder.finish();
     }
+    found.hits.truncate(query.max_hits);
+    found.truncated = found.total > found.hits.len();
     let mut text = if !phrase && found.total > 0 {
         format!("整句没有找到，按词找到 {} 处。", found.total)
     } else {
