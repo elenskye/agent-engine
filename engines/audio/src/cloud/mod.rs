@@ -145,14 +145,6 @@ pub struct Reported {
     pub tokens: Option<[u64; 2]>,
 }
 
-/// 流式会话里服务回报的累计用量。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Used {
-    pub seconds: f64,
-    /// 输入、输出 token；服务没报时是 `None`。
-    pub tokens: Option<[u64; 2]>,
-}
-
 /// 分片的付费后端：一片 PCM → 一个请求。
 pub trait Pieces {
     fn identity(&self) -> &Identity;
