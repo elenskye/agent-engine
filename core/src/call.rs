@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{cell::Cell, collections::BTreeMap, env, fmt, fs, path::PathBuf};
+use std::{any::Any, cell::Cell, collections::BTreeMap, env, fmt, fs, path::PathBuf, sync::Arc};
 pub use tempfile::{Builder as TempFileBuilder, NamedTempFile};
 pub use zeroize::Zeroizing;
 
@@ -90,10 +90,13 @@ impl<S> Toolkit<S> {
             .collect();
         for spec in &manifest {
             let handler = &handlers[&spec.name];
-            if matches!(spec.cost, Cost::Metered { .. })
-                != (handler.quote.is_some() || handler.route.is_some())
-                || (handler.quote.is_some() && handler.route.is_some())
-            {
+            let quotes = [
+                handler.quote.is_some(),
+                handler.route.is_some(),
+                handler.held.is_some(),
+            ];
+            let quotes = quotes.into_iter().filter(|q| *q).count();
+            if quotes != usize::from(matches!(spec.cost, Cost::Metered { .. })) {
                 return Err(spec.invalid("计费工具必须注册本地报价函数，其他工具不注册"));
             }
         }
@@ -171,15 +174,26 @@ impl<S> Toolkit<S> {
             .prepare_checked_args(args)
             .map_err(|detail| ToolError::new("bad_args", "工具参数不合规。", detail, false))?;
         let handler = &self.handlers[name];
+        let mut bound = Binding(None);
         let quote = match &spec.cost {
             Cost::Metered {
                 service,
                 unit,
                 usd_per_unit,
             } => {
-                let (service, unit, units, rate) = if let Some(route) = handler.route {
-                    let selected = route(&self.state, &args, ctx)
-                        .map_err(|error| error.with_defaults(spec))?;
+                let selected = if let Some((_, route)) = handler.held {
+                    route(&self.state, &args, ctx).map(|(units, binding)| {
+                        bound = Binding(binding);
+                        Some(units)
+                    })
+                } else {
+                    handler
+                        .route
+                        .map(|route| route(&self.state, &args, ctx))
+                        .transpose()
+                }
+                .map_err(|error| error.with_defaults(spec))?;
+                let (service, unit, units, rate) = if let Some(selected) = selected {
                     let rate = if selected.service == *service && selected.unit == *unit {
                         *usd_per_unit
                     } else {
@@ -249,6 +263,7 @@ impl<S> Toolkit<S> {
             confirm,
             why,
             approved: false,
+            bound,
         })
     }
 
@@ -300,12 +315,13 @@ impl<S> Toolkit<S> {
         let handler = &self.handlers[&prepared.tool];
         let _confirm = ConfirmGuard::set(spec.confirm);
         let mut hold = hold.unwrap_or_else(Hold::off);
-        let mut output = if let Some(run) = handler.run_held {
+        let mut output = if let Some((run, _)) = handler.held {
             run(
                 &self.state,
                 &prepared.args,
                 ctx,
                 prepared.quote.as_ref(),
+                prepared.bound.0.as_ref(),
                 &mut hold,
             )
         } else {
@@ -380,6 +396,21 @@ pub struct Prepared {
     confirm: bool,
     why: Option<Why>,
     approved: bool,
+    bound: Binding,
+}
+
+/// 同一份才算相等：里面是引擎自己的类型，比不了内容。
+#[derive(Clone, Debug)]
+struct Binding(Option<Bound>);
+
+impl PartialEq for Binding {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 impl Prepared {
@@ -451,8 +482,17 @@ fn common(kind: &str) -> Option<(&'static str, &'static str, bool)> {
 }
 
 type Run<S> = fn(&S, &Value, &Ctx<'_>, Option<&Quote>) -> Result<Output, ToolError>;
-pub type RunHeld<S> =
-    fn(&S, &Value, &Ctx<'_>, Option<&Quote>, &mut Hold) -> Result<Output, ToolError>;
+/// 报价时绑在这一次调用上的东西（如录音指纹、计划），执行时原样交回：先后报几次价也不会拿错。
+pub type Bound = Arc<dyn Any + Send + Sync>;
+pub type RunHeld<S> = fn(
+    &S,
+    &Value,
+    &Ctx<'_>,
+    Option<&Quote>,
+    Option<&Bound>,
+    &mut Hold,
+) -> Result<Output, ToolError>;
+pub type RouteHeld<S> = fn(&S, &Value, &Ctx<'_>) -> Result<(Units, Option<Bound>), ToolError>;
 type CountUnits<S> = fn(&S, &Value, &dyn Files, &Cancel) -> Result<f64, ToolError>;
 pub type Route<S> = fn(&S, &Value, &Ctx<'_>) -> Result<Units, ToolError>;
 
@@ -464,8 +504,8 @@ pub struct Units {
 
 pub struct Handler<S> {
     pub run: Run<S>,
-    /// 需要借用预占把手的执行函数（[`Handler::held`] 注册）。
-    pub run_held: Option<RunHeld<S>>,
+    /// 需要借用预占把手的执行函数和它的报价（[`Handler::held`] 注册）。
+    pub held: Option<(RunHeld<S>, RouteHeld<S>)>,
     /// 只做本地核算。返回本次预计使用量。
     pub quote: Option<CountUnits<S>>,
     /// 按参数和密钥名选档，本地核算用量。
@@ -477,7 +517,7 @@ impl<S> Handler<S> {
     pub fn new(run: Run<S>) -> Self {
         Self {
             run,
-            run_held: None,
+            held: None,
             quote: None,
             route: None,
         }
@@ -487,7 +527,7 @@ impl<S> Handler<S> {
     pub fn metered(run: Run<S>, quote: CountUnits<S>) -> Self {
         Self {
             run,
-            run_held: None,
+            held: None,
             quote: Some(quote),
             route: None,
         }
@@ -496,19 +536,19 @@ impl<S> Handler<S> {
     pub fn routed(run: Run<S>, route: Route<S>) -> Self {
         Self {
             run,
-            run_held: None,
+            held: None,
             quote: None,
             route: Some(route),
         }
     }
 
     /// 长任务计费工具：按参数选档报价，执行时借出本次预占的 [`Hold`] 把手。
-    pub fn held(run: RunHeld<S>, route: Route<S>) -> Self {
+    pub fn held(run: RunHeld<S>, route: RouteHeld<S>) -> Self {
         Self {
-            run: |_, _, _, _| unreachable!("Handler::held 经 run_held 执行"),
-            run_held: Some(run),
+            run: |_, _, _, _| unreachable!("Handler::held 经 held 执行"),
+            held: Some((run, route)),
             quote: None,
-            route: Some(route),
+            route: None,
         }
     }
 }

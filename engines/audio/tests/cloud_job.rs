@@ -167,6 +167,7 @@ impl Fixture {
         let mut payer = Payer {
             route,
             spent: rate.actual(0.0),
+            sent: false,
             rate,
             book,
             app: "test".into(),
@@ -1400,4 +1401,248 @@ fn redo_rollback_on_ledger_or_hold_failure() {
             assert_eq!(f.requests(), 1);
         }
     }
+}
+
+fn openai_seconds(seconds: f64) -> Reply {
+    response(
+        200,
+        serde_json::json!({"text":"Hello.","usage":{"type":"duration","seconds":seconds}}),
+    )
+}
+/// 把文件换成同名文件夹：之后读写它都出错。交回复原的函数。
+fn block(path: PathBuf) -> impl Fn() {
+    let saved = path.with_extension("backup");
+    fs::rename(&path, &saved).unwrap();
+    fs::create_dir(&path).unwrap();
+    move || {
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&saved, &path).unwrap();
+    }
+}
+
+#[test]
+fn redo_waits_for_the_request_that_covers_its_range() {
+    use engine_audio::cloud::transport::Fault;
+    // 换了计划从头重转，第一片被拒：第二片那笔不明的还在，仍要编号。
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([
+            (Http::Flash, Reply::Echo),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+            (Http::Flash, response(401, serde_json::json!({}))),
+        ]),
+        2,
+    );
+    let Err(Error::ResultUnknown { id, start_ms, .. }) =
+        f.run(Some(&f.store), None, false, None, 0.02).0
+    else {
+        panic!()
+    };
+    assert_eq!(start_ms, 1000);
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let (out, _) = f.run(Some(&f.store), None, false, Some(&id), 0.02);
+    assert_eq!(out.unwrap_err().kind(), "auth");
+    assert_eq!(f.requests(), 3);
+    for result in [
+        f.quote(None, true, None).map(|_| ()),
+        f.run(Some(&f.store), None, true, None, 0.02).0.map(|_| ()),
+    ] {
+        assert!(matches!(result, Err(Error::ResultUnknown { id: old, .. }) if old == id));
+    }
+    assert_eq!(f.requests(), 3);
+    done(f.run(Some(&f.store), None, false, Some(&id), 0.02).0);
+    assert_eq!(f.requests(), 5);
+    close(f.money(), 0.04);
+    // 旧版那一片已经付过钱的文字还在。
+    assert!(
+        fs::metadata(f.state_path().with_file_name("pieces.jsonl"))
+            .unwrap()
+            .len()
+            > 0
+    );
+}
+
+#[test]
+fn two_unknown_requests_are_redone_one_by_one() {
+    use engine_audio::cloud::transport::Fault;
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([
+            (Http::Flash, Reply::Echo),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+        ]),
+        2,
+    );
+    let unknown = |out: Result<Outcome, Error>| match out {
+        Err(Error::ResultUnknown { id, start_ms, .. }) => (id, start_ms),
+        other => panic!("{other:?}"),
+    };
+    let run = |redo: Option<&str>| f.run(Some(&f.store), None, false, redo, 0.02).0;
+    let (second, at) = unknown(run(None));
+    assert_eq!(at, 1000);
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let (first, at) = unknown(run(Some(&second)));
+    assert_eq!(at, 0);
+    assert_eq!(f.requests(), 3);
+    // 先要最前面那笔的编号；给了别的一个请求都不发。
+    assert_eq!(unknown(run(Some(&second))).0, first);
+    assert_eq!(f.requests(), 3);
+    assert_eq!(unknown(run(Some(&first))).0, second);
+    assert_eq!(f.requests(), 4);
+    done(run(Some(&second)));
+    assert_eq!(f.requests(), 5);
+    close(f.money(), 0.05);
+}
+
+#[test]
+fn rejected_request_is_revoked_even_when_the_ledger_fails() {
+    use std::sync::Mutex;
+    let mut f = Fixture::new(openai_identity(), echo(), 1);
+    let ledger = f.ledger.book("audio", "openai").path().unwrap().to_owned();
+    let restore = Arc::new(Mutex::new(None));
+    let slot = restore.clone();
+    f.cloud = scripted([(
+        Http::OpenAi,
+        Reply::HookThen(
+            Arc::new(move || *slot.lock().unwrap() = Some(block(ledger.clone()))),
+            Box::new(response(401, serde_json::json!({}))),
+        ),
+    )]);
+    assert!(f.run(Some(&f.store), None, false, None, 0.01).0.is_err());
+    restore.lock().unwrap().take().unwrap()();
+    close(f.money(), 0.01);
+    close(f.quote(None, false, None).unwrap().usd, 0.01);
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+    done(out);
+    assert_eq!(f.requests(), 2);
+    close(f.money(), 0.01);
+    close(spent.usd, 0.0);
+
+    // 撤了账、还没从状态里拿掉就被强杀：不是「结果不明」。
+    let f = Fixture::new(
+        openai_identity(),
+        scripted([(Http::OpenAi, response(401, serde_json::json!({})))]),
+        1,
+    );
+    let fault = f.store.clone().with_fault(|p| {
+        if p == FaultPoint::Settled {
+            Err(Error::Internal("强退".into()))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(f.run(Some(&fault), None, false, None, 0.01).0.is_err());
+    close(f.money(), 0.0);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    close(f.money(), 0.01);
+}
+
+#[test]
+fn spending_past_the_quote_stops_before_the_next_request() {
+    let f = Fixture::new(
+        openai_identity(),
+        scripted([(Http::OpenAi, openai_seconds(2.0))]),
+        2,
+    );
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+    assert!(matches!(out, Err(Error::Denied(_))), "{out:?}");
+    assert_eq!(f.requests(), 1);
+    close(spent.usd, 0.02);
+    close(f.quote(None, false, None).unwrap().usd, 0.01);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    close(f.money(), 0.03);
+    // 多出一点零头，或不到报价的 5%，照做。
+    for (pieces, seconds) in [(3, 1.2), (30, 2.0)] {
+        let f = Fixture::new(
+            openai_identity(),
+            scripted([(Http::OpenAi, openai_seconds(seconds))]),
+            pieces,
+        );
+        let quote = f.quote(None, false, None).unwrap().usd;
+        let (out, spent) = f.run(Some(&f.store), None, false, None, quote);
+        done(out);
+        assert_eq!(f.requests(), pieces);
+        close(spent.usd, quote + (seconds - 1.0) * 0.01);
+        close(f.money(), spent.usd);
+    }
+}
+
+#[test]
+fn deadline_covers_encoding() {
+    for (identity, encode, sent) in [
+        (openai_identity(), 385, false),
+        (flash_identity(Region::Beijing), 385, false),
+        (openai_identity(), 370, true),
+    ] {
+        let mut f = Fixture::new(identity, echo(), 1);
+        let clock = f.clock.clone();
+        f.cloud = Arc::new(
+            FakeCloud::scripted([])
+                .with_fake_encoding()
+                .with_encode_hook(move || clock.advance(Duration::from_secs(encode))),
+        );
+        let (out, _) = f.run(Some(&f.store), None, false, None, 0.01);
+        assert_eq!(f.requests(), usize::from(sent));
+        if sent {
+            done(out);
+            assert_eq!(f.cloud.requests()[0].timeout, Duration::from_secs(100));
+        } else {
+            assert_eq!(out.unwrap_err().kind(), "timeout");
+            close(f.money(), 0.0);
+            close(f.quote(None, false, None).unwrap().usd, 0.01);
+        }
+    }
+}
+
+#[test]
+fn throttled_download_waits_instead_of_polling_again() {
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Fetch,
+            Reply::Reply(429, b"{}".to_vec(), Some(Duration::from_secs(120))),
+        )]),
+        1,
+    );
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert!(f.clock.now() >= Duration::from_secs(120));
+    assert_eq!(f.cloud.count(Http::Fetch), 2);
+    // 模拟服务查第二次才成功，之后不再查。
+    assert_eq!(f.cloud.count(Http::Poll), 2);
+
+    let zero = || Reply::Reply(429, b"{}".to_vec(), Some(Duration::ZERO));
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([
+            (Http::Poll, zero()),
+            (Http::Poll, zero()),
+            (Http::Poll, zero()),
+            (Http::Fetch, zero()),
+            (Http::Fetch, zero()),
+        ]),
+        1,
+    );
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert!(f.clock.now() >= Duration::from_secs(12));
+}
+
+#[test]
+fn zero_price_usage_is_reported_once_after_a_crash() {
+    let mut f = Fixture::new(openai_identity(), echo(), 1);
+    f.price = 0.0;
+    let fault = f.store.clone().with_fault(|p| {
+        if p == FaultPoint::Settled {
+            Err(Error::Internal("强退".into()))
+        } else {
+            Ok(())
+        }
+    });
+    let (out, spent) = f.run(Some(&fault), None, false, None, 0.0);
+    assert!(out.is_err());
+    close(spent.units, 1.0);
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.0);
+    done(out);
+    close(spent.units, 0.0);
+    assert_eq!(f.requests(), 1);
 }

@@ -66,7 +66,7 @@ fn openai_normal_parse_and_languages() {
                 language: Some("en"),
                 cancel: &cancel,
             },
-            Duration::from_secs(10),
+            &|| Duration::from_secs(10),
         )
         .unwrap();
 
@@ -89,7 +89,7 @@ fn openai_normal_parse_and_languages() {
                 language: None,
                 cancel: &cancel,
             },
-            Duration::from_secs(10),
+            &|| Duration::from_secs(10),
         )
         .unwrap();
 
@@ -142,7 +142,7 @@ fn bailian_flash_normal_parse_and_delay_subtraction() {
                 language: Some("zh"),
                 cancel: &cancel,
             },
-            Duration::from_secs(10),
+            &|| Duration::from_secs(10),
         )
         .unwrap();
 
@@ -308,6 +308,7 @@ fn bailian_longfile_full_flow_and_speakers() {
 
     let raw = client
         .fetch(&url, 150, Duration::from_secs(10), &cancel)
+        .unwrap()
         .unwrap();
     assert!(raw.usage.is_none());
     assert_eq!(raw.utterances.len(), 2);
@@ -397,6 +398,7 @@ fn english_word_spacing_and_mismatch_fallback() {
     };
     let raw = client
         .fetch(&url, 0, Duration::from_secs(5), &cancel)
+        .unwrap()
         .unwrap();
     assert_eq!(raw.utterances.len(), 3);
 
@@ -448,7 +450,7 @@ fn empty_speech_and_poll_edge_statuses() {
                 language: None,
                 cancel: &cancel,
             },
-            Duration::from_secs(5),
+            &|| Duration::from_secs(5),
         )
         .unwrap();
     assert!(ans.raw.utterances.is_empty());
@@ -488,7 +490,7 @@ fn empty_speech_and_poll_edge_statuses() {
                     language: None,
                     cancel: &cancel,
                 },
-                Duration::from_secs(5),
+                &|| Duration::from_secs(5),
             )
             .unwrap();
         assert!(ans.raw.utterances.is_empty());
@@ -613,11 +615,9 @@ fn empty_speech_and_poll_edge_statuses() {
         panic!("expected Done");
     };
     for _ in 0..2 {
-        let err = lf
-            .fetch(&url, 0, Duration::from_secs(5), &cancel)
-            .unwrap_err();
-        assert_eq!(err.kind, Kind::Service);
-        assert_eq!(err.detail, "结果链接失效");
+        // 链接失效
+        let raw = lf.fetch(&url, 0, Duration::from_secs(5), &cancel).unwrap();
+        assert!(raw.is_none());
     }
 }
 
@@ -873,7 +873,7 @@ fn classification_table_every_row() {
                     language: None,
                     cancel: &cancel,
                 },
-                Duration::from_secs(5),
+                &|| Duration::from_secs(5),
             )
             .unwrap_err();
         check(&err);
@@ -919,7 +919,7 @@ fn classification_table_every_row() {
                 language: None,
                 cancel: &cancel,
             },
-            Duration::from_secs(5),
+            &|| Duration::from_secs(5),
         )
         .unwrap_err()
     };
@@ -948,6 +948,102 @@ fn classification_table_every_row() {
         r(&mut fl, 5),
         Failure::Unknown(e) if e.kind == Kind::Service
     ));
+}
+
+#[test]
+fn error_codes_never_show_secrets() {
+    let pcm = short_pcm(1);
+    let cancel = Cancel::new();
+    // 第二把 Key 只有字母和连字符，单看样子认不出。
+    for key in ["sk-test-key-do-not-leak-001", "secret-key-letters-only"] {
+        let long = format!("prefix-{key}");
+        for (status, code, shown) in [
+            (401, "invalid_api_key", true),
+            (401, key, false),
+            (400, long.as_str(), false),
+            (401, "a1b2c3d4e5f6", false),
+            (400, "https://example.com/x", false),
+        ] {
+            let body = json!({"error":{"code":code},"code":code});
+            let fake = Arc::new(FakeCloud::scripted([
+                (Route::OpenAi, reply_json(status, body.clone(), None)),
+                (Route::Flash, reply_json(status, body.clone(), None)),
+                (
+                    Route::Poll,
+                    reply_json(
+                        200,
+                        json!({"output":{"task_status":"FAILED","code":code}}),
+                        None,
+                    ),
+                ),
+            ]));
+            let secret = Zeroizing::new(key.to_owned());
+            let request = PieceRequest {
+                index: 0,
+                pcm: &pcm,
+                language: None,
+                cancel: &cancel,
+            };
+            let timeout = || Duration::from_secs(100);
+            let mut texts = vec![];
+            for failure in [
+                OpenAi::new(secret.clone(), fake.clone())
+                    .send(&request, &timeout)
+                    .unwrap_err(),
+                Flash::new(secret.clone(), Region::Beijing, fake.clone())
+                    .send(&request, &timeout)
+                    .unwrap_err(),
+            ] {
+                let Failure::NotAccepted { error, .. } = failure else {
+                    panic!("{failure:?}")
+                };
+                texts.push(error.to_string());
+            }
+            let task = LongFile::new(secret, Region::Beijing, fake)
+                .poll("task", timeout(), &cancel)
+                .unwrap();
+            let Task::Failed { code: failed } = task else {
+                panic!("{task:?}")
+            };
+            texts.push(failed);
+            for text in texts {
+                assert_eq!(text.contains(code), shown, "{text}");
+                assert!(!text.contains(key));
+            }
+        }
+    }
+}
+
+#[test]
+fn spend_limits_are_quota_not_throttling() {
+    let pcm = short_pcm(1);
+    let cancel = Cancel::new();
+    for code in [
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "api_key_spend_limit_exceeded",
+        "organization_usage_limit_exceeded",
+    ] {
+        let fake = Arc::new(FakeCloud::scripted([(
+            Route::OpenAi,
+            reply_json(429, json!({"error":{"code":code}}), None),
+        )]));
+        let failure = OpenAi::new(test_key(), fake)
+            .send(
+                &PieceRequest {
+                    index: 0,
+                    pcm: &pcm,
+                    language: None,
+                    cancel: &cancel,
+                },
+                &|| Duration::from_secs(100),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            failure,
+            Failure::NotAccepted { error, again: false, .. } if error.kind == Kind::Quota
+        ));
+    }
 }
 
 #[test]
@@ -1092,7 +1188,7 @@ fn a_result_without_sentences_is_broken_unless_its_text_is_empty() {
     assert!(fetch(json!({ "transcripts": [{}] })).is_err());
     assert!(fetch(json!({ "transcripts": [{ "text": "有字没有句子" }] })).is_err());
     let quiet = fetch(json!({ "transcripts": [{ "text": "" }] })).unwrap();
-    assert!(quiet.utterances.is_empty());
+    assert!(quiet.unwrap().utterances.is_empty());
 }
 
 #[test]
@@ -1116,7 +1212,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
                 language: Some("en"),
                 cancel: &cancel,
             },
-            Duration::from_secs(10),
+            &|| Duration::from_secs(10),
         )
         .unwrap();
     assert_eq!(oa_ans.seconds, Some(3.0));
@@ -1132,7 +1228,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
                 language: Some("zh"),
                 cancel: &cancel,
             },
-            Duration::from_secs(10),
+            &|| Duration::from_secs(10),
         )
         .unwrap();
     assert_eq!(fl_ans.seconds, Some(3.0));
@@ -1165,7 +1261,10 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
         panic!("expected Done on second poll");
     };
     assert_eq!(seconds, Some(3.0));
-    let raw = lf.fetch(&url, 0, Duration::from_secs(10), &cancel).unwrap();
+    let raw = lf
+        .fetch(&url, 0, Duration::from_secs(10), &cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(raw.utterances.len(), 2);
     assert_eq!(raw.utterances[0].speaker, Some(0));
     assert_eq!(raw.utterances[1].speaker, Some(1));
@@ -1207,6 +1306,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
     assert_eq!(seconds, Some(20.0));
     let raw2 = lf2
         .fetch(&url, 0, Duration::from_secs(10), &cancel)
+        .unwrap()
         .unwrap();
     assert_eq!(raw2.utterances[0].text, "自定义模拟句。");
 }
@@ -1429,7 +1529,7 @@ fn real_socket_ureq_transport_edge_cases() {
                 language: None,
                 cancel: &Cancel::new(),
             },
-            Duration::from_secs(5),
+            &|| Duration::from_secs(5),
         )
         .unwrap_err();
     redirect_server.join().unwrap();
@@ -1516,7 +1616,7 @@ fn debug_and_errors_never_leak_key_or_signatures() {
                 language: None,
                 cancel: &cancel,
             },
-            Duration::from_secs(5),
+            &|| Duration::from_secs(5),
         )
         .unwrap_err();
 

@@ -13,20 +13,17 @@ pub(crate) enum Provider {
     Bailian,
 }
 
-/// 只保留简短安全的错误码标识，避免把网址、凭证或原文带入错误文字。
-pub(crate) fn sanitize_code(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return None;
-    }
-    if trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        Some(trimmed.to_owned())
-    } else {
-        None
-    }
+/// 只放行看起来像错误码的：字母开头，只有字母和 `.`、`_`、`-`，不含这次用的 Key。
+/// 服务的错误码都不带数字，真的 Key、网址、签名都带。
+pub(crate) fn sanitize_code(raw: &str, key: &str) -> Option<String> {
+    let code = raw.trim();
+    (code.len() <= 64
+        && code.starts_with(|c: char| c.is_ascii_alphabetic())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'_' | b'-'))
+        && (key.is_empty() || !code.contains(key)))
+    .then(|| code.to_owned())
 }
 
 fn with_code(base: &str, code: Option<&str>) -> String {
@@ -36,17 +33,18 @@ fn with_code(base: &str, code: Option<&str>) -> String {
     }
 }
 
-fn extract_error_info(provider: Provider, body: &[u8]) -> (Option<String>, bool) {
+fn extract_error_info(provider: Provider, body: &[u8], key: &str) -> (Option<String>, bool) {
     let Ok(val) = serde_json::from_slice::<Value>(body) else {
         return (None, false);
     };
+    let sanitize_code = |raw| sanitize_code(raw, key);
     match provider {
         Provider::OpenAi => {
             let err = &val["error"];
             let code = err["code"]
                 .as_str()
-                .and_then(sanitize_code)
-                .or_else(|| err["type"].as_str().and_then(sanitize_code));
+                .and_then(&sanitize_code)
+                .or_else(|| err["type"].as_str().and_then(&sanitize_code));
             let audio_400 = err["param"].as_str() == Some("file")
                 || code.as_deref().is_some_and(looks_like_audio_code)
                 || err["message"].as_str().is_some_and(looks_like_audio_msg);
@@ -55,8 +53,8 @@ fn extract_error_info(provider: Provider, body: &[u8]) -> (Option<String>, bool)
         Provider::Bailian => {
             let code = val["code"]
                 .as_str()
-                .and_then(sanitize_code)
-                .or_else(|| val["output"]["code"].as_str().and_then(sanitize_code));
+                .and_then(&sanitize_code)
+                .or_else(|| val["output"]["code"].as_str().and_then(&sanitize_code));
             let audio_400 = code.as_deref().is_some_and(looks_like_audio_code)
                 || val["message"].as_str().is_some_and(looks_like_audio_msg);
             (code, audio_400)
@@ -87,7 +85,13 @@ fn looks_like_audio_msg(msg: &str) -> bool {
 fn is_quota_code(provider: Provider, code: &str) -> bool {
     match provider {
         Provider::OpenAi => {
-            matches!(code, "insufficient_quota" | "credit_balance_exhausted")
+            // 组织、项目、单把 Key 各有一个花费上限，码只差前缀。
+            matches!(
+                code,
+                "insufficient_quota"
+                    | "credit_balance_exhausted"
+                    | "organization_usage_limit_exceeded"
+            ) || code.ends_with("_spend_limit_exceeded")
                 || code.starts_with("billing_")
         }
         Provider::Bailian => {
@@ -156,9 +160,9 @@ pub(crate) fn classify_send_error(err: SendError) -> Failure {
     }
 }
 
-pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Failure {
+pub(crate) fn classify_http_paid(provider: Provider, response: &Response, key: &str) -> Failure {
     let status = response.status;
-    let (code, audio_400) = extract_error_info(provider, &response.body);
+    let (code, audio_400) = extract_error_info(provider, &response.body, key);
     let code_ref = code.as_deref();
 
     match status {
@@ -284,8 +288,8 @@ pub(crate) fn classify_send_error_free(err: SendError) -> CloudError {
     failure_to_cloud_error(classify_send_error(err))
 }
 
-pub(crate) fn classify_http_free(provider: Provider, response: &Response) -> CloudError {
-    let mut error = failure_to_cloud_error(classify_http_paid(provider, response));
+pub(crate) fn classify_http_free(provider: Provider, response: &Response, key: &str) -> CloudError {
+    let mut error = failure_to_cloud_error(classify_http_paid(provider, response, key));
     error.retry_after = response.retry_after;
     error
 }

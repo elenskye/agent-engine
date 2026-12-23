@@ -145,19 +145,7 @@ impl Work {
             .transpose()
             .map_err(error)?
             .and_then(|mut tracks| tracks.remove(&track));
-        let cached_track = if paid {
-            audio
-                .quote_cache
-                .lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|c| c.settings.recording == input.recording && c.settings.track == track)
-                .map(|c| c.bounds)
-        } else {
-            None
-        };
-        let bounds = match stored_track.or(cached_track) {
+        let bounds = match stored_track {
             Some(bounds) => bounds,
             None => {
                 (ctx.progress)(Progress {

@@ -21,7 +21,7 @@ use super::{
         classify_send_error_free, sanitize_code,
     },
     encode::{encode_piece_m4a, multipart_head_tail, normalized_language},
-    flash_identity, long_identity,
+    flash_identity, long_identity, paid_timeout,
     parse::{parse_bailian_flash, parse_bailian_long_result, parse_non_neg_seconds},
     transport::{Body, Fault, Method, Request, SendError, Transport, is_valid_oss_host},
 };
@@ -80,7 +80,11 @@ impl Pieces for Flash {
         &self.identity
     }
 
-    fn send(&mut self, request: &PieceRequest<'_>, timeout: Duration) -> Result<Answer, Failure> {
+    fn send(
+        &mut self,
+        request: &PieceRequest<'_>,
+        timeout: &dyn Fn() -> Duration,
+    ) -> Result<Answer, Failure> {
         let encoded = encode_piece_m4a(
             self.transport.as_ref(),
             request.pcm,
@@ -140,6 +144,7 @@ impl Pieces for Flash {
             "{}/api/v1/services/aigc/multimodal-generation/generation",
             self.base.trim_end_matches('/')
         );
+        let timeout = paid_timeout(timeout)?;
         let response = self
             .transport
             .send(Request {
@@ -157,7 +162,7 @@ impl Pieces for Flash {
             .map_err(classify_send_error)?;
 
         if !(200..300).contains(&response.status) {
-            return Err(classify_http_paid(Provider::Bailian, &response));
+            return Err(classify_http_paid(Provider::Bailian, &response, &self.key));
         }
 
         parse_bailian_flash(&response.body, encoded.delay_ms, encoded.duration_ms)
@@ -334,7 +339,7 @@ impl LongFile {
                         retry_pause(retries, resp.retry_after, timeout, cancel, clock)?;
                         continue;
                     }
-                    return Err(classify_http_free(Provider::Bailian, &resp));
+                    return Err(classify_http_free(Provider::Bailian, &resp, &self.key));
                 }
                 Ok(resp) => {
                     // OSS 4xx 不透传凭证或响应原文。
@@ -389,7 +394,7 @@ impl LongFile {
                     return self.parse_policy(&resp.body);
                 }
                 Ok(resp) if resp.status == 429 || (500..600).contains(&resp.status) => {
-                    let err = classify_http_paid(Provider::Bailian, &resp);
+                    let err = classify_http_paid(Provider::Bailian, &resp, &self.key);
                     let retryable = match &err {
                         Failure::NotAccepted { again, .. } => *again,
                         Failure::Unknown(_) => true,
@@ -401,7 +406,7 @@ impl LongFile {
                     }
                     return Err(super::classify::failure_to_cloud_error(err));
                 }
-                Ok(resp) => return Err(classify_http_free(Provider::Bailian, &resp)),
+                Ok(resp) => return Err(classify_http_free(Provider::Bailian, &resp, &self.key)),
                 Err(SendError::Cancelled) => {
                     return Err(CloudError::new(Kind::Cancelled, "已取消"));
                 }
@@ -530,7 +535,7 @@ impl LongFile {
             .map_err(classify_send_error)?;
 
         if !(200..300).contains(&response.status) {
-            return Err(classify_http_paid(Provider::Bailian, &response));
+            return Err(classify_http_paid(Provider::Bailian, &response, &self.key));
         }
 
         let val: Value = serde_json::from_slice(&response.body)
@@ -568,7 +573,7 @@ impl LongFile {
             return Ok(Task::Missing);
         }
         if !(200..300).contains(&response.status) {
-            return Err(classify_http_free(Provider::Bailian, &response));
+            return Err(classify_http_free(Provider::Bailian, &response, &self.key));
         }
 
         let val: Value = serde_json::from_slice(&response.body)
@@ -582,6 +587,7 @@ impl LongFile {
             .and_then(Value::as_str)
             .ok_or_else(|| CloudError::new(Kind::Service, "任务状态响应缺少 task_status"))?;
 
+        let sanitize = |raw| sanitize_code(raw, &self.key);
         let first_result = output
             .get("results")
             .and_then(Value::as_array)
@@ -605,7 +611,7 @@ impl LongFile {
             "UNKNOWN" => Ok(Task::Missing),
             "CANCELED" => {
                 let code = output_code
-                    .and_then(sanitize_code)
+                    .and_then(sanitize)
                     .unwrap_or_else(|| "CANCELED".into());
                 Ok(Task::Failed { code })
             }
@@ -616,7 +622,7 @@ impl LongFile {
                 let code = subtask_code
                     .or(output_code)
                     .or(top_code)
-                    .and_then(sanitize_code)
+                    .and_then(sanitize)
                     .unwrap_or_else(|| "FAILED".into());
                 Ok(Task::Failed { code })
             }
@@ -641,7 +647,7 @@ impl LongFile {
                     Some("FAILED") => {
                         let code = subtask_code
                             .or(output_code)
-                            .and_then(sanitize_code)
+                            .and_then(sanitize)
                             .unwrap_or_else(|| "SUBTASK_FAILED".into());
                         Ok(Task::Failed { code })
                     }
@@ -652,14 +658,14 @@ impl LongFile {
         }
     }
 
-    /// 不花钱，取一次结果；`delay_ms` 从每个时间里扣（不足扣到 0）。
+    /// 不花钱，取一次结果；`delay_ms` 从每个时间里扣（不足扣到 0）。链接失效了交回 `None`，要再查一次任务。
     pub fn fetch(
         &self,
         url: &ResultUrl,
         delay_ms: u64,
         timeout: Duration,
         cancel: &Cancel,
-    ) -> Result<Raw, CloudError> {
+    ) -> Result<Option<Raw>, CloudError> {
         check_cancel(cancel)?;
         self.validate_oss_url(url.as_str())?;
         let response = self
@@ -676,13 +682,14 @@ impl LongFile {
             .map_err(classify_send_error_free)?;
 
         if matches!(response.status, 403 | 404 | 410) {
-            return Err(CloudError::new(Kind::Service, "结果链接失效"));
+            return Ok(None);
         }
         if !(200..300).contains(&response.status) {
-            return Err(classify_http_free(Provider::Bailian, &response));
+            return Err(classify_http_free(Provider::Bailian, &response, &self.key));
         }
 
         parse_bailian_long_result(&response.body, delay_ms)
+            .map(Some)
             .ok_or_else(|| CloudError::new(Kind::Service, "转写结果格式异常"))
     }
 

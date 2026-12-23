@@ -10,7 +10,7 @@ use super::{
     Answer, CloudError, Failure, Kind, Pieces,
     classify::{Provider, classify_http_paid, classify_send_error},
     encode::{encode_piece_m4a, multipart_bytes, normalized_language},
-    openai_identity,
+    openai_identity, paid_timeout,
     parse::parse_openai,
     transport::{Body, Method, Request, Transport},
 };
@@ -63,7 +63,11 @@ impl Pieces for OpenAi {
         &self.identity
     }
 
-    fn send(&mut self, request: &PieceRequest<'_>, timeout: Duration) -> Result<Answer, Failure> {
+    fn send(
+        &mut self,
+        request: &PieceRequest<'_>,
+        timeout: &dyn Fn() -> Duration,
+    ) -> Result<Answer, Failure> {
         let encoded = encode_piece_m4a(
             self.transport.as_ref(),
             request.pcm,
@@ -101,6 +105,7 @@ impl Pieces for OpenAi {
             "{}/v1/audio/transcriptions",
             self.base.trim_end_matches('/')
         );
+        let timeout = paid_timeout(timeout)?;
         let response = self
             .transport
             .send(Request {
@@ -115,7 +120,7 @@ impl Pieces for OpenAi {
             .map_err(classify_send_error)?;
 
         if !(200..300).contains(&response.status) {
-            return Err(classify_http_paid(Provider::OpenAi, &response));
+            return Err(classify_http_paid(Provider::OpenAi, &response, &self.key));
         }
 
         parse_openai(&response.body, encoded.duration_ms)

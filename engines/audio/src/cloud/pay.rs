@@ -5,6 +5,7 @@ use engine_core::{
     spend::{Book, Hold},
 };
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rate {
     pub service: String,
     pub unit: String,
@@ -46,4 +47,6 @@ pub struct Payer<'a> {
     pub quoted: f64,
     pub redo: Option<&'a str>,
     pub spent: Usage,
+    /// 这一次交出去过要付钱的请求（受理了，或不知道受没受理）；单价为 0 时看金额看不出来。
+    pub sent: bool,
 }

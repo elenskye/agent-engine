@@ -10,25 +10,21 @@ use crate::{
         transport::UreqTransport,
     },
     job::{self, Clock, Deadline, SystemClock},
-    plan::{Params, Plan},
-    store::{Settings, Track},
+    plan::Plan,
     time::RATE,
 };
 use engine_core::{
-    call::{Ctx, Output, Progress, Quote, ToolError, Units, Zeroizing},
+    call::{Bound, Ctx, Output, Progress, Quote, ToolError, Units, Zeroizing},
     spend::{Hold, Ledger},
 };
 use serde_json::Value;
 use std::sync::Arc;
 
-/// 只保留最近的报价计划，录音指纹也适用于调用方提供的虚拟文件。
-#[derive(Clone)]
-pub struct Cached {
-    args: Value,
-    pub(super) settings: Settings,
-    pub(super) bounds: Track,
+/// 绑在报价上的：执行时对不上就要重新报价。
+struct Quoted {
+    work: Work,
     identity: Identity,
-    params: Params,
+    rate: Rate,
     plan: Option<Plan>,
 }
 
@@ -100,7 +96,11 @@ fn select(
     Ok((identity, key, rate))
 }
 
-pub(super) fn route(audio: &Audio, args: &Value, ctx: &Ctx<'_>) -> Result<Units, ToolError> {
+pub(super) fn route(
+    audio: &Audio,
+    args: &Value,
+    ctx: &Ctx<'_>,
+) -> Result<(Units, Option<Bound>), ToolError> {
     let (identity, _, rate) = select(audio, args, ctx)?;
     let system = SystemClock::default();
     let clock: &dyn Clock = audio.clock.as_deref().map_or(&system as &dyn Clock, |c| c);
@@ -111,7 +111,6 @@ pub(super) fn route(audio: &Audio, args: &Value, ctx: &Ctx<'_>) -> Result<Units,
     let work = Work::new(
         audio, args, ctx, deadline, &identity, input, track, range, true,
     )?;
-    let params = audio.vad_params.unwrap_or(Params::DEFAULT);
     work.input.check()?;
     let mut plan = None;
     let progress = |n, total| transcribe::report_piece(ctx, n, total);
@@ -128,24 +127,18 @@ pub(super) fn route(audio: &Audio, args: &Value, ctx: &Ctx<'_>) -> Result<Units,
     )
     .map_err(error)?;
     work.input.check()?;
-    let mut cache = audio.quote_cache.lock().unwrap();
-    cache.retain(|c| c.args != *args);
-    if cache.len() == 8 {
-        cache.remove(0);
-    }
-    cache.push(Cached {
-        args: args.clone(),
-        settings: work.settings,
-        bounds: work.bounds,
-        identity,
-        params,
-        plan,
-    });
-    Ok(Units {
+    let units = Units {
         service: usage.service,
         unit: usage.unit,
         units: usage.units,
-    })
+    };
+    let quoted = Quoted {
+        work,
+        identity,
+        rate,
+        plan,
+    };
+    Ok((units, Some(Arc::new(quoted))))
 }
 
 pub(super) fn run(
@@ -153,6 +146,7 @@ pub(super) fn run(
     args: &Value,
     ctx: &Ctx<'_>,
     quote: Option<&Quote>,
+    bound: Option<&Bound>,
     hold: &mut Hold,
 ) -> Result<Output, ToolError> {
     let (identity, key, rate) = select(audio, args, ctx)?;
@@ -160,42 +154,24 @@ pub(super) fn run(
     let clock: &dyn Clock = audio.clock.as_deref().map_or(&system as &dyn Clock, |c| c);
     let started = audio.clock_start.unwrap_or_else(|| clock.now());
     let deadline = Deadline::new(clock, started);
-    let track = track(args)?;
-    let range = times(args)?;
-    let input = Input::new(args, ctx)?;
-    let params = audio.vad_params.unwrap_or(Params::DEFAULT);
-    let cached = audio
-        .quote_cache
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|c| c.args == *args)
-        .cloned();
-    if cached.as_ref().is_some_and(|c| {
-        c.settings.recording != input.recording || c.identity != identity || c.params != params
-    }) {
-        return Err(error(crate::Error::Denied(
-            "录音在报价后变了，请重新报价".into(),
-        )));
-    }
-    let work = Work::new(
-        audio, args, ctx, deadline, &identity, input, track, range, true,
-    )?;
-    let mut plan = match cached {
-        Some(c) if c.settings == work.settings => c.plan,
-        Some(_) => {
-            return Err(error(crate::Error::Denied(
-                "录音在报价后变了，请重新报价".into(),
-            )));
-        }
-        None => None,
+    let denied = |why: &str| Err(error(crate::Error::Denied(why.into())));
+    let Some(quoted) = bound.and_then(|b| b.downcast_ref::<Quoted>()) else {
+        return denied("没有这一次的报价，请重新报价");
     };
+    let work = &quoted.work;
+    if Input::new(args, ctx)?.recording != work.input.recording {
+        return denied("录音在报价后变了，请重新报价");
+    }
+    if quoted.identity != identity || quoted.rate != rate {
+        return denied("服务或单价在报价后变了，请重新报价");
+    }
+    let mut plan = quoted.plan.clone();
     work.input.check()?;
     if !work.track_stored
         && let Some(store) = &work.store
     {
         store
-            .save_track(&work.input.recording, track, work.bounds)
+            .save_track(&work.input.recording, work.settings.track, work.bounds)
             .map_err(error)?;
     }
     let transport = audio
@@ -234,6 +210,7 @@ pub(super) fn run(
         quoted: quote.map_or(0.0, |q| q.usd),
         redo: args["redo_unknown"].as_str(),
         spent,
+        sent: false,
     };
     let progress = |n, total| transcribe::report_piece(ctx, n, total);
     let outcome = job::run_paid_reporting(
@@ -252,13 +229,14 @@ pub(super) fn run(
             })
         },
     );
+    let sent = payer.sent;
     let usage = (payer.spent.usd != 0.0 || payer.spent.units != 0.0).then_some(payer.spent);
     let mut out = outcome
         .map_err(error)
         .and_then(|outcome| {
             work.input.check()?;
             transcribe::render(
-                &work,
+                work,
                 &identity,
                 outcome,
                 ctx,
@@ -266,7 +244,7 @@ pub(super) fn run(
             )
         })
         .map_err(|mut e| {
-            if work.store.is_none() && usage.is_some() && e.kind != "result_unknown" {
+            if work.store.is_none() && sent && e.kind != "result_unknown" {
                 e.retry = false;
                 e.hint = "没有留底，再调会从头重新付费。".into();
             }

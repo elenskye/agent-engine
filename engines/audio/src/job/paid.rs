@@ -19,7 +19,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// 剩余时间不到这么多就不开新请求；单个请求最多等 `REQUEST_MAX`。
 const REQUEST_TIME: Duration = Duration::from_secs(90);
+const REQUEST_MAX: Duration = Duration::from_secs(180);
+/// 查任务、取结果最短隔这么久，服务说可以马上再来也一样。
+const POLL_MIN: Duration = Duration::from_secs(2);
 const UPLOADED: &str = "已上传，还没交任务";
 const WAITING: &str = "百炼还在转";
 fn check_identity(settings: &Settings, identity: &Identity) -> Result<(), Error> {
@@ -74,24 +78,23 @@ fn unknown(paid: &Paid, stored: bool, why: String) -> Error {
         }
     }
 }
+fn is_unknown(paid: &Paid) -> bool {
+    paid.answered.is_none() && paid.task.is_none()
+}
+/// 有几笔不明的，一次只要一个编号：先要时间最靠前的。
+fn first_unknown<'a>(requests: impl Iterator<Item = &'a Paid>) -> Option<&'a Paid> {
+    requests
+        .filter(|p| is_unknown(p))
+        .min_by_key(|p| (p.start_ms, p.end_ms))
+}
 fn check_unknown(states: &[(PathBuf, State)], redo: Option<&str>) -> Result<(), Error> {
-    for (_, state) in states {
-        if let Some(cloud) = &state.cloud {
-            for paid in &cloud.requests {
-                if paid.answered.is_none()
-                    && paid.task.is_none()
-                    && redo != Some(&paid.id)
-                    && !states
-                        .iter()
-                        .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| &c.requests))
-                        .any(|p| p.replaces.as_deref() == Some(&paid.id))
-                {
-                    return Err(unknown(paid, true, String::new()));
-                }
-            }
-        }
+    let requests = states
+        .iter()
+        .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| &c.requests));
+    match first_unknown(requests) {
+        Some(paid) if redo != Some(&paid.id) => Err(unknown(paid, true, String::new())),
+        _ => Ok(()),
     }
-    Ok(())
 }
 fn active_task(states: &[(PathBuf, State)]) -> Option<(&State, &Paid)> {
     states.iter().find_map(|(_, state)| {
@@ -200,133 +203,70 @@ fn check_price(payer: &Payer<'_>, usd: f64) -> Result<(), Error> {
     }
     Ok(())
 }
+/// 开新请求之前：这一次已花的加上剩余片的报价，明显超过用户同意的就停。取整的零头照做。
+fn check_overrun(payer: &Payer<'_>, before: f64, left: f64) -> Result<(), Error> {
+    let over = payer.spent.usd - before + left - payer.quoted + 1e-9;
+    if over >= 0.01 && over >= payer.quoted * 0.05 {
+        return Err(Error::Denied(
+            "实际用量比报价多，剩下的没有发，请重新报价".into(),
+        ));
+    }
+    Ok(())
+}
 fn add_spent(payer: &mut Payer<'_>, units: f64, usd: f64, estimated: bool) {
     payer.spent.units += units;
     payer.spent.usd += usd;
     payer.spent.estimated |= estimated && (units != 0.0 || usd != 0.0);
 }
-// 调用方持有设置锁；只读这笔的估值与结清标记，避免重复补结计入本次用量。
-fn ledger_begin(payer: &Payer<'_>, id: &str) -> Result<(Usage, bool), Error> {
-    let Some(path) = payer.book.path() else {
-        return Ok((payer.rate.actual(0.0), false));
-    };
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((payer.rate.actual(0.0), false));
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let mut begin = None;
-    for line in bytes.split(|b| *b == b'\n') {
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
-            continue;
-        };
-        if value["request"].as_str() != Some(id) {
-            continue;
-        }
-        let done = value["done"].as_bool().unwrap_or(false);
-        let Ok(entry) = serde_json::from_value::<Entry>(value) else {
-            continue;
-        };
-        if done {
-            return Ok((payer.rate.actual(0.0), true));
-        }
-        begin.get_or_insert(Usage {
-            service: entry.service,
-            unit: entry.unit,
-            units: entry.units,
-            usd: entry.usd,
-            estimated: entry.estimated,
-        });
-    }
-    Ok((begin.unwrap_or_else(|| payer.rate.actual(0.0)), false))
-}
 fn settle(payer: &mut Payer<'_>, paid: &Paid, actual: Option<&Usage>) -> Result<(), Error> {
-    let (previous, done) = if payer.book.path().is_some() {
-        ledger_begin(payer, &paid.id)?
-    } else {
-        (
-            if paid.estimate.usd == 0.0 {
-                payer.rate.actual(0.0)
-            } else {
-                paid.estimate.clone()
-            },
-            false,
-        )
-    };
-    payer
-        .book
-        .finish_request(&paid.id, actual.map(|u| Entry::of(&payer.app, u)).as_ref())?;
-    if !done {
-        let now = actual.cloned().unwrap_or_else(|| payer.rate.actual(0.0));
-        add_spent(
-            payer,
-            now.units - previous.units,
-            now.usd - previous.usd,
-            now.estimated,
-        );
+    let entry = actual.map(|u| Entry::of(&payer.app, u));
+    let mut settled = payer.book.finish_request(&paid.id, entry.as_ref())?;
+    if payer.book.path().is_none() {
+        // 账本关着，没有估值行可减
+        settled.units -= paid.estimate.units;
+        settled.usd -= paid.estimate.usd;
+    }
+    if settled.first {
+        let estimated = actual.is_some_and(|u| u.estimated);
+        add_spent(payer, settled.units, settled.usd, estimated);
     }
     Ok(())
 }
-fn cleanup(
-    work: &store::Work,
-    states: &mut Vec<(PathBuf, State)>,
+/// 确定没被受理：先在状态里记成实际用量 0 再撤账，撤不成的下次拿到设置锁时补撤。`old` 是还没真发出去、要放回来的。
+fn reject(
+    draft: &mut Draft<'_>,
+    paid: &Paid,
+    old: Vec<Paid>,
+    clear_upload: bool,
     payer: &mut Payer<'_>,
 ) -> Result<(), Error> {
-    // 迁移时先写新版本；强退留下的旧版本在这里删掉。
-    let mut newer_tasks = Vec::new();
-    let mut replaced = Vec::new();
-    let mut i = 0;
-    while i < states.len() {
-        let (path, state) = &mut states[i];
-        if let Some(cloud) = &mut state.cloud {
-            if state.pieces == 0
-                && cloud
-                    .requests
-                    .iter()
-                    .any(|p| p.task.is_some() && newer_tasks.contains(&p.id))
-            {
-                work.remove_version(path)?;
-                states.remove(i);
-                continue;
-            }
-            let before = cloud.requests.len();
-            cloud.requests.retain(|p| !replaced.contains(&p.id));
-            if before != cloud.requests.len() {
-                work.save_state(path, state)?;
-            }
-            if let Some(cloud) = &state.cloud {
-                newer_tasks.extend(
-                    cloud
-                        .requests
-                        .iter()
-                        .filter(|p| p.task.is_some())
-                        .map(|p| p.id.clone()),
-                );
-                replaced.extend(cloud.requests.iter().filter_map(|p| p.replaces.clone()));
+    let mut cloud = draft.cloud();
+    if let Some(p) = cloud.requests.iter_mut().find(|p| p.id == paid.id) {
+        p.answered = Some(payer.rate.actual(0.0));
+    }
+    cloud.requests.extend(old);
+    draft.save_cloud(cloud, Point::Answered)?;
+    settle(payer, paid, None)?;
+    draft.remove_paid(&paid.id, clear_upload)
+}
+fn cleanup(
+    states: &mut [(PathBuf, State)],
+    work: &store::Work,
+    payer: &mut Payer<'_>,
+) -> Result<(), Error> {
+    for (path, state) in states.iter_mut() {
+        let Some(cloud) = &mut state.cloud else {
+            continue;
+        };
+        let before = cloud.requests.len();
+        for paid in &cloud.requests {
+            if paid.answered.is_some() {
+                settle(payer, paid, paid.answered.as_ref())?;
             }
         }
-        i += 1;
-    }
-    let answered: Vec<_> = states
-        .iter()
-        .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| &c.requests))
-        .filter(|p| p.answered.is_some())
-        .cloned()
-        .collect();
-    for paid in &answered {
-        settle(payer, paid, paid.answered.as_ref())?;
-    }
-    for (path, state) in states.iter_mut() {
-        if let Some(cloud) = &mut state.cloud {
-            let before = cloud.requests.len();
-            cloud
-                .requests
-                .retain(|p| !answered.iter().any(|a| a.id == p.id));
-            if before != cloud.requests.len() {
-                work.save_state(path, state)?;
-            }
+        cloud.requests.retain(|p| p.answered.is_none());
+        if before != cloud.requests.len() {
+            work.save_state(path, state)?;
         }
     }
     check_unknown(states, payer.redo)
@@ -377,8 +317,8 @@ pub(crate) fn run_paid_reporting<'pcm>(
         source.check(job.source)?;
         return finished(f, cursor.map_or(0, |(_, seen)| seen), true);
     }
-    let mut states = work.paid_states()?;
-    cleanup(&work, &mut states, payer)?;
+    let mut states = work.drop_moved()?;
+    cleanup(&mut states, &work, payer)?;
     let selected = selected(&states, cursor)?;
     let task = active_task(&states);
     let candidate = if let Some((state, _)) = task {
@@ -402,9 +342,6 @@ pub(crate) fn run_paid_reporting<'pcm>(
             )
             .usd,
         )?;
-        if let Some((_, paid)) = task {
-            draft.remove_migrated(&states, &paid.id)?;
-        }
         return execute(
             job,
             draft,
@@ -420,16 +357,16 @@ pub(crate) fn run_paid_reporting<'pcm>(
     }
     let plan = new_plan(job, &settings, source, &identity, scan)?;
     check_price(payer, remaining(&plan, 0, task.is_some(), &payer.rate).usd)?;
-    let cloud = task
-        .map(|(s, p)| Cloud {
-            requests: vec![p.clone()],
-            upload: s.cloud.as_ref().unwrap().upload.clone(),
-        })
-        .unwrap_or_default();
+    // 没了结的请求跟到新版里：交过的任务接着查，不明的等到发出盖住它的请求才换掉。
+    let cloud = Cloud {
+        requests: states
+            .iter()
+            .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| c.requests.iter().cloned()))
+            .collect(),
+        upload: task.and_then(|(s, _)| s.cloud.as_ref()?.upload.clone()),
+    };
     let draft = work.create_paid(&plan, identity.precision, source, cloud)?;
-    if let Some((_, paid)) = task {
-        draft.remove_migrated(&states, &paid.id)?;
-    }
+    draft.drop_moved()?;
     execute(job, draft, None, source, open, payer, progress)
 }
 fn request_id(settings: &Settings) -> String {
@@ -455,7 +392,7 @@ fn begin(
     source: Source,
     index: usize,
     payer: &mut Payer<'_>,
-) -> Result<(Paid, Option<(PathBuf, Paid)>), Error> {
+) -> Result<(Paid, Vec<Paid>), Error> {
     job.cancel.check()?;
     source.check(job.source)?;
     let prior_estimated = payer.spent.estimated;
@@ -469,20 +406,26 @@ fn begin(
         end_ms: draft.plan().origin.ms(piece.frames[1]),
         task: None,
         answered: None,
-        replaces: None,
     };
-    let old = match payer.redo {
-        Some(id) => draft.redo_request(id)?,
-        None => None,
-    };
-    paid.replaces = old.as_ref().map(|(_, p)| p.id.clone());
     let original = draft.cloud();
+    let overlapping = original
+        .requests
+        .iter()
+        .filter(|p| p.start_ms < paid.end_ms && p.end_ms > paid.start_ms);
+    if let Some(p) = first_unknown(overlapping)
+        && payer.redo != Some(&p.id)
+    {
+        return Err(unknown(p, true, String::new()));
+    }
+    // 片按时间先后发：到这一片为止整段都重发过的，才由它换掉。
+    let mut replaced = original.clone();
+    let old = replaced
+        .requests
+        .extract_if(.., |p| is_unknown(p) && p.end_ms <= paid.end_ms)
+        .collect();
     loop {
         paid.id = request_id(&job.settings);
-        let mut cloud = original.clone();
-        cloud
-            .requests
-            .retain(|p| paid.replaces.as_ref() != Some(&p.id));
+        let mut cloud = replaced.clone();
         cloud.requests.push(paid.clone());
         draft.save_cloud(cloud, Point::Paid)?;
         draft.point(Point::Begin)?;
@@ -499,15 +442,11 @@ fn begin(
             }
         }
     }
-    if estimate.usd != 0.0 {
-        add_spent(payer, estimate.units, estimate.usd, true);
-    }
+    add_spent(payer, estimate.units, estimate.usd, true);
     draft.point(Point::Settle)?;
     let left = remaining(draft.plan(), index + 1, false, &payer.rate).usd;
     if let Err(e) = payer.hold.settle(left) {
-        let settled = settle(payer, &paid, None);
-        draft.save_cloud(original, Point::Settled)?;
-        settled?;
+        reject(draft, &paid, old, false, payer)?;
         payer.spent.estimated = prior_estimated;
         return Err(match e {
             HoldError::Ask(why) => Error::Denied(why.to_string()),
@@ -540,7 +479,7 @@ fn send(
     draft: &mut Draft<'_>,
     source: Source,
     paid: &Paid,
-    mut old: Option<(PathBuf, Paid)>,
+    mut old: Vec<Paid>,
     request: Option<&Request<'_>>,
     payer: &mut Payer<'_>,
 ) -> Result<Reply, Error> {
@@ -552,30 +491,20 @@ fn send(
             .map_err(Error::from)
             .and_then(|()| source.check(job.source))
         {
-            let settled = settle(payer, paid, None);
-            draft.restore_paid(&paid.id, old.take(), false)?;
-            settled?;
+            reject(draft, paid, old, false, payer)?;
             return Err(e);
         }
         if job.deadline.work_remaining() < REQUEST_TIME {
-            let settled = settle(payer, paid, None);
-            draft.restore_paid(&paid.id, old.take(), false)?;
-            settled?;
+            reject(draft, paid, old, false, payer)?;
             return Err(Error::Timeout("付费请求剩余时间不足".into()));
         }
         draft.point(Point::Send)?;
-        if retries == 0
-            && let Some(id) = &paid.replaces
-            && let Err(e) = draft.remove_redo(id)
-        {
-            let settled = settle(payer, paid, None);
-            draft.restore_paid(&paid.id, old.take(), false)?;
-            settled?;
-            return Err(e);
-        }
-        let timeout = job.deadline.work_remaining().min(Duration::from_secs(180));
+        let timeout = || match job.deadline.work_remaining() {
+            left if left < REQUEST_TIME => Duration::ZERO,
+            left => left.min(REQUEST_MAX),
+        };
         let result = match &mut payer.route {
-            Route::Pieces(backend) => backend.send(request.unwrap(), timeout).map(Reply::Piece),
+            Route::Pieces(backend) => backend.send(request.unwrap(), &timeout).map(Reply::Piece),
             Route::Long { file, count } => file
                 .submit(
                     &draft.cloud().upload.unwrap().url,
@@ -583,13 +512,14 @@ fn send(
                         language: job.settings.language.as_deref(),
                         speaker_count: *count,
                     },
-                    timeout,
+                    timeout(),
                 )
                 .map(Reply::Task),
         };
         if !matches!(&result, Err(Failure::NotAccepted { sent: false, .. })) {
-            old = None;
+            old.clear();
         }
+        payer.sent |= !matches!(&result, Err(Failure::NotAccepted { .. }));
         match result {
             Ok(reply) => return Ok(reply),
             Err(Failure::Unknown(e)) => {
@@ -608,20 +538,16 @@ fn send(
                 {
                     retries += 1;
                     if let Err(e) = wait(job, delay) {
-                        let settled = settle(payer, paid, None);
-                        draft.restore_paid(&paid.id, old.take(), false)?;
-                        settled?;
+                        reject(draft, paid, old, false, payer)?;
                         return Err(e);
                     }
                     if job.deadline.work_remaining() >= REQUEST_TIME {
                         continue;
                     }
                 }
-                let settled = settle(payer, paid, None);
                 let clear_upload = matches!(payer.route, Route::Long { .. })
                     && !matches!(error.kind, Kind::Network | Kind::RateLimited);
-                draft.restore_paid(&paid.id, old.take(), clear_upload)?;
-                settled?;
+                reject(draft, paid, old, clear_upload, payer)?;
                 return Err(Error::Cloud(error));
             }
         }
@@ -679,6 +605,7 @@ fn execute<'pcm>(
         return Err(Error::StaleCursor);
     }
     let mut note = None;
+    let spent_before = payer.spent.usd;
     if matches!(payer.route, Route::Long { .. }) {
         if before < plan.pieces.len() {
             note = long_file(job, &mut draft, source, open, payer, progress)?;
@@ -686,6 +613,8 @@ fn execute<'pcm>(
     } else {
         process(job, &plan, before, open, REQUEST_TIME, &mut |request| {
             let prior_estimated = payer.spent.estimated;
+            let left = remaining(&plan, request.index, false, &payer.rate).usd;
+            check_overrun(payer, spent_before, left)?;
             let (paid, old) = begin(job, &mut draft, source, request.index, payer)?;
             let reply = send(job, &mut draft, source, &paid, old, Some(request), payer);
             if reply.is_err() && !draft.cloud().requests.iter().any(|p| p.id == paid.id) {
@@ -700,6 +629,12 @@ fn execute<'pcm>(
     }
     if job.store.is_none() && draft.done().len() != plan.pieces.len() {
         return Err(timeout());
+    }
+    // 新计划把那一段当成静音跳过了：整份转完就不会再重发，不留在完成稿里挡着以后重转。
+    let mut cloud = draft.cloud();
+    if draft.done().len() == plan.pieces.len() && cloud.requests.iter().any(is_unknown) {
+        cloud.requests.retain(|p| !is_unknown(p));
+        draft.save_cloud(cloud, Point::Settled)?;
     }
     finish_draft(job, draft, resumed, before, source, note)
 }
@@ -823,97 +758,89 @@ fn long_file<'pcm>(
     progress("百炼转写中");
     let task_id = paid.task.as_deref().unwrap();
     let delay = draft.cloud().upload.map_or(0, |u| Origin::ZERO.ms(u.delay));
-    let mut interval = Duration::from_secs(2);
+    let mut interval = POLL_MIN;
     let mut last_error = None;
+    let mut link = None;
+    let mut failed_fetches = 0;
     loop {
         job.cancel.check()?;
         if job.deadline.work_remaining().is_zero() {
             return last_error.map_or(Ok(Some(WAITING)), Err);
         }
-        let mut poll_delay = interval;
-        match file.poll(task_id, job.deadline.work_remaining(), job.cancel) {
-            Ok(Task::Waiting { .. }) => last_error = None,
-            Ok(Task::Done { url, seconds }) => {
-                let raw = match file.fetch(&url, delay, job.deadline.work_remaining(), job.cancel) {
-                    Ok(raw) => (raw, seconds),
-                    Err(_) => match file
-                        .poll(task_id, job.deadline.work_remaining(), job.cancel)
-                        .map_err(Error::Cloud)?
-                    {
-                        Task::Done { url, seconds } => (
-                            file.fetch(&url, delay, job.deadline.work_remaining(), job.cancel)
-                                .map_err(|error| {
-                                    Error::Cloud(if error.kind == Kind::Cancelled {
-                                        error
-                                    } else {
-                                        crate::cloud::CloudError::new(
-                                            Kind::Service,
-                                            "暂时取不到任务结果",
-                                        )
-                                    })
-                                })?,
-                            seconds,
-                        ),
-                        _ => {
-                            return Err(Error::Cloud(crate::cloud::CloudError::new(
-                                Kind::Service,
-                                "暂时取不到任务结果",
-                            )));
-                        }
-                    },
+        let timeout = job.deadline.work_remaining();
+        let error = if let Some((url, seconds)) = &link {
+            let fetched = file.fetch(url, delay, timeout, job.cancel);
+            if let Ok(Some(raw)) = fetched {
+                let answer = Answer {
+                    raw,
+                    seconds: *seconds,
                 };
-                commit_answer(
-                    draft,
-                    &paid,
-                    Answer {
-                        raw: raw.0,
-                        seconds: raw.1,
-                    },
-                    payer,
-                    prior_estimated,
-                    new_request,
-                )?;
+                commit_answer(draft, &paid, answer, payer, prior_estimated, new_request)?;
                 return Ok(None);
             }
-            Ok(Task::Silent { seconds }) => {
-                commit_answer(
-                    draft,
-                    &paid,
-                    Answer {
+            // 限流的照它说的等，链接还能用；别的只再试一次，链接失效的先去换新的。
+            if !matches!(&fetched, Err(e) if matches!(e.kind, Kind::RateLimited | Kind::Cancelled))
+            {
+                failed_fetches += 1;
+                if failed_fetches == 2 {
+                    return Err(Error::Cloud(crate::cloud::CloudError::new(
+                        Kind::Service,
+                        "暂时取不到任务结果",
+                    )));
+                }
+            }
+            match fetched {
+                Err(e) => Some(e),
+                Ok(_) => {
+                    link = None;
+                    continue;
+                }
+            }
+        } else {
+            match file.poll(task_id, timeout, job.cancel) {
+                Ok(Task::Waiting { .. }) => None,
+                Ok(Task::Done { url, seconds }) => {
+                    link = Some((url, seconds));
+                    continue;
+                }
+                Ok(Task::Silent { seconds }) => {
+                    let answer = Answer {
                         raw: Default::default(),
                         seconds,
-                    },
-                    payer,
-                    prior_estimated,
-                    new_request,
-                )?;
-                return Ok(None);
-            }
-            Ok(Task::Failed { code }) => {
-                settle(payer, &paid, None)?;
-                draft.remove_paid(&paid.id, true)?;
-                payer.spent.estimated = prior_estimated;
-                return Err(Error::CloudTaskFailed(code));
-            }
-            Ok(Task::Missing) => {
-                settle(payer, &paid, Some(&paid.estimate))?;
-                draft.remove_paid(&paid.id, true)?;
-                return Err(Error::CloudTaskFailed("查不到任务".into()));
-            }
-            Err(e) if matches!(e.kind, Kind::Auth | Kind::Cancelled) => {
-                return Err(Error::Cloud(e));
-            }
-            Err(e) => {
-                if let Some(retry_after) = e.retry_after {
-                    if retry_after >= job.deadline.work_remaining() {
-                        return Ok(Some(WAITING));
-                    }
-                    poll_delay = retry_after;
+                    };
+                    commit_answer(draft, &paid, answer, payer, prior_estimated, new_request)?;
+                    return Ok(None);
                 }
-                last_error = Some(Error::Cloud(e));
+                Ok(Task::Failed { code }) => {
+                    settle(payer, &paid, None)?;
+                    draft.remove_paid(&paid.id, true)?;
+                    payer.spent.estimated = prior_estimated;
+                    // 官方：失败不收费
+                    payer.sent = false;
+                    return Err(Error::CloudTaskFailed(code));
+                }
+                Ok(Task::Missing) => {
+                    settle(payer, &paid, Some(&paid.estimate))?;
+                    draft.remove_paid(&paid.id, true)?;
+                    return Err(Error::CloudTaskFailed("查不到任务".into()));
+                }
+                Err(e) => Some(e),
+            }
+        };
+        let mut pause = interval;
+        if let Some(e) = &error {
+            if e.kind == Kind::Cancelled || e.kind == Kind::Auth && link.is_none() {
+                return Err(Error::Cloud(e.clone()));
+            }
+            if let Some(retry_after) = e.retry_after {
+                if retry_after >= job.deadline.work_remaining() {
+                    return Ok(Some(WAITING));
+                }
+                pause = retry_after.max(POLL_MIN);
             }
         }
-        wait(job, poll_delay)?;
+        last_error = error.map(Error::Cloud);
+        wait(job, pause)?;
         interval = (interval * 2).min(Duration::from_secs(10));
     }
 }

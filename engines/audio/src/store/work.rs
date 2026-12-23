@@ -386,8 +386,27 @@ impl Work {
         self.store
             .atomic_json(&path.join("state.json"), state, "state.json")
     }
-    pub(crate) fn remove_version(&self, path: &Path) -> Result<(), Error> {
-        self.store.remove_version(path)
+    /// 没了结的请求只留在版本最新的那份状态里，旧版里的同一笔去掉。因此空了、也没有转好的片的旧版整个删掉：
+    /// 留着的话，旧 `after` 会把它当成没付过钱的再交一次。搬到一半被强退的，下次也在这里收拾。
+    pub(crate) fn drop_moved(&self) -> Result<Vec<(PathBuf, State)>, Error> {
+        let mut moved = Vec::new();
+        let mut kept = Vec::new();
+        for (path, mut state) in self.paid_states()? {
+            if let Some(cloud) = &mut state.cloud {
+                let before = cloud.requests.len();
+                cloud.requests.retain(|p| !moved.contains(&p.id));
+                moved.extend(cloud.requests.iter().map(|p| p.id.clone()));
+                if cloud.requests.len() != before {
+                    if state.pieces == 0 && cloud.requests.is_empty() {
+                        self.store.remove_version(&path)?;
+                        continue;
+                    }
+                    self.save_state(&path, &state)?;
+                }
+            }
+            kept.push((path, state));
+        }
+        Ok(kept)
     }
     pub(crate) fn create_paid(
         &mut self,
@@ -458,85 +477,17 @@ impl Draft<'_> {
         self.commit_inner(raw, Some((id, actual)))
     }
     pub(crate) fn remove_paid(&mut self, id: &str, clear_upload: bool) -> Result<(), Error> {
-        self.restore_paid(id, None, clear_upload)
-    }
-    pub(crate) fn restore_paid(
-        &mut self,
-        id: &str,
-        old: Option<(PathBuf, Paid)>,
-        clear_upload: bool,
-    ) -> Result<(), Error> {
         let mut cloud = self.cloud();
         cloud.requests.retain(|p| p.id != id);
-        if let Some((path, paid)) = old {
-            if path == self.path {
-                cloud.requests.push(paid);
-            } else if let Some(work) = &self.work {
-                let mut state = read_state(&path)?.ok_or(Error::StaleCursor)?;
-                let old_cloud = state.cloud.get_or_insert_with(Cloud::default);
-                if !old_cloud.requests.iter().any(|p| p.id == paid.id) {
-                    old_cloud.requests.push(paid);
-                    work.save_state(&path, &state)?;
-                }
-            }
-        }
         if clear_upload {
             cloud.upload = None;
         }
         self.save_cloud(cloud, Point::Settled)
     }
-    pub(crate) fn redo_request(&self, id: &str) -> Result<Option<(PathBuf, Paid)>, Error> {
-        let Some(work) = &self.work else {
-            return Ok(None);
-        };
-        Ok(work.paid_states()?.into_iter().find_map(|(path, state)| {
-            state
-                .cloud?
-                .requests
-                .into_iter()
-                .find(|p| p.id == id && p.task.is_none() && p.answered.is_none())
-                .map(|p| (path, p))
-        }))
-    }
-    pub(crate) fn remove_redo(&self, id: &str) -> Result<(), Error> {
-        let Some(work) = &self.work else {
-            return Ok(());
-        };
-        for (path, mut state) in work.paid_states()? {
-            if path == self.path {
-                continue;
-            }
-            if let Some(cloud) = &mut state.cloud {
-                let before = cloud.requests.len();
-                cloud.requests.retain(|p| p.id != id);
-                if cloud.requests.len() != before {
-                    work.save_state(&path, &state)?;
-                }
-            }
-        }
-        Ok(())
-    }
-    pub(crate) fn remove_migrated(
-        &self,
-        states: &[(PathBuf, State)],
-        id: &str,
-    ) -> Result<(), Error> {
-        let Some(work) = &self.work else {
-            return Ok(());
-        };
-        for (path, state) in states {
-            if *path == self.path {
-                continue;
-            }
-            if state
-                .cloud
-                .as_ref()
-                .is_some_and(|cloud| cloud.requests.iter().any(|p| p.id == id))
-            {
-                work.remove_version(path)?;
-            }
-        }
-        Ok(())
+    pub(crate) fn drop_moved(&self) -> Result<(), Error> {
+        self.work
+            .as_ref()
+            .map_or(Ok(()), |work| work.drop_moved().map(|_| ()))
     }
 }
 

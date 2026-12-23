@@ -74,6 +74,7 @@ pub struct ScriptLine {
 pub struct FakeCloud {
     simulated: bool,
     fake_encoding: bool,
+    encode_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     state: Mutex<State>,
 }
 
@@ -119,6 +120,7 @@ impl FakeCloud {
         Self {
             simulated,
             fake_encoding: false,
+            encode_hook: None,
             state: Mutex::new(State {
                 requests: Vec::new(),
                 outcomes,
@@ -133,6 +135,12 @@ impl FakeCloud {
     /// 只测试任务流程时，用带时长的模拟容器代替系统编码。
     pub fn with_fake_encoding(mut self) -> Self {
         self.fake_encoding = true;
+        self
+    }
+
+    /// 每次模拟编码时跑一遍（如拨快时钟）。
+    pub fn with_encode_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.encode_hook = Some(Arc::new(hook));
         self
     }
 
@@ -226,6 +234,9 @@ impl Transport for FakeCloud {
     fn fake_m4a(&self, frames: crate::time::Frame) -> Option<Vec<u8>> {
         if !self.fake_encoding {
             return None;
+        }
+        if let Some(hook) = &self.encode_hook {
+            hook();
         }
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&36u32.to_be_bytes());

@@ -200,7 +200,7 @@ impl Book {
     }
 
     /// 发出付费请求前在账本记一行估值（`estimated: true`）并刷盘。
-    /// 同编号已有未结清的行什么都不做；已结清报 `AlreadyExists`。
+    /// 同编号已有未结清的行什么都不做；已结清报 `AlreadyExists`。估值为 0 也记：靠这一行认出结没结过。
     pub fn begin_request(&self, id: &str, estimate: &Entry) -> io::Result<()> {
         if id.is_empty()
             || !estimate.usd.is_finite()
@@ -213,21 +213,18 @@ impl Book {
                 "请求编号或估值无效",
             ));
         }
-        if estimate.usd == 0.0 {
-            return Ok(());
-        }
         let Some(path) = &self.path else {
             return Ok(());
         };
         let (mut file, bytes) = locked(path, Duration::from_secs(10))?;
-        let (has_begin, has_done) = find_request_state(&bytes, id);
+        let (begin, has_done) = find_request_begin(&bytes, id);
         if has_done {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "该请求编号已结清",
             ));
         }
-        if has_begin {
+        if begin.is_some() {
             return Ok(());
         }
         let mut entry = estimate.clone();
@@ -242,8 +239,18 @@ impl Book {
     }
 
     /// 结清一笔已记估值的请求：`Some` 写实际减估值的差，`None` 确定没被受理则撤销。
-    /// 已结清的同编号什么都不做。
-    pub fn finish_request(&self, id: &str, actual: Option<&Entry>) -> io::Result<()> {
+    /// 已结清的同编号什么都不做。交回这次入账的差额。
+    pub fn finish_request(&self, id: &str, actual: Option<&Entry>) -> io::Result<Settled> {
+        self.finish_request_within(id, actual, Duration::from_secs(10))
+    }
+
+    /// 同 [`Book::finish_request`]，账本的锁最多等 `wait`：等不到报 `WouldBlock`，估值留着，以后还能补结。
+    pub fn finish_request_within(
+        &self,
+        id: &str,
+        actual: Option<&Entry>,
+        wait: Duration,
+    ) -> io::Result<Settled> {
         if id.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -261,17 +268,23 @@ impl Book {
                 "实际用量或金额无效",
             ));
         }
-        let Some(path) = &self.path else {
-            return Ok(());
+        // 没有估值行时（账本关着、没花钱）差额就是实际用量
+        let unbooked = Settled {
+            first: true,
+            units: actual.map_or(0.0, |a| a.units),
+            usd: actual.map_or(0.0, |a| a.usd),
         };
-        let (mut file, bytes) = locked(path, Duration::from_secs(10))?;
+        let Some(path) = &self.path else {
+            return Ok(unbooked);
+        };
+        let (mut file, bytes) = locked(path, wait)?;
         let (begin, has_done) = find_request_begin(&bytes, id);
         if has_done {
-            return Ok(());
+            return Ok(Settled::default());
         }
         let entry = match (begin, actual) {
-            (None, None) => return Ok(()),
-            (None, Some(actual)) if actual.usd <= 0.0 => return Ok(()),
+            (None, None) => return Ok(unbooked),
+            (None, Some(actual)) if actual.usd <= 0.0 => return Ok(unbooked),
             (None, Some(actual)) => actual.clone(),
             (Some(begin), actual) => {
                 let (service, unit, units, usd, estimated) = match actual {
@@ -295,13 +308,19 @@ impl Book {
                 }
             }
         };
+        let settled = Settled {
+            first: true,
+            units: entry.units,
+            usd: entry.usd,
+        };
         let line = LedgerLine {
             entry,
             request: Some(id.to_owned()),
             done: true,
         };
         append_serialized(&mut file, &line, needs_newline(&bytes))?;
-        file.sync_data()
+        file.sync_data()?;
+        Ok(settled)
     }
 
     /// `since` 以来的各行，按时间先后；读不了、写坏的行跳过。
@@ -380,7 +399,7 @@ impl Book {
         Ok(out)
     }
 
-    /// `now` 之前 24 小时所有 App 花的。
+    /// `now` 之前 24 小时所有 App 花的；时间在 `now` 之后的（系统时间拨回过）也算，宁可多算。
     pub fn spent(&self, now: SystemTime) -> f64 {
         self.spent_or(now).unwrap_or(0.0)
     }
@@ -389,7 +408,6 @@ impl Book {
         Ok(self
             .load(now.checked_sub(WINDOW).unwrap_or(UNIX_EPOCH))?
             .iter()
-            .filter(|e| unix(now) >= e.at)
             .map(|e| e.usd.max(0.0))
             .sum())
     }
@@ -495,6 +513,15 @@ impl Book {
             asked,
         })
     }
+}
+
+/// [`Book::finish_request`] 的结果：这次入账的差额（实际减估值，可以是负的）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Settled {
+    /// 这次才结清；早就结过的是 `false`，差额为 0。
+    pub first: bool,
+    pub units: f64,
+    pub usd: f64,
 }
 
 /// 预占把手的状态。
@@ -732,11 +759,6 @@ struct LedgerLine {
     request: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     done: bool,
-}
-
-fn find_request_state(bytes: &[u8], id: &str) -> (bool, bool) {
-    let (begin, done) = find_request_begin(bytes, id);
-    (begin.is_some(), done)
 }
 
 fn find_request_begin(bytes: &[u8], id: &str) -> (Option<Entry>, bool) {
@@ -1258,7 +1280,7 @@ mod tests {
         book.finish_request("direct_zero", Some(&entry_at(t + 4, "Pith", 0.0, false)))
             .unwrap();
 
-        // 估值为 0 不写，后续直接结清有金额则照记
+        // 估值为 0，后续结清有金额则照记
         book.begin_request("zero", &entry_at(t + 5, "Pith", 0.0, true))
             .unwrap();
         book.finish_request("zero", Some(&entry_at(t + 5, "Pith", 0.3, false)))
@@ -1312,6 +1334,79 @@ mod tests {
     }
 
     #[test]
+    fn finish_request_reports_the_difference_once() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let t = unix(SystemTime::now());
+        let diff = |units: f64, usd: f64| Settled {
+            first: true,
+            units,
+            usd,
+        };
+        for (id, estimate, actual, expected) in [
+            ("less", 0.5, Some(0.25), diff(-25.0, -0.25)),
+            ("revoked", 0.5, None, diff(-50.0, -0.5)),
+            ("free", 0.0, Some(0.0), diff(0.0, 0.0)),
+        ] {
+            let actual = actual.map(|usd| entry_at(t, "Pith", usd, false));
+            book.begin_request(id, &entry_at(t, "Pith", estimate, true))
+                .unwrap();
+            assert_eq!(book.finish_request(id, actual.as_ref()).unwrap(), expected);
+            assert_eq!(
+                book.finish_request(id, actual.as_ref()).unwrap(),
+                Settled::default()
+            );
+        }
+        // 没有估值行：差额就是实际
+        let actual = entry_at(t, "Pith", 0.5, false);
+        for book in [&book, &Ledger::Off.book("audio", "bailian")] {
+            assert_eq!(
+                book.finish_request("direct", Some(&actual)).unwrap(),
+                diff(50.0, 0.5)
+            );
+        }
+        assert_eq!(book.entries(UNIX_EPOCH).len(), 2);
+    }
+
+    #[test]
+    fn finish_request_within_gives_up_and_keeps_the_estimate() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        book.begin_request("live", &entry_at(unix(now), "Pith", 0.5, true))
+            .unwrap();
+        let actual = entry_at(unix(now), "Pith", 0.25, false);
+        let lock = File::open(book.path().unwrap()).unwrap();
+        lock.lock().unwrap();
+        let start = Instant::now();
+        let err = book
+            .finish_request_within("live", Some(&actual), Duration::from_millis(200))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(lock);
+        assert_eq!(book.spent(now), 0.5);
+        assert!(book.finish_request("live", Some(&actual)).unwrap().first);
+        assert_eq!(book.spent(now), 0.25);
+    }
+
+    #[test]
+    fn spending_recorded_before_the_clock_went_back_still_counts() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let hold = book.hold_at(2.0, false, now).unwrap();
+        book.begin_request("r", &entry_at(unix(now), "Pith", 19.0, true))
+            .unwrap();
+        drop(hold);
+        let earlier = now - Duration::from_secs(3600);
+        assert!(matches!(
+            book.hold_at(2.0, false, earlier),
+            Err(Why::Day { .. })
+        ));
+    }
+
+    #[test]
     fn pending_request_time_uses_begin_across_window_boundaries() {
         let (_dir, ledger) = temp();
         let book = ledger.book("audio", "bailian");
@@ -1343,12 +1438,12 @@ mod tests {
             .unwrap();
         assert!((book.spent(now) - 1.0).abs() < MONEY_EPS);
 
-        // 估值在 now 之后 1 秒，结清在窗口内 → 不算在 now 的窗口里
+        // 估值在 now 之后 1 秒（系统时间拨回过）→ 照算
         book.begin_request("future", &entry_at(now_s + 1, "Pith", 2.0, true))
             .unwrap();
         book.finish_request("future", Some(&entry_at(now_s - 30, "Pith", 2.0, false)))
             .unwrap();
-        assert!((book.spent(now) - 1.0).abs() < MONEY_EPS);
+        assert!((book.spent(now) - 3.0).abs() < MONEY_EPS);
 
         // 即使文件里 done 行自带窗口内时间，load 也会先按编号合并再按 begin 时间筛
         let mut f = OpenOptions::new()
@@ -1367,7 +1462,7 @@ mod tests {
         };
         append_serialized(&mut f, &manual_begin, false).unwrap();
         append_serialized(&mut f, &manual_done, false).unwrap();
-        assert!((book.spent(now) - 1.0).abs() < MONEY_EPS);
+        assert!((book.spent(now) - 3.0).abs() < MONEY_EPS);
     }
 
     #[test]

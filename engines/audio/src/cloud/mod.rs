@@ -138,11 +138,25 @@ pub struct Answer {
 /// 分片的付费后端：一片 PCM → 一个请求。
 pub trait Pieces {
     fn identity(&self) -> &Identity;
+    /// `timeout` 是还能等多久，编码、组包之后才问；是 0 就不发。
     fn send(
         &mut self,
         request: &crate::backend::Request<'_>,
-        timeout: Duration,
+        timeout: &dyn Fn() -> Duration,
     ) -> Result<Answer, Failure>;
+}
+
+fn paid_timeout(timeout: &dyn Fn() -> Duration) -> Result<Duration, Failure> {
+    let left = timeout();
+    if left.is_zero() {
+        return Err(Failure::NotAccepted {
+            error: CloudError::new(Kind::Timeout, "付费请求剩余时间不足"),
+            retry_after: None,
+            sent: false,
+            again: false,
+        });
+    }
+    Ok(left)
 }
 
 /// 百炼长文件任务参数；说话人区分总是开。

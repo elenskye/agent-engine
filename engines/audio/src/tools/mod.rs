@@ -16,7 +16,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -26,9 +26,6 @@ pub struct Audio {
     pub app: String,
     pub region: crate::cloud::Region,
     pub transport: Option<Arc<dyn crate::cloud::transport::Transport>>,
-    /// 报价与执行共用最近八份实测边界和计划。
-    #[doc(hidden)]
-    pub quote_cache: Arc<Mutex<Vec<cloud::Cached>>>,
     pub model_dir: Option<PathBuf>,
     pub backend: Option<Arc<dyn Fn() -> Box<dyn crate::backend::Backend> + Send + Sync>>,
     pub clock: Option<Arc<dyn crate::job::Clock + Send + Sync>>,

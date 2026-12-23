@@ -50,7 +50,7 @@ fn meter(confirm: Confirm, counts: &Counts) -> Toolkit<&Counts> {
         [(
             "demo_meter",
             Handler::<&Counts> {
-                run_held: None,
+                held: None,
                 route: None,
                 quote: Some(|state, args, _, _| {
                     state.quotes.set(state.quotes.get() + 1);
@@ -174,7 +174,7 @@ fn overrides_drive_the_same_manifest_and_dispatch() {
         [(
             "demo_echo",
             Handler {
-                run_held: None,
+                held: None,
                 quote: None,
                 route: None,
                 run: |_, _: &Value, _, _| unreachable!(),
@@ -802,10 +802,10 @@ fn exporting_does_not_change_argument_validation_or_defaults() {
 #[test]
 fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
     use engine_core::{
-        call::Units,
+        call::{Bound, Units},
         spend::{HoldState, Ledger},
     };
-    use std::time::SystemTime;
+    use std::{sync::Arc, time::SystemTime};
 
     struct State {
         book: engine_core::spend::Book,
@@ -813,12 +813,16 @@ fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
         seen_mid_held: Cell<f64>,
     }
 
-    fn route(_: &&State, args: &Value, _: &Ctx<'_>) -> Result<Units, ToolError> {
-        Ok(Units {
-            service: "demo".into(),
-            unit: "项".into(),
-            units: args["units"].as_f64().unwrap(),
-        })
+    fn route(_: &&State, args: &Value, _: &Ctx<'_>) -> Result<(Units, Option<Bound>), ToolError> {
+        let units = args["units"].as_f64().unwrap();
+        Ok((
+            Units {
+                service: "demo".into(),
+                unit: "项".into(),
+                units,
+            },
+            Some(Arc::new(units)),
+        ))
     }
 
     fn run(
@@ -826,8 +830,12 @@ fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
         args: &Value,
         _: &Ctx<'_>,
         quote: Option<&Quote>,
+        bound: Option<&Bound>,
         hold: &mut engine_core::spend::Hold,
     ) -> Result<Output, ToolError> {
+        // 拿到的是这一份报价绑的，不是后来报的
+        let bound = bound.and_then(|b| b.downcast_ref::<f64>());
+        assert_eq!(bound.copied(), args["units"].as_f64());
         state.seen_state.set(Some(hold.state()));
         let usd = quote.map_or(0.0, |q| q.usd);
         if hold.state() == HoldState::Held {
@@ -888,6 +896,11 @@ fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
     let p = kit
         .prepare("demo_meter", &json!({"units": 100}), &ctx)
         .unwrap();
+    let later = kit
+        .prepare("demo_meter", &json!({"units": 200}), &ctx)
+        .unwrap();
+    assert!(p == p.clone() && p != later);
+    assert!(format!("{p:?}").contains("demo_meter"));
     kit.run(p, &ctx).unwrap();
     assert_eq!(state.seen_state.get(), Some(HoldState::Held));
     assert!((state.seen_mid_held.get() - 0.5).abs() < 1e-9);
