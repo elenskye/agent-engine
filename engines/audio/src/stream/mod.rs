@@ -2,10 +2,18 @@
 //!
 //! 同步，没有后台线程：[`Session::poll`] 除了交事件还负责收发、认字、查期限、续预占，要一直调。
 
+mod bailian;
+#[cfg(any(test, feature = "samples"))]
+pub mod fake;
 #[allow(dead_code)]
 mod live;
+mod openai;
+#[cfg(test)]
+mod probe;
+mod resample;
+mod socket;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_core::{
     call::{Prices, Quote, Usage, Zeroizing},
@@ -13,6 +21,7 @@ use engine_core::{
 };
 
 use crate::{Error, cloud::Region, transcript::Segment};
+use live::Live;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -119,4 +128,19 @@ pub struct Finished {
     /// 云端会话的用量；本机是 `None`。
     pub usage: Option<Usage>,
     pub language: Option<String>,
+}
+
+/// 连上并等服务准备好，全部加起来不超过 `timeout`；之后都不阻塞。
+#[allow(dead_code)] // 会话接上就用
+pub(crate) fn connect(
+    service: Service,
+    key: &Zeroizing<String>,
+    language: Option<&str>,
+    timeout: Duration,
+) -> Result<Box<dyn Live>, Error> {
+    let deadline = Instant::now() + timeout;
+    Ok(match service {
+        Service::Bailian(region) => Box::new(bailian::connect(region, key, language, deadline)?),
+        Service::OpenAi(model) => Box::new(openai::connect(model, key, language, deadline)?),
+    })
 }

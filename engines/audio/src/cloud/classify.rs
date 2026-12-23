@@ -26,7 +26,7 @@ pub(crate) fn sanitize_code(raw: &str, key: &str) -> Option<String> {
     .then(|| code.to_owned())
 }
 
-fn with_code(base: &str, code: Option<&str>) -> String {
+pub(crate) fn with_code(base: &str, code: Option<&str>) -> String {
     match code {
         Some(code) => format!("{base}（{code}）"),
         None => base.to_owned(),
@@ -82,7 +82,7 @@ fn looks_like_audio_msg(msg: &str) -> bool {
         || lower.contains("corrupted")
 }
 
-fn is_quota_code(provider: Provider, code: &str) -> bool {
+pub(crate) fn is_quota_code(provider: Provider, code: &str) -> bool {
     match provider {
         Provider::OpenAi => {
             // 组织、项目、单把 Key 各有一个花费上限，码只差前缀。

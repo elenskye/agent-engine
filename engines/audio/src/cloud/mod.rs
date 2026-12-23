@@ -1,12 +1,12 @@
 //! 云端转写客户端（百炼与 OpenAI）、传输层与模拟服务（`docs/design.md` §6.2）。
 
 mod bailian;
-mod classify;
+pub(crate) mod classify;
 mod encode;
 #[cfg(any(test, feature = "samples"))]
 pub mod fake;
 mod openai;
-mod parse;
+pub(crate) mod parse;
 pub mod pay;
 pub mod transport;
 
