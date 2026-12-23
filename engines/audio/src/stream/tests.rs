@@ -570,9 +570,9 @@ fn three_hundred_unread_finals_survive() {
     assert_eq!((done.segments.len(), done.end), (300, End::Completed));
 }
 
-/// 说 3 秒、停 1 秒：收一片。
+/// 说 5 秒、停 1 秒：收一片。
 fn turn(session: &mut Session, desk: &Desk) -> Vec<Poll> {
-    feed(session, &desk.clock, &signal(&[(3200, TALK), (1000, 0)]))
+    feed(session, &desk.clock, &signal(&[(5200, TALK), (1000, 0)]))
 }
 
 #[test]
@@ -594,7 +594,7 @@ fn openai_gives_results_in_order() {
     assert_eq!(done.end, End::Completed);
     assert_eq!(texts(&done.segments), ["甲。", "丙。"]);
     assert_eq!([done.segments[0].n, done.segments[1].n], [1, 2]);
-    assert_eq!(done.gaps, [[3888, 7712]]);
+    assert_eq!(done.gaps, [[5888, 11_712]]);
     close(desk.total("openai"), 12.0 * 0.000_075);
     assert_eq!(desk.entries("openai").len(), 3);
     assert_eq!(done.language.as_deref(), Some("zh"));
@@ -649,7 +649,7 @@ fn openai_draft_shows_the_first_unfinished_piece() {
     desk.fake.answer(0, Some("First one."), 4.0);
     let events = drain(&mut session);
     assert!(matches!(&events[0], Poll::Final(s) if s.text == "First one."));
-    assert_eq!(events[1..], [shown(3888, "second")]);
+    assert_eq!(events[1..], [shown(5888, "second")]);
 }
 
 #[test]
@@ -694,7 +694,7 @@ fn openai_limits_flights_and_skips_lost_answers() {
     desk.fake.answer(9, Some("有。"), 4.0);
     let done = session.finish();
     assert_eq!((done.segments.len(), done.end), (9, End::Completed));
-    assert_eq!(done.gaps, [[0, 3504]]);
+    assert_eq!(done.gaps, [[0, 5504]]);
     close(desk.total("openai"), 40.0 * 0.000_075);
 }
 
@@ -803,6 +803,23 @@ fn unsent_estimates_are_taken_back() {
         assert_eq!(desk.entries(name).len(), 0);
         assert!(desk.fake.0.borrow().closed);
     }
+}
+
+#[test]
+fn dropping_gives_up_on_a_busy_ledger() {
+    let desk = Desk::new();
+    let mut session = desk.start(BEIJING, 10).unwrap();
+    desk.fake.0.borrow_mut().blocked = true;
+    session.push(&signal(&[(2000, TALK)])).unwrap();
+    drain(&mut session);
+    let book = desk.ledger().book("audio", "bailian");
+    let lock = std::fs::File::open(book.path().unwrap()).unwrap();
+    lock.lock().unwrap();
+    let start = Instant::now();
+    drop(session);
+    assert!(start.elapsed() < Duration::from_millis(600));
+    drop(lock);
+    assert_eq!(desk.entries("bailian").len(), 1, "撤不掉就留着估值");
 }
 
 #[test]

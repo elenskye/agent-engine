@@ -17,7 +17,7 @@ use engine_audio::{
     decode,
     local::{self, SenseVoice},
     merge::merge,
-    pcm::{Memory, Pcm},
+    pcm::Memory,
     plan::{self, Params},
     stream::{End, Options, Poll, Session},
     time::{Origin, RATE},

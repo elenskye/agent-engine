@@ -28,9 +28,10 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// 拿两场会议比过：`pause_speech` 用 3 秒，中文多错半个百分点，出字只早不到一秒。
     pub const DEFAULT: Self = Self {
         pause: 600,
-        pause_speech: 3000,
+        pause_speech: 5000,
         long_pause: 1500,
         full: 15_000,
         full_pause: 240,
@@ -533,9 +534,9 @@ pub(super) mod tests {
     fn both_pauses_cut_exactly_at_the_threshold() {
         // 说多久、停多久（一格 16 毫秒）、收不收
         for (talk, pause, cut) in [
-            (3008, 592, false),
-            (3008, 608, true),
-            (2992, 608, false),
+            (5008, 592, false),
+            (5008, 608, true),
+            (4992, 608, false),
             (512, 1488, false),
             (512, 1504, true),
             (15_008, 224, false),

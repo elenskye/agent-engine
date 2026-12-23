@@ -292,10 +292,9 @@ impl Meter {
         self.finish(id, Some(&entry), within);
     }
 
-    /// 写不进去就留着估值：宁可多记。
-    fn finish(&self, id: &str, actual: Option<&Entry>, _within: Duration) {
-        // F1：换成带时限的结清，最多等 `_within`。
-        let _ = self.book.finish_request(id, actual);
+    /// 等不到锁、写不进去就留着估值：宁可多记。
+    fn finish(&self, id: &str, actual: Option<&Entry>, within: Duration) {
+        let _ = self.book.finish_request_within(id, actual, within);
     }
 
     fn entry(&self, units: f64, usd: f64, now: SystemTime) -> Entry {
