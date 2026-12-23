@@ -18,6 +18,8 @@ local-sensevoice = ["decode", "dep:libloading"]
 tools = ["decode", "cloud"]
 # 云端转写客户端、传输层和模拟服务
 cloud = ["decode", "dep:base64", "dep:log", "dep:ureq"]
+# 流式接口（只给 Rust 调用方，engine 命令不开）
+stream = ["cloud", "dep:tungstenite", "dep:native-tls"]
 # 现拼生成样本、模拟后端、写入点的强杀钩子，测试用
 samples = ["tools"]
 
@@ -42,9 +44,12 @@ objc2-core-audio-types = { version = "^0.3.2", optional = true }
 objc2-core-foundation = { version = "^0.3.2", optional = true }
 objc2-core-media = { version = "^0.3.2", optional = true }
 objc2-foundation = { version = "^0.3.2", optional = true }
+native-tls = { version = "^0.2.18", optional = true }
+tungstenite = { version = "^0.30.0", optional = true, default-features = false, features = ["handshake"] }
 ureq = { version = "^3.5.2", optional = true, default-features = false, features = ["native-tls-no-default", "gzip", "brotli"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+tungstenite = { version = "^0.30.0", optional = true, default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq = { version = "^3.5.2", optional = true, default-features = false, features = ["rustls", "gzip", "brotli"] }
 
 [dev-dependencies]

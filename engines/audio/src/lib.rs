@@ -19,6 +19,8 @@ pub mod plan;
 #[cfg(feature = "samples")]
 pub mod samples;
 pub mod store;
+#[cfg(feature = "stream")]
+pub mod stream;
 #[cfg(all(target_os = "macos", feature = "decode"))]
 mod sys;
 pub mod time;

@@ -95,6 +95,7 @@ check() {
       run engine-audio decode
       run engine-audio cloud
       run engine-audio samples
+      run engine-audio samples,stream
       run engine-audio local-sensevoice
       run engine-audio samples,local-sensevoice
       if $mac && [ -f local/audio/engine/lib/libonnxruntime.dylib ] &&
