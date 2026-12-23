@@ -2,7 +2,7 @@
 
 每个发出去的版本：一段话说是什么；加、改、删了哪些工具和参数（细则以 `engines/*/tools/*.json` 为准）；Rust 公开接口的变化；已有行为的变化；App 升级要改什么。
 
-## 1.7.0（未发布）
+## 1.7.0（2026-12-23）
 
 新引擎 engine-image（六件工具）和 engine-audio（六件，76 → 88）；重工具瘦身；1.6.0 的遗留。
 
@@ -34,23 +34,24 @@
 - 最低 rustc 1.89 → 1.95。
 - `engine_core::find::Source` 多 `Asr`；`Finder::phrases_only`；`command` 放出 `read_context`、`Context::allowed_path`；`callers::utc_timestamp` 公开；`call` 转出 `TempFileBuilder`。
 - `engine_txt::subtitles`：字幕解析成一条条，带起止时间和说话人。
-- 花钱：`Book::begin_request` / `finish_request`（请求发出前记估值、之后按编号结清）；`Hold::state` / `settle` / `renew`；除了 `state` 都有带 `_within` 的，自己定等账本的锁等多久；`call::Handler::held`；`runtime::Engine::quote`、`Options.max_usd`；`command::Context`、`runtime::Context` 多 `audio`。账本的行多了可选的 `request`、`done`，金额可以是负的差额：合计用 `Book::entries`，别自己逐行加；1.6.0 照旧能读，只会算多。
+- 花钱：`Book::begin_request` / `finish_request`（请求发出前记估值、之后按编号结清）；`Hold::state` / `settle` / `renew`；除了 `state` 都有带 `_within` 的，自己定等账本的锁等多久；`call::Handler::held`；`runtime::Engine::quote`、`Options.max_usd`、`Prepared::cap`（同意的上限，中途换的服务连同已花的一起算）、`call::fallback_approval` 多收一个「这次已经花的」；`command::Context`、`runtime::Context` 多 `audio`。账本的行多了可选的 `request`、`done`，金额可以是负的差额：合计用 `Book::entries`，别自己逐行加；1.6.0 照旧能读，只会算多。
 
 ### 命令行
 
 - `engine call … --quote-only`：只报价、不执行，退出码 0。
-- `engine call … --yes --max-usd <金额>`：重新报价超过这个数就不执行，退出码 3。要问时给的提示已经带上它；不写和以前一样。
+- `engine call … --yes --max-usd <金额>`：重新报价超过这个数就不执行，退出码 3；执行中途换到别家服务也算在这个数里。要问时给的提示已经带上它；不写和以前一样。
 
 ### 往 Word、Excel、PPT 里插图
 
 - `word_image`、`word_create`、`excel_image`、`ppt_create`、`ppt_object` 都收 PNG、JPEG、GIF、HEIC、AVIF、TIFF、WebP、BMP、SVG，自动转格式、转正。SVG 写矢量加 PNG 后备；EMF、WMF、PDF 不收。
-- **照片里的拍摄位置、设备序列号不再带进文档**（站主 2026-12-22 定），拍摄时间、机型、AIGC 标识照留。
+- **照片里的拍摄位置、设备序列号不再带进文档**（站主 2026-12-22 定），连同扩展 XMP、IPTC、大疆这类厂家自己的写法；拍摄时间、机型、AIGC 标识照留。
 - Rust：`engine_word::images::probe().pixels` 改成转正以后的宽高；`create` 的图一张最大 200 MB。
 
 ### 修的毛病
 
 - `word_format` 不再用固定行距压住嵌入的图片；改页边距时提醒页眉里按旧位置画的图形。
-- `word_compare`：跨段的目录、文献表也能全部拒绝；第一页就报没写成修订的有几处；拒不掉的列进提醒。
+- `word_compare`：跨段的目录、文献表也能全部拒绝，拒绝以后各条还在原来的域里；首条整条换掉时记成一删一加（原来是「改」）；第一页就报没写成修订的有几处；拒不掉的、拒绝后换了边的列进提醒。
+- Word 里写成 `true`、`on` 的开关（默认样式、勾选框这类）都认了，原来有几处只认 `1`。
 - 两份差得很多的稿子（带公式换行、文本框、空段）`word_compare`、`word_revise` 不再报 `verify_failed`。
 - `word_style` 设固定行距时提醒哪几段的图会被裁，`data` 多 `warnings`。
 - `word_update` 报的页数和导出的一致；`word_fill` 说清是哪个键的值不对。
@@ -64,6 +65,7 @@
 - `word_compare`：`items` 每次最多 `limit` 条（默认 300），多的给 `next`，用 `after` 续取（续取不再交回文件）。
 - `excel_edit`、`excel_format`、`excel_table`、`excel_image`：原来各类操作各一个数组，改成 `ops` + `action`；条件格式、下拉校验、透视表留独立数组。`excel_chart` 改成 `edits` + `action` + `chart`。`items` 的 `op` 是动作名、`index` 是在 `ops`（或独立数组）里的下标。
 - `pdf_edit` 平铺：顶层 `pages`、`objects`、`info`、`marks`、`fields`、`outline`（加 `depth`）；颜色写 `#RRGGBB` / `#RRGGBBAA`；高亮、下划线、删除线直接收 `pdf_find` 的 `location.rects`；只给 `file` 的空调用报 `bad_args`。
+- 清单多了 `files`：哪些参数是要读的本机文件（`file`、`ops[].path`、`doc.**.src`），Rust 里用 `ToolSpec::file_args` 取。旧 App 读新清单不受影响。
 - 清单的参数多了 `host_only`：调用照收，导出给模型时没有。
 - 调用方的覆盖不能再单独收紧某一类动作的条数，只能限整批。
 
@@ -77,7 +79,21 @@
 
 1. 钉 `tag = "v1.7.0"`、重装 `engine`，`MIN_VERSION` 抬到 1.7.0；工具名单、状态行、快照跟着改。新 App 配旧 `engine`、旧 App 配新 `engine` 都要在加载清单时就报清楚。报 `flate2` 版本冲突时先 `cargo update -p flate2`（Pomelo 会碰到）。`engine_word::images::probe` 对一帧图像都没有的残缺 GIF 不再给像素（Pith 有一条报告测试的提示语随之变）。
 2. **存着的旧确认卡片**：先按旧列表、旧下标去勾，再转成新写法。
-   - Excel 图表：`edit` 的 `chart` → `id`；换数据补 `series_match: "position"`；`axes` 对象 → 数组（每条写 `axis`）；整图和各系列的 `data_labels` → `labels` 数组（系列的写 `series`）。**系列先按旧规矩认出是第几个，再一律写成 `#N`**：旧的 `index` 直接换，旧的 `name` 要读图对出编号，因为真名就叫 `#1` 的系列在新写法里会被当成编号；认不出就不执行、请用户重做。一项 `edit` 可能变成几项（换数据、改样子分开），这几项同生同去、不再单独去勾。
+   - Excel 四件的数组并进 `ops`，每条写 `action`，其余字段不变，改了名的见下表。留独立数组的（`conditional`、`validation`、`add_pivots`）原样搬。
+
+     | 工具 | 旧数组 → `action` | 字段改名 |
+     | --- | --- | --- |
+     | `excel_edit` | `changes` → `set_cell`；`notes` → `set_note`；`links` → `set_link`；`replace`、`fill`、`sort` 同名 | — |
+     | | `add_rows`、`add_cols` 同名 | `after` → `after_row` / `after_col`；`rows` / `cols` → `data` |
+     | | `delete_rows`、`delete_cols` 同名 | `rows` → `row_numbers`；`cols` → `columns` |
+     | `excel_format` | `cells` → `format_cells`；`merge`、`unmerge`、`filter` 同名 | — |
+     | | `columns` → `set_column_width`；`rows` → `set_row_height`；`freeze` 同名 | `cols` / `rows` / `cell` → `range` |
+     | `excel_table` | `add_tables` → `add_table` | — |
+     | | `edit_tables` → `edit_table` | `table` → `id`；`to` → `name` |
+     | | `delete_tables` → `delete_table` | 每条原来是一个字符串，改成 `{"action": "delete_table", "id": 它}` |
+     | | `delete_pivots` → `delete_pivot` | `pivot` → `id` |
+     | `excel_image` | `add`、`replace`、`delete` 同名 | — |
+   - Excel 图表的 `add`、`edit`、`delete` 并进 `edits`：`sheet`、`at`、`size` 留在外层，其余进 `chart`；`edit`、`delete` 的 `chart`（第几张）→ `id`；旧 `edit` 里的 `data`、`series_in` 拿出来单成一项 `action: "set_data"`，补 `series_match: "position"`（只管样子跟着谁走，不影响编号），其余改样子的留在 `edit`；`axes` 对象 → 数组（每条写 `axis`）；整图和各系列的 `data_labels` → `labels` 数组（系列的写 `series`）。**系列先按旧规矩认出是第几个，再一律写成 `#N`**：旧的 `index` 直接换，旧的 `name` 要对出编号，因为真名就叫 `#1` 的系列在新写法里会被当成编号；认不出就不执行、请用户重做。**对的是改完以后的先后**：这一项带 `data`（或是新建）的，照新数据区域和 `series_in` 数第几个系列；没换数据的才照原图数。一项 `edit` 可能变成几项（换数据、改样子分开），这几项同生同去、不再单独去勾。
    - PDF：`plan.pages`、`objects`、`info` 原样搬到顶层。`plan.outline` 是 `children` 嵌套的，按前序展开、每条写 `depth`（根是 0）。`plan.remove` 进 `marks`、写 `kind: "remove"`。`plan.fill` 进 `fields`：`value` 是字符串的写 `text`，是布尔的写 `checked`（`false` 也要写）。
    - PDF 的 `plan.add` 进 `marks`，每项这样换：`rect` 对象 → `[x, y, 宽, 高]`；`quads` 每个四点对象 → 八个数（左上、右上、左下、右下）；`strokes` 的点、`shape.start` / `end` → `[x, y]`；`shape` 对象 → `shape` 写种类，`start`、`end` 提到同级；`fontSize` → `font_size`；`border`、`stroke` → `line_width` + `line_color`；所有颜色的四个 0–1 的数 → `#RRGGBBAA`。
 3. 预算：Pomelo 量的是完整对象，比引擎的口径多 10–20；`excel_chart`、`excel_table` 离 1000 不远，照两家各自的预算测试定豁免。

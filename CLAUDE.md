@@ -35,6 +35,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
   | 费用 | 免费、只花本机时间，或按单位计费（哪个服务、单位、默认单价、怎么报价；报不出价就是「算不出」） |
   | 确认 | 不问、每次问（如改文件前）；花钱的照「五」「花钱的规矩」 |
   | 影响 | 只读；交回新文件的字节（不改原文件；是哪个参数那份文件改过的版本用 `revises` 标）；联网 |
+  | 文件 | `files`：哪些参数是要读的本机文件，App 照它换路径、放行，不按工具名记 |
   | 例子 | 几组参数和期望的结果，同时也是测试 |
 
   说明多长、哪些工具常驻哪些按需、单件多重、怎么合并，照 `docs/tool-spec.md`（**新增、改工具先对一遍它最后的清单**）。
@@ -136,7 +137,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 | `cli/` | `engine` 命令（包 engine-cli） |
 | `skills/` | 给 Agent 的说明，每个引擎一份；`.claude/skills`、`.agents/skills` 链到这里 |
 | `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`） |
-| `docs/plans/` | 正在做的版本余下几期的计划 |
+| `docs/plans/` | 正在做的版本余下几期的计划；发了版、App 还没接上时留一份接线清单，接完删 |
 | `docs/decisions.md` | 跨引擎的决定 |
 | `local/` | 不进 Git：`<引擎>/` 真实文件和大文件，`tmp/`、`runs/` 中间产物 |
 | `README.md` | 是什么、怎么引用、怎么跑 |
