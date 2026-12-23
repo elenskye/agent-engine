@@ -32,6 +32,7 @@ pub enum Outcome {
     Unknown(Fault),
     Echo,
     Hook(Arc<dyn Fn() + Send + Sync>),
+    HookThen(Arc<dyn Fn() + Send + Sync>, Box<Outcome>),
 }
 
 impl fmt::Debug for Outcome {
@@ -47,6 +48,7 @@ impl fmt::Debug for Outcome {
             Self::Unknown(fault) => f.debug_tuple("Unknown").field(fault).finish(),
             Self::Echo => f.write_str("Echo"),
             Self::Hook(_) => f.write_str("Hook(<fn>)"),
+            Self::HookThen(_, outcome) => f.debug_tuple("HookThen").field(outcome).finish(),
         }
     }
 }
@@ -70,6 +72,7 @@ pub struct ScriptLine {
 
 pub struct FakeCloud {
     simulated: bool,
+    fake_encoding: bool,
     state: Mutex<State>,
 }
 
@@ -114,6 +117,7 @@ impl FakeCloud {
     fn new(simulated: bool, outcomes: HashMap<Route, VecDeque<Outcome>>) -> Self {
         Self {
             simulated,
+            fake_encoding: false,
             state: Mutex::new(State {
                 requests: Vec::new(),
                 outcomes,
@@ -123,6 +127,12 @@ impl FakeCloud {
                 tasks: HashMap::new(),
             }),
         }
+    }
+
+    /// 只测试任务流程时，用带时长的模拟容器代替系统编码。
+    pub fn with_fake_encoding(mut self) -> Self {
+        self.fake_encoding = true;
+        self
     }
 
     /// 设定自动作答时使用的自定义稿子。
@@ -175,7 +185,7 @@ impl Transport for FakeCloud {
             body: body_bytes.clone(),
         };
 
-        let outcome = {
+        let mut outcome = {
             let mut state = self.state.lock().unwrap();
             state.requests.push(recorded);
             state
@@ -185,7 +195,12 @@ impl Transport for FakeCloud {
                 .unwrap_or(Outcome::Echo)
         };
 
+        while let Outcome::HookThen(hook, next) = outcome {
+            hook();
+            outcome = *next;
+        }
         match outcome {
+            Outcome::HookThen(..) => unreachable!(),
             Outcome::Reply(status, body, retry_after) => Ok(Response {
                 status,
                 body,
@@ -204,6 +219,21 @@ impl Transport for FakeCloud {
                 Ok(state.echo(route, request.url, &body_bytes, raw_file_bytes.as_deref()))
             }
         }
+    }
+
+    fn fake_m4a(&self, frames: crate::time::Frame) -> Option<Vec<u8>> {
+        if !self.fake_encoding {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&36u32.to_be_bytes());
+        bytes.extend_from_slice(b"moov");
+        bytes.extend_from_slice(&28u32.to_be_bytes());
+        bytes.extend_from_slice(b"mvhd");
+        bytes.extend_from_slice(&[0; 12]);
+        bytes.extend_from_slice(&crate::time::RATE.to_be_bytes());
+        bytes.extend_from_slice(&(frames as u32).to_be_bytes());
+        Some(bytes)
     }
 
     fn is_simulated(&self) -> bool {

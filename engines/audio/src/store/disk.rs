@@ -18,6 +18,24 @@ pub enum Point {
     Rename(&'static str),
     Sync(&'static str),
     Append,
+    #[cfg(feature = "cloud")]
+    Paid,
+    #[cfg(feature = "cloud")]
+    Begin,
+    #[cfg(feature = "cloud")]
+    Settle,
+    #[cfg(feature = "cloud")]
+    Send,
+    #[cfg(feature = "cloud")]
+    Answered,
+    #[cfg(feature = "cloud")]
+    Finish,
+    #[cfg(feature = "cloud")]
+    Settled,
+    #[cfg(feature = "cloud")]
+    Task,
+    #[cfg(feature = "cloud")]
+    Upload,
     Truncate,
     Remove,
     RemoveMoved,

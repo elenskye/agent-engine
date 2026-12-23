@@ -7,6 +7,7 @@ mod encode;
 pub mod fake;
 mod openai;
 mod parse;
+pub mod pay;
 pub mod transport;
 
 use std::{fmt, time::Duration};

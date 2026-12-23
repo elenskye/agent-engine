@@ -34,6 +34,24 @@ pub enum Error {
     Internal(String),
     /// 已取消。
     Cancelled,
+    #[cfg(feature = "cloud")]
+    ResultUnknown {
+        id: String,
+        start_ms: u64,
+        end_ms: u64,
+    },
+    #[cfg(feature = "cloud")]
+    ResultUnknownNoStore {
+        id: String,
+        start_ms: u64,
+        end_ms: u64,
+    },
+    #[cfg(feature = "cloud")]
+    CloudTaskFailed(String),
+    #[cfg(feature = "cloud")]
+    Cloud(crate::cloud::CloudError),
+    #[cfg(feature = "cloud")]
+    Denied(String),
     /// 读写出错（只留种类，不留路径）。
     Io(std::io::ErrorKind),
 }
@@ -42,6 +60,24 @@ impl Error {
     /// 给 App 和模型分辨的种类，和工具清单 `errors` 里的 `kind` 一致。
     pub fn kind(&self) -> &'static str {
         match self {
+            #[cfg(feature = "cloud")]
+            Error::ResultUnknown { .. } | Error::ResultUnknownNoStore { .. } => "result_unknown",
+            #[cfg(feature = "cloud")]
+            Error::CloudTaskFailed(_) => "cloud_task_failed",
+            #[cfg(feature = "cloud")]
+            Error::Denied(_) => "denied",
+            #[cfg(feature = "cloud")]
+            Error::Cloud(e) => match e.kind {
+                crate::cloud::Kind::Auth => "auth",
+                crate::cloud::Kind::Quota => "quota",
+                crate::cloud::Kind::RateLimited => "rate_limited",
+                crate::cloud::Kind::Network => "network",
+                crate::cloud::Kind::Timeout => "timeout",
+                crate::cloud::Kind::Service => "service",
+                crate::cloud::Kind::TooLarge => "too_large",
+                crate::cloud::Kind::BadAudio => "not_audio",
+                crate::cloud::Kind::Cancelled => "cancelled",
+            },
             Error::NotAudio(_) => "not_audio",
             Error::NoAudioTrack(_) => "no_audio_track",
             Error::NoLocalModel(_) => "no_local_model",
@@ -61,6 +97,12 @@ impl Error {
     /// 给模型的下一步建议；空的由清单补（`ToolError::with_defaults`）。
     pub fn hint(&self) -> String {
         match self {
+            #[cfg(feature = "cloud")]
+            Error::ResultUnknown { id, .. } => format!(
+                "原样再调不会重发；先告诉用户哪一段、可能已收费，同意重做再加 redo_unknown: \"{id}\"。"
+            ),
+            #[cfg(feature = "cloud")]
+            Error::ResultUnknownNoStore { .. } => "没有留底，再调会重新付费。".into(),
             Error::NoAudioTrack(0) => "换一份带声音的文件。".into(),
             Error::NoAudioTrack(_) => "先用 audio_info 查可用音轨，再指定 track。".into(),
             Error::NoTranscript(_) => {
@@ -81,6 +123,20 @@ impl Error {
 
     /// 原样再调一次有没有可能成功。
     pub fn retry(&self) -> bool {
+        #[cfg(feature = "cloud")]
+        match self {
+            Error::CloudTaskFailed(_) => return true,
+            Error::Cloud(e) => {
+                return matches!(
+                    e.kind,
+                    crate::cloud::Kind::Network
+                        | crate::cloud::Kind::RateLimited
+                        | crate::cloud::Kind::Timeout
+                        | crate::cloud::Kind::Service
+                );
+            }
+            _ => {}
+        }
         matches!(self, Error::Busy | Error::Io(_) | Error::Internal(_))
     }
 }
@@ -95,6 +151,26 @@ impl fmt::Display for Error {
             }
         };
         match self {
+            #[cfg(feature = "cloud")]
+            Error::ResultUnknown {
+                id,
+                start_ms,
+                end_ms,
+            }
+            | Error::ResultUnknownNoStore {
+                id,
+                start_ms,
+                end_ms,
+            } => write!(
+                f,
+                "第 {start_ms}–{end_ms} 毫秒的转写结果不明（编号 {id}）。"
+            ),
+            #[cfg(feature = "cloud")]
+            Error::CloudTaskFailed(d) => with(f, "云端任务失败", d),
+            #[cfg(feature = "cloud")]
+            Error::Cloud(e) => write!(f, "{e}"),
+            #[cfg(feature = "cloud")]
+            Error::Denied(d) => with(f, "需要重新报价或确认", d),
             Error::NotAudio(d) => with(f, "这不是能读的音频或带音轨的视频", d),
             Error::NoAudioTrack(0) => f.write_str("这份文件里没有音轨。"),
             Error::NoAudioTrack(n) => write!(f, "没有这条音轨，一共 {n} 条。"),

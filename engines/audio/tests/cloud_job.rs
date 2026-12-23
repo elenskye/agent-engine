@@ -1,0 +1,1030 @@
+#![cfg(all(feature = "cloud", feature = "samples"))]
+
+use engine_audio::{
+    Cancel, Error,
+    backend::Identity,
+    cloud::{
+        Flash, LongFile, OpenAi, Region,
+        fake::{FakeCloud, Outcome as Reply, Route as Http},
+        flash_identity, long_identity, openai_identity,
+        pay::{Payer, Rate, Route},
+    },
+    job::{self, Clock, Deadline, FakeClock, Job, Outcome},
+    pcm::Memory,
+    plan::{self, Piece, Plan},
+    store::{FaultPoint, Settings, Store},
+    time::{Origin, RATE},
+};
+use engine_core::{
+    call::{Usage, Zeroizing},
+    spend::Ledger,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, UNIX_EPOCH},
+};
+use tempfile::TempDir;
+
+struct Fixture {
+    root: PathBuf,
+    _temp: Option<TempDir>,
+    source: PathBuf,
+    store: Store,
+    ledger: Ledger,
+    settings: Settings,
+    identity: Identity,
+    plan: Plan,
+    clock: Arc<FakeClock>,
+    cloud: Arc<FakeCloud>,
+    cancel: Cancel,
+}
+
+impl Fixture {
+    fn new(identity: Identity, cloud: Arc<FakeCloud>, pieces: usize) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_path_buf();
+        let mut fixture = Self::at(path, identity, cloud, pieces);
+        fixture._temp = Some(root);
+        fixture
+    }
+    fn at(root: PathBuf, identity: Identity, cloud: Arc<FakeCloud>, pieces: usize) -> Self {
+        let source = root.join("source");
+        if !source.exists() {
+            fs::write(&source, b"source").unwrap();
+        }
+        let ledger = Ledger::At(root.clone());
+        let store = Store::at(&ledger).unwrap();
+        let settings = Settings {
+            recording: "a".repeat(64),
+            route: identity.route.clone(),
+            model: identity.model.clone(),
+            region: identity.region.clone(),
+            track: 1,
+            range: None,
+            language: None,
+            speakers: identity.max_piece.is_none(),
+            speaker_count: None,
+        };
+        let mut plan = plan::long_file(Origin::ZERO, [0, pieces as u64 * u64::from(RATE)]);
+        if identity.max_piece.is_some() {
+            plan.vad = "fake".into();
+            plan.pieces = (0..pieces as u64)
+                .map(|i| {
+                    let frames = [i * u64::from(RATE), (i + 1) * u64::from(RATE)];
+                    Piece {
+                        frames,
+                        cut: [None, None],
+                        speech: vec![frames],
+                    }
+                })
+                .collect();
+        }
+        Self {
+            root,
+            _temp: None,
+            source,
+            ledger,
+            store,
+            settings,
+            identity,
+            plan,
+            clock: Arc::new(FakeClock::default()),
+            cloud,
+            cancel: Cancel::new(),
+        }
+    }
+    fn rate(&self) -> Rate {
+        Rate {
+            service: self.settings.route.clone(),
+            unit: "second".into(),
+            usd_per_unit: 0.01,
+        }
+    }
+    fn job<'a>(&'a self, store: Option<&'a Store>, after: Option<&'a str>, fresh: bool) -> Job<'a> {
+        Job {
+            store,
+            settings: self.settings.clone(),
+            source: &self.source,
+            fresh,
+            after,
+            deadline: Deadline::new(self.clock.as_ref(), self.clock.now()),
+            cancel: &self.cancel,
+            progress: &|_, _| {},
+        }
+    }
+    fn quote(&self, after: Option<&str>, fresh: bool, redo: Option<&str>) -> Result<Usage, Error> {
+        job::quote(
+            &self.job(Some(&self.store), after, fresh),
+            &mut |_| Ok(self.plan.clone()),
+            &self.identity,
+            &self.rate(),
+            redo,
+        )
+    }
+    fn run(
+        &self,
+        store: Option<&Store>,
+        after: Option<&str>,
+        fresh: bool,
+        redo: Option<&str>,
+        quoted: f64,
+    ) -> (Result<Outcome, Error>, Usage) {
+        let mut flash = Flash::new(
+            Zeroizing::new("fake".into()),
+            Region::Beijing,
+            self.cloud.clone(),
+        );
+        let mut openai = OpenAi::new(Zeroizing::new("fake".into()), self.cloud.clone());
+        let long = LongFile::new(
+            Zeroizing::new("fake".into()),
+            Region::Beijing,
+            self.cloud.clone(),
+        );
+        let route = if self.identity.max_piece.is_none() {
+            Route::Long {
+                file: &long,
+                count: None,
+            }
+        } else if self.identity.route == "openai" {
+            Route::Pieces(&mut openai)
+        } else {
+            Route::Pieces(&mut flash)
+        };
+        let book = if store.is_some() {
+            &self.ledger
+        } else {
+            &Ledger::Off
+        }
+        .book("audio", &self.settings.route);
+        let mut hold = book.hold(quoted, true).unwrap();
+        let rate = self.rate();
+        let mut payer = Payer {
+            route,
+            spent: rate.actual(0.0),
+            rate,
+            book,
+            app: "test".into(),
+            hold: &mut hold,
+            quoted,
+            redo,
+        };
+        let pcm = vec![100; self.plan.range[1] as usize];
+        let result = job::run_paid(
+            &self.job(store, after, fresh),
+            &mut || Ok(Box::new(Memory::new(&pcm, self.plan.origin))),
+            &mut |_| Ok(self.plan.clone()),
+            &mut payer,
+        );
+        (result, payer.spent)
+    }
+    fn state_path(&self) -> PathBuf {
+        self.root
+            .join("engine-audio/transcripts")
+            .join(&self.settings.recording)
+            .join(format!("{}-1/state.json", self.settings.fingerprint()))
+    }
+    fn money(&self) -> f64 {
+        self.ledger
+            .book("audio", &self.settings.route)
+            .entries(UNIX_EPOCH)
+            .iter()
+            .map(|e| e.usd)
+            .sum()
+    }
+    fn requests(&self) -> usize {
+        self.cloud.count(if self.identity.max_piece.is_none() {
+            Http::Submit
+        } else if self.settings.route == "openai" {
+            Http::OpenAi
+        } else {
+            Http::Flash
+        })
+    }
+}
+fn echo() -> Arc<FakeCloud> {
+    Arc::new(FakeCloud::scripted([]).with_fake_encoding())
+}
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-9, "{a} != {b}");
+}
+fn done(out: Result<Outcome, Error>) -> engine_audio::store::Transcript {
+    match out.unwrap() {
+        Outcome::Done { transcript, .. } => transcript,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn precisions_end_to_end() {
+    for identity in [
+        flash_identity(Region::Beijing),
+        openai_identity(),
+        long_identity(Region::Beijing),
+    ] {
+        let f = Fixture::new(identity, echo(), 2);
+        let quote = f.quote(None, false, None).unwrap().usd;
+        let (out, usage) = f.run(Some(&f.store), None, false, None, quote);
+        let transcript = done(out);
+        assert!(!transcript.segments.is_empty());
+        close(f.money(), usage.usd);
+        assert!(!usage.estimated);
+        close(f.quote(None, false, None).unwrap().usd, 0.0);
+        let previous = f.requests();
+        let (out, usage) = f.run(Some(&f.store), None, false, None, 0.0);
+        assert_eq!(done(out), transcript);
+        close(usage.usd, 0.0);
+        assert_eq!(f.requests(), previous);
+    }
+}
+
+#[test]
+fn interruption_matrix() {
+    use FaultPoint::*;
+    // 点、首次请求数、首次账本秒数、恢复请求数、是否结果不明。
+    let pieces = [
+        (Paid, 0, 0, 1, false),
+        (Begin, 0, 0, 0, true),
+        (Settle, 0, 1, 0, true),
+        (Send, 0, 1, 0, true),
+        (Append, 1, 1, 0, true),
+        (Answered, 1, 1, 0, true),
+        (Finish, 1, 1, 0, false),
+        (Settled, 1, 1, 0, false),
+    ];
+    let long = [
+        (Upload, 0, 0, 1, false),
+        (Paid, 0, 0, 1, false),
+        (Begin, 0, 0, 0, true),
+        (Settle, 0, 1, 0, true),
+        (Send, 0, 1, 0, true),
+        (Task, 1, 1, 0, true),
+        (Append, 1, 1, 0, false),
+        (Answered, 1, 1, 0, false),
+        (Finish, 1, 1, 0, false),
+        (Settled, 1, 1, 0, false),
+    ];
+    for (identity, rows) in [
+        (flash_identity(Region::Beijing), pieces.as_slice()),
+        (long_identity(Region::Beijing), long.as_slice()),
+    ] {
+        let baseline = Fixture::new(identity.clone(), echo(), 1);
+        let expected = done(
+            baseline
+                .run(Some(&baseline.store), None, false, None, 0.01)
+                .0,
+        )
+        .segments;
+        for &(point, sent, billed, additional, unknown) in rows {
+            let f = Fixture::new(identity.clone(), echo(), 1);
+            let interrupted = f.store.clone().with_fault(move |p| {
+                if p == point {
+                    Err(Error::Internal("强退".into()))
+                } else {
+                    Ok(())
+                }
+            });
+            let (out, _) = f.run(Some(&interrupted), None, false, None, 0.01);
+            assert!(out.is_err(), "{point:?}: {out:?}");
+            assert_eq!(f.requests(), sent, "{point:?}");
+            close(f.money(), billed as f64 * 0.01);
+            drop(interrupted);
+            let reopened = Store::at(&f.ledger).unwrap();
+            let out = f.run(Some(&reopened), None, false, None, 0.01).0;
+            if unknown {
+                assert!(
+                    matches!(out, Err(Error::ResultUnknown { .. })),
+                    "{point:?}: {out:?}"
+                );
+                close(f.money(), billed as f64 * 0.01);
+            } else {
+                assert_eq!(done(out).segments, expected, "{point:?}");
+                close(f.money(), 0.01);
+            }
+            assert_eq!(f.requests(), sent + additional, "{point:?}");
+        }
+    }
+}
+
+fn scripted(steps: impl IntoIterator<Item = (Http, Reply)>) -> Arc<FakeCloud> {
+    Arc::new(FakeCloud::scripted(steps).with_fake_encoding())
+}
+fn response(status: u16, body: serde_json::Value) -> Reply {
+    Reply::Reply(status, body.to_string().into_bytes(), None)
+}
+fn edit_state(f: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = f.state_path();
+    let mut value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    edit(&mut value);
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+#[test]
+fn unknown_redo_is_bound_to_one_request_even_with_damaged_plans() {
+    use engine_audio::cloud::transport::Fault;
+    for damage in ["none", "plan", "merge"] {
+        let f = Fixture::new(
+            flash_identity(Region::Beijing),
+            scripted([
+                (Http::Flash, Reply::Unknown(Fault::Timeout)),
+                (Http::Flash, Reply::Unknown(Fault::Network)),
+            ]),
+            1,
+        );
+        let (out, usage) = f.run(Some(&f.store), None, false, None, 0.01);
+        let Err(Error::ResultUnknown { id, .. }) = out else {
+            panic!("{out:?}")
+        };
+        close(usage.usd, 0.01);
+        assert_eq!(id.len(), 16);
+        assert!(
+            id.bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        );
+        match damage {
+            "plan" => fs::write(f.state_path().with_file_name("plan.json"), b"{").unwrap(),
+            "merge" => edit_state(&f, |v| v["merge_version"] = 0.into()),
+            _ => {}
+        }
+        assert!(matches!(
+            f.quote(None, true, Some("wrong")),
+            Err(Error::ResultUnknown { .. })
+        ));
+        assert!(matches!(
+            f.run(Some(&f.store), None, true, None, 0.01).0,
+            Err(Error::ResultUnknown { .. })
+        ));
+        assert_eq!(f.requests(), 1);
+        let (out, _) = f.run(Some(&f.store), None, true, Some(&id), 0.01);
+        let Err(Error::ResultUnknown { id: next, .. }) = out else {
+            panic!("{out:?}")
+        };
+        assert_ne!(id, next);
+        assert!(matches!(
+            f.run(Some(&f.store), None, true, Some(&id), 0.01).0,
+            Err(Error::ResultUnknown { .. })
+        ));
+        assert_eq!(f.requests(), 2);
+        done(f.run(Some(&f.store), None, true, Some(&next), 0.01).0);
+        assert_eq!(f.requests(), 3);
+        close(f.money(), 0.03);
+        done(f.run(Some(&f.store), None, false, Some(&next), 0.0).0);
+        assert_eq!(f.requests(), 3);
+    }
+}
+
+#[test]
+fn retries_and_definite_rejection() {
+    use engine_audio::cloud::transport::Fault;
+    use serde_json::json;
+    for (steps, requests, elapsed, error) in [
+        (
+            vec![
+                Reply::Reply(429, b"{}".to_vec(), Some(Duration::from_secs(5))),
+                Reply::NotSent(Fault::Network),
+                response(429, json!({})),
+            ],
+            4,
+            11,
+            None,
+        ),
+        (
+            vec![
+                Reply::NotSent(Fault::Network),
+                Reply::NotSent(Fault::Network),
+                Reply::NotSent(Fault::Network),
+                Reply::NotSent(Fault::Network),
+            ],
+            4,
+            7,
+            Some("network"),
+        ),
+        (
+            vec![response(429, json!({"code":"Arrearage"}))],
+            1,
+            0,
+            Some("quota"),
+        ),
+        (vec![response(401, json!({}))], 1, 0, Some("auth")),
+    ] {
+        let f = Fixture::new(
+            flash_identity(Region::Beijing),
+            scripted(steps.into_iter().map(|step| (Http::Flash, step))),
+            1,
+        );
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+        assert_eq!(f.requests(), requests);
+        assert_eq!(f.clock.now(), Duration::from_secs(elapsed));
+        if let Some(error) = error {
+            assert_eq!(out.unwrap_err().kind(), error);
+            close(f.money(), 0.0);
+            close(spent.usd, 0.0);
+            assert!(!spent.estimated);
+            close(f.quote(None, false, None).unwrap().usd, 0.01);
+        } else {
+            done(out);
+            close(f.money(), 0.01);
+            close(spent.usd, 0.01);
+        }
+    }
+}
+
+#[test]
+fn quote_remaining_and_price_race() {
+    let clock = Arc::new(FakeClock::default());
+    let late = clock.clone();
+    let mut f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([(
+            Http::Flash,
+            Reply::Hook(Arc::new(move || late.advance(Duration::from_secs(400)))),
+        )]),
+        2,
+    );
+    f.clock = clock;
+    close(f.quote(None, false, None).unwrap().usd, 0.02);
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+    let Outcome::Partial { next, .. } = out.unwrap() else {
+        panic!("expected partial")
+    };
+    close(spent.usd, 0.01);
+    close(f.quote(Some(&next.after), false, None).unwrap().usd, 0.01);
+    let (out, spent) = f.run(Some(&f.store), Some(&next.after), false, None, 0.01);
+    done(out);
+    close(spent.usd, 0.01);
+    close(f.money(), 0.02);
+    close(f.quote(None, false, None).unwrap().usd, 0.0);
+    f.store.forget(&f.settings.recording).unwrap();
+    let (out, _) = f.run(Some(&f.store), None, false, None, 0.0);
+    assert!(matches!(out, Err(Error::Denied(_))));
+    assert_eq!(f.requests(), 2);
+}
+
+#[test]
+fn pending_task_and_migration() {
+    for damage in ["none", "plan", "merge"] {
+        let clock = Arc::new(FakeClock::default());
+        let late = clock.clone();
+        let mut f = Fixture::new(
+            long_identity(Region::Beijing),
+            scripted([(
+                Http::Poll,
+                Reply::Hook(Arc::new(move || late.advance(Duration::from_secs(470)))),
+            )]),
+            1,
+        );
+        f.clock = clock;
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+        let Outcome::Partial {
+            note: Some("百炼还在转"),
+            next,
+            ..
+        } = out.unwrap()
+        else {
+            panic!("expected waiting")
+        };
+        close(spent.usd, 0.01);
+        assert_eq!(f.store.clear(None, true).unwrap()[0].skipped, 1);
+        match damage {
+            "plan" => fs::write(f.state_path().with_file_name("plan.json"), b"{").unwrap(),
+            "merge" => edit_state(&f, |v| v["merge_version"] = 0.into()),
+            _ => {}
+        }
+        close(f.quote(Some(&next.after), false, None).unwrap().usd, 0.0);
+        let (out, spent) = f.run(Some(&f.store), Some(&next.after), false, None, 0.0);
+        done(out);
+        close(spent.usd, 0.0);
+        close(f.money(), 0.01);
+        assert_eq!(f.requests(), 1);
+        assert_eq!(f.cloud.count(Http::Upload), 1);
+    }
+}
+
+#[test]
+fn upload_resume_expiry_and_rejection() {
+    use serde_json::json;
+    let clock = Arc::new(FakeClock::default());
+    let late = clock.clone();
+    let mut f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Upload,
+            Reply::Hook(Arc::new(move || late.advance(Duration::from_secs(400)))),
+        )]),
+        1,
+    );
+    f.clock = clock;
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+    assert!(matches!(
+        out,
+        Ok(Outcome::Partial {
+            note: Some("已上传，还没交任务"),
+            ..
+        })
+    ));
+    close(spent.usd, 0.0);
+    assert_eq!(f.requests(), 0);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Upload), 1);
+
+    let clock = Arc::new(FakeClock::default());
+    let late = clock.clone();
+    let mut f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Upload,
+            Reply::Hook(Arc::new(move || late.advance(Duration::from_secs(400)))),
+        )]),
+        1,
+    );
+    f.clock = clock;
+    assert!(matches!(
+        f.run(Some(&f.store), None, false, None, 0.01).0,
+        Ok(Outcome::Partial { .. })
+    ));
+    edit_state(&f, |v| v["cloud"]["upload"]["expires"] = 0.into());
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Upload), 2);
+
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Submit, response(401, json!({})))]),
+        1,
+    );
+    assert_eq!(
+        f.run(Some(&f.store), None, false, None, 0.01)
+            .0
+            .unwrap_err()
+            .kind(),
+        "auth"
+    );
+    close(f.money(), 0.0);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Upload), 2);
+}
+
+#[test]
+fn task_results_and_accounting() {
+    use serde_json::json;
+    for (status, net) in [("FAILED", 0.0), ("UNKNOWN", 0.01)] {
+        let f = Fixture::new(
+            long_identity(Region::Beijing),
+            scripted([(
+                Http::Poll,
+                response(200, json!({"output":{"task_status":status}})),
+            )]),
+            1,
+        );
+        assert!(matches!(
+            f.run(Some(&f.store), None, false, None, 0.01).0,
+            Err(Error::CloudTaskFailed(_))
+        ));
+        close(f.money(), net);
+        done(f.run(Some(&f.store), None, false, None, 0.01).0);
+        close(f.money(), net + 0.01);
+        assert_eq!(f.requests(), 2);
+    }
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Poll,
+            response(
+                200,
+                json!({
+                    "output":{"task_status":"FAILED","code":"SUCCESS_WITH_NO_VALID_FRAGMENT"},"usage":{"duration":1}
+                }),
+            ),
+        )]),
+        1,
+    );
+    assert!(
+        done(f.run(Some(&f.store), None, false, None, 0.01).0)
+            .segments
+            .is_empty()
+    );
+    close(f.money(), 0.01);
+
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Fetch, response(403, json!({})))]),
+        1,
+    );
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Fetch), 2);
+    assert_eq!(f.requests(), 1);
+
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([
+            (Http::Fetch, response(403, json!({}))),
+            (Http::Fetch, response(403, json!({}))),
+        ]),
+        1,
+    );
+    assert!(
+        f.run(Some(&f.store), None, false, None, 0.01)
+            .0
+            .unwrap_err()
+            .retry()
+    );
+    close(f.quote(None, false, None).unwrap().usd, 0.0);
+    done(f.run(Some(&f.store), None, false, None, 0.0).0);
+    assert_eq!(f.requests(), 1);
+    close(f.money(), 0.01);
+}
+
+#[test]
+fn clear_pending_and_forget() {
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([(
+            Http::Flash,
+            Reply::Unknown(engine_audio::cloud::transport::Fault::Timeout),
+        )]),
+        1,
+    );
+    assert!(matches!(
+        f.run(Some(&f.store), None, false, None, 0.01).0,
+        Err(Error::ResultUnknown { .. })
+    ));
+    let rows = f.store.clear(None, true).unwrap();
+    assert_eq!(rows[0].skipped, 1);
+    assert_eq!(rows[0].versions, 0);
+    assert_eq!(f.store.forget(&f.settings.recording).unwrap(), 1);
+    close(f.money(), 0.01);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    close(f.money(), 0.02);
+}
+
+#[test]
+fn poll_network_timeout_cancel_and_continue() {
+    use engine_audio::cloud::transport::Fault;
+    let clock = Arc::new(FakeClock::default());
+    let late = clock.clone();
+    let mut f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Poll,
+            Reply::HookThen(
+                Arc::new(move || late.advance(Duration::from_secs(470))),
+                Box::new(Reply::NotSent(Fault::Network)),
+            ),
+        )]),
+        1,
+    );
+    f.clock = clock;
+    assert_eq!(
+        f.run(Some(&f.store), None, false, None, 0.01)
+            .0
+            .unwrap_err()
+            .kind(),
+        "network"
+    );
+    close(f.quote(None, false, None).unwrap().usd, 0.0);
+    done(f.run(Some(&f.store), None, false, None, 0.0).0);
+    assert_eq!(f.requests(), 1);
+    close(f.money(), 0.01);
+
+    let cancel = Cancel::new();
+    let trigger = cancel.clone();
+    let mut f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Poll, Reply::Hook(Arc::new(move || trigger.cancel())))]),
+        1,
+    );
+    f.cancel = cancel;
+    assert_eq!(
+        f.run(Some(&f.store), None, false, None, 0.01)
+            .0
+            .unwrap_err()
+            .kind(),
+        "cancelled"
+    );
+    f.cancel = Cancel::new();
+    done(f.run(Some(&f.store), None, false, None, 0.0).0);
+    assert_eq!(f.requests(), 1);
+    close(f.money(), 0.01);
+}
+
+#[test]
+fn slow_upload_times_out_and_reuploads() {
+    use engine_audio::cloud::transport::Fault;
+    let clock = Arc::new(FakeClock::default());
+    let late = clock.clone();
+    let mut f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Upload,
+            Reply::HookThen(
+                Arc::new(move || late.advance(Duration::from_secs(470))),
+                Box::new(Reply::Unknown(Fault::Timeout)),
+            ),
+        )]),
+        1,
+    );
+    f.clock = clock;
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+    assert!(matches!(out, Err(Error::Timeout(_))));
+    close(spent.usd, 0.0);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Upload), 2);
+    assert_eq!(f.requests(), 1);
+}
+
+#[test]
+fn unknown_without_store_and_corrupt_state() {
+    use engine_audio::cloud::transport::Fault;
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([(Http::Flash, Reply::Unknown(Fault::Network))]),
+        1,
+    );
+    let err = f.run(None, None, false, None, 0.01).0.unwrap_err();
+    assert_eq!(err.kind(), "result_unknown");
+    assert!(err.hint().contains("没有留底"));
+    assert!(f.store.list().unwrap().is_empty());
+
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([(Http::Flash, Reply::Unknown(Fault::Network))]),
+        1,
+    );
+    assert!(f.run(Some(&f.store), None, false, None, 0.01).0.is_err());
+    fs::write(f.state_path(), b"{").unwrap();
+    assert!(matches!(f.quote(None, true, None), Err(Error::Internal(_))));
+    assert!(matches!(
+        f.run(Some(&f.store), None, true, None, 0.01).0,
+        Err(Error::Internal(_))
+    ));
+    assert_eq!(f.requests(), 1);
+    assert_eq!(f.store.forget(&f.settings.recording).unwrap(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn paid_worker() {
+    let Some(root) = std::env::var_os("T4_PAID_WORKER") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mode = std::env::var("T4_PAID_MODE").unwrap();
+    let marker = root.join("sent");
+    let is_long = std::env::var_os("T4_PAID_LONG").is_some();
+    let identity = if is_long {
+        long_identity(Region::Beijing)
+    } else {
+        flash_identity(Region::Beijing)
+    };
+    let cloud = scripted([(
+        if is_long { Http::Submit } else { Http::Flash },
+        Reply::Hook(Arc::new(move || fs::write(&marker, b"1").unwrap())),
+    )]);
+    let fixture = Fixture::at(root.clone(), identity, cloud, 1);
+    let store = fixture.store.clone().with_fault(move |point| {
+        if mode == "hold" && point == FaultPoint::Send {
+            fs::write(root.join("ready"), b"1").unwrap();
+            for _ in 0..1000 {
+                if root.join("release").exists() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("parent did not release");
+        }
+        if (mode == "before" && point == FaultPoint::Send)
+            || (mode == "after"
+                && point
+                    == if is_long {
+                        FaultPoint::Task
+                    } else {
+                        FaultPoint::Append
+                    })
+        {
+            std::process::abort();
+        }
+        Ok(())
+    });
+    done(fixture.run(Some(&store), None, false, None, 0.01).0);
+}
+
+#[cfg(unix)]
+#[test]
+fn real_abort_and_concurrent_processes() {
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::{Command, Stdio},
+    };
+    for (is_long, mode) in [
+        (false, "before"),
+        (false, "after"),
+        (true, "before"),
+        (true, "after"),
+        (false, "hold"),
+    ] {
+        let f = Fixture::new(
+            if is_long {
+                long_identity(Region::Beijing)
+            } else {
+                flash_identity(Region::Beijing)
+            },
+            echo(),
+            1,
+        );
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        if is_long {
+            command.env("T4_PAID_LONG", "1");
+        } else {
+            command.env_remove("T4_PAID_LONG");
+        }
+        let mut child = command
+            .args(["--exact", "paid_worker"])
+            .env("T4_PAID_WORKER", &f.root)
+            .env("T4_PAID_MODE", mode)
+            .current_dir(&f.root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        if mode == "hold" {
+            for _ in 0..1000 {
+                if f.root.join("ready").exists() {
+                    break;
+                }
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("child exited: {status}");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(f.root.join("ready").exists());
+            assert!(matches!(
+                f.run(Some(&f.store), None, false, None, 0.01).0,
+                Err(Error::Busy)
+            ));
+            assert_eq!(f.requests(), 0);
+            fs::write(f.root.join("release"), b"1").unwrap();
+            assert!(child.wait().unwrap().success());
+            done(f.run(Some(&f.store), None, false, None, 0.0).0);
+            assert!(f.root.join("sent").exists());
+        } else {
+            assert_eq!(child.wait().unwrap().signal(), Some(6));
+            assert_eq!(f.root.join("sent").exists(), mode == "after");
+            assert!(matches!(
+                f.run(Some(&f.store), None, false, None, 0.01).0,
+                Err(Error::ResultUnknown { .. })
+            ));
+            assert_eq!(f.requests(), 0);
+        }
+        close(f.money(), 0.01);
+    }
+}
+
+#[test]
+fn atomic_state_write_matrix() {
+    use FaultPoint::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for identity in [
+        flash_identity(Region::Beijing),
+        long_identity(Region::Beijing),
+    ] {
+        let is_long = identity.max_piece.is_none();
+        let stages = if is_long {
+            vec![Upload, Paid, Task, Answered, Settled]
+        } else {
+            vec![Paid, Answered, Settled]
+        };
+        for stage in stages {
+            for point in [
+                Write("state.json"),
+                Rename("state.json"),
+                Sync("state.json"),
+            ] {
+                let f = Fixture::new(identity.clone(), echo(), 1);
+                let armed = AtomicBool::new(false);
+                let fault = f.store.clone().with_fault(move |p| {
+                    if p == stage {
+                        armed.store(true, Ordering::Relaxed);
+                    }
+                    if p == point && armed.load(Ordering::Relaxed) {
+                        return Err(Error::Internal("强退".into()));
+                    }
+                    Ok(())
+                });
+                assert!(f.run(Some(&fault), None, false, None, 0.01).0.is_err());
+                drop(fault);
+                let durable = point == Sync("state.json");
+                let unknown = stage == Paid && durable
+                    || stage == Task && !durable
+                    || stage == Answered && !is_long && !durable;
+                let sent = matches!(stage, Task | Answered | Settled);
+                assert_eq!(f.requests(), usize::from(sent), "{stage:?} {point:?}");
+                close(f.money(), if sent { 0.01 } else { 0.0 });
+                let out = f.run(Some(&f.store), None, false, None, 0.01).0;
+                if unknown {
+                    assert!(
+                        matches!(out, Err(Error::ResultUnknown { .. })),
+                        "{stage:?} {point:?}: {out:?}"
+                    );
+                    assert_eq!(f.requests(), usize::from(sent));
+                } else {
+                    assert!(!done(out).segments.is_empty());
+                    assert_eq!(f.requests(), 1);
+                    close(f.money(), 0.01);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn answered_delta_recovery_and_purge() {
+    use serde_json::json;
+    for clear in [false, true] {
+        let f = Fixture::new(
+            openai_identity(),
+            scripted([(
+                Http::OpenAi,
+                response(
+                    200,
+                    json!({
+                        "text":"Hello.","usage":{"type":"duration","seconds":0.5}
+                    }),
+                ),
+            )]),
+            1,
+        );
+        let fault = f.store.clone().with_fault(|p| {
+            if p == FaultPoint::Finish {
+                Err(Error::Internal("强退".into()))
+            } else {
+                Ok(())
+            }
+        });
+        let (out, spent) = f.run(Some(&fault), None, false, None, 0.01);
+        assert!(out.is_err());
+        close(spent.usd, 0.01);
+        close(f.money(), 0.01);
+        close(f.quote(None, false, None).unwrap().usd, 0.0);
+        if clear {
+            assert_eq!(f.store.clear(None, true).unwrap()[0].versions, 1);
+        } else {
+            let (out, spent) = f.run(Some(&f.store), None, false, None, 0.0);
+            done(out);
+            close(spent.usd, -0.005);
+            assert!(!spent.estimated);
+        }
+        close(f.money(), 0.005);
+        assert_eq!(f.requests(), 1);
+    }
+}
+
+#[test]
+fn source_changes_after_result_still_commits() {
+    let mut fixture = Fixture::new(flash_identity(Region::Beijing), echo(), 1);
+    let source = fixture.source.clone();
+    fixture.cloud = scripted([(
+        Http::Flash,
+        Reply::Hook(Arc::new(move || {
+            fs::write(&source, b"changed source").unwrap()
+        })),
+    )]);
+    assert!(matches!(
+        fixture.run(Some(&fixture.store), None, false, None, 0.01).0,
+        Err(Error::Changed)
+    ));
+    close(fixture.money(), 0.01);
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.state_path()).unwrap()).unwrap();
+    assert_eq!(value["pieces"], 1);
+    assert_eq!(fixture.requests(), 1);
+}
+
+#[test]
+fn ledger_off_preflight_and_usage() {
+    for identity in [
+        flash_identity(Region::Beijing),
+        long_identity(Region::Beijing),
+    ] {
+        let mut f = Fixture::new(identity.clone(), echo(), 1);
+        let (out, spent) = f.run(None, None, false, None, 0.01);
+        let transcript = done(out);
+        assert!(transcript.id.is_empty());
+        close(spent.usd, 0.01);
+        close(f.money(), 0.0);
+        assert!(f.store.list().unwrap().is_empty());
+
+        if identity.max_piece.is_none() {
+            f.plan = plan::long_file(Origin::ZERO, [0, 7201 * u64::from(RATE)]);
+        } else {
+            f.plan.pieces = vec![f.plan.pieces[0].clone(); 80];
+        }
+        let result = job::quote(
+            &f.job(None, None, false),
+            &mut |_| Ok(f.plan.clone()),
+            &identity,
+            &f.rate(),
+            None,
+        );
+        assert!(matches!(result, Err(Error::TooLarge(_))));
+    }
+}

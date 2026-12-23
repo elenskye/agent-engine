@@ -29,6 +29,7 @@ pub(crate) struct EncodedPiece {
 }
 
 pub(crate) fn encode_piece_m4a(
+    transport: &dyn super::transport::Transport,
     pcm: &[i16],
     max_bytes: usize,
     cancel: &Cancel,
@@ -62,7 +63,7 @@ pub(crate) fn encode_piece_m4a(
     })?;
     let path = dir.path().join("piece.m4a");
     let mut mem = Memory::new(pcm, Origin::ZERO);
-    let exported = decode::export(&mut mem, 0..pcm.len() as u64, Format::M4a, &path, cancel)
+    let exported = export_m4a(transport, &mut mem, 0..pcm.len() as u64, &path, cancel)
         .map_err(map_encode_error)?;
     let bytes = fs::read(&path).map_err(|_| Failure::NotAccepted {
         error: CloudError::new(Kind::Service, "读取编码后的音频失败"),
@@ -158,4 +159,25 @@ pub(crate) fn multipart_bytes(
 pub(crate) fn normalized_language(lang: Option<&str>) -> Option<&str> {
     lang.map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+}
+
+pub(crate) fn export_m4a(
+    _transport: &dyn super::transport::Transport,
+    pcm: &mut dyn crate::pcm::Pcm,
+    range: std::ops::Range<crate::time::Frame>,
+    path: &std::path::Path,
+    cancel: &Cancel,
+) -> Result<decode::Exported, Error> {
+    #[cfg(any(test, feature = "samples"))]
+    if let Some(bytes) = _transport.fake_m4a(range.end - range.start) {
+        if pcm.skip(range.end, cancel)? != range.end {
+            return Err(Error::Changed);
+        }
+        fs::write(path, bytes)?;
+        return Ok(decode::Exported {
+            delay: 0,
+            frames: range.end - range.start,
+        });
+    }
+    decode::export(pcm, range, Format::M4a, path, cancel)
 }

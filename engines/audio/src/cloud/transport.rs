@@ -31,6 +31,11 @@ const CONNECT_TIMEOUT_CAP: Duration = Duration::from_secs(15);
 pub trait Transport: Send + Sync {
     fn send(&self, request: Request<'_>) -> Result<Response, SendError>;
 
+    #[cfg(any(test, feature = "samples"))]
+    fn fake_m4a(&self, _frames: crate::time::Frame) -> Option<Vec<u8>> {
+        None
+    }
+
     /// 完全模拟、不该记账的返回 true。
     fn is_simulated(&self) -> bool {
         false

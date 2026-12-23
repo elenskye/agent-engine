@@ -170,6 +170,9 @@ fn tokens(piece: &Piece, raw: &Raw) -> Vec<Token> {
 }
 
 fn speech_end(piece: &Piece, start: Frame, end: Frame) -> Frame {
+    if piece.speech.is_empty() {
+        return end.max(start);
+    }
     // 后端时间有抖动；字开始越过段尾时仍保留这个字。
     let i = piece.speech.partition_point(|s| s[1] < start);
     let before = i.checked_sub(1).and_then(|i| piece.speech.get(i));

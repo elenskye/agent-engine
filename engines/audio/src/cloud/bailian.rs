@@ -4,7 +4,6 @@ use std::{
     fmt, fs,
     path::Path,
     sync::Arc,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -82,7 +81,12 @@ impl Pieces for Flash {
     }
 
     fn send(&mut self, request: &PieceRequest<'_>, timeout: Duration) -> Result<Answer, Failure> {
-        let encoded = encode_piece_m4a(request.pcm, FLASH_MAX_DATA_URL_BYTES, request.cancel)?;
+        let encoded = encode_piece_m4a(
+            self.transport.as_ref(),
+            request.pcm,
+            FLASH_MAX_DATA_URL_BYTES,
+            request.cancel,
+        )?;
         let encoded_b64_len = encoded.bytes.len().div_ceil(3).saturating_mul(4);
         if FLASH_DATA_URL_PREFIX.len() + encoded_b64_len > FLASH_MAX_DATA_URL_BYTES {
             return Err(Failure::NotAccepted {
@@ -224,12 +228,32 @@ impl LongFile {
         &self.identity
     }
 
+    pub(crate) fn encode(
+        &self,
+        pcm: &mut dyn crate::pcm::Pcm,
+        range: std::ops::Range<crate::time::Frame>,
+        path: &Path,
+        cancel: &Cancel,
+    ) -> Result<crate::decode::Exported, crate::Error> {
+        super::encode::export_m4a(self.transport.as_ref(), pcm, range, path, cancel)
+    }
+
     /// 不花钱。要凭证 → 传 OSS → 交回 `oss://` 地址。
     pub fn upload(
         &self,
         file: &Path,
         timeout: &dyn Fn() -> Duration,
         cancel: &Cancel,
+    ) -> Result<String, CloudError> {
+        self.upload_with_clock(file, timeout, cancel, &crate::job::SystemClock::default())
+    }
+
+    pub(crate) fn upload_with_clock(
+        &self,
+        file: &Path,
+        timeout: &dyn Fn() -> Duration,
+        cancel: &Cancel,
+        clock: &dyn crate::job::Clock,
     ) -> Result<String, CloudError> {
         check_cancel(cancel)?;
         let file_len = fs::metadata(file)
@@ -242,7 +266,7 @@ impl LongFile {
             return Err(CloudError::new(Kind::TooLarge, "待上传音频超过 1 GB 上限"));
         }
 
-        let mut policy = self.fetch_policy(timeout, cancel)?;
+        let mut policy = self.fetch_policy(timeout, cancel, clock)?;
         let mut policy_refreshed = false;
         let mut retries = 0usize;
         let mut attempt = 0usize;
@@ -256,7 +280,7 @@ impl LongFile {
             let effective_ttl = policy.ttl.saturating_sub(POLICY_SAFETY_MARGIN);
             if elapsed >= effective_ttl && !policy_refreshed {
                 policy_refreshed = true;
-                policy = self.fetch_policy(timeout, cancel)?;
+                policy = self.fetch_policy(timeout, cancel, clock)?;
                 continue;
             }
 
@@ -299,12 +323,12 @@ impl LongFile {
                 }
                 Ok(resp) if resp.status == 403 && !policy_refreshed => {
                     policy_refreshed = true;
-                    policy = self.fetch_policy(timeout, cancel)?;
+                    policy = self.fetch_policy(timeout, cancel, clock)?;
                 }
                 Ok(resp) if resp.status == 429 || (500..600).contains(&resp.status) => {
                     if retries < MAX_UPLOAD_RETRIES {
                         retries += 1;
-                        retry_pause(retries, resp.retry_after, timeout, cancel)?;
+                        retry_pause(retries, resp.retry_after, timeout, cancel, clock)?;
                         continue;
                     }
                     return Err(classify_http_free(Provider::Bailian, &resp));
@@ -326,7 +350,7 @@ impl LongFile {
                 }
                 Err(err) if is_retryable_send(err) && retries < MAX_UPLOAD_RETRIES => {
                     retries += 1;
-                    retry_pause(retries, None, timeout, cancel)?;
+                    retry_pause(retries, None, timeout, cancel, clock)?;
                 }
                 Err(err) => return Err(classify_send_error_free(err)),
             }
@@ -337,6 +361,7 @@ impl LongFile {
         &self,
         timeout: &dyn Fn() -> Duration,
         cancel: &Cancel,
+        clock: &dyn crate::job::Clock,
     ) -> Result<UploadPolicy, CloudError> {
         let url = format!(
             "{}/api/v1/uploads?action=getPolicy&model={}",
@@ -368,7 +393,7 @@ impl LongFile {
                     };
                     if retryable && retries < MAX_UPLOAD_RETRIES {
                         retries += 1;
-                        retry_pause(retries, resp.retry_after, timeout, cancel)?;
+                        retry_pause(retries, resp.retry_after, timeout, cancel, clock)?;
                         continue;
                     }
                     return Err(super::classify::failure_to_cloud_error(err));
@@ -379,7 +404,7 @@ impl LongFile {
                 }
                 Err(err) if is_retryable_send(err) && retries < MAX_UPLOAD_RETRIES => {
                     retries += 1;
-                    retry_pause(retries, None, timeout, cancel)?;
+                    retry_pause(retries, None, timeout, cancel, clock)?;
                 }
                 Err(err) => return Err(classify_send_error_free(err)),
             }
@@ -751,6 +776,7 @@ fn retry_pause(
     retry_after: Option<Duration>,
     timeout: &dyn Fn() -> Duration,
     cancel: &Cancel,
+    clock: &dyn crate::job::Clock,
 ) -> Result<(), CloudError> {
     let remaining = remaining_budget(timeout)?;
     let default_delay = Duration::from_millis(250u64.saturating_mul(1u64 << attempt.min(4)));
@@ -760,11 +786,12 @@ fn retry_pause(
     if delay >= remaining {
         return Err(CloudError::new(Kind::Timeout, "上传重试剩余时间不足"));
     }
-    let deadline = Instant::now() + delay;
-    while Instant::now() < deadline {
+    let deadline = clock.now() + delay;
+    while clock.now() < deadline {
         check_cancel(cancel)?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        thread::sleep(left.min(Duration::from_millis(20)));
+        remaining_budget(timeout)?;
+        let left = deadline.saturating_sub(clock.now());
+        clock.sleep(left.min(Duration::from_millis(20)));
     }
     Ok(())
 }

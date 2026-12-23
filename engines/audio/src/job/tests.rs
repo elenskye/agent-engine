@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    backend::fake::Fake,
+    backend::{Raw, fake::Fake},
     pcm::Memory,
     store::tests::{plan, settings},
     time::Origin,

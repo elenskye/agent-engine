@@ -214,3 +214,21 @@ fn quiet_cut(activity: &Activity, earliest: Frame, latest: Frame) -> Frame {
         best
     }
 }
+
+pub fn long_file(origin: Origin, range: [Frame; 2]) -> Plan {
+    Plan {
+        version: VERSION,
+        vad: "none".into(),
+        params: Params::DEFAULT,
+        origin,
+        range,
+        pieces: (range[0] < range[1])
+            .then(|| Piece {
+                frames: range,
+                cut: [None, None],
+                speech: vec![],
+            })
+            .into_iter()
+            .collect(),
+    }
+}

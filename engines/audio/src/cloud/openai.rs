@@ -64,7 +64,12 @@ impl Pieces for OpenAi {
     }
 
     fn send(&mut self, request: &PieceRequest<'_>, timeout: Duration) -> Result<Answer, Failure> {
-        let encoded = encode_piece_m4a(request.pcm, OPENAI_MAX_FILE_BYTES, request.cancel)?;
+        let encoded = encode_piece_m4a(
+            self.transport.as_ref(),
+            request.pcm,
+            OPENAI_MAX_FILE_BYTES,
+            request.cancel,
+        )?;
 
         let mut fields: Vec<(&str, &str)> =
             vec![("model", &self.identity.model), ("response_format", "json")];

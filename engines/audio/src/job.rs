@@ -5,7 +5,7 @@ mod tests;
 
 use crate::{
     Cancel, Error,
-    backend::{Backend, Raw, Request},
+    backend::{Backend, Request},
     limits::{CALL_BUDGET, CALL_RESERVE},
     merge,
     pcm::Pcm,
@@ -23,6 +23,9 @@ use std::{
 /// 单调时间，起点由调用方提供。
 pub trait Clock {
     fn now(&self) -> Duration;
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
 }
 pub struct SystemClock(Instant);
 impl Default for SystemClock {
@@ -50,6 +53,9 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
         *self.0.lock().unwrap()
+    }
+    fn sleep(&self, d: Duration) {
+        self.advance(d);
     }
 }
 
@@ -100,6 +106,7 @@ pub enum Outcome {
         total: u32,
         done_ms: u64,
         next: Next,
+        note: Option<&'static str>,
     },
 }
 
@@ -133,7 +140,9 @@ pub fn run<'pcm>(
         let plan = scan(&settings)?;
         job.cancel.check()?;
         let mut done = vec![];
-        process(job, &plan, 0, source, open, backend, &mut |raw| {
+        process(job, &plan, 0, open, Duration::ZERO, &mut |request| {
+            let raw = backend.transcribe(request)?;
+            source.check(job.source)?;
             done.push(raw);
             Ok(())
         })?;
@@ -156,6 +165,7 @@ pub fn run<'pcm>(
             finished: None,
             speakers: merged.speakers,
             covers: plan.range.map(|f| plan.origin.ms(f)),
+            cloud: None,
         };
         let mut transcript = Transcript::from_state(&state, merged.segments, merged.speakers);
         transcript.id.clear();
@@ -260,12 +270,29 @@ fn run_draft<'pcm>(
         job,
         &plan,
         draft.done().len(),
-        source,
         open,
-        backend,
-        &mut |raw| draft.commit(raw),
+        Duration::ZERO,
+        &mut |request| {
+            let raw = backend.transcribe(request)?;
+            source.check(job.source)?;
+            draft.commit(raw)
+        },
     )?;
-    let merged = merge::merge(&plan, draft.done(), precision);
+    finish_draft(job, draft, resumed, before, source, None)
+}
+
+fn finish_draft(
+    job: &Job<'_>,
+    draft: Draft<'_>,
+    resumed: Option<u32>,
+    before: usize,
+    source: Source,
+    note: Option<&'static str>,
+) -> Result<Outcome, Error> {
+    let plan = draft.plan();
+    let precision = draft.state().precision;
+    let seen = resumed.unwrap_or(0);
+    let merged = merge::merge(plan, draft.done(), precision);
     source.check(job.source)?;
     if draft.done().len() == plan.pieces.len() {
         let transcript = Transcript::from_state(draft.state(), merged.segments, merged.speakers);
@@ -280,7 +307,7 @@ fn run_draft<'pcm>(
         .ok_or(Error::StaleCursor)?
         .to_vec();
     // 光是读到上次停的地方就用完了时间：再调也一样，不能让模型一直调下去。
-    if resumed.is_some() && draft.done().len() == before && segments.is_empty() {
+    if note.is_none() && resumed.is_some() && draft.done().len() == before && segments.is_empty() {
         return Err(Error::Timeout("时限内没能再转完一片".into()));
     }
     Ok(Outcome::Partial {
@@ -292,6 +319,7 @@ fn run_draft<'pcm>(
         segments,
         total,
         done_ms: merged.done_ms,
+        note,
     })
 }
 
@@ -299,10 +327,9 @@ fn process<'pcm>(
     job: &Job<'_>,
     plan: &Plan,
     first: usize,
-    source: Source,
     open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
-    backend: &mut dyn Backend,
-    commit: &mut dyn FnMut(Raw) -> Result<(), Error>,
+    minimum: Duration,
+    step: &mut dyn FnMut(&Request<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut pcm = None;
     let mut at: Frame = 0;
@@ -316,7 +343,7 @@ fn process<'pcm>(
         } else {
             times.iter().sum::<Duration>() / times.len() as u32
         };
-        if budget.is_zero() || estimate > budget {
+        if budget.is_zero() || minimum.max(estimate) > budget {
             break;
         }
         let start = job.deadline.clock.now();
@@ -357,18 +384,19 @@ fn process<'pcm>(
                 return Ok(());
             }
         }
-        if job.deadline.work_remaining().is_zero() || estimate > job.deadline.work_remaining() {
+        if job.deadline.work_remaining().is_zero()
+            || minimum.max(estimate) > job.deadline.work_remaining()
+        {
             break;
         }
         (job.progress)(index + 1, plan.pieces.len());
-        let raw = backend.transcribe(&Request {
+        step(&Request {
             index,
             pcm: &samples,
             language: job.settings.language.as_deref().filter(|l| *l != "auto"),
             cancel: job.cancel,
         })?;
-        source.check(job.source)?;
-        commit(raw)?;
+
         at = end;
         // 下片可能复用当前位置之前的一小段。
         let keep = plan
@@ -386,3 +414,8 @@ fn process<'pcm>(
     }
     Ok(())
 }
+
+#[cfg(feature = "cloud")]
+mod paid;
+#[cfg(feature = "cloud")]
+pub use paid::{quote, run_paid};

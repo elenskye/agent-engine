@@ -12,6 +12,8 @@ use crate::{
 };
 #[cfg(any(test, feature = "samples"))]
 pub use disk::Point as FaultPoint;
+#[cfg(feature = "cloud")]
+pub(crate) use disk::Point as PaidPoint;
 use disk::{Point, entries, lock, read_json, sync_dir};
 use engine_core::spend::Ledger;
 use serde::{Deserialize, Serialize};
@@ -115,7 +117,7 @@ pub enum Status {
 }
 
 /// 不认识的字段（即使 format 相同）也拒读、拒写、保留原件。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub format: u32,
@@ -132,6 +134,33 @@ pub struct State {
     pub finished: Option<u64>,
     pub speakers: u32,
     pub covers: [u64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Cloud>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cloud {
+    pub requests: Vec<Paid>,
+    pub upload: Option<Upload>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paid {
+    pub id: String,
+    pub piece: u32,
+    pub estimate: engine_core::call::Usage,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub task: Option<String>,
+    pub answered: Option<engine_core::call::Usage>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    pub url: String,
+    pub expires: u64,
+    pub delay: Frame,
+    pub frames: Frame,
 }
 impl State {
     pub fn id(&self) -> String {
@@ -169,12 +198,12 @@ impl Transcript {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     pub state: State,
     pub transcript: Transcript,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Version {
     Running(State),
     Done(Finished),
@@ -222,6 +251,7 @@ impl Track {
 pub struct Listing {
     pub recording: String,
     pub versions: usize,
+    pub skipped: usize,
     pub duration_ms: u64,
     pub routes: Vec<String>,
     pub last_used: SystemTime,
@@ -233,6 +263,7 @@ type FaultHook = dyn Fn(FaultPoint) -> Result<(), Error> + Send + Sync;
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    ledger: Ledger,
     #[cfg(any(test, feature = "samples"))]
     fault: Option<std::sync::Arc<FaultHook>>,
 }
@@ -241,14 +272,17 @@ impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            ledger: Ledger::Off,
             #[cfg(any(test, feature = "samples"))]
             fault: None,
         }
     }
     pub fn at(ledger: &Ledger) -> Option<Self> {
-        ledger
-            .base()
-            .map(|p| Self::new(p.join("engine-audio/transcripts")))
+        ledger.base().map(|p| {
+            let mut store = Self::new(p.join("engine-audio/transcripts"));
+            store.ledger = ledger.clone();
+            store
+        })
     }
     #[cfg(any(test, feature = "samples"))]
     pub fn with_fault(
@@ -492,6 +526,7 @@ impl Store {
             result.push(Listing {
                 recording: recording.into(),
                 versions,
+                skipped: 0,
                 duration_ms,
                 routes,
                 last_used: lock.metadata()?.modified()?,
@@ -506,25 +541,30 @@ impl Store {
         candidates.retain(|r| older_than.is_none_or(|cutoff| r.last_used < cutoff));
         if yes {
             for row in &mut candidates {
-                row.versions = self.purge(&row.recording, older_than)?;
+                (row.versions, row.skipped) = self.purge(&row.recording, older_than, false)?;
             }
-            candidates.retain(|r| r.versions > 0);
+            candidates.retain(|r| r.versions > 0 || r.skipped > 0);
         }
         Ok(candidates)
     }
     pub fn forget(&self, recording: &str) -> Result<usize, Error> {
-        self.purge(recording, None)
+        self.purge(recording, None, true).map(|(count, _)| count)
     }
-    fn purge(&self, recording: &str, cutoff: Option<SystemTime>) -> Result<usize, Error> {
+    fn purge(
+        &self,
+        recording: &str,
+        cutoff: Option<SystemTime>,
+        forget: bool,
+    ) -> Result<(usize, usize), Error> {
         let dir = self.recording(recording)?;
         if !dir.exists() {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let recording_lock = self.recording_lock(&dir, false)?;
         if let Some(cutoff) = cutoff
             && recording_lock.metadata()?.modified()? >= cutoff
         {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let mut groups = BTreeMap::<String, Vec<PathBuf>>::new();
         for path in entries(&dir)? {
@@ -533,13 +573,14 @@ impl Store {
             }
         }
         let mut count = 0;
-        let mut skipped = false;
+        let mut skipped = 0;
+        let mut busy = false;
         for (key, paths) in groups {
             let file = self.open_lock(&dir.join(format!("{key}.lock")))?;
             match lock(&file, false, Duration::ZERO) {
                 Ok(()) => {}
                 Err(Error::Busy) => {
-                    skipped = true;
+                    busy = true;
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -551,16 +592,38 @@ impl Store {
                     sync_dir(&dir)?;
                 } else {
                     // 未知格式、未知字段或损坏的状态保留，不能判断其是否待结清。
-                    if read_state(&path)?.is_none() && path.join("state.json").exists() {
-                        skipped = true;
+                    let state = read_state(&path)?;
+                    if state.is_none()
+                        && path.join("state.json").exists()
+                        && (!forget
+                            || read_json::<serde_json::Value>(&path.join("state.json"))?.is_some())
+                    {
+                        skipped += 1;
                         continue;
+                    }
+                    if let Some(state) = state
+                        && let Some(cloud) = state.cloud
+                    {
+                        let book = self.ledger.book("audio", &state.settings.route);
+                        for paid in &cloud.requests {
+                            if let Some(actual) = &paid.answered {
+                                book.finish_request(
+                                    &paid.id,
+                                    Some(&engine_core::spend::Entry::of("audio", actual)),
+                                )?;
+                            }
+                        }
+                        if !forget && cloud.requests.iter().any(|p| p.answered.is_none()) {
+                            skipped += 1;
+                            continue;
+                        }
                     }
                     self.remove_version(&path)?;
                 }
                 count += 1;
             }
         }
-        if !skipped && entries(&dir)?.is_empty() {
+        if !busy && skipped == 0 && entries(&dir)?.is_empty() {
             for name in ["tracks.json", "tracks.tmp"] {
                 let path = dir.join(name);
                 if path.exists() {
@@ -570,7 +633,7 @@ impl Store {
                 }
             }
         }
-        Ok(count)
+        Ok((count, skipped))
     }
 }
 
