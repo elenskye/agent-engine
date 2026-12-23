@@ -75,7 +75,7 @@
 | `engine callers …`、`engine usage` | 工具开关和用量（§14.7） |
 | `engine transcripts list` / `forget <录音>` / `clear [--older-than <天>]` | 音频逐字稿留底的列和清，`clear` 不加 `--yes` 只列（engine-audio `docs/design.md` §5） |
 
-`call` 的选项：`--yes`（同意执行；要问的不加就只报价）；`--out <文件夹>`（附件放哪；同名不覆盖，加 `-2`、`-3`；不给就新建 `engine-cli-` 临时文件夹）；`--json`；`--context <文件>` 或 `--context -`（标准输入）；`--progress`（进度一行一个 JSON 写到标准错误）；`--max-inline <字数>`（文字模式默认 25000，因为 Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件）。
+`call` 的选项：`--yes`（同意执行；要问的不加就只报价）；`--quote-only`（只走 `prepare` 报价不执行，退出码 0，`--json` 交回 `{tool, quote, why, confirm}`，不能和 `--yes` 同用）；`--max-usd <美元>`（重新报价超过该上限、容差 1e-9 时不执行，带不带 `--yes` 都按退出码 3 交回报价；与 `--quote-only` 同用时 `confirm` 为 true）；`--out <文件夹>`（附件放哪；同名不覆盖，加 `-2`、`-3`；不给就新建 `engine-cli-` 临时文件夹）；`--json`；`--context <文件>` 或 `--context -`（标准输入）；`--progress`（进度一行一个 JSON 写到标准错误）；`--max-inline <字数>`（文字模式默认 25000，因为 Claude Code 的命令输出过 3 万字会截掉；超过的全文写成附件）。
 
 退出码：0 成功；1 工具出错（含 `disabled`）；2 参数、命令或 context 不对；3 要先问用户。第一下 Ctrl-C / SIGTERM 取消（下一个检查点停、交回 `cancelled`），第二下直接退出（130）。
 
@@ -93,7 +93,7 @@
 | `prices` | App 改过的单价：`{"Mathpix":{"page":0.005}}` | 清单里的 |
 | `overrides` | 清单的覆盖（§3） | 不覆盖 |
 | `web` | 网页引擎的设置，见 engine-web `docs/toolkit.md` | |
-| `audio` | **未做（1.7.0 第 9 期）**：`{"bailian_region": "beijing" \| "singapore"}`，引擎按地域选写死的端点和单价档，不收网址 | `beijing` |
+| `audio` | `{"bailian_region": "beijing" \| "singapore"}`，引擎按地域选写死的端点和单价档，不收网址 | `beijing` |
 
 **密钥只从 context 来，不读环境变量**：不交 context 就只能用不花钱的工具；App 从标准输入交，密钥不进命令行参数、不落文件。
 
@@ -103,7 +103,7 @@ App 给模型用的工具不编进去，而是起装好的 `engine`：
 
 - **找**：`ENGINE_BIN`，再 `~/.local/bin/engine`，再 `PATH`（App 从访达打开时 PATH 很短）。
 - **读清单**：装着的 `engine` 比 App 编进去的 core 新、某个工具读不懂时只跳过那一个。问版本、读清单 15 秒没回应就结束、报错。App 套自己的覆盖，调用时把同一份放进 context。
-- **调用**：参数写临时文件交 `@文件`，context 从标准输入交。退出码 3 交回报价（问过用户再带 `yes` 调），工具出错交回错误，起不来、输出读不懂才是 `Err`。取消或超时先 SIGTERM，5 秒没退就杀。
+- **调用**：参数写临时文件交 `@文件`，context 从标准输入交。退出码 3 交回报价（问过用户再带 `yes` 和 `max_usd` 调），只报价走 `Engine::quote`（`--quote-only`），工具出错交回错误，起不来、输出读不懂才是 `Err`。取消或超时先 SIGTERM，5 秒没退就杀。
 - **`read` 总是交过去**：App 这一头空着就是一份都不让读（命令那一头不写 `read` 才是不限）。
 
 ### 4.3 context 只有一份格式
@@ -172,32 +172,10 @@ App 给模型用的工具不编进去，而是起装好的 `engine`：
 - **判断**：一个服务一本账（`Book`）。算不出（没有、负数、非有限）要问；为零不问；超单次门槛要问；这个服务最近 24 小时所有 App 已花的、连别的调用正占着的，加这一次超过日门槛要问；账本在但读不了要问（`Why::NoLedger`，不当成没花过）。
 - **账本**：`Ledger` 是共用（默认，先看 `ENGINE_LEDGER_DIR`）、指定的底或关掉。一行一条记录，整行追加（几个 App 同时写不坏），读时跳过坏行。
 - **预占**：几个进程同时调同一个服务会一起越过日门槛，所以 `Toolkit::run` 执行前先 `Book::hold`，在账本旁的 `<服务>-holds.jsonl` 记一笔，调用结束划掉。没问过用户的在锁里连别人占着的再判一次，这时才发现要问的报 `denied`，调用方重新 `prepare`（`Toolkit::call` 自己接着问）。进程被杀没划掉的 15 分钟（`HOLD_FOR`）后不算。预占文件用不了时照常放行。账本格式不变，钉旧版本的 App 照旧读写，只是不占、看不到别人占的。
-- **长任务的花钱（未做，1.7.0 第 9 期）**：给一次调用里要发很多个付费请求的工具（engine-audio 的云端转写）和流式会话。谁什么时候调见 engine-audio `docs/design.md` §7、§9。接口草案：
-
-  ```rust
-  impl Hold {
-      pub fn state(&self) -> HoldState;                 // Held / Off（账本关掉、不花钱）/ Failed（该占却写不进去）
-      pub fn renew(&mut self) -> Result<(), HoldError>; // 等于 settle(现在的数)
-      pub fn settle(&mut self, remaining_usd: f64) -> Result<(), HoldError>;
-  }
-  pub enum HoldError { Io(io::Error), Ask(Why) }
-
-  impl Book {
-      pub fn begin_request(&self, id: &str, estimate: &Entry) -> io::Result<()>;
-      pub fn finish_request(&self, id: &str, actual: Option<&Entry>) -> io::Result<()>; // None：确定没被受理，撤销
-  }
-
-  pub type RunHeld<S> = fn(&S, &Value, &Ctx<'_>, Option<&Quote>, Option<&mut Hold>) -> Result<Output, ToolError>;
-  impl<S> Handler<S> { pub fn held(run: RunHeld<S>, route: Route<S>) -> Self }
-  ```
-
-  - **预占**：`settle` 收的是**剩余**要花的上界，只能减不能加，重复调用不会多扣，顺带续期。锁里先用新编号记剩下的钱，写成功了再划掉旧编号（同一编号写两行，旧版本 App 会重复算）。已经过期的，没问过用户的连别人占着的重新判一次，要问就交回 `Ask`。出错后调用方不再发新的付费请求。
-  - 现在占不上时交回空把手、照常放行，短工具照旧；长任务看 `state()`，`Failed` 就不开始。
-  - **待结算的请求**：`begin_request` 在发出前往**账本**追加一行估值（多一个 `request` 编号，`estimated`），刷盘；`finish_request` 在锁里追加同编号、`done` 的一行，金额和用量写「实际减估值」的差（可以是负数），这个编号结过了就什么都不做。记进账本不记进预占文件，是因为预占 15 分钟后不算、没人占时会清空，存不住强杀留下的。
-  - **读账本**（`entries`、`spent`、门槛）先按编号并成一行再按时间筛，时间取 `begin_request` 那行；撤销的不列。旧版本 App 照样读得了：逐行相加的净额是对的，算门槛时负数不计、只会偏多。没有编号的旧行照旧。
-  - **顺序**：先 `begin_request`、再 `settle` 掉这一笔，中间短暂重复算，只会早问不会漏。
-  - **给工具把手**：新增 `Handler::held` 这种注册方式，`run_held` 把自己的 `Hold` 借给它。不加进 `Ctx`：App 直接构造 `Ctx`，加字段就编译不过。原来的 `Handler::{new, metered, routed}` 不变。
-  - 跨调用的异步任务不靠预占，靠账本里没结清的那一行。
+- **长任务的花钱**：给一次发多个付费请求的工具（`Handler::held` 借出 `Hold`，不加进 `Ctx` 免得破坏 App 直接构造）和流式会话。
+  - **预占**：`Hold::settle` 收剩余上界（`renew` 等于按原数 `settle`），锁里先写新编号再划掉旧编号，旧版本任何时刻读到的占额都不会少于真实剩余。已过期且没问过用户的连别人占着的一起重新判，要问交回 `Ask` 且不改文件。短工具占不上照常放行，长任务见 `HoldState::Failed` 就不开始；`settle` 出错后不再发新请求。
+  - **待结算的请求**：`begin_request` 发出前写估值行并刷盘，`finish_request` 在锁里追加同编号 `done` 差额行（`at`、`app` 沿用 begin 行），记进账本而非预占文件以防 15 分钟过期或清空丢失。读账本先按编号合并再按时间筛，旧版本逐行相加净额不变、算门槛只多不少。顺序是先 `begin_request` 再 `settle`，跨调用异步任务靠未结清行留底。
+  - 账本和预占文件写入前若末尾无换行先补换行，避免强退留下的半行吞掉后续记录。
 - **`Toolkit` 只判断不记账**：按「工具名下划线前的短名 + 报价的服务」找账本。覆盖把确认改成 `never` 也放不宽规矩。`Toolkit` 里报价不是有限非负数报 `internal`（工具写错了），「报价未知」的路没做，计费工具都要报得出上界。
 - **运行中换服务**：发请求前按后备服务的报价和账本再判一次（后备这一笔不占）。需要确认时停在前一个服务的结果、说明原因。用量记到实际花钱的服务。
 

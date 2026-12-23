@@ -14,8 +14,9 @@
 //! 判断要不要问时，已花的加上别人正占着的一起算。预占、划掉都在这份文件的锁里做。账本本身的格式没变，
 //! 旧版本的引擎照旧读得了账本，只是看不到预占。
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +34,8 @@ pub const WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 pub const HOLD_FOR: Duration = Duration::from_secs(15 * 60);
 /// 改共用账本的底（代替 `~/Library/Application Support`）。
 pub const LEDGER_DIR_ENV: &str = "ENGINE_LEDGER_DIR";
+/// 金额比较的容差（浮点累加和差值的小误差）。
+const MONEY_EPS: f64 = 1e-9;
 
 /// 账本放在哪。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,25 +173,135 @@ impl Book {
         &self.service
     }
 
-    /// 记一次（追加一整行；几个 App 同时写也不会写坏一行）。
-    pub fn record(&self, entry: &Entry) -> std::io::Result<()> {
+    /// 记一次（锁住账本、补换行、整行写；锁不上照旧直接追加）。
+    pub fn record(&self, entry: &Entry) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+        match locked(path) {
+            Ok((mut file, bytes)) => append_serialized(&mut file, entry, needs_newline(&bytes)),
+            Err(_) => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                let file = OpenOptions::new().create(true).append(true).open(path)?;
+                append_line(file, entry)
+            }
         }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        append_line(file, entry)
     }
 
     /// 照用量记一次：花了钱（`usd > 0`）才记。
-    pub fn record_usage(&self, app: &str, usage: &Usage) -> std::io::Result<()> {
+    pub fn record_usage(&self, app: &str, usage: &Usage) -> io::Result<()> {
         if usage.usd.is_finite() && usage.usd > 0.0 {
             self.record(&Entry::of(app, usage))
         } else {
             Ok(())
         }
+    }
+
+    /// 发出付费请求前在账本记一行估值（`estimated: true`）并刷盘。
+    /// 同编号已有未结清的行什么都不做；已结清报 `AlreadyExists`。
+    pub fn begin_request(&self, id: &str, estimate: &Entry) -> io::Result<()> {
+        if id.is_empty()
+            || !estimate.usd.is_finite()
+            || estimate.usd < 0.0
+            || !estimate.units.is_finite()
+            || estimate.units < 0.0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "请求编号或估值无效",
+            ));
+        }
+        if estimate.usd == 0.0 {
+            return Ok(());
+        }
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let (mut file, bytes) = locked(path)?;
+        let (has_begin, has_done) = find_request_state(&bytes, id);
+        if has_done {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "该请求编号已结清",
+            ));
+        }
+        if has_begin {
+            return Ok(());
+        }
+        let mut entry = estimate.clone();
+        entry.estimated = true;
+        let line = LedgerLine {
+            entry,
+            request: Some(id.to_owned()),
+            done: false,
+        };
+        append_serialized(&mut file, &line, needs_newline(&bytes))?;
+        file.sync_data()
+    }
+
+    /// 结清一笔已记估值的请求：`Some` 写实际减估值的差，`None` 确定没被受理则撤销。
+    /// 已结清的同编号什么都不做。
+    pub fn finish_request(&self, id: &str, actual: Option<&Entry>) -> io::Result<()> {
+        if id.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "请求编号不能为空",
+            ));
+        }
+        if let Some(actual) = actual
+            && (!actual.usd.is_finite()
+                || actual.usd < 0.0
+                || !actual.units.is_finite()
+                || actual.units < 0.0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "实际用量或金额无效",
+            ));
+        }
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let (mut file, bytes) = locked(path)?;
+        let (begin, has_done) = find_request_begin(&bytes, id);
+        if has_done {
+            return Ok(());
+        }
+        let entry = match (begin, actual) {
+            (None, None) => return Ok(()),
+            (None, Some(actual)) if actual.usd <= 0.0 => return Ok(()),
+            (None, Some(actual)) => actual.clone(),
+            (Some(begin), actual) => {
+                let (service, unit, units, usd, estimated) = match actual {
+                    Some(a) => (
+                        a.service.clone(),
+                        a.unit.clone(),
+                        a.units - begin.units,
+                        a.usd - begin.usd,
+                        a.estimated,
+                    ),
+                    None => (begin.service, begin.unit, -begin.units, -begin.usd, false),
+                };
+                Entry {
+                    at: begin.at,
+                    app: begin.app,
+                    service,
+                    unit,
+                    units,
+                    usd,
+                    estimated,
+                }
+            }
+        };
+        let line = LedgerLine {
+            entry,
+            request: Some(id.to_owned()),
+            done: true,
+        };
+        append_serialized(&mut file, &line, needs_newline(&bytes))?;
+        file.sync_data()
     }
 
     /// `since` 以来的各行，按时间先后；读不了、写坏的行跳过。
@@ -197,21 +310,72 @@ impl Book {
     }
 
     /// 账本不在是「没花过」；在、但读不了是错。坏的一行（写了一半、不是 UTF-8）只跳过那一行。
-    fn load(&self, since: SystemTime) -> std::io::Result<Vec<Entry>> {
+    /// 带 `request` 编号的行先按编号合并再按时间筛，净额 ≤ 0 的不列。
+    fn load(&self, since: SystemTime) -> io::Result<Vec<Entry>> {
         let Some(path) = &self.path else {
             return Ok(vec![]);
         };
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(e),
         };
         let since = unix(since);
-        let mut out: Vec<Entry> = bytes
-            .split(|b| *b == b'\n')
-            .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
-            .filter(|e| e.at >= since && e.usd.is_finite())
-            .collect();
+        let mut out = Vec::new();
+        let mut by_request: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
+        for raw in bytes.split(|b| *b == b'\n') {
+            let Ok(line) = serde_json::from_slice::<LedgerLine>(raw) else {
+                continue;
+            };
+            if !line.entry.usd.is_finite() {
+                continue;
+            }
+            match line.request {
+                None => {
+                    if line.entry.at >= since {
+                        out.push(line.entry);
+                    }
+                }
+                Some(id) => {
+                    let slot = by_request.entry(id).or_default();
+                    if line.done {
+                        if slot.1.is_none() {
+                            slot.1 = Some(line.entry);
+                        }
+                    } else if slot.0.is_none() {
+                        slot.0 = Some(line.entry);
+                    }
+                }
+            }
+        }
+        for (_, (begin, done)) in by_request {
+            let mut merged = match (begin, done) {
+                (Some(mut b), None) => {
+                    b.estimated = true;
+                    b
+                }
+                (Some(b), Some(d)) => Entry {
+                    at: b.at,
+                    app: b.app,
+                    service: d.service,
+                    unit: d.unit,
+                    units: b.units + d.units,
+                    usd: b.usd + d.usd,
+                    estimated: d.estimated,
+                },
+                (None, Some(d)) => d,
+                (None, None) => continue,
+            };
+            if merged.usd.abs() < MONEY_EPS {
+                merged.usd = 0.0;
+            }
+            if merged.units.abs() < MONEY_EPS {
+                merged.units = 0.0;
+            }
+            if merged.usd > 0.0 && merged.at >= since {
+                out.push(merged);
+            }
+        }
         out.sort_by_key(|e| e.at);
         Ok(out)
     }
@@ -285,57 +449,228 @@ impl Book {
     }
 
     pub fn hold_at(&self, usd: f64, asked: bool, now: SystemTime) -> Result<Hold, Why> {
-        let none = Hold {
-            file: None,
-            id: String::new(),
-        };
         // 占不了时：问过的照常放行，没问过的按看得到的再判一次
         let unheld = |held: f64| match self.judge(Some(usd), now, held) {
             Some(why) if !asked => Err(why),
             _ => Ok(()),
         };
-        let path = match self.holds_path() {
-            Some(path) if usd.is_finite() && usd > 0.0 => path,
-            _ => return unheld(0.0).map(|()| none),
+        if !usd.is_finite() || usd <= 0.0 || self.path.is_none() {
+            return unheld(0.0).map(|()| Hold::off());
+        }
+        let Some(path) = self.holds_path() else {
+            return unheld(0.0).map(|()| Hold::failed());
         };
         let Ok((mut file, bytes)) = locked(&path) else {
-            return unheld(self.held(now)).map(|()| none);
+            return unheld(self.held(now)).map(|()| Hold::failed());
         };
         let open = open_holds(&bytes, unix(now));
         unheld(open.iter().map(|(_, usd)| usd).sum())?;
         // 没人占着：顺手清空，文件不会一直长
-        if open.is_empty() && !bytes.is_empty() {
-            let _ = file.set_len(0);
+        let mut leading_nl = needs_newline(&bytes);
+        if open.is_empty() && !bytes.is_empty() && file.set_len(0).is_ok() {
+            leading_nl = false;
         }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = format!(
-            "{}-{:x}-{}",
-            std::process::id(),
-            now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
+        let id = next_hold_id(now);
         let line = HoldLine {
             id: id.clone(),
             at: unix(now),
             usd: Some(usd),
             done: false,
         };
-        if write_line(&mut file, &line).is_err() {
-            return Ok(none);
+        if write_hold_lines(&mut file, &[line], leading_nl).is_err() {
+            return Ok(Hold::failed());
         }
         Ok(Hold {
+            state: HoldState::Held,
+            book: Some(self.clone()),
             file: Some(path),
             id,
+            usd,
+            asked,
         })
     }
 }
+
+/// 预占把手的状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldState {
+    /// 已在预占文件里占住。
+    Held,
+    /// 不需要占（账本关掉、金额为 0、或已减到 0）。
+    Off,
+    /// 该占却没写进预占文件（短工具照常放行，长任务见它就不开始）。
+    Failed,
+}
+
+/// 调整或续期预占失败的原因。
+#[derive(Debug)]
+pub enum HoldError {
+    Io(io::Error),
+    Ask(Why),
+}
+
+impl std::fmt::Display for HoldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(_) => f.write_str("预占文件读写失败。"),
+            Self::Ask(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for HoldError {}
 
 /// 一笔预占；丢掉时划掉。
 #[derive(Debug)]
 #[must_use = "丢掉就是划掉这笔预占：要留到调用结束"]
 pub struct Hold {
+    state: HoldState,
+    book: Option<Book>,
     file: Option<PathBuf>,
     id: String,
+    usd: f64,
+    asked: bool,
+}
+
+impl Hold {
+    pub(crate) fn off() -> Self {
+        Self {
+            state: HoldState::Off,
+            book: None,
+            file: None,
+            id: String::new(),
+            usd: 0.0,
+            asked: false,
+        }
+    }
+
+    fn failed() -> Self {
+        Self {
+            state: HoldState::Failed,
+            book: None,
+            file: None,
+            id: String::new(),
+            usd: 0.0,
+            asked: false,
+        }
+    }
+
+    pub fn state(&self) -> HoldState {
+        self.state
+    }
+
+    /// 按现在的金额续期。
+    pub fn renew(&mut self) -> Result<(), HoldError> {
+        self.renew_at(SystemTime::now())
+    }
+
+    pub fn renew_at(&mut self, now: SystemTime) -> Result<(), HoldError> {
+        self.settle_at(self.usd, now)
+    }
+
+    /// 把预占减到 `remaining_usd`（剩余要花的上界）并续期；只能减不能加，减到 0 会划掉并转为 `Off`。
+    pub fn settle(&mut self, remaining_usd: f64) -> Result<(), HoldError> {
+        self.settle_at(remaining_usd, SystemTime::now())
+    }
+
+    pub fn settle_at(&mut self, remaining_usd: f64, now: SystemTime) -> Result<(), HoldError> {
+        match self.state {
+            HoldState::Off => return Ok(()),
+            HoldState::Failed => {
+                return Err(HoldError::Io(io::Error::other("预占未能写入")));
+            }
+            HoldState::Held => {}
+        }
+        if !remaining_usd.is_finite() || remaining_usd < 0.0 || remaining_usd > self.usd + MONEY_EPS
+        {
+            return Err(HoldError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "预占剩余金额无效",
+            )));
+        }
+        let remaining = if remaining_usd < MONEY_EPS {
+            0.0
+        } else {
+            remaining_usd.min(self.usd)
+        };
+        let path = self.file.as_ref().expect("Held 必有预占文件");
+        let book = self.book.as_ref().expect("Held 必有账本");
+        let (mut file, bytes) = locked(path).map_err(HoldError::Io)?;
+        let now_secs = unix(now);
+        let open = open_holds(&bytes, now_secs);
+        let mine_alive = open.iter().any(|(id, _)| *id == self.id);
+
+        if remaining == 0.0 {
+            if mine_alive {
+                if open.iter().all(|(id, _)| *id == self.id) {
+                    if !bytes.is_empty() {
+                        file.set_len(0).map_err(HoldError::Io)?;
+                    }
+                } else {
+                    let done = HoldLine {
+                        id: self.id.clone(),
+                        at: now_secs,
+                        usd: None,
+                        done: true,
+                    };
+                    write_hold_lines(&mut file, &[done], needs_newline(&bytes))
+                        .map_err(HoldError::Io)?;
+                }
+            }
+            self.state = HoldState::Off;
+            self.book = None;
+            self.file = None;
+            self.id.clear();
+            self.usd = 0.0;
+            return Ok(());
+        }
+
+        if mine_alive {
+            // 先写新编号再划掉旧编号：中间态只会短暂多算，旧版本任何时刻读到的占额都不会少于真实剩余
+            let new_id = next_hold_id(now);
+            let lines = [
+                HoldLine {
+                    id: new_id.clone(),
+                    at: now_secs,
+                    usd: Some(remaining),
+                    done: false,
+                },
+                HoldLine {
+                    id: self.id.clone(),
+                    at: now_secs,
+                    usd: None,
+                    done: true,
+                },
+            ];
+            write_hold_lines(&mut file, &lines, needs_newline(&bytes)).map_err(HoldError::Io)?;
+            self.id = new_id;
+            self.usd = remaining;
+            return Ok(());
+        }
+
+        // 自己那笔已过期或不见了：没问过用户的连别人占着的一起重新判，要问就不改文件
+        let other_held: f64 = open.iter().map(|(_, usd)| usd).sum();
+        if !self.asked
+            && let Some(why) = book.judge(Some(remaining), now, other_held)
+        {
+            return Err(HoldError::Ask(why));
+        }
+        let mut leading_nl = needs_newline(&bytes);
+        if open.is_empty() && !bytes.is_empty() && file.set_len(0).is_ok() {
+            leading_nl = false;
+        }
+        let new_id = next_hold_id(now);
+        let line = HoldLine {
+            id: new_id.clone(),
+            at: now_secs,
+            usd: Some(remaining),
+            done: false,
+        };
+        write_hold_lines(&mut file, &[line], leading_nl).map_err(HoldError::Io)?;
+        self.id = new_id;
+        self.usd = remaining;
+        Ok(())
+    }
 }
 
 impl Drop for Hold {
@@ -349,7 +684,9 @@ impl Drop for Hold {
         let now = unix(SystemTime::now());
         if open_holds(&bytes, now).iter().all(|(id, _)| *id == self.id) {
             // 除了自己没人占着
-            let _ = file.set_len(0);
+            if !bytes.is_empty() {
+                let _ = file.set_len(0);
+            }
         } else {
             let line = HoldLine {
                 id: std::mem::take(&mut self.id),
@@ -357,9 +694,54 @@ impl Drop for Hold {
                 usd: None,
                 done: true,
             };
-            let _ = write_line(&mut file, &line);
+            let _ = write_hold_lines(&mut file, &[line], needs_newline(&bytes));
         }
     }
+}
+
+/// 账本的一行：`Entry` 加上待结算请求的可选字段，旧版本解析 `Entry` 会自动忽略新字段。
+#[derive(Serialize, Deserialize)]
+struct LedgerLine {
+    #[serde(flatten)]
+    entry: Entry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    done: bool,
+}
+
+fn find_request_state(bytes: &[u8], id: &str) -> (bool, bool) {
+    let (begin, done) = find_request_begin(bytes, id);
+    (begin.is_some(), done)
+}
+
+fn find_request_begin(bytes: &[u8], id: &str) -> (Option<Entry>, bool) {
+    let mut begin = None;
+    let mut done = false;
+    for raw in bytes.split(|b| *b == b'\n') {
+        let Ok(line) = serde_json::from_slice::<LedgerLine>(raw) else {
+            continue;
+        };
+        if line.request.as_deref() != Some(id) {
+            continue;
+        }
+        if line.done {
+            done = true;
+        } else if begin.is_none() {
+            begin = Some(line.entry);
+        }
+    }
+    (begin, done)
+}
+
+fn next_hold_id(now: SystemTime) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "{}-{:x}-{}",
+        std::process::id(),
+        now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// 预占文件的一行：占（带 `usd`）或划掉（`done`）。
@@ -373,9 +755,8 @@ struct HoldLine {
     done: bool,
 }
 
-/// 打开（没有就建）并锁住预占文件，交回它现在的内容。锁随文件句柄放开。
-fn locked(path: &Path) -> std::io::Result<(File, Vec<u8>)> {
-    use std::io::Read;
+/// 打开（没有就建）并锁住文件，交回它现在的内容。锁随文件句柄放开。
+fn locked(path: &Path) -> io::Result<(File, Vec<u8>)> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -390,10 +771,34 @@ fn locked(path: &Path) -> std::io::Result<(File, Vec<u8>)> {
     Ok((file, bytes))
 }
 
-fn write_line(file: &mut File, line: &HoldLine) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec(line).map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-    file.write_all(&bytes)
+fn needs_newline(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && !bytes.ends_with(b"\n")
+}
+
+fn append_serialized(
+    file: &mut File,
+    entry: &impl Serialize,
+    leading_newline: bool,
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    if leading_newline {
+        buf.push(b'\n');
+    }
+    serde_json::to_writer(&mut buf, entry).map_err(io::Error::other)?;
+    buf.push(b'\n');
+    file.write_all(&buf)
+}
+
+fn write_hold_lines(file: &mut File, lines: &[HoldLine], leading_newline: bool) -> io::Result<()> {
+    let mut buf = Vec::new();
+    if leading_newline {
+        buf.push(b'\n');
+    }
+    for line in lines {
+        serde_json::to_writer(&mut buf, line).map_err(io::Error::other)?;
+        buf.push(b'\n');
+    }
+    file.write_all(&buf)
 }
 
 /// 还占着的各笔（编号、美元）：占了、没划掉、没过期。
@@ -672,5 +1077,647 @@ mod tests {
             book.path().unwrap(),
             Path::new("/base/engine-pdf/mathpix-api-v3-ledger.jsonl")
         );
+    }
+
+    fn entry_at(at: u64, app: &str, usd: f64, estimated: bool) -> Entry {
+        Entry {
+            at,
+            app: app.into(),
+            service: "bailian".into(),
+            unit: "sec".into(),
+            units: usd * 100.0,
+            usd,
+            estimated,
+        }
+    }
+
+    /// 照抄旧版本的逐行解析（只认 `Entry`，忽略多出的字段；算门槛时负数不计）。
+    fn old_load_entries(bytes: &[u8], since: u64) -> Vec<Entry> {
+        let mut out: Vec<Entry> = bytes
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Entry>(line).ok())
+            .filter(|e| e.at >= since && e.usd.is_finite())
+            .collect();
+        out.sort_by_key(|e| e.at);
+        out
+    }
+
+    fn old_spent(bytes: &[u8], now: SystemTime) -> f64 {
+        let since = unix(now.checked_sub(WINDOW).unwrap_or(UNIX_EPOCH));
+        old_load_entries(bytes, since)
+            .iter()
+            .filter(|e| unix(now) >= e.at)
+            .map(|e| e.usd.max(0.0))
+            .sum()
+    }
+
+    /// 照抄旧版本的 `open_holds`（按行累加未划掉且未过期的占额）。
+    fn old_held(bytes: &[u8], now: u64) -> f64 {
+        let mut open: Vec<(String, f64)> = Vec::new();
+        for line in bytes.split(|b| *b == b'\n') {
+            let Ok(line) = serde_json::from_slice::<HoldLine>(line) else {
+                continue;
+            };
+            if line.done {
+                open.retain(|(id, _)| *id != line.id);
+            } else if let Some(usd) = line.usd
+                && usd.is_finite()
+                && usd > 0.0
+                && line.at <= now
+                && now - line.at < HOLD_FOR.as_secs()
+            {
+                open.push((line.id, usd));
+            }
+        }
+        open.iter().map(|(_, usd)| usd).sum()
+    }
+
+    #[test]
+    fn pending_requests_settle_revoke_direct_zero_and_reject_reuse() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
+        let t = unix(now) - 60;
+
+        // 估值 → 实际更多
+        book.begin_request("more", &entry_at(t, "Pith", 0.5, false))
+            .unwrap();
+        let before = book.entries(UNIX_EPOCH);
+        assert_eq!(before.len(), 1);
+        assert!(before[0].estimated, "未结清的估值必须标 estimated");
+        assert!((book.spent(now) - 0.5).abs() < MONEY_EPS);
+
+        // 同编号未结清时重记不重复写、不翻倍
+        book.begin_request("more", &entry_at(t, "Pith", 0.5, true))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(book.path().unwrap())
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!((book.spent(now) - 0.5).abs() < MONEY_EPS);
+
+        book.finish_request("more", Some(&entry_at(t + 10, "Pomelo", 0.8, false)))
+            .unwrap();
+        let lines_after_first_finish = std::fs::read_to_string(book.path().unwrap())
+            .unwrap()
+            .lines()
+            .count();
+        // 结两次和一次一样
+        book.finish_request("more", Some(&entry_at(t + 20, "Pomelo", 9.9, false)))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(book.path().unwrap())
+                .unwrap()
+                .lines()
+                .count(),
+            lines_after_first_finish
+        );
+        // 结清过的同编号再记报 AlreadyExists
+        assert_eq!(
+            book.begin_request("more", &entry_at(t, "Pith", 0.5, true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        // 估值 → 实际更少
+        book.begin_request("less", &entry_at(t + 1, "Pith", 0.5, true))
+            .unwrap();
+        book.finish_request("less", Some(&entry_at(t + 10, "Pith", 0.2, false)))
+            .unwrap();
+
+        // 估值 → 实际一样
+        book.begin_request("same", &entry_at(t + 2, "Pith", 0.4, true))
+            .unwrap();
+        book.finish_request("same", Some(&entry_at(t + 10, "Pith", 0.4, false)))
+            .unwrap();
+        assert_eq!(
+            book.begin_request("same", &entry_at(t + 2, "Pith", 0.4, true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        // 估值 → 撤销后不列，再记同编号报 AlreadyExists
+        book.begin_request("revoke", &entry_at(t + 3, "Pith", 0.7, true))
+            .unwrap();
+        book.finish_request("revoke", None).unwrap();
+        assert_eq!(
+            book.begin_request("revoke", &entry_at(t + 3, "Pith", 0.7, true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        // 没有估值直接结清也不丢；None 和 0 不写
+        book.finish_request("direct", Some(&entry_at(t + 4, "Pith", 0.6, false)))
+            .unwrap();
+        book.finish_request("direct", Some(&entry_at(t + 5, "Pith", 5.0, false)))
+            .unwrap();
+        book.finish_request("direct_none", None).unwrap();
+        book.finish_request("direct_zero", Some(&entry_at(t + 4, "Pith", 0.0, false)))
+            .unwrap();
+
+        // 估值为 0 不写，后续直接结清有金额则照记
+        book.begin_request("zero", &entry_at(t + 5, "Pith", 0.0, true))
+            .unwrap();
+        book.finish_request("zero", Some(&entry_at(t + 5, "Pith", 0.3, false)))
+            .unwrap();
+
+        // 非法估值和非法实际值报 InvalidInput
+        for bad in [-0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                book.begin_request("bad", &entry_at(t, "Pith", bad, true))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                book.finish_request("bad", Some(&entry_at(t, "Pith", bad, false)))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            book.begin_request("", &entry_at(t, "Pith", 0.1, true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let entries = book.entries(UNIX_EPOCH);
+        let summary: Vec<(u64, &str, bool, f64)> = entries
+            .iter()
+            .map(|e| (e.at, e.app.as_str(), e.estimated, (e.usd * 100.0).round()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (t, "Pith", false, 80.0),
+                (t + 1, "Pith", false, 20.0),
+                (t + 2, "Pith", false, 40.0),
+                (t + 4, "Pith", false, 60.0),
+                (t + 5, "Pith", false, 30.0),
+            ]
+        );
+        assert!((book.spent(now) - 2.3).abs() < MONEY_EPS);
+
+        // Ledger::Off 直接成功
+        let off = Ledger::Off.book("audio", "bailian");
+        off.begin_request("x", &entry_at(t, "Pith", 1.0, true))
+            .unwrap();
+        off.finish_request("x", Some(&entry_at(t, "Pith", 1.0, false)))
+            .unwrap();
+    }
+
+    #[test]
+    fn pending_request_time_uses_begin_across_window_boundaries() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
+        let window_start = now - WINDOW;
+        let ws = unix(window_start);
+        let now_s = unix(now);
+
+        // 估值在窗口外（早 1 秒），结清时间在窗口内 → 算窗口外
+        book.begin_request("outside", &entry_at(ws - 1, "Pith", 1.0, true))
+            .unwrap();
+        book.finish_request("outside", Some(&entry_at(now_s - 60, "Pith", 1.5, false)))
+            .unwrap();
+        assert_eq!(book.spent(now), 0.0);
+        assert!(book.entries(window_start).is_empty());
+        assert_eq!(book.entries(UNIX_EPOCH)[0].at, ws - 1);
+
+        // 反过来：估值刚好在窗口下界内，结清在 now 之后 → 算窗口内
+        book.begin_request("edge_in", &entry_at(ws, "Pith", 0.5, true))
+            .unwrap();
+        book.finish_request("edge_in", Some(&entry_at(now_s + 120, "Pith", 0.7, false)))
+            .unwrap();
+        assert!((book.spent(now) - 0.7).abs() < MONEY_EPS);
+
+        // 估值刚好在 now 上界，结清时间早于窗口 → 算窗口内
+        book.begin_request("edge_now", &entry_at(now_s, "Pith", 0.4, true))
+            .unwrap();
+        book.finish_request("edge_now", Some(&entry_at(ws - 100, "Pith", 0.3, false)))
+            .unwrap();
+        assert!((book.spent(now) - 1.0).abs() < MONEY_EPS);
+
+        // 估值在 now 之后 1 秒，结清在窗口内 → 不算在 now 的窗口里
+        book.begin_request("future", &entry_at(now_s + 1, "Pith", 2.0, true))
+            .unwrap();
+        book.finish_request("future", Some(&entry_at(now_s - 30, "Pith", 2.0, false)))
+            .unwrap();
+        assert!((book.spent(now) - 1.0).abs() < MONEY_EPS);
+
+        // 即使文件里 done 行自带窗口内时间，load 也会先按编号合并再按 begin 时间筛
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(book.path().unwrap())
+            .unwrap();
+        let manual_begin = LedgerLine {
+            entry: entry_at(ws - 10, "Pith", 1.0, true),
+            request: Some("manual".into()),
+            done: false,
+        };
+        let manual_done = LedgerLine {
+            entry: entry_at(now_s - 10, "Pith", 0.5, false),
+            request: Some("manual".into()),
+            done: true,
+        };
+        append_serialized(&mut f, &manual_begin, false).unwrap();
+        append_serialized(&mut f, &manual_done, false).unwrap();
+        assert!((book.spent(now) - 1.0).abs() < MONEY_EPS);
+    }
+
+    #[test]
+    fn old_ledger_reader_reads_new_format_with_exact_net_and_conservative_threshold() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
+        let t = unix(now) - 600;
+        let outside = unix(now - WINDOW) - 10;
+
+        book.record(&entry_at(t, "Pith", 18.0, false)).unwrap();
+        // 未结清 0.5
+        book.begin_request("open", &entry_at(t + 1, "Pith", 0.5, true))
+            .unwrap();
+        // 结清变多 0.3 -> 0.5
+        book.begin_request("up", &entry_at(t + 2, "Pith", 0.3, true))
+            .unwrap();
+        book.finish_request("up", Some(&entry_at(t + 20, "Pith", 0.5, false)))
+            .unwrap();
+        // 结清变少 0.8 -> 0.2（旧读法不计负数，多算 0.6）
+        book.begin_request("down", &entry_at(t + 3, "Pith", 0.8, true))
+            .unwrap();
+        book.finish_request("down", Some(&entry_at(t + 30, "Pith", 0.2, false)))
+            .unwrap();
+        // 撤销 0.4 -> None（旧读法多算 0.4）
+        book.begin_request("cancel", &entry_at(t + 4, "Pith", 0.4, true))
+            .unwrap();
+        book.finish_request("cancel", None).unwrap();
+        // 窗口外记估值、窗口内结清：两行都沿用 begin.at，旧版本同样筛在窗口外
+        book.begin_request("old_win", &entry_at(outside, "Pith", 2.0, true))
+            .unwrap();
+        book.finish_request("old_win", Some(&entry_at(t + 5, "Pith", 2.5, false)))
+            .unwrap();
+
+        let bytes = std::fs::read(book.path().unwrap()).unwrap();
+        let non_empty_lines = bytes
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count();
+        let old_all = old_load_entries(&bytes, 0);
+        assert_eq!(old_all.len(), non_empty_lines, "旧版本逐行解析不能丢行");
+
+        let since = unix(now - WINDOW);
+        let old_window_net: f64 = old_load_entries(&bytes, since).iter().map(|e| e.usd).sum();
+        let new_spent = book.spent(now);
+        assert!((new_spent - 19.2).abs() < MONEY_EPS);
+        assert!(
+            (old_window_net - new_spent).abs() < MONEY_EPS,
+            "旧读法净额应一致: old={old_window_net}, new={new_spent}"
+        );
+
+        let old_threshold_spent = old_spent(&bytes, now);
+        assert!(
+            (old_threshold_spent - 20.2).abs() < MONEY_EPS,
+            "旧读法算门槛应为 20.2: {old_threshold_spent}"
+        );
+        assert!(old_threshold_spent >= new_spent - MONEY_EPS);
+        // 新版本觉得还能花 0.5（19.2 + 0.5 <= 20），旧版本已超 20 会先问：只多不少
+        assert_eq!(book.approval_at(Some(0.5), now), None);
+        assert!(old_threshold_spent + 0.5 > DAY_LIMIT_USD);
+    }
+
+    #[test]
+    fn half_written_last_line_does_not_swallow_next_write_in_ledger_or_holds() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let t = unix(now) - 30;
+        let ledger_path = book.path().unwrap().to_path_buf();
+        let holds_path = book.holds_path().unwrap();
+
+        // 账本：record / begin / finish 前都有没换行的半行
+        book.record(&entry_at(t, "Pith", 1.0, false)).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&ledger_path)
+            .unwrap()
+            .write_all(br#"{"at":1,"app":"Pi"#)
+            .unwrap();
+        book.record(&entry_at(t + 1, "Pith", 0.5, false)).unwrap();
+        assert!((book.spent(now) - 1.5).abs() < MONEY_EPS);
+
+        OpenOptions::new()
+            .append(true)
+            .open(&ledger_path)
+            .unwrap()
+            .write_all(br#"{"at":2,"broken"#)
+            .unwrap();
+        book.begin_request("r1", &entry_at(t + 2, "Pith", 0.8, true))
+            .unwrap();
+        assert!((book.spent(now) - 2.3).abs() < MONEY_EPS);
+
+        OpenOptions::new()
+            .append(true)
+            .open(&ledger_path)
+            .unwrap()
+            .write_all(br#"{"at":3,"half"#)
+            .unwrap();
+        book.finish_request("r1", Some(&entry_at(t + 3, "Pith", 0.6, false)))
+            .unwrap();
+        assert!((book.spent(now) - 2.1).abs() < MONEY_EPS);
+
+        // 预占文件：hold / settle / drop 前都有没换行的半行，占额绝不会变成 0
+        let mut h1 = book.hold_at(2.0, false, now).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&holds_path)
+            .unwrap()
+            .write_all(br#"{"id":"broken","at":1"#)
+            .unwrap();
+        assert!((book.held(now) - 2.0).abs() < MONEY_EPS);
+
+        let h2 = book.hold_at(1.0, false, now).unwrap();
+        assert!((book.held(now) - 3.0).abs() < MONEY_EPS);
+
+        OpenOptions::new()
+            .append(true)
+            .open(&holds_path)
+            .unwrap()
+            .write_all(br#"{"id":"half2"#)
+            .unwrap();
+        h1.settle_at(1.2, now).unwrap();
+        assert!((book.held(now) - 2.2).abs() < MONEY_EPS);
+
+        OpenOptions::new()
+            .append(true)
+            .open(&holds_path)
+            .unwrap()
+            .write_all(br#"{"id":"half3"#)
+            .unwrap();
+        drop(h1);
+        assert!((book.held(now) - 1.0).abs() < MONEY_EPS);
+        drop(h2);
+        assert_eq!(book.held(now), 0.0);
+    }
+
+    #[test]
+    fn concurrent_begin_finish_and_record_keep_exact_total_and_no_broken_lines() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
+        let t = unix(now) - 60;
+        let barrier = std::sync::Barrier::new(12);
+
+        std::thread::scope(|scope| {
+            for worker in 0..8 {
+                let book = book.clone();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for i in 0..10 {
+                        let id = format!("req-{i}");
+                        let est = entry_at(t + i, "Pith", (i + 1) as f64 * 0.2, true);
+                        let act = entry_at(t + i, "Pith", (i + 1) as f64 * 0.1, false);
+                        if worker % 2 == 0 {
+                            match book.begin_request(&id, &est) {
+                                Ok(()) => {}
+                                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                                Err(e) => panic!("意外错误: {e}"),
+                            }
+                            book.finish_request(&id, Some(&act)).unwrap();
+                        } else {
+                            book.finish_request(&id, Some(&act)).unwrap();
+                            match book.begin_request(&id, &est) {
+                                Ok(()) => {}
+                                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                                Err(e) => panic!("意外错误: {e}"),
+                            }
+                        }
+                    }
+                });
+            }
+            for _ in 0..4 {
+                let book = book.clone();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..5 {
+                        book.record(&entry_at(t, "Pomelo", 0.05, false)).unwrap();
+                    }
+                });
+            }
+        });
+
+        let bytes = std::fs::read(book.path().unwrap()).unwrap();
+        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            serde_json::from_slice::<LedgerLine>(line)
+                .unwrap_or_else(|e| panic!("出现坏行 {:?}: {e}", String::from_utf8_lossy(line)));
+        }
+        // 10 个请求: (1+..+10)*0.1 = 5.5；4*5 条旧式 record: 1.0；合计 6.5
+        assert!((book.spent(now) - 6.5).abs() < MONEY_EPS);
+        assert_eq!(book.entries(UNIX_EPOCH).len(), 30);
+    }
+
+    #[test]
+    fn hold_settle_reduces_renews_forbids_increase_and_zeroes_to_off() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let t0 = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
+
+        let mut hold = book.hold_at(3.0, false, t0).unwrap();
+        assert_eq!(hold.state(), HoldState::Held);
+        assert!((book.held(t0) - 3.0).abs() < MONEY_EPS);
+
+        // 减到剩余
+        hold.settle_at(2.0, t0).unwrap();
+        assert!((book.held(t0) - 2.0).abs() < MONEY_EPS);
+
+        // 重复调同一个数不多扣
+        hold.settle_at(2.0, t0).unwrap();
+        assert!((book.held(t0) - 2.0).abs() < MONEY_EPS);
+
+        // 不能加、不能负、不能非有限
+        for bad in [2.01, -0.01, f64::NAN, f64::INFINITY] {
+            match hold.settle_at(bad, t0) {
+                Err(HoldError::Io(e)) if e.kind() == io::ErrorKind::InvalidInput => {}
+                other => panic!("对 {bad} 应报 InvalidInput，实际 {other:?}"),
+            }
+        }
+        assert!((book.held(t0) - 2.0).abs() < MONEY_EPS);
+
+        // 过了 HOLD_FOR 的一半续一次，再过一半（相对 t0 已满 HOLD_FOR）还算着
+        let t1 = t0 + HOLD_FOR / 2;
+        hold.renew_at(t1).unwrap();
+        let t2 = t1 + HOLD_FOR / 2;
+        assert!((book.held(t2) - 2.0).abs() < MONEY_EPS);
+        assert_eq!(book.held(t1 + HOLD_FOR), 0.0);
+
+        // 减到 0 划掉并变成 Off
+        hold.settle_at(0.0, t2).unwrap();
+        assert_eq!(hold.state(), HoldState::Off);
+        assert_eq!(book.held(t2), 0.0);
+        // Off 时再调 settle / renew 直接成功
+        hold.settle_at(1.0, t2).unwrap();
+        hold.renew_at(t2).unwrap();
+
+        // 账本关掉或金额为 0 交回 Off
+        let zero = book.hold_at(0.0, false, t0).unwrap();
+        assert_eq!(zero.state(), HoldState::Off);
+        let mut off = Ledger::Off
+            .book("audio", "bailian")
+            .hold_at(2.0, false, t0)
+            .unwrap();
+        assert_eq!(off.state(), HoldState::Off);
+        off.settle_at(1.5, t0).unwrap();
+    }
+
+    #[test]
+    fn hold_settle_after_expiry_rejudges_unasked_without_touching_file_and_reholds_asked() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let t0 = UNIX_EPOCH + Duration::from_secs(10 * 24 * 3600);
+        let t1 = t0 + HOLD_FOR;
+        book.record(&entry_at(unix(t0), "Pith", 17.0, false))
+            .unwrap();
+
+        let mut unasked = book.hold_at(2.0, false, t0).unwrap();
+        let mut asked = book.hold_at(2.5, true, t0).unwrap();
+
+        // 过期后别人占走 1.5：账本 17 + 别人 1.5 = 18.5
+        let other = book.hold_at(1.5, false, t1).unwrap();
+        let holds_path = book.holds_path().unwrap();
+        let before_bytes = std::fs::read(&holds_path).unwrap();
+
+        // 没问过的重判：18.5 + 2.0 > 20 → Ask，且预占文件一字节不变
+        match unasked.settle_at(2.0, t1) {
+            Err(HoldError::Ask(Why::Day { spent, usd })) => {
+                assert!((spent - 18.5).abs() < MONEY_EPS);
+                assert!((usd - 2.0).abs() < MONEY_EPS);
+            }
+            other => panic!("应报 Ask(Day)，实际 {other:?}"),
+        }
+        assert_eq!(std::fs::read(&holds_path).unwrap(), before_bytes);
+
+        // 减到不超线的数就能重占
+        unasked.settle_at(1.0, t1).unwrap();
+        assert!((book.held(t1) - 2.5).abs() < MONEY_EPS);
+
+        // 问过的过期后直接重占，即使已超 20
+        asked.settle_at(2.5, t1).unwrap();
+        assert!((book.held(t1) - 5.0).abs() < MONEY_EPS);
+
+        // 避免 Drop 用真实当前时间把假时间测试文件清空前干扰（这里断言已做完）
+        drop((unasked, asked, other));
+    }
+
+    #[test]
+    fn hold_unwritable_reports_failed_and_io_keeping_old_id() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let holds_path = book.holds_path().unwrap();
+
+        // 预占路径是目录（不可写）→ Failed，settle / renew 报 Io
+        std::fs::create_dir_all(&holds_path).unwrap();
+        let mut failed = book.hold_at(1.0, false, now).unwrap();
+        assert_eq!(failed.state(), HoldState::Failed);
+        assert!(matches!(failed.settle_at(0.5, now), Err(HoldError::Io(_))));
+        assert!(matches!(failed.renew_at(now), Err(HoldError::Io(_))));
+        std::fs::remove_dir(&holds_path).unwrap();
+
+        // 占上之后预占文件变只读 → settle 报 Io，把手仍指旧编号
+        let mut hold = book.hold_at(2.0, false, now).unwrap();
+        assert_eq!(hold.state(), HoldState::Held);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(&holds_path).unwrap().permissions();
+            std::fs::set_permissions(&holds_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+            let err = hold.settle_at(1.0, now);
+            std::fs::set_permissions(&holds_path, orig).unwrap();
+            assert!(matches!(err, Err(HoldError::Io(_))));
+        }
+        assert_eq!(hold.state(), HoldState::Held);
+        assert!((book.held(now) - 2.0).abs() < MONEY_EPS);
+        hold.settle_at(1.0, now).unwrap();
+        assert!((book.held(now) - 1.0).abs() < MONEY_EPS);
+        drop(hold);
+        assert_eq!(book.held(now), 0.0);
+    }
+
+    #[test]
+    fn old_hold_reader_never_sees_less_than_remaining_at_any_prefix() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let holds_path = book.holds_path().unwrap();
+
+        let mut hold = book.hold_at(3.0, false, now).unwrap();
+        let before_len = std::fs::read(&holds_path).unwrap().len();
+        hold.settle_at(1.2, now).unwrap();
+        let after = std::fs::read(&holds_path).unwrap();
+
+        let mut saw_overlap = false;
+        for cut in before_len..=after.len() {
+            let seen = old_held(&after[..cut], unix(now));
+            assert!(
+                seen >= 1.2 - MONEY_EPS,
+                "前缀 {cut}/{} 旧读法只看到 {seen}，少于真实剩余 1.2",
+                after.len()
+            );
+            if (seen - 4.2).abs() < MONEY_EPS {
+                saw_overlap = true;
+            }
+        }
+        assert!(saw_overlap, "应先写新占额再划掉旧占额");
+        assert!((old_held(&after, unix(now)) - 1.2).abs() < MONEY_EPS);
+        drop(hold);
+    }
+
+    #[test]
+    fn concurrent_holds_settle_to_exact_total() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let holds: Vec<Hold> = (0..8)
+            .map(|_| book.hold_at(2.0, true, now).unwrap())
+            .collect();
+        assert!((book.held(now) - 16.0).abs() < MONEY_EPS);
+
+        let barrier = std::sync::Barrier::new(8);
+        let settled: Vec<Hold> = std::thread::scope(|scope| {
+            let tasks: Vec<_> = holds
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut hold)| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        hold.settle_at(1.5, now).unwrap();
+                        hold.settle_at(1.0, now).unwrap();
+                        if i < 6 {
+                            hold.settle_at(0.5, now).unwrap();
+                        } else {
+                            hold.settle_at(0.0, now).unwrap();
+                        }
+                        hold
+                    })
+                })
+                .collect();
+            tasks.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+
+        assert!((book.held(now) - 3.0).abs() < MONEY_EPS);
+        assert_eq!(settled[0].state(), HoldState::Held);
+        assert_eq!(settled[6].state(), HoldState::Off);
+        drop(settled);
+        assert_eq!(book.held(now), 0.0);
     }
 }

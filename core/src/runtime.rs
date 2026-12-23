@@ -46,6 +46,8 @@ pub struct Context {
     pub overrides: Overrides,
     /// 网页引擎的设置（engine-web 的 `docs/toolkit.md`「命令行」）。
     pub web: Map<String, Value>,
+    /// 音频引擎的设置（engine-audio 的 `docs/toolkit.md`「命令行」）。
+    pub audio: Map<String, Value>,
 }
 
 /// 写出来就是 [`command::Context`] 的格式（`read` 总在）。
@@ -68,6 +70,7 @@ impl From<&Context> for command::Context {
             prices: c.prices.clone(),
             overrides: c.overrides.clone(),
             web: c.web.clone(),
+            audio: c.audio.clone(),
         }
     }
 }
@@ -180,6 +183,18 @@ pub enum Called {
     Failed(ToolError),
 }
 
+/// 只报价一次的结果（[`Engine::quote`]）。
+#[derive(Debug)]
+pub enum Quoted {
+    Ready {
+        quote: Option<Quote>,
+        why: Option<String>,
+        confirm: bool,
+    },
+    /// 准备或报价阶段出错（`bad_args`、`disabled`、`file`、`cancelled` 等）。
+    Failed(ToolError),
+}
+
 #[derive(Debug)]
 pub struct Done {
     pub text: String,
@@ -201,6 +216,8 @@ pub type Progress = dyn Fn(u64, Option<u64>, &str) + Sync;
 pub struct Options<'a> {
     /// 用户已经同意花这笔钱（[`Called::Quote`] 之后）。
     pub yes: bool,
+    /// 同意的金额上限（美元）；重新报价超过它就不执行。
+    pub max_usd: Option<f64>,
     /// 取消了没有（App 的停止按钮）。`Cancel` 用 `&|| cancel.is_cancelled()`。
     pub cancelled: Option<&'a (dyn Fn() -> bool + Sync)>,
     /// 进度：（做完几个, 一共几个, 一句话）。
@@ -220,6 +237,15 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// 问版本、读清单最多等多久。
 const PLAIN_TIMEOUT: Duration = Duration::from_secs(15);
+
+enum Invoked {
+    Reply {
+        code: Option<i32>,
+        reply: Value,
+        out: tempfile::TempDir,
+    },
+    Failed(ToolError),
+}
 
 impl Engine {
     pub fn at(program: impl Into<PathBuf>) -> Self {
@@ -330,6 +356,92 @@ impl Engine {
         context: &Context,
         options: &Options<'_>,
     ) -> Result<Called, String> {
+        let (code, reply, out) = match self.invoke(tool, args, context, options, false)? {
+            Invoked::Failed(error) => return Ok(Called::Failed(error)),
+            Invoked::Reply { code, reply, out } => (code, reply, out),
+        };
+        if code == Some(3) {
+            return Ok(Called::Quote {
+                quote: serde_json::from_value(reply["quote"].clone()).ok(),
+                why: reply["why"].as_str().map(str::to_owned),
+            });
+        }
+        let attachments = reply["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                Some(Attachment {
+                    path: PathBuf::from(a["path"].as_str()?),
+                    mime_type: a["mime_type"].as_str().unwrap_or("").to_owned(),
+                })
+            })
+            .collect();
+        Ok(Called::Done(Done {
+            text: reply["text"].as_str().unwrap_or("").to_owned(),
+            data: reply["data"].clone(),
+            usage: serde_json::from_value(reply["usage"].clone())
+                .ok()
+                .flatten(),
+            extra_usage: reply
+                .get("extra_usage")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+            next: reply.get("next").filter(|v| !v.is_null()).cloned(),
+            attachments,
+            _out: Some(out),
+        }))
+    }
+
+    /// 只报价、不执行（`engine call --quote-only`）。`options.yes` 在这里忽略。
+    pub fn quote(
+        &self,
+        tool: &str,
+        args: &Value,
+        context: &Context,
+        options: &Options<'_>,
+    ) -> Result<Quoted, String> {
+        let (code, reply) = match self.invoke(tool, args, context, options, true)? {
+            Invoked::Failed(error) => return Ok(Quoted::Failed(error)),
+            Invoked::Reply { code, reply, .. } => (code, reply),
+        };
+        if code != Some(0) {
+            return Err(format!(
+                "engine call --quote-only 出错（{}）",
+                code.map_or("—".into(), |c| c.to_string())
+            ));
+        }
+        let quote = match reply.get("quote") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| format!("engine 的报价读不懂：{e}"))?,
+            ),
+        };
+        let why = match reply.get("why") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => return Err("engine 的报价原因读不懂".into()),
+        };
+        let confirm = reply
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "engine 的报价缺少 confirm 字段".to_owned())?;
+        Ok(Quoted::Ready {
+            quote,
+            why,
+            confirm,
+        })
+    }
+
+    fn invoke(
+        &self,
+        tool: &str,
+        args: &Value,
+        context: &Context,
+        options: &Options<'_>,
+        quote_only: bool,
+    ) -> Result<Invoked, String> {
         let out = tempfile::Builder::new()
             .prefix("engine-app-")
             .tempdir()
@@ -348,9 +460,16 @@ impl Engine {
         std::fs::write(args_file.path(), args.to_string())
             .map_err(|e| format!("写不了参数：{e}"))?;
         let at = format!("@{}", args_file.path().display());
+        let max_usd = options.max_usd.map(|v| v.to_string());
         let mut argv = vec!["call", tool, at.as_str(), "--json", "--context", "-"];
-        if options.yes {
+        if quote_only {
+            argv.push("--quote-only");
+        } else if options.yes {
             argv.push("--yes");
+        }
+        if let Some(max) = max_usd.as_deref() {
+            argv.push("--max-usd");
+            argv.push(max);
         }
         if options.progress.is_some() {
             argv.push("--progress");
@@ -392,7 +511,7 @@ impl Engine {
         let reply: Value = match serde_json::from_str(stdout.trim()) {
             Ok(v) => v,
             // 叫停以后没走到检查点、被强行结束的：和工具自己交回 `cancelled` 一样
-            Err(_) if stopped => return Ok(Called::Failed(ToolError::of("cancelled"))),
+            Err(_) if stopped => return Ok(Invoked::Failed(ToolError::of("cancelled"))),
             Err(_) => {
                 return Err(format!(
                     "engine 没有交回结果（退出码 {}）：{}",
@@ -404,39 +523,9 @@ impl Engine {
         if let Some(error) = reply.get("error") {
             let error: ToolError = serde_json::from_value(error.clone())
                 .map_err(|e| format!("engine 的错读不懂：{e}"))?;
-            return Ok(Called::Failed(error));
+            return Ok(Invoked::Failed(error));
         }
-        if code == Some(3) {
-            return Ok(Called::Quote {
-                quote: serde_json::from_value(reply["quote"].clone()).ok(),
-                why: reply["why"].as_str().map(str::to_owned),
-            });
-        }
-        let attachments = reply["attachments"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| {
-                Some(Attachment {
-                    path: PathBuf::from(a["path"].as_str()?),
-                    mime_type: a["mime_type"].as_str().unwrap_or("").to_owned(),
-                })
-            })
-            .collect();
-        Ok(Called::Done(Done {
-            text: reply["text"].as_str().unwrap_or("").to_owned(),
-            data: reply["data"].clone(),
-            usage: serde_json::from_value(reply["usage"].clone())
-                .ok()
-                .flatten(),
-            extra_usage: reply
-                .get("extra_usage")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default(),
-            next: reply.get("next").filter(|v| !v.is_null()).cloned(),
-            attachments,
-            _out: Some(out),
-        }))
+        Ok(Invoked::Reply { code, reply, out })
     }
 
     /// `engine version --json`：（版本, 编进去的能力）。
@@ -703,5 +792,160 @@ mod tests {
         };
         assert!(done.usage.is_none());
         assert!(done.extra_usage.is_empty());
+    }
+
+    #[test]
+    fn audio_context_round_trips_and_old_struct_literal_still_compiles() {
+        let old = Context {
+            app: Some("Pith".into()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&old).unwrap();
+        assert!(v.get("audio").is_none(), "{v}");
+
+        let mut c = Context {
+            app: Some("Pith".into()),
+            ..Default::default()
+        };
+        c.audio
+            .insert("bailian_region".into(), Value::String("singapore".into()));
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(v["audio"]["bailian_region"], "singapore");
+        let there: crate::command::Context = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            there.audio.get("bailian_region"),
+            Some(&Value::String("singapore".into()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quote_and_max_usd_pass_expected_flags_and_parse_replies() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let args_log = dir.path().join("args.txt");
+        let write_script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            let mut perm = std::fs::metadata(&path).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&path, perm).unwrap();
+            path
+        };
+
+        // Engine::quote：传 --quote-only 与 --max-usd，忽略 options.yes
+        let quote_script = write_script(
+            "fake-quote",
+            &format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"tool\":\"demo_meter\",\"quote\":{{\"service\":\"demo\",\"unit\":\"项\",\"units\":2.0,\"usd\":0.02}},\"why\":\"这一次预计 $0.0200，超过同意的 $0.0100。\",\"confirm\":true}}'\n",
+                args_log.display()
+            ),
+        );
+        let quoted = Engine::at(&quote_script)
+            .quote(
+                "demo_meter",
+                &serde_json::json!({"units": 2}),
+                &Context::default(),
+                &Options {
+                    yes: true,
+                    max_usd: Some(0.01),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let Quoted::Ready {
+            quote,
+            why,
+            confirm,
+        } = quoted
+        else {
+            panic!("预期 Quoted::Ready，实际 {quoted:?}");
+        };
+        assert_eq!(quote.unwrap().usd, 0.02);
+        assert!(why.unwrap().contains("超过同意的"));
+        assert!(confirm);
+        let argv: Vec<String> = std::fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(argv.iter().any(|a| a == "--quote-only"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "--yes"), "{argv:?}");
+        let pos = argv.iter().position(|a| a == "--max-usd").unwrap();
+        assert_eq!(argv[pos + 1], "0.01");
+
+        // 不计费工具的 quote（null）
+        let free_script = write_script(
+            "fake-quote-free",
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"tool\":\"demo_echo\",\"quote\":null,\"why\":null,\"confirm\":false}'\n",
+        );
+        let quoted = Engine::at(&free_script)
+            .quote(
+                "demo_echo",
+                &serde_json::json!({"text": "hi"}),
+                &Context::default(),
+                &Options::default(),
+            )
+            .unwrap();
+        let Quoted::Ready {
+            quote,
+            why,
+            confirm,
+        } = quoted
+        else {
+            panic!("预期 Quoted::Ready，实际 {quoted:?}");
+        };
+        assert!(quote.is_none() && why.is_none() && !confirm);
+
+        // prepare 出错 -> Quoted::Failed
+        let err_script = write_script(
+            "fake-quote-err",
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"error\":{\"kind\":\"disabled\",\"message\":\"关了\",\"hint\":\"无\",\"retry\":false}}'\nexit 1\n",
+        );
+        let quoted = Engine::at(&err_script)
+            .quote(
+                "demo_meter",
+                &serde_json::json!({}),
+                &Context::default(),
+                &Options::default(),
+            )
+            .unwrap();
+        assert!(matches!(quoted, Quoted::Failed(e) if e.kind == "disabled"));
+
+        // Engine::call：传 --yes 与 --max-usd，退出码 3 交回 Called::Quote
+        let call_script = write_script(
+            "fake-call-max",
+            &format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{{\"tool\":\"demo_meter\",\"quote\":{{\"service\":\"demo\",\"unit\":\"项\",\"units\":2.0,\"usd\":0.02}},\"why\":\"这一次预计 $0.0200，超过同意的 $0.0100。\",\"hint\":\"要先问用户\"}}'\nexit 3\n",
+                args_log.display()
+            ),
+        );
+        let called = Engine::at(&call_script)
+            .call(
+                "demo_meter",
+                &serde_json::json!({"units": 2}),
+                &Context::default(),
+                &Options {
+                    yes: true,
+                    max_usd: Some(0.01),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let Called::Quote { quote, why } = called else {
+            panic!("预期 Called::Quote，实际 {called:?}");
+        };
+        assert_eq!(quote.unwrap().usd, 0.02);
+        assert!(why.unwrap().contains("超过同意的"));
+        let argv: Vec<String> = std::fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(argv.iter().any(|a| a == "--yes"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "--quote-only"), "{argv:?}");
+        let pos = argv.iter().position(|a| a == "--max-usd").unwrap();
+        assert_eq!(argv[pos + 1], "0.01");
     }
 }

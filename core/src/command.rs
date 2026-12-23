@@ -69,6 +69,9 @@ pub struct Context {
     /// 网页引擎的设置（`engine-web` 的 `docs/toolkit.md`「命令行」）。
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub web: Map<String, Value>,
+    /// 音频引擎的设置（`engine-audio` 的 `docs/toolkit.md`「命令行」）。
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub audio: Map<String, Value>,
 }
 
 impl Context {
@@ -363,6 +366,8 @@ pub fn run(
                         &context,
                         &Options {
                             yes: parsed.yes,
+                            quote_only: parsed.quote_only,
+                            max_usd: parsed.max_usd,
                             out: out.as_deref(),
                             max_inline,
                             progress: parsed.progress,
@@ -383,7 +388,7 @@ pub fn run(
                             .map(|u| u.usd)
                             .sum(),
                     ),
-                    Reply::Quote { .. } => ("quote", 0.0),
+                    Reply::Quote { .. } | Reply::Quoted { .. } => ("quote", 0.0),
                     Reply::Error(error) => (
                         error.kind.as_str(),
                         error
@@ -580,6 +585,8 @@ fn manage(
 
 struct Options<'a> {
     yes: bool,
+    quote_only: bool,
+    max_usd: Option<f64>,
     out: Option<&'a Path>,
     max_inline: Option<usize>,
     progress: bool,
@@ -596,6 +603,12 @@ enum Reply {
         tool: String,
         quote: Option<Quote>,
         why: Option<String>,
+    },
+    Quoted {
+        tool: String,
+        quote: Option<Quote>,
+        why: Option<String>,
+        confirm: bool,
     },
     Error(ToolError),
 }
@@ -634,6 +647,40 @@ fn call(
         Ok(prepared) => prepared,
         Err(error) => return (code_of(&error), Reply::Error(error)),
     };
+    const MAX_USD_EPS: f64 = 1e-9;
+    let over_max = options
+        .max_usd
+        .zip(prepared.quote())
+        .filter(|&(max, quote)| quote.usd > max + MAX_USD_EPS)
+        .map(|(max, quote)| format!("这一次预计 ${:.4}，超过同意的 ${:.4}。", quote.usd, max));
+    if options.quote_only {
+        let (confirm, why) = match over_max {
+            Some(reason) => (true, Some(reason)),
+            None => (
+                prepared.needs_confirm(),
+                prepared.why().map(ToString::to_string),
+            ),
+        };
+        return (
+            0,
+            Reply::Quoted {
+                tool: name.to_owned(),
+                quote: prepared.quote().cloned(),
+                why,
+                confirm,
+            },
+        );
+    }
+    if let Some(reason) = over_max {
+        return (
+            3,
+            Reply::Quote {
+                tool: name.to_owned(),
+                quote: prepared.quote().cloned(),
+                why: Some(reason),
+            },
+        );
+    }
     if prepared.needs_confirm() && !options.yes {
         return (
             3,
@@ -739,9 +786,27 @@ fn reply_json(reply: &Reply) -> Value {
         }
         Reply::Quote { tool, quote, why } => json!({
             "tool": tool, "quote": quote, "why": why,
-            "hint": "要先问用户：用户同意了再加 --yes 调一次。",
+            "hint": format!("要先问用户：用户同意了再加 {} 调一次。", consent(quote.as_ref())),
+        }),
+        Reply::Quoted {
+            tool,
+            quote,
+            why,
+            confirm,
+        } => json!({
+            "tool": tool, "quote": quote, "why": why, "confirm": confirm,
         }),
         Reply::Error(error) => json!({"error": error}),
+    }
+}
+
+/// 同意以后要加的选项。上限往上取整到 0.0001，照抄不会被自己的零头挡住。
+fn consent(quote: Option<&Quote>) -> String {
+    match quote {
+        Some(q) if q.usd > 0.0 => {
+            format!("--yes --max-usd {:.4}", (q.usd * 1e4 - 1e-6).ceil() / 1e4)
+        }
+        _ => "--yes".into(),
     }
 }
 
@@ -792,9 +857,29 @@ fn reply_text(reply: &Reply) -> String {
                 )
             });
             format!(
-                "{tool} 要先问用户：{}{price}用户同意了再加 --yes 调一次。",
-                why.as_deref().unwrap_or("")
+                "{tool} 要先问用户：{}{price}用户同意了再加 {} 调一次。",
+                why.as_deref().unwrap_or(""),
+                consent(quote.as_ref())
             )
+        }
+        Reply::Quoted {
+            quote,
+            why,
+            confirm,
+            ..
+        } => {
+            let mut text = match quote {
+                Some(q) => format!("报价 ${:.4}（{} {} {}）", q.usd, q.service, q.units, q.unit),
+                None => "不花钱".to_owned(),
+            };
+            if *confirm {
+                text.push('。');
+                if let Some(why) = why {
+                    text.push_str(why);
+                }
+                text.push_str("要先问用户。");
+            }
+            text
         }
         Reply::Error(error) => {
             let mut text = format!("出错（{}）：{}", error.kind, error.message);
@@ -891,6 +976,8 @@ struct Parsed {
     context: Option<String>,
     out: Option<PathBuf>,
     yes: bool,
+    quote_only: bool,
+    max_usd: Option<f64>,
     json: bool,
     progress: bool,
     max_inline: Option<usize>,
@@ -913,6 +1000,17 @@ impl Parsed {
             match arg.as_str() {
                 "--version" | "-V" => parsed.command = vec!["version".into()],
                 "--yes" => parsed.yes = true,
+                "--quote-only" => parsed.quote_only = true,
+                "--max-usd" => {
+                    let raw = value("--max-usd")?;
+                    let n: f64 = raw
+                        .parse()
+                        .map_err(|_| "--max-usd 后面要跟一个不小于 0 的数字。".to_owned())?;
+                    if !n.is_finite() || n < 0.0 {
+                        return Err("--max-usd 后面要跟一个不小于 0 的数字。".to_owned());
+                    }
+                    parsed.max_usd = Some(if n == 0.0 { 0.0 } else { n });
+                }
                 "--json" => parsed.json = true,
                 "--progress" => parsed.progress = true,
                 "--full" => parsed.full = true,
@@ -930,6 +1028,9 @@ impl Parsed {
                 flag if flag.starts_with("--") => return Err(format!("不认得 {flag}。")),
                 _ => parsed.command.push(arg.clone()),
             }
+        }
+        if parsed.quote_only && parsed.yes {
+            return Err("--quote-only 不能和 --yes 一起用。".into());
         }
         if parsed.index && (parsed.full || parsed.command != ["tools"]) {
             return Err("--index 只用于 engine tools，不能和 --full 一起用。".into());
@@ -995,7 +1096,7 @@ fn usage(stderr: &mut dyn Write, problem: &str, switches: bool) -> u8 {
         ""
     };
     let text = format!(
-        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine tools --index             按引擎列可用工具目录\n  engine version{management}"
+        "{problem}\n用法：\n  engine list                       有哪些工具\n  engine describe <工具>            一个工具的长说明和参数（JSON）\n  engine call <工具> '<JSON>'       调一个工具（参数也可以写 @文件）\n      [--yes] [--out <文件夹>] [--json] [--context <文件>|-] [--progress] [--max-inline <字数>]\n      --quote-only                  只报价不执行（不能和 --yes 同用）\n      --max-usd <美元>              报价超过这个上限就不执行\n  engine tools [--full]             全部清单（JSON，App 用；默认短说明）\n  engine tools --index             按引擎列可用工具目录\n  engine version{management}"
     );
     let _ = writeln!(stderr, "{text}");
     if problem.is_empty() { 0 } else { 2 }
@@ -1148,5 +1249,26 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("noop"), "{rendered}");
+    }
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    #[test]
+    fn the_suggested_cap_never_blocks_its_own_quote() {
+        for usd in [0.02, 0.000_01, 0.123_45, 3.000_04, 12.0] {
+            let quote = Quote {
+                service: "demo".into(),
+                unit: "项".into(),
+                units: 1.0,
+                usd,
+            };
+            let text = consent(Some(&quote));
+            let cap: f64 = text.rsplit(' ').next().unwrap().parse().unwrap();
+            assert!(cap + 1e-9 >= usd && cap - usd < 1.001e-4, "{usd} -> {text}");
+        }
+        assert_eq!(consent(None), "--yes");
     }
 }

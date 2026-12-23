@@ -50,6 +50,7 @@ fn meter(confirm: Confirm, counts: &Counts) -> Toolkit<&Counts> {
         [(
             "demo_meter",
             Handler::<&Counts> {
+                run_held: None,
                 route: None,
                 quote: Some(|state, args, _, _| {
                     state.quotes.set(state.quotes.get() + 1);
@@ -173,6 +174,7 @@ fn overrides_drive_the_same_manifest_and_dispatch() {
         [(
             "demo_echo",
             Handler {
+                run_held: None,
                 quote: None,
                 route: None,
                 run: |_, _: &Value, _, _| unreachable!(),
@@ -795,4 +797,159 @@ fn exporting_does_not_change_argument_validation_or_defaults() {
             .kind,
         "bad_args"
     );
+}
+
+#[test]
+fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
+    use engine_core::{
+        call::Units,
+        spend::{HoldState, Ledger},
+    };
+    use std::time::SystemTime;
+
+    struct State {
+        book: engine_core::spend::Book,
+        seen_state: Cell<Option<HoldState>>,
+        seen_mid_held: Cell<f64>,
+    }
+
+    fn route(_: &&State, args: &Value, _: &Ctx<'_>) -> Result<Units, ToolError> {
+        Ok(Units {
+            service: "demo".into(),
+            unit: "项".into(),
+            units: args["units"].as_f64().unwrap(),
+        })
+    }
+
+    fn run(
+        state: &&State,
+        args: &Value,
+        _: &Ctx<'_>,
+        quote: Option<&Quote>,
+        hold: &mut engine_core::spend::Hold,
+    ) -> Result<Output, ToolError> {
+        state.seen_state.set(Some(hold.state()));
+        let usd = quote.map_or(0.0, |q| q.usd);
+        if hold.state() == HoldState::Held {
+            hold.settle(usd / 2.0).unwrap();
+            state.seen_mid_held.set(state.book.held(SystemTime::now()));
+        } else if hold.state() == HoldState::Off {
+            hold.settle(0.5).unwrap();
+        }
+        if args["err"] == true {
+            return Err(ToolError::of("service"));
+        }
+        Ok(Output {
+            data: json!({"units": args["units"]}),
+            ..Output::default()
+        })
+    }
+
+    let make_spec = |confirm: Confirm| {
+        let mut spec: ToolSpec =
+            serde_json::from_str(include_str!("../examples/demo/tools/demo_meter.json")).unwrap();
+        spec.confirm = confirm;
+        spec.params["properties"]["err"] = json!({"type": "boolean", "default": false});
+        spec
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::At(dir.path().into());
+    let book = ledger.book("demo", "demo");
+    let state = State {
+        book: book.clone(),
+        seen_state: Cell::new(None),
+        seen_mid_held: Cell::new(-1.0),
+    };
+    let kit = Toolkit::new(
+        &state,
+        vec![make_spec(Confirm::Never)],
+        [("demo_meter", Handler::held(run, route))],
+    )
+    .unwrap()
+    .with_ledger(ledger.clone());
+
+    let accept = Host {
+        accept: true,
+        ..Host::default()
+    };
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let ctx = Ctx {
+        cancel: &cancel,
+        keys: &accept,
+        files: &accept,
+        approve: &accept,
+        prices: &prices,
+        progress: &|_| {},
+    };
+
+    // 正常两步执行：拿到 Held 把手、能 settle 到一半、返回后划掉
+    let p = kit
+        .prepare("demo_meter", &json!({"units": 100}), &ctx)
+        .unwrap();
+    kit.run(p, &ctx).unwrap();
+    assert_eq!(state.seen_state.get(), Some(HoldState::Held));
+    assert!((state.seen_mid_held.get() - 0.5).abs() < 1e-9);
+    assert_eq!(book.held(SystemTime::now()), 0.0);
+
+    // call 走「问过再执行」的路径（超 $3）：也能拿到 Held 把手、能 settle、返回后划掉
+    state.seen_state.set(None);
+    state.seen_mid_held.set(-1.0);
+    kit.call("demo_meter", &json!({"units": 400}), &ctx)
+        .unwrap();
+    assert_eq!(accept.asked.borrow().len(), 1);
+    assert_eq!(state.seen_state.get(), Some(HoldState::Held));
+    assert!((state.seen_mid_held.get() - 2.0).abs() < 1e-9);
+    assert_eq!(book.held(SystemTime::now()), 0.0);
+
+    // 返回 Err 时预占同样划掉
+    state.seen_state.set(None);
+    let err = kit
+        .call("demo_meter", &json!({"units": 100, "err": true}), &ctx)
+        .unwrap_err();
+    assert_eq!(err.kind, "service");
+    assert_eq!(state.seen_state.get(), Some(HoldState::Held));
+    assert_eq!(book.held(SystemTime::now()), 0.0);
+
+    // 报价为 0 → 交的是 Off 把手
+    state.seen_state.set(None);
+    kit.call("demo_meter", &json!({"units": 0}), &ctx).unwrap();
+    assert_eq!(state.seen_state.get(), Some(HoldState::Off));
+
+    // 账本关掉 → 交的是 Off 把手
+    state.seen_state.set(None);
+    let off_kit = Toolkit::new(
+        &state,
+        vec![make_spec(Confirm::Never)],
+        [("demo_meter", Handler::held(run, route))],
+    )
+    .unwrap()
+    .with_ledger(Ledger::Off);
+    off_kit
+        .call("demo_meter", &json!({"units": 100}), &ctx)
+        .unwrap();
+    assert_eq!(state.seen_state.get(), Some(HoldState::Off));
+
+    // 预占文件不可写 → 交的是 Failed 把手
+    let bad_dir = tempfile::tempdir().unwrap();
+    let bad_ledger = Ledger::At(bad_dir.path().into());
+    let bad_book = bad_ledger.book("demo", "demo");
+    std::fs::create_dir_all(bad_book.path().unwrap().with_file_name("demo-holds.jsonl")).unwrap();
+    let bad_state = State {
+        book: bad_book,
+        seen_state: Cell::new(None),
+        seen_mid_held: Cell::new(-1.0),
+    };
+    let bad_kit = Toolkit::new(
+        &bad_state,
+        vec![make_spec(Confirm::Never)],
+        [("demo_meter", Handler::held(run, route))],
+    )
+    .unwrap()
+    .with_ledger(bad_ledger);
+    bad_kit
+        .call("demo_meter", &json!({"units": 100}), &ctx)
+        .unwrap();
+    assert_eq!(bad_state.seen_state.get(), Some(HoldState::Failed));
 }

@@ -290,17 +290,28 @@ impl<S> Toolkit<S> {
         &self,
         prepared: Prepared,
         ctx: &Ctx<'_>,
-        _hold: Option<Hold>,
+        hold: Option<Hold>,
     ) -> Result<Output, ToolError> {
         if prepared.confirm && !prepared.approved {
             return Err(ToolError::common("denied"));
         }
         ctx.cancel.check()?;
         let spec = self.spec(&prepared.tool)?;
-        let run = self.handlers[&prepared.tool].run;
+        let handler = &self.handlers[&prepared.tool];
         let _confirm = ConfirmGuard::set(spec.confirm);
-        let mut output = run(&self.state, &prepared.args, ctx, prepared.quote.as_ref())
-            .map_err(|error| error.with_defaults(spec))?;
+        let mut hold = hold.unwrap_or_else(Hold::off);
+        let mut output = if let Some(run) = handler.run_held {
+            run(
+                &self.state,
+                &prepared.args,
+                ctx,
+                prepared.quote.as_ref(),
+                &mut hold,
+            )
+        } else {
+            (handler.run)(&self.state, &prepared.args, ctx, prepared.quote.as_ref())
+        }
+        .map_err(|error| error.with_defaults(spec))?;
         if let Err(detail) = schema::validate(&spec.result_schema, &mut output.data, "结果", false)
         {
             let mut error = ToolError::new("internal", "工具结果不符合清单。", detail, false);
@@ -440,6 +451,8 @@ fn common(kind: &str) -> Option<(&'static str, &'static str, bool)> {
 }
 
 type Run<S> = fn(&S, &Value, &Ctx<'_>, Option<&Quote>) -> Result<Output, ToolError>;
+pub type RunHeld<S> =
+    fn(&S, &Value, &Ctx<'_>, Option<&Quote>, &mut Hold) -> Result<Output, ToolError>;
 type CountUnits<S> = fn(&S, &Value, &dyn Files, &Cancel) -> Result<f64, ToolError>;
 pub type Route<S> = fn(&S, &Value, &Ctx<'_>) -> Result<Units, ToolError>;
 
@@ -451,6 +464,8 @@ pub struct Units {
 
 pub struct Handler<S> {
     pub run: Run<S>,
+    /// 需要借用预占把手的执行函数（[`Handler::held`] 注册）。
+    pub run_held: Option<RunHeld<S>>,
     /// 只做本地核算。返回本次预计使用量。
     pub quote: Option<CountUnits<S>>,
     /// 按参数和密钥名选档，本地核算用量。
@@ -462,6 +477,7 @@ impl<S> Handler<S> {
     pub fn new(run: Run<S>) -> Self {
         Self {
             run,
+            run_held: None,
             quote: None,
             route: None,
         }
@@ -471,6 +487,7 @@ impl<S> Handler<S> {
     pub fn metered(run: Run<S>, quote: CountUnits<S>) -> Self {
         Self {
             run,
+            run_held: None,
             quote: Some(quote),
             route: None,
         }
@@ -479,6 +496,17 @@ impl<S> Handler<S> {
     pub fn routed(run: Run<S>, route: Route<S>) -> Self {
         Self {
             run,
+            run_held: None,
+            quote: None,
+            route: Some(route),
+        }
+    }
+
+    /// 长任务计费工具：按参数选档报价，执行时借出本次预占的 [`Hold`] 把手。
+    pub fn held(run: RunHeld<S>, route: Route<S>) -> Self {
+        Self {
+            run: |_, _, _, _| unreachable!("Handler::held 经 run_held 执行"),
+            run_held: Some(run),
             quote: None,
             route: Some(route),
         }
