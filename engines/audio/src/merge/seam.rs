@@ -1,12 +1,39 @@
 use super::{FRAMES_PER_MS, Frame, SECOND, Segment, Token};
 use engine_core::find::{normalize, wide};
 
-fn key(text: &str) -> String {
-    normalize(text)
-        .text
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect()
+/// 紧挨着数字、前面不是英文字母或数字的正负号（3-5、GPT-5 里的不是）：符号不同就是两个数。
+fn sign(before: Option<char>, ch: char, after: Option<char>) -> bool {
+    matches!(ch, '-' | '+')
+        && after.is_some_and(|c| c.is_ascii_digit())
+        && before.is_none_or(|c| !c.is_alphanumeric() || wide(c))
+}
+
+/// 每个词用来比的字。正负号单独成一个词的，也算进后面那个数里。
+fn keys(run: &[Token]) -> Vec<String> {
+    let mut keys = vec![String::new(); run.len()];
+    let mut text = String::new();
+    let ends: Vec<_> = run
+        .iter()
+        .map(|t| {
+            text.push_str(&t.text);
+            text.len()
+        })
+        .collect();
+    let norm = normalize(&text);
+    let chars: Vec<_> = norm.text.chars().collect();
+    let owner = |i: usize| ends.partition_point(|end| *end <= norm.map[i].original.start);
+    for (i, &ch) in chars.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| chars[i]);
+        if ch.is_alphanumeric() {
+            keys[owner(i)].push(ch);
+        } else if sign(before, ch, chars.get(i + 1).copied()) {
+            keys[owner(i)].push(ch);
+            if owner(i) != owner(i + 1) {
+                keys[owner(i + 1)].push(ch);
+            }
+        }
+    }
+    keys
 }
 
 /// 重叠区里先对齐：文字一样、时间差 0.2 秒以内的只留一份。没对上的两边都留，每处先前一片、后后一片：
@@ -27,7 +54,13 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
         .unwrap_or(right.len());
     let l = left.split_off(a);
     let r: Vec<_> = right.drain(..b).collect();
-    let keys = |run: &[Token]| run.iter().map(|t| key(&t.text)).collect::<Vec<_>>();
+    // 没有逐字时间的整句，盖住的那几个字对不出来。
+    let across = left.last_mut().filter(|t| !t.timed && t.end > low);
+    let coarse = !r.is_empty()
+        && (across.is_some() || !l.is_empty() && l.iter().chain(&r).any(|t| !t.timed));
+    if coarse && let Some(token) = across {
+        token.seam = true;
+    }
     let (lk, rk) = (keys(&l), keys(&r));
     // 接缝处本来就在重复：哪个对哪个说不准，一个都不去。
     let repeating = repeated(&lk) || repeated(&rk);
@@ -58,7 +91,7 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
     };
     let (mut i, mut j) = (0, 0);
     for (a, b) in pairs.iter().copied().chain([(l.len(), r.len())]) {
-        let doubtful = repeating || i < a && j < b;
+        let doubtful = repeating || coarse || i < a && j < b;
         for (run, keys, is_left) in [(&l[i..a], &lk[i..a], true), (&r[j..b], &rk[j..b], false)] {
             for (token, key) in run.iter().zip(keys) {
                 let mut token = token.clone();
@@ -148,9 +181,15 @@ fn units(text: &str) -> Vec<(String, usize, bool)> {
     let norm = normalize(text);
     let mut result: Vec<(String, usize, bool)> = Vec::new();
     let mut in_word = false;
-    for (ch, m) in norm.text.chars().zip(norm.map) {
+    let mut before = None;
+    let mut chars = norm.text.chars().zip(norm.map).peekable();
+    while let Some((ch, m)) = chars.next() {
+        let previous = before.replace(ch);
         if !ch.is_alphanumeric() {
-            if ch != '\'' {
+            if sign(previous, ch, chars.peek().map(|c| c.0)) {
+                result.push((ch.to_string(), m.original.end, false));
+                in_word = true;
+            } else if ch != '\'' {
                 in_word = false;
             }
             continue;
@@ -174,15 +213,19 @@ pub(super) fn text(original_left: &str, left: &mut Segment, right: &mut Segment)
     }
     let l = units(original_left);
     let r = units(&right.text);
-    // 一秒内最多约 8 个汉字或 4 个英文词，中英混说按比例计。
-    let matched = (1..=l.len().min(r.len()).min(8)).rev().find(|&n| {
+    let mut lengths = (1..=l.len().min(r.len())).filter(|&n| {
         let tail = &l[l.len() - n..];
-        let head = &r[..n];
+        tail.iter().zip(&r[..n]).all(|(a, b)| a.0 == b.0)
+    });
+    // 对得上的长度不止一种，就说不准重复到哪。
+    let only = lengths.next().filter(|_| lengths.next().is_none());
+    // 一秒内最多约 8 个汉字或 4 个英文词，中英混说按比例计。
+    let matched = only.filter(|&n| {
+        let tail = &l[l.len() - n..];
         let han = tail.iter().filter(|v| v.2).count();
         let english = n - han;
         han + english * 2 <= 8
             && (han >= 3 || english >= 2)
-            && tail.iter().zip(head).all(|(a, b)| a.0 == b.0)
             && !repeated(&tail.iter().map(|v| v.0.as_str()).collect::<Vec<_>>())
     });
     if let Some(n) = matched {

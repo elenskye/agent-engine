@@ -970,6 +970,19 @@ fn a_recording_hit_outside_the_asked_time_does_not_count() {
             ),
             // 没有逐字时间的照旧按段
             segment(4, 30000, 39000, vec![], "丙丁"),
+            // 同一段里先有整句，后面倒过来又说一次
+            segment(
+                5,
+                51000,
+                59000,
+                vec![
+                    word(51000, "good "),
+                    word(51500, "night "),
+                    word(57000, "night "),
+                    word(57500, "good"),
+                ],
+                "good night night good",
+            ),
         ],
     )
     .unwrap();
@@ -1009,6 +1022,15 @@ fn a_recording_hit_outside_the_asked_time_does_not_count() {
     assert_eq!(out.data["hits"].as_array().unwrap().len(), 1);
     assert_eq!(out.data["truncated"], true);
     assert_eq!(find(json!({"query":"丙","start":"38"})).data["total"], 1);
+    let out = find(json!({"query":"good night","start":"56","end":"59"}));
+    assert_eq!(out.data["total"], 2, "{}", out.text);
+    assert_eq!(out.data["hits"][0]["how"], "words");
+    assert_eq!(out.data["hits"][0]["location"]["start_ms"], 57000);
+    assert_eq!(out.data["hits"][1]["location"]["start_ms"], 57500);
+    assert_eq!(
+        find(json!({"query":"good night","end":"53","start":"50"})).data["hits"][0]["how"],
+        "phrase"
+    );
 }
 
 #[test]

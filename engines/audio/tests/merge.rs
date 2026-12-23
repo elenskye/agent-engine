@@ -137,6 +137,24 @@ fn text_seams_speaker_changes_and_long_sentences() {
         ("他说你好世界！", "你好世界。", "他说你好世界！", false),
         ("对对对", "对对对", "对对对对对对", true),
         ("他说你好", "你好 world", "他说你好你好 world", true),
+        // 正负号不同就是两个数
+        ("气温低至5", "气温低至-5度", "气温低至5气温低至-5度", true),
+        ("气温低至−5", "气温低至-5度", "气温低至−5度", false),
+        ("今天涨了+3", "今天涨了-3点", "今天涨了+3今天涨了-3点", true),
+        ("请看第三章3-5", "第三章3-5页", "请看第三章3-5页", false),
+        // 对得上的长度不止一种，去掉哪么长都可能删了真说过的话
+        (
+            "我知道我知道",
+            "我知道我知道",
+            "我知道我知道我知道我知道",
+            true,
+        ),
+        (
+            "他说不知道啊不知道",
+            "不知道啊不知道呀",
+            "他说不知道啊不知道不知道啊不知道呀",
+            true,
+        ),
     ] {
         let results = [left, right].map(|text| Raw {
             utterances: vec![Utterance {
@@ -521,6 +539,77 @@ fn a_word_only_one_side_heard_is_kept() {
             );
             assert_eq!(joined(&all), "他不去");
         }
+    }
+}
+
+#[test]
+fn numbers_with_different_signs_are_different_words() {
+    let (plan, cut, next) = one_cut();
+    let left = |number: &'static [&'static str]| {
+        let words = [&["低至"], number].concat();
+        raw(&(0..)
+            .zip(words)
+            .map(|(i, w)| (cut - 400 + i * 100, w))
+            .collect::<Vec<_>>())
+    };
+    let right = |number: &'static [&'static str]| {
+        let words = [&["低至"], number, &["度。"]].concat();
+        raw(&(0..)
+            .zip(words)
+            .map(|(i, w)| (cut - 400 + i * 100 - next, w))
+            .collect::<Vec<_>>())
+    };
+    for (a, b, want, seam) in [
+        (&["5"][..], &["-5"][..], "低至5-5度。", true),
+        (&["5"], &["-", "5"], "低至5-5度。", true),
+        (&["-5"], &["5"], "低至-5 5度。", true),
+        (&["-", "5"], &["-", "5"], "低至-5度。", false),
+        (&["-5"], &["-5"], "低至-5度。", false),
+    ] {
+        let all = merge(&plan, &[left(a), right(b)], Precision::Sentence);
+        assert_eq!(joined(&all), want, "{a:?} {b:?}");
+        assert_eq!(
+            all.segments.iter().any(|s| s.seam),
+            seam,
+            "{a:?} {b:?}: {all:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sentence_without_word_times_is_marked_at_the_cut() {
+    let (plan, cut, next) = one_cut();
+    let whole = |start_ms, end_ms, text: &str| Raw {
+        utterances: vec![Utterance {
+            start_ms,
+            end_ms,
+            text: text.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (left, right, want) in [
+        (
+            whole(100, cut + 400, "他说明天见"),
+            raw(&[(cut - 100 - next, "见。"), (cut + 900 - next, "好。")]),
+            "他说明天见见。好。",
+        ),
+        (
+            raw(&[(100, "他说明天"), (cut, "见")]),
+            whole(0, 1500, "见。好。"),
+            "他说明天见见。好。",
+        ),
+        (
+            whole(100, cut + 400, "他说明天见"),
+            whole(0, 1500, "见。好。"),
+            "他说明天见见。好。",
+        ),
+    ] {
+        let all = merge(&plan, &[left.clone(), right], Precision::Sentence);
+        assert_eq!(joined(&all), want);
+        assert!(all.segments.iter().any(|s| s.seam), "{all:?}");
+        let part = merge(&plan, &[left], Precision::Sentence);
+        assert!(all.segments.starts_with(&part.segments));
     }
 }
 
