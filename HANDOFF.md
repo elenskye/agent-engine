@@ -4,10 +4,10 @@
 
 ## 测试
 
-- 检查：`./scripts/check.sh` 各包全过（分两组跑）；真模型的手动测试（对话样本、命令行中断再接）全过。
+- 检查：`./scripts/check.sh` 各包全过（分几组跑，`cloud` 的 Linux clippy 因缺交叉编译器跳过）；真模型的手动测试（对话样本、长录音中断再接）全过。
 - 音频真文件：解码和 `afconvert` 比，MP3、FLAC、WAV、视频音轨头中尾都不偏；四份长录音（中文 39、84 分，英文 58、87 分）本机转完，错字率、时间、内存见 `engines/audio/docs/decisions.md`「语音检测」；87 分那份中途 SIGTERM、SIGKILL 各一次，再调都接上。
 - 云端真接口（公开语料）：文件转写见 `engines/audio/docs/decisions.md`「云端的基线」（百炼已换 `qwen-audio-3.1`）；中途强杀后接得上、不重复付费。流式三种服务各跑过短样本和 5 分钟，百炼另跑过一场 39 分钟，数字见同一份文档「流式的基线」。
-- 两家 App 指本机引擎，剩下不过的都是第 11 期要改的：Pith 3.5.2 三条（工具清单快照、`excel_edit` 的旧参数、残缺 GIF 的提示语）；Pomelo 2.2.0 十五条（14 条 `drafts` 用着 `excel_edit`、`excel_format`、`pdf_edit` 的旧参数，1 条快照）。
+- 两家 App 的副本指本机引擎，第 10 期做完后都编得过，测试没重跑；第 9 期跑时不过的都是第 11 期要改的：Pith 3.5.2 三条（工具清单快照、`excel_edit` 的旧参数、残缺 GIF 的提示语）；Pomelo 2.2.0 十五条（14 条 `drafts` 用着 `excel_edit`、`excel_format`、`pdf_edit` 的旧参数，1 条快照）。
 
 ## 下一步
 
@@ -20,6 +20,7 @@
 - 识别认不准的几种情形见 `ROADMAP.md`「已知局限」。
 - **三处 AIGC 标识互相不一致**的 PNG 出 JPEG 时报 `metadata_unsupported`（JPEG 放不下三份）；真实文件里没见过。
 - 非 Mac 只验了能编译（clippy），没跑测试。
+- 百炼实时没见过乱序的定稿；真乱序了字不会丢，晚到那句的时间会被压到前一句末尾。
 
 ## 要留意的
 
