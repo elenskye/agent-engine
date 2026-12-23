@@ -2,26 +2,48 @@
 //!
 //! 同步，没有后台线程：[`Session::poll`] 除了交事件还负责收发、认字、查期限、续预占，要一直调。
 
+mod assemble;
 mod bailian;
 #[cfg(any(test, feature = "samples"))]
 pub mod fake;
-#[allow(dead_code)]
 mod live;
+mod local;
+mod meter;
 mod openai;
 #[cfg(test)]
 mod probe;
+mod remote;
 mod resample;
 mod socket;
+mod split;
+#[cfg(test)]
+mod tests;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use engine_core::{
+    Cancel,
     call::{Prices, Quote, Usage, Zeroizing},
     spend::{Ledger, Why},
 };
 
-use crate::{Error, cloud::Region, transcript::Segment};
+use crate::{
+    Error,
+    backend::{Backend, Raw},
+    cloud::Region,
+    job::{Clock, SystemClock},
+    plan::Piece,
+    time::{Frame, Origin, RATE},
+    transcript::{Precision, Segment},
+};
+use assemble::Assembler;
 use live::Live;
+use meter::Meter;
+
+pub use meter::quote;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -122,7 +144,7 @@ pub enum End {
 pub struct Finished {
     /// 全部定稿，`poll` 取没取过都在。
     pub segments: Vec<Segment>,
-    /// 有人说话、却没拿到文字的时间段（毫秒，原时间线）。
+    /// 有人说话、却没拿到文字的时间段（毫秒，原时间线），按先后排。
     pub gaps: Vec<[u64; 2]>,
     pub end: End,
     /// 云端会话的用量；本机是 `None`。
@@ -130,9 +152,427 @@ pub struct Finished {
     pub language: Option<String>,
 }
 
+/// 还没处理的音频最多积多久；一次 `push` 也不能超过它。
+const QUEUE: usize = 10 * RATE as usize;
+/// 收尾最多等多久；取消了只等已经付过钱的结果。
+const DRAIN: Duration = Duration::from_secs(10);
+const CANCELLED: Duration = Duration::from_secs(2);
+/// 墙上时间比 `longest` 最多多出这么久。
+const GRACE: Duration = Duration::from_secs(30);
+const CONNECT: Duration = Duration::from_secs(10);
+/// OpenAI 一次会话最长 60 分钟，留出收尾。
+const OPENAI_LONGEST: Duration = Duration::from_secs(55 * 60);
+
+/// 一场流式转写。丢掉它就是断开；要拿全定稿和用量就调 [`Session::finish`]。
+pub struct Session {
+    lane: Box<dyn Lane>,
+    out: Output,
+    phase: Phase,
+    cancel: Cancel,
+    time: Time,
+    started: Duration,
+    longest: Duration,
+    /// 一共收了多少、最多收多少。
+    pushed: Frame,
+    most: Frame,
+    /// `segments` 里交到第几段了。
+    cursor: usize,
+    drafts: bool,
+    /// 上次交出去的临时文字。
+    shown: (u64, String),
+}
+
+enum Phase {
+    Running,
+    Draining {
+        end: End,
+        mode: Mode,
+        patience: Duration,
+        /// 从收尾的第一步开始算，不从停收的那一刻：调用方可能隔一阵才来。
+        until: Option<Duration>,
+    },
+    Stopped(End),
+}
+
+/// 一条路（本机、百炼、OpenAI）怎么处理推进来的音频。
+trait Lane {
+    /// 积着没处理的有几帧。
+    fn queued(&self) -> usize;
+    fn accept(&mut self, pcm: &[i16]);
+    /// 往前走一步，不久等；`left` 是等账本的锁最多还能花多久。
+    fn step(&mut self, mode: Mode, left: Duration, out: &mut Output) -> Result<Step, Stop>;
+    /// 停了：断开，把没拿到文字的记进 `out`。
+    fn close(&mut self, left: Duration, out: &mut Output);
+    fn usage(&self) -> Option<Usage> {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Run,
+    /// 不会再有新音频：把积着的做完。
+    Flush,
+    /// 一点都不再发，只收已经付了钱的。
+    Collect,
+}
+
+enum Step {
+    /// 还有事做，马上再调。
+    Busy,
+    Waiting,
+    /// 收尾做完了。
+    Done,
+}
+
+enum Stop {
+    /// 不能再花钱了。
+    Limit,
+    End(End),
+}
+
+#[derive(Clone)]
+struct Time {
+    clock: Arc<dyn Clock>,
+    /// 测试里时钟从哪天几点起；`None` 用系统的。
+    epoch: Option<SystemTime>,
+}
+
+impl Time {
+    fn system() -> Self {
+        Self {
+            clock: Arc::new(SystemClock::default()),
+            epoch: None,
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    /// 账本用的时间；电脑睡过去的那段也算，`now` 不算。
+    fn wall(&self) -> SystemTime {
+        self.epoch.map_or_else(SystemTime::now, |t| t + self.now())
+    }
+}
+
+/// 到现在为止的成果。
+struct Output {
+    assembler: Assembler,
+    segments: Vec<Segment>,
+    gaps: Vec<[u64; 2]>,
+    draft: Option<(u64, String)>,
+    languages: Vec<(String, u32)>,
+}
+
+impl Output {
+    fn new(precision: Precision, start_ms: u64) -> Self {
+        Self {
+            assembler: Assembler::new(precision, start_ms),
+            segments: vec![],
+            gaps: vec![],
+            draft: None,
+            languages: vec![],
+        }
+    }
+
+    fn origin(&self) -> Origin {
+        self.assembler.origin()
+    }
+
+    fn add(&mut self, piece: Piece, raw: Raw) {
+        if let Some(language) = &raw.language {
+            match self.languages.iter_mut().find(|(l, _)| l == language) {
+                Some((_, n)) => *n += 1,
+                None => self.languages.push((language.clone(), 1)),
+            }
+        }
+        self.segments.extend(self.assembler.add(piece, raw));
+    }
+
+    /// 这片没拿到文字：记下来，照样占住位置，前后的接缝才对得上。
+    fn miss(&mut self, piece: Piece) {
+        self.gap([
+            piece.cut[0].unwrap_or(piece.frames[0]),
+            piece.cut[1].unwrap_or(piece.frames[1]),
+        ]);
+        self.segments
+            .extend(self.assembler.add(piece, Raw::default()));
+    }
+
+    fn gap(&mut self, frames: [Frame; 2]) {
+        let [start, end] = frames.map(|f| self.origin().ms(f));
+        match self.gaps.last_mut() {
+            Some(last) if start <= last[1] => last[1] = last[1].max(end),
+            _ => self.gaps.push([start, end]),
+        }
+    }
+
+    fn preview(&self, drafts: Vec<(Piece, Raw)>) -> (u64, String) {
+        self.assembler.preview(drafts)
+    }
+}
+
+impl Session {
+    /// 本机。开会话时就把模型载进来，约一两秒。
+    pub fn local(
+        backend: Box<dyn Backend>,
+        options: Options,
+        cancel: Cancel,
+    ) -> Result<Self, Error> {
+        Self::local_at(backend, options, cancel, Time::system())
+    }
+
+    /// 云端：先过花钱的门槛，再连。
+    pub fn cloud(cloud: Cloud, options: Options, cancel: Cancel) -> Result<Self, StartError> {
+        let language = options.language.clone();
+        Self::cloud_at(cloud, options, cancel, Time::system(), |cloud| {
+            connect(cloud.service, &cloud.key, language.as_deref(), CONNECT)
+        })
+    }
+
+    fn local_at(
+        backend: Box<dyn Backend>,
+        options: Options,
+        cancel: Cancel,
+        time: Time,
+    ) -> Result<Self, Error> {
+        cancel.check()?;
+        let precision = backend.identity().precision;
+        let lane = local::Local::new(
+            backend,
+            options.language.clone(),
+            options.drafts,
+            time.clone(),
+        )?;
+        Ok(Self::new(Box::new(lane), precision, options, cancel, time))
+    }
+
+    fn cloud_at(
+        cloud: Cloud,
+        options: Options,
+        cancel: Cancel,
+        time: Time,
+        connect: impl FnOnce(&Cloud) -> Result<Box<dyn Live>, Error>,
+    ) -> Result<Self, StartError> {
+        cancel
+            .check()
+            .map_err(|e| StartError::Failed(Error::from(e)))?;
+        if matches!(cloud.service, Service::OpenAi(_)) && options.longest > OPENAI_LONGEST {
+            return Err(StartError::Failed(Error::TooLarge(
+                "OpenAI 实时转写一次最长 55 分钟".into(),
+            )));
+        }
+        let mut meter = Meter::start(&cloud, options.longest, time.clone())?;
+        let live = connect(&cloud).map_err(StartError::Failed)?;
+        if live.is_simulated() {
+            meter.simulate();
+        }
+        let most = frames(options.longest);
+        let (lane, precision): (Box<dyn Lane>, _) = match cloud.service {
+            Service::Bailian(_) => (
+                Box::new(remote::Bailian::new(live, meter, most)),
+                Precision::Sentence,
+            ),
+            Service::OpenAi(_) => (
+                Box::new(remote::OpenAi::new(live, meter, most, time.clone())),
+                Precision::Segment,
+            ),
+        };
+        Ok(Self::new(lane, precision, options, cancel, time))
+    }
+
+    fn new(
+        lane: Box<dyn Lane>,
+        precision: Precision,
+        options: Options,
+        cancel: Cancel,
+        time: Time,
+    ) -> Self {
+        Self {
+            lane,
+            out: Output::new(precision, options.start_ms),
+            phase: Phase::Running,
+            cancel,
+            started: time.now(),
+            time,
+            longest: options.longest,
+            pushed: 0,
+            most: frames(options.longest),
+            cursor: 0,
+            drafts: options.drafts,
+            shown: (0, String::new()),
+        }
+    }
+
+    /// 推一块 16 kHz 单声道音频，一块最多 10 秒。要一直推，静音也推；暂停就 [`Session::finish`]，恢复时另开。
+    ///
+    /// 到 `longest` 的那一块只收前面的部分，之后都报 [`PushError::Ended`]。
+    pub fn push(&mut self, pcm: &[i16]) -> Result<(), PushError> {
+        self.check();
+        if !matches!(self.phase, Phase::Running) {
+            return Err(PushError::Ended);
+        }
+        if self.lane.queued() + pcm.len() > QUEUE {
+            return Err(PushError::Backpressure);
+        }
+        let n = pcm.len().min((self.most - self.pushed) as usize);
+        self.lane.accept(&pcm[..n]);
+        self.pushed += n as Frame;
+        Ok(())
+    }
+
+    /// 往前走一步，交一件事。本机的一次最多认一片，会占住线程几百毫秒。
+    pub fn poll(&mut self) -> Poll {
+        self.step();
+        if let Some(segment) = self.out.segments.get(self.cursor) {
+            self.cursor += 1;
+            return Poll::Final(segment.clone());
+        }
+        if self.drafts {
+            let (start_ms, text) = self.out.draft.clone().unwrap_or_default();
+            // 空的只为了收起上一次的，位置不要紧。
+            if text != self.shown.1 || !text.is_empty() && start_ms != self.shown.0 {
+                self.shown = (start_ms, text.clone());
+                return Poll::Draft { start_ms, text };
+            }
+        }
+        if matches!(self.phase, Phase::Stopped(_)) {
+            Poll::Ended
+        } else {
+            Poll::Pending
+        }
+    }
+
+    /// 收尾，最多等 10 秒。不管怎么停的，已经定稿的和用量都在里面。
+    pub fn finish(mut self) -> Finished {
+        self.check();
+        match &mut self.phase {
+            Phase::Running => self.drain(End::Completed, Mode::Flush, DRAIN),
+            Phase::Draining { until, .. } => *until = None,
+            Phase::Stopped(_) => {}
+        }
+        loop {
+            let busy = self.step();
+            if let Phase::Stopped(end) = &self.phase {
+                let language = self
+                    .out
+                    .languages
+                    .iter()
+                    .max_by_key(|(_, n)| *n)
+                    .map(|(l, _)| l.clone());
+                return Finished {
+                    segments: std::mem::take(&mut self.out.segments),
+                    gaps: std::mem::take(&mut self.out.gaps),
+                    end: end.clone(),
+                    usage: self.lane.usage(),
+                    language,
+                };
+            }
+            if !busy {
+                self.time.clock.sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// 取消、期限。
+    fn check(&mut self) {
+        let cancelled = self.cancel.is_cancelled();
+        match &self.phase {
+            Phase::Stopped(_)
+            | Phase::Draining {
+                end: End::Cancelled,
+                ..
+            } => {}
+            _ if cancelled => self.drain(End::Cancelled, Mode::Collect, CANCELLED),
+            Phase::Running
+                if self.pushed == self.most
+                    || self.time.now().saturating_sub(self.started)
+                        > self.longest.saturating_add(GRACE) =>
+            {
+                self.drain(End::Limit, Mode::Flush, DRAIN);
+            }
+            _ => {}
+        }
+    }
+
+    fn drain(&mut self, end: End, mode: Mode, patience: Duration) {
+        self.phase = Phase::Draining {
+            end,
+            mode,
+            patience,
+            until: None,
+        };
+    }
+
+    /// 走一步；交回要不要马上再走。
+    fn step(&mut self) -> bool {
+        self.check();
+        let now = self.time.now();
+        let (mode, until) = match &mut self.phase {
+            Phase::Stopped(_) => return false,
+            Phase::Running => (Mode::Run, now + DRAIN),
+            Phase::Draining {
+                mode,
+                patience,
+                until,
+                ..
+            } => (*mode, *until.get_or_insert(now + *patience)),
+        };
+        let left = until.saturating_sub(now);
+        let result = self.lane.step(mode, left, &mut self.out);
+        let draining = match &self.phase {
+            Phase::Draining { end, .. } => Some(end.clone()),
+            _ => None,
+        };
+        match (result, draining) {
+            (Ok(Step::Done), Some(end)) => self.stop(end, until),
+            // 没叫它停，服务自己说做完了。
+            (Ok(Step::Done), None) => self.stop(End::Disconnected, until),
+            (Ok(step), draining) => {
+                if let Some(end) = draining
+                    && self.time.now() >= until
+                {
+                    let end = match end {
+                        End::Cancelled => End::Cancelled,
+                        _ => End::Timeout,
+                    };
+                    self.stop(end, until);
+                }
+                return matches!(step, Step::Busy);
+            }
+            (Err(Stop::Limit), draining) => {
+                self.phase = Phase::Draining {
+                    end: End::Limit,
+                    mode: Mode::Collect,
+                    patience: DRAIN,
+                    until: draining.map(|_| until),
+                };
+            }
+            (Err(Stop::End(_)), Some(End::Cancelled)) => self.stop(End::Cancelled, until),
+            (Err(Stop::End(end)), _) => self.stop(end, until),
+        }
+        false
+    }
+
+    fn stop(&mut self, end: End, until: Duration) {
+        let left = until
+            .saturating_sub(self.time.now())
+            .max(Duration::from_millis(200));
+        self.lane.close(left, &mut self.out);
+        let rest = self.out.assembler.flush();
+        self.out.segments.extend(rest);
+        self.out.draft = None;
+        self.phase = Phase::Stopped(end);
+    }
+}
+
+fn frames(d: Duration) -> Frame {
+    (d.as_millis() * u128::from(RATE) / 1000).min(u128::from(Frame::MAX)) as Frame
+}
+
 /// 连上并等服务准备好，全部加起来不超过 `timeout`；之后都不阻塞。
-#[allow(dead_code)] // 会话接上就用
-pub(crate) fn connect(
+fn connect(
     service: Service,
     key: &Zeroizing<String>,
     language: Option<&str>,

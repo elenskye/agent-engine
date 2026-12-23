@@ -195,7 +195,7 @@ fn speech_ranges(
 }
 
 // 在后一半找三格平均概率最低的位置，同分取最靠后的，少切几片。
-fn quiet_cut(activity: &Activity, earliest: Frame, latest: Frame) -> Frame {
+pub(crate) fn quiet_cut(activity: &Activity, earliest: Frame, latest: Frame) -> Frame {
     let hop = Frame::from(activity.hop.max(1));
     let mut best = latest;
     let mut lowest = f32::INFINITY;
