@@ -14,7 +14,6 @@ use engine_core::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    cell::RefCell,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -23,9 +22,6 @@ use std::{
 const REQUEST_TIME: Duration = Duration::from_secs(90);
 const UPLOADED: &str = "已上传，还没交任务";
 const WAITING: &str = "百炼还在转";
-thread_local! {
-    static PLAN: RefCell<Option<(String, Source, Plan)>> = const { RefCell::new(None) };
-}
 fn check_identity(settings: &Settings, identity: &Identity) -> Result<(), Error> {
     if settings.route != identity.route
         || settings.model != identity.model
@@ -42,16 +38,6 @@ fn new_plan(
     identity: &Identity,
     scan: &mut dyn FnMut(&Settings) -> Result<Plan, Error>,
 ) -> Result<Plan, Error> {
-    let key = settings.fingerprint();
-    if let Some(plan) = PLAN.with(|cache| {
-        cache
-            .borrow_mut()
-            .take()
-            .filter(|(k, s, _)| *k == key && *s == source)
-            .map(|(_, _, p)| p)
-    }) {
-        return Ok(plan);
-    }
     job.cancel.check()?;
     if job.deadline.work_remaining().is_zero() {
         return Err(Error::Timeout("来不及排切片计划".into()));
@@ -179,7 +165,6 @@ pub fn quote(
     let plan = new_plan(job, &settings, source, identity, scan)?;
     check_no_store(job, identity, &plan)?;
     let usage = remaining(&plan, 0, false, rate);
-    PLAN.with(|cache| *cache.borrow_mut() = Some((settings.fingerprint(), source, plan)));
     Ok(usage)
 }
 fn check_no_store(job: &Job<'_>, identity: &Identity, plan: &Plan) -> Result<(), Error> {
@@ -303,6 +288,16 @@ pub fn run_paid<'pcm>(
     scan: &mut dyn FnMut(&Settings) -> Result<Plan, Error>,
     payer: &mut Payer<'_>,
 ) -> Result<Outcome, Error> {
+    run_paid_reporting(job, open, scan, payer, &|_| {})
+}
+
+pub(crate) fn run_paid_reporting<'pcm>(
+    job: &Job<'_>,
+    open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
+    scan: &mut dyn FnMut(&Settings) -> Result<Plan, Error>,
+    payer: &mut Payer<'_>,
+    progress: &dyn Fn(&str),
+) -> Result<Outcome, Error> {
     let identity = match &payer.route {
         Route::Pieces(p) => p.identity(),
         Route::Long { file, .. } => file.identity(),
@@ -321,7 +316,7 @@ pub fn run_paid<'pcm>(
         check_no_store(job, &identity, &plan)?;
         check_price(payer, remaining(&plan, 0, false, &payer.rate).usd)?;
         let draft = Draft::ephemeral(settings, &plan, identity.precision, source);
-        return execute(job, draft, None, source, open, payer);
+        return execute(job, draft, None, source, open, payer, progress);
     };
     if let Some(f) = store.paid_cached(&settings, cursor.map(|(id, _)| id), job.fresh, true)? {
         source.check(job.source)?;
@@ -367,6 +362,7 @@ pub fn run_paid<'pcm>(
             source,
             open,
             payer,
+            progress,
         );
     }
     if cursor.is_some() && task.is_none() {
@@ -384,7 +380,7 @@ pub fn run_paid<'pcm>(
     if let Some((_, paid)) = task {
         draft.remove_migrated(&states, &paid.id)?;
     }
-    execute(job, draft, None, source, open, payer)
+    execute(job, draft, None, source, open, payer, progress)
 }
 fn request_id(settings: &Settings) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -578,6 +574,7 @@ fn execute<'pcm>(
     source: Source,
     open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
     payer: &mut Payer<'_>,
+    progress: &dyn Fn(&str),
 ) -> Result<Outcome, Error> {
     let plan = draft.plan().clone();
     let before = draft.done().len();
@@ -592,7 +589,7 @@ fn execute<'pcm>(
     let mut note = None;
     if matches!(payer.route, Route::Long { .. }) {
         if before < plan.pieces.len() {
-            note = long_file(job, &mut draft, source, open, payer)?;
+            note = long_file(job, &mut draft, source, open, payer, progress)?;
         }
     } else {
         process(job, &plan, before, open, REQUEST_TIME, &mut |request| {
@@ -635,6 +632,7 @@ fn long_file<'pcm>(
     source: Source,
     open: &mut dyn FnMut() -> Result<Box<dyn Pcm + 'pcm>, Error>,
     payer: &mut Payer<'_>,
+    progress: &dyn Fn(&str),
 ) -> Result<Option<&'static str>, Error> {
     let Route::Long { file, .. } = payer.route else {
         unreachable!()
@@ -664,6 +662,7 @@ fn long_file<'pcm>(
                 return Err(Error::Changed);
             }
             let [start, end] = draft.plan().range;
+            progress("压缩音频");
             let exported = file.encode(
                 &mut TimedPcm {
                     pcm: pcm.as_mut(),
@@ -678,6 +677,7 @@ fn long_file<'pcm>(
                 return Err(Error::Timeout("压缩音频超时".into()));
             }
             let exported = exported?;
+            progress("上传音频");
             let url = file
                 .upload_with_clock(
                     &path,
@@ -726,6 +726,7 @@ fn long_file<'pcm>(
         draft.save_cloud(cloud, Point::Task)?;
         paid
     };
+    progress("百炼转写中");
     let task_id = paid.task.as_deref().unwrap();
     let delay = draft.cloud().upload.map_or(0, |u| Origin::ZERO.ms(u.delay));
     let mut interval = Duration::from_secs(2);

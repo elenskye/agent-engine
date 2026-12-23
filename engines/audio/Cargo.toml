@@ -15,7 +15,7 @@ decode = ["dep:earshot", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-fo
 # 本机转写：运行时才载入 sherpa-onnx，编译不要它
 local-sensevoice = ["decode", "dep:libloading"]
 # 给 engine 命令和 App 的工具包
-tools = ["decode"]
+tools = ["decode", "cloud"]
 # 云端转写客户端、传输层和模拟服务
 cloud = ["decode", "dep:base64", "dep:log", "dep:ureq"]
 # 现拼生成样本、模拟后端、写入点的强杀钩子，测试用

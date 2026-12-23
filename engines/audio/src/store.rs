@@ -320,12 +320,25 @@ impl Store {
         Work::begin(self.clone(), settings.normalized())
     }
     pub fn tracks(&self, recording: &str) -> Result<BTreeMap<u32, Track>, Error> {
+        self.tracks_with_touch(recording, true)
+    }
+    pub(crate) fn tracks_with_touch(
+        &self,
+        recording: &str,
+        touch: bool,
+    ) -> Result<BTreeMap<u32, Track>, Error> {
         let dir = self.recording(recording)?;
         if !dir.exists() {
             return Ok(BTreeMap::new());
         }
-        let lock = self.recording_lock(&dir, true)?;
-        self.touch(&lock)?;
+        // 报价只读原子写入的音轨边界，不改变录音的最后使用时间。
+        let _lock = if touch {
+            let lock = self.recording_lock(&dir, true)?;
+            self.touch(&lock)?;
+            Some(lock)
+        } else {
+            None
+        };
         Ok(read_json(&dir.join("tracks.json"))?.unwrap_or_default())
     }
     pub fn save_track(&self, recording: &str, track: u32, value: Track) -> Result<(), Error> {

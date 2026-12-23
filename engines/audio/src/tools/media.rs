@@ -90,7 +90,25 @@ pub(super) fn info(
                     format!("转到 {}", time::label(done_ms))
                 }
             ));
-            transcripts.push(json!({"id":state.id(),"route":state.settings.route,"model":state.settings.model,"track":state.settings.track,"range":state.covers,"speakers":state.speakers,"speaker_enabled":state.settings.speakers,"complete":complete,"done_ms":done_ms}));
+            let mut item = json!({"id":state.id(),"route":state.settings.route,"model":state.settings.model,"track":state.settings.track,"range":state.covers,"speakers":state.speakers,"speaker_enabled":state.settings.speakers,"complete":complete,"done_ms":done_ms});
+            if let Some(cloud) = &state.cloud {
+                let pending: Vec<_> = cloud
+                    .requests
+                    .iter()
+                    .filter(|p| p.answered.is_none())
+                    .collect();
+                if !pending.is_empty() {
+                    for request in &pending {
+                        text.push_str(if request.task.is_some() {
+                            "，百炼还在转"
+                        } else {
+                            "，有一次请求结果不明"
+                        });
+                    }
+                    item["requests"] = json!(pending.iter().map(|p| &p.id).collect::<Vec<_>>());
+                }
+            }
+            transcripts.push(item);
         }
     }
     if transcripts.is_empty() {

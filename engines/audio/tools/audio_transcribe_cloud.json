@@ -3,7 +3,7 @@
   "title": "云端转写录音",
   "summary": "付费云端转写，或区分录音里的说话人",
   "description": "把录音或视频音轨送到云端转写，按用量计费：默认中文和自动语言送百炼、英文送 OpenAI；区分说话人只走百炼长文件，录音在百炼留 48 小时。逐字稿在本机留底。只在本机转用 audio_transcribe。",
-  "details": "起止时间不写时转整条音轨。逐字稿按设置留底：已有同设置的完成稿直接交回，没转完的接着做，fresh 才重转完成稿。一次调用 8 分钟内交回，没转完时 status 为 partial，给这次新做的开头几段、累计段数、done_ms（原时间线上连续处理到的位置）和 next；把 next 合并进原参数再调就接着做，已转的不重做、不重复收费。next 里 fresh、redo_unknown 已写成 false，别改回去。调用中断、没拿到 next 时原样再调也会接上。VTT 附件只在转完时给，页内文字最多约 8000 字，其余拿原录音调 audio_read、audio_find。切片接缝处拿不准是不是重复的字两边都留，段上标 seam。不会自动换家：speakers 为 true 只走百炼，没有百炼的 Key 报 auth；写了 service 只用它，openai 配 speakers 或只写 speaker_count 报 bad_args；都没写时 zh、auto 走百炼，en 走 OpenAI，那家没 Key 报 auth，可显式指定另一家。百炼无说话人时用 5 分钟直传，有说话人时压成 M4A 上传临时存储再异步转写；临时存储 48 小时自动清、引擎删不掉，结果链接有效期 24 小时，官方写着请勿用于生产环境。提交后的任务未必能取消，取消后仍可能收费。单声道说话人区分建议两小时以内。百炼句级时间并保留逐词时间，OpenAI 只有切片段级时间。付费请求发出后没收到结果的报 result_unknown，说明哪一片：普通再调不重发，用 fresh 也绕不开；redo_unknown 为 true 只重做这次调用时已经不明的那几片，可能重复计费。百炼任务交出后没等到结果也是 partial，再调只查任务、不再收费。",
+  "details": "起止时间不写时转整条音轨。逐字稿按设置留底：已有同设置的完成稿直接交回、不花钱，没转完的接着做，fresh 才重转完成稿。一次调用 8 分钟内交回，没转完时 status 为 partial，给这次新做的开头几段、累计段数、done_ms（原时间线上连续处理到的位置）和 next；把 next 合并进原参数再调就接着做，已转的不重做、不重复收费。next 里 fresh 已写成 false，别改回去。调用中断、没拿到 next 时原样再调也会接上；带了 fresh 的先用 audio_info 看那一版转完没有，转完了就去掉 fresh 再调。VTT 附件只在转完时给，页内文字最多约 8000 字，其余照文字里给的 after 调 audio_read 接着读。切片接缝处拿不准是不是重复的字两边都留，段上标 seam。不会自动换家：speakers 为 true 只走百炼，没有百炼的 Key 报 auth；写了 service 只用它，openai 配 speakers、或没写 speakers 就写 speaker_count 报 bad_args；都没写时 zh、auto 走百炼，en 走 OpenAI，那家没 Key 报 auth，可显式指定另一家。百炼无说话人时用 5 分钟直传；有说话人时压成 M4A 传到百炼的临时存储再异步转写，那里 48 小时自动清、引擎删不掉。说话人区分建议两小时以内的录音。百炼给句级时间并保留逐词时间，OpenAI 只有切片段级时间。付费请求发出后没收到结果的报 result_unknown，给请求编号和是哪一段：普通再调不重发，用 fresh 也绕不开；把编号写进 redo_unknown 才重做那一次，可能重复计费，编号用过再带着也不会重做别的。百炼任务交出后没等到结果也是 partial，再调只查任务、不再收费。提交后的任务取消不了，取消调用后仍可能收费。",
   "params": {
     "type": "object",
     "properties": {
@@ -60,9 +60,8 @@
         "maximum": 10
       },
       "redo_unknown": {
-        "type": "boolean",
-        "description": "重做结果不明的那几片，可能重复收费；要用户同意",
-        "default": false
+        "type": "string",
+        "description": "要重做的那次请求的编号，来自 result_unknown；要用户同意"
       },
       "after": {
         "type": "string",
@@ -142,6 +141,9 @@
       "done_ms": {
         "type": "integer",
         "minimum": 0
+      },
+      "read_after": {
+        "type": "string"
       }
     },
     "required": [
@@ -180,13 +182,13 @@
     {
       "kind": "cloud_task_failed",
       "message": "云端转写任务失败。",
-      "hint": "看说明里的原因，排除后原样再调；失败的那次可能已收费。",
+      "hint": "看说明里的原因，排除后原样再调，会重新提交。",
       "retry": true
     },
     {
       "kind": "result_unknown",
-      "message": "有付费请求发出后没收到结果，可能已收费。",
-      "hint": "原样再调不会重发。先告诉用户哪一片、可能已收费；用户同意重做再加 redo_unknown: true，接着调时别再带。",
+      "message": "有一次付费请求发出后没收到结果，可能已收费。",
+      "hint": "原样再调不会重发。先告诉用户是哪一段、可能已收费；用户同意重做，再把说明里的编号写进 redo_unknown。",
       "retry": false
     },
     {
@@ -262,5 +264,5 @@
       "usd_per_unit": 7.5e-05
     }
   ],
-  "note": "按切片计划逐片往上取整报价，计入切片重叠；百炼长文件只按有声部分计费，直传按服务回报的时长计费。百炼、OpenAI 分别记账；已有完成稿免费，接着做只报剩余部分。"
+  "note": "按切片计划逐片往上取整报价，计入切片重叠；百炼长文件按范围长度报价、只按有声部分计费，直传按服务回报的时长计费。百炼、OpenAI 分别记账；已有完成稿免费，接着做只报剩余部分。"
 }

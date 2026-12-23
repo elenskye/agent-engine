@@ -80,103 +80,193 @@ pub(super) fn run(
     let track = track(args)?;
     let [start, end] = times(args)?;
     let input = Input::new(args, ctx)?;
-    let store = Store::at(&audio.ledger);
     let mut backend: Box<dyn Backend> = match &audio.backend {
         Some(factory) => factory(),
         None => Box::new(Local::new(audio.model_dir.as_deref())),
     };
     let identity = backend.identity().clone();
-    let stored_track = store
-        .as_ref()
-        .map(|s| s.tracks(&input.recording))
-        .transpose()
-        .map_err(error)?
-        .and_then(|mut tracks| tracks.remove(&track));
-    let bounds = match stored_track {
-        Some(bounds) => bounds,
-        None => {
-            (ctx.progress)(Progress {
-                completed: 0,
-                total: None,
-                message: "解码音轨".into(),
-            });
-            let mut pcm = decode::open(&input.path, track, ctx.cancel).map_err(error)?;
-            let origin = pcm.origin();
-            let max = MAX_DURATION_MS * FRAMES_PER_MS;
-            let mut frames = 0;
-            loop {
-                if deadline.work_remaining().is_zero() {
-                    return Err(error(Error::Timeout("解码音轨超时".into())));
-                }
-                let amount = (max + 1 - frames).min(1_048_576);
-                let n = pcm.skip(amount, ctx.cancel).map_err(error)?;
-                frames += n;
+    let work = Work::new(
+        audio,
+        args,
+        ctx,
+        deadline,
+        &identity,
+        input,
+        track,
+        [start, end],
+        false,
+    )?;
+    let progress = |n, total| report_piece(ctx, n, total);
+    work.input.check()?;
+    let outcome = job::run(
+        &work.job(args, ctx, deadline, &progress),
+        &mut || work.open(ctx),
+        &mut |_| work.scan(audio, ctx, deadline, &identity),
+        &mut *backend,
+    )
+    .map_err(error)?;
+    work.input.check()?;
+    render(
+        &work,
+        &identity,
+        outcome,
+        ctx,
+        clock.now().saturating_sub(started),
+    )
+}
+
+pub(super) struct Work {
+    pub(super) input: Input,
+    pub(super) store: Option<Store>,
+    pub(super) bounds: Track,
+    pub(super) track_stored: bool,
+    pub(super) frames: [u64; 2],
+    pub(super) settings: Settings,
+    paid: bool,
+}
+
+impl Work {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        audio: &Audio,
+        args: &Value,
+        ctx: &Ctx<'_>,
+        deadline: Deadline<'_>,
+        identity: &Identity,
+        input: Input,
+        track: u32,
+        [start, end]: [Option<u64>; 2],
+        paid: bool,
+    ) -> Result<Self, ToolError> {
+        let store = Store::at(&audio.ledger);
+        let stored_track = store
+            .as_ref()
+            .map(|s| s.tracks_with_touch(&input.recording, !paid))
+            .transpose()
+            .map_err(error)?
+            .and_then(|mut tracks| tracks.remove(&track));
+        let cached_track = if paid {
+            audio
+                .quote_cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|c| c.settings.recording == input.recording && c.settings.track == track)
+                .map(|c| c.bounds)
+        } else {
+            None
+        };
+        let bounds = match stored_track.or(cached_track) {
+            Some(bounds) => bounds,
+            None => {
                 (ctx.progress)(Progress {
-                    completed: frames,
+                    completed: 0,
                     total: None,
                     message: "解码音轨".into(),
                 });
-                if frames > max {
-                    return Err(error(Error::TooLarge("音轨超过 12 小时".into())));
+                let mut pcm = decode::open(&input.path, track, ctx.cancel).map_err(error)?;
+                let origin = pcm.origin();
+                let max = MAX_DURATION_MS * FRAMES_PER_MS;
+                let mut frames = 0;
+                loop {
+                    if deadline.work_remaining().is_zero() {
+                        return Err(error(Error::Timeout("解码音轨超时".into())));
+                    }
+                    let amount = (max + 1 - frames).min(1_048_576);
+                    let n = pcm.skip(amount, ctx.cancel).map_err(error)?;
+                    frames += n;
+                    (ctx.progress)(Progress {
+                        completed: frames,
+                        total: None,
+                        message: "解码音轨".into(),
+                    });
+                    if frames > max {
+                        return Err(error(Error::TooLarge("音轨超过 12 小时".into())));
+                    }
+                    if n < amount {
+                        break;
+                    }
                 }
-                if n < amount {
-                    break;
+                let bounds = Track { origin, frames };
+                input.check()?;
+                if !paid && let Some(store) = &store {
+                    store
+                        .save_track(&input.recording, track, bounds)
+                        .map_err(error)?;
                 }
+                bounds
             }
-            let bounds = Track { origin, frames };
-            input.check()?;
-            if let Some(store) = &store {
-                store
-                    .save_track(&input.recording, track, bounds)
-                    .map_err(error)?;
-            }
-            bounds
+        };
+        let first = bounds.origin.ms(0);
+        let last = bounds.origin.ms(bounds.frames);
+        let range_error = || {
+            bad(format!(
+                "转写范围不合法，这条音轨从 {} 到 {}（{}–{} 毫秒）",
+                time::label(first),
+                time::label(last),
+                first,
+                last
+            ))
+        };
+        if start.is_some_and(|a| a < first || a >= last)
+            || end.is_some_and(|b| b >= last + 1000 || b <= first)
+        {
+            return Err(range_error());
         }
-    };
-    let first = bounds.origin.ms(0);
-    let last = bounds.origin.ms(bounds.frames);
-    let range_error = || {
-        bad(format!(
-            "转写范围不合法，这条音轨从 {} 到 {}（{}–{} 毫秒）",
-            time::label(first),
-            time::label(last),
-            first,
-            last
-        ))
-    };
-    if start.is_some_and(|a| a < first || a >= last)
-        || end.is_some_and(|b| b >= last + 1000 || b <= first)
-    {
-        return Err(range_error());
+        let range = bounds.normalize(start, end).map_err(|_| range_error())?;
+        let frames = range.unwrap_or([0, bounds.frames]);
+        let settings = Settings {
+            recording: input.recording.clone(),
+            route: identity.route.clone(),
+            model: identity.model.clone(),
+            region: identity.region.clone(),
+            language: args["language"]
+                .as_str()
+                .filter(|s| *s != "auto")
+                .map(str::to_owned),
+            track,
+            range,
+            speakers: paid && args["speakers"].as_bool().unwrap_or(false),
+            speaker_count: if paid {
+                args["speaker_count"].as_u64().map(|n| n as u8)
+            } else {
+                None
+            },
+        };
+        Ok(Self {
+            input,
+            store,
+            bounds,
+            track_stored: stored_track.is_some(),
+            frames,
+            settings,
+            paid,
+        })
     }
-    let range = bounds.normalize(start, end).map_err(|_| range_error())?;
-    let frames = range.unwrap_or([0, bounds.frames]);
-    let covers = frames.map(|f| bounds.origin.ms(f));
-    let settings = Settings {
-        recording: input.recording.clone(),
-        route: identity.route.clone(),
-        model: identity.model.clone(),
-        region: identity.region.clone(),
-        language: args["language"]
-            .as_str()
-            .filter(|s| *s != "auto")
-            .map(str::to_owned),
-        track,
-        range,
-        speakers: false,
-        speaker_count: None,
-    };
-    let open = || {
-        input.source.check(&input.path)?;
+
+    pub(super) fn open(&self, ctx: &Ctx<'_>) -> Result<Box<dyn crate::pcm::Pcm>, Error> {
+        self.input.source.check(&self.input.path)?;
         (ctx.progress)(Progress {
             completed: 0,
             total: None,
             message: "解码音轨".into(),
         });
-        decode::open(&input.path, track, ctx.cancel)
-    };
-    let mut scan = |_: &Settings| {
-        let mut pcm = open()?;
+        decode::open(&self.input.path, self.settings.track, ctx.cancel)
+    }
+
+    pub(super) fn scan(
+        &self,
+        audio: &Audio,
+        ctx: &Ctx<'_>,
+        deadline: Deadline<'_>,
+        identity: &Identity,
+    ) -> Result<plan::Plan, Error> {
+        if identity.max_piece.is_none() && self.paid {
+            return Ok(plan::long_file(self.bounds.origin, self.frames));
+        }
+        let bounds = self.bounds;
+        let frames = self.frames;
+        let mut pcm = self.open(ctx)?;
         (ctx.progress)(Progress {
             completed: 0,
             total: Some(bounds.frames),
@@ -216,41 +306,55 @@ pub(super) fn run(
             identity.max_piece,
             &audio.vad_params.unwrap_or(Params::DEFAULT),
         );
-        // 无留底时按实测速度的约一半预估，超预算就不开始推理。
-        if store.is_none() {
+        // 无留底时本机转写按实测速度的约一半预估。
+        if !self.paid && self.store.is_none() {
             let speech_frames: u64 = plan.pieces.iter().map(|p| p.frames[1] - p.frames[0]).sum();
             if speech_frames as f64 / 16000.0 / 30.0 > deadline.work_remaining().as_secs_f64() {
                 return Err(Error::TooLarge("没有留底，预计无法在时限内转完".into()));
             }
         }
         Ok(plan)
-    };
-    let progress = |n, total| {
-        (ctx.progress)(Progress {
-            completed: n as u64,
-            total: Some(total as u64),
-            message: format!("转写第 {n}/{total} 片"),
-        })
-    };
-    input.check()?;
-    let outcome = job::run(
-        &Job {
-            store: store.as_ref(),
-            settings: settings.clone(),
-            source: &input.path,
+    }
+
+    pub(super) fn job<'a>(
+        &'a self,
+        args: &'a Value,
+        ctx: &Ctx<'a>,
+        deadline: Deadline<'a>,
+        progress: &'a dyn Fn(usize, usize),
+    ) -> Job<'a> {
+        Job {
+            store: self.store.as_ref(),
+            settings: self.settings.clone(),
+            source: &self.input.path,
             fresh: args["fresh"].as_bool().unwrap_or(false),
             after: args["after"].as_str(),
             deadline,
             cancel: ctx.cancel,
-            progress: &progress,
-        },
-        &mut { open },
-        &mut scan,
-        &mut *backend,
-    )
-    .map_err(error)?;
-    input.check()?;
-    let (id, segments, total, cached, done_ms, mut next, transcript) = match outcome {
+            progress,
+        }
+    }
+}
+
+pub(super) fn report_piece(ctx: &Ctx<'_>, n: usize, total: usize) {
+    (ctx.progress)(Progress {
+        completed: n as u64,
+        total: Some(total as u64),
+        message: format!("转写第 {n}/{total} 片"),
+    })
+}
+
+pub(super) fn render(
+    work: &Work,
+    identity: &Identity,
+    outcome: Outcome,
+    ctx: &Ctx<'_>,
+    elapsed: std::time::Duration,
+) -> Result<Output, ToolError> {
+    let covers = work.frames.map(|f| work.bounds.origin.ms(f));
+    let settings = &work.settings;
+    let track = settings.track;
+    let (id, segments, total, cached, done_ms, mut next, transcript, note) = match outcome {
         Outcome::Done {
             transcript,
             segments,
@@ -263,6 +367,7 @@ pub(super) fn run(
             covers[1],
             None,
             Some(transcript),
+            None,
         ),
         Outcome::Partial {
             id,
@@ -270,8 +375,17 @@ pub(super) fn run(
             total,
             done_ms,
             next,
-            ..
-        } => (id, segments, total, false, done_ms, Some(json!(next)), None),
+            note,
+        } => (
+            id,
+            segments,
+            total,
+            false,
+            done_ms,
+            Some(json!(next)),
+            None,
+            note,
+        ),
     };
     let done = transcript.is_some();
     let precision = match identity.precision {
@@ -291,7 +405,7 @@ pub(super) fn run(
         } else {
             "本次转写"
         },
-        clock.now().saturating_sub(started).as_secs_f64()
+        elapsed.as_secs_f64()
     );
     if !done {
         text.push_str(&format!(
@@ -300,6 +414,9 @@ pub(super) fn run(
         ));
     } else if total == 0 {
         text.push_str("\n没有听到说话。");
+    }
+    if let Some(note) = note {
+        text.push_str(&format!("\n{note}。"));
     }
     let mut read_after = None;
     let mut page = Vec::new();
@@ -330,7 +447,7 @@ pub(super) fn run(
     }
     if page.len() < segments.len() {
         let from = segments[page.len()].n;
-        if store.is_none() {
+        if work.store.is_none() {
             text.push_str(&format!(
                 "\n其余从 VTT 附件的第 {from} 段起用 audio_read 读取。"
             ));
@@ -363,7 +480,7 @@ pub(super) fn run(
     }
     let mut attachments = vec![];
     if let Some(transcript) = transcript {
-        let stem = Path::new(&input.name)
+        let stem = Path::new(&work.input.name)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("audio");

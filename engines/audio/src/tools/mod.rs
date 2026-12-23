@@ -1,4 +1,5 @@
 //! 音频工具包，清单在 tools/。
+mod cloud;
 mod find;
 mod media;
 mod read;
@@ -10,24 +11,58 @@ use engine_core::{
     spend::Ledger,
     tool::ToolSpec,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 #[derive(Clone, Default)]
 pub struct Audio {
     pub ledger: Ledger,
+    pub app: String,
+    pub region: crate::cloud::Region,
+    pub transport: Option<Arc<dyn crate::cloud::transport::Transport>>,
+    /// 报价与执行共用最近一份实测边界和计划。
+    #[doc(hidden)]
+    pub quote_cache: Arc<Mutex<Option<cloud::Cached>>>,
     pub model_dir: Option<PathBuf>,
     pub backend: Option<Arc<dyn Fn() -> Box<dyn crate::backend::Backend> + Send + Sync>>,
     pub clock: Option<Arc<dyn crate::job::Clock + Send + Sync>>,
     /// 命令行在造工具包时指定起算点，库调用默认从执行时起算。
     pub clock_start: Option<Duration>,
     pub vad_params: Option<crate::plan::Params>,
+}
+
+impl Audio {
+    pub fn from_context(
+        app: &str,
+        ledger: Ledger,
+        audio: &Map<String, Value>,
+    ) -> Result<Self, String> {
+        let mut out = Self {
+            app: app.into(),
+            ledger,
+            ..Self::default()
+        };
+        for (key, value) in audio {
+            match (
+                key.as_str(),
+                value.as_str().and_then(crate::cloud::Region::from_name),
+            ) {
+                ("bailian_region", Some(region)) => out.region = region,
+                _ => {
+                    return Err(format!(
+                        "context 的 audio 里有不认得的「{key}」，或者它的值不对。"
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 pub fn toolkit() -> Toolkit<Audio> {
@@ -41,10 +76,16 @@ pub fn toolkit_with(audio: Audio) -> Toolkit<Audio> {
         include_str!("../../tools/audio_read.json"),
         include_str!("../../tools/audio_find.json"),
         include_str!("../../tools/audio_transcribe.json"),
+        include_str!("../../tools/audio_transcribe_cloud.json"),
     ]
     .iter()
     .map(|s| serde_json::from_str(s).expect("工具清单"))
     .collect();
+    let ledger = if audio.transport.as_ref().is_some_and(|t| t.is_simulated()) {
+        Ledger::Off
+    } else {
+        audio.ledger.clone()
+    };
     Toolkit::new(
         audio,
         manifest,
@@ -54,9 +95,14 @@ pub fn toolkit_with(audio: Audio) -> Toolkit<Audio> {
             ("audio_read", Handler::new(read::run)),
             ("audio_find", Handler::new(find::run)),
             ("audio_transcribe", Handler::new(transcribe::run)),
+            (
+                "audio_transcribe_cloud",
+                Handler::held(cloud::run, cloud::route),
+            ),
         ],
     )
     .expect("清单和实现一一对应")
+    .with_ledger(ledger)
 }
 
 fn shared() -> &'static Toolkit<Audio> {

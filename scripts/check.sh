@@ -95,7 +95,6 @@ check() {
       run engine-audio decode
       run engine-audio cloud
       run engine-audio samples
-      run engine-audio samples,cloud
       run engine-audio local-sensevoice
       run engine-audio samples,local-sensevoice
       if $mac && [ -f local/audio/engine/lib/libonnxruntime.dylib ] &&
@@ -109,10 +108,10 @@ check() {
       if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
         cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets -- -D warnings
         cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features decode -- -D warnings
-        cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features samples,local-sensevoice -- -D warnings
+        cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features local-sensevoice -- -D warnings
         if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
           cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features cloud -- -D warnings
-          cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features samples,cloud -- -D warnings
+          cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features samples,local-sensevoice -- -D warnings
         else
           echo "跳过 audio cloud 的 Linux clippy（ureq rustls/ring 需要 aarch64-linux-gnu-gcc）。"
         fi

@@ -417,5 +417,7 @@ fn process<'pcm>(
 
 #[cfg(feature = "cloud")]
 mod paid;
+#[cfg(feature = "tools")]
+pub(crate) use paid::run_paid_reporting;
 #[cfg(feature = "cloud")]
 pub use paid::{quote, run_paid};

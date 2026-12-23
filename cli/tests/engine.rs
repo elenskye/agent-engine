@@ -141,6 +141,11 @@ fn version_list_and_tools() {
             .contains("web_tavily  用 Tavily 搜  只看  （用 tavily 时花钱，要调用方给密钥）")
     );
     assert!(!run.out.lines().any(|line| line.starts_with("web_search  ")));
+    assert!(
+        run.out
+            .lines()
+            .any(|line| line.starts_with("audio_transcribe_cloud  "))
+    );
     for tool in ["web_paper", "web_papers", "web_citations", "web_paper_pdf"] {
         assert!(
             !run.out
@@ -421,6 +426,46 @@ fn keys_only_come_from_the_context() {
     assert_eq!(run.code, 1, "{}", run.out);
     let v: Value = serde_json::from_str(&run.out).unwrap();
     assert_eq!(v["error"]["kind"], "auth");
+}
+
+#[test]
+fn cloud_transcribe_context_and_default_switch() {
+    let dir = temp();
+    let args = r#"{"file":"missing.wav"}"#;
+    let run = engine(
+        dir.path(),
+        &["call", "audio_transcribe_cloud", args, "--json"],
+        None,
+    );
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert_eq!(
+        serde_json::from_str::<Value>(&run.out).unwrap()["error"]["kind"],
+        "disabled"
+    );
+    let run = engine(
+        dir.path(),
+        &[
+            "call",
+            "audio_transcribe_cloud",
+            args,
+            "--json",
+            "--context",
+            "-",
+        ],
+        Some(r#"{"app":"Pith"}"#),
+    );
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert_eq!(
+        serde_json::from_str::<Value>(&run.out).unwrap()["error"]["kind"],
+        "auth"
+    );
+    let run = engine(
+        dir.path(),
+        &["list", "--context", "-"],
+        Some(r#"{"audio":{"bad":true}}"#),
+    );
+    assert_eq!(run.code, 2, "{}", run.out);
+    assert!(run.out.contains("bad"), "{}", run.out);
 }
 
 #[test]
@@ -833,19 +878,13 @@ fn tool_definition_budgets() {
     ] {
         for entry in fs::read_dir(root.join(engine).join("tools")).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "json")
-                && !path
-                    .file_stem()
-                    .unwrap()
-                    .to_string_lossy()
-                    .eq("audio_transcribe_cloud")
-            {
+            if path.extension().is_some_and(|ext| ext == "json") {
                 specs.push(serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap());
             }
         }
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(specs.len(), 87);
+    assert_eq!(specs.len(), 88);
     assert!(specs.iter().all(|spec| spec.summary.is_some()));
     let directory = estimate(&index(&specs));
     assert!(directory <= 2200, "目录 {directory}");

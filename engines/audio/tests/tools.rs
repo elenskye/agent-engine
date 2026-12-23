@@ -70,11 +70,15 @@ fn manifest_examples() {
         })),
         ..Default::default()
     });
-    assert_eq!(kit.manifest().len(), 5);
+    assert_eq!(kit.manifest().len(), 6);
     let cancel = Cancel::new();
     let host = LocalHost { yes: false };
     let ctx = host.ctx(&cancel);
     for spec in kit.manifest() {
+        // 云端的清单例子在 cloud_tools.rs 使用模拟服务单独跑。
+        if spec.name == "audio_transcribe_cloud" {
+            continue;
+        }
         if !cfg!(target_os = "macos")
             && matches!(
                 spec.name.as_str(),

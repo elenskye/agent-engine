@@ -129,16 +129,15 @@ fn kits(context: &Context) -> Result<Kits<'static>, String> {
         engine_image::tools::toolkit(),
     )?;
 
+    let mut audio =
+        engine_audio::tools::Audio::from_context(context.app(), context.ledger(), &context.audio)?;
+    audio.clock = Some(audio_clock);
+    audio.clock_start = Some(std::time::Duration::ZERO);
     push(
         &mut kits,
         &mut known,
         context,
-        engine_audio::tools::toolkit_with(engine_audio::tools::Audio {
-            ledger: context.ledger(),
-            clock: Some(audio_clock),
-            clock_start: Some(std::time::Duration::ZERO),
-            ..Default::default()
-        }),
+        engine_audio::tools::toolkit_with(audio),
     )?;
 
     if let Some(name) = context.overrides.keys().find(|name| !known.contains(name)) {
