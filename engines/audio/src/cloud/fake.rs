@@ -60,6 +60,7 @@ pub struct RecordedRequest {
     pub route: Route,
     pub headers: Vec<String>,
     pub has_key: bool,
+    pub timeout: Duration,
     pub body: Vec<u8>,
 }
 
@@ -182,6 +183,7 @@ impl Transport for FakeCloud {
                 .map(|(n, _)| (*n).to_owned())
                 .collect(),
             has_key: request.key.is_some(),
+            timeout: request.timeout,
             body: body_bytes.clone(),
         };
 

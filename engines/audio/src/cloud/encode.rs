@@ -38,6 +38,7 @@ pub(crate) fn encode_piece_m4a(
         return Err(Failure::NotAccepted {
             error: CloudError::new(Kind::Cancelled, "已取消"),
             retry_after: None,
+            sent: false,
             again: false,
         });
     }
@@ -45,6 +46,7 @@ pub(crate) fn encode_piece_m4a(
         return Err(Failure::NotAccepted {
             error: CloudError::new(Kind::BadAudio, "音频片段为空"),
             retry_after: None,
+            sent: false,
             again: false,
         });
     }
@@ -59,6 +61,7 @@ pub(crate) fn encode_piece_m4a(
     let dir = builder.tempdir().map_err(|_| Failure::NotAccepted {
         error: CloudError::new(Kind::Service, "创建临时目录失败"),
         retry_after: None,
+        sent: false,
         again: false,
     })?;
     let path = dir.path().join("piece.m4a");
@@ -68,12 +71,14 @@ pub(crate) fn encode_piece_m4a(
     let bytes = fs::read(&path).map_err(|_| Failure::NotAccepted {
         error: CloudError::new(Kind::Service, "读取编码后的音频失败"),
         retry_after: None,
+        sent: false,
         again: false,
     })?;
     if bytes.len() > max_bytes {
         return Err(Failure::NotAccepted {
             error: CloudError::new(Kind::TooLarge, "编码后的音频超过单次上传上限"),
             retry_after: None,
+            sent: false,
             again: false,
         });
     }
@@ -95,6 +100,7 @@ fn map_encode_error(err: Error) -> Failure {
     Failure::NotAccepted {
         error: CloudError::new(kind, detail),
         retry_after: None,
+        sent: false,
         again: false,
     }
 }

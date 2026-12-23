@@ -715,7 +715,7 @@ fn classification_table_every_row() {
             |f| {
                 assert!(matches!(
                     f,
-                    Failure::NotAccepted { error, retry_after: Some(d), again: true }
+                    Failure::NotAccepted { error, retry_after: Some(d), again: true, .. }
                     if error.kind == Kind::RateLimited && *d == Duration::from_secs(7)
                 ));
             },
@@ -826,7 +826,7 @@ fn classification_table_every_row() {
             |f| {
                 assert!(matches!(
                     f,
-                    Failure::NotAccepted { error, retry_after: Some(d), again: true }
+                    Failure::NotAccepted { error, retry_after: Some(d), again: true, .. }
                     if error.kind == Kind::RateLimited && *d == Duration::from_secs(2)
                 ));
             },
@@ -925,7 +925,7 @@ fn classification_table_every_row() {
     };
     assert!(matches!(
         r(&mut fl, 0),
-        Failure::NotAccepted { error, retry_after: Some(d), again: true }
+        Failure::NotAccepted { error, retry_after: Some(d), again: true, .. }
         if error.kind == Kind::RateLimited && d == Duration::from_secs(3)
     ));
     assert!(matches!(

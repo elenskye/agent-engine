@@ -51,7 +51,7 @@ fn new_plan(
         plan
     })
 }
-fn unknown(paid: &Paid, stored: bool) -> Error {
+fn unknown(paid: &Paid, stored: bool, why: String) -> Error {
     let Paid {
         id,
         start_ms,
@@ -63,12 +63,14 @@ fn unknown(paid: &Paid, stored: bool) -> Error {
             id: id.clone(),
             start_ms: *start_ms,
             end_ms: *end_ms,
+            why,
         }
     } else {
         Error::ResultUnknownNoStore {
             id: id.clone(),
             start_ms: *start_ms,
             end_ms: *end_ms,
+            why,
         }
     }
 }
@@ -76,8 +78,15 @@ fn check_unknown(states: &[(PathBuf, State)], redo: Option<&str>) -> Result<(), 
     for (_, state) in states {
         if let Some(cloud) = &state.cloud {
             for paid in &cloud.requests {
-                if paid.answered.is_none() && paid.task.is_none() && redo != Some(&paid.id) {
-                    return Err(unknown(paid, true));
+                if paid.answered.is_none()
+                    && paid.task.is_none()
+                    && redo != Some(&paid.id)
+                    && !states
+                        .iter()
+                        .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| &c.requests))
+                        .any(|p| p.replaces.as_deref() == Some(&paid.id))
+                {
+                    return Err(unknown(paid, true, String::new()));
                 }
             }
         }
@@ -237,7 +246,14 @@ fn settle(payer: &mut Payer<'_>, paid: &Paid, actual: Option<&Usage>) -> Result<
     let (previous, done) = if payer.book.path().is_some() {
         ledger_begin(payer, &paid.id)?
     } else {
-        (paid.estimate.clone(), false)
+        (
+            if paid.estimate.usd == 0.0 {
+                payer.rate.actual(0.0)
+            } else {
+                paid.estimate.clone()
+            },
+            false,
+        )
     };
     payer
         .book
@@ -255,9 +271,44 @@ fn settle(payer: &mut Payer<'_>, paid: &Paid, actual: Option<&Usage>) -> Result<
 }
 fn cleanup(
     work: &store::Work,
-    states: &mut [(PathBuf, State)],
+    states: &mut Vec<(PathBuf, State)>,
     payer: &mut Payer<'_>,
 ) -> Result<(), Error> {
+    // 迁移时先写新版本；强退留下的旧版本在这里删掉。
+    let mut newer_tasks = Vec::new();
+    let mut replaced = Vec::new();
+    let mut i = 0;
+    while i < states.len() {
+        let (path, state) = &mut states[i];
+        if let Some(cloud) = &mut state.cloud {
+            if state.pieces == 0
+                && cloud
+                    .requests
+                    .iter()
+                    .any(|p| p.task.is_some() && newer_tasks.contains(&p.id))
+            {
+                work.remove_version(path)?;
+                states.remove(i);
+                continue;
+            }
+            let before = cloud.requests.len();
+            cloud.requests.retain(|p| !replaced.contains(&p.id));
+            if before != cloud.requests.len() {
+                work.save_state(path, state)?;
+            }
+            if let Some(cloud) = &state.cloud {
+                newer_tasks.extend(
+                    cloud
+                        .requests
+                        .iter()
+                        .filter(|p| p.task.is_some())
+                        .map(|p| p.id.clone()),
+                );
+                replaced.extend(cloud.requests.iter().filter_map(|p| p.replaces.clone()));
+            }
+        }
+        i += 1;
+    }
     let answered: Vec<_> = states
         .iter()
         .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| &c.requests))
@@ -270,10 +321,9 @@ fn cleanup(
     for (path, state) in states.iter_mut() {
         if let Some(cloud) = &mut state.cloud {
             let before = cloud.requests.len();
-            cloud.requests.retain(|p| {
-                !answered.iter().any(|a| a.id == p.id)
-                    && !(p.task.is_none() && payer.redo == Some(&p.id))
-            });
+            cloud
+                .requests
+                .retain(|p| !answered.iter().any(|a| a.id == p.id));
             if before != cloud.requests.len() {
                 work.save_state(path, state)?;
             }
@@ -405,7 +455,7 @@ fn begin(
     source: Source,
     index: usize,
     payer: &mut Payer<'_>,
-) -> Result<Paid, Error> {
+) -> Result<(Paid, Option<(PathBuf, Paid)>), Error> {
     job.cancel.check()?;
     source.check(job.source)?;
     let prior_estimated = payer.spent.estimated;
@@ -419,10 +469,20 @@ fn begin(
         end_ms: draft.plan().origin.ms(piece.frames[1]),
         task: None,
         answered: None,
+        replaces: None,
     };
+    let old = match payer.redo {
+        Some(id) => draft.redo_request(id)?,
+        None => None,
+    };
+    paid.replaces = old.as_ref().map(|(_, p)| p.id.clone());
+    let original = draft.cloud();
     loop {
         paid.id = request_id(&job.settings);
-        let mut cloud = draft.cloud();
+        let mut cloud = original.clone();
+        cloud
+            .requests
+            .retain(|p| paid.replaces.as_ref() != Some(&p.id));
         cloud.requests.push(paid.clone());
         draft.save_cloud(cloud, Point::Paid)?;
         draft.point(Point::Begin)?;
@@ -432,26 +492,29 @@ fn begin(
         {
             Ok(()) => break,
             Err(e) => {
-                draft.remove_paid(&paid.id, false)?;
+                draft.save_cloud(original.clone(), Point::Settled)?;
                 if e.kind() != std::io::ErrorKind::AlreadyExists {
                     return Err(e.into());
                 }
             }
         }
     }
-    add_spent(payer, estimate.units, estimate.usd, true);
+    if estimate.usd != 0.0 {
+        add_spent(payer, estimate.units, estimate.usd, true);
+    }
     draft.point(Point::Settle)?;
     let left = remaining(draft.plan(), index + 1, false, &payer.rate).usd;
     if let Err(e) = payer.hold.settle(left) {
-        settle(payer, &paid, None)?;
-        draft.remove_paid(&paid.id, false)?;
+        let settled = settle(payer, &paid, None);
+        draft.save_cloud(original, Point::Settled)?;
+        settled?;
         payer.spent.estimated = prior_estimated;
         return Err(match e {
             HoldError::Ask(why) => Error::Denied(why.to_string()),
             HoldError::Io(_) => Error::Internal("记不了账".into()),
         });
     }
-    Ok(paid)
+    Ok((paid, old))
 }
 fn wait(job: &Job<'_>, delay: Duration) -> Result<(), Error> {
     let start = job.deadline.clock.now();
@@ -477,6 +540,7 @@ fn send(
     draft: &mut Draft<'_>,
     source: Source,
     paid: &Paid,
+    mut old: Option<(PathBuf, Paid)>,
     request: Option<&Request<'_>>,
     payer: &mut Payer<'_>,
 ) -> Result<Reply, Error> {
@@ -488,20 +552,30 @@ fn send(
             .map_err(Error::from)
             .and_then(|()| source.check(job.source))
         {
-            settle(payer, paid, None)?;
-            draft.remove_paid(&paid.id, false)?;
+            let settled = settle(payer, paid, None);
+            draft.restore_paid(&paid.id, old.take(), false)?;
+            settled?;
             return Err(e);
         }
         if job.deadline.work_remaining() < REQUEST_TIME {
-            settle(payer, paid, None)?;
-            draft.remove_paid(&paid.id, false)?;
+            let settled = settle(payer, paid, None);
+            draft.restore_paid(&paid.id, old.take(), false)?;
+            settled?;
             return Err(Error::Timeout("付费请求剩余时间不足".into()));
         }
         draft.point(Point::Send)?;
+        if retries == 0
+            && let Some(id) = &paid.replaces
+            && let Err(e) = draft.remove_redo(id)
+        {
+            let settled = settle(payer, paid, None);
+            draft.restore_paid(&paid.id, old.take(), false)?;
+            settled?;
+            return Err(e);
+        }
+        let timeout = job.deadline.work_remaining().min(Duration::from_secs(180));
         let result = match &mut payer.route {
-            Route::Pieces(backend) => backend
-                .send(request.unwrap(), REQUEST_TIME)
-                .map(Reply::Piece),
+            Route::Pieces(backend) => backend.send(request.unwrap(), timeout).map(Reply::Piece),
             Route::Long { file, count } => file
                 .submit(
                     &draft.cloud().upload.unwrap().url,
@@ -509,17 +583,23 @@ fn send(
                         language: job.settings.language.as_deref(),
                         speaker_count: *count,
                     },
-                    REQUEST_TIME,
+                    timeout,
                 )
                 .map(Reply::Task),
         };
+        if !matches!(&result, Err(Failure::NotAccepted { sent: false, .. })) {
+            old = None;
+        }
         match result {
             Ok(reply) => return Ok(reply),
-            Err(Failure::Unknown(_)) => return Err(unknown(paid, job.store.is_some())),
+            Err(Failure::Unknown(e)) => {
+                return Err(unknown(paid, job.store.is_some(), e.to_string()));
+            }
             Err(Failure::NotAccepted {
                 error,
                 retry_after,
                 again,
+                ..
             }) => {
                 let delay = retry_after.unwrap_or(Duration::from_secs(1 << retries));
                 if again
@@ -528,18 +608,20 @@ fn send(
                 {
                     retries += 1;
                     if let Err(e) = wait(job, delay) {
-                        settle(payer, paid, None)?;
-                        draft.remove_paid(&paid.id, false)?;
+                        let settled = settle(payer, paid, None);
+                        draft.restore_paid(&paid.id, old.take(), false)?;
+                        settled?;
                         return Err(e);
                     }
                     if job.deadline.work_remaining() >= REQUEST_TIME {
                         continue;
                     }
                 }
-                settle(payer, paid, None)?;
+                let settled = settle(payer, paid, None);
                 let clear_upload = matches!(payer.route, Route::Long { .. })
                     && !matches!(error.kind, Kind::Network | Kind::RateLimited);
-                draft.remove_paid(&paid.id, clear_upload)?;
+                draft.restore_paid(&paid.id, old.take(), clear_upload)?;
+                settled?;
                 return Err(Error::Cloud(error));
             }
         }
@@ -555,7 +637,17 @@ fn commit_answer(
 ) -> Result<(), Error> {
     let actual = answer
         .seconds
-        .map(|s| payer.rate.actual(s))
+        .map(|s| Usage {
+            service: paid.estimate.service.clone(),
+            unit: paid.estimate.unit.clone(),
+            units: s,
+            usd: s * if paid.estimate.units == 0.0 {
+                payer.rate.usd_per_unit
+            } else {
+                paid.estimate.usd / paid.estimate.units
+            },
+            estimated: false,
+        })
         .unwrap_or_else(|| paid.estimate.clone());
     let mut raw = answer.raw;
     raw.usage = Some(actual.clone());
@@ -594,8 +686,8 @@ fn execute<'pcm>(
     } else {
         process(job, &plan, before, open, REQUEST_TIME, &mut |request| {
             let prior_estimated = payer.spent.estimated;
-            let paid = begin(job, &mut draft, source, request.index, payer)?;
-            let reply = send(job, &mut draft, source, &paid, Some(request), payer);
+            let (paid, old) = begin(job, &mut draft, source, request.index, payer)?;
+            let reply = send(job, &mut draft, source, &paid, old, Some(request), payer);
             if reply.is_err() && !draft.cloud().requests.iter().any(|p| p.id == paid.id) {
                 payer.spent.estimated = prior_estimated;
             }
@@ -677,6 +769,7 @@ fn long_file<'pcm>(
                 return Err(Error::Timeout("压缩音频超时".into()));
             }
             let exported = exported?;
+            source.check(job.source)?;
             progress("上传音频");
             let url = file
                 .upload_with_clock(
@@ -692,6 +785,7 @@ fn long_file<'pcm>(
                         Error::Cloud(e)
                     }
                 })?;
+            source.check(job.source)?;
             cloud.upload = Some(Upload {
                 url,
                 expires: SystemTime::now()
@@ -707,8 +801,8 @@ fn long_file<'pcm>(
         if job.deadline.work_remaining() < REQUEST_TIME {
             return Ok(Some(UPLOADED));
         }
-        let mut paid = begin(job, draft, source, 0, payer)?;
-        let reply = send(job, draft, source, &paid, None, payer);
+        let (mut paid, old) = begin(job, draft, source, 0, payer)?;
+        let reply = send(job, draft, source, &paid, old, None, payer);
         if reply.is_err() && !draft.cloud().requests.iter().any(|p| p.id == paid.id) {
             payer.spent.estimated = prior_estimated;
         }
@@ -736,6 +830,7 @@ fn long_file<'pcm>(
         if job.deadline.work_remaining().is_zero() {
             return last_error.map_or(Ok(Some(WAITING)), Err);
         }
+        let mut poll_delay = interval;
         match file.poll(task_id, job.deadline.work_remaining(), job.cancel) {
             Ok(Task::Waiting { .. }) => last_error = None,
             Ok(Task::Done { url, seconds }) => {
@@ -808,9 +903,17 @@ fn long_file<'pcm>(
             Err(e) if matches!(e.kind, Kind::Auth | Kind::Cancelled) => {
                 return Err(Error::Cloud(e));
             }
-            Err(e) => last_error = Some(Error::Cloud(e)),
+            Err(e) => {
+                if let Some(retry_after) = e.retry_after {
+                    if retry_after >= job.deadline.work_remaining() {
+                        return Ok(Some(WAITING));
+                    }
+                    poll_delay = retry_after;
+                }
+                last_error = Some(Error::Cloud(e));
+            }
         }
-        wait(job, interval)?;
+        wait(job, poll_delay)?;
         interval = (interval * 2).min(Duration::from_secs(10));
     }
 }

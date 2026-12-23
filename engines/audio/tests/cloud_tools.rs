@@ -347,7 +347,10 @@ mod media {
         let mut args = json!({"file":f.file,"language":"en"});
         let err = kit.call(TOOL, &args, &ctx).unwrap_err();
         assert_eq!(err.kind, "result_unknown");
-        assert!(err.message.contains("0–4000"));
+        assert!(
+            err.message
+                .contains("00:00–00:04 这一段的转写结果不明：等待云端响应超时")
+        );
         let usage = err.usage.unwrap();
         assert!(usage.estimated);
         assert_eq!(usage.units, 4.0);
@@ -369,6 +372,62 @@ mod media {
         let entries = f.ledger.book("audio", "openai").entries(UNIX_EPOCH);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries.iter().filter(|e| e.estimated).count(), 1);
+    }
+
+    #[test]
+    fn prepared_recording_change_is_denied_even_after_other_quote() {
+        let f = Fixture::new();
+        let cloud = Arc::new(FakeCloud::scripted([]).with_fake_encoding());
+        let kit = tools::toolkit_with(f.audio(cloud.clone()));
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let keys = TestKeys {
+            bailian: true,
+            openai: true,
+        };
+        let mut ctx = host.ctx(&cancel);
+        ctx.keys = &keys;
+        let args = json!({"file":f.file});
+        let prepared = kit.prepare(TOOL, &args, &ctx).unwrap();
+        let _other = kit
+            .prepare(TOOL, &json!({"file":f.file,"language":"en"}), &ctx)
+            .unwrap();
+        samples::wav(&f.file, 16000, 1, &vec![0; 16000 * 3]).unwrap();
+        let err = kit.run(prepared, &ctx).unwrap_err();
+        assert_eq!(err.kind, "denied");
+        assert!(err.message.contains("录音在报价后变了，请重新报价"));
+        assert_eq!(cloud.count(Route::Flash), 0);
+    }
+
+    #[test]
+    fn no_store_paid_failure_does_not_retry() {
+        let f = Fixture::new();
+        let cloud = Arc::new(
+            FakeCloud::scripted([
+                (Route::Fetch, Outcome::Reply(403, vec![], None)),
+                (Route::Fetch, Outcome::Reply(403, vec![], None)),
+            ])
+            .with_fake_encoding(),
+        );
+        let kit = tools::toolkit_with(Audio {
+            ledger: Ledger::Off,
+            ..f.audio(cloud.clone())
+        });
+        let cancel = Cancel::new();
+        let host = LocalHost { yes: false };
+        let keys = TestKeys {
+            bailian: true,
+            openai: false,
+        };
+        let mut ctx = host.ctx(&cancel);
+        ctx.keys = &keys;
+        let err = kit
+            .call(TOOL, &json!({"file":f.file,"speakers":true}), &ctx)
+            .unwrap_err();
+        assert_eq!(err.kind, "service");
+        assert!(err.usage.unwrap().usd > 0.0);
+        assert!(!err.retry);
+        assert_eq!(err.hint, "没有留底，再调会从头重新付费。");
     }
 
     struct ExampleFiles(PathBuf);

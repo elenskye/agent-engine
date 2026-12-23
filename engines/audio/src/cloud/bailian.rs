@@ -92,6 +92,7 @@ impl Pieces for Flash {
             return Err(Failure::NotAccepted {
                 error: CloudError::new(Kind::TooLarge, "编码后的音频超过 10 MB 上限"),
                 retry_after: None,
+                sent: false,
                 again: false,
             });
         }
@@ -102,6 +103,7 @@ impl Pieces for Flash {
             return Err(Failure::NotAccepted {
                 error: CloudError::new(Kind::TooLarge, "编码后的音频超过 10 MB 上限"),
                 retry_after: None,
+                sent: false,
                 again: false,
             });
         }
@@ -129,6 +131,7 @@ impl Pieces for Flash {
             return Err(Failure::NotAccepted {
                 error: CloudError::new(Kind::Cancelled, "已取消"),
                 retry_after: None,
+                sent: false,
                 again: false,
             });
         }
@@ -487,6 +490,7 @@ impl LongFile {
             return Err(Failure::NotAccepted {
                 error: CloudError::new(Kind::Service, "临时存储地址无效"),
                 retry_after: None,
+                sent: false,
                 again: false,
             });
         }
@@ -617,12 +621,10 @@ impl LongFile {
                 Ok(Task::Failed { code })
             }
             "SUCCEEDED" => {
-                if is_silent {
-                    return Ok(Task::Silent { seconds });
-                }
-                let result = first_result
-                    .ok_or_else(|| CloudError::new(Kind::Service, "任务成功但缺少子任务结果"))?;
+                let result =
+                    first_result.ok_or_else(|| CloudError::new(Kind::Service, "任务结果读不懂"))?;
                 match result.get("subtask_status").and_then(Value::as_str) {
+                    Some("SUCCEEDED" | "FAILED") if is_silent => Ok(Task::Silent { seconds }),
                     Some("SUCCEEDED") => {
                         let url = result
                             .get("transcription_url")
@@ -636,13 +638,14 @@ impl LongFile {
                             seconds,
                         })
                     }
-                    _ => {
+                    Some("FAILED") => {
                         let code = subtask_code
                             .or(output_code)
                             .and_then(sanitize_code)
                             .unwrap_or_else(|| "SUBTASK_FAILED".into());
                         Ok(Task::Failed { code })
                     }
+                    _ => Err(CloudError::new(Kind::Service, "任务结果读不懂")),
                 }
             }
             _ => Err(CloudError::new(Kind::Service, "任务返回未知状态")),
@@ -780,9 +783,7 @@ fn retry_pause(
 ) -> Result<(), CloudError> {
     let remaining = remaining_budget(timeout)?;
     let default_delay = Duration::from_millis(250u64.saturating_mul(1u64 << attempt.min(4)));
-    let delay = retry_after
-        .unwrap_or(default_delay)
-        .min(Duration::from_secs(2));
+    let delay = retry_after.unwrap_or(default_delay.min(Duration::from_secs(2)));
     if delay >= remaining {
         return Err(CloudError::new(Kind::Timeout, "上传重试剩余时间不足"));
     }

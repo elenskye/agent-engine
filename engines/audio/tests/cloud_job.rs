@@ -39,6 +39,8 @@ struct Fixture {
     clock: Arc<FakeClock>,
     cloud: Arc<FakeCloud>,
     cancel: Cancel,
+    price: f64,
+    change_on_open: bool,
 }
 
 impl Fixture {
@@ -93,13 +95,15 @@ impl Fixture {
             clock: Arc::new(FakeClock::default()),
             cloud,
             cancel: Cancel::new(),
+            price: 0.01,
+            change_on_open: false,
         }
     }
     fn rate(&self) -> Rate {
         Rate {
             service: self.settings.route.clone(),
             unit: "second".into(),
-            usd_per_unit: 0.01,
+            usd_per_unit: self.price,
         }
     }
     fn job<'a>(&'a self, store: Option<&'a Store>, after: Option<&'a str>, fresh: bool) -> Job<'a> {
@@ -173,7 +177,12 @@ impl Fixture {
         let pcm = vec![100; self.plan.range[1] as usize];
         let result = job::run_paid(
             &self.job(store, after, fresh),
-            &mut || Ok(Box::new(Memory::new(&pcm, self.plan.origin))),
+            &mut || {
+                if self.change_on_open {
+                    fs::write(&self.source, b"changed during encoding").unwrap();
+                }
+                Ok(Box::new(Memory::new(&pcm, self.plan.origin)))
+            },
             &mut |_| Ok(self.plan.clone()),
             &mut payer,
         );
@@ -1026,5 +1035,369 @@ fn ledger_off_preflight_and_usage() {
             None,
         );
         assert!(matches!(result, Err(Error::TooLarge(_))));
+    }
+}
+
+#[test]
+fn denied_redo_preserves_unknown() {
+    use engine_audio::cloud::transport::Fault;
+    for damage in [false, true] {
+        let f = Fixture::new(
+            openai_identity(),
+            scripted([(Http::OpenAi, Reply::Unknown(Fault::Timeout))]),
+            1,
+        );
+        let Err(Error::ResultUnknown { id, .. }) = f.run(Some(&f.store), None, false, None, 0.01).0
+        else {
+            panic!()
+        };
+        if damage {
+            edit_state(&f, |v| v["merge_version"] = 0.into());
+        }
+        assert!(matches!(
+            f.run(Some(&f.store), None, false, Some(&id), 0.0).0,
+            Err(Error::Denied(_))
+        ));
+        assert!(matches!(
+            f.run(Some(&f.store), None, false, None, 0.01).0,
+            Err(Error::ResultUnknown { .. })
+        ));
+        assert_eq!(f.requests(), 1);
+    }
+}
+
+#[test]
+fn changed_during_upload_discards_address() {
+    let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 1);
+    let source = f.source.clone();
+    f.cloud = scripted([(
+        Http::Upload,
+        Reply::Hook(Arc::new(move || fs::write(&source, b"changed").unwrap())),
+    )]);
+    assert!(matches!(
+        f.run(Some(&f.store), None, false, None, 0.01).0,
+        Err(Error::Changed)
+    ));
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.state_path()).unwrap()).unwrap();
+    assert!(value["cloud"]["upload"].is_null());
+    fs::write(&f.source, b"source").unwrap();
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Upload), 2);
+}
+
+#[test]
+fn migrated_cursor_is_stale() {
+    let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 1);
+    let clock = f.clock.clone();
+    f.cloud = scripted([(
+        Http::Poll,
+        Reply::Hook(Arc::new(move || clock.advance(Duration::from_secs(470)))),
+    )]);
+    let Outcome::Partial { next, .. } = f.run(Some(&f.store), None, false, None, 0.01).0.unwrap()
+    else {
+        panic!()
+    };
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    done(f.run(Some(&f.store), Some(&next.after), false, None, 0.0).0);
+    assert!(!f.state_path().exists());
+    assert!(matches!(
+        f.quote(Some(&next.after), false, None),
+        Err(Error::StaleCursor)
+    ));
+}
+
+#[test]
+fn retry_after_does_not_poll_before_service_delay() {
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(
+            Http::Poll,
+            Reply::Reply(429, b"{}".to_vec(), Some(Duration::from_secs(120))),
+        )]),
+        1,
+    );
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert!(f.clock.now() >= Duration::from_secs(120));
+}
+
+#[test]
+fn changed_before_upload_never_sends() {
+    let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 1);
+    f.change_on_open = true;
+    assert!(matches!(
+        f.run(Some(&f.store), None, false, None, 0.01).0,
+        Err(Error::Changed)
+    ));
+    assert_eq!(f.cloud.count(Http::Upload), 0);
+}
+
+#[test]
+fn malformed_task_status_preserves_estimate() {
+    use serde_json::json;
+    for status in [None, Some("FUTURE")] {
+        let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 1);
+        let clock = f.clock.clone();
+        let mut result = json!({"transcription_url":"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/r.json"});
+        if let Some(status) = status {
+            result["subtask_status"] = json!(status);
+        }
+        f.cloud = scripted([(
+            Http::Poll,
+            Reply::HookThen(
+                Arc::new(move || clock.advance(Duration::from_secs(470))),
+                Box::new(response(
+                    200,
+                    json!({"output":{"task_status":"SUCCEEDED","results":[result]}}),
+                )),
+            ),
+        )]);
+        let err = f
+            .run(Some(&f.store), None, false, None, 0.01)
+            .0
+            .unwrap_err();
+        assert_eq!(err.kind(), "service");
+        assert!(err.retry());
+        assert!(err.to_string().contains("任务结果读不懂"));
+        close(f.money(), 0.01);
+        close(f.quote(None, false, None).unwrap().usd, 0.0);
+        done(f.run(Some(&f.store), None, false, None, 0.0).0);
+        assert_eq!(f.requests(), 1);
+    }
+}
+
+#[test]
+fn pending_task_settles_at_original_rate() {
+    let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 1);
+    let clock = f.clock.clone();
+    f.cloud = scripted([(
+        Http::Poll,
+        Reply::Hook(Arc::new(move || clock.advance(Duration::from_secs(470)))),
+    )]);
+    assert!(matches!(
+        f.run(Some(&f.store), None, false, None, 0.01).0,
+        Ok(Outcome::Partial { .. })
+    ));
+    f.price = 1.0;
+    let (out, usage) = f.run(Some(&f.store), None, false, None, 0.0);
+    done(out);
+    close(f.money(), 0.01);
+    close(usage.usd, 0.0);
+}
+
+#[test]
+fn zero_price_counts_actual_units_once() {
+    let mut f = Fixture::new(openai_identity(), echo(), 1);
+    f.price = 0.0;
+    for store in [Some(&f.store), None] {
+        let (out, spent) = f.run(store, None, true, None, 0.0);
+        done(out);
+        close(spent.units, 1.0);
+        close(spent.usd, 0.0);
+    }
+}
+
+#[test]
+fn retry_after_exceeds_remaining_budget() {
+    for route in [Http::Upload, Http::Poll] {
+        let f = Fixture::new(
+            long_identity(Region::Beijing),
+            scripted([(
+                route,
+                Reply::Reply(429, b"{}".to_vec(), Some(Duration::from_secs(600))),
+            )]),
+            1,
+        );
+        let (out, _) = f.run(Some(&f.store), None, false, None, 0.01);
+        if route == Http::Upload {
+            assert!(matches!(out, Err(Error::Timeout(_))));
+            assert_eq!(f.requests(), 0);
+        } else {
+            assert!(matches!(out, Ok(Outcome::Partial { .. })));
+            assert_eq!(f.requests(), 1);
+        }
+        assert_eq!(f.cloud.count(route), 1);
+    }
+}
+
+#[test]
+fn unknown_reason_and_second_rounding() {
+    use engine_audio::cloud::transport::Fault;
+    let mut f = Fixture::new(
+        openai_identity(),
+        scripted([(Http::OpenAi, Reply::Unknown(Fault::Timeout))]),
+        1,
+    );
+    f.plan.range[1] = 100;
+    f.plan.pieces[0].frames[1] = 100;
+    f.plan.pieces[0].speech = vec![[0, 100]];
+    let err = f
+        .run(Some(&f.store), None, false, None, 0.01)
+        .0
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("00:00–00:01 这一段的转写结果不明：等待云端响应超时")
+    );
+    let later = f
+        .run(Some(&f.store), None, false, None, 0.01)
+        .0
+        .unwrap_err();
+    assert!(
+        later
+            .to_string()
+            .contains("00:00–00:01 这一段的转写结果不明（编号")
+    );
+}
+
+#[test]
+fn paid_timeout_is_recomputed_for_retry() {
+    use engine_audio::cloud::transport::Fault;
+    let mut f = Fixture::new(openai_identity(), echo(), 1);
+    let clock = f.clock.clone();
+    f.cloud = scripted([(
+        Http::OpenAi,
+        Reply::HookThen(
+            Arc::new(move || clock.advance(Duration::from_secs(330))),
+            Box::new(Reply::NotSent(Fault::Network)),
+        ),
+    )]);
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    let times: Vec<_> = f
+        .cloud
+        .requests()
+        .iter()
+        .filter(|r| r.route == Http::OpenAi)
+        .map(|r| r.timeout)
+        .collect();
+    assert_eq!(
+        times,
+        vec![Duration::from_secs(180), Duration::from_secs(139)]
+    );
+}
+
+#[test]
+fn redo_is_consumed_only_after_request_was_sent() {
+    use engine_audio::cloud::transport::Fault;
+    for sent in [false, true] {
+        for damaged in [false, true] {
+            let f = Fixture::new(
+                openai_identity(),
+                scripted([
+                    (Http::OpenAi, Reply::Unknown(Fault::Timeout)),
+                    (
+                        Http::OpenAi,
+                        if sent {
+                            response(401, serde_json::json!({}))
+                        } else {
+                            Reply::NotSent(Fault::Invalid)
+                        },
+                    ),
+                ]),
+                1,
+            );
+            let Err(Error::ResultUnknown { id, .. }) =
+                f.run(Some(&f.store), None, false, None, 0.01).0
+            else {
+                panic!()
+            };
+            if damaged {
+                edit_state(&f, |v| v["merge_version"] = 0.into());
+            }
+            assert!(
+                f.run(Some(&f.store), None, false, Some(&id), 0.01)
+                    .0
+                    .is_err()
+            );
+            let quote = f.quote(None, false, None);
+            assert_eq!(quote.is_ok(), sent);
+            if !sent {
+                assert!(matches!(quote, Err(Error::ResultUnknown { id: old, .. }) if old == id));
+            }
+        }
+    }
+}
+
+#[test]
+fn interrupted_migration_removes_old_version_on_resume() {
+    let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 1);
+    let clock = f.clock.clone();
+    f.cloud = scripted([(
+        Http::Poll,
+        Reply::Hook(Arc::new(move || clock.advance(Duration::from_secs(470)))),
+    )]);
+    let Outcome::Partial { next, .. } = f.run(Some(&f.store), None, false, None, 0.01).0.unwrap()
+    else {
+        panic!()
+    };
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let interrupted = f.store.clone().with_fault(|p| {
+        if p == FaultPoint::Remove {
+            Err(Error::Internal("强退".into()))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(
+        f.run(Some(&interrupted), Some(&next.after), false, None, 0.0)
+            .0
+            .is_err()
+    );
+    assert!(f.state_path().exists());
+    done(f.run(Some(&f.store), None, false, None, 0.0).0);
+    assert!(!f.state_path().exists());
+    assert!(matches!(
+        f.quote(Some(&next.after), false, None),
+        Err(Error::StaleCursor)
+    ));
+    assert_eq!(f.requests(), 1);
+}
+
+#[test]
+fn redo_rollback_on_ledger_or_hold_failure() {
+    use engine_audio::cloud::transport::Fault;
+    for point in [FaultPoint::Begin, FaultPoint::Settle] {
+        for damaged in [false, true] {
+            let f = Fixture::new(
+                openai_identity(),
+                scripted([(Http::OpenAi, Reply::Unknown(Fault::Timeout))]),
+                1,
+            );
+            let Err(Error::ResultUnknown { id, .. }) =
+                f.run(Some(&f.store), None, false, None, 0.01).0
+            else {
+                panic!()
+            };
+            if damaged {
+                edit_state(&f, |v| v["merge_version"] = 0.into());
+            }
+            let ledger_path = f.ledger.book("audio", "openai").path().unwrap().to_owned();
+            let path = if point == FaultPoint::Begin {
+                ledger_path
+            } else {
+                ledger_path.with_file_name("openai-holds.jsonl")
+            };
+            let saved = path.with_extension("backup");
+            let blocked_path = path.clone();
+            let backup_path = saved.clone();
+            let blocked = f.store.clone().with_fault(move |p| {
+                if p == point {
+                    fs::rename(&blocked_path, &backup_path).unwrap();
+                    fs::create_dir(&blocked_path).unwrap();
+                }
+                Ok(())
+            });
+            assert!(
+                f.run(Some(&blocked), None, false, Some(&id), 0.01)
+                    .0
+                    .is_err()
+            );
+            fs::remove_dir(&path).unwrap();
+            fs::rename(&saved, &path).unwrap();
+            assert!(
+                matches!(f.quote(None, false, None), Err(Error::ResultUnknown { id: old, .. }) if old == id)
+            );
+            assert_eq!(f.requests(), 1);
+        }
     }
 }

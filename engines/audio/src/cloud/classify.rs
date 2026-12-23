@@ -114,26 +114,31 @@ pub(crate) fn classify_send_error(err: SendError) -> Failure {
         SendError::Cancelled => Failure::NotAccepted {
             error: CloudError::new(Kind::Cancelled, "已取消"),
             retry_after: None,
+            sent: false,
             again: false,
         },
         SendError::NotSent(Fault::Network) => Failure::NotAccepted {
             error: CloudError::new(Kind::Network, "连不上云端服务"),
             retry_after: None,
+            sent: false,
             again: true,
         },
         SendError::NotSent(Fault::Timeout) => Failure::NotAccepted {
             error: CloudError::new(Kind::Timeout, "连接云端服务超时"),
             retry_after: None,
+            sent: false,
             again: true,
         },
         SendError::NotSent(Fault::TooLarge) => Failure::NotAccepted {
             error: CloudError::new(Kind::TooLarge, "请求内容超过上限"),
             retry_after: None,
+            sent: false,
             again: false,
         },
         SendError::NotSent(Fault::Invalid) => Failure::NotAccepted {
             error: CloudError::new(Kind::Service, "云端请求无效"),
             retry_after: None,
+            sent: false,
             again: false,
         },
         SendError::Unknown(Fault::Network) => {
@@ -162,12 +167,14 @@ pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Fai
                 Failure::NotAccepted {
                     error: CloudError::new(Kind::Quota, with_code("云端额度已用完", code_ref)),
                     retry_after: None,
+                    sent: true,
                     again: false,
                 }
             } else {
                 Failure::NotAccepted {
                     error: CloudError::new(Kind::RateLimited, with_code("云端请求限流", code_ref)),
                     retry_after: response.retry_after,
+                    sent: true,
                     again: true,
                 }
             }
@@ -180,12 +187,14 @@ pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Fai
                         with_code("云端账户欠费或无额度", code_ref),
                     ),
                     retry_after: None,
+                    sent: true,
                     again: false,
                 }
             } else {
                 Failure::NotAccepted {
                     error: CloudError::new(Kind::Auth, with_code("云端密钥无效或无权限", code_ref)),
                     retry_after: None,
+                    sent: true,
                     again: false,
                 }
             }
@@ -193,11 +202,12 @@ pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Fai
         // 499：网关说我们先断开了，服务那头做没做不知道
         408 | 499 => Failure::Unknown(CloudError::new(
             Kind::Timeout,
-            with_code(&format!("云端请求超时（HTTP {status}）"), code_ref),
+            format!("云端请求超时（HTTP {status}）"),
         )),
         413 => Failure::NotAccepted {
             error: CloudError::new(Kind::TooLarge, with_code("音频超过云端大小上限", code_ref)),
             retry_after: None,
+            sent: true,
             again: false,
         },
         400 => {
@@ -205,12 +215,14 @@ pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Fai
                 Failure::NotAccepted {
                     error: CloudError::new(Kind::BadAudio, with_code("云端无法解析音频", code_ref)),
                     retry_after: None,
+                    sent: true,
                     again: false,
                 }
             } else {
                 Failure::NotAccepted {
                     error: CloudError::new(Kind::Service, with_code("云端拒绝请求", code_ref)),
                     retry_after: None,
+                    sent: true,
                     again: false,
                 }
             }
@@ -221,6 +233,7 @@ pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Fai
                 with_code(&format!("云端拒绝请求（HTTP {status}）"), code_ref),
             ),
             retry_after: None,
+            sent: true,
             again: false,
         },
         503 => {
@@ -235,22 +248,20 @@ pub(crate) fn classify_http_paid(provider: Provider, response: &Response) -> Fai
                 Failure::NotAccepted {
                     error: CloudError::new(kind, with_code("云端服务过载未处理", Some(c))),
                     retry_after: response.retry_after,
+                    sent: true,
                     again: true,
                 }
             } else {
                 Failure::Unknown(CloudError::new(
                     Kind::Service,
-                    with_code("云端服务暂不可用（HTTP 503）", code_ref),
+                    "云端服务暂不可用（HTTP 503）",
                 ))
             }
         }
-        504 => Failure::Unknown(CloudError::new(
-            Kind::Timeout,
-            with_code("云端网关超时（HTTP 504）", code_ref),
-        )),
+        504 => Failure::Unknown(CloudError::new(Kind::Timeout, "云端网关超时（HTTP 504）")),
         500..=599 => Failure::Unknown(CloudError::new(
             Kind::Service,
-            with_code(&format!("云端服务出错（HTTP {status}）"), code_ref),
+            format!("云端服务出错（HTTP {status}）"),
         )),
         300..=399 => Failure::Unknown(CloudError::new(
             Kind::Service,
@@ -274,5 +285,7 @@ pub(crate) fn classify_send_error_free(err: SendError) -> CloudError {
 }
 
 pub(crate) fn classify_http_free(provider: Provider, response: &Response) -> CloudError {
-    failure_to_cloud_error(classify_http_paid(provider, response))
+    let mut error = failure_to_cloud_error(classify_http_paid(provider, response));
+    error.retry_after = response.retry_after;
+    error
 }

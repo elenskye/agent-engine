@@ -150,8 +150,9 @@ impl Work {
                 .quote_cache
                 .lock()
                 .unwrap()
-                .as_ref()
-                .filter(|c| c.settings.recording == input.recording && c.settings.track == track)
+                .iter()
+                .rev()
+                .find(|c| c.settings.recording == input.recording && c.settings.track == track)
                 .map(|c| c.bounds)
         } else {
             None

@@ -153,6 +153,8 @@ pub struct Paid {
     pub end_ms: u64,
     pub task: Option<String>,
     pub answered: Option<engine_core::call::Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

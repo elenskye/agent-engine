@@ -79,6 +79,8 @@ pub enum Failure {
     NotAccepted {
         error: CloudError,
         retry_after: Option<Duration>,
+        /// 服务已经收到请求、明确拒绝。
+        sent: bool,
         /// 值得自动重试（网络、限流）。
         again: bool,
     },
@@ -91,6 +93,7 @@ pub struct CloudError {
     pub kind: Kind,
     /// 一句短中文，可带服务的错误 code，不带网址、请求原文、Key。
     pub detail: String,
+    pub retry_after: Option<Duration>,
 }
 
 impl CloudError {
@@ -98,6 +101,7 @@ impl CloudError {
         Self {
             kind,
             detail: detail.into(),
+            retry_after: None,
         }
     }
 }

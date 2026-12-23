@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -178,7 +178,7 @@ impl Book {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        match locked(path) {
+        match locked(path, Duration::from_secs(10)) {
             Ok((mut file, bytes)) => append_serialized(&mut file, entry, needs_newline(&bytes)),
             Err(_) => {
                 if let Some(dir) = path.parent() {
@@ -219,7 +219,7 @@ impl Book {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let (mut file, bytes) = locked(path)?;
+        let (mut file, bytes) = locked(path, Duration::from_secs(10))?;
         let (has_begin, has_done) = find_request_state(&bytes, id);
         if has_done {
             return Err(io::Error::new(
@@ -264,7 +264,7 @@ impl Book {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let (mut file, bytes) = locked(path)?;
+        let (mut file, bytes) = locked(path, Duration::from_secs(10))?;
         let (begin, has_done) = find_request_begin(&bytes, id);
         if has_done {
             return Ok(());
@@ -445,26 +445,32 @@ impl Book {
     /// 连别人正占着的一起再判一次，要问就交回原因、不占。预占的文件用不了（目录不可写）时不占、照常放行：
     /// 那时账本也记不进去，和没有预占以前一样。
     pub fn hold(&self, usd: f64, asked: bool) -> Result<Hold, Why> {
-        self.hold_at(usd, asked, SystemTime::now())
+        self.hold_inner(usd, asked, None)
     }
 
     pub fn hold_at(&self, usd: f64, asked: bool, now: SystemTime) -> Result<Hold, Why> {
+        self.hold_inner(usd, asked, Some(now))
+    }
+
+    fn hold_inner(&self, usd: f64, asked: bool, now: Option<SystemTime>) -> Result<Hold, Why> {
         // 占不了时：问过的照常放行，没问过的按看得到的再判一次
-        let unheld = |held: f64| match self.judge(Some(usd), now, held) {
+        let unheld = |now, held: f64| match self.judge(Some(usd), now, held) {
             Some(why) if !asked => Err(why),
             _ => Ok(()),
         };
         if !usd.is_finite() || usd <= 0.0 || self.path.is_none() {
-            return unheld(0.0).map(|()| Hold::off());
+            return unheld(now.unwrap_or_else(SystemTime::now), 0.0).map(|()| Hold::off());
         }
         let Some(path) = self.holds_path() else {
-            return unheld(0.0).map(|()| Hold::failed());
+            return unheld(now.unwrap_or_else(SystemTime::now), 0.0).map(|()| Hold::failed());
         };
-        let Ok((mut file, bytes)) = locked(&path) else {
-            return unheld(self.held(now)).map(|()| Hold::failed());
+        let Ok((mut file, bytes)) = locked(&path, Duration::from_secs(10)) else {
+            let now = now.unwrap_or_else(SystemTime::now);
+            return unheld(now, self.held(now)).map(|()| Hold::failed());
         };
+        let now = now.unwrap_or_else(SystemTime::now);
         let open = open_holds(&bytes, unix(now));
-        unheld(open.iter().map(|(_, usd)| usd).sum())?;
+        unheld(now, open.iter().map(|(_, usd)| usd).sum())?;
         // 没人占着：顺手清空，文件不会一直长
         let mut leading_nl = needs_newline(&bytes);
         if open.is_empty() && !bytes.is_empty() && file.set_len(0).is_ok() {
@@ -561,7 +567,7 @@ impl Hold {
 
     /// 按现在的金额续期。
     pub fn renew(&mut self) -> Result<(), HoldError> {
-        self.renew_at(SystemTime::now())
+        self.settle_inner(self.usd, None)
     }
 
     pub fn renew_at(&mut self, now: SystemTime) -> Result<(), HoldError> {
@@ -570,10 +576,18 @@ impl Hold {
 
     /// 把预占减到 `remaining_usd`（剩余要花的上界）并续期；只能减不能加，减到 0 会划掉并转为 `Off`。
     pub fn settle(&mut self, remaining_usd: f64) -> Result<(), HoldError> {
-        self.settle_at(remaining_usd, SystemTime::now())
+        self.settle_inner(remaining_usd, None)
     }
 
     pub fn settle_at(&mut self, remaining_usd: f64, now: SystemTime) -> Result<(), HoldError> {
+        self.settle_inner(remaining_usd, Some(now))
+    }
+
+    fn settle_inner(
+        &mut self,
+        remaining_usd: f64,
+        now: Option<SystemTime>,
+    ) -> Result<(), HoldError> {
         match self.state {
             HoldState::Off => return Ok(()),
             HoldState::Failed => {
@@ -595,12 +609,22 @@ impl Hold {
         };
         let path = self.file.as_ref().expect("Held 必有预占文件");
         let book = self.book.as_ref().expect("Held 必有账本");
-        let (mut file, bytes) = locked(path).map_err(HoldError::Io)?;
+        let (mut file, bytes) = locked(path, Duration::from_secs(10)).map_err(HoldError::Io)?;
+        let now = now.unwrap_or_else(SystemTime::now);
         let now_secs = unix(now);
         let open = open_holds(&bytes, now_secs);
         let mine_alive = open.iter().any(|(id, _)| *id == self.id);
 
         if remaining == 0.0 {
+            if !mine_alive && !self.asked {
+                let spent = book
+                    .spent_or(now)
+                    .map_err(|_| HoldError::Ask(Why::NoLedger))?
+                    + open.iter().map(|(_, usd)| usd).sum::<f64>();
+                if spent > DAY_LIMIT_USD {
+                    return Err(HoldError::Ask(Why::Day { spent, usd: 0.0 }));
+                }
+            }
             if mine_alive {
                 if open.iter().all(|(id, _)| *id == self.id) {
                     if !bytes.is_empty() {
@@ -678,7 +702,7 @@ impl Drop for Hold {
         let Some(path) = self.file.take() else {
             return;
         };
-        let Ok((mut file, bytes)) = locked(&path) else {
+        let Ok((mut file, bytes)) = locked(&path, Duration::from_secs(1)) else {
             return;
         };
         let now = unix(SystemTime::now());
@@ -756,7 +780,7 @@ struct HoldLine {
 }
 
 /// 打开（没有就建）并锁住文件，交回它现在的内容。锁随文件句柄放开。
-fn locked(path: &Path) -> io::Result<(File, Vec<u8>)> {
+fn locked(path: &Path, timeout: Duration) -> io::Result<(File, Vec<u8>)> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -765,7 +789,20 @@ fn locked(path: &Path) -> io::Result<(File, Vec<u8>)> {
         .read(true)
         .append(true)
         .open(path)?;
-    file.lock()?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let left = timeout.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(io::Error::from(io::ErrorKind::WouldBlock));
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok((file, bytes))
@@ -813,8 +850,8 @@ fn open_holds(bytes: &[u8], now: u64) -> Vec<(String, f64)> {
         } else if let Some(usd) = line.usd
             && usd.is_finite()
             && usd > 0.0
-            && line.at <= now
-            && now - line.at < HOLD_FOR.as_secs()
+            && line.at < now.saturating_add(60)
+            && now.saturating_sub(line.at) < HOLD_FOR.as_secs()
         {
             open.push((line.id, usd));
         }
@@ -1576,6 +1613,59 @@ mod tests {
             .unwrap();
         assert_eq!(off.state(), HoldState::Off);
         off.settle_at(1.5, t0).unwrap();
+    }
+
+    #[test]
+    fn contended_locks_timeout_and_drop_is_bounded() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let hold = book.hold(1.0, true).unwrap();
+        let path = book.holds_path().unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        lock.lock().unwrap();
+        let err = locked(&path, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let start = Instant::now();
+        let guard = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(lock);
+        });
+        drop(hold);
+        let elapsed = start.elapsed();
+        guard.join().unwrap();
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+    }
+
+    #[test]
+    fn future_hold_survives_clock_skew() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let _other = book
+            .hold_at(19.0, true, now + Duration::from_secs(1))
+            .unwrap();
+        assert!(matches!(
+            book.hold_at(2.0, false, now),
+            Err(Why::Day { .. })
+        ));
+        assert_eq!(book.held(now), 19.0);
+    }
+
+    #[test]
+    fn expired_last_hold_rechecks_daily_limit() {
+        let (_dir, ledger) = temp();
+        let book = ledger.book("audio", "bailian");
+        let now = SystemTime::now();
+        let mut hold = book.hold_at(2.0, false, now).unwrap();
+        book.record(&at(now, 0, "test", 21.0)).unwrap();
+        assert!(matches!(
+            hold.settle_at(0.0, now + HOLD_FOR),
+            Err(HoldError::Ask(Why::Day { .. }))
+        ));
     }
 
     #[test]

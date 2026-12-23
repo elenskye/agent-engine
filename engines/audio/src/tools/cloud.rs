@@ -22,7 +22,9 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// 只保留最近的报价计划，录音指纹也适用于调用方提供的虚拟文件。
+#[derive(Clone)]
 pub struct Cached {
+    args: Value,
     pub(super) settings: Settings,
     pub(super) bounds: Track,
     identity: Identity,
@@ -126,7 +128,13 @@ pub(super) fn route(audio: &Audio, args: &Value, ctx: &Ctx<'_>) -> Result<Units,
     )
     .map_err(error)?;
     work.input.check()?;
-    *audio.quote_cache.lock().unwrap() = Some(Cached {
+    let mut cache = audio.quote_cache.lock().unwrap();
+    cache.retain(|c| c.args != *args);
+    if cache.len() == 8 {
+        cache.remove(0);
+    }
+    cache.push(Cached {
+        args: args.clone(),
         settings: work.settings,
         bounds: work.bounds,
         identity,
@@ -155,17 +163,33 @@ pub(super) fn run(
     let track = track(args)?;
     let range = times(args)?;
     let input = Input::new(args, ctx)?;
-    let work = Work::new(
-        audio, args, ctx, deadline, &identity, input, track, range, true,
-    )?;
     let params = audio.vad_params.unwrap_or(Params::DEFAULT);
-    let mut plan = audio
+    let cached = audio
         .quote_cache
         .lock()
         .unwrap()
-        .take()
-        .filter(|c| c.settings == work.settings && c.identity == identity && c.params == params)
-        .and_then(|c| c.plan);
+        .iter()
+        .find(|c| c.args == *args)
+        .cloned();
+    if cached.as_ref().is_some_and(|c| {
+        c.settings.recording != input.recording || c.identity != identity || c.params != params
+    }) {
+        return Err(error(crate::Error::Denied(
+            "录音在报价后变了，请重新报价".into(),
+        )));
+    }
+    let work = Work::new(
+        audio, args, ctx, deadline, &identity, input, track, range, true,
+    )?;
+    let mut plan = match cached {
+        Some(c) if c.settings == work.settings => c.plan,
+        Some(_) => {
+            return Err(error(crate::Error::Denied(
+                "录音在报价后变了，请重新报价".into(),
+            )));
+        }
+        None => None,
+    };
     work.input.check()?;
     if !work.track_stored
         && let Some(store) = &work.store
@@ -241,7 +265,13 @@ pub(super) fn run(
                 clock.now().saturating_sub(started),
             )
         })
-        .map_err(|e| e.with_usage(usage.clone()))?;
+        .map_err(|mut e| {
+            if work.store.is_none() && usage.is_some() && e.kind != "result_unknown" {
+                e.retry = false;
+                e.hint = "没有留底，再调会从头重新付费。".into();
+            }
+            e.with_usage(usage.clone())
+        })?;
     let usd = usage.as_ref().map_or(0.0, |u| u.usd);
     // 单声道分说话人，服务建议两小时以内。
     if work.settings.speakers && work.frames[1] - work.frames[0] > 7200 * u64::from(RATE) {

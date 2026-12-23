@@ -29,17 +29,6 @@ pub(crate) fn parse_non_neg_seconds(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
 }
 
-fn is_latin_or_digit(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-        || (c.is_alphabetic() && matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}'))
-}
-
-fn is_latin_digit_or_punct(c: char) -> bool {
-    is_latin_or_digit(c)
-        || c.is_ascii_punctuation()
-        || matches!(c, '’' | '‘' | '”' | '“' | '—' | '–' | '…')
-}
-
 /// 解析百炼的一句（直传和长文件共用结构）。
 /// 返回 `None` 表示响应格式或时间戳不合法；返回 `Some(None)` 表示该句没有文字。
 pub(crate) fn parse_bailian_sentence(sentence: &Value, delay_ms: u64) -> Option<Option<Utterance>> {
@@ -93,7 +82,7 @@ pub(crate) fn parse_bailian_sentence(sentence: &Value, delay_ms: u64) -> Option<
     }
 
     if !words.is_empty() {
-        apply_english_word_spaces(&mut words, text);
+        apply_word_spaces(&mut words, text);
         let joined: String = words.iter().map(|w| w.text.as_str()).collect();
         if joined != text {
             words.clear();
@@ -109,37 +98,27 @@ pub(crate) fn parse_bailian_sentence(sentence: &Value, delay_ms: u64) -> Option<
     }))
 }
 
-/// 英文词之间若服务未带空格，按原句实际空格把空格补在前一个词后面。
-fn apply_english_word_spaces(words: &mut [Word], sentence_text: &str) {
-    let mut pos = 0usize;
+/// 按原句补上服务省略的空白。
+fn apply_word_spaces(words: &mut [Word], sentence_text: &str) {
+    let mut rest = sentence_text;
     for i in 0..words.len() {
-        let rest = &sentence_text[pos..];
-        if !rest.starts_with(words[i].text.as_str()) {
-            return;
+        let mut start = 0;
+        while !rest[start..].starts_with(words[i].text.as_str()) {
+            let Some(c) = rest[start..].chars().next().filter(|c| c.is_whitespace()) else {
+                return;
+            };
+            start += c.len_utf8();
         }
-        pos += words[i].text.len();
-        if i + 1 >= words.len() {
-            continue;
+        let len = words[i].text.len();
+        if i == 0 {
+            words[i].text.insert_str(0, &rest[..start]);
+        } else {
+            words[i - 1].text.push_str(&rest[..start]);
         }
-        let prev_ends_ok = words[i]
-            .text
-            .chars()
-            .next_back()
-            .is_some_and(is_latin_digit_or_punct);
-        let next_starts_ok = words[i + 1]
-            .text
-            .chars()
-            .next()
-            .is_some_and(is_latin_or_digit);
-        if prev_ends_ok && next_starts_ok {
-            let after = &sentence_text[pos..];
-            if let Some(after_space) = after.strip_prefix(' ')
-                && after_space.starts_with(words[i + 1].text.as_str())
-            {
-                words[i].text.push(' ');
-                pos += 1;
-            }
-        }
+        rest = &rest[start + len..];
+    }
+    if rest.trim().is_empty() {
+        words.last_mut().unwrap().text.push_str(rest);
     }
 }
 
@@ -189,7 +168,7 @@ pub(crate) fn parse_bailian_flash(
         .or_else(|| parse_non_neg_seconds(&val["output"]["usage"]["duration"]));
 
     let sentence_val = output.get("sentence").filter(|v| !v.is_null());
-    let utterances = if let Some(sent) = sentence_val {
+    let mut utterances = if let Some(sent) = sentence_val {
         match parse_bailian_sentence(sent, delay_ms)? {
             Some(mut u) => {
                 // 直传不区分说话人。
@@ -203,18 +182,24 @@ pub(crate) fn parse_bailian_flash(
         let text_val = output.get("text")?;
         match text_val {
             Value::Null => Vec::new(),
-            Value::String(s) if s.trim().is_empty() => Vec::new(),
-            Value::String(s) => vec![Utterance {
-                start_ms: 0,
-                end_ms: piece_duration_ms.saturating_sub(delay_ms),
-                speaker: None,
-                text: s.clone(),
-                words: Vec::new(),
-            }],
+            Value::String(_) => Vec::new(),
             _ => return None,
         }
     };
 
+    // 有全文、没有句子：钱已经付了，按整片的时间留下全文。
+    if utterances.is_empty()
+        && let Some(text) = output.get("text").and_then(Value::as_str)
+        && !text.trim().is_empty()
+    {
+        utterances.push(Utterance {
+            start_ms: 0,
+            end_ms: piece_duration_ms,
+            speaker: None,
+            text: text.to_owned(),
+            words: Vec::new(),
+        });
+    }
     Some(Answer {
         raw: Raw {
             utterances,
@@ -241,10 +226,19 @@ pub(crate) fn parse_bailian_long_result(body: &[u8], delay_ms: u64) -> Option<Ra
             }
             sentences => sentences?.as_array()?,
         };
+        let before = utterances.len();
         for sentence in sentences {
             if let Some(u) = parse_bailian_sentence(sentence, delay_ms)? {
                 utterances.push(u);
             }
+        }
+        if utterances.len() == before
+            && transcript
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return None;
         }
     }
     Some(Raw {
@@ -252,4 +246,39 @@ pub(crate) fn parse_bailian_long_result(body: &[u8], delay_ms: u64) -> Option<Ra
         language: None,
         usage: None,
     })
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn text_without_sentences_is_never_taken_as_silence() {
+        assert!(
+            parse_bailian_long_result(br#"{"transcripts":[{"text":"hello","sentences":[]}]}"#, 0)
+                .is_none()
+        );
+        // 直传的文字已经在手里，留下来，时间用整片的
+        for body in [
+            &br#"{"output":{"text":"hello"}}"#[..],
+            br#"{"output":{"text":"hello","sentence":{"text":"","begin_time":0,"end_time":1000}}}"#,
+        ] {
+            let answer = parse_bailian_flash(body, 0, 4000).unwrap();
+            assert_eq!(answer.raw.utterances.len(), 1);
+            assert_eq!(answer.raw.utterances[0].text, "hello");
+            assert_eq!(answer.raw.utterances[0].end_ms, 4000);
+        }
+    }
+
+    #[test]
+    fn mixed_script_whitespace_keeps_word_times() {
+        let sentence = json!({"text":"测试 API。 完成。","begin_time":0,"end_time":2000,"words":[
+            {"text":"测试","begin_time":0,"end_time":500},
+            {"text":"API","punctuation":"。","begin_time":500,"end_time":1000},
+            {"text":"完成","punctuation":"。","begin_time":1000,"end_time":2000}
+        ]});
+        let utterance = parse_bailian_sentence(&sentence, 0).unwrap().unwrap();
+        assert_eq!(utterance.words.len(), 3);
+    }
 }

@@ -39,12 +39,14 @@ pub enum Error {
         id: String,
         start_ms: u64,
         end_ms: u64,
+        why: String,
     },
     #[cfg(feature = "cloud")]
     ResultUnknownNoStore {
         id: String,
         start_ms: u64,
         end_ms: u64,
+        why: String,
     },
     #[cfg(feature = "cloud")]
     CloudTaskFailed(String),
@@ -156,15 +158,26 @@ impl fmt::Display for Error {
                 id,
                 start_ms,
                 end_ms,
+                why,
             }
             | Error::ResultUnknownNoStore {
                 id,
                 start_ms,
                 end_ms,
-            } => write!(
-                f,
-                "第 {start_ms}–{end_ms} 毫秒的转写结果不明（编号 {id}）。"
-            ),
+                why,
+            } => {
+                let end = end_ms.div_ceil(1000).saturating_mul(1000);
+                write!(
+                    f,
+                    "{}–{} 这一段的转写结果不明",
+                    crate::time::label(*start_ms),
+                    crate::time::label(end)
+                )?;
+                if !why.is_empty() {
+                    write!(f, "：{why}")?;
+                }
+                write!(f, "（编号 {id}）。")
+            }
             #[cfg(feature = "cloud")]
             Error::CloudTaskFailed(d) => with(f, "云端任务失败", d),
             #[cfg(feature = "cloud")]

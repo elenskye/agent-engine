@@ -82,6 +82,7 @@ impl Pieces for OpenAi {
                 || Failure::NotAccepted {
                     error: CloudError::new(Kind::Service, "构造上传表单失败"),
                     retry_after: None,
+                    sent: false,
                     again: false,
                 },
             )?;
@@ -91,6 +92,7 @@ impl Pieces for OpenAi {
             return Err(Failure::NotAccepted {
                 error: CloudError::new(Kind::Cancelled, "已取消"),
                 retry_after: None,
+                sent: false,
                 again: false,
             });
         }
