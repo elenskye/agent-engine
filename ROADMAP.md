@@ -1,10 +1,10 @@
 # ROADMAP
 
-发着的是 **1.6.0**（tag `v1.6.0`）。在做 **1.7.0**：新引擎 engine-image（做完）、engine-audio（六件工具做完，流式接口没做），工具 76 → 88。**下一步第 10 期**。
+发着的是 **1.6.0**（tag `v1.6.0`）。在做 **1.7.0**：新引擎 engine-image（做完）、engine-audio（做完），工具 76 → 88。**下一步第 11 期**。
 
 ## 1.7.0：图片引擎和音频引擎（在做）
 
-设计稿 `engines/image/docs/design.md`、`engines/audio/docs/design.md`；余下几期的计划、完成标准和风险在 `docs/plans/1.7.0.md`；第 1–9 期改了什么见 `CHANGELOG.md`。
+设计稿 `engines/image/docs/design.md`、`engines/audio/docs/design.md`；余下几期的计划、完成标准和风险在 `docs/plans/1.7.0.md`；第 1–10 期改了什么见 `CHANGELOG.md`。
 
 | 期 | 做什么 |
 | --- | --- |
@@ -12,7 +12,7 @@
 | 7 ✓ | 音频：解码、抽音轨、VAD、字幕、逐字稿留底（`audio_info`、`audio_prep`、`audio_read`、`audio_find`） |
 | 8 ✓ | 音频：本机转写（`audio_transcribe`，SenseVoice） |
 | 9 ✓ | 音频：云端和说话人（`audio_transcribe_cloud`：百炼、OpenAI）、`core` 的预占续期 |
-| 10 | 音频：Rust 库的流式接口；音频这一半的审核 |
+| 10 ✓ | 音频：Rust 库的流式接口；音频这一半的审核 |
 | 11 | Pith、Pomelo 最小接线（先指本机路径），连同第 2 期改了名和参数的工具 |
 | 12 | 综合审核、真验收、发 `v1.7.0`，两家改钉 |
 

@@ -37,6 +37,8 @@
 | `objc2-image-io` | `^0.3.2` | Zlib OR Apache-2.0 OR MIT | image（feature `codecs`） | Mac 上解 HEIC、AVIF，读属性，样本里编 HEIC | [crate](https://crates.io/crates/objc2-image-io) |
 | `resvg` | `^0.51.0` | Apache-2.0 OR MIT | image（feature `svg`） | SVG 解析（`usvg`）和栅格化（`tiny-skia`），系统字体排字 | [crate](https://crates.io/crates/resvg) |
 | `flate2` | `^1.1.11` | MIT OR Apache-2.0 | image（feature `svg`、`codecs`） | 限量解开 `.svgz` 和 PNG 元数据、压缩 ICC、CRC | [crate](https://crates.io/crates/flate2) |
+| `tungstenite` | `^0.30.0` | MIT OR Apache-2.0 | audio（feature `stream`） | WebSocket（百炼、OpenAI 的实时转写）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/tungstenite) |
+| `native-tls` | `^0.2.18` | MIT OR Apache-2.0 | audio（feature `stream`，只在 Mac） | 实时转写连接的系统 TLS | [crate](https://crates.io/crates/native-tls) |
 | `ureq` | `^3.5.1`（web、audio `^3.5.2`，开 `gzip`、`brotli`） | MIT OR Apache-2.0 | pdf、web、audio（feature `cloud`） | 同步 HTTP（Mathpix、抓取、Tavily、Parallel、DeepSeek、千帆、OpenAlex、云端转写）：Mac 上系统 TLS，别的平台 rustls | [crate](https://crates.io/crates/ureq) |
 | `log` | `^0.4.35` | MIT OR Apache-2.0 | pdf、web、audio（feature `cloud`） | 不直接用：编译时去掉 TRACE，免得 HTTP 依赖记下鉴权头 | [crate](https://crates.io/crates/log) |
 | `base64` | `^0.23.1` | MIT OR Apache-2.0 | audio（feature `cloud`） | 百炼直传音频的 Base64 data URL 编码 | [crate](https://crates.io/crates/base64) |

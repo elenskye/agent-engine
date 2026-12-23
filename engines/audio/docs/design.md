@@ -1,6 +1,6 @@
 # engine-audio 设计稿
 
-流式接口（§9，第 10 期）还没有代码。给 1 小时以上的中文或英文会议、课堂、访谈录音用：转成带时间点的逐字稿，能读、能找、能回到原时间点。包括读录音的信息、裁和转码、本机转写、云端转写（百炼、OpenAI）、逐字稿的留底和分页读、找，另给 Rust 调用方一个流式接口。分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接见 `toolkit.md`。
+给 1 小时以上的中文或英文会议、课堂、访谈录音用：转成带时间点的逐字稿，能读、能找、能回到原时间点。包括读录音的信息、裁和转码、本机转写、云端转写（百炼、OpenAI）、逐字稿的留底和分页读、找，另给 Rust 调用方一个流式接口。分期在 `docs/plans/1.7.0.md`；为什么这样选见 `decisions.md`；调用方怎么接见 `toolkit.md`。
 
 ## 1. 分层和 feature
 
@@ -18,7 +18,7 @@
 | `tools` | 六件工具 | `tools` |
 
 - `engine` 命令开 `tools` + `decode` + `cloud` + `local-sensevoice`。两家 App 走命令行，不直接依赖原生库；以后 Pomelo 的 Scriber 要 `stream` 时再编进去。
-- **依赖**：engine-txt（只用字幕解析）、`earshot` ^2.0、`ureq` ^3.5（和 PDF、网页同一套 TLS 配法）；Mac 上 `objc2-audio-toolbox`、`objc2-av-foundation`；`stream` 加 `tungstenite` ^0.30。体积见 engine-image 设计稿 §1 的表。
+- **依赖**：engine-txt（只用字幕解析）、`earshot` ^2.0、`ureq` ^3.5（和 PDF、网页同一套 TLS 配法）；Mac 上 `objc2-audio-toolbox`、`objc2-av-foundation`；`stream` 加 `tungstenite` ^0.30（Mac 上用系统的 TLS）。体积见 engine-image 设计稿 §1 的表。
 - **非 Mac**：默认这几块照常（读 `.vtt` / `.srt`、`audio_read`、`audio_find`、留底），其余报 `unsupported`。
 - **拿文件**：先要 `Files::local_path`，边读边算指纹、路径直接交给系统解码，大文件不整份进内存；调用方只给得出字节的写进临时文件。转写中途文件的大小或修改时间变了报 `file`，不提交。
 
@@ -60,8 +60,8 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 | --- | --- | --- | --- | --- |
 | 本机（SenseVoice） | 30 秒 | 每个字的开始时间（一格约 60 毫秒，没有结束时间） | 无 | 分片 |
 | OpenAI `gpt-transcribe` | 30 秒（一小时约 120–180 片） | 无，用切片的起止 | 无 | 分片，每片 multipart 上传 16 kHz 单声道 M4A（48 kbps） |
-| 百炼 5 分钟直传（`fun-asr-flash-2026-06-15`） | 280 秒 | 逐词时间 | 无 | 分片，Base64 直传；整片只回一句 |
-| 百炼长文件（`fun-asr`） | 整个范围（12 小时 / 2 GB；临时存储 1 GB） | 句级 + 逐词 | 有 | 整份算一片：压成 16 kHz 单声道 M4A → 临时存储 → 异步任务 → 轮询 → 取结果 |
+| 百炼 5 分钟直传（`qwen-audio-3.1-asr-flash`） | 280 秒 | 逐词时间 | 无 | 分片，Base64 直传；整片只回一句 |
+| 百炼长文件（`qwen-audio-3.1-asr-flash-filetrans`） | 整个范围（12 小时 / 2 GB；临时存储 1 GB） | 句级 + 逐词 | 有 | 整份算一片：压成 16 kHz 单声道 M4A → 临时存储 → 异步任务 → 轮询 → 取结果 |
 
 ### 4.2 切片计划
 
@@ -170,7 +170,7 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 ### 6.2 云端（`audio_transcribe_cloud`）
 
 - **选服务**（不自动换家）：`speakers: true` → 只走百炼，没有百炼的 Key 报 `auth`；写了 `service` 就只用它（`openai` 配 `speakers: true` 报 `bad_args`）；都没写时中文和 `auto` → 百炼、英文 → OpenAI，那家没有 Key 就报 `auth`，`hint` 说可以显式指定另一家。
-- **百炼的路**：要说话人 → 长文件（`fun-asr`，带 `diarization_enabled`，写了 `speaker_count` 就传给服务）；不要 → 5 分钟直传（录音不在百炼留存）。单声道的说话人区分建议两小时以内，超了提醒。
+- **百炼的路**：要说话人 → 长文件（`qwen-audio-3.1-asr-flash-filetrans`，带 `diarization_enabled`，写了 `speaker_count` 就传给服务）；不要 → 5 分钟直传（录音不在百炼留存）。单声道的说话人区分建议两小时以内，超了提醒。
 - **百炼临时存储的边界**（写进工具说明）：同一把 Key 上传，文件在百炼留 48 小时后自动清、引擎删不掉；结果链接 24 小时有效；官方写着「请勿用于生产环境」；提交了的任务未必取消得了，取消后仍可能收费。上传前查大小（压成 M4A 后一小时约 22 MB，远小于 1 GB）。
 - **安全**：只连写死的端点（北京 `https://dashscope.aliyuncs.com`、新加坡 `https://dashscope-intl.aliyuncs.com`，按 context 的地域选，不收任意网址）；结果只从 `https` 且主机名以 `.aliyuncs.com` 结尾的地址取，取的时候不带 Key、不跟重定向。百炼的任务状态里带着上传文件的签名链接（能直接下载录音，48 小时有效）：**不写进结果、日志、留底**。
 - **OpenAI**：`POST /v1/audio/transcriptions`，`model=gpt-transcribe`、`response_format=json`，可选 `languages`。
@@ -179,16 +179,16 @@ Transcript { id, recording_sha256, route, model, language, track, range: [start_
 
 | 路线 | 结果 | 计量 |
 | --- | --- | --- |
-| 百炼长文件（带说话人） | 上传凭证 → 上传 → 交任务 → 一次轮询就成功，约 4 秒；句级和逐词时间；说话人从 0 编号 | 任务的 `usage.duration` = 23 秒（**只按有声部分算**）；结果文件里另有一个全零的 token 用量，不用它 |
-| 百炼直传 | 3.4 秒；整段只回**一句**，带逐词时间和标点 | `usage.duration` = 29 秒（按整段算） |
+| 百炼长文件（带说话人） | 上传凭证 → 上传 → 交任务 → 一次轮询就成功，约 4 秒；句级和逐词时间；说话人从 0 编号 | 任务的 `usage` 带输入、输出 token 和 `duration`（只有有声部分的秒数） |
+| 百炼直传 | 3.4 秒；整段只回**一句**，带逐词时间和标点 | `usage` 带输入、输出 token 和 `duration` |
 | OpenAI（英文、中文各一次） | 各约 2.6 秒，只有全文 | `usage: {type: "duration", seconds: 26}`（整秒，往上取） |
 
 北京的 Key 用 `dashscope.aliyuncs.com` 的旧网关就通。
 
 ## 7. 花钱
 
-- **两本账**：`bailian`、`openai`。单价在清单的 `cost` 和 `rates`，单位都是「秒」：百炼北京 ¥0.00022、新加坡 ¥0.00026（长文件和直传同价），按 ¥7.2 = $1 换成美元；OpenAI $0.000075（$0.0045/分钟）。App 可以照 `Prices` 改。
-- **报价**按切片计划逐片算再加起来：每片（含重叠）往上取整到秒，不足服务最低计费的按最低计；百炼长文件按整段时长往上取整（服务只收有声部分，这是上界）。时长一律用解码数出来的采样帧，不信文件头。接着做时只报没做的片，有完成稿可用时报零。
+- **两本账**：`bailian`、`openai`。单价在清单的 `cost` 和 `rates`，单位都是「秒」：OpenAI $0.000075（$0.0045/分钟）。百炼按 token 收（长文件和直传同价，每百万输入 / 输出：北京 ¥0.8 / ¥2.7、新加坡 ¥1.094 / ¥3.427，按 ¥7.2 = $1 换），录音要多少 token 转完才知道：报价用每秒的上界（每秒 13 个输入、10 个输出；实测输入约 12.6、输出 2–6），结清照服务报的 token 算，没报才按秒。App 可以照 `Prices` 改，token 的单位名是 `input-token`、`output-token`。
+- **报价**按切片计划逐片算再加起来：每片（含重叠）往上取整到秒，不足服务最低计费的按最低计；百炼长文件按整段时长往上取整（服务只算有声部分，这是上界）。时长一律用解码数出来的采样帧，不信文件头。接着做时只报没做的片，有完成稿可用时报零。
 - **执行照报价时存的计划**：拿到设置锁后再数一遍剩余的片，比报价贵了就一个请求都不发、报 `denied`，调用方重新报价；便宜了照做。
 - **每次付费请求**都走同一套（`job/paid.rs`），接口在 `core`（`core/docs/design.md` §9「长任务的花钱」）：
   1. 剩余时间不到 90 秒就不开新请求，单个请求最多等 180 秒（直传一片 5 分钟，常要 20–30 秒）。起一个唯一的编号，先在 `state.json` 记成「不明」。

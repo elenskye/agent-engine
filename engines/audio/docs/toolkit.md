@@ -26,9 +26,37 @@
 
 - **密钥**：`bailian`（阿里云百炼）、`openai`，经 `ctx.keys` / context 的 `keys` 交。只查用得到的那家，缺了报 `auth`，不换家。
 - **地域**：context 的 `audio: {"bailian_region": "beijing" | "singapore"}`，默认北京；Key 和地域要配对。Rust 里是 `Audio.region`。别的键报错。
-- **单价**（美元，按 ¥7.2 = $1）：`bailian` 的 `second`（北京 0.0000306）、`second-singapore`（0.0000361），`openai` 的 `second`（0.000075）。用 `Prices` 改。
+- **单价**（美元，按 ¥7.2 = $1）：`openai` 的 `second`（0.000075）。百炼按 token 收：`second`（北京 0.0000052）、`second-singapore`（0.0000068）是报价用的上界，结清用 `input-token`、`output-token`（北京 0.000000111 / 0.000000375，新加坡 0.000000152 / 0.000000476）。用 `Prices` 改；改了 `second` 只改报价。
 - **账本**：`<底>/engine-audio/bailian-ledger.jsonl`、`openai-ledger.jsonl`。请求发出前就记估值，有结果再补一行差额，`Book::entries` 交回并好的；别自己逐行加。
 - **报价**：`engine call … --quote-only` 只交回报价，不执行。用户同意后加 `--yes --max-usd <报价>`，中途变贵会停下再问。要月上限的 App 先问报价再占额度。
 - **接着做**：`partial` 时把 `next` 合并进原参数再调，直到 `done`。被强杀了原样再调就接上，不重复收费。每次调用各自报价、各过一次门槛；`usage` 是这一次的净花费，会是负数（补结上回多记的），加总照加。
 - **`result_unknown`**：别自动重试。把哪一段、可能已收费告诉用户，同意了再加 `redo_unknown: "<编号>"`。
 - **隐私**：`speakers: true` 时录音在百炼的临时存储留 48 小时，引擎删不掉；接这件工具的 App 要让用户知道录音会离开本机。
+
+## 流式接口（只给 Rust）
+
+边录边转，给录音的 App 用；命令行没有。`engine-audio` 开 `stream`，要本机转写再开 `local-sensevoice`。行为细则见 `design.md` §9。
+
+```rust
+let options = Options { language: Some("zh".into()), longest: Duration::from_secs(2 * 3600), ..Default::default() };
+let mut session = Session::cloud(cloud, options, cancel)?;   // 本机：Session::local(Box::new(SenseVoice::new(dir)?), …)
+loop {
+    // 录音线程经有界通道送来的 16 kHz 单声道 i16；停了就跳出去
+    match audio.recv_timeout(Duration::from_millis(20)) {
+        Ok(block) => {
+            while let Err(PushError::Backpressure) = session.push(&block) { handle(session.poll()); }
+        }
+        Err(RecvTimeoutError::Timeout) => {}
+        Err(RecvTimeoutError::Disconnected) => break,
+    }
+    loop { match session.poll() { Poll::Pending => break, Poll::Ended => return done(session.finish()), event => handle(event) } }
+}
+done(session.finish())
+```
+
+- **单独一个线程**：会话不能跨线程，在哪个线程开就在哪个线程用到底。录音回调里只把样本送进通道，别直接 `push`：本机认一片时 `poll` 会占几百毫秒。
+- **静音也要推**，不推就是时间停了；暂停用 `finish`，恢复时另开一个，`start_ms` 填接着的位置。断线也一样：引擎不重连，`Finished.gaps` 里是说了话却没拿到文字的时间段，可以录完后用文件转写补。
+- **显示**：`Final` 追加，`Draft` 整个换掉上一次的（空的就收起来）。`Finished.segments` 是全部定稿。
+- **花钱**：`stream::quote` 只算价；`Session::cloud` 过不了门槛时交回 `StartError::Ask`，一个字节都没发，用户同意后带 `approved: true` 再开。`longest` 填得越长报价越高，到点自己收尾。单价单位是 `second-realtime`、`second-live` 和百炼的 `realtime-input-token`、`realtime-output-token`（换单价时照自己的地域填），用 `Prices` 改。
+- **选哪家**：百炼 `qwen-audio-3.1` 中英文都行、最便宜；OpenAI `Transcribe` 说完一片才出字；`Live` 边说边出字，贵近四倍；本机不联网、不花钱。
+- **测试**：开 `samples`，`Session::simulated` 接 `stream::fake::FakeLive`，照脚本回话，不联网、不记账，例子在 `tests/stream_session.rs`。
