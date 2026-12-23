@@ -22,7 +22,7 @@ use super::{
     },
     encode::{encode_piece_m4a, multipart_head_tail, normalized_language},
     flash_identity, long_identity, paid_timeout,
-    parse::{parse_bailian_flash, parse_bailian_long_result, parse_non_neg_seconds},
+    parse::{parse_bailian_flash, parse_bailian_long_result, parse_used},
     transport::{Body, Fault, Method, Request, SendError, Transport, is_valid_oss_host},
 };
 
@@ -593,8 +593,8 @@ impl LongFile {
             .get("results")
             .and_then(Value::as_array)
             .and_then(|arr| arr.first());
-        let seconds = parse_non_neg_seconds(&val["usage"]["duration"])
-            .or_else(|| first_result.and_then(|r| parse_non_neg_seconds(&r["usage"]["duration"])));
+        let used = parse_used(&val["usage"], "duration")
+            .or_else(|| first_result.and_then(|r| parse_used(&r["usage"], "duration")));
 
         let subtask_code = first_result
             .and_then(|r| r.get("code"))
@@ -618,7 +618,7 @@ impl LongFile {
             }
             "FAILED" => {
                 if is_silent {
-                    return Ok(Task::Silent { seconds });
+                    return Ok(Task::Silent { used });
                 }
                 let code = subtask_code
                     .or(output_code)
@@ -631,7 +631,7 @@ impl LongFile {
                 let result =
                     first_result.ok_or_else(|| CloudError::new(Kind::Service, "任务结果读不懂"))?;
                 match result.get("subtask_status").and_then(Value::as_str) {
-                    Some("SUCCEEDED" | "FAILED") if is_silent => Ok(Task::Silent { seconds }),
+                    Some("SUCCEEDED" | "FAILED") if is_silent => Ok(Task::Silent { used }),
                     Some("SUCCEEDED") => {
                         let url = result
                             .get("transcription_url")
@@ -642,7 +642,7 @@ impl LongFile {
                         self.validate_oss_url(url)?;
                         Ok(Task::Done {
                             url: ResultUrl::new(url.to_owned()),
-                            seconds,
+                            used,
                         })
                     }
                     Some("FAILED") => {

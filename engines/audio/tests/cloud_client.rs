@@ -70,7 +70,7 @@ fn openai_normal_parse_and_languages() {
         )
         .unwrap();
 
-    assert_eq!(answer.seconds, Some(3.0));
+    assert_eq!(answer.used.unwrap().seconds, 3.0);
     assert_eq!(answer.raw.language.as_deref(), Some("en"));
     assert!(answer.raw.usage.is_none());
     assert_eq!(answer.raw.utterances.len(), 1);
@@ -146,7 +146,7 @@ fn bailian_flash_normal_parse_and_delay_subtraction() {
         )
         .unwrap();
 
-    assert_eq!(answer.seconds, Some(2.0));
+    assert_eq!(answer.used.unwrap().seconds, 2.0);
     assert!(answer.raw.usage.is_none());
     assert_eq!(answer.raw.utterances.len(), 1);
     let u = &answer.raw.utterances[0];
@@ -201,7 +201,7 @@ fn bailian_longfile_full_flow_and_speakers() {
         "output": { "task_id": "task_abc-123", "task_status": "RUNNING" }
     });
     let poll_done = json!({
-        "model": "fun-asr",
+        "model": "qwen-audio-3.1-asr-flash-filetrans",
         "output": {
             "task_id": "task_abc-123",
             "task_status": "SUCCEEDED",
@@ -299,8 +299,8 @@ fn bailian_longfile_full_flow_and_speakers() {
         .poll(&task_id, Duration::from_secs(10), &cancel)
         .unwrap()
     {
-        Task::Done { url, seconds } => {
-            assert_eq!(seconds, Some(12.0));
+        Task::Done { url, used } => {
+            assert_eq!(used.unwrap().seconds, 12.0);
             url
         }
         other => panic!("expected Done, got {other:?}"),
@@ -585,11 +585,13 @@ fn empty_speech_and_poll_edge_statuses() {
     let lf = LongFile::new(test_key(), Region::Beijing, fake_lf);
     assert_eq!(
         lf.poll("t-1", Duration::from_secs(5), &cancel).unwrap(),
-        Task::Silent { seconds: Some(0.0) }
+        Task::Silent {
+            used: Some(Default::default())
+        }
     );
     assert_eq!(
         lf.poll("t-2", Duration::from_secs(5), &cancel).unwrap(),
-        Task::Silent { seconds: None }
+        Task::Silent { used: None }
     );
     assert_eq!(
         lf.poll("t-3", Duration::from_secs(5), &cancel).unwrap(),
@@ -1215,7 +1217,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
             &|| Duration::from_secs(10),
         )
         .unwrap();
-    assert_eq!(oa_ans.seconds, Some(3.0));
+    assert_eq!(oa_ans.used.unwrap().seconds, 3.0);
     assert!(oa_ans.raw.utterances[0].text.contains("Good morning"));
 
     // Flash Echo（中文）
@@ -1231,7 +1233,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
             &|| Duration::from_secs(10),
         )
         .unwrap();
-    assert_eq!(fl_ans.seconds, Some(3.0));
+    assert_eq!(fl_ans.used.unwrap().seconds, 3.0);
     assert!(fl_ans.raw.utterances[0].text.contains("大家好"));
 
     // LongFile Echo（解析真实 M4A 时长；先 RUNNING 一次再 SUCCEEDED）
@@ -1256,11 +1258,11 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
         lf.poll(&task_id, Duration::from_secs(10), &cancel).unwrap(),
         Task::Waiting { running: true }
     );
-    let Task::Done { url, seconds } = lf.poll(&task_id, Duration::from_secs(10), &cancel).unwrap()
+    let Task::Done { url, used } = lf.poll(&task_id, Duration::from_secs(10), &cancel).unwrap()
     else {
         panic!("expected Done on second poll");
     };
-    assert_eq!(seconds, Some(3.0));
+    assert_eq!(used.unwrap().seconds, 3.0);
     let raw = lf
         .fetch(&url, 0, Duration::from_secs(10), &cancel)
         .unwrap()
@@ -1299,11 +1301,11 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
         Task::Waiting { running: true }
     );
     assert!(hook_ran.load(Ordering::SeqCst));
-    let Task::Done { url, seconds } = lf2.poll(&tid2, Duration::from_secs(10), &cancel).unwrap()
+    let Task::Done { url, used } = lf2.poll(&tid2, Duration::from_secs(10), &cancel).unwrap()
     else {
         panic!("expected Done");
     };
-    assert_eq!(seconds, Some(20.0));
+    assert_eq!(used.unwrap().seconds, 20.0);
     let raw2 = lf2
         .fetch(&url, 0, Duration::from_secs(10), &cancel)
         .unwrap()

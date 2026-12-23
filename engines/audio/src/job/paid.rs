@@ -561,20 +561,14 @@ fn commit_answer(
     prior_estimated: bool,
     new_request: bool,
 ) -> Result<(), Error> {
+    // 秒价照提交那时的：隔天来取，价可能改过
+    let mut rate = payer.rate.clone();
+    if paid.estimate.units != 0.0 {
+        rate.usd_per_unit = paid.estimate.usd / paid.estimate.units;
+    }
     let actual = answer
-        .seconds
-        .map(|s| Usage {
-            service: paid.estimate.service.clone(),
-            unit: paid.estimate.unit.clone(),
-            units: s,
-            usd: s * if paid.estimate.units == 0.0 {
-                payer.rate.usd_per_unit
-            } else {
-                paid.estimate.usd / paid.estimate.units
-            },
-            estimated: false,
-        })
-        .unwrap_or_else(|| paid.estimate.clone());
+        .used
+        .map_or_else(|| paid.estimate.clone(), |used| rate.used(used));
     let mut raw = answer.raw;
     raw.usage = Some(actual.clone());
     draft.commit_paid(raw, &paid.id, actual.clone())?;
@@ -768,13 +762,10 @@ fn long_file<'pcm>(
             return last_error.map_or(Ok(Some(WAITING)), Err);
         }
         let timeout = job.deadline.work_remaining();
-        let error = if let Some((url, seconds)) = &link {
+        let error = if let Some((url, used)) = &link {
             let fetched = file.fetch(url, delay, timeout, job.cancel);
             if let Ok(Some(raw)) = fetched {
-                let answer = Answer {
-                    raw,
-                    seconds: *seconds,
-                };
+                let answer = Answer { raw, used: *used };
                 commit_answer(draft, &paid, answer, payer, prior_estimated, new_request)?;
                 return Ok(None);
             }
@@ -799,14 +790,14 @@ fn long_file<'pcm>(
         } else {
             match file.poll(task_id, timeout, job.cancel) {
                 Ok(Task::Waiting { .. }) => None,
-                Ok(Task::Done { url, seconds }) => {
-                    link = Some((url, seconds));
+                Ok(Task::Done { url, used }) => {
+                    link = Some((url, used));
                     continue;
                 }
-                Ok(Task::Silent { seconds }) => {
+                Ok(Task::Silent { used }) => {
                     let answer = Answer {
                         raw: Default::default(),
-                        seconds,
+                        used,
                     };
                     commit_answer(draft, &paid, answer, payer, prior_estimated, new_request)?;
                     return Ok(None);

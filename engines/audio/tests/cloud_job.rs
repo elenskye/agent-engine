@@ -104,6 +104,7 @@ impl Fixture {
             service: self.settings.route.clone(),
             unit: "second".into(),
             usd_per_unit: self.price,
+            tokens: None,
         }
     }
     fn job<'a>(&'a self, store: Option<&'a Store>, after: Option<&'a str>, fresh: bool) -> Job<'a> {

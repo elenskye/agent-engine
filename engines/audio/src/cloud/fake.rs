@@ -346,7 +346,7 @@ impl State {
                         "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/fake/{task_id}.json?sig=fake-sig"
                     );
                     json_ok(json!({
-                        "model": "fun-asr",
+                        "model": super::LONG_MODEL,
                         "output": {
                             "task_id": task_id,
                             "task_status": "SUCCEEDED",

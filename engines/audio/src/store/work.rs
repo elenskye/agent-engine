@@ -250,7 +250,7 @@ fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
     start <= end
         && (!settings.speakers
             || settings.route != "bailian"
-            || settings.model != "fun-asr"
+            || settings.model != crate::cloud::LONG_MODEL
             || plan.vad == "none"
                 && ((start == end && plan.pieces.is_empty())
                     || plan.pieces.len() == 1

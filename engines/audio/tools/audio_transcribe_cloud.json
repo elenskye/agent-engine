@@ -202,7 +202,7 @@
     "kind": "metered",
     "service": "bailian",
     "unit": "second",
-    "usd_per_unit": 3.06e-05
+    "usd_per_unit": 5.2e-06
   },
   "confirm": {
     "kind": "never"
@@ -256,7 +256,7 @@
     {
       "service": "bailian",
       "unit": "second-singapore",
-      "usd_per_unit": 3.61e-05
+      "usd_per_unit": 6.8e-06
     },
     {
       "service": "openai",

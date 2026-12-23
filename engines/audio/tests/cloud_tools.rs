@@ -203,7 +203,7 @@ mod media {
         let args = json!({"file":f.file});
         let quote = kit.prepare(TOOL, &args, &ctx).unwrap();
         assert_eq!(quote.quote().unwrap().unit, "second-singapore");
-        assert_eq!(quote.quote().unwrap().usd, 4.0 * 3.61e-5);
+        assert_eq!(quote.quote().unwrap().usd, 4.0 * 6.8e-6);
         assert_eq!(cloud.0.count(Route::Flash), 0);
         assert!(!f.ledger.base().unwrap().exists());
         let mut prices = Prices::new();
@@ -261,9 +261,9 @@ mod media {
         let prepared = kit.prepare(TOOL, &args, &ctx).unwrap();
         let quote = prepared.quote().unwrap();
         assert_eq!(quote.unit, "second");
-        assert_eq!(quote.usd, 4.0 * 3.06e-5);
+        assert_eq!(quote.usd, 4.0 * 5.2e-6);
         let out = kit.run(prepared, &ctx).unwrap();
-        assert_eq!(out.usage.unwrap().usd, 4.0 * 3.06e-5);
+        assert_eq!(out.usage.unwrap().usd, 4.0 * 5.2e-6);
         assert_eq!(cloud.0.count(Route::Flash), 1);
     }
 

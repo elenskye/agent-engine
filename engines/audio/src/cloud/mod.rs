@@ -25,11 +25,25 @@ pub use bailian::{Flash, LongFile};
 pub use openai::OpenAi;
 
 /// 各云端服务的默认单价（美元/秒），与工具清单 `audio_transcribe_cloud.json` 一致。
+/// 百炼按 token 收，秒价是按每秒 13 个输入、10 个输出 token 估的上界（实测输入 12.6、输出最多 6），只用来报价。
 pub const RATES: &[(&str, &str, f64)] = &[
-    ("bailian", "second", 3.06e-05),
-    ("bailian", "second-singapore", 3.61e-05),
+    ("bailian", "second", 5.2e-06),
+    ("bailian", "second-singapore", 6.8e-06),
     ("openai", "second", 7.5e-05),
 ];
+
+/// 按 token 收费的，输入、输出各多少美元一个。`Prices` 里的单位名见 [`TOKEN_UNITS`]。
+pub fn token_rates(service: &str, region: Region) -> Option<[f64; 2]> {
+    match (service, region) {
+        ("bailian", Region::Beijing) => Some([0.111e-6, 0.375e-6]),
+        ("bailian", Region::Singapore) => Some([0.152e-6, 0.476e-6]),
+        _ => None,
+    }
+}
+pub const TOKEN_UNITS: [&str; 2] = ["input-token", "output-token"];
+
+/// 百炼长文件用的模型。
+pub(crate) const LONG_MODEL: &str = "qwen-audio-3.1-asr-flash-filetrans";
 
 /// 按服务与地域返回计费单位名。
 pub fn unit(service: &str, region: Region) -> &'static str {
@@ -129,10 +143,17 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
-    /// 一片的原始结果；`usage` 留空，由上层按 `seconds` 结清。
+    /// 一片的原始结果；`usage` 留空，由上层按 `used` 结清。
     pub raw: Raw,
-    /// 服务回报的计费秒数。
-    pub seconds: Option<f64>,
+    pub used: Option<Used>,
+}
+
+/// 服务回报的计费用量。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Used {
+    pub seconds: f64,
+    /// 输入、输出 token；服务没报时是 `None`。
+    pub tokens: Option<[u64; 2]>,
 }
 
 /// 分片的付费后端：一片 PCM → 一个请求。
@@ -174,11 +195,11 @@ pub enum Task {
     },
     Done {
         url: ResultUrl,
-        seconds: Option<f64>,
+        used: Option<Used>,
     },
     /// 没有有效语音。
     Silent {
-        seconds: Option<f64>,
+        used: Option<Used>,
     },
     Failed {
         code: String,
@@ -221,7 +242,7 @@ pub fn openai_identity() -> Identity {
 pub fn flash_identity(region: Region) -> Identity {
     Identity {
         route: "bailian".into(),
-        model: "fun-asr-flash-2026-06-15".into(),
+        model: "qwen-audio-3.1-asr-flash".into(),
         region: Some(region.name().into()),
         precision: Precision::Sentence,
         max_piece: Some(280 * u64::from(RATE)),
@@ -232,7 +253,7 @@ pub fn flash_identity(region: Region) -> Identity {
 pub fn long_identity(region: Region) -> Identity {
     Identity {
         route: "bailian".into(),
-        model: "fun-asr".into(),
+        model: LONG_MODEL.into(),
         region: Some(region.name().into()),
         precision: Precision::Sentence,
         max_piece: None,
@@ -291,14 +312,14 @@ mod tests {
 
         let fl = flash_identity(Region::Singapore);
         assert_eq!(fl.route, "bailian");
-        assert_eq!(fl.model, "fun-asr-flash-2026-06-15");
+        assert_eq!(fl.model, "qwen-audio-3.1-asr-flash");
         assert_eq!(fl.region.as_deref(), Some("singapore"));
         assert_eq!(fl.precision, Precision::Sentence);
         assert_eq!(fl.max_piece, Some(280 * 16_000));
 
         let lf = long_identity(Region::Beijing);
         assert_eq!(lf.route, "bailian");
-        assert_eq!(lf.model, "fun-asr");
+        assert_eq!(lf.model, "qwen-audio-3.1-asr-flash-filetrans");
         assert_eq!(lf.region.as_deref(), Some("beijing"));
         assert_eq!(lf.precision, Precision::Sentence);
         assert_eq!(lf.max_piece, None);

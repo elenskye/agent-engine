@@ -7,7 +7,7 @@ use crate::{
     transcript::Word,
 };
 
-use super::Answer;
+use super::{Answer, Used};
 
 /// 非负有限整数毫秒（容忍如 `560.0` 的无小数浮点表示，拒绝负数、小数和非数字）。
 pub(crate) fn parse_ms(value: &Value) -> Option<u64> {
@@ -25,8 +25,16 @@ pub(crate) fn parse_ms(value: &Value) -> Option<u64> {
     None
 }
 
-pub(crate) fn parse_non_neg_seconds(value: &Value) -> Option<f64> {
-    value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+/// 用量对象里的秒数（在 `field` 里）和 token；没有秒数就当没报。
+pub(crate) fn parse_used(usage: &Value, field: &str) -> Option<Used> {
+    let seconds = usage[field]
+        .as_f64()
+        .filter(|n| n.is_finite() && *n >= 0.0)?;
+    let tokens = match [&usage["input_tokens"], &usage["output_tokens"]].map(Value::as_u64) {
+        [Some(input @ 1..), Some(output)] => Some([input, output]),
+        _ => None,
+    };
+    Some(Used { seconds, tokens })
 }
 
 /// 解析百炼的一句（直传和长文件共用结构）。
@@ -134,7 +142,7 @@ pub(crate) fn parse_openai(body: &[u8], piece_duration_ms: u64) -> Option<Answer
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let seconds = parse_non_neg_seconds(&val["usage"]["seconds"]);
+    let used = parse_used(&val["usage"], "seconds").map(|u| Used { tokens: None, ..u });
     let utterances = if text.trim().is_empty() {
         Vec::new()
     } else {
@@ -152,7 +160,7 @@ pub(crate) fn parse_openai(body: &[u8], piece_duration_ms: u64) -> Option<Answer
             language,
             usage: None,
         },
-        seconds,
+        used,
     })
 }
 
@@ -164,8 +172,8 @@ pub(crate) fn parse_bailian_flash(
 ) -> Option<Answer> {
     let val: Value = serde_json::from_slice(body).ok()?;
     let output = val.get("output")?.as_object()?;
-    let seconds = parse_non_neg_seconds(&val["usage"]["duration"])
-        .or_else(|| parse_non_neg_seconds(&val["output"]["usage"]["duration"]));
+    let used = parse_used(&val["usage"], "duration")
+        .or_else(|| parse_used(&val["output"]["usage"], "duration"));
 
     let sentence_val = output.get("sentence").filter(|v| !v.is_null());
     let mut utterances = if let Some(sent) = sentence_val {
@@ -206,7 +214,7 @@ pub(crate) fn parse_bailian_flash(
             language: None,
             usage: None,
         },
-        seconds,
+        used,
     })
 }
 
@@ -252,6 +260,26 @@ pub(crate) fn parse_bailian_long_result(body: &[u8], delay_ms: u64) -> Option<Ra
 mod regression_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn usage_takes_tokens_only_when_the_service_counts_them() {
+        let used = |v| parse_used(&v, "duration");
+        assert_eq!(
+            used(json!({"duration":270,"input_tokens":3371,"output_tokens":1652})),
+            Some(Used {
+                seconds: 270.0,
+                tokens: Some([3371, 1652])
+            })
+        );
+        for v in [
+            json!({"duration":3}),
+            json!({"duration":3,"input_tokens":0,"output_tokens":0}),
+        ] {
+            assert_eq!(used(v).unwrap().tokens, None);
+        }
+        assert_eq!(used(json!({"input_tokens":5,"output_tokens":1})), None);
+        assert_eq!(used(json!({"duration":-1})), None);
+    }
 
     #[test]
     fn text_without_sentences_is_never_taken_as_silence() {

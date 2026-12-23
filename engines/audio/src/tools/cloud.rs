@@ -92,6 +92,13 @@ fn select(
         service: service.into(),
         unit: unit.into(),
         usd_per_unit: ctx.prices.get(service, unit).unwrap_or(default),
+        tokens: cloud::token_rates(service, audio.region).map(|[i, o]| {
+            let [input, output] = cloud::TOKEN_UNITS;
+            [
+                ctx.prices.get(service, input).unwrap_or(i),
+                ctx.prices.get(service, output).unwrap_or(o),
+            ]
+        }),
     };
     Ok((identity, key, rate))
 }
