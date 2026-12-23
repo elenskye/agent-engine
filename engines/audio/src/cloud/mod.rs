@@ -186,6 +186,10 @@ pub enum Task {
         url: ResultUrl,
         used: Reported,
     },
+    /// 转成功了，但没给能用的下载链接；要再查。
+    NoLink {
+        used: Reported,
+    },
     /// 没有有效语音。
     Silent {
         used: Reported,

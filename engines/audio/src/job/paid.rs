@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     backend::Identity,
     cloud::{
-        Answer, Failure, Kind, Task, TaskOptions,
+        Answer, CloudError, Failure, Kind, Reported, Task, TaskOptions,
         pay::{Payer, Rate, Route},
     },
     store::{Cloud, Paid, PaidPoint as Point, Upload},
@@ -26,6 +26,8 @@ const REQUEST_MAX: Duration = Duration::from_secs(180);
 const POLL_MIN: Duration = Duration::from_secs(2);
 const UPLOADED: &str = "已上传，还没交任务";
 const WAITING: &str = "百炼还在转";
+const SHORT: &str = "百炼给的分句比全文少字，可能漏了几处";
+const READY: &str = "百炼已转好、已付费，还没取回结果";
 fn check_identity(settings: &Settings, identity: &Identity) -> Result<(), Error> {
     if settings.route != identity.route
         || settings.model != identity.model
@@ -55,7 +57,7 @@ fn new_plan(
         plan
     })
 }
-fn unknown(paid: &Paid, stored: bool, why: String) -> Error {
+fn unknown(paid: &Paid, stored: bool, charged: bool, why: String) -> Error {
     let Paid {
         id,
         start_ms,
@@ -67,6 +69,7 @@ fn unknown(paid: &Paid, stored: bool, why: String) -> Error {
             id: id.clone(),
             start_ms: *start_ms,
             end_ms: *end_ms,
+            charged,
             why,
         }
     } else {
@@ -74,6 +77,7 @@ fn unknown(paid: &Paid, stored: bool, why: String) -> Error {
             id: id.clone(),
             start_ms: *start_ms,
             end_ms: *end_ms,
+            charged,
             why,
         }
     }
@@ -88,11 +92,12 @@ fn first_unknown<'a>(requests: impl Iterator<Item = &'a Paid>) -> Option<&'a Pai
         .min_by_key(|p| (p.start_ms, p.end_ms))
 }
 fn check_unknown(states: &[(PathBuf, State)], redo: Option<&str>) -> Result<(), Error> {
-    let requests = states
-        .iter()
-        .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| &c.requests));
-    match first_unknown(requests) {
-        Some(paid) if redo != Some(&paid.id) => Err(unknown(paid, true, String::new())),
+    let clouds = || states.iter().filter_map(|(_, s)| s.cloud.as_ref());
+    match first_unknown(clouds().flat_map(|c| &c.requests)) {
+        Some(paid) if redo != Some(&paid.id) => {
+            let charged = clouds().any(|c| c.billed.contains_key(&paid.id));
+            Err(unknown(paid, true, charged, String::new()))
+        }
         _ => Ok(()),
     }
 }
@@ -149,7 +154,7 @@ pub fn quote(
             }
             return Ok(rate.estimate(0));
         }
-        let states = store.paid_states(&settings)?;
+        let states = store.paid_states(&settings, false)?;
         check_unknown(&states, redo)?;
         let candidate = selected(&states, cursor)?;
         if active_task(&states).is_some() {
@@ -263,11 +268,13 @@ fn cleanup(
         };
         let before = cloud.requests.len();
         for paid in &cloud.requests {
-            if paid.answered.is_some() {
-                settle(payer, paid, paid.answered.as_ref())?;
+            let actual = cloud.owed(paid, false);
+            if actual.is_some() {
+                settle(payer, paid, actual)?;
             }
         }
         cloud.requests.retain(|p| p.answered.is_none());
+        cloud.prune();
         if before != cloud.requests.len() {
             work.save_state(path, state)?;
         }
@@ -366,6 +373,11 @@ pub(crate) fn run_paid_reporting<'pcm>(
             .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| c.requests.iter().cloned()))
             .collect(),
         upload: task.and_then(|(s, _)| s.cloud.as_ref()?.upload.clone()),
+        billed: states
+            .iter()
+            .flat_map(|(_, s)| s.cloud.iter().flat_map(|c| c.billed.clone()))
+            .collect(),
+        short: false,
     };
     let draft = work.create_paid(&plan, identity.precision, source, cloud)?;
     draft.drop_moved()?;
@@ -419,6 +431,7 @@ fn begin(
     // 盖住的每一笔都要有编号才发。
     if let Some(p) = first_unknown(overlapping.filter(|p| payer.redo != Some(&p.id))) {
         let missing = p.clone();
+        let charged = original.billed.contains_key(&missing.id);
         let mut why = String::new();
         // 这一次给的编号记下来，不然几笔轮着要，永远凑不齐。
         if let Some(p) = original
@@ -430,7 +443,7 @@ fn begin(
             draft.save_cloud(original, Point::Settled)?;
             why = "给过编号的那一笔记下了，这一笔也同意才一起重发".into();
         }
-        return Err(unknown(&missing, true, why));
+        return Err(unknown(&missing, true, charged, why));
     }
     // 片按时间先后发：到这一片为止整段都重发过的，才由它换掉。
     let mut replaced = original.clone();
@@ -538,7 +551,7 @@ fn send(
         match result {
             Ok(reply) => return Ok(reply),
             Err(Failure::Unknown(e)) => {
-                return Err(unknown(paid, job.store.is_some(), e.to_string()));
+                return Err(unknown(paid, job.store.is_some(), false, e.to_string()));
             }
             Err(Failure::NotAccepted {
                 error,
@@ -576,16 +589,63 @@ fn commit_answer(
     prior_estimated: bool,
     new_request: bool,
 ) -> Result<(), Error> {
-    let actual = payer.rate.settled(paid, answer.used);
+    let (actual, settled) = known_usage(draft, paid, answer.used, payer);
     let mut raw = answer.raw;
     raw.usage = Some(actual.clone());
     draft.commit_paid(raw, &paid.id, actual.clone())?;
     draft.point(Point::Finish)?;
+    if !settled {
+        settle_actual(payer, paid, &actual, prior_estimated, new_request)?;
+    }
+    draft.remove_paid(&paid.id, true)
+}
+/// 百炼说转成功了，钱就已经付了：先记下用量、有准数就结清，再去取稿，取不到也不丢。
+fn bill(
+    draft: &mut Draft<'_>,
+    paid: &Paid,
+    used: Reported,
+    payer: &mut Payer<'_>,
+    prior_estimated: bool,
+    new_request: bool,
+) -> Result<(), Error> {
+    let (actual, settled) = known_usage(draft, paid, used, payer);
+    let mut cloud = draft.cloud();
+    if settled
+        || cloud
+            .billed
+            .insert(paid.id.clone(), actual.clone())
+            .as_ref()
+            == Some(&actual)
+    {
+        return Ok(());
+    }
+    draft.save_cloud(cloud, Point::Billed)?;
+    if actual.estimated {
+        return Ok(());
+    }
+    settle_actual(payer, paid, &actual, prior_estimated, new_request)
+}
+/// 眼下最准的用量，和是不是已经照它结清：记过准数的用记的，只记过估值的等到准数就换。
+fn known_usage(draft: &Draft<'_>, paid: &Paid, used: Reported, payer: &Payer<'_>) -> (Usage, bool) {
+    let now = payer.rate.settled(paid, used);
+    match draft.cloud().billed.remove(&paid.id) {
+        Some(known) if !known.estimated => (known, true),
+        Some(known) if now.estimated => (known, false),
+        _ => (now, false),
+    }
+}
+fn settle_actual(
+    payer: &mut Payer<'_>,
+    paid: &Paid,
+    actual: &Usage,
+    prior_estimated: bool,
+    new_request: bool,
+) -> Result<(), Error> {
     let before = (payer.spent.units, payer.spent.usd);
-    settle(payer, paid, Some(&actual))?;
+    settle(payer, paid, Some(actual))?;
     payer.spent.estimated = prior_estimated
         || actual.estimated && (new_request || before != (payer.spent.units, payer.spent.usd));
-    draft.remove_paid(&paid.id, true)
+    Ok(())
 }
 fn execute<'pcm>(
     job: &Job<'_>,
@@ -636,9 +696,18 @@ fn execute<'pcm>(
     let mut cloud = draft.cloud();
     if draft.done().len() == plan.pieces.len() && cloud.requests.iter().any(is_unknown) {
         cloud.requests.retain(|p| !is_unknown(p));
+        cloud.prune();
         draft.save_cloud(cloud, Point::Settled)?;
     }
+    let note = note.or(draft.cloud().short.then_some(SHORT));
     finish_draft(job, draft, resumed, before, source, note)
+}
+fn waiting(draft: &Draft<'_>, paid: &Paid) -> &'static str {
+    if draft.cloud().billed.contains_key(&paid.id) {
+        READY
+    } else {
+        WAITING
+    }
 }
 struct TimedPcm<'a> {
     pcm: &'a mut dyn Pcm,
@@ -757,7 +826,11 @@ fn long_file<'pcm>(
         draft.save_cloud(cloud, Point::Task)?;
         paid
     };
-    progress("百炼转写中");
+    progress(if draft.cloud().billed.contains_key(&paid.id) {
+        "取回转写结果"
+    } else {
+        "百炼转写中"
+    });
     let task_id = paid.task.as_deref().unwrap();
     let delay = draft.cloud().upload.map_or(0, |u| Origin::ZERO.ms(u.delay));
     let mut interval = POLL_MIN;
@@ -767,12 +840,18 @@ fn long_file<'pcm>(
     loop {
         job.cancel.check()?;
         if job.deadline.work_remaining().is_zero() {
-            return last_error.map_or(Ok(Some(WAITING)), Err);
+            return last_error.map_or(Ok(Some(waiting(draft, &paid))), Err);
         }
         let timeout = job.deadline.work_remaining();
         let error = if let Some((url, used)) = &link {
             let fetched = file.fetch(url, delay, timeout, job.cancel);
-            if let Ok(Some(raw)) = fetched {
+            if let Ok(Some((raw, short))) = fetched {
+                // 先于结果落盘：结果写完就断了，接着做的那次也知道要提醒
+                let mut cloud = draft.cloud();
+                if cloud.short != short {
+                    cloud.short = short;
+                    draft.save_cloud(cloud, Point::Billed)?;
+                }
                 let answer = Answer { raw, used: *used };
                 commit_answer(draft, &paid, answer, payer, prior_estimated, new_request)?;
                 return Ok(None);
@@ -782,7 +861,7 @@ fn long_file<'pcm>(
             {
                 failed_fetches += 1;
                 if failed_fetches == 2 {
-                    return Err(Error::Cloud(crate::cloud::CloudError::new(
+                    return Err(Error::Cloud(CloudError::new(
                         Kind::Service,
                         "暂时取不到任务结果",
                     )));
@@ -799,8 +878,13 @@ fn long_file<'pcm>(
             match file.poll(task_id, timeout, job.cancel) {
                 Ok(Task::Waiting { .. }) => None,
                 Ok(Task::Done { url, used }) => {
+                    bill(draft, &paid, used, payer, prior_estimated, new_request)?;
                     link = Some((url, used));
                     continue;
+                }
+                Ok(Task::NoLink { used }) => {
+                    bill(draft, &paid, used, payer, prior_estimated, new_request)?;
+                    Some(CloudError::new(Kind::Service, "任务结果没有能用的下载链接"))
                 }
                 Ok(Task::Silent { used }) => {
                     let answer = Answer {
@@ -810,7 +894,7 @@ fn long_file<'pcm>(
                     commit_answer(draft, &paid, answer, payer, prior_estimated, new_request)?;
                     return Ok(None);
                 }
-                Ok(Task::Failed { code }) => {
+                Ok(Task::Failed { code }) if !draft.cloud().billed.contains_key(&paid.id) => {
                     settle(payer, &paid, None)?;
                     draft.remove_paid(&paid.id, true)?;
                     payer.spent.estimated = prior_estimated;
@@ -818,10 +902,25 @@ fn long_file<'pcm>(
                     payer.sent = false;
                     return Err(Error::CloudTaskFailed(code));
                 }
-                Ok(Task::Missing) => {
-                    settle(payer, &paid, Some(&paid.estimate))?;
-                    draft.remove_paid(&paid.id, true)?;
-                    return Err(Error::CloudTaskFailed("查不到任务".into()));
+                // 任务没了，结果再也取不到：去掉任务编号，等用户同意才重做。没见过成功的，估值留着。
+                Ok(Task::Missing | Task::Failed { .. }) => {
+                    let mut cloud = draft.cloud();
+                    let billed = cloud.billed.get(&paid.id).cloned();
+                    for p in cloud.requests.iter_mut().filter(|p| p.id == paid.id) {
+                        p.task = None;
+                    }
+                    cloud.upload = None;
+                    draft.save_cloud(cloud, Point::Settled)?;
+                    if let Some(actual) = billed.as_ref().filter(|u| u.estimated) {
+                        settle_actual(payer, &paid, actual, prior_estimated, new_request)?;
+                    }
+                    let charged = billed.is_some();
+                    let why = if charged {
+                        ""
+                    } else {
+                        "百炼查不到这个任务了"
+                    };
+                    return Err(unknown(&paid, job.store.is_some(), charged, why.into()));
                 }
                 Err(e) => Some(e),
             }
@@ -833,7 +932,7 @@ fn long_file<'pcm>(
             }
             if let Some(retry_after) = e.retry_after {
                 if retry_after >= job.deadline.work_remaining() {
-                    return Ok(Some(WAITING));
+                    return Ok(Some(waiting(draft, &paid)));
                 }
                 pause = retry_after.max(POLL_MIN);
             }

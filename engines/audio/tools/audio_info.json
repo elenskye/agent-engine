@@ -79,7 +79,7 @@
     {
       "kind": "no_audio_track",
       "message": "没有这条音轨。",
-      "hint": "先用 audio_info 查可用音轨，再指定 track。",
+      "hint": "换一份带声音的文件。",
       "retry": false
     }
   ],
@@ -93,6 +93,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "examples": [
     {
       "args": {

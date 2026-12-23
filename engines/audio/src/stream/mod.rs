@@ -314,6 +314,15 @@ impl Output {
         self.segments.extend(self.assembler.add(piece, raw));
     }
 
+    /// 一片有结果了。没认出来的、回空白的都记进 `gaps`：可能只是咳一声，要不要管由调用方定。
+    fn settle(&mut self, piece: Piece, raw: Option<Raw>) {
+        let blank = |raw: &Raw| raw.utterances.iter().all(|u| u.text.trim().is_empty());
+        match raw.filter(|raw| !blank(raw)) {
+            Some(raw) => self.add(piece, raw),
+            None => self.miss(piece),
+        }
+    }
+
     /// 这片没拿到文字：记下来，照样占住位置，前后的接缝才对得上。
     fn miss(&mut self, piece: Piece) {
         self.gap([

@@ -306,7 +306,7 @@ fn bailian_longfile_full_flow_and_speakers() {
         other => panic!("expected Done, got {other:?}"),
     };
 
-    let raw = client
+    let (raw, _) = client
         .fetch(&url, 150, Duration::from_secs(10), &cancel)
         .unwrap()
         .unwrap();
@@ -396,7 +396,7 @@ fn english_word_spacing_and_mismatch_fallback() {
     else {
         panic!("expected Done");
     };
-    let raw = client
+    let (raw, _) = client
         .fetch(&url, 0, Duration::from_secs(5), &cancel)
         .unwrap()
         .unwrap();
@@ -629,7 +629,7 @@ fn empty_speech_and_poll_edge_statuses() {
 }
 
 #[test]
-fn bad_timestamps_and_invalid_task_ids_rejected() {
+fn bad_timestamps_keep_the_text_and_invalid_task_ids_are_rejected() {
     let bad_sentences = [
         // 负时间
         json!({ "begin_time": -1, "end_time": 100, "text": "a" }),
@@ -672,10 +672,11 @@ fn bad_timestamps_and_invalid_task_ids_rejected() {
         panic!("expected Done");
     };
     for _ in &bad_sentences {
-        let err = lf
-            .fetch(&url, 0, Duration::from_secs(5), &cancel)
-            .unwrap_err();
-        assert_eq!(err.kind, Kind::Service);
+        let raw = lf.fetch(&url, 0, Duration::from_secs(5), &cancel).unwrap();
+        let utterances = raw.unwrap().0.utterances;
+        assert_eq!(utterances.len(), 1);
+        assert!(utterances[0].text.starts_with('a') && utterances[0].words.is_empty());
+        assert!(utterances[0].start_ms <= utterances[0].end_ms);
     }
 
     // 非法 task_id：本地拒绝，不发请求
@@ -1115,10 +1116,13 @@ fn bad_hosts_ports_and_userinfo_are_rejected() {
             ),
         )]));
         let lf2 = LongFile::new(test_key(), Region::Beijing, fake_poll);
-        let err = lf2
+        let task = lf2
             .poll("t-host", Duration::from_secs(10), &cancel)
-            .unwrap_err();
-        assert_eq!(err.kind, Kind::Service, "transcription_url {bad}");
+            .unwrap();
+        assert!(
+            matches!(task, Task::NoLink { .. }),
+            "transcription_url {bad}"
+        );
     }
 }
 
@@ -1171,7 +1175,7 @@ fn upload_refreshes_policy_on_403_and_retries_network_up_to_3_times() {
 }
 
 #[test]
-fn a_result_without_sentences_is_broken_unless_its_text_is_empty() {
+fn a_result_without_sentences_is_never_taken_as_silence() {
     let fetch = |body: Value| {
         let done = json!({ "output": {
             "task_status": "SUCCEEDED",
@@ -1193,9 +1197,10 @@ fn a_result_without_sentences_is_broken_unless_its_text_is_empty() {
     };
     assert!(fetch(json!({ "transcripts": [] })).is_err());
     assert!(fetch(json!({ "transcripts": [{}] })).is_err());
-    assert!(fetch(json!({ "transcripts": [{ "text": "有字没有句子" }] })).is_err());
+    let whole = fetch(json!({ "transcripts": [{ "text": "有字没有句子" }] })).unwrap();
+    assert_eq!(whole.unwrap().0.utterances[0].text, "有字没有句子");
     let quiet = fetch(json!({ "transcripts": [{ "text": "" }] })).unwrap();
-    assert!(quiet.unwrap().utterances.is_empty());
+    assert!(quiet.unwrap().0.utterances.is_empty());
 }
 
 #[test]
@@ -1268,7 +1273,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
         panic!("expected Done on second poll");
     };
     assert_eq!(used.seconds, Some(3.0));
-    let raw = lf
+    let (raw, _) = lf
         .fetch(&url, 0, Duration::from_secs(10), &cancel)
         .unwrap()
         .unwrap();
@@ -1311,7 +1316,7 @@ fn fake_cloud_echo_m4a_duration_and_scripted_hook() {
         panic!("expected Done");
     };
     assert_eq!(used.seconds, Some(20.0));
-    let raw2 = lf2
+    let (raw2, _) = lf2
         .fetch(&url, 0, Duration::from_secs(10), &cancel)
         .unwrap()
         .unwrap();

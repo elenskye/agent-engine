@@ -142,6 +142,24 @@ fn text_seams_speaker_changes_and_long_sentences() {
         ("气温低至−5", "气温低至-5度", "气温低至−5度", false),
         ("今天涨了+3", "今天涨了-3点", "今天涨了+3今天涨了-3点", true),
         ("请看第三章3-5", "第三章3-5页", "请看第三章3-5页", false),
+        // 数字里的符号不同也是两个数；一样的只留一份，百分号跟着数走
+        (
+            "一共涨了3.5",
+            "一共涨了35度",
+            "一共涨了3.5一共涨了35度",
+            true,
+        ),
+        (
+            "一共花了30",
+            "一共花了$30了",
+            "一共花了30一共花了$30了",
+            true,
+        ),
+        ("一共涨了5%", "一共涨了5了", "一共涨了5%一共涨了5了", true),
+        ("一共涨了3.5%", "一共涨了3.5%了", "一共涨了3.5%了", false),
+        ("一共花了1,000", "一共花了1000元", "一共花了1,000元", false),
+        ("一共涨了5%", "一共涨了5%。", "一共涨了5%", false),
+        ("里面有呃3", "里面有呃三种", "里面有呃3种", false),
         // 对得上的长度不止一种，去掉哪么长都可能删了真说过的话
         (
             "我知道我知道",
@@ -646,11 +664,80 @@ fn words_joined_across_the_cut_keep_their_space() {
             "用Rust。",
         ),
         (vec![(cut - 200, "3.")], vec![(cut + 300, "14。")], "3.14。"),
+        // 后一片听得出是两个数：断成两句
+        (
+            vec![(cut - 100, "3.")],
+            vec![(cut - 100, "3. "), (cut + 50, "5 more.")],
+            "3.|5 more.",
+        ),
+        (
+            vec![(cut - 100, "2025.")],
+            vec![
+                (cut - 100, "2025. "),
+                (cut + 50, "2026 "),
+                (cut + 300, "begins."),
+            ],
+            "2025.|2026 begins.",
+        ),
+        // 用后一片的那个词，空格在前一片
+        (
+            vec![(cut + 50, "3. "), (cut + 200, "5 more.")],
+            vec![(cut + 50, "3.")],
+            "3.|5 more.",
+        ),
     ] {
         let right: Vec<_> = right.into_iter().map(|(t, w)| (t - next, w)).collect();
         let all = merge(&plan, &[raw(&left), raw(&right)], Precision::Sentence);
-        assert_eq!(joined(&all), want);
+        let texts: Vec<_> = all.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts.join("|"), want);
     }
+}
+
+/// 对上的一个数，后面是另一个数：两个之间的标点照分得开的那一片，不拼成一个。
+#[test]
+fn two_numbers_in_a_row_never_become_one() {
+    let (plan, cut, next) = one_cut();
+    for (left, right, after, want) in [
+        ("3.", "三。", "5人", "3。|5人"),
+        ("3.", "三、", "5和7", "3、5和7"),
+        ("3.", "3、", "5和7", "3、5和7"),
+        ("3.", "3，", "5人", "3，5人"),
+        ("3.", "3,", "5人", "3,5人"),
+        ("3.", "3。", "5人", "3。|5人"),
+        ("3.", "3. ", "5人", "3.|5人"),
+        ("3", "3、", "5人", "3、5人"),
+        ("3：", "3，", "5人", "3，5人"),
+        ("3-", "3、", "5人", "3、5人"),
+        ("三", "三、", "五人", "三、五人"),
+        ("3", "三、", "五人", "3、五人"),
+        ("3.", "三", "、5人", "3.|、5人"),
+    ] {
+        // 下一个词离得近、离得远、已经出了重叠区
+        for gap in [90, 400, 900] {
+            let l = [(cut - 100, left)];
+            let r = [(cut - 100 - next, right), (cut + gap - next, after)];
+            let all = merge(&plan, &[raw(&l), raw(&r)], Precision::Sentence);
+            let texts: Vec<_> = all.segments.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(texts.join("|"), want, "{left} {right} {after} {gap}");
+            assert!(all.segments.iter().all(|s| !s.seam), "{left} {right}");
+        }
+    }
+    // 反过来：对上的词用后一片的，前一个词只有前一片听到
+    let l = [(cut - 200, "3."), (cut + 10, " 5人")];
+    let r = [(cut + 10 - next, "5人")];
+    let all = merge(&plan, &[raw(&l), raw(&r)], Precision::Sentence);
+    let texts: Vec<_> = all.segments.iter().map(|s| s.text.trim()).collect();
+    assert_eq!(texts, ["3.", "5人"]);
+    // 句号单独成词的
+    let l = [(cut - 200, "3"), (cut - 100, ".")];
+    let r = [(cut - 200, "三。"), (cut + 200, "5人")].map(|(t, w)| (t - next, w));
+    let all = merge(&plan, &[raw(&l), raw(&r)], Precision::Sentence);
+    assert_eq!(joined(&all), "3。5人");
+    // 本来就是一个数的照旧连着
+    let l = [(cut - 100, "三"), (cut + 60, "十"), (cut + 200, "人")];
+    let r = l.map(|(t, w)| (t - next, w));
+    let all = merge(&plan, &[raw(&l), raw(&r)], Precision::Sentence);
+    assert_eq!(joined(&all), "三十人");
 }
 
 #[test]
@@ -726,6 +813,240 @@ fn no_real_word_is_lost_whatever_the_timing_error() {
         for k in 0..2 {
             let part = merge(&plan, &done[..k], Precision::Sentence);
             assert!(all.segments.starts_with(&part.segments), "case {case}");
+        }
+    }
+}
+
+/// 数字里的符号（小数点、百分号、货币、冒号、斜线……）不同就是两个数：两边都留、标切点。
+#[test]
+fn numbers_that_differ_only_in_symbols_are_both_kept() {
+    let (plan, cut, next) = one_cut();
+    let at = |words: &[&'static str], from: u64, last: &'static str| {
+        let words = [&["共"], words, &[last]].concat();
+        let words: Vec<_> = (0..)
+            .zip(words)
+            .filter(|(_, w)| !w.is_empty())
+            .map(|(i, w)| (cut - 300 + i * 60 - from, w))
+            .collect();
+        raw(&words)
+    };
+    let check = |a: &[&'static str], b: &[&'static str], same: bool| {
+        for (a, b) in [(a, b), (b, a)] {
+            let all = merge(
+                &plan,
+                &[at(a, 0, ""), at(b, next, "了。")],
+                Precision::Sentence,
+            );
+            let (text, seam) = (joined(&all), all.segments.iter().any(|s| s.seam));
+            let [a, b] = [a, b].map(|n| n.concat());
+            if same {
+                assert!(
+                    text == format!("共{a}了。") || text == format!("共{b}了。"),
+                    "{a} {b}: {text}"
+                );
+            } else {
+                let rest = text.strip_prefix(&format!("共{a}")).unwrap_or_default();
+                assert!(rest.trim_start().starts_with(&b), "{a} {b}: {text}");
+            }
+            assert_eq!(seam, !same, "{a} {b}: {all:?}");
+        }
+    };
+    for (a, b) in [
+        ("35", "3.5"),
+        ("5", "5%"),
+        ("5", "5 %"),
+        ("5", "5‰"),
+        ("5", "-5"),
+        ("5", "¥5"),
+        ("$5", "¥5"),
+        ("5", "5€"),
+        ("5", "±5"),
+        ("5", "≥5"),
+        ("5", "5°"),
+        ("5", "5+"),
+        ("5", ".5"),
+        ("130", "1:30"),
+        ("130", "1：30"),
+        ("23", "2/3"),
+        ("35", "3-5"),
+        ("35", "3~5"),
+        ("35", "3×5"),
+        ("35", "3，5"),
+        ("52", "5²"),
+        ("123", "1.2.3"),
+        ("1.23", "1.2.3"),
+        ("1000", "1.000"),
+        ("1000", "10,00"),
+        ("-3.5", "3.5"),
+        ("3.5%", "35%"),
+    ] {
+        check(&[a], &[b], false);
+    }
+    // 一个数拆成几个词的，照整个数比
+    check(&["3", "5"], &["3", ".", "5"], false);
+    check(&["5"], &["5", "%"], false);
+    check(&["¥", "5"], &["5"], false);
+    check(&["花¥", "5"], &["花", "5"], false);
+    check(&["3."], &["3.5"], false);
+    for (a, b) in [
+        ("1,000", "1000"),
+        ("1,234,567.5", "1234567.5"),
+        ("３.５％", "3.5%"),
+        ("￥5", "¥5"),
+        ("5 %", "5%"),
+        ("½", "1/2"),
+        ("3，4", "3、4"),
+        // 句子的标点不算数的一部分
+        ("5", "5。"),
+        ("5", "5."),
+        ("5", "5,"),
+        ("5", "5："),
+        ("5", "5——"),
+        ("5", "“5”"),
+        ("3.5", "3.5。"),
+        ("GPT-5", "GPT5"),
+    ] {
+        check(&[a], &[b], true);
+    }
+    check(&["3", ".", "5"], &["3", ".", "5"], true);
+    check(&["-", "3.5", "%"], &["-", "3.5", "%"], true);
+    // 两边拆成的词数不同，还是同一个数
+    check(&["5%"], &["5", "%"], true);
+    check(&["3.5"], &["3", ".", "5"], true);
+    check(&["¥5"], &["¥", "5"], true);
+    check(&["1,000"], &["1", "000"], true);
+    check(&["-3.5", "%"], &["-", "3.5%"], true);
+    // 同一个数写成汉字的；更大的数的一部分不算
+    for (a, b) in [
+        ("3", "三"),
+        ("10", "十"),
+        ("2", "两"),
+        ("3种", "三种"),
+        ("0", "零"),
+    ] {
+        check(&[a], &[b], true);
+    }
+    for (a, b) in [
+        ("3", "四"),
+        ("3", "十三"),
+        ("3", "三十"),
+        ("3", "三百"),
+        ("3", "三点五"),
+    ] {
+        check(&[a], &[b], false);
+        let split: Vec<_> = b.split_inclusive(|_| true).collect();
+        check(&[a], &split, false);
+    }
+    // 去掉句末标点正好一个汉字数字才算；带别的数字、顿号、符号的都不算
+    for (a, b) in [
+        ("3", "三。"),
+        ("3。", "三、"),
+        ("3.", "三"),
+        ("第3", "第三"),
+    ] {
+        check(&[a], &[b], true);
+    }
+    for (a, b) in [
+        ("35", "三、五"),
+        ("35", "三到五"),
+        ("35", "三五"),
+        ("5", "五%"),
+        ("5", "五 %"),
+        ("5", "-五"),
+        ("5", "¥五"),
+        ("5", "五€"),
+        ("3", "三分之一"),
+        ("3%", "百分之三"),
+        // 都是汉字的也一样
+        ("三十", "三十%"),
+        ("三五", "三、五"),
+    ] {
+        check(&[a], &[b], false);
+    }
+    check(&["5"], &["五", "%"], false);
+    check(&["5"], &["¥", "五"], false);
+    check(&["35"], &["三", "、", "五"], false);
+}
+
+/// 照真录音里的：前一片的尾巴「3。」，后一片是「三种」；句子在接缝处完了，段尾不留接字用的空格。
+#[test]
+fn tails_at_the_cut_read_like_one_take() {
+    let (plan, cut, next) = one_cut();
+    for (left, right, want, seam) in [
+        (
+            vec![(cut - 180, "呃"), (cut + 120, "3。")],
+            vec![(cut - 140, "呃"), (cut + 280, "三"), (cut + 580, "种。")],
+            vec!["呃三种。"],
+            false,
+        ),
+        (
+            vec![(cut - 460, "that "), (cut - 40, "the.")],
+            vec![
+                (cut - 380, "that "),
+                (cut - 20, "the "),
+                (cut + 220, "zoom."),
+            ],
+            vec!["that the.", "zoom."],
+            false,
+        ),
+        (
+            vec![(cut - 600, "except "), (cut - 200, "some.")],
+            vec![(cut + 220, "Input.")],
+            vec!["except some.", "Input."],
+            true,
+        ),
+    ] {
+        let right: Vec<_> = right.into_iter().map(|(t, w)| (t - next, w)).collect();
+        let all = merge(&plan, &[raw(&left), raw(&right)], Precision::Sentence);
+        let texts: Vec<_> = all.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, want);
+        for s in &all.segments {
+            assert_eq!(s.seam, seam);
+            let words: String = s.words.iter().map(|w| w.text.as_str()).collect();
+            assert_eq!(s.text, words);
+        }
+    }
+}
+
+/// 两片都认对的数，不管落在切点哪里、各拆成几个词，都只留一份、连着、不标切点。
+#[test]
+fn a_number_heard_right_by_both_sides_stays_whole() {
+    let (plan, cut, next) = one_cut();
+    let splits: [&[&[&str]]; 5] = [
+        &[&["3.5"], &["3.", "5"], &["3", ".", "5"]],
+        &[&["-3.5%"], &["-", "3.5", "%"], &["-3.", "5%"]],
+        &[&["1,000"], &["1,", "000"], &["1", ",", "000"]],
+        &[&["1:30"], &["1:", "30"]],
+        &[&["2008"], &["2", "0", "0", "8"]],
+    ];
+    for ways in splits {
+        for (a, b) in ways.iter().flat_map(|a| ways.iter().map(move |b| (a, b))) {
+            for shift in (0..=600).step_by(50) {
+                for late in [0, 80] {
+                    let start = cut - 450 + shift;
+                    let heard = |number: &[&'static str], from: u64, tail: &'static str| {
+                        let step = 200 / number.len() as u64;
+                        let mut words = vec![(start - from, "涨")];
+                        words.extend(
+                            (0..)
+                                .zip(number)
+                                .map(|(i, w)| (start + 100 + i * step - from, *w)),
+                        );
+                        words.push((start + 330 - from, tail));
+                        raw(&words)
+                    };
+                    let done = [heard(a, 0, "元"), heard(b, next - late, "元。")];
+                    let all = merge(&plan, &done, Precision::Sentence);
+                    let whole = a.concat();
+                    let texts: Vec<_> = all.segments.iter().map(|s| s.text.as_str()).collect();
+                    let want = [format!("涨{whole}元"), format!("涨{whole}元。")];
+                    assert!(
+                        matches!(texts[..], [t] if want.iter().any(|w| w == t)),
+                        "{a:?} {b:?} {shift} {late}: {texts:?}"
+                    );
+                    assert!(!all.segments[0].seam, "{a:?} {b:?} {shift} {late}");
+                }
+            }
         }
     }
 }

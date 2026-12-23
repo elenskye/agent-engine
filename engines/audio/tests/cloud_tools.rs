@@ -405,6 +405,86 @@ mod media {
     }
 
     #[test]
+    fn info_tells_a_paid_lost_result_from_an_unclear_one() {
+        for charged in [true, false] {
+            let f = Fixture::new();
+            let mut steps = vec![(Route::Poll, Outcome::Reply(404, vec![], None))];
+            if charged {
+                let done = task_done(json!({"duration":4}), json!(null));
+                let expired = Outcome::Reply(403, vec![], None);
+                steps.splice(0..0, [(Route::Poll, done), (Route::Fetch, expired)]);
+            }
+            let cloud = Arc::new(FakeCloud::scripted(steps).with_fake_encoding());
+            let kit = tools::toolkit_with(f.audio(cloud.clone()));
+            let host = LocalHost { yes: false };
+            let cancel = Cancel::new();
+            let mut ctx = host.ctx(&cancel);
+            ctx.keys = &BAILIAN;
+            let err = kit
+                .call(TOOL, &json!({"file":f.file,"speakers":true}), &ctx)
+                .unwrap_err();
+            assert_eq!((err.kind.as_str(), err.retry), ("result_unknown", false));
+            assert_eq!(err.message.contains("已付费"), charged, "{}", err.message);
+            assert_eq!(err.hint.contains("钱已经付了"), charged);
+            let info = kit
+                .call("audio_info", &json!({"file":f.file}), &ctx)
+                .unwrap();
+            let paid = info.text.contains("有一次已付费、结果取不到");
+            assert_eq!(paid, charged);
+            assert_eq!(info.text.contains("有一次请求结果不明"), !charged);
+        }
+    }
+
+    #[test]
+    fn a_finished_task_is_not_called_running_and_later_tokens_settle_it() {
+        let f = Fixture::new();
+        let clock = Arc::new(FakeClock::default());
+        let later = clock.clone();
+        let expired = Outcome::HookThen(
+            Arc::new(move || later.advance(Duration::from_secs(480))),
+            Box::new(Outcome::Reply(403, vec![], None)),
+        );
+        let tokens = json!({"duration":4,"input_tokens":50,"output_tokens":5});
+        let cloud = Arc::new(
+            FakeCloud::scripted([
+                (Route::Poll, task_done(json!({"duration":4}), json!({}))),
+                (Route::Fetch, expired),
+                (Route::Poll, task_done(tokens, json!({}))),
+            ])
+            .with_fake_encoding(),
+        );
+        let kit = tools::toolkit_with(Audio {
+            clock: Some(clock),
+            ..f.audio(cloud.clone())
+        });
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let mut ctx = host.ctx(&cancel);
+        ctx.keys = &BAILIAN;
+        let messages = RefCell::new(vec![]);
+        let progress = |p: engine_core::call::Progress| messages.borrow_mut().push(p.message);
+        ctx.progress = &progress;
+        let args = json!({"file":f.file,"speakers":true});
+        let partial = kit.call(TOOL, &args, &ctx).unwrap();
+        assert_eq!(partial.data["status"], "partial");
+        messages.borrow_mut().clear();
+        let info = kit
+            .call("audio_info", &json!({"file":f.file}), &ctx)
+            .unwrap();
+        for text in [&partial.text, &info.text] {
+            assert!(text.contains("已转好、已付费，还没取回结果"), "{text}");
+            assert!(!text.contains("还在转"), "{text}");
+        }
+        assert_eq!(kit.call(TOOL, &args, &ctx).unwrap().data["status"], "done");
+        assert!(messages.borrow().iter().any(|m| m == "取回转写结果"));
+        assert!(!messages.borrow().iter().any(|m| m == "百炼转写中"));
+        assert_eq!(cloud.count(Route::Submit), 1);
+        let entries = f.ledger.book("audio", "bailian").entries(UNIX_EPOCH);
+        let usd: f64 = entries.iter().map(|e| e.usd).sum();
+        assert!((usd - (50.0 * 0.111e-6 + 5.0 * 0.375e-6)).abs() < 1e-12);
+    }
+
+    #[test]
     fn prepared_recording_change_is_denied_even_after_other_quote() {
         let f = Fixture::new();
         let cloud = Arc::new(FakeCloud::scripted([]).with_fake_encoding());

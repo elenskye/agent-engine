@@ -99,6 +99,7 @@ pub enum Outcome {
         transcript: Transcript,
         from: usize,
         cached: bool,
+        note: Option<&'static str>,
     },
     Partial {
         id: String,
@@ -173,6 +174,7 @@ pub fn run<'pcm>(
             transcript,
             from: 0,
             cached: false,
+            note: None,
         });
     };
     // 完成稿可以在另一进程重转时直接读取。
@@ -231,7 +233,7 @@ fn cached(job: &Job<'_>, source: Source, f: Finished, seen: u32) -> Result<Outco
     if job.deadline.remaining().is_zero() {
         return Err(timeout());
     }
-    finished(f, seen, true)
+    finished(f, seen, true, None)
 }
 
 fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {
@@ -239,7 +241,12 @@ fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {
     let seen = seen.parse::<u32>().map_err(|_| Error::StaleCursor)?;
     Ok((id, seen))
 }
-fn finished(f: Finished, seen: u32, cached: bool) -> Result<Outcome, Error> {
+fn finished(
+    f: Finished,
+    seen: u32,
+    cached: bool,
+    note: Option<&'static str>,
+) -> Result<Outcome, Error> {
     let from = seen as usize;
     if from > f.transcript.segments.len() {
         return Err(Error::StaleCursor);
@@ -248,6 +255,7 @@ fn finished(f: Finished, seen: u32, cached: bool) -> Result<Outcome, Error> {
         transcript: f.transcript,
         from,
         cached,
+        note,
     })
 }
 fn timeout() -> Error {
@@ -300,7 +308,7 @@ fn finish_draft(
     source.check(job.source)?;
     if draft.done().len() == plan.pieces.len() {
         let f = draft.finish(merged.segments, merged.speakers)?;
-        return finished(f, seen, false);
+        return finished(f, seen, false, note);
     }
     let id = draft.state().id();
     let total = merged.segments.len() as u32;

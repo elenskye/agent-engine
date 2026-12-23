@@ -228,6 +228,8 @@ struct Reader {
     /// 认第几次时叫取消。
     cancel_at: Option<(usize, Cancel)>,
     fail_at: Option<usize>,
+    /// 第几次什么都没认出来。
+    blank_at: Option<usize>,
 }
 
 impl Reader {
@@ -239,6 +241,7 @@ impl Reader {
             took: Duration::from_millis(100),
             cancel_at: None,
             fail_at: None,
+            blank_at: None,
         }
     }
 }
@@ -259,6 +262,9 @@ impl Backend for Reader {
         request.cancel.check()?;
         if self.fail_at == Some(n) {
             return Err(Error::Internal("坏了".into()));
+        }
+        if self.blank_at == Some(n) {
+            return Ok(Raw::default());
         }
         Ok(Raw {
             utterances: vec![Utterance {
@@ -1035,4 +1041,61 @@ fn a_stalled_connection_just_waits() {
     desk.fake.0.borrow_mut().blocked = false;
     drain(&mut session);
     assert_eq!(desk.fake.0.borrow().sent.len(), 192_000);
+}
+
+#[test]
+fn speech_sent_but_never_finalized_is_a_gap() {
+    // 说了多久（毫秒）、定稿到哪、漏了哪段
+    for (talk, covered, gaps) in [
+        (&[(496, TALK)][..], None, vec![[0, 496]]),
+        (&[(5000, TALK)], None, vec![[0, 5000]]),
+        // 正常说完，只比句尾多出一点
+        (&[(5000, TALK)], Some(4950), vec![]),
+        (&[(5000, TALK)], Some(4800), vec![]),
+        (&[(5000, TALK), (2000, 0)], Some(4800), vec![]),
+        // 半句没出字
+        (&[(5000, TALK)], Some(4500), vec![[4500, 5000]]),
+        // 后一句再短也没听过；定稿只碰到它垫的边
+        (
+            &[(2000, TALK), (400, 0), (320, TALK), (2000, 0)],
+            Some(2100),
+            vec![[2200, 3040]],
+        ),
+        (
+            &[(2000, TALK), (400, 0), (320, TALK), (2000, 0)],
+            Some(2300),
+            vec![[2300, 3040]],
+        ),
+    ] {
+        let desk = Desk::new();
+        let mut session = desk.start(BEIJING, 10).unwrap();
+        let pcm = signal(talk);
+        feed(&mut session, &desk.clock, &pcm);
+        assert_eq!(desk.fake.0.borrow().sent.len(), pcm.len());
+        if let Some(end) = covered {
+            desk.fake.say(sentence(0, end, "收到了。"));
+        }
+        let gone = Err(Fault::Disconnected);
+        desk.fake.0.borrow_mut().inbox.push_back(gone);
+        let done = session.finish();
+        assert_eq!(done.end, End::Disconnected);
+        assert_eq!(done.gaps, gaps, "{talk:?} {covered:?}");
+    }
+}
+
+#[test]
+fn local_blanks_are_gaps_but_not_failures() {
+    let desk = Desk::new();
+    let mut session = desk.local(Reader {
+        blank_at: Some(2),
+        ..Reader::new(&desk)
+    });
+    session
+        .push(&signal(&[(2000, TALK), (2000, 0), (2000, TALK)]))
+        .unwrap();
+    let done = session.finish();
+    assert_eq!(done.end, End::Completed);
+    assert_eq!(texts(&done.segments), ["第3次。"]);
+    assert_eq!(done.gaps.len(), 1);
+    assert_eq!(done.gaps[0][0], 0);
 }

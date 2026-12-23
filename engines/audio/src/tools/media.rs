@@ -1,4 +1,4 @@
-use super::{Audio, Input, bad, error, times, track};
+use super::{Audio, Input, bad, error, rounded_end, times, track};
 use crate::{
     Error,
     decode::{self, Format},
@@ -113,10 +113,12 @@ pub(super) fn info(
                     .collect();
                 if !pending.is_empty() {
                     for request in &pending {
-                        text.push_str(if request.task.is_some() {
-                            "，百炼还在转"
-                        } else {
-                            "，有一次请求结果不明"
+                        let paid = cloud.billed.contains_key(&request.id);
+                        text.push_str(match (request.task.is_some(), paid) {
+                            (true, true) => "，百炼已转好、已付费，还没取回结果",
+                            (true, false) => "，百炼还在转",
+                            (false, true) => "，有一次已付费、结果取不到",
+                            (false, false) => "，有一次请求结果不明",
                         });
                     }
                     item["requests"] = json!(pending.iter().map(|p| &p.id).collect::<Vec<_>>());
@@ -156,9 +158,10 @@ pub(super) fn prep(
     }
     let first = origin.ms(0);
     let last = origin.ms(frames);
+    let end = rounded_end(end, last);
     // 不写范围的不在这里查：不到半毫秒的录音起止取整后一样，按帧才看得出有没有。
     if start.is_some_and(|a| a < first || a >= last)
-        || end.is_some_and(|b| b <= start.unwrap_or(first) || b.saturating_sub(last) >= 1000)
+        || end.is_some_and(|b| b <= start.unwrap_or(first) || b > last)
     {
         return Err(bad(format!(
             "裁切范围不合法，这条音轨从 {} 到 {}",

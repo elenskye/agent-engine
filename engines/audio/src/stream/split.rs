@@ -44,6 +44,8 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Slice {
     pub piece: Piece,
+    /// `piece.speech` 各段没垫边的样子。
+    pub spoken: Vec<[Frame; 2]>,
     pub pcm: Vec<i16>,
 }
 
@@ -293,6 +295,7 @@ impl Splitter {
                 cut: [self.left, None],
                 speech: self.padded(&self.speech, start, end),
             },
+            spoken: self.speech.clone(),
             pcm: self.audio(start, end).to_vec(),
         };
         self.floor = end;
@@ -332,6 +335,7 @@ impl Splitter {
                 cut: [self.left, Some(cut)],
                 speech: self.padded(&all, start, (last + self.pad()).min(end)),
             },
+            spoken: all.iter().map(|s| [s[0], s[1].min(end)]).collect(),
             pcm: self.audio(start, end).to_vec(),
         };
         self.left = Some(cut);

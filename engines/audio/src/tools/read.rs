@@ -1,4 +1,4 @@
-use super::{Audio, Input, bad, error, times, track};
+use super::{Audio, Input, bad, error, rounded_end, times, track};
 use crate::{
     Error, decode,
     limits::{MAX_FILE_BYTES, READ_CHARS},
@@ -218,19 +218,20 @@ impl Document {
         } else {
             let range = match filter.time {
                 [None, None] => None,
-                [Some(a), Some(b)] => Some([a, b]),
                 [a, b] => {
                     let tracks = store.tracks(&input.recording).map_err(error)?;
-                    let bounds = if let Some(t) = tracks.get(&filter.track) {
-                        [t.origin.ms(0), t.origin.ms(t.frames)]
+                    let (bounds, whole) = if let Some(t) = tracks.get(&filter.track) {
+                        ([t.origin.ms(0), t.origin.ms(t.frames)], true)
                     } else {
-                        store
+                        let state = store
                             .best(&input.recording, filter.track, None)
                             .map_err(error)?
                             .ok_or_else(missing)?
-                            .state
-                            .covers
+                            .state;
+                        (state.covers, state.settings.range.is_none())
                     };
+                    // 只盖住一段的稿，它的终点不是音轨的终点。
+                    let b = if whole { rounded_end(b, bounds[1]) } else { b };
                     Some([a.unwrap_or(bounds[0]), b.unwrap_or(bounds[1])])
                 }
             };

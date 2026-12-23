@@ -69,7 +69,7 @@ impl Local {
         self.drafted = 0;
         match raw {
             Ok(raw) => {
-                out.add(slice.piece, raw);
+                out.settle(slice.piece, Some(raw));
                 // 强切的那片还扣着最后一句，先当临时文字给。
                 out.draft = self.drafts.then(|| out.preview(vec![]));
                 Ok(())

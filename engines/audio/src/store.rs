@@ -142,6 +142,26 @@ pub struct State {
 pub struct Cloud {
     pub requests: Vec<Paid>,
     pub upload: Option<Upload>,
+    /// 百炼说转成功了、结果还没取回来的：请求编号 → 用量。报了准数的已经照它结清，估的等取回来再结。
+    /// 对应的请求没了任务编号，就是再也取不到了。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub billed: BTreeMap<String, engine_core::call::Usage>,
+    /// 取回的分句比全文少字，头一次交回完成稿时要提醒。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
+}
+impl Cloud {
+    /// 这一笔现在能结清的用量。估的先不结，结了就改不了；任务没了、整版要删（`last`）才照估的结。
+    pub(crate) fn owed<'a>(
+        &'a self,
+        paid: &'a Paid,
+        last: bool,
+    ) -> Option<&'a engine_core::call::Usage> {
+        paid.answered.as_ref().or_else(|| {
+            let known = self.billed.get(&paid.id)?;
+            (last || paid.task.is_none() || !known.estimated).then_some(known)
+        })
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -616,7 +636,10 @@ impl Store {
                     sync_dir(&dir)?;
                 } else {
                     // 未知格式、未知字段或损坏的状态保留，不能判断其是否待结清。
-                    let state = read_state(&path)?;
+                    let mut state = read_state(&path)?;
+                    if let Some(state) = &mut state {
+                        self.recover_tail(&path, state, false)?;
+                    }
                     if state.is_none()
                         && path.join("state.json").exists()
                         && (!forget
@@ -630,7 +653,7 @@ impl Store {
                     {
                         let book = self.ledger.book("audio", &state.settings.route);
                         for paid in &cloud.requests {
-                            if let Some(actual) = &paid.answered {
+                            if let Some(actual) = cloud.owed(paid, forget) {
                                 book.finish_request(
                                     &paid.id,
                                     Some(&engine_core::spend::Entry::of("audio", actual)),

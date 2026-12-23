@@ -10,6 +10,17 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
 };
 
+/// `pieces.jsonl` 的一行。付费的多记是哪次请求、第几片，强退后靠它认回来；本机的和以前写的没有。
+#[derive(Serialize, Deserialize)]
+struct Line {
+    #[serde(flatten)]
+    raw: Raw,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<u32>,
+}
+
 pub struct Work {
     store: Store,
     settings: Settings,
@@ -244,6 +255,60 @@ impl Store {
         }
         Ok(Some(done))
     }
+
+    /// 结果写完了、状态没来得及改就断了：尾行对得上还没结果的那次请求，就在 `state` 里补提交，
+    /// 等着结清。对不上、不完整的不管，由 [`Work::resume`] 截掉。`sync` 是接着要写状态，先刷盘。
+    pub(super) fn recover_tail(
+        &self,
+        path: &Path,
+        state: &mut State,
+        sync: bool,
+    ) -> Result<(), Error> {
+        let Some(cloud) = &mut state.cloud else {
+            return Ok(());
+        };
+        if state.status != Status::Running || cloud.requests.iter().all(|p| p.answered.is_some()) {
+            return Ok(());
+        }
+        let mut file = match private_options()
+            .read(true)
+            .write(sync)
+            .open(path.join("pieces.jsonl"))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        file.seek(SeekFrom::Start(state.committed))?;
+        let mut bytes = Vec::new();
+        BufReader::new(&file).read_until(b'\n', &mut bytes)?;
+        if bytes.last() != Some(&b'\n') {
+            return Ok(());
+        }
+        let Ok(Line {
+            raw: Raw {
+                usage: Some(actual),
+                ..
+            },
+            request: Some(id),
+            piece: Some(piece),
+        }) = serde_json::from_slice(&bytes)
+        else {
+            return Ok(());
+        };
+        let Some(paid) = cloud.requests.iter_mut().find(|p| {
+            p.id == id && p.answered.is_none() && p.piece == piece && piece == state.pieces
+        }) else {
+            return Ok(());
+        };
+        if sync {
+            file.sync_all()?;
+        }
+        paid.answered = Some(actual);
+        state.pieces += 1;
+        state.committed += bytes.len() as u64;
+        Ok(())
+    }
 }
 
 pub(super) fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
@@ -314,8 +379,14 @@ impl Draft<'_> {
         }
         // 写到中途出错，必须重新打开，从磁盘提交点恢复。
         self.failed = true;
+        let line = Line {
+            raw,
+            request: answered.as_ref().map(|(id, _)| (*id).to_owned()),
+            piece: answered.as_ref().map(|_| self.state.pieces),
+        };
         let mut bytes =
-            serde_json::to_vec(&raw).map_err(|_| Error::Internal("无法保存片结果".into()))?;
+            serde_json::to_vec(&line).map_err(|_| Error::Internal("无法保存片结果".into()))?;
+        let raw = line.raw;
         bytes.push(b'\n');
         let mut state = self.state.clone();
         state.pieces += 1;
@@ -384,7 +455,7 @@ impl Draft<'_> {
 #[cfg(feature = "cloud")]
 impl Work {
     pub(crate) fn paid_states(&self) -> Result<Vec<(PathBuf, State)>, Error> {
-        self.store.paid_states(&self.settings)
+        self.store.paid_states(&self.settings, true)
     }
     pub(crate) fn save_state(&self, path: &Path, state: &State) -> Result<(), Error> {
         self.store
@@ -401,6 +472,7 @@ impl Work {
                 cloud.requests.retain(|p| !moved.contains(&p.id));
                 moved.extend(cloud.requests.iter().map(|p| p.id.clone()));
                 if cloud.requests.len() != before {
+                    cloud.prune();
                     if state.pieces == 0 && cloud.requests.is_empty() {
                         self.store.remove_version(&path)?;
                         continue;
@@ -483,6 +555,7 @@ impl Draft<'_> {
     pub(crate) fn remove_paid(&mut self, id: &str, clear_upload: bool) -> Result<(), Error> {
         let mut cloud = self.cloud();
         cloud.requests.retain(|p| p.id != id);
+        cloud.prune();
         if clear_upload {
             cloud.upload = None;
         }
@@ -496,14 +569,32 @@ impl Draft<'_> {
 }
 
 #[cfg(feature = "cloud")]
+impl Cloud {
+    /// 请求了结了，它的实际用量也不用再留。
+    pub(crate) fn prune(&mut self) {
+        let Self {
+            requests, billed, ..
+        } = self;
+        billed.retain(|id, _| requests.iter().any(|p| p.id == *id));
+    }
+}
+#[cfg(feature = "cloud")]
 impl Store {
-    pub(crate) fn paid_states(&self, settings: &Settings) -> Result<Vec<(PathBuf, State)>, Error> {
+    /// 各版的状态，新的在前；写完了没记上的结果已经认回来。只看的（报价）`for_write` 给 `false`。
+    pub(crate) fn paid_states(
+        &self,
+        settings: &Settings,
+        for_write: bool,
+    ) -> Result<Vec<(PathBuf, State)>, Error> {
         let key = settings.fingerprint();
         let mut result = vec![];
         for path in entries(&self.recording(&settings.recording)?)? {
             if version_name(&path).is_some_and(|(k, _)| k == key) {
                 match read_state(&path)? {
-                    Some(s) => result.push((path, s)),
+                    Some(mut s) => {
+                        self.recover_tail(&path, &mut s, for_write)?;
+                        result.push((path, s));
+                    }
                     None if path.join("state.json").exists() => {
                         // 写坏的 forget 能删；JSON 好的是别的版本写的，forget 也留着（可能有没结清的请求）。
                         let newer =

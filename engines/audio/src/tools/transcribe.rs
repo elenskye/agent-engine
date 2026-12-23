@@ -1,4 +1,4 @@
-use super::{Audio, Input, bad, error, read, times, track};
+use super::{Audio, Input, bad, error, read, rounded_end, times, track};
 use crate::{
     Error,
     backend::{Backend, Identity, Raw, Request, local_identity},
@@ -209,6 +209,7 @@ impl Work {
         };
         let first = bounds.origin.ms(0);
         let last = bounds.origin.ms(bounds.frames);
+        let end = rounded_end(end, last);
         let range_error = || {
             bad(format!(
                 "转写范围不合法，这条音轨从 {} 到 {}（{}–{} 毫秒）",
@@ -219,7 +220,7 @@ impl Work {
             ))
         };
         if start.is_some_and(|a| a < first || a >= last)
-            || end.is_some_and(|b| b >= last + 1000 || b <= first)
+            || end.is_some_and(|b| b > last || b <= first)
         {
             return Err(range_error());
         }
@@ -392,6 +393,7 @@ pub(super) fn render(
             transcript,
             from,
             cached,
+            note,
         } => (
             transcript.id.clone(),
             from,
@@ -401,7 +403,7 @@ pub(super) fn render(
             transcript.range[1],
             None,
             Some(transcript),
-            None,
+            note,
         ),
         Outcome::Partial {
             id,

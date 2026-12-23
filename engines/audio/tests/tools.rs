@@ -1287,3 +1287,144 @@ fn a_hit_across_overlapping_cues_covers_both() {
         (&json!(0), &json!(10000))
     );
 }
+
+#[test]
+fn a_subtitle_missing_a_blank_line_keeps_both_cues() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tight.vtt");
+    fs::write(
+        &file,
+        "WEBVTT\n\n00:01.000 --> 00:02.000\nhello\n00:02.000 --> 00:03.000\nworld\n",
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let out = tools::call("audio_read", &json!({"file":file}), &ctx).unwrap();
+    assert_eq!(out.data["total"], 2);
+    assert_eq!(out.data["segments"][0]["text"], "hello");
+}
+
+#[test]
+fn a_hit_needs_a_word_inside_the_asked_time() {
+    use engine_audio::transcript::{Segment, Word};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fake.wav");
+    fs::write(&file, b"recording").unwrap();
+    let ledger = Ledger::At(dir.path().join("store"));
+    let word = |start_ms, end_ms, text: &str| Word {
+        start_ms,
+        end_ms,
+        text: text.into(),
+    };
+    let segment = |n, start_ms, end_ms, text: &str, words| Segment {
+        n,
+        start_ms,
+        end_ms,
+        speaker: None,
+        seam: false,
+        text: text.into(),
+        words,
+    };
+    samples::fake_transcript(
+        &Store::at(&ledger).unwrap(),
+        &file,
+        vec![
+            segment(
+                1,
+                1000,
+                2000,
+                "甲乙",
+                vec![word(1000, Some(1500), "甲"), word(1800, Some(2000), "乙")],
+            ),
+            // 没有逐字时间的照整段算
+            segment(2, 5000, 6000, "丙丁", vec![]),
+        ],
+    )
+    .unwrap();
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        ..Default::default()
+    });
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    for (query, start, end, total) in [
+        // 两个字中间的停顿
+        ("甲乙", "1.55", "1.75", 0),
+        ("甲乙", "1.4", "1.75", 1),
+        ("甲乙", "1.55", "1.9", 1),
+        ("甲乙", "1", "2", 1),
+        ("丙丁", "5.5", "5.6", 1),
+    ] {
+        let args = json!({"file":file,"query":query,"start":start,"end":end});
+        let out = kit.call("audio_find", &args, &ctx).unwrap();
+        assert_eq!(out.data["total"], total, "{args}");
+        assert_eq!(out.data["hits"].as_array().unwrap().len(), total);
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_end_rounded_past_the_track_finds_the_same_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("short.wav");
+    samples::wav(&file, 16000, 1, &vec![0; 8500 * 16]).unwrap();
+    let ledger = Ledger::At(dir.path().join("store"));
+    let store = Store::at(&ledger).unwrap();
+    samples::fake_transcript(
+        &store,
+        &file,
+        vec![engine_audio::transcript::Segment {
+            n: 1,
+            start_ms: 8000,
+            end_ms: 8500,
+            text: "甲".into(),
+            speaker: None,
+            seam: false,
+            words: vec![],
+        }],
+    )
+    .unwrap();
+    let kit = tools::toolkit_with(Audio {
+        ledger,
+        backend: Some(Arc::new(|| {
+            Box::new(Mock {
+                clock: Arc::new(FakeClock::default()),
+                identity: Identity {
+                    model: "fake".into(),
+                    ..engine_audio::backend::local_identity()
+                },
+            })
+        })),
+        ..Default::default()
+    });
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    let args = json!({"file":file,"end":"9"});
+    // 没记下音轨边界时，照盖住整条的那份稿的终点
+    let read = kit.call("audio_read", &args, &ctx).unwrap();
+    assert_eq!(read.data["total"], 1);
+    let done = kit.call("audio_transcribe", &args, &ctx).unwrap();
+    assert_eq!(done.data["cached"], true);
+    assert_eq!(done.data["end_ms"], 8500);
+    for range in [json!({"end":"9"}), json!({"start":"0","end":"9.4"})] {
+        let mut args = range.clone();
+        args["file"] = json!(file);
+        let read = kit.call("audio_read", &args, &ctx).unwrap();
+        assert_eq!(read.data["total"], 1, "{range}");
+        args["query"] = json!("甲");
+        let found = kit.call("audio_find", &args, &ctx).unwrap();
+        assert_eq!(found.data["total"], 1, "{range}");
+    }
+    // 差了一秒以上就不是取整，三处都不认
+    for (tool, kind) in [
+        ("audio_transcribe", "bad_args"),
+        ("audio_read", "no_transcript"),
+        ("audio_find", "no_transcript"),
+    ] {
+        let mut args = json!({"file":file,"end":"9.5"});
+        if tool == "audio_find" {
+            args["query"] = json!("甲");
+        }
+        assert_eq!(kit.call(tool, &args, &ctx).unwrap_err().kind, kind);
+    }
+}

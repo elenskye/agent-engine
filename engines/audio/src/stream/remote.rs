@@ -23,6 +23,8 @@ const SECOND: Frame = RATE as Frame;
 const IN_FLIGHT: usize = 8;
 const ANSWER: Duration = Duration::from_secs(60);
 const FAILURES: u32 = 3;
+/// 百炼的句尾比语音检测早这么多以内，算说完了。
+const TAIL: Frame = 300 * FRAMES_PER_MS;
 
 impl From<Fault> for Stop {
     fn from(fault: Fault) -> Self {
@@ -82,6 +84,12 @@ impl Drop for Wire {
     }
 }
 
+/// 一段有人说话的音频：垫了边的，和没垫的。
+struct Voiced {
+    padded: [Frame; 2],
+    spoken: [Frame; 2],
+}
+
 pub(super) struct Bailian {
     wire: Wire,
     /// 还没发的。
@@ -94,7 +102,7 @@ pub(super) struct Bailian {
     done: bool,
     /// 只用来知道哪里有人说话：断了的时候说得出漏了哪几段。
     splitter: Splitter,
-    heard: Vec<Piece>,
+    heard: Vec<Voiced>,
     /// 定稿到哪了。
     covered: Frame,
 }
@@ -113,6 +121,12 @@ impl Bailian {
             heard: vec![],
             covered: 0,
         }
+    }
+
+    fn note(&mut self, slice: Slice) {
+        let both = slice.piece.speech.into_iter().zip(slice.spoken);
+        self.heard
+            .extend(both.map(|(padded, spoken)| Voiced { padded, spoken }));
     }
 
     fn receive(&mut self, out: &mut Output) -> Result<(), Stop> {
@@ -215,10 +229,10 @@ impl Lane for Bailian {
 
     fn step(&mut self, turn: &Turn, out: &mut Output) -> Result<Step, Stop> {
         while let Some(slice) = self.splitter.next() {
-            self.heard.push(slice.piece);
+            self.note(slice);
         }
         let covered = self.covered;
-        self.heard.retain(|p| p.frames[1] > covered);
+        self.heard.retain(|v| v.spoken[1] > covered);
         self.receive(out)?;
         self.wire.meter.write(turn.lock);
         if turn.sending() {
@@ -236,22 +250,16 @@ impl Lane for Bailian {
 
     fn close(&mut self, until: Duration, out: &mut Output) {
         while let Some(slice) = self.splitter.finish() {
-            self.heard.push(slice.piece);
+            self.note(slice);
         }
         // 服务说做完了，发出去的就都听过了；没出字的是它认为没有话。
         let heard = if self.done { self.sent } else { self.covered };
-        for piece in &self.heard {
-            for speech in &piece.speech {
-                let from = speech[0].max(heard);
-                // 语音段两头垫过边，比服务的句尾多出一点不算漏；没发出去的一点也算。
-                let slack = if speech[1] > self.sent {
-                    0
-                } else {
-                    600 * FRAMES_PER_MS
-                };
-                if speech[1] > from + slack {
-                    out.gap([from, speech[1]]);
-                }
+        for Voiced { padded, spoken } in &self.heard {
+            // 定稿盖住了前面的，比句尾多出一点不算漏；一点没盖住的、没发出去的，再短也算。
+            let partly = heard > spoken[0] && spoken[1] <= self.sent;
+            let rest = spoken[1].saturating_sub(heard.max(spoken[0]));
+            if rest > if partly { TAIL } else { 0 } {
+                out.gap([padded[0].max(heard), padded[1]]);
             }
         }
         self.wire.close(until);
@@ -281,14 +289,6 @@ struct Waiting {
     draft: String,
     /// 有回音了；里面是 `None` 就是没认出来。
     answer: Option<Option<Raw>>,
-}
-
-fn deliver(w: Waiting, out: &mut Output) {
-    let blank = |raw: &Raw| raw.utterances.iter().all(|u| u.text.trim().is_empty());
-    match w.answer.flatten().filter(|raw| !blank(raw)) {
-        Some(raw) => out.add(w.piece, raw),
-        None => out.miss(w.piece),
-    }
 }
 
 pub(super) struct OpenAi {
@@ -391,7 +391,7 @@ impl OpenAi {
             } else {
                 self.failures += 1;
             }
-            deliver(w, out);
+            out.settle(w.piece, w.answer.flatten());
             if self.failures == FAILURES {
                 return Err(Stop::End(End::Failed(Error::Cloud(CloudError::new(
                     Kind::Service,
@@ -534,7 +534,7 @@ impl Lane for OpenAi {
 
     fn close(&mut self, until: Duration, out: &mut Output) {
         while let Some(w) = self.waiting.pop_front() {
-            deliver(w, out);
+            out.settle(w.piece, w.answer.flatten());
         }
         if let Some(slice) = self.closed.take() {
             out.miss(slice.piece);

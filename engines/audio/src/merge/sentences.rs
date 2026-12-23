@@ -32,7 +32,7 @@ pub(super) fn emit(
         {
             break;
         }
-        split_long(plan, &tokens[at..=i], segments, speakers);
+        split_long(plan, &mut tokens[at..=i], segments, speakers);
         at = i + 1;
     }
 }
@@ -97,13 +97,13 @@ fn sentence_end(sentence: &[Token], next: Option<&Token>) -> bool {
     !(previous.ends_with(|c: char| c.is_ascii_digit())
         && !sentence
             .last()
-            .is_some_and(|t| t.text.ends_with(char::is_whitespace))
+            .is_some_and(|t| t.spaced || t.text.ends_with(char::is_whitespace))
         && next.is_some_and(|n| n.text.starts_with(|c: char| c.is_ascii_digit())))
 }
 
 fn split_long(
     plan: &Plan,
-    tokens: &[Token],
+    tokens: &mut [Token],
     segments: &mut Vec<Segment>,
     speakers: &mut HashMap<u32, u32>,
 ) {
@@ -128,7 +128,11 @@ fn split_long(
                 })
                 .unwrap();
         }
-        let slice = &tokens[at..end];
+        let slice = &mut tokens[at..end];
+        let (_, before) = slice.split_last_mut().expect("至少一个词");
+        for token in before.iter_mut().filter(|t| t.spaced) {
+            token.text.push(' ');
+        }
         let first = &slice[0];
         let last = slice.last().unwrap();
         let start_ms = plan.origin.ms(first.start);

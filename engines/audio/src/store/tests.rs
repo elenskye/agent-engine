@@ -255,11 +255,17 @@ fn locks_are_close_on_exec_and_private() {
     let mut work = store.begin(&s).unwrap();
     finish(&mut work, &plan());
     let mut child = std::process::Command::new("sleep")
-        .arg("2")
+        .arg("60")
         .spawn()
         .unwrap();
     drop(work);
-    let acquired = store.begin(&s);
+    // 别的测试同时在起子进程时，那一瞬间锁也算被拿着：等一下再试
+    let start = std::time::Instant::now();
+    let mut acquired = store.begin(&s);
+    while acquired.is_err() && start.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        acquired = store.begin(&s);
+    }
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(acquired.is_ok());

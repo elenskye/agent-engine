@@ -46,6 +46,7 @@ fn partial_replays_and_resumes() {
         transcript,
         from,
         cached: false,
+        ..
     } = run(&job, &mut open, &mut scan, &mut backend).unwrap()
     else {
         panic!("expected done")

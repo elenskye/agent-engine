@@ -15,24 +15,29 @@ struct Location {
     end_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     speaker: Option<String>,
+    /// 命中的每个字的起止；没有逐字时间的段是整段的。
+    #[serde(skip)]
+    words: Vec<[u64; 2]>,
 }
 
-fn word_times(s: &Segment, range: Range<usize>) -> [u64; 2] {
+fn word_times(s: &Segment, range: Range<usize>) -> Vec<[u64; 2]> {
     let mut offset = 0;
-    let mut start = None;
-    let mut end = s.end_ms;
+    let mut times = vec![];
     for (i, w) in s.words.iter().enumerate() {
         let next = offset + w.text.len();
         if offset < range.end && next > range.start {
-            start.get_or_insert(w.start_ms);
-            end = w
+            let end = w
                 .end_ms
                 .or_else(|| s.words.get(i + 1).map(|n| n.start_ms))
                 .unwrap_or(s.end_ms);
+            times.push([w.start_ms, end]);
         }
         offset = next;
     }
-    [start.unwrap_or(s.start_ms), end]
+    if times.is_empty() {
+        times.push([s.start_ms, s.end_ms]);
+    }
+    times
 }
 
 /// 只留和所问时间有重叠的字；没有逐字时间的整段留着。
@@ -79,13 +84,17 @@ fn scan_run(finder: &mut Finder<Location>, segments: &[Segment], source: Source)
         let a = &segments[first];
         let b = &segments[last];
         // 抢话时后一段可能更早结束：取命中的各段里最早的起点、最晚的终点。
-        let [start, end] = (first..=last)
+        let words: Vec<_> = (first..=last)
             .filter(|&i| !offsets[i].is_empty())
-            .map(|i| {
+            .flat_map(|i| {
                 let o = &offsets[i];
                 let from = r.start.saturating_sub(o.start);
                 word_times(&segments[i], from..r.end.min(o.end) - o.start)
             })
+            .collect();
+        let [start, end] = words
+            .iter()
+            .copied()
             .reduce(|x, y| [x[0].min(y[0]), x[1].max(y[1])])
             .expect("命中的段有字");
         Location {
@@ -98,6 +107,7 @@ fn scan_run(finder: &mut Finder<Location>, segments: &[Segment], source: Source)
                 .all(|s| s.speaker == a.speaker)
                 .then(|| a.speaker.clone())
                 .flatten(),
+            words,
         }
     });
 }
@@ -122,10 +132,12 @@ pub(super) fn run(
     };
     let within = |found: &mut Found<Location>| {
         if timed {
+            // 至少有一个字在里面：只落在两个字中间的停顿里不算。
             found.hits.retain(|hit| {
-                let l = &hit.location;
-                from.is_none_or(|a| l.end_ms > a || l.start_ms == l.end_ms && l.start_ms == a)
-                    && to.is_none_or(|b| l.start_ms < b)
+                hit.location.words.iter().any(|&[start, end]| {
+                    from.is_none_or(|a| end > a || start == end && start == a)
+                        && to.is_none_or(|b| start < b)
+                })
             });
             found.total = found.hits.len();
         }

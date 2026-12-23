@@ -39,6 +39,8 @@ pub enum Error {
         id: String,
         start_ms: u64,
         end_ms: u64,
+        /// 确定已经付过钱，只是结果再也取不到。
+        charged: bool,
         why: String,
     },
     #[cfg(feature = "cloud")]
@@ -46,6 +48,7 @@ pub enum Error {
         id: String,
         start_ms: u64,
         end_ms: u64,
+        charged: bool,
         why: String,
     },
     #[cfg(feature = "cloud")]
@@ -100,8 +103,13 @@ impl Error {
     pub fn hint(&self) -> String {
         match self {
             #[cfg(feature = "cloud")]
-            Error::ResultUnknown { id, .. } => format!(
-                "原样再调不会重发；先告诉用户哪一段、可能已收费，同意重做再加 redo_unknown: \"{id}\"。"
+            Error::ResultUnknown { id, charged, .. } => format!(
+                "原样再调不会重发；先告诉用户哪一段、{}，同意重做再加 redo_unknown: \"{id}\"。",
+                if *charged {
+                    "钱已经付了、重做要再付一次"
+                } else {
+                    "可能已收费"
+                }
             ),
             #[cfg(feature = "cloud")]
             Error::ResultUnknownNoStore { .. } => "没有留底，再调会重新付费。".into(),
@@ -162,20 +170,27 @@ impl fmt::Display for Error {
                 id,
                 start_ms,
                 end_ms,
+                charged,
                 why,
             }
             | Error::ResultUnknownNoStore {
                 id,
                 start_ms,
                 end_ms,
+                charged,
                 why,
             } => {
                 let end = end_ms.div_ceil(1000).saturating_mul(1000);
                 write!(
                     f,
-                    "{}–{} 这一段的转写结果不明",
+                    "{}–{} 这一段{}",
                     crate::time::label(*start_ms),
-                    crate::time::label(end)
+                    crate::time::label(end),
+                    if *charged {
+                        "已付费，但转写结果在百炼那边取不到了"
+                    } else {
+                        "的转写结果不明"
+                    }
                 )?;
                 if !why.is_empty() {
                     write!(f, "：{why}")?;

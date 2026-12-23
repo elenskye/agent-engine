@@ -15,6 +15,7 @@ pub struct Merged {
     pub done_ms: u64,
 }
 
+mod number;
 mod seam;
 mod sentences;
 
@@ -35,6 +36,8 @@ struct Token {
     timed: bool,
     native_sentences: bool,
     text: String,
+    /// 后面要补一个空格：接缝处原来的修掉了。落在段尾就不补。
+    spaced: bool,
     speaker: Option<u32>,
     seam: bool,
     // 后端给出的句界；单句后端的片尾不是句界。
@@ -139,6 +142,7 @@ fn tokens(piece: &Piece, raw: &Raw) -> Vec<Token> {
                     timed: false,
                     native_sentences: true,
                     text: u.text.clone(),
+                    spaced: false,
                     speaker: u.speaker,
                     seam: false,
                     boundary: true,
@@ -158,6 +162,7 @@ fn tokens(piece: &Piece, raw: &Raw) -> Vec<Token> {
                 timed: true,
                 native_sentences: raw.utterances.len() > 1,
                 text: w.text.clone(),
+                spaced: false,
                 speaker: u.speaker,
                 seam: false,
                 boundary: j + 1 == u.words.len()

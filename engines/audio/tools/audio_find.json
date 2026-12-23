@@ -90,7 +90,7 @@
     {
       "kind": "no_audio_track",
       "message": "没有这条音轨。",
-      "hint": "先用 audio_info 查可用音轨，再指定 track。",
+      "hint": "完全没有声音的换一份文件；有别的音轨的先用 audio_info 查，再指定 track。",
       "retry": false
     },
     {
@@ -116,6 +116,7 @@
     "network": false,
     "writes": "none"
   },
+  "files": ["file"],
   "examples": [
     {
       "args": {

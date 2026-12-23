@@ -205,6 +205,11 @@ fn track(args: &Value) -> Result<u32, ToolError> {
     u32::try_from(args["track"].as_u64().unwrap_or(1)).map_err(|_| bad("音轨编号太大"))
 }
 
+/// 结束时间超过音轨终点不到一秒的，是按显示的时间往上取整来的：算到终点。
+fn rounded_end(end: Option<u64>, last: u64) -> Option<u64> {
+    end.map(|b| if b < last + 1000 { b.min(last) } else { b })
+}
+
 fn times(args: &Value) -> Result<[Option<u64>; 2], ToolError> {
     let parse = |key: &str| {
         args[key]

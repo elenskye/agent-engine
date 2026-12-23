@@ -35,6 +35,8 @@ pub enum Point {
     #[cfg(feature = "cloud")]
     Task,
     #[cfg(feature = "cloud")]
+    Billed,
+    #[cfg(feature = "cloud")]
     Upload,
     Truncate,
     Remove,

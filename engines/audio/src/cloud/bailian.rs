@@ -635,13 +635,13 @@ impl LongFile {
                         let url = result
                             .get("transcription_url")
                             .and_then(Value::as_str)
-                            .ok_or_else(|| {
-                                CloudError::new(Kind::Service, "任务结果缺少下载链接")
-                            })?;
-                        self.validate_oss_url(url)?;
-                        Ok(Task::Done {
-                            url: ResultUrl::new(url.to_owned()),
-                            used,
+                            .filter(|url| self.validate_oss_url(url).is_ok());
+                        Ok(match url {
+                            Some(url) => Task::Done {
+                                url: ResultUrl::new(url.to_owned()),
+                                used,
+                            },
+                            None => Task::NoLink { used },
                         })
                     }
                     Some("FAILED") => {
@@ -659,13 +659,14 @@ impl LongFile {
     }
 
     /// 不花钱，取一次结果；`delay_ms` 从每个时间里扣（不足扣到 0）。链接失效了交回 `None`，要再查一次任务。
+    /// 另给分句是不是比全文少字。
     pub fn fetch(
         &self,
         url: &ResultUrl,
         delay_ms: u64,
         timeout: Duration,
         cancel: &Cancel,
-    ) -> Result<Option<Raw>, CloudError> {
+    ) -> Result<Option<(Raw, bool)>, CloudError> {
         check_cancel(cancel)?;
         self.validate_oss_url(url.as_str())?;
         let response = self

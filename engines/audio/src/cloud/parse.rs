@@ -45,52 +45,13 @@ pub(crate) fn parse_used(outer: &Value, inner: &Value) -> Reported {
 }
 
 /// 解析百炼的一句（直传和长文件共用结构）。
-/// 返回 `None` 表示响应格式或时间戳不合法；返回 `Some(None)` 表示该句没有文字。
+/// 返回 `None` 表示没有文字字段或这一句的时间不合法；返回 `Some(None)` 表示该句没有文字。
+/// 说话人、逐词的数据不合法只丢它们，文字和句子的时间留着。
 pub(crate) fn parse_bailian_sentence(sentence: &Value, delay_ms: u64) -> Option<Option<Utterance>> {
-    let obj = sentence.as_object()?;
-    let begin = parse_ms(obj.get("begin_time")?)?;
-    let end = parse_ms(obj.get("end_time")?)?;
-    if end < begin {
-        return None;
-    }
-    let text = obj.get("text")?.as_str()?;
+    let [start_ms, end_ms] = parse_span(sentence, delay_ms)?;
+    let text = sentence["text"].as_str()?;
 
-    let speaker = match obj.get("speaker_id") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let id = parse_ms(v)?;
-            Some(u32::try_from(id).ok()?)
-        }
-    };
-
-    let mut words = Vec::new();
-    match obj.get("words") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(items)) => {
-            for item in items {
-                let w = item.as_object()?;
-                let wb = parse_ms(w.get("begin_time")?)?;
-                let we = parse_ms(w.get("end_time")?)?;
-                if we < wb {
-                    return None;
-                }
-                let wt = w.get("text")?.as_str()?;
-                let wp = match w.get("punctuation") {
-                    None | Some(Value::Null) => "",
-                    Some(v) => v.as_str()?,
-                };
-                let mut combined = String::with_capacity(wt.len() + wp.len());
-                combined.push_str(wt);
-                combined.push_str(wp);
-                words.push(Word {
-                    start_ms: wb.saturating_sub(delay_ms),
-                    end_ms: Some(we.saturating_sub(delay_ms)),
-                    text: combined,
-                });
-            }
-        }
-        Some(_) => return None,
-    }
+    let mut words = parse_words(&sentence["words"], delay_ms).unwrap_or_default();
 
     if text.trim().is_empty() {
         return Some(None);
@@ -105,12 +66,56 @@ pub(crate) fn parse_bailian_sentence(sentence: &Value, delay_ms: u64) -> Option<
     }
 
     Some(Some(Utterance {
-        start_ms: begin.saturating_sub(delay_ms),
-        end_ms: end.saturating_sub(delay_ms),
-        speaker,
+        start_ms,
+        end_ms,
+        speaker: parse_speaker(sentence),
         text: text.to_owned(),
         words,
     }))
+}
+
+fn parse_span(value: &Value, delay_ms: u64) -> Option<[u64; 2]> {
+    let begin = parse_ms(&value["begin_time"])?;
+    let end = parse_ms(&value["end_time"]).filter(|end| *end >= begin)?;
+    Some([begin, end].map(|ms| ms.saturating_sub(delay_ms)))
+}
+
+fn parse_speaker(sentence: &Value) -> Option<u32> {
+    parse_ms(&sentence["speaker_id"]).and_then(|id| u32::try_from(id).ok())
+}
+
+/// 有一个词不合法就整句都不要逐词时间。
+fn parse_words(words: &Value, delay_ms: u64) -> Option<Vec<Word>> {
+    words
+        .as_array()?
+        .iter()
+        .map(|w| {
+            let [start_ms, end_ms] = parse_span(w, delay_ms)?;
+            let punctuation = match &w["punctuation"] {
+                Value::Null => "",
+                v => v.as_str()?,
+            };
+            Some(Word {
+                start_ms,
+                end_ms: Some(end_ms),
+                text: format!("{}{punctuation}", w["text"].as_str()?),
+            })
+        })
+        .collect()
+}
+
+fn text_of(value: &Value) -> Option<&str> {
+    value["text"].as_str().filter(|s| !s.trim().is_empty())
+}
+
+/// 只有文字、没有逐词时间的一句。
+fn plain(text: &str, start_ms: u64, end_ms: u64) -> Utterance {
+    Utterance {
+        start_ms,
+        end_ms,
+        text: text.to_owned(),
+        ..Utterance::default()
+    }
 }
 
 /// 按原句补上服务省略的空白。
@@ -156,13 +161,7 @@ pub(crate) fn parse_openai(body: &[u8], piece_duration_ms: u64) -> Option<Answer
     let utterances = if text.trim().is_empty() {
         Vec::new()
     } else {
-        vec![Utterance {
-            start_ms: 0,
-            end_ms: piece_duration_ms,
-            speaker: None,
-            text: text.to_owned(),
-            words: Vec::new(),
-        }]
+        vec![plain(text, 0, piece_duration_ms)]
     };
     Some(Answer {
         raw: Raw {
@@ -186,13 +185,18 @@ pub(crate) fn parse_bailian_flash(
 
     let sentence_val = output.get("sentence").filter(|v| !v.is_null());
     let mut utterances = if let Some(sent) = sentence_val {
-        match parse_bailian_sentence(sent, delay_ms)? {
-            Some(mut u) => {
+        match parse_bailian_sentence(sent, delay_ms) {
+            Some(Some(mut u)) => {
                 // 直传不区分说话人。
                 u.speaker = None;
                 vec![u]
             }
-            None => Vec::new(),
+            Some(None) => Vec::new(),
+            // 句子的时间不合法，照样留下文字；哪里都没有文字的才是坏响应。
+            None => {
+                let text = text_of(&val["output"]).or_else(|| text_of(sent))?;
+                vec![plain(text, 0, piece_duration_ms)]
+            }
         }
     } else {
         // 没有 sentence 字段时，必须至少有 text 字段（空字符串代表无语音）；全缺则按坏响应处理。
@@ -206,16 +210,9 @@ pub(crate) fn parse_bailian_flash(
 
     // 有全文、没有句子：钱已经付了，按整片的时间留下全文。
     if utterances.is_empty()
-        && let Some(text) = output.get("text").and_then(Value::as_str)
-        && !text.trim().is_empty()
+        && let Some(text) = text_of(&val["output"])
     {
-        utterances.push(Utterance {
-            start_ms: 0,
-            end_ms: piece_duration_ms,
-            speaker: None,
-            text: text.to_owned(),
-            words: Vec::new(),
-        });
+        utterances.push(plain(text, 0, piece_duration_ms));
     }
     Some(Answer {
         raw: Raw {
@@ -227,42 +224,69 @@ pub(crate) fn parse_bailian_flash(
     })
 }
 
-/// 解析百炼长文件结果 JSON（带 `speaker_id` 与逐词时间）。
-pub(crate) fn parse_bailian_long_result(body: &[u8], delay_ms: u64) -> Option<Raw> {
+/// 解析百炼长文件结果 JSON（带 `speaker_id` 与逐词时间）；另给分句是不是比全文少字。
+/// 钱已经付了，有文字的句子都留下；没有能用的句子时全文算一句、占整个文件。
+pub(crate) fn parse_bailian_long_result(body: &[u8], delay_ms: u64) -> Option<(Raw, bool)> {
     let val: Value = serde_json::from_slice(body).ok()?;
     let transcripts = val.get("transcripts")?.as_array()?;
     if transcripts.is_empty() {
         return None;
     }
-    let mut utterances = Vec::new();
+    // 没报时长就给个最大值，合并时收到片尾。
+    let total = parse_ms(&val["properties"]["original_duration_in_milliseconds"])
+        .map_or(u64::MAX, |ms| ms.saturating_sub(delay_ms));
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    let mut raw = Raw::default();
+    let mut short = false;
     for transcript in transcripts {
-        // 少了句子却有全文、或什么都没有：坏响应，不当成静音
-        let sentences = match transcript.get("sentences") {
-            None | Some(Value::Null) if transcript.get("text")?.as_str()?.trim().is_empty() => {
-                continue;
-            }
-            sentences => sentences?.as_array()?,
+        let text = transcript["text"].as_str();
+        let (found, broken) = match &transcript["sentences"] {
+            Value::Array(items) => (
+                parse_sentences(items, delay_ms, total),
+                items.iter().any(|s| !s["text"].is_string()),
+            ),
+            other => (Vec::new(), !other.is_null() || text.is_none()),
         };
-        let before = utterances.len();
-        for sentence in sentences {
-            if let Some(u) = parse_bailian_sentence(sentence, delay_ms)? {
-                utterances.push(u);
-            }
-        }
-        if utterances.len() == before
-            && transcript
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-        {
+        if !found.is_empty() {
+            let kept: usize = found.iter().map(|u| letters(&u.text)).sum();
+            short |= broken || letters(text.unwrap_or("")) > kept;
+            raw.utterances.extend(found);
+        } else if let Some(text) = text_of(transcript) {
+            raw.utterances.push(plain(text, 0, total));
+        } else if broken {
+            // 一个字都没有、又有读不懂的：坏响应，不当成静音
             return None;
         }
     }
-    Some(Raw {
-        utterances,
-        language: None,
-        usage: None,
-    })
+    Some((raw, short))
+}
+
+/// 有文字的各句；时间不合法的取前后两句之间。
+fn parse_sentences(sentences: &[Value], delay_ms: u64, total: u64) -> Vec<Utterance> {
+    let mut parsed: Vec<(bool, Utterance)> = sentences
+        .iter()
+        .filter_map(
+            |sentence| match parse_bailian_sentence(sentence, delay_ms) {
+                Some(u) => u.map(|u| (true, u)),
+                None => {
+                    let mut u = plain(text_of(sentence)?, 0, 0);
+                    u.speaker = parse_speaker(sentence);
+                    Some((false, u))
+                }
+            },
+        )
+        .collect();
+    let mut start = 0;
+    for i in 0..parsed.len() {
+        if !parsed[i].0 {
+            let next = parsed[i + 1..].iter().find(|(timed, _)| *timed);
+            let end = next.map_or(total, |(_, u)| u.start_ms).max(start);
+            (parsed[i].1.start_ms, parsed[i].1.end_ms) = (start, end);
+        } else {
+            start = start.max(parsed[i].1.end_ms);
+        }
+    }
+    parsed.into_iter().map(|(_, u)| u).collect()
 }
 
 #[cfg(test)]
@@ -290,19 +314,95 @@ mod regression_tests {
 
     #[test]
     fn text_without_sentences_is_never_taken_as_silence() {
-        assert!(
-            parse_bailian_long_result(br#"{"transcripts":[{"text":"hello","sentences":[]}]}"#, 0)
-                .is_none()
-        );
+        for (sentences, end) in [
+            (json!([]), Some(4000)),
+            (json!(null), Some(4000)),
+            (json!([{"text":"hello"}]), Some(4000)),
+            (json!([{"begin_time":0,"end_time":1000}]), Some(4000)),
+            (json!([{"begin_time":0,"end_time":1000}]), None),
+        ] {
+            let body = json!({
+                "properties":{"original_duration_in_milliseconds":4100},
+                "transcripts":[{"text": if end.is_some() { "hello" } else { "" },"sentences":sentences}]
+            });
+            let raw = parse_bailian_long_result(body.to_string().as_bytes(), 100);
+            let expected = end.map(|end| vec![plain("hello", 0, end)]);
+            assert_eq!(raw.map(|(r, _)| r.utterances), expected, "{body}");
+        }
         // 直传的文字已经在手里，留下来，时间用整片的
         for body in [
             &br#"{"output":{"text":"hello"}}"#[..],
+            br#"{"output":{"text":"hello","sentence":{"text":"hello","begin_time":0}}}"#,
+            br#"{"output":{"sentence":{"text":"hello","begin_time":9,"end_time":1}}}"#,
             br#"{"output":{"text":"hello","sentence":{"text":"","begin_time":0,"end_time":1000}}}"#,
         ] {
             let answer = parse_bailian_flash(body, 0, 4000).unwrap();
             assert_eq!(answer.raw.utterances.len(), 1);
             assert_eq!(answer.raw.utterances[0].text, "hello");
             assert_eq!(answer.raw.utterances[0].end_ms, 4000);
+        }
+    }
+
+    #[test]
+    fn bad_words_and_times_never_cost_the_text() {
+        let good = json!({"text":"b","begin_time":0,"end_time":900});
+        for word in [
+            json!({"text":"b","begin_time":0}),
+            json!({"text":"b","begin_time":5,"end_time":1}),
+            json!({"text":"b","begin_time":-1,"end_time":1}),
+            json!({"begin_time":0,"end_time":1}),
+            json!("b"),
+        ] {
+            let sentence = json!({"text":"bb","begin_time":100,"end_time":900,"speaker_id":1,"words":[good, word]});
+            let u = parse_bailian_sentence(&sentence, 0).unwrap().unwrap();
+            assert_eq!((u.start_ms, u.end_ms, u.speaker), (100, 900, Some(1)));
+            assert!(u.text == "bb" && u.words.is_empty(), "{word}");
+        }
+        // 缺时间的句子夹在前后两句之间，末尾的到文件结束
+        let body = json!({
+            "properties":{"original_duration_in_milliseconds":9000},
+            "transcripts":[{"text":"","sentences":[
+                {"text":"a","begin_time":0,"end_time":1000,"speaker_id":0},
+                {"text":"b","begin_time":-1,"end_time":1000,"speaker_id":1},
+                {"text":"c","begin_time":3000,"end_time":4000,"speaker_id":"x"},
+                {"text":"d"}
+            ]}]
+        });
+        let (raw, _) = parse_bailian_long_result(body.to_string().as_bytes(), 0).unwrap();
+        let got: Vec<_> = raw
+            .utterances
+            .iter()
+            .map(|u| (u.text.as_str(), u.start_ms, u.end_ms, u.speaker))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a", 0, 1000, Some(0)),
+                ("b", 1000, 3000, Some(1)),
+                ("c", 3000, 4000, None),
+                ("d", 4000, 9000, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn sentences_shorter_than_the_full_text_are_kept_and_reported() {
+        for (full, middle, short) in [
+            (json!("甲， 丙。"), json!({"text":""}), false),
+            (json!("甲乙丙"), json!({"text":""}), true),
+            (json!(null), json!({"text":null}), true),
+        ] {
+            let body = json!({"transcripts":[{"text":full,"sentences":[
+                {"text":"甲。","begin_time":0,"end_time":500}, middle,
+                {"text":"丙","begin_time":900,"end_time":1000}
+            ]}]});
+            let (raw, reported) =
+                parse_bailian_long_result(body.to_string().as_bytes(), 0).unwrap();
+            assert_eq!(
+                raw.utterances,
+                [plain("甲。", 0, 500), plain("丙", 900, 1000)]
+            );
+            assert_eq!(reported, short, "{body}");
         }
     }
 

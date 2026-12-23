@@ -260,7 +260,7 @@ fn interruption_matrix() {
         (Settle, 0, 1, 0, true),
         (Send, 0, 1, 0, true),
         (Append, 1, 1, 0, true),
-        (Answered, 1, 1, 0, true),
+        (Answered, 1, 1, 0, false),
         (Finish, 1, 1, 0, false),
         (Settled, 1, 1, 0, false),
     ];
@@ -271,6 +271,7 @@ fn interruption_matrix() {
         (Settle, 0, 1, 0, true),
         (Send, 0, 1, 0, true),
         (Task, 1, 1, 0, true),
+        (Billed, 1, 1, 0, false),
         (Append, 1, 1, 0, false),
         (Answered, 1, 1, 0, false),
         (Finish, 1, 1, 0, false),
@@ -578,7 +579,7 @@ fn upload_resume_expiry_and_rejection() {
 #[test]
 fn task_results_and_accounting() {
     use serde_json::json;
-    for (status, net) in [("FAILED", 0.0), ("UNKNOWN", 0.01)] {
+    for status in ["FAILED", "CANCELED"] {
         let f = Fixture::new(
             long_identity(Region::Beijing),
             scripted([(
@@ -591,9 +592,9 @@ fn task_results_and_accounting() {
             f.run(Some(&f.store), None, false, None, 0.01).0,
             Err(Error::CloudTaskFailed(_))
         ));
-        close(f.money(), net);
+        close(f.money(), 0.0);
         done(f.run(Some(&f.store), None, false, None, 0.01).0);
-        close(f.money(), net + 0.01);
+        close(f.money(), 0.01);
         assert_eq!(f.requests(), 2);
     }
     let f = Fixture::new(
@@ -900,7 +901,7 @@ fn atomic_state_write_matrix() {
     ] {
         let is_long = identity.max_piece.is_none();
         let stages = if is_long {
-            vec![Upload, Paid, Task, Answered, Settled]
+            vec![Upload, Paid, Task, Billed, Answered, Settled]
         } else {
             vec![Paid, Answered, Settled]
         };
@@ -924,10 +925,8 @@ fn atomic_state_write_matrix() {
                 assert!(f.run(Some(&fault), None, false, None, 0.01).0.is_err());
                 drop(fault);
                 let durable = point == Sync("state.json");
-                let unknown = stage == Paid && durable
-                    || stage == Task && !durable
-                    || stage == Answered && !is_long && !durable;
-                let sent = matches!(stage, Task | Answered | Settled);
+                let unknown = stage == Paid && durable || stage == Task && !durable;
+                let sent = matches!(stage, Task | Billed | Answered | Settled);
                 assert_eq!(f.requests(), usize::from(sent), "{stage:?} {point:?}");
                 close(f.money(), if sent { 0.01 } else { 0.0 });
                 let out = f.run(Some(&f.store), None, false, None, 0.01).0;
@@ -1931,5 +1930,464 @@ fn late_settlement_write_matrix() {
             assert_eq!(f.requests(), 1, "{point:?}");
             close(f.money(), 0.01);
         }
+    }
+}
+
+fn succeeded() -> Reply {
+    response(
+        200,
+        serde_json::json!({"output":{"task_status":"SUCCEEDED","results":[{"subtask_status":"SUCCEEDED","transcription_url":"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/fake/result.json"}]},"usage":{"duration":1}}),
+    )
+}
+
+#[test]
+fn a_paid_task_whose_result_is_gone_waits_for_consent() {
+    // 链接失效、任务也查不到了；第二次查在同一次调用里，或隔一次调用。
+    for later in [false, true] {
+        for gone in [
+            response(404, serde_json::json!({})),
+            response(200, serde_json::json!({"output":{"task_status":"UNKNOWN"}})),
+        ] {
+            let expired = || (Http::Fetch, response(403, serde_json::json!({})));
+            let mut steps = vec![(Http::Poll, succeeded()), expired()];
+            if later {
+                steps.extend([(Http::Poll, succeeded()), expired()]);
+            }
+            steps.push((Http::Poll, gone));
+            let f = Fixture::new(long_identity(Region::Beijing), scripted(steps), 2);
+            if later {
+                let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+                assert!(out.unwrap_err().retry());
+                // 还没取到稿，用量已经结清：实际 1 秒，估的是 2 秒
+                close(spent.usd, 0.01);
+                assert!(!spent.estimated);
+                close(f.money(), 0.01);
+                close(f.quote(None, false, None).unwrap().usd, 0.0);
+                assert_eq!(f.store.clear(None, true).unwrap()[0].cleared.kept, 1);
+            }
+            let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+            let err = out.unwrap_err();
+            let Error::ResultUnknown { id, charged, .. } = &err else {
+                panic!("{err:?}")
+            };
+            assert!(*charged && !err.retry());
+            assert!(err.to_string().contains("已付费"), "{err}");
+            assert!(err.hint().contains(id));
+            close(spent.usd, if later { 0.0 } else { 0.01 });
+            close(f.money(), 0.01);
+
+            // 再调不重发，也不再查
+            let polls = f.cloud.count(Http::Poll);
+            for fresh in [false, true] {
+                for err in [
+                    f.quote(None, fresh, None).unwrap_err(),
+                    f.run(Some(&f.store), None, fresh, None, 0.02)
+                        .0
+                        .unwrap_err(),
+                ] {
+                    assert!(matches!(err, Error::ResultUnknown { charged: true, .. }));
+                }
+            }
+            assert_eq!((f.requests(), f.cloud.count(Http::Poll)), (1, polls));
+            assert_eq!(f.store.clear(None, true).unwrap()[0].cleared.kept, 1);
+            close(f.money(), 0.01);
+
+            close(f.quote(None, false, Some(id)).unwrap().usd, 0.02);
+            done(f.run(Some(&f.store), None, false, Some(id), 0.02).0);
+            assert_eq!(f.requests(), 2);
+            close(f.money(), 0.03);
+        }
+    }
+}
+
+#[test]
+fn a_paid_task_without_a_store_is_settled_once() {
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([
+            (Http::Poll, succeeded()),
+            (Http::Fetch, response(403, serde_json::json!({}))),
+            (Http::Poll, response(404, serde_json::json!({}))),
+        ]),
+        2,
+    );
+    let (out, spent) = f.run(None, None, false, None, 0.02);
+    assert!(matches!(
+        out,
+        Err(Error::ResultUnknownNoStore { charged: true, .. })
+    ));
+    close(spent.usd, 0.01);
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Poll, succeeded())]),
+        2,
+    );
+    let (out, spent) = f.run(None, None, false, None, 0.02);
+    done(out);
+    close(spent.usd, 0.01);
+}
+
+#[test]
+fn answered_text_on_disk_is_taken_back_after_a_crash() {
+    let paid = || {
+        response(
+            200,
+            serde_json::json!({"text":"paid words","usage":{"seconds":0.5}}),
+        )
+    };
+    for damage in ["none", "forget", "torn", "other", "old"] {
+        let f = Fixture::new(
+            openai_identity(),
+            scripted([(Http::OpenAi, Reply::Echo), (Http::OpenAi, paid())]),
+            3,
+        );
+        // 第二片写完、还没记进状态时强退
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let interrupted = f.store.clone().with_fault(move |p| {
+            if p == FaultPoint::Answered
+                && seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
+            {
+                Err(Error::Internal("强退".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(
+            f.run(Some(&interrupted), None, false, None, 0.03)
+                .0
+                .is_err()
+        );
+        close(f.money(), 0.02);
+        let path = f.state_path().with_file_name("pieces.jsonl");
+        let text = fs::read_to_string(&path).unwrap();
+        let (kept, tail) = text.trim_end().rsplit_once('\n').unwrap();
+        assert!(tail.contains("paid words"));
+        let mut line: serde_json::Value = serde_json::from_str(tail).unwrap();
+        match damage {
+            "torn" => fs::write(&path, text.trim_end()).unwrap(),
+            "other" => line["request"] = "0123456789abcdef".into(),
+            "old" => {
+                line.as_object_mut().unwrap().remove("request");
+                line.as_object_mut().unwrap().remove("piece");
+            }
+            _ => {}
+        }
+        if matches!(damage, "other" | "old") {
+            fs::write(&path, format!("{kept}\n{line}\n")).unwrap();
+        }
+        match damage {
+            "none" => {
+                // 报价只看不写
+                let before = fs::read(f.state_path()).unwrap();
+                close(f.quote(None, false, None).unwrap().usd, 0.01);
+                assert_eq!(fs::read(f.state_path()).unwrap(), before);
+                let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+                let all = done(out);
+                assert_eq!(all.segments[1].text, "paid words");
+                assert_eq!(all.segments.len(), 3);
+                close(spent.usd, 0.005);
+                close(f.money(), 0.025);
+                assert_eq!(f.requests(), 3);
+            }
+            "forget" => {
+                assert_eq!(f.store.forget(&f.settings.recording).unwrap().removed, 1);
+                close(f.money(), 0.015);
+            }
+            _ => {
+                let Err(Error::ResultUnknown { id, charged, .. }) =
+                    f.run(Some(&f.store), None, false, None, 0.02).0
+                else {
+                    panic!("{damage}")
+                };
+                assert!(!charged);
+                assert_eq!(f.requests(), 2, "{damage}");
+                done(f.run(Some(&f.store), None, false, Some(&id), 0.02).0);
+                assert_eq!(f.requests(), 4, "{damage}");
+                close(f.money(), 0.04);
+            }
+        }
+    }
+}
+
+#[test]
+fn taking_back_answered_text_survives_another_crash() {
+    for identity in [openai_identity(), long_identity(Region::Beijing)] {
+        for point in STATE_WRITES {
+            let f = Fixture::new(identity.clone(), echo(), 1);
+            let first = broken_at(&f.store, FaultPoint::Answered, FaultPoint::Answered);
+            assert!(f.run(Some(&first), None, false, None, 0.01).0.is_err());
+            let second = broken_at(&f.store, point, point);
+            assert!(f.run(Some(&second), None, false, None, 0.0).0.is_err());
+            drop((first, second));
+            assert!(
+                !done(f.run(Some(&f.store), None, false, None, 0.0).0)
+                    .segments
+                    .is_empty()
+            );
+            assert_eq!(f.requests(), 1, "{point:?}");
+            close(f.money(), 0.01);
+        }
+    }
+}
+
+#[test]
+fn lines_and_states_written_before_request_ids_still_resume() {
+    let f = Fixture::new(openai_identity(), echo(), 2);
+    let interrupted = broken_at(&f.store, FaultPoint::Settled, FaultPoint::Paid);
+    assert!(
+        f.run(Some(&interrupted), None, false, None, 0.02)
+            .0
+            .is_err()
+    );
+    let path = f.state_path().with_file_name("pieces.jsonl");
+    let mut line: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for name in ["request", "piece"] {
+        assert!(line.as_object_mut().unwrap().remove(name).is_some());
+    }
+    let line = format!("{line}\n");
+    fs::write(&path, &line).unwrap();
+    edit_state(&f, |v| {
+        v["committed"] = line.len().into();
+        assert!(v["cloud"].get("billed").is_none());
+    });
+    let (out, _) = f.run(Some(&f.store), None, false, None, 0.01);
+    assert_eq!(done(out).segments.len(), 2);
+    assert_eq!(f.requests(), 2);
+    close(f.money(), 0.02);
+}
+
+#[test]
+fn paid_text_is_kept_when_word_times_are_missing() {
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([(
+            Http::Flash,
+            response(
+                200,
+                serde_json::json!({"output":{"text":"收到。","sentence":{"text":"收到。","begin_time":0,"end_time":1000,"words":[{"text":"收到","begin_time":0,"punctuation":"。"}]}},"usage":{"duration":1}}),
+            ),
+        )]),
+        1,
+    );
+    let t = done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(t.segments[0].text, "收到。");
+}
+
+#[test]
+fn what_a_task_cost_moves_with_it_to_a_new_version() {
+    let expired = || (Http::Fetch, response(403, serde_json::json!({})));
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([
+            (Http::Poll, succeeded()),
+            expired(),
+            (Http::Poll, succeeded()),
+            expired(),
+            (Http::Poll, response(404, serde_json::json!({}))),
+        ]),
+        2,
+    );
+    assert!(f.run(Some(&f.store), None, false, None, 0.02).0.is_err());
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let out = f.run(Some(&f.store), None, false, None, 0.0).0;
+    assert!(
+        matches!(out, Err(Error::ResultUnknown { charged: true, .. })),
+        "{out:?}"
+    );
+    assert!(!f.state_path().exists());
+    assert!(matches!(
+        f.quote(None, true, None),
+        Err(Error::ResultUnknown { charged: true, .. })
+    ));
+    assert_eq!(f.requests(), 1);
+    close(f.money(), 0.01);
+}
+
+#[test]
+fn a_task_that_vanished_before_it_was_seen_done_waits_for_consent() {
+    for gone in [
+        response(404, serde_json::json!({})),
+        response(200, serde_json::json!({"output":{"task_status":"UNKNOWN"}})),
+    ] {
+        let f = Fixture::new(
+            long_identity(Region::Beijing),
+            scripted([(Http::Poll, gone)]),
+            1,
+        );
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.01);
+        let err = out.unwrap_err();
+        let Error::ResultUnknown {
+            id, charged: false, ..
+        } = &err
+        else {
+            panic!("{err:?}")
+        };
+        assert!(err.to_string().contains("查不到") && !err.retry());
+        close(spent.usd, 0.01);
+        assert!(spent.estimated);
+        for fresh in [false, true] {
+            for err in [
+                f.quote(None, fresh, None).unwrap_err(),
+                f.run(Some(&f.store), None, fresh, None, 0.01)
+                    .0
+                    .unwrap_err(),
+            ] {
+                assert!(matches!(err, Error::ResultUnknown { charged: false, .. }));
+            }
+        }
+        assert_eq!((f.requests(), f.cloud.count(Http::Poll)), (1, 1));
+        // 估值不撤
+        close(f.money(), 0.01);
+        close(f.quote(None, false, Some(id)).unwrap().usd, 0.01);
+        done(f.run(Some(&f.store), None, false, Some(id), 0.01).0);
+        assert_eq!((f.requests(), f.cloud.count(Http::Upload)), (2, 2));
+        close(f.money(), 0.02);
+    }
+}
+
+#[test]
+fn a_paid_task_without_a_link_keeps_what_it_cost() {
+    let no_link = serde_json::json!({"output":{"task_status":"SUCCEEDED","results":[{"subtask_status":"SUCCEEDED"}]},"usage":{"duration":1}});
+    for gone in [false, true] {
+        let mut f = Fixture::new(long_identity(Region::Beijing), echo(), 2);
+        let clock = f.clock.clone();
+        let mut steps = vec![(
+            Http::Poll,
+            Reply::HookThen(
+                Arc::new(move || clock.advance(Duration::from_secs(470))),
+                Box::new(response(200, no_link.clone())),
+            ),
+        )];
+        if gone {
+            steps.push((Http::Poll, response(404, serde_json::json!({}))));
+        }
+        f.cloud = scripted(steps);
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+        let err = out.unwrap_err();
+        assert_eq!((err.kind(), err.retry()), ("service", true));
+        close(spent.usd, 0.01);
+        close(f.money(), 0.01);
+        close(f.quote(None, false, None).unwrap().usd, 0.0);
+        let out = f.run(Some(&f.store), None, false, None, 0.0).0;
+        if gone {
+            assert!(matches!(
+                out,
+                Err(Error::ResultUnknown { charged: true, .. })
+            ));
+        } else {
+            done(out);
+        }
+        assert_eq!(f.requests(), 1);
+        close(f.money(), 0.01);
+    }
+}
+
+#[test]
+fn an_estimated_cost_waits_for_the_reported_one() {
+    // 成功了却没报用量：先不结清，下一次报了准数才结；任务没了就照估的结。
+    let unreported = |link: bool| {
+        let mut result = serde_json::json!({"subtask_status":"SUCCEEDED"});
+        if link {
+            result["transcription_url"] =
+                "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/fake/result.json".into();
+        }
+        response(
+            200,
+            serde_json::json!({"output":{"task_status":"SUCCEEDED","results":[result]}}),
+        )
+    };
+    let expired = || (Http::Fetch, response(403, serde_json::json!({})));
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Poll, unreported(false)), (Http::Poll, succeeded())]),
+        2,
+    );
+    let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+    done(out);
+    close(spent.usd, 0.01);
+    assert!(!spent.estimated);
+    close(f.money(), 0.01);
+
+    for (last, total) in [
+        (succeeded(), 0.01),
+        (response(404, serde_json::json!({})), 0.02),
+    ] {
+        let gone = total > 0.01;
+        let f = Fixture::new(
+            long_identity(Region::Beijing),
+            scripted([
+                (Http::Poll, unreported(true)),
+                expired(),
+                (Http::Poll, unreported(true)),
+                expired(),
+                (Http::Poll, last),
+            ]),
+            2,
+        );
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+        assert!(out.unwrap_err().retry());
+        close(spent.usd, 0.02);
+        assert!(spent.estimated);
+        // 清理不动它，也不结清
+        assert_eq!(f.store.clear(None, true).unwrap()[0].cleared.kept, 1);
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.0);
+        if gone {
+            assert!(matches!(
+                out,
+                Err(Error::ResultUnknown { charged: true, .. })
+            ));
+        } else {
+            done(out);
+        }
+        close(spent.usd, total - 0.02);
+        close(f.money(), total);
+        assert_eq!(f.requests(), 1);
+        assert_eq!(f.store.forget(&f.settings.recording).unwrap().removed, 1);
+        close(f.money(), total);
+    }
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Poll, unreported(true)), expired()]),
+        2,
+    );
+    let broken = broken_at(&f.store, FaultPoint::Append, FaultPoint::Append);
+    assert!(f.run(Some(&broken), None, false, None, 0.02).0.is_err());
+    assert_eq!(f.store.forget(&f.settings.recording).unwrap().removed, 1);
+    close(f.money(), 0.02);
+}
+
+#[test]
+fn sentences_missing_words_are_delivered_with_a_note() {
+    let body = serde_json::json!({"transcripts":[{"text":"甲乙丙","sentences":[
+        {"begin_time":0,"end_time":500,"text":"甲"},
+        {"begin_time":550,"end_time":900,"text":""},
+        {"begin_time":1000,"end_time":1300,"text":"丙"}]}]});
+    // 不断、结果写完没记上、记上了没结清：头一次交回都要提醒，之后不提
+    for crash in [None, Some(FaultPoint::Answered), Some(FaultPoint::Finish)] {
+        let f = Fixture::new(
+            long_identity(Region::Beijing),
+            scripted([
+                (Http::Poll, succeeded()),
+                (Http::Fetch, response(200, body.clone())),
+            ]),
+            2,
+        );
+        if let Some(point) = crash {
+            let broken = broken_at(&f.store, point, point);
+            assert!(f.run(Some(&broken), None, false, None, 0.02).0.is_err());
+        }
+        for told in [true, false] {
+            let out = f.run(Some(&f.store), None, false, None, 0.02).0.unwrap();
+            let Outcome::Done {
+                transcript, note, ..
+            } = out
+            else {
+                panic!("{out:?}")
+            };
+            assert_eq!(transcript.segments.len(), 2);
+            let noted = note.is_some_and(|n| n.contains("少字"));
+            assert_eq!(noted, told, "{crash:?}");
+        }
+        assert_eq!((f.requests(), f.cloud.count(Http::Fetch)), (1, 1));
     }
 }
