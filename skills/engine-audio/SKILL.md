@@ -1,6 +1,6 @@
 ---
 name: engine-audio
-description: 用 engine 的 audio_* 工具看录音或视频音轨信息、裁剪转码、本机转写、读已有逐字稿或 VTT、SRT 字幕、找词句并定位时间点。
+description: 用 engine 的 audio_* 工具看录音或视频音轨信息、裁剪转码、本机转写、云端转写（付费，能分说话人）、读已有逐字稿或 VTT、SRT 字幕、找词句并定位时间点。
 ---
 
 # 音频
@@ -10,13 +10,16 @@ description: 用 engine 的 audio_* 工具看录音或视频音轨信息、裁�
 | 查看音轨、编码、时长、留底稿 | audio_info | file |
 | 裁时间段或抽取音轨 | audio_prep | file、start、end、track、format |
 | 本机转写录音 | audio_transcribe | file、language、start、end、track、fresh、after |
+| 云端转写、分说话人（付费） | audio_transcribe_cloud | file、language、speakers、speaker_count、service |
 | 分页读稿 | audio_read | file、track、start / end 或 segments、speaker、after |
 | 找词句和时间位置 | audio_find | file、query、track、start、end、speaker、max_hits、context |
 
 - 时间是原媒体时间线，写 "12:30"、"1:02:03" 或 "750"（秒）。段号从 1 起，只对本版稿有效；segments 可写 "2-5"、"3"、"10-"。
 - VTT、SRT 直接读。录音需要已转写的完成稿，先用 audio_info 查覆盖范围；没有稿时用 audio_transcribe 转写，免费、不联网。缺模型请用户准备本机库和模型并重跑安装脚本（见 engines/audio/README.md）。
+- 默认用本机转写。用户要分清谁在说话、或明说用云端时才用 audio_transcribe_cloud：录音会传给百炼（中文、分说话人）或 OpenAI（英文），先告诉用户。终端里的 Agent 默认没开这件，报 disabled 时告诉用户。
+- 云端转写要问钱时退出码 3：把报价告诉用户，同意了照提示加 `--yes --max-usd <报价>`。报 result_unknown 时别重试，先问用户，同意重做才把编号写进 redo_unknown。
 - 查找结果给原文、时间、段号、说话人和来源；有逐字时间时细化命中位置。
-- info、prep、transcribe 只在 macOS 上。prep 交新文件，不改原件。
+- info、prep 和两件转写只在 macOS 上。prep 交新文件，不改原件。
 
 ```sh
 engine describe audio_read

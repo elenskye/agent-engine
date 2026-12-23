@@ -4,7 +4,7 @@
 
 ## 1.7.0（未发布）
 
-新引擎 engine-image（六件工具）和 engine-audio（五件，76 → 87）；重工具瘦身；1.6.0 的遗留。音频的云端转写还没做。
+新引擎 engine-image（六件工具）和 engine-audio（六件，76 → 88）；重工具瘦身；1.6.0 的遗留。音频的流式接口还没做。
 
 ### 图片（engine-image，新引擎）
 
@@ -23,6 +23,7 @@
 
 - `audio_info`（音轨、编码、时长、章节、已有的稿）、`audio_prep`（裁时间段、抽视频音轨，出 16 kHz 单声道 WAV / M4A）：只在 Mac 上。
 - `audio_transcribe`：本机用 SenseVoice 转成带时间点的逐字稿，附一份 `.vtt`；不联网、不花钱。一次最多做 8 分钟，没转完交回一部分和 `next`，再调接着做。转完了页内放不下的，`data.read_after` 交给 `audio_read` 的 `after` 接着读。
+- `audio_transcribe_cloud`（计费、联网）：中文走百炼、英文走 OpenAI，`speakers: true` 走百炼长文件分说话人（录音在百炼留 48 小时）。同样分段交回、可接着做；被强行结束后再调不重复付费，说不清付没付的报 `result_unknown`，用户同意了用 `redo_unknown` 重做那一次。外部调用方默认关。
 - `audio_read`、`audio_find`：读、找转好的稿和 `.vtt` / `.srt` 字幕，能按时间、段号、说话人筛；跨两段的句子也找得到。各平台都能用。
 - `engine transcripts list | forget | clear`：看、清留底的稿（`<底>/engine-audio/transcripts/`）。`engine version --json` 的 `features` 多 `audio_local`。
 - `install.sh` 把转写库和模型克隆到 `~/.local/share/engine/audio`（约 260 MB）；没有时别的工具照常。
@@ -32,6 +33,12 @@
 - 最低 rustc 1.89 → 1.95。
 - `engine_core::find::Source` 多 `Asr`；`Finder::phrases_only`；`command` 放出 `read_context`、`Context::allowed_path`；`callers::utc_timestamp` 公开；`call` 转出 `TempFileBuilder`。
 - `engine_txt::subtitles`：字幕解析成一条条，带起止时间和说话人。
+- 花钱：`Book::begin_request` / `finish_request`（请求发出前记估值、之后按编号结清）；`Hold::state` / `settle` / `renew`；`call::Handler::held`；`runtime::Engine::quote`、`Options.max_usd`；`command::Context`、`runtime::Context` 多 `audio`。账本的行多了可选的 `request`、`done`，金额可以是负的差额：合计用 `Book::entries`，别自己逐行加；1.6.0 照旧能读，只会算多。
+
+### 命令行
+
+- `engine call … --quote-only`：只报价、不执行，退出码 0。
+- `engine call … --yes --max-usd <金额>`：重新报价超过这个数就不执行，退出码 3。要问时给的提示已经带上它；不写和以前一样。
 
 ### 往 Word、Excel、PPT 里插图
 

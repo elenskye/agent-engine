@@ -14,7 +14,7 @@
 | engine-excel | `engines/excel/` | 读、查、找、编辑和新建 .xlsx、CSV；借本机 Excel 算公式、出页图 | `excel_*` |
 | engine-ppt | `engines/ppt/` | 读、找、照模板新建、改演示文稿、读回用户修改；借本机软件读老格式、出页图 | `ppt_*` |
 | engine-image | `engines/image/` | 图片信息、转格式和缩放、看局部、SVG 画成 PNG、识别文字（HEIC、转色、识别只在 Mac 上；1.7.0 起） | `image_*` |
-| engine-audio | `engines/audio/` | 音轨信息、裁切转码、读和找逐字稿及字幕（解码只在 Mac 上；1.7.0 起） | `audio_*` |
+| engine-audio | `engines/audio/` | 音轨信息、裁切转码、本机和云端转写（云端能分说话人）、读和找逐字稿及字幕（转写和解码只在 Mac 上；1.7.0 起） | `audio_*` |
 
 各引擎能做什么、位置怎么写见它的 `README.md`；各版改了什么在 `CHANGELOG.md`，以后的计划在 `ROADMAP.md`、`docs/plans/`。
 
