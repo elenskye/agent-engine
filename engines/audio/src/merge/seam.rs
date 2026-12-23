@@ -1,5 +1,5 @@
 use super::{FRAMES_PER_MS, Frame, SECOND, Segment, Token};
-use engine_core::find::normalize;
+use engine_core::find::{normalize, wide};
 
 fn key(text: &str) -> String {
     normalize(text)
@@ -9,11 +9,14 @@ fn key(text: &str) -> String {
         .collect()
 }
 
-/// 在重叠区做顺序对齐，先最大化匹配数，再最小化时间误差。
+/// 重叠区里先对齐：文字一样、时间差 0.2 秒以内的只留一份。没对上的两边都留，每处先前一片、后后一片：
+/// 按时间归一边会两边都丢（同一个字两片的时间恰好落在切点两侧），这样真实的字一个都不会少。
 pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
     let tolerance = 200 * FRAMES_PER_MS;
-    let low = cut.saturating_sub(SECOND / 2 + tolerance);
-    let high = cut + SECOND / 2 + tolerance;
+    // 一片的时间能差 0.3 秒；左边不能到 1 秒，那以前的段可能已经给出去了。
+    let reach = SECOND / 2 + 300 * FRAMES_PER_MS;
+    let low = cut.saturating_sub(reach);
+    let high = cut + reach;
     let a = left
         .iter()
         .rposition(|t| t.start < low)
@@ -24,81 +27,115 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
         .unwrap_or(right.len());
     let l = left.split_off(a);
     let r: Vec<_> = right.drain(..b).collect();
-    let lk: Vec<_> = l.iter().map(|t| key(&t.text)).collect();
-    let rk: Vec<_> = r.iter().map(|t| key(&t.text)).collect();
+    let keys = |run: &[Token]| run.iter().map(|t| key(&t.text)).collect::<Vec<_>>();
+    let (lk, rk) = (keys(&l), keys(&r));
+    // 接缝处本来就在重复：哪个对哪个说不准，一个都不去。
+    let repeating = repeated(&lk) || repeated(&rk);
+    let pairs = if repeating {
+        vec![]
+    } else {
+        aligned(&l, &r, &lk, &rk, tolerance)
+    };
+    // 两边都有没对上的同一个字，可能是同一声，也标。
+    let lone_l: Vec<_> = (0..l.len())
+        .filter(|i| pairs.iter().all(|p| p.0 != *i))
+        .map(|i| &lk[i])
+        .collect();
+    let lone_r: Vec<_> = (0..r.len())
+        .filter(|j| pairs.iter().all(|p| p.1 != *j))
+        .map(|j| &rk[j])
+        .collect();
+    let mut from_left = true;
+    let mut push = |token: Token, is_left: bool| {
+        if from_left != is_left
+            && let Some(last) = left.last_mut()
+            && apart(&last.text, &token.text)
+        {
+            last.text.push(' ');
+        }
+        from_left = is_left;
+        left.push(token);
+    };
+    let (mut i, mut j) = (0, 0);
+    for (a, b) in pairs.iter().copied().chain([(l.len(), r.len())]) {
+        let doubtful = repeating || i < a && j < b;
+        for (run, keys, is_left) in [(&l[i..a], &lk[i..a], true), (&r[j..b], &rk[j..b], false)] {
+            for (token, key) in run.iter().zip(keys) {
+                let mut token = token.clone();
+                token.seam |= doubtful || lone_l.contains(&key) && lone_r.contains(&key);
+                push(token, is_left);
+            }
+        }
+        if a < l.len() {
+            let is_left = l[a].start / 2 + r[b].start / 2 < cut;
+            let mut token = if is_left { &l[a] } else { &r[b] }.clone();
+            token.seam = l[a].seam || r[b].seam;
+            push(token, is_left);
+        }
+        (i, j) = (a + 1, b + 1);
+    }
+    for token in right.drain(..) {
+        push(token, false);
+    }
+}
+
+/// 顺序对齐，先对上的最多，再时间差最小。
+fn aligned(
+    l: &[Token],
+    r: &[Token],
+    lk: &[String],
+    rk: &[String],
+    tolerance: Frame,
+) -> Vec<(usize, usize)> {
     let width = r.len() + 1;
     let mut dp = vec![(0usize, 0i64); (l.len() + 1) * width];
-    let compatible = |i: usize, j: usize| {
-        !lk[i].is_empty()
-            && lk[i] == rk[j]
-            && l[i].start.abs_diff(r[j].start) <= tolerance
-            && l[i].speaker == r[j].speaker
+    let matched = |dp: &[(usize, i64)], i: usize, j: usize| {
+        let apart = l[i].start.abs_diff(r[j].start);
+        (!lk[i].is_empty() && lk[i] == rk[j] && apart <= tolerance && l[i].speaker == r[j].speaker)
+            .then(|| {
+                let (n, error) = dp[(i + 1) * width + j + 1];
+                (n + 1, error - apart as i64)
+            })
     };
     for i in (0..l.len()).rev() {
         for j in (0..r.len()).rev() {
-            let mut best = dp[(i + 1) * width + j].max(dp[i * width + j + 1]);
-            if compatible(i, j) {
-                let (n, error) = dp[(i + 1) * width + j + 1];
-                best = best.max((n + 1, error - l[i].start.abs_diff(r[j].start) as i64));
-            }
-            dp[i * width + j] = best;
+            let skip = dp[(i + 1) * width + j].max(dp[i * width + j + 1]);
+            dp[i * width + j] = matched(&dp, i, j).map_or(skip, |m| m.max(skip));
         }
     }
-    let matches = dp[0].0;
-    let lkeys: Vec<_> = lk.iter().map(String::as_str).collect();
-    let rkeys: Vec<_> = rk.iter().map(String::as_str).collect();
-    let repeating = repeated(&lkeys) || repeated(&rkeys);
-    // 对上的字仍去重；若未对上的字太多，就全部保留并标切点。
-    let ambiguous = matches == 0 || matches * 2 < l.len().max(r.len()) || repeating;
+    let mut pairs = Vec::new();
     let (mut i, mut j) = (0, 0);
-    while i < l.len() || j < r.len() {
-        if !repeating && i < l.len() && j < r.len() && compatible(i, j) {
-            let (n, error) = dp[(i + 1) * width + j + 1];
-            if dp[i * width + j] == (n + 1, error - l[i].start.abs_diff(r[j].start) as i64) {
-                let mut token = if l[i].start / 2 + r[j].start / 2 < cut {
-                    l[i].clone()
-                } else {
-                    r[j].clone()
-                };
-                token.seam |= ambiguous || l[i].seam || r[j].seam;
-                left.push(token);
-                i += 1;
-                j += 1;
-                continue;
-            }
-        }
-        let take_left = j == r.len()
-            || (i < l.len()
-                && if repeating {
-                    l[i].start <= r[j].start
-                } else {
-                    let down = dp[(i + 1) * width + j];
-                    let across = dp[i * width + j + 1];
-                    down > across || (down == across && l[i].start <= r[j].start)
-                });
-        if take_left {
-            if ambiguous || l[i].start < cut {
-                let mut t = l[i].clone();
-                t.seam |= ambiguous;
-                left.push(t);
-            }
+    while i < l.len() && j < r.len() {
+        let best = dp[i * width + j];
+        if matched(&dp, i, j) == Some(best) {
+            pairs.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if dp[(i + 1) * width + j] == best {
             i += 1;
         } else {
-            if ambiguous || r[j].start >= cut {
-                let mut t = r[j].clone();
-                t.seam |= ambiguous;
-                left.push(t);
-            }
             j += 1;
         }
     }
-    left.append(right);
+    pairs
 }
 
-fn repeated(keys: &[&str]) -> bool {
+/// 前一片末尾的空格修掉了，和后一片的字接上时要不要补。
+fn apart(before: &str, after: &str) -> bool {
+    let (Some(a), Some(b)) = (before.chars().next_back(), after.chars().next()) else {
+        return false;
+    };
+    let number = b.is_ascii_digit() && matches!(a, '.' | ',' | ':');
+    !wide(a)
+        && !wide(b)
+        && b.is_alphanumeric()
+        && (a.is_alphanumeric() || matches!(a, '.' | ',' | ':' | ';' | '!' | '?'))
+        && !number
+}
+
+fn repeated<S: AsRef<str> + PartialEq>(keys: &[S]) -> bool {
     (1..=keys.len() / 2).any(|n| {
         keys.windows(n * 2)
-            .any(|w| !w[..n].contains(&"") && w[..n] == w[n..])
+            .any(|w| w[..n].iter().all(|k| !k.as_ref().is_empty()) && w[..n] == w[n..])
     })
 }
 
@@ -106,7 +143,7 @@ fn han(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
 }
 
-// 保留原文位置，汉字逐字、英文按词对齐。
+// 记下每个单元在原文里到哪为止，汉字逐字、英文按词对齐。
 fn units(text: &str) -> Vec<(String, usize, bool)> {
     let norm = normalize(text);
     let mut result: Vec<(String, usize, bool)> = Vec::new();
@@ -120,9 +157,11 @@ fn units(text: &str) -> Vec<(String, usize, bool)> {
         }
         let is_han = han(ch);
         if !is_han && in_word {
-            result.last_mut().unwrap().0.push(ch);
+            let last = result.last_mut().unwrap();
+            last.0.push(ch);
+            last.1 = m.original.end;
         } else {
-            result.push((ch.to_string(), m.original.start, is_han));
+            result.push((ch.to_string(), m.original.end, is_han));
         }
         in_word = !is_han;
     }
@@ -147,8 +186,15 @@ pub(super) fn text(original_left: &str, left: &mut Segment, right: &mut Segment)
             && !repeated(&tail.iter().map(|v| v.0.as_str()).collect::<Vec<_>>())
     });
     if let Some(n) = matched {
-        let start = r.get(n).map_or(right.text.len(), |v| v.1);
-        right.text.drain(..start);
+        // 只去掉重复的字：后面的负号、货币符号、空格是下文的。
+        right.text.drain(..r[n - 1].1);
+        if r.len() == n {
+            // 只剩标点、百分号的不成一段，前一片没写的补给它。
+            if left.text.ends_with(char::is_alphanumeric) {
+                left.text.push_str(&right.text);
+            }
+            right.text.clear();
+        }
     } else {
         left.seam = true;
         right.seam = true;

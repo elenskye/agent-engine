@@ -93,7 +93,11 @@ fn sentence_end(sentence: &[Token], next: Option<&Token>) -> bool {
     {
         return false;
     }
+    // `3.` 后面紧跟 `14` 是小数；隔着空格的是另一句（`2025. 2026 begins`）。
     !(previous.ends_with(|c: char| c.is_ascii_digit())
+        && !sentence
+            .last()
+            .is_some_and(|t| t.text.ends_with(char::is_whitespace))
         && next.is_some_and(|n| n.text.starts_with(|c: char| c.is_ascii_digit())))
 }
 

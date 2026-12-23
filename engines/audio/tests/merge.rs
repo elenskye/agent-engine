@@ -1,7 +1,7 @@
 use engine_audio::{
     backend::{Raw, Utterance},
-    merge::merge,
-    plan::{Activity, Params, build},
+    merge::{Merged, merge},
+    plan::{Activity, Params, Plan, build},
     time::Origin,
     transcript::{Precision, Word},
 };
@@ -127,9 +127,14 @@ fn text_seams_speaker_changes_and_long_sentences() {
         (
             "We said Hello, WORLD!",
             "hello world again",
-            "We said Hello, WORLD!again",
+            "We said Hello, WORLD! again",
             false,
         ),
+        ("气温低至", "气温低至-5°C", "气温低至-5°C", false),
+        ("一共花了", "一共花了 $30", "一共花了 $30", false),
+        ("他说你好世界", "你好世界。", "他说你好世界。", false),
+        ("价格涨到 50", "价格涨到 50%", "价格涨到 50%", false),
+        ("他说你好世界！", "你好世界。", "他说你好世界！", false),
         ("对对对", "对对对", "对对对对对对", true),
         ("他说你好", "你好 world", "他说你好你好 world", true),
     ] {
@@ -452,4 +457,179 @@ fn people_talking_over_each_other_keep_their_times() {
         .map(|s| (s.speaker.clone().unwrap(), s.start_ms, s.end_ms))
         .collect();
     assert_eq!(times, [("S1".into(), 0, 10_000), ("S2".into(), 1000, 2000)]);
+}
+
+/// 一个强切点，两片各听到自己那一段。交回计划、切点和右片起点（毫秒）。
+fn one_cut() -> (Plan, u64, u64) {
+    let plan = build(
+        &Activity {
+            hop: 1600,
+            voice: vec![1.; 60],
+            frames: 96_000,
+        },
+        "test",
+        Origin::ZERO,
+        [0, 96_000],
+        Some(64_000),
+        &Params::DEFAULT,
+    );
+    let cut = plan.pieces[0].cut[1].unwrap() / 16;
+    let next = plan.pieces[1].frames[0] / 16;
+    (plan, cut, next)
+}
+
+fn joined(m: &Merged) -> String {
+    m.segments.iter().map(|s| s.text.as_str()).collect()
+}
+
+#[test]
+fn a_word_timed_apart_across_the_cut_is_kept_and_marked() {
+    let (plan, cut, next) = one_cut();
+    let done = [
+        raw(&[(cut - 280, "他"), (cut + 140, "不")]),
+        raw(&[
+            (cut - 260 - next, "他"),
+            (cut - 140 - next, "不"),
+            (cut + 940 - next, "去"),
+        ]),
+    ];
+    let all = merge(&plan, &done, Precision::Sentence);
+    assert_eq!(joined(&all), "他不不去");
+    assert!(all.segments[0].seam);
+}
+
+#[test]
+fn a_word_only_one_side_heard_is_kept() {
+    let (plan, cut, next) = one_cut();
+    for (left, right) in [
+        (vec!["他", "", "去"], vec!["他", "不", "去"]),
+        (vec!["他", "不", "去"], vec!["他", "", "去"]),
+    ] {
+        for shift in [0, 300] {
+            let heard = |words: &[&'static str], from: u64| {
+                let words: Vec<_> = (0..)
+                    .zip(words)
+                    .filter(|(_, w)| !w.is_empty())
+                    .map(|(i, w)| (cut + shift - 300 + i * 150 - from, *w))
+                    .collect();
+                raw(&words)
+            };
+            let all = merge(
+                &plan,
+                &[heard(&left, 0), heard(&right, next)],
+                Precision::Sentence,
+            );
+            assert_eq!(joined(&all), "他不去");
+        }
+    }
+}
+
+#[test]
+fn words_joined_across_the_cut_keep_their_space() {
+    let (plan, cut, next) = one_cut();
+    for (left, right, want) in [
+        // 左片末词后的空格修掉了，对上的那个词用的是左片的
+        (
+            vec![(cut - 600, "in "), (cut - 200, "New")],
+            vec![(cut - 200, "New "), (cut + 200, "York.")],
+            "in New York.",
+        ),
+        (
+            vec![(cut - 200, "New")],
+            vec![(cut + 300, "York.")],
+            "New York.",
+        ),
+        (
+            vec![(cut - 200, "New")],
+            vec![(cut + 900, "York.")],
+            "New York.",
+        ),
+        (
+            vec![(cut - 200, "用")],
+            vec![(cut + 300, "Rust。")],
+            "用Rust。",
+        ),
+        (vec![(cut - 200, "3.")], vec![(cut + 300, "14。")], "3.14。"),
+    ] {
+        let right: Vec<_> = right.into_iter().map(|(t, w)| (t - next, w)).collect();
+        let all = merge(&plan, &[raw(&left), raw(&right)], Precision::Sentence);
+        assert_eq!(joined(&all), want);
+    }
+}
+
+#[test]
+fn a_year_after_a_full_stop_starts_a_sentence() {
+    let (plan, _, _) = one_cut();
+    for (words, want) in [
+        (
+            vec![(0, "2025. "), (300, "2026 "), (600, "begins.")],
+            vec!["2025. ", "2026 begins."],
+        ),
+        (vec![(0, "3."), (300, "14。")], vec!["3.14。"]),
+    ] {
+        let done = [raw(&words), Raw::default()];
+        let all = merge(&plan, &done, Precision::Sentence);
+        let got: Vec<_> = all.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(got, want);
+    }
+}
+
+/// 真实文字加两片各自的时间误差（±0.3 秒）：真实的字一个不少、顺序不变；多出来的都标了切点。
+#[test]
+fn no_real_word_is_lost_whatever_the_timing_error() {
+    let (plan, _, _) = one_cut();
+    let mut state = 20261223u64;
+    let mut next = |n: u64| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (state >> 32) % n
+    };
+    for case in 0..5_000 {
+        // 字表越小，重复的字越多
+        let alphabet: Vec<char> = "不去他想是对的好我要来会说有人在这那都也"
+            .chars()
+            .take([4, 8, 20][case % 3])
+            .collect();
+        let mut words = Vec::new();
+        let mut at = next(300);
+        while at < 6000 {
+            words.push((
+                at,
+                alphabet[next(alphabet.len() as u64) as usize].to_string(),
+            ));
+            at += 100 + next(300);
+        }
+        let done: Vec<Raw> = plan
+            .pieces
+            .iter()
+            .map(|p| {
+                let [from, to] = p.frames.map(|f| f / 16);
+                let mut last = 0;
+                let heard: Vec<_> = words
+                    .iter()
+                    .filter(|(t, _)| (from..to).contains(t))
+                    .map(|(t, w)| {
+                        last = last.max((t - from + next(601)).saturating_sub(300));
+                        (last, w.as_str())
+                    })
+                    .collect();
+                raw(&heard)
+            })
+            .collect();
+        let all = merge(&plan, &done, Precision::Sentence);
+        let got = joined(&all);
+        let mut rest = got.chars();
+        for (t, w) in &words {
+            assert!(
+                rest.any(|c| w.starts_with(c)),
+                "case {case}: {w} at {t} lost: {words:?}\n{got}"
+            );
+        }
+        if got.chars().count() > words.len() {
+            assert!(all.segments.iter().any(|s| s.seam), "case {case}: {got}");
+        }
+        for k in 0..2 {
+            let part = merge(&plan, &done[..k], Precision::Sentence);
+            assert!(all.segments.starts_with(&part.segments), "case {case}");
+        }
+    }
 }

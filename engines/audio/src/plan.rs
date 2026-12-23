@@ -7,7 +7,7 @@ use crate::time::{FRAMES_PER_MS, Frame, Origin};
 /// 计划的格式和排法的版本；读不懂的旧计划就新建一版稿。
 pub const VERSION: u32 = 1;
 
-/// 两段话隔得比这久就分成两片：静音不送去识别，按时长收费的也不为它花钱。
+/// 两段话（垫边以前）隔得比这久就分成两片：静音不送去识别，按时长收费的也不为它花钱。
 const MAX_GAP: Frame = 10_000 * FRAMES_PER_MS;
 
 /// 整条音轨每 `hop` 帧一个有声概率（0–1），从第 0 帧起。
@@ -82,7 +82,7 @@ pub fn build(
     if range[0] >= range[1] {
         return plan;
     }
-    let mut speech = speech_ranges(activity, range, params);
+    let (mut speech, gaps) = speech_ranges(activity, range, params);
     if speech.is_empty() {
         return plan;
     }
@@ -124,10 +124,7 @@ pub fn build(
         } else {
             let first = i;
             i += 1;
-            while i < speech.len()
-                && speech[i][1] <= limit
-                && speech[i][0] - speech[i - 1][1] <= MAX_GAP
-            {
+            while i < speech.len() && speech[i][1] <= limit && gaps[i] <= MAX_GAP {
                 i += 1;
             }
             plan.pieces.push(Piece {
@@ -141,7 +138,12 @@ pub fn build(
     plan
 }
 
-fn speech_ranges(activity: &Activity, range: [Frame; 2], params: &Params) -> Vec<[Frame; 2]> {
+/// 垫好边的语音段，和垫边以前每段离前一段多远（头一段是 0）。
+fn speech_ranges(
+    activity: &Activity,
+    range: [Frame; 2],
+    params: &Params,
+) -> (Vec<[Frame; 2]>, Vec<Frame>) {
     let hop = Frame::from(activity.hop.max(1));
     let silence = Frame::from(params.min_silence_ms) * FRAMES_PER_MS;
     let min_speech = Frame::from(params.min_speech_ms) * FRAMES_PER_MS;
@@ -174,6 +176,9 @@ fn speech_ranges(activity: &Activity, range: [Frame; 2], params: &Params) -> Vec
         s[0] = s[0].max(range[0]);
         s[1] = s[1].min(range[1]);
     }
+    let gaps = (0..speech.len())
+        .map(|i| i.checked_sub(1).map_or(0, |p| speech[i][0] - speech[p][1]))
+        .collect();
     for i in 0..speech.len() {
         let start = speech[i][0];
         let end = speech[i][1];
@@ -186,7 +191,7 @@ fn speech_ranges(activity: &Activity, range: [Frame; 2], params: &Params) -> Vec
             speech[i][1] = speech[i][1].min(end + (next[0] - end) / 2);
         }
     }
-    speech
+    (speech, gaps)
 }
 
 // 在后一半找三格平均概率最低的位置，同分取最靠后的，少切几片。

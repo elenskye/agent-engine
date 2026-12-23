@@ -138,3 +138,24 @@ fn long_silence_splits_pieces() {
         assert!(plan.pieces.iter().all(|p| p.cut == [None, None]));
     }
 }
+
+/// 垫的边不算静音的一部分：隔多久看的是垫边以前。
+#[test]
+fn padding_does_not_shorten_the_silence() {
+    for (silent, pieces) in [(625, 1), (626, 2), (640, 2)] {
+        let activity = Activity {
+            hop: 256,
+            voice: [vec![0.9; 64], vec![0.; silent], vec![0.9; 64]].concat(),
+            frames: (128 + silent as u64) * 256,
+        };
+        let plan = build(
+            &activity,
+            "test",
+            Origin::ZERO,
+            [0, activity.frames],
+            Some(30 * 16_000),
+            &Params::DEFAULT,
+        );
+        assert_eq!(plan.pieces.len(), pieces, "{silent}");
+    }
+}
