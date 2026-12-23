@@ -77,10 +77,11 @@ fn version_survives_clear_and_busy_work() {
     let mut draft = work.create(&plan(), Precision::Sentence, SOURCE).unwrap();
     let id = draft.state().id();
     draft.commit(Raw::default()).unwrap();
-    assert_eq!(store.forget(&s.recording).unwrap(), 0);
+    let done = store.forget(&s.recording).unwrap();
+    assert_eq!((done.removed, done.busy), (0, 1));
     drop(draft);
     drop(work);
-    assert_eq!(store.forget(&s.recording).unwrap(), 1);
+    assert_eq!(store.forget(&s.recording).unwrap().removed, 1);
     assert!(matches!(
         store.version(&s.recording, &id),
         Err(Error::StaleCursor)
@@ -312,7 +313,7 @@ fn clear_rechecks_age_and_recovers_interrupted_removal() {
         store.version(&s.recording, &f.state.id()),
         Err(Error::StaleCursor)
     ));
-    assert_eq!(store.clear(None, true).unwrap()[0].versions, 1);
+    assert_eq!(store.clear(None, true).unwrap()[0].cleared.removed, 1);
     assert!(entries(&dir.path().join(&s.recording)).unwrap().is_empty());
     let new = finish(&mut store.begin(&s).unwrap(), &plan());
     assert_eq!(new.state.version, 2);
@@ -431,7 +432,7 @@ fn an_unreadable_version_is_not_taken_for_an_incomplete_one() {
 #[test]
 fn a_tampered_plan_is_not_resumed() {
     type Tamper = fn(&mut Plan);
-    let tampers: [(&str, Tamper); 7] = [
+    let tampers: [(&str, Tamper); 9] = [
         ("回头", |p| {
             p.pieces[1].frames = [0, 16000];
             p.pieces[1].speech = vec![[0, 16000]];
@@ -445,6 +446,16 @@ fn a_tampered_plan_is_not_resumed() {
         ("切点不在重叠里", |p| {
             p.pieces[0].cut[1] = Some(8000);
             p.pieces[1].cut[0] = Some(8000);
+        }),
+        ("有切点却没有重叠", |p| {
+            p.pieces[0].cut[1] = Some(16000);
+            p.pieces[1].cut[0] = Some(16000);
+        }),
+        ("切点不在重叠正中", |p| {
+            p.pieces[1].frames[0] = 8000;
+            p.pieces[1].speech = vec![[8000, 32000]];
+            p.pieces[0].cut[1] = Some(9000);
+            p.pieces[1].cut[0] = Some(9000);
         }),
         ("头一片左边有切点", |p| p.pieces[0].cut[0] = Some(0)),
         ("语音在片外", |p| p.pieces[1].speech = vec![[0, 16000]]),
@@ -495,7 +506,7 @@ fn every_built_plan_is_accepted() {
         };
         let from = next(frames / 2 + 1);
         let range = [from, from + next(frames - from + 1)];
-        let max = [1, 5, 4000, 16 * 700, 16 * 1100, 480_000][case % 6];
+        let max = [4, 5, 4000, 16 * 700, 16 * 1100, 480_000][case % 6];
         let plan = crate::plan::build(
             &activity,
             "test",

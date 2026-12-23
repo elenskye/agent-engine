@@ -593,8 +593,7 @@ impl LongFile {
             .get("results")
             .and_then(Value::as_array)
             .and_then(|arr| arr.first());
-        let used = parse_used(&val["usage"], "duration")
-            .or_else(|| first_result.and_then(|r| parse_used(&r["usage"], "duration")));
+        let used = parse_used(&val["usage"], &val["output"]["results"][0]["usage"]);
 
         let subtask_code = first_result
             .and_then(|r| r.get("code"))

@@ -181,10 +181,16 @@ impl<S> Toolkit<S> {
                 unit,
                 usd_per_unit,
             } => {
+                let mut total = None;
                 let selected = if let Some((_, route)) = handler.held {
-                    route(&self.state, &args, ctx).map(|(units, binding)| {
+                    route(&self.state, &args, ctx).map(|(quote, binding)| {
                         bound = Binding(binding);
-                        Some(units)
+                        total = Some(quote.usd);
+                        Some(Units {
+                            service: quote.service,
+                            unit: quote.unit,
+                            units: quote.units,
+                        })
                     })
                 } else {
                     handler
@@ -218,12 +224,13 @@ impl<S> Toolkit<S> {
                     (service.clone(), unit.clone(), units, *usd_per_unit)
                 };
                 let price = ctx.prices.get(&service, &unit).unwrap_or(rate);
-                let usd = units * price;
+                let usd = total.unwrap_or(units * price);
                 if !units.is_finite()
                     || units < 0.0
                     || !price.is_finite()
                     || price < 0.0
                     || !usd.is_finite()
+                    || usd < 0.0
                 {
                     return Err(ToolError::new(
                         "internal",
@@ -492,7 +499,8 @@ pub type RunHeld<S> = fn(
     Option<&Bound>,
     &mut Hold,
 ) -> Result<Output, ToolError>;
-pub type RouteHeld<S> = fn(&S, &Value, &Ctx<'_>) -> Result<(Units, Option<Bound>), ToolError>;
+/// 金额由引擎算好：长任务可能按几种单价收费，不只是数量乘单价。
+pub type RouteHeld<S> = fn(&S, &Value, &Ctx<'_>) -> Result<(Quote, Option<Bound>), ToolError>;
 type CountUnits<S> = fn(&S, &Value, &dyn Files, &Cancel) -> Result<f64, ToolError>;
 pub type Route<S> = fn(&S, &Value, &Ctx<'_>) -> Result<Units, ToolError>;
 

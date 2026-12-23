@@ -514,12 +514,14 @@ fn concurrent_processes_and_cleanup() {
     let mut different = child_ready(root.path(), "different");
     assert!(matches!(store.begin(&settings()), Err(Error::Busy)));
     assert_eq!(store.current(&settings()).unwrap().unwrap().transcript, old);
-    assert!(store.clear(None, true).unwrap().is_empty());
+    let busy = store.clear(None, true).unwrap()[0].cleared;
+    assert_eq!((busy.removed, busy.kept), (0, 0));
+    assert!(busy.busy > 0);
     for (mode, child) in [("hold", &mut holder), ("different", &mut different)] {
         std::fs::write(root.path().join(format!("release-{mode}")), b"release").unwrap();
         assert!(child.wait().unwrap().success());
     }
-    assert_eq!(store.clear(None, true).unwrap()[0].versions, 3);
+    assert_eq!(store.clear(None, true).unwrap()[0].cleared.removed, 3);
     assert!(store.list().unwrap().is_empty());
 }
 
@@ -740,4 +742,47 @@ fn a_slow_progress_callback_does_not_start_a_piece_past_the_deadline() {
     );
     assert!(matches!(out, Ok(Outcome::Partial { .. })));
     assert!(backend.calls.is_empty());
+}
+
+#[test]
+fn a_cached_transcript_is_not_returned_after_the_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::write(&source, b"source").unwrap();
+    let store = Store::new(root.path().join("store"));
+    completed(execute(Some(&store), &source, settings(), false, None, 1, plan()).unwrap());
+    let cancel = Cancel::new();
+    let run_at = |late: u64, store: &Store, clock: &FakeClock| {
+        let deadline = Deadline::new(clock, clock.now());
+        clock.advance(Duration::from_secs(late));
+        run(
+            &Job {
+                store: Some(store),
+                settings: settings(),
+                source: &source,
+                fresh: false,
+                after: None,
+                deadline,
+                cancel: &cancel,
+                progress: &|_, _| {},
+            },
+            &mut || panic!("do not open"),
+            &mut |_| panic!("do not scan"),
+            &mut Fake::new(clock, Duration::ZERO),
+        )
+    };
+    let clock = FakeClock::default();
+    completed(run_at(479, &store, &clock).unwrap());
+    assert!(matches!(
+        run_at(481, &store, &clock),
+        Err(Error::Timeout(_))
+    ));
+    // 读稿的时候才到点。
+    let clock = std::sync::Arc::new(FakeClock::default());
+    let late = clock.clone();
+    let slow = store.clone().with_fault(move |_| {
+        late.advance(Duration::from_secs(10));
+        Ok(())
+    });
+    assert!(matches!(run_at(475, &slow, &clock), Err(Error::Timeout(_))));
 }

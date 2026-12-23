@@ -7,7 +7,7 @@ use crate::{
     transcript::Word,
 };
 
-use super::{Answer, Used};
+use super::{Answer, Reported};
 
 /// 非负有限整数毫秒（容忍如 `560.0` 的无小数浮点表示，拒绝负数、小数和非数字）。
 pub(crate) fn parse_ms(value: &Value) -> Option<u64> {
@@ -29,14 +29,19 @@ pub(crate) fn parse_non_neg_seconds(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
 }
 
-/// 用量对象里的秒数（在 `field` 里）和 token；没有秒数就当没报。
-pub(crate) fn parse_used(usage: &Value, field: &str) -> Option<Used> {
-    let seconds = parse_non_neg_seconds(&usage[field])?;
-    let tokens = match [&usage["input_tokens"], &usage["output_tokens"]].map(Value::as_u64) {
+/// 百炼的用量：秒数和 token 各取各的，外层没有就看里层。
+pub(crate) fn parse_used(outer: &Value, inner: &Value) -> Reported {
+    let tokens = |usage: &Value| match [&usage["input_tokens"], &usage["output_tokens"]]
+        .map(Value::as_u64)
+    {
         [Some(input @ 1..), Some(output)] => Some([input, output]),
         _ => None,
     };
-    Some(Used { seconds, tokens })
+    let seconds = |usage: &Value| parse_non_neg_seconds(&usage["duration"]);
+    Reported {
+        seconds: seconds(outer).or_else(|| seconds(inner)),
+        tokens: tokens(outer).or_else(|| tokens(inner)),
+    }
 }
 
 /// 解析百炼的一句（直传和长文件共用结构）。
@@ -144,10 +149,10 @@ pub(crate) fn parse_openai(body: &[u8], piece_duration_ms: u64) -> Option<Answer
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let used = parse_non_neg_seconds(&val["usage"]["seconds"]).map(|seconds| Used {
-        seconds,
+    let used = Reported {
+        seconds: parse_non_neg_seconds(&val["usage"]["seconds"]),
         tokens: None,
-    });
+    };
     let utterances = if text.trim().is_empty() {
         Vec::new()
     } else {
@@ -177,8 +182,7 @@ pub(crate) fn parse_bailian_flash(
 ) -> Option<Answer> {
     let val: Value = serde_json::from_slice(body).ok()?;
     let output = val.get("output")?.as_object()?;
-    let used = parse_used(&val["usage"], "duration")
-        .or_else(|| parse_used(&val["output"]["usage"], "duration"));
+    let used = parse_used(&val["usage"], &val["output"]["usage"]);
 
     let sentence_val = output.get("sentence").filter(|v| !v.is_null());
     let mut utterances = if let Some(sent) = sentence_val {
@@ -268,22 +272,20 @@ mod regression_tests {
 
     #[test]
     fn usage_takes_tokens_only_when_the_service_counts_them() {
-        let used = |v| parse_used(&v, "duration");
-        assert_eq!(
-            used(json!({"duration":270,"input_tokens":3371,"output_tokens":1652})),
-            Some(Used {
-                seconds: 270.0,
-                tokens: Some([3371, 1652])
-            })
-        );
-        for v in [
-            json!({"duration":3}),
-            json!({"duration":3,"input_tokens":0,"output_tokens":0}),
-        ] {
-            assert_eq!(used(v).unwrap().tokens, None);
-        }
-        assert_eq!(used(json!({"input_tokens":5,"output_tokens":1})), None);
-        assert_eq!(used(json!({"duration":-1})), None);
+        let used = |outer, inner| {
+            let used = parse_used(&outer, &inner);
+            (used.seconds, used.tokens)
+        };
+        let full = json!({"duration":270,"input_tokens":3371,"output_tokens":1652});
+        let both = (Some(270.0), Some([3371, 1652]));
+        assert_eq!(used(full.clone(), json!(null)), both);
+        assert_eq!(used(json!(null), full.clone()), both);
+        assert_eq!(used(json!({"duration":3}), full), (Some(3.0), both.1));
+        let zero = json!({"duration":3,"input_tokens":0,"output_tokens":0});
+        assert_eq!(used(zero, json!({})), (Some(3.0), None));
+        let tokens = json!({"input_tokens":5,"output_tokens":1});
+        assert_eq!(used(tokens, json!({})), (None, Some([5, 1])));
+        assert_eq!(used(json!({"duration":-1}), json!({})), (None, None));
     }
 
     #[test]

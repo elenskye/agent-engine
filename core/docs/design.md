@@ -46,7 +46,7 @@
 
 - **`Ctx`**（每次调用会变的）：取消、密钥、文件（读字节；要交给系统程序的先问本机路径，App 在这里管权限，不许读报 `file`）、确认、App 改过的单价、进度。每次都一样的设置（User-Agent、代理）放各引擎 `Toolkit` 的状态里。
 - **报价**：查取消 → 校验参数、补默认值 → 计费工具本地数单位，单价先取 `Prices` 里同服务同单位的 → 定要不要确认：先照花钱的规矩（§9），再照清单或覆盖（报价为零不问）。清单只能比规矩更严。
-- **按服务报价**：`Handler::routed(run, route)` 按参数和密钥名返回档位，必须在 `cost` 或 `rates` 里。
+- **按服务报价**：`Handler::routed(run, route)` 按参数和密钥名返回档位，必须在 `cost` 或 `rates` 里；`Handler::held` 的档位连金额一起交，不照清单乘。
 - **执行**：要确认的没同意就报 `denied`、一个请求都不发 → 查取消 → 执行 → 按 `result_schema` 校验 `data`，不合格报 `internal` 并保留用量。
 - **错误** `ToolError { kind, message, hint, retry, usage, extra_usage }`。通用种类：`bad_args`、`denied`、`disabled`（站主关掉的，§14.4）、`cancelled`、`unsupported`、`file`、`too_large`、`network`、`timeout`、`rate_limited`、`auth`、`quota`、`service`、`internal`。实现只交种类时 Toolkit 照清单补说明、建议和能否重试。消息不带密钥、路径和服务原文。
 - **用量** `Usage { service, unit, units, usd, estimated }`：花了钱就填，成功随结果、失败随错误；请求发出后失败按估算记。一次调用跨多家付费服务时，首条放 `usage`，其余放 `extra_usage`。

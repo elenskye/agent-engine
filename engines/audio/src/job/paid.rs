@@ -81,10 +81,10 @@ fn unknown(paid: &Paid, stored: bool, why: String) -> Error {
 fn is_unknown(paid: &Paid) -> bool {
     paid.answered.is_none() && paid.task.is_none()
 }
-/// 有几笔不明的，一次只要一个编号：先要时间最靠前的。
+/// 有几笔不明的，一次只要一个编号：先要时间最靠前的，同意过的不再要。
 fn first_unknown<'a>(requests: impl Iterator<Item = &'a Paid>) -> Option<&'a Paid> {
     requests
-        .filter(|p| is_unknown(p))
+        .filter(|p| is_unknown(p) && !p.agreed)
         .min_by_key(|p| (p.start_ms, p.end_ms))
 }
 fn check_unknown(states: &[(PathBuf, State)], redo: Option<&str>) -> Result<(), Error> {
@@ -176,8 +176,7 @@ pub fn quote(
     }
     let plan = new_plan(job, &settings, source, identity, scan)?;
     check_no_store(job, identity, &plan)?;
-    let usage = remaining(&plan, 0, false, rate);
-    Ok(usage)
+    Ok(remaining(&plan, 0, false, rate))
 }
 fn check_no_store(job: &Job<'_>, identity: &Identity, plan: &Plan) -> Result<(), Error> {
     if job.store.is_none() {
@@ -232,7 +231,8 @@ fn settle(payer: &mut Payer<'_>, paid: &Paid, actual: Option<&Usage>) -> Result<
     }
     Ok(())
 }
-/// 确定没被受理：先在状态里记成实际用量 0 再撤账，撤不成的下次拿到设置锁时补撤。`old` 是还没真发出去、要放回来的。
+/// 确定没被受理：先在状态里记成实际用量 0、连同不能再用的上传地址一次写掉，再撤账；撤不成的下次拿到设置锁时补撤。
+/// `old` 是还没真发出去、要放回来的。
 fn reject(
     draft: &mut Draft<'_>,
     paid: &Paid,
@@ -245,9 +245,12 @@ fn reject(
         p.answered = Some(payer.rate.actual(0.0));
     }
     cloud.requests.extend(old);
+    if clear_upload {
+        cloud.upload = None;
+    }
     draft.save_cloud(cloud, Point::Answered)?;
     settle(payer, paid, None)?;
-    draft.remove_paid(&paid.id, clear_upload)
+    draft.remove_paid(&paid.id, false)
 }
 fn cleanup(
     states: &mut [(PathBuf, State)],
@@ -308,14 +311,13 @@ pub(crate) fn run_paid_reporting<'pcm>(
         let draft = Draft::ephemeral(settings, &plan, identity.precision, source);
         return execute(job, draft, None, source, open, payer, progress);
     };
+    let seen = cursor.map_or(0, |(_, seen)| seen);
     if let Some(f) = store.paid_cached(&settings, cursor.map(|(id, _)| id), job.fresh, true)? {
-        source.check(job.source)?;
-        return finished(f, cursor.map_or(0, |(_, seen)| seen), true);
+        return cached(job, source, f, seen);
     }
     let mut work = store.begin(&settings)?;
     if let Some(f) = store.paid_cached(&settings, cursor.map(|(id, _)| id), job.fresh, true)? {
-        source.check(job.source)?;
-        return finished(f, cursor.map_or(0, |(_, seen)| seen), true);
+        return cached(job, source, f, seen);
     }
     let mut states = work.drop_moved()?;
     cleanup(&mut states, &work, payer)?;
@@ -406,16 +408,29 @@ fn begin(
         end_ms: draft.plan().origin.ms(piece.frames[1]),
         task: None,
         answered: None,
+        token_usd: payer.rate.tokens,
+        agreed: false,
     };
-    let original = draft.cloud();
+    let mut original = draft.cloud();
     let overlapping = original
         .requests
         .iter()
         .filter(|p| p.start_ms < paid.end_ms && p.end_ms > paid.start_ms);
-    if let Some(p) = first_unknown(overlapping)
-        && payer.redo != Some(&p.id)
-    {
-        return Err(unknown(p, true, String::new()));
+    // 盖住的每一笔都要有编号才发。
+    if let Some(p) = first_unknown(overlapping.filter(|p| payer.redo != Some(&p.id))) {
+        let missing = p.clone();
+        let mut why = String::new();
+        // 这一次给的编号记下来，不然几笔轮着要，永远凑不齐。
+        if let Some(p) = original
+            .requests
+            .iter_mut()
+            .find(|p| is_unknown(p) && payer.redo == Some(&p.id))
+        {
+            p.agreed = true;
+            draft.save_cloud(original, Point::Settled)?;
+            why = "给过编号的那一笔记下了，这一笔也同意才一起重发".into();
+        }
+        return Err(unknown(&missing, true, why));
     }
     // 片按时间先后发：到这一片为止整段都重发过的，才由它换掉。
     let mut replaced = original.clone();
@@ -561,14 +576,7 @@ fn commit_answer(
     prior_estimated: bool,
     new_request: bool,
 ) -> Result<(), Error> {
-    // 秒价照提交那时的：隔天来取，价可能改过
-    let mut rate = payer.rate.clone();
-    if paid.estimate.units != 0.0 {
-        rate.usd_per_unit = paid.estimate.usd / paid.estimate.units;
-    }
-    let actual = answer
-        .used
-        .map_or_else(|| paid.estimate.clone(), |used| rate.used(used));
+    let actual = payer.rate.settled(paid, answer.used);
     let mut raw = answer.raw;
     raw.usage = Some(actual.clone());
     draft.commit_paid(raw, &paid.id, actual.clone())?;
@@ -784,7 +792,7 @@ fn long_file<'pcm>(
                 Err(e) => Some(e),
                 Ok(_) => {
                     link = None;
-                    continue;
+                    None
                 }
             }
         } else {

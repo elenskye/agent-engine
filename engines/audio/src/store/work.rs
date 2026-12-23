@@ -251,7 +251,7 @@ pub(super) fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
     start <= end
         && (!settings.speakers
             || settings.route != "bailian"
-            || settings.model != crate::cloud::LONG_MODEL
+            || settings.model != crate::backend::LONG_MODEL
             || plan.vad == "none"
                 && ((start == end && plan.pieces.is_empty())
                     || plan.pieces.len() == 1
@@ -269,13 +269,13 @@ pub(super) fn plan_matches(settings: &Settings, plan: &Plan) -> bool {
         })
         && plan.pieces.first().is_none_or(|p| p.cut[0].is_none())
         && plan.pieces.last().is_none_or(|p| p.cut[1].is_none())
-        // 一片比一片靠后；只有强切的两片重叠，切点在重叠里。
+        // 一片比一片靠后；只有强切的两片重叠，切点在重叠正中。
         && plan.pieces.windows(2).all(|p| {
             let ([a, b], [c, d]) = (p[0].frames, p[1].frames);
             a < c
                 && b < d
                 && p[0].cut[1] == p[1].cut[0]
-                && p[0].cut[1].map_or(b <= c, |cut| c <= cut && cut <= b)
+                && p[0].cut[1].map_or(b <= c, |cut| c < cut && cut < b && cut - c == b - cut)
         })
 }
 fn covers(plan: &Plan) -> [u64; 2] {

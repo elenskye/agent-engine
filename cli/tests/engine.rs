@@ -1188,6 +1188,40 @@ fn transcripts_clear_says_what_it_kept_and_why() {
     drop(working);
 }
 
+/// 只剩读不懂的稿、连音轨边界都没有：留着，也得说留着。
+#[test]
+fn transcripts_reports_a_lone_unreadable_version() {
+    use engine_audio::{samples, store::Store};
+    use engine_core::spend::Ledger;
+    let dir = temp();
+    let store = Store::at(&Ledger::At(dir.path().join("ledger"))).unwrap();
+    let file = dir.path().join("newer.wav");
+    fs::write(&file, "newer").unwrap();
+    let made = samples::fake_transcript(&store, &file, vec![]).unwrap();
+    let recording = dir
+        .path()
+        .join("ledger/engine-audio/transcripts")
+        .join(&made.state.settings.recording);
+    let path = recording.join(format!(
+        "{}-1/state.json",
+        made.state.settings.fingerprint()
+    ));
+    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["format"] = 99.into();
+    fs::write(&path, value.to_string()).unwrap();
+    let _ = fs::remove_file(recording.join("tracks.json"));
+    for args in [
+        &["transcripts", "clear", "--yes", "--json"][..],
+        &["transcripts", "forget", file.to_str().unwrap(), "--json"],
+    ] {
+        let run = engine(dir.path(), args, None);
+        let data: Value = serde_json::from_str(&run.out).unwrap();
+        assert_eq!((&data["removed"], &data["skipped"]), (&0.into(), &1.into()));
+        assert!(run.out.contains("读不懂"), "{}", run.out);
+        assert!(path.exists());
+    }
+}
+
 #[test]
 fn transcripts_shares_the_global_options() {
     let dir = temp();

@@ -225,7 +225,8 @@ mod media {
         assert_eq!(usage.unit, "second-singapore");
         assert_eq!(usage.units, 4.0);
         assert_eq!(usage.usd, 0.04);
-        assert!(!usage.estimated);
+        // 模拟服务没报 token，按秒的上界结清
+        assert!(usage.estimated);
         let entries = f.ledger.book("audio", "bailian").entries(UNIX_EPOCH);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].app, "cloud-test");
@@ -524,7 +525,9 @@ mod media {
             let mut ctx = host.ctx(&cancel);
             ctx.keys = &keys;
             let mut prices = Prices::new();
-            prices.set("bailian", "second", price);
+            for unit in ["second", "input-token", "output-token"] {
+                prices.set("bailian", unit, price);
+            }
             ctx.prices = &prices;
             let err = kit
                 .call(TOOL, &json!({"file":f.file,"speakers":true}), &ctx)
@@ -534,6 +537,257 @@ mod media {
             assert!(!err.retry);
             assert_eq!(err.hint, "没有留底，再调会从头重新付费。");
             assert_eq!(cloud.count(Route::Submit), 1);
+        }
+    }
+
+    fn json_reply(body: serde_json::Value) -> Outcome {
+        Outcome::Reply(200, body.to_string().into_bytes(), None)
+    }
+    fn flash_reply(usage: serde_json::Value) -> Outcome {
+        json_reply(
+            json!({"output":{"sentence":{"text":"你好。","begin_time":0,"end_time":4000,
+            "words":[{"text":"你好","punctuation":"。","begin_time":0,"end_time":4000}]}},"usage":usage}),
+        )
+    }
+    fn task_done(top: serde_json::Value, inner: serde_json::Value) -> Outcome {
+        json_reply(
+            json!({"usage":top,"output":{"task_status":"SUCCEEDED","results":[{
+            "subtask_status":"SUCCEEDED","usage":inner,
+            "transcription_url":"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/r.json"}]}}),
+        )
+    }
+    const BAILIAN: TestKeys = TestKeys {
+        bailian: true,
+        openai: false,
+    };
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-12, "{a} != {b}");
+    }
+
+    #[test]
+    fn overridden_token_prices_reach_the_quote() {
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        for (second, output, usd) in [
+            (None, 1.0, 4.0 * 10.0),
+            (Some(0.0), 0.375e-6, 4.0 * 5.2e-6),
+            (Some(0.5), 0.375e-6, 2.0),
+            (Some(0.0), 0.0, 4.0 * 1.5e-6),
+        ] {
+            let f = Fixture::new();
+            let cloud = Arc::new(
+                FakeCloud::scripted([(
+                    Route::Flash,
+                    flash_reply(json!({"duration":4,"input_tokens":50,"output_tokens":5})),
+                )])
+                .with_fake_encoding(),
+            );
+            let kit = tools::toolkit_with(f.audio(cloud.clone()));
+            let mut ctx = host.ctx(&cancel);
+            ctx.keys = &BAILIAN;
+            let mut prices = Prices::new();
+            if let Some(second) = second {
+                prices.set("bailian", "second", second);
+            }
+            prices.set("bailian", "output-token", output);
+            ctx.prices = &prices;
+            let prepared = kit.prepare(TOOL, &json!({"file":f.file}), &ctx).unwrap();
+            let quoted = prepared.quote().unwrap().usd;
+            assert!((quoted - usd).abs() < 1e-5, "{quoted} != {usd}");
+            assert_eq!(prepared.needs_confirm(), usd > 3.0);
+            if prepared.needs_confirm() {
+                assert_eq!(kit.run(prepared, &ctx).unwrap_err().kind, "denied");
+                assert_eq!(cloud.count(Route::Flash), 0);
+                continue;
+            }
+            let usage = kit.run(prepared, &ctx).unwrap().usage.unwrap();
+            near(usage.usd, 50.0 * 0.111e-6 + 5.0 * output);
+            assert!(usage.usd <= quoted && !usage.estimated);
+        }
+    }
+
+    #[test]
+    fn a_wrong_token_price_is_refused() {
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let f = Fixture::new();
+        let cloud = Arc::new(FakeCloud::scripted([]).with_fake_encoding());
+        let kit = tools::toolkit_with(f.audio(cloud));
+        for wrong in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut prices = Prices::new();
+            prices.set("bailian", "output-token", wrong);
+            prices.set("bailian", "second", 0.01);
+            let mut ctx = host.ctx(&cancel);
+            ctx.keys = &BAILIAN;
+            ctx.prices = &prices;
+            let refused = kit.prepare(TOOL, &json!({"file":f.file}), &ctx);
+            assert_eq!(refused.err().unwrap().kind, "internal", "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_task_settles_at_the_token_prices_it_was_sent_with() {
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let bill = json!({"duration":4,"input_tokens":50,"output_tokens":5});
+        for old_state in [false, true] {
+            let f = Fixture::new();
+            let clock = Arc::new(FakeClock::default());
+            let later = clock.clone();
+            let cloud = Arc::new(
+                FakeCloud::scripted([
+                    (
+                        Route::Poll,
+                        Outcome::Hook(Arc::new(move || later.advance(Duration::from_secs(480)))),
+                    ),
+                    (Route::Poll, task_done(bill.clone(), json!({}))),
+                ])
+                .with_fake_encoding(),
+            );
+            let kit = tools::toolkit_with(Audio {
+                clock: Some(clock),
+                ..f.audio(cloud.clone())
+            });
+            let mut ctx = host.ctx(&cancel);
+            ctx.keys = &BAILIAN;
+            let args = json!({"file":f.file,"speakers":true});
+            assert_eq!(
+                kit.call(TOOL, &args, &ctx).unwrap().data["status"],
+                "partial"
+            );
+            if old_state {
+                // 1.7.0 早先写的状态没有这一项
+                let root = f.ledger.base().unwrap().join("engine-audio/transcripts");
+                let recording = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+                let state = fs::read_dir(recording)
+                    .unwrap()
+                    .map(|e| e.unwrap().path().join("state.json"))
+                    .find(|p| p.exists())
+                    .unwrap();
+                let mut v: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+                let paid = v["cloud"]["requests"][0].as_object_mut().unwrap();
+                assert!(paid.remove("token_usd").is_some());
+                fs::write(&state, v.to_string()).unwrap();
+            }
+            let mut prices = Prices::new();
+            prices.set("bailian", "output-token", 1.0);
+            ctx.prices = &prices;
+            let prepared = kit.prepare(TOOL, &args, &ctx).unwrap();
+            assert_eq!(prepared.quote().unwrap().usd, 0.0);
+            assert_eq!(kit.run(prepared, &ctx).unwrap().data["status"], "done");
+            assert_eq!(cloud.count(Route::Submit), 1);
+            let entries = f.ledger.book("audio", "bailian").entries(UNIX_EPOCH);
+            assert_eq!(entries.len(), 1);
+            if old_state {
+                near(entries[0].usd, 4.0 * 5.2e-6);
+                assert!(entries[0].estimated);
+            } else {
+                near(entries[0].usd, 50.0 * 0.111e-6 + 5.0 * 0.375e-6);
+                assert!(!entries[0].estimated);
+            }
+        }
+    }
+
+    #[test]
+    fn whatever_the_service_reports_is_settled_or_marked_estimated() {
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let exact = 50.0 * 0.111e-6 + 5.0 * 0.375e-6;
+        let full = json!({"duration":4,"input_tokens":50,"output_tokens":5});
+        let tokens = json!({"input_tokens":50,"output_tokens":5});
+        let seconds = json!({"duration":3});
+        for (top, inner, units, usd, estimated) in [
+            (tokens.clone(), json!({}), 4.0, exact, false),
+            (seconds.clone(), full, 3.0, exact, false),
+            (seconds.clone(), tokens, 3.0, exact, false),
+            (seconds, json!({}), 3.0, 3.0 * 5.2e-6, true),
+            (json!({}), json!({}), 4.0, 4.0 * 5.2e-6, true),
+        ] {
+            for speakers in [false, true] {
+                let f = Fixture::new();
+                let reply = if speakers {
+                    (Route::Poll, task_done(top.clone(), inner.clone()))
+                } else {
+                    let mut body = json!({"output":{"text":"你好。","usage":inner}});
+                    body["usage"] = top.clone();
+                    (Route::Flash, json_reply(body))
+                };
+                let cloud = Arc::new(FakeCloud::scripted([reply]).with_fake_encoding());
+                let kit = tools::toolkit_with(f.audio(cloud));
+                let mut ctx = host.ctx(&cancel);
+                ctx.keys = &BAILIAN;
+                let args = json!({"file":f.file,"speakers":speakers});
+                let usage = kit.call(TOOL, &args, &ctx).unwrap().usage.unwrap();
+                near(usage.usd, usd);
+                assert_eq!(usage.units, units);
+                assert_eq!(usage.estimated, estimated, "{top} {inner}");
+                let entries = f.ledger.book("audio", "bailian").entries(UNIX_EPOCH);
+                near(entries[0].usd, usd);
+            }
+        }
+    }
+
+    #[test]
+    fn a_quote_is_not_run_by_a_kit_with_another_ledger() {
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let mut ctx = host.ctx(&cancel);
+        ctx.keys = &BAILIAN;
+        let f = Fixture::new();
+        let cloud = Arc::new(FakeCloud::scripted([]).with_fake_encoding());
+        let elsewhere = Ledger::At(f.dir.path().join("elsewhere"));
+        for (from, to) in [
+            (f.ledger.clone(), Ledger::Off),
+            (Ledger::Off, f.ledger.clone()),
+            (f.ledger.clone(), elsewhere),
+        ] {
+            let kit = |ledger| {
+                tools::toolkit_with(Audio {
+                    ledger,
+                    ..f.audio(cloud.clone())
+                })
+            };
+            let prepared = kit(from)
+                .prepare(TOOL, &json!({"file":f.file}), &ctx)
+                .unwrap();
+            assert_eq!(kit(to).run(prepared, &ctx).unwrap_err().kind, "denied");
+        }
+        assert_eq!(cloud.count(Route::Flash), 0);
+        assert!(
+            !f.dir
+                .path()
+                .join("ledger/engine-audio/transcripts")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_damaged_track_cache_does_not_shorten_a_long_file() {
+        use engine_audio::store::{Store, fingerprint_file};
+        let host = LocalHost { yes: false };
+        let cancel = Cancel::new();
+        let mut ctx = host.ctx(&cancel);
+        ctx.keys = &BAILIAN;
+        let f = Fixture::new();
+        let cloud = Arc::new(FakeCloud::scripted([]).with_fake_encoding());
+        let kit = tools::toolkit_with(f.audio(cloud));
+        let args = json!({"file":f.file,"speakers":true});
+        assert_eq!(
+            kit.call(TOOL, &args, &ctx).unwrap().data["duration_ms"],
+            4000
+        );
+        let store = Store::at(&f.ledger).unwrap();
+        let recording = fingerprint_file(&f.file, &cancel).unwrap();
+        let good = store.tracks(&recording).unwrap()[&1];
+        for frames in [16000, 80000] {
+            let mut bad = good;
+            bad.frames = frames;
+            store.save_track(&recording, 1, bad).unwrap();
+            let fresh = json!({"file":f.file,"speakers":true,"fresh":true});
+            let done = kit.call(TOOL, &fresh, &ctx).unwrap();
+            assert_eq!(done.data["duration_ms"], 4000);
+            assert_eq!(store.tracks(&recording).unwrap()[&1], good);
         }
     }
 

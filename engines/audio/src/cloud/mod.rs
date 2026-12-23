@@ -16,21 +16,13 @@ use engine_core::call::Zeroizing;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    backend::{Identity, Raw},
+    backend::{Identity, LONG_MODEL, Raw},
     time::RATE,
     transcript::Precision,
 };
 
 pub use bailian::{Flash, LongFile};
 pub use openai::OpenAi;
-
-/// 各云端服务的默认单价（美元/秒），与工具清单 `audio_transcribe_cloud.json` 一致。
-/// 百炼按 token 收，秒价是按每秒 13 个输入、10 个输出 token 估的上界（实测输入 12.6、输出最多 6），只用来报价。
-pub const RATES: &[(&str, &str, f64)] = &[
-    ("bailian", "second", 5.2e-06),
-    ("bailian", "second-singapore", 6.8e-06),
-    ("openai", "second", 7.5e-05),
-];
 
 /// 按 token 收费的，输入、输出各多少美元一个。`Prices` 里的单位名见 [`TOKEN_UNITS`]。
 pub fn token_rates(service: &str, region: Region) -> Option<[f64; 2]> {
@@ -41,9 +33,6 @@ pub fn token_rates(service: &str, region: Region) -> Option<[f64; 2]> {
     }
 }
 pub const TOKEN_UNITS: [&str; 2] = ["input-token", "output-token"];
-
-/// 百炼长文件用的模型。
-pub(crate) const LONG_MODEL: &str = "qwen-audio-3.1-asr-flash-filetrans";
 
 /// 按服务与地域返回计费单位名。
 pub fn unit(service: &str, region: Region) -> &'static str {
@@ -145,10 +134,18 @@ pub enum Kind {
 pub struct Answer {
     /// 一片的原始结果；`usage` 留空，由上层按 `used` 结清。
     pub raw: Raw,
-    pub used: Option<Used>,
+    pub used: Reported,
 }
 
-/// 服务回报的计费用量。
+/// 文件转写里服务回报的用量，没报的是 `None`。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reported {
+    pub seconds: Option<f64>,
+    /// 输入、输出 token。
+    pub tokens: Option<[u64; 2]>,
+}
+
+/// 流式会话里服务回报的累计用量。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Used {
     pub seconds: f64,
@@ -195,11 +192,11 @@ pub enum Task {
     },
     Done {
         url: ResultUrl,
-        used: Option<Used>,
+        used: Reported,
     },
     /// 没有有效语音。
     Silent {
-        used: Option<Used>,
+        used: Reported,
     },
     Failed {
         code: String,
@@ -269,25 +266,22 @@ mod tests {
     fn rates_match_tool_manifest() {
         let manifest: Value =
             serde_json::from_str(include_str!("../../tools/audio_transcribe_cloud.json")).unwrap();
-        let mut expected = Vec::new();
-        let cost = &manifest["cost"];
-        expected.push((
-            cost["service"].as_str().unwrap().to_owned(),
-            cost["unit"].as_str().unwrap().to_owned(),
-            cost["usd_per_unit"].as_f64().unwrap(),
-        ));
-        for rate in manifest["rates"].as_array().unwrap() {
-            expected.push((
-                rate["service"].as_str().unwrap().to_owned(),
-                rate["unit"].as_str().unwrap().to_owned(),
-                rate["usd_per_unit"].as_f64().unwrap(),
-            ));
+        let listed = [
+            &manifest["cost"],
+            &manifest["rates"][0],
+            &manifest["rates"][1],
+        ];
+        for (listed, service, region) in [
+            (listed[0], "bailian", Region::Beijing),
+            (listed[1], "bailian", Region::Singapore),
+            (listed[2], "openai", Region::Beijing),
+        ] {
+            let rate = pay::Rate::new(service, region, &Default::default());
+            assert_eq!(listed["service"], service);
+            assert_eq!(listed["unit"], rate.unit);
+            assert_eq!(listed["usd_per_unit"], rate.usd_per_unit);
         }
-        let actual: Vec<_> = RATES
-            .iter()
-            .map(|(s, u, p)| ((*s).to_owned(), (*u).to_owned(), *p))
-            .collect();
-        assert_eq!(actual, expected);
+        assert_eq!(manifest["rates"].as_array().unwrap().len(), 2);
         assert_eq!(unit("bailian", Region::Beijing), "second");
         assert_eq!(unit("bailian", Region::Singapore), "second-singapore");
         assert_eq!(unit("openai", Region::Beijing), "second");

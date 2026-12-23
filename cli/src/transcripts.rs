@@ -1,5 +1,5 @@
 //! 本机逐字稿管理，不经模型工具。
-use engine_audio::store::{self, Listing, Store};
+use engine_audio::store::{self, Cleared, Listing, Store};
 use engine_core::{
     Cancel,
     call::ToolError,
@@ -68,33 +68,27 @@ fn execute(parsed: Parsed, cancel: &Cancel) -> Result<(String, Value), ToolError
             let Some(store) = store else {
                 return Ok(listing(&[]));
             };
-            let rows = store.clear(older, false).map_err(error)?;
-            if !yes {
-                let (text, data) = listing(&rows);
-                return Ok((format!("待清理（加 --yes 执行）：\n{text}"), data));
+            let rows = store.clear(older, yes).map_err(error)?;
+            if yes {
+                return Ok(cleared(&rows));
             }
-            let done = store.clear(older, true).map_err(error)?;
-            Ok(cleared(&rows, &done))
+            let (text, data) = listing(&rows);
+            Ok((format!("待清理（加 --yes 执行）：\n{text}"), data))
         }
         ["forget", file] if !yes => {
             let path = context.allowed_path(file)?;
             let fingerprint = store::fingerprint_file(&path, cancel).map_err(error)?;
-            let (mut removed, mut skipped) = (0, 0);
-            if let Some(store) = store {
-                let before = store
-                    .clear(None, false)
-                    .map_err(error)?
-                    .into_iter()
-                    .find(|row| row.recording == fingerprint)
-                    .map_or(0, |row| row.versions);
-                removed = store.forget(&fingerprint).map_err(error)?;
-                skipped = before.saturating_sub(removed);
-            }
-            let mut text = format!("已清理 {removed} 份稿。");
-            let mut data = json!({"removed":removed,"skipped":skipped});
+            let done = store
+                .map(|s| s.forget(&fingerprint))
+                .transpose()
+                .map_err(error)?
+                .unwrap_or_default();
+            let (skipped, why) = left(&done);
+            let mut text = format!("已清理 {} 份稿。", done.removed);
+            let mut data = json!({"removed":done.removed,"skipped":skipped});
             if skipped > 0 {
-                text = format!("删了 {removed} 份稿，跳过 {skipped} 份：{IN_USE}。");
-                data["why"] = json!(IN_USE);
+                text = format!("删了 {} 份稿，跳过 {skipped} 份：{why}。", done.removed);
+                data["why"] = json!(why);
             }
             Ok((text, data))
         }
@@ -102,9 +96,18 @@ fn execute(parsed: Parsed, cancel: &Cancel) -> Result<(String, Value), ToolError
     }
 }
 
-/// 跳过的两种原因：`Store` 自己留下的，和锁着没碰到的。
-const KEPT: &str = "有结果不明或还没取回的付费请求，或状态读不懂";
-const IN_USE: &str = "正在转写或刚用过";
+/// 没删的几份，和为什么。
+fn left(done: &Cleared) -> (usize, String) {
+    let why: Vec<_> = [
+        (done.kept, "有结果不明或还没取回的付费请求，或状态读不懂"),
+        (done.busy, "正在转写或刚用过"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(_, why)| why)
+    .collect();
+    (done.kept + done.busy, why.join("；"))
+}
 
 fn line(row: &Listing) -> (String, Value) {
     let last_used = engine_core::callers::utc_timestamp(row.last_used);
@@ -132,32 +135,20 @@ fn listing(rows: &[Listing]) -> (String, Value) {
     (text, json!({"recordings":recordings}))
 }
 
-/// `before` 是清之前的清单，`done` 是清的结果（`versions` 删掉的、`skipped` 留下的）。
-fn cleared(before: &[Listing], done: &[Listing]) -> (String, Value) {
+fn cleared(rows: &[Listing]) -> (String, Value) {
     let (mut removed, mut skipped) = (0, 0);
     let mut lines = String::new();
     let mut recordings = vec![];
-    for row in before {
-        let result = done.iter().find(|r| r.recording == row.recording);
-        let (gone, kept) = result.map_or((0, 0), |r| (r.versions, r.skipped));
-        // 锁着的那几版 `Store` 两个数都不算
-        let busy = row.versions.saturating_sub(gone + kept);
-        if gone + kept + busy == 0 {
-            continue;
-        }
+    for row in rows {
+        let gone = row.cleared.removed;
+        let (kept, why) = left(&row.cleared);
         removed += gone;
-        skipped += kept + busy;
-        let why: Vec<_> = [(kept, KEPT), (busy, IN_USE)]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(_, why)| why)
-            .collect();
-        let why = why.join("；");
+        skipped += kept;
         let (text, mut data) = line(row);
         lines.push_str(&text);
-        lines.push_str(&format!("；删 {gone}、跳过 {}", kept + busy));
+        lines.push_str(&format!("；删 {gone}、跳过 {kept}"));
         data["removed"] = json!(gone);
-        data["skipped"] = json!(kept + busy);
+        data["skipped"] = json!(kept);
         if !why.is_empty() {
             lines.push_str(&format!("（{why}）"));
             data["why"] = json!(why);

@@ -7,18 +7,18 @@ use crate::{
     cloud::{
         self, Flash, LongFile, OpenAi,
         pay::{Payer, Rate, Route},
-        transport::UreqTransport,
+        transport::{Transport, UreqTransport},
     },
     job::{self, Clock, Deadline, SystemClock},
     plan::Plan,
     time::RATE,
 };
 use engine_core::{
-    call::{Bound, Ctx, Output, Progress, Quote, ToolError, Units, Zeroizing},
+    call::{Bound, Ctx, Output, Progress, Quote, ToolError, Zeroizing},
     spend::{Hold, Ledger},
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 /// 绑在报价上的：执行时对不上就要重新报价。
 struct Quoted {
@@ -26,6 +26,31 @@ struct Quoted {
     identity: Identity,
     rate: Rate,
     plan: Option<Plan>,
+    books: [Option<PathBuf>; 2],
+}
+
+fn transport(audio: &Audio) -> Arc<dyn Transport> {
+    audio
+        .transport
+        .clone()
+        .unwrap_or_else(|| Arc::new(UreqTransport::new()))
+}
+
+/// 模拟服务不记账。
+fn ledger(audio: &Audio, transport: &dyn Transport) -> Ledger {
+    if transport.is_simulated() {
+        Ledger::Off
+    } else {
+        audio.ledger.clone()
+    }
+}
+
+/// 留底和账本各在哪：换了地方，报价时查过的留稿和没了结的请求就不作数。
+fn books(audio: &Audio) -> [Option<PathBuf>; 2] {
+    [
+        audio.ledger.base(),
+        ledger(audio, &*transport(audio)).base(),
+    ]
 }
 
 fn select(
@@ -82,32 +107,14 @@ fn select(
             ToolError::new("auth", format!("没有{name}密钥。"), hint, false)
         })?;
     let key = Zeroizing::new(key.trim().to_owned());
-    let unit = cloud::unit(service, audio.region);
-    let default = cloud::RATES
-        .iter()
-        .find(|(s, u, _)| *s == service && *u == unit)
-        .unwrap()
-        .2;
-    let rate = Rate {
-        service: service.into(),
-        unit: unit.into(),
-        usd_per_unit: ctx.prices.get(service, unit).unwrap_or(default),
-        tokens: cloud::token_rates(service, audio.region).map(|[i, o]| {
-            let [input, output] = cloud::TOKEN_UNITS;
-            [
-                ctx.prices.get(service, input).unwrap_or(i),
-                ctx.prices.get(service, output).unwrap_or(o),
-            ]
-        }),
-    };
-    Ok((identity, key, rate))
+    Ok((identity, key, Rate::new(service, audio.region, ctx.prices)))
 }
 
 pub(super) fn route(
     audio: &Audio,
     args: &Value,
     ctx: &Ctx<'_>,
-) -> Result<(Units, Option<Bound>), ToolError> {
+) -> Result<(Quote, Option<Bound>), ToolError> {
     let (identity, _, rate) = select(audio, args, ctx)?;
     let system = SystemClock::default();
     let clock: &dyn Clock = audio.clock.as_deref().map_or(&system as &dyn Clock, |c| c);
@@ -140,18 +147,20 @@ pub(super) fn route(
         break (work, plan, usage.map_err(error)?);
     };
     work.input.check()?;
-    let units = Units {
+    let quote = Quote {
         service: usage.service,
         unit: usage.unit,
         units: usage.units,
+        usd: usage.usd,
     };
     let quoted = Quoted {
         work,
         identity,
         rate,
         plan,
+        books: books(audio),
     };
-    Ok((units, Some(Arc::new(quoted))))
+    Ok((quote, Some(Arc::new(quoted))))
 }
 
 pub(super) fn run(
@@ -178,6 +187,9 @@ pub(super) fn run(
     if quoted.identity != identity || quoted.rate != rate {
         return denied("服务或单价在报价后变了，请重新报价");
     }
+    if quoted.books != books(audio) {
+        return denied("留底或账本换了地方，请重新报价");
+    }
     let mut plan = quoted.plan.clone();
     work.input.check()?;
     if !work.track_stored
@@ -187,16 +199,8 @@ pub(super) fn run(
             .save_track(&work.input.recording, work.settings.track, work.bounds)
             .map_err(error)?;
     }
-    let transport = audio
-        .transport
-        .clone()
-        .unwrap_or_else(|| Arc::new(UreqTransport::new()));
-    let ledger = if transport.is_simulated() {
-        Ledger::Off
-    } else {
-        audio.ledger.clone()
-    };
-    let book = ledger.book("audio", &rate.service);
+    let transport = transport(audio);
+    let book = ledger(audio, &*transport).book("audio", &rate.service);
     let mut pieces: Box<dyn cloud::Pieces>;
     let long;
     let route = if work.settings.speakers {

@@ -182,31 +182,25 @@ pub fn run<'pcm>(
             return Err(Error::StaleCursor);
         }
         if let Version::Done(f) = version {
-            source.check(job.source)?;
-            return finished(f, seen, true);
+            return cached(job, source, f, seen);
         }
     } else if !job.fresh
         && let Some(f) = store.current(&settings)?
     {
-        source.check(job.source)?;
-        return finished(f, 0, true);
+        return cached(job, source, f, 0);
     }
     let mut work = store.begin(&settings)?;
     // 查完到拿锁之间，别的进程可能刚完成。
     let (version, seen) = if let Some((id, seen)) = cursor {
         match work.version(id)? {
-            Version::Done(f) => {
-                source.check(job.source)?;
-                return finished(f, seen, true);
-            }
+            Version::Done(f) => return cached(job, source, f, seen),
             Version::Running(s) => (Some(s.version), seen),
         }
     } else {
         if !job.fresh
             && let Some(f) = work.current()?
         {
-            source.check(job.source)?;
-            return finished(f, 0, true);
+            return cached(job, source, f, 0);
         }
         (None, 0)
     };
@@ -229,6 +223,15 @@ pub fn run<'pcm>(
     source.check(job.source)?;
     let draft = work.create(&plan, precision, source)?;
     run_draft(job, draft, None, source, open, backend)
+}
+
+/// 留底里的完成稿：读完再看文件变没变、到没到时限。
+fn cached(job: &Job<'_>, source: Source, f: Finished, seen: u32) -> Result<Outcome, Error> {
+    source.check(job.source)?;
+    if job.deadline.remaining().is_zero() {
+        return Err(timeout());
+    }
+    finished(f, seen, true)
 }
 
 fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {

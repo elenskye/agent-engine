@@ -496,7 +496,7 @@ fn pending_task_and_migration() {
             panic!("expected waiting")
         };
         close(spent.usd, 0.01);
-        assert_eq!(f.store.clear(None, true).unwrap()[0].skipped, 1);
+        assert_eq!(f.store.clear(None, true).unwrap()[0].cleared.kept, 1);
         match damage {
             "plan" => fs::write(f.state_path().with_file_name("plan.json"), b"{").unwrap(),
             "merge" => edit_state(&f, |v| v["merge_version"] = 0.into()),
@@ -660,9 +660,9 @@ fn clear_pending_and_forget() {
         Err(Error::ResultUnknown { .. })
     ));
     let rows = f.store.clear(None, true).unwrap();
-    assert_eq!(rows[0].skipped, 1);
-    assert_eq!(rows[0].versions, 0);
-    assert_eq!(f.store.forget(&f.settings.recording).unwrap(), 1);
+    assert_eq!(rows[0].cleared.kept, 1);
+    assert_eq!(rows[0].cleared.removed, 0);
+    assert_eq!(f.store.forget(&f.settings.recording).unwrap().removed, 1);
     close(f.money(), 0.01);
     done(f.run(Some(&f.store), None, false, None, 0.01).0);
     close(f.money(), 0.02);
@@ -769,7 +769,7 @@ fn unknown_without_store_and_corrupt_state() {
         Err(Error::Internal(_))
     ));
     assert_eq!(f.requests(), 1);
-    assert_eq!(f.store.forget(&f.settings.recording).unwrap(), 1);
+    assert_eq!(f.store.forget(&f.settings.recording).unwrap().removed, 1);
 }
 
 #[cfg(unix)]
@@ -977,7 +977,7 @@ fn answered_delta_recovery_and_purge() {
         close(f.money(), 0.01);
         close(f.quote(None, false, None).unwrap().usd, 0.0);
         if clear {
-            assert_eq!(f.store.clear(None, true).unwrap()[0].versions, 1);
+            assert_eq!(f.store.clear(None, true).unwrap()[0].cleared.removed, 1);
         } else {
             let (out, spent) = f.run(Some(&f.store), None, false, None, 0.0);
             done(out);
@@ -1683,4 +1683,253 @@ fn interrupted_move_of_an_unknown_request_still_needs_its_id() {
     done(f.run(Some(&f.store), None, false, Some(&id), 0.01).0);
     assert_eq!(f.requests(), 2);
     close(f.money(), 0.02);
+}
+
+#[test]
+fn a_piece_covering_several_unknown_requests_needs_every_id() {
+    use engine_audio::cloud::transport::Fault;
+    let mut f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([
+            (Http::Flash, Reply::Echo),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+        ]),
+        2,
+    );
+    let unknown = |out: Result<Outcome, Error>| match out {
+        Err(Error::ResultUnknown { id, start_ms, .. }) => (id, start_ms),
+        other => panic!("{other:?}"),
+    };
+    let (second, _) = unknown(f.run(Some(&f.store), None, false, None, 0.02).0);
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let (first, _) = unknown(f.run(Some(&f.store), None, false, Some(&second), 0.02).0);
+    // 再换一次计划：两片合成一片，两笔都盖住。
+    let version_2 = f
+        .state_path()
+        .parent()
+        .unwrap()
+        .with_file_name(format!("{}-2", f.settings.fingerprint()))
+        .join("state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&version_2).unwrap()).unwrap();
+    state["merge_version"] = 0.into();
+    fs::write(&version_2, state.to_string()).unwrap();
+    let whole = [0, 2 * u64::from(RATE)];
+    f.plan.pieces.truncate(1);
+    f.plan.pieces[0].frames = whole;
+    f.plan.pieces[0].speech = vec![whole];
+    assert_eq!(f.requests(), 3);
+    let (missing, at) = unknown(f.run(Some(&f.store), None, false, Some(&first), 0.02).0);
+    assert_eq!((&missing, at), (&second, 1000));
+    assert_eq!(f.requests(), 3);
+    // 给过的那一笔记下了，不用再给；另一笔不给照样不发。
+    assert_eq!(
+        unknown(f.run(Some(&f.store), None, true, None, 0.02).0).0,
+        second
+    );
+    assert_eq!(f.requests(), 3);
+    done(f.run(Some(&f.store), None, false, Some(&second), 0.02).0);
+    assert_eq!(f.requests(), 4);
+    close(f.money(), 0.05);
+}
+
+#[test]
+fn an_unknown_request_in_new_silence_does_not_block_the_next() {
+    use engine_audio::cloud::transport::Fault;
+    let mut f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([
+            (Http::Flash, Reply::Echo),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+            (Http::Flash, Reply::Unknown(Fault::Timeout)),
+        ]),
+        2,
+    );
+    let unknown = |out: Result<Outcome, Error>| match out {
+        Err(Error::ResultUnknown { id, .. }) => id,
+        other => panic!("{other:?}"),
+    };
+    let second = unknown(f.run(Some(&f.store), None, false, None, 0.02).0);
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let first = unknown(f.run(Some(&f.store), None, false, Some(&second), 0.02).0);
+    let version_2 = f
+        .state_path()
+        .parent()
+        .unwrap()
+        .with_file_name(format!("{}-2", f.settings.fingerprint()))
+        .join("state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&version_2).unwrap()).unwrap();
+    state["merge_version"] = 0.into();
+    fs::write(&version_2, state.to_string()).unwrap();
+    // 新计划把第一笔那一段当成静音。
+    f.plan.pieces.remove(0);
+    assert_eq!(
+        unknown(f.run(Some(&f.store), None, false, Some(&first), 0.02).0),
+        second
+    );
+    done(f.run(Some(&f.store), None, false, Some(&second), 0.02).0);
+    assert_eq!(f.requests(), 4);
+    f.quote(None, true, None).unwrap();
+}
+
+#[test]
+fn an_expired_link_is_not_refreshed_at_once() {
+    let f = Fixture::new(
+        long_identity(Region::Beijing),
+        scripted([(Http::Fetch, response(403, serde_json::json!({})))]),
+        1,
+    );
+    done(f.run(Some(&f.store), None, false, None, 0.01).0);
+    assert_eq!(f.cloud.count(Http::Fetch), 2);
+    assert_eq!(f.cloud.count(Http::Poll), 3);
+    // 第一次和第二次查之间、换链接之前各等至少 2 秒。
+    assert!(
+        f.clock.now() >= Duration::from_secs(4),
+        "{:?}",
+        f.clock.now()
+    );
+}
+
+/// 到过 `stage` 以后，在 `point` 那一下强退。
+fn broken_at(store: &Store, stage: FaultPoint, point: FaultPoint) -> Store {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let armed = AtomicBool::new(false);
+    store.clone().with_fault(move |p| {
+        if p == stage {
+            armed.store(true, Ordering::Relaxed);
+        }
+        if p == point && armed.load(Ordering::Relaxed) {
+            return Err(Error::Internal("强退".into()));
+        }
+        Ok(())
+    })
+}
+const STATE_WRITES: [FaultPoint; 3] = [
+    FaultPoint::Write("state.json"),
+    FaultPoint::Rename("state.json"),
+    FaultPoint::Sync("state.json"),
+];
+
+#[test]
+fn rejection_write_matrix() {
+    use FaultPoint::*;
+    for identity in [
+        flash_identity(Region::Beijing),
+        long_identity(Region::Beijing),
+    ] {
+        let is_long = identity.max_piece.is_none();
+        for stage in [Answered, Settled] {
+            for point in STATE_WRITES.into_iter().chain([stage]) {
+                let route = if is_long { Http::Submit } else { Http::Flash };
+                let f = Fixture::new(
+                    identity.clone(),
+                    scripted([(route, response(401, serde_json::json!({})))]),
+                    1,
+                );
+                let broken = broken_at(&f.store, stage, point);
+                assert!(f.run(Some(&broken), None, false, None, 0.01).0.is_err());
+                drop(broken);
+                let case = format!("{stage:?} {point:?} {is_long}");
+                let noted = stage == Settled || point == Sync("state.json");
+                close(f.money(), if stage == Settled { 0.0 } else { 0.01 });
+                let out = f.run(Some(&f.store), None, false, None, 0.01).0;
+                if noted {
+                    assert!(!done(out).segments.is_empty(), "{case}");
+                    assert_eq!(f.requests(), 2, "{case}");
+                    // 被拒的地址不再用
+                    let uploads = if is_long { 2 } else { 0 };
+                    assert_eq!(f.cloud.count(Http::Upload), uploads, "{case}");
+                } else {
+                    assert!(matches!(out, Err(Error::ResultUnknown { .. })), "{case}");
+                    assert_eq!(f.requests(), 1, "{case}");
+                }
+                close(f.money(), 0.01);
+            }
+        }
+    }
+}
+
+#[test]
+fn migration_write_matrix() {
+    use FaultPoint::*;
+    use engine_audio::cloud::transport::Fault;
+    for task in [true, false] {
+        for point in [
+            Mkdir,
+            Counter,
+            Write("plan.json"),
+            Rename("plan.json"),
+            Sync("plan.json"),
+            Write("state.json"),
+            Rename("state.json"),
+            Sync("state.json"),
+            Remove,
+        ] {
+            let identity = if task {
+                long_identity(Region::Beijing)
+            } else {
+                flash_identity(Region::Beijing)
+            };
+            let mut f = Fixture::new(identity, echo(), 1);
+            let clock = f.clock.clone();
+            f.cloud = if task {
+                scripted([(
+                    Http::Poll,
+                    Reply::Hook(Arc::new(move || clock.advance(Duration::from_secs(470)))),
+                )])
+            } else {
+                scripted([(Http::Flash, Reply::Unknown(Fault::Timeout))])
+            };
+            let first = f.run(Some(&f.store), None, false, None, 0.01).0;
+            let redo = match first {
+                Err(Error::ResultUnknown { id, .. }) => Some(id),
+                Ok(Outcome::Partial { .. }) => None,
+                other => panic!("{other:?}"),
+            };
+            edit_state(&f, |v| v["merge_version"] = 0.into());
+            let broken = broken_at(&f.store, point, point);
+            let quoted = if task { 0.0 } else { 0.01 };
+            let out = f.run(Some(&broken), None, false, redo.as_deref(), quoted).0;
+            assert!(out.is_err(), "{task} {point:?}: {out:?}");
+            drop(broken);
+            assert_eq!(f.requests(), 1, "{task} {point:?}");
+            close(f.money(), 0.01);
+            if !task {
+                // 搬到一半也还要那个编号
+                assert!(
+                    matches!(f.run(Some(&f.store), None, true, None, 0.01).0, Err(Error::ResultUnknown { id, .. }) if Some(&id) == redo.as_ref()),
+                    "{point:?}"
+                );
+            }
+            done(
+                f.run(Some(&f.store), None, false, redo.as_deref(), quoted)
+                    .0,
+            );
+            assert!(!f.state_path().exists());
+            assert_eq!(f.requests(), if task { 1 } else { 2 });
+            assert_eq!(f.cloud.count(Http::Upload), usize::from(task));
+            close(f.money(), if task { 0.01 } else { 0.02 });
+        }
+    }
+}
+
+#[test]
+fn late_settlement_write_matrix() {
+    for identity in [openai_identity(), long_identity(Region::Beijing)] {
+        for point in STATE_WRITES {
+            let f = Fixture::new(identity.clone(), echo(), 1);
+            // 结果提交了，没来得及结清
+            let first = broken_at(&f.store, FaultPoint::Finish, FaultPoint::Finish);
+            assert!(f.run(Some(&first), None, false, None, 0.01).0.is_err());
+            // 补结完、改状态时又断
+            let second = broken_at(&f.store, point, point);
+            assert!(f.run(Some(&second), None, false, None, 0.0).0.is_err());
+            drop((first, second));
+            done(f.run(Some(&f.store), None, false, None, 0.0).0);
+            assert_eq!(f.requests(), 1, "{point:?}");
+            close(f.money(), 0.01);
+        }
+    }
 }

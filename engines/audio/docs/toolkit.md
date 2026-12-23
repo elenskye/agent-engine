@@ -26,7 +26,7 @@
 
 - **密钥**：`bailian`（阿里云百炼）、`openai`，经 `ctx.keys` / context 的 `keys` 交。只查用得到的那家，缺了报 `auth`，不换家。
 - **地域**：context 的 `audio: {"bailian_region": "beijing" | "singapore"}`，默认北京；Key 和地域要配对。Rust 里是 `Audio.region`。别的键报错。
-- **单价**（美元，按 ¥7.2 = $1）：`openai` 的 `second`（0.000075）。百炼按 token 收：`second`（北京 0.0000052）、`second-singapore`（0.0000068）是报价用的上界，结清用 `input-token`、`output-token`（北京 0.000000111 / 0.000000375，新加坡 0.000000152 / 0.000000476）。用 `Prices` 改；改了 `second` 只改报价。
+- **单价**（美元，按 ¥7.2 = $1）：`openai` 的 `second`（0.000075）。百炼按 token 收：`second`（北京 0.0000052）、`second-singapore`（0.0000068）是报价用的上界，结清用 `input-token`、`output-token`（北京 0.000000111 / 0.000000375，新加坡 0.000000152 / 0.000000476）。用 `Prices` 改；改了 token 单价，报价的上界跟着变，另写的 `second` 只能抬高它。
 - **账本**：`<底>/engine-audio/bailian-ledger.jsonl`、`openai-ledger.jsonl`。请求发出前就记估值，有结果再补一行差额，`Book::entries` 交回并好的；别自己逐行加。
 - **报价**：`engine call … --quote-only` 只交回报价，不执行。用户同意后加 `--yes --max-usd <报价>`，中途变贵会停下再问。要月上限的 App 先问报价再占额度。
 - **接着做**：`partial` 时把 `next` 合并进原参数再调，直到 `done`。被强杀了原样再调就接上，不重复收费。每次调用各自报价、各过一次门槛；`usage` 是这一次的净花费，会是负数（补结上回多记的），加总照加。

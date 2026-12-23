@@ -154,6 +154,12 @@ pub struct Paid {
     pub task: Option<String>,
     /// 有结局、等着结清的实际用量；确定没被受理的记 0。
     pub answered: Option<engine_core::call::Usage>,
+    /// 按 token 收费的，提交那时输入、输出各多少美元一个。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_usd: Option<[f64; 2]>,
+    /// 结果不明，用户同意过重发，在等同一片盖住的另几笔。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agreed: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,11 +254,20 @@ impl Track {
     }
 }
 
+/// 清理一份录音：几份删了、几份留下（有没了结的付费请求，或状态读不懂）、几份正在用没碰。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cleared {
+    pub removed: usize,
+    pub kept: usize,
+    pub busy: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Listing {
     pub recording: String,
     pub versions: usize,
-    pub skipped: usize,
+    /// 清理的结果；只列清单时都是 0。
+    pub cleared: Cleared,
     pub duration_ms: u64,
     pub routes: Vec<String>,
     pub last_used: SystemTime,
@@ -503,16 +518,11 @@ impl Store {
             };
             let lock = self.recording_lock(&dir, true)?;
             let states = self.states(&dir)?;
-            let mut versions = states.len();
-            if include_incomplete {
-                for path in entries(&dir)? {
-                    if removed_name(&path).is_some()
-                        || version_name(&path).is_some() && !path.join("state.json").exists()
-                    {
-                        versions += 1;
-                    }
-                }
-            }
+            let versions = if include_incomplete {
+                version_dirs(&dir)?.values().map(Vec::len).sum()
+            } else {
+                states.len()
+            };
             if versions == 0
                 && !(include_incomplete
                     && (dir.join("tracks.json").exists() || dir.join("tracks.tmp").exists()))
@@ -540,7 +550,7 @@ impl Store {
             result.push(Listing {
                 recording: recording.into(),
                 versions,
-                skipped: 0,
+                cleared: Cleared::default(),
                 duration_ms,
                 routes,
                 last_used: lock.metadata()?.modified()?,
@@ -555,46 +565,46 @@ impl Store {
         candidates.retain(|r| older_than.is_none_or(|cutoff| r.last_used < cutoff));
         if yes {
             for row in &mut candidates {
-                (row.versions, row.skipped) = self.purge(&row.recording, older_than, false)?;
+                row.cleared = self.purge(&row.recording, older_than, false)?;
+                let Cleared {
+                    removed,
+                    kept,
+                    busy,
+                } = row.cleared;
+                row.versions = removed + kept + busy;
             }
-            candidates.retain(|r| r.versions > 0 || r.skipped > 0);
+            candidates.retain(|r| r.versions > 0);
         }
         Ok(candidates)
     }
-    pub fn forget(&self, recording: &str) -> Result<usize, Error> {
-        self.purge(recording, None, true).map(|(count, _)| count)
+    pub fn forget(&self, recording: &str) -> Result<Cleared, Error> {
+        self.purge(recording, None, true)
     }
     fn purge(
         &self,
         recording: &str,
         cutoff: Option<SystemTime>,
         forget: bool,
-    ) -> Result<(usize, usize), Error> {
+    ) -> Result<Cleared, Error> {
+        let mut cleared = Cleared::default();
         let dir = self.recording(recording)?;
         if !dir.exists() {
-            return Ok((0, 0));
+            return Ok(cleared);
         }
         let recording_lock = self.recording_lock(&dir, false)?;
         if let Some(cutoff) = cutoff
             && recording_lock.metadata()?.modified()? >= cutoff
         {
-            return Ok((0, 0));
+            // 列完清单又有人用了
+            cleared.busy = version_dirs(&dir)?.values().map(Vec::len).sum();
+            return Ok(cleared);
         }
-        let mut groups = BTreeMap::<String, Vec<PathBuf>>::new();
-        for path in entries(&dir)? {
-            if let Some((key, _)) = version_name(&path).or_else(|| removed_name(&path)) {
-                groups.entry(key.into()).or_default().push(path);
-            }
-        }
-        let mut count = 0;
-        let mut skipped = 0;
-        let mut busy = false;
-        for (key, paths) in groups {
+        for (key, paths) in version_dirs(&dir)? {
             let file = self.open_lock(&dir.join(format!("{key}.lock")))?;
             match lock(&file, false, Duration::ZERO) {
                 Ok(()) => {}
                 Err(Error::Busy) => {
-                    busy = true;
+                    cleared.busy += paths.len();
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -612,7 +622,7 @@ impl Store {
                         && (!forget
                             || read_json::<serde_json::Value>(&path.join("state.json"))?.is_some())
                     {
-                        skipped += 1;
+                        cleared.kept += 1;
                         continue;
                     }
                     if let Some(state) = state
@@ -628,16 +638,16 @@ impl Store {
                             }
                         }
                         if !forget && cloud.requests.iter().any(|p| p.answered.is_none()) {
-                            skipped += 1;
+                            cleared.kept += 1;
                             continue;
                         }
                     }
                     self.remove_version(&path)?;
                 }
-                count += 1;
+                cleared.removed += 1;
             }
         }
-        if !busy && skipped == 0 && entries(&dir)?.is_empty() {
+        if cleared.busy == 0 && cleared.kept == 0 && entries(&dir)?.is_empty() {
             for name in ["tracks.json", "tracks.tmp"] {
                 let path = dir.join(name);
                 if path.exists() {
@@ -647,7 +657,7 @@ impl Store {
                 }
             }
         }
-        Ok((count, skipped))
+        Ok(cleared)
     }
 }
 
@@ -665,6 +675,16 @@ fn removed_name(path: &Path) -> Option<(&str, u32)> {
     version_name(Path::new(
         path.file_name()?.to_str()?.strip_suffix(".removed")?,
     ))
+}
+/// 一份录音下的各版，按设置分组；读不懂的、删到一半的也算。
+fn version_dirs(dir: &Path) -> Result<BTreeMap<String, Vec<PathBuf>>, Error> {
+    let mut groups = BTreeMap::<String, Vec<PathBuf>>::new();
+    for path in entries(dir)? {
+        if let Some((key, _)) = version_name(&path).or_else(|| removed_name(&path)) {
+            groups.entry(key.into()).or_default().push(path);
+        }
+    }
+    Ok(groups)
 }
 fn read_state(path: &Path) -> Result<Option<State>, Error> {
     let Some((key, version)) = version_name(path) else {

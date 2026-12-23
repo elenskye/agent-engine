@@ -125,6 +125,39 @@ pub(super) fn run(
     )
 }
 
+/// 把一条音轨从头解到尾，数出真实长度。
+fn count(path: &Path, track: u32, ctx: &Ctx<'_>, deadline: Deadline<'_>) -> Result<Track, Error> {
+    let progress = |completed| {
+        (ctx.progress)(Progress {
+            completed,
+            total: None,
+            message: "解码音轨".into(),
+        })
+    };
+    progress(0);
+    let mut pcm = decode::open(path, track, ctx.cancel)?;
+    let max = MAX_DURATION_MS * FRAMES_PER_MS;
+    let mut frames = 0;
+    loop {
+        if deadline.work_remaining().is_zero() {
+            return Err(Error::Timeout("解码音轨超时".into()));
+        }
+        let amount = (max + 1 - frames).min(1_048_576);
+        let n = pcm.skip(amount, ctx.cancel)?;
+        frames += n;
+        progress(frames);
+        if frames > max {
+            return Err(Error::TooLarge("音轨超过 12 小时".into()));
+        }
+        if n < amount {
+            return Ok(Track {
+                origin: pcm.origin(),
+                frames,
+            });
+        }
+    }
+}
+
 pub(super) struct Work {
     pub(super) input: Input,
     pub(super) store: Option<Store>,
@@ -164,35 +197,7 @@ impl Work {
         let bounds = match stored_track {
             Some(bounds) => bounds,
             None => {
-                (ctx.progress)(Progress {
-                    completed: 0,
-                    total: None,
-                    message: "解码音轨".into(),
-                });
-                let mut pcm = decode::open(&input.path, track, ctx.cancel).map_err(error)?;
-                let origin = pcm.origin();
-                let max = MAX_DURATION_MS * FRAMES_PER_MS;
-                let mut frames = 0;
-                loop {
-                    if deadline.work_remaining().is_zero() {
-                        return Err(error(Error::Timeout("解码音轨超时".into())));
-                    }
-                    let amount = (max + 1 - frames).min(1_048_576);
-                    let n = pcm.skip(amount, ctx.cancel).map_err(error)?;
-                    frames += n;
-                    (ctx.progress)(Progress {
-                        completed: frames,
-                        total: None,
-                        message: "解码音轨".into(),
-                    });
-                    if frames > max {
-                        return Err(error(Error::TooLarge("音轨超过 12 小时".into())));
-                    }
-                    if n < amount {
-                        break;
-                    }
-                }
-                let bounds = Track { origin, frames };
+                let bounds = count(&input.path, track, ctx, deadline).map_err(error)?;
                 input.check()?;
                 if !paid && let Some(store) = &store {
                     store
@@ -260,6 +265,21 @@ impl Work {
         decode::open(&self.input.path, self.settings.track, ctx.cancel)
     }
 
+    /// 重数出来的和存的边界对不上：文件没变，就是存的坏了；不换掉，以后每次都会停在这里。
+    fn verify(&self, counted: Track) -> Result<(), Error> {
+        if counted == self.bounds {
+            return Ok(());
+        }
+        self.input.source.check(&self.input.path)?;
+        if self.track_stored
+            && let Some(store) = &self.store
+        {
+            store.save_track(&self.settings.recording, self.settings.track, counted)?;
+            self.repaired.store(true, Ordering::Relaxed);
+        }
+        Err(Error::Changed)
+    }
+
     pub(super) fn scan(
         &self,
         audio: &Audio,
@@ -268,6 +288,11 @@ impl Work {
         identity: &Identity,
     ) -> Result<plan::Plan, Error> {
         if identity.max_piece.is_none() && self.paid {
+            // 长文件不检测语音，存的边界要另外数一遍：短了就少转一截。
+            if self.track_stored {
+                let path = &self.input.path;
+                self.verify(count(path, self.settings.track, ctx, deadline)?)?;
+            }
             return Ok(plan::long_file(self.bounds.origin, self.frames));
         }
         let bounds = self.bounds;
@@ -302,17 +327,7 @@ impl Work {
             origin: pcm.origin(),
             frames: activity.frames,
         };
-        if counted != bounds {
-            // 文件没变，就是存的边界坏了；不换掉，以后每次都会停在这里。
-            self.input.source.check(&self.input.path)?;
-            if self.track_stored
-                && let Some(store) = &self.store
-            {
-                store.save_track(&self.settings.recording, self.settings.track, counted)?;
-                self.repaired.store(true, Ordering::Relaxed);
-            }
-            return Err(Error::Changed);
-        }
+        self.verify(counted)?;
         if deadline.work_remaining().is_zero() {
             return Err(Error::Timeout("检测语音超时".into()));
         }

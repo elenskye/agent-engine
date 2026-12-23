@@ -802,7 +802,7 @@ fn exporting_does_not_change_argument_validation_or_defaults() {
 #[test]
 fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
     use engine_core::{
-        call::{Bound, Units},
+        call::Bound,
         spend::{HoldState, Ledger},
     };
     use std::{sync::Arc, time::SystemTime};
@@ -813,13 +813,14 @@ fn handler_held_borrows_hold_settles_releases_and_handles_off_and_call() {
         seen_mid_held: Cell<f64>,
     }
 
-    fn route(_: &&State, args: &Value, _: &Ctx<'_>) -> Result<(Units, Option<Bound>), ToolError> {
+    fn route(_: &&State, args: &Value, _: &Ctx<'_>) -> Result<(Quote, Option<Bound>), ToolError> {
         let units = args["units"].as_f64().unwrap();
         Ok((
-            Units {
+            Quote {
                 service: "demo".into(),
                 unit: "项".into(),
                 units,
+                usd: units * 0.01,
             },
             Some(Arc::new(units)),
         ))

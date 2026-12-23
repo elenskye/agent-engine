@@ -66,6 +66,9 @@ pub fn local_identity() -> Identity {
     }
 }
 
+/// 百炼长文件用的模型；没编云端也要认得它留下的稿。
+pub(crate) const LONG_MODEL: &str = "qwen-audio-3.1-asr-flash-filetrans";
+
 pub trait Backend {
     /// 查运行条件；已完成的稿不需要后端。
     fn prepare(&mut self) -> Result<(), Error> {
