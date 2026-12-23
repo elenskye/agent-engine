@@ -43,8 +43,8 @@ fn extract_error_info(provider: Provider, body: &[u8], key: &str) -> (Option<Str
             let err = &val["error"];
             let code = err["code"]
                 .as_str()
-                .and_then(&sanitize_code)
-                .or_else(|| err["type"].as_str().and_then(&sanitize_code));
+                .and_then(sanitize_code)
+                .or_else(|| err["type"].as_str().and_then(sanitize_code));
             let audio_400 = err["param"].as_str() == Some("file")
                 || code.as_deref().is_some_and(looks_like_audio_code)
                 || err["message"].as_str().is_some_and(looks_like_audio_msg);
@@ -53,8 +53,8 @@ fn extract_error_info(provider: Provider, body: &[u8], key: &str) -> (Option<Str
         Provider::Bailian => {
             let code = val["code"]
                 .as_str()
-                .and_then(&sanitize_code)
-                .or_else(|| val["output"]["code"].as_str().and_then(&sanitize_code));
+                .and_then(sanitize_code)
+                .or_else(|| val["output"]["code"].as_str().and_then(sanitize_code));
             let audio_400 = code.as_deref().is_some_and(looks_like_audio_code)
                 || val["message"].as_str().is_some_and(looks_like_audio_msg);
             (code, audio_400)

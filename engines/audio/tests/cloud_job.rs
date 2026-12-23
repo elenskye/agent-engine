@@ -1646,3 +1646,40 @@ fn zero_price_usage_is_reported_once_after_a_crash() {
     close(spent.units, 0.0);
     assert_eq!(f.requests(), 1);
 }
+
+#[test]
+fn interrupted_move_of_an_unknown_request_still_needs_its_id() {
+    use engine_audio::cloud::transport::Fault;
+    let f = Fixture::new(
+        flash_identity(Region::Beijing),
+        scripted([(Http::Flash, Reply::Unknown(Fault::Timeout))]),
+        1,
+    );
+    let Err(Error::ResultUnknown { id, .. }) = f.run(Some(&f.store), None, false, None, 0.01).0
+    else {
+        panic!()
+    };
+    edit_state(&f, |v| v["merge_version"] = 0.into());
+    let interrupted = f.store.clone().with_fault(|p| {
+        if p == FaultPoint::Remove {
+            Err(Error::Internal("强退".into()))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(
+        f.run(Some(&interrupted), None, false, Some(&id), 0.01)
+            .0
+            .is_err()
+    );
+    assert!(f.state_path().exists());
+    assert!(matches!(
+        f.run(Some(&f.store), None, false, None, 0.01).0,
+        Err(Error::ResultUnknown { id: old, .. }) if old == id
+    ));
+    assert!(!f.state_path().exists());
+    assert_eq!(f.requests(), 1);
+    done(f.run(Some(&f.store), None, false, Some(&id), 0.01).0);
+    assert_eq!(f.requests(), 2);
+    close(f.money(), 0.02);
+}

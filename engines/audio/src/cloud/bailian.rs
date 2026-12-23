@@ -491,6 +491,7 @@ impl LongFile {
         options: &TaskOptions<'_>,
         timeout: Duration,
     ) -> Result<String, Failure> {
+        let timeout = paid_timeout(&|| timeout)?;
         if !oss_url.starts_with("oss://") || oss_url.len() <= 6 || oss_url.contains(['\r', '\n']) {
             return Err(Failure::NotAccepted {
                 error: CloudError::new(Kind::Service, "临时存储地址无效"),
