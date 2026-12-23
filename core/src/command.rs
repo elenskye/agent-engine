@@ -969,16 +969,19 @@ impl Approve for Host {
     }
 }
 
-/// 命令行拆开的样子。
+/// 命令行拆开的样子。程序自己接的管理命令（`engine transcripts`）也照这一份解析。
 #[derive(Default)]
-struct Parsed {
-    command: Vec<String>,
-    context: Option<String>,
+pub struct Parsed {
+    /// 不算选项的词；写了 `--help` 时只剩 `help`。
+    pub command: Vec<String>,
+    pub context: Option<String>,
     out: Option<PathBuf>,
-    yes: bool,
+    pub yes: bool,
     quote_only: bool,
     max_usd: Option<f64>,
-    json: bool,
+    pub json: bool,
+    /// `transcripts clear --older-than <天>`。
+    pub older_than: Option<u64>,
     progress: bool,
     max_inline: Option<usize>,
     /// `engine tools --full`：交长版说明（§1.1）。
@@ -987,7 +990,7 @@ struct Parsed {
 }
 
 impl Parsed {
-    fn from(args: &[String]) -> Result<Self, String> {
+    pub fn from(args: &[String]) -> Result<Self, String> {
         let mut parsed = Self::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -1016,6 +1019,13 @@ impl Parsed {
                 "--full" => parsed.full = true,
                 "--index" => parsed.index = true,
                 "--context" => parsed.context = Some(value("--context")?),
+                "--older-than" => {
+                    parsed.older_than = Some(
+                        value("--older-than")?
+                            .parse()
+                            .map_err(|_| "--older-than 后面要跟一个非负整数天数。".to_owned())?,
+                    );
+                }
                 "--out" => parsed.out = Some(PathBuf::from(value("--out")?)),
                 "--max-inline" => {
                     parsed.max_inline = Some(
@@ -1028,6 +1038,29 @@ impl Parsed {
                 flag if flag.starts_with("--") => return Err(format!("不认得 {flag}。")),
                 _ => parsed.command.push(arg.clone()),
             }
+        }
+        let first = parsed.command.first().map(String::as_str);
+        if (parsed.quote_only || parsed.max_usd.is_some())
+            && !matches!(first, Some("call" | "help"))
+        {
+            return Err("--quote-only、--max-usd 只用于 engine call。".into());
+        }
+        if parsed.older_than.is_some()
+            && !matches!(first, Some("help"))
+            && !parsed
+                .command
+                .starts_with(&["transcripts".into(), "clear".into()])
+        {
+            return Err("--older-than 只用于 engine transcripts clear。".into());
+        }
+        if first == Some("transcripts")
+            && (parsed.out.is_some()
+                || parsed.progress
+                || parsed.full
+                || parsed.index
+                || parsed.max_inline.is_some())
+        {
+            return Err("engine transcripts 不认这个选项。".into());
         }
         if parsed.quote_only && parsed.yes {
             return Err("--quote-only 不能和 --yes 一起用。".into());

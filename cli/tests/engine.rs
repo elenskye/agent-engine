@@ -1108,3 +1108,178 @@ fn audio_transcribe_sigterm_resume() {
     assert_eq!(listed.code, 0);
     assert!(listed.out.contains(&recording[..12]));
 }
+
+#[test]
+fn transcripts_clear_says_what_it_kept_and_why() {
+    use engine_audio::{samples, store::Store, transcript::Segment};
+    use engine_core::spend::Ledger;
+    let dir = temp();
+    let store = Store::at(&Ledger::At(dir.path().join("ledger"))).unwrap();
+    let segment = Segment {
+        n: 1,
+        start_ms: 0,
+        end_ms: 1000,
+        speaker: None,
+        text: "测试稿".into(),
+        seam: false,
+        words: vec![],
+    };
+    // 一份可删，一份有没结清的付费请求，一份正在用
+    let mut made = vec![];
+    for name in ["plain", "pending", "busy"] {
+        let file = dir.path().join(format!("{name}.wav"));
+        fs::write(&file, name).unwrap();
+        made.push(samples::fake_transcript(&store, &file, vec![segment.clone()]).unwrap());
+    }
+    let state = &made[1].state;
+    let path = dir
+        .path()
+        .join("ledger/engine-audio/transcripts")
+        .join(&state.settings.recording)
+        .join(format!(
+            "{}-{}/state.json",
+            state.settings.fingerprint(),
+            state.version
+        ));
+    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["cloud"] = serde_json::json!({"upload": null, "requests": [{
+        "id": "r1", "piece": 0, "start_ms": 0, "end_ms": 1000, "task": null, "answered": null,
+        "estimate": {"service": "bailian", "unit": "second", "units": 1.0, "usd": 0.0, "estimated": true},
+    }]});
+    fs::write(&path, value.to_string()).unwrap();
+    let working = store.begin(&made[2].state.settings).unwrap();
+    let run = engine(
+        dir.path(),
+        &["transcripts", "clear", "--yes", "--json"],
+        None,
+    );
+    assert_eq!(run.code, 0, "{} {}", run.out, run.err);
+    let data: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!(data["removed"], 1, "{data}");
+    assert_eq!(data["skipped"], 2, "{data}");
+    let row = |k: usize| {
+        data["recordings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["recording"] == made[k].state.settings.recording.as_str())
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (&row(0)["removed"], &row(0)["skipped"]),
+        (&1.into(), &0.into())
+    );
+    assert!(row(1)["why"].as_str().unwrap().contains("付费请求"));
+    assert!(row(2)["why"].as_str().unwrap().contains("正在"));
+    let text = engine(dir.path(), &["transcripts", "clear", "--yes"], None).out;
+    assert!(text.contains("删了 0 份稿，跳过 2 份"), "{text}");
+    assert!(text.contains("付费请求") && text.contains("正在"), "{text}");
+    // forget 一份正在用的，也得说没删掉
+    let busy = dir.path().join("busy.wav");
+    let run = engine(
+        dir.path(),
+        &["transcripts", "forget", busy.to_str().unwrap(), "--json"],
+        None,
+    );
+    let data: Value = serde_json::from_str(&run.out).unwrap();
+    assert_eq!((&data["removed"], &data["skipped"]), (&0.into(), &1.into()));
+    assert!(data["why"].as_str().unwrap().contains("正在"));
+    drop(working);
+}
+
+#[test]
+fn transcripts_shares_the_global_options() {
+    let dir = temp();
+    for args in [
+        &["transcripts", "--help"][..],
+        &["transcripts", "list", "-h"],
+    ] {
+        let run = engine(dir.path(), args, None);
+        assert_eq!(run.code, 0, "{args:?} {}", run.err);
+        assert!(run.err.contains("transcripts list|forget"));
+    }
+    for args in [
+        &["transcripts", "clear", "--quote-only"][..],
+        &["transcripts", "clear", "--max-usd", "1"],
+        &["transcripts", "list", "--out", "x"],
+        &["list", "--older-than", "1"],
+        &["transcripts", "list", "--older-than", "1"],
+        &["transcripts", "clear", "--older-than", "-1"],
+    ] {
+        let run = engine(dir.path(), args, None);
+        assert_eq!(run.code, 2, "{args:?} {} {}", run.out, run.err);
+    }
+}
+
+/// 相对的安装目录按调用安装脚本时所在的文件夹算，和运行时一样。
+#[cfg(target_os = "macos")]
+#[test]
+fn install_resolves_relative_folders_where_it_was_called() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp();
+    let repo = dir.path().join("repo");
+    let script = |path: &Path, text: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    script(
+        &repo.join("scripts/install.sh"),
+        &fs::read_to_string(root.join("scripts/install.sh")).unwrap(),
+    );
+    // 编译和签名换成空的，只看文件装到哪
+    script(&dir.path().join("fake/cargo"), "#!/bin/sh\n");
+    script(&dir.path().join("fake/codesign"), "#!/bin/sh\n");
+    script(&repo.join("target/release/engine"), "#!/bin/sh\n");
+    let mut sums = String::new();
+    for name in [
+        "lib/libonnxruntime.dylib",
+        "lib/libsherpa-onnx-c-api.dylib",
+        "sensevoice/model.int8.onnx",
+        "sensevoice/tokens.txt",
+    ] {
+        let file = repo.join("local/audio/engine").join(name);
+        script(&file, name);
+        let out = Command::new("shasum")
+            .args(["-a", "256"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let hash = String::from_utf8(out.stdout).unwrap();
+        sums += &format!("{}  {name}\n", hash.split_whitespace().next().unwrap());
+    }
+    script(&repo.join("engines/audio/models.sha256"), &sums);
+    let caller = dir.path().join("elsewhere");
+    fs::create_dir(&caller).unwrap();
+    let run = Command::new("sh")
+        .arg(repo.join("scripts/install.sh"))
+        .current_dir(&caller)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                dir.path().join("fake").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env("ENGINE_AUDIO_DIR", "relative-model")
+        .env("ENGINE_BIN_DIR", "relative-bin")
+        .env_remove("PDFIUM_STATIC_LIB_PATH")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        caller
+            .join("relative-model/sensevoice/tokens.txt")
+            .is_file()
+    );
+    assert!(caller.join("relative-bin/engine").is_file());
+    assert!(!repo.join("relative-model").exists());
+    assert!(!repo.join("relative-bin").exists());
+}

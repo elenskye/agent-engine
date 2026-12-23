@@ -622,3 +622,45 @@ fn help_lists_quote_only_and_max_usd_on_separate_lines() {
     assert!(max_line.is_some(), "{stderr}");
     assert_ne!(quote_line, max_line, "两个选项应各占一行：\n{stderr}");
 }
+
+#[test]
+fn quote_only_and_max_usd_belong_to_call_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ledger");
+    let context = dir.path().join("context.json");
+    fs::write(&context, json!({"ledger": ledger}).to_string()).unwrap();
+    let context = context.to_str().unwrap();
+    let counts = Arc::new(Counts::default());
+    let rules = [Rule {
+        callers: &[],
+        target: Target::All,
+        on: true,
+    }];
+    let run = |args: &[&str]| run_program(&counts, &rules, args);
+    for option in [&["--quote-only"][..], &["--max-usd", "1"]] {
+        for command in [
+            &["callers", "set", "other", "demo_echo", "off"][..],
+            &["callers", "reset"],
+            &["usage"],
+            &["tools"],
+            &["list"],
+            &["describe", "demo_echo"],
+            &["version"],
+        ] {
+            let args = [command, option, &["--context", context]].concat();
+            let (code, stdout, stderr) = run(&args);
+            assert_eq!((code, &stdout), (2, &json!("")), "{args:?}");
+            assert!(stderr.contains("只用于 engine call"), "{args:?}: {stderr}");
+        }
+    }
+    // 开关没被改动
+    assert!(!ledger.join("engine/callers.json").exists());
+    let (code, ..) = run(&[
+        "call",
+        "demo_echo",
+        r#"{"text":"hi"}"#,
+        "--context",
+        context,
+    ]);
+    assert_eq!(code, 0);
+}

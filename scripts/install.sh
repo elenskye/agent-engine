@@ -2,6 +2,14 @@
 # 装 engine 命令：编 release 版，放到 ~/.local/bin/engine（ENGINE_BIN_DIR 可换地方）。发新版后重跑一次。
 # Mac 上找得到 PDFium 静态库（local/pdf/pdfium/，或 PDFIUM_STATIC_LIB_PATH）就带上 pdfium，找不到就装不带的。
 set -eu
+# 环境变量里写的相对路径照调用时所在的文件夹算（运行时也这么找），进仓库之前先换成绝对的
+for name in ENGINE_AUDIO_DIR ENGINE_BIN_DIR PDFIUM_STATIC_LIB_PATH; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    "" | /*) ;;
+    *) eval "$name=\$PWD/\$value" ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 
 features=render
@@ -19,7 +27,6 @@ fi
 if [ "$(uname)" = Darwin ]; then
   audio_source="$PWD/local/audio/engine"
   audio_dir="${ENGINE_AUDIO_DIR:-$HOME/.local/share/engine/audio}"
-  case "$audio_dir" in /*) ;; *) audio_dir="$PWD/$audio_dir" ;; esac
   checksums="$PWD/engines/audio/models.sha256"
   if [ -d "$audio_dir" ] && (cd "$audio_dir" && shasum -a 256 -c "$checksums" >/dev/null 2>&1); then
     echo "本机转写库和模型已安装。"

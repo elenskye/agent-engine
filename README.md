@@ -63,7 +63,7 @@ engine transcripts list                                            # 已有逐�
 ./scripts/clean.sh            # 列出能清的（加 --yes 才动手）
 ```
 
-- Rust 1.89 以上；PDF 的 `pdfium` feature 要 PDFium 静态库，见 `engines/pdf/README.md`。
+- Rust 1.95 以上；PDF 的 `pdfium` feature 要 PDFium 静态库，见 `engines/pdf/README.md`。
 - 真实文件的批量核对标 `#[ignore]`，文件放 `local/<引擎>/`（不进 Git）。
 - 开发规矩见 `CLAUDE.md`，第三方依赖见 `THIRD_PARTY.md`。
 

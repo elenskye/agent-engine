@@ -35,24 +35,15 @@ fn main() -> ExitCode {
             cancel.cancel();
         });
     }
-    // 和其他管理命令一样，允许全局选项放在子命令前。
-    let mut command_index = 0;
-    while let Some(arg) = args.get(command_index) {
-        if arg == "--context" {
-            command_index += 2;
-        } else if arg == "--json" || arg == "--yes" {
-            command_index += 1;
-        } else {
-            break;
-        }
-    }
-    if args
-        .get(command_index)
-        .is_some_and(|arg| arg == "transcripts")
+    // transcripts 不是模型工具，自己接；选项和别的命令用同一份解析（用法错的交给 `command::run` 报）
+    if let Some(parsed) = args
+        .iter()
+        .map(|a| a.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|args| command::Parsed::from(&args).ok())
+        && parsed.command.first().is_some_and(|c| c == "transcripts")
     {
-        let mut args = args;
-        args.remove(command_index);
-        return ExitCode::from(transcripts::run(&args, &cancel));
+        return ExitCode::from(transcripts::run(parsed, &cancel));
     }
     let program = Program {
         version: engine_core::VERSION,
