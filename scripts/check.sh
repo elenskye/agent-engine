@@ -97,7 +97,7 @@ check() {
       run engine-audio samples
       run engine-audio samples,stream
       run engine-audio local-sensevoice
-      run engine-audio samples,local-sensevoice
+      run engine-audio samples,stream,local-sensevoice
       if $mac && [ -f local/audio/engine/lib/libonnxruntime.dylib ] &&
          [ -f local/audio/engine/lib/libsherpa-onnx-c-api.dylib ] &&
          [ -f local/audio/engine/sensevoice/model.int8.onnx ] &&

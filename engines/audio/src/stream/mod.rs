@@ -163,7 +163,7 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// OpenAI 一次会话最长 60 分钟，留出收尾。
 const OPENAI_LONGEST: Duration = Duration::from_secs(55 * 60);
 
-/// 一场流式转写。丢掉它就是断开；要拿全定稿和用量就调 [`Session::finish`]。
+/// 一场流式转写。丢掉它就是断开；要拿全定稿和用量就调 [`Session::finish`]。在哪个线程开的就在哪个线程用。
 pub struct Session {
     lane: Box<dyn Lane>,
     out: Output,
@@ -328,6 +328,19 @@ impl Session {
         let language = options.language.clone();
         Self::cloud_at(cloud, options, cancel, Time::system(), |cloud| {
             connect(cloud.service, &cloud.key, language.as_deref(), CONNECT)
+        })
+    }
+
+    /// 照脚本回话的云端会话，给调用方的测试用：不联网、不碰账本，门槛照过。
+    #[cfg(any(test, feature = "samples"))]
+    pub fn simulated(
+        cloud: Cloud,
+        live: fake::FakeLive,
+        options: Options,
+        cancel: Cancel,
+    ) -> Result<Self, StartError> {
+        Self::cloud_at(cloud, options, cancel, Time::system(), |_| {
+            Ok(Box::new(live))
         })
     }
 

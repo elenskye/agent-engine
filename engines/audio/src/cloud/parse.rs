@@ -25,11 +25,13 @@ pub(crate) fn parse_ms(value: &Value) -> Option<u64> {
     None
 }
 
+pub(crate) fn parse_non_neg_seconds(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+}
+
 /// 用量对象里的秒数（在 `field` 里）和 token；没有秒数就当没报。
 pub(crate) fn parse_used(usage: &Value, field: &str) -> Option<Used> {
-    let seconds = usage[field]
-        .as_f64()
-        .filter(|n| n.is_finite() && *n >= 0.0)?;
+    let seconds = parse_non_neg_seconds(&usage[field])?;
     let tokens = match [&usage["input_tokens"], &usage["output_tokens"]].map(Value::as_u64) {
         [Some(input @ 1..), Some(output)] => Some([input, output]),
         _ => None,
@@ -142,7 +144,10 @@ pub(crate) fn parse_openai(body: &[u8], piece_duration_ms: u64) -> Option<Answer
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let used = parse_used(&val["usage"], "seconds").map(|u| Used { tokens: None, ..u });
+    let used = parse_non_neg_seconds(&val["usage"]["seconds"]).map(|seconds| Used {
+        seconds,
+        tokens: None,
+    });
     let utterances = if text.trim().is_empty() {
         Vec::new()
     } else {

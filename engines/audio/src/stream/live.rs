@@ -2,6 +2,8 @@
 
 use crate::{Error, backend::Utterance};
 
+pub(crate) use crate::cloud::Used;
+
 /// 都不阻塞。`Err` 之后这条连接不再能用，只剩 [`Live::close`]。
 pub(crate) trait Live {
     /// 交一块 16 kHz 音频。`true` 是收下了（哪怕还没写到网络上），绝不能再交一次；`false` 是一个样本都没收。
@@ -46,13 +48,6 @@ pub(crate) enum Message {
     Used(Used),
     /// 服务说全部做完了（百炼）。
     Done,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Used {
-    pub seconds: f64,
-    /// 服务没报时是 `None`。
-    pub tokens: Option<[u64; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
