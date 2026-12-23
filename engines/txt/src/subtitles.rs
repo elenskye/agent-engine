@@ -202,6 +202,7 @@ pub(crate) fn cue_rows(text: &str) -> Vec<CueRows> {
 ///   紧挨着时间行上面的一行是 cue id。
 /// - srt：文字是到下一条为止的所有非空行（有的 srt 在序号、时间、文字之间都空一行）；
 ///   下一条时间行上面最近的非空行是纯数字的，算下一条的序号。
+///   头一条没有序号的文件多半都不写序号：数字上面空着一行才算，不然是上一条的文字。
 fn cues<'a>(lines: &[&'a str], vtt: bool) -> Vec<Cue<'a>> {
     let timing: Vec<(usize, (u64, u64))> = lines
         .iter()
@@ -209,6 +210,10 @@ fn cues<'a>(lines: &[&'a str], vtt: bool) -> Vec<Cue<'a>> {
         .filter_map(|(i, l)| timing_line(l).map(|t| (i, t)))
         .collect();
     let blank = |i: usize| lines[i].trim().is_empty();
+    let numbered = timing
+        .first()
+        .and_then(|&(first, _)| (0..first).rev().find(|&i| !blank(i)))
+        .is_some_and(|i| is_id(lines[i]));
     // 第 j 个时间行的 id 在哪一行（不越过上一个时间行 `after`）
     let id_line = |j: usize, after: Option<usize>| -> Option<usize> {
         let floor = after.map_or(0, |a| a + 1);
@@ -218,7 +223,7 @@ fn cues<'a>(lines: &[&'a str], vtt: bool) -> Vec<Cue<'a>> {
             (floor..j)
                 .rev()
                 .find(|&i| !blank(i))
-                .filter(|&i| is_id(lines[i]))
+                .filter(|&i| is_id(lines[i]) && (numbered || i == 0 || blank(i - 1)))
         }
     };
     let mut out = vec![];
@@ -530,6 +535,46 @@ mod tests {
         );
         assert!(d.units[0].ids.is_empty());
         assert_eq!(d.units[2].ids[0].id, "2");
+    }
+
+    #[test]
+    fn digits_as_text_without_sequence_numbers() {
+        let ids = |s: &str| -> Vec<(Option<String>, String)> {
+            subtitles(s.as_bytes(), &Options::default())
+                .unwrap()
+                .cues
+                .into_iter()
+                .map(|c| {
+                    let text = c.voices.into_iter().map(|v| v.text).collect();
+                    (c.id, text)
+                })
+                .collect()
+        };
+        let plain = "00:00:01,000 --> 00:00:02,000\n42\n\n00:00:03,000 --> 00:00:04,000\n第一句\n43\n\n00:00:05,000 --> 00:00:06,000\n好\n";
+        assert_eq!(
+            ids(plain),
+            [
+                (None, "42".into()),
+                (None, "第一句\n43".into()),
+                (None, "好".into())
+            ]
+        );
+        // 头一条的序号丢了，后面的照认
+        let lost = "00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:00:03,000 --> 00:00:04,000\n42\n";
+        assert_eq!(
+            ids(lost),
+            [(None, "一".into()), (Some("2".into()), "42".into())]
+        );
+        // 有序号的文件里，正文是数字的照旧
+        let numbered =
+            "1\n00:00:01,000 --> 00:00:02,000\n42\n\n2\n00:00:03,000 --> 00:00:04,000\n好\n";
+        assert_eq!(
+            ids(numbered),
+            [
+                (Some("1".into()), "42".into()),
+                (Some("2".into()), "好".into())
+            ]
+        );
     }
 
     #[test]
