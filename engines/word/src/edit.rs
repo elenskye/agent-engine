@@ -37,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use crate::document::Document;
 use crate::outline;
 use crate::patch::{
-    Analyzed, Flags, PPR_ORDER, Patch, Rels, Run, Slot, child, esc, is, keep_space, props,
-    runs_for, splice, starts_ok, wval,
+    Analyzed, Flags, PPR_ORDER, Patch, Rels, Slot, child, esc, is, keep_space, props, runs_for,
+    splice, starts_ok, wval,
 };
 use crate::read::{Container, HeaderKind, ListKind, Para, Reading, is_numbered};
 use crate::verify;
@@ -1728,6 +1728,7 @@ struct Outcome {
     math: Vec<(usize, Vec<String>)>,
 }
 
+#[derive(Default)]
 struct Planned {
     patches: Vec<Patch>,
     skipped: Vec<String>,
@@ -1830,48 +1831,42 @@ fn para_kids(
     Ok(kids)
 }
 
-/// 一段改成 `new`：要做的替换，和改完以后应该读出什么。整段不行交 `Err(原因)`。
-fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Planned, String> {
-    let w = ctx.w;
-    let src = ctx.src;
-    let a = Analyzed::of(src, p);
+/// 改之前先看这一段：在跨段的域里、和「读」认出的字不一样（不该发生）的不动
+fn check_shape(a: &Analyzed, info: &Para) -> std::result::Result<(), String> {
     let label = &info.label;
     if a.broken {
         return Err(format!("{label}在一个跨段的域里，不能改"));
     }
-    let plain_old: String = a.plain.iter().collect();
-    if plain_old != info.plain {
-        // 和「读」认出的字不一样（不该发生）：不动它
+    if a.plain.iter().collect::<String>() != info.plain {
         return Err(format!("{label}的结构认不出，没改"));
     }
-    let mut out = Planned {
-        patches: Vec::new(),
-        skipped: Vec::new(),
-        outcome: Outcome::default(),
-        revs: Revisions::default(),
-    };
-    let mut seq = 0;
-    let mut push = |patches: &mut Vec<Patch>, range: (usize, usize), text: String| {
-        seq += 1;
-        patches.push(Patch { range, text, seq });
-    };
+    Ok(())
+}
 
-    // 删段（正文）
-    if new.trim().is_empty() && !ctx.text_only {
-        if let Some(why) = info.keep {
-            return Err(format!("{label}有{why}，不能整段删"));
-        }
-        if let Some(r) = a.regions.first() {
-            return Err(format!("{label}里有{}，不能整段删", r.kind));
-        }
-        if !formulas_of(p).is_empty() {
-            return Err(math_delete_why(label));
-        }
-        push(&mut out.patches, a.range, String::new());
-        out.outcome.deleted = true;
-        return Ok(out);
+/// 能不能整段删（写成修订时另有几条，见 `edit_track`）
+fn check_delete(p: Node, info: &Para, a: &Analyzed) -> std::result::Result<(), String> {
+    let label = &info.label;
+    if let Some(why) = info.keep {
+        return Err(format!("{label}有{why}，不能整段删"));
     }
+    if let Some(r) = a.regions.first() {
+        return Err(format!("{label}里有{}，不能整段删", r.kind));
+    }
+    if !formulas_of(p).is_empty() {
+        return Err(math_delete_why(label));
+    }
+    Ok(())
+}
 
+/// 新文字拆成几段：交回（这一段的公式、拆出来的段、改完的第一段）。加段、改标题和列表做不到的交原因
+fn new_paras(
+    ctx: &Ctx,
+    p: Node,
+    info: &Para,
+    a: &Analyzed,
+    new: &str,
+) -> std::result::Result<(Vec<Formula>, Vec<NewPara>, NewPara), String> {
+    let label = &info.label;
     if ctx.text_only && new.trim_matches('\n').contains("\n\n") {
         return Err(format!(
             "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
@@ -1906,6 +1901,52 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
             ));
         }
     }
+    Ok((fs, paras, first))
+}
+
+/// 放不进已有 run 的字照谁的格式：`pos` 前面最近的一个能改的 run，没有就看后面的（不照引文这类的），
+/// 都没有照段落标记
+fn loose_base(a: &Analyzed, pos: usize) -> (&[(String, String)], Flags) {
+    let free = || {
+        a.nodes
+            .iter()
+            .filter_map(|n| a.runs.get(n.run))
+            .filter(|r| {
+                !a.regions
+                    .iter()
+                    .any(|g| r.range.0 >= g.start && r.range.1 <= g.end)
+            })
+    };
+    free()
+        .rev()
+        .find(|r| r.range.1 <= pos)
+        .or_else(|| free().find(|r| r.range.0 >= pos))
+        .map_or((&a.mark, a.mark_flags), |r| (&r.rpr, r.flags))
+}
+
+/// 一段改成 `new`：要做的替换，和改完以后应该读出什么。整段不行交 `Err(原因)`。
+fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Planned, String> {
+    let w = ctx.w;
+    let src = ctx.src;
+    let a = Analyzed::of(src, p);
+    let label = &info.label;
+    check_shape(&a, info)?;
+    let mut out = Planned::default();
+    let mut seq = 0;
+    let mut push = |patches: &mut Vec<Patch>, range: (usize, usize), text: String| {
+        seq += 1;
+        patches.push(Patch { range, text, seq });
+    };
+
+    // 删段（正文）
+    if new.trim().is_empty() && !ctx.text_only {
+        check_delete(p, info, &a)?;
+        push(&mut out.patches, a.range, String::new());
+        out.outcome.deleted = true;
+        return Ok(out);
+    }
+
+    let (fs, paras, first) = new_paras(ctx, p, info, &a, new)?;
 
     // 这一段自己的字（行内公式当成不占字的记号）
     check_added_math(label, &fs, &paras)?;
@@ -1944,28 +1985,10 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
     let tag = &src[a.open.0..a.open.1];
     let self_closing = a.open.1 == a.range.1 && tag.ends_with("/>");
     let mut whole = (String::new(), String::new());
-    // 放不进已有 run 的字：新写 run，格式照最近的一个能改的 run（不照引文这类的），没有就照段落标记
-    let free: Vec<&Run> = a
-        .nodes
-        .iter()
-        .filter_map(|n| a.runs.get(n.run))
-        .filter(|r| {
-            !a.regions
-                .iter()
-                .any(|g| r.range.0 >= g.start && r.range.1 <= g.end)
-        })
-        .collect();
+    // 放不进已有 run 的字：新写 run
     for (pos, chars) in &rt.loose {
-        let base = free
-            .iter()
-            .rev()
-            .find(|r| r.range.1 <= *pos)
-            .or_else(|| free.iter().find(|r| r.range.0 >= *pos));
-        let (rpr, was) = match base {
-            Some(r) => (r.rpr.clone(), r.flags),
-            None => (a.mark.clone(), a.mark_flags),
-        };
-        let runs = runs_for(w, &rpr, was, chars);
+        let (rpr, was) = loose_base(&a, *pos);
+        let runs = runs_for(w, rpr, was, chars);
         if self_closing {
             whole.1.push_str(&runs);
         } else {
@@ -2011,19 +2034,8 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
                 "<{w}:p>{ppr}{}</{w}:p>",
                 runs_for(w, &rpr, flags, &para.chars)
             ));
-            let heading = if para.heading != was.0 {
-                para.heading
-            } else {
-                info.heading
-            };
-            let list = if para.list != was.1 {
-                para.list
-            } else {
-                info.list
-            };
-            out.outcome
-                .added
-                .push((para.chars.iter().map(|c| c.0).collect(), heading, list));
+            let text = para.chars.iter().map(|c| c.0).collect();
+            out.outcome.added.push((text, para.heading, para.list));
         }
         push(&mut out.patches, (a.range.1, a.range.1), added);
     }

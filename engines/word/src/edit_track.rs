@@ -17,8 +17,8 @@ use std::collections::BTreeSet;
 use roxmltree::Node;
 
 use super::{
-    Ctx, NewPara, Outcome, Planned, Revisions, Track, check_added_math, check_dollars, formulas_of,
-    math_delete_why, math_outcome, near_numpr, para_kids, parse_new, place_formulas, retext_with,
+    Ctx, Planned, Track, check_added_math, check_delete, check_shape, loose_base, math_outcome,
+    near_numpr, new_paras, para_kids, place_formulas, retext_with,
 };
 use crate::package::Package;
 use crate::patch::{
@@ -135,19 +135,8 @@ pub(super) fn plan(
     let src = ctx.src;
     let a = Analyzed::of(src, p);
     let label = &info.label;
-    if a.broken {
-        return Err(format!("{label}在一个跨段的域里，不能改"));
-    }
-    let plain_old: String = a.plain.iter().collect();
-    if plain_old != info.plain {
-        return Err(format!("{label}的结构认不出，没改"));
-    }
-    let mut out = Planned {
-        patches: Vec::new(),
-        skipped: Vec::new(),
-        outcome: Outcome::default(),
-        revs: Revisions::default(),
-    };
+    check_shape(&a, info)?;
+    let mut out = Planned::default();
     let mut seq = 0;
     let mut push = |patches: &mut Vec<Patch>, range: (usize, usize), text: String| {
         seq += 1;
@@ -166,15 +155,7 @@ pub(super) fn plan(
 
     // 删段：每个 run 包进 w:del，段落标记标删除
     if new.trim().is_empty() && !ctx.text_only {
-        if let Some(why) = info.keep {
-            return Err(format!("{label}有{why}，不能整段删"));
-        }
-        if let Some(r) = a.regions.first() {
-            return Err(format!("{label}里有{}，不能整段删", r.kind));
-        }
-        if !formulas_of(p).is_empty() {
-            return Err(math_delete_why(label));
-        }
+        check_delete(p, info, &a)?;
         let next = p.next_siblings().skip(1).find(|n| n.is_element());
         if !next.is_some_and(|n| is(&n, "p")) {
             return Err(format!(
@@ -254,39 +235,7 @@ pub(super) fn plan(
         return Ok(out);
     }
 
-    if ctx.text_only && new.trim_matches('\n').contains("\n\n") {
-        return Err(format!(
-            "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
-        ));
-    }
-    let fs = formulas_of(p);
-    check_dollars(label, &fs, new)?;
-    let paras = parse_new(&a.plain, new, !ctx.text_only, !fs.is_empty());
-    let paras = if paras.is_empty() {
-        vec![NewPara {
-            heading: info.heading,
-            list: info.list,
-            chars: Vec::new(),
-        }]
-    } else {
-        paras
-    };
-    let mut first = paras[0].clone();
-    if first.heading > 0 && first.heading == info.heading && first.list.is_none() {
-        first.list = info.list;
-    }
-    if ctx.text_only {
-        if (first.heading, first.list) != (info.heading, info.list) {
-            return Err(format!(
-                "{label}只能改字和加粗、斜体、下划线（表格格子、脚注、页眉页脚里不改标题、列表）"
-            ));
-        }
-        if paras.len() > 1 {
-            return Err(format!(
-                "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
-            ));
-        }
-    }
+    let (fs, paras, first) = new_paras(ctx, p, info, &a, new)?;
     if paras.len() > 1 && a.ppr_kids.iter().any(|(n, _)| n == "sectPr") {
         return Err(format!(
             "{label}末尾有分节符，写成修订时不在它后面加段（拒绝以后分节符会挪位置）"
@@ -460,31 +409,13 @@ pub(super) fn plan(
     }
 
     // 放不进已有 run 的字：新写 run 包进 w:ins，格式照最近的一个能改的 run（同直接改）
-    let free: Vec<&crate::patch::Run> = a
-        .nodes
-        .iter()
-        .filter_map(|n| a.runs.get(n.run))
-        .filter(|r| {
-            !a.regions
-                .iter()
-                .any(|g| r.range.0 >= g.start && r.range.1 <= g.end)
-        })
-        .collect();
     for (pos, chars) in &rt.loose {
-        let base = free
-            .iter()
-            .rev()
-            .find(|r| r.range.1 <= *pos)
-            .or_else(|| free.iter().find(|r| r.range.0 >= *pos));
-        let (rpr, was) = match base {
-            Some(r) => (r.rpr.clone(), r.flags),
-            None => (a.mark.clone(), a.mark_flags),
-        };
+        let (rpr, was) = loose_base(&a, *pos);
         out.revs.inserted += 1;
         let runs = format!(
             "<{w}:ins {}>{}</{w}:ins>",
             wr.attrs(),
-            runs_for(w, &rpr, was, chars)
+            runs_for(w, rpr, was, chars)
         );
         if self_closing {
             whole.1.push_str(&runs);
@@ -527,19 +458,8 @@ pub(super) fn plan(
                 )
             };
             added.push_str(&format!("<{w}:p>{ppr}{content}</{w}:p>"));
-            let heading = if para.heading != was.0 {
-                para.heading
-            } else {
-                info.heading
-            };
-            let list = if para.list != was.1 {
-                para.list
-            } else {
-                info.list
-            };
-            out.outcome
-                .added
-                .push((para.chars.iter().map(|c| c.0).collect(), heading, list));
+            let text = para.chars.iter().map(|c| c.0).collect();
+            out.outcome.added.push((text, para.heading, para.list));
             out.outcome.added_chars.push(para.chars.clone());
         }
         out.revs.paras_added = last;
