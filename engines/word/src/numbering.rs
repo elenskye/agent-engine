@@ -256,14 +256,23 @@ fn legal(n: u32) -> String {
         .collect()
 }
 
+/// Word 的编号最大到这里；文件里写得更大的照阿拉伯数字写，不拼出几亿个字
+pub(crate) const MAX_NUMBER: u64 = 32_767;
+
 /// Word 的字母编号：A…Z，再 AA…ZZ（同一个字母重复）；`n` 从 1 起
 pub(crate) fn letters(n: u64) -> String {
+    if n > MAX_NUMBER {
+        return n.to_string();
+    }
     let c = (b'A' + ((n - 1) % 26) as u8) as char;
     c.to_string().repeat(((n - 1) / 26 + 1) as usize)
 }
 
 /// 罗马数字（大写）
 pub(crate) fn roman(mut n: u64) -> String {
+    if n > MAX_NUMBER {
+        return n.to_string();
+    }
     const R: [(u64, &str); 13] = [
         (1000, "M"),
         (900, "CM"),
@@ -649,6 +658,8 @@ mod tests {
         assert_eq!(chinese(110), "一百一十");
         assert_eq!(roman(14), "XIV");
         assert_eq!(letters(28), "BB");
+        assert_eq!(format_number(u32::MAX, "upperLetter"), "4294967295");
+        assert_eq!(roman(u64::MAX), u64::MAX.to_string());
         assert_eq!(format_number(12, "decimalFullWidth"), "１２");
         assert_eq!(format_number(3, "decimalEnclosedCircleChinese"), "③");
         assert_eq!(format_number(1, "ideographTraditional"), "甲");

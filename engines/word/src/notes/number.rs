@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use roxmltree::Node;
 
 use super::{NoteKind, RefSpot, is_w, notes_in, order, ref_spots};
-use crate::numbering::{letters, roman};
+use crate::numbering::{MAX_NUMBER, letters, roman};
 use crate::package::{Package, relationships};
 use crate::patch::{rels_path, resolve_target};
 use crate::{NS_W, Result, outline};
@@ -215,7 +215,7 @@ pub(crate) fn format(n: i64, fmt: &str) -> String {
             .map(|c| char::from_u32(c as u32 - '0' as u32 + 0xFF10).unwrap_or(c))
             .collect(),
         "decimalZero" if u < 10 => format!("0{u}"),
-        "chicago" => {
+        "chicago" if u <= MAX_NUMBER => {
             let marks = ['*', '†', '‡', '§'];
             let k = ((u - 1) / 4 + 1) as usize;
             marks[((u - 1) % 4) as usize].to_string().repeat(k)
@@ -278,6 +278,7 @@ mod tests {
         assert_eq!(format(2, "decimalEnclosedCircle"), "②");
         assert_eq!(format(21, "decimalEnclosedCircle"), "21");
         assert_eq!(format(5, "chicago"), "**");
+        assert_eq!(format(i64::MAX, "chicago"), i64::MAX.to_string());
         assert_eq!(format(6, "chicago"), "††");
         assert_eq!(format(12, "chineseCounting"), "十二");
         assert_eq!(format(20, "chineseCounting"), "二十");

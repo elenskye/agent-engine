@@ -286,7 +286,7 @@ pub(crate) fn note_format(n: i64, fmt: &str) -> Option<String> {
         "lowerLetter" => letters(n, false),
         "decimalZero" => Some(format!("{n:02}")),
         "chicago" => {
-            if n < 1 {
+            if !(1..=numbering::MAX_NUMBER as i64).contains(&n) {
                 return None;
             }
             let marks = ['*', '†', '‡', '§'];
