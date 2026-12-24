@@ -151,92 +151,74 @@ fn ymd(days_since_1970: i64) -> String {
     format!("{y}-{m:02}-{d:02}")
 }
 
-/// `2026-10-01`、`2026/10/1`，带不带时间 → 1900 年起算的序号（日期在 1900-03-01 之后；更早的交 `None`）。
-pub fn parse_date(s: &str) -> Option<f64> {
+/// 全是数字、不超过 `max` 的一段（`parse` 自己还认 `+5`）。
+fn digits(s: &str, max: u32) -> Option<u32> {
+    s.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+    s.parse().ok().filter(|n| *n <= max)
+}
+
+/// `12:30`、`12:30:05.5`，后面可以带 `Z`、`+08:00`（钟点照写的算，不换算时区）→ 一天里的几分之几。
+pub(crate) fn time_part(t: &str) -> Option<f64> {
+    let t = match t.split_once('+') {
+        Some((t, zone)) => {
+            let (h, m) = match zone.split_once(':') {
+                Some(x) => x,
+                None if zone.len() == 4 => (zone.get(..2)?, zone.get(2..)?),
+                None => (zone, "0"),
+            };
+            digits(h, 23).and(digits(m, 59))?;
+            t
+        }
+        None => t.strip_suffix('Z').unwrap_or(t),
+    };
+    let (h, rest) = t.split_once(':')?;
+    let (m, s) = rest.split_once(':').unwrap_or((rest, "0"));
+    let (h, m) = (f64::from(digits(h, 23)?), f64::from(digits(m, 59)?));
+    if s.contains(|c: char| c != '.' && !c.is_ascii_digit()) {
+        return None;
+    }
+    let s = s.parse::<f64>().ok().filter(|s| *s < 60.0)?;
+    Some((h * 3600.0 + m * 60.0 + s) / 86_400.0)
+}
+
+/// `2026-10-01`、`2026/10/1`，带不带时间 → ((年, 月, 日), 时间)；日子在历法上有没有由调用处查。
+fn date_parts(s: &str) -> Option<((i64, u32, u32), f64)> {
     let s = s.trim();
     let (date, time) = match s.split_once(['T', ' ']) {
-        Some((a, b)) => (a, Some(b)),
-        None => (s, None),
+        Some((a, b)) => (a, time_part(b.trim())?),
+        None => (s, 0.0),
     };
     let parts: Vec<&str> = date.split(['-', '/']).collect();
-    if parts.len() != 3 || parts[0].len() != 4 {
-        return None;
-    }
-    let (y, m, d) = (
-        parts[0].parse::<i64>().ok()?,
-        parts[1].parse::<u32>().ok()?,
-        parts[2].parse::<u32>().ok()?,
-    );
-    if !(1..=12).contains(&m)
-        || !(1..=31).contains(&d)
-        || civil_from_days(days_from_civil(y, m, d)) != (y, m, d)
-    {
-        return None;
-    }
-    let day = days_from_civil(y, m, d) - EPOCH_1900;
-    if day < 61 {
-        return None;
-    }
-    let mut x = day as f64;
-    if let Some(t) = time {
-        let t = t.trim().trim_end_matches('Z');
-        let t = t.split(['+']).next().unwrap_or(t);
-        let bits: Vec<f64> = t
-            .split(':')
-            .map(|p| p.parse().ok())
-            .collect::<Option<_>>()?;
-        if !(2..=3).contains(&bits.len())
-            || bits[0] > 23.0
-            || bits[1] > 59.0
-            || bits.get(2).is_some_and(|s| *s >= 60.0)
-        {
-            return None;
-        }
-        x += (bits[0] * 3600.0 + bits[1] * 60.0 + bits.get(2).copied().unwrap_or(0.0)) / 86_400.0;
-    }
-    Some(x)
+    let [y, m, d] = parts[..] else { return None };
+    let y = digits(y, 9999).filter(|_| y.len() == 4)?;
+    Some(((y.into(), digits(m, 12)?, digits(d, 31)?), time))
+}
+
+/// 1970-01-01 起的天数；历法上没有的日子交 `None`。
+fn civil_day((y, m, d): (i64, u32, u32)) -> Option<i64> {
+    let n = days_from_civil(y, m, d);
+    (civil_from_days(n) == (y, m, d)).then_some(n)
+}
+
+/// `2026-10-01`、`2026/10/1`，带不带时间 → 1900 年起算的序号（日期在 1900-03-01 之后；更早的交 `None`）。
+pub fn parse_date(s: &str) -> Option<f64> {
+    let (date, time) = date_parts(s)?;
+    let day = civil_day(date)? - EPOCH_1900;
+    (day >= 61).then_some(day as f64 + time)
 }
 
 /// `2026-10-01T12:00:00.000` → 1900 年起算的序号。Excel 把只有时间的写成 `1899-12-31T06:00:00.000`（序号 0），
 /// 1900-03-01 之前的照 Excel 的算法（1900 年当闰年）。
 pub(crate) fn iso_serial(s: &str) -> Option<f64> {
-    let s = s.trim();
-    if let Some(x) = parse_date(s) {
-        return Some(x);
-    }
-    let (date, time) = s.split_once('T').unwrap_or((s, ""));
-    let p: Vec<i64> = date
-        .split('-')
-        .map(|x| x.parse().ok())
-        .collect::<Option<_>>()?;
-    if p.len() != 3 {
-        return None;
-    }
-    let (y, m, d) = (p[0], p[1] as u32, p[2] as u32);
+    let (date, time) = date_parts(s)?;
     // 1900-02-29 历法上没有，只有 Excel 的序号 60（1900 年当闰年）会被别的程序写成它
-    let day = if (y, m, d) == (1900, 2, 29) {
+    let day = if date == (1900, 2, 29) {
         60
-    } else if civil_from_days(days_from_civil(y, m, d)) != (y, m, d) {
-        return None;
     } else {
-        days_from_civil(y, m, d) - days_from_civil(1899, 12, 31)
+        let day = civil_day(date)? - EPOCH_1900;
+        if day < 61 { day - 1 } else { day }
     };
-    if !(0..=60).contains(&day) {
-        return None;
-    }
-    let mut x = day as f64;
-    if !time.is_empty() {
-        let bits: Vec<f64> = time
-            .trim_end_matches('Z')
-            .split(':')
-            .map(|p| p.parse().ok())
-            .collect::<Option<_>>()?;
-        if bits.len() >= 2 {
-            x += (bits[0] * 3600.0 + bits[1] * 60.0 + bits.get(2).copied().unwrap_or(0.0))
-                / 86_400.0;
-        }
-    }
-    Some(x)
+    (day >= 0).then_some(day as f64 + time)
 }
 
 /// 1970-01-01 起的天数（Howard Hinnant 的算法，Pomelo `modules/common.rs` 同一份）。
@@ -402,6 +384,57 @@ mod tests {
             ),
             (None, None, None)
         );
+    }
+
+    /// 负的、不是有限数的、超界的时间和残缺的时区都不是日期。
+    #[test]
+    fn broken_times_are_not_dates() {
+        for time in [
+            "-1:00",
+            "NaN:00",
+            "inf:00",
+            "12:-5",
+            "12:00:-1",
+            "12:00:NaN",
+            "25:00",
+            "12:60",
+            "12:00:60",
+            "12",
+            "12.5:00",
+            "",
+            "12:30+abc",
+            "12:30+",
+            "12:30+99:00",
+            "12:30+中文",
+            "12:30ZZ",
+            "12:30Z+08:00",
+        ] {
+            for day in ["2026-10-01", "1900-01-01"] {
+                let s = format!("{day}T{time}");
+                assert_eq!((parse_date(&s), iso_serial(&s)), (None, None), "{s}");
+            }
+        }
+        for time in [
+            "06:00",
+            "6:00",
+            "06:00:00.000",
+            "06:00Z",
+            "06:00+08:00",
+            "06:00+0800",
+            "06:00+08",
+        ] {
+            assert_eq!(
+                parse_date(&format!("2026-10-01T{time}")),
+                Some(46296.25),
+                "{time}"
+            );
+            assert_eq!(
+                iso_serial(&format!("1900-01-01T{time}")),
+                Some(1.25),
+                "{time}"
+            );
+        }
+        assert_eq!(parse_date("2026-+1-+1"), None);
     }
 
     #[test]

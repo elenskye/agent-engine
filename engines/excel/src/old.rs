@@ -9,7 +9,7 @@ use crate::book::{Row, Sheet, SheetInfo, SheetKind, Visibility};
 use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 use crate::formula::no_prefix;
-use crate::value::{Cell, OFFSET_1904, Value, iso_serial};
+use crate::value::{Cell, OFFSET_1904, Value, iso_serial, time_part};
 use calamine::{Data, ExcelDateTime, ExcelDateTimeType, Reader, SheetType, SheetVisible, Sheets};
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -186,7 +186,7 @@ fn value_of(d: &Data) -> Value {
                 serial,
                 time_only: false,
             },
-            None => match iso_time(s) {
+            None => match time_part(s.trim()) {
                 Some(t) => Value::Date {
                     serial: t,
                     time_only: true,
@@ -296,19 +296,6 @@ fn ods_ref(inner: &str) -> String {
     out
 }
 
-/// `06:00:00` → 一天里的几分之几。
-fn iso_time(s: &str) -> Option<f64> {
-    let bits: Vec<f64> = s
-        .trim()
-        .split(':')
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    if !(2..=3).contains(&bits.len()) {
-        return None;
-    }
-    Some((bits[0] * 3600.0 + bits[1] * 60.0 + bits.get(2).copied().unwrap_or(0.0)) / 86_400.0)
-}
-
 /// ODS 的时长 `PT06H00M00S` → 天数（几分之几天）。
 fn duration(s: &str) -> Option<f64> {
     let t = s.trim().strip_prefix("PT")?;
@@ -367,6 +354,6 @@ mod tests {
         assert_eq!(duration("PT06H00M00S"), Some(0.25));
         assert_eq!(duration("PT1H30M"), Some(1.5 / 24.0));
         assert_eq!(duration("P1D"), None);
-        assert_eq!(iso_time("12:00:00"), Some(0.5));
+        assert_eq!(time_part("12:00:00"), Some(0.5));
     }
 }
