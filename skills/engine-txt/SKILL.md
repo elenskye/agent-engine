@@ -12,7 +12,7 @@ description: 读、找、改文字文件时用本机命令 `engine` 的 txt_* �
 | 先看是什么：格式、编码、大小、字数、书名作者 | `txt_info` | `file` |
 | 目录：Markdown 标题、EPUB 目录、小说的章回 | `txt_outline` | `file` |
 | 读一段 | `txt_read` | `file` 加下面一种：`lines`（如 `"10-200"`）、`section`（标题路径或目录序号，如 `"2.1"`）、`pages`（EPUB 纸书页码）、`cues` / `time`（字幕）；`max_chars` |
-| 找一个词、一句话 | `txt_find` | `file`、`query`，可以用 `section`、`pages` 缩小范围；按正则找加 `regex: true` |
+| 找一个词、一句话 | `txt_find` | `file`、`query`，可以用 `lines`、`section`、`pages`、`cues`、`time` 缩小范围；按正则找加 `regex: true` |
 | 改几处字（照原编码、换行写回） | `txt_edit` | `file`、`edits`（每处 `old`、`new`，可加 `all`、`lines` / `section` / `cues` / `time`）；先预览加 `check_only: true` |
 
 ## 注意
