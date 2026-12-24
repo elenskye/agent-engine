@@ -1,4 +1,4 @@
-//! 页图里没导出来的表：真的空表是 0 页，有东西的、分不清的报导出错误（假 Excel，只导得出格子有值的表）。
+//! 页图里没导出来的表：真的空表是 0 页，有东西的报导出错误，分不清的写明（假 Excel，只导得出格子有值的表）。
 #![cfg(all(feature = "samples", target_os = "macos"))]
 
 use engine_excel::pages::{PagesAsk, pages};
@@ -52,6 +52,16 @@ fn failed_exports_are_not_called_empty() {
     // .xls 里有图，分不清在哪张表（这里只补上绘图的记录头）
     let mut xls = fixed("empty.xls");
     xls.extend([0xEB, 0, 8, 0, 0x0F, 0, 0, 0xF0]);
-    let e = count("a.xls", &xls).unwrap_err();
+    let run = |at: Option<&str>| {
+        let ask = PagesAsk {
+            sheet: at.map(|_| "Sheet1".into()),
+            pages: at.map(str::to_owned),
+            ..PagesAsk::default()
+        };
+        pages(&xls, &Open::new("a.xls"), Office::Fake, &ask)
+    };
+    let p = run(None).unwrap();
+    assert_eq!((p.sheets[0].pages, p.unsure.len()), (0, 1));
+    let e = run(Some("1")).unwrap_err().to_string();
     assert!(e.contains("也可能是空表"), "{e}");
 }

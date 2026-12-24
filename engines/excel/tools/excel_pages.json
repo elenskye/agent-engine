@@ -117,6 +117,13 @@
           ]
         }
       },
+      "unsure": {
+        "type": "array",
+        "description": "没导出来、又分不清是不是空表的表名（按 0 页算）；没有就不写",
+        "items": {
+          "type": "string"
+        }
+      },
       "next": {
         "type": "object",
         "description": "还有没交的页时才有：接着看时把这两个参数换上",

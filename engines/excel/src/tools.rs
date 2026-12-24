@@ -803,7 +803,12 @@ fn excel_pages(
         .map(|s| format!("「{}」{} 页", s.sheet, s.pages))
         .collect();
     let mut body = format!("排出来：{}。", counts.join("，"));
-    if printed.images.is_empty() {
+    if !printed.unsure.is_empty() {
+        body.push_str(&format!(
+            "\n「{}」没导出来：可能是空表，也可能是 Excel 没导出成功，请用户在 Excel 里看一眼。",
+            printed.unsure.join("」「")
+        ));
+    } else if printed.images.is_empty() {
         body.push_str("\n没有页图（这几张表是空的，没有要打印的）。");
     }
     let waiting: Vec<&PivotInfo> = stale

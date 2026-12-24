@@ -68,6 +68,9 @@ pub struct Next {
 pub struct Printed {
     pub sheets: Vec<SheetPages>,
     pub images: Vec<PageImage>,
+    /// 没导出来、又分不清是不是空表的（按 0 页算）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Next>,
 }
@@ -107,11 +110,14 @@ pub fn pages(bytes: &[u8], open: &Open<'_>, office: Office, ask: &PagesAsk) -> R
         return Ok(Printed {
             sheets: vec![],
             images: vec![],
+            unsure: vec![],
             next: None,
         });
     }
     let pdfs = office::print(office, bytes, open, &names)?;
-    // 没导出来的：表是空的就是 0 页；有东西的、分不清的是 Excel 那边出了错，不说成空表
+    // 没导出来的：表是空的就是 0 页；有东西的是 Excel 那边出了错。分不清的照 0 页交、写明，不挡别的表；
+    // 点名要这张表的某几页时没有页可交，也报错
+    let mut unsure = vec![];
     for (name, pdf) in names.iter().zip(&pdfs) {
         if pdf.is_some() {
             continue;
@@ -120,13 +126,18 @@ pub fn pages(bytes: &[u8], open: &Open<'_>, office: Office, ask: &PagesAsk) -> R
             Ok(Some(false)) => continue,
             Ok(Some(true)) => "",
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Ok(None) | Err(_) => "（也可能是空表，分不清）：别的表写 sheet 一张张看",
+            Ok(None) | Err(_) if spec.is_none() => {
+                unsure.push(name.clone());
+                continue;
+            }
+            Ok(None) | Err(_) => "（也可能是空表，分不清）",
         };
         return Err(Error::Excel(engine_core::office::Error::Script(format!(
             "Excel 没能把「{name}」导出成 PDF{why}。"
         ))));
     }
-    draw(&names, pdfs, spec, ask, open)
+    let printed = draw(&names, pdfs, spec, ask, open)?;
+    Ok(Printed { unsure, ..printed })
 }
 
 /// 表里有没有要打印的：图表页总有；工作表看有没有不空的格子（公式算）、画上去的东西。.xlsx、.xlsm 以外的格式
@@ -253,6 +264,7 @@ fn draw(
     Ok(Printed {
         sheets,
         images,
+        unsure: vec![],
         next,
     })
 }
