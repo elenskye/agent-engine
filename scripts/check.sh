@@ -14,19 +14,25 @@ export ENGINE_CACHE_DIR ENGINE_OFFICE_DIR
 trap 'rm -rf "$ENGINE_LEDGER_DIR" "$ENGINE_CACHE_DIR" "$ENGINE_OFFICE_DIR"' EXIT
 mac=false
 [ "$(uname -s)" = "Darwin" ] && mac=true
+linux=false
+rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$' && linux=true
 
 # 一个包的一种配置：cargo test + clippy -D warnings
 run() {
-  pkg=$1
-  feats=$2
-  echo "== $pkg ${feats:-（默认）}"
-  if [ -n "$feats" ]; then
-    cargo test -q -p "$pkg" --features "$feats"
-    cargo clippy -q -p "$pkg" --all-targets --features "$feats" -- -D warnings
-  else
-    cargo test -q -p "$pkg"
-    cargo clippy -q -p "$pkg" --all-targets -- -D warnings
-  fi
+  echo "== $1 ${2:-（默认）}"
+  cargo test -q -p "$1" ${2:+--features "$2"}
+  cargo clippy -q -p "$1" --all-targets ${2:+--features "$2"} -- -D warnings
+}
+
+# 装了 Linux 目标时再查一遍 Linux 上的 clippy：包 [features]
+linux_clippy() {
+  $linux || return 0
+  cargo clippy -q -p "$1" --target aarch64-unknown-linux-gnu --all-targets ${2:+--features "$2"} -- -D warnings
+}
+
+pdfium() {
+  : "${PDFIUM_STATIC_LIB_PATH:=$PWD/local/pdf/pdfium/pdfium-mac-arm64/lib}"
+  export PDFIUM_STATIC_LIB_PATH
 }
 
 check() {
@@ -41,13 +47,10 @@ check() {
       run engine-pdf ""
       run engine-pdf samples,fake
       if $mac; then
-        : "${PDFIUM_STATIC_LIB_PATH:=$PWD/local/pdf/pdfium/pdfium-mac-arm64/lib}"
-        export PDFIUM_STATIC_LIB_PATH
+        pdfium
         run engine-pdf samples,fake,pdfium
       fi
-      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
-        cargo clippy -q -p engine-pdf --target aarch64-unknown-linux-gnu --all-targets --features samples,fake -- -D warnings
-      fi
+      linux_clippy engine-pdf samples,fake
       ;;
     web)
       run engine-web ""
@@ -57,9 +60,7 @@ check() {
     word)
       run engine-word ""
       run engine-word samples
-      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
-        cargo clippy -q -p engine-word --target aarch64-unknown-linux-gnu --all-targets --features samples -- -D warnings
-      fi
+      linux_clippy engine-word samples
       ;;
     txt)
       run engine-txt ""
@@ -72,9 +73,7 @@ check() {
     ppt)
       run engine-ppt ""
       run engine-ppt samples
-      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
-        cargo clippy -q -p engine-ppt --target aarch64-unknown-linux-gnu --all-targets --features samples -- -D warnings
-      fi
+      linux_clippy engine-ppt samples
       ;;
     image)
       run engine-image ""
@@ -84,11 +83,9 @@ check() {
       run engine-image vision
       run engine-image documents
       run engine-image samples
-      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
-        cargo clippy -q -p engine-image --target aarch64-unknown-linux-gnu --all-targets --features vision -- -D warnings
-        cargo clippy -q -p engine-image --target aarch64-unknown-linux-gnu --all-targets --features documents -- -D warnings
-        cargo clippy -q -p engine-image --target aarch64-unknown-linux-gnu --all-targets --features samples -- -D warnings
-      fi
+      linux_clippy engine-image vision
+      linux_clippy engine-image documents
+      linux_clippy engine-image samples
       ;;
     audio)
       run engine-audio ""
@@ -106,13 +103,13 @@ check() {
       else
         echo "跳过本机转写真模型样本（未找到库和模型，或非 Mac）。"
       fi
-      if rustup target list --installed 2>/dev/null | grep -q '^aarch64-unknown-linux-gnu$'; then
-        cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets -- -D warnings
-        cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features decode -- -D warnings
-        cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features local-sensevoice -- -D warnings
+      if $linux; then
+        linux_clippy engine-audio
+        linux_clippy engine-audio decode
+        linux_clippy engine-audio local-sensevoice
         if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-          cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features cloud -- -D warnings
-          cargo clippy -q -p engine-audio --target aarch64-unknown-linux-gnu --all-targets --features samples,local-sensevoice -- -D warnings
+          linux_clippy engine-audio cloud
+          linux_clippy engine-audio samples,local-sensevoice
         else
           echo "跳过 audio cloud 的 Linux clippy（ureq rustls/ring 需要 aarch64-linux-gnu-gcc）。"
         fi
@@ -121,8 +118,7 @@ check() {
     cli)
       run engine-cli ""
       if $mac; then
-        : "${PDFIUM_STATIC_LIB_PATH:=$PWD/local/pdf/pdfium/pdfium-mac-arm64/lib}"
-        export PDFIUM_STATIC_LIB_PATH
+        pdfium
         cargo clippy -q -p engine-cli --all-targets --features pdfium -- -D warnings
       fi
       ;;
