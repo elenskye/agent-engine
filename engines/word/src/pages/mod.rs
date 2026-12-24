@@ -411,7 +411,7 @@ fn draw(
         });
     }
     let next = (want.len() > MAX_PAGES).then(|| Next {
-        pages: spec_of(&want[MAX_PAGES..]),
+        pages: engine_core::office::page_spec(&want[MAX_PAGES..]),
     });
     Ok(Printed {
         pages_total: Some(total),
@@ -470,25 +470,6 @@ pub fn parse(spec: &str, total: Option<u32>) -> Result<Vec<u32>> {
     out.sort_unstable();
     out.dedup();
     Ok(out)
-}
-
-/// 页码写回「1-3,5」。
-pub fn spec_of(pages: &[u32]) -> String {
-    let mut parts: Vec<String> = vec![];
-    let mut i = 0;
-    while i < pages.len() {
-        let mut j = i;
-        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
-            j += 1;
-        }
-        parts.push(if i == j {
-            pages[i].to_string()
-        } else {
-            format!("{}-{}", pages[i], pages[j])
-        });
-        i = j + 1;
-    }
-    parts.join(",")
 }
 
 /// 附件名里不能有的字换成 `_`。
@@ -613,7 +594,6 @@ mod tests {
         assert!(parse("3-2", Some(9)).is_err());
         assert_eq!(parse("1", None).unwrap(), [1]);
         assert_ne!(parse("1-", None).unwrap(), [1]);
-        assert_eq!(spec_of(&[1, 2, 3, 5, 7, 8]), "1-3,5,7-8");
     }
 
     #[test]

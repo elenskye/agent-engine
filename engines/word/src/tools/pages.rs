@@ -31,7 +31,9 @@ pub(crate) fn word_pages(
     ctx.cancel.check()?;
 
     let shown: Vec<String> = printed.pages.iter().map(u32::to_string).collect();
-    let list = if pages::spec_of(&printed.pages).contains(',') || printed.pages.len() < 3 {
+    let list = if engine_core::office::page_spec(&printed.pages).contains(',')
+        || printed.pages.len() < 3
+    {
         shown.join("、")
     } else {
         format!("{}–{}", shown[0], shown[shown.len() - 1])

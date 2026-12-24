@@ -297,6 +297,25 @@ pub fn read_within(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// 页图的页码（从小到大）写回「1-3,5」。
+pub fn page_spec(pages: &[u32]) -> String {
+    let mut parts: Vec<String> = vec![];
+    let mut i = 0;
+    while i < pages.len() {
+        let mut j = i;
+        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
+            j += 1;
+        }
+        parts.push(if i == j {
+            pages[i].to_string()
+        } else {
+            format!("{}-{}", pages[i], pages[j])
+        });
+        i = j + 1;
+    }
+    parts.join(",")
+}
+
 /// 开始标签里一个属性的值在哪（不含引号）。
 fn attribute(tag: &str, name: &str) -> Option<std::ops::Range<usize>> {
     // 元素名到第一个空白为止
@@ -1167,6 +1186,11 @@ mod tests {
 
     fn log(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn page_specs_join_runs() {
+        assert_eq!(page_spec(&[1, 2, 3, 5, 7, 8]), "1-3,5,7-8");
     }
 
     #[test]

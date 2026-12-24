@@ -264,7 +264,7 @@ fn draw(
         }
         Next {
             sheet: names[i].clone(),
-            pages: spec_of(&rest),
+            pages: engine_core::office::page_spec(&rest),
             later,
         }
     });
@@ -285,26 +285,6 @@ fn draw(
     _: &Open<'_>,
 ) -> Result<Printed> {
     Err(Error::Excel(engine_core::office::Error::Unsupported))
-}
-
-/// 页码写回「1-3,5」。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn spec_of(pages: &[u32]) -> String {
-    let mut parts: Vec<String> = vec![];
-    let mut i = 0;
-    while i < pages.len() {
-        let mut j = i;
-        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
-            j += 1;
-        }
-        parts.push(if i == j {
-            pages[i].to_string()
-        } else {
-            format!("{}-{}", pages[i], pages[j])
-        });
-        i = j + 1;
-    }
-    parts.join(",")
 }
 
 /// 附件名里不能有的字换成 `_`。
@@ -370,7 +350,6 @@ mod tests {
         assert!(parse("二", 1, "表").is_err());
         let e = parse("3-", 0, "空表").unwrap_err();
         assert!(e.to_string().contains("没有第 3 页"), "{e}");
-        assert_eq!(spec_of(&[1, 2, 3, 5, 7, 8]), "1-3,5,7-8");
     }
 
     #[test]
