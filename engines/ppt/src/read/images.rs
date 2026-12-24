@@ -5,7 +5,10 @@ use crate::{
     model::{Element, Kind},
 };
 use engine_core::call::{Attachment, AttachmentContent};
-use engine_image::sniff::{self, Format};
+use engine_image::{
+    limits::{MODEL_BYTES, MODEL_EDGE},
+    sniff::{self, Format},
+};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -59,7 +62,7 @@ impl Images {
             reading.context.push(format!("{location} 图片尺寸无效。"));
             return Ok(());
         }
-        let bytes = if w.max(h) > 1568 {
+        let bytes = if w.max(h) > MODEL_EDGE {
             if u64::from(w) * u64::from(h) > 100_000_000 {
                 reading
                     .context
@@ -86,7 +89,7 @@ impl Images {
         } else {
             bytes
         };
-        if bytes.len() > 5 * 1024 * 1024 {
+        if bytes.len() > MODEL_BYTES {
             reading.context.push(format!("{location} 图片超过 5 MB。"));
             return Ok(());
         }
@@ -142,7 +145,7 @@ fn resize(bytes: &[u8], ext: &str, scope: &Scope) -> Option<Vec<u8>> {
         let output = dir.join(format!("out.{ext}"));
         fs::write(&input, bytes).ok()?;
         let mut cmd = Command::new("/usr/bin/sips");
-        cmd.args(["-Z", "1568"])
+        cmd.args(["-Z", &MODEL_EDGE.to_string()])
             .arg(&input)
             .arg("--out")
             .arg(&output);
@@ -155,12 +158,13 @@ fn resize(bytes: &[u8], ext: &str, scope: &Scope) -> Option<Vec<u8>> {
             },
         )
         .ok()?;
-        if !done.status.success() || fs::metadata(&output).ok()?.len() > 5 * 1024 * 1024 {
+        if !done.status.success() || fs::metadata(&output).ok()?.len() > MODEL_BYTES as u64 {
             return None;
         }
         let resized = fs::read(&output).ok()?;
         let (format, width, height) = probe(&resized)?;
-        (format == ext && width > 0 && height > 0 && width.max(height) <= 1568).then_some(resized)
+        (format == ext && width > 0 && height > 0 && width.max(height) <= MODEL_EDGE)
+            .then_some(resized)
     })();
     let _ = fs::remove_dir_all(dir);
     result
