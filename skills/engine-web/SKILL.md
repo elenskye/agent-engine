@@ -19,7 +19,7 @@ description: 读网页、在网页里找原话、读存在本机的 HTML、查�
 
 查论文的四个工具都要 OpenAlex 密钥。单查论文信息免费，批量每组列表请求约 $0.0001，搜索、引用和 PDF 也可能计费。PDF 作附件交回，用 `pdf_*` 读。有 `no_pdf` 时可以用 `web_fetch` 取提示里的开放获取网址。
 
-`web_search` 按语言用 Parallel、DeepSeek 或千帆；`web_tavily` 用 Tavily。这两个搜索工具、`web_crawl`、`web_map` 以及上面四个 OpenAlex 工具（`web_paper`、`web_papers`、`web_citations`、`web_paper_pdf`）都属于计费工具，普通终端和外部 Agent 默认关闭。用你自己的搜索工具找到网址，再用 `web_fetch` 的默认 `via: local` 免费读。
+`web_search` 按语言用 Parallel、DeepSeek 或千帆；`web_tavily` 用 Tavily。这两个搜索工具、`web_crawl`、`web_map` 和上面查论文的四个工具都属于计费工具，普通终端和外部 Agent 默认关闭。用你自己的搜索工具找到网址，再用 `web_fetch` 的默认 `via: local` 免费读。
 
 ## 注意
 

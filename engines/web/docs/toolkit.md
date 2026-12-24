@@ -1,6 +1,6 @@
 # 工具包接线说明
 
-网页引擎提供 11 个工具，见下表。参数、默认值、上限、结果字段（`result_schema`）、出错（`errors`）、费用和例子都在 `tools/<名字>.json`，这里只写调用方要交什么、能覆盖什么。格式照 engine-core（`Toolkit`、`Ctx`、`Overrides`、`to_anthropic` / `to_openai`）。
+参数、默认值、上限、结果、出错和例子都在 `tools/<名字>.json`，这里只写调用方要交什么、能覆盖什么。格式照 engine-core。
 
 ## 费用和确认
 
@@ -40,7 +40,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 ```
 
 - **`fetch: FetchOptions`**：
-  - 超时、大小、跳转次数：有默认值，只能在引擎的上限（`LIMITS`）之内改。原件超过 `max_bytes` 报 `file_too_large`；要更大的原件就调高它。
+  - 超时、大小、跳转次数只能在引擎的上限（`LIMITS`）之内改。原件超过 `max_bytes` 报 `file_too_large`；要更大的原件就调高它。
   - `headers`（Cookie、Accept-Language……，值用 `Zeroizing`，不进日志）、`proxy`。给了代理就不渲染。
   - `follow_other_sites`：用户自己给的网址可以放开；`allow_private`：只在用户明说要读内网时放开。
   - `pacer`、`cache`：同一网站的间隔、网页缓存，调用方持有，几个工具包、线程共用；不给就不隔开、每次都抓。一份缓存对一套请求头：换了 Cookie 另建一份或 `clear()`。内存的 `PageCache::new()` / `HostPacer::new(间隔)`，磁盘上的 `on_disk(目录)` / `shared()`（几个进程共用，见 `docs/design.md` §8）。没给缓存时 robots.txt 只在这一次调用里存。
@@ -51,8 +51,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 - **`fallback: Option<Arc<dyn Fallback>>`**：`web_fetch` 的 `via: auto` 本机和付费服务都没成时交给它，交回网址、类型、字节。网址已经照名单、出现过的、robots.txt 查过。
 - **`app_article`**：调用方要自己存网页（快照、切块、引用回跳）时打开：`web_fetch` 取一页时 `data.article` 另带整篇的分段、图、文献信息，附件里带原件；给模型的文字不变。`urls` 时不带。
 - **`transport`**：默认 `Ureq`；模拟模式交 feature `fake` 的 `Fake`（也能当渲染器）。自己写的模拟 `Transport` 让 `simulated()` 交 `true`（不记账）。
-- **`tavily_base`**：默认 `https://api.tavily.com`。
-- **`parallel_base`、`deepseek_base`、`qianfan_base`**：默认分别是 `https://api.parallel.ai`、`https://api.deepseek.com`、`https://qianfan.baidubce.com`。
+- **`tavily_base`、`parallel_base`、`deepseek_base`、`qianfan_base`**：换服务地址，默认是各家官方的。
 - **`ledger`**：默认 `Ledger::Shared`；开发版、测试用 `Ledger::At(底)` 或 `Ledger::Off`。
 
 工具包里的调用都算模型发起的（守出现过的网址和 robots.txt）；直接调 Rust 接口默认算用户（`FetchOptions::origin`）。
@@ -62,7 +61,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 | 上下文 | 拿来做什么 |
 | --- | --- |
 | `files` | `web_extract`、给了 `file` 的 `web_find` 读网页原件；不许读的报 `file` |
-| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`、`openalex`。`parallel`、`deepseek` 也给 `web_fetch` 用。四个论文工具用 `openalex`。搜索和取页报价用 `Keys::contains` 查密钥名。执行时缺少所需密钥报 `auth`。**代调方（如 Pith MCP）应按本次调用的工具决定是否传入付费密钥**：不要因为外部 Agent 开了 `web_search` 就顺带在 `web_fetch` 里传入 `parallel`/`deepseek` 密钥，免得借默认开着的 `web_fetch` 触发付费取页 |
+| `keys` | `tavily`、`parallel`、`deepseek`、`qianfan`、`openalex`。`parallel`、`deepseek` 也给 `web_fetch` 用。四个论文工具用 `openalex`。搜索和取页报价用 `Keys::contains` 查密钥名。执行时缺少所需密钥报 `auth`。**替外部 Agent 代调的按本次调用的工具决定交不交付费密钥**，见 core `docs/design.md` §14.2 |
 | `prices` | `("tavily", "credit")`、`("parallel", "search_fast")`、`("parallel", "search")`、`("parallel", "url")`、`("deepseek", "request")`、`("qianfan", "request")`。OpenAlex 的 `("openalex", "usd")` 固定为 1，覆盖成其他值时准备阶段报 `bad_args` |
 | `approve` | 照花钱的规矩要问时问，带报价；先弹卡片的用 `prepare` 的 `needs_confirm()`、`why()` |
 | `cancel` | 抓取每一跳、每读 64 KB、每页、等着重试时都查 |
@@ -75,11 +74,10 @@ use engine_web::engine_core::overrides::to_anthropic;
 let tools_for_model = to_anthropic(toolkit.manifest());   // 或 to_openai
 let prepared = toolkit.prepare(name, &args, &ctx)?;       // 先报价、看要不要问
 let output = toolkit.run(prepared, &ctx)?;
-// output.text 给模型；output.data 给界面；output.usage 是用量；output.attachments 是 web_fetch 或 web_paper_pdf 交回的原件；
-// output.next 不为空时没交完，是接着取的参数
+// output.attachments 是 web_fetch 或 web_paper_pdf 交回的原件；别的见 core docs/design.md §2
 ```
 
-- 全部同步；异步的调用方用 `spawn_blocking` 包。用 `engine_web::engine_core`，不会和引擎钉的版本对不上。
+- 用 `engine_web::engine_core`，不会和引擎钉的版本对不上。
 - 不经工具也行：`fetch`（网址 → 字节）、`extract`（字节 → `Article`）、`fetch_article`（抓取 + 取正文 + 多页）、`follow`（自己抓第一页、交取页的函数接着合）、`render`、`focus`、`find`、`sniff`、`decode`、`tavily::Client`、`tavily::quote`。
 - 文献库可以直接用 `engine_web::openalex::Client::new(key, transport)`，调用 `work`、`works`、`search`、`citations`、`pdf`，各方法都接 `&Cancel`。成功带 `Spent { usd, estimated }`，失败由 `Failure` 带回已经产生的费用。工具调用已写入 `web.book_for("openalex")`，直接用 Rust 的调用方自行决定是否记账。
 - 直接用 `extract` 时自己看 `Article::bot_check`（有值就是验证页，别当正文）和 `Article::listing`（列表页，`follow` 不合并）；`fetch` 截断了看 `Fetched::truncated`。
@@ -87,9 +85,9 @@ let output = toolkit.run(prepared, &ctx)?;
 
 ## 能覆盖的
 
-站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+工具开关、context 的 `caller` 见 core `docs/design.md` §14。
 
-按工具名（engine-core `Overrides`）：改说明；改默认值（`mode`、`max_chars`、`max_hits`、`context`、`via`、`depth`、`max_results`、`limit`……，想默认先本机、不行再用后备 就把 `via` 改成 `auto`）；收紧上限；改确认方式（只能改严）；关掉不用的工具。结果的格式不改，要别的样子在调用方里转。
+按工具名（engine-core `Overrides`）：改说明；改默认值（想默认先本机、不行再用后备，就把 `via` 改成 `auto`）；收紧上限；改确认方式（只能改严）；关掉不用的工具。结果的格式不改，要别的样子在调用方里转。
 
 ## 命令行
 
@@ -99,8 +97,8 @@ engine call web_tavily '{"query":"Rust","topic":"news"}' --context tavily-contex
 engine call web_search '{"query":"示例市 地铁五号线 开通"}' --context search-context.json
 ```
 
-- 命令行用 `tools::Web::from_context` 建工具包（别的程序要照它的样子建也可以用）。密钥由 context 的 `keys` 提供。付费工具可用性由站主按调用方设置。
+- 命令行用 `tools::Web::from_context` 建工具包（别的程序要照它的样子建也可以用）。
 - context 的 `web` 一段：`seen_urls`（网址数组，只取出现过的）、`article`（同 `app_article`）、`cache`（默认 `true`：用磁盘上的网页缓存；`false` 时 robots.txt 只在这一次调用里存）。不认得的字段报错、退出码 2。
 - 同一网站两次请求至少隔 1 秒，跨调用、跨进程，不跟着 `cache` 关。测试、模拟模式要不碰真目录：设 `ENGINE_CACHE_DIR` 或交 `web.cache: false`。
 - 调用方的后备经命令行接不上：`via: auto` 本机和付费服务都没取到时调用方自己接着做。
-- 照花钱的规矩要问的，不加 `--yes` 只交回报价和原因（退出码 3）；`web_fetch`、`web_paper_pdf` 交回的原件用 `--out <目录>` 存下来。退出码照 `core/docs/design.md` §4.1。
+- `web_fetch`、`web_paper_pdf` 交回的原件用 `--out <目录>` 存下来。选项和退出码见 core `docs/design.md` §4.1。

@@ -10,7 +10,7 @@
 - **搜索**：`web_search` 按语言选 Parallel、DeepSeek 或千帆，Tavily 的是 `web_tavily`。付费请求先在本地报价，实际用量按服务记账。
 - **取页后备**：`web_fetch` 的 `via: auto` 本机取不到时试付费服务和 App 的后备。
 - **论文**：按 DOI、OpenAlex 编号或 PMID 查论文、按关键词搜索、查引用和取 PDF。调用方可直接链 `openalex::Client`。
-- **工具包**：11 个 `web_*` 工具的清单在 `tools/`，见 `docs/toolkit.md`。
+- **工具包**：`web_*` 工具的清单在 `tools/`，见 `docs/toolkit.md`。
 
 ## 引用
 
@@ -35,7 +35,7 @@ let article = extract(&got.bytes, got.content_type.as_deref(), &got.url, &Extrac
 
 ```bash
 engine call web_fetch '{"url":"https://www.rust-lang.org/"}'
-engine call web_find '{"file":"tests/fixtures/html/zh-news.html","query":"起步 2 元"}'
+engine call web_find '{"file":"engines/web/tests/fixtures/html/zh-news.html","query":"起步 2 元"}'   # 在仓库根跑
 ```
 
 付费工具需要调用方授权，并在 context 的 `keys` 交对应密钥（`tavily`、`parallel`、`deepseek`、`qianfan`、`openalex`）。
@@ -46,5 +46,5 @@ engine call web_find '{"file":"tests/fixtures/html/zh-news.html","query":"起步
 ./scripts/check.sh web   # 在仓库根跑：默认、fake、fake,render 三种配置
 ```
 
-- 真跑（联网、花 Tavily 点数）的测试在 `tests/real.rs`，标 `#[ignore]`。Tavily 密钥放 600 权限的临时文件，用 `ENGINE_WEB_TAVILY_KEY_FILE` 交：`ENGINE_WEB_TAVILY_KEY_FILE=<密钥文件> cargo test --release --test real -- --ignored --nocapture`。渲染的现网测试不花钱：`cargo test --release --features render --test real real_render -- --ignored --nocapture`。
+- 下面的命令在 `engines/web` 里跑。真跑（联网、花 Tavily 点数）的测试在 `tests/real.rs`，标 `#[ignore]`。Tavily 密钥放 600 权限的临时文件，用 `ENGINE_WEB_TAVILY_KEY_FILE` 交：`ENGINE_WEB_TAVILY_KEY_FILE=<密钥文件> cargo test --release --test real -- --ignored --nocapture`。渲染的现网测试不花钱：`cargo test --release --features render --test real real_render -- --ignored --nocapture`。
 - 合成样本、真实网页快照怎么跑见 `docs/design.md` §13。
