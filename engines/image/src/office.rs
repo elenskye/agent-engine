@@ -594,7 +594,7 @@ fn vector(
         .xmp
         .first()
         .and_then(|x| x.get(x.find("<x:xmpmeta")?..x.rfind("<?xpacket end")?));
-    let max_pixels = limits.max_pixels.min(MAX_OUTPUT_PIXELS);
+    let max_pixels = limits.max_pixels.clamp(1, MAX_OUTPUT_PIXELS);
     let drawn = svg::draw(
         &checked,
         None,
@@ -603,7 +603,13 @@ fn vector(
             let edge = (long * OFFICE_SVG_DPI / DEFAULT_DPI)
                 .max(f64::from(OFFICE_SVG_MIN_EDGE))
                 .min(f64::from(limits.max_edge.max(1)));
-            (edge / long).min((max_pixels as f64 / (w * h)).sqrt())
+            let mut scale = (edge / long).min((max_pixels as f64 / (w * h)).sqrt());
+            // `draw` 把宽高各自四舍五入、至少 1，可能又多出几个像素
+            let side = |v: f64, scale: f64| (v * scale).round().max(1.0);
+            while side(w, scale) * side(h, scale) > max_pixels as f64 {
+                scale *= 0.999;
+            }
+            scale
         },
         cancel,
     )?;

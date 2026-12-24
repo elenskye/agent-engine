@@ -616,6 +616,19 @@ fn limits_apply_to_what_comes_in_and_what_goes_out() {
     let p = prepare(&sample("diagram.svg"), "a.svg", &limits, &cancel).unwrap();
     consistent(&p);
     assert!(p.raster.bytes.len() <= 9000);
+    // 宽高各自四舍五入以后也不许超：4∶3 正好会多出几个像素；极窄的一边至少占 1 像素
+    for (w, h) in [(400, 300), (300, 400), (3000, 1), (1, 1)] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}"/></svg>"#
+        );
+        let limits = OfficeLimits {
+            max_pixels: 100,
+            ..Default::default()
+        };
+        let p = prepare(svg.as_bytes(), "a.svg", &limits, &cancel).unwrap();
+        let pixels = u64::from(p.raster.width) * u64::from(p.raster.height);
+        assert!((80..=100).contains(&pixels), "{w}×{h} → {pixels}");
+    }
     // 文件头伪造的大图
     assert_eq!(fails(&sample("bomb.png"), "a.png").kind(), "too_large");
 }
