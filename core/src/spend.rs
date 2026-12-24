@@ -609,11 +609,12 @@ impl Hold {
         self.settle_inner(self.usd, None, LOCK_WAIT)
     }
 
-    pub fn renew_at(&mut self, now: SystemTime) -> Result<(), HoldError> {
+    #[cfg(test)]
+    fn renew_at(&mut self, now: SystemTime) -> Result<(), HoldError> {
         self.settle_at(self.usd, now)
     }
 
-    /// 同 [`Hold::renew_at`]，锁最多等 `wait`：等不到报 `Io(WouldBlock)`，预占原样。
+    /// 同 [`Hold::renew`]，时间由调用方给，锁最多等 `wait`：等不到报 `Io(WouldBlock)`，预占原样。
     pub fn renew_within(&mut self, now: SystemTime, wait: Duration) -> Result<(), HoldError> {
         self.settle_within(self.usd, now, wait)
     }
@@ -623,11 +624,12 @@ impl Hold {
         self.settle_inner(remaining_usd, None, LOCK_WAIT)
     }
 
-    pub fn settle_at(&mut self, remaining_usd: f64, now: SystemTime) -> Result<(), HoldError> {
+    #[cfg(test)]
+    fn settle_at(&mut self, remaining_usd: f64, now: SystemTime) -> Result<(), HoldError> {
         self.settle_inner(remaining_usd, Some(now), LOCK_WAIT)
     }
 
-    /// 同 [`Hold::settle_at`]，锁最多等 `wait`：等不到报 `Io(WouldBlock)`，预占原样。
+    /// 同 [`Hold::settle`]，时间由调用方给，锁最多等 `wait`：等不到报 `Io(WouldBlock)`，预占原样。
     pub fn settle_within(
         &mut self,
         remaining_usd: f64,
