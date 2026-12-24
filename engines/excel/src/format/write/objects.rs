@@ -38,16 +38,9 @@ fn pieces(sqref: &str) -> Option<Vec<Area>> {
         .collect()
 }
 
-fn overlaps(a: &Area, b: &Area) -> bool {
-    a.first_col <= b.last_col
-        && b.first_col <= a.last_col
-        && a.first_row <= b.last_row
-        && b.first_row <= a.last_row
-}
-
 /// `a` 去掉 `cut` 剩下的几块（最多四块：上、下、左、右）。
 pub(super) fn minus(a: Area, cut: &Area) -> Vec<Area> {
-    if !overlaps(&a, cut) {
+    if !a.intersects(cut) {
         return vec![a];
     }
     let mut out = vec![];
@@ -395,7 +388,7 @@ pub(super) fn unmerge(merged: &mut Vec<Area>, range: &str) -> Result<(Area, Vec<
     let partial: Vec<String> = merged
         .iter()
         .filter(|m| {
-            overlaps(m, &area)
+            m.intersects(&area)
                 && !(area.contains(m.first_col, m.first_row)
                     && area.contains(m.last_col, m.last_row))
         })
@@ -410,9 +403,9 @@ pub(super) fn unmerge(merged: &mut Vec<Area>, range: &str) -> Result<(Area, Vec<
     let gone: Vec<Area> = merged
         .iter()
         .copied()
-        .filter(|m| overlaps(m, &area))
+        .filter(|m| m.intersects(&area))
         .collect();
-    merged.retain(|m| !overlaps(m, &area));
+    merged.retain(|m| !m.intersects(&area));
     Ok((area, gone))
 }
 
@@ -434,18 +427,18 @@ pub(super) fn merge(
     if area.first_col == area.last_col && area.first_row == area.last_row {
         return Err(format!("{area}：只有一格，合并至少要两格"));
     }
-    if let Some(m) = merged.iter().find(|m| overlaps(m, &area)) {
+    if let Some(m) = merged.iter().find(|m| m.intersects(&area)) {
         return Err(format!(
             "{area}：和合并格 {m} 重叠（要换范围先用 unmerge 拆开）"
         ));
     }
-    if let Some(a) = cells.arrays.iter().find(|a| overlaps(a, &area)) {
+    if let Some(a) = cells.arrays.iter().find(|a| a.intersects(&area)) {
         return Err(format!("{area}：碰到数组公式 {a}，不能合并"));
     }
-    if let Some((n, _)) = cells.tables.iter().find(|(_, t)| overlaps(t, &area)) {
+    if let Some((n, _)) = cells.tables.iter().find(|(_, t)| t.intersects(&area)) {
         return Err(format!("{area}：碰到表格对象「{n}」，不能合并"));
     }
-    if let Some((n, _)) = cells.pivots.iter().find(|(_, t)| overlaps(t, &area)) {
+    if let Some((n, _)) = cells.pivots.iter().find(|(_, t)| t.intersects(&area)) {
         return Err(format!("{area}：碰到透视表「{n}」，不能合并"));
     }
     let tl = crate::addr::cell_name(area.first_col, area.first_row);
@@ -1536,7 +1529,7 @@ pub(super) fn validation(
             continue;
         };
         let label = format!("{at}{}", sqref_of(&areas).replace(' ', ","));
-        if ext.iter().any(|e| areas.iter().any(|a| overlaps(a, e))) {
+        if ext.iter().any(|e| areas.iter().any(|a| a.intersects(e))) {
             said.refuse(
                 j,
                 format!("{label}：这里有扩展里的数据验证，只能看，请在 Excel 里改"),
@@ -1837,7 +1830,7 @@ pub(super) fn filter(
             f.range
         )
     })?;
-    if let Some((n, t)) = tables.iter().find(|(_, t)| overlaps(t, &area)) {
+    if let Some((n, t)) = tables.iter().find(|(_, t)| t.intersects(&area)) {
         return Err(format!(
             "{area} 和表格对象「{n}」（{t}）重叠：表格对象自带筛选，请在 Excel 里点"
         ));

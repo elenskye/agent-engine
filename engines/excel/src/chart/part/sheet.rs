@@ -372,7 +372,7 @@ pub(super) fn rewrite(
             return true;
         }
         Area::parse(range).is_none_or(|a| {
-            name == grid.sheet.to_lowercase() && [old, new].iter().any(|b| meets(&a, b))
+            name == grid.sheet.to_lowercase() && [old, new].iter().any(|b| a.intersects(b))
         })
     };
     for (part, kind) in pkg.graph().map_err(sort)?.kinds() {
@@ -561,13 +561,6 @@ fn words(t: &str) -> Put {
     }
 }
 
-fn meets(a: &Area, b: &Area) -> bool {
-    a.first_col <= b.last_col
-        && b.first_col <= a.last_col
-        && a.first_row <= b.last_row
-        && b.first_row <= a.last_row
-}
-
 /// 这一块套着的表格对象（PowerPoint 自己建的工作簿都有一个）：和这一块一样大的跟着变大变小，列名跟着表头。
 /// 交回改好的部件；没碰到的交 `None`。
 fn table(
@@ -580,7 +573,7 @@ fn table(
 ) -> Result<Option<String>, String> {
     let odd = || "那一块上的表格对象认不出".to_string();
     let t = parse_table(xml).ok_or_else(odd)?;
-    if !meets(&t.area, &old) && !meets(&t.area, &new) {
+    if !t.area.intersects(&old) && !t.area.intersects(&new) {
         return Ok(None);
     }
     let area = if t.area == old {

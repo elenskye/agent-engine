@@ -73,6 +73,14 @@ impl Area {
             && (self.first_row..=self.last_row).contains(&row)
     }
 
+    /// 有没有共同的格子。
+    pub(crate) fn intersects(&self, other: &Area) -> bool {
+        self.first_col <= other.last_col
+            && other.first_col <= self.last_col
+            && self.first_row <= other.last_row
+            && other.first_row <= self.last_row
+    }
+
     /// (首列, 首行, 末列, 末行)。
     pub(crate) fn bounds(&self) -> (u32, u32, u32, u32) {
         (self.first_col, self.first_row, self.last_col, self.last_row)
@@ -102,6 +110,18 @@ impl fmt::Display for Area {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn areas_that_share_a_cell_intersect() {
+        let meet = |a: &str, b: &str| {
+            let (a, b) = (Area::parse(a).unwrap(), Area::parse(b).unwrap());
+            assert_eq!(a.intersects(&b), b.intersects(&a));
+            a.intersects(&b)
+        };
+        // 共一个角、完全包含、十字交叉；紧挨着的不算
+        assert!(meet("B2:C3", "C3:D4") && meet("A1:E9", "C3") && meet("A3:E4", "C1:D9"));
+        assert!(!meet("B2:C3", "D2:E3") && !meet("B2:C3", "B4:C5"));
+    }
 
     #[test]
     fn addresses_both_ways() {

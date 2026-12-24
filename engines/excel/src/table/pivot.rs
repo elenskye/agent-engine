@@ -3,7 +3,7 @@
 //! 部件的写法见 `docs/design.md` §8.6，选型见 `docs/decisions.md`「表格对象和透视表」。核对在 `verify/pivots.rs`（不调这里）。
 
 use super::apply::item;
-use super::apply::{State, meets, parse_range};
+use super::apply::{State, parse_range};
 use super::names::SameText;
 use super::{AddPivot, TableRequest};
 use crate::addr::{Area, MAX_ROW, cell_name, parse_cell};
@@ -1312,8 +1312,7 @@ fn plan_one(
                     }
                 }
                 hits.truncate(3);
-                let quad = |a: &Area| a.last_col >= c0 && a.last_row >= r0;
-                for m in s.merged.iter().filter(|m| quad(m)) {
+                for m in s.merged.iter().filter(|m| meets_quad(**m, c0, r0)) {
                     hits.push(format!("合并的格子 {m}"));
                 }
             }
@@ -1420,15 +1419,7 @@ fn plan_one(
 
 /// 一块和从 (c, r) 往右、往下的地方有没有重叠。
 fn meets_quad(a: Area, c: u32, r: u32) -> bool {
-    meets(
-        a,
-        Area {
-            first_col: c,
-            first_row: r,
-            last_col: crate::addr::MAX_COL,
-            last_row: MAX_ROW,
-        },
-    )
+    a.last_col >= c && a.last_row >= r
 }
 
 // ---------- 写 ----------
@@ -1694,7 +1685,7 @@ pub(super) fn write(
                     .unwrap_or_default()
                     .split_whitespace()
                     .filter_map(|r| Area::parse(&r.replace('$', "")))
-                    .any(|a| areas.iter().any(|p| meets(a, *p)));
+                    .any(|a| areas.iter().any(|p| a.intersects(p)));
             if hit {
                 patch.put(cf.start, cf.end, "");
             }

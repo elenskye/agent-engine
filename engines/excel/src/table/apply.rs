@@ -170,14 +170,6 @@ impl State<'_> {
     }
 }
 
-/// 两块有没有重叠。
-pub(super) fn meets(a: Area, b: Area) -> bool {
-    a.first_col <= b.last_col
-        && b.first_col <= a.last_col
-        && a.first_row <= b.last_row
-        && b.first_row <= a.last_row
-}
-
 /// 范围的写法：`A2:E20`（整行整列、超出边界的不认）。
 pub(super) fn parse_range(text: &str) -> Option<Area> {
     let t = text.trim().to_ascii_uppercase().replace('$', "");
@@ -535,26 +527,29 @@ fn area_problems(
         .collect();
     let filter = st.filters[sheet];
     let s = st.sheet(sheet)?;
-    for m in s.merged.iter().filter(|m| meets(**m, area)) {
+    for m in s.merged.iter().filter(|m| m.intersects(&area)) {
         out.push(format!("合并的格子 {m}"));
     }
     for a in s
         .arrays
         .iter()
-        .filter(|a| meets(**a, area) && (a.first_col, a.first_row) != (a.last_col, a.last_row))
+        .filter(|a| a.intersects(&area) && (a.first_col, a.first_row) != (a.last_col, a.last_row))
     {
         out.push(format!("多格的数组公式 {a}"));
     }
-    for (n, a) in tabs.iter().filter(|(_, a)| meets(*a, area)) {
+    for (n, a) in tabs.iter().filter(|(_, a)| a.intersects(&area)) {
         out.push(format!("表格对象「{n}」（{a}）"));
     }
-    for (_, a) in taken.iter().filter(|(k, a)| *k == sheet && meets(*a, area)) {
+    for (_, a) in taken
+        .iter()
+        .filter(|(k, a)| *k == sheet && a.intersects(&area))
+    {
         out.push(format!("这一批新建的表格对象（{a}）"));
     }
-    for (n, a) in pivots.iter().filter(|(_, a)| meets(*a, area)) {
+    for (n, a) in pivots.iter().filter(|(_, a)| a.intersects(&area)) {
         out.push(format!("透视表「{n}」（{a}）"));
     }
-    if let Some(f) = filter.filter(|f| meets(*f, area)) {
+    if let Some(f) = filter.filter(|f| f.intersects(&area)) {
         out.push(format!("这张表的筛选 {f}（先用 excel_format 去掉筛选）"));
     }
     Ok(out)
@@ -771,7 +766,7 @@ fn edit_one(
                 area.first_row, area.first_row
             ));
         }
-        if !meets(new, area) {
+        if !new.intersects(&area) {
             return fail(format!("新范围 {new} 要和原来的 {area} 重叠"));
         }
         if totals && new.last_row != area.last_row {

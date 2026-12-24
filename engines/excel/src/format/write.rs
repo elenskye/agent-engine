@@ -502,11 +502,7 @@ fn expanded(mut a: Area, merged: &[Area]) -> Area {
     loop {
         let before = a;
         for m in merged {
-            let overlaps = m.first_col <= a.last_col
-                && m.last_col >= a.first_col
-                && m.first_row <= a.last_row
-                && m.last_row >= a.first_row;
-            if overlaps {
+            if m.intersects(&a) {
                 a.first_col = a.first_col.min(m.first_col);
                 a.first_row = a.first_row.min(m.first_row);
                 a.last_col = a.last_col.max(m.last_col);
