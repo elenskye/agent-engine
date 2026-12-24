@@ -576,6 +576,88 @@ fn reordering_keeps_labels_named_links_and_structure() {
     );
 }
 
+/// 文件里写的角度可以很大、是负的、从上一级继承：先折到一圈里再加，标注也照折过的角度画。
+#[test]
+fn rotates_from_any_stored_angle() {
+    let source = |first: i64, second: i64| {
+        let page = |rotate: &str| format!("/MediaBox [0 0 300 200] {rotate}");
+        let bytes = raw_pdf_with_objects(
+            "",
+            &[
+                (&page(&format!("/Rotate {first}")), ""),
+                (&page(&format!("/Rotate {second}")), ""),
+                (&page(""), ""),
+            ],
+            &[],
+        );
+        let mut document = lopdf::Document::load_mem(&bytes).unwrap();
+        let tree = document.get_dictionary_mut((2, 0)).unwrap();
+        tree.set("Rotate", 180);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        Document::from_bytes(&bytes).unwrap()
+    };
+    let note = |page| Mark {
+        source: 0,
+        page,
+        rect: Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 20.0,
+            height: 20.0,
+        },
+        author: None,
+        contents: Some("看这里".into()),
+        kind: MarkKind::Note {
+            color: engine_pdf::edit::Color {
+                red: 1.0,
+                green: 0.8,
+                blue: 0.0,
+                alpha: 1.0,
+            },
+        },
+    };
+    let rotated = |source: &Document, order: [u32; 3]| {
+        let plan = Plan {
+            pages: Some(
+                order
+                    .map(|page| Pick {
+                        source: 0,
+                        page,
+                        rotate: 90,
+                    })
+                    .into(),
+            ),
+            add: (1..=3).map(note).collect(),
+            ..Plan::default()
+        };
+        let output = apply(source, &[], &plan, &Save::default(), &Cancel::new()).unwrap();
+        let edited = lopdf::Document::load_mem(&output).unwrap();
+        // 重组的页没有可继承的，0° 就不写
+        let angles: Vec<i64> = edited
+            .get_pages()
+            .values()
+            .map(|&id| {
+                let angle = edited.get_dictionary(id).unwrap().get(b"Rotate");
+                angle.map_or(0, |a| a.as_i64().unwrap())
+            })
+            .collect();
+        let output = Document::from_bytes(&output).unwrap();
+        let rects: Vec<_> = (1..=3)
+            .map(|page| output.annotations(page).unwrap()[0].rect)
+            .collect();
+        (angles, rects)
+    };
+    let odd = source(i64::MAX - i64::MAX % 360, -90);
+    let plain = source(0, 270);
+    // 页序不变的在原文件上改，变了的重组
+    for (order, angles) in [([1, 2, 3], [90, 0, 270]), ([3, 2, 1], [270, 0, 90])] {
+        let got = rotated(&odd, order);
+        assert_eq!(got.0, angles);
+        assert_eq!(got, rotated(&plain, order));
+    }
+}
+
 #[test]
 fn in_place_edits_keep_everything_else_byte_for_byte() {
     let bytes = structured_sample();

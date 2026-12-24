@@ -16,7 +16,7 @@ use crate::edit::{
 };
 use crate::{Cancel, Error};
 
-use super::objects::{self, Importer, array, inherited, media_origin, number, value};
+use super::objects::{self, Importer, array, inherited, media_origin, number, rotation, value};
 use super::{Pdf, annotation, stamp};
 
 /// 页面上可编辑标注的顺序与 `MarkId::index` 一致：跳过弹窗和表单控件。
@@ -89,9 +89,7 @@ fn rotate(document: &mut Document, page: ObjectId, by: i32) -> Result<(), Error>
     let dictionary = document
         .get_dictionary(page)
         .map_err(|_| Error::SaveFailed)?;
-    let rotation = inherited(document, dictionary, b"Rotate")
-        .and_then(|value| value.as_i64().ok())
-        .unwrap_or(0);
+    let rotation = rotation(document, dictionary);
     document
         .get_dictionary_mut(page)
         .map_err(|_| Error::SaveFailed)?
@@ -356,10 +354,7 @@ fn compose(
                 page.set("Tabs", tabs.clone());
             }
         }
-        let rotation = inherited(from, original, b"Rotate")
-            .and_then(|value| value.as_i64().ok())
-            .unwrap_or(0);
-        let rotation = (rotation + i64::from(pick.rotate)).rem_euclid(360);
+        let rotation = (rotation(from, original) + i64::from(pick.rotate)).rem_euclid(360);
         if rotation != 0 {
             page.set("Rotate", rotation);
         }
@@ -987,9 +982,7 @@ fn draw_marks(
     let media = page_box(b"MediaBox").ok_or(Error::SaveFailed)?;
     let right = media[0].max(media[2]);
     let crop = page_box(b"CropBox");
-    let rotate = inherited(output, dictionary, b"Rotate")
-        .and_then(|value| value.as_i64().ok())
-        .unwrap_or(0);
+    let rotate = rotation(output, dictionary);
     // 空白页原点放在 0，标注一起平移，搬回时再移回去。
     let shift = |values: &[f32]| -> Vec<Object> {
         values

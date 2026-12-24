@@ -412,6 +412,14 @@ pub(super) fn inherited<'a>(
     }
 }
 
+/// 页面的旋转，折到 0–359：文件里的数可以是负的、大到再加就溢出。
+pub(super) fn rotation(document: &Document, page: &Dictionary) -> i64 {
+    inherited(document, page, b"Rotate")
+        .and_then(|value| value.as_i64().ok())
+        .unwrap_or(0)
+        .rem_euclid(360)
+}
+
 /// 页面 `MediaBox` 的左下角。
 pub(super) fn media_origin(document: &Document, page: &Dictionary) -> Option<(f32, f32)> {
     let [x0, y0, x1, y1] = inherited(document, page, b"MediaBox")?
