@@ -472,6 +472,11 @@ fn strip_gif(
                 String::new()
             }
         };
+        if probe.blocks.gif_unsure {
+            return Err(Error::MetadataUnsupported(
+                "GIF 的块对不齐，分不清哪些是 XMP".into(),
+            ));
+        }
         if clean.len() > raw.len() {
             return Err(Error::MetadataUnsupported("GIF 的 XMP 放不下".into()));
         }

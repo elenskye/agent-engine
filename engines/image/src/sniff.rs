@@ -193,6 +193,8 @@ pub(crate) struct Blocks {
     pub app13: Vec<Range<usize>>,
     pub c2pa: Vec<Range<usize>>,
     pub malformed_at: Option<usize>,
+    /// GIF 夹了杂字节，`xmp` 里有的说不准是不是元数据：能读，不能在原处改。
+    pub gif_unsure: bool,
     /// HEIC、AVIF 只写了 `nclx` 时的色域代码（ITU-T H.273 的 colour_primaries）。
     pub cicp_primaries: Option<u16>,
     /// PNG 的 `cICP`（色域、传递函数、矩阵、全范围）。
@@ -467,48 +469,19 @@ fn jpeg_structure(b: &[u8]) -> Structure {
 }
 
 fn gif_structure(b: &[u8]) -> Structure {
-    let table = |flags: u8| {
-        if flags & 0x80 != 0 {
-            3 * (2usize << (flags & 7))
-        } else {
-            0
-        }
-    };
-    let mut pos = 13 + table(byte(b, 10).unwrap_or(0));
+    let mut pos = 13 + gif_table(byte(b, 10).unwrap_or(0));
     let mut data = false;
     let mut cut = false;
-    loop {
-        let image = match byte(b, pos) {
-            Some(0x3b) => return ended(data, true),
-            Some(0x2c) => {
-                let Some(flags) = byte(b, pos + 9) else { break };
-                pos += 11 + table(flags);
-                true
-            }
-            Some(0x21) => {
-                pos += 2;
-                false
-            }
-            _ => break,
-        };
-        loop {
-            let Some(n) = byte(b, pos).map(usize::from) else {
-                cut = true;
-                break;
-            };
-            pos += n + 1;
-            if n == 0 {
-                break;
-            }
-            data |= image && pos <= b.len();
-        }
-        if cut {
-            break;
-        }
+    while let Some((start, end)) = gif_block(b, pos) {
+        data |= b[pos] == 0x2c
+            && byte(b, start).is_some_and(|n| n > 0 && start + usize::from(n) < b.len());
+        cut = end.is_none();
+        let Some(end) = end else { break };
+        pos = end;
     }
     // 块之间夹了杂字节、结尾还在的，播放器照样放
     let tail = b.iter().rev().find(|&&c| c != 0) == Some(&0x3b);
-    ended(data, tail && !cut)
+    ended(data, byte(b, pos) == Some(0x3b) || tail && !cut)
 }
 
 fn webp_structure(b: &[u8]) -> Structure {
@@ -787,81 +760,94 @@ fn png(b: &[u8]) -> Option<Probe> {
 
 // ---- GIF ----
 
+/// 颜色表多少字节。
+fn gif_table(flags: u8) -> usize {
+    if flags & 0x80 != 0 {
+        3 * (2usize << (flags & 7))
+    } else {
+        0
+    }
+}
+
+/// `at` 处的图像块（`2C`）或扩展块（`21`）：子块从哪起、到哪止（含收尾的 0；断在半截的是 `None`）。
+/// 结尾、杂字节交 `None`。
+fn gif_block(b: &[u8], at: usize) -> Option<(usize, Option<usize>)> {
+    let start = match byte(b, at)? {
+        // 描述、颜色表、LZW 最小码长
+        0x2c => at + 11 + gif_table(byte(b, at + 9)?),
+        0x21 => at + 2,
+        _ => return None,
+    };
+    Some((start, gif_sub_blocks(b, start)))
+}
+
+/// 跳过一串子块，交回结束后的位置。
+fn gif_sub_blocks(b: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let n = usize::from(byte(b, at)?);
+        at += 1 + n;
+        if n == 0 {
+            return Some(at);
+        }
+    }
+}
+
 fn gif(b: &[u8]) -> Option<Probe> {
     let w = le16(b, 6)?;
     let h = le16(b, 8)?;
     let mut p = base(Format::Gif, u32::from(w), u32::from(h));
     p.color = ColorModel::Indexed;
-    let flags = byte(b, 10)?;
-    let mut pos = 13usize;
-    if flags & 0x80 != 0 {
-        pos += 3 * (1usize << ((flags & 7) + 1));
-    }
+    let mut pos = 13 + gif_table(byte(b, 10)?);
     let mut frames = 0u32;
     let mut alpha = false;
-    // 跳过一串子块，交回结束后的位置
-    let skip_blocks = |mut at: usize| -> Option<usize> {
-        loop {
-            let n = usize::from(byte(b, at)?);
-            at += 1;
-            if n == 0 {
-                return Some(at);
-            }
-            at += n;
+    let mut xmp = |start: usize, end: usize| {
+        // 抹成空格的不算有
+        if gif_packet(b, &(start..end))
+            .into_iter()
+            .any(|r| b[r].iter().any(|c| !c.is_ascii_whitespace()))
+        {
+            p.blocks.xmp_bytes += end - start;
+            p.blocks.xmp.push(start..end);
         }
     };
-    loop {
-        match byte(b, pos) {
-            Some(0x2C) => {
-                let local = byte(b, pos + 9);
-                let Some(local) = local else { break };
-                pos += 10;
-                if local & 0x80 != 0 {
-                    pos += 3 * (1usize << ((local & 7) + 1));
-                }
-                pos += 1; // LZW 最小码长
-                frames += 1;
-                match skip_blocks(pos) {
-                    Some(next) => pos = next,
-                    None => break,
-                }
-            }
-            Some(0x21) => {
-                let label = byte(b, pos + 1);
-                if label == Some(0xF9) && byte(b, pos + 3).is_some_and(|f| f & 1 != 0) {
-                    alpha = true;
-                }
-                match skip_blocks(pos + 2) {
-                    Some(next) => pos = next,
-                    None => break,
-                }
-            }
-            _ => break,
+    while let Some((_, end)) = gif_block(b, pos) {
+        if b[pos] == 0x2c {
+            frames += 1;
+        } else if byte(b, pos + 1) == Some(0xf9) {
+            alpha |= byte(b, pos + 3).is_some_and(|f| f & 1 != 0);
         }
+        let Some(end) = end else { break };
+        if b[pos..].starts_with(GIF_XMP) {
+            xmp(pos + GIF_XMP.len(), end);
+        }
+        pos = end;
     }
     if frames == 0 {
         return None;
     }
-    p.frames = frames;
-    p.has_alpha = Some(alpha);
-    // 块之间夹了杂字节时上面会提前停，XMP 按开头另找一遍
-    let mut at = 13;
+    // 停在杂字节、断掉的块或结尾上：后面的 XMP 按开头找。跳过杂字节一块块走不到它的，可能是别的块里的字
+    let mut unsure = false;
+    let mut from = pos;
     while let Some(i) = b
-        .get(at..)
+        .get(from..)
         .and_then(|rest| rest.windows(GIF_XMP.len()).position(|w| w == GIF_XMP))
     {
-        let start = at + i + GIF_XMP.len();
-        let block = start..skip_blocks(start).unwrap_or(b.len()).min(b.len());
-        at = block.end;
-        // 抹成空格的不算有
-        if gif_packet(b, &block)
-            .into_iter()
-            .any(|r| b[r].iter().any(|c| !c.is_ascii_whitespace()))
-        {
-            p.blocks.xmp_bytes += block.len();
-            p.blocks.xmp.push(block);
+        let at = from + i;
+        while pos < at {
+            pos = gif_block(b, pos).map_or(pos + 1, |(_, end)| end.unwrap_or(b.len()));
+        }
+        from = at + GIF_XMP.len();
+        let end = gif_sub_blocks(b, from).unwrap_or(b.len());
+        xmp(from, end);
+        if pos == at {
+            (pos, from) = (end, end);
+        } else {
+            unsure = true;
         }
     }
+    p.blocks.gif_unsure = unsure;
+    p.frames = frames;
+    p.has_alpha = Some(alpha);
     Some(p)
 }
 

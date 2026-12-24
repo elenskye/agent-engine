@@ -1753,6 +1753,85 @@ fn a_gif_is_cleaned_in_place_however_its_xmp_is_stored() {
     }
 }
 
+/// 照普通子块写的一个扩展块。
+fn gif_extension(label: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x21, label];
+    for part in data.chunks(255) {
+        out.push(part.len() as u8);
+        out.extend_from_slice(part);
+    }
+    out.push(0);
+    out
+}
+
+/// 注释里碰巧写着 XMP 块的开头：不是元数据，一个字节不动，也不能挡住后面真的那块。
+#[test]
+fn an_xmp_signature_inside_another_gif_block_is_plain_data() {
+    use engine_image::office;
+    let prepare = |b: &[u8]| office::prepare(b, "a.gif", &Default::default(), &Cancel::new());
+    let mut fake = b"\x21\xff\x0bXMP DataXMP".to_vec();
+    fake.extend([b'A'; 200]);
+    let decoy = gif_extension(0xfe, &fake);
+    let located = xmp_packet(&format!(
+        r#"<t:AIGC>{{"Label":"1"}}</t:AIGC>{DJI}<d:title>photo</d:title>"#
+    ));
+
+    let mut plain = sample("anim.gif").to_vec();
+    let end = plain.len() - 1;
+    plain.splice(end..end, decoy.clone());
+    assert!(!sniff::probe(&plain).unwrap().has_xmp());
+    assert!(prepare(&plain).unwrap().raster.unchanged);
+
+    for split in [false, true] {
+        let mut source = gif_with_xmp(&located, split);
+        source.splice(end..end, decoy.clone());
+        let new = prepare(&source).unwrap().raster.bytes;
+        assert_eq!(new.len(), source.len());
+        assert_eq!(new[..end + decoy.len()], source[..end + decoy.len()]);
+        let left = extracted(&new);
+        assert_eq!((left.aigc.len(), left.xmp.len()), (1, 1));
+        assert!(left.xmp[0].contains("photo") && !left.xmp[0].contains("SN42"));
+    }
+}
+
+/// 块之间夹了杂字节：后面的 XMP 照样找得到、去得掉；分不清是不是别的块里的字就不插。
+#[test]
+fn stray_bytes_between_gif_blocks_do_not_hide_the_xmp() {
+    use engine_image::office;
+    let prepare = |b: &[u8]| office::prepare(b, "a.gif", &Default::default(), &Cancel::new());
+    let located = xmp_packet(&format!("{DJI}<d:title>photo</d:title>"));
+    let end = sample("anim.gif").len() - 1;
+    for split in [false, true] {
+        let mut source = gif_with_xmp(&located, split);
+        source.splice(end..end, *b"\0\x55");
+        let new = prepare(&source).unwrap().raster.bytes;
+        assert_eq!(new[..end + 2], source[..end + 2]);
+        let left = extracted(&new);
+        assert!(left.xmp[0].contains("photo") && !left.xmp[0].contains("SN42"));
+        // 结尾之后另接的一份
+        let mut after = gif_with_xmp(&located, split);
+        let block = after.split_off(end);
+        after.extend_from_slice(b"\x3b");
+        after.extend_from_slice(&block);
+        assert!(!extracted(&prepare(&after).unwrap().raster.bytes).xmp[0].contains("SN42"));
+    }
+
+    let short = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:e="http://ns.adobe.com/exif/1.0/" e:GPSLatitude="22"/></r:RDF></x:xmpmeta>"#;
+    let inner = [
+        b"\x21\xff\x0bXMP DataXMP",
+        short.as_bytes(),
+        b"\x01\xff\xfe",
+    ]
+    .concat();
+    assert!(inner.len() < 256);
+    let mut source = sample("anim.gif").to_vec();
+    source.splice(
+        end..end,
+        [b"\x55".to_vec(), gif_extension(0xfe, &inner)].concat(),
+    );
+    assert_eq!(prepare(&source).unwrap_err().kind(), "metadata_unsupported");
+}
+
 #[test]
 fn image_info_reads_the_marks_in_an_svg() {
     let source = format!(
