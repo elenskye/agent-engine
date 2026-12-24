@@ -8,7 +8,7 @@
 engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本>" }
 ```
 
-给 Agent 的工具见 `docs/toolkit.md`，设计 `docs/design.md`，为什么 `docs/decisions.md`。Rust 入口是 `Document::open`、`Document::read`、`Document::find`、`template::info`、`edit::create`、`edit::edit`、`edit::change`、`edit::chart`、`check::check`、`readback::{run, fingerprint, same_content}`。
+调用方怎么接、Rust 入口见 `docs/toolkit.md`，设计 `docs/design.md`，为什么 `docs/decisions.md`。
 
 ## 样本
 
