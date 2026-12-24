@@ -13,7 +13,7 @@ use engine_web::{Error, Fake, Fallback, Fallen, PageCache, SeenUrls};
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const A: &str = "https://www.rust-lang.org/";
 const B: &str = "https://www.rust-lang.org/missing";
@@ -969,4 +969,43 @@ fn malformed_parallel_batch_is_billed_by_requested_pages_and_keeps_the_error() {
     let entries = book.entries(UNIX_EPOCH);
     assert_eq!(entries.len(), 1);
     assert_eq!((entries[0].units, entries[0].estimated), (2.0, true));
+}
+
+#[test]
+fn the_second_service_is_held_while_it_runs() {
+    struct Watch(Fake, Ledger, Mutex<Vec<f64>>);
+    impl Transport for Watch {
+        fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, Error> {
+            self.0.resolve(host, port)
+        }
+
+        fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error> {
+            if req.method == Method::Post {
+                let held = |service| self.1.book("web", service).held(SystemTime::now());
+                self.2
+                    .lock()
+                    .unwrap()
+                    .extend(["parallel", "deepseek"].map(held));
+            }
+            self.0.send(req, cancel)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::At(dir.path().into());
+    let fake = local_misses()
+        .reply(Method::Post, PARALLEL, parallel_error())
+        .reply(Method::Post, DEEPSEEK, deepseek_page());
+    let watch = Arc::new(Watch(fake, ledger.clone(), Mutex::default()));
+    let web = Web {
+        ledger: ledger.clone(),
+        ..Web::new(watch.clone())
+    };
+    let keys = TestKeys(&["parallel", "deepseek"]);
+    let out = run(web, keys, json!({"url": A, "via": "auto"})).unwrap();
+    assert_eq!(out.data["via"], "deepseek");
+    // 首选那家只占报价那一笔，换过去的那家也占着；用完都划掉
+    assert_eq!(*watch.2.lock().unwrap(), [0.001, 0.0, 0.001, 0.00075]);
+    for service in ["parallel", "deepseek"] {
+        assert_eq!(ledger.book("web", service).held(SystemTime::now()), 0.0);
+    }
 }

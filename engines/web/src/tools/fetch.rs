@@ -10,7 +10,7 @@ use crate::tavily::{self, Depth};
 use crate::{Article, Error, Fallback, FetchOptions, Mode, check_url, fetch, sniff};
 use crate::{deepseek, parallel};
 use engine_core::call::{
-    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Units, Usage, fallback_approval,
+    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Units, Usage, fallback_hold,
 };
 use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
@@ -538,17 +538,23 @@ fn read_pages(
         let price = ctx.prices.get(service, unit).unwrap_or(price);
         let usd = units * price;
         let spent = unsure + used.iter().map(|usage| usage.usd).sum::<f64>();
-        if quote.is_none_or(|q| q.service != service || q.usd < usd)
-            && let Some(reason) = fallback_approval(&web.book_for(service), spent, usd)
-        {
-            for ask in &mut pending {
-                ask.reasons.push(format!(
-                    "改用 {} 需先确认费用：{reason}",
-                    service_label(service)
-                ));
+        // 首选那家的报价 Toolkit 已经占着；换过去的占到这一轮记完账
+        let _hold = if quote.is_none_or(|q| q.service != service || q.usd < usd) {
+            match fallback_hold(&web.book_for(service), spent, usd) {
+                Ok(hold) => Some(hold),
+                Err(reason) => {
+                    for ask in &mut pending {
+                        ask.reasons.push(format!(
+                            "改用 {} 需先确认费用：{reason}",
+                            service_label(service)
+                        ));
+                    }
+                    continue;
+                }
             }
-            continue;
-        }
+        } else {
+            None
+        };
         let replies = paid_pages(web, service, &pending, args, ctx, price, used);
         let replies = match replies {
             Ok(replies) => replies,

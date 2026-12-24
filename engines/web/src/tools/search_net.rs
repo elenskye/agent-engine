@@ -3,7 +3,7 @@
 use super::{DATA_NOTE, Web, search, tool_error};
 use crate::search_service::{Client, Reply, Search};
 use crate::{deepseek, parallel, qianfan};
-use engine_core::call::{Ctx, Output, Quote, ToolError, Units, Usage, fallback_approval};
+use engine_core::call::{Ctx, Output, Quote, ToolError, Units, Usage, fallback_hold};
 use engine_core::tool::ToolSpec;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -138,32 +138,32 @@ pub(super) fn web_search(
     let mut fallback_usage = None;
     let reason = if !ctx.keys.contains("qianfan") {
         "缺少千帆密钥。".into()
-    } else if let Some(reason) =
-        fallback_approval(&web.book_for("qianfan"), spent, fallback_quote.usd)
-    {
-        format!(
-            "改用千帆需先确认费用（每次预计 ${}）。{reason}",
-            fallback_quote.usd
-        )
     } else {
-        match search_once(web, &request, ctx, &fallback_quote) {
-            Ok((reply, usage)) if !reply.hits.is_empty() => {
-                return Ok(render(&request, "qianfan", reply, usage, Some(&why)));
-            }
-            Ok((reply, usage)) => {
-                fallback_usage = usage;
-                format!(
-                    "{}千帆也没有搜到结果。",
-                    reply.truncation.unwrap_or_default()
-                )
-            }
-            Err(error) if error.kind == "cancelled" => return Err(error),
-            Err(error) => {
-                if let Some(usage) = error.usage {
-                    fallback_usage = Some(*usage);
+        match fallback_hold(&web.book_for("qianfan"), spent, fallback_quote.usd) {
+            Err(reason) => format!(
+                "改用千帆需先确认费用（每次预计 ${}）。{reason}",
+                fallback_quote.usd
+            ),
+            // 占到这次搜索记完账
+            Ok(_hold) => match search_once(web, &request, ctx, &fallback_quote) {
+                Ok((reply, usage)) if !reply.hits.is_empty() => {
+                    return Ok(render(&request, "qianfan", reply, usage, Some(&why)));
                 }
-                format!("千帆未完成搜索。{}", error.message)
-            }
+                Ok((reply, usage)) => {
+                    fallback_usage = usage;
+                    format!(
+                        "{}千帆也没有搜到结果。",
+                        reply.truncation.unwrap_or_default()
+                    )
+                }
+                Err(error) if error.kind == "cancelled" => return Err(error),
+                Err(error) => {
+                    if let Some(usage) = error.usage {
+                        fallback_usage = Some(*usage);
+                    }
+                    format!("千帆未完成搜索。{}", error.message)
+                }
+            },
         }
     };
 

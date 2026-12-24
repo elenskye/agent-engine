@@ -4,7 +4,7 @@ use crate::{
     cancel::{Cancel, Cancelled},
     overrides::{self, Overrides},
     schema,
-    spend::{Hold, Ledger, Why},
+    spend::{Book, Hold, Ledger, Why},
     tool::{Confirm, Cost, Detail, Expect, SpecError, ToolSpec, check_all, file_params},
 };
 use serde::{Deserialize, Serialize};
@@ -465,7 +465,7 @@ impl Prepared {
         self
     }
 
-    /// 用户同意的上限：执行中换用另一个付费服务也不能超（`fallback_approval`）。报价本身超没超由调用方先比。
+    /// 用户同意的上限：执行中换用另一个付费服务也不能超（`fallback_hold`）。报价本身超没超由调用方先比。
     pub fn cap(mut self, max_usd: Option<f64>) -> Self {
         self.max_usd = max_usd;
         self
@@ -620,32 +620,30 @@ pub fn effective_confirm() -> Confirm {
 
 /// 换用另一付费服务前的确认检查：先查这一次同意的上限（`Prepared::cap`，`spent` 是这次调用已经花的，知道实际
 /// 用量就给实际的）和共用账本的 $3 / $20 门槛，再叠当前工具生效的确认方式（含调用方覆盖）。
-/// 不需要问时返回 `None`，需要问时返回一句中文原因。
-pub fn fallback_approval(book: &crate::spend::Book, spent: f64, usd: f64) -> Option<String> {
-    match MAX_USD.get() {
-        Some(max) if usd > 0.0 && spent + usd > max + MAX_USD_EPS => Some(format!(
+/// 不用问就预占这一笔，交回的 [`Hold`] 留到那家记完账；要问时交回一句中文原因，不占。
+pub fn fallback_hold(book: &Book, spent: f64, usd: f64) -> Result<Hold, String> {
+    if let Some(max) = MAX_USD.get()
+        && usd > 0.0
+        && spent + usd > max + MAX_USD_EPS
+    {
+        return Err(format!(
             "加上这一笔预计共 ${:.4}，超过同意的 ${max:.4}。",
             spent + usd
+        ));
+    }
+    let hold = book.hold(usd, false).map_err(|why| why.to_string())?;
+    match EFFECTIVE_CONFIRM.get() {
+        Confirm::Always if usd > 0.0 => Err("调用方要求每次花钱前都先问用户。".into()),
+        Confirm::AboveUsd { usd: limit } if usd > 0.0 && usd > limit => Err(format!(
+            "这一次预计 ${usd:.4}，超过调用方设定的 ${limit} 确认门槛。"
         )),
-        _ => blocked(book, usd),
+        _ => Ok(hold),
     }
 }
 
-fn blocked(book: &crate::spend::Book, usd: f64) -> Option<String> {
-    if let Some(why) = book.approval(Some(usd)) {
-        return Some(why.to_string());
-    }
-    if usd <= 0.0 {
-        return None;
-    }
-    match EFFECTIVE_CONFIRM.get() {
-        Confirm::Never => None,
-        Confirm::Always => Some("调用方要求每次花钱前都先问用户。".into()),
-        Confirm::AboveUsd { usd: limit } if usd > limit => Some(format!(
-            "这一次预计 ${usd:.4}，超过调用方设定的 ${limit} 确认门槛。"
-        )),
-        Confirm::AboveUsd { .. } => None,
-    }
+/// 同 [`fallback_hold`]，只问要不要确认，不留预占：不需要问时返回 `None`。真要发请求的用 `fallback_hold`。
+pub fn fallback_approval(book: &Book, spent: f64, usd: f64) -> Option<String> {
+    fallback_hold(book, spent, usd).err()
 }
 
 pub trait Keys {

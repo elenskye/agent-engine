@@ -11,7 +11,7 @@ use engine_web::transport::{Method, Request, Response, Transport};
 use engine_web::{Error, Fake, SeenUrls};
 use serde_json::{Value, json};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 const PARALLEL: &str = "https://api.parallel.ai/v1/search";
@@ -902,4 +902,59 @@ fn the_agreed_cap_counts_what_was_really_spent_before_a_switch() {
         let text = String::from_utf8_lossy(&output);
         assert_eq!(fake.requests().len(), requests, "exit={code}, {text}");
     }
+}
+
+#[test]
+fn two_searches_switching_at_once_cannot_both_pass_the_day_limit() {
+    // 第一次搜索正等千帆回复时，再来一次：第一次占着的要算进去
+    struct Nested(Fake, Ledger, Mutex<Option<String>>);
+    impl Transport for Nested {
+        fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, Error> {
+            self.0.resolve(host, port)
+        }
+
+        fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error> {
+            if req.url == QIANFAN {
+                let second = search(Arc::new(Fake::new().with_search_examples()), &self.1);
+                *self.2.lock().unwrap() = Some(second);
+            }
+            self.0.send(req, cancel)
+        }
+    }
+    fn search(transport: Arc<dyn Transport>, ledger: &Ledger) -> String {
+        let kit = toolkit_with(Web {
+            ledger: ledger.clone(),
+            ..Web::new(transport)
+        });
+        let host = LocalHost::default();
+        let cancel = Cancel::new();
+        let ctx = Ctx {
+            keys: &ALL,
+            ..host.ctx(&cancel)
+        };
+        kit.call("web_search", &json!({"query":"地铁冷门"}), &ctx)
+            .unwrap()
+            .text
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::At(dir.path().to_owned());
+    let spent = Usage {
+        service: "qianfan".into(),
+        unit: "request".into(),
+        units: 3998.8,
+        usd: 19.994,
+        estimated: true,
+    };
+    let book = ledger.book("web", "qianfan");
+    book.record_usage("other-app", &spent).unwrap();
+    let nested = Arc::new(Nested(
+        Fake::new().with_search_examples(),
+        ledger.clone(),
+        Mutex::default(),
+    ));
+    let first = search(nested.clone(), &ledger);
+    assert!(first.contains("（千帆）"), "{first}");
+    let second = nested.2.lock().unwrap().take().unwrap();
+    assert!(second.contains("改用千帆需先确认费用"), "{second}");
 }
