@@ -155,6 +155,30 @@ impl Tiff {
         Ok(())
     }
 
+    /// 缩略图目录里的图像数据（JPEG、条带、瓦片）在哪几段；位置和长度配不上对、越界的不收。
+    fn thumbnails(&self, entries: &[Entry]) -> Result<Vec<Range<usize>>, Error> {
+        let mut out = Vec::new();
+        for (offset, length) in [(0x0201, 0x0202), (0x0111, 0x0117), (0x0144, 0x0145)] {
+            let find = |tag| entries.iter().find(|e| e.tag == tag);
+            let (o, l) = match (find(offset), find(length)) {
+                (Some(o), Some(l)) => (self.uints(o)?, self.uints(l)?),
+                (None, None) => continue,
+                _ => return Err(bad()),
+            };
+            if o.len() != l.len() {
+                return Err(bad());
+            }
+            for (o, l) in o.into_iter().zip(l) {
+                let end = (o as usize).checked_add(l as usize).ok_or_else(bad)?;
+                if end > self.bytes.len() {
+                    return Err(bad());
+                }
+                out.push(o as usize..end);
+            }
+        }
+        Ok(out)
+    }
+
     // 先收齐表、值和缩略图范围，避免原地编辑覆盖仍在使用的字节；交回去位置时必须清零的范围。
     fn validate(&self, strip: bool, drop_xmp: bool) -> Result<Vec<Range<usize>>, Error> {
         let mut pending = vec![(self.u32(4)? as usize, false, false)];
@@ -190,29 +214,7 @@ impl Tiff {
                 pending.push((next as usize, true, true));
             }
             if thumbnail {
-                for (offset, length) in [(0x0201, 0x0202), (0x0111, 0x0117), (0x0144, 0x0145)] {
-                    match (
-                        entries.iter().find(|e| e.tag == offset),
-                        entries.iter().find(|e| e.tag == length),
-                    ) {
-                        (Some(o), Some(l)) => {
-                            let offsets = self.uints(o)?;
-                            let lengths = self.uints(l)?;
-                            if offsets.len() != lengths.len() {
-                                return Err(bad());
-                            }
-                            for (o, l) in offsets.into_iter().zip(lengths) {
-                                let end = (o as usize).checked_add(l as usize).ok_or_else(bad)?;
-                                if end > self.bytes.len() {
-                                    return Err(bad());
-                                }
-                                values.push((o as usize..end, true));
-                            }
-                        }
-                        (None, None) => {}
-                        _ => return Err(bad()),
-                    }
-                }
+                values.extend(self.thumbnails(&entries)?.into_iter().map(|r| (r, true)));
             }
         }
         tables.sort_by_key(|r| r.start);
@@ -253,25 +255,8 @@ impl Tiff {
             return Err(bad());
         }
         if thumbnail {
-            for (offset, length) in [(0x0201, 0x0202), (0x0111, 0x0117), (0x0144, 0x0145)] {
-                match (
-                    entries.iter().find(|e| e.tag == offset),
-                    entries.iter().find(|e| e.tag == length),
-                ) {
-                    (Some(o), Some(l)) => {
-                        let offsets = self.uints(o)?;
-                        let lengths = self.uints(l)?;
-                        if offsets.len() != lengths.len() {
-                            return Err(bad());
-                        }
-                        for (o, l) in offsets.into_iter().zip(lengths) {
-                            let end = (o as usize).checked_add(l as usize).ok_or_else(bad)?;
-                            self.bytes.get_mut(o as usize..end).ok_or_else(bad)?.fill(0);
-                        }
-                    }
-                    (None, None) => {}
-                    _ => return Err(bad()),
-                }
+            for r in self.thumbnails(&entries)? {
+                self.bytes[r].fill(0);
             }
         }
         for e in &entries {

@@ -1832,6 +1832,64 @@ fn stray_bytes_between_gif_blocks_do_not_hide_the_xmp() {
     assert_eq!(prepare(&source).unwrap_err().kind(), "metadata_unsupported");
 }
 
+/// 一份小端 EXIF：主目录一条方向，缩略图目录是 `fields`（标签、个数、值或位置），后面接 `data`（从 100 起）。
+fn exif_with_thumbnail(fields: &[(u16, u32, u32)], data: &[u8]) -> Vec<u8> {
+    let mut out = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\x1a\0\0\0".to_vec();
+    out.extend((fields.len() as u16).to_le_bytes());
+    for (tag, count, value) in fields {
+        out.extend(tag.to_le_bytes());
+        out.extend(4u16.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    out.extend([0; 4]);
+    assert!(out.len() <= 100);
+    out.resize(100, 0);
+    out.extend_from_slice(data);
+    out
+}
+
+#[test]
+fn every_thumbnail_range_is_cleared_or_the_edit_is_refused() {
+    let edit = |fields: &[(u16, u32, u32)], data: &[u8]| {
+        meta::exif::edit(&exif_with_thumbnail(fields, data), false, true, 10, 10)
+    };
+    let gone = |bytes: Vec<u8>| !bytes.windows(5).any(|w| w == b"THUMB");
+    let arrays = |a: u32, b: u32| -> Vec<u8> {
+        [a, b, 5, 5]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect()
+    };
+    let strips = [arrays(116, 121), b"THUMBTHUMB".to_vec()].concat();
+    for (at, len) in [(0x0111, 0x0117), (0x0144, 0x0145)] {
+        assert!(gone(edit(&[(at, 2, 100), (len, 2, 108)], &strips).unwrap()));
+    }
+    assert!(gone(
+        edit(&[(0x0201, 1, 100), (0x0202, 1, 5)], b"THUMB").unwrap()
+    ));
+    // JPEG 那段盖着条带的位置表：清了前一组，后一组也要照原来的位置清
+    let both = [
+        (0x0111, 2, 100),
+        (0x0117, 2, 108),
+        (0x0201, 1, 100),
+        (0x0202, 1, 16),
+    ];
+    assert!(gone(edit(&both, &strips).unwrap()));
+
+    for (fields, why) in [
+        (vec![(0x0201, 1, 100)], "只有位置"),
+        (vec![(0x0202, 1, 5)], "只有长度"),
+        (vec![(0x0111, 2, 100), (0x0117, 1, 5)], "个数不等"),
+        (vec![(0x0201, 1, 100), (0x0202, 1, 5000)], "越界"),
+        (vec![(0x0201, 1, u32::MAX), (0x0202, 1, 5)], "越界"),
+        (vec![(0x0201, 1, 8), (0x0202, 1, 5)], "盖着目录"),
+    ] {
+        let e = edit(&fields, &strips).unwrap_err();
+        assert_eq!(e.kind(), "metadata_unsupported", "{why}");
+    }
+}
+
 #[test]
 fn image_info_reads_the_marks_in_an_svg() {
     let source = format!(
