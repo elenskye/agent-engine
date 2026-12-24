@@ -22,6 +22,7 @@ use crate::document::Document;
 use crate::outline;
 use crate::patch::{self, Batch, Expect, Refused, Shift, child, is, kids, wval};
 use crate::read::{Container, Reading};
+use crate::structure::TCPR_ORDER;
 use crate::verify;
 use crate::{Error, NS_W, Result};
 
@@ -1226,26 +1227,6 @@ impl MCell {
     }
 }
 
-const TCPR_ORDER: &[&str] = &[
-    "cnfStyle",
-    "tcW",
-    "gridSpan",
-    "hMerge",
-    "vMerge",
-    "tcBorders",
-    "shd",
-    "noWrap",
-    "tcMar",
-    "textDirection",
-    "tcFitText",
-    "vAlign",
-    "hideMark",
-    "headers",
-    "cellIns",
-    "cellDel",
-    "cellMerge",
-    "tcPrChange",
-];
 const BORDER_ORDER: &[&str] = &[
     "top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl",
 ];

@@ -18,47 +18,10 @@ use crate::dom::yes;
 use crate::package::{Package, relationships, story_parts};
 use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, TocStyle, cm_to_twips, same_font};
+use crate::structure::{P_ORDER, SECT_ORDER};
 use crate::xml::{self, El, XmlDoc, unescape};
 use crate::{Error, NS_M, NS_W, Result};
 
-const P_ORDER: &[&str] = &[
-    "pStyle",
-    "keepNext",
-    "keepLines",
-    "pageBreakBefore",
-    "framePr",
-    "widowControl",
-    "numPr",
-    "suppressLineNumbers",
-    "pBdr",
-    "shd",
-    "tabs",
-    "suppressAutoHyphens",
-    "kinsoku",
-    "wordWrap",
-    "overflowPunct",
-    "topLinePunct",
-    "autoSpaceDE",
-    "autoSpaceDN",
-    "bidi",
-    "adjustRightInd",
-    "snapToGrid",
-    "spacing",
-    "ind",
-    "contextualSpacing",
-    "mirrorIndents",
-    "suppressOverlap",
-    "jc",
-    "textDirection",
-    "textAlignment",
-    "textboxTightWrap",
-    "outlineLvl",
-    "divId",
-    "cnfStyle",
-    "rPr",
-    "sectPr",
-    "pPrChange",
-];
 const R_ORDER: &[&str] = &[
     "rStyle",
     "rFonts",
@@ -124,30 +87,6 @@ pub(crate) const STYLE_ORDER: &[&str] = &[
     "trPr",
     "tcPr",
     "tblStylePr",
-];
-pub(crate) const SECT_ORDER: &[&str] = &[
-    "headerReference",
-    "footerReference",
-    "footnotePr",
-    "endnotePr",
-    "type",
-    "pgSz",
-    "pgMar",
-    "paperSrc",
-    "pgBorders",
-    "lnNumType",
-    "pgNumType",
-    "cols",
-    "formProt",
-    "vAlign",
-    "noEndnote",
-    "titlePg",
-    "textDirection",
-    "bidi",
-    "rtlGutter",
-    "docGrid",
-    "printerSettings",
-    "sectPrChange",
 ];
 const STYLES_ROOT_ORDER: &[&str] = &["docDefaults", "latentStyles", "style"];
 const DEFAULTS_ORDER: &[&str] = &["rPrDefault", "pPrDefault"];

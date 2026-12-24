@@ -19,9 +19,10 @@ use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
 use crate::dom::{is, wattr, yes};
-use crate::format::{Resolver, SECT_ORDER, apply_text_style, create_builtin, q, style_mut};
+use crate::format::{Resolver, apply_text_style, create_builtin, q, style_mut};
 use crate::package::{Package, story_parts};
 use crate::spec::{DirectFormatting, Margins, TextStyle, cm_to_twips, same_font};
+use crate::structure::SECT_ORDER;
 use crate::verify::{self, Check};
 use crate::xml::{self, El, unescape};
 use crate::{Document, Error, NS_M, NS_W, Result};
