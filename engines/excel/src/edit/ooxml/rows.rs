@@ -802,15 +802,6 @@ fn moved_cell(cell: &str, m: Shift) -> Option<String> {
     })
 }
 
-/// 属性 `key` 连同前面的空白在开始标签里的位置（只认名字后面紧跟 `=` 的写法）。
-fn attr_with_space(tag: &str, key: &str) -> Option<(usize, usize)> {
-    let (ws, a, b) = attr_span(tag, key)?;
-    let name = ws + (tag[ws..].len() - tag[ws..].trim_start().len());
-    tag[name + key.len()..a]
-        .starts_with('=')
-        .then_some((ws, b + 1))
-}
-
 /// 冻结窗格和选中的格子跟着行（列）走：在冻结线上面（左边）增删时冻结线跟着移，冻住的行（列）删光时取消
 /// 这个方向的冻结（照 Excel）；选中的 `activeCell`、`sqref` 照增删换算。滚到哪（`sheetView` 的
 /// `topLeftCell`）和拆分窗格（不冻结，按像素记）不动；冻结窗格的 `topLeftCell` 紧挨冻结线的照旧紧挨。
@@ -878,8 +869,8 @@ pub(super) fn moved_views(head: &str, m: Shift) -> String {
                     continue;
                 }
                 if new_n == 0 {
-                    if let Some((a, b)) = attr_with_space(&tag, key) {
-                        patches.push((at + a, at + b, String::new()));
+                    if let Some((ws, _, b)) = attr_span(&tag, key) {
+                        patches.push((at + ws, at + b + 1, String::new()));
                     }
                     let active = match axis {
                         Axis::Row => "topRight",

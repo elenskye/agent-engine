@@ -217,6 +217,14 @@ fn frozen_panes_and_selection_follow_the_lines() {
         assert!(got.contains(want), "{request:?}\n{want}\n{got}");
     }
     assert!(!views(&delete_rows(&[1])).contains("<selection"));
+    // 等号两边有空白的写法（合规的 XML）一样去掉
+    let spaced = head.replace(r#"ySplit="1""#, r#"ySplit = "1""#);
+    let data = book_of(&[("S", &format!("{spaced}{}", grid()))], &[], "");
+    let xml = sheet(&public(&data, &delete_rows(&[1])), 1);
+    assert!(
+        xml.contains(r#"<pane xSplit="2" topLeftCell="C1" activePane="topRight" state="frozen"/>"#),
+        "{xml}"
+    );
     // 两个方向的冻结都删光：取消冻结
     let only = r#"<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>"#;
     let data = book_of(&[("S", &format!("{only}{}", grid()))], &[], "");
