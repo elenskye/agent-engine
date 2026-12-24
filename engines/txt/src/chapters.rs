@@ -118,15 +118,9 @@ fn section(stack: &[(u8, String)], paragraph: u32, first: u32, last: u32) -> Loc
 }
 
 fn outline(headings: Vec<(u8, String, Loc)>) -> Vec<OutlineItem> {
-    fn insert(items: &mut Vec<OutlineItem>, item: OutlineItem) {
-        match items.last_mut() {
-            Some(last) if last.level < item.level => insert(&mut last.children, item),
-            _ => items.push(item),
-        }
-    }
     let mut out = vec![];
     for (level, title, loc) in headings {
-        insert(
+        OutlineItem::insert(
             &mut out,
             OutlineItem {
                 title,

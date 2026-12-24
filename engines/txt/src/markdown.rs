@@ -437,15 +437,9 @@ fn field(f: &FrontMatter, keys: &[&str]) -> Option<String> {
 
 /// 标题按层级建成树；跳级的（`#` 下面直接 `###`）挂在最近的上一级下面。
 fn outline(headings: &[Heading]) -> Vec<OutlineItem> {
-    fn insert(items: &mut Vec<OutlineItem>, item: OutlineItem) {
-        match items.last_mut() {
-            Some(last) if last.level < item.level => insert(&mut last.children, item),
-            _ => items.push(item),
-        }
-    }
     let mut out = vec![];
     for h in headings {
-        insert(
+        OutlineItem::insert(
             &mut out,
             OutlineItem {
                 title: h.title.clone(),

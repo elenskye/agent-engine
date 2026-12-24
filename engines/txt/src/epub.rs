@@ -1539,12 +1539,6 @@ fn document(book: Book, bytes: u64) -> Document {
     }
     // 目录树：每项的位置是它指到的那一块（是没有字的锚点块时，取同一份正文里后面第一块有字的），章名是它的路径
     let mut outline: Vec<OutlineItem> = Vec::new();
-    fn insert(items: &mut Vec<OutlineItem>, item: OutlineItem) {
-        match items.last_mut() {
-            Some(last) if last.level < item.level => insert(&mut last.children, item),
-            _ => items.push(item),
-        }
-    }
     for (k, (pos, e)) in entries.iter().enumerate() {
         let file = |u: &Unit| match &u.loc {
             Loc::Epub { file, .. } => file.clone(),
@@ -1560,7 +1554,7 @@ fn document(book: Book, bytes: u64) -> Document {
         if let Loc::Epub { chapter, .. } = &mut loc {
             chapter.clone_from(&paths[k]);
         }
-        insert(
+        OutlineItem::insert(
             &mut outline,
             OutlineItem {
                 title: e.label.trim().to_string(),

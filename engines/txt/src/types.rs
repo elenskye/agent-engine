@@ -164,6 +164,16 @@ pub struct OutlineItem {
     pub children: Vec<OutlineItem>,
 }
 
+impl OutlineItem {
+    /// 照层级挂到最近的上一级下面，没有就放在最外层。
+    pub(crate) fn insert(items: &mut Vec<OutlineItem>, item: OutlineItem) {
+        match items.last_mut() {
+            Some(last) if last.level < item.level => Self::insert(&mut last.children, item),
+            _ => items.push(item),
+        }
+    }
+}
+
 /// 一个单元：一段、一个标题、一个代码块、一条字幕……按原文顺序排。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unit {
