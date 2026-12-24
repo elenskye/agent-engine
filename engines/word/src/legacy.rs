@@ -186,13 +186,14 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use imp::scratch;
+
+#[cfg(target_os = "macos")]
 mod imp {
     use super::*;
-
+    use engine_core::call::TempFileBuilder;
     use engine_core::process::{self, Run, Stopped};
-    use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     const TEXTUTIL: &str = "/usr/bin/textutil";
@@ -224,33 +225,11 @@ end run"#;
     const FIND_PAGES: &str = r#"ObjC.import("AppKit"); var u = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier("com.apple.Pages"); u.isNil() ? "" : u.path.js"#;
 
     /// 临时目录，用完删掉
-    pub(super) struct Scratch(PathBuf);
-
-    impl Scratch {
-        pub(super) fn new() -> Result<Scratch> {
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let dir = std::env::temp_dir().join(format!(
-                "engine-word-{}-{nanos}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&dir).map_err(|e| Error::Internal(format!("临时目录：{e}")))?;
-            Ok(Scratch(dir))
-        }
-
-        pub(super) fn path(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    pub(crate) fn scratch(prefix: &str) -> Result<impl AsRef<Path>> {
+        TempFileBuilder::new()
+            .prefix(prefix)
+            .tempdir()
+            .map_err(|e| Error::Internal(format!("临时目录：{e}")))
     }
 
     pub(super) struct Ran {
@@ -297,14 +276,14 @@ end run"#;
     }
 
     pub fn textutil_bytes(bytes: &[u8], f: Format, cancel: &Cancel) -> Result<String> {
-        let s = Scratch::new()?;
-        let input = s.path(&format!("in.{}", ext(f)));
+        let s = scratch("engine-word-")?;
+        let input = s.as_ref().join(format!("in.{}", ext(f)));
         std::fs::write(&input, bytes).map_err(|e| Error::Internal(format!("临时文件：{e}")))?;
-        textutil(&input, &s, ext(f), cancel)
+        textutil(&input, s.as_ref(), ext(f), cancel)
     }
 
     pub fn textutil_path(path: &Path, cancel: &Cancel) -> Result<String> {
-        let s = Scratch::new()?;
+        let s = scratch("engine-word-")?;
         let path = path
             .canonicalize()
             .map_err(|e| Error::File(e.kind().to_string()))?;
@@ -314,14 +293,14 @@ end run"#;
             .unwrap_or_default();
         textutil(
             &path,
-            &s,
+            s.as_ref(),
             if what.is_empty() { "文件" } else { &what },
             cancel,
         )
     }
 
-    fn textutil(input: &Path, s: &Scratch, what: &str, cancel: &Cancel) -> Result<String> {
-        let out = s.path("out.txt");
+    fn textutil(input: &Path, dir: &Path, what: &str, cancel: &Cancel) -> Result<String> {
+        let out = dir.join("out.txt");
         let ran = run(
             Command::new(TEXTUTIL)
                 .args(["-convert", "txt", "-encoding", "UTF-8", "-output"])
@@ -371,11 +350,11 @@ end run"#;
         }
     }
 
-    fn export(input: &Path, s: &Scratch, cancel: &Cancel) -> Result<Vec<u8>> {
+    fn export(input: &Path, dir: &Path, cancel: &Cancel) -> Result<Vec<u8>> {
         if !pages_installed(cancel)? {
             return Err(Error::AppMissing("Pages"));
         }
-        let out = s.path("out.docx");
+        let out = dir.join("out.docx");
         let export = || {
             run(
                 Command::new(OSASCRIPT)
@@ -402,15 +381,15 @@ end run"#;
     }
 
     pub fn pages_bytes(bytes: &[u8], cancel: &Cancel) -> Result<Vec<u8>> {
-        let s = Scratch::new()?;
-        let input = s.path("in.pages");
+        let s = scratch("engine-word-")?;
+        let input = s.as_ref().join("in.pages");
         std::fs::write(&input, bytes).map_err(|e| Error::Internal(format!("临时文件：{e}")))?;
-        export(&input, &s, cancel)
+        export(&input, s.as_ref(), cancel)
     }
 
     pub fn pages_path(path: &Path, cancel: &Cancel) -> Result<Vec<u8>> {
-        let s = Scratch::new()?;
-        let input = s.path("in.pages");
+        let s = scratch("engine-word-")?;
+        let input = s.as_ref().join("in.pages");
         if path.is_dir() {
             copy_dir(path, &input).map_err(|e| Error::File(e.kind().to_string()))?;
         } else {
@@ -421,7 +400,7 @@ end run"#;
                 found => return Err(Error::NotDocx { found }),
             }
         }
-        export(&input, &s, cancel)
+        export(&input, s.as_ref(), cancel)
     }
 
     fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -484,8 +463,8 @@ mod tests {
 
     #[test]
     fn scratch_is_removed() {
-        let s = Scratch::new().unwrap();
-        let p = s.path("x");
+        let s = scratch("engine-word-").unwrap();
+        let p = s.as_ref().join("x");
         std::fs::write(&p, b"1").unwrap();
         drop(s);
         assert!(!p.exists() && !p.parent().unwrap().exists());

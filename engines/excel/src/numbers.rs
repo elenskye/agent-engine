@@ -14,6 +14,7 @@ const TIMEOUT_SECS: u64 = 120;
 /// 交回 Numbers 导出的 .xlsx 的字节。
 #[cfg(target_os = "macos")]
 pub(crate) fn to_xlsx(bytes: &[u8], cancel: Option<&Cancel>) -> Result<Vec<u8>> {
+    use engine_core::call::TempFileBuilder;
     use engine_core::process::{self, Run, Stopped};
     use std::process::Command;
     use std::time::Duration;
@@ -21,9 +22,12 @@ pub(crate) fn to_xlsx(bytes: &[u8], cancel: Option<&Cancel>) -> Result<Vec<u8>> 
     let Some(id) = bundle_id() else {
         return Err(Error::NumbersMissing);
     };
-    let dir = TempDir::new().map_err(|_| Error::NumbersFailed("建不了临时目录"))?;
-    let src = dir.0.join("in.numbers");
-    let dst = dir.0.join("out.xlsx");
+    let dir = TempFileBuilder::new()
+        .prefix("engine-excel-numbers-")
+        .tempdir()
+        .map_err(|_| Error::NumbersFailed("建不了临时目录"))?;
+    let src = dir.path().join("in.numbers");
+    let dst = dir.path().join("out.xlsx");
     std::fs::write(&src, bytes).map_err(|_| Error::NumbersFailed("写不了临时文件"))?;
     let script = SCRIPT.replace("{ID}", id);
     let run = Run {
@@ -139,32 +143,3 @@ const SCRIPT: &str = r#"on run argv
     end tell
 end run
 "#;
-
-/// 用完就删的临时目录。
-#[cfg(target_os = "macos")]
-struct TempDir(std::path::PathBuf);
-
-#[cfg(target_os = "macos")]
-impl TempDir {
-    fn new() -> std::io::Result<TempDir> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "engine-excel-numbers-{}-{}-{nanos}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir)?;
-        Ok(TempDir(dir))
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}

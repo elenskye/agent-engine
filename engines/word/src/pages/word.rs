@@ -113,16 +113,12 @@ mod tests {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use imp::Scratch;
-
-#[cfg(target_os = "macos")]
 mod imp {
     use super::super::{failed, from_office};
     use crate::{Error, Result};
     use engine_core::Cancel;
     use engine_core::office::{App, Slot};
     use engine_core::process::{self, Run, Stopped};
-    use std::path::PathBuf;
     use std::time::Duration;
 
     /// 导出一份的时限（脚本里的 `with timeout` 比它短一点）。上百页的论文 Word 要导十几秒到几十秒。
@@ -203,15 +199,16 @@ end run"#;
         cancel: &Cancel,
     ) -> Result<Vec<u8>> {
         let missing = || Error::AppMissing("Microsoft Word（快速查看也没给出缩略图）");
-        let dir = Scratch::new()?;
-        let file = dir.path(&format!("doc.{ext}"));
+        let dir = crate::legacy::scratch("engine-word-pages-")?;
+        let dir = dir.as_ref();
+        let file = dir.join(format!("doc.{ext}"));
         std::fs::write(&file, bytes).map_err(|e| Error::Internal(format!("临时文件：{e}")))?;
         let mut cmd = std::process::Command::new("/usr/bin/qlmanage");
         cmd.arg("-t")
             .arg("-s")
             .arg(max_side.to_string())
             .arg("-o")
-            .arg(&dir.0)
+            .arg(dir)
             .arg(&file);
         process::run(
             &mut cmd,
@@ -227,39 +224,9 @@ end run"#;
             _ => missing(),
         })?;
         // qlmanage 出不了也是 0：看有没有出图
-        match std::fs::read(dir.path(&format!("doc.{ext}.png"))) {
+        match std::fs::read(dir.join(format!("doc.{ext}.png"))) {
             Ok(b) if b.starts_with(b"\x89PNG") => Ok(b),
             _ => Err(missing()),
-        }
-    }
-
-    /// 系统临时目录里的一个目录（`engine-word-pages-<进程>-<时间>-<序号>`），用完删掉。
-    pub struct Scratch(pub(super) PathBuf);
-
-    impl Scratch {
-        pub fn new() -> Result<Scratch> {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let dir = std::env::temp_dir().join(format!(
-                "engine-word-pages-{}-{nanos}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&dir).map_err(|e| Error::Internal(format!("临时目录：{e}")))?;
-            Ok(Scratch(dir))
-        }
-
-        pub fn path(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 }

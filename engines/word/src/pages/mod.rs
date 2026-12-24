@@ -559,8 +559,9 @@ function run(argv) {
   if (data.isNil() || !data.writeToFileAtomically(argv[1], true)) return "none";
   return W + "x" + H;
 }"#;
-        let dir = super::word::Scratch::new()?;
-        let (src, dst) = (dir.path("in.png"), dir.path("out.img"));
+        let dir = crate::legacy::scratch("engine-word-pages-")?;
+        let dir = dir.as_ref();
+        let (src, dst) = (dir.join("in.png"), dir.join("out.img"));
         std::fs::write(&src, png).map_err(|e| Error::Internal(format!("临时文件：{e}")))?;
         let mut cmd = std::process::Command::new("/usr/bin/osascript");
         cmd.args(["-l", "JavaScript", "-e", SCRIPT])

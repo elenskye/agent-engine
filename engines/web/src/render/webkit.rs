@@ -118,10 +118,10 @@ fn parse(stdout: &[u8]) -> Result<RenderedPage, Error> {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
+    use engine_core::call::TempFileBuilder;
     use engine_core::process::{self, Finished, Run, Stopped};
     use std::process::Command;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
 
     const SCRIPT: &str = include_str!("web_render.js");
@@ -157,7 +157,13 @@ mod mac {
                 }
             }
         };
-        let dir = RulesDir::new()?;
+        // WebKit 内容规则编译进去的临时目录，用完就删
+        let dir = TempFileBuilder::new()
+            .prefix("engine-web-render-")
+            .tempdir()
+            .map_err(|_| Error::RenderFailed {
+                why: "建不了渲染用的临时目录。".into(),
+            })?;
         let proxy = Proxy::start(Guard {
             allow_private: job.allow_private,
             rules: job.rules.clone(),
@@ -166,7 +172,7 @@ mod mac {
         .map_err(|_| Error::RenderFailed {
             why: "起不了渲染用的代理。".into(),
         })?;
-        let cfg = config(job, &dir.path.to_string_lossy(), proxy.port, test_origin);
+        let cfg = config(job, &dir.path().to_string_lossy(), proxy.port, test_origin);
         // 输出边跑边读（结果可能有几 MB），取消、超时就结束子进程（`engine_core::process`）
         let ran = process::run(
             Command::new("/usr/bin/sandbox-exec")
@@ -213,35 +219,6 @@ mod mac {
             });
         }
         parse(&stdout)
-    }
-
-    /// WebKit 内容规则编译进去的临时目录（`engine-web-` 开头，用完就删）。
-    struct RulesDir {
-        path: std::path::PathBuf,
-    }
-
-    impl RulesDir {
-        fn new() -> Result<Self, Error> {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let path = std::env::temp_dir().join(format!(
-                "engine-web-render-{}-{nanos}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::SeqCst)
-            ));
-            std::fs::create_dir(&path).map_err(|_| Error::RenderFailed {
-                why: "建不了渲染用的临时目录。".into(),
-            })?;
-            Ok(Self { path })
-        }
-    }
-
-    impl Drop for RulesDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
     }
 
     /// 沙盒里的 osascript 发不了 Apple Events（问 Finder 启动盘的名字要发一个；Finder 一直在跑，沙盒里报「没在跑」）。
