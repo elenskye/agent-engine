@@ -787,8 +787,29 @@ impl Piece {
     }
 }
 
+/// `w:t` 的开始标签留住两头的空格：已有 `xml:space` 的只换值，没有的加在名字后面；本来就留的交 None
+pub(crate) fn keep_space(tag: &str) -> Option<String> {
+    let name = tag
+        .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+        .unwrap_or(tag.len());
+    let mut at = name;
+    while let Some(open) = tag[at..].find(['"', '\'']).map(|i| at + i) {
+        let Some(len) = tag[open + 1..].find(&tag[open..=open]) else {
+            break;
+        };
+        let end = open + 1 + len;
+        if tag[at..open].trim().trim_end_matches('=').trim_end() == "xml:space" {
+            let fixed = || format!(r#"{}"preserve"{}"#, &tag[..open], &tag[end + 1..]);
+            return (&tag[open + 1..end] != "preserve").then(fixed);
+        }
+        at = end + 1;
+    }
+    let (name, rest) = tag.split_at(name);
+    Some(format!(r#"{name} xml:space="preserve"{rest}"#))
+}
+
 /// 原文里第 `k` 个字（实体、`\r\n` 算一个字，和解析器读出的一样）的字节位置
-fn byte_of_char(raw: &str, k: usize) -> Option<usize> {
+pub(crate) fn byte_of_char(raw: &str, k: usize) -> Option<usize> {
     if raw.contains('<') {
         // CDATA 这类：按字节数不准，不切
         return None;
@@ -978,18 +999,8 @@ impl Analyzed {
                     format!(r#"<{w}:r>{rpr}<{w}:t xml:space="preserve">"#),
                 )];
                 // 切开以后开头、结尾可能是空格：原来的 w:t 也要留空格
-                let tag = &src[nd.tag.0..nd.tag.1];
-                if !tag.contains("xml:space") {
-                    let (name, rest) = tag.split_at(tag.find([' ', '>', '/']).unwrap_or(tag.len()));
-                    out.push(Piece::plain(
-                        nd.tag,
-                        format!(r#"{name} xml:space="preserve"{rest}"#),
-                    ));
-                } else if !tag.contains("preserve") {
-                    let fixed = tag
-                        .replace(r#"xml:space="default""#, r#"xml:space="preserve""#)
-                        .replace("xml:space='default'", r#"xml:space="preserve""#);
-                    out.push(Piece::plain(nd.tag, fixed));
+                if let Some(tag) = keep_space(&src[nd.tag.0..nd.tag.1]) {
+                    out.push(Piece::plain(nd.tag, tag));
                 }
                 out
             }
@@ -2017,6 +2028,22 @@ mod tests {
         assert!(a.runs.iter().all(|r| r.rpr_src == "<w:rPr><w:i/></w:rPr>"));
         // 切开的 w:t 都留空格
         assert_eq!(out.matches(r#"xml:space="preserve""#).count(), 3, "{out}");
+    }
+
+    #[test]
+    fn cuts_switch_a_default_space_attribute() {
+        for attr in [
+            r#"xml:space="default""#,
+            "xml:space='default'",
+            r#"xml:space = "default""#,
+            r#"w:x="a = 'b' xml:space" xml:space= 'default'"#,
+        ] {
+            let xml = doc_xml(&format!("<w:p><w:r><w:t {attr}>ab cd ef</w:t></w:r></w:p>"));
+            let out = put(&xml, &[(3, Side::Before, "s"), (6, Side::After, "e")]);
+            assert_eq!(shown(&out), "ab [s]cd [e]ef");
+            assert!(!out.contains("default"), "{out}");
+            assert_eq!(out.matches("preserve").count(), 3, "{out}");
+        }
     }
 
     #[test]

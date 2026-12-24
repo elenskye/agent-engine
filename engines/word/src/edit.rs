@@ -37,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use crate::document::Document;
 use crate::outline;
 use crate::patch::{
-    Analyzed, Flags, PPR_ORDER, Patch, Rels, Run, Slot, child, esc, is, props, runs_for, splice,
-    starts_ok, wval,
+    Analyzed, Flags, PPR_ORDER, Patch, Rels, Run, Slot, child, esc, is, keep_space, props,
+    runs_for, splice, starts_ok, wval,
 };
 use crate::read::{Container, HeaderKind, ListKind, Para, Reading};
 use crate::verify;
@@ -1926,19 +1926,10 @@ fn plan(ctx: &Ctx, p: Node, info: &Para, new: &str) -> std::result::Result<Plann
             if text == node.text {
                 continue;
             }
-            let tag = &src[node.tag.0..node.tag.1];
-            if !tag.contains("xml:space")
-                && (text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace))
+            if text.trim() != text
+                && let Some(tag) = keep_space(&src[node.tag.0..node.tag.1])
             {
-                push(
-                    &mut out.patches,
-                    node.tag,
-                    tag.replacen(
-                        &format!("<{w}:t"),
-                        &format!(r#"<{w}:t xml:space="preserve""#),
-                        1,
-                    ),
-                );
+                push(&mut out.patches, node.tag, tag);
             }
             push(&mut out.patches, node.content, esc(&text));
         } else {

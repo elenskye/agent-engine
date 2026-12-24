@@ -209,6 +209,27 @@ fn a_few_words() {
     );
 }
 
+/// 已有的 `xml:space="default"`（各种写法）换成 `preserve`，直接改和写成修订一样
+#[test]
+fn a_default_space_attribute_is_switched_to_preserve() {
+    for attr in [
+        r#"xml:space="default""#,
+        "xml:space='default'",
+        r#"xml:space = "default""#,
+        "xml:space\n=\t'default'",
+    ] {
+        let b = common::docx_of(&format!(
+            r#"<w:document xmlns:w="{NS_W}"><w:body><w:p><w:r><w:t {attr}>甲</w:t></w:r></w:p></w:body></w:document>"#
+        ));
+        let (d, t) = both(&b, &[Edit::body(1, "甲", " 甲乙 丙 ")]);
+        for e in [&d, &t] {
+            let x = part(&e.bytes, "word/document.xml");
+            assert!(!x.contains("default"), "{attr}：{x}");
+        }
+        assert_eq!(all(&d.bytes).paras[0].plain, " 甲乙 丙 ");
+    }
+}
+
 #[test]
 fn a_whole_sentence_and_several_spots_in_one_paragraph() {
     let b = polish();

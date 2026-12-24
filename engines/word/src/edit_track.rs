@@ -22,8 +22,8 @@ use super::{
 };
 use crate::package::Package;
 use crate::patch::{
-    Analyzed, Flags, Ids, NO_RUN, PPR_ORDER, Patch, Slot, esc, is, new_run, props, run_props,
-    runs_for, start_tag_end,
+    Analyzed, Flags, Ids, NO_RUN, PPR_ORDER, Patch, Slot, esc, is, keep_space, new_run, props,
+    run_props, runs_for, start_tag_end,
 };
 use crate::read::{ListKind, Para};
 
@@ -94,22 +94,6 @@ fn add(groups: &mut Vec<Group>, g: Group) {
 fn qname(tag: &str) -> &str {
     let s = tag.trim_start_matches('<');
     &s[..s.find([' ', '\t', '\r', '\n', '>', '/']).unwrap_or(s.len())]
-}
-
-/// `w:t` 的开始标签留空格（字开头、结尾可能是空格）
-fn preserve(tag: &str) -> String {
-    if tag.contains(r#"xml:space="preserve""#) || tag.contains("xml:space='preserve'") {
-        return tag.to_string();
-    }
-    let tag = tag
-        .replace(r#" xml:space="default""#, "")
-        .replace(" xml:space='default'", "");
-    let name = qname(&tag).to_string();
-    tag.replacen(
-        &format!("<{name}"),
-        &format!(r#"<{name} xml:space="preserve""#),
-        1,
-    )
 }
 
 /// 段落属性：段落标记的格式里放上修订记号（插入、删除），别的照旧
@@ -428,8 +412,9 @@ pub(super) fn plan(
                         match s {
                             Seg::Raw(x) => xml.push_str(&x),
                             Seg::Text(n, t) => {
-                                let tag = preserve(&src[a.nodes[n].tag.0..a.nodes[n].tag.1]);
-                                let name = qname(&tag).to_string();
+                                let old = &src[a.nodes[n].tag.0..a.nodes[n].tag.1];
+                                let tag = keep_space(old).unwrap_or_else(|| old.to_string());
+                                let name = qname(old);
                                 xml.push_str(&format!("{tag}{}</{name}>", esc(&t)));
                             }
                         }

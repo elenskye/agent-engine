@@ -459,6 +459,26 @@ fn a_document_without_the_math_prefix_still_gets_valid_xml() {
     assert_eq!(list[1].number.as_deref(), Some("（1）"));
 }
 
+#[test]
+fn a_new_number_keeps_the_spaces_next_to_it() {
+    let mut pkg = samples::build_extras();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let old = r#"<w:t xml:space="preserve"> （2.1）</w:t>"#;
+    assert!(xml.contains(old), "{xml}");
+    let xml = xml.replacen(old, r#"<w:t xml:space = 'default'> （2.1）</w:t>"#, 1);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let doc = open(&pkg);
+    let list = math::list(&doc).unwrap();
+    let f = list.iter().find(|f| f.para == 44).unwrap();
+    let out = edit::apply(&doc, &[MathOp::renumber(f.index, &f.latex, "（2.5）")]).unwrap();
+    let (new, ..) = after(&out);
+    let xml = common::main_xml(&new);
+    assert!(
+        xml.contains(r#"<w:t xml:space = "preserve"> （2.5）</w:t>"#),
+        "{xml}"
+    );
+}
+
 // ---------- 审核提的几条 ----------
 
 /// 数学样本的 document.xml 改一改再打开

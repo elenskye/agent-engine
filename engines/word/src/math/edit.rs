@@ -25,7 +25,9 @@ use super::{
 use crate::document::Document;
 use crate::equation_numbers as equations;
 use crate::outline;
-use crate::patch::{self, Analyzed, Batch, Expect, Piece, Refused, Shift, Side, Slot, find_nth};
+use crate::patch::{
+    self, Analyzed, Batch, Expect, Piece, Refused, Shift, Side, Slot, byte_of_char, find_nth,
+};
 use crate::read::{Container, Para, Reading};
 use crate::verify;
 use crate::{Error, NS_M, NS_W, Result};
@@ -1590,26 +1592,6 @@ fn tag_spot(src: &str, omath: X) -> std::result::Result<(Span, Span), String> {
 /// 一个公式在段里的座位：（前面有几个字，同一处的先后，第几处改动或第几个公式，记号）
 type Seat = (usize, u8, usize, String);
 
-/// 原文里第 `k` 个字的字节位置（实体算一个字）
-fn byte_of(raw: &str, k: usize) -> Option<usize> {
-    let b = raw.as_bytes();
-    let (mut i, mut n) = (0, 0);
-    while n < k {
-        if i >= b.len() {
-            return None;
-        }
-        if b[i] == b'&' {
-            i += raw[i..].find(';')? + 1;
-        } else if b[i] == b'\r' && b.get(i + 1) == Some(&b'\n') {
-            i += 2;
-        } else {
-            i += raw[i..].chars().next()?.len_utf8();
-        }
-        n += 1;
-    }
-    Some(i)
-}
-
 /// 写一处：往 `batch` 里收替换，往 `ex` 里记说好的改动。做不了交（错误种类，原因），这一处什么都不留
 fn emit<'a, 'i>(
     cx: &Cx<'a, 'i>,
@@ -1866,7 +1848,8 @@ fn emit<'a, 'i>(
                 if raw.contains('<') {
                     return Err(na("编号的字写法少见（CDATA），请用户在 Word 里改".into()));
                 }
-                let (Some(b0), Some(b1)) = (byte_of(raw, *from), byte_of(raw, *to)) else {
+                let (Some(b0), Some(b1)) = (byte_of_char(raw, *from), byte_of_char(raw, *to))
+                else {
                     return Err(na("编号的字和原文对不上".into()));
                 };
                 let put = if *n == first {
@@ -1877,15 +1860,10 @@ fn emit<'a, 'i>(
                 let text = format!("{}{put}{}", &raw[..b0], &raw[b1..]);
                 batch.push(cx.main, k, nd.content, text.clone());
                 // 剩下的字两头是空格：w:t 要留空格
-                let tag = &cx.src[nd.tag.0..nd.tag.1];
-                if !tag.contains("xml:space") && text.trim() != text {
-                    let (name, rest) = tag.split_at(tag.find([' ', '>', '/']).unwrap_or(tag.len()));
-                    batch.push(
-                        cx.main,
-                        k,
-                        nd.tag,
-                        format!(r#"{name} xml:space="preserve"{rest}"#),
-                    );
+                if text.trim() != text
+                    && let Some(tag) = patch::keep_space(&cx.src[nd.tag.0..nd.tag.1])
+                {
+                    batch.push(cx.main, k, nd.tag, tag);
                 }
             }
             let mut plain: Vec<char> = a.plain.clone();
