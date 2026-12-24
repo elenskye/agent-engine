@@ -1,8 +1,8 @@
 # HANDOFF
 
-更新于 2026-12-23。发着的是 **1.7.0**（tag `v1.7.0`，88 个工具）：图片引擎、音频引擎、三家 Office 接图片、Excel 和 PDF 的改工具瘦身。没有在做的版本。
+更新于 2026-12-24。发着的是 **1.7.0**（tag `v1.7.0`，88 个工具）：图片引擎、音频引擎、三家 Office 接图片、Excel 和 PDF 的改工具瘦身。没有在做的版本。
 
-Pith 已接好 1.7.0（没装正式版，等 Pomelo 一起），Pomelo 还没接，由它的会话做：要改什么见 `docs/plans/1.7.0-apps.md` 和 `CHANGELOG.md` 1.7.0「App 升级要改什么」。
+两家 App 都接好了 1.7.0，12-24 和 `engine` 命令一起装上了。
 
 ## 测试
 
@@ -13,12 +13,12 @@ Pith 已接好 1.7.0（没装正式版，等 Pomelo 一起），Pomelo 还没接
 
 ## 下一步
 
-- 照 `ROADMAP.md`「以后」的先后。两家接 1.7.0 时发现引擎的毛病，修了发 1.7.1。
+- 照 `ROADMAP.md`「以后」的先后。两家用 1.7.0 时发现引擎的毛病，修了发 1.7.1。
 - 定了不修的两条小的：接缝两边拆词不同（「3.」「5元」对「3.5」「元」）时多留一份并标 `seam`；付费任务的时长和 token 分两次补报时，账按先到的那份估。
 
 ## 要留意的
 
-- 这台 Mac 装着的 `engine` 是 1.6.0，两家 App 在用，**两家都接好 1.7.0 之前不要覆盖**（参数改了，会弄坏 Pomelo 存着的旧卡片）。开发版装在 `local/bin/engine`：`ENGINE_AUDIO_DIR=$PWD/local/audio/engine ENGINE_BIN_DIR=$PWD/local/bin ./scripts/install.sh`（不给 `ENGINE_AUDIO_DIR` 会把转写模型装进 `~/.local/share/engine/audio`）。用开发版转写也要给 `ENGINE_AUDIO_DIR`。
+- 这台 Mac 装着的 `engine` 是 1.7.0，两家 App 在用。开发版装在 `local/bin/engine`：`ENGINE_AUDIO_DIR=$PWD/local/audio/engine ENGINE_BIN_DIR=$PWD/local/bin ./scripts/install.sh`（不给 `ENGINE_AUDIO_DIR` 会把转写模型装进 `~/.local/share/engine/audio`）。用开发版转写也要给 `ENGINE_AUDIO_DIR`。
 - 编 release 的 `engine` 要 `PDFIUM_STATIC_LIB_PATH=local/pdf/pdfium/pdfium-mac-arm64/lib`（`install.sh` 会自己找）。
 - 音频的真录音、标注和核对程序在 `local/audio/`（`checks/long.sh` 重跑长录音验收，约 6 分钟；`checks/stream/` 照真实速度推流，云端的会花钱；`checks/tune.sh` 比切段参数；`checks/pcm/` 比解码偏移）。解码的时间对不对只有真视频验得出，合成的抓不到。
 - Codex 的沙箱用不了 AVFoundation、AAC、MP3 和 Vision，这几类测试要在沙箱外复跑。
