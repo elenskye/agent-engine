@@ -1,6 +1,6 @@
 # engine-core
 
-agent-engine 各引擎共用的小库（纯 Rust，macOS、Linux 都能用）：工具清单、按名字调用、`engine` 命令的骨架、统一 find、取消、花钱的规矩和共用账本、段落的稳定编号、起帮手进程、借本机 Office；feature `encoding` 认文字编码，`regex` 让 find 按正则找，`clean` 是清理开发目录的 `engine-clean`。它自己没有工具，各引擎钉它的 tag 来做工具包和 `<短名>_find`。
+agent-engine 各引擎共用的小库（纯 Rust，macOS、Linux 都能用）：工具清单、按名字调用、`engine` 命令的骨架、统一 find、取消、花钱的规矩和共用账本、段落的稳定编号、起帮手进程、借本机 Office；feature `encoding` 认文字编码，`regex` 让 find 按正则找，`clean` 是清理开发目录的 `engine-clean`。它自己没有工具，仓库里各引擎用它做工具包和 `<短名>_find`；仓库外的调用方钉仓库的 tag：
 
 ```toml
 [dependencies]
@@ -24,6 +24,7 @@ assert_eq!(&page[hit.location.clone()], "認\n知");
 
 ```bash
 ./scripts/check.sh core   # 在仓库根跑
+cd core                   # 下面几条在这里跑
 cargo run --example demo -- tools
 cargo run --example demo -- call demo_find '{"file":"examples/demo/sample.txt","query":"認知模型"}'
 cargo run --example demo -- call demo_meter '{"units":2}'

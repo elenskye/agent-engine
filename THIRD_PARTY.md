@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `serde` | `^1.0.229` | MIT OR Apache-2.0 | 全部 | 工具清单、调用结果、位置和结构化数据的序列化 | [crate](https://crates.io/crates/serde) |
 | `serde_json` | `^1.0.154` | MIT OR Apache-2.0 | 全部 | 清单、参数、结果和命令行的 JSON | [crate](https://crates.io/crates/serde_json) |
-| `tempfile` | `^3.27.0` | MIT OR Apache-2.0 | core（cli、web 的测试也用） | 自动清理临时文件附件和命令行输出暂存 | [crate](https://crates.io/crates/tempfile) |
+| `tempfile` | `^3.27.0` | MIT OR Apache-2.0 | core（cli、web、audio 的测试也用） | 自动清理临时文件附件和命令行输出暂存 | [crate](https://crates.io/crates/tempfile) |
 | `unicode-general-category` | `^1.1.0` | Apache-2.0 | core | find 归一化：Unicode 标点分类 | [crate](https://crates.io/crates/unicode-general-category) |
 | `unicode-normalization` | `^0.1.26` | (MIT OR Apache-2.0) AND Unicode-3.0 | core | find 归一化：带原文位置映射的兼容分解和重组 | [crate](https://crates.io/crates/unicode-normalization) |
 | `unicode-script` | `^0.5.9` | MIT OR Apache-2.0 | core | find 归一化：汉字和拉丁字母的脚本识别 | [crate](https://crates.io/crates/unicode-script) |
