@@ -1832,6 +1832,20 @@ fn stray_bytes_between_gif_blocks_do_not_hide_the_xmp() {
     assert_eq!(prepare(&source).unwrap_err().kind(), "metadata_unsupported");
 }
 
+/// 杂字节后面写满假开头的：只多找前几处，不会每处都扫到文件末尾。
+#[test]
+fn a_gif_full_of_fake_xmp_headers_is_read_quickly() {
+    let mut source = sample("anim.gif").to_vec();
+    let end = source.len() - 1;
+    source.splice(
+        end..end,
+        [vec![0x55], b"\x21\xff\x0bXMP DataXMP".repeat(200_000)].concat(),
+    );
+    let start = std::time::Instant::now();
+    assert!(sniff::probe(&source).is_ok());
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 /// 一份小端 EXIF：主目录一条方向，缩略图目录是 `fields`（标签、个数、值或位置），后面接 `data`（从 100 起）。
 fn exif_with_thumbnail(fields: &[(u16, u32, u32)], data: &[u8]) -> Vec<u8> {
     let mut out = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\x1a\0\0\0".to_vec();

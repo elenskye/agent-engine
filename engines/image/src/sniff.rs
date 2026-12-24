@@ -826,7 +826,7 @@ fn gif(b: &[u8]) -> Option<Probe> {
         return None;
     }
     // 停在杂字节、断掉的块或结尾上：后面的 XMP 按开头找。跳过杂字节一块块走不到它的，可能是别的块里的字
-    let mut unsure = false;
+    let mut unsure = 0;
     let mut from = pos;
     while let Some(i) = b
         .get(from..)
@@ -842,10 +842,14 @@ fn gif(b: &[u8]) -> Option<Probe> {
         if pos == at {
             (pos, from) = (end, end);
         } else {
-            unsure = true;
+            // 从开头后面接着找，免得真的一份被盖住；写满假开头的只这样找前几处，不一遍遍扫到尾
+            unsure += 1;
+            if unsure > 16 {
+                from = end;
+            }
         }
     }
-    p.blocks.gif_unsure = unsure;
+    p.blocks.gif_unsure = unsure > 0;
     p.frames = frames;
     p.has_alpha = Some(alpha);
     Some(p)
