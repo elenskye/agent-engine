@@ -675,6 +675,8 @@ fn parallel_uses_reported_counts_even_if_results_fail_to_parse() {
             true,
             "parallel",
         ),
+        // 结果坏了、又没说用量：按请求的页数估，不能漏记
+        (json!("malformed"), Value::Null, 1.0, true, "deepseek"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let fake = Metered(
@@ -903,11 +905,14 @@ fn the_agreed_cap_counts_real_usage_before_switching() {
     let silent =
         r#"{"results":[],"errors":[{"url":"https://example.com/a","error_type":"timeout"}]}"#;
     let broken = r#"{"results":"malformed","usage":[{"count":2}]}"#;
+    let unknown = r#"{"results":"malformed"}"#;
     let one = include_str!("fixtures/parallel-extract.json");
     for (args, status, reply, cap, switched) in [
         (json!({"url": A, "via": "auto"}), 200, broken, "0.002", 0),
         (json!({"urls": [A, B], "via": "auto"}), 200, one, "0.002", 1),
         (json!({"url": A, "via": "auto"}), 200, silent, "0.001", 0),
+        (json!({"url": A, "via": "auto"}), 200, unknown, "0.001", 0),
+        (json!({"url": A, "via": "auto"}), 200, unknown, "0.002", 1),
         (json!({"url": A, "via": "auto"}), 500, "{}", "0.001", 0),
         (json!({"url": A, "via": "auto"}), 500, "{}", "0.002", 1),
     ] {
@@ -938,4 +943,30 @@ fn the_agreed_cap_counts_real_usage_before_switching() {
             .count();
         assert_eq!(sent, switched, "{cap} {}", String::from_utf8_lossy(&out));
     }
+}
+
+#[test]
+fn malformed_parallel_batch_is_billed_by_requested_pages_and_keeps_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = local_misses().reply(
+        Method::Post,
+        PARALLEL,
+        json_reply(200, r#"{"results":"malformed"}"#),
+    );
+    let web = Web {
+        ledger: Ledger::At(dir.path().into()),
+        ..Web::new(Arc::new(Metered(fake, false)))
+    };
+    let book = web.book_for("parallel");
+    let args = json!({"urls": [A, B], "via": "parallel"});
+    let (used, text) = match run(web, TestKeys(&["parallel"]), args) {
+        Ok(out) => (out.usage, out.data.to_string()),
+        Err(error) => (error.usage.map(|usage| *usage), error.kind),
+    };
+    assert!(text.contains("service"), "{text}");
+    let used = used.unwrap();
+    assert_eq!((used.units, used.estimated), (2.0, true));
+    let entries = book.entries(UNIX_EPOCH);
+    assert_eq!(entries.len(), 1);
+    assert_eq!((entries[0].units, entries[0].estimated), (2.0, true));
 }

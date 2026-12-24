@@ -98,7 +98,13 @@ pub(crate) fn extract(
     if let Some(units) = units {
         record(units, false);
     }
-    let pages: Vec<_> = items(&response["results"])?
+    let results = items(&response["results"]).inspect_err(|_| {
+        if units.is_none() {
+            // 数不出取到几页：按请求的页数估
+            record(urls.len() as f64, true);
+        }
+    })?;
+    let pages: Vec<_> = results
         .filter_map(|page| {
             Some(crate::search_service::Page {
                 url: text(&page["url"])?.into(),
