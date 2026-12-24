@@ -273,17 +273,8 @@ impl Engine {
     /// `engine tools`：这个调用方可用的清单（`context` 里的覆盖、web 设置照样生效）。
     /// 短版清单（`engine tools`，`docs/design.md` §1.1）：给模型的就用它。
     pub fn manifest(&self, context: &Context) -> Result<Manifest, String> {
-        self.tools(context, &["tools", "--context", "-"])
-    }
-
-    /// 长版清单（`engine tools --full`）。装着的 `engine` 比 1.2.0 旧、不认 `--full` 时报错。
-    pub fn manifest_full(&self, context: &Context) -> Result<Manifest, String> {
-        self.tools(context, &["tools", "--full", "--context", "-"])
-    }
-
-    fn tools(&self, context: &Context, args: &[&str]) -> Result<Manifest, String> {
         let input = context_json(context)?;
-        let (code, stdout, stderr) = self.run_plain(args, &input)?;
+        let (code, stdout, stderr) = self.run_plain(&["tools", "--context", "-"], &input)?;
         if code != 0 {
             return Err(format!(
                 "engine tools 出错（{code}）：{}",

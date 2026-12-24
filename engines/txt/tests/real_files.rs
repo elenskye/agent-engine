@@ -1069,7 +1069,7 @@ fn random_markdown_snippets_are_found_where_they_came_from() {
             }
             let i = rng.next(d.units.len());
             let u = &d.units[i];
-            let plain = engine_txt::markdown_plain(&u.text);
+            let plain = engine_txt::testing::markdown_plain(&u.text);
             let chars: Vec<char> = plain.chars().collect();
             if chars.len() < 12 {
                 continue;

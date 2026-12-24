@@ -79,7 +79,7 @@ fn snapshot(source: &str) -> Value {
                 "loc": u.loc,
                 "text": u.text,
                 "ids": u.ids,
-                "plain": engine_txt::markdown_plain(&u.text),
+                "plain": engine_txt::testing::markdown_plain(&u.text),
             })
         })
         .collect();

@@ -35,12 +35,6 @@ pub fn toolkit() -> &'static Toolkit<mathpix::Options> {
     &DEFAULT
 }
 
-/// 和 `toolkit_with_mathpix` 一样（`engine` 命令用后者）：和 App 一样照花钱的规矩（根 `CLAUDE.md`「五」），要问时不加 `--yes`
-/// 只报价、说明为什么。
-pub fn terminal_toolkit(options: mathpix::Options) -> Toolkit<mathpix::Options> {
-    toolkit_with_mathpix(options)
-}
-
 /// 给 App 注入 Mathpix 选项，或在同一套入口上模拟传输。单价由调用上下文的 Prices 决定。
 pub fn toolkit_with_mathpix(options: mathpix::Options) -> Toolkit<mathpix::Options> {
     let handlers = [

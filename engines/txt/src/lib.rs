@@ -74,6 +74,11 @@ pub mod testing {
     pub use crate::read::{Excerpt, READ_CHARS, Span};
     use crate::{Document, Error};
 
+    /// 一个 Markdown 单元去掉行内标记后、find 比的字。
+    pub fn markdown_plain(raw: &str) -> String {
+        crate::markdown::Plain::new(raw).text
+    }
+
     /// `Document` 的 crate 内部方法。
     pub trait DocumentExt {
         fn read(&self, span: Option<&Span>, max_chars: usize) -> Result<Excerpt, Error>;
@@ -88,13 +93,6 @@ pub mod testing {
             self.select_span(span)
         }
     }
-}
-
-/// 一个 Markdown 单元去掉行内标记后、find 比的字（对照测试用，不是公共接口）。
-#[cfg(feature = "samples")]
-#[doc(hidden)]
-pub fn markdown_plain(raw: &str) -> String {
-    markdown::Plain::new(raw).text
 }
 
 /// 引擎版本，和 `Cargo.toml` 一致。

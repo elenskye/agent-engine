@@ -154,7 +154,7 @@ fn mathpix_preparation_cannot_upload_and_zero_price_is_rejected() {
         (code, serde_json::from_slice::<Value>(&stdout).unwrap())
     };
     // the terminal follows the spend rule: $0.01 runs without --yes (no keys here, so it stops at auth, nothing sent)
-    let kit = tools::terminal_toolkit(Options {
+    let kit = tools::toolkit_with_mathpix(Options {
         transport: fake.clone(),
         ..quiet()
     });
@@ -184,7 +184,7 @@ fn mathpix_preparation_cannot_upload_and_zero_price_is_rejected() {
             estimated: false,
         })
         .unwrap();
-    let (code, reply) = terminal(&tools::terminal_toolkit(near));
+    let (code, reply) = terminal(&tools::toolkit_with_mathpix(near));
     assert_eq!(code, 3);
     assert_eq!(reply["tool"], "pdf_mathpix");
     assert_eq!(reply["quote"]["units"].as_f64(), Some(2.0));
