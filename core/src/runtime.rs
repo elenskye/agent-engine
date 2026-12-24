@@ -358,6 +358,9 @@ impl Engine {
                 why: reply["why"].as_str().map(str::to_owned),
             });
         }
+        let Some(text) = reply["text"].as_str() else {
+            return Err("engine 交回的结果读不懂".into());
+        };
         let attachments = reply["attachments"]
             .as_array()
             .into_iter()
@@ -370,7 +373,7 @@ impl Engine {
             })
             .collect();
         Ok(Called::Done(Done {
-            text: reply["text"].as_str().unwrap_or("").to_owned(),
+            text: text.to_owned(),
             data: reply["data"].clone(),
             usage: serde_json::from_value(reply["usage"].clone())
                 .ok()
@@ -516,6 +519,10 @@ impl Engine {
             let error: ToolError = serde_json::from_value(error.clone())
                 .map_err(|e| format!("engine 的错读不懂：{e}"))?;
             return Ok(Invoked::Failed(error));
+        }
+        // 叫停时没有退出码：带 `text` 的是真做完了（可能花了钱），照交；只写出报价的算取消
+        if stopped && reply.get("text").is_none() {
+            return Ok(Invoked::Failed(ToolError::of("cancelled")));
         }
         Ok(Invoked::Reply { code, reply, out })
     }
@@ -730,6 +737,63 @@ mod tests {
         let back = serde_json::to_value(tool).unwrap();
         assert!(back.get("future_field").is_none(), "{back}");
         assert!(back.get("future_list").is_none(), "{back}");
+    }
+
+    /// 写出 `reply`、再照 `then` 走的假 `engine`；`then` 里的 `$0.wrote` 是「写完了」的记号。
+    #[cfg(unix)]
+    fn fake_engine(dir: &Path, reply: &str, then: &str) -> Engine {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("fake-engine");
+        let body = format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{reply}'\n{then}\n");
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Engine::at(script)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_cut_short_is_done_only_if_the_tool_really_finished() {
+        const DONE: &str = r#"{"text":"好了","data":{},"usage":{"service":"s","unit":"u","units":1.0,"usd":0.5,"estimated":false},"next":null}"#;
+        const ASK: &str = r#"{"tool":"t","quote":{"service":"s","unit":"u","units":1.0,"usd":4.0},"why":"超过门槛","hint":""}"#;
+        const PRICED: &str = r#"{"tool":"t","quote":null,"why":null,"confirm":false}"#;
+        let context = Context::default();
+        let args = serde_json::json!({});
+
+        // 回复写完了、进程还没退时叫停：退出码是没有的
+        let dir = tempfile::tempdir().unwrap();
+        let wrote = dir.path().join("fake-engine.wrote");
+        let stop = || wrote.exists();
+        let options = Options {
+            cancelled: Some(&stop),
+            ..Options::default()
+        };
+        let hang = "touch \"$0.wrote\"; exec sleep 30";
+        let call = |reply| {
+            let _ = std::fs::remove_file(&wrote);
+            fake_engine(dir.path(), reply, hang).call("t", &args, &context, &options)
+        };
+        match call(DONE).unwrap() {
+            Called::Done(done) => assert_eq!(done.usage.unwrap().usd, 0.5),
+            other => panic!("{other:?}"),
+        }
+        match call(ASK).unwrap() {
+            Called::Failed(e) => assert_eq!(e.kind, "cancelled"),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_file(&wrote);
+        match fake_engine(dir.path(), PRICED, hang).quote("t", &args, &context, &options) {
+            Ok(Quoted::Failed(e)) => assert_eq!(e.kind, "cancelled"),
+            other => panic!("{other:?}"),
+        }
+
+        // 自己退出的：照退出码，对不上的不当成功
+        let exits = |reply, then| {
+            fake_engine(dir.path(), reply, then).call("t", &args, &context, &Options::default())
+        };
+        assert!(matches!(exits(ASK, "exit 3"), Ok(Called::Quote { .. })));
+        assert!(exits(ASK, "exit 0").is_err());
+        assert!(exits("{}", "exit 0").is_err());
     }
 
     #[cfg(unix)]
