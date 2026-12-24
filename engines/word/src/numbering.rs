@@ -256,15 +256,15 @@ fn legal(n: u32) -> String {
         .collect()
 }
 
-fn letters(n: u32, upper: bool) -> String {
-    let n = n.max(1);
-    let c = (b'a' + ((n - 1) % 26) as u8) as char;
-    let s: String = std::iter::repeat_n(c, ((n - 1) / 26 + 1) as usize).collect();
-    if upper { s.to_uppercase() } else { s }
+/// Word 的字母编号：A…Z，再 AA…ZZ（同一个字母重复）；`n` 从 1 起
+pub(crate) fn letters(n: u64) -> String {
+    let c = (b'A' + ((n - 1) % 26) as u8) as char;
+    c.to_string().repeat(((n - 1) / 26 + 1) as usize)
 }
 
-fn roman(mut n: u32) -> String {
-    const R: [(u32, &str); 13] = [
+/// 罗马数字（大写）
+pub(crate) fn roman(mut n: u64) -> String {
+    const R: [(u64, &str); 13] = [
         (1000, "M"),
         (900, "CM"),
         (500, "D"),
@@ -293,10 +293,10 @@ fn roman(mut n: u32) -> String {
 fn format_number(n: u32, fmt: &str) -> String {
     match fmt {
         "none" => String::new(),
-        "upperRoman" => roman(n),
-        "lowerRoman" => roman(n).to_lowercase(),
-        "upperLetter" => letters(n, true),
-        "lowerLetter" => letters(n, false),
+        "upperRoman" => roman(n.into()),
+        "lowerRoman" => roman(n.into()).to_lowercase(),
+        "upperLetter" => letters(n.max(1).into()),
+        "lowerLetter" => letters(n.max(1).into()).to_lowercase(),
         "decimalZero" => format!("{n:02}"),
         "chineseCounting"
         | "chineseCountingThousand"
@@ -648,7 +648,7 @@ mod tests {
         assert_eq!(chinese(105), "一百零五");
         assert_eq!(chinese(110), "一百一十");
         assert_eq!(roman(14), "XIV");
-        assert_eq!(letters(28, false), "bb");
+        assert_eq!(letters(28), "BB");
         assert_eq!(format_number(12, "decimalFullWidth"), "１２");
         assert_eq!(format_number(3, "decimalEnclosedCircleChinese"), "③");
         assert_eq!(format_number(1, "ideographTraditional"), "甲");

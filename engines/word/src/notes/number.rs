@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use roxmltree::Node;
 
 use super::{NoteKind, RefSpot, is_w, notes_in, order, ref_spots};
+use crate::numbering::{letters, roman};
 use crate::package::{Package, relationships};
 use crate::patch::{rels_path, resolve_target};
 use crate::{NS_W, Result, outline};
@@ -232,38 +233,6 @@ pub(crate) fn format(n: i64, fmt: &str) -> String {
             .into(),
         _ => n.to_string(),
     }
-}
-
-fn roman(mut n: u64) -> String {
-    const T: &[(u64, &str)] = &[
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut s = String::new();
-    for (v, r) in T {
-        while n >= *v {
-            s.push_str(r);
-            n -= v;
-        }
-    }
-    s
-}
-
-/// Word 的字母编号：A…Z，再 AA…ZZ（同一个字母重复）
-fn letters(n: u64) -> String {
-    let c = (b'A' + ((n - 1) % 26) as u8) as char;
-    c.to_string().repeat(((n - 1) / 26 + 1) as usize)
 }
 
 fn chinese(n: u64, fmt: &str) -> String {

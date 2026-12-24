@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::scan::{Ev, Model, NBH, OBJ, PARA, StoryKind};
+use crate::numbering;
 use crate::wordcount::Number;
 
 /// 一个域算出来的
@@ -196,42 +197,13 @@ fn chinese(n: i64, legal: bool) -> Option<String> {
     Some(out)
 }
 
-fn roman(mut n: i64) -> Option<String> {
-    if !(1..4000).contains(&n) {
-        return None;
-    }
-    const R: [(i64, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut s = String::new();
-    for (v, r) in R {
-        while n >= v {
-            s.push_str(r);
-            n -= v;
-        }
-    }
-    Some(s)
+fn roman(n: i64) -> Option<String> {
+    (1..4000).contains(&n).then(|| numbering::roman(n as u64))
 }
 
 fn letters(n: i64, upper: bool) -> Option<String> {
-    if n < 1 {
-        return None;
-    }
-    let c = (b'a' + ((n - 1) % 26) as u8) as char;
-    let s: String = std::iter::repeat_n(c, ((n - 1) / 26 + 1) as usize).collect();
-    Some(if upper { s.to_uppercase() } else { s })
+    let s = numbering::letters(u64::try_from(n).ok().filter(|n| *n > 0)?);
+    Some(if upper { s } else { s.to_lowercase() })
 }
 
 fn ordinal(n: i64) -> String {
@@ -348,7 +320,7 @@ pub(crate) fn note_format(n: i64, fmt: &str) -> Option<String> {
 // ---------- 算 ----------
 
 /// 中文的段（有 CJK 字）：`\p` 写「上方 / 下方」、书签不在写中文的错误
-fn cjk(s: &[char]) -> bool {
+pub(crate) fn cjk(s: &[char]) -> bool {
     s.iter()
         .any(|c| matches!(*c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF))
 }
