@@ -1,4 +1,4 @@
-//! 取正文的结果类型。位置约定见 `CLAUDE.md`「六」：标题路径 + 第几段。
+//! 取正文的结果类型。位置约定见 `docs/design.md` §9：标题路径 + 第几段。
 
 /// 取正文的方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
