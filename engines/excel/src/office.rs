@@ -39,7 +39,7 @@ pub(crate) fn recalc(
 }
 
 /// 先重算，再把 `sheets` 里每张表各导出一份 PDF（照它自己的打印设置）。没导出来的表交 `None`
-/// （空表；是不是导出失败由调用方按表里有没有东西判断）。
+/// （空表也是这样；是不是导出失败由调用方按表里有没有东西判断）。找不到表、写出的读不回来直接报错。
 pub(crate) fn print(
     office: Office,
     bytes: &[u8],
@@ -50,7 +50,7 @@ pub(crate) fn print(
     match office {
         Office::Excel => excel::print(ext, &copy, open, sheets),
         #[cfg(feature = "samples")]
-        Office::Fake => Ok(fake::print(sheets)),
+        Office::Fake => fake::print(&copy, open, sheets),
     }
 }
 
@@ -525,7 +525,7 @@ end tell
 return "ok"
 end run"#;
 
-    /// 只留这一张表显示（隐藏的表不打印），整份导出 PDF。排不出页（空表）交 `empty`。
+    /// 只留这一张表显示（隐藏的表不打印），整份导出 PDF。排不出页（空表）、导不出来都交 `failed`。
     // 只留这一张表看得见再存成 PDF（Excel 只导出看得见的表）。`visible` 是枚举，写 true / false 会报 -50；
     // 表要按序号取，`repeat with s in sheets` 拿到的引用同样会 -50。图表页在 `chart sheets` 里，另排一遍。
     const PRINT: &str = r#"on run argv
@@ -696,8 +696,15 @@ end run"#;
                 )
                 .map_err(borrowed)?;
             out.push(match done.as_str() {
-                "ok" => std::fs::read(&pdf).ok().filter(|b| !b.is_empty()),
-                _ => None,
+                "ok" if pdf.exists() => {
+                    Some(slot.read(&pdf).map_err(borrowed)?).filter(|b| !b.is_empty())
+                }
+                "ok" | "failed" => None,
+                _ => {
+                    return Err(Error::Excel(office::Error::Script(format!(
+                        "Excel 打开的这份文件里找不到「{sheet}」。"
+                    ))));
+                }
             });
         }
         Ok(out)

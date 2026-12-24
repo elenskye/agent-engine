@@ -1,8 +1,10 @@
 //! 表格打印出来的页图（设计稿 §10）：借 Excel 按表各导出一份 PDF（`office::print`），再交给 engine-pdf 画成页图
 //! （只在 Mac 上）。页码按表各自从 1 数。
 
+use crate::drawing::read_drawing;
 use crate::office::{self, Office};
-use crate::{Book, Error, Open, Result, SheetKind, Visibility};
+use crate::pkg::{Package, damaged};
+use crate::{Book, Error, Fixed, Format, Open, Result, SheetKind, Visibility};
 use serde::Serialize;
 
 /// `excel_pages` 的问法。
@@ -109,28 +111,59 @@ pub fn pages(bytes: &[u8], open: &Open<'_>, office: Office, ask: &PagesAsk) -> R
         });
     }
     let pdfs = office::print(office, bytes, open, &names)?;
-    // 没导出来的：表是空的就是 0 页；有东西却没导出来是 Excel 那边出了错，不说成空表
+    // 没导出来的：表是空的就是 0 页；有东西的、分不清的是 Excel 那边出了错，不说成空表
     for (name, pdf) in names.iter().zip(&pdfs) {
-        if pdf.is_none() && has_content(&book, name)? {
-            return Err(Error::Excel(engine_core::office::Error::Script(format!(
-                "Excel 没能把「{name}」导出成 PDF。"
-            ))));
+        if pdf.is_some() {
+            continue;
         }
+        let why = match has_content(&book, bytes, open, name) {
+            Ok(Some(false)) => continue,
+            Ok(Some(true)) => "",
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Ok(None) | Err(_) => "（也可能是空表，分不清）：别的表写 sheet 一张张看",
+        };
+        return Err(Error::Excel(engine_core::office::Error::Script(format!(
+            "Excel 没能把「{name}」导出成 PDF{why}。"
+        ))));
     }
     draw(&names, pdfs, spec, ask, open)
 }
 
-/// 表里有没有要打印的：图表页总有；工作表看有没有不空的格子。
-fn has_content(book: &Book, name: &str) -> Result<bool> {
+/// 表里有没有要打印的：图表页总有；工作表看有没有不空的格子（公式算）、画上去的东西。.xlsx、.xlsm 以外的格式
+/// 分不清图在哪张表，整份里有就交 `None`。
+fn has_content(book: &Book, bytes: &[u8], open: &Open<'_>, name: &str) -> Result<Option<bool>> {
     let i = book.index(name)?;
     if book.sheets[i].kind != SheetKind::Worksheet {
-        return Ok(true);
+        return Ok(Some(true));
     }
-    Ok(book
-        .sheet_at(i)?
-        .rows
-        .iter()
-        .any(|r| r.cells.iter().any(|c| !c.value.is_empty())))
+    let sheet = book.sheet_at(i)?;
+    if sheet.fixed.contains(&Fixed::FormControl)
+        || (sheet.rows.iter()).any(|r| r.cells.iter().any(|c| !c.is_blank()))
+    {
+        return Ok(Some(true));
+    }
+    let has = |b: &[u8], what: &[u8]| memchr::memmem::find(b, what).is_some();
+    let drawn = if book.format == Format::Xls {
+        // 绘图记录（MSODRAWINGGROUP）开头的 OfficeArtDggContainer
+        has(bytes, b"\x0f\0\0\xf0")
+    } else {
+        let pkg = Package::open(bytes, open.limits.max_part)?;
+        match book.format {
+            Format::Xlsx | Format::Xlsm => {
+                let sheets = pkg.sheets(open.cancel)?;
+                let part = sheets.iter().find(|s| s.name == name);
+                let part = part.and_then(|s| s.part.as_ref()).ok_or_else(damaged)?;
+                let mut objs = 0;
+                for r in pkg.rels(part)?.iter().filter(|r| r.is("drawing")) {
+                    objs += read_drawing(&pkg, &r.target)?.objs.len();
+                }
+                return Ok(Some(objs > 0));
+            }
+            Format::Xlsb => pkg.names.iter().any(|n| n.contains("/drawings/")),
+            _ => has(&pkg.bytes("content.xml")?.ok_or_else(damaged)?, b"<draw:"),
+        }
+    };
+    Ok((!drawn).then_some(false))
 }
 
 #[cfg(target_os = "macos")]

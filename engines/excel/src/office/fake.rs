@@ -1,11 +1,11 @@
 //! 测试用的假 Excel（feature `samples`）：让清单的例子和测试不开真的 Excel 也能把「重算、出页图」走通。
 //! 只会算同一张表里的数字、格子、`+ - * /`、括号和 `SUM(区域)`，除以 0 得 `#DIV/0!`，写着 `#REF!` 的得 `#REF!`；
-//! 别的公式（跨表、别的函数、共享公式的从属格）留着文件里存的值。每张表排一页，页上只画一个框和表的序号。
+//! 别的公式（跨表、别的函数、共享公式的从属格）留着文件里存的值。格子有值的表各排一页，页上只画一个框和表的序号。
 //! 真 Excel 的验收在 `tests/office.rs`（`#[ignore]`）。
 
 use crate::addr::parse_cell;
 use crate::pkg::{Package, Repack, repack};
-use crate::{Open, Result};
+use crate::{Book, Open, Result, SheetKind};
 use std::collections::HashMap;
 
 /// 一格算出来的：数，或错误值。
@@ -443,9 +443,20 @@ impl Parser<'_> {
     }
 }
 
-/// 每张表一页的 PDF。
-pub(super) fn print(sheets: &[String]) -> Vec<Option<Vec<u8>>> {
-    (1..=sheets.len()).map(|n| Some(pdf(n))).collect()
+/// 每张表一页的 PDF。工作表里没有一格有值的导不出来：空表就这样，只有图、只有没结果的公式的借它试导出失败。
+pub(super) fn print(
+    copy: &[u8],
+    open: &Open<'_>,
+    sheets: &[String],
+) -> Result<Vec<Option<Vec<u8>>>> {
+    let book = Book::open(copy, open)?;
+    let one = |(k, name): (usize, &String)| {
+        let i = book.index(name)?;
+        let shown = book.sheets[i].kind != SheetKind::Worksheet
+            || (book.sheet_at(i)?.rows.iter()).any(|r| r.cells.iter().any(|c| !c.value.is_empty()));
+        Ok(shown.then(|| pdf(k + 1)))
+    };
+    sheets.iter().enumerate().map(one).collect()
 }
 
 /// 一页 A4：一个框，框里写表的序号（只用 ASCII，免得要字体）。
