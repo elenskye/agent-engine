@@ -152,7 +152,7 @@ fn has_content(book: &Book, bytes: &[u8], open: &Open<'_>, name: &str) -> Result
         return Ok(Some(true));
     }
     match drawn(book, bytes, open, name) {
-        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e @ (Error::Cancelled | Error::TooLarge { .. })) => Err(e),
         // 图那部分读不懂：说不准
         found => Ok(found.unwrap_or_default()),
     }

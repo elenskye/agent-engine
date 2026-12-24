@@ -359,11 +359,10 @@ end run"#;
     pub(super) fn pages_error(stderr: &str) -> Error {
         if stderr.contains("(-1743)") {
             Error::AutomationDenied("Pages")
-        } else if stderr.contains("(-600)")
-            || stderr.contains("(-10814)")
-            || stderr.contains("(-2700)")
-        {
+        } else if stderr.contains("(-10814)") || stderr.contains("(-2700)") {
             Error::AppMissing("Pages")
+        } else if stderr.contains("(-600)") {
+            Error::Timeout("Pages 启动")
         } else {
             Error::Damaged {
                 part: Some("Pages 文稿".into()),
@@ -377,16 +376,24 @@ end run"#;
             return Err(Error::AppMissing("Pages"));
         }
         let out = s.path("out.docx");
-        let ran = run(
-            Command::new(OSASCRIPT)
-                .arg("-e")
-                .arg(EXPORT)
-                .arg(input)
-                .arg(&out),
-            PAGES_LIMIT,
-            "Pages 导出成 Word",
-            cancel,
-        )?;
+        let export = || {
+            run(
+                Command::new(OSASCRIPT)
+                    .arg("-e")
+                    .arg(EXPORT)
+                    .arg(input)
+                    .arg(&out),
+                PAGES_LIMIT,
+                "Pages 导出成 Word",
+                cancel,
+            )
+        };
+        let mut ran = export()?;
+        // 装着却说没在跑：正赶上它退出（多半是上一次导出叫它退的），等它退完再来一次
+        if ran.stderr.contains("(-600)") {
+            std::thread::sleep(Duration::from_secs(2));
+            ran = export()?;
+        }
         if !ran.ok {
             return Err(pages_error(&ran.stderr));
         }
@@ -495,6 +502,11 @@ mod tests {
             pages_error("execution error: Can’t get application id \"com.apple.Pages\". (-2700)")
                 .kind(),
             "app_missing"
+        );
+        assert_eq!(
+            pages_error("execution error: Pages got an error: Application isn’t running. (-600)")
+                .kind(),
+            "timeout"
         );
         let e = pages_error(
             "execution error: Pages got an error: The document “in.pages” could not be opened. (-10000)",

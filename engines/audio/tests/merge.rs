@@ -849,6 +849,11 @@ fn words_that_differ_only_by_a_written_space_are_not_the_same() {
         assert_eq!(text == "now here", same, "{a:?} {b:?}: {text}");
         assert_eq!(all.segments.iter().any(|s| s.seam), !same, "{a:?} {b:?}");
     }
+    // 空格记在词头上、另一片刚好没听到前一个词：还是同一个词
+    let l = raw(&[(cut - 700, "say"), (cut - 100, " hello")]);
+    let r = raw(&[(cut - 100 - next, "hello")]);
+    let all = merge(&plan, &[l, r], Precision::Sentence);
+    assert_eq!(joined(&all).trim(), "say hello");
 }
 
 /// 两片听到的一样、拆词不同：只留一份，不标切点。

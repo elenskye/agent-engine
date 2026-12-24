@@ -41,6 +41,14 @@ fn failed_exports_are_not_called_empty() {
     assert!(xml.contains("<drawing "), "{xml}");
     let e = count("a.xlsx", &with_part(&gallery, SHEET, &xml)).unwrap_err();
     assert!(e.contains("Excel 没能把"), "{e}");
+    // 图那部分超过上限：照实报，不当成分不清的
+    let (small, big) = (with_part(&gallery, SHEET, &xml), " ".repeat(300_000));
+    let part = "xl/drawings/drawing1.xml";
+    let small = with_part(&small, part, &(part_text(&small, part) + &big));
+    let mut open = Open::new("a.xlsx");
+    open.limits.max_part = 200_000;
+    let e = pages(&small, &open, Office::Fake, &PagesAsk::default()).unwrap_err();
+    assert_eq!(e.kind(), "too_large", "{e}");
     // 只有没存结果的公式
     let formula = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><f>TODAY()</f></c></row></sheetData></worksheet>"#;
     let e = count(

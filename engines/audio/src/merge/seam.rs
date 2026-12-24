@@ -49,7 +49,7 @@ fn groups(run: &[Token]) -> Vec<Group<'_>> {
             last = last.filter(|_| !chars[i].is_alphanumeric());
             keys[owner].push_str(&piece);
         } else if chars[i] == ' '
-            && i > 0
+            && i > first(owner)
             && latin(chars[i - 1])
             && chars.get(i + 1).is_some_and(|c| latin(*c))
             && i + 1 < first(owner + 1)
