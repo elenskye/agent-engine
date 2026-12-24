@@ -515,25 +515,24 @@ fn long_text_goes_to_a_file() {
     let file = dir.path().join("long.txt");
     fs::write(&file, "一二三四五六七八九十\n".repeat(500)).unwrap();
     let out = dir.path().join("out");
-    let run = engine(
-        dir.path(),
-        &[
-            "call",
-            "txt_read",
-            &args(&file, ""),
-            "--max-inline",
-            "100",
-            "--out",
-            out.to_str().unwrap(),
-        ],
-        None,
-    );
+    let params = args(&file, "");
+    let line = ["call", "txt_read", &params, "--max-inline", "100"];
+    let line = [&line[..], &["--out", out.to_str().unwrap()]].concat();
+    let run = engine(dir.path(), &line, None);
     assert_eq!(run.code, 0, "{}", run.out);
     assert!(run.out.contains("太长，只印了开头"), "{}", run.out);
     let full = out.join("txt_read-全文.md");
     let text = fs::read_to_string(&full).unwrap();
     assert!(text.chars().count() > 1000);
     assert!(run.out.chars().count() < 400, "{}", run.out);
+
+    // 同一个 --out 再来：全文改名 -2、-3，照样说清只印了开头、全文在哪
+    let run = engine(dir.path(), &line, None);
+    assert!(run.out.contains("txt_read-全文-2.md）"), "{}", run.out);
+    let run = engine(dir.path(), &[&line[..], &["--json"]].concat(), None);
+    let reply: Value = serde_json::from_str(&run.out).unwrap();
+    let path = reply["text_file"].as_str().unwrap();
+    assert!(path.ends_with("txt_read-全文-3.md"), "{path}");
 }
 
 #[cfg(target_os = "macos")]

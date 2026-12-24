@@ -695,7 +695,7 @@ fn call(
         Err(error) => return (code_of(&error), Reply::Error(error)),
     };
     // 太长的全文当成一个附件写出去，只留开头
-    let mut full_text = None;
+    let mut cut_short = false;
     if let Some(max) = options.max_inline
         && output.text.chars().count() > max
     {
@@ -704,14 +704,13 @@ fn call(
             .char_indices()
             .nth(max)
             .map_or(output.text.len(), |(i, _)| i);
-        let filename = format!("{name}-全文.md");
         output.attachments.push(Attachment {
-            filename: filename.clone(),
+            filename: format!("{name}-全文.md"),
             mime_type: "text/markdown".into(),
             content: AttachmentContent::Bytes(output.text.clone().into_bytes()),
         });
         output.text.truncate(cut);
-        full_text = Some(filename);
+        cut_short = true;
     }
     let attachments = if output.attachments.is_empty() {
         Vec::new()
@@ -731,12 +730,11 @@ fn call(
             }
         }
     };
-    let full_text = full_text.and_then(|filename| {
-        attachments
-            .iter()
-            .find(|a| a["path"].as_str().is_some_and(|p| p.ends_with(&filename)))
-            .and_then(|a| a["path"].as_str().map(ToOwned::to_owned))
-    });
+    // 全文是最后一个附件；同名时会改名，所以取写出去的真实路径
+    let full_text = attachments
+        .last()
+        .filter(|_| cut_short)
+        .and_then(|a| a["path"].as_str().map(ToOwned::to_owned));
     output.attachments.clear();
     (
         0,
