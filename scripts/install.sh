@@ -1,7 +1,17 @@
 #!/bin/sh
 # 装 engine 命令：编 release 版，放到 ~/.local/bin/engine（ENGINE_BIN_DIR 可换地方）。发新版后重跑一次。
 # Mac 上找得到 PDFium 静态库（local/pdf/pdfium/，或 PDFIUM_STATIC_LIB_PATH）就带上 pdfium，找不到就装不带的。
+#   ./scripts/install.sh --dev   开发版，不碰正式装的：ENGINE_BIN_DIR=<仓库>/local/bin，
+#                                ENGINE_AUDIO_DIR=<仓库>/local/audio/engine
 set -eu
+case "$#:${1:-}" in
+  0:) dev=false ;;
+  1:--dev) dev=true ;;
+  *)
+    echo "用法：install.sh [--dev]" >&2
+    exit 2
+    ;;
+esac
 # 环境变量里写的相对路径照调用时所在的文件夹算（运行时也这么找），进仓库之前先换成绝对的
 for name in ENGINE_AUDIO_DIR ENGINE_BIN_DIR PDFIUM_STATIC_LIB_PATH; do
   eval "value=\${$name:-}"
@@ -11,6 +21,10 @@ for name in ENGINE_AUDIO_DIR ENGINE_BIN_DIR PDFIUM_STATIC_LIB_PATH; do
   esac
 done
 cd "$(dirname "$0")/.."
+if $dev; then
+  ENGINE_AUDIO_DIR="$PWD/local/audio/engine"
+  ENGINE_BIN_DIR="$PWD/local/bin"
+fi
 
 features=render
 if [ "$(uname)" = Darwin ]; then
@@ -66,6 +80,10 @@ fi
 mv -f "$dir/.engine.new" "$dir/engine"
 "$dir/engine" version --json
 
+if $dev; then
+  echo "开发版在 $dir/engine；用它转写时要给 ENGINE_AUDIO_DIR=$ENGINE_AUDIO_DIR。"
+  exit 0
+fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) echo "注意：$dir 不在 PATH 里。把 export PATH=\"$dir:\$PATH\" 加进 shell 的配置文件（如 ~/.zshrc）。" >&2 ;;
