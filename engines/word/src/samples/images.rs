@@ -4,10 +4,12 @@
 //! GIF + 带 SEQ 域的图题；链接的外部图；JPEG + 图题；文本框里的图（`mc:AlternateContent`，兼容副本里有同一张）；
 //! 页眉里的图（又和第一张共用部件）；结尾。全部虚构。
 
-use super::{DECL, EXTRA_NS, RELS_NS, W_NS_DECL, p, r, rel, run, sid, styles_xml, text_box};
+use super::{
+    DECL, EXTRA_NS, RELS_NS, W_NS_DECL, p, png_file, r, rel, run, sid, styles_xml, text_box,
+};
 use crate::package::Package;
 
-/// 一张条纹 PNG（不压缩的 deflate）；`ppm` 是每米几个像素（写 pHYs），不给不写
+/// 一张条纹 PNG；`ppm` 是每米几个像素（写 pHYs），不给不写
 pub fn png_image(w: u32, h: u32, ppm: Option<u32>) -> Vec<u8> {
     let mut raw = Vec::new();
     for y in 0..h {
@@ -21,57 +23,7 @@ pub fn png_image(w: u32, h: u32, ppm: Option<u32>) -> Vec<u8> {
             });
         }
     }
-    let mut z = vec![0x78, 0x01];
-    let chunks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, chunk) in chunks.iter().enumerate() {
-        z.push(u8::from(i + 1 == chunks.len()));
-        let len = chunk.len() as u16;
-        z.extend_from_slice(&len.to_le_bytes());
-        z.extend_from_slice(&(!len).to_le_bytes());
-        z.extend_from_slice(chunk);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for &x in &raw {
-        a = (a + x as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
-    let crc = |data: &[u8]| -> u32 {
-        let mut c = !0u32;
-        for &x in data {
-            c ^= x as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    (c >> 1) ^ 0xedb8_8320
-                } else {
-                    c >> 1
-                };
-            }
-        }
-        !c
-    };
-    let chunk = |ty: &[u8], data: &[u8]| -> Vec<u8> {
-        let mut out = (data.len() as u32).to_be_bytes().to_vec();
-        let mut td = ty.to_vec();
-        td.extend_from_slice(data);
-        out.extend_from_slice(&td);
-        out.extend_from_slice(&crc(&td).to_be_bytes());
-        out
-    };
-    let mut ihdr = w.to_be_bytes().to_vec();
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
-    out.extend(chunk(b"IHDR", &ihdr));
-    if let Some(p) = ppm {
-        let mut d = p.to_be_bytes().to_vec();
-        d.extend_from_slice(&p.to_be_bytes());
-        d.push(1);
-        out.extend(chunk(b"pHYs", &d));
-    }
-    out.extend(chunk(b"IDAT", &z));
-    out.extend(chunk(b"IEND", &[]));
-    out
+    png_file(w, h, &raw, ppm)
 }
 
 /// 测试和工具清单例子用的小图片：（`samples/images/` 下的文件名，字节）。文件进 Git，`tests/images.rs` 核对它们和这里一样

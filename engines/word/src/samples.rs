@@ -462,7 +462,7 @@ fn notes_xml(kind: &str, style_text: &str, style_ref: &str, notes: &[(u32, &str)
     s
 }
 
-/// 一个 160×90 的 PNG（不压缩的 deflate 块），内容是简单的条纹图。
+/// 一个 160×90 的 PNG，内容是简单的条纹图。
 pub fn png() -> Vec<u8> {
     let (w, h) = (160u32, 90u32);
     let mut raw = Vec::new();
@@ -477,6 +477,11 @@ pub fn png() -> Vec<u8> {
             });
         }
     }
+    png_file(w, h, &raw, None)
+}
+
+/// 原始扫描行（每行前带过滤字节的 RGB）写成 PNG，不压缩；`ppm` 是每米几个像素（写 pHYs），不给不写
+fn png_file(w: u32, h: u32, raw: &[u8], ppm: Option<u32>) -> Vec<u8> {
     let mut z = vec![0x78, 0x01];
     for (i, chunk) in raw.chunks(65535).enumerate() {
         let last = (i + 1) * 65535 >= raw.len();
@@ -487,7 +492,7 @@ pub fn png() -> Vec<u8> {
         z.extend_from_slice(chunk);
     }
     let (mut a, mut b) = (1u32, 0u32);
-    for &x in &raw {
+    for &x in raw {
         a = (a + x as u32) % 65521;
         b = (b + a) % 65521;
     }
@@ -519,6 +524,12 @@ pub fn png() -> Vec<u8> {
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
     out.extend(chunk(b"IHDR", &ihdr));
+    if let Some(p) = ppm {
+        let mut d = p.to_be_bytes().to_vec();
+        d.extend_from_slice(&p.to_be_bytes());
+        d.push(1);
+        out.extend(chunk(b"pHYs", &d));
+    }
     out.extend(chunk(b"IDAT", &z));
     out.extend(chunk(b"IEND", &[]));
     out
