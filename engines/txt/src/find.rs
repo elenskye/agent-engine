@@ -56,8 +56,8 @@ pub(crate) fn find_by<L>(
 /// 按正则找：在单元原样的文字上找（Markdown 带记号，`docs/decisions.md`「正则在原样的文字上找」）。
 ///
 /// - 一行太长切成的几块连起来找，跨块的也找得到；
-/// - 范围从一行（或 EPUB 一块）中间起时，前面那一个字也交给正则当上文，`^`、`\b` 照原文判断（不会在范围起点算行首）；
-///   从那个字起的一处不算（命中要整个在范围里）。
+/// - 范围从一行（或 EPUB 一块）中间起时，前面那一个字也交给正则当上文，`^`、`\b` 照原文判断（不会在范围起点算行首），
+///   命中只从范围里起。
 fn find_regex<L>(
     doc: &Document,
     query: &Query,
@@ -65,12 +65,7 @@ fn find_regex<L>(
     cancel: &Cancel,
     at: impl Fn(&crate::Unit, Loc) -> L,
 ) -> Result<Found<L>, Error> {
-    // 多要一处：上文那个字起的一处去掉以后还够数
-    let wide = Query {
-        max_hits: query.max_hits.saturating_add(1),
-        ..query.clone()
-    };
-    let mut finder: Finder<Option<L>> = Finder::regex(&wide).map_err(Error::BadQuery)?;
+    let mut finder = Finder::regex(query).map_err(Error::BadQuery)?;
     let entries = doc.scoped(span)?;
     let line = |i: usize| match &doc.units[i].loc {
         Loc::Lines { first, last } | Loc::Section { first, last, .. } if first == last => {
@@ -78,7 +73,6 @@ fn find_regex<L>(
         }
         _ => None,
     };
-    let mut dropped = 0;
     let mut k = 0;
     while k < entries.len() {
         if k % 256 == 0 {
@@ -114,11 +108,7 @@ fn find_regex<L>(
             joined.push_str(t);
         }
         let unit = &doc.units[i];
-        finder.scan(&joined, unit.source, |r| {
-            if r.start < cut {
-                dropped += 1;
-                return None;
-            }
+        finder.scan_regex(&joined, cut, unit.source, |r| {
             let &(from, u, off, len) = pieces
                 .iter()
                 .rev()
@@ -127,34 +117,12 @@ fn find_regex<L>(
             let start = r.start - from;
             let end = (r.end - from).min(len);
             let unit = &doc.units[u];
-            Some(at(unit, unit.locate(start + off..end + off)))
+            at(unit, unit.locate(start + off..end + off))
         });
         k = j;
     }
     cancel.check()?;
-    let found = finder.finish();
-    // 上文那个字起的一处只可能是第一组的第一处，那时还没列满，`locate` 一定调到了，total 减得准
-    let total = found.total.saturating_sub(dropped);
-    let mut hits: Vec<_> = found
-        .hits
-        .into_iter()
-        .filter_map(|h| {
-            Some(engine_core::find::Hit {
-                location: h.location?,
-                before: h.before,
-                matched: h.matched,
-                after: h.after,
-                how: h.how,
-                source: h.source,
-            })
-        })
-        .collect();
-    hits.truncate(query.max_hits);
-    Ok(Found {
-        truncated: total > hits.len(),
-        hits,
-        total,
-    })
+    Ok(finder.finish())
 }
 
 #[cfg(test)]

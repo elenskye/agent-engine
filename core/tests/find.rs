@@ -307,3 +307,20 @@ fn regex_finds_on_the_original_text() {
     f.scan("abc", Source::Text, |r| r.start);
     assert_eq!(f.finish().total, 0);
 }
+
+#[cfg(feature = "regex")]
+#[test]
+fn a_regex_scan_from_the_middle_only_looks_back() {
+    let scan = |pattern: &str, text: &str, from: usize| {
+        let mut finder = Finder::regex(&Query::new(pattern)).unwrap();
+        finder.scan_regex(text, from, Source::Text, |r| r);
+        let hits = finder.finish().hits.into_iter();
+        hits.map(|h| h.location).collect::<Vec<Range<usize>>>()
+    };
+    assert_eq!(scan(r"\s*abc", "\nabc", 1), [1..4]);
+    assert_eq!(scan("^abc", "\nabc", 1), [1..4]);
+    assert!(scan("^abc|\\babc", "xabc", 1).is_empty());
+    // 空匹配跳过，中文按字挪
+    assert_eq!(scan("a*", "河a桥aa", 0), [3..4, 7..9]);
+    assert!(scan("a*", "", 0).is_empty());
+}

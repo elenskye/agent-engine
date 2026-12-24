@@ -168,22 +168,8 @@ impl<L> Finder<L> {
     /// locate 收到当前单元原文中的 UTF-8 字节区间，可在引擎中映射到页框、行号等。
     pub fn scan(&mut self, text: &str, source: Source, mut locate: impl FnMut(Range<usize>) -> L) {
         #[cfg(feature = "regex")]
-        if let Some(pattern) = &self.pattern {
-            for m in pattern.find_iter(text).filter(|m| !m.is_empty()) {
-                self.phrase_total += 1;
-                if self.phrase_hits.len() < self.max_hits {
-                    let location = locate(m.range());
-                    self.phrase_hits.push(hit(
-                        text,
-                        m.range(),
-                        self.context,
-                        location,
-                        Match::Regex,
-                        source,
-                    ));
-                }
-            }
-            return;
+        if self.pattern.is_some() {
+            return self.scan_regex(text, 0, source, locate);
         }
         if self.phrase.is_empty() {
             return;
@@ -234,6 +220,44 @@ impl<L> Finder<L> {
                         source,
                     ));
                 }
+            }
+        }
+    }
+
+    /// 照正则找，只要从 `from`（字的边界）起的：前面的字只给 `^`、`\b` 当上文，不进命中。不是 [`Finder::regex`] 建的什么也不找。
+    #[cfg(feature = "regex")]
+    pub fn scan_regex(
+        &mut self,
+        text: &str,
+        from: usize,
+        source: Source,
+        mut locate: impl FnMut(Range<usize>) -> L,
+    ) {
+        let Some(pattern) = &self.pattern else {
+            return;
+        };
+        let mut at = from;
+        while let Some(m) = pattern.find_at(text, at) {
+            at = m.end();
+            if m.is_empty() {
+                // 空匹配不算，往后挪一个字
+                match text[at..].chars().next() {
+                    Some(ch) => at += ch.len_utf8(),
+                    None => return,
+                }
+                continue;
+            }
+            self.phrase_total += 1;
+            if self.phrase_hits.len() < self.max_hits {
+                let location = locate(m.range());
+                self.phrase_hits.push(hit(
+                    text,
+                    m.range(),
+                    self.context,
+                    location,
+                    Match::Regex,
+                    source,
+                ));
             }
         }
     }

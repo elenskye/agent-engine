@@ -92,3 +92,28 @@ fn a_range_from_the_middle_of_a_line_is_not_a_line_start() {
     let hits = regex(&d, "章第", Some(&from)).unwrap();
     assert!(hits.is_empty());
 }
+
+#[test]
+fn text_before_the_range_does_not_swallow_a_hit() {
+    // 范围外的换行、字只当上文，不进命中
+    let d = doc("a.txt", "first\nabc\n");
+    let line = Span::lines("2").unwrap();
+    for pattern in [r"\s*abc", r"^abc", r"\babc\b"] {
+        let hits = regex(&d, pattern, Some(&line)).unwrap();
+        assert_eq!(hits, [("第 2 行".into(), "abc".into())], "{pattern}");
+    }
+    let d = doc("a.txt", "第一章第二章\n");
+    let from = Span::lines("1").unwrap().at_column(4);
+    let hits = regex(&d, "章?第二章", Some(&from)).unwrap();
+    assert_eq!(hits, [("第 1 行".into(), "第二章".into())]);
+    // 英文字从中间起不算词头
+    let d = doc("a.txt", "xabc abc\n");
+    let from = Span::lines("1").unwrap().at_column(2);
+    assert_eq!(regex(&d, r"\babc", Some(&from)).unwrap().len(), 1);
+    // 长行从后一块起：那块的开头也不是行首
+    let long = format!("{}。{}", "甲".repeat(1990), "乙".repeat(1500));
+    let d = doc("a.txt", &format!("{long}\n"));
+    let from = Span::lines("1").unwrap().at_column(1992);
+    assert!(regex(&d, "^乙", Some(&from)).unwrap().is_empty());
+    assert_eq!(regex(&d, "。?乙", Some(&from)).unwrap().len(), 20);
+}
