@@ -422,6 +422,7 @@ fn begin(
         answered: None,
         token_usd: payer.rate.tokens,
         agreed: false,
+        reported: None,
     };
     let mut original = draft.cloud();
     let overlapping = original
@@ -589,12 +590,12 @@ fn commit_answer(
     prior_estimated: bool,
     new_request: bool,
 ) -> Result<(), Error> {
-    let (actual, settled) = known_usage(draft, paid, answer.used, payer);
+    let (actual, pending) = known_usage(draft, paid, answer.used, payer);
     let mut raw = answer.raw;
     raw.usage = Some(actual.clone());
     draft.commit_paid(raw, &paid.id, actual.clone())?;
     draft.point(Point::Finish)?;
-    if !settled {
+    if pending.is_some() {
         settle_actual(payer, paid, &actual, prior_estimated, new_request)?;
     }
     draft.remove_paid(&paid.id, true)
@@ -608,15 +609,17 @@ fn bill(
     prior_estimated: bool,
     new_request: bool,
 ) -> Result<(), Error> {
-    let (actual, settled) = known_usage(draft, paid, used, payer);
+    let (mut actual, Some(reported)) = known_usage(draft, paid, used, payer) else {
+        return Ok(());
+    };
+    // 只差时长的也等一等：钱准了，要记的秒数还没有。
+    actual.estimated |= reported.seconds.is_none();
     let mut cloud = draft.cloud();
-    if settled
-        || cloud
-            .billed
-            .insert(paid.id.clone(), actual.clone())
-            .as_ref()
-            == Some(&actual)
-    {
+    for p in cloud.requests.iter_mut().filter(|p| p.id == paid.id) {
+        p.reported = actual.estimated.then_some(reported);
+    }
+    cloud.billed.insert(paid.id.clone(), actual.clone());
+    if cloud == draft.cloud() {
         return Ok(());
     }
     draft.save_cloud(cloud, Point::Billed)?;
@@ -625,14 +628,30 @@ fn bill(
     }
     settle_actual(payer, paid, &actual, prior_estimated, new_request)
 }
-/// 眼下最准的用量，和是不是已经照它结清：记过准数的用记的，只记过估值的等到准数就换。
-fn known_usage(draft: &Draft<'_>, paid: &Paid, used: Reported, payer: &Payer<'_>) -> (Usage, bool) {
-    let now = payer.rate.settled(paid, used);
-    match draft.cloud().billed.remove(&paid.id) {
-        Some(known) if !known.estimated => (known, true),
-        Some(known) if now.estimated => (known, false),
-        _ => (now, false),
+/// 眼下最准的用量，和到现在报过的：时长、token 可能分几次报，各取最新的。记过准数的已经照它结清，
+/// 不再换，报过的给 `None`。
+fn known_usage(
+    draft: &Draft<'_>,
+    paid: &Paid,
+    used: Reported,
+    payer: &Payer<'_>,
+) -> (Usage, Option<Reported>) {
+    let mut cloud = draft.cloud();
+    let known = cloud.billed.remove(&paid.id);
+    if let Some(known) = known.as_ref().filter(|u| !u.estimated) {
+        return (known.clone(), None);
     }
+    let before = cloud.requests.iter().find(|p| p.id == paid.id);
+    let before = before.and_then(|p| p.reported).unwrap_or(Reported {
+        // 1.7.0 只记了用量：秒数和估值不同，就是报过的
+        seconds: known.map(|u| u.units).filter(|s| *s != paid.estimate.units),
+        tokens: None,
+    });
+    let reported = Reported {
+        seconds: used.seconds.or(before.seconds),
+        tokens: used.tokens.or(before.tokens),
+    };
+    (payer.rate.settled(paid, reported), Some(reported))
 }
 fn settle_actual(
     payer: &mut Payer<'_>,
@@ -905,16 +924,16 @@ fn long_file<'pcm>(
                 // 任务没了，结果再也取不到：去掉任务编号，等用户同意才重做。没见过成功的，估值留着。
                 Ok(Task::Missing | Task::Failed { .. }) => {
                     let mut cloud = draft.cloud();
-                    let billed = cloud.billed.get(&paid.id).cloned();
+                    let charged = cloud.billed.contains_key(&paid.id);
+                    let (actual, pending) = known_usage(draft, &paid, Reported::default(), payer);
                     for p in cloud.requests.iter_mut().filter(|p| p.id == paid.id) {
                         p.task = None;
                     }
                     cloud.upload = None;
                     draft.save_cloud(cloud, Point::Settled)?;
-                    if let Some(actual) = billed.as_ref().filter(|u| u.estimated) {
-                        settle_actual(payer, &paid, actual, prior_estimated, new_request)?;
+                    if charged && pending.is_some() {
+                        settle_actual(payer, &paid, &actual, prior_estimated, new_request)?;
                     }
-                    let charged = billed.is_some();
                     let why = if charged {
                         ""
                     } else {

@@ -180,6 +180,17 @@ pub struct Paid {
     /// 结果不明，用户同意过重发，在等同一片盖住的另几笔。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agreed: bool,
+    /// 百炼说转成功了、用量还没报齐的：到现在报过的。1.7.0 的状态里没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<Reported>,
+}
+/// 文件转写里服务回报的用量，没报的是 `None`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reported {
+    pub seconds: Option<f64>,
+    /// 输入、输出 token。
+    pub tokens: Option<[u64; 2]>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

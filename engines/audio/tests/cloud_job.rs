@@ -40,6 +40,7 @@ struct Fixture {
     cloud: Arc<FakeCloud>,
     cancel: Cancel,
     price: f64,
+    tokens: Option<[f64; 2]>,
     change_on_open: bool,
 }
 
@@ -96,6 +97,7 @@ impl Fixture {
             cloud,
             cancel: Cancel::new(),
             price: 0.01,
+            tokens: None,
             change_on_open: false,
         }
     }
@@ -104,7 +106,7 @@ impl Fixture {
             service: self.settings.route.clone(),
             unit: "second".into(),
             usd_per_unit: self.price,
-            tokens: None,
+            tokens: self.tokens,
         }
     }
     fn job<'a>(&'a self, store: Option<&'a Store>, after: Option<&'a str>, fresh: bool) -> Job<'a> {
@@ -2354,6 +2356,103 @@ fn an_estimated_cost_waits_for_the_reported_one() {
     assert!(f.run(Some(&broken), None, false, None, 0.02).0.is_err());
     assert_eq!(f.store.forget(&f.settings.recording).unwrap().removed, 1);
     close(f.money(), 0.02);
+}
+
+/// 估的是 2 秒 $0.02，准数是 1 秒、$0.005：时长和 token 分两次报，合起来才是。
+const REPORTED: [&str; 2] = [
+    r#"{"duration":1}"#,
+    r#"{"input_tokens":3,"output_tokens":1}"#,
+];
+fn reported(usage: &str) -> Reply {
+    let usage: serde_json::Value = serde_json::from_str(usage).unwrap();
+    response(
+        200,
+        serde_json::json!({"output":{"task_status":"SUCCEEDED","results":[{"subtask_status":"SUCCEEDED","transcription_url":"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/fake/result.json"}]},"usage":usage}),
+    )
+}
+fn expired() -> (Http, Reply) {
+    (Http::Fetch, response(403, serde_json::json!({})))
+}
+/// 每一项是一次查询，查到了却都取不回结果，最后一项除外；取不回两次就交回一次。
+fn token_priced(polls: &[&str]) -> Fixture {
+    let mut steps = vec![];
+    for (i, usage) in polls.iter().enumerate() {
+        steps.push((Http::Poll, reported(usage)));
+        if i + 1 < polls.len() {
+            steps.push(expired());
+        }
+    }
+    let mut f = Fixture::new(long_identity(Region::Beijing), scripted(steps), 2);
+    f.tokens = Some([0.001, 0.002]);
+    f
+}
+fn settled_exactly_once(f: &Fixture) {
+    let entries = f.ledger.book("audio", "bailian").entries(UNIX_EPOCH);
+    close(entries.iter().map(|e| e.units).sum(), 1.0);
+    close(f.money(), 0.005);
+    assert!(!entries.last().unwrap().estimated);
+    assert_eq!(f.requests(), 1);
+}
+
+#[test]
+fn seconds_and_tokens_reported_apart_are_put_together() {
+    let [seconds, tokens] = REPORTED;
+    for (first, second) in [(seconds, tokens), (tokens, seconds)] {
+        // 同一次调用里
+        let f = token_priced(&[first, second]);
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+        done(out);
+        close(spent.usd, 0.005);
+        assert_eq!((spent.units, spent.estimated), (1.0, false));
+        settled_exactly_once(&f);
+
+        // 隔一次调用；准了以后再报的不改它
+        let f = token_priced(&[first, first, second, r#"{"duration":9}"#, second]);
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.02);
+        assert!(out.unwrap_err().retry());
+        close(spent.usd, 0.02);
+        assert!(spent.estimated);
+        close(f.money(), 0.02);
+        let (out, spent) = f.run(Some(&f.store), None, false, None, 0.0);
+        assert!(out.unwrap_err().retry());
+        close(spent.usd, -0.015);
+        settled_exactly_once(&f);
+        done(f.run(Some(&f.store), None, false, None, 0.0).0);
+        settled_exactly_once(&f);
+    }
+}
+
+#[test]
+fn usage_reported_apart_survives_a_crash() {
+    let [seconds, tokens] = REPORTED;
+    for (first, second) in [(seconds, tokens), (tokens, seconds)] {
+        for point in STATE_WRITES {
+            // 第二次报的正在记，断了；再查时又只报了一样
+            let f = token_priced(&[first, first, second, second]);
+            assert!(f.run(Some(&f.store), None, false, None, 0.02).0.is_err());
+            let broken = broken_at(&f.store, FaultPoint::Billed, point);
+            assert!(f.run(Some(&broken), None, false, None, 0.0).0.is_err());
+            drop(broken);
+            close(f.money(), 0.02);
+            done(f.run(Some(&f.store), None, false, None, 0.0).0);
+            settled_exactly_once(&f);
+        }
+    }
+}
+
+#[test]
+fn a_cost_written_by_1_7_0_takes_the_missing_half() {
+    let [seconds, tokens] = REPORTED;
+    let f = token_priced(&[seconds, seconds, tokens]);
+    assert!(f.run(Some(&f.store), None, false, None, 0.02).0.is_err());
+    // 那时只记用量，不记报过什么
+    edit_state(&f, |v| {
+        let paid = v["cloud"]["requests"][0].as_object_mut().unwrap();
+        assert!(paid.remove("reported").is_some());
+        assert_eq!(v["cloud"]["billed"].as_object().unwrap().len(), 1);
+    });
+    done(f.run(Some(&f.store), None, false, None, 0.0).0);
+    settled_exactly_once(&f);
 }
 
 #[test]

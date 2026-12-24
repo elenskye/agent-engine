@@ -126,6 +126,7 @@ mod tests {
             answered: None,
             token_usd: rate.tokens,
             agreed: false,
+            reported: None,
         };
         // 实测的一片：270 秒，3371 个输入、1652 个输出
         let exact = rate.settled(

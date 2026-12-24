@@ -21,6 +21,7 @@ use crate::{
     transcript::Precision,
 };
 
+pub use crate::store::Reported;
 pub use bailian::{Flash, LongFile};
 pub use openai::OpenAi;
 
@@ -135,14 +136,6 @@ pub struct Answer {
     /// 一片的原始结果；`usage` 留空，由上层按 `used` 结清。
     pub raw: Raw,
     pub used: Reported,
-}
-
-/// 文件转写里服务回报的用量，没报的是 `None`。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Reported {
-    pub seconds: Option<f64>,
-    /// 输入、输出 token。
-    pub tokens: Option<[u64; 2]>,
 }
 
 /// 分片的付费后端：一片 PCM → 一个请求。
