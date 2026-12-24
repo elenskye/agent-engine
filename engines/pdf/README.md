@@ -4,7 +4,7 @@ Mac PDF 引擎（Rust 库 + 给 Agent 的工具包，命令行是仓库根的 `e
 
 ## 能做什么
 
-- **取字**：逐页取文字层并标明这一页是什么情况，页码是原文件的物理页码、另给页标签，默认附页图。开了 `pdfium` 时补回部分期刊取丢的连字、换掉被切碎的文字层。
+- **取字**：逐页取文字层并标明这一页是什么情况，默认附页图。开了 `pdfium` 时补回部分期刊取丢的连字、换掉被切碎的文字层。
 - **查找**：统一归一化的查找，交回原文、页码和每行的坐标框；扫描页用可搜索层或现做识别。
 - **本机 OCR**：macOS Vision，断网也行；简体、繁体、英文，多栏按阅读顺序拼好，另给每行的置信度和位置。
 - **可搜索扫描件**：在扫描页写入和原字对齐的不可见文字层，「预览」、PDF.js 里能搜、能复制。
@@ -26,14 +26,6 @@ engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v<版本
 
 每版接口变化见根上的 `CHANGELOG.md`。工具包怎么接（文件、密码、确认、价格、账本）见 [docs/toolkit.md](docs/toolkit.md)。
 
-## 编辑示例
-
-```bash
-engine call pdf_edit '{"file":"samples/out/mixed.pdf","pages":[{"source":0,"page":4},{"source":0,"page":1}]}'
-```
-
-输出为两页 PDF 附件。标注、填表、目录等写法见 `engine describe pdf_edit`。
-
 ## 开发
 
 PDFium 预编译静态库（libviprs 的 chromium/8085，macOS arm64）放在仓库根的 `local/pdf/pdfium/`，在仓库根跑：
@@ -50,8 +42,10 @@ curl -fL https://github.com/libviprs/libviprs-dep/releases/download/pdfium-8085/
 ## 样本和读取验证
 
 ```bash
+cd engines/pdf                                            # 这一节的命令都在这里跑
 cargo run --features samples --example pdf_samples        # 生成样本到 samples/out/
 cargo run --release --example pdf_probe -- samples/out/mixed.pdf --pages 1-10 --ocr --text --render samples/out/probe
+engine call pdf_edit '{"file":"samples/out/mixed.pdf","pages":[{"source":0,"page":4},{"source":0,"page":1}]}'   # 交回两页的新 PDF
 ```
 
 `pdf_probe` 逐页打印页码、标签、分类、字数和耗时：`--ocr` 为缺少可用文字层的页启用本机识别，`--text` 打印文字，`--render` 写出页图，`--labels` 只列页标签。调用方的测试可以开 `samples` feature 拿样本字节和已知文字。样本清单见 `docs/design.md` §7.1。
@@ -65,4 +59,4 @@ cargo run --release --example pdf_probe -- samples/out/mixed.pdf --mathpix 8 --t
 cargo test --features samples --test mathpix_live -- --ignored
 ```
 
-规则见根上的 `CLAUDE.md` 和本目录的 `CLAUDE.md`；设计 `docs/design.md`，决定 `docs/decisions.md`。
+规则见根上和本目录的 `CLAUDE.md`；设计 `docs/design.md`，决定 `docs/decisions.md`。

@@ -26,7 +26,7 @@ let output = kit.call("pdf_read", &args, &ctx)?;
 | `prices` | 改单价时填，Mathpix 是服务 `Mathpix`、单位 `page` |
 | `progress` | 本机长任务按页报，Mathpix 按服务状态报 |
 
-结果：`text` 是给模型的 Markdown，`data` 是结构化结果，`attachments` 是页图、新 PDF、识别件（存到哪由调用方定），`next` 原样作为下一次参数。`pdf_read`、`pdf_ocr`、`pdf_find` 的结果里可能有一句换工具的提示（design §2.4），原样交给模型。失败看 `ToolError` 的 `kind`、`message`、`hint`、`retry`，花了钱的失败带 `usage`。
+结果照 core `docs/design.md` §2，`next` 原样作为下一次参数。`pdf_read`、`pdf_ocr`、`pdf_find` 的结果里可能有一句换工具的提示（design §2.4），原样交给模型。
 
 **把查找结果画到页上**：`pdf_find` 的 `data` 是 `Found<find::Location>`（`Found` 来自 engine-core）：每处给物理页码、页标签、`rects`（PDF 坐标）。`rects` 可能为空（框核实不了），这时照样能跳到那一页。画到页图上用 `Document::page_box(page)?.on_image(&rect)`（左上原点、按比例）；PDF.js 里用 `convertToPdfPoint` 的同一坐标系。
 
@@ -54,7 +54,7 @@ let output = kit.call("pdf_read", &args, &ctx)?;
 - `pdf_redact` 只涂页面内容：文件信息、书签、附件可能另存了同一段内容，确认时告诉用户。改过的文件数字签名失效。
 - `pdf_mathpix` 只上传确认过的那几页（升序去重）、不上传加密 PDF；报价和执行之间要保持同一份文件内容。
 - **要不要问由引擎定**（engine-core `spend`，这里再导出成 `mathpix::spend`）：`call` 要问时经 `Ctx.approve` 问，不同意就一个请求都不发；先弹卡片的用 `prepare` 交回的 `needs_confirm()`、`why()`，同意后 `run(prepared.approve(), …)`，要确认却没 `approve` 的报 `denied`。`pdf_mathpix_quote` 的结果带 `ask`、`why`。
-- **账本**：每次真正上传记一行进所有调用方共用的 `<底>/engine-pdf/mathpix-ledger.jsonl`（底默认 `~/Library/Application Support`，`ENGINE_LEDGER_DIR` 可改；模拟的传输不记）。`Options.app` 写调用方的名字，报告花了多少用 `Options::book().entries(起点)`；调用方不另记。开发版和测试设 `Options.ledger` 为 `Ledger::At(底)` 或 `Ledger::Off`；`toolkit_with_mathpix` 把同一份交给工具包。
+- **账本**：每次真正上传记一行进 `<底>/engine-pdf/mathpix-ledger.jsonl`（底见 core `docs/design.md` §14.5；模拟的传输不记）。`Options.app` 写调用方的名字，报告花了多少用 `Options::book().entries(起点)`；调用方不另记。开发版和测试设 `Options.ledger` 为 `Ledger::At(底)` 或 `Ledger::Off`；`toolkit_with_mathpix` 把同一份交给工具包。
 - **日志**：引擎把 `log` 的编译期上限设成 DEBUG（`decisions.md`「Mathpix」），Cargo 统一 feature，同一构建里调用方自己的 TRACE 日志也没了。
 
 ## 不经工具包的 Mathpix 流程
@@ -63,7 +63,7 @@ let output = kit.call("pdf_read", &args, &ctx)?;
 
 ## 命令行
 
-站主在 Pith 设置里按调用方关掉的工具（core `docs/design.md` §14）不在清单里、调了报 `disabled`；App 读清单和调用时都在 context 里交 `caller`（`pith`、`pomelo`，或替哪家外部 Agent 代调）。默认值：§14.2。
+工具开关、context 的 `caller` 见 core `docs/design.md` §14。
 
 ```sh
 engine describe pdf_find
@@ -72,7 +72,7 @@ printf '{"keys":{"mathpix_app_id":"%s","mathpix_app_key":"%s"}}' "$ID" "$KEY" |
   engine call pdf_mathpix '{"file":"samples/out/mixed.pdf","pages":[8]}' --context -
 ```
 
-照花钱的规矩要问的，不加 `--yes` 只交回报价和原因（退出码 3）；Agent 先在对话里问站主，同意了再加 `--yes`。命令行记账的名字是「命令行」。`--out` 指定附件目录，`--json` 交整个结果。
+选项和退出码见 core `docs/design.md` §4.1。
 
 ## PDFium、缓存和速度
 
@@ -81,8 +81,8 @@ printf '{"keys":{"mathpix_app_id":"%s","mathpix_app_key":"%s"}}' "$ID" "$KEY" |
 - **PDFium 一个进程只能绑定一次**：调用方自己别再绑，否则引擎当没有 PDFium。
 - **缓存**：查找按文件内容记住每页文字、字框和识别结果（进程内），同一份文件再查很快；84 页杂志第一次约 3.6 秒，第二次 0.5 秒。
 - **扫描件**：没有可搜索层的扫描页第一次查找要现做识别（每页约 0.5 秒；进程里第一次用识别模型要等 16–33 秒，可以启动时后台调 `ocr::warm_up()`）。常查的扫描书先用 `pdf_searchable` 存可搜索副本；只想查原文传 `ocr:false`。
-- **本机识别一直少认几行**：macOS 给每个程序现编识别模型、缓存在 `~/Library/Caches/<程序名>/`，个别次编出来的会漏行，编好就一直用。引擎管不了；删掉那个缓存文件夹，下次识别重编。
+- **本机识别一直少认几行**：删掉 `~/Library/Caches/<程序名>/` 下的模型缓存，下次识别重编（为什么见 `decisions.md`「本机识别用 VNRecognizeTextRequest」）。
 
 ## PDF 编辑参数
 
-`pdf_edit` 顶层传 `pages`、`marks`、`fields`、`objects`、`outline`、`info`，各组可省。标注用原 PDF 坐标（左下原点、pt、含 CropBox 偏移），rect 为 [x,y,宽,高]，颜色为 #RRGGBB 或 #RRGGBBAA（AA 省略为不透明）；高亮、下划线、删除线收 pdf_find 的 location.rects（rect 可省，取并集）；调用方仍可传 rect 和 quads（每项左上、右上、左下、右下八个数，不能与 rects 同传），image 的 format（png、jpeg）和 bytes 也由调用方传；删除用 kind=remove 和原页 index。表单用 name、text 或 checked，目录用 depth、title、target 的先序列表。模型写法见 `engine describe pdf_edit`；调用方专用属性见根 `docs/tool-spec.md` §8。
+模型写法见 `engine describe pdf_edit`。模型看不到、只由调用方填的（`host_only`，根 `docs/tool-spec.md` §8）：标注的 `quads`（每项左上、右上、左下、右下八个数，不能与 `rects` 同传）；image 的 `format` 和 `bytes`。

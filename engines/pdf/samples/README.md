@@ -1,6 +1,6 @@
 # PDF 样本
 
-`cargo run --features samples --example pdf_samples` 将生成样本写到 `samples/out/`。样本都由本仓库代码生成，产物不提交。
+在 `engines/pdf` 里跑 `cargo run --features samples --example pdf_samples`，生成样本写到 `samples/out/`。样本都由本仓库代码生成，产物不提交。
 
 | 样本 | 内容 |
 | --- | --- |

@@ -6,28 +6,26 @@
 
 ### 1.1 总览
 
-全部是**同步**接口：引擎不带运行时、不开线程；异步的调用方用 `spawn_blocking` 包。`Document` 包着 PDFKit 的 `PDFDocument`，不跨线程（`!Send`），在哪个线程打开就在哪个线程用完。`unsafe` 和 PDFKit、PDFium、lopdf 的细节都在 `src/sys/`，Vision 的系统调用在 engine-image。
+全部同步，不开线程。`Document` 不跨线程（`!Send`），在哪个线程打开就在哪个线程用完。`unsafe` 和 PDFKit、PDFium、lopdf 的细节都在 `src/sys/`，Vision 的系统调用在 engine-image。
 
 ### 1.2 错误
 
-`Error` 是枚举，调用方按种类分辨；`Display` 是一句简短中文，不带路径、密钥和服务原文。`BadPageSpec` 只给固定提示，不回显输入（防止粘进来的路径、密钥进提示）。前 1024 字节里有 `%PDF-` 就当 PDF（和 Acrobat、PDFKit 一样容忍前面的杂字节）。截断一半的报 `Damaged`；只坏了尾部目录的 PDFKit 自己修好照常读。只设了权限密码的照常读。
+`BadPageSpec` 只给固定提示，不回显输入（防止粘进来的路径、密钥进提示）。前 1024 字节里有 `%PDF-` 就当 PDF（和 Acrobat、PDFKit 一样容忍前面的杂字节）。截断一半的报 `Damaged`；只坏了尾部目录的 PDFKit 自己修好照常读。只设了权限密码的照常读。
 
 ### 1.3 逐页读取
 
-每页交回物理页码、页标签、内容和（要了才有的）页图。内容分六类：`Text`（文字层能代表这一页，含只有几个字的页）、`SearchableText`（引擎先前写入的本机 OCR）、`Ocr`（这次本机识别的）、`Blank`、`NoText`（有画面没取到能代表它的字，文字层那几个字放 `partial` 不丢）、`Failed`（这一页失败，其他页照常）。
-
+- 一页的内容分几类见 `read::Content`。`NoText` 是有画面没取到能代表它的字，文字层那几个字放 `partial` 不丢；一页 `Failed`，其他页照常。
 - 按传入顺序处理，重复页照常；越界页交 `Failed` 后接着读。`read_each` 一页交一页、不攒在内存里。
 - **默认每页附一张 1568px JPEG**（空白、失败的页除外，有文字层的也附）；不给模型看的场景把 `render` 设成 `None`。
-- OCR 的框和 §4 的坐标同一约定，换回页面原旋转前的方向。
 
 ### 1.4 页码
 
-- 页码一律是原文件的**物理页码，从 1 起**；有 `/PageLabels` 时另给页标签，没有就是 `None`（和 PDF.js 一样）。物理页码 = PDF.js 的 `pageIndex + 1`。Mathpix 的结果也映射回物理页码。
+- 物理页码 = PDF.js 的 `pageIndex + 1`；没有 `/PageLabels` 时页标签是 `None`（和 PDF.js 一样）。Mathpix 的结果也映射回物理页码。
 - `pages::parse` 排序去重，右端超出截到最后一页。`Document::split` 按传入顺序、允许重复，任一页越界整个报错（要的是一份完整的 PDF）。
 
 ### 1.5 取消
 
-`Cancel` 跨线程共享。读页、拆页、查找、识别、编辑在每页开始前检查，返回 `Error::Cancelled`；密排页识别时每块之间也查（`Document::ocr_cancellable`；`ocr` 不能取消）；PDFKit 正在处理的单页、Vision 正在认的那一块会做完。
+每页开始前检查；密排页识别时每块之间也查（`Document::ocr_cancellable`；`ocr` 不能取消）。PDFKit 正在处理的单页、Vision 正在认的那一块会做完。
 
 ---
 
@@ -36,19 +34,18 @@
 ### 2.1 PDFKit
 
 - 画页画 CropBox（阅读器显示的范围；知网等文件和 MediaBox 不同），带旋转，白底。
-- 拆页在内存里新建文档，不落临时文件。
 - 写入不用 PDFKit 整份重写（§4.3）。
 
 ### 2.2 Vision：本机 OCR
 
-- `VNRecognizeTextRequest`，准确模式、语言纠正，默认简体、繁体、英文，多语言时开自动检测；输入是最长边 2400px 的白底灰度图。本机同步执行，断网照常。置信度只有 0.3、0.5、1 三档。
+- 准确模式、语言纠正；断网照常。置信度只有 0.3、0.5、1 三档。
 - **补漏**（engine-image 的 `vision::read`）：整页识别后查找未被识别行覆盖的疑似文字区域，重叠切块识别并合并；长条图直接切块。细则见图片引擎 `docs/design.md` §8。
-- **阅读顺序**（engine-image 的 `vision::order`）：Vision 不保证栏序。引擎递归切块：先找竖直栏缝（两边各有几行正文；跨过栏缝的只能是通栏标题或页脚），按「通栏标题、左、右、页脚」分开再递归；没有就在比一行字高还宽的横向空白处上下分开；都没有就从上到下、同一行从左到右。页面倒着、横着、歪着、镜像时按转正后的位置排，识别前先转正、翻正（写文字层时只排先后）；细则见图片引擎 `docs/design.md` §8。
-- 系统第一次加载识别模型要 16–33 秒，调用方可以启动时在后台调 `ocr::warm_up()`；之后每页约 0.1–0.6 秒。
+- **阅读顺序**（engine-image 的 `vision::order`）：Vision 不保证栏序。引擎递归切块：先找竖直栏缝（两边各有几行正文；跨过栏缝的只能是通栏标题或页脚），按「通栏标题、左、右、页脚」分开再递归；没有就在比一行字高还宽的横向空白处上下分开；都没有就从上到下、同一行从左到右。页面倒着、横着、歪着、镜像时识别前先转正、翻正（写文字层时只排先后）；细则见图片引擎 `docs/design.md` §8。
+- 系统第一次加载识别模型要 16–33 秒，之后每页约 0.1–0.6 秒。
 
 ### 2.3 一页怎么分类
 
-文字层够数、不乱码、不碎就是 `Text`（碎行且开了 `pdfium` 时先换成 PDFium 的整行）；否则几乎全白的页是 `Blank`（有几个正常字的仍是 `Text`）；其余没开 OCR 交 `NoText`，开了交 Vision。门槛是 `ReadOptions` 的字段，默认值在生成的边界页上校准过，`read` 和 `find` 共用。碎行的判法见 `read::fragmented`，换 PDFium 的条件是它那页没碎、字数不少于 PDFKit 的九成（为什么见 `decisions.md`「碎行的页换 PDFium 的字」）。
+文字层够数、不乱码、不碎就是 `Text`（碎行且开了 `pdfium` 时先换成 PDFium 的整行）；否则几乎全白的页是 `Blank`；其余没开 OCR 交 `NoText`，开了交 Vision。门槛是 `ReadOptions` 的字段，默认值在生成的边界页上校准过，`read` 和 `find` 共用。换 PDFium 的条件是它那页没碎、字数不少于 PDFKit 的九成（为什么见 `decisions.md`「碎行的页换 PDFium 的字」）。
 
 ### 2.4 给模型的两种提示
 
@@ -59,8 +56,8 @@
 
 ### 2.5 长文档与耗时
 
-- 引擎不并行，一次一页，每页一个 autorelease pool。调用方想同时处理几份文件自己开几个阻塞任务；不建议同时跑两份 OCR。
-- 本机读取（M3 Pro、Release）：取字加分类每页约 2–10 ms，画 1568px JPEG 约 40 ms/页。
+- 每页一个 autorelease pool。调用方想同时处理几份文件自己开几个阻塞任务；OCR 整台机器排队，同时跑两份不会更快。
+- M3 Pro、Release：取字加分类每页约 2–10 ms，画 1568px JPEG 约 40 ms/页。
 
 ---
 
@@ -68,27 +65,27 @@
 
 ### 3.1 报价在本机，要不要问照花钱的规矩
 
-`mathpix::quote` 只数页、算钱，绝不联网；照花钱的规矩要问、没同意就一个请求都没有；`run` 用同一份报价（上传哪几页、记账单价都取自它）。单价默认 $0.005/页，调用方可改。
+`mathpix::quote` 只数页、算钱，绝不联网；`run` 用同一份报价（上传哪几页、记账单价都取自它）。
 
 ### 3.2 密钥、记账
 
-- 密钥由调用方每次交进来（`Keys`，`Zeroizing`）；可序列化的续跑任务不含密钥。
-- 每次真正上传记一行进共用账本（见 `toolkit.md`「费用和确认」），上传后失败的照实记，模拟服务不记。成功、失败都交回 `Usage`：没上传成是 $0；上传成了但没拿到服务报的页数，按送去的页数记、标 `estimated`（宁多勿少）。
+- 可序列化的续跑任务不含密钥。
+- 上传后失败的照实记，模拟服务不记。没上传成是 $0；上传成了但没拿到服务报的页数，按送去的页数记、标 `estimated`（宁多勿少）。
 
 ### 3.3 拆页、上传、下载
 
-- 选全份传原件字节，否则在内存里拆页。`POST /v3/pdf` 文件名固定 `pages.pdf`、固定带分页标记和 `improve_mathpix: false`；选页、分页标记、数据留存由引擎控制，别的选项可透传。
+- 选全份传原件字节，否则在内存里拆页。上传文件名固定，固定带分页标记和 `improve_mathpix: false`；选页、分页标记、数据留存由引擎控制，别的选项可透传。
 - Mathpix 的错误常是 HTTP 200 带 `error_info`，每次都看 body。`.mmd.zip` 返回 202 时按 `Retry-After` 重试。
 - 不管成败，拿到过 `pdf_id` 就 `DELETE`，结果写进 `usage.remote_deleted`。
 - **转格式**：`mathpix::convert` 走 `/v3/converter`，不报价、不问、不记账；某种格式报转不出来时只重交那几种一次，还不行就交回第一次的结果。
 
 ### 3.4 原页码映射
 
-上传件的第 k 页 = `quote.pages[k-1]`。`mmd` 按 `\pagebreak` 切，段数等于上传页数就逐段配原页码（`Exact`）；对不上（Mathpix 偶尔合并空页）时有 `lines.json` 就按它的 `page` 重排，仍是 `Exact`，没有就整份挂在第一页、标 `Approximate`。
+`mmd` 按 `\pagebreak` 切，段数等于上传页数就逐段配原页码（`Exact`）；对不上（Mathpix 偶尔合并空页）时有 `lines.json` 就按它的 `page` 重排，仍是 `Exact`，没有就整份挂在第一页、标 `Approximate`。
 
 ### 3.5 分步接口（续跑）
 
-拿到 `pdf_id` 就要存下来的调用方用 `submit` → 存 `Submitted` → `wait` → `fetch` → `delete`。上传 Word 用 `submit_file`（结果只有整份 MMD、标 `Approximate`；按估计页数记账，`wait` 拿到服务的页数后补记一次）。`Submitted::uploaded` 接着跑引擎之外上传的任务，不补记账。
+怎么调见 `toolkit.md`「不经工具包的 Mathpix 流程」。上传 Word 的结果只有整份 MMD、标 `Approximate`。
 
 ### 3.6 取消、失败怎么收尾
 
@@ -100,11 +97,11 @@
 | 成功 | 下载 → `DELETE` | 按服务报的页数 |
 | `DELETE` 没成 | 不算失败，`remote_deleted = Some(false)` | — |
 
-失败统一是 `Failure { error, usage }`，调用方不用猜收没收费。服务原文只放 `detail`（截短、去掉密钥），给日志用。
+服务原文只放 `Failure` 的 `detail`（截短、去掉密钥），给日志用。
 
 ### 3.7 HTTP 与测试替身
 
-同步 `ureq` 和系统 TLS，走 `Transport` trait（`Options::transport` 可注入）；构建关掉 `log` 的 TRACE（`decisions.md`「Mathpix」）。生产固定 `https://api.mathpix.com`，`Options::base` 另接受测试用的 `http://127.0.0.1`。`fake` feature 有 `FakeTransport`（脚本回应或 `echo()`）。
+走 `Transport` trait（`Options::transport` 可注入）；构建关掉 `log` 的 TRACE（`decisions.md`「Mathpix」）。`Options::base` 除了官方地址只接受测试用的 `http://127.0.0.1`。`fake` feature 有 `FakeTransport`。
 
 ---
 
@@ -115,20 +112,19 @@
 ### 4.1 读
 
 - 目录的目标是物理页码和 PDF 坐标的高度；指向别的文件、跑脚本的动作不读（PDF 是数据）。
-- 标注读回能重建：带可恢复的种类和 `MarkId`；跳过表单控件和弹窗，弹窗随所属标注删除。
+- 标注读回能重建；跳过表单控件和弹窗，弹窗随所属标注删除。
 - 表单按全限定名称返回逻辑字段，一个字段可带多个控件。
 
 ### 4.2 改动单
 
-`edit::apply` 交回新字节，原文件不动；空改动返回原字节。`Plan` 的 JSON 用 camelCase 和 `kind` 标签，例子在 `tests/fixtures/plan/`；`Save`（烧平、设或去密码）只由 Rust 调用方给。
+`edit::apply` 交回新字节，原文件不动；空改动返回原字节。`Plan` 的 JSON 例子在 `tests/fixtures/plan/`；`Save`（烧平、设或去密码）只由 Rust 调用方给。
 
 - **页面管理都是 `pages`**：每项是（来源、页、旋转），来源 0 是主文件。合并、插入、删除、重排、旋转（叠在原旋转上）、抽页、重复都是换这张表。
 - **标注挂在（来源、页）上**：页挪到哪，标注跟到哪。
 - **链接和目录**：按输出页序重映射；目标页重复时指向第一份，目标页不在输出里的链接删掉，原本就找不到目标的保留，目录标题保留为分组。明确传入的目录整棵替换；新目录和新链接的内部目标用**输出**物理页码。
 - **坐标**：PDF 坐标，pt、左下原点、含 CropBox 偏移，和 OCR 的框、PDF.js 的 `convertToPdfPoint` 相同。从左上量的用 `Rect::from_top` 换。
-- **表单**：只写值，不跑计算脚本；页序和旋转不变时表单原样留着，调整页面时要 `Save.flatten` 先烧平；XFA 报 `UnsupportedForm`。
+- **表单**：页序和旋转不变时表单原样留着，调整页面时要 `Save.flatten` 先烧平；XFA 报 `UnsupportedForm`。
 - **密码**：打开密码不能和权限密码相同；修改加密来源先用权限密码打开，并显式给出新密码或去密码。
-- 重写后数字签名会失效，调用方确认时说明。
 
 ### 4.3 一次写入的顺序
 
@@ -137,7 +133,7 @@
 ### 4.4 新建
 
 - `compose::images`：NSImage 读 macOS 认的格式（含 HEIC），按 EXIF 转正，多页 TIFF 一帧一页；读不了的报第几张，不带路径。
-- `compose::assemble`：几份 PDF 拼成一份，加链接、多层目录和文件信息；内部就是 `apply`。
+- `compose::assemble` 内部就是 `apply`。
 
 ---
 
@@ -153,7 +149,6 @@
 
 ### 5.2 接入
 
-- feature `pdfium` 默认关，只用预编译静态库（`README.md`、`decisions.md`「PDFium」）。
 - PDFium 只读，文档只在要用时短暂打开。写入按 PDFium 的规则数出每个对象由哪条指令画出，和 PDFium 的清单逐个对上（种类、图片落点）才改；改完核对改动区外 PDFKit 画出的像素（容许万分之一的亚像素差）和 PDFium 取出的字都和原页一样。
 - 关掉 `pdfium` 时，带对象编辑或涂黑的改动单报 `PdfiumUnavailable`；进程里 PDFium 已被别的代码绑定时也一样。
 
@@ -169,13 +164,12 @@
 
 ### 5.5 涂黑
 
-- `Plan.redact` 收（原物理页、CropBox 里的框），在别的编辑之后、按最终页面涂，同一原页的每个输出副本都涂。工具层单列 `pdf_redact`（每次确认），`pdf_edit` 见到涂黑就拒绝。
+- `Plan.redact` 在别的编辑之后、按最终页面涂，同一原页的每个输出副本都涂。工具层单列 `pdf_redact`（每次确认），`pdf_edit` 见到涂黑就拒绝。
 - **先在原内容流上涂**：删掉整个落在框里的字、图片和路径；只沾到框、没有字形落进框的字，和两端都在框外的线条（表格线、底色块）不动；能安全改像素的普通图片把框内抹黑另存。最后在最上层盖黑框。
 - **整页位图后备**：字形压在框边、框碰到 Form、斜放或带透明的图片、或核对没过时，这一页画成图再抹黑，用 Vision 补回框外的搜索层（跨框的行按字切开，只留框外的字）。黑白页存灰度。
 - **共享图像**：原图别处仍有引用、或几个副本遮的范围不同时报 `RedactionSharedImage`，调用方调范围或页序后重试。框里有没烧平的表单控件报 `RedactionFailed`。
 - **带结构树的页**：涂过的页上的结构元素连同上层去掉 `ActualText`、`Alt`、`E`；整页位图的页再去掉结构树里指向旧内容的引用。只有 `/StructParents`、没有结构树的页（知网）照常涂。
 - **交文件前核对**：PDFium 的字形框和 PDFKit 的字框中心都不在框里，页图框内全黑，旧内容流、缩略图、`PieceInfo`、OCR 文字和原图都已不在文件里。不过就报 `RedactionFailed`，不交文件。
-- 范围只是页面内容：文件信息、书签、附件可能另存了同一段内容。
 
 ---
 
@@ -183,20 +177,16 @@
 
 ### 6.1 工具清单
 
-`tools/` 一个工具一份 JSON；例子在 `tests/tools.rs` 里逐个跑。接线、费用、确认和 `pdf_edit` 的参数见 `toolkit.md`。
-
-- 处理器（`src/tools/`）只做参数到 Rust 接口的转换和 Markdown 排版。
-- 文件和密码：参数只收宿主授权的文件标识；密码、Mathpix 密钥从调用上下文按键名取，不进参数。
-- `pdf_edit` 的目录 depth 最多 64 级；根和每个根的直属子项各最多 100 项，更深层不限。
+- 接线、费用、确认见 `toolkit.md`。处理器（`src/tools/`）只做参数到 Rust 接口的转换和 Markdown 排版；例子在 `tests/tools.rs` 里逐个跑。
+- `pdf_edit` 的目录：根和每个根的直属子项各最多 100 项，更深层不限（Schema 表达不出，在 `src/tools/write.rs` 查）。
 
 ### 6.2 pdf_find
 
-逐物理页交给 engine-core 的 `Finder`，归一化、整句 / 按词都在 engine-core。
+逐物理页交给 engine-core 的 `Finder`。
 
 - **每页用哪份文字**：引擎写的可搜索层（来源 `ocr`）→ 够代表整页的文字层（和 `read` 同一门槛，来源 `text`）→ 开了 `pdfium` 且 PDFium 取得到整页没碎的文字（PDFKit 读不出的早期 OCR 层、切碎的页）→ 现做 Vision（页面不是近乎全白且开着 `ocr`；哪些页做见 `decisions.md`「查找」），没识别出字再找文字层里那几个字。
 - **补连字**（开了 `pdfium`）：PDFKit 原文照旧，按 PDFium 同一页的词表把取坏的词换回来，记下替换前后的位置，选区和框仍按 PDFKit 原文取。每份文件看第一张有连字的页定要不要补。`read` 也用。
 - **框**：按原文的 UTF-16 区间取 PDFKit 选区、核对选区文字，再按行给框。命中有中文、框明显偏高时用 PDFium 量的整行上下沿收紧。Vision 给词或字的框，给不出时用行框。核实不了的命中保留页码、框为空。
-- **缓存**：按文件内容记住每页文字、字框和识别结果，只在进程里。
 
 ---
 
@@ -215,7 +205,7 @@
 | `locked` / `damaged` / `not_pdf` | 明确的错误 |
 | `fragmented` | 碎行的判断和换 PDFium 的字 |
 
-手写的边界页在 `samples::raw_pdf`。`samples::scan` 把任意一页画成仿扫描 PDF，`make_scan` 例子用它把真实论文的一页做成仿扫描件、原文字层当标准答案算字错率。
+手写的边界页在 `samples::raw_pdf`；仿扫描件用 `samples::scan`，原文字层当标准答案算字错率（`README.md` 的 `make_scan`）。
 
 ### 7.2 自动测和真实文件
 
