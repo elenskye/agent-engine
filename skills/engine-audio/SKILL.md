@@ -8,9 +8,9 @@ description: 用 engine 的 audio_* 工具看录音或视频音轨信息、裁�
 | 要做什么 | 工具 | 常用参数 |
 | --- | --- | --- |
 | 查看音轨、编码、时长、留底稿 | audio_info | file |
-| 裁时间段或抽取音轨 | audio_prep | file、start、end、track、format |
-| 本机转写录音 | audio_transcribe | file、language、start、end、track、fresh、after |
-| 云端转写、分说话人（付费） | audio_transcribe_cloud | file、language、speakers、speaker_count、service |
+| 裁时间段或抽取音轨 | audio_prep | file、start、end、track、format（wav16k / m4a） |
+| 本机转写录音 | audio_transcribe | file、language（zh / en / auto）、start、end、track、fresh、after |
+| 云端转写、分说话人（付费） | audio_transcribe_cloud | 同上，另有 speakers、speaker_count（2–10，要配 speakers）、service、redo_unknown |
 | 分页读稿 | audio_read | file、track、start / end 或 segments、speaker、after |
 | 找词句和时间位置 | audio_find | file、query、track、start、end、speaker、max_hits、context |
 
