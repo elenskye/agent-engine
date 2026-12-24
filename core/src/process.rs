@@ -96,19 +96,7 @@ pub fn run(command: &mut Command, run: &Run<'_>) -> Result<Finished, Stopped> {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = command.spawn().map_err(Stopped::Spawn)?;
-    finish(child, run, true)
-}
-
-/// 已经起好的进程（标准输出、错误要是管道）：喂输入、收输出、等它。
-/// 要停下时连它的子进程一起结束，起的时候要 `process_group(0)`（[`run`] 会自己设）。
-pub fn wait(child: Child, run: &Run<'_>) -> Result<Finished, Stopped> {
-    finish(child, run, false)
-}
-
-/// `own_group`：它自成一组（[`run`] 起的）。正常退出后把组里留下的也结束掉：后台的孙进程拿着管道，
-/// 读输出会一直等到它们退出，时限和取消就管不住了。
-fn finish(mut child: Child, run: &Run<'_>, own_group: bool) -> Result<Finished, Stopped> {
+    let mut child = command.spawn().map_err(Stopped::Spawn)?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -127,9 +115,8 @@ fn finish(mut child: Child, run: &Run<'_>, own_group: bool) -> Result<Finished, 
             None => read_all(stderr),
         });
         let ended = poll(&mut child, run);
-        if own_group && ended.is_ok() {
-            signal(&mut child, "-KILL");
-        }
+        // 不管怎么结束的，组里留下的都结束掉：孙进程拿着管道，读输出会一直等到它们退出
+        signal(&child, "-KILL");
         let stdout = out.join().unwrap_or_default();
         let stderr = err.join().unwrap_or_default();
         match ended {
@@ -178,7 +165,7 @@ fn poll(child: &mut Child, run: &Run<'_>) -> Result<ExitStatus, Ended> {
     }
 }
 
-/// 先 SIGTERM（给了 `grace` 时），过了还没退再杀；最后等它退出。信号发给它的进程组。
+/// 先给整组 SIGTERM（给了 `grace` 时），过了还没退再杀它、等它退出；组里剩下的由 [`run`] 清。
 fn stop(child: &mut Child, grace: Option<Duration>, poll: Duration) {
     if let Some(grace) = grace {
         signal(child, "-TERM");
@@ -190,14 +177,13 @@ fn stop(child: &mut Child, grace: Option<Duration>, poll: Duration) {
             thread::sleep(poll);
         }
     }
-    signal(child, "-KILL");
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// 发给它所在的进程组（自成一组时连子进程一起）；不是组长时 `kill` 找不到这一组，只能靠 `child.kill()`。
+/// 发给它那一组（[`run`] 起的自成一组，连子进程一起）。
 #[cfg(unix)]
-fn signal(child: &mut Child, sig: &str) {
+fn signal(child: &Child, sig: &str) {
     let group = format!("-{}", child.id());
     let _ = Command::new("/bin/kill")
         .args([sig, "--", &group])
@@ -208,7 +194,7 @@ fn signal(child: &mut Child, sig: &str) {
 }
 
 #[cfg(not(unix))]
-fn signal(_child: &mut Child, _sig: &str) {}
+fn signal(_child: &Child, _sig: &str) {}
 
 fn read_lines(pipe: Option<impl Read>, take: &(dyn Fn(&str) -> bool + Sync)) -> Vec<u8> {
     use std::io::BufRead;
@@ -342,6 +328,27 @@ mod tests {
                 ..Run::default()
             },
         );
+        match got {
+            Err(Stopped::Cancelled { stdout, .. }) => assert_eq!(stdout, b"bye\n"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn grandchild_ignoring_sigterm_does_not_hold_it_open() {
+        let start = Instant::now();
+        let stop = move || start.elapsed() > Duration::from_millis(300); // 等 trap 设好
+        let got = run(
+            &mut sh(
+                "trap 'echo bye; exit 0' TERM; (trap '' TERM; exec sleep 20) & while :; do sleep 0.05; done",
+            ),
+            &Run {
+                stop: Some(&stop),
+                grace: Some(Duration::from_secs(5)),
+                ..Run::default()
+            },
+        );
+        assert!(start.elapsed() < Duration::from_secs(8));
         match got {
             Err(Stopped::Cancelled { stdout, .. }) => assert_eq!(stdout, b"bye\n"),
             other => panic!("{other:?}"),
