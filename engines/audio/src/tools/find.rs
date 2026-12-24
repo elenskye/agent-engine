@@ -166,7 +166,7 @@ pub(super) fn run(
             within(&mut unit);
             found.total += unit.total;
             found.hits.append(&mut unit.hits);
-            found.hits.truncate(all.max_hits);
+            found.hits.truncate(query.max_hits);
         }
     }
     found.hits.truncate(query.max_hits);

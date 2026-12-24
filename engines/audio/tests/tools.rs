@@ -1304,6 +1304,31 @@ fn a_subtitle_missing_a_blank_line_keeps_both_cues() {
     assert_eq!(out.data["segments"][0]["text"], "hello");
 }
 
+/// 按词退回时每段都有命中：只留要的几处，总数照旧数全。
+#[test]
+fn timed_word_hits_stop_at_the_limit_but_count_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.vtt");
+    fs::write(
+        &file,
+        "WEBVTT\n\n00:01.000 --> 00:02.000\ncat and blue\n\n00:03.000 --> 00:04.000\nor cat, blue\n\n\
+         00:09.000 --> 00:10.000\ncat, blue\n",
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let out = tools::call(
+        "audio_find",
+        &json!({"file":file,"query":"blue cat","start":"0","end":"5","max_hits":1}),
+        &LocalHost { yes: false }.ctx(&cancel),
+    )
+    .unwrap();
+    assert_eq!(out.data["total"], 4);
+    assert_eq!(out.data["truncated"], true);
+    let hits = out.data["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["location"]["start_ms"], 1000);
+}
+
 #[test]
 fn a_hit_needs_a_word_inside_the_asked_time() {
     use engine_audio::transcript::{Segment, Word};
