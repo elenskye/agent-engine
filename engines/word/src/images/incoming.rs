@@ -12,12 +12,7 @@ use crate::{Error, Result};
 /// 原字节插（只去掉拍摄位置）。转不了的报 `BadImage`（一句中文，点名是哪张、是什么）
 pub(crate) fn prepare(src: &str, bytes: &[u8], max: usize, cancel: &Cancel) -> Result<Prepared> {
     let name = crate::tools::file_label(src);
-    let limits = OfficeLimits {
-        max_input_bytes: max as u64,
-        max_bytes: max,
-        max_pixels: u64::MAX,
-        ..OfficeLimits::default()
-    };
+    let limits = OfficeLimits::per_image(max);
     office::prepare(bytes, name, &limits, cancel).map_err(|e| match e {
         engine_image::Error::Cancelled => Error::Cancelled,
         e => Error::BadImage(match sniff::recognize(bytes) {

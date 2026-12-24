@@ -82,12 +82,7 @@ fn file(req: &ImageRequest, path: &str, cancel: &Cancel) -> Result<Plain<File>> 
         )));
     }
     // 像素数不另设上限（原来就没有）：20 MB 以内、方向正的 PNG、JPEG、GIF 原字节照插（只去掉拍摄位置）
-    let limits = OfficeLimits {
-        max_input_bytes: MAX_IMAGE,
-        max_bytes: MAX_IMAGE as usize,
-        max_pixels: u64::MAX,
-        ..OfficeLimits::default()
-    };
+    let limits = OfficeLimits::per_image(MAX_IMAGE as usize);
     let done = match prepare(bytes, path, &limits, cancel) {
         Ok(p) => p,
         Err(engine_image::Error::Cancelled) => return Err(Error::Cancelled),

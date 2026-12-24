@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// 一张图片文件最大多少字节，转出来的也照它。
-pub const MAX_IMAGE: u64 = 20 * 1024 * 1024;
+pub const MAX_IMAGE: u64 = engine_image::limits::OFFICE_BYTES as u64;
 
 /// 显示的宽或高超过这么多像素进提醒。
 pub const BIG_PX: u32 = 2000;

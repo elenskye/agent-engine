@@ -51,6 +51,18 @@ impl Default for OfficeLimits {
     }
 }
 
+impl OfficeLimits {
+    /// 三家 Office 用的：交进来的、写进文档的都不超过 `max` 字节，像素不另设上限（能原样放的就原样放）。
+    pub fn per_image(max: usize) -> Self {
+        Self {
+            max_input_bytes: max as u64,
+            max_bytes: max,
+            max_pixels: u64::MAX,
+            ..Self::default()
+        }
+    }
+}
+
 /// 处理好、能写进文档的图。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prepared {

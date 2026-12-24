@@ -13,7 +13,7 @@ use engine_image::{
 };
 
 /// 交进来的、写进包的（位图、SVG 各算各的）都不超过它。
-pub(crate) const MAX_BYTES: usize = 20 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = engine_image::limits::OFFICE_BYTES;
 
 /// 矢量那一份挂在 `a:blip` 的这个扩展里。
 const SVG_EXT: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
@@ -31,13 +31,7 @@ pub(crate) struct Shape {
 
 /// 整理成能写进包的：位图已经转正，对象不用再转。不能用的交回一句原因，接在「图片「名」」后面。
 pub(crate) fn prepare(bytes: &[u8], name: &str, cancel: &Cancel) -> Result<Prepared, String> {
-    let limits = OfficeLimits {
-        max_input_bytes: MAX_BYTES as u64,
-        max_bytes: MAX_BYTES,
-        // 像素不另设上限：能原样放的就原样放。
-        max_pixels: u64::MAX,
-        ..OfficeLimits::default()
-    };
+    let limits = OfficeLimits::per_image(MAX_BYTES);
     engine_image::office::prepare(bytes, name, &limits, cancel).map_err(why)
 }
 
