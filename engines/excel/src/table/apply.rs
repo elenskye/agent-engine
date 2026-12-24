@@ -447,8 +447,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
     {
         report.bytes = pivot::write(&out, open, &st, &gone, adds, &mut report)?;
     }
-    report.order(&GROUPS);
-    Ok(report.into_result())
+    Ok(report.ordered_result(&GROUPS))
 }
 
 /// 这一批做完以后的表格对象：没删的（改过的照新部件）和新建的。

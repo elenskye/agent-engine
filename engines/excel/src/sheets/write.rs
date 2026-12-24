@@ -23,12 +23,6 @@ const GROUPS: [&str; 8] = [
     "add", "delete", "rename", "move", "hide", "show", "copy", "names",
 ];
 
-/// 交回前照请求的先后排好。
-fn finish(mut report: Report) -> EditResult {
-    report.order(&GROUPS);
-    report.into_result()
-}
-
 use crate::pkg::{DECL, PKG_REL_NS as PKG_REL, REL_NS, damaged};
 use crate::xmlns::MAIN;
 const WS_TYPE: &str =
@@ -481,7 +475,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     let old: Vec<(String, State)> = entries.iter().map(|e| (e.name.clone(), e.state)).collect();
     let mut layout = match layout::plan(&old, req) {
         Ok(l) => l,
-        Err(rejected) => return Ok(finish(rejected)),
+        Err(rejected) => return Ok(rejected.ordered_result(&GROUPS)),
     };
     let mut report = std::mem::take(&mut layout.report);
     let old_index: HashMap<String, usize> = entries
@@ -506,13 +500,13 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
             report.reject_all(
                 "names 不能和删表（delete）、复制表（copy）同一批：局部名称会跟着表删、跟着表复制，请分两批提交",
             );
-            return Ok(finish(report));
+            return Ok(report.ordered_result(&GROUPS));
         }
         let sheet_names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
         let mut plan = names::plan(&existing, &sheet_names, &req.names, &layout);
         report.append(std::mem::take(&mut plan.report));
         if report.is_rejected() {
-            return Ok(finish(report));
+            return Ok(report.ordered_result(&GROUPS));
         }
         plan
     };
@@ -541,7 +535,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     )?;
     copy_problems(&pkg, req, entries, &layout, &graph, &mut report)?;
     if report.is_rejected() {
-        return Ok(finish(report));
+        return Ok(report.ordered_result(&GROUPS));
     }
 
     // 各处的表名：查删表被谁用到、跨几张表的引用，改名时换掉
@@ -629,7 +623,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         Ok(c) => c,
         Err(why) => {
             report.reject_all(format!("样式表读不懂（{why}），加不了新表"));
-            return Ok(finish(report));
+            return Ok(report.ordered_result(&GROUPS));
         }
     };
     let new_names = NewNames {
@@ -649,7 +643,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
     check(cancel)?;
     if report.is_rejected() {
         report.dedup_rejected();
-        return Ok(finish(report));
+        return Ok(report.ordered_result(&GROUPS));
     }
 
     let view_tags: Vec<&str> = wb.views.iter().map(|&(a, b)| &wb_xml[a..b]).collect();

@@ -1,12 +1,12 @@
 //! 换数据（`engines/ppt/docs/design.md` §9）：系列按名字沿用原来的颜色、图型、次坐标轴，单个点的设置跟着分类名走；
 //! 引用、缓存、工作簿一起换；标题、图例、坐标轴、整图的标签不动。
 use super::data::{Data, number};
-use super::info::{Cache, cache, category, on};
+use super::info::{Cache, cache, category};
 use super::sheet::{self, CatNumbers, Grid, REPLACE, Refs};
 use super::{Done, LABEL, Part, Stop, checked, editable, labels, look};
 use crate::Cancel;
 use crate::chart::combo::{self, Target};
-use crate::chart::model::{self, ChartDoc};
+use crate::chart::model::{self, ChartDoc, on};
 use crate::chart::rework::{self, Plain, bad};
 use crate::chart::style::{self, Ap, Paint};
 use crate::chart::{build, combo::current};

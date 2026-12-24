@@ -1,7 +1,7 @@
 //! 读一份图表部件：图型、每个系列（名字、图型、次轴、颜色、引用、缓存、标签）、标题、图例、坐标轴。只看缓存，
 //! 也就是画面上看到的；和工作簿对不对得上用 `verify::chart_part` 查。改不了的图（三维、新式图表）也读，说清为什么。
 use super::{LABEL, foreign, plain_ids, why_not};
-use crate::chart::model::{self, kind_label};
+use crate::chart::model::{self, kind_label, on};
 use crate::chart::rework::bad;
 use crate::chart::style::{self, Paint};
 use crate::value::{NumKind, OFFSET_1904, code_kind, date_text, number_text};
@@ -88,11 +88,6 @@ pub struct LabelInfo {
 
 fn val<'a>(e: &'a El, local: &str) -> Option<&'a str> {
     e.child(local)?.attr("val")
-}
-
-pub(super) fn on(e: &El, local: &str) -> bool {
-    e.child(local)
-        .is_some_and(|x| !matches!(x.attr("val"), Some("0" | "false")))
 }
 
 fn number(e: Option<&str>) -> Option<f64> {

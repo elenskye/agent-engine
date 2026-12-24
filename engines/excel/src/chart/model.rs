@@ -25,6 +25,12 @@ impl PlotMeta {
     }
 }
 
+/// 开关元素（`c:delete`、`c:showVal`……）在，而且没写成关。
+pub(super) fn on(e: &El, local: &str) -> bool {
+    e.child(local)
+        .is_some_and(|x| !matches!(x.attr("val"), Some("0" | "false")))
+}
+
 /// 一张图（解析过的 chart 部件）。
 #[derive(Debug, Clone)]
 pub(crate) struct ChartDoc {

@@ -715,7 +715,7 @@ pub(crate) fn format(
         }
     }
     if report.is_rejected() {
-        return Ok(done(report));
+        return Ok(report.ordered_result(&GROUPS));
     }
     let styles_xml = match &pkg.styles {
         Some(p) => pkg.parts.read(p)?,
@@ -725,7 +725,7 @@ pub(crate) fn format(
         Ok(s) => s,
         Err(Fail::Reject(why)) => {
             report.reject_all(why);
-            return Ok(done(report));
+            return Ok(report.ordered_result(&GROUPS));
         }
         Err(Fail::Engine(e)) => return Err(e),
     };
@@ -833,7 +833,7 @@ pub(crate) fn format(
         ));
     }
     if report.is_rejected() {
-        return Ok(done(report));
+        return Ok(report.ordered_result(&GROUPS));
     }
 
     // 3. 预览（照请求的先后）。
@@ -951,7 +951,7 @@ pub(crate) fn format(
             Ok(()) => {}
             Err(Fail::Reject(why)) => {
                 report.reject_all(format!("{}{why}", where_(i)));
-                return Ok(done(report));
+                return Ok(report.ordered_result(&GROUPS));
             }
             Err(Fail::Engine(e)) => return Err(e),
         }
@@ -972,7 +972,7 @@ pub(crate) fn format(
                 Ok(x) => x,
                 Err(Fail::Reject(why)) => {
                     report.reject_all(format!("{}{why}", where_(i)));
-                    return Ok(done(report));
+                    return Ok(report.ordered_result(&GROUPS));
                 }
                 Err(Fail::Engine(e)) => return Err(e),
             };
@@ -999,7 +999,7 @@ pub(crate) fn format(
             Ok(_) => {}
             Err(Fail::Reject(why)) => {
                 report.reject_all(why);
-                return Ok(done(report));
+                return Ok(report.ordered_result(&GROUPS));
             }
             Err(Fail::Engine(e)) => return Err(e),
         }
@@ -1024,12 +1024,6 @@ pub(crate) fn format(
         cancel,
     )?);
     Ok(report.into_result())
-}
-
-/// 拒绝时交回：照请求的先后排好。
-fn done(mut report: Report) -> EditResult {
-    report.order(&GROUPS);
-    report.into_result()
 }
 
 /// 条件格式一项的位置：写了范围用范围，只写了编号用「第 N 条」。

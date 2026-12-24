@@ -2,7 +2,7 @@
 use super::part::LabelLook;
 use super::rework::LABEL;
 use crate::chart::build::ser_order;
-use crate::chart::model::{self, kind_label};
+use crate::chart::model::{self, kind_label, on};
 use crate::chart::rework::{Plain, bad};
 use crate::chart::style::{self, Lab};
 use crate::xml::esc_attr;
@@ -121,11 +121,6 @@ impl Want {
             .as_ref()
             .is_some_and(|s| s.iter().any(|x| x == what))
     }
-}
-
-fn on(e: &El, local: &str) -> bool {
-    e.child(local)
-        .is_some_and(|x| !matches!(x.attr("val"), Some("0" | "false")))
 }
 
 /// 这一段（整个系列的，或一个点的）显示着什么没有。

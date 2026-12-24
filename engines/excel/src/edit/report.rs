@@ -304,6 +304,12 @@ impl Report {
         }
     }
 
+    /// 照请求的先后排好再交回（见 `order`）。
+    pub(crate) fn ordered_result(mut self, groups: &[&str]) -> EditResult {
+        self.order(groups);
+        self.into_result()
+    }
+
     pub(crate) fn into_result(self) -> EditResult {
         let mut preview = vec![];
         let mut items = vec![];

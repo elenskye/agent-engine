@@ -156,14 +156,8 @@ pub(super) struct PivotPart {
 }
 
 impl PivotPart {
-    /// 占的地方：`location` 加上面的筛选字段那几行（筛选和主体之间空一行），筛选几列并排时往右到最后一个值。
     pub(super) fn area(&self) -> Area {
-        let mut a = self.location;
-        if self.pages > 0 {
-            a.first_row = a.first_row.saturating_sub(self.pages + 1).max(1);
-            a.last_col = a.last_col.max(a.first_col + 3 * self.page_cols.max(1) - 2);
-        }
-        a
+        crate::tables::pivot_area(self.location, self.pages, self.page_cols)
     }
 }
 

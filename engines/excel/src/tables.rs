@@ -377,6 +377,17 @@ pub(crate) fn parse_pivot(xml: &str) -> Option<PivotXml> {
     Some(out)
 }
 
+/// 透视表占的地方：`location` 加上面的筛选字段那 `pages` 行（筛选和主体之间空一行），筛选 `page_cols` 列并排时
+/// 往右到最后一个值。
+pub(crate) fn pivot_area(location: Area, pages: u32, page_cols: u32) -> Area {
+    let mut a = location;
+    if pages > 0 {
+        a.first_row = a.first_row.saturating_sub(pages + 1).max(1);
+        a.last_col = a.last_col.max(a.first_col + 3 * page_cols.max(1) - 2);
+    }
+    a
+}
+
 /// 透视缓存定义里概况要的：数据源（`worksheetSource`）、字段名、是不是打开时刷新。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct CacheXml {
