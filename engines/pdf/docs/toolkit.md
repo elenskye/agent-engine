@@ -53,7 +53,7 @@ let output = kit.call("pdf_read", &args, &ctx)?;
 - `pdf_objects`、`pdf_redact` 要 `pdfium` feature；没开时照样列出，调用报 `pdfium_unavailable`。
 - `pdf_redact` 只涂页面内容：文件信息、书签、附件可能另存了同一段内容，确认时告诉用户。改过的文件数字签名失效。
 - `pdf_mathpix` 只上传确认过的那几页（升序去重）、不上传加密 PDF；报价和执行之间要保持同一份文件内容。
-- **要不要问由引擎定**（engine-core `spend`，这里再导出成 `mathpix::spend`）：`call` 要问时经 `Ctx.approve` 问，不同意就一个请求都不发；先弹卡片的用 `prepare` 交回的 `needs_confirm()`、`why()`，同意后 `run(prepared.approve(), …)`，要确认却没 `approve` 的报 `denied`。`pdf_mathpix_quote` 的结果带 `ask`、`why`。
+- **要不要问由引擎定**（engine-core `spend`，这里再导出成 `mathpix::spend`）：`call` 要问时经 `Ctx.approve` 问，不同意就一个请求都不发；先弹卡片的用 `prepare` 交回的 `needs_confirm()`、`why()`，同意后 `run(prepared.approve(), …)`，要确认却没 `approve` 的、准备以后单价变了的报 `denied`，重新 `prepare`。`pdf_mathpix_quote` 的结果带 `ask`、`why`。
 - **账本**：每次真正上传记一行进 `<底>/engine-pdf/mathpix-ledger.jsonl`（底见 core `docs/design.md` §14.5；模拟的传输不记）。`Options.app` 写调用方的名字，报告花了多少用 `Options::book().entries(起点)`；调用方不另记。开发版和测试设 `Options.ledger` 为 `Ledger::At(底)` 或 `Ledger::Off`；`toolkit_with_mathpix` 把同一份交给工具包。
 - **日志**：引擎把 `log` 的编译期上限设成 DEBUG（`decisions.md`「Mathpix」），Cargo 统一 feature，同一构建里调用方自己的 TRACE 日志也没了。
 

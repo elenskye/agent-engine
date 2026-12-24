@@ -234,6 +234,18 @@ fn mathpix_preparation_cannot_upload_and_zero_price_is_rejected() {
     assert!(fake.requests().is_empty());
 
     host.yes = true;
+    // 准备以后单价变了：不照新价发请求，要重新报价
+    let prepared = kit
+        .prepare("pdf_mathpix", &args, &host.ctx(&cancel, &prices))
+        .unwrap()
+        .approve();
+    let mut raised = Prices::default();
+    raised.set("Mathpix", "page", 4.0);
+    let error = kit.run(prepared, &host.ctx(&cancel, &raised)).unwrap_err();
+    assert_eq!(error.kind, "denied");
+    assert!(error.message.contains("单价"), "{}", error.message);
+    assert!(fake.requests().is_empty());
+
     let ctx = host.ctx(&cancel, &prices);
     let mut args = args;
     args["lines"] = true.into();

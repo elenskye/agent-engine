@@ -97,6 +97,14 @@ pub(super) fn run(
     if native.pages().len() as f64 != quote.units {
         return Err(bad_args("文件或选页已变化，请重新报价并确认。"));
     }
+    if native.usd() != quote.usd {
+        return Err(ToolError::new(
+            "denied",
+            "Mathpix 单价在报价后变了。",
+            "请重新报价，要确认的先问用户。",
+            false,
+        ));
+    }
     // 花钱的规矩由 Toolkit 照账本定（engine-core spend）：要问时 `call` 先问过、App 弹过卡片才会走到这里。
     let key = |name| ctx.keys.get(name).ok_or_else(|| ToolError::of("auth"));
     let keys = mathpix::Keys::from_zeroizing(key("mathpix_app_id")?, key("mathpix_app_key")?);
