@@ -503,8 +503,9 @@ pub(super) fn render(
             read_after = Some(after);
         }
         if !done {
-            next =
-                Some(json!({"after":format!("{id}.{}", segments[page.len()].n - 1),"fresh":false}));
+            next = Some(
+                json!({"after":crate::job::cursor(&id, segments[page.len()].n - 1),"fresh":false}),
+            );
         }
     }
     let speakers = transcript

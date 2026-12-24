@@ -236,10 +236,21 @@ fn cached(job: &Job<'_>, source: Source, f: Finished, seen: u32) -> Result<Outco
     finished(f, seen, true, None)
 }
 
+/// 续转的游标 `<稿>.<分段规则>.<已给到第几段>`。
+pub(crate) fn cursor(id: &str, seen: u32) -> String {
+    format!("{id}.{}.{seen}", merge::RULES)
+}
+
+/// 别的规则分的段（1.7.0 及以前的游标没写）数不到一起：当一段都没给过，宁可重复也不漏。
 fn parse_cursor(after: &str) -> Result<(&str, u32), Error> {
-    let (id, seen) = after.rsplit_once('.').ok_or(Error::StaleCursor)?;
-    let seen = seen.parse::<u32>().map_err(|_| Error::StaleCursor)?;
-    Ok((id, seen))
+    let number = |text: &str| text.parse::<u32>().map_err(|_| Error::StaleCursor);
+    let (rest, seen) = after.rsplit_once('.').ok_or(Error::StaleCursor)?;
+    let seen = number(seen)?;
+    let Some((id, rules)) = rest.split_once('.') else {
+        return Ok((rest, 0));
+    };
+    let same = number(rules)? == merge::RULES;
+    Ok((id, if same { seen } else { 0 }))
 }
 fn finished(
     f: Finished,
@@ -323,7 +334,7 @@ fn finish_draft(
     }
     Ok(Outcome::Partial {
         next: Next {
-            after: format!("{id}.{total}"),
+            after: cursor(&id, total),
             fresh: false,
         },
         id,

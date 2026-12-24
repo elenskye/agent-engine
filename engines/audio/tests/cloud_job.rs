@@ -475,6 +475,52 @@ fn quote_remaining_and_price_race() {
     assert_eq!(f.requests(), 2);
 }
 
+/// 1.7.0 的游标没写分段规则，段数对不上新的合并：从第 1 段重新交，已转的片不重转、不再收费。
+#[test]
+fn a_cursor_from_older_segment_rules_starts_over_without_paying_again() {
+    for old in [false, true] {
+        let clock = Arc::new(FakeClock::default());
+        let late = clock.clone();
+        let mut f = Fixture::new(
+            flash_identity(Region::Beijing),
+            scripted([(
+                Http::Flash,
+                Reply::Hook(Arc::new(move || late.advance(Duration::from_secs(400)))),
+            )]),
+            2,
+        );
+        f.clock = clock;
+        let (out, _) = f.run(Some(&f.store), None, false, None, 0.02);
+        let Outcome::Partial {
+            next, id, segments, ..
+        } = out.unwrap()
+        else {
+            panic!("expected partial")
+        };
+        assert!(!segments.is_empty());
+        let start = if old { 0 } else { segments.len() };
+        // 旧版数出来的可能比现在多
+        let after = if old { format!("{id}.9") } else { next.after };
+        close(f.quote(Some(&after), false, None).unwrap().usd, 0.01);
+        // 第二次转完；第三次是没收到回复、原样再调
+        for price in [0.01, 0.0] {
+            let (out, spent) = f.run(Some(&f.store), Some(&after), false, None, price);
+            let Outcome::Done { from, .. } = out.unwrap() else {
+                panic!("expected done")
+            };
+            assert_eq!(from, start, "{after}");
+            close(spent.usd, price);
+        }
+        close(f.money(), 0.02);
+        for bad in [format!("{id}.x.1"), format!("{id}.2.x"), id] {
+            assert!(matches!(
+                f.quote(Some(&bad), false, None),
+                Err(Error::StaleCursor)
+            ));
+        }
+    }
+}
+
 #[test]
 fn pending_task_and_migration() {
     for damage in ["none", "plan", "merge"] {

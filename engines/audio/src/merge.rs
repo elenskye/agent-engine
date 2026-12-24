@@ -2,8 +2,10 @@
 
 use crate::{backend::Raw, plan::Plan, transcript::Precision, transcript::Segment};
 
-/// 合并规则的版本，记进留底。
+/// 留底里认的合并版本：升了它，没转完的旧稿接不下去，付过钱的片要重转。
 pub const VERSION: u32 = 1;
+/// 段是照第几套规则分的，写进续转的游标。合并结果会变就加一：旧游标数的段对不上，从头交。
+pub(crate) const RULES: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Merged {
