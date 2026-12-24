@@ -365,3 +365,17 @@ fn saved_pages_tell_their_original_url() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 只计数时不说「只列了前 0 处」（和 `txt_find` 一样），`truncated` 照旧。
+#[test]
+fn counting_only_does_not_talk_about_a_list() {
+    let out = tools::call(
+        "web_find",
+        &json!({"file": "tests/fixtures/html/en-blog.html", "query": "the", "max_hits": 0}),
+        &LocalHost::default().ctx(&Cancel::new()),
+    )
+    .unwrap();
+    assert!(out.data["total"].as_u64().unwrap() > 0);
+    assert_eq!(out.data["truncated"], true);
+    assert!(!out.text.contains("只列了"), "{}", out.text);
+}

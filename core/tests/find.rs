@@ -308,6 +308,45 @@ fn regex_finds_on_the_original_text() {
     assert_eq!(f.finish().total, 0);
 }
 
+#[test]
+fn keyed_hits_share_their_data_and_text() {
+    let mut finder = Finder::new(&Query {
+        max_hits: 2,
+        context: 1,
+        ..Query::new("河")
+    });
+    for (n, text) in ["小河流", "河河"].into_iter().enumerate() {
+        finder.scan(text, Source::Text, |_| {
+            (json!({"paragraph": n + 1}), format!("k{n}"))
+        });
+    }
+    let mut found = finder.finish();
+    assert_eq!(
+        found.list(|(_, key)| key.clone()),
+        "\n- k0：小**河**流\n- k1：**河**河\n\n一共 3 处，只列了前 2 处。"
+    );
+    assert_eq!(
+        found.keyed_data().unwrap(),
+        json!({
+            "hits": [
+                {"location": {"paragraph": 1}, "before": "小", "matched": "河", "after": "流",
+                 "how": "phrase", "source": "text", "key": "k0"},
+                {"location": {"paragraph": 2}, "before": "", "matched": "河", "after": "河",
+                 "how": "phrase", "source": "text", "key": "k1"},
+            ],
+            "total": 3,
+            "truncated": true,
+        })
+    );
+    found.hits.clear();
+    assert_eq!(found.list(|_| unreachable!()), "", "只计数");
+    let none: Found<((), String)> = Finder::new(&Query::new("河")).finish();
+    assert_eq!(
+        none.keyed_data().unwrap(),
+        json!({"hits": [], "total": 0, "truncated": false})
+    );
+}
+
 #[cfg(feature = "regex")]
 #[test]
 fn a_regex_scan_from_the_middle_only_looks_back() {

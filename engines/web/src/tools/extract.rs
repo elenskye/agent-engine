@@ -827,28 +827,11 @@ pub(super) fn web_find(
             .collect()
     });
     // 命中处连着那一段的稳定编号（只进 data，不进给模型的文字；和 engine-txt 的 txt_find 一样放在每处命中上）
-    let keyed: Found<(crate::Loc, String)> =
+    let found: Found<(crate::Loc, String)> =
         crate::find::find_by(&article, &query, under.as_deref(), |b| {
             (crate::Loc::from(b), b.key.clone())
         })
         .map_err(tool_error)?;
-    let keys: Vec<String> = keyed.hits.iter().map(|h| h.location.1.clone()).collect();
-    let found = Found {
-        hits: keyed
-            .hits
-            .into_iter()
-            .map(|h| engine_core::find::Hit {
-                location: h.location.0,
-                before: h.before,
-                matched: h.matched,
-                after: h.after,
-                how: h.how,
-                source: h.source,
-            })
-            .collect(),
-        total: keyed.total,
-        truncated: keyed.truncated,
-    };
     ctx.cancel.check()?;
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
         (0, _) => "没有找到。换个说法、少几个词，或去掉 under 再试。".to_string(),
@@ -857,35 +840,14 @@ pub(super) fn web_find(
         }
         (total, _) => format!("找到 {total} 处："),
     };
-    let flat = |s: &str| s.replace(['\n', '\t'], " ");
-    for hit in &found.hits {
-        text += &format!(
-            "\n- {}：{}**{}**{}",
-            hit.location.label(),
-            flat(&hit.before),
-            flat(&hit.matched),
-            flat(&hit.after)
-        );
-    }
-    if found.truncated {
-        text += &format!(
-            "\n\n一共 {} 处，只列了前 {} 处。",
-            found.total,
-            found.hits.len()
-        );
-    }
+    text += &found.list(|(loc, _)| loc.label());
     if !notes.is_empty() {
         text += &format!("\n\n{}", notes.join("\n"));
     }
     if found.total > 0 {
         text += &format!("\n\n{DATA_NOTE}");
     }
-    let mut data = serde_json::to_value(&found).map_err(|_| ToolError::of("internal"))?;
-    if let Some(hits) = data["hits"].as_array_mut() {
-        for (h, k) in hits.iter_mut().zip(keys) {
-            h["key"] = json!(k);
-        }
-    }
+    let data = found.keyed_data().map_err(|_| ToolError::of("internal"))?;
     Ok(Output {
         text,
         data,

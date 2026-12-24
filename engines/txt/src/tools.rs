@@ -564,27 +564,10 @@ fn txt_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
     let query: Query =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
     // 命中处连着单元的稳定编号（只进 data，不进给模型的文字）
-    let keyed = crate::find::find_by(&doc, &query, span.as_ref(), ctx.cancel, |u, loc| {
+    let found = crate::find::find_by(&doc, &query, span.as_ref(), ctx.cancel, |u, loc| {
         (loc, u.key.clone())
     })
     .map_err(tool_error)?;
-    let keys: Vec<String> = keyed.hits.iter().map(|h| h.location.1.clone()).collect();
-    let found = engine_core::find::Found {
-        hits: keyed
-            .hits
-            .into_iter()
-            .map(|h| engine_core::find::Hit {
-                location: h.location.0,
-                before: h.before,
-                matched: h.matched,
-                after: h.after,
-                how: h.how,
-                source: h.source,
-            })
-            .collect(),
-        total: keyed.total,
-        truncated: keyed.truncated,
-    };
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
         (0, _) => "没有找到。换个说法、少几个词，或去掉范围再试。".to_string(),
         (total, Some(Match::Words)) => {
@@ -593,32 +576,11 @@ fn txt_find(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         (total, Some(Match::Regex)) => format!("找到 {total} 处（按正则）："),
         (total, _) => format!("找到 {total} 处："),
     };
-    let flat = |s: &str| s.replace(['\n', '\t'], " ");
-    for hit in &found.hits {
-        text += &format!(
-            "\n- {}：{}**{}**{}",
-            hit.location.label(),
-            flat(&hit.before),
-            flat(&hit.matched),
-            flat(&hit.after)
-        );
-    }
-    if found.truncated && !found.hits.is_empty() {
-        text += &format!(
-            "\n\n一共 {} 处，只列了前 {} 处。",
-            found.total,
-            found.hits.len()
-        );
-    }
+    text += &found.list(|(loc, _)| loc.label());
     if found.total > 0 {
         text += &format!("\n\n{DATA_NOTE}");
     }
-    let mut data = serde_json::to_value(&found).map_err(|_| ToolError::of("internal"))?;
-    if let Some(hits) = data["hits"].as_array_mut() {
-        for (h, k) in hits.iter_mut().zip(keys) {
-            h["key"] = json!(k);
-        }
-    }
+    let data = found.keyed_data().map_err(|_| ToolError::of("internal"))?;
     Ok(Output {
         text,
         data,

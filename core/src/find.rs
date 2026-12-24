@@ -6,6 +6,7 @@ pub use normalize::{Mapping, Normalized, normalize};
 
 use normalize::{fold, is_dash, is_han, is_latin_letter};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -94,6 +95,44 @@ pub struct Found<L> {
     pub hits: Vec<Hit<L>>,
     pub total: usize,
     pub truncated: bool,
+}
+
+impl<L> Found<L> {
+    /// 给模型看的命中：一处一行，后面说只列了几处；只计数（`max_hits = 0`）时什么都不写。
+    pub fn list(&self, label: impl Fn(&L) -> String) -> String {
+        let flat = |s: &str| s.replace(['\n', '\t'], " ");
+        let mut text = String::new();
+        for hit in &self.hits {
+            text += &format!(
+                "\n- {}：{}**{}**{}",
+                label(&hit.location),
+                flat(&hit.before),
+                flat(&hit.matched),
+                flat(&hit.after)
+            );
+        }
+        if self.truncated && !self.hits.is_empty() {
+            text += &format!(
+                "\n\n一共 {} 处，只列了前 {} 处。",
+                self.total,
+                self.hits.len()
+            );
+        }
+        text
+    }
+}
+
+impl<L: Serialize> Found<(L, String)> {
+    /// 位置连着单元稳定编号的，写成工具的 `data`：和 `Found<L>` 一样，编号另放在每处的 `key`。
+    pub fn keyed_data(&self) -> serde_json::Result<Value> {
+        let mut data = serde_json::to_value(self)?;
+        for hit in data["hits"].as_array_mut().into_iter().flatten() {
+            let [location, key] = [0, 1].map(|i| hit["location"][i].take());
+            hit["location"] = location;
+            hit["key"] = key;
+        }
+        Ok(data)
+    }
 }
 
 /// 每次扫描一个由引擎定义的单元，最后按全局命中方式返回结果。
