@@ -25,9 +25,12 @@ run() {
 }
 
 # 装了 Linux 目标时再查一遍 Linux 上的 clippy：包 [features]
+# clippy 不链接，依赖里的 C 代码（audio cloud 的 ring）用系统的 clang、ar 编就够，不要 Linux 的头文件
 linux_clippy() {
   $linux || return 0
-  cargo clippy -q -p "$1" --target aarch64-unknown-linux-gnu --all-targets ${2:+--features "$2"} -- -D warnings
+  CC_aarch64_unknown_linux_gnu=clang AR_aarch64_unknown_linux_gnu=ar \
+    CFLAGS_aarch64_unknown_linux_gnu="--target=aarch64-linux-gnu -nostdlibinc -DRING_CORE_NOSTDLIBINC=1" \
+    cargo clippy -q -p "$1" --target aarch64-unknown-linux-gnu --all-targets ${2:+--features "$2"} -- -D warnings
 }
 
 pdfium() {
@@ -103,17 +106,11 @@ check() {
       else
         echo "跳过本机转写真模型样本（未找到库和模型，或非 Mac）。"
       fi
-      if $linux; then
-        linux_clippy engine-audio
-        linux_clippy engine-audio decode
-        linux_clippy engine-audio local-sensevoice
-        if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-          linux_clippy engine-audio cloud
-          linux_clippy engine-audio samples,local-sensevoice
-        else
-          echo "跳过 audio cloud 的 Linux clippy（ureq rustls/ring 需要 aarch64-linux-gnu-gcc）。"
-        fi
-      fi
+      linux_clippy engine-audio
+      linux_clippy engine-audio decode
+      linux_clippy engine-audio local-sensevoice
+      linux_clippy engine-audio cloud
+      linux_clippy engine-audio samples,local-sensevoice
       ;;
     cli)
       run engine-cli ""
