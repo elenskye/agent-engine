@@ -212,7 +212,7 @@ fn rounded_end(end: Option<u64>, last: u64) -> Option<u64> {
 
 /// `[start, end)` 在不在所问的时间里：起止相同的当一个时间点，算起点、不算终点（和 engine-txt 按时间读字幕一样）。
 fn overlaps(start: u64, end: u64, [from, to]: [Option<u64>; 2]) -> bool {
-    from.is_none_or(|a| end > a || start >= a) && to.is_none_or(|b| start < b)
+    from.is_none_or(|a| end > a || start == end && start >= a) && to.is_none_or(|b| start < b)
 }
 
 fn times(args: &Value) -> Result<[Option<u64>; 2], ToolError> {

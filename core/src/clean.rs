@@ -10,7 +10,7 @@
 //! | 已发版本的中间产物 | `local/runs/v<版本>/`，且 Git 里有 tag `v<版本>` | 进废纸篓 |
 //! | 可重装的依赖和输出 | `node_modules`、`web/dist`、`samples/out`、`output/playwright`、`.playwright-cli` | 直接删 |
 //! | 引擎留下的临时目录 | 系统临时目录里 `engine-` 开头、一天没动过的 | 直接删 |
-//! | 测试程序的识别缓存 | `~/Library/Caches/<测试名>-<16 位十六进制>/`，里面只有 `com.apple.e5rt.e5bundlecache` 的 | 清整个 `target/` 时一起直接删 |
+//! | 测试程序的识别缓存 | `~/Library/Caches/<`target/` 里测试程序的全名>/`，里面只有 `com.apple.e5rt.e5bundlecache` 的 | 清整个 `target/` 时一起直接删 |
 //!
 //! 识别缓存：macOS 按程序名存编好的识别模型，`target/` 重编出的同名测试程序用旧缓存会认不了字。
 //! `<测试名>` 是本工作区各包的 `tests/*.rs` 文件名、包名和 bin 名（`-` 换 `_`）。
@@ -228,7 +228,7 @@ pub fn plan(root: &Path, tier: Tier, opts: &Options) -> io::Result<Plan> {
                 total,
             );
             if let Some(dir) = &opts.cache_dir {
-                for cache in model_caches(dir, &test_names(&root)) {
+                for cache in model_caches(dir, &programs(&target)) {
                     add(&mut plan, cache, Kind::ModelCache, Action::Delete, None);
                 }
             }
@@ -464,44 +464,27 @@ fn members(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 工作区的测试程序会叫什么（不带哈希）。
-fn test_names(root: &Path) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for base in members(root) {
-        for file in children(&base.join("tests")) {
-            if file.extension().is_some_and(|e| e == "rs") {
-                names.extend(
-                    file.file_stem()
-                        .map(|n| n.to_string_lossy().replace('-', "_")),
-                );
-            }
-        }
-        let manifest = std::fs::read_to_string(base.join("Cargo.toml")).unwrap_or_default();
-        let mut wanted = false;
-        for line in manifest.lines().map(str::trim) {
-            if line.starts_with('[') {
-                wanted = matches!(line, "[package]" | "[[bin]]");
-            } else if wanted && let Some(name) = line.strip_prefix("name = ") {
-                names.insert(name.trim_matches('"').replace('-', "_"));
-            }
-        }
-    }
-    names
+/// `target/` 里编出来的程序，带哈希的全名（`<目标>/<配置>/deps/`、`<配置>/deps/`）。
+fn programs(target: &Path) -> BTreeSet<String> {
+    let profiles = children(target);
+    let nested = profiles.iter().flat_map(|p| children(p));
+    profiles
+        .iter()
+        .cloned()
+        .chain(nested)
+        .flat_map(|p| children(&p.join("deps")))
+        .filter(|p| p.extension().is_none())
+        .map(|p| file_name(&p))
+        .collect()
 }
 
 /// `dir`（`~/Library/Caches`）里本工作区测试程序的识别缓存。
-/// 名字很普通（`find`、`tools`……），所以名字、哈希、里面只有识别缓存三样都要对上。
+/// 名字很普通（`find`、`tools`……），别的仓库也有：连哈希一起和 `target/` 里的对上、里面只有识别缓存的才算。
 fn model_caches(dir: &Path, names: &BTreeSet<String>) -> Vec<PathBuf> {
     children(dir)
         .into_iter()
         .filter(|path| {
-            file_name(path)
-                .rsplit_once('-')
-                .is_some_and(|(name, hash)| {
-                    names.contains(name)
-                        && hash.len() == 16
-                        && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                })
+            names.contains(&file_name(path))
                 && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
                 && matches!(children(path).as_slice(), [only] if file_name(only) == MODEL_CACHE)
         })

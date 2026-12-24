@@ -250,37 +250,26 @@ fn a_whole_target_takes_its_tests_recognition_caches_along() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-engine");
     engine(&root);
-    for (path, text) in [
-        ("tests/find.rs", ""),
-        ("engines/pdf/tests/tools.rs", ""),
-        (
-            "engines/pdf/Cargo.toml",
-            "[package]\nname = \"engine-pdf\"\n[[example]]\nname = \"demo\"\n",
-        ),
-        (
-            "cli/Cargo.toml",
-            "[package]\nname = \"engine-cli\"\n\n[[bin]]\nname = \"engine\"\n",
-        ),
-    ] {
-        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
-        fs::write(root.join(path), text).unwrap();
-    }
     let caches = dir.path().join("Caches");
     let ours = [
         "engine-0123456789abcdef",
-        "engine_pdf-0123456789abcdef",
-        "engine_x-0123456789abcdef",
         "find-0123456789abcdef",
         "tools-fedcba9876543210",
     ];
+    let built = [
+        "debug/deps",
+        "aarch64-apple-darwin/release/deps",
+        "debug/deps",
+    ];
+    for (name, at) in ours.iter().zip(built) {
+        write(&root.join("target").join(at).join(name), 1);
+    }
+    write(&root.join("target/debug/deps/find-3333333333333333.d"), 1);
     let theirs = [
         "pith_lib-0123456789abcdef", // 别家的
-        "demo-0123456789abcdef",     // 不是测试目标
-        "read-0123456789abcdef",     // 这个仓库没有 tests/read.rs
+        "find-fedcba9876543210",     // 别家同名的测试
+        "find-3333333333333333",     // 不是程序
         "engine",                    // 没有哈希后缀：装好的程序
-        "engine-pdf",
-        "find-0123456789abcde",  // 不够 16 位
-        "find-0123456789abcdeg", // 不是十六进制
     ];
     for name in ours.iter().chain(&theirs) {
         write(&caches.join(name).join(MODEL).join("m"), 1_000);
@@ -292,6 +281,9 @@ fn a_whole_target_takes_its_tests_recognition_caches_along() {
     );
     write(&caches.join("find-1111111111111111/Cache.db"), 1);
     fs::create_dir_all(caches.join("find-2222222222222222")).unwrap();
+    for hash in ["1111111111111111", "2222222222222222"] {
+        write(&root.join(format!("target/debug/deps/find-{hash}")), 1);
+    }
 
     let o = Options {
         cache_dir: Some(caches.clone()),

@@ -1,7 +1,7 @@
 //! 请求、结果的序列化（`docs/design.md` §2）：每份清单每个例子的参数 → 请求 → JSON → 请求，相等；`EditResult` 来回。
 
 use engine_excel::chart::ChartRequest;
-use engine_excel::edit::{Edit, EditResult, Item, Kind, Status};
+use engine_excel::edit::{Edit, EditResult, Item, Kind, NewSheet, Status};
 use engine_excel::format::FormatRequest;
 use engine_excel::image::ImageRequest;
 use engine_excel::sheets::SheetEdit;
@@ -38,8 +38,15 @@ fn round<T: DeserializeOwned + Serialize + PartialEq + std::fmt::Debug>(tool: &s
     n
 }
 
+/// `excel_create` 里照原样进请求的那一项。
+#[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
+struct Create {
+    sheets: Vec<NewSheet>,
+}
+
 #[test]
 fn every_example_request_round_trips() {
+    assert!(round::<Create>("excel_create") > 0);
     assert!(round::<SheetEdit>("excel_sheet") > 5);
     // 平铺工具参数由工具层转换；公开 Rust 请求仍按原 JSON 往返。
     let req: Edit = serde_json::from_value(serde_json::json!({"changes":[{"cell":"B3","value":"3200"}],"add_rows":[{"after":3,"rows":[["x"]]}]})).unwrap();

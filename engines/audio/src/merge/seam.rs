@@ -48,6 +48,14 @@ fn groups(run: &[Token]) -> Vec<Group<'_>> {
         } else if let Some(piece) = spell(&chars, first(owner)..first(owner + 1), i) {
             last = last.filter(|_| !chars[i].is_alphanumeric());
             keys[owner].push_str(&piece);
+        } else if chars[i] == ' '
+            && i > 0
+            && latin(chars[i - 1])
+            && chars.get(i + 1).is_some_and(|c| latin(*c))
+            && i + 1 < first(owner + 1)
+        {
+            // 一个词里写着空格的英文（「now here」）不是「nowhere」
+            keys[owner].push(' ');
         }
     }
     // 单独成词的标点跟着前面的数走。
@@ -68,6 +76,11 @@ fn groups(run: &[Token]) -> Vec<Group<'_>> {
         }
     }
     groups
+}
+
+/// 靠空格分词的字母。
+fn latin(c: char) -> bool {
+    c.is_alphabetic() && c < '\u{250}'
 }
 
 fn blank(token: &Token) -> bool {
@@ -217,17 +230,23 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
     }
 }
 
-/// 连着的几组拼起来，和里面每一组从第几个字节起。两个数之间隔开：「3、」「5」不是「35」。
+/// 连着的几组拼起来，和里面每一组从第几个字节起。两个数之间隔开：「3、」「5」不是「35」；
+/// 原文写着空格的英文词也隔开：「now 」「here」不是「nowhere」。
 fn spelled(run: &[Group]) -> (String, Vec<usize>) {
     let mut text = String::new();
+    let mut spaced = false;
     let starts = run
         .iter()
         .map(|g| {
             let number = |c: Option<char>| c.is_some_and(|c| !c.is_alphabetic());
-            if number(text.chars().next_back()) && number(g.key.chars().next()) {
+            let word = |c: Option<char>| c.is_some_and(latin);
+            let (before, after) = (text.chars().next_back(), g.key.chars().next());
+            spaced |= g.tokens[0].text.starts_with(char::is_whitespace);
+            if number(before) && number(after) || spaced && word(before) && word(after) {
                 text.push(' ');
             }
             text.push_str(&g.key);
+            spaced = g.tokens.last().is_some_and(blank);
             text.len() - g.key.len()
         })
         .collect();

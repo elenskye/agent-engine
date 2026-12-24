@@ -393,6 +393,11 @@ const STEP: Duration = Duration::from_secs(45);
 const STARTUP: Duration = Duration::from_secs(60);
 /// 槽位目录里记着改宏的设置之前的值的文件。
 const SECURITY: &str = "macro-setting";
+/// 同上，改 Word 的提示设置之前的值。
+const ALERTS: &str = "word-alerts";
+/// Word 的提示设置：交回、记下的词，和改回去的写法。本来就不弹的不用改。
+const ALERT_LEVELS: [(&str, &str); 2] =
+    [("all", "alerts all"), ("message box", "alerts message box")];
 
 /// 系统程序（测试里换成假的）。
 #[derive(Clone, Debug)]
@@ -428,8 +433,8 @@ pub struct Slot {
     opening: Option<std::time::Instant>,
     /// 改宏的设置之前的值。
     security: Option<String>,
-    /// 改 Word 的提示设置之前的值（AppleScript 的常量）。
-    alerts: Option<&'static str>,
+    /// 改 Word 的提示设置之前的值（[`ALERT_LEVELS`] 里的一条）。
+    alerts: Option<(&'static str, &'static str)>,
     was_running: Option<bool>,
     outputs: Vec<PathBuf>,
 }
@@ -507,6 +512,10 @@ impl Slot {
         {
             slot.security = Some(was.trim().to_owned());
             slot.restore_macros();
+        }
+        if app == App::Word {
+            slot.alerts = slot.kept_alerts();
+            slot.restore_alerts();
         }
         Ok(slot)
     }
@@ -655,12 +664,19 @@ impl Slot {
             &[],
             STEP,
         )?;
-        // 先记下再改：改到一半被取消也知道原来是什么
-        self.alerts = match was.as_str() {
-            "none" => return Ok(()),
-            "message box" => Some("alerts message box"),
-            _ => Some("alerts all"),
-        };
+        // 上次没改回去的，记着的才是用户原来的
+        let kept = self.kept_alerts();
+        if kept.is_none() && was == "none" {
+            return Ok(());
+        }
+        let level = kept
+            .or_else(|| ALERT_LEVELS.into_iter().find(|(w, _)| *w == was))
+            .unwrap_or(ALERT_LEVELS[0]);
+        // 先记下再改：改到一半被取消、整个进程被杀，都知道原来是什么
+        if kept.is_none() {
+            std::fs::write(self.dir.join(ALERTS), level.0).map_err(io)?;
+        }
+        self.alerts = Some(level);
         self.script(&tell("set display alerts to alerts none"), &[], STEP)?;
         Ok(())
     }
@@ -950,6 +966,21 @@ impl Slot {
         }
     }
 
+    /// 槽位目录里记着的提示设置原值。
+    fn kept_alerts(&self) -> Option<(&'static str, &'static str)> {
+        let was = std::fs::read_to_string(self.dir.join(ALERTS)).ok()?;
+        ALERT_LEVELS.into_iter().find(|(w, _)| *w == was.trim())
+    }
+
+    /// 改回 Word 的提示设置，改成了才删掉记着的原值（没改成的下次拿槽位再改）。
+    fn restore_alerts(&mut self) {
+        if let Some((_, was)) = self.alerts.take()
+            && self.put_back(&format!("set display alerts to {was}"))
+        {
+            let _ = std::fs::remove_file(self.dir.join(ALERTS));
+        }
+    }
+
     /// 改回一项设置：自己的时限、不看取消；软件没在跑就不为它启动。交回做成了没有。
     fn put_back(&self, line: &str) -> bool {
         let name = self.app.bundle_id();
@@ -982,9 +1013,7 @@ enum Closed {
 impl Drop for Slot {
     fn drop(&mut self) {
         self.close_all();
-        if let Some(was) = self.alerts.take() {
-            self.put_back(&format!("set display alerts to {was}"));
-        }
+        self.restore_alerts();
         self.restore_macros();
         self.quit_if_owned();
         if self.opened.is_empty() {
@@ -1856,6 +1885,29 @@ mod tests {
                 "if application id \"com.microsoft.Word\" is running then\ntell application id \"com.microsoft.Word\"\nwith timeout of 10 seconds\n"
             ));
         }
+    }
+
+    #[test]
+    fn word_alerts_left_by_a_killed_process_are_put_back_next_time() {
+        let (dir, tools) = setup();
+        let base = dir.path().join("slots");
+        let marker = base.join("word").join(ALERTS);
+        let scripts = || std::fs::read_to_string(dir.path().join("scripts")).unwrap();
+        let cancel = Cancel::new();
+        let mut slot = Slot::take_in(App::Word, &base, &cancel, WAIT, tools.clone()).unwrap();
+        std::fs::write(&marker, "message box").unwrap();
+        // 记着的比现在读到的准；没改成（脚本出错）就接着留着
+        slot.quiet_word().unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "message box");
+        std::fs::write(dir.path().join("mode"), "denied").unwrap();
+        drop(slot);
+        assert!(marker.exists());
+        std::fs::remove_file(dir.path().join("mode")).unwrap();
+        std::fs::remove_file(dir.path().join("scripts")).unwrap();
+
+        drop(Slot::take_in(App::Word, &base, &cancel, WAIT, tools).unwrap());
+        assert!(scripts().contains("set display alerts to alerts message box"));
+        assert!(!marker.exists());
     }
 
     #[test]

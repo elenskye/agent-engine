@@ -314,7 +314,7 @@ pub(crate) fn time(s: &str) -> Option<u64> {
 
 /// `[start, end)` 这一条在不在所问的 `[from, to)` 里：起止相同的当一个时间点，算起点、不算终点。
 pub(crate) fn overlaps(start: u64, end: u64, from: u64, to: u64) -> bool {
-    start < to && (end > from || start >= from)
+    start < to && (end > from || start == end && start >= from)
 }
 
 /// 去掉样式标记，留下字和换行；遇到说话人标记时交给调用方处理。
@@ -494,6 +494,9 @@ mod tests {
         assert_eq!(time("5124095576030:25:51.615"), Some(u64::MAX));
         assert_eq!(time("5124095576030:25:51.616"), None);
         assert_eq!(time("5124095576031:00:00.000"), None);
+        // 起止相同的算起点、不算终点；结束早于开始的不当成一个时间点
+        assert!(overlaps(2000, 2000, 2000, 3000) && !overlaps(3000, 3000, 2000, 3000));
+        assert!(!overlaps(2500, 1000, 2000, 3000));
         assert_eq!(
             timing_line("00:00:01.000 --> 00:00:02.500 align:start"),
             Some((1000, 2500))

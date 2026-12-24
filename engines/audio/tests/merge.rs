@@ -760,6 +760,16 @@ fn a_year_after_a_full_stop_starts_a_sentence() {
 /// 真实文字加两片各自的时间误差（±0.3 秒）：真实的字一个不少、顺序不变；多出来的都标了切点。
 #[test]
 fn no_real_word_is_lost_whatever_the_timing_error() {
+    timing_errors(false);
+}
+
+/// 同上，两片还各自随便把几个字并成一个词。并成的词跨进重叠区的，对面只听到后半个，多出来的可能没标。
+#[test]
+fn no_real_word_is_lost_when_pieces_split_words_differently() {
+    timing_errors(true);
+}
+
+fn timing_errors(joins: bool) {
     let (plan, _, _) = one_cut();
     let mut state = 20261223u64;
     let mut next = |n: u64| {
@@ -791,8 +801,7 @@ fn no_real_word_is_lost_whatever_the_timing_error() {
                 for (t, w) in words.iter().filter(|(t, _)| (from..to).contains(t)) {
                     last = last.max((t - from + next(601)).saturating_sub(300));
                     match heard.last_mut() {
-                        // 一半的例子里，两片各自把几个字并成一个词
-                        Some((_, word)) if case % 2 == 1 && next(3) == 0 => word.push_str(w),
+                        Some((_, word)) if joins && next(3) == 0 => word.push_str(w),
                         _ => heard.push((last, w.clone())),
                     }
                 }
@@ -808,14 +817,37 @@ fn no_real_word_is_lost_whatever_the_timing_error() {
                 "case {case}: {w} at {t} lost: {words:?}\n{got}"
             );
         }
-        // 并成的词跨进重叠区的，对面只听到后半个，没有标
-        if case % 2 == 0 && got.chars().count() > words.len() {
+        if !joins && got.chars().count() > words.len() {
             assert!(all.segments.iter().any(|s| s.seam), "case {case}: {got}");
         }
         for k in 0..2 {
             let part = merge(&plan, &done[..k], Precision::Sentence);
             assert!(all.segments.starts_with(&part.segments), "case {case}");
         }
+    }
+}
+
+/// 只差原文写着的词间空格的不是同一句：都留着，标切点。
+#[test]
+fn words_that_differ_only_by_a_written_space_are_not_the_same() {
+    let (plan, cut, next) = one_cut();
+    let two = [(cut - 100, "now "), (cut + 100, "here")];
+    let one = [(cut - 100, "nowhere")];
+    let phrase = [(cut - 100, "now here")];
+    let late = |words: &[(u64, &'static str)]| -> Vec<_> {
+        words.iter().map(|(t, w)| (t - next, *w)).collect()
+    };
+    for (a, b, same) in [
+        (&two[..], &one[..], false),
+        (&one, &two, false),
+        (&phrase, &one, false),
+        (&two, &phrase, true),
+        (&phrase, &two, true),
+    ] {
+        let all = merge(&plan, &[raw(a), raw(&late(b))], Precision::Sentence);
+        let text = joined(&all);
+        assert_eq!(text == "now here", same, "{a:?} {b:?}: {text}");
+        assert_eq!(all.segments.iter().any(|s| s.seam), !same, "{a:?} {b:?}");
     }
 }
 

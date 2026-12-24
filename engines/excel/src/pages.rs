@@ -122,15 +122,14 @@ pub fn pages(bytes: &[u8], open: &Open<'_>, office: Office, ask: &PagesAsk) -> R
         if pdf.is_some() {
             continue;
         }
-        let why = match has_content(&book, bytes, open, name) {
-            Ok(Some(false)) => continue,
-            Ok(Some(true)) => "",
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Ok(None) | Err(_) if spec.is_none() => {
+        let why = match has_content(&book, bytes, open, name)? {
+            Some(false) => continue,
+            Some(true) => "",
+            None if spec.is_none() => {
                 unsure.push(name.clone());
                 continue;
             }
-            Ok(None) | Err(_) => "（也可能是空表，分不清）",
+            None => "（也可能是空表，分不清）",
         };
         return Err(Error::Excel(engine_core::office::Error::Script(format!(
             "Excel 没能把「{name}」导出成 PDF{why}。"
@@ -140,8 +139,7 @@ pub fn pages(bytes: &[u8], open: &Open<'_>, office: Office, ask: &PagesAsk) -> R
     Ok(Printed { unsure, ..printed })
 }
 
-/// 表里有没有要打印的：图表页总有；工作表看有没有不空的格子（公式算）、画上去的东西。.xlsx、.xlsm 以外的格式
-/// 分不清图在哪张表，整份里有就交 `None`。
+/// 表里有没有要打印的：图表页总有；工作表看有没有不空的格子（公式算）、画上去的东西。分不清的交 `None`。
 fn has_content(book: &Book, bytes: &[u8], open: &Open<'_>, name: &str) -> Result<Option<bool>> {
     let i = book.index(name)?;
     if book.sheets[i].kind != SheetKind::Worksheet {
@@ -153,6 +151,15 @@ fn has_content(book: &Book, bytes: &[u8], open: &Open<'_>, name: &str) -> Result
     {
         return Ok(Some(true));
     }
+    match drawn(book, bytes, open, name) {
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        // 图那部分读不懂：说不准
+        found => Ok(found.unwrap_or_default()),
+    }
+}
+
+/// 表上有没有画着东西。.xlsx、.xlsm 以外的格式分不清图在哪张表，整份里有就交 `None`。
+fn drawn(book: &Book, bytes: &[u8], open: &Open<'_>, name: &str) -> Result<Option<bool>> {
     let has = |b: &[u8], what: &[u8]| memchr::memmem::find(b, what).is_some();
     let drawn = if book.format == Format::Xls {
         // 绘图记录（MSODRAWINGGROUP）开头的 OfficeArtDggContainer
