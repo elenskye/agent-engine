@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-use super::{edited_name, manifest_hint, open_docx, tool_error_in};
+use super::{declared, edited_name, open_docx, tool_error_in};
 
 /// 改批注：加、回复、标已解决、删；列批注用 word_read
 pub(super) fn word_comment(
@@ -57,9 +57,8 @@ pub(super) fn word_comment(
             if !skipped.is_empty() {
                 let _ = write!(text, "\n另有 {} 项本可执行，随整批取消。", skipped.len());
             }
-            let kind = first.kind;
-            let hint = manifest_hint("word_comment", kind).unwrap_or_default();
-            return Err(ToolError::new(kind, text, hint, kind != "not_editable"));
+            let error = ToolError::new(first.kind, text, "", true);
+            return Err(declared("word_comment", error));
         }
         let mut text = String::from("有批注操作失败，整批未应用。请修正后从原文件重试整批。");
         let shown = failed.len().min(30);

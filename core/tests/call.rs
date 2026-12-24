@@ -310,6 +310,25 @@ fn errors_given_only_a_kind_are_filled_from_the_manifest() {
 }
 
 #[test]
+fn declared_errors_take_hint_and_retry_from_the_tool() {
+    let mut spec: ToolSpec =
+        serde_json::from_str(include_str!("../examples/demo/tools/demo_echo.json")).unwrap();
+    spec.errors = vec![ErrorSpec {
+        kind: "locked".into(),
+        message: "文件加了密码。".into(),
+        hint: "请用户给密码。".into(),
+        retry: false,
+    }];
+    let own = |kind: &str| ToolError::new(kind, "第 3 份加了密码。", "再试。", true);
+    let e = own("locked").declared_by(&spec);
+    assert_eq!(
+        (e.message.as_str(), e.hint.as_str(), e.retry),
+        ("第 3 份加了密码。", "请用户给密码。", false)
+    );
+    assert_eq!(own("file").declared_by(&spec), own("file"));
+}
+
+#[test]
 fn check_examples_reports_each_unmet_expectation() {
     let mut spec: ToolSpec =
         serde_json::from_str(include_str!("../examples/demo/tools/demo_echo.json")).unwrap();

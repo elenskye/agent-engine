@@ -452,6 +452,13 @@ fn compare_reports_every_change() {
     )
     .unwrap_err();
     assert_eq!(err.kind, "not_docx", "{}", err.message);
+    // 新稿里已有修订：清单写明不可重试
+    let err = call(
+        "word_compare",
+        json!({ "old": old, "new": "samples/out/v05-revisions.docx" }),
+    )
+    .unwrap_err();
+    assert_eq!((err.kind.as_str(), err.retry), ("not_editable", false));
 }
 
 /// 没写成修订的例外在后面几页时，第一页就要报全量、说在后面；各页只列本页的

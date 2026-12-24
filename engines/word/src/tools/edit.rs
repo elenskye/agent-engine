@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-use super::{edited_name, manifest_hint, tool_error_in};
+use super::{declared, edited_name, tool_error_in};
 use crate::Error;
 use crate::edit::{self, Edit, In};
 
@@ -119,15 +119,12 @@ pub(super) fn word_edit(
             "bad_range" => Error::BadRange(String::new()),
             _ => Error::NotEditable(String::new()),
         };
-        return Err(ToolError::new(
-            kind,
-            format!(
-                "一处都没改，没有交出新文件。没改的 {} 处：{rejected_lines}",
-                out.rejected.len()
-            ),
-            manifest_hint("word_edit", kind).unwrap_or_else(|| e.hint().into()),
-            true,
-        ));
+        let message = format!(
+            "一处都没改，没有交出新文件。没改的 {} 处：{rejected_lines}",
+            out.rejected.len()
+        );
+        let error = ToolError::new(kind, message, e.hint(), true);
+        return Err(declared("word_edit", error));
     }
     let (mut added, mut deleted) = (0, 0);
     let labels: Vec<String> = out

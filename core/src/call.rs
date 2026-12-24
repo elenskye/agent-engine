@@ -71,6 +71,7 @@ pub struct Toolkit<S> {
     manifest: Vec<ToolSpec>,
     handlers: BTreeMap<String, Handler<S>>,
     ledger: Ledger,
+    declared_errors: bool,
 }
 
 impl<S> Toolkit<S> {
@@ -105,6 +106,7 @@ impl<S> Toolkit<S> {
             manifest,
             handlers,
             ledger: Ledger::Shared,
+            declared_errors: false,
         })
     }
 
@@ -112,6 +114,12 @@ impl<S> Toolkit<S> {
     /// 引擎记账用的是自己状态里的那份，两边应当一样。
     pub fn with_ledger(mut self, ledger: Ledger) -> Self {
         self.ledger = ledger;
+        self
+    }
+
+    /// 出错时的建议和能否重试一律照这个工具自己的清单（[`ToolError::declared_by`]）。错误自己带具体建议的引擎不开。
+    pub fn with_declared_errors(mut self) -> Self {
+        self.declared_errors = true;
         self
     }
 
@@ -335,6 +343,10 @@ impl<S> Toolkit<S> {
         } else {
             (handler.run)(&self.state, &prepared.args, ctx, prepared.quote.as_ref())
         }
+        .map_err(|error| match self.declared_errors {
+            true => error.declared_by(spec),
+            false => error,
+        })
         .map_err(|error| error.with_defaults(spec))?;
         if let Err(detail) = schema::validate(&spec.result_schema, &mut output.data, "结果", false)
         {
@@ -785,6 +797,15 @@ impl ToolError {
     /// 附上这次已经产生的用量（请求发出后失败也要记）。
     pub fn with_usage(mut self, usage: Option<Usage>) -> Self {
         self.usage = usage.map(Box::new);
+        self
+    }
+
+    /// 建议和能否重试换成 `spec` 给这个种类写的，说明保留；清单没列的种类原样。
+    pub fn declared_by(mut self, spec: &ToolSpec) -> Self {
+        if let Some(declared) = spec.errors.iter().find(|d| d.kind == self.kind) {
+            self.hint.clone_from(&declared.hint);
+            self.retry = declared.retry;
+        }
         self
     }
 
