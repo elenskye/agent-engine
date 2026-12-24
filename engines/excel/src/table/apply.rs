@@ -206,17 +206,6 @@ fn builtin_style(name: &str) -> bool {
     range("tablestylelight", 21) || range("tablestylemedium", 28) || range("tablestyledark", 11)
 }
 
-/// 计算列的公式能照原样填进新行吗：只有结构化引用，没有 `A1` 这样的普通引用。
-fn fills_as_is(formula: &str, array: bool) -> bool {
-    let mut plain = false;
-    let ok = crate::formula::rewrite(formula, &mut |_, r| {
-        plain = true;
-        Ok(r.text())
-    })
-    .is_ok();
-    !array && ok && !plain
-}
-
 /// 一批里的工作：格子、表格部件、表上的 `tableParts`、改名、删除、透视缓存。
 #[derive(Default)]
 struct Work {
@@ -911,7 +900,9 @@ fn edit_one(
             for (k, col) in calc.iter().enumerate() {
                 let c = area.first_col + k as u32;
                 let Some(f) = &col.formula else { continue };
-                if !(new.first_col..=new.last_col).contains(&c) || !fills_as_is(f, col.array) {
+                if !(new.first_col..=new.last_col).contains(&c)
+                    || !crate::formula::fills_as_is(f, col.array)
+                {
                     continue;
                 }
                 for r in area.last_row + 1..=new.last_row {

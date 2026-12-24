@@ -61,17 +61,6 @@ pub(super) fn read_tables(
     }
 }
 
-/// 计算列的公式能照原样填进新行吗：不是数组公式，也没有 `A1` 这样的引用（只有 `表1[[#This Row],[单价]]`
-/// 这种结构化引用，换了行也不用改）。
-fn fills_as_is(formula: &str, array: bool) -> bool {
-    let mut plain = false;
-    let parsed = rewrite(formula, &mut |_, r| {
-        plain = true;
-        Ok(r.text())
-    });
-    !array && parsed.is_ok() && !plain
-}
-
 /// 在第 `after` 行后加的行落在表格里面吗（表头行下面到最后一行数据下面，汇总行上面）。
 fn takes_rows(t: &TableXml, after: u32) -> bool {
     let (r1, r2) = (t.area.first_row, t.area.last_row);
@@ -577,13 +566,5 @@ mod tests {
             t.columns_moved(Shift::DeleteCols(&[1, 2, 3]), &names, "s")
                 .is_err()
         );
-    }
-
-    #[test]
-    fn only_structured_formulas_are_filled_as_is() {
-        assert!(fills_as_is("明细[[#This Row],[金额]]*2", false));
-        assert!(fills_as_is("Sales[[#This Row],[Q1]]+1", false));
-        assert!(!fills_as_is("B2*2", false));
-        assert!(!fills_as_is("明细[[#This Row],[金额]]*2", true));
     }
 }

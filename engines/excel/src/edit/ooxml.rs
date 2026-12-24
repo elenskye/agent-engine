@@ -58,7 +58,7 @@ pub(crate) use fresh::{NewCells, recalc};
 pub(crate) use values::formula_for_file;
 
 use crate::edit::{Edit, EditResult, Fail, Item, Kind, NewSheet, Report};
-use crate::formula::{End, Ref, no_prefix, rewrite, rewrite_spans, translate, word_char};
+use crate::formula::{End, Ref, fills_as_is, no_prefix, rewrite_spans, translate, word_char};
 use crate::pkg::{CONTENT_TYPES, Package, Repack, dir_of, rels_of, repack};
 use crate::value::OFFSET_1904;
 use crate::xlsx::t_text;

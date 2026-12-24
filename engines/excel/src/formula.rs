@@ -198,6 +198,17 @@ pub(crate) fn rewrite(formula: &str, f: &mut RefFn) -> Result<String, ()> {
     rewrite_spans(formula, f, false)
 }
 
+/// 计算列的公式能照原样填进新行吗：不是数组公式，也没有 `A1` 这样的引用（只有 `表1[[#This Row],[单价]]`
+/// 这种结构化引用，换了行也不用改）。
+pub(crate) fn fills_as_is(formula: &str, array: bool) -> bool {
+    let mut plain = false;
+    let parsed = rewrite(formula, &mut |_, r| {
+        plain = true;
+        Ok(r.text())
+    });
+    !array && parsed.is_ok() && !plain
+}
+
 /// 同 [`rewrite`]；`spans` 为真时跨好几张表的引用也交给 `f`（表名是 `Sheet1:Sheet3`），给只按位置挪、
 /// 不看表名的改写（复制、填充、排序、共享公式展开）用。
 pub(crate) fn rewrite_spans(formula: &str, f: &mut RefFn, spans: bool) -> Result<String, ()> {
@@ -466,6 +477,14 @@ pub(crate) fn split_sheet(text: &str) -> Option<(String, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_structured_formulas_are_filled_as_is() {
+        assert!(fills_as_is("明细[[#This Row],[金额]]*2", false));
+        assert!(fills_as_is("Sales[[#This Row],[Q1]]+1", false));
+        assert!(!fills_as_is("B2*2", false));
+        assert!(!fills_as_is("明细[[#This Row],[金额]]*2", true));
+    }
 
     #[test]
     fn copies_move_references_across_sheet_spans() {
