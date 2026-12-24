@@ -3,7 +3,7 @@ use crate::{
     Error,
     decode::{self, Format},
     limits::MAX_DURATION_MS,
-    store::{Status, Store},
+    store::{Status, Store, Track},
     time::{self, FRAMES_PER_MS, RATE},
 };
 use engine_core::call::{
@@ -169,17 +169,18 @@ pub(super) fn prep(
             time::label(last)
         )));
     }
-    let from = start.filter(|&a| a > first).map_or(0, |a| origin.frame(a));
-    let to = end
-        .filter(|&b| b < last)
-        .map_or(frames, |b| origin.frame(b));
-    if from >= to {
+    let range = Track { origin, frames }.normalize(start, end);
+    let Some([from, to]) = range
+        .ok()
+        .map(|r| r.unwrap_or([0, frames]))
+        .filter(|[a, b]| a < b)
+    else {
         return Err(bad(format!(
             "所选范围没有采样帧，这条音轨从 {} 到 {}",
             time::label(first),
             time::label(last)
         )));
-    }
+    };
     let (format, ext, mime) = if args["format"] == "m4a" {
         (Format::M4a, "m4a", "audio/mp4")
     } else {
