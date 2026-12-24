@@ -40,7 +40,7 @@ use crate::patch::{
     Analyzed, Flags, PPR_ORDER, Patch, Rels, Run, Slot, child, esc, is, keep_space, props,
     runs_for, splice, starts_ok, wval,
 };
-use crate::read::{Container, HeaderKind, ListKind, Para, Reading};
+use crate::read::{Container, HeaderKind, ListKind, Para, Reading, is_numbered};
 use crate::verify;
 use crate::verify::track::{self as verify_track, PartWant, Scope, Want};
 use crate::{Error, NS_R, NS_W, Result};
@@ -855,11 +855,6 @@ struct NewPara {
     heading: u8,
     list: Option<ListKind>,
     chars: Vec<(char, Flags)>,
-}
-
-fn is_numbered(s: &str) -> bool {
-    let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
-    digits > 0 && (s[digits..].starts_with(". ") || s[digits..].starts_with(") "))
 }
 
 /// 去掉格式标记以后的纯文字（`starts_with` 带标记也能对上）

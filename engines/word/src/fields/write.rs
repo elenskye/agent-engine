@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::scan::{self, OBJ, PARA};
 use crate::document::Document;
-use crate::patch::{self, Analyzed, Piece, Side, Slot};
+use crate::patch::{self, Analyzed, Piece, Side};
 use crate::read::{Container, Parts, ReadOptions, View};
 use crate::{NS_W, Result};
 
@@ -124,25 +124,6 @@ pub fn noteref_code(
     s
 }
 
-/// 段内第 `at` 个字所在 run 的格式（`at` 是字数时取最后一个字的；空段取段落标记的）
-fn rpr_at(a: &Analyzed, at: usize) -> String {
-    let k = if at < a.plain.len() {
-        Some(at)
-    } else {
-        at.checked_sub(1).filter(|k| *k < a.plain.len())
-    };
-    if let Some(k) = k {
-        let run = match a.slots[k] {
-            Slot::Text(n, _) => a.nodes[n].run,
-            Slot::Fixed { run, .. } => run,
-        };
-        if let Some(r) = a.runs.get(run) {
-            return r.rpr_src.clone();
-        }
-    }
-    String::new()
-}
-
 /// 在一段（`a` 是 `Analyzed::of` 拆开的）第 `at` 个字前面（`at` 等于字数是段末）插一个域，结果空着。
 /// `rpr` 不给就照那里的字的格式。交回放进 `patch::Batch` 的替换；落在引文、域、内容控件中间这类交原因
 pub(crate) fn put_field(
@@ -153,8 +134,8 @@ pub(crate) fn put_field(
     instr: &str,
     rpr: Option<&str>,
 ) -> std::result::Result<Vec<Piece>, String> {
-    let rpr = rpr.map_or_else(|| rpr_at(a, at), str::to_string);
-    a.put_at(src, w, at, Side::Before, &field_xml(w, &rpr, instr, ""))
+    let rpr = rpr.unwrap_or_else(|| a.rpr_at(at));
+    a.put_at(src, w, at, Side::Before, &field_xml(w, rpr, instr, ""))
 }
 
 /// 一段里第 `from` 到第 `to` 个字（含头不含尾）外面包一个书签：`id` 用 `patch::Ids::bookmark` 取，`name` 先过

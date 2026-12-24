@@ -20,7 +20,7 @@
 //! - 认不出的符号写成 `\text{符号}`（字留着）、认不出的元素写成 `\text{?}`，都记进 unsure。
 
 use super::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
-use super::latex_read::{REL, amp_gap};
+use super::latex_read::{REL, amp_gap, is_cjk_punct};
 use super::symbols::{self, Font};
 
 /// 一个公式写成 LaTeX；交回 LaTeX 和写的时候认不准的符号
@@ -146,10 +146,6 @@ fn digit_wrapper(font: Font, weight: Weight) -> Option<&'static str> {
         }
         f => letter_wrapper(f, weight),
     }
-}
-
-fn is_cjk_punct(c: char) -> bool {
-    matches!(c, '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' | '\u{2018}'..='\u{201F}')
 }
 
 /// 正文字（`\text` 里）的转义

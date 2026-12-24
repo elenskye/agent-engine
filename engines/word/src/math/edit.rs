@@ -17,12 +17,14 @@ use engine_core::Cancel;
 use roxmltree::Node as X;
 use serde::{Deserialize, Serialize};
 
+use super::omml_read::is_m;
 use super::omml_write::{self, Ns};
 use super::{
     Formula, Kind, Own, Written, bare, compile, compile_numbered, latex_of, number_nodes, own,
     tag_of, tokens,
 };
 use crate::document::Document;
+use crate::dom::is as is_w;
 use crate::equation_numbers as equations;
 use crate::outline;
 use crate::patch::{
@@ -289,14 +291,6 @@ struct Cx<'a, 'i> {
     listed: Vec<Formula>,
     spots: Vec<Spot<'a, 'i>>,
     root: X<'a, 'i>,
-}
-
-fn is_w(n: &X, name: &str) -> bool {
-    patch::is(n, name)
-}
-
-fn is_m(n: &X, name: &str) -> bool {
-    n.is_element() && n.tag_name().namespace() == Some(NS_M) && n.tag_name().name() == name
 }
 
 fn next_el<'a, 'i>(n: X<'a, 'i>) -> Option<X<'a, 'i>> {

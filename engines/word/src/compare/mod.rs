@@ -760,24 +760,15 @@ pub(crate) fn things_with(p: Node, deleted: bool) -> Vec<Thing> {
     out
 }
 
-/// 第 `k` 个字所在的东西从哪开始
-fn byte_of(a: &Analyzed, k: usize) -> usize {
-    match a.slots[k] {
-        Slot::Text(i, _) => a.nodes[i].tag.0,
-        Slot::Fixed { at, .. } => at.0,
-    }
-}
-
 const WHOLE: (usize, usize) = (0, usize::MAX);
 
 /// `skip`：配上了的跨段的域的结构，不算记号；`bytes`：只算这一截（全段是 [`WHOLE`]）
 fn pinfo(src: &str, p: Node, skip: &HashSet<usize>, bytes: (usize, usize)) -> PInfo {
     let a = Analyzed::without(src, p, skip);
     let within = |at: usize| bytes.0 <= at && at < bytes.1;
-    let byte_of = |k: usize| byte_of(&a, k);
     let len = a.plain.len();
-    let lo = (0..len).find(|k| byte_of(*k) >= bytes.0).unwrap_or(len);
-    let n = (lo..len).find(|k| byte_of(*k) >= bytes.1).unwrap_or(len);
+    let lo = (0..len).find(|k| a.start_of(*k) >= bytes.0).unwrap_or(len);
+    let n = (lo..len).find(|k| a.start_of(*k) >= bytes.1).unwrap_or(len);
     let mut ts: Vec<(usize, Thing)> = things(p)
         .into_iter()
         .filter(|t| {
@@ -787,7 +778,7 @@ fn pinfo(src: &str, p: Node, skip: &HashSet<usize>, bytes: (usize, usize)) -> PI
                     .iter()
                     .any(|r| t.start >= r.start && t.start < r.end)
         })
-        .map(|t| ((0..n).filter(|k| byte_of(*k) < t.start).count(), t))
+        .map(|t| ((0..n).filter(|k| a.start_of(*k) < t.start).count(), t))
         .collect();
     ts.sort_by_key(|(k, t)| (*k, t.start));
     let at_thing: HashSet<usize> = ts.iter().map(|x| x.0).collect();
@@ -1311,14 +1302,8 @@ impl<'s> Cx<'s> {
     fn old_chars(&self, a: &Analyzed, lo: usize, hi: usize, fallback: &str) -> Vec<(char, String)> {
         (lo..hi)
             .map(|k| {
-                let run = match a.slots[k] {
-                    Slot::Text(n, _) => a.nodes[n].run,
-                    Slot::Fixed { run, .. } => run,
-                };
-                let rpr = match a.runs.get(run) {
-                    Some(r) if run != NO_RUN => self.rpr_of(&r.rpr),
-                    _ => fallback.to_string(),
-                };
+                let run = a.runs.get(a.run_of(k));
+                let rpr = run.map_or_else(|| fallback.to_string(), |r| self.rpr_of(&r.rpr));
                 (a.plain[k], rpr)
             })
             .collect()
@@ -2261,7 +2246,7 @@ impl<'s> Cx<'s> {
             {
                 // 这一段里没收尾的域：`end` 只到它的开头
                 let t = &toks[j - 1];
-                if t.hi > t.lo && byte_of(a, t.hi - 1) >= a.regions[*g].end {
+                if t.hi > t.lo && a.start_of(t.hi - 1) >= a.regions[*g].end {
                     return Err("删掉的字挨着跨段的域".into());
                 }
                 At::Byte(a.regions[*g].end)
@@ -2273,12 +2258,8 @@ impl<'s> Cx<'s> {
             anchored.push((at, list));
         }
         // 要动的字都在能切开的 run 里
-        let run_of = |k: usize| match a.slots[k] {
-            Slot::Text(i, _) => a.nodes[i].run,
-            Slot::Fixed { run, .. } => run,
-        };
         let usable = |k: usize| {
-            let r = run_of(k);
+            let r = a.run_of(k);
             r != NO_RUN
                 && a.direct[k]
                 && a.guard[k].is_none()
@@ -2289,14 +2270,14 @@ impl<'s> Cx<'s> {
             if !usable(k) {
                 return Err("改的字在注音这类套着的结构里".into());
             }
-            touched.insert(run_of(k));
+            touched.insert(a.run_of(k));
         }
         for (at, _) in &anchored {
             if let At::Before(k) | At::After(k) = at {
                 if !usable(*k) {
                     return Err("改的字在注音这类套着的结构里".into());
                 }
-                touched.insert(run_of(*k));
+                touched.insert(a.run_of(*k));
             }
         }
         let mut rnodes: HashMap<usize, Node> = HashMap::new();
@@ -2310,12 +2291,7 @@ impl<'s> Cx<'s> {
         }
 
         // 都行：写
-        let fallback = |k: Option<usize>| -> String {
-            k.map(run_of)
-                .and_then(|r| a.runs.get(r))
-                .map(|r| r.rpr_src.clone())
-                .unwrap_or_default()
-        };
+        let fallback = |k: Option<usize>| -> String { k.map_or("", |k| a.rpr_at(k)).to_string() };
         let mut before: HashMap<usize, String> = HashMap::new();
         let mut after: HashMap<usize, String> = HashMap::new();
         for (at, list) in anchored {
@@ -2660,14 +2636,10 @@ fn format_diff(oi: &PInfo, ni: &PInfo) -> Vec<&'static str> {
             ("highlight", "突出显示"),
             ("vertAlign", "上下标"),
         ];
-        let run_of = |a: &Analyzed, k: usize| match a.slots[k] {
-            Slot::Text(i, _) => a.nodes[i].run,
-            Slot::Fixed { run, .. } => run,
-        };
         let squash = |s: &str| s.split_whitespace().collect::<String>();
         for k in 0..nlen {
             let (ko, kn) = (oi.chars.0 + k, ni.chars.0 + k);
-            let (ro, rn) = (a_run(o, run_of(o, ko)), a_run(n, run_of(n, kn)));
+            let (ro, rn) = (o.runs.get(o.run_of(ko)), n.runs.get(n.run_of(kn)));
             let (fo, f_n) = (ro.map(|r| r.flags), rn.map(|r| r.flags));
             let (fo, f_n) = (fo.unwrap_or_default(), f_n.unwrap_or_default());
             if fo.b != f_n.b {
@@ -2690,10 +2662,6 @@ fn format_diff(oi: &PInfo, ni: &PInfo) -> Vec<&'static str> {
         }
     }
     out.into_iter().map(|x| x.1).collect()
-}
-
-fn a_run(a: &Analyzed, r: usize) -> Option<&patch::Run> {
-    if r == NO_RUN { None } else { a.runs.get(r) }
 }
 
 #[cfg(test)]

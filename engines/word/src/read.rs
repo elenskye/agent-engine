@@ -327,7 +327,8 @@ fn chars_in(
     }
 }
 
-fn is_numbered(s: &str) -> bool {
+/// 开头像手写的编号（「1. 」「1) 」）
+pub(crate) fn is_numbered(s: &str) -> bool {
     let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
     digits > 0 && (s[digits..].starts_with(". ") || s[digits..].starts_with(") "))
 }

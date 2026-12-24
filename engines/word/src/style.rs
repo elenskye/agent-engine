@@ -58,19 +58,8 @@ impl PageSet {
     }
 
     fn margin_settings(&self) -> Vec<(&'static str, f64)> {
-        let m = &self.margins_cm;
-        [
-            ("top", m.top),
-            ("right", m.right),
-            ("bottom", m.bottom),
-            ("left", m.left),
-            ("header", self.header_cm),
-            ("footer", self.footer_cm),
-            ("gutter", self.gutter_cm),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|v| (k, v)))
-        .collect()
+        self.margins_cm
+            .settings(self.header_cm, self.footer_cm, self.gutter_cm)
     }
 }
 

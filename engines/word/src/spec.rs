@@ -105,6 +105,29 @@ pub struct Margins {
     pub right: Option<f64>,
 }
 
+impl Margins {
+    /// 要设置的各项（页眉、页脚、装订线也写在 pgMar 里）：(pgMar 的属性名, cm)
+    pub(crate) fn settings(
+        &self,
+        header: Option<f64>,
+        footer: Option<f64>,
+        gutter: Option<f64>,
+    ) -> Vec<(&'static str, f64)> {
+        [
+            ("top", self.top),
+            ("right", self.right),
+            ("bottom", self.bottom),
+            ("left", self.left),
+            ("header", header),
+            ("footer", footer),
+            ("gutter", gutter),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect()
+    }
+}
+
 /// 页面设置。每一项都可以不写：不写就保留原文档的值。
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -122,19 +145,8 @@ pub struct Page {
 impl Page {
     /// 要设置的页边距各项：(pgMar 的属性名, cm)
     pub fn margin_settings(&self) -> Vec<(&'static str, f64)> {
-        let m = &self.margins_cm;
-        [
-            ("top", m.top),
-            ("right", m.right),
-            ("bottom", m.bottom),
-            ("left", m.left),
-            ("header", self.header_cm),
-            ("footer", self.footer_cm),
-            ("gutter", self.gutter_cm),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|v| (k, v)))
-        .collect()
+        self.margins_cm
+            .settings(self.header_cm, self.footer_cm, self.gutter_cm)
     }
 }
 

@@ -796,26 +796,38 @@ pub(crate) fn byte_of_char(raw: &str, k: usize) -> Option<usize> {
 }
 
 impl Analyzed {
+    /// 第 `k` 个字所在的 run（不在 run 里的是 `NO_RUN`）
+    pub(crate) fn run_of(&self, k: usize) -> usize {
+        match self.slots[k] {
+            Slot::Text(n, _) => self.nodes[n].run,
+            Slot::Fixed { run, .. } => run,
+        }
+    }
+
+    /// 第 `k` 个字所在的元素（`w:t` 或制表符、换行自己）从哪个字节开始
+    pub(crate) fn start_of(&self, k: usize) -> usize {
+        match self.slots[k] {
+            Slot::Text(n, _) => self.nodes[n].tag.0,
+            Slot::Fixed { at, .. } => at.0,
+        }
+    }
+
+    /// 段内第 `at` 个字处的格式（段末取最后一个字的；空段、不在 run 里的是空的）
+    pub(crate) fn rpr_at(&self, at: usize) -> &str {
+        let k = at.min(self.plain.len().saturating_sub(1));
+        let run = (k < self.plain.len()).then(|| self.run_of(k));
+        run.and_then(|r| self.runs.get(r))
+            .map_or("", |r| r.rpr_src.as_str())
+    }
+
     /// 每个字所在 run 的 rPr 原文（不在 run 里的是空的）：`verify_change` 比格式用
     fn formats(&self) -> Vec<&str> {
-        self.slots
-            .iter()
-            .map(|s| {
-                let run = match s {
-                    Slot::Text(n, _) => self.nodes[*n].run,
-                    Slot::Fixed { run, .. } => *run,
-                };
-                self.runs.get(run).map_or("", |r| r.rpr_src.as_str())
-            })
-            .collect()
+        (0..self.slots.len()).map(|k| self.rpr_at(k)).collect()
     }
 
     /// 第 `k` 个字所在的元素（`w:t` 或制表符、换行）和 run；不能切的交原因
     fn owner(&self, src: &str, k: usize) -> std::result::Result<(usize, &Run), String> {
-        let run = match self.slots[k] {
-            Slot::Text(n, _) => self.nodes[n].run,
-            Slot::Fixed { run, .. } => run,
-        };
+        let run = self.run_of(k);
         match self.runs.get(run) {
             // run 上自己声明命名空间的（Word 不这样写）：抄 rPr 到新 run 里前缀会没声明
             Some(r) if src[r.range.0..r.body].contains("xmlns") => {

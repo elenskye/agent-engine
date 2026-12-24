@@ -206,7 +206,7 @@ pub fn bookmark_name(name: &str) -> String {
 }
 
 // 图片格式（从字节认）和 `word_image` 共用
-use crate::dom::wattr;
+use crate::dom::{is as w_is, wattr};
 use crate::images;
 
 // ---------- 样式 ----------
@@ -567,10 +567,6 @@ struct Settings {
     even_odd: Option<String>,
     char_spacing: Option<String>,
     compat: Option<String>,
-}
-
-fn w_is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
 }
 
 /// 一个元素的原文

@@ -262,7 +262,7 @@ const IGNORED: &[&str] = &[
     "allowbreak",
 ];
 
-fn is_cjk_punct(c: char) -> bool {
+pub(super) fn is_cjk_punct(c: char) -> bool {
     matches!(c, '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' | '\u{2018}'..='\u{201F}')
 }
 
@@ -312,8 +312,8 @@ fn tok_text(tok: &Tok) -> String {
     }
 }
 
-/// 加一串普通字：和前一串样式一样就接上（同 `omml_read`）
-fn push_run(out: &mut Row, text: String, style: Style) {
+/// 加一串普通字：和前一串样式一样就接上（「lim」拆成几个 run 也认得出函数名）
+pub(super) fn push_run(out: &mut Row, text: String, style: Style) {
     if let Some(Node::Run { text: t, style: s }) = out.last_mut()
         && *s == style
     {

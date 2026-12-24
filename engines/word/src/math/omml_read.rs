@@ -7,7 +7,9 @@
 use roxmltree::Node as X;
 
 use super::ast::{ColJc, FracKind, Node, Prose, Row, Style, Weight};
+use super::latex_read::push_run;
 use super::symbols::Font;
+use crate::dom::is_ns;
 use crate::{NS_M, NS_W};
 
 /// 读一个公式（`m:oMath`）：树和读不准的几处（元素名、符号）
@@ -30,8 +32,8 @@ struct Reader {
     depth: usize,
 }
 
-fn is_m(n: &X, name: &str) -> bool {
-    n.is_element() && n.tag_name().namespace() == Some(NS_M) && n.tag_name().name() == name
+pub(super) fn is_m(n: &X, name: &str) -> bool {
+    is_ns(n, NS_M, name)
 }
 
 fn child<'a, 'i>(n: X<'a, 'i>, name: &str) -> Option<X<'a, 'i>> {
@@ -447,17 +449,6 @@ fn push_text(out: &mut Row, text: String, prose: Prose) {
         return;
     }
     out.push(Node::Text(text, prose));
-}
-
-/// 加一串普通字：和前一串样式一样就接上（「lim」拆成几个 run 也认得出函数名）
-fn push_run(out: &mut Row, text: String, style: Style) {
-    if let Some(Node::Run { text: t, style: s }) = out.last_mut()
-        && *s == style
-    {
-        t.push_str(&text);
-        return;
-    }
-    out.push(Node::Run { text, style });
 }
 
 #[cfg(test)]

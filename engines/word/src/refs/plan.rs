@@ -10,12 +10,12 @@ use super::walk::{self, Walk};
 use super::{CaptionRef, NoteRef, OpKind, Position, REL_LINK, RefOp, Show, same_name};
 use crate::caption::{self, Caption, Kind, Seen};
 use crate::document::Document;
-use crate::dom::in_fallback;
+use crate::dom::{in_fallback, wattr};
 use crate::fields::{self, NumberMode};
 use crate::images::Listing;
 use crate::notes::{self, NoteKind};
 use crate::package::relationships;
-use crate::patch::{self, Analyzed, Expect, Piece, Shift, Side, Slot, find_nth, is};
+use crate::patch::{self, Analyzed, Expect, Piece, Shift, Side, find_nth, is};
 use crate::read::{Container, Para, Reading};
 use crate::xml::escape_attr;
 use crate::{Error, NS_R, NS_W, Result, outline, verify};
@@ -196,42 +196,6 @@ struct NewCap {
     /// 加在改之前第几段后面
     at: usize,
     seen: Seen,
-}
-
-fn w_attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    n.attribute((NS_W, name))
-}
-
-fn cjk(s: &[char]) -> bool {
-    s.iter()
-        .any(|c| matches!(*c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF))
-}
-
-/// 段内第 `at` 个字所在 run 的格式（段末取最后一个字的）
-fn rpr_at(a: &Analyzed, at: usize) -> String {
-    let k = if at < a.plain.len() {
-        Some(at)
-    } else {
-        at.checked_sub(1).filter(|k| *k < a.plain.len())
-    };
-    k.and_then(|k| a.runs.get(run_of(a, k)))
-        .map(|r| r.rpr_src.clone())
-        .unwrap_or_default()
-}
-
-fn run_of(a: &Analyzed, k: usize) -> usize {
-    match a.slots[k] {
-        Slot::Text(n, _) => a.nodes[n].run,
-        Slot::Fixed { run, .. } => run,
-    }
-}
-
-/// 字的字节位置（核对超链接包着哪几个字）
-fn byte_of(a: &Analyzed, k: usize) -> usize {
-    match a.slots[k] {
-        Slot::Text(n, _) => a.nodes[n].tag.0,
-        Slot::Fixed { at, .. } => at.0,
-    }
 }
 
 /// rPr 原文套上字符样式 `sid`（已有的 rStyle 换掉）
@@ -1113,12 +1077,9 @@ impl<'a> Cx<'a> {
         let mut ends: BTreeSet<&str> = BTreeSet::new();
         for d in p.descendants() {
             if is(&d, "bookmarkStart") {
-                starts.insert(
-                    w_attr(d, "id").unwrap_or(""),
-                    w_attr(d, "name").unwrap_or(""),
-                );
+                starts.insert(wattr(d, "id").unwrap_or(""), wattr(d, "name").unwrap_or(""));
             } else if is(&d, "bookmarkEnd") {
-                ends.insert(w_attr(d, "id").unwrap_or(""));
+                ends.insert(wattr(d, "id").unwrap_or(""));
             }
         }
         if starts.keys().copied().collect::<BTreeSet<_>>() != ends {
@@ -1255,7 +1216,7 @@ impl<'a> Cx<'a> {
             .descendants()
             .filter(|n| {
                 is(n, "bookmarkStart")
-                    && w_attr(*n, "name").is_some_and(|x| same_name(x, &name))
+                    && wattr(*n, "name").is_some_and(|x| same_name(x, &name))
                     && !in_fallback(*n)
             })
             .collect();
@@ -1268,11 +1229,9 @@ impl<'a> Cx<'a> {
                 br(format!("没有叫「{name}」的书签（word_outline 列着有哪些）"))
             });
         };
-        let id = w_attr(s, "id").unwrap_or("");
+        let id = wattr(s, "id").unwrap_or("");
         let end = self.tree.descendants().find(|n| {
-            is(n, "bookmarkEnd")
-                && w_attr(*n, "id") == Some(id)
-                && n.range().start > s.range().start
+            is(n, "bookmarkEnd") && wattr(*n, "id") == Some(id) && n.range().start > s.range().start
         });
         let mut p = Plan::new(
             k,
@@ -1338,7 +1297,7 @@ impl<'a> Cx<'a> {
     }
 
     fn here_word(here: &[char], above: bool) -> &'static str {
-        match (cjk(here), above) {
+        match (fields::cjk(here), above) {
             (true, true) => "上方",
             (true, false) => "下方",
             (false, true) => "above",
@@ -1531,8 +1490,8 @@ impl<'a> Cx<'a> {
                     .filter(|x| is(x, "bookmarkStart"));
                 let next = run.next_sibling_element().filter(|x| is(x, "bookmarkEnd"));
                 match (prev, next) {
-                    (Some(s), Some(e)) if w_attr(s, "id") == w_attr(e, "id") => {
-                        w_attr(s, "name").map(String::from)
+                    (Some(s), Some(e)) if wattr(s, "id") == wattr(e, "id") => {
+                        wattr(s, "name").map(String::from)
                     }
                     _ => None,
                 }
@@ -1606,8 +1565,7 @@ impl<'a> Cx<'a> {
             };
             (name, code, prefill, look, format!("{} {n}", kind.name()))
         };
-        let rpr = rpr_at(&a, at);
-        let xml = fields::field_xml(&self.w, &rpr, &code, &prefill);
+        let xml = fields::field_xml(&self.w, a.rpr_at(at), &code, &prefill);
         let pieces = a.put_at(self.src, &self.w, at, side, &xml).map_err(na)?;
         plan.pieces.extend(pieces);
         plan.inserts.push((para, at, prefill.clone()));
@@ -1711,7 +1669,7 @@ impl<'a> Cx<'a> {
                 )));
             }
         }
-        let (r_first, r_last) = (run_of(&a, from), run_of(&a, to - 1));
+        let (r_first, r_last) = (a.run_of(from), a.run_of(to - 1));
         let run_nodes: HashMap<usize, Node> = p
             .descendants()
             .filter(|n| is(n, "r"))
@@ -1833,10 +1791,10 @@ impl<'a> Cx<'a> {
         }
         let r = node.range();
         let from = (0..a.plain.len())
-            .filter(|k| byte_of(&a, *k) < r.start)
+            .filter(|k| a.start_of(*k) < r.start)
             .count();
         let to = (0..a.plain.len())
-            .filter(|k| byte_of(&a, *k) < r.end)
+            .filter(|k| a.start_of(*k) < r.end)
             .count();
         Ok((node, para, info, a, (from, to)))
     }
@@ -1854,7 +1812,7 @@ impl<'a> Cx<'a> {
         let n = o.link.unwrap_or(0);
         let (node, para, info, a, (from, to)) = self.link_at(n)?;
         let old_rid = node.attribute((NS_R, "id")).map(String::from);
-        let old_anchor = w_attr(node, "anchor").map(String::from);
+        let old_anchor = wattr(node, "anchor").map(String::from);
         let r = node.range();
         let tag_end = patch::start_tag_end(self.src, node);
         let old_tag = &self.src[r.start..tag_end];
@@ -2012,7 +1970,7 @@ impl<'a> Cx<'a> {
                 let kids: Vec<Node> = rpr.children().filter(|c| c.is_element()).collect();
                 let Some(st) = kids.iter().find(|c| {
                     is(c, "rStyle")
-                        && w_attr(**c, "val").is_some_and(|v| styles.iter().any(|s| s == v))
+                        && wattr(**c, "val").is_some_and(|v| styles.iter().any(|s| s == v))
                 }) else {
                     continue;
                 };
@@ -2162,7 +2120,7 @@ fn link_style(doc: &Document, main: &str) -> Result<(Option<String>, Option<NewS
     let chars = || {
         styles
             .iter()
-            .filter(|s| w_attr(**s, "type") == Some("character"))
+            .filter(|s| wattr(**s, "type") == Some("character"))
     };
     let name = |s: &Node| {
         patch::child(*s, "name")
@@ -2175,21 +2133,18 @@ fn link_style(doc: &Document, main: &str) -> Result<(Option<String>, Option<NewS
             let n = name(s);
             n.eq_ignore_ascii_case("hyperlink") || n == "超链接"
         })
-        .or_else(|| chars().find(|s| w_attr(**s, "styleId") == Some("Hyperlink")))
+        .or_else(|| chars().find(|s| wattr(**s, "styleId") == Some("Hyperlink")))
     {
-        return Ok((w_attr(*s, "styleId").map(String::from), None));
+        return Ok((wattr(*s, "styleId").map(String::from), None));
     }
-    let ids: BTreeSet<&str> = styles
-        .iter()
-        .filter_map(|s| w_attr(*s, "styleId"))
-        .collect();
+    let ids: BTreeSet<&str> = styles.iter().filter_map(|s| wattr(*s, "styleId")).collect();
     let id = std::iter::once("Hyperlink".to_string())
         .chain((1..).map(|n| format!("Hyperlink{n}")))
         .find(|id| !ids.contains(id.as_str()))
         .unwrap_or_default();
     let based = chars()
-        .find(|s| matches!(w_attr(**s, "default"), Some("1" | "true" | "on")))
-        .and_then(|s| w_attr(*s, "styleId"))
+        .find(|s| matches!(wattr(**s, "default"), Some("1" | "true" | "on")))
+        .and_then(|s| wattr(*s, "styleId"))
         .map(String::from);
     Ok((None, Some((part, id, w, based))))
 }

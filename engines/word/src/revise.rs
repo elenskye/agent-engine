@@ -20,7 +20,7 @@ use roxmltree::{Node, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
-use crate::dom::{child, is};
+use crate::dom::{child, is, qname};
 use crate::outline;
 use crate::patch::{self, Shift};
 use crate::read::{Container, Reading};
@@ -957,15 +957,6 @@ fn run_level(n: Node) -> bool {
     matches!(n.tag_name().name(), "ins" | "del" | "moveFrom" | "moveTo")
         && n.parent()
             .is_none_or(|p| !matches!(p.tag_name().name(), "rPr" | "trPr"))
-}
-
-/// 元素在原文里的限定名（`w:delText`）
-fn qname<'s>(src: &'s str, n: Node) -> &'s str {
-    let s = &src[n.range().start + 1..];
-    let end = s
-        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-        .unwrap_or(s.len());
-    &s[..end]
 }
 
 impl Em<'_> {
