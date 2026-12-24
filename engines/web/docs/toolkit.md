@@ -43,7 +43,7 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
   - 超时、大小、跳转次数只能在引擎的上限（`LIMITS`）之内改。原件超过 `max_bytes` 报 `file_too_large`；要更大的原件就调高它。
   - `headers`（Cookie、Accept-Language……，值用 `Zeroizing`，不进日志）、`proxy`。给了代理就不渲染。
   - `follow_other_sites`：用户自己给的网址可以放开；`allow_private`：只在用户明说要读内网时放开。
-  - `pacer`、`cache`：同一网站的间隔、网页缓存，调用方持有，几个工具包、线程共用；不给就不隔开、每次都抓。一份缓存对一套请求头：换了 Cookie 另建一份或 `clear()`。内存的 `PageCache::new()` / `HostPacer::new(间隔)`，磁盘上的 `on_disk(目录)` / `shared()`（几个进程共用，见 `docs/design.md` §8）。没给缓存时 robots.txt 只在这一次调用里存。
+  - `pacer`、`cache`：同一网站的间隔、网页缓存，调用方持有，几个工具包、线程共用；不给就不隔开、每次都抓。一份缓存对一套请求头：换了 Cookie 另建一份或 `clear()`。内存的 `PageCache::new()` / `HostPacer::new(间隔)`，磁盘上的 `PageCache::on_disk(目录)`、`shared()` / `HostPacer::on_disk(目录, 间隔)`、`shared(间隔)`（几个进程共用，见 `docs/design.md` §8）。没给缓存时 robots.txt 只在这一次调用里存。
   - `rules: UrlRules { allow, deny }`：允许 / 禁止名单，报 `url_blocked`。
   - `markdown_rescue`：网页太薄时再要 Markdown 版，默认开。
   - `render`、`renderer`：要渲染得开 feature `render`（只在 Mac 上）并交渲染器，不交就不渲染（`docs/design.md` §6）。
