@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-use super::{edited_name, manifest_hint, open_docx, tool_error_in};
+use super::{edited_name, open_docx, refused, tool_error_in};
 use crate::images::{self, ImageOp, OpKind};
 
 const HINT: &str = "replace 写 image、src（可加 was、fit、width_cm、alt）；insert 写 para、starts_with、src（可加 width_cm、alt、caption、caption_style）；delete 写 image（可加 was；with_caption: false 不删图题）。image 是 word_outline 列的「图片 N」的 N（用户说的「图 3」是题注号，先在 word_outline 里对上），was 是图题开头几个字。";
@@ -59,32 +59,7 @@ pub(crate) fn word_image(
         .map_err(|e| tool_error_in("word_image", e))?;
     ctx.cancel.check()?;
 
-    let mut rejected_lines = String::new();
-    for r in out.rejected.iter().take(30) {
-        let _ = write!(
-            rejected_lines,
-            "\n- 第 {} 处（{}）：{}",
-            r.op + 1,
-            r.what,
-            r.why
-        );
-    }
-    if out.rejected.len() > 30 {
-        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
-    }
-    if out.changed.is_empty() {
-        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = manifest_hint("word_image", kind).unwrap_or_default();
-        return Err(ToolError::new(
-            kind,
-            format!(
-                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
-                out.rejected.len()
-            ),
-            hint,
-            !matches!(kind, "not_editable" | "bad_image"),
-        ));
-    }
+    let rejected_lines = refused("word_image", &out.rejected, out.changed.is_empty())?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let mut text = format!("改好了「{name}」：");
     let lines: Vec<&str> = out.changed.iter().map(|c| c.label.as_str()).collect();

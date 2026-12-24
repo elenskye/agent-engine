@@ -5,9 +5,7 @@ use std::fmt::Write as _;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-use super::{
-    DATA_NOTE, edited_name, manifest_hint, open_docx, tool_error, tool_error_in, usize_arg,
-};
+use super::{DATA_NOTE, edited_name, open_docx, refused, tool_error, tool_error_in, usize_arg};
 use crate::find;
 
 /// 公式读成 LaTeX（`word_math`；写公式是 `word_math_edit`）
@@ -119,32 +117,7 @@ pub(super) fn word_math_edit(
     let out = edit::apply_cancellable(&doc, &ops, ctx.cancel)
         .map_err(|e| tool_error_in("word_math_edit", e))?;
     ctx.cancel.check()?;
-    let mut rejected_lines = String::new();
-    for r in out.rejected.iter().take(30) {
-        let _ = write!(
-            rejected_lines,
-            "\n- 第 {} 处（{}）：{}",
-            r.op + 1,
-            r.what,
-            r.why
-        );
-    }
-    if out.rejected.len() > 30 {
-        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
-    }
-    if out.changed.is_empty() {
-        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = manifest_hint("word_math_edit", kind).unwrap_or_default();
-        return Err(ToolError::new(
-            kind,
-            format!(
-                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
-                out.rejected.len()
-            ),
-            hint,
-            kind != "not_editable",
-        ));
-    }
+    let rejected_lines = refused("word_math_edit", &out.rejected, out.changed.is_empty())?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let count = |what: &str| out.changed.iter().filter(|c| c.what == what).count();
     let summary: Vec<String> = [

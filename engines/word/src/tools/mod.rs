@@ -29,6 +29,7 @@ mod revise;
 mod table;
 mod update;
 
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use engine_core::call::{Ctx, Handler, Output, ToolError, Toolkit};
@@ -37,6 +38,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::outline::TableInfo;
+use crate::patch::Refused;
 use crate::read::{Parts, Reading};
 
 const MANIFEST: &[&str] = &[
@@ -142,6 +144,30 @@ pub(crate) fn tool_error_in(tool: &str, e: Error) -> ToolError {
         Some(hint) => ToolError::new(e.kind(), e.to_string(), hint, e.retry()),
         None => tool_error(e),
     }
+}
+
+/// 改文件的工具没做的几处，每处一行（最多 30 处）；`none_done`（一处都没做成）时交成工具的错误
+fn refused(tool: &str, rejected: &[Refused], none_done: bool) -> Result<String, ToolError> {
+    let mut lines = String::new();
+    for r in rejected.iter().take(30) {
+        let _ = write!(lines, "\n- 第 {} 处（{}）：{}", r.op + 1, r.what, r.why);
+    }
+    if rejected.len() > 30 {
+        let _ = write!(lines, "\n……还有 {} 处", rejected.len() - 30);
+    }
+    if !none_done {
+        return Ok(lines);
+    }
+    let kind = rejected.first().map_or("bad_range", |r| r.kind);
+    Err(ToolError::new(
+        kind,
+        format!(
+            "一处都没做，没有交出新文件。没做的 {} 处：{lines}",
+            rejected.len()
+        ),
+        manifest_hint(tool, kind).unwrap_or_default(),
+        !matches!(kind, "not_editable" | "bad_image"),
+    ))
 }
 
 /// `parts` 参数：`body`、`notes`、`headers`、`comments` 里挑几样（清单里默认全要）

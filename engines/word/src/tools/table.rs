@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-use super::{edited_name, manifest_hint, open_docx, tool_error_in};
+use super::{edited_name, open_docx, refused, tool_error_in};
 use crate::table_edit::{self, TableOp};
 
 const HINT: &str = "每处写 op 和 table（word_outline 或 word_read 的「表格 N」；用户说的「表 2」是题注号，先在 word_outline 里对上），可加 was（表题或第一行某一格的开头）：insert_rows 写 after_row、rows；delete_rows 写 which；insert_columns 写 after_col（可加 texts、width_cm）；delete_columns 写 which；set_cells 写 cells（row、col、text，可加 was）；delete 必写 was。新表格 create 写 para、starts_with、head 或 rows（可加 look、caption、caption_style、widths_cm）。";
@@ -34,32 +34,7 @@ pub(crate) fn word_table(
     let out =
         table_edit::apply(&doc, &ops, ctx.cancel).map_err(|e| tool_error_in("word_table", e))?;
     ctx.cancel.check()?;
-    let mut rejected_lines = String::new();
-    for r in out.rejected.iter().take(30) {
-        let _ = write!(
-            rejected_lines,
-            "\n- 第 {} 处（{}）：{}",
-            r.op + 1,
-            r.what,
-            r.why
-        );
-    }
-    if out.rejected.len() > 30 {
-        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
-    }
-    if out.changed.is_empty() {
-        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = manifest_hint("word_table", kind).unwrap_or_default();
-        return Err(ToolError::new(
-            kind,
-            format!(
-                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
-                out.rejected.len()
-            ),
-            hint,
-            kind != "not_editable",
-        ));
-    }
+    let rejected_lines = refused("word_table", &out.rejected, out.changed.is_empty())?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let labels: Vec<&str> = out.changed.iter().map(|c| c.label.as_str()).collect();
     let mut text = if labels.len() <= 3 {

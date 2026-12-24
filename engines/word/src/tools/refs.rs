@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
-use super::{edited_name, manifest_hint, open_docx, tool_error_in};
+use super::{edited_name, open_docx, refused, tool_error_in};
 use crate::refs::{self, RefOp};
 
 const HINT: &str = "每处写 op：add_caption 写 table 或 image、title（可加 label、position、caption_style）；delete_caption 写 para、starts_with；add_bookmark 写 para、starts_with、bookmark（可加 quote）；delete_bookmark 写 bookmark；add_cross_ref 写 para、starts_with、to（caption、bookmark、note 选一个），可加 after 或 before、show；add_link 写 para、starts_with、quote、url 或 bookmark；edit_link 写 link 和要改的 url、bookmark、text（新字）、tooltip；delete_link 写 link（word_outline 的「超链接 N」的 N）。";
@@ -41,32 +41,7 @@ pub(crate) fn word_ref(
     let out = refs::apply(&doc, &ops, ctx.cancel).map_err(|e| tool_error_in("word_ref", e))?;
     ctx.cancel.check()?;
 
-    let mut rejected_lines = String::new();
-    for r in out.rejected.iter().take(30) {
-        let _ = write!(
-            rejected_lines,
-            "\n- 第 {} 处（{}）：{}",
-            r.op + 1,
-            r.what,
-            r.why
-        );
-    }
-    if out.rejected.len() > 30 {
-        let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
-    }
-    if out.changed.is_empty() {
-        let kind = out.rejected.first().map_or("bad_range", |r| r.kind);
-        let hint = manifest_hint("word_ref", kind).unwrap_or_default();
-        return Err(ToolError::new(
-            kind,
-            format!(
-                "一处都没做，没有交出新文件。没做的 {} 处：{rejected_lines}",
-                out.rejected.len()
-            ),
-            hint,
-            kind != "not_editable",
-        ));
-    }
+    let rejected_lines = refused("word_ref", &out.rejected, out.changed.is_empty())?;
     let (name, mime) = edited_name(args["name"].as_str(), &file);
     let mut text = format!("改好了「{name}」：");
     if out.changed.len() == 1 {
