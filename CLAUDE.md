@@ -82,7 +82,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
   | 新增功能、大幅优化 | `1.0.0 → 1.1.0` | 先在 `ROADMAP.md` 写 Phase 计划，站主看过再做 | 最后一个 Phase 收尾时发；中间站主要求才发 |
   | 大版本 | `1.0.0 → 2.0.0` | 同上；升不升只由站主定 | 同上 |
 
-- **发版** = `./scripts/check.sh` 通过 → 更新 `CHANGELOG.md` → commit → 打 tag `v<版本>` → `./scripts/clean.sh --release --yes`。发出去的 tag 永远不改、不删。
+- **发版** = `./scripts/check.sh` 通过 → 更新 `CHANGELOG.md`（两家 App 都接上的旧版压成几行，全文在 tag 里）→ commit → 打 tag `v<版本>` → `./scripts/clean.sh --release --yes`。发出去的 tag 永远不改、不删。
 - **App 这样引用**（Cargo 在仓库里按包名找）：
 
   ```toml
@@ -116,7 +116,7 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 - **依赖**：先看 `core` 有没有；第三方依赖登记根上的 `THIRD_PARTY.md`（名称、版本、许可证、用途、链接），写成 `^x.y.z`。
 - **检查**：`./scripts/check.sh`（各包各 feature 配置的 `cargo test` + `cargo clippy -D warnings`，加 `cargo fmt --check`；在 Mac 上跑）；`./scripts/check.sh pdf word` 只跑这几个。每轮结束前必须全过。花钱的测试和真实文件的批量核对标 `#[ignore]`，手动跑。测试按主题放：单元测试跟着模块，集成测试在各包 `tests/<主题>.rs`，工具清单的例子各跑一遍。
 - **清理**：`./scripts/clean.sh`（`core` 的 `engine-clean`；不加 `--yes` 只列清单）。
-  - **三档**：开工时 `--start`（`target/` 超过 3 GB 整份清；本机 `.claude/settings.local.json` 里的开工钩子会跑；这个文件不进 Git，公开仓库的访客打开不会自动清）；每轮 commit 之后 `--round`（`local/tmp/`、`local/` 下的缓存、系统临时目录里 `engine-` 开头一天没动的）；发版打 tag 之后 `--release`（已发版本的 `local/runs/v<版本>/`、`target/` 里 `debug` 以外的、各包可重装的输出）。
+  - **三档**：开工时 `--start`（`target/` 超过 3 GB 整份清，连带测试程序的识别缓存；本机 `.claude/settings.local.json` 里的开工钩子会跑；这个文件不进 Git，公开仓库的访客打开不会自动清）；每轮 commit 之后 `--round`（`local/tmp/`、`local/` 下的缓存、系统临时目录里 `engine-` 开头一天没动的）；发版打 tag 之后 `--release`（已发版本的 `local/runs/v<版本>/`、`target/` 里 `debug` 以外的、各包可重装的输出）。
   - **中间产物放哪**：每一版的审核、验收存的副本放 `local/runs/v<版本>/`；只这一轮用的放 `local/tmp/`；以后还要用的核对程序放 `local/<引擎>/checks/`。引擎在运行时建的临时目录用 `engine-<短名>-` 开头。
   - **从不清**：真实样本副本、大文件、账本、Git 收着的。
 - **绝不读写** `~/Zotero/`、`~/Pith/`、各 App 的正式数据目录。不部署、不发布到 crates.io、不购买服务、不改系统全局设置。
@@ -136,12 +136,12 @@ agent-engine 是给 Agent 用的文件和网页引擎：PDF、网页、Word、�
 | `engines/{pdf,web,word,txt,excel,ppt,image,audio}/` | 各引擎：`src/`、`tools/`（工具清单）、`tests/`、`samples/`、`docs/`（`design.md` 现在怎么做、`toolkit.md` 调用方怎么接、`decisions.md` 为什么这样选）、`README.md`、`CLAUDE.md` |
 | `cli/` | `engine` 命令（包 engine-cli） |
 | `skills/` | 给 Agent 的说明，每个引擎一份；`.claude/skills`、`.agents/skills` 链到这里 |
-| `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`） |
+| `scripts/` | `check.sh`、`clean.sh`、`install.sh`（装 `engine`；`--dev` 装开发版到 `local/bin/`） |
 | `docs/plans/` | 正在做的版本余下几期的计划；发了版、App 还没接上时留一份接线清单，接完删 |
 | `docs/decisions.md` | 跨引擎的决定 |
 | `local/` | 不进 Git：`<引擎>/` 真实文件和大文件，`tmp/`、`runs/` 中间产物 |
 | `README.md` | 是什么、怎么引用、怎么跑 |
 | `HANDOFF.md` | 当前状态、测试结果、下一步 |
-| `ROADMAP.md` | 版本与 Phase、以后做什么、已知局限 |
-| `CHANGELOG.md` | 每个发出去的版本：接口和工具清单的变化、App 升级要改什么 |
+| `ROADMAP.md` | 正在做的版本与 Phase、以后做什么、已知局限 |
+| `CHANGELOG.md` | 每个发出去的版本：接口和工具清单的变化、App 升级要改什么；旧版只留几行 |
 | `THIRD_PARTY.md` | 第三方依赖 |
